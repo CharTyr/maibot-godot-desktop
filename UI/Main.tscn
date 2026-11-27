@@ -1,0 +1,334 @@
+[gd_scene load_steps=7 format=3]
+
+[ext_resource type="Script" path="res://UI/Main.cs" id="1"]
+[ext_resource type="Script" path="res://UI/PetChat.cs" id="2"]
+[ext_resource type="PackedScene" path="res://Pet/PetActor2D.tscn" id="3"]
+
+[ext_resource type="Texture2D" path="res://UI/Icons/Move.svg" id="4"]
+[ext_resource type="Texture2D" path="res://UI/Icons/Maximize.svg" id="5"]
+[ext_resource type="Texture2D" path="res://UI/Icons/Close.svg" id="6"]
+
+[node name="Main" type="Control"]
+layout_mode = 3
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("1")
+
+[node name="Chat" type="PanelContainer" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -222.0
+offset_top = -608.0
+offset_right = 222.0
+offset_bottom = -218.0
+script = ExtResource("2")
+
+[node name="Stack" type="VBoxContainer" parent="Chat"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Header" type="HBoxContainer" parent="Chat/Stack"]
+layout_mode = 2
+theme_override_constants/separation = 10
+
+[node name="Title" type="Label" parent="Chat/Stack/Header"]
+layout_mode = 2
+text = "与麦麦对话"
+size_flags_horizontal = 3
+theme_override_font_sizes/font_size = 22
+
+[node name="ConnectionStatus" type="Label" parent="Chat/Stack/Header"]
+layout_mode = 2
+text = "未连接"
+unique_name_in_owner = true
+theme_override_colors/font_color = Color(0.43, 0.33, 0.26, 1)
+theme_override_font_sizes/font_size = 14
+
+[node name="SetupShortcut" type="Button" parent="Chat/Stack/Header"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "设置"
+
+[node name="CollapseChat" type="Button" parent="Chat/Stack/Header"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "收起"
+
+[node name="Divider" type="ColorRect" parent="Chat/Stack"]
+layout_mode = 2
+custom_minimum_size = Vector2(0, 1)
+mouse_filter = 2
+color = Color(0.86, 0.76, 0.67, 1)
+
+[node name="Conversation" type="VBoxContainer" parent="Chat/Stack"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_vertical = 3
+theme_override_constants/separation = 10
+
+[node name="EmptyChat" type="Label" parent="Chat/Stack/Conversation"]
+layout_mode = 2
+text = "连接 MaiBot 后即可聊天。"
+unique_name_in_owner = true
+size_flags_vertical = 3
+horizontal_alignment = 1
+vertical_alignment = 1
+theme_override_colors/font_color = Color(0.43, 0.33, 0.26, 1)
+
+[node name="HistoryScroll" type="ScrollContainer" parent="Chat/Stack/Conversation"]
+unique_name_in_owner = true
+layout_mode = 2
+visible = false
+size_flags_vertical = 3
+horizontal_scroll_mode = 0
+follow_focus = true
+
+[node name="MessageLog" type="VBoxContainer" parent="Chat/Stack/Conversation/HistoryScroll"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+theme_override_constants/separation = 7
+
+[node name="Activity" type="Label" parent="Chat/Stack/Conversation"]
+layout_mode = 2
+text = ""
+unique_name_in_owner = true
+visible = false
+theme_override_colors/font_color = Color(0.43, 0.33, 0.26, 1)
+theme_override_font_sizes/font_size = 14
+text_overrun_behavior = 3
+
+[node name="ComposerRow" type="HBoxContainer" parent="Chat/Stack/Conversation"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Composer" type="LineEdit" parent="Chat/Stack/Conversation/ComposerRow"]
+unique_name_in_owner = true
+layout_mode = 2
+placeholder_text = "输入消息，Enter 发送"
+max_length = 10000
+size_flags_horizontal = 3
+
+[node name="Send" type="Button" parent="Chat/Stack/Conversation/ComposerRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "发送"
+theme_type_variation = &"SendButton"
+
+[node name="ConnectionSettings" type="VBoxContainer" parent="Chat/Stack"]
+unique_name_in_owner = true
+layout_mode = 2
+visible = false
+size_flags_vertical = 3
+theme_override_constants/separation = 7
+
+[node name="AddressLabel" type="Label" parent="Chat/Stack/ConnectionSettings"]
+layout_mode = 2
+text = "WebUI 地址"
+theme_override_font_sizes/font_size = 14
+
+[node name="Address" type="LineEdit" parent="Chat/Stack/ConnectionSettings"]
+unique_name_in_owner = true
+layout_mode = 2
+placeholder_text = "http://127.0.0.1:8001"
+max_length = 4096
+
+[node name="PasswordLabel" type="Label" parent="Chat/Stack/ConnectionSettings"]
+layout_mode = 2
+text = "WebUI 密码"
+theme_override_font_sizes/font_size = 14
+
+[node name="LoginRow" type="HBoxContainer" parent="Chat/Stack/ConnectionSettings"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="Password" type="LineEdit" parent="Chat/Stack/ConnectionSettings/LoginRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+secret = true
+max_length = 4096
+placeholder_text = "输入密码"
+
+[node name="Login" type="Button" parent="Chat/Stack/ConnectionSettings/LoginRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "登录"
+
+[node name="BotLabel" type="Label" parent="Chat/Stack/ConnectionSettings"]
+layout_mode = 2
+text = "机器人"
+theme_override_font_sizes/font_size = 14
+
+[node name="ConnectRow" type="HBoxContainer" parent="Chat/Stack/ConnectionSettings"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="BotPicker" type="OptionButton" parent="Chat/Stack/ConnectionSettings/ConnectRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+fit_to_longest_item = false
+text_overrun_behavior = 3
+
+[node name="Connect" type="Button" parent="Chat/Stack/ConnectionSettings/ConnectRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "连接"
+theme_type_variation = &"SendButton"
+
+[node name="BackToChat" type="Button" parent="Chat/Stack/ConnectionSettings/ConnectRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "返回"
+
+[node name="AppearanceDivider" type="ColorRect" parent="Chat/Stack/ConnectionSettings"]
+layout_mode = 2
+custom_minimum_size = Vector2(0, 1)
+mouse_filter = 2
+color = Color(0.86, 0.76, 0.67, 1)
+
+[node name="SkinRow" type="HBoxContainer" parent="Chat/Stack/ConnectionSettings"]
+layout_mode = 2
+theme_override_constants/separation = 12
+
+[node name="SkinLabel" type="Label" parent="Chat/Stack/ConnectionSettings/SkinRow"]
+layout_mode = 2
+size_flags_horizontal = 3
+text = "桌宠皮肤"
+
+[node name="SkinChoice" type="OptionButton" parent="Chat/Stack/ConnectionSettings/SkinRow"]
+unique_name_in_owner = true
+layout_mode = 2
+
+[node name="Feedback" type="Label" parent="Chat/Stack"]
+layout_mode = 2
+text = ""
+unique_name_in_owner = true
+visible = false
+theme_override_font_sizes/font_size = 14
+theme_override_colors/font_color = Color(0.55, 0.23, 0.16, 1)
+text_overrun_behavior = 3
+
+[node name="Peek" type="Button" parent="."]
+unique_name_in_owner = true
+layout_mode = 1
+text = ""
+visible = false
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = -177.0
+offset_top = -251.0
+offset_right = 177.0
+offset_bottom = -208.0
+text_overrun_behavior = 3
+
+[node name="ChatTipAnchor" type="Control" parent="."]
+layout_mode = 1
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_top = -218.0
+offset_bottom = -218.0
+mouse_filter = 2
+
+[node name="Tail" type="Node2D" parent="ChatTipAnchor"]
+
+[node name="Fill" type="Polygon2D" parent="ChatTipAnchor/Tail"]
+color = Color(1, 0.972549, 0.929412, 1)
+polygon = PackedVector2Array(-12, -2, 12, -2, 0, 11)
+
+[node name="Outline" type="Line2D" parent="ChatTipAnchor/Tail"]
+points = PackedVector2Array(-11, 0, 0, 11, 11, 0)
+width = 1.0
+default_color = Color(0.380392, 0.266667, 0.207843, 1)
+antialiased = true
+
+[node name="PeekTipAnchor" type="Control" parent="."]
+layout_mode = 1
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_top = -208.0
+offset_bottom = -208.0
+mouse_filter = 2
+
+[node name="Tail" type="Node2D" parent="PeekTipAnchor"]
+
+[node name="Fill" type="Polygon2D" parent="PeekTipAnchor/Tail"]
+color = Color(0.964706, 0.909804, 0.835294, 1)
+polygon = PackedVector2Array(-12, -2, 12, -2, 0, 11)
+
+[node name="Outline" type="Line2D" parent="PeekTipAnchor/Tail"]
+points = PackedVector2Array(-11, 0, 0, 11, 11, 0)
+width = 1.0
+default_color = Color(0.72549, 0.568627, 0.439216, 1)
+antialiased = true
+
+[node name="PetAnchor" type="Control" parent="."]
+layout_mode = 1
+anchor_left = 0.5
+anchor_right = 0.5
+anchor_top = 1.0
+anchor_bottom = 1.0
+offset_top = -18.0
+offset_bottom = -18.0
+mouse_filter = 2
+
+[node name="Pet" instance=ExtResource("3") parent="PetAnchor"]
+unique_name_in_owner = true
+
+scale = Vector2(1.68, 1.68)
+
+[node name="WindowControls" type="VBoxContainer" parent="."]
+layout_mode = 1
+anchor_left = 0.5
+anchor_top = 1.0
+anchor_right = 0.5
+anchor_bottom = 1.0
+offset_left = 130.0
+offset_top = -164.0
+offset_right = 178.0
+offset_bottom = -28.0
+theme_override_constants/separation = 7
+
+[node name="WindowDragButton" type="Button" parent="WindowControls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(41, 41)
+layout_mode = 2
+focus_mode = 0
+mouse_default_cursor_shape = 13
+tooltip_text = "拖动窗口"
+accessibility_name = "拖动窗口"
+icon = ExtResource("4")
+icon_alignment = 1
+
+[node name="WindowSizeButton" type="Button" parent="WindowControls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(41, 41)
+layout_mode = 2
+tooltip_text = "最大化窗口"
+accessibility_name = "最大化窗口"
+icon = ExtResource("5")
+icon_alignment = 1
+
+[node name="WindowCloseButton" type="Button" parent="WindowControls"]
+unique_name_in_owner = true
+custom_minimum_size = Vector2(41, 41)
+layout_mode = 2
+tooltip_text = "关闭窗口"
+accessibility_name = "关闭窗口"
+icon = ExtResource("6")
+icon_alignment = 1

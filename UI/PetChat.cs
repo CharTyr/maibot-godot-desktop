@@ -1,0 +1,538 @@
+using System;
+using System.Collections.Concurrent;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
+using System.Net.Http;
+using System.Text.Json;
+using System.Threading;
+using System.Threading.Tasks;
+using global::Godot;
+using MaiBot.Connection.DesktopPet;
+using MaiBot.Connection.Host;
+
+namespace MaiBot.Godot.UI;
+
+public partial class PetChat : PanelContainer
+{
+	private const string Preferences = "user://connection.cfg";
+	private readonly ConcurrentQueue<Action> _updates = new();
+	private readonly CancellationTokenSource _lifetime = new();
+	private readonly ConfigFile _preferences = new();
+	private readonly List<ChatMessage> _messages = new();
+	private IReadOnlyList<BotInstance> _bots = Array.Empty<BotInstance>();
+	private MaiBotHostClient? _host;
+	private DesktopPetConnection? _connection;
+	private CancellationTokenSource? _session;
+	private string _clientId = "";
+	private string _conversation = "";
+	private bool _ready;
+	private bool _sending;
+	private bool _loggingIn;
+	private Tween? _speech;
+
+	private Control _conversationPage = null!;
+	private Control _settingsPage = null!;
+	private LineEdit _address = null!;
+	private LineEdit _password = null!;
+	private OptionButton _botPicker = null!;
+	private Button _login = null!;
+	private Button _connect = null!;
+	private Button _send = null!;
+	private LineEdit _composer = null!;
+	private Label _status = null!;
+	private Label _error = null!;
+	private Label _empty = null!;
+	private Label _activity = null!;
+	private ScrollContainer _scroll = null!;
+	private VBoxContainer _log = null!;
+
+	private sealed record ChatMessage(string Id, string Text, bool Mine);
+
+	public event Action<bool, bool>? ConversationChanged;
+	public event Action<string>? PreviewChanged;
+
+	public override void _Ready()
+	{
+		_conversationPage = GetNode<Control>("%Conversation");
+		_settingsPage = GetNode<Control>("%ConnectionSettings");
+		_address = GetNode<LineEdit>("%Address");
+		_password = GetNode<LineEdit>("%Password");
+		_botPicker = GetNode<OptionButton>("%BotPicker");
+		_login = GetNode<Button>("%Login");
+		_connect = GetNode<Button>("%Connect");
+		_send = GetNode<Button>("%Send");
+		_composer = GetNode<LineEdit>("%Composer");
+		_status = GetNode<Label>("%ConnectionStatus");
+		_error = GetNode<Label>("%Feedback");
+		_empty = GetNode<Label>("%EmptyChat");
+		_activity = GetNode<Label>("%Activity");
+		_scroll = GetNode<ScrollContainer>("%HistoryScroll");
+		_log = GetNode<VBoxContainer>("%MessageLog");
+
+		_preferences.Load(Preferences);
+		_address.Text = _preferences.GetValue("host", "address", "http://127.0.0.1:8001").AsString();
+		_clientId = _preferences.GetValue("host", "client_id", "").AsString();
+		if (!Guid.TryParseExact(_clientId, "N", out _))
+			_clientId = Guid.NewGuid().ToString("N");
+
+		_login.Pressed += Login;
+		_password.TextSubmitted += _ => Login();
+		_connect.Pressed += ConnectOrDisconnect;
+		_botPicker.ItemSelected += _ => UpdateControls();
+		_address.TextChanged += _ => UpdateControls();
+		_send.Pressed += SendMessage;
+		_composer.TextSubmitted += _ => SendMessage();
+		_composer.TextChanged += _ => UpdateControls();
+		GetNode<Button>("%SetupShortcut").Pressed += ShowSettings;
+		GetNode<Button>("%BackToChat").Pressed += ShowConversation;
+		GetNode<Button>("%CollapseChat").Pressed += Hide;
+		UpdateControls();
+	}
+
+	public override void _Process(double delta)
+	{
+		while (_updates.TryDequeue(out var update))
+			update();
+	}
+
+	public override void _ExitTree()
+	{
+		_lifetime.Cancel();
+		_session?.Cancel();
+		_speech?.Kill();
+		_host?.Dispose();
+	}
+
+	public void ShowSettings()
+	{
+		Show();
+		_conversationPage.Hide();
+		_settingsPage.Show();
+		_error.Hide();
+	}
+
+	public void ShowConversation()
+	{
+		Show();
+		_settingsPage.Hide();
+		_conversationPage.Show();
+		_error.Hide();
+		if (_ready)
+			_composer.GrabFocus();
+	}
+
+	public async void NotifyClick()
+	{
+		if (!_ready || _connection is null || _session is null)
+			return;
+		try
+		{
+			await _connection.NotifyClickAsync(_session.Token);
+		}
+		catch (Exception exception) when (IsConnectionFailure(exception))
+		{
+			// A click is transient; the connection loop handles a broken socket.
+		}
+	}
+
+	private async void Login()
+	{
+		if (_loggingIn || _session is not null)
+			return;
+		_loggingIn = true;
+		_bots = Array.Empty<BotInstance>();
+		_botPicker.Clear();
+		UpdateControls();
+		_error.Hide();
+		var password = _password.Text;
+		_password.Clear();
+
+		try
+		{
+			var address = _address.Text.Trim();
+			if (_host is null || _host.Address.AbsoluteUri.TrimEnd('/') != address.TrimEnd('/'))
+			{
+				_host?.Dispose();
+				_host = null;
+				_host = new MaiBotHostClient(address);
+			}
+			_address.Text = _host.Address.AbsoluteUri.TrimEnd('/');
+			_bots = await _host.LoginAsync(password, _lifetime.Token);
+			var selected = -1;
+			var previous = _preferences.GetValue("host", "bot", "").AsString();
+			for (var index = 0; index < _bots.Count; index++)
+			{
+				var bot = _bots[index];
+				var running = bot.Status == "running";
+				_botPicker.AddItem(running ? bot.Name : $"{bot.Name}（未运行）");
+				_botPicker.SetItemDisabled(index, !running);
+				if (running && (selected < 0 || bot.Id == previous))
+					selected = index;
+			}
+			_botPicker.Select(selected);
+			if (selected < 0)
+				ShowError("没有可连接的 Bot。请在 MaiBot 宿主中启动 Bot。");
+			_preferences.SetValue("host", "address", _address.Text);
+			_preferences.SetValue("host", "client_id", _clientId);
+			_preferences.Save(Preferences);
+		}
+		catch (Exception exception) when (IsConnectionFailure(exception) || exception is ArgumentException)
+		{
+			if (!_lifetime.IsCancellationRequested)
+				ShowError(DisplayError(exception));
+		}
+		finally
+		{
+			_loggingIn = false;
+			if (!_lifetime.IsCancellationRequested)
+				UpdateControls();
+		}
+	}
+
+	private void ConnectOrDisconnect()
+	{
+		if (_session is not null)
+		{
+			_session.Cancel();
+			UpdateStatus(PetConnectionState.Connecting, "正在断开");
+			return;
+		}
+		if (_host is null || !HasSelectedBot())
+			return;
+
+		var bot = _bots[_botPicker.Selected];
+		var key = _host.Address.AbsoluteUri + bot.Id;
+		if (_conversation != key)
+		{
+			_conversation = key;
+			_messages.Clear();
+			RenderHistory();
+			PreviewChanged?.Invoke("");
+		}
+		_preferences.SetValue("host", "bot", bot.Id);
+		_preferences.Save(Preferences);
+		_connection = new DesktopPetConnection(_host, bot, _clientId);
+		_session = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
+		ShowConversation();
+		UpdateControls();
+		ObserveConnection(_connection, _session);
+	}
+
+	private async void ObserveConnection(DesktopPetConnection connection, CancellationTokenSource session)
+	{
+		try
+		{
+			await connection.RunAsync((state, detail) => _updates.Enqueue(() =>
+			{
+				if (!session.IsCancellationRequested && _session == session)
+					UpdateStatus(state, detail);
+			}), DispatchAsync, session.Token);
+		}
+		catch (Exception exception) when (IsConnectionFailure(exception))
+		{
+			if (!_lifetime.IsCancellationRequested)
+				ShowError(DisplayError(exception));
+		}
+		finally
+		{
+			if (_lifetime.IsCancellationRequested)
+				session.Dispose();
+			else
+				_updates.Enqueue(() => FinishConnection(session));
+		}
+	}
+
+	private void FinishConnection(CancellationTokenSource session)
+	{
+		if (_session == session)
+		{
+			_session = null;
+			_connection = null;
+			_ready = false;
+			ClearActivity();
+			UpdateControls();
+			if (session.IsCancellationRequested)
+				_status.Text = "未连接";
+		}
+		session.Dispose();
+	}
+
+	private void UpdateStatus(PetConnectionState state, string detail)
+	{
+		_ready = state == PetConnectionState.Ready;
+		_status.Text = state switch
+		{
+			PetConnectionState.Ready => "已连接",
+			PetConnectionState.Connecting => detail == "正在断开" ? detail : "连接中",
+			PetConnectionState.Reconnecting => "重连中",
+			PetConnectionState.LoginRequired => "需登录",
+			_ => "连接失败"
+		};
+		_status.TooltipText = detail;
+		if (_ready)
+		{
+			_error.Hide();
+			RefreshHistory();
+		}
+		else
+		{
+			ClearActivity();
+			if (state != PetConnectionState.Connecting)
+				ShowError(detail);
+		}
+		UpdateControls();
+	}
+
+	private async void RefreshHistory()
+	{
+		if (_connection is null || _session is null)
+			return;
+		try
+		{
+			await _connection.RequestHistoryAsync(_session.Token);
+		}
+		catch (Exception exception) when (IsConnectionFailure(exception))
+		{
+			if (_ready && !_lifetime.IsCancellationRequested)
+				ShowError("聊天记录同步失败。");
+		}
+	}
+
+	private async void SendMessage()
+	{
+		var text = _composer.Text.Trim();
+		if (text.Length == 0 || !_ready || _sending || _connection is null || _session is null)
+			return;
+		var session = _session;
+		var connection = _connection;
+		var conversation = _conversation;
+		var draft = new ChatMessage("", text, true);
+		_sending = true;
+		_error.Hide();
+		_composer.Clear();
+		_messages.Add(draft);
+		RenderHistory();
+		UpdateControls();
+
+		try
+		{
+			var receipt = await connection.SendChatAsync(text, session.Token);
+			if (_conversation != conversation || _lifetime.IsCancellationRequested)
+				return;
+			var index = _messages.IndexOf(draft);
+			if (index >= 0)
+			{
+				if (_messages.Any(message => message.Id == receipt.MessageId))
+					_messages.RemoveAt(index);
+				else
+					_messages[index] = draft with { Id = receipt.MessageId };
+			}
+		}
+		catch (Exception exception) when (IsConnectionFailure(exception))
+		{
+			if (!_lifetime.IsCancellationRequested && _conversation == conversation)
+			{
+				_messages.Remove(draft);
+				if (_composer.Text.Length == 0)
+					_composer.Text = text;
+				ShowError($"发送未确认。{DisplayError(exception)}");
+			}
+		}
+		finally
+		{
+			_sending = false;
+			if (!_lifetime.IsCancellationRequested)
+			{
+				RenderHistory();
+				UpdateControls();
+			}
+		}
+	}
+
+	private Task<string?> DispatchAsync(JsonElement message, CancellationToken cancellationToken)
+	{
+		var acknowledgement = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+		_updates.Enqueue(() =>
+		{
+			if (cancellationToken.IsCancellationRequested)
+			{
+				acknowledgement.TrySetCanceled(cancellationToken);
+				return;
+			}
+			try
+			{
+				acknowledgement.TrySetResult(HandleCommand(message));
+			}
+			catch (Exception exception)
+			{
+				acknowledgement.TrySetResult("Godot 桌宠处理指令失败：" + exception.Message);
+			}
+		});
+		return acknowledgement.Task;
+	}
+
+	private string? HandleCommand(JsonElement message)
+	{
+		switch (ReadText(message, "type"))
+		{
+			case "thinking":
+				_speech?.Kill();
+				_activity.Text = "麦麦正在思考";
+				_activity.Show();
+				ConversationChanged?.Invoke(true, false);
+				break;
+			case "thinking_caption":
+				var caption = ReadText(message, "text");
+				_activity.Text = caption;
+				_activity.Visible = caption.Length > 0;
+				break;
+			case "idle":
+				ClearActivity();
+				break;
+			case "reply":
+			case "notice":
+				var text = ReadParts(message);
+				if (text.Length == 0)
+					return "消息中没有可显示的内容。";
+				var id = ReadText(message, "message_id");
+				if (id.Length == 0 || !_messages.Any(row => row.Id == id))
+					_messages.Add(new ChatMessage(id, text, false));
+				PreviewChanged?.Invoke(text);
+				_activity.Hide();
+				_speech?.Kill();
+				ConversationChanged?.Invoke(false, true);
+				_speech = CreateTween();
+				_speech.TweenInterval(Math.Clamp(text.Length * 0.06, 1.2, 5));
+				_speech.TweenCallback(Callable.From(() => ConversationChanged?.Invoke(false, false)));
+				RenderHistory();
+				break;
+			case "history":
+				MergeHistory(message);
+				break;
+			case "show":
+				GetWindow().Show();
+				break;
+			case "skin":
+			case "screen_state":
+			case "exploration_state":
+			case "buttons":
+				break;
+			default:
+				return "这个 Godot 客户端当前不支持此指令。";
+		}
+		return null;
+	}
+
+	private void MergeHistory(JsonElement message)
+	{
+		var error = ReadText(message, "error");
+		if (error.Length > 0)
+		{
+			ShowError(error);
+			return;
+		}
+		if (!message.TryGetProperty("items", out var items) || items.ValueKind != JsonValueKind.Array)
+			return;
+
+		var history = new List<ChatMessage>();
+		var seen = new HashSet<string>();
+		foreach (var item in items.EnumerateArray())
+		{
+			var id = ReadText(item, "id");
+			var text = ReadParts(item);
+			if (id.Length > 0 && text.Length > 0 && seen.Add(id))
+				history.Add(new ChatMessage(id, text, ReadText(item, "who") == "me"));
+		}
+		history.AddRange(_messages.Where(row => !seen.Contains(row.Id)));
+		_messages.Clear();
+		_messages.AddRange(history);
+		RenderHistory();
+	}
+
+	private void RenderHistory()
+	{
+		foreach (var child in _log.GetChildren())
+		{
+			_log.RemoveChild(child);
+			child.QueueFree();
+		}
+		if (_messages.Count > 160)
+			_messages.RemoveRange(0, _messages.Count - 160);
+		_empty.Visible = _messages.Count == 0;
+		_scroll.Visible = _messages.Count > 0;
+		foreach (var message in _messages)
+		{
+			var row = new HBoxContainer
+			{
+				Alignment = message.Mine ? BoxContainer.AlignmentMode.End : BoxContainer.AlignmentMode.Begin
+			};
+			var bubble = new PanelContainer();
+			bubble.AddThemeStyleboxOverride("panel", PetPalette.Box(message.Mine ? "#f5dcc1" : "#f7ede0", "#d7bfa5", 14, 12, 8));
+			var label = new Label { Text = message.Text, AutowrapMode = TextServer.AutowrapMode.WordSmart };
+			var fontSize = GetThemeDefaultFontSize();
+			var font = GetThemeDefaultFont();
+			var width = message.Text.Split('\n').Max(line => font.GetStringSize(line, fontSize: fontSize).X);
+			label.CustomMinimumSize = new Vector2(Math.Clamp(width + 2, 29, 305), 0);
+			bubble.AddChild(label);
+			row.AddChild(bubble);
+			_log.AddChild(row);
+		}
+		_scroll.SetDeferred(ScrollContainer.PropertyName.ScrollVertical, int.MaxValue);
+	}
+
+	private void ClearActivity()
+	{
+		_speech?.Kill();
+		_activity.Hide();
+		ConversationChanged?.Invoke(false, false);
+	}
+
+	private bool HasSelectedBot() =>
+		_host is not null && _address.Text.Trim().TrimEnd('/') == _host.Address.AbsoluteUri.TrimEnd('/') &&
+		_botPicker.Selected >= 0 && _botPicker.Selected < _bots.Count && _bots[_botPicker.Selected].Status == "running";
+
+	private void UpdateControls()
+	{
+		_address.Editable = !_loggingIn && _session is null;
+		_password.Editable = _address.Editable;
+		_login.Disabled = !_address.Editable;
+		_login.Text = _loggingIn ? "登录中…" : "登录";
+		_botPicker.Disabled = _bots.Count == 0 || _loggingIn || _session is not null;
+		_connect.Disabled = _session is null && !HasSelectedBot();
+		_connect.Text = _session is null ? "连接" : "断开";
+		_composer.Editable = _ready;
+		_send.Disabled = !_ready || _sending || string.IsNullOrWhiteSpace(_composer.Text);
+		_send.Text = _sending ? "发送中" : "发送";
+		_empty.Text = _ready ? "发一条消息，和麦麦聊聊。" : "连接 MaiBot 后即可聊天。";
+	}
+
+	private void ShowError(string message)
+	{
+		_error.Text = message.Length > 220 ? message[..220] + "…" : message;
+		_error.TooltipText = message;
+		_error.Show();
+	}
+
+	private static string ReadParts(JsonElement message) =>
+		message.TryGetProperty("parts", out var parts) && parts.ValueKind == JsonValueKind.Array
+			? string.Concat(parts.EnumerateArray().Select(part => ReadText(part, "kind") switch
+			{
+				"text" => ReadText(part, "text"),
+				"image" => "[图片]",
+				_ => ""
+			}))
+			: "";
+
+	private static string ReadText(JsonElement node, string key) =>
+		node.ValueKind == JsonValueKind.Object && node.TryGetProperty(key, out var value) &&
+		value.ValueKind == JsonValueKind.String ? value.GetString() ?? "" : "";
+
+	private static bool IsConnectionFailure(Exception exception) => exception is HttpRequestException or
+		System.Net.WebSockets.WebSocketException or UnauthorizedAccessException or OperationCanceledException or
+		IOException or JsonException or InvalidOperationException;
+
+	private static string DisplayError(Exception exception) => exception is OperationCanceledException
+		? "请求超时或连接已断开。"
+		: exception.Message;
+}

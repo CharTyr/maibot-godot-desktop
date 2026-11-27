@@ -1,0 +1,77 @@
+[gd_scene load_steps=9 format=3]
+
+[ext_resource type="Script" path="res://Pet/Builtin/BuiltinPet.cs" id="2"]
+[ext_resource type="Texture2D" path="res://Pet/Builtin/Art/Tail.svg" id="3"]
+[ext_resource type="Texture2D" path="res://Pet/Builtin/Art/Stem.svg" id="4"]
+[ext_resource type="Texture2D" path="res://Pet/Builtin/Art/Leaves.svg" id="5"]
+[ext_resource type="Texture2D" path="res://Pet/Builtin/Art/Body.svg" id="6"]
+[ext_resource type="Texture2D" path="res://Pet/Builtin/Art/Eye.svg" id="7"]
+[ext_resource type="Texture2D" path="res://Pet/Builtin/Art/Pupil.svg" id="8"]
+[ext_resource type="Texture2D" path="res://Pet/Builtin/Art/Mouth.svg" id="9"]
+
+[node name="BuiltinPet" type="Node2D"]
+
+[node name="Skin" type="Node2D" parent="."]
+position = Vector2(-75, -107)
+scale = Vector2(0.71428573, 0.71428573)
+script = ExtResource("2")
+
+[node name="Float" type="Node2D" parent="Skin"]
+
+[node name="Pose" type="Node2D" parent="Skin/Float"]
+unique_name_in_owner = true
+position = Vector2(120, 141)
+
+[node name="Art" type="Node2D" parent="Skin/Float/Pose"]
+position = Vector2(-120, -141)
+
+[node name="Tail" type="Sprite2D" parent="Skin/Float/Pose/Art"]
+unique_name_in_owner = true
+position = Vector2(44, 95)
+texture = ExtResource("3")
+
+[node name="Sprout" type="Node2D" parent="Skin/Float/Pose/Art"]
+unique_name_in_owner = true
+position = Vector2(146, 46)
+
+[node name="Stem" type="Sprite2D" parent="Skin/Float/Pose/Art/Sprout"]
+position = Vector2(0, -12)
+texture = ExtResource("4")
+
+[node name="Leaves" type="Node2D" parent="Skin/Float/Pose/Art/Sprout"]
+unique_name_in_owner = true
+position = Vector2(0, -26)
+
+[node name="Texture" type="Sprite2D" parent="Skin/Float/Pose/Art/Sprout/Leaves"]
+position = Vector2(0, -2)
+texture = ExtResource("5")
+
+[node name="Body" type="Sprite2D" parent="Skin/Float/Pose/Art"]
+texture = ExtResource("6")
+centered = false
+
+[node name="LeftEye" type="Sprite2D" parent="Skin/Float/Pose/Art"]
+unique_name_in_owner = true
+position = Vector2(135, 85)
+texture = ExtResource("7")
+
+[node name="Pupil" type="Sprite2D" parent="Skin/Float/Pose/Art/LeftEye"]
+texture = ExtResource("8")
+
+[node name="RightEye" type="Sprite2D" parent="Skin/Float/Pose/Art"]
+unique_name_in_owner = true
+position = Vector2(177.5, 85)
+texture = ExtResource("7")
+
+[node name="Pupil" type="Sprite2D" parent="Skin/Float/Pose/Art/RightEye"]
+texture = ExtResource("8")
+
+[node name="Mouth" type="Sprite2D" parent="Skin/Float/Pose/Art"]
+unique_name_in_owner = true
+position = Vector2(157.3, 102)
+texture = ExtResource("9")
+centered = false
+offset = Vector2(-11.3, -2)
+
+[node name="BlinkTimer" type="Timer" parent="Skin"]
+one_shot = true

@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="210" height="150" viewBox="0 0 210 150">
+  <defs>
+    <clipPath id="body">
+      <path d="M39 96C39 68 72 48 128 44C174 41 201 64 201 93C201 124 172 141 127 141C74 141 39 124 39 96Z"/>
+    </clipPath>
+  </defs>
+  <path d="M39 96C39 68 72 48 128 44C174 41 201 64 201 93C201 124 172 141 127 141C74 141 39 124 39 96Z" fill="#ec9341"/>
+  <path d="M20 99L215 101.5V150H20Z" fill="#f4e0c6" clip-path="url(#body)"/>
+  <path d="M39 96C39 68 72 48 128 44C174 41 201 64 201 93C201 124 172 141 127 141C74 141 39 124 39 96Z" fill="none" stroke="#1d1d1b" stroke-width="1.9"/>
+</svg>

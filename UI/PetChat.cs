@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net.Http;
+using System.Security.Cryptography;
 using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
@@ -17,6 +18,7 @@ namespace MaiBot.Godot.UI;
 public partial class PetChat : PanelContainer
 {
 	private const string Preferences = "user://connection.cfg";
+	private const string SavedSession = "protected_session";
 	private readonly ConcurrentQueue<Action> _updates = new();
 	private readonly CancellationTokenSource _lifetime = new();
 	private readonly ConfigFile _preferences = new();
@@ -32,6 +34,7 @@ public partial class PetChat : PanelContainer
 	private bool _remoteScreenEnabled;
 	private bool _readingScreen;
 	private bool _ready;
+	private bool _signedIn;
 	private bool _sending;
 	private bool _loggingIn;
 	private Tween? _speech;
@@ -40,6 +43,7 @@ public partial class PetChat : PanelContainer
 	private Control _settingsPage = null!;
 	private LineEdit _address = null!;
 	private LineEdit _password = null!;
+	private CheckBox _rememberLogin = null!;
 	private OptionButton _botPicker = null!;
 	private Button _login = null!;
 	private Button _connect = null!;
@@ -66,6 +70,7 @@ public partial class PetChat : PanelContainer
 		_settingsPage = GetNode<Control>("%ConnectionSettings");
 		_address = GetNode<LineEdit>("%Address");
 		_password = GetNode<LineEdit>("%Password");
+		_rememberLogin = GetNode<CheckBox>("%RememberLogin");
 		_botPicker = GetNode<OptionButton>("%BotPicker");
 		_login = GetNode<Button>("%Login");
 		_connect = GetNode<Button>("%Connect");
@@ -87,7 +92,11 @@ public partial class PetChat : PanelContainer
 		if (!Guid.TryParseExact(_clientId, "N", out _))
 			_clientId = Guid.NewGuid().ToString("N");
 
-		_login.Pressed += Login;
+		_rememberLogin.Visible = OperatingSystem.IsWindows();
+		_rememberLogin.SetPressedNoSignal(_rememberLogin.Visible &&
+			_preferences.GetValue("host", "remember_login", true).AsBool());
+		_rememberLogin.Toggled += SetRememberLogin;
+		_login.Pressed += () => Login();
 		_password.TextSubmitted += _ => Login();
 		_connect.Pressed += ConnectOrDisconnect;
 		_screenRead.Toggled += SetScreenReadPermission;
@@ -101,6 +110,8 @@ public partial class PetChat : PanelContainer
 		GetNode<Button>("%BackToChat").Pressed += ShowConversation;
 		GetNode<Button>("%CollapseChat").Pressed += Hide;
 		UpdateControls();
+		if (_rememberLogin.ButtonPressed && _preferences.HasSectionKey("host", SavedSession))
+			Login(restoreSession: true);
 	}
 
 	public override void _Process(double delta)
@@ -149,11 +160,12 @@ public partial class PetChat : PanelContainer
 		}
 	}
 
-	private async void Login()
+	private async void Login(bool restoreSession = false)
 	{
 		if (_loggingIn || _session is not null)
 			return;
 		_loggingIn = true;
+		_signedIn = false;
 		_bots = Array.Empty<BotInstance>();
 		_botPicker.Clear();
 		UpdateControls();
@@ -171,7 +183,20 @@ public partial class PetChat : PanelContainer
 				_host = new MaiBotHostClient(address);
 			}
 			_address.Text = _host.Address.AbsoluteUri.TrimEnd('/');
+			if (restoreSession && OperatingSystem.IsWindows())
+			{
+				var encrypted = _preferences.GetValue("host", SavedSession, "").AsString();
+				if (WindowsSessionCache.Unprotect(encrypted, _host.Address) is not { } session ||
+					!_host.TryRestoreSessionCookie(session))
+					throw new UnauthorizedAccessException("WebUI 会话已失效，请重新输入密码。");
+			}
 			_bots = await _host.LoginAsync(password, _lifetime.Token);
+			if (_lifetime.IsCancellationRequested)
+				return;
+			_signedIn = true;
+			_password.PlaceholderText = "输入密码";
+			_status.Text = "已登录";
+			_status.TooltipText = "";
 			var selected = -1;
 			var previous = _preferences.GetValue("host", "bot", "").AsString();
 			for (var index = 0; index < _bots.Count; index++)
@@ -188,12 +213,26 @@ public partial class PetChat : PanelContainer
 				ShowError("没有可连接的 Bot。请在 MaiBot 宿主中启动 Bot。");
 			_preferences.SetValue("host", "address", _address.Text);
 			_preferences.SetValue("host", "client_id", _clientId);
-			_preferences.Save(Preferences);
+			SaveLoginPreferences();
+		}
+		catch (UnauthorizedAccessException) when (restoreSession && !_lifetime.IsCancellationRequested)
+		{
+			_password.PlaceholderText = "请重新输入密码";
+			UpdateStatus(PetConnectionState.LoginRequired, "WebUI 会话已失效，请重新输入密码。", showFeedback: false);
 		}
 		catch (Exception exception) when (IsConnectionFailure(exception) || exception is ArgumentException)
 		{
-			if (!_lifetime.IsCancellationRequested)
+			if (_lifetime.IsCancellationRequested)
+				return;
+			if (restoreSession)
+			{
+				_status.Text = "未恢复登录";
+				_status.TooltipText = DisplayError(exception);
+			}
+			else
+			{
 				ShowError(DisplayError(exception));
+			}
 		}
 		finally
 		{
@@ -201,6 +240,42 @@ public partial class PetChat : PanelContainer
 			if (!_lifetime.IsCancellationRequested)
 				UpdateControls();
 		}
+	}
+
+	private void SetRememberLogin(bool enabled)
+	{
+		_preferences.SetValue("host", "remember_login", enabled);
+		SaveLoginPreferences();
+	}
+
+	private void SaveLoginPreferences()
+	{
+		if (_preferences.HasSectionKey("host", SavedSession))
+			_preferences.EraseSectionKey("host", SavedSession);
+		if (OperatingSystem.IsWindows() && _signedIn && _rememberLogin.ButtonPressed && _host is { } host &&
+			_preferences.GetValue("host", "address", "").AsString() == host.Address.AbsoluteUri.TrimEnd('/') &&
+			host.GetSessionCookie() is { } session)
+		{
+			try
+			{
+				_preferences.SetValue("host", SavedSession, WindowsSessionCache.Protect(session, host.Address));
+			}
+			catch (CryptographicException)
+			{
+				ShowError("Windows 无法保存登录会话，本次仍可继续连接。");
+			}
+		}
+		if (_preferences.Save(Preferences) != Error.Ok)
+			ShowError("无法保存本地登录设置。");
+	}
+
+	private void ForgetSavedSession()
+	{
+		if (!_preferences.HasSectionKey("host", SavedSession))
+			return;
+		_preferences.EraseSectionKey("host", SavedSession);
+		if (_preferences.Save(Preferences) != Error.Ok)
+			ShowError("无法清除本地登录会话。");
 	}
 
 	private void ConnectOrDisconnect()
@@ -333,8 +408,13 @@ public partial class PetChat : PanelContainer
 		session.Dispose();
 	}
 
-	private void UpdateStatus(PetConnectionState state, string detail)
+	private void UpdateStatus(PetConnectionState state, string detail, bool showFeedback = true)
 	{
+		if (state == PetConnectionState.LoginRequired)
+		{
+			_signedIn = false;
+			ForgetSavedSession();
+		}
 		_ready = state == PetConnectionState.Ready;
 		_status.Text = state switch
 		{
@@ -355,7 +435,7 @@ public partial class PetChat : PanelContainer
 			_remoteScreenEnabled = false;
 			_readingScreen = false;
 			ClearActivity();
-			if (state != PetConnectionState.Connecting)
+			if (showFeedback && state != PetConnectionState.Connecting)
 				ShowError(detail);
 		}
 		UpdateControls();
@@ -609,6 +689,7 @@ public partial class PetChat : PanelContainer
 		_address.Editable = !_loggingIn && _session is null;
 		_password.Editable = _address.Editable;
 		_login.Disabled = !_address.Editable;
+		_rememberLogin.Disabled = _loggingIn;
 		_login.Text = _loggingIn ? "登录中…" : "登录";
 		_botPicker.Disabled = _bots.Count == 0 || _loggingIn || _session is not null;
 		_connect.Disabled = _session is null && !HasSelectedBot();

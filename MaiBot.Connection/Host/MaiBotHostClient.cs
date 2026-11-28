@@ -12,9 +12,12 @@ using System.Threading.Tasks;
 namespace MaiBot.Connection.Host;
 
 public sealed record BotInstance(string Id, string Name, string Status);
+public sealed record WebUiSessionCookie(string Name, string Value, DateTimeOffset ExpiresAt, bool Secure);
 
 public sealed class MaiBotHostClient : IDisposable
 {
+	private const string AuthCheckPath = "api/webui/auth/check";
+	private const string SessionCookiePrefix = "maibot_host_session_";
 	private readonly HttpClient _http;
 	private readonly CookieContainer _cookies = new();
 
@@ -35,9 +38,44 @@ public sealed class MaiBotHostClient : IDisposable
 		};
 	}
 
+	public WebUiSessionCookie? GetSessionCookie()
+	{
+		foreach (Cookie cookie in _cookies.GetCookies(new Uri(Address, AuthCheckPath)))
+		{
+			if (cookie.Name.StartsWith(SessionCookiePrefix, StringComparison.Ordinal) &&
+				cookie.Path == "/" && cookie.Expires != DateTime.MinValue)
+				return new WebUiSessionCookie(cookie.Name, cookie.Value, cookie.Expires.ToUniversalTime(), cookie.Secure);
+		}
+
+		return null;
+	}
+
+	public bool TryRestoreSessionCookie(WebUiSessionCookie session)
+	{
+		if (session.Name?.StartsWith(SessionCookiePrefix, StringComparison.Ordinal) != true ||
+			string.IsNullOrEmpty(session.Value) || session.ExpiresAt <= DateTimeOffset.UtcNow ||
+			(session.Secure && Address.Scheme != Uri.UriSchemeHttps))
+			return false;
+
+		try
+		{
+			_cookies.Add(Address, new Cookie(session.Name, session.Value, "/")
+			{
+				HttpOnly = true,
+				Secure = session.Secure,
+				Expires = session.ExpiresAt.UtcDateTime
+			});
+			return true;
+		}
+		catch (CookieException)
+		{
+			return false;
+		}
+	}
+
 	public async Task<IReadOnlyList<BotInstance>> LoginAsync(string password, CancellationToken cancellationToken)
 	{
-		var check = await RequestAsync(HttpMethod.Get, "api/webui/auth/check", null, null, cancellationToken)
+		var check = await RequestAsync(HttpMethod.Get, AuthCheckPath, null, null, cancellationToken)
 			.ConfigureAwait(false);
 		if (!IsTrue(check, "authenticated"))
 		{

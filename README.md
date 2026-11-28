@@ -7,10 +7,10 @@ A Godot desktop client for MaiBot with a transparent window, a native chat panel
 1. Open the project in Godot 4.7.2 .NET with the .NET 10 SDK. Disable **Embed Game on Next Play** in the Game toolbar before launching.
 2. Enable desktop pet functionality in the MaiBot WebUI and set its mode to **remote**. Start the target Bot.
 3. Open **设置** in the chat panel, enter the MaiBot host WebUI address and password, then **登录**. Select a running Bot and click **连接**. Use HTTPS for a public host.
-4. Type a message and press Enter. The client syncs recent history and receives new replies and thinking updates. Click the character or a reply bubble to open chat. Use **收起** in the panel to collapse it. The skin selector in **设置** switches between **内置麦麦** and **橙芽与小鱼**. Window controls sit beside the character.
+4. Type a message and press Enter. The client syncs recent history and receives new replies and thinking updates. Click the character or a reply bubble to open chat. Use **收起** in the panel to collapse it. The skin selector in **设置** switches between **内置麦麦** and **橙芽与小鱼**. Drag and close controls sit beside the character. Use **始终最前** in settings to keep the pet above other windows.
 5. Open MaiBot.Godot.sln in Rider or build both assemblies with dotnet build MaiBot.Godot.sln.
 
-The client stores the host address, Bot ID, and desktop client ID in local settings. WebUI authentication cookies are held in memory.
+The client stores the host address, Bot ID, and desktop client ID in local settings. On Windows, **记住** lets the client restore the WebUI session on restart. The session cookie is encrypted for the current Windows user and MaiBot host address. Session expiry or revocation requires signing in again.
 
 On Windows, enable **允许读取桌面** in the MaiBot WebUI and **允许读取主屏** in the client settings to allow one-time primary-screen captures. The local permission applies to the selected Bot for the current run. After reconnecting with that permission, use **读一次** in settings or ask MaiBot to look at the desktop.
 

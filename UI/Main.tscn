@@ -1,12 +1,11 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=6 format=3]
 
 [ext_resource type="Script" path="res://UI/Main.cs" id="1"]
 [ext_resource type="Script" path="res://UI/PetChat.cs" id="2"]
 [ext_resource type="PackedScene" path="res://Pet/PetActor2D.tscn" id="3"]
 
 [ext_resource type="Texture2D" path="res://UI/Icons/Move.svg" id="4"]
-[ext_resource type="Texture2D" path="res://UI/Icons/Maximize.svg" id="5"]
-[ext_resource type="Texture2D" path="res://UI/Icons/Close.svg" id="6"]
+[ext_resource type="Texture2D" path="res://UI/Icons/Close.svg" id="5"]
 
 [node name="Main" type="Control"]
 layout_mode = 3
@@ -128,7 +127,7 @@ unique_name_in_owner = true
 layout_mode = 2
 visible = false
 size_flags_vertical = 3
-theme_override_constants/separation = 7
+theme_override_constants/separation = 5
 
 [node name="AddressLabel" type="Label" parent="Chat/Stack/ConnectionSettings"]
 layout_mode = 2
@@ -157,6 +156,12 @@ size_flags_horizontal = 3
 secret = true
 max_length = 4096
 placeholder_text = "输入密码"
+
+[node name="RememberLogin" type="CheckBox" parent="Chat/Stack/ConnectionSettings/LoginRow"]
+unique_name_in_owner = true
+layout_mode = 2
+text = "记住"
+accessibility_name = "记住 WebUI 登录会话"
 
 [node name="Login" type="Button" parent="Chat/Stack/ConnectionSettings/LoginRow"]
 unique_name_in_owner = true
@@ -196,18 +201,24 @@ custom_minimum_size = Vector2(0, 1)
 mouse_filter = 2
 color = Color(0.86, 0.76, 0.67, 1)
 
-[node name="SkinRow" type="HBoxContainer" parent="Chat/Stack/ConnectionSettings"]
+[node name="AppearanceRow" type="HBoxContainer" parent="Chat/Stack/ConnectionSettings"]
 layout_mode = 2
-theme_override_constants/separation = 12
+theme_override_constants/separation = 10
 
-[node name="SkinLabel" type="Label" parent="Chat/Stack/ConnectionSettings/SkinRow"]
+[node name="SkinLabel" type="Label" parent="Chat/Stack/ConnectionSettings/AppearanceRow"]
 layout_mode = 2
-size_flags_horizontal = 3
 text = "桌宠皮肤"
 
-[node name="SkinChoice" type="OptionButton" parent="Chat/Stack/ConnectionSettings/SkinRow"]
+[node name="SkinChoice" type="OptionButton" parent="Chat/Stack/ConnectionSettings/AppearanceRow"]
 unique_name_in_owner = true
 layout_mode = 2
+size_flags_horizontal = 3
+
+[node name="AlwaysOnTop" type="CheckButton" parent="Chat/Stack/ConnectionSettings/AppearanceRow"]
+unique_name_in_owner = true
+layout_mode = 2
+theme_type_variation = &"SettingsSwitch"
+text = "始终最前"
 
 [node name="ScreenReadRow" type="HBoxContainer" parent="Chat/Stack/ConnectionSettings"]
 layout_mode = 2
@@ -316,7 +327,7 @@ anchor_top = 1.0
 anchor_right = 0.5
 anchor_bottom = 1.0
 offset_left = 130.0
-offset_top = -164.0
+offset_top = -117.0
 offset_right = 178.0
 offset_bottom = -28.0
 theme_override_constants/separation = 7
@@ -327,25 +338,14 @@ custom_minimum_size = Vector2(41, 41)
 layout_mode = 2
 focus_mode = 0
 mouse_default_cursor_shape = 13
-tooltip_text = "拖动窗口"
 accessibility_name = "拖动窗口"
 icon = ExtResource("4")
-icon_alignment = 1
-
-[node name="WindowSizeButton" type="Button" parent="WindowControls"]
-unique_name_in_owner = true
-custom_minimum_size = Vector2(41, 41)
-layout_mode = 2
-tooltip_text = "最大化窗口"
-accessibility_name = "最大化窗口"
-icon = ExtResource("5")
 icon_alignment = 1
 
 [node name="WindowCloseButton" type="Button" parent="WindowControls"]
 unique_name_in_owner = true
 custom_minimum_size = Vector2(41, 41)
 layout_mode = 2
-tooltip_text = "关闭窗口"
 accessibility_name = "关闭窗口"
-icon = ExtResource("6")
+icon = ExtResource("5")
 icon_alignment = 1

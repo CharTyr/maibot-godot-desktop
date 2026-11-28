@@ -17,10 +17,8 @@ public partial class Main : Control
 	private OptionButton _skinChoice = null!;
 	private VBoxContainer _windowControls = null!;
 	private Button _windowDragButton = null!;
-	private Button _windowSizeButton = null!;
 	private Button _windowCloseButton = null!;
 	private Window _window = null!;
-	private Rect2I? _restoreBounds;
 	private string _preview = "";
 
 	public override void _EnterTree() => Theme = PetPalette.Create();
@@ -33,14 +31,13 @@ public partial class Main : Control
 		_chatTip = GetNode<Node2D>("ChatTipAnchor/Tail");
 		_peekTip = GetNode<Node2D>("PeekTipAnchor/Tail");
 		_skinChoice = GetNode<OptionButton>("%SkinChoice");
+		var alwaysOnTop = GetNode<CheckButton>("%AlwaysOnTop");
 		_window = GetWindow();
 		_window.PhysicsObjectPicking = true;
 		_window.FocusExited += EndWindowDrag;
 		_windowControls = GetNode<VBoxContainer>("WindowControls");
 		_windowDragButton = GetNode<Button>("%WindowDragButton");
 		_windowDragButton.GuiInput += OnWindowDragInput;
-		_windowSizeButton = GetNode<Button>("%WindowSizeButton");
-		_windowSizeButton.Pressed += ToggleWindowSize;
 		_windowCloseButton = GetNode<Button>("%WindowCloseButton");
 		_windowCloseButton.Pressed += CloseWindow;
 
@@ -59,18 +56,17 @@ public partial class Main : Control
 		UpdateChatControls();
 
 		// The editor hosts the main window in another process via --wid.
-		if (_window.IsEmbedded() || Array.IndexOf(System.Environment.GetCommandLineArgs(), "--wid") >= 0)
-		{
-			_windowDragButton.Disabled = true;
-			_windowSizeButton.Disabled = true;
-			const string hint = "关闭嵌入运行后即可使用桌面窗口控件。";
-			_windowDragButton.TooltipText = hint;
-			_windowSizeButton.TooltipText = hint;
+		var embedded = _window.IsEmbedded() || Array.IndexOf(System.Environment.GetCommandLineArgs(), "--wid") >= 0;
+		_windowDragButton.Disabled = embedded || !DisplayServer.HasFeature(DisplayServer.Feature.WindowDrag);
+		alwaysOnTop.Disabled = embedded;
+		alwaysOnTop.SetPressedNoSignal(_appearance.GetValue("window", "always_on_top", false).AsBool());
+		if (embedded)
 			return;
-		}
+
+		_window.AlwaysOnTop = alwaysOnTop.ButtonPressed;
+		alwaysOnTop.Toggled += SetAlwaysOnTop;
 		if (_window.Mode == Window.ModeEnum.Windowed)
 			PlaceWindowInCorner();
-		UpdateWindowControls();
 	}
 
 	public override void _Process(double delta)
@@ -91,6 +87,13 @@ public partial class Main : Control
 		var orangeSprout = index == 1;
 		ApplySkin(orangeSprout);
 		_appearance.SetValue("pet", "orange_sprout", orangeSprout);
+		_appearance.Save(Appearance);
+	}
+
+	private void SetAlwaysOnTop(bool enabled)
+	{
+		_window.AlwaysOnTop = enabled;
+		_appearance.SetValue("window", "always_on_top", enabled);
 		_appearance.Save(Appearance);
 	}
 
@@ -158,49 +161,4 @@ public partial class Main : Control
 	}
 
 	private void EndWindowDrag() => _pet.Character.SetDragging(false);
-
-	private void ToggleWindowSize()
-	{
-		if (_windowSizeButton.Disabled)
-			return;
-
-		var windowId = _window.GetWindowId();
-		if (_restoreBounds is { } restoreBounds)
-		{
-			if (_window.Mode != Window.ModeEnum.Windowed)
-				_window.Mode = Window.ModeEnum.Windowed;
-
-			// Let the native resize notification update the viewport.
-			DisplayServer.WindowSetSize(restoreBounds.Size, windowId);
-			DisplayServer.WindowSetPosition(restoreBounds.Position, windowId);
-			_restoreBounds = null;
-		}
-		else
-		{
-			var workArea = DisplayServer.ScreenGetUsableRect(_window.CurrentScreen);
-			if (!workArea.HasArea())
-				return;
-
-			var maximizedSize = workArea.Size;
-			// On Windows, an exact work-area match makes Godot block normal resizing.
-			if (OperatingSystem.IsWindows() && maximizedSize.Y > 2)
-				maximizedSize.Y -= 2;
-
-			_restoreBounds = new Rect2I(
-				DisplayServer.WindowGetPosition(windowId), DisplayServer.WindowGetSize(windowId));
-			_window.Position = workArea.Position;
-			_window.Size = maximizedSize;
-		}
-
-		UpdateWindowControls();
-	}
-
-	private void UpdateWindowControls()
-	{
-		var maximized = _restoreBounds.HasValue;
-		_windowSizeButton.Icon = GD.Load<Texture2D>(maximized ? "res://UI/Icons/Restore.svg" : "res://UI/Icons/Maximize.svg");
-		_windowSizeButton.AccessibilityName = maximized ? "还原窗口" : "最大化窗口";
-		_windowSizeButton.TooltipText = maximized ? "还原窗口大小和位置" : "最大化窗口";
-		_windowDragButton.Disabled = maximized || !DisplayServer.HasFeature(DisplayServer.Feature.WindowDrag);
-	}
 }

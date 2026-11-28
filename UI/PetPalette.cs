@@ -32,6 +32,17 @@ internal static class PetPalette
 			theme.SetStylebox("disabled", type, Box("#efeadf", "#d7cbbd", 8, 13, 7));
 			theme.SetStylebox("focus", type, Focus());
 		}
+		theme.SetTypeVariation("SettingsSwitch", "CheckButton");
+		theme.SetColor("font_hover_pressed_color", "SettingsSwitch", Ink);
+		theme.SetStylebox("hover_pressed", "SettingsSwitch", Box("#f4d8bb", "#a67956", 8, 13, 7));
+		var checkBox = new StyleBoxEmpty { ContentMarginLeft = 6, ContentMarginRight = 6 };
+		theme.SetColor("font_hover_pressed_color", "CheckBox", Ink);
+		theme.SetStylebox("normal", "CheckBox", checkBox);
+		theme.SetStylebox("pressed", "CheckBox", checkBox);
+		theme.SetStylebox("disabled", "CheckBox", checkBox);
+		var checkBoxHover = Box("#f6e8d5", "#f6e8d5", 6, 6, 0);
+		theme.SetStylebox("hover", "CheckBox", checkBoxHover);
+		theme.SetStylebox("hover_pressed", "CheckBox", checkBoxHover);
 		theme.SetTypeVariation("SendButton", "Button");
 		theme.SetStylebox("normal", "SendButton", Box("#efb482", "#925b31", 8, 17, 8));
 		theme.SetStylebox("hover", "SendButton", Box("#f3c49d", "#925b31", 8, 17, 8));

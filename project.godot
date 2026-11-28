@@ -35,6 +35,6 @@ project/assembly_name="MaiBot.Godot"
 
 [rendering]
 
-renderer/rendering_method.desktop_pet="mobile"
 rendering_device/driver.windows="d3d12"
 viewport/transparent_background=true
+renderer/rendering_method.desktop_pet="mobile"

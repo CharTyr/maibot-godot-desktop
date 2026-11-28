@@ -23,6 +23,7 @@ public partial class PetChat : PanelContainer
 	private readonly CancellationTokenSource _lifetime = new();
 	private readonly ConfigFile _preferences = new();
 	private readonly List<ChatMessage> _messages = new();
+	private readonly List<(Label Label, float Width)> _messageBubbles = new();
 	private IReadOnlyList<BotInstance> _bots = Array.Empty<BotInstance>();
 	private MaiBotHostClient? _host;
 	private DesktopPetConnection? _connection;
@@ -63,6 +64,9 @@ public partial class PetChat : PanelContainer
 
 	public event Action<bool, bool>? ConversationChanged;
 	public event Action<string>? PreviewChanged;
+	public event Action? PageChanged;
+
+	public bool SettingsVisible => _settingsPage.Visible;
 
 	public override void _Ready()
 	{
@@ -109,6 +113,7 @@ public partial class PetChat : PanelContainer
 		GetNode<Button>("%SetupShortcut").Pressed += ShowSettings;
 		GetNode<Button>("%BackToChat").Pressed += ShowConversation;
 		GetNode<Button>("%CollapseChat").Pressed += Hide;
+		GetViewport().SizeChanged += ResizeMessageBubbles;
 		UpdateControls();
 		if (_rememberLogin.ButtonPressed && _preferences.HasSectionKey("host", SavedSession))
 			Login(restoreSession: true);
@@ -122,6 +127,7 @@ public partial class PetChat : PanelContainer
 
 	public override void _ExitTree()
 	{
+		GetViewport().SizeChanged -= ResizeMessageBubbles;
 		_lifetime.Cancel();
 		_session?.Cancel();
 		_speech?.Kill();
@@ -134,6 +140,7 @@ public partial class PetChat : PanelContainer
 		_conversationPage.Hide();
 		_settingsPage.Show();
 		_error.Hide();
+		PageChanged?.Invoke();
 	}
 
 	public void ShowConversation()
@@ -142,6 +149,7 @@ public partial class PetChat : PanelContainer
 		_settingsPage.Hide();
 		_conversationPage.Show();
 		_error.Hide();
+		PageChanged?.Invoke();
 		if (_ready)
 			_composer.GrabFocus();
 	}
@@ -641,6 +649,7 @@ public partial class PetChat : PanelContainer
 
 	private void RenderHistory()
 	{
+		_messageBubbles.Clear();
 		foreach (var child in _log.GetChildren())
 		{
 			_log.RemoveChild(child);
@@ -662,12 +671,20 @@ public partial class PetChat : PanelContainer
 			var fontSize = GetThemeDefaultFontSize();
 			var font = GetThemeDefaultFont();
 			var width = message.Text.Split('\n').Max(line => font.GetStringSize(line, fontSize: fontSize).X);
-			label.CustomMinimumSize = new Vector2(Math.Clamp(width + 2, 29, 305), 0);
+			_messageBubbles.Add((label, width + 2));
 			bubble.AddChild(label);
 			row.AddChild(bubble);
 			_log.AddChild(row);
 		}
+		ResizeMessageBubbles();
 		_scroll.SetDeferred(ScrollContainer.PropertyName.ScrollVertical, int.MaxValue);
+	}
+
+	private void ResizeMessageBubbles()
+	{
+		var maxWidth = Math.Clamp((GetViewportRect().Size.X - 500) * 0.7f + 305, 305, 540);
+		foreach (var (label, width) in _messageBubbles)
+			label.CustomMinimumSize = new Vector2(Math.Clamp(width, 29, maxWidth), 0);
 	}
 
 	private void ClearActivity()

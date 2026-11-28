@@ -7,7 +7,12 @@ namespace MaiBot.Godot.UI;
 public partial class Main : Control
 {
 	private const int DesktopMargin = 19;
+	private static readonly Vector2I MinimumWindowSize = new(500, 630);
 	private const string Appearance = "user://appearance.cfg";
+	private const float BasePetScale = 1.68f;
+
+	// Height the sprite occupies above its anchor at 100%, used to keep the bubbles clear of the pet.
+	private const float PetHeadroom = 170f;
 	private readonly ConfigFile _appearance = new();
 	private PetActor2D _pet = null!;
 	private PetChat _chat = null!;
@@ -15,10 +20,15 @@ public partial class Main : Control
 	private Node2D _chatTip = null!;
 	private Node2D _peekTip = null!;
 	private OptionButton _skinChoice = null!;
+	private HSlider _petSize = null!;
+	private Label _petSizeValue = null!;
 	private VBoxContainer _windowControls = null!;
 	private Button _windowDragButton = null!;
 	private Button _windowCloseButton = null!;
+	private Control _resizeTopLeft = null!;
 	private Window _window = null!;
+	private bool _orangeSprout;
+	private bool _canResize;
 	private string _preview = "";
 
 	public override void _EnterTree() => Theme = PetPalette.Create();
@@ -40,29 +50,40 @@ public partial class Main : Control
 		_windowDragButton.GuiInput += OnWindowDragInput;
 		_windowCloseButton = GetNode<Button>("%WindowCloseButton");
 		_windowCloseButton.Pressed += CloseWindow;
+		_resizeTopLeft = GetNode<Control>("%ResizeTopLeft");
+		BindResizeGrip(_resizeTopLeft, DisplayServer.WindowResizeEdge.TopLeft);
 
 		_peek.Pressed += OpenChat;
 		_chat.ConversationChanged += _pet.Character.SetConversation;
 		_chat.PreviewChanged += SetPreview;
 		_chat.VisibilityChanged += UpdateChatControls;
+		_chat.PageChanged += ApplyPetSize;
 		_pet.Interacted += OnPetClicked;
 		_appearance.Load(Appearance);
+		_petSize = GetNode<HSlider>("%PetSize");
+		_petSizeValue = GetNode<Label>("%PetSizeValue");
+		_petSize.SetValueNoSignal(Math.Clamp(
+			_appearance.GetValue("pet", "size", 1.0).AsDouble(), _petSize.MinValue, _petSize.MaxValue));
+		_petSize.ValueChanged += SetPetSize;
 		_skinChoice.AddItem("内置麦麦");
 		_skinChoice.AddItem("橙芽与小鱼");
 		var orangeSprout = _appearance.GetValue("pet", "orange_sprout", false).AsBool();
 		_skinChoice.Select(orangeSprout ? 1 : 0);
 		ApplySkin(orangeSprout);
 		_skinChoice.ItemSelected += SelectSkin;
-		UpdateChatControls();
 
 		// The editor hosts the main window in another process via --wid.
 		var embedded = _window.IsEmbedded() || Array.IndexOf(System.Environment.GetCommandLineArgs(), "--wid") >= 0;
-		_windowDragButton.Disabled = embedded || !DisplayServer.HasFeature(DisplayServer.Feature.WindowDrag);
+		var supportsWindowInteraction = !embedded && DisplayServer.HasFeature(DisplayServer.Feature.WindowDrag);
+		_windowDragButton.Disabled = !supportsWindowInteraction;
+		_canResize = supportsWindowInteraction && !_window.Unresizable;
+		UpdateChatControls();
 		alwaysOnTop.Disabled = embedded;
 		alwaysOnTop.SetPressedNoSignal(_appearance.GetValue("window", "always_on_top", false).AsBool());
 		if (embedded)
 			return;
 
+		_window.MinSize = MinimumWindowSize;
 		_window.AlwaysOnTop = alwaysOnTop.ButtonPressed;
 		alwaysOnTop.Toggled += SetAlwaysOnTop;
 		if (_window.Mode == Window.ModeEnum.Windowed)
@@ -99,12 +120,40 @@ public partial class Main : Control
 
 	private void ApplySkin(bool orangeSprout)
 	{
+		_orangeSprout = orangeSprout;
 		_pet.UseVisual(GD.Load<PackedScene>(orangeSprout
 			? "res://Pet/Sprites/OrangeSprout/OrangeSprout.tscn"
 			: "res://Pet/Builtin/BuiltinPet.tscn"));
-		var left = orangeSprout ? 74 : 130;
+		var left = orangeSprout ? 96 : 130;
 		_windowControls.OffsetLeft = left;
 		_windowControls.OffsetRight = left + 48;
+		ApplyPetSize();
+	}
+
+	private void SetPetSize(double size)
+	{
+		ApplyPetSize();
+		_appearance.SetValue("pet", "size", size);
+		_appearance.Save(Appearance);
+	}
+
+	private void ApplyPetSize()
+	{
+		var size = (float)_petSize.Value;
+		_pet.Scale = new Vector2(BasePetScale, BasePetScale) * size;
+		_petSizeValue.Text = $"{Math.Round(size * 100)}%";
+
+		// Reserve space above the taller sprite's one-shot animations and above the scaled pet.
+		// The settings page needs the taller panel more than the pet does, so it keeps the base height.
+		var skinLift = _orangeSprout ? 12f : 0f;
+		var sizeLift = _chat.SettingsVisible ? 0f : Mathf.Round((size - 1) * PetHeadroom);
+		var lift = skinLift + sizeLift;
+		_chat.OffsetTop = 22 - skinLift;
+		_chat.OffsetBottom = -218 - lift;
+		_chatTip.Position = new Vector2(0, -lift);
+		_peek.OffsetTop = -251 - lift;
+		_peek.OffsetBottom = -208 - lift;
+		_peekTip.Position = new Vector2(0, -lift);
 	}
 
 	private void OnPetClicked()
@@ -135,7 +184,19 @@ public partial class Main : Control
 		_peek.Visible = !_chat.Visible && _preview.Length > 0;
 		_chatTip.Visible = _chat.Visible;
 		_peekTip.Visible = _peek.Visible;
+		_resizeTopLeft.Visible = _canResize && _chat.Visible;
+	}
 
+	private void BindResizeGrip(Control grip, DisplayServer.WindowResizeEdge edge)
+	{
+		grip.MouseDefaultCursorShape = CursorShape.Fdiagsize;
+		grip.GuiInput += input =>
+		{
+			if (input is not InputEventMouseButton { ButtonIndex: MouseButton.Left, Pressed: true })
+				return;
+			grip.AcceptEvent();
+			_window.StartResize(edge);
+		};
 	}
 
 	private void CloseWindow() => GetTree().Quit();

@@ -56,6 +56,28 @@ internal static class PetPalette
 		theme.SetStylebox("normal", "LineEdit", Box("#fffcf7", "#b99170", 8, 12, 8));
 		theme.SetStylebox("read_only", "LineEdit", Box("#f5eee4", "#d7cbbd", 8, 12, 8));
 		theme.SetStylebox("focus", "LineEdit", Focus());
+		theme.SetStylebox("slider", "HSlider", Box("#f1dfc9", "#dcc6ad", 5, 0, 3));
+		theme.SetStylebox("grabber_area", "HSlider", Box("#e2b183", "#c78f5f", 5, 0, 3));
+		theme.SetStylebox("grabber_area_highlight", "HSlider", Box("#e8bd92", "#b98251", 5, 0, 3));
+		var knob = new GradientTexture2D
+		{
+			Width = 16,
+			Height = 16,
+			Fill = GradientTexture2D.FillEnum.Radial,
+			FillFrom = new Vector2(0.5f, 0.5f),
+			FillTo = new Vector2(1f, 0.5f),
+			Gradient = new Gradient
+			{
+				Colors = new[]
+				{
+					new Color("#fbe9d4"), new Color("#e5b183"), new Color("#a86a3c"), new Color("#a86a3c00")
+				},
+				Offsets = new[] { 0f, 0.55f, 0.85f, 1f }
+			}
+		};
+		theme.SetIcon("grabber", "HSlider", knob);
+		theme.SetIcon("grabber_highlight", "HSlider", knob);
+		theme.SetIcon("grabber_disabled", "HSlider", knob);
 		theme.SetStylebox("panel", "PopupMenu", Box("#fff8ed", "#a67956", 10, 10, 6));
 		theme.SetColor("font_color", "PopupMenu", Ink);
 		theme.SetColor("font_hover_color", "PopupMenu", Ink);

@@ -6,8 +6,8 @@
 [node name="OrangeSprout" type="Node2D"]
 
 [node name="Skin" type="AnimatedSprite2D" parent="."]
-position = Vector2(0, -62)
-scale = Vector2(0.34444445, 0.34444445)
+position = Vector2(0, -67)
+scale = Vector2(0.4, 0.4)
 sprite_frames = ExtResource("1")
 animation = &"idle"
 autoplay = "idle"

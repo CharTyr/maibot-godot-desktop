@@ -22,6 +22,12 @@ public enum PetConnectionState
 
 public sealed record ChatReceipt(string RequestId, string MessageId);
 
+public sealed record DesktopPetCommandResult(object? Result = null, string? Error = null)
+{
+	public static DesktopPetCommandResult ScreenCapture(byte[] png, DateTimeOffset capturedAt) =>
+		new(new { base64 = png, captured_at = capturedAt });
+}
+
 public sealed class DesktopPetConnection
 {
 	private const int ProtocolVersion = 1;
@@ -45,9 +51,11 @@ public sealed class DesktopPetConnection
 	}
 
 	public async Task RunAsync(Action<PetConnectionState, string> update,
-		Func<JsonElement, CancellationToken, Task<string?>> dispatch, CancellationToken cancellationToken)
+		Func<JsonElement, CancellationToken, Task<DesktopPetCommandResult>> dispatch, CancellationToken cancellationToken,
+		bool screenReadAllowed = false, bool waitForPreviousSession = false)
 	{
 		var retry = 1;
+		var started = Stopwatch.GetTimestamp();
 		while (!cancellationToken.IsCancellationRequested)
 		{
 			Exception? failure = null;
@@ -62,7 +70,7 @@ public sealed class DesktopPetConnection
 				await SendAsync(socket, new
 				{
 					type = "hello", version = ProtocolVersion, client_id = _clientId,
-					capabilities = new { screen_read = false }
+					capabilities = new { screen_read = screenReadAllowed }
 				}, token).ConfigureAwait(false);
 
 				var hello = await ReadAsync(socket, token).ConfigureAwait(false);
@@ -77,6 +85,7 @@ public sealed class DesktopPetConnection
 				RequireStage(await ReadAsync(socket, token).ConfigureAwait(false), "ready");
 				_session = new Session(socket, id);
 				retry = 1;
+				waitForPreviousSession = false;
 				update(PetConnectionState.Ready, "已连接");
 				await RunSessionAsync(socket, interval, timeout, dispatch, cancellationToken).ConfigureAwait(false);
 			}
@@ -88,6 +97,12 @@ public sealed class DesktopPetConnection
 			{
 				update(PetConnectionState.LoginRequired, exception.Message);
 				return;
+			}
+			catch (ProtocolException exception) when (waitForPreviousSession &&
+				exception.Message == "已有桌宠连接，请先关闭原客户端" &&
+				Stopwatch.GetElapsedTime(started) < TimeSpan.FromSeconds(8))
+			{
+				failure = exception;
 			}
 			catch (Exception exception) when (exception is ProtocolException or JsonException)
 			{
@@ -131,6 +146,9 @@ public sealed class DesktopPetConnection
 	public Task NotifyClickAsync(CancellationToken cancellationToken) =>
 		SendEventAsync(new { type = "clicked" }, cancellationToken);
 
+	public Task RequestScreenReadAsync(CancellationToken cancellationToken) =>
+		SendEventAsync(new { type = "screen_action", action = "read" }, cancellationToken);
+
 	public async Task<ChatReceipt> SendChatAsync(string text, CancellationToken cancellationToken)
 	{
 		var session = _session ?? throw new InvalidOperationException("桌宠连接尚未就绪。");
@@ -154,7 +172,7 @@ public sealed class DesktopPetConnection
 	}
 
 	private async Task RunSessionAsync(ClientWebSocket socket, int interval, int timeout,
-		Func<JsonElement, CancellationToken, Task<string?>> dispatch, CancellationToken cancellationToken)
+		Func<JsonElement, CancellationToken, Task<DesktopPetCommandResult>> dispatch, CancellationToken cancellationToken)
 	{
 		using var lifetime = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
 		var token = lifetime.Token;
@@ -198,11 +216,12 @@ public sealed class DesktopPetConnection
 			await foreach (var command in queue.Reader.ReadAllAsync(token).ConfigureAwait(false))
 			{
 				var id = MaiBotHostClient.StringField(command, "id");
-				var error = await dispatch(command, token).WaitAsync(TimeSpan.FromSeconds(25), token).ConfigureAwait(false);
-				if (error is null)
-					await SendAsync(socket, new { type = "ack", id, result = new { } }, token).ConfigureAwait(false);
-				else
+				var response = await dispatch(command, token).WaitAsync(TimeSpan.FromSeconds(25), token).ConfigureAwait(false);
+				if (response.Error is { } error)
 					await SendAsync(socket, new { type = "ack", id, error }, token).ConfigureAwait(false);
+				else
+					await SendAsync(socket, new { type = "ack", id, result = response.Result ?? new { } }, token)
+						.ConfigureAwait(false);
 			}
 		}
 
@@ -221,8 +240,10 @@ public sealed class DesktopPetConnection
 		await _writeLock.WaitAsync(limit.Token).ConfigureAwait(false);
 		try
 		{
-			await socket.SendAsync(JsonSerializer.SerializeToUtf8Bytes(payload), WebSocketMessageType.Text,
-				true, limit.Token).ConfigureAwait(false);
+			limit.Token.ThrowIfCancellationRequested();
+			var bytes = JsonSerializer.SerializeToUtf8Bytes(payload);
+			limit.Token.ThrowIfCancellationRequested();
+			await socket.SendAsync(bytes, WebSocketMessageType.Text, true, limit.Token).ConfigureAwait(false);
 		}
 		finally
 		{

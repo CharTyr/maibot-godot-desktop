@@ -209,6 +209,23 @@ text = "桌宠皮肤"
 unique_name_in_owner = true
 layout_mode = 2
 
+[node name="ScreenReadRow" type="HBoxContainer" parent="Chat/Stack/ConnectionSettings"]
+layout_mode = 2
+theme_override_constants/separation = 8
+
+[node name="ScreenRead" type="CheckButton" parent="Chat/Stack/ConnectionSettings/ScreenReadRow"]
+unique_name_in_owner = true
+layout_mode = 2
+size_flags_horizontal = 3
+text = "允许读取主屏"
+tooltip_text = "仅对选中的机器人和本次运行生效。截图会发给 MaiBot。"
+
+[node name="ReadScreen" type="Button" parent="Chat/Stack/ConnectionSettings/ScreenReadRow"]
+unique_name_in_owner = true
+layout_mode = 2
+disabled = true
+text = "读一次"
+
 [node name="Feedback" type="Label" parent="Chat/Stack"]
 layout_mode = 2
 text = ""

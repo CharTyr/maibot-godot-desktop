@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using global::Godot;
 using MaiBot.Connection.DesktopPet;
 using MaiBot.Connection.Host;
+using MaiBot.Godot.Desktop;
 
 namespace MaiBot.Godot.UI;
 
@@ -26,6 +27,10 @@ public partial class PetChat : PanelContainer
 	private CancellationTokenSource? _session;
 	private string _clientId = "";
 	private string _conversation = "";
+	private string? _screenReadTarget;
+	private bool _restartForScreenPermission;
+	private bool _remoteScreenEnabled;
+	private bool _readingScreen;
 	private bool _ready;
 	private bool _sending;
 	private bool _loggingIn;
@@ -38,6 +43,9 @@ public partial class PetChat : PanelContainer
 	private OptionButton _botPicker = null!;
 	private Button _login = null!;
 	private Button _connect = null!;
+	private CheckButton _screenRead = null!;
+	private Button _readScreen = null!;
+	private IScreenCapture _screenCapture = null!;
 	private Button _send = null!;
 	private LineEdit _composer = null!;
 	private Label _status = null!;
@@ -61,6 +69,9 @@ public partial class PetChat : PanelContainer
 		_botPicker = GetNode<OptionButton>("%BotPicker");
 		_login = GetNode<Button>("%Login");
 		_connect = GetNode<Button>("%Connect");
+		_screenRead = GetNode<CheckButton>("%ScreenRead");
+		_readScreen = GetNode<Button>("%ReadScreen");
+		_screenCapture = new GodotScreenCapture(_updates.Enqueue);
 		_send = GetNode<Button>("%Send");
 		_composer = GetNode<LineEdit>("%Composer");
 		_status = GetNode<Label>("%ConnectionStatus");
@@ -79,6 +90,8 @@ public partial class PetChat : PanelContainer
 		_login.Pressed += Login;
 		_password.TextSubmitted += _ => Login();
 		_connect.Pressed += ConnectOrDisconnect;
+		_screenRead.Toggled += SetScreenReadPermission;
+		_readScreen.Pressed += ReadScreen;
 		_botPicker.ItemSelected += _ => UpdateControls();
 		_address.TextChanged += _ => UpdateControls();
 		_send.Pressed += SendMessage;
@@ -194,15 +207,24 @@ public partial class PetChat : PanelContainer
 	{
 		if (_session is not null)
 		{
+			_restartForScreenPermission = false;
 			_session.Cancel();
 			UpdateStatus(PetConnectionState.Connecting, "正在断开");
-			return;
 		}
+		else
+		{
+			StartConnection();
+		}
+	}
+
+	private void StartConnection(bool refreshScreenPermission = false)
+	{
 		if (_host is null || !HasSelectedBot())
 			return;
 
 		var bot = _bots[_botPicker.Selected];
 		var key = _host.Address.AbsoluteUri + bot.Id;
+		var screenReadAllowed = _screenCapture.IsSupported && _screenReadTarget == key;
 		if (_conversation != key)
 		{
 			_conversation = key;
@@ -214,12 +236,57 @@ public partial class PetChat : PanelContainer
 		_preferences.Save(Preferences);
 		_connection = new DesktopPetConnection(_host, bot, _clientId);
 		_session = CancellationTokenSource.CreateLinkedTokenSource(_lifetime.Token);
-		ShowConversation();
+		if (!refreshScreenPermission)
+			ShowConversation();
 		UpdateControls();
-		ObserveConnection(_connection, _session);
+		ObserveConnection(_connection, _session, screenReadAllowed, refreshScreenPermission);
 	}
 
-	private async void ObserveConnection(DesktopPetConnection connection, CancellationTokenSource session)
+	private void SetScreenReadPermission(bool allowed)
+	{
+		var target = ScreenReadTarget();
+		if (target is null || !_screenCapture.IsSupported)
+			return;
+
+		_screenReadTarget = allowed ? target : null;
+		if (_session is not null)
+		{
+			_restartForScreenPermission = true;
+			_session.Cancel();
+			UpdateStatus(PetConnectionState.Connecting, "正在更新读屏权限");
+		}
+		else
+		{
+			UpdateControls();
+		}
+	}
+
+	private async void ReadScreen()
+	{
+		if (_readScreen.Disabled || _connection is null || _session is null)
+			return;
+
+		var session = _session;
+		_readingScreen = true;
+		_error.Hide();
+		UpdateControls();
+		try
+		{
+			await _connection.RequestScreenReadAsync(session.Token);
+		}
+		catch (Exception exception) when (IsConnectionFailure(exception))
+		{
+			if (session == _session && !session.IsCancellationRequested)
+			{
+				_readingScreen = false;
+				ShowError(DisplayError(exception));
+				UpdateControls();
+			}
+		}
+	}
+
+	private async void ObserveConnection(DesktopPetConnection connection, CancellationTokenSource session,
+		bool screenReadAllowed, bool refreshScreenPermission)
 	{
 		try
 		{
@@ -227,7 +294,8 @@ public partial class PetChat : PanelContainer
 			{
 				if (!session.IsCancellationRequested && _session == session)
 					UpdateStatus(state, detail);
-			}), DispatchAsync, session.Token);
+			}), (message, token) => DispatchAsync(message, screenReadAllowed, token), session.Token,
+				screenReadAllowed, refreshScreenPermission);
 		}
 		catch (Exception exception) when (IsConnectionFailure(exception))
 		{
@@ -250,10 +318,17 @@ public partial class PetChat : PanelContainer
 			_session = null;
 			_connection = null;
 			_ready = false;
+			_remoteScreenEnabled = false;
+			_readingScreen = false;
 			ClearActivity();
-			UpdateControls();
 			if (session.IsCancellationRequested)
 				_status.Text = "未连接";
+			if (_restartForScreenPermission)
+			{
+				_restartForScreenPermission = false;
+				StartConnection(refreshScreenPermission: true);
+			}
+			UpdateControls();
 		}
 		session.Dispose();
 	}
@@ -264,7 +339,7 @@ public partial class PetChat : PanelContainer
 		_status.Text = state switch
 		{
 			PetConnectionState.Ready => "已连接",
-			PetConnectionState.Connecting => detail == "正在断开" ? detail : "连接中",
+			PetConnectionState.Connecting => detail == "正在连接 MaiBot" ? "连接中" : detail,
 			PetConnectionState.Reconnecting => "重连中",
 			PetConnectionState.LoginRequired => "需登录",
 			_ => "连接失败"
@@ -277,6 +352,8 @@ public partial class PetChat : PanelContainer
 		}
 		else
 		{
+			_remoteScreenEnabled = false;
+			_readingScreen = false;
 			ClearActivity();
 			if (state != PetConnectionState.Connecting)
 				ShowError(detail);
@@ -350,9 +427,14 @@ public partial class PetChat : PanelContainer
 		}
 	}
 
-	private Task<string?> DispatchAsync(JsonElement message, CancellationToken cancellationToken)
+	private Task<DesktopPetCommandResult> DispatchAsync(JsonElement message, bool screenReadAllowed,
+		CancellationToken cancellationToken)
 	{
-		var acknowledgement = new TaskCompletionSource<string?>(TaskCreationOptions.RunContinuationsAsynchronously);
+		if (ReadText(message, "type") == "capture_screen")
+			return CaptureScreenAsync(screenReadAllowed, cancellationToken);
+
+		var acknowledgement = new TaskCompletionSource<DesktopPetCommandResult>(
+			TaskCreationOptions.RunContinuationsAsynchronously);
 		_updates.Enqueue(() =>
 		{
 			if (cancellationToken.IsCancellationRequested)
@@ -362,14 +444,34 @@ public partial class PetChat : PanelContainer
 			}
 			try
 			{
-				acknowledgement.TrySetResult(HandleCommand(message));
+				acknowledgement.TrySetResult(new DesktopPetCommandResult(Error: HandleCommand(message)));
 			}
 			catch (Exception exception)
 			{
-				acknowledgement.TrySetResult("Godot 桌宠处理指令失败：" + exception.Message);
+				acknowledgement.TrySetResult(new DesktopPetCommandResult(Error: "Godot 桌宠处理指令失败：" + exception.Message));
 			}
 		});
 		return acknowledgement.Task;
+	}
+
+	private async Task<DesktopPetCommandResult> CaptureScreenAsync(bool allowed, CancellationToken cancellationToken)
+	{
+		if (!allowed)
+			return new(Error: "请在 Godot 桌宠设置中允许读取主屏。");
+
+		try
+		{
+			var shot = await _screenCapture.CaptureAsync(cancellationToken).ConfigureAwait(false);
+			return DesktopPetCommandResult.ScreenCapture(shot.Png, shot.CapturedAt);
+		}
+		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+		{
+			throw;
+		}
+		catch (Exception exception)
+		{
+			return new(Error: "截屏失败：" + exception.Message);
+		}
 	}
 
 	private string? HandleCommand(JsonElement message)
@@ -413,8 +515,15 @@ public partial class PetChat : PanelContainer
 			case "show":
 				GetWindow().Show();
 				break;
-			case "skin":
 			case "screen_state":
+				_remoteScreenEnabled = IsTrue(message, "enabled");
+				_readingScreen = IsTrue(message, "busy") || IsTrue(message, "reading");
+				var screenError = ReadText(message, "error");
+				if (_screenRead.ButtonPressed && screenError.Length > 0)
+					ShowError(screenError);
+				UpdateControls();
+				break;
+			case "skin":
 			case "exploration_state":
 			case "buttons":
 				break;
@@ -492,6 +601,9 @@ public partial class PetChat : PanelContainer
 		_host is not null && _address.Text.Trim().TrimEnd('/') == _host.Address.AbsoluteUri.TrimEnd('/') &&
 		_botPicker.Selected >= 0 && _botPicker.Selected < _bots.Count && _bots[_botPicker.Selected].Status == "running";
 
+	private string? ScreenReadTarget() =>
+		HasSelectedBot() ? _host!.Address.AbsoluteUri + _bots[_botPicker.Selected].Id : null;
+
 	private void UpdateControls()
 	{
 		_address.Editable = !_loggingIn && _session is null;
@@ -501,6 +613,13 @@ public partial class PetChat : PanelContainer
 		_botPicker.Disabled = _bots.Count == 0 || _loggingIn || _session is not null;
 		_connect.Disabled = _session is null && !HasSelectedBot();
 		_connect.Text = _session is null ? "连接" : "断开";
+		var target = ScreenReadTarget();
+		_screenRead.Disabled = !_screenCapture.IsSupported || target is null || _loggingIn;
+		_screenRead.SetPressedNoSignal(!_screenRead.Disabled && _screenReadTarget == target);
+		_readScreen.Disabled = !_ready || !_screenRead.ButtonPressed || !_remoteScreenEnabled || _readingScreen;
+		_readScreen.TooltipText = _ready && _screenRead.ButtonPressed && !_remoteScreenEnabled
+			? "请在 MaiBot WebUI 的桌宠设置中开启「允许读取桌面」。"
+			: "截取一次主屏并发给麦麦。";
 		_composer.Editable = _ready;
 		_send.Disabled = !_ready || _sending || string.IsNullOrWhiteSpace(_composer.Text);
 		_send.Text = _sending ? "发送中" : "发送";
@@ -523,6 +642,9 @@ public partial class PetChat : PanelContainer
 				_ => ""
 			}))
 			: "";
+
+	private static bool IsTrue(JsonElement node, string key) =>
+		node.TryGetProperty(key, out var value) && value.ValueKind == JsonValueKind.True;
 
 	private static string ReadText(JsonElement node, string key) =>
 		node.ValueKind == JsonValueKind.Object && node.TryGetProperty(key, out var value) &&

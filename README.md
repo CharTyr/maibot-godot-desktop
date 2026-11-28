@@ -12,6 +12,8 @@ A Godot desktop client for MaiBot with a transparent window, a native chat panel
 
 The client stores the host address, Bot ID, and desktop client ID in local settings. WebUI authentication cookies are held in memory.
 
+On Windows, enable **允许读取桌面** in the MaiBot WebUI and **允许读取主屏** in the client settings to allow one-time primary-screen captures. The local permission applies to the selected Bot for the current run. After reconnecting with that permission, use **读一次** in settings or ask MaiBot to look at the desktop.
+
 ## Character scenes
 
 - Pet/PetActor2D.tscn is a reusable Node2D actor. Its VisualScene property selects the presentation. An Area2D emits pointer interaction, and the engine-independent PetCharacter owns the character's activity state.

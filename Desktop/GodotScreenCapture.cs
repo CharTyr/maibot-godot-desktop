@@ -15,7 +15,7 @@ internal sealed class GodotScreenCapture(Action<Action> enqueueOnMainThread) : I
 	public async Task<CapturedScreen> CaptureAsync(CancellationToken cancellationToken)
 	{
 		if (!IsSupported)
-			throw new InvalidOperationException("当前桌面不支持截屏。");
+			throw new InvalidOperationException("当前桌面不支持截屏");
 
 		var frame = new TaskCompletionSource<(Image Pixels, DateTimeOffset CapturedAt)>(
 			TaskCreationOptions.RunContinuationsAsynchronously);
@@ -28,7 +28,7 @@ internal sealed class GodotScreenCapture(Action<Action> enqueueOnMainThread) : I
 			{
 				var image = DisplayServer.ScreenGetImage(DisplayServer.GetPrimaryScreen());
 				if (image is null)
-					throw new InvalidOperationException("无法读取主屏画面。");
+					throw new InvalidOperationException("无法读取主屏画面");
 				if (!frame.TrySetResult((image, DateTimeOffset.UtcNow)))
 					image.Dispose();
 			}
@@ -50,7 +50,7 @@ internal sealed class GodotScreenCapture(Action<Action> enqueueOnMainThread) : I
 	{
 		cancellationToken.ThrowIfCancellationRequested();
 		if (image.IsEmpty())
-			throw new InvalidOperationException("无法读取主屏画面。");
+			throw new InvalidOperationException("无法读取主屏画面");
 
 		var width = image.GetWidth();
 		var height = image.GetHeight();
@@ -67,7 +67,7 @@ internal sealed class GodotScreenCapture(Action<Action> enqueueOnMainThread) : I
 		var png = image.SavePngToBuffer();
 		cancellationToken.ThrowIfCancellationRequested();
 		if (png.Length is 0 or > MaxPngBytes)
-			throw new InvalidOperationException("截图编码失败或超出 MaiBot 的大小限制。");
+			throw new InvalidOperationException("截图编码失败或超出 MaiBot 的大小限制");
 
 		return new CapturedScreen(png, capturedAt);
 	}

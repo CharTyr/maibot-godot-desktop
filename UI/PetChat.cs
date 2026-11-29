@@ -196,7 +196,7 @@ public partial class PetChat : PanelContainer
 				var encrypted = _preferences.GetValue("host", SavedSession, "").AsString();
 				if (WindowsSessionCache.Unprotect(encrypted, _host.Address) is not { } session ||
 					!_host.TryRestoreSessionCookie(session))
-					throw new UnauthorizedAccessException("WebUI 会话已失效，请重新输入密码。");
+					throw new UnauthorizedAccessException("WebUI 会话已失效，请重新输入密码");
 			}
 			_bots = await _host.LoginAsync(password, _lifetime.Token);
 			if (_lifetime.IsCancellationRequested)
@@ -218,7 +218,7 @@ public partial class PetChat : PanelContainer
 			}
 			_botPicker.Select(selected);
 			if (selected < 0)
-				ShowError("没有可连接的 Bot。请在 MaiBot 宿主中启动 Bot。");
+				ShowError("没有可连接的 Bot，请在 MaiBot 宿主中启动 Bot");
 			_preferences.SetValue("host", "address", _address.Text);
 			_preferences.SetValue("host", "client_id", _clientId);
 			SaveLoginPreferences();
@@ -226,7 +226,7 @@ public partial class PetChat : PanelContainer
 		catch (UnauthorizedAccessException) when (restoreSession && !_lifetime.IsCancellationRequested)
 		{
 			_password.PlaceholderText = "请重新输入密码";
-			UpdateStatus(PetConnectionState.LoginRequired, "WebUI 会话已失效，请重新输入密码。", showFeedback: false);
+			UpdateStatus(PetConnectionState.LoginRequired, "WebUI 会话已失效，请重新输入密码", showFeedback: false);
 		}
 		catch (Exception exception) when (IsConnectionFailure(exception) || exception is ArgumentException)
 		{
@@ -270,11 +270,11 @@ public partial class PetChat : PanelContainer
 			}
 			catch (CryptographicException)
 			{
-				ShowError("Windows 无法保存登录会话，本次仍可继续连接。");
+				ShowError("Windows 无法保存登录会话，本次仍可继续连接");
 			}
 		}
 		if (_preferences.Save(Preferences) != Error.Ok)
-			ShowError("无法保存本地登录设置。");
+			ShowError("无法保存本地登录设置");
 	}
 
 	private void ForgetSavedSession()
@@ -283,7 +283,7 @@ public partial class PetChat : PanelContainer
 			return;
 		_preferences.EraseSectionKey("host", SavedSession);
 		if (_preferences.Save(Preferences) != Error.Ok)
-			ShowError("无法清除本地登录会话。");
+			ShowError("无法清除本地登录会话");
 	}
 
 	private void ConnectOrDisconnect()
@@ -460,7 +460,7 @@ public partial class PetChat : PanelContainer
 		catch (Exception exception) when (IsConnectionFailure(exception))
 		{
 			if (_ready && !_lifetime.IsCancellationRequested)
-				ShowError("聊天记录同步失败。");
+				ShowError("聊天记录同步失败");
 		}
 	}
 
@@ -501,7 +501,7 @@ public partial class PetChat : PanelContainer
 				_messages.Remove(draft);
 				if (_composer.Text.Length == 0)
 					_composer.Text = text;
-				ShowError($"发送未确认。{DisplayError(exception)}");
+				ShowError($"发送未确认：{DisplayError(exception)}");
 			}
 		}
 		finally
@@ -550,7 +550,7 @@ public partial class PetChat : PanelContainer
 	private async Task<DesktopPetCommandResult> CaptureScreenAsync(bool allowed, CancellationToken cancellationToken)
 	{
 		if (!allowed)
-			return new(Error: "请在 Godot 桌宠设置中允许读取主屏。");
+			return new(Error: "请在 Godot 桌宠设置中允许读取主屏");
 
 		try
 		{
@@ -607,7 +607,7 @@ public partial class PetChat : PanelContainer
 			case "notice":
 				var text = ReadParts(message);
 				if (text.Length == 0)
-					return "消息中没有可显示的内容。";
+					return "消息中没有可显示的内容";
 				var id = ReadText(message, "message_id");
 				if (id.Length == 0 || !_messages.Any(row => row.Id == id))
 					_messages.Add(new ChatMessage(id, text, false));
@@ -639,7 +639,7 @@ public partial class PetChat : PanelContainer
 			case "buttons":
 				break;
 			default:
-				return "这个 Godot 客户端当前不支持此指令。";
+				return "这个 Godot 客户端当前不支持此指令";
 		}
 		return null;
 	}
@@ -776,6 +776,6 @@ public partial class PetChat : PanelContainer
 		IOException or JsonException or InvalidOperationException;
 
 	private static string DisplayError(Exception exception) => exception is OperationCanceledException
-		? "请求超时或连接已断开。"
+		? "请求超时或连接已断开"
 		: exception.Message;
 }

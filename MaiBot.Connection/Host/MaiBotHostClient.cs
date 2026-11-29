@@ -28,7 +28,7 @@ public sealed class MaiBotHostClient : IDisposable
 		if (!Uri.TryCreate(address.Trim(), UriKind.Absolute, out var uri) ||
 			uri.Scheme is not ("http" or "https") || uri.Host.Length == 0 ||
 			uri.UserInfo.Length != 0 || uri.Query.Length != 0 || uri.Fragment.Length != 0)
-			throw new ArgumentException("请输入有效的 WebUI 地址，例如 http://127.0.0.1:8001。");
+			throw new ArgumentException("请输入有效的 WebUI 地址，例如 http://127.0.0.1:8001");
 
 		Address = new Uri(uri.AbsoluteUri.TrimEnd('/') + "/");
 		_http = new HttpClient(new HttpClientHandler { CookieContainer = _cookies, AllowAutoRedirect = false })
@@ -80,14 +80,14 @@ public sealed class MaiBotHostClient : IDisposable
 		if (!IsTrue(check, "authenticated"))
 		{
 			if (string.IsNullOrWhiteSpace(password))
-				throw new UnauthorizedAccessException("请输入 MaiBot WebUI 密码。");
+				throw new UnauthorizedAccessException("请输入 MaiBot WebUI 密码");
 			check = await RequestAsync(HttpMethod.Post, "api/webui/auth/verify",
 				new { token = password }, null, cancellationToken).ConfigureAwait(false);
 			if (!IsTrue(check, "valid"))
-				throw new UnauthorizedAccessException("WebUI 密码无效。");
+				throw new UnauthorizedAccessException("WebUI 密码无效");
 		}
 		if (IsTrue(check, "requires_custom_token"))
-			throw new UnauthorizedAccessException("请先在 MaiBot WebUI 完成首次设置。");
+			throw new UnauthorizedAccessException("请先在 MaiBot WebUI 完成首次设置");
 
 		var result = await RequestAsync(HttpMethod.Get, "api/host/bots", null, null, cancellationToken)
 			.ConfigureAwait(false);
@@ -96,7 +96,7 @@ public sealed class MaiBotHostClient : IDisposable
 		{
 			var id = StringField(row, "bot_id");
 			if (!Guid.TryParseExact(id, "N", out _))
-				throw new InvalidDataException("宿主返回了无效的 Bot ID。");
+				throw new InvalidDataException("宿主返回了无效的 Bot ID");
 			bots.Add(new BotInstance(id, StringField(row, "name"), StringField(row, "status")));
 		}
 		return bots;
@@ -120,10 +120,10 @@ public sealed class MaiBotHostClient : IDisposable
 			request.Headers.Add("X-Desktop-Pet-Connection", connectionId);
 		using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
 		if (response.StatusCode == HttpStatusCode.Unauthorized)
-			throw new UnauthorizedAccessException("WebUI 会话已过期，请重新登录。");
+			throw new UnauthorizedAccessException("WebUI 会话已过期，请重新登录");
 		if (!response.IsSuccessStatusCode)
 		{
-			var detail = $"MaiBot 返回 HTTP {(int)response.StatusCode}。";
+			var detail = $"MaiBot 返回 HTTP {(int)response.StatusCode}";
 			if (response.Content.Headers.ContentType?.MediaType == "application/json")
 			{
 				using var error = await JsonDocument.ParseAsync(
@@ -140,7 +140,7 @@ public sealed class MaiBotHostClient : IDisposable
 			await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false),
 			cancellationToken: cancellationToken).ConfigureAwait(false);
 		if (data.RootElement.ValueKind != JsonValueKind.Object)
-			throw new InvalidDataException("MaiBot 返回了无效的响应。");
+			throw new InvalidDataException("MaiBot 返回了无效的响应");
 		return data.RootElement.Clone();
 	}
 

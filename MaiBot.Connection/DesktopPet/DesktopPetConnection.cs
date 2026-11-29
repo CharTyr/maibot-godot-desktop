@@ -53,7 +53,7 @@ public sealed class DesktopPetConnection
 	public DesktopPetConnection(MaiBotHostClient host, BotInstance bot, string clientId)
 	{
 		if (!Guid.TryParseExact(bot.Id, "N", out _) || !Guid.TryParseExact(clientId, "N", out _))
-			throw new ArgumentException("Bot 和桌宠客户端 ID 必须是无连字符的 UUID。");
+			throw new ArgumentException("Bot 和桌宠客户端 ID 必须是无连字符的 UUID");
 		_host = host;
 		_clientId = clientId;
 		_path = $"api/host/bots/{bot.Id}/proxy/api/webui/desktop-pet/remote";
@@ -88,7 +88,7 @@ public sealed class DesktopPetConnection
 				var interval = Integer(hello, "heartbeat_interval");
 				var timeout = Integer(hello, "heartbeat_timeout");
 				if (id.Length is 0 or > 128 || interval is < 1 or > 60 || timeout < interval * 2 || timeout > 300)
-					throw new ProtocolException("MaiBot 返回了无效的连接参数。");
+					throw new ProtocolException("MaiBot 返回了无效的连接参数");
 
 				await SendAsync(socket, new { type = "ready" }, token).ConfigureAwait(false);
 				RequireStage(await ReadAsync(socket, token).ConfigureAwait(false), "ready");
@@ -160,23 +160,23 @@ public sealed class DesktopPetConnection
 
 	public async Task<ChatReceipt> SendChatAsync(string text, CancellationToken cancellationToken)
 	{
-		var session = _session ?? throw new InvalidOperationException("桌宠连接尚未就绪。");
+		var session = _session ?? throw new InvalidOperationException("桌宠连接尚未就绪");
 		text = text.Trim();
 		if (text.Length is 0 or > 10000)
-			throw new ArgumentException("请输入 1 至 10000 字的消息。");
+			throw new ArgumentException("请输入 1 至 10000 字的消息");
 		var requestId = Guid.NewGuid().ToString("N");
 		var result = await _host.RequestAsync(HttpMethod.Post, $"{_path}/chat/{requestId}",
 			new { text, images = Array.Empty<object>() }, session.Id, cancellationToken).ConfigureAwait(false);
 		var messageId = MaiBotHostClient.StringField(result, "message_id");
 		if (!MaiBotHostClient.IsTrue(result, "accepted") || messageId.Length == 0 ||
 			MaiBotHostClient.StringField(result, "request_id") != requestId)
-			throw new InvalidDataException("MaiBot 未确认这条消息。");
+			throw new InvalidDataException("MaiBot 未确认这条消息");
 		return new ChatReceipt(requestId, messageId);
 	}
 
 	private Task SendEventAsync(object message, CancellationToken cancellationToken)
 	{
-		var session = _session ?? throw new InvalidOperationException("桌宠连接尚未就绪。");
+		var session = _session ?? throw new InvalidOperationException("桌宠连接尚未就绪");
 		return SendAsync(session.Socket, message, cancellationToken);
 	}
 
@@ -203,9 +203,9 @@ public sealed class DesktopPetConnection
 					continue;
 				}
 				if (type.Length == 0 || MaiBotHostClient.StringField(command, "id").Length is 0 or > 128)
-					throw new ProtocolException("收到不完整的桌宠指令。");
+					throw new ProtocolException("收到不完整的桌宠指令");
 				if (!queue.Writer.TryWrite(command))
-					throw new IOException("桌宠指令积压过多。");
+					throw new IOException("桌宠指令积压过多");
 			}
 		}
 
@@ -271,20 +271,20 @@ public sealed class DesktopPetConnection
 			if (part.MessageType == WebSocketMessageType.Close)
 			{
 				if ((int?)part.CloseStatus == 4001)
-					throw new UnauthorizedAccessException("WebUI 会话已过期，请重新登录。");
+					throw new UnauthorizedAccessException("WebUI 会话已过期，请重新登录");
 				if (part.CloseStatus == WebSocketCloseStatus.PolicyViolation)
-					throw new ProtocolException(part.CloseStatusDescription ?? "MaiBot 拒绝了桌宠连接。");
+					throw new ProtocolException(part.CloseStatusDescription ?? "MaiBot 拒绝了桌宠连接");
 				throw new IOException(part.CloseStatusDescription is { Length: > 0 } reason ? reason : "连接已关闭");
 			}
 			if (part.MessageType != WebSocketMessageType.Text || message.Length + part.Count > MaxFrameBytes)
-				throw new ProtocolException("MaiBot 返回了不支持的桌宠消息。");
+				throw new ProtocolException("MaiBot 返回了不支持的桌宠消息");
 			message.Write(buffer, 0, part.Count);
 		} while (!part.EndOfMessage);
 
 		using var document = JsonDocument.Parse(message.GetBuffer().AsMemory(0, (int)message.Length));
 		var root = document.RootElement;
 		if (root.ValueKind != JsonValueKind.Object)
-			throw new ProtocolException("MaiBot 返回了无效的桌宠消息。");
+			throw new ProtocolException("MaiBot 返回了无效的桌宠消息");
 		if (MaiBotHostClient.StringField(root, "type") == "error")
 			throw new ProtocolException(MaiBotHostClient.StringField(root, "error"));
 		return root.Clone();
@@ -293,7 +293,7 @@ public sealed class DesktopPetConnection
 	private static void RequireStage(JsonElement message, string expected)
 	{
 		if (MaiBotHostClient.StringField(message, "type") != expected || Integer(message, "version") != ProtocolVersion)
-			throw new ProtocolException("MaiBot 远端桌宠协议版本不兼容。");
+			throw new ProtocolException("MaiBot 远端桌宠协议版本不兼容");
 	}
 
 	private static int Integer(JsonElement root, string name) =>

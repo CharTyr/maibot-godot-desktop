@@ -15,8 +15,11 @@ public partial class BuiltinPet : Node2D, IPetVisual
 	private Vector2 _poseOrigin;
 	private Tween _bob = null!;
 	private Tween _tailWag = null!;
+	private Tween? _stateTransition;
 	private Tween? _stateMotion;
 	private Tween? _clickMotion;
+	private PetState _state;
+	private float _dragBlend;
 
 	public override void _Ready()
 	{
@@ -45,7 +48,7 @@ public partial class BuiltinPet : Node2D, IPetVisual
 
 	public void ReactToClick()
 	{
-		if (_pose.RotationDegrees != 0)
+		if (_state == PetState.Dragging)
 			return;
 
 		_clickMotion?.Kill();
@@ -56,24 +59,36 @@ public partial class BuiltinPet : Node2D, IPetVisual
 
 	public void ShowState(PetState state)
 	{
+		_state = state;
+		_stateTransition?.Kill();
 		_stateMotion?.Kill();
 		_stateMotion = null;
-		var dragging = state == PetState.Dragging;
-		var thinking = state == PetState.Thinking;
 
-		if (dragging)
-			_bob.Pause();
-		else
-			_bob.Play();
-		_tailWag.SetSpeedScale(dragging ? 3.6f : 1);
-		_pose.Position = _poseOrigin + (dragging ? new Vector2(0, -4) : Vector2.Zero);
-		_pose.RotationDegrees = dragging ? -9 : 0;
+		var duration = PetActor2D.StateTransitionDuration;
+		var dragTarget = state == PetState.Dragging ? 1f : 0f;
+		var pupilTarget = state == PetState.Thinking ? new Vector2(1, -2.2f) : Vector2.Zero;
+		var mouthTarget = state == PetState.Talking ? 0.82f : 1f;
+		_stateTransition = CreateTween().SetParallel();
+		_stateTransition.TweenMethod(Callable.From<float>(ApplyDragBlend), _dragBlend, dragTarget, duration);
+		_stateTransition.TweenProperty(_leftPupil, "position", pupilTarget, duration);
+		_stateTransition.TweenProperty(_rightPupil, "position", pupilTarget, duration);
+		_stateTransition.TweenProperty(_leaves, "scale", Vector2.One, duration);
+		_stateTransition.TweenProperty(_mouth, "scale:y", mouthTarget, duration);
+		_stateTransition.Chain().TweenCallback(Callable.From(() => StartStateMotion(state)));
+	}
 
-		_leaves.Scale = Vector2.One;
-		_mouth.Scale = Vector2.One;
-		_leftPupil.Position = _rightPupil.Position = thinking ? new Vector2(1, -2.2f) : Vector2.Zero;
+	private void ApplyDragBlend(float blend)
+	{
+		_dragBlend = blend;
+		_pose.Position = _poseOrigin + new Vector2(0, -4 * blend);
+		_pose.RotationDegrees = -9 * blend;
+		_bob.SetSpeedScale(1 - blend);
+		_tailWag.SetSpeedScale(Mathf.Lerp(1f, 3.6f, blend));
+	}
 
-		if (thinking)
+	private void StartStateMotion(PetState state)
+	{
+		if (state == PetState.Thinking)
 			_stateMotion = Oscillate(_leaves, "scale:x", 1, -1, 0.275, Tween.TransitionType.Linear);
 		else if (state == PetState.Talking)
 			_stateMotion = Oscillate(_mouth, "scale:y", 0.82f, 1.08f, 0.28);

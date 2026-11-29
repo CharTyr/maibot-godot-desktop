@@ -11,6 +11,8 @@ public interface IPetVisual
 
 public partial class PetActor2D : Node2D
 {
+	internal const double StateTransitionDuration = 0.25;
+
 	private Node2D? _viewNode;
 	private IPetVisual? _view;
 	[Export] public PackedScene VisualScene { get; set; } = null!;

@@ -50,6 +50,8 @@ public partial class Main : Control
 		_windowDragButton.GuiInput += OnWindowDragInput;
 		_windowCloseButton = GetNode<Button>("%WindowCloseButton");
 		_windowCloseButton.Pressed += CloseWindow;
+		_windowCloseButton.MouseEntered += () => _pet.Character.SetCrying(_orangeSprout);
+		_windowCloseButton.MouseExited += () => _pet.Character.SetCrying(false);
 		_resizeTopLeft = GetNode<Control>("%ResizeTopLeft");
 		BindResizeGrip(_resizeTopLeft, DisplayServer.WindowResizeEdge.TopLeft);
 
@@ -124,6 +126,7 @@ public partial class Main : Control
 		_pet.UseVisual(GD.Load<PackedScene>(orangeSprout
 			? "res://Pet/Sprites/OrangeSprout/OrangeSprout.tscn"
 			: "res://Pet/Builtin/BuiltinPet.tscn"));
+		_pet.Character.SetCrying(orangeSprout && _windowCloseButton.IsHovered());
 		var left = orangeSprout ? 96 : 130;
 		_windowControls.OffsetLeft = left;
 		_windowControls.OffsetRight = left + 48;

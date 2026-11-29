@@ -28,6 +28,7 @@ public partial class OrangeSproutView : AnimatedSprite2D, IPetVisual
 		PetState.Thinking => "thinking",
 		PetState.Talking => "talking",
 		PetState.Dragging => "dragging",
+		PetState.Crying => GD.RandRange(0, 1) == 0 ? "cry-1" : "cry-2",
 		_ => "idle"
 	});
 }

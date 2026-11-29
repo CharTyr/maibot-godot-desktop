@@ -518,8 +518,13 @@ public partial class PetChat : PanelContainer
 	private Task<DesktopPetCommandResult> DispatchAsync(JsonElement message, bool screenReadAllowed,
 		CancellationToken cancellationToken)
 	{
-		if (ReadText(message, "type") == "capture_screen")
-			return CaptureScreenAsync(screenReadAllowed, cancellationToken);
+		switch (ReadText(message, "type"))
+		{
+			case "capture_screen":
+				return CaptureScreenAsync(screenReadAllowed, cancellationToken);
+			case "applications":
+				return ReadApplicationsAsync(cancellationToken);
+		}
 
 		var acknowledgement = new TaskCompletionSource<DesktopPetCommandResult>(
 			TaskCreationOptions.RunContinuationsAsynchronously);
@@ -559,6 +564,24 @@ public partial class PetChat : PanelContainer
 		catch (Exception exception)
 		{
 			return new(Error: "截屏失败：" + exception.Message);
+		}
+	}
+
+	private static async Task<DesktopPetCommandResult> ReadApplicationsAsync(CancellationToken cancellationToken)
+	{
+		try
+		{
+			var items = await Task.Run(() => RunningApplications.Read(cancellationToken), cancellationToken)
+				.ConfigureAwait(false);
+			return DesktopPetCommandResult.Applications(items);
+		}
+		catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+		{
+			throw;
+		}
+		catch (Exception exception)
+		{
+			return new(Error: "读取运行中的应用失败：" + exception.Message);
 		}
 	}
 

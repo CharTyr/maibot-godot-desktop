@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Net.Http;
 using System.Net.WebSockets;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using System.Threading;
 using System.Threading.Channels;
 using System.Threading.Tasks;
@@ -22,10 +24,17 @@ public enum PetConnectionState
 
 public sealed record ChatReceipt(string RequestId, string MessageId);
 
+public sealed record DesktopPetApplication(
+	[property: JsonPropertyName("process")] string Process,
+	[property: JsonPropertyName("title")] string Title);
+
 public sealed record DesktopPetCommandResult(object? Result = null, string? Error = null)
 {
 	public static DesktopPetCommandResult ScreenCapture(byte[] png, DateTimeOffset capturedAt) =>
 		new(new { base64 = png, captured_at = capturedAt });
+
+	public static DesktopPetCommandResult Applications(IReadOnlyList<DesktopPetApplication> items) =>
+		new(new { items });
 }
 
 public sealed class DesktopPetConnection

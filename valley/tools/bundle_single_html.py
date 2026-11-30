@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-将模块化源码 src/*.js 与 dev.html 重新内联打包为单文件零依赖 index.html（无需本地服务器即可双击运行）。
+Mai Valley · 将模块化源码 src/*.js 与 dev.html 重新内联打包为单文件零依赖 index.html。
 用法：
-  python3 tools/bundle_single_html.py
+  python3 valley/tools/bundle_single_html.py
 """
 import os
 import re

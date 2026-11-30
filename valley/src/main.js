@@ -1,4 +1,4 @@
-// 原野小筑 · 核心场景引擎（WebGL2 混合管线、室内外切换、角色关节动画与 2.5D 防卡死物理）
+// Mai Valley · 核心场景引擎（WebGL2 混合管线、室内外切换、角色关节动画与 2.5D 防卡死物理）
 import {
   DEFAULTS, CONFIG, HOME_GRID, TILE_PX, HOME_HALF_PX,
   BLK_W_TILES, BLK_D_TILES, BLK_W_PX, BLK_D_PX, BLK_H_PX,

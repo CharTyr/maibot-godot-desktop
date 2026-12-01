@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-原野小筑 · AI 角色原画无损像素网格对齐、保白外围抠底、10 关节自动切分与眨眼帧生成工具
+Mai Valley · AI 角色原画无损像素网格对齐、保白外围抠底、10 关节自动切分与眨眼帧生成工具
 用法示例：
-  python3 tools/extract_chibi_sprite.py raw_clover_1024.png \
-      --out-dir assets/characters \
+  python3 valley/tools/extract_chibi_sprite.py raw_clover_1024.png \
+      --out-dir valley/assets/characters \
       --name clover_custom \
       --grid-pitch 21.3333 \
       --pose stand

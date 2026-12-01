@@ -11,7 +11,8 @@ import {
 } from './sprites-trees.js';
 import {
   CLOVER_SPRITE, CLOVER_BACK_SPRITE, CLOVER_SIT_SPRITE,
-  WHALE_SPRITE, WHALE_BACK_SPRITE, WHALE_SIT_SPRITE, selectChibiSprite
+  WHALE_SPRITE, WHALE_BACK_SPRITE, WHALE_SIT_SPRITE,
+  SCARF_SPRITE, SCARF_BACK_SPRITE, SCARF_SIT_SPRITE, selectChibiSprite
 } from './sprites-characters.js';
 
 export function bootMeadowDemo() {
@@ -551,8 +552,9 @@ export function bootMeadowDemo() {
       }
 
       const residents = [
-        createResident('clover', '四叶草伙伴', -26, 40, 1),
-        createResident('whale', '蓝鲸伙伴', 28, 44, -1)
+        createResident('clover', '四叶草伙伴', -38, 40, 1),
+        createResident('whale', '蓝鲸伙伴', 38, 42, -1),
+        createResident('scarf', '围巾伙伴', 0, 46, 1)
       ];
       let player = residents[0];
 
@@ -628,7 +630,9 @@ export function bootMeadowDemo() {
         AudioSys.playChime();
         const cols = actor.charId === 'whale'
           ? ['#68c8ff', '#b8ebff', '#ffffff']
-          : ['#6be34d', '#ffba6b', '#fff5cc'];
+          : (actor.charId === 'scarf'
+            ? ['#f0b848', '#f5ede0', '#d87a4a']
+            : ['#6be34d', '#ffba6b', '#fff5cc']);
         spawnPetalBurst(actor.x, actor.y - 6, 8, 0.55, cols);
       }
 
@@ -681,7 +685,9 @@ export function bootMeadowDemo() {
 
         const waveColors = player.charId === 'whale'
           ? ['#5ec2ff', '#9be2ff', '#ffffff', '#6d97e8', '#cdeeff']
-          : ['#62d648', '#8be86b', '#ffab5c', '#ecd258', '#f3f1da'];
+          : (player.charId === 'scarf'
+            ? ['#f0be49', '#ffe8a3', '#f5efe2', '#c87642', '#9e6238']
+            : ['#62d648', '#8be86b', '#ffab5c', '#ecd258', '#f3f1da']);
         spawnPetalBurst(reachX, reachY, 14, 0.95, waveColors);
       }
 
@@ -845,8 +851,16 @@ export function bootMeadowDemo() {
         player.targetY = null;
       }
 
+      function isSeatOccupiedByOther(sx, sy, actor, radius) {
+        for (let i = 0; i < residents.length; i++) {
+          const o = residents[i];
+          if (o === actor || o.pose === 'stand') continue;
+          if (Math.hypot(o.x - sx, o.y - sy) < radius) return true;
+        }
+        return false;
+      }
+
       function applyPendingSceneSwitch() {
-        const partner = residents[1 - state.activeCharIdx];
         if (state.doorPendingMode === 'indoor') {
           state.sceneMode = 'indoor';
           particles.length = 0;
@@ -862,19 +876,29 @@ export function bootMeadowDemo() {
           player.targetX = null;
           player.targetY = null;
 
-          partner.x = -26;
-          partner.y = 54;
-          partner.vx = 0;
-          partner.vy = 0;
-          partner.z = 0;
-          partner.vz = 0;
-          partner.pose = 'stand';
-          partner.nextPose = 'stand';
-          partner.facingUp = false;
-          partner.targetX = -36;
-          partner.targetY = 23;
-          partner.nextPose = 'sit_indoor';
-          partner.roamWait = 3.5;
+          const inSpawns = [
+            { x: -26, y: 54, tx: -36, ty: 23 },
+            { x:  26, y: 54, tx:  34, ty: 23 }
+          ];
+          let slot = 0;
+          for (let i = 0; i < residents.length; i++) {
+            const partner = residents[i];
+            if (partner === player) continue;
+            const sp = inSpawns[slot % inSpawns.length];
+            slot++;
+            partner.x = sp.x;
+            partner.y = sp.y;
+            partner.vx = 0;
+            partner.vy = 0;
+            partner.z = 0;
+            partner.vz = 0;
+            partner.pose = 'stand';
+            partner.facingUp = false;
+            partner.targetX = sp.tx;
+            partner.targetY = sp.ty;
+            partner.nextPose = 'sit_indoor';
+            partner.roamWait = 3.5 + slot * 0.8;
+          }
 
           camera.x = -lowW * 0.5;
           camera.y = -12 - lowH * 0.5;
@@ -897,19 +921,27 @@ export function bootMeadowDemo() {
           player.targetX = null;
           player.targetY = null;
 
-          const pClamped = clampTargetOutsideColliders(rx + 22, ry + 6, 8.0);
-          partner.x = pClamped.wx;
-          partner.y = pClamped.wy;
-          partner.vx = 0;
-          partner.vy = 0;
-          partner.z = 0;
-          partner.vz = 0;
-          partner.pose = 'stand';
-          partner.nextPose = 'stand';
-          partner.facingUp = false;
-          partner.targetX = null;
-          partner.targetY = null;
-          partner.roamWait = 1.2;
+          const outOffsets = [[22, 6], [-22, 6], [0, 18]];
+          let slot = 0;
+          for (let i = 0; i < residents.length; i++) {
+            const partner = residents[i];
+            if (partner === player) continue;
+            const off = outOffsets[slot % outOffsets.length];
+            slot++;
+            const pClamped = clampTargetOutsideColliders(rx + off[0], ry + off[1], 8.0);
+            partner.x = pClamped.wx;
+            partner.y = pClamped.wy;
+            partner.vx = 0;
+            partner.vy = 0;
+            partner.z = 0;
+            partner.vz = 0;
+            partner.pose = 'stand';
+            partner.nextPose = 'stand';
+            partner.facingUp = false;
+            partner.targetX = null;
+            partner.targetY = null;
+            partner.roamWait = 1.0 + slot * 0.6;
+          }
 
           camera.x = player.x - lowW * 0.5;
           camera.y = player.y - lowH * 0.67;
@@ -964,7 +996,7 @@ export function bootMeadowDemo() {
         ];
       }
 
-      function findOutdoorSeatAtPoint(wx, wy, actor, other) {
+      function findOutdoorSeatAtPoint(wx, wy, actor) {
         const sc = Math.max(1, Math.round(CONFIG.structScale || 1));
         for (let i = state.structures.length - 1; i >= 0; i--) {
           const s = state.structures[i];
@@ -982,8 +1014,7 @@ export function bootMeadowDemo() {
               slots.sort((a, b) => Math.abs(wx - a) - Math.abs(wx - b));
               for (let k = 0; k < slots.length; k++) {
                 const sx = slots[k];
-                const otherSitting = other && other.pose !== 'stand' && Math.hypot(other.x - sx, other.y - sy) < 13 * sc;
-                if (!otherSitting) {
+                if (!isSeatOccupiedByOther(sx, sy, actor, 13 * sc)) {
                   return { x: sx, y: sy, stepOffY: footY + 6 * sc, pose: 'sit_chair', label: '花园木长椅' };
                 }
               }
@@ -997,7 +1028,7 @@ export function bootMeadowDemo() {
               if (actor && actor.pose !== 'stand' && Math.hypot(actor.x - sx, actor.y - sy) < 12 * sc) {
                 return { stepOff: true, x: sx, y: footY + 6 * sc };
               }
-              if (other && other.pose !== 'stand' && Math.hypot(other.x - sx, other.y - sy) < 13 * sc) {
+              if (isSeatOccupiedByOther(sx, sy, actor, 13 * sc)) {
                 return { occupiedByOther: true, x: sx, y: footY + 6 * sc };
               }
               return { x: sx, y: sy, stepOffY: footY + 6 * sc, pose: 'sit_fire', label: '篝火原木坐凳' };
@@ -1008,7 +1039,7 @@ export function bootMeadowDemo() {
               if (actor && actor.pose !== 'stand' && Math.hypot(actor.x - sx, actor.y - sy) < 12 * sc) {
                 return { stepOff: true, x: sx, y: footY + 6 * sc };
               }
-              if (other && other.pose !== 'stand' && Math.hypot(other.x - sx, other.y - sy) < 13 * sc) {
+              if (isSeatOccupiedByOther(sx, sy, actor, 13 * sc)) {
                 return { occupiedByOther: true, x: sx, y: footY + 6 * sc };
               }
               return { x: sx, y: sy, stepOffY: footY + 6 * sc, pose: 'sit_fire', label: '篝火原木坐凳' };
@@ -1028,7 +1059,8 @@ export function bootMeadowDemo() {
       };
 
       function switchActiveCharacter(idx) {
-        state.activeCharIdx = idx === 1 ? 1 : 0;
+        const n = residents.length;
+        state.activeCharIdx = ((Math.round(idx) % n) + n) % n;
         player = residents[state.activeCharIdx];
         player.targetX = null;
         player.targetY = null;
@@ -1184,14 +1216,16 @@ export function bootMeadowDemo() {
                 player.targetY = Math.min(72, st.y + 12);
                 return;
               }
-              const other = residents[1 - state.activeCharIdx];
-              const otherSeatedHere = other && other.pose !== 'stand' && Math.hypot(other.x - st.x, other.y - st.y) < 13;
-              if (!otherSeatedHere) {
-                if (other && other.targetX !== null && Math.hypot(other.targetX - st.x, other.targetY - st.y) < 15) {
-                  other.targetX = null;
-                  other.targetY = null;
-                  other.nextPose = 'stand';
-                  other.roamWait = 0.6;
+              if (!isSeatOccupiedByOther(st.x, st.y, player, 13)) {
+                for (let oi = 0; oi < residents.length; oi++) {
+                  const other = residents[oi];
+                  if (other === player) continue;
+                  if (other.targetX !== null && Math.hypot(other.targetX - st.x, other.targetY - st.y) < 15) {
+                    other.targetX = null;
+                    other.targetY = null;
+                    other.nextPose = 'stand';
+                    other.roamWait = 0.6;
+                  }
                 }
                 standUpFromSeat(player);
                 player.pendingEnterDoor = null;
@@ -1242,8 +1276,7 @@ export function bootMeadowDemo() {
         }
 
         // 2) Click on outdoor garden bench or campfire log seat to sit down (or hop off onto front terrace if already seated)
-        const otherRes = residents[1 - state.activeCharIdx];
-        const outSeat = findOutdoorSeatAtPoint(pointer.worldX, pointer.worldY, player, otherRes);
+        const outSeat = findOutdoorSeatAtPoint(pointer.worldX, pointer.worldY, player);
         if (outSeat) {
           if (outSeat.stepOff || outSeat.occupiedByOther) {
             standUpFromSeat(player);
@@ -1255,11 +1288,15 @@ export function bootMeadowDemo() {
             player.targetY = outSeat.y;
             return;
           }
-          if (otherRes && otherRes.targetX !== null && Math.hypot(otherRes.targetX - outSeat.x, otherRes.targetY - outSeat.y) < 15) {
-            otherRes.targetX = null;
-            otherRes.targetY = null;
-            otherRes.nextPose = 'stand';
-            otherRes.roamWait = 0.6;
+          for (let oi = 0; oi < residents.length; oi++) {
+            const otherRes = residents[oi];
+            if (otherRes === player) continue;
+            if (otherRes.targetX !== null && Math.hypot(otherRes.targetX - outSeat.x, otherRes.targetY - outSeat.y) < 15) {
+              otherRes.targetX = null;
+              otherRes.targetY = null;
+              otherRes.nextPose = 'stand';
+              otherRes.roamWait = 0.6;
+            }
           }
           standUpFromSeat(player);
           player.pendingEnterDoor = null;
@@ -2247,11 +2284,12 @@ export function bootMeadowDemo() {
       // Strict 1:1 integer pixel grid — zero fractional scaling, zero mixels
       // =====================================================================
       function renderChibiArticulated(ctx, sprite, actor, cxInt, cyInt, scInt, time, blink, alphaStr, isWhale) {
+        const isScarf = actor.charId === 'scarf';
         const sitting = actor.pose === 'sit_chair' || actor.pose === 'sit_fire' || actor.pose === 'sit_indoor';
         const isBack = !sitting && Boolean(actor.facingUp);
         const gait = sitting ? 0 : (actor.gait || 0);
         const wp = actor.walkPhase || 0;
-        const idleT = time * 2.4 + (isWhale ? 1.6 : 0.0);
+        const idleT = time * 2.4 + (isWhale ? 1.6 : (isScarf ? 0.85 : 0.0));
 
         // NO left-right mirror flipping (strictly un-mirrored front/sit sprite for left/right/down, and dedicated back sprite for up!)
         const strideSin = Math.sin(wp);
@@ -2302,7 +2340,7 @@ export function bootMeadowDemo() {
         // Dedicated sitting sprite gentle foot tap OR lively walking foot trajectory!
         let legLDx = 0, legLDy = 0, legRDx = 0, legRDy = 0;
         if (sitting) {
-          const tap = Math.sin(time * 3.4 + (isWhale ? 1.2 : 0));
+          const tap = Math.sin(time * 3.4 + (isWhale ? 1.2 : (isScarf ? 2.3 : 0)));
           legLDy = tap > 0.55 ? -1 : 0;
           legRDy = tap < -0.55 ? -1 : 0;
         } else if (jumpZ > 2 && slashing) {
@@ -2395,6 +2433,14 @@ export function bootMeadowDemo() {
               ctx.fillRect(bx + 2, by - 3, 2, 2);
               ctx.fillStyle = 'rgba(132, 208, 255, 1.0)';
               ctx.fillRect(bx - 1, by - 4, 1, 2);
+            } else if (isScarf) {
+              ctx.fillStyle = 'rgba(218, 146, 44, 1.0)';
+              ctx.fillRect(bx - 2, by - 3, 5, 4);
+              ctx.fillRect(bx - 3, by - 1, 2, 2);
+              ctx.fillStyle = 'rgba(156, 86, 50, 1.0)';
+              ctx.fillRect(bx - 3, by + 1, 2, 2);
+              ctx.fillStyle = 'rgba(250, 214, 112, 1.0)';
+              ctx.fillRect(bx, by - 2, 2, 2);
             } else {
               ctx.fillStyle = 'rgba(72, 201, 56, 1.0)';
               ctx.fillRect(bx - 2, by - 3, 2, 2);
@@ -2413,10 +2459,11 @@ export function bootMeadowDemo() {
         const syInt = Math.round(sy);
         const aStr = footAlpha(syInt);
         const sc = Math.max(1, Math.round(CONFIG.charScale || 1));
-        const blinkOffset = p.charId === 'whale' ? 2.1 : 0.4;
-        const blinkPeriod = p.charId === 'whale' ? 4.1 : 3.8;
-        const blink = ((time + blinkOffset) % blinkPeriod) > (blinkPeriod - 0.14);
         const isWhale = p.charId === 'whale';
+        const isScarf = p.charId === 'scarf';
+        const blinkOffset = isWhale ? 2.1 : (isScarf ? 1.25 : 0.4);
+        const blinkPeriod = isWhale ? 4.1 : (isScarf ? 3.95 : 3.8);
+        const blink = ((time + blinkOffset) % blinkPeriod) > (blinkPeriod - 0.14);
 
         // Dynamic ground contact shadow shrinks as character hops/leaps into the air!
         const airLift = (p.z || 0) + ((p.pose === 'stand') ? Math.abs(Math.sin(p.walkPhase || 0)) * 3.2 * (p.gait || 0) : 0);
@@ -2425,7 +2472,7 @@ export function bootMeadowDemo() {
         const shH = Math.max(2, Math.round(5 * sc * shadowScale));
         drawGroundShadow(ctx, sxInt - Math.floor(shW * 0.5), syInt - Math.floor(shH * 0.6), shW, shH, 0.26);
 
-        const chosenSprite = selectChibiSprite(p, isWhale);
+        const chosenSprite = selectChibiSprite(p);
         renderChibiArticulated(ctx, chosenSprite, p, sxInt, syInt, sc, time, blink, aStr, isWhale);
 
         // Sweeping Tapered Crescent Ribbon + Held Pixel Wand during Wave/Slash!
@@ -2439,7 +2486,10 @@ export function bootMeadowDemo() {
           for (let d = 5; d <= 13; d += 2) {
             const wx = Math.round(sxInt + Math.cos(sweepCenter) * d * sc);
             const wy = Math.round(liftY + Math.sin(sweepCenter) * d * 0.72 * sc);
-            ctx.fillStyle = d < 11 ? 'rgba(138, 94, 56, 1.0)' : (isWhale ? 'rgba(120, 218, 255, 1.0)' : 'rgba(98, 224, 72, 1.0)');
+            const tipCol = isWhale
+              ? 'rgba(120, 218, 255, 1.0)'
+              : (isScarf ? 'rgba(244, 194, 78, 1.0)' : 'rgba(98, 224, 72, 1.0)');
+            ctx.fillStyle = d < 11 ? 'rgba(138, 94, 56, 1.0)' : tipCol;
             ctx.fillRect(wx, wy, 2 * sc, 2 * sc);
           }
 
@@ -2456,6 +2506,10 @@ export function bootMeadowDemo() {
               ctx.fillStyle = Math.abs(i) <= 2
                 ? 'rgba(246, 253, 255, 1.0)'
                 : (i % 2 === 0 ? 'rgba(88, 194, 255, 1.0)' : 'rgba(162, 230, 255, 1.0)');
+            } else if (isScarf) {
+              ctx.fillStyle = Math.abs(i) <= 2
+                ? 'rgba(255, 250, 234, 1.0)'
+                : (i % 2 === 0 ? 'rgba(240, 186, 72, 1.0)' : 'rgba(216, 126, 72, 1.0)');
             } else {
               ctx.fillStyle = Math.abs(i) <= 2
                 ? 'rgba(255, 250, 212, 1.0)'
@@ -2545,11 +2599,14 @@ export function bootMeadowDemo() {
         }
       }
 
-      function isSpotTakenBy(tx, ty, other) {
-        if (!other) return false;
+      function isSpotTakenBy(tx, ty, excludeActor) {
         const tol = 13.5 * Math.max(1, Math.round(CONFIG.structScale || 1));
-        if (Math.hypot(other.x - tx, other.y - ty) < tol) return true;
-        if (other.targetX !== null && Math.hypot(other.targetX - tx, other.targetY - ty) < tol) return true;
+        for (let i = 0; i < residents.length; i++) {
+          const other = residents[i];
+          if (other === excludeActor) continue;
+          if (Math.hypot(other.x - tx, other.y - ty) < tol) return true;
+          if (other.targetX !== null && Math.hypot(other.targetX - tx, other.targetY - ty) < tol) return true;
+        }
         return false;
       }
 
@@ -2871,14 +2928,14 @@ export function bootMeadowDemo() {
         }
       }
 
-      function pickCompanionRestSpot(actor, other) {
+      function pickCompanionRestSpot(actor) {
         if (state.sceneMode === 'indoor') {
           const seats = getIndoorSeatSpots();
           if (Math.random() < 0.68) {
             const startIdx = Math.floor(Math.random() * seats.length);
             for (let i = 0; i < seats.length; i++) {
               const st = seats[(startIdx + i) % seats.length];
-              if (!isSpotTakenBy(st.x, st.y, other)) {
+              if (!isSpotTakenBy(st.x, st.y, actor)) {
                 actor.targetX = st.x;
                 actor.targetY = st.y;
                 actor.nextPose = 'sit_indoor';
@@ -2890,7 +2947,7 @@ export function bootMeadowDemo() {
           for (let tries = 0; tries < 10; tries++) {
             const gx = (Math.random() - 0.5) * 190;
             const gy = -38 + Math.random() * 96;
-            if (!isSpotTakenBy(gx, gy, other) && !isPointBlocked(gx, gy, 8.0, inBoxes)) {
+            if (!isSpotTakenBy(gx, gy, actor) && !isPointBlocked(gx, gy, 8.0, inBoxes)) {
               actor.targetX = gx;
               actor.targetY = gy;
               actor.nextPose = 'stand';
@@ -2914,7 +2971,7 @@ export function bootMeadowDemo() {
             for (let si = 0; si < seatSides.length; si++) {
               const gx = pos.wx + seatSides[si];
               const gy = footWorldY - 7 * sc;
-              if (!isSpotTakenBy(gx, gy, other)) {
+              if (!isSpotTakenBy(gx, gy, actor)) {
                 actor.targetX = gx;
                 actor.targetY = gy;
                 actor.nextPose = 'sit_chair';
@@ -2933,7 +2990,7 @@ export function bootMeadowDemo() {
           for (let sIdx = 0; sIdx < sides.length; sIdx++) {
             const gx = pos.wx + sides[sIdx];
             const gy = footWorldY - 7 * sc;
-            if (!isSpotTakenBy(gx, gy, other)) {
+            if (!isSpotTakenBy(gx, gy, actor)) {
               actor.targetX = gx;
               actor.targetY = gy;
               actor.nextPose = 'sit_fire';
@@ -2948,7 +3005,7 @@ export function bootMeadowDemo() {
           const rad = 24 + Math.random() * 76;
           const gx = Math.cos(ang) * rad;
           const gy = Math.sin(ang) * rad * 0.72 + 16;
-          if (!isSpotTakenBy(gx, gy, other) && !isPointBlocked(gx, gy, 8.0, boxes)) {
+          if (!isSpotTakenBy(gx, gy, actor) && !isPointBlocked(gx, gy, 8.0, boxes)) {
             actor.targetX = gx;
             actor.targetY = gy;
             actor.nextPose = 'stand';
@@ -3150,7 +3207,7 @@ export function bootMeadowDemo() {
           } else {
             player.manualTarget = false;
             standUpFromSeat(player);
-            pickCompanionRestSpot(player, residents[1 - state.activeCharIdx]);
+            pickCompanionRestSpot(player);
           }
         }
 
@@ -3234,137 +3291,157 @@ export function bootMeadowDemo() {
         const pNormVy = speed > 1 ? player.vy / speed : 0;
         stampField(player.x, player.y, speed > 5 ? 18 : 13, speed > 5 ? 0.54 : 0.20, 0.88, pNormVx, pNormVy);
 
-        // Update the co-living companion resident autonomously with full spring motion!
-        const partner = residents[1 - state.activeCharIdx];
-        let pWantVx = 0;
-        let pWantVy = 0;
-        if (partner.targetX !== null && partner.targetY !== null) {
-          const pdx = partner.targetX - partner.x;
-          const pdy = partner.targetY - partner.y;
-          const pDist = Math.hypot(pdx, pdy);
-          const pSnapR = (partner.nextPose && partner.nextPose !== 'stand') ? (5.5 * Math.max(1, Math.round(CONFIG.charScale || 1))) : 3.0;
-          if (pDist > pSnapR) {
-            const pSpd = 52;
-            let pDirX = pdx / pDist;
-            let pDirY = pdy / pDist;
-            if (partner.detourCoast > 0 && pDist > 14 && (partner.detourDirX || partner.detourDirY)) {
-              const mix = Math.min(0.62, partner.detourCoast / 0.14 * 0.62);
-              pDirX = pDirX * (1 - mix) + partner.detourDirX * mix;
-              pDirY = pDirY * (1 - mix) + partner.detourDirY * mix;
-              const pLen = Math.hypot(pDirX, pDirY) || 1;
-              pDirX /= pLen;
-              pDirY /= pLen;
-            }
-            pWantVx = pDirX * pSpd;
-            pWantVy = pDirY * pSpd;
-            if (Math.abs(pDirX) > 0.2) partner.facingX = pDirX;
-            partner.facingY = pDirY;
-          } else {
-            partner.x = partner.targetX;
-            partner.y = partner.targetY;
-            partner.targetX = null;
-            partner.targetY = null;
-            partner.detourCoast = 0;
-            if (partner.nextPose && partner.nextPose !== 'stand') {
-              partner.pose = partner.nextPose;
-              partner.vx = 0;
-              partner.vy = 0;
-              partner.facingX = (player.x >= partner.x) ? 1 : -1;
-              partner.vz = 36;
-              partner.roamWait = 5.0 + Math.random() * 5.5;
+        // Update all co-living companion residents autonomously with full spring motion!
+        for (let ri = 0; ri < residents.length; ri++) {
+          const partner = residents[ri];
+          if (partner === player) continue;
+
+          let pWantVx = 0;
+          let pWantVy = 0;
+          if (partner.targetX !== null && partner.targetY !== null) {
+            const pdx = partner.targetX - partner.x;
+            const pdy = partner.targetY - partner.y;
+            const pDist = Math.hypot(pdx, pdy);
+            const pSnapR = (partner.nextPose && partner.nextPose !== 'stand') ? (5.5 * Math.max(1, Math.round(CONFIG.charScale || 1))) : 3.0;
+            if (pDist > pSnapR) {
+              const pSpd = 52;
+              let pDirX = pdx / pDist;
+              let pDirY = pdy / pDist;
+              if (partner.detourCoast > 0 && pDist > 14 && (partner.detourDirX || partner.detourDirY)) {
+                const mix = Math.min(0.62, partner.detourCoast / 0.14 * 0.62);
+                pDirX = pDirX * (1 - mix) + partner.detourDirX * mix;
+                pDirY = pDirY * (1 - mix) + partner.detourDirY * mix;
+                const pLen = Math.hypot(pDirX, pDirY) || 1;
+                pDirX /= pLen;
+                pDirY /= pLen;
+              }
+              pWantVx = pDirX * pSpd;
+              pWantVy = pDirY * pSpd;
+              if (Math.abs(pDirX) > 0.2) partner.facingX = pDirX;
+              partner.facingY = pDirY;
             } else {
-              partner.roamWait = 1.8 + Math.random() * 3.0;
+              partner.x = partner.targetX;
+              partner.y = partner.targetY;
+              partner.targetX = null;
+              partner.targetY = null;
+              partner.detourCoast = 0;
+              if (partner.nextPose && partner.nextPose !== 'stand') {
+                partner.pose = partner.nextPose;
+                partner.vx = 0;
+                partner.vy = 0;
+                partner.facingX = (player.x >= partner.x) ? 1 : -1;
+                partner.vz = 36;
+                partner.roamWait = 5.0 + Math.random() * 5.5;
+              } else {
+                partner.roamWait = 1.8 + Math.random() * 3.0;
+              }
+              partner.nextPose = 'stand';
             }
-            partner.nextPose = 'stand';
-          }
-        } else {
-          if (partner.roamWait > 0) {
-            partner.roamWait -= dt;
           } else {
-            standUpFromSeat(partner);
-            pickCompanionRestSpot(partner, player);
+            if (partner.roamWait > 0) {
+              partner.roamWait -= dt;
+            } else {
+              standUpFromSeat(partner);
+              pickCompanionRestSpot(partner);
+            }
           }
-        }
 
-        const prevPartX = partner.x;
-        const prevPartY = partner.y;
-        partner.vx += (pWantVx - partner.vx) * Math.min(1, dt * 10.5);
-        partner.vy += (pWantVy - partner.vy) * Math.min(1, dt * 10.5);
-        partner.x += partner.vx * dt;
-        partner.y += partner.vy * dt;
+          const prevPartX = partner.x;
+          const prevPartY = partner.y;
+          partner.vx += (pWantVx - partner.vx) * Math.min(1, dt * 10.5);
+          partner.vy += (pWantVy - partner.vy) * Math.min(1, dt * 10.5);
+          partner.x += partner.vx * dt;
+          partner.y += partner.vy * dt;
 
-        if (partner.pose === 'stand') {
-          const pCol = resolveCircleVsWorld(partner, resRadius, worldBoxes, true);
-          if (pCol.hit && partner.targetX !== null) {
-            steerAroundObstacle(partner, pCol, resRadius, worldBoxes, 56, dt);
-            if (Math.hypot(partner.x - prevPartX, partner.y - prevPartY) < 10 * dt) {
-              partner.stuckTimer = (partner.stuckTimer || 0) + dt;
-              if (partner.stuckTimer > 0.50) {
-                partner.targetX = null;
-                partner.targetY = null;
-                partner.nextPose = 'stand';
-                partner.detourTimer = 0;
-                partner.roamWait = 0.6;
-                partner.stuckTimer = 0;
+          if (partner.pose === 'stand') {
+            const pCol = resolveCircleVsWorld(partner, resRadius, worldBoxes, true);
+            if (pCol.hit && partner.targetX !== null) {
+              steerAroundObstacle(partner, pCol, resRadius, worldBoxes, 56, dt);
+              if (Math.hypot(partner.x - prevPartX, partner.y - prevPartY) < 10 * dt) {
+                partner.stuckTimer = (partner.stuckTimer || 0) + dt;
+                if (partner.stuckTimer > 0.50) {
+                  partner.targetX = null;
+                  partner.targetY = null;
+                  partner.nextPose = 'stand';
+                  partner.detourTimer = 0;
+                  partner.roamWait = 0.6;
+                  partner.stuckTimer = 0;
+                }
+              } else {
+                partner.stuckTimer = Math.max(0, (partner.stuckTimer || 0) - dt);
               }
             } else {
-              partner.stuckTimer = Math.max(0, (partner.stuckTimer || 0) - dt);
+              partner.stuckTimer = 0;
             }
-          } else {
-            partner.stuckTimer = 0;
           }
         }
 
-        // Solid Resident <-> Resident body collision (softer radius when seated so 2-seat benches & narrow walkways never pinch!)
-        {
-          const playerSeated = player.pose !== 'stand';
-          const partnerSeated = partner.pose !== 'stand';
-          const rdx = player.x - partner.x;
-          const rdy = (player.y - partner.y) * 1.25;
-          const rDist = Math.hypot(rdx, rdy);
-          const minSep = (playerSeated || partnerSeated) ? (10.5 * scCharCol) : (14.5 * scCharCol);
-          if (rDist > 0.001 && rDist < minSep) {
-            const overlap = minSep - rDist;
-            const nx = rdx / rDist;
-            const ny = (rdy / rDist) / 1.25;
-            const wPlayer = playerSeated ? 0.0 : (partnerSeated ? 1.0 : 0.38);
-            const wPartner = partnerSeated ? 0.0 : (playerSeated ? 1.0 : 0.62);
-            player.x += nx * overlap * wPlayer;
-            player.y += ny * overlap * wPlayer;
-            partner.x -= nx * overlap * wPartner;
-            partner.y -= ny * overlap * wPartner;
-            if (!playerSeated) resolveCircleVsWorld(player, resRadius, worldBoxes, false);
-            if (!partnerSeated) resolveCircleVsWorld(partner, resRadius, worldBoxes, false);
+        // Solid Resident <-> Resident pairwise body collision (softer radius when seated so 2-seat benches & narrow walkways never pinch!)
+        for (let i = 0; i < residents.length; i++) {
+          for (let j = i + 1; j < residents.length; j++) {
+            const a = residents[i];
+            const b = residents[j];
+            const aSeated = a.pose !== 'stand';
+            const bSeated = b.pose !== 'stand';
+            if (aSeated && bSeated) continue;
+            const rdx = a.x - b.x;
+            const rdy = (a.y - b.y) * 1.25;
+            const rDist = Math.hypot(rdx, rdy);
+            const minSep = (aSeated || bSeated) ? (10.5 * scCharCol) : (14.5 * scCharCol);
+            if (rDist > 0.001 && rDist < minSep) {
+              const overlap = minSep - rDist;
+              const nx = rdx / rDist;
+              const ny = (rdy / rDist) / 1.25;
+              let wA = 0.5;
+              let wB = 0.5;
+              if (aSeated) { wA = 0.0; wB = 1.0; }
+              else if (bSeated) { wA = 1.0; wB = 0.0; }
+              else if (a === player) { wA = 0.38; wB = 0.62; }
+              else if (b === player) { wA = 0.62; wB = 0.38; }
+              a.x += nx * overlap * wA;
+              a.y += ny * overlap * wA;
+              b.x -= nx * overlap * wB;
+              b.y -= ny * overlap * wB;
+              if (!aSeated) resolveCircleVsWorld(a, resRadius, worldBoxes, false);
+              if (!bSeated) resolveCircleVsWorld(b, resRadius, worldBoxes, false);
+            }
           }
         }
 
-        advanceResidentSprings(partner, dt, false, false);
+        for (let ri = 0; ri < residents.length; ri++) {
+          const partner = residents[ri];
+          if (partner === player) continue;
+          advanceResidentSprings(partner, dt, false, false);
 
-        const partSpd = Math.hypot(partner.vx, partner.vy);
-        stampField(
-          partner.x,
-          partner.y,
-          partSpd > 3 ? 16 : 12,
-          partSpd > 3 ? 0.46 : 0.18,
-          0.84,
-          partSpd > 1 ? partner.vx / partSpd : 0,
-          partSpd > 1 ? partner.vy / partSpd : 0
-        );
-
-        // Cheerful mutual greeting hop & speech bubbles when companions meet!
-        partner.greetCooldown = Math.max(0, partner.greetCooldown - dt);
-        if (partner.greetCooldown <= 0 && Math.hypot(player.x - partner.x, player.y - partner.y) < 34) {
-          partner.greetCooldown = 9.0;
-          partner.facingX = (player.x >= partner.x) ? 1 : -1;
-          partner.emoteTimer = 1.15;
-          if (partner.z <= 0.5 && partner.pose === 'stand') partner.vz = 62;
-          spawnPetalBurst(
-            (player.x + partner.x) * 0.5,
-            (player.y + partner.y) * 0.5 - 6,
-            7,
-            0.52,
-            ['#7ef065', '#68c4ff', '#fff5c0']
+          const partSpd = Math.hypot(partner.vx, partner.vy);
+          stampField(
+            partner.x,
+            partner.y,
+            partSpd > 3 ? 16 : 12,
+            partSpd > 3 ? 0.46 : 0.18,
+            0.84,
+            partSpd > 1 ? partner.vx / partSpd : 0,
+            partSpd > 1 ? partner.vy / partSpd : 0
           );
+
+          // Cheerful mutual greeting hop & speech bubbles when companions meet!
+          partner.greetCooldown = Math.max(0, partner.greetCooldown - dt);
+          if (partner.greetCooldown <= 0 && Math.hypot(player.x - partner.x, player.y - partner.y) < 34) {
+            partner.greetCooldown = 9.0;
+            partner.facingX = (player.x >= partner.x) ? 1 : -1;
+            partner.emoteTimer = 1.15;
+            if (partner.z <= 0.5 && partner.pose === 'stand') partner.vz = 62;
+            const greetCols = partner.charId === 'scarf'
+              ? ['#f0be49', '#f5ede0', '#d87a4a']
+              : ['#7ef065', '#68c4ff', '#fff5c0'];
+            spawnPetalBurst(
+              (player.x + partner.x) * 0.5,
+              (player.y + partner.y) * 0.5 - 6,
+              7,
+              0.52,
+              greetCols
+            );
+          }
         }
 
         if (CONFIG.mouseBrush && pointer.active) {

@@ -16,7 +16,7 @@ import numpy as np
 from PIL import Image
 
 
-def detect_or_sample_grid(img_rgba: Image.Image, pitch: float) -> np.ndarray:
+def detect_or_sample_grid(img_rgba: Image.Image, pitch: float, quant_step: int = 3) -> np.ndarray:
     """按固定像素网格步长做中心点无损采样（严禁双线性/双三次插值，杜绝半透明混合像素 mixels）。"""
     arr = np.asarray(img_rgba.convert("RGBA"), dtype=np.uint8)
     h_raw, w_raw, _ = arr.shape
@@ -30,7 +30,13 @@ def detect_or_sample_grid(img_rgba: Image.Image, pitch: float) -> np.ndarray:
             x0 = int(round((c + 0.32) * pitch))
             x1 = min(w_raw, max(x0 + 1, int(round((c + 0.68) * pitch))))
             patch = arr[y0:y1, x0:x1].reshape(-1, 4)
-            out[r, c] = np.median(patch, axis=0).astype(np.uint8)
+            med = np.median(patch, axis=0)
+            if quant_step > 1 and med[3] > 128:
+                rgb = np.clip(np.round(med[:3] / float(quant_step)) * quant_step, 0, 255)
+                if rgb[0] == 0 and rgb[1] == 0 and rgb[2] == 0:
+                    rgb = np.array([quant_step, quant_step, quant_step], dtype=np.float64)
+                med[:3] = rgb
+            out[r, c] = med.astype(np.uint8)
     return out
 
 
@@ -38,7 +44,7 @@ def strip_exterior_background(grid_rgba: np.ndarray, tol: float = 34.0) -> np.nd
     """
     从画布四周边框发起 8 邻域 Flood-Fill 泛洪抠底：
     仅剔除与外部背景连通的浅白/纯色底像素，100% 保留角色轮廓内部被深色描边包围的纯白像素
-    （如白色短袜、白色围裙、领口、眼白高光等）。
+    （如白色短袜、白色围裙、围巾、领口、眼白高光等）。
     """
     out = grid_rgba.copy()
     h, w, _ = out.shape
@@ -97,14 +103,14 @@ def classify_part_id(r: int, c: int, w: int, h: int, pose: str, has_tail: bool) 
     """
     按 1.5 头身 Q 版二头身比例划分 10 个程序化弹簧动画关节分区：
       0: 头部与面部主体 (head)
-      1: 顶部帽饰/发箍 (hat — 带 1px 延迟惯性)
+      1: 顶部帽饰/发冠 (hat — 带 1px 延迟惯性)
       2: 左侧耳发/鬓角 (hair_L)
       3: 右侧耳发/鬓角 (hair_R)
-      4: 躯干与裙摆 (torso & skirt)
+      4: 躯干与裙摆/大衣下摆 (torso & skirt)
       5: 左手臂 (arm_L)
       6: 右手臂 (arm_R)
-      7: 左脚/左鞋 (leg_L)
-      8: 右脚/右鞋 (leg_R)
+      7: 左脚/左靴 (leg_L)
+      8: 右脚/右靴 (leg_R)
       9: 侧后方尾巴/飘带配件 (tail — 行波正弦摆动)
     """
     mid_x = w * 0.5
@@ -118,8 +124,10 @@ def classify_part_id(r: int, c: int, w: int, h: int, pose: str, has_tail: bool) 
         return 0
     if has_tail and r >= 31 and c >= int(mid_x + 8):
         return 9
-    leg_start = 41 if pose != "sit" else 41
+    leg_start = 41
     if r >= leg_start:
+        if pose == "sit" and abs(c - (mid_x - 0.5)) > 6.5:
+            return 4
         return 7 if c < mid_x else 8
     if c < mid_x - 7:
         return 5
@@ -129,25 +137,59 @@ def classify_part_id(r: int, c: int, w: int, h: int, pose: str, has_tail: bool) 
 
 
 def synthesize_blink_grid(aligned_rgba: np.ndarray, eye_rows=(20, 21, 22, 23)) -> np.ndarray:
-    """在正面/坐姿眼部区域合成温和闭眼帧（采样眼周肤色覆盖瞳孔高光并在倒数第二行保留弯月睫毛线）。"""
+    """在正面/坐姿眼部区域合成温和闭眼帧（采样眼周肤色与上睫毛深色，保留两侧鬓角像素不破边）。"""
     blink = aligned_rgba.copy()
     h, w, _ = blink.shape
     mid = w // 2
-    skin_sample = blink[18, mid, :3]
-    lash_sample = np.array([96, 51, 60], dtype=np.uint8)
-    left_eye_cols = range(max(0, mid - 7), max(0, mid - 2))
-    right_eye_cols = range(min(w, mid + 2), min(w, mid + 7))
+    sample_r = min(h - 1, max(0, eye_rows[min(2, len(eye_rows) - 1)]))
+    skin_sample = blink[sample_r, mid, :3].copy()
+    top_r = eye_rows[0]
+    left_eye_cols = list(range(max(0, mid - 6), max(0, mid - 2))) if (w % 2 == 1) else list(range(max(0, mid - 7), max(0, mid - 3)))
+    right_eye_cols = list(range(min(w, mid + 4), min(w, mid + 8))) if (w % 2 == 1) else list(range(min(w, mid + 3), min(w, mid + 7)))
+
+    lash_candidates = []
+    for c in left_eye_cols + right_eye_cols:
+        if top_r < h and blink[top_r, c, 3] > 128 and int(blink[top_r, c, 0]) < 130:
+            lash_candidates.append(blink[top_r, c, :3])
+    lash_sample = (
+        np.median(np.array(lash_candidates), axis=0).astype(np.uint8)
+        if lash_candidates
+        else np.array([96, 51, 60], dtype=np.uint8)
+    )
+
     for idx, r in enumerate(eye_rows):
         if r >= h:
             continue
-        is_lash_row = (idx == len(eye_rows) - 2)
-        for c in list(left_eye_cols) + list(right_eye_cols):
-            if blink[r, c, 3] > 128:
-                blink[r, c, :3] = lash_sample if is_lash_row else skin_sample
+        is_bottom_lash = (idx == len(eye_rows) - 2) if len(eye_rows) == 4 else (idx == len(eye_rows) - 1)
+        is_outer_flick = (len(eye_rows) >= 5 and idx == len(eye_rows) - 2)
+        # Clear 1px outer upper eyelash wing on upper half of eye without touching lower cheek hair
+        if len(eye_rows) >= 5 and idx in (1, 2):
+            for wing_c in (left_eye_cols[0] - 1, right_eye_cols[-1] + 1):
+                if 0 <= wing_c < w and blink[r, wing_c, 3] > 128 and int(blink[r, wing_c, 0]) < 100:
+                    blink[r, wing_c, :3] = skin_sample
+        for side_cols, is_left in ((left_eye_cols, True), (right_eye_cols, False)):
+            if not side_cols:
+                continue
+            outer_c = side_cols[0] if is_left else side_cols[-1]
+            for c in side_cols:
+                if blink[r, c, 3] <= 128:
+                    continue
+                if is_outer_flick and c == outer_c:
+                    blink[r, c, :3] = lash_sample
+                elif is_bottom_lash:
+                    blink[r, c, :3] = lash_sample
+                else:
+                    blink[r, c, :3] = skin_sample
     return blink
 
 
-def encode_rle_sprite(aligned_rgba: np.ndarray, pose: str = "stand", has_tail: bool = False, make_blink: bool = True):
+def encode_rle_sprite(
+    aligned_rgba: np.ndarray,
+    pose: str = "stand",
+    has_tail: bool = False,
+    make_blink: bool = True,
+    eye_rows=(20, 21, 22, 23),
+):
     h, w, _ = aligned_rgba.shape
     pal_map = {}
     pal_list = []
@@ -183,23 +225,27 @@ def encode_rle_sprite(aligned_rgba: np.ndarray, pose: str = "stand", has_tail: b
 
     open_spans = build_spans(aligned_rgba)
     result = {"w": int(w), "h": int(h), "pal": pal_list, "open": open_spans}
+    blink_grid = None
     if make_blink and pose != "back":
-        blink_grid = synthesize_blink_grid(aligned_rgba)
+        blink_grid = synthesize_blink_grid(aligned_rgba, eye_rows=eye_rows)
         result["blink"] = build_spans(blink_grid)
-    return result
+    return result, blink_grid
 
 
 def main():
     parser = argparse.ArgumentParser(description="提取 AI 生成的 Q 版像素角色为无损 PNG 与关节 RLE JSON")
     parser.add_argument("input", help="输入原图路径（推荐 1024x1024 网格对齐生图）")
-    parser.add_argument("--out-dir", default="assets/characters", help="输出目录")
+    parser.add_argument("--out-dir", default="valley/assets/characters", help="输出目录")
     parser.add_argument("--name", default="new_companion", help="输出角色文件名前缀")
     parser.add_argument("--grid-pitch", type=float, default=21.3333, help="每个逻辑像素对应的原图像素跨度（默认 1024/48 ≈ 21.3333）")
     parser.add_argument("--target-h", type=int, default=46, help="目标逻辑像素高度（默认 46）")
     parser.add_argument("--bg-tol", type=float, default=34.0, help="外围背景泛洪容差（默认 34.0）")
     parser.add_argument("--pose", choices=["stand", "back", "sit"], default="stand", help="姿态类型")
     parser.add_argument("--has-tail", action="store_true", help="是否启用右侧 part=9 尾巴行波分区")
+    parser.add_argument("--eye-rows", default="20,21,22,23", help="眨眼覆盖行索引列表（逗号分隔，如 17,18,19,20,21）")
     args = parser.parse_args()
+
+    eye_rows = tuple(int(x.strip()) for x in args.eye_rows.split(",") if x.strip())
 
     os.makedirs(args.out_dir, exist_ok=True)
     raw = Image.open(args.input)
@@ -210,7 +256,17 @@ def main():
     out_png = os.path.join(args.out_dir, f"{args.name}.png")
     Image.fromarray(aligned, mode="RGBA").save(out_png)
 
-    rle = encode_rle_sprite(aligned, pose=args.pose, has_tail=args.has_tail, make_blink=(args.pose != "back"))
+    rle, blink_grid = encode_rle_sprite(
+        aligned,
+        pose=args.pose,
+        has_tail=args.has_tail,
+        make_blink=(args.pose != "back"),
+        eye_rows=eye_rows,
+    )
+    if blink_grid is not None:
+        blink_png = os.path.join(args.out_dir, f"{args.name}_blink.png")
+        Image.fromarray(blink_grid, mode="RGBA").save(blink_png)
+
     out_json = os.path.join(args.out_dir, f"{args.name}.json")
     with open(out_json, "w", encoding="utf-8") as f:
         json.dump(rle, f, ensure_ascii=False, separators=(",", ":"))

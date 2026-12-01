@@ -530,6 +530,7 @@ export function bootMeadowDemo() {
           facingY: 0.4,
           facingUp: false,
           pendingEnterDoor: null,
+          pendingExitHouse: false,
           standUpGrace: 0,
           detourSign: 0,
           detourTimer: 0,
@@ -544,11 +545,29 @@ export function bootMeadowDemo() {
           slashAngle: 0,
           targetX: null,
           targetY: null,
+          waypoints: null,
+          wpIdx: 0,
+          repathCount: 0,
+          stuckTimer: 0,
           roamWait: 0.8 + Math.random() * 1.2,
           pose: 'stand',
           nextPose: 'stand',
           greetCooldown: 2.0
         };
+      }
+
+      function clearActorPath(actor) {
+        if (!actor) return;
+        actor.targetX = null;
+        actor.targetY = null;
+        actor.waypoints = null;
+        actor.wpIdx = 0;
+        actor.repathCount = 0;
+        actor.stuckTimer = 0;
+        actor.detourTimer = 0;
+        actor.detourCoast = 0;
+        actor.pendingEnterDoor = null;
+        actor.pendingExitHouse = false;
       }
 
       const residents = [
@@ -835,9 +854,7 @@ export function bootMeadowDemo() {
         state.doorPendingMode = 'indoor';
         state.doorFadeDir = 1;
         state.doorPushTimer = 0;
-        player.pendingEnterDoor = null;
-        player.targetX = null;
-        player.targetY = null;
+        clearActorPath(player);
       }
 
       function requestExitHouse() {
@@ -847,8 +864,7 @@ export function bootMeadowDemo() {
         state.doorPendingMode = 'outdoor';
         state.doorFadeDir = 1;
         state.doorPushTimer = 0;
-        player.targetX = null;
-        player.targetY = null;
+        clearActorPath(player);
       }
 
       function isSeatOccupiedByOther(sx, sy, actor, radius) {
@@ -873,8 +889,7 @@ export function bootMeadowDemo() {
           player.pose = 'stand';
           player.nextPose = 'stand';
           player.facingUp = true;
-          player.targetX = null;
-          player.targetY = null;
+          clearActorPath(player);
 
           const inSpawns = [
             { x: -26, y: 54, tx: -36, ty: 23 },
@@ -894,6 +909,7 @@ export function bootMeadowDemo() {
             partner.vz = 0;
             partner.pose = 'stand';
             partner.facingUp = false;
+            clearActorPath(partner);
             partner.targetX = sp.tx;
             partner.targetY = sp.ty;
             partner.nextPose = 'sit_indoor';
@@ -918,8 +934,7 @@ export function bootMeadowDemo() {
           player.pose = 'stand';
           player.nextPose = 'stand';
           player.facingUp = false;
-          player.targetX = null;
-          player.targetY = null;
+          clearActorPath(player);
 
           const outOffsets = [[22, 6], [-22, 6], [0, 18]];
           let slot = 0;
@@ -938,8 +953,7 @@ export function bootMeadowDemo() {
             partner.pose = 'stand';
             partner.nextPose = 'stand';
             partner.facingUp = false;
-            partner.targetX = null;
-            partner.targetY = null;
+            clearActorPath(partner);
             partner.roamWait = 1.0 + slot * 0.6;
           }
 
@@ -1062,8 +1076,7 @@ export function bootMeadowDemo() {
         const n = residents.length;
         state.activeCharIdx = ((Math.round(idx) % n) + n) % n;
         player = residents[state.activeCharIdx];
-        player.targetX = null;
-        player.targetY = null;
+        clearActorPath(player);
         player.manualTarget = false;
         triggerEmote(player);
       }
@@ -1097,8 +1110,7 @@ export function bootMeadowDemo() {
         }
         if (OPPOSITES[e.code]) {
           keys.delete(OPPOSITES[e.code]);
-          player.targetX = null;
-          player.targetY = null;
+          clearActorPath(player);
           standUpFromSeat(player);
         }
         keys.add(e.code);
@@ -1179,7 +1191,12 @@ export function bootMeadowDemo() {
           const wx = pointer.worldX;
           const wy = pointer.worldY;
           if (wx >= -28 && wx <= 28 && wy >= 66 && wy <= 98) {
-            requestExitHouse();
+            if (Math.hypot(player.x, player.y - 74) < 28) {
+              requestExitHouse();
+            } else {
+              setActorDestination(player, 0, 78, { manual: true, nextPose: 'stand', pendingExitHouse: true });
+              spawnPetalBurst(0, 76, 4, 0.38, ['#ffd86b', '#f5e6c6']);
+            }
             return;
           }
           if (wx >= -40 && wx <= 4 && wy >= -96 && wy <= -44) {
@@ -1207,13 +1224,7 @@ export function bootMeadowDemo() {
             if (wx >= st.hitMinX && wx <= st.hitMaxX && wy >= st.hitMinY && wy <= st.hitMaxY) {
               const alreadyHere = player.pose !== 'stand' && Math.hypot(player.x - st.x, player.y - st.y) < 13;
               if (alreadyHere) {
-                standUpFromSeat(player);
-                player.nextPose = 'stand';
-                player.pendingEnterDoor = null;
-                player.stuckTimer = 0;
-                player.manualTarget = true;
-                player.targetX = st.x;
-                player.targetY = Math.min(72, st.y + 12);
+                setActorDestination(player, st.x, Math.min(72, st.y + 12), { manual: true, nextPose: 'stand' });
                 return;
               }
               if (!isSeatOccupiedByOther(st.x, st.y, player, 13)) {
@@ -1221,34 +1232,20 @@ export function bootMeadowDemo() {
                   const other = residents[oi];
                   if (other === player) continue;
                   if (other.targetX !== null && Math.hypot(other.targetX - st.x, other.targetY - st.y) < 15) {
-                    other.targetX = null;
-                    other.targetY = null;
+                    clearActorPath(other);
                     other.nextPose = 'stand';
                     other.roamWait = 0.6;
                   }
                 }
-                standUpFromSeat(player);
-                player.pendingEnterDoor = null;
-                player.targetX = st.x;
-                player.targetY = st.y;
-                player.nextPose = 'sit_indoor';
-                player.stuckTimer = 0;
-                player.manualTarget = true;
+                setActorDestination(player, st.x, st.y, { manual: true, nextPose: 'sit_indoor' });
                 spawnPetalBurst(st.x, st.y, 3, 0.35, ['#ffd86b', '#f5e6c6']);
                 return;
               }
               return;
             }
           }
-          const inClamped = clampTargetOutsideColliders(wx, wy, 6.5 * Math.max(1, Math.round(CONFIG.charScale || 1)));
-          standUpFromSeat(player);
-          player.nextPose = 'stand';
-          player.pendingEnterDoor = null;
-          player.stuckTimer = 0;
-          player.manualTarget = true;
-          player.targetX = inClamped.wx;
-          player.targetY = inClamped.wy;
-          spawnPetalBurst(inClamped.wx, inClamped.wy, 3, 0.35, ['#f5e6c6', '#ffd86b']);
+          const inPlan = setActorDestination(player, wx, wy, { manual: true, nextPose: 'stand' });
+          spawnPetalBurst(inPlan.goalX, inPlan.goalY, 3, 0.35, ['#f5e6c6', '#ffd86b']);
           return;
         }
 
@@ -1262,13 +1259,11 @@ export function bootMeadowDemo() {
             if (Math.hypot(player.x - d.stepX, player.y - d.stepY) < 26) {
               requestEnterHouse(d);
             } else {
-              player.pose = 'stand';
-              player.nextPose = 'stand';
-              player.stuckTimer = 0;
-              player.manualTarget = true;
-              player.targetX = d.stepX;
-              player.targetY = d.stepY;
-              player.pendingEnterDoor = d;
+              setActorDestination(player, d.stepX, d.stepY, {
+                manual: true,
+                nextPose: 'stand',
+                pendingEnterDoor: d
+              });
               spawnPetalBurst(d.stepX, d.stepY - 4, 5, 0.42, ['#ffd86b', '#f5e6c6']);
             }
             return;
@@ -1279,32 +1274,19 @@ export function bootMeadowDemo() {
         const outSeat = findOutdoorSeatAtPoint(pointer.worldX, pointer.worldY, player);
         if (outSeat) {
           if (outSeat.stepOff || outSeat.occupiedByOther) {
-            standUpFromSeat(player);
-            player.nextPose = 'stand';
-            player.pendingEnterDoor = null;
-            player.stuckTimer = 0;
-            player.manualTarget = true;
-            player.targetX = outSeat.x;
-            player.targetY = outSeat.y;
+            setActorDestination(player, outSeat.x, outSeat.y, { manual: true, nextPose: 'stand' });
             return;
           }
           for (let oi = 0; oi < residents.length; oi++) {
             const otherRes = residents[oi];
             if (otherRes === player) continue;
             if (otherRes.targetX !== null && Math.hypot(otherRes.targetX - outSeat.x, otherRes.targetY - outSeat.y) < 15) {
-              otherRes.targetX = null;
-              otherRes.targetY = null;
+              clearActorPath(otherRes);
               otherRes.nextPose = 'stand';
               otherRes.roamWait = 0.6;
             }
           }
-          standUpFromSeat(player);
-          player.pendingEnterDoor = null;
-          player.stuckTimer = 0;
-          player.manualTarget = true;
-          player.targetX = outSeat.x;
-          player.targetY = outSeat.y;
-          player.nextPose = outSeat.pose;
+          setActorDestination(player, outSeat.x, outSeat.y, { manual: true, nextPose: outSeat.pose });
           spawnPetalBurst(outSeat.x, outSeat.y, 4, 0.38, ['#ffd86b', '#9ec16a']);
           return;
         }
@@ -1316,26 +1298,19 @@ export function bootMeadowDemo() {
           if (!isTreeType(s.type)) continue;
           const pos = tileToWorldCenter(s.tx, s.ty, s.w, s.h);
           const footY = -HOME_HALF_PX + (s.ty + s.h) * TILE_PX - 3;
-          const halfW = (s.type === 'tree' ? 46 : (s.type === 'apple' ? 34 : 26)) * scClick;
-          const topH  = (s.type === 'tree' ? 132 : (s.type === 'apple' ? 86 : 84)) * scClick;
+          const halfW = (s.type === 'tree' ? 34 : (s.type === 'apple' ? 26 : 20)) * scClick;
+          const topH  = (s.type === 'tree' ? 126 : (s.type === 'apple' ? 82 : 80)) * scClick;
           if (Math.abs(pointer.worldX - pos.wx) <= halfW &&
-              pointer.worldY <= footY - 18 * scClick &&
+              pointer.worldY <= footY - 22 * scClick &&
               pointer.worldY >= footY - topH) {
             shakeTree(s, false);
             return;
           }
         }
 
-        // 4) Walk to clicked meadow / path point
-        const clamped = clampTargetOutsideColliders(pointer.worldX, pointer.worldY, 7.0 * Math.max(1, Math.round(CONFIG.charScale || 1)));
-        standUpFromSeat(player);
-        player.nextPose = 'stand';
-        player.pendingEnterDoor = null;
-        player.stuckTimer = 0;
-        player.manualTarget = true;
-        player.targetX = clamped.wx;
-        player.targetY = clamped.wy;
-        spawnPetalBurst(clamped.wx, clamped.wy, 4, 0.42);
+        // 4) Walk to clicked meadow / path point via A* + LOS pathfinding
+        const outPlan = setActorDestination(player, pointer.worldX, pointer.worldY, { manual: true, nextPose: 'stand' });
+        spawnPetalBurst(outPlan.goalX, outPlan.goalY, 4, 0.42);
       });
 
       window.addEventListener('pointerup', () => {
@@ -2710,7 +2685,7 @@ export function bootMeadowDemo() {
         return false;
       }
 
-      function clampTargetOutsideColliders(wx, wy, radius) {
+      function clampTargetOutsideColliders(wx, wy, radius, preferFromX, preferFromY) {
         const boxes = getActiveSceneColliders();
         const minBx = state.sceneMode === 'indoor' ? (-INDOOR_HALF_W + 8) : (-HOME_HALF_PX + 36);
         const maxBx = state.sceneMode === 'indoor' ? ( INDOOR_HALF_W - 8) : ( HOME_HALF_PX - 36);
@@ -2718,9 +2693,9 @@ export function bootMeadowDemo() {
         const maxBy = state.sceneMode === 'indoor' ? (INDOOR_MAX_Y + 2)    : ( HOME_HALF_PX - 36);
         let cx = Math.max(minBx, Math.min(maxBx, wx));
         let cy = Math.max(minBy, Math.min(maxBy, wy - 2));
-        const r = (radius || 7.5) + 1.5;
+        const r = (radius || 7.0) + 1.2;
 
-        for (let pass = 0; pass < 3; pass++) {
+        for (let pass = 0; pass < 4; pass++) {
           for (let i = 0; i < boxes.length; i++) {
             const b = boxes[i];
             if (cx < b.minX - r || cx > b.maxX + r || cy < b.minY - r || cy > b.maxY + r) continue;
@@ -2745,8 +2720,608 @@ export function bootMeadowDemo() {
               else cy = b.minY - r;
             }
           }
+          cx = Math.max(minBx, Math.min(maxBx, cx));
+          cy = Math.max(minBy, Math.min(maxBy, cy));
+        }
+
+        // Multi-block escape: if still inside adjacent house blocks, ring-search nearest clear spot
+        if (isPointBlocked(cx, cy + 2, r * 0.92, boxes)) {
+          const origX = Math.max(minBx, Math.min(maxBx, wx));
+          const origY = Math.max(minBy + 2, Math.min(maxBy + 2, wy));
+          const hasPref = Number.isFinite(preferFromX) && Number.isFinite(preferFromY);
+          let bestX = cx;
+          let bestY = cy + 2;
+          let bestScore = Infinity;
+          for (let dist = 8; dist <= 136; dist += 8) {
+            const steps = dist <= 32 ? 16 : 24;
+            for (let k = 0; k < steps; k++) {
+              const ang = (k / steps) * Math.PI * 2;
+              const tx = Math.max(minBx, Math.min(maxBx, origX + Math.cos(ang) * dist));
+              const ty = Math.max(minBy + 2, Math.min(maxBy + 2, origY + Math.sin(ang) * dist));
+              if (!isPointBlocked(tx, ty, r * 0.92, boxes)) {
+                let score = Math.hypot(tx - origX, ty - origY);
+                if (hasPref) {
+                  score += Math.hypot(tx - preferFromX, ty - preferFromY) * 0.08;
+                }
+                if (score < bestScore) {
+                  bestScore = score;
+                  bestX = tx;
+                  bestY = ty;
+                }
+              }
+            }
+            if (bestScore < Infinity) break;
+          }
+          return { wx: bestX, wy: bestY };
         }
         return { wx: cx, wy: cy + 2 };
+      }
+
+      // =========================================================================
+      // 2.5D BINARY-HEAP A* NAVIGATION + CAPSULE LINE-OF-SIGHT STRING PULLING
+      // =========================================================================
+      function hasCapsuleLOS(x0, y0, x1, y1, clearR, seatClearR, boxes, seatGoalX, seatGoalY, avoidActor) {
+        const segLen = Math.hypot(x1 - x0, y1 - y0);
+        if (segLen < 0.5) return true;
+        const steps = Math.max(2, Math.ceil(segLen / 3.5));
+        const scChar = Math.max(1, Math.round(CONFIG.charScale || 1));
+
+        for (let s = 1; s <= steps; s++) {
+          const t = s / steps;
+          const px = x0 + (x1 - x0) * t;
+          const py = y0 + (y1 - y0) * t;
+          const cy = py - 2;
+
+          for (let i = 0; i < boxes.length; i++) {
+            const b = boxes[i];
+            if (b.isSeatFurniture && seatGoalX !== null &&
+                Math.hypot(px - seatGoalX, py - seatGoalY) < 11 && cy >= b.minY - 1.5) {
+              continue;
+            }
+            const r = b.isSeatFurniture ? seatClearR : clearR;
+            if (px < b.minX - r || px > b.maxX + r || cy < b.minY - r || cy > b.maxY + r) continue;
+            const qx = Math.max(b.minX, Math.min(b.maxX, px));
+            const qy = Math.max(b.minY, Math.min(b.maxY, cy));
+            const dx = px - qx;
+            const dy = cy - qy;
+            if (dx * dx + dy * dy < r * r) return false;
+          }
+
+          if (avoidActor) {
+            for (let ri = 0; ri < residents.length; ri++) {
+              const o = residents[ri];
+              if (o === avoidActor) continue;
+              if (Math.hypot(x0 - o.x, y0 - o.y) < 15 || Math.hypot(x1 - o.x, y1 - o.y) < 15) continue;
+              if (Math.hypot(px - o.x, (py - o.y) * 1.15) < 11.0 * scChar) return false;
+            }
+          }
+        }
+        return true;
+      }
+
+      function computeSmoothPath(actor, startX, startY, rawGoalX, rawGoalY, isSeatGoal) {
+        const scChar = Math.max(1, Math.round(CONFIG.charScale || 1));
+        const resRadius = 6.8 * scChar;
+        const boxes = getActiveSceneColliders();
+
+        let minX, maxX, minY, maxY, cell;
+        if (state.sceneMode === 'indoor') {
+          minX = -INDOOR_HALF_W + 6;
+          maxX =  INDOOR_HALF_W - 6;
+          minY = INDOOR_MIN_Y + 4;
+          maxY = INDOOR_MAX_Y + 2;
+          cell = 4;
+        } else {
+          const bound = HOME_HALF_PX - 36;
+          rawGoalX = Math.max(-bound, Math.min(bound, rawGoalX));
+          rawGoalY = Math.max(-bound, Math.min(bound, rawGoalY));
+          minX = Math.max(-bound, Math.floor((Math.min(startX, rawGoalX, -260) - 160) / 8) * 8);
+          maxX = Math.min( bound, Math.ceil( (Math.max(startX, rawGoalX,  260) + 160) / 8) * 8);
+          minY = Math.max(-bound, Math.floor((Math.min(startY, rawGoalY, -240) - 160) / 8) * 8);
+          maxY = Math.min( bound, Math.ceil( (Math.max(startY, rawGoalY,  180) + 160) / 8) * 8);
+          const span = Math.max(maxX - minX, maxY - minY);
+          cell = span > 1400 ? 12 : 8;
+        }
+
+        let searchGoalX = Math.max(minX, Math.min(maxX, rawGoalX));
+        let searchGoalY = Math.max(minY, Math.min(maxY, rawGoalY));
+        let appendFinalSeat = null;
+
+        // If targeting a chair/bench cushion, stage right in front of the backrest first so approaching from behind never snags!
+        if (isSeatGoal) {
+          for (let i = 0; i < boxes.length; i++) {
+            const b = boxes[i];
+            if (!b.isSeatFurniture) continue;
+            if (rawGoalX >= b.minX - 8 && rawGoalX <= b.maxX + 8 &&
+                (rawGoalY - 2) >= b.minY - 3 && (rawGoalY - 2) <= b.maxY + 12) {
+              const stageY = Math.min(maxY, Math.max(rawGoalY, b.maxY + 2 + resRadius + 2.6));
+              if (!isPointBlocked(rawGoalX, stageY, resRadius * 0.9, boxes) &&
+                  (startY < rawGoalY - 3 || Math.hypot(startX - rawGoalX, startY - rawGoalY) > 10)) {
+                searchGoalX = rawGoalX;
+                searchGoalY = stageY;
+                if (Math.abs(stageY - rawGoalY) > 0.4) {
+                  appendFinalSeat = { x: rawGoalX, y: rawGoalY };
+                }
+              }
+              break;
+            }
+          }
+        }
+
+        // Fast direct capsule LOS short-circuit for open ground clicks
+        const losR = resRadius + 2.0;
+        const losSeatR = Math.min(resRadius, 5.0) + 1.8;
+        if (!isPointBlocked(searchGoalX, searchGoalY, resRadius + 0.8, boxes) &&
+            hasCapsuleLOS(
+              startX, startY, searchGoalX, searchGoalY,
+              losR, losSeatR, boxes,
+              isSeatGoal ? rawGoalX : null, isSeatGoal ? rawGoalY : null,
+              actor
+            )) {
+          const wps = [{ x: searchGoalX, y: searchGoalY }];
+          if (appendFinalSeat) {
+            wps.push(appendFinalSeat);
+            return { goalX: appendFinalSeat.x, goalY: appendFinalSeat.y, waypoints: wps };
+          }
+          return { goalX: searchGoalX, goalY: searchGoalY, waypoints: wps };
+        }
+
+        const cols = Math.max(4, Math.floor((maxX - minX) / cell) + 1);
+        const rows = Math.max(4, Math.floor((maxY - minY) / cell) + 1);
+        const total = cols * rows;
+        const blocked = new Uint8Array(total);
+        const penalty = new Float32Array(total);
+
+        const hardR = resRadius + 0.85;
+        const seatHardR = Math.min(resRadius, 5.0) + 0.55;
+        const softPad = 6.0;
+
+        for (let i = 0; i < boxes.length; i++) {
+          const b = boxes[i];
+          const hr = b.isSeatFurniture ? seatHardR : hardR;
+          const sr = hr + softPad;
+          const ix0 = Math.max(0, Math.floor((b.minX - sr - minX) / cell));
+          const ix1 = Math.min(cols - 1, Math.ceil((b.maxX + sr - minX) / cell));
+          const iy0 = Math.max(0, Math.floor((b.minY + 2 - sr - minY) / cell));
+          const iy1 = Math.min(rows - 1, Math.ceil((b.maxY + 2 + sr - minY) / cell));
+
+          for (let iy = iy0; iy <= iy1; iy++) {
+            const cy = (minY + iy * cell) - 2;
+            const wy = cy + 2;
+            const rowOff = iy * cols;
+            const qy = Math.max(b.minY, Math.min(b.maxY, cy));
+            const dy = cy - qy;
+            const dy2 = dy * dy;
+            for (let ix = ix0; ix <= ix1; ix++) {
+              const wx = minX + ix * cell;
+              if (b.isSeatFurniture && isSeatGoal && !appendFinalSeat &&
+                  Math.hypot(wx - rawGoalX, wy - rawGoalY) < 9 && cy >= b.minY - 1.5) {
+                continue;
+              }
+              const qx = Math.max(b.minX, Math.min(b.maxX, wx));
+              const dx = wx - qx;
+              const d2 = dx * dx + dy2;
+              const idx = rowOff + ix;
+              if (d2 < hr * hr) {
+                blocked[idx] = 1;
+              } else if (d2 < sr * sr) {
+                const pen = (1.0 - (Math.sqrt(d2) - hr) / softPad) * 0.88;
+                if (pen > penalty[idx]) penalty[idx] = pen;
+              }
+            }
+          }
+        }
+
+        // Immovable seated companions block their cushion footprint; standing companions add soft avoidance halo
+        if (actor) {
+          const avoidR = 16.0 * scChar;
+          const seatedBlockR = 10.8 * scChar;
+          for (let ri = 0; ri < residents.length; ri++) {
+            const o = residents[ri];
+            if (o === actor) continue;
+            const oSeated = o.pose !== 'stand';
+            const ix0 = Math.max(0, Math.floor((o.x - avoidR - minX) / cell));
+            const ix1 = Math.min(cols - 1, Math.ceil((o.x + avoidR - minX) / cell));
+            const iy0 = Math.max(0, Math.floor((o.y - avoidR - minY) / cell));
+            const iy1 = Math.min(rows - 1, Math.ceil((o.y + avoidR - minY) / cell));
+            for (let iy = iy0; iy <= iy1; iy++) {
+              const wy = minY + iy * cell;
+              const rowOff = iy * cols;
+              for (let ix = ix0; ix <= ix1; ix++) {
+                const wx = minX + ix * cell;
+                const d = Math.hypot(wx - o.x, (wy - o.y) * 1.2);
+                if (oSeated && d < seatedBlockR) {
+                  blocked[rowOff + ix] = 1;
+                } else if (d < avoidR) {
+                  penalty[rowOff + ix] += (1.0 - d / avoidR) * 3.0;
+                }
+              }
+            }
+          }
+        }
+
+        const clampCellX = (wx) => Math.max(0, Math.min(cols - 1, Math.round((wx - minX) / cell)));
+        const clampCellY = (wy) => Math.max(0, Math.min(rows - 1, Math.round((wy - minY) / cell)));
+
+        function findNearestUnblockedCell(cx0, cy0, origWX, origWY, biasWX, biasWY, maxRing) {
+          if (!blocked[cy0 * cols + cx0]) return cy0 * cols + cx0;
+          const hasBias = Number.isFinite(biasWX) && Number.isFinite(biasWY);
+          let bestIdx = -1;
+          let bestScore = Infinity;
+          for (let r = 1; r <= maxRing; r++) {
+            const xMin = Math.max(0, cx0 - r);
+            const xMax = Math.min(cols - 1, cx0 + r);
+            const yMin = Math.max(0, cy0 - r);
+            const yMax = Math.min(rows - 1, cy0 + r);
+            for (let iy = yMin; iy <= yMax; iy++) {
+              for (let ix = xMin; ix <= xMax; ix++) {
+                if (ix !== cx0 - r && ix !== cx0 + r && iy !== cy0 - r && iy !== cy0 + r) continue;
+                const idx = iy * cols + ix;
+                if (blocked[idx]) continue;
+                const wx = minX + ix * cell;
+                const wy = minY + iy * cell;
+                let sc = Math.hypot(wx - origWX, wy - origWY) + penalty[idx] * 2.5;
+                if (hasBias) {
+                  sc += Math.hypot(wx - biasWX, wy - biasWY) * 0.07;
+                }
+                if (sc < bestScore) {
+                  bestScore = sc;
+                  bestIdx = idx;
+                }
+              }
+            }
+            if (bestIdx >= 0 && r >= 2) break;
+          }
+          return bestIdx;
+        }
+
+        const sCellX = clampCellX(startX);
+        const sCellY = clampCellY(startY);
+        const gCellX = clampCellX(searchGoalX);
+        const gCellY = clampCellY(searchGoalY);
+
+        const startIdx = findNearestUnblockedCell(sCellX, sCellY, startX, startY, searchGoalX, searchGoalY, 8);
+        const goalIdx = findNearestUnblockedCell(gCellX, gCellY, searchGoalX, searchGoalY, startX, startY, 26);
+
+        if (startIdx < 0 || goalIdx < 0) {
+          const fb = clampTargetOutsideColliders(searchGoalX, searchGoalY, resRadius, startX, startY);
+          return { goalX: fb.wx, goalY: fb.wy, waypoints: [{ x: fb.wx, y: fb.wy }] };
+        }
+
+        const goalCX = goalIdx % cols;
+        const goalCY = (goalIdx / cols) | 0;
+
+        // 8-direction Octile binary-heap A*
+        const gScore = new Float32Array(total);
+        const fScore = new Float32Array(total);
+        const parent = new Int32Array(total);
+        const visitState = new Uint8Array(total); // 0: unvisited, 1: open, 2: closed
+        const heap = new Int32Array(total);
+        const heapPos = new Int32Array(total);
+        heapPos.fill(-1);
+        parent.fill(-1);
+        let heapLen = 0;
+
+        const heapSwap = (i, j) => {
+          const a = heap[i];
+          const b = heap[j];
+          heap[i] = b;
+          heap[j] = a;
+          heapPos[b] = i;
+          heapPos[a] = j;
+        };
+        const heapUp = (i) => {
+          while (i > 0) {
+            const p = (i - 1) >> 1;
+            if (fScore[heap[i]] < fScore[heap[p]]) {
+              heapSwap(i, p);
+              i = p;
+            } else {
+              break;
+            }
+          }
+        };
+        const heapDown = (i) => {
+          while (true) {
+            const l = i * 2 + 1;
+            const r = l + 1;
+            let s = i;
+            if (l < heapLen && fScore[heap[l]] < fScore[heap[s]]) s = l;
+            if (r < heapLen && fScore[heap[r]] < fScore[heap[s]]) s = r;
+            if (s !== i) {
+              heapSwap(i, s);
+              i = s;
+            } else {
+              break;
+            }
+          }
+        };
+        const heapPushOrDecrease = (node) => {
+          const pos = heapPos[node];
+          if (pos >= 0) {
+            heapUp(pos);
+          } else {
+            heap[heapLen] = node;
+            heapPos[node] = heapLen;
+            heapUp(heapLen++);
+          }
+        };
+        const heapPop = () => {
+          const top = heap[0];
+          heapPos[top] = -1;
+          heapLen--;
+          if (heapLen > 0) {
+            heap[0] = heap[heapLen];
+            heapPos[heap[0]] = 0;
+            heapDown(0);
+          }
+          return top;
+        };
+
+        const octileH = (ix, iy) => {
+          const dx = Math.abs(ix - goalCX);
+          const dy = Math.abs(iy - goalCY);
+          return (dx + dy) + (Math.SQRT2 - 2) * Math.min(dx, dy);
+        };
+
+        gScore[startIdx] = 0;
+        fScore[startIdx] = octileH(startIdx % cols, (startIdx / cols) | 0);
+        visitState[startIdx] = 1;
+        heapPushOrDecrease(startIdx);
+
+        let reachedIdx = -1;
+        let bestClosedIdx = startIdx;
+        let bestClosedDist = Infinity;
+
+        const DIRS_X = [1, -1, 0, 0, 1, 1, -1, -1];
+        const DIRS_Y = [0, 0, 1, -1, 1, -1, 1, -1];
+        const DIRS_COST = [1, 1, 1, 1, Math.SQRT2, Math.SQRT2, Math.SQRT2, Math.SQRT2];
+
+        while (heapLen > 0) {
+          const cur = heapPop();
+          if (cur === goalIdx) {
+            reachedIdx = cur;
+            break;
+          }
+          visitState[cur] = 2;
+
+          const cx = cur % cols;
+          const cy = (cur / cols) | 0;
+          const dGoal = Math.hypot((minX + cx * cell) - searchGoalX, (minY + cy * cell) - searchGoalY);
+          if (dGoal < bestClosedDist) {
+            bestClosedDist = dGoal;
+            bestClosedIdx = cur;
+          }
+
+          const curG = gScore[cur];
+          for (let d = 0; d < 8; d++) {
+            const nx = cx + DIRS_X[d];
+            const ny = cy + DIRS_Y[d];
+            if (nx < 0 || nx >= cols || ny < 0 || ny >= rows) continue;
+            const nIdx = ny * cols + nx;
+            if (blocked[nIdx] || visitState[nIdx] === 2) continue;
+
+            // Strict no-corner-cutting on diagonal steps
+            if (d >= 4) {
+              if (blocked[cy * cols + nx] || blocked[ny * cols + cx]) continue;
+            }
+
+            let stepFactor = 1.0 + penalty[nIdx];
+            if (state.sceneMode === 'outdoor') {
+              const wx = minX + nx * cell;
+              const wy = minY + ny * cell;
+              const { tx, ty } = worldToTile(wx, wy);
+              if (inGrid(tx, ty) && (homeTiles[ty * HOME_GRID + tx] === 1 || homeTiles[ty * HOME_GRID + tx] === 2)) {
+                stepFactor = Math.max(0.93, stepFactor - 0.05);
+              }
+            }
+
+            const candG = curG + DIRS_COST[d] * stepFactor;
+            if (visitState[nIdx] === 0 || candG < gScore[nIdx]) {
+              parent[nIdx] = cur;
+              gScore[nIdx] = candG;
+              fScore[nIdx] = candG + octileH(nx, ny);
+              visitState[nIdx] = 1;
+              heapPushOrDecrease(nIdx);
+            }
+          }
+        }
+
+        const endIdx = reachedIdx >= 0 ? reachedIdx : bestClosedIdx;
+        if (reachedIdx < 0) {
+          // Unreachable pocket: snap cleanly to the closest reachable cell!
+          appendFinalSeat = null;
+        }
+
+        const rawCells = [];
+        let trace = endIdx;
+        let safety = 0;
+        while (trace >= 0 && safety++ <= total) {
+          rawCells.push({
+            x: minX + (trace % cols) * cell,
+            y: minY + ((trace / cols) | 0) * cell
+          });
+          if (trace === startIdx) break;
+          trace = parent[trace];
+        }
+        rawCells.reverse();
+
+        let exactGoalX = minX + (endIdx % cols) * cell;
+        let exactGoalY = minY + ((endIdx / cols) | 0) * cell;
+        if (reachedIdx >= 0 && goalIdx === gCellY * cols + gCellX &&
+            !isPointBlocked(searchGoalX, searchGoalY, resRadius + 0.6, boxes)) {
+          exactGoalX = searchGoalX;
+          exactGoalY = searchGoalY;
+        }
+
+        const pts = [{ x: startX, y: startY }];
+        for (let i = 1; i < rawCells.length; i++) {
+          pts.push(rawCells[i]);
+        }
+        const lastPt = pts[pts.length - 1];
+        if (Math.hypot(lastPt.x - exactGoalX, lastPt.y - exactGoalY) > 0.5) {
+          pts.push({ x: exactGoalX, y: exactGoalY });
+        } else {
+          lastPt.x = exactGoalX;
+          lastPt.y = exactGoalY;
+        }
+
+        // Greedy capsule LOS string-pulling with generous corner clearance so curved inertia never clips walls
+        const smoothClearR = resRadius + 2.4;
+        const smoothSeatR = Math.min(resRadius, 5.0) + 2.0;
+        const smoothed = [];
+        let curIdx = 0;
+        while (curIdx < pts.length - 1) {
+          let nextIdx = curIdx + 1;
+          for (let j = pts.length - 1; j >= curIdx + 2; j--) {
+            if (hasCapsuleLOS(
+              pts[curIdx].x, pts[curIdx].y,
+              pts[j].x, pts[j].y,
+              smoothClearR, smoothSeatR, boxes,
+              isSeatGoal ? rawGoalX : null, isSeatGoal ? rawGoalY : null,
+              actor
+            )) {
+              nextIdx = j;
+              break;
+            }
+          }
+          smoothed.push(pts[nextIdx]);
+          curIdx = nextIdx;
+        }
+
+        if (smoothed.length === 0) {
+          smoothed.push({ x: exactGoalX, y: exactGoalY });
+        }
+        if (appendFinalSeat) {
+          smoothed.push(appendFinalSeat);
+          exactGoalX = appendFinalSeat.x;
+          exactGoalY = appendFinalSeat.y;
+        }
+
+        return { goalX: exactGoalX, goalY: exactGoalY, waypoints: smoothed };
+      }
+
+      function setActorDestination(actor, goalX, goalY, opts) {
+        standUpFromSeat(actor);
+        clearActorPath(actor);
+        actor.manualTarget = Boolean(opts && opts.manual);
+        actor.nextPose = (opts && opts.nextPose) || 'stand';
+        actor.pendingEnterDoor = (opts && opts.pendingEnterDoor) || null;
+        actor.pendingExitHouse = Boolean(opts && opts.pendingExitHouse);
+
+        const plan = computeSmoothPath(
+          actor,
+          actor.x,
+          actor.y,
+          goalX,
+          goalY,
+          actor.nextPose !== 'stand'
+        );
+        actor.targetX = plan.goalX;
+        actor.targetY = plan.goalY;
+        actor.waypoints = plan.waypoints;
+        actor.wpIdx = 0;
+        return plan;
+      }
+
+      function computePathVelocity(actor, moveSpd, scChar, boxes) {
+        if (actor.targetX === null || actor.targetY === null) {
+          actor.waypoints = null;
+          actor.wpIdx = 0;
+          return null;
+        }
+        if (!actor.waypoints || actor.waypoints.length === 0) {
+          const plan = computeSmoothPath(
+            actor,
+            actor.x,
+            actor.y,
+            actor.targetX,
+            actor.targetY,
+            Boolean(actor.nextPose && actor.nextPose !== 'stand')
+          );
+          actor.targetX = plan.goalX;
+          actor.targetY = plan.goalY;
+          actor.waypoints = plan.waypoints;
+          actor.wpIdx = 0;
+        }
+
+        const resRadius = 6.8 * scChar;
+        while (actor.wpIdx < actor.waypoints.length - 1) {
+          const wp = actor.waypoints[actor.wpIdx];
+          const dWp = Math.hypot(wp.x - actor.x, wp.y - actor.y);
+          if (dWp <= 8.5) {
+            actor.wpIdx++;
+            continue;
+          }
+          // Lookahead shortcut when clear LOS opens up to the next waypoint
+          const nxt = actor.waypoints[actor.wpIdx + 1];
+          if (dWp <= 18 && hasCapsuleLOS(
+            actor.x, actor.y, nxt.x, nxt.y,
+            resRadius + 2.2, Math.min(resRadius, 5.0) + 1.8, boxes,
+            actor.nextPose !== 'stand' ? actor.targetX : null,
+            actor.nextPose !== 'stand' ? actor.targetY : null,
+            actor
+          )) {
+            actor.wpIdx++;
+            continue;
+          }
+          break;
+        }
+
+        const wp = actor.waypoints[Math.min(actor.wpIdx, actor.waypoints.length - 1)];
+        const isFinal = actor.wpIdx >= actor.waypoints.length - 1;
+        const dx = wp.x - actor.x;
+        const dy = wp.y - actor.y;
+        const dist = Math.hypot(dx, dy);
+        const snapR = isFinal
+          ? ((actor.nextPose && actor.nextPose !== 'stand') ? (5.2 * scChar) : 3.2)
+          : 8.5;
+
+        if (isFinal && dist <= snapR) {
+          return { arrived: true, vx: 0, vy: 0, dirX: 0, dirY: 0 };
+        }
+        if (isFinal && (!actor.nextPose || actor.nextPose === 'stand') && dist <= 9.0 * scChar) {
+          for (let ri = 0; ri < residents.length; ri++) {
+            const o = residents[ri];
+            if (o === actor) continue;
+            if (Math.hypot(wp.x - o.x, wp.y - o.y) < 15.0 * scChar &&
+                Math.hypot(actor.x - o.x, (actor.y - o.y) * 1.25) < 15.5 * scChar) {
+              actor.targetX = actor.x;
+              actor.targetY = actor.y;
+              return { arrived: true, vx: 0, vy: 0, dirX: 0, dirY: 0 };
+            }
+          }
+        }
+
+        let dirX = dist > 0.001 ? dx / dist : 0;
+        let dirY = dist > 0.001 ? dy / dist : 0;
+
+        // Polite tangential sidestep when passing close to another resident
+        for (let ri = 0; ri < residents.length; ri++) {
+          const o = residents[ri];
+          if (o === actor) continue;
+          const ox = o.x - actor.x;
+          const oy = o.y - actor.y;
+          const od = Math.hypot(ox, oy);
+          if (od > 0.5 && od < 22 * scChar && (ox * dirX + oy * dirY) > -2.0) {
+            const cross = dirX * oy - dirY * ox;
+            const sideSign = cross >= 0 ? -1 : 1;
+            const push = (1.0 - od / (22 * scChar)) * 0.55;
+            dirX += (-dirY * sideSign) * push;
+            dirY += ( dirX * sideSign) * push;
+          }
+        }
+        const nLen = Math.hypot(dirX, dirY) || 1;
+        dirX /= nLen;
+        dirY /= nLen;
+
+        return {
+          arrived: false,
+          vx: dirX * moveSpd,
+          vy: dirY * moveSpd,
+          dirX,
+          dirY
+        };
       }
 
       function resolveCircleVsWorld(ent, radius, boxes, isResident) {
@@ -2836,10 +3411,11 @@ export function bootMeadowDemo() {
         return { hit: hitAny, nx: hitNx, ny: hitNy, box: hitBox };
       }
 
-      // Smart non-oscillating obstacle-corner detour + post-corner coast (zero jitter, zero corner re-clip!)
+      // Smart non-oscillating obstacle-corner detour fallback (used only if dynamically pushed into an obstacle)
       function steerAroundObstacle(actor, colRes, resRadius, boxes, speed, dt) {
         const b = colRes.box;
         if (!b || actor.targetX === null || actor.targetY === null) return;
+        const curWp = (actor.waypoints && actor.waypoints[actor.wpIdx]) || { x: actor.targetX, y: actor.targetY };
 
         if (!actor.detourTimer || actor.detourTimer <= 0 || !actor.detourSign || actor.detourBox !== b) {
           const pad = resRadius + 5.5;
@@ -2849,8 +3425,8 @@ export function bootMeadowDemo() {
             const midY = (b.minY + b.maxY) * 0.5 + 2;
             const leftClear = !isPointBlocked(leftX, midY, resRadius * 0.82, boxes);
             const rightClear = !isPointBlocked(rightX, midY, resRadius * 0.82, boxes);
-            const costL = (leftClear ? 0 : 280) + Math.abs(actor.x - leftX) + Math.abs(actor.targetX - leftX);
-            const costR = (rightClear ? 0 : 280) + Math.abs(actor.x - rightX) + Math.abs(actor.targetX - rightX);
+            const costL = (leftClear ? 0 : 280) + Math.abs(actor.x - leftX) + Math.abs(curWp.x - leftX);
+            const costR = (rightClear ? 0 : 280) + Math.abs(actor.x - rightX) + Math.abs(curWp.x - rightX);
             const wantRight = costR < costL;
             const txSign = (-colRes.ny) >= 0 ? 1 : -1;
             actor.detourSign = (wantRight ? 1 : -1) * txSign;
@@ -2860,21 +3436,21 @@ export function bootMeadowDemo() {
             const midX = (b.minX + b.maxX) * 0.5;
             const topClear = !isPointBlocked(midX, topY, resRadius * 0.82, boxes);
             const botClear = !isPointBlocked(midX, botY, resRadius * 0.82, boxes);
-            const costT = (topClear ? 0 : 280) + Math.abs(actor.y - topY) + Math.abs(actor.targetY - topY);
-            const costB = (botClear ? 0 : 280) + Math.abs(actor.y - botY) + Math.abs(actor.targetY - botY);
+            const costT = (topClear ? 0 : 280) + Math.abs(actor.y - topY) + Math.abs(curWp.y - topY);
+            const costB = (botClear ? 0 : 280) + Math.abs(actor.y - botY) + Math.abs(curWp.y - botY);
             const wantBot = costB <= costT;
             const tySign = colRes.nx >= 0 ? 1 : -1;
             actor.detourSign = (wantBot ? 1 : -1) * tySign;
           }
           actor.detourBox = b;
-          actor.detourTimer = 0.55;
+          actor.detourTimer = 0.45;
         }
 
         const txDir = -colRes.ny * actor.detourSign;
         const tyDir =  colRes.nx * actor.detourSign;
         actor.detourDirX = txDir;
         actor.detourDirY = tyDir;
-        actor.detourCoast = 0.14;
+        actor.detourCoast = 0.12;
         actor.vx = txDir * speed * 0.94;
         actor.vy = tyDir * speed * 0.94;
         actor.x += actor.vx * dt;
@@ -2936,9 +3512,7 @@ export function bootMeadowDemo() {
             for (let i = 0; i < seats.length; i++) {
               const st = seats[(startIdx + i) % seats.length];
               if (!isSpotTakenBy(st.x, st.y, actor)) {
-                actor.targetX = st.x;
-                actor.targetY = st.y;
-                actor.nextPose = 'sit_indoor';
+                setActorDestination(actor, st.x, st.y, { manual: false, nextPose: 'sit_indoor' });
                 return;
               }
             }
@@ -2948,9 +3522,7 @@ export function bootMeadowDemo() {
             const gx = (Math.random() - 0.5) * 190;
             const gy = -38 + Math.random() * 96;
             if (!isSpotTakenBy(gx, gy, actor) && !isPointBlocked(gx, gy, 8.0, inBoxes)) {
-              actor.targetX = gx;
-              actor.targetY = gy;
-              actor.nextPose = 'stand';
+              setActorDestination(actor, gx, gy, { manual: false, nextPose: 'stand' });
               return;
             }
           }
@@ -2972,9 +3544,7 @@ export function bootMeadowDemo() {
               const gx = pos.wx + seatSides[si];
               const gy = footWorldY - 7 * sc;
               if (!isSpotTakenBy(gx, gy, actor)) {
-                actor.targetX = gx;
-                actor.targetY = gy;
-                actor.nextPose = 'sit_chair';
+                setActorDestination(actor, gx, gy, { manual: false, nextPose: 'sit_chair' });
                 return;
               }
             }
@@ -2991,9 +3561,7 @@ export function bootMeadowDemo() {
             const gx = pos.wx + sides[sIdx];
             const gy = footWorldY - 7 * sc;
             if (!isSpotTakenBy(gx, gy, actor)) {
-              actor.targetX = gx;
-              actor.targetY = gy;
-              actor.nextPose = 'sit_fire';
+              setActorDestination(actor, gx, gy, { manual: false, nextPose: 'sit_fire' });
               return;
             }
           }
@@ -3006,9 +3574,7 @@ export function bootMeadowDemo() {
           const gx = Math.cos(ang) * rad;
           const gy = Math.sin(ang) * rad * 0.72 + 16;
           if (!isSpotTakenBy(gx, gy, actor) && !isPointBlocked(gx, gy, 8.0, boxes)) {
-            actor.targetX = gx;
-            actor.targetY = gy;
-            actor.nextPose = 'stand';
+            setActorDestination(actor, gx, gy, { manual: false, nextPose: 'stand' });
             return;
           }
         }
@@ -3137,6 +3703,10 @@ export function bootMeadowDemo() {
         const isDashing = keys.has('ShiftLeft') || keys.has('ShiftRight');
         const baseSpeed = isDashing ? 132 : 82;
 
+        const worldBoxes = getActiveSceneColliders();
+        const scCharCol = Math.max(1, Math.round(CONFIG.charScale || 1));
+        const resRadius = 6.8 * scCharCol;
+
         let wantVx = 0;
         let wantVy = 0;
         if (ix !== 0 || iy !== 0) {
@@ -3145,26 +3715,20 @@ export function bootMeadowDemo() {
           iy /= len;
           standUpFromSeat(player);
           player.nextPose = 'stand';
-          player.pendingEnterDoor = null;
           player.manualTarget = false;
-          player.detourCoast = 0;
-          player.targetX = null;
-          player.targetY = null;
+          clearActorPath(player);
           wantVx = ix * baseSpeed;
           wantVy = iy * baseSpeed * 0.78;
           if (Math.abs(ix) > 0.05) player.facingX = ix;
           player.facingY = iy;
         } else if (player.targetX !== null && player.targetY !== null) {
-          const dx = player.targetX - player.x;
-          const dy = player.targetY - player.y;
-          const dist = Math.hypot(dx, dy);
-          const snapR = (player.nextPose && player.nextPose !== 'stand') ? (5.5 * Math.max(1, Math.round(CONFIG.charScale || 1))) : 3.5;
-          if (dist > snapR) {
-            const moveSpd = (CONFIG.autoRoam && !player.manualTarget) ? 56 : baseSpeed;
-            let dirX = dx / dist;
-            let dirY = dy / dist;
-            if (player.detourCoast > 0 && dist > 14 && (player.detourDirX || player.detourDirY)) {
-              const mix = Math.min(0.62, player.detourCoast / 0.14 * 0.62);
+          const moveSpd = (CONFIG.autoRoam && !player.manualTarget) ? 56 : baseSpeed;
+          const nav = computePathVelocity(player, moveSpd, scCharCol, worldBoxes);
+          if (nav && !nav.arrived) {
+            let dirX = nav.dirX;
+            let dirY = nav.dirY;
+            if (player.detourCoast > 0 && (player.detourDirX || player.detourDirY)) {
+              const mix = Math.min(0.48, (player.detourCoast / 0.12) * 0.48);
               dirX = dirX * (1 - mix) + player.detourDirX * mix;
               dirY = dirY * (1 - mix) + player.detourDirY * mix;
               const dLen = Math.hypot(dirX, dirY) || 1;
@@ -3175,22 +3739,25 @@ export function bootMeadowDemo() {
             wantVy = dirY * moveSpd;
             if (Math.abs(dirX) > 0.2) player.facingX = dirX;
             player.facingY = dirY;
-          } else {
+          } else if (nav && nav.arrived) {
             player.x = player.targetX;
             player.y = player.targetY;
-            player.targetX = null;
-            player.targetY = null;
+            const dTarget = player.pendingEnterDoor;
+            const doExit = player.pendingExitHouse;
+            const arrivePose = player.nextPose;
+            clearActorPath(player);
             player.manualTarget = false;
-            player.detourCoast = 0;
-            if (player.pendingEnterDoor) {
-              const dTarget = player.pendingEnterDoor;
-              player.pendingEnterDoor = null;
+            if (dTarget) {
               player.facingUp = true;
               requestEnterHouse(dTarget);
               return;
             }
-            if (player.nextPose && player.nextPose !== 'stand') {
-              player.pose = player.nextPose;
+            if (doExit) {
+              requestExitHouse();
+              return;
+            }
+            if (arrivePose && arrivePose !== 'stand') {
+              player.pose = arrivePose;
               player.vx = 0;
               player.vy = 0;
               player.facingX = 1;
@@ -3212,13 +3779,9 @@ export function bootMeadowDemo() {
         }
 
         // Smooth acceleration & deceleration instead of robotic instant velocity snap
-        const worldBoxes = getActiveSceneColliders();
-        const scCharCol = Math.max(1, Math.round(CONFIG.charScale || 1));
-        const resRadius = 6.8 * scCharCol;
-
         const prevPx = player.x;
         const prevPy = player.y;
-        const accel = (wantVx !== 0 || wantVy !== 0) ? 13.0 : 10.5;
+        const accel = (wantVx !== 0 || wantVy !== 0) ? 13.5 : 10.5;
         player.vx += (wantVx - player.vx) * Math.min(1, dt * accel);
         player.vy += (wantVy - player.vy) * Math.min(1, dt * accel);
         player.x += player.vx * dt;
@@ -3229,22 +3792,36 @@ export function bootMeadowDemo() {
           if (colRes.hit && (ix !== 0 || iy !== 0)) {
             applyManualCornerAssist(player, ix, iy, colRes, resRadius, worldBoxes, baseSpeed, dt);
             player.stuckTimer = 0;
-          } else if (colRes.hit && player.targetX !== null && ix === 0 && iy === 0) {
+          } else if (player.targetX !== null && ix === 0 && iy === 0) {
             const moveSpd = (CONFIG.autoRoam && !player.manualTarget) ? 58 : baseSpeed;
-            steerAroundObstacle(player, colRes, resRadius, worldBoxes, moveSpd, dt);
-            if (Math.hypot(player.x - prevPx, player.y - prevPy) < 10 * dt) {
+            if (colRes.hit) {
+              steerAroundObstacle(player, colRes, resRadius, worldBoxes, moveSpd, dt);
+            }
+            if (Math.hypot(player.x - prevPx, player.y - prevPy) < 12 * dt) {
               player.stuckTimer = (player.stuckTimer || 0) + dt;
-              if (player.stuckTimer > 0.60) {
-                player.targetX = null;
-                player.targetY = null;
+              if (player.stuckTimer > 0.36 && (player.repathCount || 0) < 3) {
+                const rc = (player.repathCount || 0) + 1;
+                const plan = computeSmoothPath(
+                  player,
+                  player.x,
+                  player.y,
+                  player.targetX,
+                  player.targetY,
+                  Boolean(player.nextPose && player.nextPose !== 'stand')
+                );
+                player.targetX = plan.goalX;
+                player.targetY = plan.goalY;
+                player.waypoints = plan.waypoints;
+                player.wpIdx = 0;
+                player.repathCount = rc;
+                player.stuckTimer = 0;
+              } else if (player.stuckTimer > 0.65) {
+                clearActorPath(player);
                 player.nextPose = 'stand';
                 player.manualTarget = false;
-                player.detourTimer = 0;
-                player.detourCoast = 0;
-                player.stuckTimer = 0;
               }
             } else {
-              player.stuckTimer = Math.max(0, (player.stuckTimer || 0) - dt);
+              player.stuckTimer = Math.max(0, (player.stuckTimer || 0) - dt * 1.5);
             }
           } else {
             player.stuckTimer = 0;
@@ -3291,7 +3868,7 @@ export function bootMeadowDemo() {
         const pNormVy = speed > 1 ? player.vy / speed : 0;
         stampField(player.x, player.y, speed > 5 ? 18 : 13, speed > 5 ? 0.54 : 0.20, 0.88, pNormVx, pNormVy);
 
-        // Update all co-living companion residents autonomously with full spring motion!
+        // Update all co-living companion residents autonomously with full A* pathing & spring motion!
         for (let ri = 0; ri < residents.length; ri++) {
           const partner = residents[ri];
           if (partner === player) continue;
@@ -3299,16 +3876,13 @@ export function bootMeadowDemo() {
           let pWantVx = 0;
           let pWantVy = 0;
           if (partner.targetX !== null && partner.targetY !== null) {
-            const pdx = partner.targetX - partner.x;
-            const pdy = partner.targetY - partner.y;
-            const pDist = Math.hypot(pdx, pdy);
-            const pSnapR = (partner.nextPose && partner.nextPose !== 'stand') ? (5.5 * Math.max(1, Math.round(CONFIG.charScale || 1))) : 3.0;
-            if (pDist > pSnapR) {
-              const pSpd = 52;
-              let pDirX = pdx / pDist;
-              let pDirY = pdy / pDist;
-              if (partner.detourCoast > 0 && pDist > 14 && (partner.detourDirX || partner.detourDirY)) {
-                const mix = Math.min(0.62, partner.detourCoast / 0.14 * 0.62);
+            const pSpd = 52;
+            const pNav = computePathVelocity(partner, pSpd, scCharCol, worldBoxes);
+            if (pNav && !pNav.arrived) {
+              let pDirX = pNav.dirX;
+              let pDirY = pNav.dirY;
+              if (partner.detourCoast > 0 && (partner.detourDirX || partner.detourDirY)) {
+                const mix = Math.min(0.48, (partner.detourCoast / 0.12) * 0.48);
                 pDirX = pDirX * (1 - mix) + partner.detourDirX * mix;
                 pDirY = pDirY * (1 - mix) + partner.detourDirY * mix;
                 const pLen = Math.hypot(pDirX, pDirY) || 1;
@@ -3319,14 +3893,13 @@ export function bootMeadowDemo() {
               pWantVy = pDirY * pSpd;
               if (Math.abs(pDirX) > 0.2) partner.facingX = pDirX;
               partner.facingY = pDirY;
-            } else {
+            } else if (pNav && pNav.arrived) {
               partner.x = partner.targetX;
               partner.y = partner.targetY;
-              partner.targetX = null;
-              partner.targetY = null;
-              partner.detourCoast = 0;
-              if (partner.nextPose && partner.nextPose !== 'stand') {
-                partner.pose = partner.nextPose;
+              const pArrivePose = partner.nextPose;
+              clearActorPath(partner);
+              if (pArrivePose && pArrivePose !== 'stand') {
+                partner.pose = pArrivePose;
                 partner.vx = 0;
                 partner.vy = 0;
                 partner.facingX = (player.x >= partner.x) ? 1 : -1;
@@ -3355,20 +3928,35 @@ export function bootMeadowDemo() {
 
           if (partner.pose === 'stand') {
             const pCol = resolveCircleVsWorld(partner, resRadius, worldBoxes, true);
-            if (pCol.hit && partner.targetX !== null) {
-              steerAroundObstacle(partner, pCol, resRadius, worldBoxes, 56, dt);
+            if (partner.targetX !== null) {
+              if (pCol.hit) {
+                steerAroundObstacle(partner, pCol, resRadius, worldBoxes, 56, dt);
+              }
               if (Math.hypot(partner.x - prevPartX, partner.y - prevPartY) < 10 * dt) {
                 partner.stuckTimer = (partner.stuckTimer || 0) + dt;
-                if (partner.stuckTimer > 0.50) {
-                  partner.targetX = null;
-                  partner.targetY = null;
-                  partner.nextPose = 'stand';
-                  partner.detourTimer = 0;
-                  partner.roamWait = 0.6;
+                if (partner.stuckTimer > 0.35 && (partner.repathCount || 0) < 2) {
+                  const prc = (partner.repathCount || 0) + 1;
+                  const pPlan = computeSmoothPath(
+                    partner,
+                    partner.x,
+                    partner.y,
+                    partner.targetX,
+                    partner.targetY,
+                    Boolean(partner.nextPose && partner.nextPose !== 'stand')
+                  );
+                  partner.targetX = pPlan.goalX;
+                  partner.targetY = pPlan.goalY;
+                  partner.waypoints = pPlan.waypoints;
+                  partner.wpIdx = 0;
+                  partner.repathCount = prc;
                   partner.stuckTimer = 0;
+                } else if (partner.stuckTimer > 0.60) {
+                  clearActorPath(partner);
+                  partner.nextPose = 'stand';
+                  partner.roamWait = 0.6;
                 }
               } else {
-                partner.stuckTimer = Math.max(0, (partner.stuckTimer || 0) - dt);
+                partner.stuckTimer = Math.max(0, (partner.stuckTimer || 0) - dt * 1.5);
               }
             } else {
               partner.stuckTimer = 0;
@@ -4419,7 +5007,10 @@ export function bootMeadowDemo() {
         },
         setRain: (amount) => {
           CONFIG.rainMix = Math.max(0, Math.min(1, Number(amount) || 0));
-        }
+        },
+        walkTo: (gx, gy, opts) => setActorDestination(player, gx, gy, Object.assign({ manual: true, nextPose: 'stand' }, opts || {})),
+        findPath: (gx, gy, isSeat) => computeSmoothPath(player, player.x, player.y, gx, gy, Boolean(isSeat)),
+        stepSim: (dt) => stepSimulation(dt)
       };
 
       window.__gameSelfTest = function () {

@@ -15,6 +15,41 @@ import os
 import numpy as np
 from PIL import Image
 
+DEFAULT_PALETTE_PATH = os.path.join(
+    os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+    "assets",
+    "palette.json",
+)
+
+
+def snap_grid_to_master_palette(grid_rgba: np.ndarray, palette_path: str, strength: float = 1.0) -> np.ndarray:
+    """将角色像素按 Redmean 感知加权距离吸附到主调色板（palette.json），消除色漂与纯黑 #000000。"""
+    with open(palette_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+    hex_list = [c.upper() for c in data.get("colors", []) if c.upper() != "#000000"]
+    pal_rgb = np.array(
+        [(int(h[1:3], 16), int(h[3:5], 16), int(h[5:7], 16)) for h in hex_list],
+        dtype=np.float32,
+    )
+    out = grid_rgba.copy()
+    mask = out[:, :, 3] > 128
+    if not np.any(mask) or len(pal_rgb) == 0:
+        return out
+    px = out[mask][:, :3].astype(np.float32)
+    r_mean = (px[:, 0:1] + pal_rgb[:, 0][None, :]) * 0.5
+    dr = px[:, 0:1] - pal_rgb[:, 0][None, :]
+    dg = px[:, 1:2] - pal_rgb[:, 1][None, :]
+    db = px[:, 2:3] - pal_rgb[:, 2][None, :]
+    dist = (2.0 + r_mean / 256.0) * dr * dr + 4.0 * dg * dg + (2.0 + (255.0 - r_mean) / 256.0) * db * db
+    snapped = pal_rgb[np.argmin(dist, axis=1)]
+    if strength < 0.999:
+        snapped = np.round(px * (1.0 - strength) + snapped * strength)
+    is_black = (snapped[:, 0] == 0) & (snapped[:, 1] == 0) & (snapped[:, 2] == 0)
+    if np.any(is_black):
+        snapped[is_black] = np.array([66, 42, 45], dtype=np.float32)
+    out[mask, :3] = np.clip(snapped, 0, 255).astype(np.uint8)
+    return out
+
 
 def detect_or_sample_grid(img_rgba: Image.Image, pitch: float, quant_step: int = 3) -> np.ndarray:
     """按固定像素网格步长做中心点无损采样（严禁双线性/双三次插值，杜绝半透明混合像素 mixels）。"""
@@ -281,6 +316,8 @@ def main():
     parser.add_argument("--has-tail", action="store_true", help="是否启用右侧 part=9 尾巴行波分区")
     parser.add_argument("--eye-rows", default="20,21,22,23", help="眨眼覆盖行索引列表（逗号分隔，如 14,15,16,17,18）")
     parser.add_argument("--eye-cols", default="", help="可选左右眼列区间（如 11-15,20-24）")
+    parser.add_argument("--snap-palette", nargs="?", const=DEFAULT_PALETTE_PATH, default=None, help="可选：吸附到主调色板 JSON（默认 valley/assets/palette.json）")
+    parser.add_argument("--snap-strength", type=float, default=1.0, help="调色板吸附强度 0..1（默认 1.0）")
     args = parser.parse_args()
 
     eye_rows = tuple(int(x.strip()) for x in args.eye_rows.split(",") if x.strip())
@@ -291,6 +328,8 @@ def main():
     sampled = detect_or_sample_grid(raw, args.grid_pitch)
     stripped = strip_exterior_background(sampled, tol=args.bg_tol)
     aligned = crop_and_align_height(stripped, target_h=args.target_h)
+    if args.snap_palette:
+        aligned = snap_grid_to_master_palette(aligned, args.snap_palette, strength=args.snap_strength)
 
     out_png = os.path.join(args.out_dir, f"{args.name}.png")
     Image.fromarray(aligned, mode="RGBA").save(out_png)

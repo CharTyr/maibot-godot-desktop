@@ -3,12 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
-  <title>Mai Valley · 起步 Demo (WebGL2 GLSL)</title>
+  <title>Mai Valley · 晴日麦谷小岛</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Crect width='16' height='16' rx='4' fill='%23FAF4E6' stroke='%23422A2D' stroke-width='1.5'/%3E%3Cpath d='M8 2.6l1.5 3.4 3.7.4-2.8 2.5.8 3.6L8 10.7 4.8 12.5l.8-3.6-2.8-2.5 3.7-.4Z' fill='%23F8D56B' stroke='%23422A2D' stroke-width='1.1' stroke-linejoin='round'/%3E%3C/svg%3E" />
   <style>
     :root {
-      --bg: #0c110d;
-      --surface-raised: rgba(26, 35, 28, 0.94);
-      --fg: #edf0e7;
+      --bg: #171210;
+      --surface-raised: rgba(250, 244, 230, 0.96);
+      --fg: #422A2D;
       --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
     }
 
@@ -47,9 +48,10 @@
     .error-banner {
       position: fixed;
       inset: 24px;
-      z-index: 100;
+      z-index: 200;
       background: var(--surface-raised);
-      border: 1px solid rgba(229, 72, 77, 0.45);
+      color: #422A2D;
+      border: 2px solid #422A2D;
       border-radius: 14px;
       padding: 20px;
       display: none;
@@ -58,6 +60,7 @@
       max-width: 460px;
       margin: auto;
       height: fit-content;
+      box-shadow: 0 8px 24px rgba(66, 42, 45, 0.25);
     }
   </style>
 </head>
@@ -67,7 +70,7 @@
   <!-- Fallback error box when WebGL2 is disabled -->
   <div class="error-banner" id="errorBanner">
     <strong>需要 WebGL2 支持</strong>
-    <span id="errorText">当前浏览器环境未开启 WebGL2，无法编译 GLSL ES 3.00 像素草皮着色器。</span>
+    <span id="errorText">当前浏览器环境未开启 WebGL2，无法编译 GLSL ES 3.00 像素草皮与 HD-2D 着色器。</span>
   </div>
 
   <script type="module" src="./src/main.js"></script>

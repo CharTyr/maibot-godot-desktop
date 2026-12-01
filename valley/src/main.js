@@ -12,7 +12,8 @@ import {
 import {
   CLOVER_SPRITE, CLOVER_BACK_SPRITE, CLOVER_SIT_SPRITE,
   WHALE_SPRITE, WHALE_BACK_SPRITE, WHALE_SIT_SPRITE,
-  SCARF_SPRITE, SCARF_BACK_SPRITE, SCARF_SIT_SPRITE, selectChibiSprite
+  SCARF_SPRITE, SCARF_BACK_SPRITE, SCARF_SIT_SPRITE,
+  PLAID_SPRITE, PLAID_BACK_SPRITE, PLAID_SIT_SPRITE, selectChibiSprite
 } from './sprites-characters.js';
 
 export function bootMeadowDemo() {
@@ -571,9 +572,10 @@ export function bootMeadowDemo() {
       }
 
       const residents = [
-        createResident('clover', '四叶草伙伴', -38, 40, 1),
-        createResident('whale', '蓝鲸伙伴', 38, 42, -1),
-        createResident('scarf', '围巾伙伴', 0, 46, 1)
+        createResident('clover', '四叶草伙伴', -44, 38, 1),
+        createResident('whale', '蓝鲸伙伴', 44, 40, -1),
+        createResident('scarf', '围巾伙伴', -15, 46, 1),
+        createResident('plaid', '格纹伙伴', 15, 46, -1)
       ];
       let player = residents[0];
 
@@ -639,8 +641,7 @@ export function bootMeadowDemo() {
       function triggerEmote(actor) {
         actor.emoteTimer = 1.25;
         if (actor.pose === 'stand') {
-          actor.targetX = null;
-          actor.targetY = null;
+          clearActorPath(actor);
           actor.vz = 76;
           actor.hopQueued = true;
         } else {
@@ -651,7 +652,9 @@ export function bootMeadowDemo() {
           ? ['#68c8ff', '#b8ebff', '#ffffff']
           : (actor.charId === 'scarf'
             ? ['#f0b848', '#f5ede0', '#d87a4a']
-            : ['#6be34d', '#ffba6b', '#fff5cc']);
+            : (actor.charId === 'plaid'
+              ? ['#b973c9', '#f0c454', '#a4b278']
+              : ['#6be34d', '#ffba6b', '#fff5cc']));
         spawnPetalBurst(actor.x, actor.y - 6, 8, 0.55, cols);
       }
 
@@ -706,7 +709,9 @@ export function bootMeadowDemo() {
           ? ['#5ec2ff', '#9be2ff', '#ffffff', '#6d97e8', '#cdeeff']
           : (player.charId === 'scarf'
             ? ['#f0be49', '#ffe8a3', '#f5efe2', '#c87642', '#9e6238']
-            : ['#62d648', '#8be86b', '#ffab5c', '#ecd258', '#f3f1da']);
+            : (player.charId === 'plaid'
+              ? ['#b973c9', '#d8a6e8', '#f2c85b', '#98a86e', '#f5efe6']
+              : ['#62d648', '#8be86b', '#ffab5c', '#ecd258', '#f3f1da']));
         spawnPetalBurst(reachX, reachY, 14, 0.95, waveColors);
       }
 
@@ -893,7 +898,8 @@ export function bootMeadowDemo() {
 
           const inSpawns = [
             { x: -26, y: 54, tx: -36, ty: 23 },
-            { x:  26, y: 54, tx:  34, ty: 23 }
+            { x:  26, y: 54, tx:  34, ty: 23 },
+            { x: -58, y: 48, tx: -18, ty: -32 }
           ];
           let slot = 0;
           for (let i = 0; i < residents.length; i++) {
@@ -2260,11 +2266,12 @@ export function bootMeadowDemo() {
       // =====================================================================
       function renderChibiArticulated(ctx, sprite, actor, cxInt, cyInt, scInt, time, blink, alphaStr, isWhale) {
         const isScarf = actor.charId === 'scarf';
+        const isPlaid = actor.charId === 'plaid';
         const sitting = actor.pose === 'sit_chair' || actor.pose === 'sit_fire' || actor.pose === 'sit_indoor';
         const isBack = !sitting && Boolean(actor.facingUp);
         const gait = sitting ? 0 : (actor.gait || 0);
         const wp = actor.walkPhase || 0;
-        const idleT = time * 2.4 + (isWhale ? 1.6 : (isScarf ? 0.85 : 0.0));
+        const idleT = time * 2.4 + (isWhale ? 1.6 : (isScarf ? 0.85 : (isPlaid ? 2.45 : 0.0)));
 
         // NO left-right mirror flipping (strictly un-mirrored front/sit sprite for left/right/down, and dedicated back sprite for up!)
         const strideSin = Math.sin(wp);
@@ -2416,6 +2423,12 @@ export function bootMeadowDemo() {
               ctx.fillRect(bx - 3, by + 1, 2, 2);
               ctx.fillStyle = 'rgba(250, 214, 112, 1.0)';
               ctx.fillRect(bx, by - 2, 2, 2);
+            } else if (isPlaid) {
+              ctx.fillStyle = 'rgba(154, 96, 186, 1.0)';
+              ctx.fillRect(bx - 1, by - 4, 3, 7);
+              ctx.fillRect(bx - 3, by - 2, 7, 3);
+              ctx.fillStyle = 'rgba(240, 188, 72, 1.0)';
+              ctx.fillRect(bx, by - 1, 1, 1);
             } else {
               ctx.fillStyle = 'rgba(72, 201, 56, 1.0)';
               ctx.fillRect(bx - 2, by - 3, 2, 2);
@@ -2436,8 +2449,9 @@ export function bootMeadowDemo() {
         const sc = Math.max(1, Math.round(CONFIG.charScale || 1));
         const isWhale = p.charId === 'whale';
         const isScarf = p.charId === 'scarf';
-        const blinkOffset = isWhale ? 2.1 : (isScarf ? 1.25 : 0.4);
-        const blinkPeriod = isWhale ? 4.1 : (isScarf ? 3.95 : 3.8);
+        const isPlaid = p.charId === 'plaid';
+        const blinkOffset = isWhale ? 2.1 : (isScarf ? 1.25 : (isPlaid ? 2.95 : 0.4));
+        const blinkPeriod = isWhale ? 4.1 : (isScarf ? 3.95 : (isPlaid ? 4.25 : 3.8));
         const blink = ((time + blinkOffset) % blinkPeriod) > (blinkPeriod - 0.14);
 
         // Dynamic ground contact shadow shrinks as character hops/leaps into the air!
@@ -2463,7 +2477,9 @@ export function bootMeadowDemo() {
             const wy = Math.round(liftY + Math.sin(sweepCenter) * d * 0.72 * sc);
             const tipCol = isWhale
               ? 'rgba(120, 218, 255, 1.0)'
-              : (isScarf ? 'rgba(244, 194, 78, 1.0)' : 'rgba(98, 224, 72, 1.0)');
+              : (isScarf
+                ? 'rgba(244, 194, 78, 1.0)'
+                : (isPlaid ? 'rgba(196, 128, 218, 1.0)' : 'rgba(98, 224, 72, 1.0)'));
             ctx.fillStyle = d < 11 ? 'rgba(138, 94, 56, 1.0)' : tipCol;
             ctx.fillRect(wx, wy, 2 * sc, 2 * sc);
           }
@@ -2485,6 +2501,10 @@ export function bootMeadowDemo() {
               ctx.fillStyle = Math.abs(i) <= 2
                 ? 'rgba(255, 250, 234, 1.0)'
                 : (i % 2 === 0 ? 'rgba(240, 186, 72, 1.0)' : 'rgba(216, 126, 72, 1.0)');
+            } else if (isPlaid) {
+              ctx.fillStyle = Math.abs(i) <= 2
+                ? 'rgba(255, 245, 218, 1.0)'
+                : (i % 2 === 0 ? 'rgba(186, 114, 206, 1.0)' : 'rgba(154, 174, 110, 1.0)');
             } else {
               ctx.fillStyle = Math.abs(i) <= 2
                 ? 'rgba(255, 250, 212, 1.0)'
@@ -4021,7 +4041,9 @@ export function bootMeadowDemo() {
             if (partner.z <= 0.5 && partner.pose === 'stand') partner.vz = 62;
             const greetCols = partner.charId === 'scarf'
               ? ['#f0be49', '#f5ede0', '#d87a4a']
-              : ['#7ef065', '#68c4ff', '#fff5c0'];
+              : (partner.charId === 'plaid'
+                ? ['#b973c9', '#f0c454', '#a4b278']
+                : ['#7ef065', '#68c4ff', '#fff5c0']);
             spawnPetalBurst(
               (player.x + partner.x) * 0.5,
               (player.y + partner.y) * 0.5 - 6,

@@ -96,6 +96,18 @@ def crop_and_align_height(grid_rgba: np.ndarray, target_h: int = 46) -> np.ndarr
         ch = target_h
     canvas = np.zeros((target_h, cw, 4), dtype=np.uint8)
     canvas[target_h - ch:, :] = cropped
+    # Strip any tiny pure-white background slit sealed between left/right leg outlines above boot cuffs
+    mid_c = (cw - 1) * 0.5
+    for r in range(max(0, target_h - 8), target_h - 1):
+        to_clear = []
+        for c in range(max(1, int(mid_c - 2)), min(cw - 1, int(mid_c + 3))):
+            if canvas[r, c, 3] > 128 and np.all(canvas[r, c, :3] >= 248):
+                l_dark = any(canvas[r, k, 3] > 128 and int(canvas[r, k, 0]) < 95 for k in range(max(0, c - 2), c))
+                r_dark = any(canvas[r, k, 3] > 128 and int(canvas[r, k, 0]) < 95 for k in range(c + 1, min(cw, c + 3)))
+                if l_dark and r_dark:
+                    to_clear.append(c)
+        for c in to_clear:
+            canvas[r, c] = (0, 0, 0, 0)
     return canvas
 
 
@@ -136,7 +148,7 @@ def classify_part_id(r: int, c: int, w: int, h: int, pose: str, has_tail: bool) 
     return 4
 
 
-def synthesize_blink_grid(aligned_rgba: np.ndarray, eye_rows=(20, 21, 22, 23)) -> np.ndarray:
+def synthesize_blink_grid(aligned_rgba: np.ndarray, eye_rows=(20, 21, 22, 23), eye_cols=None) -> np.ndarray:
     """在正面/坐姿眼部区域合成温和闭眼帧（采样眼周肤色与上睫毛深色，保留两侧鬓角像素不破边）。"""
     blink = aligned_rgba.copy()
     h, w, _ = blink.shape
@@ -144,8 +156,11 @@ def synthesize_blink_grid(aligned_rgba: np.ndarray, eye_rows=(20, 21, 22, 23)) -
     sample_r = min(h - 1, max(0, eye_rows[min(2, len(eye_rows) - 1)]))
     skin_sample = blink[sample_r, mid, :3].copy()
     top_r = eye_rows[0]
-    left_eye_cols = list(range(max(0, mid - 6), max(0, mid - 2))) if (w % 2 == 1) else list(range(max(0, mid - 7), max(0, mid - 3)))
-    right_eye_cols = list(range(min(w, mid + 4), min(w, mid + 8))) if (w % 2 == 1) else list(range(min(w, mid + 3), min(w, mid + 7)))
+    if eye_cols is not None:
+        left_eye_cols, right_eye_cols = eye_cols
+    else:
+        left_eye_cols = list(range(max(0, mid - 6), max(0, mid - 2))) if (w % 2 == 1) else list(range(max(0, mid - 7), max(0, mid - 3)))
+        right_eye_cols = list(range(min(w, mid + 4), min(w, mid + 8))) if (w % 2 == 1) else list(range(min(w, mid + 3), min(w, mid + 7)))
 
     lash_candidates = []
     for c in left_eye_cols + right_eye_cols:
@@ -162,11 +177,19 @@ def synthesize_blink_grid(aligned_rgba: np.ndarray, eye_rows=(20, 21, 22, 23)) -
             continue
         is_bottom_lash = (idx == len(eye_rows) - 2) if len(eye_rows) == 4 else (idx == len(eye_rows) - 1)
         is_outer_flick = (len(eye_rows) >= 5 and idx == len(eye_rows) - 2)
-        # Clear 1px outer upper eyelash wing on upper half of eye without touching lower cheek hair
+        # Clear outer upper eyelash wing on upper half of eye without touching olive/brown side hair
         if len(eye_rows) >= 5 and idx in (1, 2):
-            for wing_c in (left_eye_cols[0] - 1, right_eye_cols[-1] + 1):
-                if 0 <= wing_c < w and blink[r, wing_c, 3] > 128 and int(blink[r, wing_c, 0]) < 100:
-                    blink[r, wing_c, :3] = skin_sample
+            wing_candidates = [
+                left_eye_cols[0] - 2,
+                left_eye_cols[0] - 1,
+                right_eye_cols[-1] + 1,
+                right_eye_cols[-1] + 2,
+            ]
+            for wing_c in wing_candidates:
+                if 0 <= wing_c < w and blink[r, wing_c, 3] > 128:
+                    px = blink[r, wing_c, :3]
+                    if int(px[0]) < 105 and int(px[0]) > int(px[1]) + 14:
+                        blink[r, wing_c, :3] = skin_sample
         for side_cols, is_left in ((left_eye_cols, True), (right_eye_cols, False)):
             if not side_cols:
                 continue
@@ -189,6 +212,7 @@ def encode_rle_sprite(
     has_tail: bool = False,
     make_blink: bool = True,
     eye_rows=(20, 21, 22, 23),
+    eye_cols=None,
 ):
     h, w, _ = aligned_rgba.shape
     pal_map = {}
@@ -227,9 +251,22 @@ def encode_rle_sprite(
     result = {"w": int(w), "h": int(h), "pal": pal_list, "open": open_spans}
     blink_grid = None
     if make_blink and pose != "back":
-        blink_grid = synthesize_blink_grid(aligned_rgba, eye_rows=eye_rows)
+        blink_grid = synthesize_blink_grid(aligned_rgba, eye_rows=eye_rows, eye_cols=eye_cols)
         result["blink"] = build_spans(blink_grid)
     return result, blink_grid
+
+
+def parse_eye_cols(spec: str):
+    if not spec or not spec.strip():
+        return None
+    parts = [p.strip() for p in spec.split(",") if p.strip()]
+    if len(parts) != 2:
+        raise ValueError("--eye-cols 需提供左右眼两段列区间，例如 11-15,20-24")
+    out = []
+    for seg in parts:
+        a, b = seg.split("-")
+        out.append(list(range(int(a), int(b) + 1)))
+    return (out[0], out[1])
 
 
 def main():
@@ -242,10 +279,12 @@ def main():
     parser.add_argument("--bg-tol", type=float, default=34.0, help="外围背景泛洪容差（默认 34.0）")
     parser.add_argument("--pose", choices=["stand", "back", "sit"], default="stand", help="姿态类型")
     parser.add_argument("--has-tail", action="store_true", help="是否启用右侧 part=9 尾巴行波分区")
-    parser.add_argument("--eye-rows", default="20,21,22,23", help="眨眼覆盖行索引列表（逗号分隔，如 17,18,19,20,21）")
+    parser.add_argument("--eye-rows", default="20,21,22,23", help="眨眼覆盖行索引列表（逗号分隔，如 14,15,16,17,18）")
+    parser.add_argument("--eye-cols", default="", help="可选左右眼列区间（如 11-15,20-24）")
     args = parser.parse_args()
 
     eye_rows = tuple(int(x.strip()) for x in args.eye_rows.split(",") if x.strip())
+    eye_cols = parse_eye_cols(args.eye_cols)
 
     os.makedirs(args.out_dir, exist_ok=True)
     raw = Image.open(args.input)
@@ -262,6 +301,7 @@ def main():
         has_tail=args.has_tail,
         make_blink=(args.pose != "back"),
         eye_rows=eye_rows,
+        eye_cols=eye_cols,
     )
     if blink_grid is not None:
         blink_png = os.path.join(args.out_dir, f"{args.name}_blink.png")

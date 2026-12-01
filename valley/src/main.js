@@ -12,8 +12,8 @@ import {
 import {
   CLOVER_SPRITE, CLOVER_BACK_SPRITE, CLOVER_SIT_SPRITE,
   WHALE_SPRITE, WHALE_BACK_SPRITE, WHALE_SIT_SPRITE,
-  SCARF_SPRITE, SCARF_BACK_SPRITE, SCARF_SIT_SPRITE,
-  PLAID_SPRITE, PLAID_BACK_SPRITE, PLAID_SIT_SPRITE, selectChibiSprite
+  ASYA_SPRITE, ASYA_BACK_SPRITE, ASYA_SIT_SPRITE,
+  MARINA_SPRITE, MARINA_BACK_SPRITE, MARINA_SIT_SPRITE, selectChibiSprite
 } from './sprites-characters.js';
 
 export function bootMeadowDemo() {
@@ -574,8 +574,8 @@ export function bootMeadowDemo() {
       const residents = [
         createResident('clover', '四叶草伙伴', -44, 38, 1),
         createResident('whale', '蓝鲸伙伴', 44, 40, -1),
-        createResident('scarf', '围巾伙伴', -15, 46, 1),
-        createResident('plaid', '格纹伙伴', 15, 46, -1)
+        createResident('asya', 'Asya', -15, 46, 1),
+        createResident('marina', 'Marina', 15, 46, -1)
       ];
       let player = residents[0];
 
@@ -650,9 +650,9 @@ export function bootMeadowDemo() {
         AudioSys.playChime();
         const cols = actor.charId === 'whale'
           ? ['#68c8ff', '#b8ebff', '#ffffff']
-          : (actor.charId === 'scarf'
+          : (actor.charId === 'asya'
             ? ['#f0b848', '#f5ede0', '#d87a4a']
-            : (actor.charId === 'plaid'
+            : (actor.charId === 'marina'
               ? ['#b973c9', '#f0c454', '#a4b278']
               : ['#6be34d', '#ffba6b', '#fff5cc']));
         spawnPetalBurst(actor.x, actor.y - 6, 8, 0.55, cols);
@@ -707,9 +707,9 @@ export function bootMeadowDemo() {
 
         const waveColors = player.charId === 'whale'
           ? ['#5ec2ff', '#9be2ff', '#ffffff', '#6d97e8', '#cdeeff']
-          : (player.charId === 'scarf'
+          : (player.charId === 'asya'
             ? ['#f0be49', '#ffe8a3', '#f5efe2', '#c87642', '#9e6238']
-            : (player.charId === 'plaid'
+            : (player.charId === 'marina'
               ? ['#b973c9', '#d8a6e8', '#f2c85b', '#98a86e', '#f5efe6']
               : ['#62d648', '#8be86b', '#ffab5c', '#ecd258', '#f3f1da']));
         spawnPetalBurst(reachX, reachY, 14, 0.95, waveColors);
@@ -2265,13 +2265,13 @@ export function bootMeadowDemo() {
       // Strict 1:1 integer pixel grid — zero fractional scaling, zero mixels
       // =====================================================================
       function renderChibiArticulated(ctx, sprite, actor, cxInt, cyInt, scInt, time, blink, alphaStr, isWhale) {
-        const isScarf = actor.charId === 'scarf';
-        const isPlaid = actor.charId === 'plaid';
+        const isAsya = actor.charId === 'asya';
+        const isMarina = actor.charId === 'marina';
         const sitting = actor.pose === 'sit_chair' || actor.pose === 'sit_fire' || actor.pose === 'sit_indoor';
         const isBack = !sitting && Boolean(actor.facingUp);
         const gait = sitting ? 0 : (actor.gait || 0);
         const wp = actor.walkPhase || 0;
-        const idleT = time * 2.4 + (isWhale ? 1.6 : (isScarf ? 0.85 : (isPlaid ? 2.45 : 0.0)));
+        const idleT = time * 2.4 + (isWhale ? 1.6 : (isAsya ? 0.85 : (isMarina ? 2.45 : 0.0)));
 
         // NO left-right mirror flipping (strictly un-mirrored front/sit sprite for left/right/down, and dedicated back sprite for up!)
         const strideSin = Math.sin(wp);
@@ -2322,7 +2322,7 @@ export function bootMeadowDemo() {
         // Dedicated sitting sprite gentle foot tap OR lively walking foot trajectory!
         let legLDx = 0, legLDy = 0, legRDx = 0, legRDy = 0;
         if (sitting) {
-          const tap = Math.sin(time * 3.4 + (isWhale ? 1.2 : (isScarf ? 2.3 : 0)));
+          const tap = Math.sin(time * 3.4 + (isWhale ? 1.2 : (isAsya ? 2.3 : (isMarina ? 3.5 : 0))));
           legLDy = tap > 0.55 ? -1 : 0;
           legRDy = tap < -0.55 ? -1 : 0;
         } else if (jumpZ > 2 && slashing) {
@@ -2415,7 +2415,7 @@ export function bootMeadowDemo() {
               ctx.fillRect(bx + 2, by - 3, 2, 2);
               ctx.fillStyle = 'rgba(132, 208, 255, 1.0)';
               ctx.fillRect(bx - 1, by - 4, 1, 2);
-            } else if (isScarf) {
+            } else if (isAsya) {
               ctx.fillStyle = 'rgba(218, 146, 44, 1.0)';
               ctx.fillRect(bx - 2, by - 3, 5, 4);
               ctx.fillRect(bx - 3, by - 1, 2, 2);
@@ -2423,7 +2423,7 @@ export function bootMeadowDemo() {
               ctx.fillRect(bx - 3, by + 1, 2, 2);
               ctx.fillStyle = 'rgba(250, 214, 112, 1.0)';
               ctx.fillRect(bx, by - 2, 2, 2);
-            } else if (isPlaid) {
+            } else if (isMarina) {
               ctx.fillStyle = 'rgba(154, 96, 186, 1.0)';
               ctx.fillRect(bx - 1, by - 4, 3, 7);
               ctx.fillRect(bx - 3, by - 2, 7, 3);
@@ -2448,10 +2448,10 @@ export function bootMeadowDemo() {
         const aStr = footAlpha(syInt);
         const sc = Math.max(1, Math.round(CONFIG.charScale || 1));
         const isWhale = p.charId === 'whale';
-        const isScarf = p.charId === 'scarf';
-        const isPlaid = p.charId === 'plaid';
-        const blinkOffset = isWhale ? 2.1 : (isScarf ? 1.25 : (isPlaid ? 2.95 : 0.4));
-        const blinkPeriod = isWhale ? 4.1 : (isScarf ? 3.95 : (isPlaid ? 4.25 : 3.8));
+        const isAsya = p.charId === 'asya';
+        const isMarina = p.charId === 'marina';
+        const blinkOffset = isWhale ? 2.1 : (isAsya ? 1.25 : (isMarina ? 2.95 : 0.4));
+        const blinkPeriod = isWhale ? 4.1 : (isAsya ? 3.95 : (isMarina ? 4.25 : 3.8));
         const blink = ((time + blinkOffset) % blinkPeriod) > (blinkPeriod - 0.14);
 
         // Dynamic ground contact shadow shrinks as character hops/leaps into the air!
@@ -2477,9 +2477,9 @@ export function bootMeadowDemo() {
             const wy = Math.round(liftY + Math.sin(sweepCenter) * d * 0.72 * sc);
             const tipCol = isWhale
               ? 'rgba(120, 218, 255, 1.0)'
-              : (isScarf
+              : (isAsya
                 ? 'rgba(244, 194, 78, 1.0)'
-                : (isPlaid ? 'rgba(196, 128, 218, 1.0)' : 'rgba(98, 224, 72, 1.0)'));
+                : (isMarina ? 'rgba(196, 128, 218, 1.0)' : 'rgba(98, 224, 72, 1.0)'));
             ctx.fillStyle = d < 11 ? 'rgba(138, 94, 56, 1.0)' : tipCol;
             ctx.fillRect(wx, wy, 2 * sc, 2 * sc);
           }
@@ -2497,11 +2497,11 @@ export function bootMeadowDemo() {
               ctx.fillStyle = Math.abs(i) <= 2
                 ? 'rgba(246, 253, 255, 1.0)'
                 : (i % 2 === 0 ? 'rgba(88, 194, 255, 1.0)' : 'rgba(162, 230, 255, 1.0)');
-            } else if (isScarf) {
+            } else if (isAsya) {
               ctx.fillStyle = Math.abs(i) <= 2
                 ? 'rgba(255, 250, 234, 1.0)'
                 : (i % 2 === 0 ? 'rgba(240, 186, 72, 1.0)' : 'rgba(216, 126, 72, 1.0)');
-            } else if (isPlaid) {
+            } else if (isMarina) {
               ctx.fillStyle = Math.abs(i) <= 2
                 ? 'rgba(255, 245, 218, 1.0)'
                 : (i % 2 === 0 ? 'rgba(186, 114, 206, 1.0)' : 'rgba(154, 174, 110, 1.0)');
@@ -4039,9 +4039,9 @@ export function bootMeadowDemo() {
             partner.facingX = (player.x >= partner.x) ? 1 : -1;
             partner.emoteTimer = 1.15;
             if (partner.z <= 0.5 && partner.pose === 'stand') partner.vz = 62;
-            const greetCols = partner.charId === 'scarf'
+            const greetCols = partner.charId === 'asya'
               ? ['#f0be49', '#f5ede0', '#d87a4a']
-              : (partner.charId === 'plaid'
+              : (partner.charId === 'marina'
                 ? ['#b973c9', '#f0c454', '#a4b278']
                 : ['#7ef065', '#68c4ff', '#fff5c0']);
             spawnPetalBurst(

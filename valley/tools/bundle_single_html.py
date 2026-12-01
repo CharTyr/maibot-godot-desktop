@@ -14,6 +14,7 @@ MOD_ORDER = [
     "src/shaders.js",
     "src/sprites-trees.js",
     "src/sprites-characters.js",
+    "src/character-registry.js",
     "src/main.js",
 ]
 

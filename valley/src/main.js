@@ -9,12 +9,13 @@ import { VERT_SRC, FRAG_SRC, compileShader } from './shaders.js';
 import {
   TREE_OAK_SPRITE, TREE_APPLE_SPRITE, TREE_PINE_SPRITE, prepTreePalette
 } from './sprites-trees.js';
+import { CHARACTER_MANIFEST, CHARACTER_SPRITE_PACKS } from './sprites-characters.js';
 import {
-  CLOVER_SPRITE, CLOVER_BACK_SPRITE, CLOVER_SIT_SPRITE,
-  WHALE_SPRITE, WHALE_BACK_SPRITE, WHALE_SIT_SPRITE,
-  ASYA_SPRITE, ASYA_BACK_SPRITE, ASYA_SIT_SPRITE,
-  MARINA_SPRITE, MARINA_BACK_SPRITE, MARINA_SIT_SPRITE, selectChibiSprite
-} from './sprites-characters.js';
+  createCharacterRegistry,
+  drawCharacterBubbleIcon,
+  autoOutdoorReturnOffset,
+  autoIndoorCompanionPlan
+} from './character-registry.js';
 
 export function bootMeadowDemo() {
       // =========================================================================
@@ -515,19 +516,22 @@ export function bootMeadowDemo() {
       }
 
       // =========================================================================
-      // 7. ENTITIES: COMPANION RANGER, CRITTERS & PARTICLES
+      // 7. ENTITIES: DECLARATIVE CHARACTER REGISTRY, RESIDENTS, CRITTERS & FX
       // =========================================================================
-      function createResident(charId, name, startX, startY, facingX) {
+      const charRegistry = createCharacterRegistry(CHARACTER_MANIFEST, CHARACTER_SPRITE_PACKS);
+
+      function createResidentFromSpec(spec) {
         return {
-          charId,
-          name,
-          x: startX,
-          y: startY,
+          charId: spec.id,
+          name: spec.name,
+          profile: spec,
+          x: spec.spawn.x,
+          y: spec.spawn.y,
           z: 0,
           vz: 0,
           vx: 0,
           vy: 0,
-          facingX,
+          facingX: spec.spawn.facingX,
           facingY: 0.4,
           facingUp: false,
           pendingEnterDoor: null,
@@ -571,13 +575,36 @@ export function bootMeadowDemo() {
         actor.pendingExitHouse = false;
       }
 
-      const residents = [
-        createResident('clover', '四叶草伙伴', -44, 38, 1),
-        createResident('whale', '蓝鲸伙伴', 44, 40, -1),
-        createResident('asya', 'Asya', -15, 46, 1),
-        createResident('marina', 'Marina', 15, 46, -1)
-      ];
-      let player = residents[0];
+      const residents = charRegistry.list().map((spec) => createResidentFromSpec(spec));
+      const urlCharParam = (typeof URLSearchParams !== 'undefined')
+        ? new URLSearchParams(window.location.search).get('char')
+        : null;
+      const desiredActiveId = (urlCharParam && charRegistry.has(urlCharParam))
+        ? urlCharParam
+        : charRegistry.getDefaultActiveId();
+      const foundInitIdx = residents.findIndex((r) => r.charId === desiredActiveId);
+      state.activeCharIdx = foundInitIdx >= 0 ? foundInitIdx : 0;
+      let player = residents[state.activeCharIdx];
+
+      function getCharacterRoster() {
+        return {
+          activeIndex: state.activeCharIdx,
+          activeId: player ? player.charId : null,
+          characters: residents.map((r, idx) => ({
+            index: idx,
+            id: r.charId,
+            name: r.name,
+            shortLabel: (r.profile && r.profile.shortLabel) || r.name,
+            active: idx === state.activeCharIdx
+          }))
+        };
+      }
+
+      function emitRosterChange() {
+        window.dispatchEvent(new CustomEvent('meadow:rosterchange', {
+          detail: getCharacterRoster()
+        }));
+      }
 
       const camera = {
         x: -lowW * 0.5,
@@ -648,13 +675,7 @@ export function bootMeadowDemo() {
           actor.vz = 32;
         }
         AudioSys.playChime();
-        const cols = actor.charId === 'whale'
-          ? ['#68c8ff', '#b8ebff', '#ffffff']
-          : (actor.charId === 'asya'
-            ? ['#f0b848', '#f5ede0', '#d87a4a']
-            : (actor.charId === 'marina'
-              ? ['#b973c9', '#f0c454', '#a4b278']
-              : ['#6be34d', '#ffba6b', '#fff5cc']));
+        const cols = actor.profile && actor.profile.vfx && actor.profile.vfx.emoteBurst;
         spawnPetalBurst(actor.x, actor.y - 6, 8, 0.55, cols);
       }
 
@@ -705,13 +726,7 @@ export function bootMeadowDemo() {
           }
         }
 
-        const waveColors = player.charId === 'whale'
-          ? ['#5ec2ff', '#9be2ff', '#ffffff', '#6d97e8', '#cdeeff']
-          : (player.charId === 'asya'
-            ? ['#f0be49', '#ffe8a3', '#f5efe2', '#c87642', '#9e6238']
-            : (player.charId === 'marina'
-              ? ['#b973c9', '#d8a6e8', '#f2c85b', '#98a86e', '#f5efe6']
-              : ['#62d648', '#8be86b', '#ffab5c', '#ecd258', '#f3f1da']));
+        const waveColors = player.profile && player.profile.vfx && player.profile.vfx.slashBurst;
         spawnPetalBurst(reachX, reachY, 14, 0.95, waveColors);
       }
 
@@ -896,29 +911,26 @@ export function bootMeadowDemo() {
           player.facingUp = true;
           clearActorPath(player);
 
-          const inSpawns = [
-            { x: -26, y: 54, tx: -36, ty: 23 },
-            { x:  26, y: 54, tx:  34, ty: 23 },
-            { x: -58, y: 48, tx: -18, ty: -32 }
-          ];
+          const indoorSeats = getIndoorSeatSpots();
           let slot = 0;
           for (let i = 0; i < residents.length; i++) {
             const partner = residents[i];
             if (partner === player) continue;
-            const sp = inSpawns[slot % inSpawns.length];
+            const plan = autoIndoorCompanionPlan(slot, indoorSeats);
             slot++;
-            partner.x = sp.x;
-            partner.y = sp.y;
+            const entryClamped = clampTargetOutsideColliders(plan.x, plan.y, 7.2);
+            partner.x = entryClamped.wx;
+            partner.y = entryClamped.wy;
             partner.vx = 0;
             partner.vy = 0;
             partner.z = 0;
             partner.vz = 0;
             partner.pose = 'stand';
             partner.facingUp = false;
-            clearActorPath(partner);
-            partner.targetX = sp.tx;
-            partner.targetY = sp.ty;
-            partner.nextPose = 'sit_indoor';
+            setActorDestination(partner, plan.tx, plan.ty, {
+              manual: false,
+              nextPose: plan.nextPose
+            });
             partner.roamWait = 3.5 + slot * 0.8;
           }
 
@@ -942,12 +954,11 @@ export function bootMeadowDemo() {
           player.facingUp = false;
           clearActorPath(player);
 
-          const outOffsets = [[22, 6], [-22, 6], [0, 18]];
           let slot = 0;
           for (let i = 0; i < residents.length; i++) {
             const partner = residents[i];
             if (partner === player) continue;
-            const off = outOffsets[slot % outOffsets.length];
+            const off = autoOutdoorReturnOffset(slot);
             slot++;
             const pClamped = clampTargetOutsideColliders(rx + off[0], ry + off[1], 8.0);
             partner.x = pClamped.wx;
@@ -1078,13 +1089,87 @@ export function bootMeadowDemo() {
         KeyA: 'KeyD', KeyD: 'KeyA', ArrowLeft: 'ArrowRight', ArrowRight: 'ArrowLeft'
       };
 
-      function switchActiveCharacter(idx) {
+      function switchActiveCharacter(idOrIdx, opts) {
         const n = residents.length;
-        state.activeCharIdx = ((Math.round(idx) % n) + n) % n;
+        if (n === 0) return null;
+        let nextIdx = -1;
+        if (typeof idOrIdx === 'string') {
+          nextIdx = residents.findIndex((r) => r.charId === idOrIdx);
+        }
+        if (nextIdx < 0) {
+          const num = Number(idOrIdx);
+          nextIdx = Number.isFinite(num) ? (((Math.round(num) % n) + n) % n) : 0;
+        }
+        state.activeCharIdx = nextIdx;
         player = residents[state.activeCharIdx];
         clearActorPath(player);
         player.manualTarget = false;
-        triggerEmote(player);
+        if (!(opts && opts.silent)) {
+          triggerEmote(player);
+        }
+        emitRosterChange();
+        return player;
+      }
+
+      function registerRuntimeCharacter(rawSpec, spritePack, opts) {
+        const spec = charRegistry.register(rawSpec, spritePack);
+        const existingIdx = residents.findIndex((r) => r.charId === spec.id);
+        if (existingIdx >= 0) {
+          residents[existingIdx].name = spec.name;
+          residents[existingIdx].profile = spec;
+        } else {
+          const newRes = createResidentFromSpec(spec);
+          if (state.sceneMode === 'indoor') {
+            const plan = autoIndoorCompanionPlan(Math.max(0, residents.length - 1), getIndoorSeatSpots());
+            const clamped = clampTargetOutsideColliders(plan.x, plan.y, 7.2);
+            newRes.x = clamped.wx;
+            newRes.y = clamped.wy;
+          } else {
+            const clamped = clampTargetOutsideColliders(newRes.x, newRes.y, 7.6);
+            newRes.x = clamped.wx;
+            newRes.y = clamped.wy;
+          }
+          residents.push(newRes);
+        }
+        if (opts && opts.select) {
+          switchActiveCharacter(spec.id, opts);
+        } else {
+          emitRosterChange();
+        }
+        return spec;
+      }
+
+      async function registerRuntimeCharacterFromUrls(specWithUrls, opts) {
+        const spec = await charRegistry.registerFromUrls(specWithUrls);
+        return registerRuntimeCharacter(spec, charRegistry.getSprites(spec.id), opts);
+      }
+
+      function updateRuntimeCharacter(id, patch) {
+        const spec = charRegistry.update(id, patch);
+        if (!spec) return null;
+        const r = residents.find((item) => item.charId === id);
+        if (r) {
+          r.name = spec.name;
+          r.profile = spec;
+        }
+        emitRosterChange();
+        return spec;
+      }
+
+      function unregisterRuntimeCharacter(id) {
+        if (residents.length <= 1) return false;
+        const idx = residents.findIndex((r) => r.charId === id);
+        if (idx < 0) return false;
+        charRegistry.unregister(id);
+        residents.splice(idx, 1);
+        if (state.activeCharIdx >= residents.length) {
+          state.activeCharIdx = residents.length - 1;
+        } else if (idx < state.activeCharIdx) {
+          state.activeCharIdx = Math.max(0, state.activeCharIdx - 1);
+        }
+        player = residents[state.activeCharIdx];
+        emitRosterChange();
+        return true;
       }
 
       window.addEventListener('keydown', (e) => {
@@ -2261,17 +2346,18 @@ export function bootMeadowDemo() {
 
 
       // =====================================================================
-      // EXACT LOSSLESS 34x46 & 42x46 Q-CHIBI SPRITES (image_36c54f STYLE)
+      // LOSSLESS 1.5-HEAD Q-CHIBI ARTICULATED SPRITE RENDERER (DATA-DRIVEN)
       // Strict 1:1 integer pixel grid — zero fractional scaling, zero mixels
       // =====================================================================
-      function renderChibiArticulated(ctx, sprite, actor, cxInt, cyInt, scInt, time, blink, alphaStr, isWhale) {
-        const isAsya = actor.charId === 'asya';
-        const isMarina = actor.charId === 'marina';
+      function renderChibiArticulated(ctx, sprite, actor, cxInt, cyInt, scInt, time, blink, alphaStr) {
+        if (!sprite) return;
+        const anim = (actor.profile && actor.profile.anim) || {};
+        const vfx = (actor.profile && actor.profile.vfx) || {};
         const sitting = actor.pose === 'sit_chair' || actor.pose === 'sit_fire' || actor.pose === 'sit_indoor';
         const isBack = !sitting && Boolean(actor.facingUp);
         const gait = sitting ? 0 : (actor.gait || 0);
         const wp = actor.walkPhase || 0;
-        const idleT = time * 2.4 + (isWhale ? 1.6 : (isAsya ? 0.85 : (isMarina ? 2.45 : 0.0)));
+        const idleT = time * 2.4 + (anim.idlePhase || 0);
 
         // NO left-right mirror flipping (strictly un-mirrored front/sit sprite for left/right/down, and dedicated back sprite for up!)
         const strideSin = Math.sin(wp);
@@ -2322,7 +2408,7 @@ export function bootMeadowDemo() {
         // Dedicated sitting sprite gentle foot tap OR lively walking foot trajectory!
         let legLDx = 0, legLDy = 0, legRDx = 0, legRDy = 0;
         if (sitting) {
-          const tap = Math.sin(time * 3.4 + (isWhale ? 1.2 : (isAsya ? 2.3 : (isMarina ? 3.5 : 0))));
+          const tap = Math.sin(time * 3.4 + (anim.tapPhase || 0));
           legLDy = tap > 0.55 ? -1 : 0;
           legRDy = tap < -0.55 ? -1 : 0;
         } else if (jumpZ > 2 && slashing) {
@@ -2343,9 +2429,7 @@ export function bootMeadowDemo() {
 
         const W = sprite.w;
         const H = sprite.h;
-        const midX = isWhale
-          ? (sitting ? 17 : (isBack ? 17 : 20))
-          : Math.floor(W * 0.5);
+        const midX = Number.isFinite(sprite.anchorX) ? sprite.anchorX : Math.floor(W * 0.5);
         const spans = (blink && sprite.blink) ? sprite.blink : sprite.open;
         const pal = sprite.pal;
         const tailFreq = gait > 0.2 ? 10.5 : 3.4;
@@ -2386,7 +2470,7 @@ export function bootMeadowDemo() {
             dxLocal = (sitting ? torsoDx : 0) + legRDx;
             dy = (sitting ? torsoDy : -jumpZ) + legRDy;
           } else if (part === 9) {
-            const distFromBase = Math.max(0, c - 24);
+            const distFromBase = Math.max(0, c - (midX + 4));
             const amp = sitting ? (0.55 + distFromBase * 0.11) : (0.95 + distFromBase * 0.16);
             const wave = Math.sin(time * tailFreq - distFromBase * 0.36) * amp;
             dxLocal = torsoDx;
@@ -2409,35 +2493,7 @@ export function bootMeadowDemo() {
             ctx.fillRect(bx - 5, by - 5, 11, 9);
             ctx.fillRect(bx - 4, by - 6, 9, 11);
             ctx.fillRect(bx - 1, by + 5, 2, 2);
-            if (isWhale) {
-              ctx.fillStyle = 'rgba(58, 122, 214, 1.0)';
-              ctx.fillRect(bx - 3, by - 2, 5, 4);
-              ctx.fillRect(bx + 2, by - 3, 2, 2);
-              ctx.fillStyle = 'rgba(132, 208, 255, 1.0)';
-              ctx.fillRect(bx - 1, by - 4, 1, 2);
-            } else if (isAsya) {
-              ctx.fillStyle = 'rgba(218, 146, 44, 1.0)';
-              ctx.fillRect(bx - 2, by - 3, 5, 4);
-              ctx.fillRect(bx - 3, by - 1, 2, 2);
-              ctx.fillStyle = 'rgba(156, 86, 50, 1.0)';
-              ctx.fillRect(bx - 3, by + 1, 2, 2);
-              ctx.fillStyle = 'rgba(250, 214, 112, 1.0)';
-              ctx.fillRect(bx, by - 2, 2, 2);
-            } else if (isMarina) {
-              ctx.fillStyle = 'rgba(154, 96, 186, 1.0)';
-              ctx.fillRect(bx - 1, by - 4, 3, 7);
-              ctx.fillRect(bx - 3, by - 2, 7, 3);
-              ctx.fillStyle = 'rgba(240, 188, 72, 1.0)';
-              ctx.fillRect(bx, by - 1, 1, 1);
-            } else {
-              ctx.fillStyle = 'rgba(72, 201, 56, 1.0)';
-              ctx.fillRect(bx - 2, by - 3, 2, 2);
-              ctx.fillRect(bx + 1, by - 3, 2, 2);
-              ctx.fillRect(bx - 2, by, 2, 2);
-              ctx.fillRect(bx + 1, by, 2, 2);
-              ctx.fillStyle = 'rgba(148, 242, 114, 1.0)';
-              ctx.fillRect(bx - 1, by - 1, 3, 1);
-            }
+            drawCharacterBubbleIcon(ctx, bx, by, vfx);
           }
         }
       }
@@ -2447,11 +2503,10 @@ export function bootMeadowDemo() {
         const syInt = Math.round(sy);
         const aStr = footAlpha(syInt);
         const sc = Math.max(1, Math.round(CONFIG.charScale || 1));
-        const isWhale = p.charId === 'whale';
-        const isAsya = p.charId === 'asya';
-        const isMarina = p.charId === 'marina';
-        const blinkOffset = isWhale ? 2.1 : (isAsya ? 1.25 : (isMarina ? 2.95 : 0.4));
-        const blinkPeriod = isWhale ? 4.1 : (isAsya ? 3.95 : (isMarina ? 4.25 : 3.8));
+        const anim = (p.profile && p.profile.anim) || {};
+        const vfx = (p.profile && p.profile.vfx) || {};
+        const blinkOffset = Number.isFinite(anim.blinkOffset) ? anim.blinkOffset : 0.4;
+        const blinkPeriod = Number.isFinite(anim.blinkPeriod) ? anim.blinkPeriod : 3.9;
         const blink = ((time + blinkOffset) % blinkPeriod) > (blinkPeriod - 0.14);
 
         // Dynamic ground contact shadow shrinks as character hops/leaps into the air!
@@ -2461,8 +2516,8 @@ export function bootMeadowDemo() {
         const shH = Math.max(2, Math.round(5 * sc * shadowScale));
         drawGroundShadow(ctx, sxInt - Math.floor(shW * 0.5), syInt - Math.floor(shH * 0.6), shW, shH, 0.26);
 
-        const chosenSprite = selectChibiSprite(p);
-        renderChibiArticulated(ctx, chosenSprite, p, sxInt, syInt, sc, time, blink, aStr, isWhale);
+        const chosenSprite = charRegistry.selectSprite(p);
+        renderChibiArticulated(ctx, chosenSprite, p, sxInt, syInt, sc, time, blink, aStr);
 
         // Sweeping Tapered Crescent Ribbon + Held Pixel Wand during Wave/Slash!
         if (p.slashTimer > 0) {
@@ -2470,16 +2525,15 @@ export function bootMeadowDemo() {
           const baseAng = p.slashAngle;
           const sweepCenter = baseAng + (prog - 0.5) * 2.1;
           const liftY = syInt - (18 + Math.round(p.z || 0)) * sc;
+          const tipCol = vfx.wandTip || 'rgba(98, 224, 72, 1.0)';
+          const ribCore = vfx.ribbonCore || 'rgba(255, 250, 212, 1.0)';
+          const ribPrim = vfx.ribbonPrimary || 'rgba(108, 230, 84, 1.0)';
+          const ribSec = vfx.ribbonSecondary || 'rgba(255, 182, 98, 1.0)';
 
           // Held pixel wand extending toward sweepCenter
           for (let d = 5; d <= 13; d += 2) {
             const wx = Math.round(sxInt + Math.cos(sweepCenter) * d * sc);
             const wy = Math.round(liftY + Math.sin(sweepCenter) * d * 0.72 * sc);
-            const tipCol = isWhale
-              ? 'rgba(120, 218, 255, 1.0)'
-              : (isAsya
-                ? 'rgba(244, 194, 78, 1.0)'
-                : (isMarina ? 'rgba(196, 128, 218, 1.0)' : 'rgba(98, 224, 72, 1.0)'));
             ctx.fillStyle = d < 11 ? 'rgba(138, 94, 56, 1.0)' : tipCol;
             ctx.fillRect(wx, wy, 2 * sc, 2 * sc);
           }
@@ -2493,23 +2547,9 @@ export function bootMeadowDemo() {
             const px = Math.round(sxInt + Math.cos(ang) * r);
             const py = Math.round(liftY + Math.sin(ang) * r * 0.68);
             const thick = Math.abs(i) <= 3 ? 3 : (Math.abs(i) <= 6 ? 2 : 1);
-            if (isWhale) {
-              ctx.fillStyle = Math.abs(i) <= 2
-                ? 'rgba(246, 253, 255, 1.0)'
-                : (i % 2 === 0 ? 'rgba(88, 194, 255, 1.0)' : 'rgba(162, 230, 255, 1.0)');
-            } else if (isAsya) {
-              ctx.fillStyle = Math.abs(i) <= 2
-                ? 'rgba(255, 250, 234, 1.0)'
-                : (i % 2 === 0 ? 'rgba(240, 186, 72, 1.0)' : 'rgba(216, 126, 72, 1.0)');
-            } else if (isMarina) {
-              ctx.fillStyle = Math.abs(i) <= 2
-                ? 'rgba(255, 245, 218, 1.0)'
-                : (i % 2 === 0 ? 'rgba(186, 114, 206, 1.0)' : 'rgba(154, 174, 110, 1.0)');
-            } else {
-              ctx.fillStyle = Math.abs(i) <= 2
-                ? 'rgba(255, 250, 212, 1.0)'
-                : (i % 2 === 0 ? 'rgba(108, 230, 84, 1.0)' : 'rgba(255, 182, 98, 1.0)');
-            }
+            ctx.fillStyle = Math.abs(i) <= 2
+              ? ribCore
+              : (i % 2 === 0 ? ribPrim : ribSec);
             ctx.fillRect(px, py, thick, thick);
           }
         }
@@ -4039,11 +4079,7 @@ export function bootMeadowDemo() {
             partner.facingX = (player.x >= partner.x) ? 1 : -1;
             partner.emoteTimer = 1.15;
             if (partner.z <= 0.5 && partner.pose === 'stand') partner.vz = 62;
-            const greetCols = partner.charId === 'asya'
-              ? ['#f0be49', '#f5ede0', '#d87a4a']
-              : (partner.charId === 'marina'
-                ? ['#b973c9', '#f0c454', '#a4b278']
-                : ['#7ef065', '#68c4ff', '#fff5c0']);
+            const greetCols = partner.profile && partner.profile.vfx && partner.profile.vfx.greetBurst;
             spawnPetalBurst(
               (player.x + partner.x) * 0.5,
               (player.y + partner.y) * 0.5 - 6,
@@ -5016,7 +5052,15 @@ export function bootMeadowDemo() {
         config: CONFIG,
         state,
         residents,
+        registry: charRegistry,
+        getRoster: getCharacterRoster,
+        getCharacters: () => getCharacterRoster().characters,
+        selectCharacter: (idOrIdx, opts) => switchActiveCharacter(idOrIdx, opts),
         switchCharacter: () => switchActiveCharacter((state.activeCharIdx + 1) % residents.length),
+        registerCharacter: registerRuntimeCharacter,
+        registerCharacterFromUrls: registerRuntimeCharacterFromUrls,
+        updateCharacter: updateRuntimeCharacter,
+        unregisterCharacter: unregisterRuntimeCharacter,
         enterHouse: () => requestEnterHouse(null),
         exitHouse: () => requestExitHouse(),
         setPixelScale: (sc) => {
@@ -5051,7 +5095,7 @@ export function bootMeadowDemo() {
           fps: currentFps,
           enterHouse: () => { requestEnterHouse(null); },
           exitHouse: () => { requestExitHouse(); },
-          getResidents: () => residents.map((r) => ({ id: r.charId, x: r.x, y: r.y, pose: r.pose, facingUp: r.facingUp })),
+          getResidents: () => residents.map((r) => ({ id: r.charId, name: r.name, x: r.x, y: r.y, pose: r.pose, facingUp: r.facingUp })),
           worldToClient: (wx, wy) => ({
             clientX: (wx - Math.floor(camera.x)) * Math.round(CONFIG.pixelScale),
             clientY: (wy - Math.floor(camera.y)) * Math.round(CONFIG.pixelScale)
@@ -5059,12 +5103,15 @@ export function bootMeadowDemo() {
         };
       };
 
+      emitRosterChange();
+
       window.addEventListener('load', () => {
         if (rafId) cancelAnimationFrame(rafId);
         activeShockwaves.push({ x: 0, y: 12, radius: 4, maxRadius: 44, speed: 135, life: 0.8 });
         lastTime = performance.now();
         stepSimulation(0.016);
         renderScene();
+        emitRosterChange();
         rafId = requestAnimationFrame(frame);
       });
 }

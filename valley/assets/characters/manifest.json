@@ -1,0 +1,130 @@
+{
+  "version": 1,
+  "defaultActiveId": "marina",
+  "characters": [
+    {
+      "id": "clover",
+      "name": "四叶草伙伴",
+      "shortLabel": "四叶草",
+      "hasTail": false,
+      "spawn": { "x": -44, "y": 38, "facingX": 1 },
+      "anim": {
+        "idlePhase": 0.0,
+        "tapPhase": 0.0,
+        "blinkOffset": 0.4,
+        "blinkPeriod": 3.8
+      },
+      "vfx": {
+        "emoteBurst": ["#6be34d", "#ffba6b", "#fff5cc"],
+        "slashBurst": ["#62d648", "#8be86b", "#ffab5c", "#ecd258", "#f3f1da"],
+        "greetBurst": ["#7ef065", "#68c4ff", "#fff5c0"],
+        "wandTip": "rgba(98, 224, 72, 1.0)",
+        "ribbonCore": "rgba(255, 250, 212, 1.0)",
+        "ribbonPrimary": "rgba(108, 230, 84, 1.0)",
+        "ribbonSecondary": "rgba(255, 182, 98, 1.0)",
+        "bubbleIcon": "leaf",
+        "bubbleColors": ["rgba(72, 201, 56, 1.0)", "rgba(148, 242, 114, 1.0)"]
+      },
+      "assets": {
+        "front": "clover_front.png",
+        "frontBlink": "clover_front_blink.png",
+        "back": "clover_back.png",
+        "sit": "clover_sit.png",
+        "sitBlink": "clover_sit_blink.png"
+      }
+    },
+    {
+      "id": "whale",
+      "name": "蓝鲸伙伴",
+      "shortLabel": "蓝鲸",
+      "hasTail": true,
+      "spawn": { "x": 44, "y": 40, "facingX": -1 },
+      "anim": {
+        "idlePhase": 1.6,
+        "tapPhase": 1.2,
+        "blinkOffset": 2.1,
+        "blinkPeriod": 4.1
+      },
+      "vfx": {
+        "emoteBurst": ["#68c8ff", "#b8ebff", "#ffffff"],
+        "slashBurst": ["#5ec2ff", "#9be2ff", "#ffffff", "#6d97e8", "#cdeeff"],
+        "greetBurst": ["#68c4ff", "#b8ebff", "#fff5c0"],
+        "wandTip": "rgba(120, 218, 255, 1.0)",
+        "ribbonCore": "rgba(246, 253, 255, 1.0)",
+        "ribbonPrimary": "rgba(88, 194, 255, 1.0)",
+        "ribbonSecondary": "rgba(162, 230, 255, 1.0)",
+        "bubbleIcon": "fish",
+        "bubbleColors": ["rgba(58, 122, 214, 1.0)", "rgba(132, 208, 255, 1.0)"]
+      },
+      "assets": {
+        "front": "whale_front.png",
+        "frontBlink": "whale_front_blink.png",
+        "back": "whale_back.png",
+        "sit": "whale_sit.png",
+        "sitBlink": "whale_sit_blink.png"
+      }
+    },
+    {
+      "id": "asya",
+      "name": "Asya",
+      "shortLabel": "Asya",
+      "hasTail": false,
+      "spawn": { "x": -15, "y": 46, "facingX": 1 },
+      "anim": {
+        "idlePhase": 0.85,
+        "tapPhase": 2.3,
+        "blinkOffset": 1.25,
+        "blinkPeriod": 3.95
+      },
+      "vfx": {
+        "emoteBurst": ["#f0b848", "#f5ede0", "#d87a4a"],
+        "slashBurst": ["#f0be49", "#ffe8a3", "#f5efe2", "#c87642", "#9e6238"],
+        "greetBurst": ["#f0be49", "#f5ede0", "#d87a4a"],
+        "wandTip": "rgba(244, 194, 78, 1.0)",
+        "ribbonCore": "rgba(255, 250, 234, 1.0)",
+        "ribbonPrimary": "rgba(240, 186, 72, 1.0)",
+        "ribbonSecondary": "rgba(216, 126, 72, 1.0)",
+        "bubbleIcon": "ribbon",
+        "bubbleColors": ["rgba(218, 146, 44, 1.0)", "rgba(156, 86, 50, 1.0)", "rgba(250, 214, 112, 1.0)"]
+      },
+      "assets": {
+        "front": "asya_front.png",
+        "frontBlink": "asya_front_blink.png",
+        "back": "asya_back.png",
+        "sit": "asya_sit.png",
+        "sitBlink": "asya_sit_blink.png"
+      }
+    },
+    {
+      "id": "marina",
+      "name": "Marina",
+      "shortLabel": "Marina",
+      "hasTail": false,
+      "spawn": { "x": 15, "y": 46, "facingX": -1 },
+      "anim": {
+        "idlePhase": 2.45,
+        "tapPhase": 3.5,
+        "blinkOffset": 2.95,
+        "blinkPeriod": 4.25
+      },
+      "vfx": {
+        "emoteBurst": ["#b973c9", "#f0c454", "#a4b278"],
+        "slashBurst": ["#b973c9", "#d8a6e8", "#f2c85b", "#98a86e", "#f5efe6"],
+        "greetBurst": ["#b973c9", "#f0c454", "#a4b278"],
+        "wandTip": "rgba(196, 128, 218, 1.0)",
+        "ribbonCore": "rgba(255, 245, 218, 1.0)",
+        "ribbonPrimary": "rgba(186, 114, 206, 1.0)",
+        "ribbonSecondary": "rgba(154, 174, 110, 1.0)",
+        "bubbleIcon": "star",
+        "bubbleColors": ["rgba(154, 96, 186, 1.0)", "rgba(240, 188, 72, 1.0)"]
+      },
+      "assets": {
+        "front": "marina_front.png",
+        "frontBlink": "marina_front_blink.png",
+        "back": "marina_back.png",
+        "sit": "marina_sit.png",
+        "sitBlink": "marina_sit_blink.png"
+      }
+    }
+  ]
+}

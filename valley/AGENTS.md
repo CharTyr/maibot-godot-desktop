@@ -10,7 +10,8 @@
 
 ## 2. Art, Scene & UI Guardrails for `v2`
 - **Activate `pixel-25d-scene-craft` skill** before designing or modifying any `valley/` terrain, tileset, building, shadow, shader, or HUD.
-- **No Floating Cutout Buildings**: Build `v2` architecture with a unified `16×16` or `24×24` modular tileset + `2–4px` ground-biting foundation curb trims. Never paste standalone AI building cutouts onto a flat procedural grid, and never draw `+Y` downward oval drop-shadows beneath front walls.
+- **No Floating Cutout Buildings or Code-Art + AI Hybrids**: Build `v2` architecture with a unified `16×16` or `24×24` modular tileset + `2–4px` ground-biting foundation curb trims. Never paste standalone text-only white-background cutouts onto procedural code-drawn floor grids/walls/stairs, and never draw `+Y` downward oval drop-shadows beneath front walls.
+- **Nano Banana Reference-Anchored Pipeline**: When generating pixel assets, do **not** rely on text-only isolated `generate_image` cutouts. Establish a master tileset/scene anchor sheet first, and pass that anchor image into Nano Banana (Gemini multimodal image reference/editing) so ground tiles, retaining walls, stairs, connected building blocks, and furniture all share one exact pixel grid, palette, and lighting angle.
 - **No Screen-Corner Shader Blobs & No Pixel Blur**: Never draw screen-locked corner silhouettes in `POST_FRAG_SRC`, and never reintroduce Tilt-Shift / DoF pixel blur.
 - **No Paper-Doll Character Builder**: Use only consistent high-craft illustrated sprites / sprite sheets; never reintroduce procedural geometric chibi assembly.
 - **Animal Crossing UI Restraint**: Keep default viewport >=95% unobstructed; no RPG stat bars, no top quest banners, no `#000000` pure black (`#422A2D` warm dark brown only), and no system emojis.

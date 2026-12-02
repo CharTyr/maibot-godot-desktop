@@ -7,6 +7,22 @@
 import { FURNITURE_CATALOG, FURNITURE_LIST, WALL_FLOOR_THEMES, resolveWallFloorThemeId } from './sprites-furniture.js';
 import { ITEMS_CATALOG, CROP_DEFS, CROP_LIST, RECIPES_CATALOG, getCropDef, canCraftRecipe } from './sprites-items.js';
 import {
+  GRID_CONTAINER_SPECS,
+  getGridItemMeta,
+  createGridContainer,
+  canContainerAcceptItem,
+  findFirstFitInGrid,
+  addGridItem,
+  consumeGridItem,
+  moveGridItem,
+  rotateGridItem,
+  autoSortGrid,
+  gridToCountMap,
+  syncLegacyMapsFromGrids,
+  reconcileAllGrids,
+  cloneGridContainer
+} from './grid-inventory.js';
+import {
   TRAITS_DEFS,
   HOUSE_TYPES,
   RESIDENT_HOUSE_TYPE_IDS,
@@ -236,8 +252,14 @@ function gpHydrateResident(raw, idx) {
     affinity: intimacy,
     intimacy,
     stars: Math.max(0, Math.round(Number(raw.stars ?? 3))),
-    inventory: raw.inventory && !Array.isArray(raw.inventory) ? gpClone(raw.inventory) : {},
-    bag: Array.isArray(raw.bag) ? gpClone(raw.bag) : [],
+    inventory: raw.inventory && !Array.isArray(raw.inventory)
+      ? gpClone(raw.inventory)
+      : (raw.pocketGrid && Array.isArray(raw.pocketGrid.items) ? undefined : {}),
+    bag: Array.isArray(raw.bag)
+      ? gpClone(raw.bag)
+      : (raw.satchelGrid && Array.isArray(raw.satchelGrid.items) ? undefined : []),
+    pocketGrid: raw.pocketGrid && Array.isArray(raw.pocketGrid.items) ? cloneGridContainer(raw.pocketGrid) : null,
+    satchelGrid: raw.satchelGrid && Array.isArray(raw.satchelGrid.items) ? cloneGridContainer(raw.satchelGrid) : null,
     memories: Array.isArray(raw.memories) ? gpClone(raw.memories) : [],
     diary: diaries,
     diaries,
@@ -273,6 +295,18 @@ function gpComputeFocusStars(elapsedMinutes, quickDemo) {
 // 3. 预设岛屿状态构造器（新岛初遇 / P5.5 双人切片 / 满员四姐妹）
 // ============================================================================
 
+function gpSeedGridItems(grid, entries) {
+  if (!grid || !Array.isArray(entries)) return;
+  for (const entry of entries) {
+    if (!entry) continue;
+    if (typeof entry === 'string') {
+      addGridItem(grid, entry, 1);
+    } else {
+      addGridItem(grid, entry.itemId, entry.qty ?? 1, entry);
+    }
+  }
+}
+
 export function createPresetIslandState(presetName, options = {}) {
   const nowMs = Number.isFinite(options.nowMs) ? options.nowMs : Date.now();
   const clock = getGameClock(nowMs);
@@ -296,7 +330,24 @@ export function createPresetIslandState(presetName, options = {}) {
       { itemId: 'desk_study', x: -94, y: 24 },
       { itemId: 'star_jar', x: -102, y: -44, state: { stars: 0 } }
     ];
-    base.residents[0].bag = ['flower_daisy', 'fruit_apple'];
+    base.residents[0].pocketGrid = createGridContainer(
+      'pocket:' + base.residents[0].id,
+      GRID_CONTAINER_SPECS.pocket.cols,
+      GRID_CONTAINER_SPECS.pocket.rows
+    );
+    gpSeedGridItems(base.residents[0].pocketGrid, [
+      { itemId: 'flower_lavender', qty: 1 },
+      { itemId: 'gift_feather_bookmark', qty: 1 },
+      { itemId: 'snack_apple_cookie', qty: 1 },
+      { itemId: 'tea_chamomile', qty: 1 },
+      { itemId: 'fruit_berry', qty: 2 }
+    ]);
+    base.residents[0].satchelGrid = createGridContainer(
+      'satchel:' + base.residents[0].id,
+      GRID_CONTAINER_SPECS.satchel.cols,
+      GRID_CONTAINER_SPECS.satchel.rows
+    );
+    gpSeedGridItems(base.residents[0].satchelGrid, ['flower_daisy', 'fruit_apple']);
     base.residents[0].arrivalState = 'dock_walking';
     base.residents[0].location = {
       scene: 'outdoor',
@@ -304,7 +355,18 @@ export function createPresetIslandState(presetName, options = {}) {
       x: ISLAND_LOTS.harbor_dock.arrivalSpawnWx,
       y: ISLAND_LOTS.harbor_dock.arrivalSpawnWy
     };
-    base.furnitureStorage = { chair_wood: 1 };
+    base.storageGrid = createGridContainer(
+      'storage:island',
+      GRID_CONTAINER_SPECS.storage.cols,
+      GRID_CONTAINER_SPECS.storage.rows
+    );
+    gpSeedGridItems(base.storageGrid, [
+      { itemId: 'chair_wood', qty: 1, kind: 'furniture' },
+      { itemId: 'crop_pumpkin', qty: 1 },
+      { itemId: 'mat_wood', qty: 1 },
+      { itemId: 'snack_apple_cookie', qty: 1 }
+    ]);
+    syncLegacyMapsFromGrids(base);
     base.onboarding = { completed: false, step: 1 };
     return base;
   }
@@ -319,12 +381,49 @@ export function createPresetIslandState(presetName, options = {}) {
     base.mainHouse.level = 2;
     base.mainHouse.furniture = gpClone(lv2.starterFurniture);
     base.starJar.stars = 10;
+    const fullPocketSeeds = {
+      marina: [
+        { itemId: 'flower_lavender', qty: 1 },
+        { itemId: 'gift_feather_bookmark', qty: 1 },
+        { itemId: 'snack_strawberry_cake', qty: 1 },
+        { itemId: 'tea_chamomile', qty: 1 },
+        { itemId: 'fruit_berry', qty: 2 }
+      ],
+      asya: [
+        { itemId: 'flower_sunflower', qty: 1 },
+        { itemId: 'gift_knit_scarf', qty: 1 },
+        { itemId: 'snack_pumpkin_pie', qty: 1 },
+        { itemId: 'fruit_apple', qty: 2 }
+      ],
+      clover: [
+        { itemId: 'flower_tulip', qty: 1 },
+        { itemId: 'snack_tomato_tart', qty: 1 },
+        { itemId: 'crop_carrot', qty: 1 },
+        { itemId: 'flower_clover', qty: 2 }
+      ],
+      whale: [
+        { itemId: 'gift_kaleidoscope', qty: 1 },
+        { itemId: 'gift_ocarina', qty: 1 },
+        { itemId: 'tea_peach', qty: 1 },
+        { itemId: 'fruit_citrus', qty: 2 }
+      ]
+    };
+    const fullSatchelSeeds = {
+      marina: ['tea_mint', 'flower_daisy'],
+      asya: ['fruit_peach', 'snack_carrot_muffin'],
+      clover: ['crop_strawberry', 'fruit_berry'],
+      whale: ['tea_berry', 'flower_bluebell']
+    };
     base.residents.forEach((r, idx) => {
       r.stars = 4 + (idx % 2);
       r.mood = 86;
       r.energy = 88;
       r.intimacy = 42;
       r.affinity = 42;
+      r.pocketGrid = createGridContainer('pocket:' + r.id, GRID_CONTAINER_SPECS.pocket.cols, GRID_CONTAINER_SPECS.pocket.rows);
+      gpSeedGridItems(r.pocketGrid, fullPocketSeeds[r.id] || ['flower_daisy', 'fruit_apple']);
+      r.satchelGrid = createGridContainer('satchel:' + r.id, GRID_CONTAINER_SPECS.satchel.cols, GRID_CONTAINER_SPECS.satchel.rows);
+      gpSeedGridItems(r.satchelGrid, fullSatchelSeeds[r.id] || ['fruit_berry']);
     });
     base.relationships = {
       [gpPairKey('marina', 'asya')]: { score: 62, level: '好朋友', lastMetAt: nowMs, history: ['并排喝过洋甘菊茶'] },
@@ -333,11 +432,30 @@ export function createPresetIslandState(presetName, options = {}) {
       [gpPairKey('marina', 'whale')]: { score: 56, level: '好朋友', lastMetAt: nowMs, history: ['在窗边安静读过书'] }
     };
     base.onboarding = { completed: true, step: 8 };
-    base.furnitureStorage = { lamp_banker: 1, lantern_paper: 1, vase_flowers: 1 };
+    base.storageGrid = createGridContainer(
+      'storage:island',
+      GRID_CONTAINER_SPECS.storage.cols,
+      GRID_CONTAINER_SPECS.storage.rows
+    );
+    gpSeedGridItems(base.storageGrid, [
+      { itemId: 'bookshelf_tall', qty: 1, kind: 'furniture' },
+      { itemId: 'rug_woven', qty: 1, kind: 'furniture' },
+      { itemId: 'table_tea', qty: 1, kind: 'furniture' },
+      { itemId: 'lamp_banker', qty: 1, kind: 'furniture' },
+      { itemId: 'lantern_paper', qty: 1, kind: 'furniture' },
+      { itemId: 'vase_flowers', qty: 1, kind: 'furniture' },
+      { itemId: 'snack_strawberry_cake', qty: 1 },
+      { itemId: 'crop_pumpkin', qty: 1 },
+      { itemId: 'gift_knit_scarf', qty: 1 },
+      { itemId: 'mat_wood', qty: 1 },
+      { itemId: 'flower_lavender', qty: 1 },
+      { itemId: 'fruit_berry', qty: 3 }
+    ]);
+    syncLegacyMapsFromGrids(base);
     return base;
   }
 
-  // 默认：P5.5 双人可玩切片（marina 石砌书屋 + asya 暖阳木屋 + ~16 件精选家具）
+  // 默认：P5.5 双人可玩切片（marina 石砌书屋 + asya 暖阳木屋 + ~16 件精选家具 + 华容道多尺寸初始网格）
   const base = createDefaultSaveState({
     nowMs,
     islandName: options.islandName || '晴日麦谷岛',
@@ -355,6 +473,23 @@ export function createPresetIslandState(presetName, options = {}) {
     { itemId: 'hourglass_wood', x: -102, y: 22, state: { progress: 0 } },
     { itemId: 'star_jar', x: -80, y: 22, state: { stars: 5 } }
   ];
+  base.residents[0].pocketGrid = createGridContainer('pocket:marina', GRID_CONTAINER_SPECS.pocket.cols, GRID_CONTAINER_SPECS.pocket.rows);
+  gpSeedGridItems(base.residents[0].pocketGrid, [
+    { itemId: 'snack_strawberry_cake', qty: 1 },
+    { itemId: 'flower_lavender', qty: 1 },
+    { itemId: 'gift_feather_bookmark', qty: 1 },
+    { itemId: 'snack_apple_cookie', qty: 1 },
+    { itemId: 'tea_chamomile', qty: 1 },
+    { itemId: 'gift_blue_teacup', qty: 1 },
+    { itemId: 'fruit_berry', qty: 2 }
+  ]);
+  base.residents[0].satchelGrid = createGridContainer('satchel:marina', GRID_CONTAINER_SPECS.satchel.cols, GRID_CONTAINER_SPECS.satchel.rows);
+  gpSeedGridItems(base.residents[0].satchelGrid, [
+    { itemId: 'snack_tomato_tart', qty: 1 },
+    { itemId: 'tea_mint', qty: 1 },
+    { itemId: 'flower_daisy', qty: 1 }
+  ]);
+
   base.residents[1].houseType = 'wood_cottage';
   base.residents[1].colorScheme = 'wood_cottage_terracotta';
   base.residents[1].stars = 4;
@@ -366,6 +501,21 @@ export function createPresetIslandState(presetName, options = {}) {
     { itemId: 'table_round', x: -6, y: 20 },
     { itemId: 'snack_stand', x: 42, y: 20 }
   ];
+  base.residents[1].pocketGrid = createGridContainer('pocket:asya', GRID_CONTAINER_SPECS.pocket.cols, GRID_CONTAINER_SPECS.pocket.rows);
+  gpSeedGridItems(base.residents[1].pocketGrid, [
+    { itemId: 'snack_pumpkin_pie', qty: 1 },
+    { itemId: 'flower_sunflower', qty: 1 },
+    { itemId: 'gift_knit_scarf', qty: 1 },
+    { itemId: 'mat_wood', qty: 1 },
+    { itemId: 'fruit_apple', qty: 2 },
+    { itemId: 'crop_strawberry', qty: 2 }
+  ]);
+  base.residents[1].satchelGrid = createGridContainer('satchel:asya', GRID_CONTAINER_SPECS.satchel.cols, GRID_CONTAINER_SPECS.satchel.rows);
+  gpSeedGridItems(base.residents[1].satchelGrid, [
+    { itemId: 'fruit_peach', qty: 1 },
+    { itemId: 'snack_carrot_muffin', qty: 1 }
+  ]);
+
   // 主屋精选 4 件 + 户外 4 件 -> 室内外共 16+ 件
   base.mainHouse.furniture = [
     { itemId: 'fireplace_brick', x: 0, y: -50, state: { lit: true } },
@@ -377,7 +527,29 @@ export function createPresetIslandState(presetName, options = {}) {
   base.relationships = {
     [gpPairKey('marina', 'asya')]: { score: 28, level: '熟悉', lastMetAt: nowMs, history: ['刚成为邻居，一起烤过火'] }
   };
-  base.furnitureStorage = { lamp_banker: 1, cushion_floor: 1, plant_potted: 1 };
+  base.storageGrid = createGridContainer(
+    'storage:island',
+    GRID_CONTAINER_SPECS.storage.cols,
+    GRID_CONTAINER_SPECS.storage.rows
+  );
+  gpSeedGridItems(base.storageGrid, [
+    { itemId: 'bookshelf_tall', qty: 1, kind: 'furniture' },
+    { itemId: 'chair_wood', qty: 1, kind: 'furniture' },
+    { itemId: 'kettle_copper', qty: 1, kind: 'furniture' },
+    { itemId: 'lamp_banker', qty: 1, kind: 'furniture' },
+    { itemId: 'cushion_floor', qty: 1, kind: 'furniture' },
+    { itemId: 'plant_potted', qty: 1, kind: 'furniture' },
+    { itemId: 'crop_pumpkin', qty: 1 },
+    { itemId: 'mat_wood', qty: 1 },
+    { itemId: 'mat_twig', qty: 1 },
+    { itemId: 'gift_shell_chime', qty: 1 },
+    { itemId: 'gift_ocarina', qty: 1 },
+    { itemId: 'gift_kaleidoscope', qty: 1 },
+    { itemId: 'fruit_citrus', qty: 3 },
+    { itemId: 'crop_mint', qty: 2 },
+    { itemId: 'flower_clover', qty: 2 }
+  ]);
+  syncLegacyMapsFromGrids(base);
   base.onboarding = { completed: true, step: 8 };
   return base;
 }
@@ -436,6 +608,101 @@ export function createGameplayEngine(hooks = {}) {
     if (!state || !Array.isArray(state.residents)) return null;
     if (!residentId) return state.residents.find((r) => r.id === activeResidentId) || state.residents[0] || null;
     return state.residents.find((r) => r.id === residentId) || null;
+  }
+
+  function gpReconcileGrids() {
+    if (!state) return;
+    reconcileAllGrids(state);
+  }
+
+  function gpResolveGridRef(containerSpec, residentId) {
+    if (!state) return null;
+    const raw = String(containerSpec || 'pocket').trim();
+    if (raw === 'storage' || raw === 'storage:island' || raw === 'island') {
+      return { grid: state.storageGrid, kind: 'storage', id: 'storage:island', owner: null };
+    }
+    if (raw.startsWith('pocket:')) {
+      const rid = raw.slice('pocket:'.length);
+      const res = gpFindResident(rid || residentId);
+      return res ? { grid: res.pocketGrid, kind: 'pocket', id: res.pocketGrid.id, owner: res } : null;
+    }
+    if (raw.startsWith('satchel:')) {
+      const rid = raw.slice('satchel:'.length);
+      const res = gpFindResident(rid || residentId);
+      return res ? { grid: res.satchelGrid, kind: 'satchel', id: res.satchelGrid.id, owner: res } : null;
+    }
+    if (raw === 'pocket') {
+      const res = gpFindResident(residentId);
+      return res ? { grid: res.pocketGrid, kind: 'pocket', id: res.pocketGrid.id, owner: res } : null;
+    }
+    if (raw === 'satchel' || raw === 'bag') {
+      const res = gpFindResident(residentId);
+      return res ? { grid: res.satchelGrid, kind: 'satchel', id: res.satchelGrid.id, owner: res } : null;
+    }
+    return null;
+  }
+
+  function gpAddItemToResidentOrStorage(res, itemId, qty = 1, opts = {}) {
+    gpReconcileGrids();
+    const amount = Math.max(1, Math.floor(Number(qty) || 1));
+    const kind = opts.kind || (FURNITURE_CATALOG[itemId] && !ITEMS_CATALOG[itemId] ? 'furniture' : 'item');
+    let addedToPocket = 0;
+    let overflowQty = 0;
+    let remaining = amount;
+    const placedUids = [];
+
+    if (res && res.pocketGrid && !opts.storageOnly) {
+      const r1 = addGridItem(res.pocketGrid, itemId, remaining, { ...opts, kind });
+      addedToPocket = r1.added || 0;
+      remaining = r1.remaining;
+      if (r1.placedUids) placedUids.push(...r1.placedUids);
+    }
+    if (remaining > 0 && state.storageGrid) {
+      const r2 = addGridItem(state.storageGrid, itemId, remaining, { ...opts, kind });
+      overflowQty = r2.added || 0;
+      remaining = r2.remaining;
+      if (r2.placedUids) placedUids.push(...r2.placedUids);
+    }
+    syncLegacyMapsFromGrids(state);
+    return {
+      ok: (addedToPocket + overflowQty) > 0,
+      added: addedToPocket + overflowQty,
+      addedToPocket,
+      overflowedToStorage: Boolean(res && !opts.storageOnly && overflowQty > 0),
+      overflowQty,
+      remaining,
+      placedUids
+    };
+  }
+
+  function gpConsumeItemFromGrids(res, itemId, qty = 1, opts = {}) {
+    gpReconcileGrids();
+    const need = Math.max(1, Math.floor(Number(qty) || 1));
+    const kind = opts.kind || 'item';
+    const order = opts.order || 'pocket_first';
+    const grids = order === 'storage_first'
+      ? [state.storageGrid, res?.pocketGrid].filter(Boolean)
+      : [res?.pocketGrid, state.storageGrid].filter(Boolean);
+
+    let totalHave = 0;
+    for (const g of grids) {
+      const counts = gridToCountMap(g, kind);
+      totalHave += counts[itemId] || 0;
+    }
+    if (totalHave < need) return false;
+
+    let left = need;
+    for (const g of grids) {
+      if (left <= 0) break;
+      const counts = gridToCountMap(g, kind);
+      const avail = counts[itemId] || 0;
+      if (avail <= 0) continue;
+      const take = Math.min(left, avail);
+      consumeGridItem(g, itemId, take, { kind });
+      left -= take;
+    }
+    syncLegacyMapsFromGrids(state);
+    return left === 0;
   }
 
   function gpGetSpaceRecord(spaceId) {
@@ -592,8 +859,8 @@ export function createGameplayEngine(hooks = {}) {
       const rA = gpFindResident(idA);
       const rB = gpFindResident(idB);
       if (rec.level === '挚友') {
-        if (rA) gpAddInventory(rA.inventory, 'keepsake_bestie_badge', 1);
-        if (rB) gpAddInventory(rB.inventory, 'keepsake_bestie_badge', 1);
+        if (rA) gpAddItemToResidentOrStorage(rA, 'keepsake_bestie_badge', 1, { kind: 'item' });
+        if (rB) gpAddItemToResidentOrStorage(rB, 'keepsake_bestie_badge', 1, { kind: 'item' });
       }
       worldInterface.pushEvent({
         type: 'relation_up',
@@ -608,6 +875,7 @@ export function createGameplayEngine(hooks = {}) {
 
   // 把引擎规范存档态投影为 WorldInterface 所需的 0..1 快照世界状态
   function gpBuildAgentWorldState() {
+    gpReconcileGrids();
     const clock = getGameClock(nowFn());
     const day = gpDayNumberFromCreated(state.createdAt, clock.timestamp);
     const relMap = {};
@@ -728,7 +996,7 @@ export function createGameplayEngine(hooks = {}) {
     gift: (rid, act) => {
       const sender = gpFindResident(rid);
       const receiver = gpFindResident(act.to);
-      if (sender && receiver && gpConsumeInventory(sender.inventory, act.item_id, 1)) {
+      if (sender && receiver && gpConsumeItemFromGrids(sender, act.item_id, 1, { kind: 'item', order: 'pocket_first' })) {
         const entry = {
           itemId: act.item_id,
           from: sender.id,
@@ -737,7 +1005,7 @@ export function createGameplayEngine(hooks = {}) {
           receivedAt: nowFn()
         };
         receiver.giftShelf.push(entry);
-        gpAddInventory(receiver.inventory, act.item_id, 1);
+        gpAddItemToResidentOrStorage(receiver, act.item_id, 1, { kind: 'item' });
         gpSyncDisplayFurniture(receiver);
         gpAdjustRelation(sender.id, receiver.id, 6, `${entry.fromName}送了${nameLookup[act.item_id] || act.item_id}`);
         return entry;
@@ -803,8 +1071,13 @@ export function createGameplayEngine(hooks = {}) {
     base.mainHouse.furniture = gpEnsureFurnitureUid(base.mainHouse.furniture);
     base.outdoorFurniture = gpEnsureFurnitureUid(base.outdoorFurniture);
     base.residents = (base.residents || []).slice(0, 4).map((r, i) => gpHydrateResident(r, i));
-    if (!base.furnitureStorage || typeof base.furnitureStorage !== 'object') base.furnitureStorage = {};
-    if (!base.islandInventory || typeof base.islandInventory !== 'object') base.islandInventory = {};
+    const hasStorageGrid = Boolean(base.storageGrid && Array.isArray(base.storageGrid.items));
+    if (!base.furnitureStorage || typeof base.furnitureStorage !== 'object') {
+      base.furnitureStorage = hasStorageGrid ? undefined : {};
+    }
+    if (!base.islandInventory || typeof base.islandInventory !== 'object') {
+      base.islandInventory = hasStorageGrid ? undefined : {};
+    }
     if (!base.unlockedThemes || typeof base.unlockedThemes !== 'object') {
       base.unlockedThemes = {};
       for (const k of Object.keys(WALL_FLOOR_THEMES)) base.unlockedThemes[k] = true;
@@ -812,6 +1085,7 @@ export function createGameplayEngine(hooks = {}) {
     if (!Array.isArray(base.photoWall)) base.photoWall = [];
     if (!base.mailbox) base.mailbox = { unread: false, letters: [] };
     if (!base.relationships) base.relationships = {};
+    reconcileAllGrids(base);
     state = base;
     activeResidentId = state.residents[0]?.id || null;
     gpSyncStarJarVisuals();
@@ -954,6 +1228,7 @@ export function createGameplayEngine(hooks = {}) {
     }, state.residents.length);
 
     state.residents.push(newRes);
+    reconcileAllGrids(state);
     gpSyncStarJarVisuals();
     worldInterface.pushEvent({
       type: 'moved_in',
@@ -1203,20 +1478,34 @@ export function createGameplayEngine(hooks = {}) {
   }
 
   async function packResidentBag(residentId, itemIds = []) {
+    gpReconcileGrids();
     const res = gpFindResident(residentId);
     if (!res) return { ok: false, error: '找不到该居民' };
     const packed = [];
+    let blockedByFull = false;
     for (const itemId of (Array.isArray(itemIds) ? itemIds : [itemIds])) {
-      if (!itemId) continue;
-      if (gpConsumeInventory(state.islandInventory, itemId, 1) || gpConsumeInventory(res.inventory, itemId, 1)) {
-        res.bag.push(itemId);
-        packed.push(itemId);
-      } else if (ITEMS_CATALOG[itemId]) {
-        // 若直接传入已拥有物品名但尚未消费，仅允许已持有的物品；测试也可先放入 inventory
+      if (!itemId || !ITEMS_CATALOG[itemId]) continue;
+      const inStorage = (gridToCountMap(state.storageGrid, 'item')[itemId] || 0) > 0;
+      const inPocket = (gridToCountMap(res.pocketGrid, 'item')[itemId] || 0) > 0;
+      if (!inStorage && !inPocket) continue;
+
+      const addedRes = addGridItem(res.satchelGrid, itemId, 1, { kind: 'item' });
+      if (!addedRes.ok) {
+        blockedByFull = true;
         continue;
       }
+      if (inStorage) {
+        consumeGridItem(state.storageGrid, itemId, 1, { kind: 'item' });
+      } else {
+        consumeGridItem(res.pocketGrid, itemId, 1, { kind: 'item' });
+      }
+      packed.push(itemId);
     }
+    syncLegacyMapsFromGrids(state);
     if (packed.length === 0) {
+      if (blockedByFull) {
+        return { ok: false, code: 'SATCHEL_FULL', message: '出门小包格子满啦，先整理或腾出空位再装吧。' };
+      }
       return { ok: false, code: 'NO_AVAILABLE_ITEMS', message: '背包里还没有可以装进出门小包的物品。' };
     }
     res.mood = Math.round(gpClamp(res.mood + 5, 0, 100));
@@ -1226,8 +1515,8 @@ export function createGameplayEngine(hooks = {}) {
       actor: 'player',
       data: { item: packed[0], items: packed }
     });
-    gpNotify('bagPacked', { residentId: res.id, packed, bag: res.bag.slice() });
-    return { ok: true, packed, bag: res.bag.slice(), brainResult: brainRes };
+    gpNotify('bagPacked', { residentId: res.id, packed, bag: res.bag.slice(), satchelGrid: cloneGridContainer(res.satchelGrid) });
+    return { ok: true, packed, bag: res.bag.slice(), satchelGrid: cloneGridContainer(res.satchelGrid), brainResult: brainRes };
   }
 
   function gpExecuteResidentPurchase(residentId, itemId, opts = {}) {
@@ -1248,12 +1537,12 @@ export function createGameplayEngine(hooks = {}) {
       if (opts.autoPlace) {
         placement = placeFurniture(res.id, slot.itemId, null, null, { skipCritique: true });
       } else {
-        gpAddInventory(state.furnitureStorage, slot.itemId, 1);
+        gpAddItemToResidentOrStorage(null, slot.itemId, 1, { kind: 'furniture', storageOnly: true });
       }
     } else if (slot.kind === 'wallpaper' || slot.kind === 'floor') {
       state.unlockedThemes[slot.itemId] = true;
     } else {
-      gpAddInventory(res.inventory, slot.itemId, 1);
+      gpAddItemToResidentOrStorage(res, slot.itemId, 1, { kind: 'item' });
     }
 
     res.mood = Math.round(gpClamp(res.mood + 8, 0, 100));
@@ -1430,8 +1719,13 @@ export function createGameplayEngine(hooks = {}) {
       return { ok: false, code: 'SPACE_FULL', error: `这里最多摆放 ${sp.maxFurniture} 件家具啦` };
     }
 
-    if (opts.consumeFromStorage && !gpConsumeInventory(state.furnitureStorage, furnitureKind, 1)) {
-      return { ok: false, code: 'NOT_IN_STORAGE', error: `仓库里没有 ${def.name}` };
+    if (opts.consumeFromStorage) {
+      gpReconcileGrids();
+      const activeRes = gpFindResident(opts.residentId || sp.ownerId);
+      const consumedFurn = gpConsumeItemFromGrids(activeRes, furnitureKind, 1, { kind: 'furniture', order: 'storage_first' });
+      if (!consumedFurn) {
+        return { ok: false, code: 'NOT_IN_STORAGE', error: `仓库里没有 ${def.name}` };
+      }
     }
 
     let x = gx;
@@ -1503,6 +1797,7 @@ export function createGameplayEngine(hooks = {}) {
   }
 
   function removeFurniture(spaceId, uidOrIndex) {
+    gpReconcileGrids();
     const sp = gpGetSpaceRecord(spaceId);
     if (!sp) return { ok: false, error: `未知空间: ${spaceId}` };
     const idx = typeof uidOrIndex === 'number'
@@ -1510,8 +1805,16 @@ export function createGameplayEngine(hooks = {}) {
       : sp.furniture.findIndex((f) => f.uid === uidOrIndex);
     if (idx < 0 || idx >= sp.furniture.length) return { ok: false, error: '找不到要收起的家具' };
 
+    const candidate = sp.furniture[idx];
+    const meta = getGridItemMeta(candidate.itemId, 'furniture');
+    const fitCheck = findFirstFitInGrid(state.storageGrid, meta.baseW, meta.baseH, true);
+    if (!fitCheck) {
+      return { ok: false, code: 'STORAGE_FULL', error: `岛屿储物木箱空间不足，放不下 ${meta.name}，先整理一下格子吧` };
+    }
+
     const [removed] = sp.furniture.splice(idx, 1);
-    gpAddInventory(state.furnitureStorage, removed.itemId, 1);
+    addGridItem(state.storageGrid, removed.itemId, 1, { kind: 'furniture' });
+    syncLegacyMapsFromGrids(state);
     const comfort = computeSpaceComfort(spaceId);
     gpNotify('furnitureRemoved', { spaceId: sp.spaceId, removed, comfort });
     return { ok: true, removed, comfort };
@@ -1578,16 +1881,14 @@ export function createGameplayEngine(hooks = {}) {
     const pool = pools[treeType] || pools.apple;
     const pickedId = pool[gpHash(`${key}:${nowMs}`) % pool.length];
     const res = gpFindResident(residentId);
+    const added = gpAddItemToResidentOrStorage(res, pickedId, 1, { kind: 'item' });
     if (res) {
-      gpAddInventory(res.inventory, pickedId, 1);
       res.mood = Math.round(gpClamp(res.mood + 2, 0, 100));
-    } else {
-      gpAddInventory(state.islandInventory, pickedId, 1);
     }
 
     const item = ITEMS_CATALOG[pickedId];
-    gpNotify('foraged', { kind: 'tree', treeId, itemId: pickedId, itemName: item?.name || pickedId, residentId: res?.id });
-    return { ok: true, itemId: pickedId, itemName: item?.name || pickedId, qty: 1 };
+    gpNotify('foraged', { kind: 'tree', treeId, itemId: pickedId, itemName: item?.name || pickedId, residentId: res?.id, overflowedToStorage: added.overflowedToStorage });
+    return { ok: true, itemId: pickedId, itemName: item?.name || pickedId, qty: 1, overflowedToStorage: added.overflowedToStorage };
   }
 
   function pickWildflower(spotId, residentId) {
@@ -1602,25 +1903,22 @@ export function createGameplayEngine(hooks = {}) {
     const flowers = Object.values(ITEMS_CATALOG).filter((it) => it.subCategory === 'flower');
     const picked = flowers[gpHash(`${key}:${nowMs}`) % flowers.length];
     const res = gpFindResident(residentId);
+    const added = gpAddItemToResidentOrStorage(res, picked.id, 1, { kind: 'item' });
     if (res) {
-      gpAddInventory(res.inventory, picked.id, 1);
       res.mood = Math.round(gpClamp(res.mood + 2, 0, 100));
-    } else {
-      gpAddInventory(state.islandInventory, picked.id, 1);
     }
-    gpNotify('foraged', { kind: 'flower', spotId, itemId: picked.id, itemName: picked.name, residentId: res?.id });
-    return { ok: true, itemId: picked.id, itemName: picked.name, qty: 1 };
+    gpNotify('foraged', { kind: 'flower', spotId, itemId: picked.id, itemName: picked.name, residentId: res?.id, overflowedToStorage: added.overflowedToStorage });
+    return { ok: true, itemId: picked.id, itemName: picked.name, qty: 1, overflowedToStorage: added.overflowedToStorage };
   }
 
   function gatherMaterial(kind, residentId) {
     const mats = ['mat_stone', 'mat_wood', 'mat_twig'];
     const pickedId = mats.includes(kind) ? kind : mats[gpHash(`mat:${nowFn()}`) % mats.length];
     const res = gpFindResident(residentId);
-    if (res) gpAddInventory(res.inventory, pickedId, 1);
-    else gpAddInventory(state.islandInventory, pickedId, 1);
+    const added = gpAddItemToResidentOrStorage(res, pickedId, 1, { kind: 'item' });
     const item = ITEMS_CATALOG[pickedId];
-    gpNotify('foraged', { kind: 'material', itemId: pickedId, itemName: item?.name || pickedId, residentId: res?.id });
-    return { ok: true, itemId: pickedId, itemName: item?.name || pickedId, qty: 1 };
+    gpNotify('foraged', { kind: 'material', itemId: pickedId, itemName: item?.name || pickedId, residentId: res?.id, overflowedToStorage: added.overflowedToStorage });
+    return { ok: true, itemId: pickedId, itemName: item?.name || pickedId, qty: 1, overflowedToStorage: added.overflowedToStorage };
   }
 
   function plantCrop(plotId, cropId, residentId) {
@@ -1680,22 +1978,21 @@ export function createGameplayEngine(hooks = {}) {
     const cDef = getCropDef(plot.cropId);
     const yieldQty = cDef.harvestYield || 2;
     const res = gpFindResident(residentId);
+    const added = gpAddItemToResidentOrStorage(res, cDef.itemId, yieldQty, { kind: 'item' });
     if (res) {
-      gpAddInventory(res.inventory, cDef.itemId, yieldQty);
       res.mood = Math.round(gpClamp(res.mood + 5, 0, 100));
-    } else {
-      gpAddInventory(state.islandInventory, cDef.itemId, yieldQty);
     }
     plot.cropId = null;
     plot.plantedAt = null;
     plot.stage = 0;
     plot.progressHours = 0;
     plot.watered = false;
-    gpNotify('gardenUpdated', { action: 'harvest', plotId, itemId: cDef.itemId, qty: yieldQty, residentId: res?.id });
-    return { ok: true, itemId: cDef.itemId, itemName: cDef.name, qty: yieldQty };
+    gpNotify('gardenUpdated', { action: 'harvest', plotId, itemId: cDef.itemId, qty: yieldQty, residentId: res?.id, overflowedToStorage: added.overflowedToStorage });
+    return { ok: true, itemId: cDef.itemId, itemName: cDef.name, qty: yieldQty, overflowedToStorage: added.overflowedToStorage };
   }
 
   function gpBuildCombinedInventory(res) {
+    gpReconcileGrids();
     const combined = {};
     for (const [k, v] of Object.entries(state.islandInventory || {})) combined[k] = (combined[k] || 0) + v;
     if (res) {
@@ -1705,6 +2002,7 @@ export function createGameplayEngine(hooks = {}) {
   }
 
   function craftRecipe(recipeId, residentId) {
+    gpReconcileGrids();
     const rec = RECIPES_CATALOG.find((r) => r.id === recipeId || r.outputId === recipeId);
     if (!rec) return { ok: false, error: `未知茶点配方: ${recipeId}` };
     const res = gpFindResident(residentId);
@@ -1714,20 +2012,12 @@ export function createGameplayEngine(hooks = {}) {
     }
 
     for (const ing of rec.ingredients) {
-      let need = ing.qty;
-      if (res && res.inventory[ing.itemId]) {
-        const take = Math.min(need, res.inventory[ing.itemId]);
-        gpConsumeInventory(res.inventory, ing.itemId, take);
-        need -= take;
-      }
-      if (need > 0) gpConsumeInventory(state.islandInventory, ing.itemId, need);
+      gpConsumeItemFromGrids(res, ing.itemId, ing.qty, { kind: 'item', order: 'pocket_first' });
     }
 
+    const added = gpAddItemToResidentOrStorage(res, rec.outputId, 1, { kind: 'item' });
     if (res) {
-      gpAddInventory(res.inventory, rec.outputId, 1);
       res.mood = Math.round(gpClamp(res.mood + 6, 0, 100));
-    } else {
-      gpAddInventory(state.islandInventory, rec.outputId, 1);
     }
 
     gpSyncKettleState('steaming');
@@ -1739,15 +2029,16 @@ export function createGameplayEngine(hooks = {}) {
       data: { furniture: 'kettle_copper', action: 'brew_tea', item: rec.outputId, special: true },
       text: `${res?.shortLabel || '大家'}在茶水台亲手做好了${rec.name}`
     });
-    gpNotify('crafted', { recipe: rec, outputId: rec.outputId, residentId: res?.id });
-    return { ok: true, recipeId: rec.id, outputId: rec.outputId, name: rec.name };
+    gpNotify('crafted', { recipe: rec, outputId: rec.outputId, residentId: res?.id, overflowedToStorage: added.overflowedToStorage });
+    return { ok: true, recipeId: rec.id, outputId: rec.outputId, name: rec.name, overflowedToStorage: added.overflowedToStorage };
   }
 
-  function exchangeTreatForStars(itemId, residentId) {
+  function exchangeTreatForStars(itemId, residentId, opts = {}) {
+    gpReconcileGrids();
     const it = ITEMS_CATALOG[itemId];
     if (!it) return { ok: false, error: `未知物品: ${itemId}` };
     const res = gpFindResident(residentId);
-    const consumed = (res && gpConsumeInventory(res.inventory, itemId, 1)) || gpConsumeInventory(state.islandInventory, itemId, 1);
+    const consumed = Boolean(opts.alreadyConsumed) || gpConsumeItemFromGrids(res, itemId, 1, { kind: 'item', order: 'pocket_first' });
     if (!consumed) return { ok: false, code: 'ITEM_NOT_OWNED', error: `背包里没有${it.name}` };
 
     const clock = getGameClock(nowFn());
@@ -1810,11 +2101,12 @@ export function createGameplayEngine(hooks = {}) {
       }
 
       case 'feed': {
+        gpReconcileGrids();
         const itemId = payload.itemId || payload.item;
         const item = ITEMS_CATALOG[itemId];
         if (!item) return { ok: false, error: `未知食物: ${itemId}` };
-        const consumed = gpConsumeInventory(res.inventory, itemId, 1) || gpConsumeInventory(state.islandInventory, itemId, 1);
-        if (!consumed && !payload.free) return { ok: false, code: 'ITEM_NOT_OWNED', error: `背包里没有${item.name}` };
+        const consumed = Boolean(payload.free) || gpConsumeItemFromGrids(res, itemId, 1, { kind: 'item', order: 'pocket_first' });
+        if (!consumed) return { ok: false, code: 'ITEM_NOT_OWNED', error: `背包里没有${item.name}` };
         const isFav = (item.favTraits || []).some((t) => res.traits.includes(t));
         const moodGain = (item.moodBoost || 6) + (isFav ? 5 : 0);
         const energyGain = (item.energyBoost || 6) + (isFav ? 3 : 0);
@@ -1831,11 +2123,12 @@ export function createGameplayEngine(hooks = {}) {
       }
 
       case 'gift': {
+        gpReconcileGrids();
         const itemId = payload.itemId || payload.item;
         const item = ITEMS_CATALOG[itemId];
         if (!item) return { ok: false, error: `未知礼物: ${itemId}` };
-        const consumed = gpConsumeInventory(state.islandInventory, itemId, 1) || gpConsumeInventory(res.inventory, itemId, 1);
-        if (!consumed && !payload.free) return { ok: false, code: 'ITEM_NOT_OWNED', error: `背包里没有${item.name}` };
+        const consumed = Boolean(payload.free) || gpConsumeItemFromGrids(res, itemId, 1, { kind: 'item', order: 'storage_first' });
+        if (!consumed) return { ok: false, code: 'ITEM_NOT_OWNED', error: `背包里没有${item.name}` };
         const isFav = (item.favTraits || []).some((t) => res.traits.includes(t));
         res.intimacy = Math.round(gpClamp(res.intimacy + (isFav ? 10 : 6), 0, 100));
         res.affinity = res.intimacy;
@@ -1942,7 +2235,7 @@ export function createGameplayEngine(hooks = {}) {
         };
         state.photoWall.unshift(photo);
         if (state.photoWall.length > 48) state.photoWall.pop();
-        gpAddInventory(res.inventory, 'keepsake_polaroid', 1);
+        gpAddItemToResidentOrStorage(res, 'keepsake_polaroid', 1, { kind: 'item' });
         gpSyncDisplayFurniture(res);
         const brainRes = await brainScheduler.triggerUserInteraction(res.id, {
           type: 'photo_taken',
@@ -2009,10 +2302,13 @@ export function createGameplayEngine(hooks = {}) {
       rA.currentActivity = 'sit_together';
       rB.currentActivity = 'sit_together';
     } else if (chosen.id === 'exchange_gift') {
+      gpReconcileGrids();
       const spareGift = Object.keys(rA.inventory).find((id) => ITEMS_CATALOG[id]?.category === 'gift')
         || Object.keys(rA.inventory)[0]
         || 'flower_clover';
-      gpConsumeInventory(rA.inventory, spareGift, 1);
+      if (rA.inventory[spareGift]) {
+        consumeGridItem(rA.pocketGrid, spareGift, 1, { kind: 'item' });
+      }
       const giftItem = {
         id: gpUid('rgift'),
         itemId: spareGift,
@@ -2023,7 +2319,7 @@ export function createGameplayEngine(hooks = {}) {
         receivedAt: nowFn()
       };
       rB.giftShelf.push(giftItem);
-      gpAddInventory(rB.inventory, spareGift, 1);
+      gpAddItemToResidentOrStorage(rB, spareGift, 1, { kind: 'item' });
       gpSyncDisplayFurniture(rB);
       sideEffect.giftExchanged = giftItem;
     } else if (chosen.id === 'water_garden_together') {
@@ -2166,7 +2462,308 @@ export function createGameplayEngine(hooks = {}) {
     return { clock, weather, focusTick, ripeCrops };
   }
 
+  // ==========================================================================
+  // 子系统 7：塔科夫 / 华容道多尺寸空间网格背包容器操作 (6 个对外 API)
+  // ==========================================================================
+
+  function getGridContainers(residentId) {
+    gpReconcileGrids();
+    const res = gpFindResident(residentId);
+    return {
+      ok: true,
+      residentId: res?.id || null,
+      specs: gpClone(GRID_CONTAINER_SPECS),
+      pocket: res ? cloneGridContainer(res.pocketGrid) : null,
+      satchel: res ? cloneGridContainer(res.satchelGrid) : null,
+      storage: cloneGridContainer(state.storageGrid)
+    };
+  }
+
+  function moveContainerItem(params = {}) {
+    gpReconcileGrids();
+    const { fromContainer, toContainer, uid, gx, gy, rotated, residentId } = params;
+    const fromRef = gpResolveGridRef(fromContainer, residentId);
+    const toRef = gpResolveGridRef(toContainer || fromContainer, residentId);
+    if (!fromRef || !toRef) {
+      return { ok: false, code: 'INVALID_CONTAINER', reason: '找不到指定的背包或储物格容器' };
+    }
+    const res = moveGridItem({
+      fromGrid: fromRef.grid,
+      toGrid: toRef.grid,
+      uid,
+      toGx: gx,
+      toGy: gy,
+      rotated
+    });
+    if (!res.ok) {
+      return { ...res, fromContainer: fromRef.id, toContainer: toRef.id };
+    }
+    syncLegacyMapsFromGrids(state);
+    const targetRid = fromRef.owner?.id || toRef.owner?.id || residentId;
+    gpNotify('inventoryUpdated', {
+      action: 'move',
+      fromContainer: fromRef.id,
+      toContainer: toRef.id,
+      uid,
+      moved: res.moved ? gpClone(res.moved) : null,
+      swapped: res.swapped ? gpClone(res.swapped) : null,
+      stacked: Boolean(res.stacked)
+    });
+    return {
+      ...res,
+      moved: res.moved ? gpClone(res.moved) : null,
+      swapped: res.swapped ? gpClone(res.swapped) : null,
+      fromContainer: fromRef.id,
+      toContainer: toRef.id,
+      containers: getGridContainers(targetRid)
+    };
+  }
+
+  function rotateContainerItem(params = {}) {
+    gpReconcileGrids();
+    const { container, uid, residentId } = params;
+    const ref = gpResolveGridRef(container, residentId);
+    if (!ref) {
+      return { ok: false, code: 'INVALID_CONTAINER', reason: '找不到指定的背包或储物格容器' };
+    }
+    const res = rotateGridItem(ref.grid, uid);
+    if (!res.ok) {
+      return { ...res, container: ref.id };
+    }
+    syncLegacyMapsFromGrids(state);
+    gpNotify('inventoryUpdated', {
+      action: 'rotate',
+      container: ref.id,
+      uid,
+      item: res.item ? gpClone(res.item) : null,
+      nudged: Boolean(res.nudged)
+    });
+    return {
+      ...res,
+      item: res.item ? gpClone(res.item) : null,
+      container: ref.id,
+      grid: cloneGridContainer(ref.grid)
+    };
+  }
+
+  function autoSortContainer(params = {}) {
+    gpReconcileGrids();
+    const { container, residentId } = params;
+    const ref = gpResolveGridRef(container, residentId);
+    if (!ref) {
+      return { ok: false, code: 'INVALID_CONTAINER', reason: '找不到指定的背包或储物格容器' };
+    }
+    const res = autoSortGrid(ref.grid);
+    if (!res.ok) {
+      return { ok: false, container: ref.id, count: res.count, reason: res.reason };
+    }
+    syncLegacyMapsFromGrids(state);
+    gpNotify('inventoryUpdated', { action: 'sort', container: ref.id, count: res.count });
+    return {
+      ok: true,
+      container: ref.id,
+      count: res.count,
+      grid: cloneGridContainer(ref.grid)
+    };
+  }
+
+  function quickTransferContainerItem(params = {}) {
+    gpReconcileGrids();
+    const { fromContainer, toContainer, uid, residentId } = params;
+    const fromRef = gpResolveGridRef(fromContainer, residentId);
+    if (!fromRef) {
+      return { ok: false, code: 'INVALID_CONTAINER', reason: '找不到来源容器' };
+    }
+    const defaultTarget = fromRef.kind === 'pocket'
+      ? 'storage'
+      : (fromRef.kind === 'satchel' ? 'pocket' : 'pocket');
+    const toRef = gpResolveGridRef(toContainer || defaultTarget, residentId || fromRef.owner?.id);
+    if (!toRef) {
+      return { ok: false, code: 'INVALID_CONTAINER', reason: '找不到目标容器' };
+    }
+    if (fromRef.grid === toRef.grid) {
+      return { ok: false, code: 'SAME_CONTAINER', reason: '来源与目标不能是同一个容器' };
+    }
+
+    const idx = fromRef.grid.items.findIndex((it) => it.uid === uid);
+    if (idx < 0) {
+      return { ok: false, code: 'ITEM_NOT_FOUND', reason: '找不到要转移的物品' };
+    }
+    const entry = fromRef.grid.items[idx];
+    const accept = canContainerAcceptItem(toRef.grid, entry.itemId, entry.kind);
+    if (!accept.ok) {
+      return { ok: false, code: accept.code, reason: accept.reason, fromContainer: fromRef.id, toContainer: toRef.id };
+    }
+
+    const meta = accept.meta;
+    let movedEntry = null;
+    let stacked = false;
+
+    // 1) Try merging into existing 1x1 stack first
+    if (meta.maxStack > 1) {
+      for (let i = 0; i < toRef.grid.items.length && entry.qty > 0; i++) {
+        const dst = toRef.grid.items[i];
+        if (dst.itemId === entry.itemId && dst.kind === entry.kind && dst.qty < meta.maxStack) {
+          const take = Math.min(entry.qty, meta.maxStack - dst.qty);
+          dst.qty += take;
+          entry.qty -= take;
+          movedEntry = dst;
+          stacked = true;
+        }
+      }
+      if (entry.qty <= 0) {
+        fromRef.grid.items.splice(idx, 1);
+      }
+    }
+
+    // 2) Move remaining piece into first free slot in target container
+    if (entry.qty > 0) {
+      const fit = findFirstFitInGrid(toRef.grid, entry.baseW, entry.baseH, true);
+      if (!fit) {
+        if (stacked) {
+          syncLegacyMapsFromGrids(state);
+          gpNotify('inventoryUpdated', { action: 'quickTransfer', fromContainer: fromRef.id, toContainer: toRef.id, uid, partial: true });
+          return {
+            ok: true,
+            partial: true,
+            stacked: true,
+            fromContainer: fromRef.id,
+            toContainer: toRef.id,
+            moved: gpClone(movedEntry),
+            containers: getGridContainers(fromRef.owner?.id || toRef.owner?.id || residentId)
+          };
+        }
+        return {
+          ok: false,
+          code: 'TARGET_FULL',
+          reason: '目标容器没有足够连续空格，先整理或腾出位置再转移吧',
+          fromContainer: fromRef.id,
+          toContainer: toRef.id
+        };
+      }
+      fromRef.grid.items.splice(idx, 1);
+      entry.gx = fit.gx;
+      entry.gy = fit.gy;
+      entry.rotated = Boolean(fit.rotated);
+      toRef.grid.items.push(entry);
+      movedEntry = entry;
+    }
+
+    syncLegacyMapsFromGrids(state);
+    const targetRid = fromRef.owner?.id || toRef.owner?.id || residentId;
+    gpNotify('inventoryUpdated', {
+      action: 'quickTransfer',
+      fromContainer: fromRef.id,
+      toContainer: toRef.id,
+      uid,
+      moved: movedEntry ? gpClone(movedEntry) : null,
+      stacked
+    });
+    return {
+      ok: true,
+      fromContainer: fromRef.id,
+      toContainer: toRef.id,
+      moved: movedEntry ? gpClone(movedEntry) : null,
+      stacked,
+      containers: getGridContainers(targetRid)
+    };
+  }
+
+  async function useContainerItem(params = {}) {
+    gpReconcileGrids();
+    const { container, uid, action, residentId, spaceId, gx, gy, note } = params;
+    const ref = gpResolveGridRef(container, residentId);
+    if (!ref) {
+      return { ok: false, code: 'INVALID_CONTAINER', reason: '找不到指定的容器' };
+    }
+    const entry = ref.grid.items.find((it) => it.uid === uid);
+    if (!entry) {
+      return { ok: false, code: 'ITEM_NOT_FOUND', reason: '找不到要使用的物品' };
+    }
+    const res = gpFindResident(residentId || ref.owner?.id);
+
+    if (action === 'place_furniture') {
+      if (entry.kind !== 'furniture') {
+        return { ok: false, code: 'NOT_FURNITURE', reason: '只有家具可以摆放到场景里哦' };
+      }
+      const targetSpace = spaceId || res?.id || 'main_house';
+      const placed = placeFurniture(targetSpace, entry.itemId, gx, gy, { consumeFromStorage: false });
+      if (!placed.ok) return placed;
+      consumeGridItem(ref.grid, entry.itemId, 1, { uid: entry.uid, kind: 'furniture' });
+      syncLegacyMapsFromGrids(state);
+      gpNotify('inventoryUpdated', { action: 'place_furniture', container: ref.id, uid: entry.uid, spaceId: targetSpace });
+      return { ...placed, usedUid: entry.uid, container: ref.id, containers: getGridContainers(res?.id) };
+    }
+
+    if (entry.kind !== 'item') {
+      return { ok: false, code: 'ITEM_ONLY_ACTION', reason: '该操作只适用于随身物品或茶点礼物哦' };
+    }
+
+    if (action === 'feed') {
+      if (!res) return { ok: false, error: '找不到目标居民' };
+      const itemId = entry.itemId;
+      consumeGridItem(ref.grid, itemId, 1, { uid: entry.uid, kind: 'item' });
+      syncLegacyMapsFromGrids(state);
+      const fed = await interactCaretaker(res.id, 'feed', { itemId, free: true });
+      gpNotify('inventoryUpdated', { action: 'feed', container: ref.id, uid: entry.uid, residentId: res.id });
+      return { ...fed, usedUid: entry.uid, container: ref.id, containers: getGridContainers(res.id) };
+    }
+
+    if (action === 'gift') {
+      if (!res) return { ok: false, error: '找不到目标居民' };
+      const itemId = entry.itemId;
+      consumeGridItem(ref.grid, itemId, 1, { uid: entry.uid, kind: 'item' });
+      syncLegacyMapsFromGrids(state);
+      const gifted = await interactCaretaker(res.id, 'gift', { itemId, note, free: true });
+      gpNotify('inventoryUpdated', { action: 'gift', container: ref.id, uid: entry.uid, residentId: res.id });
+      return { ...gifted, usedUid: entry.uid, container: ref.id, containers: getGridContainers(res.id) };
+    }
+
+    if (action === 'exchange_star') {
+      const itemId = entry.itemId;
+      consumeGridItem(ref.grid, itemId, 1, { uid: entry.uid, kind: 'item' });
+      syncLegacyMapsFromGrids(state);
+      const exch = exchangeTreatForStars(itemId, res?.id, { alreadyConsumed: true });
+      gpNotify('inventoryUpdated', { action: 'exchange_star', container: ref.id, uid: entry.uid, residentId: res?.id });
+      return { ...exch, usedUid: entry.uid, container: ref.id, containers: getGridContainers(res?.id) };
+    }
+
+    if (action === 'pack_satchel') {
+      if (!res) return { ok: false, error: '找不到目标居民' };
+      if (ref.grid === res.satchelGrid) {
+        return { ok: false, code: 'ALREADY_IN_SATCHEL', reason: '这件物品已经在出门小包里啦' };
+      }
+      const addRes = addGridItem(res.satchelGrid, entry.itemId, 1, { kind: 'item' });
+      if (!addRes.ok) {
+        return { ok: false, code: 'SATCHEL_FULL', reason: '出门小包格子满啦，先腾出空位吧' };
+      }
+      consumeGridItem(ref.grid, entry.itemId, 1, { uid: entry.uid, kind: 'item' });
+      syncLegacyMapsFromGrids(state);
+      res.mood = Math.round(gpClamp(res.mood + 5, 0, 100));
+      lastInteractionAtMs = nowFn();
+      const brainRes = await brainScheduler.triggerUserInteraction(res.id, {
+        type: 'bag_packed',
+        actor: 'player',
+        data: { item: entry.itemId, items: [entry.itemId] }
+      });
+      gpNotify('bagPacked', { residentId: res.id, packed: [entry.itemId], bag: res.bag.slice(), satchelGrid: cloneGridContainer(res.satchelGrid) });
+      gpNotify('inventoryUpdated', { action: 'pack_satchel', container: ref.id, uid: entry.uid, residentId: res.id });
+      return {
+        ok: true,
+        action: 'pack_satchel',
+        itemId: entry.itemId,
+        usedUid: entry.uid,
+        bag: res.bag.slice(),
+        containers: getGridContainers(res.id),
+        brainResult: brainRes
+      };
+    }
+
+    return { ok: false, code: 'UNKNOWN_ACTION', reason: `未知容器物品操作: ${action}` };
+  }
+
   function save(customStorage) {
+    gpReconcileGrids();
     state.agentBrainState = brainScheduler.exportState();
     state.lastSavedAt = nowFn();
     return saveGameState(state, customStorage);
@@ -2190,6 +2787,7 @@ export function createGameplayEngine(hooks = {}) {
   }
 
   function exportJson(pretty) {
+    gpReconcileGrids();
     state.agentBrainState = brainScheduler.exportState();
     return exportSaveJson(state, pretty);
   }
@@ -2206,6 +2804,7 @@ export function createGameplayEngine(hooks = {}) {
   }
 
   function getHudSnapshot() {
+    gpReconcileGrids();
     const clock = getGameClock(nowFn());
     return {
       islandName: state.islandName,
@@ -2215,6 +2814,8 @@ export function createGameplayEngine(hooks = {}) {
       activeResidentId,
       starJar: { ...state.starJar },
       focusSession: { ...focusSession },
+      storageGrid: cloneGridContainer(state.storageGrid),
+      gridSpecs: gpClone(GRID_CONTAINER_SPECS),
       mainHouse: {
         level: state.mainHouse.level,
         wallpaper: state.mainHouse.wallpaper,
@@ -2237,6 +2838,8 @@ export function createGameplayEngine(hooks = {}) {
         sleeping: r.sleeping,
         comfort: computeSpaceComfort(r.id).score,
         unreadDiaries: r.diaries.filter((d) => !d.read).length,
+        pocketGrid: cloneGridContainer(r.pocketGrid),
+        satchelGrid: cloneGridContainer(r.satchelGrid),
         brainStatus: brainScheduler.getConnectionStatus(r.id)
       })),
       shop: gpClone(ensureDailyShopFresh()),
@@ -2282,6 +2885,14 @@ export function createGameplayEngine(hooks = {}) {
     suggestShopItem,
     packResidentBag,
     residentBrowseShop,
+
+    // 塔科夫 / 华容道多尺寸空间网格背包容器
+    getGridContainers,
+    moveContainerItem,
+    rotateContainerItem,
+    autoSortContainer,
+    quickTransferContainerItem,
+    useContainerItem,
 
     // 室内外装修与评价
     placeFurniture,

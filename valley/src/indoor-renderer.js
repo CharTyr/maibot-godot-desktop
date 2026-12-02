@@ -359,60 +359,590 @@ function irDrawLiveWindow(ctx, h, ox, oy, win, opts) {
   }
 }
 
-function irDrawWindowSunbeams(ctx, h, ox, oy, layout, opts) {
-  const { time = 0, duskMix = 0, nightMix = 0, rainMix = 0, windmillShadowPhase = null } = opts;
-  if (rainMix > 0.72) return;
-  const windows = layout.windows || [];
-  const floorTopY = layout.bounds.minY;
-  const floorBotY = layout.bounds.maxY;
+// =========================================================================
+// EASTWARD-STYLE INDOOR ATMOSPHERE: WALL-FLOOR AO, LIGHT POOLS & ENV TINT
+// =========================================================================
 
-  let beamRgba = 'rgba(255, 245, 196, 0.14)';
-  let moteHex = '#FFF9D6';
-  if (nightMix > 0.45) {
-    beamRgba = 'rgba(134, 174, 242, 0.11)';
-    moteHex = '#D8F0FA';
-  } else if (duskMix > 0.3) {
-    beamRgba = 'rgba(255, 182, 92, 0.17)';
-    moteHex = '#FFE58F';
+function irDrawPixelEllipse(h, cx, cy, rx, ry, rgba) {
+  const rxi = Math.max(2, Math.round(rx));
+  const ryi = Math.max(1, Math.round(ry));
+  const cxi = Math.round(cx);
+  const cyi = Math.round(cy);
+  for (let dy = -ryi; dy <= ryi; dy++) {
+    const ny = dy / (ryi + 0.35);
+    const ny2 = ny * ny;
+    if (ny2 >= 1.0) continue;
+    const hw = Math.floor(rxi * Math.sqrt(Math.max(0, 1.0 - ny2)));
+    if (hw > 0) {
+      h.rgbaRect(cxi - hw, cyi + dy, hw * 2 + 1, 1, rgba);
+    }
+  }
+}
+
+function irDrawWallCeilingAO(h, x0, topY, w, wallH, opts) {
+  const night = (opts && opts.nightMix) || 0;
+  const boost = 1.0 + night * 0.25;
+  // Soft graduated eaves/ceiling shadow along top of north wall (6px)
+  h.rgbaRect(x0, topY + 3, w, 2, 'rgba(26, 18, 38, ' + (0.24 * boost).toFixed(3) + ')');
+  h.rgbaRect(x0, topY + 5, w, 2, 'rgba(30, 22, 42, ' + (0.14 * boost).toFixed(3) + ')');
+  h.rgbaRect(x0, topY + 7, w, 2, 'rgba(34, 24, 46, ' + (0.06 * boost).toFixed(3) + ')');
+  // Subtle vertical corner shading on left/right edges of back wall
+  h.rgbaRect(x0, topY + 3, 4, Math.max(1, wallH - 3), 'rgba(28, 20, 40, ' + (0.12 * boost).toFixed(3) + ')');
+  h.rgbaRect(x0 + w - 5, topY + 3, 5, Math.max(1, wallH - 3), 'rgba(26, 18, 38, ' + (0.18 * boost).toFixed(3) + ')');
+}
+
+function irDrawRectFloorPerimeterAO(h, minX, maxX, minY, maxY, doorway, opts) {
+  const w = maxX - minX;
+  const fh = maxY - minY;
+  if (w <= 0 || fh <= 0) return;
+  const dusk = (opts && opts.duskMix) || 0;
+  const night = (opts && opts.nightMix) || 0;
+  const rain = (opts && opts.rainMix) || 0;
+  const isOverhang = Boolean(opts && opts.isLoftOverhang);
+
+  // 1. Subtle atmospheric base shade across unlit room floor so sunlit window & hearth pools truly GLOW!
+  const baseShade = irClamp(0.085 + rain * 0.045 + dusk * 0.045 + night * 0.08, 0.06, 0.22);
+  h.rgbaRect(minX, minY, w, fh, 'rgba(30, 22, 44, ' + baseShade.toFixed(3) + ')');
+
+  // 2. Multi-stepped North Wall-Floor Ambient Occlusion (8..12px graduated umber-indigo shadow!)
+  const aoMult = 1.0 + night * 0.22 + (isOverhang ? 0.24 : 0);
+  const northSteps = isOverhang
+    ? [[0, 3, 0.36], [3, 3, 0.24], [6, 3, 0.14], [9, 3, 0.07]]
+    : [[0, 2, 0.33], [2, 3, 0.21], [5, 3, 0.12], [8, 2, 0.055]];
+  for (let i = 0; i < northSteps.length; i++) {
+    const [dy, sh, a] = northSteps[i];
+    if (dy < fh) {
+      h.rgbaRect(minX, minY + dy, w, Math.min(sh, fh - dy), 'rgba(26, 18, 38, ' + Math.min(0.46, a * aoMult).toFixed(3) + ')');
+    }
   }
 
+  // 3. Graduated West (sun-catching: 5px) & East (shadow-catching: 8px) Side Wall AO
+  const westSteps = [[0, 2, 0.22], [2, 2, 0.12], [4, 2, 0.055]];
+  for (let i = 0; i < westSteps.length; i++) {
+    const [dx, sw, a] = westSteps[i];
+    h.rgbaRect(minX + dx, minY, sw, fh, 'rgba(28, 20, 42, ' + Math.min(0.36, a * aoMult).toFixed(3) + ')');
+  }
+  const eastSteps = [[0, 2, 0.28], [2, 2, 0.18], [4, 2, 0.10], [6, 2, 0.045]];
+  for (let i = 0; i < eastSteps.length; i++) {
+    const [dx, sw, a] = eastSteps[i];
+    h.rgbaRect(maxX - dx - sw, minY, sw, fh, 'rgba(24, 18, 38, ' + Math.min(0.40, a * aoMult).toFixed(3) + ')');
+  }
+
+  // 4. Subtle South Cutaway Wall Lip Shadow (skips doorway welcome mat cleanly!)
+  if (doorway) {
+    const leftW = Math.max(0, doorway.minX - minX - 2);
+    const rightX = doorway.maxX + 2;
+    const rightW = Math.max(0, maxX - rightX);
+    if (leftW > 0) {
+      h.rgbaRect(minX, maxY - 4, leftW, 2, 'rgba(26, 18, 38, 0.08)');
+      h.rgbaRect(minX, maxY - 2, leftW, 2, 'rgba(24, 16, 36, 0.18)');
+    }
+    if (rightW > 0) {
+      h.rgbaRect(rightX, maxY - 4, rightW, 2, 'rgba(26, 18, 38, 0.09)');
+      h.rgbaRect(rightX, maxY - 2, rightW, 2, 'rgba(24, 16, 36, 0.20)');
+    }
+  } else {
+    h.rgbaRect(minX, maxY - 3, w, 3, 'rgba(26, 18, 38, 0.10)');
+  }
+
+  // 5. Cozy Stepped Corner Ambient Occlusion Pockets (4 corners grounded into shadow!)
+  const cSz = Math.min(18, Math.floor(Math.min(w, fh) * 0.22));
+  for (let s = 0; s < cSz; s += 2) {
+    const span = cSz - s;
+    const ca = (0.045 + (1 - s / cSz) * 0.07).toFixed(3);
+    const col = 'rgba(24, 17, 36, ' + ca + ')';
+    h.rgbaRect(minX, minY + s, span, 2, col);                 // NW corner
+    h.rgbaRect(maxX - span, minY + s, span, 2, col);          // NE corner
+    h.rgbaRect(minX, maxY - s - 2, Math.floor(span * 0.8), 2, col); // SW corner
+    h.rgbaRect(maxX - Math.floor(span * 0.9), maxY - s - 2, Math.floor(span * 0.9), 2, col); // SE corner
+  }
+}
+
+function irDrawMushroomFloorPerimeterAO(ctx, h, ox, oy, rr, opts) {
+  const dusk = (opts && opts.duskMix) || 0;
+  const night = (opts && opts.nightMix) || 0;
+  const rain = (opts && opts.rainMix) || 0;
+  const baseShade = irClamp(0.08 + rain * 0.04 + dusk * 0.04 + night * 0.075, 0.05, 0.20);
+  h.rgbaRect(rr.cx - rr.rx, rr.cy - rr.ry, rr.rx * 2, rr.ry * 2, 'rgba(30, 22, 44, ' + baseShade.toFixed(3) + ')');
+
+  // Graduated concentric elliptical wall-floor AO bands hugging the curved stalk wall!
+  const rings = [
+    [16, 'rgba(28, 20, 42, 0.07)'],
+    [11, 'rgba(26, 18, 40, 0.12)'],
+    [7,  'rgba(24, 16, 38, 0.18)'],
+    [3,  'rgba(22, 14, 34, 0.28)']
+  ];
+  for (let i = 0; i < rings.length; i++) {
+    ctx.strokeStyle = rings[i][1];
+    ctx.lineWidth = rings[i][0];
+    ctx.beginPath();
+    ctx.ellipse(Math.round(ox + rr.cx), Math.round(oy + rr.cy), rr.rx - 2, rr.ry - 2, 0, 0, Math.PI * 2);
+    ctx.stroke();
+  }
+  // Extra northern curved wall-root shadow arc (stronger on north & east side)
+  ctx.strokeStyle = 'rgba(24, 16, 38, 0.22)';
+  ctx.lineWidth = 10;
+  ctx.beginPath();
+  ctx.ellipse(Math.round(ox + rr.cx + 2), Math.round(oy + rr.cy + 2), rr.rx - 2, rr.ry - 2, 0, Math.PI * 1.05, Math.PI * 2.15);
+  ctx.stroke();
+}
+
+function irClipRoomFloorPath(ctx, ox, oy, layout) {
+  const b = layout.bounds;
+  ctx.beginPath();
+  if (layout.roomShape === 'round' && layout.roundRadius) {
+    const rr = layout.roundRadius;
+    ctx.ellipse(Math.round(ox + rr.cx), Math.round(oy + rr.cy), rr.rx - 2, rr.ry - 2, 0, 0, Math.PI * 2);
+  } else if (layout.roomShape === 'two_floor') {
+    const loftY = layout.loftFloorY || -18;
+    const groundY = layout.groundFloorY || 10;
+    ctx.rect(Math.round(ox + b.minX), Math.round(oy + b.minY), b.maxX - b.minX, loftY - b.minY);
+    ctx.rect(Math.round(ox + b.minX), Math.round(oy + groundY), b.maxX - b.minX, b.maxY - groundY);
+  } else {
+    ctx.rect(Math.round(ox + b.minX), Math.round(oy + b.minY), b.maxX - b.minX, b.maxY - b.minY);
+  }
+  ctx.clip();
+}
+
+function irCollectIndoorLightPools(layout, houseTypeId, level, placedItems, opts) {
+  const { time = 0, duskMix = 0, nightMix = 0, rainMix = 0, windmillShadowPhase = null } = opts;
+  const b = layout.bounds;
+  const windows = layout.windows || [];
+  const winPools = [];
+  const warmPools = [];
+
+  // 1. Window sunlit / golden-dusk / moonlit floor pools
+  const slantRatio = duskMix > 0.25 ? 0.44 : 0.34;
   for (let i = 0; i < windows.length; i++) {
     const win = windows[i];
-    // Skip side/lower windows far below the main north wall except gentle floor glow
-    const beamStartY = Math.max(floorTopY + 1, win.y + Math.floor((win.h || 28) * 0.5) + 4);
-    if (beamStartY > floorBotY - 12) continue;
-    const beamLen = Math.min(46, floorBotY - beamStartY - 8);
-    const halfW = Math.floor((win.w || 28) * 0.44);
-
-    // Optional passing windmill sail shadow dimming the floor beam gently!
+    const ww = win.w || 28;
+    const wh = win.h || 28;
     let bladeDim = 1.0;
     if (windmillShadowPhase !== null && i === 0) {
       const sw = ((windmillShadowPhase % (Math.PI * 0.5)) / (Math.PI * 0.5));
-      if (sw < 0.32) bladeDim = 0.52;
+      if (sw < 0.32) bladeDim = 0.46;
     }
 
-    ctx.save();
-    if (bladeDim < 0.99) ctx.globalAlpha = bladeDim;
-    // Slatted shafts (06_slatted_window vibe: split into left & right panes by mullion shadow!)
-    for (let s = 0; s < beamLen; s += 2) {
-      const slant = Math.round(s * 0.36);
-      const sy = beamStartY + s;
-      // Left pane shaft
-      h.rgbaRect(win.x - halfW + slant, sy, Math.max(3, halfW - 2), 2, beamRgba);
-      // Right pane shaft
-      h.rgbaRect(win.x + 2 + slant, sy, Math.max(3, halfW - 2), 2, beamRgba);
+    // Side / lower alcove windows (e.g. treehouse downstairs east porthole, windmill east arch)
+    if (win.y >= b.minY - 4) {
+      const isEast = win.x > 20;
+      const poolCx = isEast ? (win.x - 22) : (win.x + 22);
+      const poolCy = Math.min(b.maxY - 12, win.y + Math.floor(wh * 0.5) + 12);
+      winPools.push({
+        kind: 'side',
+        cx: poolCx,
+        cy: poolCy,
+        rx: 28,
+        ry: 16,
+        bladeDim,
+        win
+      });
+      continue;
     }
-    ctx.restore();
 
-    // Gentle drifting sunlit dust motes inside the shaft
-    if (nightMix < 0.45) {
-      for (let mi = 0; mi < 3; mi++) {
-        const mx = win.x - halfW + 4 + ((mi * 9 + Math.floor(time * 2.5)) % Math.max(6, halfW * 2 - 4)) + mi * 3;
-        const my = beamStartY + 4 + ((mi * 11 + Math.floor(Math.sin(time * 1.4 + mi * 2.1) * 4) + 12) % Math.max(8, beamLen - 6));
-        h.rect(mx, my, 1, 1, moteHex);
+    // Standard north-wall / dome windows casting slatted sunlit trapezoids onto the floorboards!
+    let startY = b.minY + 3;
+    let maxBotY = b.maxY - 10;
+    if (layout.roomShape === 'two_floor') {
+      startY = b.minY + 3;
+      maxBotY = (layout.loftFloorY || -18) - 4;
+    } else if (layout.roomShape === 'round' && layout.roundRadius) {
+      const rr = layout.roundRadius;
+      const nx = irClamp((win.x - rr.cx) / Math.max(1, rr.rx - 4), -0.92, 0.92);
+      const arcTopY = Math.round(rr.cy - (rr.ry - 4) * Math.sqrt(Math.max(0.05, 1 - nx * nx)));
+      startY = Math.max(b.minY + 6, arcTopY + 5);
+    }
+    const maxLen = layout.roomShape === 'two_floor' ? 54 : (duskMix > 0.25 ? 74 : 62);
+    const len = Math.max(24, Math.min(maxLen, maxBotY - startY));
+    const halfW = Math.max(10, Math.round(ww * 0.48));
+    const cx = Math.round(win.x + len * 0.5 * slantRatio);
+    const cy = Math.round(startY + len * 0.5);
+    winPools.push({
+      kind: 'north',
+      x: win.x,
+      startY,
+      len,
+      halfW,
+      slantRatio,
+      cx,
+      cy,
+      rx: halfW + 18,
+      ry: Math.round(len * 0.62),
+      isBay: win.shape === 'bay' && ww >= 34,
+      bladeDim,
+      win
+    });
+  }
+
+  // 2. Warm hearth, built-in stove, lamp, candle & glowing star-jar floor pools!
+  const nightBoost = 1.0 + duskMix * 0.28 + nightMix * 0.55;
+  const feats = layout.fixedFeatures || [];
+  for (let fi = 0; fi < feats.length; fi++) {
+    const f = feats[fi];
+    if (f.kind === 'stove_counter') {
+      const flick = 0.92 + 0.08 * Math.sin(time * 9.2 + 1.1);
+      warmPools.push({
+        kind: 'hearth',
+        cx: f.x + Math.round(f.w * 0.22),
+        cy: f.y + 16,
+        rx: 38,
+        ry: 18,
+        strength: 0.20 * nightBoost * flick
+      });
+    }
+  }
+
+  // Caravan & treehouse warm fairy string light bounce pools
+  if (layout.roomShape === 'compact') {
+    warmPools.push({ kind: 'fairy', cx: -46, cy: b.minY + 12, rx: 40, ry: 16, strength: 0.11 * nightBoost });
+    warmPools.push({ kind: 'fairy', cx: 46,  cy: b.minY + 12, rx: 40, ry: 16, strength: 0.11 * nightBoost });
+  } else if (layout.roomShape === 'two_floor') {
+    const gY = layout.groundFloorY || 10;
+    warmPools.push({ kind: 'fairy', cx: -64, cy: gY + 14, rx: 38, ry: 15, strength: 0.12 * nightBoost });
+    warmPools.push({ kind: 'fairy', cx: 42,  cy: gY + 14, rx: 38, ry: 15, strength: 0.12 * nightBoost });
+  }
+
+  for (let i = 0; i < placedItems.length; i++) {
+    const it = placedItems[i];
+    const id = it.pf.itemId;
+    if (id === 'fireplace_brick' && it.stateOpts.lit !== false) {
+      const flick = 0.90 + 0.10 * Math.sin(time * 10.5 + i);
+      warmPools.push({
+        kind: 'hearth',
+        cx: it.pf.x,
+        cy: it.pf.y + 10,
+        rx: 56,
+        ry: 28,
+        strength: 0.28 * nightBoost * flick
+      });
+    } else if ((id === 'lamp_banker' || id === 'lantern_paper' || id === 'candlestick_brass' || id === 'candle_timer') && it.stateOpts.lit !== false) {
+      const flick = 0.94 + 0.06 * Math.sin(time * 7.2 + i * 1.9);
+      warmPools.push({
+        kind: 'lamp',
+        cx: it.pf.x,
+        cy: it.pf.y + 2,
+        rx: id === 'lantern_paper' ? 36 : 30,
+        ry: id === 'lantern_paper' ? 20 : 16,
+        strength: 0.18 * nightBoost * flick
+      });
+    } else if (id === 'star_jar' && Number(it.stateOpts.stars || 0) > 0) {
+      const sc = Math.min(1, 0.35 + Number(it.stateOpts.stars || 0) / 16);
+      warmPools.push({
+        kind: 'star',
+        cx: it.pf.x,
+        cy: it.pf.y + 2,
+        rx: 26,
+        ry: 15,
+        strength: 0.15 * sc * nightBoost
+      });
+    }
+  }
+
+  return { winPools, warmPools };
+}
+
+function irDrawFloorLightPools(ctx, h, ox, oy, layout, pools, opts) {
+  const { duskMix = 0, nightMix = 0, rainMix = 0 } = opts;
+  ctx.save();
+  irClipRoomFloorPath(ctx, ox, oy, layout);
+
+  // 1. Sunlit / Golden-Dusk / Moonlit Window Floor Pools (slatted pane projections + warm bounce halo!)
+  let coreRgb = '255, 246, 204';
+  let haloRgb = '255, 236, 178';
+  let coreBase = 0.24;
+  let haloBase = 0.105;
+  if (nightMix > 0.42) {
+    coreRgb = '156, 198, 255';
+    haloRgb = '112, 154, 224';
+    coreBase = 0.21;
+    haloBase = 0.095;
+  } else if (duskMix > 0.28) {
+    coreRgb = '255, 194, 108';
+    haloRgb = '248, 152, 74';
+    coreBase = 0.28;
+    haloBase = 0.125;
+  } else if (rainMix > 0.45) {
+    coreRgb = '206, 226, 246';
+    haloRgb = '178, 204, 230';
+    coreBase = 0.13;
+    haloBase = 0.06;
+  }
+
+  for (let i = 0; i < pools.winPools.length; i++) {
+    const wp = pools.winPools[i];
+    const dim = wp.bladeDim || 1.0;
+
+    if (wp.kind === 'side') {
+      irDrawPixelEllipse(h, wp.cx, wp.cy, wp.rx + 6, wp.ry + 4, 'rgba(' + haloRgb + ',' + (haloBase * dim).toFixed(3) + ')');
+      irDrawPixelEllipse(h, wp.cx, wp.cy, wp.rx, wp.ry, 'rgba(' + coreRgb + ',' + (coreBase * 0.85 * dim).toFixed(3) + ')');
+      continue;
+    }
+
+    // Soft outer bounce pool beneath the sunlit trapezoid
+    irDrawPixelEllipse(h, wp.cx, wp.cy + 2, wp.halfW + 12, Math.round(wp.len * 0.56), 'rgba(' + haloRgb + ',' + (haloBase * dim).toFixed(3) + ')');
+
+    // Slatted window pane floor projection (with horizontal & vertical mullion shadow bars!)
+    const midBar0 = Math.round(wp.len * 0.45);
+    const midBar1 = midBar0 + 3;
+    for (let s = 0; s < wp.len; s += 2) {
+      const t = s / Math.max(1, wp.len);
+      // Taper gently toward the far end & soften near extreme bottom
+      const falloff = (1.0 - t * 0.34) * dim;
+      const slant = Math.round(s * wp.slantRatio);
+      const spread = Math.round(t * 4);
+      const sy = wp.startY + s;
+      const inHorizBar = (s >= midBar0 && s < midBar1);
+      const aHalo = (haloBase * 0.85 * falloff).toFixed(3);
+      const aCore = (coreBase * falloff).toFixed(3);
+
+      // Soft outer penumbra row
+      h.rgbaRect(wp.x - wp.halfW - spread - 2 + slant, sy, (wp.halfW + spread + 2) * 2, 2, 'rgba(' + haloRgb + ',' + aHalo + ')');
+
+      if (!inHorizBar) {
+        const totalW = (wp.halfW + spread) * 2;
+        if (wp.isBay) {
+          // 3 sunlit panes separated by 2 crisp mullion shadow bars!
+          const paneW = Math.max(4, Math.floor((totalW - 6) / 3));
+          const x0 = wp.x - wp.halfW - spread + slant;
+          h.rgbaRect(x0, sy, paneW, 2, 'rgba(' + coreRgb + ',' + aCore + ')');
+          h.rgbaRect(x0 + paneW + 3, sy, paneW, 2, 'rgba(' + coreRgb + ',' + aCore + ')');
+          h.rgbaRect(x0 + (paneW + 3) * 2, sy, paneW, 2, 'rgba(' + coreRgb + ',' + aCore + ')');
+        } else {
+          // 2 sunlit panes separated by center mullion shadow!
+          const paneW = Math.max(4, wp.halfW + spread - 2);
+          h.rgbaRect(wp.x - wp.halfW - spread + slant, sy, paneW, 2, 'rgba(' + coreRgb + ',' + aCore + ')');
+          h.rgbaRect(wp.x + 2 + slant, sy, paneW, 2, 'rgba(' + coreRgb + ',' + aCore + ')');
+        }
       }
     }
   }
+
+  // 2. Warm Hearth, Stove, Lamp & Star-Jar Multi-Ring Soft Elliptical Floor Glow Pools (smooth 5-step falloff, zero bullseye banding!)
+  for (let i = 0; i < pools.warmPools.length; i++) {
+    const lp = pools.warmPools[i];
+    const st = irClamp(lp.strength, 0.04, 0.42);
+    if (lp.kind === 'hearth') {
+      const steps = [
+        [1.06, 0.0,  '255, 142, 52', 0.22],
+        [0.86, -1,   '255, 158, 62', 0.24],
+        [0.68, -2,   '255, 178, 78', 0.26],
+        [0.48, -3,   '255, 204, 108', 0.26],
+        [0.28, -4,   '255, 232, 154', 0.24]
+      ];
+      for (let si = 0; si < steps.length; si++) {
+        const [f, dy, rgb, w] = steps[si];
+        irDrawPixelEllipse(h, lp.cx, lp.cy + dy, Math.round(lp.rx * f), Math.round(lp.ry * f), 'rgba(' + rgb + ', ' + (st * w).toFixed(3) + ')');
+      }
+    } else if (lp.kind === 'star') {
+      const steps = [[1.05, '255, 224, 118', 0.22], [0.76, '255, 236, 152', 0.24], [0.46, '255, 248, 202', 0.24]];
+      for (let si = 0; si < steps.length; si++) {
+        irDrawPixelEllipse(h, lp.cx, lp.cy, Math.round(lp.rx * steps[si][0]), Math.round(lp.ry * steps[si][0]), 'rgba(' + steps[si][1] + ', ' + (st * steps[si][2]).toFixed(3) + ')');
+      }
+    } else {
+      const steps = [[1.05, '255, 182, 82', 0.20], [0.78, '255, 202, 108', 0.22], [0.50, '255, 228, 148', 0.22]];
+      for (let si = 0; si < steps.length; si++) {
+        irDrawPixelEllipse(h, lp.cx, lp.cy, Math.round(lp.rx * steps[si][0]), Math.round(lp.ry * steps[si][0]), 'rgba(' + steps[si][1] + ', ' + (st * steps[si][2]).toFixed(3) + ')');
+      }
+    }
+  }
+
+  ctx.restore();
+}
+
+function irDrawWindowAirShafts(ctx, h, ox, oy, layout, pools, opts) {
+  const { time = 0, duskMix = 0, nightMix = 0, rainMix = 0 } = opts;
+  if (rainMix > 0.65) return;
+
+  const shaftRgba = nightMix > 0.45
+    ? 'rgba(166, 206, 255, 0.055)'
+    : (duskMix > 0.28 ? 'rgba(255, 198, 114, 0.085)' : 'rgba(255, 248, 212, 0.068)');
+  const moteHex = nightMix > 0.45 ? '#D8F0FA' : (duskMix > 0.28 ? '#FFE58F' : '#FFF9D6');
+
+  ctx.save();
+  irClipRoomFloorPath(ctx, ox, oy, layout);
+  for (let i = 0; i < pools.winPools.length; i++) {
+    const wp = pools.winPools[i];
+    if (wp.kind !== 'north') continue;
+    const dim = wp.bladeDim || 1.0;
+    ctx.save();
+    if (dim < 0.99) ctx.globalAlpha = dim;
+    // Ultra-delicate sunlit aerial veil unifying furniture tops inside window beam (zero pixel blur!)
+    const veilLen = Math.min(44, wp.len);
+    for (let s = 0; s < veilLen; s += 3) {
+      const slant = Math.round(s * wp.slantRatio);
+      h.rgbaRect(wp.x - wp.halfW + slant, wp.startY - 6 + s, wp.halfW * 2, 2, shaftRgba);
+    }
+    ctx.restore();
+
+    // Drifting pixel dust motes suspended in the sunlit beam
+    if (nightMix < 0.5) {
+      for (let mi = 0; mi < 4; mi++) {
+        const driftX = (mi * 11 + Math.floor(time * 2.2 + i * 5)) % Math.max(8, wp.halfW * 2 - 4);
+        const driftY = (mi * 13 + Math.floor(Math.sin(time * 1.3 + mi * 2.1) * 4) + 14) % Math.max(10, wp.len - 8);
+        const slant = Math.round(driftY * wp.slantRatio);
+        h.rect(wp.x - wp.halfW + 2 + driftX + slant, wp.startY + driftY, 1, 1, moteHex);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+function irDrawFixedFeatureShadows(ctx, h, ox, oy, houseTypeId, level, layout, opts) {
+  // Cohesive down-right (+dx, +dy) cool-umber shadows cast by built-in room architecture onto floorboards/rugs!
+  const b = layout.bounds;
+  const night = (opts && opts.nightMix) || 0;
+  const shCol = 'rgba(26, 18, 40, ' + (0.24 + night * 0.06).toFixed(3) + ')';
+  const softCol = 'rgba(28, 20, 42, ' + (0.14 + night * 0.04).toFixed(3) + ')';
+
+  ctx.save();
+  irClipRoomFloorPath(ctx, ox, oy, layout);
+
+  if (houseTypeId === 'stone_library') {
+    // Built-in full-wall north bookcase shadow projecting out onto floorboards
+    h.rgbaRect(-72, b.minY, 148, 5, shCol);
+    h.rgbaRect(-70, b.minY + 5, 148, 4, softCol);
+  } else if (houseTypeId === 'wood_cottage') {
+    // Central stone chimney breast grounding shadow
+    h.rgbaRect(-25, b.minY, 54, 6, shCol);
+    h.rgbaRect(-23, b.minY + 6, 52, 4, softCol);
+  } else if (houseTypeId === 'main_house') {
+    const feats = layout.fixedFeatures || [];
+    for (let i = 0; i < feats.length; i++) {
+      const f = feats[i];
+      if (f.kind === 'stove_counter') {
+        const fx = Math.round(f.x - f.w * 0.5);
+        const fy = Math.round(f.y - 16);
+        h.rgbaRect(fx + 2, fy + 28, f.w + 4, 5, shCol);
+        h.rgbaRect(fx + 5, fy + 33, f.w + 3, 3, softCol);
+        h.rgbaRect(fx + f.w, fy + 6, 5, 25, softCol);
+      }
+    }
+  } else if (houseTypeId === 'tree_house') {
+    const groundY = layout.groundFloorY || 10;
+    const loftY = layout.loftFloorY || -18;
+    // Living oak tree trunk & flared roots rich grounded cast shadow (down-right)
+    irDrawPixelEllipse(h, 102, groundY + 17, 25, 8, softCol);
+    irDrawPixelEllipse(h, 98, groundY + 15, 21, 6, shCol);
+    // Upstairs trunk base shadow on loft floor
+    irDrawPixelEllipse(h, 99, loftY - 3, 20, 6, shCol);
+    // Wooden ladder floor contact shadow at foot
+    h.rgbaRect(-20, groundY + 10, 24, 5, shCol);
+    h.rgbaRect(-17, groundY + 15, 22, 3, softCol);
+    // Support bracket shadow pools on downstairs north floor edge
+    for (let kx = b.minX + 16; kx < b.maxX - 14; kx += 48) {
+      if (kx > -32 && kx < 12) continue;
+      h.rgbaRect(kx + 1, groundY, 9, 6, shCol);
+    }
+  } else if (houseTypeId === 'windmill_tower') {
+    // Curved spiral wooden staircase down-right floor cast shadow
+    h.rgbaRect(-86, -56, 46, 74, softCol);
+    h.rgbaRect(-84, 12, 44, 6, shCol);
+    // Stone east window alcove cast shadow
+    h.rgbaRect(48, -10, 44, 8, shCol);
+    h.rgbaRect(50, -2, 42, 4, softCol);
+  } else if (houseTypeId === 'caravan_wagon') {
+    // Built-in bunk sofa & folding tea counter angled down-right floor cast shadows
+    h.rgbaRect(-90, -32, 76, 5, shCol);
+    h.rgbaRect(-87, -27, 74, 3, softCol);
+    h.rgbaRect(-18, -50, 5, 21, softCol);
+    h.rgbaRect(36, -34, 64, 5, shCol);
+    h.rgbaRect(39, -29, 62, 3, softCol);
+  }
+
+  ctx.restore();
+}
+
+function irEvalFurnitureEnvTint(px, py, def, layout, pools, opts) {
+  const { duskMix = 0, nightMix = 0, rainMix = 0 } = opts;
+  const b = layout.bounds;
+  let winAmt = 0;
+  let warmAmt = 0;
+
+  // 1. Proximity to window sunlit/dusk/moonlit floor pools
+  for (let i = 0; i < pools.winPools.length; i++) {
+    const wp = pools.winPools[i];
+    const dx = (px - wp.cx) / Math.max(12, wp.rx * 1.15);
+    const dy = (py - wp.cy) / Math.max(12, wp.ry * 1.15);
+    const d2 = dx * dx + dy * dy;
+    if (d2 < 1.0) {
+      const f = (1.0 - d2) * (wp.bladeDim || 1.0);
+      if (f > winAmt) winAmt = f;
+    }
+  }
+
+  // 2. Proximity to warm hearth / stove / lamp / star-jar glow pools
+  for (let i = 0; i < pools.warmPools.length; i++) {
+    const lp = pools.warmPools[i];
+    const dx = (px - lp.cx) / Math.max(14, lp.rx * 1.25);
+    const dy = (py - lp.cy) / Math.max(12, lp.ry * 1.35);
+    const d2 = dx * dx + dy * dy;
+    if (d2 < 1.0) {
+      const f = (1.0 - d2) * irClamp(lp.strength * 3.2, 0.25, 1.0);
+      if (f > warmAmt) warmAmt = f;
+    }
+  }
+
+  // 3. Perimeter wall / shady corner depth factor (stronger in corners & tight against walls!)
+  let wallEdge = 0;
+  if (layout.roomShape === 'round' && layout.roundRadius) {
+    const rr = layout.roundRadius;
+    const rn = Math.hypot((px - rr.cx) / Math.max(1, rr.rx), (py - rr.cy) / Math.max(1, rr.ry));
+    wallEdge = irClamp((rn - 0.62) / 0.36, 0, 1);
+  } else {
+    const dLeft = Math.max(0, px - b.minX);
+    const dRight = Math.max(0, b.maxX - px);
+    const dTop = Math.max(0, py - b.minY);
+    const dBot = Math.max(0, b.maxY - py);
+    const nearW = irClamp(1.0 - dLeft / 26, 0, 1);
+    const nearE = irClamp(1.0 - dRight / 30, 0, 1);
+    const nearN = irClamp(1.0 - dTop / 24, 0, 1);
+    const nearS = irClamp(1.0 - dBot / 20, 0, 1);
+    wallEdge = irClamp(Math.max(nearN * 0.72, nearE * 0.78, nearW * 0.58, nearS * 0.48) + (nearN + nearS) * (nearW + nearE) * 0.42, 0, 1);
+  }
+
+  // Shady corner darkening recedes whenever the furniture is bathed in window light or hearth glow!
+  const cornerShade = wallEdge * Math.max(0, 1.0 - winAmt * 0.85 - warmAmt * 0.85) * (def.layer === 'wall' ? 0.5 : 1.0);
+
+  let rMul = 1.0 - cornerShade * 0.115;
+  let gMul = 1.0 - cornerShade * 0.11;
+  let bMul = 1.0 - cornerShade * 0.065; // cool indigo-tinted room shadow!
+  let addR = 0;
+  let addG = 0;
+  let addB = 0;
+
+  // Apply sunlit / golden dusk / cool moonlit window beam modulation
+  if (winAmt > 0.04 && rainMix < 0.75) {
+    const wGain = winAmt * (1.0 - rainMix * 0.5);
+    if (nightMix > 0.42) {
+      rMul += wGain * 0.01;
+      gMul += wGain * 0.045;
+      bMul += wGain * 0.11;
+      addB += wGain * 8;
+    } else if (duskMix > 0.28) {
+      rMul += wGain * 0.105;
+      gMul += wGain * 0.045;
+      bMul -= wGain * 0.025;
+      addR += wGain * 10;
+      addG += wGain * 4;
+    } else {
+      rMul += wGain * 0.075;
+      gMul += wGain * 0.065;
+      bMul += wGain * 0.02;
+      addR += wGain * 6;
+      addG += wGain * 5;
+    }
+  }
+
+  // Apply warm amber firelight / lamp bounce on nearby furniture!
+  if (warmAmt > 0.04) {
+    rMul += warmAmt * 0.095;
+    gMul += warmAmt * 0.042;
+    bMul -= warmAmt * 0.02;
+    addR += warmAmt * 9;
+    addG += warmAmt * 4;
+  }
+
+  return { rMul, gMul, bMul, addR, addG, addB };
 }
 
 // =========================================================================
@@ -492,8 +1022,9 @@ function irDrawStandardRectRoomShell(ctx, h, ox, oy, houseTypeId, level, layout,
     }
   }
 
-  // Back wall via sprites-furniture.js renderWallFloorTheme!
+  // Back wall via sprites-furniture.js renderWallFloorTheme + graduated ceiling/corner AO!
   renderWallFloorTheme(ctx, themes.wallpaperId, Math.round(ox + b.minX), Math.round(oy + topY), roomW, wallH);
+  irDrawWallCeilingAO(h, b.minX, topY, roomW, wallH, opts);
 
   // Exposed ceiling beam + vertical half-timber posts / wainscot dado
   h.rect(b.minX, topY, roomW, 4, themes.trimRamp[4]);
@@ -512,10 +1043,8 @@ function irDrawStandardRectRoomShell(ctx, h, ox, oy, houseTypeId, level, layout,
   // Floor via renderWallFloorTheme!
   renderWallFloorTheme(ctx, themes.floorId, Math.round(ox + b.minX), Math.round(oy + b.minY), roomW, floorH);
 
-  // Soft cool ambient occlusion strips along wall-floor seams
-  h.rgbaRect(b.minX, b.minY, roomW, 5, 'rgba(34, 28, 48, 0.24)');
-  h.rgbaRect(b.minX, b.minY, 5, floorH, 'rgba(34, 28, 48, 0.18)');
-  h.rgbaRect(b.maxX - 5, b.minY, 5, floorH, 'rgba(34, 28, 48, 0.22)');
+  // Graduated Eastward perimeter wall-floor AO, base shade & cozy corner pockets!
+  irDrawRectFloorPerimeterAO(h, b.minX, b.maxX, b.minY, b.maxY, layout.doorway, opts);
 
   // House-specific north wall storytelling features!
   if (houseTypeId === 'stone_library') {
@@ -537,10 +1066,17 @@ function irDrawStandardRectRoomShell(ctx, h, ox, oy, houseTypeId, level, layout,
       }
       h.rect(-70, sy + 10, 140, 2, themes.trimRamp[1]);
     }
-    // Cozy arched-window reading nook carpet on left
-    h.box(-122, -56, 52, 38, '#577090', '#2E3A59');
-    h.box(-118, -52, 44, 30, '#7591AD', '#FAF4E6');
-    h.box(-112, -46, 32, 18, '#577090', '#DFB553');
+    // Cozy woven arched-window reading nook carpet on left (soft sel-out hem + cream side tassels + 1px drop rim!)
+    h.rgbaRect(-121, -18, 52, 1, 'rgba(26, 18, 40, 0.16)');
+    h.rgbaRect(-70, -55, 1, 37, 'rgba(26, 18, 40, 0.14)');
+    h.box(-122, -56, 52, 38, '#556c8a', '#3c4c6b');
+    h.rect(-121, -55, 50, 1, '#6f89a8');
+    h.box(-118, -52, 44, 30, '#6e89a6', '#ece2cf');
+    h.box(-112, -46, 32, 18, '#526987', '#d8b460');
+    for (let fy = -54; fy <= -20; fy += 3) {
+      h.rect(-124, fy, 2, 1, '#ece2cf');
+      h.rect(-70, fy, 2, 1, '#d4c6b2');
+    }
   } else if (houseTypeId === 'wood_cottage') {
     // Stone & brick chimney breast behind central hearth + hanging herb bundles
     h.box(-24, topY + 2, 48, wallH - 2, MATERIAL_RAMPS.stone_field[2], IR_OUT);
@@ -708,13 +1244,9 @@ function irDrawMushroomRoundRoom(ctx, h, ox, oy, layout, themes, opts) {
   ctx.ellipse(Math.round(ox + cx), Math.round(oy + cy), rx - 2, ry - 2, 0, 0, Math.PI * 2);
   ctx.clip();
   renderWallFloorTheme(ctx, themes.floorId, Math.round(ox + cx - rx), Math.round(oy + cy - ry), rx * 2, ry * 2);
-  ctx.strokeStyle = 'rgba(42, 30, 52, 0.28)';
-  ctx.lineWidth = 6;
-  ctx.beginPath();
-  ctx.ellipse(Math.round(ox + cx), Math.round(oy + cy), rx - 2, ry - 2, 0, 0, Math.PI * 2);
-  ctx.stroke();
+  irDrawMushroomFloorPerimeterAO(ctx, h, ox, oy, rr, opts);
   // Cozy warm center circular medallion inlay under central round table
-  ctx.strokeStyle = 'rgba(234, 196, 101, 0.35)';
+  ctx.strokeStyle = 'rgba(234, 196, 101, 0.30)';
   ctx.lineWidth = 2;
   ctx.beginPath();
   ctx.ellipse(Math.round(ox + cx), Math.round(oy + cy + 6), 44, 28, 0, 0, Math.PI * 2);
@@ -789,11 +1321,12 @@ function irDrawTreeHouseTwoFloor(ctx, h, ox, oy, layout, themes, opts) {
 
   // 3. UPPER LEVEL: Sleeping Loft north wall + loft floorboards (topY..loftY)
   renderWallFloorTheme(ctx, themes.wallpaperId, Math.round(ox + b.minX), Math.round(oy + topY), roomW, wallH);
+  irDrawWallCeilingAO(h, b.minX, topY, roomW, wallH, opts);
   h.rect(b.minX, topY, roomW, 4, themes.trimRamp[4]);
   h.rect(b.minX, b.minY - 8, roomW, 8, themes.trimRamp[2]);
   h.rect(b.minX, b.minY - 8, roomW, 2, themes.trimRamp[0]);
   renderWallFloorTheme(ctx, themes.floorId, Math.round(ox + b.minX), Math.round(oy + b.minY), roomW, loftY - b.minY);
-  h.rgbaRect(b.minX, b.minY, roomW, 4, 'rgba(34, 28, 48, 0.22)');
+  irDrawRectFloorPerimeterAO(h, b.minX, b.maxX, b.minY, loftY, null, opts);
 
   // 4. LOWER LEVEL: Downstairs timber wall strip (under loft beam, loftY..groundY) + ground living floor (groundY..b.maxY)
   // Thick exposed loft deck floor joist beam separating 2F & 1F!
@@ -802,7 +1335,8 @@ function irDrawTreeHouseTwoFloor(ctx, h, ox, oy, layout, themes, opts) {
   // Heavy horizontal loft floor edge beam & underside shadow
   h.box(b.minX, loftY, roomW, 8, themes.trimRamp[2], IR_OUT);
   h.rect(b.minX + 1, loftY + 1, roomW - 2, 2, themes.trimRamp[0]);
-  h.rgbaRect(b.minX, loftY + 8, roomW, 5, 'rgba(34, 24, 44, 0.32)');
+  h.rgbaRect(b.minX, loftY + 8, roomW, 6, 'rgba(28, 18, 38, 0.36)');
+  h.rgbaRect(b.minX, loftY + 14, roomW, 4, 'rgba(30, 22, 42, 0.16)');
   // Exposed timber support brackets under loft deck
   for (let kx = b.minX + 16; kx < b.maxX - 14; kx += 48) {
     if (kx > -32 && kx < 12) continue; // clear ladder bay!
@@ -816,9 +1350,9 @@ function irDrawTreeHouseTwoFloor(ctx, h, ox, oy, layout, themes, opts) {
     h.rect(fx, loftY + 9, 1, 1, '#FFF9D6');
   }
 
-  // Downstairs living floor
+  // Downstairs living floor with deep loft-overhang wall-floor AO & cozy corner shading!
   renderWallFloorTheme(ctx, themes.floorId, Math.round(ox + b.minX), Math.round(oy + groundY), roomW, b.maxY - groundY);
-  h.rgbaRect(b.minX, groundY, roomW, 5, 'rgba(34, 28, 48, 0.24)');
+  irDrawRectFloorPerimeterAO(h, b.minX, b.maxX, groundY, b.maxY, layout.doorway, Object.assign({}, opts, { isLoftOverhang: true }));
 
   // 5. Gnarled living oak tree trunk pillar rising right through the house (x = 96) with spreading boughs!
   const trX = 83;
@@ -924,6 +1458,7 @@ function irDrawWindmillTowerRoom(ctx, h, ox, oy, layout, themes, opts) {
 
   // North wall (upper plaster + timber truss) & stone-and-timber tower floor
   renderWallFloorTheme(ctx, themes.wallpaperId, Math.round(ox + b.minX), Math.round(oy + topY), roomW, wallH);
+  irDrawWallCeilingAO(h, b.minX, topY, roomW, wallH, opts);
   // Heavy windmill ceiling truss cross-beams
   h.rect(b.minX, topY, roomW, 5, themes.trimRamp[4]);
   h.rect(b.minX, topY + 1, roomW, 2, themes.trimRamp[2]);
@@ -953,11 +1488,9 @@ function irDrawWindmillTowerRoom(ctx, h, ox, oy, layout, themes, opts) {
     }
   }
 
-  // Floorboards / cobblestone floor
+  // Floorboards / cobblestone floor + graduated Eastward tower perimeter AO
   renderWallFloorTheme(ctx, themes.floorId, Math.round(ox + b.minX), Math.round(oy + b.minY), roomW, floorH);
-  h.rgbaRect(b.minX, b.minY, roomW, 5, 'rgba(34, 28, 48, 0.24)');
-  h.rgbaRect(b.minX, b.minY, 5, floorH, 'rgba(34, 28, 48, 0.18)');
-  h.rgbaRect(b.maxX - 5, b.minY, 5, floorH, 'rgba(34, 28, 48, 0.22)');
+  irDrawRectFloorPerimeterAO(h, b.minX, b.maxX, b.minY, b.maxY, layout.doorway, opts);
 
   // Built-in Curved Spiral Wooden Staircase along west tower wall (-90..-46, -64..+14)!
   const stCx = -68;
@@ -1089,9 +1622,9 @@ function irDrawCaravanWagonRoom(ctx, h, ox, oy, layout, themes, opts) {
   h.rect(b.minX, b.minY - 8, roomW, 2, themes.trimRamp[0]);
   h.rect(b.minX, b.minY - 1, roomW, 1, IR_OUT);
 
-  // 4. Compact Cozy Wagon Floor
+  // 4. Compact Cozy Wagon Floor + Graduated Perimeter Wall-Floor AO
   renderWallFloorTheme(ctx, themes.floorId, Math.round(ox + b.minX), Math.round(oy + b.minY), roomW, floorH);
-  h.rgbaRect(b.minX, b.minY, roomW, 4, 'rgba(34, 28, 48, 0.24)');
+  irDrawRectFloorPerimeterAO(h, b.minX, b.maxX, b.minY, b.maxY, layout.doorway, opts);
 
   // 5. Coach Windows
   const windows = layout.windows || [];
@@ -1386,11 +1919,13 @@ export function renderHouseInteriorScene(ctx, fillDepthRectFn, sceneParams) {
     pushLight(46, (layout.loftFloorY || -18) + 12, 56, [1.0, 0.80, 0.44], warmAmt, 5.2);
   }
 
+  const allPlacedEntries = [];
   for (let i = 0; i < placed.length; i++) {
     const pf = placed[i];
     const def = FURNITURE_CATALOG[pf.itemId];
     if (!def) continue;
     const stateOpts = buildLiveStateOpts(pf, def);
+    allPlacedEntries.push({ pf, def, stateOpts, idx: i });
 
     // Emit dynamic point light if furniture has lightSource & is lit!
     if (def.lightSource && stateOpts.lit !== false) {
@@ -1415,8 +1950,10 @@ export function renderHouseInteriorScene(ctx, fillDepthRectFn, sceneParams) {
       wallItems.push({ pf, def, stateOpts, idx: i });
     } else {
       // Lift tabletop items cleanly in front of supporting tables/desks so they NEVER vanish behind desks!
-      // And nudge seat furniture slightly behind seated residents so sitting characters rest ON TOP of cushions!
+      // Track `isSupportedTabletop` so supported tabletop props cast miniature shadows onto the desk surface,
+      // while ground-placed tabletop items (like floor star_jar) cast cohesive floor shadows in Pass A!
       let sortY = pf.y;
+      let isSupportedTabletop = false;
       if (def.isSeatFurniture) {
         sortY = pf.y - 6.5;
       } else if (def.layer === 'tabletop') {
@@ -1425,51 +1962,99 @@ export function renderHouseInteriorScene(ctx, fillDepthRectFn, sceneParams) {
           const sw = (sup.def.footprint && sup.def.footprint.w) || 28;
           if (Math.abs(pf.x - sup.pf.x) <= sw * 0.5 + 10 && pf.y >= sup.pf.y - 28 && pf.y <= sup.pf.y + 4) {
             sortY = Math.max(sortY, sup.pf.y + 0.6);
+            isSupportedTabletop = true;
+          }
+        }
+        // Also detect built-in caravan folding counter / main_house stove counter support!
+        const feats = layout.fixedFeatures || [];
+        for (let fi = 0; fi < feats.length; fi++) {
+          const f = feats[fi];
+          if ((f.kind === 'fold_counter' || f.kind === 'stove_counter') &&
+              Math.abs(pf.x - f.x) <= (f.w || 48) * 0.5 + 8 &&
+              pf.y >= f.y - 20 && pf.y <= f.y + 8) {
+            isSupportedTabletop = true;
           }
         }
       }
-      solidEntries.push({ kind: 'furniture', y: sortY, pf, def, stateOpts, idx: i });
+      solidEntries.push({ kind: 'furniture', y: sortY, pf, def, stateOpts, idx: i, isSupportedTabletop });
     }
   }
 
-  // 4. Draw Floor-Layer Furniture (rugs, floor cushions, mats)
-  for (let i = 0; i < floorItems.length; i++) {
-    const it = floorItems[i];
-    renderFurnitureSprite(ctx, drawDepth, it.pf.itemId, ox + it.pf.x, oy + it.pf.y, '1.0', it.stateOpts);
-  }
-
-  // 5. Draw Wall-Layer Furniture (photo wall, paintings, wind chimes)
-  for (let i = 0; i < wallItems.length; i++) {
-    const it = wallItems[i];
-    renderFurnitureSprite(ctx, drawDepth, it.pf.itemId, ox + it.pf.x, oy + it.pf.y, '1.0', it.stateOpts);
-  }
-
-  // 6. Slanted Window Sunbeams / Moonbeams over floor & rugs (with passing windmill blade shadow!)
+  // Compute all Eastward indoor floor light pools (windows + lit hearths/stoves/lamps/star-jar/fairy-lights)!
   const wmPhase = layout.roomShape === 'tall_narrow'
     ? (Number.isFinite(p.windmillAngle) ? p.windmillAngle : time * 0.65)
     : null;
-  irDrawWindowSunbeams(ctx, h, ox, oy, layout, {
-    time, duskMix, nightMix, rainMix, windmillShadowPhase: wmPhase
-  });
+  const lightOpts = { time, duskMix, nightMix, rainMix, windmillShadowPhase: wmPhase };
+  const indoorPools = irCollectIndoorLightPools(layout, houseTypeId, level, allPlacedEntries, lightOpts);
 
-  // 7. Optional Furniture Placement Grid Overlay (under solid furniture & residents)
+  // 4. Draw Flat Floor Textiles (rugs, mats) first so window light pools & furniture shadows fall naturally OVER them!
+  const flatFloorItems = [];
+  const plumpFloorItems = [];
+  for (let i = 0; i < floorItems.length; i++) {
+    const it = floorItems[i];
+    if (it.pf.itemId === 'rug_woven' || it.pf.itemId === 'picnic_mat') {
+      flatFloorItems.push(it);
+    } else {
+      plumpFloorItems.push(it);
+    }
+  }
+  for (let i = 0; i < flatFloorItems.length; i++) {
+    const it = flatFloorItems[i];
+    const envTint = irEvalFurnitureEnvTint(it.pf.x, it.pf.y, it.def, layout, indoorPools, lightOpts);
+    renderFurnitureSprite(ctx, drawDepth, it.pf.itemId, ox + it.pf.x, oy + it.pf.y, '1.0',
+      Object.assign({}, it.stateOpts, { drawShadow: true, blendShadow: true, envTint }));
+  }
+
+  // 5. Cast Sunlit / Golden-Dusk / Moonlit Window Floor Pools & Warm Hearth/Lamp Glow Pools onto floorboards & rugs!
+  irDrawFloorLightPools(ctx, h, ox, oy, layout, indoorPools, lightOpts);
+
+  // 6. Draw Wall-Layer Furniture (photo wall, paintings) with crisp 2px wall frame drop shadows + subtle wall envTint!
+  for (let i = 0; i < wallItems.length; i++) {
+    const it = wallItems[i];
+    const envTint = irEvalFurnitureEnvTint(it.pf.x, it.pf.y, it.def, layout, indoorPools, lightOpts);
+    renderFurnitureSprite(ctx, drawDepth, it.pf.itemId, ox + it.pf.x, oy + it.pf.y, '1.0',
+      Object.assign({}, it.stateOpts, { drawShadow: true, blendShadow: true, envTint }));
+  }
+
+  // 7. Optional Furniture Placement Grid Overlay (under floor shadows & solid furniture)
   if (p.placementPreview && p.placementPreview.gridVisible) {
     irDrawPlacementOverlay(ctx, drawDepth, h, ox, oy, layout, {
       gridVisible: true
     });
   }
 
-  // 8. Soft floor warm glow pool under any lit fireplace
+  // 8. PASS A — UNIFIED INDOOR FLOOR CAST-SHADOW PASS (fixed architecture + plump cushions + ground-standing furniture!)
+  //    Shadows fall cohesively onto floorboards & rugs BEFORE Y-sorting so they never overlap neighboring legs or residents!
+  irDrawFixedFeatureShadows(ctx, h, ox, oy, houseTypeId, level, layout, lightOpts);
+  ctx.save();
+  irClipRoomFloorPath(ctx, ox, oy, layout);
+  const baseShadowScale = 1.0 - rainMix * 0.16 + duskMix * 0.08 + nightMix * 0.12;
+  for (let i = 0; i < plumpFloorItems.length; i++) {
+    const it = plumpFloorItems[i];
+    renderFurnitureSprite(ctx, drawDepth, it.pf.itemId, ox + it.pf.x, oy + it.pf.y, '1.0', {
+      shadowPass: true, blendShadow: true, shadowAlphaScale: baseShadowScale
+    });
+  }
   for (let i = 0; i < solidEntries.length; i++) {
     const e = solidEntries[i];
-    if (e.pf.itemId === 'fireplace_brick' && e.stateOpts.lit !== false) {
-      const flick = 0.16 + 0.04 * Math.sin(time * 10.5);
-      h.rgbaRect(e.pf.x - 28, e.pf.y - 4, 56, 26, 'rgba(255, 162, 62, ' + flick.toFixed(3) + ')');
-      h.rgbaRect(e.pf.x - 16, e.pf.y, 32, 14, 'rgba(255, 212, 108, ' + (flick * 0.7).toFixed(3) + ')');
-    }
+    // Supported tabletop items cast a miniature shadow onto their desk/table in Pass B instead of onto the floor!
+    if (e.isSupportedTabletop) continue;
+    renderFurnitureSprite(ctx, drawDepth, e.pf.itemId, ox + e.pf.x, oy + e.pf.y, '1.0', {
+      shadowPass: true, blendShadow: true, shadowAlphaScale: baseShadowScale
+    });
+  }
+  ctx.restore();
+
+  // Draw plump floor cushions & cat beds after floor shadows & before standing furniture/residents!
+  for (let i = 0; i < plumpFloorItems.length; i++) {
+    const it = plumpFloorItems[i];
+    const envTint = irEvalFurnitureEnvTint(it.pf.x, it.pf.y, it.def, layout, indoorPools, lightOpts);
+    renderFurnitureSprite(ctx, drawDepth, it.pf.itemId, ox + it.pf.x, oy + it.pf.y, '1.0',
+      Object.assign({}, it.stateOpts, { drawShadow: false, envTint }));
   }
 
-  // 9. Combine Solid/Tabletop Furniture + Treehouse Loft Railings + Residents for Strict Back-to-Front Y-Sort!
+  // 9. PASS B — Strict Back-to-Front Y-Sort of Solid/Tabletop Furniture + Treehouse Loft Railings + Residents
+  //    Every sprite receives positional environmental light tinting (warm in window/hearth pools, cool-shaded in corners)!
   const yList = solidEntries.slice();
   if (layout.roomShape === 'two_floor') {
     yList.push({ kind: 'loft_railing', y: (layout.loftFloorY || -18) + 2 });
@@ -1486,13 +2071,14 @@ export function renderHouseInteriorScene(ctx, fillDepthRectFn, sceneParams) {
     if (node.kind === 'loft_railing') {
       irDrawTreeHouseLoftRailings(h, layout, themes);
     } else if (node.kind === 'furniture') {
-      // Subtle grounded contact shadow beneath solid furniture (never under tabletop props!)
-      if (node.def.layer === 'solid' && node.def.footprint) {
-        const sw = Math.round(node.def.footprint.w * 0.9);
-        const sh = Math.max(4, Math.round(node.def.footprint.h * 0.42));
-        h.rgbaRect(node.pf.x - sw * 0.5, node.pf.y - sh + 2, sw, sh, 'rgba(26, 18, 28, 0.24)');
-      }
-      renderFurnitureSprite(ctx, drawDepth, node.pf.itemId, ox + node.pf.x, oy + node.pf.y, '1.0', node.stateOpts);
+      const envTint = irEvalFurnitureEnvTint(node.pf.x, node.pf.y, node.def, layout, indoorPools, lightOpts);
+      const drawOpts = Object.assign({}, node.stateOpts, {
+        drawShadow: Boolean(node.isSupportedTabletop),
+        blendShadow: true,
+        shadowAlphaScale: baseShadowScale * 0.85,
+        envTint
+      });
+      renderFurnitureSprite(ctx, drawDepth, node.pf.itemId, ox + node.pf.x, oy + node.pf.y, '1.0', drawOpts);
       // Optional crisp selection frame when decorating/moving furniture
       if (p.selectedFurnitureId && (node.pf.id === p.selectedFurnitureId)) {
         const fw = (node.def.footprint && node.def.footprint.w) || 20;
@@ -1505,7 +2091,10 @@ export function renderHouseInteriorScene(ctx, fillDepthRectFn, sceneParams) {
     }
   }
 
-  // 10. Subtle Cozy Dusk / Moonlit Night Indoor Atmosphere Wash (clipped neatly inside room interior!)
+  // 10. Delicate sunlit dust-mote air shafts softly unifying tall props & residents inside window beams!
+  irDrawWindowAirShafts(ctx, h, ox, oy, layout, indoorPools, lightOpts);
+
+  // 11. Subtle Cozy Dusk / Moonlit Night Indoor Atmosphere Wash (clipped neatly inside room interior!)
   if (nightMix > 0.12 || duskMix > 0.25) {
     const b = layout.bounds;
     const wh = layout.wallHeight || 54;
@@ -1521,16 +2110,16 @@ export function renderHouseInteriorScene(ctx, fillDepthRectFn, sceneParams) {
       ctx.clip();
     }
     if (nightMix > 0.12) {
-      ctx.fillStyle = 'rgba(24, 34, 66, ' + (nightMix * 0.26).toFixed(3) + ')';
+      ctx.fillStyle = 'rgba(22, 32, 64, ' + (nightMix * 0.24).toFixed(3) + ')';
       ctx.fillRect(0, 0, viewW, viewH);
     } else if (duskMix > 0.25) {
-      ctx.fillStyle = 'rgba(232, 138, 72, ' + ((duskMix - 0.25) * 0.12).toFixed(3) + ')';
+      ctx.fillStyle = 'rgba(232, 138, 72, ' + ((duskMix - 0.25) * 0.11).toFixed(3) + ')';
       ctx.fillRect(0, 0, viewW, viewH);
     }
     ctx.restore();
   }
 
-  // 11. Placement hover ghost drawn cleanly on top so the player always sees placement feedback!
+  // 12. Placement hover ghost drawn cleanly on top so the player always sees placement feedback!
   if (p.placementPreview && (p.placementPreview.hoverTile || Number.isFinite(p.placementPreview.hoverWorldX))) {
     irDrawPlacementOverlay(ctx, drawDepth, h, ox, oy, layout, Object.assign({}, p.placementPreview, { gridVisible: false }));
   }

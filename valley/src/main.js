@@ -35,6 +35,7 @@ import {
   HOUSE_TYPES,
   RESIDENT_PRESETS,
   ISLAND_LOTS,
+  ISLAND_TOWN_SCENERY,
   ISLAND_SURFACE_ZONES,
   ISLAND_TREES_LAYOUT,
   getHouseIndoorLayout,
@@ -137,6 +138,12 @@ export function bootMeadowDemo() {
       const entCtx = entCanvas.getContext('2d', { willReadFrequently: false });
       entCtx.imageSmoothingEnabled = false;
 
+      // Dedicated Pass-0 outdoor shadow compositor canvas (composited once onto entCtx at globalAlpha <= 0.33 so
+      // overlapping building/tree/furniture/resident shadows deepen naturally with ZERO lighter halo rings & NEVER exceed 0.40!)
+      const shadowCanvas = document.createElement('canvas');
+      const shadowCtx = shadowCanvas.getContext('2d', { willReadFrequently: false });
+      shadowCtx.imageSmoothingEnabled = false;
+
       const entityTex = gl.createTexture();
       gl.activeTexture(gl.TEXTURE1);
       gl.bindTexture(gl.TEXTURE_2D, entityTex);
@@ -175,6 +182,9 @@ export function bootMeadowDemo() {
         entCanvas.width = lowW;
         entCanvas.height = lowH;
         entCtx.imageSmoothingEnabled = false;
+        shadowCanvas.width = lowW;
+        shadowCanvas.height = lowH;
+        shadowCtx.imageSmoothingEnabled = false;
         gl.viewport(0, 0, lowW, lowH);
         if (hd2d) hd2d.resize(lowW, lowH);
       }
@@ -252,16 +262,16 @@ export function bootMeadowDemo() {
         return url;
       }
 
-      // Wildflower foraging spots scattered around sunny meadow paths
+      // Wildflower foraging spots scattered across the lush west/east/north meadow grass sea (tile == 0!)
       const meadowWildflowers = [
-        { id: 'wf_0', itemId: 'flower_daisy',          wx: -112, wy: -8,   pickedUntil: 0 },
-        { id: 'wf_1', itemId: 'flower_clover',         wx: -74,  wy: 88,   pickedUntil: 0 },
-        { id: 'wf_2', itemId: 'flower_lavender',       wx: 138,  wy: -44,  pickedUntil: 0 },
-        { id: 'wf_3', itemId: 'flower_sunflower',      wx: 162,  wy: 52,   pickedUntil: 0 },
-        { id: 'wf_4', itemId: 'flower_tulip',          wx: -158, wy: 74,   pickedUntil: 0 },
-        { id: 'wf_5', itemId: 'flower_bluebell',       wx: 86,   wy: 112,  pickedUntil: 0 },
-        { id: 'wf_6', itemId: 'flower_rose',           wx: -16,  wy: -102, pickedUntil: 0 },
-        { id: 'wf_7', itemId: 'flower_chamomile_wild', wx: 118,  wy: 14,   pickedUntil: 0 }
+        { id: 'wf_0', itemId: 'flower_daisy',          wx: -412, wy: 24,   pickedUntil: 0 },
+        { id: 'wf_1', itemId: 'flower_clover',         wx: -396, wy: 128,  pickedUntil: 0 },
+        { id: 'wf_2', itemId: 'flower_lavender',       wx: 404,  wy: 22,   pickedUntil: 0 },
+        { id: 'wf_3', itemId: 'flower_sunflower',      wx: 392,  wy: 132,  pickedUntil: 0 },
+        { id: 'wf_4', itemId: 'flower_tulip',          wx: -582, wy: 76,   pickedUntil: 0 },
+        { id: 'wf_5', itemId: 'flower_bluebell',       wx: 576,  wy: 74,   pickedUntil: 0 },
+        { id: 'wf_6', itemId: 'flower_rose',           wx: -352, wy: -348, pickedUntil: 0 },
+        { id: 'wf_7', itemId: 'flower_chamomile_wild', wx: 348,  wy: -348, pickedUntil: 0 }
       ];
 
       // Determine startup preset & title screen visibility from URL / localStorage
@@ -316,10 +326,10 @@ export function bootMeadowDemo() {
         const spec = charRegistry.get(gpRes.id);
         const startX = (gpRes.arrivalState === 'dock_walking')
           ? ISLAND_LOTS.harbor_dock.arrivalSpawnWx
-          : (idx === 0 ? -18 : (idx === 1 ? 36 : (idx === 2 ? -64 : 84)));
+          : (idx === 0 ? -32 : (idx === 1 ? 42 : (idx === 2 ? -108 : 108)));
         const startY = (gpRes.arrivalState === 'dock_walking')
           ? ISLAND_LOTS.harbor_dock.arrivalSpawnWy
-          : (idx === 0 ? 12 : (idx === 1 ? 22 : (idx === 2 ? 42 : 44)));
+          : (idx === 0 ? 34 : (idx === 1 ? 42 : (idx === 2 ? 108 : 114)));
 
         const actor = {
           charId: gpRes.id,
@@ -594,6 +604,19 @@ export function bootMeadowDemo() {
               }
               if (b.houseType === 'windmill_tower' && d2 < 140.0) {
                 breeze = Math.min(1.0, breeze + Math.max(0.0, 1.0 - Math.sqrt(d2) / 12.0) * 0.85);
+              }
+            }
+
+            for (let i = 0; i < ISLAND_TOWN_SCENERY.length; i++) {
+              const scItem = ISLAND_TOWN_SCENERY[i];
+              if (scItem.spriteId !== 'utility_lantern_pole') continue;
+              const dx = (wx - (scItem.wx + 12)) / TILE_PX;
+              const dy = (wy - (scItem.wy - 96)) / TILE_PX;
+              const d2 = dx * dx + dy * dy;
+              if (d2 < 48.0) {
+                const rNorm = Math.sqrt(d2) / 6.9;
+                const att = Math.max(0.0, (1.0 - rNorm) / (1.0 + 2.2 * rNorm * rNorm));
+                warm = Math.min(1.0, warm + att * 0.78);
               }
             }
 
@@ -1286,13 +1309,49 @@ export function bootMeadowDemo() {
           }
         }
 
-        // 4) South Shoreline Water Boundary (leaving Harbor Dock pier open!)
+        // 4) Eastward Town Scenery Connectors (Retaining Walls, Waterfront Railings, Alley Fences, Utility Poles)
+        // Walkable stone stairs (isStairs / walkable) intentionally leave wide open gaps for smooth A* pathfinding!
+        for (let i = 0; i < ISLAND_TOWN_SCENERY.length; i++) {
+          const scItem = ISLAND_TOWN_SCENERY[i];
+          if (!scItem.solid || scItem.walkable) continue;
+          const sp = HOUSE_SPRITES[scItem.spriteId];
+          const fp = sp && sp.footprint;
+          if (scItem.spriteId === 'terrace_wall_stone' || scItem.spriteId === 'terrace_wall_corner_l' || scItem.spriteId === 'terrace_wall_corner_r') {
+            const hw = Math.round(((sp && sp.w) || 72) * 0.5) * sc;
+            boxes.push({
+              minX: scItem.wx - hw,
+              maxX: scItem.wx + hw,
+              minY: scItem.wy - 46 * sc,
+              maxY: scItem.wy - 2 * sc,
+              treeRef: null
+            });
+          } else if (scItem.spriteId === 'waterfront_railing') {
+            const hw = Math.round(((sp && sp.w) || 72) * 0.5) * sc;
+            boxes.push({
+              minX: scItem.wx - hw,
+              maxX: scItem.wx + hw,
+              minY: scItem.wy - 30 * sc,
+              maxY: scItem.wy + 4 * sc,
+              treeRef: null
+            });
+          } else if (fp) {
+            boxes.push({
+              minX: scItem.wx + fp.offsetX * sc,
+              maxX: scItem.wx + (fp.offsetX + fp.w) * sc,
+              minY: scItem.wy + fp.offsetY * sc,
+              maxY: scItem.wy + (fp.offsetY + fp.h) * sc - 1,
+              treeRef: null
+            });
+          }
+        }
+
+        // 5) South Shoreline Water Boundary (tile == 4 starts at c + 11, leaving wide Harbor Dock pier open!)
         const c = HOME_GRID / 2;
-        const waterTopY = -HOME_HALF_PX + (c + 9) * TILE_PX + 2;
+        const waterTopY = -HOME_HALF_PX + (c + 11) * TILE_PX + 2;
         const dockX = ISLAND_LOTS.harbor_dock.wx;
-        boxes.push({ minX: -HOME_HALF_PX, maxX: dockX - 38, minY: waterTopY, maxY: waterTopY + 180, treeRef: null });
-        boxes.push({ minX: dockX + 38, maxX: HOME_HALF_PX, minY: waterTopY, maxY: waterTopY + 180, treeRef: null });
-        boxes.push({ minX: dockX - 42, maxX: dockX + 42, minY: waterTopY + 28, maxY: waterTopY + 180, treeRef: null });
+        boxes.push({ minX: -HOME_HALF_PX, maxX: dockX - 88, minY: waterTopY, maxY: waterTopY + 260, treeRef: null });
+        boxes.push({ minX: dockX + 88, maxX: HOME_HALF_PX, minY: waterTopY, maxY: waterTopY + 260, treeRef: null });
+        boxes.push({ minX: dockX - 92, maxX: dockX + 92, minY: waterTopY + 56, maxY: waterTopY + 260, treeRef: null });
 
         return boxes;
       }
@@ -1690,7 +1749,7 @@ export function bootMeadowDemo() {
       }
 
       window.addEventListener('keydown', (e) => {
-        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA')) return;
+        if (e.target && (e.target.tagName === 'INPUT' || e.target.tagName === 'SELECT' || e.target.tagName === 'TEXTAREA' || e.target.isContentEditable)) return;
         AudioSys.unlock();
 
         if (e.code === 'Tab') {
@@ -1702,6 +1761,17 @@ export function bootMeadowDemo() {
           e.preventDefault();
           if (state.sceneMode === 'indoor') requestExitHouse();
           else requestEnterHouse(null);
+          return;
+        }
+        if (e.code === 'KeyB' || e.code === 'KeyI') {
+          e.preventDefault();
+          if (hud && typeof hud.toggleBackpackModal === 'function') {
+            AudioSys.playPageTurn();
+            hud.toggleBackpackModal(player ? player.charId : null, 'pocket');
+          } else if (hud && typeof hud.openBackpackModal === 'function') {
+            AudioSys.playPageTurn();
+            hud.openBackpackModal(player ? player.charId : null, 'pocket');
+          }
           return;
         }
         if (e.code === 'Escape') {
@@ -1797,13 +1867,29 @@ export function bootMeadowDemo() {
         // Interactive click-to-place furniture (indoors & outdoors!)
         if (state.placementMode.active && state.placementMode.itemId) {
           const spaceId = state.sceneMode === 'indoor' ? state.activeSpaceId : 'outdoor';
-          const placed = gameplay.placeFurniture(spaceId, state.placementMode.itemId, pointer.worldX, pointer.worldY);
+          const gpCur = gameplay.getState();
+          const placeRid = state.placementMode.residentId || (player ? player.charId : null);
+          const placeRes = gpCur && gpCur.residents && gpCur.residents.find((r) => r.id === placeRid);
+          const hasInPocketFurn = Boolean(
+            placeRes && placeRes.pocketGrid && Array.isArray(placeRes.pocketGrid.items) &&
+            placeRes.pocketGrid.items.some((it) => it.kind === 'furniture' && it.itemId === state.placementMode.itemId)
+          );
+          const shouldConsume = Boolean(
+            state.placementMode.consumeFromStorage ||
+            (gpCur && gpCur.furnitureStorage && gpCur.furnitureStorage[state.placementMode.itemId] > 0) ||
+            (state.placementMode.sourceContainer && hasInPocketFurn)
+          );
+          const placed = gameplay.placeFurniture(spaceId, state.placementMode.itemId, pointer.worldX, pointer.worldY, {
+            consumeFromStorage: shouldConsume,
+            residentId: placeRid
+          });
           if (placed.ok) {
             AudioSys.playBuildTap('struct');
             spawnPetalBurst(placed.furniture.x, placed.furniture.y - 6, 10, 0.72, ['#f8d56b', '#fff5bd', '#9ec868']);
             if (state.sceneMode === 'outdoor') rebuildHomesteadTexture();
             if (placed.critique && hud) hud.showToast(placed.critique.text);
             state.placementMode = { active: false, itemId: null };
+            gameplay.save();
             refreshHud();
           } else if (hud) {
             hud.showToast(placed.error || '这里暂时摆不下哦');
@@ -1860,6 +1946,16 @@ export function bootMeadowDemo() {
               state.indoorTeaSteam = 2.6;
               AudioSys.playKettleSteam();
               spawnPetalBurst(hit.x, hit.y - 12, 8, 0.45, ['#fffbf0', '#f8d56b']);
+              if (hud && typeof hud.openBackpackModal === 'function') {
+                hud.openBackpackModal(player ? player.charId : null, 'craft');
+              }
+              return;
+            }
+            if (hit.itemId === 'chest_treasure') {
+              AudioSys.playPageTurn();
+              if (hud && typeof hud.openBackpackModal === 'function') {
+                hud.openBackpackModal(player ? player.charId : null, 'storage');
+              }
               return;
             }
             if (hit.itemId === 'music_box') {
@@ -1914,13 +2010,13 @@ export function bootMeadowDemo() {
 
         // 2) Click Island Shop / Mailbox / Observatory landmarks
         const shopLot = ISLAND_LOTS.shop_stall;
-        if (Math.abs(pointer.worldX - shopLot.wx) <= 46 && pointer.worldY >= shopLot.wy - 72 && pointer.worldY <= shopLot.wy + 10) {
+        if (Math.abs(pointer.worldX - shopLot.wx) <= 84 && pointer.worldY >= shopLot.wy - 146 && pointer.worldY <= shopLot.wy + 10) {
           AudioSys.playPageTurn();
           if (hud) hud.openShopModal();
           return;
         }
         const mailLot = ISLAND_LOTS.mailbox_board;
-        if (Math.abs(pointer.worldX - mailLot.wx) <= 36 && pointer.worldY >= mailLot.wy - 56 && pointer.worldY <= mailLot.wy + 10) {
+        if (Math.abs(pointer.worldX - mailLot.wx) <= 56 && pointer.worldY >= mailLot.wy - 82 && pointer.worldY <= mailLot.wy + 10) {
           AudioSys.playPageTurn();
           if (hud) hud.openMailboxModal();
           return;
@@ -2604,6 +2700,19 @@ export function bootMeadowDemo() {
 
           advanceResidentSprings(actor, isPlayerActor, isPlayerActor && isDashing);
           if (state.sceneMode === 'outdoor') {
+            // Subtle rhythmic stair-step elevation feel when ascending/descending Eastward stone stairs
+            let onStairs = false;
+            for (let si = 0; si < ISLAND_TOWN_SCENERY.length; si++) {
+              const st = ISLAND_TOWN_SCENERY[si];
+              if (!st.isStairs) continue;
+              if (Math.abs(actor.x - st.wx) <= 46 && actor.y >= st.wy - 68 && actor.y <= st.wy) {
+                onStairs = true;
+                break;
+              }
+            }
+            if (onStairs && Math.abs(actor.vy) > 6 && actor.z < 0.5) {
+              actor.z = Math.abs(Math.sin(actor.y * 0.48)) * 1.45;
+            }
             const sp = Math.hypot(actor.vx, actor.vy);
             stampField(actor.x, actor.y, sp > 5 ? 18 : 13, sp > 5 ? 0.52 : 0.2, 0.85, sp > 1 ? actor.vx / sp : 0, sp > 1 ? actor.vy / sp : 0);
           }
@@ -2662,6 +2771,32 @@ export function bootMeadowDemo() {
                 c.y += c.vy * dt;
                 c.hopPhase += dt * (c.kind === 2 ? 8 : 11);
               }
+            }
+          }
+
+          // Cozy chimney smoke wisps rising from houses with chimneys (main house, cottages, library, mushroom, caravan)
+          const smokeBuildings = buildOutdoorBuildingsList();
+          const scSm = Math.max(1, Math.round(CONFIG.structScale || 1));
+          for (let bi = 0; bi < smokeBuildings.length; bi++) {
+            const b = smokeBuildings[bi];
+            const sp = HOUSE_SPRITES[b.spriteId];
+            if (!sp || !sp.chimney) continue;
+            if (particles.length < 76 && Math.random() < dt * (0.42 + currentNightMix * 0.45)) {
+              const chX = b.wx - Math.floor(sp.w * 0.5) * scSm + sp.chimney.x * scSm;
+              const chZ = (sp.h - sp.chimney.y) * scSm;
+              particles.push({
+                x: chX + (Math.random() - 0.5) * 3,
+                y: b.wy - 4,
+                z: chZ,
+                vx: 5 + CONFIG.windStrength * 12 + (Math.random() - 0.5) * 3,
+                vy: -1.5,
+                vz: 11 + Math.random() * 4,
+                gravity: -2.2,
+                life: 0,
+                maxLife: 2.1 + Math.random() * 0.7,
+                color: currentNightMix > 0.45 ? 'rgba(218, 224, 240, 0.55)' : 'rgba(250, 244, 230, 0.65)',
+                size: Math.random() < 0.5 ? 2 : 3
+              });
             }
           }
 
@@ -2837,11 +2972,28 @@ export function bootMeadowDemo() {
           const scSh = Math.max(1, Math.round(CONFIG.structScale || 1));
           const scChSh = Math.max(1, Math.round(CONFIG.charScale || 1));
 
-          // Pass 0: Soft Ground Contact Shadows (using drawSoftTreeShadow — ZERO boxy rectangles!)
+          // Pass 0: Unified Zero-Halo Ground Shadow Compositor on shadowCanvas (composited once at alpha <= 0.33 < 0.40!)
+          // Ensures overlapping architectural cast shadows, tree canopies, furniture & residents deepen smoothly
+          // without ever punching lighter halo rings or crossing the 0.40 solid-entity alpha boundary!
+          shadowCtx.clearRect(0, 0, lowW, lowH);
           outdoorShadowPass = true;
           for (let i = 0; i < buildings.length; i++) {
             const b = buildings[i];
-            renderHouseSprite(entCtx, fillDepthRect, b.spriteId, b.wx - camPixX, b.wy - camPixY, '1.0', { shadowPass: true, scale: scSh });
+            renderHouseSprite(shadowCtx, fillDepthRect, b.spriteId, b.wx - camPixX, b.wy - camPixY, '1.0', {
+              shadowPass: true,
+              blendShadow: true,
+              alphaScale: 2.6,
+              scale: scSh
+            });
+          }
+          for (let i = 0; i < ISLAND_TOWN_SCENERY.length; i++) {
+            const scItem = ISLAND_TOWN_SCENERY[i];
+            renderHouseSprite(shadowCtx, fillDepthRect, scItem.spriteId, scItem.wx - camPixX, scItem.wy - camPixY, '1.0', {
+              shadowPass: true,
+              blendShadow: true,
+              alphaScale: 2.5,
+              scale: scSh
+            });
           }
           for (let i = 0; i < state.structures.length; i++) {
             const s = state.structures[i];
@@ -2850,7 +3002,14 @@ export function bootMeadowDemo() {
             const fy = -HOME_HALF_PX + (s.ty + s.h) * TILE_PX - 3;
             const rx = s.type === 'tree' ? 38 : (s.type === 'apple' ? 28 : 22);
             const ry = s.type === 'tree' ? 12 : 9;
-            drawSoftTreeShadow(entCtx, pos.wx - camPixX, fy - 4 - camPixY, rx, ry, { scale: scSh, time: elapsed, seed: s.id, dappled: true });
+            drawSoftTreeShadow(shadowCtx, pos.wx - camPixX, fy - 4 - camPixY, rx, ry, {
+              scale: scSh,
+              time: elapsed,
+              seed: s.id,
+              dappled: true,
+              blendShadow: true,
+              alphaScale: 2.4
+            });
             if (treeCanopies.length < 16) {
               treeCanopies.push({ x: pos.wx, y: fy - 12, rx: rx * 1.15, ry: ry * 1.4 });
             }
@@ -2858,23 +3017,51 @@ export function bootMeadowDemo() {
           for (let i = 0; i < outFurn.length; i++) {
             const pf = outFurn[i];
             const def = FURNITURE_CATALOG[pf.itemId];
-            if (!def || def.layer === 'floor') continue;
-            const fw = (def.footprint ? def.footprint.w : 20) * 0.55;
-            const fh = Math.max(4, (def.footprint ? def.footprint.h : 12) * 0.4);
-            drawSoftTreeShadow(entCtx, pf.x - camPixX, pf.y - 2 - camPixY, fw, fh, { dappled: false, coreAlpha: 0.24, midAlpha: 0.18, edgeAlpha: 0.11 });
+            if (!def || def.layer === 'wall') continue;
+            // Dual-pass blend on shadowCanvas lifts furniture contact/cast shadows cleanly inside the 0.33 ceiling
+            const fShadowOpts = { shadowPass: true, blendShadow: true, shadowAlphaScale: 1.45, time: elapsed };
+            renderFurnitureSprite(shadowCtx, fillDepthRect, pf.itemId, pf.x - camPixX, pf.y - camPixY, '1.0', fShadowOpts);
+            if (def.layer !== 'floor') {
+              renderFurnitureSprite(shadowCtx, fillDepthRect, pf.itemId, pf.x - camPixX, pf.y - camPixY, '1.0', fShadowOpts);
+            }
           }
           for (let i = 0; i < residents.length; i++) {
             const p = residents[i];
             const airLift = (p.z || 0) + ((p.pose === 'stand') ? Math.abs(Math.sin(p.walkPhase || 0)) * 3.2 * (p.gait || 0) : 0);
             const sScale = Math.max(0.55, 1.0 - airLift * 0.032);
-            drawGroundShadow(entCtx, Math.round(p.x - camPixX - 11 * scChSh * sScale), Math.round(p.y - camPixY - 3 * scChSh * sScale), Math.round(22 * scChSh * sScale), Math.max(2, Math.round(5 * scChSh * sScale)), 0.25);
+            drawSoftTreeShadow(shadowCtx, Math.round(p.x - camPixX), Math.round(p.y - camPixY - 1), Math.round(10 * scChSh * sScale), Math.max(2, Math.round(3.5 * scChSh * sScale)), {
+              scale: 1,
+              dappled: false,
+              blendShadow: true,
+              alphaScale: 2.5,
+              coreAlpha: 0.28,
+              midAlpha: 0.22,
+              edgeAlpha: 0.14
+            });
           }
           outdoorShadowPass = false;
 
-          // Build back-to-front Y-sorted draw queue
+          entCtx.save();
+          entCtx.globalCompositeOperation = 'source-over';
+          entCtx.globalAlpha = 0.33;
+          entCtx.drawImage(shadowCanvas, 0, 0);
+          entCtx.restore();
+
+          // Build back-to-front Y-sorted draw queue (buildings + Eastward town connectors + furniture + crops + trees + actors)
           const drawList = [];
           for (let i = 0; i < buildings.length; i++) {
-            drawList.push({ y: buildings[i].wy, kind: 'building', ref: buildings[i] });
+            const b = buildings[i];
+            // Walkable platform landmarks (harbor_dock pier & observatory_deck terrace) sort at deck entry so actors stand ON them!
+            const sortY = b.houseType === 'harbor_dock'
+              ? (b.wy - 118)
+              : (b.houseType === 'observatory_deck' ? (b.wy - 108) : b.wy);
+            drawList.push({ y: sortY, kind: 'building', ref: b });
+          }
+          for (let i = 0; i < ISLAND_TOWN_SCENERY.length; i++) {
+            const scItem = ISLAND_TOWN_SCENERY[i];
+            // Walkable wide stone stairs sort at their top edge so residents climbing stairs ALWAYS draw cleanly on top!
+            const sortY = scItem.isStairs ? (scItem.wy - 68) : scItem.wy;
+            drawList.push({ y: sortY, kind: 'scenery', ref: scItem });
           }
           for (let i = 0; i < outFurn.length; i++) {
             const pf = outFurn[i];
@@ -2909,13 +3096,31 @@ export function bootMeadowDemo() {
           }
           drawList.sort((a, b) => a.y - b.y);
 
+          const candidateLights = [];
+          const pushViewportLight = (lx, ly, radius, color, intensity, flickerSeed, priority) => {
+            const lsx = lx - camPixX;
+            const lsy = ly - camPixY;
+            if (lsx < -110 || lsx > lowW + 110 || lsy < -110 || lsy > lowH + 110) return;
+            candidateLights.push({
+              x: lx,
+              y: ly,
+              radius,
+              color,
+              intensity,
+              flickerSeed,
+              priority: priority || 0
+            });
+          };
+
           for (let i = 0; i < drawList.length; i++) {
             const item = drawList[i];
             if (item.kind === 'building') {
               const b = item.ref;
               const sx = Math.round(b.wx - camPixX);
               const sy = Math.round(b.wy - camPixY);
-              const aStr = b.houseType === 'harbor_dock' ? '0.940' : footAlpha(sy);
+              const aStr = (b.houseType === 'harbor_dock' || b.houseType === 'observatory_deck')
+                ? footAlpha(Math.round((b.wy - 114) - camPixY))
+                : footAlpha(sy);
               const meta = renderHouseSprite(entCtx, fillDepthRect, b.spriteId, sx, sy, aStr, {
                 scale: scSh,
                 colorSchemeId: b.colorSchemeId,
@@ -2925,16 +3130,17 @@ export function bootMeadowDemo() {
                 mailFlagUp: Boolean(gpState.mailbox && gpState.mailbox.unread)
               });
               if (meta && meta.glowEmitters) {
-                for (let gi = 0; gi < meta.glowEmitters.length && pointLights.length < 16; gi++) {
+                for (let gi = 0; gi < meta.glowEmitters.length; gi++) {
                   const ge = meta.glowEmitters[gi];
-                  pointLights.push({
-                    x: ge.x + camPixX,
-                    y: ge.y + camPixY,
-                    radius: ge.radius || 52,
-                    color: [1.0, 0.78, 0.42],
-                    intensity: ge.intensity || currentNightMix,
-                    flickerSeed: i * 1.9 + gi
-                  });
+                  pushViewportLight(
+                    ge.x + camPixX,
+                    ge.y + camPixY,
+                    ge.radius || 52,
+                    [1.0, 0.78, 0.42],
+                    ge.intensity || currentNightMix,
+                    i * 1.9 + gi,
+                    b.houseType === 'main_house' ? 2 : 1
+                  );
                 }
               }
               // Draw mini icons of today's 6 shop items on Island Shop display slots!
@@ -2954,6 +3160,30 @@ export function bootMeadowDemo() {
                   }
                 }
               }
+            } else if (item.kind === 'scenery') {
+              const scItem = item.ref;
+              const sx = Math.round(scItem.wx - camPixX);
+              const sy = Math.round(scItem.wy - camPixY);
+              const aStr = scItem.isStairs ? footAlpha(Math.round((scItem.wy - 68) - camPixY)) : footAlpha(sy);
+              const meta = renderHouseSprite(entCtx, fillDepthRect, scItem.spriteId, sx, sy, aStr, {
+                scale: scSh,
+                nightMix: Math.max(currentNightMix, currentDuskMix * 0.65),
+                time: elapsed
+              });
+              if (meta && meta.glowEmitters) {
+                for (let gi = 0; gi < meta.glowEmitters.length; gi++) {
+                  const ge = meta.glowEmitters[gi];
+                  pushViewportLight(
+                    ge.x + camPixX,
+                    ge.y + camPixY,
+                    ge.radius || 54,
+                    [1.0, 0.80, 0.44],
+                    Math.max(ge.intensity || 0, currentDuskMix * 0.55 + currentNightMix * 0.95),
+                    i * 2.3 + gi,
+                    3
+                  );
+                }
+              }
             } else if (item.kind === 'furniture') {
               const pf = item.ref;
               const sx = Math.round(pf.x - camPixX);
@@ -2964,15 +3194,16 @@ export function bootMeadowDemo() {
               if (pf.itemId === 'mailbox_home') fOpts.flagUp = Boolean(gpState.mailbox && gpState.mailbox.unread);
               renderFurnitureSprite(entCtx, fillDepthRect, pf.itemId, sx, sy, footAlpha(sy), fOpts);
               const def = FURNITURE_CATALOG[pf.itemId];
-              if (def && def.lightSource && item.subLayer !== 0 && pointLights.length < 16) {
-                pointLights.push({
-                  x: pf.x + (def.lightSource.dx || 0),
-                  y: pf.y + (def.lightSource.dy || -8),
-                  radius: def.lightSource.radius || 64,
-                  color: def.lightSource.color || [1.0, 0.72, 0.34],
-                  intensity: pf.itemId === 'campfire_stone' ? (0.75 + currentNightMix * 0.45) : (0.35 + currentNightMix * 0.65),
-                  flickerSeed: (def.lightSource.flicker || 0.2) * 10 + i
-                });
+              if (def && def.lightSource && item.subLayer !== 0) {
+                pushViewportLight(
+                  pf.x + (def.lightSource.dx || 0),
+                  pf.y + (def.lightSource.dy || -8),
+                  def.lightSource.radius || 64,
+                  def.lightSource.color || [1.0, 0.72, 0.34],
+                  pf.itemId === 'campfire_stone' ? (0.75 + currentNightMix * 0.45) : (0.35 + currentNightMix * 0.65),
+                  (def.lightSource.flicker || 0.2) * 10 + i,
+                  pf.itemId === 'campfire_stone' ? 5 : 4
+                );
               }
             } else if (item.kind === 'crop') {
               const pl = item.ref;
@@ -2997,6 +3228,12 @@ export function bootMeadowDemo() {
             } else if (item.kind === 'critter') {
               drawCritter(entCtx, item.ref, camPixX, camPixY, elapsed);
             }
+          }
+
+          // Prioritize visible campfire, streetlamps, and closest building glow emitters into the 16-slot HD-2D light array
+          candidateLights.sort((a, b) => b.priority - a.priority);
+          for (let li = 0; li < candidateLights.length && pointLights.length < 16; li++) {
+            pointLights.push(candidateLights[li]);
           }
 
           // Outdoor furniture placement ghost preview
@@ -3259,31 +3496,36 @@ export function bootMeadowDemo() {
           },
           controlMode: hudCore.controlMode,
           activeResidentId: player ? player.charId : hudCore.activeResidentId,
-          residents: gp.residents.map((r) => ({
-            id: r.id,
-            name: r.name,
-            shortLabel: r.shortLabel || r.name,
-            portraitUrl: getResidentPortraitUrl(r.id),
-            traits: r.traits.slice(),
-            mood: r.mood,
-            energy: r.energy,
-            affinity: r.intimacy,
-            stars: r.stars,
-            houseType: r.houseType,
-            houseLotId: r.houseLotId,
-            currentActivity: formatActivityZh(r.currentActivity, gp.residents),
-            sleeping: r.sleeping,
-            inventory: r.inventory,
-            bag: r.bag,
-            diary: r.diaries,
-            chatLog: chatLogsByResident[r.id] || [],
-            giftsReceived: (r.giftShelf || []).map((g) => ({
-              itemId: g.itemId,
-              fromName: g.fromName,
-              note: g.message,
-              dateKey: gameplay.getClock().dateKey
-            }))
-          })),
+          residents: gp.residents.map((r) => {
+            const hudRes = (hudCore.residents || []).find((hr) => hr.id === r.id);
+            return {
+              id: r.id,
+              name: r.name,
+              shortLabel: r.shortLabel || r.name,
+              portraitUrl: getResidentPortraitUrl(r.id),
+              traits: r.traits.slice(),
+              mood: r.mood,
+              energy: r.energy,
+              affinity: r.intimacy,
+              stars: r.stars,
+              houseType: r.houseType,
+              houseLotId: r.houseLotId,
+              currentActivity: formatActivityZh(r.currentActivity, gp.residents),
+              sleeping: r.sleeping,
+              inventory: r.inventory,
+              bag: r.bag,
+              pocketGrid: (hudRes && hudRes.pocketGrid) || r.pocketGrid,
+              satchelGrid: (hudRes && hudRes.satchelGrid) || r.satchelGrid,
+              diary: r.diaries,
+              chatLog: chatLogsByResident[r.id] || [],
+              giftsReceived: (r.giftShelf || []).map((g) => ({
+                itemId: g.itemId,
+                fromName: g.fromName,
+                note: g.message,
+                dateKey: gameplay.getClock().dateKey
+              }))
+            };
+          }),
           relationships: Object.fromEntries(Object.entries(gp.relationships || {}).map(([k, v]) => [
             k, { score: v.score, level: v.level, memories: v.history || [] }
           ])),
@@ -3297,6 +3539,9 @@ export function bootMeadowDemo() {
           mailbox: gp.mailbox,
           gardenPlots: gp.gardenPlots,
           islandInventory: gp.islandInventory,
+          furnitureStorage: gp.furnitureStorage || {},
+          gridSpecs: hudCore.gridSpecs,
+          storageGrid: hudCore.storageGrid || gp.storageGrid,
           photoWall: gp.photoWall.map((ph) => ({
             id: ph.id,
             title: ph.residentName || '晴日合影',
@@ -3536,6 +3781,94 @@ export function bootMeadowDemo() {
           refreshHud();
         },
 
+        onMoveGridItem: (payload) => {
+          const res = gameplay.moveContainerItem(payload || {});
+          if (res.ok) {
+            AudioSys.playBuildTap('wood');
+            gameplay.save();
+          } else if (hud && res.reason) {
+            hud.showToast(res.reason);
+          }
+          refreshHud();
+          return res;
+        },
+        onRotateGridItem: (payload) => {
+          const res = gameplay.rotateContainerItem(payload || {});
+          if (res.ok) {
+            AudioSys.playPageTurn();
+            gameplay.save();
+          } else if (hud && res.reason) {
+            hud.showToast(res.reason);
+          }
+          refreshHud();
+          return res;
+        },
+        onAutoSortGrid: (payload) => {
+          const res = gameplay.autoSortContainer(payload || {});
+          if (res.ok) {
+            AudioSys.playBuildTap('tile');
+            gameplay.save();
+          } else if (hud && res.reason) {
+            hud.showToast(res.reason);
+          }
+          refreshHud();
+          return res;
+        },
+        onQuickTransferGridItem: (payload) => {
+          const res = gameplay.quickTransferContainerItem(payload || {});
+          if (res.ok) {
+            AudioSys.playBuildTap('wood');
+            gameplay.save();
+          } else if (hud && res.reason) {
+            hud.showToast(res.reason);
+          }
+          refreshHud();
+          return res;
+        },
+        onUseGridItem: async (payload) => {
+          const p = payload || {};
+          if (p.action === 'place_furniture') {
+            let fid = p.itemId || null;
+            if (!fid && p.uid) {
+              const allC = gameplay.getGridContainers(p.residentId || (player ? player.charId : null));
+              const pools = [allC.storage, allC.pocket, allC.satchel].filter(Boolean);
+              for (const g of pools) {
+                const hitIt = (g.items || []).find((it) => it.uid === p.uid);
+                if (hitIt) { fid = hitIt.itemId; break; }
+              }
+            }
+            if (!fid) return { ok: false, reason: '找不到要摆放的家具' };
+            state.placementMode = {
+              active: true,
+              itemId: fid,
+              consumeFromStorage: p.container === 'storage' || p.container === 'storage:island',
+              sourceContainer: p.container || 'storage',
+              sourceUid: p.uid || null,
+              residentId: p.residentId || (player ? player.charId : null)
+            };
+            AudioSys.playPageTurn();
+            refreshHud();
+            return { ok: true, placementMode: state.placementMode };
+          }
+          const res = await gameplay.useContainerItem(p);
+          if (res && res.ok) {
+            if (p.action === 'exchange_star') {
+              AudioSys.playStarDrop(res.starsEarned || 1);
+              if (hud && res.itemName) hud.showToast('用「' + res.itemName + '」换到了 ' + (res.starsEarned || 0) + ' 颗口袋星星！');
+            } else if (p.action === 'pack_satchel') {
+              AudioSys.playBuildTap('wood');
+              if (hud) hud.showToast('已经装进出门小包啦！');
+            } else if (p.action === 'feed' || p.action === 'gift') {
+              AudioSys.playChime();
+            }
+            gameplay.save();
+          } else if (hud && res && (res.reason || res.error)) {
+            hud.showToast(res.reason || res.error);
+          }
+          refreshHud();
+          return res;
+        },
+
         onStartFocus: (payload) => {
           gameplay.startFocusSession(payload || {});
           refreshHud();
@@ -3618,8 +3951,10 @@ export function bootMeadowDemo() {
         },
         onHarvestPlot: (plotId) => {
           const r = gameplay.harvestCrop(plotId, player ? player.charId : undefined);
-          if (r.ok) hud.showToast('收获了 ' + r.qty + ' 份新鲜「' + r.itemName + '」！');
-          else hud.showToast(r.error || '作物还在慢慢长大');
+          if (r.ok) {
+            hud.showToast('收获了 ' + r.qty + ' 份新鲜「' + r.itemName + '」' + (r.overflowedToStorage ? '（口袋满啦，已自动收进大木箱）' : '！'));
+            gameplay.save();
+          } else hud.showToast(r.error || '作物还在慢慢长大');
           refreshHud();
         },
 

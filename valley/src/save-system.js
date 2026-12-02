@@ -4,6 +4,13 @@
 
 import { FURNITURE_CATALOG, FURNITURE_LIST, WALL_FLOOR_THEMES } from './sprites-furniture.js';
 import { ITEMS_CATALOG, CROP_DEFS, CROP_LIST, getCropDef } from './sprites-items.js';
+import {
+  GRID_CONTAINER_SPECS,
+  createGridContainer,
+  addGridItem,
+  reconcileAllGrids,
+  syncLegacyMapsFromGrids
+} from './grid-inventory.js';
 import { TRAITS_DEFS, HOUSE_TYPES, RESIDENT_PRESETS, ISLAND_LOTS, STARTER_OUTDOOR_FURNITURE, getHouseIndoorLayout } from './world-data.js';
 
 export const SAVE_STORAGE_KEY = 'mai_valley_save_v1';
@@ -319,9 +326,20 @@ function ssMakeResidentSave(presetId, lotId) {
   const hType = HOUSE_TYPES[preset.defaultHouseType] || HOUSE_TYPES.wood_cottage;
   const indoor = getHouseIndoorLayout(hType.id, 1);
   const schemeThemes = (hType.colorSchemeThemes && hType.colorSchemeThemes[preset.defaultColorScheme]) || {};
+  const pocketGrid = createGridContainer(
+    'pocket:' + preset.id,
+    GRID_CONTAINER_SPECS.pocket.cols,
+    GRID_CONTAINER_SPECS.pocket.rows
+  );
+  const satchelGrid = createGridContainer(
+    'satchel:' + preset.id,
+    GRID_CONTAINER_SPECS.satchel.cols,
+    GRID_CONTAINER_SPECS.satchel.rows
+  );
   const bag = {};
   (preset.starterBag || []).forEach((id) => {
     bag[id] = (bag[id] || 0) + 1;
+    addGridItem(pocketGrid, id, 1, { kind: 'item' });
   });
 
   return {
@@ -342,6 +360,9 @@ function ssMakeResidentSave(presetId, lotId) {
       furniture: indoor.starterFurniture.map((f) => ssCloneJson(f))
     },
     inventory: bag,
+    bag: [],
+    pocketGrid,
+    satchelGrid,
     diary: [],
     memories: [],
     lineCache: [],
@@ -370,7 +391,13 @@ export function createDefaultSaveState(opts) {
     watered: idx < 2
   }));
 
-  return {
+  const storageGrid = createGridContainer(
+    'storage:island',
+    GRID_CONTAINER_SPECS.storage.cols,
+    GRID_CONTAINER_SPECS.storage.rows
+  );
+
+  const defaultState = {
     schemaVersion: SAVE_SCHEMA_VERSION,
     islandName: String(options.islandName || '晴日麦谷岛'),
     createdAt: clock.timestamp,
@@ -389,6 +416,9 @@ export function createDefaultSaveState(opts) {
       lastEarnDate: clock.dateKey
     },
     residents,
+    islandInventory: {},
+    furnitureStorage: {},
+    storageGrid,
     relationships: {},
     gardenPlots: plots,
     outdoorFurniture: STARTER_OUTDOOR_FURNITURE.map((f) => ssCloneJson(f)),
@@ -426,6 +456,8 @@ export function createDefaultSaveState(opts) {
       timeSpeed: 1
     }
   };
+  syncLegacyMapsFromGrids(defaultState);
+  return defaultState;
 }
 
 function ssSanitizeSaveState(raw) {
@@ -477,12 +509,55 @@ function ssSanitizeSaveState(raw) {
       if (!HOUSE_TYPES[merged.houseType]) merged.houseType = def.houseType;
       if (!merged.room || typeof merged.room !== 'object') merged.room = def.room;
       if (!Array.isArray(merged.room.furniture)) merged.room.furniture = def.room.furniture;
-      if (!merged.inventory || typeof merged.inventory !== 'object') merged.inventory = {};
+
+      const rawHasPocket = Boolean(r && r.pocketGrid && Array.isArray(r.pocketGrid.items));
+      const rawHasSatchel = Boolean(r && r.satchelGrid && Array.isArray(r.satchelGrid.items));
+      const rawHasInv = Boolean(r && r.inventory && typeof r.inventory === 'object' && !Array.isArray(r.inventory));
+      const rawHasBag = Boolean(r && Array.isArray(r.bag));
+
+      if (!rawHasPocket) {
+        merged.pocketGrid = createGridContainer(
+          'pocket:' + merged.id,
+          GRID_CONTAINER_SPECS.pocket.cols,
+          GRID_CONTAINER_SPECS.pocket.rows
+        );
+        if (!rawHasInv) merged.inventory = {};
+      } else if (!rawHasInv) {
+        merged.inventory = undefined;
+      }
+
+      if (!rawHasSatchel) {
+        merged.satchelGrid = createGridContainer(
+          'satchel:' + merged.id,
+          GRID_CONTAINER_SPECS.satchel.cols,
+          GRID_CONTAINER_SPECS.satchel.rows
+        );
+        if (!rawHasBag) merged.bag = [];
+      } else if (!rawHasBag) {
+        merged.bag = undefined;
+      }
+
       if (!Array.isArray(merged.diary)) merged.diary = [];
       if (!Array.isArray(merged.memories)) merged.memories = [];
       if (!Array.isArray(merged.lineCache)) merged.lineCache = [];
       return merged;
     });
+  }
+
+  const rawHasStorage = Boolean(raw.storageGrid && Array.isArray(raw.storageGrid.items));
+  const rawHasIslandInv = Boolean(raw.islandInventory && typeof raw.islandInventory === 'object' && !Array.isArray(raw.islandInventory));
+  const rawHasFurnStore = Boolean(raw.furnitureStorage && typeof raw.furnitureStorage === 'object' && !Array.isArray(raw.furnitureStorage));
+  if (!rawHasStorage) {
+    s.storageGrid = createGridContainer(
+      'storage:island',
+      GRID_CONTAINER_SPECS.storage.cols,
+      GRID_CONTAINER_SPECS.storage.rows
+    );
+    s.islandInventory = rawHasIslandInv ? ssCloneJson(raw.islandInventory) : {};
+    s.furnitureStorage = rawHasFurnStore ? ssCloneJson(raw.furnitureStorage) : {};
+  } else {
+    if (!rawHasIslandInv) s.islandInventory = undefined;
+    if (!rawHasFurnStore) s.furnitureStorage = undefined;
   }
 
   if (!Array.isArray(s.gardenPlots)) s.gardenPlots = base.gardenPlots;
@@ -494,6 +569,7 @@ function ssSanitizeSaveState(raw) {
   if (!s.mailbox || typeof s.mailbox !== 'object') s.mailbox = base.mailbox;
   if (!Array.isArray(s.photoWall)) s.photoWall = [];
 
+  reconcileAllGrids(s);
   return { ok: true, state: s, warnings, error: null };
 }
 
@@ -787,6 +863,7 @@ export function computeOfflineCatchUp(prevTs, nowTs, stateObj) {
   }
 
   nextState.lastSavedAt = now;
+  reconcileAllGrids(nextState);
 
   let summaryText = '你刚离开一小会儿，岛上一切安好，大家正等你回来呢。';
   if (elapsedMinutes >= 10) {

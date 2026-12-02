@@ -278,10 +278,10 @@ const wdMainHouseLevels = {
     upgradeCost: 0,
     maxFurniture: 16,
     exterior: {
-      w: 104, h: 96,
-      door: { x: 52, y: 93, w: 22, h: 37 },
-      chimney: { x: 77, y: 5 },
-      footprint: { offsetX: -40, offsetY: -32, w: 80, h: 34 },
+      w: 192, h: 186,
+      door: { x: 96, y: 171, w: 36, h: 58 },
+      chimney: { x: 146, y: 7 },
+      footprint: { offsetX: -76, offsetY: -48, w: 152, h: 50 },
       hasWindmill: false
     },
     indoor: {
@@ -326,10 +326,10 @@ const wdMainHouseLevels = {
     upgradeCost: 18,
     maxFurniture: 24,
     exterior: {
-      w: 116, h: 104,
-      door: { x: 58, y: 101, w: 24, h: 39 },
-      chimney: { x: 89, y: 5 },
-      footprint: { offsetX: -46, offsetY: -34, w: 92, h: 36 },
+      w: 228, h: 162,
+      door: { x: 119, y: 152, w: 40, h: 58 },
+      chimney: { x: 153, y: 10 },
+      footprint: { offsetX: -96, offsetY: -48, w: 192, h: 50 },
       hasWindmill: false
     },
     indoor: {
@@ -382,10 +382,10 @@ const wdMainHouseLevels = {
     upgradeCost: 36,
     maxFurniture: 32,
     exterior: {
-      w: 132, h: 116,
-      door: { x: 66, y: 113, w: 28, h: 41 },
-      chimney: { x: 29, y: 9 },
-      footprint: { offsetX: -54, offsetY: -36, w: 108, h: 38 },
+      w: 248, h: 229,
+      door: { x: 124, y: 211, w: 42, h: 60 },
+      chimney: { x: 35, y: 37 },
+      footprint: { offsetX: -106, offsetY: -56, w: 212, h: 58 },
       hasWindmill: false
     },
     indoor: {
@@ -473,10 +473,10 @@ export const HOUSE_TYPES = {
     },
     preferredTraits: ['怕冷', '热心'],
     exterior: {
-      w: 98, h: 92,
-      door: { x: 38, y: 89, w: 22, h: 34 },
-      chimney: { x: 75, y: 4 },
-      footprint: { offsetX: -36, offsetY: -30, w: 72, h: 32 },
+      w: 192, h: 150,
+      door: { x: 83, y: 132, w: 34, h: 54 },
+      chimney: { x: 148, y: 6 },
+      footprint: { offsetX: -78, offsetY: -44, w: 156, h: 46 },
       hasWindmill: false
     },
     indoor: {
@@ -531,10 +531,10 @@ export const HOUSE_TYPES = {
     },
     preferredTraits: ['爱读书', '整洁'],
     exterior: {
-      w: 100, h: 94,
-      door: { x: 34, y: 91, w: 21, h: 33 },
-      chimney: { x: 80, y: 3 },
-      footprint: { offsetX: -38, offsetY: -30, w: 76, h: 32 },
+      w: 169, h: 173,
+      door: { x: 47, y: 163, w: 36, h: 56 },
+      chimney: { x: 139, y: 7 },
+      footprint: { offsetX: -68, offsetY: -46, w: 136, h: 48 },
       hasWindmill: false
     },
     indoor: {
@@ -593,10 +593,10 @@ export const HOUSE_TYPES = {
     },
     preferredTraits: ['浪漫', '迷糊'],
     exterior: {
-      w: 96, h: 94,
-      door: { x: 48, y: 91, w: 22, h: 28 },
-      chimney: { x: 66, y: 2 },
-      footprint: { offsetX: -34, offsetY: -30, w: 68, h: 32 },
+      w: 180, h: 177,
+      door: { x: 90, y: 159, w: 38, h: 52 },
+      chimney: { x: 146, y: 18 },
+      footprint: { offsetX: -64, offsetY: -44, w: 128, h: 46 },
       hasWindmill: false
     },
     indoor: {
@@ -649,10 +649,10 @@ export const HOUSE_TYPES = {
     },
     preferredTraits: ['好动'],
     exterior: {
-      w: 106, h: 108,
-      door: { x: 43, y: 105, w: 19, h: 31 },
+      w: 212, h: 222,
+      door: { x: 106, y: 211, w: 36, h: 52 },
       chimney: null,
-      footprint: { offsetX: -34, offsetY: -30, w: 68, h: 32 },
+      footprint: { offsetX: -62, offsetY: -48, w: 124, h: 50 },
       hasWindmill: false
     },
     indoor: {
@@ -724,10 +724,10 @@ export const HOUSE_TYPES = {
     },
     preferredTraits: ['浪漫', '爱读书'],
     exterior: {
-      w: 92, h: 108,
-      door: { x: 46, y: 105, w: 20, h: 31 },
+      w: 147, h: 218,
+      door: { x: 74, y: 209, w: 34, h: 52 },
       chimney: null,
-      footprint: { offsetX: -28, offsetY: -28, w: 56, h: 30 },
+      footprint: { offsetX: -50, offsetY: -46, w: 100, h: 48 },
       hasWindmill: true
     },
     indoor: {
@@ -782,10 +782,10 @@ export const HOUSE_TYPES = {
     },
     preferredTraits: ['贪吃', '迷糊'],
     exterior: {
-      w: 102, h: 86,
-      door: { x: 66, y: 83, w: 20, h: 34 },
-      chimney: { x: 26, y: 7 },
-      footprint: { offsetX: -40, offsetY: -26, w: 80, h: 28 },
+      w: 181, h: 149,
+      door: { x: 134, y: 128, w: 32, h: 52 },
+      chimney: { x: 52, y: 6 },
+      footprint: { offsetX: -74, offsetY: -42, w: 148, h: 44 },
       hasWindmill: false
     },
     indoor: {
@@ -1092,80 +1092,106 @@ function wdMakeLot(id, name, kind, tx, ty, wTiles, hTiles, extra) {
 }
 
 export const ISLAND_LOTS = {
-  main_house: wdMakeLot('main_house', '主屋公共客厅', 'main_house', WD_C - 2, WD_C - 7, 5, 4, {
+  // ===== 上层石灰岩高台（tile == 6，主屋居中 + 东西高台小屋 + 东端观星岬角） =====
+  main_house: wdMakeLot('main_house', '主屋公共客厅', 'main_house', WD_C - 4, WD_C - 13, 8, 6, {
+    wx: 0,
+    wy: -148,
     defaultHouseType: 'main_house',
     spriteId: 'main_house_lv1',
-    doorWx: wdTileCenterToWorld(WD_C - 2, WD_C - 7, 5, 4).wx,
-    doorWy: wdTileCenterToWorld(WD_C - 2, WD_C - 7, 5, 4).wy + 6
+    doorWx: 0,
+    doorWy: -140
   }),
 
-  resident_lot_1: wdMakeLot('resident_lot_1', '西坡小屋地块', 'resident_house', WD_C - 10, WD_C - 6, 4, 4, {
+  resident_lot_1: wdMakeLot('resident_lot_1', '高台西街地块', 'resident_house', WD_C - 16, WD_C - 13, 7, 6, {
+    wx: -296,
+    wy: -148,
     slotIndex: 0,
-    suggestedHouseType: 'wood_cottage'
-  }),
-
-  resident_lot_2: wdMakeLot('resident_lot_2', '东麓小屋地块', 'resident_house', WD_C + 6, WD_C - 6, 4, 4, {
-    slotIndex: 1,
     suggestedHouseType: 'stone_library'
   }),
 
-  resident_lot_3: wdMakeLot('resident_lot_3', '西南林间地块', 'resident_house', WD_C - 10, WD_C + 2, 4, 4, {
+  resident_lot_2: wdMakeLot('resident_lot_2', '高台东街地块', 'resident_house', WD_C + 9, WD_C - 13, 7, 6, {
+    wx: 296,
+    wy: -148,
+    slotIndex: 1,
+    suggestedHouseType: 'wood_cottage'
+  }),
+
+  // ===== 中层草坪林间与花径（紧邻棋盘格广场东西两翼） =====
+  resident_lot_3: wdMakeLot('resident_lot_3', '西南橡树林地块', 'resident_house', WD_C - 24, WD_C + 1, 7, 6, {
+    wx: -496,
+    wy: 176,
     slotIndex: 2,
     suggestedHouseType: 'tree_house'
   }),
 
-  resident_lot_4: wdMakeLot('resident_lot_4', '东南花径地块', 'resident_house', WD_C + 7, WD_C + 2, 4, 4, {
+  resident_lot_4: wdMakeLot('resident_lot_4', '东南花径草坪地块', 'resident_house', WD_C + 16, WD_C + 1, 7, 6, {
+    wx: 476,
+    wy: 172,
     slotIndex: 3,
     suggestedHouseType: 'mushroom_house'
   }),
 
-  shop_stall: wdMakeLot('shop_stall', '岛上小摊', 'landmark', WD_C + 5, WD_C - 2, 4, 3, {
+  // ===== 中层棋盘格小镇广场（tile == 5）地标 =====
+  shop_stall: wdMakeLot('shop_stall', '岛上小摊', 'landmark', WD_C + 6, WD_C + 1, 7, 5, {
+    wx: 216,
+    wy: 128,
     spriteId: 'island_shop',
     interactive: 'open_shop'
   }),
 
-  mailbox_board: wdMakeLot('mailbox_board', '邮筒与布告栏', 'landmark', WD_C - 5, WD_C - 2, 3, 2, {
+  mailbox_board: wdMakeLot('mailbox_board', '邮筒与布告栏', 'landmark', WD_C - 9, WD_C + 1, 5, 3, {
+    wx: -162,
+    wy: 88,
     spriteId: 'mailbox_board',
     interactive: 'open_mailbox'
   }),
 
-  harbor_dock: wdMakeLot('harbor_dock', '晴空码头', 'landmark', WD_C - 2, WD_C + 7, 5, 3, {
+  // ===== 南部海滨护栏缺口与晴空码头（tile == 4 浅水海湾） =====
+  harbor_dock: wdMakeLot('harbor_dock', '晴空码头', 'landmark', WD_C - 4, WD_C + 11, 8, 5, {
+    wx: 0,
+    wy: 372,
     spriteId: 'harbor_dock',
     interactive: 'harbor_arrival',
-    arrivalSpawnWx: wdTileCenterToWorld(WD_C - 2, WD_C + 7, 5, 3).wx,
-    arrivalSpawnWy: wdTileCenterToWorld(WD_C - 2, WD_C + 7, 5, 3).wy - 12
+    arrivalSpawnWx: 0,
+    arrivalSpawnWy: 292
   }),
 
-  observatory: wdMakeLot('observatory', '山谷观星台', 'landmark', WD_C + 10, WD_C - 9, 4, 4, {
+  // ===== 上层东翼观星高台 =====
+  observatory: wdMakeLot('observatory', '山谷观星台', 'landmark', WD_C + 17, WD_C - 13, 7, 6, {
+    wx: 488,
+    wy: -142,
     spriteId: 'observatory_deck',
     interactive: 'stargaze'
   }),
 
-  garden_patch: wdMakeLot('garden_patch', '阳光小菜园', 'garden', WD_C - 5, WD_C + 2, 3, 2, {
+  // ===== 西侧阳光菜园（紧靠西石阶与橡树林草地） =====
+  garden_patch: wdMakeLot('garden_patch', '阳光小菜园', 'garden', WD_C - 16, WD_C + 2, 3, 2, {
     interactive: 'garden',
     plots: [
-      { id: 'plot_0', tx: WD_C - 5, ty: WD_C + 2, ...wdTileCenterToWorld(WD_C - 5, WD_C + 2, 1, 1) },
-      { id: 'plot_1', tx: WD_C - 4, ty: WD_C + 2, ...wdTileCenterToWorld(WD_C - 4, WD_C + 2, 1, 1) },
-      { id: 'plot_2', tx: WD_C - 3, ty: WD_C + 2, ...wdTileCenterToWorld(WD_C - 3, WD_C + 2, 1, 1) },
-      { id: 'plot_3', tx: WD_C - 5, ty: WD_C + 3, ...wdTileCenterToWorld(WD_C - 5, WD_C + 3, 1, 1) },
-      { id: 'plot_4', tx: WD_C - 4, ty: WD_C + 3, ...wdTileCenterToWorld(WD_C - 4, WD_C + 3, 1, 1) },
-      { id: 'plot_5', tx: WD_C - 3, ty: WD_C + 3, ...wdTileCenterToWorld(WD_C - 3, WD_C + 3, 1, 1) }
+      { id: 'plot_0', tx: WD_C - 16, ty: WD_C + 2, ...wdTileCenterToWorld(WD_C - 16, WD_C + 2, 1, 1) },
+      { id: 'plot_1', tx: WD_C - 15, ty: WD_C + 2, ...wdTileCenterToWorld(WD_C - 15, WD_C + 2, 1, 1) },
+      { id: 'plot_2', tx: WD_C - 14, ty: WD_C + 2, ...wdTileCenterToWorld(WD_C - 14, WD_C + 2, 1, 1) },
+      { id: 'plot_3', tx: WD_C - 16, ty: WD_C + 3, ...wdTileCenterToWorld(WD_C - 16, WD_C + 3, 1, 1) },
+      { id: 'plot_4', tx: WD_C - 15, ty: WD_C + 3, ...wdTileCenterToWorld(WD_C - 15, WD_C + 3, 1, 1) },
+      { id: 'plot_5', tx: WD_C - 14, ty: WD_C + 3, ...wdTileCenterToWorld(WD_C - 14, WD_C + 3, 1, 1) }
     ]
   }),
 
-  central_campfire: wdMakeLot('central_campfire', '庭院石砌篝火圈', 'outdoor_hub', WD_C + 2, WD_C + 2, 3, 2, {
+  central_campfire: wdMakeLot('central_campfire', '广场石砌篝火圈', 'outdoor_hub', WD_C - 1, WD_C + 4, 2, 2, {
+    wx: 0,
+    wy: 128,
     furnitureId: 'campfire_stone',
     interactive: 'campfire'
   })
 };
 
-// 默认户外庭院开局家具布局（严格避开邮筒布告栏、小摊柱子、房屋门廊与主干道，预留充裕防卡死通行走廊）
+// 默认户外庭院开局家具布局（错落融入棋盘格广场与西侧草坪，严禁阻挡石阶/门廊/码头通道）
 export const STARTER_OUTDOOR_FURNITURE = [
   { itemId: 'campfire_stone', x: ISLAND_LOTS.central_campfire.wx, y: ISLAND_LOTS.central_campfire.wy, state: { lit: true } },
-  { itemId: 'bench_garden', x: -36, y: 30 },
-  { itemId: 'flower_stand', x: -84, y: 132 },
-  { itemId: 'picnic_mat', x: 108, y: 144 },
-  { itemId: 'star_jar', x: 94, y: -56, state: { stars: 3 } }
+  { itemId: 'bench_garden', x: -62, y: 134 },
+  { itemId: 'flower_stand', x: 334, y: 140 },
+  { itemId: 'picnic_mat', x: -276, y: 178 },
+  { itemId: 'star_jar', x: 64, y: 114, state: { stars: 3 } }
 ];
 
 export const RESIDENT_LOT_IDS = [
@@ -1175,30 +1201,86 @@ export const RESIDENT_LOT_IDS = [
   'resident_lot_4'
 ];
 
-// 岛屿铺装与浅水码头地砖建议（tile: 1 鹅卵石, 2 橡木甲板, 3 菜园翻土, 4 晴日浅水海岸）
-export const ISLAND_SURFACE_ZONES = [
-  // Central cobblestone courtyard plaza connecting Main House, Shop, Mailbox, Campfire
-  { tile: 1, x0: WD_C - 5, y0: WD_C - 3, x1: WD_C + 6, y1: WD_C + 1 },
-  // West & East residential garden lanes
-  { tile: 1, x0: WD_C - 9, y0: WD_C - 2, x1: WD_C - 6, y1: WD_C - 1 },
-  { tile: 1, x0: WD_C + 7, y0: WD_C - 2, x1: WD_C + 9, y1: WD_C - 1 },
-  // South walkway from plaza down to Harbor Dock
-  { tile: 1, x0: WD_C - 1, y0: WD_C + 2, x1: WD_C + 1, y1: WD_C + 6 },
-  // Oak deck terrace around Harbor Dock entrance
-  { tile: 2, x0: WD_C - 3, y0: WD_C + 7, x1: WD_C + 3, y1: WD_C + 8 },
-  // Sparkling sunlit shoreline water along the south harbor edge (shader tile == 4)
-  { tile: 4, x0: WD_C - 14, y0: WD_C + 9, x1: WD_C + 14, y1: WD_C + 14 },
-  // Tilled soil garden patch (6 plots)
-  { tile: 3, x0: WD_C - 5, y0: WD_C + 2, x1: WD_C - 3, y1: WD_C + 3 }
+// 风来之国风格三层纪念碑高台城镇街景衔接件布局（72×58 挡土墙、三处 120×68 宽石阶、72×42 临海护栏、72×42 街巷花篱与 38×142 复古路灯电线杆）
+// 所有挡土墙/护栏横向按 36/72/120px 精确无缝拼合，完全锁定 TILE_PX=24 网格（-576..+576）；石阶 walkable=true 不阻挡寻路与上下穿行
+export const ISLAND_TOWN_SCENERY = [
+  // 1) 上层高台挡土墙与 3 处纪念碑宽石阶（y_wall = -36, y_stairs = -28，无缝横跨 x = -576 .. +576）
+  { id: 'tw_w_end',     spriteId: 'terrace_wall_corner_l', wx: -558, wy: -36, solid: true },
+  { id: 'tw_w_2',       spriteId: 'terrace_wall_stone',    wx: -504, wy: -36, solid: true },
+  { id: 'tw_w_1',       spriteId: 'terrace_wall_stone',    wx: -432, wy: -36, solid: true },
+  { id: 'stairs_west',  spriteId: 'terrace_stairs_wide',   wx: -336, wy: -28, solid: false, walkable: true, isStairs: true },
+  { id: 'tw_m_w_3',     spriteId: 'terrace_wall_stone',    wx: -240, wy: -36, solid: true },
+  { id: 'tw_m_w_2',     spriteId: 'terrace_wall_stone',    wx: -168, wy: -36, solid: true },
+  { id: 'tw_m_w_1',     spriteId: 'terrace_wall_stone',    wx: -96,  wy: -36, solid: true },
+  { id: 'stairs_main',  spriteId: 'terrace_stairs_wide',   wx: 0,    wy: -28, solid: false, walkable: true, isStairs: true },
+  { id: 'tw_m_e_1',     spriteId: 'terrace_wall_stone',    wx: 96,   wy: -36, solid: true },
+  { id: 'tw_m_e_2',     spriteId: 'terrace_wall_stone',    wx: 168,  wy: -36, solid: true },
+  { id: 'tw_m_e_3',     spriteId: 'terrace_wall_stone',    wx: 240,  wy: -36, solid: true },
+  { id: 'stairs_east',  spriteId: 'terrace_stairs_wide',   wx: 336,  wy: -28, solid: false, walkable: true, isStairs: true },
+  { id: 'tw_e_1',       spriteId: 'terrace_wall_stone',    wx: 432,  wy: -36, solid: true },
+  { id: 'tw_e_2',       spriteId: 'terrace_wall_stone',    wx: 504,  wy: -36, solid: true },
+  { id: 'tw_e_end',     spriteId: 'terrace_wall_corner_r', wx: 558,  wy: -36, solid: true },
+
+  // 2) 上层街巷花木围栏（串联主屋与东西两翼小屋，形成连续街景）
+  { id: 'hedge_u_w',    spriteId: 'alley_hedge_fence',     wx: -456, wy: -152, solid: true },
+  { id: 'hedge_u_ml',   spriteId: 'alley_hedge_fence',     wx: -168, wy: -152, solid: true },
+  { id: 'hedge_u_mr',   spriteId: 'alley_hedge_fence',     wx: 168,  wy: -152, solid: true },
+
+  // 3) 南部海滨护栏与石堤（wy = +282，在 x = -96 .. +96 处为 188px 宽晴空码头敞开严丝合缝的入口）
+  { id: 'rail_w_7',     spriteId: 'waterfront_railing',    wx: -564, wy: 282, solid: true },
+  { id: 'rail_w_6',     spriteId: 'waterfront_railing',    wx: -492, wy: 282, solid: true },
+  { id: 'rail_w_5',     spriteId: 'waterfront_railing',    wx: -420, wy: 282, solid: true },
+  { id: 'rail_w_4',     spriteId: 'waterfront_railing',    wx: -348, wy: 282, solid: true },
+  { id: 'rail_w_3',     spriteId: 'waterfront_railing',    wx: -276, wy: 282, solid: true },
+  { id: 'rail_w_2',     spriteId: 'waterfront_railing',    wx: -204, wy: 282, solid: true },
+  { id: 'rail_w_1',     spriteId: 'waterfront_railing',    wx: -132, wy: 282, solid: true },
+  { id: 'rail_e_1',     spriteId: 'waterfront_railing',    wx: 132,  wy: 282, solid: true },
+  { id: 'rail_e_2',     spriteId: 'waterfront_railing',    wx: 204,  wy: 282, solid: true },
+  { id: 'rail_e_3',     spriteId: 'waterfront_railing',    wx: 276,  wy: 282, solid: true },
+  { id: 'rail_e_4',     spriteId: 'waterfront_railing',    wx: 348,  wy: 282, solid: true },
+  { id: 'rail_e_5',     spriteId: 'waterfront_railing',    wx: 420,  wy: 282, solid: true },
+  { id: 'rail_e_6',     spriteId: 'waterfront_railing',    wx: 492,  wy: 282, solid: true },
+  { id: 'rail_e_7',     spriteId: 'waterfront_railing',    wx: 564,  wy: 282, solid: true },
+
+  // 4) 复古小镇木质路灯电线杆（错开建筑窗面、小摊苹果箱与长椅视线，黄昏与夜晚自动点亮暖金街灯并投射点光源）
+  { id: 'pole_upper_w', spriteId: 'utility_lantern_pole',  wx: -152, wy: -104, solid: true },
+  { id: 'pole_upper_e', spriteId: 'utility_lantern_pole',  wx: 152,  wy: -104, solid: true },
+  { id: 'pole_plaza_w', spriteId: 'utility_lantern_pole',  wx: -256, wy: 88,   solid: true },
+  { id: 'pole_plaza_e', spriteId: 'utility_lantern_pole',  wx: 332,  wy: 88,   solid: true },
+  { id: 'pole_pier_w',  spriteId: 'utility_lantern_pole',  wx: -104, wy: 254,  solid: true },
+  { id: 'pole_pier_e',  spriteId: 'utility_lantern_pole',  wx: 104,  wy: 254,  solid: true }
 ];
 
-// 推荐初始树木点位（错落框景，不遮挡房屋门口与寻路通道）
+// 岛屿三层地表铺装分区：
+//   tile 0: 繁密晴日草坪, 1: 花园鹅卵石小径, 2: 橡木码头入口甲板,
+//   3: 菜园翻土, 4: 晴日浅水海湾, 5: 风来之国 12×12 棋盘格小镇广场, 6: 上层暖灰岩高台露台
+export const ISLAND_SURFACE_ZONES = [
+  // 1. Upper North Limestone Terrace (tile == 6: bright elevated stone slabs behind the 58px retaining wall, framed by lush meadow behind!)
+  { tile: 6, x0: WD_C - 24, y0: WD_C - 13, x1: WD_C + 23, y1: WD_C - 4 },
+  // 2. Central Eastward Checkered Flagstone Town Plaza (tile == 5: calm sandstone & cool-sage square!)
+  { tile: 5, x0: WD_C - 13, y0: WD_C - 3,  x1: WD_C + 14, y1: WD_C + 10 },
+  // 3. West & East Checkered Waterfront Promenade wings running along the seawall railing (clear of Treehouse & Mushroom House grass groves!)
+  { tile: 5, x0: WD_C - 24, y0: WD_C + 8,  x1: WD_C - 14, y1: WD_C + 10 },
+  { tile: 5, x0: WD_C + 15, y0: WD_C + 8,  x1: WD_C + 23, y1: WD_C + 10 },
+  // 4. Cozy Garden Cobblestone Connectors from West/East Stairs into the surrounding lush meadow groves
+  { tile: 1, x0: WD_C - 16, y0: WD_C - 3,  x1: WD_C - 14, y1: WD_C + 1 },
+  { tile: 1, x0: WD_C + 15, y0: WD_C + 2,  x1: WD_C + 18, y1: WD_C + 4 },
+  // 5. Oak Plank Deck Apron welcoming onto 188px-wide Harbor Dock pier (exact -96..+96 seawall gap!)
+  { tile: 2, x0: WD_C - 4,  y0: WD_C + 10, x1: WD_C + 3,  y1: WD_C + 10 },
+  // 6. Tilled Soil Garden Patch (6 plots on sunlit west meadow right below West Stairs)
+  { tile: 3, x0: WD_C - 16, y0: WD_C + 2,  x1: WD_C - 14, y1: WD_C + 3 },
+  // 7. Sparkling Sunlit Shoreline Water along the south seawall embankment (shader tile == 4)
+  { tile: 4, x0: WD_C - 28, y0: WD_C + 11, x1: WD_C + 28, y1: WD_C + 22 }
+];
+
+// 错落框景树林（环抱上层高台北缘、西侧橡树林与东侧花径，严禁遮挡门廊、石阶、招牌或海景）
 export const ISLAND_TREES_LAYOUT = [
-  { type: 'tree',  tx: WD_C - 12, ty: WD_C - 10 },
-  { type: 'tree',  tx: WD_C + 2,  ty: WD_C - 11 },
-  { type: 'apple', tx: WD_C + 11, ty: WD_C - 2 },
-  { type: 'apple', tx: WD_C - 12, ty: WD_C - 1 },
-  { type: 'pine',  tx: WD_C - 13, ty: WD_C + 5 },
-  { type: 'pine',  tx: WD_C + 12, ty: WD_C + 4 },
-  { type: 'tree',  tx: WD_C + 13, ty: WD_C - 9 }
+  { type: 'tree',  tx: WD_C - 27, ty: WD_C - 16 },
+  { type: 'tree',  tx: WD_C - 9,  ty: WD_C - 18 },
+  { type: 'tree',  tx: WD_C + 7,  ty: WD_C - 18 },
+  { type: 'tree',  tx: WD_C + 25, ty: WD_C - 15 },
+  { type: 'apple', tx: WD_C - 26, ty: WD_C - 6 },
+  { type: 'apple', tx: WD_C + 25, ty: WD_C - 3 },
+  { type: 'pine',  tx: WD_C - 28, ty: WD_C + 5 },
+  { type: 'pine',  tx: WD_C + 26, ty: WD_C + 5 }
 ];

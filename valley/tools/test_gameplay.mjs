@@ -14,6 +14,18 @@ import {
   FOCUS_DAILY_STAR_CAP,
   createGameplayEngine
 } from '../src/gameplay.js';
+import { ITEMS_CATALOG } from '../src/sprites-items.js';
+import { FURNITURE_CATALOG } from '../src/sprites-furniture.js';
+import {
+  GRID_CONTAINER_SPECS,
+  ITEM_GRID_SIZES,
+  getGridItemMeta,
+  createGridContainer,
+  addGridItem,
+  moveGridItem,
+  rotateGridItem,
+  autoSortGrid
+} from '../src/grid-inventory.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -465,6 +477,7 @@ await runTest('10. bundle_single_html.py 全数据+玩法模块 IIFE 串联零�
     '../src/palette.js',
     '../src/sprites-furniture.js',
     '../src/sprites-items.js',
+    '../src/grid-inventory.js',
     '../src/world-data.js',
     '../src/save-system.js',
     '../src/agent-brain.js',
@@ -485,6 +498,253 @@ await runTest('10. bundle_single_html.py 全数据+玩法模块 IIFE 串联零�
   }
   // 在单一严格模式 IIFE 中编译所有串联模块，确保零重名 const/function 冲突！
   new Function(`'use strict';\n${chunks.join('\n\n')}`);
+});
+
+// ----------------------------------------------------------------------------
+// 11. 塔科夫 / 华容道空间网格引擎：90/90 尺寸覆盖、堆叠、碰撞、边缘旋转、交换/挤让、一键整理
+// ----------------------------------------------------------------------------
+await runTest('11. 塔科夫 / 华容道网格引擎：90 件目录尺寸、堆叠规则、碰撞、边缘旋转、华容道交换与整理', async () => {
+  // 11a) 46 物品 + 44 家具 100% 尺寸覆盖与精准堆叠规则
+  const itemIds = Object.keys(ITEMS_CATALOG);
+  const furnIds = Object.keys(FURNITURE_CATALOG);
+  assert.equal(itemIds.length, 46);
+  assert.equal(furnIds.length, 44);
+  for (const id of itemIds) {
+    assert.ok(ITEM_GRID_SIZES[id], `物品 ${id} 缺少网格尺寸定义`);
+    const meta = getGridItemMeta(id, 'item');
+    assert.ok(meta.baseW >= 1 && meta.baseH >= 1);
+    const is1x1Raw = meta.baseW === 1 && meta.baseH === 1 && (meta.category === 'foraged' || meta.category === 'crop');
+    assert.equal(meta.maxStack, is1x1Raw ? 3 : 1, `${id} 堆叠上限不符塔科夫规则`);
+  }
+  for (const id of furnIds) {
+    assert.ok(ITEM_GRID_SIZES[id], `家具 ${id} 缺少网格尺寸定义`);
+    const meta = getGridItemMeta(id, 'furniture');
+    assert.equal(meta.maxStack, 1, `家具 ${id} 禁止堆叠`);
+  }
+
+  // 11b) 容器准入规则：satchel 拒收家具；pocket 接收 <=2x2 家具、拒收 2x3 大书架；storage 全收
+  const pocket = createGridContainer('pocket:test', 6, 4);
+  const satchel = createGridContainer('satchel:test', 4, 3);
+  const storage = createGridContainer('storage:island', 10, 7);
+
+  assert.equal(addGridItem(satchel, 'lamp_banker', 1, { kind: 'furniture' }).ok, false);
+  assert.equal(addGridItem(pocket, 'bookshelf_tall', 1, { kind: 'furniture' }).ok, false);
+  assert.equal(addGridItem(pocket, 'lamp_banker', 1, { kind: 'furniture' }).ok, true);
+  assert.equal(addGridItem(pocket, 'chair_wood', 1, { kind: 'furniture' }).ok, true);
+  assert.equal(addGridItem(storage, 'bookshelf_tall', 1, { kind: 'furniture' }).ok, true);
+
+  // 11c) 1x1 采集物最多堆叠 3 个，第 4 个拆新格；2x2 甜品永远不堆叠
+  const gStack = createGridContainer('pocket:stack', 6, 4);
+  addGridItem(gStack, 'fruit_berry', 4);
+  const berrySlots = gStack.items.filter((x) => x.itemId === 'fruit_berry');
+  assert.equal(berrySlots.length, 2);
+  assert.deepEqual(berrySlots.map((x) => x.qty).sort(), [1, 3]);
+  addGridItem(gStack, 'snack_strawberry_cake', 2);
+  assert.equal(gStack.items.filter((x) => x.itemId === 'snack_strawberry_cake').length, 2);
+
+  // 11d) 越界与多物品碰撞拒绝
+  const gMove = createGridContainer('pocket:move', 6, 4);
+  const cakeUid = addGridItem(gMove, 'snack_strawberry_cake', 1, { gx: 0, gy: 0 }).placedUids[0]; // 2x2 at (0,0)
+  const b1 = addGridItem(gMove, 'tea_chamomile', 1, { gx: 2, gy: 0 }).placedUids[0];
+  const b2 = addGridItem(gMove, 'tea_mint', 1, { gx: 3, gy: 0 }).placedUids[0];
+  const oob = moveGridItem({ fromGrid: gMove, toGrid: gMove, uid: cakeUid, toGx: 5, toGy: 0 });
+  assert.equal(oob.ok, false);
+  assert.equal(oob.code, 'OUT_OF_BOUNDS');
+  const multiCol = moveGridItem({ fromGrid: gMove, toGrid: gMove, uid: cakeUid, toGx: 2, toGy: 0 });
+  assert.equal(multiCol.ok, false);
+  assert.equal(multiCol.code, 'COLLISION');
+  assert.equal(multiCol.overlaps.length, 2);
+
+  // 11e) 贴边 90° 旋转自动微挪（1x2 贴在最右边 x=5，旋转成 2x1 时应自动左移到 x=4）
+  const gRot = createGridContainer('pocket:rot', 6, 4);
+  const lavUid = addGridItem(gRot, 'flower_lavender', 1, { gx: 5, gy: 0 }).placedUids[0]; // 1x2 at x=5
+  const rotRes = rotateGridItem(gRot, lavUid);
+  assert.equal(rotRes.ok, true);
+  assert.equal(rotRes.nudged, true);
+  assert.equal(rotRes.item.rotated, true);
+  assert.equal(rotRes.item.gx, 4);
+
+  // 11f) 华容道单重叠交换（A 拖到 B 的位置 -> B 顺滑换入 A 原位）+ 华容道邻格挤让（B 放不回 A 原位时滑到最近空位）
+  const gSwap = createGridContainer('pocket:swap', 6, 4);
+  const uidA = addGridItem(gSwap, 'flower_lavender', 1, { gx: 0, gy: 0 }).placedUids[0]; // 1x2 at (0,0)
+  const uidB = addGridItem(gSwap, 'gift_feather_bookmark', 1, { gx: 2, gy: 0 }).placedUids[0]; // 1x2 at (2,0)
+  const sw = moveGridItem({ fromGrid: gSwap, toGrid: gSwap, uid: uidA, toGx: 2, toGy: 0 });
+  assert.equal(sw.ok, true);
+  assert.equal(sw.swapped?.mode, 'swap');
+  assert.equal(sw.moved.gx, 2);
+  assert.equal(sw.swapped.gx, 0);
+
+  // 1x1 拖到 2x2 蛋糕上，蛋糕(2x2)放不下 1x1 旧格(旁边被堵住)，应触发华容道邻格挤让 (nudge)
+  const gNudge = createGridContainer('pocket:nudge', 6, 4);
+  const smallUid = addGridItem(gNudge, 'tea_chamomile', 1, { gx: 0, gy: 0 }).placedUids[0];
+  addGridItem(gNudge, 'tea_mint', 1, { gx: 1, gy: 0 });
+  addGridItem(gNudge, 'tea_berry', 1, { gx: 0, gy: 1 });
+  const bigUid = addGridItem(gNudge, 'snack_strawberry_cake', 1, { gx: 2, gy: 0 }).placedUids[0]; // 2x2 at (2,0)
+  const nudge = moveGridItem({ fromGrid: gNudge, toGrid: gNudge, uid: smallUid, toGx: 2, toGy: 0 });
+  assert.equal(nudge.ok, true);
+  assert.equal(nudge.swapped?.uid, bigUid);
+  assert.equal(nudge.swapped?.mode, 'nudge');
+
+  // 11g) 一键自动整理（合并堆叠 + 大件优先紧凑排布且零重叠）
+  const gSort = createGridContainer('pocket:sort', 6, 4);
+  addGridItem(gSort, 'fruit_berry', 1, { gx: 5, gy: 3 });
+  addGridItem(gSort, 'fruit_berry', 2, { gx: 4, gy: 3 });
+  addGridItem(gSort, 'snack_strawberry_cake', 1, { gx: 2, gy: 1 });
+  addGridItem(gSort, 'flower_lavender', 1, { gx: 0, gy: 2 });
+  const sorted = autoSortGrid(gSort);
+  assert.equal(sorted.ok, true);
+  assert.equal(gSort.items.filter((x) => x.itemId === 'fruit_berry').length, 1);
+  assert.equal(gSort.items.find((x) => x.itemId === 'fruit_berry').qty, 3);
+  assert.equal(gSort.items[0].itemId, 'snack_strawberry_cake');
+});
+
+// ----------------------------------------------------------------------------
+// 12. 玩法引擎 6 个空间容器 API、HUD 快照、满格溢出、双向同步与新旧存档无损往返
+// ----------------------------------------------------------------------------
+await runTest('12. 空间网格与玩法全链路：6 个容器 API、HUD 快照、口袋满格溢出与新旧存档迁移', async () => {
+  const storage = makeMemoryStorage();
+  let fakeNow = Date.UTC(2026, 4, 15, 2, 0, 0);
+  const engine = createGameplayEngine({ preset: GAMEPLAY_PRESETS.PLAYABLE_SLICE_P55, now: () => fakeNow });
+
+  // 12a) getGridContainers + getHudSnapshot 完整暴露三类容器（6x4 口袋 / 4x3 小包 / 10x7 木箱），且三套预设所有网格物品 100% 属于真实目录
+  for (const preset of Object.values(GAMEPLAY_PRESETS)) {
+    const tmpEng = createGameplayEngine({ preset, now: () => fakeNow });
+    const st = tmpEng.getState();
+    const grids = [st.storageGrid, ...st.residents.flatMap((r) => [r.pocketGrid, r.satchelGrid])];
+    for (const g of grids) {
+      for (const it of g.items) {
+        const exists = it.kind === 'furniture' ? Boolean(FURNITURE_CATALOG[it.itemId]) : Boolean(ITEMS_CATALOG[it.itemId]);
+        assert.equal(exists, true, `预设 ${preset} 的 ${g.id} 存在未知目录 ID: ${it.itemId} (${it.kind})`);
+      }
+    }
+  }
+  const c0 = engine.getGridContainers('marina');
+  assert.equal(c0.ok, true);
+  assert.equal(c0.pocket.cols, 6);
+  assert.equal(c0.pocket.rows, 4);
+  assert.equal(c0.satchel.cols, 4);
+  assert.equal(c0.satchel.rows, 3);
+  assert.equal(c0.storage.cols, 10);
+  assert.equal(c0.storage.rows, 7);
+  assert.ok(c0.pocket.items.length >= 5);
+  assert.ok(c0.storage.items.some((it) => it.itemId === 'bookshelf_tall' && it.baseW === 2 && it.baseH === 3));
+
+  const hud = engine.getHudSnapshot();
+  assert.equal(hud.storageGrid.cols, 10);
+  assert.equal(hud.residents[0].pocketGrid.cols, 6);
+  assert.equal(hud.residents[0].satchelGrid.cols, 4);
+
+  // 12b) rotateContainerItem + moveContainerItem（同容器移动 & 跨容器拖拽）+ quickTransferContainerItem + autoSortContainer
+  const lav = c0.pocket.items.find((it) => it.itemId === 'flower_lavender');
+  assert.ok(lav);
+  const rot = engine.rotateContainerItem({ container: 'pocket', uid: lav.uid, residentId: 'marina' });
+  assert.equal(rot.ok, true);
+  assert.notEqual(rot.item.rotated, lav.rotated);
+
+  // 跨容器快捷转移：将 1x2 小台灯从 10x7 大木箱转移到 Marina 6x4 口袋，再拒收 2x3 高书架进 6x4 口袋
+  const lamp = c0.storage.items.find((it) => it.itemId === 'lamp_banker');
+  const shelf = c0.storage.items.find((it) => it.itemId === 'bookshelf_tall');
+  assert.ok(lamp && shelf);
+  const qtLamp = engine.quickTransferContainerItem({ fromContainer: 'storage', toContainer: 'pocket', uid: lamp.uid, residentId: 'marina' });
+  assert.equal(qtLamp.ok, true);
+  const qtShelf = engine.quickTransferContainerItem({ fromContainer: 'storage', toContainer: 'pocket', uid: shelf.uid, residentId: 'marina' });
+  assert.equal(qtShelf.ok, false);
+  assert.equal(qtShelf.code, 'TOO_LARGE_FOR_POCKET');
+
+  // 12c) useContainerItem 覆盖 place_furniture / feed / gift / exchange_star / pack_satchel
+  const furnBefore = engine.getState().residents[0].room.furniture.length;
+  const placedLamp = await engine.useContainerItem({
+    container: 'pocket',
+    uid: lamp.uid,
+    action: 'place_furniture',
+    residentId: 'marina',
+    spaceId: 'marina',
+    gx: 18,
+    gy: 16
+  });
+  assert.equal(placedLamp.ok, true);
+  assert.equal(engine.getState().residents[0].room.furniture.length, furnBefore + 1);
+
+  const c1 = engine.getGridContainers('marina');
+  const tea = c1.pocket.items.find((it) => it.itemId === 'tea_chamomile');
+  const bookmark = c1.pocket.items.find((it) => it.itemId === 'gift_feather_bookmark');
+  const cookie = c1.pocket.items.find((it) => it.itemId === 'snack_apple_cookie');
+  const cup = c1.pocket.items.find((it) => it.itemId === 'gift_blue_teacup');
+  assert.ok(tea && bookmark && cookie && cup);
+
+  assert.equal((await engine.useContainerItem({ container: 'pocket', uid: tea.uid, action: 'feed', residentId: 'marina' })).ok, true);
+  fakeNow += 65_000;
+  assert.equal((await engine.useContainerItem({ container: 'pocket', uid: bookmark.uid, action: 'gift', residentId: 'marina' })).ok, true);
+  assert.equal((await engine.useContainerItem({ container: 'pocket', uid: cookie.uid, action: 'exchange_star', residentId: 'marina' })).ok, true);
+  const packedCup = await engine.useContainerItem({ container: 'pocket', uid: cup.uid, action: 'pack_satchel', residentId: 'marina' });
+  assert.equal(packedCup.ok, true);
+  assert.ok(engine.getState().residents[0].bag.includes('gift_blue_teacup'));
+
+  // 12d) 一键自动整理
+  const sortedPocket = engine.autoSortContainer({ container: 'pocket', residentId: 'marina' });
+  assert.equal(sortedPocket.ok, true);
+  const sortedStorage = engine.autoSortContainer({ container: 'storage' });
+  assert.equal(sortedStorage.ok, true);
+
+  // 12e) 通过真实引擎连续采集将 6x4 口袋自然填满，下一次采集应平滑溢出至 10x7 岛屿储物箱 (overflowedToStorage === true) 且绝不丢物品！
+  let overflowRes = null;
+  const storageCountBefore = engine.getState().storageGrid.items.reduce((s, it) => s + it.qty, 0);
+  for (let i = 0; i < 16; i++) {
+    const res = engine.gatherMaterial('mat_wood', 'marina');
+    assert.equal(res.ok, true);
+    if (res.overflowedToStorage) {
+      overflowRes = res;
+      break;
+    }
+  }
+  assert.ok(overflowRes && overflowRes.overflowedToStorage === true, '口袋全满时采集应优雅溢出至大木箱');
+  const storageCountAfter = engine.getState().storageGrid.items.reduce((s, it) => s + it.qty, 0);
+  assert.equal(storageCountAfter, storageCountBefore + 1);
+
+  // 12f) JSON 导出再导入精确保留每一个物品的 (gx, gy, rotated) 坐标
+  const cPreSave = engine.getGridContainers('marina');
+  const movedTarget = cPreSave.storage.items.find((it) => it.itemId === 'mat_wood');
+  assert.ok(movedTarget);
+  const movedExplicit = engine.moveContainerItem({
+    fromContainer: 'storage',
+    toContainer: 'storage',
+    uid: movedTarget.uid,
+    gx: 8,
+    gy: 5,
+    rotated: true
+  });
+  assert.equal(movedExplicit.ok, true);
+
+  const exported = engine.exportJson();
+  const engine2 = createGameplayEngine({ now: () => fakeNow });
+  assert.equal(engine2.importJson(exported).ok, true);
+  const reloadedWood = engine2.getGridContainers('marina').storage.items.find((it) => it.uid === movedTarget.uid);
+  assert.ok(reloadedWood, '导入后应保留原 uid 物品');
+  assert.equal(reloadedWood.gx, 8);
+  assert.equal(reloadedWood.gy, 5);
+  assert.equal(reloadedWood.rotated, true);
+
+  // 12g) 旧版无网格存档兼容迁移：删掉所有 *Grid 字段后导入仍能无损还原为完整空间网格
+  const legacyRaw = JSON.parse(exported);
+  delete legacyRaw.data.storageGrid;
+  for (const r of legacyRaw.data.residents) {
+    delete r.pocketGrid;
+    delete r.satchelGrid;
+  }
+  const engineLegacy = createGameplayEngine({ now: () => fakeNow });
+  const impLegacy = engineLegacy.importJson(JSON.stringify(legacyRaw.data));
+  assert.equal(impLegacy.ok, true);
+  const legContainers = engineLegacy.getGridContainers('marina');
+  assert.equal(legContainers.pocket.cols, 6);
+  assert.equal(legContainers.storage.cols, 10);
+  assert.ok(legContainers.storage.items.some((it) => it.itemId === 'bookshelf_tall' && it.kind === 'furniture'));
+  assert.ok(legContainers.satchel.items.some((it) => it.itemId === 'gift_blue_teacup'));
+
+  // localStorage 存档往返也保持同步
+  assert.equal(engine2.save(storage).ok, true);
+  const engine3 = createGameplayEngine({ now: () => fakeNow });
+  assert.equal(engine3.load(storage).ok, true);
+  assert.equal(engine3.getGridContainers('marina').storage.items.find((it) => it.uid === movedTarget.uid)?.gx, 8);
 });
 
 const passed = results.filter((r) => r.ok).length;

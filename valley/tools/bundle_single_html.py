@@ -20,6 +20,7 @@ MOD_ORDER = [
     "src/sprites-houses.js",
     "src/sprites-furniture.js",
     "src/sprites-items.js",
+    "src/grid-inventory.js",
     "src/world-data.js",
     "src/save-system.js",
     "src/agent-brain.js",

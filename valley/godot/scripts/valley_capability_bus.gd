@@ -11,6 +11,22 @@ signal asset_state_mutated(inst_uid: String, block_id: String, new_state: Dictio
 signal transient_vfx_spawned(vfx_id: String, vfx_kind: String, world_pos: Vector3, radius_m: float)
 
 const MAX_LINK_DEPTH: int = 6
+const DERIVED_EDGE_SIGNALS: Dictionary = {
+	"powered": ["on_power_on", "on_power_off"],
+	"playing": ["on_play_started", "on_play_stopped"],
+	"active_heat": ["on_heat_on", "on_heat_off"],
+	"open": ["on_opened", "on_closed"]
+}
+const EDGE_SIGNAL_REQUIREMENTS: Dictionary = {
+	"on_power_on": {"key": "powered", "value": true},
+	"on_power_off": {"key": "powered", "value": false},
+	"on_play_started": {"key": "playing", "value": true},
+	"on_play_stopped": {"key": "playing", "value": false},
+	"on_heat_on": {"key": "active_heat", "value": true},
+	"on_heat_off": {"key": "active_heat", "value": false},
+	"on_opened": {"key": "open", "value": true},
+	"on_closed": {"key": "open", "value": false}
+}
 
 var catalog: ValleyCatalog
 var archetype_rules: Array = []
@@ -26,6 +42,7 @@ var _fx_bundles: Dictionary = {}
 var _transient_vfx: Array[Dictionary] = []
 var _uid_counter: int = 1
 var _time: float = 0.35
+var _active_chain_uids: Dictionary = {}
 
 static var _fx_mesh_cache: Dictionary = {}
 
@@ -54,6 +71,7 @@ func clear_scene_state() -> void:
 	link_pulse_timers.clear()
 	_fx_bundles.clear()
 	_transient_vfx.clear()
+	_active_chain_uids.clear()
 	_uid_counter = 1
 	for c in fx_root.get_children():
 		c.queue_free()
@@ -271,79 +289,359 @@ func _counterpart_off_action(on_act: String, tgt_actions: Array) -> String:
 	return ""
 
 
-func invoke_asset_action(scene_loader: ValleySceneLoader, target_uid: String, action_id: String, payload: Dictionary = {}, depth: int = 0) -> bool:
-	if depth > MAX_LINK_DEPTH:
+static func _state_values_equal(a: Variant, b: Variant) -> bool:
+	var ta: int = typeof(a)
+	var tb: int = typeof(b)
+	if (ta == TYPE_FLOAT or ta == TYPE_INT) and (tb == TYPE_FLOAT or tb == TYPE_INT):
+		return is_equal_approx(float(a), float(b))
+	if ta != tb:
 		return false
-	if action_id == "interact":
-		return not interact_with_asset_uid(scene_loader, target_uid).is_empty()
-	var rec: Dictionary = scene_loader.find_record_by_uid(target_uid)
+	return a == b
+
+
+static func _append_unique_signal(signals_out: Array[String], sig_name: String) -> void:
+	if sig_name.is_empty():
+		return
+	if not signals_out.has(sig_name):
+		signals_out.append(sig_name)
+
+
+static func _is_live_record(scene_loader: ValleySceneLoader, rec: Dictionary) -> bool:
 	if rec.is_empty():
 		return false
-	var cap: Dictionary = rec.get("capabilities", {})
-	var st: Dictionary = cap.get("state", {})
-	var actions: Array = cap.get("actions", [])
-	var matched_act: Dictionary = {}
-	for av in actions:
-		if av is Dictionary and String((av as Dictionary).get("id", "")) == action_id:
-			matched_act = av
-			break
-
-	if matched_act.is_empty() and action_id == "set_state":
-		for pk in payload.keys():
-			st[pk] = payload[pk]
-		cap["state"] = st
-		_persist_and_apply_effectors(scene_loader, rec, "pulse")
-		emit_signal("asset_state_mutated", target_uid, String((rec["data"] as Dictionary).get("id", "")), st)
-		emit_asset_signal(scene_loader, target_uid, "on_state_changed", st, depth + 1)
-		return true
-
-	if matched_act.is_empty():
-		# A4: 仅当 action_id 为空时允许回退默认主动作；任何非空未知动作必须严格拒绝且零副作用
-		if not action_id.is_empty():
-			return false
-		if actions.is_empty():
-			return false
-		matched_act = actions[0]
-
-	var muts: Dictionary = matched_act.get("mutates", {})
-	for mk in muts.keys():
-		var rule_v: Variant = muts[mk]
-		if rule_v is String and String(rule_v).begins_with("!"):
-			var ref_k: String = String(rule_v).substr(1)
-			st[mk] = not bool(st.get(ref_k, false))
-		else:
-			st[mk] = rule_v
-
-	cap["state"] = st
-	var fx_kind: String = String(matched_act.get("fx", "pulse"))
-	_persist_and_apply_effectors(scene_loader, rec, fx_kind)
-	emit_signal("asset_state_mutated", target_uid, String((rec["data"] as Dictionary).get("id", "")), st)
-
-	var out_sig: String = String(matched_act.get("emits", "on_state_changed"))
-	if not out_sig.is_empty():
-		emit_asset_signal(scene_loader, target_uid, out_sig, st, depth + 1)
-	if muts.has("powered"):
-		emit_asset_signal(scene_loader, target_uid, "on_power_on" if bool(st.get("powered", false)) else "on_power_off", st, depth + 1)
-	if muts.has("playing"):
-		emit_asset_signal(scene_loader, target_uid, "on_play_started" if bool(st.get("playing", false)) else "on_play_stopped", st, depth + 1)
+	var inst: Node3D = rec.get("node", null)
+	if not is_instance_valid(inst) or inst.is_queued_for_deletion():
+		return false
+	if scene_loader != null and scene_loader.is_inside_tree() and not inst.is_inside_tree():
+		return false
 	return true
 
 
-func interact_with_asset_uid(scene_loader: ValleySceneLoader, inst_uid: String) -> String:
-	var rec: Dictionary = scene_loader.find_record_by_uid(inst_uid)
-	if rec.is_empty():
-		return ""
+static func _is_record_locked(rec: Dictionary) -> bool:
+	var cap: Variant = rec.get("capabilities", null)
+	if cap is Dictionary and (cap as Dictionary).get("state", null) is Dictionary:
+		return bool(((cap as Dictionary)["state"] as Dictionary).get("locked", false))
+	var d: Variant = rec.get("data", null)
+	if d is Dictionary and (d as Dictionary).get("state", null) is Dictionary:
+		return bool(((d as Dictionary)["state"] as Dictionary).get("locked", false))
+	return false
+
+
+static func _find_outdoor_building_spec(scene_loader: ValleySceneLoader, bldg_id: String) -> Dictionary:
+	if scene_loader == null or bldg_id.is_empty():
+		return {}
+	for b_spec in scene_loader.outdoor_buildings:
+		if String(b_spec.get("id", "")) == bldg_id:
+			return b_spec
+	return {}
+
+
+static func _is_portal_or_door_record(rec: Dictionary) -> bool:
+	var d: Dictionary = rec.get("data", {})
+	if not String(d.get("portal_to", "")).is_empty():
+		return true
 	var cap: Dictionary = rec.get("capabilities", {})
+	var tags: Array = cap.get("tags", [])
+	if tags.has("portal"):
+		return true
+	var bid: String = String(d.get("id", ""))
+	return bid.begins_with("door_")
+
+
+func can_use_portal(scene_loader: ValleySceneLoader, portal_uid: String, destination: String) -> bool:
+	if scene_loader == null or portal_uid.is_empty() or destination.is_empty():
+		return false
+
+	if portal_uid == "exit_mat_portal":
+		if not scene_loader.is_indoor_scene or scene_loader.room_spec.is_empty():
+			return false
+		if bool(scene_loader.room_spec.get("exit_locked", false)) or bool(scene_loader.room_spec.get("locked", false)):
+			return false
+		var exit_to: String = String(scene_loader.room_spec.get("exit_portal_to", ""))
+		if exit_to.is_empty() or exit_to != destination:
+			return false
+		for rec_in in scene_loader.spawned_records:
+			if not _is_live_record(scene_loader, rec_in) or not _is_record_locked(rec_in):
+				continue
+			var d_in: Dictionary = rec_in.get("data", {})
+			if String(d_in.get("portal_to", "")) == destination:
+				return false
+		return true
+
+	var rec: Dictionary = scene_loader.find_record_by_uid(portal_uid)
+	if not rec.is_empty():
+		if not _is_live_record(scene_loader, rec):
+			return false
+		var d: Dictionary = rec.get("data", {})
+		var p_to: String = String(d.get("portal_to", ""))
+		if p_to.is_empty() or p_to != destination:
+			return false
+		if _is_record_locked(rec):
+			return false
+		var attached_bldg: String = String(d.get("attached_bldg", ""))
+		if not attached_bldg.is_empty() and not scene_loader.is_indoor_scene:
+			var host_bldg: Dictionary = _find_outdoor_building_spec(scene_loader, attached_bldg)
+			if not host_bldg.is_empty() and bool(host_bldg.get("locked", false)):
+				return false
+		return true
+
+	if scene_loader.is_indoor_scene:
+		return false
+
+	var b_spec: Dictionary = _find_outdoor_building_spec(scene_loader, portal_uid)
+	if b_spec.is_empty():
+		return false
+	var bp_to: String = String(b_spec.get("portal_to", ""))
+	if bp_to.is_empty() or bp_to != destination:
+		return false
+	if bool(b_spec.get("locked", false)):
+		return false
+
+	# Prevent bypassing a locked door attached to the same building via the building collider/portal.
+	for rec_b in scene_loader.spawned_records:
+		if not _is_live_record(scene_loader, rec_b):
+			continue
+		var rd_b: Dictionary = rec_b.get("data", {})
+		if String(rd_b.get("attached_bldg", "")) != portal_uid:
+			continue
+		if not _is_record_locked(rec_b):
+			continue
+		if not _is_portal_or_door_record(rec_b):
+			continue
+		var rec_p_to: String = String(rd_b.get("portal_to", ""))
+		if rec_p_to.is_empty() or rec_p_to == destination:
+			return false
+
+	return true
+
+
+static func resolve_action_spec(cap: Dictionary, action_id: String) -> Dictionary:
 	var actions: Array = cap.get("actions", [])
-	var primary_act_id: String = ""
-	var primary_lbl: String = "互动"
-	if not actions.is_empty() and actions[0] is Dictionary:
-		primary_act_id = String((actions[0] as Dictionary).get("id", ""))
-		primary_lbl = String((actions[0] as Dictionary).get("label", primary_act_id))
-	if not primary_act_id.is_empty():
-		invoke_asset_action(scene_loader, inst_uid, primary_act_id, {}, 0)
-	emit_asset_signal(scene_loader, inst_uid, "on_interacted", cap.get("state", {}), 0)
-	return primary_lbl
+	var matched_act: Dictionary = {}
+	if not action_id.is_empty():
+		for av in actions:
+			if av is Dictionary and String((av as Dictionary).get("id", "")) == action_id:
+				matched_act = av
+				break
+
+	if action_id == "interact":
+		if not matched_act.is_empty():
+			return {
+				"ok": true,
+				"kind": "action",
+				"action": matched_act,
+				"action_id": String(matched_act.get("id", "interact")),
+				"label": String(matched_act.get("label", matched_act.get("id", "互动"))),
+				"emit_interacted": true
+			}
+		if not actions.is_empty() and actions[0] is Dictionary:
+			var primary: Dictionary = actions[0]
+			var pid: String = String(primary.get("id", ""))
+			return {
+				"ok": true,
+				"kind": "action",
+				"action": primary,
+				"action_id": pid,
+				"label": String(primary.get("label", pid if not pid.is_empty() else "互动")),
+				"emit_interacted": true
+			}
+		return {
+			"ok": true,
+			"kind": "interact_only",
+			"action": {},
+			"action_id": "interact",
+			"label": "互动",
+			"emit_interacted": true
+		}
+
+	if not matched_act.is_empty():
+		var mid: String = String(matched_act.get("id", action_id))
+		return {
+			"ok": true,
+			"kind": "action",
+			"action": matched_act,
+			"action_id": mid,
+			"label": String(matched_act.get("label", mid)),
+			"emit_interacted": false
+		}
+
+	if action_id == "set_state":
+		return {
+			"ok": true,
+			"kind": "set_state",
+			"action": {},
+			"action_id": "set_state",
+			"label": "set_state",
+			"emit_interacted": false
+		}
+
+	# A4: 仅当 action_id 为空时允许回退默认主动作；任何非空未知动作必须严格拒绝且零副作用
+	if not action_id.is_empty():
+		return {"ok": false, "reason": "unknown_action"}
+	if actions.is_empty() or not (actions[0] is Dictionary):
+		return {"ok": false, "reason": "no_actions"}
+
+	var default_act: Dictionary = actions[0]
+	var did: String = String(default_act.get("id", ""))
+	return {
+		"ok": true,
+		"kind": "action",
+		"action": default_act,
+		"action_id": did,
+		"label": String(default_act.get("label", did)),
+		"emit_interacted": false
+	}
+
+
+func resolve_asset_action(scene_loader: ValleySceneLoader, target_uid: String, action_id: String) -> Dictionary:
+	if scene_loader == null or target_uid.is_empty():
+		return {"ok": false, "reason": "missing_target"}
+	var rec: Dictionary = scene_loader.find_record_by_uid(target_uid)
+	if not _is_live_record(scene_loader, rec):
+		return {"ok": false, "reason": "missing_target"}
+	var cap: Dictionary = rec.get("capabilities", {})
+	var resolved: Dictionary = resolve_action_spec(cap, action_id)
+	if bool(resolved.get("ok", false)):
+		resolved["record"] = rec
+	return resolved
+
+
+func can_invoke_action(scene_loader: ValleySceneLoader, target_uid: String, action_id: String) -> bool:
+	return bool(resolve_asset_action(scene_loader, target_uid, action_id).get("ok", false))
+
+
+static func pick_supported_action(cap: Dictionary, preferred_ids: Array) -> String:
+	for pid in preferred_ids:
+		var ps: String = String(pid)
+		if ps.is_empty():
+			continue
+		var res: Dictionary = resolve_action_spec(cap, ps)
+		if bool(res.get("ok", false)) and String(res.get("kind", "")) == "action":
+			return ps
+	return ""
+
+
+func _execute_asset_action(
+	scene_loader: ValleySceneLoader,
+	target_uid: String,
+	action_id: String,
+	payload: Dictionary = {},
+	depth: int = 0
+) -> Dictionary:
+	if depth > MAX_LINK_DEPTH:
+		return {"ok": false, "reason": "max_depth", "label": ""}
+	if _active_chain_uids.has(target_uid):
+		return {"ok": false, "reason": "cyclic_linkage", "label": ""}
+
+	var resolved: Dictionary = resolve_asset_action(scene_loader, target_uid, action_id)
+	if not bool(resolved.get("ok", false)):
+		return {"ok": false, "reason": String(resolved.get("reason", "rejected")), "label": ""}
+
+	var rec: Dictionary = resolved["record"]
+	var cap: Dictionary = rec.get("capabilities", {})
+	var st: Dictionary = cap.get("state", {}) if cap.get("state", null) is Dictionary else {}
+	var kind: String = String(resolved.get("kind", "action"))
+	var label: String = String(resolved.get("label", "互动"))
+	var emit_interacted: bool = bool(resolved.get("emit_interacted", false))
+
+	var has_mutations: bool = false
+	var mutated_spec: Dictionary = {}
+	var changed_keys: Dictionary = {}
+	var fx_kind: String = "none"
+	var out_sig: String = ""
+
+	if kind == "set_state":
+		has_mutations = true
+		mutated_spec = payload
+		fx_kind = "pulse"
+		out_sig = "on_state_changed"
+		var before_set: Dictionary = st.duplicate(true)
+		for pk in payload.keys():
+			var new_v: Variant = payload[pk]
+			var had_k: bool = before_set.has(pk)
+			if (not had_k) or (not _state_values_equal(before_set[pk], new_v)):
+				st[pk] = new_v
+				changed_keys[String(pk)] = true
+	elif kind == "action":
+		var matched_act: Dictionary = resolved["action"]
+		var muts: Dictionary = matched_act.get("mutates", {}) if matched_act.get("mutates", null) is Dictionary else {}
+		has_mutations = not muts.is_empty()
+		mutated_spec = muts
+		fx_kind = String(matched_act.get("fx", "pulse"))
+		out_sig = String(matched_act.get("emits", "on_state_changed"))
+		if has_mutations:
+			var before_act: Dictionary = st.duplicate(true)
+			for mk in muts.keys():
+				var rule_v: Variant = muts[mk]
+				var next_v: Variant = rule_v
+				if rule_v is String and String(rule_v).begins_with("!"):
+					var ref_k: String = String(rule_v).substr(1)
+					next_v = not bool(before_act.get(ref_k, false))
+				var had_mk: bool = before_act.has(mk)
+				if (not had_mk) or (not _state_values_equal(before_act[mk], next_v)):
+					st[mk] = next_v
+					changed_keys[String(mk)] = true
+	else:
+		# interact_only (asset has no explicit actions)
+		has_mutations = false
+		fx_kind = "none"
+		out_sig = ""
+
+	var state_changed: bool = not changed_keys.is_empty()
+	if state_changed:
+		cap["state"] = st
+		_persist_and_apply_effectors(scene_loader, rec, fx_kind)
+		emit_signal("asset_state_mutated", target_uid, String((rec["data"] as Dictionary).get("id", "")), st)
+	elif (not has_mutations) and fx_kind != "none":
+		_persist_and_apply_effectors(scene_loader, rec, fx_kind)
+
+	var signals_to_emit: Array[String] = []
+	if not out_sig.is_empty():
+		if not has_mutations:
+			_append_unique_signal(signals_to_emit, out_sig)
+		elif EDGE_SIGNAL_REQUIREMENTS.has(out_sig):
+			var req: Dictionary = EDGE_SIGNAL_REQUIREMENTS[out_sig]
+			var req_k: String = String(req["key"])
+			if mutated_spec.has(req_k) or st.has(req_k):
+				if changed_keys.has(req_k) and bool(st.get(req_k, false)) == bool(req["value"]):
+					_append_unique_signal(signals_to_emit, out_sig)
+			elif state_changed:
+				_append_unique_signal(signals_to_emit, out_sig)
+		elif state_changed:
+			_append_unique_signal(signals_to_emit, out_sig)
+
+	for edge_key in DERIVED_EDGE_SIGNALS.keys():
+		if changed_keys.has(edge_key):
+			var pair: Array = DERIVED_EDGE_SIGNALS[edge_key]
+			var derived_sig: String = String(pair[0]) if bool(st.get(edge_key, false)) else String(pair[1])
+			_append_unique_signal(signals_to_emit, derived_sig)
+
+	if emit_interacted:
+		_append_unique_signal(signals_to_emit, "on_interacted")
+
+	if not signals_to_emit.is_empty():
+		_active_chain_uids[target_uid] = true
+		var state_payload: Dictionary = st.duplicate(true)
+		for sig_name in signals_to_emit:
+			_emit_asset_signal_internal(scene_loader, target_uid, sig_name, state_payload, depth)
+		_active_chain_uids.erase(target_uid)
+
+	return {
+		"ok": true,
+		"label": label,
+		"state_changed": state_changed,
+		"emitted_signals": signals_to_emit
+	}
+
+
+func invoke_asset_action(scene_loader: ValleySceneLoader, target_uid: String, action_id: String, payload: Dictionary = {}, depth: int = 0) -> bool:
+	var res: Dictionary = _execute_asset_action(scene_loader, target_uid, action_id, payload, depth)
+	return bool(res.get("ok", false))
+
+
+func interact_with_asset_uid(scene_loader: ValleySceneLoader, inst_uid: String) -> String:
+	var res: Dictionary = _execute_asset_action(scene_loader, inst_uid, "interact", {}, 0)
+	return String(res.get("label", "")) if bool(res.get("ok", false)) else ""
 
 
 func notify_seat_occupancy(scene_loader: ValleySceneLoader, seat_node: Node3D, _is_occupied: bool, char_id: String) -> void:
@@ -372,9 +670,25 @@ func notify_seat_occupancy(scene_loader: ValleySceneLoader, seat_node: Node3D, _
 
 
 func emit_asset_signal(scene_loader: ValleySceneLoader, source_uid: String, signal_name: String, payload: Dictionary = {}, depth: int = 0) -> void:
-	if depth > MAX_LINK_DEPTH:
+	_emit_asset_signal_internal(scene_loader, source_uid, signal_name, payload, depth)
+
+
+func _emit_asset_signal_internal(scene_loader: ValleySceneLoader, source_uid: String, signal_name: String, payload: Dictionary = {}, depth: int = 0) -> void:
+	if scene_loader == null or source_uid.is_empty() or signal_name.is_empty():
 		return
-	for lnk in asset_links:
+	if depth >= MAX_LINK_DEPTH:
+		return
+
+	var pushed_src: bool = false
+	if not _active_chain_uids.has(source_uid):
+		_active_chain_uids[source_uid] = true
+		pushed_src = true
+
+	var links_snapshot: Array = asset_links.duplicate()
+	for lnk_v in links_snapshot:
+		if not (lnk_v is Dictionary):
+			continue
+		var lnk: Dictionary = lnk_v
 		if String(lnk.get("source_uid", "")) != source_uid:
 			continue
 		if String(lnk.get("when_signal", "")) != signal_name:
@@ -385,17 +699,24 @@ func emit_asset_signal(scene_loader: ValleySceneLoader, source_uid: String, sign
 			var src_st: Dictionary = (src_rec.get("capabilities", {}) as Dictionary).get("state", {})
 			var ok_c: bool = true
 			for ck in cond.keys():
-				if src_st.get(ck, null) != cond[ck]:
+				if not _state_values_equal(src_st.get(ck, null), cond[ck]):
 					ok_c = false
 					break
 			if not ok_c:
 				continue
-		var lid: String = String(lnk.get("id", ""))
 		var tgt_uid: String = String(lnk.get("target_uid", ""))
+		if tgt_uid.is_empty() or tgt_uid == source_uid or _active_chain_uids.has(tgt_uid):
+			continue
 		var act_id: String = String(lnk.get("do_action", ""))
+		if not can_invoke_action(scene_loader, tgt_uid, act_id):
+			continue
+		var lid: String = String(lnk.get("id", ""))
 		link_pulse_timers[lid] = 1.65
 		emit_signal("linkage_fired", lid, source_uid, tgt_uid, signal_name, act_id)
-		invoke_asset_action(scene_loader, tgt_uid, act_id, payload, depth + 1)
+		_execute_asset_action(scene_loader, tgt_uid, act_id, payload, depth + 1)
+
+	if pushed_src:
+		_active_chain_uids.erase(source_uid)
 
 
 func sync_all_scene_effectors(scene_loader: ValleySceneLoader) -> void:

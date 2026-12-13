@@ -39,7 +39,7 @@ var mat_ground_shared: ShaderMaterial
 var flora_scatter: MeadowFloraScatter
 
 var current_scene_idx: int = 0
-var _scene_drafts_by_path: Dictionary = {}
+var world_session := preload("res://scripts/valley_world_session.gd").new()
 var _nav_rebake_countdown: int = 0
 var _nav_physics_sync_ticks: int = 0
 var _nav_baked_pre_sync: bool = false
@@ -120,6 +120,7 @@ func _ready() -> void:
 	if workbench.topology_overlay != null:
 		workbench.topology_overlay.nav_graph = nav_graph
 	workbench.request_switch_scene.connect(load_standalone_scene)
+	workbench.save_world = save_world
 	workbench.request_cycle_biome.connect(_cycle_outdoor_biome)
 	workbench.request_cycle_weather.connect(_cycle_outdoor_weather)
 	workbench.request_ensure_terrain_grid.connect(_ensure_terrain_grid_for_current_scene)
@@ -141,9 +142,8 @@ func _ready() -> void:
 	nature = preload("res://scripts/valley_nature.gd").new()
 	sub_viewport.add_child(nature)
 	nature.setup(self)
-	load_standalone_scene(6)
-
-	var u_args: PackedStringArray = OS.get_cmdline_user_args()
+	var u_args := OS.get_cmdline_user_args()
+	_start_world(u_args)
 	if "--verify-pipeline" in u_args:
 		_run_headless_verification()
 	elif "--rpc-daemon-test" in u_args:
@@ -471,74 +471,128 @@ func _post_scene_loaded_sync() -> void:
 		workbench._refresh_status_text()
 
 
-func load_standalone_scene(idx: int) -> void:
-	var total: int = world_topology.count() if world_topology != null else 1
-	current_scene_idx = posmod(idx, max(total, 1))
-	load_scene_by_path(world_topology.get_path_at(current_scene_idx))
+func _start_world(args: PackedStringArray) -> void:
+	# Headless tools and test scenes should never load or autosave a player's slot.
+	var normal_game := get_tree().current_scene == self and DisplayServer.get_name() != "headless"
+	var cli := OS.get_cmdline_args()
+	var automated := "--quit-after" in cli or "--script" in cli or "-s" in cli
+	var slot := "default" if normal_game and not automated else ""
+	for arg in args:
+		if arg.begins_with("--world-slot="):
+			slot = arg.trim_prefix("--world-slot=")
+	if "--volatile-world" in args or "--verify-pipeline" in args or "--rpc-daemon-test" in args:
+		slot = ""
+	world_session.open_slot(slot)
+	world_session.restore_dependencies(scene_loader)
+	if not world_session.active_scene.is_empty() and world_session.load_error.is_empty():
+		solar_hour = world_session.solar_hour
+		if not load_scene_by_path(world_session.active_scene):
+			world_session.load_error = "invalid_active_scene"
+	if scene_loader.current_scene_path.is_empty():
+		if not world_session.load_error.is_empty():
+			# Never use the failed slot as the fallback template or overwrite it.
+			var reason := world_session.load_error
+			var slot_name := world_session.slot
+			world_session = preload("res://scripts/valley_world_session.gd").new()
+			world_session.load_error = reason
+			world_session.slot = slot_name
+			solar_hour = 10.5
+		load_standalone_scene(6)
+	if not world_session.load_error.is_empty():
+		_notice("无法读取世界存档，已暂停写入，原存档将保留。", world_session.load_error)
+	elif world_session.recovered:
+		_notice("已从上一次有效备份恢复世界。", "")
+	if world_session.store != null and world_session.load_error.is_empty():
+		get_tree().auto_accept_quit = false
 
 
-func clear_scene_draft(scene_path: String = "") -> void:
-	if scene_path.is_empty():
-		_scene_drafts_by_path.clear()
-	else:
-		_scene_drafts_by_path.erase(scene_path)
-
-
-func _stash_current_scene_draft_if_dirty(next_scene_path: String) -> void:
-	if scene_loader == null or workbench == null:
+func _notice(message: String, reason: String) -> void:
+	if DisplayServer.get_name() == "headless":
+		push_warning(message + reason)
 		return
-	var cur_p: String = scene_loader.current_scene_path
-	if cur_p.is_empty() or cur_p.begins_with("guest://") or cur_p == next_scene_path:
-		return
-	if workbench.history_ctrl.undo_stack.is_empty() and workbench.history_ctrl.redo_stack.is_empty():
-		return
-	_scene_drafts_by_path[cur_p] = {
-		"scene_dict": scene_loader.serialize_scene_dict(),
-		"history": workbench.history_ctrl.export_snapshot()
-	}
+	var dialog := AcceptDialog.new()
+	dialog.dialog_text = message + ("\n" + reason if not reason.is_empty() else "")
+	add_child(dialog)
+	dialog.confirmed.connect(dialog.queue_free)
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.popup_centered()
 
 
-func load_scene_by_path(scene_path: String, bypass_draft: bool = false) -> void:
-	# Re-selecting the active room must not discard live edits or its redo branch.
-	if not bypass_draft and scene_loader.current_scene_path == scene_path:
+func _notification(what: int) -> void:
+	if what != NOTIFICATION_WM_CLOSE_REQUEST or get_tree().auto_accept_quit:
 		return
-	_stash_current_scene_draft_if_dirty(scene_path)
+	var result := save_world()
+	if result.ok:
+		get_tree().quit()
+		return
+	var dialog := ConfirmationDialog.new()
+	dialog.dialog_text = "保存失败（%s）。要放弃未保存的进度并退出吗？" % result.reason
+	dialog.ok_button_text = "放弃并退出"
+	dialog.cancel_button_text = "返回游戏"
+	add_child(dialog)
+	dialog.confirmed.connect(get_tree().quit)
+	dialog.canceled.connect(dialog.queue_free)
+	dialog.popup_centered()
+
+
+func save_world() -> Dictionary:
+	if workbench.grabbed_node != null:
+		return {"ok": false, "reason": "finish_placement_first"}
+	world_session.capture(scene_loader, solar_hour)
+	return world_session.checkpoint()
+
+
+func load_standalone_scene(idx: int) -> bool:
+	if idx < 0 or idx >= world_topology.count():
+		return false
+	return load_scene_by_path(world_topology.get_path_at(idx))
+
+
+func _remember_room() -> void:
+	var path := scene_loader.current_scene_path
+	if path.is_empty() or path.begins_with("guest://"):
+		return
+	if workbench.grabbed_node != null:
+		workbench._cancel_active_grab()
+	world_session.capture(scene_loader, solar_hour)
+	world_session.histories[path] = workbench.history_ctrl.export_snapshot()
+
+
+func load_scene_by_path(scene_path: String, bypass_draft: bool = false) -> bool:
+	if not bypass_draft and scene_loader.current_scene_path == scene_path and not scene_path.is_empty():
+		return true
+	var idx := world_topology.find_index_by_path(scene_path)
+	if idx < 0:
+		return false
+	var data := world_session.prepare_scene(scene_path, scene_loader.character_registry, bypass_draft)
+	if data.is_empty():
+		return false
+	_remember_room()
 	if bypass_draft:
-		_scene_drafts_by_path.erase(scene_path)
-	if world_topology != null:
-		var found_idx: int = world_topology.find_index_by_path(scene_path)
-		if found_idx >= 0:
-			current_scene_idx = found_idx
-
-	var restored_draft: Dictionary = {}
-	if not bypass_draft and _scene_drafts_by_path.has(scene_path):
-		restored_draft = _scene_drafts_by_path[scene_path]
-		var draft_sc: Dictionary = (restored_draft.get("scene_dict", {}) as Dictionary).duplicate(true)
-		_apply_camera_header_from_scene_dict(draft_sc)
-		scene_loader.load_scene_from_dict(draft_sc, scene_path, cam_pitch_deg, cam_yaw_deg)
-	else:
-		var pre_txt: String = FileAccess.get_file_as_string(scene_path)
-		var pre_parsed: Variant = JSON.parse_string(pre_txt)
-		if pre_parsed is Dictionary:
-			_apply_camera_header_from_scene_dict(pre_parsed as Dictionary)
-			scene_loader.load_scene_from_dict(pre_parsed as Dictionary, scene_path, cam_pitch_deg, cam_yaw_deg)
-		else:
-			scene_loader.load_scene_from_path(scene_path, cam_pitch_deg, cam_yaw_deg)
+		world_session.scenes.erase(scene_path)
+		world_session.histories.erase(scene_path)
+	current_scene_idx = idx
+	_apply_camera_header_from_scene_dict(data)
+	scene_loader.load_scene_from_dict(data, scene_path, cam_pitch_deg, cam_yaw_deg)
 	_post_scene_loaded_sync()
-	if not restored_draft.is_empty() and workbench != null:
-		workbench.history_ctrl.import_snapshot(restored_draft["history"])
+	if world_session.histories.has(scene_path):
+		workbench.history_ctrl.import_snapshot(world_session.histories[scene_path])
 		workbench._refresh_history_buttons()
+	return true
 
 
 func visit_home_bundle_dict(payload: Dictionary, persist_custom_bps: bool = false) -> Dictionary:
 	var raw_sc: Dictionary = payload.get("scene", payload) if (payload.get("scene", null) is Dictionary) else payload
+	if not raw_sc.get("blocks") is Array or raw_sc.get("type") not in ["indoor", "outdoor"]:
+		return {"ok": false, "reason": "invalid_guest_scene"}
 	var owner_d: Dictionary = payload.get("owner", {}) if payload.get("owner", null) is Dictionary else {}
 	var author_tag: String = String(owner_d.get("author_id", "guest")).strip_edges()
 	var v_path: String = "guest://%s/home.json" % (author_tag if not author_tag.is_empty() else "player")
-	_stash_current_scene_draft_if_dirty(v_path)
+	_remember_room()
 	_apply_camera_header_from_scene_dict(raw_sc)
 	var visit_report: Dictionary = scene_loader.load_home_bundle(payload, v_path, cam_pitch_deg, cam_yaw_deg, persist_custom_bps)
-	_post_scene_loaded_sync()
+	if visit_report.get("ok", false):
+		_post_scene_loaded_sync()
 	return visit_report
 
 
@@ -948,7 +1002,13 @@ func _raycast_portal(screen_pos: Vector2) -> String:
 	if not hit.is_empty():
 		var col: Object = hit["collider"]
 		if col is Node and (col as Node).has_meta("portal_to"):
-			return String((col as Node).get_meta("portal_to"))
+			var destination := String(col.get_meta("portal_to"))
+			var uid := String(col.get_meta("bldg_id", "exit_mat_portal"))
+			if col.has_meta("block_root"):
+				var block: Node = col.get_meta("block_root")
+				uid = block.get_meta("record_ref").data.inst_uid
+			if scene_loader.capability_bus.can_use_portal(scene_loader, uid, destination):
+				return destination
 	return ""
 
 

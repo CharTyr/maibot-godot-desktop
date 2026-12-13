@@ -10,6 +10,7 @@ class_name SummerhouseWorkbench
 ##      告别双排拥挤按钮墙，针对当前选中的已放置资产 (#uid 旋转/镜像/换色/克隆/触发/UGC改参/删除)、室外参数化建筑或室内房壳弹出像素引线锚定胶囊!
 
 signal request_switch_scene(scene_idx: int)
+var save_world: Callable
 signal request_cycle_biome()
 signal request_cycle_weather()
 signal request_ensure_terrain_grid()
@@ -1433,7 +1434,7 @@ func _build_ui() -> void:
 
 	var btn_save: Button = Button.new()
 	btn_save.text = "存"
-	btn_save.tooltip_text = "保存当前场景与联动拓扑 JSON (Ctrl+S)"
+	btn_save.tooltip_text = "保存本地世界进度 (Ctrl+S)"
 	_style_button(btn_save, true, true)
 	btn_save.pressed.connect(_save_json_now)
 	row1.add_child(btn_save)
@@ -3924,11 +3925,14 @@ func _resize_active_arch(dw: float, dd: float) -> void:
 
 
 func _save_json_now() -> void:
-	if terrain_grid != null and terrain_grid.is_active and not scene_loader.is_indoor_scene:
-		scene_loader.has_terrain_grid = true
-		scene_loader.terrain_grid_spec = terrain_grid.serialize_to_dict()
-	var saved_to: String = scene_loader.save_current_scene_json()
-	_show_toast("已保存场景、功能契约状态与联动拓扑 JSON -> " + saved_to)
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		_show_toast("串门期间请使用明信片导出，返回本地世界后再保存")
+		return
+	var result: Dictionary = save_world.call()
+	if result.ok:
+		_show_toast("世界进度已保存 → " + result.path)
+	else:
+		_show_toast("世界保存失败，当前修改仍保留在内存中（%s）" % result.reason)
 
 
 func _place_brush_scatter_instance() -> void:
@@ -4239,12 +4243,15 @@ func _capture_postcard_snapshot() -> void:
 	var stamp: int = Time.get_unix_time_from_system()
 	var png_p: String = "user://snapshots/mai_valley_postcard_%d.png" % stamp
 	var json_p: String = "user://snapshots/mai_valley_postcard_%d.ugc.json" % stamp
-	get_viewport().get_texture().get_image().save_png(png_p)
-	scene_loader.save_current_scene_json(json_p)
+	var png_ok := get_viewport().get_texture().get_image().save_png(png_p) == OK
+	var json_ok := not scene_loader.save_current_scene_json(json_p).is_empty()
 	visible = prev_vis
 	_sync_ghost_visibility()
 	_sync_xray_shader_state()
-	_show_toast("已拍下纯净像素明信片与场景种子卡 -> " + png_p)
+	if png_ok and json_ok:
+		_show_toast("已拍下纯净像素明信片与场景种子卡 -> " + png_p)
+	else:
+		_show_toast("明信片图片%s，场景文件%s" % ["已保存" if png_ok else "保存失败", "已保存" if json_ok else "保存失败"])
 
 
 # =============================================================================

@@ -8,6 +8,21 @@
 - **固定模拟步长**：涉及寻路、礼让、湿润度演进或帧间图像差分的测试，必须附加 `--fixed-fps 30`（或 `30 / 60 / 120` 多帧率循环），防止软件光栅化（如 `llvmpipe`）帧耗时波动带动云影漂移造成误报。
 - **Forward+ 图形测试**：验证描边（`outline_post.gdshader`）、遮挡点阵（`resident_occlusion.gdshader`）、气泡排版、踏草拨开、晨雾与 `pure_black_px == 0` 的脚本须启用 `--rendering-method forward_plus`（无显示器 Linux 环境配合 `xvfb-run -a`）。
 
+### 世界存档与交互回归
+
+在 `valley/` 下运行。存储测试使用独立目录，会话测试使用内存，跨进程测试复制工程并创建临时用户目录。
+
+```bash
+godot --headless --audio-driver Dummy --path godot --import
+godot --headless --audio-driver Dummy --path godot -s tools/world_store_check.gd
+godot --headless --audio-driver Dummy --path godot --fixed-fps 30 -s tools/world_session_check.gd
+godot --headless --audio-driver Dummy --path godot --fixed-fps 30 -s tools/world_rules_check.gd
+python3 tools/verify_world_session.py
+python3 tools/verify_sdk_contract.py
+```
+
+跨进程测试在已收到成功回执后终止游戏，重新启动并用相同编号重试。验收时核对家具终态、联动与结算事件次数、跨门居民所在地、上次存档时间、备份恢复、未来版本写保护及源场景文件内容。SDK 契约测试同时检查发出的参数和真实引擎的返回结果。角色包测试 `verify_r32_phase1_suite.py` 还需要 Pillow，可运行 `uv run --no-project --with pillow python tools/verify_r32_phase1_suite.py`。
+
 ## 2. 引擎内 GDScript 专项测试矩阵（`godot/tools/`）
 
 ### 2.1 角色规范、步态、让路与交互套件

@@ -25,7 +25,7 @@ alias godot=/Applications/Godot.app/Contents/MacOS/Godot
 # 1. 首次克隆、切换分支或拉取更新后，先导入资源（生成 godot/.godot/ 缓存）
 godot --headless --audio-driver Dummy --path godot --import
 
-# 2. 以 Forward+ 启动主程序（默认进入 07 号瀑布山谷，1320×828 精确 3× 像素窗口）
+# 2. 以 Forward+ 启动主程序（新世界进入 07 号瀑布山谷，1320×828 精确 3× 像素窗口）
 #    启动后 ACP 守护进程监听 127.0.0.1:19770
 godot --path godot --rendering-method forward_plus
 
@@ -38,6 +38,17 @@ python3 tools/agent_r21_autonomy_multizone_demo.py
 
 > [!IMPORTANT]
 > 主场景通过 `uid://maivalleyv3main` 引用，依赖 `godot/.godot/uid_cache.bin`。**跳过第 1 步直接启动**时，Godot 会弹出 `Main scene's path could not be resolved from UID` 模态框并停在启动画面，补跑一次 `--import` 即可。
+
+## 世界存档
+
+正常启动会读取 `user://worlds/default/`。第一次进入瀑布山谷，之后从上一次保存的房间继续。打开工作台点击「存」或按 `Ctrl+S` 保存整个本地世界。正常关闭游戏窗口时也会保存，写入失败可返回游戏重试。工作台的撤销和重做历史只保留到本次运行结束。
+
+- 换房会记住家具、灯光开关、联动、居民位置和手持物。退出时保存当前太阳时刻。临时天气、行走中的路线和对话气泡不会在读档后继续播放。
+- 内置场景是起始模板。串门时，访客房间不写入本地世界。要保留访客房间的布置，可以导出明信片及场景文件。
+- 使用 `godot --path godot -- --world-slot=demo` 单独开一个存档。名称使用英文字母、数字和下划线，首字符不能是数字，最长 64 个字符。同一存档请只开一个实例。
+- 预览或临时演示用 `godot --path godot -- --volatile-world`。无头运行默认使用内存，显式提供 `--world-slot=名称` 可启用持久化。
+
+11 张示例地图保留各自预设的出场居民。经门移动的居民开始按实际所在地跟踪，离开后不会在旧房间重复出现。地图快捷键和 `scene.switch` 用于直接查看房间，居民走门时会检查门锁。
 
 ## 常用快捷键速查
 
@@ -70,9 +81,9 @@ valley/
 │   ├── assets/                        # 39×5 调色板、官方四角色 46px 贴图、12px 点阵字库、GLB 资产与环境音
 │   ├── scenes/                        # 主场景入口 (main.tscn)
 │   ├── scenes_data/                   # 11 张纯数据驱动内置场景 JSON (01..11)
-│   ├── scripts/                       # 33 个核心运行时与工作台 GDScript 模块
+│   ├── scripts/                       # 核心运行时与工作台 GDScript 模块
 │   ├── shaders/                       # 15 个空间、地表、水体、立绘竖直深度与后期像素着色器
-│   └── tools/                         # 29 个引擎内自动化回归测试与实机录制脚本
+│   └── tools/                         # 引擎内自动化回归测试与实机录制脚本
 ├── tools/                             # 离线资产构建管线、零依赖 Python ACP SDK 与 TCP E2E 测试套件
 ├── assets_raw/                        # 原始色板与资产配方定义
 └── blender/                           # Blender 模块化低多边形资产生成脚本

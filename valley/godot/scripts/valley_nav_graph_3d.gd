@@ -775,16 +775,20 @@ func collect_active_scene_portals(scene_loader: ValleySceneLoader, actor_pos: Ve
 	var portals: Array[Dictionary] = []
 	if scene_loader == null:
 		return portals
+	var bus: ValleyCapabilityBus = scene_loader.capability_bus
 
 	for rec in scene_loader.spawned_records:
 		var d: Dictionary = rec["data"]
 		var p_to: String = String(d.get("portal_to", ""))
 		if not p_to.is_empty():
+			var p_uid: String = String(d.get("inst_uid", ""))
+			if bus != null and not bus.can_use_portal(scene_loader, p_uid, p_to):
+				continue
 			var ap: Dictionary = compute_asset_approach_point(scene_loader, rec, actor_pos)
 			if bool(ap.get("ok", false)):
 				portals.append({
 					"kind": "door_block",
-					"portal_uid": String(d.get("inst_uid", "")),
+					"portal_uid": p_uid,
 					"portal_to": p_to,
 					"approach_pos": ap["approach_pos"]
 				})
@@ -792,6 +796,9 @@ func collect_active_scene_portals(scene_loader: ValleySceneLoader, actor_pos: Ve
 	for b_spec in scene_loader.outdoor_buildings:
 		var bp_to: String = String(b_spec.get("portal_to", ""))
 		if not bp_to.is_empty():
+			var b_uid: String = String(b_spec.get("id", ""))
+			if bus != null and not bus.can_use_portal(scene_loader, b_uid, bp_to):
+				continue
 			var bp: Array = b_spec.get("pos", [0.0, 0.0, 0.0])
 			var bd: float = float(b_spec.get("depth_m", 3.6))
 			var door_front: Vector3 = Vector3(float(bp[0]), float(bp[1]), float(bp[2]) + bd * 0.5 + 0.85)
@@ -799,7 +806,7 @@ func collect_active_scene_portals(scene_loader: ValleySceneLoader, actor_pos: Ve
 			if n_idx >= 0:
 				portals.append({
 					"kind": "building_portal",
-					"portal_uid": String(b_spec.get("id", "")),
+					"portal_uid": b_uid,
 					"portal_to": bp_to,
 					"approach_pos": index_to_world(n_idx)
 				})
@@ -807,6 +814,8 @@ func collect_active_scene_portals(scene_loader: ValleySceneLoader, actor_pos: Ve
 	if scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty():
 		var ex_to: String = String(scene_loader.room_spec.get("exit_portal_to", ""))
 		if not ex_to.is_empty():
+			if bus != null and not bus.can_use_portal(scene_loader, "exit_mat_portal", ex_to):
+				return portals
 			var dx: float = float(scene_loader.room_spec.get("door_x", 0.0))
 			var hd: float = float(scene_loader.room_spec.get("depth_m", 11.0)) * 0.5
 			var mat_pos: Vector3 = Vector3(dx, 0.0, hd - 0.55)

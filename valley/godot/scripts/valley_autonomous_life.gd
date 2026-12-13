@@ -248,20 +248,7 @@ func _snap_walkable(world_pos: Vector3, max_rad: float, max_step_above_ref_m: fl
 
 
 func _find_supported_action(cap: Dictionary, preferred_ids: Array) -> String:
-	var actions: Array = cap.get("actions", [])
-	if actions.is_empty():
-		return ""
-	var avail: Dictionary = {}
-	for av in actions:
-		if av is Dictionary:
-			var aid: String = String((av as Dictionary).get("id", ""))
-			if not aid.is_empty():
-				avail[aid] = true
-	for pid in preferred_ids:
-		var ps: String = String(pid)
-		if avail.has(ps):
-			return ps
-	return ""
+	return ValleyCapabilityBus.pick_supported_action(cap, preferred_ids)
 
 
 func _compute_affordance_cache_key() -> String:
@@ -743,6 +730,9 @@ func trigger_autonomous_step_for(
 			var goal: Vector3 = candidate.approach_pos
 			var rec := scene_loader.find_record_by_uid(candidate.inst_uid)
 			if not scene_loader.can_reach_interaction(goal, rec, goal):
+				continue
+			var cand_act: String = String(candidate.get("action_id", ""))
+			if not cand_act.is_empty() and capability_bus != null and not capability_bus.can_invoke_action(scene_loader, candidate.inst_uid, cand_act):
 				continue
 			var route := nav_graph.find_path_world(scene_loader.get_world_3d(), origin, goal, true)
 			if not route.get("ok", false) or route.get("partial", false) or route.waypoints.is_empty():

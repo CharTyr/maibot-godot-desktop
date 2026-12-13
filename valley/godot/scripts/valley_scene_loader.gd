@@ -2322,20 +2322,22 @@ func serialize_scene_dict() -> Dictionary:
 
 
 func save_current_scene_json(target_path: String = "") -> String:
-	var save_path: String = current_scene_path if target_path.is_empty() else target_path
-	var payload: Dictionary = serialize_scene_dict()
-	var json_str: String = JSON.stringify(payload, "  ", false)
-	var f: FileAccess = FileAccess.open(save_path, FileAccess.WRITE)
-	if f != null:
-		f.store_string(json_str + "\n")
-		f.close()
-		return save_path
-	var fallback: String = "user://saved_" + save_path.get_file()
-	var f2: FileAccess = FileAccess.open(fallback, FileAccess.WRITE)
-	if f2 != null:
-		f2.store_string(json_str + "\n")
-		f2.close()
-	return fallback
+	# Explicit exports only. The game saves to a world slot, never to a template.
+	if target_path.is_empty() or target_path.begins_with("res://"):
+		return ""
+	return target_path if write_json_file(target_path, serialize_scene_dict()) else ""
+
+
+static func write_json_file(path: String, payload: Dictionary) -> bool:
+	var file := FileAccess.open(path, FileAccess.WRITE)
+	if file == null:
+		return false
+	var content := JSON.stringify(payload, "  ", false) + "\n"
+	file.store_string(content)
+	file.flush()
+	var ok := file.get_error() == OK and file.get_position() == content.to_utf8_buffer().size()
+	file.close()
+	return ok
 
 
 func _is_seat_uid_occupied(uid: String, ignore_actor: ValleyResidentActor = null) -> bool:
@@ -2455,6 +2457,8 @@ func _spawn_resident_from_ref(ref: Dictionary, world_foot_pos: Vector3, cam_pitc
 		var fallback_tex: String = "res://assets/characters/%s" % (sprite_s if not sprite_s.is_empty() else "marina_front.png")
 		actor.setup_resident(fallback_tex, world_foot_pos, seat_info, cam_pitch_deg, cam_yaw_deg, reg)
 	actor.set_meta("authored_ref_char_id", actor.char_id)
+	if not current_scene_path.begins_with("guest://") and not String(ref.get("equipped_prop", "")).is_empty():
+		actor.equip_handheld_prop(catalog, ref.equipped_prop)
 	resident_actors.append(actor)
 	actor.bubble_changed.connect(_on_bubble_changed)
 	if actor.sprite_mat != null:

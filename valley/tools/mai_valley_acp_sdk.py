@@ -235,37 +235,161 @@ class MaiValleyClient:
         return self.call("events.unsubscribe")
 
     # ---- World, Perf & Cross-Player Home Packages ----
-    def world_get_snapshot(self, include_assets: bool = True) -> Dict[str, Any]:
-        return self.call("world.get_snapshot", {"include_assets": include_assets})
+    def world_get_snapshot(
+        self,
+        include_assets: bool = True,
+        persist_file: bool = False,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"include_assets": bool(include_assets)}
+        if persist_file:
+            params["persist_file"] = True
+        return self.call("world.get_snapshot", params)
 
-    def world_query_spatial(self, x: float, z: float, radius: float = 5.0) -> Dict[str, Any]:
-        return self.call("world.query_spatial", {"x": x, "z": z, "radius": radius})
+    def world_query_spatial(
+        self,
+        op: str | float = "sphere_query",
+        z: Optional[float] = None,
+        radius: Optional[float] = None,
+        *,
+        center: Optional[List[float]] = None,
+        radius_m: Optional[float] = None,
+        from_pos: Optional[List[float]] = None,
+        to_pos: Optional[List[float]] = None,
+        respect_smoke: bool = True,
+        x: Optional[float] = None,
+        ref_y: float = 2.0,
+    ) -> Dict[str, Any]:
+        """Accept the original (x, z, radius) as well as named spatial operations."""
+        if not isinstance(op, str):
+            x, op = float(op), "sphere_query"
+        if radius_m is None:
+            radius_m = radius if radius is not None else (5.0 if x is not None else 3.5)
+        params: Dict[str, Any] = {"op": op}
+        if op == "los_check":
+            params["from"] = [float(v) for v in (from_pos if from_pos is not None else [0.0, 1.5, 0.0])]
+            params["to"] = [float(v) for v in (to_pos if to_pos is not None else [0.0, 1.5, 5.0])]
+            params["respect_smoke"] = bool(respect_smoke)
+        elif op == "sphere_query":
+            if center is not None:
+                ctr = [float(v) for v in center]
+            elif x is not None or z is not None:
+                ctr = [float(x if x is not None else 0.0), 0.5, float(z if z is not None else 0.0)]
+            else:
+                ctr = [0.0, 0.5, 0.0]
+            params["center"] = ctr
+            params["radius_m"] = float(radius_m)
+        elif op == "ground_height":
+            params["x"] = float(x if x is not None else (center[0] if center is not None else 0.0))
+            params["z"] = float(z if z is not None else (center[2] if center is not None else 0.0))
+            params["ref_y"] = float(ref_y)
+        return self.call("world.query_spatial", params)
 
-    def world_emit_custom_event(self, topic: str, payload: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-        return self.call("world.emit_custom_event", {"topic": topic, "payload": payload or {}})
+    def world_emit_custom_event(
+        self,
+        event_name: Optional[str] = None,
+        payload: Optional[Dict[str, Any]] = None,
+        *,
+        topic: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        resolved_name = event_name if event_name is not None else (topic if topic is not None else "custom")
+        return self.call(
+            "world.emit_custom_event",
+            {"event_name": str(resolved_name), "payload": payload or {}},
+        )
 
-    def perf_get_metrics(self) -> Dict[str, Any]:
-        return self.call("perf.get_metrics")
+    def perf_get_metrics(self, multimesh_batching: Optional[bool] = None) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if multimesh_batching is not None:
+            params["multimesh_batching"] = bool(multimesh_batching)
+        return self.call("perf.get_metrics", params)
 
-    def home_export_bundle(self, owner_name: str = "MaiBot", title: str = "Mai Valley Home") -> Dict[str, Any]:
-        return self.call("home.export_bundle", {"owner_name": owner_name, "title": title})
+    def home_export_bundle(
+        self,
+        author_id: Optional[str] = None,
+        home_title: Optional[str] = None,
+        *,
+        owner: Optional[Dict[str, Any]] = None,
+        save_path: str = "",
+        summary_only: bool = False,
+        owner_name: Optional[str] = None,
+        title: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        owner_meta: Dict[str, Any] = dict(owner) if owner is not None else {}
+        resolved_author = author_id if author_id is not None else owner_name
+        resolved_title = home_title if home_title is not None else title
+        if resolved_author is not None:
+            owner_meta["author_id"] = str(resolved_author)
+        elif "author_id" not in owner_meta:
+            owner_meta["author_id"] = "MaiBot"
+        if resolved_title is not None:
+            owner_meta["home_title"] = str(resolved_title)
+        elif "home_title" not in owner_meta:
+            owner_meta["home_title"] = "Mai Valley Home"
+        params: Dict[str, Any] = {"owner": owner_meta}
+        if save_path:
+            params["save_path"] = str(save_path)
+        if summary_only:
+            params["summary_only"] = True
+        return self.call("home.export_bundle", params)
 
-    def home_visit_bundle(self, bundle: Dict[str, Any]) -> Dict[str, Any]:
-        return self.call("home.visit_bundle", {"bundle": bundle})
+    def home_visit_bundle(
+        self,
+        bundle: Optional[Dict[str, Any]] = None,
+        *,
+        bundle_path: Optional[str] = None,
+        persist_custom_blueprints: bool = False,
+        bake_new_thumbnails: bool = False,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "persist_custom_blueprints": bool(persist_custom_blueprints),
+            "bake_new_thumbnails": bool(bake_new_thumbnails),
+        }
+        if bundle is not None:
+            params["bundle"] = bundle
+        elif bundle_path is not None:
+            params["bundle_path"] = str(bundle_path)
+        return self.call("home.visit_bundle", params)
 
     # ---- Scene & Indoor Architecture (r23 16-Window + Unlimited R8 Floor Zones) ----
-    def scene_switch(self, scene_index: int) -> Dict[str, Any]:
-        return self.call("scene.switch", {"scene_idx": int(scene_index)})
+    def scene_switch(
+        self,
+        scene_index: Optional[int] = None,
+        *,
+        scene_path: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if scene_path is not None:
+            return self.call("scene.switch", {"scene_path": str(scene_path)})
+        return self.call("scene.switch", {"scene_idx": int(0 if scene_index is None else scene_index)})
 
     def scene_set_solar_hour(self, hour: float) -> Dict[str, Any]:
         return self.call("scene.set_solar_hour", {"hour": float(hour)})
 
-    def scene_set_environment(self, biome: Optional[str] = None, weather: Optional[str] = None) -> Dict[str, Any]:
+    def scene_set_environment(
+        self,
+        biome: Optional[str] = None,
+        weather: Optional[str] = None,
+        *,
+        solar_hour: Optional[float] = None,
+        time_preset: Optional[int] = None,
+        auto_weather: Optional[bool] = None,
+        preview_shower: Optional[bool] = None,
+        ambience_muted: Optional[bool] = None,
+    ) -> Dict[str, Any]:
         params: Dict[str, Any] = {}
         if biome is not None:
             params["biome"] = biome
         if weather is not None:
             params["weather"] = weather
+        if solar_hour is not None:
+            params["solar_hour"] = float(solar_hour)
+        if time_preset is not None:
+            params["time_preset"] = int(time_preset)
+        if auto_weather is not None:
+            params["auto_weather"] = bool(auto_weather)
+        if preview_shower is not None:
+            params["preview_shower"] = bool(preview_shower)
+        if ambience_muted is not None:
+            params["ambience_muted"] = bool(ambience_muted)
         return self.call("scene.set_environment", params)
 
     def room_paint_floor_zone(
@@ -332,11 +456,14 @@ class MaiValleyClient:
         ugc_seed: Optional[int] = None,
         ugc_params: Optional[Dict[str, Any]] = None,
         record_undo: bool = True,
+        *,
+        inst_uid: Optional[str] = None,
+        pop_tween: Optional[bool] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "id": block_id,
             "block_id": block_id,
-            "pos": pos,
+            "pos": [float(v) for v in pos],
             "rot_y": rot_y,
             "variant": variant,
             "mirror_x": mirror_x,
@@ -346,6 +473,10 @@ class MaiValleyClient:
             payload["ugc_seed"] = int(ugc_seed)
         if ugc_params is not None:
             payload["ugc_params"] = dict(ugc_params)
+        if inst_uid is not None:
+            payload["inst_uid"] = str(inst_uid)
+        if pop_tween is not None:
+            payload["pop_tween"] = bool(pop_tween)
         return self.call("asset.spawn", payload)
 
     def asset_mutate_ugc(
@@ -386,12 +517,17 @@ class MaiValleyClient:
         ugc_seed: Optional[int] = None,
         ugc_params: Optional[Dict[str, Any]] = None,
         record_undo: bool = True,
+        *,
+        mirror_x: bool = False,
+        inst_uid: Optional[str] = None,
+        pop_tween: Optional[bool] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "host_uid": host_uid,
             "block_id": block_id,
             "rot_y_rel": float(rot_y_rel),
             "variant": variant,
+            "mirror_x": bool(mirror_x),
             "record_undo": bool(record_undo),
         }
         if plane_index is not None:
@@ -406,6 +542,10 @@ class MaiValleyClient:
             payload["ugc_seed"] = int(ugc_seed)
         if ugc_params is not None:
             payload["ugc_params"] = dict(ugc_params)
+        if inst_uid is not None:
+            payload["inst_uid"] = str(inst_uid)
+        if pop_tween is not None:
+            payload["pop_tween"] = bool(pop_tween)
         return self.call("asset.place_on_surface", payload)
 
     def building_spawn(self, spec: Dict[str, Any], record_undo: bool = True) -> Dict[str, Any]:
@@ -484,12 +624,18 @@ class MaiValleyClient:
         ugc_seed: int = -1,
         ugc_params: Optional[Dict[str, Any]] = None,
         yaw_deg: float = 0.0,
+        *,
+        variant: str = "default",
+        custom_remap: Optional[Dict[str, str]] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
             "ugc_seed": int(ugc_seed),
             "ugc_params": ugc_params or {},
             "yaw_deg": float(yaw_deg),
+            "variant": str(variant),
         }
+        if custom_remap is not None:
+            payload["custom_remap"] = dict(custom_remap)
         if blueprint is not None:
             payload["blueprint"] = blueprint
         else:
@@ -508,7 +654,7 @@ class MaiValleyClient:
             "asset.transform",
             {
                 "inst_uid": inst_uid,
-                "pos": pos,
+                "pos": [float(v) for v in pos],
                 "rot_y": rot_y,
                 "mirror_x": mirror_x,
                 "record_undo": record_undo,
@@ -518,8 +664,68 @@ class MaiValleyClient:
     def asset_remove(self, inst_uid: str, record_undo: bool = True) -> Dict[str, Any]:
         return self.call("asset.remove", {"inst_uid": inst_uid, "record_undo": record_undo})
 
-    def asset_invoke_action(self, inst_uid: str, action: str = "") -> Dict[str, Any]:
-        return self.call("asset.invoke_action", {"inst_uid": inst_uid, "action": action})
+    def asset_invoke_action(
+        self,
+        target_uid: str = "",
+        action: str = "interact",
+        args: Optional[Dict[str, Any]] = None,
+        request_id: Optional[str] = None,
+        *,
+        inst_uid: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        uid = target_uid if target_uid else (inst_uid or "")
+        payload: Dict[str, Any] = {
+            "target_uid": str(uid),
+            "action": str(action),
+        }
+        if args is not None:
+            payload["args"] = dict(args)
+        if request_id is not None:
+            payload["request_id"] = request_id
+        return self.call("asset.invoke_action", payload)
+
+    def asset_patch_capabilities(
+        self,
+        *,
+        define_catalog_capabilities: Optional[Dict[str, Any]] = None,
+        define_instance_capabilities: Optional[Dict[str, Any]] = None,
+        add_links: Optional[List[Dict[str, Any]]] = None,
+        invoke_actions: Optional[List[Dict[str, Any]]] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if define_catalog_capabilities is not None:
+            params["define_catalog_capabilities"] = dict(define_catalog_capabilities)
+        if define_instance_capabilities is not None:
+            params["define_instance_capabilities"] = dict(define_instance_capabilities)
+        if add_links is not None:
+            params["add_links"] = list(add_links)
+        if invoke_actions is not None:
+            params["invoke_actions"] = list(invoke_actions)
+        return self.call("asset.patch_capabilities", params)
+
+    def asset_add_link(
+        self,
+        source_uid: str,
+        target_uid: str,
+        *,
+        when_signal: Optional[str] = None,
+        do_action: Optional[str] = None,
+        condition: Optional[Dict[str, Any]] = None,
+        link_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "source_uid": str(source_uid),
+            "target_uid": str(target_uid),
+        }
+        if when_signal is not None:
+            params["when_signal"] = str(when_signal)
+        if do_action is not None:
+            params["do_action"] = str(do_action)
+        if condition is not None:
+            params["condition"] = dict(condition)
+        if link_id is not None:
+            params["id"] = str(link_id)
+        return self.call("asset.add_link", params)
 
     def editor_undo(self) -> Dict[str, Any]:
         return self.call("editor.undo")
@@ -527,11 +733,34 @@ class MaiValleyClient:
     def editor_redo(self) -> Dict[str, Any]:
         return self.call("editor.redo")
 
-    def editor_set_xray(self, mode: str) -> Dict[str, Any]:
-        return self.call("editor.set_xray", {"mode": mode})
+    def editor_set_xray(
+        self,
+        mode: str,
+        *,
+        focus_world: Optional[List[float]] = None,
+        radius_m: Optional[float] = None,
+        open_workbench: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"mode": str(mode)}
+        if focus_world is not None:
+            params["focus_world"] = [float(v) for v in focus_world]
+        if radius_m is not None:
+            params["radius_m"] = float(radius_m)
+        if open_workbench is not None:
+            params["open_workbench"] = bool(open_workbench)
+        return self.call("editor.set_xray", params)
 
-    def editor_inspect_target(self, kind: str, target_id: str = "") -> Dict[str, Any]:
-        return self.call("editor.inspect_target", {"kind": kind, "target_id": target_id})
+    def editor_inspect_target(
+        self,
+        kind: str,
+        target_id: str = "",
+        *,
+        open_workbench: bool = True,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "editor.inspect_target",
+            {"kind": kind, "target_id": target_id, "open_workbench": bool(open_workbench)},
+        )
 
     def editor_get_thumbnails_stats(self) -> Dict[str, Any]:
         return self.call("editor.get_thumbnails_stats")
@@ -540,11 +769,39 @@ class MaiValleyClient:
     def nav_get_stats(self) -> Dict[str, Any]:
         return self.call("nav.get_stats")
 
-    def nav_rebake(self) -> Dict[str, Any]:
-        return self.call("nav.rebake")
+    def nav_rebake(self, step_m: Optional[float] = None) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if step_m is not None:
+            params["step_m"] = float(step_m)
+        return self.call("nav.rebake", params)
 
-    def nav_find_path(self, start: List[float], goal: List[float]) -> Dict[str, Any]:
-        return self.call("nav.find_path", {"from": start, "to": goal})
+    def nav_find_path(
+        self,
+        start: List[float],
+        goal: List[float],
+        smooth: bool = True,
+    ) -> Dict[str, Any]:
+        return self.call("nav.find_path", {"from": start, "to": goal, "smooth": bool(smooth)})
+
+    def resident_move_to(
+        self,
+        char_id: str,
+        target_pos: List[float],
+        *,
+        speed_m_s: Optional[float] = None,
+        instant: bool = False,
+        override_hold_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "char_id": str(char_id),
+            "target_pos": [float(v) for v in target_pos],
+            "instant": bool(instant),
+        }
+        if speed_m_s is not None:
+            params["speed_m_s"] = float(speed_m_s)
+        if override_hold_s is not None:
+            params["override_hold_s"] = float(override_hold_s)
+        return self.call("resident.move_to", params)
 
     def resident_emote(
         self,
@@ -552,14 +809,215 @@ class MaiValleyClient:
         emote: str = "sparkle",
         text: str = "",
         duration_s: float = 5.0,
+        *,
+        style: Optional[str] = None,
+        hop: bool = False,
+        clear: bool = False,
+        override_hold_s: Optional[float] = None,
     ) -> Dict[str, Any]:
-        return self.call(
-            "resident.emote",
-            {"char_id": char_id, "emote": emote, "text": text, "duration_s": duration_s},
-        )
+        params: Dict[str, Any] = {
+            "char_id": char_id,
+            "emote": emote,
+            "text": text,
+            "duration_s": float(duration_s),
+        }
+        if style is not None:
+            params["style"] = str(style)
+        if hop:
+            params["hop"] = True
+        if clear:
+            params["clear"] = True
+        if override_hold_s is not None:
+            params["override_hold_s"] = float(override_hold_s)
+        return self.call("resident.emote", params)
 
-    def resident_navigate_to(self, char_id: str, target: List[float]) -> Dict[str, Any]:
-        return self.call("resident.navigate_to", {"char_id": char_id, "target": target})
+    def resident_navigate_to(
+        self,
+        char_id: str,
+        target_pos: Optional[List[float]] = None,
+        *,
+        speed_m_s: Optional[float] = None,
+        instant: bool = False,
+        smooth: bool = True,
+        target_scene: Optional[str] = None,
+        pre_equip_prop: Optional[str] = None,
+        equip_prop: Optional[str] = None,
+        departure_emote: Optional[str] = None,
+        departure_text: Optional[str] = None,
+        arrival_emote: Optional[str] = None,
+        arrival_text: Optional[str] = None,
+        bubble_duration_s: Optional[float] = None,
+        bubble_style: Optional[str] = None,
+        override_hold_s: Optional[float] = None,
+        target: Optional[List[float]] = None,
+    ) -> Dict[str, Any]:
+        pos = target_pos if target_pos is not None else target
+        params: Dict[str, Any] = {
+            "char_id": str(char_id),
+            "instant": bool(instant),
+            "smooth": bool(smooth),
+        }
+        if pos is not None:
+            params["target_pos"] = [float(v) for v in pos]
+        if speed_m_s is not None:
+            params["speed_m_s"] = float(speed_m_s)
+        if target_scene is not None:
+            params["target_scene"] = str(target_scene)
+        if pre_equip_prop is not None:
+            params["pre_equip_prop"] = str(pre_equip_prop)
+        if equip_prop is not None:
+            params["equip_prop"] = str(equip_prop)
+        if departure_emote is not None:
+            params["departure_emote"] = str(departure_emote)
+        if departure_text is not None:
+            params["departure_text"] = str(departure_text)
+        if arrival_emote is not None:
+            params["arrival_emote"] = str(arrival_emote)
+        if arrival_text is not None:
+            params["arrival_text"] = str(arrival_text)
+        if bubble_duration_s is not None:
+            params["bubble_duration_s"] = float(bubble_duration_s)
+        if bubble_style is not None:
+            params["bubble_style"] = str(bubble_style)
+        if override_hold_s is not None:
+            params["override_hold_s"] = float(override_hold_s)
+        return self.call("resident.navigate_to", params)
+
+    def resident_navigate_and_interact(
+        self,
+        char_id: str,
+        target_uid: str,
+        *,
+        action: str = "auto",
+        args: Optional[Dict[str, Any]] = None,
+        target_scene: Optional[str] = None,
+        speed_m_s: Optional[float] = None,
+        instant: bool = False,
+        instant_interact: bool = False,
+        pre_equip_prop: Optional[str] = None,
+        equip_prop: Optional[str] = None,
+        departure_emote: Optional[str] = None,
+        departure_text: Optional[str] = None,
+        arrival_emote: Optional[str] = None,
+        arrival_text: Optional[str] = None,
+        bubble_duration_s: Optional[float] = None,
+        bubble_style: Optional[str] = None,
+        override_hold_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "char_id": str(char_id),
+            "target_uid": str(target_uid),
+            "action": str(action),
+            "instant": bool(instant),
+            "instant_interact": bool(instant_interact),
+        }
+        if args is not None:
+            params["args"] = dict(args)
+        if target_scene is not None:
+            params["target_scene"] = str(target_scene)
+        if speed_m_s is not None:
+            params["speed_m_s"] = float(speed_m_s)
+        if pre_equip_prop is not None:
+            params["pre_equip_prop"] = str(pre_equip_prop)
+        if equip_prop is not None:
+            params["equip_prop"] = str(equip_prop)
+        if departure_emote is not None:
+            params["departure_emote"] = str(departure_emote)
+        if departure_text is not None:
+            params["departure_text"] = str(departure_text)
+        if arrival_emote is not None:
+            params["arrival_emote"] = str(arrival_emote)
+        if arrival_text is not None:
+            params["arrival_text"] = str(arrival_text)
+        if bubble_duration_s is not None:
+            params["bubble_duration_s"] = float(bubble_duration_s)
+        if bubble_style is not None:
+            params["bubble_style"] = str(bubble_style)
+        if override_hold_s is not None:
+            params["override_hold_s"] = float(override_hold_s)
+        return self.call("resident.navigate_and_interact", params)
+
+    def resident_equip_prop(
+        self,
+        char_id: str,
+        prop_id: str,
+        hand_side: int = 0,
+        *,
+        override_hold_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "char_id": str(char_id),
+            "prop_id": str(prop_id),
+            "hand_side": int(hand_side),
+        }
+        if override_hold_s is not None:
+            params["override_hold_s"] = float(override_hold_s)
+        return self.call("resident.equip_prop", params)
+
+    def resident_unequip_prop(
+        self,
+        char_id: str,
+        *,
+        override_hold_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"char_id": str(char_id)}
+        if override_hold_s is not None:
+            params["override_hold_s"] = float(override_hold_s)
+        return self.call("resident.unequip_prop", params)
+
+    def resident_sit(
+        self,
+        char_id: str,
+        *,
+        instant: bool = False,
+        override_hold_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"char_id": str(char_id), "instant": bool(instant)}
+        if override_hold_s is not None:
+            params["override_hold_s"] = float(override_hold_s)
+        return self.call("resident.sit", params)
+
+    def resident_stand(
+        self,
+        char_id: str,
+        *,
+        instant: bool = False,
+        override_hold_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"char_id": str(char_id), "instant": bool(instant)}
+        if override_hold_s is not None:
+            params["override_hold_s"] = float(override_hold_s)
+        return self.call("resident.stand", params)
+
+    def resident_hop(
+        self,
+        char_id: str,
+        *,
+        override_hold_s: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"char_id": str(char_id)}
+        if override_hold_s is not None:
+            params["override_hold_s"] = float(override_hold_s)
+        return self.call("resident.hop", params)
+
+    def vfx_spawn_transient(
+        self,
+        kind: str = "smoke_screen",
+        pos: Optional[List[float]] = None,
+        radius_m: float = 2.5,
+        duration_s: float = 10.0,
+        *,
+        vfx_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "kind": str(kind),
+            "pos": [float(v) for v in (pos if pos is not None else [0.0, 0.0, 0.0])],
+            "radius_m": float(radius_m),
+            "duration_s": float(duration_s),
+        }
+        if vfx_id is not None:
+            params["id"] = str(vfx_id)
+        return self.call("vfx.spawn_transient", params)
 
     def autonomy_get_status(self) -> Dict[str, Any]:
         return self.call("autonomy.get_status")
@@ -570,8 +1028,27 @@ class MaiValleyClient:
     def autonomy_list_affordances(self) -> Dict[str, Any]:
         return self.call("autonomy.list_affordances")
 
-    def autonomy_step_now(self) -> Dict[str, Any]:
-        return self.call("autonomy.step_now")
+    def autonomy_step_now(
+        self,
+        *,
+        char_id: str = "",
+        preferred_role: str = "",
+        instant: bool = False,
+        social_encounter: bool = False,
+        partner_id: str = "",
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if char_id:
+            params["char_id"] = str(char_id)
+        if preferred_role:
+            params["preferred_role"] = str(preferred_role)
+        if instant:
+            params["instant"] = True
+        if social_encounter:
+            params["social_encounter"] = True
+        if partner_id:
+            params["partner_id"] = str(partner_id)
+        return self.call("autonomy.step_now", params)
 
 
 
@@ -624,6 +1101,7 @@ class MaiValleyClient:
         dir_path: Optional[str] = None,
         spec: Optional[Dict[str, Any]] = None,
         textures_b64: Optional[Dict[str, str]] = None,
+        char_id: Optional[str] = None,
         persist: bool = False,
         auto_sanitize_black: bool = True,
     ) -> Dict[str, Any]:
@@ -637,6 +1115,8 @@ class MaiValleyClient:
             params["spec"] = spec
         if textures_b64 is not None:
             params["textures_b64"] = textures_b64
+        if char_id is not None:
+            params["char_id"] = str(char_id)
         return self.call("resident.register_custom", params)
 
     def resident_spawn(
@@ -649,7 +1129,7 @@ class MaiValleyClient:
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "char_id": char_id,
-            "pos": [float(pos[0]), float(pos[1]), float(pos[2])],
+            "pos": [float(v) for v in pos],
         }
         if replace_char_id:
             params["replace_char_id"] = replace_char_id

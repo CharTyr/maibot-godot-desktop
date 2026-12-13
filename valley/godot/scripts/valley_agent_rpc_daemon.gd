@@ -26,6 +26,8 @@ var _clients: Array[Dictionary] = []
 var _next_client_id: int = 1
 var _bound_actor_signals: Dictionary = {}
 var _pending_portal_transition: Dictionary = {}
+var _defer_events := false
+var _deferred_events: Array[Dictionary] = []
 
 
 func setup(
@@ -190,6 +192,9 @@ func _send_json_to_client(cd: Dictionary, payload: Variant) -> void:
 
 
 func broadcast_event(topic: String, params: Dictionary) -> void:
+	if _defer_events:
+		_deferred_events.append({"topic": topic, "params": params.duplicate(true)})
+		return
 	var notif: Dictionary = {
 		"jsonrpc": "2.0",
 		"method": "event." + topic,
@@ -285,16 +290,18 @@ func _on_resident_navigation_completed(char_id: String, final_pos: Vector3, arri
 		var portal_uid: String = String(nav_meta.get("portal_uid", ""))
 		var carried_prop: String = act.equipped_prop_id if act != null else String(nav_meta.get("equip_prop", ""))
 		if not to_sc.is_empty() and main_ctrl != null:
-			main_ctrl.call("load_scene_by_path", to_sc)
+			if not capability_bus.can_use_portal(scene_loader, portal_uid, to_sc):
+				broadcast_event("resident_portal_failed", {"char_id": char_id, "reason": "portal_unavailable"})
+				return
+			if not main_ctrl.call("load_scene_by_path", to_sc):
+				broadcast_event("resident_portal_failed", {"char_id": char_id, "reason": "scene_load_failed"})
+				return
 			_rebind_resident_signals()
-			broadcast_event("resident_crossed_portal", {
-				"char_id": char_id,
-				"from_scene": from_sc,
-				"to_scene": to_sc,
-				"portal_uid": portal_uid
-			})
 			_pending_portal_transition = {
 				"wait_frames": 2,
+				"from_scene": from_sc,
+				"portal_uid": portal_uid,
+				"to_scene": to_sc,
 				"char_id": char_id,
 				"carried_prop": carried_prop,
 				"continuation": nav_meta.get("continuation", {})
@@ -307,6 +314,9 @@ func _on_resident_navigation_completed(char_id: String, final_pos: Vector3, arri
 
 func _execute_portal_continuation(job: Dictionary) -> void:
 	if main_ctrl == null or scene_loader == null:
+		return
+	if scene_loader.current_scene_path != job.to_scene:
+		broadcast_event("resident_portal_failed", {"char_id": job.char_id, "reason": "scene_changed"})
 		return
 	main_ctrl.call("ensure_nav_graph_baked_now")
 	var cid: String = String(job.get("char_id", "asya"))
@@ -335,14 +345,27 @@ func _execute_portal_continuation(job: Dictionary) -> void:
 		float(main_ctrl.get("cam_yaw_deg"))
 	)
 	_rebind_resident_signals()
-	if arrived_actor != null and not carried_prop.is_empty():
+	if arrived_actor == null or arrived_actor.char_id != cid:
+		broadcast_event("resident_portal_failed", {"char_id": cid, "reason": "missing_resident"})
+		return
+	if not String(job.from_scene).begins_with("guest://"):
+		main_ctrl.world_session.transfer(cid, job.to_scene)
+	if not carried_prop.is_empty():
 		arrived_actor.equip_handheld_prop(scene_loader.catalog, carried_prop)
+	else:
+		arrived_actor.unequip_handheld_prop()
 
+	broadcast_event("resident_crossed_portal", {
+		"char_id": cid, "from_scene": job.from_scene, "to_scene": job.to_scene,
+		"portal_uid": job.portal_uid
+	})
 	if not cont.is_empty():
 		var cont_method: String = String(cont.get("method", "resident.navigate_and_interact"))
 		var cont_params: Dictionary = (cont.get("params", {}) as Dictionary).duplicate(true)
 		cont_params.erase("target_scene")
-		_execute_method({"id": 0}, cont_method, cont_params)
+		var next_leg := _execute_method({"id": 0}, cont_method, cont_params)
+		if not next_leg.get("ok", false):
+			broadcast_event("resident_continuation_failed", {"char_id": cid, "result": next_leg})
 
 
 func _apply_arrival_post_actions(act: ValleyResidentActor, meta: Dictionary) -> void:
@@ -575,6 +598,9 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				snap_d["thumbnails"] = wb_s.get_thumbnails_stats()
 			if scene_loader.catalog != null:
 				snap_d["xray_state"] = scene_loader.catalog.get_xray_state()
+			snap_d["world"] = main_ctrl.world_session.status()
+			if not params.get("include_assets", true):
+				snap_d.erase("assets")
 			return snap_d
 
 		"perf.get_metrics":
@@ -616,10 +642,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			var bundle: Dictionary = ValleyHomePackage.export_portable_home_bundle(scene_loader, scene_loader.catalog, owner_meta)
 			var save_path: String = String(params.get("save_path", "")).strip_edges()
 			if not save_path.is_empty():
-				var fb: FileAccess = FileAccess.open(save_path, FileAccess.WRITE)
-				if fb != null:
-					fb.store_string(JSON.stringify(bundle, "  ", false) + "\n")
-					fb.close()
+				if save_path.begins_with("res://") or not ValleySceneLoader.write_json_file(save_path, bundle):
+					return {"ok": false, "reason": "export_failed", "saved_to": ""}
 			if bool(params.get("summary_only", false)):
 				return {
 					"ok": true,
@@ -649,6 +673,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 
 			var persist_flag: bool = bool(params.get("persist_custom_blueprints", false))
 			var visit_res: Dictionary = main_ctrl.call("visit_home_bundle_dict", payload_b, persist_flag)
+			if not visit_res.get("ok", false):
+				return visit_res
 			_rebind_resident_signals()
 			var wb_v: SummerhouseWorkbench = _get_workbench()
 			if wb_v != null and wb_v.thumb_baker != null and bool(params.get("bake_new_thumbnails", false)):
@@ -716,6 +742,23 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			var t_uid: String = String(params.get("target_uid", ""))
 			var act_id: String = String(params.get("action", "interact"))
 			var args_d: Dictionary = params.get("args", {}) if params.get("args", null) is Dictionary else {}
+			if params.has("request_id"):
+				if not params.request_id is String:
+					return {"ok": false, "reason": "invalid_request_id"}
+				if main_ctrl.workbench.grabbed_node != null:
+					return {"ok": false, "reason": "finish_placement_first"}
+				# Publish effects only once the world and its receipt commit together.
+				_defer_events = true
+				var receipt: Dictionary = main_ctrl.world_session.settle_asset(
+					scene_loader, main_ctrl.solar_hour, params.request_id, t_uid, act_id, args_d)
+				_defer_events = false
+				if receipt.ok and not receipt.get("replayed", false):
+					for event in _deferred_events:
+						event.params["request_id"] = params.request_id
+						broadcast_event(event.topic, event.params)
+					broadcast_event("action_settled", receipt)
+				_deferred_events.clear()
+				return receipt
 			var ok_i: bool = capability_bus.invoke_asset_action(scene_loader, t_uid, act_id, args_d, 0)
 			var rec_after: Dictionary = scene_loader.find_record_by_uid(t_uid)
 			var st_after: Dictionary = ((rec_after.get("capabilities", {}) as Dictionary).get("state", {}) as Dictionary).duplicate(true)
@@ -1083,6 +1126,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 
 			var persist_u: bool = bool(params.get("persist", false))
 			var reg_id: String = scene_loader.catalog.register_ugc_blueprint(clean_bp, persist_u)
+			if not reg_id.is_empty() and not scene_loader.current_scene_path.begins_with("guest://"):
+				main_ctrl.world_session.blueprints[reg_id] = clean_bp.duplicate(true)
 			var reg_meta: Dictionary = scene_loader.catalog.get_block(reg_id)
 
 			var prev_d: Dictionary = UgcProceduralAssetBuilder.rasterize_32x32_preview(scene_loader.catalog, reg_meta)
@@ -1367,6 +1412,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				if req_act == "sit":
 					return {"ok": false, "reason": "not_a_seat", "target_uid": target_uid_i}
 			if bool(ap_info.get("is_portal", false)) and (req_act == "auto" or req_act == "enter_portal") and not String(ap_info.get("portal_to", "")).is_empty():
+				if not capability_bus.can_use_portal(scene_loader, target_uid_i, ap_info.portal_to):
+					return {"ok": false, "reason": "portal_unavailable"}
 				var leg_door: Dictionary = nav_graph.find_path_world(world_3d, act_i.position, ap_info["approach_pos"], true)
 				if not bool(leg_door.get("ok", false)) or leg_door.get("partial", false):
 					return {"ok": false, "msg": "Cannot navigate to door: " + target_uid_i}
@@ -1596,10 +1643,15 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 		"scene.switch":
 			if main_ctrl == null:
 				return {"ok": false}
-			if params.has("scene_path"):
-				main_ctrl.call("load_scene_by_path", String(params["scene_path"]))
-			else:
-				main_ctrl.call("load_standalone_scene", int(params.get("scene_idx", 0)))
+			var loaded: bool = false
+			if params.get("scene_path") is String:
+				loaded = main_ctrl.call("load_scene_by_path", params.scene_path)
+			elif not params.has("scene_path"):
+				var index = params.get("scene_idx")
+				if (index is int or index is float) and int(index) == index:
+					loaded = main_ctrl.call("load_standalone_scene", int(index))
+			if not loaded:
+				return {"ok": false, "reason": "scene_load_failed", "scene_path": scene_loader.current_scene_path}
 			_rebind_resident_signals()
 			broadcast_event("scene_switched", {"scene_path": scene_loader.current_scene_path})
 			return {"ok": true, "scene_path": scene_loader.current_scene_path}

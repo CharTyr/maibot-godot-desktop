@@ -21,8 +21,8 @@ with MaiValleyClient(host="127.0.0.1", port=19770) as client:
 
     # 指挥居民三维寻路、发表点阵对话气泡并手持道具
     client.call("resident.equip_prop", {"char_id": "clover", "prop_id": "coffee_cup"})
-    client.call("resident.emote", {"char_id": "clover", "emote": "happy", "text": "木桥风景真好", "duration": 6.0})
-    client.call("resident.navigate_to", {"char_id": "clover", "target": [-3.15, 0.4, 3.0], "speed": 2.4})
+    client.call("resident.emote", {"char_id": "clover", "emote": "happy", "text": "木桥风景真好", "duration_s": 6.0})
+    client.call("resident.navigate_to", {"char_id": "clover", "target_pos": [-3.15, 0.4, 3.0], "speed_m_s": 2.4})
 ```
 
 ## 2. 全部 61 项 JSON-RPC 2.0 方法分类速查
@@ -36,7 +36,7 @@ with MaiValleyClient(host="127.0.0.1", port=19770) as client:
 | `events.subscribe` | 订阅实时事件通知（`topics`: `["*"]` 或指定前缀，如 `event.resident_*`） |
 | `events.unsubscribe` | 取消当前 TCP 连接的事件订阅 |
 | `world.get_snapshot` | 导出全量结构化世界快照（全部建筑/家具 `inst_uid`、座位状态、居民状态、寻路统计、自然气候与历史步数） |
-| `world.query_spatial` | 按球体半径或包围盒检索某三维点周边的实体、可供性动作与居民 |
+| `world.query_spatial` | 按 `op` 查询视线、球形范围内实体或地面高度 |
 | `world.emit_custom_event` | 向所有已订阅客户端广播自定义语义事件 |
 | `perf.get_metrics` | 查询 `MultiMesh` 合批率、视口 Draw Calls、复合地形刚体数、缩略图缓存与寻路耗时 |
 
@@ -110,7 +110,31 @@ with MaiValleyClient(host="127.0.0.1", port=19770) as client:
 | `blueprint.preview_thumbnail` | 烘焙并返回指定蓝图的 Base64 PNG 等轴像素缩略图 |
 | `home.export_bundle` | 将当前家园（含自定义蓝图、组合印章与场上自定义 OC 贴图）打包为便携串门 JSON 载荷 |
 | `home.visit_bundle` | 在会话隔离沙箱内加载远端玩家串门包（未知远端角色自动合成旅人斗篷像素代理，离开即清空） |
-| `scene.switch` | 按索引（`0..10`）或资源路径切换内置场景（自动暂存未保存编辑草稿） |
+| `scene.switch` | 按已注册索引或路径切换房间，目标无效时保留现场与撤销历史 |
 | `scene.set_environment` | 切换户外季节地貌（`biome`）与天气状态（`clear_pollen`, `summer_rain`, `falling_leaves`, `soft_snow` 等） |
 | `scene.set_solar_hour` | 精确设置太阳时刻（`0.0..24.0`），实时联动三维阴影角度、夜景路灯与晨雾 |
 | `nature.get_status` / `nature.set_mode` | 读取生态粒子/檐下避雨状态，或远程开关自动天气循环、阵雨预览与环境音静音 |
+
+## 世界状态与动作重试
+
+`world.get_snapshot` 的 `world` 字段提供存档名、持久化状态、读档错误、是否从备份恢复、跨门居民的位置与已记录的结算数。`include_assets=false` 可省略物件列表。引用物件时把场景路径与 `inst_uid` 一起保存，物件编号只在该房间内唯一。
+
+通过 `asset.invoke_action` 请求需要重试的家具动作时，为每次意图生成一个唯一的 `request_id`，超时重发必须复用原值。以下示例在 02 客厅执行。
+
+```python
+from uuid import uuid4
+from tools.mai_valley_acp_sdk import MaiValleyClient
+
+with MaiValleyClient() as client:
+    assert client.scene_switch(1)["ok"]
+    params = {"request_id": uuid4().hex, "target_uid": "floor_lamp_11", "action": "toggle_power"}
+    first = client.call("asset.invoke_action", params)
+    assert first["ok"]
+    retry = client.call("asset.invoke_action", params)
+    assert retry["replayed"] and retry["state"] == first["state"]
+```
+
+- 同一世界中，重复请求返回首次结果，当前房间、目标、动作或参数不符时返回 `request_id_conflict`。重放返回的状态是首次执行后的状态，当前状态请查询快照。
+- 启用存档后，动作结果、联动物件状态及请求记录一起写入。写入失败会恢复物件状态，调用方可使用原编号重试。内存模式返回 `durable=false`，重启后编号失效。访客场景不接受带编号的结算。
+- 初次成功后，订阅方会收到带请求编号的状态和联动通知，以及一次 `action_settled`。重试不会再次发出这些通知。断线后用原编号重试查询结果。无编号的调用沿用即时交互方式。
+- 居民到达门口时再次检查门锁。跨门成功以 `resident_crossed_portal` 为准，通行失败和后续路线失败分别发送 `resident_portal_failed` 和 `resident_continuation_failed`。

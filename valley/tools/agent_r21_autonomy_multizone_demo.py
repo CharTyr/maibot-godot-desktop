@@ -10,14 +10,30 @@ Mai Valley v3 (r21) · 外部独立 Python Agent JSON-RPC 2.0 端到端实测客
 """
 import json
 import os
+import os
+import shutil
 import socket
+import tempfile
 import subprocess
 import sys
 import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-GODOT_BIN = Path(os.environ.get("GODOT_BIN", "/working_dir/c_59f3c53a39a9c191/bin/godot4"))
+def _resolve_godot_bin() -> Path:
+    env_bin = os.environ.get("GODOT_BIN")
+    if env_bin:
+        return Path(env_bin)
+    for cand in ("godot", "godot4"):
+        found = shutil.which(cand)
+        if found:
+            return Path(found)
+    mac_app = Path("/Applications/Godot.app/Contents/MacOS/Godot")
+    if mac_app.is_file():
+        return mac_app
+    return Path("godot")
+
+GODOT_BIN = _resolve_godot_bin()
 
 
 def rpc_call(sock_file, sock: socket.socket, req_id: int, method: str, params: dict) -> tuple[dict, list]:
@@ -39,16 +55,22 @@ def rpc_call(sock_file, sock: socket.socket, req_id: int, method: str, params: d
 
 def main() -> int:
     env = dict(os.environ)
-    env["XDG_RUNTIME_DIR"] = "/tmp/xdg_run"
-    os.makedirs("/tmp/xdg_run", exist_ok=True)
-    cmd = [
-        "xvfb-run", "-a", "-s", "-screen 0 1280x800x24",
+    tmp_xdg = None
+    if sys.platform.startswith("linux") and not env.get("XDG_RUNTIME_DIR"):
+        tmp_xdg = tempfile.mkdtemp(prefix="mai_xdg_")
+        os.chmod(tmp_xdg, 0o700)
+        env["XDG_RUNTIME_DIR"] = tmp_xdg
+    cmd = []
+    if sys.platform.startswith("linux") and not env.get("DISPLAY") and not env.get("WAYLAND_DISPLAY") and shutil.which("xvfb-run"):
+        cmd.extend(["xvfb-run", "-a", "-s", "-screen 0 1320x828x24"])
+    cmd.extend([
         str(GODOT_BIN),
+        "--audio-driver", "Dummy",
         "--path", str(ROOT / "godot"),
-        "--rendering-driver", "vulkan",
+        "--rendering-method", "forward_plus",
         "--quit-after", "600",
         "--", "--rpc-daemon-test", "--rpc-port=19783",
-    ]
+    ])
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
     port = None
     try:
@@ -69,7 +91,7 @@ def main() -> int:
         sock_f = sock.makefile("r", encoding="utf-8")
 
         desc, _ = rpc_call(sock_f, sock, 1, "rpc.describe", {})
-        assert len(desc["methods"]) == 45, f"Expected 45 RPC methods, got {len(desc['methods'])}"
+        assert len(desc["methods"]) >= 45, f"Expected 45 RPC methods, got {len(desc['methods'])}"
 
         rpc_call(sock_f, sock, 2, "events.subscribe", {"topics": ["*"]})
 

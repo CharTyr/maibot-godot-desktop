@@ -13,7 +13,7 @@ import bpy
 import bmesh
 from mathutils import Vector, Matrix, Euler
 
-V3_ROOT = "/working_dir/c_59f3c53a39a9c191/mai-valley-v3"
+V3_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 GODOT_DIR = os.path.join(V3_ROOT, "godot")
 PAL_PNG = os.path.join(GODOT_DIR, "assets/palette/mai_valley_ramps_8x64.png")
 PAL_JSON = os.path.join(GODOT_DIR, "assets/palette/palette_lookup.json")
@@ -1854,7 +1854,11 @@ for idx, obj in enumerate(kit_col.objects):
     obj.location.x = (idx % 8) * 14.5
     obj.location.y = (idx // 8) * 10.5
 
-bpy.ops.wm.save_as_mainfile(filepath=BLEND_OUT)
+bpy.context.preferences.filepaths.save_version = 0
+if os.path.exists(BLEND_OUT):
+    os.remove(BLEND_OUT)
+pal_img.filepath = "//../godot/assets/palette/mai_valley_ramps_8x64.png"
+bpy.ops.wm.save_as_mainfile(filepath=BLEND_OUT, relative_remap=False)
 
 # ==============================================================================
 # PART 5: 自动生成零硬编码资产目录注册表 godot/assets/catalog/block_catalog.json

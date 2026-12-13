@@ -4,7 +4,7 @@
 
 ## 1. 环境准备与运行约定
 
-- **Godot 版本**：Godot `4.3+`（无音频服务器或 CI 容器内建议统一附加 `--audio-driver Dummy`）。
+- **Godot 版本**：Godot `4.7.2`（无音频服务器或 CI 容器内建议统一附加 `--audio-driver Dummy`）。
 - **固定模拟步长**：涉及寻路、礼让、湿润度演进或帧间图像差分的测试，必须附加 `--fixed-fps 30`（或 `30 / 60 / 120` 多帧率循环），防止软件光栅化（如 `llvmpipe`）帧耗时波动带动云影漂移造成误报。
 - **Forward+ 图形测试**：验证描边（`outline_post.gdshader`）、遮挡点阵（`resident_occlusion.gdshader`）、气泡排版、踏草拨开、晨雾与 `pure_black_px == 0` 的脚本须启用 `--rendering-method forward_plus`（无显示器 Linux 环境配合 `xvfb-run -a`）。
 
@@ -59,5 +59,5 @@ python3 tools/verify_r23_suite.py
 
 打包交付 `mai-valley-v3-<version>-source.zip` 前须遵守以下清单：
 1. **更新版本号**：同步更新 `godot/project.godot` 中的 `config/version`、`README.md` 标题基线及 `docs/06-Changelog-and-Milestones.md`。
-2. **严禁打入机器缓存**：压缩包顶层目录固定为 `mai-valley-v3/`，必须剔除 `godot/.godot/`、`*.import`、`*.uid`、`__pycache__/`、`*.pyc` 与 `.DS_Store`，确保包体精简（约 `4.8 MB`）且跨平台首次 `--import` 干净重建。
+2. **严禁打入机器缓存**：压缩包顶层目录固定为 `mai-valley-v3/`，必须保留全部 `*.import` 与 `*.uid` 资源导入及脚本侧车元数据，仅剔除 `godot/.godot/`、`*.blend1`、`__pycache__/`、`*.pyc` 与 `.DS_Store`，确保包体精简（约 `4.8 MB`）且跨平台首次 `--import` 干净重建。
 3. **图像与渲染红线复核**：新增任何角色或 UI 贴图后必须确认 `pure_black_px == 0`、无半透明杂边，且在 `1320×828`（`3×`）Forward+ 实机截图中气泡汉字横竖笔画宽度严格为 `3px` 整数倍。

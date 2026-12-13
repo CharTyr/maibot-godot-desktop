@@ -16,7 +16,7 @@ import bpy
 import bmesh
 from mathutils import Vector
 
-V3_ROOT = "/working_dir/c_59f3c53a39a9c191/mai-valley-v3"
+V3_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 RAW_DIR = os.path.join(V3_ROOT, "assets_raw")
 GODOT_DIR = os.path.join(V3_ROOT, "godot")
 PAL_PNG = os.path.join(GODOT_DIR, "assets/palette/mai_valley_ramps_8x64.png")

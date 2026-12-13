@@ -7,6 +7,8 @@
 *.tscn text eol=lf
 *.tres text eol=lf
 *.godot text eol=lf
+*.import text eol=lf
+*.uid text eol=lf
 *.py text eol=lf
 *.sh text eol=lf
 *.json text eol=lf
@@ -20,6 +22,7 @@
 *.glb binary
 *.gltf binary
 *.bin binary
+*.blend binary
 *.ogg binary
 *.wav binary
 *.mp3 binary

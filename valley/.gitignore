@@ -1,10 +1,16 @@
-# Godot 4+ local cache & generated import metadata
+# Godot 4+ local editor/shader/import cache (DO NOT ignore *.import or *.uid)
 godot/.godot/
-*.import
-*.uid
 *.translation
 
-# Godot crash / debug / export artifacts
+# Blender automatic backup files
+*.blend1
+*.blend2
+*.blend3
+*.blend@
+
+# Local verification render dumps & logs
+/renders/
+results-*/
 *.log
 godot/export_presets.cfg
 builds/
@@ -18,12 +24,11 @@ __pycache__/
 venv/
 .pytest_cache/
 
-# Test runner & temporary verification outputs
-results-*/
+# Temporary scratch files
 *.tmp
 /tmp_*
 
-# macOS / Windows / Linux OS metadata & editor files
+# macOS / Windows / Linux OS metadata & IDE local settings
 .DS_Store
 .AppleDouble
 .LSOverride

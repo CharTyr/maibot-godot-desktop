@@ -1624,7 +1624,11 @@ static func _build_820_asset_megahome_stress_bundle() -> Dictionary:
 
 
 func _run_headless_verification() -> void:
-	var out_dir: String = "/working_dir/c_59f3c53a39a9c191/mai-valley-v3/renders"
+	var out_dir: String = ProjectSettings.globalize_path("res://..").path_join("renders")
+	var u_args: PackedStringArray = OS.get_cmdline_user_args()
+	for ai in range(u_args.size()):
+		if u_args[ai] == "--renders-dir" and ai + 1 < u_args.size():
+			out_dir = u_args[ai + 1]
 	DirAccess.make_dir_recursive_absolute(out_dir)
 
 	# 验证运行期间先关闭后台随机心跳，改由 RPC `autonomy.step_now` 确定性逐步驱动与断言，避免截图帧间随机漂移

@@ -8,7 +8,7 @@ import bpy
 import bmesh
 from mathutils import Vector, Matrix
 
-V3_ROOT = "/working_dir/c_59f3c53a39a9c191/mai-valley-v3"
+V3_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 RAW_DIR = os.path.join(V3_ROOT, "assets_raw")
 os.makedirs(RAW_DIR, exist_ok=True)
 

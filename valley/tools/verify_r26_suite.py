@@ -32,6 +32,30 @@ func _settle(frames: int = 5) -> void:
 		await physics_frame
 		await process_frame
 
+func _hearth_lit_colors(rec: Dictionary) -> Array[String]:
+	var colors: Array[String] = []
+	for entry in rec.get("light_entries", []):
+		var light: OmniLight3D = entry.light
+		if is_instance_valid(light) and light.is_visible_in_tree() and light.light_energy > 0.0:
+			colors.append(light.light_color.to_html(false))
+	return colors
+
+func _assert_hearth_lights_off(rec: Dictionary, phase: String) -> bool:
+	var entries: Array = rec.get("light_entries", [])
+	if entries.size() < 2:
+		_fail("Scene 02 hearth_grand_03 expected >=2 lights (%s), got %d" % [phase, entries.size()])
+		return false
+	for entry in entries:
+		var light: OmniLight3D = entry.light
+		if not is_instance_valid(light) or light.light_energy != 0.0 or light.visible or light.is_visible_in_tree():
+			_fail("Scene 02 hearth_grand_03 light active (%s): energy=%.3f visible=%s" % [
+				phase,
+				light.light_energy if is_instance_valid(light) else -1.0,
+				str(light.visible if is_instance_valid(light) else false),
+			])
+			return false
+	return true
+
 func _run() -> void:
 	var game: Node = load("res://scenes/main.tscn").instantiate()
 	root.add_child(game)
@@ -51,8 +75,10 @@ func _run() -> void:
 	game.load_standalone_scene(1)
 	await _settle(6)
 	var hearth_rec: Dictionary = loader.find_record_by_uid("hearth_grand_03")
-	if hearth_rec.is_empty() or (hearth_rec.get("light_entries", []) as Array).size() < 2:
-		_fail("Scene 02 hearth_grand_03 missing dual inner-ember + fire lights")
+	var lit_colors: Array[String] = _hearth_lit_colors(hearth_rec)
+	if not lit_colors.has("ffae42") or not lit_colors.has("e85a3c"):
+		_fail("Scene 02 hearth_grand_03 missing dual inner-ember + fire lights, lit colors: %s" % [lit_colors])
+		return
 	var asya_02 = game.rpc_daemon._find_resident("asya")
 	for cuid in ["chair_wood_19", "chair_wood_20", "chair_wood_21"]:
 		var crec: Dictionary = loader.find_record_by_uid(cuid)
@@ -62,6 +88,52 @@ func _run() -> void:
 		if d_chair < 1.65:
 			_fail("Scene 02 Asya still too close to %s: %.2fm" % [cuid, d_chair])
 	print("R26_PASS SCENE_02_HEARTH_EMBER_AND_CHAIR_SEPARATION")
+
+	# 2b. Verify Scene 02 hearth active_heat toggle: both lights off, night room-switch retention, re-enable without steam
+	var prev_hour: float = game.solar_hour
+	var off_res: Dictionary = game.rpc_daemon._execute_method({}, "asset.invoke_action", {
+		"target_uid": "hearth_grand_03",
+		"action": "deactivate_heat",
+	})
+	if not bool(off_res.get("ok", false)) or bool((off_res.get("state", {}) as Dictionary).get("active_heat", true)):
+		_fail("Scene 02 hearth_grand_03 deactivate_heat failed: %s" % [off_res])
+		return
+	await _settle(2)
+	if not _assert_hearth_lights_off(hearth_rec, "deactivated"):
+		return
+	game.set_solar_hour(21.5)
+	await _settle(2)
+	if not _assert_hearth_lights_off(hearth_rec, "night"):
+		return
+	game.load_standalone_scene(2)
+	await _settle(3)
+	game.load_standalone_scene(1)
+	await _settle(4)
+	hearth_rec = loader.find_record_by_uid("hearth_grand_03")
+	var hearth_state: Dictionary = (hearth_rec.get("capabilities", {}) as Dictionary).get("state", {})
+	if bool(hearth_state.get("active_heat", true)):
+		_fail("Scene 02 hearth_grand_03 active_heat did not stay off after night room switch")
+		return
+	if not _assert_hearth_lights_off(hearth_rec, "night_room_switch"):
+		return
+	var on_res: Dictionary = game.rpc_daemon._execute_method({}, "asset.invoke_action", {
+		"target_uid": "hearth_grand_03",
+		"action": "activate_heat",
+	})
+	if not bool(on_res.get("ok", false)) or not bool((on_res.get("state", {}) as Dictionary).get("active_heat", false)):
+		_fail("Scene 02 hearth_grand_03 activate_heat failed: %s" % [on_res])
+		return
+	await _settle(2)
+	var restored_colors: Array[String] = _hearth_lit_colors(hearth_rec)
+	if not restored_colors.has("ffae42") or not restored_colors.has("e85a3c"):
+		_fail("Scene 02 hearth_grand_03 dual lights did not restore after activate_heat, lit colors: %s" % [restored_colors])
+		return
+	var hearth_fx: Dictionary = loader.capability_bus._fx_bundles.get("hearth_grand_03", {})
+	if String(hearth_fx.get("kind", "")) == "steam" or (hearth_fx.is_empty() and loader.capability_bus.fx_root.get_node_or_null("Fx_hearth_grand_03") != null):
+		_fail("Scene 02 hearth_grand_03 spawned unexpected steam fx after activate_heat")
+		return
+	game.set_solar_hour(prev_hour)
+	print("R26_PASS SCENE_02_HEARTH_ACTIVE_HEAT_REGRESSION")
 
 	# 3. Verify Scene 03 (Study & Bedroom): duplicate planter removed, trunk tucked, desk open notes present
 	game.load_standalone_scene(2)

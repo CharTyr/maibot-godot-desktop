@@ -31,7 +31,21 @@
       ]
     },
     {
-      "match_ids": ["in_hearth_grand", "in_stove_castiron", "in_clawfoot_bathtub", "prop_teapot_cups", "prop_espresso_cake_stand", "in_bakery_display_case"],
+      "match_ids": ["in_hearth_grand"],
+      "tags": ["thermal", "hearth", "comfort"],
+      "state": {"active_heat": true, "aroma_level": 1.0},
+      "emitted_signals": ["on_interacted", "on_heat_on", "on_heat_off", "on_state_changed"],
+      "synergy_auras": [
+        {"aura_id": "cozy_warmth_aroma", "label": "炉火暖意", "radius_m": 3.8, "when_state": {"active_heat": true}}
+      ],
+      "actions": [
+        {"id": "toggle_heat", "label": "开关炉火", "mutates": {"active_heat": "!active_heat"}, "emits": "on_state_changed", "fx": "pulse"},
+        {"id": "activate_heat", "label": "点燃炉火", "mutates": {"active_heat": true}, "emits": "on_heat_on", "fx": "pulse"},
+        {"id": "deactivate_heat", "label": "熄灭炉火", "mutates": {"active_heat": false}, "emits": "on_heat_off", "fx": "pulse"}
+      ]
+    },
+    {
+      "match_ids": ["in_stove_castiron", "in_clawfoot_bathtub", "prop_teapot_cups", "prop_espresso_cake_stand", "in_bakery_display_case"],
       "tags": ["thermal", "culinary_or_bath", "steaming", "comfort"],
       "state": {"active_heat": true, "aroma_level": 1.0},
       "emitted_signals": ["on_interacted", "on_heat_on", "on_heat_off", "on_state_changed"],

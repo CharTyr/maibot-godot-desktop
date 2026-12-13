@@ -273,9 +273,9 @@ class BlockBuilder:
             for loop in f.loops:
                 loop[self.uv_layer].uv = uv_pt
 
-    def finish_and_export(self, collection):
-        if self.name in CHIBI_SCALE_XYZ:
-            sx_c, sy_c, sz_c = CHIBI_SCALE_XYZ[self.name]
+    def _finish_mesh(self, block_name):
+        if block_name in CHIBI_SCALE_XYZ:
+            sx_c, sy_c, sz_c = CHIBI_SCALE_XYZ[block_name]
             bmesh.ops.scale(self.bm, vec=Vector((sx_c, sy_c, sz_c)), verts=self.bm.verts)
         bmesh.ops.recalc_face_normals(self.bm, faces=self.bm.faces)
         mesh = bpy.data.meshes.new(self.name)
@@ -284,6 +284,10 @@ class BlockBuilder:
         for m in self.mats:
             mesh.materials.append(m)
 
+        return mesh
+
+    def finish_and_export(self, collection, inset=None):
+        mesh = self._finish_mesh(self.name)
         # Measure exact Godot-space AABB: Blender (x, y, z) -> glTF Y-up Godot (x, z, -y)
         xs, ys, zs = [], [], []
         for v in mesh.vertices:
@@ -310,6 +314,14 @@ class BlockBuilder:
 
         bpy.ops.object.select_all(action='DESELECT')
         obj.select_set(True)
+        # Export switchable geometry inside the block bounds as a sibling.
+        # Hiding the body for MultiMesh batching must not hide the inset.
+        if inset is not None:
+            detail = bpy.data.objects.new(inset.name, inset._finish_mesh(self.name))
+            collection.objects.link(detail)
+            detail.select_set(True)
+            ramps = EXPORTED_METRICS[self.name]["used_ramps"]
+            ramps.extend(r for r in inset.used_ramps if r not in ramps)
         out_glb = os.path.join(BLOCKS_OUT, f"{self.name}.glb")
         bpy.ops.export_scene.gltf(
             filepath=out_glb,
@@ -319,6 +331,8 @@ class BlockBuilder:
             export_apply=True,
             export_materials='EXPORT',
         )
+        if inset is not None:
+            detail.parent = obj  # Keep the pair together in the Blender kit.
         return obj
 
 
@@ -816,7 +830,10 @@ b.finish_and_export(kit_col)
 
 # 29. 高精雕拱石锁大壁炉 (石拱门楣 + 锻铁柴架圆木暖火 + 牛腿托架厚壁炉台 + 烛台座钟风景画)
 b = BlockBuilder("in_hearth_grand")
-b.add_chamfer_box((2.38, 0.92, 1.86), (0.0, 0.0, 0.93), "stone_field", bevel_w=0.04)
+# Leave the firebox open between the stone jambs and below the lintel.
+for x in (-0.91, 0.91):
+    b.add_chamfer_box((0.56, 0.92, 1.86), (x, 0.0, 0.93), "stone_field", bevel_w=0.04)
+b.add_box((1.26, 0.92, 0.58), (0.0, 0.0, 1.57), "stone_field")
 b.add_chamfer_box((2.60, 1.18, 0.16), (0.0, -0.12, 0.08), "stone_slate", bevel_w=0.035)
 for hx_brick in (-0.75, -0.25, 0.25, 0.75):
     b.add_chamfer_box((0.44, 0.36, 0.04), (hx_brick, -0.46, 0.17), "terracotta_pot", bevel_w=0.01)
@@ -830,13 +847,21 @@ for cx_c in (-0.96, 0.96):
     b.add_chamfer_box((0.18, 0.32, 0.26), (cx_c, -0.42, 1.72), "wood_dark", bevel_w=0.025)
 b.add_chamfer_box((2.62, 1.08, 0.20), (0.0, -0.08, 1.88), "wood_dark", bevel_w=0.035)
 # 炉膛暗腔、锻铁柴架、圆木柴与双层暖火芯
-b.add_box((1.28, 0.42, 1.12), (0.0, -0.28, 0.72), "outline", step_col=4)
+b.add_box((1.26, 0.39, 1.12), (0.0, 0.265, 0.72), "outline", step_col=2)
 for gx in (-0.42, 0.42):
-    b.add_box((0.08, 0.32, 0.16), (gx, -0.32, 0.24), "iron_dark")
-b.add_tapered_limb(0.09, 0.08, (-0.42, -0.28, 0.32), (0.42, -0.24, 0.34), "wood_cedar", sides=7)
-b.add_tapered_limb(0.08, 0.08, (-0.36, -0.22, 0.42), (0.38, -0.30, 0.40), "wood_dark", sides=7)
-b.add_foliage_puff((0.36, 0.16, 0.30), (0.0, -0.26, 0.58), "window_night", mat_idx=1, subdiv=1, wobble=0.08, step_col=2)
-b.add_foliage_puff((0.22, 0.14, 0.24), (0.04, -0.28, 0.66), "window_night", mat_idx=1, subdiv=1, wobble=0.05, step_col=0)
+    b.add_box((0.07, 0.40, 0.10), (gx, -0.28, 0.23), "iron_dark")
+    b.add_box((0.07, 0.07, 0.24), (gx, -0.49, 0.32), "iron_dark")
+b.add_box((0.94, 0.06, 0.06), (0.0, -0.49, 0.25), "iron_dark")
+b.add_tapered_limb(0.095, 0.085, (-0.46, -0.39, 0.34), (0.46, -0.34, 0.36), "wood_cedar", sides=7)
+b.add_tapered_limb(0.085, 0.075, (-0.38, -0.16, 0.36), (0.40, -0.30, 0.47), "wood_dark", sides=7)
+flame = BlockBuilder("HearthFlame")
+# Darker, bent outer tongues surround a small luminous core.
+for x, bend, height, radius in [(-0.245, -0.065, 0.79, 0.14), (-0.02, 0.075, 1.02, 0.205), (0.225, 0.055, 0.73, 0.14)]:
+    waist = (x + bend, -0.29, 0.40 + (height - 0.40) * 0.55)
+    flame.add_tapered_limb(radius, radius * 0.65, (x, -0.29, 0.40), waist, "window_night")
+    flame.add_tapered_limb(radius * 0.68, 0.01, waist, (x - bend * 0.45, -0.26, height), "window_night")
+    flame.add_tapered_limb(radius * 0.64, 0.012, (x, -0.435, 0.43), (x + bend, -0.41, waist[2]),
+                           "window_night", mat_idx=1, step_col=1)
 # 壁炉架摆件: 黄铜烛台 + 精致木框油画 + 青瓷小瓶
 b.add_tapered_limb(0.09, 0.05, (-0.92, -0.18, 1.98), (-0.92, -0.18, 2.34), "brass_gold", sides=8)
 b.add_box((0.08, 0.08, 0.16), (-0.92, -0.18, 2.42), "window_night", mat_idx=1, step_col=0)
@@ -844,7 +869,7 @@ b.add_tapered_limb(0.11, 0.07, (0.88, -0.18, 1.98), (0.88, -0.18, 2.28), "fabric
 b.add_chamfer_box((1.10, 0.12, 0.80), (0.0, -0.34, 2.68), "wood_dark", bevel_w=0.025)
 b.add_box((0.90, 0.14, 0.60), (0.0, -0.35, 2.68), "foliage_meadow")
 b.add_box((0.90, 0.145, 0.26), (0.0, -0.355, 2.84), "sky_water")
-b.finish_and_export(kit_col)
+b.finish_and_export(kit_col, inset=flame)
 
 # 30. 客厅流苏镶边编织羊毛大地毯 (4.4m x 3.0m)
 b = BlockBuilder("in_rug_parlor_large")
@@ -1850,7 +1875,7 @@ b.add_tapered_limb(0.065, 0.075, (0.30, -0.06, 0.04), (0.30, -0.06, 0.16), "fabr
 b.finish_and_export(kit_col)
 
 # 母库阵列排布
-for idx, obj in enumerate(kit_col.objects):
+for idx, obj in enumerate(o for o in kit_col.objects if o.parent is None):
     obj.location.x = (idx % 8) * 14.5
     obj.location.y = (idx // 8) * 10.5
 
@@ -1899,7 +1924,10 @@ META_SPECS = {
     "room_shell_parlor_13x8m":  {"label": "预设壳·客厅13x8", "cat": "outdoor_arch", "mount": "ground", "hidden_in_drawer": True},
     "room_shell_study_11x7m":   {"label": "预设壳·书房11x7", "cat": "outdoor_arch", "mount": "ground", "hidden_in_drawer": True},
     "in_window_curtains_large": {"label": "垂帘采光大窗", "cat": "door_window_roof", "mount": "wall", "glass_mode": "sky", "variants": {"default": {}, "teal_curtain": {"fabric_cream": "wall_sky", "fabric_coral": "fabric_teal"}, "sage_curtain": {"fabric_cream": "wall_sage", "fabric_coral": "roof_moss_green"}}},
-    "in_hearth_grand":          {"label": "高烟道大壁炉", "cat": "indoor_furniture", "mount": "ground", "lights": [{"mode": "always", "color": "#FFAE42", "energy": 1.25, "range": 6.5, "offset": [0.0, 1.15, 1.35]}], "sockets": [{"type": "warmth", "offset": [0.0, 0.0, 1.65], "facing_deg": 180.0}], "variants": {"default": {}, "warm_sandstone": {"stone_field": "stone_warm", "stone_slate": "wood_dark"}}},
+    "in_hearth_grand":          {"label": "高烟道大壁炉", "cat": "indoor_furniture", "mount": "ground", "lights": [
+        {"mode": "always", "color": "#FFAE42", "energy": 1.25, "range": 6.5, "offset": [0.0, 1.15, 1.35]},
+        {"mode": "always", "color": "#E85A3C", "energy": 0.68, "range": 2.25, "offset": [0.0, 0.492, 0.254]},
+    ], "sockets": [{"type": "warmth", "offset": [0.0, 0.0, 1.65], "facing_deg": 180.0}], "variants": {"default": {}, "warm_sandstone": {"stone_field": "stone_warm", "stone_slate": "wood_dark"}}},
     "in_rug_parlor_large":      {"label": "暖粉镶边大地毯", "cat": "indoor_furniture", "mount": "ground", "is_flat_floor": True, "variants": {"default": {}, "ocean_navy": {"fabric_coral": "fabric_navy", "wall_butter": "wall_sky"}, "ochre_gold": {"fabric_coral": "fabric_ochre", "fabric_teal": "roof_moss_green"}}},
     "in_rug_sage_large":        {"label": "鼠尾草绿大地毯", "cat": "indoor_furniture", "mount": "ground", "is_flat_floor": True, "variants": {"default": {}, "lavender": {"roof_moss_green": "roof_lavender", "fabric_teal": "wall_lavender"}, "coral_warm": {"roof_moss_green": "fabric_coral", "fabric_teal": "fabric_ochre"}}},
     "in_sofa_plush":            {"label": "三人软包大沙发", "cat": "indoor_furniture", "mount": "ground", "sockets": [{"type": "seat", "offset": [-0.65, 0.48, 0.10], "facing_deg": 0.0}, {"type": "seat", "offset": [0.65, 0.48, 0.10], "facing_deg": 0.0}], "variants": {"default": {}, "coral": {"fabric_teal": "fabric_coral"}, "cream": {"fabric_teal": "fabric_cream"}, "ochre": {"fabric_teal": "fabric_ochre"}, "navy": {"fabric_teal": "fabric_navy"}}},
@@ -2029,5 +2057,5 @@ catalog_payload = {
 with open(CATALOG_JSON, "w", encoding="utf-8") as f:
     json.dump(catalog_payload, f, ensure_ascii=False, indent=2)
 
-print(f"[OK] Saved master Blender r4 kit -> {BLEND_OUT} ({len(kit_col.objects)} modular blocks) & catalog -> {CATALOG_JSON}")
+print(f"[OK] Saved master Blender r4 kit -> {BLEND_OUT} ({len(catalog_blocks)} modular blocks) & catalog -> {CATALOG_JSON}")
 

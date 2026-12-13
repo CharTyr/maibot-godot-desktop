@@ -745,7 +745,12 @@ func _persist_and_apply_effectors(scene_loader: ValleySceneLoader, rec: Dictiona
 				scene_loader.checkin_record_to_batch(rec)
 		)
 
-	if st.has("powered"):
+	if rec.has("hearth_flame"):
+		var burning := bool(st.get("active_heat", true))
+		rec.hearth_flame.visible = burning
+		rec["power_mult"] = 1.0 if burning else 0.0
+		scene_loader.refresh_single_record_lights(rec)
+	elif st.has("powered"):
 		var is_on: bool = bool(st.get("powered", true))
 		var dim_lv: float = float(st.get("dim_level", 1.0)) if is_on else 0.0
 		rec["power_mult"] = dim_lv
@@ -770,6 +775,9 @@ func _persist_and_apply_effectors(scene_loader: ValleySceneLoader, rec: Dictiona
 
 
 func _should_show_visible_steam(block_id: String, pulse_fx: String) -> bool:
+	# Older exported homes can still carry the shared thermal action spec.
+	if block_id == "in_hearth_grand":
+		return false
 	if pulse_fx == "steam":
 		return true
 	return block_id in ["prop_teapot_cups", "prop_espresso_cake_stand", "in_clawfoot_bathtub", "in_stove_castiron"]

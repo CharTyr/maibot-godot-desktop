@@ -1604,8 +1604,8 @@
         "outline",
         "iron_dark",
         "wood_cedar",
-        "window_night",
         "brass_gold",
+        "window_night",
         "fabric_teal",
         "foliage_meadow",
         "sky_water"
@@ -1620,6 +1620,17 @@
             0.0,
             1.449,
             1.809
+          ]
+        },
+        {
+          "mode": "always",
+          "color": "#E85A3C",
+          "energy": 0.68,
+          "range": 2.25,
+          "offset": [
+            0.0,
+            0.62,
+            0.34
           ]
         }
       ],

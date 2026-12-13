@@ -19,6 +19,7 @@ from mai_valley_acp_sdk import MaiValleyClient
 ROOT = Path(__file__).resolve().parents[1] / "godot"
 GODOT = os.environ.get("GODOT_BIN") or shutil.which("godot") or shutil.which("godot4") or "/Applications/Godot.app/Contents/MacOS/Godot"
 LAMP = "floor_lamp_11"
+HEARTH = "hearth_grand_03"
 DOOR = "door_oak_entry_01"
 
 
@@ -62,9 +63,12 @@ def exercise(project: Path, user_dir: Path):
     with engine(project) as c:
         assert c.scene_switch(1)["ok"]
         assert invoke(c, LAMP, "turn_off")["ok"]
+        hearth_off = invoke(c, HEARTH, "deactivate_heat")
+        assert hearth_off["ok"] and not hearth_off["state"]["active_heat"]
         assert c.world_get_snapshot()["editor_history"]["undo_count"] == 0
         assert c.scene_switch(6)["ok"] and c.scene_switch(1)["ok"]
         assert not asset(c, LAMP)["state"]["powered"]
+        assert not asset(c, HEARTH)["state"]["active_heat"]
         assert c.call("asset.spawn", {"id": "in_floor_lamp", "pos": [4, 0, 3]})["ok"]
         assert not c.call("scene.switch", {"scene_path": "res://scenes_data/missing.json"})["ok"]
         assert not c.scene_switch(-1)["ok"]
@@ -99,6 +103,7 @@ def exercise(project: Path, user_dir: Path):
         assert c.ping()["solar_hour"] == 17.25
         assert invoke(c, LAMP, "toggle_power", "test-02")["replayed"]
         assert not asset(c, LAMP)["state"]["powered"]
+        assert not asset(c, HEARTH)["state"]["active_heat"]
         assert c.world_get_snapshot()["asset_count"] == 23
         assert c.world_get_snapshot()["editor_history"]["undo_count"] == 0
         assert c.scene_switch(6)["ok"]
@@ -145,6 +150,7 @@ def exercise(project: Path, user_dir: Path):
         assert c.scene_switch(1)["ok"]
         assert [r["char_id"] for r in c.world_get_snapshot()["residents"]].count("asya") == 1
         assert not asset(c, LAMP)["state"]["powered"]
+        assert not asset(c, HEARTH)["state"]["active_heat"]
         print("PASS transferred resident and multiple room states after second restart")
 
 
@@ -159,6 +165,7 @@ def check_recovery(project: Path, user_dir: Path):
         assert state["scene_path"].endswith("02_indoor_parlor_kitchen.json")
         assert invoke(c, LAMP, "toggle_power", "test-02")["replayed"]
         assert not asset(c, LAMP)["state"]["powered"]
+        assert not asset(c, HEARTH)["state"]["active_heat"]
     assert backup.read_bytes() == last_good
     future = json.loads(last_good)
     future["version"] += 1

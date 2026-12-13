@@ -70,6 +70,22 @@ func _run() -> void:
 	var retry := rpc._execute_method({}, "asset.invoke_action", action)
 	check(retry.ok and retry.state.powered and not retry.durable, "retry executes once after failure")
 	check(rpc._execute_method({}, "asset.invoke_action", action).replayed, "duplicate returns receipt")
+	# The body can be batched, but each hearth owns a separate flame.
+	var hearth := loader.find_record_by_uid("hearth_grand_03")
+	var second := loader.spawn_block_from_entry({"id": "in_hearth_grand", "inst_uid": "second_hearth",
+		"pos": [4, 0, 3], "state": {"active_heat": false}})
+	loader.rebuild_multimesh_batches()
+	var flame := hearth.node.get_node_or_null("HearthFlame") as MeshInstance3D
+	var other_flame := second.get_node_or_null("HearthFlame") as MeshInstance3D
+	check(is_instance_valid(flame) and is_instance_valid(other_flame), "fire meshes imported")
+	if is_instance_valid(flame) and is_instance_valid(other_flame):
+		check(flame.is_visible_in_tree() and not other_flame.is_visible_in_tree(), "independent flames after batching")
+		loader.capability_bus.invoke_asset_action(loader, "hearth_grand_03", "deactivate_heat")
+		loader.capability_bus.invoke_asset_action(loader, "second_hearth", "activate_heat")
+		for i in range(12):
+			await process_frame
+		loader.rebuild_multimesh_batches()
+		check(not flame.is_visible_in_tree() and other_flame.is_visible_in_tree(), "batch rebuild preserves swapped flames")
 	check(FileAccess.get_sha256(room) == initial, "template unchanged")
 	game.queue_free()
 	await process_frame

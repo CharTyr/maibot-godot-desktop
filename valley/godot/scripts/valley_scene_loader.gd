@@ -399,6 +399,9 @@ static func _refresh_record_mesh_entries(rec: Dictionary) -> void:
 	if is_instance_valid(inst):
 		var root_inv: Transform3D = inst.global_transform.affine_inverse() if inst.is_inside_tree() else inst.transform.affine_inverse()
 		_collect_mesh_entries_recursive(inst, root_inv, entries)
+		# Batch rebuilds reset mesh visibility. The flame is controlled per hearth.
+		if rec.has("hearth_flame"):
+			entries = entries.filter(func(entry): return entry.mi != rec.hearth_flame)
 	rec["_mesh_entries"] = entries
 
 
@@ -1131,6 +1134,8 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 		"_mm_checked_out": false
 	}
 	var init_st: Dictionary = cap_profile.get("state", {})
+	if block_id == "in_hearth_grand":
+		rec["hearth_flame"] = inst.get_node("HearthFlame")
 	if init_st.has("powered"):
 		rec["power_mult"] = float(init_st.get("dim_level", 1.0)) if bool(init_st.get("powered", true)) else 0.0
 

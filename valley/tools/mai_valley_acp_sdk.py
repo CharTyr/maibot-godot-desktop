@@ -1,13 +1,13 @@
 #!/usr/bin/env python3
 """Mai Valley v3 · Zero-Dependency Python 3 ACP / JSON-RPC 2.0 Client SDK.
 
-Connects to Mai Valley v3's local TCP NDJSON JSON-RPC 2.0 daemon (default 127.0.0.1:47891)
-and exposes typed convenience wrappers for all 57 RPC methods plus asynchronous event polling.
+Connects to Mai Valley v3's local TCP NDJSON JSON-RPC 2.0 daemon (default 127.0.0.1:19770)
+and exposes typed convenience wrappers for all 61 RPC methods plus asynchronous event polling.
 
 Usage:
     from mai_valley_acp_sdk import MaiValleyClient
 
-    with MaiValleyClient(port=47891) as mv:
+    with MaiValleyClient(port=19770) as mv:
         print(mv.ping())
         snap = mv.world_get_snapshot()
         mv.scene_switch(2)
@@ -102,7 +102,7 @@ class MaiValleyClient:
     def __init__(
         self,
         host: str = "127.0.0.1",
-        port: int = 47891,
+        port: int = 19770,
         timeout: float = 10.0,
     ) -> None:
         self.host = host
@@ -663,7 +663,7 @@ if __name__ == "__main__":
 
     parser = argparse.ArgumentParser(description="Ping a running Mai Valley v3 JSON-RPC daemon.")
     parser.add_argument("--host", default="127.0.0.1")
-    parser.add_argument("--port", type=int, default=47891)
+    parser.add_argument("--port", type=int, default=19770)
     args = parser.parse_args()
     with MaiValleyClient(host=args.host, port=args.port) as client:
         print(json.dumps(client.ping(), ensure_ascii=False, indent=2))

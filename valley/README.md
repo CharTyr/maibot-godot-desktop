@@ -1,12 +1,12 @@
 # Mai Valley v3 (`r32.0-p2`)
 
-**Mai Valley v3** 是基于 **Godot 4.7.2 (Vulkan Forward+)** 构建的 3D 完美像素生活沙盒、SUMMERHOUSE 模块化建造工作台与 **MaiBot ACP Agent** 协同世界引擎。项目将三维实时光影、物理碰撞、多层寻路、动态气候生态与严格的二维整数像素栅格（`1.0m = 16.0px`）结合，使官方居民、玩家自定义角色（OC）与外部 AI Agent 共享同一套确定性物理与交互世界。
+**Mai Valley v3** 是基于 **Godot 4.7.2 (Forward+)** 构建的 3D 完美像素生活沙盒、SUMMERHOUSE 模块化建造工作台与 **MaiBot ACP Agent** 协同世界引擎。项目将三维实时光影、物理碰撞、多层寻路、动态气候生态与严格的二维整数像素栅格（`1.0m = 16.0px`）结合，使官方居民、玩家自定义角色（OC）与外部 AI Agent 共享同一套确定性物理与交互世界。
 
 ## 核心技术规格
 
 | 维度 | 当前基线 (`r32.0-p2`) |
 | --- | --- |
-| **引擎与渲染器** | Godot `4.7.2` · Vulkan **Forward+**（启用法线/粗糙度缓冲驱动 `1px` 后处理墨线与三维景深晨雾） |
+| **引擎与渲染器** | Godot `4.7.2` · **Forward+**（Windows/Linux 走 Vulkan，macOS 走 Metal；启用法线/粗糙度缓冲驱动 `1px` 后处理墨线与三维景深晨雾） |
 | **完美像素栅格** | 世界比例 `1.0m = 16.0px`；离屏 `SubViewport` `442×278`（有效画布 `440×276`，原生正交高度 `17.375m`）精确 **`3×` 整数放大**至默认窗口 `1320×828` |
 | **色彩与轮廓契约** | `39×5` 阶梯色板 + `#422A2D` `1px` 自适应暖墨描边 + Reinhard 柔肩夜光；全局严守 **`pure_black_px == 0`**（无 `#000000` 死黑像素） |
 | **角色与步态系统** | 单轨 `mai_valley_character_v2` 注册表；官方 4 居民配备 **6 向左右非对称 `46px` 立绘**（正面、背面、坐姿、`90°` 纯正侧、`45°` 3/4 微侧及眨眼帧）；支持 Tier 0/1/2 自定义 OC 与串门内嵌沙箱；位移驱动零滑步、窄桥礼让错身、停步全身转向对谈（不做眼球视线跟随） |
@@ -15,16 +15,29 @@
 
 ## 快速启动
 
+需要 **Godot 4.7.2**（标准版即可，本工程不含 C#）。以下命令均在 `valley/` 目录下执行；macOS 上 `godot` 不在 `PATH` 时，可先设置别名：
+
 ```bash
-# 1. 首次克隆或解压后导入 Godot 资源缓存
+alias godot=/Applications/Godot.app/Contents/MacOS/Godot
+```
+
+```bash
+# 1. 首次克隆、切换分支或拉取更新后，先导入资源（生成 godot/.godot/ 缓存）
 godot --headless --audio-driver Dummy --path godot --import
 
-# 2. 以 Vulkan Forward+ 启动主程序（默认进入 07 号瀑布山谷，1320×828 精确 3× 像素窗口）
+# 2. 以 Forward+ 启动主程序（默认进入 07 号瀑布山谷，1320×828 精确 3× 像素窗口）
+#    启动后 ACP 守护进程监听 127.0.0.1:19770
 godot --path godot --rendering-method forward_plus
 
-# 3. 外部 Python MaiBot ACP 客户端连接测试（主程序运行状态下）
+# 3. 用零依赖 SDK 对正在运行的主程序做一次 rpc.ping（另开终端）
+python3 tools/mai_valley_acp_sdk.py
+
+# 4. ACP 端到端演示（自行拉起一个独立 Godot 实例，端口 19783，无需先启动主程序）
 python3 tools/agent_r21_autonomy_multizone_demo.py
 ```
+
+> [!IMPORTANT]
+> 主场景通过 `uid://maivalleyv3main` 引用，依赖 `godot/.godot/uid_cache.bin`。**跳过第 1 步直接启动**时，Godot 会弹出 `Main scene's path could not be resolved from UID` 模态框并停在启动画面，补跑一次 `--import` 即可。
 
 ## 常用快捷键速查
 
@@ -43,7 +56,7 @@ python3 tools/agent_r21_autonomy_multizone_demo.py
 ## 仓库目录结构
 
 ```text
-mai-valley-v3/
+valley/
 ├── README.md                          # 项目总入口说明
 ├── docs/                              # 结构化工程与创作文档库
 │   ├── 01-Architecture-and-Pixel-Pipeline.md
@@ -71,7 +84,7 @@ mai-valley-v3/
 2. **[02 · 角色视觉规范、六向步态与自定义 OC 接入手册](docs/02-Character-Spec-and-Motion.md)**：`mai_valley_character_v2` 单轨架构、官方四角色 `90°` 正侧 + `45°` 3/4 微侧非对称规范、10 项像素校验门禁、Tier 0/1/2 角色包制作指南、串门沙箱代理与步态/让路/对谈状态机。
 3. **[03 · SUMMERHOUSE 建造工作台、声明式 UGC 蓝图与 11 大场景手册](docs/03-Workbench-UGC-and-Scenes.md)**：11 张内置场景索引、八向摆放与多层台面级联绑定、参数化建筑与外梯、室内无上限地板分区与 16 窗采光、声明式 UGC 蓝图 v2。
 4. **[04 · MaiBot ACP Agent 接入与 61 项 JSON-RPC 2.0 协议手册](docs/04-ACP-Agent-RPC-Reference.md)**：TCP NDJSON 通信协议、自主微生活无感让权机制、实时事件订阅与全部 61 项 RPC 方法分类速查。
-5. **[05 · 自动化验收体系、回归测试矩阵与发布规范](docs/05-Testing-and-Release-Guide.md)**：无头逻辑测试、Vulkan Forward+ 像素级渲染回归、TCP E2E 联调套件与纯净源码归档标准。
+5. **[05 · 自动化验收体系、回归测试矩阵与发布规范](docs/05-Testing-and-Release-Guide.md)**：无头逻辑测试、Forward+ 像素级渲染回归、TCP E2E 联调套件与纯净源码归档标准。
 6. **[06 · 版本演进里程碑与历史记录索引](docs/06-Changelog-and-Milestones.md)**：从 `r4–r13` 地基至 `r32.0-p2` 的关键架构演进脉络及 `docs/history/` 索引。
 
 ## 核心回归一键自检

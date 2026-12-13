@@ -107,6 +107,8 @@ func _run() -> void:
 	# 3. P0 湿地平滑过渡 (消除 0.02 硬跳变) + 屋檐干爽 + 夜间零日照返光 (08 甜品广场)
 	# ------------------------------------------------------------------
 	game.load_standalone_scene(7) # 08 甜品广场
+	# 上一组雨圈测试已把广场和山谷的天气保存在各自的场景快照里。
+	game.rpc_daemon._execute_method({}, "scene.set_environment", {"weather": "clear_pollen"})
 	await _hold_frames(4, fp)
 	game.set_solar_hour(21.5)
 	_check(is_zero_approx(float(game.mat_ground_shared.get_shader_parameter("sun_glint_strength"))), "night (21:30) sun_glint_strength is strictly 0.0")
@@ -262,7 +264,7 @@ func _run() -> void:
 		_check(_count_pure_black(img_in) == 0, "indoor parlor pure_black_px == 0")
 
 	game.load_standalone_scene(6) # 07 瀑布山谷
-	game.nature.pin_weather()
+	game.rpc_daemon._execute_method({}, "scene.set_environment", {"weather": "clear_pollen"})
 	game.set_solar_hour(6.85) # 清晨
 	var mist_morn_far: float = game.last_mist_far
 	var mist_morn_basin: float = game.last_mist_basin

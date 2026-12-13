@@ -6,35 +6,39 @@
   "categories": [
     {
       "id": "outdoor_arch",
-      "label": "外景建筑"
+      "label": "外景"
     },
     {
       "id": "door_window_roof",
-      "label": "门窗屋顶"
+      "label": "门顶"
+    },
+    {
+      "id": "wall_mount",
+      "label": "墙挂窗饰"
     },
     {
       "id": "indoor_furniture",
-      "label": "起居卧室"
+      "label": "起居"
     },
     {
       "id": "kitchen_study",
-      "label": "餐厨书房"
+      "label": "餐厨"
     },
     {
       "id": "wall_surface_prop",
-      "label": "墙挂桌面"
+      "label": "桌面"
     },
     {
       "id": "terrain_flora",
-      "label": "地形花草"
+      "label": "花草"
     },
     {
       "id": "nature_yard",
-      "label": "庭院生活"
+      "label": "庭院"
     },
     {
       "id": "external_import",
-      "label": "外部导入"
+      "label": "导入"
     }
   ],
   "blocks": {

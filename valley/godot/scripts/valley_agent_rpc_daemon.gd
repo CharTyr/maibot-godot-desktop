@@ -1091,6 +1091,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 					"category": String(bm.get("category", "ugc_procedural")),
 					"archetype": arch_s,
 					"mount": String(bm.get("mount", "ground")),
+					"wall_only": scene_loader.catalog.is_wall_mounted(bid_s),
+					"rotatable": scene_loader.catalog.is_rotatable_block(bid_s),
 					"is_surface_host": bool(bm.get("is_surface_host", false)),
 					"default_seed": int(bm.get("default_seed", 101)),
 					"size_m": [snappedf(sz_v.x, 0.01), snappedf(sz_v.y, 0.01), snappedf(sz_v.z, 0.01)],
@@ -1684,6 +1686,16 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			return s_info
 
 		"scene.set_environment":
+			var finish_result := {}
+			if params.has("room_finishes"):
+				if not params.room_finishes is Dictionary:
+					return {"ok": false, "reason": "invalid_room_finishes"}
+				var wb_room := _get_workbench()
+				if wb_room == null:
+					return {"ok": false, "reason": "workbench_unavailable"}
+				finish_result = wb_room.apply_room_finishes(params.room_finishes)
+				if not finish_result.ok:
+					return finish_result
 			if params.has("biome") and not scene_loader.is_indoor_scene:
 				scene_loader.outdoor_biome = String(params["biome"])
 				main_ctrl.call("_refresh_outdoor_flora")
@@ -1705,18 +1717,15 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				if params.has("ambience_muted"):
 					n_sub["ambience_muted"] = bool(params["ambience_muted"])
 				main_ctrl.nature.apply_rpc_mode(n_sub)
-			broadcast_event("environment_changed", {
-				"biome": scene_loader.outdoor_biome,
-				"weather": scene_loader.scene_weather,
-				"time_preset": scene_loader.last_time_preset,
-				"solar_hour": float(main_ctrl.get("solar_hour"))
-			})
-			return {
-				"ok": true,
+			var environment := {
 				"biome": scene_loader.outdoor_biome,
 				"weather": scene_loader.scene_weather,
 				"solar_hour": float(main_ctrl.get("solar_hour"))
 			}
+			if finish_result.has("finishes"):
+				environment["room_finishes"] = finish_result.finishes
+			broadcast_event("environment_changed", environment.merged({"time_preset": scene_loader.last_time_preset}))
+			return environment.merged({"ok": true})
 
 		"room.paint_floor_zone":
 			var wb_fz: SummerhouseWorkbench = _get_workbench()

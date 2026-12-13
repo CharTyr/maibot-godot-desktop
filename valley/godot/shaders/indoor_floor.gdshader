@@ -11,7 +11,7 @@ render_mode diffuse_toon, specular_disabled, cull_back;
 //   3. 任意墙位 (后墙/左墙/右墙/斜墙) 动态开窗实时 3D 采光投影:
 //      统一向量化窗框逆向投射公式，完美对齐三维丁达尔体积光束落点，随太阳连续轨迹实时横扫全屋并完整承接 100% 家具 3D 接触阴影。
 
-uniform int floor_pattern = 0; // 0: 错缝宽木板, 1: 法式人字拼花, 2: 书斋席纹拼花, 3: 倒角暖石方砖
+uniform int floor_pattern = 0; // 0: 错缝宽木板, 1: 法式人字拼花, 2: 书斋席纹拼花, 3: 倒角暖石方砖, 4: 双色棋盘, 5: 菱形嵌花
 uniform vec3 wood_primary : source_color = vec3(0.765, 0.576, 0.380);
 uniform vec3 wood_secondary : source_color = vec3(0.718, 0.514, 0.345);
 uniform vec3 wood_border : source_color = vec3(0.478, 0.337, 0.282);
@@ -278,6 +278,17 @@ vec3 evalArtisanStoneTile(vec2 p, vec3 c_pri, vec3 c_sec, vec3 c_inl, vec3 c_grv
 }
 
 vec3 evalPatternDispatch(int pat, vec2 p, vec3 c_pri, vec3 c_sec, vec3 c_inl, vec3 c_grv) {
+	if (pat == 4 || pat == 5) {
+		vec2 grid = vec2(p.x, p.y * 2.0);
+		if (pat == 5) grid = vec2(grid.x + grid.y, grid.x - grid.y);
+		vec2 tile = floor(grid / 16.0);
+		vec2 edge = mod(grid, 16.0);
+		float odd = mod(tile.x + tile.y, 2.0);
+		vec3 body = mix(c_pri, mix(c_sec, c_inl, 0.58), odd);
+		if (pat == 5 && length(edge - 8.0) < 2.2) body = c_inl;
+		if (edge.x < 1.0 || edge.y < 1.0) body = mix(body, c_grv, 0.55);
+		return body * (0.96 + 0.08 * hash21(tile));
+	}
 	if (pat == 1) {
 		return evalChevronParquet(p, c_pri, c_sec, c_inl, c_grv);
 	} else if (pat == 2) {

@@ -120,6 +120,7 @@ func perform_undo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 		"arch_spec":
 			if bool(act.get("is_indoor", false)):
 				_restore_room_edit(scene_loader, act, "before_room")
+				wb._refresh_finishes_drawer()
 			else:
 				wb._apply_outdoor_buildings_snapshot(act.get("before_bldgs", []), String(act.get("before_sel", "")))
 			msg = "已撤销建筑结构/主题修改"
@@ -203,6 +204,7 @@ func perform_redo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 		"arch_spec":
 			if bool(act.get("is_indoor", false)):
 				_restore_room_edit(scene_loader, act, "after_room")
+				wb._refresh_finishes_drawer()
 			else:
 				wb._apply_outdoor_buildings_snapshot(act.get("after_bldgs", []), String(act.get("after_sel", "")))
 			msg = "已重做建筑结构/主题修改"

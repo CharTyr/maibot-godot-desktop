@@ -426,7 +426,8 @@ b.finish_and_export(kit_col)
 b = BlockBuilder("window_shutters_flowerbox")
 b.add_chamfer_box((1.16, 0.20, 1.36), (0.0, -0.06, 0.0), "wood_oak", bevel_w=0.03)
 b.add_chamfer_box((1.34, 0.28, 0.14), (0.0, -0.11, 0.72), "wood_dark", bevel_w=0.025) # 窗顶挑檐帽
-b.add_box((0.86, 0.12, 1.06), (0.0, -0.10, 0.02), "window_night", mat_idx=1, step_col=1)
+# Front depths: backing 0.16, pane 0.18, muntins 0.215.
+b.add_box((0.86, 0.12, 1.06), (0.0, -0.12, 0.02), "window_night", mat_idx=1, step_col=1)
 b.add_box((0.92, 0.17, 0.08), (0.0, -0.13, 0.04), "wood_dark")
 b.add_box((0.08, 0.17, 1.12), (0.0, -0.13, 0.04), "wood_dark")
 for sx in (-0.75, 0.75):
@@ -452,12 +453,14 @@ for bx in (-0.68, 0.68):
     b.add_box((0.12, 0.32, 0.24), (bx, -0.18, 2.58), "wood_dark", rot_euler=(0.45, 0.0, 0.0))
 for px in (-0.45, -0.15, 0.15, 0.45):
     b.add_chamfer_box((0.28, 0.20, 2.52), (px, -0.09, 1.26), "wood_cedar", bevel_w=0.02)
-for hz in (0.62, 1.88):
+# Keep the upper hinge and its brass stud below the lower-left pane.
+for hz in (0.62, 1.60):
     b.add_box((0.52, 0.22, 0.09), (-0.34, -0.12, hz), "iron_dark")
     b.add_box((0.06, 0.24, 0.06), (-0.16, -0.13, hz), "brass_gold")
-b.add_box((0.48, 0.16, 0.48), (0.0, -0.14, 1.96), "window_night", mat_idx=1, step_col=2)
-b.add_box((0.52, 0.19, 0.06), (0.0, -0.16, 1.96), "wood_dark")
-b.add_box((0.06, 0.19, 0.52), (0.0, -0.16, 1.96), "wood_dark")
+# Door face at 0.22, pane at 0.25, muntins at 0.275.
+b.add_box((0.48, 0.16, 0.48), (0.0, -0.17, 1.96), "window_night", mat_idx=1, step_col=2)
+b.add_box((0.52, 0.19, 0.06), (0.0, -0.18, 1.96), "wood_dark")
+b.add_box((0.06, 0.19, 0.52), (0.0, -0.18, 1.96), "wood_dark")
 b.add_chamfer_box((0.14, 0.22, 0.24), (0.42, -0.18, 1.18), "brass_gold", bevel_w=0.025)
 b.add_chamfer_box((1.88, 0.74, 0.24), (0.0, -0.38, -0.12), "stone_warm", bevel_w=0.045)
 b.add_chamfer_box((2.16, 1.12, 0.22), (0.0, -0.56, -0.34), "stone_field", bevel_w=0.045)
@@ -1422,14 +1425,17 @@ for cx in (-0.68, 0.0, 0.68):
     b.add_chamfer_box((0.16, 0.48, 0.24), (cx, -0.24, -0.86), "wood_dark", bevel_w=0.025, rot_euler=(0.38, 0.0, 0.0))
 # 正面主窗扇 + 左右 38° 斜面侧窗扇
 b.add_chamfer_box((1.06, 0.14, 1.36), (0.0, -0.54, 0.04), "wall_cream", bevel_w=0.02)
-b.add_box((0.86, 0.10, 1.12), (0.0, -0.56, 0.06), "window_night", mat_idx=1, step_col=1)
+b.add_box((0.86, 0.10, 1.12), (0.0, -0.58, 0.06), "window_night", mat_idx=1, step_col=1)
 b.add_box((0.90, 0.14, 0.07), (0.0, -0.58, 0.08), "wood_dark")
 b.add_box((0.07, 0.14, 1.16), (0.0, -0.58, 0.08), "wood_dark")
 for sgn in (-1.0, 1.0):
     ang_z = sgn * 0.66
     b.add_chamfer_box((0.68, 0.14, 1.36), (sgn * 0.76, -0.32, 0.04), "wall_cream", bevel_w=0.02, rot_euler=(0.0, 0.0, ang_z))
-    b.add_box((0.50, 0.10, 1.10), (sgn * 0.77, -0.33, 0.06), "window_night", mat_idx=1, step_col=1, rot_euler=(0.0, 0.0, ang_z))
-    b.add_box((0.54, 0.14, 0.07), (sgn * 0.78, -0.34, 0.08), "wood_dark", rot_euler=(0.0, 0.0, ang_z))
+    # Offset along the angled panel normal. Each visible layer stands 2 cm proud.
+    pane_x = sgn * 0.76 + 0.04 * math.sin(ang_z)
+    pane_y = -0.32 - 0.04 * math.cos(ang_z)
+    b.add_box((0.50, 0.10, 1.10), (pane_x, pane_y, 0.06), "window_night", mat_idx=1, step_col=1, rot_euler=(0.0, 0.0, ang_z))
+    b.add_box((0.54, 0.14, 0.07), (pane_x, pane_y, 0.08), "wood_dark", rot_euler=(0.0, 0.0, ang_z))
 # 三面坡石板飘窗顶盖 (背面严格平齐墙面 y<=0.02，内外墙通用零穿墙!) + 迷你黄铜宝顶
 b.add_chamfer_box((2.24, 0.64, 0.14), (0.0, -0.31, 0.76), "wood_dark", bevel_w=0.025)
 b.add_chamfer_box((1.36, 0.60, 0.16), (0.0, -0.29, 0.90), "roof_slate_blue", bevel_w=0.03, rot_euler=(0.24, 0.0, 0.0))
@@ -1509,20 +1515,20 @@ b = BlockBuilder("door_double_glass_french")
 b.add_chamfer_box((2.52, 0.30, 3.04), (0.0, -0.08, 1.52), "stone_warm", bevel_w=0.04)
 b.add_chamfer_box((2.76, 0.44, 0.22), (0.0, -0.16, 3.08), "stone_warm", bevel_w=0.035)
 b.add_chamfer_box((2.18, 0.24, 2.86), (0.0, -0.10, 1.43), "wall_cream", bevel_w=0.03)
-# 顶部扇形采光气窗
-b.add_box((1.92, 0.14, 0.48), (0.0, -0.14, 2.52), "window_night", mat_idx=1, step_col=1)
+# 顶部气窗与门扇玻璃均比石质底板前凸 2 cm，窗棂再向前 2 cm。
+b.add_box((1.92, 0.14, 0.48), (0.0, -0.18, 2.52), "window_night", mat_idx=1, step_col=1)
 for ang_d in (-0.55, 0.0, 0.55):
-    b.add_box((0.06, 0.18, 0.50), (math.sin(ang_d) * 0.42, -0.16, 2.52), "wall_cream", rot_euler=(0.0, ang_d, 0.0))
+    b.add_box((0.06, 0.18, 0.50), (math.sin(ang_d) * 0.42, -0.18, 2.52), "wall_cream", rot_euler=(0.0, ang_d, 0.0))
 b.add_chamfer_box((2.06, 0.22, 0.12), (0.0, -0.15, 2.24), "wall_cream", bevel_w=0.02)
 # 左右双开法式玻璃格门
 for sgn in (-1.0, 1.0):
     dx = sgn * 0.50
     b.add_chamfer_box((0.96, 0.18, 2.18), (dx, -0.13, 1.11), "wall_cream", bevel_w=0.025)
     b.add_chamfer_box((0.76, 0.21, 0.52), (dx, -0.14, 0.34), "wall_lavender", bevel_w=0.02)
-    b.add_box((0.74, 0.12, 1.38), (dx, -0.15, 1.40), "window_night", mat_idx=1, step_col=1)
+    b.add_box((0.74, 0.12, 1.38), (dx, -0.19, 1.40), "window_night", mat_idx=1, step_col=1)
     for gz in (1.06, 1.52):
-        b.add_box((0.78, 0.16, 0.055), (dx, -0.17, gz), "wall_cream")
-    b.add_box((0.055, 0.16, 1.40), (dx, -0.17, 1.40), "wall_cream")
+        b.add_box((0.78, 0.16, 0.055), (dx, -0.19, gz), "wall_cream")
+    b.add_box((0.055, 0.16, 1.40), (dx, -0.19, 1.40), "wall_cream")
     # 黄铜立式推拉长把手
     b.add_chamfer_box((0.07, 0.14, 0.46), (sgn * 0.12, -0.22, 1.08), "brass_gold", bevel_w=0.015)
 b.add_chamfer_box((2.64, 0.76, 0.24), (0.0, -0.40, -0.12), "stone_warm", bevel_w=0.045)
@@ -2042,14 +2048,15 @@ catalog_payload = {
     "default_grid_snap_m": 0.25,
     "fine_grid_snap_m": 0.0625,
     "categories": [
-        {"id": "outdoor_arch",      "label": "外景建筑"},
-        {"id": "door_window_roof",  "label": "门窗屋顶"},
-        {"id": "indoor_furniture",  "label": "起居卧室"},
-        {"id": "kitchen_study",     "label": "餐厨书房"},
-        {"id": "wall_surface_prop", "label": "墙挂桌面"},
-        {"id": "terrain_flora",     "label": "地形花草"},
-        {"id": "nature_yard",       "label": "庭院生活"},
-        {"id": "external_import",   "label": "外部导入"}
+        {"id": "outdoor_arch",      "label": "外景"},
+        {"id": "door_window_roof",  "label": "门顶"},
+        {"id": "wall_mount",        "label": "墙挂窗饰"},
+        {"id": "indoor_furniture",  "label": "起居"},
+        {"id": "kitchen_study",     "label": "餐厨"},
+        {"id": "wall_surface_prop", "label": "桌面"},
+        {"id": "terrain_flora",     "label": "花草"},
+        {"id": "nature_yard",       "label": "庭院"},
+        {"id": "external_import",   "label": "导入"}
     ],
     "blocks": catalog_blocks,
 }

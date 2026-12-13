@@ -112,6 +112,19 @@ func _load_test_room(game: Control, blocks: Array, links: Array = [], residents:
 	game.rebake_nav_graph_now()
 
 
+func _glass_emission(rec: Dictionary) -> float:
+	for entry in rec._mesh_entries:
+		var mi: MeshInstance3D = entry.mi
+		for i in mi.mesh.get_surface_count():
+			if "glass" in mi.mesh.surface_get_material(i).resource_name:
+				var mat: ShaderMaterial = mi.get_active_material(i)
+				for slot in rec._mm_slots:
+					if slot.mi == mi and not mi.visible:
+						mat = slot.mm.mesh.surface_get_material(i)
+				return float(mat.get_shader_parameter("emissive_strength"))
+	return -1.0
+
+
 func _run() -> void:
 	print("USER_DATA_DIR ", OS.get_user_data_dir())
 	var game = load("res://scenes/main.tscn").instantiate()
@@ -153,9 +166,16 @@ func _run() -> void:
 		_make_link("lnk_c_chg", "cabinet_01", "on_state_changed", "sink_01", "inspect_pulse")
 	]
 	await _load_test_room(game, blocks_1, links_1)
+	var lamp := loader.find_record_by_uid("lamp_01")
+	var peer := loader.find_record_by_uid("lamp_default_on")
+	game.set_solar_hour(22.0)
+	_expect(_glass_emission(lamp) == 0.0 and _glass_emission(peer) > 0.0, "loaded lamps have independent emission at night")
 
 	_reset_logs()
 	_expect(bus.invoke_asset_action(loader, "lamp_01", "turn_on"), "turn_on succeeds on unlit lamp")
+	await _step(16)
+	loader.rebuild_multimesh_batches()
+	_expect(not lamp._mm_slots.is_empty() and _glass_emission(lamp) > 0.0, "lit lamps share a luminous batch")
 	_expect(_count_links("lnk_l_on") == 1 and _fired_links.size() == 1,
 		"turn_on emits on_power_on exactly once (dedup explicit+derived)", _fired_links)
 
@@ -177,6 +197,12 @@ func _run() -> void:
 
 	_reset_logs()
 	_expect(bus.invoke_asset_action(loader, "lamp_01", "turn_off"), "turn_off succeeds on lit lamp")
+	_expect(_glass_emission(lamp) == 0.0 and _glass_emission(peer) > 0.0, "turn_off immediately darkens just one shade")
+	await _step(16)
+	game.set_solar_hour(12.0)
+	_expect(_glass_emission(lamp) == 0.0 and _glass_emission(peer) > 0.0, "unlit shade survives animation, rebatching and daylight")
+	loader.paint_placed_node_custom_remap(lamp.node, {"wood_oak": "wood_dark"})
+	_expect(_glass_emission(lamp) == 0.0, "painting an unlit lamp preserves its power state")
 	_expect(_count_links("lnk_l_off") == 1 and _fired_links.size() == 1,
 		"turn_off emits on_power_off exactly once", _fired_links)
 

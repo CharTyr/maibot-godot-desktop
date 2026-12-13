@@ -106,20 +106,26 @@ func clear_guest_overrides() -> void:
 	guest_catalog_overrides.clear()
 
 
-func resolve_base_capability_spec(block_id: String) -> Dictionary:
+func resolve_base_capability_spec(block_id: String, ugc_params: Dictionary = {}) -> Dictionary:
 	if guest_catalog_overrides.has(block_id):
 		return (guest_catalog_overrides[block_id] as Dictionary).duplicate(true)
 	if runtime_catalog_overrides.has(block_id):
 		return (runtime_catalog_overrides[block_id] as Dictionary).duplicate(true)
+	var rule_id := block_id
 	if catalog != null and catalog.has_block(block_id):
 		var bm: Dictionary = catalog.get_block(block_id)
 		if bm.has("capabilities") and bm["capabilities"] is Dictionary:
 			return (bm["capabilities"] as Dictionary).duplicate(true)
+		if bm.get("archetype") == "ugc_indoor_daylight_window":
+			var params := UgcProceduralAssetBuilder.DeclarativeV2.resolve_effective_params(bm, ugc_params)
+			if not bool(params.get("has_curtains", true)):
+				return fallback_rule.duplicate(true)
+			rule_id = "ugc_indoor_daylight_window"
 	for rv in archetype_rules:
 		if rv is Dictionary:
 			var rd: Dictionary = rv
 			var mids: Array = rd.get("match_ids", [])
-			if mids.has(block_id):
+			if mids.has(rule_id):
 				var out: Dictionary = rd.duplicate(true)
 				out.erase("match_ids")
 				return out
@@ -135,8 +141,8 @@ func resolve_base_capability_spec(block_id: String) -> Dictionary:
 	return fallback_rule.duplicate(true)
 
 
-func build_instance_capability_profile(block_id: String, custom_cap: Dictionary, saved_state: Dictionary) -> Dictionary:
-	var spec: Dictionary = resolve_base_capability_spec(block_id)
+func build_instance_capability_profile(block_id: String, custom_cap: Dictionary, saved_state: Dictionary, ugc_params: Dictionary = {}) -> Dictionary:
+	var spec: Dictionary = resolve_base_capability_spec(block_id, ugc_params)
 	for k in custom_cap.keys():
 		if k == "state" and custom_cap["state"] is Dictionary and spec.get("state", null) is Dictionary:
 			var st_m: Dictionary = (spec["state"] as Dictionary).duplicate(true)
@@ -751,6 +757,8 @@ func _persist_and_apply_effectors(scene_loader: ValleySceneLoader, rec: Dictiona
 	var cap: Dictionary = rec.get("capabilities", {})
 	var st: Dictionary = cap.get("state", {})
 	data["state"] = st.duplicate(true)
+	if rec.has("curtains"):
+		scene_loader.sync_curtains(rec, true)
 
 	if pulse_fx != "none":
 		scene_loader.checkout_record_from_batch(rec)
@@ -1083,9 +1091,12 @@ func export_agent_world_snapshot(scene_loader: ValleySceneLoader, persist_file: 
 				received_auras.append("%s(from:%s)" % [String(au["aura_id"]), String(au["source_uid"])])
 		var bid_cur: String = String(d.get("id", ""))
 		var is_ugc_b: bool = scene_loader.catalog != null and scene_loader.catalog.is_ugc_procedural(bid_cur)
+		var mount_cur: String = scene_loader.catalog.get_mount_mode(bid_cur) if scene_loader.catalog != null else "ground"
 		var asset_item: Dictionary = {
 			"inst_uid": uid,
 			"block_id": bid_cur,
+			"mount": mount_cur,
+			"rotatable": mount_cur != "wall",
 			"is_ugc_procedural": is_ugc_b,
 			"pos": [snappedf(inst.global_position.x, 0.01), snappedf(inst.global_position.y, 0.01), snappedf(inst.global_position.z, 0.01)],
 			"rot_y": float(d.get("rot_y", 0.0)),
@@ -1127,6 +1138,7 @@ func export_agent_world_snapshot(scene_loader: ValleySceneLoader, persist_file: 
 		"floor_number": scene_loader.raw_scene_header.get("floor_number", 1 if scene_loader.is_indoor_scene else 0),
 		"room_name": scene_loader.raw_scene_header.get("room_name", ""),
 		"room_doors": RoomShellBuilder.doors(scene_loader.room_spec),
+		"room_finishes": RoomShellBuilder.Finishes.read(scene_loader.room_spec) if scene_loader.is_indoor_scene else {},
 		"stairs": scene_loader.room_spec.get("stairs", {}),
 		"is_indoor": scene_loader.is_indoor_scene,
 		"biome": scene_loader.outdoor_biome,
@@ -1171,7 +1183,7 @@ func apply_agent_functional_patch(scene_loader: ValleySceneLoader, patch: Dictio
 				var c_spec: Dictionary = (inst_defs[uid_k] as Dictionary).duplicate(true)
 				(rec["data"] as Dictionary)["custom_capabilities"] = c_spec.duplicate(true)
 				var cur_st: Dictionary = ((rec.get("capabilities", {}) as Dictionary).get("state", {}) as Dictionary).duplicate(true)
-				rec["capabilities"] = build_instance_capability_profile(String((rec["data"] as Dictionary).get("id", "")), c_spec, cur_st)
+				rec["capabilities"] = build_instance_capability_profile(rec.data.id, c_spec, cur_st, rec.data.get("ugc_params", {}))
 				scene_loader.refresh_functional_collider_for_record(rec)
 				_persist_and_apply_effectors(scene_loader, rec, "pulse")
 				applied_steps.append("inst_cap:" + uid_s)

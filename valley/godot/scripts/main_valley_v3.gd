@@ -1162,6 +1162,23 @@ func _show_passage_hint(pos: Vector2) -> void:
 	passage_hint.show()
 
 
+func _input(event: InputEvent) -> void:
+	if event is InputEventKey and event.pressed and not event.echo:
+		var kev: InputEventKey = event as InputEventKey
+		if kev.keycode == KEY_TAB and not kev.alt_pressed and not kev.ctrl_pressed and not kev.meta_pressed:
+			if workbench != null:
+				is_mouse_peeking = false
+				cam_drag_yaw_offset_deg = 0.0
+				workbench.set_workbench_open(not workbench.is_open)
+				get_viewport().set_input_as_handled()
+				return
+		if kev.keycode == KEY_ESCAPE and workbench != null and workbench.is_open:
+			if workbench.search_input != null and workbench.search_input.has_focus():
+				workbench.search_input.release_focus()
+				get_viewport().set_input_as_handled()
+				return
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var mm_breeze: InputEventMouseMotion = event as InputEventMouseMotion
@@ -1196,11 +1213,6 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if event is InputEventKey and event.pressed and not event.echo:
 		var kev: InputEventKey = event as InputEventKey
-		if kev.keycode == KEY_TAB:
-			is_mouse_peeking = false
-			cam_drag_yaw_offset_deg = 0.0
-			workbench.set_workbench_open(not workbench.is_open)
-			return
 		if workbench != null and workbench.search_input != null and workbench.search_input.has_focus():
 			if workbench.handle_workbench_input(event):
 				return

@@ -3,6 +3,18 @@
   "description": "面向居民 Agent 与 BYO Coding Agent 的 100% 玩法解耦资产功能接口默认契约库 (Capability & Affordance Rules)。按精确资产 ID 或前缀/分类语义自动为全目录 112+ 件资产装配 tags、state_schema、actions、emitted_signals 与 synergy_auras；Agent 可在运行态通过 apply_agent_functional_patch 自由扩展或覆写任意资产类型的功能定义与跨资产联动规则。",
   "archetype_rules": [
     {
+      "match_ids": ["in_window_curtains_large", "ugc_indoor_daylight_window"],
+      "tags": ["curtains"],
+      "state": {"open": true},
+      "emitted_signals": ["on_interacted", "on_opened", "on_closed", "on_state_changed"],
+      "synergy_auras": [],
+      "actions": [
+        {"id": "toggle_curtains", "label": "开合窗帘", "mutates": {"open": "!open"}, "fx": "none"},
+        {"id": "open_curtains", "label": "拉开窗帘", "mutates": {"open": true}, "fx": "none"},
+        {"id": "close_curtains", "label": "拉上窗帘", "mutates": {"open": false}, "fx": "none"}
+      ]
+    },
+    {
       "match_ids": ["in_piano_upright", "in_gramophone", "ext_vintage_radio", "ugc_vinyl_record_stand"],
       "tags": ["acoustic", "musical", "entertainment", "switchable"],
       "state": {"playing": false, "mood": " pastoral_waltz"},

@@ -11,6 +11,7 @@ class_name RoomShellBuilder
 ##   3. 全墙位 (后墙/左墙/右墙/斜隔断) 动态开窗与程序化可变窗宽实时采光 (`ugc_indoor_daylight_window`):
 ##      三维丁达尔体积光束与四格十字窗棂阳斑、半球天光漫射 GI 100% 向量化对齐，随窗户增删、移位、伸缩与太阳时刻实时联动!
 
+const Finishes = preload("res://scripts/valley_room_finishes.gd")
 const ROOM_THEMES: Array[Dictionary] = [
 	{
 		"id": "oak_warm",
@@ -527,7 +528,8 @@ static func coalesce_and_apply_floor_zone(
 	var hx: float = width_x * 0.5
 	var hz: float = depth_z * 0.5
 	var fw: Rect2 = front_wing(updated)
-	var base_theme: String = String(updated.get("theme", "oak_warm"))
+	var finish := Finishes.read(updated)
+	var base_theme: String = finish.get("floor", updated.get("theme", "oak_warm"))
 	var zones: Array[Dictionary] = normalize_floor_zones(updated)
 	var clamped: Array[float] = _clamp_floor_zone_rect(min_x, max_x, min_z, max_z, hx, hz, fw)
 	var x0: float = clamped[0]
@@ -544,7 +546,7 @@ static func coalesce_and_apply_floor_zone(
 			subtracted.append(piece)
 
 	# 若刷的是房间底板同款主题 (或空)，即为局部精确擦除，保留其余未重叠子矩形!
-	if theme_id.is_empty() or theme_id == base_theme:
+	if theme_id.is_empty() or (theme_id == base_theme and not finish.has("laying")):
 		if subtracted.is_empty():
 			updated.erase("floor_zones")
 		else:
@@ -615,7 +617,9 @@ static func apply_wall_zone_theme(spec: Dictionary, zone_key: String, theme_id: 
 		return updated
 	var base_theme: String = String(updated.get("theme", "oak_warm"))
 	var wz: Dictionary = (updated.get("wall_zones", {}) as Dictionary).duplicate(true) if updated.get("wall_zones", null) is Dictionary else {}
-	if theme_id.is_empty() or theme_id == base_theme or not has_theme_id(theme_id):
+	var finish := Finishes.read(updated)
+	var custom_wall := finish.has("paper") or finish.has("dado") or finish.has("motif")
+	if theme_id.is_empty() or (theme_id == base_theme and not custom_wall) or not has_theme_id(theme_id):
 		wz.erase(zone_key)
 	else:
 		wz[zone_key] = theme_id
@@ -642,10 +646,14 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 
 	var base_theme_id: String = String(spec.get("theme", "oak_warm"))
 	var th: Dictionary = get_theme_by_id(base_theme_id)
-	var upper_ramp: String = String(spec.get("upper_wall_ramp", th["upper_wall"]))
-	var dado_ramp: String = String(spec.get("dado_ramp", th["dado"]))
-	var floor_a: String = String(spec.get("floor_ramp_a", th["floor_a"]))
-	var trim_ramp: String = String(spec.get("trim_ramp", th["trim"]))
+	var finish := Finishes.read(spec)
+	var floor_style := get_theme_by_id(finish.get("floor", base_theme_id)).duplicate()
+	floor_style.floor_pattern = Finishes.LAYING.keys().find(finish.laying) if finish.has("laying") else th.floor_pattern
+	var motif := Finishes.MOTIFS.keys().find(finish.get("motif", "plain"))
+	var upper_ramp: String = String(finish.get("paper", spec.get("upper_wall_ramp", th["upper_wall"])))
+	var dado_ramp: String = String(finish.get("dado", spec.get("dado_ramp", th["dado"])))
+	var floor_a: String = floor_style.floor_a if finish.has("floor") else String(spec.get("floor_ramp_a", th["floor_a"]))
+	var trim_ramp: String = String(finish.get("trim", spec.get("trim_ramp", th["trim"])))
 	var mat_a: String = String(th["mat_a"])
 	var mat_b: String = String(th["mat_b"])
 
@@ -678,7 +686,7 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 	floor_mi.name = "IndoorArtisanFloor"
 	floor_mi.mesh = floor_st.commit()
 	floor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	var floor_mat := catalog.get_indoor_floor_material(th, hx, hz, door_x, floor_zones, fw)
+	var floor_mat := catalog.get_indoor_floor_material(floor_style, hx, hz, door_x, floor_zones, fw)
 	floor_mat.set_shader_parameter("has_front_exit", front_exit)
 	floor_mi.material_override = floor_mat
 	root.add_child(floor_mi)
@@ -686,6 +694,8 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 	# 2. 建筑壳体、深胡桃木底座、分段凹凸框格护墙板 (Shaker Wainscoting)、实木踢脚线、挂镜线与顶角梁
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# UV2 encodes the wallpaper motif and projection axis on upper wall faces only.
+	st.set_uv2(Vector2.ZERO)
 
 	_st_add_box(st, Vector3(width_x + 0.76, 0.34, depth_z + 0.76), Vector3(0.0, -0.25, 0.0), catalog.get_ramp_uv(trim_ramp))
 	if has_wing:
@@ -696,8 +706,8 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 	var bay_x_edges: Array[float] = [-hx - 0.36, -width_x / 6.0, width_x / 6.0, hx + 0.36]
 	var bay_themes: Array[String] = []
 	for bk in bay_keys:
-		var b_tid: String = String(wall_zones.get(bk, base_theme_id))
-		bay_themes.append(b_tid if has_theme_id(b_tid) else base_theme_id)
+		var b_tid: String = String(wall_zones.get(bk, ""))
+		bay_themes.append(b_tid if has_theme_id(b_tid) else "")
 
 	# 后墙三开间分段护墙板芯板 + 上部粉刷灰泥/壁纸墙面 + 上下护墙横档
 	for bi in range(3):
@@ -706,10 +716,13 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 		var b_span: float = bx1 - bx0
 		var b_cx: float = (bx0 + bx1) * 0.5
 		var b_th: Dictionary = get_theme_by_id(bay_themes[bi])
-		var b_dado: String = dado_ramp if (bay_themes[bi] == base_theme_id) else String(b_th["dado"])
-		var b_upper: String = upper_ramp if (bay_themes[bi] == base_theme_id) else String(b_th["upper_wall"])
+		var b_dado: String = dado_ramp if (bay_themes[bi].is_empty()) else String(b_th["dado"])
+		var b_upper: String = upper_ramp if (bay_themes[bi].is_empty()) else String(b_th["upper_wall"])
 		_st_add_box(st, Vector3(b_span, dado_h, 0.30), Vector3(b_cx, dado_h * 0.5, bz - 0.03), catalog.get_ramp_uv(b_dado))
+		if motif > 0 and bay_themes[bi].is_empty():
+			st.set_uv2(Vector2(motif, 8))
 		_st_add_box(st, Vector3(b_span, wall_h - dado_h, 0.32), Vector3(b_cx, dado_h + (wall_h - dado_h) * 0.5, bz - 0.01), catalog.get_ramp_uv(b_upper))
+		st.set_uv2(Vector2.ZERO)
 		_st_add_box(st, Vector3(b_span - 0.02, 0.14, 0.10), Vector3(b_cx, 0.27, bz + 0.15), catalog.get_ramp_uv(b_dado))
 		_st_add_box(st, Vector3(b_span - 0.02, 0.14, 0.10), Vector3(b_cx, dado_h - 0.13, bz + 0.15), catalog.get_ramp_uv(b_dado))
 
@@ -733,7 +746,7 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 		var sx_p: float = -hx + float(si) * (width_x / float(n_stiles - 1))
 		var bay_idx: int = 0 if sx_p < bay_x_edges[1] else (2 if sx_p > bay_x_edges[2] else 1)
 		var st_th: Dictionary = get_theme_by_id(bay_themes[bay_idx])
-		var st_dado: String = dado_ramp if (bay_themes[bay_idx] == base_theme_id) else String(st_th["dado"])
+		var st_dado: String = dado_ramp if (bay_themes[bay_idx].is_empty()) else String(st_th["dado"])
 		_st_add_box(st, Vector3(0.18, dado_h - 0.28, 0.10), Vector3(sx_p, 0.20 + (dado_h - 0.28) * 0.5, bz + 0.15), catalog.get_ramp_uv(st_dado))
 		if si == 0 or si == n_stiles - 1 or (si % 2 == 0):
 			_st_add_box(st, Vector3(0.24, wall_h, 0.15), Vector3(sx_p, wall_h * 0.5, bz + 0.18), catalog.get_ramp_uv(trim_ramp))
@@ -747,12 +760,12 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 	var right_side_dado: String = dado_ramp
 	for side_s in [-1.0, 1.0]:
 		var side_key: String = "left" if side_s < 0.0 else "right"
-		var side_tid: String = String(wall_zones.get(side_key, base_theme_id))
+		var side_tid: String = String(wall_zones.get(side_key, ""))
 		if not has_theme_id(side_tid):
-			side_tid = base_theme_id
+			side_tid = ""
 		var side_th: Dictionary = get_theme_by_id(side_tid)
-		var s_dado: String = dado_ramp if (side_tid == base_theme_id) else String(side_th["dado"])
-		var s_upper: String = upper_ramp if (side_tid == base_theme_id) else String(side_th["upper_wall"])
+		var s_dado: String = dado_ramp if (side_tid.is_empty()) else String(side_th["dado"])
+		var s_upper: String = upper_ramp if (side_tid.is_empty()) else String(side_th["upper_wall"])
 		if side_s < 0.0:
 			left_side_dado = s_dado
 		else:
@@ -773,7 +786,10 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 				_st_add_box(st, Vector3(0.10, 0.14, seg_d * 0.96), Vector3(wx + inward_x, dado_h, gz), catalog.get_ramp_uv(trim_ramp))
 			if sh > dado_h + 0.05:
 				var u_part: float = sh - dado_h
+				if motif > 0 and side_tid.is_empty():
+					st.set_uv2(Vector2(motif, 9))
 				_st_add_box(st, Vector3(0.32, u_part, seg_d + 0.02), Vector3(wx, dado_h + u_part * 0.5, gz), catalog.get_ramp_uv(s_upper))
+				st.set_uv2(Vector2.ZERO)
 			_st_add_box(st, Vector3(0.42, 0.14, seg_d + 0.10), Vector3(wx, sh + 0.05, gz), catalog.get_ramp_uv(trim_ramp))
 
 	# 前景低矮剖切压唇、可选前伸翼房外轮廓与玄关踏步迎宾垫
@@ -972,6 +988,8 @@ static func build_indoor_window_lighting_rig(
 		if not (w_rec_v is Dictionary):
 			continue
 		var w_rec: Dictionary = w_rec_v
+		if w_rec.get("closed", false):
+			continue
 		var bid: String = String(w_rec.get("id", ""))
 		var wp: Vector3 = w_rec.get("pos", Vector3.ZERO)
 		var rot_y_deg: float = float(w_rec.get("rot_y", 0.0))
@@ -1006,7 +1024,8 @@ static func build_indoor_window_lighting_rig(
 		_add_volumetric_window_beam(shaft_st, top_center, target_floor, win_tangent, wn, win_span_half, win_h_half)
 		has_shafts = true
 
-	if packed_win_pos_rot.is_empty():
+	# Keep the ambient fallback for rooms built without windows, never for drawn curtains.
+	if window_records.is_empty():
 		packed_win_pos_rot.append(Vector4(0.0, wall_h * 0.72, -hz + 0.5, 0.0))
 		packed_win_size.append(Vector4(2.2, 0.0, 0.0, 0.78))
 

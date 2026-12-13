@@ -111,7 +111,7 @@ with MaiValleyClient(host="127.0.0.1", port=19770) as client:
 | `home.export_bundle` | 将当前家园（含自定义蓝图、组合印章与场上自定义 OC 贴图）打包为便携串门 JSON 载荷 |
 | `home.visit_bundle` | 在会话隔离沙箱内加载远端玩家串门包（未知远端角色自动合成旅人斗篷像素代理，离开即清空） |
 | `scene.switch` | 按已注册索引或路径切换房间，目标无效时保留现场与撤销历史 |
-| `scene.set_environment` | 切换户外季节地貌（`biome`）与天气状态（`clear_pollen`, `summer_rain`, `falling_leaves`, `soft_snow` 等） |
+| `scene.set_environment` | 用 `room_finishes` 调整当前室内装修，或切换户外季节地貌（`biome`）与天气状态（`clear_pollen`, `summer_rain`, `falling_leaves`, `soft_snow` 等） |
 | `scene.set_solar_hour` | 精确设置太阳时刻（`0.0..24.0`），实时联动三维阴影角度、夜景路灯与晨雾 |
 | `nature.get_status` / `nature.set_mode` | 读取生态粒子/檐下避雨状态，或远程开关自动天气循环、阵雨预览与环境音静音 |
 
@@ -132,6 +132,19 @@ doors = client.world_get_snapshot(include_assets=False)["room_doors"]
 bedroom = next(door["target"] for door in doors if door["side"] == "left")
 assert client.scene_switch(scene_path=bedroom)["ok"]
 ```
+
+## 房间装修与窗帘
+
+`scene.set_environment` 接受可选的 `room_finishes`，字段见[工作台装修参数表](03-Workbench-UGC-and-Scenes.md#23-室内多分区装修与-16-窗全向采光工坊室内按-y)。在 02 客厅可试用以下操作。
+
+```python
+client.scene_set_environment(room_finishes={"seed": 42, "motif": "sprig"})
+client.scene_set_environment(room_finishes={"laying": "chevron"})
+print(client.world_get_snapshot()["room_finishes"])
+client.asset_invoke_action("window_curtain_01", "close_curtains")
+```
+
+传入种子会重新生成整套搭配，省略种子则更新指定项。传 `{"paper": ""}` 让底色跟随主题，传 `{}` 恢复整屋主题。无效字段会整次拒绝。工作台和 RPC 共用撤销历史。窗帘动作还有 `open_curtains` 和 `toggle_curtains`，可在资产快照的 `state.open` 查看开合状态。
 
 ## 世界状态与动作重试
 

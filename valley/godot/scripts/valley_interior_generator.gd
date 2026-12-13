@@ -954,6 +954,8 @@ static func _prepare_base_room_spec(tpl: Dictionary, building: Dictionary) -> Di
 	}
 	if not (String(out["theme"]) in VALID_THEMES):
 		out["theme"] = "oak_warm"
+	if raw_rs.get("finishes") is Dictionary:
+		out["finishes"] = raw_rs.finishes.duplicate(true)
 	_restore_entrance_fit(out, raw_rs)
 	return out
 

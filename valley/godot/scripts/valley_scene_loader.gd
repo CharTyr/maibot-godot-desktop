@@ -13,6 +13,7 @@ signal structure_changed
 signal nav_region_dirty(dirty_rect_xz: Rect2, affects_outdoor_flora: bool)
 
 const BubbleLayout = preload("res://scripts/bubble_layout.gd")
+const Curtains = preload("res://scripts/valley_curtains.gd")
 const MAX_ACTIVE_CLUSTER_LIGHTS: int = 28
 const HIDDEN_MM_XF: Transform3D = Transform3D(
 	Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO),
@@ -753,6 +754,21 @@ func _rebuild_parametric_room_shell() -> void:
 			rebuild_indoor_window_lighting_rig(last_sun_dir_to_light)
 
 
+func sync_curtains(rec: Dictionary, animate: bool) -> void:
+	var closed := not bool(rec.capabilities.state.get("open", true))
+	if rec.curtains.closed == closed:
+		return
+	rec.curtains.set_closed(closed, animate)
+	for entry in rec.day_win_light_entries:
+		entry.light.set_meta("curtain_closed", closed)
+		if closed:
+			entry.light.light_energy = 0.0
+			entry.light.visible = false
+	if animate and is_indoor_scene:
+		rebuild_indoor_window_lighting_rig()
+		apply_continuous_lights(last_dusk_w, last_night_w, last_weather_id)
+
+
 func rebuild_indoor_window_lighting_rig(dir_to_sun: Vector3 = Vector3.ZERO) -> void:
 	if dir_to_sun.length_squared() > 0.01:
 		last_sun_dir_to_light = dir_to_sun.normalized()
@@ -769,7 +785,7 @@ func rebuild_indoor_window_lighting_rig(dir_to_sun: Vector3 = Vector3.ZERO) -> v
 			continue
 		var d: Dictionary = rec.get("data", {})
 		var bid: String = String(d.get("id", ""))
-		if RoomShellBuilder.is_indoor_window_block(bid):
+		if RoomShellBuilder.is_indoor_window_block(bid) or rec.has("curtains"):
 			var ap_w: float = 2.42 if ("curtains" in bid or "bay" in bid) else 2.02
 			var ap_h: float = 2.08
 			if catalog != null and catalog.has_block(bid):
@@ -780,6 +796,7 @@ func rebuild_indoor_window_lighting_rig(dir_to_sun: Vector3 = Vector3.ZERO) -> v
 				ap_w = clampf(float((d["ugc_params"] as Dictionary)["width_m"]) * 0.92, 1.10, 4.40)
 			win_list.append({
 				"id": bid,
+				"closed": rec.has("curtains") and rec.curtains.closed,
 				"pos": inst.position,
 				"rot_y": float(d.get("rot_y", 0.0)),
 				"aperture_w": ap_w,
@@ -1075,7 +1092,7 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 		else String(entry.get("inst_uid", block_id + "_01"))
 	)
 	var cap_profile: Dictionary = (
-		capability_bus.build_instance_capability_profile(block_id, custom_cap, saved_state)
+		capability_bus.build_instance_capability_profile(block_id, custom_cap, saved_state, ugc_params)
 		if capability_bus != null
 		else {}
 	)
@@ -1166,6 +1183,11 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 	rec["surface_planes"] = eff_meta.get("surface_planes", [])
 	var spawned_lights: Array[OmniLight3D] = _attach_catalog_lights(inst, block_id, eff_meta, rec)
 	rec["lights"] = spawned_lights
+	# Add moving panels after collecting the static meshes for MultiMesh batching.
+	if "curtains" in cap_profile.get("tags", []):
+		rec["curtains"] = Curtains.new(catalog, b_meta, ugc_params, remap_dict)
+		inst.add_child(rec.curtains)
+		sync_curtains(rec, false)
 
 	inst.set_meta("record_ref", rec)
 	refresh_functional_collider_for_record(rec)
@@ -1177,7 +1199,7 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 		_set_surface_binding(rec, entry.surface_binding)
 
 	if not _is_bulk_loading:
-		if is_indoor_scene and RoomShellBuilder.is_indoor_window_block(block_id):
+		if is_indoor_scene and (RoomShellBuilder.is_indoor_window_block(block_id) or rec.has("curtains")):
 			rebuild_indoor_window_lighting_rig(last_sun_dir_to_light)
 		if capability_bus != null:
 			capability_bus._persist_and_apply_effectors(self, rec, "none")
@@ -1280,7 +1302,7 @@ func transform_placed_block(
 
 	_sync_record_lights_world_pos(rec)
 
-	if is_indoor_scene and RoomShellBuilder.is_indoor_window_block(block_id):
+	if is_indoor_scene and (RoomShellBuilder.is_indoor_window_block(block_id) or rec.has("curtains")):
 		rebuild_indoor_window_lighting_rig(last_sun_dir_to_light)
 
 	if capability_bus != null:
@@ -1320,7 +1342,7 @@ static func collect_node_collider_rids(node: Node) -> Array[RID]:
 	return rids
 
 
-static func bind_block_materials_with_catalog(catalog_ref: ValleyCatalog, node: Node, glass_mode: String, remap_dict: Dictionary, is_ghost: bool) -> void:
+static func bind_block_materials_with_catalog(catalog_ref: ValleyCatalog, node: Node, glass_mode: String, remap_dict: Dictionary, is_ghost: bool, lamp_off: bool = false) -> void:
 	if node is MeshInstance3D:
 		var mi: MeshInstance3D = node as MeshInstance3D
 		if mi.mesh != null:
@@ -1334,14 +1356,33 @@ static func bind_block_materials_with_catalog(catalog_ref: ValleyCatalog, node: 
 					slot_kind = "foliage"
 				elif "shadow_gobo" in m_name:
 					slot_kind = "shadow_gobo"
-				var override_mat: ShaderMaterial = catalog_ref.get_surface_material(slot_kind, glass_mode, remap_dict, is_ghost)
+				var override_mat: ShaderMaterial
+				if lamp_off and slot_kind == "glass":
+					# Use a pooled, non-emissive shade that follows ambient light.
+					override_mat = catalog_ref.get_surface_material("palette", "warm", {"window_night": "stone_warm", "window_day": "stone_warm"})
+				else:
+					override_mat = catalog_ref.get_surface_material(slot_kind, glass_mode, remap_dict, is_ghost)
 				mi.set_surface_override_material(s_idx, override_mat)
 	for child in node.get_children():
-		bind_block_materials_with_catalog(catalog_ref, child, glass_mode, remap_dict, is_ghost)
+		bind_block_materials_with_catalog(catalog_ref, child, glass_mode, remap_dict, is_ghost, lamp_off)
 
 
 func bind_block_materials(node: Node, glass_mode: String, remap_dict: Dictionary, is_ghost: bool) -> void:
 	bind_block_materials_with_catalog(catalog, node, glass_mode, remap_dict, is_ghost)
+
+
+func _rebind_record_materials(rec: Dictionary) -> void:
+	# An old MultiMesh slot still uses the previous material after a power or paint change.
+	var checked_out: bool = rec._mm_checked_out
+	if not rec._mm_slots.is_empty():
+		checkout_record_from_batch(rec)
+		rec._mm_slots = []
+		rec._mm_checked_out = checked_out
+	var data: Dictionary = rec.data
+	var glass_mode: String = catalog.get_block(data.id).get("glass_mode", "warm")
+	var remap := catalog.resolve_effective_remap(data.id, data.variant, data.get("custom_remap", {}))
+	bind_block_materials_with_catalog(catalog, rec.node, glass_mode, remap, false, rec.get("_lamp_off", false))
+	_mm_dirty_frames = maxi(_mm_dirty_frames, 2)
 
 
 # Workbench and live physics use the same local shapes, including negative offsets.
@@ -1462,7 +1503,7 @@ func _attach_catalog_lights(inst: Node3D, block_id: String, b_meta: Dictionary, 
 			night_point_lights.append(entry_p)
 			l_entries.append(_local_light(entry_p))
 
-	if is_indoor_scene and (block_id == "in_window_curtains_large" or block_id == "window_bay_oriel" or block_id == "window_round_rose" or block_id == "ugc_indoor_daylight_window"):
+	if is_indoor_scene and (block_id == "in_window_curtains_large" or block_id == "window_bay_oriel" or block_id == "window_round_rose" or block_id == "ugc_indoor_daylight_window" or rec.has("curtains")):
 		var win_local_off: Vector3 = Vector3(0.0, -1.35, 1.85)
 		var win_omni: OmniLight3D = OmniLight3D.new()
 		win_omni.light_color = Color("#FFF4DE")
@@ -1592,6 +1633,10 @@ func update_light_budget_focus(focus_world: Vector3) -> void:
 func refresh_single_record_lights(rec: Dictionary) -> void:
 	var mults: Vector2 = _compute_continuous_light_multipliers(last_dusk_w, last_night_w, last_weather_id)
 	var p_mult: float = float(rec.get("power_mult", 1.0))
+	var lamp_off: bool = p_mult <= 0.0 and rec.capabilities.get("state", {}).has("powered")
+	if lamp_off != rec.get("_lamp_off", false):
+		rec["_lamp_off"] = lamp_off
+		_rebind_record_materials(rec)
 	var force_day: bool = bool(rec.get("force_day_lit", false))
 	var l_entries: Array = rec.get("light_entries", [])
 	for item_v in l_entries:
@@ -1652,7 +1697,7 @@ func apply_continuous_lights(dusk_w: float, night_w: float, weather_id: String =
 	for w_light in day_window_lights:
 		if is_instance_valid(w_light):
 			w_light.light_color = win_col
-			w_light.light_energy = win_energy
+			w_light.light_energy = 0.0 if w_light.get_meta("curtain_closed", false) else win_energy
 
 	_enforce_light_visibility_and_cluster_budget()
 
@@ -1726,7 +1771,7 @@ func remove_block_node_bundle(inst: Node3D, cascade: bool = true, keeping_seats:
 					l_obj.queue_free()
 			spawned_records.remove_at(i)
 			inst.queue_free()
-			if is_indoor_scene and RoomShellBuilder.is_indoor_window_block(block_id):
+			if is_indoor_scene and (RoomShellBuilder.is_indoor_window_block(block_id) or rec.has("curtains")):
 				rebuild_indoor_window_lighting_rig(last_sun_dir_to_light)
 			_mm_dirty_frames = maxi(_mm_dirty_frames, 4)
 			_schedule_chemistry_rebuild()
@@ -1797,21 +1842,12 @@ func paint_placed_node_custom_remap(inst: Node3D, new_custom_remap: Dictionary) 
 	if not inst.has_meta("record_ref"):
 		return
 	var rec: Dictionary = inst.get_meta("record_ref")
-	checkout_record_from_batch(rec)
-	rec["_mm_slots"] = []
 	var data: Dictionary = rec["data"]
-	var block_id: String = String(data.get("id", ""))
-	var cur_var: String = String(data.get("variant", "default"))
 	if new_custom_remap.is_empty():
 		data.erase("custom_remap")
 	else:
 		data["custom_remap"] = new_custom_remap.duplicate(true)
-	var b_meta: Dictionary = catalog.get_block(block_id)
-	var glass_mode: String = String(b_meta.get("glass_mode", "warm"))
-	var eff_rm: Dictionary = catalog.resolve_effective_remap(block_id, cur_var, new_custom_remap)
-	bind_block_materials(inst, glass_mode, eff_rm, false)
-	rec["_mm_checked_out"] = false
-	_mm_dirty_frames = maxi(_mm_dirty_frames, 2)
+	_rebind_record_materials(rec)
 
 
 func apply_ugc_state_to_uid(
@@ -2161,8 +2197,6 @@ func cycle_node_variant(inst: Node3D) -> String:
 	if not inst.has_meta("record_ref"):
 		return "default"
 	var rec: Dictionary = inst.get_meta("record_ref")
-	checkout_record_from_batch(rec)
-	rec["_mm_slots"] = []
 	var data: Dictionary = rec["data"]
 	var block_id: String = String(data["id"])
 	var cur_var: String = String(data.get("variant", "default"))
@@ -2171,13 +2205,7 @@ func cycle_node_variant(inst: Node3D) -> String:
 	var next_var: String = vnames[(idx + 1) % vnames.size()]
 	data["variant"] = next_var
 
-	var b_meta: Dictionary = catalog.get_block(block_id)
-	var glass_mode: String = String(b_meta.get("glass_mode", "warm"))
-	var crm: Dictionary = data.get("custom_remap", {}) if data.get("custom_remap", null) is Dictionary else {}
-	var remap_dict: Dictionary = catalog.resolve_effective_remap(block_id, next_var, crm)
-	bind_block_materials(inst, glass_mode, remap_dict, false)
-	rec["_mm_checked_out"] = false
-	_mm_dirty_frames = maxi(_mm_dirty_frames, 2)
+	_rebind_record_materials(rec)
 	return next_var
 
 

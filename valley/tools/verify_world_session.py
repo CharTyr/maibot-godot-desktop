@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1] / "godot"
 GODOT = os.environ.get("GODOT_BIN") or shutil.which("godot") or shutil.which("godot4") or "/Applications/Godot.app/Contents/MacOS/Godot"
 LAMP = "floor_lamp_11"
 HEARTH = "hearth_grand_03"
+CURTAIN = "window_curtain_01"
 DOOR = "door_oak_entry_01"
 
 
@@ -63,16 +64,21 @@ def exercise(project: Path, user_dir: Path):
     with engine(project) as c:
         assert c.scene_switch(1)["ok"]
         assert invoke(c, LAMP, "turn_off")["ok"]
+        assert invoke(c, CURTAIN, "close_curtains")["ok"]
         hearth_off = invoke(c, HEARTH, "deactivate_heat")
         assert hearth_off["ok"] and not hearth_off["state"]["active_heat"]
         assert c.world_get_snapshot()["editor_history"]["undo_count"] == 0
         assert c.scene_switch(6)["ok"] and c.scene_switch(1)["ok"]
         assert not asset(c, LAMP)["state"]["powered"]
         assert not asset(c, HEARTH)["state"]["active_heat"]
+        assert not asset(c, CURTAIN)["state"]["open"]
         assert c.call("asset.spawn", {"id": "in_floor_lamp", "pos": [4, 0, 3]})["ok"]
         assert not c.call("scene.switch", {"scene_path": "res://scenes_data/missing.json"})["ok"]
         assert not c.scene_switch(-1)["ok"]
         assert c.world_get_snapshot()["editor_history"]["undo_count"] == 1
+        assert not c.scene_set_environment(room_finishes={"motif": "missing"})["ok"]
+        finishes = c.scene_set_environment(room_finishes={"seed": 42, "laying": "check"})["room_finishes"]
+        assert finishes["laying"] == "check" and finishes["seed"] == 42
         assert not c.call("home.export_bundle", {"summary_only": True,
                           "save_path": str(project / "absent" / "missing.json")})["ok"]
         assert c.call("asset.add_link", {"source_uid": LAMP, "when_signal": "on_power_on",
@@ -104,6 +110,8 @@ def exercise(project: Path, user_dir: Path):
         assert invoke(c, LAMP, "toggle_power", "test-02")["replayed"]
         assert not asset(c, LAMP)["state"]["powered"]
         assert not asset(c, HEARTH)["state"]["active_heat"]
+        assert not asset(c, CURTAIN)["state"]["open"]
+        assert c.world_get_snapshot()["room_finishes"] == finishes
         assert c.world_get_snapshot()["asset_count"] == 23
         assert c.world_get_snapshot()["editor_history"]["undo_count"] == 0
         assert c.scene_switch(6)["ok"]
@@ -155,6 +163,8 @@ def exercise(project: Path, user_dir: Path):
         assert "asya" not in [r["char_id"] for r in c.world_get_snapshot()["residents"]]
         assert not asset(c, LAMP)["state"]["powered"]
         assert not asset(c, HEARTH)["state"]["active_heat"]
+        assert not asset(c, CURTAIN)["state"]["open"]
+        assert c.world_get_snapshot()["room_finishes"] == finishes
         print("PASS transferred resident and multiple room states after second restart")
 
 
@@ -170,6 +180,8 @@ def check_recovery(project: Path, user_dir: Path):
         assert invoke(c, LAMP, "toggle_power", "test-02")["replayed"]
         assert not asset(c, LAMP)["state"]["powered"]
         assert not asset(c, HEARTH)["state"]["active_heat"]
+        assert not asset(c, CURTAIN)["state"]["open"]
+        assert state["room_finishes"]["laying"] == "check" and state["room_finishes"]["seed"] == 42
     assert backup.read_bytes() == last_good
     future = json.loads(last_good)
     future["version"] += 1
@@ -203,6 +215,7 @@ def check_independent_interiors(project: Path, user_dir: Path):
         assert c.ping()["scene_path"] == cottage
         assert c.world_get_snapshot()["asset_count"] == 23
         assert not asset(c, HEARTH)["state"]["active_heat"]
+        assert not asset(c, CURTAIN)["state"]["open"]
         assert invoke(c, LAMP, "toggle_power", "test-02")["replayed"]
         assert c.scene_switch(6)["ok"] and asset(c, DOOR)["portal_to"] == cottage
         assert c.scene_switch(1)["ok"] and c.world_get_snapshot()["asset_count"] == 22
@@ -212,6 +225,7 @@ def check_independent_interiors(project: Path, user_dir: Path):
         assert c.scene_switch(scene_path=cottage)["ok"]
         assert invoke(c, LAMP, "toggle_power", "test-02")["replayed"]
         assert not asset(c, HEARTH)["state"]["active_heat"]
+        assert not asset(c, CURTAIN)["state"]["open"]
     print("PASS legacy furniture, exits and settlement receipts migrate to a single house")
 
     # Clear only this test's disposable slot, then exercise ten clean instances.

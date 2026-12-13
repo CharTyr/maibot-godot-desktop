@@ -46,9 +46,13 @@ python3 tools/verify_sdk_contract.py
 | `tools/bubble_probe.gd` | `forward_plus` | 在双人、四人、微转镜头、屏幕边缘与超长文本五种极端场景下校验 `12px` 像素气泡整数格点对齐、零重叠与零越界（`failures 0`） |
 | `tools/occlusion_check.gd` | `forward_plus` | 对比屋顶、市集摊棚、建筑背后与开阔草地的遮挡剪影响应（`roof/stall/building >= 50`，`clear == 0`，竖直深度下矮栏杆零黄斑） |
 | `tools/outline_check.gd` | `forward_plus` | 对比开关 `outline_post.gdshader` 前后多场景 `#422A2D` `1px` 轮廓线有效着墨像素（`failures 0`） |
+| `tools/render_stability_check.gd` | `forward_plus` | 逐度检查侧墙亮度、外沿描边、百叶窗、三面飘窗和两种门窗的玻璃遮挡，验收落地灯开关前后的灯罩亮度 |
 | `tools/r31_environment_check.gd` | `forward_plus` | 验收 `07` 首帧 `4,166` 格自动重烘、赤陶砖连续干燥、秋池雨纹、6 户外场景雨圈避水避檐、多居民踏草分层回弹、时段晨雾与零纯黑（`32/32 PASS`） |
 | `tools/surface_check.gd` | `--headless` | 验收多层货架/桌面吸附（`surface_binding`）、承载物变换跟随、级联撤销重做与乱序 JSON 读档 |
 | `tools/stairs_check.gd` | `--headless` / `forward_plus` | 验收场景 `10` L 翼商会楼二层外梯多测点往返寻路与平台落点 |
+| `tools/room_finishes_check.gd` | `--headless` | 验证模板与种子、材质参数、分区优先级、工作台下拉选项、撤销重做、换房与还原 |
+| `tools/curtain_check.gd` | `--headless` | 验证鼠标开合、独立窗光、换房恢复、程序化窗宽度和无帘变体 |
+| `tools/workbench_wall_exit_check.gd` | `--headless` | 验证墙挂窗饰独立分区、仅限贴墙与免手动旋转、沿墙克隆、RPC `rotatable` 元数据，以及 `Tab`/`Esc`/顶栏「退出」关闭建造模式 |
 | `tools/interior_plan_check.gd` | `--headless` | 检查 10 栋建筑、31 个空间的布局生成、逐门点击、上下楼、座位寻路与编辑隔离 |
 | `tools/nature_check.gd` & `tools/landscape_check.gd` | `--headless` | 验收动态水体/瀑布、花瓣/树冠生态栖息地、门廊夜灯注册及地形网格序列化 |
 | `tools/foundation_check.gd` & `tools/edge.gd` | `--headless` | 验收碰撞体原始尺寸保持、工作台点选、分区主题持久化与移动灯具过期到达拒绝 |

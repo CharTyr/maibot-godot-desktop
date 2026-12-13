@@ -62,6 +62,12 @@ vec3 get_view_normal(vec2 uv) {
 	return normalize(textureLod(normal_tex, uv, 0.0).xyz * 2.0 - 1.0);
 }
 
+// At grazing angles, a single pixel can span metres along the same wall.
+// Reject tangential steps, allowing for quantisation of the view-space normal.
+bool is_depth_edge(vec3 normal, vec3 delta) {
+	return -delta.z > depth_threshold && abs(dot(normal, delta)) > 0.015 + 0.01 * abs(delta.z);
+}
+
 bool is_world_pos_in_xray_occluder_zone(vec3 world_p) {
 	if ((!xray_active && !xray_front_cutaway) || world_p.y <= xray_floor_y + 0.22) {
 		return false;
@@ -134,10 +140,11 @@ void fragment() {
 		+ int(z_d - z_c > depth_threshold);
 	bool is_xray_dither_dot = (near_bg_cardinals >= 3) || is_world_pos_in_xray_occluder_zone(world_c);
 
-	float dz = max(max(z_l - z_c, z_r - z_c), max(z_u - z_c, z_d - z_c));
-	bool is_silhouette = (dz > depth_threshold) && (!is_xray_dither_dot) && (z_c < 180.0);
-
 	vec3 n_c = get_view_normal(SCREEN_UV);
+	bool is_silhouette = !is_xray_dither_dot && z_c < 180.0 && (
+		is_depth_edge(n_c, p_l - p_c) || is_depth_edge(n_c, p_r - p_c) ||
+		is_depth_edge(n_c, p_u - p_c) || is_depth_edge(n_c, p_d - p_c)
+	);
 	vec3 n_u = get_view_normal(SCREEN_UV + vec2(0.0, -texel.y));
 	vec3 n_l = get_view_normal(SCREEN_UV + vec2(-texel.x, 0.0));
 	float dn = distance(n_c, n_u) * 0.65 + distance(n_c, n_l) * 0.55;

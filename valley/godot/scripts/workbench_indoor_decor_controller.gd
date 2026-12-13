@@ -6,6 +6,22 @@ class_name WorkbenchIndoorDecorController
 const MAX_INDOOR_WINDOWS: int = 16
 
 
+func apply_room_finishes(wb: Control, scene_loader: ValleySceneLoader, edits: Dictionary) -> Dictionary:
+	if scene_loader == null or not scene_loader.is_indoor_scene or scene_loader.room_spec.is_empty():
+		return {"ok": false, "reason": "indoor_room_required"}
+	var before := scene_loader.room_spec.duplicate(true)
+	var result := RoomShellBuilder.Finishes.patch(before, edits)
+	if not result.ok:
+		return result
+	if result.spec != before:
+		scene_loader.update_room_spec(result.spec)
+		wb._push_history({"op": "arch_spec", "is_indoor": true, "before_room": before,
+			"after_room": scene_loader.room_spec.duplicate(true)})
+		wb._refresh_finishes_drawer()
+		wb._refresh_status_text()
+	return {"ok": true, "finishes": result.finishes}
+
+
 func paint_indoor_floor_zone(
 	wb: Control,
 	scene_loader: ValleySceneLoader,

@@ -374,6 +374,7 @@ class MaiValleyClient:
         auto_weather: Optional[bool] = None,
         preview_shower: Optional[bool] = None,
         ambience_muted: Optional[bool] = None,
+        room_finishes: Optional[Dict[str, Any]] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {}
         if biome is not None:
@@ -390,6 +391,8 @@ class MaiValleyClient:
             params["preview_shower"] = bool(preview_shower)
         if ambience_muted is not None:
             params["ambience_muted"] = bool(ambience_muted)
+        if room_finishes is not None:
+            params["room_finishes"] = room_finishes
         return self.call("scene.set_environment", params)
 
     def room_paint_floor_zone(

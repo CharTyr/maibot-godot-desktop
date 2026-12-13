@@ -37,6 +37,33 @@ uniform bool xray_front_cutaway = false;
 uniform float xray_front_z = 999.0;
 
 varying flat int v_ramp_row;
+varying flat int v_paper;
+varying float v_paper_tint;
+
+// Pixel repeats are anchored to the room, independent of camera yaw and window placement.
+float wallpaper_tint(int motif, vec2 wall) {
+	vec2 px = floor(wall * vec2(16.0, 14.0));
+	if (motif == 1) {
+		float x = mod(px.x, 10.0);
+		return x < 1.0 ? 0.63 : (x < 4.0 ? 0.86 : 1.0);
+	}
+	if (motif >= 3) px.x += 7.0 * mod(floor(px.y / 14.0), 2.0);
+	vec2 p = mod(px, 14.0) - 7.0;
+	vec2 a = abs(p);
+	if (motif == 2) {
+		float d = a.x + a.y;
+		return d == 7.0 ? 0.69 : (d < 2.0 ? 0.54 : 1.0);
+	}
+	if (motif == 3) {
+		bool stem = p.x == 0.0 && p.y >= -4.0 && p.y <= 3.0;
+		float row = p.y + (p.x > 0.0 ? 2.0 : 0.0);
+		bool leaf = a.x >= 1.0 && a.x <= 3.0 && row >= 1.0 && row <= 3.0 && abs(row - a.x) <= 1.0;
+		bool bud = a.x + abs(p.y - 4.0) <= 1.0;
+		return stem || bud ? 0.60 : (leaf ? 0.69 : 1.0);
+	}
+	bool petal = (a.x <= 1.0 && a.y == 2.0) || (a.y <= 1.0 && a.x == 2.0);
+	return a.x + a.y < 1.0 ? 0.48 : (petal ? 0.71 : 1.0);
+}
 varying float v_local_y;
 varying float v_world_y;
 varying vec3 v_world_pos;
@@ -103,6 +130,7 @@ vec2 evalIndoorFurnitureDaylight(vec3 world_p) {
 }
 
 void vertex() {
+	v_paper = UV2.y == 8.0 ? int(UV2.x) : (UV2.y == 9.0 ? -int(UV2.x) : 0);
 	int raw_row = clamp(int(floor(UV.y * 64.0)), 0, 63);
 	if (remap_src.x >= 0.0 && raw_row == int(round(remap_src.x))) {
 		raw_row = int(round(remap_dst.x));
@@ -131,6 +159,11 @@ void vertex() {
 }
 
 void fragment() {
+	v_paper_tint = 1.0;
+	if (v_paper != 0) {
+		vec2 wall = v_paper > 0 ? v_world_pos.xy : v_world_pos.zy;
+		v_paper_tint = wallpaper_tint(abs(v_paper), wall);
+	}
 	int xray_tier = 0;
 	if ((xray_active || xray_front_cutaway) && ghost_mix < 0.01 && VIEWPORT_SIZE.y < 900.0 && v_world_pos.y > xray_floor_y + 0.24) {
 		if (xray_active) {
@@ -237,7 +270,7 @@ void light() {
 		if (!indoor_gi_active && emissive_strength < 0.05) {
 			ramp_col *= mix(vec3(1.0), vec3(0.70,0.80,0.94), valley_cloud(v_world_pos.xz));
 		}
-		ramp_col = mix(ramp_col, ghost_tint, ghost_mix);
+		ramp_col = mix(ramp_col * v_paper_tint, ghost_tint, ghost_mix);
 		DIFFUSE_LIGHT += (ramp_col / max(ALBEDO, vec3(0.02))) * night_tint;
 	} else {
 		float ndl = 0.30 + 0.70 * max(dot(NORMAL, LIGHT), 0.0);
@@ -262,7 +295,7 @@ void light() {
 
 		if (band > 0.0) {
 			vec3 warm_pal = texelFetch(palette_tex, ivec2(lit_step, v_ramp_row), 0).rgb;
-			vec3 raw_e = (warm_pal / max(ALBEDO, vec3(0.02))) * LIGHT_COLOR * (band * 0.76);
+			vec3 raw_e = (warm_pal * v_paper_tint / max(ALBEDO, vec3(0.02))) * LIGHT_COLOR * (band * 0.76);
 			DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.88);
 		}
 	}

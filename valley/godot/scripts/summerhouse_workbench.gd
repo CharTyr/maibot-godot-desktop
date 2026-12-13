@@ -87,7 +87,7 @@ var last_terra_drag_cell: Vector2i = Vector2i(-999, -999)
 var _terra_stroke_before: Dictionary = {}
 
 # --- r21 · 室内户型局部墙地混刷与全墙位动态开窗状态 ---
-var indoor_brush_target: String = "floor" # "floor" | "wall" | "window"
+var indoor_brush_target: String = "finishes" # "finishes" | "floor" | "wall" | "window"
 var indoor_brush_theme: String = "terracotta_bakery"
 var indoor_window_style_id: String = "ugc_indoor_daylight_window"
 var _indoor_room_stroke_before: Dictionary = {}
@@ -128,8 +128,9 @@ var grab_mirror_x: bool = false
 var grab_y_nudge: float = 0.0
 var grab_exclude_rids: Array[RID] = []
 var grab_can_commit: bool = true
+var grab_invalid_reason: String = ""
 
-var active_cat_idx: int = 1
+var active_cat_idx: int = 2
 var active_block_id: String = "window_shutters_flowerbox"
 var active_prefab_id: String = ""
 var is_prefab_stamp_mode: bool = false
@@ -163,6 +164,7 @@ var ghost_attached_face: String = ""
 var ghost_surface_binding: Dictionary = {}
 var ghost_snap_mode_label: String = "地面 0.25m"
 var ghost_can_commit: bool = true
+var ghost_invalid_reason: String = ""
 var current_solar_label: String = "10:30"
 
 var history_ctrl: WorkbenchHistoryController = WorkbenchHistoryController.new()
@@ -176,6 +178,7 @@ var scene_btns_box: HBoxContainer
 var active_scene_btn_idx: int = 0
 var status_label: Label
 var btn_build_mode: Button
+var btn_exit_workbench: Button
 var btn_grab_mode: Button
 var btn_xray: Button
 var btn_solar_prev: Button
@@ -237,7 +240,7 @@ func setup(
 	)
 
 	_build_ui()
-	_select_category(1)
+	_select_category(active_cat_idx)
 	set_workbench_open(false)
 	call_deferred("_kickoff_initial_thumbnail_bake")
 
@@ -273,11 +276,18 @@ func set_workbench_open(open_state: bool) -> void:
 	is_open = open_state
 	visible = is_open
 	if not is_open:
+		if search_input != null and search_input.has_focus():
+			search_input.release_focus()
 		is_terra_mode = false
 		is_topology_mode = false
 		is_grab_mode = false
 		is_marquee_mode = false
 		is_marquee_dragging = false
+		is_brush_dragging = false
+		is_terra_dragging = false
+		is_paint_panel_open = false
+		if paint_panel != null:
+			paint_panel.visible = false
 		_xray_hover_focus_active = false
 		_xray_locked_focus_active = false
 		_last_pierced_occluder_id = ""
@@ -684,6 +694,82 @@ static func format_acnh_8dir_badge(deg_val: float) -> String:
 	return "%d°" % int(roundf(norm))
 
 
+static func format_wall_face_zh(face_id: String, rot_y_deg: float = 0.0) -> String:
+	match face_id.to_lower().strip_edges():
+		"back":
+			return "后墙"
+		"left":
+			return "左墙"
+		"right":
+			return "右墙"
+		"front":
+			return "前墙"
+	var norm: float = fposmod(rot_y_deg, 360.0)
+	var idx4: int = posmod(int(roundf(norm / 90.0)), 4)
+	const CARDINAL_WALL: Array[String] = ["南向墙面", "东向墙面", "北向墙面", "西向墙面"]
+	return CARDINAL_WALL[idx4]
+
+
+func _is_wall_only_block(block_id: String) -> bool:
+	return catalog != null and catalog.is_wall_mounted(block_id)
+
+
+func _block_belongs_to_drawer_tab(bid: String, target_cat_id: String) -> bool:
+	if catalog == null or not catalog.has_block(bid):
+		return false
+	var b_meta: Dictionary = catalog.get_block(bid)
+	if bool(b_meta.get("hidden_in_drawer", false)):
+		return false
+	var is_wall: bool = catalog.is_wall_mounted(bid)
+	if target_cat_id == "wall_mount":
+		return is_wall
+	var b_cat: String = String(b_meta.get("category", ""))
+	if target_cat_id == "ugc_procedural":
+		return b_cat == "ugc_procedural"
+	if is_wall:
+		return false
+	return b_cat == target_cat_id
+
+
+static func _wall_drawer_sort_rank(bid: String) -> int:
+	if bid.begins_with("window_") or bid.begins_with("in_window_") or bid == "ugc_indoor_daylight_window" or bid == "ugc_shopfront_bay":
+		return 0
+	if bid.begins_with("lantern_wall") or bid.begins_with("wall_sconce"):
+		return 1
+	if bid.begins_with("wall_painting") or bid.begins_with("wall_clock") or bid.begins_with("in_wall_shelf") or bid.begins_with("wall_coat_rack") or bid.begins_with("wall_banner"):
+		return 2
+	if bid.begins_with("awning_") or bid.begins_with("wall_balcony") or bid == "ugc_balcony_railing" or bid.begins_with("wall_shop_"):
+		return 3
+	return 4
+
+
+static func _category_tooltip_zh(cat_id: String, fallback_lbl: String) -> String:
+	match cat_id:
+		"outdoor_arch":
+			return "外景建筑 · 落地墙体、台阶、地基与花房构件"
+		"door_window_roof":
+			return "门廊屋顶 · 落地大门、门廊雨棚、屋顶、烟囱与阁楼老虎窗"
+		"wall_mount":
+			return "墙挂窗饰 · 仅可贴墙放置（窗户、壁灯、挂画、搁架、遮阳篷、阳台与墙蔓），自动贴合墙面朝向，无需手动旋转"
+		"indoor_furniture":
+			return "起居卧室 · 落地床具、沙发、地毯、壁炉与室内家具"
+		"kitchen_study":
+			return "餐厨书房 · 料理台、餐桌、书柜与写字台"
+		"wall_surface_prop":
+			return "桌面摆件 · 可吸附到桌面、层板与窗台的小物件"
+		"terrain_flora":
+			return "地形花草 · 树木、灌木、草花与水景岩块"
+		"nature_yard":
+			return "庭院生活 · 路灯、长椅、木桥、围栏与庭院设施"
+		"external_import":
+			return "外部导入 · 外部 GLB 资产"
+		"ugc_procedural":
+			return "UGC 造物 · 参数化程序生成蓝图（带「墙·UGC」标记者仅可贴墙）"
+		"ugc_prefab":
+			return "组合印章 · 多件家具与联动规则一键盖章"
+	return fallback_lbl
+
+
 func _get_active_rotation_step_deg(alt_cardinal_90: bool = false) -> float:
 	if is_prefab_stamp_mode and catalog != null and catalog.prefab_mgr != null and catalog.prefab_mgr.has_prefab(active_prefab_id):
 		var pf: Dictionary = catalog.prefab_mgr.get_prefab(active_prefab_id)
@@ -721,25 +807,27 @@ func _rebuild_context_pill() -> void:
 		var b_meta: Dictionary = catalog.get_block(bid)
 		var short_lbl: String = _shorten_card_title(String(b_meta.get("label", bid)), 9)
 		var lnk_cnt: int = _count_links_for_uid(inspected_id)
-		var dir_tag: String = format_acnh_8dir_badge(inst.rotation_degrees.y)
+		var is_wall_only: bool = _is_wall_only_block(bid)
+		var dir_tag: String = ("仅墙挂·%s" % format_wall_face_zh(String(d.get("attached_face", "")), inst.rotation_degrees.y)) if is_wall_only else format_acnh_8dir_badge(inst.rotation_degrees.y)
 		context_title_lbl.text = "◆ #%s · %s" % [inspected_id, short_lbl]
 		context_badge_lbl.text = ("%s · ⚡联动×%d" % [dir_tag, lnk_cnt]) if lnk_cnt > 0 else dir_tag
 
 		var cap_uid: String = inspected_id
-		_add_pill_btn("↻45°", "动森式八向旋转 +45° (四正+四斜八方向，保留 UID 与联动连线)", false, func() -> void:
-			var r_now: Dictionary = scene_loader.find_record_by_uid(cap_uid)
-			if not r_now.is_empty() and is_instance_valid(r_now["node"]):
-				var n_now: Node3D = r_now["node"]
-				execute_nondestructive_transform(cap_uid, n_now.position, step_acnh_8dir_yaw(n_now.rotation_degrees.y, 1.0, 45.0), n_now.scale.x < 0.0, true)
-				_rebuild_context_pill()
-		)
-		_add_pill_btn("↻90°", "四正方向快转 +90° (0°/90°/180°/270°)", false, func() -> void:
-			var r_now: Dictionary = scene_loader.find_record_by_uid(cap_uid)
-			if not r_now.is_empty() and is_instance_valid(r_now["node"]):
-				var n_now: Node3D = r_now["node"]
-				execute_nondestructive_transform(cap_uid, n_now.position, step_acnh_8dir_yaw(n_now.rotation_degrees.y, 1.0, 90.0), n_now.scale.x < 0.0, true)
-				_rebuild_context_pill()
-		)
+		if not is_wall_only:
+			_add_pill_btn("↻45°", "动森式八向旋转 +45° (四正+四斜八方向，保留 UID 与联动连线)", false, func() -> void:
+				var r_now: Dictionary = scene_loader.find_record_by_uid(cap_uid)
+				if not r_now.is_empty() and is_instance_valid(r_now["node"]):
+					var n_now: Node3D = r_now["node"]
+					execute_nondestructive_transform(cap_uid, n_now.position, step_acnh_8dir_yaw(n_now.rotation_degrees.y, 1.0, 45.0), n_now.scale.x < 0.0, true)
+					_rebuild_context_pill()
+			)
+			_add_pill_btn("↻90°", "四正方向快转 +90° (0°/90°/180°/270°)", false, func() -> void:
+				var r_now: Dictionary = scene_loader.find_record_by_uid(cap_uid)
+				if not r_now.is_empty() and is_instance_valid(r_now["node"]):
+					var n_now: Node3D = r_now["node"]
+					execute_nondestructive_transform(cap_uid, n_now.position, step_acnh_8dir_yaw(n_now.rotation_degrees.y, 1.0, 90.0), n_now.scale.x < 0.0, true)
+					_rebuild_context_pill()
+			)
 		_add_pill_btn("⇄镜像", "无损水平镜像翻转 (支持 Ctrl+Z 撤销)", bool(d.get("mirror_x", false)), func() -> void:
 			var r_now: Dictionary = scene_loader.find_record_by_uid(cap_uid)
 			if not r_now.is_empty() and is_instance_valid(r_now["node"]):
@@ -756,7 +844,7 @@ func _rebuild_context_pill() -> void:
 					_cycle_variant_with_history(r_now["node"])
 				_rebuild_context_pill()
 		)
-		_add_pill_btn("⊕克隆", "在旁边原位克隆一件同配置副本 (自动入栈 Undo)", false, func() -> void:
+		_add_pill_btn("⊕克隆", "沿墙面侧移克隆一件同配置副本 (自动入栈 Undo)" if is_wall_only else "在旁边原位克隆一件同配置副本 (自动入栈 Undo)", false, func() -> void:
 			var r_now: Dictionary = scene_loader.find_record_by_uid(cap_uid)
 			if not r_now.is_empty():
 				var src_d: Dictionary = (r_now["data"] as Dictionary).duplicate(true)
@@ -764,7 +852,20 @@ func _rebuild_context_pill() -> void:
 				src_d.erase("inst_uid")
 				src_d.erase("portal_to")
 				var p_arr: Array = src_d.get("pos", [0.0, 0.0, 0.0])
-				src_d["pos"] = [float(p_arr[0]) + 0.50, float(p_arr[1]), float(p_arr[2]) + 0.25]
+				if is_wall_only:
+					var wall_tangent: Vector3 = Basis(Vector3.UP, deg_to_rad(float(src_d.get("rot_y", 0.0)))).x.normalized()
+					var base_p: Vector3 = Vector3(float(p_arr[0]), float(p_arr[1]), float(p_arr[2]))
+					var cand_p: Vector3 = base_p + wall_tangent * 0.75
+					if scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty():
+						var hx_c: float = float(scene_loader.room_spec.get("width_m", 16.0)) * 0.5 - 0.65
+						var hz_c: float = float(scene_loader.room_spec.get("depth_m", 10.5)) * 0.5 - 0.65
+						if absf(cand_p.x) > hx_c and absf(wall_tangent.x) > 0.5:
+							cand_p = base_p - wall_tangent * 0.75
+						elif absf(cand_p.z) > hz_c and absf(wall_tangent.z) > 0.5:
+							cand_p = base_p - wall_tangent * 0.75
+					src_d["pos"] = [snappedf(cand_p.x, 0.01), snappedf(cand_p.y, 0.01), snappedf(cand_p.z, 0.01)]
+				else:
+					src_d["pos"] = [float(p_arr[0]) + 0.50, float(p_arr[1]), float(p_arr[2]) + 0.25]
 				var cloned: Node3D = scene_loader.spawn_block_from_entry(src_d, true)
 				if cloned != null and cloned.has_meta("record_ref"):
 					var crd: Dictionary = (cloned.get_meta("record_ref") as Dictionary)["data"]
@@ -927,7 +1028,7 @@ func _rebuild_context_pill() -> void:
 			_cycle_arch_theme()
 			_rebuild_context_pill()
 		)
-		_add_pill_btn("分区混刷[Y]", "开启局部地板拼花分区、分段护墙壁纸与任意墙位动态开窗工坊 [Y]", false, func() -> void:
+		_add_pill_btn("室内装修[Y]", "整屋装修、局部分区与开窗 [Y]", false, func() -> void:
 			set_terra_mode(true)
 		)
 		_add_pill_btn("-宽", "收缩房间开间宽度 ([)", false, func() -> void:
@@ -1098,7 +1199,7 @@ func demo_open_grab_and_solar_mode(focus_uid: String = "", preview_block_id: Str
 	set_workbench_open(true)
 	if not preview_block_id.is_empty() and catalog.has_block(preview_block_id):
 		is_grab_mode = false
-		var want_cat: String = String(catalog.get_block(preview_block_id).get("category", ""))
+		var want_cat: String = "wall_mount" if catalog.is_wall_mounted(preview_block_id) else String(catalog.get_block(preview_block_id).get("category", ""))
 		for ci in range(catalog.categories.size()):
 			if String((catalog.categories[ci] as Dictionary).get("id", "")) == want_cat:
 				_select_category(ci)
@@ -1375,7 +1476,7 @@ func _build_ui() -> void:
 
 	btn_build_mode = Button.new()
 	btn_build_mode.text = "建造"
-	btn_build_mode.tooltip_text = "SUMMERHOUSE 积木/蓝图/组合印章建造态"
+	btn_build_mode.tooltip_text = "SUMMERHOUSE 积木/蓝图/组合印章建造态（退出请按 Tab / Esc 或点右侧[退出]）"
 	_style_button(btn_build_mode, true, true)
 	btn_build_mode.pressed.connect(activate_build_mode)
 	row1.add_child(btn_build_mode)
@@ -1470,6 +1571,13 @@ func _build_ui() -> void:
 	_style_button(btn_save, true, true)
 	btn_save.pressed.connect(_save_json_now)
 	row1.add_child(btn_save)
+
+	btn_exit_workbench = Button.new()
+	btn_exit_workbench.text = "退出"
+	btn_exit_workbench.tooltip_text = "退出建造模式，返回日常视角 [Tab / Esc]"
+	_style_button(btn_exit_workbench, true, true, "#7D3E3B")
+	btn_exit_workbench.pressed.connect(func() -> void: set_workbench_open(false))
+	row1.add_child(btn_exit_workbench)
 
 	# 2. r20 选中目标旁情境浮动小工具条 (Context Inspector Pill)
 	context_pill = PanelContainer.new()
@@ -1578,6 +1686,7 @@ func _build_ui() -> void:
 	search_input = LineEdit.new()
 	search_input.placeholder_text = "搜名称/ID..."
 	search_input.custom_minimum_size = Vector2(96, 22)
+	search_input.focus_mode = Control.FOCUS_CLICK
 	if pixel_font != null:
 		search_input.add_theme_font_override("font", pixel_font)
 	search_input.add_theme_font_size_override("font_size", 12)
@@ -1682,17 +1791,19 @@ func _make_thumbnail_card(
 	badge_hex: String,
 	tooltip_s: String,
 	is_selected: bool,
-	on_click: Callable
+	on_click: Callable,
+	is_wall_card: bool = false
 ) -> Button:
 	var card: Button = Button.new()
 	card.custom_minimum_size = Vector2(84, 84)
 	card.tooltip_text = tooltip_s
 	card.focus_mode = Control.FOCUS_NONE
 
-	var bg_hex: String = "#49694FF6" if is_selected else "#332423F2"
-	var bd_hex: String = "#FFE58F" if is_selected else "#593F40"
+	var bg_hex: String = ("#366865F6" if is_wall_card else "#49694FF6") if is_selected else ("#213337F2" if is_wall_card else "#332423F2")
+	var bd_hex: String = "#FFE58F" if is_selected else ("#63B5B0" if is_wall_card else "#593F40")
+	var hv_bg_hex: String = ("#437A76F8" if is_wall_card else "#597A5FF8") if is_selected else ("#2D474DF6" if is_wall_card else "#453130F6")
 	var sb_n: StyleBoxFlat = _make_panel_style(bg_hex, bd_hex, 3, 2)
-	var sb_h: StyleBoxFlat = _make_panel_style("#597A5FF8" if is_selected else "#453130F6", "#FFE58F" if is_selected else "#E6C490", 3, 2)
+	var sb_h: StyleBoxFlat = _make_panel_style(hv_bg_hex, "#FFE58F" if is_selected else "#E6C490", 3, 2)
 	card.add_theme_stylebox_override("normal", sb_n)
 	card.add_theme_stylebox_override("hover", sb_h)
 	card.add_theme_stylebox_override("pressed", sb_h)
@@ -1723,10 +1834,20 @@ func _make_thumbnail_card(
 	icon_box.add_child(tex_rect)
 
 	if not badge_txt.is_empty():
-		var b_lbl: Label = _make_label(badge_txt, badge_hex, 12)
-		b_lbl.position = Vector2(1, -1)
-		b_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		icon_box.add_child(b_lbl)
+		if is_wall_card:
+			var b_pill: PanelContainer = PanelContainer.new()
+			b_pill.position = Vector2(0, 0)
+			b_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			b_pill.add_theme_stylebox_override("panel", _make_panel_style("#143135EE", "#7BE3D8", 3, 0))
+			var b_lbl: Label = _make_label(badge_txt, badge_hex, 12)
+			b_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			b_pill.add_child(b_lbl)
+			icon_box.add_child(b_pill)
+		else:
+			var b_lbl: Label = _make_label(badge_txt, badge_hex, 12)
+			b_lbl.position = Vector2(1, -1)
+			b_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			icon_box.add_child(b_lbl)
 
 	var name_lbl: Label = _make_label(_shorten_card_title(raw_title, 6), "#FFFDF2" if is_selected else "#E6D9C7", 12)
 	name_lbl.horizontal_alignment = HorizontalAlignment.HORIZONTAL_ALIGNMENT_CENTER
@@ -1796,6 +1917,12 @@ func execute_nondestructive_transform(
 		return {"ok": false, "msg": "Invalid node for: " + inst_uid}
 	var before_snap: Dictionary = ValleySceneLoader.capture_node_transform_snapshot(inst)
 	var d: Dictionary = rec.get("data", {})
+	var bid_tr: String = String(d.get("id", ""))
+	if _is_wall_only_block(bid_tr):
+		var cur_rot: float = float(d.get("rot_y", inst.rotation_degrees.y))
+		var rot_delta: float = absf(fposmod(new_rot_y - cur_rot + 180.0, 360.0) - 180.0)
+		if new_pos.distance_to(inst.position) <= 0.01 and rot_delta > 0.5:
+			return {"ok": false, "reason": "wall_mount_auto_oriented", "msg": "墙挂家具自动贴合墙面朝向，无需手动旋转"}
 	var res: Dictionary = scene_loader.transform_placed_block(
 		inst,
 		new_pos,
@@ -1882,6 +2009,71 @@ func _rebuild_paint_panel() -> void:
 			_show_toast("自由涂装 [%s -> %s] (Shift+点击场上物件或点情境胶囊[换色]即刻刷色!)" % [cur_src, cap_dst])
 		)
 		paint_swatches_box.add_child(sw_btn)
+
+
+func apply_room_finishes(edits: Dictionary) -> Dictionary:
+	return indoor_decor_ctrl.apply_room_finishes(self, scene_loader, edits)
+
+
+func _refresh_finishes_drawer() -> void:
+	if is_open and is_terra_mode and indoor_brush_target == "finishes" and scene_loader.is_indoor_scene:
+		_rebuild_mode_drawer()
+
+
+func _on_finish_choice(index: int, field: String, ids: Array) -> void:
+	var edit := {}
+	edit[field] = ids[index]
+	apply_room_finishes(edit)
+
+
+func _build_finishes_drawer() -> void:
+	var active := RoomShellBuilder.Finishes.read(scene_loader.room_spec)
+	for field in RoomShellBuilder.Finishes.LABELS:
+		var column := VBoxContainer.new()
+		column.alignment = BoxContainer.ALIGNMENT_CENTER
+		var title := _make_label(RoomShellBuilder.Finishes.LABELS[field], "#FFE58F")
+		title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		column.add_child(title)
+		var pick := OptionButton.new()
+		pick.name = field
+		pick.custom_minimum_size = Vector2(143, 32)
+		pick.fit_to_longest_item = false
+		_style_button(pick, active.has(field))
+		if pixel_font != null:
+			pick.get_popup().add_theme_font_override("font", pixel_font)
+		pick.get_popup().add_theme_font_size_override("font_size", 14)
+		var options := RoomShellBuilder.Finishes.choices(field)
+		var ids := [""] + options.keys()
+		pick.add_item("跟随主题")
+		for key in options:
+			if field in ["motif", "laying"]:
+				pick.add_item(options[key])
+			else:
+				var swatch := Image.create(14, 14, false, Image.FORMAT_RGBA8)
+				var color: Color = Color(RoomShellBuilder.get_theme_by_id(key).wood_primary) if field == "floor" else catalog.ramp_base_colors.get(key, Color.WHITE)
+				swatch.fill(color)
+				pick.add_icon_item(ImageTexture.create_from_image(swatch), options[key])
+		pick.select(ids.find(active.get(field, "")))
+		pick.item_selected.connect(_on_finish_choice.bind(field, ids))
+		column.add_child(pick)
+		drawer_items_box.add_child(column)
+	var actions := VBoxContainer.new()
+	actions.alignment = BoxContainer.ALIGNMENT_CENTER
+	var roll := Button.new()
+	roll.text = "换一套"
+	roll.custom_minimum_size.x = 104
+	_style_button(roll, true)
+	roll.pressed.connect(func() -> void:
+		var seed_value := int(active.get("seed", scene_loader.current_scene_path.hash() % 100000))
+		apply_room_finishes({"seed": (seed_value + 1) % 2147483647})
+	)
+	actions.add_child(roll)
+	var reset := Button.new()
+	reset.text = "恢复主题"
+	_style_button(reset)
+	reset.pressed.connect(func() -> void: apply_room_finishes({}))
+	actions.add_child(reset)
+	drawer_items_box.add_child(actions)
 
 
 func _rebuild_mode_drawer() -> void:
@@ -1975,9 +2167,10 @@ func _rebuild_mode_drawer() -> void:
 
 		if scene_loader != null and scene_loader.is_indoor_scene:
 			var mode_defs: Array[Dictionary] = [
-				{"id": "floor", "label": "◈刷局部地板分区"},
-				{"id": "wall", "label": "▤刷分段护墙壁纸"},
-				{"id": "window", "label": "☀任意墙位动态开窗"}
+				{"id": "finishes", "label": "整屋装修"},
+				{"id": "floor", "label": "局部地板"},
+				{"id": "wall", "label": "分段墙纸"},
+				{"id": "window", "label": "开窗"}
 			]
 			for md in mode_defs:
 				var mid: String = String(md["id"])
@@ -2003,12 +2196,14 @@ func _rebuild_mode_drawer() -> void:
 			cat_tabs_box.add_child(clr_z_btn)
 
 			var back_in_btn: Button = Button.new()
-			back_in_btn.text = "返回家具隔断抽屉 [Y]"
+			back_in_btn.text = "返回家具 [Y]"
 			_style_button(back_in_btn, false, true)
 			back_in_btn.pressed.connect(func() -> void: set_terra_mode(false))
 			cat_tabs_box.add_child(back_in_btn)
 
-			if indoor_brush_target == "window":
+			if indoor_brush_target == "finishes":
+				_build_finishes_drawer()
+			elif indoor_brush_target == "window":
 				var win_ids: Array[String] = ["ugc_indoor_daylight_window", "in_window_curtains_large", "window_bay_oriel", "window_round_rose"]
 				for wid in win_ids:
 					if not catalog.has_block(wid):
@@ -2086,10 +2281,19 @@ func _select_category(cat_idx: int) -> void:
 		c.queue_free()
 	for i in range(catalog.categories.size()):
 		var cat_d: Dictionary = catalog.categories[i]
+		var cid: String = String(cat_d.get("id", ""))
+		var clbl: String = String(cat_d.get("label", "分类"))
 		var tbtn: Button = Button.new()
-		tbtn.text = String(cat_d.get("label", "分类"))
+		tbtn.text = clbl
+		tbtn.tooltip_text = _category_tooltip_zh(cid, clbl)
 		var tab_active: bool = (not is_grab_mode) and drawer_search_query.is_empty() and (i == active_cat_idx)
-		_style_button(tbtn, tab_active, true)
+		if cid == "wall_mount":
+			_style_button(tbtn, tab_active, true, "#3A7470")
+			if not tab_active:
+				tbtn.add_theme_stylebox_override("normal", _make_panel_style("#213B3E", "#63B5B0", 5, 3))
+				tbtn.add_theme_color_override("font_color", Color("#9EE8DF"))
+		else:
+			_style_button(tbtn, tab_active, true)
 		var cap_i: int = i
 		tbtn.pressed.connect(func() -> void:
 			if is_grab_mode:
@@ -2170,7 +2374,18 @@ func _rebuild_drawer_items() -> void:
 	if not is_global_search:
 		is_prefab_stamp_mode = false
 	var sorted_ids: Array = catalog.blocks.keys()
-	sorted_ids.sort()
+	if not is_global_search and target_cat_id == "wall_mount":
+		sorted_ids.sort_custom(func(a: Variant, b: Variant) -> bool:
+			var sa: String = String(a)
+			var sb: String = String(b)
+			var ra: int = _wall_drawer_sort_rank(sa)
+			var rb: int = _wall_drawer_sort_rank(sb)
+			if ra != rb:
+				return ra < rb
+			return sa < sb
+		)
+	else:
+		sorted_ids.sort()
 
 	var first_in_cat: String = ""
 	var shown_cnt: int = 0
@@ -2180,7 +2395,7 @@ func _rebuild_drawer_items() -> void:
 		if bool(b_meta.get("hidden_in_drawer", false)):
 			continue
 		var b_cat: String = String(b_meta.get("category", ""))
-		if not is_global_search and b_cat != target_cat_id:
+		if not is_global_search and not _block_belongs_to_drawer_tab(bid, target_cat_id):
 			continue
 		var raw_lbl: String = String(b_meta.get("label", bid))
 		if not _matches_drawer_search(bid, raw_lbl, q_lower):
@@ -2190,26 +2405,34 @@ func _rebuild_drawer_items() -> void:
 		shown_cnt += 1
 
 		var mount_tag: String = String(b_meta.get("mount", "ground"))
+		var is_wall_b: bool = (mount_tag == "wall")
 		var is_brush: bool = bool(b_meta.get("brushable", false))
 		var is_multi_surf: bool = catalog.is_compact_multi_surface_prop(bid)
 		var is_ugc_b: bool = catalog.is_ugc_procedural(bid)
 		var badge_t: String = ""
 		var badge_c: String = "#E6D9C7"
-		if is_ugc_b:
+		if is_wall_b:
+			badge_t = "墙·UGC" if is_ugc_b else "墙挂"
+			badge_c = "#8CF2E8"
+		elif is_ugc_b:
 			badge_t = "UGC"
 			badge_c = "#E5B8FF"
 		elif is_brush:
 			badge_t = "刷"
 			badge_c = "#CBE8B8"
-		elif mount_tag == "wall":
-			badge_t = "墙"
-			badge_c = "#98CFC8"
 		elif is_multi_surf:
 			badge_t = "顶" if b_cat == "door_window_roof" else "桌"
 			badge_c = "#F6DC8C"
 
 		var sz_v: Vector3 = catalog.get_block_size_vec(bid)
-		var tip_b: String = "%s [%s] · %.2f×%.2f×%.2fm" % [raw_lbl, bid, sz_v.x, sz_v.y, sz_v.z]
+		var mount_tip: String = ""
+		if is_wall_b:
+			mount_tip = "\n[仅贴墙] 自动贴合墙面朝向，无需手动旋转"
+		elif is_multi_surf:
+			mount_tip = "\n[台面/屋顶] 可吸附到桌面、层板或屋顶 · R/滚轮旋转"
+		else:
+			mount_tip = "\n[落地摆放] R/滚轮旋转 · F 镜像"
+		var tip_b: String = "%s [%s] · %.2f×%.2f×%.2fm%s" % [raw_lbl, bid, sz_v.x, sz_v.y, sz_v.z, mount_tip]
 		var is_sel_b: bool = (not is_grab_mode) and (not is_prefab_stamp_mode) and (bid == active_block_id)
 		var cap_bid: String = bid
 		var card_b: Button = _make_thumbnail_card(
@@ -2222,13 +2445,14 @@ func _rebuild_drawer_items() -> void:
 			func() -> void:
 				if is_grab_mode:
 					set_grab_mode(false)
-				_select_block(cap_bid)
+				_select_block(cap_bid),
+			is_wall_b
 		)
 		drawer_items_box.add_child(card_b)
 
 	if is_global_search and drawer_items_box.get_child_count() == 0:
 		drawer_items_box.add_child(_make_label("  未找到匹配 \"%s\" 的资产或印章" % drawer_search_query, "#D2B8A3", 12))
-	elif not is_global_search and not first_in_cat.is_empty() and String(catalog.get_block(active_block_id).get("category", "")) != target_cat_id:
+	elif not is_global_search and not first_in_cat.is_empty() and not _block_belongs_to_drawer_tab(active_block_id, target_cat_id):
 		_select_block(first_in_cat)
 
 
@@ -2253,6 +2477,16 @@ func _select_block(block_id: String) -> void:
 	active_ugc_params = {}
 	var b_meta: Dictionary = catalog.get_block(block_id)
 	active_ugc_seed = int(b_meta.get("default_seed", 101))
+	if _is_wall_only_block(block_id):
+		active_rot_y = 0.0
+		ghost_effective_rot_y = 0.0
+		ghost_can_commit = false
+		ghost_invalid_reason = "wall_required"
+		ghost_snap_mode_label = "请瞄准墙面"
+		catalog.set_ghost_feedback_state("overlap")
+	else:
+		ghost_invalid_reason = ""
+		catalog.set_ghost_feedback_state("valid")
 	_rebuild_drawer_items()
 	_rebuild_paint_panel()
 	_refresh_ghost_mesh()
@@ -2301,7 +2535,7 @@ func _refresh_status_text() -> void:
 	if btn_terra != null:
 		btn_terra.visible = not is_topology_mode
 		btn_terra.text = "[Y]装" if is_in else "[Y]岛"
-		btn_terra.tooltip_text = "开启室内局部地板拼花、分段护墙壁纸与动态开窗工坊 [Y]" if is_in else "开启 2.0m×2.0m 岛屿悬崖与水脉改造 [Y]"
+		btn_terra.tooltip_text = "整屋装修、局部分区与开窗 [Y]" if is_in else "开启 2.0m×2.0m 岛屿悬崖与水脉改造 [Y]"
 	if btn_biome != null:
 		btn_biome.visible = (not is_in) and (not is_topology_mode)
 	if btn_weather != null:
@@ -2331,9 +2565,14 @@ func _refresh_status_text() -> void:
 	if grabbed_node != null and is_instance_valid(grabbed_node):
 		var lnk_cnt: int = _count_links_for_uid(grabbed_uid)
 		var lnk_tag: String = ("·保连线×%d" % lnk_cnt) if lnk_cnt > 0 else ""
-		status_label.text = "搬移 #%s (%s%s) | %s | 旋:%d° | 松手落位" % [
-			grabbed_uid, grabbed_block_id, lnk_tag, ghost_snap_mode_label, int(round(grabbed_node.rotation_degrees.y))
-		]
+		if _is_wall_only_block(grabbed_block_id):
+			status_label.text = "搬移 #%s (%s%s) | %s | 仅墙挂·免旋转 | 松手落位" % [
+				grabbed_uid, grabbed_block_id, lnk_tag, ghost_snap_mode_label
+			]
+		else:
+			status_label.text = "搬移 #%s (%s%s) | %s | 旋:%d° | 松手落位" % [
+				grabbed_uid, grabbed_block_id, lnk_tag, ghost_snap_mode_label, int(round(grabbed_node.rotation_degrees.y))
+			]
 		return
 
 	if is_grab_mode:
@@ -2359,7 +2598,11 @@ func _refresh_status_text() -> void:
 
 	if is_terra_mode and is_in:
 		var th_lbl: String = String(RoomShellBuilder.get_theme_by_id(indoor_brush_theme).get("label", indoor_brush_theme))
-		if indoor_brush_target == "floor":
+		if indoor_brush_target == "finishes":
+			var finish_seed = RoomShellBuilder.Finishes.read(scene_loader.room_spec).get("seed")
+			var seed_note := " · 种子 %d" % int(finish_seed) if finish_seed != null else ""
+			status_label.text = "整屋装修%s  |  选择即生效，保留局部分区  ·  Ctrl+Z 撤销  ·  Ctrl+Y 重做" % seed_note
+		elif indoor_brush_target == "floor":
 			var fz_cnt: int = RoomShellBuilder.normalize_floor_zones(scene_loader.room_spec).size()
 			status_label.text = "地板分区刷 [%s] (已设%d/6区) | 左键/拖拽涂刷2m块 · 右键擦回底板" % [th_lbl, fz_cnt]
 		elif indoor_brush_target == "wall":
@@ -2386,6 +2629,17 @@ func _refresh_status_text() -> void:
 		status_label.text = "%s (%d件印章) · %s" % [
 			_shorten_card_title(String(pf.get("label", active_prefab_id)), 8), p_cnt, rot_badge_8
 		]
+	elif _is_wall_only_block(active_block_id):
+		var b_meta_w: Dictionary = catalog.get_block(active_block_id)
+		var wall_hint: String = ghost_snap_mode_label if not ghost_snap_mode_label.is_empty() else "请瞄准墙面"
+		if catalog.is_ugc_procedural(active_block_id):
+			status_label.text = "%s · #%d · 仅墙挂(%s)%s" % [
+				_shorten_card_title(String(b_meta_w.get("label", active_block_id)), 7), active_ugc_seed, wall_hint, pierce_badge
+			]
+		else:
+			status_label.text = "%s · 仅墙挂(%s)%s" % [
+				_shorten_card_title(String(b_meta_w.get("label", active_block_id)), 7), wall_hint, pierce_badge
+			]
 	elif catalog.is_ugc_procedural(active_block_id):
 		var b_meta_u: Dictionary = catalog.get_block(active_block_id)
 		status_label.text = "%s · #%d · %s%s" % [
@@ -2512,7 +2766,7 @@ func _spawn_linked_interior_for_target_door_action() -> void:
 			door_node = fallback_door
 
 	if door_node == null:
-		_show_toast("当前室外场景尚无大门积木，请先从【门窗屋顶】抽屉吸附安装一扇大门")
+		_show_toast("当前室外场景尚无大门积木，请先从【门顶】抽屉吸附安装一扇大门")
 		return
 
 	var res: Dictionary = world_topology.spawn_linked_interior_for_door(scene_loader, door_node)
@@ -2693,35 +2947,48 @@ func _compute_smart_placement(
 	var step: float = 0.0625 if fine_snap else 0.25
 
 	var out_pos: Vector3 = Vector3(0.0, y_nudge, 0.0)
-	var out_rot_y: float = base_rot_y
+	var out_rot_y: float = 0.0 if mount_mode == "wall" else base_rot_y
 	var out_bldg: String = ""
 	var out_face: String = ""
 	var out_lbl: String = "像素微调 1px" if fine_snap else "网格 0.25m"
 	var support_rids: Array[RID] = exclude_rids.duplicate()
 	var resolved: bool = false
+	var wall_mounted: bool = false
 
-	# 1. 贴墙磁吸 (窗户、壁灯、挂画、招牌、大门)
+	# 1. 仅贴墙磁吸 (窗户、壁灯、挂画、招牌、搁架、遮阳篷、阳台、墙蔓 — 严格依墙面法线定朝向，禁止落地与手动旋转)
 	if mount_mode == "wall":
-		var q_wall: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ro, ro + rd * 120.0, 2)
-		q_wall.exclude = exclude_rids
-		var hit_w: Dictionary = space.intersect_ray(q_wall)
-		if not hit_w.is_empty():
+		var wall_ro: Vector3 = ro
+		for _w_pass in range(3):
+			var q_wall: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(wall_ro, ro + rd * 120.0, ValleyPhysicsContract.LAYER_WALL_MOUNT_HOST)
+			q_wall.exclude = exclude_rids
+			var hit_w: Dictionary = space.intersect_ray(q_wall)
+			if hit_w.is_empty():
+				break
 			var hp: Vector3 = hit_w["position"]
 			var hn: Vector3 = hit_w["normal"]
 			var col_w: Object = hit_w["collider"]
+			if absf(hn.y) >= 0.45:
+				wall_ro = hp + rd * 0.03
+				continue
 			if col_w is CollisionObject3D:
 				support_rids.append((col_w as CollisionObject3D).get_rid())
-			if col_w is Node and (col_w as Node).has_meta("bldg_id"):
-				out_bldg = String((col_w as Node).get_meta("bldg_id"))
-				out_face = String((col_w as Node).get_meta("bldg_face"))
-			if absf(hn.y) < 0.45:
-				out_rot_y = rad_to_deg(atan2(hn.x, hn.z))
-				var sx: float = snappedf(hp.x, step) if absf(hn.x) < 0.5 else hp.x + hn.x * 0.02
-				var sz: float = snappedf(hp.z, step) if absf(hn.z) < 0.5 else hp.z + hn.z * 0.02
-				var sy: float = maxf(0.25, snappedf(hp.y, step)) + y_nudge
-				out_pos = Vector3(sx, sy, sz)
-				out_lbl = "外墙磁吸(%s)" % out_bldg if not out_bldg.is_empty() else "内墙法线磁吸"
-				resolved = true
+			if col_w is Node:
+				var cn_w: Node = col_w as Node
+				if cn_w.has_meta("bldg_id"):
+					out_bldg = String(cn_w.get_meta("bldg_id"))
+					out_face = String(cn_w.get_meta("bldg_face"))
+				elif cn_w.has_meta("wall_face"):
+					out_face = String(cn_w.get_meta("wall_face"))
+			out_rot_y = snappedf(rad_to_deg(atan2(hn.x, hn.z)), 0.1)
+			var sx: float = snappedf(hp.x, step) if absf(hn.x) < 0.5 else hp.x + hn.x * 0.02
+			var sz: float = snappedf(hp.z, step) if absf(hn.z) < 0.5 else hp.z + hn.z * 0.02
+			var sy: float = maxf(0.25, snappedf(hp.y, step) + y_nudge)
+			out_pos = Vector3(sx, sy, sz)
+			var face_zh: String = format_wall_face_zh(out_face, out_rot_y)
+			out_lbl = ("外墙·%s" % face_zh) if not out_bldg.is_empty() else ("内墙·%s" % face_zh)
+			wall_mounted = true
+			resolved = true
+			break
 
 	# 2. 多平面智能台面与多层搁板磁吸 (r28 P3: 支持双层茶几/阶梯花架/博古壁龛多层 surface_planes 分层精准落位!)
 	if not resolved and multi_surf:
@@ -2786,7 +3053,7 @@ func _compute_smart_placement(
 			var gy: float = terrain_grid.get_surface_height_at(hpg.x, hpg.z)
 			if hpg.y > gy + 0.18 and (hit_g["normal"] as Vector3).y > 0.72:
 				gy = hpg.y
-			out_rot_y = base_rot_y
+			out_rot_y = 0.0 if mount_mode == "wall" else base_rot_y
 			out_pos = Vector3(snappedf(hpg.x, step), gy + y_nudge, snappedf(hpg.z, step))
 			out_lbl = "崖顶/地面(y=%.2fm)" % gy
 			resolved = true
@@ -2796,19 +3063,27 @@ func _compute_smart_placement(
 		var base_y: float = 0.0
 		var t: float = (base_y - ro.y) / rd.y
 		var gp: Vector3 = ro + rd * t
-		out_rot_y = base_rot_y
+		out_rot_y = 0.0 if mount_mode == "wall" else base_rot_y
 		out_pos = Vector3(snappedf(gp.x, step), base_y + y_nudge, snappedf(gp.z, step))
 
 	var has_overlap: bool = false
 	if not is_stamp and catalog.has_block(block_id):
-		has_overlap = check_placement_overlap_world(block_id, out_pos, out_rot_y, support_rids)
+		if mount_mode != "wall" or wall_mounted:
+			has_overlap = check_placement_overlap_world(block_id, out_pos, out_rot_y, support_rids)
 
 	var g_state: String = "valid"
 	var allow_commit: bool = true
-	if mount_mode == "ground" and not scene_loader.contains_floor_point(out_pos):
+	var invalid_reason: String = ""
+	if mount_mode == "wall" and not wall_mounted:
+		g_state = "overlap"
+		out_lbl = "请瞄准墙面(仅限贴墙)"
+		allow_commit = false
+		invalid_reason = "wall_required"
+	elif mount_mode == "ground" and not scene_loader.contains_floor_point(out_pos):
 		g_state = "overlap"
 		out_lbl = "超出室内地板"
 		allow_commit = false
+		invalid_reason = "outside_room"
 	elif kitbash_alt and has_overlap:
 		g_state = "kitbash"
 		out_lbl = "Alt自由穿插叠搭"
@@ -2817,6 +3092,7 @@ func _compute_smart_placement(
 		g_state = "overlap"
 		out_lbl = "体积干涉(按Alt穿插)"
 		allow_commit = false
+		invalid_reason = "overlap"
 
 	return {
 		"pos": out_pos,
@@ -2827,7 +3103,9 @@ func _compute_smart_placement(
 		"surface_binding": surface_binding,
 		"ghost_state": g_state,
 		"has_overlap": has_overlap,
-		"can_commit": allow_commit
+		"can_commit": allow_commit,
+		"invalid_reason": invalid_reason,
+		"wall_mounted": wall_mounted
 	}
 
 
@@ -2853,6 +3131,7 @@ func _update_ghost_from_mouse(screen_pos: Vector2, fine_snap: bool, kitbash_alt:
 	ghost_attached_face = String(res["attached_face"])
 	ghost_snap_mode_label = String(res["snap_label"])
 	ghost_can_commit = bool(res["can_commit"])
+	ghost_invalid_reason = String(res.get("invalid_reason", ""))
 	catalog.set_ghost_feedback_state(String(res["ghost_state"]))
 	_apply_ghost_transform()
 	_sync_xray_shader_state()
@@ -2901,6 +3180,7 @@ func _begin_grab_on_node(target: Node3D, clone_copy: bool) -> bool:
 	for child in scene_loader.surface_children(grabbed_uid):
 		grab_exclude_rids.append_array(ValleySceneLoader.collect_node_collider_rids(child.node))
 	grab_can_commit = true
+	grab_invalid_reason = ""
 	_sync_ghost_visibility()
 	_sync_xray_shader_state()
 	_refresh_status_text()
@@ -2923,6 +3203,7 @@ func _update_active_grab_from_mouse(screen_pos: Vector2, fine_snap: bool, kitbas
 	)
 	ghost_snap_mode_label = String(res["snap_label"])
 	grab_can_commit = bool(res["can_commit"])
+	grab_invalid_reason = String(res.get("invalid_reason", ""))
 	scene_loader.transform_placed_block(
 		grabbed_node,
 		res["pos"] as Vector3,
@@ -2970,8 +3251,14 @@ func _commit_or_revert_active_grab() -> void:
 		return
 	var finished_uid: String = grabbed_uid
 	if not grab_can_commit:
+		var reason_s: String = grab_invalid_reason
 		_cancel_active_grab()
-		_show_toast("目标位置存在实体碰撞干涉，已退回原位 (按住 Alt 拖拽即可自由穿插叠搭!)")
+		if reason_s == "wall_required":
+			_show_toast("墙挂家具仅可贴墙放置，已退回原墙位")
+		elif reason_s == "outside_room":
+			_show_toast("超出室内地板范围，已退回原位")
+		else:
+			_show_toast("目标位置存在实体碰撞干涉，已退回原位 (按住 Alt 拖拽即可自由穿插叠搭!)")
 		return
 
 	var after_snap: Dictionary = ValleySceneLoader.capture_node_transform_snapshot(grabbed_node)
@@ -3228,12 +3515,14 @@ func handle_workbench_input(event: InputEvent) -> bool:
 		if grabbed_node != null:
 			var g_step: float = 90.0 if mb.ctrl_pressed else 45.0
 			if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-				grab_rot_y = step_acnh_8dir_yaw(grab_rot_y, 1.0, g_step)
-				_update_active_grab_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
+				if not _is_wall_only_block(grabbed_block_id):
+					grab_rot_y = step_acnh_8dir_yaw(grab_rot_y, 1.0, g_step)
+					_update_active_grab_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
 				return true
 			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-				grab_rot_y = step_acnh_8dir_yaw(grab_rot_y, -1.0, g_step)
-				_update_active_grab_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
+				if not _is_wall_only_block(grabbed_block_id):
+					grab_rot_y = step_acnh_8dir_yaw(grab_rot_y, -1.0, g_step)
+					_update_active_grab_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
 				return true
 			elif mb.button_index == MOUSE_BUTTON_RIGHT:
 				_cancel_active_grab()
@@ -3312,7 +3601,12 @@ func handle_workbench_input(event: InputEvent) -> bool:
 			elif mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 				var h_target: Node3D = _raycast_placed_block(mb.position)
 				if h_target != null and h_target.has_meta("record_ref"):
-					var r_uid: String = String(((h_target.get_meta("record_ref") as Dictionary)["data"] as Dictionary).get("inst_uid", ""))
+					var h_data: Dictionary = (h_target.get_meta("record_ref") as Dictionary)["data"]
+					var h_bid: String = String(h_data.get("id", ""))
+					if _is_wall_only_block(h_bid):
+						_show_toast("墙挂家具自动贴合墙面朝向，无需手动旋转")
+						return true
+					var r_uid: String = String(h_data.get("inst_uid", ""))
 					var h_step: float = 90.0 if mb.ctrl_pressed else 45.0
 					var dir_s: float = 1.0 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
 					execute_nondestructive_transform(
@@ -3328,12 +3622,14 @@ func handle_workbench_input(event: InputEvent) -> bool:
 
 		var rot_step: float = _get_active_rotation_step_deg(mb.ctrl_pressed)
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-			active_rot_y = step_acnh_8dir_yaw(active_rot_y, 1.0, rot_step)
-			_update_ghost_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
+			if is_prefab_stamp_mode or not _is_wall_only_block(active_block_id):
+				active_rot_y = step_acnh_8dir_yaw(active_rot_y, 1.0, rot_step)
+				_update_ghost_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
 			return true
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-			active_rot_y = step_acnh_8dir_yaw(active_rot_y, -1.0, rot_step)
-			_update_ghost_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
+			if is_prefab_stamp_mode or not _is_wall_only_block(active_block_id):
+				active_rot_y = step_acnh_8dir_yaw(active_rot_y, -1.0, rot_step)
+				_update_ghost_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
 			return true
 		elif mb.button_index == MOUSE_BUTTON_LEFT:
 			if mb.ctrl_pressed and mb.shift_pressed:
@@ -3404,12 +3700,28 @@ func handle_workbench_input(event: InputEvent) -> bool:
 				cycle_xray_mode()
 				return true
 			KEY_ESCAPE:
-				if grabbed_node != null:
+				if search_input != null and search_input.has_focus():
+					search_input.release_focus()
+				elif grabbed_node != null:
 					_cancel_active_grab()
+				elif is_marquee_dragging:
+					is_marquee_dragging = false
+					if marquee_box_panel != null:
+						marquee_box_panel.visible = false
 				elif not inspected_kind.is_empty():
 					clear_inspected_target()
+				elif is_paint_panel_open:
+					toggle_paint_studio(0)
 				elif is_grab_mode:
 					set_grab_mode(false)
+				elif is_terra_mode:
+					set_terra_mode(false)
+				elif is_topology_mode:
+					set_topology_mode(false)
+				elif is_marquee_mode:
+					set_marquee_mode(false)
+				else:
+					set_workbench_open(false)
 				return true
 			KEY_SPACE:
 				if grabbed_node != null:
@@ -3450,14 +3762,23 @@ func handle_workbench_input(event: InputEvent) -> bool:
 			KEY_R:
 				var r_stp: float = _get_active_rotation_step_deg(kev.alt_pressed)
 				if grabbed_node != null:
-					grab_rot_y = step_acnh_8dir_yaw(grab_rot_y, 1.0, r_stp)
-					_update_active_grab_from_mouse(get_viewport().get_mouse_position(), kev.shift_pressed, kev.alt_pressed)
+					if _is_wall_only_block(grabbed_block_id):
+						_show_toast("墙挂家具自动贴合墙面朝向，无需手动旋转")
+					else:
+						grab_rot_y = step_acnh_8dir_yaw(grab_rot_y, 1.0, r_stp)
+						_update_active_grab_from_mouse(get_viewport().get_mouse_position(), kev.shift_pressed, kev.alt_pressed)
 				elif is_grab_mode and inspected_kind == "asset" and not inspected_id.is_empty():
 					var r_ins: Dictionary = scene_loader.find_record_by_uid(inspected_id)
 					if not r_ins.is_empty() and is_instance_valid(r_ins["node"]):
-						var n_ins: Node3D = r_ins["node"]
-						execute_nondestructive_transform(inspected_id, n_ins.position, step_acnh_8dir_yaw(n_ins.rotation_degrees.y, 1.0, r_stp), n_ins.scale.x < 0.0, true)
-						_rebuild_context_pill()
+						var ins_bid: String = String((r_ins["data"] as Dictionary).get("id", ""))
+						if _is_wall_only_block(ins_bid):
+							_show_toast("墙挂家具自动贴合墙面朝向，无需手动旋转")
+						else:
+							var n_ins: Node3D = r_ins["node"]
+							execute_nondestructive_transform(inspected_id, n_ins.position, step_acnh_8dir_yaw(n_ins.rotation_degrees.y, 1.0, r_stp), n_ins.scale.x < 0.0, true)
+							_rebuild_context_pill()
+				elif not is_prefab_stamp_mode and _is_wall_only_block(active_block_id):
+					_show_toast("墙挂家具自动贴合墙面朝向，无需手动旋转")
 				else:
 					active_rot_y = step_acnh_8dir_yaw(active_rot_y, 1.0, r_stp)
 					ghost_effective_rot_y = active_rot_y
@@ -3570,11 +3891,23 @@ func _eyedropper_pick_node(picked: Node3D) -> void:
 	active_block_id = String(d["id"])
 	active_variant = String(d.get("variant", "default"))
 	active_custom_remap = (d.get("custom_remap", {}) as Dictionary).duplicate(true) if d.get("custom_remap", null) is Dictionary else {}
-	active_rot_y = float(d.get("rot_y", 0.0))
+	active_rot_y = 0.0 if _is_wall_only_block(active_block_id) else float(d.get("rot_y", 0.0))
 	active_mirror_x = bool(d.get("mirror_x", false))
 	active_ugc_seed = int(d.get("ugc_seed", 101))
 	active_ugc_params = (d.get("ugc_params", {}) as Dictionary).duplicate(true) if d.get("ugc_params", null) is Dictionary else {}
-	_rebuild_drawer_items()
+	var pick_tab_id: String = "wall_mount" if _is_wall_only_block(active_block_id) else String(catalog.get_block(active_block_id).get("category", ""))
+	for ci in range(catalog.categories.size()):
+		if String((catalog.categories[ci] as Dictionary).get("id", "")) == pick_tab_id:
+			active_cat_idx = ci
+			break
+	if _is_wall_only_block(active_block_id):
+		ghost_effective_rot_y = 0.0
+		ghost_can_commit = false
+		ghost_invalid_reason = "wall_required"
+		ghost_snap_mode_label = "请瞄准墙面"
+	else:
+		ghost_invalid_reason = ""
+	_select_category(active_cat_idx)
 	_rebuild_paint_panel()
 	_refresh_ghost_mesh()
 	_show_toast("全属性吸管已拾取: %s (含自由涂装与程序化参数)" % active_block_id)
@@ -3650,6 +3983,12 @@ func _stamp_current_prefab() -> void:
 
 func _place_current_ghost(kitbash_alt: bool = false) -> void:
 	_update_ghost_from_mouse(get_viewport().get_mouse_position(), Input.is_key_pressed(KEY_SHIFT), kitbash_alt)
+	if ghost_invalid_reason == "wall_required":
+		_show_toast("该家具为墙挂专用，请将光标瞄准建筑外墙或室内墙面放置")
+		return
+	if ghost_invalid_reason == "outside_room":
+		_show_toast("超出室内地板范围，无法放置")
+		return
 	if not ghost_can_commit and not kitbash_alt:
 		_show_toast("该位置与既有家具碰撞重叠 — 按住 [Alt] 左键即可解锁 SUMMERHOUSE 自由穿插叠搭!")
 		return
@@ -3894,6 +4233,7 @@ func _cycle_arch_theme() -> void:
 		var rs: Dictionary = scene_loader.room_spec.duplicate(true)
 		var next_th: String = RoomShellBuilder.next_theme_id(String(rs.get("theme", "oak_warm")))
 		rs["theme"] = next_th
+		rs.erase("finishes")
 		rs.erase("upper_wall_ramp")
 		rs.erase("dado_ramp")
 		rs.erase("floor_ramp_a")
@@ -3906,7 +4246,8 @@ func _cycle_arch_theme() -> void:
 			"after_room": scene_loader.room_spec.duplicate(true)
 		})
 		_refresh_status_text()
-		_show_toast("已切换室内墙裙主题 -> " + next_th)
+		_refresh_finishes_drawer()
+		_show_toast("已切换室内主题 " + next_th)
 	elif not scene_loader.is_indoor_scene:
 		var b: Dictionary = scene_loader.get_selected_outdoor_building().duplicate(true)
 		if b.is_empty():
@@ -4394,6 +4735,8 @@ func _raycast_indoor_shell_wall(screen_pos: Vector2) -> Dictionary:
 
 
 func _update_indoor_decor_hover_and_drag(screen_pos: Vector2) -> void:
+	if indoor_brush_target == "finishes":
+		return
 	if indoor_brush_target == "floor":
 		var fc: Dictionary = _compute_indoor_floor_cell_at_screen(screen_pos)
 		if bool(fc.get("ok", false)):
@@ -4413,6 +4756,8 @@ func _update_indoor_decor_hover_and_drag(screen_pos: Vector2) -> void:
 
 
 func _handle_indoor_decor_click(screen_pos: Vector2, button_idx: int) -> void:
+	if indoor_brush_target == "finishes":
+		return
 	if indoor_brush_target == "floor":
 		var fc: Dictionary = _compute_indoor_floor_cell_at_screen(screen_pos)
 		if not bool(fc.get("ok", false)):

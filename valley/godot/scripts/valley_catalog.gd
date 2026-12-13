@@ -95,9 +95,29 @@ func load_all() -> void:
 		var cat_dict: Dictionary = cat_parsed
 		categories = cat_dict.get("categories", [])
 		blocks = cat_dict.get("blocks", {})
+	_ensure_wall_mount_category()
 
 	_load_all_ugc_blueprints()
 	_load_all_ugc_prefabs()
+
+
+func _ensure_wall_mount_category() -> void:
+	var has_wall_cat: bool = false
+	var door_idx: int = -1
+	for i in range(categories.size()):
+		if categories[i] is Dictionary:
+			var cid: String = String((categories[i] as Dictionary).get("id", ""))
+			if cid == "wall_mount":
+				has_wall_cat = true
+				break
+			if cid == "door_window_roof":
+				door_idx = i
+	if not has_wall_cat:
+		var wall_cat: Dictionary = {"id": "wall_mount", "label": "墙挂窗饰"}
+		if door_idx >= 0:
+			categories.insert(door_idx + 1, wall_cat)
+		else:
+			categories.append(wall_cat)
 
 
 func bind_outline_post_material(p_mat: ShaderMaterial) -> void:
@@ -295,7 +315,7 @@ func _load_all_ugc_blueprints() -> void:
 			has_ugc_cat = true
 			break
 	if not has_ugc_cat:
-		categories.append({"id": "ugc_procedural", "label": "UGC造物"})
+		categories.append({"id": "ugc_procedural", "label": "UGC"})
 
 	_ingest_ugc_blueprint_file("res://assets/ugc_blueprints/builtin_ugc_blueprints.json")
 
@@ -434,6 +454,20 @@ func get_block(block_id: String) -> Dictionary:
 		var b: Dictionary = blocks[block_id]
 		return b
 	return {}
+
+
+func get_mount_mode(block_id: String) -> String:
+	if not blocks.has(block_id):
+		return "ground"
+	return String((blocks[block_id] as Dictionary).get("mount", "ground"))
+
+
+func is_wall_mounted(block_id: String) -> bool:
+	return get_mount_mode(block_id) == "wall"
+
+
+func is_rotatable_block(block_id: String) -> bool:
+	return not is_wall_mounted(block_id)
 
 
 func get_block_size_vec(block_id: String) -> Vector3:
@@ -745,7 +779,7 @@ func _load_all_ugc_prefabs() -> void:
 			has_pf_cat = true
 			break
 	if not has_pf_cat:
-		categories.append({"id": "ugc_prefab", "label": "组合印章"})
+		categories.append({"id": "ugc_prefab", "label": "印章"})
 	prefab_mgr = UgcPrefabManager.new()
 	prefab_mgr.load_all()
 

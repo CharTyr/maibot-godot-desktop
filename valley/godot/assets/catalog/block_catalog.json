@@ -1,0 +1,5280 @@
+{
+  "schema_version": "mai_valley_v3_r4_catalog",
+  "pixels_per_meter": 16.0,
+  "default_grid_snap_m": 0.25,
+  "fine_grid_snap_m": 0.0625,
+  "categories": [
+    {
+      "id": "outdoor_arch",
+      "label": "外景建筑"
+    },
+    {
+      "id": "door_window_roof",
+      "label": "门窗屋顶"
+    },
+    {
+      "id": "indoor_furniture",
+      "label": "起居卧室"
+    },
+    {
+      "id": "kitchen_study",
+      "label": "餐厨书房"
+    },
+    {
+      "id": "wall_surface_prop",
+      "label": "墙挂桌面"
+    },
+    {
+      "id": "terrain_flora",
+      "label": "地形花草"
+    },
+    {
+      "id": "nature_yard",
+      "label": "庭院生活"
+    },
+    {
+      "id": "external_import",
+      "label": "外部导入"
+    }
+  ],
+  "blocks": {
+    "arch_pergola_trellis_3m": {
+      "id": "arch_pergola_trellis_3m",
+      "label": "紫藤木构廊架门",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.78,
+          0.0,
+          -0.83
+        ],
+        "max": [
+          1.78,
+          3.8226,
+          0.83
+        ],
+        "size": [
+          3.56,
+          3.8226,
+          1.66
+        ],
+        "top_y": 3.8226
+      },
+      "used_ramps": [
+        "stone_warm",
+        "wood_dark",
+        "wood_oak",
+        "wood_cedar",
+        "foliage_meadow",
+        "roof_lavender"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "climbing_rose": {
+          "roof_lavender": "fabric_coral"
+        },
+        "golden_autumn": {
+          "foliage_meadow": "fabric_ochre",
+          "roof_lavender": "roof_honey_thatch"
+        },
+        "white_jasmine": {
+          "roof_lavender": "fabric_cream"
+        }
+      }
+    },
+    "awning_striped_cafe_3m": {
+      "id": "awning_striped_cafe_3m",
+      "label": "法式条纹遮阳篷",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.62,
+          -0.39,
+          -0.01
+        ],
+        "max": [
+          1.62,
+          0.5,
+          1.13
+        ],
+        "size": [
+          3.24,
+          0.89,
+          1.14
+        ],
+        "top_y": 0.5
+      },
+      "used_ramps": [
+        "wood_dark",
+        "fabric_coral",
+        "fabric_cream",
+        "iron_dark",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "lavender_stripe": {
+          "fabric_coral": "roof_lavender"
+        },
+        "navy_stripe": {
+          "fabric_coral": "fabric_navy"
+        },
+        "teal_stripe": {
+          "fabric_coral": "fabric_teal"
+        },
+        "ochre_stripe": {
+          "fabric_coral": "fabric_ochre"
+        }
+      }
+    },
+    "bldg_stone_well_canopy": {
+      "id": "bldg_stone_well_canopy",
+      "label": "小屋根石砌古井",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.1095,
+          0.0,
+          -1.0792
+        ],
+        "max": [
+          1.16,
+          3.26,
+          1.0792
+        ],
+        "size": [
+          2.2695,
+          3.26,
+          2.1584
+        ],
+        "top_y": 3.26
+      },
+      "used_ramps": [
+        "stone_warm",
+        "stone_field",
+        "stone_slate",
+        "sky_water",
+        "wood_dark",
+        "wood_oak",
+        "iron_dark",
+        "roof_honey_thatch",
+        "wood_cedar",
+        "roof_terracotta",
+        "roof_berry_red"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "slate_well": {
+          "roof_terracotta": "roof_slate_blue",
+          "roof_berry_red": "stone_slate"
+        },
+        "moss_well": {
+          "roof_terracotta": "roof_moss_green",
+          "stone_warm": "roof_moss_green"
+        }
+      }
+    },
+    "chimney_stone": {
+      "id": "chimney_stone",
+      "label": "屋顶野石烟囱",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.55,
+          0.0,
+          -0.55
+        ],
+        "max": [
+          0.55,
+          2.38,
+          0.55
+        ],
+        "size": [
+          1.1,
+          2.38,
+          1.1
+        ],
+        "top_y": 2.38
+      },
+      "used_ramps": [
+        "stone_field",
+        "stone_warm",
+        "stone_slate",
+        "terracotta_pot",
+        "roof_terracotta"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "warm_brick": {
+          "stone_field": "terracotta_pot"
+        }
+      }
+    },
+    "door_double_glass_french": {
+      "id": "door_double_glass_french",
+      "label": "双开玻璃法式门",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.48,
+          -0.45,
+          -0.07
+        ],
+        "max": [
+          1.48,
+          3.19,
+          1.15
+        ],
+        "size": [
+          2.96,
+          3.64,
+          1.22
+        ],
+        "top_y": 3.19
+      },
+      "used_ramps": [
+        "stone_warm",
+        "wall_cream",
+        "window_night",
+        "wall_lavender",
+        "brass_gold",
+        "stone_field"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "portal",
+          "offset": [
+            0.0,
+            0.0,
+            1.02
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "oak_classic": {
+          "wall_cream": "wood_oak",
+          "wall_lavender": "wood_cedar"
+        },
+        "navy_guild": {
+          "wall_cream": "fabric_navy",
+          "wall_lavender": "wall_sky"
+        },
+        "sage_conservatory": {
+          "wall_cream": "wall_sage",
+          "wall_lavender": "roof_moss_green"
+        }
+      }
+    },
+    "door_oak_entry": {
+      "id": "door_oak_entry",
+      "label": "橡木踏步正门",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.2312,
+          -0.486,
+          -0.0684
+        ],
+        "max": [
+          1.2312,
+          3.1212,
+          1.2768
+        ],
+        "size": [
+          2.4624,
+          3.6072,
+          1.3452
+        ],
+        "top_y": 3.1212
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak",
+        "wood_cedar",
+        "iron_dark",
+        "brass_gold",
+        "window_night",
+        "stone_warm",
+        "stone_field"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "portal",
+          "offset": [
+            0.0,
+            0.0,
+            0.969
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "teal_door": {
+          "wood_cedar": "fabric_teal"
+        },
+        "berry_door": {
+          "wood_cedar": "roof_berry_red"
+        }
+      }
+    },
+    "env_bush_hydrangea": {
+      "id": "env_bush_hydrangea",
+      "label": "绣球繁花灌木",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": true,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.9561,
+          -0.0377,
+          -0.6735
+        ],
+        "max": [
+          0.8845,
+          0.9829,
+          0.6735
+        ],
+        "size": [
+          1.8406,
+          1.0206,
+          1.347
+        ],
+        "top_y": 0.9829
+      },
+      "used_ramps": [
+        "foliage_meadow",
+        "foliage_pine",
+        "wall_sky"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "pink_hydrangea": {
+          "wall_sky": "fabric_coral"
+        },
+        "lavender_hydrangea": {
+          "wall_sky": "roof_lavender"
+        },
+        "cream_hydrangea": {
+          "wall_sky": "fabric_cream"
+        }
+      }
+    },
+    "env_hedge_trimmed_2m": {
+      "id": "env_hedge_trimmed_2m",
+      "label": "圆润修剪绿篱2m",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.238,
+          0.0008,
+          -0.4498
+        ],
+        "max": [
+          1.2014,
+          1.0158,
+          0.4498
+        ],
+        "size": [
+          2.4394,
+          1.015,
+          0.8996
+        ],
+        "top_y": 1.0158
+      },
+      "used_ramps": [
+        "foliage_meadow",
+        "foliage_pine"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "autumn_hedge": {
+          "foliage_meadow": "roof_honey_thatch",
+          "foliage_pine": "fabric_ochre"
+        }
+      }
+    },
+    "env_mossy_boulders": {
+      "id": "env_mossy_boulders",
+      "label": "青苔野石簇",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": true,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.5298,
+          -0.0433,
+          -0.4912
+        ],
+        "max": [
+          0.5825,
+          0.5857,
+          0.3781
+        ],
+        "size": [
+          1.1123,
+          0.629,
+          0.8693
+        ],
+        "top_y": 0.5857
+      },
+      "used_ramps": [
+        "stone_field",
+        "stone_warm",
+        "roof_moss_green"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "slate_rocks": {
+          "stone_field": "stone_slate",
+          "stone_warm": "stone_slate"
+        }
+      }
+    },
+    "env_tall_grass_tuft": {
+      "id": "env_tall_grass_tuft",
+      "label": "可连刷高草蕨簇",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": true,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.4717,
+          -0.0297,
+          -0.4505
+        ],
+        "max": [
+          0.3975,
+          0.7055,
+          0.4576
+        ],
+        "size": [
+          0.8692,
+          0.7352,
+          0.9081
+        ],
+        "top_y": 0.7055
+      },
+      "used_ramps": [
+        "foliage_meadow",
+        "foliage_pine"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "golden_wheat": {
+          "foliage_meadow": "roof_honey_thatch",
+          "foliage_pine": "fabric_ochre"
+        }
+      }
+    },
+    "env_waterside_reeds": {
+      "id": "env_waterside_reeds",
+      "label": "水岸香蒲芦苇丛",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": true,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.279,
+          -0.0027,
+          -0.204
+        ],
+        "max": [
+          0.3112,
+          1.3204,
+          0.2281
+        ],
+        "size": [
+          0.5902,
+          1.3231,
+          0.4321
+        ],
+        "top_y": 1.3204
+      },
+      "used_ramps": [
+        "foliage_pine",
+        "wood_cedar"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "env_wildflower_patch": {
+      "id": "env_wildflower_patch",
+      "label": "可连刷野花草簇",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": true,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.3827,
+          -0.0217,
+          -0.3406
+        ],
+        "max": [
+          0.321,
+          0.6228,
+          0.422
+        ],
+        "size": [
+          0.7037,
+          0.6445,
+          0.7626
+        ],
+        "top_y": 0.6228
+      },
+      "used_ramps": [
+        "foliage_meadow",
+        "foliage_flower"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "lavender_field": {
+          "foliage_flower": "roof_lavender"
+        },
+        "coral_poppies": {
+          "foliage_flower": "fabric_coral"
+        }
+      }
+    },
+    "fence_wood_2m": {
+      "id": "fence_wood_2m",
+      "label": "庭院双杆木栏",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.18,
+          0.0,
+          -0.1495
+        ],
+        "max": [
+          1.18,
+          1.3908,
+          0.1495
+        ],
+        "size": [
+          2.36,
+          1.3908,
+          0.299
+        ],
+        "top_y": 1.3908
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "white_fence": {
+          "wood_oak": "wall_cream"
+        }
+      }
+    },
+    "foliage_ivy_cluster": {
+      "id": "foliage_ivy_cluster",
+      "label": "爬墙常春藤簇",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.542,
+          -0.9524,
+          -0.0604
+        ],
+        "max": [
+          0.5379,
+          0.4699,
+          0.2677
+        ],
+        "size": [
+          1.0799,
+          1.4223,
+          0.3281
+        ],
+        "top_y": 0.4699
+      },
+      "used_ramps": [
+        "foliage_meadow",
+        "foliage_pine"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "greenhouse_base_3m": {
+      "id": "greenhouse_base_3m",
+      "label": "玻璃花房矮墙",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.8998,
+          -0.096,
+          -1.5458
+        ],
+        "max": [
+          1.8998,
+          1.296,
+          1.9352
+        ],
+        "size": [
+          3.7996,
+          1.392,
+          3.481
+        ],
+        "top_y": 1.296
+      },
+      "used_ramps": [
+        "stone_field",
+        "terracotta_pot",
+        "wall_sage",
+        "stone_warm"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "cream": {
+          "wall_sage": "wall_cream"
+        }
+      }
+    },
+    "greenhouse_roof_3m": {
+      "id": "greenhouse_roof_3m",
+      "label": "玻璃花房顶棚",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "greenhouse",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.9737,
+          1.272,
+          -1.6048
+        ],
+        "max": [
+          1.9737,
+          4.344,
+          1.6048
+        ],
+        "size": [
+          3.9474,
+          3.072,
+          3.2096
+        ],
+        "top_y": 4.344
+      },
+      "used_ramps": [
+        "foliage_pine",
+        "window_day",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "in_armchair_coral": {
+      "id": "in_armchair_coral",
+      "label": "单人扶手沙发椅",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.0672,
+          0.0,
+          -0.77
+        ],
+        "max": [
+          1.0672,
+          1.7856,
+          0.7854
+        ],
+        "size": [
+          2.1344,
+          1.7856,
+          1.5554
+        ],
+        "top_y": 1.7856
+      },
+      "used_ramps": [
+        "wood_dark",
+        "fabric_coral",
+        "wood_oak",
+        "fabric_cream"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "seat",
+          "offset": [
+            0.0,
+            0.691,
+            0.123
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "teal": {
+          "fabric_coral": "fabric_teal"
+        },
+        "sage": {
+          "fabric_coral": "roof_moss_green"
+        },
+        "ochre": {
+          "fabric_coral": "fabric_ochre"
+        },
+        "lavender": {
+          "fabric_coral": "roof_lavender"
+        }
+      }
+    },
+    "in_artist_easel_canvas": {
+      "id": "in_artist_easel_canvas",
+      "label": "三脚画架与油画",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.69,
+          -0.017,
+          -0.7753
+        ],
+        "max": [
+          0.69,
+          2.4496,
+          0.48
+        ],
+        "size": [
+          1.38,
+          2.4666,
+          1.2553
+        ],
+        "top_y": 2.4496
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark",
+        "wood_cedar",
+        "sky_water",
+        "foliage_meadow",
+        "foliage_pine",
+        "window_day",
+        "wall_cream",
+        "roof_terracotta",
+        "wall_butter",
+        "fabric_coral",
+        "fabric_teal",
+        "fabric_ochre",
+        "terracotta_pot"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "sunset_canvas": {
+          "wall_sky": "wall_blush",
+          "foliage_meadow": "fabric_ochre"
+        },
+        "lavender_canvas": {
+          "wall_sky": "wall_lavender",
+          "roof_terracotta": "roof_lavender"
+        }
+      }
+    },
+    "in_bakery_display_case": {
+      "id": "in_bakery_display_case",
+      "label": "发光烘焙甜品柜",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "greenhouse",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.59,
+          0.0,
+          -0.64
+        ],
+        "max": [
+          1.59,
+          1.88,
+          0.64
+        ],
+        "size": [
+          3.18,
+          1.88,
+          1.28
+        ],
+        "top_y": 1.88
+      },
+      "used_ramps": [
+        "wall_lavender",
+        "wood_dark",
+        "wall_cream",
+        "wood_oak",
+        "roof_honey_thatch",
+        "roof_berry_red",
+        "fabric_cream",
+        "fabric_coral",
+        "fabric_ochre",
+        "wall_blush",
+        "roof_lavender",
+        "brass_gold",
+        "window_night",
+        "window_day"
+      ],
+      "lights": [
+        {
+          "mode": "always",
+          "color": "#FFD48A",
+          "energy": 0.72,
+          "range": 4.4,
+          "offset": [
+            -0.35,
+            1.25,
+            0.35
+          ]
+        }
+      ],
+      "sockets": [
+        {
+          "type": "work",
+          "offset": [
+            0.0,
+            0.0,
+            1.05
+          ],
+          "facing_deg": 180.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "cream_oak": {
+          "wall_lavender": "wall_cream"
+        },
+        "terracotta_bakery": {
+          "wall_lavender": "terracotta_pot",
+          "wood_oak": "wood_cedar"
+        },
+        "sage_patisserie": {
+          "wall_lavender": "wall_sage"
+        }
+      }
+    },
+    "in_barstool_high": {
+      "id": "in_barstool_high",
+      "label": "黄铜踏圈高脚凳",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.44,
+          -0.008,
+          -0.44
+        ],
+        "max": [
+          0.44,
+          1.22,
+          0.44
+        ],
+        "size": [
+          0.88,
+          1.228,
+          0.88
+        ],
+        "top_y": 1.22
+      },
+      "used_ramps": [
+        "wood_oak",
+        "brass_gold",
+        "fabric_coral",
+        "wood_dark"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "seat",
+          "offset": [
+            0.0,
+            0.88,
+            0.05
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "lavender": {
+          "fabric_coral": "roof_lavender"
+        },
+        "teal": {
+          "fabric_coral": "fabric_teal"
+        },
+        "cream": {
+          "fabric_coral": "fabric_cream"
+        },
+        "navy": {
+          "fabric_coral": "fabric_navy"
+        }
+      }
+    },
+    "in_bed_wide": {
+      "id": "in_bed_wide",
+      "label": "双枕拼布宽木床",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.8018,
+          0.0,
+          -1.9418
+        ],
+        "max": [
+          1.8018,
+          2.1859,
+          1.9345
+        ],
+        "size": [
+          3.6036,
+          2.1859,
+          3.8763
+        ],
+        "top_y": 2.1859
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark",
+        "wood_cedar",
+        "brass_gold",
+        "fabric_cream",
+        "wall_cream",
+        "roof_moss_green",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "sleep",
+          "offset": [
+            0.0,
+            0.994,
+            0.0
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "sky_navy": {
+          "roof_moss_green": "wall_sky",
+          "fabric_coral": "fabric_navy"
+        },
+        "ochre_coral": {
+          "roof_moss_green": "fabric_ochre",
+          "fabric_coral": "roof_berry_red"
+        },
+        "lavender": {
+          "roof_moss_green": "wall_lavender",
+          "fabric_coral": "roof_lavender"
+        }
+      }
+    },
+    "in_bookcase_double": {
+      "id": "in_bookcase_double",
+      "label": "双联四层大书柜",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.836,
+          0.0,
+          -0.42
+        ],
+        "max": [
+          1.836,
+          4.5694,
+          0.532
+        ],
+        "size": [
+          3.672,
+          4.5694,
+          0.952
+        ],
+        "top_y": 4.5694
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak",
+        "fabric_coral",
+        "fabric_teal",
+        "fabric_ochre",
+        "fabric_navy",
+        "fabric_cream"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "light_oak": {
+          "wood_dark": "wood_oak"
+        },
+        "sage_paint": {
+          "wood_dark": "roof_moss_green"
+        }
+      }
+    },
+    "in_chair_wood": {
+      "id": "in_chair_wood",
+      "label": "高靠背实木椅",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.612,
+          -0.0026,
+          -0.567
+        ],
+        "max": [
+          0.612,
+          1.8034,
+          0.5184
+        ],
+        "size": [
+          1.224,
+          1.806,
+          1.0854
+        ],
+        "top_y": 1.8034
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "seat",
+          "offset": [
+            0.0,
+            0.767,
+            0.081
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "walnut": {
+          "wood_oak": "wood_dark"
+        },
+        "sage": {
+          "wood_oak": "wall_sage"
+        },
+        "cream": {
+          "wood_oak": "wall_cream"
+        }
+      }
+    },
+    "in_clawfoot_bathtub": {
+      "id": "in_clawfoot_bathtub",
+      "label": "黄铜猫脚泡澡缸",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.34,
+          0.0,
+          -0.69
+        ],
+        "max": [
+          1.34,
+          1.4813,
+          0.69
+        ],
+        "size": [
+          2.68,
+          1.4813,
+          1.38
+        ],
+        "top_y": 1.4813
+      },
+      "used_ramps": [
+        "brass_gold",
+        "wall_cream",
+        "sky_water",
+        "fabric_cream",
+        "wood_oak",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "blush_tub": {
+          "wall_cream": "wall_blush"
+        },
+        "sage_tub": {
+          "wall_cream": "wall_sage"
+        },
+        "lavender_tub": {
+          "wall_cream": "wall_lavender"
+        }
+      }
+    },
+    "in_coffee_table_set": {
+      "id": "in_coffee_table_set",
+      "label": "矮木茶几套组",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.2144,
+          0.0,
+          -0.69
+        ],
+        "max": [
+          1.2144,
+          1.2596,
+          0.69
+        ],
+        "size": [
+          2.4288,
+          1.2596,
+          1.38
+        ],
+        "top_y": 1.2596
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_cedar",
+        "wood_dark",
+        "terracotta_pot",
+        "fabric_cream",
+        "wall_cream"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "walnut": {
+          "wood_oak": "wood_dark"
+        }
+      }
+    },
+    "in_dining_table_round": {
+      "id": "in_dining_table_round",
+      "label": "亚麻桌旗餐桌",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.3632,
+          0.0,
+          -1.0366
+        ],
+        "max": [
+          1.3632,
+          1.7316,
+          1.0366
+        ],
+        "size": [
+          2.7264,
+          1.7316,
+          2.0732
+        ],
+        "top_y": 1.7316
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark",
+        "fabric_cream",
+        "wood_cedar",
+        "roof_berry_red",
+        "fabric_ochre"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "walnut_coral": {
+          "wood_oak": "wood_cedar",
+          "fabric_cream": "wall_blush"
+        }
+      }
+    },
+    "in_floor_lamp": {
+      "id": "in_floor_lamp",
+      "label": "暖罩高挑落地灯",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.4527,
+          0.0,
+          -0.476
+        ],
+        "max": [
+          0.4527,
+          3.2256,
+          0.476
+        ],
+        "size": [
+          0.9054,
+          3.2256,
+          0.952
+        ],
+        "top_y": 3.2256
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak",
+        "brass_gold",
+        "window_night"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 1.35,
+          "range": 5.4,
+          "offset": [
+            0.0,
+            2.376,
+            0.49
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "in_folding_screen_3panel": {
+      "id": "in_folding_screen_3panel",
+      "label": "三折织锦木屏风",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.3419,
+          0.02,
+          -0.187
+        ],
+        "max": [
+          1.3437,
+          2.94,
+          0.264
+        ],
+        "size": [
+          2.6856,
+          2.92,
+          0.451
+        ],
+        "top_y": 2.94
+      },
+      "used_ramps": [
+        "wood_dark",
+        "fabric_cream",
+        "foliage_meadow",
+        "roof_lavender",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "teal_crane": {
+          "roof_lavender": "fabric_teal",
+          "foliage_meadow": "foliage_pine"
+        },
+        "coral_blossom": {
+          "roof_lavender": "fabric_coral",
+          "foliage_meadow": "fabric_ochre"
+        },
+        "navy_gold": {
+          "fabric_cream": "fabric_navy",
+          "roof_lavender": "brass_gold"
+        }
+      }
+    },
+    "in_gramophone": {
+      "id": "in_gramophone",
+      "label": "黄铜喇叭留声机",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.4896,
+          0.0,
+          -0.4896
+        ],
+        "max": [
+          0.4896,
+          2.4339,
+          0.5304
+        ],
+        "size": [
+          0.9792,
+          2.4339,
+          1.02
+        ],
+        "top_y": 2.4339
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_cedar",
+        "iron_dark",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "in_hearth_grand": {
+      "id": "in_hearth_grand",
+      "label": "高烟道大壁炉",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.7816,
+          0.0,
+          -0.6298
+        ],
+        "max": [
+          1.7816,
+          5.7456,
+          0.9514
+        ],
+        "size": [
+          3.5632,
+          5.7456,
+          1.5812
+        ],
+        "top_y": 5.7456
+      },
+      "used_ramps": [
+        "stone_field",
+        "stone_slate",
+        "terracotta_pot",
+        "stone_warm",
+        "wood_dark",
+        "outline",
+        "iron_dark",
+        "wood_cedar",
+        "window_night",
+        "brass_gold",
+        "fabric_teal",
+        "foliage_meadow",
+        "sky_water"
+      ],
+      "lights": [
+        {
+          "mode": "always",
+          "color": "#FFAE42",
+          "energy": 1.25,
+          "range": 6.5,
+          "offset": [
+            0.0,
+            1.449,
+            1.809
+          ]
+        },
+        {
+          "mode": "always",
+          "color": "#E85A3C",
+          "energy": 0.68,
+          "range": 2.25,
+          "offset": [
+            0.0,
+            0.62,
+            0.34
+          ]
+        }
+      ],
+      "sockets": [
+        {
+          "type": "warmth",
+          "offset": [
+            0.0,
+            0.0,
+            2.211
+          ],
+          "facing_deg": 180.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "warm_sandstone": {
+          "stone_field": "stone_warm",
+          "stone_slate": "wood_dark"
+        }
+      }
+    },
+    "in_hutch_china_cabinet": {
+      "id": "in_hutch_china_cabinet",
+      "label": "玻璃格门瓷器柜",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "greenhouse",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.29,
+          0.0,
+          -0.52
+        ],
+        "max": [
+          1.29,
+          4.23,
+          0.56
+        ],
+        "size": [
+          2.58,
+          4.23,
+          1.08
+        ],
+        "top_y": 4.23
+      },
+      "used_ramps": [
+        "wall_cream",
+        "wood_oak",
+        "wood_cedar",
+        "wall_sage",
+        "fabric_teal",
+        "brass_gold",
+        "fabric_coral",
+        "fabric_cream",
+        "wall_sky",
+        "roof_lavender",
+        "fabric_ochre"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "walnut_classic": {
+          "wall_cream": "wood_dark",
+          "wall_sage": "wood_cedar"
+        },
+        "lavender_tea": {
+          "wall_sage": "wall_lavender"
+        },
+        "teal_hutch": {
+          "wall_sage": "fabric_teal"
+        }
+      }
+    },
+    "in_kitchen_counter": {
+      "id": "in_kitchen_counter",
+      "label": "乡村橱柜料理台",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.1624,
+          0.0,
+          -0.7
+        ],
+        "max": [
+          2.1624,
+          2.0802,
+          0.7816
+        ],
+        "size": [
+          4.3248,
+          2.0802,
+          1.4816
+        ],
+        "top_y": 2.0802
+      },
+      "used_ramps": [
+        "wall_sage",
+        "wood_oak",
+        "wall_cream",
+        "fabric_cream",
+        "sky_water",
+        "brass_gold",
+        "roof_moss_green",
+        "wood_cedar",
+        "terracotta_pot",
+        "wood_dark"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "work",
+          "offset": [
+            0.0,
+            0.0,
+            1.19
+          ],
+          "facing_deg": 180.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "cream_oak": {
+          "wall_sage": "wall_cream",
+          "roof_moss_green": "wood_oak"
+        },
+        "teal_navy": {
+          "wall_sage": "wall_sky",
+          "roof_moss_green": "fabric_teal"
+        }
+      }
+    },
+    "in_kitchen_island_bar": {
+      "id": "in_kitchen_island_bar",
+      "label": "大理石中岛吧台",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.68,
+          0.0,
+          -0.74
+        ],
+        "max": [
+          1.68,
+          1.33,
+          0.74
+        ],
+        "size": [
+          3.36,
+          1.33,
+          1.48
+        ],
+        "top_y": 1.33
+      },
+      "used_ramps": [
+        "wall_sage",
+        "wood_dark",
+        "wall_cream",
+        "roof_moss_green",
+        "wood_oak",
+        "brass_gold",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "navy_walnut": {
+          "wall_sage": "fabric_navy",
+          "roof_moss_green": "wood_dark"
+        },
+        "lavender_cream": {
+          "wall_sage": "wall_lavender",
+          "roof_moss_green": "roof_lavender"
+        },
+        "terracotta_oak": {
+          "wall_sage": "wood_oak",
+          "roof_moss_green": "terracotta_pot"
+        }
+      }
+    },
+    "in_nightstand_wood": {
+      "id": "in_nightstand_wood",
+      "label": "实木抽屉边几柜",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.5964,
+          0.0,
+          -0.497
+        ],
+        "max": [
+          0.5964,
+          1.0224,
+          0.5822
+        ],
+        "size": [
+          1.1928,
+          1.0224,
+          1.0792
+        ],
+        "top_y": 1.0224
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark",
+        "wood_cedar",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "walnut": {
+          "wood_oak": "wood_dark"
+        },
+        "sage": {
+          "wood_oak": "wall_sage"
+        },
+        "cream": {
+          "wood_oak": "wall_cream"
+        }
+      }
+    },
+    "in_piano_bench_velvet": {
+      "id": "in_piano_bench_velvet",
+      "label": "天鹅绒雕花琴凳",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.84,
+          0.0,
+          -0.43
+        ],
+        "max": [
+          0.84,
+          0.7612,
+          0.43
+        ],
+        "size": [
+          1.68,
+          0.7612,
+          0.86
+        ],
+        "top_y": 0.7612
+      },
+      "used_ramps": [
+        "wood_dark",
+        "fabric_coral",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "seat",
+          "offset": [
+            0.0,
+            0.72,
+            0.06
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "lavender_velvet": {
+          "fabric_coral": "roof_lavender"
+        },
+        "teal_velvet": {
+          "fabric_coral": "fabric_teal"
+        },
+        "navy_velvet": {
+          "fabric_coral": "fabric_navy"
+        }
+      }
+    },
+    "in_piano_upright": {
+      "id": "in_piano_upright",
+      "label": "古典立式木钢琴",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.28,
+          0.0,
+          -0.54
+        ],
+        "max": [
+          1.28,
+          2.28,
+          0.6
+        ],
+        "size": [
+          2.56,
+          2.28,
+          1.14
+        ],
+        "top_y": 2.28
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_cedar",
+        "wood_oak",
+        "fabric_cream",
+        "iron_dark",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "work",
+          "offset": [
+            0.0,
+            0.0,
+            0.92
+          ],
+          "facing_deg": 180.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "ebony_concert": {
+          "wood_dark": "iron_dark",
+          "wood_cedar": "wood_dark"
+        },
+        "cream_conservatory": {
+          "wood_dark": "wall_cream",
+          "wood_cedar": "wall_lavender"
+        },
+        "sage_vintage": {
+          "wood_dark": "roof_moss_green",
+          "wood_cedar": "wall_sage"
+        }
+      }
+    },
+    "in_planter_tall": {
+      "id": "in_planter_tall",
+      "label": "红陶大盆阔叶树",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.9002,
+          0.0,
+          -0.6266
+        ],
+        "max": [
+          0.8417,
+          2.5979,
+          0.7329
+        ],
+        "size": [
+          1.7419,
+          2.5979,
+          1.3595
+        ],
+        "top_y": 2.5979
+      },
+      "used_ramps": [
+        "terracotta_pot",
+        "wood_dark",
+        "foliage_meadow",
+        "foliage_pine"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "cream_pot": {
+          "terracotta_pot": "wall_cream"
+        },
+        "teal_pot": {
+          "terracotta_pot": "fabric_teal"
+        }
+      }
+    },
+    "in_potting_bench": {
+      "id": "in_potting_bench",
+      "label": "花房多层育苗台",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.1655,
+          0.0,
+          -0.4488
+        ],
+        "max": [
+          1.1655,
+          1.9536,
+          0.4488
+        ],
+        "size": [
+          2.331,
+          1.9536,
+          0.8976
+        ],
+        "top_y": 1.9536
+      },
+      "used_ramps": [
+        "wood_drift",
+        "wood_dark",
+        "terracotta_pot",
+        "foliage_meadow",
+        "foliage_flower",
+        "foliage_pine"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "in_rug_parlor_large": {
+      "id": "in_rug_parlor_large",
+      "label": "暖粉镶边大地毯",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -3.2016,
+          0.0,
+          -2.13
+        ],
+        "max": [
+          3.2016,
+          0.075,
+          2.13
+        ],
+        "size": [
+          6.4032,
+          0.075,
+          4.26
+        ],
+        "top_y": 0.075
+      },
+      "used_ramps": [
+        "fabric_cream",
+        "fabric_coral",
+        "wall_butter",
+        "fabric_teal"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "ocean_navy": {
+          "fabric_coral": "fabric_navy",
+          "wall_butter": "wall_sky"
+        },
+        "ochre_gold": {
+          "fabric_coral": "fabric_ochre",
+          "fabric_teal": "roof_moss_green"
+        }
+      }
+    },
+    "in_rug_sage_large": {
+      "id": "in_rug_sage_large",
+      "label": "鼠尾草绿大地毯",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.7472,
+          0.0,
+          -1.82
+        ],
+        "max": [
+          2.7472,
+          0.075,
+          1.82
+        ],
+        "size": [
+          5.4944,
+          0.075,
+          3.64
+        ],
+        "top_y": 0.075
+      },
+      "used_ramps": [
+        "fabric_cream",
+        "roof_moss_green",
+        "fabric_teal"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "lavender": {
+          "roof_moss_green": "roof_lavender",
+          "fabric_teal": "wall_lavender"
+        },
+        "coral_warm": {
+          "roof_moss_green": "fabric_coral",
+          "fabric_teal": "fabric_ochre"
+        }
+      }
+    },
+    "in_sofa_plush": {
+      "id": "in_sofa_plush",
+      "label": "三人软包大沙发",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.9857,
+          0.0,
+          -0.77
+        ],
+        "max": [
+          1.9857,
+          1.7136,
+          0.77
+        ],
+        "size": [
+          3.9714,
+          1.7136,
+          1.54
+        ],
+        "top_y": 1.7136
+      },
+      "used_ramps": [
+        "wood_dark",
+        "fabric_teal",
+        "wood_oak",
+        "fabric_ochre",
+        "fabric_cream"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "seat",
+          "offset": [
+            -0.962,
+            0.691,
+            0.154
+          ],
+          "facing_deg": 0.0
+        },
+        {
+          "type": "seat",
+          "offset": [
+            0.962,
+            0.691,
+            0.154
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "coral": {
+          "fabric_teal": "fabric_coral"
+        },
+        "cream": {
+          "fabric_teal": "fabric_cream"
+        },
+        "ochre": {
+          "fabric_teal": "fabric_ochre"
+        },
+        "navy": {
+          "fabric_teal": "fabric_navy"
+        }
+      }
+    },
+    "in_stove_castiron": {
+      "id": "in_stove_castiron",
+      "label": "铸铁柴火料理灶",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.0074,
+          0.0,
+          -0.6624
+        ],
+        "max": [
+          1.0074,
+          5.159,
+          0.8073
+        ],
+        "size": [
+          2.0148,
+          5.159,
+          1.4697
+        ],
+        "top_y": 5.159
+      },
+      "used_ramps": [
+        "iron_dark",
+        "brass_gold",
+        "window_night"
+      ],
+      "lights": [
+        {
+          "mode": "always",
+          "color": "#FFAE42",
+          "energy": 0.72,
+          "range": 4.2,
+          "offset": [
+            0.0,
+            1.139,
+            1.587
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "in_vanity_mirror_desk": {
+      "id": "in_vanity_mirror_desk",
+      "label": "三折镜面梳妆台",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.08,
+          0.0,
+          -0.49
+        ],
+        "max": [
+          1.08,
+          2.59,
+          0.5083
+        ],
+        "size": [
+          2.16,
+          2.59,
+          0.9983
+        ],
+        "top_y": 2.59
+      },
+      "used_ramps": [
+        "wall_cream",
+        "wood_oak",
+        "brass_gold",
+        "window_day",
+        "roof_lavender",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "work",
+          "offset": [
+            0.0,
+            0.0,
+            0.95
+          ],
+          "facing_deg": 180.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "walnut_gold": {
+          "wall_cream": "wood_dark",
+          "wood_oak": "wood_cedar"
+        },
+        "lavender_blush": {
+          "wall_cream": "wall_lavender",
+          "wood_oak": "wall_blush"
+        }
+      }
+    },
+    "in_wall_shelf_dishes": {
+      "id": "in_wall_shelf_dishes",
+      "label": "双层挂墙碗碟架",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.6632,
+          -0.1608,
+          -0.0
+        ],
+        "max": [
+          1.6632,
+          1.3132,
+          0.4891
+        ],
+        "size": [
+          3.3264,
+          1.474,
+          0.4891
+        ],
+        "top_y": 1.3132
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark",
+        "fabric_cream",
+        "terracotta_pot",
+        "fabric_teal",
+        "brass_gold",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "white_shelf": {
+          "wood_oak": "wall_cream"
+        }
+      }
+    },
+    "in_wardrobe_armoire": {
+      "id": "in_wardrobe_armoire",
+      "label": "雕花穿衣镜衣橱",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.31,
+          0.0,
+          -0.56
+        ],
+        "max": [
+          1.31,
+          4.23,
+          0.63
+        ],
+        "size": [
+          2.62,
+          4.23,
+          1.19
+        ],
+        "top_y": 4.23
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak",
+        "wood_cedar",
+        "brass_gold",
+        "window_day"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "walnut_classic": {
+          "wood_oak": "wood_dark"
+        },
+        "cream_french": {
+          "wood_oak": "wall_cream",
+          "wood_cedar": "wall_lavender"
+        },
+        "sage_cottage": {
+          "wood_oak": "wall_sage",
+          "wood_cedar": "roof_moss_green"
+        }
+      }
+    },
+    "in_window_curtains_large": {
+      "id": "in_window_curtains_large",
+      "label": "垂帘采光大窗",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "sky",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.7577,
+          -1.5048,
+          -0.0264
+        ],
+        "max": [
+          1.7577,
+          1.641,
+          0.5808
+        ],
+        "size": [
+          3.5154,
+          3.1458,
+          0.6072
+        ],
+        "top_y": 1.641
+      },
+      "used_ramps": [
+        "wood_dark",
+        "window_day",
+        "wood_oak",
+        "brass_gold",
+        "fabric_cream",
+        "fabric_coral",
+        "terracotta_pot",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "teal_curtain": {
+          "fabric_cream": "wall_sky",
+          "fabric_coral": "fabric_teal"
+        },
+        "sage_curtain": {
+          "fabric_cream": "wall_sage",
+          "fabric_coral": "roof_moss_green"
+        }
+      }
+    },
+    "in_window_daybed_bench": {
+      "id": "in_window_daybed_bench",
+      "label": "窗边美人靠长榻",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.62,
+          0.0,
+          -0.63
+        ],
+        "max": [
+          1.62,
+          1.2,
+          0.69
+        ],
+        "size": [
+          3.24,
+          1.2,
+          1.32
+        ],
+        "top_y": 1.2
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wall_cream",
+        "brass_gold",
+        "wall_lavender",
+        "roof_lavender",
+        "fabric_cream"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "seat",
+          "offset": [
+            -0.82,
+            0.71,
+            0.1
+          ],
+          "facing_deg": 0.0
+        },
+        {
+          "type": "seat",
+          "offset": [
+            0.82,
+            0.71,
+            0.1
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "sage_linen": {
+          "wall_lavender": "wall_sage",
+          "roof_lavender": "roof_moss_green"
+        },
+        "coral_ochre": {
+          "wall_lavender": "wall_blush",
+          "roof_lavender": "fabric_coral"
+        },
+        "navy_sky": {
+          "wall_lavender": "wall_sky",
+          "roof_lavender": "fabric_navy"
+        }
+      }
+    },
+    "in_wooden_trunk": {
+      "id": "in_wooden_trunk",
+      "label": "黄铜扣储物木箱",
+      "category": "indoor_furniture",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.0366,
+          0.0,
+          -0.5538
+        ],
+        "max": [
+          1.0366,
+          1.0074,
+          0.5538
+        ],
+        "size": [
+          2.0732,
+          1.0074,
+          1.1076
+        ],
+        "top_y": 1.0074
+      },
+      "used_ramps": [
+        "wood_cedar",
+        "wood_dark",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "navy_trunk": {
+          "wood_cedar": "fabric_navy"
+        },
+        "teal_trunk": {
+          "wood_cedar": "fabric_teal"
+        }
+      }
+    },
+    "in_writing_desk": {
+      "id": "in_writing_desk",
+      "label": "银行家灯写字台",
+      "category": "kitchen_study",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.456,
+          0.0,
+          -0.6958
+        ],
+        "max": [
+          1.456,
+          2.0264,
+          0.7381
+        ],
+        "size": [
+          2.912,
+          2.0264,
+          1.4339
+        ],
+        "top_y": 2.0264
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark",
+        "wood_cedar",
+        "brass_gold",
+        "fabric_cream",
+        "fabric_navy",
+        "window_night"
+      ],
+      "lights": [
+        {
+          "mode": "always",
+          "color": "#FFAE42",
+          "energy": 0.65,
+          "range": 4.0,
+          "offset": [
+            -0.924,
+            1.836,
+            -0.199
+          ]
+        }
+      ],
+      "sockets": [
+        {
+          "type": "work",
+          "offset": [
+            -0.28,
+            0.0,
+            1.164
+          ],
+          "facing_deg": 180.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "walnut": {
+          "wood_oak": "wood_cedar"
+        },
+        "sage_desk": {
+          "wood_dark": "roof_moss_green"
+        }
+      }
+    },
+    "lantern_pole_wood": {
+      "id": "lantern_pole_wood",
+      "label": "悬臂溪畔路灯",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.25,
+          0.0,
+          -0.25
+        ],
+        "max": [
+          1.0478,
+          3.38,
+          0.25
+        ],
+        "size": [
+          1.2978,
+          3.38,
+          0.5
+        ],
+        "top_y": 3.38
+      },
+      "used_ramps": [
+        "stone_field",
+        "stone_warm",
+        "wood_dark",
+        "brass_gold",
+        "wood_oak",
+        "iron_dark",
+        "window_night"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 1.95,
+          "range": 6.4,
+          "offset": [
+            0.82,
+            2.5,
+            0.0
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "lantern_wall_iron": {
+      "id": "lantern_wall_iron",
+      "label": "铁艺挂墙壁灯",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.1905,
+          -0.34,
+          -0.0
+        ],
+        "max": [
+          0.1905,
+          0.35,
+          0.58
+        ],
+        "size": [
+          0.381,
+          0.69,
+          0.58
+        ],
+        "top_y": 0.35
+      },
+      "used_ramps": [
+        "iron_dark",
+        "window_night"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 1.85,
+          "range": 5.8,
+          "offset": [
+            0.0,
+            0.15,
+            0.65
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "outdoor_cafe_bistro_set": {
+      "id": "outdoor_cafe_bistro_set",
+      "label": "露天阳伞圆桌组",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.1803,
+          -0.0517,
+          -1.1803
+        ],
+        "max": [
+          1.1803,
+          3.3,
+          1.1803
+        ],
+        "size": [
+          2.3606,
+          3.3517,
+          2.3606
+        ],
+        "top_y": 3.3
+      },
+      "used_ramps": [
+        "iron_dark",
+        "wood_dark",
+        "fabric_cream",
+        "brass_gold",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "lavender_parasol": {
+          "fabric_coral": "roof_lavender"
+        },
+        "teal_parasol": {
+          "fabric_coral": "fabric_teal"
+        },
+        "navy_parasol": {
+          "fabric_coral": "fabric_navy"
+        }
+      }
+    },
+    "porch_awning_2m": {
+      "id": "porch_awning_2m",
+      "label": "木柱门廊雨棚",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.3338,
+          -0.3996,
+          -0.0365
+        ],
+        "max": [
+          1.3338,
+          3.3359,
+          1.2671
+        ],
+        "size": [
+          2.6676,
+          3.7355,
+          1.3036
+        ],
+        "top_y": 3.3359
+      },
+      "used_ramps": [
+        "roof_terracotta",
+        "roof_berry_red",
+        "wood_dark",
+        "wood_oak",
+        "stone_warm"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "slate_blue": {
+          "roof_terracotta": "roof_slate_blue"
+        },
+        "moss_green": {
+          "roof_terracotta": "roof_moss_green"
+        }
+      }
+    },
+    "prop_book_stack": {
+      "id": "prop_book_stack",
+      "label": "错落精装书叠",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.2937,
+          0.0,
+          -0.2309
+        ],
+        "max": [
+          0.2937,
+          0.3618,
+          0.2347
+        ],
+        "size": [
+          0.5874,
+          0.3618,
+          0.4656
+        ],
+        "top_y": 0.3618
+      },
+      "used_ramps": [
+        "fabric_navy",
+        "fabric_coral",
+        "fabric_ochre"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "pastel": {
+          "fabric_navy": "wall_lavender",
+          "fabric_coral": "wall_blush",
+          "fabric_ochre": "wall_sage"
+        }
+      }
+    },
+    "prop_bread_basket": {
+      "id": "prop_bread_basket",
+      "label": "欧包果酱竹篮",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.3216,
+          0.0,
+          -0.2412
+        ],
+        "max": [
+          0.3216,
+          0.4489,
+          0.2412
+        ],
+        "size": [
+          0.6432,
+          0.4489,
+          0.4824
+        ],
+        "top_y": 0.4489
+      },
+      "used_ramps": [
+        "wood_cedar",
+        "roof_honey_thatch",
+        "roof_berry_red",
+        "fabric_cream"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "blueberry": {
+          "roof_berry_red": "fabric_navy"
+        }
+      }
+    },
+    "prop_clothesline": {
+      "id": "prop_clothesline",
+      "label": "微风晾衣木架",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.6226,
+          0.0,
+          -0.2196
+        ],
+        "max": [
+          1.6226,
+          2.4552,
+          0.2196
+        ],
+        "size": [
+          3.2452,
+          2.4552,
+          0.4392
+        ],
+        "top_y": 2.4552
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak",
+        "wood_drift",
+        "fabric_cream",
+        "wall_sky",
+        "wall_blush"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "prop_espresso_cake_stand": {
+      "id": "prop_espresso_cake_stand",
+      "label": "双层蛋糕手冲组",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.3883,
+          0.0,
+          -0.24
+        ],
+        "max": [
+          0.4,
+          0.44,
+          0.24
+        ],
+        "size": [
+          0.7883,
+          0.44,
+          0.48
+        ],
+        "top_y": 0.44
+      },
+      "used_ramps": [
+        "fabric_cream",
+        "brass_gold",
+        "fabric_coral",
+        "roof_honey_thatch",
+        "roof_lavender",
+        "roof_berry_red",
+        "wood_dark"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "matcha_tea": {
+          "fabric_coral": "roof_moss_green",
+          "roof_lavender": "wall_sage"
+        },
+        "navy_gold": {
+          "fabric_cream": "wall_sky",
+          "fabric_coral": "fabric_navy"
+        }
+      }
+    },
+    "prop_flowerpots": {
+      "id": "prop_flowerpots",
+      "label": "三联陶土花盆",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.7083,
+          0.0,
+          -0.6316
+        ],
+        "max": [
+          0.5945,
+          0.9113,
+          0.3767
+        ],
+        "size": [
+          1.3028,
+          0.9113,
+          1.0083
+        ],
+        "top_y": 0.9113
+      },
+      "used_ramps": [
+        "terracotta_pot",
+        "foliage_meadow",
+        "foliage_flower"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "prop_garden_bench": {
+      "id": "prop_garden_bench",
+      "label": "花园长木椅",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.3916,
+          0.0,
+          -0.51
+        ],
+        "max": [
+          1.3916,
+          1.541,
+          0.51
+        ],
+        "size": [
+          2.7832,
+          1.541,
+          1.02
+        ],
+        "top_y": 1.541
+      },
+      "used_ramps": [
+        "wood_oak",
+        "iron_dark",
+        "wood_cedar"
+      ],
+      "lights": [],
+      "sockets": [
+        {
+          "type": "seat",
+          "offset": [
+            0.0,
+            0.777,
+            0.075
+          ],
+          "facing_deg": 0.0
+        }
+      ],
+      "variants": {
+        "default": {},
+        "sage_bench": {
+          "wood_oak": "wall_sage"
+        }
+      }
+    },
+    "prop_mailbox": {
+      "id": "prop_mailbox",
+      "label": "红旗木桩信箱",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.324,
+          0.0,
+          -0.408
+        ],
+        "max": [
+          0.384,
+          2.16,
+          0.528
+        ],
+        "size": [
+          0.708,
+          2.16,
+          0.936
+        ],
+        "top_y": 2.16
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak",
+        "wood_cedar",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "prop_potted_herb": {
+      "id": "prop_potted_herb",
+      "label": "窗台红陶小盆栽",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.2278,
+          0.0,
+          -0.2278
+        ],
+        "max": [
+          0.2278,
+          0.7102,
+          0.2278
+        ],
+        "size": [
+          0.4556,
+          0.7102,
+          0.4556
+        ],
+        "top_y": 0.7102
+      },
+      "used_ramps": [
+        "terracotta_pot",
+        "foliage_meadow",
+        "foliage_flower"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "cream_pot": {
+          "terracotta_pot": "fabric_cream"
+        },
+        "teal_pot": {
+          "terracotta_pot": "fabric_teal"
+        }
+      }
+    },
+    "prop_table_lamp": {
+      "id": "prop_table_lamp",
+      "label": "黄铜桌面小台灯",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.2448,
+          0.0,
+          -0.2448
+        ],
+        "max": [
+          0.2448,
+          0.7752,
+          0.2448
+        ],
+        "size": [
+          0.4896,
+          0.7752,
+          0.4896
+        ],
+        "top_y": 0.7752
+      },
+      "used_ramps": [
+        "wood_dark",
+        "brass_gold",
+        "window_night"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 0.95,
+          "range": 3.8,
+          "offset": [
+            0.0,
+            0.571,
+            0.204
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "iron_lamp": {
+          "brass_gold": "iron_dark"
+        },
+        "coral_lamp": {
+          "brass_gold": "fabric_coral"
+        }
+      }
+    },
+    "prop_tea_table": {
+      "id": "prop_tea_table",
+      "label": "户外茶点木桌",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.9636,
+          0.0,
+          -0.7102
+        ],
+        "max": [
+          0.9636,
+          1.7176,
+          0.7102
+        ],
+        "size": [
+          1.9272,
+          1.7176,
+          1.4204
+        ],
+        "top_y": 1.7176
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark",
+        "brass_gold",
+        "fabric_cream"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "prop_teapot_cups": {
+      "id": "prop_teapot_cups",
+      "label": "木盘茶壶双杯",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.3618,
+          0.0,
+          -0.2546
+        ],
+        "max": [
+          0.3618,
+          0.4556,
+          0.2546
+        ],
+        "size": [
+          0.7236,
+          0.4556,
+          0.5092
+        ],
+        "top_y": 0.4556
+      },
+      "used_ramps": [
+        "wood_dark",
+        "fabric_teal",
+        "brass_gold",
+        "fabric_cream"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "coral_pot": {
+          "fabric_teal": "fabric_coral"
+        },
+        "cream_pot": {
+          "fabric_teal": "fabric_cream"
+        },
+        "ochre_pot": {
+          "fabric_teal": "fabric_ochre"
+        }
+      }
+    },
+    "roof_dormer_gable": {
+      "id": "roof_dormer_gable",
+      "label": "屋顶阁楼老虎窗",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.8941,
+          -0.08,
+          -0.87
+        ],
+        "max": [
+          0.8941,
+          1.96,
+          0.84
+        ],
+        "size": [
+          1.7882,
+          2.04,
+          1.71
+        ],
+        "top_y": 1.96
+      },
+      "used_ramps": [
+        "wall_cream",
+        "wood_dark",
+        "window_night",
+        "wood_oak",
+        "stone_warm",
+        "roof_terracotta",
+        "roof_berry_red",
+        "brass_gold"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 0.92,
+          "range": 4.8,
+          "offset": [
+            0.0,
+            0.65,
+            0.86
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "slate_blue": {
+          "roof_terracotta": "roof_slate_blue",
+          "roof_berry_red": "stone_slate"
+        },
+        "lavender": {
+          "roof_terracotta": "roof_lavender",
+          "roof_berry_red": "wall_lavender"
+        },
+        "moss_green": {
+          "roof_terracotta": "roof_moss_green",
+          "roof_berry_red": "foliage_pine"
+        }
+      }
+    },
+    "roof_gable_terracotta_4m": {
+      "id": "roof_gable_terracotta_4m",
+      "label": "红陶双坡屋顶",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.36,
+          -0.07,
+          -1.9
+        ],
+        "max": [
+          2.36,
+          2.39,
+          1.9
+        ],
+        "size": [
+          4.72,
+          2.46,
+          3.8
+        ],
+        "top_y": 2.39
+      },
+      "used_ramps": [
+        "wall_cream",
+        "roof_terracotta",
+        "roof_berry_red",
+        "wood_oak"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "slate_blue": {
+          "roof_terracotta": "roof_slate_blue"
+        },
+        "moss_green": {
+          "roof_terracotta": "roof_moss_green"
+        },
+        "honey_thatch": {
+          "roof_terracotta": "roof_honey_thatch"
+        }
+      }
+    },
+    "roof_shed_slate_3m": {
+      "id": "roof_shed_slate_3m",
+      "label": "石板单坡屋顶",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.1,
+          0.0,
+          -1.7214
+        ],
+        "max": [
+          2.1,
+          1.7392,
+          1.84
+        ],
+        "size": [
+          4.2,
+          1.7392,
+          3.5614
+        ],
+        "top_y": 1.7392
+      },
+      "used_ramps": [
+        "wall_cream",
+        "roof_slate_blue",
+        "roof_moss_green",
+        "wood_dark"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "terracotta": {
+          "roof_slate_blue": "roof_terracotta",
+          "roof_moss_green": "roof_berry_red"
+        }
+      }
+    },
+    "roof_weathervane_spire": {
+      "id": "roof_weathervane_spire",
+      "label": "黄铜风向标尖塔",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.46,
+          -0.06,
+          -0.46
+        ],
+        "max": [
+          0.46,
+          1.99,
+          0.46
+        ],
+        "size": [
+          0.92,
+          2.05,
+          0.92
+        ],
+        "top_y": 1.99
+      },
+      "used_ramps": [
+        "roof_slate_blue",
+        "brass_gold",
+        "iron_dark",
+        "roof_berry_red"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "verdigris_teal": {
+          "roof_slate_blue": "fabric_teal"
+        },
+        "terracotta_cupola": {
+          "roof_slate_blue": "roof_terracotta"
+        }
+      }
+    },
+    "room_shell_parlor_13x8m": {
+      "id": "room_shell_parlor_13x8m",
+      "label": "预设壳·客厅13x8",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "aabb": {
+        "min": [
+          -6.9,
+          -0.45,
+          -4.48
+        ],
+        "max": [
+          6.9,
+          4.75,
+          5.075
+        ],
+        "size": [
+          13.8,
+          5.2,
+          9.555
+        ],
+        "top_y": 4.75
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak",
+        "wood_cedar",
+        "wall_cream",
+        "fabric_ochre",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "room_shell_study_11x7m": {
+      "id": "room_shell_study_11x7m",
+      "label": "预设壳·书房11x7",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "aabb": {
+        "min": [
+          -6.0,
+          -0.45,
+          -4.18
+        ],
+        "max": [
+          6.0,
+          4.6,
+          4.775
+        ],
+        "size": [
+          12.0,
+          5.05,
+          8.955
+        ],
+        "top_y": 4.6
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_drift",
+        "wood_oak",
+        "wall_cream",
+        "fabric_teal",
+        "fabric_ochre",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "stone_curb_4m": {
+      "id": "stone_curb_4m",
+      "label": "石砌地基4m",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.16,
+          -0.195,
+          -1.62
+        ],
+        "max": [
+          2.16,
+          0.755,
+          1.7
+        ],
+        "size": [
+          4.32,
+          0.95,
+          3.32
+        ],
+        "top_y": 0.755
+      },
+      "used_ramps": [
+        "stone_field",
+        "stone_warm"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "slate": {
+          "stone_field": "stone_slate",
+          "stone_warm": "stone_field"
+        }
+      }
+    },
+    "stone_path_slab_2m": {
+      "id": "stone_path_slab_2m",
+      "label": "青石汀步地砖",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.88,
+          0.0,
+          -0.59
+        ],
+        "max": [
+          0.82,
+          0.08,
+          0.54
+        ],
+        "size": [
+          1.7,
+          0.08,
+          1.13
+        ],
+        "top_y": 0.08
+      },
+      "used_ramps": [
+        "stone_warm",
+        "stone_field"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "slate": {
+          "stone_warm": "stone_slate",
+          "stone_field": "stone_slate"
+        }
+      }
+    },
+    "stone_steps_2m": {
+      "id": "stone_steps_2m",
+      "label": "高台青石台阶",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.36,
+          -0.05,
+          -0.975
+        ],
+        "max": [
+          1.36,
+          1.27,
+          1.275
+        ],
+        "size": [
+          2.72,
+          1.32,
+          2.25
+        ],
+        "top_y": 1.27
+      },
+      "used_ramps": [
+        "stone_warm",
+        "stone_field"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "street_cobble_plaza_3m": {
+      "id": "street_cobble_plaza_3m",
+      "label": "街区石板路3m",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.5,
+          0.0,
+          -1.13
+        ],
+        "max": [
+          1.5,
+          0.09,
+          1.13
+        ],
+        "size": [
+          3.0,
+          0.09,
+          2.26
+        ],
+        "top_y": 0.09
+      },
+      "used_ramps": [
+        "stone_field",
+        "stone_warm"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "slate_street": {
+          "stone_warm": "stone_slate"
+        },
+        "terracotta_brick": {
+          "stone_warm": "terracotta_pot",
+          "stone_field": "stone_warm"
+        }
+      }
+    },
+    "terrace_ledge_4m": {
+      "id": "terrace_ledge_4m",
+      "label": "野石高台护坡",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.04,
+          -0.095,
+          -1.995
+        ],
+        "max": [
+          2.04,
+          1.41,
+          0.79
+        ],
+        "size": [
+          4.08,
+          1.505,
+          2.785
+        ],
+        "top_y": 1.41
+      },
+      "used_ramps": [
+        "stone_field",
+        "foliage_meadow",
+        "stone_warm",
+        "roof_moss_green"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "autumn_ledge": {
+          "foliage_meadow": "roof_honey_thatch"
+        }
+      }
+    },
+    "terrain_cliff_rock_3m": {
+      "id": "terrain_cliff_rock_3m",
+      "label": "青苔岩崖地块3m",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.8151,
+          -0.0852,
+          -0.9398
+        ],
+        "max": [
+          1.8647,
+          1.5994,
+          0.9559
+        ],
+        "size": [
+          3.6798,
+          1.6846,
+          1.8957
+        ],
+        "top_y": 1.5994
+      },
+      "used_ramps": [
+        "stone_field",
+        "stone_warm",
+        "stone_slate",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "warm_sandstone": {
+          "stone_field": "stone_warm",
+          "stone_slate": "wood_cedar"
+        }
+      }
+    },
+    "terrain_dirt_path_2m": {
+      "id": "terrain_dirt_path_2m",
+      "label": "暖土乡间花径",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": true,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.0636,
+          -0.02,
+          -1.08
+        ],
+        "max": [
+          1.0636,
+          0.06,
+          1.0149
+        ],
+        "size": [
+          2.1272,
+          0.08,
+          2.0949
+        ],
+        "top_y": 0.06
+      },
+      "used_ramps": [
+        "wood_drift",
+        "stone_warm",
+        "stone_field"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "terrain_mound_grass_4m": {
+      "id": "terrain_mound_grass_4m",
+      "label": "高差缓坡草丘4m",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.1248,
+          -0.15,
+          -2.15
+        ],
+        "max": [
+          2.0448,
+          0.8,
+          2.15
+        ],
+        "size": [
+          4.1696,
+          0.95,
+          4.3
+        ],
+        "top_y": 0.8
+      },
+      "used_ramps": [
+        "wood_cedar",
+        "foliage_meadow",
+        "stone_field"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "autumn_mound": {
+          "foliage_meadow": "fabric_ochre"
+        },
+        "moss_mound": {
+          "foliage_meadow": "foliage_pine"
+        }
+      }
+    },
+    "terrain_pond_water_4m": {
+      "id": "terrain_pond_water_4m",
+      "label": "睡莲鹅卵石水塘",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.9984,
+          -0.04,
+          -1.92
+        ],
+        "max": [
+          2.0126,
+          0.3796,
+          1.92
+        ],
+        "size": [
+          4.011,
+          0.4196,
+          3.84
+        ],
+        "top_y": 0.3796
+      },
+      "used_ramps": [
+        "stone_field",
+        "sky_water",
+        "stone_warm",
+        "roof_moss_green",
+        "foliage_meadow",
+        "foliage_flower"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "tree_apple_lowpoly": {
+      "id": "tree_apple_lowpoly",
+      "label": "红果苹果树",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.6546,
+          -0.0081,
+          -1.1946
+        ],
+        "max": [
+          1.5636,
+          4.4047,
+          1.2719
+        ],
+        "size": [
+          3.2182,
+          4.4128,
+          2.4665
+        ],
+        "top_y": 4.4047
+      },
+      "used_ramps": [
+        "wood_cedar",
+        "foliage_meadow",
+        "foliage_pine",
+        "roof_berry_red"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "golden_pear": {
+          "roof_berry_red": "fabric_ochre"
+        }
+      }
+    },
+    "tree_birch_lowpoly": {
+      "id": "tree_birch_lowpoly",
+      "label": "双干银白桦树",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.5948,
+          -0.0242,
+          -0.9103
+        ],
+        "max": [
+          1.449,
+          4.9456,
+          1.0237
+        ],
+        "size": [
+          3.0438,
+          4.9698,
+          1.934
+        ],
+        "top_y": 4.9456
+      },
+      "used_ramps": [
+        "wall_cream",
+        "wood_dark",
+        "foliage_meadow",
+        "foliage_pine"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "autumn_birch": {
+          "foliage_meadow": "fabric_ochre",
+          "foliage_pine": "roof_honey_thatch"
+        },
+        "blush_birch": {
+          "foliage_meadow": "wall_blush",
+          "foliage_pine": "fabric_coral"
+        }
+      }
+    },
+    "tree_oak_lowpoly": {
+      "id": "tree_oak_lowpoly",
+      "label": "云簇大橡树",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.2141,
+          -0.1277,
+          -1.48
+        ],
+        "max": [
+          2.1674,
+          5.0862,
+          1.4973
+        ],
+        "size": [
+          4.3815,
+          5.2139,
+          2.9773
+        ],
+        "top_y": 5.0862
+      },
+      "used_ramps": [
+        "wood_dark",
+        "foliage_meadow",
+        "foliage_pine"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "autumn_gold": {
+          "foliage_meadow": "fabric_ochre",
+          "foliage_pine": "roof_terracotta"
+        },
+        "spring_blossom": {
+          "foliage_meadow": "wall_blush",
+          "foliage_pine": "fabric_coral"
+        }
+      }
+    },
+    "tree_pine_lowpoly": {
+      "id": "tree_pine_lowpoly",
+      "label": "层叠云杉松树",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.4265,
+          0.0,
+          -1.472
+        ],
+        "max": [
+          1.4907,
+          5.3,
+          1.472
+        ],
+        "size": [
+          2.9172,
+          5.3,
+          2.944
+        ],
+        "top_y": 5.3
+      },
+      "used_ramps": [
+        "wood_dark",
+        "foliage_pine"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "mist_teal": {
+          "foliage_pine": "fabric_teal"
+        }
+      }
+    },
+    "wall_balcony_wood_2m": {
+      "id": "wall_balcony_wood_2m",
+      "label": "二层花箱木阳台",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.16,
+          -0.384,
+          -0.0153
+        ],
+        "max": [
+          1.16,
+          1.15,
+          1.11
+        ],
+        "size": [
+          2.32,
+          1.534,
+          1.1253
+        ],
+        "top_y": 1.15
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark",
+        "terracotta_pot",
+        "foliage_meadow",
+        "foliage_flower"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "dark_walnut": {
+          "wood_oak": "wood_dark"
+        },
+        "sage_rail": {
+          "wood_oak": "wall_sage"
+        }
+      }
+    },
+    "wall_banner_tapestry": {
+      "id": "wall_banner_tapestry",
+      "label": "几何编织挂毯",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.6432,
+          -0.6566,
+          0.0134
+        ],
+        "max": [
+          0.6432,
+          0.8174,
+          0.1876
+        ],
+        "size": [
+          1.2864,
+          1.474,
+          0.1742
+        ],
+        "top_y": 0.8174
+      },
+      "used_ramps": [
+        "wood_dark",
+        "fabric_cream",
+        "fabric_teal",
+        "fabric_ochre"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "coral_gold": {
+          "fabric_teal": "fabric_coral"
+        },
+        "lavender": {
+          "fabric_teal": "roof_lavender"
+        }
+      }
+    },
+    "wall_clock_pendulum": {
+      "id": "wall_clock_pendulum",
+      "label": "古典挂墙摆钟",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.3618,
+          -0.6164,
+          -0.0
+        ],
+        "max": [
+          0.3618,
+          0.6968,
+          0.2814
+        ],
+        "size": [
+          0.7236,
+          1.3132,
+          0.2814
+        ],
+        "top_y": 0.6968
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak",
+        "fabric_cream",
+        "iron_dark",
+        "outline",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "oak_light": {
+          "wood_dark": "wood_oak"
+        },
+        "sage_clock": {
+          "wood_dark": "roof_moss_green"
+        }
+      }
+    },
+    "wall_coat_rack": {
+      "id": "wall_coat_rack",
+      "label": "衣帽围巾挂架",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.9112,
+          -0.6834,
+          -0.0
+        ],
+        "max": [
+          0.9112,
+          0.4958,
+          0.402
+        ],
+        "size": [
+          1.8224,
+          1.1792,
+          0.402
+        ],
+        "top_y": 0.4958
+      },
+      "used_ramps": [
+        "wood_oak",
+        "brass_gold",
+        "fabric_coral",
+        "roof_honey_thatch",
+        "fabric_teal"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "teal_scarf": {
+          "fabric_coral": "fabric_teal"
+        },
+        "ochre_scarf": {
+          "fabric_coral": "fabric_ochre"
+        }
+      }
+    },
+    "wall_flower_trellis_tall": {
+      "id": "wall_flower_trellis_tall",
+      "label": "贴墙菱格攀花架",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.7643,
+          -1.13,
+          -0.0205
+        ],
+        "max": [
+          0.7643,
+          1.245,
+          0.35
+        ],
+        "size": [
+          1.5286,
+          2.375,
+          0.3705
+        ],
+        "top_y": 1.245
+      },
+      "used_ramps": [
+        "terracotta_pot",
+        "wood_dark",
+        "wood_cedar",
+        "foliage_meadow",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "lavender_clematis": {
+          "fabric_coral": "roof_lavender"
+        },
+        "golden_bloom": {
+          "fabric_coral": "fabric_ochre"
+        }
+      }
+    },
+    "wall_painting_landscape": {
+      "id": "wall_painting_landscape",
+      "label": "田园风景挂画",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.7906,
+          -0.5762,
+          -0.0
+        ],
+        "max": [
+          0.7906,
+          0.5762,
+          0.1977
+        ],
+        "size": [
+          1.5812,
+          1.1524,
+          0.1977
+        ],
+        "top_y": 0.5762
+      },
+      "used_ramps": [
+        "wood_dark",
+        "sky_water",
+        "foliage_meadow",
+        "foliage_pine",
+        "wall_butter"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "sunset": {
+          "sky_water": "fabric_coral",
+          "foliage_meadow": "fabric_ochre"
+        },
+        "lavender_hills": {
+          "sky_water": "wall_lavender",
+          "foliage_meadow": "roof_lavender"
+        }
+      }
+    },
+    "wall_sconce_double_candle": {
+      "id": "wall_sconce_double_candle",
+      "label": "双臂黄铜壁烛台",
+      "category": "wall_surface_prop",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.36,
+          -0.23,
+          -0.0
+        ],
+        "max": [
+          0.36,
+          0.4283,
+          0.38
+        ],
+        "size": [
+          0.72,
+          0.6583,
+          0.38
+        ],
+        "top_y": 0.4283
+      },
+      "used_ramps": [
+        "brass_gold",
+        "fabric_cream",
+        "window_night"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 1.15,
+          "range": 4.8,
+          "offset": [
+            0.0,
+            0.22,
+            0.45
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "wrought_iron": {
+          "brass_gold": "iron_dark"
+        },
+        "rose_copper": {
+          "brass_gold": "terracotta_pot"
+        }
+      }
+    },
+    "wall_shop_signboard": {
+      "id": "wall_shop_signboard",
+      "label": "铁艺悬臂店招",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.08,
+          -0.31,
+          -0.01
+        ],
+        "max": [
+          0.08,
+          0.41,
+          0.94
+        ],
+        "size": [
+          0.16,
+          0.72,
+          0.95
+        ],
+        "top_y": 0.41
+      },
+      "used_ramps": [
+        "iron_dark",
+        "brass_gold",
+        "wood_dark",
+        "wall_butter",
+        "roof_terracotta"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "tea_house": {
+          "wall_butter": "wall_sage",
+          "roof_terracotta": "fabric_teal"
+        },
+        "apothecary": {
+          "wall_butter": "fabric_cream",
+          "roof_terracotta": "roof_moss_green"
+        },
+        "berry_inn": {
+          "wall_butter": "wall_blush",
+          "roof_terracotta": "roof_berry_red"
+        }
+      }
+    },
+    "wall_timber_solid_4m": {
+      "id": "wall_timber_solid_4m",
+      "label": "半木筋主体墙",
+      "category": "outdoor_arch",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": true,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.07,
+          0.0,
+          -1.58
+        ],
+        "max": [
+          2.07,
+          3.56,
+          1.6
+        ],
+        "size": [
+          4.14,
+          3.56,
+          3.18
+        ],
+        "top_y": 3.56
+      },
+      "used_ramps": [
+        "wall_cream",
+        "wood_dark",
+        "wood_oak"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "sage": {
+          "wall_cream": "wall_sage"
+        },
+        "butter": {
+          "wall_cream": "wall_butter"
+        },
+        "blush": {
+          "wall_cream": "wall_blush"
+        }
+      }
+    },
+    "wall_wisteria_vine": {
+      "id": "wall_wisteria_vine",
+      "label": "爬墙紫藤花瀑",
+      "category": "terrain_flora",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.887,
+          -0.4994,
+          -0.0759
+        ],
+        "max": [
+          0.8794,
+          0.5354,
+          0.3162
+        ],
+        "size": [
+          1.7664,
+          1.0348,
+          0.3921
+        ],
+        "top_y": 0.5354
+      },
+      "used_ramps": [
+        "wood_dark",
+        "foliage_meadow",
+        "roof_lavender"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "climbing_rose": {
+          "roof_lavender": "fabric_coral"
+        },
+        "white_jasmine": {
+          "roof_lavender": "fabric_cream"
+        }
+      }
+    },
+    "window_arched_2f": {
+      "id": "window_arched_2f",
+      "label": "二层拱冠木窗",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.6,
+          -0.71,
+          -0.04
+        ],
+        "max": [
+          0.6,
+          0.85,
+          0.33
+        ],
+        "size": [
+          1.2,
+          1.56,
+          0.37
+        ],
+        "top_y": 0.85
+      },
+      "used_ramps": [
+        "wood_dark",
+        "stone_warm",
+        "window_night"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 0.82,
+          "range": 4.6,
+          "offset": [
+            0.0,
+            0.25,
+            0.75
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "oak_light": {
+          "wood_dark": "wood_oak"
+        },
+        "sage_trim": {
+          "wood_dark": "roof_moss_green"
+        }
+      }
+    },
+    "window_bay_oriel": {
+      "id": "window_bay_oriel",
+      "label": "三面凸肚飘窗",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.1572,
+          -1.0512,
+          -0.1369
+        ],
+        "max": [
+          1.1572,
+          1.28,
+          0.7517
+        ],
+        "size": [
+          2.3144,
+          2.3312,
+          0.8886
+        ],
+        "top_y": 1.28
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wood_oak",
+        "wall_cream",
+        "window_night",
+        "roof_slate_blue",
+        "brass_gold",
+        "foliage_meadow",
+        "foliage_flower"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 1.08,
+          "range": 5.2,
+          "offset": [
+            0.0,
+            0.15,
+            0.72
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "terracotta_roof": {
+          "roof_slate_blue": "roof_terracotta"
+        },
+        "lavender_roof": {
+          "roof_slate_blue": "roof_lavender",
+          "wall_cream": "wall_lavender"
+        },
+        "moss_roof": {
+          "roof_slate_blue": "roof_moss_green"
+        }
+      }
+    },
+    "window_round_rose": {
+      "id": "window_round_rose",
+      "label": "圆拱玫瑰花格窗",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.815,
+          -0.815,
+          -0.02
+        ],
+        "max": [
+          0.815,
+          0.815,
+          0.22
+        ],
+        "size": [
+          1.63,
+          1.63,
+          0.24
+        ],
+        "top_y": 0.815
+      },
+      "used_ramps": [
+        "wood_dark",
+        "stone_warm",
+        "stone_field",
+        "window_night",
+        "brass_gold"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 0.88,
+          "range": 4.6,
+          "offset": [
+            0.0,
+            0.05,
+            0.55
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "terracotta_ring": {
+          "stone_warm": "terracotta_pot"
+        },
+        "slate_ring": {
+          "stone_warm": "stone_slate",
+          "stone_field": "stone_slate"
+        }
+      }
+    },
+    "window_shutters_flowerbox": {
+      "id": "window_shutters_flowerbox",
+      "label": "百叶花箱外窗",
+      "category": "door_window_roof",
+      "source": "builtin_kit",
+      "mount": "wall",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.92,
+          -0.9125,
+          -0.04
+        ],
+        "max": [
+          0.92,
+          0.79,
+          0.4356
+        ],
+        "size": [
+          1.84,
+          1.7025,
+          0.4756
+        ],
+        "top_y": 0.79
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_dark",
+        "window_night",
+        "roof_moss_green",
+        "iron_dark",
+        "terracotta_pot",
+        "foliage_meadow",
+        "foliage_flower"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 1.05,
+          "range": 5.2,
+          "offset": [
+            0.0,
+            0.45,
+            0.85
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "blue_shutter": {
+          "roof_moss_green": "roof_slate_blue"
+        },
+        "coral_shutter": {
+          "roof_moss_green": "fabric_coral"
+        }
+      }
+    },
+    "wood_bridge_3m": {
+      "id": "wood_bridge_3m",
+      "label": "浅溪护栏木桥",
+      "category": "nature_yard",
+      "source": "builtin_kit",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -2.189,
+          -0.0976,
+          -1.3144
+        ],
+        "max": [
+          2.189,
+          1.7459,
+          1.3144
+        ],
+        "size": [
+          4.378,
+          1.8435,
+          2.6288
+        ],
+        "top_y": 1.7459
+      },
+      "used_ramps": [
+        "stone_field",
+        "wood_oak",
+        "wood_cedar",
+        "wood_dark",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      }
+    },
+    "ext_apothecary_cabinet": {
+      "id": "ext_apothecary_cabinet",
+      "label": "九斗百草手作柜(外部GLB)",
+      "category": "external_import",
+      "source": "external_raw:ext_apothecary_cabinet.glb",
+      "mount": "ground",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -1.3348,
+          0.0,
+          -0.5538
+        ],
+        "max": [
+          1.3348,
+          1.9738,
+          0.5538
+        ],
+        "size": [
+          2.6696,
+          1.9738,
+          1.1076
+        ],
+        "top_y": 1.9738
+      },
+      "used_ramps": [
+        "wood_dark",
+        "skin_tan",
+        "wood_cedar",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "alt_1_wood_oak": {
+          "wood_dark": "wood_oak"
+        },
+        "alt_2_stone_slate": {
+          "wood_dark": "stone_slate"
+        }
+      }
+    },
+    "ext_vintage_radio": {
+      "id": "ext_vintage_radio",
+      "label": "复古电子管收音机(外部GLB)",
+      "category": "external_import",
+      "source": "external_raw:ext_vintage_radio.glb",
+      "mount": "surface",
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "hidden_in_drawer": false,
+      "aabb": {
+        "min": [
+          -0.414,
+          0.0,
+          -0.2277
+        ],
+        "max": [
+          0.414,
+          0.5727,
+          0.2277
+        ],
+        "size": [
+          0.828,
+          0.5727,
+          0.4554
+        ],
+        "top_y": 0.5727
+      },
+      "used_ramps": [
+        "fabric_teal",
+        "wood_dark",
+        "wall_cream",
+        "fabric_ochre",
+        "window_night"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFBE55",
+          "energy": 0.45,
+          "range": 2.8,
+          "offset": [
+            0.16,
+            0.3,
+            0.32
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "alt_1_fabric_coral": {
+          "fabric_teal": "fabric_coral"
+        },
+        "alt_2_fabric_ochre": {
+          "fabric_teal": "fabric_ochre"
+        }
+      }
+    }
+  }
+}

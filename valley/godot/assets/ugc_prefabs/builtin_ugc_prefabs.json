@@ -1,0 +1,99 @@
+{
+  "schema_version": "mai_valley_v3_r15_ugc_prefabs",
+  "description": "SUMMERHOUSE 式复合场景预制印章库 (Composite Prefab Stamps)：支持将多件 .glb / 程序化 UGC 积木（含自由涂装 custom_remap、衍生种子 ugc_seed 与细分参数 ugc_params）甚至整栋带门窗挂件的参数化建筑打包为一键旋转盖章、单步原子撤销的 JSON 组合资产。",
+  "prefabs": [
+    {
+      "id": "prefab_outdoor_bistro_corner",
+      "label": "印章·阳伞下午茶座组",
+      "env": "outdoor",
+      "buildings": [],
+      "blocks": [
+        {"id": "outdoor_cafe_bistro_set", "offset": [0.0, 0.0, 0.0], "rot_y": 0.0, "custom_remap": {"fabric_coral": "roof_lavender"}},
+        {"id": "prop_espresso_cake_stand", "offset": [0.0, 1.17, 0.0], "rot_y": 15.0},
+        {"id": "in_chair_wood", "offset": [-1.32, 0.0, 0.06], "rot_y": 24.0, "variant": "cream"},
+        {"id": "in_chair_wood", "offset": [1.32, 0.0, 0.06], "rot_y": -26.0, "variant": "cream"},
+        {"id": "env_bush_hydrangea", "offset": [-1.85, 0.0, -1.05], "rot_y": 10.0, "variant": "lavender_hydrangea"},
+        {"id": "ugc_garden_birdbath", "offset": [1.92, 0.0, -0.88], "rot_y": 0.0, "ugc_seed": 102}
+      ]
+    },
+    {
+      "id": "prefab_wisteria_well_shrine",
+      "label": "印章·紫藤古井祈愿角",
+      "env": "outdoor",
+      "buildings": [],
+      "blocks": [
+        {"id": "arch_pergola_trellis_3m", "offset": [0.0, 0.0, -1.45], "rot_y": 0.0},
+        {"id": "bldg_stone_well_canopy", "offset": [0.0, 0.0, 0.95], "rot_y": -14.0},
+        {"id": "lantern_pole_wood", "offset": [2.05, 0.0, 0.25], "rot_y": 180.0},
+        {"id": "stone_path_slab_2m", "offset": [0.0, 0.0, -0.35], "rot_y": 0.0},
+        {"id": "env_bush_hydrangea", "offset": [-1.95, 0.0, 0.45], "rot_y": 25.0, "variant": "pink_hydrangea"},
+        {"id": "env_wildflower_patch", "offset": [1.55, 0.0, 1.45], "rot_y": 40.0, "variant": "lavender_field"}
+      ]
+    },
+    {
+      "id": "prefab_artisan_market_row",
+      "label": "印章·双联花艺烘焙市集",
+      "env": "outdoor",
+      "buildings": [],
+      "blocks": [
+        {"id": "ugc_market_stall", "offset": [-1.55, 0.0, 0.0], "rot_y": 4.0, "ugc_seed": 307, "ugc_params": {"width_m": 2.35, "goods_mode": "florist"}, "custom_remap": {"fabric_coral": "fabric_teal"}},
+        {"id": "ugc_market_stall", "offset": [1.55, 0.0, 0.08], "rot_y": -5.0, "ugc_seed": 619, "ugc_params": {"width_m": 2.35, "goods_mode": "bakery"}, "custom_remap": {"fabric_coral": "fabric_ochre"}},
+        {"id": "ugc_clock_kiosk_pillar", "offset": [0.0, 0.0, -1.15], "rot_y": 0.0, "ugc_seed": 101},
+        {"id": "prop_flowerpots", "offset": [-2.95, 0.0, 0.45], "rot_y": 18.0}
+      ]
+    },
+    {
+      "id": "prefab_boutique_kiosk_house",
+      "label": "印章·整栋带窗花房茶亭",
+      "env": "outdoor",
+      "buildings": [
+        {
+          "local_id": "b0",
+          "offset": [0.0, 0.0, 0.0],
+          "rot_y": 0.0,
+          "width_m": 4.8,
+          "depth_m": 3.8,
+          "floors": 1,
+          "floor_height_m": 3.35,
+          "plinth_height_m": 0.52,
+          "roof_type": "hip_pavilion",
+          "roof_height_m": 2.05,
+          "theme": "harbor_navy_inn",
+          "jetty_2f": false
+        }
+      ],
+      "blocks": [
+        {"id": "window_bay_oriel", "offset": [-0.85, 2.08, 1.92], "rot_y": 0.0, "variant": "terracotta_roof", "attached_bldg": "b0", "attached_face": "front"},
+        {"id": "wall_flower_trellis_tall", "offset": [1.35, 1.75, 1.92], "rot_y": 0.0, "variant": "golden_bloom", "attached_bldg": "b0", "attached_face": "front"},
+        {"id": "lantern_wall_iron", "offset": [-2.05, 2.32, 1.92], "rot_y": 0.0, "attached_bldg": "b0", "attached_face": "front"},
+        {"id": "roof_weathervane_spire", "offset": [0.0, 5.86, 0.0], "rot_y": 0.0}
+      ]
+    },
+    {
+      "id": "prefab_conservatory_piano_stage",
+      "label": "印章·室内琴房演奏角",
+      "env": "indoor",
+      "buildings": [],
+      "blocks": [
+        {"id": "in_rug_sage_large", "offset": [0.0, 0.01, 0.55], "rot_y": 0.0, "variant": "lavender"},
+        {"id": "in_piano_upright", "offset": [-0.35, 0.0, -0.65], "rot_y": 0.0},
+        {"id": "prop_table_lamp", "offset": [-1.10, 2.28, -0.62], "rot_y": 0.0},
+        {"id": "prop_potted_herb", "offset": [0.40, 2.28, -0.62], "rot_y": 0.0, "variant": "cream_pot"},
+        {"id": "in_piano_bench_velvet", "offset": [-0.35, 0.0, 0.85], "rot_y": 0.0, "variant": "lavender_velvet"},
+        {"id": "in_artist_easel_canvas", "offset": [1.65, 0.0, 0.75], "rot_y": -16.0}
+      ]
+    },
+    {
+      "id": "prefab_cozy_reading_alcove",
+      "label": "印章·室内百变藏书阅读角",
+      "env": "indoor",
+      "buildings": [],
+      "blocks": [
+        {"id": "ugc_bookshelf_curio", "offset": [-0.55, 0.0, -0.55], "rot_y": 0.0, "ugc_seed": 251, "ugc_params": {"width_m": 2.30, "tiers": 4}, "variant": "oak_warm"},
+        {"id": "in_armchair_coral", "offset": [1.35, 0.0, 0.35], "rot_y": -22.0, "custom_remap": {"fabric_coral": "roof_lavender"}},
+        {"id": "in_floor_lamp", "offset": [2.25, 0.0, -0.35], "rot_y": 0.0},
+        {"id": "ugc_vinyl_record_stand", "offset": [-1.95, 0.0, 0.35], "rot_y": 14.0, "ugc_seed": 104}
+      ]
+    }
+  ]
+}

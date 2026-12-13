@@ -1,0 +1,100 @@
+{
+  "schema_version": "mai_valley_v3_r16_capability_contract",
+  "description": "面向居民 Agent 与 BYO Coding Agent 的 100% 玩法解耦资产功能接口默认契约库 (Capability & Affordance Rules)。按精确资产 ID 或前缀/分类语义自动为全目录 112+ 件资产装配 tags、state_schema、actions、emitted_signals 与 synergy_auras；Agent 可在运行态通过 apply_agent_functional_patch 自由扩展或覆写任意资产类型的功能定义与跨资产联动规则。",
+  "archetype_rules": [
+    {
+      "match_ids": ["in_piano_upright", "in_gramophone", "ext_vintage_radio", "ugc_vinyl_record_stand"],
+      "tags": ["acoustic", "musical", "entertainment", "switchable"],
+      "state": {"playing": false, "mood": " pastoral_waltz"},
+      "emitted_signals": ["on_interacted", "on_play_started", "on_play_stopped", "on_state_changed"],
+      "synergy_auras": [
+        {"aura_id": "melody_harmony", "label": "悠扬乐韵圈", "radius_m": 5.2, "when_state": {"playing": true}}
+      ],
+      "actions": [
+        {"id": "toggle_play", "label": "奏乐/停奏", "mutates": {"playing": "!playing"}, "emits": "on_state_changed", "fx": "notes"},
+        {"id": "start_playing", "label": "开始演奏", "mutates": {"playing": true}, "emits": "on_play_started", "fx": "notes"},
+        {"id": "stop_playing", "label": "停止演奏", "mutates": {"playing": false}, "emits": "on_play_stopped", "fx": "pulse"}
+      ]
+    },
+    {
+      "match_ids": ["lantern_wall_iron", "lantern_pole_wood", "in_floor_lamp", "prop_table_lamp", "wall_sconce_double_candle", "ugc_clock_kiosk_pillar"],
+      "tags": ["lighting", "illumination", "switchable"],
+      "state": {"powered": true, "dim_level": 1.0},
+      "emitted_signals": ["on_interacted", "on_power_on", "on_power_off", "on_state_changed"],
+      "synergy_auras": [
+        {"aura_id": "warm_light_pool", "label": "暖金照明圈", "radius_m": 4.5, "when_state": {"powered": true}}
+      ],
+      "actions": [
+        {"id": "toggle_power", "label": "开关灯火", "mutates": {"powered": "!powered"}, "emits": "on_state_changed", "fx": "light"},
+        {"id": "turn_on", "label": "点亮灯火", "mutates": {"powered": true, "dim_level": 1.35}, "emits": "on_power_on", "fx": "light"},
+        {"id": "turn_off", "label": "熄灭灯火", "mutates": {"powered": false}, "emits": "on_power_off", "fx": "light"}
+      ]
+    },
+    {
+      "match_ids": ["in_hearth_grand", "in_stove_castiron", "in_clawfoot_bathtub", "prop_teapot_cups", "prop_espresso_cake_stand", "in_bakery_display_case"],
+      "tags": ["thermal", "culinary_or_bath", "steaming", "comfort"],
+      "state": {"active_heat": true, "aroma_level": 1.0},
+      "emitted_signals": ["on_interacted", "on_heat_on", "on_heat_off", "on_state_changed"],
+      "synergy_auras": [
+        {"aura_id": "cozy_warmth_aroma", "label": "暖香治愈圈", "radius_m": 3.8, "when_state": {"active_heat": true}}
+      ],
+      "actions": [
+        {"id": "toggle_heat", "label": "启停暖雾/炉火", "mutates": {"active_heat": "!active_heat"}, "emits": "on_state_changed", "fx": "steam"},
+        {"id": "activate_heat", "label": "升温萃香", "mutates": {"active_heat": true}, "emits": "on_heat_on", "fx": "steam"},
+        {"id": "deactivate_heat", "label": "静置保温", "mutates": {"active_heat": false}, "emits": "on_heat_off", "fx": "pulse"}
+      ]
+    },
+    {
+      "match_ids": ["in_piano_bench_velvet", "in_window_daybed_bench", "in_barstool_high", "in_sofa_plush", "in_armchair_coral", "in_chair_wood", "prop_garden_bench", "ugc_cushioned_bench", "ugc_tea_low_chabudai"],
+      "tags": ["seating", "rest", "occupancy_sensor"],
+      "state": {"occupied": false, "occupant_id": ""},
+      "emitted_signals": ["on_occupied", "on_vacated", "on_interacted"],
+      "synergy_auras": [],
+      "actions": [
+        {"id": "fluff_cushion", "label": "拍松软垫", "mutates": {}, "emits": "on_interacted", "fx": "pulse"}
+      ]
+    },
+    {
+      "match_ids": ["in_wardrobe_armoire", "in_hutch_china_cabinet", "in_bookcase_double", "ugc_bookshelf_curio", "ext_apothecary_cabinet", "in_wooden_trunk", "ugc_market_stall"],
+      "tags": ["storage", "container", "knowledge_or_goods"],
+      "state": {"open": false, "stocked": true},
+      "emitted_signals": ["on_interacted", "on_opened", "on_closed", "on_state_changed"],
+      "synergy_auras": [],
+      "actions": [
+        {"id": "toggle_open", "label": "开合柜门/翻阅", "mutates": {"open": "!open"}, "emits": "on_state_changed", "fx": "pulse"},
+        {"id": "restock", "label": "补满陈列", "mutates": {"stocked": true}, "emits": "on_state_changed", "fx": "pulse"}
+      ]
+    },
+    {
+      "match_ids": ["door_oak_entry", "door_double_glass_french"],
+      "tags": ["portal", "spatial_transit", "entryway"],
+      "state": {"locked": false},
+      "emitted_signals": ["on_portal_traversed", "on_interacted"],
+      "synergy_auras": [],
+      "actions": [
+        {"id": "toggle_lock", "label": "落锁/解锁门扉", "mutates": {"locked": "!locked"}, "emits": "on_interacted", "fx": "pulse"}
+      ]
+    },
+    {
+      "match_ids": ["in_writing_desk", "in_vanity_mirror_desk", "in_kitchen_counter", "in_kitchen_island_bar", "in_potting_bench", "in_artist_easel_canvas"],
+      "tags": ["workstation", "craft", "focus_station"],
+      "state": {"in_use": false, "craft_stage": 0},
+      "emitted_signals": ["on_interacted", "on_work_step", "on_state_changed"],
+      "synergy_auras": [
+        {"aura_id": "creative_focus", "label": "专注创作场", "radius_m": 3.0, "when_state": {"in_use": true}}
+      ],
+      "actions": [
+        {"id": "toggle_work", "label": "开始/结束作业", "mutates": {"in_use": "!in_use"}, "emits": "on_work_step", "fx": "pulse"}
+      ]
+    }
+  ],
+  "fallback_rule": {
+    "tags": ["decor_or_structure", "inspectable"],
+    "state": {"active": true},
+    "emitted_signals": ["on_interacted", "on_state_changed"],
+    "synergy_auras": [],
+    "actions": [
+      {"id": "inspect_pulse", "label": "轻触检视", "mutates": {}, "emits": "on_interacted", "fx": "pulse"}
+    ]
+  }
+}

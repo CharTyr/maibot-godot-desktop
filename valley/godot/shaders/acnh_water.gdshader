@@ -1,0 +1,386 @@
+shader_type spatial;
+render_mode diffuse_toon, specular_disabled, cull_disabled;
+#include "res://shaders/nature.gdshaderinc"
+
+// Mai Valley v3 (r31) · 折光卵石焦散清溪、Voronoi 蕾丝岸沫、瀑底飞溅水雾珠、丝滑暖灯倒影与世界锚定雨滴同心水纹着色器
+
+uniform vec3 water_foam : source_color = vec3(0.955, 0.980, 0.965);
+uniform vec3 water_shallow : source_color = vec3(0.545, 0.825, 0.925);
+uniform vec3 water_mid : source_color = vec3(0.285, 0.635, 0.815);
+uniform vec3 water_deep : source_color = vec3(0.145, 0.475, 0.645);
+
+uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
+uniform float time_shade_bias = 0.0;
+uniform float rain_amount : hint_range(0.0, 1.0) = 0.0;
+
+varying vec3 v_world_pos;
+varying vec3 v_world_nrm;
+varying vec4 v_col;
+varying vec2 v_uv;
+
+float sq(float x) {
+	return x * x;
+}
+
+float hash21(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.x + p3.y) * p3.z);
+}
+
+vec2 hash22(vec2 p) {
+	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
+	p3 += dot(p3, p3.yzx + 33.33);
+	return fract((p3.xx + p3.yz) * p3.zy);
+}
+
+float vnoise(vec2 p) {
+	vec2 i = floor(p);
+	vec2 f = p - i;
+	f = f * f * (3.0 - 2.0 * f);
+	return mix(
+		mix(hash21(i), hash21(i + vec2(1.0, 0.0)), f.x),
+		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
+		f.y
+	);
+}
+
+float foamBubbleWalls(vec2 p) {
+	vec2 cell = floor(p);
+	vec2 f = p - cell;
+	float d1 = 4.0;
+	float d2 = 4.0;
+	for (int j = -1; j <= 1; j++) {
+		for (int i = -1; i <= 1; i++) {
+			vec2 id = vec2(float(i), float(j));
+			vec2 q = id + 0.15 + 0.70 * hash22(cell + id) - f;
+			float d = dot(q, q);
+			if (d < d1) {
+				d2 = d1;
+				d1 = d;
+			} else {
+				d2 = min(d2, d);
+			}
+		}
+	}
+	return sqrt(max(d2, 0.0)) - sqrt(max(d1, 0.0));
+}
+
+uniform vec4 fish_lanes[4];
+uniform int lane_count = 0;
+uniform vec4 crowns[8];
+uniform int crown_count = 0;
+uniform bool autumn_pond = false;
+uniform sampler2D land_cells : filter_nearest, repeat_disable;
+uniform vec2 land_origin;
+uniform float land_step = 2.0;
+
+// Read the same editable grid as the meadow. Sample the three nearest
+// neighbours, including the diagonal at a concave river bend.
+bool solid_bank(ivec2 cell) {
+	ivec2 extent = textureSize(land_cells, 0);
+	if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, extent))) return false;
+	return texelFetch(land_cells, cell, 0).g < 0.5;
+}
+float bank_distance(vec2 xz) {
+	vec2 grid = (xz - land_origin) / land_step;
+	ivec2 c = ivec2(floor(grid));
+	vec2 f = fract(grid) - 0.5;
+	ivec2 near_dir = ivec2(sign(f));
+	vec2 d = (0.5 - abs(f)) * (land_step * 16.0);
+	bool side = solid_bank(c + ivec2(near_dir.x, 0));
+	bool end = solid_bank(c + ivec2(0, near_dir.y));
+	float dist = min(side ? d.x : 40.0, end ? d.y : 40.0);
+	if (side && end) {
+		float r = min(15.0, land_step * 7.8);
+		dist = min(dist, r - length(max(vec2(r) - d, vec2(0))));
+	} else if (solid_bank(c + near_dir)) {
+		dist = min(dist, length(d));
+	}
+	return dist;
+}
+
+// r31 · 世界坐标锚定、随雨势密度平滑变化的双层交错同心扩散水纹 (避开垂直跌水与岸边泥地)
+vec2 evalWaterRainRipples(vec2 world_xz, float rain_amt, float shore_px, float t_sec) {
+	if (rain_amt <= 0.004 || shore_px <= 0.85) {
+		return vec2(0.0);
+	}
+	vec2 q_xz = (floor(world_xz * 16.0) + 0.5) / 16.0;
+	float shore_gate = smoothstep(0.85, 3.10, shore_px);
+	float master_fade = smoothstep(0.0, 0.11, rain_amt) * shore_gate;
+	float hi = 0.0;
+	float tr = 0.0;
+
+	for (int layer = 0; layer < 2; layer++) {
+		float cell_m = (layer == 0) ? 1.12 : 1.56;
+		vec2 layer_off = (layer == 0) ? vec2(0.0, 0.0) : vec2(0.59, 0.41);
+		vec2 base_cid = floor((q_xz + layer_off) / cell_m);
+		float active_prob = clamp(rain_amt * ((layer == 0) ? 0.92 : 0.78), 0.0, 0.94);
+
+		for (int dy = -1; dy <= 1; dy++) {
+			for (int dx = -1; dx <= 1; dx++) {
+				vec2 cid = base_cid + vec2(float(dx), float(dy));
+				vec2 h_cell = hash22(cid + float(layer) * 37.1);
+				float rate = mix(0.82, 1.36, h_cell.x) * mix(0.86, 1.15, rain_amt);
+				float timeline = t_sec * rate + h_cell.y * 7.0;
+				float epoch = floor(timeline);
+				float ph = fract(timeline);
+
+				float spawn_p = hash21(cid * 1.37 + vec2(epoch * 13.7, float(layer) * 29.3));
+				if (spawn_p >= active_prob) {
+					continue;
+				}
+				vec2 jitter = 0.18 + 0.64 * hash22(cid + vec2(epoch * 5.9, float(layer) * 11.3));
+				vec2 drop_xz = (cid + jitter) * cell_m - layer_off;
+				// 确保落点本身也在水体内部而非岸上，避免从陆地往水里冒半圈涟漪
+				if (bank_distance(drop_xz) < 3.4) {
+					continue;
+				}
+				float r = length(q_xz - drop_xz);
+				float max_r = mix(0.38, 0.62, fract(spawn_p * 7.13)) * mix(0.78, 1.05, rain_amt);
+				float cur_r = mix(0.045, max_r, pow(ph, 0.76));
+				if (r > cur_r + 0.095) {
+					continue;
+				}
+				float env = (1.0 - ph);
+				env *= env;
+				float outer_ring = (1.0 - smoothstep(0.022, 0.068, abs(r - cur_r))) * env;
+				float trough_ring = (1.0 - smoothstep(0.022, 0.068, abs(r - max(0.0, cur_r - 0.066)))) * env * 0.68;
+				float inner_ring = 0.0;
+				if (ph > 0.20) {
+					float inner_r = cur_r * 0.54;
+					inner_ring = (1.0 - smoothstep(0.020, 0.062, abs(r - inner_r))) * env * 0.48;
+				}
+				float splash = 0.0;
+				if (ph < 0.10) {
+					splash = (1.0 - smoothstep(0.018, 0.066, r)) * (1.0 - ph * 9.5) * 0.96;
+				}
+				hi = max(hi, max(outer_ring + inner_ring, splash));
+				tr = max(tr, trough_ring);
+			}
+		}
+	}
+	return vec2(hi, tr) * master_fade;
+}
+
+void vertex() {
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+	v_world_nrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+	v_col = COLOR;
+	v_uv = UV;
+}
+
+void fragment() {
+	vec3 col = water_mid;
+	float dusk_approx = clamp(time_shade_bias * 1.4, 0.0, 1.0) * (1.0 - clamp((time_shade_bias - 0.55) * 2.0, 0.0, 1.0));
+	float night_approx = clamp((time_shade_bias - 0.55) * 1.8, 0.0, 1.0);
+
+	if (v_col.r >= 0.5) {
+		vec2 grid_res = vec2(32.0, 28.0);
+		vec2 puv = floor(v_uv * grid_res) / grid_res;
+		float col_seed = hash21(vec2(puv.x * 37.0, 3.1));
+		float col_seed2 = hash21(vec2(puv.x * 19.0, 8.7));
+		float scroll_y = fract(puv.y - TIME * (2.15 + col_seed * 0.80) + col_seed);
+		float scroll_y2 = fract(puv.y * 1.5 - TIME * (2.85 + col_seed2 * 0.55) + col_seed2);
+
+		if (v_uv.y < 0.16) {
+			float crest = vnoise(vec2(puv.x * 14.0, TIME * 4.5));
+			col = mix(water_shallow, water_foam, smoothstep(0.34, 0.70, crest + (0.16 - v_uv.y) * 2.5));
+		} else if (v_uv.y > 0.78) {
+			float pool_t = (v_uv.y - 0.78) / 0.22;
+			float cells = foamBubbleWalls(vec2(puv.x * 8.0, pool_t * 3.8 - TIME * 2.2));
+			float froth = (1.0 - pool_t * 0.58) * (1.0 - smoothstep(0.10, 0.35, cells));
+			// 瀑底跳动像素水珠微粒 (Splash Droplets)
+			vec2 dropCell = floor(v_uv * grid_res);
+			float dropH = hash21(dropCell + floor(TIME * 7.0) * 13.7);
+			float droplet = (dropH > 0.88 && pool_t < 0.65) ? 0.55 : 0.0;
+			col = mix(water_shallow, water_foam, clamp(froth + (1.0 - pool_t) * 0.48 + droplet, 0.0, 1.0));
+		} else {
+			float edge_mist = smoothstep(0.14, 0.02, min(v_uv.x, 1.0 - v_uv.x));
+			if (scroll_y < 0.21 || scroll_y2 < 0.15 || edge_mist > 0.54) {
+				col = mix(water_shallow, water_foam, 0.84);
+			} else if (scroll_y < 0.60) {
+				col = water_shallow;
+			} else {
+				col = mix(water_mid, water_deep, 0.28);
+			}
+		}
+	} else {
+		vec2 wp = floor(v_world_pos.xz * vec2(16.0, 10.0)) + 0.5;
+		float gravel = vnoise(wp * vec2(0.14, 0.21));
+		float shorePx = bank_distance(v_world_pos.xz) - 1.25 - 3.9 * gravel;
+		float depthNorm = clamp(shorePx / 18.0, 0.0, 1.0);
+
+		vec2 pW = wp * 0.095;
+		float flowT = TIME * 1.05;
+		float h0 = sin(pW.y * 2.4 - flowT + 1.6 * vnoise(pW * 0.9 - vec2(0.0, flowT * 0.35))) * 0.55
+			+ sin(pW.x * 1.9 - pW.y * 1.3 + flowT * 1.40) * 0.30
+			+ sin((pW.x + pW.y) * 3.1 - flowT * 1.85) * 0.15;
+		vec2 slope = vec2(cos(pW.x * 1.9 + flowT), cos(pW.y * 2.4 - flowT)) * 0.42;
+
+		vec2 bedPos = wp - slope * (1.6 + 2.2 * depthNorm);
+		vec2 pebGrid = bedPos / 4.8;
+		vec2 pebId = floor(pebGrid);
+		vec2 pebF = (pebGrid - pebId) - (0.22 + 0.56 * hash22(pebId + 4.3));
+		float pebSeed = hash21(pebId + 11.7);
+		float pebR = length(pebF * vec2(1.0, 1.30));
+		vec3 sandCol = mix(vec3(0.68, 0.62, 0.47), vec3(0.83, 0.76, 0.59), vnoise(bedPos * 0.25));
+		vec3 cobbleCol = mix(vec3(0.45, 0.46, 0.42), vec3(0.66, 0.59, 0.49), pebSeed);
+		float pebMask = (1.0 - smoothstep(0.18, 0.34, pebR)) * smoothstep(0.32, 0.72, pebSeed);
+		vec3 bedCol = mix(sandCol, cobbleCol, pebMask);
+
+		float causticWave = sin(bedPos.y * 0.26 + bedPos.x * 0.12 + slope.y * 3.2 - TIME * 1.65
+			+ 2.2 * vnoise(bedPos * 0.08 + TIME * 0.18));
+		float caustic = exp(-sq(causticWave / 0.28)) * (1.0 - 0.52 * depthNorm) * (1.0 - night_approx * 0.85) * (1.0 - rain_amount * 0.6);
+		bedCol += vec3(0.24, 0.28, 0.19) * caustic * 0.88;
+
+		vec3 transmit = exp(-depthNorm * 1.75 * vec3(0.76, 0.22, 0.15));
+		vec3 shallowTint = bedCol * vec3(0.84, 0.96, 0.97);
+		vec3 water = mix(water_deep, shallowTint, transmit * 0.78);
+
+		vec3 skyRefl = mix(mix(vec3(0.58, 0.84, 0.97), vec3(0.96, 0.70, 0.50), dusk_approx), vec3(0.20, 0.32, 0.56), night_approx);
+		water = mix(water, skyRefl, clamp(0.18 + 0.24 * smoothstep(-0.3, 0.6, h0), 0.0, 0.55) * 0.45);
+		water += vec3(0.05, 0.10, 0.12) * smoothstep(0.32, 0.78, h0 * 0.5 + 0.5) * (1.0 - night_approx * 0.5);
+
+		// Cooler depth, broken flecks of autumn canopy and a shaded lip.
+		vec3 basin = autumn_pond ? vec3(0.056,0.205,0.197) : vec3(0.046,0.263,0.345);
+		water = mix(water, basin, 0.28 + 0.52 * depthNorm);
+		water *= mix(1.0, 0.77, rain_amount);
+		if (autumn_pond) {
+			vec2 ref_uv = wp * vec2(0.048,0.085) + vec2(h0 * 0.23, 0.0);
+			float canopy = vnoise(ref_uv) * 0.72 + vnoise(ref_uv * 2.7) * 0.28;
+			float ochre = smoothstep(0.47, 0.67, canopy) * (1.0 - smoothstep(5.0, 28.0, shorePx));
+			water = mix(water, vec3(0.74,0.41,0.085), ochre * 0.76);
+			vec2 id = floor(wp / vec2(6.0,4.0));
+			if (hash21(id) > 0.78 && shorePx < 16.0 && length(mod(wp,vec2(6,4))-vec2(3,2)) < 1.28) {
+				water = mix(vec3(0.70,0.16,0.025),vec3(1.0,0.63,0.12),hash21(id+2.4));
+			}
+		}
+		// Small, submerged stones at the shoreline. Top facets catch the sky.
+		if (shorePx > 0.0 && shorePx < 8.0) {
+			vec2 rock = floor(wp/vec2(7.0,5.0));
+			float seed = hash21(rock);
+			vec2 local = mod(wp,vec2(7.0,5.0)) - vec2(3.5,2.5);
+			if (seed > 0.57 && length(local * vec2(0.8,1.3)) < 1.6 + seed*0.8) {
+				vec3 pebble = mix(vec3(0.10,0.16,0.18), vec3(0.57,0.51,0.35),seed);
+				water = mix(water, pebble * (local.y < -0.4 ? 1.3 : 0.60), 0.64);
+			}
+		}
+		vec2 surface = wp / vec2(16.0,10.0);
+		vec2 view_axis = normalize(vec2(INV_VIEW_MATRIX[2].xz) + vec2(0.00001));
+		vec2 across = vec2(view_axis.y,-view_axis.x);
+		float shimmer = h0 * 0.33 + sin(wp.y*5.1 + TIME*3.0)*0.14;
+		for (int i=0; i<crown_count; i++) {
+			vec4 tree = crowns[i];
+			vec2 d = surface-tree.xy;
+			vec2 mirror = vec2(dot(d,across)+shimmer, dot(d,view_axis)-tree.z+h0*0.28);
+			float shade = 1.0-smoothstep(0.76,1.04,length(mirror * vec2(1.0,0.58))/tree.w);
+			vec3 reflection = autumn_pond ? vec3(0.39,0.151,0.04) : vec3(0.019,0.112,0.095);
+			water = mix(water, reflection, shade * (0.44-h0*0.25) * (1.0-0.5*rain_amount));
+		}
+		water *= mix(vec3(1.0),vec3(0.72,0.84,0.94),valley_cloud(surface));
+		for (int i=0; i<lane_count; i++) {
+			vec4 lane = fish_lanes[i];
+			vec2 axis = normalize(lane.zw-lane.xy);
+			vec2 side = vec2(axis.y,-axis.x);
+			float a = TIME * (0.66 + float(i)*0.069) + float(i)*2.31;
+			vec2 fish = mix(lane.xy,lane.zw,0.5-0.51*cos(a)) + side * 0.30 * sin(a);
+			vec2 d = surface-fish;
+			if (dot(d,d) < 0.41) {
+				vec2 heading = normalize(axis*sin(a) + side*0.29*cos(a));
+				vec2 q = vec2(dot(d,heading),dot(d,vec2(heading.y,-heading.x)));
+				q.y += 0.06*sin(a*12.0+q.x*6.0)*smoothstep(0.0,0.4,-q.x);
+				float body = 1.0-smoothstep(0.76,1.1,length((q-vec2(0.046,0.0))*vec2(2.92,7.7)));
+				float tail = float(q.x < -0.18 && q.x > -0.47 && abs(q.y) < -0.042-q.x*0.39);
+				water *= 1.0-max(body,tail)*(0.51 + 0.14*cos(a*2.0)) * (1.0-0.5*rain_amount);
+			}
+		}
+		bool on_float_flora = false;
+		if (autumn_pond && shorePx > 1.0) {
+			vec2 drift = wp - vec2(TIME*1.65, TIME*0.79 + sin(TIME*0.77 + wp.x*0.06)*1.7);
+			float leaf = hash21(floor(drift/vec2(43.0,27.0)));
+			vec2 q = mod(drift,vec2(43.0,27.0)) - vec2(21.0,13.0);
+			q.y += q.x * (leaf - 0.52);
+			if (leaf > 0.31 && abs(q.x)*0.46+abs(q.y) < 1.86) {
+				water = mix(vec3(0.73,0.15,0.025),vec3(1.0,0.67,0.11),leaf);
+				if (q.y > 0.6) water *= 0.6;
+				on_float_flora = true;
+			}
+		}
+		// The autumn garden uses sparse, world-locked pixel lily pads.
+		if (autumn_pond && shorePx > 1.5) {
+			vec2 span = vec2(17.0,12.0);
+			vec2 pad_id = floor(wp/span);
+			vec2 centre = floor((pad_id + 0.40 + hash22(pad_id) * 0.20)*span);
+			float seed = hash21(pad_id + vec2(1.0,7.4));
+			if (seed > 0.72 && bank_distance(centre / vec2(16.0,10.0)) > 10.0) {
+				vec2 local = wp - centre;
+				vec2 uv = local * vec2(1.0,1.55);
+				float r = length(uv);
+				float size = 4.4 + 1.8 * hash21(pad_id);
+				if (r < size + 0.7 && uv.y > 0.0) water *= 0.55;
+				if (r < size && !(uv.x > 0.0 && abs(uv.y) < uv.x*0.36)) {
+					water = uv.y < -size+1.6 ? vec3(0.55,0.65,0.24) : vec3(0.135,0.30,0.105);
+					on_float_flora = true;
+				}
+				if (seed > 0.88) {
+					vec2 petal = abs(local+vec2(1.0,2.0));
+					if (petal.x+petal.y < 4.0) {
+						water = vec3(0.94,0.56,0.57);
+						on_float_flora = true;
+					}
+					if (max(petal.x,petal.y) < 2.0) {
+						water = vec3(1.0,0.92,0.68);
+						on_float_flora = true;
+					}
+				}
+			}
+		}
+
+		// r31 · 水平水面雨滴同心扩散涟漪 (严格避开垂直瀑布面、岸上泥边与睡莲叶片主体)
+		if (v_world_nrm.y > 0.72 && !on_float_flora && rain_amount > 0.004) {
+			vec2 rip = evalWaterRainRipples(v_world_pos.xz, rain_amount, shorePx, TIME);
+			water *= (1.0 - rip.y * 0.25);
+			vec3 ring_col = mix(mix(water_shallow, water_foam, 0.72), vec3(0.68, 0.82, 0.96), night_approx * 0.45);
+			water = mix(water, ring_col, clamp(rip.x * 0.78, 0.0, 0.84));
+		}
+
+		vec2 sparkCell = floor(wp / vec2(3.0, 2.0));
+		float sparkSeed = hash21(sparkCell);
+		float sparkBlink = 0.5 + 0.5 * sin(TIME * 3.4 + sparkSeed * 25.13 + wp.x * 0.17);
+		if (sparkSeed > 0.91 && sparkBlink > 0.82 && h0 > 0.15 && depthNorm > 0.18 && rain_amount < 0.45 && !on_float_flora) {
+			vec3 glintCol = mix(mix(vec3(1.0, 0.99, 0.92), vec3(1.0, 0.86, 0.58), dusk_approx), vec3(0.76, 0.88, 1.0), night_approx);
+			water = mix(water, glintCol, 0.86);
+		}
+
+		float swashPhase = TIME * 1.45 + sin(wp.x * 0.05 + wp.y * 0.04) * 1.1;
+		float excursion = (-0.34 * cos(swashPhase) - 0.08 * cos(2.0 * swashPhase + 0.35)) * 2.2;
+		float swashD = shorePx + excursion + (vnoise(wp * 0.15) - 0.5) * 1.8;
+		float lip = exp(-abs(swashD - 1.6) / 1.35);
+		float foamBand = exp(-abs(swashD - 3.8) / 2.2) * smoothstep(0.38, 0.72, vnoise(wp * 0.18 + vec2(TIME * 0.25, 0.0)));
+		float cells = foamBubbleWalls(wp * 0.24 + vec2(0.0, excursion * 0.32));
+		float foamAmt = clamp(lip * 0.92 + foamBand * (1.0 - smoothstep(0.08, 0.26, cells)) * 0.75, 0.0, 1.0);
+		vec3 wet_clay = mix(vec3(0.16,0.11,0.064), vec3(0.44,0.32,0.165), gravel);
+		if (hash21(floor(wp * 0.5)) > 0.79) wet_clay *= 1.38;
+		float rim = smoothstep(0.35, 0.68, foamAmt) * (autumn_pond ? 0.18 : 0.42);
+		col = mix(wet_clay, mix(water, water_foam, rim), smoothstep(-0.55,0.55,shorePx));
+	}
+
+	ALBEDO = col;
+	ROUGHNESS = 1.0;
+	SPECULAR = 0.0;
+}
+
+void light() {
+	if (LIGHT_IS_DIRECTIONAL) {
+		float sh = smoothstep(0.20, 0.85, clamp(ATTENUATION, 0.0, 1.0));
+		vec3 lit_mul = mix(vec3(0.58, 0.70, 0.88), vec3(1.0, 0.99, 0.97), sh);
+		lit_mul *= max(1.0 - time_shade_bias * 0.20, 0.48);
+		DIFFUSE_LIGHT += lit_mul * night_tint;
+	} else {
+		float a = clamp(ATTENUATION, 0.0, 1.0);
+		float s_att = pow(a, 1.35);
+		vec3 raw_e = LIGHT_COLOR * s_att * 0.82;
+		DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.95);
+	}
+}

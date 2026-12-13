@@ -1,0 +1,788 @@
+extends RefCounted
+class_name ValleyCatalog
+## Mai Valley v3 (r20) · 零硬编码资产目录注册表 + 室内精雕拼花地板材质 + 无灯天光漫射 GI 场 + 4 阶无黑边 Bayer X-Ray GPU 材质缓存池
+
+var palette_tex: Texture2D
+var toon_shader: Shader
+var indoor_floor_shader: Shader
+var indoor_floor_mat: ShaderMaterial = null
+var _floor_zone_img: Image = null
+var _floor_zone_tex: ImageTexture = null
+var _floor_themes_uploaded: bool = false
+var outline_post_mat: ShaderMaterial = null
+var ramp_rows: Dictionary = {}
+var ramp_base_colors: Dictionary = {}
+var paintable_ramps: Array[String] = []
+var prefab_mgr: UgcPrefabManager
+var categories: Array = []
+var blocks: Dictionary = {}
+var _glb_scene_cache: Dictionary = {}
+var _bp_rev_counter: int = 1
+var _guest_override_backups: Dictionary = {}
+var _guest_added_ids: Array[String] = []
+
+
+func get_cached_glb_scene(block_id: String) -> PackedScene:
+	if _glb_scene_cache.has(block_id):
+		return _glb_scene_cache[block_id]
+	var path: String = "res://assets/blocks/%s.glb" % block_id
+	if not ResourceLoader.exists(path):
+		return null
+	var ps: PackedScene = load(path)
+	if ps != null:
+		_glb_scene_cache[block_id] = ps
+	return ps
+
+var _mat_pool: Dictionary = {}
+var _mat_base_remaps: Dictionary = {}
+var _cur_is_indoor: bool = false
+var _cur_time_preset: int = 0
+var _cur_dusk_w: float = 0.0
+var _cur_night_w: float = 0.0
+var _cur_weather_id: String = "clear_pollen"
+var _cur_biome_id: String = "meadow_summer"
+var _cur_ghost_state: String = "valid"
+
+# r20 · 室内无灯态天光漫射 GI 与 4 格窗棂投射场全局缓存
+var _indoor_gi_active: bool = false
+var _indoor_room_extent: Vector3 = Vector3(9.3, 5.85, 5.7)
+var _indoor_door_x: float = 0.0
+var _indoor_sun_ray: Vector3 = Vector3(-0.38, 0.68, -0.62)
+var _indoor_win_count: int = 0
+var _indoor_win_pos_rot: Array[Vector4] = []
+var _indoor_win_size: Array[Vector4] = []
+
+# r20 · X-Ray Cutaway 全局材质同步状态
+var _xray_active: bool = false
+var _xray_focus_world: Vector3 = Vector3.ZERO
+var _xray_cam_fwd: Vector3 = Vector3(0.0, -0.47, -0.88)
+var _xray_radius_m: float = 2.05
+var _xray_floor_y: float = 0.0
+var _xray_front_cutaway: bool = false
+var _xray_front_z: float = 999.0
+
+
+func load_all() -> void:
+	palette_tex = load("res://assets/palette/mai_valley_ramps_8x64.png")
+	toon_shader = load("res://shaders/toon_palette.gdshader")
+	indoor_floor_shader = load("res://shaders/indoor_floor.gdshader")
+
+	var pal_txt: String = FileAccess.get_file_as_string("res://assets/palette/palette_lookup.json")
+	var pal_parsed: Variant = JSON.parse_string(pal_txt)
+	if pal_parsed is Dictionary:
+		var pal_dict: Dictionary = pal_parsed
+		var r_dict: Dictionary = pal_dict.get("ramps", {})
+		ramp_base_colors.clear()
+		paintable_ramps.clear()
+		var row_pairs: Array = []
+		for r_name in r_dict.keys():
+			var r_info: Dictionary = r_dict[r_name]
+			var rn: String = String(r_name)
+			var r_idx: int = int(r_info.get("row", 2))
+			ramp_rows[rn] = r_idx
+			var cols_a: Array = r_info.get("colors", ["#D9CAB4", "#EFE4CE", "#D9CAB4"])
+			if cols_a.size() >= 3:
+				ramp_base_colors[rn] = Color(String(cols_a[1]))
+			if not (rn in ["outline", "window_day", "window_night"]):
+				row_pairs.append([r_idx, rn])
+		row_pairs.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
+		for pair in row_pairs:
+			paintable_ramps.append(String(pair[1]))
+
+	var cat_txt: String = FileAccess.get_file_as_string("res://assets/catalog/block_catalog.json")
+	var cat_parsed: Variant = JSON.parse_string(cat_txt)
+	if cat_parsed is Dictionary:
+		var cat_dict: Dictionary = cat_parsed
+		categories = cat_dict.get("categories", [])
+		blocks = cat_dict.get("blocks", {})
+
+	_load_all_ugc_blueprints()
+	_load_all_ugc_prefabs()
+
+
+func bind_outline_post_material(p_mat: ShaderMaterial) -> void:
+	outline_post_mat = p_mat
+	_sync_outline_post_xray()
+
+
+func _sync_outline_post_xray() -> void:
+	if outline_post_mat == null:
+		return
+	outline_post_mat.set_shader_parameter("xray_active", _xray_active)
+	outline_post_mat.set_shader_parameter("xray_focus_world", _xray_focus_world)
+	outline_post_mat.set_shader_parameter("xray_cam_fwd", _xray_cam_fwd)
+	outline_post_mat.set_shader_parameter("xray_radius_m", _xray_radius_m)
+	outline_post_mat.set_shader_parameter("xray_floor_y", _xray_floor_y)
+	outline_post_mat.set_shader_parameter("xray_front_cutaway", _xray_front_cutaway)
+	outline_post_mat.set_shader_parameter("xray_front_z", _xray_front_z)
+
+
+func _ensure_floor_theme_palette_uploaded() -> void:
+	if indoor_floor_mat == null or _floor_themes_uploaded:
+		return
+	var t_pats: Array[int] = []
+	var t_pri: Array[Vector3] = []
+	var t_sec: Array[Vector3] = []
+	var t_brd: Array[Vector3] = []
+	var t_inl: Array[Vector3] = []
+	var t_grv: Array[Vector3] = []
+	for i in range(8):
+		var th_d: Dictionary = RoomShellBuilder.ROOM_THEMES[mini(i, RoomShellBuilder.ROOM_THEMES.size() - 1)]
+		t_pats.append(int(th_d.get("floor_pattern", 0)))
+		var c_p: Color = Color(String(th_d.get("wood_primary", "#C99862")))
+		var c_s: Color = Color(String(th_d.get("wood_secondary", "#B98653")))
+		var c_b: Color = Color(String(th_d.get("wood_border", "#694C42")))
+		var c_i: Color = Color(String(th_d.get("wood_inlay", "#E6C490")))
+		var c_g: Color = Color(String(th_d.get("wood_groove", "#7D513B")))
+		t_pri.append(Vector3(c_p.r, c_p.g, c_p.b))
+		t_sec.append(Vector3(c_s.r, c_s.g, c_s.b))
+		t_brd.append(Vector3(c_b.r, c_b.g, c_b.b))
+		t_inl.append(Vector3(c_i.r, c_i.g, c_i.b))
+		t_grv.append(Vector3(c_g.r, c_g.g, c_g.b))
+	indoor_floor_mat.set_shader_parameter("theme_patterns", t_pats)
+	indoor_floor_mat.set_shader_parameter("theme_primary", t_pri)
+	indoor_floor_mat.set_shader_parameter("theme_secondary", t_sec)
+	indoor_floor_mat.set_shader_parameter("theme_border", t_brd)
+	indoor_floor_mat.set_shader_parameter("theme_inlay", t_inl)
+	indoor_floor_mat.set_shader_parameter("theme_groove", t_grv)
+	_floor_themes_uploaded = true
+
+
+func update_indoor_floor_zones_texture(hx: float, hz: float, floor_zones: Array) -> void:
+	if indoor_floor_mat == null:
+		return
+	_ensure_floor_theme_palette_uploaded()
+	if floor_zones.is_empty():
+		indoor_floor_mat.set_shader_parameter("zone_map_active", false)
+		return
+	# 0.25m 栅格 R8 索引贴图 (例如 16m×10.5m 仅 64×42 字节 = 2.6 KB，更新耗时 < 0.08ms!)
+	var w_px: int = maxi(4, int(roundf(hx * 2.0 / 0.25)))
+	var h_px: int = maxi(4, int(roundf(hz * 2.0 / 0.25)))
+	var buf: PackedByteArray = PackedByteArray()
+	buf.resize(w_px * h_px)
+	buf.fill(0)
+	for zv in floor_zones:
+		if not (zv is Dictionary):
+			continue
+		var zd: Dictionary = zv
+		var tid_b: int = RoomShellBuilder.get_theme_index_1based(String(zd.get("theme", "terracotta_bakery")))
+		var ix0: int = clampi(int(roundf((float(zd.get("min_x", -2.0)) + hx) / 0.25)), 0, w_px)
+		var ix1: int = clampi(int(roundf((float(zd.get("max_x", 2.0)) + hx) / 0.25)), 0, w_px)
+		var iz0: int = clampi(int(roundf((float(zd.get("min_z", -2.0)) + hz) / 0.25)), 0, h_px)
+		var iz1: int = clampi(int(roundf((float(zd.get("max_z", 2.0)) + hz) / 0.25)), 0, h_px)
+		for iz in range(iz0, iz1):
+			var row_off: int = iz * w_px
+			for ix in range(ix0, ix1):
+				buf[row_off + ix] = tid_b
+	if _floor_zone_img == null or _floor_zone_img.get_width() != w_px or _floor_zone_img.get_height() != h_px:
+		_floor_zone_img = Image.create_from_data(w_px, h_px, false, Image.FORMAT_R8, buf)
+		_floor_zone_tex = ImageTexture.create_from_image(_floor_zone_img)
+		indoor_floor_mat.set_shader_parameter("zone_map_tex", _floor_zone_tex)
+	else:
+		_floor_zone_img.set_data(w_px, h_px, false, Image.FORMAT_R8, buf)
+		_floor_zone_tex.update(_floor_zone_img)
+	indoor_floor_mat.set_shader_parameter("zone_map_active", true)
+
+
+func get_indoor_floor_material(th: Dictionary, hx: float, hz: float, door_x: float, floor_zones: Array = []) -> ShaderMaterial:
+	if indoor_floor_mat == null:
+		indoor_floor_mat = ShaderMaterial.new()
+		indoor_floor_mat.shader = indoor_floor_shader
+		_floor_themes_uploaded = false
+	indoor_floor_mat.set_shader_parameter("floor_pattern", int(th.get("floor_pattern", 0)))
+	indoor_floor_mat.set_shader_parameter("wood_primary", Color(String(th.get("wood_primary", "#C99862"))))
+	indoor_floor_mat.set_shader_parameter("wood_secondary", Color(String(th.get("wood_secondary", "#B98653"))))
+	indoor_floor_mat.set_shader_parameter("wood_border", Color(String(th.get("wood_border", "#694C42"))))
+	indoor_floor_mat.set_shader_parameter("wood_inlay", Color(String(th.get("wood_inlay", "#E6C490"))))
+	indoor_floor_mat.set_shader_parameter("wood_groove", Color(String(th.get("wood_groove", "#7D513B"))))
+	indoor_floor_mat.set_shader_parameter("room_half_xz", Vector2(hx, hz))
+	indoor_floor_mat.set_shader_parameter("door_x", door_x)
+	update_indoor_floor_zones_texture(hx, hz, floor_zones)
+
+	_apply_indoor_floor_lighting_params()
+	_apply_indoor_daylight_to_floor_mat()
+	return indoor_floor_mat
+
+
+func set_indoor_floor_brush_hover(active: bool, rect_center_half: Vector4 = Vector4.ZERO) -> void:
+	if indoor_floor_mat == null:
+		return
+	indoor_floor_mat.set_shader_parameter("brush_hover_active", active)
+	indoor_floor_mat.set_shader_parameter("brush_hover_rect", rect_center_half)
+
+
+func _apply_indoor_floor_lighting_params() -> void:
+	if indoor_floor_mat == null:
+		return
+	var day_tint: Color = Color(1.0, 1.0, 1.0)
+	var dusk_tint: Color = Color(1.04, 0.89, 0.80)
+	var night_c: Color = Color(0.70, 0.74, 0.90)
+	var cur_tint: Color = day_tint.lerp(dusk_tint, _cur_dusk_w).lerp(night_c, _cur_night_w)
+	var cur_bias: float = lerpf(lerpf(0.0, 0.34, _cur_dusk_w), 0.74, _cur_night_w)
+	indoor_floor_mat.set_shader_parameter("time_of_day_shade_bias", cur_bias)
+	indoor_floor_mat.set_shader_parameter("night_tint", cur_tint)
+
+
+func _apply_indoor_daylight_to_toon_mat(mat: ShaderMaterial, is_ghost: bool) -> void:
+	var use_gi: bool = _indoor_gi_active and (not is_ghost)
+	mat.set_shader_parameter("indoor_gi_active", use_gi)
+	if use_gi:
+		mat.set_shader_parameter("indoor_room_extent", _indoor_room_extent)
+		mat.set_shader_parameter("indoor_door_x", _indoor_door_x)
+		mat.set_shader_parameter("indoor_sun_ray", _indoor_sun_ray)
+		mat.set_shader_parameter("indoor_win_count", _indoor_win_count)
+		mat.set_shader_parameter("indoor_win_pos_rot", _indoor_win_pos_rot)
+		mat.set_shader_parameter("indoor_win_size", _indoor_win_size)
+
+
+func _apply_indoor_daylight_to_floor_mat() -> void:
+	if indoor_floor_mat == null:
+		return
+	indoor_floor_mat.set_shader_parameter("room_half_xz", Vector2(_indoor_room_extent.x, _indoor_room_extent.z))
+	indoor_floor_mat.set_shader_parameter("door_x", _indoor_door_x)
+	indoor_floor_mat.set_shader_parameter("indoor_sun_ray", _indoor_sun_ray)
+	indoor_floor_mat.set_shader_parameter("indoor_win_count", _indoor_win_count)
+	indoor_floor_mat.set_shader_parameter("indoor_win_pos_rot", _indoor_win_pos_rot)
+	indoor_floor_mat.set_shader_parameter("indoor_win_size", _indoor_win_size)
+
+
+func clear_indoor_daylight_field() -> void:
+	_indoor_gi_active = false
+	_indoor_win_count = 0
+	for key in _mat_pool.keys():
+		var mat: ShaderMaterial = _mat_pool[key]
+		mat.set_shader_parameter("indoor_gi_active", false)
+
+
+func update_indoor_daylight_field(
+	active: bool,
+	room_extent: Vector3,
+	door_x: float,
+	sun_ray: Vector3,
+	win_pos_rot: Array[Vector4],
+	win_size: Array[Vector4]
+) -> void:
+	_indoor_gi_active = active
+	_indoor_room_extent = room_extent
+	_indoor_door_x = door_x
+	_indoor_sun_ray = sun_ray.normalized() if sun_ray.length_squared() > 0.001 else Vector3(-0.38, 0.68, -0.62)
+	const MAX_INDOOR_WINDOWS: int = 16
+	_indoor_win_count = mini(win_pos_rot.size(), MAX_INDOOR_WINDOWS)
+
+	var padded_pos: Array[Vector4] = []
+	var padded_sz: Array[Vector4] = []
+	for i in range(MAX_INDOOR_WINDOWS):
+		padded_pos.append(win_pos_rot[i] if i < win_pos_rot.size() else Vector4.ZERO)
+		padded_sz.append(win_size[i] if i < win_size.size() else Vector4.ZERO)
+	_indoor_win_pos_rot = padded_pos
+	_indoor_win_size = padded_sz
+
+	_apply_indoor_daylight_to_floor_mat()
+	for key in _mat_pool.keys():
+		var key_s: String = String(key)
+		var is_ghost: bool = ("|ghost" in key_s)
+		var mat: ShaderMaterial = _mat_pool[key]
+		_apply_indoor_daylight_to_toon_mat(mat, is_ghost)
+
+
+func _load_all_ugc_blueprints() -> void:
+	var has_ugc_cat: bool = false
+	for cd in categories:
+		if cd is Dictionary and String((cd as Dictionary).get("id", "")) == "ugc_procedural":
+			has_ugc_cat = true
+			break
+	if not has_ugc_cat:
+		categories.append({"id": "ugc_procedural", "label": "UGC造物"})
+
+	_ingest_ugc_blueprint_file("res://assets/ugc_blueprints/builtin_ugc_blueprints.json")
+
+	var u_dir: DirAccess = DirAccess.open("user://ugc_blueprints")
+	if u_dir != null:
+		u_dir.list_dir_begin()
+		var fn: String = u_dir.get_next()
+		while not fn.is_empty():
+			if not u_dir.current_is_dir() and fn.ends_with(".json"):
+				_ingest_ugc_blueprint_file("user://ugc_blueprints/" + fn)
+			fn = u_dir.get_next()
+		u_dir.list_dir_end()
+
+
+func _ingest_ugc_blueprint_file(path: String) -> void:
+	if not FileAccess.file_exists(path):
+		return
+	var txt: String = FileAccess.get_file_as_string(path)
+	var parsed: Variant = JSON.parse_string(txt)
+	if not (parsed is Dictionary):
+		return
+	var d: Dictionary = parsed
+	if d.has("blueprints") and d["blueprints"] is Array:
+		for bp_v in d["blueprints"]:
+			if bp_v is Dictionary:
+				register_ugc_blueprint(bp_v as Dictionary, false)
+	elif d.has("id"):
+		register_ugc_blueprint(d, false)
+
+
+func register_ugc_blueprint(bp: Dictionary, persist_to_user: bool = false) -> String:
+	var bid: String = String(bp.get("id", "")).strip_edges()
+	if bid.is_empty():
+		return ""
+	var entry: Dictionary = bp.duplicate(true)
+	entry["id"] = bid
+	_bp_rev_counter += 1
+	entry["_bp_rev"] = _bp_rev_counter
+	entry["source"] = "ugc_procedural"
+	entry["category"] = String(bp.get("category", "ugc_procedural"))
+	entry["mount"] = String(bp.get("mount", "ground"))
+	entry["glass_mode"] = String(bp.get("glass_mode", "warm"))
+	entry["is_wall_host"] = bool(bp.get("is_wall_host", false))
+	entry["is_surface_host"] = bool(bp.get("is_surface_host", false))
+	entry["is_flat_floor"] = bool(bp.get("is_flat_floor", false))
+	entry["brushable"] = bool(bp.get("brushable", false))
+	entry["hidden_in_drawer"] = bool(bp.get("hidden_in_drawer", false))
+	if not entry.has("variants"):
+		entry["variants"] = {"default": {}}
+
+	if bp.has("declarative_sockets") and bp["declarative_sockets"] is Array:
+		entry["declarative_sockets"] = (bp["declarative_sockets"] as Array).duplicate(true)
+	elif bp.has("sockets") and bp["sockets"] is Array:
+		entry["declarative_sockets"] = (bp["sockets"] as Array).duplicate(true)
+	if bp.has("declarative_lights") and bp["declarative_lights"] is Array:
+		entry["declarative_lights"] = (bp["declarative_lights"] as Array).duplicate(true)
+	elif bp.has("lights") and bp["lights"] is Array:
+		entry["declarative_lights"] = (bp["lights"] as Array).duplicate(true)
+
+	var def_seed: int = int(entry.get("default_seed", 101))
+	var pkg: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(self, entry, def_seed, {})
+	entry["aabb"] = pkg["aabb"]
+	entry["sockets"] = pkg["sockets"]
+	entry["lights"] = pkg["lights"]
+	if bp.has("surface_planes") and bp["surface_planes"] is Array:
+		entry["declarative_surface_planes"] = (bp["surface_planes"] as Array).duplicate(true)
+	entry["surface_planes"] = pkg.get("surface_planes", [])
+	entry["used_ramps"] = pkg["used_ramps"]
+	blocks[bid] = entry
+
+	if persist_to_user:
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("user://ugc_blueprints"))
+		var save_p: String = "user://ugc_blueprints/%s.json" % bid
+		var f: FileAccess = FileAccess.open(save_p, FileAccess.WRITE)
+		if f != null:
+			f.store_string(JSON.stringify(bp, "  ", false) + "\n")
+			f.close()
+	return bid
+
+
+func register_guest_blueprint(bp: Dictionary) -> String:
+	var bid: String = String(bp.get("id", "")).strip_edges()
+	if bid.is_empty():
+		return ""
+	if blocks.has(bid):
+		if not _guest_override_backups.has(bid) and not _guest_added_ids.has(bid):
+			_guest_override_backups[bid] = (blocks[bid] as Dictionary).duplicate(true)
+	else:
+		if not _guest_added_ids.has(bid):
+			_guest_added_ids.append(bid)
+	return register_ugc_blueprint(bp, false)
+
+
+func clear_guest_blueprints() -> void:
+	for bid in _guest_added_ids:
+		blocks.erase(bid)
+	for bid in _guest_override_backups.keys():
+		blocks[bid] = _guest_override_backups[bid]
+	_guest_added_ids.clear()
+	_guest_override_backups.clear()
+
+
+func is_ugc_procedural(block_id: String) -> bool:
+	if not blocks.has(block_id):
+		return false
+	var b: Dictionary = blocks[block_id]
+	return String(b.get("source", "")) == "ugc_procedural"
+
+
+func save_custom_ugc_variant_as_blueprint(base_id: String, ugc_seed: int, ugc_params: Dictionary) -> String:
+	if not is_ugc_procedural(base_id):
+		return ""
+	var base_bp: Dictionary = (blocks[base_id] as Dictionary).duplicate(true)
+	var custom_idx: int = 1
+	while blocks.has("%s_u%d" % [base_id, custom_idx]):
+		custom_idx += 1
+	var new_id: String = "%s_u%d" % [base_id, custom_idx]
+	base_bp["id"] = new_id
+	base_bp["label"] = "%s#%d" % [String(base_bp.get("label", base_id)).replace("UGC·", "自制·"), custom_idx]
+	base_bp["default_seed"] = ugc_seed
+	var merged_p: Dictionary = (base_bp.get("params", {}) as Dictionary).duplicate(true)
+	for k in ugc_params.keys():
+		merged_p[k] = ugc_params[k]
+	base_bp["params"] = merged_p
+	base_bp.erase("aabb")
+	base_bp.erase("used_ramps")
+	return register_ugc_blueprint(base_bp, true)
+
+
+func has_block(block_id: String) -> bool:
+	return blocks.has(block_id)
+
+
+func get_block(block_id: String) -> Dictionary:
+	if blocks.has(block_id):
+		var b: Dictionary = blocks[block_id]
+		return b
+	return {}
+
+
+func get_block_size_vec(block_id: String) -> Vector3:
+	var b: Dictionary = get_block(block_id)
+	var aabb_d: Dictionary = b.get("aabb", {})
+	var mn: Array = aabb_d.get("min", [-0.45, 0.0, -0.45])
+	var mx: Array = aabb_d.get("max", [0.45, 0.9, 0.45])
+	return Vector3(
+		maxf(float(mx[0]) - float(mn[0]), 0.08),
+		maxf(float(mx[1]) - float(mn[1]), 0.06),
+		maxf(float(mx[2]) - float(mn[2]), 0.08)
+	)
+
+
+func is_tall_xray_occluder_block(block_id: String) -> bool:
+	if not blocks.has(block_id):
+		return false
+	var b: Dictionary = get_block(block_id)
+	if bool(b.get("is_flat_floor", false)):
+		return false
+	if String(b.get("mount", "ground")) == "wall" and not block_id.begins_with("roof_"):
+		return false
+	var sz: Vector3 = get_block_size_vec(block_id)
+	return sz.y >= 2.22
+
+
+func is_compact_multi_surface_prop(block_id: String) -> bool:
+	var b: Dictionary = get_block(block_id)
+	var mount_m: String = String(b.get("mount", "ground"))
+	if mount_m == "surface":
+		return true
+	if mount_m == "wall" or bool(b.get("is_surface_host", false)) or bool(b.get("is_wall_host", false)) or bool(b.get("is_flat_floor", false)):
+		return false
+	if block_id.begins_with("tree_") or block_id.begins_with("roof_") or block_id.begins_with("door_") or block_id.begins_with("wall_"):
+		return false
+	var sz: Vector3 = get_block_size_vec(block_id)
+	return maxf(sz.x, sz.z) <= 1.18 and sz.y <= 1.48
+
+
+func get_ramp_row(ramp_name: String) -> int:
+	if ramp_rows.has(ramp_name):
+		return int(ramp_rows[ramp_name])
+	return 2
+
+
+func get_ramp_uv(ramp_name: String, step_col: int = 2) -> Vector2:
+	var row: int = get_ramp_row(ramp_name)
+	return Vector2((float(step_col) + 0.5) / 8.0, (float(row) + 0.5) / 64.0)
+
+
+func get_variant_names(block_id: String) -> Array[String]:
+	var out: Array[String] = []
+	var b: Dictionary = get_block(block_id)
+	var vars_dict: Dictionary = b.get("variants", {"default": {}})
+	if vars_dict.has("default"):
+		out.append("default")
+	for k in vars_dict.keys():
+		var ks: String = String(k)
+		if ks != "default":
+			out.append(ks)
+	if out.is_empty():
+		out.append("default")
+	return out
+
+
+func resolve_variant_remap(block_id: String, variant_name: String) -> Dictionary:
+	var b: Dictionary = get_block(block_id)
+	var vars_dict: Dictionary = b.get("variants", {})
+	if vars_dict.has(variant_name):
+		var vm: Dictionary = vars_dict[variant_name]
+		return vm
+	return {}
+
+
+func _build_remap_vectors(remap_dict: Dictionary) -> Array[Vector4]:
+	var src_arr: Array[float] = [-1.0, -1.0, -1.0, -1.0]
+	var dst_arr: Array[float] = [-1.0, -1.0, -1.0, -1.0]
+	var idx: int = 0
+	for src_name in remap_dict.keys():
+		if idx >= 4:
+			break
+		var dst_name: String = String(remap_dict[src_name])
+		src_arr[idx] = float(get_ramp_row(String(src_name)))
+		dst_arr[idx] = float(get_ramp_row(dst_name))
+		idx += 1
+	return [
+		Vector4(src_arr[0], src_arr[1], src_arr[2], src_arr[3]),
+		Vector4(dst_arr[0], dst_arr[1], dst_arr[2], dst_arr[3])
+	]
+
+
+func _apply_effective_remap(mat: ShaderMaterial, slot_kind: String, base_remap: Dictionary, is_indoor: bool, biome_id: String) -> void:
+	var eff: Dictionary = base_remap.duplicate()
+	if slot_kind == "foliage" and not is_indoor:
+		if biome_id == "autumn_ochre" and not eff.has("foliage_meadow"):
+			eff["foliage_meadow"] = "fabric_ochre"
+		elif biome_id == "misty_coast" and not eff.has("foliage_meadow"):
+			eff["foliage_meadow"] = "roof_moss_green"
+	var vecs: Array[Vector4] = _build_remap_vectors(eff)
+	mat.set_shader_parameter("remap_src", vecs[0])
+	mat.set_shader_parameter("remap_dst", vecs[1])
+
+
+static func _ghost_params_for_state(state_kind: String) -> Array:
+	match state_kind:
+		"overlap":
+			return [Color(1.00, 0.58, 0.36), 0.38]
+		"kitbash":
+			return [Color(1.00, 0.87, 0.46), 0.30]
+		"grab":
+			return [Color(0.58, 0.90, 1.00), 0.28]
+		_:
+			return [Color(0.72, 0.96, 0.82), 0.24]
+
+
+func set_ghost_feedback_state(state_kind: String) -> void:
+	if _cur_ghost_state == state_kind:
+		return
+	_cur_ghost_state = state_kind
+	var gp: Array = _ghost_params_for_state(state_kind)
+	for key in _mat_pool.keys():
+		var key_s: String = String(key)
+		if "|ghost" in key_s:
+			var mat: ShaderMaterial = _mat_pool[key]
+			mat.set_shader_parameter("ghost_tint", gp[0])
+			mat.set_shader_parameter("ghost_mix", float(gp[1]))
+
+
+func _apply_xray_to_mat(mat: ShaderMaterial, slot_kind: String, is_ghost: bool) -> void:
+	var allow_xray: bool = (not is_ghost) and (slot_kind != "shadow_gobo")
+	mat.set_shader_parameter("xray_active", _xray_active and allow_xray)
+	mat.set_shader_parameter("xray_focus_world", _xray_focus_world)
+	mat.set_shader_parameter("xray_cam_fwd", _xray_cam_fwd)
+	mat.set_shader_parameter("xray_radius_m", _xray_radius_m)
+	mat.set_shader_parameter("xray_floor_y", _xray_floor_y)
+	mat.set_shader_parameter("xray_front_cutaway", _xray_front_cutaway and allow_xray)
+	mat.set_shader_parameter("xray_front_z", _xray_front_z)
+
+
+func update_xray_cutaway(
+	active: bool,
+	focus_world: Vector3 = Vector3.ZERO,
+	cam_fwd: Vector3 = Vector3(0.0, -0.47, -0.88),
+	radius_m: float = 2.05,
+	floor_y: float = 0.0,
+	front_cutaway: bool = false,
+	front_z: float = 999.0
+) -> void:
+	_xray_active = active
+	_xray_focus_world = focus_world
+	_xray_cam_fwd = cam_fwd.normalized() if cam_fwd.length_squared() > 0.0001 else Vector3(0.0, -0.47, -0.88)
+	_xray_radius_m = clampf(radius_m, 0.85, 7.5)
+	_xray_floor_y = floor_y
+	_xray_front_cutaway = front_cutaway
+	_xray_front_z = front_z
+
+	_sync_outline_post_xray()
+
+	for key in _mat_pool.keys():
+		var key_s: String = String(key)
+		var parts: PackedStringArray = key_s.split("|")
+		var slot_kind: String = parts[0] if parts.size() > 0 else "palette"
+		var is_ghost: bool = ("|ghost" in key_s)
+		var mat: ShaderMaterial = _mat_pool[key]
+		_apply_xray_to_mat(mat, slot_kind, is_ghost)
+
+
+func get_xray_state() -> Dictionary:
+	return {
+		"xray_active": _xray_active,
+		"xray_focus_world": [snappedf(_xray_focus_world.x, 0.01), snappedf(_xray_focus_world.y, 0.01), snappedf(_xray_focus_world.z, 0.01)],
+		"xray_radius_m": snappedf(_xray_radius_m, 0.01),
+		"xray_floor_y": snappedf(_xray_floor_y, 0.01),
+		"xray_front_cutaway": _xray_front_cutaway,
+		"xray_front_z": snappedf(_xray_front_z, 0.01)
+	}
+
+
+func get_surface_material(slot_kind: String, glass_mode: String, remap_dict: Dictionary, is_ghost: bool = false) -> ShaderMaterial:
+	var sig_parts: Array[String] = [slot_kind, glass_mode, "ghost" if is_ghost else "solid"]
+	var sorted_keys: Array = remap_dict.keys()
+	sorted_keys.sort()
+	for k in sorted_keys:
+		sig_parts.append("%s>%s" % [String(k), String(remap_dict[k])])
+	var cache_key: String = "|".join(sig_parts)
+
+	if _mat_pool.has(cache_key):
+		var cached: ShaderMaterial = _mat_pool[cache_key]
+		return cached
+
+	var mat: ShaderMaterial = ShaderMaterial.new()
+	mat.shader = toon_shader
+	mat.set_shader_parameter("palette_tex", palette_tex)
+	mat.set_shader_parameter("wind_sway", slot_kind == "foliage")
+	if is_ghost:
+		var gp: Array = _ghost_params_for_state(_cur_ghost_state)
+		mat.set_shader_parameter("ghost_tint", gp[0])
+		mat.set_shader_parameter("ghost_mix", float(gp[1]))
+	else:
+		mat.set_shader_parameter("ghost_mix", 0.0)
+
+	var base_copy: Dictionary = remap_dict.duplicate()
+	_mat_base_remaps[cache_key] = base_copy
+	_apply_effective_remap(mat, slot_kind, base_copy, _cur_is_indoor, _cur_biome_id)
+	_apply_continuous_lighting_to_mat(mat, slot_kind, glass_mode, _cur_dusk_w, _cur_night_w, _cur_is_indoor, _cur_weather_id)
+	_apply_xray_to_mat(mat, slot_kind, is_ghost)
+	_apply_indoor_daylight_to_toon_mat(mat, is_ghost)
+	_mat_pool[cache_key] = mat
+	return mat
+
+
+func apply_lighting_state(time_preset: int, is_indoor: bool, weather_id: String = "clear_pollen", biome_id: String = "meadow_summer") -> void:
+	_cur_time_preset = time_preset
+	var dw: float = 1.0 if time_preset == 1 else 0.0
+	var nw: float = 1.0 if time_preset == 2 else 0.0
+	apply_continuous_lighting_state(dw, nw, is_indoor, weather_id, biome_id)
+
+
+func apply_continuous_lighting_state(dusk_w: float, night_w: float, is_indoor: bool, weather_id: String = "clear_pollen", biome_id: String = "meadow_summer") -> void:
+	_cur_dusk_w = clampf(dusk_w, 0.0, 1.0)
+	_cur_night_w = clampf(night_w, 0.0, 1.0)
+	_cur_is_indoor = is_indoor
+	_cur_weather_id = weather_id
+	_cur_biome_id = biome_id
+	if not is_indoor and _indoor_gi_active:
+		_indoor_gi_active = false
+	if _cur_night_w >= 0.55:
+		_cur_time_preset = 2
+	elif _cur_dusk_w >= 0.45:
+		_cur_time_preset = 1
+	else:
+		_cur_time_preset = 0
+
+	_apply_indoor_floor_lighting_params()
+
+	for key in _mat_pool.keys():
+		var key_s: String = String(key)
+		var parts: PackedStringArray = key_s.split("|")
+		var slot_kind: String = parts[0]
+		var glass_mode: String = parts[1]
+		var is_ghost: bool = ("|ghost" in key_s)
+		var mat: ShaderMaterial = _mat_pool[key]
+		var base_remap: Dictionary = _mat_base_remaps.get(key_s, {})
+		if slot_kind == "foliage":
+			_apply_effective_remap(mat, slot_kind, base_remap, is_indoor, biome_id)
+		_apply_continuous_lighting_to_mat(mat, slot_kind, glass_mode, _cur_dusk_w, _cur_night_w, is_indoor, weather_id)
+		_apply_indoor_daylight_to_toon_mat(mat, is_ghost)
+
+
+func _apply_continuous_lighting_to_mat(mat: ShaderMaterial, slot_kind: String, glass_mode: String, dusk_w: float, night_w: float, is_indoor: bool, weather_id: String) -> void:
+	var is_rainy_out: bool = (not is_indoor) and (weather_id == "summer_rain")
+	mat.set_shader_parameter("shadow_floor", 0.56 if is_indoor else 0.35)
+
+	if slot_kind == "foliage":
+		if is_rainy_out:
+			mat.set_shader_parameter("wind_speed", 2.45)
+			mat.set_shader_parameter("wind_amp", 0.058)
+		elif (not is_indoor) and weather_id == "falling_leaves":
+			mat.set_shader_parameter("wind_speed", 1.95)
+			mat.set_shader_parameter("wind_amp", 0.045)
+		else:
+			mat.set_shader_parameter("wind_speed", 1.60)
+			mat.set_shader_parameter("wind_amp", 0.035)
+
+	var day_tint: Color = Color(0.86, 0.92, 0.99) if is_rainy_out else Color(1.0, 1.0, 1.0)
+	var dusk_tint: Color = Color(1.04, 0.89, 0.80)
+	var night_c: Color = Color(0.70, 0.74, 0.90) if is_indoor else Color(0.58, 0.66, 0.88)
+
+	var day_bias: float = 0.28 if is_rainy_out else 0.0
+	var dusk_bias: float = 0.34 if is_indoor else 0.40
+	var night_bias: float = 0.74 if is_indoor else 1.05
+
+	var cur_tint: Color = day_tint.lerp(dusk_tint, dusk_w).lerp(night_c, night_w)
+	var cur_bias: float = lerpf(lerpf(day_bias, dusk_bias, dusk_w), night_bias, night_w)
+	var cur_emissive: float = 0.0
+
+	if slot_kind == "glass":
+		if glass_mode == "greenhouse":
+			var gh_day_e: float = 0.14 if is_rainy_out else 0.05
+			cur_emissive = lerpf(lerpf(gh_day_e, 0.20, dusk_w), 0.24, night_w)
+			cur_bias = lerpf(lerpf(day_bias, 0.40, dusk_w), 0.85, night_w)
+		elif glass_mode == "sky":
+			var sky_dusk: Color = Color(1.05, 0.82, 0.72)
+			var sky_night: Color = Color(0.52, 0.64, 0.92)
+			cur_tint = Color(1.0, 1.0, 1.0).lerp(sky_dusk, dusk_w).lerp(sky_night, night_w)
+			cur_bias = lerpf(lerpf(-0.25, 0.25, dusk_w), 1.10, night_w)
+			cur_emissive = lerpf(lerpf(0.42, 0.28, dusk_w), 0.12, night_w)
+		else:
+			var warm_day_e: float = 0.98 if is_rainy_out else (0.24 if is_indoor else 0.16)
+			var warm_dusk_e: float = 0.85 if is_indoor else 1.45
+			var warm_night_e: float = 0.82 if is_indoor else 1.38
+			var warm_day_t: Color = Color(1.0, 0.96, 0.88) if is_rainy_out else Color(1.0, 1.0, 1.0)
+			cur_tint = warm_day_t.lerp(Color(1.0, 0.95, 0.88), dusk_w).lerp(Color(1.0, 0.96, 0.90), night_w)
+			cur_bias = lerpf(lerpf(0.08 if is_rainy_out else 0.0, 0.15, dusk_w), 0.15, night_w)
+			cur_emissive = lerpf(lerpf(warm_day_e, warm_dusk_e, dusk_w), warm_night_e, night_w)
+
+	mat.set_shader_parameter("time_of_day_shade_bias", cur_bias)
+	mat.set_shader_parameter("night_tint", cur_tint)
+	mat.set_shader_parameter("emissive_strength", cur_emissive)
+
+
+func _load_all_ugc_prefabs() -> void:
+	var has_pf_cat: bool = false
+	for cd in categories:
+		if cd is Dictionary and String((cd as Dictionary).get("id", "")) == "ugc_prefab":
+			has_pf_cat = true
+			break
+	if not has_pf_cat:
+		categories.append({"id": "ugc_prefab", "label": "组合印章"})
+	prefab_mgr = UgcPrefabManager.new()
+	prefab_mgr.load_all()
+
+
+func resolve_effective_remap(block_id: String, variant_name: String, custom_remap: Dictionary = {}) -> Dictionary:
+	var merged: Dictionary = resolve_variant_remap(block_id, variant_name).duplicate()
+	for src_k in custom_remap.keys():
+		var sk: String = String(src_k)
+		var dk: String = String(custom_remap[src_k])
+		if ramp_rows.has(sk) and ramp_rows.has(dk):
+			if sk == dk:
+				merged.erase(sk)
+			else:
+				merged[sk] = dk
+	return merged
+
+
+func get_paintable_source_ramps(block_id: String) -> Array[String]:
+	var out: Array[String] = []
+	var b: Dictionary = get_block(block_id)
+	var used: Array = b.get("used_ramps", [])
+	for r_v in used:
+		var rn: String = String(r_v)
+		if not (rn in ["outline", "window_day", "window_night"]) and ramp_rows.has(rn):
+			out.append(rn)
+			if out.size() >= 4:
+				break
+	return out
+
+
+func ingest_agent_or_clipboard_json(raw_txt: String) -> Dictionary:
+	var parsed: Variant = JSON.parse_string(raw_txt)
+	if not (parsed is Dictionary):
+		return {"ok": false, "msg": "JSON 解析失败：请确认格式合法"}
+	var d: Dictionary = parsed
+	if d.has("blocks") and (d.get("blocks") is Array) and not d.has("scene_id"):
+		if not d.has("id"):
+			d["id"] = "prefab_agent_%d" % (Time.get_ticks_msec() % 10000)
+		var pid: String = prefab_mgr.register_prefab(d, true)
+		return {"ok": not pid.is_empty(), "kind": "prefab", "id": pid, "msg": "已热加载复合印章 -> " + pid}
+	elif d.has("archetype") or d.has("primitives"):
+		if not d.has("id"):
+			d["id"] = "ugc_agent_%d" % (Time.get_ticks_msec() % 10000)
+		var bid: String = register_ugc_blueprint(d, true)
+		return {"ok": not bid.is_empty(), "kind": "block", "id": bid, "msg": "已零重启热加载新资产 -> " + bid}
+	return {"ok": false, "msg": "未识别的 UGC JSON：需包含 primitives/archetype 或 prefab blocks"}

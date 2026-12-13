@@ -1,0 +1,35 @@
+# Godot 4+ local cache & generated import metadata
+godot/.godot/
+*.import
+*.uid
+*.translation
+
+# Godot crash / debug / export artifacts
+*.log
+godot/export_presets.cfg
+builds/
+exports/
+
+# Python bytecode & virtual environments
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+.pytest_cache/
+
+# Test runner & temporary verification outputs
+results-*/
+*.tmp
+/tmp_*
+
+# macOS / Windows / Linux OS metadata & editor files
+.DS_Store
+.AppleDouble
+.LSOverride
+._*
+Thumbs.db
+Desktop.ini
+*~
+.vscode/
+.idea/

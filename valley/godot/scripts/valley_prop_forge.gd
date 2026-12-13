@@ -1,0 +1,538 @@
+extends RefCounted
+class_name ValleyPropForge
+## Mai Valley v3 (r18) · 1:1 原生像素对话/表情气泡合成器与二头身手持 3D 像素微缩道具锻造厂
+## 核心职责:
+##   1. 同步零延迟合成严格锁定 39×5 调色板与 #422A2D 1px 描边的 3D 像素气泡贴图 (支持 10 种 11×11 手绘像素表情图标 +
+##      3882 字 12px Fusion Pixel 中英点阵字形图集，运行于 442×278 视口内 1.0m=16px，绝无抗锯齿灰边与纯黑像素)。
+##   2. 运行时按 Godot 4 CW 正面绕序动态生成 8 款手持 3D 像素道具 (coffee_cup / croissant / music_sheet / hand_lantern /
+##      wrench_tool / flower_bouquet / tactical_c4 / defuse_kit)，无缝接入 ValleyCatalog 调色板材质与昼夜光影。
+
+const INK_OUTLINE: Color = Color("#422A2D")
+
+const BUBBLE_STYLES: Dictionary = {
+	"cream":    {"bg": Color("#FAF4E6"), "bevel": Color("#EFE4CE"), "accent": Color("#C99862")},
+	"tactical": {"bg": Color("#FCF2D2"), "bevel": Color("#F2DFAB"), "accent": Color("#C45C54")},
+	"love":     {"bg": Color("#FAE8DF"), "bevel": Color("#EED1C6"), "accent": Color("#E5816E")},
+	"mint":     {"bg": Color("#EBF2E2"), "bevel": Color("#D4E0C8"), "accent": Color("#68AEA8")},
+	"sky":      {"bg": Color("#EAF3F8"), "bevel": Color("#CFE1EE"), "accent": Color("#5E7EB2")}
+}
+
+# 10 款 11×11 手绘像素表情图标 (字符对应 39×5 调色板精确色值，'.' 为透明)
+const ICON_PALETTE: Dictionary = {
+	"O": Color("#422A2D"), # primary_outline
+	"R": Color("#C45C54"), # fabric_coral[2]
+	"C": Color("#E5816E"), # fabric_coral[1]
+	"P": Color("#F9B7A2"), # fabric_coral[0]
+	"G": Color("#EAC465"), # brass_gold[1]
+	"Y": Color("#FFF1B5"), # brass_gold[0]
+	"D": Color("#C79642"), # brass_gold[2]
+	"T": Color("#68AEA8"), # fabric_teal[1]
+	"E": Color("#498A89"), # fabric_teal[2]
+	"B": Color("#68A4CD"), # sky_water[2]
+	"S": Color("#D8F0FA"), # sky_water[0]
+	"L": Color("#7E7699"), # roof_lavender[2]
+	"V": Color("#DCD3EA"), # wall_lavender[1]
+	"M": Color("#6A8F44"), # foliage_meadow[2]
+	"A": Color("#C6CC62"), # foliage_meadow[0]
+	"W": Color("#FAF4E6"), # wall_cream[0]
+	"K": Color("#876652"), # wood_dark[1]
+	"N": Color("#C99862"), # wood_oak[1]
+	"I": Color("#4D5366")  # iron_dark[2]
+}
+
+const EMOTE_ICONS_11X11: Dictionary = {
+	"music": [
+		".......Y...",
+		"....OOOO...",
+		"...OCCCO...",
+		"...O..CO.G.",
+		"...O..CO...",
+		"...O..CO...",
+		".OOOO.CO...",
+		"OPCCOOCO...",
+		"OCCO.OPCO..",
+		".OO..OCCO..",
+		"......OO..."
+	],
+	"heart": [
+		"...........",
+		".OOO...OOO.",
+		"OPCCO.OCCCO",
+		"OPCCCCCCCCO",
+		"OCCCCCCCCRO",
+		"OCCCCCCCRRO",
+		".OCCCCCRRO.",
+		"..OCCCRRO..",
+		"...OCRRO...",
+		"....ORO....",
+		".....O....."
+	],
+	"alert": [
+		"....OOO....",
+		"...OYYYO...",
+		"...OYCCO...",
+		"...OCCRO...",
+		"...OCCRO...",
+		"....OCRO...",
+		"....ORO....",
+		"...........",
+		"....OOO....",
+		"...OCCRO...",
+		"....OOO...."
+	],
+	"question": [
+		"...OOOOO...",
+		"..OTTTTTO..",
+		"..OT...EO..",
+		"......TEO..",
+		".....TEO...",
+		"....OEO....",
+		"....OO.....",
+		"...........",
+		"....OOO....",
+		"...OTEO....",
+		"....OO....."
+	],
+	"happy": [
+		".....O.....",
+		"....OYO....",
+		"...OYGYO...",
+		".OOYGGGYOO.",
+		"OYGGGGGGGYO",
+		".OYGGGGGYO.",
+		"..OGDDDGO..",
+		"..OGOOOGO..",
+		".OO.....OO.",
+		"...........",
+		"..........."
+	],
+	"think": [
+		"...........",
+		"...........",
+		"...........",
+		".OO..OO..OO",
+		"OVLOOVLOOVL",
+		"OLOOOLOOOLO",
+		"...........",
+		"...........",
+		"...........",
+		"...........",
+		"..........."
+	],
+	"sweat": [
+		".....O.....",
+		"....OSO....",
+		"...OSSBO...",
+		"...OSBBO...",
+		"..OSSBBBO..",
+		"..OSBBBBO..",
+		"..OSBBBBO..",
+		"..OBBBBBO..",
+		"...OBBBO...",
+		"....OOO....",
+		"..........."
+	],
+	"coffee": [
+		"...S..S....",
+		"..S..S.....",
+		".OOOOOOOO..",
+		".OWKKKKWO..",
+		".OWWWWWWO.O",
+		".OWNNNNWOOO",
+		".OWNNNNWO.O",
+		"..OWNNNWO..",
+		"..OOOOOOO..",
+		".OOOOOOOOO.",
+		"..........."
+	],
+	"tactical": [
+		".....O.....",
+		"...OOOOO...",
+		"..OI...IO..",
+		".OI..R..IO.",
+		".O..RCR..O.",
+		"OOORCYCROOO",
+		".O..RCR..O.",
+		".OI..R..IO.",
+		"..OI...IO..",
+		"...OOOOO...",
+		".....O....."
+	],
+	"check": [
+		"...........",
+		"........OO.",
+		".......OAMO",
+		"......OAMMO",
+		".OO..OAMMO.",
+		"OAMO.OAMO..",
+		"OAMMOAMO...",
+		".OAMMMO....",
+		"..OAMO.....",
+		"...OO......",
+		"..........."
+	]
+}
+
+const SUPPORTED_PROPS: Array[String] = [
+	"coffee_cup",
+	"croissant",
+	"music_sheet",
+	"hand_lantern",
+	"wrench_tool",
+	"flower_bouquet",
+	"tactical_c4",
+	"defuse_kit",
+	"umbrella",
+	"watering_can",
+	"paintbrush"
+]
+
+static var _atlas_loaded: bool = false
+static var _atlas_img: Image = null
+static var _atlas_glyphs: Dictionary = {}
+static var _atlas_cell_w: int = 14
+static var _atlas_cell_h: int = 15
+static var _atlas_cols: int = 64
+
+
+static func _ensure_glyph_atlas() -> void:
+	if _atlas_loaded:
+		return
+	_atlas_loaded = true
+	var json_path: String = "res://assets/fonts/fusion_bubble_atlas_12px.json"
+	var png_path: String = "res://assets/fonts/fusion_bubble_atlas_12px.png"
+	if FileAccess.file_exists(json_path):
+		var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(json_path))
+		if parsed is Dictionary:
+			var d: Dictionary = parsed
+			_atlas_cell_w = int(d.get("cell_w", 13))
+			_atlas_cell_h = int(d.get("cell_h", 13))
+			_atlas_cols = int(d.get("cols", 64))
+			_atlas_glyphs = d.get("glyphs", {})
+
+	var abs_png: String = ProjectSettings.globalize_path(png_path)
+	if FileAccess.file_exists(abs_png):
+		var raw_img: Image = Image.new()
+		if raw_img.load(abs_png) == OK:
+			_atlas_img = raw_img
+			return
+	if ResourceLoader.exists(png_path):
+		var tex: Texture2D = load(png_path)
+		if tex != null:
+			_atlas_img = tex.get_image()
+
+
+static func list_supported_emotes() -> Array[String]:
+	var out: Array[String] = []
+	for k in EMOTE_ICONS_11X11.keys():
+		out.append(String(k))
+	return out
+
+
+static func list_supported_props() -> Array[String]:
+	return SUPPORTED_PROPS.duplicate()
+
+
+static func infer_style_for_emote(emote_id: String, explicit_style: String = "") -> String:
+	if not explicit_style.is_empty() and BUBBLE_STYLES.has(explicit_style):
+		return explicit_style
+	match emote_id:
+		"tactical", "alert":
+			return "tactical"
+		"heart", "music":
+			return "love"
+		"check":
+			return "mint"
+		"sweat", "question":
+			return "sky"
+		_:
+			return "cream"
+
+
+static func build_bubble_texture(emote_id: String, text_str: String, style_tone: String = "") -> Dictionary:
+	_ensure_glyph_atlas()
+	var clean_emote: String = emote_id.strip_edges().to_lower()
+	if clean_emote in ["sparkle", "star", "joy"]:
+		clean_emote = "happy"
+	elif clean_emote in ["tea", "cup"]:
+		clean_emote = "coffee"
+	var has_icon: bool = EMOTE_ICONS_11X11.has(clean_emote)
+	var clean_text: String = text_str.strip_edges()
+	if clean_text.length() > 12:
+		clean_text = clean_text.substr(0, 12)
+
+	if not has_icon and clean_text.is_empty():
+		clean_emote = "happy"
+		has_icon = true
+
+	var chosen_style: String = infer_style_for_emote(clean_emote, style_tone)
+	var st_cfg: Dictionary = BUBBLE_STYLES.get(chosen_style, BUBBLE_STYLES["cream"])
+	var col_bg: Color = st_cfg["bg"]
+	var col_bevel: Color = st_cfg["bevel"]
+
+	# 计算文本像素总宽度
+	var text_w: int = 0
+	var glyph_runs: Array[Dictionary] = []
+	if not clean_text.is_empty() and _atlas_img != null:
+		for i in range(clean_text.length()):
+			var ch: String = clean_text.substr(i, 1)
+			var g_info: Array = _atlas_glyphs.get(ch, _atlas_glyphs.get("?", [0, 0, 7]))
+			var adv: int = int(g_info[2])
+			glyph_runs.append({
+				"idx": int(g_info[0]),
+				"ox": int(g_info[1]),
+				"adv": adv
+			})
+			text_w += adv
+		if text_w > 0:
+			text_w -= 1
+
+	var pad_x: int = 5
+	var icon_w: int = 11 if has_icon else 0
+	var gap_w: int = 3 if (has_icon and text_w > 0) else 0
+	var content_w: int = maxi(icon_w + gap_w + text_w, 11)
+	var box_w: int = content_w + pad_x * 2
+	if box_w % 2 == 1:
+		box_w += 1 # 偶数宽度使底部三角指针严格居中对齐像素格
+	var box_h: int = 21
+	var tail_h: int = 4
+	var total_h: int = box_h + tail_h
+
+	var img: Image = Image.create(box_w, total_h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(1.0, 1.0, 1.0, 0.0))
+
+	# 1. 绘制圆角像素气泡框主体 (四角切去 1px 呈现经典圆润像素对话框，外框严格 1px #422A2D)
+	for y in range(box_h):
+		for x in range(box_w):
+			var is_corner_cut: bool = (x == 0 or x == box_w - 1) and (y == 0 or y == box_h - 1)
+			if is_corner_cut:
+				continue
+			var is_border: bool = (
+				y == 0 or y == box_h - 1 or x == 0 or x == box_w - 1
+				or ((x == 1 or x == box_w - 2) and (y == 1 or y == box_h - 2))
+			)
+			if is_border:
+				img.set_pixel(x, y, INK_OUTLINE)
+			elif y == box_h - 2:
+				img.set_pixel(x, y, col_bevel)
+			else:
+				img.set_pixel(x, y, col_bg)
+
+	# 2. 绘制底部居中像素小尖角指针 (打通底边让内部奶油底色自然流入尖角)
+	var cx_mid: int = box_w / 2
+	img.set_pixel(cx_mid - 1, box_h - 1, col_bevel)
+	img.set_pixel(cx_mid, box_h - 1, col_bevel)
+	for ty in range(tail_h):
+		var y_abs: int = box_h + ty
+		var half_span: int = maxi(0, 2 - ty)
+		for dx in range(-half_span, half_span + 1):
+			var px_t: int = cx_mid + dx - (0 if ty == tail_h - 1 else 0)
+			if px_t < 1 or px_t >= box_w - 1:
+				continue
+			if ty == tail_h - 1 or dx == -half_span or dx == half_span:
+				img.set_pixel(px_t, y_abs, INK_OUTLINE)
+			else:
+				img.set_pixel(px_t, y_abs, col_bevel)
+
+	# 3. 绘制 11×11 调色板像素表情图标
+	var cur_x: int = (box_w - content_w) / 2
+	if has_icon:
+		var rows_arr: Array = EMOTE_ICONS_11X11[clean_emote]
+		var icon_y0: int = (box_h - 11) / 2
+		for iy in range(mini(11, rows_arr.size())):
+			var r_str: String = String(rows_arr[iy])
+			for ix in range(mini(11, r_str.length())):
+				var sym: String = r_str.substr(ix, 1)
+				if sym != "." and ICON_PALETTE.has(sym):
+					img.set_pixel(cur_x + ix, icon_y0 + iy, ICON_PALETTE[sym])
+		cur_x += icon_w + gap_w
+
+	# 4. 绘制 12px Fusion Pixel 中英点阵字形 (严格二值化着墨 #422A2D，零灰阶抗锯齿，零纯黑)
+	if not glyph_runs.is_empty() and _atlas_img != null:
+		var text_y0: int = 2
+		for gr in glyph_runs:
+			var g_idx: int = int(gr["idx"])
+			var g_ox: int = int(gr["ox"])
+			var g_adv: int = int(gr["adv"])
+			var src_x0: int = (g_idx % _atlas_cols) * _atlas_cell_w
+			var src_y0: int = (g_idx / _atlas_cols) * _atlas_cell_h
+			for gy in range(_atlas_cell_h):
+				var dst_y: int = text_y0 + gy
+				if dst_y <= 1 or dst_y >= box_h - 1:
+					continue
+				for gx in range(g_ox, _atlas_cell_w):
+					var dst_x: int = cur_x + (gx - g_ox)
+					if dst_x <= 1 or dst_x >= box_w - 2:
+						continue
+					var a_val: float = _atlas_img.get_pixel(src_x0 + gx, src_y0 + gy).a
+					if a_val > 0.5:
+						img.set_pixel(dst_x, dst_y, INK_OUTLINE)
+			cur_x += g_adv
+
+	var tex: ImageTexture = ImageTexture.create_from_image(img)
+	return {
+		"texture": tex,
+		"width_px": box_w,
+		"height_px": total_h,
+		"emote": clean_emote,
+		"text": clean_text,
+		"style": chosen_style
+	}
+
+
+static func build_handheld_prop_node(catalog: ValleyCatalog, prop_id: String, umbrella_fabric: String = "fabric_coral") -> Node3D:
+	var clean_id: String = prop_id.strip_edges().to_lower()
+	if clean_id.is_empty() or clean_id == "none":
+		return null
+	if catalog == null:
+		return null
+
+	var ctx: UgcProceduralAssetBuilder.BuildCtx = UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+	var attach_light: Dictionary = {}
+
+	match clean_id:
+		"coffee_cup", "tea_cup":
+			# 奶油白瓷碟 + 拿铁马克杯 + 深烘咖啡液面 + 精致杯耳
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.42, 0.07, 0.42), Vector3(0.0, 0.035, 0.0), "wall_cream", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.28, 0.30, 0.28), Vector3(0.0, 0.21, 0.0), "fabric_coral" if clean_id == "coffee_cup" else "wall_sage", 0.03)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.05, 0.22), Vector3(0.0, 0.35, 0.0), "wood_dark", 0.01)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.18, 0.07), Vector3(0.18, 0.21, 0.0), "wall_cream", 0.015)
+
+		"croissant", "pastry":
+			# 甜品街酥皮牛角可颂托盘
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.48, 0.06, 0.38), Vector3(0.0, 0.03, 0.0), "wall_cream", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.17, 0.18), Vector3(0.0, 0.14, 0.02), "roof_honey_thatch", 0.035)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.14, 0.13, 0.15), Vector3(-0.14, 0.12, -0.04), "wood_oak", 0.025, Vector3(0.0, 26.0, 0.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.14, 0.13, 0.15), Vector3(0.14, 0.12, -0.04), "wood_oak", 0.025, Vector3(0.0, -26.0, 0.0))
+
+		"music_sheet", "book":
+			# 展开的象牙白琴谱册 + 珊瑚红书脊丝带
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.38, 0.07), Vector3(-0.11, 0.22, 0.03), "fabric_cream", 0.015, Vector3(-14.0, 18.0, 0.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.38, 0.07), Vector3(0.11, 0.22, 0.03), "wall_cream", 0.015, Vector3(-14.0, -18.0, 0.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.40, 0.09), Vector3(0.0, 0.22, -0.01), "fabric_coral", 0.015, Vector3(-14.0, 0.0, 0.0))
+
+		"hand_lantern", "lantern":
+			# 黄铜手提夜巡风灯 (自带微型暖光点光源，黄昏/夜晚照亮角色身侧!)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.28, 0.08, 0.28), Vector3(0.0, 0.04, 0.0), "iron_dark", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.26, 0.22), Vector3(0.0, 0.21, 0.0), "window_night", 0.02, Vector3.ZERO, "glass")
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.32, 0.09, 0.32), Vector3(0.0, 0.38, 0.0), "brass_gold", 0.025)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.14, 0.06), Vector3(0.0, 0.49, 0.0), "brass_gold", 0.015)
+			attach_light = {"color": Color("#FFCC7A"), "energy": 0.46, "range": 3.4}
+
+		"wrench_tool", "wrench":
+			# 手作工坊锻铁开口扳手
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.34, 0.09), Vector3(0.0, 0.17, 0.0), "wood_cedar", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.13, 0.22, 0.09), Vector3(0.0, 0.42, 0.0), "iron_dark", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.16, 0.10), Vector3(-0.09, 0.56, 0.0), "stone_slate", 0.015)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.16, 0.10), Vector3(0.09, 0.56, 0.0), "stone_slate", 0.015)
+
+		"flower_bouquet", "bouquet":
+			# 花鸟市集牛皮纸手捧三色鲜花束
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.28, 0.22), Vector3(0.0, 0.15, 0.0), "wood_drift", 0.03)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.08, 0.26), Vector3(0.0, 0.26, 0.0), "fabric_coral", 0.015)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.32, 0.16, 0.32), Vector3(0.0, 0.36, 0.0), "foliage_meadow", 0.03)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.15, 0.14, 0.15), Vector3(-0.09, 0.46, 0.06), "foliage_flower", 0.025, Vector3.ZERO, "palette", 0)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.15, 0.14, 0.15), Vector3(0.10, 0.47, 0.04), "foliage_flower", 0.025, Vector3.ZERO, "palette", 1)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.15, 0.14, 0.15), Vector3(0.0, 0.49, -0.08), "foliage_flower", 0.025, Vector3.ZERO, "palette", 2)
+
+		"tactical_c4", "c4", "beacon_pack":
+			# 沙城 2 战术信标背包模块 (暖砂外壳 + 暗铁键盘 + 莓红指示灯 + 黄铜短天线)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.42, 0.28, 0.22), Vector3(0.0, 0.16, 0.0), "stone_warm", 0.025)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.44, 0.07, 0.24), Vector3(0.0, 0.16, 0.0), "wood_dark", 0.01)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.20, 0.15, 0.06), Vector3(-0.05, 0.18, 0.11), "iron_dark", 0.012)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.09, 0.09, 0.07), Vector3(0.12, 0.21, 0.11), "roof_berry_red", 0.012)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.06, 0.20, 0.06), Vector3(0.14, 0.36, -0.04), "brass_gold", 0.01)
+
+		"defuse_kit", "toolkit":
+			# 海军蓝拆弹/维修钳具腰包
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.38, 0.26, 0.20), Vector3(0.0, 0.15, 0.0), "fabric_navy", 0.025)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.09, 0.22), Vector3(-0.10, 0.20, 0.0), "brass_gold", 0.012)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.09, 0.22), Vector3(0.10, 0.20, 0.0), "brass_gold", 0.012)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.09, 0.18, 0.08), Vector3(0.05, 0.33, 0.02), "fabric_teal", 0.015, Vector3(0.0, 0.0, -14.0))
+
+		"umbrella", "rain_umbrella":
+			_build_rain_parasol(ctx, umbrella_fabric)
+
+		"watering_can":
+			# 园艺青绿长嘴洒水壶
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.16, 0.15, Vector3(0.0, 0.04, 0.0), Vector3(0.0, 0.34, 0.0), "fabric_teal", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.045, 0.065, Vector3(0.12, 0.14, 0.0), Vector3(0.34, 0.36, 0.0), "fabric_teal", 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.22, 0.06), Vector3(-0.17, 0.22, 0.0), "iron_dark", 0.015)
+
+		"paintbrush", "palette_brush":
+			# 画室木调色盘与红尖画笔
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.36, 0.05, 0.26), Vector3(-0.04, 0.14, 0.02), "wood_oak", 0.018)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.07, 0.04, 0.07), Vector3(-0.12, 0.17, 0.06), "fabric_coral", 0.01)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.07, 0.04, 0.07), Vector3(0.02, 0.17, 0.08), "fabric_teal", 0.01)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.028, 0.022, Vector3(0.08, 0.06, -0.02), Vector3(0.16, 0.48, 0.06), "wood_dark", 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.036, 0.010, Vector3(0.16, 0.48, 0.06), Vector3(0.18, 0.58, 0.08), "roof_berry_red", 6)
+
+		_:
+			# 通用精致木礼盒回退，保证任意自定义 prop_id 永不报错
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.34, 0.28, 0.34), Vector3(0.0, 0.14, 0.0), "wood_oak", 0.025)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.36, 0.08, 0.10), Vector3(0.0, 0.28, 0.0), "fabric_coral", 0.015)
+
+	var arr_mesh: ArrayMesh = ArrayMesh.new()
+	for slot_k in ["palette", "glass", "foliage"]:
+		if int(ctx.counts[slot_k]) > 0:
+			var st: SurfaceTool = ctx.sts[slot_k]
+			var s_idx: int = arr_mesh.get_surface_count()
+			st.commit(arr_mesh)
+			var mat: ShaderMaterial = catalog.get_surface_material(slot_k, "warm", {}, false)
+			arr_mesh.surface_set_material(s_idx, mat)
+
+	var root: Node3D = Node3D.new()
+	root.name = "HandheldProp_" + clean_id
+	root.scale = Vector3.ONE if clean_id in ["umbrella", "rain_umbrella"] else Vector3.ONE * 1.22
+	root.set_meta("prop_id", clean_id)
+
+	var mi: MeshInstance3D = MeshInstance3D.new()
+	mi.mesh = arr_mesh
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	root.add_child(mi)
+
+	if not attach_light.is_empty():
+		var omni: OmniLight3D = OmniLight3D.new()
+		omni.light_color = attach_light["color"]
+		omni.light_energy = float(attach_light["energy"])
+		omni.omni_range = float(attach_light["range"])
+		omni.omni_attenuation = 1.45
+		omni.position = Vector3(0.0, 0.24, 0.12)
+		root.add_child(omni)
+
+	return root
+
+# Camera-relative local frame. The stem recedes behind the head above the grip.
+static func _build_rain_parasol(ctx: UgcProceduralAssetBuilder.BuildCtx, cloth: String) -> void:
+	# Orthographic camera space: keep the upper canopy in front of scenery
+	# behind the actor. Preserve the original projected shaft line at the hair.
+	var hub := Vector3(0.36, 4.39, 1.52)
+	var grip := Vector3(0.78, 0.75, 0.10)
+	var joint := grip.lerp(Vector3(hub.x, hub.y, -0.62), 0.60)
+	UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.051, 0.049, grip, joint, "wood_dark", 8)
+	UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.049, 0.047, joint, hub, "wood_dark", 8)
+	UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.075, 0.071, grip+Vector3(0,-0.24,0), grip+Vector3(0,0.19,0), "brass_gold", 8)
+	UgcProceduralAssetBuilder.add_chamfer_box(ctx,Vector3(0.22,0.16,0.13),grip+Vector3(-0.04,0.01,0.1),"skin_light",0.03)
+	var axis := Basis(Vector3.RIGHT, 0.34)
+	var rings := [Vector2(0.06,0),Vector2(0.64,-0.10),Vector2(1.20,-0.34),Vector2(1.56,-0.64),Vector2(1.70,-0.77)]
+	for i in range(32):
+		var a := TAU * i / 32.0
+		var b := TAU * (i+1) / 32.0
+		var na := Vector3(cos(a),0,sin(a))
+		var nb := Vector3(cos(b),0,sin(b))
+		var da := 0.5*(1.0-cos(8.0*a))
+		var db := 0.5*(1.0-cos(8.0*b))
+		for j in range(4):
+			var r: Vector2 = rings[j]
+			var t: Vector2 = rings[j+1]
+			var u := hub + axis*(na*r.x + Vector3.UP*(r.y+0.011*j*j*da))
+			var v := hub + axis*(nb*r.x + Vector3.UP*(r.y+0.011*j*j*db))
+			var w := hub + axis*(nb*t.x + Vector3.UP*(t.y+0.011*(j+1)*(j+1)*db))
+			var q := hub + axis*(na*t.x + Vector3.UP*(t.y+0.011*(j+1)*(j+1)*da))
+			var normal := (v-u).cross(q-u).normalized()
+			var ramp := "fabric_cream" if j==3 else cloth
+			ctx.emit_quad("palette",u,q,w,v,normal,ctx.uv_for(ramp,1 if (i/4)%2 and j!=3 else 2))
+		if i%4==0:
+			var tip := hub + axis*(na*1.70 + Vector3.UP*(-0.77))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx,Vector3.ONE*0.075,tip,"wood_dark",0.012)
+	UgcProceduralAssetBuilder.add_tapered_limb(ctx,0.105,0.06,hub-Vector3.UP*0.05,hub+Vector3.UP*0.15,"brass_gold",8)

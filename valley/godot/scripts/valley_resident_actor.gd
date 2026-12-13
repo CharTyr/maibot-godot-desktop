@@ -1,0 +1,1027 @@
+extends Node3D
+class_name ValleyResidentActor
+
+## Mai Valley v3 (r32 Phase 1) · 二头身角色 1:1 像素微生命状态机、多航点 3D 寻路避让、单轨 UGC 角色规范驱动与手持挂点原语
+## 核心能力:
+##   1. 严格锁定 46px 身高与 1:1 像素成像平面对齐 (cam_pitch_deg, cam_yaw_deg) 及 Vector3.ONE 整数纹素缩放。
+##   2. 单轨角色规范驱动 (ValleyCharacterRegistry): 官方 4 角色与玩家/串门自定义 OC 共用同一套 Tier 0/1/2 贴图、骨骼、伞布与挂点契约。
+##   3. 多航点 3D 寻路巡航与局部礼让避让 (resident_passing.gd + resident_stride.gd): 位移驱动步态、等候双脚落地、座位预留与失败回调。
+
+signal move_finished(char_id: String, final_pos: Vector3, arrived: bool)
+signal waypoint_reached(char_id: String, wp_idx: int, total_wps: int, pos: Vector3)
+signal navigation_completed(char_id: String, final_pos: Vector3, arrived: bool, nav_meta: Dictionary)
+signal bubble_changed(char_id: String, emote_id: String, text_str: String, active: bool)
+signal prop_changed(char_id: String, prop_id: String)
+
+enum State {
+	STANDING,
+	HOPPING_TO_SEAT,
+	SITTING,
+	HOPPING_TO_STAND,
+	WALKING
+}
+
+const PIXELS_PER_METER: float = 16.0
+const SIT_HIP_FROM_BOTTOM_M: float = 7.0 / 16.0
+
+# 保留向后兼容常量只读视图，运行时实际统一走 ValleyCharacterRegistry
+const CHAR_MANIFEST: Dictionary = {
+	"clover": {"blink_offset": 0.40, "blink_period": 3.80, "hand_side": 1, "umbrella_ramp": "fabric_teal"},
+	"whale":  {"blink_offset": 2.10, "blink_period": 4.10, "hand_side": -1, "umbrella_ramp": "roof_lavender"},
+	"asya":   {"blink_offset": 1.25, "blink_period": 3.95, "hand_side": 1, "umbrella_ramp": "fabric_coral"},
+	"marina": {"blink_offset": 2.95, "blink_period": 4.25, "hand_side": -1, "umbrella_ramp": "fabric_ochre"}
+}
+
+var char_id: String = "marina"
+var character_spec: Dictionary = {}
+var character_tier: int = 1
+var character_source: String = "builtin"
+var umbrella_ramp: String = "fabric_coral"
+var has_dedicated_side: bool = false
+var has_dedicated_diag: bool = false
+var _standing_facing_mode: String = "front"
+var _standing_facing_dir: int = 0
+var _standing_facing_ttl: float = 0.0
+
+var state: int = State.STANDING
+var occupied_socket_uid: String = ""
+var occupied_seat_node: Node3D = null
+
+var tex_front: Texture2D
+var tex_front_blink: Texture2D
+var tex_back: Texture2D
+var tex_sit: Texture2D
+var tex_sit_blink: Texture2D
+var tex_side_right: Texture2D
+var tex_side_right_blink: Texture2D
+var tex_side_left: Texture2D
+var tex_side_left_blink: Texture2D
+var tex_diag_right: Texture2D
+var tex_diag_right_blink: Texture2D
+var tex_diag_left: Texture2D
+var tex_diag_left_blink: Texture2D
+var walk_strips: Dictionary = {}
+
+var anchor_hand_front_m: Vector3 = Vector3(0.52, 0.78, 0.28)
+var anchor_hand_side_m: Vector3 = Vector3(0.34, 0.78, 0.22)
+var anchor_hand_sit_m: Vector3 = Vector3(0.48, 0.24, 0.56)
+var anchor_head_top_row: int = 0
+var anchor_sit_hip_m: float = SIT_HIP_FROM_BOTTOM_M
+
+var sprite_mi: MeshInstance3D
+var shadow_mi: MeshInstance3D
+var pick_body: StaticBody3D
+var sprite_mat: ShaderMaterial
+var shadow_mat: ShaderMaterial
+
+# --- r18: 1:1 原生像素头顶对话/表情气泡节点 ---
+var bubble_mi: MeshInstance3D
+var bubble_mat: ShaderMaterial
+var active_bubble_info: Dictionary = {}
+var _bubble_ttl: float = 0.0
+var _bubble_permanent: bool = false
+var _bubble_base_y: float = 2.98
+
+# --- r18: 手持 3D 像素道具挂点节点 ---
+var prop_socket: Node3D
+var equipped_prop_id: String = ""
+var equipped_prop_node: Node3D = null
+var prop_hand_side: int = 1
+
+# --- r18: 多航点 3D 寻路状态 ---
+var active_nav_waypoints: Array[Vector3] = []
+var last_completed_nav_path: Array[Vector3] = []
+var _nav_wp_idx: int = 0
+var active_nav_meta: Dictionary = {}
+var _seat_time_left := 0.0
+
+var _stand_mesh: QuadMesh
+var _stand_meshes_by_w_px: Dictionary = {}
+var _sit_mesh: ArrayMesh
+var _stand_h_m: float = 2.875
+var _sit_torso_bias: float = 0.18
+var _sit_leg_adv: float = 0.68
+
+var home_stand_pos: Vector3 = Vector3.ZERO
+var current_anchor_pos: Vector3 = Vector3.ZERO
+var last_stand_pos: Vector3 = Vector3.ZERO
+var seat_facing_deg: float = 0.0
+
+var cam_pitch_deg: float = -28.5
+var cam_yaw_deg: float = 0.0
+
+var blink_offset: float = 0.4
+var blink_period: float = 3.9
+var _anim_time: float = 0.0
+var _forced_blink_timer: float = 0.0
+var _force_blink_override: bool = false
+var _greet_hop_timer: float = 0.0
+var _greet_hop_dur: float = 0.24
+
+var _hop_timer: float = 0.0
+var _hop_duration: float = 0.26
+var _hop_from: Vector3 = Vector3.ZERO
+var _hop_to: Vector3 = Vector3.ZERO
+var _hop_show_back: bool = false
+var _walk_target: Vector3 = Vector3.ZERO
+var _passing := preload("res://scripts/resident_passing.gd").new()
+var _stride := preload("res://scripts/resident_stride.gd").new()
+var _travel_speed := 0.0
+var _heading := Vector2.ZERO
+var _walk_speed: float = 4.4
+var _walk_facing_back: bool = false
+const ARRIVAL_HEIGHT_M := 0.14
+var _walk_stuck_accum: float = 0.0
+
+
+func setup_resident(
+	initial_sprite_path: String,
+	world_pos: Vector3,
+	seat_info: Dictionary,
+	p_cam_pitch: float,
+	p_cam_yaw: float,
+	registry: ValleyCharacterRegistry = null
+) -> void:
+	var reg: ValleyCharacterRegistry = registry if registry != null else ValleyCharacterRegistry.get_shared()
+	var resolved_id: String = reg.resolve_char_id_from_sprite_name(initial_sprite_path)
+	var rec: Dictionary = reg.get_character_record(resolved_id, true)
+	var start_sitting: bool = ("_sit" in initial_sprite_path.get_file().to_lower())
+	if not rec.is_empty():
+		setup_resident_from_record(rec, world_pos, seat_info, p_cam_pitch, p_cam_yaw, start_sitting)
+		return
+
+	# 极端脱离注册表单独调用时的最小回退保护
+	char_id = resolved_id if not resolved_id.is_empty() else "marina"
+	var cfg: Dictionary = CHAR_MANIFEST.get(char_id, CHAR_MANIFEST["marina"])
+	blink_offset = float(cfg["blink_offset"])
+	blink_period = float(cfg["blink_period"])
+	prop_hand_side = int(cfg.get("hand_side", 1))
+	umbrella_ramp = String(cfg.get("umbrella_ramp", "fabric_coral"))
+	tex_front = _load_tex_or_fallback("res://assets/characters/%s_front.png" % char_id, initial_sprite_path)
+	tex_front_blink = _load_tex_or_fallback("res://assets/characters/%s_front_blink.png" % char_id, initial_sprite_path)
+	tex_back = _load_tex_or_fallback("res://assets/characters/%s_back.png" % char_id, initial_sprite_path)
+	tex_sit = _load_tex_or_fallback("res://assets/characters/%s_sit.png" % char_id, initial_sprite_path)
+	tex_sit_blink = _load_tex_or_fallback("res://assets/characters/%s_sit_blink.png" % char_id, initial_sprite_path)
+	_ensure_scene_nodes_built()
+	_finalize_initial_pose(world_pos, seat_info, p_cam_pitch, p_cam_yaw, start_sitting)
+
+
+func setup_resident_from_record(
+	rec: Dictionary,
+	world_pos: Vector3,
+	seat_info: Dictionary,
+	p_cam_pitch: float,
+	p_cam_yaw: float,
+	start_sitting: bool = false
+) -> void:
+	_ensure_scene_nodes_built()
+	apply_character_record(rec, false)
+	_finalize_initial_pose(world_pos, seat_info, p_cam_pitch, p_cam_yaw, start_sitting)
+
+
+func apply_character_record(rec: Dictionary, refresh_visuals_now: bool = true) -> void:
+	var sp: Dictionary = rec.get("spec", {})
+	character_spec = sp.duplicate(true)
+	char_id = String(rec.get("id", sp.get("id", "marina")))
+	character_tier = int(rec.get("tier", sp.get("tier", 1)))
+	character_source = String(rec.get("source", sp.get("source", "builtin")))
+
+	var anim_d: Dictionary = sp.get("anim", {}) if sp.get("anim", null) is Dictionary else {}
+	blink_offset = float(anim_d.get("blinkOffset", 0.4))
+	blink_period = float(anim_d.get("blinkPeriod", 3.95))
+	prop_hand_side = int(sp.get("hand_side", 1))
+	umbrella_ramp = String(sp.get("umbrella_ramp", "fabric_coral"))
+
+	var texs: Dictionary = rec.get("textures", {})
+	tex_front = texs.get("front", null)
+	tex_front_blink = texs.get("front_blink", tex_front)
+	tex_back = texs.get("back", tex_front)
+	tex_sit = texs.get("sit", tex_front)
+	tex_sit_blink = texs.get("sit_blink", tex_front_blink)
+	tex_side_right = texs.get("side_right", null)
+	tex_side_right_blink = texs.get("side_right_blink", tex_side_right)
+	tex_side_left = texs.get("side_left", null)
+	tex_side_left_blink = texs.get("side_left_blink", tex_side_left)
+	tex_diag_right = texs.get("diag_right", null)
+	tex_diag_right_blink = texs.get("diag_right_blink", tex_diag_right)
+	tex_diag_left = texs.get("diag_left", null)
+	tex_diag_left_blink = texs.get("diag_left_blink", tex_diag_left)
+	has_dedicated_side = (tex_side_right != null)
+	has_dedicated_diag = (tex_diag_right != null)
+	_stride.has_dedicated_side = has_dedicated_side
+	_stride.has_dedicated_diag = has_dedicated_diag
+	_stride.clear_cache()
+
+	walk_strips = (rec.get("strips", {}) as Dictionary).duplicate(true)
+
+	var anc: Dictionary = rec.get("anchors", {})
+	anchor_hand_front_m = anc.get("hand_front_m", Vector3(0.52, 0.78, 0.28))
+	anchor_hand_side_m = anc.get("hand_side_m", Vector3(0.34, 0.78, 0.22))
+	anchor_hand_sit_m = anc.get("hand_sit_m", Vector3(0.48, 0.24, 0.56))
+	anchor_head_top_row = int(anc.get("head_top_row", 0))
+	anchor_sit_hip_m = float(anc.get("sit_hip_from_bottom_px", 7.0)) / PIXELS_PER_METER
+
+	_rebuild_stand_mesh_for(tex_front)
+	if _sit_mesh != null or state == State.SITTING:
+		_rebuild_sit_mesh()
+
+	if refresh_visuals_now and sprite_mi != null:
+		sprite_mi.mesh = _sit_mesh if state == State.SITTING else _stand_mesh
+		_sync_attachments_transform(0.0)
+		_refresh_sprite_texture()
+
+
+func _ensure_scene_nodes_built() -> void:
+	if sprite_mi != null:
+		return
+	sprite_mat = ShaderMaterial.new()
+	sprite_mat.shader = load("res://shaders/resident_sprite3d.gdshader")
+
+	sprite_mi = MeshInstance3D.new()
+	sprite_mi.name = "ResidentSpriteMesh"
+	sprite_mi.material_override = sprite_mat
+	add_child(sprite_mi)
+
+	# 1:1 原生像素头顶气泡面片 (运行在 442×278 SubViewport 内，render_priority = 6 避开深度二次描边)
+	bubble_mat = ShaderMaterial.new()
+	bubble_mat.shader = load("res://shaders/resident_bubble3d.gdshader")
+	bubble_mat.render_priority = 6
+	bubble_mi = MeshInstance3D.new()
+	bubble_mi.name = "ResidentPixelBubble"
+	bubble_mi.material_override = bubble_mat
+	bubble_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	bubble_mi.visible = false
+	add_child(bubble_mi)
+
+	# 手持 3D 像素道具锚点插槽
+	prop_socket = Node3D.new()
+	prop_socket.name = "ResidentPropSocket"
+	add_child(prop_socket)
+
+	shadow_mat = ShaderMaterial.new()
+	shadow_mat.shader = load("res://shaders/resident_shadow_disc.gdshader")
+	shadow_mat.render_priority = -1
+	shadow_mi = MeshInstance3D.new()
+	shadow_mi.name = "ContactShadowDisc"
+	var pm: PlaneMesh = PlaneMesh.new()
+	pm.size = Vector2(1.12, 0.54)
+	shadow_mi.mesh = pm
+	shadow_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shadow_mi.material_override = shadow_mat
+	shadow_mi.position = Vector3(0.0, 0.022, 0.04)
+	add_child(shadow_mi)
+
+	pick_body = StaticBody3D.new()
+	pick_body.name = "ResidentPickBody"
+	pick_body.collision_layer = 128
+	pick_body.collision_mask = 0
+	pick_body.position = Vector3(0.0, 1.32, 0.15)
+	pick_body.set_meta("resident_actor", self)
+	var cs: CollisionShape3D = CollisionShape3D.new()
+	var box: BoxShape3D = BoxShape3D.new()
+	box.size = Vector3(1.85, 2.75, 1.35)
+	cs.shape = box
+	pick_body.add_child(cs)
+	add_child(pick_body)
+
+
+func _rebuild_stand_mesh_for(ref_tex: Texture2D) -> void:
+	if ref_tex == null:
+		return
+	var w_px: int = ref_tex.get_width()
+	var h_px: int = ref_tex.get_height()
+	_stand_h_m = float(h_px) / PIXELS_PER_METER
+	var key := Vector2i(w_px, h_px)
+	if not _stand_meshes_by_w_px.has(key):
+		var qm := QuadMesh.new()
+		qm.size = Vector2(float(w_px) / PIXELS_PER_METER, _stand_h_m)
+		qm.center_offset = Vector3(0.0, _stand_h_m * 0.5, 0.0)
+		_stand_meshes_by_w_px[key] = qm
+	_stand_mesh = _stand_meshes_by_w_px[key]
+
+
+func _finalize_initial_pose(
+	world_pos: Vector3,
+	seat_info: Dictionary,
+	p_cam_pitch: float,
+	p_cam_yaw: float,
+	start_sitting: bool
+) -> void:
+	_rebuild_stand_mesh_for(tex_front)
+	cam_pitch_deg = p_cam_pitch
+	cam_yaw_deg = p_cam_yaw
+
+	if start_sitting:
+		var anchor_p: Vector3 = world_pos + Vector3(0.0, 0.30, 0.0)
+		_sit_torso_bias = 0.18
+		_sit_leg_adv = 0.68
+		if bool(seat_info.get("found", false)):
+			anchor_p = seat_info["anchor_pos"]
+			_sit_torso_bias = float(seat_info["torso_z_bias"])
+			_sit_leg_adv = float(seat_info["leg_z_advance"])
+			occupied_socket_uid = String(seat_info.get("socket_uid", ""))
+			occupied_seat_node = seat_info.get("seat_node", null)
+			seat_facing_deg = float(seat_info.get("facing_deg", 0.0))
+			last_stand_pos = seat_info.get("stand_front_pos", Vector3(anchor_p.x, maxf(0.0, anchor_p.y - 0.72), anchor_p.z + 0.92))
+		else:
+			last_stand_pos = Vector3(world_pos.x, maxf(0.0, world_pos.y - 0.45), world_pos.z + 0.85)
+		home_stand_pos = last_stand_pos
+		_rebuild_sit_mesh()
+		_enter_sitting_immediate(anchor_p)
+	else:
+		home_stand_pos = world_pos
+		last_stand_pos = world_pos
+		_enter_standing_immediate(world_pos)
+
+
+static func _load_tex_or_fallback(primary_path: String, fallback_path: String) -> Texture2D:
+	if ResourceLoader.exists(primary_path):
+		var t: Texture2D = load(primary_path)
+		if t != null:
+			return t
+	return load(fallback_path)
+
+
+func _rebuild_sit_mesh() -> void:
+	if tex_sit == null:
+		return
+	var sit_w_m: float = float(tex_sit.get_width()) / PIXELS_PER_METER
+	var sit_h_m: float = float(tex_sit.get_height()) / PIXELS_PER_METER
+	_sit_mesh = build_sitting_resident_mesh(sit_w_m, sit_h_m, _sit_torso_bias, _sit_leg_adv, anchor_sit_hip_m)
+
+
+static func build_sitting_resident_mesh(
+	w_m: float,
+	h_m: float,
+	torso_z_bias: float,
+	leg_z_advance: float,
+	hip_from_bottom_m: float = SIT_HIP_FROM_BOTTOM_M
+) -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var strips: int = 16
+	var half_w: float = w_m * 0.5
+	var y_top: float = h_m - hip_from_bottom_m
+	var y_bot: float = -hip_from_bottom_m
+	var flat_n: Vector3 = Vector3(0.0, 0.0, 1.0)
+
+	for i in range(strips):
+		var v0: float = float(i) / float(strips)
+		var v1: float = float(i + 1) / float(strips)
+		var y0: float = lerpf(y_top, y_bot, v0)
+		var y1: float = lerpf(y_top, y_bot, v1)
+
+		var t0: float = clampf((v0 - 0.22) / 0.68, 0.0, 1.0)
+		t0 = t0 * t0 * (3.0 - 2.0 * t0)
+		var t1: float = clampf((v1 - 0.22) / 0.68, 0.0, 1.0)
+		t1 = t1 * t1 * (3.0 - 2.0 * t1)
+
+		var z0: float = lerpf(torso_z_bias, leg_z_advance, t0)
+		var z1: float = lerpf(torso_z_bias, leg_z_advance, t1)
+
+		var p_tl: Vector3 = Vector3(-half_w, y0, z0)
+		var p_tr: Vector3 = Vector3( half_w, y0, z0)
+		var p_bl: Vector3 = Vector3(-half_w, y1, z1)
+		var p_br: Vector3 = Vector3( half_w, y1, z1)
+
+		st.set_normal(flat_n); st.set_uv(Vector2(0.0, v0)); st.add_vertex(p_tl)
+		st.set_normal(flat_n); st.set_uv(Vector2(1.0, v0)); st.add_vertex(p_tr)
+		st.set_normal(flat_n); st.set_uv(Vector2(1.0, v1)); st.add_vertex(p_br)
+
+		st.set_normal(flat_n); st.set_uv(Vector2(0.0, v0)); st.add_vertex(p_tl)
+		st.set_normal(flat_n); st.set_uv(Vector2(1.0, v1)); st.add_vertex(p_br)
+		st.set_normal(flat_n); st.set_uv(Vector2(0.0, v1)); st.add_vertex(p_bl)
+
+	return st.commit()
+
+
+func is_seated_or_seating() -> bool:
+	return state == State.SITTING or state == State.HOPPING_TO_SEAT
+
+
+func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: float = 5.5, style_tone: String = "") -> Dictionary:
+	var built: Dictionary = ValleyPropForge.build_bubble_texture(emote_id, text_str, style_tone)
+	var tex: Texture2D = built["texture"]
+	var w_m: float = float(built["width_px"]) / PIXELS_PER_METER
+	var h_m: float = float(built["height_px"]) / PIXELS_PER_METER
+
+	var qm: QuadMesh = QuadMesh.new()
+	qm.size = Vector2(w_m, h_m)
+	qm.center_offset = Vector3(0.0, h_m * 0.5, 0.0)
+	bubble_mi.mesh = qm
+	bubble_mat.set_shader_parameter("bubble_tex", tex)
+	bubble_mat.set_shader_parameter("opacity", 1.0)
+	bubble_mi.scale = Vector3.ONE
+	bubble_mi.visible = true
+
+	_bubble_permanent = (duration_s <= 0.0)
+	_bubble_ttl = maxf(duration_s, 0.0)
+	active_bubble_info = {
+		"emote": String(built["emote"]),
+		"text": String(built["text"]),
+		"style": String(built["style"]),
+		"width_px": int(built["width_px"]),
+		"height_px": int(built["height_px"])
+	}
+	_sync_attachments_transform(0.0)
+	emit_signal("bubble_changed", char_id, String(built["emote"]), String(built["text"]), true)
+	return active_bubble_info.duplicate(true)
+
+
+func clear_pixel_bubble() -> void:
+	if bubble_mi != null:
+		bubble_mi.visible = false
+	_bubble_ttl = 0.0
+	_bubble_permanent = false
+	var prev_e: String = String(active_bubble_info.get("emote", ""))
+	var prev_t: String = String(active_bubble_info.get("text", ""))
+	active_bubble_info.clear()
+	emit_signal("bubble_changed", char_id, prev_e, prev_t, false)
+
+
+func set_bubble_ambient_tint(tint: Color) -> void:
+	if bubble_mat != null:
+		bubble_mat.set_shader_parameter("ambient_tint", tint)
+
+
+func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_override: int = 0) -> Dictionary:
+	var clean_id: String = prop_id.strip_edges().to_lower()
+	if clean_id.is_empty() or clean_id == "none":
+		unequip_handheld_prop()
+		return {"ok": true, "char_id": char_id, "equipped_prop": ""}
+
+	var cloth: String = "fabric_coral"
+	if clean_id in ["umbrella", "rain_umbrella"]:
+		cloth = umbrella_ramp if not umbrella_ramp.is_empty() else "fabric_coral"
+		if catalog != null and not catalog.ramp_rows.is_empty() and not catalog.ramp_rows.has(cloth):
+			cloth = "fabric_coral"
+	var built_node: Node3D = ValleyPropForge.build_handheld_prop_node(catalog, clean_id, cloth)
+	if built_node == null:
+		return {"ok": false, "char_id": char_id, "msg": "Failed to build prop: " + clean_id}
+
+	unequip_handheld_prop(false)
+	if hand_side_override != 0:
+		prop_hand_side = 1 if hand_side_override > 0 else -1
+	equipped_prop_id = clean_id
+	equipped_prop_node = built_node
+	set_meta("auto_rain_umbrella", false)
+	prop_socket.add_child(equipped_prop_node)
+	_sync_attachments_transform(0.0)
+	emit_signal("prop_changed", char_id, equipped_prop_id)
+	return {"ok": true, "char_id": char_id, "equipped_prop": equipped_prop_id}
+
+
+func unequip_handheld_prop(emit_ev: bool = true) -> void:
+	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+		equipped_prop_node.queue_free()
+	equipped_prop_node = null
+	var had_prop: bool = not equipped_prop_id.is_empty()
+	equipped_prop_id = ""
+	set_meta("auto_rain_umbrella", false)
+	if is_instance_valid(prop_socket):
+		prop_socket.transform = Transform3D.IDENTITY
+	if emit_ev and had_prop:
+		emit_signal("prop_changed", char_id, "")
+
+
+func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
+	var yaw_rad: float = deg_to_rad(cam_yaw_deg)
+	var cam_right: Vector3 = Vector3(cos(yaw_rad), 0.0, -sin(yaw_rad))
+	var cam_fwd: Vector3 = Vector3(sin(yaw_rad), 0.0, cos(yaw_rad))
+
+	if bubble_mi != null and bubble_mi.visible:
+		# Layout runs after movement so it sees all speakers in the same frame.
+		var top_pad_m: float = float(anchor_head_top_row) / PIXELS_PER_METER
+		_bubble_base_y = 2.3125 if state == State.SITTING else snappedf(_stand_h_m - top_pad_m + 0.25, 0.0625)
+		if equipped_prop_id in ["umbrella", "rain_umbrella"]:
+			# Project the finial plus a two-pixel gap into the bubble's world-up frame.
+			var pitch := deg_to_rad(cam_pitch_deg)
+			var clearance := 4.54 + 0.125 - (0.45 if state == State.SITTING else 0.0)
+			_bubble_base_y = (clearance + absf(sin(pitch)) * 0.25) / maxf(0.5, cos(pitch))
+		elif equipped_prop_id in ["fishing_rod", "broom", "lantern", "hand_lantern"] and state != State.SITTING:
+			_bubble_base_y += 0.3125
+		bubble_mi.rotation_degrees = Vector3(cam_pitch_deg, cam_yaw_deg, 0.0)
+		bubble_mi.scale = Vector3.ONE
+
+	if prop_socket != null and equipped_prop_node != null:
+		var side_f: float = float(prop_hand_side)
+		if equipped_prop_id in ["umbrella", "rain_umbrella"]:
+			var roll := sprite_mi.rotation.z * 0.45
+			var umbrella_basis := Basis.from_euler(Vector3(deg_to_rad(cam_pitch_deg), yaw_rad, roll))
+			var offset := Vector3.ZERO
+			if state == State.SITTING:
+				offset.y = -0.45
+			prop_socket.transform = Transform3D(umbrella_basis * Basis.from_scale(Vector3(side_f, 1, 1)), umbrella_basis * offset + sprite_mi.position)
+		elif state == State.SITTING:
+			prop_socket.position = cam_right * (anchor_hand_sit_m.x * side_f) + Vector3(0.0, anchor_hand_sit_m.y, 0.0) + cam_fwd * anchor_hand_sit_m.z
+			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 16.0 * side_f, 0.0)
+		elif has_dedicated_side and ((state == State.WALKING and _stride.side_dir() != 0) or (state == State.STANDING and _standing_facing_mode == "side" and _standing_facing_dir != 0)):
+			var walk_s: float = float(_stride.side_dir() if state == State.WALKING else _standing_facing_dir)
+			var swing_y_s: float = stride_bob * 0.42
+			prop_socket.position = sprite_mi.position + cam_right * (anchor_hand_side_m.x * walk_s) + Vector3(0.0, anchor_hand_side_m.y + swing_y_s, 0.0) + cam_fwd * anchor_hand_side_m.z
+			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 14.0 * walk_s, 0.0)
+		else:
+			var swing_y: float = stride_bob * 0.42
+			prop_socket.position = sprite_mi.position + cam_right * (anchor_hand_front_m.x * side_f) + Vector3(0.0, anchor_hand_front_m.y + swing_y, 0.0) + cam_fwd * anchor_hand_front_m.z
+			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 18.0 * side_f, 0.0)
+
+
+func _enter_standing_immediate(pos: Vector3) -> void:
+	_stride.reset()
+	_walk_facing_back = false
+	_standing_facing_mode = "front"
+	_standing_facing_dir = 0
+	_standing_facing_ttl = 0.0
+	shadow_mi.position.y = 0.022
+	state = State.STANDING
+	current_anchor_pos = pos
+	position = pos
+	_rebuild_stand_mesh_for(tex_front)
+	sprite_mi.mesh = _stand_mesh
+	sprite_mi.position = Vector3.ZERO
+	sprite_mi.scale = Vector3.ONE
+	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	shadow_mi.visible = true
+	shadow_mat.set_shader_parameter("opacity_scale", 1.0)
+	pick_body.position = Vector3(0.0, 1.35, 0.10)
+	_apply_camera_orientation(0.0)
+	_sync_attachments_transform(0.0)
+	_refresh_sprite_texture()
+
+
+func _enter_sitting_immediate(anchor_pos: Vector3) -> void:
+	state = State.SITTING
+	current_anchor_pos = anchor_pos
+	position = anchor_pos
+	if _sit_mesh == null:
+		_rebuild_sit_mesh()
+	sprite_mi.mesh = _sit_mesh
+	sprite_mi.position = Vector3.ZERO
+	sprite_mi.scale = Vector3.ONE
+	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shadow_mi.visible = false
+	pick_body.position = Vector3(0.0, 0.92, 0.38)
+	_apply_camera_orientation(0.0)
+	_sync_attachments_transform(0.0)
+	_refresh_sprite_texture()
+
+
+func sit_at_socket(seat_info: Dictionary, instant: bool = false) -> void:
+	active_nav_waypoints.clear()
+	active_nav_meta.clear()
+	if state == State.STANDING:
+		last_stand_pos = current_anchor_pos
+	occupied_socket_uid = String(seat_info.get("socket_uid", ""))
+	occupied_seat_node = seat_info.get("seat_node", null)
+	seat_facing_deg = float(seat_info.get("facing_deg", 0.0))
+	_sit_torso_bias = float(seat_info.get("torso_z_bias", 0.18))
+	_sit_leg_adv = float(seat_info.get("leg_z_advance", 0.68))
+	var target_p: Vector3 = seat_info["anchor_pos"]
+	if seat_info.has("stand_front_pos") and state == State.SITTING:
+		last_stand_pos = seat_info["stand_front_pos"]
+	_rebuild_sit_mesh()
+
+	if instant:
+		_enter_sitting_immediate(target_p)
+		return
+
+	state = State.HOPPING_TO_SEAT
+	_hop_timer = 0.0
+	_hop_duration = 0.26
+	_hop_from = position
+	_hop_to = target_p
+	_hop_show_back = (target_p.z < _hop_from.z - 0.32)
+	sprite_mi.mesh = _stand_mesh
+	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	shadow_mi.visible = false
+
+
+func stand_up_to(target_floor_pos: Vector3, instant: bool = false) -> void:
+	occupied_socket_uid = ""
+	occupied_seat_node = null
+	if instant:
+		_enter_standing_immediate(target_floor_pos)
+		return
+
+	state = State.HOPPING_TO_STAND
+	_hop_timer = 0.0
+	_hop_duration = 0.24
+	_hop_from = position
+	_hop_to = target_floor_pos
+	_hop_show_back = (target_floor_pos.z < _hop_from.z - 0.32)
+	sprite_mi.mesh = _stand_mesh
+	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	shadow_mi.visible = false
+
+
+# The claim lives only as long as this walk. Moving or replacing the chair
+# invalidates it, even when a new piece reuses the old instance UID.
+func _seat_claim_error() -> String:
+	if _seat_time_left <= 0.0:
+		return "reservation_timeout"
+	var seat := instance_from_id(int(active_nav_meta.target_iid)) as Node3D
+	if not is_instance_valid(seat) or not seat.is_inside_tree() or seat.is_queued_for_deletion():
+		return "target_removed"
+	if seat.global_transform != active_nav_meta.target_transform:
+		return "target_moved"
+	return ""
+
+
+func reserved_socket_uid() -> String:
+	if state != State.WALKING or not active_nav_meta.has("reserved_socket"):
+		return ""
+	return active_nav_meta.reserved_socket if _seat_claim_error().is_empty() else ""
+
+
+func cancel_navigation(reason: String = "interrupted") -> void:
+	if state == State.WALKING:
+		_finish_active_navigation(false, reason)
+
+
+func walk_to_world_pos(target_pos: Vector3, speed_m_s: float = 4.4, instant: bool = false) -> void:
+	follow_nav_waypoints([target_pos], speed_m_s, instant, {})
+
+
+func follow_nav_waypoints(
+	waypoints: Array[Vector3],
+	speed_m_s: float = 4.8,
+	instant: bool = false,
+	nav_meta: Dictionary = {}
+) -> void:
+	if waypoints.is_empty():
+		emit_signal("move_finished", char_id, current_anchor_pos, true)
+		emit_signal("navigation_completed", char_id, current_anchor_pos, true, nav_meta)
+		return
+
+	if is_seated_or_seating():
+		stand_up_to(last_stand_pos, true)
+
+	if state != State.WALKING:
+		_stride.reset()
+		_travel_speed = 0.0
+		_heading = Vector2.ZERO
+	_passing.reset()
+	_walk_speed = clampf(speed_m_s, 1.2, 14.0)
+	_walk_stuck_accum = 0.0
+	active_nav_waypoints = waypoints.duplicate()
+	last_completed_nav_path = [current_anchor_pos]
+	for wp_c in waypoints:
+		last_completed_nav_path.append(wp_c)
+	_nav_wp_idx = 0
+	active_nav_meta = nav_meta.duplicate(true)
+	if active_nav_meta.has("reserved_socket"):
+		_seat_time_left = 3.0
+		for j in range(1, last_completed_nav_path.size()):
+			_seat_time_left += 1.8 * last_completed_nav_path[j - 1].distance_to(last_completed_nav_path[j]) / _walk_speed
+
+	if instant:
+		var final_t: Vector3 = waypoints[waypoints.size() - 1]
+		var ground := ValleyPhysicsContract.query_walkable_height(get_world_3d(), final_t.x, final_t.z,
+			final_t.y, ARRIVAL_HEIGHT_M + 0.01, ARRIVAL_HEIGHT_M + 0.01, false)
+		if not ground.valid or absf(ground.y - final_t.y) > ARRIVAL_HEIGHT_M:
+			_finish_active_navigation(false, "wrong_level")
+			return
+		final_t.y = ground.y
+		if not ValleyPhysicsContract._is_capsule_free_at(get_world_3d().direct_space_state, final_t, 0.25, 1.76):
+			_finish_active_navigation(false, "blocked")
+			return
+		current_anchor_pos = final_t
+		_finish_active_navigation(true)
+		return
+
+	_walk_target = active_nav_waypoints[0]
+	state = State.WALKING
+	sprite_mi.mesh = _stand_mesh
+	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	shadow_mi.visible = true
+
+
+func get_remaining_nav_polyline() -> Array[Vector3]:
+	var pts: Array[Vector3] = []
+	if state == State.WALKING and not active_nav_waypoints.is_empty():
+		pts.append(current_anchor_pos)
+		for i in range(_nav_wp_idx, active_nav_waypoints.size()):
+			pts.append(active_nav_waypoints[i])
+	elif last_completed_nav_path.size() >= 2:
+		pts = last_completed_nav_path.duplicate()
+	return pts
+
+
+func face_towards_world_pos(target_pos: Vector3, hold_sec: float = 6.2) -> void:
+	if state != State.STANDING:
+		return
+	var yaw_rad: float = deg_to_rad(cam_yaw_deg)
+	var cam_right: Vector3 = Vector3(cos(yaw_rad), 0.0, -sin(yaw_rad))
+	var cam_fwd: Vector3 = Vector3(sin(yaw_rad), 0.0, cos(yaw_rad))
+	var rel: Vector3 = target_pos - current_anchor_pos
+	var dx: float = rel.dot(cam_right)
+	var dz: float = rel.dot(cam_fwd)
+	if absf(dx) >= 0.35:
+		var sgn: int = 1 if dx > 0.0 else -1
+		if absf(dz) <= absf(dx) * 0.28 and has_dedicated_side:
+			_standing_facing_mode = "side"
+			_standing_facing_dir = sgn
+		elif has_dedicated_diag:
+			_standing_facing_mode = "diag"
+			_standing_facing_dir = sgn
+		elif has_dedicated_side:
+			_standing_facing_mode = "side"
+			_standing_facing_dir = sgn
+		else:
+			_standing_facing_mode = "front"
+			_standing_facing_dir = 0
+	elif dz < -0.45:
+		_standing_facing_mode = "back"
+		_standing_facing_dir = 0
+	else:
+		_standing_facing_mode = "front"
+		_standing_facing_dir = 0
+	_standing_facing_ttl = maxf(0.0, hold_sec)
+	_sync_attachments_transform(0.0)
+	_refresh_sprite_texture()
+
+
+func trigger_greet_hop() -> void:
+	if state == State.STANDING:
+		_greet_hop_timer = _greet_hop_dur
+		_forced_blink_timer = 0.16
+
+
+func set_force_blink_preview(enabled: bool) -> void:
+	_force_blink_override = enabled
+	_refresh_sprite_texture()
+
+
+func sync_to_camera(p_pitch_deg: float, p_yaw_deg: float) -> void:
+	cam_pitch_deg = p_pitch_deg
+	cam_yaw_deg = p_yaw_deg
+	_apply_camera_orientation(0.0)
+	_sync_attachments_transform(0.0)
+
+
+func _apply_camera_orientation(extra_roll_deg: float = 0.0) -> void:
+	if sprite_mi == null:
+		return
+	# 站姿与坐姿统一平行于正交相机成像平面 (底边锚定 y=0 零入地)，消除 cos(15.7°) 纵向像素抽行压缩，严格保证 1:1 原生 46px 完整像素行!
+	sprite_mi.rotation_degrees = Vector3(cam_pitch_deg, cam_yaw_deg, extra_roll_deg)
+
+
+func _is_blinking_now() -> bool:
+	if _force_blink_override or _forced_blink_timer > 0.0:
+		return true
+	var t_shifted: float = _anim_time + blink_offset
+	var cycle_t: float = fposmod(t_shifted, blink_period)
+	var cycle_idx: int = int(floorf(t_shifted / maxf(blink_period, 0.5)))
+	if cycle_t < 0.13:
+		return true
+	if (cycle_idx % 3 == 1) and (cycle_t > 0.24 and cycle_t < 0.36):
+		return true
+	return false
+
+
+var _occlusion_mat: ShaderMaterial
+
+
+func set_occlusion_hint(enabled: bool) -> void:
+	if enabled and _occlusion_mat == null:
+		_occlusion_mat = ShaderMaterial.new()
+		_occlusion_mat.shader = preload("res://shaders/resident_occlusion.gdshader")
+		_occlusion_mat.render_priority = 2
+		_occlusion_mat.set_shader_parameter("sprite_tex", sprite_mat.get_shader_parameter("sprite_tex"))
+	var wanted: ShaderMaterial = _occlusion_mat if enabled else null
+	if sprite_mi.material_overlay != wanted:
+		sprite_mi.material_overlay = wanted
+
+
+func _refresh_sprite_texture() -> void:
+	if sprite_mat == null:
+		return
+	var blink: bool = _is_blinking_now()
+	var chosen: Texture2D = tex_front
+	var using_side_profile: bool = false
+	var using_diag_profile: bool = false
+	var strip_key: String = ""
+
+	if state == State.SITTING:
+		chosen = tex_sit_blink if blink else tex_sit
+	elif ((state == State.HOPPING_TO_SEAT or state == State.HOPPING_TO_STAND) and _hop_show_back and (_hop_timer < _hop_duration * 0.65)):
+		chosen = tex_back
+	elif state == State.WALKING:
+		var s_dir: int = _stride.side_dir()
+		var d_dir: int = _stride.diag_dir()
+		if has_dedicated_side and s_dir != 0:
+			using_side_profile = true
+			if s_dir > 0:
+				chosen = tex_side_right_blink if blink else tex_side_right
+				strip_key = "walk_side_strip"
+			else:
+				chosen = tex_side_left_blink if blink else tex_side_left
+				strip_key = "walk_side_left_strip"
+		elif has_dedicated_diag and d_dir != 0 and not _walk_facing_back:
+			using_diag_profile = true
+			if d_dir > 0:
+				chosen = tex_diag_right_blink if blink else tex_diag_right
+			else:
+				chosen = tex_diag_left_blink if blink else tex_diag_left
+		elif _walk_facing_back:
+			chosen = tex_back
+			strip_key = "walk_back_strip"
+		else:
+			chosen = tex_front_blink if blink else tex_front
+			strip_key = "walk_front_strip"
+	else:
+		if _standing_facing_mode == "side" and has_dedicated_side and _standing_facing_dir != 0:
+			chosen = (tex_side_right_blink if blink else tex_side_right) if _standing_facing_dir > 0 else (tex_side_left_blink if blink else tex_side_left)
+		elif _standing_facing_mode == "diag" and has_dedicated_diag and _standing_facing_dir != 0:
+			chosen = (tex_diag_right_blink if blink else tex_diag_right) if _standing_facing_dir > 0 else (tex_diag_left_blink if blink else tex_diag_left)
+		elif _standing_facing_mode == "back":
+			chosen = tex_back
+		else:
+			chosen = tex_front_blink if blink else tex_front
+
+	if state == State.WALKING and chosen != null:
+		if not strip_key.is_empty() and walk_strips.has(strip_key):
+			var sd: Dictionary = walk_strips[strip_key]
+			chosen = _stride.frame_from_strip(sd["texture"], chosen, int(sd["frames"]))
+		else:
+			chosen = _stride.frame(char_id, chosen, using_side_profile, using_diag_profile)
+
+	if state != State.SITTING and chosen != null:
+		_rebuild_stand_mesh_for(chosen)
+		if sprite_mi.mesh != _stand_mesh:
+			sprite_mi.mesh = _stand_mesh
+
+	sprite_mat.set_shader_parameter("sprite_tex", chosen)
+	if _occlusion_mat != null:
+		_occlusion_mat.set_shader_parameter("sprite_tex", chosen)
+
+
+func _finish_active_navigation(arrived_ok: bool, failure_reason: String = "") -> void:
+	var done_meta: Dictionary = active_nav_meta.duplicate(true)
+	if not arrived_ok:
+		done_meta["reason"] = failure_reason
+	active_nav_waypoints.clear()
+	active_nav_meta.clear()
+	_nav_wp_idx = 0
+	_enter_standing_immediate(current_anchor_pos)
+	last_stand_pos = current_anchor_pos
+	emit_signal("move_finished", char_id, current_anchor_pos, arrived_ok)
+	emit_signal("navigation_completed", char_id, current_anchor_pos, arrived_ok, done_meta)
+
+
+# Brake into bends and the final stop. Collinear nav samples cost no speed.
+func _walk_step(direction: Vector2, remaining: float, last: bool, delta: float) -> Vector2:
+	var exit_ratio := 0.0
+	if not last:
+		var after := active_nav_waypoints[_nav_wp_idx + 1] - _walk_target
+		var onward := Vector2(after.x, after.z).normalized()
+		exit_ratio = clampf(0.56 + 0.44 * direction.dot(onward), 0.25, 1.0)
+	var brake := _walk_speed / 0.19
+	var runway := maxf(0.0, remaining - (0.06 if last else 0.22))
+	var exit_speed := _walk_speed * exit_ratio
+	var limit := minf(_walk_speed, sqrt(exit_speed * exit_speed + 2.0 * brake * runway))
+	_travel_speed = minf(limit, _travel_speed + delta * _walk_speed / 0.15)
+	# Bound the radius even for fast agents. Reverse commands take effect immediately.
+	if _heading != Vector2.ZERO and _heading.dot(direction) > -0.35 and remaining > 0.3:
+		var turn := maxf(13.0, _travel_speed / 0.14) * delta
+		_heading = _heading.rotated(clampf(_heading.angle_to(direction), -turn, turn)).normalized()
+	else:
+		_heading = direction
+	return _heading * minf(_travel_speed * delta, remaining)
+
+
+func _process(delta: float) -> void:
+	_anim_time += delta
+	if _forced_blink_timer > 0.0:
+		_forced_blink_timer = maxf(0.0, _forced_blink_timer - delta)
+	if state == State.STANDING and _standing_facing_ttl > 0.0:
+		_standing_facing_ttl = maxf(0.0, _standing_facing_ttl - delta)
+		if _standing_facing_ttl <= 0.0:
+			_standing_facing_mode = "front"
+			_standing_facing_dir = 0
+
+	if bubble_mi != null and bubble_mi.visible and not _bubble_permanent:
+		_bubble_ttl -= delta
+		if _bubble_ttl <= 0.0:
+			clear_pixel_bubble()
+
+	if state == State.WALKING:
+		if active_nav_meta.has("reserved_socket"):
+			_seat_time_left -= delta
+			var error := _seat_claim_error()
+			if not error.is_empty():
+				cancel_navigation(error)
+				return
+		var is_last_wp: bool = (_nav_wp_idx >= active_nav_waypoints.size() - 1)
+		var reach_thresh: float = 0.08 if is_last_wp else 0.22
+		var to_xz: Vector2 = Vector2(_walk_target.x - current_anchor_pos.x, _walk_target.z - current_anchor_pos.z)
+		var dist_rem: float = to_xz.length()
+
+		while dist_rem <= reach_thresh or (
+			not is_last_wp and dist_rem < 0.70 and _passing.crowded_corner(self)
+		):
+			# Approach the riser before switching to the next waypoint.
+			if absf(current_anchor_pos.y - _walk_target.y) > (ARRIVAL_HEIGHT_M if is_last_wp else 0.24):
+				break
+			if dist_rem <= reach_thresh:
+				emit_signal("waypoint_reached", char_id, _nav_wp_idx, maxi(1, active_nav_waypoints.size()), current_anchor_pos)
+			if _nav_wp_idx < active_nav_waypoints.size() - 1:
+				_nav_wp_idx += 1
+				_walk_target = active_nav_waypoints[_nav_wp_idx]
+				_walk_stuck_accum = 0.0
+				is_last_wp = (_nav_wp_idx >= active_nav_waypoints.size() - 1)
+				reach_thresh = 0.08 if is_last_wp else 0.22
+				to_xz = Vector2(_walk_target.x - current_anchor_pos.x, _walk_target.z - current_anchor_pos.z)
+				dist_rem = to_xz.length()
+			else:
+				_finish_active_navigation(true)
+				return
+
+		var heading := _passing.guide(self, to_xz.normalized(), dist_rem, is_last_wp, delta)
+		var step_vec := _walk_step(heading, dist_rem, is_last_wp, delta) * _passing.speed_scale
+		var before := current_anchor_pos
+		var sw_res: Dictionary = ValleyPhysicsContract.sweep_actor_step_move(
+			get_world_3d(), current_anchor_pos, step_vec, 0.25, 1.76,
+			ValleyNavGraph3D.MAX_STEP_CLIMB_M, ValleyNavGraph3D.MAX_STEP_DROP_M, _walk_target.y)
+		var next_p: Vector3 = sw_res.get("pos", current_anchor_pos)
+		var held := _passing.speed_scale < 0.01 or _passing.blocks_step(before, next_p)
+		_passing.waiting = _passing.waiting + delta if held else 0.0
+		if held:
+			_walk_stuck_accum = 0.0
+			if _passing.waiting > 2.4:
+				_finish_active_navigation(false, "resident_blocked")
+				return
+		elif next_p.distance_squared_to(current_anchor_pos) < minf(0.000004, step_vec.length_squared() * 0.25) or next_p == current_anchor_pos:
+			_walk_stuck_accum += delta
+			if _walk_stuck_accum > 0.28:
+				var wrong_level := absf(current_anchor_pos.y - _walk_target.y) > ARRIVAL_HEIGHT_M
+				_finish_active_navigation(false, "wrong_level" if wrong_level else "blocked")
+				return
+		else:
+			_walk_stuck_accum = 0.0
+			current_anchor_pos = next_p
+		# Drive the cycle by the distance actually covered, after collision response.
+		var displacement := current_anchor_pos - before
+		_stride.advance(Vector2(displacement.x, displacement.z), deg_to_rad(cam_yaw_deg))
+		_walk_facing_back = _stride._back
+		var weight := _stride.weight_offset() * minf(1.0, _travel_speed / _walk_speed)
+		var yaw := deg_to_rad(cam_yaw_deg)
+		sprite_mi.position = Vector3(cos(yaw), 0, -sin(yaw)) * weight
+		position = current_anchor_pos
+		shadow_mi.position.y = 0.022
+		shadow_mat.set_shader_parameter("opacity_scale", 1.0)
+		_apply_camera_orientation(0.0)
+		_sync_attachments_transform()
+		_refresh_sprite_texture()
+		return
+
+	if state == State.HOPPING_TO_SEAT:
+		_hop_timer += delta
+		var t: float = clampf(_hop_timer / _hop_duration, 0.0, 1.0)
+		var st: float = t * t * (3.0 - 2.0 * t)
+		position = _hop_from.lerp(_hop_to, st) + Vector3(0.0, sin(t * PI) * 0.48, 0.0)
+		_apply_camera_orientation(0.0)
+		_sync_attachments_transform(0.0)
+		_refresh_sprite_texture()
+		if t >= 1.0:
+			_forced_blink_timer = 0.14
+			_enter_sitting_immediate(_hop_to)
+		return
+
+	if state == State.HOPPING_TO_STAND:
+		_hop_timer += delta
+		var t2: float = clampf(_hop_timer / _hop_duration, 0.0, 1.0)
+		var st2: float = t2 * t2 * (3.0 - 2.0 * t2)
+		position = _hop_from.lerp(_hop_to, st2) + Vector3(0.0, sin(t2 * PI) * 0.44, 0.0)
+		_apply_camera_orientation(0.0)
+		_sync_attachments_transform(0.0)
+		_refresh_sprite_texture()
+		if t2 >= 1.0:
+			_forced_blink_timer = 0.13
+			_enter_standing_immediate(_hop_to)
+		return
+
+	if state == State.STANDING:
+		var hop_y: float = 0.0
+		if _greet_hop_timer > 0.0:
+			_greet_hop_timer = maxf(0.0, _greet_hop_timer - delta)
+			var gt: float = 1.0 - (_greet_hop_timer / _greet_hop_dur)
+			hop_y = sin(gt * PI) * 0.34
+		position = current_anchor_pos + Vector3(0.0, hop_y, 0.0)
+		# 锁定 1.0 整数纹理比例，杜绝非整数缩放导致最近邻采样在眼部/嘴部吃掉 1px 像素行
+		sprite_mi.scale = Vector3.ONE
+		shadow_mi.position.y = 0.022 - hop_y * 0.92
+		shadow_mat.set_shader_parameter("opacity_scale", clampf(1.0 - hop_y * 1.4, 0.35, 1.0))
+		_apply_camera_orientation(0.0)
+		_sync_attachments_transform(0.0)
+	elif state == State.SITTING:
+		position = current_anchor_pos
+		# Keep the whole sprite on the same texels while idle. Blinking uses
+		# texture swaps so it can animate without shifting the body or the prop.
+		sprite_mi.position = Vector3.ZERO
+		sprite_mi.scale = Vector3.ONE
+		_apply_camera_orientation(0.0)
+		_sync_attachments_transform(0.0)
+
+	_refresh_sprite_texture()

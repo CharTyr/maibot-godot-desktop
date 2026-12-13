@@ -1,0 +1,227 @@
+{
+  "scene_id": "indoor_study_bedroom",
+  "type": "indoor",
+  "room_spec": {
+    "width_m": 16.4,
+    "depth_m": 10.8,
+    "wall_height_m": 5.65,
+    "theme": "sage_teal",
+    "door_x": 0.0,
+    "exit_portal_to": "res://scenes_data/01_outdoor_village.json"
+  },
+  "camera": {
+    "target": [
+      0.0,
+      1.78,
+      0.2
+    ],
+    "ortho_height_m": 15.8,
+    "pitch": -30.0,
+    "yaw": 0.0,
+    "max_peek_yaw_deg": 14.0
+  },
+  "residents_ref": [
+    {
+      "sprite": "whale_front.png",
+      "pos": [
+        -1.85,
+        0.0,
+        -2.15
+      ]
+    },
+    {
+      "sprite": "clover_sit.png",
+      "pos": [
+        5.89,
+        0.691,
+        2.78
+      ]
+    }
+  ],
+  "blocks": [
+    {
+      "id": "in_bookcase_double",
+      "pos": [
+        -5.35,
+        0.0,
+        -4.82
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "bookcase_doubl_01"
+    },
+    {
+      "id": "in_window_curtains_large",
+      "pos": [
+        -1.65,
+        3.2,
+        -5.2
+      ],
+      "rot_y": 0.0,
+      "variant": "teal_curtain",
+      "inst_uid": "window_curtain_02"
+    },
+    {
+      "id": "in_window_curtains_large",
+      "pos": [
+        1.75,
+        3.2,
+        -5.2
+      ],
+      "rot_y": 0.0,
+      "variant": "teal_curtain",
+      "inst_uid": "window_curtain_03"
+    },
+    {
+      "id": "wall_painting_landscape",
+      "pos": [
+        5.85,
+        3.55,
+        -5.26
+      ],
+      "rot_y": 0.0,
+      "variant": "lavender_hills",
+      "inst_uid": "painting_lands_04"
+    },
+    {
+      "id": "in_rug_sage_large",
+      "pos": [
+        -4.15,
+        0.01,
+        1.15
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "rug_sage_large_05"
+    },
+    {
+      "id": "in_writing_desk",
+      "pos": [
+        -4.25,
+        0.0,
+        0.72
+      ],
+      "rot_y": 180.0,
+      "inst_uid": "writing_desk_06"
+    },
+    {
+      "id": "ext_vintage_radio",
+      "pos": [
+        -5.12,
+        1.35,
+        0.82
+      ],
+      "rot_y": 16.0,
+      "inst_uid": "ext_vintage_ra_07"
+    },
+    {
+      "id": "prop_book_stack",
+      "pos": [
+        -3.58,
+        1.35,
+        0.66
+      ],
+      "rot_y": 22.0,
+      "inst_uid": "desk_open_notes_18"
+    },
+    {
+      "id": "in_chair_wood",
+      "pos": [
+        -3.85,
+        0.0,
+        -0.68
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "chair_wood_08"
+    },
+    {
+      "id": "in_gramophone",
+      "pos": [
+        -6.85,
+        0.0,
+        3.15
+      ],
+      "rot_y": 28.0,
+      "inst_uid": "gramophone_09"
+    },
+    {
+      "id": "in_planter_tall",
+      "pos": [
+        -7.35,
+        0.0,
+        -4.35
+      ],
+      "rot_y": 12.0,
+      "inst_uid": "planter_tall_10"
+    },
+    {
+      "id": "in_nightstand_wood",
+      "pos": [
+        3.35,
+        0.0,
+        -4.65
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "nightstand_woo_11"
+    },
+    {
+      "id": "prop_table_lamp",
+      "pos": [
+        3.35,
+        1.02,
+        -4.65
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "table_lamp_12"
+    },
+    {
+      "id": "in_bed_wide",
+      "pos": [
+        5.85,
+        0.0,
+        -3.22
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "bed_wide_13"
+    },
+    {
+      "id": "in_wooden_trunk",
+      "pos": [
+        5.85,
+        0.0,
+        -1.02
+      ],
+      "rot_y": 0.0,
+      "variant": "teal_trunk",
+      "inst_uid": "wooden_trunk_14"
+    },
+    {
+      "id": "prop_book_stack",
+      "pos": [
+        6.32,
+        1.01,
+        -1.02
+      ],
+      "rot_y": -18.0,
+      "inst_uid": "book_stack_15"
+    },
+    {
+      "id": "in_armchair_coral",
+      "pos": [
+        5.95,
+        0.0,
+        2.68
+      ],
+      "rot_y": -32.0,
+      "inst_uid": "armchair_coral_16"
+    },
+    {
+      "id": "in_coffee_table_set",
+      "pos": [
+        3.55,
+        0.0,
+        2.88
+      ],
+      "rot_y": 12.0,
+      "inst_uid": "coffee_table_s_17"
+    }
+  ]
+}

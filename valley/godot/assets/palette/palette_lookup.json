@@ -1,0 +1,711 @@
+{
+  "texture_size": [
+    8,
+    64
+  ],
+  "primary_outline": "#422A2D",
+  "ramps": {
+    "outline": {
+      "row": 0,
+      "colors": [
+        "#6E4F52",
+        "#4E3333",
+        "#422A2D",
+        "#36395D",
+        "#39324A"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.9921875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.0078125
+      ]
+    },
+    "grass_bounce": {
+      "row": 1,
+      "colors": [
+        "#8DA86C",
+        "#637C55",
+        "#4D664B",
+        "#395244",
+        "#2B4036"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.9765625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.0234375
+      ]
+    },
+    "wood_oak": {
+      "row": 2,
+      "colors": [
+        "#E6C490",
+        "#C99862",
+        "#A87448",
+        "#7D513B",
+        "#583733"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.9609375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.0390625
+      ]
+    },
+    "wood_cedar": {
+      "row": 3,
+      "colors": [
+        "#E2B484",
+        "#C48556",
+        "#9D6040",
+        "#734237",
+        "#532F30"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.9453125
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.0546875
+      ]
+    },
+    "wood_dark": {
+      "row": 4,
+      "colors": [
+        "#A8886E",
+        "#876652",
+        "#694C42",
+        "#4F3839",
+        "#3D292E"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.9296875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.0703125
+      ]
+    },
+    "wood_drift": {
+      "row": 5,
+      "colors": [
+        "#D8CCB8",
+        "#B8A894",
+        "#948477",
+        "#6E6261",
+        "#4E444A"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.9140625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.0859375
+      ]
+    },
+    "stone_field": {
+      "row": 6,
+      "colors": [
+        "#D9D4C7",
+        "#B8B3A8",
+        "#928F8B",
+        "#6B6B74",
+        "#4B4C5C"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.8984375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.1015625
+      ]
+    },
+    "stone_warm": {
+      "row": 7,
+      "colors": [
+        "#EAE0CB",
+        "#CFC0A5",
+        "#AD9C86",
+        "#82736B",
+        "#5C5053"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.8828125
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.1171875
+      ]
+    },
+    "stone_slate": {
+      "row": 8,
+      "colors": [
+        "#BCC4CE",
+        "#94A0B0",
+        "#6E7B90",
+        "#505B73",
+        "#394058"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.8671875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.1328125
+      ]
+    },
+    "wall_cream": {
+      "row": 9,
+      "colors": [
+        "#FAF4E6",
+        "#EFE4CE",
+        "#D9CAB4",
+        "#B2A39A",
+        "#86787D"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.8515625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.1484375
+      ]
+    },
+    "wall_butter": {
+      "row": 10,
+      "colors": [
+        "#FCF2D2",
+        "#F2DFAB",
+        "#D9C08B",
+        "#B09572",
+        "#826C5E"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.8359375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.1640625
+      ]
+    },
+    "wall_blush": {
+      "row": 11,
+      "colors": [
+        "#FAE8DF",
+        "#EED1C6",
+        "#D5B2AB",
+        "#AC898C",
+        "#7F626D"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.8203125
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.1796875
+      ]
+    },
+    "wall_sage": {
+      "row": 12,
+      "colors": [
+        "#EBF2E2",
+        "#D4E0C8",
+        "#B3C3A8",
+        "#899B89",
+        "#61726A"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.8046875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.1953125
+      ]
+    },
+    "wall_sky": {
+      "row": 13,
+      "colors": [
+        "#EAF3F8",
+        "#CFE1EE",
+        "#ACC4D8",
+        "#829AB6",
+        "#5D7291"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.7890625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.2109375
+      ]
+    },
+    "wall_lavender": {
+      "row": 14,
+      "colors": [
+        "#F1ECF6",
+        "#DCD3EA",
+        "#BDB2D1",
+        "#9287AC",
+        "#696085"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.7734375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.2265625
+      ]
+    },
+    "roof_terracotta": {
+      "row": 15,
+      "colors": [
+        "#E7A37B",
+        "#CE7856",
+        "#AE5843",
+        "#833F3D",
+        "#5C2C34"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.7578125
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.2421875
+      ]
+    },
+    "roof_slate_blue": {
+      "row": 16,
+      "colors": [
+        "#9BB4C9",
+        "#7591AD",
+        "#577090",
+        "#3F5273",
+        "#2E3A59"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.7421875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.2578125
+      ]
+    },
+    "roof_moss_green": {
+      "row": 17,
+      "colors": [
+        "#A3B874",
+        "#7C985A",
+        "#5B784C",
+        "#415946",
+        "#2D403B"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.7265625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.2734375
+      ]
+    },
+    "roof_berry_red": {
+      "row": 18,
+      "colors": [
+        "#EA988C",
+        "#D26563",
+        "#B1474F",
+        "#833244",
+        "#5B2336"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.7109375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.2890625
+      ]
+    },
+    "roof_honey_thatch": {
+      "row": 19,
+      "colors": [
+        "#F2DE9B",
+        "#DCBC6C",
+        "#BC964E",
+        "#906D3E",
+        "#674B34"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.6953125
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.3046875
+      ]
+    },
+    "roof_lavender": {
+      "row": 20,
+      "colors": [
+        "#C5BED6",
+        "#A199B9",
+        "#7E7699",
+        "#5D567B",
+        "#423D5D"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.6796875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.3203125
+      ]
+    },
+    "fabric_cream": {
+      "row": 21,
+      "colors": [
+        "#FDFBF4",
+        "#F0EAD8",
+        "#D6CEBC",
+        "#AEA69F",
+        "#80797B"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.6640625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.3359375
+      ]
+    },
+    "fabric_coral": {
+      "row": 22,
+      "colors": [
+        "#F9B7A2",
+        "#E5816E",
+        "#C45C54",
+        "#943F44",
+        "#692C36"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.6484375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.3515625
+      ]
+    },
+    "fabric_teal": {
+      "row": 23,
+      "colors": [
+        "#98CFC8",
+        "#68AEA8",
+        "#498A89",
+        "#35666D",
+        "#274954"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.6328125
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.3671875
+      ]
+    },
+    "fabric_navy": {
+      "row": 24,
+      "colors": [
+        "#86A4D1",
+        "#5E7EB2",
+        "#445D8E",
+        "#33446D",
+        "#273152"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.6171875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.3828125
+      ]
+    },
+    "fabric_ochre": {
+      "row": 25,
+      "colors": [
+        "#F6DC8C",
+        "#DFB553",
+        "#BC8D3B",
+        "#8F6532",
+        "#64452B"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.6015625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.3984375
+      ]
+    },
+    "foliage_meadow": {
+      "row": 26,
+      "colors": [
+        "#C6CC62",
+        "#95B04C",
+        "#6A8F44",
+        "#466E44",
+        "#2D4D3D"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.5859375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.4140625
+      ]
+    },
+    "foliage_pine": {
+      "row": 27,
+      "colors": [
+        "#ABB671",
+        "#7A975D",
+        "#4E7859",
+        "#395855",
+        "#293E43"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.5703125
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.4296875
+      ]
+    },
+    "foliage_flower": {
+      "row": 28,
+      "colors": [
+        "#F292AF",
+        "#F5D65E",
+        "#8BACEC",
+        "#FAF4E2",
+        "#E26258"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.5546875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.4453125
+      ]
+    },
+    "skin_light": {
+      "row": 29,
+      "colors": [
+        "#FFF3EA",
+        "#FFEADB",
+        "#F2C6AC",
+        "#D49883",
+        "#A66C65"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.5390625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.4609375
+      ]
+    },
+    "skin_warm": {
+      "row": 30,
+      "colors": [
+        "#FFE8D4",
+        "#F8D2B4",
+        "#E0AD8B",
+        "#BC816B",
+        "#8E5A52"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.5234375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.4765625
+      ]
+    },
+    "skin_tan": {
+      "row": 31,
+      "colors": [
+        "#F0C6A2",
+        "#DBA57C",
+        "#BE8460",
+        "#965F4C",
+        "#6D423B"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.5078125
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.4921875
+      ]
+    },
+    "skin_deep": {
+      "row": 32,
+      "colors": [
+        "#C7916E",
+        "#A87153",
+        "#885540",
+        "#663C33",
+        "#492928"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.4921875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.5078125
+      ]
+    },
+    "sky_water": {
+      "row": 33,
+      "colors": [
+        "#D8F0FA",
+        "#9CCEE8",
+        "#68A4CD",
+        "#4879A6",
+        "#33547D"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.4765625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.5234375
+      ]
+    },
+    "window_day": {
+      "row": 34,
+      "colors": [
+        "#CBE8F6",
+        "#84B5D4",
+        "#5784A6",
+        "#3D5D7C",
+        "#2B3F59"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.4609375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.5390625
+      ]
+    },
+    "window_night": {
+      "row": 35,
+      "colors": [
+        "#FFF9D6",
+        "#FFE58F",
+        "#FFBE55",
+        "#E88B38",
+        "#BA5B28"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.4453125
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.5546875
+      ]
+    },
+    "brass_gold": {
+      "row": 36,
+      "colors": [
+        "#FFF1B5",
+        "#EAC465",
+        "#C79642",
+        "#946834",
+        "#64442B"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.4296875
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.5703125
+      ]
+    },
+    "iron_dark": {
+      "row": 37,
+      "colors": [
+        "#8B93A3",
+        "#676F82",
+        "#4D5366",
+        "#3A3E52",
+        "#2B2C3E"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.4140625
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.5859375
+      ]
+    },
+    "terracotta_pot": {
+      "row": 38,
+      "colors": [
+        "#E6A27C",
+        "#CC7955",
+        "#A95941",
+        "#7E3E37",
+        "#582B2E"
+      ],
+      "uv_opengl_blender": [
+        0.3125,
+        0.3984375
+      ],
+      "uv_vulkan_topdown": [
+        0.3125,
+        0.6015625
+      ]
+    }
+  }
+}

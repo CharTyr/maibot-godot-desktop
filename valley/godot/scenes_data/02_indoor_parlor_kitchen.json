@@ -1,0 +1,264 @@
+{
+  "scene_id": "indoor_parlor_kitchen",
+  "type": "indoor",
+  "room_spec": {
+    "width_m": 18.6,
+    "depth_m": 11.4,
+    "wall_height_m": 5.85,
+    "theme": "oak_warm",
+    "door_x": 0.0,
+    "exit_portal_to": "res://scenes_data/01_outdoor_village.json"
+  },
+  "camera": {
+    "target": [
+      0.0,
+      1.85,
+      0.2
+    ],
+    "ortho_height_m": 16.8,
+    "pitch": -30.0,
+    "yaw": 0.0,
+    "max_peek_yaw_deg": 14.0
+  },
+  "residents_ref": [
+    {
+      "sprite": "marina_sit.png",
+      "pos": [
+        -0.95,
+        0.691,
+        -0.26
+      ]
+    },
+    {
+      "sprite": "asya_front.png",
+      "pos": [
+        2.15,
+        0.0,
+        -1.25
+      ]
+    }
+  ],
+  "blocks": [
+    {
+      "id": "in_window_curtains_large",
+      "pos": [
+        -6.45,
+        3.25,
+        -5.5
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "window_curtain_01"
+    },
+    {
+      "id": "wall_clock_pendulum",
+      "pos": [
+        -4.45,
+        3.45,
+        -5.54
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "clock_pendulum_02"
+    },
+    {
+      "id": "in_hearth_grand",
+      "pos": [
+        -2.15,
+        0.0,
+        -4.95
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "hearth_grand_03"
+    },
+    {
+      "id": "wall_coat_rack",
+      "pos": [
+        -9.1,
+        3.05,
+        -3.35
+      ],
+      "rot_y": 90.0,
+      "inst_uid": "coat_rack_04"
+    },
+    {
+      "id": "in_window_curtains_large",
+      "pos": [
+        2.38,
+        3.32,
+        -5.5
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "window_curtain_05"
+    },
+    {
+      "id": "in_wall_shelf_dishes",
+      "pos": [
+        5.78,
+        2.95,
+        -5.46
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "shelf_dishes_06"
+    },
+    {
+      "id": "in_rug_parlor_large",
+      "pos": [
+        -3.95,
+        0.01,
+        0.85
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "rug_parlor_lar_07"
+    },
+    {
+      "id": "in_sofa_plush",
+      "pos": [
+        -7.15,
+        0.0,
+        0.85
+      ],
+      "rot_y": 90.0,
+      "inst_uid": "sofa_plush_08"
+    },
+    {
+      "id": "in_coffee_table_set",
+      "pos": [
+        -4.05,
+        0.0,
+        0.92
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "coffee_table_s_09"
+    },
+    {
+      "id": "in_armchair_coral",
+      "pos": [
+        -0.95,
+        0.0,
+        -0.38
+      ],
+      "rot_y": -22.0,
+      "inst_uid": "armchair_coral_10"
+    },
+    {
+      "id": "in_floor_lamp",
+      "pos": [
+        -8.05,
+        0.0,
+        -4.45
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "floor_lamp_11"
+    },
+    {
+      "id": "in_gramophone",
+      "pos": [
+        0.42,
+        0.0,
+        -4.75
+      ],
+      "rot_y": -14.0,
+      "inst_uid": "gramophone_12"
+    },
+    {
+      "id": "in_planter_tall",
+      "pos": [
+        -8.05,
+        0.0,
+        3.95
+      ],
+      "rot_y": 15.0,
+      "inst_uid": "planter_tall_13"
+    },
+    {
+      "id": "in_kitchen_counter",
+      "pos": [
+        3.42,
+        0.0,
+        -4.92
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "kitchen_counte_14"
+    },
+    {
+      "id": "prop_bread_basket",
+      "pos": [
+        4.62,
+        1.57,
+        -4.88
+      ],
+      "rot_y": -12.0,
+      "inst_uid": "bread_basket_15"
+    },
+    {
+      "id": "in_stove_castiron",
+      "pos": [
+        7.72,
+        0.0,
+        -4.88
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "stove_castiron_16"
+    },
+    {
+      "id": "in_dining_table_round",
+      "pos": [
+        5.35,
+        0.0,
+        2.02
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "dining_table_r_17"
+    },
+    {
+      "id": "prop_teapot_cups",
+      "pos": [
+        4.68,
+        1.35,
+        1.92
+      ],
+      "rot_y": 20.0,
+      "variant": "coral_pot",
+      "inst_uid": "teapot_cups_18"
+    },
+    {
+      "id": "in_chair_wood",
+      "pos": [
+        5.95,
+        0.0,
+        0.45
+      ],
+      "rot_y": -22.0,
+      "inst_uid": "chair_wood_19"
+    },
+    {
+      "id": "in_chair_wood",
+      "pos": [
+        3.62,
+        0.0,
+        2.38
+      ],
+      "rot_y": 65.0,
+      "inst_uid": "chair_wood_20"
+    },
+    {
+      "id": "in_chair_wood",
+      "pos": [
+        7.12,
+        0.0,
+        1.98
+      ],
+      "rot_y": -90.0,
+      "inst_uid": "chair_wood_21"
+    },
+    {
+      "id": "in_planter_tall",
+      "pos": [
+        8.15,
+        0.0,
+        4.15
+      ],
+      "rot_y": -20.0,
+      "inst_uid": "planter_tall_22"
+    }
+  ]
+}

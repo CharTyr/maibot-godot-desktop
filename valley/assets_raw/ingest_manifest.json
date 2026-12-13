@@ -1,0 +1,28 @@
+{
+  "ext_vintage_radio": {
+    "label": "复古电子管收音机(外部GLB)",
+    "category": "external_import",
+    "mount": "surface",
+    "scale": 1.38,
+    "lights": [
+      {
+        "mode": "night",
+        "color": "#FFBE55",
+        "energy": 0.45,
+        "range": 2.8,
+        "offset": [
+          0.16,
+          0.30,
+          0.32
+        ]
+      }
+    ]
+  },
+  "ext_apothecary_cabinet": {
+    "label": "九斗百草手作柜(外部GLB)",
+    "category": "external_import",
+    "mount": "ground",
+    "scale": 1.42,
+    "is_surface_host": true
+  }
+}

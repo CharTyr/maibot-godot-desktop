@@ -1,0 +1,480 @@
+{
+  "scene_id": "indoor_conservatory_cafe",
+  "type": "indoor",
+  "room_spec": {
+    "width_m": 19.6,
+    "depth_m": 11.8,
+    "wall_height_m": 5.95,
+    "theme": "lavender_conservatory",
+    "door_x": 0.0,
+    "exit_portal_to": "res://scenes_data/08_outdoor_patisserie_plaza.json",
+    "floor_zones": [
+      {
+        "min_x": 0.6,
+        "max_x": 8.6,
+        "min_z": -2.2,
+        "max_z": 2.6,
+        "theme": "terracotta_bakery"
+      }
+    ]
+  },
+  "camera": {
+    "target": [
+      0.0,
+      1.92,
+      0.2
+    ],
+    "ortho_height_m": 17.375,
+    "pitch": -30.0,
+    "yaw": 0.0,
+    "max_peek_yaw_deg": 14.0
+  },
+  "residents_ref": [
+    {
+      "sprite": "clover_sit.png",
+      "pos": [
+        -7.15,
+        0.72,
+        -3.34
+      ]
+    },
+    {
+      "sprite": "marina_sit.png",
+      "pos": [
+        4.95,
+        0.88,
+        0.87
+      ]
+    },
+    {
+      "sprite": "whale_front.png",
+      "pos": [
+        -2.45,
+        0.0,
+        -1.95
+      ]
+    }
+  ],
+  "blocks": [
+    {
+      "id": "window_round_rose",
+      "pos": [
+        -7.15,
+        3.82,
+        -5.7
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "window_round_r_01"
+    },
+    {
+      "id": "wall_sconce_double_candle",
+      "pos": [
+        -8.75,
+        3.68,
+        -5.72
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "sconce_piano_l",
+      "state": {
+        "powered": false,
+        "dim_level": 1.15
+      }
+    },
+    {
+      "id": "wall_sconce_double_candle",
+      "pos": [
+        -5.55,
+        3.68,
+        -5.72
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "sconce_piano_r",
+      "state": {
+        "powered": false,
+        "dim_level": 1.15
+      }
+    },
+    {
+      "id": "in_piano_upright",
+      "pos": [
+        -7.15,
+        0.0,
+        -4.98
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "piano_01",
+      "state": {
+        "playing": false
+      }
+    },
+    {
+      "id": "prop_table_lamp",
+      "pos": [
+        -7.95,
+        2.28,
+        -4.95
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "lamp_piano_01"
+    },
+    {
+      "id": "prop_potted_herb",
+      "pos": [
+        -6.35,
+        2.28,
+        -4.95
+      ],
+      "rot_y": 0.0,
+      "variant": "cream_pot",
+      "inst_uid": "potted_herb_02"
+    },
+    {
+      "id": "in_piano_bench_velvet",
+      "pos": [
+        -7.15,
+        0.0,
+        -3.4
+      ],
+      "rot_y": 0.0,
+      "variant": "lavender_velvet",
+      "inst_uid": "bench_piano_01"
+    },
+    {
+      "id": "window_bay_oriel",
+      "pos": [
+        -3.15,
+        3.38,
+        -5.62
+      ],
+      "rot_y": 0.0,
+      "variant": "lavender_roof",
+      "inst_uid": "window_bay_ori_03"
+    },
+    {
+      "id": "in_window_daybed_bench",
+      "pos": [
+        -3.15,
+        0.0,
+        -4.85
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "daybed_01"
+    },
+    {
+      "id": "in_window_curtains_large",
+      "pos": [
+        0.95,
+        3.32,
+        -5.68
+      ],
+      "rot_y": 0.0,
+      "variant": "sage_curtain",
+      "inst_uid": "window_conserv_04"
+    },
+    {
+      "id": "in_window_curtains_large",
+      "pos": [
+        4.35,
+        3.32,
+        -5.68
+      ],
+      "rot_y": 0.0,
+      "variant": "sage_curtain",
+      "inst_uid": "window_conserv_05"
+    },
+    {
+      "id": "wall_wisteria_vine",
+      "pos": [
+        -1.05,
+        3.95,
+        -5.72
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "wisteria_vine_15"
+    },
+    {
+      "id": "wall_wisteria_vine",
+      "pos": [
+        2.65,
+        3.95,
+        -5.72
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "wisteria_vine_16"
+    },
+    {
+      "id": "ugc_planter_trellis",
+      "pos": [
+        0.95,
+        0.0,
+        -4.92
+      ],
+      "rot_y": 0.0,
+      "ugc_seed": 211,
+      "ugc_params": {
+        "width_m": 2.55,
+        "has_trellis": false
+      },
+      "inst_uid": "planter_trough_17"
+    },
+    {
+      "id": "in_planter_tall",
+      "pos": [
+        4.25,
+        0.0,
+        -4.82
+      ],
+      "rot_y": -12.0,
+      "variant": "cream_pot",
+      "inst_uid": "planter_tall_18"
+    },
+    {
+      "id": "wall_sconce_double_candle",
+      "pos": [
+        5.85,
+        3.68,
+        -5.72
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "sconce_tea_l",
+      "state": {
+        "powered": false,
+        "dim_level": 1.15
+      }
+    },
+    {
+      "id": "in_hutch_china_cabinet",
+      "pos": [
+        7.55,
+        0.0,
+        -5.12
+      ],
+      "rot_y": 0.0,
+      "variant": "lavender_tea",
+      "inst_uid": "hutch_china_ca_06"
+    },
+    {
+      "id": "wall_sconce_double_candle",
+      "pos": [
+        9.1,
+        3.68,
+        -5.72
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "sconce_tea_r"
+    },
+    {
+      "id": "in_window_curtains_large",
+      "pos": [
+        -9.54,
+        3.32,
+        0.65
+      ],
+      "rot_y": 90.0,
+      "variant": "sage_curtain",
+      "inst_uid": "window_conserv_19"
+    },
+    {
+      "id": "ugc_planter_trellis",
+      "pos": [
+        -8.35,
+        0.0,
+        0.65
+      ],
+      "rot_y": 90.0,
+      "ugc_seed": 307,
+      "ugc_params": {
+        "width_m": 2.55,
+        "has_trellis": false
+      },
+      "inst_uid": "planter_trough_20"
+    },
+    {
+      "id": "in_planter_tall",
+      "pos": [
+        -8.25,
+        0.0,
+        3.65
+      ],
+      "rot_y": 18.0,
+      "variant": "cream_pot",
+      "inst_uid": "planter_tall_09"
+    },
+    {
+      "id": "in_rug_sage_large",
+      "pos": [
+        -4.55,
+        0.01,
+        2.15
+      ],
+      "rot_y": 0.0,
+      "variant": "lavender",
+      "inst_uid": "rug_sage_large_07"
+    },
+    {
+      "id": "prop_tea_table",
+      "pos": [
+        -4.65,
+        0.0,
+        2.15
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "cafe_table_21"
+    },
+    {
+      "id": "in_chair_wood",
+      "pos": [
+        -3.15,
+        0.0,
+        2.15
+      ],
+      "rot_y": -90.0,
+      "variant": "sage",
+      "inst_uid": "cafe_chair_22"
+    },
+    {
+      "id": "in_window_curtains_large",
+      "pos": [
+        9.54,
+        3.32,
+        -1.25
+      ],
+      "rot_y": -90.0,
+      "variant": "sage_curtain",
+      "inst_uid": "window_curtain_11"
+    },
+    {
+      "id": "in_bakery_display_case",
+      "pos": [
+        2.35,
+        0.0,
+        -0.55
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "bakery_display_12"
+    },
+    {
+      "id": "prop_bread_basket",
+      "pos": [
+        3.15,
+        1.88,
+        -0.55
+      ],
+      "rot_y": -10.0,
+      "variant": "blueberry",
+      "inst_uid": "bread_basket_13"
+    },
+    {
+      "id": "in_kitchen_island_bar",
+      "pos": [
+        5.65,
+        0.0,
+        -0.55
+      ],
+      "rot_y": 0.0,
+      "variant": "lavender_cream",
+      "inst_uid": "kitchen_island_14"
+    },
+    {
+      "id": "prop_espresso_cake_stand",
+      "pos": [
+        4.85,
+        1.33,
+        -0.52
+      ],
+      "rot_y": 8.0,
+      "inst_uid": "cake_stand_01"
+    },
+    {
+      "id": "prop_teapot_cups",
+      "pos": [
+        6.45,
+        1.33,
+        -0.52
+      ],
+      "rot_y": -14.0,
+      "variant": "coral_pot",
+      "inst_uid": "teapot_01",
+      "state": {
+        "active_heat": false
+      }
+    },
+    {
+      "id": "in_barstool_high",
+      "pos": [
+        4.95,
+        0.0,
+        0.82
+      ],
+      "rot_y": 0.0,
+      "variant": "lavender",
+      "inst_uid": "barstool_tea_01"
+    },
+    {
+      "id": "in_barstool_high",
+      "pos": [
+        6.55,
+        0.0,
+        0.82
+      ],
+      "rot_y": 0.0,
+      "inst_uid": "barstool_tea_02"
+    }
+  ],
+  "asset_links": [
+    {
+      "id": "lnk_piano_play",
+      "label": "on_occupied -> start_playing",
+      "source_uid": "bench_piano_01",
+      "when_signal": "on_occupied",
+      "condition": {},
+      "target_uid": "piano_01",
+      "do_action": "start_playing"
+    },
+    {
+      "id": "lnk_piano_play_off",
+      "label": "on_vacated -> stop_playing",
+      "source_uid": "bench_piano_01",
+      "when_signal": "on_vacated",
+      "condition": {},
+      "target_uid": "piano_01",
+      "do_action": "stop_playing"
+    },
+    {
+      "id": "lnk_piano_sconce_l",
+      "label": "on_occupied -> turn_on",
+      "source_uid": "bench_piano_01",
+      "when_signal": "on_occupied",
+      "condition": {},
+      "target_uid": "sconce_piano_l",
+      "do_action": "turn_on"
+    },
+    {
+      "id": "lnk_piano_sconce_r",
+      "label": "on_occupied -> turn_on",
+      "source_uid": "bench_piano_01",
+      "when_signal": "on_occupied",
+      "condition": {},
+      "target_uid": "sconce_piano_r",
+      "do_action": "turn_on"
+    },
+    {
+      "id": "lnk_stool_teapot",
+      "label": "on_occupied -> activate_heat",
+      "source_uid": "barstool_tea_01",
+      "when_signal": "on_occupied",
+      "condition": {},
+      "target_uid": "teapot_01",
+      "do_action": "activate_heat"
+    },
+    {
+      "id": "lnk_stool_teapot_off",
+      "label": "on_vacated -> deactivate_heat",
+      "source_uid": "barstool_tea_01",
+      "when_signal": "on_vacated",
+      "condition": {},
+      "target_uid": "teapot_01",
+      "do_action": "deactivate_heat"
+    }
+  ]
+}

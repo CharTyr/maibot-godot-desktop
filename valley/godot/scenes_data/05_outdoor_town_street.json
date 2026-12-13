@@ -10,7 +10,7 @@
     ],
     "ortho_height_m": 17.375,
     "pitch": -31,
-    "yaw": -9,
+    "yaw": 0.0,
     "max_peek_yaw_deg": 18.0
   },
   "residents_ref": [
@@ -65,7 +65,7 @@
       "roof_height_m": 1.85,
       "theme": "butter_bakery",
       "jetty_2f": true,
-      "portal_to": "res://scenes_data/02_indoor_parlor_kitchen.json"
+      "portal_to": "interior://bldg_bakery_2f"
     },
     {
       "id": "bldg_herbalist_mansard",
@@ -84,7 +84,7 @@
       "roof_height_m": 1.95,
       "theme": "sage_clapboard",
       "jetty_2f": false,
-      "portal_to": "res://scenes_data/04_indoor_atelier_workshop.json"
+      "portal_to": "interior://bldg_herbalist_mansard"
     },
     {
       "id": "bldg_stone_annex",
@@ -103,7 +103,7 @@
       "roof_height_m": 1.6,
       "theme": "stone_cottage",
       "jetty_2f": false,
-      "portal_to": "res://scenes_data/03_indoor_study_bedroom.json"
+      "portal_to": "interior://bldg_stone_annex"
     }
   ],
   "blocks": [
@@ -115,7 +115,7 @@
         1.98
       ],
       "rot_y": 0.0,
-      "portal_to": "res://scenes_data/02_indoor_parlor_kitchen.json",
+      "portal_to": "interior://bldg_bakery_2f",
       "attached_bldg": "bldg_bakery_2f",
       "attached_face": "front",
       "inst_uid": "door_oak_entry_14"
@@ -224,7 +224,7 @@
       ],
       "rot_y": 0.0,
       "variant": "teal_door",
-      "portal_to": "res://scenes_data/04_indoor_atelier_workshop.json",
+      "portal_to": "interior://bldg_herbalist_mansard",
       "attached_bldg": "bldg_herbalist_mansard",
       "attached_face": "front",
       "inst_uid": "door_oak_entry_23"

@@ -21,6 +21,7 @@ uniform vec3 wood_groove : source_color = vec3(0.396, 0.275, 0.243);
 // r22 · 无上限 0.25m R8 室内地板分区索引贴图 (0=房间默认主材, 1..8=8大工艺主题，O(1) 像素级采样 + 0 额外 Draw Call)
 uniform bool zone_map_active = false;
 uniform sampler2D zone_map_tex : filter_nearest, repeat_disable;
+uniform vec4 front_wing_rect = vec4(0.0, 0.0, 0.0, 0.0); // x: min_x, y: max_x, z: hz(start_z), w: hz+depth_m(end_z)
 uniform int theme_patterns[8];
 uniform vec3 theme_primary[8];
 uniform vec3 theme_secondary[8];
@@ -34,6 +35,7 @@ uniform vec4 brush_hover_rect = vec4(0.0, 0.0, 1.0, 1.0); // xy: center_xz, zw: 
 
 uniform vec2 room_half_xz = vec2(9.3, 5.7);
 uniform float door_x = 0.0;
+uniform bool has_front_exit = true;
 uniform float time_of_day_shade_bias : hint_range(-1.0, 2.0) = 0.0;
 uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
 
@@ -56,6 +58,34 @@ float bayer2x2(ivec2 sp) {
 	if (idx == 3) return -0.125;
 	if (idx == 1) return  0.125;
 	return 0.375;
+}
+
+bool hasFrontWing() {
+	return (front_wing_rect.y > front_wing_rect.x + 0.05) && (front_wing_rect.w > front_wing_rect.z + 0.05);
+}
+
+// Distance to the back, sides, front and the two cut-out corners. Use the
+// same outline in metres for tile seams and in screen pixels for the inlay.
+float floorMargin(vec2 p, vec2 units, bool door_gap) {
+	float d = min((room_half_xz.x - abs(p.x)) * units.x, (p.y + room_half_xz.y) * units.y);
+	float front = room_half_xz.y;
+	if (hasFrontWing()) {
+		front = front_wing_rect.w;
+		float setback = (room_half_xz.y - p.y) * units.y;
+		if (front_wing_rect.x > -room_half_xz.x + 0.04) {
+			d = min(d, max((p.x - front_wing_rect.x) * units.x, setback));
+		}
+		if (front_wing_rect.y < room_half_xz.x - 0.04) {
+			d = min(d, max((front_wing_rect.y - p.x) * units.x, setback));
+		}
+	}
+	return door_gap ? d : min(d, (front - p.y) * units.y);
+}
+
+int sampleFloorZoneId(vec2 p) {
+	float front_z = hasFrontWing() ? front_wing_rect.w : room_half_xz.y;
+	vec2 uv = (p + room_half_xz) / vec2(2.0 * room_half_xz.x, room_half_xz.y + front_z);
+	return int(round(texture(zone_map_tex, uv).r * 255.0));
 }
 
 // 返回 vec2(4格窗棂直射阳光 [0..1], 窗户+玄关天光半球漫反射 GI [0..1])
@@ -110,15 +140,24 @@ vec2 evalIndoorDaylightField(vec3 world_p) {
 		}
 	}
 
-	// 前景玄关门洞迎宾漫射天光与浅暖阳斑
-	vec2 door_p = vec2(door_x, room_half_xz.y - 0.55);
-	float door_gi = 1.0 - smoothstep(0.35, 4.2, length((world_p.xz - door_p) * vec2(0.72, 0.95)));
-	sky_gi = max(sky_gi, door_gi * 0.62);
+	if (has_front_exit) {
+		// 前景玄关门洞迎宾漫射天光与浅暖阳斑 (支持前伸翼房随门洞外移)
+		bool has_wing = hasFrontWing();
+		float eff_front_z = has_wing ? front_wing_rect.w : room_half_xz.y;
+		float porch_lo_x = has_wing ? (front_wing_rect.x + 1.4) : (-room_half_xz.x + 1.4);
+		float porch_hi_x = has_wing ? (front_wing_rect.y - 1.4) : (room_half_xz.x - 1.4);
+		float porch_min_x = min(porch_lo_x, porch_hi_x);
+		float porch_max_x = max(porch_lo_x, porch_hi_x);
 
-	vec2 porch_c = vec2(clamp(door_x - s_up.x * 1.05, -room_half_xz.x + 1.4, room_half_xz.x - 1.4), room_half_xz.y - 1.02);
-	vec2 pd = abs(world_p.xz - porch_c);
-	if (pd.x < 1.12 && pd.y < 0.78) {
-		direct_sun = max(direct_sun, smoothstep(0.0, 0.16, min(1.12 - pd.x, 0.78 - pd.y)) * 0.82);
+		vec2 door_p = vec2(door_x, eff_front_z - 0.55);
+		float door_gi = 1.0 - smoothstep(0.35, 4.2, length((world_p.xz - door_p) * vec2(0.72, 0.95)));
+		sky_gi = max(sky_gi, door_gi * 0.62);
+
+		vec2 porch_c = vec2(clamp(door_x - s_up.x * 1.05, porch_min_x, porch_max_x), eff_front_z - 1.02);
+		vec2 pd = abs(world_p.xz - porch_c);
+		if (pd.x < 1.12 && pd.y < 0.78) {
+			direct_sun = max(direct_sun, smoothstep(0.0, 0.16, min(1.12 - pd.x, 0.78 - pd.y)) * 0.82);
+		}
 	}
 
 	return vec2(direct_sun, clamp(sky_gi, 0.0, 1.0));
@@ -267,41 +306,40 @@ void fragment() {
 	int cur_z_id = 0;
 	int zone_border_tier = 0; // 0: 内部, 1: 1px胡桃木收口线, 2: 2px暖铜嵌条
 
-	// r22 · 无上限 0.25m R8 索引贴图 O(1) 采样 (支持任意 L/T 形与无限分区，零 6 槽上限!)
+	bool has_wing = hasFrontWing();
+	float eff_front_z = has_wing ? front_wing_rect.w : room_half_xz.y;
+	float wall_margin_m = floorMargin(v_world_pos.xz, vec2(1.0), false);
+
 	if (zone_map_active) {
-		vec2 room_span = max(room_half_xz * 2.0, vec2(1.0));
-		vec2 zuv = (v_world_pos.xz + room_half_xz) / room_span;
-		if (zuv.x >= 0.0 && zuv.x <= 1.0 && zuv.y >= 0.0 && zuv.y <= 1.0) {
-			cur_z_id = int(round(texture(zone_map_tex, zuv).r * 255.0));
-			if (cur_z_id >= 1 && cur_z_id <= 8) {
-				int tidx = cur_z_id - 1;
-				act_pat = theme_patterns[tidx];
-				act_pri = theme_primary[tidx];
-				act_sec = theme_secondary[tidx];
-				act_brd = theme_border[tidx];
-				act_inl = theme_inlay[tidx];
-				act_grv = theme_groove[tidx];
-			}
-			// 仅在远离四周外墙框的内侧检测 1px/2px 邻域索引变化，自动绘制 1:1 像素对齐双线门槛压边条
-			float wall_margin_x = room_half_xz.x - abs(v_world_pos.x);
-			float wall_margin_z = room_half_xz.y - abs(v_world_pos.z);
-			if (wall_margin_x > 0.28 && wall_margin_z > 0.28) {
-				vec2 px1 = vec2(1.0 / 16.0, 1.0 / 8.0) / room_span;
-				int nx_l = int(round(texture(zone_map_tex, clamp(zuv - vec2(px1.x, 0.0), vec2(0.0), vec2(1.0))).r * 255.0));
-				int nx_r = int(round(texture(zone_map_tex, clamp(zuv + vec2(px1.x, 0.0), vec2(0.0), vec2(1.0))).r * 255.0));
-				int nz_u = int(round(texture(zone_map_tex, clamp(zuv - vec2(0.0, px1.y), vec2(0.0), vec2(1.0))).r * 255.0));
-				int nz_d = int(round(texture(zone_map_tex, clamp(zuv + vec2(0.0, px1.y), vec2(0.0), vec2(1.0))).r * 255.0));
-				if (nx_l != cur_z_id || nx_r != cur_z_id || nz_u != cur_z_id || nz_d != cur_z_id) {
-					zone_border_tier = 1;
-				} else if (cur_z_id > 0) {
-					vec2 px2 = px1 * 2.0;
-					int nx2_l = int(round(texture(zone_map_tex, clamp(zuv - vec2(px2.x, 0.0), vec2(0.0), vec2(1.0))).r * 255.0));
-					int nx2_r = int(round(texture(zone_map_tex, clamp(zuv + vec2(px2.x, 0.0), vec2(0.0), vec2(1.0))).r * 255.0));
-					int nz2_u = int(round(texture(zone_map_tex, clamp(zuv - vec2(0.0, px2.y), vec2(0.0), vec2(1.0))).r * 255.0));
-					int nz2_d = int(round(texture(zone_map_tex, clamp(zuv + vec2(0.0, px2.y), vec2(0.0), vec2(1.0))).r * 255.0));
-					if (nx2_l != cur_z_id || nx2_r != cur_z_id || nz2_u != cur_z_id || nz2_d != cur_z_id) {
-						zone_border_tier = 2;
-					}
+		cur_z_id = sampleFloorZoneId(v_world_pos.xz);
+		if (cur_z_id >= 1 && cur_z_id <= 8) {
+			int tidx = cur_z_id - 1;
+			act_pat = theme_patterns[tidx];
+			act_pri = theme_primary[tidx];
+			act_sec = theme_secondary[tidx];
+			act_brd = theme_border[tidx];
+			act_inl = theme_inlay[tidx];
+			act_grv = theme_groove[tidx];
+		}
+		// 仅在远离四周外墙框的内侧检测 1px/2px 邻域索引变化，自动绘制 1:1 像素对齐双线门槛压边条
+		if (wall_margin_m > 0.28) {
+			vec2 step1_x = vec2(1.0 / 16.0, 0.0);
+			vec2 step1_z = vec2(0.0, 1.0 / 8.0);
+			int nx_l = sampleFloorZoneId(v_world_pos.xz - step1_x);
+			int nx_r = sampleFloorZoneId(v_world_pos.xz + step1_x);
+			int nz_u = sampleFloorZoneId(v_world_pos.xz - step1_z);
+			int nz_d = sampleFloorZoneId(v_world_pos.xz + step1_z);
+			if (nx_l != cur_z_id || nx_r != cur_z_id || nz_u != cur_z_id || nz_d != cur_z_id) {
+				zone_border_tier = 1;
+			} else if (cur_z_id > 0) {
+				vec2 step2_x = step1_x * 2.0;
+				vec2 step2_z = step1_z * 2.0;
+				int nx2_l = sampleFloorZoneId(v_world_pos.xz - step2_x);
+				int nx2_r = sampleFloorZoneId(v_world_pos.xz + step2_x);
+				int nz2_u = sampleFloorZoneId(v_world_pos.xz - step2_z);
+				int nz2_d = sampleFloorZoneId(v_world_pos.xz + step2_z);
+				if (nx2_l != cur_z_id || nx2_r != cur_z_id || nz2_u != cur_z_id || nz2_d != cur_z_id) {
+					zone_border_tier = 2;
 				}
 			}
 		}
@@ -316,15 +354,9 @@ void fragment() {
 		col = mix(col, act_inl, 0.76);
 	}
 
-	// 四周胡桃木 + 暖金细嵌线双层压边画框 (前玄关门洞处自然开口衔接迎宾垫)
-	float dx_px = (room_half_xz.x - abs(v_world_pos.x)) * 16.0;
-	float dz_back_px = (v_world_pos.z + room_half_xz.y) * 8.0;
-	float dz_front_px = (room_half_xz.y - v_world_pos.z) * 8.0;
-	bool in_door_gap = (abs(v_world_pos.x - door_x) < 1.42) && (v_world_pos.z > room_half_xz.y - 1.15);
-	float border_px = min(dx_px, dz_back_px);
-	if (!in_door_gap) {
-		border_px = min(border_px, dz_front_px);
-	}
+	// 四周胡桃木 + 暖金细嵌线双层压边画框 (前玄关门洞处自然开口衔接迎宾垫；支持翼房折线外轮廓与内转角 90° 企口收边)
+	bool in_door_gap = has_front_exit && (abs(v_world_pos.x - door_x) < 1.42) && (v_world_pos.z > eff_front_z - 1.15);
+	float border_px = floorMargin(v_world_pos.xz, vec2(16.0, 8.0), in_door_gap);
 
 	if (border_px < 4.5) {
 		float b_grain = hash21(vec2(floor(p.x * 0.25), floor(p.y * 0.25)));
@@ -349,12 +381,26 @@ void fragment() {
 		}
 	}
 
-	// 墙根踢脚线与四角柔和像素量化暗角
+	// 墙根踢脚线与四角柔和像素量化暗角 (有翼房时避免原 +hz 处出现截断暗带)
 	ivec2 bxy = ivec2(FRAGCOORD.xy) & ivec2(1, 1);
 	float dither = bayer2x2(bxy) * 0.12;
 
 	float wall_prox = 1.0 - smoothstep(0.0, 1.15, min(room_half_xz.x - abs(v_world_pos.x), v_world_pos.z + room_half_xz.y));
 	vec2 norm_room = v_world_pos.xz / max(room_half_xz, vec2(1.0));
+	if (has_wing) {
+		if (v_world_pos.z > 0.0) {
+			float in_wing_x = smoothstep(front_wing_rect.x - 1.2, front_wing_rect.x + 0.4, v_world_pos.x)
+				* (1.0 - smoothstep(front_wing_rect.y - 0.4, front_wing_rect.y + 1.2, v_world_pos.x));
+			float z_denom = mix(room_half_xz.y, front_wing_rect.w, in_wing_x);
+			norm_room.y = v_world_pos.z / max(z_denom, 1.0);
+		}
+		if (v_world_pos.z > room_half_xz.y - 0.4) {
+			float tall_fade = 1.0 - smoothstep(room_half_xz.y - 0.4, room_half_xz.y + 0.75, v_world_pos.z);
+			float wing_side_d = min(v_world_pos.x - front_wing_rect.x, front_wing_rect.y - v_world_pos.x);
+			float wing_side_ao = (1.0 - smoothstep(0.0, 0.52, wing_side_d)) * 0.42;
+			wall_prox = max(wall_prox * tall_fade, wing_side_ao * smoothstep(room_half_xz.y - 0.25, room_half_xz.y + 0.35, v_world_pos.z));
+		}
+	}
 	float deep_corner = smoothstep(0.58, 1.24, length(norm_room * vec2(0.92, 0.96) - vec2(0.0, 0.14)));
 	float cozy_ao_raw = clamp(wall_prox * 0.56 + deep_corner * 0.48 + dither, 0.0, 1.0);
 

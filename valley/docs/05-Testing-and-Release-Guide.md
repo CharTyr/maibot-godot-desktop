@@ -49,6 +49,7 @@ python3 tools/verify_sdk_contract.py
 | `tools/r31_environment_check.gd` | `forward_plus` | 验收 `07` 首帧 `4,166` 格自动重烘、赤陶砖连续干燥、秋池雨纹、6 户外场景雨圈避水避檐、多居民踏草分层回弹、时段晨雾与零纯黑（`32/32 PASS`） |
 | `tools/surface_check.gd` | `--headless` | 验收多层货架/桌面吸附（`surface_binding`）、承载物变换跟随、级联撤销重做与乱序 JSON 读档 |
 | `tools/stairs_check.gd` | `--headless` / `forward_plus` | 验收场景 `10` L 翼商会楼二层外梯多测点往返寻路与平台落点 |
+| `tools/interior_plan_check.gd` | `--headless` | 检查 10 栋建筑、31 个空间的布局生成、逐门点击、上下楼、座位寻路与编辑隔离 |
 | `tools/nature_check.gd` & `tools/landscape_check.gd` | `--headless` | 验收动态水体/瀑布、花瓣/树冠生态栖息地、门廊夜灯注册及地形网格序列化 |
 | `tools/foundation_check.gd` & `tools/edge.gd` | `--headless` | 验收碰撞体原始尺寸保持、工作台点选、分区主题持久化与移动灯具过期到达拒绝 |
 | `tools/audit_r21_meshes.gd` | `--headless` | 扫描全目录网格表面，断言退化三角面 `degenerate_triangles == 0`、法线反转 `inverted_normals == 0` |

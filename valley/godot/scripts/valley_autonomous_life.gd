@@ -985,11 +985,11 @@ func sync_rain_umbrellas_now() -> void:
 		var st_r: Dictionary = _actor_states.get(cid_r, {})
 		if float(st_r.get("override_until_t", 0.0)) > _sim_clock:
 			continue
+		var is_auto_umb: bool = (act_r.equipped_prop_id == "umbrella") and bool(act_r.get_meta("auto_rain_umbrella", false))
 		if not rainy_out:
-			if act_r.equipped_prop_id == "umbrella":
+			if is_auto_umb:
 				act_r.unequip_handheld_prop()
 			continue
-		var is_auto_umb: bool = (act_r.equipped_prop_id == "umbrella") and bool(act_r.get_meta("auto_rain_umbrella", false))
 		if is_auto_umb:
 			# 深入挑檐/摊棚内侧 6cm 自动收伞，避免檐口贴边闪烁
 			if scene_loader.is_world_point_rain_sheltered(act_r.position, -0.06):

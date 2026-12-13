@@ -25,6 +25,9 @@ func run():
 			await lamp_route(false, true)
 		else:
 			var guest={"scene":world.serialize_scene_dict()}
+			var original = world.room_spec.get("floor_zones", []).duplicate(true)
+			var expected = RoomShellBuilder.normalize_floor_zones(world.room_spec)
+			expected.append({"min_x": -4.0, "max_x": -2.0, "min_z": 0.0, "max_z": 2.0, "theme": "blush_walnut"})
 			w.paint_indoor_floor_zone(-4,-2,0,2,"blush_walnut")
 			print("QA PRE ",mode," ",w.get_history_counts()," ",world.room_spec.get('floor_zones',[]))
 			if mode=='guest': main.visit_home_bundle_dict(guest,false)
@@ -35,10 +38,10 @@ func run():
 			var zones=world.room_spec.get('floor_zones',[]).duplicate(true)
 			var counts=w.get_history_counts()
 			var undo=w.perform_undo()
-			var cleared=world.room_spec.get('floor_zones',[]).is_empty()
+			var restored = world.room_spec.get('floor_zones', []) == original
 			var redo=w.perform_redo()
-			check(mode+" preserved",zones.size()==1 and zones[0].theme=="blush_walnut",zones)
-			check(mode+" undo/redo",counts.undo_count==1 and undo.get("ok",false) and cleared and redo.get("ok",false) and world.room_spec.get("floor_zones",[])==zones,[counts,undo,redo])
+			check(mode+" preserved",zones == expected,zones)
+			check(mode+" undo/redo",counts.undo_count==1 and undo.get("ok",false) and restored and redo.get("ok",false) and world.room_spec.get("floor_zones",[])==zones,[counts,undo,redo])
 			if mode == "local":
 				w.perform_undo()
 				main.load_standalone_scene(0)

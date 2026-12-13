@@ -333,9 +333,23 @@ func _draw() -> void:
 
 	if scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty():
 		var ex_to: String = String(scene_loader.room_spec.get("exit_portal_to", ""))
-		if not ex_to.is_empty():
-			var door_x: float = float(scene_loader.room_spec.get("door_x", 0.0))
-			var half_d: float = float(scene_loader.room_spec.get("depth_m", 11.0)) * 0.5
+		for door in RoomShellBuilder.doors(scene_loader.room_spec):
+			var pos := RoomShellBuilder.room_door_center(scene_loader.room_spec, door.side)
+			var name_s: String = door.get("name", "房间")
+			var r := _compute_deconflicted_pill_rect(world_to_screen(pos + Vector3.UP * 3.6), name_s, placed_rects)
+			placed_rects.append(r)
+			_draw_pill_at_rect(r, name_s, Color("#2A3B4CE8"), Color("#8CE0FF"), Color("#EAF8FF"))
+		var stairs = scene_loader.room_spec.get("stairs")
+		if stairs is Dictionary and stairs.has("target"):
+			var center := RoomShellBuilder.stair_rect(scene_loader.room_spec).get_center()
+			var label := "下到一楼" if stairs.get("down", false) else "上到二楼"
+			var pt := world_to_screen(Vector3(center.x, 1.1, center.y))
+			var stair_rect := _compute_deconflicted_pill_rect(pt, label, placed_rects)
+			placed_rects.append(stair_rect)
+			_draw_pill_at_rect(stair_rect, label, Color("#2A3B4CE8"), Color("#8CE0FF"), Color("#EAF8FF"))
+		if not ex_to.is_empty() and RoomShellBuilder.has_front_exit(scene_loader.room_spec):
+			var door_x: float = RoomShellBuilder.entrance_x(scene_loader.room_spec)
+			var half_d: float = RoomShellBuilder.front_z(scene_loader.room_spec)
 			var ex_pt: Vector2 = world_to_screen(Vector3(door_x, 0.35, half_d + 0.25))
 			var t_name: String = world_topology.get_friendly_title(ex_to) if world_topology != null else ex_to.get_file()
 			var r_ex: Rect2 = _compute_deconflicted_pill_rect(ex_pt, "出口门垫 => " + t_name, placed_rects)

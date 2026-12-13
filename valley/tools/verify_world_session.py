@@ -141,14 +141,18 @@ def exercise(project: Path, user_dir: Path):
         assert sum(e["method"] == "event.resident_crossed_portal" for e in c.poll_events(0.15)) == 1
         assert c.scene_switch(6)["ok"]
         assert "asya" not in [r["char_id"] for r in c.world_get_snapshot()["residents"]]
-        assert invoke(c, DOOR, "toggle_lock", "test-03")["ok"]
+        receipt = invoke(c, DOOR, "toggle_lock", "test-03")
+        assert receipt["ok"], receipt
         print("PASS restart, request replay, locked and unlocked portals")
 
     with engine(project) as c:
         assert asset(c, DOOR)["state"]["locked"]
         assert "asya" not in [r["char_id"] for r in c.world_get_snapshot()["residents"]]
-        assert c.scene_switch(1)["ok"]
+        assert door["portal_to"] == "interior://bldg_cliff_cottage"
+        assert c.scene_switch(scene_path=door["portal_to"])["ok"]
         assert [r["char_id"] for r in c.world_get_snapshot()["residents"]].count("asya") == 1
+        assert c.scene_switch(1)["ok"]
+        assert "asya" not in [r["char_id"] for r in c.world_get_snapshot()["residents"]]
         assert not asset(c, LAMP)["state"]["powered"]
         assert not asset(c, HEARTH)["state"]["active_heat"]
         print("PASS transferred resident and multiple room states after second restart")
@@ -178,6 +182,123 @@ def check_recovery(project: Path, user_dir: Path):
     print("PASS backup recovery and future-slot write protection")
 
 
+def check_independent_interiors(project: Path, user_dir: Path):
+    primary = user_dir / "worlds/integration/world.json"
+    backup = primary.with_suffix(".json.bak")
+    # Reconstruct the old shared parlor after the player last entered from 07.
+    envelope = json.loads(backup.read_bytes())
+    world = envelope["world"]
+    world.pop("interior_version", None)
+    old = world["active_scene"]
+    cottage = "interior://bldg_cliff_cottage"
+    valley = next(path for path in world["scenes"] if "07_outdoor" in path)
+    world["scenes"][old]["room_spec"]["exit_portal_to"] = valley
+    world["scenes"][old].pop("interior_key", None)
+    outside = world["scenes"][valley]
+    for entry in outside["buildings"] + outside["blocks"]:
+        if entry.get("portal_to") == cottage:
+            entry["portal_to"] = old
+    primary.write_text(json.dumps(envelope), encoding="utf-8")
+    with engine(project) as c:
+        assert c.ping()["scene_path"] == cottage
+        assert c.world_get_snapshot()["asset_count"] == 23
+        assert not asset(c, HEARTH)["state"]["active_heat"]
+        assert invoke(c, LAMP, "toggle_power", "test-02")["replayed"]
+        assert c.scene_switch(6)["ok"] and asset(c, DOOR)["portal_to"] == cottage
+        assert c.scene_switch(1)["ok"] and c.world_get_snapshot()["asset_count"] == 22
+        assert invoke(c, LAMP, "toggle_power", "test-02")["reason"] == "request_id_conflict"
+        assert invoke(c, LAMP, "turn_on", "split")["ok"]
+    with engine(project) as c:
+        assert c.scene_switch(scene_path=cottage)["ok"]
+        assert invoke(c, LAMP, "toggle_power", "test-02")["replayed"]
+        assert not asset(c, HEARTH)["state"]["active_heat"]
+    print("PASS legacy furniture, exits and settlement receipts migrate to a single house")
+
+    # Clear only this test's disposable slot, then exercise ten clean instances.
+    primary.unlink()
+    backup.unlink()
+    with engine(project) as c:
+        homes = {s["interior_key"]: s["path"] for s in c.call("rpc.describe")["scenes"] if "interior_key" in s}
+        assert len(homes) == len(set(homes.values())) == 10
+        for i, (key, path) in enumerate(homes.items()):
+            assert c.scene_switch(scene_path=path)["ok"]
+            snap = c.world_get_snapshot()
+            assert snap["interior_key"] == key
+            assert not any(a["inst_uid"] == "test_marker" for a in snap["assets"])
+            assert c.call("asset.spawn", {"id": "in_floor_lamp", "inst_uid": "test_marker",
+                                          "pos": [i * 0.25, 0, 3.8], "pop_tween": False})["ok"]
+            assert invoke(c, "test_marker", "turn_on" if i % 2 else "turn_off", key)["durable"]
+    with engine(project) as c:
+        for i, (key, path) in reversed(list(enumerate(homes.items()))):
+            assert c.scene_switch(scene_path=path)["ok"]
+            marker = asset(c, "test_marker")
+            assert abs(marker["pos"][0] - i * 0.25) < 0.001 and marker["state"]["powered"] == bool(i % 2)
+            assert invoke(c, "test_marker", "turn_on" if i % 2 else "turn_off", key)["replayed"]
+    print("PASS ten homes retain independent positions, lamp states and receipts across restart")
+
+
+def check_stair_transfer(project: Path):
+    lower = "interior://bldg_bakery_2f"
+    with engine(project) as c:
+        assert c.scene_switch(scene_path=lower)["ok"]
+        ground = c.world_get_snapshot()
+        upper = ground["stairs"]["target"]
+        assert ground["floor_number"] == 1 and not ground["stairs"]["down"]
+        assert c.resident_spawn("asya", [0, 0, 0])["ok"]
+        assert c.resident_equip_prop("asya", "umbrella")["ok"]
+        crossing = c.resident_navigate_to("asya", target_pos=[0, 0, 0], target_scene=upper, speed_m_s=10)
+        assert crossing.get("via_portal") == "floor_stairs", crossing
+        wait_for_arrival(c, upper)
+        up = c.world_get_snapshot()
+        assert up["floor_number"] == 2 and len(up["room_doors"]) == 2
+        assert up["stairs"]["target"] == lower and up["stairs"]["down"]
+        assert up["interior_key"] == ground["interior_key"]
+        assert c.call("asset.spawn", {"id": "in_floor_lamp", "inst_uid": "test_marker",
+                                      "pos": [0.5, 0, 1.5], "pop_tween": False})["ok"]
+        assert invoke(c, "test_marker", "turn_on", "upstairs-on")["durable"]
+    with engine(project) as c:
+        assert c.ping()["scene_path"] == upper
+        assert asset(c, "test_marker")["state"]["powered"]
+        assert invoke(c, "test_marker", "turn_on", "upstairs-on")["replayed"]
+        door = next(d for d in c.world_get_snapshot()["room_doors"] if d["side"] == "left")
+        bedroom = door["target"]
+        assert c.resident_navigate_to("asya", [0, 0, 0], target_scene=bedroom,
+                                      speed_m_s=10).get("via_portal") == "room_door_left"
+        wait_for_arrival(c, bedroom)
+        inside = c.world_get_snapshot()
+        assert inside["floor_number"] == 2 and inside["interior_key"] == ground["interior_key"]
+        assert not inside["stairs"]
+        assert [(d["side"], d["target"]) for d in inside["room_doors"]] == [("right", upper)]
+        assert not any(a["inst_uid"] == "test_marker" for a in inside["assets"])
+        assert invoke(c, "floor_lamp_01", "turn_on", "bedroom-on")["durable"]
+    with engine(project) as c:
+        assert c.ping()["scene_path"] == bedroom
+        assert asset(c, "floor_lamp_01")["state"]["powered"]
+        assert c.resident_navigate_to("asya", [0, 0, 0], target_scene=upper,
+                                      speed_m_s=10).get("via_portal") == "room_door_right"
+        wait_for_arrival(c, upper)
+        assert asset(c, "test_marker")["state"]["powered"]
+        assert c.resident_navigate_to("asya", target_pos=[0, 0, 0], target_scene=lower,
+                                      speed_m_s=10).get("via_portal") == "floor_stairs"
+        wait_for_arrival(c, lower)
+        assert abs(asset(c, "test_marker")["pos"][2] - 3.8) < 0.001
+        assert c.scene_switch(scene_path=upper)["ok"]
+        assert "asya" not in [r["char_id"] for r in c.world_get_snapshot()["residents"]]
+    print("PASS stairs and side doors, carried prop, independent floors and restart in bedroom")
+
+
+def wait_for_arrival(c, path):
+    for _ in range(100):
+        time.sleep(0.06)
+        snap = c.world_get_snapshot(include_assets=False)
+        if snap["scene_path"] == path:
+            people = [r for r in snap["residents"] if r["char_id"] == "asya"]
+            if len(people) == 1 and max(map(abs, people[0]["pos"])) < 0.3:
+                assert people[0]["equipped_prop"] == "umbrella"
+                return
+    raise AssertionError(f"stair transfer did not finish in {path}: {snap['residents']}")
+
+
 def main():
     if sys.platform == "darwin":
         data_root = Path.home() / "Library" / "Application Support"
@@ -200,6 +321,8 @@ def main():
                        check=True, timeout=120, stdout=subprocess.DEVNULL)
         exercise(project, Path(user_dir))
         check_recovery(project, Path(user_dir))
+        check_independent_interiors(project, Path(user_dir))
+        check_stair_transfer(project)
         for src in (ROOT / "scenes_data").glob("*.json"):
             assert src.read_bytes() == (project / "scenes_data" / src.name).read_bytes(), src
         print("PASS source templates unchanged")

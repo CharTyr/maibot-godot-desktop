@@ -289,11 +289,13 @@ func _on_resident_navigation_completed(char_id: String, final_pos: Vector3, arri
 		var to_sc: String = String(nav_meta.get("portal_to", ""))
 		var portal_uid: String = String(nav_meta.get("portal_uid", ""))
 		var carried_prop: String = act.equipped_prop_id if act != null else String(nav_meta.get("equip_prop", ""))
+		if act != null and act.get_meta("auto_rain_umbrella", false):
+			carried_prop = ""
 		if not to_sc.is_empty() and main_ctrl != null:
 			if not capability_bus.can_use_portal(scene_loader, portal_uid, to_sc):
 				broadcast_event("resident_portal_failed", {"char_id": char_id, "reason": "portal_unavailable"})
 				return
-			if not main_ctrl.call("load_scene_by_path", to_sc):
+			if not main_ctrl.call("load_scene_by_path", to_sc, false, portal_uid):
 				broadcast_event("resident_portal_failed", {"char_id": char_id, "reason": "scene_load_failed"})
 				return
 			_rebind_resident_signals()
@@ -325,13 +327,20 @@ func _execute_portal_continuation(job: Dictionary) -> void:
 
 	var entry_pos: Vector3 = Vector3(0.0, 0.0, 3.6)
 	if scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty():
-		var dx: float = float(scene_loader.room_spec.get("door_x", 0.0))
-		var hd: float = float(scene_loader.room_spec.get("depth_m", 11.0)) * 0.5
+		var dx: float = RoomShellBuilder.entrance_x(scene_loader.room_spec)
+		var hd: float = RoomShellBuilder.front_z(scene_loader.room_spec)
 		entry_pos = Vector3(dx, 0.0, hd - 1.05)
+		for door in RoomShellBuilder.doors(scene_loader.room_spec):
+			if door.target == job.from_scene:
+				entry_pos = RoomShellBuilder.room_door_foot(scene_loader.room_spec, door.side)
+		if job.portal_uid == "floor_stairs":
+			entry_pos = RoomShellBuilder.stair_foot(scene_loader.room_spec)
 	elif nav_graph != null and nav_graph.is_baked:
 		var portals: Array[Dictionary] = nav_graph.collect_active_scene_portals(scene_loader, Vector3.ZERO)
-		if not portals.is_empty():
-			entry_pos = portals[0]["approach_pos"]
+		for portal in portals:
+			if portal.portal_to == job.from_scene:
+				entry_pos = portal.approach_pos
+				break
 
 	if nav_graph != null and nav_graph.is_baked:
 		var e_idx: int = nav_graph.find_nearest_walkable_index(entry_pos, 2.5)
@@ -503,6 +512,12 @@ static func _vec3_arr_to_json(pts: Array[Vector3]) -> Array:
 func _ensure_nav_baked() -> void:
 	if main_ctrl != null and main_ctrl.has_method("ensure_nav_graph_baked_now"):
 		main_ctrl.call("ensure_nav_graph_baked_now")
+
+
+func _on_room_floor(block_id: String, pos: Vector3) -> bool:
+	if not scene_loader.is_indoor_scene or not scene_loader.catalog.has_block(block_id):
+		return true
+	return scene_loader.catalog.get_block(block_id).get("mount", "ground") != "ground" or scene_loader.contains_floor_point(pos)
 
 
 func _get_workbench() -> SummerhouseWorkbench:
@@ -791,6 +806,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			spawn_entry.erase("surface_binding")
 			if not spawn_entry.has("id") and spawn_entry.has("block_id"):
 				spawn_entry["id"] = String(spawn_entry["block_id"])
+			if not _on_room_floor(String(spawn_entry.get("id", "")), _arr_to_vec3(spawn_entry.get("pos", []), Vector3.ZERO)):
+				return {"ok": false, "reason": "outside_room"}
 			var n_inst: Node3D = scene_loader.spawn_block_from_entry(spawn_entry, bool(params.get("pop_tween", true)))
 			if n_inst == null or not n_inst.has_meta("record_ref"):
 				return {"ok": false, "msg": "Failed to spawn block: " + String(spawn_entry.get("id", ""))}
@@ -817,6 +834,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			var new_p: Vector3 = _arr_to_vec3(params.get("pos", d_tr.get("pos", [0, 0, 0])), inst_tr.position)
 			var new_rot: float = float(params.get("rot_y", d_tr.get("rot_y", 0.0)))
 			var new_mir: bool = bool(params.get("mirror_x", d_tr.get("mirror_x", false)))
+			if not _on_room_floor(d_tr.id, new_p):
+				return {"ok": false, "reason": "outside_room"}
 			var wb_tr: SummerhouseWorkbench = _get_workbench()
 			var tr_res: Dictionary = {}
 			if wb_tr != null:
@@ -1373,7 +1392,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			var rec_local: Dictionary = scene_loader.find_record_by_uid(target_uid_i) if (target_sc_i.is_empty() or target_sc_i == scene_loader.current_scene_path) else {}
 
 			if rec_local.is_empty():
-				var portal_d: Dictionary = nav_graph.find_portal_leading_to_target(scene_loader, act_i.position, target_sc_i, target_uid_i)
+				var portal_d: Dictionary = nav_graph.find_portal_leading_to_target(scene_loader, act_i.position, target_sc_i, target_uid_i, Callable(main_ctrl, "prepare_destination"))
 				if portal_d.is_empty():
 					return {"ok": false, "msg": "Target uid '%s' not found locally or behind any linked portal" % target_uid_i}
 				var leg1_p: Dictionary = nav_graph.find_path_world(world_3d, act_i.position, portal_d["approach_pos"], true)

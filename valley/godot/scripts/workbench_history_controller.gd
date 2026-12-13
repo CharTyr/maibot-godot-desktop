@@ -43,6 +43,21 @@ func import_snapshot(snap: Dictionary) -> void:
 			redo_stack.append((r as Dictionary).duplicate(true))
 
 
+# Doorways can change between editing a shared room and undoing the edit.
+# Replay only the room fields that the command actually changed.
+func _restore_room_edit(loader: ValleySceneLoader, act: Dictionary, which: String) -> void:
+	var spec := loader.room_spec.duplicate(true)
+	var desired: Dictionary = act[which]
+	var other: Dictionary = act.after_room if which == "before_room" else act.before_room
+	for key in other:
+		if not desired.has(key):
+			spec.erase(key)
+	for key in desired:
+		if not other.has(key) or desired[key] != other[key]:
+			spec[key] = desired[key]
+	loader.update_room_spec(spec)
+
+
 func perform_undo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 	if undo_stack.is_empty():
 		wb._show_toast("没有可撤销的操作")
@@ -104,7 +119,7 @@ func perform_undo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 			msg = "已单步整组撤销复合印章"
 		"arch_spec":
 			if bool(act.get("is_indoor", false)):
-				scene_loader.update_room_spec(act.get("before_room", {}))
+				_restore_room_edit(scene_loader, act, "before_room")
 			else:
 				wb._apply_outdoor_buildings_snapshot(act.get("before_bldgs", []), String(act.get("before_sel", "")))
 			msg = "已撤销建筑结构/主题修改"
@@ -187,7 +202,7 @@ func perform_redo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 			msg = "已整组重做复合印章"
 		"arch_spec":
 			if bool(act.get("is_indoor", false)):
-				scene_loader.update_room_spec(act.get("after_room", {}))
+				_restore_room_edit(scene_loader, act, "after_room")
 			else:
 				wb._apply_outdoor_buildings_snapshot(act.get("after_bldgs", []), String(act.get("after_sel", "")))
 			msg = "已重做建筑结构/主题修改"

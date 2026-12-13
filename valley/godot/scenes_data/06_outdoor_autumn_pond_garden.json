@@ -11,7 +11,7 @@
     ],
     "ortho_height_m": 17.375,
     "pitch": -32,
-    "yaw": 6,
+    "yaw": 0.0,
     "max_peek_yaw_deg": 18.0
   },
   "residents_ref": [
@@ -66,7 +66,7 @@
       "roof_height_m": 1.92,
       "theme": "stone_cottage",
       "jetty_2f": false,
-      "portal_to": "res://scenes_data/04_indoor_atelier_workshop.json"
+      "portal_to": "interior://bldg_hillside_teahouse"
     }
   ],
   "blocks": [
@@ -78,7 +78,7 @@
         -1.83
       ],
       "rot_y": 0.0,
-      "portal_to": "res://scenes_data/04_indoor_atelier_workshop.json",
+      "portal_to": "interior://bldg_hillside_teahouse",
       "attached_bldg": "bldg_hillside_teahouse",
       "attached_face": "front",
       "inst_uid": "door_oak_entry_16"

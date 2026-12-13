@@ -204,13 +204,18 @@ func configure_weather(weather_id: String, indoor_flag: bool, biome_id: String) 
 
 
 func _rebuild_particle_pools() -> void:
-	var effective_mode: String = "indoor_motes" if is_indoor else current_weather_id
+	air_mm_inst.visible = not is_indoor
+	if is_indoor:
+		air_mm_inst.multimesh.instance_count = 0
+		ripple_mm_inst.multimesh.instance_count = 0
+		ripple_mm_inst.visible = false
+		ripple_positions.clear()
+		return
+	var effective_mode: String = current_weather_id
 	var mode_idx: int = 1
 	var count: int = 72
 
-	if effective_mode == "indoor_motes":
-		mode_idx = 0; count = 42
-	elif effective_mode == "clear_pollen":
+	if effective_mode == "clear_pollen":
 		mode_idx = 1; count = 72
 	elif effective_mode == "falling_leaves":
 		mode_idx = 2; count = 96
@@ -251,9 +256,7 @@ func _rebuild_particle_pools() -> void:
 
 
 func _get_mode_colors(mode: String) -> Array[Color]:
-	if mode == "indoor_motes":
-		return [Color("#FFF7D6"), Color("#FFE59E"), Color("#FAF4E6")]
-	elif mode == "clear_pollen":
+	if mode == "clear_pollen":
 		return [Color("#FFF9D6"), Color("#FAF4E6"), Color("#F6DC8C")]
 	elif mode == "falling_leaves":
 		if current_biome_id == "autumn_ochre":

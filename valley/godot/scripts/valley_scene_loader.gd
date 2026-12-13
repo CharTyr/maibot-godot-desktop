@@ -806,6 +806,18 @@ func _room_spec_diff_is_floor_zones_only(old_s: Dictionary, new_s: Dictionary) -
 	return JSON.stringify(a) == JSON.stringify(b)
 
 
+func contains_floor_point(point: Vector3) -> bool:
+	if not is_indoor_scene or room_spec.is_empty():
+		return true
+	if RoomShellBuilder.stair_rect(room_spec).has_point(Vector2(point.x, point.z)):
+		return false
+	var hx := float(room_spec.get("width_m", 16.0)) * 0.5
+	var hz := float(room_spec.get("depth_m", 10.5)) * 0.5
+	if absf(point.x) <= hx and absf(point.z) <= hz:
+		return true
+	return RoomShellBuilder.front_wing(room_spec).has_point(Vector2(point.x, point.z))
+
+
 func update_room_spec(new_spec: Dictionary) -> void:
 	var floor_only: bool = is_indoor_scene and is_instance_valid(room_shell_node) and _room_spec_diff_is_floor_zones_only(room_spec, new_spec)
 	room_spec = new_spec.duplicate(true)
@@ -815,7 +827,7 @@ func update_room_spec(new_spec: Dictionary) -> void:
 		var width_x: float = clampf(float(room_spec.get("width_m", 16.0)), 6.0, 32.0)
 		var depth_z: float = clampf(float(room_spec.get("depth_m", 10.5)), 5.0, 24.0)
 		var fz: Array[Dictionary] = RoomShellBuilder.normalize_floor_zones(room_spec)
-		catalog.update_indoor_floor_zones_texture(width_x * 0.5, depth_z * 0.5, fz)
+		catalog.update_indoor_floor_zones_texture(width_x * 0.5, depth_z * 0.5, fz, RoomShellBuilder.front_wing(room_spec))
 		return
 	_rebuild_parametric_room_shell()
 	emit_signal("structure_changed")
@@ -1913,7 +1925,7 @@ func _set_surface_binding(rec: Dictionary, link: Dictionary) -> void:
 	if not _surface_children.has(uid):
 		_surface_children[uid] = {}
 	_surface_children[uid][d.inst_uid] = true
-	d.surface_binding = link.duplicate(true)
+	d["surface_binding"] = link.duplicate(true)
 
 
 func _can_bind(host: Dictionary, child_uid: String) -> bool:

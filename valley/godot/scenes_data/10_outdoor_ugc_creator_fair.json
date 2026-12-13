@@ -1497,7 +1497,7 @@
       ],
       "rot_y": 0.0,
       "variant": "navy_guild",
-      "portal_to": "res://scenes_data/09_indoor_conservatory_cafe.json",
+      "portal_to": "interior://bldg_harbor_guildhall",
       "attached_bldg": "bldg_harbor_guildhall",
       "attached_face": "front",
       "inst_uid": "door_guild_01"

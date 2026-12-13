@@ -415,7 +415,7 @@ func _sync_xray_shader_state() -> void:
 	var front_z: float = 999.0
 	if front_cut and scene_loader != null:
 		if scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty():
-			front_z = float(scene_loader.room_spec.get("depth_m", 10.5)) * 0.5 - 2.45
+			front_z = RoomShellBuilder.front_z(scene_loader.room_spec) - 2.45
 		else:
 			var center_ray: Array[Vector3] = _screen_to_ray(get_viewport_rect().size * 0.5)
 			if absf(center_ray[1].y) > 0.01:
@@ -917,7 +917,10 @@ func _rebuild_context_pill() -> void:
 	if inspected_kind == "room" and scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty():
 		var rs: Dictionary = scene_loader.room_spec
 		var th: Dictionary = RoomShellBuilder.get_theme_by_id(String(rs.get("theme", "oak_warm")))
-		context_title_lbl.text = "◆ 室内壳 %.1f×%.1fm" % [float(rs.get("width_m", 16.0)), float(rs.get("depth_m", 10.5))]
+		context_title_lbl.text = "◆ 主厅 %.1f×%.1fm" % [float(rs.get("width_m", 16.0)), float(rs.get("depth_m", 10.5))]
+		var wing := RoomShellBuilder.front_wing(rs)
+		if wing.has_area():
+			context_title_lbl.text += " + 前厅 %.1f×%.1fm" % [wing.size.x, wing.size.y]
 		context_badge_lbl.text = String(th.get("label", ""))
 
 		_add_pill_btn("墙裙主题", "切换整屋基准护墙板与地板拼花主题 [G]", true, func() -> void:
@@ -1282,7 +1285,7 @@ func refresh_scene_buttons(active_idx: int = -1) -> void:
 	for c in scene_btns_box.get_children():
 		c.queue_free()
 	var items: Array[Dictionary] = world_topology.scenes if world_topology != null else ValleyWorldTopology.BUILTIN_SCENES
-	var max_show: int = mini(items.size(), 12)
+	var max_show: int = mini(items.size(), ValleyWorldTopology.BUILTIN_SCENES.size())
 	for si in range(max_show):
 		var sd: Dictionary = items[si]
 		var sbtn: Button = Button.new()
@@ -1292,6 +1295,35 @@ func refresh_scene_buttons(active_idx: int = -1) -> void:
 		var cap_si: int = si
 		sbtn.pressed.connect(func() -> void: emit_signal("request_switch_scene", cap_si))
 		scene_btns_box.add_child(sbtn)
+	if items.size() > max_show:
+		var more := MenuButton.new()
+		more.flat = false
+		var selected := active_scene_btn_idx >= max_show and active_scene_btn_idx < items.size()
+		more.text = (String(items[active_scene_btn_idx].short) if selected else "房间") + " ▾"
+		more.tooltip_text = "其他建筑与自建房间"
+		_style_button(more, active_scene_btn_idx >= max_show, true)
+		var popup := more.get_popup()
+		# Keep the top level short and show each house's connected spaces together.
+		var groups := {}
+		for si in range(items.size()):
+			var item: Dictionary = items[si]
+			var home: String = item.get("parent", item.path)
+			home = world_topology.upper_floors.get(home, home)
+			if not world_topology.room_doors.has(home):
+				if si >= max_show:
+					popup.add_item(item.title, si)
+				continue
+			if not groups.has(home):
+				var group := PopupMenu.new()
+				group.id_pressed.connect(func(idx: int) -> void: emit_signal("request_switch_scene", idx))
+				popup.add_submenu_node_item(world_topology.get_friendly_title(home), group)
+				groups[home] = group
+			var menu: PopupMenu = groups[home]
+			var name_s: String = item.title.trim_prefix(world_topology.get_friendly_title(home) + " · ") if item.has("parent") else "主厅"
+			menu.add_radio_check_item(name_s, si)
+			menu.set_item_checked(menu.item_count - 1, si == active_scene_btn_idx)
+		popup.id_pressed.connect(func(idx: int) -> void: emit_signal("request_switch_scene", idx))
+		scene_btns_box.add_child(more)
 
 
 func _build_ui() -> void:
@@ -2773,7 +2805,11 @@ func _compute_smart_placement(
 
 	var g_state: String = "valid"
 	var allow_commit: bool = true
-	if kitbash_alt and has_overlap:
+	if mount_mode == "ground" and not scene_loader.contains_floor_point(out_pos):
+		g_state = "overlap"
+		out_lbl = "超出室内地板"
+		allow_commit = false
+	elif kitbash_alt and has_overlap:
 		g_state = "kitbash"
 		out_lbl = "Alt自由穿插叠搭"
 		allow_commit = true
@@ -3897,6 +3933,15 @@ func _resize_active_arch(dw: float, dd: float) -> void:
 		var rs: Dictionary = scene_loader.room_spec.duplicate(true)
 		rs["width_m"] = clampf(float(rs.get("width_m", 16.0)) + dw, 6.0, 28.0)
 		rs["depth_m"] = clampf(float(rs.get("depth_m", 10.5)) + dd, 5.0, 20.0)
+		var wing := RoomShellBuilder.front_wing(before_r)
+		if wing.has_area() and dw != 0.0:
+			var ratio := float(rs.width_m) / float(before_r.width_m)
+			var span := maxf(4.0, wing.size.x * ratio)
+			var hx := float(rs.width_m) * 0.5
+			var left := clampf(wing.get_center().x * ratio - span * 0.5, -hx, hx - span)
+			rs.front_wing.min_x = left
+			rs.front_wing.max_x = left + span
+			rs.door_x = clampf(float(rs.get("door_x", 0.0)) * ratio, left + 1.65, left + span - 1.65)
 		scene_loader.update_room_spec(rs)
 		_push_history({
 			"op": "arch_spec",
@@ -4300,8 +4345,9 @@ func _compute_indoor_floor_cell_at_screen(screen_pos: Vector2) -> Dictionary:
 	var rd: float = float(scene_loader.room_spec.get("depth_m", 10.5))
 	var hx: float = rw * 0.5
 	var hz: float = rd * 0.5
-	if absf(gp.x) > hx or absf(gp.z) > hz:
+	if not scene_loader.contains_floor_point(gp):
 		return {"ok": false}
+	var wing := RoomShellBuilder.front_wing(scene_loader.room_spec)
 	var cell_sz: float = 2.0
 	var ix: int = int(floorf((gp.x + hx) / cell_sz))
 	var iz: int = int(floorf((gp.z + hz) / cell_sz))
@@ -4309,6 +4355,12 @@ func _compute_indoor_floor_cell_at_screen(screen_pos: Vector2) -> Dictionary:
 	var x1: float = clampf(x0 + cell_sz, -hx, hx)
 	var z0: float = clampf(-hz + float(iz) * cell_sz, -hz, hz)
 	var z1: float = clampf(z0 + cell_sz, -hz, hz)
+	if gp.z > hz:
+		z0 = hz + floorf((gp.z - hz) / cell_sz) * cell_sz
+		z1 = minf(z0 + cell_sz, wing.end.y)
+		x0 = maxf(x0, wing.position.x)
+		x1 = minf(x1, wing.end.x)
+		iz = ceili(rd / cell_sz) + int(floorf((gp.z - hz) / cell_sz))
 	return {
 		"ok": true,
 		"cell": Vector2i(ix, iz),

@@ -7,6 +7,8 @@
     "wall_height_m": 5.65,
     "theme": "sage_teal",
     "door_x": 0.0,
+    "front_wing": {"min_x": -2.85, "max_x": 2.85, "depth_m": 2.4},
+    "wall_zones": {"back_right": "navy_library", "right": "navy_library"},
     "exit_portal_to": "res://scenes_data/01_outdoor_village.json"
   },
   "camera": {
@@ -52,7 +54,7 @@
     {
       "id": "in_window_curtains_large",
       "pos": [
-        -1.65,
+        -2.70,
         3.2,
         -5.2
       ],
@@ -63,7 +65,7 @@
     {
       "id": "in_window_curtains_large",
       "pos": [
-        1.75,
+        2.75,
         3.2,
         -5.2
       ],
@@ -145,9 +147,9 @@
     {
       "id": "in_planter_tall",
       "pos": [
-        -7.35,
+        -6.95,
         0.0,
-        -4.35
+        -3.05
       ],
       "rot_y": 12.0,
       "inst_uid": "planter_tall_10"
@@ -216,7 +218,7 @@
     {
       "id": "in_coffee_table_set",
       "pos": [
-        3.55,
+        3.20,
         0.0,
         2.88
       ],

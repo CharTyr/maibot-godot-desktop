@@ -14,6 +14,7 @@ const VP_H: int = 278
 
 var catalog: ValleyCatalog
 var world_topology: ValleyWorldTopology
+var passage_hint: Label
 var scene_loader: ValleySceneLoader
 var workbench: SummerhouseWorkbench
 var weather_system: ValleyWeatherSystem
@@ -142,6 +143,11 @@ func _ready() -> void:
 	nature = preload("res://scripts/valley_nature.gd").new()
 	sub_viewport.add_child(nature)
 	nature.setup(self)
+	passage_hint = nature.notice.duplicate() as Label
+	passage_hint.add_theme_font_size_override("font_size", 16)
+	passage_hint.visible = false
+	passage_hint.modulate = Color.WHITE
+	add_child(passage_hint)
 	var u_args := OS.get_cmdline_user_args()
 	_start_world(u_args)
 	if "--verify-pipeline" in u_args:
@@ -415,6 +421,13 @@ func _apply_camera_header_from_scene_dict(pre_d: Dictionary) -> void:
 	if cam_cfg.has("pan_limit_xz") and cam_cfg["pan_limit_xz"] is Array and (cam_cfg["pan_limit_xz"] as Array).size() >= 2:
 		var pl: Array = cam_cfg["pan_limit_xz"]
 		custom_pan_xz = Vector2(float(pl[0]), float(pl[1]))
+	# Center the expanded footprint without moving the authored furniture.
+	if is_in_pre and pre_d.get("room_spec") is Dictionary:
+		var extra := RoomShellBuilder.front_wing(pre_d.room_spec).size.y
+		cam_home_target_pos.z += extra * 0.5
+		cam_target_pos = cam_home_target_pos
+		cam_desired_target_pos = cam_home_target_pos
+		base_ortho_size += extra * 0.35
 	pixel_cam.size = base_ortho_size
 
 	cam_latched_yaw_offset_deg = 0.0
@@ -431,6 +444,7 @@ func _apply_camera_header_from_scene_dict(pre_d: Dictionary) -> void:
 
 
 func _post_scene_loaded_sync() -> void:
+	passage_hint.hide()
 	outdoor_terrain_root.visible = not scene_loader.is_indoor_scene
 	if scene_loader.is_indoor_scene:
 		terrain_grid.deactivate()
@@ -558,15 +572,39 @@ func _remember_room() -> void:
 	world_session.histories[path] = workbench.history_ctrl.export_snapshot()
 
 
-func load_scene_by_path(scene_path: String, bypass_draft: bool = false) -> bool:
+func prepare_destination(scene_path: String, reset: bool = false) -> Dictionary:
+	if world_topology.find_index_by_path(scene_path) < 0:
+		return {}
+	var initial := {}
+	if world_topology.home_keys.has(scene_path) and (reset or not world_session.scenes.has(scene_path)):
+		initial = world_topology.create_home(scene_path, scene_loader, world_session.scenes)
+		if initial.is_empty():
+			return {}
+	if world_topology.room_plans.has(scene_path) and (reset or not world_session.scenes.has(scene_path)):
+		var plan: Dictionary = world_topology.room_plans[scene_path]
+		var parent := scene_loader.serialize_scene_dict() if scene_loader.current_scene_path == plan.parent else prepare_destination(plan.parent)
+		if not parent.get("room_spec") is Dictionary:
+			return {}
+		initial = ValleyWorldTopology.Rooms.generate(parent, plan)
+	var scene := world_session.prepare_scene(scene_path, scene_loader.character_registry, reset, initial)
+	world_topology.configure_floor(scene_path, scene)
+	return scene
+
+
+func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_uid: String = "") -> bool:
 	if not bypass_draft and scene_loader.current_scene_path == scene_path and not scene_path.is_empty():
 		return true
 	var idx := world_topology.find_index_by_path(scene_path)
 	if idx < 0:
 		return false
-	var data := world_session.prepare_scene(scene_path, scene_loader.character_registry, bypass_draft)
+	var data := prepare_destination(scene_path, bypass_draft)
 	if data.is_empty():
 		return false
+	if data.get("type") == "indoor":
+		if world_topology.home_keys.has(scene_path):
+			data["interior_key"] = world_topology.home_keys[scene_path]
+		if not world_topology.room_plans.has(scene_path) and not portal_uid.is_empty() and not scene_loader.is_indoor_scene and not scene_loader.current_scene_path.begins_with("guest://") and data.has("room_spec"):
+			data.room_spec.exit_portal_to = scene_loader.current_scene_path
 	_remember_room()
 	if bypass_draft:
 		world_session.scenes.erase(scene_path)
@@ -609,8 +647,9 @@ func _apply_camera_yaw_immediately(yaw_offset_deg: float) -> void:
 	_snap_camera_to_texel_grid()
 
 
-func _on_workbench_peek_step(dir_step: int) -> void:
-	var step_deg: float = 12.0 if (scene_loader != null and scene_loader.is_indoor_scene) else 15.0
+func _on_workbench_peek_step(dir_step: int, fine: bool = false) -> void:
+	var limit_deg := minf(cam_max_peek_yaw_deg, 12.0 if scene_loader.is_indoor_scene else 15.0)
+	var step_deg := limit_deg / 3.0 if fine else limit_deg
 	if dir_step == 0:
 		cam_latched_yaw_offset_deg = 0.0
 		cam_drag_yaw_offset_deg = 0.0
@@ -618,8 +657,8 @@ func _on_workbench_peek_step(dir_step: int) -> void:
 	else:
 		cam_latched_yaw_offset_deg = clampf(
 			snappedf(cam_latched_yaw_offset_deg + float(dir_step) * step_deg, step_deg),
-			-step_deg,
-			step_deg
+			-limit_deg,
+			limit_deg
 		)
 	if workbench != null and workbench.is_open:
 		var lbl: String = "0° 动森正视基准" if absf(cam_latched_yaw_offset_deg) < 0.5 else ("%+.0f° 左右微转视角" % cam_latched_yaw_offset_deg)
@@ -989,6 +1028,10 @@ func _raycast_resident(screen_pos: Vector2) -> ValleyResidentActor:
 
 
 func _raycast_portal(screen_pos: Vector2) -> String:
+	return _portal_hit(screen_pos).get("destination", "")
+
+
+func _portal_hit(screen_pos: Vector2) -> Dictionary:
 	var win_sz: Vector2 = get_viewport_rect().size
 	var vp_pt: Vector2 = Vector2(
 		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
@@ -1008,8 +1051,8 @@ func _raycast_portal(screen_pos: Vector2) -> String:
 				var block: Node = col.get_meta("block_root")
 				uid = block.get_meta("record_ref").data.inst_uid
 			if scene_loader.capability_bus.can_use_portal(scene_loader, uid, destination):
-				return destination
-	return ""
+				return {"destination": destination, "uid": uid}
+	return {}
 
 
 func _raycast_functional_asset(screen_pos: Vector2) -> String:
@@ -1049,21 +1092,13 @@ func _process(delta: float) -> void:
 
 	var cam_dirty: bool = false
 
-	var key_peek_hold: float = 0.0
-	if workbench == null or not workbench.is_open:
-		if Input.is_key_pressed(KEY_Q):
-			key_peek_hold -= 1.0
-		if Input.is_key_pressed(KEY_E):
-			key_peek_hold += 1.0
-
 	if not is_mouse_peeking and absf(cam_drag_yaw_offset_deg) > 0.001:
 		cam_drag_yaw_offset_deg = lerpf(cam_drag_yaw_offset_deg, 0.0, 1.0 - exp(-11.0 * delta))
 		if absf(cam_drag_yaw_offset_deg) < 0.01:
 			cam_drag_yaw_offset_deg = 0.0
 
-	var peek_span: float = cam_max_peek_yaw_deg * 0.90
 	var target_yaw_offset: float = clampf(
-		cam_latched_yaw_offset_deg + key_peek_hold * peek_span + cam_drag_yaw_offset_deg,
+		cam_latched_yaw_offset_deg + cam_drag_yaw_offset_deg,
 		-cam_max_peek_yaw_deg,
 		cam_max_peek_yaw_deg
 	)
@@ -1114,10 +1149,24 @@ func _process(delta: float) -> void:
 		workbench.update_default_view_occluded_resident_xray()
 
 
+func _show_passage_hint(pos: Vector2) -> void:
+	passage_hint.hide()
+	if not scene_loader.is_indoor_scene or workbench.is_open or is_mouse_peeking:
+		return
+	var portal := _portal_hit(pos)
+	if portal.is_empty():
+		return
+	passage_hint.text = world_topology.get_friendly_title(portal.destination)
+	passage_hint.reset_size()
+	passage_hint.position = (pos + Vector2(14, 16)).min(get_viewport_rect().size - passage_hint.size - Vector2(8, 8))
+	passage_hint.show()
+
+
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var mm_breeze: InputEventMouseMotion = event as InputEventMouseMotion
 		_update_mouse_meadow_breeze(mm_breeze.position)
+		_show_passage_hint(mm_breeze.position)
 
 	if event is InputEventMouseButton:
 		var mb_ev: InputEventMouseButton = event as InputEventMouseButton
@@ -1160,6 +1209,10 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_F6, KEY_F7:
 				nature.shortcut(kev.keycode)
 				return
+			KEY_Q, KEY_E:
+				if not workbench.is_open:
+					_on_workbench_peek_step(-1 if kev.keycode == KEY_Q else 1, true)
+					return
 			KEY_COMMA:
 				_on_workbench_peek_step(-1)
 				return
@@ -1251,9 +1304,20 @@ func _unhandled_input(event: InputEvent) -> void:
 					autonomy_director.notify_external_override(hit_res.char_id, 18.0)
 				scene_loader.interact_with_resident(hit_res, false)
 				return
-			var portal_target: String = _raycast_portal(mb.position)
-			if not portal_target.is_empty():
-				load_scene_by_path(portal_target)
+			var portal := _portal_hit(mb.position)
+			if not portal.is_empty():
+				var inside := scene_loader.is_indoor_scene
+				if load_scene_by_path(portal.destination, false, portal.uid) and inside and scene_loader.is_indoor_scene:
+					nature.notice.text = world_topology.get_friendly_title(portal.destination)
+					nature.remaining = 1.6
+					var shade := ColorRect.new()
+					shade.color = Color(0.08, 0.05, 0.04, 0.9)
+					shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+					add_child(shade)
+					shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+					var tween := shade.create_tween()
+					tween.tween_property(shade, "modulate:a", 0.0, 0.22)
+					tween.tween_callback(shade.queue_free)
 				return
 			var fn_uid: String = _raycast_functional_asset(mb.position)
 			if not fn_uid.is_empty() and scene_loader.capability_bus != null:

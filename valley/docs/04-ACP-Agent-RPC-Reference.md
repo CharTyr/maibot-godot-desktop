@@ -115,6 +115,24 @@ with MaiValleyClient(host="127.0.0.1", port=19770) as client:
 | `scene.set_solar_hour` | 精确设置太阳时刻（`0.0..24.0`），实时联动三维阴影角度、夜景路灯与晨雾 |
 | `nature.get_status` / `nature.set_mode` | 读取生态粒子/檐下避雨状态，或远程开关自动天气循环、阵雨预览与环境音静音 |
 
+通过 `rpc.describe` 的 `scenes` 列表读取每栋建筑的 `interior_key` 和 `path`。原有 02、03、04、09 房间保留原路径，另外六栋使用 `interior://<建筑标识>`。该路径可传给 `scene.switch` 的 `scene_path` 和居民导航的 `target_scene`。多间房可有同名家具，跨房交互时请指定目标房间。
+
+```python
+homes = {s["interior_key"]: s["path"] for s in client.call("rpc.describe")["scenes"] if "interior_key" in s}
+assert client.scene_switch(scene_path=homes["bldg_hillside_teahouse"])["ok"]
+```
+
+房间快照还包含 `floor_number`、`room_name`、`room_doors` 和 `stairs`。通过 `room_doors` 的 `side`、`name`、`target` 选择相邻房间，楼梯使用 `stairs.target`。侧室的 `room_doors` 会列出通往主厅的反向门。独立房间的 `parent` 可在 `rpc.describe` 中查询。让居民逐段通行时，把相邻场景路径传给 `resident.navigate_to` 的 `target_scene`，等到抵达再发下一段指令。直接切换查看房间可以这样操作。
+
+```python
+assert client.scene_switch(scene_path=homes["bldg_bakery_2f"])["ok"]
+stairs = client.world_get_snapshot(include_assets=False)["stairs"]
+assert client.scene_switch(scene_path=stairs["target"])["ok"]
+doors = client.world_get_snapshot(include_assets=False)["room_doors"]
+bedroom = next(door["target"] for door in doors if door["side"] == "left")
+assert client.scene_switch(scene_path=bedroom)["ok"]
+```
+
 ## 世界状态与动作重试
 
 `world.get_snapshot` 的 `world` 字段提供存档名、持久化状态、读档错误、是否从备份恢复、跨门居民的位置与已记录的结算数。`include_assets=false` 可省略物件列表。引用物件时把场景路径与 `inst_uid` 一起保存，物件编号只在该房间内唯一。

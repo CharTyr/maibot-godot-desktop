@@ -7,6 +7,8 @@
     "wall_height_m": 5.95,
     "theme": "lavender_conservatory",
     "door_x": 0.0,
+    "partition": {"x": -5.05, "end_z": -1.6, "return_m": -1.8},
+    "front_wing": {"min_x": -7.25, "max_x": 7.25, "depth_m": 3.5},
     "exit_portal_to": "res://scenes_data/08_outdoor_patisserie_plaza.json",
     "floor_zones": [
       {

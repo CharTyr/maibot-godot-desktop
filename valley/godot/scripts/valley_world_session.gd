@@ -3,6 +3,11 @@ extends RefCounted
 ## A template may cast the same character in several standalone demos. An
 ## explicit portal transfer gives that character a single world location.
 
+const LEGACY_CAMERA_YAWS := {
+	"res://scenes_data/05_outdoor_town_street.json": -9.0,
+	"res://scenes_data/06_outdoor_autumn_pond_garden.json": 6.0,
+}
+
 var scenes: Dictionary = {}
 var residents: Dictionary = {}
 var settlements: Dictionary = {}
@@ -53,6 +58,43 @@ func open_slot(name: String) -> void:
 	active_scene = world.active_scene
 	solar_hour = world.solar_hour
 	recovered = result.get("recovered", false)
+	if not world.has("interior_version"):
+		_split_shared_interiors()
+
+
+# Older worlds stored all doors of the same plan under one path. Keep the
+# player's only copy with the building identified by its saved exit.
+func _split_shared_interiors() -> void:
+	for key in ValleyWorldTopology.HOMES:
+		var info: Dictionary = ValleyWorldTopology.HOMES[key]
+		if info.get("original", false):
+			continue
+		var source: String = ValleyWorldTopology.BUILTIN_SCENES[info.outside].path
+		var old: String = ValleyWorldTopology.BUILTIN_SCENES[info.plan].path
+		var target := ValleyWorldTopology.home_path(key)
+		var outside: Dictionary = scenes.get(source, {})
+		for group in ["buildings", "blocks"]:
+			if not outside.get(group) is Array:
+				continue
+			var field := "id" if group == "buildings" else "attached_bldg"
+			for entry in outside[group]:
+				if entry is Dictionary and entry.get(field) == key and entry.get("portal_to") == old:
+					entry.portal_to = target
+		var saved: Dictionary = scenes.get(old, {})
+		if scenes.has(target) or not saved.get("room_spec") is Dictionary or saved.room_spec.get("exit_portal_to") != source:
+			continue
+		saved["interior_key"] = key
+		scenes[target] = saved
+		scenes.erase(old)
+		if active_scene == old:
+			active_scene = target
+		for person in residents.values():
+			if person.scene_path == old:
+				person.scene_path = target
+		for receipt in settlements.values():
+			if receipt.result.get("scene_path") == old:
+				receipt["original_path"] = old
+				receipt.result.scene_path = target
 
 
 func restore_dependencies(loader: ValleySceneLoader) -> void:
@@ -132,11 +174,13 @@ func _remove_resident(scene: Dictionary, cid: String) -> void:
 			state["occupant_id"] = ids.front() if not ids.is_empty() else ""
 
 
-func prepare_scene(path: String, registry: ValleyCharacterRegistry, reset: bool) -> Dictionary:
+func prepare_scene(path: String, registry: ValleyCharacterRegistry, reset: bool, initial: Dictionary = {}) -> Dictionary:
 	if path.is_empty() or path.begins_with("guest://"):
 		return {}
 	var data: Variant = null if reset else scenes.get(path)
-	if data == null and FileAccess.file_exists(path):
+	if data == null and not initial.is_empty():
+		data = initial
+	if data == null and not path.begins_with("interior://") and FileAccess.file_exists(path):
 		var parser := JSON.new()
 		if parser.parse(FileAccess.get_file_as_string(path)) == OK:
 			data = parser.data
@@ -160,6 +204,21 @@ func prepare_scene(path: String, registry: ValleyCharacterRegistry, reset: bool)
 		if not data.get(key, {}) is Dictionary:
 			return {}
 	var scene: Dictionary = data.duplicate(true)
+	# Saved scenes include the original camera header. Keep any custom yaw.
+	if not reset and scenes.has(path) and LEGACY_CAMERA_YAWS.has(path):
+		var camera: Dictionary = scene.get("camera", {})
+		if camera.get("yaw") == LEGACY_CAMERA_YAWS[path]:
+			camera["yaw"] = 0.0
+	# Preserve customised rooms. Only extend a legacy built-in floor with its original dimensions.
+	if not reset and scenes.has(path) and path.begins_with("res://scenes_data/") and scene.has("room_spec"):
+		var room: Dictionary = scene.room_spec
+		if not room.has("front_wing") and FileAccess.file_exists(path):
+			var template = JSON.parse_string(FileAccess.get_file_as_string(path))
+			if template is Dictionary and template.get("room_spec") is Dictionary:
+				var base: Dictionary = template.room_spec
+				if base.has("front_wing") and room.get("width_m") == base.width_m and room.get("depth_m") == base.depth_m and room.get("door_x", 0.0) == 0.0:
+					room["front_wing"] = base.front_wing
+					room["door_x"] = base.door_x
 	for ref in scene.get("residents_ref", []):
 		ref["char_id"] = registry.resolve_char_id_from_ref(ref)
 	for cid in residents:
@@ -184,7 +243,7 @@ func checkpoint() -> Dictionary:
 		return {"ok": false, "reason": load_error}
 	if store == null:
 		return {"ok": false, "reason": "volatile_world"}
-	return store.save_world({"active_scene": active_scene, "solar_hour": solar_hour,
+	return store.save_world({"interior_version": 1, "active_scene": active_scene, "solar_hour": solar_hour,
 		"scenes": scenes, "residents": residents, "settlements": settlements,
 		"character_packs": character_packs, "blueprints": blueprints, "catalog_overrides": catalog_overrides})
 
@@ -201,6 +260,10 @@ func settle_asset(loader: ValleySceneLoader, hour: float, request_id: String, ui
 	var fingerprint := JSON.stringify([path, uid, action, args], "", true, true).sha256_text()
 	if settlements.has(request_id):
 		var previous: Dictionary = settlements[request_id]
+		if previous.has("original_path"):
+			if previous.result.scene_path != path:
+				return {"ok": false, "reason": "request_id_conflict"}
+			fingerprint = JSON.stringify([previous.original_path, uid, action, args], "", true, true).sha256_text()
 		if previous.fingerprint != fingerprint:
 			return {"ok": false, "reason": "request_id_conflict"}
 		var replay: Dictionary = previous.result.duplicate(true)

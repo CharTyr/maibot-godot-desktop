@@ -352,7 +352,25 @@ func can_use_portal(scene_loader: ValleySceneLoader, portal_uid: String, destina
 	if scene_loader == null or portal_uid.is_empty() or destination.is_empty():
 		return false
 
-	if portal_uid == "exit_mat_portal":
+	var via_side_exit := false
+	if portal_uid.begins_with("room_door_"):
+		for door in RoomShellBuilder.doors(scene_loader.room_spec):
+			if "room_door_" + door.side == portal_uid and door.target == destination:
+				if not scene_loader.is_indoor_scene or door.get("locked", false):
+					return false
+				if door.side != scene_loader.room_spec.get("exit_side", "front"):
+					return true
+				via_side_exit = true
+				break
+		if not via_side_exit:
+			return false
+	if portal_uid == "floor_stairs":
+		var stairs = scene_loader.room_spec.get("stairs")
+		return scene_loader.is_indoor_scene and stairs is Dictionary and stairs.get("target") == destination and not stairs.get("locked", false)
+
+	if via_side_exit or portal_uid == "exit_mat_portal":
+		if not via_side_exit and not RoomShellBuilder.has_front_exit(scene_loader.room_spec):
+			return false
 		if not scene_loader.is_indoor_scene or scene_loader.room_spec.is_empty():
 			return false
 		if bool(scene_loader.room_spec.get("exit_locked", false)) or bool(scene_loader.room_spec.get("locked", false)):
@@ -1105,6 +1123,11 @@ func export_agent_world_snapshot(scene_loader: ValleySceneLoader, persist_file: 
 		"supported_emotes": ValleyPropForge.list_supported_emotes(),
 		"supported_props": ValleyPropForge.list_supported_props(),
 		"scene_path": scene_loader.current_scene_path,
+		"interior_key": scene_loader.raw_scene_header.get("interior_key", ""),
+		"floor_number": scene_loader.raw_scene_header.get("floor_number", 1 if scene_loader.is_indoor_scene else 0),
+		"room_name": scene_loader.raw_scene_header.get("room_name", ""),
+		"room_doors": RoomShellBuilder.doors(scene_loader.room_spec),
+		"stairs": scene_loader.room_spec.get("stairs", {}),
 		"is_indoor": scene_loader.is_indoor_scene,
 		"biome": scene_loader.outdoor_biome,
 		"weather": scene_loader.scene_weather,

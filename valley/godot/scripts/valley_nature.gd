@@ -5,6 +5,7 @@ const RAIN = "summer_rain"
 const AUTUMN = "falling_leaves"
 const CLEAR = "clear_pollen"
 const PERIOD = 360.0
+const WATER_TRIM_DB := -8.0
 const LOOPS = ["canopy", "brook", "rain", "roof", "songbirds", "crickets"]
 
 var game
@@ -92,6 +93,9 @@ func pin_weather() -> void:
 
 func on_scene() -> void:
 	if scene.is_indoor_scene:
+		for key in LOOPS:
+			if key != "roof":
+				players[key].volume_db = -100.0
 		roof = maxf(roof, rain)
 		if rain > 0.0: roof_hold = 40.0
 	else:
@@ -171,7 +175,7 @@ func advance(dt: float) -> void:
 		wind = rain * 0.68
 	var night := _night()
 	var daylight := 0.0 if scene.is_indoor_scene else 1.0-night
-	var air := 1.0
+	var air := 0.0 if scene.is_indoor_scene else 1.0
 	if scene.scene_weather == CLEAR and not scene.is_indoor_scene:
 		air = 1.0 - 0.84*night
 	elif scene.scene_weather == RAIN and not scene.is_indoor_scene:
@@ -193,13 +197,13 @@ func _mix(dt: float) -> void:
 	timer -= dt
 	if timer <= 0.0:
 		timer = 0.24
-		water_gain = maxf(_proximity(water) * 0.36, _proximity(falls) * 0.67)
+		water_gain = db_to_linear(WATER_TRIM_DB) * maxf(_proximity(water) * 0.36, _proximity(falls) * 0.67)
 	var night := _night()
 	var outdoors := 0.0 if scene.is_indoor_scene else 1.0
 	var wild := 1.0 if temperate() and scene.scene_weather != "soft_snow" else 0.0
 	var p: Vector3 = game.cam_target_pos
 	var gust := smoothstep(0.08,0.98,sin(clock*1.04-p.x*0.48-p.z*0.19+0.25*sin(p.z*0.93)))
-	_gain("canopy", (0.13 + gust*0.105 + wind*0.23) * (0.12+0.88*outdoors), dt)
+	_gain("canopy", (0.13 + gust*0.105 + wind*0.23) * outdoors, dt)
 	_gain("brook",water_gain*outdoors,dt)
 	_gain("rain",rain*0.58,dt)
 	_gain("roof",roof*0.43,dt)

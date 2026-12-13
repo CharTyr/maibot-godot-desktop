@@ -6,7 +6,11 @@
     "depth_m": 11.4,
     "wall_height_m": 5.85,
     "theme": "oak_warm",
-    "door_x": 0.0,
+    "door_x": -4.1,
+    "front_wing": {"min_x": -9.3, "max_x": 2.6, "depth_m": 2.4},
+    "floor_zones": [
+      {"min_x": 1.25, "max_x": 9.3, "min_z": -5.7, "max_z": -1.6, "theme": "terracotta_bakery"}
+    ],
     "exit_portal_to": "res://scenes_data/01_outdoor_village.json"
   },
   "camera": {

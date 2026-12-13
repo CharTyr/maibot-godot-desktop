@@ -504,11 +504,11 @@ func _run() -> void:
 	# =========================================================================
 	# 7. Unified can_use_portal, Same-Building Anti-Bypass & Nav Candidate Filtering
 	# =========================================================================
-	# 7A. Scene 07: bldg_cliff_cottage + attached door_oak_entry_01 -> 02_indoor_parlor_kitchen.json
+	# 7A. Scene 07: bldg_cliff_cottage + attached door_oak_entry_01 -> independent cottage
 	game.load_standalone_scene(6)
 	await _step(4)
 	game.rebake_nav_graph_now()
-	var dest_02: String = "res://scenes_data/02_indoor_parlor_kitchen.json"
+	var dest_02: String = "interior://bldg_cliff_cottage"
 	var dest_03: String = "res://scenes_data/03_indoor_study_bedroom.json"
 
 	_expect(not bus.can_use_portal(null, "door_oak_entry_01", dest_02) and not bus.can_use_portal(loader, "", dest_02) and not bus.can_use_portal(loader, "door_oak_entry_01", ""),
@@ -551,7 +551,9 @@ func _run() -> void:
 	game.load_standalone_scene(4)
 	await _step(4)
 	game.rebake_nav_graph_now()
-	var dest_04: String = "res://scenes_data/04_indoor_atelier_workshop.json"
+	dest_02 = "interior://bldg_bakery_2f"
+	dest_03 = "interior://bldg_stone_annex"
+	var dest_04: String = "interior://bldg_herbalist_mansard"
 
 	bus.invoke_asset_action(loader, "door_oak_entry_14", "toggle_lock")
 	_expect(not bus.can_use_portal(loader, "door_oak_entry_14", dest_02) and not bus.can_use_portal(loader, "bldg_bakery_2f", dest_02),
@@ -581,6 +583,7 @@ func _run() -> void:
 	game.load_standalone_scene(1)
 	await _step(4)
 	game.rebake_nav_graph_now()
+	dest_02 = "res://scenes_data/02_indoor_parlor_kitchen.json"
 	var dest_01: String = "res://scenes_data/01_outdoor_village.json"
 
 	_expect(bus.can_use_portal(loader, "exit_mat_portal", dest_01), "indoor exit_mat_portal allowed for matching exit_portal_to")

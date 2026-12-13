@@ -1400,7 +1400,7 @@
       "roof_height_m": 1.92,
       "theme": "timber_cream",
       "jetty_2f": false,
-      "portal_to": "res://scenes_data/02_indoor_parlor_kitchen.json"
+      "portal_to": "interior://bldg_cliff_cottage"
     }
   ],
   "blocks": [
@@ -1412,7 +1412,7 @@
         -3.88
       ],
       "rot_y": 0.0,
-      "portal_to": "res://scenes_data/02_indoor_parlor_kitchen.json",
+      "portal_to": "interior://bldg_cliff_cottage",
       "attached_bldg": "bldg_cliff_cottage",
       "attached_face": "front",
       "inst_uid": "door_oak_entry_01"

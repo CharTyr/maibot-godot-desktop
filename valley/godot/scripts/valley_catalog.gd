@@ -148,7 +148,7 @@ func _ensure_floor_theme_palette_uploaded() -> void:
 	_floor_themes_uploaded = true
 
 
-func update_indoor_floor_zones_texture(hx: float, hz: float, floor_zones: Array) -> void:
+func update_indoor_floor_zones_texture(hx: float, hz: float, floor_zones: Array, wing: Rect2 = Rect2()) -> void:
 	if indoor_floor_mat == null:
 		return
 	_ensure_floor_theme_palette_uploaded()
@@ -157,7 +157,9 @@ func update_indoor_floor_zones_texture(hx: float, hz: float, floor_zones: Array)
 		return
 	# 0.25m 栅格 R8 索引贴图 (例如 16m×10.5m 仅 64×42 字节 = 2.6 KB，更新耗时 < 0.08ms!)
 	var w_px: int = maxi(4, int(roundf(hx * 2.0 / 0.25)))
-	var h_px: int = maxi(4, int(roundf(hz * 2.0 / 0.25)))
+	# One atlas covers both the main floor and the extension, anchored at the back wall.
+	var depth := hz * 2.0 + wing.size.y
+	var h_px: int = maxi(4, int(roundf(depth / 0.25)))
 	var buf: PackedByteArray = PackedByteArray()
 	buf.resize(w_px * h_px)
 	buf.fill(0)
@@ -166,10 +168,10 @@ func update_indoor_floor_zones_texture(hx: float, hz: float, floor_zones: Array)
 			continue
 		var zd: Dictionary = zv
 		var tid_b: int = RoomShellBuilder.get_theme_index_1based(String(zd.get("theme", "terracotta_bakery")))
-		var ix0: int = clampi(int(roundf((float(zd.get("min_x", -2.0)) + hx) / 0.25)), 0, w_px)
-		var ix1: int = clampi(int(roundf((float(zd.get("max_x", 2.0)) + hx) / 0.25)), 0, w_px)
-		var iz0: int = clampi(int(roundf((float(zd.get("min_z", -2.0)) + hz) / 0.25)), 0, h_px)
-		var iz1: int = clampi(int(roundf((float(zd.get("max_z", 2.0)) + hz) / 0.25)), 0, h_px)
+		var ix0: int = clampi(int(roundf((float(zd.get("min_x", -2.0)) + hx) / (hx * 2.0) * w_px)), 0, w_px)
+		var ix1: int = clampi(int(roundf((float(zd.get("max_x", 2.0)) + hx) / (hx * 2.0) * w_px)), 0, w_px)
+		var iz0: int = clampi(int(roundf((float(zd.get("min_z", -2.0)) + hz) / depth * h_px)), 0, h_px)
+		var iz1: int = clampi(int(roundf((float(zd.get("max_z", 2.0)) + hz) / depth * h_px)), 0, h_px)
 		for iz in range(iz0, iz1):
 			var row_off: int = iz * w_px
 			for ix in range(ix0, ix1):
@@ -184,7 +186,7 @@ func update_indoor_floor_zones_texture(hx: float, hz: float, floor_zones: Array)
 	indoor_floor_mat.set_shader_parameter("zone_map_active", true)
 
 
-func get_indoor_floor_material(th: Dictionary, hx: float, hz: float, door_x: float, floor_zones: Array = []) -> ShaderMaterial:
+func get_indoor_floor_material(th: Dictionary, hx: float, hz: float, door_x: float, floor_zones: Array = [], wing: Rect2 = Rect2()) -> ShaderMaterial:
 	if indoor_floor_mat == null:
 		indoor_floor_mat = ShaderMaterial.new()
 		indoor_floor_mat.shader = indoor_floor_shader
@@ -197,7 +199,8 @@ func get_indoor_floor_material(th: Dictionary, hx: float, hz: float, door_x: flo
 	indoor_floor_mat.set_shader_parameter("wood_groove", Color(String(th.get("wood_groove", "#7D513B"))))
 	indoor_floor_mat.set_shader_parameter("room_half_xz", Vector2(hx, hz))
 	indoor_floor_mat.set_shader_parameter("door_x", door_x)
-	update_indoor_floor_zones_texture(hx, hz, floor_zones)
+	indoor_floor_mat.set_shader_parameter("front_wing_rect", Vector4(wing.position.x, wing.end.x, wing.position.y, wing.end.y))
+	update_indoor_floor_zones_texture(hx, hz, floor_zones, wing)
 
 	_apply_indoor_floor_lighting_params()
 	_apply_indoor_daylight_to_floor_mat()
@@ -624,7 +627,6 @@ func get_surface_material(slot_kind: String, glass_mode: String, remap_dict: Dic
 	var mat: ShaderMaterial = ShaderMaterial.new()
 	mat.shader = toon_shader
 	mat.set_shader_parameter("palette_tex", palette_tex)
-	mat.set_shader_parameter("wind_sway", slot_kind == "foliage")
 	if is_ghost:
 		var gp: Array = _ghost_params_for_state(_cur_ghost_state)
 		mat.set_shader_parameter("ghost_tint", gp[0])
@@ -685,7 +687,11 @@ func _apply_continuous_lighting_to_mat(mat: ShaderMaterial, slot_kind: String, g
 	mat.set_shader_parameter("shadow_floor", 0.56 if is_indoor else 0.35)
 
 	if slot_kind == "foliage":
-		if is_rainy_out:
+		# Materials are pooled across scenes. Restore wind on the way back out.
+		mat.set_shader_parameter("wind_sway", not is_indoor)
+		if is_indoor:
+			mat.set_shader_parameter("wind_amp", 0.0)
+		elif is_rainy_out:
 			mat.set_shader_parameter("wind_speed", 2.45)
 			mat.set_shader_parameter("wind_amp", 0.058)
 		elif (not is_indoor) and weather_id == "falling_leaves":

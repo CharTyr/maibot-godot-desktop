@@ -7,6 +7,8 @@
     "wall_height_m": 5.55,
     "theme": "butter_moss",
     "door_x": 0.0,
+    "partition": {"x": -5.25, "end_z": -1.25, "return_m": -0.75},
+    "front_wing": {"min_x": -2.1, "max_x": 7.5, "depth_m": 2.4},
     "exit_portal_to": "res://scenes_data/01_outdoor_village.json",
     "floor_zones": [
       {

@@ -89,7 +89,7 @@ func compute_scene_bounds(scene_loader: ValleySceneLoader, terrain_grid: ValleyT
 		var margin: float = 0.36
 		return Rect2(
 			Vector2(-rw * 0.5 + margin, -rd * 0.5 + margin),
-			Vector2(maxf(rw - margin * 2.0, 2.0), maxf(rd - margin + 0.25, 2.0))
+			Vector2(maxf(rw - margin * 2.0, 2.0), maxf(rd + RoomShellBuilder.front_wing(scene_loader.room_spec).size.y - margin + 0.25, 2.0))
 		)
 	if terrain_grid != null and terrain_grid.is_active:
 		var tw: float = float(terrain_grid.cols) * terrain_grid.cell_size_m
@@ -813,11 +813,9 @@ func collect_active_scene_portals(scene_loader: ValleySceneLoader, actor_pos: Ve
 
 	if scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty():
 		var ex_to: String = String(scene_loader.room_spec.get("exit_portal_to", ""))
-		if not ex_to.is_empty():
-			if bus != null and not bus.can_use_portal(scene_loader, "exit_mat_portal", ex_to):
-				return portals
-			var dx: float = float(scene_loader.room_spec.get("door_x", 0.0))
-			var hd: float = float(scene_loader.room_spec.get("depth_m", 11.0)) * 0.5
+		if not ex_to.is_empty() and (bus == null or bus.can_use_portal(scene_loader, "exit_mat_portal", ex_to)):
+			var dx: float = RoomShellBuilder.entrance_x(scene_loader.room_spec)
+			var hd: float = RoomShellBuilder.front_z(scene_loader.room_spec)
 			var mat_pos: Vector3 = Vector3(dx, 0.0, hd - 0.55)
 			var m_idx: int = find_nearest_walkable_index(mat_pos, 2.2)
 			if m_idx >= 0:
@@ -827,14 +825,32 @@ func collect_active_scene_portals(scene_loader: ValleySceneLoader, actor_pos: Ve
 					"portal_to": ex_to,
 					"approach_pos": index_to_world(m_idx)
 				})
+		for door in RoomShellBuilder.doors(scene_loader.room_spec):
+			var uid: String = "room_door_" + door.side
+			if bus != null and not bus.can_use_portal(scene_loader, uid, door.target):
+				continue
+			var foot := RoomShellBuilder.room_door_foot(scene_loader.room_spec, door.side)
+			var idx := find_nearest_walkable_index(foot, 2.5)
+			if idx >= 0:
+				portals.append({"kind": "room_door", "portal_uid": uid, "portal_to": door.target, "approach_pos": index_to_world(idx)})
+		var stairs = scene_loader.room_spec.get("stairs")
+		if stairs is Dictionary and stairs.has("target") and (bus == null or bus.can_use_portal(scene_loader, "floor_stairs", stairs.target)):
+			var idx := find_nearest_walkable_index(RoomShellBuilder.stair_foot(scene_loader.room_spec), 1.2)
+			if idx >= 0:
+				portals.append({"kind": "stairs", "portal_uid": "floor_stairs",
+					"portal_to": stairs.target, "approach_pos": index_to_world(idx)})
 
 	return portals
 
 
-static func scene_json_contains_uid(scene_path: String, want_uid: String) -> bool:
-	if scene_path.is_empty() or want_uid.is_empty() or not FileAccess.file_exists(scene_path):
+static func scene_json_contains_uid(scene_path: String, want_uid: String, resolve: Callable = Callable()) -> bool:
+	if scene_path.is_empty() or want_uid.is_empty():
 		return false
-	var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(scene_path))
+	var parsed: Variant
+	if resolve.is_valid():
+		parsed = resolve.call(scene_path)
+	elif not scene_path.begins_with("interior://") and FileAccess.file_exists(scene_path):
+		parsed = JSON.parse_string(FileAccess.get_file_as_string(scene_path))
 	if not (parsed is Dictionary):
 		return false
 	var blks: Array = (parsed as Dictionary).get("blocks", [])
@@ -848,13 +864,14 @@ func find_portal_leading_to_target(
 	scene_loader: ValleySceneLoader,
 	actor_pos: Vector3,
 	target_scene_path: String,
-	target_uid: String
+	target_uid: String,
+	resolve: Callable = Callable()
 ) -> Dictionary:
 	var portals: Array[Dictionary] = collect_active_scene_portals(scene_loader, actor_pos)
 	for pd in portals:
 		var dest_s: String = String(pd["portal_to"])
 		if not target_scene_path.is_empty() and dest_s == target_scene_path:
 			return pd
-		if target_scene_path.is_empty() and not target_uid.is_empty() and scene_json_contains_uid(dest_s, target_uid):
+		if target_scene_path.is_empty() and not target_uid.is_empty() and scene_json_contains_uid(dest_s, target_uid, resolve):
 			return pd
 	return {}

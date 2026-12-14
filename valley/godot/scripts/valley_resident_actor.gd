@@ -78,6 +78,7 @@ var shadow_mat: ShaderMaterial
 var bubble_mi: MeshInstance3D
 var bubble_mat: ShaderMaterial
 var active_bubble_info: Dictionary = {}
+var hud_bubble_delegate: bool = false
 var _bubble_ttl: float = 0.0
 var _bubble_permanent: bool = false
 var _bubble_base_y: float = 2.98
@@ -411,7 +412,7 @@ func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: floa
 	qm.center_offset = Vector3(0.0, h_m * 0.5, 0.0)
 	bubble_mi.mesh = qm
 	bubble_mat.set_shader_parameter("bubble_tex", tex)
-	bubble_mat.set_shader_parameter("opacity", 1.0)
+	bubble_mat.set_shader_parameter("opacity", 0.0 if hud_bubble_delegate else 1.0)
 	bubble_mi.scale = Vector3.ONE
 	bubble_mi.visible = true
 
@@ -420,6 +421,7 @@ func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: floa
 	active_bubble_info = {
 		"emote": String(built["emote"]),
 		"text": String(built["text"]),
+		"full_text": text_str.strip_edges(),
 		"style": String(built["style"]),
 		"width_px": int(built["width_px"]),
 		"height_px": int(built["height_px"])
@@ -443,6 +445,16 @@ func clear_pixel_bubble() -> void:
 func set_bubble_ambient_tint(tint: Color) -> void:
 	if bubble_mat != null:
 		bubble_mat.set_shader_parameter("ambient_tint", tint)
+
+
+func set_hud_bubble_delegate(enabled: bool) -> void:
+	hud_bubble_delegate = enabled
+	refresh_bubble_delegate_opacity()
+
+
+func refresh_bubble_delegate_opacity() -> void:
+	if bubble_mat != null:
+		bubble_mat.set_shader_parameter("opacity", 0.0 if hud_bubble_delegate else 1.0)
 
 
 func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_override: int = 0) -> Dictionary:
@@ -901,7 +913,7 @@ func _process(delta: float) -> void:
 			_standing_facing_mode = "front"
 			_standing_facing_dir = 0
 
-	if bubble_mi != null and bubble_mi.visible and not _bubble_permanent:
+	if not active_bubble_info.is_empty() and not _bubble_permanent:
 		_bubble_ttl -= delta
 		if _bubble_ttl <= 0.0:
 			clear_pixel_bubble()

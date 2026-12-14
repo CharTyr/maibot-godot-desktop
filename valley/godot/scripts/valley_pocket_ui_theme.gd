@@ -39,9 +39,9 @@ const COL_DARK_TEXT: Color = Color("#EFE8D8")
 const COL_DARK_DIM: Color = Color("#A8A090")
 const COL_DARK_RULE: Color = Color("#49443D")
 
-const COL_DARK_LCD: Color = Color("#222622")
-const COL_DARK_LCD_SHADOW: Color = Color("#1A1D1A")
-const COL_DARK_LCD_RULE: Color = Color("#3A413A")
+const COL_DARK_LCD: Color = Color("#282A25")
+const COL_DARK_LCD_SHADOW: Color = Color("#242520")
+const COL_DARK_LCD_RULE: Color = Color("#3E453E")
 
 const COL_DARK_KEY: Color = Color("#4A453E")
 const COL_DARK_KEY_HOVER: Color = Color("#59534A")
@@ -65,7 +65,7 @@ const COL_TEAL: Color = Color("#7EC8C2")
 const COL_TEAL_HOVER: Color = Color("#92D6D0")
 const COL_TEAL_HI: Color = Color("#B8ECE7")
 const COL_TEAL_SIDE: Color = Color("#4D918C")
-const COL_TEAL_INK: Color = Color("#203231")
+const COL_TEAL_INK: Color = Color("#243433")
 
 const COL_DANGER: Color = Color("#D96552")
 const COL_DANGER_HOVER: Color = Color("#E47765")
@@ -863,6 +863,174 @@ const PIXEL_ICONS_12: Dictionary = {
 		"...###......",
 		"............",
 		"............"
+	],
+	"pavilion": [
+		"........##..",
+		"....##..##..",
+		"...####.##..",
+		"..########..",
+		".##########.",
+		"############",
+		".##++++++##.",
+		".##..##..##.",
+		".##..##..##.",
+		".##########.",
+		"............",
+		"............"
+	],
+	"fence_yard": [
+		"..##..##..##",
+		".###.###.###",
+		".###.###.###",
+		"############",
+		".###.###.###",
+		".###.###.###",
+		"############",
+		".###.###.###",
+		".###.###.###",
+		".##...##..##",
+		"............",
+		"............"
+	],
+	"compass_box": [
+		".....##.....",
+		".....##.....",
+		"...######...",
+		"....####....",
+		".....##.....",
+		".##......##.",
+		".##++++++##.",
+		".##++++++##.",
+		".##########.",
+		"..########..",
+		"............",
+		"............"
+	],
+	"link_gear": [
+		"....####....",
+		".##.####.##.",
+		".##########.",
+		"...##..##...",
+		"####....####",
+		"####....####",
+		"...##..##...",
+		".##########.",
+		".##.####.##.",
+		"....####....",
+		"............",
+		"............"
+	],
+	"zoom_in": [
+		"..######....",
+		".##++++##...",
+		"##++##++##..",
+		"##+####+##..",
+		"##++##++##..",
+		".##++++##...",
+		"..######.##.",
+		"........###.",
+		".........###",
+		"..........##",
+		"............",
+		"............"
+	],
+	"pin": [
+		"...######...",
+		"..########..",
+		".###....###.",
+		".###.##.###.",
+		".###....###.",
+		"..########..",
+		"...######...",
+		"....####....",
+		".....##.....",
+		".....##.....",
+		"............",
+		"............"
+	],
+	"sparkle": [
+		".....##.....",
+		".....##.....",
+		"....####....",
+		"..########..",
+		".####++####.",
+		"..########..",
+		"....####....",
+		".....##.....",
+		".....##....#",
+		"..........##",
+		"............",
+		"............"
+	],
+	"tea": [
+		"...#..#.....",
+		"..#..#......",
+		".########...",
+		".########.##",
+		".##++++##.##",
+		".##++++#####",
+		"..######....",
+		"...####.....",
+		".#########..",
+		"............",
+		"............",
+		"............"
+	],
+	"ticket": [
+		".##########.",
+		"###++++++###",
+		"##.######.##",
+		"..++++++++..",
+		"..##.##.##..",
+		"..++++++++..",
+		"##.######.##",
+		"###++++++###",
+		".##########.",
+		"............",
+		"............",
+		"............"
+	],
+	"question": [
+		"...######...",
+		"..########..",
+		"..##....###.",
+		"........###.",
+		"......####..",
+		".....###....",
+		".....##.....",
+		"............",
+		".....##.....",
+		".....##.....",
+		"............",
+		"............"
+	],
+	"alert": [
+		".....##.....",
+		"....####....",
+		"....####....",
+		"....####....",
+		".....##.....",
+		".....##.....",
+		".....##.....",
+		"............",
+		".....##.....",
+		".....##.....",
+		"............",
+		"............"
+	],
+	"sweat": [
+		".....##.....",
+		"....####....",
+		"....####....",
+		"...##++##...",
+		"..###++###..",
+		"..###++###..",
+		"..########..",
+		"...######...",
+		"....####....",
+		"............",
+		"............",
+		"............"
 	]
 }
 
@@ -1197,8 +1365,6 @@ static func get_character_face_icon(reg: ValleyCharacterRegistry, char_id: Strin
 	var clean_id := char_id.strip_edges().to_lower()
 	if clean_id.is_empty():
 		clean_id = "marina"
-	if _face_cache.has(clean_id):
-		return _face_cache[clean_id]
 	if reg == null:
 		return get_icon("users", COL_INK, 24)
 	var rec: Dictionary = reg.get_character_record(clean_id, true)
@@ -1206,6 +1372,9 @@ static func get_character_face_icon(reg: ValleyCharacterRegistry, char_id: Strin
 	var front_tex: Texture2D = texs.get("front", null)
 	if front_tex == null:
 		return get_icon("users", COL_INK, 24)
+	var cache_key := "%s_%d" % [clean_id, front_tex.get_rid().get_id()]
+	if _face_cache.has(cache_key):
+		return _face_cache[cache_key]
 	var src_img := front_tex.get_image()
 	if src_img == null or src_img.is_empty():
 		return get_icon("users", COL_INK, 24)
@@ -1213,7 +1382,7 @@ static func get_character_face_icon(reg: ValleyCharacterRegistry, char_id: Strin
 	var w := src_img.get_width()
 	var h := src_img.get_height()
 	var crop_sz := mini(24, mini(w, h))
-	var cx := maxi(0, (w - crop_sz) / 2)
+	var cx := maxi(0, int(floor(float(w - crop_sz) * 0.5)))
 	var cy := 1 if h >= 26 else 0
 	var head := Image.create(crop_sz, crop_sz, false, Image.FORMAT_RGBA8)
 	head.blit_rect(src_img, Rect2i(cx, cy, crop_sz, crop_sz), Vector2i.ZERO)
@@ -1223,7 +1392,7 @@ static func get_character_face_icon(reg: ValleyCharacterRegistry, char_id: Strin
 			if c.a > 0.05 and c.r8 < 26 and c.g8 < 20 and c.b8 < 20:
 				head.set_pixel(px, py, Color(0.16, 0.11, 0.11, c.a))
 	var out_tex := ImageTexture.create_from_image(head)
-	_face_cache[clean_id] = out_tex
+	_face_cache[cache_key] = out_tex
 	return out_tex
 
 
@@ -1268,8 +1437,8 @@ static func category_icon_name(cat_id: String) -> String:
 
 static func category_icon_id(cat_id: String) -> String:
 	match cat_id:
-		"architecture", "building", "outdoor_building":
-			return "home"
+		"outdoor_arch", "architecture", "building", "outdoor_building":
+			return "pavilion"
 		"door_window_roof":
 			return "roof"
 		"wall_mount":
@@ -1282,8 +1451,10 @@ static func category_icon_id(cat_id: String) -> String:
 			return "lamp"
 		"terrain_flora":
 			return "tree"
-		"street_decor", "outdoor_prop":
-			return "bench"
+		"nature_yard", "street_decor", "outdoor_prop":
+			return "fence_yard"
+		"external_import":
+			return "compass_box"
 		"ugc_procedural":
 			return "cube_plus"
 		"ugc_prefab":
@@ -1293,22 +1464,24 @@ static func category_icon_id(cat_id: String) -> String:
 
 static func category_short_tip(cat_id: String, fallback_label: String) -> String:
 	match cat_id:
-		"architecture", "building", "outdoor_building":
-			return "建筑小屋"
+		"outdoor_arch", "architecture", "building", "outdoor_building":
+			return "外景建筑"
 		"door_window_roof":
 			return "门廊屋檐"
 		"wall_mount":
-			return "窗户与墙饰"
+			return "墙挂窗饰"
 		"indoor_furniture":
 			return "起居家具"
 		"kitchen_study":
-			return "餐厨与书房"
+			return "餐厨书房"
 		"wall_surface_prop":
-			return "灯具与摆件"
+			return "台灯摆件"
 		"terrain_flora":
-			return "花木绿植"
-		"street_decor", "outdoor_prop":
+			return "花草绿植"
+		"nature_yard", "street_decor", "outdoor_prop":
 			return "庭院设施"
+		"external_import":
+			return "外部导入"
 		"ugc_procedural":
 			return "手作家具"
 		"ugc_prefab":
@@ -1390,17 +1563,34 @@ class PocketKeyButton extends Button:
 		focus_mode = Control.FOCUS_NONE
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		flat = true
+		clip_text = true
 		var empty_sb := StyleBoxEmpty.new()
 		add_theme_stylebox_override("normal", empty_sb)
 		add_theme_stylebox_override("hover", empty_sb)
 		add_theme_stylebox_override("pressed", empty_sb)
 		add_theme_stylebox_override("disabled", empty_sb)
 		add_theme_stylebox_override("focus", empty_sb)
-
+		var trans := Color(0, 0, 0, 0)
+		add_theme_color_override("font_color", trans)
+		add_theme_color_override("font_hover_color", trans)
+		add_theme_color_override("font_pressed_color", trans)
+		add_theme_color_override("font_hover_pressed_color", trans)
+		add_theme_color_override("font_focus_color", trans)
+		add_theme_color_override("font_disabled_color", trans)
 		mouse_entered.connect(_on_mouse_entered)
 		mouse_exited.connect(_on_mouse_exited)
 		button_down.connect(_on_button_down)
 		button_up.connect(_on_button_up)
+
+	func _get_minimum_size() -> Vector2:
+		if icon_only or display_label.is_empty():
+			return custom_minimum_size
+		var f := ValleyPocketUiTheme.get_pixel_font()
+		if f == null:
+			return custom_minimum_size
+		var tw := f.get_string_size(display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		var ic_w := 0.0 if icon_name.is_empty() else (16.0 if custom_minimum_size.y <= 33.0 else 28.0)
+		return Vector2(maxf(custom_minimum_size.x, roundf(tw + ic_w + 18.0)), custom_minimum_size.y)
 
 	func set_active_mint(active: bool, inactive_tone: String = "normal") -> void:
 		var next_t := "mint" if active else inactive_tone
@@ -1605,6 +1795,14 @@ static func get_root_theme() -> Theme:
 	th.set_color("font_color", "TooltipLabel", Color("#FAF4E6"))
 	var tip_sb := make_pixel_tile_style(Color("#2C2522"), COL_INK, Color("#49403B"), 6)
 	th.set_stylebox("panel", "TooltipPanel", tip_sb)
+	if f != null:
+		th.set_font("font", "PopupMenu", f)
+	th.set_font_size("font_size", "PopupMenu", 12)
+	th.set_color("font_color", "PopupMenu", COL_DARK_TEXT)
+	th.set_color("font_hover_color", "PopupMenu", Color("#FFFDF8"))
+	th.set_color("font_disabled_color", "PopupMenu", COL_DARK_DIM)
+	th.set_stylebox("panel", "PopupMenu", make_shell_style(true, 10, 8, 8))
+	th.set_stylebox("hover", "PopupMenu", make_pixel_tile_style(COL_DARK_KEY_HOVER, COL_INK, COL_DARK_KEY_HI, 4))
 	# Hide thick ugly default ScrollBars globally inside Pocket Mai UI roots
 	var empty_scroll := StyleBoxEmpty.new()
 	for cls_s in ["HScrollBar", "VScrollBar"]:

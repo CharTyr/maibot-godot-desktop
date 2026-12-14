@@ -556,6 +556,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				"protocol": "jsonrpc-2.0-ndjson-tcp",
 				"engine": "Mai Valley v3 (%s)" % ProjectSettings.get_setting("application/config/version"),
 				"home_bundle_schema": ValleyHomePackage.SCHEMA_ID,
+				"supported_home_bundle_schemas": ValleyHomePackage.SUPPORTED_SCHEMAS,
 				"port": active_port,
 				"physics_layers": ValleyPhysicsContract.describe_layers(),
 				"supported_emotes": ValleyPropForge.list_supported_emotes(),
@@ -573,7 +574,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 					"editor.undo", "editor.redo", "editor.set_xray", "editor.inspect_target", "editor.get_thumbnails_stats",
 					"room.paint_floor_zone", "room.paint_wall_zone", "room.clear_zones", "room.mount_window",
 					"autonomy.get_status", "autonomy.set_enabled", "autonomy.list_affordances", "autonomy.step_now",
-					"home.export_bundle", "home.visit_bundle", "perf.get_metrics",
+					"home.export_bundle", "home.visit_bundle", "cas.has_blobs", "cas.put_blobs", "cas.stats", "perf.get_metrics",
 					"resident.move_to", "resident.navigate_to", "resident.navigate_and_interact",
 					"resident.emote", "resident.equip_prop", "resident.unequip_prop",
 					"resident.sit", "resident.stand", "resident.hop",
@@ -654,7 +655,11 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			if scene_loader == null or scene_loader.catalog == null:
 				return {"_rpc_error": {"code": -32603, "message": "Scene loader not ready"}}
 			var owner_meta: Dictionary = params.get("owner", {}) if params.get("owner", null) is Dictionary else {}
-			var bundle: Dictionary = ValleyHomePackage.export_portable_home_bundle(scene_loader, scene_loader.catalog, owner_meta)
+			var bundle_ver: int = 1 if int(params.get("version", 2)) == 1 else 2
+			var inc_blobs: bool = bool(params.get("include_blobs", true))
+			var bundle: Dictionary = ValleyHomePackage.export_portable_home_bundle(
+				scene_loader, scene_loader.catalog, owner_meta, bundle_ver, inc_blobs
+			)
 			var save_path: String = String(params.get("save_path", "")).strip_edges()
 			if not save_path.is_empty():
 				if save_path.begins_with("res://") or not ValleySceneLoader.write_json_file(save_path, bundle):
@@ -687,6 +692,9 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				return {"ok": false, "msg": "Provide either 'bundle' dict or 'bundle_path'"}
 
 			var persist_flag: bool = bool(params.get("persist_custom_blueprints", false))
+			if bool(params.get("progressive_hydration", false)):
+				payload_b = payload_b.duplicate(false)
+				payload_b["progressive_hydration"] = true
 			var visit_res: Dictionary = main_ctrl.call("visit_home_bundle_dict", payload_b, persist_flag)
 			if not visit_res.get("ok", false):
 				return visit_res
@@ -698,9 +706,45 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				"scene_path": scene_loader.current_scene_path,
 				"spawned_blocks": visit_res.get("spawned_blocks", 0),
 				"registered_blueprints": visit_res.get("registered_blueprints", []),
-				"synthesized_proxies": visit_res.get("synthesized_proxies", [])
+				"synthesized_proxies": visit_res.get("synthesized_proxies", []),
+				"cas_hits": visit_res.get("cas_hits", 0),
+				"cas_misses": visit_res.get("cas_misses", 0)
 			})
 			return visit_res
+
+		"cas.has_blobs":
+			var hashes_in: Variant = params.get("cas_hashes", [])
+			if not (hashes_in is Array):
+				return {"_rpc_error": {"code": -32602, "message": "'cas_hashes' must be an array of sha256 strings"}}
+			var cas_h: ValleyCasStore = ValleyCasStore.get_shared()
+			var missing_arr: Array[String] = cas_h.find_missing(hashes_in as Array)
+			var present_arr: Array[String] = []
+			for hv in (hashes_in as Array):
+				var nh: String = String(hv).strip_edges().to_lower()
+				if ValleyCasStore.is_valid_cas_hash(nh) and not missing_arr.has(nh) and not present_arr.has(nh):
+					present_arr.append(nh)
+			return {
+				"ok": true,
+				"missing": missing_arr,
+				"present": present_arr,
+				"missing_count": missing_arr.size()
+			}
+
+		"cas.put_blobs":
+			var blobs_in: Variant = params.get("blobs", null)
+			if not (blobs_in is Dictionary):
+				return {"_rpc_error": {"code": -32602, "message": "'blobs' must be a dictionary keyed by sha256:..."}}
+			var cas_p: ValleyCasStore = ValleyCasStore.get_shared()
+			var persist_d: bool = bool(params.get("persist_disk", true))
+			var defer_h: bool = bool(params.get("defer_hydration", true))
+			var put_res: Dictionary = cas_p.put_blobs_batch(blobs_in as Dictionary, persist_d)
+			if scene_loader != null and put_res.get("accepted", null) is Array and not (put_res["accepted"] as Array).is_empty():
+				var hyd_res: Dictionary = scene_loader.notify_cas_blobs_arrived(put_res["accepted"] as Array, defer_h)
+				put_res["hydration"] = hyd_res
+			return put_res
+
+		"cas.stats":
+			return ValleyCasStore.get_shared().get_stats().merged({"ok": true})
 
 		"nav.get_stats":
 			_ensure_nav_baked()

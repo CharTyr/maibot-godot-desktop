@@ -2,7 +2,7 @@
 """Mai Valley v3 · Zero-Dependency Python 3 ACP / JSON-RPC 2.0 Client SDK.
 
 Connects to Mai Valley v3's local TCP NDJSON JSON-RPC 2.0 daemon (default 127.0.0.1:19770)
-and exposes typed convenience wrappers for all 61 RPC methods plus asynchronous event polling.
+and exposes typed convenience wrappers for all 64 RPC methods plus asynchronous event polling.
 
 Usage:
     from mai_valley_acp_sdk import MaiValleyClient
@@ -33,7 +33,7 @@ class MaiValleyRpcError(RuntimeError):
 
 
 class MaiValleyClient:
-    """Zero-dependency TCP NDJSON JSON-RPC 2.0 client for Mai Valley v3 (61 methods)."""
+    """Zero-dependency TCP NDJSON JSON-RPC 2.0 client for Mai Valley v3 (64 methods)."""
 
     ALL_METHODS: tuple[str, ...] = (
         "rpc.ping",
@@ -44,6 +44,9 @@ class MaiValleyClient:
         "perf.get_metrics",
         "home.export_bundle",
         "home.visit_bundle",
+        "cas.has_blobs",
+        "cas.put_blobs",
+        "cas.stats",
         "nav.get_stats",
         "nav.rebake",
         "nav.find_path",
@@ -313,6 +316,8 @@ class MaiValleyClient:
         summary_only: bool = False,
         owner_name: Optional[str] = None,
         title: Optional[str] = None,
+        version: Optional[int] = None,
+        include_blobs: Optional[bool] = None,
     ) -> Dict[str, Any]:
         owner_meta: Dict[str, Any] = dict(owner) if owner is not None else {}
         resolved_author = author_id if author_id is not None else owner_name
@@ -330,6 +335,10 @@ class MaiValleyClient:
             params["save_path"] = str(save_path)
         if summary_only:
             params["summary_only"] = True
+        if version is not None:
+            params["version"] = int(version)
+        if include_blobs is not None:
+            params["include_blobs"] = bool(include_blobs)
         return self.call("home.export_bundle", params)
 
     def home_visit_bundle(
@@ -339,16 +348,41 @@ class MaiValleyClient:
         bundle_path: Optional[str] = None,
         persist_custom_blueprints: bool = False,
         bake_new_thumbnails: bool = False,
+        progressive_hydration: Optional[bool] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "persist_custom_blueprints": bool(persist_custom_blueprints),
             "bake_new_thumbnails": bool(bake_new_thumbnails),
         }
+        if progressive_hydration is not None:
+            params["progressive_hydration"] = bool(progressive_hydration)
         if bundle is not None:
             params["bundle"] = bundle
         elif bundle_path is not None:
             params["bundle_path"] = str(bundle_path)
         return self.call("home.visit_bundle", params)
+
+    def cas_has_blobs(self, cas_hashes: List[str]) -> Dict[str, Any]:
+        return self.call("cas.has_blobs", {"cas_hashes": [str(h) for h in cas_hashes]})
+
+    def cas_put_blobs(
+        self,
+        blobs: Dict[str, Any],
+        *,
+        persist_disk: bool = True,
+        defer_hydration: bool = True,
+    ) -> Dict[str, Any]:
+        return self.call(
+            "cas.put_blobs",
+            {
+                "blobs": dict(blobs),
+                "persist_disk": bool(persist_disk),
+                "defer_hydration": bool(defer_hydration),
+            },
+        )
+
+    def cas_stats(self) -> Dict[str, Any]:
+        return self.call("cas.stats", {})
 
     # ---- Scene & Indoor Architecture (r23 16-Window + Unlimited R8 Floor Zones) ----
     def scene_switch(

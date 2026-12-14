@@ -1,17 +1,19 @@
 """
-Mai Valley v3 (r4) · 外部 3D 资产一键量化与自动注册器 (03_ingest_external_glb.py)
+Mai Valley v3 (r4 / HomeBundle v2) · 外部 3D 资产一键量化、1500 面预算收敛、MVPM 导出与自动注册器 (03_ingest_external_glb.py)
 核心作用:
-  彻底打通 Shapr3D / Blender / Blockbench / AI 3D 生图工具 -> Mai Valley 3D 像素化资产管线！
+  彻底打通 Shapr3D / Blender / Blockbench / AI 3D 生图工具 -> Mai Valley 3D 像素化资产与串门跨机同步管线！
   只需将任意标准 RGB / 顶点色 / 贴图材质的 .glb / .gltf / .obj 丢入 assets_raw/:
-    1. 自动合并网格并展平 Low-Poly 硬边法线 (face.smooth = False)
+    1. 自动三角化并在超预算 (> 1,500 三角面) 时挂载 Blender DECIMATE 自动坍缩减面，展平 Low-Poly 硬边法线
     2. 自动提取每个三角面/多边形的真实颜色 (材质 Base Color / 贴图均值 / 顶点色)，在感知均匀的 OKLab 色彩空间中匹配最近的 Mai Valley 39×5 五阶调色板色带 (杜绝 #000000!)
     3. 自动识别发光材质槽 (mat_glass_emissive) 与植被材质槽 (mat_foliage_wind)，将所有面 UV 单点坍缩至 mai_valley_ramps_8x64.png
     4. 自动对齐枢轴 (地面/桌面物件自动底面居中贴地 y=0；墙挂物件自动背面贴墙 z=0)
-    5. 导出标准化 .glb 至 godot/assets/blocks/，测量精确 AABB 并自动合并写入 block_catalog.json (同时自动派生多套配色变体)!
+    5. 导出标准化 .glb 至 godot/assets/blocks/，同步导出紧凑无贴图 .mvpm (PaletteMeshBlob v1) 至 godot/assets/mvpm/，写入 mvpm_sha256 与 tri_count 至 block_catalog.json!
 """
+import hashlib
 import json
 import math
 import os
+import struct
 import bpy
 import bmesh
 from mathutils import Vector
@@ -22,7 +24,10 @@ GODOT_DIR = os.path.join(V3_ROOT, "godot")
 PAL_PNG = os.path.join(GODOT_DIR, "assets/palette/mai_valley_ramps_8x64.png")
 PAL_JSON = os.path.join(GODOT_DIR, "assets/palette/palette_lookup.json")
 BLOCKS_OUT = os.path.join(GODOT_DIR, "assets/blocks")
+MVPM_OUT = os.path.join(GODOT_DIR, "assets/mvpm")
 CATALOG_JSON = os.path.join(GODOT_DIR, "assets/catalog/block_catalog.json")
+
+MAX_CUSTOM_TRIS = 1500
 
 with open(PAL_JSON, "r", encoding="utf-8") as f:
     PAL_DATA = json.load(f)
@@ -165,11 +170,140 @@ def auto_build_variants(used_ramps):
     return variants
 
 
+def _quant_u16(val: float, min_v: float, span_v: float) -> int:
+    if span_v <= 1e-6:
+        return 0
+    t = max(0.0, min(1.0, (val - min_v) / span_v))
+    return max(0, min(65535, int(round(t * 65535.0))))
+
+
+def _quant_i8(c: float) -> int:
+    return max(-127, min(127, int(round(max(-1.0, min(1.0, c)) * 127.0))))
+
+
+def encode_mvpm_v1(final_mesh, min_v, max_v, cfg: dict, mount_mode: str) -> bytes:
+    """将已对齐枢轴的 Blender 网格编码为与 ValleyPaletteMesh (mvpm_v1) 严格字节兼容的二进制块。"""
+    glass_code = {"warm": 0, "greenhouse": 1, "sky": 2}.get(cfg.get("glass_mode", "warm"), 0)
+    mount_code = {"ground": 0, "surface": 1, "wall": 2}.get(mount_mode, 0)
+    is_surf_host = bool(cfg.get("is_surface_host", False))
+    is_wall_host = bool(cfg.get("is_wall_host", False))
+    is_flat_floor = bool(cfg.get("is_flat_floor", False))
+
+    flags = (glass_code & 0x03) | ((mount_code & 0x03) << 2)
+    if is_surf_host:
+        flags |= (1 << 4)
+    if is_wall_host:
+        flags |= (1 << 5)
+    if is_flat_floor:
+        flags |= (1 << 6)
+
+    span_x = max(float(max_v[0] - min_v[0]), 0.002)
+    span_y = max(float(max_v[1] - min_v[1]), 0.002)
+    span_z = max(float(max_v[2] - min_v[2]), 0.002)
+
+    final_mesh.calc_loop_triangles()
+    uv_data = final_mesh.uv_layers.active.data if final_mesh.uv_layers.active else None
+
+    tri_blobs = []
+    for lt in final_mesh.loop_triangles:
+        if len(tri_blobs) >= MAX_CUSTOM_TRIS:
+            break
+        v_indices = lt.vertices
+        b0 = final_mesh.vertices[v_indices[0]].co
+        b1 = final_mesh.vertices[v_indices[1]].co
+        b2 = final_mesh.vertices[v_indices[2]].co
+
+        # Blender Z-up (x, y, z) -> Godot Y-up (x, z, -y)，并将 CCW (b0, b1, b2) 转为 Godot CW (g0, g2, g1)
+        g0 = Vector((float(b0.x), float(b0.z), float(-b0.y)))
+        g1 = Vector((float(b2.x), float(b2.z), float(-b2.y)))
+        g2 = Vector((float(b1.x), float(b1.z), float(-b1.y)))
+
+        fc = (g2 - g0).cross(g1 - g0)
+        if fc.length <= 1e-6:
+            continue
+        bn = lt.normal
+        gn = Vector((float(bn.x), float(bn.z), float(-bn.y)))
+        if gn.length_squared < 1e-6:
+            gn = fc.normalized()
+        else:
+            gn = gn.normalized()
+            if fc.dot(gn) < 0.0:
+                g1, g2 = g2, g1
+
+        slot = max(0, min(2, int(lt.material_index)))
+        ramp_row = 2
+        step_col = 2
+        if uv_data is not None:
+            uv0 = uv_data[lt.loops[0]].uv
+            # Blender V 轴自下而上: uv.y = 1.0 - (r_row + 0.5) / 64.0
+            ramp_row = max(1, min(38, int(floor_eps := math.floor((1.0 - float(uv0.y)) * 64.0 + 1e-4))))
+            step_col = max(0, min(4, int(math.floor(float(uv0.x) * 8.0 + 1e-4))))
+
+        tri_blobs.append(
+            struct.pack(
+                "<9H3bBB",
+                _quant_u16(g0.x, min_v[0], span_x),
+                _quant_u16(g0.y, min_v[1], span_y),
+                _quant_u16(g0.z, min_v[2], span_z),
+                _quant_u16(g1.x, min_v[0], span_x),
+                _quant_u16(g1.y, min_v[1], span_y),
+                _quant_u16(g1.z, min_v[2], span_z),
+                _quant_u16(g2.x, min_v[0], span_x),
+                _quant_u16(g2.y, min_v[1], span_y),
+                _quant_u16(g2.z, min_v[2], span_z),
+                _quant_i8(gn.x),
+                _quant_i8(gn.y),
+                _quant_i8(gn.z),
+                ramp_row,
+                ((slot & 0x03) << 4) | (step_col & 0x07),
+            )
+        )
+
+    planes = cfg.get("surface_planes", [])[:6]
+    if is_surf_host and not planes:
+        planes = [{
+            "y": float(max_v[1]),
+            "min_x": float(min_v[0]) + 0.02,
+            "max_x": float(max_v[0]) - 0.02,
+            "min_z": float(min_v[2]) + 0.02,
+            "max_z": float(max_v[2]) - 0.02,
+        }]
+
+    header = struct.pack(
+        "<4sHHHBB6f",
+        b"MVPM",
+        1,
+        flags,
+        len(tri_blobs),
+        0,
+        len(planes),
+        float(min_v[0]),
+        float(min_v[1]),
+        float(min_v[2]),
+        span_x,
+        span_y,
+        span_z,
+    )
+    plane_blobs = [
+        struct.pack(
+            "<5f",
+            float(p.get("y", max_v[1])),
+            float(p.get("min_x", min_v[0])),
+            float(p.get("max_x", max_v[0])),
+            float(p.get("min_z", min_v[2])),
+            float(p.get("max_z", max_v[2])),
+        )
+        for p in planes
+    ]
+    return header + b"".join(tri_blobs) + b"".join(plane_blobs)
+
+
 def ingest_all_external_assets():
     if not os.path.isdir(RAW_DIR):
         print("[INFO] No assets_raw/ directory found; skipping external GLB ingestion.")
         return
 
+    os.makedirs(MVPM_OUT, exist_ok=True)
     manifest_path = os.path.join(RAW_DIR, "ingest_manifest.json")
     manifest = {}
     if os.path.exists(manifest_path):
@@ -223,6 +357,7 @@ def ingest_all_external_assets():
             temp_bm.transform(m_obj.matrix_world)
             if abs(scale_factor - 1.0) > 1e-5:
                 bmesh.ops.scale(temp_bm, vec=Vector((scale_factor, scale_factor, scale_factor)), verts=temp_bm.verts)
+            bmesh.ops.triangulate(temp_bm, faces=temp_bm.faces)
 
             vert_remap = {}
             for v in temp_bm.verts:
@@ -260,11 +395,32 @@ def ingest_all_external_assets():
         bmesh.ops.translate(out_bm, vec=Vector((-cx, -cy, -cz)), verts=out_bm.verts)
         bmesh.ops.recalc_face_normals(out_bm, faces=out_bm.faces)
 
+        raw_tri_cnt = len(out_bm.faces)
         final_mesh = bpy.data.meshes.new(block_id)
         out_bm.to_mesh(final_mesh)
         out_bm.free()
         for km in kit_mats:
             final_mesh.materials.append(km)
+
+        final_obj = bpy.data.objects.new(block_id, final_mesh)
+        bpy.context.scene.collection.objects.link(final_obj)
+
+        # HomeBundle v2 单件硬预算门禁: 若外部高模超出 1,500 三角面，自动挂载 DECIMATE 坍缩减面并重新拍平硬边法线!
+        if raw_tri_cnt > MAX_CUSTOM_TRIS:
+            dec_mod = final_obj.modifiers.new(name="MV_Decimate", type='DECIMATE')
+            dec_mod.decimate_type = 'COLLAPSE'
+            dec_mod.ratio = max(0.02, float(MAX_CUSTOM_TRIS - 4) / float(raw_tri_cnt))
+            bpy.context.view_layer.objects.active = final_obj
+            bpy.ops.object.modifier_apply(modifier=dec_mod.name)
+            dec_bm = bmesh.new()
+            dec_bm.from_mesh(final_obj.data)
+            bmesh.ops.triangulate(dec_bm, faces=dec_bm.faces)
+            for df in dec_bm.faces:
+                df.smooth = False
+            bmesh.ops.recalc_face_normals(dec_bm, faces=dec_bm.faces)
+            dec_bm.to_mesh(final_obj.data)
+            dec_bm.free()
+            final_mesh = final_obj.data
 
         g_xs = [float(v.co.x) for v in final_mesh.vertices]
         g_ys = [float(v.co.z) for v in final_mesh.vertices]
@@ -273,8 +429,13 @@ def ingest_all_external_assets():
         max_v = [round(max(g_xs), 4), round(max(g_ys), 4), round(max(g_zs), 4)]
         sz_v  = [round(max_v[0] - min_v[0], 4), round(max_v[1] - min_v[1], 4), round(max_v[2] - min_v[2], 4)]
 
-        final_obj = bpy.data.objects.new(block_id, final_mesh)
-        bpy.context.scene.collection.objects.link(final_obj)
+        mvpm_bytes = encode_mvpm_v1(final_mesh, min_v, max_v, cfg, mount_mode)
+        out_mvpm = os.path.join(MVPM_OUT, f"{block_id}.mvpm")
+        with open(out_mvpm, "wb") as mf:
+            mf.write(mvpm_bytes)
+        mvpm_sha256 = "sha256:" + hashlib.sha256(b"mv_pm_v1:" + mvpm_bytes).hexdigest()
+        tri_count = struct.unpack_from("<H", mvpm_bytes, 8)[0]
+
         bpy.ops.object.select_all(action='DESELECT')
         final_obj.select_set(True)
         out_glb = os.path.join(BLOCKS_OUT, f"{block_id}.glb")
@@ -292,6 +453,9 @@ def ingest_all_external_assets():
             "label": cfg.get("label", block_id),
             "category": cfg.get("category", "external_import"),
             "source": f"external_raw:{fn}",
+            "mvpm_path": f"res://assets/mvpm/{block_id}.mvpm",
+            "mvpm_sha256": mvpm_sha256,
+            "tri_count": int(tri_count),
             "mount": mount_mode,
             "glass_mode": cfg.get("glass_mode", "warm"),
             "is_wall_host": bool(cfg.get("is_wall_host", False)),
@@ -304,7 +468,10 @@ def ingest_all_external_assets():
             "sockets": cfg.get("sockets", []),
             "variants": cfg.get("variants", auto_build_variants(used_ramps)),
         }
-        print(f"[OK] Ingested & OKLab-quantized external asset '{fn}' -> {block_id}.glb | matched ramps: {used_ramps} | size: {sz_v}")
+        print(
+            f"[OK] Ingested & OKLab-quantized '{fn}' -> {block_id}.glb + {len(mvpm_bytes)}B .mvpm "
+            f"({tri_count} tris, {mvpm_sha256[:19]}...) | ramps: {used_ramps}"
+        )
 
     with open(CATALOG_JSON, "w", encoding="utf-8") as f:
         json.dump(catalog, f, ensure_ascii=False, indent=2)

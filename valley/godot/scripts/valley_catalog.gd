@@ -11,12 +11,17 @@ var _floor_zone_tex: ImageTexture = null
 var _floor_themes_uploaded: bool = false
 var outline_post_mat: ShaderMaterial = null
 var ramp_rows: Dictionary = {}
+var ramp_row_to_name: Dictionary = {}
 var ramp_base_colors: Dictionary = {}
 var paintable_ramps: Array[String] = []
 var prefab_mgr: UgcPrefabManager
 var categories: Array = []
 var blocks: Dictionary = {}
+var _builtin_block_ids: Dictionary = {}
 var _glb_scene_cache: Dictionary = {}
+var _palette_mesh_cache: Dictionary = {}
+var _palette_mesh_raw_blobs: Dictionary = {}
+var _cas_mesh_cache: Dictionary = {}
 var _bp_rev_counter: int = 1
 var _guest_override_backups: Dictionary = {}
 var _guest_added_ids: Array[String] = []
@@ -80,6 +85,7 @@ func load_all() -> void:
 			var rn: String = String(r_name)
 			var r_idx: int = int(r_info.get("row", 2))
 			ramp_rows[rn] = r_idx
+			ramp_row_to_name[r_idx] = rn
 			var cols_a: Array = r_info.get("colors", ["#D9CAB4", "#EFE4CE", "#D9CAB4"])
 			if cols_a.size() >= 3:
 				ramp_base_colors[rn] = Color(String(cols_a[1]))
@@ -318,6 +324,9 @@ func _load_all_ugc_blueprints() -> void:
 		categories.append({"id": "ugc_procedural", "label": "UGC"})
 
 	_ingest_ugc_blueprint_file("res://assets/ugc_blueprints/builtin_ugc_blueprints.json")
+	_builtin_block_ids.clear()
+	for b_k in blocks.keys():
+		_builtin_block_ids[String(b_k)] = true
 
 	var u_dir: DirAccess = DirAccess.open("user://ugc_blueprints")
 	if u_dir != null:
@@ -328,6 +337,7 @@ func _load_all_ugc_blueprints() -> void:
 				_ingest_ugc_blueprint_file("user://ugc_blueprints/" + fn)
 			fn = u_dir.get_next()
 		u_dir.list_dir_end()
+	_load_user_palette_meshes()
 
 
 func _ingest_ugc_blueprint_file(path: String) -> void:
@@ -396,9 +406,16 @@ func register_ugc_blueprint(bp: Dictionary, persist_to_user: bool = false) -> St
 	return bid
 
 
+func is_builtin_block(block_id: String) -> bool:
+	return _builtin_block_ids.has(block_id)
+
+
 func register_guest_blueprint(bp: Dictionary) -> String:
 	var bid: String = String(bp.get("id", "")).strip_edges()
 	if bid.is_empty():
+		return ""
+	if _builtin_block_ids.has(bid):
+		push_warning("Blocked guest attempt to override built-in block_id: " + bid)
 		return ""
 	if blocks.has(bid):
 		if not _guest_override_backups.has(bid) and not _guest_added_ids.has(bid):
@@ -409,13 +426,192 @@ func register_guest_blueprint(bp: Dictionary) -> String:
 	return register_ugc_blueprint(bp, false)
 
 
-func clear_guest_blueprints() -> void:
+func _load_user_palette_meshes() -> void:
+	var pm_dir: DirAccess = DirAccess.open("user://ugc_palette_meshes")
+	if pm_dir == null:
+		return
+	pm_dir.list_dir_begin()
+	var fn: String = pm_dir.get_next()
+	while not fn.is_empty():
+		if not pm_dir.current_is_dir() and fn.ends_with(".mvpm"):
+			var bid: String = fn.get_basename()
+			if not _builtin_block_ids.has(bid):
+				var mvpm_p: String = "user://ugc_palette_meshes/" + fn
+				var meta_p: String = "user://ugc_palette_meshes/" + bid + ".json"
+				var meta_d: Dictionary = {}
+				if FileAccess.file_exists(meta_p):
+					var parsed: Variant = JSON.parse_string(FileAccess.get_file_as_string(meta_p))
+					if parsed is Dictionary:
+						meta_d = parsed as Dictionary
+				var raw_b: PackedByteArray = FileAccess.get_file_as_bytes(mvpm_p)
+				if not raw_b.is_empty():
+					register_palette_mesh_from_bytes(bid, raw_b, meta_d, false, false)
+		fn = pm_dir.get_next()
+	pm_dir.list_dir_end()
+
+
+func register_palette_mesh_from_decoded(
+	block_id: String,
+	decoded: Dictionary,
+	raw_mvpm: PackedByteArray,
+	meta_overrides: Dictionary = {},
+	is_guest: bool = true,
+	persist_to_user: bool = false
+) -> String:
+	var bid: String = block_id.strip_edges()
+	if bid.is_empty() or not bool(decoded.get("ok", false)):
+		return ""
+	if _builtin_block_ids.has(bid):
+		if is_guest:
+			push_warning("Blocked guest attempt to override built-in block_id with palette_mesh: " + bid)
+		return ""
+
+	if is_guest:
+		if blocks.has(bid):
+			if not _guest_override_backups.has(bid) and not _guest_added_ids.has(bid):
+				_guest_override_backups[bid] = (blocks[bid] as Dictionary).duplicate(true)
+		else:
+			if not _guest_added_ids.has(bid):
+				_guest_added_ids.append(bid)
+
+	var cas_hash: String = String(meta_overrides.get("cas_hash", ""))
+	if cas_hash.is_empty() and not raw_mvpm.is_empty():
+		cas_hash = ValleyCasStore.compute_palette_mesh_cas_hash(raw_mvpm)
+
+	var arr_mesh: ArrayMesh = null
+	if not cas_hash.is_empty() and _cas_mesh_cache.has(cas_hash):
+		arr_mesh = _cas_mesh_cache[cas_hash]
+	else:
+		arr_mesh = ValleyPaletteMesh.commit_array_mesh(decoded)
+		if arr_mesh != null and not cas_hash.is_empty():
+			_cas_mesh_cache[cas_hash] = arr_mesh
+	if arr_mesh == null:
+		return ""
+
+	_palette_mesh_cache[bid] = arr_mesh
+	if not raw_mvpm.is_empty():
+		_palette_mesh_raw_blobs[bid] = raw_mvpm
+
+	var mount_m: String = String(meta_overrides.get("mount", decoded.get("mount", "ground")))
+	if not (mount_m in ["ground", "surface", "wall"]):
+		mount_m = "ground"
+	var gm_s: String = String(meta_overrides.get("glass_mode", decoded.get("glass_mode", "warm")))
+	if not (gm_s in ["warm", "greenhouse", "sky"]):
+		gm_s = "warm"
+
+	var entry: Dictionary = {
+		"id": bid,
+		"origin_id": String(meta_overrides.get("origin_id", bid)),
+		"cas_hash": cas_hash,
+		"label": String(meta_overrides.get("label", bid)),
+		"category": String(meta_overrides.get("category", "wall_mount" if mount_m == "wall" else "ugc_procedural")),
+		"source": "palette_mesh",
+		"mount": mount_m,
+		"glass_mode": gm_s,
+		"is_surface_host": bool(meta_overrides.get("is_surface_host", decoded.get("is_surface_host", false))),
+		"is_wall_host": bool(meta_overrides.get("is_wall_host", decoded.get("is_wall_host", false))),
+		"is_flat_floor": bool(meta_overrides.get("is_flat_floor", decoded.get("is_flat_floor", false))),
+		"hidden_in_drawer": bool(meta_overrides.get("hidden_in_drawer", is_guest)),
+		"tri_count": int(decoded.get("tri_count", 0)),
+		"aabb": decoded["aabb"],
+		"used_ramps": decoded.get("used_ramps", []),
+		"collider_boxes": decoded.get("collider_boxes", []),
+		"surface_planes": meta_overrides.get("surface_planes", decoded.get("surface_planes", [])),
+		"sockets": meta_overrides.get("sockets", []),
+		"lights": meta_overrides.get("lights", []),
+		"variants": meta_overrides.get("variants", {"default": {}})
+	}
+	blocks[bid] = entry
+
+	if persist_to_user and not is_guest and not raw_mvpm.is_empty():
+		DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("user://ugc_palette_meshes"))
+		var f_bin: FileAccess = FileAccess.open("user://ugc_palette_meshes/%s.mvpm" % bid, FileAccess.WRITE)
+		if f_bin != null:
+			f_bin.store_buffer(raw_mvpm)
+			f_bin.close()
+		var meta_save: Dictionary = {
+			"label": entry["label"],
+			"mount": entry["mount"],
+			"glass_mode": entry["glass_mode"],
+			"is_surface_host": entry["is_surface_host"],
+			"sockets": entry["sockets"],
+			"lights": entry["lights"],
+			"variants": entry["variants"]
+		}
+		var f_meta: FileAccess = FileAccess.open("user://ugc_palette_meshes/%s.json" % bid, FileAccess.WRITE)
+		if f_meta != null:
+			f_meta.store_string(JSON.stringify(meta_save, "  ", false) + "\n")
+			f_meta.close()
+
+	return bid
+
+
+func register_palette_mesh_from_bytes(
+	block_id: String,
+	raw_mvpm: PackedByteArray,
+	meta_overrides: Dictionary = {},
+	is_guest: bool = true,
+	persist_to_user: bool = false
+) -> String:
+	var decoded: Dictionary = ValleyPaletteMesh.decode_surface_arrays(raw_mvpm, ramp_row_to_name)
+	if not bool(decoded.get("ok", false)):
+		return ""
+	return register_palette_mesh_from_decoded(block_id, decoded, raw_mvpm, meta_overrides, is_guest, persist_to_user)
+
+
+func get_palette_array_mesh(block_id: String) -> ArrayMesh:
+	return _palette_mesh_cache.get(block_id, null)
+
+
+func export_block_mvpm_bytes(block_id: String) -> PackedByteArray:
+	if _palette_mesh_raw_blobs.has(block_id):
+		return _palette_mesh_raw_blobs[block_id]
+	var b_meta: Dictionary = get_block(block_id)
+	var mvpm_p: String = String(b_meta.get("mvpm_path", ""))
+	if not mvpm_p.is_empty() and FileAccess.file_exists(mvpm_p):
+		return FileAccess.get_file_as_bytes(mvpm_p)
+	var ps: PackedScene = get_cached_glb_scene(block_id)
+	if ps != null:
+		var inst: Node = ps.instantiate()
+		var found_mesh: Mesh = _find_first_mesh_recursive(inst)
+		var enc: PackedByteArray = ValleyPaletteMesh.encode_from_godot_mesh(found_mesh, b_meta) if found_mesh != null else PackedByteArray()
+		inst.free()
+		return enc
+	return PackedByteArray()
+
+
+static func _find_first_mesh_recursive(n: Node) -> Mesh:
+	if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
+		return (n as MeshInstance3D).mesh
+	for c in n.get_children():
+		var m: Mesh = _find_first_mesh_recursive(c)
+		if m != null:
+			return m
+	return null
+
+
+func clear_guest_assets() -> void:
 	for bid in _guest_added_ids:
 		blocks.erase(bid)
+		_palette_mesh_cache.erase(bid)
+		_palette_mesh_raw_blobs.erase(bid)
 	for bid in _guest_override_backups.keys():
 		blocks[bid] = _guest_override_backups[bid]
+		_palette_mesh_cache.erase(bid)
+		_palette_mesh_raw_blobs.erase(bid)
 	_guest_added_ids.clear()
 	_guest_override_backups.clear()
+
+
+func clear_guest_blueprints() -> void:
+	clear_guest_assets()
+
+
+func is_palette_mesh(block_id: String) -> bool:
+	if not blocks.has(block_id):
+		return false
+	var b: Dictionary = blocks[block_id]
+	return String(b.get("source", "")) == "palette_mesh"
 
 
 func is_ugc_procedural(block_id: String) -> bool:

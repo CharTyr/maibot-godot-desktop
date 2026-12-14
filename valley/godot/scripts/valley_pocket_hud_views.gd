@@ -1,0 +1,1673 @@
+extends RefCounted
+class_name ValleyPocketHudViews
+## Pocket Mai v3 · 高分 HUD 视图子组件集
+## 包含:
+##   1. WorldBubbleOverlayControl : 同尺度 14px 高分像素世界聊天气泡 (防面部遮挡偏移 + 140ms 弹入动效)
+##   2. RoomHeaderPillButton      : 左上角可点击房间铭牌键 (悬停微抬 + 直达当前户型图)
+##   3. FloorplanCanvas           : 建筑测绘级平面户型图 (16px 暗格底纹 + 琥珀当前房高亮 + 采光窗洞 + 家具俯视地标 + 居民位置钉)
+##   4. PostcardTicketControl     : 实景去黑边满幅明信片车票 + PostcardActionStubControl 虚线邮票收发票槽
+##   5. CameraViewfinderOverlay   : 三分线取景器 (拍立得显影弹出时自动收起左下取景角标防撞)
+
+const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
+const VP_W: float = 442.0
+const VP_H: float = 278.0
+const OUTDOOR_INDICES: Array[int] = [0, 4, 5, 6, 7, 9]
+
+
+# =============================================================================
+# 离屏房间快照智能去虚空黑边裁切器 (消除室内场景四周深色虚空留白，严守 pure_black_px == 0)
+# =============================================================================
+static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 204, out_h: int = 126) -> Image:
+	if raw_img == null or raw_img.is_empty():
+		return null
+	var src := raw_img.duplicate() as Image
+	if src.get_format() != Image.FORMAT_RGBA8:
+		src.convert(Image.FORMAT_RGBA8)
+	var sw := src.get_width()
+	var sh := src.get_height()
+	if sw < 16 or sh < 16:
+		src.resize(out_w, out_h, Image.INTERPOLATE_NEAREST)
+		for py0 in range(out_h):
+			for px0 in range(out_w):
+				var c0 := src.get_pixel(px0, py0)
+				if c0.r8 < 38 and c0.g8 < 28 and c0.b8 < 26:
+					src.set_pixel(px0, py0, Color("#3A2E2A").lerp(c0, 0.35))
+		return src
+
+	var corners: Array[Color] = [
+		src.get_pixel(2, 2),
+		src.get_pixel(sw - 3, 2),
+		src.get_pixel(2, sh - 3),
+		src.get_pixel(sw - 3, sh - 3)
+	]
+	var dark_corners := 0
+	var bg_acc := Color(0, 0, 0, 0)
+	for cc in corners:
+		if maxi(cc.r8, maxi(cc.g8, cc.b8)) <= 62:
+			dark_corners += 1
+			bg_acc += cc
+
+	var crop_rect := Rect2i(0, 0, sw, sh)
+	if dark_corners >= 3:
+		var bg_ref := bg_acc / float(dark_corners)
+		var min_x := sw
+		var min_y := sh
+		var max_x := -1
+		var max_y := -1
+		var sum_x := 0.0
+		var sum_y := 0.0
+		var hit_cnt := 0
+		var step := 2 if sw <= 600 else 4
+		for py in range(0, sh, step):
+			for px in range(0, sw, step):
+				var c := src.get_pixel(px, py)
+				var lum_max := maxi(c.r8, maxi(c.g8, c.b8))
+				var diff := absf(c.r - bg_ref.r) + absf(c.g - bg_ref.g) + absf(c.b - bg_ref.b)
+				if lum_max > 60 or diff > 0.14:
+					if px < min_x:
+						min_x = px
+					if px > max_x:
+						max_x = px
+					if py < min_y:
+						min_y = py
+					if py > max_y:
+						max_y = py
+					sum_x += float(px)
+					sum_y += float(py)
+					hit_cnt += 1
+
+		if hit_cnt > 40 and max_x > min_x + 32 and max_y > min_y + 24:
+			var bw := float(max_x - min_x)
+			var bh := float(max_y - min_y)
+			# 收紧至房间暖光主体内部 76%..82% 画幅，彻底裁去等轴切面房壳四角外的斜三角暗色虚空
+			var target_aspect := float(out_w) / maxf(float(out_h), 1.0)
+			var inner_w := bw * 0.78
+			var inner_h := bh * 0.78
+			if inner_w / maxf(inner_h, 1.0) > target_aspect:
+				inner_w = inner_h * target_aspect
+			else:
+				inner_h = inner_w / target_aspect
+			inner_w = clampf(inner_w, float(sw) * 0.34, float(sw))
+			inner_h = clampf(inner_h, float(sh) * 0.34, float(sh))
+
+			var cx := sum_x / float(hit_cnt)
+			var cy := (sum_y / float(hit_cnt)) * 0.55 + float(min_y + max_y) * 0.5 * 0.45
+			var want_w := clampi(int(roundf(inner_w)), 1, sw)
+			var want_h := clampi(int(roundf(inner_h)), 1, sh)
+			var rx := clampi(int(roundf(cx - float(want_w) * 0.5)), 0, maxi(0, sw - want_w))
+			var ry := clampi(int(roundf(cy - float(want_h) * 0.5)), 0, maxi(0, sh - want_h))
+			var rw := clampi(want_w, 1, maxi(1, sw - rx))
+			var rh := clampi(want_h, 1, maxi(1, sh - ry))
+			crop_rect = Rect2i(rx, ry, rw, rh)
+
+	var cropped := src.get_region(crop_rect)
+	cropped.resize(out_w, out_h, Image.INTERPOLATE_NEAREST)
+
+	# 暖调暗部安全托底，确保裁切边缘绝无纯黑像素 (pure_black_px == 0)
+	for py2 in range(out_h):
+		for px2 in range(out_w):
+			var c2 := cropped.get_pixel(px2, py2)
+			if c2.r8 < 38 and c2.g8 < 28 and c2.b8 < 26:
+				cropped.set_pixel(px2, py2, Color("#3A2E2A").lerp(c2, 0.35))
+	return cropped
+
+
+# =============================================================================
+# 1. 高分 HUD 同尺度世界聊天气泡层 (14px 像素字 + 防遮挡避让 + 140ms 弹入淡出)
+# =============================================================================
+class WorldBubbleOverlayControl extends Control:
+	var hud: Control = null
+	var suppressed_for_capture: bool = false
+	var _anim_states: Dictionary = {} # char_id -> {pop: float, shift: Vector2, has_shift: bool, sig: String}
+	var _bound_actor_ids: Dictionary = {}
+	var _had_active_last_frame: bool = false
+	var _last_delta: float = 0.016
+
+	func _init() -> void:
+		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+	func _emote_icon_and_color(emote_id: String) -> Array:
+		var e := emote_id.strip_edges().to_lower()
+		match e:
+			"heart", "love", "like":
+				return ["heart", Color("#DE6650"), Color("#FFF7F3")]
+			"music", "note", "sing":
+				return ["music", Color("#4D918C"), Color("#F5FBFA")]
+			"tea", "cup", "coffee", "food":
+				return ["tea", Color("#B66E38"), Color("#FFFBF2")]
+			"book", "read", "study":
+				return ["book", Color("#4A6A80"), Color("#F7FAFC")]
+			"leaf", "flower", "nature":
+				return ["leaf", Color("#4C8A5B"), Color("#F6FBF5")]
+			"check", "ok":
+				return ["check", Color("#4C8A5B"), Color("#F6FBF5")]
+			"question", "think":
+				return ["question", Color("#4A6A80"), Color("#F6FAFD")]
+			"alert", "exclamation", "tactical":
+				return ["alert", Color("#C95B4B"), Color("#FFF7F4")]
+			"sweat":
+				return ["sweat", Color("#4E88A8"), Color("#F5FAFD")]
+			"sparkle", "star", "idea", "happy":
+				return ["sparkle", Color("#CF8B34"), Color("#FFFDF4")]
+			"chat", "greet", "wave":
+				return ["chat", Color("#6A7B5E"), Color("#FFFDF7")]
+		if e.is_empty() or e == "none":
+			return ["", UI.COL_LIGHT_TEXT, Color("#FFFDF7")]
+		return ["sparkle", Color("#CF8B34"), Color("#FFFDF7")]
+
+	func _world_to_hud(cam: Camera3D, world_p: Vector3, win_sz: Vector2) -> Vector2:
+		var vp_pt := cam.unproject_position(world_p)
+		var vp := cam.get_viewport()
+		var vp_sz := Vector2(vp.get_visible_rect().size) if vp != null else Vector2(VP_W, VP_H)
+		if vp_sz.x <= 450.0 and vp_sz.y <= 286.0:
+			return Vector2(
+				((vp_pt.x - 1.0) / maxf(vp_sz.x - 2.0, 1.0)) * win_sz.x,
+				((vp_pt.y - 1.0) / maxf(vp_sz.y - 2.0, 1.0)) * win_sz.y
+			)
+		return Vector2(
+			(vp_pt.x / maxf(vp_sz.x, 1.0)) * win_sz.x,
+			(vp_pt.y / maxf(vp_sz.y, 1.0)) * win_sz.y
+		)
+
+	func _wrap_pixel_lines(font: Font, text_s: String, fsize: int, max_w: float) -> PackedStringArray:
+		var clean := text_s.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip_edges()
+		if clean.is_empty():
+			return PackedStringArray()
+		if font.get_string_size(clean, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x <= max_w:
+			return PackedStringArray([clean])
+		var lines := PackedStringArray()
+		var cur := ""
+		var consumed := 0
+		for i in range(clean.length()):
+			var ch := clean.substr(i, 1)
+			var cand := cur + ch
+			if not cur.is_empty() and font.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w:
+				lines.append(cur)
+				consumed += cur.length()
+				cur = ch
+				if lines.size() >= 2:
+					break
+			else:
+				cur = cand
+		if not cur.is_empty() and lines.size() < 2:
+			lines.append(cur)
+			consumed += cur.length()
+		if lines.size() == 2 and consumed < clean.length():
+			var l1 := lines[1]
+			while l1.length() > 0 and font.get_string_size(l1 + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w:
+				l1 = l1.substr(0, l1.length() - 1)
+			lines[1] = (l1 + "…") if not l1.is_empty() else "…"
+		return lines
+
+	func _on_actor_bubble_changed(cid: String, emote_s: String, text_s: String, is_shown: bool) -> void:
+		if is_shown:
+			_anim_states[cid] = {
+				"pop": 0.01,
+				"shift": Vector2.ZERO,
+				"has_shift": false,
+				"sig": emote_s + "|" + text_s
+			}
+		else:
+			_anim_states.erase(cid)
+		queue_redraw()
+
+	func _process(delta: float) -> void:
+		_last_delta = clampf(delta, 0.001, 0.1)
+		if hud == null:
+			return
+		var loader: ValleySceneLoader = hud.get("scene_loader") as ValleySceneLoader
+		if loader == null:
+			return
+		var has_active := false
+		var needs_redraw := false
+		var live_cids: Dictionary = {}
+		var live_iids: Dictionary = {}
+		for act in loader.resident_actors:
+			if not is_instance_valid(act):
+				continue
+			live_cids[act.char_id] = true
+			if not act.hud_bubble_delegate:
+				act.set_hud_bubble_delegate(true)
+			var iid := act.get_instance_id()
+			live_iids[iid] = true
+			if not _bound_actor_ids.has(iid):
+				_bound_actor_ids[iid] = true
+				if not act.bubble_changed.is_connected(_on_actor_bubble_changed):
+					act.bubble_changed.connect(_on_actor_bubble_changed)
+			if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
+				has_active = true
+				var cid := act.char_id
+				var full_t := String(act.active_bubble_info.get("full_text", act.active_bubble_info.get("text", "")))
+				var sig := String(act.active_bubble_info.get("emote", "")) + "|" + full_t
+				var st: Dictionary = _anim_states.get(cid, {"pop": 0.01, "shift": Vector2.ZERO, "has_shift": false, "sig": sig})
+				if String(st.get("sig", "")) != sig:
+					st["pop"] = 0.01
+					st["has_shift"] = false
+					st["sig"] = sig
+				var cur_p := float(st.get("pop", 1.0))
+				if cur_p < 1.0:
+					cur_p = minf(1.0, cur_p + delta / 0.14)
+					st["pop"] = cur_p
+				_anim_states[cid] = st
+				needs_redraw = true
+		if _bound_actor_ids.size() > live_iids.size():
+			_bound_actor_ids = live_iids
+		if _anim_states.size() > live_cids.size():
+			for k_cid in _anim_states.keys():
+				if not live_cids.has(k_cid):
+					_anim_states.erase(k_cid)
+		if has_active or needs_redraw or _had_active_last_frame:
+			queue_redraw()
+		_had_active_last_frame = has_active
+
+	func _draw() -> void:
+		if suppressed_for_capture or hud == null:
+			return
+		var wb: Control = hud.get("workbench") as Control
+		if wb != null and bool(wb.get("is_open")) and bool(wb.get("is_topology_mode")):
+			return
+		var game_c: Control = hud.get("game") as Control
+		var loader: ValleySceneLoader = hud.get("scene_loader") as ValleySceneLoader
+		if game_c == null or loader == null:
+			return
+		var cam: Camera3D = game_c.get("pixel_cam") as Camera3D
+		var font := UI.get_pixel_font()
+		if cam == null or font == null:
+			return
+
+		var win_sz := size
+		if win_sz.x < 64.0 or win_sz.y < 64.0:
+			return
+
+		# 1. 采集同屏所有在场角色的面部/躯干屏幕保护框，确保气泡绝不盖住任何角色脸部
+		var face_guards: Array[Dictionary] = []
+		var speakers: Array[ValleyResidentActor] = []
+		for act in loader.resident_actors:
+			if not is_instance_valid(act):
+				continue
+			var head_y := 2.15 if act.is_seated_or_seating() else 2.75
+			var head_sp := _world_to_hud(cam, act.global_position + Vector3(0.0, head_y, 0.0), win_sz)
+			var torso_sp := _world_to_hud(cam, act.global_position + Vector3(0.0, 0.95, 0.0), win_sz)
+			var fh := clampf(absf(torso_sp.y - head_sp.y) + 18.0, 44.0, 96.0)
+			face_guards.append({
+				"cid": act.char_id,
+				"rect": Rect2(Vector2(head_sp.x - 25.0, head_sp.y - 6.0), Vector2(50.0, fh))
+			})
+			if act.equipped_prop_id in ["umbrella", "rain_umbrella"]:
+				var umb_y_off := -0.45 if act.is_seated_or_seating() else 0.0
+				var umb_top := _world_to_hud(cam, act.global_position + Vector3(0.0, 4.48 + umb_y_off, 0.0), win_sz)
+				var umb_rim := _world_to_hud(cam, act.global_position + Vector3(0.0, 3.10 + umb_y_off, 0.0), win_sz)
+				var umb_h := clampf(absf(umb_rim.y - umb_top.y) + 12.0, 34.0, 84.0)
+				face_guards.append({
+					"cid": act.char_id,
+					"rect": Rect2(Vector2(umb_top.x - 72.0, umb_top.y - 4.0), Vector2(144.0, umb_h))
+				})
+			if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
+				speakers.append(act)
+
+		if speakers.is_empty():
+			return
+
+		# 按屏幕 X 从左到右稳定排序，避免双人对话气泡交叉抢位
+		speakers.sort_custom(func(a: ValleyResidentActor, b: ValleyResidentActor) -> bool:
+			var ax := _world_to_hud(cam, a.global_position, win_sz).x
+			var bx := _world_to_hud(cam, b.global_position, win_sz).x
+			if absf(ax - bx) > 2.0:
+				return ax < bx
+			return a.char_id < b.char_id
+		)
+
+		var placed_bubbles: Array[Rect2] = []
+		var top_safe_y := 64.0 if not bool(hud.get("is_camera_mode")) else 24.0
+		var bot_safe_y := win_sz.y - 76.0
+
+		for act in speakers:
+			var info: Dictionary = act.active_bubble_info
+			var emote_s := String(info.get("emote", ""))
+			var text_s := String(info.get("full_text", info.get("text", ""))).strip_edges()
+			var em_meta := _emote_icon_and_color(emote_s)
+			var em_icon := String(em_meta[0])
+			var em_col: Color = em_meta[1]
+			var fill_col: Color = em_meta[2]
+
+			var fsize := 14
+			var lines := _wrap_pixel_lines(font, text_s, fsize, 152.0)
+			var has_icon := not em_icon.is_empty()
+			var text_w := 0.0
+			for ln in lines:
+				text_w = maxf(text_w, font.get_string_size(ln, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x)
+
+			var pad_x := 10.0
+			var pad_y := 6.0
+			var icon_span := (16.0 if lines.size() > 0 else 14.0) if has_icon else 0.0
+			var box_w := roundf(clampf(pad_x * 2.0 + icon_span + text_w, 34.0, 204.0))
+			if int(box_w) % 2 == 1:
+				box_w += 1.0
+			var line_h := 16.0
+			var content_h := maxf(14.0, float(maxi(1, lines.size())) * line_h)
+			var box_h := roundf(pad_y * 2.0 + content_h)
+			if int(box_h) % 2 == 1:
+				box_h += 1.0
+
+			var crown_y := maxf(2.05, act._bubble_base_y - 0.14)
+			var anchor_sp := _world_to_hud(cam, act.global_position + Vector3(0.0, crown_y, 0.0), win_sz)
+			var base_pos := Vector2(anchor_sp.x - box_w * 0.5, anchor_sp.y - box_h - 9.0)
+
+			# 防遮挡求解：测试水平与垂直微偏移，严避邻近居民面部与已放置气泡
+			var x_offsets: Array[float] = [0.0, -40.0, 40.0, -76.0, 76.0, -112.0, 112.0]
+			var y_offsets: Array[float] = [0.0, -18.0, -36.0, 14.0]
+			var best_shift := Vector2.ZERO
+			var best_pen := 1e9
+
+			for dy in y_offsets:
+				for dx in x_offsets:
+					var cand_x := clampf(base_pos.x + dx, 14.0, win_sz.x - box_w - 14.0)
+					var cand_y := clampf(base_pos.y + dy, top_safe_y, bot_safe_y - box_h)
+					var cand_r := Rect2(Vector2(cand_x, cand_y), Vector2(box_w, box_h + 7.0))
+					var pen := absf(dx) * 0.45 + absf(dy) * 0.85
+					pen += absf((base_pos.x + dx) - cand_x) * 2.2 + absf((base_pos.y + dy) - cand_y) * 2.2
+
+					for fg in face_guards:
+						var fg_r: Rect2 = fg["rect"]
+						if cand_r.intersects(fg_r):
+							var inter := cand_r.intersection(fg_r)
+							var w_mult := 1.4 if String(fg["cid"]) == act.char_id else 4.5
+							pen += (1400.0 + inter.size.x * inter.size.y * 1.2) * w_mult
+
+					for pb in placed_bubbles:
+						var grow_pb := pb.grow(6.0)
+						if cand_r.intersects(grow_pb):
+							var b_inter := cand_r.intersection(grow_pb)
+							pen += 3200.0 + b_inter.size.x * b_inter.size.y * 2.0
+
+					if pen < best_pen:
+						best_pen = pen
+						best_shift = Vector2(cand_x - base_pos.x, cand_y - base_pos.y)
+
+			var st_d: Dictionary = _anim_states.get(act.char_id, {"pop": 1.0, "shift": best_shift, "has_shift": false})
+			var smooth_shift := best_shift
+			if bool(st_d.get("has_shift", false)):
+				var prev_shift: Vector2 = st_d.get("shift", best_shift)
+				smooth_shift = prev_shift.lerp(best_shift, 1.0 - exp(-18.0 * _last_delta))
+			st_d["shift"] = smooth_shift
+			st_d["has_shift"] = true
+			_anim_states[act.char_id] = st_d
+
+			var final_pos := (base_pos + smooth_shift).round()
+			var final_rect := Rect2(final_pos, Vector2(box_w, box_h))
+			placed_bubbles.append(Rect2(final_pos, Vector2(box_w, box_h + 7.0)))
+
+			# 140ms 柔和背弹插值 (0 -> 1.04 -> 1.0)
+			var raw_t := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)
+			var alpha := clampf(raw_t * 1.35, 0.0, 1.0)
+			var s_back := 1.0
+			if raw_t < 1.0:
+				var c1 := 1.55
+				var c3 := c1 + 1.0
+				var tm1 := raw_t - 1.0
+				s_back = 1.0 + c3 * tm1 * tm1 * tm1 + c1 * tm1 * tm1
+				s_back = clampf(s_back, 0.72, 1.05)
+
+			var tail_tip_x := clampf(roundf(anchor_sp.x), final_rect.position.x + 11.0, final_rect.end.x - 11.0)
+			var pivot := Vector2(tail_tip_x, final_rect.end.y + 6.0)
+			draw_set_transform(pivot, 0.0, Vector2(s_back, s_back))
+
+			var rx := roundf(final_rect.position.x - pivot.x)
+			var ry := roundf(final_rect.position.y - pivot.y)
+			var rw := final_rect.size.x
+			var rh := final_rect.size.y
+			var ink := Color(UI.COL_INK.r, UI.COL_INK.g, UI.COL_INK.b, alpha)
+			var bg := Color(fill_col.r, fill_col.g, fill_col.b, alpha)
+			var hi := Color(1.0, 1.0, 1.0, 0.92 * alpha)
+			var bev := Color(0.89, 0.85, 0.77, alpha)
+			var drop := Color(0.20, 0.14, 0.14, 0.20 * alpha)
+
+			# 暖调投影 + 双层 2px 阶梯像素圆角气泡框
+			draw_rect(Rect2(rx + 3, ry + 3, rw - 6, rh), drop, true)
+			draw_rect(Rect2(rx + 2, ry, rw - 4, rh), ink, true)
+			draw_rect(Rect2(rx, ry + 2, rw, rh - 4), ink, true)
+			draw_rect(Rect2(rx + 2, ry + 2, rw - 4, rh - 4), bg, true)
+			draw_rect(Rect2(rx + 4, ry + 2, rw - 8, 2), hi, true)
+			draw_rect(Rect2(rx + 4, ry + rh - 4, rw - 8, 2), bev, true)
+
+			# 底部阶梯像素小尖角尾巴 (始终精准指向说话角色头顶)
+			var tx := 0.0
+			var ty := ry + rh
+			draw_rect(Rect2(tx - 5, ty - 2, 10, 2), bg, true)
+			draw_rect(Rect2(tx - 5, ty, 10, 2), ink, true)
+			draw_rect(Rect2(tx - 3, ty, 6, 2), bg, true)
+			draw_rect(Rect2(tx - 3, ty + 2, 6, 2), ink, true)
+			draw_rect(Rect2(tx - 1, ty + 2, 2, 2), bg, true)
+			draw_rect(Rect2(tx - 1, ty + 4, 2, 2), ink, true)
+
+			# 表情图标 + 14px 高清像素正文
+			var content_x := rx + pad_x
+			if has_icon:
+				var ic_tex := UI.get_icon(em_icon, Color(em_col.r, em_col.g, em_col.b, alpha), 12)
+				if ic_tex != null:
+					draw_texture(ic_tex, Vector2(roundf(content_x), roundf(ry + (rh - 12.0) * 0.5)))
+				content_x += icon_span
+
+			var text_col := Color(UI.COL_LIGHT_TEXT.r, UI.COL_LIGHT_TEXT.g, UI.COL_LIGHT_TEXT.b, alpha)
+			var asc := font.get_ascent(fsize)
+			for li in range(lines.size()):
+				var ly := roundf(ry + pad_y + float(li) * line_h + asc - 1.0)
+				draw_string(font, Vector2(roundf(content_x), ly), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, text_col)
+
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+
+# =============================================================================
+# 2. 日常左上房间铭牌胶囊键 (点击直开建筑平面户型图并自动定位) + 基础小控件
+# =============================================================================
+class RoomHeaderPillButton extends Button:
+	var icon_rect: TextureRect
+	var title_lbl: Label
+	var pin_rect: TextureRect
+	var _hovered: bool = false
+
+	func _init() -> void:
+		flat = true
+		focus_mode = Control.FOCUS_NONE
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		tooltip_text = "查看当前建筑户型图"
+		custom_minimum_size = Vector2(108, 30)
+		var empty_s := StyleBoxEmpty.new()
+		for st in ["normal", "hover", "pressed", "focus"]:
+			add_theme_stylebox_override(st, empty_s)
+
+		var hbox := HBoxContainer.new()
+		hbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		hbox.add_theme_constant_override("separation", 6)
+		hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+		hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(hbox)
+
+		var pad_l := Control.new()
+		pad_l.custom_minimum_size = Vector2(4, 0)
+		pad_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hbox.add_child(pad_l)
+
+		icon_rect = TextureRect.new()
+		icon_rect.custom_minimum_size = Vector2(24, 24)
+		icon_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		icon_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		icon_rect.texture = UI.get_icon("home", UI.COL_LIGHT_TEXT, 24)
+		icon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hbox.add_child(icon_rect)
+
+		title_lbl = UI.make_label("山谷", UI.COL_LIGHT_TEXT, 14)
+		title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hbox.add_child(title_lbl)
+
+		pin_rect = TextureRect.new()
+		pin_rect.custom_minimum_size = Vector2(12, 12)
+		pin_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		pin_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		pin_rect.texture = UI.get_icon("pin", UI.COL_CORAL, 12)
+		pin_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hbox.add_child(pin_rect)
+
+		var pad_r := Control.new()
+		pad_r.custom_minimum_size = Vector2(4, 0)
+		pad_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		hbox.add_child(pad_r)
+
+		resized.connect(_sync_min_width)
+		mouse_entered.connect(func() -> void:
+			_hovered = true
+			UI.play_sfx("hover", self)
+			queue_redraw()
+		)
+		mouse_exited.connect(func() -> void:
+			_hovered = false
+			queue_redraw()
+		)
+
+	func refresh_min_size() -> void:
+		var f := UI.get_pixel_font()
+		var tw := f.get_string_size(title_lbl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x if f != null else 56.0
+		custom_minimum_size = Vector2(roundf(tw + 62.0), 30.0)
+		queue_redraw()
+
+	func _sync_min_width() -> void:
+		queue_redraw()
+
+	func _draw() -> void:
+		if _hovered:
+			var w := roundf(size.x)
+			var h := roundf(size.y)
+			draw_rect(Rect2(2, 1, w - 4, h - 2), Color("#E4DDD0"), true)
+			draw_rect(Rect2(2, 1, w - 4, 2), Color("#FFFDF8"), true)
+
+
+class SteppedRailControl extends Control:
+	func _draw() -> void:
+		var w := roundf(size.x)
+		var h := roundf(size.y)
+		draw_rect(Rect2(2, 0, w - 4, h), UI.COL_LIGHT_RULE, true)
+		draw_rect(Rect2(0, 2, w, h - 4), UI.COL_LIGHT_RULE, true)
+		draw_rect(Rect2(2, 2, w - 4, h - 4), Color("#DFD7C4"), true)
+
+
+class SteppedPillControl extends Control:
+	func _draw() -> void:
+		var w := roundf(size.x)
+		var h := roundf(size.y)
+		draw_rect(Rect2(2, 0, w - 4, h), UI.COL_INK, true)
+		draw_rect(Rect2(0, 2, w, h - 4), UI.COL_INK, true)
+		draw_rect(Rect2(2, 2, w - 4, h - 4), UI.COL_MINT, true)
+		draw_rect(Rect2(4, 2, w - 8, 2), UI.COL_MINT_HI, true)
+
+
+class PixelDottedRule extends Control:
+	var rule_col: Color
+	func _init(c: Color = Color("#D6D0C0")) -> void:
+		rule_col = c
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+	func _draw() -> void:
+		var x := 2.0
+		while x < size.x - 4.0:
+			draw_rect(Rect2(x, 1.0, 2.0, 1.0), rule_col, true)
+			x += 5.0
+
+
+class DiaryEventBadge extends Control:
+	var icon_id: String
+	func _init(p_ic: String) -> void:
+		icon_id = p_ic
+		custom_minimum_size = Vector2(20, 20)
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	func _draw() -> void:
+		var chip_c := Color("#E5EFE3")
+		var ink_c := Color("#36593E")
+		match icon_id:
+			"heart":
+				chip_c = Color("#F7E3DA")
+				ink_c = Color("#9D4B34")
+			"cup", "tea":
+				chip_c = Color("#F4E9D5")
+				ink_c = Color("#7A522C")
+			"book":
+				chip_c = Color("#E2EAEF")
+				ink_c = Color("#365468")
+			"users":
+				chip_c = Color("#EBE3F2")
+				ink_c = Color("#57436B")
+		draw_rect(Rect2(2, 0, 16, 20), UI.COL_LIGHT_LCD_RULE, true)
+		draw_rect(Rect2(0, 2, 20, 16), UI.COL_LIGHT_LCD_RULE, true)
+		draw_rect(Rect2(1, 1, 18, 18), chip_c, true)
+		var tex := UI.get_icon(icon_id, ink_c, 12)
+		if tex != null:
+			draw_texture(tex, Vector2(4, 4))
+
+
+# =============================================================================
+# 3. 左侧建筑平面图目录行 (带当前所在屋琥珀定位点 + 屋内居民迷你像素头像徽章)
+# =============================================================================
+class MapDirectoryRow extends Button:
+	var icon_id: String
+	var title_str: String
+	var is_selected: bool
+	var is_player_here: bool
+	var resident_faces: Array[Texture2D] = []
+	var _hovered: bool = false
+
+	func _init(
+		p_icon: String,
+		p_title: String,
+		p_sel: bool,
+		p_here: bool = false,
+		p_faces: Array[Texture2D] = []
+	) -> void:
+		icon_id = p_icon
+		title_str = p_title
+		is_selected = p_sel
+		is_player_here = p_here
+		resident_faces = p_faces
+		custom_minimum_size = Vector2(154, 30)
+		focus_mode = Control.FOCUS_NONE
+		flat = true
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		var empty_s := StyleBoxEmpty.new()
+		for st in ["normal", "hover", "pressed", "focus"]:
+			add_theme_stylebox_override(st, empty_s)
+		mouse_entered.connect(func() -> void:
+			_hovered = true
+			if not is_selected:
+				UI.play_sfx("hover", self)
+			queue_redraw()
+		)
+		mouse_exited.connect(func() -> void:
+			_hovered = false
+			queue_redraw()
+		)
+
+	func _draw() -> void:
+		var w := roundf(size.x)
+		var h := roundf(size.y)
+		if is_selected:
+			var fill_c := Color("#F6C58E") if is_player_here else UI.COL_MINT
+			var hi_c := Color("#FDE4C4") if is_player_here else UI.COL_MINT_HI
+			draw_rect(Rect2(2, 0, w - 4, h), UI.COL_INK, true)
+			draw_rect(Rect2(0, 2, w, h - 4), UI.COL_INK, true)
+			draw_rect(Rect2(2, 2, w - 4, h - 4), fill_c, true)
+			draw_rect(Rect2(4, 2, w - 8, 2), hi_c, true)
+		elif is_player_here:
+			draw_rect(Rect2(2, 1, w - 4, h - 2), Color("#F6E9D5"), true)
+			draw_rect(Rect2(2, 1, w - 4, h - 2), UI.COL_CORAL, false, 1.0)
+		elif _hovered:
+			draw_rect(Rect2(2, 1, w - 4, h - 2), Color("#E1D9C6"), true)
+
+		var ic_col := UI.COL_CORAL_INK if (is_selected and is_player_here) else (
+			UI.COL_MINT_INK if is_selected else (UI.COL_CORAL if is_player_here else (UI.COL_LIGHT_TEXT if _hovered else UI.COL_LIGHT_DIM))
+		)
+		var ic_tex := UI.get_icon("pin" if is_player_here else icon_id, ic_col, 12)
+		if ic_tex != null:
+			draw_texture(ic_tex, Vector2(7, roundf((h - 12.0) * 0.5)))
+
+		# 右侧在场居民迷你头像叠排 (最多展示 2 枚 14x14 像素头像)
+		var badge_reserve := 6.0
+		if not resident_faces.is_empty():
+			var show_n := mini(2, resident_faces.size())
+			badge_reserve = float(show_n) * 14.0 + 10.0
+			var bx := w - 20.0
+			for fi in range(show_n):
+				var ftex := resident_faces[fi]
+				if ftex != null:
+					var by := roundf((h - 16.0) * 0.5)
+					draw_rect(Rect2(bx - 1, by - 1, 16, 16), UI.COL_INK, true)
+					draw_rect(Rect2(bx, by, 14, 14), Color("#FFFDF7"), true)
+					draw_texture_rect(ftex, Rect2(Vector2(bx, by), Vector2(14, 14)), false)
+					bx -= 13.0
+
+		var f := UI.get_pixel_font()
+		if f != null:
+			var tc := UI.COL_CORAL_INK if (is_selected and is_player_here) else (UI.COL_MINT_INK if is_selected else UI.COL_LIGHT_TEXT)
+			var ty := roundf((h + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+			draw_string(f, Vector2(23, ty), title_str, HORIZONTAL_ALIGNMENT_LEFT, maxf(36.0, w - 25.0 - badge_reserve), 12, tc)
+
+
+# =============================================================================
+# 4. 建筑级平面户型图画布 (测绘暗格底纹 + 琥珀当前房高亮 + 窗户采光开口 + 家具俯视剪影 + 居民图钉)
+# =============================================================================
+class FloorplanCanvas extends Control:
+	signal room_clicked(target_path: String)
+
+	var hud: Control = null
+	var home_key: String = "bldg_main_gable"
+	var room_boxes: Array[Dictionary] = []
+	var door_segments: Array[Dictionary] = []
+	var stair_link: Dictionary = {}
+	var hovered_idx: int = -1
+
+	func _init() -> void:
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		resized.connect(func() -> void: rebuild_layout(home_key))
+
+	func _archetype_for_room(h_key: String, label_s: String, tag_s: String) -> String:
+		if "厨房" in label_s or "甜品" in label_s or "烘焙" in label_s or h_key in ["bldg_east_wing", "bldg_bakery_2f", "bldg_lavender_patisserie"]:
+			if tag_s == "2F":
+				return "bedroom"
+			return "kitchen"
+		if "温室" in label_s or "花" in label_s or h_key == "greenhouse_base_3m":
+			return "greenhouse"
+		if "茶" in label_s or h_key == "bldg_hillside_teahouse":
+			return "teahouse"
+		if tag_s == "2F" or "卧" in label_s or "阁楼" in label_s:
+			return "bedroom"
+		return "parlor"
+
+	func rebuild_layout(p_home_key: String) -> void:
+		home_key = p_home_key
+		room_boxes.clear()
+		door_segments.clear()
+		stair_link.clear()
+		hovered_idx = -1
+
+		if hud == null or hud.get("world_topology") == null:
+			queue_redraw()
+			return
+
+		var topo: ValleyWorldTopology = hud.get("world_topology") as ValleyWorldTopology
+		var loader: ValleySceneLoader = hud.get("scene_loader") as ValleySceneLoader
+		var w := maxf(size.x, 470.0)
+		var h := maxf(size.y, 338.0)
+
+		if home_key == "__outdoor__":
+			var out_list: Array[int] = []
+			for oi in OUTDOOR_INDICES:
+				out_list.append(oi)
+			if loader != null and ValleyWorldTopology.BUILTIN_SCENES.size() > 10:
+				var p10 := String(ValleyWorldTopology.BUILTIN_SCENES[10].get("path", ""))
+				if loader.current_scene_path == p10 and not out_list.has(10):
+					out_list.append(10)
+			var cols := 3
+			var cw := roundf((w - 56.0) / float(cols))
+			var ch := 88.0 if out_list.size() > 6 else 98.0
+			for i in range(out_list.size()):
+				var s_idx := out_list[i]
+				if s_idx < 0 or s_idx >= ValleyWorldTopology.BUILTIN_SCENES.size():
+					continue
+				var sd: Dictionary = ValleyWorldTopology.BUILTIN_SCENES[s_idx]
+				var r := int(floor(float(i) / float(cols)))
+				var c := i % cols
+				var rect := Rect2(Vector2(18.0 + float(c) * (cw + 10.0), 42.0 + float(r) * (ch + 12.0)), Vector2(cw, ch))
+				room_boxes.append({
+					"path": String(sd["path"]),
+					"label": String(sd["title"]),
+					"tag": "山谷景点",
+					"rect": rect,
+					"is_outdoor": true,
+					"archetype": "outdoor"
+				})
+			_center_floorplan_elements(w, h)
+			queue_redraw()
+			return
+
+		# 访客串门场景：独立展示朋友家当前平面，不混入房东本地出口路径
+		if home_key == "__current_room__" and loader != null and loader.current_scene_path.begins_with("guest://"):
+			var g_p := loader.current_scene_path
+			var g_lbl := String(hud.call("_clean_scene_title", g_p))
+			var g_rs: Dictionary = loader.room_spec if loader.is_indoor_scene else {}
+			var gw_m := clampf(float(g_rs.get("width_m", 16.0)), 8.0, 26.0)
+			var gd_m := clampf(float(g_rs.get("depth_m", 11.0)), 6.0, 20.0)
+			var g_sc := minf(220.0 / gw_m, 142.0 / gd_m)
+			var gmw := roundf(clampf(gw_m * g_sc, 164.0, 236.0))
+			var gmh := roundf(clampf(gd_m * g_sc, 108.0, 148.0))
+			room_boxes.append({
+				"path": g_p,
+				"label": g_lbl,
+				"tag": "串门",
+				"rect": Rect2(Vector2(w * 0.5 - gmw * 0.5, h * 0.48 - gmh * 0.5), Vector2(gmw, gmh)),
+				"is_outdoor": not loader.is_indoor_scene,
+				"archetype": _archetype_for_room(g_p, g_lbl, "1F")
+			})
+			_center_floorplan_elements(w, h)
+			queue_redraw()
+			return
+
+		var main_path := ""
+		var home_title := "主厅"
+		var out_scene_path := ""
+		var out_scene_title := ""
+		if home_key == "__current_room__" and loader != null:
+			var cur_p := loader.current_scene_path
+			main_path = cur_p
+			var guard := 0
+			while topo.room_plans.has(main_path) and guard < 6:
+				var rp_d: Dictionary = topo.room_plans[main_path]
+				var par_p := String(rp_d.get("parent", ""))
+				if par_p.is_empty():
+					break
+				main_path = par_p
+				guard += 1
+			home_title = String(hud.call("_clean_scene_title", main_path))
+			if loader.current_scene_path == main_path:
+				out_scene_path = String(loader.room_spec.get("exit_portal_to", ""))
+			for ok_p in topo.ugc_door_links.keys():
+				if String(topo.ugc_door_links[ok_p]) == main_path:
+					var sep_i := String(ok_p).find("::")
+					if sep_i > 0:
+						out_scene_path = String(ok_p).substr(0, sep_i)
+					break
+			if not out_scene_path.is_empty():
+				out_scene_title = String(hud.call("_clean_scene_title", out_scene_path))
+		elif ValleyWorldTopology.HOMES.has(home_key):
+			var info: Dictionary = ValleyWorldTopology.HOMES[home_key]
+			main_path = ValleyWorldTopology.home_path(home_key)
+			home_title = String(info.get("title", "主厅"))
+			var out_idx := int(info.get("outside", 0))
+			if out_idx >= 0 and out_idx < ValleyWorldTopology.BUILTIN_SCENES.size():
+				var out_sd: Dictionary = ValleyWorldTopology.BUILTIN_SCENES[out_idx]
+				out_scene_path = String(out_sd["path"])
+				out_scene_title = String(out_sd["title"])
+		else:
+			queue_redraw()
+			return
+
+		var has_2f := topo.stair_targets.has(main_path)
+		var doors_1f_pre: Array = topo.room_doors.get(main_path, [])
+		var has_right_1f := false
+		for dv_p in doors_1f_pre:
+			if dv_p is Dictionary and String((dv_p as Dictionary).get("side", "")) == "right":
+				has_right_1f = true
+				break
+
+		var f1_cx := w * (0.28 if (has_2f and has_right_1f) else (0.35 if has_2f else 0.50))
+		var f1_cy := h * 0.48
+		var main_rect := Rect2(Vector2(f1_cx - 84.0, f1_cy - 56.0), Vector2(168.0, 112.0))
+		room_boxes.append({
+			"path": main_path,
+			"label": home_title if not has_2f else "一楼主厅",
+			"tag": "1F",
+			"rect": main_rect,
+			"is_outdoor": false,
+			"archetype": _archetype_for_room(home_key, home_title, "1F")
+		})
+
+		var doors_1f: Array = topo.room_doors.get(main_path, [])
+		for dv in doors_1f:
+			if not (dv is Dictionary):
+				continue
+			var dd: Dictionary = dv
+			var side := String(dd.get("side", "right"))
+			var r_rect := Rect2()
+			var d_p0 := Vector2.ZERO
+			var d_p1 := Vector2.ZERO
+			if side == "left":
+				r_rect = Rect2(Vector2(main_rect.position.x - 122.0, f1_cy - 45.0), Vector2(108.0, 90.0))
+				d_p0 = Vector2(r_rect.end.x, f1_cy)
+				d_p1 = Vector2(main_rect.position.x, f1_cy)
+			elif side == "right":
+				r_rect = Rect2(Vector2(main_rect.end.x + 14.0, f1_cy - 45.0), Vector2(108.0, 90.0))
+				d_p0 = Vector2(main_rect.end.x, f1_cy)
+				d_p1 = Vector2(r_rect.position.x, f1_cy)
+			else:
+				r_rect = Rect2(Vector2(f1_cx - 62.0, main_rect.position.y - 96.0), Vector2(124.0, 82.0))
+				d_p0 = Vector2(f1_cx, r_rect.end.y)
+				d_p1 = Vector2(f1_cx, main_rect.position.y)
+			var sub_lbl := String(dd.get("name", "侧室"))
+			room_boxes.append({
+				"path": String(dd.get("target", "")),
+				"label": sub_lbl,
+				"tag": "1F",
+				"rect": r_rect,
+				"is_outdoor": false,
+				"archetype": _archetype_for_room(home_key, sub_lbl, "1F")
+			})
+			door_segments.append({"p0": d_p0, "p1": d_p1, "orient": "h" if side in ["left", "right"] else "v"})
+
+		if not out_scene_path.is_empty():
+			var out_rect := Rect2(Vector2(f1_cx - 78.0, main_rect.end.y + 18.0), Vector2(156.0, 64.0))
+			room_boxes.append({
+				"path": out_scene_path,
+				"label": out_scene_title,
+				"tag": "前院",
+				"rect": out_rect,
+				"is_outdoor": true,
+				"archetype": "outdoor"
+			})
+			door_segments.append({"p0": Vector2(f1_cx, main_rect.end.y), "p1": Vector2(f1_cx, out_rect.position.y), "orient": "v"})
+
+		if has_2f:
+			var upper_path := String(topo.stair_targets[main_path])
+			var f1_right_edge := main_rect.end.x + (122.0 if has_right_1f else 0.0)
+			var f2_cx := f1_right_edge + 36.0 + 68.0
+			var f2_cy := h * 0.34
+			var up_rect := Rect2(Vector2(f2_cx - 68.0, f2_cy - 44.0), Vector2(136.0, 88.0))
+			var up_short := String(hud.call("_clean_scene_title", upper_path))
+			room_boxes.append({
+				"path": upper_path,
+				"label": up_short,
+				"tag": "2F",
+				"rect": up_rect,
+				"is_outdoor": false,
+				"archetype": _archetype_for_room(home_key, up_short, "2F")
+			})
+			stair_link = {
+				"p0": Vector2(main_rect.end.x - 10.0, main_rect.position.y + 18.0),
+				"p1": Vector2(up_rect.position.x, up_rect.position.y + 26.0)
+			}
+			var doors_2f: Array = topo.room_doors.get(upper_path, [])
+			for idx2 in range(doors_2f.size()):
+				var d2: Dictionary = doors_2f[idx2]
+				var w2 := 64.0 if doors_2f.size() > 1 else 136.0
+				var r2_rect := Rect2(
+					Vector2(f2_cx - 68.0 + float(idx2) * 72.0, up_rect.end.y + 16.0),
+					Vector2(w2, 68.0)
+				)
+				var sub2_lbl := String(d2.get("name", "二楼侧室"))
+				room_boxes.append({
+					"path": String(d2.get("target", "")),
+					"label": sub2_lbl,
+					"tag": "2F",
+					"rect": r2_rect,
+					"is_outdoor": false,
+					"archetype": _archetype_for_room(home_key, sub2_lbl, "2F")
+				})
+				door_segments.append({
+					"p0": Vector2(r2_rect.get_center().x, up_rect.end.y),
+					"p1": Vector2(r2_rect.get_center().x, r2_rect.position.y),
+					"orient": "v"
+				})
+
+		_center_floorplan_elements(w, h)
+		queue_redraw()
+
+	func _center_floorplan_elements(w: float, h: float) -> void:
+		if room_boxes.is_empty():
+			return
+		var bounds: Rect2 = room_boxes[0]["rect"]
+		for rb_v in room_boxes:
+			bounds = bounds.merge(rb_v["rect"] as Rect2)
+		var max_span_w := maxf(220.0, w - 30.0)
+		var max_span_h := maxf(180.0, h - 30.0)
+		var fit_s := minf(1.0, minf(max_span_w / maxf(bounds.size.x, 1.0), max_span_h / maxf(bounds.size.y, 1.0)))
+		if fit_s < 0.999:
+			var piv := bounds.get_center()
+			for i_s in range(room_boxes.size()):
+				var rs0: Rect2 = room_boxes[i_s]["rect"]
+				room_boxes[i_s]["rect"] = Rect2(piv + (rs0.position - piv) * fit_s, rs0.size * fit_s)
+			for i_d2 in range(door_segments.size()):
+				door_segments[i_d2]["p0"] = piv + ((door_segments[i_d2]["p0"] as Vector2) - piv) * fit_s
+				door_segments[i_d2]["p1"] = piv + ((door_segments[i_d2]["p1"] as Vector2) - piv) * fit_s
+			if not stair_link.is_empty():
+				stair_link["p0"] = piv + ((stair_link["p0"] as Vector2) - piv) * fit_s
+				stair_link["p1"] = piv + ((stair_link["p1"] as Vector2) - piv) * fit_s
+			bounds = room_boxes[0]["rect"]
+			for rb_v2 in room_boxes:
+				bounds = bounds.merge(rb_v2["rect"] as Rect2)
+		var shift := (Vector2(w * 0.5, h * 0.52) - bounds.get_center()).round()
+		for i_rb in range(room_boxes.size()):
+			var r0: Rect2 = room_boxes[i_rb]["rect"]
+			room_boxes[i_rb]["rect"] = Rect2((r0.position + shift).round(), r0.size.round())
+		for i_ds in range(door_segments.size()):
+			door_segments[i_ds]["p0"] = ((door_segments[i_ds]["p0"] as Vector2) + shift).round()
+			door_segments[i_ds]["p1"] = ((door_segments[i_ds]["p1"] as Vector2) + shift).round()
+		if not stair_link.is_empty():
+			stair_link["p0"] = ((stair_link["p0"] as Vector2) + shift).round()
+			stair_link["p1"] = ((stair_link["p1"] as Vector2) + shift).round()
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseMotion:
+			var mp := (event as InputEventMouseMotion).position
+			var hit := -1
+			for i in range(room_boxes.size()):
+				if (room_boxes[i]["rect"] as Rect2).has_point(mp):
+					hit = i
+					break
+			if hit != hovered_idx:
+				hovered_idx = hit
+				if hit >= 0 and hud != null:
+					UI.play_sfx("hover", hud)
+				queue_redraw()
+		elif event is InputEventMouseButton and event.pressed and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+			var mp2 := (event as InputEventMouseButton).position
+			for i in range(room_boxes.size()):
+				var rb: Dictionary = room_boxes[i]
+				if (rb["rect"] as Rect2).has_point(mp2):
+					emit_signal("room_clicked", String(rb["path"]))
+					accept_event()
+					return
+
+	func _draw_drafting_grid() -> void:
+		var minor_c := Color(0.68, 0.63, 0.53, 0.14)
+		var major_c := Color(0.60, 0.54, 0.45, 0.22)
+		var gx := 16.0
+		var idx_x := 1
+		while gx < size.x - 8.0:
+			draw_line(Vector2(gx, 6.0), Vector2(gx, size.y - 6.0), major_c if (idx_x % 4 == 0) else minor_c, 1.0)
+			gx += 16.0
+			idx_x += 1
+		var gy := 16.0
+		var idx_y := 1
+		while gy < size.y - 8.0:
+			draw_line(Vector2(6.0, gy), Vector2(size.x - 6.0, gy), major_c if (idx_y % 4 == 0) else minor_c, 1.0)
+			gy += 16.0
+			idx_y += 1
+
+	func _draw_furniture_landmarks(box_r: Rect2, archetype: String, is_cur: bool, loader: ValleySceneLoader) -> void:
+		var inner := box_r.grow(-9.0)
+		if inner.size.x < 44.0 or inner.size.y < 36.0:
+			return
+		var stroke_c := Color(0.56, 0.36, 0.24, 0.34) if is_cur else Color(0.44, 0.38, 0.31, 0.26)
+		var fill_c := Color(0.88, 0.76, 0.60, 0.32) if is_cur else Color(0.83, 0.78, 0.69, 0.30)
+		var hearth_c := Color(0.93, 0.54, 0.36, 0.48) if is_cur else Color(0.84, 0.55, 0.40, 0.32)
+
+		# 若为当前所处室内房间，直接将真实 3D 重点家具投影为建筑俯视地标!
+		if is_cur and loader != null and loader.is_indoor_scene and not loader.room_spec.is_empty():
+			var rw_m := maxf(6.0, float(loader.room_spec.get("width_m", 16.0)))
+			var rd_m := maxf(5.0, float(loader.room_spec.get("depth_m", 10.5)))
+			var drawn := 0
+			for rec in loader.spawned_records:
+				if drawn >= 11:
+					break
+				var d: Dictionary = rec.get("data", {})
+				var bid := String(d.get("id", "")).to_lower()
+				if "rug" in bid or "wall_" in bid or "sconce" in bid or "window" in bid or "curtain" in bid or "ceiling" in bid or "prop_" in bid:
+					continue
+				var is_landmark := (
+					"fireplace" in bid or "hearth" in bid or "stove" in bid
+					or "table" in bid or "counter" in bid or "sofa" in bid
+					or "bed" in bid or "piano" in bid or "book" in bid or "shelf" in bid or "cabinet" in bid
+				)
+				if not is_landmark:
+					continue
+				var p_arr: Array = d.get("pos", [0.0, 0.0, 0.0])
+				var nx := clampf(float(p_arr[0]) / rw_m + 0.5, 0.08, 0.92)
+				var nz := clampf(float(p_arr[2]) / rd_m + 0.5, 0.10, 0.90)
+				var fp := Vector2(roundf(inner.position.x + nx * inner.size.x), roundf(inner.position.y + nz * inner.size.y))
+				if "fireplace" in bid or "hearth" in bid or "stove" in bid:
+					var hr := Rect2(fp - Vector2(10, 5), Vector2(20, 10))
+					draw_rect(hr, hearth_c, true)
+					draw_rect(hr, stroke_c, false, 1.0)
+				elif "round" in bid:
+					draw_circle(fp, 7.0, fill_c)
+					draw_arc(fp, 7.0, 0.0, TAU, 12, stroke_c, 1.0)
+				elif "sofa" in bid or "bed" in bid:
+					var sr := Rect2(fp - Vector2(11, 6), Vector2(22, 12))
+					draw_rect(sr, fill_c, true)
+					draw_rect(sr, stroke_c, false, 1.0)
+				else:
+					var cr := Rect2(fp - Vector2(8, 5), Vector2(16, 10))
+					draw_rect(cr, fill_c, true)
+					draw_rect(cr, stroke_c, false, 1.0)
+				drawn += 1
+			if drawn > 0:
+				return
+
+		# 未进入房间的标准建筑平面家具图例 (厨房料理台+圆桌 / 壁炉+沙发 / 花房苗床 / 二楼床铺书桌)
+		match archetype:
+			"kitchen":
+				# 后墙L型料理台 + 暖灶 + 右下茶水圆桌
+				var cnt_top := Rect2(inner.position + Vector2(3, 2), Vector2(minf(46.0, inner.size.x * 0.44), 9.0))
+				draw_rect(cnt_top, fill_c, true)
+				draw_rect(cnt_top, stroke_c, false, 1.0)
+				draw_rect(Rect2(cnt_top.position + Vector2(6, 2), Vector2(10, 5)), hearth_c, true)
+				var t_c := Vector2(inner.end.x - 18.0, inner.end.y - 14.0)
+				draw_circle(t_c, 7.5, fill_c)
+				draw_arc(t_c, 7.5, 0.0, TAU, 12, stroke_c, 1.0)
+			"greenhouse":
+				var b1 := Rect2(inner.position + Vector2(4, 6), Vector2(14, inner.size.y - 12.0))
+				var b2 := Rect2(Vector2(inner.end.x - 18.0, inner.position.y + 6.0), Vector2(14, inner.size.y - 12.0))
+				var herb_c := Color(0.54, 0.78, 0.56, 0.32)
+				draw_rect(b1, herb_c, true)
+				draw_rect(b1, stroke_c, false, 1.0)
+				draw_rect(b2, herb_c, true)
+				draw_rect(b2, stroke_c, false, 1.0)
+			"bedroom":
+				var bed_r := Rect2(inner.position + Vector2(4, inner.size.y - 22.0), Vector2(26, 18))
+				draw_rect(bed_r, fill_c, true)
+				draw_rect(bed_r, stroke_c, false, 1.0)
+				draw_rect(Rect2(bed_r.position + Vector2(2, 2), Vector2(7, 14)), Color(1.0, 0.99, 0.96, 0.55), true)
+			_:
+				# 主厅：北墙暖壁炉 + 沙发组
+				var h_rect := Rect2(Vector2(roundf(inner.get_center().x - 12.0), inner.position.y + 1.0), Vector2(24, 8))
+				draw_rect(h_rect, hearth_c, true)
+				draw_rect(h_rect, stroke_c, false, 1.0)
+				var sf_r := Rect2(Vector2(inner.position.x + 5.0, inner.end.y - 16.0), Vector2(26, 11))
+				draw_rect(sf_r, fill_c, true)
+				draw_rect(sf_r, stroke_c, false, 1.0)
+
+	func _draw_architectural_room(rb: Dictionary, box_r: Rect2, is_cur: bool, is_hov: bool, loader: ValleySceneLoader) -> void:
+		var x := roundf(box_r.position.x)
+		var y := roundf(box_r.position.y)
+		var w := roundf(box_r.size.x)
+		var h := roundf(box_r.size.y)
+		var is_out := bool(rb.get("is_outdoor", false))
+
+		if is_out:
+			var lawn_fill := Color("#FBF0D9") if is_cur else (Color("#EEF4E3") if is_hov else Color("#E5ECD8"))
+			if is_cur:
+				draw_rect(Rect2(x - 3, y - 3, w + 6, h + 6), UI.COL_CORAL, false, 2.0)
+			draw_rect(Rect2(x + 2, y + 2, w - 4, h - 4), lawn_fill, true)
+			draw_rect(Rect2(x, y, w, h), UI.COL_CORAL if is_cur else Color("#7D8C70"), false, 2.0)
+			var tree_c := Color("#8AB67D") if is_cur else Color("#A5C58E")
+			draw_circle(Vector2(x + 14, y + h - 14), 6.0, tree_c)
+			draw_circle(Vector2(x + 22, y + h - 11), 4.5, tree_c)
+			draw_circle(Vector2(x + w - 15, y + h - 14), 6.0, tree_c)
+			for si in range(3):
+				draw_rect(Rect2(x + w * 0.5 - 4 + float(si - 1) * 3.0, y + 6 + float(si) * 6.0, 5, 3), Color("#C7BFA9"), true)
+			return
+
+		# 当前所在房间采用暖琥珀外发光描边 + 暖阳米白地面，与普通房间一目了然!
+		if is_cur:
+			draw_rect(Rect2(x - 4, y - 4, w + 8, h + 8), Color(0.93, 0.54, 0.36, 0.28), true)
+			draw_rect(Rect2(x - 3, y - 3, w + 6, h + 6), UI.COL_CORAL, false, 2.0)
+
+		var wall_cavity := UI.COL_CORAL if is_cur else (Color("#B8C7B4") if is_hov else Color("#CFC5AF"))
+		var floor_fill := Color("#FFF6E6") if is_cur else (Color("#FFFDF7") if is_hov else Color("#F4EFE3"))
+		var plank_line := Color(0.58, 0.38, 0.22, 0.13) if is_cur else Color(0.45, 0.37, 0.28, 0.10)
+
+		draw_rect(Rect2(x, y, w, h), UI.COL_INK, true)
+		draw_rect(Rect2(x + 2, y + 2, w - 4, h - 4), wall_cavity, true)
+		draw_rect(Rect2(x + 5, y + 5, w - 10, h - 10), Color("#A66341") if is_cur else Color("#8D8170"), true)
+		draw_rect(Rect2(x + 6, y + 6, w - 12, h - 12), floor_fill, true)
+
+		# 建筑平面外墙采光玻璃窗开口符号 (双线天青窗框)
+		var glass_fill := Color("#C9ECE8")
+		var glass_rib := Color("#5F9E99")
+		if w >= 104.0:
+			var win_w := 22.0
+			var wx1 := roundf(x + w * 0.24 - win_w * 0.5)
+			var wx2 := roundf(x + w * 0.76 - win_w * 0.5)
+			for wx in [wx1, wx2]:
+				draw_rect(Rect2(wx, y + 1, win_w, 5), glass_fill, true)
+				draw_line(Vector2(wx, y + 3), Vector2(wx + win_w, y + 3), glass_rib, 1.0)
+		if h >= 84.0:
+			var wy := roundf(y + h * 0.36)
+			draw_rect(Rect2(x + 1, wy, 5, 18), glass_fill, true)
+			draw_line(Vector2(x + 3, wy), Vector2(x + 3, wy + 18), glass_rib, 1.0)
+
+		var py := y + 18.0
+		while py < y + h - 10.0:
+			draw_line(Vector2(x + 8, py), Vector2(x + w - 8, py), plank_line, 1.0)
+			py += 12.0
+
+		_draw_furniture_landmarks(box_r, String(rb.get("archetype", "parlor")), is_cur, loader)
+
+	func _draw_doorway_with_swing(ds: Dictionary) -> void:
+		var p0: Vector2 = ds["p0"]
+		var p1: Vector2 = ds["p1"]
+		var orient := String(ds.get("orient", "h"))
+		var mid := ((p0 + p1) * 0.5).round()
+
+		if orient == "h":
+			var x_min := minf(p0.x, p1.x) - 6.0
+			var span_w := absf(p1.x - p0.x) + 12.0
+			draw_rect(Rect2(x_min, mid.y - 8.0, span_w, 16.0), Color("#EFE7D6"), true)
+			draw_line(Vector2(x_min, mid.y - 8.0), Vector2(x_min + span_w, mid.y - 8.0), UI.COL_INK, 2.0)
+			draw_line(Vector2(x_min, mid.y + 8.0), Vector2(x_min + span_w, mid.y + 8.0), UI.COL_INK, 2.0)
+			var hinge := Vector2(mid.x, mid.y - 7.0)
+			draw_line(hinge, hinge + Vector2(0, 14.0), Color("#C9B99F"), 1.0)
+			draw_line(hinge, hinge + Vector2(13.0, 0.0), UI.COL_CORAL, 2.0)
+			draw_arc(hinge, 13.0, 0.0, PI * 0.5, 10, Color(0.85, 0.48, 0.32, 0.75), 1.5)
+		else:
+			var y_min := minf(p0.y, p1.y) - 6.0
+			var span_h := absf(p1.y - p0.y) + 12.0
+			draw_rect(Rect2(mid.x - 9.0, y_min, 18.0, span_h), Color("#EFE7D6"), true)
+			draw_line(Vector2(mid.x - 9.0, y_min), Vector2(mid.x - 9.0, y_min + span_h), UI.COL_INK, 2.0)
+			draw_line(Vector2(mid.x + 9.0, y_min), Vector2(mid.x + 9.0, y_min + span_h), UI.COL_INK, 2.0)
+			var hinge_v := Vector2(mid.x - 8.0, mid.y)
+			draw_line(hinge_v, hinge_v + Vector2(16.0, 0.0), Color("#C9B99F"), 1.0)
+			draw_line(hinge_v, hinge_v + Vector2(0.0, -14.0), UI.COL_CORAL, 2.0)
+			draw_arc(hinge_v, 14.0, -PI * 0.5, 0.0, 10, Color(0.85, 0.48, 0.32, 0.75), 1.5)
+
+	func _draw_staircase_symbol(sp0: Vector2, sp1: Vector2, f: Font) -> void:
+		var mid := Vector2(roundf((sp0.x + sp1.x) * 0.5), roundf(sp1.y))
+		draw_dashed_line(sp0, Vector2(mid.x - 16.0, sp0.y), UI.COL_LIGHT_DIM, 2.0, 4.0)
+		var st_r := Rect2(Vector2(mid.x - 14.0, minf(sp0.y, sp1.y) - 4.0), Vector2(24.0, 32.0))
+		draw_rect(st_r, Color("#EFE8D8"), true)
+		draw_rect(st_r, UI.COL_INK, false, 2.0)
+		for ti in range(1, 5):
+			var ty := st_r.position.y + float(ti) * (st_r.size.y / 5.0)
+			draw_line(Vector2(st_r.position.x + 2, ty), Vector2(st_r.end.x - 2, ty), UI.COL_LIGHT_DIM, 1.0)
+		draw_line(Vector2(st_r.get_center().x, st_r.end.y - 4), Vector2(st_r.get_center().x, st_r.position.y + 4), UI.COL_CORAL, 1.5)
+		draw_dashed_line(Vector2(st_r.end.x, sp1.y), sp1, UI.COL_LIGHT_DIM, 2.0, 4.0)
+		if f != null:
+			draw_string(f, Vector2(st_r.position.x + 2, st_r.position.y - 4), "楼梯", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, UI.COL_LIGHT_DIM)
+
+	func _draw() -> void:
+		var f := UI.get_pixel_font()
+		if f == null:
+			return
+		_draw_drafting_grid()
+
+		var loader: ValleySceneLoader = hud.get("scene_loader") as ValleySceneLoader if hud != null else null
+		var cur_path := loader.current_scene_path if loader != null else ""
+
+		# 右上角建筑指北针标尺
+		var cx_n := roundf(size.x - 28.0)
+		var cy_n := 22.0
+		draw_circle(Vector2(cx_n, cy_n), 11.0, Color(0.85, 0.81, 0.73, 0.55))
+		draw_line(Vector2(cx_n, cy_n + 6), Vector2(cx_n, cy_n - 6), UI.COL_INK, 2.0)
+		draw_colored_polygon(PackedVector2Array([Vector2(cx_n, cy_n - 8), Vector2(cx_n - 4, cy_n - 2), Vector2(cx_n + 4, cy_n - 2)]), UI.COL_CORAL)
+		draw_string(f, Vector2(cx_n - 18, cy_n + 4), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, UI.COL_LIGHT_DIM)
+
+		if not stair_link.is_empty():
+			_draw_staircase_symbol(stair_link["p0"], stair_link["p1"], f)
+
+		for i in range(room_boxes.size()):
+			var rb: Dictionary = room_boxes[i]
+			var rect: Rect2 = rb["rect"]
+			var r_path := String(rb["path"])
+			var is_cur := (r_path == cur_path)
+			var is_hov := (i == hovered_idx)
+			var box_r := Rect2(rect.position + Vector2(0.0, -2.0 if is_hov else 0.0), rect.size)
+			_draw_architectural_room(rb, box_r, is_cur, is_hov, loader)
+
+		for ds in door_segments:
+			_draw_doorway_with_swing(ds)
+
+		for i in range(room_boxes.size()):
+			var rb: Dictionary = room_boxes[i]
+			var rect: Rect2 = rb["rect"]
+			var r_path := String(rb["path"])
+			var is_cur := (r_path == cur_path)
+			var is_hov := (i == hovered_idx)
+			var box_r := Rect2(rect.position + Vector2(0.0, -2.0 if is_hov else 0.0), rect.size)
+
+			if is_cur:
+				var pill_r := Rect2(box_r.position + Vector2(8, 8), Vector2(36, 15))
+				draw_rect(pill_r, UI.COL_CORAL, true)
+				draw_rect(pill_r, UI.COL_INK, false, 1.0)
+				draw_string(f, pill_r.position + Vector2(5, 12), "当前", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#FFFDF7"))
+			else:
+				var tag_s := String(rb.get("tag", ""))
+				draw_string(f, box_r.position + Vector2(10, 19), tag_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, UI.COL_LIGHT_DIM)
+
+			var lbl_s := String(rb.get("label", ""))
+			var t_col := UI.COL_CORAL_INK if is_cur else UI.COL_LIGHT_TEXT
+			var t_sz := f.get_string_size(lbl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+			var tx := box_r.position.x + maxf(10.0, (box_r.size.x - t_sz.x) * 0.5)
+			var ty := box_r.position.y + box_r.size.y * 0.56
+			# 半透暖纸文字衬底，确保与家具微缩地标零视觉干扰
+			draw_rect(Rect2(Vector2(roundf(tx - 4.0), roundf(ty - 12.0)), Vector2(minf(t_sz.x + 8.0, box_r.size.x - 14.0), 16.0)), Color(1.0, 0.98, 0.94, 0.82), true)
+			draw_string(f, Vector2(roundf(tx), roundf(ty)), lbl_s, HORIZONTAL_ALIGNMENT_LEFT, box_r.size.x - 16.0, 12, t_col)
+
+			# 当前房间内的实时在场居民像素头像定位图钉!
+			if is_cur and loader != null:
+				var reg := loader.character_registry
+				var pin_x := box_r.end.x - 28.0
+				for act in loader.resident_actors:
+					if is_instance_valid(act):
+						var f_tex := UI.get_character_face_icon(reg, act.char_id)
+						if f_tex != null:
+							var py_pin := box_r.position.y + 8.0
+							draw_rect(Rect2(pin_x - 1.0, py_pin - 1.0, 22.0, 22.0), UI.COL_INK, true)
+							draw_rect(Rect2(pin_x, py_pin, 20.0, 20.0), Color("#FFFDF7"), true)
+							draw_texture_rect(f_tex, Rect2(Vector2(pin_x, py_pin), Vector2(20, 20)), false)
+							draw_rect(Rect2(pin_x + 8.0, py_pin + 21.0, 4.0, 3.0), UI.COL_CORAL, true)
+							pin_x -= 24.0
+
+
+# =============================================================================
+# 5. 对称三卡串门车票系统：满幅去黑边明信片票 + 虚线邮票本屋寄出/粘贴车票槽
+# =============================================================================
+class PostcardTicketControl extends Control:
+	var on_visit_cb: Callable
+	var is_featured: bool = false
+	var _hovered: bool = false
+	var _inner_box: VBoxContainer
+	var _cta_btn: UI.PocketKeyButton
+
+	func _init(
+		home_title: String,
+		host_subtitle: String,
+		host_char_id: String,
+		snapshot_tex: Texture2D,
+		p_featured: bool,
+		reg: ValleyCharacterRegistry,
+		on_visit: Callable,
+		illustration_kind: String = "atelier"
+	) -> void:
+		on_visit_cb = on_visit
+		is_featured = p_featured
+		custom_minimum_size = Vector2(186, 232)
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+
+		_inner_box = VBoxContainer.new()
+		_inner_box.position = Vector2(10, 10)
+		_inner_box.size = Vector2(166, 212)
+		_inner_box.add_theme_constant_override("separation", 8)
+		_inner_box.mouse_filter = Control.MOUSE_FILTER_PASS
+		add_child(_inner_box)
+
+		var art := PostcardPhotoView.new(snapshot_tex, illustration_kind)
+		art.custom_minimum_size = Vector2(166, 114)
+		_inner_box.add_child(art)
+
+		var host_row := HBoxContainer.new()
+		host_row.add_theme_constant_override("separation", 7)
+		host_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		host_row.mouse_filter = Control.MOUSE_FILTER_PASS
+		_inner_box.add_child(host_row)
+
+		var face := TextureRect.new()
+		face.custom_minimum_size = Vector2(24, 24)
+		face.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		face.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+		face.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		face.texture = UI.get_character_face_icon(reg, host_char_id)
+		face.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		host_row.add_child(face)
+
+		var title_col := VBoxContainer.new()
+		title_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		title_col.add_theme_constant_override("separation", 1)
+		title_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		var t_lbl := UI.make_label(home_title, UI.COL_LIGHT_TEXT, 12)
+		t_lbl.clip_text = true
+		title_col.add_child(t_lbl)
+		var sub_lbl := UI.make_label(host_subtitle, UI.COL_LIGHT_DIM, 10)
+		sub_lbl.clip_text = true
+		title_col.add_child(sub_lbl)
+		host_row.add_child(title_col)
+
+		var init_tone := "coral" if is_featured else "normal"
+		_cta_btn = UI.PocketKeyButton.new("train", "出发拜访", false, init_tone, Vector2(166, 34), false, "出发拜访" if is_featured else "前往串门")
+		_cta_btn.pressed.connect(on_visit_cb)
+		_inner_box.add_child(_cta_btn)
+
+		mouse_entered.connect(_on_ticket_hover.bind(true))
+		mouse_exited.connect(_on_ticket_hover.bind(false))
+
+	func _on_ticket_hover(state: bool) -> void:
+		_hovered = state
+		if state:
+			UI.play_sfx("hover", self)
+		_inner_box.position.y = 8.0 if _hovered else 10.0
+		if not is_featured and _cta_btn != null:
+			_cta_btn.tone = "mint" if _hovered else "normal"
+			_cta_btn.queue_redraw()
+		queue_redraw()
+
+	func _gui_input(event: InputEvent) -> void:
+		if event is InputEventMouseButton and event.pressed and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+			UI.play_sfx("press", self)
+			on_visit_cb.call()
+			accept_event()
+
+	func _draw() -> void:
+		var y_off := -2.0 if _hovered else 0.0
+		var w := roundf(size.x)
+		var h := roundf(size.y - 4.0)
+
+		draw_rect(Rect2(4, 6, w - 8, h - 2), UI.COL_LIGHT_DROP, true)
+		draw_rect(Rect2(4, y_off, w - 8, h), UI.COL_INK, true)
+		draw_rect(Rect2(2, y_off + 2, w - 4, h - 4), UI.COL_INK, true)
+		draw_rect(Rect2(0, y_off + 4, w, h - 8), UI.COL_INK, true)
+
+		var card_bg := Color("#F7F2E6") if _hovered else UI.COL_LIGHT_SHELL
+		draw_rect(Rect2(4, y_off + 2, w - 8, h - 5), card_bg, true)
+		draw_rect(Rect2(2, y_off + 4, w - 4, h - 9), card_bg, true)
+		draw_rect(Rect2(4, y_off + 2, w - 8, 2), UI.COL_LIGHT_SHELL_HI, true)
+
+		var notch_y := roundf(y_off + 136.0)
+		var x_dot := 12.0
+		while x_dot < w - 12.0:
+			draw_rect(Rect2(x_dot, notch_y, 3.0, 1.0), UI.COL_LIGHT_RULE, true)
+			x_dot += 6.0
+
+		draw_rect(Rect2(0, notch_y - 5, 5, 10), UI.COL_INK, true)
+		draw_rect(Rect2(0, notch_y - 3, 3, 6), UI.COL_LIGHT_LCD, true)
+		draw_rect(Rect2(w - 5, notch_y - 5, 5, 10), UI.COL_INK, true)
+		draw_rect(Rect2(w - 3, notch_y - 3, 3, 6), UI.COL_LIGHT_LCD, true)
+
+
+class PostcardActionStubControl extends Control:
+	var btn_share: UI.PocketKeyButton
+	var btn_import: UI.PocketKeyButton
+
+	func _init(
+		current_room_title: String,
+		live_snap_tex: Texture2D,
+		on_share: Callable,
+		on_import: Callable
+	) -> void:
+		custom_minimum_size = Vector2(186, 232)
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+		var vbox := VBoxContainer.new()
+		vbox.position = Vector2(12, 12)
+		vbox.size = Vector2(162, 206)
+		vbox.add_theme_constant_override("separation", 7)
+		add_child(vbox)
+
+		# 顶部本屋微缩邮票窗 + 房间名
+		var stamp_row := HBoxContainer.new()
+		stamp_row.add_theme_constant_override("separation", 8)
+		stamp_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		vbox.add_child(stamp_row)
+
+		var mini_photo := PostcardPhotoView.new(live_snap_tex, "atelier")
+		mini_photo.custom_minimum_size = Vector2(58, 42)
+		stamp_row.add_child(mini_photo)
+
+		var meta_col := VBoxContainer.new()
+		meta_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		meta_col.add_theme_constant_override("separation", 2)
+		var tag_l := UI.make_label("本屋车票台", UI.COL_LIGHT_DIM, 10)
+		meta_col.add_child(tag_l)
+		var rm_l := UI.make_label(current_room_title, UI.COL_LIGHT_TEXT, 12)
+		rm_l.clip_text = true
+		meta_col.add_child(rm_l)
+		stamp_row.add_child(meta_col)
+
+		var rule := PixelDottedRule.new(UI.COL_LIGHT_RULE)
+		rule.custom_minimum_size = Vector2(0, 6)
+		vbox.add_child(rule)
+
+		var spacer_top := Control.new()
+		spacer_top.custom_minimum_size = Vector2(0, 4)
+		vbox.add_child(spacer_top)
+
+		btn_share = UI.PocketKeyButton.new("share", "复制并保存当前房间车票", false, "mint", Vector2(162, 42), false, "寄出本屋车票")
+		btn_share.pressed.connect(on_share)
+		vbox.add_child(btn_share)
+
+		btn_import = UI.PocketKeyButton.new("folder", "从剪贴板粘贴好友车票码", false, "normal", Vector2(162, 42), false, "粘贴车票串门")
+		btn_import.pressed.connect(on_import)
+		vbox.add_child(btn_import)
+
+		var foot_lbl := UI.make_label("复制口令即可互访", UI.COL_LIGHT_DIM, 10)
+		foot_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		vbox.add_child(foot_lbl)
+
+	func _draw() -> void:
+		var w := roundf(size.x)
+		var h := roundf(size.y - 4.0)
+		# 暖白邮票票槽底纸 + 四周像素虚线齿孔框
+		draw_rect(Rect2(2, 2, w - 4, h - 4), Color("#F6F2E6"), true)
+		var dash_c := Color("#9E9480")
+		var x := 6.0
+		while x < w - 8.0:
+			draw_rect(Rect2(x, 1, 5, 2), dash_c, true)
+			draw_rect(Rect2(x, h - 3, 5, 2), dash_c, true)
+			x += 9.0
+		var y := 6.0
+		while y < h - 8.0:
+			draw_rect(Rect2(1, y, 2, 5), dash_c, true)
+			draw_rect(Rect2(w - 3, y, 2, 5), dash_c, true)
+			y += 9.0
+		# 四角小十字裁切角标
+		var c_ink := UI.COL_INK
+		draw_rect(Rect2(1, 1, 5, 2), c_ink, true)
+		draw_rect(Rect2(1, 1, 2, 5), c_ink, true)
+		draw_rect(Rect2(w - 6, 1, 5, 2), c_ink, true)
+		draw_rect(Rect2(w - 3, 1, 2, 5), c_ink, true)
+		draw_rect(Rect2(1, h - 3, 5, 2), c_ink, true)
+		draw_rect(Rect2(1, h - 6, 2, 5), c_ink, true)
+		draw_rect(Rect2(w - 6, h - 3, 5, 2), c_ink, true)
+		draw_rect(Rect2(w - 3, h - 6, 2, 5), c_ink, true)
+
+
+class PostcardPhotoView extends Control:
+	var snap_tex: Texture2D = null
+	var illust_kind: String = "atelier"
+	static var _pixel_atelier_tex: ImageTexture = null
+	static var _pixel_patisserie_tex: ImageTexture = null
+
+	func _init(p_tex: Texture2D, p_kind: String = "atelier") -> void:
+		snap_tex = p_tex
+		illust_kind = p_kind
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+
+	static func _get_pixel_patisserie_illustration() -> ImageTexture:
+		if _pixel_patisserie_tex != null:
+			return _pixel_patisserie_tex
+		var iw := 102
+		var ih := 63
+		var img := Image.create(iw, ih, false, Image.FORMAT_RGBA8)
+		for y in range(ih):
+			var bg := Color("#E7DFF3").lerp(Color("#FAF0E6"), float(y) / 36.0) if y < 36 else Color("#D8C9B6").lerp(Color("#C2B19C"), float(y - 36) / 27.0)
+			for x in range(iw):
+				img.set_pixel(x, y, bg)
+		# 薰衣草花坛与条纹遮阳篷甜品屋
+		for y in range(20, 48):
+			for x in range(24, 78):
+				var wc := Color("#FFF9F0")
+				if x == 24 or x == 77 or y == 20 or y == 47:
+					wc = Color("#4D393B")
+				img.set_pixel(x, y, wc)
+		for ry in range(15, 24):
+			for rx in range(21, 81):
+				var stripe := (((rx - 21) >> 2) % 2 == 0)
+				var ac := Color("#9B7EC4") if stripe else Color("#FFF8EE")
+				if ry == 15 or ry == 23:
+					ac = Color("#422A2D")
+				img.set_pixel(rx, ry, ac)
+		for wy in range(27, 41):
+			for wx in range(30, 56):
+				var gc := Color("#FFE7A8") if ((wx + wy) % 5 != 0) else Color("#FFF7D8")
+				if wx == 43 or wy == 34:
+					gc = Color("#6B5152")
+				img.set_pixel(wx, wy, gc)
+		for dy in range(28, 47):
+			for dx in range(62, 72):
+				img.set_pixel(dx, dy, Color("#8CC7BE") if (dx > 62 and dx < 71) else Color("#422A2D"))
+		for lx in range(8, 94, 3):
+			var ly := 47 + (lx % 4)
+			img.set_pixel(lx, ly, Color("#8E6EC2"))
+			img.set_pixel(lx, ly + 1, Color("#6A996E"))
+		_pixel_patisserie_tex = ImageTexture.create_from_image(img)
+		return _pixel_patisserie_tex
+
+	static func _get_pixel_atelier_illustration() -> ImageTexture:
+		if _pixel_atelier_tex != null:
+			return _pixel_atelier_tex
+		var iw := 102
+		var ih := 63
+		var img := Image.create(iw, ih, false, Image.FORMAT_RGBA8)
+		for y in range(ih):
+			var sky_c := Color("#F3D5C8").lerp(Color("#FCEEE2"), float(y) / 38.0) if y < 38 else Color("#95C496").lerp(Color("#7EAD83"), float(y - 38) / 25.0)
+			for x in range(iw):
+				img.set_pixel(x, y, sky_c)
+
+		for y in range(8, 19):
+			for x in range(74, 85):
+				if Vector2(x - 79, y - 13).length() <= 5.2:
+					img.set_pixel(x, y, Color("#FFF9EA"))
+		for cx in range(18, 35):
+			img.set_pixel(cx, 13, Color("#FFFDF8"))
+			img.set_pixel(cx, 14, Color("#FFFDF8"))
+		for cx in range(21, 31):
+			img.set_pixel(cx, 11, Color("#FFFDF8"))
+			img.set_pixel(cx, 12, Color("#FFFDF8"))
+
+		for x in range(6, 96):
+			if x % 5 != 0:
+				img.set_pixel(x, 35, Color("#D8C3A5"))
+				img.set_pixel(x, 36, Color("#C2AA8B"))
+				img.set_pixel(x, 37, Color("#D8C3A5"))
+
+		for y in range(23, 45):
+			img.set_pixel(19, y, Color("#6D4C3D"))
+			img.set_pixel(20, y, Color("#573B2F"))
+		for y in range(14, 32):
+			for x in range(8, 32):
+				var d := Vector2((x - 20) * 0.85, y - 23).length()
+				if d <= 9.2:
+					var pk := Color("#F6B8C6") if ((x + y) % 3 != 0) else Color("#FFD7E0")
+					if y > 27:
+						pk = Color("#E096A8")
+					img.set_pixel(x, y, pk)
+
+		for y in range(28, 47):
+			for x in range(40, 76):
+				var wc := Color("#F7EFE0")
+				if x == 40 or x == 75 or y == 28 or y == 46 or x == 58:
+					wc = Color("#5A3E36")
+				img.set_pixel(x, y, wc)
+		for y in range(20, 27):
+			img.set_pixel(67, y, Color("#8D6D61"))
+			img.set_pixel(68, y, Color("#73564C"))
+		for ry in range(17, 29):
+			var half_span := int(float(ry - 16) * 1.75)
+			for rx in range(58 - half_span, 58 + half_span + 1):
+				if rx >= 36 and rx < 80:
+					var rc := Color("#EE895C") if (ry % 2 == 0) else Color("#DC764B")
+					if rx == 58 - half_span or rx == 58 + half_span or ry == 28:
+						rc = Color("#422A2D")
+					img.set_pixel(rx, ry, rc)
+		for wy in range(32, 41):
+			var win_xs: Array[int] = [44, 45, 46, 47, 48, 49, 50, 51, 64, 65, 66, 67, 68, 69, 70, 71]
+			for wx in win_xs:
+				var gc := Color("#FFE699") if ((wx + wy) % 4 != 0) else Color("#FFF4C8")
+				if wx in [47, 67] or wy == 36:
+					gc = Color("#6D4C3D")
+				img.set_pixel(wx, wy, gc)
+		for dy in range(34, 46):
+			for dx in range(55, 61):
+				img.set_pixel(dx, dy, Color("#B87E56") if dx > 55 and dx < 60 else Color("#422A2D"))
+
+		for sy in range(47, 60, 4):
+			var off := int(floor(float(sy - 47) / 3.0))
+			for sx in range(54 - off, 61 - off):
+				img.set_pixel(sx, sy, Color("#DCD4C2"))
+				img.set_pixel(sx, sy + 1, Color("#C4BBA7"))
+		var fl_xs: Array[int] = [35, 38, 42, 66, 70, 74, 80, 84]
+		for fx in fl_xs:
+			var fy: int = 47 + (fx % 5)
+			img.set_pixel(fx, fy, Color("#EE895C") if fx % 2 == 0 else Color("#FFF3A8"))
+			img.set_pixel(fx, fy + 1, Color("#5C8E61"))
+
+		_pixel_atelier_tex = ImageTexture.create_from_image(img)
+		return _pixel_atelier_tex
+
+	func _draw() -> void:
+		var fallback_tex := _get_pixel_patisserie_illustration() if illust_kind == "patisserie" else _get_pixel_atelier_illustration()
+		var tex := snap_tex if snap_tex != null else fallback_tex
+		draw_rect(Rect2(Vector2.ZERO, size), UI.COL_INK, true)
+		if tex != null:
+			draw_texture_rect(tex, Rect2(Vector2(2, 2), size - Vector2(4, 4)), false)
+
+		if size.x >= 120.0:
+			var sx := size.x - 26.0
+			var sy := 7.0
+			var stamp_c := Color(0.28, 0.19, 0.18, 0.50) if snap_tex == null else Color(0.98, 0.95, 0.88, 0.72)
+			draw_arc(Vector2(sx + 8, sy + 8), 7.5, 0.0, TAU, 16, stamp_c, 1.5)
+			draw_arc(Vector2(sx + 8, sy + 8), 4.8, 0.0, TAU, 12, stamp_c, 1.0)
+			for wi in range(3):
+				var wy := sy + 4.0 + float(wi) * 4.0
+				draw_line(Vector2(sx - 10.0, wy), Vector2(sx - 1.0, wy), stamp_c, 1.0)
+
+
+# =============================================================================
+# 6. 相机三分线取景器覆盖层 (拍立得显影弹出时自动收起左下角标防撞 + 焦段微标)
+# =============================================================================
+class CameraViewfinderOverlay extends Control:
+	var hide_bottom_left_corner: bool = false
+	var zoom_label_str: String = "1.0x"
+
+	func _draw() -> void:
+		var m := 34.0
+		var r := Rect2(Vector2(m, m), size - Vector2(m * 2.0, m * 2.0 + 42.0))
+		if r.size.x < 80.0 or r.size.y < 80.0:
+			return
+		var grid_c := Color(0.98, 0.96, 0.90, 0.18)
+		draw_line(Vector2(roundf(r.position.x + r.size.x / 3.0), r.position.y), Vector2(roundf(r.position.x + r.size.x / 3.0), r.end.y), grid_c, 1.0)
+		draw_line(Vector2(roundf(r.position.x + r.size.x * 2.0 / 3.0), r.position.y), Vector2(roundf(r.position.x + r.size.x * 2.0 / 3.0), r.end.y), grid_c, 1.0)
+		draw_line(Vector2(r.position.x, roundf(r.position.y + r.size.y / 3.0)), Vector2(r.end.x, roundf(r.position.y + r.size.y / 3.0)), grid_c, 1.0)
+		draw_line(Vector2(r.position.x, roundf(r.position.y + r.size.y * 2.0 / 3.0)), Vector2(r.end.x, roundf(r.position.y + r.size.y * 2.0 / 3.0)), grid_c, 1.0)
+
+		var br_c := Color("#FAF5E8")
+		var sh_c := Color(0.16, 0.12, 0.12, 0.35)
+		var L := 22.0
+		var w := 3.0
+		# 左上
+		draw_rect(Rect2(r.position + Vector2(1, 1), Vector2(L, w)), sh_c, true)
+		draw_rect(Rect2(r.position + Vector2(1, 1), Vector2(w, L)), sh_c, true)
+		draw_rect(Rect2(r.position, Vector2(L, w)), br_c, true)
+		draw_rect(Rect2(r.position, Vector2(w, L)), br_c, true)
+		# 右上
+		draw_rect(Rect2(Vector2(r.end.x - L + 1, r.position.y + 1), Vector2(L, w)), sh_c, true)
+		draw_rect(Rect2(Vector2(r.end.x - w + 1, r.position.y + 1), Vector2(w, L)), sh_c, true)
+		draw_rect(Rect2(Vector2(r.end.x - L, r.position.y), Vector2(L, w)), br_c, true)
+		draw_rect(Rect2(Vector2(r.end.x - w, r.position.y), Vector2(w, L)), br_c, true)
+		# 左下 (当左下拍立得相纸上浮显影时自动收起，彻底消除角标与相纸重叠!)
+		if not hide_bottom_left_corner:
+			draw_rect(Rect2(Vector2(r.position.x + 1, r.end.y - w + 1), Vector2(L, w)), sh_c, true)
+			draw_rect(Rect2(Vector2(r.position.x + 1, r.end.y - L + 1), Vector2(w, L)), sh_c, true)
+			draw_rect(Rect2(Vector2(r.position.x, r.end.y - w), Vector2(L, w)), br_c, true)
+			draw_rect(Rect2(Vector2(r.position.x, r.end.y - L), Vector2(w, L)), br_c, true)
+		# 右下
+		draw_rect(Rect2(Vector2(r.end.x - L + 1, r.end.y - w + 1), Vector2(L, w)), sh_c, true)
+		draw_rect(Rect2(Vector2(r.end.x - w + 1, r.end.y - L + 1), Vector2(w, L)), sh_c, true)
+		draw_rect(Rect2(Vector2(r.end.x - L, r.end.y - w), Vector2(L, w)), br_c, true)
+		draw_rect(Rect2(Vector2(r.end.x - w, r.end.y - L), Vector2(w, L)), br_c, true)
+
+		# 中心极轻柔十字对焦准星
+		var cc := r.get_center().round()
+		draw_rect(Rect2(cc - Vector2(6, 0), Vector2(13, 1)), Color(0.98, 0.96, 0.90, 0.36), true)
+		draw_rect(Rect2(cc - Vector2(0, 6), Vector2(1, 13)), Color(0.98, 0.96, 0.90, 0.36), true)

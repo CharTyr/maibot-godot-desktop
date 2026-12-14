@@ -87,6 +87,12 @@ var _active_visible_omni_lights: int = 0
 var _sleeping_omni_lights: int = 0
 var _last_guest_visit_report: Dictionary = {}
 
+const GUEST_HYDRATION_BUDGET_MS: float = 2.0
+var _guest_hydration_jobs: Array[Dictionary] = []
+var _pending_cas_aliases: Dictionary = {}
+var _hydrated_swap_count: int = 0
+var _last_hydration_step_ms: float = 0.0
+
 
 # Lay out the whole group once, after actors have moved and the camera has settled.
 func _layout_bubbles() -> void:
@@ -165,6 +171,8 @@ func _schedule_chemistry_rebuild() -> void:
 
 
 func _process(_delta: float) -> void:
+	if not _guest_hydration_jobs.is_empty() and not _is_bulk_loading:
+		pump_guest_hydrations(GUEST_HYDRATION_BUDGET_MS)
 	if _mm_dirty_frames > 0:
 		_mm_dirty_frames -= 1
 		if _mm_dirty_frames == 0:
@@ -175,7 +183,17 @@ func _process(_delta: float) -> void:
 			chemistry.rebuild_for_scene(self, catalog, false)
 
 
+func _cancel_and_drain_hydration_tasks() -> void:
+	for job in _guest_hydration_jobs:
+		var tid: int = int(job.get("task_id", -1))
+		if tid >= 0:
+			WorkerThreadPool.wait_for_task_completion(tid)
+	_guest_hydration_jobs.clear()
+	_pending_cas_aliases.clear()
+
+
 func clear_scene() -> void:
+	_cancel_and_drain_hydration_tasks()
 	_mm_dirty_frames = 0
 	_chemistry_dirty = false
 	clear_multimesh_batches(false)
@@ -228,37 +246,276 @@ func load_home_bundle(
 	virtual_scene_path: String,
 	cam_pitch_deg: float,
 	cam_yaw_deg: float,
-	persist_custom_bps: bool = false
+	persist_custom_bps: bool = false,
+	progressive_hydration: bool = false
 ) -> Dictionary:
 	var t0: int = Time.get_ticks_usec()
+	_cancel_and_drain_hydration_tasks()
+	_hydrated_swap_count = 0
 	var prep: Dictionary = ValleyHomePackage.prepare_and_sanitize_guest_bundle(
 		payload,
 		catalog,
 		capability_bus,
 		persist_custom_bps,
-		character_registry
+		character_registry,
+		progressive_hydration
 	)
 	if not bool(prep.get("ok", false)):
 		return prep
 	var scene_d: Dictionary = prep["scene_dict"]
 	load_scene_from_dict(scene_d, virtual_scene_path, cam_pitch_deg, cam_yaw_deg)
+
+	_pending_cas_aliases = (prep.get("pending_cas_aliases", {}) as Dictionary).duplicate(true)
+	var def_jobs: Array = prep.get("deferred_hydrations", [])
+	for jv in def_jobs:
+		if jv is Dictionary:
+			_enqueue_hydration_job(jv as Dictionary)
+
 	var total_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
 	_last_guest_visit_report = {
 		"ok": true,
+		"schema": prep.get("schema", ValleyHomePackage.SCHEMA_ID_V1),
 		"scene_path": current_scene_path,
 		"spawned_blocks": spawned_records.size(),
 		"input_blocks": (scene_d.get("blocks", []) as Array).size(),
 		"zero_dropped": spawned_records.size() == (scene_d.get("blocks", []) as Array).size(),
 		"registered_blueprints": prep["registered_blueprints"],
+		"registered_palette_meshes": prep.get("registered_palette_meshes", []),
 		"synthesized_proxies": prep["synthesized_proxies"],
+		"queued_hydrations": _guest_hydration_jobs.size(),
+		"pending_cas_count": _pending_cas_aliases.size(),
 		"registered_residents": prep.get("registered_residents", []),
 		"synthesized_resident_proxies": prep.get("synthesized_resident_proxies", []),
 		"sanitized_fixes": int(prep["sanitized_fixes"]),
+		"blocked_builtin_overrides": int(prep.get("blocked_builtin_overrides", 0)),
+		"cas_hits": int(prep.get("cas_hits", 0)),
+		"cas_misses": int(prep.get("cas_misses", 0)),
+		"budget_downgraded_meshes": int(prep.get("budget_downgraded_meshes", 0)),
+		"budget_clamped_variants": int(prep.get("budget_clamped_variants", 0)),
+		"budget_downgraded_lights": int(prep.get("budget_downgraded_lights", 0)),
 		"active_links": capability_bus.asset_links.size() if capability_bus != null else 0,
 		"load_and_batch_ms": snappedf(total_ms, 0.01),
 		"perf_metrics": get_perf_metrics()
 	}
 	return _last_guest_visit_report
+
+
+func _enqueue_hydration_job(job_in: Dictionary) -> void:
+	var job: Dictionary = job_in.duplicate(false)
+	job["task_id"] = -1
+	if String(job.get("kind", "")) == "palette_mesh" and catalog != null:
+		var mvpm_b: PackedByteArray = (job.get("mvpm_bytes", PackedByteArray()) as PackedByteArray).duplicate()
+		var r_map: Dictionary = catalog.ramp_row_to_name.duplicate()
+		var task_box: Dictionary = {"mvpm_bytes": mvpm_b, "ramp_map": r_map, "result": {}}
+		var tid: int = WorkerThreadPool.add_task(
+			func() -> void:
+				task_box["result"] = ValleyPaletteMesh.decode_surface_arrays(task_box["mvpm_bytes"], task_box["ramp_map"])
+		)
+		job["task_id"] = tid
+		job["task_box"] = task_box
+	_guest_hydration_jobs.append(job)
+
+
+func pump_guest_hydrations(budget_ms: float = GUEST_HYDRATION_BUDGET_MS, wait_for_workers: bool = false) -> Dictionary:
+	if _guest_hydration_jobs.is_empty() or catalog == null:
+		return {"completed": 0, "remaining": _guest_hydration_jobs.size(), "elapsed_ms": 0.0}
+	var t0: int = Time.get_ticks_usec()
+	var completed: int = 0
+	var idx: int = 0
+	while idx < _guest_hydration_jobs.size():
+		var elapsed_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
+		if completed > 0 and elapsed_ms >= budget_ms:
+			break
+		var job: Dictionary = _guest_hydration_jobs[idx]
+		var kind_s: String = String(job.get("kind", ""))
+		var alias: String = String(job.get("alias", ""))
+		var persist_b: bool = bool(job.get("persist", false))
+
+		if kind_s == "palette_mesh":
+			var tid: int = int(job.get("task_id", -1))
+			if tid >= 0:
+				if not wait_for_workers and not WorkerThreadPool.is_task_completed(tid):
+					idx += 1
+					continue
+				WorkerThreadPool.wait_for_task_completion(tid)
+			var task_box: Dictionary = job.get("task_box", {})
+			var decoded: Dictionary = task_box.get("result", {})
+			var mvpm_bytes: PackedByteArray = job.get("mvpm_bytes", PackedByteArray())
+			var meta_ov: Dictionary = job.get("meta", {})
+			if bool(decoded.get("ok", false)) and int(decoded.get("tri_count", 0)) <= ValleyHomePackage.MAX_TRIS_PER_CUSTOM_MESH:
+				var reg_pm: String = catalog.register_palette_mesh_from_decoded(alias, decoded, mvpm_bytes, meta_ov, not persist_b, persist_b)
+				if not reg_pm.is_empty():
+					_swap_hydrated_block_records(alias)
+			_guest_hydration_jobs.remove_at(idx)
+			completed += 1
+		elif kind_s == "ugc_blueprint":
+			var bp_d: Dictionary = job.get("blueprint", {})
+			var reg_bp: String = catalog.register_ugc_blueprint(bp_d, true) if persist_b else catalog.register_guest_blueprint(bp_d)
+			if not reg_bp.is_empty():
+				_swap_hydrated_block_records(alias)
+			_guest_hydration_jobs.remove_at(idx)
+			completed += 1
+		else:
+			_guest_hydration_jobs.remove_at(idx)
+
+	var total_step_ms: float = float(Time.get_ticks_usec() - t0) / 1000.0
+	_last_hydration_step_ms = total_step_ms
+	if completed > 0:
+		_mm_dirty_frames = maxi(_mm_dirty_frames, 2)
+		_schedule_chemistry_rebuild()
+	return {
+		"completed": completed,
+		"remaining": _guest_hydration_jobs.size(),
+		"swapped_instances": _hydrated_swap_count,
+		"elapsed_ms": snappedf(total_step_ms, 0.01)
+	}
+
+
+func _swap_hydrated_block_records(alias: String) -> int:
+	## 原位替换已占位记录的视觉网格与碰撞形状，100% 保持 Node3D 实例指针、落座锚点与桌面茶杯 surface_binding 不断裂!
+	if catalog == null or not catalog.has_block(alias):
+		return 0
+	var b_meta: Dictionary = catalog.get_block(alias)
+	var is_ugc: bool = catalog.is_ugc_procedural(alias)
+	var is_pal_mesh: bool = catalog.is_palette_mesh(alias)
+	var swapped: int = 0
+
+	for rec in spawned_records:
+		var d: Dictionary = rec.get("data", {})
+		if String(d.get("id", "")) != alias:
+			continue
+		var inst: Node3D = rec.get("node", null)
+		if not is_instance_valid(inst):
+			continue
+
+		checkout_record_from_batch(rec)
+		rec["_mm_slots"] = []
+		rec["_mm_checked_out"] = false
+
+		var curtains_node: Node = rec.get("curtains", null)
+		var to_remove: Array[Node] = []
+		for ch in inst.get_children():
+			if ch == curtains_node or ch.name == "CatalogBody":
+				continue
+			to_remove.append(ch)
+		for old_n in to_remove:
+			inst.remove_child(old_n)
+			old_n.free()
+
+		var variant_name: String = String(d.get("variant", "default"))
+		var custom_remap: Dictionary = d.get("custom_remap", {}) if d.get("custom_remap", null) is Dictionary else {}
+		var remap_dict: Dictionary = catalog.resolve_effective_remap(alias, variant_name, custom_remap)
+		var glass_mode: String = String(b_meta.get("glass_mode", "warm"))
+		var eff_meta: Dictionary = b_meta
+
+		if is_ugc:
+			var ugc_seed: int = int(d.get("ugc_seed", int(b_meta.get("default_seed", 101))))
+			var ugc_params: Dictionary = d.get("ugc_params", {}) if d.get("ugc_params", null) is Dictionary else {}
+			var ugc_pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, b_meta, ugc_seed, ugc_params, remap_dict, false)
+			var tmp_root: Node3D = ugc_pkg["node"]
+			var tmp_children: Array[Node] = []
+			for c_u in tmp_root.get_children():
+				tmp_children.append(c_u)
+			for c_u2 in tmp_children:
+				tmp_root.remove_child(c_u2)
+				inst.add_child(c_u2)
+			tmp_root.free()
+			eff_meta = b_meta.duplicate(false)
+			eff_meta["aabb"] = ugc_pkg["aabb"]
+			eff_meta["collider_boxes"] = ugc_pkg.get("collider_boxes", [])
+			eff_meta["surface_planes"] = ugc_pkg.get("surface_planes", [])
+			rec["dynamic_sockets"] = ugc_pkg["sockets"]
+		elif is_pal_mesh:
+			var pm_mesh: ArrayMesh = catalog.get_palette_array_mesh(alias)
+			if pm_mesh != null:
+				var mi_pm: MeshInstance3D = MeshInstance3D.new()
+				mi_pm.name = "PaletteMeshVisual"
+				mi_pm.mesh = pm_mesh
+				inst.add_child(mi_pm)
+				bind_block_materials_with_catalog(catalog, mi_pm, glass_mode, remap_dict, false, bool(rec.get("_lamp_off", false)))
+			rec["dynamic_sockets"] = b_meta.get("sockets", [])
+
+		if bool(rec.get("_lamp_off", false)):
+			bind_block_materials_with_catalog(catalog, inst, glass_mode, remap_dict, false, true)
+
+		var old_sb: Node = inst.get_node_or_null("CatalogBody")
+		if old_sb != null:
+			inst.remove_child(old_sb)
+			old_sb.free()
+		var col_info: Dictionary = _attach_catalog_collider(inst, alias, eff_meta, String(d.get("portal_to", "")))
+		rec["_placement_boxes"] = col_info.boxes
+		col_info.erase("boxes")
+		rec["collider_summary"] = col_info
+		rec["aabb"] = eff_meta.get("aabb", {})
+		rec["surface_planes"] = eff_meta.get("surface_planes", [])
+		refresh_functional_collider_for_record(rec)
+		_refresh_record_mesh_entries(rec)
+		_sync_surface_children(rec, false)
+		swapped += 1
+		_hydrated_swap_count += 1
+
+	return swapped
+
+
+func notify_cas_blobs_arrived(cas_hashes: Array, defer_hydration: bool = true) -> Dictionary:
+	## 当在线串门通过 cas.put_blobs 补齐缺失指纹包后，自动将场上的礼盒代理与旅人斗篷角色热升级为真实资产!
+	if catalog == null:
+		return {"enqueued_assets": 0, "upgraded_residents": 0}
+	var cas: ValleyCasStore = ValleyCasStore.get_shared()
+	var enqueued_assets: int = 0
+	var upgraded_residents: int = 0
+
+	for hv in cas_hashes:
+		var norm_h: String = String(hv).strip_edges().to_lower()
+		if not _pending_cas_aliases.has(norm_h):
+			continue
+		var info: Dictionary = _pending_cas_aliases[norm_h]
+		var alias: String = String(info.get("alias", ""))
+		var meta_d: Dictionary = info.get("meta", {}) if info.get("meta", null) is Dictionary else {}
+		var unpacked: Dictionary = cas.get_unpacked(norm_h, true)
+		if not bool(unpacked.get("ok", false)):
+			continue
+
+		var kind_u: String = String(unpacked.get("kind", info.get("kind", "")))
+		if kind_u == "ugc_blueprint":
+			var bp_raw: Dictionary = (unpacked.get("blueprint", {}) as Dictionary).duplicate(true)
+			bp_raw["id"] = alias
+			bp_raw["origin_id"] = String(meta_d.get("origin_id", alias))
+			bp_raw["cas_hash"] = norm_h
+			bp_raw["hidden_in_drawer"] = true
+			var clean_bp: Dictionary = ValleyHomePackage._sanitize_blueprint_dict(bp_raw, catalog)
+			_enqueue_hydration_job({"alias": alias, "cas_hash": norm_h, "kind": "ugc_blueprint", "blueprint": clean_bp, "meta": meta_d, "persist": false})
+			_pending_cas_aliases.erase(norm_h)
+			enqueued_assets += 1
+		elif kind_u == "palette_mesh":
+			var mvpm_b: PackedByteArray = unpacked.get("mvpm_bytes", PackedByteArray())
+			var meta_ov: Dictionary = meta_d.duplicate(true)
+			meta_ov["cas_hash"] = norm_h
+			_enqueue_hydration_job({"alias": alias, "cas_hash": norm_h, "kind": "palette_mesh", "mvpm_bytes": mvpm_b, "meta": meta_ov, "persist": false})
+			_pending_cas_aliases.erase(norm_h)
+			enqueued_assets += 1
+		elif kind_u == "character_v2" and character_registry != null:
+			var c_pay: Dictionary = unpacked.get("character", {})
+			var sp_c: Dictionary = (c_pay.get("spec", {}) as Dictionary).duplicate(true) if c_pay.get("spec", null) is Dictionary else {}
+			sp_c["id"] = alias
+			var tex_c: Dictionary = c_pay.get("textures_b64", {}) if c_pay.get("textures_b64", null) is Dictionary else {}
+			var reg_res: Dictionary = character_registry.register_custom_from_b64_payload(sp_c, tex_c, false, true, true)
+			if bool(reg_res.get("ok", false)):
+				var new_rec: Dictionary = character_registry.get_character_record(alias, false)
+				for act in resident_actors:
+					if is_instance_valid(act) and act.char_id == alias:
+						act.apply_character_record(new_rec, true)
+				_pending_cas_aliases.erase(norm_h)
+				upgraded_residents += 1
+
+	if not defer_hydration and enqueued_assets > 0:
+		pump_guest_hydrations(1000.0, true)
+
+	return {
+		"enqueued_assets": enqueued_assets,
+		"upgraded_residents": upgraded_residents,
+		"remaining_pending_cas": _pending_cas_aliases.size()
+	}
 
 
 func load_scene_from_dict(data: Dictionary, scene_path_tag: String, cam_pitch_deg: float, cam_yaw_deg: float) -> Dictionary:
@@ -677,7 +934,11 @@ func get_perf_metrics() -> Dictionary:
 		"sleeping_omni_lights": _sleeping_omni_lights,
 		"ugc_pkg_cache": UgcProceduralAssetBuilder.get_cache_stats(),
 		"glb_scene_cache_entries": catalog._glb_scene_cache.size() if catalog != null else 0,
-		"material_pool_entries": catalog._mat_pool.size() if catalog != null else 0
+		"palette_mesh_cache_entries": catalog._palette_mesh_cache.size() if catalog != null else 0,
+		"material_pool_entries": catalog._mat_pool.size() if catalog != null else 0,
+		"pending_guest_hydrations": _guest_hydration_jobs.size(),
+		"hydrated_swap_count": _hydrated_swap_count,
+		"last_hydration_step_ms": snappedf(_last_hydration_step_ms, 0.01)
 	}
 
 
@@ -1066,6 +1327,7 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 
 	var b_meta: Dictionary = catalog.get_block(block_id)
 	var is_ugc: bool = catalog.is_ugc_procedural(block_id)
+	var is_pal_mesh: bool = catalog.is_palette_mesh(block_id)
 	var p: Array = entry.get("pos", [0.0, 0.0, 0.0])
 	var rot_y: float = float(entry.get("rot_y", 0.0))
 	var mirror_x: bool = bool(entry.get("mirror_x", false))
@@ -1113,6 +1375,12 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 		eff_meta["collider_boxes"] = ugc_pkg.get("collider_boxes", [])
 		eff_meta["surface_planes"] = ugc_pkg.get("surface_planes", [])
 		dyn_sockets = ugc_pkg["sockets"]
+	elif is_pal_mesh:
+		var pm_mesh: ArrayMesh = catalog.get_palette_array_mesh(block_id)
+		if pm_mesh == null:
+			push_warning("PaletteMesh missing for block_id: " + block_id)
+			return null
+		inst = ValleyPaletteMesh.instantiate_palette_mesh_node(catalog, pm_mesh, glass_mode, remap_dict, false)
 	else:
 		var packed: PackedScene = catalog.get_cached_glb_scene(block_id)
 		if packed == null:
@@ -1181,7 +1449,10 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 	rec["collider_summary"] = col_info
 	rec["aabb"] = eff_meta.get("aabb", {})
 	rec["surface_planes"] = eff_meta.get("surface_planes", [])
-	var spawned_lights: Array[OmniLight3D] = _attach_catalog_lights(inst, block_id, eff_meta, rec)
+	var suppress_omni: bool = bool(entry.get("_suppress_omni_lights", false))
+	var spawned_lights: Array[OmniLight3D] = []
+	if not suppress_omni:
+		spawned_lights = _attach_catalog_lights(inst, block_id, eff_meta, rec)
 	rec["lights"] = spawned_lights
 	# Add moving panels after collecting the static meshes for MultiMesh batching.
 	if "curtains" in cap_profile.get("tags", []):

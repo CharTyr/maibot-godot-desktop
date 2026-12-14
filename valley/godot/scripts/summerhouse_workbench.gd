@@ -499,9 +499,15 @@ func _begin_grab_on_node(target: Node3D, clone_copy: bool) -> bool:
 	else:
 		grab_is_clone = false
 
+	rec["_is_grabbed"] = true
 	scene_loader.checkout_node_from_batch(target)
 	grabbed_node = target
 	grabbed_uid = String(d.get("inst_uid", ""))
+	if context_pill != null:
+		context_pill.visible = false
+	if context_leader != null:
+		context_leader.active = false
+		context_leader.queue_redraw()
 	grabbed_block_id = String(d.get("id", ""))
 	grab_start_snap = ValleySceneLoader.capture_node_transform_snapshot(target)
 	grab_rot_y = float(d.get("rot_y", 0.0))
@@ -554,6 +560,8 @@ func _cancel_active_grab() -> void:
 	if grabbed_node == null or not is_instance_valid(grabbed_node):
 		grabbed_node = null
 		return
+	if grabbed_node.has_meta("record_ref"):
+		(grabbed_node.get_meta("record_ref") as Dictionary)["_is_grabbed"] = false
 	if grab_is_clone:
 		scene_loader.remove_block_node(grabbed_node)
 	else:
@@ -598,6 +606,8 @@ func _commit_or_revert_active_grab() -> void:
 	var mir_diff: bool = bool(grab_start_snap.get("mirror_x", false)) != bool(after_snap["mirror_x"])
 	var actually_changed: bool = grab_is_clone or (moved_dist > 0.005) or (rot_diff > 0.1) or mir_diff or grab_start_snap.get("surface_binding") != after_snap.get("surface_binding")
 
+	if grabbed_node.has_meta("record_ref"):
+		(grabbed_node.get_meta("record_ref") as Dictionary)["_is_grabbed"] = false
 	if actually_changed:
 		scene_loader.transform_placed_block(
 			grabbed_node,
@@ -609,6 +619,18 @@ func _commit_or_revert_active_grab() -> void:
 			true,
 			true,
 			after_snap.get("surface_binding", {})
+		)
+	else:
+		scene_loader.transform_placed_block(
+			grabbed_node,
+			grab_start_snap.get("pos", grabbed_node.position) as Vector3,
+			float(grab_start_snap.get("rot_y", 0.0)),
+			bool(grab_start_snap.get("mirror_x", false)),
+			String(grab_start_snap.get("attached_bldg", "")),
+			String(grab_start_snap.get("attached_face", "")),
+			false,
+			true,
+			grab_start_snap.get("surface_binding", {})
 		)
 	if grab_is_clone:
 		var c_rec: Dictionary = grabbed_node.get_meta("record_ref")
@@ -929,8 +951,8 @@ func handle_workbench_input(event: InputEvent) -> bool:
 					execute_nondestructive_transform(
 						r_uid,
 						h_target.position,
-						step_acnh_8dir_yaw(h_target.rotation_degrees.y, dir_s, h_step),
-						h_target.scale.x < 0.0,
+						step_acnh_8dir_yaw(float(h_data.get("rot_y", 0.0)), dir_s, h_step),
+						bool(h_data.get("mirror_x", false)),
 						true
 					)
 					if inspected_kind == "asset" and inspected_id == r_uid:
@@ -1087,7 +1109,8 @@ func handle_workbench_input(event: InputEvent) -> bool:
 						var ins_bid: String = String((r_ins["data"] as Dictionary).get("id", ""))
 						if not _is_wall_only_block(ins_bid):
 							var n_ins: Node3D = r_ins["node"]
-							execute_nondestructive_transform(inspected_id, n_ins.position, step_acnh_8dir_yaw(n_ins.rotation_degrees.y, 1.0, r_stp), n_ins.scale.x < 0.0, true)
+							var d_ins: Dictionary = r_ins["data"]
+							execute_nondestructive_transform(inspected_id, n_ins.position, step_acnh_8dir_yaw(float(d_ins.get("rot_y", 0.0)), 1.0, r_stp), bool(d_ins.get("mirror_x", false)), true)
 							_rebuild_context_pill()
 				elif is_prefab_stamp_mode or not _is_wall_only_block(active_block_id):
 					active_rot_y = step_acnh_8dir_yaw(active_rot_y, 1.0, r_stp)
@@ -1137,7 +1160,12 @@ func handle_workbench_input(event: InputEvent) -> bool:
 					_apply_ghost_transform()
 				return true
 			KEY_X, KEY_DELETE, KEY_BACKSPACE:
-				_delete_at_mouse(get_viewport().get_mouse_position())
+				if inspected_kind == "asset" and not inspected_id.is_empty():
+					delete_asset_by_uid_with_history(inspected_id)
+				else:
+					var del_mp := get_viewport().get_mouse_position()
+					if not _is_over_ui(del_mp):
+						_delete_at_mouse(del_mp)
 				return true
 			KEY_Z:
 				_randomize_ugc_seed_action()
@@ -1194,6 +1222,8 @@ func handle_workbench_input(event: InputEvent) -> bool:
 func _eyedropper_pick_node(picked: Node3D) -> void:
 	if not picked.has_meta("record_ref"):
 		return
+	if is_terra_mode or is_topology_mode or is_marquee_mode:
+		activate_build_mode()
 	var rec: Dictionary = picked.get_meta("record_ref")
 	var d: Dictionary = rec["data"]
 	is_grab_mode = false
@@ -1330,15 +1360,17 @@ func _place_current_ghost(kitbash_alt: bool = false) -> void:
 
 
 func delete_asset_by_uid_with_history(inst_uid: String) -> Dictionary:
+	if grabbed_node != null and grabbed_uid == inst_uid:
+		_cancel_active_grab()
 	var rec: Dictionary = scene_loader.find_record_by_uid(inst_uid)
 	if rec.is_empty():
 		return {"ok": false, "msg": "Asset not found: " + inst_uid}
 	var target: Node3D = rec.get("node", null)
 	if not is_instance_valid(target):
 		return {"ok": false}
-	if inspected_kind == "asset" and inspected_id == inst_uid:
-		clear_inspected_target()
 	var bundle: Dictionary = scene_loader.remove_block_node_bundle(target)
+	if inspected_kind == "asset" and scene_loader.find_record_by_uid(inspected_id).is_empty():
+		clear_inspected_target()
 	if not bundle.is_empty():
 		_push_history({
 			"op": "delete",
@@ -1610,10 +1642,12 @@ func _save_json_now() -> void:
 		if btn_save_world is UI.PocketKeyButton:
 			(btn_save_world as UI.PocketKeyButton).flash_checkmark(1.3)
 	else:
-		_show_blocker_hint("保存未成功")
+		_show_blocker_hint("保存失败")
 
 
 func _place_brush_scatter_instance() -> void:
+	if not ghost_can_commit:
+		return
 	last_brush_pos = ghost_world_pos
 	var rand_yaw: float = float(brush_rng.randi_range(0, 7)) * 45.0
 	var rand_mirror: bool = brush_rng.randf() > 0.5

@@ -629,6 +629,7 @@ func save_custom_ugc_variant_as_blueprint(base_id: String, ugc_seed: int, ugc_pa
 	while blocks.has("%s_u%d" % [base_id, custom_idx]):
 		custom_idx += 1
 	var new_id: String = "%s_u%d" % [base_id, custom_idx]
+	base_bp["origin_id"] = String(base_bp.get("origin_id", base_id))
 	base_bp["id"] = new_id
 	base_bp["label"] = "%s#%d" % [String(base_bp.get("label", base_id)).replace("UGC·", "自制·"), custom_idx]
 	base_bp["default_seed"] = ugc_seed

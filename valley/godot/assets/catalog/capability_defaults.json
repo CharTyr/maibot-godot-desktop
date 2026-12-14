@@ -81,7 +81,7 @@
       ]
     },
     {
-      "match_ids": ["in_wardrobe_armoire", "in_hutch_china_cabinet", "in_bookcase_double", "ugc_bookshelf_curio", "ext_apothecary_cabinet", "in_wooden_trunk", "ugc_market_stall"],
+      "match_ids": ["in_wardrobe_armoire", "in_hutch_china_cabinet", "in_bookcase_double", "ugc_bookshelf_curio", "ext_apothecary_cabinet", "in_wooden_trunk", "ugc_market_stall", "in_nightstand_wood"],
       "tags": ["storage", "container", "knowledge_or_goods"],
       "state": {"open": false, "stocked": true},
       "emitted_signals": ["on_interacted", "on_opened", "on_closed", "on_state_changed"],
@@ -92,7 +92,7 @@
       ]
     },
     {
-      "match_ids": ["door_oak_entry", "door_double_glass_french"],
+      "match_ids": ["door_oak_entry", "door_double_glass_french", "ugc_arch_double_doors"],
       "tags": ["portal", "spatial_transit", "entryway"],
       "state": {"locked": false},
       "emitted_signals": ["on_portal_traversed", "on_interacted"],

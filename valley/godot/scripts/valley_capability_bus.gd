@@ -116,6 +116,7 @@ func resolve_base_capability_spec(block_id: String, ugc_params: Dictionary = {})
 		var bm: Dictionary = catalog.get_block(block_id)
 		if bm.has("capabilities") and bm["capabilities"] is Dictionary:
 			return (bm["capabilities"] as Dictionary).duplicate(true)
+		rule_id = String(bm.get("origin_id", block_id))
 		if bm.get("archetype") == "ugc_indoor_daylight_window":
 			var params := UgcProceduralAssetBuilder.DeclarativeV2.resolve_effective_params(bm, ugc_params)
 			if not bool(params.get("has_curtains", true)):
@@ -356,6 +357,8 @@ static func _is_portal_or_door_record(rec: Dictionary) -> bool:
 
 func can_use_portal(scene_loader: ValleySceneLoader, portal_uid: String, destination: String) -> bool:
 	if scene_loader == null or portal_uid.is_empty() or destination.is_empty():
+		return false
+	if scene_loader.current_scene_path.begins_with("guest://"):
 		return false
 
 	var via_side_exit := false
@@ -761,15 +764,7 @@ func _persist_and_apply_effectors(scene_loader: ValleySceneLoader, rec: Dictiona
 		scene_loader.sync_curtains(rec, true)
 
 	if pulse_fx != "none":
-		scene_loader.checkout_record_from_batch(rec)
-		var base_sc: Vector3 = Vector3(-1.0 if bool(data.get("mirror_x", false)) else 1.0, 1.0, 1.0)
-		inst.scale = base_sc * Vector3(1.07, 0.92, 1.07)
-		var tw: Tween = inst.create_tween()
-		tw.tween_property(inst, "scale", base_sc, 0.20).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-		tw.tween_callback(func() -> void:
-			if is_instance_valid(scene_loader) and is_instance_valid(inst):
-				scene_loader.checkin_record_to_batch(rec)
-		)
+		scene_loader.play_visual_pulse_only(inst, true)
 
 	if rec.has("hearth_flame"):
 		var burning := bool(st.get("active_heat", true))

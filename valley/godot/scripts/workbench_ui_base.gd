@@ -24,12 +24,52 @@ class ContextLeaderOverlay extends Control:
 	var active: bool = false
 	var target_pt: Vector2 = Vector2.ZERO
 	var pill_pt: Vector2 = Vector2.ZERO
+	var has_floor_quad: bool = false
+	var floor_quad: PackedVector2Array = PackedVector2Array()
+	var occluder_rects: Array[Rect2] = []
 	var accent_col: Color = Color("#94D6A4")
 	var ink_col: Color = Color("#422A2D")
+
+	func _is_pt_occluded(pt: Vector2) -> bool:
+		for r in occluder_rects:
+			if r.has_point(pt):
+				return true
+		return false
 
 	func _draw() -> void:
 		if not active:
 			return
+		if has_floor_quad and floor_quad.size() == 4:
+			var any_occ := false
+			for qp in floor_quad:
+				if _is_pt_occluded(qp):
+					any_occ = true
+					break
+			if not any_occ:
+				var halo_col := Color(accent_col.r, accent_col.g, accent_col.b, 0.11)
+				draw_colored_polygon(floor_quad, halo_col)
+			for idx in range(4):
+				var c_pt: Vector2 = floor_quad[idx].round()
+				if _is_pt_occluded(c_pt):
+					continue
+				var prev_pt: Vector2 = floor_quad[(idx + 3) % 4].round()
+				var next_pt: Vector2 = floor_quad[(idx + 1) % 4].round()
+				var v_prev: Vector2 = prev_pt - c_pt
+				var v_next: Vector2 = next_pt - c_pt
+				var len_prev: float = v_prev.length()
+				var len_next: float = v_next.length()
+				if len_prev > 2.0 and len_next > 2.0:
+					var a_prev: Vector2 = (c_pt + (v_prev / len_prev) * clampf(len_prev * 0.30, 8.0, 22.0)).round()
+					var a_next: Vector2 = (c_pt + (v_next / len_next) * clampf(len_next * 0.30, 8.0, 22.0)).round()
+					if not _is_pt_occluded(a_prev):
+						draw_line(c_pt, a_prev, ink_col, 4.0)
+						draw_line(c_pt, a_prev, accent_col, 2.0)
+					if not _is_pt_occluded(a_next):
+						draw_line(c_pt, a_next, ink_col, 4.0)
+						draw_line(c_pt, a_next, accent_col, 2.0)
+				draw_rect(Rect2(c_pt - Vector2(3, 3), Vector2(6, 6)), ink_col, true)
+				draw_rect(Rect2(c_pt - Vector2(2, 2), Vector2(4, 4)), accent_col, true)
+
 		var t: Vector2 = target_pt.round()
 		var p: Vector2 = pill_pt.round()
 		var elbow: Vector2 = Vector2((t.x + p.x) * 0.5, p.y).round()
@@ -200,6 +240,7 @@ var is_brush_dragging: bool = false
 var last_brush_pos: Vector3 = Vector3(9999.0, 0.0, 9999.0)
 var brush_rng: RandomNumberGenerator = RandomNumberGenerator.new()
 var cat_tabs_box: HBoxContainer
+var active_cat_badge_lbl: Label
 var drawer_items_box: HBoxContainer
 var toast_label: Label
 var toast_timer: float = 0.0
@@ -244,6 +285,14 @@ func setup(
 
 
 func _kickoff_initial_thumbnail_bake() -> void:
+	var cli := OS.get_cmdline_args()
+	if ("--script" in cli or "-s" in cli) and not is_open:
+		return
+	if thumb_baker != null and not thumb_baker.is_ready and not thumb_baker.is_baking:
+		await thumb_baker.ensure_all_baked_async(false)
+
+
+func _force_bake_on_open() -> void:
 	if thumb_baker != null and not thumb_baker.is_ready and not thumb_baker.is_baking:
 		await thumb_baker.ensure_all_baked_async(false)
 
@@ -316,6 +365,8 @@ func set_workbench_open(open_state: bool) -> void:
 			topology_overlay.show_nav_graph = false
 			topology_overlay.debug_los_rays.clear()
 			topology_overlay.debug_nav_paths.clear()
+		marquee_selected_nodes.clear()
+		marquee_selected_bldgs.clear()
 		if marquee_box_panel != null:
 			marquee_box_panel.visible = false
 	if scene_loader != null:
@@ -327,6 +378,8 @@ func set_workbench_open(open_state: bool) -> void:
 	if scene_loader != null:
 		scene_loader.set_residents_bubbles_suppressed(is_open and is_topology_mode)
 	if is_open:
+		if thumb_baker != null and not thumb_baker.is_ready and not thumb_baker.is_baking:
+			call_deferred("_force_bake_on_open")
 		refresh_scene_buttons(active_scene_btn_idx)
 		_rebuild_mode_drawer()
 		_rebuild_paint_panel()
@@ -569,22 +622,36 @@ func set_terra_mode(enable_terra: bool) -> void:
 func set_marquee_mode(enable_m: bool) -> void:
 	if grabbed_node != null:
 		_commit_or_revert_active_grab()
+	var was_modal_drawer: bool = is_terra_mode or is_topology_mode
 	is_marquee_mode = enable_m
 	is_marquee_dragging = false
 	if is_marquee_mode:
 		is_grab_mode = false
 		is_terra_mode = false
 		is_topology_mode = false
+		is_paint_panel_open = false
+		if paint_panel != null:
+			paint_panel.visible = false
+		if catalog != null:
+			catalog.set_indoor_floor_brush_hover(false)
 		clear_inspected_target()
 		if topology_overlay != null:
 			topology_overlay.visible = false
 			topology_overlay.pending_source_uid = ""
 	else:
+		marquee_selected_nodes.clear()
+		marquee_selected_bldgs.clear()
 		if marquee_box_panel != null:
 			marquee_box_panel.visible = false
+	if scene_loader != null:
+		scene_loader.set_residents_bubbles_suppressed(false)
+		scene_loader.set_building_highlight_visible(is_open and (not is_terra_mode) and (not is_topology_mode))
+	if was_modal_drawer:
+		_rebuild_mode_drawer()
 	_sync_mode_buttons()
 	_sync_ghost_visibility()
 	_sync_grid_overlay_shader()
+	_sync_xray_shader_state()
 	_refresh_status_text()
 
 
@@ -599,14 +666,12 @@ func _sync_mode_buttons() -> void:
 
 
 func toggle_paint_studio(force_state: int = -1) -> void:
-	if is_prefab_stamp_mode:
+	var want_open: bool = (not is_paint_panel_open) if force_state < 0 else (force_state == 1)
+	if want_open and is_prefab_stamp_mode:
 		return
-	is_paint_panel_open = (not is_paint_panel_open) if force_state < 0 else (force_state == 1)
-	if is_paint_panel_open:
-		is_terra_mode = false
-		is_topology_mode = false
-		if topology_overlay != null:
-			topology_overlay.visible = false
+	if want_open and (is_terra_mode or is_topology_mode or is_marquee_mode):
+		activate_build_mode()
+	is_paint_panel_open = want_open
 	_style_button(btn_paint_toggle, is_paint_panel_open, true)
 	_sync_mode_buttons()
 	if paint_panel != null:
@@ -625,9 +690,11 @@ func clear_inspected_target() -> void:
 		context_pill.visible = false
 	if context_leader != null:
 		context_leader.active = false
+		context_leader.has_floor_quad = false
 		context_leader.queue_redraw()
 	if btn_arch_inspect != null:
 		_style_button(btn_arch_inspect, false, true)
+	_sync_xray_shader_state()
 
 
 func select_inspected_target(kind: String, target_id: String = "") -> Dictionary:
@@ -701,13 +768,13 @@ func _add_pill_btn(
 		kb.pressed.connect(cb)
 		context_actions_box.add_child(kb)
 		return kb
-	var b: Button = Button.new()
-	b.text = label_txt
-	b.tooltip_text = tip_txt
-	_style_button(b, accent, true)
-	b.pressed.connect(cb)
-	context_actions_box.add_child(b)
-	return b
+	var eff_t2 := tone_override if not tone_override.is_empty() else ("mint" if accent else "normal")
+	var kb_txt := UI.PocketKeyButton.new("", tip_txt, true, eff_t2, Vector2(44, 34), false, label_txt)
+	kb_txt.corner_radius = 8
+	kb_txt.text = label_txt
+	kb_txt.pressed.connect(cb)
+	context_actions_box.add_child(kb_txt)
+	return kb_txt
 
 
 static func snap_acnh_8dir_yaw(deg_val: float) -> float:
@@ -798,9 +865,10 @@ func _rebuild_context_pill() -> void:
 	if context_pill == null or context_actions_box == null:
 		return
 	for c in context_actions_box.get_children():
+		context_actions_box.remove_child(c)
 		c.queue_free()
 
-	if not is_open or is_topology_mode or is_terra_mode or inspected_kind.is_empty() or scene_loader == null:
+	if not is_open or grabbed_node != null or is_topology_mode or is_terra_mode or inspected_kind.is_empty() or scene_loader == null:
 		context_pill.visible = false
 		if context_leader != null:
 			context_leader.active = false
@@ -814,13 +882,13 @@ func _rebuild_context_pill() -> void:
 		if rec.is_empty() or not is_instance_valid(rec.get("node", null)):
 			clear_inspected_target()
 			return
-		var inst: Node3D = rec["node"]
 		var d: Dictionary = rec["data"]
+		var auth_rot_y: float = float(d.get("rot_y", 0.0))
 		var bid: String = String(d.get("id", ""))
 		var b_meta: Dictionary = catalog.get_block(bid)
 		var short_lbl: String = _shorten_card_title(String(b_meta.get("label", bid)), 10)
 		var is_wall_only: bool = _is_wall_only_block(bid)
-		var dir_tag: String = ("仅墙挂·%s" % format_wall_face_zh(String(d.get("attached_face", "")), inst.rotation_degrees.y)) if is_wall_only else format_acnh_8dir_badge(inst.rotation_degrees.y)
+		var dir_tag: String = ("仅墙挂·%s" % format_wall_face_zh(String(d.get("attached_face", "")), auth_rot_y)) if is_wall_only else format_acnh_8dir_badge(auth_rot_y)
 		context_title_lbl.text = short_lbl
 		context_badge_lbl.text = dir_tag
 
@@ -830,15 +898,17 @@ func _rebuild_context_pill() -> void:
 				var r_now: Dictionary = scene_loader.find_record_by_uid(cap_uid)
 				if not r_now.is_empty() and is_instance_valid(r_now["node"]):
 					var n_now: Node3D = r_now["node"]
+					var d_now: Dictionary = r_now["data"]
 					var stp_deg := 90.0 if Input.is_key_pressed(KEY_SHIFT) else 45.0
-					execute_nondestructive_transform(cap_uid, n_now.position, step_acnh_8dir_yaw(n_now.rotation_degrees.y, 1.0, stp_deg), n_now.scale.x < 0.0, true)
+					execute_nondestructive_transform(cap_uid, n_now.position, step_acnh_8dir_yaw(float(d_now.get("rot_y", 0.0)), 1.0, stp_deg), bool(d_now.get("mirror_x", false)), true)
 					_rebuild_context_pill()
 			, "rotate_45")
 			var hidden_r90 := _add_pill_btn("↻90°", "旋转 90°", false, func() -> void:
 				var r_now: Dictionary = scene_loader.find_record_by_uid(cap_uid)
 				if not r_now.is_empty() and is_instance_valid(r_now["node"]):
 					var n_now: Node3D = r_now["node"]
-					execute_nondestructive_transform(cap_uid, n_now.position, step_acnh_8dir_yaw(n_now.rotation_degrees.y, 1.0, 90.0), n_now.scale.x < 0.0, true)
+					var d_now: Dictionary = r_now["data"]
+					execute_nondestructive_transform(cap_uid, n_now.position, step_acnh_8dir_yaw(float(d_now.get("rot_y", 0.0)), 1.0, 90.0), bool(d_now.get("mirror_x", false)), true)
 					_rebuild_context_pill()
 			, "rotate_90")
 			hidden_r90.visible = false
@@ -846,7 +916,8 @@ func _rebuild_context_pill() -> void:
 			var r_now: Dictionary = scene_loader.find_record_by_uid(cap_uid)
 			if not r_now.is_empty() and is_instance_valid(r_now["node"]):
 				var n_now: Node3D = r_now["node"]
-				execute_nondestructive_transform(cap_uid, n_now.position, n_now.rotation_degrees.y, not (n_now.scale.x < 0.0), true)
+				var d_now: Dictionary = r_now["data"]
+				execute_nondestructive_transform(cap_uid, n_now.position, float(d_now.get("rot_y", 0.0)), not bool(d_now.get("mirror_x", false)), true)
 				_rebuild_context_pill()
 		, "mirror")
 		_add_pill_btn("◈换色", "切换配色", false, func() -> void:
@@ -879,7 +950,14 @@ func _rebuild_context_pill() -> void:
 							cand_p = base_p - wall_tangent * 0.75
 					src_d["pos"] = [snappedf(cand_p.x, 0.01), snappedf(cand_p.y, 0.01), snappedf(cand_p.z, 0.01)]
 				else:
-					src_d["pos"] = [float(p_arr[0]) + 0.50, float(p_arr[1]), float(p_arr[2]) + 0.25]
+					var was_surf: bool = not ((r_now["data"] as Dictionary).get("surface_binding", {}) as Dictionary).is_empty()
+					var cand_y: float = 0.0 if was_surf else float(p_arr[1])
+					var cand_f := Vector3(float(p_arr[0]) + 0.50, cand_y, float(p_arr[2]) + 0.25)
+					if scene_loader.is_indoor_scene and not scene_loader.contains_floor_point(cand_f):
+						cand_f = Vector3(float(p_arr[0]) - 0.50, cand_y, float(p_arr[2]) - 0.25)
+						if not scene_loader.contains_floor_point(cand_f):
+							cand_f = Vector3(clampf(float(p_arr[0]), -3.0, 3.0), cand_y, clampf(float(p_arr[2]), -2.0, 2.0))
+					src_d["pos"] = [snappedf(cand_f.x, 0.01), snappedf(cand_f.y, 0.01), snappedf(cand_f.z, 0.01)]
 				var cloned: Node3D = scene_loader.spawn_block_from_entry(src_d, true)
 				if cloned != null and cloned.has_meta("record_ref"):
 					var crd: Dictionary = (cloned.get_meta("record_ref") as Dictionary)["data"]
@@ -889,7 +967,18 @@ func _rebuild_context_pill() -> void:
 		, "copy")
 
 		var cap_acts: Array = (rec.get("capabilities", {}) as Dictionary).get("actions", [])
-		if not cap_acts.is_empty() and scene_loader.capability_bus != null:
+		var has_stateful_mutate: bool = false
+		for act_v in cap_acts:
+			if act_v is Dictionary and not ((act_v as Dictionary).get("mutates", {}) as Dictionary).is_empty():
+				has_stateful_mutate = true
+				break
+		var has_outgoing_interact_link: bool = false
+		if scene_loader.capability_bus != null:
+			for lnk in scene_loader.capability_bus.asset_links:
+				if String(lnk.get("source_uid", "")) == cap_uid and String(lnk.get("when_signal", "on_interacted")) == "on_interacted":
+					has_outgoing_interact_link = true
+					break
+		if ((has_stateful_mutate and not cap_acts.is_empty()) or has_outgoing_interact_link) and scene_loader.capability_bus != null:
 			_add_pill_btn("⚡触发", "互动开关", true, func() -> void:
 				scene_loader.capability_bus.interact_with_asset_uid(scene_loader, cap_uid)
 				_rebuild_context_pill()
@@ -1075,6 +1164,25 @@ func _compute_inspected_world_anchor() -> Array:
 	return [false, Vector3.ZERO]
 
 
+func _compute_inspected_floor_quad() -> PackedVector2Array:
+	var quad := PackedVector2Array()
+	if inspected_kind == "asset" and scene_loader != null and catalog != null:
+		var rec: Dictionary = scene_loader.find_record_by_uid(inspected_id)
+		if not rec.is_empty() and is_instance_valid(rec.get("node", null)):
+			var inst: Node3D = rec["node"]
+			var bid: String = String((rec["data"] as Dictionary).get("id", ""))
+			var sz: Vector3 = catalog.get_block_size_vec(bid) if catalog.has_block(bid) else Vector3(1.0, 1.0, 1.0)
+			var hx := maxf(0.28, sz.x * 0.5 + 0.08)
+			var hz := maxf(0.28, sz.z * 0.5 + 0.08)
+			var xf := inst.global_transform
+			var y_pad := 0.03
+			quad.append(_world_to_screen(xf * Vector3(-hx, y_pad, -hz)))
+			quad.append(_world_to_screen(xf * Vector3(hx, y_pad, -hz)))
+			quad.append(_world_to_screen(xf * Vector3(hx, y_pad, hz)))
+			quad.append(_world_to_screen(xf * Vector3(-hx, y_pad, hz)))
+	return quad
+
+
 func _compute_inspected_screen_bounds(fallback_sp: Vector2) -> Rect2:
 	if inspected_kind == "asset" and scene_loader != null and catalog != null:
 		var rec: Dictionary = scene_loader.find_record_by_uid(inspected_id)
@@ -1129,10 +1237,13 @@ func _update_context_pill_screen_position() -> void:
 	var max_y_p: float = maxf(68.0, win_sz.y - bot_h - pill_sz.y - 10.0)
 
 	var char_rects: Array[Rect2] = []
+	var char_body_rects: Array[Rect2] = []
 	if scene_loader != null:
 		for act in scene_loader.resident_actors:
 			if is_instance_valid(act):
 				var csp: Vector2 = _world_to_screen(act.global_position + Vector3(0.0, 1.35, 0.0))
+				var b_r := Rect2(csp - Vector2(30.0, 46.0), Vector2(60.0, 92.0))
+				char_body_rects.append(b_r)
 				char_rects.append(Rect2(csp - Vector2(36.0, 48.0), Vector2(72.0, 96.0)))
 				if not act.active_bubble_info.is_empty():
 					char_rects.append(Rect2(csp - Vector2(96.0, 108.0), Vector2(192.0, 56.0)))
@@ -1158,10 +1269,19 @@ func _update_context_pill_screen_position() -> void:
 		if p_rect.intersects(padded_obj):
 			var io: Rect2 = p_rect.intersection(padded_obj)
 			pen += 2400.0 + io.size.x * io.size.y * 0.85
+		var cand_center := Vector2(cx_p, cy_p) + pill_sz * 0.5
+		var cand_t := Vector2(
+			clampf(cand_center.x, obj_rect.position.x + 6.0, obj_rect.end.x - 6.0),
+			clampf(cand_center.y, obj_rect.position.y + 6.0, obj_rect.end.y - 6.0)
+		)
+		var line_box := Rect2(cand_t, Vector2.ZERO).expand(cand_center).grow(4.0)
 		for cr in char_rects:
 			if p_rect.intersects(cr):
 				var inter: Rect2 = p_rect.intersection(cr)
 				pen += 1100.0 + inter.size.x * inter.size.y * 0.35
+		for cbr in char_body_rects:
+			if line_box.intersects(cbr):
+				pen += 850.0
 		if pen < best_penalty:
 			best_penalty = pen
 			best_pos = Vector2(cx_p, cy_p)
@@ -1175,6 +1295,10 @@ func _update_context_pill_screen_position() -> void:
 	)
 
 	if context_leader != null:
+		var fq := _compute_inspected_floor_quad()
+		context_leader.has_floor_quad = (fq.size() == 4)
+		context_leader.floor_quad = fq
+		context_leader.occluder_rects = char_body_rects
 		context_leader.active = true
 		context_leader.target_pt = target_sp
 		var attach_x: float = clampf(target_sp.x, context_pill.position.x + 14.0, context_pill.position.x + pill_sz.x - 14.0)
@@ -1590,7 +1714,7 @@ func _build_ui() -> void:
 	btn_solar_next.visible = false
 	row1.add_child(btn_solar_next)
 
-	var btn_tp := UI.PocketKeyButton.new("terminal", "机关连线", true, "normal", Vector2(36, 36), true)
+	var btn_tp := UI.PocketKeyButton.new("link_gear", "机关连线", true, "normal", Vector2(36, 36), true)
 	btn_tp.text = "[~]连线"
 	btn_tp.pressed.connect(func() -> void: set_topology_mode(not is_topology_mode))
 	btn_topology = btn_tp
@@ -1726,6 +1850,9 @@ func _build_ui() -> void:
 	cat_tabs_box.add_theme_constant_override("separation", 4)
 	header_row.add_child(cat_tabs_box)
 
+	active_cat_badge_lbl = _make_label("", "#CFC7B4", 12)
+	header_row.add_child(active_cat_badge_lbl)
+
 	var h_spacer := Control.new()
 	h_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header_row.add_child(h_spacer)
@@ -1739,7 +1866,7 @@ func _build_ui() -> void:
 	search_input.add_theme_font_size_override("font_size", 12)
 	search_input.add_theme_color_override("font_color", UI.COL_DARK_TEXT)
 	search_input.add_theme_color_override("font_placeholder_color", UI.COL_DARK_DIM)
-	var le_sb: StyleBoxFlat = _make_panel_style("#202420", "#3A413A", 8, 3, 8)
+	var le_sb: StyleBoxFlat = _make_panel_style("#282A25", "#3E453E", 8, 3, 8)
 	var le_focus: StyleBoxFlat = _make_panel_style("#242924", "#94D6A4", 8, 3, 8)
 	search_input.add_theme_stylebox_override("normal", le_sb)
 	search_input.add_theme_stylebox_override("focus", le_focus)
@@ -1747,6 +1874,7 @@ func _build_ui() -> void:
 		drawer_search_query = new_txt.strip_edges()
 		if btn_clear_search != null:
 			btn_clear_search.visible = not drawer_search_query.is_empty()
+		_refresh_category_tab_tones()
 		_rebuild_drawer_items()
 	)
 	header_row.add_child(search_input)
@@ -1831,12 +1959,28 @@ func _build_ui() -> void:
 	add_child(toast_label)
 
 
+func _refresh_category_tab_tones() -> void:
+	if is_terra_mode or is_topology_mode or cat_tabs_box == null or catalog == null:
+		return
+	var children := cat_tabs_box.get_children()
+	if children.size() != catalog.categories.size():
+		return
+	for i in range(children.size()):
+		if children[i] is UI.PocketKeyButton:
+			var cid := String((catalog.categories[i] as Dictionary).get("id", ""))
+			var on := (not is_grab_mode) and drawer_search_query.is_empty() and (i == active_cat_idx)
+			var kb := children[i] as UI.PocketKeyButton
+			kb.tone = ("teal" if cid == "wall_mount" else "mint") if on else "normal"
+			kb.queue_redraw()
+
+
 func set_drawer_search_filter(query: String) -> void:
 	drawer_search_query = query.strip_edges()
 	if search_input != null and search_input.text != drawer_search_query:
 		search_input.text = drawer_search_query
 	if btn_clear_search != null:
 		btn_clear_search.visible = not drawer_search_query.is_empty()
+	_refresh_category_tab_tones()
 	_rebuild_drawer_items()
 
 
@@ -2146,6 +2290,9 @@ func _rebuild_mode_drawer() -> void:
 		btn_clear_search.visible = (not is_topology_mode) and (not is_terra_mode) and (not drawer_search_query.is_empty())
 
 	if is_topology_mode:
+		if active_cat_badge_lbl != null:
+			var l_cnt: int = scene_loader.capability_bus.asset_links.size() if (scene_loader != null and scene_loader.capability_bus != null) else 0
+			active_cat_badge_lbl.text = "  机关连线 · %d" % l_cnt
 		for c in cat_tabs_box.get_children():
 			c.queue_free()
 
@@ -2224,6 +2371,8 @@ func _rebuild_mode_drawer() -> void:
 		for c in drawer_items_box.get_children():
 			c.queue_free()
 
+		if active_cat_badge_lbl != null:
+			active_cat_badge_lbl.text = "  墙地装修" if (scene_loader != null and scene_loader.is_indoor_scene) else "  地形改造"
 		if scene_loader != null and scene_loader.is_indoor_scene:
 			var mode_defs: Array[Dictionary] = [
 				{"id": "finishes", "icon": "sliders", "label": "整屋配色"},
@@ -2389,9 +2538,9 @@ func _rebuild_drawer_items() -> void:
 	# A. 组合预制印章分类 (或全局搜索命中预制件)
 	if target_cat_id == "ugc_prefab" or is_global_search:
 		if target_cat_id == "ugc_prefab" and not is_global_search:
-			is_prefab_stamp_mode = true
 			if is_paint_panel_open:
 				toggle_paint_studio(0)
+			is_prefab_stamp_mode = true
 		var first_pf: String = ""
 		if catalog.prefab_mgr != null:
 			for pid in catalog.prefab_mgr.prefab_order:
@@ -2418,6 +2567,8 @@ func _rebuild_drawer_items() -> void:
 				drawer_items_box.add_child(pf_card)
 
 		if target_cat_id == "ugc_prefab" and not is_global_search:
+			if active_cat_badge_lbl != null:
+				active_cat_badge_lbl.text = "  组合印章 · %d" % drawer_items_box.get_child_count()
 			if not first_pf.is_empty() and (active_prefab_id.is_empty() or not catalog.prefab_mgr.has_prefab(active_prefab_id)):
 				_select_prefab(first_pf)
 			else:
@@ -2426,6 +2577,7 @@ func _rebuild_drawer_items() -> void:
 			return
 
 	# B. 单件 3D 积木与程序化 UGC 蓝图缩略图卡片
+	var was_stamp_mode: bool = is_prefab_stamp_mode
 	if not is_global_search:
 		is_prefab_stamp_mode = false
 	var sorted_ids: Array = catalog.blocks.keys()
@@ -2474,13 +2626,26 @@ func _rebuild_drawer_items() -> void:
 		)
 		drawer_items_box.add_child(card_b)
 
+	if active_cat_badge_lbl != null:
+		if is_global_search:
+			active_cat_badge_lbl.text = "  搜索 · %d" % drawer_items_box.get_child_count()
+		else:
+			var cur_cat_d: Dictionary = catalog.categories[active_cat_idx]
+			var cur_tip: String = UI.category_short_tip(target_cat_id, String(cur_cat_d.get("label", "")))
+			active_cat_badge_lbl.text = "  %s · %d" % [cur_tip, drawer_items_box.get_child_count()]
+
 	if is_global_search and drawer_items_box.get_child_count() == 0:
 		drawer_items_box.add_child(_make_label("  无匹配家具", "#A8A090", 12))
 	elif not is_global_search and not first_in_cat.is_empty() and not _block_belongs_to_drawer_tab(active_block_id, target_cat_id):
 		_select_block(first_in_cat)
+	elif not is_global_search and was_stamp_mode:
+		_refresh_ghost_mesh()
+		_refresh_status_text()
 
 
 func _select_prefab(pid: String) -> void:
+	if is_paint_panel_open:
+		toggle_paint_studio(0)
 	is_prefab_stamp_mode = true
 	active_prefab_id = pid
 	active_rot_y = 0.0
@@ -2572,6 +2737,11 @@ func _refresh_status_text() -> void:
 	_sync_mode_buttons()
 	_style_button(btn_paint_toggle, is_paint_panel_open, true)
 
+	var valid_mq_nodes: Array[Node3D] = []
+	for mn in marquee_selected_nodes:
+		if is_instance_valid(mn):
+			valid_mq_nodes.append(mn)
+	marquee_selected_nodes = valid_mq_nodes
 	var mq_cnt: int = marquee_selected_nodes.size() + marquee_selected_bldgs.size()
 	if btn_save_prefab != null:
 		btn_save_prefab.visible = mq_cnt > 0

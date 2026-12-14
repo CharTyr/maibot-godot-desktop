@@ -17,6 +17,7 @@ var world_topology: ValleyWorldTopology
 var passage_hint: Label
 var scene_loader: ValleySceneLoader
 var workbench: SummerhouseWorkbench
+var pocket_hud: ValleyPocketHud
 var weather_system: ValleyWeatherSystem
 var nav_graph: ValleyNavGraph3D
 var nature
@@ -148,6 +149,17 @@ func _ready() -> void:
 	passage_hint.visible = false
 	passage_hint.modulate = Color.WHITE
 	add_child(passage_hint)
+
+	pocket_hud = ValleyPocketHud.new()
+	pocket_hud.name = "ValleyPocketHud"
+	add_child(pocket_hud)
+	move_child(workbench, get_child_count() - 1)
+	pocket_hud.setup(self)
+	workbench.open_state_changed.connect(func(_open_now: bool) -> void:
+		if pocket_hud != null:
+			pocket_hud.sync_all_state()
+	)
+
 	var u_args := OS.get_cmdline_user_args()
 	_start_world(u_args)
 	if "--verify-pipeline" in u_args:
@@ -463,6 +475,8 @@ func _post_scene_loaded_sync() -> void:
 		rpc_daemon._rebind_resident_signals()
 
 	if workbench != null:
+		if scene_loader.current_scene_path.begins_with("guest://") and workbench.is_open:
+			workbench.set_workbench_open(false)
 		workbench.clear_history()
 		workbench.clear_inspected_target()
 		workbench.refresh_scene_buttons(current_scene_idx)
@@ -483,6 +497,8 @@ func _post_scene_loaded_sync() -> void:
 	_apply_camera_yaw_immediately(0.0)
 	if workbench != null and workbench.is_open:
 		workbench._refresh_status_text()
+	if pocket_hud != null:
+		pocket_hud.sync_all_state()
 
 
 func _start_world(args: PackedStringArray) -> void:
@@ -660,18 +676,13 @@ func _on_workbench_peek_step(dir_step: int, fine: bool = false) -> void:
 			-limit_deg,
 			limit_deg
 		)
-	if workbench != null and workbench.is_open:
-		var lbl: String = "0° 动森正视基准" if absf(cam_latched_yaw_offset_deg) < 0.5 else ("%+.0f° 左右微转视角" % cam_latched_yaw_offset_deg)
-		workbench._show_toast("视角定格 -> " + lbl)
 
 
 func _on_workbench_adjust_solar_hour(delta_h: float) -> void:
 	if absf(delta_h) > 100.0:
 		_apply_time_of_day(time_preset + 1)
 	else:
-		var info: Dictionary = set_solar_hour(solar_hour + delta_h)
-		if workbench != null and workbench.is_open:
-			workbench._show_toast("太阳轨迹 -> %s (室内3D窗影与丁达尔光束已实时重投射)" % String(info.get("label", "")))
+		set_solar_hour(solar_hour + delta_h)
 
 
 func _sync_weather_and_lighting() -> void:
@@ -838,6 +849,8 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 		workbench.update_solar_badge(solar_hour, phase_zh)
 		if workbench.is_open:
 			workbench._refresh_status_text()
+	if pocket_hud != null:
+		pocket_hud.sync_top_bar()
 
 	return {
 		"ok": true,
@@ -1153,10 +1166,16 @@ func _show_passage_hint(pos: Vector2) -> void:
 	passage_hint.hide()
 	if not scene_loader.is_indoor_scene or workbench.is_open or is_mouse_peeking:
 		return
+	if pocket_hud != null and (not pocket_hud.active_modal.is_empty() or pocket_hud.is_camera_mode):
+		return
 	var portal := _portal_hit(pos)
 	if portal.is_empty():
 		return
-	passage_hint.text = world_topology.get_friendly_title(portal.destination)
+	var raw_t := world_topology.get_friendly_title(portal.destination)
+	if " · " in raw_t:
+		var pts := raw_t.split(" · ", false)
+		raw_t = pts[pts.size() - 1]
+	passage_hint.text = raw_t
 	passage_hint.reset_size()
 	passage_hint.position = (pos + Vector2(14, 16)).min(get_viewport_rect().size - passage_hint.size - Vector2(8, 8))
 	passage_hint.show()
@@ -1166,20 +1185,42 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		var kev: InputEventKey = event as InputEventKey
 		if kev.keycode == KEY_TAB and not kev.alt_pressed and not kev.ctrl_pressed and not kev.meta_pressed:
+			if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://") and (workbench == null or not workbench.is_open):
+				get_viewport().set_input_as_handled()
+				return
 			if workbench != null:
+				if pocket_hud != null and pocket_hud.is_camera_mode:
+					pocket_hud.set_camera_mode(false)
 				is_mouse_peeking = false
 				cam_drag_yaw_offset_deg = 0.0
 				workbench.set_workbench_open(not workbench.is_open)
 				get_viewport().set_input_as_handled()
 				return
-		if kev.keycode == KEY_ESCAPE and workbench != null and workbench.is_open:
-			if workbench.search_input != null and workbench.search_input.has_focus():
-				workbench.search_input.release_focus()
+		if kev.keycode == KEY_ESCAPE:
+			if workbench != null and workbench.is_open:
+				if workbench.search_input != null and workbench.search_input.has_focus():
+					workbench.search_input.release_focus()
+					get_viewport().set_input_as_handled()
+					return
+			elif pocket_hud != null and pocket_hud.handle_escape_shortcut():
 				get_viewport().set_input_as_handled()
 				return
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if pocket_hud != null and not pocket_hud.active_modal.is_empty():
+		return
+
+	if pocket_hud != null and pocket_hud.is_camera_mode:
+		if event is InputEventKey and event.pressed and not event.echo:
+			var cam_k := (event as InputEventKey).keycode
+			if cam_k in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER]:
+				pocket_hud._capture_polaroid_photo()
+				return
+			elif cam_k == KEY_T:
+				_apply_time_of_day(time_preset + 1)
+				return
+
 	if event is InputEventMouseMotion:
 		var mm_breeze: InputEventMouseMotion = event as InputEventMouseMotion
 		_update_mouse_meadow_breeze(mm_breeze.position)
@@ -1307,7 +1348,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if workbench.handle_workbench_input(event):
 			return
 
-	if not workbench.is_open and event is InputEventMouseButton and event.pressed:
+	if not workbench.is_open and (pocket_hud == null or not pocket_hud.is_camera_mode) and event is InputEventMouseButton and event.pressed:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			var hit_res: ValleyResidentActor = _raycast_resident(mb.position)
@@ -1315,20 +1356,21 @@ func _unhandled_input(event: InputEvent) -> void:
 				if autonomy_director != null:
 					autonomy_director.notify_external_override(hit_res.char_id, 18.0)
 				scene_loader.interact_with_resident(hit_res, false)
+				if pocket_hud != null:
+					pocket_hud.on_resident_clicked_in_world(hit_res)
 				return
 			var portal := _portal_hit(mb.position)
 			if not portal.is_empty():
 				var inside := scene_loader.is_indoor_scene
 				if load_scene_by_path(portal.destination, false, portal.uid) and inside and scene_loader.is_indoor_scene:
-					nature.notice.text = world_topology.get_friendly_title(portal.destination)
-					nature.remaining = 1.6
 					var shade := ColorRect.new()
-					shade.color = Color(0.08, 0.05, 0.04, 0.9)
+					shade.color = ValleyPocketUiTheme.COL_INK_DEEP
+					shade.modulate.a = 0.88
 					shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
 					add_child(shade)
 					shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-					var tween := shade.create_tween()
-					tween.tween_property(shade, "modulate:a", 0.0, 0.22)
+					var tween := shade.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+					tween.tween_property(shade, "modulate:a", 0.0, 0.19)
 					tween.tween_callback(shade.queue_free)
 				return
 			var fn_uid: String = _raycast_functional_asset(mb.position)
@@ -2448,4 +2490,3 @@ func _cycle_outdoor_weather() -> void:
 	_sync_weather_and_lighting()
 	if workbench != null and workbench.is_open:
 		workbench._refresh_status_text()
-		workbench._show_toast("已切换实时动态天气 -> " + ValleyWeatherSystem.get_weather_label(scene_loader.scene_weather))

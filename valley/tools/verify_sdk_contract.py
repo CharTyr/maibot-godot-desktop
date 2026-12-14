@@ -2,9 +2,9 @@
 """Mai Valley v3 · Phase 1 ACP SDK Parameter Contract & Live Behavior Verification Suite.
 
 Verifies:
-  1. Static/wire-payload contract for all 61 RPC methods in MaiValleyClient:
-     - Exact 61 method names preserved in MaiValleyClient.ALL_METHODS.
-     - 1-to-1 typed wrapper coverage for all 61 RPC methods.
+  1. Static/wire-payload contract for all 64 RPC methods in MaiValleyClient:
+     - Exact 64 method names preserved in MaiValleyClient.ALL_METHODS.
+     - 1-to-1 typed wrapper coverage for all 64 RPC methods.
      - Corrected parameter schemas for world_query_spatial, home_export_bundle,
        world_emit_custom_event, asset_invoke_action (with optional request_id),
        resident_navigate_to (target_pos), world_get_snapshot (include_assets),
@@ -52,7 +52,7 @@ sys.path.insert(0, str(ROOT / "tools"))
 from mai_valley_acp_sdk import MaiValleyClient, MaiValleyRpcError  # noqa: E402
 
 
-EXPECTED_61_METHODS: Tuple[str, ...] = (
+EXPECTED_64_METHODS: Tuple[str, ...] = (
     "rpc.ping",
     "rpc.describe",
     "events.subscribe",
@@ -61,6 +61,9 @@ EXPECTED_61_METHODS: Tuple[str, ...] = (
     "perf.get_metrics",
     "home.export_bundle",
     "home.visit_bundle",
+    "cas.has_blobs",
+    "cas.put_blobs",
+    "cas.stats",
     "nav.get_stats",
     "nav.rebake",
     "nav.find_path",
@@ -157,9 +160,9 @@ def _xz_dist(a: List[float], b: List[float]) -> float:
 
 
 def verify_offline_wire_contract() -> None:
-    assert len(MaiValleyClient.ALL_METHODS) == 61, f"Expected 61 methods, got {len(MaiValleyClient.ALL_METHODS)}"
-    assert MaiValleyClient.ALL_METHODS == EXPECTED_61_METHODS, (
-        f"ALL_METHODS changed: {set(MaiValleyClient.ALL_METHODS) ^ set(EXPECTED_61_METHODS)}"
+    assert len(MaiValleyClient.ALL_METHODS) == 64, f"Expected 64 methods, got {len(MaiValleyClient.ALL_METHODS)}"
+    assert MaiValleyClient.ALL_METHODS == EXPECTED_64_METHODS, (
+        f"ALL_METHODS changed: {set(MaiValleyClient.ALL_METHODS) ^ set(EXPECTED_64_METHODS)}"
     )
 
     for method in MaiValleyClient.ALL_METHODS:
@@ -343,7 +346,7 @@ def verify_live_godot_contract() -> None:
 
                 desc = mv.describe()
                 methods = desc.get("methods", [])
-                assert len(methods) == 61 and set(methods) == set(MaiValleyClient.ALL_METHODS), (
+                assert len(methods) == 64 and set(methods) == set(MaiValleyClient.ALL_METHODS), (
                     f"Method mismatch: {set(methods) ^ set(MaiValleyClient.ALL_METHODS)}"
                 )
 
@@ -426,7 +429,11 @@ def verify_live_godot_contract() -> None:
 
                 # 4. home_export_bundle (author_id/home_title, owner_name/title compat, summary_only, save_path)
                 bundle = mv.home_export_bundle(author_id="sdk_tester", home_title="SDK Contract Home")
-                assert bundle.get("schema") == "mai_valley_home_bundle_v1"
+                assert bundle.get("schema") == "mai_valley_home_bundle_v2"
+                v1_bundle = mv.home_export_bundle(author_id="sdk_v1", home_title="V1 Compat", version=1)
+                assert v1_bundle.get("schema") == "mai_valley_home_bundle_v1"
+                assert mv.cas_stats().get("ok") is True
+                assert mv.cas_has_blobs([]).get("missing_count") == 0
                 assert bundle.get("owner") == {"author_id": "sdk_tester", "home_title": "SDK Contract Home"}, (
                     f"home_export_bundle owner mismatch: {bundle.get('owner')}"
                 )
@@ -602,7 +609,7 @@ def verify_live_godot_contract() -> None:
 
 def main() -> int:
     verify_offline_wire_contract()
-    print("SDK_OFFLINE_WIRE_CONTRACT_PASS methods=61")
+    print("SDK_OFFLINE_WIRE_CONTRACT_PASS methods=64")
     verify_live_godot_contract()
     print("SDK_CONTRACT_ALL_PASSED")
     return 0

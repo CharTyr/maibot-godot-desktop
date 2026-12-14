@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Mai Valley v3 · r32 Phase 1 Live ACP JSON-RPC 2.0 Verification Suite (61 methods).
+"""Mai Valley v3 · r32 Phase 1 Live ACP JSON-RPC 2.0 Verification Suite (64 methods).
 Verifies:
-  1. 61-method RPC discovery & MaiValleyClient SDK parity.
+  1. 64-method RPC discovery & MaiValleyClient SDK parity.
   2. resident.list_catalog (4 official v2 single-track characters, strict_height_px == 46).
   3. resident.validate_pack (rejects 48px wrong height & #000000 pure black; accepts valid 46px pack).
   4. resident.register_custom + resident.spawn + resident.equip_prop + resident.navigate_to
@@ -143,7 +143,7 @@ def run_suite() -> None:
 
                 desc = mv.describe()
                 methods = desc.get("methods", [])
-                assert len(methods) == 61, f"Expected 61 RPC methods, got {len(methods)}"
+                assert len(methods) == 64, f"Expected 64 RPC methods, got {len(methods)}"
                 assert set(MaiValleyClient.ALL_METHODS) == set(methods), (
                     f"SDK mismatch: {set(MaiValleyClient.ALL_METHODS) ^ set(methods)}"
                 )
@@ -244,7 +244,10 @@ def run_suite() -> None:
                 assert herb_after_nav.get("equipped_prop") == "umbrella", f"Lost prop after nav: {herb_after_nav}"
 
                 # 5A. Export portable home bundle via fixed SDK wrapper & verify roundtrip visit
-                exported = mv.home_export_bundle(author_id="rpc_agent", home_title="OC串门测试")
+                exported_v2 = mv.home_export_bundle(author_id="rpc_agent", home_title="OC串门测试")
+                assert exported_v2.get("schema") == "mai_valley_home_bundle_v2", f"Bad v2 schema: {exported_v2.keys()}"
+                assert len(exported_v2.get("resident_manifest", {})) >= 1, "Expected CAS resident_manifest in v2"
+                exported = mv.home_export_bundle(author_id="rpc_agent", home_title="OC串门测试", version=1)
                 assert exported.get("schema") == "mai_valley_home_bundle_v1", f"Bad schema: {exported.keys()}"
                 assert exported.get("owner") == {
                     "author_id": "rpc_agent",

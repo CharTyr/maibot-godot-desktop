@@ -262,7 +262,7 @@ def run_acp_sdk_e2e() -> None:
             assert r_res.get("ok") is True, f"editor.redo failed: {r_res}"
 
             pkg = client.home_export_bundle(owner_name="MaiBot", title="r23 E2E Check")
-            assert pkg.get("schema") == "mai_valley_home_bundle_v1", f"home.export_bundle failed: {pkg}"
+            assert pkg.get("schema") in ("mai_valley_home_bundle_v1", "mai_valley_home_bundle_v2"), f"home.export_bundle failed: {pkg}"
             engine_tag = pkg.get("engine", "")
             assert "Mai Valley v3" in engine_tag, f"Expected r23 engine tag, got: {engine_tag}"
 

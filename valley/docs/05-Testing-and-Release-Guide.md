@@ -52,6 +52,7 @@ python3 tools/verify_sdk_contract.py
 | `tools/stairs_check.gd` | `--headless` / `forward_plus` | 验收场景 `10` L 翼商会楼二层外梯多测点往返寻路与平台落点 |
 | `tools/room_finishes_check.gd` | `--headless` | 验证模板与种子、材质参数、分区优先级、工作台下拉选项、撤销重做、换房与还原 |
 | `tools/curtain_check.gd` | `--headless` | 验证鼠标开合、独立窗光、换房恢复、程序化窗宽度和无帘变体 |
+| `tools/home_bundle_v2_check.gd` | `forward_plus` | 验收 HomeBundle v2 CAS 指纹防投毒与 0 字节切房命中、`PaletteMeshBlob` (`mvpm_v1`) 量化网格审计与 `MultiMesh` 合批、同名资产零冲突、内置写保护、0ms 代理保茶杯分帧热替换及全屋 64 灯防炸房预算（`21/21 PASS`） |
 | `tools/workbench_wall_exit_check.gd` | `--headless` | 验证墙挂窗饰独立分区、仅限贴墙与免手动旋转、沿墙克隆、RPC `rotatable` 元数据，以及 `Tab`/`Esc`/顶栏「退出」关闭建造模式 |
 | `tools/interior_plan_check.gd` | `--headless` | 检查 10 栋建筑、31 个空间的布局生成、逐门点击、上下楼、座位寻路与编辑隔离 |
 | `tools/nature_check.gd` & `tools/landscape_check.gd` | `--headless` | 验收动态水体/瀑布、花瓣/树冠生态栖息地、门廊夜灯注册及地形网格序列化 |
@@ -61,7 +62,7 @@ python3 tools/verify_sdk_contract.py
 ## 3. 外部 Python TCP JSON-RPC 2.0 端到端套件（`tools/`）
 
 ```bash
-# 验证 61 项 ACP JSON-RPC 2.0 方法、自定义 OC 校验/注册/投放/替换与串门包往返
+# 验证 64 项 ACP JSON-RPC 2.0 方法、自定义 OC 校验/注册/投放/替换与串门包往返
 python3 tools/verify_r32_phase1_suite.py
 
 # 验证多层台面吸附、二层外梯寻路与 SDK / 裸 RPC 参数边界一致性

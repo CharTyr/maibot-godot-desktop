@@ -375,8 +375,13 @@ func _run() -> void:
 	# =========================================================================
 	# 7. 跨玩家串门包内嵌角色导出 -> 内存隔离热挂载 -> 未知角色代理合成 -> 返回本地零污染
 	# =========================================================================
-	var bundle: Dictionary = ValleyHomePackage.export_portable_home_bundle(
+	var bundle_v2_probe: Dictionary = ValleyHomePackage.export_portable_home_bundle(
 		game.scene_loader, cat, {"author_id": "tester_cha", "home_title": "星野邮差的山谷"}
+	)
+	_expect(String(bundle_v2_probe.get("schema", "")) == ValleyHomePackage.SCHEMA_ID_V2 and (bundle_v2_probe.get("resident_manifest", {}) as Dictionary).size() >= 1,
+		"default export_portable_home_bundle produces HomeBundle v2 CAS resident_manifest")
+	var bundle: Dictionary = ValleyHomePackage.export_portable_home_bundle(
+		game.scene_loader, cat, {"author_id": "tester_cha", "home_title": "星野邮差的山谷"}, 1
 	)
 	var emb_res: Dictionary = bundle.get("embedded_residents", {})
 	_expect(emb_res.has("ugc_tier1_asym") and int(bundle["stats"].get("embedded_resident_count", 0)) >= 1,
@@ -511,7 +516,7 @@ func _run() -> void:
 	marina_08._rebuild_stand_mesh_for(marina_08.tex_front)
 	_expect(qm_36 != qm_34 and marina_08._stand_mesh == qm_36, "QuadMesh cache reuses mesh instances across directional width switches")
 
-	var exported_08: Dictionary = ValleyHomePackage.export_portable_home_bundle(game.scene_loader, cat, {})
+	var exported_08: Dictionary = ValleyHomePackage.export_portable_home_bundle(game.scene_loader, cat, {}, 1)
 	var refs_08: Array = exported_08["scene"]["residents_ref"]
 	var marina_ghost_cnt := 0
 	var keeper_cnt := 0

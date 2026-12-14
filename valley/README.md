@@ -11,7 +11,7 @@
 | **色彩与轮廓契约** | `39×5` 阶梯色板 + `#422A2D` `1px` 自适应暖墨描边 + Reinhard 柔肩夜光；全局严守 **`pure_black_px == 0`**（无 `#000000` 死黑像素） |
 | **角色与步态系统** | 单轨 `mai_valley_character_v2` 注册表；官方 4 居民配备 **6 向左右非对称 `46px` 立绘**（正面、背面、坐姿、`90°` 纯正侧、`45°` 3/4 微侧及眨眼帧）；支持 Tier 0/1/2 自定义 OC 与串门内嵌沙箱；位移驱动零滑步、窄桥礼让错身、停步全身转向对谈（不做眼球视线跟随） |
 | **建造与室内外系统** | 11 张内置场景；动森式 `45°` 八向摆放、多层台面级联吸附（`surface_binding`）、参数化多翼楼宇与外梯、室内无上限 `R8` 榫卯拼花地板分区、5 段墙面混刷、16 窗全向采光与 `2×2` Bayer 镂空透视、64 步 Undo/Redo |
-| **外部 Agent 协议** | 本地 TCP NDJSON **JSON-RPC 2.0**（默认端口 `19770`），共 **61 项 RPC 方法** + 实时事件流 + 零依赖 Python SDK（`tools/mai_valley_acp_sdk.py`） |
+| **外部 Agent 协议** | 本地 TCP NDJSON **JSON-RPC 2.0**（默认端口 `19770`），共 **64 项 RPC 方法** + 实时事件流 + 零依赖 Python SDK（`tools/mai_valley_acp_sdk.py`） |
 
 ## 快速启动
 
@@ -110,7 +110,7 @@ valley/
 1. **[01 · 引擎架构与 3D 完美像素渲染管线](docs/01-Architecture-and-Pixel-Pipeline.md)**：离屏 `442×278 -> 1320×828` `3×` 整数像素链路、顶点级子视口像素吸附、后仰立绘竖直三维深度重建、`1px` 墨线/晨雾/湿地涟漪/踏草回弹与百倍性能架构。
 2. **[02 · 角色视觉规范、六向步态与自定义 OC 接入手册](docs/02-Character-Spec-and-Motion.md)**：`mai_valley_character_v2` 单轨架构、官方四角色 `90°` 正侧 + `45°` 3/4 微侧非对称规范、10 项像素校验门禁、Tier 0/1/2 角色包制作指南、串门沙箱代理与步态/让路/对谈状态机。
 3. **[03 · SUMMERHOUSE 建造工作台、声明式 UGC 蓝图与 11 大场景手册](docs/03-Workbench-UGC-and-Scenes.md)**：11 张内置场景索引、八向摆放与多层台面级联绑定、参数化建筑与外梯、室内无上限地板分区与 16 窗采光、声明式 UGC 蓝图 v2。
-4. **[04 · MaiBot ACP Agent 接入与 61 项 JSON-RPC 2.0 协议手册](docs/04-ACP-Agent-RPC-Reference.md)**：TCP NDJSON 通信协议、自主微生活无感让权机制、实时事件订阅与全部 61 项 RPC 方法分类速查。
+4. **[04 · MaiBot ACP Agent 接入与 64 项 JSON-RPC 2.0 协议手册](docs/04-ACP-Agent-RPC-Reference.md)**：TCP NDJSON 通信协议、自主微生活无感让权机制、实时事件订阅与全部 64 项 RPC 方法分类速查。
 5. **[05 · 自动化验收体系、回归测试矩阵与发布规范](docs/05-Testing-and-Release-Guide.md)**：无头逻辑测试、Forward+ 像素级渲染回归、TCP E2E 联调套件与纯净源码归档标准。
 6. **[06 · 版本演进里程碑与历史记录索引](docs/06-Changelog-and-Milestones.md)**：从 `r4–r13` 地基至 `r32.0-p2` 的关键架构演进脉络及 `docs/history/` 索引。
 
@@ -118,6 +118,7 @@ valley/
 
 ```bash
 godot --headless --audio-driver Dummy --path godot -s tools/character_validator.gd
+godot --audio-driver Dummy --path godot --rendering-method forward_plus --fixed-fps 30 -s tools/home_bundle_v2_check.gd
 godot --audio-driver Dummy --path godot --rendering-method forward_plus --fixed-fps 30 -s tools/r32_phase2_check.gd
 godot --audio-driver Dummy --path godot --rendering-method forward_plus --fixed-fps 30 -s tools/r32_phase1_check.gd
 godot --headless --audio-driver Dummy --path godot --fixed-fps 30 -s tools/r31_2_check.gd

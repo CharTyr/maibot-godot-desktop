@@ -1,4 +1,4 @@
-# 04 · MaiBot ACP Agent 接入与 61 项 JSON-RPC 2.0 协议手册
+# 04 · MaiBot ACP Agent 接入与 64 项 JSON-RPC 2.0 协议手册
 
 **Mai Valley v3 (`r32.0-p2`)** 内置异步非阻塞 TCP 守护服务（`valley_agent_rpc_daemon.gd`），通过 **NDJSON（换行分隔 JSON-RPC 2.0）** 暴露完整的世界感知、三维寻路、居民行为编排、自定义 OC 热挂载、室内外建造与自然气候控制能力，使外部 **MaiBot** 或任意 AI Coding Agent 能够像本地玩家一样与世界协同交互。
 
@@ -25,14 +25,14 @@ with MaiValleyClient(host="127.0.0.1", port=19770) as client:
     client.call("resident.navigate_to", {"char_id": "clover", "target_pos": [-3.15, 0.4, 3.0], "speed_m_s": 2.4})
 ```
 
-## 2. 全部 61 项 JSON-RPC 2.0 方法分类速查
+## 2. 全部 64 项 JSON-RPC 2.0 方法分类速查
 
 ### 2.1 协议自省、事件流与性能监控（8 项）
 
 | 方法名 | 核心用途与关键参数 |
 | --- | --- |
 | `rpc.ping` | 心跳探测，返回引擎版本、当前场景路径、太阳时刻与运行毫秒数 |
-| `rpc.describe` | 自省协议元数据，返回全部 61 项方法名、物理层定义、支持表情/道具列表与场景目录 |
+| `rpc.describe` | 自省协议元数据，返回全部 64 项方法名、物理层定义、支持表情/道具列表与场景目录 |
 | `events.subscribe` | 订阅实时事件通知（`topics`: `["*"]` 或指定前缀，如 `event.resident_*`） |
 | `events.unsubscribe` | 取消当前 TCP 连接的事件订阅 |
 | `world.get_snapshot` | 导出全量结构化世界快照（全部建筑/家具 `inst_uid`、座位状态、居民状态、寻路统计、自然气候与历史步数） |
@@ -98,7 +98,7 @@ with MaiValleyClient(host="127.0.0.1", port=19770) as client:
 | `editor.undo` / `editor.redo` | 远程执行工作台 64 步撤销与重做（自动校验座位/层板占用安全） |
 | `editor.set_xray` | 切换遮挡 X-Ray 模式（`auto` / `on` / `off`） |
 
-### 2.6 声明式 UGC 蓝图、串门包、场景与自然气候（14 项）
+### 2.6 声明式 UGC 蓝图、HomeBundle v2 CAS 串门同步、场景与自然气候（17 项）
 
 | 方法名 | 核心用途与关键参数 |
 | --- | --- |
@@ -108,8 +108,11 @@ with MaiValleyClient(host="127.0.0.1", port=19770) as client:
 | `blueprint.lint` | 静态校验声明式 UGC v2 JSON 语法、原语尺寸、色带合法性与插槽边界 |
 | `blueprint.register` | 热注册新声明式 UGC 蓝图并即时生成网格与缩略图 |
 | `blueprint.preview_thumbnail` | 烘焙并返回指定蓝图的 Base64 PNG 等轴像素缩略图 |
-| `home.export_bundle` | 将当前家园（含自定义蓝图、组合印章与场上自定义 OC 贴图）打包为便携串门 JSON 载荷 |
-| `home.visit_bundle` | 在会话隔离沙箱内加载远端玩家串门包（未知远端角色自动合成旅人斗篷像素代理，离开即清空） |
+| `home.export_bundle` | 导出 `mai_valley_home_bundle_v2` 串门包（支持 `include_blobs: true/false` 离线全量或差量清单模式，以及 `version: 1` 旧版兼容；内嵌自制蓝图、`PaletteMeshBlob` 量化网格与自定义 OC） |
+| `home.visit_bundle` | 在会话隔离沙箱内加载 `v2`/`v1` 串门包（支持 `progressive_hydration: true` 0ms 礼盒占位 + 后台每帧 2ms 热替换，以及全屋 64 点光源/96 变体防炸房预算） |
+| `cas.has_blobs` | 批量查询本地 `user://cache/cas/` 是否已持有指定 `sha256:...` 资产指纹，返回 `missing` 缺失列表供差量拉取 |
+| `cas.put_blobs` | 批量校验（SHA-256 防投毒 + 压缩炸弹拦截）并写入缺失的 CAS 资产包，自动触发当前访客场景内的礼盒与旅人斗篷热升级为真实模型 |
+| `cas.stats` | 查询本地 128 MB LRU CAS 缓存的内存/磁盘条目数、字节占用与命中统计 |
 | `scene.switch` | 按已注册索引或路径切换房间，目标无效时保留现场与撤销历史 |
 | `scene.set_environment` | 用 `room_finishes` 调整当前室内装修，或切换户外季节地貌（`biome`）与天气状态（`clear_pollen`, `summer_rain`, `falling_leaves`, `soft_snow` 等） |
 | `scene.set_solar_hour` | 精确设置太阳时刻（`0.0..24.0`），实时联动三维阴影角度、夜景路灯与晨雾 |

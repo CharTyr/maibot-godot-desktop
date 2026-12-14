@@ -90,7 +90,7 @@ def main() -> int:
 
         desc, _ = rpc_call(sock_f, sock, 1, "rpc.describe", {})
         assert len(desc["methods"]) >= 37, f"Expected 37 RPC methods, got {len(desc['methods'])}"
-        assert desc["home_bundle_schema"] == "mai_valley_home_bundle_v1"
+        assert desc["home_bundle_schema"] in ("mai_valley_home_bundle_v1", "mai_valley_home_bundle_v2")
 
         rpc_call(sock_f, sock, 2, "events.subscribe", {"topics": ["*"]})
 

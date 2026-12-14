@@ -63,7 +63,7 @@ func setup(owner_game) -> void:
 		players[key] = player
 		if playback: player.play()
 	notice = Label.new()
-	notice.position = Vector2(20, 24)
+	notice.position = Vector2(20, 68)
 	var px_font: FontFile = load("res://assets/fonts/fusion-pixel-12px-zh_hans.ttf")
 	if px_font != null:
 		px_font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
@@ -110,13 +110,13 @@ func shortcut(key: int) -> void:
 	var msg := ""
 	if key == KEY_F7:
 		muted = not muted
-		msg = "Ambience  OFF" if muted else "Ambience  ON"
+		msg = "环境音 关" if muted else "环境音 开"
 	elif not temperate() or scene.scene_weather == "soft_snow":
-		msg = "Weather  FIXED"
+		msg = ""
 	elif key == KEY_U and automatic:
 		pin_weather()
 		game._sync_weather_and_lighting()
-		msg = "Weather  HOLD"
+		msg = ""
 	else:
 		if scene.scene_weather != RAIN:
 			base_weather = scene.scene_weather
@@ -126,9 +126,9 @@ func shortcut(key: int) -> void:
 		preview = key == KEY_F6
 		phase = 0.59 if scene.scene_weather == RAIN else (0.34 if preview else 0.0)
 		game._sync_weather_and_lighting()
-		msg = "Weather  PREVIEW" if preview else "Weather  AUTO"
+		msg = ""
 	notice.text = msg
-	remaining = 1.8
+	remaining = 1.4 if not msg.is_empty() else 0.0
 
 func _process(delta: float) -> void:
 	if game == null: return

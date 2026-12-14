@@ -31,10 +31,12 @@ func _run() -> void:
 		quit(2)
 		return
 	game.autonomy_director.set_enabled(false)
+	await check_container_roof()
 	game.load_standalone_scene(1)
 	# Place test geometry above the furnished room. Keep the actual camera and post pass.
 	game.cam_desired_target_pos = CENTER
 	game.cam_target_pos = CENTER
+	await check_furniture()
 	var wall := MeshInstance3D.new()
 	var box := BoxMesh.new()
 	box.size = Vector3(4, 5, 10)
@@ -120,3 +122,66 @@ func check_lamp() -> void:
 		samples.append(img.get_pixelv(p).get_luminance())
 	print("Lamp shade luminance (on/off/on) ", samples)
 	check(samples[1] + 0.15 < minf(samples[0], samples[2]), "shade darkens and relights")
+
+
+func check_container_roof() -> void:
+	game.load_standalone_scene(10)
+	var rec: Dictionary = game.scene_loader.find_record_by_uid("container_blue_long")
+	check(not rec.is_empty(), "Scene 11 container present")
+	if rec.is_empty():
+		return
+	var node: Node3D = rec.node
+	var height: float = rec.data.ugc_params.height_m
+	var center := node.to_global(Vector3.UP * height)
+	game.cam_target_pos = center
+	game.cam_desired_target_pos = center
+	var probes: Array[Vector3] = []
+	for x in [-0.8, 0.0, 0.8]:
+		for z in [-0.3, 0.0, 0.3]:
+			probes.append(node.to_global(Vector3(x, height, z)))
+	await check_orbit("container roof", probes)
+
+
+func check_furniture() -> void:
+	# Pick interior points on the original overlapping faces, well clear of trim edges.
+	var saved_size: float = game.pixel_cam.size
+	game.pixel_cam.size = 5.0
+	for probe in [
+		["in_bed_wide", Vector3(-0.47, 1.28, -1.9272), 180.0],
+		["in_hutch_china_cabinet", Vector3(-1.21, 2.73, -0.418), 90.0],
+		["wall_clock_pendulum", Vector3(0.03, -0.21, 0.228), 0.0],
+		["ugc_partition_shaker_wall", Vector3(1.30, 2.40, 0.05), -90.0],
+	]:
+		var id: String = probe[0]
+		var catalog: ValleyCatalog = game.catalog
+		var obj: Node3D
+		if catalog.is_ugc_procedural(id):
+			obj = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, catalog.get_block(id), 501, {}, {}, false).node
+		else:
+			obj = catalog.get_cached_glb_scene(id).instantiate()
+			ValleySceneLoader.bind_block_materials_with_catalog(catalog, obj, "warm", {}, false)
+		game.sub_viewport.add_child(obj)
+		obj.rotation_degrees.y = probe[2]
+		obj.position = CENTER - obj.basis * probe[1]
+		await check_orbit(id, [CENTER])
+		obj.free()
+	game.pixel_cam.size = saved_size
+
+
+func check_orbit(label: String, probes: Array[Vector3]) -> void:
+	var previous: Array[Color] = []
+	var peak := 0.0
+	for step in range(-30, 31):
+		game._apply_camera_yaw_immediately(game.cam_max_peek_yaw_deg * step / 30.0)
+		await RenderingServer.frame_post_draw
+		var image: Image = game.sub_viewport.get_texture().get_image()
+		var current: Array[Color] = []
+		for point in probes:
+			var pixel := Vector2i(game.pixel_cam.unproject_position(point))
+			var color := image.get_pixelv(pixel)
+			if not previous.is_empty():
+				var delta := color - previous[current.size()]
+				peak = maxf(peak, maxf(absf(delta.r), maxf(absf(delta.g), absf(delta.b))))
+			current.append(color)
+		previous = current
+	check(peak < 0.15, "%s color stable while rotating (peak RGB delta %.3f)" % [label, peak])

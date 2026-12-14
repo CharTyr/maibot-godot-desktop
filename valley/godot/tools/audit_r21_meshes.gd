@@ -1,6 +1,9 @@
 extends SceneTree
 ## Mai Valley v3 (r21) · 全引擎几何网格 + 程序化隔断墙/可变采光窗 + 多房间分段护墙壳体 + 11款手持3D像素道具 + 复合地形 + 合成代理体 零缺陷审计器
 
+const CoplanarFaces = preload("res://tools/coplanar_faces.gd")
+var checked_assets := 0
+var conflicts: Array[String] = []
 var total_meshes: int = 0
 var total_surfaces: int = 0
 var total_triangles: int = 0
@@ -13,7 +16,7 @@ func _init() -> void:
 	call_deferred("_run_audit")
 
 
-func _audit_mesh(mesh: Mesh, tag: String) -> void:
+func _audit_mesh(mesh: Mesh, tag: String, faces: CoplanarFaces = null, xf: Transform3D = Transform3D.IDENTITY) -> void:
 	if mesh == null:
 		return
 	total_meshes += 1
@@ -32,6 +35,7 @@ func _audit_mesh(mesh: Mesh, tag: String) -> void:
 		var has_norms: bool = (norms_v is PackedVector3Array) and ((norms_v as PackedVector3Array).size() == verts.size())
 		var norms: PackedVector3Array = norms_v if has_norms else PackedVector3Array()
 
+		var uv: Variant = arr[Mesh.ARRAY_TEX_UV]
 		var idx_v: Variant = arr[Mesh.ARRAY_INDEX]
 		var has_idx: bool = (idx_v is PackedInt32Array) and not (idx_v as PackedInt32Array).is_empty()
 		var indices: PackedInt32Array = idx_v if has_idx else PackedInt32Array()
@@ -53,6 +57,9 @@ func _audit_mesh(mesh: Mesh, tag: String) -> void:
 				if failed_items.size() < 20:
 					failed_items.append("DEGENERATE:%s:s%d:t%d" % [tag, s_idx, ti])
 				continue
+			if faces != null:
+				# 色板网格的每个三角形使用同一 UV 色点。
+				faces.add_triangle(xf * v0, xf * v1, xf * v2, total_surfaces, uv[i0] if uv != null else Vector2.ZERO)
 			if has_norms:
 				var avg_n: Vector3 = (norms[i0] + norms[i1] + norms[i2])
 				if avg_n.length_squared() > 1e-6:
@@ -62,18 +69,55 @@ func _audit_mesh(mesh: Mesh, tag: String) -> void:
 							failed_items.append("INVERTED:%s:s%d:t%d" % [tag, s_idx, ti])
 
 
-func _audit_node_tree(node: Node, tag: String) -> void:
+func _audit_node_tree(node: Node, tag: String, faces: CoplanarFaces = null, xf: Transform3D = Transform3D.IDENTITY) -> void:
 	if node == null:
 		return
+	if node is Node3D:
+		xf = xf * node.transform
 	if node is MeshInstance3D:
 		var mi: MeshInstance3D = node as MeshInstance3D
 		if mi.mesh != null:
-			_audit_mesh(mi.mesh, "%s/%s" % [tag, mi.name])
+			_audit_mesh(mi.mesh, "%s/%s" % [tag, mi.name], faces, xf)
 	for c in node.get_children():
-		_audit_node_tree(c, tag)
+		_audit_node_tree(c, tag, faces, xf)
+
+
+func _check_faces(faces: CoplanarFaces, tag: String) -> void:
+	checked_assets += 1
+	var hit := faces.find_conflict()
+	if not hit.is_empty():
+		conflicts.append(tag)
+		print("COPLANAR ", tag, " ", hit)
+
+
+func _check_detector() -> void:
+	# 同一斜面上的异色覆盖必须报错。共边、同色、分层和内部接缝应放行。
+	var a := Vector3.ZERO
+	var b := Vector3.RIGHT
+	var c := Vector3(0, 0.25, 1)
+	var faces := CoplanarFaces.new()
+	faces.add_triangle(a, b, c, 0, Vector2.ZERO)
+	faces.add_triangle(b + c, c, b, 0, Vector2.ONE)
+	faces.add_triangle(a, b, c, 0, Vector2.ZERO)
+	faces.add_triangle(a + Vector3.UP, b + Vector3.UP, c + Vector3.UP, 1, Vector2.ONE)
+	if not faces.find_conflict().is_empty():
+		failed_items.append("DETECTOR:separate_faces")
+	faces.add_triangle(a, b * 0.5, c * 0.5, 0, Vector2.ONE)
+	if not faces.find_conflict().has("point"):
+		failed_items.append("DETECTOR:visible_overlap")
+	faces.add_triangle(Vector3(-5, 0.5, -5), Vector3(10, 0.5, -5), Vector3(-5, 0.5, 10), 1, Vector2.ZERO)
+	if not faces.find_conflict().is_empty():
+		failed_items.append("DETECTOR:hidden_overlap")
+
+
+func _audit_package(pkg: Dictionary, tag: String) -> void:
+	var faces := CoplanarFaces.new()
+	_audit_mesh(pkg.get("mesh"), tag, faces)
+	_check_faces(faces, tag)
 
 
 func _run_audit() -> void:
+	_check_detector()
 	var catalog: ValleyCatalog = ValleyCatalog.new()
 	catalog.load_all()
 
@@ -85,13 +129,41 @@ func _run_audit() -> void:
 		var b_meta: Dictionary = catalog.get_block(bid)
 		if catalog.is_ugc_procedural(bid):
 			var pkg: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(catalog, b_meta, int(b_meta.get("default_seed", 101)), {})
-			_audit_mesh(pkg.get("mesh", null), "ugc:" + bid)
+			_audit_package(pkg, "ugc:" + bid)
+			continue
+		var faces := CoplanarFaces.new()
+		if catalog.is_palette_mesh(bid):
+			_audit_mesh(catalog.get_palette_array_mesh(bid), "palette:" + bid, faces)
 		else:
 			var ps: PackedScene = catalog.get_cached_glb_scene(bid)
 			if ps != null:
 				var inst: Node = ps.instantiate()
-				_audit_node_tree(inst, "glb:" + bid)
+				_audit_node_tree(inst, "glb:" + bid, faces)
 				inst.free()
+		_check_faces(faces, bid)
+
+	# 同一蓝图在场景中可能使用不同尺寸或种子。
+	var seen := {}
+	for file in DirAccess.get_files_at("res://scenes_data"):
+		if not file.ends_with(".json"):
+			continue
+		var scene: Variant = JSON.parse_string(FileAccess.get_file_as_string("res://scenes_data/" + file))
+		if not scene is Dictionary:
+			failed_items.append("INVALID_SCENE:" + file)
+			continue
+		for entry in scene.get("blocks", []):
+			var bid := String(entry.get("id", ""))
+			if not catalog.is_ugc_procedural(bid):
+				continue
+			var meta := catalog.get_block(bid)
+			var seed_value := int(entry.get("ugc_seed", meta.get("default_seed", 101)))
+			var params: Dictionary = entry.get("ugc_params", {})
+			var key := JSON.stringify([bid, seed_value, params])
+			if seen.has(key) or (params.is_empty() and seed_value == int(meta.get("default_seed", 101))):
+				continue
+			seen[key] = true
+			var pkg := UgcProceduralAssetBuilder.build_ugc_package(catalog, meta, seed_value, params)
+			_audit_package(pkg, "%s/%s" % [file, entry.get("inst_uid", bid)])
 
 	# 2. r21 室内多房间分区护墙/地板壳体 + 后墙/左墙/右墙多方位三维采光束
 	var rs_spec: Dictionary = {
@@ -154,7 +226,7 @@ func _run_audit() -> void:
 	var stall_bp: Dictionary = catalog.get_block("ugc_market_stall")
 	for gm_s in ["florist", "bakery", "pottery", "mixed"]:
 		var pkg_st: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(catalog, stall_bp, 307, {"goods_mode": gm_s, "width_m": 2.6})
-		_audit_mesh(pkg_st.get("mesh", null), "market_stall:" + gm_s)
+		_audit_package(pkg_st, "market_stall:" + gm_s)
 
 	# 5. 复合游程地形网格 (高台、45°削角、瀑布、坡道)
 	var mat_g: ShaderMaterial = ShaderMaterial.new()
@@ -191,7 +263,10 @@ func _run_audit() -> void:
 
 	UgcProceduralAssetBuilder.clear_package_cache()
 
+	var passed := failed_items.is_empty() and conflicts.is_empty()
 	var report: Dictionary = {
+		"assets_checked": checked_assets,
+		"coplanar_assets": conflicts,
 		"engine": "Mai Valley v3 (r28)",
 		"total_meshes": total_meshes,
 		"total_surfaces": total_surfaces,
@@ -199,7 +274,7 @@ func _run_audit() -> void:
 		"degenerate_triangles": degenerate_triangles,
 		"inverted_normals": inverted_normals,
 		"failed_items": failed_items,
-		"zero_defects": (degenerate_triangles == 0 and inverted_normals == 0)
+		"zero_defects": passed
 	}
 	print("[R21_MESH_AUDIT] " + JSON.stringify(report))
-	quit(0 if (degenerate_triangles == 0 and inverted_normals == 0) else 1)
+	quit(0 if passed else 1)

@@ -750,7 +750,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 		for si in range(n_st_b):
 			var sx_b: float = cnt_cx - (counter_w + 0.24) * 0.5 + (float(si) + 0.5) * sw_b
 			var r_b: String = str_a if (si % 2 == 0) else str_b
-			add_chamfer_box(ctx, Vector3(sw_b + 0.015, 0.09, d + 0.46), Vector3(sx_b, 2.42, 0.06), r_b, 0.018, Vector3(13.0, 0.0, 0.0))
+			add_chamfer_box(ctx, Vector3(sw_b, 0.09, d + 0.46), Vector3(sx_b, 2.42, 0.06), r_b, 0.018, Vector3(13.0, 0.0, 0.0))
 			add_chamfer_box(ctx, Vector3(sw_b * 0.90, 0.20, 0.08), Vector3(sx_b, 2.18, hd + 0.26), r_b, 0.018)
 
 		add_chamfer_box(ctx, Vector3(0.08, 0.08, 0.48), Vector3(-hw + 0.14, 2.02, hd + 0.08), "iron_dark", 0.01)
@@ -847,7 +847,7 @@ static func _gen_market_stall(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGen
 	for si in range(n_stripes):
 		var sx: float = -(w + 0.32) * 0.5 + (float(si) + 0.5) * sw
 		var rmp: String = str_a if (si % 2 == 0) else str_b
-		add_chamfer_box(ctx, Vector3(sw + 0.015, 0.09, d + 0.54), Vector3(sx, 2.66, 0.08), rmp, 0.018, Vector3(14.0, 0.0, 0.0))
+		add_chamfer_box(ctx, Vector3(sw, 0.09, d + 0.54), Vector3(sx, 2.66, 0.08), rmp, 0.018, Vector3(14.0, 0.0, 0.0))
 		add_chamfer_box(ctx, Vector3(sw * 0.92, 0.22, 0.08), Vector3(sx, 2.42, hd + 0.30), rmp, 0.02)
 
 	add_tapered_limb(ctx, 0.12, 0.15, Vector3(hw - 0.28, 2.12, hd + 0.12), Vector3(hw - 0.28, 2.34, hd + 0.12), "window_night", 6, "glass", 0)
@@ -895,7 +895,7 @@ static func _gen_shopfront_bay(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGe
 		for si in range(n_str):
 			var sx: float = -(w + 0.16) * 0.5 + (float(si) + 0.5) * sw
 			var rmp: String = awn_r if (si % 2 == 0) else "fabric_cream"
-			add_chamfer_box(ctx, Vector3(sw + 0.01, 0.08, 0.68), Vector3(sx, hh + 0.10, 0.34), rmp, 0.015, Vector3(22.0, 0.0, 0.0))
+			add_chamfer_box(ctx, Vector3(sw, 0.08, 0.68), Vector3(sx, hh + 0.10, 0.34), rmp, 0.015, Vector3(22.0, 0.0, 0.0))
 			add_chamfer_box(ctx, Vector3(sw * 0.92, 0.16, 0.06), Vector3(sx, hh - 0.08, 0.64), rmp, 0.015)
 
 	if bool(p.get("has_flowerbox", true)):
@@ -1236,7 +1236,7 @@ static func _gen_bombsite_pad_marker(ctx: BuildCtx, p: Dictionary) -> void:
 
 	var hw: float = w * 0.5
 	var hd: float = d * 0.5
-	add_chamfer_box(ctx, Vector3(w, 0.04, d), Vector3(0.0, 0.02, 0.0), base_r, 0.01)
+	add_chamfer_box(ctx, Vector3(w - 0.02, 0.04, d - 0.02), Vector3(0.0, 0.02, 0.0), base_r, 0.01)
 	var bt: float = 0.18
 	add_chamfer_box(ctx, Vector3(w, 0.055, bt), Vector3(0.0, 0.03, -hd + bt * 0.5), paint_r, 0.008)
 	add_chamfer_box(ctx, Vector3(w, 0.055, bt), Vector3(0.0, 0.03, hd - bt * 0.5), paint_r, 0.008)
@@ -1286,15 +1286,18 @@ static func _gen_shipping_container(ctx: BuildCtx, p: Dictionary) -> void:
 	var frame_r: String = String(p.get("frame_ramp", "fabric_navy"))
 	var bar_r: String = String(p.get("bar_ramp", "iron_dark"))
 
-	add_chamfer_box(ctx, Vector3(w, h, d), Vector3(0.0, h * 0.5, 0.0), body_r, 0.03)
+	# 箱盖独占高度 h 的顶面，箱身收进箱盖内部，保持可行走高度与碰撞盒一致。
+	var rail_h := 0.16
+	var body_h := h - rail_h * 0.5
+	add_chamfer_box(ctx, Vector3(w, body_h, d), Vector3(0.0, body_h * 0.5, 0.0), body_r, 0.03)
 	# 四角重型钢梁框与顶底边梁
 	var hw: float = w * 0.5
 	var hd: float = d * 0.5
 	for sx in [-1.0, 1.0]:
 		for sz in [-1.0, 1.0]:
 			add_chamfer_box(ctx, Vector3(0.18, h + 0.04, 0.18), Vector3(sx * (hw - 0.06), h * 0.5, sz * (hd - 0.06)), frame_r, 0.02)
-	for sy_y in [0.10, h - 0.08]:
-		add_chamfer_box(ctx, Vector3(w + 0.04, 0.16, d + 0.04), Vector3(0.0, sy_y, 0.0), frame_r, 0.02)
+	for sy_y in [0.10, h - rail_h * 0.5]:
+		add_chamfer_box(ctx, Vector3(w + 0.04, rail_h, d + 0.04), Vector3(0.0, sy_y, 0.0), frame_r, 0.02)
 	# 两侧竖向波纹钢板肋条
 	var n_ribs: int = maxi(6, int(round(w / 0.42)))
 	var rib_span: float = (w - 0.52) / float(n_ribs)
@@ -1306,7 +1309,7 @@ static func _gen_shipping_container(ctx: BuildCtx, p: Dictionary) -> void:
 	for ex_s in [-1.0, 1.0]:
 		for bz in [-0.36, -0.14, 0.14, 0.36]:
 			add_chamfer_box(ctx, Vector3(0.07, h - 0.28, 0.07), Vector3(ex_s * (hw + 0.03), h * 0.5, bz), bar_r, 0.01)
-		add_chamfer_box(ctx, Vector3(0.08, 0.26, 0.42), Vector3(ex_s * (hw + 0.025), h * 0.68, -0.58), "wall_butter", 0.01)
+		add_chamfer_box(ctx, Vector3(0.08, 0.26, 0.42), Vector3(ex_s * (hw + 0.025), h * 0.68, -0.64), "wall_butter", 0.01)
 
 	ctx.add_collider_box(Vector3(w, h, d), Vector3(0.0, h * 0.5, 0.0), Vector3.ZERO, 1 | 4)
 
@@ -1533,9 +1536,9 @@ static func _gen_interior_partition(ctx: BuildCtx, p: Dictionary, _rng: RandomNu
 
 	# 默认 solid: 全高双面凹凸框格护墙隔断墙 (Layer 1 | 2: 双面均可直接磁吸挂画/挂壁灯/挂书架!)
 	add_chamfer_box(ctx, Vector3(w + 0.04, 0.18, d + 0.06), Vector3(0.0, 0.09, 0.0), trim_r, 0.018)
-	add_chamfer_box(ctx, Vector3(w, dado_h - 0.18, d), Vector3(0.0, 0.18 + (dado_h - 0.18) * 0.5, 0.0), dado_r, 0.02)
+	add_chamfer_box(ctx, Vector3(w - 0.04, dado_h - 0.18, d), Vector3(0.0, 0.18 + (dado_h - 0.18) * 0.5, 0.0), dado_r, 0.02)
 	add_chamfer_box(ctx, Vector3(w + 0.06, 0.13, d + 0.08), Vector3(0.0, dado_h, 0.0), trim_r, 0.018)
-	add_chamfer_box(ctx, Vector3(w, h - dado_h, d), Vector3(0.0, dado_h + (h - dado_h) * 0.5, 0.0), wall_r, 0.02)
+	add_chamfer_box(ctx, Vector3(w - 0.04, h - dado_h, d), Vector3(0.0, dado_h + (h - dado_h) * 0.5, 0.0), wall_r, 0.02)
 	add_chamfer_box(ctx, Vector3(w + 0.04, 0.08, d + 0.05), Vector3(0.0, dado_h + (h - dado_h) * 0.74, 0.0), trim_r, 0.014)
 	add_chamfer_box(ctx, Vector3(w + 0.12, 0.18, d + 0.10), Vector3(0.0, h + 0.05, 0.0), trim_r, 0.02)
 
@@ -1562,7 +1565,7 @@ static func _gen_indoor_daylight_window(ctx: BuildCtx, p: Dictionary, rng: Rando
 
 	# 外框护套、厚实窗台挑板与窗楣顶帽
 	add_chamfer_box(ctx, Vector3(w + 0.14, h + 0.12, 0.14), Vector3(0.0, 0.0, 0.07), frame_r, 0.02)
-	add_chamfer_box(ctx, Vector3(w + 0.30, 0.14, 0.32), Vector3(0.0, -hh - 0.05, 0.16), sill_r, 0.022)
+	add_chamfer_box(ctx, Vector3(w + 0.30, 0.14, 0.31), Vector3(0.0, -hh - 0.05, 0.165), sill_r, 0.022)
 	add_chamfer_box(ctx, Vector3(w + 0.26, 0.14, 0.24), Vector3(0.0, hh + 0.06, 0.12), frame_r, 0.02)
 
 	# 通透晴空发光玻璃面 (glass 槽位 sky 模式，在暗墙上亦能呈现明亮通透的天光窗景)
@@ -1583,7 +1586,7 @@ static func _gen_indoor_daylight_window(ctx: BuildCtx, p: Dictionary, rng: Rando
 		for cs in [-1.0, 1.0]:
 			var cx_c: float = cs * (hw - cw * 0.30 + 0.06)
 			add_chamfer_box(ctx, Vector3(cw, h * 0.56, 0.14), Vector3(cx_c, hh * 0.44, 0.24), curtain_r, 0.025, Vector3(0.0, 0.0, -cs * 4.0))
-			add_chamfer_box(ctx, Vector3(cw * 0.82, 0.10, 0.16), Vector3(cs * (hw - cw * 0.22 + 0.06), -0.08, 0.25), "fabric_ochre", 0.018)
+			add_chamfer_box(ctx, Vector3(cw * 0.82, 0.10, 0.14), Vector3(cs * (hw - cw * 0.22 + 0.06), -0.08, 0.26), "fabric_ochre", 0.018)
 			add_chamfer_box(ctx, Vector3(cw * 0.94, h * 0.48, 0.13), Vector3(cs * (hw - cw * 0.24 + 0.06), -hh * 0.54, 0.23), curtain_r, 0.025, Vector3(0.0, 0.0, cs * 5.0))
 
 	# 窗台小陶盆香草花球

@@ -768,7 +768,7 @@ static func add_lathe(
 			if p0.x <= 0.003:
 				_emit_tri_cw(ctx, slot_k, r0_arr[0], r1_arr[s], r1_arr[ns], out_w, uv_out)
 			elif p1.x <= 0.003:
-				_emit_tri_cw(ctx, slot_k, r0_arr[s], r1_arr[0], r1_arr[ns], out_w, uv_out)
+				_emit_tri_cw(ctx, slot_k, r0_arr[s], r1_arr[0], r0_arr[ns], out_w, uv_out)
 			else:
 				_emit_quad_cw(ctx, slot_k, r0_arr[s], r1_arr[s], r1_arr[ns], r0_arr[ns], out_w, uv_out)
 

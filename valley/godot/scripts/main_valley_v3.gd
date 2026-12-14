@@ -479,8 +479,10 @@ func _post_scene_loaded_sync() -> void:
 			workbench.set_workbench_open(false)
 		workbench.clear_history()
 		workbench.clear_inspected_target()
+		workbench.marquee_selected_nodes.clear()
+		workbench.marquee_selected_bldgs.clear()
 		workbench.refresh_scene_buttons(current_scene_idx)
-		if scene_loader.is_indoor_scene and workbench.is_terra_mode:
+		if workbench.is_terra_mode:
 			workbench.set_terra_mode(false)
 		if workbench.is_topology_mode:
 			workbench._rebuild_mode_drawer()
@@ -851,6 +853,8 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 			workbench._refresh_status_text()
 	if pocket_hud != null:
 		pocket_hud.sync_top_bar()
+		if pocket_hud.is_resident_card_open:
+			pocket_hud._refresh_resident_card_contents()
 
 	return {
 		"ok": true,
@@ -1129,7 +1133,8 @@ func _process(delta: float) -> void:
 		cam_dirty = true
 
 	var move: Vector2 = Vector2.ZERO
-	if workbench == null or workbench.search_input == null or not workbench.search_input.has_focus():
+	var modal_blocking: bool = (pocket_hud != null and not pocket_hud.active_modal.is_empty())
+	if not modal_blocking and (workbench == null or workbench.search_input == null or not workbench.search_input.has_focus()):
 		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):
 			move.x -= 1.0
 		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT):
@@ -1212,6 +1217,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		return
 
 	if pocket_hud != null and pocket_hud.is_camera_mode:
+		if event is InputEventMouseButton and event.pressed:
+			var cam_mb := event as InputEventMouseButton
+			if cam_mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+				pocket_hud.step_camera_zoom(1, false)
+				return
+			elif cam_mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				pocket_hud.step_camera_zoom(-1, false)
+				return
 		if event is InputEventKey and event.pressed and not event.echo:
 			var cam_k := (event as InputEventKey).keycode
 			if cam_k in [KEY_SPACE, KEY_ENTER, KEY_KP_ENTER]:
@@ -1219,6 +1232,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			elif cam_k == KEY_T:
 				_apply_time_of_day(time_preset + 1)
+				return
+			elif not (cam_k in [KEY_Q, KEY_E, KEY_COMMA, KEY_PERIOD, KEY_HOME, KEY_F2, KEY_F3]):
 				return
 
 	if event is InputEventMouseMotion:
@@ -1317,6 +1332,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_H:
 				if not workbench.is_open:
 					scene_loader.toggle_nearby_residents_seating(false)
+					if pocket_hud != null and pocket_hud.is_resident_card_open:
+						pocket_hud._refresh_resident_card_contents()
 					return
 			KEY_M:
 				if not workbench.is_open:
@@ -1701,7 +1718,7 @@ static func _build_820_asset_megahome_stress_bundle() -> Dictionary:
 	# 1) 64 盏路灯检验零能量休眠与 28 灯预算
 	for li in range(64):
 		var lx: float = -18.0 + float(li % 16) * 2.4
-		var lz: float = -11.0 + float(li / 16) * 6.8
+		var lz: float = -11.0 + floorf(float(li) / 16.0) * 6.8
 		var l_uid: String = "stress_lamp_%03d" % li
 		blocks.append({"id": "lantern_pole_wood", "inst_uid": l_uid, "pos": [lx, 0.0, lz], "rot_y": float((li * 45) % 360)})
 
@@ -1733,7 +1750,7 @@ static func _build_820_asset_megahome_stress_bundle() -> Dictionary:
 	while blocks.size() < 1620:
 		var bid: String = palette_pool[idx_b % palette_pool.size()]
 		var col_i: int = idx_b % 40
-		var row_i: int = idx_b / 40
+		var row_i: int = int(floor(float(idx_b) / 40.0))
 		var px: float = -13.2 + float(col_i) * 0.67
 		var pz: float = -8.4 + float(row_i) * 0.56
 		var uid_b: String = "stress_blk_%04d" % idx_b
@@ -1848,7 +1865,7 @@ func _run_headless_verification() -> void:
 			scene_loader.refresh_single_record_lights(rec0)
 
 	# 1A) 局部墙地混刷: 左侧划为「暖粉胡桃木法式人字拼花卧室角」，右侧划为「红陶暖石方砖茶厨区」，中厅保留「错缝木榫宽橡木地板」!
-	var fz_bed: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 101, "room.paint_floor_zone", {
+	var _fz_bed: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 101, "room.paint_floor_zone", {
 		"min_x": -9.3, "max_x": -2.75, "min_z": -5.7, "max_z": 5.7, "theme": "blush_walnut"
 	})
 	var fz_kit: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 102, "room.paint_floor_zone", {
@@ -2115,7 +2132,7 @@ func _run_headless_verification() -> void:
 	var rain_tea_res: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 43, "autonomy.step_now", {
 		"char_id": "clover", "preferred_role": "culinary_tea", "instant": true
 	})
-	var rain_craft_res: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 435, "autonomy.step_now", {
+	var _rain_craft_res: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 435, "autonomy.step_now", {
 		"char_id": "asya", "preferred_role": "study_craft", "instant": true
 	})
 	assert(bool(rain_shelter_res.get("ok", false)))
@@ -2168,14 +2185,14 @@ func _run_headless_verification() -> void:
 
 	await _tcp_rpc_call(tcp_cli, rx_state, 56, "scene.set_solar_hour", {"hour": 15.5})
 	# 对比同一 820 件家园场景在「未合批 (820+ 独立 MeshInstance3D)」vs「MultiMesh 硬件实例化合批」下的真实 Vulkan Draw Calls 与渲染指标!
-	var perf_unbatched_pre: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 57, "perf.get_metrics", {"multimesh_batching": false})
+	var _perf_unbatched_pre: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 57, "perf.get_metrics", {"multimesh_batching": false})
 	var t_unbatched_frames0: int = Time.get_ticks_usec()
 	for _fu in range(10):
 		await RenderingServer.frame_post_draw
 	var unbatched_10f_ms: float = float(Time.get_ticks_usec() - t_unbatched_frames0) / 1000.0
 	var perf_unbatched: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 58, "perf.get_metrics", {})
 
-	var perf_batched_pre: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 59, "perf.get_metrics", {"multimesh_batching": true})
+	var _perf_batched_pre: Dictionary = await _tcp_rpc_call(tcp_cli, rx_state, 59, "perf.get_metrics", {"multimesh_batching": true})
 	var t_batched_frames0: int = Time.get_ticks_usec()
 	for _fb in range(10):
 		await RenderingServer.frame_post_draw
@@ -2189,7 +2206,7 @@ func _run_headless_verification() -> void:
 	var patch_total_usec: int = 0
 	var last_patch_res: Dictionary = {}
 	for pi_m in range(20):
-		var dirty_r: Rect2 = Rect2(-3.0 + float(pi_m % 5) * 1.2, -2.0 + float(pi_m / 5) * 1.2, 0.92, 0.92)
+		var dirty_r: Rect2 = Rect2(-3.0 + float(pi_m % 5) * 1.2, -2.0 + floorf(float(pi_m) / 5.0) * 1.2, 0.92, 0.92)
 		var tp0: int = Time.get_ticks_usec()
 		last_patch_res = nav_graph.patch_dirty_world_rect(sub_viewport.find_world_3d(), scene_loader, terrain_grid, dirty_r)
 		patch_total_usec += (Time.get_ticks_usec() - tp0)

@@ -225,7 +225,7 @@ static func cycle_param_value(spec: Dictionary, cur_val: Variant, dir_sign: int 
 
 
 static func format_param_badge(spec: Dictionary, val: Variant) -> String:
-	var lbl: String = String(spec.get("label", spec.get("name", "参数")))
+	var lbl: String = String(spec.get("label", _friendly_param_label(String(spec.get("name", "参数")))))
 	var ptype: String = String(spec.get("type", "float"))
 	if ptype == "bool":
 		return "%s:%s" % [lbl, "开" if _to_bool(val) else "关"]
@@ -241,7 +241,7 @@ static func format_param_badge(spec: Dictionary, val: Variant) -> String:
 	elif ptype == "int":
 		return "%s:%d▸" % [lbl, int(round(_to_float(val, 1.0)))]
 	else:
-		return "%s:%.2gm▸" % [lbl, _to_float(val, 1.0)]
+		return "%s:%sm▸" % [lbl, String.num(_to_float(val, 1.0), 2)]
 
 
 static func _friendly_param_label(k: String) -> String:
@@ -768,7 +768,7 @@ static func add_lathe(
 			if p0.x <= 0.003:
 				_emit_tri_cw(ctx, slot_k, r0_arr[0], r1_arr[s], r1_arr[ns], out_w, uv_out)
 			elif p1.x <= 0.003:
-				_emit_tri_cw(ctx, slot_k, r0_arr[s], r1_arr[0], r0_arr[ns], out_w, uv_out)
+				_emit_tri_cw(ctx, slot_k, r0_arr[s], r1_arr[0], r1_arr[ns], out_w, uv_out)
 			else:
 				_emit_quad_cw(ctx, slot_k, r0_arr[s], r1_arr[s], r1_arr[ns], r0_arr[ns], out_w, uv_out)
 

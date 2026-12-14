@@ -11,12 +11,13 @@ class_name ValleySceneLoader
 
 signal structure_changed
 signal nav_region_dirty(dirty_rect_xz: Rect2, affects_outdoor_flora: bool)
+signal residents_roster_changed
 
 const BubbleLayout = preload("res://scripts/bubble_layout.gd")
 const Curtains = preload("res://scripts/valley_curtains.gd")
 const MAX_ACTIVE_CLUSTER_LIGHTS: int = 28
 const HIDDEN_MM_XF: Transform3D = Transform3D(
-	Basis(Vector3.ZERO, Vector3.ZERO, Vector3.ZERO),
+	Basis(Vector3(0.0001, 0.0, 0.0), Vector3(0.0, 0.0001, 0.0), Vector3(0.0, 0.0, 0.0001)),
 	Vector3(0.0, -9999.0, 0.0)
 )
 const FLORA_CLEARING_IDS: Array[String] = [
@@ -40,6 +41,7 @@ var has_terrain_grid: bool = false
 var terrain_grid_spec: Dictionary = {}
 var current_scene_path: String = ""
 var raw_scene_header: Dictionary = {}
+var hud_bubble_delegate: bool = false
 var is_indoor_scene: bool = false
 var room_spec: Dictionary = {}
 var outdoor_buildings: Array[Dictionary] = []
@@ -721,7 +723,7 @@ func checkout_record_from_batch(rec: Dictionary) -> void:
 
 
 func checkin_record_to_batch(rec: Dictionary) -> void:
-	if rec.is_empty() or not batching_enabled:
+	if rec.is_empty() or not batching_enabled or bool(rec.get("_is_grabbed", false)):
 		return
 	var d: Dictionary = rec.get("data", {})
 	if bool(d.get("mirror_x", false)):
@@ -1264,6 +1266,35 @@ static func _stop_settle(inst: Node3D) -> void:
 	inst.remove_meta("settle_visuals")
 
 
+func play_visual_pulse_only(inst: Node3D, checkin_after_tween: bool = true) -> void:
+	if not is_instance_valid(inst) or not inst.is_inside_tree():
+		return
+	_stop_settle(inst)
+	if inst.has_meta("record_ref"):
+		checkout_node_from_batch(inst)
+	var originals := {}
+	for child in inst.get_children():
+		if child is Node3D and not (child is CollisionObject3D or child is Light3D):
+			if child is MeshInstance3D or not child.find_children("*", "MeshInstance3D", true, false).is_empty():
+				originals[child] = child.transform
+	var start := Vector3(1.07, 0.92, 1.07)
+	_settle_visuals(start, originals)
+	var tw := inst.create_tween()
+	inst.set_meta("settle_tween", tw)
+	inst.set_meta("settle_visuals", originals)
+	tw.tween_method(_settle_visuals.bind(originals), start, Vector3.ONE, 0.18).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	var inst_wr: WeakRef = weakref(inst)
+	tw.tween_callback(func() -> void:
+		var n_cb: Node3D = inst_wr.get_ref() as Node3D
+		if n_cb != null and is_instance_valid(n_cb):
+			_settle_visuals(Vector3.ONE, originals)
+			n_cb.remove_meta("settle_tween")
+			n_cb.remove_meta("settle_visuals")
+			if checkin_after_tween and n_cb.has_meta("record_ref"):
+				checkin_record_to_batch(n_cb.get_meta("record_ref") as Dictionary)
+	)
+
+
 func play_tactile_settle_fx(inst: Node3D, _base_scale: Vector3, contact_pos: Vector3, checkin_after_tween: bool = false) -> void:
 	if is_instance_valid(inst) and inst.is_inside_tree():
 		_stop_settle(inst)
@@ -1282,13 +1313,15 @@ func play_tactile_settle_fx(inst: Node3D, _base_scale: Vector3, contact_pos: Vec
 		inst.set_meta("settle_visuals", originals)
 		tw.tween_method(_settle_visuals.bind(originals), start, peak, 0.065).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		tw.tween_method(_settle_visuals.bind(originals), peak, Vector3.ONE, 0.075).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+		var inst_wr: WeakRef = weakref(inst)
 		tw.tween_callback(func() -> void:
-			if is_instance_valid(inst):
+			var n_cb: Node3D = inst_wr.get_ref() as Node3D
+			if n_cb != null and is_instance_valid(n_cb):
 				_settle_visuals(Vector3.ONE, originals)
-				inst.remove_meta("settle_tween")
-				inst.remove_meta("settle_visuals")
-				if checkin_after_tween and inst.has_meta("record_ref"):
-					checkin_record_to_batch(inst.get_meta("record_ref") as Dictionary)
+				n_cb.remove_meta("settle_tween")
+				n_cb.remove_meta("settle_visuals")
+				if checkin_after_tween and n_cb.has_meta("record_ref"):
+					checkin_record_to_batch(n_cb.get_meta("record_ref") as Dictionary)
 		)
 
 	if tactile_fx_root == null or not is_inside_tree():
@@ -1311,11 +1344,13 @@ func play_tactile_settle_fx(inst: Node3D, _base_scale: Vector3, contact_pos: Vec
 		p_tw.tween_property(p_mi, "position", dir * 0.36 + Vector3(0.0, 0.14, 0.0), 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 		p_tw.tween_property(p_mi, "scale", Vector3(0.15, 0.15, 0.15), 0.22).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
 
+	var burst_wr: WeakRef = weakref(burst)
 	var clean_tw: Tween = create_tween()
 	clean_tw.tween_interval(0.24)
 	clean_tw.tween_callback(func() -> void:
-		if is_instance_valid(burst):
-			burst.queue_free()
+		var b_cb: Node3D = burst_wr.get_ref() as Node3D
+		if b_cb != null and is_instance_valid(b_cb):
+			b_cb.queue_free()
 	)
 
 
@@ -1478,7 +1513,7 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 		emit_signal("nav_region_dirty", _compute_record_nav_rect(rec), _block_affects_outdoor_flora(block_id))
 		if play_pop_tween:
 			rec["_mm_checked_out"] = true
-			play_tactile_settle_fx(inst, target_scale, inst.position, false)
+			play_tactile_settle_fx(inst, target_scale, inst.position, true)
 			_mm_dirty_frames = maxi(_mm_dirty_frames, 12)
 		else:
 			_mm_dirty_frames = maxi(_mm_dirty_frames, 2)
@@ -1984,6 +2019,8 @@ func apply_continuous_lights(dusk_w: float, night_w: float, weather_id: String =
 
 
 func remove_block_node_bundle(inst: Node3D, cascade: bool = true, keeping_seats: bool = false) -> Dictionary:
+	if is_instance_valid(inst):
+		_stop_settle(inst)
 	var children: Array = []
 	if cascade and inst.has_meta("record_ref"):
 		var host: Dictionary = inst.get_meta("record_ref")
@@ -2775,10 +2812,12 @@ func _spawn_resident_from_ref(ref: Dictionary, world_foot_pos: Vector3, cam_pitc
 	actor.set_meta("authored_ref_char_id", actor.char_id)
 	if not current_scene_path.begins_with("guest://") and not String(ref.get("equipped_prop", "")).is_empty():
 		actor.equip_handheld_prop(catalog, ref.equipped_prop)
+	actor.set_hud_bubble_delegate(hud_bubble_delegate)
 	resident_actors.append(actor)
 	actor.bubble_changed.connect(_on_bubble_changed)
 	if actor.sprite_mat != null:
 		resident_mats.append(actor.sprite_mat)
+	emit_signal("residents_roster_changed")
 	return actor
 
 
@@ -2838,7 +2877,9 @@ func spawn_or_replace_resident(
 					act.cancel_navigation("replaced")
 				var was_prop: String = act.equipped_prop_id
 				act.apply_character_record(rec, true)
+				act.set_hud_bubble_delegate(hud_bubble_delegate)
 				act.name = "Resident_" + clean_id
+				emit_signal("residents_roster_changed")
 				if not was_prop.is_empty():
 					act.equip_handheld_prop(catalog, was_prop)
 				if capability_bus != null and act.is_seated_or_seating() and is_instance_valid(act.occupied_seat_node):
@@ -2942,10 +2983,18 @@ static func actor_pos_safe(act: ValleyResidentActor) -> Vector3:
 	return act.position if is_instance_valid(act) else Vector3.ZERO
 
 
+func set_hud_bubble_delegate(enabled: bool) -> void:
+	hud_bubble_delegate = enabled
+	for act in resident_actors:
+		if is_instance_valid(act):
+			act.set_hud_bubble_delegate(enabled)
+
+
 func set_residents_bubbles_suppressed(suppressed: bool) -> void:
 	for act in resident_actors:
 		if is_instance_valid(act) and act.bubble_mi != null:
 			act.bubble_mi.visible = (not suppressed) and (not act.active_bubble_info.is_empty())
+			act.refresh_bubble_delegate_opacity()
 
 
 func set_all_residents_blink_preview(enabled: bool) -> void:

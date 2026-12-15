@@ -8,7 +8,7 @@ var capability_bus: ValleyCapabilityBus
 var world_topology: ValleyWorldTopology
 var nav_graph: ValleyNavGraph3D = null
 var pixel_cam: Camera3D
-var pixel_font: FontFile
+var pixel_font: Font
 
 var pending_source_uid: String = ""
 var hovered_uid: String = ""
@@ -27,13 +27,14 @@ func setup(
 	p_bus: ValleyCapabilityBus,
 	p_topo: ValleyWorldTopology,
 	p_cam: Camera3D,
-	p_font: FontFile
+	p_font: Font
 ) -> void:
 	scene_loader = p_loader
 	capability_bus = p_bus
 	world_topology = p_topo
 	pixel_cam = p_cam
 	pixel_font = p_font
+	texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	visible = false
@@ -48,8 +49,14 @@ func world_to_screen(world_p: Vector3) -> Vector2:
 	if pixel_cam == null:
 		return Vector2.ZERO
 	var vp_pt: Vector2 = pixel_cam.unproject_position(world_p)
+	var wb := get_parent()
+	var game := wb.get_parent() if wb != null else null
+	if game != null and game.has_method("sub_vp_to_screen"):
+		return game.call("sub_vp_to_screen", vp_pt)
 	var win_sz: Vector2 = get_viewport_rect().size
-	return Vector2((vp_pt.x / VP_W) * win_sz.x, (vp_pt.y / VP_H) * win_sz.y)
+	var vp := pixel_cam.get_viewport()
+	var vp_sz: Vector2 = Vector2(vp.get_visible_rect().size) if vp != null else Vector2(VP_W, VP_H)
+	return Vector2((vp_pt.x / maxf(vp_sz.x, 1.0)) * win_sz.x, (vp_pt.y / maxf(vp_sz.y, 1.0)) * win_sz.y)
 
 
 func _get_node_screen_anchor(rec: Dictionary) -> Vector2:

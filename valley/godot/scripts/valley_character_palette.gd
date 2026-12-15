@@ -33,7 +33,7 @@ func _init() -> void:
 		spectrum.append(Color.from_hsv(i / 6.0, 1, 1))
 	_rainbow = _gradient(spectrum)
 	var head := _row()
-	_title = UI.make_label("", UI.COL_LIGHT_TEXT, 18)
+	_title = UI.make_label("", UI.COL_LIGHT_TEXT, 24)
 	_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	head.add_child(_title)
 	head.add_child(UI.make_label("原色", UI.COL_LIGHT_DIM))
@@ -46,8 +46,9 @@ func _init() -> void:
 	hue = _pad(true)
 	hue.draw.connect(_draw_hue)
 	var values := _row()
-	values.add_child(UI.make_label("色号   #", UI.COL_LIGHT_TEXT, 14))
+	values.add_child(UI.make_label("色号   #", UI.COL_LIGHT_TEXT, 12))
 	hex_input = LineEdit.new()
+	hex_input.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	hex_input.custom_minimum_size = Vector2(136,36)
 	hex_input.max_length = 7
 	hex_input.select_all_on_focus = true
@@ -56,7 +57,7 @@ func _init() -> void:
 	hex_input.add_theme_color_override("caret_color", UI.COL_INK)
 	hex_input.add_theme_color_override("selection_color", UI.COL_MINT)
 	hex_input.add_theme_color_override("font_selected_color", UI.COL_INK)
-	hex_input.add_theme_font_size_override("font_size", 16)
+	hex_input.add_theme_font_size_override("font_size", 12)
 	hex_input.text_changed.connect(_read_hex)
 	hex_input.text_submitted.connect(func(_text: String) -> void:
 		if not done.disabled:

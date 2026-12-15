@@ -11,12 +11,17 @@ func _process(delta: float) -> void:
 		_update_context_pill_screen_position()
 
 
-func _screen_to_ray(screen_pos: Vector2) -> Array[Vector3]:
+func _screen_to_sub_vp(screen_pos: Vector2) -> Vector2:
+	var p := get_parent()
+	if p != null and p.has_method("screen_to_sub_vp"):
+		return p.call("screen_to_sub_vp", screen_pos)
 	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
+	return Vector2((screen_pos.x / maxf(win_sz.x, 1.0)) * vp_sz.x, (screen_pos.y / maxf(win_sz.y, 1.0)) * vp_sz.y)
+
+
+func _screen_to_ray(screen_pos: Vector2) -> Array[Vector3]:
+	var vp_pt: Vector2 = _screen_to_sub_vp(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	return [ro, rd]
@@ -24,11 +29,12 @@ func _screen_to_ray(screen_pos: Vector2) -> Array[Vector3]:
 
 func _world_to_screen(world_p: Vector3) -> Vector2:
 	var vp_pt: Vector2 = pixel_cam.unproject_position(world_p)
+	var p := get_parent()
+	if p != null and p.has_method("sub_vp_to_screen"):
+		return p.call("sub_vp_to_screen", vp_pt)
 	var win_sz: Vector2 = get_viewport_rect().size
-	return Vector2(
-		(vp_pt.x / float(VP_W)) * win_sz.x,
-		(vp_pt.y / float(VP_H)) * win_sz.y
-	)
+	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
+	return Vector2((vp_pt.x / maxf(vp_sz.x, 1.0)) * win_sz.x, (vp_pt.y / maxf(vp_sz.y, 1.0)) * win_sz.y)
 
 
 func _is_over_ui(screen_pos: Vector2) -> bool:

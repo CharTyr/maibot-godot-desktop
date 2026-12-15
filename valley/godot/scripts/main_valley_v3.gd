@@ -27,6 +27,8 @@ var autonomy_director: ValleyAutonomousLifeDirector
 var sub_viewport: SubViewport
 var upscaler_rect: TextureRect
 var upscaler_mat: ShaderMaterial
+var active_trim_uv: Vector2 = Vector2(1.0 / float(VP_W), 1.0 / float(VP_H))
+var active_span_uv: Vector2 = Vector2(float(VP_W - 2) / float(VP_W), float(VP_H - 2) / float(VP_H))
 
 var cam_rig: Node3D
 var pixel_cam: Camera3D
@@ -68,6 +70,7 @@ var is_mouse_peeking: bool = false
 var mouse_peek_button: int = 0
 
 var base_ortho_size: float = 17.375
+var cam_zoom_scale: float = 1.0
 var pixelation_enabled: bool = true
 var time_preset: int = 0
 var solar_hour: float = 10.5
@@ -93,6 +96,7 @@ func _ready() -> void:
 	world_topology.load_all()
 
 	_build_viewport_pipeline()
+	get_viewport().size_changed.connect(sync_viewport_aspect)
 	_build_environment_and_lights()
 	_build_outdoor_terrain()
 
@@ -145,7 +149,8 @@ func _ready() -> void:
 	sub_viewport.add_child(nature)
 	nature.setup(self)
 	passage_hint = nature.notice.duplicate() as Label
-	passage_hint.add_theme_font_size_override("font_size", 16)
+	passage_hint.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	passage_hint.add_theme_font_size_override("font_size", 12)
 	passage_hint.visible = false
 	passage_hint.modulate = Color.WHITE
 	add_child(passage_hint)
@@ -162,6 +167,7 @@ func _ready() -> void:
 
 	var u_args := OS.get_cmdline_user_args()
 	_start_world(u_args)
+	sync_viewport_aspect()
 	if "--verify-pipeline" in u_args:
 		_run_headless_verification()
 	elif "--rpc-daemon-test" in u_args:
@@ -298,7 +304,7 @@ func _build_viewport_pipeline() -> void:
 
 	pixel_cam = Camera3D.new()
 	pixel_cam.projection = Camera3D.PROJECTION_ORTHOGONAL
-	pixel_cam.size = base_ortho_size
+	pixel_cam.size = effective_ortho_size()
 	pixel_cam.near = 0.5
 	pixel_cam.far = 160.0
 	cam_rig.add_child(pixel_cam)
@@ -440,7 +446,7 @@ func _apply_camera_header_from_scene_dict(pre_d: Dictionary) -> void:
 		cam_target_pos = cam_home_target_pos
 		cam_desired_target_pos = cam_home_target_pos
 		base_ortho_size += extra * 0.35
-	pixel_cam.size = base_ortho_size
+	pixel_cam.size = effective_ortho_size()
 
 	cam_latched_yaw_offset_deg = 0.0
 	cam_drag_yaw_offset_deg = 0.0
@@ -694,6 +700,63 @@ func _sync_weather_and_lighting() -> void:
 	set_solar_hour(solar_hour)
 
 
+func effective_ortho_size(zoom_factor: float = cam_zoom_scale) -> float:
+	var vp_h: float = float(sub_viewport.size.y) if (sub_viewport != null and pixelation_enabled) else float(VP_H)
+	return base_ortho_size * zoom_factor * (vp_h / float(VP_H))
+
+
+func sync_viewport_aspect() -> void:
+	if sub_viewport == null:
+		return
+	var root_win := get_tree().root.size if (get_tree() != null and get_tree().root != null) else Vector2i.ZERO
+	if DisplayServer.get_name() == "headless" and root_win.x <= 64 and root_win.y <= 64:
+		return
+	var win_sz: Vector2 = get_viewport_rect().size
+	if win_sz.x < 16.0 or win_sz.y < 16.0:
+		return
+	if pixelation_enabled:
+		var target_w: int = maxi(160, int(ceilf(win_sz.x / 3.0)) + 2)
+		var target_h: int = maxi(120, int(ceilf(win_sz.y / 3.0)) + 2)
+		var next_sz := Vector2i(target_w, target_h)
+		if sub_viewport.size != next_sz:
+			sub_viewport.size = next_sz
+		active_span_uv = Vector2((win_sz.x / 3.0) / float(target_w), (win_sz.y / 3.0) / float(target_h))
+		active_trim_uv = (Vector2.ONE - active_span_uv) * 0.5
+		if upscaler_mat != null:
+			upscaler_mat.set_shader_parameter("trim_margin_uv", active_trim_uv)
+			upscaler_mat.set_shader_parameter("active_span_uv", active_span_uv)
+			upscaler_mat.set_shader_parameter("vp_res", Vector2(float(target_w), float(target_h)))
+	else:
+		var next_hi := Vector2i(maxi(320, int(roundf(win_sz.x))), maxi(200, int(roundf(win_sz.y))))
+		if sub_viewport.size != next_hi:
+			sub_viewport.size = next_hi
+	if pixel_cam != null:
+		pixel_cam.size = effective_ortho_size()
+	if cam_rig != null:
+		_snap_camera_to_texel_grid()
+
+
+func screen_to_sub_vp(screen_pos: Vector2) -> Vector2:
+	var win_sz: Vector2 = get_viewport_rect().size
+	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
+	var uv := Vector2(screen_pos.x / maxf(win_sz.x, 1.0), screen_pos.y / maxf(win_sz.y, 1.0))
+	if pixelation_enabled:
+		return (active_trim_uv + uv * active_span_uv) * vp_sz
+	return uv * vp_sz
+
+
+func sub_vp_to_screen(vp_pt: Vector2) -> Vector2:
+	var win_sz: Vector2 = get_viewport_rect().size
+	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
+	var suv := Vector2(vp_pt.x / maxf(vp_sz.x, 1.0), vp_pt.y / maxf(vp_sz.y, 1.0))
+	if pixelation_enabled:
+		return Vector2(
+			((suv.x - active_trim_uv.x) / maxf(active_span_uv.x, 0.0001)) * win_sz.x,
+			((suv.y - active_trim_uv.y) / maxf(active_span_uv.y, 0.0001)) * win_sz.y
+		)
+	return Vector2(suv.x * win_sz.x, suv.y * win_sz.y)
+
+
 func _snap_camera_to_texel_grid() -> void:
 	var basis: Basis = Basis.from_euler(Vector3(deg_to_rad(cam_pitch_deg), deg_to_rad(cam_yaw_deg), 0.0))
 	cam_rig.global_basis = basis
@@ -709,7 +772,8 @@ func _snap_camera_to_texel_grid() -> void:
 		upscaler_mat.set_shader_parameter("subpixel_offset_uv", Vector2.ZERO)
 		return
 
-	var texel_world: float = pixel_cam.size / float(VP_H)
+	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
+	var texel_world: float = pixel_cam.size / maxf(vp_sz.y, 1.0)
 	var inv_b: Basis = basis.inverse()
 	var cam_space_origin: Vector3 = inv_b * cam_rig.global_position
 	var snapped_x: float = floorf(cam_space_origin.x / texel_world) * texel_world
@@ -718,12 +782,10 @@ func _snap_camera_to_texel_grid() -> void:
 	var rem_y: float = cam_space_origin.y - snapped_y
 
 	pixel_cam.position = Vector3(-rem_x, -rem_y, 0.0)
-	var win_sz: Vector2 = get_viewport_rect().size
-	var scale_x: float = maxf(1.0, roundf(win_sz.x / float(VP_W - 2)))
-	var scale_y: float = maxf(1.0, roundf(win_sz.y / float(VP_H - 2)))
-	var q_rem_x: float = roundf((rem_x / texel_world) * scale_x) / scale_x
-	var q_rem_y: float = roundf((rem_y / texel_world) * scale_y) / scale_y
-	var uv_off: Vector2 = Vector2(q_rem_x / float(VP_W), -q_rem_y / float(VP_H))
+	var scale_px: float = 3.0
+	var q_rem_x: float = roundf((rem_x / texel_world) * scale_px) / scale_px
+	var q_rem_y: float = roundf((rem_y / texel_world) * scale_px) / scale_px
+	var uv_off: Vector2 = Vector2(q_rem_x / maxf(vp_sz.x, 1.0), -q_rem_y / maxf(vp_sz.y, 1.0))
 	upscaler_mat.set_shader_parameter("subpixel_offset_uv", uv_off)
 
 	if workbench != null and workbench.is_open:
@@ -997,24 +1059,18 @@ func sync_atmosphere_uniforms() -> void:
 func toggle_pixelation() -> void:
 	pixelation_enabled = not pixelation_enabled
 	if pixelation_enabled:
-		sub_viewport.size = Vector2i(VP_W, VP_H)
 		outline_quad.visible = (outline_quad.material_override as ShaderMaterial).shader != null
 		upscaler_rect.material = upscaler_mat
 	else:
-		sub_viewport.size = Vector2i(1320, 828)
 		outline_quad.visible = false
 		upscaler_rect.material = null
-	_snap_camera_to_texel_grid()
+	sync_viewport_aspect()
 
 
 func _update_mouse_meadow_breeze(screen_pos: Vector2) -> void:
 	if scene_loader == null or scene_loader.is_indoor_scene or flora_scatter == null:
 		return
-	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_pt: Vector2 = screen_to_sub_vp(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	if absf(rd.y) > 0.01:
@@ -1025,11 +1081,7 @@ func _update_mouse_meadow_breeze(screen_pos: Vector2) -> void:
 
 
 func _raycast_resident(screen_pos: Vector2) -> ValleyResidentActor:
-	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_pt: Vector2 = screen_to_sub_vp(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	var space: PhysicsDirectSpaceState3D = sub_viewport.find_world_3d().direct_space_state
@@ -1049,11 +1101,7 @@ func _raycast_portal(screen_pos: Vector2) -> String:
 
 
 func _portal_hit(screen_pos: Vector2) -> Dictionary:
-	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_pt: Vector2 = screen_to_sub_vp(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	var space: PhysicsDirectSpaceState3D = sub_viewport.find_world_3d().direct_space_state
@@ -1073,11 +1121,7 @@ func _portal_hit(screen_pos: Vector2) -> Dictionary:
 
 
 func _raycast_functional_asset(screen_pos: Vector2) -> String:
-	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_pt: Vector2 = screen_to_sub_vp(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	var space: PhysicsDirectSpaceState3D = sub_viewport.find_world_3d().direct_space_state

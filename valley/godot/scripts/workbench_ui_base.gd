@@ -108,7 +108,7 @@ var pixel_cam: Camera3D
 var terrain_grid: ValleyTerrainGrid
 var mat_ground: ShaderMaterial
 
-var pixel_font: FontFile
+var pixel_font: Font
 var topology_overlay: UgcTopologyOverlay
 var context_leader: ContextLeaderOverlay
 var is_open: bool = false
@@ -1525,6 +1525,7 @@ func _style_button(btn: Button, active: bool = false, compact: bool = false, cus
 			kb.tone = "mint" if active else "normal"
 		kb.queue_redraw()
 		return
+	btn.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	if pixel_font != null:
 		btn.add_theme_font_override("font", pixel_font)
 	btn.add_theme_font_size_override("font_size", 12)
@@ -1545,9 +1546,10 @@ func _style_button(btn: Button, active: bool = false, compact: bool = false, cus
 func _make_label(txt: String, col_hex: String = "#EFE8D8", fsize: int = 12) -> Label:
 	var lb: Label = Label.new()
 	lb.text = txt
+	lb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	if pixel_font != null:
 		lb.add_theme_font_override("font", pixel_font)
-	lb.add_theme_font_size_override("font_size", fsize)
+	lb.add_theme_font_size_override("font_size", 24 if fsize >= 20 else 12)
 	lb.add_theme_color_override("font_color", Color(col_hex))
 	return lb
 
@@ -1581,6 +1583,7 @@ func refresh_scene_buttons(active_idx: int = -1) -> void:
 	picker.tooltip_text = "切换房间"
 	_style_button(picker, false, true)
 	var popup := picker.get_popup()
+	popup.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
 	if pixel_font != null:
 		popup.add_theme_font_override("font", pixel_font)
 	popup.add_theme_font_size_override("font_size", 12)
@@ -1597,6 +1600,7 @@ func refresh_scene_buttons(active_idx: int = -1) -> void:
 			continue
 		if not groups.has(home):
 			var group := PopupMenu.new()
+			group.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
 			if pixel_font != null:
 				group.add_theme_font_override("font", pixel_font)
 			group.add_theme_font_size_override("font_size", 12)
@@ -1783,7 +1787,7 @@ func _build_ui() -> void:
 	context_title_lbl = _make_label("", "#EFE8D8", 12)
 	cp_head.add_child(context_title_lbl)
 
-	context_badge_lbl = _make_label("", "#94D6A4", 11)
+	context_badge_lbl = _make_label("", "#94D6A4", 12)
 	context_badge_lbl.visible = false
 	cp_head.add_child(context_badge_lbl)
 	var cp_spacer := Control.new()
@@ -1875,6 +1879,7 @@ func _build_ui() -> void:
 	header_row.add_child(h_spacer)
 
 	search_input = LineEdit.new()
+	search_input.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	search_input.placeholder_text = "搜索全部家具"
 	search_input.tooltip_text = "回车选第一件"
 	search_input.custom_minimum_size = Vector2(154, 28)
@@ -2296,9 +2301,10 @@ func _build_finishes_drawer() -> void:
 		pick.custom_minimum_size = Vector2(138, 32)
 		pick.fit_to_longest_item = false
 		_style_button(pick, active.has(field))
+		pick.get_popup().canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
 		if pixel_font != null:
 			pick.get_popup().add_theme_font_override("font", pixel_font)
-		pick.get_popup().add_theme_font_size_override("font_size", 13)
+		pick.get_popup().add_theme_font_size_override("font_size", 12)
 		var options := RoomShellBuilder.Finishes.choices(field)
 		var ids := [""] + options.keys()
 		pick.add_item("跟随主题")

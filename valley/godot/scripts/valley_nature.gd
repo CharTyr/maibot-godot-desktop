@@ -87,12 +87,18 @@ func setup(owner_game) -> void:
 		call_bank[kind] = clips
 	notice = Label.new()
 	notice.position = Vector2(20, 68)
+	notice.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	var px_font: FontFile = load("res://assets/fonts/fusion-pixel-12px-zh_hans.ttf")
 	if px_font != null:
 		px_font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
 		px_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 		px_font.hinting = TextServer.HINTING_NONE
-		notice.add_theme_font_override("font", px_font)
+		px_font.oversampling = 2.0
+		var notice_font := FontVariation.new()
+		notice_font.base_font = px_font
+		notice_font.variation_embolden = 0.28
+		notice_font.spacing_glyph = 1
+		notice.add_theme_font_override("font", notice_font)
 		notice.add_theme_font_size_override("font_size", 12)
 	notice.add_theme_color_override("font_color", Color("#FAF4E6"))
 	notice.add_theme_constant_override("outline_size", 4)

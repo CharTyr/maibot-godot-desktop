@@ -218,7 +218,7 @@ func _build_preview(parent: Control) -> void:
 	preview.resized.connect(_place_portrait)
 	var controls := _row(left, 8)
 	_key(controls, "chevron_left", "", 36, _turn.bind(-1)).tooltip_text = "向左转"
-	angle = UI.make_label("正面", UI.COL_LIGHT_TEXT, 14)
+	angle = UI.make_label("正面", UI.COL_LIGHT_TEXT, 12)
 	angle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	angle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	controls.add_child(angle)
@@ -270,6 +270,7 @@ func _place_portrait() -> void:
 func _option_button() -> Button:
 	var button := Button.new()
 	button.focus_mode = Control.FOCUS_NONE
+	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	button.custom_minimum_size = Vector2(27, 34)
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -286,6 +287,7 @@ func _option_button() -> Button:
 
 func _set_tile_label(button: Button, caption: String) -> void:
 	# 缩略图高度不同，统一预留文字基线，图标在剩余空间居中。
+	button.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	button.text = ""
 	button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	for state in ["normal", "pressed", "hover", "hover_pressed"]:
@@ -365,7 +367,7 @@ func _build_field(rows: VBoxContainer, field: String) -> HBoxContainer:
 	var row := _row(rows, 6)
 	if field not in PAGES[0]:
 		row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	var label := UI.make_label(FIELDS[field], UI.COL_LIGHT_TEXT, 14)
+	var label := UI.make_label(FIELDS[field], UI.COL_LIGHT_TEXT, 12)
 	label.custom_minimum_size.x = 50
 	row.add_child(label)
 	var options: Array = Maker.OPTIONS[field]
@@ -531,8 +533,9 @@ func _draw_swatch(key: Button, color: Color, symbol: String = "") -> void:
 
 func _build_footer(parent: Control) -> void:
 	var footer := _row(parent, 10)
-	footer.add_child(UI.make_label("名字", UI.COL_LIGHT_TEXT, 14))
+	footer.add_child(UI.make_label("名字", UI.COL_LIGHT_TEXT, 12))
 	name_input = LineEdit.new()
+	name_input.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	name_input.max_length = 10
 	name_input.custom_minimum_size = Vector2(260, 40)
 	name_input.placeholder_text = "给伙伴起个名字"
@@ -543,7 +546,7 @@ func _build_footer(parent: Control) -> void:
 	name_input.add_theme_color_override("caret_color", UI.COL_INK)
 	name_input.add_theme_color_override("selection_color", UI.COL_MINT)
 	name_input.add_theme_color_override("font_selected_color", UI.COL_INK)
-	name_input.add_theme_font_size_override("font_size", 14)
+	name_input.add_theme_font_size_override("font_size", 12)
 	name_input.text_submitted.connect(func(_text: String) -> void: name_input.release_focus())
 	footer.add_child(name_input)
 	message = UI.make_label("", Color("#984031"))
@@ -781,7 +784,7 @@ func _submit(make_copy: bool) -> void:
 
 func _build_ink_tools(rows: VBoxContainer) -> void:
 	var header := _row(rows, 10)
-	_pose_label = UI.make_label("", UI.COL_LIGHT_TEXT, 14)
+	_pose_label = UI.make_label("", UI.COL_LIGHT_TEXT, 12)
 	_pose_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	header.add_child(_pose_label)
 	_lock_shape = _key(header, "", "锁定轮廓", 98, _toggle_shape)
@@ -828,6 +831,7 @@ func _build_ink_tools(rows: VBoxContainer) -> void:
 	var views := _row(rows, 4)
 	for i in Maker.POSES.size():
 		var view := _option_button()
+		view.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		view.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		view.custom_minimum_size = Vector2(55, 64)
 		view.tooltip_text = "坐姿" if i == 6 else ANGLES[i]

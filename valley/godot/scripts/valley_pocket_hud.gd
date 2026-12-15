@@ -194,7 +194,7 @@ func setup(p_game: Control) -> void:
 
 func _seed_initial_diary() -> void:
 	diary_entries = [
-		{"icon": "leaf", "when": "早些时候", "who": "四叶", "text": "给窗台的小盆栽浇了水"},
+		{"icon": "leaf", "when": "晨间", "who": "四叶", "text": "给窗台的小盆栽浇了水"},
 		{"icon": "book", "when": "上午", "who": "玛丽娜", "text": "在窗边翻看植物图鉴"},
 		{"icon": "cup", "when": "片刻前", "who": "阿霞", "text": "把刚泡好的热茶端上木桌"}
 	]
@@ -563,7 +563,7 @@ func _build_resident_card() -> void:
 	title_vbox.add_theme_constant_override("separation", 2)
 	head_hbox.add_child(title_vbox)
 
-	res_name_lbl = UI.make_label("玛丽娜", UI.COL_LIGHT_TEXT, 14)
+	res_name_lbl = UI.make_label("玛丽娜", UI.COL_LIGHT_TEXT, 12)
 	res_name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title_vbox.add_child(res_name_lbl)
 
@@ -599,7 +599,7 @@ func _build_resident_card() -> void:
 		var tb := Button.new()
 		tb.flat = true
 		tb.focus_mode = Control.FOCUS_NONE
-		tb.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		tb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 		tb.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		tb.tooltip_text = String(seg_defs[ti]["tip"])
 		tb.position = Vector2(4.0 + float(ti) * 88.0, 3.0)
@@ -657,7 +657,7 @@ func _build_resident_card() -> void:
 	res_mood_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	res_mood_icon.texture = UI.get_icon("sun", UI.COL_LIGHT_DIM, 12)
 	mood_row.add_child(res_mood_icon)
-	res_mood_lbl = UI.make_label("晴风微暖 · 适合喝茶小坐", UI.COL_LIGHT_DIM, 11)
+	res_mood_lbl = UI.make_label("晴风微暖 · 适合喝茶小坐", UI.COL_LIGHT_DIM, 12)
 	res_mood_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mood_row.add_child(res_mood_lbl)
 	page_diary_wrap.add_child(mood_row)
@@ -845,7 +845,7 @@ func _refresh_resident_card_contents() -> void:
 			msg_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			row.add_child(msg_lbl)
 
-			var w_lbl := UI.make_label(when_s, UI.COL_LIGHT_DIM, 10)
+			var w_lbl := UI.make_label(when_s, UI.COL_LIGHT_DIM, 12)
 			row.add_child(w_lbl)
 			res_diary_vbox.add_child(row)
 
@@ -910,6 +910,7 @@ func _refresh_resident_card_contents() -> void:
 func _resident_choice(in_room: bool) -> Button:
 	var key := Button.new()
 	key.focus_mode = Control.FOCUS_NONE
+	key.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	key.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	key.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	key.custom_minimum_size = Vector2(240, 36) if in_room else Vector2(55, 60)
@@ -1095,7 +1096,7 @@ func _build_modals() -> void:
 	map_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	map_head.add_child(map_ic)
 
-	map_title_lbl = UI.make_label("山谷户型图", UI.COL_LIGHT_TEXT, 14)
+	map_title_lbl = UI.make_label("山谷户型图", UI.COL_LIGHT_TEXT, 24)
 	map_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	map_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	map_head.add_child(map_title_lbl)
@@ -1173,7 +1174,7 @@ func _build_modals() -> void:
 	vis_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	vis_head.add_child(vis_ic)
 
-	var vis_title := UI.make_label("串门车票", UI.COL_LIGHT_TEXT, 14)
+	var vis_title := UI.make_label("串门车票", UI.COL_LIGHT_TEXT, 24)
 	vis_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vis_head.add_child(vis_title)
 
@@ -1558,7 +1559,7 @@ func _rebuild_visit_modal() -> void:
 	# 1. 精选好友车票 (唯一 Coral 主色 CTA)：桃桃的手作花房小院
 	var momo_card := Views.PostcardTicketControl.new(
 		"桃桃的手作花房小院",
-		"桃桃 · 樱花木桌与留声机",
+		"桃桃 · 樱花留声机",
 		"clover",
 		_momo_preview_cache,
 		true,
@@ -1618,7 +1619,7 @@ func _rebuild_visit_modal() -> void:
 		var patisserie_path := ValleyWorldTopology.home_path("bldg_lavender_patisserie")
 		var pat_card := Views.PostcardTicketControl.new(
 			"薰衣草甜品店",
-			"阿霞 · 阳光茶座与甜点橱",
+			"阿霞 · 阳光甜点屋",
 			"asya",
 			null,
 			false,
@@ -1824,7 +1825,7 @@ func _build_camera_overlay() -> void:
 	polaroid_veil_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	photo_frame.add_child(polaroid_veil_rect)
 
-	polaroid_caption_lbl = UI.make_label("晴风山谷 · 10:30", UI.COL_LIGHT_TEXT, 11)
+	polaroid_caption_lbl = UI.make_label("晴风山谷 · 10:30", UI.COL_LIGHT_TEXT, 12)
 	polaroid_caption_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	p_vbox.add_child(polaroid_caption_lbl)
 
@@ -1860,8 +1861,9 @@ func set_camera_zoom_index(new_idx: int, animate: bool = true) -> void:
 	var cam: Camera3D = game.get("pixel_cam") as Camera3D
 	if cam == null:
 		return
-	var base_s := float(game.get("base_ortho_size"))
-	var target_s := base_s * (CAM_ZOOM_FACTORS[cam_zoom_idx] if is_camera_mode else 1.0)
+	var zoom_factor := CAM_ZOOM_FACTORS[cam_zoom_idx] if is_camera_mode else 1.0
+	game.set("cam_zoom_scale", zoom_factor)
+	var target_s := float(game.call("effective_ortho_size", zoom_factor)) if game.has_method("effective_ortho_size") else (float(game.get("base_ortho_size")) * zoom_factor)
 	if is_instance_valid(_cam_zoom_tw):
 		_cam_zoom_tw.kill()
 	if animate and is_inside_tree():

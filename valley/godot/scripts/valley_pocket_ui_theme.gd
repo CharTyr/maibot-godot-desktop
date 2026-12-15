@@ -1034,7 +1034,8 @@ const PIXEL_ICONS_12: Dictionary = {
 	]
 }
 
-static var _cached_font: FontFile = null
+static var _cached_base_font: FontFile = null
+static var _cached_font: Font = null
 static var _icon_cache: Dictionary = {}
 static var _face_cache: Dictionary = {}
 static var _nine_slice_cache: Dictionary = {}
@@ -1045,24 +1046,31 @@ static var _sfx_audio_allowed: int = -1 # -1 unknown, 0 muted/headless, 1 active
 static var _last_hover_sfx_ms: int = 0
 
 
-static func get_pixel_font() -> FontFile:
+static func get_pixel_font() -> Font:
 	if _cached_font == null:
-		_cached_font = load("res://assets/fonts/fusion-pixel-12px-zh_hans.ttf") as FontFile
-		if _cached_font != null:
-			_cached_font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
-			_cached_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
-			_cached_font.hinting = TextServer.HINTING_NONE
+		_cached_base_font = load("res://assets/fonts/fusion-pixel-12px-zh_hans.ttf") as FontFile
+		if _cached_base_font != null:
+			_cached_base_font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
+			_cached_base_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
+			_cached_base_font.hinting = TextServer.HINTING_NONE
+			_cached_base_font.oversampling = 2.0
+			var bold_var := FontVariation.new()
+			bold_var.base_font = _cached_base_font
+			bold_var.variation_embolden = 0.28
+			bold_var.spacing_glyph = 1
+			_cached_font = bold_var
 	return _cached_font
 
 
 static func make_label(txt: String, col: Color = COL_LIGHT_TEXT, fsize: int = 12) -> Label:
 	var lb := Label.new()
 	lb.text = txt
-	lb.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	lb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	var f := get_pixel_font()
 	if f != null:
 		lb.add_theme_font_override("font", f)
-	lb.add_theme_font_size_override("font_size", fsize)
+	var snapped_sz := 24 if fsize >= 20 else 12
+	lb.add_theme_font_size_override("font_size", snapped_sz)
 	lb.add_theme_color_override("font_color", col)
 	return lb
 
@@ -1559,7 +1567,7 @@ class PocketKeyButton extends Button:
 		icon_only = p_icon_only
 		display_label = p_display_label
 		custom_minimum_size = p_size
-		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST if (p_icon_only or p_display_label.is_empty()) else CanvasItem.TEXTURE_FILTER_LINEAR
 		focus_mode = Control.FOCUS_NONE
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		flat = true
@@ -1770,14 +1778,14 @@ class PocketKeyButton extends Button:
 				draw_texture(ic_only_tex, ip)
 
 		if not corner_badge.is_empty() and f != null:
-			var bw := maxf(14.0, roundf(f.get_string_size(corner_badge, HORIZONTAL_ALIGNMENT_LEFT, -1, 10).x + 6.0))
+			var bw := maxf(16.0, roundf(f.get_string_size(corner_badge, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 6.0))
 			var bx := roundf(size.x - bw + 2.0)
 			var by := roundf(y_shift - 3.0)
 			var b_fill := ValleyPocketUiTheme.COL_MINT if not is_dark else ValleyPocketUiTheme.COL_TEAL
-			draw_rect(Rect2(bx + 2.0, by, bw - 4.0, 14.0), ValleyPocketUiTheme.COL_INK, true)
-			draw_rect(Rect2(bx, by + 2.0, bw, 10.0), ValleyPocketUiTheme.COL_INK, true)
-			draw_rect(Rect2(bx + 2.0, by + 2.0, bw - 4.0, 10.0), b_fill, true)
-			draw_string(f, Vector2(bx + 3.0, by + 11.0), corner_badge, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, ValleyPocketUiTheme.COL_INK_DEEP)
+			draw_rect(Rect2(bx + 2.0, by, bw - 4.0, 15.0), ValleyPocketUiTheme.COL_INK, true)
+			draw_rect(Rect2(bx, by + 2.0, bw, 11.0), ValleyPocketUiTheme.COL_INK, true)
+			draw_rect(Rect2(bx + 2.0, by + 2.0, bw - 4.0, 11.0), b_fill, true)
+			draw_string(f, Vector2(bx + 3.0, by + 12.0), corner_badge, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ValleyPocketUiTheme.COL_INK_DEEP)
 
 
 static var _root_theme: Theme = null

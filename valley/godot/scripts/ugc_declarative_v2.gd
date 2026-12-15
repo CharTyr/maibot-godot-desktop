@@ -97,7 +97,10 @@ static func extract_editable_param_specs(bp: Dictionary) -> Array[Dictionary]:
 	# 2) 自动从 params 推导内置与 legacy 蓝图的可调参数 (零迁移成本支持全部既有资产!)
 	var known_enums: Dictionary = {
 		"goods_mode": ["florist", "bakery", "pottery", "mixed"],
-		"partition_mode": ["shaker_wall", "arch_doorway", "glass_lattice", "half_counter"],
+		"partition_mode": ["solid", "shaker_wall", "arch_doorway", "glass_lattice", "half_counter"],
+		"stack_mode": ["triple_stack", "twin_cover", "xbox_boost"],
+		"site_letter": ["A", "B"],
+		"wall_mode": ["solid", "b_window_breach", "arcade_arch"],
 		"sub_style": ["classic", "modern", "rustic"],
 		"tea_style": ["celadon", "terracotta", "porcelain"],
 		"herb_mode": ["herbs", "potions", "scrolls"]
@@ -234,7 +237,10 @@ static func format_param_badge(spec: Dictionary, val: Variant) -> String:
 			"florist": "花艺", "bakery": "烘焙", "pottery": "陶艺", "mixed": "杂货",
 			"celadon": "青瓷", "terracotta": "红陶", "porcelain": "白瓷",
 			"herbs": "草药", "potions": "药瓶", "scrolls": "卷轴",
-			"shaker_wall": "护墙", "arch_doorway": "拱门", "glass_lattice": "花窗", "half_counter": "吧台"
+			"solid": "实墙", "shaker_wall": "护墙", "arch_doorway": "拱门", "glass_lattice": "花窗", "half_counter": "吧台",
+			"triple_stack": "三箱", "twin_cover": "双箱", "xbox_boost": "垫箱",
+			"b_window_breach": "破窗", "arcade_arch": "拱洞",
+			"classic": "古典", "modern": "现代", "rustic": "田园"
 		}
 		var sv: String = str(val)
 		return "%s:%s▸" % [lbl, String(zh_map.get(sv, sv))]
@@ -251,7 +257,8 @@ static func _friendly_param_label(k: String) -> String:
 		"has_awning": "顶篷", "has_trellis": "花格", "has_curtains": "窗帘",
 		"has_sill_pot": "窗花", "has_cushion": "坐垫", "has_backrest": "靠背", "has_teapot": "茶壶",
 		"has_keystone": "拱心石", "has_lantern": "挂灯", "auto_tableware": "餐具",
-		"tea_style": "茶器", "herb_mode": "陈列", "door_angle_deg": "门角"
+		"tea_style": "茶器", "herb_mode": "陈列", "door_angle_deg": "门角",
+		"stack_mode": "箱组", "site_letter": "点位", "wall_mode": "墙式", "sub_style": "款式"
 	}
 	return String(m.get(k, k.replace("has_", "").replace("_m", "")))
 
@@ -558,21 +565,64 @@ static func _to_bool(v: Variant) -> bool:
 	return v != null
 
 
-static func eval_variant(raw_v: Variant, scope: Dictionary, sub_rng: RandomNumberGenerator) -> Variant:
+static func _is_pure_var_ident(s: String) -> bool:
+	if s.length() < 2 or not s.begins_with("$"):
+		return false
+	for ci in range(1, s.length()):
+		var code: int = s.unicode_at(ci)
+		var is_az: bool = (code >= 65 and code <= 90) or (code >= 97 and code <= 122) or code == 95
+		var is_09: bool = (code >= 48 and code <= 57)
+		if ci == 1 and not is_az:
+			return false
+		if not (is_az or is_09):
+			return false
+	return true
+
+
+static func _looks_like_expr(s: String) -> bool:
+	if s in ["+x", "-x", "+y", "-y", "+z", "-z"] or "://" in s or s.begins_with("#"):
+		return false
+	if "$" in s or "(" in s or "?" in s:
+		return true
+	if "==" in s or "!=" in s or "<=" in s or ">=" in s or " and " in s or " or " in s or s.begins_with("not ") or s.begins_with("!"):
+		return true
+	if "+" in s or "-" in s or "*" in s or "/" in s or "%" in s or "<" in s or ">" in s:
+		var has_digit: bool = false
+		var has_non_num_alpha: bool = false
+		for ci in range(s.length()):
+			var c: int = s.unicode_at(ci)
+			if c >= 48 and c <= 57:
+				has_digit = true
+			elif (c >= 65 and c <= 90) or (c >= 97 and c <= 122) or c == 95:
+				if c != 69 and c != 101:
+					has_non_num_alpha = true
+		if has_digit and not has_non_num_alpha:
+			return true
+	return false
+
+
+static func eval_variant(raw_v: Variant, scope: Dictionary, sub_rng: RandomNumberGenerator, depth: int = 0) -> Variant:
+	if depth > 16:
+		return 0.0
 	if raw_v is float or raw_v is int or raw_v is bool:
 		return raw_v
 	if raw_v is String:
 		var s: String = (raw_v as String).strip_edges()
 		if s.is_empty():
 			return ""
-		if s.begins_with("$") and not (" " in s) and not ("+" in s) and not ("-" in s) and not ("*" in s) and not ("/" in s) and not ("?" in s) and not ("(" in s) and not ("=" in s) and not ("<" in s) and not (">" in s):
-			var key_only: String = s.substr(1)
-			return scope.get(key_only, 0.0)
-		if "$" in s or "(" in s or "?" in s or "==" in s or "!=" in s or "<=" in s or ">=" in s or " and " in s or " or " in s:
-			var parser: ExprParser = ExprParser.new(_tokenize_expr(s), scope, sub_rng)
-			return parser.parse_expr()
 		if s.is_valid_float():
 			return float(s)
+		if _is_pure_var_ident(s):
+			var key_only: String = s.substr(1)
+			var sv_lookup: Variant = scope.get(key_only, 0.0)
+			if (sv_lookup is String and (sv_lookup as String) == s) or (sv_lookup is Dictionary):
+				return eval_variant(sv_lookup, scope, sub_rng, depth + 1)
+			if sv_lookup is String and _looks_like_expr(sv_lookup as String):
+				return eval_variant(sv_lookup, scope, sub_rng, depth + 1)
+			return sv_lookup
+		if _looks_like_expr(s):
+			var parser: ExprParser = ExprParser.new(_tokenize_expr(s), scope, sub_rng)
+			return parser.parse_expr()
 		return s
 	if raw_v is Dictionary:
 		var d: Dictionary = raw_v
@@ -581,27 +631,27 @@ static func eval_variant(raw_v: Variant, scope: Dictionary, sub_rng: RandomNumbe
 			if arr.is_empty():
 				return ""
 			var pick_i: int = sub_rng.randi_range(0, arr.size() - 1) if sub_rng != null else 0
-			return eval_variant(arr[pick_i], scope, sub_rng)
+			return eval_variant(arr[pick_i], scope, sub_rng, depth + 1)
 		if d.has("switch"):
-			var key_val: String = str(eval_variant(d["switch"], scope, sub_rng))
+			var key_val: String = str(eval_variant(d["switch"], scope, sub_rng, depth + 1))
 			var cases: Dictionary = d.get("cases", {}) if d.get("cases", null) is Dictionary else {}
 			if cases.has(key_val):
-				return eval_variant(cases[key_val], scope, sub_rng)
-			return eval_variant(d.get("default", ""), scope, sub_rng)
+				return eval_variant(cases[key_val], scope, sub_rng, depth + 1)
+			return eval_variant(d.get("default", ""), scope, sub_rng, depth + 1)
 		if d.has("expr"):
-			var base_f: float = eval_num(d["expr"], 0.0, scope, sub_rng, -1000.0, 1000.0)
+			var base_f: float = eval_num(d["expr"], 0.0, scope, sub_rng, -1000.0, 1000.0, depth + 1)
 			if d.has("jitter"):
-				var j: float = absf(eval_num(d["jitter"], 0.0, scope, sub_rng, 0.0, 10.0))
+				var j: float = absf(eval_num(d["jitter"], 0.0, scope, sub_rng, 0.0, 10.0, depth + 1))
 				if j > 0.0 and sub_rng != null:
 					base_f += sub_rng.randf_range(-j, j)
 			return base_f
 	return raw_v
 
 
-static func eval_num(raw_v: Variant, def_v: float, scope: Dictionary, sub_rng: RandomNumberGenerator, min_v: float = -24.0, max_v: float = 24.0) -> float:
-	if raw_v == null:
+static func eval_num(raw_v: Variant, def_v: float, scope: Dictionary, sub_rng: RandomNumberGenerator, min_v: float = -24.0, max_v: float = 24.0, depth: int = 0) -> float:
+	if depth > 16 or raw_v == null:
 		return clampf(def_v, min_v, max_v)
-	var ev: Variant = eval_variant(raw_v, scope, sub_rng)
+	var ev: Variant = eval_variant(raw_v, scope, sub_rng, depth)
 	var fv: float = _to_float(ev, def_v)
 	if is_nan(fv) or is_inf(fv):
 		fv = def_v
@@ -730,11 +780,16 @@ static func add_lathe(
 	var clean_pts: Array[Vector2] = []
 	for pt in profile_pts:
 		var rx: float = clampf(pt.x, 0.0, 12.0)
+		if rx <= 0.002:
+			rx = 0.0
 		var ry: float = clampf(pt.y, -12.0, 12.0)
 		if clean_pts.is_empty() or clean_pts[clean_pts.size() - 1].distance_to(Vector2(rx, ry)) > 0.004:
 			clean_pts.append(Vector2(rx, ry))
 	if clean_pts.size() < 2:
 		return
+	# 归一化自上而下传入的轮廓点列 (y0 > yN -> 反转为自底向上)，确保外壁法线始终严格朝外!
+	if clean_pts[0].y > clean_pts[clean_pts.size() - 1].y:
+		clean_pts.reverse()
 
 	# 构建外壁顶点环
 	var outer_rings: Array = []
@@ -752,7 +807,7 @@ static func add_lathe(
 	for pi in range(clean_pts.size() - 1):
 		var p0: Vector2 = clean_pts[pi]
 		var p1: Vector2 = clean_pts[pi + 1]
-		if p0.x <= 0.003 and p1.x <= 0.003:
+		if p0.x <= 0.002 and p1.x <= 0.002:
 			continue
 		var dr: float = p1.x - p0.x
 		var dy: float = p1.y - p0.y
@@ -763,22 +818,22 @@ static func add_lathe(
 			var mid_ang: float = TAU * (float(s) + 0.5) / float(segs)
 			var local_out: Vector3 = Vector3(dy * cos(mid_ang), -dr, dy * sin(mid_ang))
 			if local_out.length_squared() < 1e-8:
-				local_out = Vector3(cos(mid_ang), 0.0, sin(mid_ang))
+				local_out = Vector3(0.0, 1.0 if dr < 0.0 else -1.0, 0.0)
 			var out_w: Vector3 = (b_rot * local_out).normalized()
-			if p0.x <= 0.003:
+			if p0.x <= 0.002:
 				_emit_tri_cw(ctx, slot_k, r0_arr[0], r1_arr[s], r1_arr[ns], out_w, uv_out)
-			elif p1.x <= 0.003:
+			elif p1.x <= 0.002:
 				_emit_tri_cw(ctx, slot_k, r0_arr[s], r1_arr[0], r0_arr[ns], out_w, uv_out)
 			else:
 				_emit_quad_cw(ctx, slot_k, r0_arr[s], r1_arr[s], r1_arr[ns], r0_arr[ns], out_w, uv_out)
 
 	var is_hollow: bool = (wall_t >= 0.015 and open_top and clean_pts[clean_pts.size() - 1].x > wall_t + 0.012)
 	if not is_hollow:
-		if not open_bottom and clean_pts[0].x > 0.005:
+		if not open_bottom and clean_pts[0].x > 0.002:
 			var bot_r: Array = outer_rings[0]
 			for s in range(1, segs - 1):
 				_emit_tri_cw(ctx, slot_k, bot_r[0], bot_r[s], bot_r[s + 1], -up_w, uv_out)
-		if (not open_top or wall_t <= 0.001) and clean_pts[clean_pts.size() - 1].x > 0.005:
+		if (not open_top or wall_t <= 0.001) and clean_pts[clean_pts.size() - 1].x > 0.002:
 			var top_r: Array = outer_rings[clean_pts.size() - 1]
 			for s in range(1, segs - 1):
 				_emit_tri_cw(ctx, slot_k, top_r[0], top_r[s], top_r[s + 1], up_w, uv_out)
@@ -841,7 +896,7 @@ static func add_lathe(
 			var ns: int = (s + 1) % segs
 			_emit_quad_cw(ctx, slot_k, bot_out_r[s], bot_in_r[s], bot_in_r[ns], bot_out_r[ns], -up_w, uv_out)
 	else:
-		if clean_pts[0].x > 0.005:
+		if clean_pts[0].x > 0.002:
 			var bot_o: Array = outer_rings[0]
 			for s in range(1, segs - 1):
 				_emit_tri_cw(ctx, slot_k, bot_o[0], bot_o[s], bot_o[s + 1], -up_w, uv_out)
@@ -1606,7 +1661,7 @@ static func _emit_single_leaf_primitive(
 		if not bool(pd.get("no_collider", false)):
 			(state["auto_colliders"] as Array).append({"size": wsz, "center": world_pos, "rot_deg": world_rot_deg, "layers": 1, "priority": 2})
 		var tr_w: float = eval_num(pd.get("top_ratio", 0.0), 0.0, scope, sub_rng, 0.0, 0.90)
-		if not is_g and tr_w >= 0.22 and wsz.x >= 0.32 and wsz.z * tr_w >= 0.16:
+		if bool(state.get("is_surface_host", false)) and not is_g and tr_w >= 0.22 and wsz.x >= 0.32 and wsz.z * tr_w >= 0.16:
 			(state["auto_surface_planes"] as Array).append({
 				"y": world_pos.y + wsz.y * 0.5,
 				"min_x": world_pos.x - wsz.x * 0.46,
@@ -1822,7 +1877,7 @@ static func _record_box_collider_and_plane(
 			"layers": layers_b,
 			"priority": prio
 		})
-	if is_shelf_slab or (absf(world_basis.y.y) > 0.92 and is_surf_host and sz_v.x >= 0.32 and sz_v.z >= 0.24):
+	if bool(state.get("is_surface_host", false)) and (is_shelf_slab or (absf(world_basis.y.y) > 0.92 and sz_v.x >= 0.32 and sz_v.z >= 0.24)):
 		var hx_w: float = (absf(world_basis.x.x) * sz_v.x + absf(world_basis.z.x) * sz_v.z) * 0.48
 		var hz_w: float = (absf(world_basis.x.z) * sz_v.x + absf(world_basis.z.z) * sz_v.z) * 0.48
 		(state["auto_surface_planes"] as Array).append({
@@ -1860,8 +1915,9 @@ static func _record_hollow_box_colliders_and_planes(
 		cols.append({"size": Vector3(sx, wt_z, sz_d), "center": center + b_rot * Vector3(0.0,  sy * 0.5 - wt_z * 0.5, 0.0), "rot_deg": rot_deg, "layers": 1 | (4 if is_surf else 0), "priority": 3})
 		cols.append({"size": Vector3(wt_z, maxf(sy - wt_z * 2.0, 0.06), sz_d), "center": center + b_rot * Vector3(-sx * 0.5 + wt_z * 0.5, 0.0, 0.0), "rot_deg": rot_deg, "layers": 1, "priority": 3})
 		cols.append({"size": Vector3(wt_z, maxf(sy - wt_z * 2.0, 0.06), sz_d), "center": center + b_rot * Vector3( sx * 0.5 - wt_z * 0.5, 0.0, 0.0), "rot_deg": rot_deg, "layers": 1, "priority": 3})
-		planes.append({"y": snappedf(center.y - sy * 0.5 + wt_z, 0.001), "min_x": center.x - (sx * 0.5 - wt_z), "max_x": center.x + (sx * 0.5 - wt_z), "min_z": center.z - sz_d * 0.46, "max_z": center.z + sz_d * 0.46})
-		planes.append({"y": snappedf(center.y + sy * 0.5, 0.001), "min_x": center.x - sx * 0.48, "max_x": center.x + sx * 0.48, "min_z": center.z - sz_d * 0.48, "max_z": center.z + sz_d * 0.48})
+		if is_surf:
+			planes.append({"y": snappedf(center.y - sy * 0.5 + wt_z, 0.001), "min_x": center.x - (sx * 0.5 - wt_z), "max_x": center.x + (sx * 0.5 - wt_z), "min_z": center.z - sz_d * 0.46, "max_z": center.z + sz_d * 0.46})
+			planes.append({"y": snappedf(center.y + sy * 0.5, 0.001), "min_x": center.x - sx * 0.48, "max_x": center.x + sx * 0.48, "min_z": center.z - sz_d * 0.48, "max_z": center.z + sz_d * 0.48})
 		return
 
 	var orient_rot: Basis = Basis.IDENTITY
@@ -1902,7 +1958,7 @@ static func _record_hollow_box_colliders_and_planes(
 	cols.append({"size": Vector3(wt, wall_h, in_z), "center": center + total_rot * Vector3( lx * 0.5 - wt * 0.5, wall_cy, 0.0), "rot_deg": trot_d, "layers": 1, "priority": 3})
 
 	# 记录凹腔内底台面与柜顶台面，支持往敞口壁龛内部及顶面双层摆物!
-	if fk in ["+y", "+z", "front", "-z", "back", "+x", "right", "-x", "left"]:
+	if is_surf and (fk in ["+y", "+z", "front", "-z", "back", "+x", "right", "-x", "left"]):
 		if fk == "+y":
 			planes.append({
 				"y": snappedf(center.y - sy * 0.5 + ft + 0.018, 0.001),
@@ -2039,7 +2095,7 @@ static func _finalize_surface_planes(
 			"max_z": snappedf(eval_num(pd.get("max_z",  0.3),  0.3, scope, srng, -10.0, 10.0), 0.005)
 		})
 
-	if merged.is_empty():
+	if merged.is_empty() and is_surf_host:
 		for ap_v in auto_planes:
 			if ap_v is Dictionary:
 				merged.append((ap_v as Dictionary).duplicate(true))

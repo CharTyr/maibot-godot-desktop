@@ -45,7 +45,11 @@ func _snap_to_ground(scene_loader: ValleySceneLoader, p: Vector3) -> Vector3:
 	var space: PhysicsDirectSpaceState3D = scene_loader.get_world_3d().direct_space_state
 	var from_p: Vector3 = Vector3(p.x, p.y + 3.5, p.z)
 	var to_p: Vector3 = Vector3(p.x, -2.0, p.z)
-	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(from_p, to_p, 64 | 8)
+	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(
+		from_p,
+		to_p,
+		64 | 4
+	)
 	var hit: Dictionary = space.intersect_ray(q)
 	if not hit.is_empty():
 		var hp: Vector3 = hit["position"]
@@ -84,36 +88,38 @@ func rebuild_for_scene(scene_loader: ValleySceneLoader, catalog: ValleyCatalog, 
 			continue
 		var d: Dictionary = rec["data"]
 		var bid: String = String(d.get("id", ""))
+		var lxf: Transform3D = ValleySceneLoader.logical_transform(rec)
+		var l_yaw: float = float(d.get("rot_y", 0.0))
 
 		if bid in ["lantern_pole_wood", "ugc_clock_kiosk_pillar"]:
 			if lantern_positions.size() < 48:
-				lantern_positions.append(inst.position)
+				lantern_positions.append(lxf.origin)
 		elif bid in ["prop_garden_bench", "ugc_cushioned_bench"]:
 			if bench_records.size() < 24:
-				bench_records.append({"node": inst, "id": bid})
+				bench_records.append({"xf": lxf, "yaw": l_yaw, "id": bid})
 
 		if not scene_loader.is_indoor_scene:
 			if perch_spots.size() < 4:
 				if bid == "window_bay_oriel":
-					perch_spots.append({"pos": inst.to_global(Vector3(0.58, 1.26, 0.34)), "yaw": inst.rotation_degrees.y - 24.0})
+					perch_spots.append({"pos": lxf * Vector3(0.58, 1.26, 0.34), "yaw": l_yaw - 24.0})
 				elif bid in ["wall_balcony_wood_2m", "ugc_balcony_railing"]:
-					perch_spots.append({"pos": inst.to_global(Vector3(-0.72, 0.98, 0.86)), "yaw": inst.rotation_degrees.y + 18.0})
+					perch_spots.append({"pos": lxf * Vector3(-0.72, 0.98, 0.86), "yaw": l_yaw + 18.0})
 				elif bid == "bldg_stone_well_canopy":
-					perch_spots.append({"pos": inst.to_global(Vector3(0.32, 3.24, 0.42)), "yaw": inst.rotation_degrees.y + 22.0})
+					perch_spots.append({"pos": lxf * Vector3(0.32, 3.24, 0.42), "yaw": l_yaw + 22.0})
 				elif bid == "ugc_market_stall":
-					perch_spots.append({"pos": inst.to_global(Vector3(-0.78, 2.74, 0.38)), "yaw": inst.rotation_degrees.y + 16.0})
+					perch_spots.append({"pos": lxf * Vector3(-0.78, 2.74, 0.38), "yaw": l_yaw + 16.0})
 
 			if cat_spots.size() < 3 and bid in ["awning_striped_cafe_3m", "porch_awning_2m"]:
 				var cy: float = -3.02 if bid == "awning_striped_cafe_3m" else 0.04
-				cat_spots.append({"pos": inst.to_global(Vector3(1.18, cy, 0.66)), "yaw": inst.rotation_degrees.y - 28.0})
+				cat_spots.append({"pos": lxf * Vector3(1.18, cy, 0.66), "yaw": l_yaw - 28.0})
 			if door_spots.size() < 3 and bid in ["door_oak_entry", "door_double_glass_french"]:
-				door_spots.append({"pos": inst.to_global(Vector3(0.0, -0.46, 1.55)), "yaw": inst.rotation_degrees.y})
+				door_spots.append({"pos": lxf * Vector3(0.0, -0.46, 1.55), "yaw": l_yaw})
 		else:
 			if cat_spots.size() < 3:
 				if bid in ["in_rug_parlor_large", "in_rug_sage_large"]:
-					cat_spots.append({"pos": inst.to_global(Vector3(1.15, 0.03, 0.72)), "yaw": 26.0})
+					cat_spots.append({"pos": lxf * Vector3(1.15, 0.03, 0.72), "yaw": 26.0})
 				elif bid == "in_window_daybed_bench":
-					cat_spots.append({"pos": inst.to_global(Vector3(1.02, 0.72, 0.08)), "yaw": -20.0})
+					cat_spots.append({"pos": lxf * Vector3(1.02, 0.72, 0.08), "yaw": -20.0})
 
 	for pi in range(mini(perch_spots.size(), 3)):
 		var ps: Dictionary = perch_spots[pi]
@@ -133,11 +139,12 @@ func rebuild_for_scene(scene_loader: ValleySceneLoader, catalog: ValleyCatalog, 
 	for br in bench_records:
 		if n_books >= 2:
 			break
-		var b_inst: Node3D = br["node"]
+		var b_xf: Transform3D = br["xf"]
+		var b_yaw: float = float(br["yaw"])
 		for lp in lantern_positions:
-			if b_inst.position.distance_squared_to(lp) <= 13.3225:
-				var side_p: Vector3 = _snap_to_ground(scene_loader, b_inst.to_global(Vector3(-2.12, 0.0, 0.22)))
-				_spawn_bench_book_tea_nook(catalog, side_p, b_inst.rotation_degrees.y, play_pop)
+			if b_xf.origin.distance_squared_to(lp) <= 13.3225:
+				var side_p: Vector3 = _snap_to_ground(scene_loader, b_xf * Vector3(-2.12, 0.0, 0.22))
+				_spawn_bench_book_tea_nook(catalog, side_p, b_yaw, play_pop)
 				n_books += 1
 				break
 
@@ -187,7 +194,7 @@ func _instantiate_cached_chem_node(catalog: ValleyCatalog, mesh: ArrayMesh, pos:
 	root.set_meta("base_yaw", yaw_deg)
 	add_child(root)
 	if play_pop:
-		root.scale = Vector3.ZERO
+		root.scale = Vector3.ONE * 0.05
 		var tw: Tween = create_tween()
 		tw.tween_property(root, "scale", Vector3.ONE, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
 	return root

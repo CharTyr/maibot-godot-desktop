@@ -406,7 +406,7 @@ static func build_ugc_package(
 		for ok in ov_keys:
 			ov_parts.append("%s=%s" % [String(ok), str(override_params[ok])])
 		cache_key = "%s|%d|%d|%s" % [bid_key, rev_tag, ugc_seed, "&".join(ov_parts)]
-	if not bid_key.is_empty() and _pkg_cache.has(cache_key):
+	if not bid_key.is_empty() and rev_tag > 0 and _pkg_cache.has(cache_key):
 		cache_hits += 1
 		return _pkg_cache[cache_key]
 
@@ -419,7 +419,12 @@ static func build_ugc_package(
 
 	var archetype: String = String(b_meta.get("archetype", "ugc_primitive_assembly"))
 	var dyn_sockets: Array = (b_meta.get("sockets", []) as Array).duplicate(true)
-	var dyn_lights: Array = (b_meta.get("lights", []) as Array).duplicate(true)
+	var base_lights_arr: Array = []
+	if b_meta.has("declarative_lights") and b_meta["declarative_lights"] is Array:
+		base_lights_arr = b_meta["declarative_lights"] as Array
+	elif not (archetype in ["ugc_market_stall", "ugc_shopfront_bay"]) and b_meta.get("lights", null) is Array:
+		base_lights_arr = b_meta["lights"] as Array
+	var dyn_lights: Array = base_lights_arr.duplicate(true)
 
 	match archetype:
 		"ugc_bookshelf":
@@ -499,7 +504,7 @@ static func build_ugc_package(
 		"surface_planes": ctx.surface_planes,
 		"effective_params": p
 	}
-	if not bid_key.is_empty():
+	if not bid_key.is_empty() and rev_tag > 0:
 		if _pkg_cache.size() >= MAX_PACKAGE_CACHE_ENTRIES:
 			_pkg_cache.clear()
 		_pkg_cache[cache_key] = built_pkg
@@ -1070,6 +1075,7 @@ static func _gen_long_table(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGener
 			add_tapered_limb(ctx, 0.06, 0.085, Vector3(lx, 0.0, lz), Vector3(lx, h - 0.10, lz), "wood_dark", 8)
 	add_chamfer_box(ctx, Vector3(w, 0.12, d), Vector3(0.0, h - 0.06, 0.0), wood_r, 0.025)
 	add_chamfer_box(ctx, Vector3(w * 0.82, 0.04, d + 0.08), Vector3(0.0, h - 0.01, 0.0), cloth_r, 0.015)
+	ctx.add_surface_plane("tabletop", h + 0.01, -hw + 0.08, hw - 0.08, -hd + 0.08, hd - 0.08)
 
 	if bool(p.get("auto_tableware", true)):
 		var n_sets: int = maxi(2, int(round(w / 0.95)))
@@ -1148,8 +1154,8 @@ static func _gen_arch_double_doors(ctx: BuildCtx, p: Dictionary) -> void:
 	var wood_r: String = String(p.get("wood_ramp", "wood_cedar"))
 	var iron_r: String = String(p.get("iron_ramp", "iron_dark"))
 
-	var pillar_w: float = 0.62
-	var clear_w: float = maxf(w - pillar_w * 2.0, 1.36)
+	var pillar_w: float = 0.48
+	var clear_w: float = maxf(w - pillar_w * 2.0, 1.64)
 	var door_h: float = h - 0.82
 	var lintel_h: float = h - door_h
 
@@ -1167,20 +1173,22 @@ static func _gen_arch_double_doors(ctx: BuildCtx, p: Dictionary) -> void:
 	add_chamfer_box(ctx, Vector3(0.46, 0.38, d + 0.14), Vector3(0.0, door_h + 0.14, 0.0), stone_r, 0.025)
 	ctx.add_collider_box(Vector3(clear_w, lintel_h + 0.16, d), Vector3(0.0, door_h + (lintel_h + 0.16) * 0.5, 0.0), Vector3.ZERO, 1)
 
-	# 左右两扇包铁钉厚木门 (围绕门框内缘铰链微开 open_angle 度，重现经典 Dust2 中门/A大双门对枪门缝!)
-	var leaf_w: float = clear_w * 0.47
-	var leaf_t: float = 0.13
-	var rad: float = deg_to_rad(open_angle)
+	# 左右两扇包铁钉厚木门 (敞开态保证两扇门碰撞体之间通行净空 >= 0.64m，支持导航胶囊顺畅穿门!)
+	var is_open_door: bool = open_angle > 8.0
+	var eff_open_deg: float = maxf(open_angle, 56.0) if is_open_door else open_angle
+	var leaf_w: float = (clear_w * 0.40) if is_open_door else (clear_w * 0.49)
+	var leaf_t: float = 0.11
+	var rad: float = deg_to_rad(eff_open_deg)
 	for side_i in [-1, 1]:
 		var s: float = float(side_i)
-		var hinge_x: float = s * (clear_w * 0.5 - 0.04)
-		var yaw_deg: float = -s * open_angle
+		var hinge_x: float = s * (clear_w * 0.5 - 0.02)
+		var yaw_deg: float = -s * eff_open_deg
 		var cx: float = hinge_x - s * cos(rad) * (leaf_w * 0.5)
 		var cz: float = sin(rad) * (leaf_w * 0.5)
 		add_chamfer_box(ctx, Vector3(leaf_w, door_h - 0.06, leaf_t), Vector3(cx, (door_h - 0.06) * 0.5, cz), wood_r, 0.02, Vector3(0.0, yaw_deg, 0.0))
-		add_chamfer_box(ctx, Vector3(leaf_w * 0.92, 0.14, leaf_t + 0.04), Vector3(cx, door_h * 0.28, cz), iron_r, 0.012, Vector3(0.0, yaw_deg, 0.0))
-		add_chamfer_box(ctx, Vector3(leaf_w * 0.92, 0.14, leaf_t + 0.04), Vector3(cx, door_h * 0.74, cz), iron_r, 0.012, Vector3(0.0, yaw_deg, 0.0))
-		ctx.add_collider_box(Vector3(leaf_w, door_h, leaf_t + 0.06), Vector3(cx, door_h * 0.5, cz), Vector3(0.0, yaw_deg, 0.0), 1)
+		add_chamfer_box(ctx, Vector3(leaf_w * 0.92, 0.14, leaf_t + 0.03), Vector3(cx, door_h * 0.28, cz), iron_r, 0.012, Vector3(0.0, yaw_deg, 0.0))
+		add_chamfer_box(ctx, Vector3(leaf_w * 0.92, 0.14, leaf_t + 0.03), Vector3(cx, door_h * 0.74, cz), iron_r, 0.012, Vector3(0.0, yaw_deg, 0.0))
+		ctx.add_collider_box(Vector3(leaf_w, door_h, leaf_t), Vector3(cx, door_h * 0.5, cz), Vector3(0.0, yaw_deg, 0.0), 1)
 
 
 # 11. 阶梯可攀爬战术/集市木箱组 (每个子木箱同时具备 Layer 1 侧向掩体阻挡 + Layer 4 顶面可行走攀爬碰撞体，如 Dust2 Xbox 垫箱与 A/B 包点箱群!)
@@ -1589,11 +1597,11 @@ static func _gen_indoor_daylight_window(ctx: BuildCtx, p: Dictionary, rng: Rando
 			add_chamfer_box(ctx, Vector3(cw * 0.82, 0.10, 0.14), Vector3(cs * (hw - cw * 0.22 + 0.06), -0.08, 0.26), "fabric_ochre", 0.018)
 			add_chamfer_box(ctx, Vector3(cw * 0.94, h * 0.48, 0.13), Vector3(cs * (hw - cw * 0.24 + 0.06), -hh * 0.54, 0.23), curtain_r, 0.025, Vector3(0.0, 0.0, cs * 5.0))
 
-	# 窗台小陶盆香草花球
+	# 窗台小陶盆香草花球 (Z 深度收进 0.155±0.06m < 0.232m，闭合室内窗帘时绝不穿模外露!)
 	if bool(p.get("has_sill_pot", true)):
 		var pot_x: float = rng.randf_range(-hw * 0.35, hw * 0.35)
-		add_tapered_limb(ctx, 0.09, 0.12, Vector3(pot_x, -hh + 0.02, 0.23), Vector3(pot_x, -hh + 0.20, 0.23), "terracotta_pot", 8)
-		add_foliage_puff(ctx, Vector3(0.16, 0.14, 0.14), Vector3(pot_x, -hh + 0.28, 0.23), "foliage_meadow", "foliage", 2, pot_x * 3.1)
+		add_tapered_limb(ctx, 0.048, 0.062, Vector3(pot_x, -hh + 0.02, 0.152), Vector3(pot_x, -hh + 0.19, 0.152), "terracotta_pot", 8)
+		add_foliage_puff(ctx, Vector3(0.13, 0.12, 0.058), Vector3(pot_x, -hh + 0.27, 0.152), "foliage_meadow", "foliage", 2, pot_x * 3.1)
 		var flw_r: String = "fabric_coral" if rng.randf() < 0.5 else "roof_lavender"
-		add_foliage_puff(ctx, Vector3(0.09, 0.09, 0.09), Vector3(pot_x + 0.04, -hh + 0.37, 0.25), flw_r, "foliage", 1, pot_x * 5.7)
+		add_foliage_puff(ctx, Vector3(0.075, 0.075, 0.045), Vector3(pot_x + 0.035, -hh + 0.35, 0.158), flw_r, "foliage", 1, pot_x * 5.7)
 

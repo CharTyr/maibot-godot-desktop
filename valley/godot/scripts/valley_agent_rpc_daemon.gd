@@ -1,5 +1,7 @@
 extends Node
 class_name ValleyAgentRpcDaemon
+
+const MAX_RPC_BUFFER_BYTES: int = 4 * 1024 * 1024
 ## Mai Valley v3 (r21) · 异步 JSON-RPC 2.0 / 本地 TCP Socket 守护桥接服务 (37 项方法)
 ## 核心升级 (r20):
 ##   1. 在 r19 31 项方法基础上新增 6 项编辑器透视/检视、跨玩家家园串门与实时引擎性能遥测原语 (总计 37 项 JSON-RPC 2.0 方法):
@@ -164,20 +166,42 @@ func poll_once() -> void:
 			continue
 		var avail: int = peer.get_available_bytes()
 		if avail > 0:
-			var chunk_res: Array = peer.get_partial_data(avail)
+			var read_cap: int = mini(avail, MAX_RPC_BUFFER_BYTES + 4096)
+			var chunk_res: Array = peer.get_partial_data(read_cap)
 			if int(chunk_res[0]) == OK:
 				var incoming: PackedByteArray = chunk_res[1]
 				var cur_buf: PackedByteArray = cd["buf"]
 				cur_buf.append_array(incoming)
+				var overflowed: bool = false
 				while true:
 					var nl_idx: int = cur_buf.find(10)
 					if nl_idx < 0:
+						if cur_buf.size() > MAX_RPC_BUFFER_BYTES:
+							overflowed = true
+						break
+					if nl_idx > MAX_RPC_BUFFER_BYTES:
+						overflowed = true
 						break
 					var line_bytes: PackedByteArray = cur_buf.slice(0, nl_idx)
 					cur_buf = cur_buf.slice(nl_idx + 1)
 					var line_str: String = line_bytes.get_string_from_utf8().strip_edges()
 					if not line_str.is_empty():
 						_handle_client_json_line(cd, line_str)
+				if overflowed:
+					_send_json_to_client(cd, {
+						"jsonrpc": "2.0",
+						"id": null,
+						"error": {
+							"code": -32600,
+							"message": "RPC stream buffer exceeded 4MB limit",
+							"data": {"reason": "rpc_buffer_overflow", "max_bytes": MAX_RPC_BUFFER_BYTES}
+						}
+					})
+					cur_buf.clear()
+					cd["buf"] = cur_buf
+					peer.disconnect_from_host()
+					dead_indices.append(i)
+					continue
 				cd["buf"] = cur_buf
 
 	for di in range(dead_indices.size() - 1, -1, -1):
@@ -495,11 +519,78 @@ func _find_resident(char_id: String) -> ValleyResidentActor:
 	return null
 
 
+static func _is_non_finite_token(v: Variant) -> bool:
+	if v is float:
+		var fv: float = float(v)
+		return is_nan(fv) or is_inf(fv)
+	if v is String:
+		var sl: String = (v as String).strip_edges().to_lower()
+		return sl in ["nan", "+nan", "-nan", "inf", "+inf", "-inf", "infinity", "+infinity", "-infinity"]
+	return false
+
+
+static func _contains_non_finite_value(v: Variant, depth: int = 0) -> bool:
+	if depth > 14:
+		return false
+	if _is_non_finite_token(v):
+		return true
+	if v is Vector2:
+		var v2: Vector2 = v
+		return not (is_finite(v2.x) and is_finite(v2.y))
+	if v is Vector3:
+		var v3: Vector3 = v
+		return not (is_finite(v3.x) and is_finite(v3.y) and is_finite(v3.z))
+	if v is Array:
+		for elem in (v as Array):
+			if _contains_non_finite_value(elem, depth + 1):
+				return true
+	elif v is Dictionary:
+		var dict_v: Dictionary = v
+		for dk in dict_v.keys():
+			if _contains_non_finite_value(dict_v[dk], depth + 1):
+				return true
+	return false
+
+
 static func _arr_to_vec3(a: Variant, def_v: Vector3 = Vector3.ZERO) -> Vector3:
 	if a is Array and (a as Array).size() >= 3:
 		var ar: Array = a
-		return Vector3(float(ar[0]), float(ar[1]), float(ar[2]))
+		if (ar[0] is float or ar[0] is int) and (ar[1] is float or ar[1] is int) and (ar[2] is float or ar[2] is int):
+			var fx: float = float(ar[0])
+			var fy: float = float(ar[1])
+			var fz: float = float(ar[2])
+			if is_finite(fx) and is_finite(fy) and is_finite(fz):
+				return Vector3(fx, fy, fz)
 	return def_v
+
+
+static func _is_safe_virtual_subpath(rel_path: String) -> bool:
+	if rel_path.is_empty() or rel_path.ends_with("/") or "\\" in rel_path:
+		return false
+	for ci in range(rel_path.length()):
+		if rel_path.unicode_at(ci) == 0:
+			return false
+	var segs: PackedStringArray = rel_path.split("/")
+	for seg in segs:
+		if seg.is_empty() or seg == "." or seg == "..":
+			return false
+	return true
+
+
+static func _is_safe_export_user_path(raw_path: String) -> bool:
+	var p: String = raw_path.strip_edges()
+	if not p.begins_with("user://"):
+		return false
+	return _is_safe_virtual_subpath(p.substr("user://".length()))
+
+
+static func _is_safe_visit_bundle_path(raw_path: String) -> bool:
+	var p: String = raw_path.strip_edges()
+	if p.begins_with("user://"):
+		return _is_safe_virtual_subpath(p.substr("user://".length()))
+	if p.begins_with("res://"):
+		return _is_safe_virtual_subpath(p.substr("res://".length()))
+	return false
 
 
 static func _vec3_arr_to_json(pts: Array[Vector3]) -> Array:
@@ -537,6 +628,8 @@ func _stand_up_actor_if_needed(act: ValleyResidentActor) -> void:
 
 
 func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dictionary:
+	if method != "home.visit_bundle" and _contains_non_finite_value(params):
+		return {"ok": false, "reason": "non_finite_number"}
 	var world_3d: World3D = sub_viewport.find_world_3d() if sub_viewport != null else null
 	_rebind_resident_signals()
 
@@ -662,7 +755,12 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			)
 			var save_path: String = String(params.get("save_path", "")).strip_edges()
 			if not save_path.is_empty():
-				if save_path.begins_with("res://") or not ValleySceneLoader.write_json_file(save_path, bundle):
+				if not _is_safe_export_user_path(save_path):
+					return {"ok": false, "reason": "export_failed", "saved_to": ""}
+				var base_dir_u: String = save_path.get_base_dir()
+				if base_dir_u != "user://" and base_dir_u.begins_with("user://"):
+					DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(base_dir_u))
+				if not ValleySceneLoader.write_json_file(save_path, bundle):
 					return {"ok": false, "reason": "export_failed", "saved_to": ""}
 			if bool(params.get("summary_only", false)):
 				return {
@@ -681,7 +779,9 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			if params.get("bundle", null) is Dictionary:
 				payload_b = params["bundle"]
 			elif params.has("bundle_path"):
-				var bp_str: String = String(params["bundle_path"])
+				var bp_str: String = String(params["bundle_path"]).strip_edges()
+				if not _is_safe_visit_bundle_path(bp_str):
+					return {"ok": false, "reason": "unsafe_bundle_path", "msg": "Unsafe bundle_path rejected: " + bp_str}
 				if not FileAccess.file_exists(bp_str):
 					return {"ok": false, "msg": "Bundle file not found: " + bp_str}
 				var parsed_b: Variant = JSON.parse_string(FileAccess.get_file_as_string(bp_str))
@@ -1667,12 +1767,16 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			else:
 				return {"ok": false, "errors": ["Provide either 'dir_path' or ('spec' + 'textures_b64')"]}
 			if bool(reg_out.get("ok", false)):
-				# 若当前场景已有同 ID 居民，实时热刷新其贴图与挂点
+				# 若当前场景已有同 ID 居民，实时热刷新其贴图与挂点，并同步写入 world_session.character_packs 以支持存档持久化!
 				var r_cid: String = String(reg_out["char_id"])
 				var rec_live: Dictionary = reg_rc.get_character_record(r_cid, false)
 				for act_live in scene_loader.resident_actors:
 					if is_instance_valid(act_live) and act_live.char_id == r_cid:
 						act_live.apply_character_record(rec_live, true)
+				if main_ctrl != null and main_ctrl.get("world_session") != null and not scene_loader.current_scene_path.begins_with("guest://"):
+					var exported_pack: Dictionary = reg_rc.export_character_for_bundle(r_cid)
+					if not exported_pack.is_empty():
+						main_ctrl.world_session.character_packs[r_cid] = exported_pack
 			return reg_out
 
 		"resident.spawn":
@@ -1744,10 +1848,12 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				scene_loader.outdoor_biome = String(params["biome"])
 				main_ctrl.call("_refresh_outdoor_flora")
 			if params.has("weather") and not scene_loader.is_indoor_scene:
-				if main_ctrl.get("nature") != null:
-					main_ctrl.nature.pin_weather()
 				scene_loader.scene_weather = String(params["weather"])
+				if main_ctrl.get("nature") != null:
+					main_ctrl.nature.pin_weather(true)
 				main_ctrl.call("_sync_weather_and_lighting")
+				if main_ctrl.get("nature") != null:
+					main_ctrl.nature.advance(0.0)
 			if params.has("solar_hour") and main_ctrl.has_method("set_solar_hour"):
 				main_ctrl.call("set_solar_hour", float(params["solar_hour"]))
 			elif params.has("time_preset"):

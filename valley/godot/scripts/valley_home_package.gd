@@ -490,11 +490,14 @@ static func export_portable_home_bundle_v2(
 	return out_bundle
 
 
-static func _estimate_blueprint_tris(bp: Dictionary) -> int:
-	var prims: Array = bp.get("primitives", []) if bp.get("primitives", null) is Array else []
-	if prims.is_empty():
-		return 180
-	return mini(prims.size() * 28, 4200)
+static func _estimate_blueprint_tris(bp: Dictionary, catalog: ValleyCatalog = null) -> int:
+	var lint_res: Dictionary = UgcProceduralAssetBuilder.lint_blueprint(catalog, bp)
+	if not bool(lint_res.get("ok", false)):
+		return MAX_TRIS_PER_CUSTOM_MESH + 1
+	var tri_cnt: int = int(lint_res.get("triangle_count", 0))
+	if tri_cnt <= 0:
+		return MAX_TRIS_PER_CUSTOM_MESH + 1
+	return tri_cnt
 
 
 static func prepare_and_sanitize_guest_bundle(
@@ -610,8 +613,8 @@ static func prepare_and_sanitize_guest_bundle(
 			bp_raw["cas_hash"] = cas_hash
 			bp_raw["hidden_in_drawer"] = not persist_custom_bps
 			var clean_bp_v2: Dictionary = _sanitize_blueprint_dict(bp_raw, catalog)
-			var est_tris: int = _estimate_blueprint_tris(clean_bp_v2)
-			if room_custom_tris_used + est_tris > MAX_GUEST_ROOM_TOTAL_TRIS:
+			var est_tris: int = _estimate_blueprint_tris(clean_bp_v2, catalog)
+			if est_tris > MAX_TRIS_PER_CUSTOM_MESH or room_custom_tris_used + est_tris > MAX_GUEST_ROOM_TOTAL_TRIS:
 				budget_downgraded_meshes += 1
 				sanitized_fixes += 1
 				var bgt_proxy: Dictionary = synthesize_guest_proxy_blueprint(aid, m_entry, {}, catalog)
@@ -703,10 +706,15 @@ static func prepare_and_sanitize_guest_bundle(
 			var bp_d: Dictionary = (bp_v as Dictionary).duplicate(true)
 			bp_d["id"] = bid_v1
 			var clean_bp: Dictionary = _sanitize_blueprint_dict(bp_d, catalog)
-			var est_t1: int = _estimate_blueprint_tris(clean_bp)
-			if room_custom_tris_used + est_t1 > MAX_GUEST_ROOM_TOTAL_TRIS:
+			var est_t1: int = _estimate_blueprint_tris(clean_bp, catalog)
+			if est_t1 > MAX_TRIS_PER_CUSTOM_MESH or room_custom_tris_used + est_t1 > MAX_GUEST_ROOM_TOTAL_TRIS:
 				budget_downgraded_meshes += 1
 				sanitized_fixes += 1
+				var hint_v1: Dictionary = manifest.get(bid_v1, {}) if manifest.get(bid_v1, null) is Dictionary else {}
+				var v1_proxy: Dictionary = synthesize_guest_proxy_blueprint(bid_v1, hint_v1, {}, catalog)
+				var pid_v1_p: String = catalog.register_guest_blueprint(v1_proxy)
+				if not pid_v1_p.is_empty():
+					proxy_bps.append(pid_v1_p)
 				continue
 			room_custom_tris_used += est_t1
 			var reg_id: String = catalog.register_ugc_blueprint(clean_bp, true) if persist_custom_bps else catalog.register_guest_blueprint(clean_bp)

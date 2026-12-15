@@ -30,11 +30,31 @@ var _stage_root: Node3D
 var _cam: Camera3D
 var _cam_basis: Basis
 var _studio_mats: Dictionary = {}
+var _studio_proto_mat: ShaderMaterial
 var _fallback_tex: ImageTexture
 
 
 func setup(p_catalog: ValleyCatalog) -> void:
 	catalog = p_catalog
+	_studio_mats.clear()
+	_studio_proto_mat = ShaderMaterial.new()
+	var base_sh: Shader = catalog.toon_shader if (catalog != null and catalog.toon_shader != null) else (load("res://shaders/toon_palette.gdshader") as Shader)
+	_studio_proto_mat.shader = (base_sh.duplicate() as Shader) if base_sh != null else null
+	if catalog != null and catalog.palette_tex != null:
+		_studio_proto_mat.set_shader_parameter("palette_tex", catalog.palette_tex)
+	_studio_proto_mat.set_shader_parameter("wind_sway", false)
+	_studio_proto_mat.set_shader_parameter("wind_amp", 0.0)
+	_studio_proto_mat.set_shader_parameter("ghost_mix", 0.0)
+	_studio_proto_mat.set_shader_parameter("indoor_gi_active", false)
+	_studio_proto_mat.set_shader_parameter("indoor_win_count", 0)
+	_studio_proto_mat.set_shader_parameter("xray_active", false)
+	_studio_proto_mat.set_shader_parameter("xray_front_cutaway", false)
+	_studio_proto_mat.set_shader_parameter("shadow_floor", 0.54)
+	_studio_proto_mat.set_shader_parameter("time_of_day_shade_bias", -0.04)
+	_studio_proto_mat.set_shader_parameter("night_tint", Color(1.0, 1.0, 1.0))
+	_studio_proto_mat.set_shader_parameter("emissive_strength", 0.0)
+	_studio_proto_mat.set_shader_parameter("remap_src", Vector4(-1.0, -1.0, -1.0, -1.0))
+	_studio_proto_mat.set_shader_parameter("remap_dst", Vector4(-1.0, -1.0, -1.0, -1.0))
 	_cam_basis = Basis.from_euler(Vector3(deg_to_rad(-30.0), deg_to_rad(32.0), 0.0))
 	_build_fallback_placeholder()
 	_build_offscreen_studio()
@@ -280,46 +300,102 @@ func _bake_atlas_chunk(chunk_keys: Array[String]) -> void:
 		c.free()
 
 
-func _instantiate_studio_subject(item_key: String) -> Node3D:
-	if item_key.begins_with("prefab:"):
-		var pid: String = item_key.substr("prefab:".length())
-		if catalog.prefab_mgr == null or not catalog.prefab_mgr.has_prefab(pid):
-			return null
-		var pf_node: Node3D = catalog.prefab_mgr.build_prefab_ghost_node(catalog, pid)
-		if pf_node != null:
-			_rebind_existing_materials_to_studio(pf_node)
-		return pf_node
-
-	if not catalog.has_block(item_key):
+func _instantiate_studio_block_node(block_id: String, variant_name: String, custom_rm: Dictionary, ugc_seed_ov: int = -1, ugc_params_ov: Dictionary = {}) -> Node3D:
+	if not catalog.has_block(block_id):
 		return null
-	var b_meta: Dictionary = catalog.get_block(item_key)
+	var b_meta: Dictionary = catalog.get_block(block_id)
 	var glass_mode: String = String(b_meta.get("glass_mode", "warm"))
-	var remap_d: Dictionary = catalog.resolve_effective_remap(item_key, "default", {})
+	var remap_d: Dictionary = catalog.resolve_effective_remap(block_id, variant_name, custom_rm)
 	var inst: Node3D = null
 
-	if catalog.is_ugc_procedural(item_key):
-		var def_seed: int = int(b_meta.get("default_seed", 101))
-		var pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, b_meta, def_seed, {}, remap_d, false)
-		inst = pkg.get("node", null)
-		if inst != null:
-			_rebind_existing_materials_to_studio(inst)
+	if catalog.is_ugc_procedural(block_id):
+		var def_seed: int = ugc_seed_ov if ugc_seed_ov > 0 else int(b_meta.get("default_seed", 101))
+		var pkg: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(catalog, b_meta, def_seed, ugc_params_ov)
+		var root_u: Node3D = Node3D.new()
+		root_u.name = block_id
+		var mi_u: MeshInstance3D = MeshInstance3D.new()
+		mi_u.name = "ProceduralMesh"
+		mi_u.mesh = pkg.get("mesh", null)
+		root_u.add_child(mi_u)
+		_bind_glb_studio_materials(root_u, glass_mode, remap_d)
+		inst = root_u
+	elif catalog.is_palette_mesh(block_id):
+		var pm_mesh: ArrayMesh = catalog.get_palette_array_mesh(block_id)
+		if pm_mesh != null:
+			var root_p: Node3D = Node3D.new()
+			root_p.name = block_id
+			var mi_p: MeshInstance3D = MeshInstance3D.new()
+			mi_p.name = "PaletteMesh"
+			mi_p.mesh = pm_mesh
+			root_p.add_child(mi_p)
+			_bind_glb_studio_materials(root_p, glass_mode, remap_d)
+			inst = root_p
 	else:
-		var packed: PackedScene = load("res://assets/blocks/%s.glb" % item_key)
+		var packed: PackedScene = catalog.get_cached_glb_scene(block_id)
+		if packed == null:
+			packed = load("res://assets/blocks/%s.glb" % block_id)
 		if packed != null:
 			inst = packed.instantiate()
 			_bind_glb_studio_materials(inst, glass_mode, remap_d)
 	return inst
 
 
+func _instantiate_studio_subject(item_key: String) -> Node3D:
+	if item_key.begins_with("prefab:"):
+		var pid: String = item_key.substr("prefab:".length())
+		if catalog.prefab_mgr == null or not catalog.prefab_mgr.has_prefab(pid):
+			return null
+		var pf: Dictionary = catalog.prefab_mgr.get_prefab(pid)
+		var pf_root: Node3D = Node3D.new()
+		pf_root.name = "StudioPrefab_" + pid
+		for bv in pf.get("buildings", []):
+			if bv is Dictionary:
+				var bd: Dictionary = (bv as Dictionary).duplicate(true)
+				var off_b: Array = bd.get("offset", [0.0, 0.0, 0.0])
+				bd["id"] = String(bd.get("local_id", "studio_b"))
+				bd["pos"] = [float(off_b[0]), float(off_b[1]), float(off_b[2])]
+				bd["rot_y"] = float(bd.get("rot_y", 0.0))
+				var bn: Node3D = OutdoorBuildingBuilder.build_building_node(bd, catalog, false)
+				_rebind_existing_materials_to_studio(bn)
+				pf_root.add_child(bn)
+		for ev in pf.get("blocks", []):
+			if not (ev is Dictionary):
+				continue
+			var ed: Dictionary = ev as Dictionary
+			var bid: String = String(ed.get("id", ""))
+			var var_name: String = String(ed.get("variant", "default"))
+			var custom_rm: Dictionary = ed.get("custom_remap", {}) if ed.get("custom_remap", null) is Dictionary else {}
+			var u_seed: int = int(ed.get("ugc_seed", -1))
+			var u_params: Dictionary = ed.get("ugc_params", {}) if ed.get("ugc_params", null) is Dictionary else {}
+			var sub_node: Node3D = _instantiate_studio_block_node(bid, var_name, custom_rm, u_seed, u_params)
+			if sub_node != null:
+				var off_a: Array = ed.get("offset", [0.0, 0.0, 0.0])
+				sub_node.position = Vector3(float(off_a[0]), float(off_a[1]), float(off_a[2]))
+				sub_node.rotation_degrees.y = float(ed.get("rot_y", 0.0))
+				if bool(ed.get("mirror_x", false)):
+					sub_node.scale.x = -1.0
+				pf_root.add_child(sub_node)
+		return pf_root
+
+	return _instantiate_studio_block_node(item_key, "default", {})
+
+
 func _get_studio_material(slot_kind: String, glass_mode: String, remap_src: Vector4, remap_dst: Vector4) -> ShaderMaterial:
 	var sig: String = "%s|%s|%s|%s" % [slot_kind, glass_mode, str(remap_src), str(remap_dst)]
 	if _studio_mats.has(sig):
 		return _studio_mats[sig]
-	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = catalog.toon_shader
+	var mat: ShaderMaterial
+	if _studio_proto_mat != null:
+		mat = _studio_proto_mat.duplicate() as ShaderMaterial
+	else:
+		mat = ShaderMaterial.new()
+		mat.shader = (catalog.toon_shader.duplicate() as Shader) if (catalog != null and catalog.toon_shader != null) else (load("res://shaders/toon_palette.gdshader") as Shader)
 	mat.set_shader_parameter("palette_tex", catalog.palette_tex)
 	mat.set_shader_parameter("wind_sway", false)
+	mat.set_shader_parameter("wind_amp", 0.0)
 	mat.set_shader_parameter("ghost_mix", 0.0)
+	mat.set_shader_parameter("indoor_gi_active", false)
+	mat.set_shader_parameter("indoor_win_count", 0)
 	mat.set_shader_parameter("xray_active", false)
 	mat.set_shader_parameter("xray_front_cutaway", false)
 	mat.set_shader_parameter("shadow_floor", 0.54)
@@ -346,37 +422,33 @@ func _bind_glb_studio_materials(node: Node, glass_mode: String, remap_dict: Dict
 		_bind_glb_studio_materials(c, glass_mode, remap_dict)
 
 
+func _clean_remap_vectors_from_live_mat(sm: ShaderMaterial) -> Array[Vector4]:
+	if catalog != null:
+		for pool_k in catalog._mat_pool.keys():
+			if catalog._mat_pool[pool_k] == sm:
+				var base_rm: Dictionary = catalog._mat_base_remaps.get(pool_k, {})
+				return catalog._build_remap_vectors(base_rm)
+	return [Vector4(-1.0, -1.0, -1.0, -1.0), Vector4(-1.0, -1.0, -1.0, -1.0)]
+
+
 func _rebind_existing_materials_to_studio(node: Node) -> void:
 	if node is MeshInstance3D:
 		var mi: MeshInstance3D = node as MeshInstance3D
 		if mi.material_override is ShaderMaterial:
 			var sm0: ShaderMaterial = mi.material_override as ShaderMaterial
-			var rs0: Variant = sm0.get_shader_parameter("remap_src")
-			var rd0: Variant = sm0.get_shader_parameter("remap_dst")
+			var vecs0: Array[Vector4] = _clean_remap_vectors_from_live_mat(sm0)
 			var em0: float = float(sm0.get_shader_parameter("emissive_strength")) if sm0.get_shader_parameter("emissive_strength") != null else 0.0
-			var v_s0: Vector4 = rs0 if rs0 is Vector4 else Vector4(-1, -1, -1, -1)
-			var v_d0: Vector4 = rd0 if rd0 is Vector4 else Vector4(-1, -1, -1, -1)
-			mi.material_override = _get_studio_material("glass" if em0 > 0.1 else "palette", "warm", v_s0, v_d0)
+			mi.material_override = _get_studio_material("glass" if em0 > 0.05 else "palette", "warm", vecs0[0], vecs0[1])
 		elif mi.mesh != null:
 			for s_idx in range(mi.mesh.get_surface_count()):
+				var orig_m: Material = mi.mesh.surface_get_material(s_idx)
+				var orig_name: String = orig_m.resource_name if orig_m != null else ""
 				var cur_m: Material = mi.get_surface_override_material(s_idx)
-				if cur_m == null:
-					cur_m = mi.mesh.surface_get_material(s_idx)
-				var v_s: Vector4 = Vector4(-1, -1, -1, -1)
-				var v_d: Vector4 = Vector4(-1, -1, -1, -1)
-				var slot_k: String = "palette"
+				var vecs: Array[Vector4] = [Vector4(-1.0, -1.0, -1.0, -1.0), Vector4(-1.0, -1.0, -1.0, -1.0)]
+				var slot_k: String = "glass" if ("glass" in orig_name) else ("foliage" if ("foliage" in orig_name) else "palette")
 				if cur_m is ShaderMaterial:
-					var sm: ShaderMaterial = cur_m as ShaderMaterial
-					var rs: Variant = sm.get_shader_parameter("remap_src")
-					var rd: Variant = sm.get_shader_parameter("remap_dst")
-					if rs is Vector4:
-						v_s = rs
-					if rd is Vector4:
-						v_d = rd
-					var em_v: Variant = sm.get_shader_parameter("emissive_strength")
-					if em_v != null and float(em_v) > 0.1:
-						slot_k = "glass"
-				mi.set_surface_override_material(s_idx, _get_studio_material(slot_k, "warm", v_s, v_d))
+					vecs = _clean_remap_vectors_from_live_mat(cur_m as ShaderMaterial)
+				mi.set_surface_override_material(s_idx, _get_studio_material(slot_k, "warm", vecs[0], vecs[1]))
 	for c in node.get_children():
 		_rebind_existing_materials_to_studio(c)
 

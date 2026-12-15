@@ -18,6 +18,8 @@ var current_biome_id: String = "meadow_summer"
 var terrain_grid_ref: ValleyTerrainGrid = null
 var cam_pitch_rad: float = -0.49
 var cam_yaw_rad: float = 0.0
+var last_night_w: float = 0.0
+var last_dusk_w: float = 0.0
 
 var air_mm_inst: MultiMeshInstance3D
 var ripple_mm_inst: MultiMeshInstance3D
@@ -203,6 +205,18 @@ func configure_weather(weather_id: String, indoor_flag: bool, biome_id: String) 
 	_rebuild_particle_pools()
 
 
+func apply_time_of_day_tint(night_w: float, dusk_w: float = 0.0) -> void:
+	last_night_w = clampf(night_w, 0.0, 1.0)
+	last_dusk_w = clampf(dusk_w, 0.0, 1.0)
+	if air_mat == null or is_indoor:
+		return
+	var palette_cols: Array[Color] = _get_tinted_mode_colors(current_weather_id, last_night_w, last_dusk_w)
+	air_mat.set_shader_parameter("pal_count", palette_cols.size())
+	for pi in range(5):
+		var c: Color = palette_cols[pi % palette_cols.size()]
+		air_mat.set_shader_parameter("pal_col_%d" % pi, c)
+
+
 func _rebuild_particle_pools() -> void:
 	air_mm_inst.visible = not is_indoor
 	if is_indoor:
@@ -224,7 +238,7 @@ func _rebuild_particle_pools() -> void:
 	elif effective_mode == "soft_snow":
 		mode_idx = 4; count = 155
 
-	var palette_cols: Array[Color] = _get_mode_colors(effective_mode)
+	var palette_cols: Array[Color] = _get_tinted_mode_colors(effective_mode, last_night_w, last_dusk_w)
 	air_mat.set_shader_parameter("weather_mode", mode_idx)
 	air_mat.set_shader_parameter("cam_angles", Vector2(cam_pitch_rad, cam_yaw_rad))
 	air_mat.set_shader_parameter("pal_count", palette_cols.size())
@@ -253,6 +267,23 @@ func _rebuild_particle_pools() -> void:
 		mm_rip.visible_instance_count = -1
 		mm_rip.instance_count = 0
 		ripple_mm_inst.visible = false
+
+
+func _get_tinted_mode_colors(mode: String, night_w: float, dusk_w: float) -> Array[Color]:
+	var base_cols: Array[Color] = _get_mode_colors(mode)
+	if mode != "falling_leaves" or (night_w <= 0.001 and dusk_w <= 0.001):
+		return base_cols
+	var out: Array[Color] = []
+	for dc in base_cols:
+		var dusk_leaf: Color = dc.lerp(Color("#C97452"), 0.24 * dusk_w)
+		var night_moon_leaf: Color = Color(
+			clampf(dc.r * 0.34 + 0.09, 0.12, 0.52),
+			clampf(dc.g * 0.35 + 0.11, 0.13, 0.54),
+			clampf(dc.b * 0.40 + 0.22, 0.18, 0.62),
+			1.0
+		)
+		out.append(dusk_leaf.lerp(night_moon_leaf, night_w))
+	return out
 
 
 func _get_mode_colors(mode: String) -> Array[Color]:

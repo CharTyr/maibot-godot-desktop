@@ -33,7 +33,7 @@
         },
         "navy_harbor": {
           "fabric_coral": "fabric_navy",
-          "fabric_cream": "wall_sky"
+          "wall_cream": "wall_sky"
         }
       }
     },
@@ -69,7 +69,8 @@
           "wood_dark": "wall_cream",
           "wood_cedar": "wall_lavender"
         }
-      }
+      },
+      "is_surface_host": true
     },
     {
       "id": "ugc_shopfront_bay",
@@ -871,7 +872,17 @@
           "fabric_coral": "roof_lavender",
           "fabric_teal": "wall_lavender"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 0.56,
+          "min_x": -0.5,
+          "max_x": 0.5,
+          "min_z": -0.5,
+          "max_z": 0.5
+        }
+      ]
     },
     {
       "id": "ugc_vinyl_record_stand",
@@ -1203,7 +1214,7 @@
         "default": {},
         "walnut_retro": {
           "wood_oak": "wood_dark",
-          "wall_sky": "fabric_coral"
+          "fabric_teal": "fabric_coral"
         }
       }
     },
@@ -1712,7 +1723,7 @@
           "wood_oak": "wood_cedar"
         },
         "sage_study": {
-          "wall_cream": "wall_cream",
+          "wall_cream": "wall_sage",
           "wood_oak": "fabric_teal"
         },
         "lavender_salon": {
@@ -1752,7 +1763,7 @@
           "wood_oak": "wood_cedar"
         },
         "sage_study": {
-          "wall_cream": "wall_cream",
+          "wall_cream": "wall_sage",
           "wood_oak": "fabric_teal"
         },
         "lavender_salon": {
@@ -1792,7 +1803,7 @@
         },
         "walnut_tea": {
           "wood_oak": "wood_cedar",
-          "wood_dark": "wood_dark"
+          "wood_dark": "iron_dark"
         },
         "cream_conservatory": {
           "wood_oak": "wall_cream",
@@ -2527,12 +2538,12 @@
       "variants": {
         "default": {},
         "coral_rattan": {
-          "fabric_teal": "fabric_coral",
-          "wood_dark": "wood_cedar"
+          "wood_dark": "wood_cedar",
+          "fabric_cream": "fabric_coral"
         },
         "navy_bistro": {
-          "fabric_teal": "fabric_navy",
-          "wood_oak": "wall_cream"
+          "wood_oak": "wall_cream",
+          "fabric_cream": "fabric_navy"
         }
       }
     },

@@ -261,7 +261,7 @@
       "category": "door_window_roof",
       "source": "builtin_kit",
       "mount": "ground",
-      "glass_mode": "warm",
+      "glass_mode": "greenhouse",
       "is_wall_host": false,
       "is_surface_host": false,
       "is_flat_floor": false,
@@ -937,11 +937,11 @@
       "variants": {
         "default": {},
         "sunset_canvas": {
-          "wall_sky": "wall_blush",
+          "sky_water": "wall_blush",
           "foliage_meadow": "fabric_ochre"
         },
         "lavender_canvas": {
-          "wall_sky": "wall_lavender",
+          "sky_water": "wall_lavender",
           "roof_terracotta": "roof_lavender"
         }
       }
@@ -1028,7 +1028,25 @@
         "sage_patisserie": {
           "wall_lavender": "wall_sage"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "shelf",
+          "y": 1.085,
+          "min_x": -1.4,
+          "max_x": 0.68,
+          "min_z": -0.36,
+          "max_z": 0.36
+        },
+        {
+          "id": "tier_0",
+          "y": 1.49,
+          "min_x": -1.52,
+          "max_x": 1.52,
+          "min_z": -0.58,
+          "max_z": 0.58
+        }
+      ]
     },
     "in_barstool_high": {
       "id": "in_barstool_high",
@@ -1370,7 +1388,25 @@
         "walnut": {
           "wood_oak": "wood_dark"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "shelf",
+          "y": 0.335,
+          "min_x": -0.92,
+          "max_x": 0.92,
+          "min_z": -0.4,
+          "max_z": 0.4
+        },
+        {
+          "id": "top",
+          "y": 0.911,
+          "min_x": -1.12,
+          "max_x": 1.12,
+          "min_z": -0.6,
+          "max_z": 0.6
+        }
+      ]
     },
     "in_dining_table_round": {
       "id": "in_dining_table_round",
@@ -1418,7 +1454,17 @@
           "wood_oak": "wood_cedar",
           "fabric_cream": "wall_blush"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 1.333,
+          "min_x": -1.24,
+          "max_x": 1.24,
+          "min_z": -0.94,
+          "max_z": 0.94
+        }
+      ]
     },
     "in_floor_lamp": {
       "id": "in_floor_lamp",
@@ -1607,7 +1653,6 @@
         "terracotta_pot",
         "stone_warm",
         "wood_dark",
-        "outline",
         "iron_dark",
         "wood_cedar",
         "brass_gold",
@@ -1657,7 +1702,25 @@
           "stone_field": "stone_warm",
           "stone_slate": "wood_dark"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "hearth_ledge",
+          "y": 0.202,
+          "min_x": -1.66,
+          "max_x": 1.66,
+          "min_z": 0.62,
+          "max_z": 0.88
+        },
+        {
+          "id": "mantel",
+          "y": 2.495,
+          "min_x": -1.66,
+          "max_x": 1.66,
+          "min_z": 0.44,
+          "max_z": 0.75
+        }
+      ]
     },
     "in_hutch_china_cabinet": {
       "id": "in_hutch_china_cabinet",
@@ -1782,7 +1845,17 @@
           "wall_sage": "wall_sky",
           "roof_moss_green": "fabric_teal"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 1.561,
+          "min_x": -2.06,
+          "max_x": 2.06,
+          "min_z": -0.46,
+          "max_z": 0.64
+        }
+      ]
     },
     "in_kitchen_island_bar": {
       "id": "in_kitchen_island_bar",
@@ -1839,7 +1912,17 @@
           "wall_sage": "wood_oak",
           "roof_moss_green": "terracotta_pot"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 1.33,
+          "min_x": -1.58,
+          "max_x": 1.58,
+          "min_z": -0.68,
+          "max_z": 0.68
+        }
+      ]
     },
     "in_nightstand_wood": {
       "id": "in_nightstand_wood",
@@ -1890,7 +1973,17 @@
         "cream": {
           "wood_oak": "wall_cream"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 1.022,
+          "min_x": -0.55,
+          "max_x": 0.55,
+          "min_z": -0.49,
+          "max_z": 0.5
+        }
+      ]
     },
     "in_piano_bench_velvet": {
       "id": "in_piano_bench_velvet",
@@ -2016,7 +2109,25 @@
           "wood_dark": "roof_moss_green",
           "wood_cedar": "wall_sage"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "keybed",
+          "y": 1.245,
+          "min_x": -1.0,
+          "max_x": 1.0,
+          "min_z": 0.24,
+          "max_z": 0.5
+        },
+        {
+          "id": "tier_0",
+          "y": 2.28,
+          "min_x": -1.2,
+          "max_x": 1.2,
+          "min_z": -0.52,
+          "max_z": 0.52
+        }
+      ]
     },
     "in_planter_tall": {
       "id": "in_planter_tall",
@@ -2108,7 +2219,17 @@
       "sockets": [],
       "variants": {
         "default": {}
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 1.228,
+          "min_x": -1.1,
+          "max_x": 1.1,
+          "min_z": -0.4,
+          "max_z": 0.4
+        }
+      ]
     },
     "in_rug_parlor_large": {
       "id": "in_rug_parlor_large",
@@ -2396,7 +2517,17 @@
           "wall_cream": "wall_lavender",
           "wood_oak": "wall_blush"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 1.2,
+          "min_x": -1.0,
+          "max_x": 1.0,
+          "min_z": -0.22,
+          "max_z": 0.44
+        }
+      ]
     },
     "in_wall_shelf_dishes": {
       "id": "in_wall_shelf_dishes",
@@ -2676,7 +2807,17 @@
         "teal_trunk": {
           "wood_cedar": "fabric_teal"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 1.007,
+          "min_x": -0.96,
+          "max_x": 0.96,
+          "min_z": -0.52,
+          "max_z": 0.52
+        }
+      ]
     },
     "in_writing_desk": {
       "id": "in_writing_desk",
@@ -2749,7 +2890,17 @@
         "sage_desk": {
           "wood_dark": "roof_moss_green"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 1.333,
+          "min_x": -1.36,
+          "max_x": 1.36,
+          "min_z": -0.6,
+          "max_z": 0.6
+        }
+      ]
     },
     "lantern_pole_wood": {
       "id": "lantern_pole_wood",
@@ -2911,7 +3062,17 @@
         "navy_parasol": {
           "fabric_coral": "fabric_navy"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 1.17,
+          "min_x": -0.62,
+          "max_x": 0.62,
+          "min_z": -0.62,
+          "max_z": 0.62
+        }
+      ]
     },
     "porch_awning_2m": {
       "id": "porch_awning_2m",
@@ -3433,7 +3594,17 @@
       "sockets": [],
       "variants": {
         "default": {}
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 1.159,
+          "min_x": -0.88,
+          "max_x": 0.88,
+          "min_z": -0.62,
+          "max_z": 0.62
+        }
+      ]
     },
     "prop_teapot_cups": {
       "id": "prop_teapot_cups",
@@ -4008,7 +4179,17 @@
         "autumn_ledge": {
           "foliage_meadow": "roof_honey_thatch"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 1.41,
+          "min_x": -1.94,
+          "max_x": 1.94,
+          "min_z": -1.9,
+          "max_z": 0.48
+        }
+      ]
     },
     "terrain_cliff_rock_3m": {
       "id": "terrain_cliff_rock_3m",
@@ -4054,7 +4235,17 @@
           "stone_field": "stone_warm",
           "stone_slate": "wood_cedar"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 1.464,
+          "min_x": -0.85,
+          "max_x": 0.85,
+          "min_z": -0.55,
+          "max_z": 0.55
+        }
+      ]
     },
     "terrain_dirt_path_2m": {
       "id": "terrain_dirt_path_2m",
@@ -4142,7 +4333,17 @@
         "moss_mound": {
           "foliage_meadow": "foliage_pine"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "top",
+          "y": 0.8,
+          "min_x": -1.28,
+          "max_x": 1.28,
+          "min_z": -1.28,
+          "max_z": 1.28
+        }
+      ]
     },
     "terrain_pond_water_4m": {
       "id": "terrain_pond_water_4m",
@@ -4509,7 +4710,6 @@
         "wood_oak",
         "fabric_cream",
         "iron_dark",
-        "outline",
         "brass_gold"
       ],
       "lights": [],
@@ -5222,7 +5422,7 @@
       },
       "used_ramps": [
         "wood_dark",
-        "skin_tan",
+        "wood_oak",
         "wood_cedar",
         "brass_gold"
       ],
@@ -5236,7 +5436,17 @@
         "alt_2_stone_slate": {
           "wood_dark": "stone_slate"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 1.974,
+          "min_x": -1.26,
+          "max_x": 1.26,
+          "min_z": -0.52,
+          "max_z": 0.52
+        }
+      ]
     },
     "ext_vintage_radio": {
       "id": "ext_vintage_radio",

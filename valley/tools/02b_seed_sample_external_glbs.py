@@ -9,7 +9,7 @@ import bmesh
 from mathutils import Vector, Matrix
 
 V3_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-RAW_DIR = os.path.join(V3_ROOT, "assets_raw")
+RAW_DIR = os.environ.get("MAI_VALLEY_RAW_DIR", os.path.join(V3_ROOT, "assets_raw"))
 os.makedirs(RAW_DIR, exist_ok=True)
 
 
@@ -90,7 +90,7 @@ for r_i, dz in enumerate((0.30, 0.68, 1.06)):
     for c_i, dx in enumerate((-0.54, 0.0, 0.54)):
         m_idx = 1 if (r_i + c_i) % 2 == 0 else 2
         add_part(bm, (0.48, 0.06, 0.30), (dx, -0.35, dz), m_idx)
-        add_part(bm, (0.12, 0.08, 0.07), (dx, -0.38, dz + 0.03), 3)
+        add_part(bm, (0.12, 0.036, 0.07), (dx, -0.402, dz + 0.03), 3)
 bmesh.ops.recalc_face_normals(bm, faces=bm.faces)
 mesh2 = bpy.data.meshes.new("ExtApothecaryCabinet")
 bm.to_mesh(mesh2)
@@ -111,13 +111,18 @@ manifest = {
         "label": "复古电子管收音机(外部GLB)",
         "category": "external_import",
         "mount": "surface",
-        "lights": [{"mode": "night", "color": "#FFBE55", "energy": 0.45, "range": 2.4, "offset": [0.12, 0.22, 0.24]}]
+        "scale": 1.38,
+        "lights": [{"mode": "night", "color": "#FFBE55", "energy": 0.45, "range": 2.8, "offset": [0.16, 0.30, 0.32]}]
     },
     "ext_apothecary_cabinet": {
         "label": "九斗百草手作柜(外部GLB)",
         "category": "external_import",
         "mount": "ground",
-        "is_surface_host": True
+        "scale": 1.42,
+        "is_surface_host": True,
+        "surface_planes": [
+            {"id": "tier_0", "y": 1.974, "min_x": -1.26, "max_x": 1.26, "min_z": -0.52, "max_z": 0.52}
+        ]
     }
 }
 with open(os.path.join(RAW_DIR, "ingest_manifest.json"), "w", encoding="utf-8") as f:

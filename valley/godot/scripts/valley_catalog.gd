@@ -356,8 +356,19 @@ func _ingest_ugc_blueprint_file(path: String) -> void:
 		register_ugc_blueprint(d, false)
 
 
+static func sanitize_block_id(raw_id: String) -> String:
+	var s: String = raw_id.strip_edges()
+	if s.is_empty() or s.length() > 64 or "/" in s or "\\" in s or ".." in s:
+		return ""
+	var rx: RegEx = RegEx.new()
+	rx.compile("^[a-z0-9_]+$")
+	if rx.search(s) == null:
+		return ""
+	return s
+
+
 func register_ugc_blueprint(bp: Dictionary, persist_to_user: bool = false) -> String:
-	var bid: String = String(bp.get("id", "")).strip_edges()
+	var bid: String = sanitize_block_id(String(bp.get("id", "")))
 	if bid.is_empty():
 		return ""
 	var entry: Dictionary = bp.duplicate(true)
@@ -415,7 +426,7 @@ func is_builtin_block(block_id: String) -> bool:
 
 
 func register_guest_blueprint(bp: Dictionary) -> String:
-	var bid: String = String(bp.get("id", "")).strip_edges()
+	var bid: String = sanitize_block_id(String(bp.get("id", "")))
 	if bid.is_empty():
 		return ""
 	if _builtin_block_ids.has(bid):
@@ -462,7 +473,7 @@ func register_palette_mesh_from_decoded(
 	is_guest: bool = true,
 	persist_to_user: bool = false
 ) -> String:
-	var bid: String = block_id.strip_edges()
+	var bid: String = sanitize_block_id(block_id)
 	if bid.is_empty() or not bool(decoded.get("ok", false)):
 		return ""
 	if _builtin_block_ids.has(bid):
@@ -577,21 +588,24 @@ func export_block_mvpm_bytes(block_id: String) -> PackedByteArray:
 	var ps: PackedScene = get_cached_glb_scene(block_id)
 	if ps != null:
 		var inst: Node = ps.instantiate()
-		var found_mesh: Mesh = _find_first_mesh_recursive(inst)
-		var enc: PackedByteArray = ValleyPaletteMesh.encode_from_godot_mesh(found_mesh, b_meta) if found_mesh != null else PackedByteArray()
+		var mesh_entries: Array = []
+		_collect_mesh_instances_recursive(inst, Transform3D.IDENTITY, mesh_entries, true)
+		var enc: PackedByteArray = ValleyPaletteMesh.encode_from_mesh_instances(mesh_entries, b_meta) if not mesh_entries.is_empty() else PackedByteArray()
 		inst.free()
 		return enc
 	return PackedByteArray()
 
 
-static func _find_first_mesh_recursive(n: Node) -> Mesh:
+static func _collect_mesh_instances_recursive(n: Node, parent_xf: Transform3D, out_list: Array, is_root: bool = true) -> void:
+	if n is Node3D and not (n as Node3D).visible:
+		return
+	var cur_xf: Transform3D = parent_xf
+	if not is_root and n is Node3D:
+		cur_xf = parent_xf * (n as Node3D).transform
 	if n is MeshInstance3D and (n as MeshInstance3D).mesh != null:
-		return (n as MeshInstance3D).mesh
+		out_list.append({"mesh": (n as MeshInstance3D).mesh, "transform": cur_xf})
 	for c in n.get_children():
-		var m: Mesh = _find_first_mesh_recursive(c)
-		if m != null:
-			return m
-	return null
+		_collect_mesh_instances_recursive(c, cur_xf, out_list, false)
 
 
 func clear_guest_assets() -> void:
@@ -866,8 +880,13 @@ func get_surface_material(slot_kind: String, glass_mode: String, remap_dict: Dic
 		var gp: Array = _ghost_params_for_state(_cur_ghost_state)
 		mat.set_shader_parameter("ghost_tint", gp[0])
 		mat.set_shader_parameter("ghost_mix", float(gp[1]))
+		mat.set_shader_parameter("alpha_dither", 0.55)
 	else:
 		mat.set_shader_parameter("ghost_mix", 0.0)
+		if slot_kind == "glass" and glass_mode in ["greenhouse", "sky"]:
+			mat.set_shader_parameter("alpha_dither", 0.78)
+		else:
+			mat.set_shader_parameter("alpha_dither", 1.0)
 
 	var base_copy: Dictionary = remap_dict.duplicate()
 	_mat_base_remaps[cache_key] = base_copy

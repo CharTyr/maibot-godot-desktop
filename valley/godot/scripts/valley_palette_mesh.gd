@@ -234,60 +234,108 @@ static func encode_from_triangles(
 	return buf.data_array
 
 
-static func encode_from_godot_mesh(mesh: Mesh, meta: Dictionary = {}) -> PackedByteArray:
-	if mesh == null:
+static func encode_from_mesh_instances(mesh_entries: Array, meta: Dictionary = {}) -> PackedByteArray:
+	if mesh_entries.is_empty():
 		return PackedByteArray()
 	var tris: Array[Dictionary] = []
 	var min_v: Vector3 = Vector3(9999.0, 9999.0, 9999.0)
 	var max_v: Vector3 = Vector3(-9999.0, -9999.0, -9999.0)
 
-	for s_idx in range(mesh.get_surface_count()):
-		var orig_mat: Material = mesh.surface_get_material(s_idx)
-		var m_name: String = orig_mat.resource_name if orig_mat != null else ""
-		var slot_code: int = 0
-		if "glass" in m_name:
-			slot_code = 1
-		elif "foliage" in m_name:
-			slot_code = 2
-
-		var arr: Array = mesh.surface_get_arrays(s_idx)
-		if arr.is_empty() or not (arr[Mesh.ARRAY_VERTEX] is PackedVector3Array):
+	for entry_v in mesh_entries:
+		if tris.size() >= MAX_TRIS:
+			break
+		var mesh: Mesh = null
+		var xf: Transform3D = Transform3D.IDENTITY
+		var mi_ref: MeshInstance3D = null
+		if entry_v is Dictionary:
+			var ed: Dictionary = entry_v
+			var mv: Variant = ed.get("mesh", null)
+			if mv is Mesh:
+				mesh = mv as Mesh
+			var xfv: Variant = ed.get("transform", Transform3D.IDENTITY)
+			if xfv is Transform3D:
+				xf = xfv
+			var nv_node: Variant = ed.get("node", null)
+			if nv_node is MeshInstance3D:
+				mi_ref = nv_node as MeshInstance3D
+		elif entry_v is MeshInstance3D:
+			mi_ref = entry_v as MeshInstance3D
+			mesh = mi_ref.mesh
+			xf = mi_ref.transform
+		elif entry_v is Mesh:
+			mesh = entry_v as Mesh
+		if mesh == null:
 			continue
-		var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
-		var norms: PackedVector3Array = arr[Mesh.ARRAY_NORMAL] if (arr[Mesh.ARRAY_NORMAL] is PackedVector3Array) else PackedVector3Array()
-		var uvs: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV] if (arr[Mesh.ARRAY_TEX_UV] is PackedVector2Array) else PackedVector2Array()
-		var indices: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if (arr[Mesh.ARRAY_INDEX] is PackedInt32Array) else PackedInt32Array()
-		var has_idx: bool = not indices.is_empty()
-		var t_cnt: int = int(indices.size() / 3) if has_idx else int(verts.size() / 3)
 
-		for ti in range(t_cnt):
+		var flip_winding: bool = xf.basis.determinant() < 0.0
+
+		for s_idx in range(mesh.get_surface_count()):
 			if tris.size() >= MAX_TRIS:
 				break
-			var i0: int = indices[ti * 3] if has_idx else (ti * 3)
-			var i1: int = indices[ti * 3 + 1] if has_idx else (ti * 3 + 1)
-			var i2: int = indices[ti * 3 + 2] if has_idx else (ti * 3 + 2)
-			var v0: Vector3 = verts[i0]
-			var v1: Vector3 = verts[i1]
-			var v2: Vector3 = verts[i2]
-			for pt in [v0, v1, v2]:
-				min_v = min_v.min(pt)
-				max_v = max_v.max(pt)
-			var n: Vector3 = norms[i0] if norms.size() > i0 else (v2 - v0).cross(v1 - v0).normalized()
-			var uv0: Vector2 = uvs[i0] if uvs.size() > i0 else Vector2(2.5 / 8.0, 2.5 / 64.0)
-			var ramp_row: int = clampi(int(floorf(uv0.y * 64.0)), MIN_RAMP_ROW, MAX_RAMP_ROW)
-			var step_col: int = clampi(int(floorf(uv0.x * 8.0)), 0, 4)
-			tris.append({
-				"v0": v0,
-				"v1": v1,
-				"v2": v2,
-				"normal": n,
-				"ramp_row": ramp_row,
-				"slot": slot_code,
-				"step_col": step_col
-			})
+			if mesh is ArrayMesh and (mesh as ArrayMesh).surface_get_primitive_type(s_idx) != Mesh.PRIMITIVE_TRIANGLES:
+				continue
+			var orig_mat: Material = mi_ref.get_surface_override_material(s_idx) if mi_ref != null else null
+			if orig_mat == null:
+				orig_mat = mesh.surface_get_material(s_idx)
+			var m_name: String = orig_mat.resource_name if orig_mat != null else ""
+			if m_name.is_empty() and mesh is ArrayMesh:
+				m_name = (mesh as ArrayMesh).surface_get_name(s_idx)
+			var slot_code: int = 0
+			if "glass" in m_name:
+				slot_code = 1
+			elif "foliage" in m_name:
+				slot_code = 2
+
+			var arr: Array = mesh.surface_get_arrays(s_idx)
+			if arr.is_empty() or not (arr[Mesh.ARRAY_VERTEX] is PackedVector3Array):
+				continue
+			var verts: PackedVector3Array = arr[Mesh.ARRAY_VERTEX]
+			var norms: PackedVector3Array = arr[Mesh.ARRAY_NORMAL] if (arr[Mesh.ARRAY_NORMAL] is PackedVector3Array) else PackedVector3Array()
+			var uvs: PackedVector2Array = arr[Mesh.ARRAY_TEX_UV] if (arr[Mesh.ARRAY_TEX_UV] is PackedVector2Array) else PackedVector2Array()
+			var indices: PackedInt32Array = arr[Mesh.ARRAY_INDEX] if (arr[Mesh.ARRAY_INDEX] is PackedInt32Array) else PackedInt32Array()
+			var has_idx: bool = not indices.is_empty()
+			var t_cnt: int = int(indices.size() / 3) if has_idx else int(verts.size() / 3)
+
+			for ti in range(t_cnt):
+				if tris.size() >= MAX_TRIS:
+					break
+				var i0: int = indices[ti * 3] if has_idx else (ti * 3)
+				var i1: int = indices[ti * 3 + 1] if has_idx else (ti * 3 + 1)
+				var i2: int = indices[ti * 3 + 2] if has_idx else (ti * 3 + 2)
+				var v0: Vector3 = xf * verts[i0]
+				var v1: Vector3 = xf * verts[i1]
+				var v2: Vector3 = xf * verts[i2]
+				if flip_winding:
+					var tmp_w: Vector3 = v1
+					v1 = v2
+					v2 = tmp_w
+				for pt in [v0, v1, v2]:
+					min_v = min_v.min(pt)
+					max_v = max_v.max(pt)
+				var raw_n: Vector3 = (xf.basis * norms[i0]) if norms.size() > i0 else (v2 - v0).cross(v1 - v0)
+				var n: Vector3 = raw_n.normalized() if (raw_n.is_finite() and raw_n.length_squared() > 1e-8) else (v2 - v0).cross(v1 - v0).normalized()
+				var uv0: Vector2 = uvs[i0] if uvs.size() > i0 else Vector2(2.5 / 8.0, 2.5 / 64.0)
+				var ramp_row: int = clampi(int(floorf(uv0.y * 64.0)), MIN_RAMP_ROW, MAX_RAMP_ROW)
+				var step_col: int = clampi(int(floorf(uv0.x * 8.0)), 0, 4)
+				tris.append({
+					"v0": v0,
+					"v1": v1,
+					"v2": v2,
+					"normal": n,
+					"ramp_row": ramp_row,
+					"slot": slot_code,
+					"step_col": step_col
+				})
+
 	if tris.is_empty():
 		return PackedByteArray()
 	return encode_from_triangles(tris, min_v, max_v, meta)
+
+
+static func encode_from_godot_mesh(mesh: Mesh, meta: Dictionary = {}) -> PackedByteArray:
+	if mesh == null:
+		return PackedByteArray()
+	return encode_from_mesh_instances([{"mesh": mesh, "transform": Transform3D.IDENTITY}], meta)
 
 
 static func decode_surface_arrays(raw_mvpm: PackedByteArray, ramp_row_to_name: Dictionary = {}) -> Dictionary:

@@ -32,12 +32,17 @@ func add_triangle(a: Vector3, b: Vector3, c: Vector3, surface: int, uv: Vector2)
 
 
 func _visible(point: Vector3, normal: Vector3) -> bool:
-	# 从重叠面向外采样，排除被台面、外壳等完全包住的接缝。
-	for i in 24:
-		var yaw := TAU * i / 24.0
-		var ray := Vector3(sin(yaw), 0.6, cos(yaw)).normalized()
-		if normal.dot(ray) > 0.1 and _tree.intersect_ray(point + ray * 0.0002, ray).is_empty():
-			return true
+	# 从重叠面向外采样上仰、水平与下俯俯仰环，排除被台面、外壳或 y=0 贴地底面完全遮蔽的内部接缝。
+	if normal.y < -0.95 and absf(point.y) <= 0.002:
+		return false
+	var pitches: Array[float] = [0.6, 0.0, -0.6]
+	for pitch in pitches:
+		var min_dot: float = 0.1 if pitch > 0.0 else 0.35
+		for i in 24:
+			var yaw := TAU * i / 24.0
+			var ray := Vector3(sin(yaw), pitch, cos(yaw)).normalized()
+			if normal.dot(ray) > min_dot and _tree.intersect_ray(point + ray * 0.0002, ray).is_empty():
+				return true
 	return false
 
 

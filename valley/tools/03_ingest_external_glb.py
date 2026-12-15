@@ -19,13 +19,14 @@ import bmesh
 from mathutils import Vector
 
 V3_ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-RAW_DIR = os.path.join(V3_ROOT, "assets_raw")
+RAW_DIR = os.environ.get("MAI_VALLEY_RAW_DIR", os.path.join(V3_ROOT, "assets_raw"))
 GODOT_DIR = os.path.join(V3_ROOT, "godot")
 PAL_PNG = os.path.join(GODOT_DIR, "assets/palette/mai_valley_ramps_8x64.png")
 PAL_JSON = os.path.join(GODOT_DIR, "assets/palette/palette_lookup.json")
 BLOCKS_OUT = os.path.join(GODOT_DIR, "assets/blocks")
-MVPM_OUT = os.path.join(GODOT_DIR, "assets/mvpm")
-CATALOG_JSON = os.path.join(GODOT_DIR, "assets/catalog/block_catalog.json")
+MVPM_OUT = os.environ.get("MAI_VALLEY_MVPM_OUT", os.path.join(GODOT_DIR, "assets/mvpm"))
+CATALOG_JSON = os.environ.get("MAI_VALLEY_CATALOG_JSON", os.path.join(GODOT_DIR, "assets/catalog/block_catalog.json"))
+ONLY_BLOCKS = set(filter(None, os.environ.get("MAI_VALLEY_ONLY_BLOCKS", "").split(",")))
 
 MAX_CUSTOM_TRIS = 1500
 
@@ -61,7 +62,7 @@ def hex_to_oklab(hx: str):
 # 预计算 38 条可用色带 (排除 row 0 outline 避免大面积死黑描边色块) 的 OKLab 特征点 (综合 mid_lit 与 base)
 RAMP_CANDIDATES = []
 for r_name, r_info in PAL_DATA["ramps"].items():
-    if r_name == "outline":
+    if r_name == "outline" or r_name.startswith("skin_"):
         continue
     lab_mid = hex_to_oklab(r_info["colors"][1])
     lab_base = hex_to_oklab(r_info["colors"][2])
@@ -323,6 +324,8 @@ def ingest_all_external_assets():
 
     for fn in raw_files:
         block_id = os.path.splitext(fn)[0]
+        if ONLY_BLOCKS and block_id not in ONLY_BLOCKS:
+            continue
         fpath = os.path.join(RAW_DIR, fn)
         cfg = manifest.get(block_id, {})
         mount_mode = cfg.get("mount", "ground")
@@ -448,7 +451,7 @@ def ingest_all_external_assets():
             export_materials='EXPORT',
         )
 
-        catalog["blocks"][block_id] = {
+        entry_d = {
             "id": block_id,
             "label": cfg.get("label", block_id),
             "category": cfg.get("category", "external_import"),
@@ -457,6 +460,7 @@ def ingest_all_external_assets():
             "mvpm_sha256": mvpm_sha256,
             "tri_count": int(tri_count),
             "mount": mount_mode,
+            "rotatable": bool(cfg.get("rotatable", mount_mode != "wall")),
             "glass_mode": cfg.get("glass_mode", "warm"),
             "is_wall_host": bool(cfg.get("is_wall_host", False)),
             "is_surface_host": bool(cfg.get("is_surface_host", False)),
@@ -468,6 +472,9 @@ def ingest_all_external_assets():
             "sockets": cfg.get("sockets", []),
             "variants": cfg.get("variants", auto_build_variants(used_ramps)),
         }
+        if cfg.get("surface_planes"):
+            entry_d["surface_planes"] = cfg["surface_planes"]
+        catalog["blocks"][block_id] = entry_d
         print(
             f"[OK] Ingested & OKLab-quantized '{fn}' -> {block_id}.glb + {len(mvpm_bytes)}B .mvpm "
             f"({tri_count} tris, {mvpm_sha256[:19]}...) | ramps: {used_ramps}"

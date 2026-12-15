@@ -19,6 +19,7 @@ PAL_PNG = os.path.join(GODOT_DIR, "assets/palette/mai_valley_ramps_8x64.png")
 PAL_JSON = os.path.join(GODOT_DIR, "assets/palette/palette_lookup.json")
 BLOCKS_OUT = os.path.join(GODOT_DIR, "assets/blocks")
 BLEND_OUT = os.path.join(V3_ROOT, "blender/mai_valley_kit_v3.blend")
+ONLY_BLOCKS = set(filter(None, os.environ.get("MAI_VALLEY_ONLY_BLOCKS", "").split(",")))
 
 with open(PAL_JSON, "r", encoding="utf-8") as f:
     PAL_DATA = json.load(f)
@@ -322,15 +323,16 @@ class BlockBuilder:
             detail.select_set(True)
             ramps = EXPORTED_METRICS[self.name]["used_ramps"]
             ramps.extend(r for r in inset.used_ramps if r not in ramps)
-        out_glb = os.path.join(BLOCKS_OUT, f"{self.name}.glb")
-        bpy.ops.export_scene.gltf(
-            filepath=out_glb,
-            use_selection=True,
-            export_format='GLB',
-            export_yup=True,
-            export_apply=True,
-            export_materials='EXPORT',
-        )
+        if not ONLY_BLOCKS or self.name in ONLY_BLOCKS:
+            out_glb = os.path.join(BLOCKS_OUT, f"{self.name}.glb")
+            bpy.ops.export_scene.gltf(
+                filepath=out_glb,
+                use_selection=True,
+                export_format='GLB',
+                export_yup=True,
+                export_apply=True,
+                export_materials='EXPORT',
+            )
         if inset is not None:
             detail.parent = obj  # Keep the pair together in the Blender kit.
         return obj
@@ -850,7 +852,7 @@ for cx_c in (-0.96, 0.96):
     b.add_chamfer_box((0.18, 0.32, 0.26), (cx_c, -0.42, 1.72), "wood_dark", bevel_w=0.025)
 b.add_chamfer_box((2.62, 1.07, 0.20), (0.0, -0.085, 1.88), "wood_dark", bevel_w=0.035)
 # 炉膛暗腔、锻铁柴架、圆木柴与双层暖火芯
-b.add_box((1.26, 0.39, 1.12), (0.0, 0.265, 0.72), "outline", step_col=2)
+b.add_box((1.26, 0.39, 1.12), (0.0, 0.265, 0.72), "iron_dark", step_col=4)
 for gx in (-0.42, 0.42):
     b.add_box((0.07, 0.40, 0.10), (gx, -0.28, 0.23), "iron_dark")
     b.add_box((0.07, 0.07, 0.24), (gx, -0.49, 0.32), "iron_dark")
@@ -1142,7 +1144,7 @@ b.add_box((0.46, 0.16, 0.92), (0.0, -0.08, 0.0), "wood_dark")
 b.add_box((0.54, 0.19, 0.12), (0.0, -0.105, 0.46), "wood_oak")
 b.add_box((0.32, 0.18, 0.32), (0.0, -0.10, 0.20), "fabric_cream")
 b.add_box((0.06, 0.20, 0.14), (0.0, -0.11, 0.23), "iron_dark")
-b.add_box((0.20, 0.15, 0.34), (0.0, -0.095, -0.20), "outline", step_col=3)
+b.add_box((0.20, 0.15, 0.34), (0.0, -0.095, -0.20), "iron_dark", step_col=4)
 b.add_box((0.12, 0.16, 0.12), (0.0, -0.11, -0.24), "brass_gold")
 b.finish_and_export(kit_col)
 
@@ -1241,11 +1243,11 @@ b.finish_and_export(kit_col)
 # 60. 二层拱冠石锁木格窗 (mount: wall, 专为双层挑檐楼宇与阁楼山墙设计)
 b = BlockBuilder("window_arched_2f")
 b.add_box((1.04, 0.20, 1.24), (0.0, -0.06, 0.0), "wood_dark")
-b.add_box((0.76, 0.18, 0.22), (0.0, -0.07, 0.66), "wood_dark")
+b.add_box((0.76, 0.18, 0.22), (0.0, -0.066, 0.66), "wood_dark")
 b.add_box((0.24, 0.23, 0.26), (0.0, -0.105, 0.72), "stone_warm") # 拱顶楔石
 b.add_box((0.80, 0.12, 1.02), (0.0, -0.11, 0.02), "window_night", mat_idx=1, step_col=1)
-b.add_box((0.84, 0.16, 0.09), (0.0, -0.14, 0.04), "wood_dark")
-b.add_box((0.09, 0.16, 1.06), (0.0, -0.14, 0.04), "wood_dark")
+b.add_box((0.84, 0.156, 0.09), (0.0, -0.14, 0.044), "wood_dark")
+b.add_box((0.09, 0.16, 1.052), (0.0, -0.14, 0.044), "wood_dark")
 b.add_box((1.20, 0.34, 0.14), (0.0, -0.16, -0.64), "stone_warm") # 厚石窗台
 b.finish_and_export(kit_col)
 
@@ -1885,11 +1887,12 @@ for idx, obj in enumerate(o for o in kit_col.objects if o.parent is None):
     obj.location.x = (idx % 8) * 14.5
     obj.location.y = (idx // 8) * 10.5
 
-bpy.context.preferences.filepaths.save_version = 0
-if os.path.exists(BLEND_OUT):
-    os.remove(BLEND_OUT)
-pal_img.filepath = "//../godot/assets/palette/mai_valley_ramps_8x64.png"
-bpy.ops.wm.save_as_mainfile(filepath=BLEND_OUT, relative_remap=False)
+if not ONLY_BLOCKS:
+    bpy.context.preferences.filepaths.save_version = 0
+    if os.path.exists(BLEND_OUT):
+        os.remove(BLEND_OUT)
+    pal_img.filepath = "//../godot/assets/palette/mai_valley_ramps_8x64.png"
+    bpy.ops.wm.save_as_mainfile(filepath=BLEND_OUT, relative_remap=False)
 
 # ==============================================================================
 # PART 5: 自动生成零硬编码资产目录注册表 godot/assets/catalog/block_catalog.json
@@ -1985,7 +1988,7 @@ META_SPECS = {
     "roof_dormer_gable":        {"label": "屋顶阁楼老虎窗", "cat": "door_window_roof", "mount": "surface", "lights": [{"mode": "night", "color": "#FFBE55", "energy": 0.92, "range": 4.8, "offset": [0.0, 0.65, 0.86]}], "variants": {"default": {}, "slate_blue": {"roof_terracotta": "roof_slate_blue", "roof_berry_red": "stone_slate"}, "lavender": {"roof_terracotta": "roof_lavender", "roof_berry_red": "wall_lavender"}, "moss_green": {"roof_terracotta": "roof_moss_green", "roof_berry_red": "foliage_pine"}}},
     "roof_weathervane_spire":   {"label": "黄铜风向标尖塔", "cat": "door_window_roof", "mount": "surface", "variants": {"default": {}, "verdigris_teal": {"roof_slate_blue": "fabric_teal"}, "terracotta_cupola": {"roof_slate_blue": "roof_terracotta"}}},
     "awning_striped_cafe_3m":   {"label": "法式条纹遮阳篷", "cat": "door_window_roof", "mount": "wall", "variants": {"default": {}, "lavender_stripe": {"fabric_coral": "roof_lavender"}, "navy_stripe": {"fabric_coral": "fabric_navy"}, "teal_stripe": {"fabric_coral": "fabric_teal"}, "ochre_stripe": {"fabric_coral": "fabric_ochre"}}},
-    "door_double_glass_french": {"label": "双开玻璃法式门", "cat": "door_window_roof", "mount": "ground", "sockets": [{"type": "portal", "offset": [0.0, 0.0, 1.02], "facing_deg": 0.0}], "variants": {"default": {}, "oak_classic": {"wall_cream": "wood_oak", "wall_lavender": "wood_cedar"}, "navy_guild": {"wall_cream": "fabric_navy", "wall_lavender": "wall_sky"}, "sage_conservatory": {"wall_cream": "wall_sage", "wall_lavender": "roof_moss_green"}}},
+    "door_double_glass_french": {"label": "双开玻璃法式门", "cat": "door_window_roof", "mount": "ground", "glass_mode": "greenhouse", "sockets": [{"type": "portal", "offset": [0.0, 0.0, 1.02], "facing_deg": 0.0}], "variants": {"default": {}, "oak_classic": {"wall_cream": "wood_oak", "wall_lavender": "wood_cedar"}, "navy_guild": {"wall_cream": "fabric_navy", "wall_lavender": "wall_sky"}, "sage_conservatory": {"wall_cream": "wall_sage", "wall_lavender": "roof_moss_green"}}},
     "arch_pergola_trellis_3m":  {"label": "紫藤木构廊架门", "cat": "outdoor_arch", "mount": "ground", "variants": {"default": {}, "climbing_rose": {"roof_lavender": "fabric_coral"}, "golden_autumn": {"foliage_meadow": "fabric_ochre", "roof_lavender": "roof_honey_thatch"}, "white_jasmine": {"roof_lavender": "fabric_cream"}}},
     "bldg_stone_well_canopy":   {"label": "小屋根石砌古井", "cat": "outdoor_arch", "mount": "ground", "variants": {"default": {}, "slate_well": {"roof_terracotta": "roof_slate_blue", "roof_berry_red": "stone_slate"}, "moss_well": {"roof_terracotta": "roof_moss_green", "stone_warm": "roof_moss_green"}}},
     "outdoor_cafe_bistro_set":  {"label": "露天阳伞圆桌组", "cat": "nature_yard", "mount": "ground", "is_surface_host": True, "variants": {"default": {}, "lavender_parasol": {"fabric_coral": "roof_lavender"}, "teal_parasol": {"fabric_coral": "fabric_teal"}, "navy_parasol": {"fabric_coral": "fabric_navy"}}},
@@ -2002,7 +2005,7 @@ META_SPECS = {
     "in_kitchen_island_bar":    {"label": "大理石中岛吧台", "cat": "kitchen_study", "mount": "ground", "is_surface_host": True, "variants": {"default": {}, "navy_walnut": {"wall_sage": "fabric_navy", "roof_moss_green": "wood_dark"}, "lavender_cream": {"wall_sage": "wall_lavender", "roof_moss_green": "roof_lavender"}, "terracotta_oak": {"wall_sage": "wood_oak", "roof_moss_green": "terracotta_pot"}}},
     "in_barstool_high":         {"label": "黄铜踏圈高脚凳", "cat": "kitchen_study", "mount": "ground", "sockets": [{"type": "seat", "offset": [0.0, 0.88, 0.05], "facing_deg": 0.0}], "variants": {"default": {}, "lavender": {"fabric_coral": "roof_lavender"}, "teal": {"fabric_coral": "fabric_teal"}, "cream": {"fabric_coral": "fabric_cream"}, "navy": {"fabric_coral": "fabric_navy"}}},
     "in_hutch_china_cabinet":   {"label": "玻璃格门瓷器柜", "cat": "kitchen_study", "mount": "ground", "glass_mode": "greenhouse", "variants": {"default": {}, "walnut_classic": {"wall_cream": "wood_dark", "wall_sage": "wood_cedar"}, "lavender_tea": {"wall_sage": "wall_lavender"}, "teal_hutch": {"wall_sage": "fabric_teal"}}},
-    "in_artist_easel_canvas":   {"label": "三脚画架与油画", "cat": "indoor_furniture", "mount": "ground", "variants": {"default": {}, "sunset_canvas": {"wall_sky": "wall_blush", "foliage_meadow": "fabric_ochre"}, "lavender_canvas": {"wall_sky": "wall_lavender", "roof_terracotta": "roof_lavender"}}},
+    "in_artist_easel_canvas":   {"label": "三脚画架与油画", "cat": "indoor_furniture", "mount": "ground", "variants": {"default": {}, "sunset_canvas": {"sky_water": "wall_blush", "foliage_meadow": "fabric_ochre"}, "lavender_canvas": {"sky_water": "wall_lavender", "roof_terracotta": "roof_lavender"}}},
     "wall_sconce_double_candle":{"label": "双臂黄铜壁烛台", "cat": "wall_surface_prop", "mount": "wall", "lights": [{"mode": "night", "color": "#FFBE55", "energy": 1.15, "range": 4.8, "offset": [0.0, 0.22, 0.45]}], "variants": {"default": {}, "wrought_iron": {"brass_gold": "iron_dark"}, "rose_copper": {"brass_gold": "terracotta_pot"}}},
     "prop_espresso_cake_stand": {"label": "双层蛋糕手冲组", "cat": "wall_surface_prop", "mount": "surface", "variants": {"default": {}, "matcha_tea": {"fabric_coral": "roof_moss_green", "roof_lavender": "wall_sage"}, "navy_gold": {"fabric_cream": "wall_sky", "fabric_coral": "fabric_navy"}}},
 }
@@ -2021,14 +2024,74 @@ def _scale_godot_offsets(items, b_name):
         out_items.append(d)
     return out_items
 
+KIT_SURFACE_PLANES = {
+    "in_bakery_display_case": [
+        {"id": "shelf", "y": 1.085, "min_x": -1.40, "max_x": 0.68, "min_z": -0.36, "max_z": 0.36},
+        {"id": "tier_0", "y": 1.49, "min_x": -1.52, "max_x": 1.52, "min_z": -0.58, "max_z": 0.58},
+    ],
+    "in_coffee_table_set": [
+        {"id": "shelf", "y": 0.335, "min_x": -0.92, "max_x": 0.92, "min_z": -0.40, "max_z": 0.40},
+        {"id": "top", "y": 0.911, "min_x": -1.12, "max_x": 1.12, "min_z": -0.60, "max_z": 0.60},
+    ],
+    "in_dining_table_round": [
+        {"id": "top", "y": 1.333, "min_x": -1.24, "max_x": 1.24, "min_z": -0.94, "max_z": 0.94},
+    ],
+    "in_hearth_grand": [
+        {"id": "hearth_ledge", "y": 0.202, "min_x": -1.66, "max_x": 1.66, "min_z": 0.62, "max_z": 0.88},
+        {"id": "mantel", "y": 2.495, "min_x": -1.66, "max_x": 1.66, "min_z": 0.44, "max_z": 0.75},
+    ],
+    "in_kitchen_counter": [
+        {"id": "top", "y": 1.561, "min_x": -2.06, "max_x": 2.06, "min_z": -0.46, "max_z": 0.64},
+    ],
+    "in_kitchen_island_bar": [
+        {"id": "tier_0", "y": 1.33, "min_x": -1.58, "max_x": 1.58, "min_z": -0.68, "max_z": 0.68},
+    ],
+    "in_nightstand_wood": [
+        {"id": "tier_0", "y": 1.022, "min_x": -0.55, "max_x": 0.55, "min_z": -0.49, "max_z": 0.50},
+    ],
+    "in_piano_upright": [
+        {"id": "keybed", "y": 1.245, "min_x": -1.00, "max_x": 1.00, "min_z": 0.24, "max_z": 0.50},
+        {"id": "tier_0", "y": 2.28, "min_x": -1.20, "max_x": 1.20, "min_z": -0.52, "max_z": 0.52},
+    ],
+    "in_potting_bench": [
+        {"id": "top", "y": 1.228, "min_x": -1.10, "max_x": 1.10, "min_z": -0.40, "max_z": 0.40},
+    ],
+    "in_vanity_mirror_desk": [
+        {"id": "top", "y": 1.20, "min_x": -1.00, "max_x": 1.00, "min_z": -0.22, "max_z": 0.44},
+    ],
+    "in_wooden_trunk": [
+        {"id": "tier_0", "y": 1.007, "min_x": -0.96, "max_x": 0.96, "min_z": -0.52, "max_z": 0.52},
+    ],
+    "in_writing_desk": [
+        {"id": "top", "y": 1.333, "min_x": -1.36, "max_x": 1.36, "min_z": -0.60, "max_z": 0.60},
+    ],
+    "outdoor_cafe_bistro_set": [
+        {"id": "top", "y": 1.17, "min_x": -0.62, "max_x": 0.62, "min_z": -0.62, "max_z": 0.62},
+    ],
+    "prop_tea_table": [
+        {"id": "top", "y": 1.159, "min_x": -0.88, "max_x": 0.88, "min_z": -0.62, "max_z": 0.62},
+    ],
+    "terrace_ledge_4m": [
+        {"id": "top", "y": 1.41, "min_x": -1.94, "max_x": 1.94, "min_z": -1.90, "max_z": 0.48},
+    ],
+    "terrain_cliff_rock_3m": [
+        {"id": "top", "y": 1.464, "min_x": -0.85, "max_x": 0.85, "min_z": -0.55, "max_z": 0.55},
+    ],
+    "terrain_mound_grass_4m": [
+        {"id": "top", "y": 0.80, "min_x": -1.28, "max_x": 1.28, "min_z": -1.28, "max_z": 1.28},
+    ],
+}
+
 for b_name, metrics in sorted(EXPORTED_METRICS.items()):
     spec = META_SPECS.get(b_name, {})
-    catalog_blocks[b_name] = {
+    mount_m = spec.get("mount", "ground")
+    entry_d = {
         "id": b_name,
         "label": spec.get("label", b_name),
         "category": spec.get("cat", "indoor_furniture"),
         "source": "builtin_kit",
-        "mount": spec.get("mount", "ground"),
+        "mount": mount_m,
+        "rotatable": bool(spec.get("rotatable", mount_m != "wall")),
         "glass_mode": spec.get("glass_mode", "warm"),
         "is_wall_host": bool(spec.get("is_wall_host", False)),
         "is_surface_host": bool(spec.get("is_surface_host", False)),
@@ -2041,6 +2104,10 @@ for b_name, metrics in sorted(EXPORTED_METRICS.items()):
         "sockets": _scale_godot_offsets(spec.get("sockets", []), b_name),
         "variants": spec.get("variants", {"default": {}}),
     }
+    planes = spec.get("surface_planes", KIT_SURFACE_PLANES.get(b_name))
+    if planes:
+        entry_d["surface_planes"] = planes
+    catalog_blocks[b_name] = entry_d
 
 catalog_payload = {
     "schema_version": "mai_valley_v3_r4_catalog",
@@ -2061,8 +2128,15 @@ catalog_payload = {
     "blocks": catalog_blocks,
 }
 
-with open(CATALOG_JSON, "w", encoding="utf-8") as f:
-    json.dump(catalog_payload, f, ensure_ascii=False, indent=2)
+if not ONLY_BLOCKS:
+    if os.path.exists(CATALOG_JSON):
+        with open(CATALOG_JSON, "r", encoding="utf-8") as prev_f:
+            prev_cat = json.load(prev_f)
+        for prev_k, prev_v in prev_cat.get("blocks", {}).items():
+            if prev_k not in catalog_blocks and str(prev_v.get("source", "")) != "builtin_kit":
+                catalog_blocks[prev_k] = prev_v
+    with open(CATALOG_JSON, "w", encoding="utf-8") as f:
+        json.dump(catalog_payload, f, ensure_ascii=False, indent=2)
 
 print(f"[OK] Saved master Blender r4 kit -> {BLEND_OUT} ({len(catalog_blocks)} modular blocks) & catalog -> {CATALOG_JSON}")
 

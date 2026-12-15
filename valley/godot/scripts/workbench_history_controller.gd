@@ -57,14 +57,50 @@ func _restore_room_edit(loader: ValleySceneLoader, act: Dictionary, which: Strin
 			spec[key] = desired[key]
 	loader.update_room_spec(spec)
 
+	var wall_key: String = "before_wall_pos" if which == "before_room" else "after_wall_pos"
+	var wall_map_v: Variant = act.get(wall_key, {})
+	if wall_map_v is Dictionary and not (wall_map_v as Dictionary).is_empty():
+		var wall_map: Dictionary = wall_map_v
+		var moved_any: bool = false
+		for uid_k in wall_map.keys():
+			var rec_w: Dictionary = loader.find_record_by_uid(String(uid_k))
+			if rec_w.is_empty() or not is_instance_valid(rec_w.get("node", null)):
+				continue
+			var p_v: Variant = wall_map[uid_k]
+			if not (p_v is Array) or (p_v as Array).size() < 3:
+				continue
+			var p_arr: Array = p_v
+			var inst_w: Node3D = rec_w["node"]
+			var d_w: Dictionary = rec_w["data"]
+			var wp := Vector3(float(p_arr[0]), float(p_arr[1]), float(p_arr[2]))
+			loader.checkout_record_from_batch(rec_w)
+			inst_w.position = wp
+			d_w["pos"] = [snappedf(wp.x, 0.001), snappedf(wp.y, 0.001), snappedf(wp.z, 0.001)]
+			var body_w := inst_w.get_node_or_null("CatalogBody") as StaticBody3D
+			if body_w != null:
+				body_w.force_update_transform()
+			loader._sync_surface_children(rec_w, true)
+			loader._sync_record_lights_world_pos(rec_w)
+			moved_any = true
+		if moved_any:
+			loader.rebuild_indoor_window_lighting_rig(loader.last_sun_dir_to_light)
+			loader.rebuild_multimesh_batches()
+
 
 func perform_undo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
+	if wb != null:
+		if wb.get("grabbed_node") != null:
+			wb.call("_cancel_active_grab")
+		if wb.has_method("_finalize_active_paint_or_terra_stroke"):
+			wb.call("_finalize_active_paint_or_terra_stroke")
 	if undo_stack.is_empty():
-		wb._show_toast("没有可撤销的操作")
+		if wb != null:
+			wb._show_toast("暂无可撤销操作")
 		return {"ok": false, "reason": "undo_empty"}
 	var act: Dictionary = undo_stack.pop_back()
 	var op: String = String(act.get("op", ""))
-	var msg: String = "已撤销: " + op
+	var toast_s: String = "已撤销"
+	var msg: String = "已撤销"
 
 	match op:
 		"place":
@@ -74,13 +110,14 @@ func perform_undo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 				if wb.inspected_kind == "asset" and wb.inspected_id == uid_p:
 					wb.clear_inspected_target()
 				act["bundle"] = scene_loader.remove_block_node_bundle(rec_p["node"])
-				msg = "已撤销放置 #%s" % uid_p
+				toast_s = "已撤销摆放"
+				msg = toast_s
 		"delete":
 			var b_del: Dictionary = act.get("bundle", {})
 			var restored: Node3D = scene_loader.restore_block_node_bundle(b_del, true)
 			if restored != null:
-				var l_cnt: int = (b_del.get("detached_links", []) as Array).size()
-				msg = "已恢复被删资产 #%s%s" % [String(act.get("inst_uid", "")), (" 及 %d 条联动边!" % l_cnt) if l_cnt > 0 else ""]
+				toast_s = "已恢复物件"
+				msg = toast_s
 		"transform":
 			var uid_t: String = String(act.get("inst_uid", ""))
 			var rec_t: Dictionary = scene_loader.find_record_by_uid(uid_t)
@@ -97,14 +134,16 @@ func perform_undo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 					true,
 					bf.get("surface_binding", {})
 				)
-				msg = "已撤销搬移 #%s (联动连线保持不断裂)" % uid_t
+				toast_s = "已撤销移动"
+				msg = toast_s
 		"paint":
 			var uid_c: String = String(act.get("inst_uid", ""))
 			var rec_c: Dictionary = scene_loader.find_record_by_uid(uid_c)
 			if not rec_c.is_empty() and is_instance_valid(rec_c["node"]):
 				(rec_c["data"] as Dictionary)["variant"] = String(act.get("before_variant", "default"))
 				scene_loader.paint_placed_node_custom_remap(rec_c["node"], act.get("before_remap", {}))
-				msg = "已撤销涂装修改 #%s" % uid_c
+				toast_s = "已撤销换色"
+				msg = toast_s
 		"stamp_prefab":
 			var new_bundles: Array[Dictionary] = []
 			for uid_s in act.get("inst_uids", []):
@@ -116,17 +155,22 @@ func perform_undo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 			for bs_v in act.get("bldg_specs", []):
 				if bs_v is Dictionary:
 					scene_loader.remove_outdoor_building_by_id(String((bs_v as Dictionary).get("id", "")))
-			msg = "已单步整组撤销复合印章"
+			toast_s = "已撤销套装"
+			msg = toast_s
 		"arch_spec":
 			if bool(act.get("is_indoor", false)):
 				_restore_room_edit(scene_loader, act, "before_room")
 				wb._refresh_finishes_drawer()
 			else:
 				wb._apply_outdoor_buildings_snapshot(act.get("before_bldgs", []), String(act.get("before_sel", "")))
-			msg = "已撤销建筑结构/主题修改"
+			toast_s = "已撤销装修"
+			msg = toast_s
 		"terrain_grid":
 			wb._restore_terrain_and_elevation_snapshot(act.get("before", {}))
-			msg = "已撤销岛建地形编辑"
+			if scene_loader != null:
+				scene_loader.rebuild_multimesh_batches()
+			toast_s = "已撤销地形"
+			msg = toast_s
 		"mutate_ugc":
 			var uid_mu: String = String(act.get("inst_uid", ""))
 			var mu_res: Dictionary = scene_loader.apply_ugc_state_to_uid(
@@ -137,30 +181,39 @@ func perform_undo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 			)
 			if not bool(mu_res.get("ok", false)):
 				undo_stack.append(act)
-				wb._show_toast(str(mu_res.get("msg", "无法调整参数")))
+				wb._show_toast("无法调整尺寸")
 				return mu_res
-			msg = "已撤销程序化参数修改 #%s" % uid_mu
+			toast_s = "已撤销调整"
+			msg = toast_s
 
 	redo_stack.append(act)
 	wb._refresh_history_buttons()
 	wb._rebuild_context_pill()
-	wb._show_toast(msg)
+	wb._show_toast(toast_s)
 	wb._refresh_status_text()
 	return {"ok": true, "op": op, "msg": msg, "undo_count": undo_stack.size(), "redo_count": redo_stack.size()}
 
 
 func perform_redo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
+	if wb != null:
+		if wb.get("grabbed_node") != null:
+			wb.call("_cancel_active_grab")
+		if wb.has_method("_finalize_active_paint_or_terra_stroke"):
+			wb.call("_finalize_active_paint_or_terra_stroke")
 	if redo_stack.is_empty():
-		wb._show_toast("没有可重做的操作")
+		if wb != null:
+			wb._show_toast("暂无可重做操作")
 		return {"ok": false, "reason": "redo_empty"}
 	var act: Dictionary = redo_stack.pop_back()
 	var op: String = String(act.get("op", ""))
-	var msg: String = "已重做: " + op
+	var toast_s: String = "已重做"
+	var msg: String = "已重做"
 
 	match op:
 		"place":
 			scene_loader.restore_block_node_bundle(act.get("bundle", {}), true)
-			msg = "已重做放置 #%s" % String(act.get("inst_uid", ""))
+			toast_s = "已重做摆放"
+			msg = toast_s
 		"delete":
 			var uid_d: String = String(act.get("inst_uid", ""))
 			var rec_d: Dictionary = scene_loader.find_record_by_uid(uid_d)
@@ -168,7 +221,8 @@ func perform_redo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 				if wb.inspected_kind == "asset" and wb.inspected_id == uid_d:
 					wb.clear_inspected_target()
 				act["bundle"] = scene_loader.remove_block_node_bundle(rec_d["node"])
-				msg = "已重做删除 #%s" % uid_d
+				toast_s = "已重做移除"
+				msg = toast_s
 		"transform":
 			var uid_t: String = String(act.get("inst_uid", ""))
 			var rec_t: Dictionary = scene_loader.find_record_by_uid(uid_t)
@@ -185,14 +239,16 @@ func perform_redo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 					true,
 					af.get("surface_binding", {})
 				)
-				msg = "已重做搬移 #%s" % uid_t
+				toast_s = "已重做移动"
+				msg = toast_s
 		"paint":
 			var uid_c: String = String(act.get("inst_uid", ""))
 			var rec_c: Dictionary = scene_loader.find_record_by_uid(uid_c)
 			if not rec_c.is_empty() and is_instance_valid(rec_c["node"]):
 				(rec_c["data"] as Dictionary)["variant"] = String(act.get("after_variant", "default"))
 				scene_loader.paint_placed_node_custom_remap(rec_c["node"], act.get("after_remap", {}))
-				msg = "已重做涂装修改 #%s" % uid_c
+				toast_s = "已重做换色"
+				msg = toast_s
 		"stamp_prefab":
 			for bs_v in act.get("bldg_specs", []):
 				if bs_v is Dictionary:
@@ -200,17 +256,22 @@ func perform_redo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 			for bdl_v in act.get("bundles", []):
 				if bdl_v is Dictionary:
 					scene_loader.restore_block_node_bundle(bdl_v as Dictionary, true)
-			msg = "已整组重做复合印章"
+			toast_s = "已重做套装"
+			msg = toast_s
 		"arch_spec":
 			if bool(act.get("is_indoor", false)):
 				_restore_room_edit(scene_loader, act, "after_room")
 				wb._refresh_finishes_drawer()
 			else:
 				wb._apply_outdoor_buildings_snapshot(act.get("after_bldgs", []), String(act.get("after_sel", "")))
-			msg = "已重做建筑结构/主题修改"
+			toast_s = "已重做装修"
+			msg = toast_s
 		"terrain_grid":
 			wb._restore_terrain_and_elevation_snapshot(act.get("after", {}))
-			msg = "已重做岛建地形编辑"
+			if scene_loader != null:
+				scene_loader.rebuild_multimesh_batches()
+			toast_s = "已重做地形"
+			msg = toast_s
 		"mutate_ugc":
 			var uid_mr: String = String(act.get("inst_uid", ""))
 			var mr_res: Dictionary = scene_loader.apply_ugc_state_to_uid(
@@ -221,13 +282,14 @@ func perform_redo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 			)
 			if not bool(mr_res.get("ok", false)):
 				redo_stack.append(act)
-				wb._show_toast(str(mr_res.get("msg", "无法调整参数")))
+				wb._show_toast("无法调整尺寸")
 				return mr_res
-			msg = "已重做程序化参数修改 #%s" % uid_mr
+			toast_s = "已重做调整"
+			msg = toast_s
 
 	undo_stack.append(act)
 	wb._refresh_history_buttons()
 	wb._rebuild_context_pill()
-	wb._show_toast(msg)
+	wb._show_toast(toast_s)
 	wb._refresh_status_text()
 	return {"ok": true, "op": op, "msg": msg, "undo_count": undo_stack.size(), "redo_count": redo_stack.size()}

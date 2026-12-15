@@ -173,7 +173,7 @@ static func count_silhouette_mismatch(base_img: Image, variant_img: Image) -> in
 
 static func auto_detect_boot_rig(img: Image, is_side_profile: bool = false) -> Vector3i:
 	## 从 46px 站姿贴图底部自动探测 (left_boot_x, right_boot_x, hip_row)。
-	## 兼容纯侧向单靴重叠 (1 个连通簇) 与 3/4 侧向双靴前后错开 (2 个连通簇)，避免残留第三只静态脚!
+	## 兼容纯侧向单靴重叠 (<=5px 单列 或 >=6px 双列擦除覆盖) 与 3/4 侧向双靴前后错开，彻底消除抬脚时 1px 悬浮残跟!
 	if img == null or img.is_empty():
 		return Vector3i(12, 19, 41)
 	var work: Image = img
@@ -240,12 +240,12 @@ static func auto_detect_boot_rig(img: Image, is_side_profile: bool = false) -> V
 		var sp: Vector2i = spans[0]
 		var span_w: int = sp.y - sp.x + 1
 		var mid: float = float(sp.x + sp.y) * 0.5
-		if is_side_profile and span_w <= 6:
+		if is_side_profile and span_w <= 5:
 			var base_x: int = clampi(roundi(mid) - 2, 0, max_x0)
 			left_x = base_x
 			right_x = base_x
 		elif is_side_profile:
-			# 宽侧向连通靴 (前后靴并拢成 7..12px 宽块): 左右分别覆盖后跟与前尖，确保擦除干净!
+			# 6..12px 宽侧向靴底: 左右分别对齐后跟与前尖 (各 5px 覆盖完整区间)，杜绝抬脚遗留 1px 孤立靴跟!
 			left_x = clampi(sp.x, 0, max_x0)
 			right_x = clampi(sp.y - 4, left_x, max_x0)
 		else:

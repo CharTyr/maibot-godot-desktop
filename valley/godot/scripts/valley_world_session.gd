@@ -104,7 +104,10 @@ func restore_dependencies(loader: ValleySceneLoader) -> void:
 		if not pack is Dictionary or not pack.get("spec") is Dictionary or not pack.get("textures_b64") is Dictionary:
 			load_error = "invalid_character_pack"
 			return
-		var result := loader.character_registry.register_custom_from_b64_payload(pack.spec, pack.textures_b64)
+		var spec_d: Dictionary = (pack.spec as Dictionary).duplicate(true)
+		if not spec_d.has("id"):
+			spec_d["id"] = String(cid)
+		var result := loader.character_registry.register_custom_from_b64_payload(spec_d, pack.textures_b64, false, false, true)
 		if not result.get("ok", false):
 			load_error = "invalid_character_pack"
 			return
@@ -124,7 +127,8 @@ func capture(loader: ValleySceneLoader, hour: float) -> void:
 	if path.is_empty() or path.begins_with("guest://"):
 		return
 	active_scene = path
-	solar_hour = hour
+	if is_finite(hour):
+		solar_hour = hour
 	catalog_overrides = loader.capability_bus.runtime_catalog_overrides.duplicate(true)
 	var scene := loader.serialize_scene_dict()
 	var refs: Array = []
@@ -132,7 +136,7 @@ func capture(loader: ValleySceneLoader, hour: float) -> void:
 		if not is_instance_valid(actor):
 			continue
 		var cid: String = actor.char_id
-		if store != null and not loader.character_registry.is_builtin(cid):
+		if loader.character_registry != null and not loader.character_registry.is_builtin(cid):
 			var pack := loader.character_registry.export_character_for_bundle(cid)
 			if not pack.is_empty():
 				character_packs[cid] = pack

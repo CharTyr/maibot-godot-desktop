@@ -325,18 +325,25 @@ func _sample_ground_and_clearance(
 
 		var skip_roof: bool = false
 		var is_water: bool = false
+		var is_non_walkable_obstacle: bool = false
 		if col is Node:
 			var cn: Node = col as Node
 			is_water = bool(cn.get_meta("is_water_cell", false))
-			# 参数化建筑的屋面碰撞层仅在平顶女墙或无遮挡时供放置积木，寻路穿透屋顶向下继续探测拱洞地面!
-			if cn.name == "RoofSurface":
+			var non_walk_host: bool = (
+				(cn.has_meta("non_walkable_surface_host") and bool(cn.get_meta("non_walkable_surface_host")))
+				or (cn.get_parent() != null and cn.get_parent().has_meta("non_walkable_surface_host") and bool(cn.get_parent().get_meta("non_walkable_surface_host")))
+			)
+			if non_walk_host or String(cn.name) == "WingRoofSurface":
+				is_non_walkable_obstacle = true
+			# 参数化建筑的主屋面碰撞层仅在平顶女墙或无遮挡时供放置积木，寻路穿透屋顶向下继续探测拱洞地面!
+			elif String(cn.name) == "RoofSurface":
 				skip_roof = true
 
+		if is_non_walkable_obstacle or is_water:
+			return {"ok": false, "y": hp.y}
 		if skip_roof:
 			probe_top_y = hp.y - 0.08
 			continue
-		if is_water:
-			return {"ok": false, "y": hp.y}
 
 		shape_q.transform = Transform3D(Basis.IDENTITY, Vector3(wx, hp.y + 0.38 + ACTOR_NAV_BODY_H_M * 0.5, wz))
 		if space.intersect_shape(shape_q, 1).is_empty():
@@ -695,6 +702,55 @@ func _smooth_path_3d(world_3d: World3D, pts: Array[Vector3]) -> Array[Vector3]:
 	return out
 
 
+func _resolve_approach_floor_and_host(scene_loader: ValleySceneLoader, rec: Dictionary, actor_pos: Vector3) -> Dictionary:
+	var inst: Node3D = rec.get("node", null)
+	var d: Dictionary = rec.get("data", {})
+	var floor_y: float = inst.global_position.y
+	var host_rec: Dictionary = {}
+
+	var cur_link: Dictionary = d.get("surface_binding", {}) if d.get("surface_binding", null) is Dictionary else {}
+	var guard: int = 0
+	while not cur_link.is_empty() and guard < 4:
+		guard += 1
+		var h_uid: String = String(cur_link.get("host_uid", ""))
+		if h_uid.is_empty() or scene_loader == null:
+			break
+		var h_rec: Dictionary = scene_loader.find_record_by_uid(h_uid)
+		if h_rec.is_empty() or not is_instance_valid(h_rec.get("node", null)):
+			break
+		host_rec = h_rec
+		floor_y = (h_rec["node"] as Node3D).global_position.y
+		var hd: Dictionary = h_rec.get("data", {})
+		cur_link = hd.get("surface_binding", {}) if hd.get("surface_binding", null) is Dictionary else {}
+
+	if host_rec.is_empty() and inst.global_position.y > 0.45 and scene_loader != null:
+		var best_host_dy: float = 999.0
+		for cand_rec in scene_loader.spawned_records:
+			var c_node: Node3D = cand_rec.get("node", null)
+			if not is_instance_valid(c_node) or c_node == inst:
+				continue
+			var cy: float = c_node.global_position.y
+			if cy >= inst.global_position.y - 0.25:
+				continue
+			var c_aabb: Dictionary = cand_rec.get("aabb", {})
+			var c_min: Array = c_aabb.get("min", [-0.5, 0.0, -0.5])
+			var c_max: Array = c_aabb.get("max", [0.5, 1.0, 0.5])
+			var lp: Vector3 = c_node.to_local(inst.global_position)
+			if lp.x >= float(c_min[0]) - 0.24 and lp.x <= float(c_max[0]) + 0.24 and lp.z >= float(c_min[2]) - 0.24 and lp.z <= float(c_max[2]) + 0.24:
+				var top_gap: float = absf(lp.y - float(c_max[1]))
+				if top_gap < 0.45 and top_gap < best_host_dy:
+					best_host_dy = top_gap
+					host_rec = cand_rec
+					floor_y = cy
+		if host_rec.is_empty() and absf(inst.global_position.y - actor_pos.y) > 0.45:
+			var low_probe := Vector3(inst.global_position.x, actor_pos.y, inst.global_position.z)
+			var low_idx: int = find_nearest_walkable_index(low_probe, 1.6)
+			if low_idx >= 0 and index_to_world(low_idx).y < inst.global_position.y - 0.35:
+				floor_y = index_to_world(low_idx).y
+
+	return {"floor_y": floor_y, "host_rec": host_rec}
+
+
 func compute_asset_approach_point(scene_loader: ValleySceneLoader, rec: Dictionary, actor_pos: Vector3,
 	actor: ValleyResidentActor = null) -> Dictionary:
 	var inst: Node3D = rec.get("node", null)
@@ -706,10 +762,15 @@ func compute_asset_approach_point(scene_loader: ValleySceneLoader, rec: Dictiona
 	var cap: Dictionary = rec.get("capabilities", {})
 	var tags: Array = cap.get("tags", [])
 
+	var host_info: Dictionary = _resolve_approach_floor_and_host(scene_loader, rec, actor_pos)
+	var search_floor_y: float = float(host_info["floor_y"])
+	var host_rec: Dictionary = host_info["host_rec"]
+
 	# 1. 若目标本身拥有空余 seat 坐席锚点，优先取座椅正前方 stand_front_pos 并附带 seat_info!
-	var seat_try: Dictionary = scene_loader.find_nearest_seat_anchor(Vector3(actor_pos.x, inst.position.y, actor_pos.z), INF, true, actor, inst)
+	var seat_try: Dictionary = scene_loader.find_nearest_seat_anchor(Vector3(actor_pos.x, search_floor_y, actor_pos.z), INF, true, actor, inst)
 	if bool(seat_try.get("found", false)) and seat_try.get("seat_node", null) == inst:
 		var sf: Vector3 = seat_try.get("stand_front_pos", inst.global_position + Vector3(0.0, 0.0, 0.85))
+		sf.y = search_floor_y
 		var nav_idx_s: int = find_nearest_walkable_index(sf, 2.2)
 		var nav_p_s: Vector3 = index_to_world(nav_idx_s) if nav_idx_s >= 0 else sf
 		return {
@@ -723,41 +784,73 @@ func compute_asset_approach_point(scene_loader: ValleySceneLoader, rec: Dictiona
 			"portal_to": String(d.get("portal_to", ""))
 		}
 
-	# 2. 普通可交互设备 / 门扉：沿资产正面法线 (+Z) 及四向候选点寻找最佳可行走站立点
+	# 2. 普通可交互设备 / 桌面摆件 / 门扉：投影至宿主地面高程，沿正面法线 (+Z) 及四周候选点寻找最佳可行走站立点
 	var aabb_d: Dictionary = rec.get("aabb", {})
 	var max_a: Array = aabb_d.get("max", [0.5, 1.2, 0.5])
 	var min_a: Array = aabb_d.get("min", [-0.5, 0.0, -0.5])
 	var half_x: float = maxf(absf(float(max_a[0])), absf(float(min_a[0])))
 	var front_z: float = maxf(absf(float(max_a[2])), 0.32)
 
-	var candidates_local: Array[Vector3] = [
+	var candidates_world: Array[Vector3] = []
+	var candidate_penalties: Array[float] = []
+	var local_dirs: Array[Vector3] = [
 		Vector3(0.0, 0.0, front_z + 0.68),
 		Vector3(0.0, 0.0, -front_z - 0.68),
 		Vector3(half_x + 0.68, 0.0, 0.0),
 		Vector3(-half_x - 0.68, 0.0, 0.0)
 	]
-	var best_p: Vector3 = inst.global_position
+	for gi in range(local_dirs.size()):
+		var wc: Vector3 = inst.to_global(local_dirs[gi])
+		wc.y = search_floor_y
+		candidates_world.append(wc)
+		candidate_penalties.append(0.0 if gi == 0 else 0.65)
+
+	if not host_rec.is_empty() and is_instance_valid(host_rec.get("node", null)):
+		var h_node: Node3D = host_rec["node"]
+		var h_aabb: Dictionary = host_rec.get("aabb", {})
+		var h_max: Array = h_aabb.get("max", [0.6, 0.85, 0.6])
+		var h_min: Array = h_aabb.get("min", [-0.6, 0.0, -0.6])
+		var h_hx: float = maxf(absf(float(h_max[0])), absf(float(h_min[0])))
+		var h_fz: float = maxf(absf(float(h_max[2])), 0.36)
+		var h_bz: float = maxf(absf(float(h_min[2])), 0.36)
+		var lp_on_host: Vector3 = h_node.to_local(inst.global_position)
+		var host_cands: Array[Vector3] = [
+			Vector3(clampf(lp_on_host.x, -h_hx, h_hx), 0.0, h_fz + 0.66),
+			Vector3(clampf(lp_on_host.x, -h_hx, h_hx), 0.0, -h_bz - 0.66),
+			Vector3(h_hx + 0.66, 0.0, clampf(lp_on_host.z, -h_bz, h_fz)),
+			Vector3(-h_hx - 0.66, 0.0, clampf(lp_on_host.z, -h_bz, h_fz))
+		]
+		for hi in range(host_cands.size()):
+			var hwc: Vector3 = h_node.to_global(host_cands[hi])
+			hwc.y = search_floor_y
+			candidates_world.append(hwc)
+			candidate_penalties.append(0.05 if hi == 0 else 0.55)
+
+	var best_p: Vector3 = Vector3(inst.global_position.x, search_floor_y, inst.global_position.z)
 	var best_score: float = 1.0e20
 	var found_cand: bool = false
 
-	for gi in range(candidates_local.size()):
-		var wp_c: Vector3 = inst.to_global(candidates_local[gi])
-		wp_c.y = inst.global_position.y
+	for ci in range(candidates_world.size()):
+		var wp_c: Vector3 = candidates_world[ci]
 		var n_idx: int = find_nearest_walkable_index(wp_c, 1.6)
 		if n_idx >= 0:
 			var snapped_p: Vector3 = index_to_world(n_idx)
-			# 优先正面 (+Z, gi==0)，同时兼顾离当前角色较近
-			var sc: float = snapped_p.distance_to(wp_c) * 2.5 + snapped_p.distance_to(actor_pos) * 0.15 + (0.0 if gi == 0 else 0.65)
+			if snapped_p.y > search_floor_y + 0.52:
+				continue
+			var sc: float = snapped_p.distance_to(wp_c) * 2.5 + snapped_p.distance_to(actor_pos) * 0.15 + candidate_penalties[ci]
 			if sc < best_score:
 				best_score = sc
 				best_p = snapped_p
 				found_cand = true
 
 	if not found_cand:
-		var fb_idx: int = find_nearest_walkable_index(inst.global_position, 2.8)
+		var fb_probe := Vector3(inst.global_position.x, search_floor_y, inst.global_position.z)
+		var fb_idx: int = find_nearest_walkable_index(fb_probe, 2.8)
 		if fb_idx >= 0:
-			best_p = index_to_world(fb_idx)
-			found_cand = true
+			var fb_p: Vector3 = index_to_world(fb_idx)
+			if fb_p.y <= search_floor_y + 0.65:
+				best_p = fb_p
+				found_cand = true
 
 	return {
 		"ok": found_cand,

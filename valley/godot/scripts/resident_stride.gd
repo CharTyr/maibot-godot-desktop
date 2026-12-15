@@ -87,6 +87,11 @@ func advance(delta_xz: Vector2, yaw: float) -> void:
 		_back = false
 	var side_enter: float = 0.78 if has_dedicated_diag else 0.63
 	var side_exit: float = 0.62 if has_dedicated_diag else 0.42
+	# Horizontal direction reversal immediately clears opposite-sign hysteresis to eliminate moonwalking.
+	if (view.x > 0.08 and _side < 0) or (view.x < -0.08 and _side > 0):
+		_side = 0
+	if (view.x > 0.08 and _diag < 0) or (view.x < -0.08 and _diag > 0):
+		_diag = 0
 	if absf(view.x) > side_enter:
 		_side = 1 if view.x > 0.0 else -1
 	elif absf(view.x) < side_exit:
@@ -167,7 +172,7 @@ func _auto_rig_from_image(src: Image, profile_mode: bool) -> Vector3i:
 	elif spans.size() == 1:
 		var sp: Vector2i = spans[0]
 		var mid: int = roundi(float(sp.x + sp.y) * 0.5)
-		if profile_mode and (sp.y - sp.x + 1) <= 6:
+		if profile_mode and (sp.y - sp.x + 1) <= 5:
 			lx = clampi(mid - 2, 0, max_x0)
 			rx = lx
 		elif profile_mode:
@@ -240,6 +245,22 @@ func frame(id: String, source: Texture2D, using_dedicated_side: bool = false, us
 	return texture
 
 
+static func _erase_boot_overhangs(src: Image, out: Image, rig: Vector3i, hip: int) -> void:
+	## Clear 1px heel/toe overhang on 6px-wide boots without touching detached coat tails.
+	var w: int = src.get_width()
+	var lx_ext: int = rig.x - 1
+	if lx_ext >= 0 and (src.get_pixel(lx_ext, 45).a >= 0.5 or src.get_pixel(lx_ext, 44).a >= 0.5):
+		if lx_ext == 0 or src.get_pixel(lx_ext - 1, 44).a < 0.5:
+			out.fill_rect(Rect2i(lx_ext, hip, 1, 46 - hip), Color.TRANSPARENT)
+	var mid_ext: int = rig.x + 5
+	if mid_ext < rig.y and mid_ext < w and (src.get_pixel(mid_ext, 45).a >= 0.5 or src.get_pixel(mid_ext, 44).a >= 0.5):
+		out.fill_rect(Rect2i(mid_ext, hip, 1, 46 - hip), Color.TRANSPARENT)
+	var rx_ext: int = rig.y + 5
+	if rx_ext < w and (src.get_pixel(rx_ext, 45).a >= 0.5 or src.get_pixel(rx_ext, 44).a >= 0.5):
+		if rx_ext + 1 >= w or src.get_pixel(rx_ext + 1, 44).a < 0.5:
+			out.fill_rect(Rect2i(rx_ext, hip, 1, 46 - hip), Color.TRANSPARENT)
+
+
 static func _compose(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
 	var out := Image.create(src.get_width(), 46, false, Image.FORMAT_RGBA8)
 	var press: int = PRESS[pose % 6]
@@ -249,6 +270,7 @@ static func _compose(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
 	var swing := 0 if pose < 6 else 1
 	for x0 in [rig.x, rig.y]:
 		out.fill_rect(Rect2i(x0, hip, 5, 46 - hip), Color.TRANSPARENT)
+	_erase_boot_overhangs(src, out, rig, hip)
 	# Render the raised boot first so the supporting foot always owns the ground.
 	for leg in [swing, 1 - swing]:
 		var x0: int = rig[leg]
@@ -295,6 +317,7 @@ static func _compose_profile(src: Image, rig: Vector3i, pose: int, side: int) ->
 		var cw: int = mini(5, w - cx0)
 		if cw > 0:
 			out.fill_rect(Rect2i(cx0, hip, cw, 46 - hip), Color.TRANSPARENT)
+	_erase_boot_overhangs(src, out, rig, hip)
 
 	var swing: int = 0 if pose < 6 else 1
 	var track_center: int = clampi(roundi(float(rig.x + rig.y) * 0.5), 2, maxi(2, w - 7))

@@ -4,8 +4,7 @@ class_name ValleyPropForge
 ## 核心职责:
 ##   1. 同步零延迟合成严格锁定 39×5 调色板与 #422A2D 1px 描边的 3D 像素气泡贴图 (支持 10 种 11×11 手绘像素表情图标 +
 ##      3882 字 12px Fusion Pixel 中英点阵字形图集，运行于 442×278 视口内 1.0m=16px，绝无抗锯齿灰边与纯黑像素)。
-##   2. 运行时按 Godot 4 CW 正面绕序动态生成 8 款手持 3D 像素道具 (coffee_cup / croissant / music_sheet / hand_lantern /
-##      wrench_tool / flower_bouquet / tactical_c4 / defuse_kit)，无缝接入 ValleyCatalog 调色板材质与昼夜光影。
+##   2. 运行时按 Godot 4 CW 正面绕序动态生成 11 款手持 3D 像素道具 (含右手系左手伞镜像与内衬伞面)，无缝接入 ValleyCatalog 调色板材质与昼夜光影。
 
 const INK_OUTLINE: Color = Color("#422A2D")
 
@@ -380,7 +379,12 @@ static func build_bubble_texture(emote_id: String, text_str: String, style_tone:
 	}
 
 
-static func build_handheld_prop_node(catalog: ValleyCatalog, prop_id: String, umbrella_fabric: String = "fabric_coral") -> Node3D:
+static func build_handheld_prop_node(
+	catalog: ValleyCatalog,
+	prop_id: String,
+	umbrella_fabric: String = "fabric_coral",
+	hand_side: int = 1
+) -> Node3D:
 	var clean_id: String = prop_id.strip_edges().to_lower()
 	if clean_id.is_empty() or clean_id == "none":
 		return null
@@ -420,11 +424,11 @@ static func build_handheld_prop_node(catalog: ValleyCatalog, prop_id: String, um
 			attach_light = {"color": Color("#FFCC7A"), "energy": 0.46, "range": 3.4}
 
 		"wrench_tool", "wrench":
-			# 手作工坊锻铁开口扳手
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.34, 0.09), Vector3(0.0, 0.17, 0.0), "wood_cedar", 0.02)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.13, 0.22, 0.09), Vector3(0.0, 0.42, 0.0), "iron_dark", 0.02)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.16, 0.10), Vector3(-0.09, 0.56, 0.0), "stone_slate", 0.015)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.16, 0.10), Vector3(0.09, 0.56, 0.0), "stone_slate", 0.015)
+			# 手作工坊锻铁开口扳手 (手柄/钳颈/钳口厚度分级递进，彻底消除重叠处 Z 共面闪烁)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.34, 0.080), Vector3(0.0, 0.17, 0.0), "wood_cedar", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.13, 0.22, 0.092), Vector3(0.0, 0.42, 0.0), "iron_dark", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.16, 0.104), Vector3(-0.09, 0.56, 0.0), "stone_slate", 0.015)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.16, 0.104), Vector3(0.09, 0.56, 0.0), "stone_slate", 0.015)
 
 		"flower_bouquet", "bouquet":
 			# 花鸟市集牛皮纸手捧三色鲜花束
@@ -481,10 +485,14 @@ static func build_handheld_prop_node(catalog: ValleyCatalog, prop_id: String, um
 			var mat: ShaderMaterial = catalog.get_surface_material(slot_k, "warm", {}, false)
 			arr_mesh.surface_set_material(s_idx, mat)
 
+	if (clean_id in ["umbrella", "rain_umbrella"]) and hand_side < 0:
+		arr_mesh = _mirror_array_mesh_x(arr_mesh)
+
 	var root: Node3D = Node3D.new()
 	root.name = "HandheldProp_" + clean_id
 	root.scale = Vector3.ONE if clean_id in ["umbrella", "rain_umbrella"] else Vector3.ONE * 1.22
 	root.set_meta("prop_id", clean_id)
+	root.set_meta("hand_side", -1 if hand_side < 0 else 1)
 
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = arr_mesh
@@ -502,6 +510,67 @@ static func build_handheld_prop_node(catalog: ValleyCatalog, prop_id: String, um
 
 	return root
 
+
+static func _mirror_array_mesh_x(src_mesh: ArrayMesh) -> ArrayMesh:
+	## 网格级 X 镜像并反转三角形顶点绕序 (v0, v2, v1) 与法线 X 分量，保持 100% CW 正面朝外与 prop_socket 右手系 (det == +1)
+	var dst_mesh: ArrayMesh = ArrayMesh.new()
+	for s_idx in range(src_mesh.get_surface_count()):
+		var prim: Mesh.PrimitiveType = src_mesh.surface_get_primitive_type(s_idx)
+		var arr: Array = src_mesh.surface_get_arrays(s_idx)
+		var mat: Material = src_mesh.surface_get_material(s_idx)
+		if prim != Mesh.PRIMITIVE_TRIANGLES or arr.is_empty() or not (arr[Mesh.ARRAY_VERTEX] is PackedVector3Array):
+			dst_mesh.add_surface_from_arrays(prim, arr)
+			dst_mesh.surface_set_material(s_idx, mat)
+			continue
+		var verts: PackedVector3Array = (arr[Mesh.ARRAY_VERTEX] as PackedVector3Array).duplicate()
+		for vi in range(verts.size()):
+			var pv: Vector3 = verts[vi]
+			verts[vi] = Vector3(-pv.x, pv.y, pv.z)
+		var has_norms: bool = (arr[Mesh.ARRAY_NORMAL] is PackedVector3Array) and ((arr[Mesh.ARRAY_NORMAL] as PackedVector3Array).size() == verts.size())
+		var norms: PackedVector3Array = (arr[Mesh.ARRAY_NORMAL] as PackedVector3Array).duplicate() if has_norms else PackedVector3Array()
+		if has_norms:
+			for ni in range(norms.size()):
+				var nv: Vector3 = norms[ni]
+				norms[ni] = Vector3(-nv.x, nv.y, nv.z)
+		var has_uvs: bool = (arr[Mesh.ARRAY_TEX_UV] is PackedVector2Array) and ((arr[Mesh.ARRAY_TEX_UV] as PackedVector2Array).size() == verts.size())
+		var uvs: PackedVector2Array = (arr[Mesh.ARRAY_TEX_UV] as PackedVector2Array).duplicate() if has_uvs else PackedVector2Array()
+		var has_idx: bool = (arr[Mesh.ARRAY_INDEX] is PackedInt32Array) and not (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).is_empty()
+		if has_idx:
+			var indices: PackedInt32Array = (arr[Mesh.ARRAY_INDEX] as PackedInt32Array).duplicate()
+			var tri_cnt: int = indices.size() / 3
+			for ti in range(tri_cnt):
+				var i1: int = ti * 3 + 1
+				var i2: int = ti * 3 + 2
+				var tmp_i: int = indices[i1]
+				indices[i1] = indices[i2]
+				indices[i2] = tmp_i
+			arr[Mesh.ARRAY_INDEX] = indices
+		else:
+			var tri_cnt_v: int = verts.size() / 3
+			for ti in range(tri_cnt_v):
+				var k1: int = ti * 3 + 1
+				var k2: int = ti * 3 + 2
+				var tv: Vector3 = verts[k1]
+				verts[k1] = verts[k2]
+				verts[k2] = tv
+				if has_norms:
+					var tn: Vector3 = norms[k1]
+					norms[k1] = norms[k2]
+					norms[k2] = tn
+				if has_uvs:
+					var tuv: Vector2 = uvs[k1]
+					uvs[k1] = uvs[k2]
+					uvs[k2] = tuv
+		arr[Mesh.ARRAY_VERTEX] = verts
+		if has_norms:
+			arr[Mesh.ARRAY_NORMAL] = norms
+		if has_uvs:
+			arr[Mesh.ARRAY_TEX_UV] = uvs
+		dst_mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arr)
+		dst_mesh.surface_set_material(s_idx, mat)
+	return dst_mesh
+
+
 # Camera-relative local frame. The stem recedes behind the head above the grip.
 static func _build_rain_parasol(ctx: UgcProceduralAssetBuilder.BuildCtx, cloth: String) -> void:
 	# Orthographic camera space: keep the upper canopy in front of scenery
@@ -511,28 +580,39 @@ static func _build_rain_parasol(ctx: UgcProceduralAssetBuilder.BuildCtx, cloth: 
 	var joint := grip.lerp(Vector3(hub.x, hub.y, -0.62), 0.60)
 	UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.051, 0.049, grip, joint, "wood_dark", 8)
 	UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.049, 0.047, joint, hub, "wood_dark", 8)
-	UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.075, 0.071, grip+Vector3(0,-0.24,0), grip+Vector3(0,0.19,0), "brass_gold", 8)
-	UgcProceduralAssetBuilder.add_chamfer_box(ctx,Vector3(0.22,0.16,0.13),grip+Vector3(-0.04,0.01,0.1),"skin_light",0.03)
+	UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.075, 0.071, grip + Vector3(0, -0.24, 0), grip + Vector3(0, 0.19, 0), "brass_gold", 8)
+	UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.16, 0.13), grip + Vector3(-0.04, 0.01, 0.1), "skin_light", 0.03)
 	var axis := Basis(Vector3.RIGHT, 0.34)
-	var rings := [Vector2(0.06,0),Vector2(0.64,-0.10),Vector2(1.20,-0.34),Vector2(1.56,-0.64),Vector2(1.70,-0.77)]
+	var rings: Array[Vector2] = [Vector2(0.06, 0), Vector2(0.64, -0.10), Vector2(1.20, -0.34), Vector2(1.56, -0.64), Vector2(1.70, -0.77)]
+	var inner_rings: Array[Vector2] = [Vector2(0.09, -0.015), Vector2(0.63, -0.115), Vector2(1.18, -0.355), Vector2(1.53, -0.655), Vector2(1.66, -0.785)]
 	for i in range(32):
 		var a := TAU * i / 32.0
-		var b := TAU * (i+1) / 32.0
-		var na := Vector3(cos(a),0,sin(a))
-		var nb := Vector3(cos(b),0,sin(b))
-		var da := 0.5*(1.0-cos(8.0*a))
-		var db := 0.5*(1.0-cos(8.0*b))
+		var b := TAU * (i + 1) / 32.0
+		var na := Vector3(cos(a), 0, sin(a))
+		var nb := Vector3(cos(b), 0, sin(b))
+		var da := 0.5 * (1.0 - cos(8.0 * a))
+		var db := 0.5 * (1.0 - cos(8.0 * b))
 		for j in range(4):
 			var r: Vector2 = rings[j]
-			var t: Vector2 = rings[j+1]
-			var u := hub + axis*(na*r.x + Vector3.UP*(r.y+0.011*j*j*da))
-			var v := hub + axis*(nb*r.x + Vector3.UP*(r.y+0.011*j*j*db))
-			var w := hub + axis*(nb*t.x + Vector3.UP*(t.y+0.011*(j+1)*(j+1)*db))
-			var q := hub + axis*(na*t.x + Vector3.UP*(t.y+0.011*(j+1)*(j+1)*da))
-			var normal := (v-u).cross(q-u).normalized()
-			var ramp := "fabric_cream" if j==3 else cloth
-			ctx.emit_quad("palette",u,q,w,v,normal,ctx.uv_for(ramp,1 if (i/4)%2 and j!=3 else 2))
-		if i%4==0:
-			var tip := hub + axis*(na*1.70 + Vector3.UP*(-0.77))
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx,Vector3.ONE*0.075,tip,"wood_dark",0.012)
-	UgcProceduralAssetBuilder.add_tapered_limb(ctx,0.105,0.06,hub-Vector3.UP*0.05,hub+Vector3.UP*0.15,"brass_gold",8)
+			var t: Vector2 = rings[j + 1]
+			var u := hub + axis * (na * r.x + Vector3.UP * (r.y + 0.011 * j * j * da))
+			var v := hub + axis * (nb * r.x + Vector3.UP * (r.y + 0.011 * j * j * db))
+			var w := hub + axis * (nb * t.x + Vector3.UP * (t.y + 0.011 * (j + 1) * (j + 1) * db))
+			var q := hub + axis * (na * t.x + Vector3.UP * (t.y + 0.011 * (j + 1) * (j + 1) * da))
+			var normal := (v - u).cross(q - u).normalized()
+			var ramp := "fabric_cream" if j == 3 else cloth
+			ctx.emit_quad("palette", u, q, w, v, normal, ctx.uv_for(ramp, 1 if (i / 4) % 2 and j != 3 else 2))
+
+			# 内衬暗调底拱 (向内偏移 0.015m 杜绝与外层伞布共面重叠，保持仰视可见且零背面剔除空洞)
+			var ri: Vector2 = inner_rings[j]
+			var ti: Vector2 = inner_rings[j + 1]
+			var ui := hub + axis * (na * ri.x + Vector3.UP * (ri.y + 0.011 * j * j * da))
+			var vi := hub + axis * (nb * ri.x + Vector3.UP * (ri.y + 0.011 * j * j * db))
+			var wi := hub + axis * (nb * ti.x + Vector3.UP * (ti.y + 0.011 * (j + 1) * (j + 1) * db))
+			var qi := hub + axis * (na * ti.x + Vector3.UP * (ti.y + 0.011 * (j + 1) * (j + 1) * da))
+			var normal_in := (qi - ui).cross(vi - ui).normalized()
+			ctx.emit_quad("palette", ui, vi, wi, qi, normal_in, ctx.uv_for(ramp, 3 if j == 3 else 4))
+		if i % 4 == 0:
+			var tip := hub + axis * (na * 1.70 + Vector3.UP * (-0.77))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3.ONE * 0.075, tip, "wood_dark", 0.012)
+	UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.105, 0.06, hub - Vector3.UP * 0.05, hub + Vector3.UP * 0.15, "brass_gold", 8)

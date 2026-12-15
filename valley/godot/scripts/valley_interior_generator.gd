@@ -100,7 +100,7 @@ const TALL_WALL_BLOCKERS: Array[String] = [
 # 平顶内置资产的精确 tier_0 表面平面 (与 ValleySceneLoader.get_record_local_surface_planes 严格对齐)
 const CATALOG_SURFACE_HOSTS: Dictionary = {
 	"in_kitchen_island_bar": {"id": "tier_0", "y": 1.33, "min_x": -1.54, "max_x": 1.54, "min_z": -0.68, "max_z": 0.68},
-	"in_bakery_display_case": {"id": "tier_0", "y": 1.88, "min_x": -1.46, "max_x": 1.46, "min_z": -0.58, "max_z": 0.58},
+	"in_bakery_display_case": {"id": "tier_0", "y": 1.49, "min_x": -1.52, "max_x": 1.52, "min_z": -0.58, "max_z": 0.58},
 	"ext_apothecary_cabinet": {"id": "tier_0", "y": 1.97, "min_x": -1.22, "max_x": 1.22, "min_z": -0.51, "max_z": 0.51},
 	"in_nightstand_wood": {"id": "tier_0", "y": 1.02, "min_x": -0.54, "max_x": 0.54, "min_z": -0.49, "max_z": 0.49},
 	"in_wooden_trunk": {"id": "tier_0", "y": 1.01, "min_x": -0.95, "max_x": 0.95, "min_z": -0.51, "max_z": 0.51},
@@ -339,7 +339,7 @@ class PlanCtx extends RefCounted:
 				var w: float = float(ugc_params.get("width_m", 2.6))
 				var d: float = float(ugc_params.get("depth_m", 1.28))
 				var h: float = float(ugc_params.get("height_m", 1.18))
-				var top_y: float = (h + 0.01) if not bool(ugc_params.get("auto_tableware", true)) else (h + 0.396)
+				var top_y: float = h + 0.01
 				return [{
 					"id": "tier_0",
 					"y": snappedf(top_y, 0.001),

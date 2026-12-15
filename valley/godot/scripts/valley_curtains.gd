@@ -61,7 +61,7 @@ func set_closed(value: bool, animate: bool) -> void:
 		_set_draw(target)
 		return
 	_motion = create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-	_motion.tween_method(_set_draw, _draw, target, 0.36 * absf(target - _draw))
+	_motion.tween_method(_set_draw, _draw, target, 0.22 * absf(target - _draw))
 
 
 func _set_draw(amount: float) -> void:

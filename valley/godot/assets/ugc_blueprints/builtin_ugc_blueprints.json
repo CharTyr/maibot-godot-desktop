@@ -875,7 +875,7 @@
       },
       "surface_planes": [
         {
-          "id": "tabletop",
+          "id": "tier_0",
           "y": 0.56,
           "min_x": -0.5,
           "max_x": 0.5,

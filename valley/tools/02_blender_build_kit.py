@@ -2031,17 +2031,17 @@ KIT_SURFACE_PLANES = {
     ],
     "in_coffee_table_set": [
         {"id": "shelf", "y": 0.335, "min_x": -0.92, "max_x": 0.92, "min_z": -0.40, "max_z": 0.40},
-        {"id": "top", "y": 0.911, "min_x": -1.12, "max_x": 1.12, "min_z": -0.60, "max_z": 0.60},
+        {"id": "tier_0", "y": 0.911, "min_x": -1.12, "max_x": 1.12, "min_z": -0.60, "max_z": 0.60},
     ],
     "in_dining_table_round": [
-        {"id": "top", "y": 1.333, "min_x": -1.24, "max_x": 1.24, "min_z": -0.94, "max_z": 0.94},
+        {"id": "tier_0", "y": 1.333, "min_x": -1.24, "max_x": 1.24, "min_z": -0.94, "max_z": 0.94},
     ],
     "in_hearth_grand": [
         {"id": "hearth_ledge", "y": 0.202, "min_x": -1.66, "max_x": 1.66, "min_z": 0.62, "max_z": 0.88},
         {"id": "mantel", "y": 2.495, "min_x": -1.66, "max_x": 1.66, "min_z": 0.44, "max_z": 0.75},
     ],
     "in_kitchen_counter": [
-        {"id": "top", "y": 1.561, "min_x": -2.06, "max_x": 2.06, "min_z": -0.46, "max_z": 0.64},
+        {"id": "tier_0", "y": 1.561, "min_x": -2.06, "max_x": 2.06, "min_z": -0.46, "max_z": 0.64},
     ],
     "in_kitchen_island_bar": [
         {"id": "tier_0", "y": 1.33, "min_x": -1.58, "max_x": 1.58, "min_z": -0.68, "max_z": 0.68},
@@ -2054,31 +2054,31 @@ KIT_SURFACE_PLANES = {
         {"id": "tier_0", "y": 2.28, "min_x": -1.20, "max_x": 1.20, "min_z": -0.52, "max_z": 0.52},
     ],
     "in_potting_bench": [
-        {"id": "top", "y": 1.228, "min_x": -1.10, "max_x": 1.10, "min_z": -0.40, "max_z": 0.40},
+        {"id": "tier_0", "y": 1.228, "min_x": -1.10, "max_x": 1.10, "min_z": -0.40, "max_z": 0.40},
     ],
     "in_vanity_mirror_desk": [
-        {"id": "top", "y": 1.20, "min_x": -1.00, "max_x": 1.00, "min_z": -0.22, "max_z": 0.44},
+        {"id": "tier_0", "y": 1.20, "min_x": -1.00, "max_x": 1.00, "min_z": -0.22, "max_z": 0.44},
     ],
     "in_wooden_trunk": [
         {"id": "tier_0", "y": 1.007, "min_x": -0.96, "max_x": 0.96, "min_z": -0.52, "max_z": 0.52},
     ],
     "in_writing_desk": [
-        {"id": "top", "y": 1.333, "min_x": -1.36, "max_x": 1.36, "min_z": -0.60, "max_z": 0.60},
+        {"id": "tier_0", "y": 1.333, "min_x": -1.36, "max_x": 1.36, "min_z": -0.60, "max_z": 0.60},
     ],
     "outdoor_cafe_bistro_set": [
-        {"id": "top", "y": 1.17, "min_x": -0.62, "max_x": 0.62, "min_z": -0.62, "max_z": 0.62},
+        {"id": "tier_0", "y": 1.17, "min_x": -0.62, "max_x": 0.62, "min_z": -0.62, "max_z": 0.62},
     ],
     "prop_tea_table": [
-        {"id": "top", "y": 1.159, "min_x": -0.88, "max_x": 0.88, "min_z": -0.62, "max_z": 0.62},
+        {"id": "tier_0", "y": 1.159, "min_x": -0.88, "max_x": 0.88, "min_z": -0.62, "max_z": 0.62},
     ],
     "terrace_ledge_4m": [
-        {"id": "top", "y": 1.41, "min_x": -1.94, "max_x": 1.94, "min_z": -1.90, "max_z": 0.48},
+        {"id": "tier_0", "y": 1.41, "min_x": -1.94, "max_x": 1.94, "min_z": -1.90, "max_z": 0.48},
     ],
     "terrain_cliff_rock_3m": [
-        {"id": "top", "y": 1.464, "min_x": -0.85, "max_x": 0.85, "min_z": -0.55, "max_z": 0.55},
+        {"id": "tier_0", "y": 1.464, "min_x": -0.85, "max_x": 0.85, "min_z": -0.55, "max_z": 0.55},
     ],
     "terrain_mound_grass_4m": [
-        {"id": "top", "y": 0.80, "min_x": -1.28, "max_x": 1.28, "min_z": -1.28, "max_z": 1.28},
+        {"id": "tier_0", "y": 0.80, "min_x": -1.28, "max_x": 1.28, "min_z": -1.28, "max_z": 1.28},
     ],
 }
 

@@ -1399,7 +1399,7 @@
           "max_z": 0.4
         },
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 0.911,
           "min_x": -1.12,
           "max_x": 1.12,
@@ -1457,7 +1457,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 1.333,
           "min_x": -1.24,
           "max_x": 1.24,
@@ -1713,7 +1713,7 @@
           "max_z": 0.88
         },
         {
-          "id": "mantel",
+          "id": "tier_0",
           "y": 2.495,
           "min_x": -1.66,
           "max_x": 1.66,
@@ -1848,7 +1848,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 1.561,
           "min_x": -2.06,
           "max_x": 2.06,
@@ -2222,7 +2222,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 1.228,
           "min_x": -1.1,
           "max_x": 1.1,
@@ -2520,7 +2520,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 1.2,
           "min_x": -1.0,
           "max_x": 1.0,
@@ -2893,7 +2893,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 1.333,
           "min_x": -1.36,
           "max_x": 1.36,
@@ -3065,7 +3065,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 1.17,
           "min_x": -0.62,
           "max_x": 0.62,
@@ -3597,7 +3597,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 1.159,
           "min_x": -0.88,
           "max_x": 0.88,
@@ -4182,7 +4182,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 1.41,
           "min_x": -1.94,
           "max_x": 1.94,
@@ -4238,7 +4238,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 1.464,
           "min_x": -0.85,
           "max_x": 0.85,
@@ -4336,7 +4336,7 @@
       },
       "surface_planes": [
         {
-          "id": "top",
+          "id": "tier_0",
           "y": 0.8,
           "min_x": -1.28,
           "max_x": 1.28,

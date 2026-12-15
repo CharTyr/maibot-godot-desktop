@@ -1075,7 +1075,7 @@ static func _gen_long_table(ctx: BuildCtx, p: Dictionary, rng: RandomNumberGener
 			add_tapered_limb(ctx, 0.06, 0.085, Vector3(lx, 0.0, lz), Vector3(lx, h - 0.10, lz), "wood_dark", 8)
 	add_chamfer_box(ctx, Vector3(w, 0.12, d), Vector3(0.0, h - 0.06, 0.0), wood_r, 0.025)
 	add_chamfer_box(ctx, Vector3(w * 0.82, 0.04, d + 0.08), Vector3(0.0, h - 0.01, 0.0), cloth_r, 0.015)
-	ctx.add_surface_plane("tabletop", h + 0.01, -hw + 0.08, hw - 0.08, -hd + 0.08, hd - 0.08)
+	ctx.add_surface_plane("tier_0", h + 0.01, -hw * 0.92, hw * 0.92, -(hd + 0.04) * 0.92, (hd + 0.04) * 0.92)
 
 	if bool(p.get("auto_tableware", true)):
 		var n_sets: int = maxi(2, int(round(w / 0.95)))

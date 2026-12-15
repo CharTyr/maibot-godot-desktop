@@ -1841,12 +1841,8 @@ static func collider_layout(block_id: String, b_meta: Dictionary, portal_to: Str
 		]
 	elif block_id == "wood_bridge_3m":
 		layer_bits = 4
-		var rail_h: float = maxf(0.85, max_v.y - 0.42)
-		var rail_cy: float = 0.42 + rail_h * 0.5
 		compound_boxes = [
-			{"size": Vector3(sz.x, 0.36, sz.z * 0.72), "center": Vector3(center.x, 0.22, center.z), "rot_deg": Vector3.ZERO, "layers": 4},
-			{"size": Vector3(sz.x * 0.88, rail_h, 0.20), "center": Vector3(center.x, rail_cy, min_v.z + 0.16), "rot_deg": Vector3.ZERO, "layers": 1},
-			{"size": Vector3(sz.x * 0.88, rail_h, 0.20), "center": Vector3(center.x, rail_cy, max_v.z - 0.16), "rot_deg": Vector3.ZERO, "layers": 1}
+			{"size": Vector3(sz.x, 0.36, sz.z * 0.78), "center": Vector3(center.x, 0.22, center.z), "rot_deg": Vector3.ZERO, "layers": 4}
 		]
 
 	var compound := not compound_boxes.is_empty()

@@ -1197,9 +1197,9 @@
       "id": "ugc_tactical_crate_stack",
       "inst_uid": "crates_a_site",
       "pos": [
-        11.35,
+        11.7,
         1.92,
-        -6.75
+        -7.2
       ],
       "rot_y": -10.0,
       "variant": "desert_ochre",
@@ -1226,9 +1226,9 @@
       "id": "ugc_desert_barrel_cluster",
       "inst_uid": "barrels_goose_01",
       "pos": [
-        12.25,
+        12.55,
         1.92,
-        -8.35
+        -8.85
       ],
       "rot_y": -38.0
     },

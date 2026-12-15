@@ -41,7 +41,16 @@ static func _has_higher_priority(a: ValleyResidentActor, other: ValleyResidentAc
 	return a.char_id < other.char_id or (a.char_id == other.char_id and a.get_instance_id() < other.get_instance_id())
 
 
-static func _raycast_lateral_wall_dist(w: World3D, origin_torso: Vector3, lat_dir: Vector2, max_dist: float) -> float:
+static func _collect_collision_rids(n: Node, out_rids: Array[RID]) -> void:
+	if n == null or not is_instance_valid(n):
+		return
+	if n is CollisionObject3D:
+		out_rids.append((n as CollisionObject3D).get_rid())
+	for ch in n.get_children():
+		_collect_collision_rids(ch, out_rids)
+
+
+static func _raycast_lateral_wall_dist(w: World3D, origin_torso: Vector3, lat_dir: Vector2, max_dist: float, exclude_rids: Array[RID] = []) -> float:
 	if w == null or max_dist <= 0.001 or lat_dir.length_squared() < 0.0001:
 		return max_dist
 	var dn := lat_dir.normalized()
@@ -51,7 +60,9 @@ static func _raycast_lateral_wall_dist(w: World3D, origin_torso: Vector3, lat_di
 		to_p,
 		ValleyPhysicsContract.LAYER_WORLD_SOLID
 	)
-	q.hit_from_inside = true
+	q.hit_from_inside = false
+	if not exclude_rids.is_empty():
+		q.exclude = exclude_rids
 	var hit: Dictionary = w.direct_space_state.intersect_ray(q)
 	if hit.is_empty():
 		return max_dist
@@ -60,7 +71,7 @@ static func _raycast_lateral_wall_dist(w: World3D, origin_torso: Vector3, lat_di
 
 
 # Test ground support, capsule clearance, and LAYER_WORLD_SOLID lateral LOS from the encounter axis.
-static func _fits_from_axis(a: ValleyResidentActor, enc_base: Vector3, lat_vec: Vector2) -> bool:
+static func _fits_from_axis(a: ValleyResidentActor, enc_base: Vector3, lat_vec: Vector2, exclude_rids: Array[RID] = []) -> bool:
 	var p := Vector3(enc_base.x + lat_vec.x, enc_base.y, enc_base.z + lat_vec.y)
 	var w := a.get_world_3d()
 	if w == null:
@@ -72,7 +83,7 @@ static func _fits_from_axis(a: ValleyResidentActor, enc_base: Vector3, lat_vec: 
 	var torso_y: float = maxf(enc_base.y, p.y) + 0.5
 	var lat_len: float = lat_vec.length()
 	if lat_len > 0.01:
-		var clear_d: float = _raycast_lateral_wall_dist(w, Vector3(enc_base.x, torso_y, enc_base.z), lat_vec, lat_len + 0.24)
+		var clear_d: float = _raycast_lateral_wall_dist(w, Vector3(enc_base.x, torso_y, enc_base.z), lat_vec, lat_len + 0.24, exclude_rids)
 		if clear_d < lat_len + 0.22:
 			return false
 	return ValleyPhysicsContract._is_capsule_free_at(w.direct_space_state, p, 0.25, 1.76)
@@ -109,16 +120,19 @@ static func crowded_corner(a: ValleyResidentActor) -> bool:
 
 # Probe at the encounter point, clamping lateral offset before any wall or archway pier.
 # Returns 0.0 when lateral clearance is < 0.22m on both sides (narrow bridge / choke).
-static func _lane(a: ValleyResidentActor, other_y: float, rel: Vector2, normal: Vector2, width: float, moving: bool) -> float:
+static func _lane(a: ValleyResidentActor, other: ValleyResidentActor, other_y: float, rel: Vector2, normal: Vector2, width: float, moving: bool) -> float:
 	var share := 0.5 if moving else 1.0
 	var tight := minf(width, 1.38 if moving else 0.82)
 	var base := a.current_anchor_pos
 	var enc_base := Vector3(base.x + rel.x * share, lerpf(base.y, other_y, share), base.z + rel.y * share)
 	var w := a.get_world_3d()
+	var excl: Array[RID] = []
+	if other != null and other.is_seated_or_seating() and is_instance_valid(other.occupied_seat_node):
+		_collect_collision_rids(other.occupied_seat_node, excl)
 	for sign_side in [1.0, -1.0]:
 		var lat_dir: Vector2 = (normal * sign_side).normalized()
 		var max_want: float = width * share + 0.14
-		var wall_d: float = _raycast_lateral_wall_dist(w, enc_base + Vector3.UP * 0.5, lat_dir, max_want + 0.26)
+		var wall_d: float = _raycast_lateral_wall_dist(w, enc_base + Vector3.UP * 0.5, lat_dir, max_want + 0.26, excl)
 		var max_safe_lat: float = clampf(wall_d - 0.26, 0.0, max_want)
 		if max_safe_lat < MIN_LATERAL_CLEAR_M:
 			continue
@@ -130,7 +144,7 @@ static func _lane(a: ValleyResidentActor, other_y: float, rel: Vector2, normal: 
 			var lat_mag: float = gap * share + 0.14
 			if lat_mag > max_safe_lat + 0.01 or lat_mag < MIN_LATERAL_CLEAR_M:
 				continue
-			if _fits_from_axis(a, enc_base, lat_dir * lat_mag):
+			if _fits_from_axis(a, enc_base, lat_dir * lat_mag, excl):
 				return gap * sign_side
 	return 0.0
 
@@ -229,7 +243,7 @@ func guide(a: ValleyResidentActor, direction: Vector2, remaining: float, last: b
 		if _side_peer == id:
 			width = minf(width, _width)
 		else:
-			var lane := _lane(a, q.y, rel, ego_n * side, width, moving)
+			var lane := _lane(a, other, q.y, rel, ego_n * side, width, moving)
 			if lane == 0.0:
 				# Narrow bridge / corridor (< 0.22m lateral clearance on both sides):
 				# Higher-priority resident passes straight through while lower-priority resident yields/steps back.

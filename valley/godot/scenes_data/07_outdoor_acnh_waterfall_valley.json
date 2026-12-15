@@ -1934,9 +1934,9 @@
       "id": "lantern_pole_wood",
       "inst_uid": "lantern_cliff_path_01",
       "pos": [
-        2.65,
+        2.05,
         1.32,
-        -2.55
+        -3.72
       ],
       "rot_y": 0.0,
       "state": {
@@ -1950,7 +1950,7 @@
       "pos": [
         1.45,
         0.0,
-        4.65
+        3.62
       ],
       "rot_y": 180.0,
       "state": {

@@ -253,6 +253,26 @@ func get_ramp_at(cx: int, cz: int) -> Dictionary:
 	return {}
 
 
+func _get_ramp_target_cell(cx: int, cz: int, rdir: String) -> Vector2i:
+	if rdir == "north":
+		return Vector2i(cx, cz - 1)
+	elif rdir == "south":
+		return Vector2i(cx, cz + 1)
+	elif rdir == "east":
+		return Vector2i(cx + 1, cz)
+	elif rdir == "west":
+		return Vector2i(cx - 1, cz)
+	return Vector2i(cx, cz - 1)
+
+
+func _get_ramp_rise_m(cx: int, cz: int, rdir: String) -> float:
+	var lo_lv: int = get_level(cx, cz)
+	var tc: Vector2i = _get_ramp_target_cell(cx, cz, rdir)
+	var hi_lv: int = get_level(tc.x, tc.y)
+	var diff_lv: int = maxi(1, hi_lv - lo_lv)
+	return float(diff_lv) * layer_height_m
+
+
 func _has_ramp_connecting(cx_high: int, cz_high: int, dir_from_high: String) -> bool:
 	var nx: int = cx_high
 	var nz: int = cz_high
@@ -268,7 +288,7 @@ func _has_ramp_connecting(cx_high: int, cz_high: int, dir_from_high: String) -> 
 	var r: Dictionary = get_ramp_at(nx, nz)
 	if r.is_empty():
 		return false
-	return String(r.get("dir", "")) == needed_ramp_dir and (get_level(nx, nz) + 1 == get_level(cx_high, cz_high))
+	return String(r.get("dir", "")) == needed_ramp_dir and (get_level(nx, nz) < get_level(cx_high, cz_high))
 
 
 func get_effective_chamfer_mask(cx: int, cz: int) -> int:
@@ -285,22 +305,26 @@ func get_effective_chamfer_mask(cx: int, cz: int) -> int:
 	var h_s: int = get_level(cx, cz + 1)
 	var h_w: int = get_level(cx - 1, cz)
 	var h_e: int = get_level(cx + 1, cz)
+	var no_ramp_n: bool = get_ramp_at(cx, cz - 1).is_empty()
+	var no_ramp_s: bool = get_ramp_at(cx, cz + 1).is_empty()
+	var no_ramp_w: bool = get_ramp_at(cx - 1, cz).is_empty()
+	var no_ramp_e: bool = get_ramp_at(cx + 1, cz).is_empty()
 
 	var mask: int = 0
 	if h_n < lv and h_w < lv and h_n == h_w and get_level(cx - 1, cz - 1) <= h_n:
-		if not _has_ramp_connecting(cx, cz, "N") and not _has_ramp_connecting(cx, cz, "W"):
+		if no_ramp_n and no_ramp_w and not _has_ramp_connecting(cx, cz, "N") and not _has_ramp_connecting(cx, cz, "W"):
 			if raw_m < 0 or (raw_m & 1) != 0:
 				mask |= 1
 	if h_n < lv and h_e < lv and h_n == h_e and get_level(cx + 1, cz - 1) <= h_n:
-		if not _has_ramp_connecting(cx, cz, "N") and not _has_ramp_connecting(cx, cz, "E"):
+		if no_ramp_n and no_ramp_e and not _has_ramp_connecting(cx, cz, "N") and not _has_ramp_connecting(cx, cz, "E"):
 			if raw_m < 0 or (raw_m & 2) != 0:
 				mask |= 2
 	if h_s < lv and h_e < lv and h_s == h_e and get_level(cx + 1, cz + 1) <= h_s:
-		if not _has_ramp_connecting(cx, cz, "S") and not _has_ramp_connecting(cx, cz, "E"):
+		if no_ramp_s and no_ramp_e and not _has_ramp_connecting(cx, cz, "S") and not _has_ramp_connecting(cx, cz, "E"):
 			if raw_m < 0 or (raw_m & 4) != 0:
 				mask |= 4
 	if h_s < lv and h_w < lv and h_s == h_w and get_level(cx - 1, cz + 1) <= h_s:
-		if not _has_ramp_connecting(cx, cz, "S") and not _has_ramp_connecting(cx, cz, "W"):
+		if no_ramp_s and no_ramp_w and not _has_ramp_connecting(cx, cz, "S") and not _has_ramp_connecting(cx, cz, "W"):
 			if raw_m < 0 or (raw_m & 8) != 0:
 				mask |= 8
 	return mask
@@ -334,7 +358,7 @@ func get_surface_height_at(wx: float, wz: float) -> float:
 			t_ramp = 1.0 - fx
 		elif rdir == "east":
 			t_ramp = fx
-		return base_y + t_ramp * layer_height_m
+		return base_y + t_ramp * _get_ramp_rise_m(cx, cz, rdir)
 	var cmask: int = get_effective_chamfer_mask(cx, cz)
 	if cmask != 0:
 		var lx: float = wx - (origin_x + float(cx) * cell_size_m)
@@ -478,16 +502,21 @@ func edit_toggle_ramp(cx: int, cz: int) -> String:
 		["east",  cx + 1, cz],
 		["south", cx, cz + 1]
 	]
-	for cand in candidates:
-		var rdir: String = String(cand[0])
-		var nx: int = int(cand[1])
-		var nz: int = int(cand[2])
-		if is_in_bounds(nx, nz) and get_level(nx, nz) == lv + 1 and not is_water(nx, nz):
-			waters[_idx(cx, cz)] = 0
-			ramps.append({"cx": cx, "cz": cz, "dir": rdir, "style": "stone"})
-			rebuild_meshes()
-			emit_signal("terrain_modified")
-			return "已架设跨层青石阶梯 (%s -> L%d)" % [rdir, lv + 1]
+	for exact_one in [true, false]:
+		for cand in candidates:
+			var rdir: String = String(cand[0])
+			var nx: int = int(cand[1])
+			var nz: int = int(cand[2])
+			if not is_in_bounds(nx, nz) or is_water(nx, nz):
+				continue
+			var n_lv: int = get_level(nx, nz)
+			var matches: bool = (n_lv == lv + 1) if exact_one else (n_lv > lv)
+			if matches:
+				waters[_idx(cx, cz)] = 0
+				ramps.append({"cx": cx, "cz": cz, "dir": rdir, "style": "stone"})
+				rebuild_meshes()
+				emit_signal("terrain_modified")
+				return "已架设跨层青石阶梯 (%s -> L%d)" % [rdir, n_lv]
 	return "请点击紧邻高一层悬崖脚下的格子架设斜坡"
 
 
@@ -606,7 +635,9 @@ func rebuild_meshes() -> void:
 			# 碰撞体已由 _build_merged_row_run_colliders 按行同高游程合并至 3 个复合 StaticBody3D!
 
 			if not ramp_d.is_empty():
-				_build_stone_incline_ramp(st_cliff, st_grass, x0, x1, z0, z1, y_top, String(ramp_d.get("dir", "north")), uv_stone_a, uv_stone_b, uv_stone_slate)
+				var rdir: String = String(ramp_d.get("dir", "north"))
+				var ramp_rise: float = _get_ramp_rise_m(cx, cz, rdir)
+				_build_stone_incline_ramp(st_cliff, st_grass, x0, x1, z0, z1, y_top, ramp_rise, rdir, uv_stone_a, uv_stone_b, uv_stone_slate)
 				continue
 
 			if is_water(cx, cz):
@@ -624,10 +655,10 @@ func rebuild_meshes() -> void:
 			var drop_s: bool = (get_level(cx, cz + 1) < lv) and not _has_ramp_connecting(cx, cz, "S")
 			var drop_w: bool = (get_level(cx - 1, cz) < lv) and not _has_ramp_connecting(cx, cz, "W")
 
-			var oh_n: float = LIP_OVERHANG if drop_n else 0.0
-			var oh_e: float = LIP_OVERHANG if drop_e else 0.0
-			var oh_s: float = LIP_OVERHANG if drop_s else 0.0
-			var oh_w: float = LIP_OVERHANG if drop_w else 0.0
+			var oh_n: float = LIP_OVERHANG if (drop_n and get_ramp_at(cx, cz - 1).is_empty()) else 0.0
+			var oh_e: float = LIP_OVERHANG if (drop_e and get_ramp_at(cx + 1, cz).is_empty()) else 0.0
+			var oh_s: float = LIP_OVERHANG if (drop_s and get_ramp_at(cx, cz + 1).is_empty()) else 0.0
+			var oh_w: float = LIP_OVERHANG if (drop_w and get_ramp_at(cx - 1, cz).is_empty()) else 0.0
 
 			var has_higher_nb: bool = (get_level(cx, cz - 1) > lv or get_level(cx, cz + 1) > lv or get_level(cx - 1, cz) > lv or get_level(cx + 1, cz) > lv)
 			var surf_col: Color = _surface_vertex_color(get_surface(cx, cz), 0.72 if has_higher_nb else 1.0)
@@ -650,13 +681,13 @@ func rebuild_meshes() -> void:
 					_emit_tri(st_grass, center_top, p_cur, p_nxt, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, surf_col, surf_col, surf_col)
 
 			if c_nw > 0.0:
-				_fill_chamfer_floor_patch(st_grass, st_water, cx, cz - 1, cx - 1, cz, Vector3(x0, 0, z0), Vector3(x0 + c_nw, 0, z0), Vector3(x0, 0, z0 + c_nw))
+				_fill_chamfer_floor_patch(st_grass, st_water, st_cliff, uv_stone_b, cx, cz - 1, cx - 1, cz, Vector3(x0, 0, z0), Vector3(x0 + c_nw, 0, z0), Vector3(x0, 0, z0 + c_nw))
 			if c_ne > 0.0:
-				_fill_chamfer_floor_patch(st_grass, st_water, cx, cz - 1, cx + 1, cz, Vector3(x1, 0, z0), Vector3(x1, 0, z0 + c_ne), Vector3(x1 - c_ne, 0, z0))
+				_fill_chamfer_floor_patch(st_grass, st_water, st_cliff, uv_stone_b, cx, cz - 1, cx + 1, cz, Vector3(x1, 0, z0), Vector3(x1, 0, z0 + c_ne), Vector3(x1 - c_ne, 0, z0))
 			if c_se > 0.0:
-				_fill_chamfer_floor_patch(st_grass, st_water, cx, cz + 1, cx + 1, cz, Vector3(x1, 0, z1), Vector3(x1 - c_se, 0, z1), Vector3(x1, 0, z1 - c_se))
+				_fill_chamfer_floor_patch(st_grass, st_water, st_cliff, uv_stone_b, cx, cz + 1, cx + 1, cz, Vector3(x1, 0, z1), Vector3(x1 - c_se, 0, z1), Vector3(x1, 0, z1 - c_se))
 			if c_sw > 0.0:
-				_fill_chamfer_floor_patch(st_grass, st_water, cx, cz + 1, cx - 1, cz, Vector3(x0, 0, z1), Vector3(x0, 0, z1 - c_sw), Vector3(x0 + c_sw, 0, z1))
+				_fill_chamfer_floor_patch(st_grass, st_water, st_cliff, uv_stone_b, cx, cz + 1, cx - 1, cz, Vector3(x0, 0, z1), Vector3(x0, 0, z1 - c_sw), Vector3(x0 + c_sw, 0, z1))
 
 			var wall_pts: Array[Vector3] = [
 				Vector3(x0 + c_nw, y_top, z0),
@@ -690,7 +721,7 @@ func rebuild_meshes() -> void:
 			if c_nw > 0.0:
 				_build_cliff_segment(st_cliff, top_pts[7], top_pts[0], wall_pts[7], wall_pts[0], y_top, _neighbor_floor_y(cx, cz - 1), Vector3(-0.7071, 0, -0.7071), uv_lip, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b, uv_moss, cx * 41 + cz * 23 + 7)
 
-	# 外围远景按边界高差自然无缝延展 (消除北侧/两侧人工断层框线)
+	# 外围远景按边界高差自然无缝延展 (消除北侧/南侧/东西两侧人工断层框线与旋转视角裂缝)
 	_build_outer_horizon_apron(st_grass, st_cliff, uv_lip, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b, uv_moss)
 
 	grass_mesh_inst.mesh = st_grass.commit()
@@ -716,13 +747,28 @@ func _surface_vertex_color(surf_id: int, ao: float = 1.0) -> Color:
 	return Color(0.0, 0.0, 0.0, ao)
 
 
-func _fill_chamfer_floor_patch(st_grass: SurfaceTool, st_water: SurfaceTool, nx1: int, nz1: int, nx2: int, nz2: int, p_corner: Vector3, p_a: Vector3, p_b: Vector3) -> void:
+func _fill_chamfer_floor_patch(
+	st_grass: SurfaceTool,
+	st_water: SurfaceTool,
+	st_cliff: SurfaceTool,
+	uv_bed: Vector2,
+	nx1: int,
+	nz1: int,
+	nx2: int,
+	nz2: int,
+	p_corner: Vector3,
+	p_a: Vector3,
+	p_b: Vector3
+) -> void:
 	var nlv: int = get_level(nx1, nz1)
 	var both_water: bool = is_water(nx1, nz1) and is_water(nx2, nz2)
 	if both_water:
 		var wy: float = tier_y(nlv) - WATER_DROP
+		var by: float = tier_y(nlv) - RIVERBED_DROP
 		var wc: Color = Color(0.0, 0.92, 0.0, 1.0)
+		var bc: Color = Color.WHITE
 		_emit_tri(st_water, Vector3(p_corner.x, wy, p_corner.z), Vector3(p_a.x, wy, p_a.z), Vector3(p_b.x, wy, p_b.z), Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, wc, wc, wc)
+		_emit_tri(st_cliff, Vector3(p_corner.x, by, p_corner.z), Vector3(p_a.x, by, p_a.z), Vector3(p_b.x, by, p_b.z), Vector3.UP, uv_bed, uv_bed, uv_bed, bc, bc, bc)
 	else:
 		var gy: float = tier_y(nlv)
 		var sc: Color = _surface_vertex_color(get_surface(nx1, nz1), 0.70)
@@ -741,6 +787,10 @@ func _build_cliff_segment(
 ) -> void:
 	if lip_a.distance_squared_to(lip_b) < 0.0002:
 		return
+	var has_overhang: bool = (
+		Vector2(lip_a.x, lip_a.z).distance_squared_to(Vector2(wall_a.x, wall_a.z)) > 0.0001
+		or Vector2(lip_b.x, lip_b.z).distance_squared_to(Vector2(wall_b.x, wall_b.z)) > 0.0001
+	)
 	var y_lip_bot: float = y_top - LIP_THICK
 	var la_top: Vector3 = Vector3(lip_a.x, y_top, lip_a.z)
 	var lb_top: Vector3 = Vector3(lip_b.x, y_top, lip_b.z)
@@ -748,12 +798,13 @@ func _build_cliff_segment(
 	var lb_bot: Vector3 = Vector3(lip_b.x, y_lip_bot, lip_b.z)
 
 	_emit_quad(st, la_bot, la_top, lb_top, lb_bot, out_n, uv_lip)
-	var wa_soffit: Vector3 = Vector3(wall_a.x, y_lip_bot - 0.05, wall_a.z)
-	var wb_soffit: Vector3 = Vector3(wall_b.x, y_lip_bot - 0.05, wall_b.z)
-	var soffit_n: Vector3 = (out_n + Vector3.DOWN * 1.35).normalized()
-	_emit_quad(st, wa_soffit, la_bot, lb_bot, wb_soffit, soffit_n, uv_lip)
+	if has_overhang:
+		var wa_soffit: Vector3 = Vector3(wall_a.x, y_lip_bot - 0.05, wall_a.z)
+		var wb_soffit: Vector3 = Vector3(wall_b.x, y_lip_bot - 0.05, wall_b.z)
+		var soffit_n: Vector3 = (out_n + Vector3.DOWN * 1.35).normalized()
+		_emit_quad(st, wa_soffit, la_bot, lb_bot, wb_soffit, soffit_n, uv_lip)
 
-	var y_earth_top: float = y_lip_bot - 0.03
+	var y_earth_top: float = (y_lip_bot - 0.03) if has_overhang else y_lip_bot
 	var y_earth_bot: float = y_bot - 0.08
 	if y_earth_top <= y_earth_bot + 0.02:
 		return
@@ -771,7 +822,7 @@ func _build_cliff_segment(
 
 	var seg_len: float = wall_a.distance_to(wall_b)
 	var cliff_h: float = y_earth_top - y_bot
-	if seg_len >= 0.75 and cliff_h >= 0.55 and seg_len <= 4.5:
+	if has_overhang and seg_len >= 0.75 and cliff_h >= 0.55 and seg_len <= 4.5:
 		var tangent: Vector3 = (wall_b - wall_a).normalized()
 		var n_stones: int = 2 if seg_len > 1.35 else 1
 		for si in range(n_stones):
@@ -787,11 +838,44 @@ func _build_cliff_segment(
 			_add_oriented_box(st, stone_c, tangent, out_n, Vector3(st_w, st_h, 0.14), suv)
 
 
+func _emit_water_bank_span(
+	st_cliff: SurfaceTool,
+	pa: Vector3,
+	pb: Vector3,
+	y_top: float,
+	y_bed: float,
+	in_dir: Vector3,
+	uv_earth_deep: Vector2,
+	uv_stone_a: Vector2,
+	uv_moss: Vector2,
+	bank_seed: float,
+	add_stone: bool
+) -> void:
+	if pa.distance_squared_to(pb) < 0.0004:
+		return
+	var ka_t: Vector3 = Vector3(pa.x, y_top, pa.z)
+	var kb_t: Vector3 = Vector3(pb.x, y_top, pb.z)
+	var ka_b: Vector3 = Vector3(pa.x, y_bed, pa.z)
+	var kb_b: Vector3 = Vector3(pb.x, y_bed, pb.z)
+	_emit_quad(st_cliff, ka_b, ka_t, kb_t, kb_b, in_dir, uv_earth_deep)
+	if add_stone:
+		var mid_bank: Vector3 = ka_t.lerp(kb_t, 0.25 + 0.50 * bank_seed) + in_dir * 0.08 + Vector3(0.0, -0.16, 0.0)
+		var tang_b: Vector3 = (kb_t - ka_t).normalized()
+		_add_oriented_box(
+			st_cliff,
+			mid_bank,
+			tang_b,
+			in_dir,
+			Vector3(0.16 + 0.51 * bank_seed, 0.14 + 0.08 * bank_seed, 0.12 + 0.23 * bank_seed),
+			uv_stone_a if bank_seed > 0.6 else uv_moss
+		)
+
+
 func _build_water_cell_and_waterfalls(
 	st_cliff: SurfaceTool, st_water: SurfaceTool,
 	cx: int, cz: int, lv: int,
 	x0: float, x1: float, z0: float, z1: float, y_top: float,
-	uv_earth: Vector2, uv_earth_deep: Vector2,
+	_uv_earth: Vector2, uv_earth_deep: Vector2,
 	uv_stone_a: Vector2, uv_stone_b: Vector2, uv_stone_slate: Vector2, uv_moss: Vector2
 ) -> void:
 	var y_water: float = y_top - WATER_DROP
@@ -804,10 +888,10 @@ func _build_water_cell_and_waterfalls(
 	_emit_quad(st_cliff, b3, b0, b1, b2, Vector3.UP, uv_stone_b)
 
 	var dirs: Array = [
-		["N", cx, cz - 1, Vector3(x0, 0, z0), Vector3(x1, 0, z0), Vector3(0, 0, -1), Vector3(0, 0, 1)],
-		["E", cx + 1, cz, Vector3(x1, 0, z0), Vector3(x1, 0, z1), Vector3(1, 0, 0),  Vector3(-1, 0, 0)],
-		["S", cx, cz + 1, Vector3(x1, 0, z1), Vector3(x0, 0, z1), Vector3(0, 0, 1),  Vector3(0, 0, -1)],
-		["W", cx - 1, cz, Vector3(x0, 0, z1), Vector3(x0, 0, z0), Vector3(-1, 0, 0), Vector3(1, 0, 0)]
+		["N", cx, cz - 1, Vector3(x0, 0, z0), Vector3(x1, 0, z0), Vector3(0, 0, -1), Vector3(0, 0, 1),  8, Vector2i(cx - 1, cz - 1), 4, Vector2i(cx + 1, cz - 1)],
+		["E", cx + 1, cz, Vector3(x1, 0, z0), Vector3(x1, 0, z1), Vector3(1, 0, 0),  Vector3(-1, 0, 0), 1, Vector2i(cx + 1, cz - 1), 8, Vector2i(cx + 1, cz + 1)],
+		["S", cx, cz + 1, Vector3(x1, 0, z1), Vector3(x0, 0, z1), Vector3(0, 0, 1),  Vector3(0, 0, -1), 2, Vector2i(cx + 1, cz + 1), 1, Vector2i(cx - 1, cz + 1)],
+		["W", cx - 1, cz, Vector3(x0, 0, z1), Vector3(x0, 0, z0), Vector3(-1, 0, 0), Vector3(1, 0, 0),  4, Vector2i(cx - 1, cz + 1), 2, Vector2i(cx - 1, cz - 1)]
 	]
 
 	var shore_n: float = 0.0
@@ -823,33 +907,62 @@ func _build_water_cell_and_waterfalls(
 		var pb: Vector3 = d[4]
 		var out_dir: Vector3 = d[5]
 		var in_dir: Vector3 = d[6]
+		var bit_a: int = int(d[7])
+		var adj_a: Vector2i = d[8]
+		var bit_b: int = int(d[9])
+		var adj_b: Vector2i = d[10]
 
 		var n_lv: int = get_level(nx, nz)
 		var n_water: bool = is_water(nx, nz)
+		var bank_seed: float = _hash_i(cx * 133 + cz * 71 + nx * 23 + nz * 11)
 
-		if n_lv >= lv and not n_water:
-			var ka_t: Vector3 = Vector3(pa.x, y_top, pa.z)
-			var kb_t: Vector3 = Vector3(pb.x, y_top, pb.z)
-			var ka_b: Vector3 = Vector3(pa.x, y_bed, pa.z)
-			var kb_b: Vector3 = Vector3(pb.x, y_bed, pb.z)
-			_emit_quad(st_cliff, ka_b, ka_t, kb_t, kb_b, in_dir, uv_earth_deep)
-			# Vary embedded stones per edge without changing the water collision cells.
-			var bank_seed := _hash_i(cx * 133 + cz * 71 + nx * 23 + nz * 11)
-			var mid_bank: Vector3 = ka_t.lerp(kb_t, 0.25 + 0.50 * bank_seed) + in_dir * 0.08 + Vector3(0, -0.16, 0)
-			var tang_b: Vector3 = (kb_t - ka_t).normalized()
-			_add_oriented_box(st_cliff, mid_bank, tang_b, in_dir, Vector3(0.16 + 0.51 * bank_seed, 0.14 + 0.08 * bank_seed, 0.12 + 0.23 * bank_seed), uv_stone_a if bank_seed > 0.6 else uv_moss)
+		if n_lv == lv and not n_water:
+			_emit_water_bank_span(st_cliff, pa, pb, y_top, y_bed, in_dir, uv_earth_deep, uv_stone_a, uv_moss, bank_seed, true)
 			if dname == "N": shore_n = 1.0
 			elif dname == "E": shore_e = 1.0
 			elif dname == "S": shore_s = 1.0
 			elif dname == "W": shore_w = 1.0
+		elif n_lv > lv:
+			if n_water:
+				if dname == "N": shore_n = 0.85
+				elif dname == "E": shore_e = 0.85
+				elif dname == "S": shore_s = 0.85
+				elif dname == "W": shore_w = 0.85
+			else:
+				if dname == "N": shore_n = 1.0
+				elif dname == "E": shore_e = 1.0
+				elif dname == "S": shore_s = 1.0
+				elif dname == "W": shore_w = 1.0
+				# 高层邻格已由 _build_cliff_segment 垂直或 45° 削角向下闭合至河床 y_bed - 0.08；
+				# 仅在邻格为斜坡，或邻格 45° 削角角点铺设了干草小三角 (另一侧非水格) 时，在 y_top 以下精确封口河岸，绝不越过 y_top 形成泥坝!
+				if not get_ramp_at(nx, nz).is_empty():
+					_emit_water_bank_span(st_cliff, pa, pb, y_top, y_bed, in_dir, uv_earth_deep, uv_stone_a, uv_moss, bank_seed, false)
+				else:
+					var n_cmask: int = get_effective_chamfer_mask(nx, nz)
+					var cut_t: float = clampf(CHAMFER_CUT / maxf(cell_size_m, 0.01), 0.0, 0.49)
+					if (n_cmask & bit_a) != 0 and not is_water(adj_a.x, adj_a.y):
+						_emit_water_bank_span(st_cliff, pa, pa.lerp(pb, cut_t), y_top, y_bed, in_dir, uv_earth_deep, uv_stone_a, uv_moss, bank_seed, false)
+					if (n_cmask & bit_b) != 0 and not is_water(adj_b.x, adj_b.y):
+						_emit_water_bank_span(st_cliff, pa.lerp(pb, 1.0 - cut_t), pb, y_top, y_bed, in_dir, uv_earth_deep, uv_stone_a, uv_moss, bank_seed, false)
 		elif n_lv < lv:
 			if dname == "N": shore_n = 0.85
 			elif dname == "E": shore_e = 0.85
 			elif dname == "S": shore_s = 0.85
 			elif dname == "W": shore_w = 0.85
 
+			var y_lower_floor: float = _neighbor_floor_y(nx, nz)
+			var wf_top_col: float = y_top + 0.55
+			var wf_col_h: float = maxf(wf_top_col - y_lower_floor, 0.6)
+			var wf_mid: Vector3 = pa.lerp(pb, 0.5) - out_dir * 0.09
+			var wf_col_sz: Vector3 = (
+				Vector3(cell_size_m * 0.92, wf_col_h, 0.18)
+				if absf(out_dir.z) > 0.5
+				else Vector3(0.18, wf_col_h, cell_size_m * 0.92)
+			)
+			_add_cliff_wall_collider(Vector3(wf_mid.x, (y_lower_floor + wf_top_col) * 0.5, wf_mid.z), wf_col_sz)
+
 			var y_lower_surf: float = tier_y(n_lv) - (WATER_DROP if n_water else 0.0)
-			var y_lower_bed: float = _neighbor_floor_y(nx, nz) - 0.08
+			var y_lower_bed: float = y_lower_floor - 0.08
 			var wa_t: Vector3 = Vector3(pa.x, y_water - 0.02, pa.z)
 			var wb_t: Vector3 = Vector3(pb.x, y_water - 0.02, pb.z)
 			var wa_b: Vector3 = Vector3(pa.x, y_lower_bed, pa.z)
@@ -909,6 +1022,7 @@ func _build_water_cell_and_waterfalls(
 func _build_stone_incline_ramp(
 	st_cliff: SurfaceTool, st_grass: SurfaceTool,
 	x0: float, x1: float, z0: float, z1: float, y_low: float,
+	ramp_rise: float,
 	rdir: String,
 	uv_stone_a: Vector2, uv_stone_b: Vector2, uv_stone_slate: Vector2
 ) -> void:
@@ -925,9 +1039,10 @@ func _build_stone_incline_ramp(
 	elif rdir == "west":
 		fwd = Vector3(-1, 0, 0); right = Vector3(0, 0, -1)
 
-	var n_steps: int = 6
+	var eff_rise: float = maxf(ramp_rise, layer_height_m)
+	var n_steps: int = maxi(6, int(round(eff_rise / maxf(layer_height_m, 0.5))) * 6)
 	var step_run: float = cell_size_m / float(n_steps)
-	var step_rise: float = layer_height_m / float(n_steps)
+	var step_rise: float = eff_rise / float(n_steps)
 
 	for si in range(n_steps):
 		var h_top: float = y_low + float(si + 1) * step_rise
@@ -939,7 +1054,7 @@ func _build_stone_incline_ramp(
 	for side_s in [-1.0, 1.0]:
 		for ki in range(3):
 			var kt: float = (float(ki) + 0.5) / 3.0
-			var kh: float = y_low + kt * layer_height_m + 0.22
+			var kh: float = y_low + kt * eff_rise + 0.22
 			var kd: float = (-0.5 + kt) * cell_size_m
 			var kp: Vector3 = Vector3(cx_w, (y_low - 0.12 + kh) * 0.5, cz_w) + right * (side_s * (cell_size_m * 0.5 - 0.11)) + fwd * kd
 			_add_oriented_box(st_cliff, kp, right, fwd, Vector3(0.22, kh - (y_low - 0.12), cell_size_m / 3.0 + 0.04), uv_stone_slate)
@@ -947,9 +1062,9 @@ func _build_stone_incline_ramp(
 
 func _build_outer_horizon_apron(
 	st_grass: SurfaceTool,
-	_st_cliff: SurfaceTool,
-	_uv_lip: Vector2, _uv_earth: Vector2, _uv_earth_deep: Vector2,
-	_uv_stone_a: Vector2, _uv_stone_b: Vector2, _uv_moss: Vector2
+	st_cliff: SurfaceTool,
+	uv_lip: Vector2, uv_earth: Vector2, uv_earth_deep: Vector2,
+	uv_stone_a: Vector2, uv_stone_b: Vector2, uv_moss: Vector2
 ) -> void:
 	var gx0: float = origin_x
 	var gx1: float = origin_x + float(cols) * cell_size_m
@@ -958,7 +1073,7 @@ func _build_outer_horizon_apron(
 	var far: float = 85.0
 	var c_grass: Color = Color(0, 0, 0, 1)
 
-	# 构建连续共享顶点的柔坡地平线裙边: 在网格边界处 100% 精确贴合每格高度零裂缝，向外 1.6m 平滑过渡消除正交边缘 1px 人工竖线!
+	# 构建连续共享顶点的柔坡地平线裙边: 在南北网格边界处 100% 精确贴合每格高度零裂缝，向外 1.8m 平滑过渡并闭合侧向过渡三角面!
 	var n_knots_y: Array[float] = []
 	var s_knots_y: Array[float] = []
 	n_knots_y.resize(cols + 1)
@@ -987,15 +1102,16 @@ func _build_outer_horizon_apron(
 		var p_n_nw: Vector3 = Vector3(x0, yn_l, gz0 - blend_d)
 		var p_n_nm: Vector3 = Vector3(xm, yn_c, gz0 - blend_d)
 		var p_n_ne: Vector3 = Vector3(x1, yn_r, gz0 - blend_d)
-		# 若边界处有高差，用平滑三角扇过渡 (法线夹角与深度梯度均低于描边阈值，零竖线且零裂缝!)
 		_emit_tri(st_grass, p_n_sw, p_n_nw, p_n_nm, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
 		_emit_tri(st_grass, p_n_sw, p_n_nm, p_n_sm, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
 		_emit_tri(st_grass, p_n_sm, p_n_nm, p_n_ne, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
 		_emit_tri(st_grass, p_n_sm, p_n_ne, p_n_se, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
 		if absf(yn_c - yn_l) > 0.01:
-			_emit_tri(st_grass, Vector3(x0, yn_l, gz0), p_n_nw, p_n_sw, Vector3(-1, 1, 0).normalized(), Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+			var n_side_l: Vector3 = Vector3(-1.0 if yn_c > yn_l else 1.0, 0.35, 0.0).normalized()
+			_emit_tri(st_grass, Vector3(x0, yn_l, gz0), p_n_nw, p_n_sw, n_side_l, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
 		if absf(yn_c - yn_r) > 0.01:
-			_emit_tri(st_grass, p_n_se, p_n_ne, Vector3(x1, yn_r, gz0), Vector3(1, 1, 0).normalized(), Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+			var n_side_r: Vector3 = Vector3(1.0 if yn_c > yn_r else -1.0, 0.35, 0.0).normalized()
+			_emit_tri(st_grass, p_n_se, p_n_ne, Vector3(x1, yn_r, gz0), n_side_r, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
 
 		var p_n_fw: Vector3 = Vector3(x0, yn_l, -far)
 		var p_n_fm: Vector3 = Vector3(xm, yn_c, -far)
@@ -1005,35 +1121,63 @@ func _build_outer_horizon_apron(
 		_emit_tri(st_grass, p_n_nm, p_n_fm, p_n_fe, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
 		_emit_tri(st_grass, p_n_nm, p_n_fe, p_n_ne, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
 
-		# 南侧延伸 (gz1 .. far)
+		# 南侧近端精确贴合带 (gz1 .. gz1 + blend_d) + 闭合相邻边缘格高差侧向三角面 + 远端连续草坡 (gz1 + blend_d .. far)
 		var ys_c: float = tier_y(get_level(cx, rows - 1))
 		var ys_l: float = s_knots_y[cx]
 		var ys_r: float = s_knots_y[cx + 1]
 		var p_s_nw: Vector3 = Vector3(x0, ys_c, gz1)
+		var p_s_nm: Vector3 = Vector3(xm, ys_c, gz1)
 		var p_s_ne: Vector3 = Vector3(x1, ys_c, gz1)
-		var p_s_sw: Vector3 = Vector3(x0, ys_l, far)
-		var p_s_se: Vector3 = Vector3(x1, ys_r, far)
-		_emit_tri(st_grass, p_s_nw, p_s_ne, p_s_se, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
-		_emit_tri(st_grass, p_s_nw, p_s_se, p_s_sw, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+		var p_s_mw: Vector3 = Vector3(x0, ys_l, gz1 + blend_d)
+		var p_s_mm: Vector3 = Vector3(xm, ys_c, gz1 + blend_d)
+		var p_s_me: Vector3 = Vector3(x1, ys_r, gz1 + blend_d)
+		_emit_tri(st_grass, p_s_nw, p_s_nm, p_s_mm, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+		_emit_tri(st_grass, p_s_nw, p_s_mm, p_s_mw, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+		_emit_tri(st_grass, p_s_nm, p_s_ne, p_s_me, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+		_emit_tri(st_grass, p_s_nm, p_s_me, p_s_mm, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+		if absf(ys_c - ys_l) > 0.01:
+			var s_side_l: Vector3 = Vector3(-1.0 if ys_c > ys_l else 1.0, 0.35, 0.0).normalized()
+			_emit_tri(st_grass, Vector3(x0, ys_l, gz1), p_s_nw, p_s_mw, s_side_l, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+		if absf(ys_c - ys_r) > 0.01:
+			var s_side_r: Vector3 = Vector3(1.0 if ys_c > ys_r else -1.0, 0.35, 0.0).normalized()
+			_emit_tri(st_grass, p_s_ne, Vector3(x1, ys_r, gz1), p_s_me, s_side_r, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
 
-	# 西侧与东侧延伸 (平滑连接相邻行高度，保留真实正面横向泥崖或平滑坡面)
+		var p_s_fw: Vector3 = Vector3(x0, ys_l, far)
+		var p_s_fm: Vector3 = Vector3(xm, ys_c, far)
+		var p_s_fe: Vector3 = Vector3(x1, ys_r, far)
+		_emit_tri(st_grass, p_s_mw, p_s_mm, p_s_fm, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+		_emit_tri(st_grass, p_s_mw, p_s_fm, p_s_fw, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+		_emit_tri(st_grass, p_s_mm, p_s_me, p_s_fe, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+		_emit_tri(st_grass, p_s_mm, p_s_fe, p_s_fm, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_grass, c_grass, c_grass)
+
+	# 西侧与东侧延伸 (双向闭合朝南与朝北的横向断层泥崖，彻底消除旋转相机时的 85m 天际裂缝!)
 	for cz in range(rows):
 		var z0: float = origin_z + float(cz) * cell_size_m
 		var z1: float = z0 + cell_size_m
 		var yw_c: float = tier_y(get_level(0, cz))
 		var ye_c: float = tier_y(get_level(cols - 1, cz))
+		var w_drop_n: bool = (cz > 0) and (get_level(0, cz - 1) < get_level(0, cz))
+		var e_drop_n: bool = (cz > 0) and (get_level(cols - 1, cz - 1) < get_level(cols - 1, cz))
 		var w_drop_s: bool = (cz < rows - 1) and (get_level(0, cz + 1) < get_level(0, cz))
 		var e_drop_s: bool = (cz < rows - 1) and (get_level(cols - 1, cz + 1) < get_level(cols - 1, cz))
+		var woh_n: float = LIP_OVERHANG if w_drop_n else 0.0
+		var eoh_n: float = LIP_OVERHANG if e_drop_n else 0.0
 		var woh_s: float = LIP_OVERHANG if w_drop_s else 0.0
 		var eoh_s: float = LIP_OVERHANG if e_drop_s else 0.0
-		_emit_grass_rect(st_grass, -far, gx0, z0, z1 + woh_s, yw_c, c_grass)
-		_emit_grass_rect(st_grass, gx1, far, z0, z1 + eoh_s, ye_c, c_grass)
+		_emit_grass_rect(st_grass, -far, gx0, z0 - woh_n, z1 + woh_s, yw_c, c_grass)
+		_emit_grass_rect(st_grass, gx1, far, z0 - eoh_n, z1 + eoh_s, ye_c, c_grass)
+		if w_drop_n:
+			var yw_nbot: float = tier_y(get_level(0, cz - 1))
+			_emit_apron_cliff_run_x(st_cliff, -far, gx0, z0, yw_c, yw_nbot, -1.0, uv_lip, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b, uv_moss, 1600 + cz * 19)
+		if e_drop_n:
+			var ye_nbot: float = tier_y(get_level(cols - 1, cz - 1))
+			_emit_apron_cliff_run_x(st_cliff, gx1, far, z0, ye_c, ye_nbot, -1.0, uv_lip, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b, uv_moss, 1800 + cz * 29)
 		if w_drop_s:
 			var yw_bot: float = tier_y(get_level(0, cz + 1))
-			_emit_apron_cliff_run_x(_st_cliff, -far, gx0, z1, yw_c, yw_bot, 1.0, _uv_lip, _uv_earth, _uv_earth_deep, _uv_stone_a, _uv_stone_b, _uv_moss, 1200 + cz * 17)
+			_emit_apron_cliff_run_x(st_cliff, -far, gx0, z1, yw_c, yw_bot, 1.0, uv_lip, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b, uv_moss, 1200 + cz * 17)
 		if e_drop_s:
 			var ye_bot: float = tier_y(get_level(cols - 1, cz + 1))
-			_emit_apron_cliff_run_x(_st_cliff, gx1, far, z1, ye_c, ye_bot, 1.0, _uv_lip, _uv_earth, _uv_earth_deep, _uv_stone_a, _uv_stone_b, _uv_moss, 1400 + cz * 23)
+			_emit_apron_cliff_run_x(st_cliff, gx1, far, z1, ye_c, ye_bot, 1.0, uv_lip, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b, uv_moss, 1400 + cz * 23)
 
 	_emit_grass_rect(st_grass, -far, gx0, -far, gz0, tier_y(get_level(0, 0)), c_grass)
 	_emit_grass_rect(st_grass, gx1, far, -far, gz0, tier_y(get_level(cols - 1, 0)), c_grass)
@@ -1137,7 +1281,9 @@ func _build_merged_row_run_colliders() -> void:
 			var y_top: float = tier_y(lv)
 			if not ramp_d.is_empty():
 				var x_mid: float = origin_x + (float(cx) + 0.5) * cell_size_m
-				_add_ramp_shape_to_land(Vector3(x_mid, y_top + layer_height_m * 0.5 - 0.10, z_mid), String(ramp_d.get("dir", "north")))
+				var rdir: String = String(ramp_d.get("dir", "north"))
+				var ramp_rise: float = _get_ramp_rise_m(cx, cz, rdir)
+				_add_ramp_shape_to_land(x_mid, y_top, z_mid, rdir, ramp_rise)
 				cx += 1
 				continue
 			var wat: bool = is_water(cx, cz)
@@ -1165,26 +1311,34 @@ func _build_merged_row_run_colliders() -> void:
 			cx = run_end
 
 
-func _add_ramp_shape_to_land(center: Vector3, ramp_dir: String) -> void:
+func _add_ramp_shape_to_land(x_mid: float, y_low: float, z_mid: float, ramp_dir: String, ramp_rise: float) -> void:
 	if _land_body == null:
 		return
+	var eff_rise: float = maxf(ramp_rise, layer_height_m)
+	var fwd: Vector3 = Vector3(0.0, 0.0, -1.0)
+	var right: Vector3 = Vector3(1.0, 0.0, 0.0)
+	if ramp_dir == "south":
+		fwd = Vector3(0.0, 0.0, 1.0)
+		right = Vector3(-1.0, 0.0, 0.0)
+	elif ramp_dir == "east":
+		fwd = Vector3(1.0, 0.0, 0.0)
+		right = Vector3(0.0, 0.0, 1.0)
+	elif ramp_dir == "west":
+		fwd = Vector3(-1.0, 0.0, 0.0)
+		right = Vector3(0.0, 0.0, -1.0)
+
+	var hyp: float = sqrt(cell_size_m * cell_size_m + eff_rise * eff_rise)
+	var box_thick: float = 0.22
+	var slope_along: Vector3 = (fwd * cell_size_m + Vector3.UP * eff_rise).normalized()
+	var slope_normal: Vector3 = right.cross(slope_along).normalized()
+	var slope_basis: Basis = Basis(right, slope_normal, -slope_along)
+	var midpoint: Vector3 = Vector3(x_mid, y_low + eff_rise * 0.5, z_mid)
+
 	var cs: CollisionShape3D = CollisionShape3D.new()
 	var box: BoxShape3D = BoxShape3D.new()
-	var hyp: float = sqrt(cell_size_m * cell_size_m + layer_height_m * layer_height_m)
-	var pitch_ang: float = atan2(layer_height_m, cell_size_m)
-	box.size = Vector3(cell_size_m, 0.22, hyp)
-	cs.position = center
-	if ramp_dir == "north":
-		cs.rotation.x = pitch_ang
-	elif ramp_dir == "south":
-		cs.rotation.x = -pitch_ang
-	elif ramp_dir == "east":
-		cs.rotation.y = PI * 0.5
-		cs.rotation.x = pitch_ang
-	elif ramp_dir == "west":
-		cs.rotation.y = -PI * 0.5
-		cs.rotation.x = pitch_ang
+	box.size = Vector3(cell_size_m, box_thick, hyp)
 	cs.shape = box
+	cs.transform = Transform3D(slope_basis, midpoint - slope_normal * (box_thick * 0.5))
 	_land_body.add_child(cs)
 	active_collider_shape_count += 1
 

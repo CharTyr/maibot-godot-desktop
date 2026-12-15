@@ -183,7 +183,7 @@ func build_prefab_ghost_node(catalog: ValleyCatalog, pid: String) -> Node3D:
 				var g_mode_pm: String = String(b_meta.get("glass_mode", "warm"))
 				sub_node = ValleyPaletteMesh.instantiate_palette_mesh_node(catalog, pm_mesh, g_mode_pm, eff_remap, true)
 		else:
-			var packed: PackedScene = load("res://assets/blocks/%s.glb" % bid)
+			var packed: PackedScene = catalog.get_cached_glb_scene(bid)
 			if packed != null:
 				sub_node = packed.instantiate()
 				var g_mode: String = String(b_meta.get("glass_mode", "warm"))

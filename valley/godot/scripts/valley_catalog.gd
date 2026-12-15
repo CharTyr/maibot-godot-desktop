@@ -30,7 +30,9 @@ var _guest_added_ids: Array[String] = []
 func get_cached_glb_scene(block_id: String) -> PackedScene:
 	if _glb_scene_cache.has(block_id):
 		return _glb_scene_cache[block_id]
-	var path: String = "res://assets/blocks/%s.glb" % block_id
+	var path: String = "res://assets/blocks/%s.gltf" % block_id
+	if not ResourceLoader.exists(path):
+		path = "res://assets/blocks/%s.glb" % block_id
 	if not ResourceLoader.exists(path):
 		return null
 	var ps: PackedScene = load(path)

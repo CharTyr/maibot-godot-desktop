@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://dyodjldbldo03"
-path="res://.godot/imported/window_arched_2f.glb-d7cac846d6a63414e1745cd0077d8349.scn"
+uid="uid://d1iljtqhne0ee"
+path="res://.godot/imported/wall_clock_pendulum.gltf-e0d812bcc2cb314faf5e503edd35d5ec.scn"
 
 [deps]
 
-source_file="res://assets/blocks/window_arched_2f.glb"
-dest_files=["res://.godot/imported/window_arched_2f.glb-d7cac846d6a63414e1745cd0077d8349.scn"]
+source_file="res://assets/blocks/wall_clock_pendulum.gltf"
+dest_files=["res://.godot/imported/wall_clock_pendulum.gltf-e0d812bcc2cb314faf5e503edd35d5ec.scn"]
 
 [params]
 

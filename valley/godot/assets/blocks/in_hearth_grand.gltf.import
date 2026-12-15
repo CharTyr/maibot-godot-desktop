@@ -3,13 +3,13 @@
 importer="scene"
 importer_version=1
 type="PackedScene"
-uid="uid://bdxn6sbhd7fqp"
-path="res://.godot/imported/ext_apothecary_cabinet.glb-2bfebe10e07b7164892ffe591b243298.scn"
+uid="uid://dccu8da0d75kv"
+path="res://.godot/imported/in_hearth_grand.gltf-688063d2a640af7836e46fc1a6af3734.scn"
 
 [deps]
 
-source_file="res://assets/blocks/ext_apothecary_cabinet.glb"
-dest_files=["res://.godot/imported/ext_apothecary_cabinet.glb-2bfebe10e07b7164892ffe591b243298.scn"]
+source_file="res://assets/blocks/in_hearth_grand.gltf"
+dest_files=["res://.godot/imported/in_hearth_grand.gltf-688063d2a640af7836e46fc1a6af3734.scn"]
 
 [params]
 

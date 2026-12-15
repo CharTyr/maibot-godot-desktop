@@ -333,7 +333,7 @@ func _instantiate_studio_block_node(block_id: String, variant_name: String, cust
 	else:
 		var packed: PackedScene = catalog.get_cached_glb_scene(block_id)
 		if packed == null:
-			packed = load("res://assets/blocks/%s.glb" % block_id)
+			packed = catalog.get_cached_glb_scene(block_id)
 		if packed != null:
 			inst = packed.instantiate()
 			_bind_glb_studio_materials(inst, glass_mode, remap_d)

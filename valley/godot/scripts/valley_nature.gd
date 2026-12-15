@@ -6,12 +6,24 @@ const AUTUMN = "falling_leaves"
 const CLEAR = "clear_pollen"
 const PERIOD = 360.0
 const WATER_TRIM_DB := -8.0
-const LOOPS = ["canopy", "brook", "rain", "roof", "songbirds", "crickets"]
+const LOOPS = ["canopy", "brook", "rain", "roof"]
+const CALL_COUNTS = {"songbirds": 8, "crickets": 4, "frogs": 3, "leaves": 3, "ripples": 3}
+const CALL_GAINS = {"songbirds": 0.18, "crickets": 0.10, "frogs": 0.17, "leaves": 0.14, "ripples": 0.12}
 
 var game
 var scene
 var fauna = Fauna.new()
 var players := {}
+var audio_rng := RandomNumberGenerator.new()
+var gust := 0.0
+var gust_target := 0.0
+var gust_wait := 0.0
+var call_player := AudioStreamPlayer.new()
+var call_bank := {}
+var call_bags := {}
+var last_calls := {}
+var call_kind := ""
+var call_wait := 0.0
 var muted := false
 var playback := true
 var dirty := false
@@ -34,6 +46,7 @@ var notice: Label
 var remaining := 0.0
 
 func _exit_tree() -> void:
+	call_player.stop()
 	for p_v in players.values():
 		if is_instance_valid(p_v):
 			(p_v as AudioStreamPlayer).stop()
@@ -61,7 +74,17 @@ func setup(owner_game) -> void:
 		player.volume_db = -70.0
 		add_child(player)
 		players[key] = player
-		if playback: player.play()
+		if playback:
+			player.pitch_scale = audio_rng.randf_range(0.97, 1.03)
+			player.play(audio_rng.randf_range(0.0, stream.get_length()))
+	call_player.name = "Ambient_Call"
+	add_child(call_player)
+	for kind in CALL_COUNTS:
+		var clips: Array[AudioStreamOggVorbis] = []
+		for i in CALL_COUNTS[kind]:
+			var suffix := "" if i == 0 else "_" + str(i + 1)
+			clips.append(load("res://assets/ambience/%s%s.ogg" % [kind, suffix]))
+		call_bank[kind] = clips
 	notice = Label.new()
 	notice.position = Vector2(20, 68)
 	var px_font: FontFile = load("res://assets/fonts/fusion-pixel-12px-zh_hans.ttf")
@@ -92,6 +115,7 @@ func pin_weather() -> void:
 	game.weather_system.ripple_mat.set_shader_parameter("intensity", 1.0)
 
 func on_scene() -> void:
+	_reset_call()
 	if scene.is_indoor_scene:
 		for key in LOOPS:
 			if key != "roof":
@@ -198,17 +222,65 @@ func _mix(dt: float) -> void:
 	if timer <= 0.0:
 		timer = 0.24
 		water_gain = db_to_linear(WATER_TRIM_DB) * maxf(_proximity(water) * 0.36, _proximity(falls) * 0.67)
-	var night := _night()
 	var outdoors := 0.0 if scene.is_indoor_scene else 1.0
-	var wild := 1.0 if temperate() and scene.scene_weather != "soft_snow" else 0.0
-	var p: Vector3 = game.cam_target_pos
-	var gust := smoothstep(0.08,0.98,sin(clock*1.04-p.x*0.48-p.z*0.19+0.25*sin(p.z*0.93)))
-	_gain("canopy", (0.13 + gust*0.105 + wind*0.23) * outdoors, dt)
+	gust_wait -= dt
+	if gust_wait <= 0.0:
+		gust_wait = audio_rng.randf_range(3.5, 11.0)
+		gust_target = audio_rng.randf()
+	gust = lerpf(gust, gust_target, 1.0 - exp(-dt * 0.62))
+	_gain("canopy", (0.12 + gust*0.065 + wind*0.135) * outdoors, dt)
 	_gain("brook",water_gain*outdoors,dt)
-	_gain("rain",rain*0.58,dt)
-	_gain("roof",roof*0.43,dt)
-	_gain("songbirds",wild*(1.0-night)*(1.0-rain)*0.36,dt)
-	_gain("crickets",wild*night*(1.0-rain*0.93)*0.19,dt)
+	_gain("rain",rain*0.44,dt)
+	_gain("roof",roof*0.35,dt)
+	_mix_calls(dt)
+
+func _reset_call() -> void:
+	call_player.stop()
+	call_kind = ""
+	call_wait = audio_rng.randf_range(2.0, 6.0)
+
+func _next_phrase(kind: String) -> AudioStreamOggVorbis:
+	# Exhaust each bank before reusing clips. Preserve history across scene changes.
+	var bag: Array = call_bags.get(kind, [])
+	if bag.is_empty():
+		bag = call_bank[kind].duplicate()
+		call_bags[kind] = bag
+	var index := audio_rng.randi_range(0, bag.size() - 1)
+	if bag[index] == last_calls.get(kind):
+		index = (index + 1) % bag.size()
+	var clip: AudioStreamOggVorbis = bag.pop_at(index)
+	last_calls[kind] = clip
+	return clip
+
+func _mix_calls(dt: float) -> void:
+	# One foreground voice leaves gaps between phrases even in a busy habitat.
+	if muted or not temperate() or scene.scene_weather == "soft_snow" or rain >= 0.5:
+		if not call_kind.is_empty(): _reset_call()
+		return
+	var night := _night() >= 0.5
+	var bank := smoothstep(0.025, 0.14, water_gain)
+	if (call_kind == "songbirds" and night) or (call_kind in ["crickets", "frogs"] and not night) \
+			or (call_kind in ["frogs", "ripples"] and bank == 0.0):
+		_reset_call()
+	call_wait -= dt
+	if call_wait > 0.0 or call_player.playing: return
+	var primary := "crickets" if night else "songbirds"
+	var choices := [primary, primary, primary, "leaves"]
+	if scene.scene_weather == AUTUMN: choices.append("leaves")
+	if bank > 0.0:
+		choices.append("ripples")
+		if night: choices.append("frogs")
+	var kind: String = choices[audio_rng.randi_range(0, choices.size() - 1)]
+	if kind == call_kind and kind != primary: kind = primary
+	call_kind = kind
+	call_player.stream = _next_phrase(kind)
+	call_player.pitch_scale = audio_rng.randf_range(0.92, 1.07)
+	var gain: float = CALL_GAINS[kind] * audio_rng.randf_range(0.65, 1.0) * (1.0 - rain)
+	if kind in ["frogs", "ripples"]: gain *= bank
+	call_player.volume_db = linear_to_db(maxf(gain, 0.00001))
+	if playback: call_player.play()
+	var dawn: bool = game.solar_hour >= 6.0 and game.solar_hour < 9.0
+	call_wait = audio_rng.randf_range(5.0, 11.0) if dawn else audio_rng.randf_range(7.0, 17.0)
 
 func _proximity(points: PackedVector3Array) -> float:
 	var d := 1000.0

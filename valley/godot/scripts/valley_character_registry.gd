@@ -16,6 +16,7 @@ const BUILTIN_MANIFEST_PATH: String = "res://assets/characters/manifest.json"
 const USER_CHARS_DIR: String = "user://characters"
 const MAX_GUEST_CHARACTERS: int = 12
 const ResidentStrideScript = preload("res://scripts/resident_stride.gd")
+const CharacterMaker = preload("res://scripts/valley_character_maker.gd")
 
 const SLOT_ALIASES: Dictionary = {
 	"front": ["front"],
@@ -65,6 +66,10 @@ func reload_all() -> void:
 	_load_builtin_manifest()
 	scan_user_characters_dir()
 	_sync_all_rigs_to_stride()
+
+
+func character_maker() -> CharacterMaker:
+	return CharacterMaker.new()
 
 
 func _load_builtin_manifest() -> void:
@@ -468,6 +473,10 @@ func _assemble_validated_record(
 			"drink": drink_s
 		}
 	}
+
+	var appearance := CharacterMaker.read_spec(raw_spec)
+	if not appearance.is_empty():
+		clean_spec.merge(CharacterMaker.Wardrobe.split(appearance))
 
 	ResidentStrideScript.register_character_rig(cid, rig_front, rig_back, rig_side_r, rig_side_l, rig_diag_r, rig_diag_l)
 

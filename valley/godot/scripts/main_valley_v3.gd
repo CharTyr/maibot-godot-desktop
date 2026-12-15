@@ -1190,6 +1190,8 @@ func _input(event: InputEvent) -> void:
 	if event is InputEventKey and event.pressed and not event.echo:
 		var kev: InputEventKey = event as InputEventKey
 		if kev.keycode == KEY_TAB and not kev.alt_pressed and not kev.ctrl_pressed and not kev.meta_pressed:
+			if pocket_hud != null and pocket_hud.active_modal == "maker":
+				return
 			if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://") and (workbench == null or not workbench.is_open):
 				get_viewport().set_input_as_handled()
 				return

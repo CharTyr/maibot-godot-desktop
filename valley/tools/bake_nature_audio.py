@@ -1,121 +1,200 @@
-"""Offline source for Mai Valley's original environmental loops. Python, NumPy, SciPy, FFmpeg."""
+"""Bake Mai Valley's original ambient beds and calls. Requires NumPy, SciPy and FFmpeg."""
 from pathlib import Path
-import numpy as np
-from scipy.signal import butter, sosfilt
 import subprocess
 
+import numpy as np
+from scipy.signal import butter, fftconvolve, sosfilt
+
 OUT = Path(__file__).resolve().parents[1] / 'godot' / 'assets' / 'ambience'
-OUT.mkdir(parents=True, exist_ok=True)
 SR = 32000
-rng = np.random.default_rng(425)
-rand = rng.uniform
-pi2 = np.pi * 2
+TAU = np.pi * 2
+
+
+def start(seconds, seed):
+    global mix, rng, rand
+    mix = np.zeros((round(SR * seconds), 2))
+    rng = np.random.default_rng(seed)
+    rand = rng.uniform
+
 
 def band(n, lo, hi):
-    filt = butter(2, [lo,hi], btype='band', fs=SR, output='sos')
+    filt = butter(2, [lo, hi], btype='band', fs=SR, output='sos')
     noise = rng.normal(size=n)
     # Warm the filter with the loop's own tail.
-    result = sosfilt(filt, np.r_[noise[-2048:],noise])[-n:]
-    return result / (np.std(result)+1e-8)
+    result = sosfilt(filt, np.r_[noise[-2048:], noise])[-n:]
+    return result / (np.std(result) + 1e-8)
 
-def start(seconds):
-    global mix,t
-    mix = np.zeros((int(SR*seconds),2))
-    t = np.arange(len(mix))/SR
 
-def air(lo,hi,amp,rate):
-    shared = band(len(t),lo,hi)
+def air(lo, hi, amp, rate):
+    n = len(mix)
+    shared = band(n, lo, hi)
     for c in range(2):
-        layer = shared * .72 + band(len(t),lo,hi)*.70
-        env = band(len(t),.05,rate)
-        mix[:,c] += amp * layer * (1+.28*np.tanh(env))
+        layer = shared * .72 + band(n, lo, hi) * .70
+        # Interpolate a sparse envelope that joins smoothly across the loop seam.
+        knots = rand(.66, 1.34, max(3, round(n / SR * rate)))
+        env = np.interp(np.arange(n), np.linspace(0, n, len(knots) + 1), np.r_[knots, knots[0]])
+        mix[:, c] += amp * layer * env
 
-def place(s, x, pan, echo=0):
-    pos = (round(s*SR)+np.arange(len(x))) % len(mix)
-    mix[pos] += x[:,None]*np.sqrt([1-pan,1+pan])
-    if echo:
-        place(s+.084,x*echo,-pan*.5)
-        place(s+.173,x*echo*.41,pan*.32)
 
-def note(d,curve,attack=.08):
-    u=np.arange(round(d*SR))/(d*SR)
-    f=np.interp(u,np.linspace(0,1,len(curve)),curve)
-    phase=pi2*np.cumsum(f*(1+.006*np.sin(u*d*pi2*35)))/SR
-    env=np.minimum(1,u/attack)*np.minimum(1,(1-u)/.26)*np.sin(np.pi*u)**.38
-    return env*(np.sin(phase)+.104*np.sin(2*phase)+.033*np.sin(3*phase))
+def place(s, x, pan):
+    pos = (round(s * SR) + np.arange(len(x))) % len(mix)
+    mix[pos] += x[:, None] * np.sqrt([1 - pan, 1 + pan])
 
-def bake(name,rms):
-    mix[:] *= min(rms / np.sqrt(np.mean(mix**2)),.76/np.max(np.abs(mix)))
-    subprocess.run(['ffmpeg','-loglevel','error','-y','-f','f32le','-ac','2','-ar',str(SR),
-                    '-i','-','-c:a','libvorbis','-q:a','4',str(OUT/(name+'.ogg'))],
-                   input=mix.astype('<f4').tobytes(),check=True)
 
-start(17)
-air(65,235,.36,.32)
-air(220,1050,.34,.74)
-air(950,4600,.24,1.4)
-air(3100,7800,.09,2.1)
-mix[:] *= (1+.28*np.sin(pi2*t*2/17)+.13*np.sin(pi2*t*5/17))[:,None]
-for i in range(44):
-    n=int(rand(.07,.43)*SR)
-    place(rand(0,17),band(n,1700,6300)*np.hanning(n)*rand(.04,.28),rand(-.82,.82))
-bake('canopy',.132)
+def note(d, curve, attack=.08):
+    u = np.arange(round(d * SR)) / (d * SR)
+    f = np.interp(u, np.linspace(0, 1, len(curve)), curve)
+    phase = TAU * np.cumsum(f * (1 + .006 * np.sin(u * d * TAU * rand(21, 39)))) / SR
+    env = np.minimum(1, u / attack) * np.minimum(1, (1 - u) / .26) * np.sin(np.pi * u)**.38
+    return env * (np.sin(phase) + .086 * np.sin(2 * phase) + .032 * np.sin(3 * phase))
 
-start(13)
-air(118,510,.32,1.2)
-air(540,3150,.35,3)
-air(2250,8200,.14,2)
-for i in range(2250):
-    f=rand(380,1300)*(1.75 if i%4 else .66)
-    u=np.arange(round(SR*rand(.011,.09)))/SR
-    bubble=np.sin(pi2*f*u*(1+u*rand(1.5,5))) * np.exp(-u*rand(55,160))*np.minimum(u*1450,1)
-    place(rand(0,13),bubble*rand(.12,1.15),rand(-.9,.9))
-bake('brook',.145)
 
-start(19)
-air(105,690,.38,.6)
-air(730,3850,.29,1.5)
-air(3700,11000,.24,2.3)
-for i in range(2700):
-    n=int(rand(.013,.089)*SR)
-    u=np.arange(n)/SR
-    tap=band(n,rand(750,2600),rand(4500,10800))*np.minimum(u*4000,1)*np.exp(-u*rand(74,235))
-    place(rand(0,19),tap*rand(.08,1.25),rand(-.96,.96))
-for i in range(84):
-    f=rand(460,1600)
-    place(rand(0,19),note(.033,[f*.75,f*1.1,f])*rand(.2,1.1),rand(-.85,.85))
-bake('rain',.143)
+def bake(name, rms, peak=.72):
+    mix[:] *= min(rms / np.sqrt(np.mean(mix**2)), peak / np.max(np.abs(mix)))
+    subprocess.run(['ffmpeg', '-loglevel', 'error', '-y', '-f', 'f32le', '-ac', '2', '-ar', str(SR),
+                    '-i', '-', '-c:a', 'libvorbis', '-q:a', '4', '-fflags', '+bitexact',
+                    str(OUT / (name + '.ogg'))], input=mix.astype('<f4').tobytes(), check=True)
 
-start(13)
-air(70,410,.19,.68)
-air(370,1450,.11,.89)
-for i in range(410):
-    u=np.arange(4000)/SR
-    f=rand(171,530)
-    tap=band(len(u),190,2650)*.65+np.sin(pi2*f*u)+.35*np.sin(pi2*1.52*f*u)
-    place(rand(0,13),tap*np.exp(-u*rand(37,91))*np.minimum(u*750,1)*rand(.08,.7),rand(-.94,.94),.14)
-bake('roof',.117)
 
-start(29)
-for j,s in enumerate([.67,3.8,7.6,9.9,15.6,18.2,23.7,26.0]):
-    pitch=rand(1730,2670)
-    pan=rand(-.82,.82)
-    vol=rand(.28,.68)
-    song=[(.16,[.8,1.15,1.22,1.17,.84]),(.09,[.84,1.28,1.33]),(.21,[1.09,1.08,.72,.9,.65])]
-    if j%3==1: song=[(.064,[1.38,1.03,.9]),(.122,[.97,1.38,1.44,1.04])]*2
-    if j%3==2: song=[(.26,[.86,.94,1.08,1.09,.81])]+[(.068,[1.22,1.35,1.05])]*4
-    for d,f in song:
-        place(s,note(d,np.array(f)*pitch)*rand(.55,1)*vol,pan,.19)
-        s+=d+rand(.038,.104)
-bake('songbirds',.058)
+def bake_call(family, index, peak):
+    # Diffuse, short reflections in the opposite ear soften isolated whistles.
+    dry = mix.mean(axis=1)
+    t = np.arange(round(.42 * SR)) / SR
+    for c in range(2):
+        ir = band(len(t), 300, 4300) * np.exp(-16 * t) * np.minimum(1, t * 40)
+        ir *= .25 / np.sqrt(np.sum(ir**2))
+        mix[:, c] += fftconvolve(dry, ir)[:len(dry)]
+    name = family if index == 0 else f'{family}_{index + 1}'
+    bake(name, .076, peak)
 
-start(23)
-for pan,base,period in [(-.7,3860,.94),(.54,3310,1.53),(.13,4650,2.35)]:
-    for s in np.arange(rand(0,1),22,period):
-        if rand()<.26: continue
-        v=rand(.26,.76)
-        for j in range(int(rand(3,6))):
-            f=base*rand(.98,1.03)
-            place(s+j*.060,note(.041,[f,f*1.04,f*.98],.27)*v,pan,.105)
-air(2900,4900,.009,1.5)
-bake('crickets',.057)
+
+def ripples(s, pan, count):
+    # A few overlapping low plips from the same stone with differing decay times.
+    for _ in range(count):
+        f = rand(310, 1070)
+        t = np.arange(round(.118 * SR)) / SR
+        phase = TAU * f * t * (1 + t * rand(.22, 1.8))
+        plip = np.sin(phase) * np.exp(-t * rand(48, 108)) * np.minimum(t * 380, 1)
+        place(s + rand(0, .27), plip * rand(.22, .73), pan + rand(-.12, .12))
+
+
+def bake_beds():
+    start(43, 425)
+    air(85, 310, .32, .41)
+    air(285, 1170, .29, .86)
+    air(1100, 4550, .14, 1.4)
+    air(3200, 7350, .045, 2.1)
+    bake('canopy', .107)
+
+    start(37, 426)
+    air(145, 565, .31, 1.5)
+    air(475, 1530, .18, 3.4)
+    air(1330, 3190, .049, 5.2)
+    for _ in range(90):
+        ripples(rand(0, 37), rand(-.76, .76), 4)
+    bake('brook', .060)
+
+    start(31, 427)
+    air(105, 690, .38, .6)
+    air(730, 3850, .24, 1.5)
+    air(3700, 9300, .12, 2.3)
+    for _ in range(3200):
+        n = round(rand(.013, .089) * SR)
+        t = np.arange(n) / SR
+        tap = band(n, rand(750, 2150), rand(3900, 7800)) * np.minimum(t * 2700, 1)
+        place(rand(0, 31), tap * np.exp(-t * rand(74, 235)) * rand(.08, .86), rand(-.96, .96))
+    bake('rain', .076)
+
+    start(29, 428)
+    air(70, 410, .19, .68)
+    air(370, 1450, .11, .89)
+    for _ in range(880):
+        t = np.arange(4000) / SR
+        f = rand(171, 530)
+        tap = band(len(t), 190, 2650) * .65 + np.sin(TAU * f * t) + .35 * np.sin(TAU * 1.52 * f * t)
+        tap *= np.exp(-t * rand(37, 91)) * np.minimum(t * 750, 1) * rand(.08, .7)
+        side = rand(-.94, .94)
+        s = rand(0, 29)
+        place(s, tap, side)
+        place(s + .084, tap * .14, -side * .5)
+    bake('roof', .078)
+
+
+def bake_birds():
+    # Relative frequency contours, in individual notes separated by short breaths.
+    sweep = (.19, [.82, 1.11, 1.19, 1.16, .81])
+    trill = (.064, [1.14, 1.28, .99])
+    lift = (.11, [.80, .89, 1.17, 1.26])
+    drop = (.22, [1.16, 1.03, .78, .86, .68])
+    flute = (.29, [.91, .96, 1.01, 1.02, .98, .84])
+    for i, (pitch, song) in enumerate([
+        (1810, [sweep, lift, drop]), (2130, [trill, trill, lift, sweep]),
+        (1420, [flute, flute]), (1950, [drop, lift, trill, trill, trill]),
+        (1690, [lift, sweep, flute, drop]), (2260, [sweep, trill, trill]),
+        (1340, [flute, lift, drop]), (1840, [lift, lift, trill, drop, trill]),
+    ]):
+        start(2, 510 + i)
+        s = .055
+        side = (-1)**i * rand(.22, .72)
+        for duration, curve in song:
+            d = duration * rand(.89, 1.1)
+            tone = note(d, np.array(curve) * pitch * rand(.96, 1.04))
+            place(s, tone * rand(.55, .95), side)
+            s += d + rand(.042, .14)
+        bake_call('songbirds', i, .29)
+
+
+def bake_night():
+    for i, (pitch, gap, pulses) in enumerate([
+        (3150, .057, [3, 4, 3]), (3660, .039, [6, 5]), (2880, .08, [3, 3]), (3450, .048, [8]),
+    ]):
+        start(2.7, 610 + i)
+        s = .07
+        for count in pulses:
+            for j in range(count):
+                f = pitch * rand(.98, 1.015)
+                tone = note(gap * .69, [f, f * 1.032, f * .98], .27)
+                place(s, tone * rand(.5, .95), (-1)**i * .53)
+                s += gap * rand(.92, 1.1)
+            s += rand(.34, .56)
+        bake_call('crickets', i, .26)
+
+    for i, pitch in enumerate([455, 592, 360]):
+        start(2.4, 620 + i)
+        for j in range(2 + i % 2):
+            d = rand(.24, .4)
+            t = np.arange(round(d * SR)) / SR
+            f = pitch * rand(.95, 1.02)
+            throat = note(d, [f * .88, f, f * 1.04, f * .91], .24)
+            throat += .5 * note(d, [f * 1.81, f * 2, f * 2.07, f * 1.84])
+            throat *= (.58 + .42 * np.sin(TAU * rand(24, 34) * t))
+            place(.05 + j * .63, throat * rand(.5, 1), (-1)**i * .38)
+        bake_call('frogs', i, .36)
+
+
+def bake_details():
+    for i in range(3):
+        start(2.3, 710 + i)
+        for _ in range(4 + i):
+            s = rand(.07, 1.35)
+            side = rand(-.7, .7)
+            n = round(SR * rand(.21, .5))
+            place(s, band(n, 400, 1740) * np.hanning(n) * .075, side)
+            ripples(s, side, 7)
+        bake_call('ripples', i, .46)
+
+        start(2.9, 720 + i)
+        for _ in range(38 + i * 11):
+            s = rand(.08, 2.0)
+            n = round(rand(.05, .37) * SR)
+            leaf = band(n, rand(810, 1590), rand(3100, 5600)) * np.hanning(n)
+            place(s, leaf * rand(.12, .92), (s - 1) * .58 * (-1)**i)
+        bake_call('leaves', i, .45)
+
+
+if __name__ == '__main__':
+    OUT.mkdir(parents=True, exist_ok=True)
+    bake_beds()
+    bake_birds()
+    bake_night()
+    bake_details()

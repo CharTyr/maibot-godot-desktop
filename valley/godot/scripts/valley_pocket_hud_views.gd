@@ -731,8 +731,8 @@ class FloorplanCanvas extends Control:
 
 	func _init() -> void:
 		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		resized.connect(func() -> void: rebuild_layout(home_key))
+		mouse_exited.connect(func() -> void: _set_hovered_room(-1))
 
 	func _archetype_for_room(h_key: String, label_s: String, tag_s: String) -> String:
 		if "厨房" in label_s or "甜品" in label_s or "烘焙" in label_s or h_key in ["bldg_east_wing", "bldg_bakery_2f", "bldg_lavender_patisserie"]:
@@ -752,7 +752,7 @@ class FloorplanCanvas extends Control:
 		room_boxes.clear()
 		door_segments.clear()
 		stair_link.clear()
-		hovered_idx = -1
+		_set_hovered_room(-1)
 
 		if hud == null or hud.get("world_topology") == null:
 			queue_redraw()
@@ -998,6 +998,15 @@ class FloorplanCanvas extends Control:
 			stair_link["p0"] = ((stair_link["p0"] as Vector2) + shift).round()
 			stair_link["p1"] = ((stair_link["p1"] as Vector2) + shift).round()
 
+	func _set_hovered_room(index: int) -> void:
+		if index == hovered_idx:
+			return
+		hovered_idx = index
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if index >= 0 else Control.CURSOR_ARROW
+		if index >= 0 and hud != null:
+			UI.play_sfx("hover", hud)
+		queue_redraw()
+
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseMotion:
 			var mp := (event as InputEventMouseMotion).position
@@ -1006,11 +1015,7 @@ class FloorplanCanvas extends Control:
 				if (room_boxes[i]["rect"] as Rect2).has_point(mp):
 					hit = i
 					break
-			if hit != hovered_idx:
-				hovered_idx = hit
-				if hit >= 0 and hud != null:
-					UI.play_sfx("hover", hud)
-				queue_redraw()
+			_set_hovered_room(hit)
 		elif event is InputEventMouseButton and event.pressed and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 			var mp2 := (event as InputEventMouseButton).position
 			for i in range(room_boxes.size()):
@@ -1261,7 +1266,10 @@ class FloorplanCanvas extends Control:
 				var pill_r := Rect2(box_r.position + Vector2(8, 8), Vector2(36, 15))
 				draw_rect(pill_r, UI.COL_CORAL, true)
 				draw_rect(pill_r, UI.COL_INK, false, 1.0)
-				draw_string(f, pill_r.position + Vector2(5, 12), "当前", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#FFFDF7"))
+				draw_string(f, pill_r.position + Vector2(6, 12), "当前", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_INK_DEEP)
+			elif is_hov:
+				draw_string(f, box_r.position + Vector2(9, 19), "前往", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_MINT_INK)
+				draw_texture(UI.get_icon("chevron_right", UI.COL_MINT_INK, 12), box_r.position + Vector2(36, 8))
 			else:
 				var tag_s := String(rb.get("tag", ""))
 				draw_string(f, box_r.position + Vector2(10, 19), tag_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, UI.COL_LIGHT_DIM)
@@ -1280,6 +1288,8 @@ class FloorplanCanvas extends Control:
 				var reg := loader.character_registry
 				var pin_x := box_r.end.x - 28.0
 				for act in loader.resident_actors:
+					if pin_x < box_r.position.x + 46.0 or box_r.size.y < 80.0:
+						break
 					if is_instance_valid(act):
 						var f_tex := UI.get_character_face_icon(reg, act.char_id)
 						if f_tex != null:
@@ -1407,6 +1417,7 @@ class PostcardTicketControl extends Control:
 
 
 class PostcardActionStubControl extends Control:
+	var feedback: Label
 	var btn_share: UI.PocketKeyButton
 	var btn_import: UI.PocketKeyButton
 
@@ -1453,7 +1464,7 @@ class PostcardActionStubControl extends Control:
 		spacer_top.custom_minimum_size = Vector2(0, 4)
 		vbox.add_child(spacer_top)
 
-		btn_share = UI.PocketKeyButton.new("share", "复制并保存当前房间车票", false, "mint", Vector2(162, 42), false, "寄出本屋车票")
+		btn_share = UI.PocketKeyButton.new("share", "复制并保存当前房间车票", false, "mint", Vector2(162, 42), false, "复制本屋车票")
 		btn_share.pressed.connect(on_share)
 		vbox.add_child(btn_share)
 
@@ -1461,9 +1472,10 @@ class PostcardActionStubControl extends Control:
 		btn_import.pressed.connect(on_import)
 		vbox.add_child(btn_import)
 
-		var foot_lbl := UI.make_label("复制口令即可互访", UI.COL_LIGHT_DIM, 10)
-		foot_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		vbox.add_child(foot_lbl)
+		feedback = UI.make_label("", UI.COL_LIGHT_DIM)
+		feedback.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vbox.add_child(feedback)
 
 	func _draw() -> void:
 		var w := roundf(size.x)

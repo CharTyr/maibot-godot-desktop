@@ -178,7 +178,25 @@ func _restore_terrain_and_elevation_snapshot(snap: Dictionary) -> void:
 				inst.position.y = float(bys[uid_k])
 				d["pos"] = [snappedf(inst.position.x, 0.001), snappedf(inst.position.y, 0.001), snappedf(inst.position.z, 0.001)]
 				scene_loader._sync_record_lights_world_pos(rec)
+	scene_loader.rebuild_multimesh_batches()
 	terrain_grid.emit_signal("terrain_modified")
+
+
+func _finalize_active_paint_or_terra_stroke() -> void:
+	if not _indoor_room_stroke_before.is_empty():
+		if scene_loader != null and scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty():
+			var after_rm: Dictionary = scene_loader.room_spec.duplicate(true)
+			if JSON.stringify(_indoor_room_stroke_before) != JSON.stringify(after_rm):
+				_push_history({"op": "arch_spec", "is_indoor": true, "before_room": _indoor_room_stroke_before, "after_room": after_rm})
+		_indoor_room_stroke_before = {}
+	if not _terra_stroke_before.is_empty():
+		var after_t: Dictionary = _capture_terrain_and_elevation_snapshot()
+		if not after_t.is_empty() and JSON.stringify(_terra_stroke_before.get("grid", {})) != JSON.stringify(after_t.get("grid", {})):
+			_push_history({"op": "terrain_grid", "before": _terra_stroke_before, "after": after_t})
+		_terra_stroke_before = {}
+	is_brush_dragging = false
+	is_terra_dragging = false
+	_last_indoor_drag_cell = Vector2i(-9999, -9999)
 
 
 func _apply_terra_action_at(cell: Vector2i, mouse_btn: int) -> void:
@@ -211,30 +229,171 @@ func _apply_terra_action_at(cell: Vector2i, mouse_btn: int) -> void:
 	_refresh_status_text()
 
 
+func _resolve_block_placement_boxes(block_id: String, rec_override: Dictionary = {}) -> Array:
+	if not rec_override.is_empty() and rec_override.has("_placement_boxes"):
+		return rec_override["_placement_boxes"] as Array
+	if is_instance_valid(grabbed_node) and grabbed_node.has_meta("record_ref") and block_id == grabbed_block_id:
+		var g_rec: Dictionary = grabbed_node.get_meta("record_ref")
+		if g_rec.has("_placement_boxes"):
+			return g_rec["_placement_boxes"] as Array
+	if catalog == null or not catalog.has_block(block_id):
+		return []
+	var b_meta: Dictionary = catalog.get_block(block_id)
+	if catalog.is_ugc_procedural(block_id):
+		var pkg := UgcProceduralAssetBuilder.build_ugc_package(catalog, b_meta, active_ugc_seed, active_ugc_params)
+		b_meta = b_meta.duplicate(false)
+		b_meta["aabb"] = pkg.aabb
+		b_meta["collider_boxes"] = pkg.get("collider_boxes", [])
+	return ValleySceneLoader.collider_layout(block_id, b_meta).boxes
+
+
+func _is_footprint_inside_room(
+	block_id: String,
+	world_pos: Vector3,
+	rot_y_deg: float,
+	mirror_x: bool,
+	rec_override: Dictionary = {}
+) -> bool:
+	if scene_loader == null or not scene_loader.is_indoor_scene or scene_loader.room_spec.is_empty():
+		return true
+	if not scene_loader.contains_floor_point(world_pos):
+		return false
+	if catalog == null or not catalog.has_block(block_id):
+		return true
+	var boxes: Array = _resolve_block_placement_boxes(block_id, rec_override)
+	var basis := Basis(Vector3.UP, deg_to_rad(rot_y_deg)) * Basis.from_scale(Vector3(-1.0 if mirror_x else 1.0, 1.0, 1.0))
+	var xf := Transform3D(basis, world_pos)
+	if boxes.is_empty():
+		var sz_f: Vector3 = catalog.get_block_size_vec(block_id)
+		var hxf: float = maxf(0.02, sz_f.x * 0.5 - 0.03)
+		var hzf: float = maxf(0.02, sz_f.z * 0.5 - 0.03)
+		for c_fb in [Vector3(-hxf, 0.0, -hzf), Vector3(hxf, 0.0, -hzf), Vector3(hxf, 0.0, hzf), Vector3(-hxf, 0.0, hzf)]:
+			var wp_fb: Vector3 = xf * c_fb
+			if not scene_loader.contains_floor_point(Vector3(wp_fb.x, world_pos.y, wp_fb.z)):
+				return false
+		return true
+	for part in boxes:
+		var p_sz: Vector3 = part.size
+		var hx_p: float = maxf(0.02, p_sz.x * 0.5 - 0.03)
+		var hz_p: float = maxf(0.02, p_sz.z * 0.5 - 0.03)
+		var p_xf: Transform3D = xf * (part.transform as Transform3D)
+		for c_loc in [Vector3(-hx_p, 0.0, -hz_p), Vector3(hx_p, 0.0, -hz_p), Vector3(hx_p, 0.0, hz_p), Vector3(-hx_p, 0.0, hz_p)]:
+			var wp: Vector3 = p_xf * c_loc
+			if not scene_loader.contains_floor_point(Vector3(wp.x, world_pos.y, wp.z)):
+				return false
+	return true
+
+
+static func _make_world_obb_25d(world_xf: Transform3D, box_size: Vector3) -> Dictionary:
+	var shrunk: Vector3 = (box_size - Vector3.ONE * 0.04).max(box_size * 0.7)
+	var ax_x3: Vector3 = world_xf.basis.x
+	var ax_z3: Vector3 = world_xf.basis.z
+	var len_x: float = Vector2(ax_x3.x, ax_x3.z).length()
+	var len_z: float = Vector2(ax_z3.x, ax_z3.z).length()
+	var u0: Vector2 = Vector2(ax_x3.x, ax_x3.z) / maxf(0.0001, len_x)
+	var u1: Vector2 = Vector2(ax_z3.x, ax_z3.z) / maxf(0.0001, len_z)
+	var hy: float = shrunk.y * 0.5 * maxf(0.0001, absf(world_xf.basis.y.y))
+	return {
+		"c": Vector2(world_xf.origin.x, world_xf.origin.z),
+		"u0": u0,
+		"u1": u1,
+		"e0": shrunk.x * 0.5 * len_x,
+		"e1": shrunk.z * 0.5 * len_z,
+		"ymin": world_xf.origin.y - hy,
+		"ymax": world_xf.origin.y + hy
+	}
+
+
+static func _obb_25d_intersects(a: Dictionary, b: Dictionary) -> bool:
+	if float(a["ymax"]) <= float(b["ymin"]) or float(b["ymax"]) <= float(a["ymin"]):
+		return false
+	var d: Vector2 = (b["c"] as Vector2) - (a["c"] as Vector2)
+	var a_u0: Vector2 = a["u0"]
+	var a_u1: Vector2 = a["u1"]
+	var b_u0: Vector2 = b["u0"]
+	var b_u1: Vector2 = b["u1"]
+	var a_e0: float = float(a["e0"])
+	var a_e1: float = float(a["e1"])
+	var b_e0: float = float(b["e0"])
+	var b_e1: float = float(b["e1"])
+	for axis in [a_u0, a_u1, b_u0, b_u1]:
+		var pa: float = a_e0 * absf(a_u0.dot(axis)) + a_e1 * absf(a_u1.dot(axis))
+		var pb: float = b_e0 * absf(b_u0.dot(axis)) + b_e1 * absf(b_u1.dot(axis))
+		if absf(d.dot(axis)) >= (pa + pb):
+			return false
+	return true
+
+
+func _has_analytical_solid_record_overlap(
+	block_id: String,
+	world_pos: Vector3,
+	rot_y_deg: float,
+	mirror_x: bool,
+	exclude_uids: Dictionary,
+	rec_override: Dictionary = {}
+) -> bool:
+	if scene_loader == null or catalog == null or not catalog.has_block(block_id):
+		return false
+	var b_meta: Dictionary = catalog.get_block(block_id)
+	if bool(b_meta.get("is_flat_floor", false)) or block_id in ["env_wildflower_patch", "env_tall_grass_tuft"]:
+		return false
+	var my_boxes: Array = _resolve_block_placement_boxes(block_id, rec_override)
+	if my_boxes.is_empty():
+		return false
+	var my_basis := Basis(Vector3.UP, deg_to_rad(rot_y_deg)) * Basis.from_scale(Vector3(-1.0 if mirror_x else 1.0, 1.0, 1.0))
+	var my_xf := Transform3D(my_basis, world_pos)
+	var my_obbs: Array[Dictionary] = []
+	for mp in my_boxes:
+		my_obbs.append(_make_world_obb_25d(my_xf * (mp.transform as Transform3D), mp.size as Vector3))
+
+	for o_rec in scene_loader.spawned_records:
+		var od: Dictionary = o_rec.get("data", {})
+		var o_uid: String = String(od.get("inst_uid", ""))
+		if exclude_uids.has(o_uid):
+			continue
+		var o_inst: Node3D = o_rec.get("node", null)
+		if not is_instance_valid(o_inst):
+			continue
+		var o_bid: String = String(od.get("id", ""))
+		if not catalog.has_block(o_bid) or o_bid in ["env_wildflower_patch", "env_tall_grass_tuft"]:
+			continue
+		var o_meta: Dictionary = catalog.get_block(o_bid)
+		if bool(o_meta.get("is_flat_floor", false)):
+			continue
+		var o_lay: Dictionary = ValleySceneLoader.collider_layout(o_bid, o_meta)
+		if (int(o_lay.get("layers", 1)) & ValleyPhysicsContract.LAYER_WORLD_SOLID) == 0:
+			continue
+		var o_boxes: Array = o_rec.get("_placement_boxes", o_lay.get("boxes", []))
+		if o_boxes.is_empty():
+			continue
+		var o_xf: Transform3D = ValleySceneLoader.logical_transform(o_rec)
+		for op in o_boxes:
+			var o_obb: Dictionary = _make_world_obb_25d(o_xf * (op.transform as Transform3D), op.size as Vector3)
+			for m_obb in my_obbs:
+				if _obb_25d_intersects(m_obb, o_obb):
+					return true
+	return false
+
+
 func check_placement_overlap_world(
 	block_id: String,
 	world_pos: Vector3,
 	rot_y_deg: float,
-	exclude_rids: Array[RID] = []
+	exclude_rids: Array[RID] = [],
+	mirror_override: int = -1,
+	rec_override: Dictionary = {}
 ) -> bool:
 	if sub_viewport == null or not catalog.has_block(block_id):
 		return false
 	var b_meta: Dictionary = catalog.get_block(block_id)
 	if bool(b_meta.get("is_flat_floor", false)) or block_id in ["env_wildflower_patch", "env_tall_grass_tuft"]:
 		return false
-	var boxes: Array
-	var mirror := active_mirror_x
-	if is_instance_valid(grabbed_node) and grabbed_node.has_meta("record_ref"):
-		var rec: Dictionary = grabbed_node.get_meta("record_ref")
-		boxes = rec["_placement_boxes"]
+	var boxes: Array = _resolve_block_placement_boxes(block_id, rec_override)
+	var mirror: bool = active_mirror_x
+	if mirror_override >= 0:
+		mirror = (mirror_override > 0)
+	elif is_instance_valid(grabbed_node) and grabbed_node.has_meta("record_ref"):
 		mirror = grab_mirror_x
-	else:
-		if catalog.is_ugc_procedural(block_id):
-			var pkg := UgcProceduralAssetBuilder.build_ugc_package(catalog, b_meta, active_ugc_seed, active_ugc_params)
-			b_meta = b_meta.duplicate(false)
-			b_meta["aabb"] = pkg.aabb
-			b_meta["collider_boxes"] = pkg.get("collider_boxes", [])
-		boxes = ValleySceneLoader.collider_layout(block_id, b_meta).boxes
 	var space := sub_viewport.find_world_3d().direct_space_state
 	var query := PhysicsShapeQueryParameters3D.new()
 	query.collision_mask = ValleyPhysicsContract.LAYER_WORLD_SOLID
@@ -250,7 +409,26 @@ func check_placement_overlap_world(
 		if shape_xf.basis.determinant() < 0:
 			shape_xf.basis.x = -shape_xf.basis.x
 		query.transform = shape_xf
-		if not space.intersect_shape(query, 1).is_empty():
+		var hits: Array[Dictionary] = space.intersect_shape(query, 8)
+		for h_info in hits:
+			var col_o: Object = h_info.get("collider", null)
+			if col_o is Node:
+				var cn: Node = col_o as Node
+				if cn.is_queued_for_deletion():
+					continue
+				if cn.has_meta("block_root"):
+					var br_v: Variant = cn.get_meta("block_root")
+					if br_v is Node and (br_v as Node).is_queued_for_deletion():
+						continue
+				var p_cur: Node = cn.get_parent()
+				var dying_anc: bool = false
+				while p_cur != null:
+					if p_cur.is_queued_for_deletion():
+						dying_anc = true
+						break
+					p_cur = p_cur.get_parent()
+				if dying_anc:
+					continue
 			return true
 	return false
 
@@ -402,6 +580,13 @@ func _compute_smart_placement(
 		if mount_mode != "wall" or wall_mounted:
 			has_overlap = check_placement_overlap_world(block_id, out_pos, out_rot_y, support_rids)
 
+	var eff_mirror_sp: bool = grab_mirror_x if is_instance_valid(grabbed_node) else active_mirror_x
+	var floor_in_bounds: bool = true
+	if not is_stamp and mount_mode != "wall" and surface_binding.is_empty() and out_pos.y <= 0.15:
+		floor_in_bounds = _is_footprint_inside_room(block_id, out_pos, out_rot_y, eff_mirror_sp)
+	elif is_stamp and scene_loader != null and scene_loader.is_indoor_scene:
+		floor_in_bounds = scene_loader.contains_floor_point(out_pos)
+
 	var g_state: String = "valid"
 	var allow_commit: bool = true
 	var invalid_reason: String = ""
@@ -410,7 +595,7 @@ func _compute_smart_placement(
 		out_lbl = "请瞄准墙面"
 		allow_commit = false
 		invalid_reason = "wall_required"
-	elif mount_mode == "ground" and not scene_loader.contains_floor_point(out_pos):
+	elif (mount_mode == "ground" or (mount_mode != "wall" and surface_binding.is_empty())) and not floor_in_bounds:
 		g_state = "overlap"
 		out_lbl = "超出室内地板"
 		allow_commit = false
@@ -837,19 +1022,7 @@ func handle_workbench_input(event: InputEvent) -> bool:
 			_refresh_status_text()
 			return true
 		if mb_up.button_index == MOUSE_BUTTON_LEFT or mb_up.button_index == MOUSE_BUTTON_RIGHT:
-			if is_terra_dragging and scene_loader != null and scene_loader.is_indoor_scene and not _indoor_room_stroke_before.is_empty():
-				var after_rm: Dictionary = scene_loader.room_spec.duplicate(true)
-				if JSON.stringify(_indoor_room_stroke_before) != JSON.stringify(after_rm):
-					_push_history({"op": "arch_spec", "is_indoor": true, "before_room": _indoor_room_stroke_before, "after_room": after_rm})
-				_indoor_room_stroke_before = {}
-			elif is_terra_dragging and not _terra_stroke_before.is_empty():
-				var after_t: Dictionary = _capture_terrain_and_elevation_snapshot()
-				if JSON.stringify(_terra_stroke_before.get("grid", {})) != JSON.stringify(after_t.get("grid", {})):
-					_push_history({"op": "terrain_grid", "before": _terra_stroke_before, "after": after_t})
-				_terra_stroke_before = {}
-			is_brush_dragging = false
-			is_terra_dragging = false
-			_last_indoor_drag_cell = Vector2i(-9999, -9999)
+			_finalize_active_paint_or_terra_stroke()
 
 	if event is InputEventMouseButton and event.pressed:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
@@ -1399,11 +1572,75 @@ func _delete_at_mouse(screen_pos: Vector2) -> void:
 
 
 func perform_undo() -> Dictionary:
+	if grabbed_node != null:
+		_cancel_active_grab()
+	_finalize_active_paint_or_terra_stroke()
 	return history_ctrl.perform_undo(self, scene_loader)
 
 
 func perform_redo() -> Dictionary:
+	if grabbed_node != null:
+		_cancel_active_grab()
+	_finalize_active_paint_or_terra_stroke()
 	return history_ctrl.perform_redo(self, scene_loader)
+
+
+func execute_nondestructive_transform(
+	inst_uid: String,
+	new_pos: Vector3,
+	new_rot_y: float,
+	new_mirror_x: bool,
+	record_undo: bool = true
+) -> Dictionary:
+	if scene_loader == null:
+		return {"ok": false, "msg": "scene_loader missing"}
+	if grabbed_node != null and grabbed_uid == inst_uid:
+		_cancel_active_grab()
+	var rec: Dictionary = scene_loader.find_record_by_uid(inst_uid)
+	if rec.is_empty():
+		return {"ok": false, "msg": "Asset not found: " + inst_uid}
+	var inst: Node3D = rec.get("node", null)
+	if not is_instance_valid(inst):
+		return {"ok": false, "msg": "Invalid node for: " + inst_uid}
+	var d: Dictionary = rec.get("data", {})
+	var bid_tr: String = String(d.get("id", ""))
+	var is_wall_b: bool = _is_wall_only_block(bid_tr)
+	if is_wall_b:
+		var cur_rot: float = float(d.get("rot_y", inst.rotation_degrees.y))
+		var rot_delta: float = absf(fposmod(new_rot_y - cur_rot + 180.0, 360.0) - 180.0)
+		if new_pos.distance_to(inst.position) <= 0.01 and rot_delta > 0.5:
+			return {"ok": false, "reason": "wall_mount_auto_oriented", "msg": "墙挂家具自动贴合墙面朝向，无需手动旋转"}
+		if scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty() and new_pos.distance_to(inst.position) > 0.01:
+			var rs_w: Dictionary = scene_loader.room_spec
+			var hx_w: float = float(rs_w.get("width_m", 16.0)) * 0.5
+			var hz_w: float = float(rs_w.get("depth_m", 10.5)) * 0.5
+			var wh_w: float = float(rs_w.get("wall_height_m", 5.8))
+			var fz_w: float = RoomShellBuilder.front_z(rs_w)
+			if absf(new_pos.x) > hx_w + 0.35 or new_pos.z < -hz_w - 0.35 or new_pos.z > fz_w + 0.35 or new_pos.y < 0.05 or new_pos.y > wh_w + 0.25:
+				_show_blocker_hint("超出房间范围")
+				return {"ok": false, "reason": "outside_room", "msg": "超出房间范围"}
+	else:
+		var stays_on_surface: bool = false
+		if d.has("surface_binding"):
+			var cand_sb: Dictionary = scene_loader.make_surface_binding(d["surface_binding"], new_pos, new_rot_y, new_mirror_x, inst_uid)
+			stays_on_surface = not cand_sb.is_empty()
+		if not stays_on_surface:
+			if not _is_footprint_inside_room(bid_tr, new_pos, new_rot_y, new_mirror_x, rec):
+				_show_blocker_hint("超出房间范围")
+				return {"ok": false, "reason": "outside_room", "msg": "超出房间范围"}
+			var ex_rids: Array[RID] = ValleySceneLoader.collect_node_collider_rids(inst)
+			var ex_uids: Dictionary = {inst_uid: true}
+			for ch_rec in scene_loader.surface_children(inst_uid):
+				ex_rids.append_array(ValleySceneLoader.collect_node_collider_rids(ch_rec.node))
+				var ch_uid: String = String((ch_rec.get("data", {}) as Dictionary).get("inst_uid", ""))
+				if not ch_uid.is_empty():
+					ex_uids[ch_uid] = true
+			var mir_flag: int = 1 if new_mirror_x else 0
+			if check_placement_overlap_world(bid_tr, new_pos, new_rot_y, ex_rids, mir_flag, rec) or _has_analytical_solid_record_overlap(bid_tr, new_pos, new_rot_y, new_mirror_x, ex_uids, rec):
+				_show_blocker_hint("位置已占用")
+				return {"ok": false, "reason": "overlap", "msg": "位置已占用"}
+
+	return super.execute_nondestructive_transform(inst_uid, new_pos, new_rot_y, new_mirror_x, record_undo)
 
 
 func _apply_outdoor_buildings_snapshot(bldgs_snap: Array, sel_id: String) -> void:
@@ -1594,27 +1831,7 @@ func _cycle_arch_theme() -> void:
 
 func _resize_active_arch(dw: float, dd: float) -> void:
 	if scene_loader.is_indoor_scene and not scene_loader.room_spec.is_empty():
-		var before_r: Dictionary = scene_loader.room_spec.duplicate(true)
-		var rs: Dictionary = scene_loader.room_spec.duplicate(true)
-		rs["width_m"] = clampf(float(rs.get("width_m", 16.0)) + dw, 6.0, 28.0)
-		rs["depth_m"] = clampf(float(rs.get("depth_m", 10.5)) + dd, 5.0, 20.0)
-		var wing := RoomShellBuilder.front_wing(before_r)
-		if wing.has_area() and dw != 0.0:
-			var ratio := float(rs.width_m) / float(before_r.width_m)
-			var span := maxf(4.0, wing.size.x * ratio)
-			var hx := float(rs.width_m) * 0.5
-			var left := clampf(wing.get_center().x * ratio - span * 0.5, -hx, hx - span)
-			rs.front_wing.min_x = left
-			rs.front_wing.max_x = left + span
-			rs.door_x = clampf(float(rs.get("door_x", 0.0)) * ratio, left + 1.65, left + span - 1.65)
-		scene_loader.update_room_spec(rs)
-		_push_history({
-			"op": "arch_spec",
-			"is_indoor": true,
-			"before_room": before_r,
-			"after_room": scene_loader.room_spec.duplicate(true)
-		})
-		_refresh_status_text()
+		indoor_decor_ctrl.resize_indoor_room(self, scene_loader, catalog, dw, dd, true)
 	elif not scene_loader.is_indoor_scene:
 		var b: Dictionary = scene_loader.get_selected_outdoor_building().duplicate(true)
 		if b.is_empty():
@@ -1635,7 +1852,7 @@ func _resize_active_arch(dw: float, dd: float) -> void:
 
 
 func _save_json_now() -> void:
-	if scene_loader.current_scene_path.begins_with("guest://"):
+	if _is_visiting_guest_scene():
 		return
 	var result: Dictionary = save_world.call()
 	if bool(result.get("ok", false)):
@@ -2095,12 +2312,39 @@ func _handle_indoor_decor_click(screen_pos: Vector2, button_idx: int) -> void:
 		mount_dynamic_indoor_window(face2, off_val, hp2.y, indoor_window_style_id, 2.20, "default", true)
 
 
+func _sync_extra_xray_focus_points(extra_pts: Array[Vector3]) -> void:
+	if catalog == null:
+		return
+	var extra_cnt: int = mini(3, extra_pts.size())
+	var p1: Vector3 = extra_pts[0] if extra_cnt >= 1 else Vector3.ZERO
+	var p2: Vector3 = extra_pts[1] if extra_cnt >= 2 else Vector3.ZERO
+	var p3: Vector3 = extra_pts[2] if extra_cnt >= 3 else Vector3.ZERO
+	if catalog.outline_post_mat != null:
+		catalog.outline_post_mat.set_shader_parameter("xray_extra_count", extra_cnt)
+		catalog.outline_post_mat.set_shader_parameter("xray_focus_world_1", p1)
+		catalog.outline_post_mat.set_shader_parameter("xray_focus_world_2", p2)
+		catalog.outline_post_mat.set_shader_parameter("xray_focus_world_3", p3)
+	for key in catalog._mat_pool.keys():
+		var key_s: String = String(key)
+		var parts: PackedStringArray = key_s.split("|")
+		var slot_kind: String = parts[0] if parts.size() > 0 else "palette"
+		var is_ghost_m: bool = ("|ghost" in key_s)
+		var allow_xr: bool = (not is_ghost_m) and (slot_kind != "shadow_gobo")
+		var mat: ShaderMaterial = catalog._mat_pool[key]
+		if mat != null:
+			mat.set_shader_parameter("xray_extra_count", extra_cnt if allow_xr else 0)
+			mat.set_shader_parameter("xray_focus_world_1", p1)
+			mat.set_shader_parameter("xray_focus_world_2", p2)
+			mat.set_shader_parameter("xray_focus_world_3", p3)
+
+
 func update_default_view_occluded_resident_xray() -> void:
 	if is_open or catalog == null or pixel_cam == null or scene_loader == null or sub_viewport == null:
 		return
 	if xray_mode == "off" or not scene_loader.is_indoor_scene or scene_loader.resident_actors.is_empty():
 		if catalog._xray_active or catalog._xray_front_cutaway:
 			catalog.update_xray_cutaway(false, Vector3.ZERO, Vector3(0.0, -0.47, -0.88), xray_radius_m, 0.0, false, 999.0)
+		_sync_extra_xray_focus_points([] as Array[Vector3])
 		return
 
 	var w3d: World3D = sub_viewport.find_world_3d()
@@ -2108,8 +2352,7 @@ func update_default_view_occluded_resident_xray() -> void:
 		return
 	var space: PhysicsDirectSpaceState3D = w3d.direct_space_state
 	var cam_fwd: Vector3 = -pixel_cam.global_transform.basis.z.normalized()
-	var found_occ: bool = false
-	var focus_pt: Vector3 = Vector3.ZERO
+	var pts: Array[Vector3] = []
 	var floor_y: float = 0.0
 
 	for act in scene_loader.resident_actors:
@@ -2124,12 +2367,21 @@ func update_default_view_occluded_resident_xray() -> void:
 			if col is Node and (col as Node).has_meta("block_id"):
 				var bid: String = String((col as Node).get_meta("block_id"))
 				if bid.begins_with("ugc_partition_") or bid == "in_folding_screen_3panel" or catalog.is_tall_xray_occluder_block(bid):
-					found_occ = true
-					floor_y = maxf(0.0, act.global_position.y)
-					focus_pt = chest_p
-					break
+					if pts.is_empty():
+						floor_y = maxf(0.0, act.global_position.y)
+					else:
+						floor_y = minf(floor_y, maxf(0.0, act.global_position.y))
+					pts.append(chest_p)
+					if pts.size() >= 4:
+						break
 
-	if found_occ:
-		catalog.update_xray_cutaway(true, focus_pt, cam_fwd, 1.82, floor_y, false, 999.0)
-	elif catalog._xray_active or catalog._xray_front_cutaway:
-		catalog.update_xray_cutaway(false, Vector3.ZERO, cam_fwd, xray_radius_m, 0.0, false, 999.0)
+	if not pts.is_empty():
+		catalog.update_xray_cutaway(true, pts[0], cam_fwd, 1.82, floor_y, false, 999.0)
+		var extra_pts: Array[Vector3] = []
+		for pi in range(1, pts.size()):
+			extra_pts.append(pts[pi])
+		_sync_extra_xray_focus_points(extra_pts)
+	else:
+		_sync_extra_xray_focus_points([] as Array[Vector3])
+		if catalog._xray_active or catalog._xray_front_cutaway:
+			catalog.update_xray_cutaway(false, Vector3.ZERO, cam_fwd, xray_radius_m, 0.0, false, 999.0)

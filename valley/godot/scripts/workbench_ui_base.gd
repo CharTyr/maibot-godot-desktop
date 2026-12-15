@@ -328,9 +328,44 @@ func update_solar_badge(hour_val: float, phase_zh: String = "") -> void:
 			kb.queue_redraw()
 
 
+func _is_visiting_guest_scene() -> bool:
+	if scene_loader == null:
+		return false
+	if scene_loader.get("is_visiting_guest_bundle") == true:
+		return true
+	return scene_loader.current_scene_path.begins_with("guest://")
+
+
+func _clear_and_free_ghost_root() -> void:
+	if ghost_root == null:
+		return
+	if is_instance_valid(ghost_root):
+		ghost_root.visible = false
+		for ch in ghost_root.get_children():
+			ghost_root.remove_child(ch)
+			ch.queue_free()
+		if ghost_root.get_parent() != null:
+			ghost_root.get_parent().remove_child(ghost_root)
+		ghost_root.queue_free()
+	ghost_root = null
+
+
 func set_workbench_open(open_state: bool) -> void:
-	if not open_state and grabbed_node != null:
-		_cancel_active_grab()
+	if open_state and _is_visiting_guest_scene():
+		_show_blocker_hint("串门游览中无法装修")
+		var p_node: Node = get_parent()
+		if p_node != null:
+			var hud_v: Variant = p_node.get("pocket_hud")
+			if hud_v is Object and is_instance_valid(hud_v as Object) and (hud_v as Object).has_method("show_toast"):
+				(hud_v as Object).call("show_toast", "串门游览中无法装修")
+		is_open = false
+		visible = false
+		_clear_and_free_ghost_root()
+		return
+	if not open_state:
+		if grabbed_node != null:
+			_cancel_active_grab()
+		_finalize_active_paint_or_terra_stroke()
 	var changed_open := (is_open != open_state)
 	is_open = open_state
 	visible = is_open
@@ -355,8 +390,10 @@ func set_workbench_open(open_state: bool) -> void:
 		_xray_locked_focus_active = false
 		_last_pierced_occluder_id = ""
 		clear_inspected_target()
+		_clear_and_free_ghost_root()
 		if catalog != null:
 			catalog.update_xray_cutaway(false, Vector3.ZERO, Vector3(0.0, -0.47, -0.88), xray_radius_m, 0.0, false, 999.0)
+			_sync_extra_xray_focus_points([] as Array[Vector3])
 			catalog.set_indoor_floor_brush_hover(false)
 		if topology_overlay != null:
 			topology_overlay.visible = false
@@ -462,6 +499,7 @@ func _update_xray_button_visual() -> void:
 func _sync_xray_shader_state() -> void:
 	if catalog == null or pixel_cam == null:
 		return
+	_sync_extra_xray_focus_points([] as Array[Vector3])
 	if not is_open or xray_mode == "off":
 		catalog.update_xray_cutaway(false, Vector3.ZERO, Vector3(0.0, -0.47, -0.88), xray_radius_m, 0.0, false, 999.0)
 		return
@@ -518,6 +556,7 @@ func _sync_xray_shader_state() -> void:
 func activate_build_mode() -> void:
 	if grabbed_node != null:
 		_commit_or_revert_active_grab()
+	_finalize_active_paint_or_terra_stroke()
 	is_grab_mode = false
 	is_terra_mode = false
 	is_topology_mode = false
@@ -541,6 +580,8 @@ func activate_build_mode() -> void:
 func set_grab_mode(enable_g: bool) -> void:
 	if not enable_g and grabbed_node != null:
 		_commit_or_revert_active_grab()
+	if enable_g:
+		_finalize_active_paint_or_terra_stroke()
 	is_grab_mode = enable_g
 	if is_grab_mode:
 		is_terra_mode = false
@@ -562,6 +603,8 @@ func set_grab_mode(enable_g: bool) -> void:
 func set_topology_mode(enable_topo: bool) -> void:
 	if grabbed_node != null:
 		_commit_or_revert_active_grab()
+	if enable_topo:
+		_finalize_active_paint_or_terra_stroke()
 	is_topology_mode = enable_topo
 	if is_topology_mode:
 		is_grab_mode = false
@@ -592,6 +635,8 @@ func set_topology_mode(enable_topo: bool) -> void:
 func set_terra_mode(enable_terra: bool) -> void:
 	if grabbed_node != null:
 		_commit_or_revert_active_grab()
+	if not enable_terra:
+		_finalize_active_paint_or_terra_stroke()
 	var is_in: bool = (scene_loader != null and scene_loader.is_indoor_scene)
 	if not is_in and enable_terra and (terrain_grid == null or not terrain_grid.is_active):
 		emit_signal("request_ensure_terrain_grid")
@@ -622,6 +667,8 @@ func set_terra_mode(enable_terra: bool) -> void:
 func set_marquee_mode(enable_m: bool) -> void:
 	if grabbed_node != null:
 		_commit_or_revert_active_grab()
+	if enable_m:
+		_finalize_active_paint_or_terra_stroke()
 	var was_modal_drawer: bool = is_terra_mode or is_topology_mode
 	is_marquee_mode = enable_m
 	is_marquee_dragging = false
@@ -1542,18 +1589,44 @@ static func _shorten_card_title(raw_label: String, max_chars: int = 6) -> String
 	return clean.substr(0, max_chars)
 
 
+static func _sanitize_scene_picker_title(raw_title: String) -> String:
+	var s: String = raw_title.strip_edges()
+	var p_open: int = s.find("(")
+	while p_open >= 0:
+		var p_close: int = s.find(")", p_open)
+		if p_close < 0:
+			break
+		var inner: String = s.substr(p_open + 1, p_close - p_open - 1).strip_edges()
+		var is_raw_key: bool = ("_" in inner)
+		if not is_raw_key and not inner.is_empty():
+			var ascii_only: bool = true
+			for ci in range(inner.length()):
+				var u: int = inner.unicode_at(ci)
+				if not ((u >= 97 and u <= 122) or (u >= 48 and u <= 57) or u == 95 or u == 45):
+					ascii_only = false
+					break
+			is_raw_key = ascii_only
+		if is_raw_key:
+			s = (s.substr(0, p_open).strip_edges() + " " + s.substr(p_close + 1).strip_edges()).strip_edges()
+			p_open = s.find("(")
+		else:
+			p_open = s.find("(", p_close + 1)
+	return s if not s.is_empty() else "房间"
+
+
 func refresh_scene_buttons(active_idx: int = -1) -> void:
 	if active_idx >= 0:
 		active_scene_btn_idx = active_idx
 	if scene_btns_box == null:
 		return
 	for c in scene_btns_box.get_children():
+		scene_btns_box.remove_child(c)
 		c.queue_free()
 	var items: Array[Dictionary] = world_topology.scenes if world_topology != null else ValleyWorldTopology.BUILTIN_SCENES
 	if items.is_empty():
 		return
 	var cur_i := clampi(active_scene_btn_idx, 0, items.size() - 1)
-	var cur_title := String(items[cur_i].get("title", "房间"))
+	var cur_title := _sanitize_scene_picker_title(String(items[cur_i].get("title", "房间")))
 	if " · " in cur_title:
 		var pts := cur_title.split(" · ", false)
 		cur_title = pts[pts.size() - 1]
@@ -1575,7 +1648,7 @@ func refresh_scene_buttons(active_idx: int = -1) -> void:
 		if world_topology != null:
 			home = world_topology.upper_floors.get(home, home)
 		if world_topology == null or not world_topology.room_doors.has(home):
-			popup.add_radio_check_item(String(item.get("title", "")), si)
+			popup.add_radio_check_item(_sanitize_scene_picker_title(String(item.get("title", ""))), si)
 			popup.set_item_checked(popup.item_count - 1, si == active_scene_btn_idx)
 			continue
 		if not groups.has(home):
@@ -1584,10 +1657,10 @@ func refresh_scene_buttons(active_idx: int = -1) -> void:
 				group.add_theme_font_override("font", pixel_font)
 			group.add_theme_font_size_override("font_size", 12)
 			group.id_pressed.connect(func(idx: int) -> void: emit_signal("request_switch_scene", idx))
-			popup.add_submenu_node_item(world_topology.get_friendly_title(home), group)
+			popup.add_submenu_node_item(_sanitize_scene_picker_title(world_topology.get_friendly_title(home)), group)
 			groups[home] = group
 		var menu: PopupMenu = groups[home]
-		var name_s: String = String(item.title).trim_prefix(world_topology.get_friendly_title(home) + " · ") if item.has("parent") else "主厅"
+		var name_s: String = _sanitize_scene_picker_title(String(item.title).trim_prefix(world_topology.get_friendly_title(home) + " · ")) if item.has("parent") else "主厅"
 		menu.add_radio_check_item(name_s, si)
 		menu.set_item_checked(menu.item_count - 1, si == active_scene_btn_idx)
 	popup.id_pressed.connect(func(idx: int) -> void: emit_signal("request_switch_scene", idx))
@@ -2064,6 +2137,7 @@ func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_FOCUS_OUT or what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
 		if grabbed_node != null:
 			_cancel_active_grab()
+		_finalize_active_paint_or_terra_stroke()
 		is_brush_dragging = false
 		is_terra_dragging = false
 		is_marquee_dragging = false
@@ -2164,8 +2238,10 @@ func _rebuild_paint_panel() -> void:
 	if paint_slots_box == null or paint_swatches_box == null:
 		return
 	for c in paint_slots_box.get_children():
+		paint_slots_box.remove_child(c)
 		c.queue_free()
 	for c in paint_swatches_box.get_children():
+		paint_swatches_box.remove_child(c)
 		c.queue_free()
 	if not is_paint_panel_open or is_prefab_stamp_mode or not catalog.has_block(active_block_id):
 		return
@@ -2294,6 +2370,7 @@ func _rebuild_mode_drawer() -> void:
 			var l_cnt: int = scene_loader.capability_bus.asset_links.size() if (scene_loader != null and scene_loader.capability_bus != null) else 0
 			active_cat_badge_lbl.text = "  机关连线 · %d" % l_cnt
 		for c in cat_tabs_box.get_children():
+			cat_tabs_box.remove_child(c)
 			c.queue_free()
 
 		var col_on: bool = topology_overlay != null and topology_overlay.show_collision_wireframes
@@ -2340,6 +2417,7 @@ func _rebuild_mode_drawer() -> void:
 		cat_tabs_box.add_child(back_b0)
 
 		for c in drawer_items_box.get_children():
+			drawer_items_box.remove_child(c)
 			c.queue_free()
 
 		if scene_loader != null and not scene_loader.is_indoor_scene:
@@ -2367,8 +2445,10 @@ func _rebuild_mode_drawer() -> void:
 
 	if is_terra_mode:
 		for c in cat_tabs_box.get_children():
+			cat_tabs_box.remove_child(c)
 			c.queue_free()
 		for c in drawer_items_box.get_children():
+			drawer_items_box.remove_child(c)
 			c.queue_free()
 
 		if active_cat_badge_lbl != null:
@@ -2483,6 +2563,7 @@ func _select_category(cat_idx: int) -> void:
 	active_cat_idx = posmod(cat_idx, catalog.categories.size())
 
 	for c in cat_tabs_box.get_children():
+		cat_tabs_box.remove_child(c)
 		c.queue_free()
 	for i in range(catalog.categories.size()):
 		var cat_d: Dictionary = catalog.categories[i]
@@ -2527,6 +2608,7 @@ func _rebuild_drawer_items() -> void:
 	if is_terra_mode or is_topology_mode:
 		return
 	for c in drawer_items_box.get_children():
+		drawer_items_box.remove_child(c)
 		c.queue_free()
 	if catalog.categories.is_empty():
 		return
@@ -2650,6 +2732,13 @@ func _select_prefab(pid: String) -> void:
 	active_prefab_id = pid
 	active_rot_y = 0.0
 	active_y_nudge = 0.0
+	if catalog != null and not catalog.categories.is_empty():
+		for ci in range(catalog.categories.size()):
+			if String((catalog.categories[ci] as Dictionary).get("id", "")) == "ugc_prefab":
+				if active_cat_idx != ci:
+					active_cat_idx = ci
+					_refresh_category_tab_tones()
+				break
 	_rebuild_drawer_items()
 	_refresh_ghost_mesh()
 	_sync_xray_shader_state()
@@ -2666,6 +2755,16 @@ func _select_block(block_id: String) -> void:
 	active_ugc_params = {}
 	var b_meta: Dictionary = catalog.get_block(block_id)
 	active_ugc_seed = int(b_meta.get("default_seed", 101))
+	if catalog != null and not catalog.categories.is_empty() and catalog.has_block(block_id):
+		var safe_ci: int = clampi(active_cat_idx, 0, catalog.categories.size() - 1)
+		var cur_cid: String = String((catalog.categories[safe_ci] as Dictionary).get("id", ""))
+		if not _block_belongs_to_drawer_tab(block_id, cur_cid):
+			for ci in range(catalog.categories.size()):
+				var cand_cid: String = String((catalog.categories[ci] as Dictionary).get("id", ""))
+				if _block_belongs_to_drawer_tab(block_id, cand_cid):
+					active_cat_idx = ci
+					_refresh_category_tab_tones()
+					break
 	if _is_wall_only_block(block_id):
 		active_rot_y = 0.0
 		ghost_effective_rot_y = 0.0
@@ -2683,13 +2782,97 @@ func _select_block(block_id: String) -> void:
 	_refresh_status_text()
 
 
+static func _disable_ghost_collisions_recursive(node: Node) -> void:
+	if node == null:
+		return
+	if node is CollisionObject3D:
+		var co := node as CollisionObject3D
+		co.collision_layer = 0
+		co.collision_mask = 0
+	elif node is CollisionShape3D:
+		(node as CollisionShape3D).disabled = true
+	for ch in node.get_children():
+		_disable_ghost_collisions_recursive(ch)
+
+
+func _apply_building_ghost_materials_recursive(node: Node) -> void:
+	if node == null or catalog == null:
+		return
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		mi.material_override = catalog.get_surface_material("palette", "warm", {}, true)
+	for ch in node.get_children():
+		_apply_building_ghost_materials_recursive(ch)
+
+
+func _build_prefab_ghost_node_safe(pid: String) -> Node3D:
+	if catalog == null or catalog.prefab_mgr == null or not catalog.prefab_mgr.has_prefab(pid):
+		return null
+	var pf: Dictionary = catalog.prefab_mgr.get_prefab(pid)
+	var root := Node3D.new()
+	root.name = "PrefabGhost_" + pid
+
+	var bldgs: Array = pf.get("buildings", [])
+	for bv in bldgs:
+		if bv is Dictionary:
+			var ghost_b_spec: Dictionary = (bv as Dictionary).duplicate(true)
+			var off_b: Array = ghost_b_spec.get("offset", [0.0, 0.0, 0.0])
+			ghost_b_spec["id"] = String(ghost_b_spec.get("local_id", "ghost_b"))
+			ghost_b_spec["pos"] = [float(off_b[0]), float(off_b[1]), float(off_b[2])]
+			ghost_b_spec["_is_ghost"] = true
+			var bn: Node3D = OutdoorBuildingBuilder.build_building_node(ghost_b_spec, catalog, false)
+			_apply_building_ghost_materials_recursive(bn)
+			_disable_ghost_collisions_recursive(bn)
+			root.add_child(bn)
+
+	var blks: Array = pf.get("blocks", [])
+	for ev in blks:
+		if not (ev is Dictionary):
+			continue
+		var ed: Dictionary = ev
+		var bid: String = String(ed.get("id", ""))
+		if not catalog.has_block(bid):
+			continue
+		var b_meta: Dictionary = catalog.get_block(bid)
+		var var_name: String = String(ed.get("variant", "default"))
+		var custom_rm: Dictionary = ed.get("custom_remap", {}) if ed.get("custom_remap", null) is Dictionary else {}
+		var eff_remap: Dictionary = catalog.resolve_effective_remap(bid, var_name, custom_rm)
+		var g_mode: String = String(b_meta.get("glass_mode", "warm"))
+		var sub_node: Node3D = null
+
+		if catalog.is_ugc_procedural(bid):
+			var u_seed: int = int(ed.get("ugc_seed", int(b_meta.get("default_seed", 101))))
+			var u_params: Dictionary = ed.get("ugc_params", {}) if ed.get("ugc_params", null) is Dictionary else {}
+			var pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, b_meta, u_seed, u_params, eff_remap, true)
+			sub_node = pkg["node"]
+		elif catalog.is_palette_mesh(bid):
+			var pm_mesh: ArrayMesh = catalog.get_palette_array_mesh(bid)
+			if pm_mesh != null:
+				sub_node = ValleyPaletteMesh.instantiate_palette_mesh_node(catalog, pm_mesh, g_mode, eff_remap, true)
+		else:
+			var packed: PackedScene = catalog.get_cached_glb_scene(bid)
+			if packed != null:
+				sub_node = packed.instantiate()
+				ValleySceneLoader.bind_block_materials_with_catalog(catalog, sub_node, g_mode, eff_remap, true)
+
+		if sub_node != null:
+			var off_a: Array = ed.get("offset", [0.0, 0.0, 0.0])
+			sub_node.position = Vector3(float(off_a[0]), float(off_a[1]), float(off_a[2]))
+			sub_node.rotation_degrees.y = float(ed.get("rot_y", 0.0))
+			if bool(ed.get("mirror_x", false)):
+				sub_node.scale.x = -1.0
+			_disable_ghost_collisions_recursive(sub_node)
+			root.add_child(sub_node)
+
+	_disable_ghost_collisions_recursive(root)
+	return root
+
+
 func _refresh_ghost_mesh() -> void:
-	if ghost_root != null:
-		ghost_root.queue_free()
-		ghost_root = null
+	_clear_and_free_ghost_root()
 	if is_prefab_stamp_mode:
-		if catalog.prefab_mgr != null and catalog.prefab_mgr.has_prefab(active_prefab_id):
-			ghost_root = catalog.prefab_mgr.build_prefab_ghost_node(catalog, active_prefab_id)
+		if catalog != null and catalog.prefab_mgr != null and catalog.prefab_mgr.has_prefab(active_prefab_id):
+			ghost_root = _build_prefab_ghost_node_safe(active_prefab_id)
 		if ghost_root != null:
 			ghost_root.position = ghost_world_pos
 			ghost_root.rotation_degrees.y = ghost_effective_rot_y
@@ -2697,7 +2880,7 @@ func _refresh_ghost_mesh() -> void:
 		_sync_ghost_visibility()
 		return
 
-	if not catalog.has_block(active_block_id):
+	if catalog == null or not catalog.has_block(active_block_id):
 		return
 	var b_meta: Dictionary = catalog.get_block(active_block_id)
 	var glass_mode: String = String(b_meta.get("glass_mode", "warm"))
@@ -2705,12 +2888,20 @@ func _refresh_ghost_mesh() -> void:
 	if catalog.is_ugc_procedural(active_block_id):
 		var pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, b_meta, active_ugc_seed, active_ugc_params, remap_d, true)
 		ghost_root = pkg["node"]
+	elif catalog.is_palette_mesh(active_block_id):
+		var pm_mesh: ArrayMesh = catalog.get_palette_array_mesh(active_block_id)
+		if pm_mesh == null:
+			return
+		ghost_root = ValleyPaletteMesh.instantiate_palette_mesh_node(catalog, pm_mesh, glass_mode, remap_d, true)
 	else:
 		var packed: PackedScene = catalog.get_cached_glb_scene(active_block_id)
 		if packed == null:
 			return
 		ghost_root = packed.instantiate()
 		ValleySceneLoader.bind_block_materials_with_catalog(catalog, ghost_root, glass_mode, remap_d, true)
+	if ghost_root == null:
+		return
+	_disable_ghost_collisions_recursive(ghost_root)
 	ghost_root.position = ghost_world_pos
 	ghost_root.basis = Basis(Vector3.UP, deg_to_rad(ghost_effective_rot_y)) * Basis.from_scale(Vector3(-1 if active_mirror_x else 1, 1, 1))
 	sub_viewport.add_child(ghost_root)
@@ -2946,4 +3137,10 @@ func _import_ugc_json_from_bridge() -> void:
 
 func clear_indoor_zones(_record_undo: bool = true) -> Dictionary:
 	return {}
+
+func _finalize_active_paint_or_terra_stroke() -> void:
+	pass
+
+func _sync_extra_xray_focus_points(_extra_pts: Array[Vector3]) -> void:
+	pass
 

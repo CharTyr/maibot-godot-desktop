@@ -116,6 +116,10 @@ static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 204, out_
 # 1. 高分 HUD 同尺度世界聊天气泡层 (14px 像素字 + 防遮挡避让 + 140ms 弹入淡出)
 # =============================================================================
 class WorldBubbleOverlayControl extends Control:
+	const KINSOKU_HEAD_FORBIDDEN: String = "。，！？、：；》）」』】”’…—～·.,!?;:)]}"
+	const KINSOKU_TAIL_FORBIDDEN: String = "「『（【《“‘([{"
+	const OFFSCREEN_CULL_MARGIN_PX: float = 80.0
+
 	var hud: Control = null
 	var suppressed_for_capture: bool = false
 	var _anim_states: Dictionary = {} # char_id -> {pop: float, shift: Vector2, has_shift: bool, sig: String}
@@ -182,13 +186,42 @@ class WorldBubbleOverlayControl extends Control:
 		var lines := PackedStringArray()
 		var cur := ""
 		var consumed := 0
+		var squeeze_limit := max_w + 14.0
 		for i in range(clean.length()):
 			var ch := clean.substr(i, 1)
 			var cand := cur + ch
 			if not cur.is_empty() and font.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w:
-				lines.append(cur)
-				consumed += cur.length()
-				cur = ch
+				# Kinsoku: closing punctuation never wraps alone onto the start of a new line.
+				if ch in KINSOKU_HEAD_FORBIDDEN:
+					if font.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x <= squeeze_limit:
+						cur = cand
+						continue
+					if cur.length() >= 2:
+						var split_h := cur.length() - 1
+						while split_h > 1 and cur.substr(split_h, 1) in KINSOKU_HEAD_FORBIDDEN:
+							split_h -= 1
+						var head_keep := cur.substr(0, split_h)
+						var carry_h := cur.substr(split_h)
+						lines.append(head_keep)
+						consumed += head_keep.length()
+						cur = carry_h + ch
+						if lines.size() >= 2:
+							break
+						continue
+				# Kinsoku: opening quotes never hang orphaned at the end of a line.
+				var split_t := cur.length()
+				while split_t > 1 and cur.substr(split_t - 1, 1) in KINSOKU_TAIL_FORBIDDEN:
+					split_t -= 1
+				if split_t < cur.length():
+					var head_t := cur.substr(0, split_t)
+					var carry_t := cur.substr(split_t)
+					lines.append(head_t)
+					consumed += head_t.length()
+					cur = carry_t + ch
+				else:
+					lines.append(cur)
+					consumed += cur.length()
+					cur = ch
 				if lines.size() >= 2:
 					break
 			else:
@@ -198,10 +231,34 @@ class WorldBubbleOverlayControl extends Control:
 			consumed += cur.length()
 		if lines.size() == 2 and consumed < clean.length():
 			var l1 := lines[1]
-			while l1.length() > 0 and font.get_string_size(l1 + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w:
+			while l1.length() > 0 and (
+				font.get_string_size(l1 + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w
+				or l1.substr(l1.length() - 1, 1) in KINSOKU_TAIL_FORBIDDEN
+			):
 				l1 = l1.substr(0, l1.length() - 1)
 			lines[1] = (l1 + "…") if not l1.is_empty() else "…"
 		return lines
+
+	func _collect_open_ui_obstacles() -> Array[Rect2]:
+		var obstacles: Array[Rect2] = []
+		if hud == null:
+			return obstacles
+		if (hud.get("is_resident_card_open") == true):
+			var rc := hud.get("resident_card") as Control
+			if rc != null and is_instance_valid(rc) and rc.visible:
+				obstacles.append(rc.get_rect().grow(6.0))
+		var pc := hud.get("polaroid_card") as Control
+		if pc != null and is_instance_valid(pc) and pc.visible:
+			obstacles.append(pc.get_rect().grow(4.0))
+		var wb := hud.get("workbench") as Control
+		if wb != null and (wb.get("is_open") == true):
+			var cp := wb.get("context_pill") as Control
+			if cp != null and is_instance_valid(cp) and cp.visible:
+				obstacles.append(cp.get_rect().grow(4.0))
+			var bp := wb.get("bottom_panel") as Control
+			if bp != null and is_instance_valid(bp) and bp.visible:
+				obstacles.append(bp.get_rect().grow(4.0))
+		return obstacles
 
 	func _on_actor_bubble_changed(cid: String, emote_s: String, text_s: String, is_shown: bool) -> void:
 		if is_shown:
@@ -270,7 +327,7 @@ class WorldBubbleOverlayControl extends Control:
 		if suppressed_for_capture or hud == null:
 			return
 		var wb: Control = hud.get("workbench") as Control
-		if wb != null and bool(wb.get("is_open")) and bool(wb.get("is_topology_mode")):
+		if wb != null and (wb.get("is_open") == true) and (wb.get("is_topology_mode") == true):
 			return
 		var game_c: Control = hud.get("game") as Control
 		var loader: ValleySceneLoader = hud.get("scene_loader") as ValleySceneLoader
@@ -285,7 +342,15 @@ class WorldBubbleOverlayControl extends Control:
 		if win_sz.x < 64.0 or win_sz.y < 64.0:
 			return
 
-		# 1. 采集同屏所有在场角色的面部/躯干屏幕保护框，确保气泡绝不盖住任何角色脸部
+		var base_ortho: float = 17.375
+		if hud.has_method("_resolve_base_ortho_size"):
+			base_ortho = float(hud.call("_resolve_base_ortho_size"))
+		elif game_c.get("base_ortho_size") != null:
+			base_ortho = float(game_c.get("base_ortho_size"))
+		var zoom_scale: float = clampf(base_ortho / maxf(0.1, cam.size), 0.5, 3.0)
+		var ui_obstacles: Array[Rect2] = _collect_open_ui_obstacles()
+
+		# 1. 采集同屏可见角色的面部/躯干屏幕保护框（随实时正交变焦等比缩放），并剔除屏外角色避免边缘幽灵气泡
 		var face_guards: Array[Dictionary] = []
 		var speakers: Array[ValleyResidentActor] = []
 		for act in loader.resident_actors:
@@ -294,19 +359,32 @@ class WorldBubbleOverlayControl extends Control:
 			var head_y := 2.15 if act.is_seated_or_seating() else 2.75
 			var head_sp := _world_to_hud(cam, act.global_position + Vector3(0.0, head_y, 0.0), win_sz)
 			var torso_sp := _world_to_hud(cam, act.global_position + Vector3(0.0, 0.95, 0.0), win_sz)
-			var fh := clampf(absf(torso_sp.y - head_sp.y) + 18.0, 44.0, 96.0)
+			var min_vis_y := minf(head_sp.y, torso_sp.y)
+			var max_vis_y := maxf(head_sp.y, torso_sp.y)
+			if (
+				head_sp.x < -OFFSCREEN_CULL_MARGIN_PX
+				or head_sp.x > win_sz.x + OFFSCREEN_CULL_MARGIN_PX
+				or max_vis_y < -OFFSCREEN_CULL_MARGIN_PX
+				or min_vis_y > win_sz.y + OFFSCREEN_CULL_MARGIN_PX
+			):
+				continue
+			var face_half_w := 25.0 * zoom_scale
+			var face_top_pad := 6.0 * zoom_scale
+			var fh := clampf(absf(torso_sp.y - head_sp.y) + 18.0 * zoom_scale, 44.0 * zoom_scale, 96.0 * zoom_scale)
 			face_guards.append({
 				"cid": act.char_id,
-				"rect": Rect2(Vector2(head_sp.x - 25.0, head_sp.y - 6.0), Vector2(50.0, fh))
+				"rect": Rect2(Vector2(head_sp.x - face_half_w, head_sp.y - face_top_pad), Vector2(face_half_w * 2.0, fh))
 			})
 			if act.equipped_prop_id in ["umbrella", "rain_umbrella"]:
 				var umb_y_off := -0.45 if act.is_seated_or_seating() else 0.0
 				var umb_top := _world_to_hud(cam, act.global_position + Vector3(0.0, 4.48 + umb_y_off, 0.0), win_sz)
 				var umb_rim := _world_to_hud(cam, act.global_position + Vector3(0.0, 3.10 + umb_y_off, 0.0), win_sz)
-				var umb_h := clampf(absf(umb_rim.y - umb_top.y) + 12.0, 34.0, 84.0)
+				var umb_half_w := 72.0 * zoom_scale
+				var umb_top_pad := 4.0 * zoom_scale
+				var umb_h := clampf(absf(umb_rim.y - umb_top.y) + 12.0 * zoom_scale, 34.0 * zoom_scale, 84.0 * zoom_scale)
 				face_guards.append({
 					"cid": act.char_id,
-					"rect": Rect2(Vector2(umb_top.x - 72.0, umb_top.y - 4.0), Vector2(144.0, umb_h))
+					"rect": Rect2(Vector2(umb_top.x - umb_half_w, umb_top.y - umb_top_pad), Vector2(umb_half_w * 2.0, umb_h))
 				})
 			if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
 				speakers.append(act)
@@ -324,7 +402,7 @@ class WorldBubbleOverlayControl extends Control:
 		)
 
 		var placed_bubbles: Array[Rect2] = []
-		var top_safe_y := 64.0 if not bool(hud.get("is_camera_mode")) else 24.0
+		var top_safe_y := 64.0 if not (hud != null and hud.get("is_camera_mode") == true) else 24.0
 		var bot_safe_y := win_sz.y - 76.0
 
 		for act in speakers:
@@ -357,9 +435,9 @@ class WorldBubbleOverlayControl extends Control:
 
 			var crown_y := maxf(2.05, act._bubble_base_y - 0.14)
 			var anchor_sp := _world_to_hud(cam, act.global_position + Vector3(0.0, crown_y, 0.0), win_sz)
-			var base_pos := Vector2(anchor_sp.x - box_w * 0.5, anchor_sp.y - box_h - 9.0)
+			var base_pos := Vector2(anchor_sp.x - box_w * 0.5, anchor_sp.y - box_h - 9.0 * zoom_scale)
 
-			# 防遮挡求解：多梯级水平/垂直偏移 + 已放置气泡上方/侧方精确避让，严保 4 人同屏边缘与双行长气泡 0 重叠
+			# 防遮挡求解：多梯级水平/垂直偏移 + 已放置气泡上方/侧方精确避让 + 打开面板避让，严保 4 人同屏边缘与双行长气泡 0 重叠
 			var x_offsets: Array[float] = [0.0, -42.0, 42.0, -84.0, 84.0, -128.0, 128.0, -176.0, 176.0, 224.0, -224.0]
 			var y_offsets: Array[float] = [0.0, -22.0, -44.0, -68.0, -96.0, -128.0, -162.0, -198.0, 16.0, 38.0]
 			for pb_prev in placed_bubbles:
@@ -368,8 +446,15 @@ class WorldBubbleOverlayControl extends Control:
 				x_offsets.append((pb_prev.position.x - box_w - 8.0) - base_pos.x)
 			for fg_prev in face_guards:
 				var fg_r0: Rect2 = fg_prev["rect"]
-				if absf(fg_r0.get_center().x - anchor_sp.x) <= box_w + 48.0:
+				if absf(fg_r0.get_center().x - anchor_sp.x) <= box_w + 48.0 * zoom_scale:
 					y_offsets.append((fg_r0.position.y - box_h - 10.0) - base_pos.y)
+					x_offsets.append((fg_r0.position.x - box_w - 8.0) - base_pos.x)
+					x_offsets.append((fg_r0.end.x + 8.0) - base_pos.x)
+			for obs_r0 in ui_obstacles:
+				x_offsets.append((obs_r0.position.x - box_w - 8.0) - base_pos.x)
+				x_offsets.append((obs_r0.end.x + 8.0) - base_pos.x)
+				y_offsets.append((obs_r0.position.y - box_h - 10.0) - base_pos.y)
+				y_offsets.append((obs_r0.end.y + 8.0) - base_pos.y)
 
 			var best_shift := Vector2.ZERO
 			var best_pen := 1e12
@@ -389,6 +474,11 @@ class WorldBubbleOverlayControl extends Control:
 							var inter := cand_r.intersection(fg_r)
 							var w_mult := 1.4 if String(fg["cid"]) == act.char_id else 4.5
 							pen += (4000.0 + inter.size.x * inter.size.y * 2.0) * w_mult
+
+					for obs_r in ui_obstacles:
+						if cand_r.intersects(obs_r):
+							var o_inter := cand_r.intersection(obs_r)
+							pen += 12000.0 + o_inter.size.x * o_inter.size.y * 6.0
 
 					for pb in placed_bubbles:
 						var grow_pb := pb.grow(4.0)
@@ -747,6 +837,39 @@ class FloorplanCanvas extends Control:
 			return "bedroom"
 		return "parlor"
 
+	func _resolve_custom_room_exterior_path(main_path: String, loader: ValleySceneLoader, topo: ValleyWorldTopology) -> String:
+		var cand := ""
+		if loader != null and loader.current_scene_path == main_path:
+			cand = String(loader.room_spec.get("exit_portal_to", ""))
+		if cand.is_empty() and hud != null:
+			var game_n: Variant = hud.get("game")
+			if game_n != null:
+				var ws: Variant = game_n.get("world_session")
+				if ws != null and ws.get("scenes") is Dictionary:
+					var sc_map: Dictionary = ws.get("scenes")
+					if sc_map.has(main_path) and sc_map[main_path] is Dictionary:
+						var rs_cached: Variant = (sc_map[main_path] as Dictionary).get("room_spec", {})
+						if rs_cached is Dictionary:
+							cand = String((rs_cached as Dictionary).get("exit_portal_to", ""))
+		if cand.is_empty() and (main_path.begins_with("user://") or main_path.begins_with("res://")):
+			var disk_sc: Dictionary = ValleyWorldTopology._read_scene(main_path)
+			var rs_disk: Variant = disk_sc.get("room_spec", {})
+			if rs_disk is Dictionary:
+				cand = String((rs_disk as Dictionary).get("exit_portal_to", ""))
+		if cand.is_empty() and topo != null:
+			var raw_links: Variant = topo.get("ugc_door_links")
+			if raw_links is Dictionary:
+				var links_d: Dictionary = raw_links
+				for ok_p in links_d.keys():
+					if String(links_d[ok_p]) == main_path:
+						var sep_i := String(ok_p).find("::")
+						if sep_i > 0:
+							cand = String(ok_p).substr(0, sep_i)
+						break
+		if cand.begins_with("interior://") or cand.begins_with("guest://"):
+			return ""
+		return cand
+
 	func rebuild_layout(p_home_key: String) -> void:
 		home_key = p_home_key
 		room_boxes.clear()
@@ -832,14 +955,7 @@ class FloorplanCanvas extends Control:
 				main_path = par_p
 				guard += 1
 			home_title = String(hud.call("_clean_scene_title", main_path))
-			if loader.current_scene_path == main_path:
-				out_scene_path = String(loader.room_spec.get("exit_portal_to", ""))
-			for ok_p in topo.ugc_door_links.keys():
-				if String(topo.ugc_door_links[ok_p]) == main_path:
-					var sep_i := String(ok_p).find("::")
-					if sep_i > 0:
-						out_scene_path = String(ok_p).substr(0, sep_i)
-					break
+			out_scene_path = _resolve_custom_room_exterior_path(main_path, loader, topo)
 			if not out_scene_path.is_empty():
 				out_scene_title = String(hud.call("_clean_scene_title", out_scene_path))
 		elif ValleyWorldTopology.HOMES.has(home_key):
@@ -896,7 +1012,7 @@ class FloorplanCanvas extends Control:
 				r_rect = Rect2(Vector2(f1_cx - 62.0, main_rect.position.y - 96.0), Vector2(124.0, 82.0))
 				d_p0 = Vector2(f1_cx, r_rect.end.y)
 				d_p1 = Vector2(f1_cx, main_rect.position.y)
-			var sub_lbl := String(dd.get("name", "侧室"))
+			var sub_lbl := String(hud.call("sanitize_room_display_title", String(dd.get("name", "侧室"))))
 			room_boxes.append({
 				"path": String(dd.get("target", "")),
 				"label": sub_lbl,
@@ -946,7 +1062,7 @@ class FloorplanCanvas extends Control:
 					Vector2(f2_cx - 68.0 + float(idx2) * 72.0, up_rect.end.y + 16.0),
 					Vector2(w2, 68.0)
 				)
-				var sub2_lbl := String(d2.get("name", "二楼侧室"))
+				var sub2_lbl := String(hud.call("sanitize_room_display_title", String(d2.get("name", "二楼侧室"))))
 				room_boxes.append({
 					"path": String(d2.get("target", "")),
 					"label": sub2_lbl,
@@ -1089,7 +1205,6 @@ class FloorplanCanvas extends Control:
 		# 未进入房间的标准建筑平面家具图例 (厨房料理台+圆桌 / 壁炉+沙发 / 花房苗床 / 二楼床铺书桌)
 		match archetype:
 			"kitchen":
-				# 后墙L型料理台 + 暖灶 + 右下茶水圆桌
 				var cnt_top := Rect2(inner.position + Vector2(3, 2), Vector2(minf(46.0, inner.size.x * 0.44), 9.0))
 				draw_rect(cnt_top, fill_c, true)
 				draw_rect(cnt_top, stroke_c, false, 1.0)
@@ -1111,7 +1226,6 @@ class FloorplanCanvas extends Control:
 				draw_rect(bed_r, stroke_c, false, 1.0)
 				draw_rect(Rect2(bed_r.position + Vector2(2, 2), Vector2(7, 14)), Color(1.0, 0.99, 0.96, 0.55), true)
 			_:
-				# 主厅：北墙暖壁炉 + 沙发组
 				var h_rect := Rect2(Vector2(roundf(inner.get_center().x - 12.0), inner.position.y + 1.0), Vector2(24, 8))
 				draw_rect(h_rect, hearth_c, true)
 				draw_rect(h_rect, stroke_c, false, 1.0)
@@ -1140,7 +1254,6 @@ class FloorplanCanvas extends Control:
 				draw_rect(Rect2(x + w * 0.5 - 4 + float(si - 1) * 3.0, y + 6 + float(si) * 6.0, 5, 3), Color("#C7BFA9"), true)
 			return
 
-		# 当前所在房间采用暖琥珀外发光描边 + 暖阳米白地面，与普通房间一目了然!
 		if is_cur:
 			draw_rect(Rect2(x - 4, y - 4, w + 8, h + 8), Color(0.93, 0.54, 0.36, 0.28), true)
 			draw_rect(Rect2(x - 3, y - 3, w + 6, h + 6), UI.COL_CORAL, false, 2.0)
@@ -1154,7 +1267,6 @@ class FloorplanCanvas extends Control:
 		draw_rect(Rect2(x + 5, y + 5, w - 10, h - 10), Color("#A66341") if is_cur else Color("#8D8170"), true)
 		draw_rect(Rect2(x + 6, y + 6, w - 12, h - 12), floor_fill, true)
 
-		# 建筑平面外墙采光玻璃窗开口符号 (双线天青窗框)
 		var glass_fill := Color("#C9ECE8")
 		var glass_rib := Color("#5F9E99")
 		if w >= 104.0:
@@ -1271,11 +1383,9 @@ class FloorplanCanvas extends Control:
 			var t_sz := f.get_string_size(lbl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
 			var tx := box_r.position.x + maxf(10.0, (box_r.size.x - t_sz.x) * 0.5)
 			var ty := box_r.position.y + box_r.size.y * 0.56
-			# 半透暖纸文字衬底，确保与家具微缩地标零视觉干扰
 			draw_rect(Rect2(Vector2(roundf(tx - 4.0), roundf(ty - 12.0)), Vector2(minf(t_sz.x + 8.0, box_r.size.x - 14.0), 16.0)), Color(1.0, 0.98, 0.94, 0.82), true)
 			draw_string(f, Vector2(roundf(tx), roundf(ty)), lbl_s, HORIZONTAL_ALIGNMENT_LEFT, box_r.size.x - 16.0, 12, t_col)
 
-			# 当前房间内的实时在场居民像素头像定位图钉!
 			if is_cur and loader != null:
 				var reg := loader.character_registry
 				var pin_x := box_r.end.x - 28.0
@@ -1425,7 +1535,6 @@ class PostcardActionStubControl extends Control:
 		vbox.add_theme_constant_override("separation", 7)
 		add_child(vbox)
 
-		# 顶部本屋微缩邮票窗 + 房间名
 		var stamp_row := HBoxContainer.new()
 		stamp_row.add_theme_constant_override("separation", 8)
 		stamp_row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1468,7 +1577,6 @@ class PostcardActionStubControl extends Control:
 	func _draw() -> void:
 		var w := roundf(size.x)
 		var h := roundf(size.y - 4.0)
-		# 暖白邮票票槽底纸 + 四周像素虚线齿孔框
 		draw_rect(Rect2(2, 2, w - 4, h - 4), Color("#F6F2E6"), true)
 		var dash_c := Color("#9E9480")
 		var x := 6.0
@@ -1481,7 +1589,6 @@ class PostcardActionStubControl extends Control:
 			draw_rect(Rect2(1, y, 2, 5), dash_c, true)
 			draw_rect(Rect2(w - 3, y, 2, 5), dash_c, true)
 			y += 9.0
-		# 四角小十字裁切角标
 		var c_ink := UI.COL_INK
 		draw_rect(Rect2(1, 1, 5, 2), c_ink, true)
 		draw_rect(Rect2(1, 1, 2, 5), c_ink, true)
@@ -1515,7 +1622,6 @@ class PostcardPhotoView extends Control:
 			var bg := Color("#E7DFF3").lerp(Color("#FAF0E6"), float(y) / 36.0) if y < 36 else Color("#D8C9B6").lerp(Color("#C2B19C"), float(y - 36) / 27.0)
 			for x in range(iw):
 				img.set_pixel(x, y, bg)
-		# 薰衣草花坛与条纹遮阳篷甜品屋
 		for y in range(20, 48):
 			for x in range(24, 78):
 				var wc := Color("#FFF9F0")

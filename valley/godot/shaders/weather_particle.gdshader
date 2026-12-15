@@ -1,7 +1,8 @@
 shader_type spatial;
-render_mode unshaded, cull_disabled, depth_draw_never;
+render_mode diffuse_toon, specular_disabled, cull_disabled, depth_draw_never;
+#include "res://shaders/nature.gdshaderinc"
 
-// Mai Valley v3 (r20) · 100% GPU 顶点闭式模拟像素天气粒子与雨滴涟漪着色器 (0.000 ms/frame CPU!)
+// Mai Valley v3 · 100% GPU 顶点闭式模拟像素天气粒子与雨滴涟漪着色器 (昼夜/街灯自然受光调制 + 暂停帧时钟确定性)
 // weather_mode:
 //   0 = indoor_motes   (室内阳光浮尘)
 //   1 = clear_pollen   (室外晴午花粉绒毛)
@@ -54,12 +55,13 @@ float wrap_pos(float val, float span) {
 
 void vertex() {
 	v_uv = UV;
-	float t = TIME + sim_time_offset;
+	NORMAL = vec3(0.0, 1.0, 0.0);
+	float t = mv_climate.w + sim_time_offset;
 
 	if (weather_mode == 5) {
 		// 地面/高台/水面扩散雨滴涟漪环: INSTANCE_CUSTOM = (phase, speed, runoff, 0), MODEL_MATRIX.origin = (rx, ry, rz)
 		float ph = fract(INSTANCE_CUSTOM.x + t * INSTANCE_CUSTOM.y);
-		float rad_sc = (0.28 + ph * 0.64) * mix(0.78,1.03,INSTANCE_CUSTOM.z);
+		float rad_sc = (0.28 + ph * 0.64) * mix(0.78, 1.03, INSTANCE_CUSTOM.z);
 		VERTEX = VERTEX * vec3(rad_sc, 1.0, rad_sc);
 		v_col = vec4(0.86, 0.95, 1.0, 1.05 + ph * 0.90);
 	} else {
@@ -137,11 +139,34 @@ void fragment() {
 		if (r > outer_r || r < max(0.0, outer_r - 0.22)) {
 			discard;
 		}
-		ALBEDO = v_col.rgb;
+		ALBEDO = max(v_col.rgb, vec3(0.06, 0.05, 0.05));
 		ALPHA = (1.0 - ph * 0.85) * 0.55;
 	} else {
-		ALBEDO = v_col.rgb;
+		ALBEDO = max(v_col.rgb, vec3(0.06, 0.05, 0.05));
 		ALPHA = clamp(v_col.a, 0.0, 1.0);
 	}
+	ROUGHNESS = 1.0;
+	SPECULAR = 0.0;
 	ALPHA *= intensity;
+}
+
+void light() {
+	if (LIGHT_IS_DIRECTIONAL) {
+		vec3 sun_radiance = LIGHT_COLOR / 3.14159265;
+		if (weather_mode == 4) {
+			// Soft snow keeps crisp cool moonlight visibility at night without glowing neon
+			DIFFUSE_LIGHT += max(sun_radiance * 1.05, vec3(0.58, 0.64, 0.78));
+		} else if (weather_mode == 3 || weather_mode == 5) {
+			// Rain streaks and ground rain ripples stay legible against wet stone and water
+			DIFFUSE_LIGHT += max(sun_radiance * 1.12, vec3(0.42, 0.48, 0.62));
+		} else {
+			// Falling leaves, pollen, and indoor motes modulate naturally with sun/moon & tree shadows
+			float sh = mix(0.68, 1.0, clamp(ATTENUATION, 0.0, 1.0));
+			DIFFUSE_LIGHT += max(sun_radiance * sh, vec3(0.18, 0.21, 0.32));
+		}
+	} else {
+		float a = clamp(ATTENUATION, 0.0, 1.0);
+		vec3 raw_e = (LIGHT_COLOR / 3.14159265) * (a * a * (3.0 - 2.0 * a)) * 0.55;
+		DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 1.25);
+	}
 }

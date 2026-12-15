@@ -3,9 +3,9 @@ shader_type canvas_item;
 // Mai Valley v3 (r31) · 亚像素纹素补偿放大 + Eastward 级零模糊 HD-2D 氛围后期管线
 // 核心铁律:
 //   1. 100% 锐利最近邻像素采样 (零模糊，从屏幕顶端到底端每一颗 442x278 像素棱角分明!)
-//   2. 室外保留越过树梢山谷的丁达尔暖金大气光束；室内彻底停用 2D 全屏伪正弦斜条纹，完全交由真实 3D 窗户体积光锥与 4 格窗影投射!
+//   2. 室外斜向丁达尔大气光束同时锚定水平/垂直相机平移与正交缩放；室内停用 2D 全屏斜条纹，完全交由 3D 窗户体积光锥与 4 格窗影投射!
 //   3. 暖窗/壁炉/街灯纯加法胶片柔光晕染 (Warm Film Halation)。萤火虫由 valley_fauna 在 3D 场景中绘制
-//   4. 远景薄雾由 Forward+ outline_post.gdshader 按真实 3D 深度与高程精确渲染；此处仅做极克制的天际暖调衔接与丝绒暗部托底 (严守 pure_black_px == 0!)
+//   4. 远景薄雾由 Forward+ outline_post.gdshader 按真实 3D 深度与高程精确渲染；此处保留天际暖调衔接与丝绒暗部托底 (严守 pure_black_px == 0!)
 
 uniform vec2 subpixel_offset_uv = vec2(0.0, 0.0);
 uniform vec2 trim_margin_uv = vec2(0.00226244, 0.00359712);
@@ -13,6 +13,7 @@ uniform vec2 active_span_uv = vec2(0.99547511, 0.99280576);
 
 uniform vec2 vp_res = vec2(442.0, 278.0);
 uniform vec2 cam_pan_px = vec2(0.0, 0.0);
+uniform float cam_zoom_scale = 1.0;
 uniform float dusk_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float night_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float rain_mix : hint_range(0.0, 1.0) = 0.0;
@@ -41,11 +42,15 @@ vec3 evalDiagonalSunbeams(vec2 normUV, float strength) {
 	if (strength <= 0.005 || night_mix > 0.92) {
 		return vec3(0.0);
 	}
-	float diag = normUV.x * 0.82 - normUV.y * 0.58 + cam_pan_px.x * 0.00022;
+	float inv_zoom = 1.0 / max(0.25, cam_zoom_scale);
+	vec2 safe_vp = max(vp_res, vec2(1.0));
+	vec2 world_uv = (normUV - vec2(0.5) + cam_pan_px / safe_vp) * inv_zoom + vec2(0.5);
+	vec2 beam_perp = vec2(0.82, -0.58);
+	float diag = dot(world_uv, beam_perp);
 	float drift = 0.042 * sin(TIME * 0.28);
 	float shaft1 = smoothstep(0.34, 0.88, 0.5 + 0.5 * sin((diag + drift) * 18.0));
 	float shaft2 = smoothstep(0.44, 0.94, 0.5 + 0.5 * sin((diag - drift * 0.7) * 30.0 + 1.7));
-	float beamNoise = 0.66 + 0.34 * vnoise(vec2(diag * 7.2 + TIME * 0.08, normUV.y * 2.4));
+	float beamNoise = 0.66 + 0.34 * vnoise(vec2(diag * 7.2 + TIME * 0.08, world_uv.y * 2.4));
 	float topLeftOrigin = smoothstep(1.06, 0.04, normUV.y * 0.84 + normUV.x * 0.32);
 	float shafts = (shaft1 * 0.68 + shaft2 * 0.32) * beamNoise * topLeftOrigin;
 

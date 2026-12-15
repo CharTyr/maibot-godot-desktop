@@ -2,7 +2,7 @@ shader_type spatial;
 render_mode unshaded, depth_draw_never, depth_test_disabled, cull_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
-// Mai Valley v3 (r31) · 1px #422A2D 自适应手绘墨线外轮廓 + 阳角像素浮雕高光 + 阴角像素腔体遮蔽 + Forward+ 三维低洼与远景晨雾/雨后薄霭
+// Mai Valley v3 (r31) · 1px #422A2D 自适应手绘墨线外轮廓 + 正交缩放深度阈值 + 多居民 X-Ray 与 Bayer 抖动孔洞过滤 + 三维晨雾
 
 uniform sampler2D screen_tex : hint_screen_texture, filter_nearest;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
@@ -21,9 +21,13 @@ uniform vec3 mist_color : source_color = vec3(0.93, 0.94, 0.92);
 uniform float mist_focus_depth = 34.0;
 uniform float mist_base_y = 0.0;
 
-// 与 toon_palette.gdshader 1:1 同步的世界空间 X-Ray 遮罩参数，彻底消除 25%/50%/75% 全部 Bayer 过渡环上的伪 #422A2D 黑痂描边!
+// 与 toon_palette.gdshader 1:1 同步的世界空间多居民 X-Ray 遮罩参数
 uniform bool xray_active = false;
 uniform vec3 xray_focus_world = vec3(0.0, 0.0, 0.0);
+uniform int xray_extra_count = 0;
+uniform vec3 xray_focus_world_1 = vec3(0.0, 0.0, 0.0);
+uniform vec3 xray_focus_world_2 = vec3(0.0, 0.0, 0.0);
+uniform vec3 xray_focus_world_3 = vec3(0.0, 0.0, 0.0);
 uniform vec3 xray_cam_fwd = vec3(0.0, -0.47, -0.88);
 uniform float xray_radius_m = 2.15;
 uniform float xray_floor_y = 0.0;
@@ -64,8 +68,21 @@ vec3 get_view_normal(vec2 uv) {
 
 // At grazing angles, a single pixel can span metres along the same wall.
 // Reject tangential steps, allowing for quantisation of the view-space normal.
-bool is_depth_edge(vec3 normal, vec3 delta) {
-	return -delta.z > depth_threshold && abs(dot(normal, delta)) > 0.015 + 0.01 * abs(delta.z);
+bool is_depth_edge(vec3 normal, vec3 delta, float eff_thresh) {
+	return -delta.z > eff_thresh && abs(dot(normal, delta)) > 0.015 + 0.01 * abs(delta.z);
+}
+
+bool is_in_single_xray_cone(vec3 world_p, vec3 focus_p, vec3 cam_f) {
+	vec3 rel = world_p - focus_p;
+	float depth_ahead = -dot(rel, cam_f);
+	if (depth_ahead > 0.40) {
+		vec3 ortho_v = rel + cam_f * depth_ahead;
+		float radial_m = length(vec3(ortho_v.x, ortho_v.y * 0.82, ortho_v.z));
+		if (radial_m < xray_radius_m * 1.12) {
+			return true;
+		}
+	}
+	return false;
 }
 
 bool is_world_pos_in_xray_occluder_zone(vec3 world_p) {
@@ -74,14 +91,17 @@ bool is_world_pos_in_xray_occluder_zone(vec3 world_p) {
 	}
 	if (xray_active) {
 		vec3 cam_f = normalize(xray_cam_fwd);
-		vec3 rel = world_p - xray_focus_world;
-		float depth_ahead = -dot(rel, cam_f);
-		if (depth_ahead > 0.40) {
-			vec3 ortho_v = rel + cam_f * depth_ahead;
-			float radial_m = length(vec3(ortho_v.x, ortho_v.y * 0.82, ortho_v.z));
-			if (radial_m < xray_radius_m * 1.12) {
-				return true;
-			}
+		if (is_in_single_xray_cone(world_p, xray_focus_world, cam_f)) {
+			return true;
+		}
+		if (xray_extra_count >= 1 && is_in_single_xray_cone(world_p, xray_focus_world_1, cam_f)) {
+			return true;
+		}
+		if (xray_extra_count >= 2 && is_in_single_xray_cone(world_p, xray_focus_world_2, cam_f)) {
+			return true;
+		}
+		if (xray_extra_count >= 3 && is_in_single_xray_cone(world_p, xray_focus_world_3, cam_f)) {
+			return true;
 		}
 	}
 	if (xray_front_cutaway && world_p.z > xray_front_z - 0.04 && world_p.y > xray_floor_y + 0.48) {
@@ -121,11 +141,24 @@ void fragment() {
 	vec2 texel = 1.0 / VIEWPORT_SIZE;
 	vec3 base_col = textureLod(screen_tex, SCREEN_UV, 0.0).rgb;
 
+	float ortho_scale = clamp((2.0 / max(1e-4, abs(PROJECTION_MATRIX[1][1]))) / 17.375, 0.5, 2.5);
+	float eff_depth_threshold = depth_threshold * ortho_scale;
+
 	vec3 p_c = get_view_pos(SCREEN_UV, INV_PROJECTION_MATRIX);
 	vec3 p_l = get_view_pos(SCREEN_UV + vec2(-texel.x, 0.0), INV_PROJECTION_MATRIX);
 	vec3 p_r = get_view_pos(SCREEN_UV + vec2( texel.x, 0.0), INV_PROJECTION_MATRIX);
 	vec3 p_u = get_view_pos(SCREEN_UV + vec2(0.0, -texel.y), INV_PROJECTION_MATRIX);
 	vec3 p_d = get_view_pos(SCREEN_UV + vec2(0.0,  texel.y), INV_PROJECTION_MATRIX);
+
+	vec3 p_ul = get_view_pos(SCREEN_UV + vec2(-texel.x, -texel.y), INV_PROJECTION_MATRIX);
+	vec3 p_ur = get_view_pos(SCREEN_UV + vec2( texel.x, -texel.y), INV_PROJECTION_MATRIX);
+	vec3 p_dl = get_view_pos(SCREEN_UV + vec2(-texel.x,  texel.y), INV_PROJECTION_MATRIX);
+	vec3 p_dr = get_view_pos(SCREEN_UV + vec2( texel.x,  texel.y), INV_PROJECTION_MATRIX);
+
+	vec3 p_l2 = get_view_pos(SCREEN_UV + vec2(-texel.x * 2.0, 0.0), INV_PROJECTION_MATRIX);
+	vec3 p_r2 = get_view_pos(SCREEN_UV + vec2( texel.x * 2.0, 0.0), INV_PROJECTION_MATRIX);
+	vec3 p_u2 = get_view_pos(SCREEN_UV + vec2(0.0, -texel.y * 2.0), INV_PROJECTION_MATRIX);
+	vec3 p_d2 = get_view_pos(SCREEN_UV + vec2(0.0,  texel.y * 2.0), INV_PROJECTION_MATRIX);
 
 	float z_c = -p_c.z;
 	float z_l = -p_l.z;
@@ -133,23 +166,49 @@ void fragment() {
 	float z_u = -p_u.z;
 	float z_d = -p_d.z;
 
+	float z_ul = -p_ul.z;
+	float z_ur = -p_ur.z;
+	float z_dl = -p_dl.z;
+	float z_dr = -p_dr.z;
+
+	float z_l2 = -p_l2.z;
+	float z_r2 = -p_r2.z;
+	float z_u2 = -p_u2.z;
+	float z_d2 = -p_d2.z;
+
 	vec3 world_c = (INV_VIEW_MATRIX * vec4(p_c, 1.0)).xyz;
-	int near_bg_cardinals = int(z_l - z_c > depth_threshold)
-		+ int(z_r - z_c > depth_threshold)
-		+ int(z_u - z_c > depth_threshold)
-		+ int(z_d - z_c > depth_threshold);
-	bool is_xray_dither_dot = (near_bg_cardinals >= 3) || is_world_pos_in_xray_occluder_zone(world_c);
+	int near_bg_cardinals = int(z_l - z_c > eff_depth_threshold)
+		+ int(z_r - z_c > eff_depth_threshold)
+		+ int(z_u - z_c > eff_depth_threshold)
+		+ int(z_d - z_c > eff_depth_threshold);
+	int same_fg_diags = int(abs(z_ul - z_c) < eff_depth_threshold)
+		+ int(abs(z_ur - z_c) < eff_depth_threshold)
+		+ int(abs(z_dl - z_c) < eff_depth_threshold)
+		+ int(abs(z_dr - z_c) < eff_depth_threshold);
+	int same_fg_step2 = int(abs(z_l2 - z_c) < eff_depth_threshold)
+		+ int(abs(z_r2 - z_c) < eff_depth_threshold)
+		+ int(abs(z_u2 - z_c) < eff_depth_threshold)
+		+ int(abs(z_d2 - z_c) < eff_depth_threshold);
+	bool is_dither_checker = (near_bg_cardinals >= 3) && (same_fg_diags >= 2) && (same_fg_step2 >= 2);
+	bool is_xray_dither_dot = (((xray_active || xray_front_cutaway) && (near_bg_cardinals >= 3)) || is_dither_checker || is_world_pos_in_xray_occluder_zone(world_c));
+
+	bool pinhole_l = (abs(z_l2 - z_c) < eff_depth_threshold) && (abs(z_ul - z_c) < eff_depth_threshold) && (abs(z_dl - z_c) < eff_depth_threshold);
+	bool pinhole_r = (abs(z_r2 - z_c) < eff_depth_threshold) && (abs(z_ur - z_c) < eff_depth_threshold) && (abs(z_dr - z_c) < eff_depth_threshold);
+	bool pinhole_u = (abs(z_u2 - z_c) < eff_depth_threshold) && (abs(z_ul - z_c) < eff_depth_threshold) && (abs(z_ur - z_c) < eff_depth_threshold);
+	bool pinhole_d = (abs(z_d2 - z_c) < eff_depth_threshold) && (abs(z_dl - z_c) < eff_depth_threshold) && (abs(z_dr - z_c) < eff_depth_threshold);
 
 	vec3 n_c = get_view_normal(SCREEN_UV);
 	bool is_silhouette = !is_xray_dither_dot && z_c < 180.0 && (
-		is_depth_edge(n_c, p_l - p_c) || is_depth_edge(n_c, p_r - p_c) ||
-		is_depth_edge(n_c, p_u - p_c) || is_depth_edge(n_c, p_d - p_c)
+		(!pinhole_l && is_depth_edge(n_c, p_l - p_c, eff_depth_threshold)) ||
+		(!pinhole_r && is_depth_edge(n_c, p_r - p_c, eff_depth_threshold)) ||
+		(!pinhole_u && is_depth_edge(n_c, p_u - p_c, eff_depth_threshold)) ||
+		(!pinhole_d && is_depth_edge(n_c, p_d - p_c, eff_depth_threshold))
 	);
 	vec3 n_u = get_view_normal(SCREEN_UV + vec2(0.0, -texel.y));
 	vec3 n_l = get_view_normal(SCREEN_UV + vec2(-texel.x, 0.0));
 	float dn = distance(n_c, n_u) * 0.65 + distance(n_c, n_l) * 0.55;
 	float convex_check = min(dot(n_c, p_u - p_c), dot(n_c, p_l - p_c));
-	bool is_inner_crease = (!is_silhouette) && (!is_xray_dither_dot) && (dn > normal_threshold) && (convex_check < 0.04) && (abs(z_c - z_u) < depth_threshold * 0.65) && (abs(z_c - z_l) < depth_threshold * 0.65) && (z_c < 180.0);
+	bool is_inner_crease = (!is_silhouette) && (!is_xray_dither_dot) && (dn > normal_threshold) && (convex_check < 0.04) && (abs(z_c - z_u) < eff_depth_threshold * 0.65) && (abs(z_c - z_l) < eff_depth_threshold * 0.65) && (z_c < 180.0);
 
 	vec3 final_col = base_col;
 	if (is_silhouette) {
@@ -159,14 +218,14 @@ void fragment() {
 	} else if (!is_xray_dither_dot) {
 		float cav = 0.0;
 		if (cavity_ao_strength > 0.01 && z_c < 160.0) {
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(-texel.x, 0.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, depth_threshold);
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2( texel.x, 0.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, depth_threshold);
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(0.0, -texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, depth_threshold);
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(0.0,  texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, depth_threshold);
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(-texel.x, -texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, depth_threshold) * 0.75;
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2( texel.x, -texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, depth_threshold) * 0.75;
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(-texel.x * 2.0, 0.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, depth_threshold) * 0.55;
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(0.0,  texel.y * 2.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, depth_threshold) * 0.55;
+			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(-texel.x, 0.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold);
+			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2( texel.x, 0.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold);
+			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(0.0, -texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold);
+			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(0.0,  texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold);
+			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(-texel.x, -texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold) * 0.75;
+			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2( texel.x, -texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold) * 0.75;
+			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(-texel.x * 2.0, 0.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold) * 0.55;
+			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(0.0,  texel.y * 2.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold) * 0.55;
 			cav *= cavity_ao_strength;
 		}
 

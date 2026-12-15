@@ -1,6 +1,6 @@
 extends Node3D
 class_name MeadowFloraScatter
-## Mai Valley v3 (r31) · 多元生态群系、3D 墙根/崖缘草尖散布器与双渲染路径居民踏草拨开/阻尼回弹追踪器
+## Mai Valley v3 (r31) · 多元生态群系、3D 墙根/崖缘草尖散布器 (旋转建筑与 L/T 副翼 OBB 避让 + 单面无重叠三角草叶) 与居民踏草拨开/阻尼回弹追踪器
 
 const BIOME_PRESETS: Array[Dictionary] = [
 	{
@@ -321,6 +321,67 @@ func update_resident_contacts(actors: Array, delta: float, is_outdoor: bool) -> 
 	_push_contact_uniforms(used)
 
 
+static func _build_outdoor_building_obbs(outdoor_buildings: Array[Dictionary]) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	for b_spec in outdoor_buildings:
+		var bp_pos: Array = b_spec.get("pos", [0.0, 0.0, 0.0])
+		var bx: float = float(bp_pos[0])
+		var bz: float = float(bp_pos[2])
+		var rot_rad: float = deg_to_rad(float(b_spec.get("rot_y", 0.0)))
+		var cos_r: float = cos(rot_rad)
+		var sin_r: float = sin(rot_rad)
+
+		var width_x: float = clampf(float(b_spec.get("width_m", 4.0)), 2.0, 18.0)
+		var depth_z: float = clampf(float(b_spec.get("depth_m", 3.0)), 2.0, 16.0)
+		var boxes: Array[Rect2] = []
+		boxes.append(Rect2(-width_x * 0.5 - 0.18, -depth_z * 0.5 - 0.18, width_x + 0.36, depth_z + 0.36))
+
+		var pass_arch: bool = bool(b_spec.get("pass_through_arch", false)) and width_x >= 3.4
+		var rec_porch: bool = bool(b_spec.get("recessed_porch", false)) and (not pass_arch) and width_x >= 3.2 and depth_z >= 2.6
+		if rec_porch:
+			var porch_w: float = clampf(float(b_spec.get("porch_width_m", width_x * 0.42)), 1.45, width_x - 1.25)
+			boxes.append(Rect2(-porch_w * 0.5 - 0.12, depth_z * 0.5 - 0.05, porch_w + 0.24, 0.62))
+
+		var wing_info: Dictionary = OutdoorBuildingBuilder.compute_wing_layout(b_spec)
+		if bool(wing_info.get("active", false)):
+			var w_cx: float = float(wing_info["cx"])
+			var w_cz: float = float(wing_info["cz"])
+			var w_w: float = float(wing_info["width_m"]) + 0.36
+			var w_d: float = float(wing_info["depth_m"]) + 0.36
+			boxes.append(Rect2(w_cx - w_w * 0.5, w_cz - w_d * 0.5, w_w, w_d))
+
+		if bool(b_spec.get("has_exterior_stair", false)):
+			var floors: int = clampi(int(b_spec.get("floors", 1)), 1, 2)
+			var floor_h: float = clampf(float(b_spec.get("floor_height_m", 3.35)), 2.4, 4.8)
+			var plinth_h: float = clampf(float(b_spec.get("plinth_height_m", 0.68)), 0.16, 1.4)
+			var roof_type: String = String(b_spec.get("roof_type", "gable"))
+			var cur_y: float = plinth_h + float(floors) * floor_h
+			var target_y: float = (cur_y + 0.06) if (roof_type == "flat_parapet" and floors == 1) else (plinth_h + floor_h * 0.88)
+			var stair_w: float = clampf(float(b_spec.get("stair_width_m", 0.94)), 0.94, 2.60)
+			var stair_on_left: bool = (String(wing_info.get("mode", "none")) == "right_l") or (String(b_spec.get("stair_side", "")) == "left")
+			var side_s: float = -1.0 if stair_on_left else 1.0
+			var st_cx: float = side_s * (width_x * 0.5 + stair_w * 0.5 + 0.04)
+			var land_d: float = 1.24
+			var land_cz: float = -depth_z * 0.5 + land_d * 0.5 + 0.18
+			var z_min: float = land_cz - land_d * 0.5 - 0.16
+			var z_max: float = land_cz + land_d * 0.5 + maxf(2.35, target_y / 1.22) + 0.18
+			boxes.append(Rect2(st_cx - stair_w * 0.5 - 0.16, z_min, stair_w + 0.32, z_max - z_min))
+
+		var edge_boxes: Array[Rect2] = []
+		for r_local in boxes:
+			edge_boxes.append(r_local.grow(0.85))
+
+		out.append({
+			"bx": bx,
+			"bz": bz,
+			"cos_r": cos_r,
+			"sin_r": sin_r,
+			"clear_boxes": boxes,
+			"edge_boxes": edge_boxes
+		})
+	return out
+
+
 func rebuild_scatter(
 	outdoor_buildings: Array[Dictionary],
 	spawned_records: Array[Dictionary],
@@ -334,16 +395,9 @@ func rebuild_scatter(
 		multimesh_inst.multimesh.instance_count = 0
 		return
 
+	var building_obbs: Array[Dictionary] = _build_outdoor_building_obbs(outdoor_buildings)
 	var clear_rects: Array[Rect2] = []
 	var edge_boost_rects: Array[Rect2] = []
-
-	for b_spec in outdoor_buildings:
-		var bp_pos: Array = b_spec.get("pos", [0.0, 0.0, 0.0])
-		var bw: float = float(b_spec.get("width_m", 4.0)) + 0.30
-		var bd: float = float(b_spec.get("depth_m", 3.0)) + 0.30
-		var r_bldg: Rect2 = Rect2(float(bp_pos[0]) - bw * 0.5, float(bp_pos[2]) - bd * 0.5, bw, bd)
-		clear_rects.append(r_bldg)
-		edge_boost_rects.append(r_bldg.grow(0.85))
 
 	var clearing_ids: Array[String] = [
 		"street_cobble_plaza_3m", "stone_path_slab_2m", "terrain_pond_water_4m",
@@ -412,6 +466,29 @@ func rebuild_scatter(
 						blocked = true
 
 			if not blocked:
+				for obb in building_obbs:
+					var dx: float = wx - float(obb["bx"])
+					var dz: float = wz - float(obb["bz"])
+					var cos_r: float = float(obb["cos_r"])
+					var sin_r: float = float(obb["sin_r"])
+					var lpt: Vector2 = Vector2(dx * cos_r - dz * sin_r, dx * sin_r + dz * cos_r)
+					var c_boxes: Array = obb["clear_boxes"]
+					for cb_v in c_boxes:
+						var cb: Rect2 = cb_v
+						if cb.has_point(lpt):
+							blocked = true
+							break
+					if blocked:
+						break
+					if not near_edge:
+						var e_boxes: Array = obb["edge_boxes"]
+						for eb_v in e_boxes:
+							var eb: Rect2 = eb_v
+							if eb.has_point(lpt):
+								near_edge = true
+								break
+
+			if not blocked:
 				for cr in clear_rects:
 					if cr.has_point(pt):
 						blocked = true
@@ -467,11 +544,9 @@ static func _build_3d_tuft_mesh() -> ArrayMesh:
 		var p_bl: Vector3 = root_p + Vector3(-hw, 0.0, 0.0)
 		var p_br: Vector3 = root_p + Vector3(hw, 0.0, 0.0)
 		var up_n: Vector3 = Vector3.UP
+		# Single-sided triangle per blade; grass_blade_3d.gdshader uses cull_disabled
 		st.set_normal(up_n); st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(p_bl)
 		st.set_normal(up_n); st.set_uv(Vector2(1.0, 1.0)); st.add_vertex(p_br)
-		st.set_normal(up_n); st.set_uv(Vector2(0.5, 0.0)); st.add_vertex(tip_p)
-		st.set_normal(up_n); st.set_uv(Vector2(1.0, 1.0)); st.add_vertex(p_br)
-		st.set_normal(up_n); st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(p_bl)
 		st.set_normal(up_n); st.set_uv(Vector2(0.5, 0.0)); st.add_vertex(tip_p)
 	return st.commit()
 

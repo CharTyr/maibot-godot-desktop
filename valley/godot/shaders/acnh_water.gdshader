@@ -75,11 +75,11 @@ uniform sampler2D land_cells : filter_nearest, repeat_disable;
 uniform vec2 land_origin;
 uniform float land_step = 2.0;
 
-// Read the same editable grid as the meadow. Sample the three nearest
-// neighbours, including the diagonal at a concave river bend.
+// Read the same editable grid as the meadow. Treat out-of-bounds map borders
+// as solid bank so edge water cells render proper bank foam instead of open seams.
 bool solid_bank(ivec2 cell) {
 	ivec2 extent = textureSize(land_cells, 0);
-	if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, extent))) return false;
+	if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, extent))) return true;
 	return texelFetch(land_cells, cell, 0).g < 0.5;
 }
 float bank_distance(vec2 xz) {

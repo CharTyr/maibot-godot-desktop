@@ -2,7 +2,7 @@ shader_type spatial;
 render_mode diffuse_toon, specular_disabled, cull_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
-// Mai Valley v3 (r31) · 3D 墙根/崖缘草尖着色器 (接入降水/风势联动 + 多居民三维高程隔离踏草拨开与阻尼回弹)
+// Mai Valley v3 (r31) · 3D 墙根/崖缘草尖着色器 (草根 UV.y=1 零位移 + 深根 AO + 草尖 UV.y=0 摆动与顶花 + 多居民高程隔离踏草拨开回弹)
 
 uniform vec3 grass_lit : source_color = vec3(0.565, 0.722, 0.345);
 uniform vec3 grass_mid : source_color = vec3(0.435, 0.612, 0.298);
@@ -37,13 +37,16 @@ float windSpringHarmonic(float phase, float n) {
 
 void vertex() {
 	vec3 root_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
-	v_blade_h = clamp(UV.y, 0.0, 1.0);
+	// _build_3d_tuft_mesh emits UV.y = 1.0 at blade root (y=0) and UV.y = 0.0 at blade tip (y=h)
+	float tip = clamp(1.0 - UV.y, 0.0, 1.0);
+	v_blade_h = tip;
 	v_custom = INSTANCE_CUSTOM;
 
-	float live_wind_mult = clamp(wind_boost * (1.0 + mv_climate.y * 0.36 + precip_amount * 0.18), 0.25, 2.25);
+	float clk = mv_climate.w;
+	float live_wind_mult = clamp(wind_boost * (1.0 + mv_climate.y * 0.36 + precip_amount * 0.18), 0.0, 2.25);
 	vec2 root_wp = root_world.xz * vec2(16.0, 8.0);
 	vec2 waveVec = vec2(0.78, 0.42) / 135.0;
-	float cycles = mod(TIME * live_wind_mult, 3.0 * wind_period) / wind_period - dot(root_wp, waveVec);
+	float cycles = mod(clk * max(live_wind_mult, 0.25), 3.0 * wind_period) / wind_period - dot(root_wp, waveVec);
 	float phase = 6.2831853 * fract(cycles);
 	float bend_osc = (35.0
 		- 56.0 * windSpringHarmonic(phase, 1.0)
@@ -52,8 +55,8 @@ void vertex() {
 		+        windSpringHarmonic(phase, 4.0)) / 128.0;
 
 	float eff_str = 0.58 * live_wind_mult;
-	float sway_x = (eff_str * bend_osc + 0.14 * eff_str * sin(TIME * 1.55 - dot(root_wp, vec2(0.028, 0.019)))) * 0.20;
-	sway_x = 0.72 * sway_x + valley_gust(root_world.xz) * 0.086;
+	float sway_x = (eff_str * bend_osc + 0.14 * eff_str * sin(clk * 1.55 - dot(root_wp, vec2(0.028, 0.019)))) * 0.20;
+	sway_x = 0.72 * sway_x + valley_gust(root_world.xz) * 0.086 * clamp(wind_boost, 0.0, 1.5);
 
 	vec2 dm = root_world.xz - mouse_world_xz;
 	float m_env = exp(-dot(dm, dm) / 0.85);
@@ -102,15 +105,18 @@ void vertex() {
 
 void fragment() {
 	float sunny = clamp(1.0 - time_shade_bias * 0.85, 0.0, 1.0);
-	vec3 colRoot = grass_base * 0.96;
-	vec3 colTip  = mix(grass_mid, grass_lit, 0.45 + 0.25 * sunny);
-	vec3 col = mix(colRoot, colTip, smoothstep(0.10, 1.0, v_blade_h) * 0.72);
+	vec3 colRoot = mix(grass_shade, grass_base, 0.36);
+	vec3 colMid  = mix(grass_base, grass_mid, 0.65);
+	vec3 colTip  = mix(grass_mid, grass_lit, 0.48 + 0.25 * sunny);
+	vec3 col = mix(colRoot, colMid, smoothstep(0.0, 0.48, v_blade_h));
+	col = mix(col, colTip, smoothstep(0.38, 1.0, v_blade_h) * 0.82);
 	col += grass_lit * (0.14 * v_part_glint);
 
-	if (v_custom.g > 0.5 && v_blade_h > 0.76) {
-		vec3 fc = (v_custom.b < 0.36) ? flower_a : ((v_custom.b < 0.70) ? flower_b : flower_c);
+	// INSTANCE_CUSTOM = Color(h1, h2, flw_kind, 1.0) where flw_kind in {0.0, 1.0, 2.0, 3.0}
+	if (v_custom.b > 0.5 && v_blade_h > 0.76) {
+		vec3 fc = (v_custom.b < 1.5) ? flower_a : ((v_custom.b < 2.5) ? flower_b : flower_c);
 		float nightCalm = clamp((time_shade_bias - 0.42) * 1.4, 0.0, 1.0);
-		col = mix(mix(fc, grass_base, 0.18), grass_base * 0.85, nightCalm);
+		col = mix(mix(fc, grass_base, 0.16), grass_base * 0.85, nightCalm);
 	}
 
 	ALBEDO = col;

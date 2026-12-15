@@ -2,7 +2,7 @@ shader_type spatial;
 render_mode diffuse_toon, specular_disabled, cull_back;
 #include "res://shaders/nature.gdshaderinc"
 
-// Mai Valley v3 (r21) · 39x5 调色板零噪斑查表 + 全墙位动态窗户天光漫射 GI / 真实 4 格窗影 / 全屋立体五阶雕塑感 + 4 阶无黑边 2x2 Bayer X-Ray 镂空透视
+// Mai Valley v3 · 39x5 调色板零噪斑查表 + 全墙位动态窗户天光漫射 GI / 真实 4 格窗影 + 4x4 Bayer 有序透明 + 多居民 X-Ray 镂空透视
 
 uniform sampler2D palette_tex : source_color, filter_nearest, repeat_disable;
 uniform float emissive_strength : hint_range(0.0, 4.0) = 0.0;
@@ -17,6 +17,7 @@ uniform vec4 remap_src = vec4(-1.0, -1.0, -1.0, -1.0);
 uniform vec4 remap_dst = vec4(-1.0, -1.0, -1.0, -1.0);
 uniform vec3 ghost_tint : source_color = vec3(0.72, 0.96, 0.82);
 uniform float ghost_mix : hint_range(0.0, 1.0) = 0.0;
+uniform float alpha_dither : hint_range(0.0, 1.0) = 1.0;
 
 // 室内无灯态空间光影层次场: 全墙位 4 格窗棂直射阳斑 + 窗户天光漫射 GI + 顶梁/深墙角故事书渐变暗角
 uniform bool indoor_gi_active = false;
@@ -27,9 +28,13 @@ uniform int indoor_win_count = 0;
 uniform vec4 indoor_win_pos_rot[16];
 uniform vec4 indoor_win_size[16];
 
-// r20/r21 · 近景高柜/隔断墙/屏风/树冠/前墙 4 阶渐进 2x2 Bayer 硬像素棋盘格镂空透视
+// 近景高柜/隔断墙/屏风/树冠/前墙 4 阶渐进 2x2 Bayer 硬像素棋盘格镂空透视 (支持最多 4 名同室居民同时聚焦)
 uniform bool xray_active = false;
 uniform vec3 xray_focus_world = vec3(0.0, 0.0, 0.0);
+uniform int xray_extra_count = 0;
+uniform vec3 xray_focus_world_1 = vec3(0.0, 0.0, 0.0);
+uniform vec3 xray_focus_world_2 = vec3(0.0, 0.0, 0.0);
+uniform vec3 xray_focus_world_3 = vec3(0.0, 0.0, 0.0);
 uniform vec3 xray_cam_fwd = vec3(0.0, -0.47, -0.88);
 uniform float xray_radius_m = 2.15;
 uniform float xray_floor_y = 0.0;
@@ -76,8 +81,40 @@ float bayer2x2_norm(ivec2 sp) {
 	return 0.375;
 }
 
+float bayer4x4_unit(ivec2 sp) {
+	int x = sp.x & 3;
+	int y = sp.y & 3;
+	int x0 = x & 1;
+	int x1 = (x >> 1) & 1;
+	int y0 = y & 1;
+	int y1 = (y >> 1) & 1;
+	int idx = ((((x0 ^ y0) << 1) | y0) << 2) | (((x1 ^ y1) << 1) | y1);
+	return (float(idx) + 0.5) / 16.0;
+}
+
+int eval_xray_focus_rank(vec3 world_p, vec3 focus_p, vec3 cam_f) {
+	vec3 rel = world_p - focus_p;
+	float depth_ahead = -dot(rel, cam_f);
+	if (depth_ahead <= 0.44) {
+		return 0;
+	}
+	vec3 ortho_v = rel + cam_f * depth_ahead;
+	float radial_m = length(vec3(ortho_v.x, ortho_v.y * 0.82, ortho_v.z));
+	if (radial_m < xray_radius_m * 0.46 && depth_ahead > 0.58) {
+		return 4;
+	} else if (radial_m < xray_radius_m * 0.72 && depth_ahead > 0.52) {
+		return 3;
+	} else if (radial_m < xray_radius_m * 0.94) {
+		return 2;
+	} else if (radial_m < xray_radius_m * 1.06) {
+		return 1;
+	}
+	return 0;
+}
+
 vec2 evalIndoorFurnitureDaylight(vec3 world_p) {
 	vec3 s_up = normalize(vec3(indoor_sun_ray.x, max(indoor_sun_ray.y, 0.26), indoor_sun_ray.z));
+	vec2 sun_into_room_xz = normalize(vec2(-s_up.x, max(abs(s_up.z), 0.001)));
 	float direct_sun = 0.0;
 	float sky_gi = 0.0;
 
@@ -97,27 +134,30 @@ vec2 evalIndoorFurnitureDaylight(vec3 world_p) {
 		float gi_ellip = length(vec2(lateral_d / max(wsz.x * 2.55, 1.3), forward_d / 6.4));
 		sky_gi = max(sky_gi, (1.0 - smoothstep(0.10, 1.22, gi_ellip)) * wsz.w);
 
-		// 全墙位向量化 3D 窗框光线投射: 后墙/左墙/右墙/斜隔断上的窗户同样为室内家具与隔断投射 4 格十字窗框光斑
+		// 全墙位向量化 3D 窗框光线投射: 仅朝向太阳来光一侧的窗户向室内家具与隔断投射 4 格十字窗框光斑
 		if (wsz.y > 0.08 && s_up.y > 0.16 && world_p.y < wp.y + wsz.y + 0.35) {
 			vec2 wt_xz = vec2(wt.x, wt.z);
 			vec2 wn_xz = vec2(wn.x, wn.z);
-			float throw_scale = clamp(1.08 / max(s_up.y, 0.34), 0.88, 1.95);
-			float sun_lat = -dot(vec2(s_up.x, s_up.z), wt_xz);
-			float h_factor = clamp((wp.y - world_p.y) / max(wp.y - 0.05, 0.6), 0.15, 1.25);
-			vec2 raw_c = wp.xz + wn_xz * (1.92 * throw_scale * h_factor) + wt_xz * (sun_lat * 2.15 * h_factor);
-			vec2 patch_c = vec2(
-				clamp(raw_c.x, -indoor_room_extent.x + 0.55, indoor_room_extent.x - 0.55),
-				clamp(raw_c.y, -indoor_room_extent.z + 0.25, indoor_room_extent.z - 0.45)
-			);
-			vec2 rel = world_p.xz - patch_c;
-			float skew_u = dot(rel, wt_xz) - dot(rel, wn_xz) * (sun_lat * 0.38);
-			float skew_v = dot(rel, wn_xz);
-			float hw = wsz.x * 1.02;
-			float hd = wsz.y * clamp(throw_scale * 0.74, 0.88, 1.48);
-			if (abs(skew_u) < hw && abs(skew_v) < hd) {
-				bool blocked_by_muntin = (wsz.z > 0.5) && (abs(skew_u) < 0.12 || abs(skew_v) < 0.11);
-				if (!blocked_by_muntin) {
-					direct_sun = max(direct_sun, 1.0);
+			float win_facing = smoothstep(0.0, 0.22, dot(sun_into_room_xz, wn_xz));
+			if (win_facing > 0.001) {
+				float throw_scale = clamp(1.08 / max(s_up.y, 0.34), 0.88, 1.95);
+				float sun_lat = -dot(vec2(s_up.x, s_up.z), wt_xz);
+				float h_factor = clamp((wp.y - world_p.y) / max(wp.y - 0.05, 0.6), 0.15, 1.25);
+				vec2 raw_c = wp.xz + wn_xz * (1.92 * throw_scale * h_factor) + wt_xz * (sun_lat * 2.15 * h_factor);
+				vec2 patch_c = vec2(
+					clamp(raw_c.x, -indoor_room_extent.x + 0.55, indoor_room_extent.x - 0.55),
+					clamp(raw_c.y, -indoor_room_extent.z + 0.25, indoor_room_extent.z - 0.45)
+				);
+				vec2 rel = world_p.xz - patch_c;
+				float skew_u = dot(rel, wt_xz) - dot(rel, wn_xz) * (sun_lat * 0.38);
+				float skew_v = dot(rel, wn_xz);
+				float hw = wsz.x * 1.02;
+				float hd = wsz.y * clamp(throw_scale * 0.74, 0.88, 1.48);
+				if (abs(skew_u) < hw && abs(skew_v) < hd) {
+					bool blocked_by_muntin = (wsz.z > 0.5) && (abs(skew_u) < 0.12 || abs(skew_v) < 0.11);
+					if (!blocked_by_muntin) {
+						direct_sun = max(direct_sun, win_facing);
+					}
 				}
 			}
 		}
@@ -148,8 +188,9 @@ void vertex() {
 	v_world_pos = world_pos;
 
 	if (wind_sway) {
-		float gust_env = 0.74 + 0.26 * sin(TIME * 0.82 - (world_pos.x * 0.14 + world_pos.z * 0.09));
-		float phase = TIME * wind_speed + world_pos.x * 1.45 + world_pos.z * 1.15;
+		float clk = mv_climate.w;
+		float gust_env = 0.74 + 0.26 * sin(clk * 0.82 - (world_pos.x * 0.14 + world_pos.z * 0.09));
+		float phase = clk * wind_speed + world_pos.x * 1.45 + world_pos.z * 1.15;
 		float mask = smoothstep(0.0, 0.75, VERTEX.y) + smoothstep(1.0, 4.2, VERTEX.y);
 		vec3 push = vec3(1.0, -0.06, 0.39) * valley_gust(world_pos.xz) * wind_amp * 1.32;
 		VERTEX += inverse(mat3(MODEL_MATRIX)) * push * mask;
@@ -159,48 +200,50 @@ void vertex() {
 }
 
 void fragment() {
+	if (alpha_dither < 0.999) {
+		float bayer_val = bayer4x4_unit(ivec2(FRAGCOORD.xy));
+		if (bayer_val >= alpha_dither) {
+			discard;
+		}
+	}
+
 	v_paper_tint = 1.0;
 	if (v_paper != 0) {
 		vec2 wall = v_paper > 0 ? v_world_pos.xy : v_world_pos.zy;
 		v_paper_tint = wallpaper_tint(abs(v_paper), wall);
 	}
-	int xray_tier = 0;
+	int xray_rank = 0;
 	if ((xray_active || xray_front_cutaway) && ghost_mix < 0.01 && VIEWPORT_SIZE.y < 900.0 && v_world_pos.y > xray_floor_y + 0.24) {
 		if (xray_active) {
 			vec3 cam_f = normalize(xray_cam_fwd);
-			vec3 rel = v_world_pos - xray_focus_world;
-			float depth_ahead = -dot(rel, cam_f);
-			if (depth_ahead > 0.44) {
-				vec3 ortho_v = rel + cam_f * depth_ahead;
-				float radial_m = length(vec3(ortho_v.x, ortho_v.y * 0.82, ortho_v.z));
-				if (radial_m < xray_radius_m * 0.46 && depth_ahead > 0.58) {
-					xray_tier = 3;
-				} else if (radial_m < xray_radius_m * 0.72 && depth_ahead > 0.52) {
-					xray_tier = 2;
-				} else if (radial_m < xray_radius_m * 0.94) {
-					xray_tier = 1;
-				} else if (radial_m < xray_radius_m * 1.06) {
-					xray_tier = 4;
-				}
+			xray_rank = eval_xray_focus_rank(v_world_pos, xray_focus_world, cam_f);
+			if (xray_extra_count >= 1) {
+				xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_1, cam_f));
+			}
+			if (xray_extra_count >= 2) {
+				xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_2, cam_f));
+			}
+			if (xray_extra_count >= 3) {
+				xray_rank = max(xray_rank, eval_xray_focus_rank(v_world_pos, xray_focus_world_3, cam_f));
 			}
 		}
-		if (xray_front_cutaway && xray_tier == 0 && v_world_pos.z > xray_front_z && v_world_pos.y > xray_floor_y + 0.52) {
-			xray_tier = 1;
+		if (xray_front_cutaway && v_world_pos.z > xray_front_z && v_world_pos.y > xray_floor_y + 0.52) {
+			xray_rank = max(xray_rank, 2);
 		}
 
-		if (xray_tier == 3) {
+		if (xray_rank == 4) {
 			discard;
-		} else if (xray_tier > 0) {
+		} else if (xray_rank > 0) {
 			ivec2 bxy = ivec2(FRAGCOORD.xy) & ivec2(1, 1);
-			if (xray_tier == 2) {
+			if (xray_rank == 3) {
 				if (bxy.x != 0 || bxy.y != 0) {
 					discard;
 				}
-			} else if (xray_tier == 1) {
+			} else if (xray_rank == 2) {
 				if (((bxy.x + bxy.y) & 1) == 1) {
 					discard;
 				}
-			} else if (xray_tier == 4) {
+			} else if (xray_rank == 1) {
 				if (bxy.x == 1 && bxy.y == 1) {
 					discard;
 				}
@@ -208,7 +251,7 @@ void fragment() {
 		}
 	}
 
-	int base_col_step = (xray_tier > 0) ? 1 : 2;
+	int base_col_step = (xray_rank > 0) ? 1 : 2;
 	vec3 base_col = texelFetch(palette_tex, ivec2(base_col_step, v_ramp_row), 0).rgb;
 	base_col = mix(base_col, ghost_tint, ghost_mix);
 	ALBEDO = base_col;
@@ -241,7 +284,8 @@ void light() {
 
 			float base_unshadowed = 0.77 + sky_gi * 0.08 - room_vignette * 0.14 + bayer_gi;
 			float shadow_f = mix(0.46 - room_vignette * 0.06, base_unshadowed, clean_att);
-			float sun_lift = win_sun * 0.28 * clamp(1.0 - time_of_day_shade_bias * 0.80, 0.0, 1.0);
+			float sun_vis = 1.0 - smoothstep(0.42, 0.66, time_of_day_shade_bias);
+			float sun_lift = win_sun * 0.28 * sun_vis;
 			lit_score = ndl * shadow_f + sun_lift - time_of_day_shade_bias * 0.19;
 		} else {
 			float shadow_f = mix(shadow_floor, 1.0, clean_att);
@@ -268,7 +312,7 @@ void light() {
 			ramp_col *= mix(vec3(1.0), vec3(0.90, 0.91, 0.96), ground_anchor * 0.36);
 		}
 		if (!indoor_gi_active && emissive_strength < 0.05) {
-			ramp_col *= mix(vec3(1.0), vec3(0.70,0.80,0.94), valley_cloud(v_world_pos.xz));
+			ramp_col *= mix(vec3(1.0), vec3(0.70, 0.80, 0.94), valley_cloud(v_world_pos.xz));
 		}
 		ramp_col = mix(ramp_col * v_paper_tint, ghost_tint, ghost_mix);
 		DIFFUSE_LIGHT += (ramp_col / max(ALBEDO, vec3(0.02))) * night_tint;

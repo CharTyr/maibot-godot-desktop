@@ -2,14 +2,7 @@ shader_type spatial;
 render_mode diffuse_toon, specular_disabled, cull_back;
 #include "res://shaders/nature.gdshaderinc"
 
-// Mai Valley v3 (r21) · 1:1 像素锁定室内精雕拼花/错缝木地板 + 多房间局部地板分区混刷 + 全墙位四格窗影与天光漫射 GI 着色器
-// 核心升级 (r21):
-//   1. 严格锁定 442x278 室内 -30° 正交相机像素晶格 (1.0m = 16.0px X × 8.0px Z)，所有板缝、人字斜缝、席纹方格与胡桃木压边均为 1px 锐利像素线。
-//   2. 多房间/功能区地板局部混刷 (Multi-Zone Floor Masking, 0 额外 Draw Call):
-//      支持最多 6 个子房间地板材质矩形分区 (如玄关/餐厨铺倒角红陶暖石砖、卧室铺法式粉胡桃人字拼花、客厅铺错缝木榫宽橡木板)，
-//      分区交界处自动生成 1:1 像素对齐的「深胡桃木 + 暖铜细嵌条」双线门槛收口条!
-//   3. 任意墙位 (后墙/左墙/右墙/斜墙) 动态开窗实时 3D 采光投影:
-//      统一向量化窗框逆向投射公式，完美对齐三维丁达尔体积光束落点，随太阳连续轨迹实时横扫全屋并完整承接 100% 家具 3D 接触阴影。
+// Mai Valley v3 (r21) · 1:1 像素锁定室内精雕拼花/错缝木地板 + 多房间局部地板分区混刷 + 朝向门控四格窗影与午夜归零 GI 着色器
 
 uniform int floor_pattern = 0; // 0: 错缝宽木板, 1: 法式人字拼花, 2: 书斋席纹拼花, 3: 倒角暖石方砖, 4: 双色棋盘, 5: 菱形嵌花
 uniform vec3 wood_primary : source_color = vec3(0.765, 0.576, 0.380);
@@ -41,7 +34,7 @@ uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
 
 uniform vec3 indoor_sun_ray = vec3(-0.38, 0.68, -0.62);
 uniform int indoor_win_count = 0;
-uniform vec4 indoor_win_pos_rot[16]; // xyz: 窗户世界中心, w: 朝内法线 yaw (弧度) (r23: 16窗全向采光一致)
+uniform vec4 indoor_win_pos_rot[16]; // xyz: 窗户世界中心, w: 朝内法线 yaw (弧度)
 uniform vec4 indoor_win_size[16];    // x: 开孔半宽, y: 开孔半高, z: 是否带十字窗棂(>0.5), w: 天光权重
 
 varying vec3 v_world_pos;
@@ -91,6 +84,10 @@ int sampleFloorZoneId(vec2 p) {
 // 返回 vec2(4格窗棂直射阳光 [0..1], 窗户+玄关天光半球漫反射 GI [0..1])
 vec2 evalIndoorDaylightField(vec3 world_p) {
 	vec3 s_up = normalize(vec3(indoor_sun_ray.x, max(indoor_sun_ray.y, 0.26), indoor_sun_ray.z));
+	// dir_to_sun.x < 0 (morning east/left) -> incoming sun travels +X into left wall (wn_xz = +1, 0);
+	// dir_to_sun.x > 0 (afternoon west/right) -> incoming sun travels -X into right wall (wn_xz = -1, 0);
+	// back wall (wn_xz = 0, +1) receives daylight across both z sign conventions.
+	vec2 sun_into_room_xz = normalize(vec2(-s_up.x, max(abs(s_up.z), 0.001)));
 	float direct_sun = 0.0;
 	float sky_gi = 0.0;
 
@@ -112,29 +109,32 @@ vec2 evalIndoorDaylightField(vec3 world_p) {
 		float win_gi = (1.0 - smoothstep(0.12, 1.18, gi_ellip)) * wsz.w;
 		sky_gi = max(sky_gi, win_gi);
 
-		// 3D 窗框光线投射: 任意墙位真实开窗 (wsz.y > 0.08) 沿朝内法线投射 4 格十字窗棂暖阳斑，并随太阳方位角沿墙切线横扫
+		// 3D 窗框光线投射: 仅朝向太阳来光一侧的真实开窗沿朝内法线投射 4 格十字窗棂暖阳斑，消除背光墙对冲假阳斑
 		if (wsz.y > 0.08 && s_up.y > 0.16) {
 			vec2 wt_xz = vec2(wt.x, wt.z);
 			vec2 wn_xz = vec2(wn.x, wn.z);
-			float throw_scale = clamp(1.08 / max(s_up.y, 0.34), 0.88, 1.95);
-			float sun_lat = -dot(vec2(s_up.x, s_up.z), wt_xz);
-			float lat_throw = sun_lat * 2.15;
-			vec2 raw_c = wp.xz + wn_xz * (1.92 * throw_scale) + wt_xz * lat_throw;
-			vec2 patch_c = vec2(
-				clamp(raw_c.x, -room_half_xz.x + 0.95, room_half_xz.x - 0.95),
-				clamp(raw_c.y, -room_half_xz.y + 0.78, room_half_xz.y - 0.68)
-			);
-			vec2 rel = world_p.xz - patch_c;
-			float skew_u = dot(rel, wt_xz) - dot(rel, wn_xz) * (sun_lat * 0.38);
-			float skew_v = dot(rel, wn_xz);
-			float hw = wsz.x * 1.02;
-			float hd = wsz.y * clamp(throw_scale * 0.74, 0.88, 1.48);
+			float wall_inward_facing = smoothstep(0.0, 0.22, dot(sun_into_room_xz, wn_xz));
+			if (wall_inward_facing > 0.001) {
+				float throw_scale = clamp(1.08 / max(s_up.y, 0.34), 0.88, 1.95);
+				float sun_lat = -dot(vec2(s_up.x, s_up.z), wt_xz);
+				float lat_throw = sun_lat * 2.15;
+				vec2 raw_c = wp.xz + wn_xz * (1.92 * throw_scale) + wt_xz * lat_throw;
+				vec2 patch_c = vec2(
+					clamp(raw_c.x, -room_half_xz.x + 0.95, room_half_xz.x - 0.95),
+					clamp(raw_c.y, -room_half_xz.y + 0.78, room_half_xz.y - 0.68)
+				);
+				vec2 rel = world_p.xz - patch_c;
+				float skew_u = dot(rel, wt_xz) - dot(rel, wn_xz) * (sun_lat * 0.38);
+				float skew_v = dot(rel, wn_xz);
+				float hw = wsz.x * 1.02;
+				float hd = wsz.y * clamp(throw_scale * 0.74, 0.88, 1.48);
 
-			if (abs(skew_u) < hw && abs(skew_v) < hd) {
-				bool blocked_by_muntin = (wsz.z > 0.5) && (abs(skew_u) < 0.12 || abs(skew_v) < 0.11);
-				if (!blocked_by_muntin) {
-					float edge_soft = min(hw - abs(skew_u), hd - abs(skew_v));
-					direct_sun = max(direct_sun, smoothstep(0.0, 0.13, edge_soft));
+				if (abs(skew_u) < hw && abs(skew_v) < hd) {
+					bool blocked_by_muntin = (wsz.z > 0.5) && (abs(skew_u) < 0.12 || abs(skew_v) < 0.11);
+					if (!blocked_by_muntin) {
+						float edge_soft = min(hw - abs(skew_u), hd - abs(skew_v));
+						direct_sun = max(direct_sun, smoothstep(0.0, 0.13, edge_soft) * wall_inward_facing);
+					}
 				}
 			}
 		}
@@ -447,9 +447,10 @@ void light() {
 		vec3 furn_shadow_tint = vec3(0.67, 0.68, 0.80);
 		vec3 lit_mul = mix(furn_shadow_tint, ambient_tier, furn_att);
 
-		float sun_vis = (1.0 - smoothstep(0.36,0.95,time_of_day_shade_bias)) * (1.0 - mv_climate.x * 0.84);
-		float halo = smoothstep(0.32,0.99,sky_gi)*sun_vis;
-		lit_mul *= vec3(1.0)+vec3(0.14,0.086,0.038)*halo;
+		// At midnight (time_of_day_shade_bias >= 0.70, e.g. 0.74), sun_vis fades strictly to 0.0
+		float sun_vis = (1.0 - smoothstep(0.42, 0.66, time_of_day_shade_bias)) * (1.0 - mv_climate.x * 0.84);
+		float halo = smoothstep(0.32, 0.99, sky_gi) * sun_vis;
+		lit_mul *= vec3(1.0) + vec3(0.14, 0.086, 0.038) * halo;
 		if (win_sun + dither * 0.14 > 0.46 && sun_vis > 0.04) {
 			vec3 warm_sun_boost = vec3(1.25, 1.18, 1.02);
 			lit_mul = mix(lit_mul, warm_sun_boost, sun_vis * 0.92);

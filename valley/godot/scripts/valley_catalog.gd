@@ -367,6 +367,7 @@ func register_ugc_blueprint(bp: Dictionary, persist_to_user: bool = false) -> St
 	entry["source"] = "ugc_procedural"
 	entry["category"] = String(bp.get("category", "ugc_procedural"))
 	entry["mount"] = String(bp.get("mount", "ground"))
+	entry["rotatable"] = bool(bp.get("rotatable", entry["mount"] != "wall"))
 	entry["glass_mode"] = String(bp.get("glass_mode", "warm"))
 	entry["is_wall_host"] = bool(bp.get("is_wall_host", false))
 	entry["is_surface_host"] = bool(bp.get("is_surface_host", false))
@@ -385,13 +386,16 @@ func register_ugc_blueprint(bp: Dictionary, persist_to_user: bool = false) -> St
 	elif bp.has("lights") and bp["lights"] is Array:
 		entry["declarative_lights"] = (bp["lights"] as Array).duplicate(true)
 
+	if bp.has("declarative_surface_planes") and bp["declarative_surface_planes"] is Array:
+		entry["declarative_surface_planes"] = (bp["declarative_surface_planes"] as Array).duplicate(true)
+	elif bp.has("surface_planes") and bp["surface_planes"] is Array:
+		entry["declarative_surface_planes"] = (bp["surface_planes"] as Array).duplicate(true)
+
 	var def_seed: int = int(entry.get("default_seed", 101))
 	var pkg: Dictionary = UgcProceduralAssetBuilder.build_ugc_package(self, entry, def_seed, {})
 	entry["aabb"] = pkg["aabb"]
 	entry["sockets"] = pkg["sockets"]
 	entry["lights"] = pkg["lights"]
-	if bp.has("surface_planes") and bp["surface_planes"] is Array:
-		entry["declarative_surface_planes"] = (bp["surface_planes"] as Array).duplicate(true)
 	entry["surface_planes"] = pkg.get("surface_planes", [])
 	entry["used_ramps"] = pkg["used_ramps"]
 	blocks[bid] = entry

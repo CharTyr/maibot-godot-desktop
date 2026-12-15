@@ -21,6 +21,14 @@ import socket
 import time
 from typing import Any, Dict, List, Optional
 
+import math
+
+
+def _require_finite_number(val: Any, name: str) -> float:
+    if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(float(val)):
+        raise ValueError(f"{name} must be a finite int or float, got {val!r}")
+    return float(val)
+
 
 class MaiValleyRpcError(RuntimeError):
     """Raised when the Mai Valley JSON-RPC daemon returns an error object."""
@@ -538,8 +546,17 @@ class MaiValleyClient:
             payload["width_delta"] = float(width_delta)
         return self.call("asset.mutate_ugc", payload)
 
-    def asset_list_surface_planes(self, host_uid: str) -> Dict[str, Any]:
-        return self.call("asset.list_surface_planes", {"host_uid": host_uid})
+    def asset_list_surface_planes(
+        self,
+        host_uid: str = "",
+        *,
+        inst_uid: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        resolved_uid = host_uid if host_uid else (inst_uid or "")
+        payload: Dict[str, Any] = {"host_uid": str(resolved_uid)}
+        if inst_uid is not None:
+            payload["inst_uid"] = str(inst_uid)
+        return self.call("asset.list_surface_planes", payload)
 
     def asset_place_on_surface(
         self,
@@ -856,7 +873,7 @@ class MaiValleyClient:
             "char_id": char_id,
             "emote": emote,
             "text": text,
-            "duration_s": float(duration_s),
+            "duration_s": _require_finite_number(duration_s, "duration_s"),
         }
         if style is not None:
             params["style"] = str(style)
@@ -1050,7 +1067,7 @@ class MaiValleyClient:
             "kind": str(kind),
             "pos": [float(v) for v in (pos if pos is not None else [0.0, 0.0, 0.0])],
             "radius_m": float(radius_m),
-            "duration_s": float(duration_s),
+            "duration_s": _require_finite_number(duration_s, "duration_s"),
         }
         if vfx_id is not None:
             params["id"] = str(vfx_id)

@@ -149,7 +149,8 @@
         "ochre_stripe": {
           "fabric_coral": "fabric_ochre"
         }
-      }
+      },
+      "rotatable": false
     },
     "bldg_stone_well_canopy": {
       "id": "bldg_stone_well_canopy",
@@ -732,7 +733,8 @@
       "sockets": [],
       "variants": {
         "default": {}
-      }
+      },
+      "rotatable": false
     },
     "greenhouse_base_3m": {
       "id": "greenhouse_base_3m",
@@ -2442,7 +2444,8 @@
         "white_shelf": {
           "wood_oak": "wall_cream"
         }
-      }
+      },
+      "rotatable": false
     },
     "in_wardrobe_armoire": {
       "id": "in_wardrobe_armoire",
@@ -2550,7 +2553,8 @@
           "fabric_cream": "wall_sage",
           "fabric_coral": "roof_moss_green"
         }
-      }
+      },
+      "rotatable": false
     },
     "in_window_daybed_bench": {
       "id": "in_window_daybed_bench",
@@ -2854,7 +2858,8 @@
       "sockets": [],
       "variants": {
         "default": {}
-      }
+      },
+      "rotatable": false
     },
     "outdoor_cafe_bistro_set": {
       "id": "outdoor_cafe_bistro_set",
@@ -4417,7 +4422,8 @@
         "sage_rail": {
           "wood_oak": "wall_sage"
         }
-      }
+      },
+      "rotatable": false
     },
     "wall_banner_tapestry": {
       "id": "wall_banner_tapestry",
@@ -4465,7 +4471,8 @@
         "lavender": {
           "fabric_teal": "roof_lavender"
         }
-      }
+      },
+      "rotatable": false
     },
     "wall_clock_pendulum": {
       "id": "wall_clock_pendulum",
@@ -4515,7 +4522,8 @@
         "sage_clock": {
           "wood_dark": "roof_moss_green"
         }
-      }
+      },
+      "rotatable": false
     },
     "wall_coat_rack": {
       "id": "wall_coat_rack",
@@ -4564,7 +4572,8 @@
         "ochre_scarf": {
           "fabric_coral": "fabric_ochre"
         }
-      }
+      },
+      "rotatable": false
     },
     "wall_flower_trellis_tall": {
       "id": "wall_flower_trellis_tall",
@@ -4613,7 +4622,8 @@
         "golden_bloom": {
           "fabric_coral": "fabric_ochre"
         }
-      }
+      },
+      "rotatable": false
     },
     "wall_painting_landscape": {
       "id": "wall_painting_landscape",
@@ -4664,7 +4674,8 @@
           "sky_water": "wall_lavender",
           "foliage_meadow": "roof_lavender"
         }
-      }
+      },
+      "rotatable": false
     },
     "wall_sconce_double_candle": {
       "id": "wall_sconce_double_candle",
@@ -4723,7 +4734,8 @@
         "rose_copper": {
           "brass_gold": "terracotta_pot"
         }
-      }
+      },
+      "rotatable": false
     },
     "wall_shop_signboard": {
       "id": "wall_shop_signboard",
@@ -4778,7 +4790,8 @@
           "wall_butter": "wall_blush",
           "roof_terracotta": "roof_berry_red"
         }
-      }
+      },
+      "rotatable": false
     },
     "wall_timber_solid_4m": {
       "id": "wall_timber_solid_4m",
@@ -4875,7 +4888,8 @@
         "white_jasmine": {
           "roof_lavender": "fabric_cream"
         }
-      }
+      },
+      "rotatable": false
     },
     "window_arched_2f": {
       "id": "window_arched_2f",
@@ -4934,7 +4948,8 @@
         "sage_trim": {
           "wood_dark": "roof_moss_green"
         }
-      }
+      },
+      "rotatable": false
     },
     "window_bay_oriel": {
       "id": "window_bay_oriel",
@@ -5002,7 +5017,8 @@
         "moss_roof": {
           "roof_slate_blue": "roof_moss_green"
         }
-      }
+      },
+      "rotatable": false
     },
     "window_round_rose": {
       "id": "window_round_rose",
@@ -5064,7 +5080,8 @@
           "stone_warm": "stone_slate",
           "stone_field": "stone_slate"
         }
-      }
+      },
+      "rotatable": false
     },
     "window_shutters_flowerbox": {
       "id": "window_shutters_flowerbox",
@@ -5128,7 +5145,8 @@
         "coral_shutter": {
           "roof_moss_green": "fabric_coral"
         }
-      }
+      },
+      "rotatable": false
     },
     "wood_bridge_3m": {
       "id": "wood_bridge_3m",

@@ -686,7 +686,7 @@
         10.47
       ],
       "rot_y": 0,
-      "inst_uid": "land_53_env_wildflower_patch"
+      "inst_uid": "land_68_env_wildflower_patch"
     },
     {
       "id": "env_bush_hydrangea",
@@ -696,7 +696,7 @@
         10.22
       ],
       "rot_y": 0,
-      "inst_uid": "land_54_env_bush_hydrangea"
+      "inst_uid": "land_69_env_bush_hydrangea"
     }
   ],
   "terrain_grid": {
@@ -1733,7 +1733,6 @@
       0,
       0,
       2,
-      0,
       0,
       0,
       0,

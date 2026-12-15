@@ -1454,10 +1454,11 @@
     {
       "sprite": "marina_sit.png",
       "pos": [
-        -8.14,
+        -8.26,
         0.767,
-        1.9
-      ]
+        1.96
+      ],
+      "seat_uid": "chair_wood_16:seat_0"
     },
     {
       "sprite": "asya_front.png",
@@ -1615,7 +1616,8 @@
         -8.1
       ],
       "rot_y": 0.0,
-      "inst_uid": "roof_weatherva_11"
+      "inst_uid": "roof_weatherva_11",
+      "attached_bldg": "bldg_red_brick_pavilion"
     },
     {
       "id": "arch_pergola_trellis_3m",
@@ -1655,14 +1657,22 @@
         1.15
       ],
       "rot_y": 15.0,
-      "inst_uid": "espresso_cake__15"
+      "inst_uid": "espresso_cake__15",
+      "surface_binding": {
+        "host_uid": "outdoor_cafe_b_14",
+        "plane_id": "tier_0",
+        "local_x": 0.0,
+        "local_z": 0.0,
+        "rot_y_rel": 15.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_chair_wood",
       "pos": [
-        -8.14,
-        0,
-        1.82
+        -8.26,
+        0.0,
+        1.88
       ],
       "rot_y": 25,
       "variant": "cream",
@@ -1671,11 +1681,11 @@
     {
       "id": "in_chair_wood",
       "pos": [
-        -5.05,
+        -4.75,
         0.0,
-        1.15
+        0.35
       ],
-      "rot_y": -32.0,
+      "rot_y": -65.0,
       "variant": "cream",
       "inst_uid": "chair_wood_17"
     },
@@ -1699,7 +1709,15 @@
       ],
       "rot_y": 0.0,
       "variant": "coral_pot",
-      "inst_uid": "teapot_cups_19"
+      "inst_uid": "teapot_cups_19",
+      "surface_binding": {
+        "host_uid": "outdoor_cafe_b_18",
+        "plane_id": "tier_0",
+        "local_x": 0.0,
+        "local_z": 0.0,
+        "rot_y_rel": -22.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "prop_garden_bench",
@@ -1745,7 +1763,7 @@
     {
       "id": "tree_oak_lowpoly",
       "pos": [
-        -11.8,
+        -12.65,
         1.32,
         -8.5
       ],
@@ -1825,7 +1843,8 @@
       ],
       "rot_y": 0.0,
       "variant": "warm_brick",
-      "inst_uid": "chimney_stone_31"
+      "inst_uid": "chimney_stone_31",
+      "attached_bldg": "bldg_lavender_patisserie"
     },
     {
       "id": "roof_dormer_gable",

@@ -25,6 +25,25 @@ const FLORA_CLEARING_IDS: Array[String] = [
 	"terrain_dirt_path_2m", "greenhouse_base_3m", "wood_bridge_3m",
 	"stone_curb_4m", "stone_steps_2m", "fence_wood_2m", "terrain_cliff_rock_3m"
 ]
+const BUILTIN_GLB_SURFACE_TOP_Y: Dictionary = {
+	"in_kitchen_counter": 1.57,
+	"in_dining_table_round": 1.35,
+	"in_writing_desk": 1.35,
+	"in_coffee_table_set": 0.91,
+	"in_potting_bench": 1.23,
+	"in_vanity_mirror_desk": 1.20,
+	"prop_tea_table": 1.16,
+	"outdoor_cafe_bistro_set": 1.17
+}
+const WALKABLE_SURFACE_HOST_IDS: Array[String] = [
+	"wood_bridge_3m",
+	"stone_steps_2m",
+	"terrace_ledge_4m",
+	"terrain_cliff_rock_3m",
+	"terrain_mound_grass_4m",
+	"ugc_tactical_crate_stack",
+	"ugc_shipping_container"
+]
 
 var catalog: ValleyCatalog
 var capability_bus: ValleyCapabilityBus
@@ -397,7 +416,7 @@ func _swap_hydrated_block_records(alias: String) -> int:
 		var curtains_node: Node = rec.get("curtains", null)
 		var to_remove: Array[Node] = []
 		for ch in inst.get_children():
-			if ch == curtains_node or ch.name == "CatalogBody":
+			if ch == curtains_node or String(ch.name).begins_with("CatalogBody"):
 				continue
 			to_remove.append(ch)
 		for old_n in to_remove:
@@ -440,8 +459,7 @@ func _swap_hydrated_block_records(alias: String) -> int:
 		if bool(rec.get("_lamp_off", false)):
 			bind_block_materials_with_catalog(catalog, inst, glass_mode, remap_dict, false, true)
 
-		var old_sb: Node = inst.get_node_or_null("CatalogBody")
-		if old_sb != null:
+		for old_sb in _iter_catalog_bodies(inst):
 			inst.remove_child(old_sb)
 			old_sb.free()
 		var col_info: Dictionary = _attach_catalog_collider(inst, alias, eff_meta, String(d.get("portal_to", "")))
@@ -961,14 +979,23 @@ func _block_affects_outdoor_flora(block_id: String) -> bool:
 	return (not is_indoor_scene) and (block_id in FLORA_CLEARING_IDS)
 
 
+static func _iter_catalog_bodies(inst: Node3D) -> Array[StaticBody3D]:
+	var out: Array[StaticBody3D] = []
+	if not is_instance_valid(inst):
+		return out
+	for ch in inst.get_children():
+		if ch is StaticBody3D and String(ch.name).begins_with("CatalogBody"):
+			out.append(ch as StaticBody3D)
+	return out
+
+
 func bind_portal_target_on_node(door_node: Node3D, target_scene_path: String) -> void:
 	if not is_instance_valid(door_node) or not door_node.has_meta("record_ref"):
 		return
 	var rec: Dictionary = door_node.get_meta("record_ref")
 	var d: Dictionary = rec["data"]
 	d["portal_to"] = target_scene_path
-	var sb: StaticBody3D = door_node.get_node_or_null("CatalogBody") as StaticBody3D
-	if sb != null:
+	for sb in _iter_catalog_bodies(door_node):
 		if target_scene_path.is_empty():
 			sb.collision_layer = sb.collision_layer & (~16)
 			if sb.has_meta("portal_to"):
@@ -982,8 +1009,8 @@ func refresh_functional_collider_for_record(rec: Dictionary) -> void:
 	var inst: Node3D = rec.get("node", null)
 	if not is_instance_valid(inst):
 		return
-	var sb: StaticBody3D = inst.get_node_or_null("CatalogBody") as StaticBody3D
-	if sb == null:
+	var bodies: Array[StaticBody3D] = _iter_catalog_bodies(inst)
+	if bodies.is_empty():
 		return
 	var d: Dictionary = rec.get("data", {})
 	var uid: String = String(d.get("inst_uid", ""))
@@ -998,11 +1025,12 @@ func refresh_functional_collider_for_record(rec: Dictionary) -> void:
 		or tags.has("workstation")
 		or (not actions.is_empty() and String((actions[0] as Dictionary).get("id", "")) != "inspect_pulse")
 	)
-	sb.set_meta("inst_uid", uid)
-	if has_active_affordance and not tags.has("portal"):
-		sb.collision_layer = sb.collision_layer | 256
-	else:
-		sb.collision_layer = sb.collision_layer & (~256)
+	for sb in bodies:
+		sb.set_meta("inst_uid", uid)
+		if has_active_affordance and not tags.has("portal"):
+			sb.collision_layer = sb.collision_layer | 256
+		else:
+			sb.collision_layer = sb.collision_layer & (~256)
 
 
 func _rebuild_parametric_room_shell() -> void:
@@ -1025,9 +1053,10 @@ func sync_curtains(rec: Dictionary, animate: bool) -> void:
 	for entry in rec.day_win_light_entries:
 		entry.light.set_meta("curtain_closed", closed)
 		if closed:
+			entry.light.set_meta("desired_energy", 0.0)
 			entry.light.light_energy = 0.0
 			entry.light.visible = false
-	if animate and is_indoor_scene:
+	if not _is_bulk_loading and is_indoor_scene:
 		rebuild_indoor_window_lighting_rig()
 		apply_continuous_lights(last_dusk_w, last_night_w, last_weather_id)
 
@@ -1210,35 +1239,76 @@ func update_selected_outdoor_building(mutated_spec: Dictionary) -> void:
 	for i in range(outdoor_buildings.size()):
 		if String(outdoor_buildings[i].get("id", "")) == target_id:
 			var old_spec: Dictionary = outdoor_buildings[i]
+			var old_bp: Array = old_spec.get("pos", [0.0, 0.0, 0.0])
+			var new_bp: Array = mutated_spec.get("pos", old_bp)
+			var old_pos: Vector3 = Vector3(float(old_bp[0]), float(old_bp[1]), float(old_bp[2]))
+			var new_pos: Vector3 = Vector3(float(new_bp[0]), float(new_bp[1]), float(new_bp[2]))
+			var old_rot_y: float = float(old_spec.get("rot_y", 0.0))
+			var new_rot_y: float = float(mutated_spec.get("rot_y", old_rot_y))
+			var drot_y: float = new_rot_y - old_rot_y
+
 			var old_w: float = float(old_spec.get("width_m", 4.0))
 			var old_d: float = float(old_spec.get("depth_m", 3.0))
 			var new_w: float = float(mutated_spec.get("width_m", old_w))
 			var new_d: float = float(mutated_spec.get("depth_m", old_d))
 			var dw_half: float = (new_w - old_w) * 0.5
 			var dd_half: float = (new_d - old_d) * 0.5
+			var old_plinth: float = float(old_spec.get("plinth_height_m", 0.65))
+			var new_plinth: float = float(mutated_spec.get("plinth_height_m", old_plinth))
+			var d_plinth: float = new_plinth - old_plinth
 
 			outdoor_buildings[i] = mutated_spec.duplicate(true)
 			selected_bldg_id = target_id
 			_rebuild_all_outdoor_buildings()
 
-			if absf(dw_half) > 0.001 or absf(dd_half) > 0.001:
+			var geom_changed: bool = (
+				old_pos.distance_squared_to(new_pos) > 1e-6
+				or absf(drot_y) > 0.01
+				or absf(dw_half) > 0.001
+				or absf(dd_half) > 0.001
+				or absf(d_plinth) > 0.001
+			)
+			if geom_changed:
+				var old_bldg_xf: Transform3D = Transform3D(Basis(Vector3.UP, deg_to_rad(old_rot_y)), old_pos)
+				var old_bldg_inv: Transform3D = old_bldg_xf.affine_inverse()
+				var new_bldg_xf: Transform3D = Transform3D(Basis(Vector3.UP, deg_to_rad(new_rot_y)), new_pos)
 				var moved_any: bool = false
 				for rec in spawned_records:
 					var d: Dictionary = rec["data"]
+					if d.has("surface_binding"):
+						continue
 					if String(d.get("attached_bldg", "")) == target_id:
-						var face: String = String(d.get("attached_face", "front"))
+						var face: String = String(d.get("attached_face", ""))
 						var n_inst: Node3D = rec["node"]
 						if is_instance_valid(n_inst):
+							checkout_record_from_batch(rec)
+							var local_p: Vector3 = old_bldg_inv * n_inst.position
 							if face == "front":
-								n_inst.position.z += dd_half
+								local_p.z += dd_half
 							elif face == "back":
-								n_inst.position.z -= dd_half
+								local_p.z -= dd_half
 							elif face == "right":
-								n_inst.position.x += dw_half
+								local_p.x += dw_half
 							elif face == "left":
-								n_inst.position.x -= dw_half
-							d["pos"] = [snappedf(n_inst.position.x, 0.001), snappedf(n_inst.position.y, 0.001), snappedf(n_inst.position.z, 0.001)]
+								local_p.x -= dw_half
+							if absf(d_plinth) > 0.001 and local_p.y > 0.10:
+								local_p.y += d_plinth
+							var next_world_p: Vector3 = new_bldg_xf * local_p
+							var next_rot_y: float = fposmod(float(d.get("rot_y", 0.0)) + drot_y, 360.0)
+							if next_rot_y > 180.0:
+								next_rot_y -= 360.0
+							var mirror_x: bool = bool(d.get("mirror_x", false))
+							n_inst.position = next_world_p
+							n_inst.basis = Basis(Vector3.UP, deg_to_rad(next_rot_y)) * Basis.from_scale(Vector3(-1.0 if mirror_x else 1.0, 1.0, 1.0))
+							for sb in _iter_catalog_bodies(n_inst):
+								sb.force_update_transform()
+							d["pos"] = [snappedf(next_world_p.x, 0.001), snappedf(next_world_p.y, 0.001), snappedf(next_world_p.z, 0.001)]
+							d["rot_y"] = snappedf(next_rot_y, 0.1)
 							_sync_record_lights_world_pos(rec)
+							_sync_surface_children(rec, false)
+							for act in resident_actors:
+								if is_instance_valid(act) and act.is_seated_or_seating() and act.occupied_seat_node == n_inst:
+									_seat_by_id(n_inst, act.occupied_socket_uid, act)
 							moved_any = true
 				if moved_any:
 					rebuild_multimesh_batches()
@@ -1367,6 +1437,9 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 	var rot_y: float = float(entry.get("rot_y", 0.0))
 	var mirror_x: bool = bool(entry.get("mirror_x", false))
 	var variant_name: String = String(entry.get("variant", "default"))
+	var vars_dict: Dictionary = b_meta.get("variants", {}) if b_meta.get("variants", null) is Dictionary else {}
+	if variant_name != "default" and not vars_dict.has(variant_name):
+		variant_name = "default"
 	var portal_to: String = String(entry.get("portal_to", ""))
 	var ugc_seed: int = int(entry.get("ugc_seed", int(b_meta.get("default_seed", 101))))
 	var ugc_params: Dictionary = {}
@@ -1594,8 +1667,7 @@ func transform_placed_block(
 	inst.basis = Basis(Vector3.UP, deg_to_rad(new_rot_y)) * Basis.from_scale(target_scale)
 
 	if emit_change:
-		var body := inst.get_node_or_null("CatalogBody") as StaticBody3D
-		if body != null:
+		for body in _iter_catalog_bodies(inst):
 			body.force_update_transform()
 	d["pos"] = [snappedf(new_pos.x, 0.001), snappedf(new_pos.y, 0.001), snappedf(new_pos.z, 0.001)]
 	d["rot_y"] = snappedf(new_rot_y, 0.1)
@@ -1692,6 +1764,21 @@ func _rebind_record_materials(rec: Dictionary) -> void:
 
 
 # Workbench and live physics use the same local shapes, including negative offsets.
+static func _is_non_walkable_surface_host(block_id: String, b_meta: Dictionary) -> bool:
+	if not bool(b_meta.get("is_surface_host", false)):
+		return false
+	if bool(b_meta.get("is_flat_floor", false)):
+		return false
+	if String(b_meta.get("mount", "ground")) != "ground":
+		return false
+	if block_id in WALKABLE_SURFACE_HOST_IDS:
+		return false
+	var arch: String = String(b_meta.get("archetype", ""))
+	if arch in ["ugc_tactical_crate_stack", "ugc_shipping_container"]:
+		return false
+	return true
+
+
 static func collider_layout(block_id: String, b_meta: Dictionary, portal_to: String = "") -> Dictionary:
 	var aabb_info: Dictionary = b_meta.get("aabb", {})
 	var min_a: Array = aabb_info.get("min", [-0.5, 0.0, -0.5])
@@ -1724,17 +1811,50 @@ static func collider_layout(block_id: String, b_meta: Dictionary, portal_to: Str
 			{"size": Vector3(0.42, sz.y, sz.z), "center": Vector3(max_v.x - 0.21, center.y, center.z), "rot_deg": Vector3.ZERO, "layers": 1},
 			{"size": Vector3(sz.x, 0.55, sz.z), "center": Vector3(center.x, max_v.y - 0.28, center.z), "rot_deg": Vector3.ZERO, "layers": 1}
 		]
+	elif block_id == "porch_awning_2m":
+		var can_y0: float = minf(2.18, maxf(2.0, max_v.y - 0.38))
+		var can_h: float = maxf(0.35, max_v.y - can_y0)
+		var post_top: float = can_y0
+		var post_bot: float = min_v.y
+		var post_h: float = maxf(0.6, post_top - post_bot)
+		var post_cy: float = post_bot + post_h * 0.5
+		var post_z: float = max_v.z - 0.22
+		compound_boxes = [
+			{"size": Vector3(0.24, post_h, 0.24), "center": Vector3(min_v.x + 0.20, post_cy, post_z), "rot_deg": Vector3.ZERO, "layers": 1},
+			{"size": Vector3(0.24, post_h, 0.24), "center": Vector3(max_v.x - 0.20, post_cy, post_z), "rot_deg": Vector3.ZERO, "layers": 1},
+			{"size": Vector3(sz.x, can_h, sz.z), "center": Vector3(center.x, can_y0 + can_h * 0.5, center.z), "rot_deg": Vector3.ZERO, "layers": 1}
+		]
+	elif block_id == "stone_steps_2m":
+		var rise_y: float = maxf(0.25, max_v.y)
+		var run_z: float = maxf(0.45, max_v.z - min_v.z)
+		var hyp: float = sqrt(run_z * run_z + rise_y * rise_y)
+		var pitch_rad: float = atan2(rise_y, run_z)
+		var pitch_deg: float = rad_to_deg(pitch_rad)
+		var ramp_t: float = 0.22
+		var tread_w: float = maxf(0.8, sz.x - 0.44)
+		var ramp_cy: float = rise_y * 0.5 - cos(pitch_rad) * ramp_t * 0.5
+		var ramp_cz: float = center.z - sin(pitch_rad) * ramp_t * 0.5
+		compound_boxes = [
+			{"size": Vector3(tread_w, ramp_t, hyp), "center": Vector3(center.x, ramp_cy, ramp_cz), "rot_deg": Vector3(pitch_deg, 0.0, 0.0), "layers": 4},
+			{"size": Vector3(0.22, maxf(0.75, rise_y * 0.85), run_z), "center": Vector3(min_v.x + 0.11, rise_y * 0.42, center.z), "rot_deg": Vector3.ZERO, "layers": 1},
+			{"size": Vector3(0.22, maxf(0.75, rise_y * 0.85), run_z), "center": Vector3(max_v.x - 0.11, rise_y * 0.42, center.z), "rot_deg": Vector3.ZERO, "layers": 1}
+		]
 	elif block_id == "wood_bridge_3m":
 		layer_bits = 4
+		var rail_h: float = maxf(0.85, max_v.y - 0.42)
+		var rail_cy: float = 0.42 + rail_h * 0.5
 		compound_boxes = [
-			{"size": Vector3(sz.x, 0.36, sz.z * 0.78), "center": Vector3(center.x, 0.22, center.z), "rot_deg": Vector3.ZERO, "layers": 4}
+			{"size": Vector3(sz.x, 0.36, sz.z * 0.72), "center": Vector3(center.x, 0.22, center.z), "rot_deg": Vector3.ZERO, "layers": 4},
+			{"size": Vector3(sz.x * 0.88, rail_h, 0.20), "center": Vector3(center.x, rail_cy, min_v.z + 0.16), "rot_deg": Vector3.ZERO, "layers": 1},
+			{"size": Vector3(sz.x * 0.88, rail_h, 0.20), "center": Vector3(center.x, rail_cy, max_v.z - 0.16), "rot_deg": Vector3.ZERO, "layers": 1}
 		]
 
 	var compound := not compound_boxes.is_empty()
 	if not compound:
 		compound_boxes = [{"center": center, "size": sz, "layers": layer_bits}]
 	var boxes: Array[Dictionary] = []
-	var layers := 16 if not portal_to.is_empty() else 0
+	var portal_bit: int = 16 if not portal_to.is_empty() else 0
+	var layers := portal_bit
 	for raw in compound_boxes:
 		if not raw is Dictionary:
 			continue
@@ -1742,35 +1862,51 @@ static func collider_layout(block_id: String, b_meta: Dictionary, portal_to: Str
 		var offset: Vector3 = raw.get("center", Vector3.ZERO)
 		var degrees: Vector3 = raw.get("rot_deg", Vector3.ZERO)
 		var xf := Transform3D(Basis.from_euler(degrees * (PI / 180.0)), offset)
-		boxes.append({"size": size.max(Vector3.ONE * 0.06), "transform": xf})
-		var box_l: int = int(raw.get("layers", layer_bits))
+		var box_l: int = int(raw.get("layers", layer_bits)) | portal_bit
 		if is_wall_mount:
 			box_l = (box_l & ~1) | 8
+		boxes.append({"size": size.max(Vector3.ONE * 0.06), "transform": xf, "layers": box_l})
 		layers |= box_l
 	return {"boxes": boxes, "layers": layers, "mode": "compound" if compound else "aabb_box"}
 
 
 func _attach_catalog_collider(inst: Node3D, block_id: String, b_meta: Dictionary, portal_to: String) -> Dictionary:
 	var layout := collider_layout(block_id, b_meta, portal_to)
-	var sb := StaticBody3D.new()
-	sb.name = "CatalogBody"
-	sb.collision_layer = layout.layers
-	sb.collision_mask = 0
-	sb.set_meta("block_root", inst)
-	sb.set_meta("block_id", block_id)
-	if not portal_to.is_empty():
-		sb.set_meta("portal_to", portal_to)
+	var tag_non_walkable: bool = _is_non_walkable_surface_host(block_id, b_meta)
+	var layer_order: Array[int] = []
+	var grouped: Dictionary = {}
 	for part in layout.boxes:
-		var cs := CollisionShape3D.new()
-		var box := BoxShape3D.new()
-		box.size = part.size
-		cs.shape = box
-		if layout.mode == "aabb_box":
-			sb.transform = part.transform
-		else:
-			cs.transform = part.transform
-		sb.add_child(cs)
-	inst.add_child(sb)
+		var pl: int = int((part as Dictionary).get("layers", layout.layers))
+		if not grouped.has(pl):
+			grouped[pl] = []
+			layer_order.append(pl)
+		(grouped[pl] as Array).append(part)
+
+	for gi in range(layer_order.size()):
+		var grp_l: int = layer_order[gi]
+		var sb := StaticBody3D.new()
+		sb.name = "CatalogBody" if gi == 0 else ("CatalogBody_L%d" % grp_l)
+		sb.collision_layer = grp_l
+		sb.collision_mask = 0
+		sb.set_meta("block_root", inst)
+		sb.set_meta("block_id", block_id)
+		if tag_non_walkable:
+			sb.set_meta("non_walkable_surface_host", true)
+		if not portal_to.is_empty():
+			sb.set_meta("portal_to", portal_to)
+		var parts_in_grp: Array = grouped[grp_l]
+		for part_v in parts_in_grp:
+			var part: Dictionary = part_v
+			var cs := CollisionShape3D.new()
+			var box := BoxShape3D.new()
+			box.size = part.size
+			cs.shape = box
+			if layout.mode == "aabb_box" and layer_order.size() == 1:
+				sb.transform = part.transform
+			else:
+				cs.transform = part.transform
+			sb.add_child(cs)
+		inst.add_child(sb)
 	return {"mode": layout.mode, "shape_count": layout.boxes.size(), "layers": layout.layers, "boxes": layout.boxes}
 
 
@@ -1806,6 +1942,7 @@ func _attach_catalog_lights(inst: Node3D, block_id: String, b_meta: Dictionary, 
 			porch_omni.light_color = Color("#FFCC82")
 			porch_omni.omni_range = 5.0
 			porch_omni.omni_attenuation = 1.21
+			porch_omni.set_meta("desired_energy", 0.0)
 			porch_omni.light_energy = 0.0
 			porch_omni.visible = false
 			porch_omni.position = world_aw_p
@@ -1821,6 +1958,7 @@ func _attach_catalog_lights(inst: Node3D, block_id: String, b_meta: Dictionary, 
 		win_omni.light_color = Color("#FFF4DE")
 		win_omni.omni_range = 6.6
 		win_omni.omni_attenuation = 1.65
+		win_omni.set_meta("desired_energy", 0.42)
 		win_omni.light_energy = 0.42
 		win_omni.position = inst.to_global(win_local_off)
 		lights_root.add_child(win_omni)
@@ -1859,10 +1997,13 @@ func _attach_catalog_lights(inst: Node3D, block_id: String, b_meta: Dictionary, 
 		var entry_item: Dictionary = {"light": omni, "base_energy": base_e, "mode": mode, "local_offset": local_off, "rec": rec}
 		l_entries.append(_local_light(entry_item))
 		if mode == "always":
-			omni.light_energy = base_e * 0.65
-			omni.visible = (omni.light_energy > 0.004)
+			var init_ae: float = base_e * 0.65
+			omni.set_meta("desired_energy", init_ae)
+			omni.light_energy = init_ae
+			omni.visible = (init_ae > 0.004)
 			always_point_lights.append(entry_item)
 		else:
+			omni.set_meta("desired_energy", 0.0)
 			omni.light_energy = 0.0
 			omni.visible = false
 			night_point_lights.append(entry_item)
@@ -1882,61 +2023,94 @@ func _compute_continuous_light_multipliers(dusk_w: float, night_w: float, weathe
 
 
 func _enforce_light_visibility_and_cluster_budget() -> void:
-	## r20 光照簇瘦身: 零能量光源彻底休眠 (visible=false)；超大客访家园 (>28 盏灯同亮) 按视点优先级裁剪至 28 盏!
+	## r20 光照簇瘦身: 零能量光源彻底休眠 (visible=false)；超大客访家园 (>28 盏灯同亮) 按视点优先级平滑衰减并裁剪至 28 盏!
 	var lit_candidates: Array[Dictionary] = []
 	var sleep_cnt: int = 0
+	var win_night_demote: bool = (last_night_w > 0.6)
 
 	for w_light in day_window_lights:
 		if is_instance_valid(w_light):
-			if w_light.light_energy > 0.004:
-				lit_candidates.append({"light": w_light, "score": -500.0})
+			var des_w: float = float(w_light.get_meta("desired_energy", w_light.light_energy))
+			if des_w > 0.004:
+				var d2_w: float = w_light.position.distance_squared_to(light_budget_focus_pos)
+				var w_score: float = (d2_w + 1200.0) if win_night_demote else -500.0
+				lit_candidates.append({"light": w_light, "score": w_score, "desired_energy": des_w})
 			else:
+				w_light.light_energy = 0.0
 				w_light.visible = false
 				sleep_cnt += 1
 
 	for item_a in always_point_lights:
 		var a_node: OmniLight3D = item_a["light"]
 		if is_instance_valid(a_node):
-			if a_node.light_energy > 0.004:
+			var des_a: float = float(a_node.get_meta("desired_energy", a_node.light_energy))
+			if des_a > 0.004:
 				var d2_a: float = a_node.position.distance_squared_to(light_budget_focus_pos)
-				lit_candidates.append({"light": a_node, "score": d2_a * 0.6})
+				lit_candidates.append({"light": a_node, "score": d2_a * 0.6, "desired_energy": des_a})
 			else:
+				a_node.light_energy = 0.0
 				a_node.visible = false
 				sleep_cnt += 1
 
 	for item_n in night_point_lights:
 		var n_node: OmniLight3D = item_n["light"]
 		if is_instance_valid(n_node):
-			if n_node.light_energy > 0.004:
+			var des_n: float = float(n_node.get_meta("desired_energy", n_node.light_energy))
+			if des_n > 0.004:
 				var rec_n: Dictionary = item_n.get("rec", {})
 				var prio_bias: float = -250.0 if bool(rec_n.get("force_day_lit", false)) else 0.0
 				var d2_n: float = n_node.position.distance_squared_to(light_budget_focus_pos)
-				lit_candidates.append({"light": n_node, "score": d2_n + prio_bias})
+				lit_candidates.append({"light": n_node, "score": d2_n + prio_bias, "desired_energy": des_n})
 			else:
+				n_node.light_energy = 0.0
 				n_node.visible = false
 				sleep_cnt += 1
 
 	if lit_candidates.size() <= MAX_ACTIVE_CLUSTER_LIGHTS:
 		for cd in lit_candidates:
-			(cd["light"] as OmniLight3D).visible = true
+			var l_full: OmniLight3D = cd["light"]
+			l_full.light_energy = float(cd["desired_energy"])
+			l_full.visible = true
 		_active_visible_omni_lights = lit_candidates.size()
 		_sleeping_omni_lights = sleep_cnt
 		return
 
 	lit_candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) < float(b["score"]))
+	var margin_start_idx: int = maxi(0, MAX_ACTIVE_CLUSTER_LIGHTS - 6)
+	var score_start: float = float(lit_candidates[margin_start_idx]["score"])
+	var cutoff_score: float = float(lit_candidates[MAX_ACTIVE_CLUSTER_LIGHTS]["score"])
+	var score_span: float = cutoff_score - score_start
+
+	var active_cnt: int = 0
 	for i in range(lit_candidates.size()):
 		var ln: OmniLight3D = lit_candidates[i]["light"]
+		var des_e: float = float(lit_candidates[i]["desired_energy"])
 		if i < MAX_ACTIVE_CLUSTER_LIGHTS:
-			ln.visible = true
+			var atten: float = 1.0
+			if i >= margin_start_idx:
+				var cur_sc: float = float(lit_candidates[i]["score"])
+				if score_span > 0.05 and cur_sc > 0.0:
+					var t_sc: float = clampf((cur_sc - score_start) / score_span, 0.0, 1.0)
+					atten = lerpf(1.0, 0.16, smoothstep(0.0, 1.0, t_sc))
+				else:
+					var t_rk: float = float(i - margin_start_idx + 1) / float(MAX_ACTIVE_CLUSTER_LIGHTS - margin_start_idx + 1)
+					atten = lerpf(1.0, 0.20, smoothstep(0.0, 1.0, t_rk))
+			ln.light_energy = des_e * atten
+			ln.visible = (ln.light_energy > 0.004)
+			if ln.visible:
+				active_cnt += 1
+			else:
+				sleep_cnt += 1
 		else:
+			ln.light_energy = 0.0
 			ln.visible = false
 			sleep_cnt += 1
-	_active_visible_omni_lights = MAX_ACTIVE_CLUSTER_LIGHTS
+	_active_visible_omni_lights = active_cnt
 	_sleeping_omni_lights = sleep_cnt
 
 
 func update_light_budget_focus(focus_world: Vector3) -> void:
-	if focus_world.distance_squared_to(light_budget_focus_pos) > 4.0:
+	if focus_world.distance_squared_to(light_budget_focus_pos) > 0.0225:
 		light_budget_focus_pos = focus_world
 		if (night_point_lights.size() + always_point_lights.size() + day_window_lights.size()) > MAX_ACTIVE_CLUSTER_LIGHTS:
 			_enforce_light_visibility_and_cluster_budget()
@@ -1963,8 +2137,10 @@ func refresh_single_record_lights(rec: Dictionary) -> void:
 		var env_m: float = mults.y if mode == "always" else mults.x
 		if force_day and p_mult > 0.01:
 			env_m = maxf(env_m, 0.78)
-		l_node.light_energy = base_e * env_m * p_mult
-		l_node.visible = (l_node.light_energy > 0.004)
+		var des_e: float = base_e * env_m * p_mult
+		l_node.set_meta("desired_energy", des_e)
+		l_node.light_energy = des_e
+		l_node.visible = (des_e > 0.004)
 	if not _is_bulk_loading:
 		_enforce_light_visibility_and_cluster_budget()
 
@@ -1997,27 +2173,39 @@ func apply_continuous_lights(dusk_w: float, night_w: float, weather_id: String =
 			var rec_n: Dictionary = item.get("rec", {})
 			var pm_n: float = float(rec_n.get("power_mult", 1.0))
 			var env_n: float = maxf(mults.x, 0.78) if (bool(rec_n.get("force_day_lit", false)) and pm_n > 0.01) else mults.x
-			l_node.light_energy = float(item["base_energy"]) * env_n * pm_n
+			var des_n: float = float(item["base_energy"]) * env_n * pm_n
+			l_node.set_meta("desired_energy", des_n)
+			l_node.light_energy = des_n
 
 	for item in always_point_lights:
 		var a_node: OmniLight3D = item["light"]
 		if is_instance_valid(a_node):
 			var rec_a: Dictionary = item.get("rec", {})
 			var pm_a: float = float(rec_a.get("power_mult", 1.0))
-			a_node.light_energy = float(item["base_energy"]) * mults.y * pm_a
+			var des_a: float = float(item["base_energy"]) * mults.y * pm_a
+			a_node.set_meta("desired_energy", des_a)
+			a_node.light_energy = des_a
 
 	for w_light in day_window_lights:
 		if is_instance_valid(w_light):
 			w_light.light_color = win_col
-			w_light.light_energy = 0.0 if w_light.get_meta("curtain_closed", false) else win_energy
+			var des_w: float = 0.0 if w_light.get_meta("curtain_closed", false) else win_energy
+			w_light.set_meta("desired_energy", des_w)
+			w_light.light_energy = des_w
 
 	_enforce_light_visibility_and_cluster_budget()
 
 	if window_shaft_mat != null:
 		var shaft_col: Color = Color(1.00, 0.93, 0.72).lerp(Color(1.00, 0.72, 0.38), last_dusk_w).lerp(Color(0.56, 0.70, 0.96), last_night_w)
-		var shaft_e: float = lerpf(lerpf(0.145, 0.205, last_dusk_w), 0.042, last_night_w)
+		var night_shaft_fade: float = 1.0 - smoothstep(0.68, 0.85, last_night_w)
+		var shaft_e: float = lerpf(lerpf(0.145, 0.205, last_dusk_w), 0.042, last_night_w) * night_shaft_fade
+		var shimmer_e: float = 0.35 * (1.0 - smoothstep(0.55, 0.85, last_night_w))
+		if last_night_w > 0.85:
+			shaft_e = 0.0
+			shimmer_e = 0.0
 		window_shaft_mat.set_shader_parameter("beam_color", shaft_col)
 		window_shaft_mat.set_shader_parameter("beam_energy", shaft_e)
+		window_shaft_mat.set_shader_parameter("dust_shimmer", shimmer_e)
 
 	if is_indoor_scene and dir_to_sun.length_squared() > 0.01:
 		if dir_to_sun.normalized().distance_to(last_sun_dir_to_light) > 0.015 or indoor_window_rig == null:
@@ -2040,8 +2228,7 @@ func remove_block_node_bundle(inst: Node3D, cascade: bool = true, keeping_seats:
 			if rec.has("_nav_drag_origin"):
 				dirty_rect = dirty_rect.merge(rec["_nav_drag_origin"])
 			# queue_free waits until frame end, while an Agent can query nav immediately.
-			var removed_body := inst.get_node_or_null("CatalogBody") as StaticBody3D
-			if removed_body != null:
+			for removed_body in _iter_catalog_bodies(inst):
 				removed_body.collision_layer = 0
 			checkout_record_from_batch(rec)
 			var rem_uid: String = String((rec["data"] as Dictionary).get("inst_uid", ""))
@@ -2051,9 +2238,8 @@ func remove_block_node_bundle(inst: Node3D, cascade: bool = true, keeping_seats:
 					continue
 				var on_this_chair: bool = (act.occupied_seat_node == inst) or (not rem_uid.is_empty() and act.occupied_socket_uid.begins_with(rem_uid + ":"))
 				if on_this_chair and not keeping_seats:
-					var eject_pos: Vector3 = act.last_stand_pos
-					if eject_pos.length_squared() < 0.0001:
-						eject_pos = Vector3(inst.position.x, inst.position.y, inst.position.z + 0.85)
+					var eject_pos: Vector3 = resolve_safe_seat_stand_pos(inst, act.current_anchor_pos, act.seat_facing_deg, act.last_stand_pos)
+					act.last_stand_pos = eject_pos
 					act.stand_up_to(eject_pos, true)
 					if capability_bus != null:
 						capability_bus.notify_seat_occupancy(self, inst, false, act.char_id)
@@ -2381,9 +2567,10 @@ func get_record_local_surface_planes(rec: Dictionary) -> Array[Dictionary]:
 		var aabb_d: Dictionary = rec.get("aabb", b_meta.get("aabb", {}))
 		var mn: Array = aabb_d.get("min", [-0.45, 0.0, -0.35])
 		var mx: Array = aabb_d.get("max", [0.45, 0.85, 0.35])
+		var top_y: float = float(BUILTIN_GLB_SURFACE_TOP_Y.get(bid, float(mx[1])))
 		out.append({
 			"id": "tier_0",
-			"y": snappedf(float(mx[1]), 0.001),
+			"y": snappedf(top_y, 0.001),
 			"min_x": snappedf(float(mn[0]) * 0.92, 0.005),
 			"max_x": snappedf(float(mx[0]) * 0.92, 0.005),
 			"min_z": snappedf(float(mn[2]) * 0.92, 0.005),
@@ -2456,7 +2643,8 @@ func raycast_multi_surface_planes(ro: Vector3, rd: Vector3, exclude_uid: String 
 				and l_pt.z <= float(pl.get("max_z", 0.3)) + 0.03
 			):
 				var w_pt: Vector3 = xf * Vector3(l_pt.x, py, l_pt.z)
-				if w_pt.y > 0.04 and w_pt.y <= 2.35:
+				var host_origin_y: float = xf.origin.y
+				if (py > 0.02 or w_pt.y > 0.04) and w_pt.y <= host_origin_y + 3.0:
 					best_t = t_hit
 					best_hit = {
 						"found": true,
@@ -2574,13 +2762,18 @@ func get_world_sockets(socket_type: String = "") -> Array[Dictionary]:
 		var block_id: String = String(data["id"])
 		var b_meta: Dictionary = catalog.get_block(block_id)
 		var socks: Array = rec.get("dynamic_sockets", b_meta.get("sockets", []))
+		var xf: Transform3D = logical_transform(rec)
+		var mirror_sign: float = -1.0 if bool(data.get("mirror_x", false)) else 1.0
+		var base_yaw: float = float(data.get("rot_y", 0.0))
 		for si in range(socks.size()):
 			var s_dict: Dictionary = socks[si]
 			var stype: String = String(s_dict.get("type", ""))
 			if socket_type.is_empty() or stype == socket_type:
 				var off: Array = s_dict.get("offset", [0.0, 0.0, 0.0])
-				var world_p: Vector3 = inst.to_global(Vector3(float(off[0]), float(off[1]), float(off[2])))
-				var world_yaw: float = inst.rotation_degrees.y + float(s_dict.get("facing_deg", 0.0))
+				var world_p: Vector3 = xf * Vector3(float(off[0]), float(off[1]), float(off[2]))
+				var world_yaw: float = fposmod(base_yaw + mirror_sign * float(s_dict.get("facing_deg", 0.0)), 360.0)
+				if world_yaw > 180.0:
+					world_yaw -= 360.0
 				var inst_uid_s: String = String(data.get("inst_uid", str(ri)))
 				out.append({
 					"uid": "%s:%s_%d" % [inst_uid_s, stype if not stype.is_empty() else "sock", si],
@@ -2802,11 +2995,145 @@ func find_nearest_seat_anchor(
 	return best_result
 
 
+func _clamp_indoor_stand_xz(pt: Vector3) -> Vector3:
+	if not is_indoor_scene or room_spec.is_empty():
+		return pt
+	var wing: Rect2 = RoomShellBuilder.front_wing(room_spec)
+	if wing.has_area() and wing.grow(-0.28).has_point(Vector2(pt.x, pt.z)):
+		return pt
+	var hx: float = maxf(1.2, float(room_spec.get("width_m", 16.0)) * 0.5 - 0.34)
+	var hz: float = maxf(1.2, float(room_spec.get("depth_m", 10.5)) * 0.5 - 0.34)
+	return Vector3(clampf(pt.x, -hx, hx), pt.y, clampf(pt.z, -hz, hz))
+
+
+func _query_stand_floor_y(space: PhysicsDirectSpaceState3D, wx: float, wz: float, ref_y: float) -> Dictionary:
+	if is_indoor_scene:
+		if not contains_floor_point(Vector3(wx, 0.0, wz)):
+			return {"ok": false, "y": 0.0}
+		return {"ok": true, "y": 0.0}
+	var excluded: Array[RID] = []
+	var top_y: float = ref_y + 1.4
+	var bot_y: float = ref_y - 1.6
+	for _i in range(5):
+		var rq := PhysicsRayQueryParameters3D.create(Vector3(wx, top_y, wz), Vector3(wx, bot_y, wz), ValleyPhysicsContract.MASK_WALKABLE_GROUND)
+		rq.exclude = excluded
+		var hit: Dictionary = space.intersect_ray(rq)
+		if hit.is_empty():
+			break
+		var col: Object = hit.get("collider", null)
+		var hp: Vector3 = hit.get("position", Vector3(wx, ref_y, wz))
+		if col is CollisionObject3D:
+			excluded.append((col as CollisionObject3D).get_rid())
+		if col is Node:
+			var cn: Node = col as Node
+			if cn.name == "RoofSurface" or bool(cn.get_meta("non_walkable_surface_host", false)):
+				top_y = hp.y - 0.05
+				continue
+			if bool(cn.get_meta("is_water_cell", false)):
+				return {"ok": false, "y": hp.y}
+		if absf(hp.y - ref_y) <= 0.85:
+			return {"ok": true, "y": snappedf(hp.y, 0.001)}
+	if not has_terrain_grid:
+		return {"ok": absf(ref_y) <= 0.95, "y": 0.0}
+	return {"ok": false, "y": ref_y}
+
+
+func resolve_safe_seat_stand_pos(
+	seat_node: Node3D,
+	anchor_pos: Vector3,
+	world_yaw_deg: float,
+	fallback_pos: Vector3 = Vector3.ZERO
+) -> Vector3:
+	var base_y: float = seat_node.position.y if is_instance_valid(seat_node) else maxf(0.0, anchor_pos.y - 0.54)
+	var seat_xz := Vector3(anchor_pos.x, base_y, anchor_pos.z)
+	var yaw_rad: float = deg_to_rad(world_yaw_deg)
+	var fwd := Vector3(sin(yaw_rad), 0.0, cos(yaw_rad))
+	var right := Vector3(cos(yaw_rad), 0.0, -sin(yaw_rad))
+
+	var front_ext: float = 0.52
+	var back_ext: float = 0.52
+	var side_ext: float = 0.55
+	var seat_rids: Array[RID] = []
+	if is_instance_valid(seat_node):
+		seat_rids = collect_node_collider_rids(seat_node)
+		if seat_node.has_meta("record_ref"):
+			var s_rec: Dictionary = seat_node.get_meta("record_ref")
+			var aabb_d: Dictionary = s_rec.get("aabb", {})
+			var mn: Array = aabb_d.get("min", [-0.55, 0.0, -0.52])
+			var mx: Array = aabb_d.get("max", [0.55, 1.2, 0.52])
+			front_ext = maxf(0.35, float(mx[2]))
+			back_ext = maxf(0.35, -float(mn[2]))
+			side_ext = minf(1.25, maxf(0.35, maxf(absf(float(mn[0])), absf(float(mx[0])))))
+
+	var strict_candidates: Array[Vector3] = [
+		seat_xz + fwd * 0.65,
+		seat_xz + fwd * maxf(0.80, front_ext + 0.30),
+		seat_xz + fwd * 0.48,
+		seat_xz + right * 0.65,
+		seat_xz + right * maxf(0.82, side_ext + 0.30),
+		seat_xz - right * 0.65,
+		seat_xz - right * maxf(0.82, side_ext + 0.30),
+		seat_xz - fwd * 0.65,
+		seat_xz - fwd * maxf(0.82, back_ext + 0.30),
+		seat_xz + (fwd + right).normalized() * maxf(0.86, side_ext + 0.28),
+		seat_xz + (fwd - right).normalized() * maxf(0.86, side_ext + 0.28),
+		seat_xz + (-fwd + right).normalized() * maxf(0.86, side_ext + 0.28),
+		seat_xz + (-fwd - right).normalized() * maxf(0.86, side_ext + 0.28)
+	]
+	if fallback_pos.length_squared() > 0.0001 and fallback_pos.distance_to(seat_xz) <= 2.4:
+		strict_candidates.append(Vector3(fallback_pos.x, base_y, fallback_pos.z))
+
+	if not is_inside_tree() or get_world_3d() == null:
+		return _clamp_indoor_stand_xz(strict_candidates[0])
+
+	var space: PhysicsDirectSpaceState3D = get_world_3d().direct_space_state
+	var cap := CylinderShape3D.new()
+	cap.radius = 0.24
+	cap.height = 1.28
+	var sq := PhysicsShapeQueryParameters3D.new()
+	sq.shape = cap
+	sq.collision_mask = ValleyPhysicsContract.LAYER_WORLD_SOLID
+
+	for pass_idx in range(2):
+		var cand_list: Array[Vector3] = strict_candidates if pass_idx == 0 else [
+			seat_xz + fwd * 0.65,
+			seat_xz + fwd * 0.48,
+			seat_xz + right * 0.65,
+			seat_xz - right * 0.65,
+			seat_xz - fwd * 0.65
+		]
+		sq.exclude = ([] as Array[RID]) if pass_idx == 0 else seat_rids
+		for raw_c in cand_list:
+			var c_pt: Vector3 = _clamp_indoor_stand_xz(raw_c)
+			if is_indoor_scene and not contains_floor_point(c_pt):
+				continue
+			var fl: Dictionary = _query_stand_floor_y(space, c_pt.x, c_pt.z, base_y)
+			if not bool(fl.get("ok", false)):
+				continue
+			var fy: float = float(fl["y"])
+			var foot := Vector3(c_pt.x, fy, c_pt.z)
+			sq.transform = Transform3D(Basis.IDENTITY, foot + Vector3(0.0, 0.38 + 0.64, 0.0))
+			if not space.intersect_shape(sq, 2).is_empty():
+				continue
+			var waist_ray := PhysicsRayQueryParameters3D.create(
+				Vector3(seat_xz.x, maxf(base_y, fy) + 0.78, seat_xz.z),
+				Vector3(foot.x, fy + 0.78, foot.z),
+				ValleyPhysicsContract.LAYER_WORLD_SOLID
+			)
+			waist_ray.exclude = seat_rids
+			if not space.intersect_ray(waist_ray).is_empty():
+				continue
+			return foot
+
+	var safe_fb: Vector3 = fallback_pos if fallback_pos.length_squared() > 0.0001 else (seat_xz + fwd * 0.65)
+	return _clamp_indoor_stand_xz(Vector3(safe_fb.x, base_y, safe_fb.z))
+
+
 func _seat_by_id(inst: Node3D, seat_uid: String, actor: ValleyResidentActor) -> void:
 	var info := find_nearest_seat_anchor(inst.position, INF, false, actor, inst, seat_uid)
 	if not info.is_empty():
 		actor.sit_at_socket(info, true)
-		actor.last_stand_pos = info.stand_front_pos
+		actor.last_stand_pos = resolve_safe_seat_stand_pos(inst, info.anchor_pos, float(info.get("facing_deg", 0.0)), info.stand_front_pos)
 
 
 func _spawn_resident_from_ref(ref: Dictionary, world_foot_pos: Vector3, cam_pitch_deg: float, cam_yaw_deg: float) -> ValleyResidentActor:
@@ -2962,7 +3289,9 @@ func interact_with_resident(actor: ValleyResidentActor, instant: bool = false) -
 		return ""
 	if actor.is_seated_or_seating():
 		var prev_seat: Node3D = actor.occupied_seat_node
-		actor.stand_up_to(actor.last_stand_pos, instant)
+		var safe_stand: Vector3 = resolve_safe_seat_stand_pos(prev_seat, actor.current_anchor_pos, actor.seat_facing_deg, actor.last_stand_pos)
+		actor.last_stand_pos = safe_stand
+		actor.stand_up_to(safe_stand, instant)
 		if capability_bus != null and prev_seat != null:
 			capability_bus.notify_seat_occupancy(self, prev_seat, false, actor.char_id)
 		return "%s 起身离开座椅" % actor.char_id
@@ -2983,7 +3312,9 @@ func toggle_nearby_residents_seating(instant: bool = false) -> int:
 			continue
 		if act.is_seated_or_seating():
 			var prev_s: Node3D = act.occupied_seat_node
-			act.stand_up_to(act.last_stand_pos, instant)
+			var safe_stand_t: Vector3 = resolve_safe_seat_stand_pos(prev_s, act.current_anchor_pos, act.seat_facing_deg, act.last_stand_pos)
+			act.last_stand_pos = safe_stand_t
+			act.stand_up_to(safe_stand_t, instant)
 			if capability_bus != null and prev_s != null:
 				capability_bus.notify_seat_occupancy(self, prev_s, false, act.char_id)
 			changed += 1
@@ -3035,28 +3366,70 @@ func sync_cell_elevation_to_contents(min_x: float, max_x: float, min_z: float, m
 	var dy: float = new_y - old_y
 	if absf(dy) < 0.001:
 		return
+	var is_outer_x: bool = false
+	var is_outer_z: bool = false
+	if has_terrain_grid and not terrain_grid_spec.is_empty():
+		var g_cols: int = maxi(4, int(terrain_grid_spec.get("cols", 18)))
+		var g_rows: int = maxi(4, int(terrain_grid_spec.get("rows", 12)))
+		var g_cs: float = maxf(1.0, float(terrain_grid_spec.get("cell_size_m", 2.0)))
+		var orig_v: Variant = terrain_grid_spec.get("origin", [])
+		var g_ox: float = float((orig_v as Array)[0]) if (orig_v is Array and (orig_v as Array).size() >= 2) else float(terrain_grid_spec.get("origin_x", -float(g_cols) * g_cs * 0.5))
+		var g_oz: float = float((orig_v as Array)[1]) if (orig_v is Array and (orig_v as Array).size() >= 2) else float(terrain_grid_spec.get("origin_z", -float(g_rows) * g_cs * 0.5))
+		is_outer_x = absf(max_x - (g_ox + float(g_cols) * g_cs)) < 0.01
+		is_outer_z = absf(max_z - (g_oz + float(g_rows) * g_cs)) < 0.01
+
+	var known_bldg_ids: Dictionary = {}
+	var shifted_bldg_ids: Dictionary = {}
 	for b_spec in outdoor_buildings:
+		var bid_s: String = String(b_spec.get("id", ""))
+		if not bid_s.is_empty():
+			known_bldg_ids[bid_s] = true
 		var bp: Array = b_spec.get("pos", [0.0, 0.0, 0.0])
 		var bx: float = float(bp[0])
 		var bz: float = float(bp[2])
-		if bx >= min_x and bx <= max_x and bz >= min_z and bz <= max_z:
+		var bx_in: bool = (bx >= min_x) and (bx <= max_x if is_outer_x else bx < max_x)
+		var bz_in: bool = (bz >= min_z) and (bz <= max_z if is_outer_z else bz < max_z)
+		if bx_in and bz_in:
 			bp[1] = snappedf(float(bp[1]) + dy, 0.01)
-	if not outdoor_buildings.is_empty():
+			if not bid_s.is_empty():
+				shifted_bldg_ids[bid_s] = true
+	if not shifted_bldg_ids.is_empty():
 		_rebuild_all_outdoor_buildings()
+
 	var moved_any: bool = false
 	for rec in spawned_records:
 		var d: Dictionary = rec["data"]
+		if d.has("surface_binding"):
+			continue
 		var inst: Node3D = rec["node"]
 		if is_instance_valid(inst):
 			var px: float = inst.position.x
 			var pz: float = inst.position.z
-			if px >= min_x and px <= max_x and pz >= min_z and pz <= max_z:
+			var px_in: bool = (px >= min_x) and (px <= max_x if is_outer_x else px < max_x)
+			var pz_in: bool = (pz >= min_z) and (pz <= max_z if is_outer_z else pz < max_z)
+			var in_cell: bool = px_in and pz_in
+			var att_b: String = String(d.get("attached_bldg", ""))
+			var should_shift: bool = false
+			if not att_b.is_empty() and known_bldg_ids.has(att_b):
+				should_shift = shifted_bldg_ids.has(att_b)
+			else:
+				should_shift = in_cell
+			if should_shift:
+				checkout_record_from_batch(rec)
 				inst.position.y += dy
+				for sb in _iter_catalog_bodies(inst):
+					sb.force_update_transform()
 				d["pos"] = [snappedf(inst.position.x, 0.001), snappedf(inst.position.y, 0.001), snappedf(inst.position.z, 0.001)]
 				_sync_record_lights_world_pos(rec)
+				_sync_surface_children(rec, false)
+				for act in resident_actors:
+					if is_instance_valid(act) and act.is_seated_or_seating() and act.occupied_seat_node == inst:
+						_seat_by_id(inst, act.occupied_socket_uid, act)
 				moved_any = true
 	if moved_any:
 		rebuild_multimesh_batches()
+	if moved_any or not shifted_bldg_ids.is_empty():
+		emit_signal("structure_changed")
 
 
 const SOLID_RAIN_CANOPY_BLOCKS: Array[String] = [

@@ -7,9 +7,19 @@
     "wall_height_m": 5.85,
     "theme": "oak_warm",
     "door_x": -4.1,
-    "front_wing": {"min_x": -9.3, "max_x": 2.6, "depth_m": 2.4},
+    "front_wing": {
+      "min_x": -9.3,
+      "max_x": 2.6,
+      "depth_m": 2.4
+    },
     "floor_zones": [
-      {"min_x": 1.25, "max_x": 9.3, "min_z": -5.7, "max_z": -1.6, "theme": "terracotta_bakery"}
+      {
+        "min_x": 1.25,
+        "max_x": 9.3,
+        "min_z": -5.7,
+        "max_z": -1.6,
+        "theme": "terracotta_bakery"
+      }
     ],
     "exit_portal_to": "res://scenes_data/01_outdoor_village.json"
   },
@@ -86,7 +96,7 @@
     {
       "id": "in_window_curtains_large",
       "pos": [
-        2.38,
+        2.15,
         3.32,
         -5.5
       ],
@@ -96,7 +106,7 @@
     {
       "id": "in_wall_shelf_dishes",
       "pos": [
-        5.78,
+        5.62,
         2.95,
         -5.46
       ],
@@ -158,7 +168,7 @@
       "pos": [
         0.42,
         0.0,
-        -4.75
+        -4.6
       ],
       "rot_y": -14.0,
       "inst_uid": "gramophone_12"
@@ -178,7 +188,7 @@
       "pos": [
         3.42,
         0.0,
-        -4.92
+        -4.78
       ],
       "rot_y": 0.0,
       "inst_uid": "kitchen_counte_14"
@@ -188,17 +198,25 @@
       "pos": [
         4.62,
         1.57,
-        -4.88
+        -4.74
       ],
       "rot_y": -12.0,
-      "inst_uid": "bread_basket_15"
+      "inst_uid": "bread_basket_15",
+      "surface_binding": {
+        "host_uid": "kitchen_counte_14",
+        "plane_id": "tier_0",
+        "local_x": 1.2,
+        "local_z": 0.04,
+        "rot_y_rel": -12.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_stove_castiron",
       "pos": [
-        7.72,
+        8.24,
         0.0,
-        -4.88
+        -4.76
       ],
       "rot_y": 0.0,
       "inst_uid": "stove_castiron_16"
@@ -222,7 +240,15 @@
       ],
       "rot_y": 20.0,
       "variant": "coral_pot",
-      "inst_uid": "teapot_cups_18"
+      "inst_uid": "teapot_cups_18",
+      "surface_binding": {
+        "host_uid": "dining_table_r_17",
+        "plane_id": "tier_0",
+        "local_x": -0.67,
+        "local_z": -0.1,
+        "rot_y_rel": 20.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_chair_wood",

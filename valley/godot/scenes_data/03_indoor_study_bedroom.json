@@ -7,8 +7,15 @@
     "wall_height_m": 5.65,
     "theme": "sage_teal",
     "door_x": 0.0,
-    "front_wing": {"min_x": -2.85, "max_x": 2.85, "depth_m": 2.4},
-    "wall_zones": {"back_right": "navy_library", "right": "navy_library"},
+    "front_wing": {
+      "min_x": -2.85,
+      "max_x": 2.85,
+      "depth_m": 2.4
+    },
+    "wall_zones": {
+      "back_right": "navy_library",
+      "right": "navy_library"
+    },
     "exit_portal_to": "res://scenes_data/01_outdoor_village.json"
   },
   "camera": {
@@ -34,17 +41,18 @@
     {
       "sprite": "clover_sit.png",
       "pos": [
-        5.89,
+        5.08,
         0.691,
-        2.78
-      ]
+        3.45
+      ],
+      "seat_uid": "armchair_coral_16:seat_0"
     }
   ],
   "blocks": [
     {
       "id": "in_bookcase_double",
       "pos": [
-        -5.35,
+        -6.55,
         0.0,
         -4.82
       ],
@@ -54,7 +62,7 @@
     {
       "id": "in_window_curtains_large",
       "pos": [
-        -2.70,
+        -3.25,
         3.2,
         -5.2
       ],
@@ -65,7 +73,7 @@
     {
       "id": "in_window_curtains_large",
       "pos": [
-        2.75,
+        3.2,
         3.2,
         -5.2
       ],
@@ -76,7 +84,7 @@
     {
       "id": "wall_painting_landscape",
       "pos": [
-        5.85,
+        6.35,
         3.55,
         -5.26
       ],
@@ -112,7 +120,15 @@
         0.82
       ],
       "rot_y": 16.0,
-      "inst_uid": "ext_vintage_ra_07"
+      "inst_uid": "ext_vintage_ra_07",
+      "surface_binding": {
+        "host_uid": "writing_desk_06",
+        "plane_id": "tier_0",
+        "local_x": 0.87,
+        "local_z": -0.1,
+        "rot_y_rel": -164.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "prop_book_stack",
@@ -122,7 +138,15 @@
         0.66
       ],
       "rot_y": 22.0,
-      "inst_uid": "desk_open_notes_18"
+      "inst_uid": "desk_open_notes_18",
+      "surface_binding": {
+        "host_uid": "writing_desk_06",
+        "plane_id": "tier_0",
+        "local_x": -0.67,
+        "local_z": 0.06,
+        "rot_y_rel": -158.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_chair_wood",
@@ -168,18 +192,26 @@
       "id": "prop_table_lamp",
       "pos": [
         3.35,
-        1.02,
+        1.022,
         -4.65
       ],
       "rot_y": 0.0,
-      "inst_uid": "table_lamp_12"
+      "inst_uid": "table_lamp_12",
+      "surface_binding": {
+        "host_uid": "nightstand_woo_11",
+        "plane_id": "tier_0",
+        "local_x": 0.0,
+        "local_z": 0.0,
+        "rot_y_rel": 0.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_bed_wide",
       "pos": [
         5.85,
         0.0,
-        -3.22
+        -3.05
       ],
       "rot_y": 0.0,
       "inst_uid": "bed_wide_13"
@@ -189,7 +221,7 @@
       "pos": [
         5.85,
         0.0,
-        -1.02
+        -0.68
       ],
       "rot_y": 0.0,
       "variant": "teal_trunk",
@@ -199,18 +231,26 @@
       "id": "prop_book_stack",
       "pos": [
         6.32,
-        1.01,
-        -1.02
+        1.007,
+        -0.68
       ],
       "rot_y": -18.0,
-      "inst_uid": "book_stack_15"
+      "inst_uid": "book_stack_15",
+      "surface_binding": {
+        "host_uid": "wooden_trunk_14",
+        "plane_id": "tier_0",
+        "local_x": 0.47,
+        "local_z": 0.0,
+        "rot_y_rel": -18.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_armchair_coral",
       "pos": [
-        5.95,
+        5.15,
         0.0,
-        2.68
+        3.35
       ],
       "rot_y": -32.0,
       "inst_uid": "armchair_coral_16"
@@ -218,9 +258,9 @@
     {
       "id": "in_coffee_table_set",
       "pos": [
-        3.20,
+        2.75,
         0.0,
-        2.88
+        3.35
       ],
       "rot_y": 12.0,
       "inst_uid": "coffee_table_s_17"

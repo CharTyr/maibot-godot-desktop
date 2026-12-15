@@ -69,6 +69,7 @@ var mouse_peek_button: int = 0
 
 var base_ortho_size: float = 17.375
 var pixelation_enabled: bool = true
+var _subpixel_px_offset: Vector2 = Vector2.ZERO
 var time_preset: int = 0
 var solar_hour: float = 10.5
 
@@ -681,6 +682,8 @@ func _on_workbench_peek_step(dir_step: int, fine: bool = false) -> void:
 
 
 func _on_workbench_adjust_solar_hour(delta_h: float) -> void:
+	if is_nan(delta_h) or is_inf(delta_h):
+		return
 	if absf(delta_h) > 100.0:
 		_apply_time_of_day(time_preset + 1)
 	else:
@@ -701,16 +704,23 @@ func _snap_camera_to_texel_grid() -> void:
 	if scene_loader != null:
 		scene_loader.update_light_budget_focus(cam_target_pos)
 
+	var inv_b: Basis = basis.inverse()
 	if upscaler_mat != null:
-		upscaler_mat.set_shader_parameter("cam_pan_px", Vector2(cam_target_pos.x * 16.0, cam_target_pos.z * 8.0))
+		var view_tgt: Vector3 = inv_b * cam_target_pos
+		var zoom_scale: float = base_ortho_size / maxf(0.1, pixel_cam.size)
+		var px_per_m: float = (17.375 / maxf(0.1, pixel_cam.size)) * 16.0
+		var pan_px: Vector2 = Vector2(view_tgt.x, -view_tgt.y) * px_per_m
+		upscaler_mat.set_shader_parameter("cam_pan_px", pan_px)
+		upscaler_mat.set_shader_parameter("cam_zoom_scale", zoom_scale)
 
 	if not pixelation_enabled:
 		pixel_cam.position = Vector3.ZERO
-		upscaler_mat.set_shader_parameter("subpixel_offset_uv", Vector2.ZERO)
+		_subpixel_px_offset = Vector2.ZERO
+		if upscaler_mat != null:
+			upscaler_mat.set_shader_parameter("subpixel_offset_uv", Vector2.ZERO)
 		return
 
 	var texel_world: float = pixel_cam.size / float(VP_H)
-	var inv_b: Basis = basis.inverse()
 	var cam_space_origin: Vector3 = inv_b * cam_rig.global_position
 	var snapped_x: float = floorf(cam_space_origin.x / texel_world) * texel_world
 	var snapped_y: float = floorf(cam_space_origin.y / texel_world) * texel_world
@@ -723,8 +733,10 @@ func _snap_camera_to_texel_grid() -> void:
 	var scale_y: float = maxf(1.0, roundf(win_sz.y / float(VP_H - 2)))
 	var q_rem_x: float = roundf((rem_x / texel_world) * scale_x) / scale_x
 	var q_rem_y: float = roundf((rem_y / texel_world) * scale_y) / scale_y
+	_subpixel_px_offset = Vector2(q_rem_x, -q_rem_y)
 	var uv_off: Vector2 = Vector2(q_rem_x / float(VP_W), -q_rem_y / float(VP_H))
-	upscaler_mat.set_shader_parameter("subpixel_offset_uv", uv_off)
+	if upscaler_mat != null:
+		upscaler_mat.set_shader_parameter("subpixel_offset_uv", uv_off)
 
 	if workbench != null and workbench.is_open:
 		workbench._sync_xray_shader_state()
@@ -740,8 +752,24 @@ func _apply_time_of_day(preset: int) -> void:
 		set_solar_hour(21.5)
 
 
+static func _eval_twilight_energy_dip(h: float) -> float:
+	if h >= 4.8 and h <= 5.8:
+		var dt_dawn: float = smoothstep(4.8, 5.8, h)
+		return 1.0 - 0.52 * sin(dt_dawn * PI)
+	if h >= 19.0 and h <= 20.3:
+		var dt_dusk: float = smoothstep(19.0, 20.3, h)
+		return 1.0 - 0.52 * sin(dt_dusk * PI)
+	return 1.0
+
+
 func set_solar_hour(hour_val: float) -> Dictionary:
 	## 06:00 - 24:00 连续太阳轨迹引擎: 动态驱动太阳方位角/仰角、色温、室内 3D 窗格遮阳罩与像素阶梯暖灯
+	if is_nan(hour_val) or is_inf(hour_val):
+		return {
+			"ok": false,
+			"reason": "invalid_solar_hour",
+			"solar_hour": snappedf(solar_hour, 0.01)
+		}
 	solar_hour = fposmod(hour_val, 24.0)
 	var is_in: bool = scene_loader != null and scene_loader.is_indoor_scene
 	var w_id: String = scene_loader.scene_weather if scene_loader != null else "clear_pollen"
@@ -769,18 +797,35 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 	else:
 		time_preset = 0
 
-	var sun_pitch: float = -50.0
-	var sun_yaw: float = -28.0
-	if solar_hour >= 5.5 and solar_hour <= 19.8:
-		var day_u: float = clampf((solar_hour - 5.5) / 14.3, 0.0, 1.0)
-		sun_yaw = lerpf(-48.0, 46.0, day_u)
-		sun_pitch = lerpf(-31.0, -56.0, sin(day_u * PI)) + (0.0 if is_in else 17.0 * dusk_w)
-		if is_in:
-			sun_pitch = clampf(sun_pitch, -54.0, -34.0)
-	sun_light.rotation_degrees = Vector3(sun_pitch, sun_yaw, 0.0)
-	sun_light.directional_shadow_max_distance = 34.0 if is_in else 68.0
+	var moon_q: Quaternion = Quaternion.from_euler(Vector3(deg_to_rad(-50.0), deg_to_rad(-28.0), 0.0))
+	var day_u: float = clampf((solar_hour - 5.8) / (19.0 - 5.8), 0.0, 1.0)
+	var arc_yaw: float = lerpf(-48.0, 46.0, day_u)
+	var arc_sin: float = sin(day_u * PI)
+	var arc_pitch: float = -42.0
+	if is_in:
+		arc_pitch = lerpf(-34.0, -54.0, arc_sin)
+	else:
+		var horizon_p: float = lerpf(-18.0, -15.0, day_u)
+		arc_pitch = lerpf(horizon_p, -56.0, arc_sin)
+	var sun_q: Quaternion = Quaternion.from_euler(Vector3(deg_to_rad(arc_pitch), deg_to_rad(arc_yaw), 0.0))
+	var final_q: Quaternion = sun_q
+	if solar_hour < 4.8 or solar_hour > 20.3:
+		final_q = moon_q
+	elif solar_hour < 5.8:
+		var dawn_t: float = smoothstep(4.8, 5.8, solar_hour)
+		final_q = moon_q.slerp(sun_q, dawn_t)
+	elif solar_hour > 19.0:
+		var dusk_t: float = smoothstep(19.0, 20.3, solar_hour)
+		final_q = sun_q.slerp(moon_q, dusk_t)
 
-	var dir_to_sun: Vector3 = Basis.from_euler(Vector3(deg_to_rad(sun_pitch), deg_to_rad(sun_yaw), 0.0)).z.normalized()
+	var sun_basis: Basis = Basis(final_q)
+	sun_light.basis = sun_basis
+	var sun_eul: Vector3 = sun_basis.get_euler()
+	var sun_pitch: float = rad_to_deg(sun_eul.x)
+	var sun_yaw: float = rad_to_deg(sun_eul.y)
+	sun_light.directional_shadow_max_distance = 56.0 if is_in else 68.0
+
+	var dir_to_sun: Vector3 = sun_basis.z.normalized()
 
 	catalog.apply_continuous_lighting_state(dusk_w, night_w, is_in, w_id, b_id)
 	if scene_loader != null:
@@ -802,7 +847,8 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 	sun_light.light_color = day_sun_c.lerp(dusk_sun_c, dusk_w).lerp(night_sun_c, night_w)
 
 	var day_sun_e: float = 0.74 if is_rain_out else (1.02 if is_in else (1.08 if is_arid else 1.04))
-	sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.42 if is_in else 0.40, night_w)
+	var twilight_dip: float = _eval_twilight_energy_dip(solar_hour)
+	sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.42 if is_in else 0.40, night_w) * twilight_dip
 
 	var day_amb_c: Color = Color("#657A92") if is_rain_out else (Color("#7E889E") if is_in else (Color("#7D768E") if is_arid else Color("#6C7A91")))
 	var dusk_amb_c: Color = Color("#65587E") if is_arid else Color("#5F5980")
@@ -912,7 +958,7 @@ func sync_atmosphere_uniforms() -> void:
 		sun_light.light_color = day_sun_c.lerp(Color("#FFB457"), dusk_w).lerp(Color("#86A4D4"), night_w)
 		var base_day_e: float = 1.08 if is_arid else 1.04
 		var day_sun_e: float = lerpf(base_day_e, 0.74, cloud_dim)
-		sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.40, night_w)
+		sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.40, night_w) * _eval_twilight_energy_dip(solar_hour)
 
 		var clear_amb_c: Color = Color("#7D768E") if is_arid else Color("#6C7A91")
 		var day_amb_c: Color = clear_amb_c.lerp(Color("#657A92"), cloud_dim)
@@ -1007,14 +1053,45 @@ func toggle_pixelation() -> void:
 	_snap_camera_to_texel_grid()
 
 
+func screen_to_subviewport_px(screen_pos: Vector2) -> Vector2:
+	var win_sz: Vector2 = get_viewport_rect().size
+	var uv: Vector2 = Vector2(
+		screen_pos.x / maxf(win_sz.x, 1.0),
+		screen_pos.y / maxf(win_sz.y, 1.0)
+	)
+	if not pixelation_enabled:
+		var raw_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else win_sz
+		return uv * raw_sz
+	return Vector2(1.0, 1.0) + uv * Vector2(float(VP_W - 2), float(VP_H - 2)) + _subpixel_px_offset
+
+
+func _screen_to_subviewport_px(screen_pos: Vector2) -> Vector2:
+	return screen_to_subviewport_px(screen_pos)
+
+
+func subviewport_px_to_screen(vp_pt: Vector2) -> Vector2:
+	var win_sz: Vector2 = get_viewport_rect().size
+	if not pixelation_enabled:
+		var raw_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else win_sz
+		return Vector2(
+			(vp_pt.x / maxf(raw_sz.x, 1.0)) * win_sz.x,
+			(vp_pt.y / maxf(raw_sz.y, 1.0)) * win_sz.y
+		)
+	var active_px: Vector2 = vp_pt - Vector2(1.0, 1.0) - _subpixel_px_offset
+	return Vector2(
+		(active_px.x / float(VP_W - 2)) * win_sz.x,
+		(active_px.y / float(VP_H - 2)) * win_sz.y
+	)
+
+
+func _world_to_screen(world_p: Vector3) -> Vector2:
+	return subviewport_px_to_screen(pixel_cam.unproject_position(world_p))
+
+
 func _update_mouse_meadow_breeze(screen_pos: Vector2) -> void:
 	if scene_loader == null or scene_loader.is_indoor_scene or flora_scatter == null:
 		return
-	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_pt: Vector2 = _screen_to_subviewport_px(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	if absf(rd.y) > 0.01:
@@ -1025,11 +1102,7 @@ func _update_mouse_meadow_breeze(screen_pos: Vector2) -> void:
 
 
 func _raycast_resident(screen_pos: Vector2) -> ValleyResidentActor:
-	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_pt: Vector2 = _screen_to_subviewport_px(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	var space: PhysicsDirectSpaceState3D = sub_viewport.find_world_3d().direct_space_state
@@ -1049,11 +1122,7 @@ func _raycast_portal(screen_pos: Vector2) -> String:
 
 
 func _portal_hit(screen_pos: Vector2) -> Dictionary:
-	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_pt: Vector2 = _screen_to_subviewport_px(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	var space: PhysicsDirectSpaceState3D = sub_viewport.find_world_3d().direct_space_state
@@ -1073,11 +1142,7 @@ func _portal_hit(screen_pos: Vector2) -> Dictionary:
 
 
 func _raycast_functional_asset(screen_pos: Vector2) -> String:
-	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_pt: Vector2 = _screen_to_subviewport_px(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	var space: PhysicsDirectSpaceState3D = sub_viewport.find_world_3d().direct_space_state
@@ -2489,13 +2554,31 @@ func _cycle_outdoor_biome() -> void:
 	if scene_loader == null or scene_loader.is_indoor_scene:
 		return
 	var next_b: String = MeadowFloraScatter.next_biome_id(scene_loader.outdoor_biome)
+	if not scene_loader.transient_weather_base.is_empty():
+		scene_loader.scene_weather = scene_loader.transient_weather_base
+		scene_loader.transient_weather_base = ""
+	if next_b == "arid_sandstone":
+		if nature != null:
+			nature.pin_weather()
+			nature.rain = 0.0
+			nature.wet = 0.0
+			nature.cover = 0.0
+			nature.wind = 0.0
+		if scene_loader.scene_weather in ["summer_rain", "falling_leaves", "soft_snow"]:
+			scene_loader.scene_weather = "clear_pollen"
 	scene_loader.outdoor_biome = next_b
 	if terrain_grid != null and terrain_grid.is_active:
-		terrain_grid.current_biome_id = next_b
-		terrain_grid.rebuild_all()
+		terrain_grid.apply_biome(next_b)
+		if terrain_grid.mat_water != null:
+			terrain_grid.mat_water.set_shader_parameter("autumn_pond", next_b == "autumn_ochre")
+		scene_loader.terrain_grid_spec = terrain_grid.serialize_to_dict()
 	_refresh_outdoor_flora()
 	_sync_weather_and_lighting()
 	mark_nav_graph_dirty()
+	if workbench != null and workbench.is_open:
+		workbench._refresh_status_text()
+	if pocket_hud != null:
+		pocket_hud.sync_top_bar()
 
 
 func _cycle_outdoor_weather() -> void:

@@ -5,7 +5,7 @@ class_name ValleyPocketHud
 ##   1. 高分 HUD 同尺度世界聊天气泡 (14px 像素字 + 双层阶梯气泡框 + 防面部遮挡偏移 + 140ms 柔和弹入)。
 ##   2. 顶栏直觉联动: 左上房间牌可点击直开当前户型图并自动定位；右上动态陈列同屋全部在场居民头像键帽一键切换。
 ##   3. 建筑测绘级户型图: 自动定位当前建筑与子房间、16px 测绘暗格底纹、琥珀当前房高亮、采光窗洞、真实家具俯视地标与在场居民定位钉。
-##   4. 对称三卡串门车票: 离屏快照智能裁去室内四周深色虚空黑边，移除顶栏谜语按钮，右侧内嵌虚线邮票「本屋车票收发」交互票槽。
+##   4. 对称三卡串门车票: 离屏快照智能裁去室内四周深色虚空黑边，移除顶栏谜语按钮，右侧常驻虚线邮票「本屋车票收发」交互票槽。
 ##   5. 三档变焦拍立得相机: 支持滚轮与键帽 1.0x / 1.4x / 1.9x 正交变焦，冲印相纸弹出时自动收起左下取景角标防重叠。
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
@@ -76,6 +76,7 @@ var btn_dock_build: UI.PocketKeyButton
 # --- 右侧滑入角色卡 (296px, 固定高度下沉液晶屏) ---
 var is_resident_card_open: bool = false
 var selected_resident_id: String = ""
+var inspected_resident_actor: ValleyResidentActor = null
 var active_res_tab: int = 0 # 0: 手帐, 1: 朋友, 2: 角色
 var resident_card: UI.PocketShellPanel
 var res_portrait_rect: TextureRect
@@ -128,6 +129,7 @@ var _momo_preview_cache: Texture2D = null
 var is_camera_mode: bool = false
 var cam_zoom_idx: int = 0
 var _cam_zoom_tw: Tween = null
+var _flash_tw: Tween = null
 var _is_capturing_photo: bool = false
 var _capture_seq: int = 0
 var _is_wiping_scene: bool = false
@@ -145,9 +147,12 @@ var polaroid_caption_lbl: Label
 var _polaroid_tw: Tween = null
 var _veil_tw: Tween = null
 
-# --- 切房暖墨转场遮罩 ---
+# --- 切房暖墨转场遮罩与轻量短提示 ---
 var room_wipe_rect: ColorRect
 var _wipe_tw: Tween = null
+var hud_toast_shell: UI.PocketShellPanel
+var hud_toast_lbl: Label
+var _hud_toast_tw: Tween = null
 
 # --- 生活化手帐记录 ---
 var diary_entries: Array[Dictionary] = []
@@ -198,6 +203,53 @@ func _seed_initial_diary() -> void:
 		{"icon": "book", "when": "上午", "who": "玛丽娜", "text": "在窗边翻看植物图鉴"},
 		{"icon": "cup", "when": "片刻前", "who": "阿霞", "text": "把刚泡好的热茶端上木桌"}
 	]
+
+
+func _is_guest_scene_active() -> bool:
+	if scene_loader == null:
+		return false
+	if scene_loader.get("is_visiting_guest_bundle") == true:
+		return true
+	return scene_loader.current_scene_path.begins_with("guest://")
+
+
+func _resolve_base_ortho_size() -> float:
+	if game == null:
+		return 17.375
+	if game.has_method("effective_ortho_size"):
+		return float(game.call("effective_ortho_size", 1.0))
+	if game.has_method("_get_effective_ortho_size"):
+		return float(game.call("_get_effective_ortho_size"))
+	var bs: Variant = game.get("base_ortho_size")
+	if (bs is float or bs is int) and float(bs) > 0.1:
+		return float(bs)
+	return 17.375
+
+
+func show_toast(msg: String) -> void:
+	var clean := msg.strip_edges()
+	if clean.is_empty() or hud_toast_shell == null or hud_toast_lbl == null:
+		return
+	hud_toast_lbl.text = clean
+	if is_instance_valid(_hud_toast_tw):
+		_hud_toast_tw.kill()
+	hud_toast_shell.visible = true
+	hud_toast_shell.modulate.a = 1.0
+	var min_sz := hud_toast_shell.get_combined_minimum_size()
+	hud_toast_shell.offset_left = -roundf(min_sz.x * 0.5)
+	hud_toast_shell.offset_right = roundf(min_sz.x * 0.5)
+	if is_inside_tree():
+		_hud_toast_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		_hud_toast_tw.tween_interval(1.45)
+		_hud_toast_tw.tween_property(hud_toast_shell, "modulate:a", 0.0, 0.25)
+		_hud_toast_tw.tween_callback(func() -> void:
+			if hud_toast_shell != null:
+				hud_toast_shell.visible = false
+		)
+
+
+func _show_toast(msg: String) -> void:
+	show_toast(msg)
 
 
 func _format_clock_str(hour_val: float) -> String:
@@ -273,20 +325,82 @@ func _resident_activity_phrase(act: ValleyResidentActor) -> String:
 	return "悠闲驻足"
 
 
+static func _is_ascii_snake_token(s: String) -> bool:
+	if s.is_empty():
+		return false
+	for i in range(s.length()):
+		var c: int = s.unicode_at(i)
+		var ok: bool = (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95
+		if not ok:
+			return false
+	return true
+
+
+static func sanitize_room_display_title(raw_title: String) -> String:
+	var t := raw_title.strip_edges()
+	if t.is_empty():
+		return "晴风山谷"
+	# Strip trailing internal theme key annotations such as "(oak_warm)" or "（oak_warm）"
+	var open_p := t.rfind("(")
+	if open_p > 0 and t.ends_with(")"):
+		var inner := t.substr(open_p + 1, t.length() - open_p - 2).strip_edges().to_lower()
+		if _is_ascii_snake_token(inner):
+			t = t.substr(0, open_p).strip_edges()
+	var open_fw := t.rfind("（")
+	if open_fw > 0 and t.ends_with("）"):
+		var inner_fw := t.substr(open_fw + 1, t.length() - open_fw - 2).strip_edges().to_lower()
+		if _is_ascii_snake_token(inner_fw):
+			t = t.substr(0, open_fw).strip_edges()
+	if t.begins_with("自建室内#"):
+		var num_part := t.trim_prefix("自建室内#").strip_edges()
+		return ("自建小屋 " + num_part) if not num_part.is_empty() else "自建小屋"
+	if "#" in t:
+		t = t.replace("#", " ").strip_edges()
+	var low := t.to_lower()
+	if low.begins_with("ugc_room_"):
+		var num_u := low.trim_prefix("ugc_room_").strip_edges()
+		return ("自建小屋 " + num_u) if not num_u.is_empty() else "自建小屋"
+	if ValleyWorldTopology.HOMES.has(low):
+		var hi: Dictionary = ValleyWorldTopology.HOMES[low]
+		return String(hi.get("title", "山谷小屋"))
+	if ValleyWorldTopology.Rooms.STYLES.has(low):
+		var st_arr: Array = ValleyWorldTopology.Rooms.STYLES[low]
+		if not st_arr.is_empty():
+			return String(st_arr[0])
+	for th_d in RoomShellBuilder.ROOM_THEMES:
+		if String(th_d.get("id", "")) == low:
+			return String(th_d.get("label", "山谷小屋"))
+	if _is_ascii_snake_token(low):
+		return "山谷小屋"
+	return t
+
+
 func _clean_scene_title(scene_path: String) -> String:
 	if scene_path.begins_with("guest://"):
 		if scene_loader != null:
 			var raw_t := String(scene_loader.raw_scene_header.get("title", "")).strip_edges()
 			raw_t = raw_t.trim_prefix("访客串门 · ").trim_prefix("访客串门·").strip_edges()
 			if not raw_t.is_empty():
-				return raw_t
+				return sanitize_room_display_title(raw_t)
 		return "朋友的小院"
 	if world_topology != null and not scene_path.is_empty():
 		var ft := world_topology.get_friendly_title(scene_path)
 		if " · " in ft:
 			var parts := ft.split(" · ", false)
-			return parts[parts.size() - 1]
-		return ft
+			ft = parts[parts.size() - 1]
+		if _is_ascii_snake_token(ft.to_lower()) and scene_path.begins_with("interior://"):
+			var body := scene_path.trim_prefix("interior://")
+			var segs := body.split("/", false)
+			if segs.size() >= 3 and ValleyWorldTopology.Rooms.STYLES.has(segs[2]):
+				var st_a: Array = ValleyWorldTopology.Rooms.STYLES[segs[2]]
+				if not st_a.is_empty():
+					return String(st_a[0])
+			if segs.size() >= 2 and segs[1] == "2":
+				return "二楼客厅"
+			if segs.size() >= 1 and ValleyWorldTopology.HOMES.has(segs[0]):
+				var h_d: Dictionary = ValleyWorldTopology.HOMES[segs[0]]
+				return String(h_d.get("title", "山谷小屋"))
+		return sanitize_room_display_title(ft)
 	return "晴风山谷"
 
 
@@ -395,6 +509,9 @@ func _build_everyday_bars() -> void:
 	btn_dock_build = UI.PocketKeyButton.new("hammer", "打开装修台 · Tab", false, "coral", Vector2(84, 40), false, "装修")
 	btn_dock_build.pressed.connect(func() -> void:
 		if workbench != null:
+			if _is_guest_scene_active():
+				workbench.set_workbench_open(true)
+				return
 			open_modal("")
 			set_resident_card_open(false)
 			workbench.set_workbench_open(true)
@@ -485,6 +602,7 @@ func _on_top_right_portrait_clicked(cid: String) -> void:
 		set_resident_card_open(false)
 		return
 	selected_resident_id = cid
+	inspected_resident_actor = target_act
 	if target_act != null and game != null:
 		_pan_camera_safely_toward(target_act.global_position)
 	sync_top_bar()
@@ -738,6 +856,9 @@ func _switch_resident_tab(tab_idx: int, animate: bool = true) -> void:
 func set_resident_card_open(open_state: bool, focus_actor: ValleyResidentActor = null) -> void:
 	if focus_actor != null and is_instance_valid(focus_actor):
 		selected_resident_id = focus_actor.char_id
+		inspected_resident_actor = focus_actor
+	elif not open_state:
+		inspected_resident_actor = null
 	if open_state and active_modal != "":
 		open_modal("")
 	if is_resident_card_open == open_state and focus_actor == null:
@@ -770,21 +891,70 @@ func set_resident_card_open(open_state: bool, focus_actor: ValleyResidentActor =
 			if not is_resident_card_open:
 				resident_card.visible = false
 		)
+	if world_bubble_overlay != null:
+		world_bubble_overlay.queue_redraw()
+
+
+func _find_live_resident_by_cid(cid: String) -> ValleyResidentActor:
+	if scene_loader == null or cid.is_empty():
+		return null
+	for act in scene_loader.resident_actors:
+		if is_instance_valid(act) and not act.is_queued_for_deletion() and act.char_id == cid:
+			return act
+	return null
+
+
+func _validate_or_close_resident_card_on_sync() -> void:
+	if scene_loader == null:
+		inspected_resident_actor = null
+		return
+	if (
+		inspected_resident_actor != null
+		and is_instance_valid(inspected_resident_actor)
+		and not inspected_resident_actor.is_queued_for_deletion()
+		and scene_loader.resident_actors.has(inspected_resident_actor)
+	):
+		selected_resident_id = inspected_resident_actor.char_id
+		return
+	inspected_resident_actor = null
+	var rebound := _find_live_resident_by_cid(selected_resident_id)
+	if rebound != null:
+		inspected_resident_actor = rebound
+		return
+	if is_resident_card_open:
+		if is_instance_valid(_resident_tw):
+			_resident_tw.kill()
+		is_resident_card_open = false
+		if resident_card != null:
+			resident_card.visible = false
 
 
 func _resolve_active_resident() -> ValleyResidentActor:
 	if scene_loader == null or scene_loader.resident_actors.is_empty():
+		inspected_resident_actor = null
 		if scene_loader != null and scene_loader.character_registry != null and not selected_resident_id.is_empty():
 			if not scene_loader.character_registry.has_character(selected_resident_id):
 				selected_resident_id = "marina"
 		return null
+	if (
+		inspected_resident_actor != null
+		and is_instance_valid(inspected_resident_actor)
+		and not inspected_resident_actor.is_queued_for_deletion()
+		and scene_loader.resident_actors.has(inspected_resident_actor)
+		and (selected_resident_id.is_empty() or inspected_resident_actor.char_id == selected_resident_id)
+	):
+		selected_resident_id = inspected_resident_actor.char_id
+		return inspected_resident_actor
+	var matched := _find_live_resident_by_cid(selected_resident_id)
+	if matched != null:
+		inspected_resident_actor = matched
+		return matched
 	for act in scene_loader.resident_actors:
-		if is_instance_valid(act) and act.char_id == selected_resident_id:
-			return act
-	for act in scene_loader.resident_actors:
-		if is_instance_valid(act):
+		if is_instance_valid(act) and not act.is_queued_for_deletion():
 			selected_resident_id = act.char_id
+			inspected_resident_actor = act
 			return act
+	inspected_resident_actor = null
 	return null
 
 
@@ -819,6 +989,7 @@ func _refresh_resident_card_contents() -> void:
 
 	if res_diary_vbox != null:
 		for c in res_diary_vbox.get_children():
+			res_diary_vbox.remove_child(c)
 			c.queue_free()
 		var start_i := maxi(0, diary_entries.size() - 5)
 		var first_row := true
@@ -891,7 +1062,7 @@ func _refresh_resident_card_contents() -> void:
 		row.get_node("Marker").texture = UI.get_icon("check" if other == act else "pin", UI.COL_LIGHT_TEXT, 12)
 		index += 1
 
-	if reg == null:
+	if res_roster_grid == null or reg == null:
 		return
 	var roster := reg.list_character_ids()
 	if _listed_roster != roster:
@@ -945,6 +1116,7 @@ func _focus_resident(cid: String) -> void:
 	for actor in scene_loader.resident_actors:
 		if is_instance_valid(actor) and actor.char_id == cid:
 			selected_resident_id = cid
+			inspected_resident_actor = actor
 			_pan_camera_safely_toward(actor.global_position)
 			sync_top_bar()
 			break
@@ -956,7 +1128,7 @@ func _summon_or_switch_character(want_cid: String) -> void:
 		return
 	var cur_act := _resolve_active_resident()
 	var pos := cur_act.last_stand_pos if cur_act != null else Vector3(0.0, 0.0, 0.8)
-	var rep_id := cur_act.char_id if (cur_act != null and not scene_loader.current_scene_path.begins_with("guest://")) else ""
+	var rep_id := cur_act.char_id if (cur_act != null and not _is_guest_scene_active()) else ""
 	if rep_id.is_empty() and cur_act != null:
 		var off_idx := maxi(1, scene_loader.resident_actors.size())
 		pos = cur_act.last_stand_pos + Vector3(0.92 * (1.0 if off_idx % 2 == 1 else -1.0), 0.0, 0.25)
@@ -988,6 +1160,19 @@ func _on_resident_chat_pressed() -> void:
 	_refresh_resident_card_contents()
 
 
+func _did_resident_acquire_seat(act: ValleyResidentActor, interact_res: Variant) -> bool:
+	if act == null or not is_instance_valid(act):
+		return false
+	if interact_res is Dictionary:
+		if not bool((interact_res as Dictionary).get("ok", false)):
+			return false
+	if act.is_seated_or_seating():
+		return true
+	if act.state == ValleyResidentActor.State.WALKING and act.active_nav_meta.has("reserved_socket"):
+		return true
+	return false
+
+
 func _on_resident_seat_pressed() -> void:
 	var act := _resolve_active_resident()
 	if act == null or scene_loader == null:
@@ -996,9 +1181,12 @@ func _on_resident_seat_pressed() -> void:
 	if dir_node != null and dir_node.has_method("notify_external_override"):
 		dir_node.call("notify_external_override", act.char_id, 18.0)
 	var was_sitting := act.is_seated_or_seating()
-	scene_loader.interact_with_resident(act, false)
-	if was_sitting or act.is_seated_or_seating():
-		_append_diary("seat", _char_display_name(act.char_id), "起身舒展了一下" if was_sitting else "找了张舒服的椅子坐下")
+	var res_v: Variant = scene_loader.interact_with_resident(act, false)
+	if was_sitting:
+		if not act.is_seated_or_seating():
+			_append_diary("seat", _char_display_name(act.char_id), "起身舒展了一下")
+	elif _did_resident_acquire_seat(act, res_v):
+		_append_diary("seat", _char_display_name(act.char_id), "找了张舒服的椅子坐下")
 	else:
 		act.show_pixel_bubble("chat", "附近没有空座啦", 2.4)
 	_refresh_resident_card_contents()
@@ -1047,7 +1235,7 @@ func _on_social_encounter_triggered(ca: String, cb: String, _sum_s: String) -> v
 
 
 # =============================================================================
-# 3. 模态弹窗：建筑测绘级平面户型图 & 对称三卡满幅串门车票
+# 3. 模态弹窗：建筑测绘级平面户型图 & 对称三卡满幅串门车票（右侧票槽常驻可见）
 # =============================================================================
 func _build_modals() -> void:
 	modal_backdrop = ColorRect.new()
@@ -1144,7 +1332,7 @@ func _build_modals() -> void:
 	floorplan_canvas.room_clicked.connect(_on_floorplan_room_clicked)
 	map_lcd.add_child(floorplan_canvas)
 
-	# --- B. 对称三卡串门车票明信片弹窗 (636x344: 顶栏零谜语按钮，三卡对称严丝合缝!) ---
+	# --- B. 对称三卡串门车票明信片弹窗 (636x344: 左侧车票横滑 + 右侧收发票槽常驻可见!) ---
 	visit_modal = UI.PocketShellPanel.new(false, 14, 14, 12)
 	visit_modal.visible = false
 	visit_modal.anchor_left = 0.5
@@ -1489,15 +1677,22 @@ func _on_floorplan_room_clicked(target_path: String) -> void:
 
 func _transition_to_scene_path(target_path: String) -> void:
 	if game == null or target_path.is_empty() or target_path.begins_with("guest://"):
+		_is_wiping_scene = false
 		return
 	if is_instance_valid(_wipe_tw):
 		_wipe_tw.kill()
+	if not is_inside_tree() or room_wipe_rect == null:
+		_is_wiping_scene = false
+		game.call("load_scene_by_path", target_path)
+		sync_all_state()
+		return
 	_is_wiping_scene = true
 	room_wipe_rect.visible = true
 	room_wipe_rect.modulate.a = 0.0
 	_wipe_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	_wipe_tw.tween_property(room_wipe_rect, "modulate:a", 0.88, 0.09)
 	_wipe_tw.tween_callback(func() -> void:
+		_is_wiping_scene = false
 		game.call("load_scene_by_path", target_path)
 		sync_all_state()
 	)
@@ -1552,6 +1747,7 @@ func _rebuild_visit_modal() -> void:
 		visit_cards_hbox.remove_child(c)
 		c.queue_free()
 
+
 	var reg := scene_loader.character_registry if scene_loader != null else null
 	var live_snap_img := _capture_live_room_snapshot_img(204, 126)
 	var live_snap_tex: Texture2D = ImageTexture.create_from_image(live_snap_img) if live_snap_img != null else null
@@ -1571,7 +1767,7 @@ func _rebuild_visit_modal() -> void:
 	)
 	visit_cards_hbox.add_child(momo_card)
 
-	# 2. 扫描本地已保存或收到的 user://home_bundles/*.json 明信片车票 (自动去黑边满幅展示!)
+	# 2. 扫描本地已保存或收到的明信片车票 (仅使用车票自带预览图，绝不将当前房间实景误绑到外部车票!)
 	var added_saved_cards := 0
 	var dir := DirAccess.open("user://home_bundles")
 	if dir != null:
@@ -1592,12 +1788,10 @@ func _rebuild_visit_modal() -> void:
 			if parsed is Dictionary and (parsed as Dictionary).has("scene"):
 				var pd: Dictionary = parsed
 				var ow: Dictionary = pd.get("owner", {}) if pd.get("owner", null) is Dictionary else {}
-				var h_title := String(ow.get("home_title", f_item.get_basename()))
+				var h_title := sanitize_room_display_title(String(ow.get("home_title", f_item.get_basename())))
 				var raw_author := String(ow.get("author_id", "好友"))
 				var a_name := "山谷主人 · 实景留影" if raw_author in ["pocket_host", "山谷主人"] else raw_author
 				var snap_tex := _decode_bundle_preview_tex(pd)
-				if snap_tex == null:
-					snap_tex = live_snap_tex
 				var cap_pd := pd
 				var u_card := Views.PostcardTicketControl.new(
 					h_title,
@@ -1631,8 +1825,10 @@ func _rebuild_visit_modal() -> void:
 		)
 		visit_cards_hbox.add_child(pat_card)
 
-	# 3. 右侧虚线邮票交互票槽：寄出本屋车票 / 粘贴好友车票码
-	var is_in_guest := (scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"))
+
+
+	# 3. 右侧常驻虚线邮票交互票槽：无论相册中已存多少张车票，始终固定在右侧可随时寄出/粘贴
+	var is_in_guest := _is_guest_scene_active()
 	var cur_room_title := _clean_scene_title(scene_loader.current_scene_path if scene_loader != null else "")
 	if _visit_stub != null:
 		_visit_stub.get_parent().remove_child(_visit_stub)
@@ -1654,39 +1850,61 @@ func _rebuild_visit_modal() -> void:
 
 
 func _visit_bundle_with_wipe(bundle: Dictionary, is_momo_featured: bool = false) -> void:
-	if game == null or bundle.is_empty():
-		return
 	if is_instance_valid(_wipe_tw):
 		_wipe_tw.kill()
+	if game == null or bundle.is_empty():
+		_is_wiping_scene = false
+		if room_wipe_rect != null:
+			room_wipe_rect.visible = false
+		return
+	if not is_inside_tree() or room_wipe_rect == null:
+		_is_wiping_scene = false
+		var rep_direct: Variant = game.call("visit_home_bundle_dict", bundle, false)
+		sync_all_state()
+		if rep_direct is Dictionary and not bool((rep_direct as Dictionary).get("ok", false)):
+			show_toast("明信片无法打开")
+		return
+	_is_wiping_scene = true
 	room_wipe_rect.visible = true
 	room_wipe_rect.modulate.a = 0.0
 	_wipe_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 	_wipe_tw.tween_property(room_wipe_rect, "modulate:a", 0.90, 0.09)
 	_wipe_tw.tween_callback(func() -> void:
+		_is_wiping_scene = false
 		var result: Dictionary = game.call("visit_home_bundle_dict", bundle, false)
 		sync_all_state()
 		if not result.get("ok", false):
 			open_modal("visit")
-			_visit_stub.feedback.text = "车票无法使用，请重新获取"
+			if _visit_stub != null and _visit_stub.feedback != null:
+				_visit_stub.feedback.text = "车票无法使用，请重新获取"
 		elif is_momo_featured:
 			call_deferred("_cache_momo_live_preview_later")
 	)
 	_wipe_tw.tween_property(room_wipe_rect, "modulate:a", 0.0, 0.15)
 	_wipe_tw.tween_callback(func() -> void:
 		room_wipe_rect.visible = false
+		_is_wiping_scene = false
 	)
 
 
+func _await_frame_draw_or_process() -> void:
+	if DisplayServer.get_name() == "headless":
+		if is_inside_tree():
+			await get_tree().process_frame
+	else:
+		await RenderingServer.frame_post_draw
+
+
 func _cache_momo_live_preview_later() -> void:
-	await RenderingServer.frame_post_draw
-	await RenderingServer.frame_post_draw
+	await _await_frame_draw_or_process()
+	await _await_frame_draw_or_process()
 	var snap := _capture_live_room_snapshot_img(204, 126)
 	if snap != null:
 		_momo_preview_cache = ImageTexture.create_from_image(snap)
 
 
 func _share_current_home_bundle() -> void:
-	if scene_loader == null or game == null or scene_loader.current_scene_path.begins_with("guest://"):
+	if scene_loader == null or game == null or _is_guest_scene_active():
 		return
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog
 	if cat == null:
@@ -1712,23 +1930,52 @@ func _share_current_home_bundle() -> void:
 	btn_visit_share.flash_checkmark(1.3)
 
 
+func _parse_bundle_dict_candidate(raw_txt: String) -> Dictionary:
+	var trimmed := raw_txt.strip_edges()
+	if trimmed.is_empty():
+		return {}
+	var json_src := trimmed
+	if not json_src.begins_with("{"):
+		var b64_clean := trimmed
+		var colon_i := b64_clean.find(":")
+		if colon_i > 0 and colon_i < 24 and not b64_clean.begins_with("\""):
+			b64_clean = b64_clean.substr(colon_i + 1).strip_edges()
+		if b64_clean.length() >= 16:
+			var dec := Marshalls.base64_to_utf8(b64_clean).strip_edges()
+			if dec.begins_with("{"):
+				json_src = dec
+	if not json_src.begins_with("{"):
+		return {}
+	var parsed: Variant = JSON.parse_string(json_src)
+	if parsed is Dictionary:
+		var pd: Dictionary = parsed
+		var raw_sc: Variant = pd.get("scene", pd)
+		if (
+			raw_sc is Dictionary
+			and (raw_sc as Dictionary).get("blocks", null) is Array
+			and String((raw_sc as Dictionary).get("type", "outdoor")) in ["indoor", "outdoor"]
+		):
+			return pd
+	return {}
+
+
 func _import_guest_bundle_from_clipboard_or_disk() -> void:
-	var raw := DisplayServer.clipboard_get().strip_edges()
-	if not raw.begins_with("{") and FileAccess.file_exists("user://ugc_agent_bridge.json"):
+	var raw := DisplayServer.clipboard_get().strip_edges() if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) else ""
+	if _parse_bundle_dict_candidate(raw).is_empty() and FileAccess.file_exists("user://ugc_agent_bridge.json"):
 		raw = FileAccess.get_file_as_string("user://ugc_agent_bridge.json").strip_edges()
 	_import_ticket(raw)
 
 
 func _import_ticket(raw: String) -> void:
-	var parsed: Variant = JSON.parse_string(raw) if raw.begins_with("{") else null
-	if parsed is Dictionary:
-		var pd: Dictionary = parsed
-		var raw_sc: Variant = pd.get("scene", pd)
-		if raw_sc is Dictionary and raw_sc.get("blocks") is Array and raw_sc.get("type") in ["indoor", "outdoor"]:
-			open_modal("")
-			_visit_bundle_with_wipe(pd, false)
-			return
-	_visit_stub.feedback.text = "剪贴板里没有有效车票"
+	var pd := _parse_bundle_dict_candidate(raw)
+	if not pd.is_empty():
+		if btn_visit_import != null and is_instance_valid(btn_visit_import):
+			btn_visit_import.flash_checkmark(1.1)
+		open_modal("")
+		_visit_bundle_with_wipe(pd, false)
+		return
+	if _visit_stub != null and _visit_stub.feedback != null:
+		_visit_stub.feedback.text = "剪贴板里没有有效车票"
 
 
 # =============================================================================
@@ -1845,6 +2092,51 @@ func _build_transition_layers() -> void:
 	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(room_wipe_rect)
 
+	hud_toast_shell = UI.PocketShellPanel.new(false, 10, 12, 6)
+	hud_toast_shell.visible = false
+	hud_toast_shell.anchor_left = 0.5
+	hud_toast_shell.anchor_right = 0.5
+	hud_toast_shell.anchor_top = 0.0
+	hud_toast_shell.anchor_bottom = 0.0
+	hud_toast_shell.offset_left = -76.0
+	hud_toast_shell.offset_right = 76.0
+	hud_toast_shell.offset_top = EDGE_MARGIN + 6.0
+	hud_toast_shell.offset_bottom = EDGE_MARGIN + 38.0
+	hud_toast_shell.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(hud_toast_shell)
+
+	hud_toast_lbl = UI.make_label("", UI.COL_LIGHT_TEXT, 12)
+	hud_toast_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	hud_toast_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_toast_shell.add_child(hud_toast_lbl)
+
+
+func _restore_camera_ortho_zoom_immediate() -> void:
+	if is_instance_valid(_cam_zoom_tw):
+		_cam_zoom_tw.kill()
+	_cam_zoom_tw = null
+	cam_zoom_idx = 0
+	if btn_cam_zoom != null:
+		btn_cam_zoom.display_label = CAM_ZOOM_LABELS[0]
+		btn_cam_zoom.set_active_mint(false)
+		btn_cam_zoom.queue_redraw()
+	if camera_overlay != null:
+		camera_overlay.zoom_label_str = CAM_ZOOM_LABELS[0]
+		camera_overlay.queue_redraw()
+	if game == null:
+		return
+	var cam: Camera3D = game.get("pixel_cam") as Camera3D
+	if cam == null:
+		return
+	game.set("cam_zoom_scale", 1.0)
+	var target_s := _resolve_base_ortho_size()
+	if not is_equal_approx(cam.size, target_s):
+		cam.size = target_s
+		if game.has_method("_snap_camera_to_texel_grid"):
+			game.call("_snap_camera_to_texel_grid")
+	if world_bubble_overlay != null:
+		world_bubble_overlay.queue_redraw()
+
 
 func set_camera_zoom_index(new_idx: int, animate: bool = true) -> void:
 	cam_zoom_idx = clampi(new_idx, 0, CAM_ZOOM_FACTORS.size() - 1)
@@ -1866,18 +2158,23 @@ func set_camera_zoom_index(new_idx: int, animate: bool = true) -> void:
 	var target_s := float(game.call("effective_ortho_size", zoom_factor)) if game.has_method("effective_ortho_size") else (float(game.get("base_ortho_size")) * zoom_factor)
 	if is_instance_valid(_cam_zoom_tw):
 		_cam_zoom_tw.kill()
-	if animate and is_inside_tree():
+	_cam_zoom_tw = null
+	if animate and is_camera_mode and is_inside_tree():
 		var from_s := cam.size
 		_cam_zoom_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		_cam_zoom_tw.tween_method(func(v: float) -> void:
 			cam.size = v
 			if game != null and game.has_method("_snap_camera_to_texel_grid"):
 				game.call("_snap_camera_to_texel_grid")
+			if world_bubble_overlay != null:
+				world_bubble_overlay.queue_redraw()
 		, from_s, target_s, 0.16)
 	else:
 		cam.size = target_s
 		if game != null and game.has_method("_snap_camera_to_texel_grid"):
 			game.call("_snap_camera_to_texel_grid")
+		if world_bubble_overlay != null:
+			world_bubble_overlay.queue_redraw()
 
 
 func step_camera_zoom(dir_step: int, wrap_around: bool = false) -> void:
@@ -1903,6 +2200,8 @@ func _set_polaroid_card_visible(vis: bool) -> void:
 
 func set_camera_mode(enable: bool) -> void:
 	if is_camera_mode == enable:
+		if not enable:
+			_restore_camera_ortho_zoom_immediate()
 		return
 	is_camera_mode = enable
 	UI.play_sfx("drawer", self)
@@ -1913,11 +2212,15 @@ func set_camera_mode(enable: bool) -> void:
 	else:
 		_capture_seq += 1
 		_is_capturing_photo = false
+		if is_instance_valid(_flash_tw):
+			_flash_tw.kill()
+		_flash_tw = null
+		if shutter_flash_rect != null:
+			shutter_flash_rect.visible = false
 		if world_bubble_overlay != null:
 			world_bubble_overlay.suppressed_for_capture = false
 			world_bubble_overlay.queue_redraw()
-		cam_zoom_idx = 0
-		set_camera_zoom_index(0, true)
+		_restore_camera_ortho_zoom_immediate()
 		_set_polaroid_card_visible(false)
 
 	camera_overlay.visible = is_camera_mode
@@ -1929,6 +2232,10 @@ func set_camera_mode(enable: bool) -> void:
 		tw.tween_property(camera_overlay, "modulate:a", 1.0, 0.18)
 		tw.tween_property(cam_bar_shell, "modulate:a", 1.0, 0.18)
 	sync_all_state()
+
+
+func _capture_postcard_photo() -> void:
+	await _capture_polaroid_photo()
 
 
 func _capture_polaroid_photo() -> void:
@@ -1944,20 +2251,25 @@ func _capture_polaroid_photo() -> void:
 	top_left_shell.visible = false
 	top_right_portraits_box.visible = false
 	bottom_dock_shell.visible = false
+	if hud_toast_shell != null:
+		hud_toast_shell.visible = false
 	_set_polaroid_card_visible(false)
 	if world_bubble_overlay != null:
 		world_bubble_overlay.suppressed_for_capture = true
 		world_bubble_overlay.queue_redraw()
 
-	await RenderingServer.frame_post_draw
-	await RenderingServer.frame_post_draw
+	await _await_frame_draw_or_process()
+	await _await_frame_draw_or_process()
+
+	if my_seq != _capture_seq:
+		return
 
 	_is_capturing_photo = false
 	if world_bubble_overlay != null:
 		world_bubble_overlay.suppressed_for_capture = false
 		world_bubble_overlay.queue_redraw()
 
-	if my_seq != _capture_seq or not is_camera_mode or (workbench != null and workbench.is_open):
+	if not is_camera_mode or (workbench != null and workbench.is_open):
 		sync_all_state()
 		return
 
@@ -1969,11 +2281,13 @@ func _capture_polaroid_photo() -> void:
 	camera_overlay.visible = true
 	cam_bar_shell.visible = true
 
+	if is_instance_valid(_flash_tw):
+		_flash_tw.kill()
 	shutter_flash_rect.visible = true
 	shutter_flash_rect.modulate.a = 0.88
-	var ftw := create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	ftw.tween_property(shutter_flash_rect, "modulate:a", 0.0, 0.24)
-	ftw.tween_callback(func() -> void: shutter_flash_rect.visible = false)
+	_flash_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_flash_tw.tween_property(shutter_flash_rect, "modulate:a", 0.0, 0.24)
+	_flash_tw.tween_callback(func() -> void: shutter_flash_rect.visible = false)
 
 	# 左下 -2.4° 拍立得相纸上浮（自动收起左下取景角标防撞，并自动裁去室内四周深色虚空黑边!）
 	if shot_img != null and not shot_img.is_empty():
@@ -2023,6 +2337,9 @@ func _capture_polaroid_photo() -> void:
 # 5. 全局状态同步与键盘返回处理
 # =============================================================================
 func sync_all_state() -> void:
+	_is_wiping_scene = false
+	_validate_or_close_resident_card_on_sync()
+
 	var wb_open := workbench != null and workbench.is_open
 	if active_modal == "maker" and (wb_open or scene_loader.current_scene_path != studio.source_scene):
 		open_modal("")
@@ -2040,19 +2357,28 @@ func sync_all_state() -> void:
 			if is_instance_valid(_resident_tw):
 				_resident_tw.kill()
 			is_resident_card_open = false
+			inspected_resident_actor = null
 			resident_card.visible = false
-		if is_camera_mode or _is_capturing_photo:
+		if is_camera_mode or _is_capturing_photo or is_instance_valid(_cam_zoom_tw):
 			_capture_seq += 1
 			_is_capturing_photo = false
 			is_camera_mode = false
-			cam_zoom_idx = 0
-			set_camera_zoom_index(0, false)
+			if is_instance_valid(_flash_tw):
+				_flash_tw.kill()
+			_flash_tw = null
+			if shutter_flash_rect != null:
+				shutter_flash_rect.visible = false
+			if world_bubble_overlay != null:
+				world_bubble_overlay.suppressed_for_capture = false
+			_restore_camera_ortho_zoom_immediate()
 			camera_overlay.visible = false
 			cam_bar_shell.visible = false
 			_set_polaroid_card_visible(false)
 	else:
 		if is_camera_mode:
 			set_camera_zoom_index(cam_zoom_idx, false)
+		else:
+			_restore_camera_ortho_zoom_immediate()
 		if active_modal == "map":
 			_sync_selected_home_from_current_scene()
 			_rebuild_map_modal()
@@ -2076,7 +2402,7 @@ func sync_top_bar() -> void:
 	if scene_loader == null or game == null:
 		return
 	var cur_path := scene_loader.current_scene_path
-	var is_guest := cur_path.begins_with("guest://")
+	var is_guest := _is_guest_scene_active()
 	var is_in := scene_loader.is_indoor_scene
 
 	place_icon_rect.texture = UI.get_icon("train" if is_guest else ("home" if is_in else "tree"), UI.COL_LIGHT_TEXT, 24)
@@ -2123,6 +2449,7 @@ func on_resident_clicked_in_world(act: ValleyResidentActor) -> void:
 	if act == null or not is_instance_valid(act):
 		return
 	selected_resident_id = act.char_id
+	inspected_resident_actor = act
 	sync_top_bar()
 	if is_resident_card_open:
 		_refresh_resident_card_contents()

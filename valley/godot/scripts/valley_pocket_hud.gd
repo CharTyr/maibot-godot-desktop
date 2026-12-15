@@ -10,6 +10,7 @@ class_name ValleyPocketHud
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 const Views = preload("res://scripts/valley_pocket_hud_views.gd")
+const Studio = preload("res://scripts/valley_character_studio.gd")
 const EDGE_MARGIN: float = 16.0
 
 const BUILTIN_CHAR_NAMES_ZH: Dictionary = {
@@ -61,6 +62,7 @@ var guest_camera_btn: UI.PocketKeyButton
 var guest_home_btn: UI.PocketKeyButton
 
 var top_right_portraits_box: HBoxContainer
+var btn_residents: UI.PocketKeyButton
 var top_right_portrait_btn: UI.PocketKeyButton
 var portrait_online_dot: ColorRect
 var _portrait_strip_sig: String = ""
@@ -90,24 +92,34 @@ var res_mood_lbl: Label
 var res_mood_icon: TextureRect
 var res_friends_vbox: VBoxContainer
 var res_roster_grid: GridContainer
+var _listed_friends: Array[String] = []
+var _listed_roster: Array[String] = []
 var btn_res_chat: UI.PocketKeyButton
 var btn_res_seat: UI.PocketKeyButton
+var btn_res_maker: UI.PocketKeyButton
+var btn_res_dress: UI.PocketKeyButton
 var _resident_tw: Tween = null
 var _seg_pill_tw: Tween = null
 
 # --- 模态遮罩与弹窗 (户型图 / 串门) ---
-var active_modal: String = "" # "" | "map" | "visit"
+var active_modal: String = "" # "" | "map" | "visit" | "maker"
+var studio: Studio
+var _return_to_resident := false
 var modal_backdrop: ColorRect
 var map_modal: UI.PocketShellPanel
 var map_nav_vbox: VBoxContainer
 var map_title_lbl: Label
+var btn_map_locate: UI.PocketKeyButton
+var btn_map_enter: UI.PocketKeyButton
 var floorplan_canvas: Views.FloorplanCanvas
 var selected_map_home_key: String = "bldg_main_gable" # "__outdoor__" | "__current_room__" | home_key
 
 var visit_modal: UI.PocketShellPanel
-var visit_scroll: ScrollContainer
 var visit_cards_hbox: HBoxContainer
-var visit_stub_holder: Control
+var _visit_scroll: ScrollContainer
+var _visit_prev: UI.PocketKeyButton
+var _visit_next: UI.PocketKeyButton
+var _visit_stub: Views.PostcardActionStubControl
 var btn_visit_import: UI.PocketKeyButton
 var btn_visit_share: UI.PocketKeyButton
 var _modal_tw: Tween = null
@@ -187,7 +199,7 @@ func setup(p_game: Control) -> void:
 
 func _seed_initial_diary() -> void:
 	diary_entries = [
-		{"icon": "leaf", "when": "早些时候", "who": "四叶", "text": "给窗台的小盆栽浇了水"},
+		{"icon": "leaf", "when": "晨间", "who": "四叶", "text": "给窗台的小盆栽浇了水"},
 		{"icon": "book", "when": "上午", "who": "玛丽娜", "text": "在窗边翻看植物图鉴"},
 		{"icon": "cup", "when": "片刻前", "who": "阿霞", "text": "把刚泡好的热茶端上木桌"}
 	]
@@ -204,6 +216,8 @@ func _is_guest_scene_active() -> bool:
 func _resolve_base_ortho_size() -> float:
 	if game == null:
 		return 17.375
+	if game.has_method("effective_ortho_size"):
+		return float(game.call("effective_ortho_size", 1.0))
 	if game.has_method("_get_effective_ortho_size"):
 		return float(game.call("_get_effective_ortho_size"))
 	var bs: Variant = game.get("base_ortho_size")
@@ -418,7 +432,7 @@ func _build_everyday_bars() -> void:
 	v_rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	tl_hbox.add_child(v_rule)
 
-	time_btn = UI.PocketKeyButton.new("sun", "切换时段", false, "normal", Vector2(78, 30), false, "10:30")
+	time_btn = UI.PocketKeyButton.new("sun", "切换时段 · 滚轮微调", false, "normal", Vector2(78, 30), false, "10:30")
 	time_btn.pressed.connect(func() -> void:
 		if game != null and game.has_method("_apply_time_of_day"):
 			game.call("_apply_time_of_day", int(game.get("time_preset")) + 1)
@@ -454,7 +468,7 @@ func _build_everyday_bars() -> void:
 	top_right_portraits_box = HBoxContainer.new()
 	top_right_portraits_box.anchor_left = 1.0
 	top_right_portraits_box.anchor_right = 1.0
-	top_right_portraits_box.offset_left = -EDGE_MARGIN - 230.0
+	top_right_portraits_box.offset_left = -EDGE_MARGIN - 296.0
 	top_right_portraits_box.offset_right = -EDGE_MARGIN
 	top_right_portraits_box.offset_top = EDGE_MARGIN
 	top_right_portraits_box.offset_bottom = EDGE_MARGIN + 46.0
@@ -463,9 +477,12 @@ func _build_everyday_bars() -> void:
 	top_right_portraits_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(top_right_portraits_box)
 
+	btn_residents = UI.PocketKeyButton.new("users", "查看伙伴与手帐", false, "normal", Vector2(84, 42), false, "伙伴")
+	btn_residents.pressed.connect(func() -> void: set_resident_card_open(not is_resident_card_open))
+	top_right_portraits_box.add_child(btn_residents)
 	_rebuild_top_right_portraits([])
 
-	# 右下：四键纯图标实体坞 (地图 / 串门 / 相机 / Coral 装修主按钮)
+	# 右下常用入口
 	bottom_dock_shell = UI.PocketShellPanel.new(false, 12, 8, 6)
 	bottom_dock_shell.anchor_left = 1.0
 	bottom_dock_shell.anchor_right = 1.0
@@ -477,19 +494,19 @@ func _build_everyday_bars() -> void:
 	dock_hbox.add_theme_constant_override("separation", 6)
 	bottom_dock_shell.add_child(dock_hbox)
 
-	btn_dock_map = UI.PocketKeyButton.new("map", "户型图", false, "normal", Vector2(40, 40), true)
+	btn_dock_map = UI.PocketKeyButton.new("map", "查看地图与房间", false, "normal", Vector2(84, 40), false, "地图")
 	btn_dock_map.pressed.connect(func() -> void: open_modal("map" if active_modal != "map" else ""))
 	dock_hbox.add_child(btn_dock_map)
 
-	btn_dock_visit = UI.PocketKeyButton.new("train", "串门", false, "normal", Vector2(40, 40), true)
+	btn_dock_visit = UI.PocketKeyButton.new("train", "拜访朋友与分享车票", false, "normal", Vector2(84, 40), false, "串门")
 	btn_dock_visit.pressed.connect(func() -> void: open_modal("visit" if active_modal != "visit" else ""))
 	dock_hbox.add_child(btn_dock_visit)
 
-	btn_dock_camera = UI.PocketKeyButton.new("camera", "相机", false, "normal", Vector2(40, 40), true)
+	btn_dock_camera = UI.PocketKeyButton.new("camera", "打开相机", false, "normal", Vector2(84, 40), false, "拍照")
 	btn_dock_camera.pressed.connect(func() -> void: set_camera_mode(true))
 	dock_hbox.add_child(btn_dock_camera)
 
-	btn_dock_build = UI.PocketKeyButton.new("hammer", "装修房间", false, "coral", Vector2(42, 40), true)
+	btn_dock_build = UI.PocketKeyButton.new("hammer", "打开装修台 · Tab", false, "coral", Vector2(84, 40), false, "装修")
 	btn_dock_build.pressed.connect(func() -> void:
 		if workbench != null:
 			if _is_guest_scene_active():
@@ -542,9 +559,12 @@ func _rebuild_top_right_portraits(actors: Array[ValleyResidentActor]) -> void:
 		return
 	_portrait_strip_sig = sig
 
+	btn_residents.set_active_mint(is_resident_card_open)
+	btn_residents.tooltip_text = "收起伙伴卡 · Esc" if is_resident_card_open else "查看伙伴与手帐"
 	for ch in top_right_portraits_box.get_children():
-		top_right_portraits_box.remove_child(ch)
-		ch.queue_free()
+		if ch != btn_residents:
+			top_right_portraits_box.remove_child(ch)
+			ch.queue_free()
 
 	var btn_sz := Vector2(46, 46) if cids.size() <= 1 else Vector2(42, 42)
 	var dot_pos := Vector2(btn_sz.x - 12.0, btn_sz.y - 13.0)
@@ -615,6 +635,16 @@ func _reposition_bottom_dock() -> void:
 # =============================================================================
 # 2. 右侧滑入角色卡 (生活化像素图标手帐 + 底部心境条 + 固定高度点阵屏)
 # =============================================================================
+func _resident_scroll() -> ScrollContainer:
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	var bar := scroll.get_v_scroll_bar()
+	var grip := UI.make_pixel_tile_style(UI.COL_LIGHT_KEY_SIDE, UI.COL_LIGHT_DIM, UI.COL_LIGHT_KEY_HI, 4)
+	for state in ["grabber", "grabber_highlight", "grabber_pressed"]:
+		bar.add_theme_stylebox_override(state, grip)
+	return scroll
+
+
 func _build_resident_card() -> void:
 	resident_card = UI.PocketShellPanel.new(false, 12, 12, 10)
 	resident_card.visible = false
@@ -623,7 +653,7 @@ func _build_resident_card() -> void:
 	resident_card.offset_left = -EDGE_MARGIN - 296.0
 	resident_card.offset_right = -EDGE_MARGIN
 	resident_card.offset_top = EDGE_MARGIN + 56.0
-	resident_card.offset_bottom = EDGE_MARGIN + 392.0
+	resident_card.offset_bottom = EDGE_MARGIN + 410.0
 	add_child(resident_card)
 
 	var vbox := VBoxContainer.new()
@@ -651,44 +681,55 @@ func _build_resident_card() -> void:
 	title_vbox.add_theme_constant_override("separation", 2)
 	head_hbox.add_child(title_vbox)
 
-	res_name_lbl = UI.make_label("玛丽娜", UI.COL_LIGHT_TEXT, 14)
+	res_name_lbl = UI.make_label("玛丽娜", UI.COL_LIGHT_TEXT, 12)
+	res_name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title_vbox.add_child(res_name_lbl)
 
 	res_state_lbl = UI.make_label("安静小坐", UI.COL_LIGHT_DIM, 12)
+	res_state_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	title_vbox.add_child(res_state_lbl)
 
-	var btn_close_res := UI.PocketKeyButton.new("close", "收起", false, "normal", Vector2(30, 30), true)
+	btn_res_maker = UI.PocketKeyButton.new("palette", "捏人小屋", false, "normal", Vector2(64, 30), false, "捏人")
+	btn_res_maker.pressed.connect(open_modal.bind("maker"))
+	head_hbox.add_child(btn_res_maker)
+
+	var btn_close_res := UI.PocketKeyButton.new("close", "收起伙伴卡 · Esc", false, "normal", Vector2(34, 34), true)
 	btn_close_res.pressed.connect(func() -> void: set_resident_card_open(false))
 	head_hbox.add_child(btn_close_res)
 
 	res_seg_rail = Views.SteppedRailControl.new()
-	res_seg_rail.custom_minimum_size = Vector2(268, 32)
+	res_seg_rail.custom_minimum_size = Vector2(268, 38)
 	vbox.add_child(res_seg_rail)
 
 	res_seg_pill = Views.SteppedPillControl.new()
-	res_seg_pill.position = Vector2(3, 3)
-	res_seg_pill.size = Vector2(87, 26)
+	res_seg_pill.position = Vector2(4, 3)
+	res_seg_pill.size = Vector2(88, 32)
 	res_seg_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	res_seg_rail.add_child(res_seg_pill)
 
 	var seg_defs: Array[Dictionary] = [
-		{"icon": "book", "tip": "生活手帐"},
-		{"icon": "users", "tip": "同行伙伴"},
-		{"icon": "hanger", "tip": "切换角色"}
+		{"icon": "book", "label": "手帐", "tip": "生活手帐"},
+		{"icon": "users", "label": "在场", "tip": "定位在场的伙伴"},
+		{"icon": "hanger", "label": "换人", "tip": "切换角色"}
 	]
 	res_tab_btns.clear()
 	for ti in range(seg_defs.size()):
 		var tb := Button.new()
 		tb.flat = true
 		tb.focus_mode = Control.FOCUS_NONE
-		tb.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		tb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 		tb.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		tb.tooltip_text = String(seg_defs[ti]["tip"])
-		tb.position = Vector2(3.0 + float(ti) * 87.0, 3.0)
-		tb.size = Vector2(87.0, 26.0)
+		tb.position = Vector2(4.0 + float(ti) * 88.0, 3.0)
+		tb.size = res_seg_pill.size
+		tb.text = seg_defs[ti].label
+		tb.add_theme_constant_override("h_separation", 6)
+		for state in ["font_color", "font_hover_color", "font_pressed_color"]:
+			tb.add_theme_color_override(state, UI.COL_LIGHT_TEXT)
 		tb.icon = UI.get_icon(String(seg_defs[ti]["icon"]), UI.COL_INK_DEEP, 12)
-		tb.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 		var empty_s := StyleBoxEmpty.new()
+		empty_s.content_margin_left = 23
+		tb.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		tb.add_theme_stylebox_override("normal", empty_s)
 		tb.add_theme_stylebox_override("hover", empty_s)
 		tb.add_theme_stylebox_override("pressed", empty_s)
@@ -712,10 +753,8 @@ func _build_resident_card() -> void:
 	page_diary_wrap.add_theme_constant_override("separation", 6)
 	pages_holder.add_child(page_diary_wrap)
 
-	var page_diary := ScrollContainer.new()
+	var page_diary := _resident_scroll()
 	page_diary.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	page_diary.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	page_diary.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	page_diary_wrap.add_child(page_diary)
 
 	res_diary_vbox = VBoxContainer.new()
@@ -736,16 +775,14 @@ func _build_resident_card() -> void:
 	res_mood_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	res_mood_icon.texture = UI.get_icon("sun", UI.COL_LIGHT_DIM, 12)
 	mood_row.add_child(res_mood_icon)
-	res_mood_lbl = UI.make_label("晴风微暖 · 适合喝茶小坐", UI.COL_LIGHT_DIM, 11)
+	res_mood_lbl = UI.make_label("晴风微暖 · 适合喝茶小坐", UI.COL_LIGHT_DIM, 12)
 	res_mood_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	mood_row.add_child(res_mood_lbl)
 	page_diary_wrap.add_child(mood_row)
 	res_tab_pages.append(page_diary_wrap)
 
-	var page_friends := ScrollContainer.new()
+	var page_friends := _resident_scroll()
 	page_friends.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	page_friends.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	page_friends.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	page_friends.visible = false
 	pages_holder.add_child(page_friends)
 	res_friends_vbox = VBoxContainer.new()
@@ -754,13 +791,12 @@ func _build_resident_card() -> void:
 	page_friends.add_child(res_friends_vbox)
 	res_tab_pages.append(page_friends)
 
-	var page_roster := ScrollContainer.new()
+	var page_roster := _resident_scroll()
 	page_roster.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	page_roster.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	page_roster.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	page_roster.visible = false
 	pages_holder.add_child(page_roster)
 	res_roster_grid = GridContainer.new()
+	res_roster_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	res_roster_grid.columns = 4
 	res_roster_grid.add_theme_constant_override("h_separation", 6)
 	res_roster_grid.add_theme_constant_override("v_separation", 6)
@@ -776,6 +812,15 @@ func _build_resident_card() -> void:
 	btn_res_chat.pressed.connect(_on_resident_chat_pressed)
 	foot_hbox.add_child(btn_res_chat)
 
+	btn_res_dress = UI.PocketKeyButton.new("hanger", "更换穿戴", false, "normal", Vector2(80, 34), false, "换装")
+	btn_res_dress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	btn_res_dress.pressed.connect(func() -> void:
+		open_modal("maker")
+		if active_modal == "maker":
+			studio.show_wardrobe()
+	)
+	foot_hbox.add_child(btn_res_dress)
+
 	btn_res_seat = UI.PocketKeyButton.new("seat", "入座或起身", false, "mint", Vector2(128, 34), false, "小坐")
 	btn_res_seat.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_res_seat.pressed.connect(_on_resident_seat_pressed)
@@ -788,7 +833,7 @@ func _switch_resident_tab(tab_idx: int, animate: bool = true) -> void:
 	if animate and tab_changed:
 		UI.play_sfx("tab", self)
 	active_res_tab = clamped
-	var target_x := 3.0 + float(active_res_tab) * 87.0
+	var target_x := res_tab_btns[active_res_tab].position.x
 	if is_instance_valid(_seg_pill_tw):
 		_seg_pill_tw.kill()
 	if animate and res_seg_pill != null:
@@ -917,7 +962,12 @@ func _refresh_resident_card_contents() -> void:
 	if scene_loader == null:
 		return
 	var reg := scene_loader.character_registry
+	btn_res_maker.visible = not scene_loader.current_scene_path.begins_with("guest://")
 	var act := _resolve_active_resident()
+	btn_res_dress.visible = btn_res_maker.visible and act != null and act.char_id.begins_with("oc_") and act.character_spec.has("appearance")
+	for key in [btn_res_chat, btn_res_seat]:
+		key.disabled = act == null
+		key.custom_minimum_size.x = 80 if btn_res_dress.visible else 128
 	if act != null:
 		res_portrait_rect.texture = UI.get_character_face_icon(reg, act.char_id)
 		res_name_lbl.text = _char_display_name(act.char_id)
@@ -928,7 +978,8 @@ func _refresh_resident_card_contents() -> void:
 		var fallback_cid := selected_resident_id if not selected_resident_id.is_empty() else "marina"
 		res_portrait_rect.texture = UI.get_character_face_icon(reg, fallback_cid)
 		res_name_lbl.text = _char_display_name(fallback_cid)
-		res_state_lbl.text = "在山谷散步"
+		res_state_lbl.text = "这里还没有伙伴"
+		btn_res_seat.display_label = "小坐"
 
 	var hr_now := float(game.get("solar_hour")) if game != null else 10.5
 	if res_mood_lbl != null:
@@ -965,70 +1016,111 @@ func _refresh_resident_card_contents() -> void:
 			msg_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			row.add_child(msg_lbl)
 
-			var w_lbl := UI.make_label(when_s, UI.COL_LIGHT_DIM, 10)
+			var w_lbl := UI.make_label(when_s, UI.COL_LIGHT_DIM, 12)
 			row.add_child(w_lbl)
 			res_diary_vbox.add_child(row)
 
-	if res_friends_vbox != null:
+	# 日常活动会随时刷新。名单不变时保留原按钮，避免打断按压和滚动。
+	var present: Array[String] = []
+	for other in scene_loader.resident_actors:
+		if is_instance_valid(other):
+			present.append(other.char_id)
+	if _listed_friends != present or res_friends_vbox.get_child_count() == 0:
+		_listed_friends = present
 		for c in res_friends_vbox.get_children():
 			res_friends_vbox.remove_child(c)
 			c.queue_free()
-		for r_act in scene_loader.resident_actors:
-			if not is_instance_valid(r_act):
-				continue
-			var f_row := HBoxContainer.new()
-			f_row.add_theme_constant_override("separation", 8)
-			var f_face := TextureRect.new()
-			f_face.custom_minimum_size = Vector2(26, 26)
-			f_face.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-			f_face.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
-			f_face.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-			f_face.texture = UI.get_character_face_icon(reg, r_act.char_id)
-			f_row.add_child(f_face)
+		if act == null:
+			res_friends_vbox.add_child(UI.make_label("还没有伙伴在这里", UI.COL_LIGHT_DIM))
+		for cid in present:
+			var row := _resident_choice(true)
+			var detail := UI.make_label("", UI.COL_LIGHT_DIM)
+			detail.name = "Activity"
+			detail.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			detail.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+			detail.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+			row.add_child(detail)
+			detail.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			detail.offset_right = -32
+			detail.offset_left = 134
+			var marker := TextureRect.new()
+			marker.name = "Marker"
+			marker.texture = UI.get_icon("pin", UI.COL_LIGHT_TEXT, 12)
+			marker.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			row.add_child(marker)
+			marker.set_anchors_and_offsets_preset(Control.PRESET_CENTER_RIGHT)
+			marker.position.x -= 10
+			row.pressed.connect(_focus_resident.bind(cid))
+			res_friends_vbox.add_child(row)
+	var index := 0
+	for other in scene_loader.resident_actors:
+		if not is_instance_valid(other):
+			continue
+		var row := res_friends_vbox.get_child(index) as Button
+		_update_choice(row, other.char_id, true)
+		row.get_node("Activity").text = _resident_activity_phrase(other)
+		row.get_node("Marker").texture = UI.get_icon("check" if other == act else "pin", UI.COL_LIGHT_TEXT, 12)
+		index += 1
 
-			var f_info := VBoxContainer.new()
-			f_info.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			f_info.add_theme_constant_override("separation", 1)
-			f_info.add_child(UI.make_label(_char_display_name(r_act.char_id), UI.COL_LIGHT_TEXT, 12))
-			f_info.add_child(UI.make_label(_resident_activity_phrase(r_act), UI.COL_LIGHT_DIM, 11))
-			f_row.add_child(f_info)
-
-			var cap_act := r_act
-			var btn_focus := UI.PocketKeyButton.new(
-				"check" if r_act.char_id == selected_resident_id else "chat",
-				"查看",
-				false,
-				"mint" if r_act.char_id == selected_resident_id else "normal",
-				Vector2(30, 30),
-				true
-			)
-			var act_wr: WeakRef = weakref(cap_act)
-			btn_focus.pressed.connect(func() -> void:
-				var live_a := act_wr.get_ref() as ValleyResidentActor
-				if live_a == null or not is_instance_valid(live_a) or not scene_loader.resident_actors.has(live_a):
-					_refresh_resident_card_contents()
-					return
-				selected_resident_id = live_a.char_id
-				inspected_resident_actor = live_a
-				_pan_camera_safely_toward(live_a.global_position)
-				sync_top_bar()
-				_refresh_resident_card_contents()
-			)
-			f_row.add_child(btn_focus)
-			res_friends_vbox.add_child(f_row)
-
-	if res_roster_grid != null and reg != null:
+	if res_roster_grid == null or reg == null:
+		return
+	var roster := reg.list_character_ids()
+	if _listed_roster != roster:
+		_listed_roster = roster
 		for c in res_roster_grid.get_children():
 			res_roster_grid.remove_child(c)
 			c.queue_free()
-		var all_ids := reg.list_character_ids()
-		for cid in all_ids:
-			var is_cur := (cid == selected_resident_id)
-			var tile := UI.PocketKeyButton.new("users", _char_display_name(cid), false, "mint" if is_cur else "normal", Vector2(56, 54), true)
-			tile.custom_face_tex = UI.get_character_face_icon(reg, cid)
-			var cap_cid := cid
-			tile.pressed.connect(func() -> void: _summon_or_switch_character(cap_cid))
+		for cid in roster:
+			var tile := _resident_choice(false)
+			tile.pressed.connect(_summon_or_switch_character.bind(cid))
 			res_roster_grid.add_child(tile)
+	for i in roster.size():
+		_update_choice(res_roster_grid.get_child(i), roster[i], false)
+
+
+func _resident_choice(in_room: bool) -> Button:
+	var key := Button.new()
+	key.focus_mode = Control.FOCUS_NONE
+	key.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	key.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	key.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	key.custom_minimum_size = Vector2(240, 36) if in_room else Vector2(55, 60)
+	key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	if in_room:
+		key.alignment = HORIZONTAL_ALIGNMENT_LEFT
+		key.add_theme_constant_override("h_separation", 8)
+	else:
+		key.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		key.vertical_icon_alignment = VERTICAL_ALIGNMENT_TOP
+	return key
+
+
+func _update_choice(key: Button, cid: String, in_room: bool) -> void:
+	var selected := cid == selected_resident_id
+	key.text = _char_display_name(cid)
+	key.tooltip_text = ("定位" if in_room else "切换到") + key.text
+	key.icon = UI.get_character_face_icon(scene_loader.character_registry, cid)
+	var fill := Color("d7ebce") if selected else UI.COL_LIGHT_KEY
+	var outline := Color("4e7859") if selected else UI.COL_LIGHT_LCD_RULE
+	for state in ["normal", "hover", "pressed"]:
+		var edge := outline if state == "normal" else UI.COL_INK
+		var style := UI.make_pixel_tile_style(fill, edge, UI.COL_LIGHT_KEY_HI, 4)
+		if in_room:
+			style.content_margin_left = 8
+			style.content_margin_right = 126
+		key.add_theme_stylebox_override(state, style)
+		key.add_theme_color_override("font_color" if state == "normal" else "font_" + state + "_color", UI.COL_LIGHT_TEXT)
+
+
+func _focus_resident(cid: String) -> void:
+	for actor in scene_loader.resident_actors:
+		if is_instance_valid(actor) and actor.char_id == cid:
+			selected_resident_id = cid
+			inspected_resident_actor = actor
+			_pan_camera_safely_toward(actor.global_position)
+			sync_top_bar()
+			break
+	_refresh_resident_card_contents()
 
 
 func _summon_or_switch_character(want_cid: String) -> void:
@@ -1040,29 +1132,20 @@ func _summon_or_switch_character(want_cid: String) -> void:
 	if rep_id.is_empty() and cur_act != null:
 		var off_idx := maxi(1, scene_loader.resident_actors.size())
 		pos = cur_act.last_stand_pos + Vector3(0.92 * (1.0 if off_idx % 2 == 1 else -1.0), 0.0, 0.25)
-	var already_here := false
 	for a in scene_loader.resident_actors:
 		if is_instance_valid(a) and a.char_id == want_cid:
-			already_here = true
-			selected_resident_id = want_cid
-			inspected_resident_actor = a
-			break
-	if not already_here:
-		if not rep_id.is_empty() and cur_act != null:
-			cur_act.clear_pixel_bubble()
-		var res := scene_loader.spawn_or_replace_resident(
-			want_cid,
-			pos,
-			float(game.get("cam_pitch_deg")),
-			float(game.get("cam_yaw_deg")),
-			rep_id
-		)
-		if bool(res.get("ok", false)):
-			selected_resident_id = want_cid
-			inspected_resident_actor = _find_live_resident_by_cid(want_cid)
-			_append_diary("users", _char_display_name(want_cid), "推门来到了屋里")
-	sync_top_bar()
-	_refresh_resident_card_contents()
+			_focus_resident(want_cid)
+			return
+	var res := scene_loader.spawn_or_replace_resident(
+		want_cid, pos, float(game.get("cam_pitch_deg")), float(game.get("cam_yaw_deg")), rep_id
+	)
+	if not res.get("ok", false):
+		res_state_lbl.text = "暂时无法切换伙伴"
+		return
+	if not rep_id.is_empty() and is_instance_valid(cur_act):
+		cur_act.clear_pixel_bubble()
+	_append_diary("users", _char_display_name(want_cid), "推门来到了屋里")
+	_focus_resident(want_cid)
 
 
 func _on_resident_chat_pressed() -> void:
@@ -1098,15 +1181,14 @@ func _on_resident_seat_pressed() -> void:
 	if dir_node != null and dir_node.has_method("notify_external_override"):
 		dir_node.call("notify_external_override", act.char_id, 18.0)
 	var was_sitting := act.is_seated_or_seating()
-	var res_v: Variant = scene_loader.call("interact_with_resident", act, false)
+	var res_v: Variant = scene_loader.interact_with_resident(act, false)
 	if was_sitting:
 		if not act.is_seated_or_seating():
 			_append_diary("seat", _char_display_name(act.char_id), "起身舒展了一下")
+	elif _did_resident_acquire_seat(act, res_v):
+		_append_diary("seat", _char_display_name(act.char_id), "找了张舒服的椅子坐下")
 	else:
-		if _did_resident_acquire_seat(act, res_v):
-			_append_diary("seat", _char_display_name(act.char_id), "找了张舒服的椅子坐下歇脚")
-		else:
-			show_toast("附近暂无空座位")
+		act.show_pixel_bubble("chat", "附近没有空座啦", 2.4)
 	_refresh_resident_card_contents()
 
 
@@ -1161,23 +1243,29 @@ func _build_modals() -> void:
 	modal_backdrop.color = UI.COL_BACKDROP
 	modal_backdrop.visible = false
 	modal_backdrop.gui_input.connect(func(ev: InputEvent) -> void:
+		if active_modal == "maker":
+			return # 画笔拖出面板或点空白处时保留草稿。
 		if ev is InputEventMouseButton and ev.pressed and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 			open_modal("")
 	)
 	add_child(modal_backdrop)
+	studio = Studio.new()
+	studio.canceled.connect(_leave_maker)
+	studio.applied.connect(_apply_appearance)
+	add_child(studio)
 
-	# --- A. 建筑平面户型图弹窗 (708x444) ---
+	# 访客的目录多一行，保留完整的建筑列表。
 	map_modal = UI.PocketShellPanel.new(false, 14, 14, 12)
 	map_modal.visible = false
 	map_modal.anchor_left = 0.5
 	map_modal.anchor_right = 0.5
 	map_modal.anchor_top = 0.5
 	map_modal.anchor_bottom = 0.5
-	map_modal.offset_left = -354.0
-	map_modal.offset_right = 354.0
-	map_modal.offset_top = -222.0
-	map_modal.offset_bottom = 222.0
-	map_modal.pivot_offset = Vector2(354.0, 222.0)
+	map_modal.offset_left = -370.0
+	map_modal.offset_right = 370.0
+	map_modal.offset_top = -240.0
+	map_modal.offset_bottom = 240.0
+	map_modal.pivot_offset = Vector2(370.0, 240.0)
 	add_child(map_modal)
 
 	var map_vbox := VBoxContainer.new()
@@ -1196,11 +1284,23 @@ func _build_modals() -> void:
 	map_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	map_head.add_child(map_ic)
 
-	map_title_lbl = UI.make_label("山谷户型图", UI.COL_LIGHT_TEXT, 14)
+	map_title_lbl = UI.make_label("山谷户型图", UI.COL_LIGHT_TEXT, 24)
 	map_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	map_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	map_head.add_child(map_title_lbl)
 
-	var btn_map_close := UI.PocketKeyButton.new("close", "关闭", false, "normal", Vector2(32, 32), true)
+	btn_map_locate = UI.PocketKeyButton.new("pin", "查看当前位置", false, "normal", Vector2(94, 32), false, "我的位置")
+	btn_map_locate.pressed.connect(func() -> void:
+		_sync_selected_home_from_current_scene()
+		_rebuild_map_modal()
+	)
+	map_head.add_child(btn_map_locate)
+	btn_map_enter = UI.PocketKeyButton.new("home", "前往这栋建筑", false, "coral", Vector2(102, 32), false, "前往这里")
+	btn_map_enter.pressed.connect(func() -> void:
+		_on_floorplan_room_clicked(ValleyWorldTopology.home_path(selected_map_home_key))
+	)
+	map_head.add_child(btn_map_enter)
+	var btn_map_close := UI.PocketKeyButton.new("close", "关闭地图 · Esc", false, "normal", Vector2(72, 32), false, "关闭")
 	btn_map_close.pressed.connect(func() -> void: open_modal(""))
 	map_head.add_child(btn_map_close)
 
@@ -1210,7 +1310,7 @@ func _build_modals() -> void:
 	map_vbox.add_child(map_body)
 
 	var nav_scroll := ScrollContainer.new()
-	nav_scroll.custom_minimum_size = Vector2(158, 362)
+	nav_scroll.custom_minimum_size = Vector2(190, 362)
 	nav_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	nav_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	map_body.add_child(nav_scroll)
@@ -1262,11 +1362,17 @@ func _build_modals() -> void:
 	vis_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	vis_head.add_child(vis_ic)
 
-	var vis_title := UI.make_label("串门车票", UI.COL_LIGHT_TEXT, 14)
+	var vis_title := UI.make_label("串门车票", UI.COL_LIGHT_TEXT, 24)
 	vis_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	vis_head.add_child(vis_title)
 
-	var btn_vis_close := UI.PocketKeyButton.new("close", "关闭", false, "normal", Vector2(32, 32), true)
+	_visit_prev = UI.PocketKeyButton.new("chevron_left", "上一张车票", false, "normal", Vector2(36, 32), true)
+	_visit_next = UI.PocketKeyButton.new("chevron_right", "下一张车票", false, "normal", Vector2(36, 32), true)
+	_visit_prev.pressed.connect(_step_ticket.bind(-1))
+	_visit_next.pressed.connect(_step_ticket.bind(1))
+	vis_head.add_child(_visit_prev)
+	vis_head.add_child(_visit_next)
+	var btn_vis_close := UI.PocketKeyButton.new("close", "关闭串门 · Esc", false, "normal", Vector2(72, 32), false, "关闭")
 	btn_vis_close.pressed.connect(func() -> void: open_modal(""))
 	vis_head.add_child(btn_vis_close)
 
@@ -1275,43 +1381,71 @@ func _build_modals() -> void:
 	vis_lcd.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vis_vbox.add_child(vis_lcd)
 
-	var vis_row := HBoxContainer.new()
-	vis_row.add_theme_constant_override("separation", 12)
-	vis_row.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	vis_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vis_lcd.add_child(vis_row)
-
-	visit_scroll = ScrollContainer.new()
-	visit_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	visit_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	visit_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	visit_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
-	visit_scroll.gui_input.connect(func(ev: InputEvent) -> void:
-		if ev is InputEventMouseButton and ev.pressed:
-			var mb := ev as InputEventMouseButton
-			if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
-				visit_scroll.scroll_horizontal = maxi(0, visit_scroll.scroll_horizontal - 96)
-			elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-				visit_scroll.scroll_horizontal += 96
+	var tickets := HBoxContainer.new()
+	tickets.add_theme_constant_override("separation", 14)
+	vis_lcd.add_child(tickets)
+	_visit_scroll = ScrollContainer.new()
+	_visit_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_visit_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_visit_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
+	_visit_scroll.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and ev.pressed and ev.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+			_step_ticket(-1 if ev.button_index == MOUSE_BUTTON_WHEEL_UP else 1)
+			_visit_scroll.accept_event()
 	)
-	vis_row.add_child(visit_scroll)
+	tickets.add_child(_visit_scroll)
+	var scroll_bar := _visit_scroll.get_h_scroll_bar()
+	scroll_bar.changed.connect(_sync_ticket_arrows)
+	scroll_bar.value_changed.connect(func(_v: float) -> void: _sync_ticket_arrows())
 
 	visit_cards_hbox = HBoxContainer.new()
 	visit_cards_hbox.add_theme_constant_override("separation", 12)
 	visit_cards_hbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	visit_scroll.add_child(visit_cards_hbox)
+	_visit_scroll.add_child(visit_cards_hbox)
 
-	visit_stub_holder = HBoxContainer.new()
-	visit_stub_holder.custom_minimum_size = Vector2(186, 232)
-	visit_stub_holder.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	vis_row.add_child(visit_stub_holder)
+
+func _step_ticket(delta: int) -> void:
+	if visit_cards_hbox.get_child_count() > 0:
+		var ticket := visit_cards_hbox.get_child(0) as Control
+		_visit_scroll.scroll_horizontal += delta * (roundi(ticket.size.x) + visit_cards_hbox.get_theme_constant("separation"))
+
+
+func _sync_ticket_arrows() -> void:
+	var bar := _visit_scroll.get_h_scroll_bar()
+	var limit := bar.max_value - bar.page
+	_visit_prev.visible = limit > 0
+	_visit_next.visible = limit > 0
+	_visit_prev.disabled = bar.value <= 0
+	_visit_next.disabled = bar.value >= limit
+
+
+func _leave_maker() -> void:
+	var restore_card := _return_to_resident and scene_loader.current_scene_path == studio.source_scene
+	open_modal("")
+	if restore_card:
+		set_resident_card_open(true)
 
 
 func open_modal(kind: String) -> void:
 	if kind == active_modal:
 		return
+	if kind == "maker":
+		if scene_loader == null or scene_loader.current_scene_path.begins_with("guest://"):
+			return
+		var reg := scene_loader.character_registry
+		if reg == null:
+			game.call("_notice", "角色素材不完整，暂时无法捏人。", "")
+			return
+		var act := _resolve_active_resident()
+		_return_to_resident = is_resident_card_open
+		studio.begin(reg, act.char_id if act != null else "", scene_loader.current_scene_path)
 	if not kind.is_empty() and is_resident_card_open:
 		set_resident_card_open(false)
+	if active_modal == "maker":
+		_return_to_resident = false
+		studio.dismiss_picker()
+		studio.name_input.release_focus()
+		studio.hide()
 	active_modal = kind
 	UI.play_sfx("drawer", self)
 	btn_dock_map.set_active_mint(active_modal == "map")
@@ -1344,14 +1478,16 @@ func open_modal(kind: String) -> void:
 	visit_modal.mouse_filter = Control.MOUSE_FILTER_STOP
 	modal_backdrop.visible = true
 	modal_backdrop.modulate.a = 0.0
-	var target_panel: UI.PocketShellPanel = map_modal if active_modal == "map" else visit_modal
-	var other_panel: UI.PocketShellPanel = visit_modal if active_modal == "map" else map_modal
-	other_panel.visible = false
+	var panels := {"map": map_modal, "visit": visit_modal, "maker": studio}
+	var target_panel: PanelContainer = panels[active_modal]
+	for panel in panels.values():
+		panel.visible = panel == target_panel
 
 	if active_modal == "map":
 		_sync_selected_home_from_current_scene()
 		_rebuild_map_modal()
-	else:
+	elif active_modal == "visit":
+		_visit_scroll.scroll_horizontal = 0
 		_rebuild_visit_modal()
 
 	target_panel.visible = true
@@ -1362,6 +1498,60 @@ func open_modal(kind: String) -> void:
 	_modal_tw.tween_property(modal_backdrop, "modulate:a", 1.0, 0.18)
 	_modal_tw.tween_property(target_panel, "modulate:a", 1.0, 0.21)
 	_modal_tw.tween_property(target_panel, "scale", Vector2.ONE, 0.21)
+
+
+func _apply_appearance(recipe: Dictionary, display_name: String, make_copy: bool) -> void:
+	if active_modal != "maker" or scene_loader.current_scene_path.begins_with("guest://"):
+		return
+	var act := _resolve_active_resident()
+	var current := act.char_id if act != null else ""
+	if studio.source_scene != scene_loader.current_scene_path or current != studio.source_id:
+		studio.message.text = "伙伴已离开，请重新选择"
+		return
+	var reg := scene_loader.character_registry
+	var change_existing := studio.editing and not make_copy
+	var cid := current
+	if not change_existing:
+		cid = "oc_%x" % randi()
+		while reg.has_character(cid):
+			cid = "oc_%x" % randi()
+	var pack := studio.maker.generate(recipe, cid, display_name)
+	if pack.is_empty():
+		studio.message.text = "造型不完整，请重新选择"
+		return
+	if change_existing:
+		var old := reg.get_character_record(current, false)
+		if old.get("source") != "user" or Studio.Maker.read_spec(old.spec) != studio.original:
+			studio.message.text = "造型已变更，请重新打开"
+			return
+		pack.spec.persona = old.spec.persona
+		pack.spec.anim = old.spec.anim
+	# 和切换角色一样，原位更新立绘及座位挂点。角色包随世界保存，临时世界只注册到内存。
+	var added := reg.register_custom_from_images(pack.spec, pack.images, false, false, false)
+	if not added.ok:
+		studio.message.text = "造型生成失败，请换个搭配"
+		return
+	var result := scene_loader.spawn_or_replace_resident(cid, Vector3(0, 0, 0.8), game.get("cam_pitch_deg"), game.get("cam_yaw_deg"), current)
+	if not result.ok:
+		studio.message.text = "角色已创建，请在伙伴卡里换人"
+		_refresh_resident_card_contents()
+		return
+	if act != null and not change_existing:
+		act.clear_pixel_bubble()
+	selected_resident_id = cid
+	_portrait_strip_sig = ""
+	_append_diary("hanger", display_name, "换了新造型" if change_existing else "来到了山谷")
+	open_modal("")
+	sync_top_bar()
+	var resident := _resolve_active_resident()
+	if resident != null:
+		_pan_camera_safely_toward(resident.global_position)
+	UI.play_sfx("success", self)
+	var session = game.get("world_session")
+	if session.store != null or not session.load_error.is_empty():
+		var saved: Dictionary = game.call("save_world")
+		if not saved.ok:
+			game.call("_notice", "造型已应用，但世界保存失败。请在退出前重试保存。", "")
 
 
 func _resolve_home_key_for_scene_path(cur: String) -> String:
@@ -1462,10 +1652,12 @@ func _rebuild_map_modal() -> void:
 		)
 		map_nav_vbox.add_child(h_row)
 
+	btn_map_locate.visible = actual_here_key != selected_map_home_key
+	btn_map_enter.visible = ValleyWorldTopology.HOMES.has(selected_map_home_key) and cur_path != ValleyWorldTopology.home_path(selected_map_home_key)
 	if selected_map_home_key == "__outdoor__":
 		map_title_lbl.text = "山谷漫游地图"
 	elif selected_map_home_key == "__current_room__":
-		map_title_lbl.text = "%s · 平面测绘图" % _clean_scene_title(cur_path)
+		map_title_lbl.text = "%s · 当前位置" % _clean_scene_title(cur_path)
 	else:
 		var h_info: Dictionary = ValleyWorldTopology.HOMES.get(selected_map_home_key, {})
 		var base_t := String(h_info.get("title", "建筑户型图"))
@@ -1554,10 +1746,7 @@ func _rebuild_visit_modal() -> void:
 	for c in visit_cards_hbox.get_children():
 		visit_cards_hbox.remove_child(c)
 		c.queue_free()
-	if visit_stub_holder != null:
-		for sc in visit_stub_holder.get_children():
-			visit_stub_holder.remove_child(sc)
-			sc.queue_free()
+
 
 	var reg := scene_loader.character_registry if scene_loader != null else null
 	var live_snap_img := _capture_live_room_snapshot_img(204, 126)
@@ -1566,7 +1755,7 @@ func _rebuild_visit_modal() -> void:
 	# 1. 精选好友车票 (唯一 Coral 主色 CTA)：桃桃的手作花房小院
 	var momo_card := Views.PostcardTicketControl.new(
 		"桃桃的手作花房小院",
-		"桃桃 · 樱花木桌与留声机",
+		"桃桃 · 樱花留声机",
 		"clover",
 		_momo_preview_cache,
 		true,
@@ -1624,7 +1813,7 @@ func _rebuild_visit_modal() -> void:
 		var patisserie_path := ValleyWorldTopology.home_path("bldg_lavender_patisserie")
 		var pat_card := Views.PostcardTicketControl.new(
 			"薰衣草甜品店",
-			"阿霞 · 阳光茶座与甜点橱",
+			"阿霞 · 阳光甜点屋",
 			"asya",
 			null,
 			false,
@@ -1636,32 +1825,28 @@ func _rebuild_visit_modal() -> void:
 		)
 		visit_cards_hbox.add_child(pat_card)
 
-	if visit_scroll != null:
-		visit_scroll.horizontal_scroll_mode = (
-			ScrollContainer.SCROLL_MODE_AUTO
-			if visit_cards_hbox.get_child_count() > 2
-			else ScrollContainer.SCROLL_MODE_SHOW_NEVER
-		)
+
 
 	# 3. 右侧常驻虚线邮票交互票槽：无论相册中已存多少张车票，始终固定在右侧可随时寄出/粘贴
 	var is_in_guest := _is_guest_scene_active()
 	var cur_room_title := _clean_scene_title(scene_loader.current_scene_path if scene_loader != null else "")
-	var stub_card := Views.PostcardActionStubControl.new(
+	if _visit_stub != null:
+		_visit_stub.get_parent().remove_child(_visit_stub)
+		_visit_stub.queue_free()
+	_visit_stub = Views.PostcardActionStubControl.new(
 		cur_room_title,
 		live_snap_tex,
 		_share_current_home_bundle,
 		_import_guest_bundle_from_clipboard_or_disk
 	)
-	btn_visit_share = stub_card.btn_share
-	btn_visit_import = stub_card.btn_import
+	btn_visit_share = _visit_stub.btn_share
+	btn_visit_import = _visit_stub.btn_import
 	if is_in_guest and btn_visit_share != null:
 		btn_visit_share.disabled = true
 		btn_visit_share.tone = "normal"
-		btn_visit_share.tooltip_text = "回到自己的房间即可寄出车票"
-	if visit_stub_holder != null:
-		visit_stub_holder.add_child(stub_card)
-	else:
-		visit_cards_hbox.add_child(stub_card)
+		btn_visit_share.tooltip_text = "回到自己的房间即可复制车票"
+		_visit_stub.feedback.text = "回家后可复制本屋车票"
+	_visit_scroll.get_parent().add_child(_visit_stub)
 
 
 func _visit_bundle_with_wipe(bundle: Dictionary, is_momo_featured: bool = false) -> void:
@@ -1686,10 +1871,12 @@ func _visit_bundle_with_wipe(bundle: Dictionary, is_momo_featured: bool = false)
 	_wipe_tw.tween_property(room_wipe_rect, "modulate:a", 0.90, 0.09)
 	_wipe_tw.tween_callback(func() -> void:
 		_is_wiping_scene = false
-		var visit_res: Variant = game.call("visit_home_bundle_dict", bundle, false)
+		var result: Dictionary = game.call("visit_home_bundle_dict", bundle, false)
 		sync_all_state()
-		if visit_res is Dictionary and not bool((visit_res as Dictionary).get("ok", false)):
-			show_toast("明信片无法打开")
+		if not result.get("ok", false):
+			open_modal("visit")
+			if _visit_stub != null and _visit_stub.feedback != null:
+				_visit_stub.feedback.text = "车票无法使用，请重新获取"
 		elif is_momo_featured:
 			call_deferred("_cache_momo_live_preview_later")
 	)
@@ -1737,10 +1924,10 @@ func _share_current_home_bundle() -> void:
 	DisplayServer.clipboard_set(j_str)
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path("user://home_bundles"))
 	var stamp := int(round(Time.get_unix_time_from_system() * 1000.0))
-	ValleySceneLoader.write_json_file("user://home_bundles/room_%d.home.json" % stamp, bundle)
+	var saved := ValleySceneLoader.write_json_file("user://home_bundles/room_%d.home.json" % stamp, bundle)
 	_rebuild_visit_modal()
-	if btn_visit_share != null and is_instance_valid(btn_visit_share):
-		btn_visit_share.flash_checkmark(1.3)
+	_visit_stub.feedback.text = "车票已复制并保存" if saved else "车票已复制，保存失败"
+	btn_visit_share.flash_checkmark(1.3)
 
 
 func _parse_bundle_dict_candidate(raw_txt: String) -> Dictionary:
@@ -1773,17 +1960,22 @@ func _parse_bundle_dict_candidate(raw_txt: String) -> Dictionary:
 
 
 func _import_guest_bundle_from_clipboard_or_disk() -> void:
-	var clip_raw := DisplayServer.clipboard_get().strip_edges() if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) else ""
-	var pd := _parse_bundle_dict_candidate(clip_raw)
-	if pd.is_empty() and clip_raw.is_empty() and FileAccess.file_exists("user://ugc_agent_bridge.json"):
-		pd = _parse_bundle_dict_candidate(FileAccess.get_file_as_string("user://ugc_agent_bridge.json"))
-	if pd.is_empty():
-		show_toast("剪贴板暂无明信片")
+	var raw := DisplayServer.clipboard_get().strip_edges() if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD) else ""
+	if _parse_bundle_dict_candidate(raw).is_empty() and FileAccess.file_exists("user://ugc_agent_bridge.json"):
+		raw = FileAccess.get_file_as_string("user://ugc_agent_bridge.json").strip_edges()
+	_import_ticket(raw)
+
+
+func _import_ticket(raw: String) -> void:
+	var pd := _parse_bundle_dict_candidate(raw)
+	if not pd.is_empty():
+		if btn_visit_import != null and is_instance_valid(btn_visit_import):
+			btn_visit_import.flash_checkmark(1.1)
+		open_modal("")
+		_visit_bundle_with_wipe(pd, false)
 		return
-	if btn_visit_import != null and is_instance_valid(btn_visit_import):
-		btn_visit_import.flash_checkmark(1.1)
-	open_modal("")
-	_visit_bundle_with_wipe(pd, false)
+	if _visit_stub != null and _visit_stub.feedback != null:
+		_visit_stub.feedback.text = "剪贴板里没有有效车票"
 
 
 # =============================================================================
@@ -1802,8 +1994,8 @@ func _build_camera_overlay() -> void:
 	cam_bar_shell.anchor_right = 0.5
 	cam_bar_shell.anchor_top = 1.0
 	cam_bar_shell.anchor_bottom = 1.0
-	cam_bar_shell.offset_left = -128.0
-	cam_bar_shell.offset_right = 128.0
+	cam_bar_shell.offset_left = -202.0
+	cam_bar_shell.offset_right = 202.0
 	cam_bar_shell.offset_top = -EDGE_MARGIN - 56.0
 	cam_bar_shell.offset_bottom = -EDGE_MARGIN
 	add_child(cam_bar_shell)
@@ -1827,7 +2019,7 @@ func _build_camera_overlay() -> void:
 	)
 	c_hbox.add_child(btn_cam_zoom)
 
-	btn_cam_light = UI.PocketKeyButton.new("sun", "切换光线", true, "normal", Vector2(40, 40), true)
+	btn_cam_light = UI.PocketKeyButton.new("sun", "切换光线 · T", true, "normal", Vector2(92, 40), false, "10:30")
 	btn_cam_light.pressed.connect(func() -> void:
 		if game != null:
 			game.call("_apply_time_of_day", int(game.get("time_preset")) + 1)
@@ -1835,12 +2027,12 @@ func _build_camera_overlay() -> void:
 	)
 	c_hbox.add_child(btn_cam_light)
 
-	btn_cam_shutter = UI.PocketKeyButton.new("camera", "按下快门", true, "coral", Vector2(54, 42), true)
+	btn_cam_shutter = UI.PocketKeyButton.new("camera", "拍照 · 空格", true, "coral", Vector2(100, 42), false, "拍照")
 	btn_cam_shutter.enable_sfx = false
 	btn_cam_shutter.pressed.connect(_capture_polaroid_photo)
 	c_hbox.add_child(btn_cam_shutter)
 
-	btn_cam_close = UI.PocketKeyButton.new("close", "退出相机", true, "normal", Vector2(40, 40), true)
+	btn_cam_close = UI.PocketKeyButton.new("close", "退出相机 · Esc", true, "normal", Vector2(92, 40), false, "退出")
 	btn_cam_close.pressed.connect(func() -> void: set_camera_mode(false))
 	c_hbox.add_child(btn_cam_close)
 
@@ -1880,7 +2072,7 @@ func _build_camera_overlay() -> void:
 	polaroid_veil_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	photo_frame.add_child(polaroid_veil_rect)
 
-	polaroid_caption_lbl = UI.make_label("晴风山谷 · 10:30", UI.COL_LIGHT_TEXT, 11)
+	polaroid_caption_lbl = UI.make_label("晴风山谷 · 10:30", UI.COL_LIGHT_TEXT, 12)
 	polaroid_caption_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	p_vbox.add_child(polaroid_caption_lbl)
 
@@ -1936,6 +2128,7 @@ func _restore_camera_ortho_zoom_immediate() -> void:
 	var cam: Camera3D = game.get("pixel_cam") as Camera3D
 	if cam == null:
 		return
+	game.set("cam_zoom_scale", 1.0)
 	var target_s := _resolve_base_ortho_size()
 	if not is_equal_approx(cam.size, target_s):
 		cam.size = target_s
@@ -1960,8 +2153,9 @@ func set_camera_zoom_index(new_idx: int, animate: bool = true) -> void:
 	var cam: Camera3D = game.get("pixel_cam") as Camera3D
 	if cam == null:
 		return
-	var base_s := _resolve_base_ortho_size()
-	var target_s := base_s * (CAM_ZOOM_FACTORS[cam_zoom_idx] if is_camera_mode else 1.0)
+	var zoom_factor := CAM_ZOOM_FACTORS[cam_zoom_idx] if is_camera_mode else 1.0
+	game.set("cam_zoom_scale", zoom_factor)
+	var target_s := float(game.call("effective_ortho_size", zoom_factor)) if game.has_method("effective_ortho_size") else (float(game.get("base_ortho_size")) * zoom_factor)
 	if is_instance_valid(_cam_zoom_tw):
 		_cam_zoom_tw.kill()
 	_cam_zoom_tw = null
@@ -2147,6 +2341,8 @@ func sync_all_state() -> void:
 	_validate_or_close_resident_card_on_sync()
 
 	var wb_open := workbench != null and workbench.is_open
+	if active_modal == "maker" and (wb_open or scene_loader.current_scene_path != studio.source_scene):
+		open_modal("")
 	if wb_open:
 		if not active_modal.is_empty():
 			if is_instance_valid(_modal_tw):
@@ -2220,7 +2416,8 @@ func sync_top_bar() -> void:
 	time_btn.display_label = _format_clock_str(hr)
 	time_btn.queue_redraw()
 	if btn_cam_light != null:
-		btn_cam_light.set_icon_and_tip(t_icon, "切换光线")
+		btn_cam_light.display_label = time_btn.display_label
+		btn_cam_light.set_icon_and_tip(t_icon)
 
 	guest_camera_btn.visible = is_guest
 	guest_home_btn.visible = is_guest
@@ -2232,6 +2429,10 @@ func sync_top_bar() -> void:
 
 
 func handle_escape_shortcut() -> bool:
+	if active_modal == "maker":
+		if not studio.dismiss_picker():
+			_leave_maker()
+		return true
 	if is_camera_mode:
 		set_camera_mode(false)
 		return true

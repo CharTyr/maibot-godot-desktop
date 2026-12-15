@@ -7,6 +7,70 @@ func check(ok: bool, what: String):
 	if not ok:
 		failed += 1
 		push_error(what)
+
+func check_brook(stream: AudioStream) -> void:
+	# Inspect the imported audio. A gain assertion alone misses a louder bake.
+	var decoder := stream.instantiate_playback()
+	decoder.start()
+	var energy := 0.0
+	var changes := 0.0
+	var previous := Vector2.ZERO
+	var frames := 0
+	for i in 96:
+		var pcm := decoder.mix_audio(1.0, 4096)
+		for frame in pcm:
+			energy += frame.length_squared()
+			changes += (frame - previous).length_squared()
+			previous = frame
+		frames += pcm.size()
+	decoder.stop()
+	var rms := sqrt(energy / maxf(1.0, 2.0 * frames))
+	check(stream.get_length() >= 30.0 and rms > 0.035 and rms < 0.075, "quiet audible brook")
+	# Adjacent-sample differences emphasize high frequencies. Normalize for mixer rate.
+	var brightness := sqrt(changes / maxf(energy, 1e-8)) * AudioServer.get_mix_rate() / 44100.0
+	check(brightness < 0.18, "soft brook treble")
+
+func check_calls(game) -> void:
+	var n = game.nature
+	var hour: float = game.solar_hour
+	var camera: Vector3 = game.cam_target_pos
+	var playback: bool = n.playback
+	n.playback = false
+	n.audio_rng.seed = 425
+	n._reset_call()
+	n.call_bags.clear()
+	for kind in n.call_bank:
+		var previous: AudioStream = null
+		for cycle in 2:
+			var seen := {}
+			for i in n.call_bank[kind].size():
+				var clip: AudioStreamOggVorbis = n._next_phrase(kind)
+				check(not clip.loop and clip != previous and not seen.has(clip), "distinct one-shot " + kind)
+				seen[clip] = true
+				previous = clip
+	for habitat in ["dawn", "night", "inland"]:
+		game.set_solar_hour(7.0 if habitat == "dawn" else 21.5)
+		game.cam_target_pos = camera + Vector3(100, 0, 100) if habitat == "inland" else n.falls[0]
+		var heard := {}
+		var gaps := {}
+		for i in 60:
+			n._mix(18.0)
+			heard[n.call_kind] = true
+			gaps[roundi(n.call_wait)] = true
+		check(gaps.size() >= 4 and gaps.keys().min() >= 5, "irregular spaced calls " + habitat)
+		check(heard.has("songbirds") == (habitat == "dawn") and heard.has("crickets") == (habitat != "dawn"), "day/night " + habitat)
+		check(heard.has("frogs") == (habitat == "night") and heard.has("ripples") == (habitat != "inland"), "shore " + habitat)
+		check(heard.has("leaves") and not n.call_player.playing, "headless " + habitat)
+	n.apply_rpc_mode({"ambience_muted": true})
+	n._mix(18.0)
+	check(n.call_kind.is_empty() and n.players.canopy.volume_db < -72.0, "RPC mutes calls and loops")
+	n.apply_rpc_mode({"ambience_muted": false})
+	game.cam_target_pos = camera
+	game.set_solar_hour(hour)
+	n.playback = playback
+	n._mix(18.0)
+	check(not n.call_kind.is_empty(), "unmute resumes calls")
+
 func run():
 	var game = load("res://scenes/main.tscn").instantiate()
 	root.add_child(game)
@@ -19,9 +83,11 @@ func run():
 	check(n.fauna.petals.size()>0 and n.fauna.crowns.size()>0,"habitats")
 	for key in n.players:
 		check(n.players[key].stream.loop and n.players[key].playing == n.playback,"loop " + key)
+	check_brook(n.players.brook.stream)
+	check_calls(game)
 	n.shortcut(KEY_F7)
 	n._mix(2.0)
-	check(n.players.brook.volume_db < -72.0,"mute")
+	check(n.players.brook.volume_db < -72.0 and n.call_kind.is_empty() and not n.call_player.playing,"mute")
 	n.shortcut(KEY_F7)
 	n._mix(2.0)
 	check(n.players.brook.volume_db > -50.0,"water in range")
@@ -55,6 +121,8 @@ func run():
 	check(n.cover>0.5 and n.wind>0.1 and n.rain==0.0,"cloud front")
 	n.advance(42.0*0.12)
 	check(n.rain==1.0 and sc.scene_weather=="summer_rain","rain onset")
+	n._mix(18.0)
+	check(n.call_kind.is_empty(), "no calls during downpour")
 	check(sc.serialize_scene_dict()==original,"shower must not modify a saved scene")
 	game.workbench.set_workbench_open(true)
 	n.advance(35.0)
@@ -78,6 +146,7 @@ func run():
 	check(not leaves.get_shader_parameter("wind_sway") and leaves.get_shader_parameter("wind_amp") == 0.0, "indoor plants still")
 	check(not game.weather_system.air_mm_inst.visible and game.weather_system.air_mm_inst.multimesh.instance_count == 0, "no indoor motes")
 	check(n.players.roof.volume_db > -30.0, "sheltered roof rain retained")
+	check(n.call_kind.is_empty(), "no wildlife indoors")
 	n.advance(55.0)
 	check(n.roof==0.0,"roof falloff")
 	game.load_standalone_scene(4)
@@ -93,6 +162,8 @@ func run():
 	check(not n.automatic,"manual key hold")
 	game.load_standalone_scene(10)
 	check(not n.automatic and not n.fauna.visible,"arid")
+	n._mix(18.0)
+	check(n.call_kind.is_empty(), "no woodland calls in arid landscape")
 	for i in 11:
 		game.load_standalone_scene(i)
 		n.advance(0.0)

@@ -3,7 +3,7 @@ extends Control
 ## 核心特性:
 ##   1. 近景高柜/屏风/屋檐/前墙 2x2 Bayer 像素镂空透视 (X-Ray Cutaway) + 穿透拾取/穿透磁吸
 ##   2. 离屏实时烘焙与持久化缓存的 64x64 纯图标等轴像素缩略图抽屉 (零截断文字堆叠，悬停显示清爽名称)
-##   3. 深色千禧外壳 (#35312D) + 下沉点阵液晶屏 (#202420) + 纯图标实体侧厚键帽 + 选中目标旁纯图标浮动工具条
+##   3. 深色千禧外壳 (#35312D) + 下沉点阵液晶屏 (#202420) + 图文实体键帽 + 选中目标旁纯图标浮动工具条
 
 signal request_switch_scene(scene_idx: int)
 signal open_state_changed(is_open_now: bool)
@@ -108,7 +108,7 @@ var pixel_cam: Camera3D
 var terrain_grid: ValleyTerrainGrid
 var mat_ground: ShaderMaterial
 
-var pixel_font: FontFile
+var pixel_font: Font
 var topology_overlay: UgcTopologyOverlay
 var context_leader: ContextLeaderOverlay
 var is_open: bool = false
@@ -154,6 +154,8 @@ var context_actions_box: HBoxContainer
 var drawer_search_query: String = ""
 var search_input: LineEdit
 var btn_clear_search: Button
+var drawer_scroll: ScrollContainer
+var _drawer_has_selection := false
 
 # --- 无损拾取拖拽 (Grab-and-Move) 状态 ---
 var grabbed_node: Node3D = null
@@ -168,8 +170,8 @@ var grab_exclude_rids: Array[RID] = []
 var grab_can_commit: bool = true
 var grab_invalid_reason: String = ""
 
-var active_cat_idx: int = 2
-var active_block_id: String = "window_shutters_flowerbox"
+var active_cat_idx: int = 0
+var active_block_id: String = "in_armchair_coral"
 var active_prefab_id: String = ""
 var is_prefab_stamp_mode: bool = false
 var active_variant: String = "default"
@@ -279,6 +281,10 @@ func setup(
 	)
 
 	_build_ui()
+	for i in catalog.categories.size():
+		if catalog.categories[i].id == "indoor_furniture":
+			active_cat_idx = i
+			break
 	_select_category(active_cat_idx)
 	set_workbench_open(false)
 	call_deferred("_kickoff_initial_thumbnail_bake")
@@ -324,7 +330,8 @@ func update_solar_badge(hour_val: float, phase_zh: String = "") -> void:
 			elif (h_f >= 16.0 and h_f < 19.2) or (h_f >= 5.8 and h_f < 7.2):
 				ic = "dusk"
 			kb.icon_name = ic
-			kb.tooltip_text = "%02d:%02d" % [h_i, m_i]
+			kb.display_label = btn_solar_badge.text
+			kb.tooltip_text = "切换光线 · 滚轮微调"
 			kb.queue_redraw()
 
 
@@ -441,6 +448,10 @@ func set_workbench_open(open_state: bool) -> void:
 	emit_signal("open_state_changed", is_open)
 
 
+func _can_place_from_drawer() -> bool:
+	return drawer_search_query.is_empty() or _drawer_has_selection
+
+
 func _sync_ghost_visibility() -> void:
 	if ghost_root != null:
 		ghost_root.visible = (
@@ -450,6 +461,7 @@ func _sync_ghost_visibility() -> void:
 			and (not is_topology_mode)
 			and (not is_grab_mode)
 			and (grabbed_node == null)
+			and _can_place_from_drawer()
 		)
 
 
@@ -491,8 +503,11 @@ func _update_xray_button_visual() -> void:
 		return
 	var txt_map: Dictionary = {"auto": "[\\]透视:自动", "front": "[\\]透视:前剖", "off": "[\\]透视:关"}
 	var tip_map: Dictionary = {"auto": "透视：自动", "front": "透视：前剖", "off": "透视：关闭"}
+	var lbl_map: Dictionary = {"auto": "透视", "front": "前剖", "off": "透视"}
 	btn_xray.text = String(txt_map.get(xray_mode, "[\\]透视:自动"))
 	btn_xray.tooltip_text = String(tip_map.get(xray_mode, "透视"))
+	if btn_xray is UI.PocketKeyButton:
+		(btn_xray as UI.PocketKeyButton).display_label = String(lbl_map.get(xray_mode, "透视"))
 	_style_button(btn_xray, xray_mode != "off", true, "#386D6C" if xray_mode != "off" else "")
 
 
@@ -554,6 +569,8 @@ func _sync_xray_shader_state() -> void:
 
 
 func activate_build_mode() -> void:
+	if is_marquee_mode:
+		set_marquee_mode(false)
 	if grabbed_node != null:
 		_commit_or_revert_active_grab()
 	_finalize_active_paint_or_terra_stroke()
@@ -1555,6 +1572,7 @@ func _style_button(btn: Button, active: bool = false, compact: bool = false, cus
 			kb.tone = "mint" if active else "normal"
 		kb.queue_redraw()
 		return
+	btn.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	if pixel_font != null:
 		btn.add_theme_font_override("font", pixel_font)
 	btn.add_theme_font_size_override("font_size", 12)
@@ -1575,9 +1593,10 @@ func _style_button(btn: Button, active: bool = false, compact: bool = false, cus
 func _make_label(txt: String, col_hex: String = "#EFE8D8", fsize: int = 12) -> Label:
 	var lb: Label = Label.new()
 	lb.text = txt
+	lb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	if pixel_font != null:
 		lb.add_theme_font_override("font", pixel_font)
-	lb.add_theme_font_size_override("font_size", fsize)
+	lb.add_theme_font_size_override("font_size", 24 if fsize >= 20 else 12)
 	lb.add_theme_color_override("font_color", Color(col_hex))
 	return lb
 
@@ -1637,6 +1656,7 @@ func refresh_scene_buttons(active_idx: int = -1) -> void:
 	picker.tooltip_text = "切换房间"
 	_style_button(picker, false, true)
 	var popup := picker.get_popup()
+	popup.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
 	if pixel_font != null:
 		popup.add_theme_font_override("font", pixel_font)
 	popup.add_theme_font_size_override("font_size", 12)
@@ -1653,6 +1673,7 @@ func refresh_scene_buttons(active_idx: int = -1) -> void:
 			continue
 		if not groups.has(home):
 			var group := PopupMenu.new()
+			group.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
 			if pixel_font != null:
 				group.add_theme_font_override("font", pixel_font)
 			group.add_theme_font_size_override("font_size", 12)
@@ -1688,7 +1709,7 @@ func _build_ui() -> void:
 	marquee_box_panel.add_theme_stylebox_override("panel", mq_sb)
 	add_child(marquee_box_panel)
 
-	# 1. Pocket Mai 深色工作台单行纯图标顶栏 (16px 等边距)
+	# 1. Pocket Mai 深色工作台单行工具栏 (16px 等边距)
 	top_bar = UI.PocketShellPanel.new(true, 13, 10, 6)
 	top_bar.anchor_left = 0.0
 	top_bar.anchor_right = 1.0
@@ -1715,43 +1736,43 @@ func _build_ui() -> void:
 	div_l.color = UI.COL_DARK_RULE
 	row1.add_child(div_l)
 
-	var btn_b := UI.PocketKeyButton.new("cube", "摆放家具", true, "mint", Vector2(36, 36), true)
+	var btn_b := UI.PocketKeyButton.new("cube", "摆放家具", true, "mint", Vector2(74, 36), false, "摆放")
 	btn_b.text = "建造"
 	btn_b.pressed.connect(activate_build_mode)
 	btn_build_mode = btn_b
 	row1.add_child(btn_build_mode)
 
-	var btn_g := UI.PocketKeyButton.new("hand", "移动与点选", true, "normal", Vector2(36, 36), true)
+	var btn_g := UI.PocketKeyButton.new("hand", "移动与点选", true, "normal", Vector2(74, 36), false, "移动")
 	btn_g.text = "[Space]抓手"
 	btn_g.pressed.connect(func() -> void: set_grab_mode(not is_grab_mode))
 	btn_grab_mode = btn_g
 	row1.add_child(btn_grab_mode)
 
-	var btn_tr := UI.PocketKeyButton.new("roller", "墙地装修", true, "normal", Vector2(36, 36), true)
+	var btn_tr := UI.PocketKeyButton.new("roller", "墙地装修", true, "normal", Vector2(74, 36), false, "地形")
 	btn_tr.text = "[Y]装"
 	btn_tr.pressed.connect(func() -> void: set_terra_mode(not is_terra_mode))
 	btn_terra = btn_tr
 	row1.add_child(btn_terra)
 
-	var btn_ar := UI.PocketKeyButton.new("house_edit", "房间格局", true, "normal", Vector2(36, 36), true)
+	var btn_ar := UI.PocketKeyButton.new("house_edit", "房间格局", true, "normal", Vector2(74, 36), false, "建筑")
 	btn_ar.text = "房壳"
 	btn_ar.pressed.connect(_toggle_arch_context_inspector)
 	btn_arch_inspect = btn_ar
 	row1.add_child(btn_arch_inspect)
 
-	var btn_xr := UI.PocketKeyButton.new("xray", "透视：自动", true, "teal", Vector2(36, 36), true)
+	var btn_xr := UI.PocketKeyButton.new("xray", "透视：自动", true, "teal", Vector2(74, 36), false, "透视")
 	btn_xr.text = "[\\]透视:自动"
 	btn_xr.pressed.connect(cycle_xray_mode)
 	btn_xray = btn_xr
 	row1.add_child(btn_xray)
 
-	var btn_mq := UI.PocketKeyButton.new("marquee", "框选组合", true, "normal", Vector2(36, 36), true)
+	var btn_mq := UI.PocketKeyButton.new("marquee", "框选组合", true, "normal", Vector2(74, 36), false, "框选")
 	btn_mq.text = "框选"
 	btn_mq.pressed.connect(func() -> void: set_marquee_mode(not is_marquee_mode))
 	btn_marquee = btn_mq
 	row1.add_child(btn_marquee)
 
-	var btn_sp := UI.PocketKeyButton.new("stamp", "保存组合套装", true, "mint", Vector2(38, 36), true)
+	var btn_sp := UI.PocketKeyButton.new("stamp", "保存组合套装", true, "mint", Vector2(86, 36), false, "存组合")
 	btn_sp.text = "存印章"
 	btn_sp.visible = false
 	btn_sp.pressed.connect(_capture_marquee_to_prefab_action)
@@ -1767,7 +1788,7 @@ func _build_ui() -> void:
 	btn_solar_prev.visible = false
 	row1.add_child(btn_solar_prev)
 
-	var btn_sb := UI.PocketKeyButton.new("sun", "切换光线", true, "normal", Vector2(36, 36), true)
+	var btn_sb := UI.PocketKeyButton.new("sun", "切换光线", true, "normal", Vector2(86, 36), false, "10:30")
 	btn_sb.text = "10:30"
 	btn_sb.pressed.connect(func() -> void: emit_signal("request_adjust_solar_hour", 999.0))
 	btn_sb.gui_input.connect(func(ev: InputEvent) -> void:
@@ -1787,7 +1808,7 @@ func _build_ui() -> void:
 	btn_solar_next.visible = false
 	row1.add_child(btn_solar_next)
 
-	var btn_tp := UI.PocketKeyButton.new("link_gear", "机关连线", true, "normal", Vector2(36, 36), true)
+	var btn_tp := UI.PocketKeyButton.new("link_gear", "机关连线", true, "normal", Vector2(74, 36), false, "连线")
 	btn_tp.text = "[~]连线"
 	btn_tp.pressed.connect(func() -> void: set_topology_mode(not is_topology_mode))
 	btn_topology = btn_tp
@@ -1798,25 +1819,25 @@ func _build_ui() -> void:
 	div_r.color = UI.COL_DARK_RULE
 	row1.add_child(div_r)
 
-	var btn_un := UI.PocketKeyButton.new("undo", "撤销", true, "normal", Vector2(36, 36), true)
+	var btn_un := UI.PocketKeyButton.new("undo", "撤销", true, "normal", Vector2(74, 36), false, "撤销")
 	btn_un.text = "撤"
 	btn_un.pressed.connect(perform_undo)
 	btn_undo = btn_un
 	row1.add_child(btn_undo)
 
-	var btn_rd := UI.PocketKeyButton.new("redo", "重做", true, "normal", Vector2(36, 36), true)
+	var btn_rd := UI.PocketKeyButton.new("redo", "重做", true, "normal", Vector2(74, 36), false, "重做")
 	btn_rd.text = "重"
 	btn_rd.pressed.connect(perform_redo)
 	btn_redo = btn_rd
 	row1.add_child(btn_redo)
 
-	var btn_sv := UI.PocketKeyButton.new("save", "保存进度", true, "normal", Vector2(36, 36), true)
+	var btn_sv := UI.PocketKeyButton.new("save", "保存进度", true, "normal", Vector2(74, 36), false, "保存")
 	btn_sv.text = "存"
 	btn_sv.pressed.connect(_save_json_now)
 	btn_save_world = btn_sv
 	row1.add_child(btn_save_world)
 
-	var btn_ex := UI.PocketKeyButton.new("check", "完成装修", true, "coral", Vector2(44, 36), true)
+	var btn_ex := UI.PocketKeyButton.new("check", "完成装修", true, "coral", Vector2(74, 36), false, "完成")
 	btn_ex.text = "退出"
 	btn_ex.pressed.connect(func() -> void: set_workbench_open(false))
 	btn_exit_workbench = btn_ex
@@ -1839,7 +1860,7 @@ func _build_ui() -> void:
 	context_title_lbl = _make_label("", "#EFE8D8", 12)
 	cp_head.add_child(context_title_lbl)
 
-	context_badge_lbl = _make_label("", "#94D6A4", 11)
+	context_badge_lbl = _make_label("", "#94D6A4", 12)
 	context_badge_lbl.visible = false
 	cp_head.add_child(context_badge_lbl)
 	var cp_spacer := Control.new()
@@ -1931,8 +1952,10 @@ func _build_ui() -> void:
 	header_row.add_child(h_spacer)
 
 	search_input = LineEdit.new()
-	search_input.placeholder_text = "搜索..."
-	search_input.custom_minimum_size = Vector2(124, 28)
+	search_input.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	search_input.placeholder_text = "搜索全部家具"
+	search_input.tooltip_text = "回车选第一件"
+	search_input.custom_minimum_size = Vector2(154, 28)
 	search_input.focus_mode = Control.FOCUS_CLICK
 	if pixel_font != null:
 		search_input.add_theme_font_override("font", pixel_font)
@@ -1943,38 +1966,37 @@ func _build_ui() -> void:
 	var le_focus: StyleBoxFlat = _make_panel_style("#242924", "#94D6A4", 8, 3, 8)
 	search_input.add_theme_stylebox_override("normal", le_sb)
 	search_input.add_theme_stylebox_override("focus", le_focus)
-	search_input.text_changed.connect(func(new_txt: String) -> void:
-		drawer_search_query = new_txt.strip_edges()
-		if btn_clear_search != null:
-			btn_clear_search.visible = not drawer_search_query.is_empty()
-		_refresh_category_tab_tones()
-		_rebuild_drawer_items()
-	)
+	search_input.text_changed.connect(_filter_drawer)
+	search_input.text_submitted.connect(_submit_drawer_search)
 	header_row.add_child(search_input)
 
 	var btn_cs := UI.PocketKeyButton.new("close", "清空搜索", true, "normal", Vector2(28, 28), true)
 	btn_cs.corner_radius = 7
 	btn_cs.text = "×"
 	btn_cs.visible = false
-	btn_cs.pressed.connect(func() -> void: set_drawer_search_filter(""))
+	btn_cs.pressed.connect(func() -> void:
+		if search_input != null and search_input.has_focus():
+			search_input.release_focus()
+		set_drawer_search_filter("")
+	)
 	btn_clear_search = btn_cs
 	header_row.add_child(btn_clear_search)
 
-	var btn_pt := UI.PocketKeyButton.new("palette", "自由换色", true, "normal", Vector2(32, 30), true)
+	var btn_pt := UI.PocketKeyButton.new("palette", "自由换色", true, "normal", Vector2(60, 30), false, "换色")
 	btn_pt.corner_radius = 8
 	btn_pt.text = "[I]涂装"
 	btn_pt.pressed.connect(func() -> void: toggle_paint_studio(-1))
 	btn_paint_toggle = btn_pt
 	header_row.add_child(btn_paint_toggle)
 
-	var btn_bm := UI.PocketKeyButton.new("tree", "切换季节", true, "normal", Vector2(32, 30), true)
+	var btn_bm := UI.PocketKeyButton.new("tree", "切换季节", true, "normal", Vector2(60, 30), false, "季节")
 	btn_bm.corner_radius = 8
 	btn_bm.text = "[M]季"
 	btn_bm.pressed.connect(func() -> void: emit_signal("request_cycle_biome"))
 	btn_biome = btn_bm
 	header_row.add_child(btn_biome)
 
-	var btn_wt := UI.PocketKeyButton.new("sun", "切换天气", true, "normal", Vector2(32, 30), true)
+	var btn_wt := UI.PocketKeyButton.new("sun", "切换天气", true, "normal", Vector2(60, 30), false, "天气")
 	btn_wt.corner_radius = 8
 	btn_wt.text = "[U]气"
 	btn_wt.pressed.connect(func() -> void: emit_signal("request_cycle_weather"))
@@ -2013,15 +2035,23 @@ func _build_ui() -> void:
 				scroll.scroll_horizontal += 96
 	)
 
+	drawer_scroll = scroll
 	var btn_scr_l := UI.PocketKeyButton.new("chevron_left", "向左翻页", true, "normal", Vector2(24, 68), true)
-	btn_scr_l.pressed.connect(func() -> void: scroll.scroll_horizontal = maxi(0, scroll.scroll_horizontal - 240))
+	btn_scr_l.pressed.connect(func() -> void: scroll.scroll_horizontal = maxi(0, scroll.scroll_horizontal - maxi(80, int(scroll.size.x / 80) * 80)))
 	strip_hbox.add_child(btn_scr_l)
 
 	strip_hbox.add_child(scroll)
 
 	var btn_scr_r := UI.PocketKeyButton.new("chevron_right", "向右翻页", true, "normal", Vector2(24, 68), true)
-	btn_scr_r.pressed.connect(func() -> void: scroll.scroll_horizontal += 240)
+	btn_scr_r.pressed.connect(func() -> void: scroll.scroll_horizontal += maxi(80, int(scroll.size.x / 80) * 80))
 	strip_hbox.add_child(btn_scr_r)
+	var bar := scroll.get_h_scroll_bar()
+	var update_arrows := func(_value: float = 0.0) -> void:
+		btn_scr_l.disabled = bar.value <= bar.min_value
+		btn_scr_r.disabled = bar.value + bar.page >= bar.max_value
+	bar.changed.connect(update_arrows)
+	bar.value_changed.connect(update_arrows)
+	update_arrows.call()
 
 	drawer_items_box = HBoxContainer.new()
 	drawer_items_box.add_theme_constant_override("separation", 6)
@@ -2048,13 +2078,34 @@ func _refresh_category_tab_tones() -> void:
 
 
 func set_drawer_search_filter(query: String) -> void:
+	if search_input != null:
+		search_input.text = query.strip_edges()
+	_filter_drawer(query)
+
+
+func _filter_drawer(query: String) -> void:
 	drawer_search_query = query.strip_edges()
-	if search_input != null and search_input.text != drawer_search_query:
-		search_input.text = drawer_search_query
+	drawer_scroll.scroll_horizontal = 0
 	if btn_clear_search != null:
 		btn_clear_search.visible = not drawer_search_query.is_empty()
 	_refresh_category_tab_tones()
 	_rebuild_drawer_items()
+
+
+func _submit_drawer_search(_query: String) -> void:
+	if drawer_search_query.is_empty() or drawer_items_box.get_child_count() == 0:
+		return
+	var first := drawer_items_box.get_child(0) as Button
+	if first != null:
+		search_input.release_focus()
+		first.pressed.emit()
+
+
+# 同一帧内可能连续切换模式、分类和选中物。立刻移出旧卡片，保证计数与回车选择都指向新结果。
+func _clear_drawer_row(row: HBoxContainer) -> void:
+	for child in row.get_children():
+		row.remove_child(child)
+		child.queue_free()
 
 
 func _make_thumbnail_card(
@@ -2326,9 +2377,10 @@ func _build_finishes_drawer() -> void:
 		pick.custom_minimum_size = Vector2(138, 32)
 		pick.fit_to_longest_item = false
 		_style_button(pick, active.has(field))
+		pick.get_popup().canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_LINEAR
 		if pixel_font != null:
 			pick.get_popup().add_theme_font_override("font", pixel_font)
-		pick.get_popup().add_theme_font_size_override("font_size", 13)
+		pick.get_popup().add_theme_font_size_override("font_size", 12)
 		var options := RoomShellBuilder.Finishes.choices(field)
 		var ids := [""] + options.keys()
 		pick.add_item("跟随主题")
@@ -2347,13 +2399,13 @@ func _build_finishes_drawer() -> void:
 	var actions := HBoxContainer.new()
 	actions.alignment = BoxContainer.ALIGNMENT_CENTER
 	actions.add_theme_constant_override("separation", 6)
-	var roll := UI.PocketKeyButton.new("dice", "换一套搭配", true, "mint", Vector2(44, 44), true)
+	var roll := UI.PocketKeyButton.new("dice", "换一套搭配", true, "mint", Vector2(86, 44), false, "换一套")
 	roll.pressed.connect(func() -> void:
 		var seed_value := int(active.get("seed", scene_loader.current_scene_path.hash() % 100000))
 		apply_room_finishes({"seed": (seed_value + 1) % 2147483647})
 	)
 	actions.add_child(roll)
-	var reset := UI.PocketKeyButton.new("undo", "恢复默认主题", true, "normal", Vector2(44, 44), true)
+	var reset := UI.PocketKeyButton.new("undo", "恢复默认主题", true, "normal", Vector2(98, 44), false, "恢复默认")
 	reset.pressed.connect(func() -> void: apply_room_finishes({}))
 	actions.add_child(reset)
 	drawer_items_box.add_child(actions)
@@ -2369,9 +2421,7 @@ func _rebuild_mode_drawer() -> void:
 		if active_cat_badge_lbl != null:
 			var l_cnt: int = scene_loader.capability_bus.asset_links.size() if (scene_loader != null and scene_loader.capability_bus != null) else 0
 			active_cat_badge_lbl.text = "  机关连线 · %d" % l_cnt
-		for c in cat_tabs_box.get_children():
-			cat_tabs_box.remove_child(c)
-			c.queue_free()
+		_clear_drawer_row(cat_tabs_box)
 
 		var col_on: bool = topology_overlay != null and topology_overlay.show_collision_wireframes
 		var col_btn := UI.PocketKeyButton.new("cube", "碰撞框", true, "mint" if col_on else "normal", Vector2(84, 30), false, "碰撞框")
@@ -2416,9 +2466,7 @@ func _rebuild_mode_drawer() -> void:
 		back_b0.pressed.connect(func() -> void: set_topology_mode(false))
 		cat_tabs_box.add_child(back_b0)
 
-		for c in drawer_items_box.get_children():
-			drawer_items_box.remove_child(c)
-			c.queue_free()
+		_clear_drawer_row(drawer_items_box)
 
 		if scene_loader != null and not scene_loader.is_indoor_scene:
 			var btn_mk_room := UI.PocketKeyButton.new("home", "为大门创建室内房间", true, "mint", Vector2(146, 66), false, "生成新房间")
@@ -2444,12 +2492,8 @@ func _rebuild_mode_drawer() -> void:
 		return
 
 	if is_terra_mode:
-		for c in cat_tabs_box.get_children():
-			cat_tabs_box.remove_child(c)
-			c.queue_free()
-		for c in drawer_items_box.get_children():
-			drawer_items_box.remove_child(c)
-			c.queue_free()
+		_clear_drawer_row(cat_tabs_box)
+		_clear_drawer_row(drawer_items_box)
 
 		if active_cat_badge_lbl != null:
 			active_cat_badge_lbl.text = "  墙地装修" if (scene_loader != null and scene_loader.is_indoor_scene) else "  地形改造"
@@ -2481,14 +2525,14 @@ func _rebuild_mode_drawer() -> void:
 				)
 				cat_tabs_box.add_child(mbtn)
 
-			var clr_z_btn := UI.PocketKeyButton.new("trash", "清空分区", true, "normal", Vector2(32, 30), true)
+			var clr_z_btn := UI.PocketKeyButton.new("trash", "清空分区", true, "normal", Vector2(84, 30), false, "清空分区")
 			clr_z_btn.corner_radius = 8
 			clr_z_btn.pressed.connect(func() -> void:
 				clear_indoor_zones(true)
 			)
 			cat_tabs_box.add_child(clr_z_btn)
 
-			var back_in_btn := UI.PocketKeyButton.new("close", "返回家具", true, "normal", Vector2(32, 30), true)
+			var back_in_btn := UI.PocketKeyButton.new("chevron_left", "返回家具", true, "normal", Vector2(84, 30), false, "返回家具")
 			back_in_btn.corner_radius = 8
 			back_in_btn.pressed.connect(func() -> void: set_terra_mode(false))
 			cat_tabs_box.add_child(back_in_btn)
@@ -2534,7 +2578,7 @@ func _rebuild_mode_drawer() -> void:
 					)
 					drawer_items_box.add_child(sw_btn)
 		else:
-			var back_btn := UI.PocketKeyButton.new("close", "返回家具", true, "normal", Vector2(32, 30), true)
+			var back_btn := UI.PocketKeyButton.new("chevron_left", "返回家具", true, "normal", Vector2(84, 30), false, "返回家具")
 			back_btn.corner_radius = 8
 			back_btn.pressed.connect(func() -> void: set_terra_mode(false))
 			cat_tabs_box.add_child(back_btn)
@@ -2557,34 +2601,62 @@ func _rebuild_mode_drawer() -> void:
 		_select_category(active_cat_idx)
 
 
+const CATEGORY_LABELS := {
+	"outdoor_arch": "外景", "door_window_roof": "门廊", "wall_mount": "墙挂",
+	"indoor_furniture": "起居", "kitchen_study": "餐厨", "wall_surface_prop": "摆件",
+	"terrain_flora": "花草", "nature_yard": "庭院", "external_import": "导入",
+	"ugc_procedural": "手作", "ugc_prefab": "组合",
+}
+
+
+func _sync_category_for_block(block_id: String) -> void:
+	if catalog == null:
+		return
+	for i in range(catalog.categories.size()):
+		var cid: String = String((catalog.categories[i] as Dictionary).get("id", ""))
+		if _block_belongs_to_drawer_tab(block_id, cid):
+			active_cat_idx = i
+			return
+
+
+func _sync_category_for_prefab() -> void:
+	if catalog == null:
+		return
+	for i in range(catalog.categories.size()):
+		if String((catalog.categories[i] as Dictionary).get("id", "")) == "ugc_prefab":
+			active_cat_idx = i
+			return
+
+
 func _select_category(cat_idx: int) -> void:
 	if catalog.categories.is_empty():
 		return
 	active_cat_idx = posmod(cat_idx, catalog.categories.size())
 
-	for c in cat_tabs_box.get_children():
-		cat_tabs_box.remove_child(c)
-		c.queue_free()
+	_clear_drawer_row(cat_tabs_box)
 	for i in range(catalog.categories.size()):
 		var cat_d: Dictionary = catalog.categories[i]
 		var cid: String = String(cat_d.get("id", ""))
 		var clbl: String = String(cat_d.get("label", "分类"))
 		var tab_active: bool = (not is_grab_mode) and drawer_search_query.is_empty() and (i == active_cat_idx)
 		var tab_tone := ("teal" if cid == "wall_mount" else "mint") if tab_active else "normal"
+		var short_name := String(CATEGORY_LABELS.get(cid, clbl.left(2)))
 		var tbtn := UI.PocketKeyButton.new(
 			UI.category_icon_name(cid),
 			UI.category_short_tip(cid, clbl),
 			true,
 			tab_tone,
-			Vector2(34, 30),
-			true
+			Vector2(56, 30), false, short_name
 		)
 		tbtn.corner_radius = 8
 		tbtn.text = clbl
 		var cap_i: int = i
 		tbtn.pressed.connect(func() -> void:
-			if is_grab_mode:
-				set_grab_mode(false)
+			if search_input != null and search_input.has_focus():
+				search_input.release_focus()
+			if is_grab_mode or is_marquee_mode:
+				activate_build_mode()
+			drawer_scroll.scroll_horizontal = 0
 			if not drawer_search_query.is_empty():
 				drawer_search_query = ""
 				if search_input != null:
@@ -2607,12 +2679,11 @@ func _matches_drawer_search(id_str: String, label_str: String, q_lower: String) 
 func _rebuild_drawer_items() -> void:
 	if is_terra_mode or is_topology_mode:
 		return
-	for c in drawer_items_box.get_children():
-		drawer_items_box.remove_child(c)
-		c.queue_free()
+	_clear_drawer_row(drawer_items_box)
 	if catalog.categories.is_empty():
 		return
 
+	_drawer_has_selection = false
 	var q_lower: String = drawer_search_query.to_lower()
 	var is_global_search: bool = not q_lower.is_empty()
 	var target_cat_id: String = String((catalog.categories[active_cat_idx] as Dictionary).get("id", ""))
@@ -2633,6 +2704,7 @@ func _rebuild_drawer_items() -> void:
 				if first_pf.is_empty():
 					first_pf = pid
 				var sel_pf: bool = (not is_grab_mode) and is_prefab_stamp_mode and (pid == active_prefab_id)
+				_drawer_has_selection = _drawer_has_selection or sel_pf
 				var cap_pid: String = pid
 				var pf_card: Button = _make_thumbnail_card(
 					UgcThumbnailBaker.make_prefab_key(pid),
@@ -2642,13 +2714,18 @@ func _rebuild_drawer_items() -> void:
 					pf_lbl,
 					sel_pf,
 					func() -> void:
-						if is_grab_mode:
-							set_grab_mode(false)
+						if search_input != null and search_input.has_focus():
+							search_input.release_focus()
+						if is_grab_mode or is_marquee_mode:
+							activate_build_mode()
+						if not drawer_search_query.is_empty():
+							_sync_category_for_prefab()
 						_select_prefab(cap_pid)
 				)
 				drawer_items_box.add_child(pf_card)
 
 		if target_cat_id == "ugc_prefab" and not is_global_search:
+			_sync_ghost_visibility()
 			if active_cat_badge_lbl != null:
 				active_cat_badge_lbl.text = "  组合印章 · %d" % drawer_items_box.get_child_count()
 			if not first_pf.is_empty() and (active_prefab_id.is_empty() or not catalog.prefab_mgr.has_prefab(active_prefab_id)):
@@ -2692,6 +2769,7 @@ func _rebuild_drawer_items() -> void:
 
 		var is_wall_b: bool = (String(b_meta.get("mount", "ground")) == "wall")
 		var is_sel_b: bool = (not is_grab_mode) and (not is_prefab_stamp_mode) and (bid == active_block_id)
+		_drawer_has_selection = _drawer_has_selection or is_sel_b
 		var cap_bid: String = bid
 		var card_b: Button = _make_thumbnail_card(
 			bid,
@@ -2701,8 +2779,12 @@ func _rebuild_drawer_items() -> void:
 			raw_lbl,
 			is_sel_b,
 			func() -> void:
-				if is_grab_mode:
-					set_grab_mode(false)
+				if search_input != null and search_input.has_focus():
+					search_input.release_focus()
+				if is_grab_mode or is_marquee_mode:
+					activate_build_mode()
+				if not drawer_search_query.is_empty():
+					_sync_category_for_block(cap_bid)
 				_select_block(cap_bid),
 			is_wall_b
 		)
@@ -2716,6 +2798,7 @@ func _rebuild_drawer_items() -> void:
 			var cur_tip: String = UI.category_short_tip(target_cat_id, String(cur_cat_d.get("label", "")))
 			active_cat_badge_lbl.text = "  %s · %d" % [cur_tip, drawer_items_box.get_child_count()]
 
+	_sync_ghost_visibility()
 	if is_global_search and drawer_items_box.get_child_count() == 0:
 		drawer_items_box.add_child(_make_label("  无匹配家具", "#A8A090", 12))
 	elif not is_global_search and not first_in_cat.is_empty() and not _block_belongs_to_drawer_tab(active_block_id, target_cat_id):
@@ -2916,6 +2999,9 @@ func _refresh_status_text() -> void:
 		btn_terra.visible = not is_topology_mode
 		btn_terra.text = "[Y]装" if is_in else "[Y]岛"
 		btn_terra.tooltip_text = "墙地装修" if is_in else "地形改造"
+		(btn_terra as UI.PocketKeyButton).display_label = "装修" if is_in else "地形"
+	if btn_paint_toggle != null:
+		btn_paint_toggle.visible = not (is_terra_mode or is_topology_mode or is_prefab_stamp_mode)
 	if btn_biome != null:
 		btn_biome.visible = (not is_in) and (not is_topology_mode)
 	if btn_weather != null:
@@ -2923,6 +3009,7 @@ func _refresh_status_text() -> void:
 	if btn_arch_inspect != null:
 		btn_arch_inspect.text = "房壳" if is_in else "选房"
 		btn_arch_inspect.tooltip_text = "房间格局" if is_in else "建筑外观"
+		(btn_arch_inspect as UI.PocketKeyButton).display_label = "格局" if is_in else "建筑"
 		_style_button(btn_arch_inspect, inspected_kind in ["building", "room"], true)
 
 	_sync_mode_buttons()

@@ -11,12 +11,17 @@ func _process(delta: float) -> void:
 		_update_context_pill_screen_position()
 
 
-func _screen_to_ray(screen_pos: Vector2) -> Array[Vector3]:
+func _screen_to_sub_vp(screen_pos: Vector2) -> Vector2:
+	var p := get_parent()
+	if p != null and p.has_method("screen_to_sub_vp"):
+		return p.call("screen_to_sub_vp", screen_pos)
 	var win_sz: Vector2 = get_viewport_rect().size
-	var vp_pt: Vector2 = Vector2(
-		(screen_pos.x / maxf(win_sz.x, 1.0)) * float(VP_W),
-		(screen_pos.y / maxf(win_sz.y, 1.0)) * float(VP_H)
-	)
+	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
+	return Vector2((screen_pos.x / maxf(win_sz.x, 1.0)) * vp_sz.x, (screen_pos.y / maxf(win_sz.y, 1.0)) * vp_sz.y)
+
+
+func _screen_to_ray(screen_pos: Vector2) -> Array[Vector3]:
+	var vp_pt: Vector2 = _screen_to_sub_vp(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
 	var rd: Vector3 = pixel_cam.project_ray_normal(vp_pt)
 	return [ro, rd]
@@ -24,11 +29,12 @@ func _screen_to_ray(screen_pos: Vector2) -> Array[Vector3]:
 
 func _world_to_screen(world_p: Vector3) -> Vector2:
 	var vp_pt: Vector2 = pixel_cam.unproject_position(world_p)
+	var p := get_parent()
+	if p != null and p.has_method("sub_vp_to_screen"):
+		return p.call("sub_vp_to_screen", vp_pt)
 	var win_sz: Vector2 = get_viewport_rect().size
-	return Vector2(
-		(vp_pt.x / float(VP_W)) * win_sz.x,
-		(vp_pt.y / float(VP_H)) * win_sz.y
-	)
+	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
+	return Vector2((vp_pt.x / maxf(vp_sz.x, 1.0)) * win_sz.x, (vp_pt.y / maxf(vp_sz.y, 1.0)) * win_sz.y)
 
 
 func _is_over_ui(screen_pos: Vector2) -> bool:
@@ -1003,10 +1009,14 @@ func handle_workbench_input(event: InputEvent) -> bool:
 							_apply_terra_action_at(hovered_cell, terra_drag_button)
 				_refresh_status_text()
 			elif not is_marquee_mode:
-				_update_ghost_from_mouse(mm.position, Input.is_key_pressed(KEY_SHIFT), Input.is_key_pressed(KEY_ALT))
-				if is_brush_dragging and (not is_prefab_stamp_mode) and bool(catalog.get_block(active_block_id).get("brushable", false)):
-					if ghost_world_pos.distance_to(last_brush_pos) >= 0.92:
-						_place_brush_scatter_instance()
+				if _can_place_from_drawer():
+					_update_ghost_from_mouse(mm.position, Input.is_key_pressed(KEY_SHIFT), Input.is_key_pressed(KEY_ALT))
+					if is_brush_dragging and (not is_prefab_stamp_mode) and bool(catalog.get_block(active_block_id).get("brushable", false)):
+						if ghost_world_pos.distance_to(last_brush_pos) >= 0.92:
+							_place_brush_scatter_instance()
+				else:
+					is_brush_dragging = false
+					_sync_ghost_visibility()
 		return false
 
 	if event is InputEventMouseButton and not event.pressed:
@@ -1134,11 +1144,15 @@ func handle_workbench_input(event: InputEvent) -> bool:
 
 		var rot_step: float = _get_active_rotation_step_deg(mb.ctrl_pressed)
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			if not _can_place_from_drawer():
+				return true
 			if is_prefab_stamp_mode or not _is_wall_only_block(active_block_id):
 				active_rot_y = step_acnh_8dir_yaw(active_rot_y, 1.0, rot_step)
 				_update_ghost_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
 			return true
 		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			if not _can_place_from_drawer():
+				return true
 			if is_prefab_stamp_mode or not _is_wall_only_block(active_block_id):
 				active_rot_y = step_acnh_8dir_yaw(active_rot_y, -1.0, rot_step)
 				_update_ghost_from_mouse(mb.position, mb.shift_pressed, mb.alt_pressed)
@@ -1171,6 +1185,10 @@ func handle_workbench_input(event: InputEvent) -> bool:
 					_paint_node_with_history(paint_target, active_custom_remap)
 				return true
 
+			if not _can_place_from_drawer():
+				var has_cards: bool = drawer_items_box != null and drawer_items_box.get_child_count() > 0 and (drawer_items_box.get_child(0) is Button)
+				_show_blocker_hint("请先选择搜索结果" if has_cards else "无匹配家具")
+				return true
 			if is_prefab_stamp_mode:
 				_stamp_current_prefab()
 			elif bool(catalog.get_block(active_block_id).get("brushable", false)):
@@ -1223,6 +1241,8 @@ func handle_workbench_input(event: InputEvent) -> bool:
 					clear_inspected_target()
 				elif is_paint_panel_open:
 					toggle_paint_studio(0)
+				elif not drawer_search_query.is_empty() and not is_terra_mode and not is_topology_mode:
+					set_drawer_search_filter("")
 				elif is_grab_mode:
 					set_grab_mode(false)
 				elif is_terra_mode:
@@ -1464,6 +1484,8 @@ func _cycle_variant_with_history(target: Node3D) -> void:
 
 
 func _stamp_current_prefab() -> void:
+	if not _can_place_from_drawer():
+		return
 	if catalog.prefab_mgr == null or not catalog.prefab_mgr.has_prefab(active_prefab_id):
 		return
 	var undo_rec: Dictionary = catalog.prefab_mgr.stamp_prefab_into_scene(scene_loader, active_prefab_id, ghost_world_pos, ghost_effective_rot_y)
@@ -1490,6 +1512,8 @@ func _stamp_current_prefab() -> void:
 
 
 func _place_current_ghost(kitbash_alt: bool = false) -> void:
+	if not _can_place_from_drawer():
+		return
 	_update_ghost_from_mouse(get_viewport().get_mouse_position(), Input.is_key_pressed(KEY_SHIFT), kitbash_alt)
 	if ghost_invalid_reason == "wall_required":
 		_show_blocker_hint("需贴墙放置")
@@ -1863,7 +1887,7 @@ func _save_json_now() -> void:
 
 
 func _place_brush_scatter_instance() -> void:
-	if not ghost_can_commit:
+	if not _can_place_from_drawer() or not ghost_can_commit:
 		return
 	last_brush_pos = ghost_world_pos
 	var rand_yaw: float = float(brush_rng.randi_range(0, 7)) * 45.0

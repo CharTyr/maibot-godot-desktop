@@ -132,7 +132,7 @@ class WorldBubbleOverlayControl extends Control:
 	func _init() -> void:
 		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
-		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 
 	func _emote_icon_and_color(emote_id: String) -> Array:
 		var e := emote_id.strip_edges().to_lower()
@@ -165,6 +165,8 @@ class WorldBubbleOverlayControl extends Control:
 
 	func _world_to_hud(cam: Camera3D, world_p: Vector3, win_sz: Vector2) -> Vector2:
 		var vp_pt := cam.unproject_position(world_p)
+		if hud != null and hud.game != null and hud.game.has_method("sub_vp_to_screen"):
+			return hud.game.call("sub_vp_to_screen", vp_pt)
 		var vp := cam.get_viewport()
 		var vp_sz := Vector2(vp.get_visible_rect().size) if vp != null else Vector2(VP_W, VP_H)
 		if vp_sz.x <= 450.0 and vp_sz.y <= 286.0:
@@ -414,7 +416,7 @@ class WorldBubbleOverlayControl extends Control:
 			var em_col: Color = em_meta[1]
 			var fill_col: Color = em_meta[2]
 
-			var fsize := 14
+			var fsize := 12
 			var lines := _wrap_pixel_lines(font, text_s, fsize, 152.0)
 			var has_icon := not em_icon.is_empty()
 			var text_w := 0.0
@@ -611,7 +613,7 @@ class RoomHeaderPillButton extends Button:
 		icon_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		hbox.add_child(icon_rect)
 
-		title_lbl = UI.make_label("山谷", UI.COL_LIGHT_TEXT, 14)
+		title_lbl = UI.make_label("山谷", UI.COL_LIGHT_TEXT, 12)
 		title_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		hbox.add_child(title_lbl)
 
@@ -641,7 +643,7 @@ class RoomHeaderPillButton extends Button:
 
 	func refresh_min_size() -> void:
 		var f := UI.get_pixel_font()
-		var tw := f.get_string_size(title_lbl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 14).x if f != null else 56.0
+		var tw := f.get_string_size(title_lbl.text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x if f != null else 56.0
 		custom_minimum_size = Vector2(roundf(tw + 62.0), 30.0)
 		queue_redraw()
 
@@ -745,7 +747,7 @@ class MapDirectoryRow extends Button:
 		custom_minimum_size = Vector2(154, 30)
 		focus_mode = Control.FOCUS_NONE
 		flat = true
-		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		var empty_s := StyleBoxEmpty.new()
 		for st in ["normal", "hover", "pressed", "focus"]:
@@ -820,9 +822,9 @@ class FloorplanCanvas extends Control:
 	var hovered_idx: int = -1
 
 	func _init() -> void:
-		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 		resized.connect(func() -> void: rebuild_layout(home_key))
+		mouse_exited.connect(func() -> void: _set_hovered_room(-1))
 
 	func _archetype_for_room(h_key: String, label_s: String, tag_s: String) -> String:
 		if "厨房" in label_s or "甜品" in label_s or "烘焙" in label_s or h_key in ["bldg_east_wing", "bldg_bakery_2f", "bldg_lavender_patisserie"]:
@@ -875,7 +877,7 @@ class FloorplanCanvas extends Control:
 		room_boxes.clear()
 		door_segments.clear()
 		stair_link.clear()
-		hovered_idx = -1
+		_set_hovered_room(-1)
 
 		if hud == null or hud.get("world_topology") == null:
 			queue_redraw()
@@ -1114,6 +1116,15 @@ class FloorplanCanvas extends Control:
 			stair_link["p0"] = ((stair_link["p0"] as Vector2) + shift).round()
 			stair_link["p1"] = ((stair_link["p1"] as Vector2) + shift).round()
 
+	func _set_hovered_room(index: int) -> void:
+		if index == hovered_idx:
+			return
+		hovered_idx = index
+		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if index >= 0 else Control.CURSOR_ARROW
+		if index >= 0 and hud != null:
+			UI.play_sfx("hover", hud)
+		queue_redraw()
+
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseMotion:
 			var mp := (event as InputEventMouseMotion).position
@@ -1122,11 +1133,7 @@ class FloorplanCanvas extends Control:
 				if (room_boxes[i]["rect"] as Rect2).has_point(mp):
 					hit = i
 					break
-			if hit != hovered_idx:
-				hovered_idx = hit
-				if hit >= 0 and hud != null:
-					UI.play_sfx("hover", hud)
-				queue_redraw()
+			_set_hovered_room(hit)
 		elif event is InputEventMouseButton and event.pressed and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 			var mp2 := (event as InputEventMouseButton).position
 			for i in range(room_boxes.size()):
@@ -1327,7 +1334,7 @@ class FloorplanCanvas extends Control:
 		draw_line(Vector2(st_r.get_center().x, st_r.end.y - 4), Vector2(st_r.get_center().x, st_r.position.y + 4), UI.COL_CORAL, 1.5)
 		draw_dashed_line(Vector2(st_r.end.x, sp1.y), sp1, UI.COL_LIGHT_DIM, 2.0, 4.0)
 		if f != null:
-			draw_string(f, Vector2(st_r.position.x + 2, st_r.position.y - 4), "楼梯", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, UI.COL_LIGHT_DIM)
+			draw_string(f, Vector2(st_r.position.x + 2, st_r.position.y - 4), "楼梯", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_LIGHT_DIM)
 
 	func _draw() -> void:
 		var f := UI.get_pixel_font()
@@ -1344,7 +1351,7 @@ class FloorplanCanvas extends Control:
 		draw_circle(Vector2(cx_n, cy_n), 11.0, Color(0.85, 0.81, 0.73, 0.55))
 		draw_line(Vector2(cx_n, cy_n + 6), Vector2(cx_n, cy_n - 6), UI.COL_INK, 2.0)
 		draw_colored_polygon(PackedVector2Array([Vector2(cx_n, cy_n - 8), Vector2(cx_n - 4, cy_n - 2), Vector2(cx_n + 4, cy_n - 2)]), UI.COL_CORAL)
-		draw_string(f, Vector2(cx_n - 18, cy_n + 4), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, UI.COL_LIGHT_DIM)
+		draw_string(f, Vector2(cx_n - 18, cy_n + 4), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_LIGHT_DIM)
 
 		if not stair_link.is_empty():
 			_draw_staircase_symbol(stair_link["p0"], stair_link["p1"], f)
@@ -1370,13 +1377,16 @@ class FloorplanCanvas extends Control:
 			var box_r := Rect2(rect.position + Vector2(0.0, -2.0 if is_hov else 0.0), rect.size)
 
 			if is_cur:
-				var pill_r := Rect2(box_r.position + Vector2(8, 8), Vector2(36, 15))
+				var pill_r := Rect2(box_r.position + Vector2(8, 8), Vector2(38, 16))
 				draw_rect(pill_r, UI.COL_CORAL, true)
 				draw_rect(pill_r, UI.COL_INK, false, 1.0)
-				draw_string(f, pill_r.position + Vector2(5, 12), "当前", HORIZONTAL_ALIGNMENT_LEFT, -1, 10, Color("#FFFDF7"))
+				draw_string(f, pill_r.position + Vector2(7, 13), "当前", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_INK_DEEP)
+			elif is_hov:
+				draw_string(f, box_r.position + Vector2(9, 19), "前往", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_MINT_INK)
+				draw_texture(UI.get_icon("chevron_right", UI.COL_MINT_INK, 12), box_r.position + Vector2(38, 8))
 			else:
 				var tag_s := String(rb.get("tag", ""))
-				draw_string(f, box_r.position + Vector2(10, 19), tag_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 10, UI.COL_LIGHT_DIM)
+				draw_string(f, box_r.position + Vector2(10, 19), tag_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_LIGHT_DIM)
 
 			var lbl_s := String(rb.get("label", ""))
 			var t_col := UI.COL_CORAL_INK if is_cur else UI.COL_LIGHT_TEXT
@@ -1390,6 +1400,8 @@ class FloorplanCanvas extends Control:
 				var reg := loader.character_registry
 				var pin_x := box_r.end.x - 28.0
 				for act in loader.resident_actors:
+					if pin_x < box_r.position.x + 46.0 or box_r.size.y < 80.0:
+						break
 					if is_instance_valid(act):
 						var f_tex := UI.get_character_face_icon(reg, act.char_id)
 						if f_tex != null:
@@ -1458,10 +1470,10 @@ class PostcardTicketControl extends Control:
 		title_col.add_theme_constant_override("separation", 1)
 		title_col.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		var t_lbl := UI.make_label(home_title, UI.COL_LIGHT_TEXT, 12)
-		t_lbl.clip_text = true
+		t_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		title_col.add_child(t_lbl)
-		var sub_lbl := UI.make_label(host_subtitle, UI.COL_LIGHT_DIM, 10)
-		sub_lbl.clip_text = true
+		var sub_lbl := UI.make_label(host_subtitle, UI.COL_LIGHT_DIM, 12)
+		sub_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		title_col.add_child(sub_lbl)
 		host_row.add_child(title_col)
 
@@ -1517,6 +1529,7 @@ class PostcardTicketControl extends Control:
 
 
 class PostcardActionStubControl extends Control:
+	var feedback: Label
 	var btn_share: UI.PocketKeyButton
 	var btn_import: UI.PocketKeyButton
 
@@ -1547,10 +1560,10 @@ class PostcardActionStubControl extends Control:
 		var meta_col := VBoxContainer.new()
 		meta_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		meta_col.add_theme_constant_override("separation", 2)
-		var tag_l := UI.make_label("本屋车票台", UI.COL_LIGHT_DIM, 10)
+		var tag_l := UI.make_label("本屋车票台", UI.COL_LIGHT_DIM, 12)
 		meta_col.add_child(tag_l)
 		var rm_l := UI.make_label(current_room_title, UI.COL_LIGHT_TEXT, 12)
-		rm_l.clip_text = true
+		rm_l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		meta_col.add_child(rm_l)
 		stamp_row.add_child(meta_col)
 
@@ -1562,7 +1575,7 @@ class PostcardActionStubControl extends Control:
 		spacer_top.custom_minimum_size = Vector2(0, 4)
 		vbox.add_child(spacer_top)
 
-		btn_share = UI.PocketKeyButton.new("share", "复制并保存当前房间车票", false, "mint", Vector2(162, 42), false, "寄出本屋车票")
+		btn_share = UI.PocketKeyButton.new("share", "复制并保存当前房间车票", false, "mint", Vector2(162, 42), false, "复制本屋车票")
 		btn_share.pressed.connect(on_share)
 		vbox.add_child(btn_share)
 
@@ -1570,9 +1583,10 @@ class PostcardActionStubControl extends Control:
 		btn_import.pressed.connect(on_import)
 		vbox.add_child(btn_import)
 
-		var foot_lbl := UI.make_label("复制口令即可互访", UI.COL_LIGHT_DIM, 10)
-		foot_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-		vbox.add_child(foot_lbl)
+		feedback = UI.make_label("", UI.COL_LIGHT_DIM)
+		feedback.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		feedback.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		vbox.add_child(feedback)
 
 	func _draw() -> void:
 		var w := roundf(size.x)

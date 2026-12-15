@@ -12,7 +12,7 @@ dest_files=["res://.godot/imported/songbirds.ogg-4cf0c6e03ceb4101137cdc02f6a0170
 
 [params]
 
-loop=true
+loop=false
 loop_offset=0
 bpm=0
 beat_count=0

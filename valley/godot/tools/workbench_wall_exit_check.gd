@@ -325,6 +325,42 @@ func _run() -> void:
 			break
 	check(found_wall_snap, "window_shutters_flowerbox present in snapshot")
 
+	# --- 7. Drawer search & placement state synchronization ---
+	var indoor_cat_idx := _find_cat_idx(catalog, "indoor_furniture")
+	wb._select_category(indoor_cat_idx)
+	wb._select_block("in_armchair_coral")
+	await process_frame
+	wb.set_drawer_search_filter("椅")
+	check(wb.drawer_items_box.get_child_count() == 4 and wb.active_cat_badge_lbl.text.ends_with("4"), "chair search count updates synchronously without stale cards")
+	check(wb._drawer_has_selection and wb.ghost_root.visible, "matching active chair stays selected with visible ghost")
+
+	wb.set_drawer_search_filter("百叶花箱")
+	check(not wb._drawer_has_selection and not wb.ghost_root.visible, "unmatched search hides ghost")
+	var count_before_unselected := loader.spawned_records.size()
+	wb.ghost_can_commit = true
+	wb.ghost_invalid_reason = ""
+	wb._place_current_ghost(false)
+	check(loader.spawned_records.size() == count_before_unselected, "placement blocked while search has no selected result")
+
+	wb.search_input.grab_focus()
+	await process_frame
+	wb.search_input.text_submitted.emit("百叶花箱")
+	await process_frame
+	check(not wb.search_input.has_focus() and wb._drawer_has_selection and wb.active_block_id == "window_shutters_flowerbox" and catalog.is_wall_mounted(wb.active_block_id), "Enter selects first search hit and releases focus")
+	check(wb.ghost_root.visible, "selected search hit restores ghost")
+	var picked_from_search := wb.active_block_id
+	wb.handle_workbench_input(_key_event(KEY_ESCAPE))
+	await process_frame
+	check(wb.is_open and wb.drawer_search_query.is_empty() and wb.active_block_id == picked_from_search and wb.active_cat_idx == wall_cat_idx, "Esc clears search while keeping picked item and synced category")
+
+	wb.set_drawer_search_filter("不存在的家具xyz")
+	check(not wb._drawer_has_selection and not wb.ghost_root.visible, "empty search hides ghost")
+	wb.ghost_can_commit = true
+	wb.ghost_invalid_reason = ""
+	wb._place_current_ghost(false)
+	check(loader.spawned_records.size() == count_before_unselected, "placement blocked on empty search")
+	wb.set_drawer_search_filter("")
+
 	check(loader.spawned_records.size() >= 0 and count_before_bad_place >= 0, "sanity")
 	print("WORKBENCH_WALL_EXIT_CHECK %d checks, %d failures" % [checks, failures])
 	quit(1 if failures else 0)

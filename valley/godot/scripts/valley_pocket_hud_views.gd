@@ -122,6 +122,8 @@ class WorldBubbleOverlayControl extends Control:
 	var _bound_actor_ids: Dictionary = {}
 	var _had_active_last_frame: bool = false
 	var _last_delta: float = 0.016
+	var last_placed_rects: Array[Rect2] = []
+	var last_placed_by_char: Dictionary = {}
 
 	func _init() -> void:
 		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -263,6 +265,8 @@ class WorldBubbleOverlayControl extends Control:
 		_had_active_last_frame = has_active
 
 	func _draw() -> void:
+		last_placed_rects.clear()
+		last_placed_by_char.clear()
 		if suppressed_for_capture or hud == null:
 			return
 		var wb: Control = hud.get("workbench") as Control
@@ -355,49 +359,67 @@ class WorldBubbleOverlayControl extends Control:
 			var anchor_sp := _world_to_hud(cam, act.global_position + Vector3(0.0, crown_y, 0.0), win_sz)
 			var base_pos := Vector2(anchor_sp.x - box_w * 0.5, anchor_sp.y - box_h - 9.0)
 
-			# 防遮挡求解：测试水平与垂直微偏移，严避邻近居民面部与已放置气泡
-			var x_offsets: Array[float] = [0.0, -40.0, 40.0, -76.0, 76.0, -112.0, 112.0]
-			var y_offsets: Array[float] = [0.0, -18.0, -36.0, 14.0]
+			# 防遮挡求解：多梯级水平/垂直偏移 + 已放置气泡上方/侧方精确避让，严保 4 人同屏边缘与双行长气泡 0 重叠
+			var x_offsets: Array[float] = [0.0, -42.0, 42.0, -84.0, 84.0, -128.0, 128.0, -176.0, 176.0, 224.0, -224.0]
+			var y_offsets: Array[float] = [0.0, -22.0, -44.0, -68.0, -96.0, -128.0, -162.0, -198.0, 16.0, 38.0]
+			for pb_prev in placed_bubbles:
+				y_offsets.append((pb_prev.position.y - box_h - 14.0) - base_pos.y)
+				x_offsets.append((pb_prev.end.x + 8.0) - base_pos.x)
+				x_offsets.append((pb_prev.position.x - box_w - 8.0) - base_pos.x)
+			for fg_prev in face_guards:
+				var fg_r0: Rect2 = fg_prev["rect"]
+				if absf(fg_r0.get_center().x - anchor_sp.x) <= box_w + 48.0:
+					y_offsets.append((fg_r0.position.y - box_h - 10.0) - base_pos.y)
+
 			var best_shift := Vector2.ZERO
-			var best_pen := 1e9
+			var best_pen := 1e12
 
 			for dy in y_offsets:
 				for dx in x_offsets:
-					var cand_x := clampf(base_pos.x + dx, 14.0, win_sz.x - box_w - 14.0)
-					var cand_y := clampf(base_pos.y + dy, top_safe_y, bot_safe_y - box_h)
+					var cand_x := roundf(clampf(base_pos.x + dx, 14.0, maxf(14.0, win_sz.x - box_w - 14.0)))
+					var cand_y := roundf(clampf(base_pos.y + dy, top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - 7.0)))
 					var cand_r := Rect2(Vector2(cand_x, cand_y), Vector2(box_w, box_h + 7.0))
-					var pen := absf(dx) * 0.45 + absf(dy) * 0.85
-					pen += absf((base_pos.x + dx) - cand_x) * 2.2 + absf((base_pos.y + dy) - cand_y) * 2.2
+					var eff_dx := cand_x - base_pos.x
+					var eff_dy := cand_y - base_pos.y
+					var pen := absf(eff_dx) * 0.45 + absf(eff_dy) * 0.75
 
 					for fg in face_guards:
 						var fg_r: Rect2 = fg["rect"]
 						if cand_r.intersects(fg_r):
 							var inter := cand_r.intersection(fg_r)
 							var w_mult := 1.4 if String(fg["cid"]) == act.char_id else 4.5
-							pen += (1400.0 + inter.size.x * inter.size.y * 1.2) * w_mult
+							pen += (4000.0 + inter.size.x * inter.size.y * 2.0) * w_mult
 
 					for pb in placed_bubbles:
-						var grow_pb := pb.grow(6.0)
+						var grow_pb := pb.grow(4.0)
 						if cand_r.intersects(grow_pb):
 							var b_inter := cand_r.intersection(grow_pb)
-							pen += 3200.0 + b_inter.size.x * b_inter.size.y * 2.0
+							pen += 1000000.0 + b_inter.size.x * b_inter.size.y * 50.0
 
 					if pen < best_pen:
 						best_pen = pen
-						best_shift = Vector2(cand_x - base_pos.x, cand_y - base_pos.y)
+						best_shift = Vector2(eff_dx, eff_dy)
 
 			var st_d: Dictionary = _anim_states.get(act.char_id, {"pop": 1.0, "shift": best_shift, "has_shift": false})
 			var smooth_shift := best_shift
 			if bool(st_d.get("has_shift", false)):
 				var prev_shift: Vector2 = st_d.get("shift", best_shift)
 				smooth_shift = prev_shift.lerp(best_shift, 1.0 - exp(-18.0 * _last_delta))
+				if smooth_shift.distance_to(best_shift) < 1.25:
+					smooth_shift = best_shift
 			st_d["shift"] = smooth_shift
 			st_d["has_shift"] = true
 			_anim_states[act.char_id] = st_d
 
-			var final_pos := (base_pos + smooth_shift).round()
+			var final_pos := Vector2(
+				clampf(roundf(base_pos.x + smooth_shift.x), 14.0, maxf(14.0, win_sz.x - box_w - 14.0)),
+				clampf(roundf(base_pos.y + smooth_shift.y), top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - 7.0))
+			)
 			var final_rect := Rect2(final_pos, Vector2(box_w, box_h))
-			placed_bubbles.append(Rect2(final_pos, Vector2(box_w, box_h + 7.0)))
+			var full_bubble_rect := Rect2(final_pos, Vector2(box_w, box_h + 7.0))
+			placed_bubbles.append(full_bubble_rect)
+			last_placed_rects.append(full_bubble_rect)
+			last_placed_by_char[act.char_id] = full_bubble_rect
 
 			# 140ms 柔和背弹插值 (0 -> 1.04 -> 1.0)
 			var raw_t := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)

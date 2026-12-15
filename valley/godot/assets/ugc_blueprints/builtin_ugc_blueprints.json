@@ -102,9 +102,10 @@
         },
         "navy_guild": {
           "fabric_teal": "fabric_navy",
-          "trim_ramp": "stone_warm"
+          "wall_cream": "stone_warm"
         }
-      }
+      },
+      "rotatable": false
     },
     {
       "id": "ugc_balcony_railing",
@@ -136,7 +137,8 @@
           "wood_oak": "wall_sage",
           "wood_dark": "roof_moss_green"
         }
-      }
+      },
+      "rotatable": false
     },
     {
       "id": "ugc_cushioned_bench",
@@ -1868,7 +1870,8 @@
           "fabric_cream": "wall_sage",
           "wood_dark": "roof_moss_green"
         }
-      }
+      },
+      "rotatable": false
     },
     {
       "id": "ugc_ceramic_tea_service",

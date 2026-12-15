@@ -23,6 +23,13 @@ enum State {
 
 const PIXELS_PER_METER: float = 16.0
 const SIT_HIP_FROM_BOTTOM_M: float = 7.0 / 16.0
+const DIRECTIONAL_PROPS: Array[String] = [
+	"watering_can",
+	"paintbrush",
+	"palette_brush",
+	"wrench",
+	"wrench_tool"
+]
 
 # 保留向后兼容常量只读视图，运行时实际统一走 ValleyCharacterRegistry
 const CHAR_MANIFEST: Dictionary = {
@@ -42,6 +49,8 @@ var has_dedicated_diag: bool = false
 var _standing_facing_mode: String = "front"
 var _standing_facing_dir: int = 0
 var _standing_facing_ttl: float = 0.0
+var _world_facing_xz: Vector2 = Vector2(0.0, 1.0)
+var _has_world_facing: bool = false
 
 var state: int = State.STANDING
 var occupied_socket_uid: String = ""
@@ -99,6 +108,7 @@ var _seat_time_left := 0.0
 var _stand_mesh: QuadMesh
 var _stand_meshes_by_w_px: Dictionary = {}
 var _sit_mesh: ArrayMesh
+var _sit_meshes_cache: Dictionary = {}
 var _stand_h_m: float = 2.875
 var _sit_torso_bias: float = 0.18
 var _sit_leg_adv: float = 0.68
@@ -212,6 +222,7 @@ func apply_character_record(rec: Dictionary, refresh_visuals_now: bool = true) -
 	_stride.has_dedicated_side = has_dedicated_side
 	_stride.has_dedicated_diag = has_dedicated_diag
 	_stride.clear_cache()
+	_sit_meshes_cache.clear()
 
 	walk_strips = (rec.get("strips", {}) as Dictionary).duplicate(true)
 
@@ -259,9 +270,10 @@ func _ensure_scene_nodes_built() -> void:
 	prop_socket.name = "ResidentPropSocket"
 	add_child(prop_socket)
 
+	# render_priority = 1 置于 outline_post (0) 全屏不透明写屏之后，保留硬件深度测试与 y = 0.022 高度契约
 	shadow_mat = ShaderMaterial.new()
 	shadow_mat.shader = load("res://shaders/resident_shadow_disc.gdshader")
-	shadow_mat.render_priority = -1
+	shadow_mat.render_priority = 1
 	shadow_mi = MeshInstance3D.new()
 	shadow_mi.name = "ContactShadowDisc"
 	var pm: PlaneMesh = PlaneMesh.new()
@@ -316,6 +328,7 @@ func _finalize_initial_pose(
 		var anchor_p: Vector3 = world_pos + Vector3(0.0, 0.30, 0.0)
 		_sit_torso_bias = 0.18
 		_sit_leg_adv = 0.68
+		seat_facing_deg = p_cam_yaw
 		if bool(seat_info.get("found", false)):
 			anchor_p = seat_info["anchor_pos"]
 			_sit_torso_bias = float(seat_info["torso_z_bias"])
@@ -346,9 +359,56 @@ static func _load_tex_or_fallback(primary_path: String, fallback_path: String) -
 func _rebuild_sit_mesh() -> void:
 	if tex_sit == null:
 		return
-	var sit_w_m: float = float(tex_sit.get_width()) / PIXELS_PER_METER
-	var sit_h_m: float = float(tex_sit.get_height()) / PIXELS_PER_METER
-	_sit_mesh = build_sitting_resident_mesh(sit_w_m, sit_h_m, _sit_torso_bias, _sit_leg_adv, anchor_sit_hip_m)
+	_sit_meshes_cache.clear()
+	_sit_mesh = _get_or_build_sit_mesh_for(tex_sit, 0.0)
+
+
+func _get_or_build_sit_mesh_for(ref_tex: Texture2D, rel_yaw_deg: float) -> ArrayMesh:
+	var use_tex: Texture2D = ref_tex if ref_tex != null else tex_sit
+	if use_tex == null:
+		return null
+	var w_px: int = use_tex.get_width()
+	var h_px: int = use_tex.get_height()
+	var eff_torso_z: float = _sit_torso_bias
+	var eff_leg_z: float = _sit_leg_adv
+	var eff_hip_m: float = anchor_sit_hip_m
+	var eff_x_off: float = 0.0
+
+	if absf(rel_yaw_deg) > 25.0:
+		var rel_rad: float = deg_to_rad(rel_yaw_deg)
+		var cos_r: float = cos(rel_rad)
+		var sin_r: float = sin(rel_rad)
+		if absf(rel_yaw_deg) <= 50.0:
+			eff_torso_z = _sit_torso_bias * cos_r
+			eff_leg_z = _sit_leg_adv * cos_r
+		elif absf(rel_yaw_deg) < 135.0:
+			eff_torso_z = _sit_torso_bias * cos_r
+			eff_leg_z = (_sit_torso_bias + 0.14) * cos_r
+			eff_x_off = snappedf(_sit_torso_bias * 0.50 * sin_r, 0.0625)
+		else:
+			eff_torso_z = _sit_torso_bias * cos_r
+			eff_leg_z = (_sit_torso_bias + 0.22) * cos_r
+
+	var cache_key: String = "%d_%d_%d_%d_%d_%d" % [
+		w_px,
+		h_px,
+		roundi(eff_torso_z * 200.0),
+		roundi(eff_leg_z * 200.0),
+		roundi(eff_hip_m * 200.0),
+		roundi(eff_x_off * 64.0)
+	]
+	if _sit_meshes_cache.has(cache_key):
+		return _sit_meshes_cache[cache_key]
+	var built: ArrayMesh = build_sitting_resident_mesh(
+		float(w_px) / PIXELS_PER_METER,
+		float(h_px) / PIXELS_PER_METER,
+		eff_torso_z,
+		eff_leg_z,
+		eff_hip_m,
+		eff_x_off
+	)
+	_sit_meshes_cache[cache_key] = built
+	return built
 
 
 static func build_sitting_resident_mesh(
@@ -356,7 +416,8 @@ static func build_sitting_resident_mesh(
 	h_m: float,
 	torso_z_bias: float,
 	leg_z_advance: float,
-	hip_from_bottom_m: float = SIT_HIP_FROM_BOTTOM_M
+	hip_from_bottom_m: float = SIT_HIP_FROM_BOTTOM_M,
+	lateral_x_bias: float = 0.0
 ) -> ArrayMesh:
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -381,10 +442,10 @@ static func build_sitting_resident_mesh(
 		var z0: float = lerpf(torso_z_bias, leg_z_advance, t0)
 		var z1: float = lerpf(torso_z_bias, leg_z_advance, t1)
 
-		var p_tl: Vector3 = Vector3(-half_w, y0, z0)
-		var p_tr: Vector3 = Vector3( half_w, y0, z0)
-		var p_bl: Vector3 = Vector3(-half_w, y1, z1)
-		var p_br: Vector3 = Vector3( half_w, y1, z1)
+		var p_tl: Vector3 = Vector3(lateral_x_bias - half_w, y0, z0)
+		var p_tr: Vector3 = Vector3(lateral_x_bias + half_w, y0, z0)
+		var p_bl: Vector3 = Vector3(lateral_x_bias - half_w, y1, z1)
+		var p_br: Vector3 = Vector3(lateral_x_bias + half_w, y1, z1)
 
 		st.set_normal(flat_n); st.set_uv(Vector2(0.0, v0)); st.add_vertex(p_tl)
 		st.set_normal(flat_n); st.set_uv(Vector2(1.0, v0)); st.add_vertex(p_tr)
@@ -463,21 +524,25 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 		unequip_handheld_prop()
 		return {"ok": true, "char_id": char_id, "equipped_prop": ""}
 
+	var target_hand_side: int = prop_hand_side
+	if hand_side_override != 0:
+		target_hand_side = 1 if hand_side_override > 0 else -1
+
 	var cloth: String = "fabric_coral"
 	if clean_id in ["umbrella", "rain_umbrella"]:
 		cloth = umbrella_ramp if not umbrella_ramp.is_empty() else "fabric_coral"
 		if catalog != null and not catalog.ramp_rows.is_empty() and not catalog.ramp_rows.has(cloth):
 			cloth = "fabric_coral"
-	var built_node: Node3D = ValleyPropForge.build_handheld_prop_node(catalog, clean_id, cloth)
+	var built_node: Node3D = ValleyPropForge.build_handheld_prop_node(catalog, clean_id, cloth, target_hand_side)
 	if built_node == null:
 		return {"ok": false, "char_id": char_id, "msg": "Failed to build prop: " + clean_id}
 
 	unequip_handheld_prop(false)
-	if hand_side_override != 0:
-		prop_hand_side = 1 if hand_side_override > 0 else -1
+	prop_hand_side = target_hand_side
 	equipped_prop_id = clean_id
 	equipped_prop_node = built_node
 	set_meta("auto_rain_umbrella", false)
+	set_meta("auto_activity_prop", false)
 	prop_socket.add_child(equipped_prop_node)
 	_sync_attachments_transform(0.0)
 	emit_signal("prop_changed", char_id, equipped_prop_id)
@@ -491,6 +556,7 @@ func unequip_handheld_prop(emit_ev: bool = true) -> void:
 	var had_prop: bool = not equipped_prop_id.is_empty()
 	equipped_prop_id = ""
 	set_meta("auto_rain_umbrella", false)
+	set_meta("auto_activity_prop", false)
 	if is_instance_valid(prop_socket):
 		prop_socket.transform = Transform3D.IDENTITY
 	if emit_ev and had_prop:
@@ -518,25 +584,61 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 
 	if prop_socket != null and equipped_prop_node != null:
 		var side_f: float = float(prop_hand_side)
+		var is_dir_prop: bool = equipped_prop_id in DIRECTIONAL_PROPS
 		if equipped_prop_id in ["umbrella", "rain_umbrella"]:
 			var roll := sprite_mi.rotation.z * 0.45
 			var umbrella_basis := Basis.from_euler(Vector3(deg_to_rad(cam_pitch_deg), yaw_rad, roll))
 			var offset := Vector3.ZERO
 			if state == State.SITTING:
 				offset.y = -0.45
-			prop_socket.transform = Transform3D(umbrella_basis * Basis.from_scale(Vector3(side_f, 1, 1)), umbrella_basis * offset + sprite_mi.position)
+			prop_socket.transform = Transform3D(umbrella_basis, umbrella_basis * offset + sprite_mi.position)
 		elif state == State.SITTING:
-			prop_socket.position = cam_right * (anchor_hand_sit_m.x * side_f) + Vector3(0.0, anchor_hand_sit_m.y, 0.0) + cam_fwd * anchor_hand_sit_m.z
-			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 16.0 * side_f, 0.0)
+			prop_socket.scale = Vector3.ONE
+			var rel_sit_yaw: float = wrapf(seat_facing_deg - cam_yaw_deg, -180.0, 180.0)
+			var sit_y: float = anchor_hand_sit_m.y + 0.08
+			if absf(rel_sit_yaw) > 50.0 and absf(rel_sit_yaw) < 135.0 and has_dedicated_side:
+				var sit_s: float = 1.0 if rel_sit_yaw > 0.0 else -1.0
+				var flip_sit_s: float = 180.0 if (is_dir_prop and sit_s < 0.0) else 0.0
+				prop_socket.position = cam_right * (0.32 * sit_s) + Vector3(0.0, sit_y, 0.0) + cam_fwd * 0.20
+				prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 14.0 * sit_s + flip_sit_s, 0.0)
+			elif absf(rel_sit_yaw) >= 135.0:
+				var flip_sit_b: float = 180.0 if (is_dir_prop and side_f < 0.0) else 0.0
+				prop_socket.position = cam_right * (0.24 * side_f) + Vector3(0.0, sit_y, 0.0) - cam_fwd * 0.22
+				prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg + 16.0 * side_f + flip_sit_b, 0.0)
+			else:
+				var sit_lat_x: float = clampf(anchor_hand_sit_m.x * 0.56, 0.18, 0.30) * side_f
+				var sit_lap_z: float = clampf(anchor_hand_sit_m.z * 0.62, 0.24, 0.38)
+				var flip_sit_f: float = 180.0 if (is_dir_prop and side_f < 0.0) else 0.0
+				prop_socket.position = cam_right * sit_lat_x + Vector3(0.0, sit_y, 0.0) + cam_fwd * sit_lap_z
+				prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 16.0 * side_f + flip_sit_f, 0.0)
 		elif has_dedicated_side and ((state == State.WALKING and _stride.side_dir() != 0) or (state == State.STANDING and _standing_facing_mode == "side" and _standing_facing_dir != 0)):
 			var walk_s: float = float(_stride.side_dir() if state == State.WALKING else _standing_facing_dir)
 			var swing_y_s: float = stride_bob * 0.42
+			var flip_y_s: float = 180.0 if (is_dir_prop and walk_s < 0.0) else 0.0
+			prop_socket.scale = Vector3.ONE
 			prop_socket.position = sprite_mi.position + cam_right * (anchor_hand_side_m.x * walk_s) + Vector3(0.0, anchor_hand_side_m.y + swing_y_s, 0.0) + cam_fwd * anchor_hand_side_m.z
-			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 14.0 * walk_s, 0.0)
+			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 14.0 * walk_s + flip_y_s, 0.0)
+		elif has_dedicated_diag and ((state == State.WALKING and _stride.diag_dir() != 0 and not _walk_facing_back) or (state == State.STANDING and _standing_facing_mode == "diag" and _standing_facing_dir != 0)):
+			var diag_s: float = float(_stride.diag_dir() if state == State.WALKING else _standing_facing_dir)
+			var swing_y_d: float = stride_bob * 0.42
+			var flip_y_d: float = 180.0 if (is_dir_prop and diag_s < 0.0) else 0.0
+			var diag_x: float = lerpf(anchor_hand_side_m.x, anchor_hand_front_m.x, 0.5) * diag_s
+			var diag_z: float = lerpf(anchor_hand_side_m.z, anchor_hand_front_m.z, 0.5)
+			prop_socket.scale = Vector3.ONE
+			prop_socket.position = sprite_mi.position + cam_right * diag_x + Vector3(0.0, anchor_hand_front_m.y + swing_y_d, 0.0) + cam_fwd * diag_z
+			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 16.0 * diag_s + flip_y_d, 0.0)
+		elif (state == State.WALKING and _walk_facing_back) or (state == State.STANDING and _standing_facing_mode == "back"):
+			var swing_y_b: float = stride_bob * 0.42
+			var flip_y_b: float = 180.0 if (is_dir_prop and side_f < 0.0) else 0.0
+			prop_socket.scale = Vector3.ONE
+			prop_socket.position = sprite_mi.position + cam_right * (anchor_hand_front_m.x * 0.58 * side_f) + Vector3(0.0, anchor_hand_front_m.y + swing_y_b, 0.0) - cam_fwd * 0.24
+			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg + 16.0 * side_f + flip_y_b, 0.0)
 		else:
 			var swing_y: float = stride_bob * 0.42
+			var flip_y_f: float = 180.0 if (is_dir_prop and side_f < 0.0) else 0.0
+			prop_socket.scale = Vector3.ONE
 			prop_socket.position = sprite_mi.position + cam_right * (anchor_hand_front_m.x * side_f) + Vector3(0.0, anchor_hand_front_m.y + swing_y, 0.0) + cam_fwd * anchor_hand_front_m.z
-			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 18.0 * side_f, 0.0)
+			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 18.0 * side_f + flip_y_f, 0.0)
 
 
 func _enter_standing_immediate(pos: Vector3) -> void:
@@ -545,6 +647,10 @@ func _enter_standing_immediate(pos: Vector3) -> void:
 	_standing_facing_mode = "front"
 	_standing_facing_dir = 0
 	_standing_facing_ttl = 0.0
+	var yaw_rad: float = deg_to_rad(cam_yaw_deg)
+	_world_facing_xz = Vector2(sin(yaw_rad), cos(yaw_rad))
+	_has_world_facing = true
+	seat_facing_deg = cam_yaw_deg
 	shadow_mi.position.y = 0.022
 	state = State.STANDING
 	current_anchor_pos = pos
@@ -612,8 +718,15 @@ func sit_at_socket(seat_info: Dictionary, instant: bool = false) -> void:
 func stand_up_to(target_floor_pos: Vector3, instant: bool = false) -> void:
 	occupied_socket_uid = ""
 	occupied_seat_node = null
+	var stand_face_rad: float = deg_to_rad(seat_facing_deg)
+	var stand_world_face: Vector2 = Vector2(sin(stand_face_rad), cos(stand_face_rad))
 	if instant:
 		_enter_standing_immediate(target_floor_pos)
+		_world_facing_xz = stand_world_face
+		_has_world_facing = true
+		_update_standing_facing_from_world()
+		_sync_attachments_transform(0.0)
+		_refresh_sprite_texture()
 		return
 
 	state = State.HOPPING_TO_STAND
@@ -622,6 +735,8 @@ func stand_up_to(target_floor_pos: Vector3, instant: bool = false) -> void:
 	_hop_from = position
 	_hop_to = target_floor_pos
 	_hop_show_back = (target_floor_pos.z < _hop_from.z - 0.32)
+	_world_facing_xz = stand_world_face
+	_has_world_facing = true
 	sprite_mi.mesh = _stand_mesh
 	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	shadow_mi.visible = false
@@ -687,6 +802,11 @@ func follow_nav_waypoints(
 		for j in range(1, last_completed_nav_path.size()):
 			_seat_time_left += 1.8 * last_completed_nav_path[j - 1].distance_to(last_completed_nav_path[j]) / _walk_speed
 
+	var final_goal_xz := Vector2(waypoints[waypoints.size() - 1].x - current_anchor_pos.x, waypoints[waypoints.size() - 1].z - current_anchor_pos.z)
+	if final_goal_xz.length_squared() > 0.0004:
+		_world_facing_xz = final_goal_xz.normalized()
+		_has_world_facing = true
+
 	if instant:
 		var final_t: Vector3 = waypoints[waypoints.size() - 1]
 		var ground := ValleyPhysicsContract.query_walkable_height(get_world_3d(), final_t.x, final_t.z,
@@ -698,6 +818,11 @@ func follow_nav_waypoints(
 		if not ValleyPhysicsContract._is_capsule_free_at(get_world_3d().direct_space_state, final_t, 0.25, 1.76):
 			_finish_active_navigation(false, "blocked")
 			return
+		if waypoints.size() >= 2:
+			var last_seg := Vector2(final_t.x - waypoints[waypoints.size() - 2].x, final_t.z - waypoints[waypoints.size() - 2].z)
+			if last_seg.length_squared() > 0.0004:
+				_world_facing_xz = last_seg.normalized()
+				_has_world_facing = true
 		current_anchor_pos = final_t
 		_finish_active_navigation(true)
 		return
@@ -720,36 +845,48 @@ func get_remaining_nav_polyline() -> Array[Vector3]:
 	return pts
 
 
-func face_towards_world_pos(target_pos: Vector3, hold_sec: float = 6.2) -> void:
-	if state != State.STANDING:
+func _update_standing_facing_from_world() -> void:
+	if _world_facing_xz.length_squared() < 0.0004:
 		return
 	var yaw_rad: float = deg_to_rad(cam_yaw_deg)
-	var cam_right: Vector3 = Vector3(cos(yaw_rad), 0.0, -sin(yaw_rad))
-	var cam_fwd: Vector3 = Vector3(sin(yaw_rad), 0.0, cos(yaw_rad))
-	var rel: Vector3 = target_pos - current_anchor_pos
-	var dx: float = rel.dot(cam_right)
-	var dz: float = rel.dot(cam_fwd)
-	if absf(dx) >= 0.35:
-		var sgn: int = 1 if dx > 0.0 else -1
-		if absf(dz) <= absf(dx) * 0.28 and has_dedicated_side:
-			_standing_facing_mode = "side"
-			_standing_facing_dir = sgn
-		elif has_dedicated_diag:
+	var cam_right_xz: Vector2 = Vector2(cos(yaw_rad), -sin(yaw_rad))
+	var cam_fwd_xz: Vector2 = Vector2(sin(yaw_rad), cos(yaw_rad))
+	var wn: Vector2 = _world_facing_xz.normalized()
+	var vx: float = wn.dot(cam_right_xz)
+	var vz: float = wn.dot(cam_fwd_xz)
+
+	if vz <= -0.72:
+		_standing_facing_mode = "back"
+		_standing_facing_dir = 0
+	elif absf(vx) < 0.33:
+		_standing_facing_mode = "front" if vz >= 0.0 else "back"
+		_standing_facing_dir = 0
+	else:
+		var sgn: int = 1 if vx > 0.0 else -1
+		if (absf(vz) > 0.25 or not has_dedicated_side) and has_dedicated_diag:
 			_standing_facing_mode = "diag"
 			_standing_facing_dir = sgn
 		elif has_dedicated_side:
 			_standing_facing_mode = "side"
 			_standing_facing_dir = sgn
+		elif vz < -0.25:
+			_standing_facing_mode = "back"
+			_standing_facing_dir = 0
 		else:
 			_standing_facing_mode = "front"
 			_standing_facing_dir = 0
-	elif dz < -0.45:
-		_standing_facing_mode = "back"
-		_standing_facing_dir = 0
-	else:
-		_standing_facing_mode = "front"
-		_standing_facing_dir = 0
+
+
+func face_towards_world_pos(target_pos: Vector3, hold_sec: float = 6.2) -> void:
+	if state != State.STANDING:
+		return
+	var rel_xz: Vector2 = Vector2(target_pos.x - current_anchor_pos.x, target_pos.z - current_anchor_pos.z)
+	if rel_xz.length_squared() < 0.0004:
+		return
+	_world_facing_xz = rel_xz.normalized()
+	_has_world_facing = true
 	_standing_facing_ttl = maxf(0.0, hold_sec)
+	_update_standing_facing_from_world()
 	_sync_attachments_transform(0.0)
 	_refresh_sprite_texture()
 
@@ -768,8 +905,11 @@ func set_force_blink_preview(enabled: bool) -> void:
 func sync_to_camera(p_pitch_deg: float, p_yaw_deg: float) -> void:
 	cam_pitch_deg = p_pitch_deg
 	cam_yaw_deg = p_yaw_deg
+	if state == State.STANDING and _has_world_facing:
+		_update_standing_facing_from_world()
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform(0.0)
+	_refresh_sprite_texture()
 
 
 func _apply_camera_orientation(extra_roll_deg: float = 0.0) -> void:
@@ -795,12 +935,31 @@ func _is_blinking_now() -> bool:
 var _occlusion_mat: ShaderMaterial
 
 
+func _compute_occlusion_floor_y() -> float:
+	if state == State.SITTING and is_instance_valid(occupied_seat_node):
+		return occupied_seat_node.global_position.y
+	if is_inside_tree():
+		return global_position.y
+	return current_anchor_pos.y
+
+
+func _sync_occlusion_material(active_tex: Texture2D) -> void:
+	if _occlusion_mat == null:
+		return
+	if active_tex != null:
+		_occlusion_mat.set_shader_parameter("sprite_tex", active_tex)
+	_occlusion_mat.set_shader_parameter("actor_floor_y", _compute_occlusion_floor_y())
+	_occlusion_mat.set_shader_parameter("use_actor_floor_y", true)
+
+
 func set_occlusion_hint(enabled: bool) -> void:
 	if enabled and _occlusion_mat == null:
 		_occlusion_mat = ShaderMaterial.new()
 		_occlusion_mat.shader = preload("res://shaders/resident_occlusion.gdshader")
 		_occlusion_mat.render_priority = 2
-		_occlusion_mat.set_shader_parameter("sprite_tex", sprite_mat.get_shader_parameter("sprite_tex"))
+	if enabled and sprite_mat != null:
+		var cur_tex: Texture2D = sprite_mat.get_shader_parameter("sprite_tex") as Texture2D
+		_sync_occlusion_material(cur_tex)
 	var wanted: ShaderMaterial = _occlusion_mat if enabled else null
 	if sprite_mi.material_overlay != wanted:
 		sprite_mi.material_overlay = wanted
@@ -816,7 +975,20 @@ func _refresh_sprite_texture() -> void:
 	var strip_key: String = ""
 
 	if state == State.SITTING:
-		chosen = tex_sit_blink if blink else tex_sit
+		var rel_sit_yaw: float = wrapf(seat_facing_deg - cam_yaw_deg, -180.0, 180.0)
+		if absf(rel_sit_yaw) <= 50.0:
+			chosen = tex_sit_blink if blink else tex_sit
+		elif rel_sit_yaw > 50.0 and rel_sit_yaw < 135.0:
+			chosen = (tex_side_right_blink if blink else tex_side_right) if has_dedicated_side else (tex_sit_blink if blink else tex_sit)
+		elif rel_sit_yaw < -50.0 and rel_sit_yaw > -135.0:
+			chosen = (tex_side_left_blink if blink else tex_side_left) if has_dedicated_side else (tex_sit_blink if blink else tex_sit)
+		else:
+			chosen = tex_back if tex_back != null else (tex_sit_blink if blink else tex_sit)
+		var target_sit_mesh: ArrayMesh = _get_or_build_sit_mesh_for(chosen, rel_sit_yaw)
+		if target_sit_mesh != null:
+			_sit_mesh = target_sit_mesh
+			if sprite_mi.mesh != _sit_mesh:
+				sprite_mi.mesh = _sit_mesh
 	elif ((state == State.HOPPING_TO_SEAT or state == State.HOPPING_TO_STAND) and _hop_show_back and (_hop_timer < _hop_duration * 0.65)):
 		chosen = tex_back
 	elif state == State.WALKING:
@@ -865,18 +1037,25 @@ func _refresh_sprite_texture() -> void:
 			sprite_mi.mesh = _stand_mesh
 
 	sprite_mat.set_shader_parameter("sprite_tex", chosen)
-	if _occlusion_mat != null:
-		_occlusion_mat.set_shader_parameter("sprite_tex", chosen)
+	_sync_occlusion_material(chosen)
 
 
 func _finish_active_navigation(arrived_ok: bool, failure_reason: String = "") -> void:
 	var done_meta: Dictionary = active_nav_meta.duplicate(true)
 	if not arrived_ok:
 		done_meta["reason"] = failure_reason
+	var preserved_facing: Vector2 = _world_facing_xz
+	var keep_facing: bool = _has_world_facing and preserved_facing.length_squared() > 0.25
 	active_nav_waypoints.clear()
 	active_nav_meta.clear()
 	_nav_wp_idx = 0
 	_enter_standing_immediate(current_anchor_pos)
+	if keep_facing:
+		_world_facing_xz = preserved_facing
+		_has_world_facing = true
+		_update_standing_facing_from_world()
+		_sync_attachments_transform(0.0)
+		_refresh_sprite_texture()
 	last_stand_pos = current_anchor_pos
 	emit_signal("move_finished", char_id, current_anchor_pos, arrived_ok)
 	emit_signal("navigation_completed", char_id, current_anchor_pos, arrived_ok, done_meta)
@@ -909,9 +1088,6 @@ func _process(delta: float) -> void:
 		_forced_blink_timer = maxf(0.0, _forced_blink_timer - delta)
 	if state == State.STANDING and _standing_facing_ttl > 0.0:
 		_standing_facing_ttl = maxf(0.0, _standing_facing_ttl - delta)
-		if _standing_facing_ttl <= 0.0:
-			_standing_facing_mode = "front"
-			_standing_facing_dir = 0
 
 	if not active_bubble_info.is_empty() and not _bubble_permanent:
 		_bubble_ttl -= delta
@@ -975,7 +1151,11 @@ func _process(delta: float) -> void:
 			current_anchor_pos = next_p
 		# Drive the cycle by the distance actually covered, after collision response.
 		var displacement := current_anchor_pos - before
-		_stride.advance(Vector2(displacement.x, displacement.z), deg_to_rad(cam_yaw_deg))
+		var disp_xz := Vector2(displacement.x, displacement.z)
+		if disp_xz.length_squared() > 0.000016:
+			_world_facing_xz = disp_xz.normalized()
+			_has_world_facing = true
+		_stride.advance(disp_xz, deg_to_rad(cam_yaw_deg))
 		_walk_facing_back = _stride._back
 		var weight := _stride.weight_offset() * minf(1.0, _travel_speed / _walk_speed)
 		var yaw := deg_to_rad(cam_yaw_deg)
@@ -1010,8 +1190,16 @@ func _process(delta: float) -> void:
 		_sync_attachments_transform(0.0)
 		_refresh_sprite_texture()
 		if t2 >= 1.0:
+			var stand_face := _world_facing_xz
+			var keep_stand_face := _has_world_facing and stand_face.length_squared() > 0.25
 			_forced_blink_timer = 0.13
 			_enter_standing_immediate(_hop_to)
+			if keep_stand_face:
+				_world_facing_xz = stand_face
+				_has_world_facing = true
+				_update_standing_facing_from_world()
+				_sync_attachments_transform(0.0)
+				_refresh_sprite_texture()
 		return
 
 	if state == State.STANDING:

@@ -47,11 +47,13 @@ func _resolve_persona_prefs(cid: String) -> Dictionary:
 	if reg != null and reg.has_character(cid):
 		return reg.get_persona_prefs(cid)
 	return PERSONA_PREFS.get(cid, {"fav_roles": ["rest_seat", "window_nature", "culinary_tea"], "drink": "tea_cup"})
+
+
 var _tick_accum: float = 0.0
 var _sim_clock: float = 0.0
 var _rng: RandomNumberGenerator = RandomNumberGenerator.new()
 
-# char_id -> { "next_eval_t", "override_until_t", "active_job", "last_uid", "last_role", "activity_count" }
+# char_id -> { "next_eval_t", "override_until_t", "active_job", "last_uid", "last_role", "activity_count", "day_extinguished_uids" }
 var _actor_states: Dictionary = {}
 var _bound_actor_iids: Dictionary = {}
 var _pair_cooldown_until: Dictionary = {}
@@ -59,6 +61,12 @@ var _recent_events: Array[Dictionary] = []
 var _affordance_cache_key: String = ""
 var _affordance_static_cache: Array[Dictionary] = []
 var _scene_epoch: int = 0
+var _tracked_scene_path: String = ""
+
+
+func _ready() -> void:
+	if DisplayServer.get_name() == "headless" and Engine.max_fps == 0:
+		Engine.max_fps = 60
 
 
 func setup(
@@ -76,13 +84,57 @@ func setup(
 	_rng.seed = 20261211
 
 	if scene_loader != null:
+		_tracked_scene_path = scene_loader.current_scene_path
 		scene_loader.structure_changed.connect(_on_scene_structure_changed)
 		if scene_loader.has_signal("nav_region_dirty"):
 			scene_loader.nav_region_dirty.connect(_on_scene_nav_region_dirty)
 	_rebind_actors()
 
 
+func notify_scene_changed() -> void:
+	## 跨场景切换或重新加载场景时清理旧实例绑定、外部礼让冷却与跨场脏 UID 缓存
+	_scene_epoch += 1
+	_affordance_cache_key = ""
+	_affordance_static_cache.clear()
+	_bound_actor_iids.clear()
+	_pair_cooldown_until.clear()
+	for cid in _actor_states.keys():
+		var st: Dictionary = _actor_states[cid]
+		st["active_job"] = {}
+		st["override_until_t"] = 0.0
+		st["last_uid"] = ""
+		st["last_role"] = "idle"
+		st.erase("retry_after")
+		st.erase("day_extinguished_uids")
+		st["next_eval_t"] = _sim_clock + 1.8
+	if scene_loader != null:
+		_tracked_scene_path = scene_loader.current_scene_path
+	_rebind_actors()
+
+
+func _prune_stale_bound_actor_iids() -> bool:
+	if _bound_actor_iids.is_empty():
+		return false
+	var live_iids: Dictionary = {}
+	if scene_loader != null:
+		for act in scene_loader.resident_actors:
+			if is_instance_valid(act) and not act.is_queued_for_deletion():
+				live_iids[act.get_instance_id()] = true
+	var had_bound: bool = not _bound_actor_iids.is_empty()
+	var stale_keys: Array = []
+	for iid_v in _bound_actor_iids.keys():
+		if not live_iids.has(int(iid_v)):
+			stale_keys.append(iid_v)
+	for sk in stale_keys:
+		_bound_actor_iids.erase(sk)
+	return had_bound and _bound_actor_iids.is_empty() and not live_iids.is_empty()
+
+
 func _on_scene_structure_changed() -> void:
+	var all_replaced: bool = _prune_stale_bound_actor_iids()
+	if scene_loader != null and (scene_loader.current_scene_path != _tracked_scene_path or all_replaced):
+		notify_scene_changed()
+		return
 	_scene_epoch += 1
 	_affordance_cache_key = ""
 	_affordance_static_cache.clear()
@@ -98,11 +150,26 @@ func _on_scene_nav_region_dirty(_dirty_rect: Rect2, _affects_flora: bool) -> voi
 func _rebind_actors() -> void:
 	if scene_loader == null:
 		return
+	var all_replaced: bool = _prune_stale_bound_actor_iids()
+	if (not _tracked_scene_path.is_empty() and scene_loader.current_scene_path != _tracked_scene_path) or all_replaced:
+		_tracked_scene_path = scene_loader.current_scene_path
+		_pair_cooldown_until.clear()
+		for cid_k in _actor_states.keys():
+			var st_c: Dictionary = _actor_states[cid_k]
+			st_c["active_job"] = {}
+			st_c["override_until_t"] = 0.0
+			st_c["last_uid"] = ""
+			st_c.erase("retry_after")
+			st_c.erase("day_extinguished_uids")
+	elif _tracked_scene_path.is_empty():
+		_tracked_scene_path = scene_loader.current_scene_path
+
 	var idx: int = 0
 	for act in scene_loader.resident_actors:
 		if not is_instance_valid(act):
 			continue
 		var cid: String = act.char_id.to_lower()
+		var iid: int = act.get_instance_id()
 		if not _actor_states.has(cid):
 			_actor_states[cid] = {
 				"next_eval_t": _sim_clock + 2.2 + float(idx) * 1.6,
@@ -111,16 +178,19 @@ func _rebind_actors() -> void:
 				"last_uid": "",
 				"last_role": "idle",
 				"last_summary": "静享时光",
-				"activity_count": 0
+				"activity_count": 0,
+				"day_extinguished_uids": {}
 			}
-		elif not _bound_actor_iids.has(act.get_instance_id()):
-			(_actor_states[cid] as Dictionary)["active_job"] = {}
-			(_actor_states[cid] as Dictionary).erase("retry_after")
-			(_actor_states[cid] as Dictionary)["next_eval_t"] = maxf(float((_actor_states[cid] as Dictionary).get("next_eval_t", 0.0)), _sim_clock + 1.8 + float(idx) * 1.1)
-		var iid: int = act.get_instance_id()
+		elif not _bound_actor_iids.has(iid):
+			var st_existing: Dictionary = _actor_states[cid]
+			st_existing["active_job"] = {}
+			st_existing["override_until_t"] = 0.0
+			st_existing.erase("retry_after")
+			st_existing["next_eval_t"] = maxf(float(st_existing.get("next_eval_t", 0.0)), _sim_clock + 1.8 + float(idx) * 1.1)
 		if not _bound_actor_iids.has(iid):
 			_bound_actor_iids[iid] = true
-			act.navigation_completed.connect(_on_actor_navigation_completed)
+			if not act.navigation_completed.is_connected(_on_actor_navigation_completed):
+				act.navigation_completed.connect(_on_actor_navigation_completed)
 		idx += 1
 
 
@@ -150,7 +220,8 @@ func notify_external_override(char_id: String, hold_sec: float = DEFAULT_OVERRID
 			"last_uid": "",
 			"last_role": "external_override",
 			"last_summary": "响应外部指令中",
-			"activity_count": 0
+			"activity_count": 0,
+			"day_extinguished_uids": {}
 		}
 	else:
 		var st: Dictionary = _actor_states[cid]
@@ -188,6 +259,10 @@ func _get_solar_hour() -> float:
 	return 10.5
 
 
+static func _is_evening_or_night_hour(hour: float) -> bool:
+	return hour <= 6.5 or hour >= 17.5
+
+
 func _is_rainy_outdoor() -> bool:
 	return scene_loader != null and (not scene_loader.is_indoor_scene) and scene_loader.scene_weather == "summer_rain"
 
@@ -205,6 +280,110 @@ func _find_actor(char_id: String) -> ValleyResidentActor:
 		if is_instance_valid(act) and act.char_id.to_lower() == want:
 			return act
 	return null
+
+
+func _actor_floor_y(act: ValleyResidentActor) -> float:
+	if act.is_seated_or_seating():
+		if is_instance_valid(act.occupied_seat_node):
+			return act.occupied_seat_node.global_position.y
+		var raw_y: float = act.global_position.y if act.is_inside_tree() else act.current_anchor_pos.y
+		return maxf(0.0, raw_y - 0.52)
+	return act.global_position.y if act.is_inside_tree() else act.current_anchor_pos.y
+
+
+func _actor_social_los_point(act: ValleyResidentActor) -> Vector3:
+	var p: Vector3 = act.global_position if act.is_inside_tree() else act.current_anchor_pos
+	var floor_y: float = _actor_floor_y(act)
+	var eye_h: float = 0.92 if act.is_seated_or_seating() else 1.05
+	return Vector3(p.x, floor_y + eye_h, p.z)
+
+
+func _resolve_record_floor_y(rec: Dictionary, b_meta: Dictionary, tg_ref: ValleyTerrainGrid, probe_xz: Vector3) -> float:
+	var inst: Node3D = rec.get("node", null)
+	var d: Dictionary = rec.get("data", {})
+	var cur_link: Dictionary = d.get("surface_binding", {}) if d.get("surface_binding", null) is Dictionary else {}
+	var guard: int = 0
+	var host_node: Node3D = null
+	while not cur_link.is_empty() and guard < 4 and scene_loader != null:
+		guard += 1
+		var h_uid: String = String(cur_link.get("host_uid", ""))
+		if h_uid.is_empty():
+			break
+		var h_rec: Dictionary = scene_loader.find_record_by_uid(h_uid)
+		if h_rec.is_empty() or not is_instance_valid(h_rec.get("node", null)):
+			break
+		host_node = h_rec["node"]
+		var hd: Dictionary = h_rec.get("data", {})
+		cur_link = hd.get("surface_binding", {}) if hd.get("surface_binding", null) is Dictionary else {}
+	if host_node != null:
+		return host_node.global_position.y
+	if not scene_loader.is_indoor_scene and tg_ref != null and tg_ref.is_active:
+		return tg_ref.get_surface_height_at(probe_xz.x, probe_xz.z)
+	if scene_loader.is_indoor_scene and inst != null and inst.position.y > 0.45 and inst.position.y < 2.1:
+		return 0.0
+	return maxf(0.0, inst.position.y if (inst != null and String(b_meta.get("mount", "ground")) == "ground") else 0.0)
+
+
+func _sample_dry_shelter_point(rec: Dictionary, ref_floor_y: float, fallback_pt: Vector3) -> Dictionary:
+	## 采样实心雨篷/摊棚/建筑挑檐正下方真正满足 is_world_point_rain_sheltered(pt, -0.08) 的可达干燥落脚点
+	var inst: Node3D = rec.get("node", null)
+	if scene_loader == null or not is_instance_valid(inst) or scene_loader.is_indoor_scene:
+		return {"found": false, "pos": fallback_pt}
+	var aabb_d: Dictionary = rec.get("aabb", {})
+	var min_a: Array = aabb_d.get("min", [-0.8, 0.0, -0.8])
+	var max_a: Array = aabb_d.get("max", [0.8, 2.4, 0.8])
+	var span_r: float = clampf(maxf(absf(float(max_a[0]) - float(min_a[0])), absf(float(max_a[2]) - float(min_a[2]))) * 0.65 + 0.85, 1.2, 3.2)
+
+	if nav_graph != null and nav_graph.is_baked:
+		var center_p: Vector3 = inst.global_position
+		var c_ix: int = clampi(int(roundf((center_p.x - nav_graph.min_x) / nav_graph.step_m)), 0, nav_graph.cols - 1)
+		var c_iz: int = clampi(int(roundf((center_p.z - nav_graph.min_z) / nav_graph.step_m)), 0, nav_graph.rows - 1)
+		var max_cells: int = maxi(2, int(ceilf(span_r / nav_graph.step_m)))
+		var best_dry: Vector3 = fallback_pt
+		var best_sc: float = 1.0e9
+		var found_dry: bool = false
+		for dz in range(-max_cells, max_cells + 1):
+			var iz: int = c_iz + dz
+			if iz < 0 or iz >= nav_graph.rows:
+				continue
+			for dx in range(-max_cells, max_cells + 1):
+				var ix: int = c_ix + dx
+				if ix < 0 or ix >= nav_graph.cols:
+					continue
+				var idx: int = iz * nav_graph.cols + ix
+				if nav_graph.walkable[idx] == 0:
+					continue
+				var wp: Vector3 = nav_graph.index_to_world(idx)
+				if absf(wp.y - ref_floor_y) > 0.78:
+					continue
+				var dxz: float = Vector2(wp.x - center_p.x, wp.z - center_p.z).length()
+				if dxz > span_r:
+					continue
+				if not scene_loader.is_world_point_rain_sheltered(wp, -0.08):
+					continue
+				if not scene_loader.can_reach_interaction(wp, rec, wp):
+					continue
+				var sc: float = dxz + absf(wp.y - ref_floor_y) * 2.2
+				if sc < best_sc:
+					best_sc = sc
+					best_dry = wp
+					found_dry = true
+		return {"found": found_dry, "pos": best_dry}
+
+	var local_probes: Array[Vector3] = [
+		Vector3(0.0, 0.0, 0.0),
+		Vector3(0.0, 0.0, float(max_a[2]) * 0.45),
+		Vector3(-0.45, 0.0, float(max_a[2]) * 0.35),
+		Vector3(0.45, 0.0, float(max_a[2]) * 0.35)
+	]
+	for lp in local_probes:
+		var wp_try: Vector3 = inst.to_global(lp)
+		wp_try.y = ref_floor_y
+		if scene_loader.is_world_point_rain_sheltered(wp_try, -0.08):
+			return {"found": true, "pos": wp_try}
+	if scene_loader.is_world_point_rain_sheltered(fallback_pt, -0.08):
+		return {"found": true, "pos": fallback_pt}
+	return {"found": false, "pos": fallback_pt}
 
 
 func _snap_walkable(world_pos: Vector3, max_rad: float, max_step_above_ref_m: float = 0.52) -> Dictionary:
@@ -313,9 +492,18 @@ func _rebuild_static_affordance_cache() -> void:
 				stand_role = "lighting_tender"
 				stand_action = l_act
 
+		var is_open_pergola_or_trellis: bool = ("pergola" in bid or "trellis" in bid)
+		var is_canopy_candidate: bool = (not scene_loader.is_indoor_scene) and (not is_open_pergola_or_trellis) and (
+			(bid in ValleySceneLoader.SOLID_RAIN_CANOPY_BLOCKS)
+			or "awning" in bid
+			or "stall" in bid
+			or "well" in bid
+			or "bistro" in bid
+			or "porch" in bid
+		)
 		var is_win_nature: bool = (
 			(scene_loader.is_indoor_scene and RoomShellBuilder.is_indoor_window_block(bid))
-			or ((not scene_loader.is_indoor_scene) and ("awning" in bid or "pergola" in bid or "cherry" in bid or "well" in bid or "stall" in bid or "bistro" in bid))
+			or ((not scene_loader.is_indoor_scene) and (is_canopy_candidate or "pergola" in bid or "cherry" in bid))
 		)
 
 		if (not has_seat) and stand_role.is_empty() and (not is_win_nature):
@@ -340,12 +528,12 @@ func _rebuild_static_affordance_cache() -> void:
 				var off: Array = sd.get("offset", [0.0, 0.72, 0.08])
 				var local_anc: Vector3 = Vector3(float(off[0]), float(off[1]), float(off[2]))
 				var world_anc: Vector3 = inst.to_global(local_anc)
-				var world_yaw: float = d.rot_y + (-1.0 if d.mirror_x else 1.0) * float(sd.get("facing_deg", 0.0))
+				var world_yaw: float = float(d.get("rot_y", 0.0)) + (-1.0 if bool(d.get("mirror_x", false)) else 1.0) * float(sd.get("facing_deg", 0.0))
 				var stand_front: Vector3 = inst.to_global(Vector3(local_anc.x, 0.0, front_z + 0.62))
 				var snap_p: Vector3 = stand_front
 				if nav_ready:
 					var ns: Dictionary = _snap_walkable(stand_front, 1.85)
-					if not bool(ns.get("found", false)) or absf(ns.pos.y - stand_front.y) > 0.52:
+					if not bool(ns.get("found", false)) or absf(Vector3(ns["pos"]).y - stand_front.y) > 0.52:
 						continue
 					snap_p = ns["pos"]
 				_affordance_static_cache.append({
@@ -371,12 +559,10 @@ func _rebuild_static_affordance_cache() -> void:
 		if stand_role.is_empty() and (not is_win_nature):
 			continue
 
-		# 仅对有站立交互或窗景/避雨需求的物体计算前沿落脚点
+		# 仅对有站立交互或窗景/避雨需求的物体计算前沿落脚点 (桌面 surface_binding 自动投影至宿主地面 Y)
 		var cand_front: Vector3 = inst.to_global(Vector3(0.0, 0.0, front_z + 0.66))
-		if not scene_loader.is_indoor_scene and tg_ref != null and tg_ref.is_active:
-			cand_front.y = tg_ref.get_surface_height_at(cand_front.x, cand_front.z)
-		else:
-			cand_front.y = maxf(0.0, inst.position.y if String(b_meta.get("mount", "ground")) == "ground" else 0.0)
+		var base_floor_y: float = _resolve_record_floor_y(rec, b_meta, tg_ref, cand_front)
+		cand_front.y = base_floor_y
 		var stand_ok: bool = true
 		var walk_pt: Vector3 = cand_front
 		if nav_ready:
@@ -385,15 +571,20 @@ func _rebuild_static_affordance_cache() -> void:
 				walk_pt = ns1["pos"]
 			else:
 				var cand_back: Vector3 = inst.to_global(Vector3(0.0, 0.0, back_z - 0.66))
-				if not scene_loader.is_indoor_scene and tg_ref != null and tg_ref.is_active:
-					cand_back.y = tg_ref.get_surface_height_at(cand_back.x, cand_back.z)
-				else:
-					cand_back.y = cand_front.y
+				cand_back.y = _resolve_record_floor_y(rec, b_meta, tg_ref, cand_back)
 				var ns2: Dictionary = _snap_walkable(cand_back, 2.15)
 				if bool(ns2.get("found", false)):
 					walk_pt = ns2["pos"]
 				else:
 					stand_ok = false
+
+		var dry_sample: Dictionary = {"found": false, "pos": walk_pt}
+		if is_canopy_candidate:
+			dry_sample = _sample_dry_shelter_point(rec, base_floor_y, walk_pt)
+			if not stand_ok and bool(dry_sample.get("found", false)):
+				walk_pt = dry_sample["pos"]
+				stand_ok = true
+
 		if not stand_ok:
 			continue
 
@@ -409,14 +600,8 @@ func _rebuild_static_affordance_cache() -> void:
 			})
 
 		if is_win_nature:
-			var is_shelter: bool = ("awning" in bid or "stall" in bid or "pergola" in bid or "well" in bid or "bistro" in bid)
-			var shelter_pt: Vector3 = walk_pt
-			if nav_ready and ("stall" in bid or "pergola" in bid):
-				var side_cand: Vector3 = inst.to_global(Vector3(-0.75, 0.0, front_z + 0.68))
-				side_cand.y = cand_front.y
-				var ns_side: Dictionary = _snap_walkable(side_cand, 2.05)
-				if bool(ns_side.get("found", false)):
-					shelter_pt = ns_side["pos"]
+			var is_shelter: bool = is_canopy_candidate and bool(dry_sample.get("found", false))
+			var shelter_pt: Vector3 = dry_sample["pos"] if is_shelter else walk_pt
 			_affordance_static_cache.append({
 				"role": "window_nature",
 				"inst_uid": uid,
@@ -466,8 +651,12 @@ func discover_scene_affordances(ignore_actor: ValleyResidentActor = null, allow_
 			if rec_l.is_empty():
 				continue
 			var item_l: Dictionary = base_aff.duplicate(false)
-			var st_l: Dictionary = (rec_l.get("capabilities", {}) as Dictionary).get("state", {})
-			item_l["is_lit"] = bool(st_l.get("powered", true)) and float(rec_l.get("power_mult", 1.0)) > 0.05
+			var cap_l: Dictionary = rec_l.get("capabilities", {})
+			var st_l: Dictionary = cap_l.get("state", {})
+			var is_lit: bool = bool(st_l.get("powered", true)) and float(rec_l.get("power_mult", 1.0)) > 0.05
+			item_l["is_lit"] = is_lit
+			item_l["force_day_lit"] = is_lit and bool(rec_l.get("force_day_lit", false))
+			item_l["turn_off_action_id"] = _find_supported_action(cap_l, ["turn_off", "toggle_power"])
 			out.append(item_l)
 		else:
 			out.append(base_aff)
@@ -492,6 +681,20 @@ func _score_affordance_for_actor(
 	if not preferred_role.is_empty() and role != preferred_role:
 		return -999.0
 
+	var is_morning: bool = (hour > 6.5 and hour < 11.5)
+	var is_evening_or_night: bool = _is_evening_or_night_hour(hour)
+
+	# 严格全时段掌灯门控: 白昼 (6.5 < solar_hour < 17.5) 彻底封锁掌灯循环，仅允许顺手关闭显式强制点亮的白昼灯一次!
+	if role == "lighting_tender":
+		if is_evening_or_night:
+			if bool(aff.get("is_lit", true)):
+				return -999.0
+		else:
+			var day_off_map: Dictionary = st.get("day_extinguished_uids", {}) if st.get("day_extinguished_uids", null) is Dictionary else {}
+			var off_act: String = String(aff.get("turn_off_action_id", ""))
+			if (not bool(aff.get("force_day_lit", false))) or off_act.is_empty() or day_off_map.has(uid):
+				return -999.0
+
 	var score: float = 1.0
 	var cid: String = act.char_id.to_lower()
 	var prefs: Dictionary = _resolve_persona_prefs(cid)
@@ -503,29 +706,35 @@ func _score_affordance_for_actor(
 		score += 0.18
 
 	# 时段驱动偏好 (晨间晒阳品早茶 / 午后写生奏乐看书 / 傍晚夜间掌灯围炉小憩)
-	var is_morning: bool = (hour >= 6.0 and hour < 11.5)
-	var is_evening_or_night: bool = (hour >= 17.2 or hour < 6.0)
-	if is_morning:
-		if role in ["window_nature", "culinary_tea"]:
-			score += 0.42
-	elif is_evening_or_night:
+	if is_evening_or_night:
 		if role == "lighting_tender":
-			if not bool(aff.get("is_lit", true)):
-				score += 1.45 # 夜晚发现熄灭的灯优先去点亮!
-			else:
-				return -50.0
+			score += 1.45
 		elif role in ["rest_seat", "culinary_tea", "musical_stage"]:
 			score += 0.36
+	elif is_morning:
+		if role == "lighting_tender":
+			score += 0.25
+		elif role in ["window_nature", "culinary_tea"]:
+			score += 0.42
 	else:
 		if role == "lighting_tender":
-			return -50.0
+			score += 0.25
 		elif role in ["study_craft", "musical_stage", "rest_seat"]:
 			score += 0.32
 
-	# 夏雨天户外自动优先选择遮阳篷/市集摊檐下避雨
+	var actor_floor_y: float = _actor_floor_y(act)
+	var app_p: Vector3 = aff.get("approach_pos", act.current_anchor_pos)
+
+	# 夏雨天户外自动优先选择同高程实心遮阳篷/市集摊檐下避雨 (镂空花廊已剔除)
 	if rainy_out:
 		if role == "window_nature" and bool(aff.get("is_rain_shelter", false)):
-			score += 1.15
+			score += 1.25
+			if absf(app_p.y - actor_floor_y) < 0.8:
+				score += 0.35
+			else:
+				score -= 0.85
+		elif role == "window_nature":
+			score -= 0.55
 		elif role == "culinary_tea":
 			score += 0.35
 
@@ -536,7 +745,6 @@ func _score_affordance_for_actor(
 		score -= 0.24
 
 	# 距离适中偏好 + 同伴同桌陪伴加分 / 避免踩同一交互点冲突
-	var app_p: Vector3 = aff.get("approach_pos", act.current_anchor_pos)
 	var dist: float = act.current_anchor_pos.distance_to(app_p)
 	score -= clampf(dist * 0.035, 0.0, 0.48)
 
@@ -555,13 +763,28 @@ func _score_affordance_for_actor(
 	return score
 
 
+func _equip_auto_activity_prop(act: ValleyResidentActor, prop_id: String) -> void:
+	if scene_loader == null or act == null:
+		return
+	var rainy_out: bool = _is_rainy_outdoor()
+	if rainy_out and (not act.is_seated_or_seating()) and (not scene_loader.is_world_point_rain_sheltered(act.current_anchor_pos, -0.04)):
+		# 雨天户外无遮蔽站立时严禁剥夺当前自动雨伞!
+		if (act.equipped_prop_id in ["umbrella", "rain_umbrella"]) and bool(act.get_meta("auto_rain_umbrella", false)):
+			return
+		if act.equipped_prop_id.is_empty() or bool(act.get_meta("auto_activity_prop", false)):
+			act.equip_handheld_prop(scene_loader.catalog, "umbrella")
+			act.set_meta("auto_rain_umbrella", true)
+		return
+	act.equip_handheld_prop(scene_loader.catalog, prop_id)
+	act.set_meta("auto_activity_prop", true)
+
+
 func _evaluate_tick() -> void:
 	_rebind_actors()
 	if scene_loader.resident_actors.is_empty():
 		return
 
 	# r26 · 夏雨天户外无遮蔽处自动撑伞、走入屋檐/摊棚/阳伞下自动收伞，晴天或进屋自动收伞
-	var rainy_out: bool = _is_rainy_outdoor()
 	sync_rain_umbrellas_now()
 
 	# 先检测是否有两位空闲且视线相通的 OC 可触发自然偶遇寒暄
@@ -601,6 +824,8 @@ func _try_natural_social_encounter() -> bool:
 		var sta: Dictionary = _actor_states.get(ca, {})
 		if _sim_clock < float(sta.get("override_until_t", 0.0)):
 			continue
+		var eye_a: Vector3 = _actor_social_los_point(a)
+		var floor_a: float = _actor_floor_y(a)
 		for j in range(i + 1, n):
 			var b: ValleyResidentActor = scene_loader.resident_actors[j]
 			if not is_instance_valid(b) or b.state == ValleyResidentActor.State.WALKING:
@@ -612,14 +837,13 @@ func _try_natural_social_encounter() -> bool:
 			var pair_k: String = "%s|%s" % [ca, cb] if ca < cb else "%s|%s" % [cb, ca]
 			if _sim_clock < float(_pair_cooldown_until.get(pair_k, 0.0)):
 				continue
-			var dist: float = a.current_anchor_pos.distance_to(b.current_anchor_pos)
+			var floor_b: float = _actor_floor_y(b)
+			if absf(floor_a - floor_b) > 1.35:
+				continue
+			var eye_b: Vector3 = _actor_social_los_point(b)
+			var dist: float = eye_a.distance_to(eye_b)
 			if dist > 0.55 and dist <= 3.35:
-				var los: Dictionary = ValleyPhysicsContract.raycast_los(
-					w3d,
-					a.current_anchor_pos + Vector3(0.0, 1.05, 0.0),
-					b.current_anchor_pos + Vector3(0.0, 1.05, 0.0),
-					false
-				)
+				var los: Dictionary = ValleyPhysicsContract.raycast_los(w3d, eye_a, eye_b, false)
 				if bool(los.get("clear", true)):
 					_pair_cooldown_until[pair_k] = _sim_clock + 24.0
 					_execute_social_greeting_pair(a, b)
@@ -641,19 +865,16 @@ func trigger_social_encounter_now(char_a: String = "", char_b: String = "") -> D
 	if a == null or b == null or a == b:
 		return {"ok": false, "msg": "Could not resolve distinct resident pair"}
 	var w3d: World3D = scene_loader.get_world_3d()
-	var los: Dictionary = ValleyPhysicsContract.raycast_los(
-		w3d,
-		a.current_anchor_pos + Vector3(0.0, 1.05, 0.0),
-		b.current_anchor_pos + Vector3(0.0, 1.05, 0.0),
-		false
-	)
+	var eye_a: Vector3 = _actor_social_los_point(a)
+	var eye_b: Vector3 = _actor_social_los_point(b)
+	var los: Dictionary = ValleyPhysicsContract.raycast_los(w3d, eye_a, eye_b, false)
 	var summary: String = _execute_social_greeting_pair(a, b)
 	return {
 		"ok": true,
 		"char_a": a.char_id,
 		"char_b": b.char_id,
 		"los_clear": bool(los.get("clear", true)),
-		"distance_m": snappedf(a.current_anchor_pos.distance_to(b.current_anchor_pos), 0.01),
+		"distance_m": snappedf(eye_a.distance_to(eye_b), 0.01),
 		"summary": summary
 	}
 
@@ -711,6 +932,7 @@ func trigger_autonomous_step_for(
 		return {"ok": false, "char_id": cid, "msg": "No reachable smart object affordances"}
 
 	var hour: float = _get_solar_hour()
+	var is_evening_or_night: bool = _is_evening_or_night_hour(hour)
 	var rainy_out: bool = _is_rainy_outdoor()
 	# Score once. Only route the highest-ranked candidates until a complete path is found.
 	var choices: Array[Dictionary] = []
@@ -718,7 +940,7 @@ func trigger_autonomous_step_for(
 		var score := _score_affordance_for_actor(act, cand, st, hour, rainy_out, preferred_role)
 		if score >= -40.0:
 			choices.append({"score": score, "aff": cand})
-	choices.sort_custom(func(a, b): return a.score > b.score)
+	choices.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
 	var best_aff: Dictionary = {}
 	var best_score: float = -100.0
 	var waypoints: Array[Vector3] = []
@@ -726,25 +948,33 @@ func trigger_autonomous_step_for(
 	var origin := act.last_stand_pos if act.is_seated_or_seating() else act.current_anchor_pos
 	if nav_graph != null and nav_graph.is_baked:
 		for choice in choices:
-			var candidate: Dictionary = choice.aff
-			var goal: Vector3 = candidate.approach_pos
-			var rec := scene_loader.find_record_by_uid(candidate.inst_uid)
+			var candidate: Dictionary = choice["aff"]
+			var goal: Vector3 = candidate["approach_pos"]
+			var cand_uid: String = String(candidate.get("inst_uid", ""))
+			var rec: Dictionary = scene_loader.find_record_by_uid(cand_uid)
 			if not scene_loader.can_reach_interaction(goal, rec, goal):
 				continue
-			var cand_act: String = String(candidate.get("action_id", ""))
-			if not cand_act.is_empty() and capability_bus != null and not capability_bus.can_invoke_action(scene_loader, candidate.inst_uid, cand_act):
+			var cand_role: String = String(candidate.get("role", ""))
+			var daytime_turn_off: bool = (cand_role == "lighting_tender" and not is_evening_or_night)
+			var cand_act: String = String(candidate.get("turn_off_action_id", "")) if daytime_turn_off else String(candidate.get("action_id", ""))
+			if not cand_act.is_empty() and capability_bus != null and not capability_bus.can_invoke_action(scene_loader, cand_uid, cand_act):
 				continue
-			var route := nav_graph.find_path_world(scene_loader.get_world_3d(), origin, goal, true)
-			if not route.get("ok", false) or route.get("partial", false) or route.waypoints.is_empty():
+			var route: Dictionary = nav_graph.find_path_world(scene_loader.get_world_3d(), origin, goal, true)
+			var route_wps: Array = route.get("waypoints", [])
+			if not bool(route.get("ok", false)) or bool(route.get("partial", false)) or route_wps.is_empty():
 				continue
-			if goal.distance_to(route.waypoints.back()) > 0.55:
+			if goal.distance_to(route_wps.back()) > 0.55:
 				continue
-			waypoints.assign(route.waypoints)
-			path_len_m = route.length_m
+			waypoints.assign(route_wps)
+			path_len_m = float(route.get("length_m", 0.0))
 			best_aff = candidate.duplicate(false)
-			best_aff["target_transform"] = rec.node.global_transform
-			best_aff["target_iid"] = rec.node.get_instance_id()
-			best_score = choice.score
+			if daytime_turn_off:
+				best_aff["action_id"] = cand_act
+				best_aff["daytime_turn_off"] = true
+			var rec_node: Node3D = rec["node"]
+			best_aff["target_transform"] = rec_node.global_transform
+			best_aff["target_iid"] = rec_node.get_instance_id()
+			best_score = float(choice["score"])
 			break
 	if best_aff.is_empty():
 		st["next_eval_t"] = _sim_clock + 7.0
@@ -770,18 +1000,20 @@ func trigger_autonomous_step_for(
 	st["next_eval_t"] = _sim_clock + _rng.randf_range(11.0, 17.5)
 	_actor_states[cid] = st
 
-	# 夜间去掌灯时提前提上手提黄铜风灯，夏雨天户外露天处撑起小雨伞 (檐下保持收伞)
-	if String(best_aff.get("role", "")) == "lighting_tender":
-		act.equip_handheld_prop(scene_loader.catalog, "hand_lantern")
-	elif rainy_out and not scene_loader.is_world_point_rain_sheltered(act.position, 0.06):
-		act.equip_handheld_prop(scene_loader.catalog, "umbrella")
-		act.set_meta("auto_rain_umbrella", true)
+	# 夜间去掌灯时提前提上手提黄铜风灯；夏雨天户外露天行走优先撑起自动雨伞 (可替换先前自动活动道具)
+	if rainy_out and not scene_loader.is_world_point_rain_sheltered(act.position, 0.06):
+		if act.equipped_prop_id.is_empty() or bool(act.get_meta("auto_activity_prop", false)) or bool(act.get_meta("auto_rain_umbrella", false)):
+			act.equip_handheld_prop(scene_loader.catalog, "umbrella")
+			act.set_meta("auto_rain_umbrella", true)
+	elif String(best_aff.get("role", "")) == "lighting_tender" and not bool(best_aff.get("daytime_turn_off", false)):
+		_equip_auto_activity_prop(act, "hand_lantern")
 
 	var meta := {"autonomy_job_tag": job_tag}
 	if best_aff.has("seat_info"):
-		meta["reserved_socket"] = best_aff.seat_info.socket_uid
-		meta["target_iid"] = best_aff.target_iid
-		meta["target_transform"] = best_aff.target_transform
+		var s_info_m: Dictionary = best_aff["seat_info"]
+		meta["reserved_socket"] = s_info_m["socket_uid"]
+		meta["target_iid"] = best_aff["target_iid"]
+		meta["target_transform"] = best_aff["target_transform"]
 	act.follow_nav_waypoints(waypoints, 3.65, instant_nav, meta)
 	return {
 		"ok": true,
@@ -812,22 +1044,28 @@ func _on_actor_navigation_completed(char_id: String, _final_pos: Vector3, arrive
 	if String(active_job.get("job_tag", "")) != job_tag:
 		return
 	st["active_job"] = {}
+	var aff: Dictionary = active_job.get("affordance", {})
 	if not arrived:
 		if nav_meta.get("reason", "") in ["blocked", "wrong_level", "reservation_timeout", "resident_blocked"]:
-			st["retry_after"] = {"uid": active_job.affordance.inst_uid, "time": _sim_clock + 30.0}
+			st["retry_after"] = {"uid": String(aff.get("inst_uid", "")), "time": _sim_clock + 30.0}
 		st["next_eval_t"] = _sim_clock + 4.5
 		return
 
 	var act: ValleyResidentActor = _find_actor(cid)
 	if act == null:
 		return
-	var aff: Dictionary = active_job.get("affordance", {})
-	var rec := scene_loader.find_record_by_uid(aff.inst_uid)
-	if (not scene_loader.can_reach_interaction(act.current_anchor_pos, rec, aff.approach_pos)
-		or rec.node.get_instance_id() != aff.target_iid or rec.node.global_transform != aff.target_transform):
+	var rec: Dictionary = scene_loader.find_record_by_uid(String(aff.get("inst_uid", "")))
+	if rec.is_empty():
 		st["next_eval_t"] = _sim_clock + 4.5
 		return
-	if aff.has("seat_info") and aff.seat_info.seat_node != rec.node:
+	var rec_node: Node3D = rec.get("node", null)
+	if (not is_instance_valid(rec_node)
+		or not scene_loader.can_reach_interaction(act.current_anchor_pos, rec, aff.get("approach_pos", act.current_anchor_pos))
+		or rec_node.get_instance_id() != int(aff.get("target_iid", -1))
+		or rec_node.global_transform != aff.get("target_transform", Transform3D.IDENTITY)):
+		st["next_eval_t"] = _sim_clock + 4.5
+		return
+	if aff.has("seat_info") and (aff["seat_info"] as Dictionary).get("seat_node", null) != rec_node:
 		return
 	_perform_arrival_affordance(act, st, aff)
 
@@ -835,7 +1073,6 @@ func _on_actor_navigation_completed(char_id: String, _final_pos: Vector3, arrive
 func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: Dictionary) -> void:
 	if scene_loader == null:
 		return
-	var cat: ValleyCatalog = scene_loader.catalog
 	var cid: String = act.char_id.to_lower()
 	var role: String = String(aff.get("role", ""))
 	var uid: String = String(aff.get("inst_uid", ""))
@@ -853,6 +1090,9 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 			st["next_eval_t"] = _sim_clock + 4.5
 			return
 
+	if role != "rest_seat" and aff.has("focus_pos"):
+		act.face_towards_world_pos(aff["focus_pos"], 10.0)
+
 	match role:
 		"rest_seat":
 			var s_info: Dictionary = aff.get("seat_info", {})
@@ -862,16 +1102,16 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 				if capability_bus != null and act.occupied_seat_node != null:
 					capability_bus.notify_seat_occupancy(scene_loader, act.occupied_seat_node, true, act.char_id)
 				if hour >= 21.0 or hour < 5.8:
-					act.equip_handheld_prop(cat, "book")
+					_equip_auto_activity_prop(act, "book")
 					act.show_pixel_bubble("think", "夜读小憩", 6.2)
 				else:
-					act.equip_handheld_prop(cat, fav_drink)
+					_equip_auto_activity_prop(act, fav_drink)
 					act.show_pixel_bubble("coffee", "坐下歇歇", 6.0)
 				st["next_eval_t"] = _sim_clock + _rng.randf_range(14.0, 21.0)
 				summary = "%s 落座于 #%s (%s) 惬意小憩" % [act.char_id, uid, lbl]
 
 		"musical_stage":
-			act.equip_handheld_prop(cat, "music_sheet")
+			_equip_auto_activity_prop(act, "music_sheet")
 			act.trigger_greet_hop()
 			act.show_pixel_bubble("music", "旋律真治愈", 6.0)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(11.5, 16.5)
@@ -879,45 +1119,53 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 
 		"culinary_tea":
 			var prop_c: String = "croissant" if ("bakery" in bid or "cake" in bid) else fav_drink
-			act.equip_handheld_prop(cat, prop_c)
+			_equip_auto_activity_prop(act, prop_c)
 			act.show_pixel_bubble("coffee", "茶香暖洋洋", 5.8)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(10.5, 15.0)
 			summary = "%s 在 #%s (%s) 泡茶享点心" % [act.char_id, uid, lbl]
 
 		"study_craft":
 			if "easel" in bid:
-				act.equip_handheld_prop(cat, "paintbrush")
+				_equip_auto_activity_prop(act, "paintbrush")
 				act.show_pixel_bubble("happy", "画张新速写", 5.8)
 			elif "potting" in bid or "trellis" in bid:
-				act.equip_handheld_prop(cat, "watering_can")
+				_equip_auto_activity_prop(act, "watering_can")
 				act.show_pixel_bubble("happy", "给花浇点水", 5.8)
 			else:
-				act.equip_handheld_prop(cat, "book")
+				_equip_auto_activity_prop(act, "book")
 				act.show_pixel_bubble("think", "翻翻喜欢的书", 5.8)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(11.0, 16.0)
 			summary = "%s 在 #%s (%s) 专注手作阅读" % [act.char_id, uid, lbl]
 
 		"lighting_tender":
-			act.equip_handheld_prop(cat, "hand_lantern")
-			act.trigger_greet_hop()
-			act.show_pixel_bubble("happy", "点亮暖灯咯", 5.4)
-			st["next_eval_t"] = _sim_clock + _rng.randf_range(8.5, 12.5)
-			summary = "%s 提灯点亮了 #%s (%s)" % [act.char_id, uid, lbl]
+			if bool(aff.get("daytime_turn_off", false)):
+				if not (st.get("day_extinguished_uids", null) is Dictionary):
+					st["day_extinguished_uids"] = {}
+				(st["day_extinguished_uids"] as Dictionary)[uid] = true
+				act.show_pixel_bubble("check", "收好白昼灯火", 5.2)
+				st["next_eval_t"] = _sim_clock + _rng.randf_range(10.0, 14.5)
+				summary = "%s 顺手熄灭了白昼灯 #%s (%s)" % [act.char_id, uid, lbl]
+			else:
+				_equip_auto_activity_prop(act, "hand_lantern")
+				act.trigger_greet_hop()
+				act.show_pixel_bubble("happy", "点亮暖灯咯", 5.4)
+				st["next_eval_t"] = _sim_clock + _rng.randf_range(8.5, 12.5)
+				summary = "%s 提灯点亮了 #%s (%s)" % [act.char_id, uid, lbl]
 
 		"window_nature":
 			if rainy_out:
 				if scene_loader.is_world_point_rain_sheltered(act.current_anchor_pos, -0.04):
-					if act.equipped_prop_id == "umbrella" and bool(act.get_meta("auto_rain_umbrella", false)):
+					if (act.equipped_prop_id in ["umbrella", "rain_umbrella"]) and bool(act.get_meta("auto_rain_umbrella", false)):
 						act.unequip_handheld_prop()
 					act.show_pixel_bubble("happy", "檐下听夏雨", 5.8)
 					summary = "%s 走入 #%s (%s) 檐下收伞听雨" % [act.char_id, uid, lbl]
 				else:
-					act.equip_handheld_prop(cat, "umbrella")
+					act.equip_handheld_prop(scene_loader.catalog, "umbrella")
 					act.set_meta("auto_rain_umbrella", true)
 					act.show_pixel_bubble("sweat", "撑伞听夏雨", 5.8)
 					summary = "%s 撑伞来到 #%s (%s) 避雨听雨" % [act.char_id, uid, lbl]
 			else:
-				act.equip_handheld_prop(cat, "flower_bouquet")
+				_equip_auto_activity_prop(act, "flower_bouquet")
 				act.show_pixel_bubble("happy", "窗边阳光真好", 5.8)
 				summary = "%s 来到 #%s (%s) 沐浴天光" % [act.char_id, uid, lbl]
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(10.0, 15.0)
@@ -985,7 +1233,7 @@ func sync_rain_umbrellas_now() -> void:
 		var st_r: Dictionary = _actor_states.get(cid_r, {})
 		if float(st_r.get("override_until_t", 0.0)) > _sim_clock:
 			continue
-		var is_auto_umb: bool = (act_r.equipped_prop_id == "umbrella") and bool(act_r.get_meta("auto_rain_umbrella", false))
+		var is_auto_umb: bool = (act_r.equipped_prop_id in ["umbrella", "rain_umbrella"]) and bool(act_r.get_meta("auto_rain_umbrella", false))
 		if not rainy_out:
 			if is_auto_umb:
 				act_r.unequip_handheld_prop()
@@ -994,8 +1242,9 @@ func sync_rain_umbrellas_now() -> void:
 			# 深入挑檐/摊棚内侧 6cm 自动收伞，避免檐口贴边闪烁
 			if scene_loader.is_world_point_rain_sheltered(act_r.position, -0.06):
 				act_r.unequip_handheld_prop()
-		elif (act_r.state == ValleyResidentActor.State.STANDING or act_r.state == ValleyResidentActor.State.WALKING) and act_r.equipped_prop_id.is_empty():
-			# 走出挑檐/摊棚外侧 14cm 自动撑伞
-			if not scene_loader.is_world_point_rain_sheltered(act_r.position, 0.14):
+		elif act_r.state == ValleyResidentActor.State.STANDING or act_r.state == ValleyResidentActor.State.WALKING:
+			var can_replace_prop: bool = act_r.equipped_prop_id.is_empty() or bool(act_r.get_meta("auto_activity_prop", false))
+			# 走出挑檐/摊棚外侧 14cm 自动撑伞 (允许替换先前的自动微生活手持物)
+			if can_replace_prop and not scene_loader.is_world_point_rain_sheltered(act_r.position, 0.14):
 				act_r.equip_handheld_prop(scene_loader.catalog, "umbrella")
 				act_r.set_meta("auto_rain_umbrella", true)

@@ -857,9 +857,9 @@
     {
       "id": "bldg_dust2_central_core",
       "pos": [
-        5.2,
+        5.5,
         1.92,
-        -0.4
+        -5.6
       ],
       "rot_y": 0.0,
       "width_m": 3.0,
@@ -960,9 +960,9 @@
     {
       "sprite": "marina_front.png",
       "pos": [
-        5.5,
+        6.8,
         1.92,
-        -8.2
+        -8.0
       ]
     },
     {
@@ -1016,7 +1016,7 @@
       "id": "ugc_arch_double_doors",
       "inst_uid": "doors_mid_01",
       "pos": [
-        -0.8,
+        -0.55,
         0.96,
         -4.0
       ],
@@ -1024,20 +1024,20 @@
       "ugc_params": {
         "width_m": 3.0,
         "height_m": 2.85,
-        "door_angle_deg": 38.0
+        "door_angle_deg": 70.0
       }
     },
     {
       "id": "ugc_compound_wall_segment",
       "inst_uid": "wall_mid_choke_l",
       "pos": [
-        -2.5,
+        -2.62,
         0.96,
         -4.0
       ],
       "rot_y": 0.0,
       "ugc_params": {
-        "width_m": 1.2,
+        "width_m": 1.1,
         "height_m": 2.75
       }
     },
@@ -1045,13 +1045,13 @@
       "id": "ugc_compound_wall_segment",
       "inst_uid": "wall_mid_choke_r",
       "pos": [
-        1.3,
+        1.52,
         0.96,
         -4.0
       ],
       "rot_y": 0.0,
       "ugc_params": {
-        "width_m": 1.4,
+        "width_m": 1.1,
         "height_m": 2.75
       }
     },
@@ -1087,7 +1087,7 @@
       "id": "ugc_arch_double_doors",
       "inst_uid": "doors_long_a",
       "pos": [
-        9.4,
+        9.45,
         0.96,
         3.8
       ],
@@ -1095,20 +1095,20 @@
       "ugc_params": {
         "width_m": 3.0,
         "height_m": 2.85,
-        "door_angle_deg": 42.0
+        "door_angle_deg": 70.0
       }
     },
     {
       "id": "ugc_compound_wall_segment",
       "inst_uid": "wall_long_choke_e",
       "pos": [
-        12.1,
+        12.05,
         0.96,
         3.8
       ],
       "rot_y": 0.0,
       "ugc_params": {
-        "width_m": 2.6,
+        "width_m": 2.1,
         "height_m": 2.75
       }
     },
@@ -1172,7 +1172,7 @@
       "id": "ugc_desert_barrel_cluster",
       "inst_uid": "barrels_a_long",
       "pos": [
-        12.5,
+        12.15,
         0.96,
         -1.6
       ],
@@ -1226,9 +1226,9 @@
       "id": "ugc_desert_barrel_cluster",
       "inst_uid": "barrels_goose_01",
       "pos": [
-        12.4,
+        12.55,
         1.92,
-        -10.2
+        -8.85
       ],
       "rot_y": -38.0
     },
@@ -1238,11 +1238,11 @@
       "pos": [
         6.8,
         1.92,
-        -8.6
+        -8.95
       ],
       "rot_y": 0.0,
       "state": {
-        "powered": false,
+        "powered": true,
         "dim_level": 1.35
       }
     },
@@ -1252,7 +1252,7 @@
       "pos": [
         -12.8,
         0.96,
-        -4.8
+        -4.6
       ],
       "rot_y": 90.0,
       "ugc_params": {
@@ -1281,13 +1281,13 @@
       "pos": [
         -6.1,
         0.96,
-        -8.15
+        -8.05
       ],
       "rot_y": 90.0,
       "ugc_params": {
         "width_m": 3.0,
         "height_m": 2.85,
-        "door_angle_deg": 36.0
+        "door_angle_deg": 70.0
       }
     },
     {
@@ -1343,7 +1343,7 @@
       ],
       "rot_y": 180.0,
       "state": {
-        "powered": false,
+        "powered": true,
         "dim_level": 1.35
       }
     },
@@ -1366,9 +1366,9 @@
       "id": "in_dining_table_round",
       "inst_uid": "table_t_spawn",
       "pos": [
-        -3.8,
+        -4.45,
         1.92,
-        7.6
+        7.35
       ],
       "rot_y": 0.0
     },
@@ -1376,18 +1376,26 @@
       "id": "ext_vintage_radio",
       "inst_uid": "radio_t_cmd_01",
       "pos": [
-        -3.8,
-        3.65,
-        7.6
+        -4.45,
+        3.27,
+        7.35
       ],
-      "rot_y": 0.0
+      "rot_y": 0.0,
+      "surface_binding": {
+        "host_uid": "table_t_spawn",
+        "plane_id": "tier_0",
+        "local_x": 0.0,
+        "local_z": 0.0,
+        "rot_y_rel": 0.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "ugc_desert_palm_tree",
       "inst_uid": "palm_long_a",
       "pos": [
         13.5,
-        0.96,
+        0.0,
         6.2
       ],
       "rot_y": 15.0,

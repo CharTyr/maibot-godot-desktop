@@ -1436,12 +1436,12 @@
     {
       "id": "bldg_stamped_tea_kiosk",
       "pos": [
-        6.3,
+        6.4,
         1.32,
         -8.1
       ],
       "rot_y": 0.0,
-      "width_m": 5.2,
+      "width_m": 6.8,
       "depth_m": 4.0,
       "floors": 1,
       "floor_height_m": 3.42,
@@ -1578,12 +1578,13 @@
       ],
       "rot_y": 0.0,
       "variant": "warm_brick",
-      "inst_uid": "chimney_stone_05"
+      "inst_uid": "chimney_stone_05",
+      "attached_bldg": "bldg_harbor_guildhall"
     },
     {
       "id": "awning_striped_cafe_3m",
       "pos": [
-        6.3,
+        6.85,
         4.72,
         -6.08
       ],
@@ -1600,19 +1601,18 @@
       "id": "door_oak_entry",
       "inst_uid": "door_kiosk_01",
       "pos": [
-        6.48,
+        6.85,
         1.84,
         -6.08
       ],
       "rot_y": 0.0,
-      "variant": "sage_cottage",
       "attached_bldg": "bldg_stamped_tea_kiosk",
       "attached_face": "front"
     },
     {
       "id": "window_bay_oriel",
       "pos": [
-        4.78,
+        4.3,
         3.25,
         -6.08
       ],
@@ -1628,7 +1628,7 @@
     {
       "id": "wall_flower_trellis_tall",
       "pos": [
-        7.85,
+        8.95,
         3.05,
         -6.08
       ],
@@ -1641,13 +1641,14 @@
     {
       "id": "roof_weathervane_spire",
       "pos": [
-        6.3,
+        6.4,
         7.32,
         -8.1
       ],
       "rot_y": 0.0,
       "variant": "verdigris_teal",
-      "inst_uid": "roof_weatherva_09"
+      "inst_uid": "roof_weatherva_09",
+      "attached_bldg": "bldg_stamped_tea_kiosk"
     },
     {
       "id": "ugc_market_stall",
@@ -1739,21 +1740,21 @@
       },
       "inst_uid": "clock_kiosk_01",
       "state": {
-        "powered": false,
+        "powered": true,
         "dim_level": 1.15
       }
     },
     {
       "id": "lantern_pole_wood",
       "pos": [
-        8.65,
+        8.95,
         0.0,
         1.55
       ],
       "rot_y": 180.0,
       "inst_uid": "lantern_east_01",
       "state": {
-        "powered": false,
+        "powered": true,
         "dim_level": 1.15
       }
     },
@@ -1796,6 +1797,14 @@
       "inst_uid": "bistro_tea_01",
       "state": {
         "active_heat": false
+      },
+      "surface_binding": {
+        "host_uid": "outdoor_cafe_b_14",
+        "plane_id": "tier_0",
+        "local_x": 0.0,
+        "local_z": 0.0,
+        "rot_y_rel": -15.0,
+        "mirror_rel": false
       }
     },
     {
@@ -1818,14 +1827,14 @@
       "rot_y": 0.0,
       "inst_uid": "lantern_west_01",
       "state": {
-        "powered": false,
+        "powered": true,
         "dim_level": 1.15
       }
     },
     {
       "id": "tree_oak_lowpoly",
       "pos": [
-        -10.9,
+        -15.8,
         1.32,
         -8.4
       ],
@@ -1929,9 +1938,9 @@
     {
       "id": "env_waterside_reeds",
       "pos": [
-        -11.86,
+        -14.45,
         1.32,
-        -8.37
+        -6.85
       ],
       "rot_y": 0,
       "inst_uid": "land_32_env_waterside_reeds"
@@ -1939,9 +1948,9 @@
     {
       "id": "env_mossy_boulders",
       "pos": [
-        -12.26,
-        1.12,
-        -7.95
+        -15.2,
+        1.32,
+        -5.35
       ],
       "rot_y": 0,
       "inst_uid": "land_33_env_mossy_boulders"

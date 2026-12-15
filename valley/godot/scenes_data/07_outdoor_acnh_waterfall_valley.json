@@ -1376,7 +1376,7 @@
     {
       "sprite": "asya_front.png",
       "pos": [
-        6.63,
+        6.23,
         1.32,
         -2.14
       ]
@@ -1475,7 +1475,8 @@
         -5.95
       ],
       "rot_y": 0.0,
-      "inst_uid": "chimney_stone_06"
+      "inst_uid": "chimney_stone_06",
+      "attached_bldg": "bldg_cliff_cottage"
     },
     {
       "id": "tree_pine_lowpoly",
@@ -1500,8 +1501,8 @@
     {
       "id": "env_mossy_boulders",
       "pos": [
-        -6.65,
-        2.44,
+        -3.15,
+        2.64,
         -8.45
       ],
       "rot_y": 25.0,
@@ -1536,12 +1537,16 @@
         -3.15
       ],
       "rot_y": 0.0,
-      "inst_uid": "lantern_pole_w_12"
+      "inst_uid": "lantern_pole_w_12",
+      "state": {
+        "powered": true,
+        "dim_level": 1.2
+      }
     },
     {
       "id": "tree_oak_lowpoly",
       "pos": [
-        1.15,
+        0.35,
         1.32,
         -8.85
       ],
@@ -1627,7 +1632,11 @@
         2.08
       ],
       "rot_y": 0.0,
-      "inst_uid": "lantern_pole_w_21"
+      "inst_uid": "lantern_pole_w_21",
+      "state": {
+        "powered": true,
+        "dim_level": 1.2
+      }
     },
     {
       "id": "env_waterside_reeds",
@@ -1764,9 +1773,9 @@
     {
       "id": "env_mossy_boulders",
       "pos": [
-        -0.59,
-        -0.2,
-        6.7
+        1.15,
+        0.0,
+        6.55
       ],
       "rot_y": 0,
       "inst_uid": "land_34_env_mossy_boulders"
@@ -1814,8 +1823,8 @@
     {
       "id": "env_mossy_boulders",
       "pos": [
-        -0.1,
-        -0.2,
+        1.15,
+        0.0,
         11.28
       ],
       "rot_y": 0,
@@ -1920,6 +1929,34 @@
       ],
       "rot_y": 0,
       "inst_uid": "land_49_env_bush_hydrangea"
+    },
+    {
+      "id": "lantern_pole_wood",
+      "inst_uid": "lantern_cliff_path_01",
+      "pos": [
+        2.05,
+        1.32,
+        -3.72
+      ],
+      "rot_y": 0.0,
+      "state": {
+        "powered": true,
+        "dim_level": 1.2
+      }
+    },
+    {
+      "id": "lantern_pole_wood",
+      "inst_uid": "lantern_brook_path_02",
+      "pos": [
+        1.45,
+        0.0,
+        3.62
+      ],
+      "rot_y": 180.0,
+      "state": {
+        "powered": true,
+        "dim_level": 1.2
+      }
     }
   ]
 }

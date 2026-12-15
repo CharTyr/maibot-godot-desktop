@@ -7,8 +7,16 @@
     "wall_height_m": 5.95,
     "theme": "lavender_conservatory",
     "door_x": 0.0,
-    "partition": {"x": -5.05, "end_z": -1.6, "return_m": -1.8},
-    "front_wing": {"min_x": -7.25, "max_x": 7.25, "depth_m": 3.5},
+    "partition": {
+      "x": -5.05,
+      "end_z": -1.6,
+      "return_m": -1.8
+    },
+    "front_wing": {
+      "min_x": -7.25,
+      "max_x": 7.25,
+      "depth_m": 3.5
+    },
     "exit_portal_to": "res://scenes_data/08_outdoor_patisserie_plaza.json",
     "floor_zones": [
       {
@@ -117,7 +125,15 @@
         -4.95
       ],
       "rot_y": 0.0,
-      "inst_uid": "lamp_piano_01"
+      "inst_uid": "lamp_piano_01",
+      "surface_binding": {
+        "host_uid": "piano_01",
+        "plane_id": "tier_0",
+        "local_x": -0.8,
+        "local_z": 0.03,
+        "rot_y_rel": 0.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "prop_potted_herb",
@@ -128,7 +144,15 @@
       ],
       "rot_y": 0.0,
       "variant": "cream_pot",
-      "inst_uid": "potted_herb_02"
+      "inst_uid": "potted_herb_02",
+      "surface_binding": {
+        "host_uid": "piano_01",
+        "plane_id": "tier_0",
+        "local_x": 0.8,
+        "local_z": 0.03,
+        "rot_y_rel": 0.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_piano_bench_velvet",
@@ -165,7 +189,7 @@
     {
       "id": "in_window_curtains_large",
       "pos": [
-        0.95,
+        0.45,
         3.32,
         -5.68
       ],
@@ -176,7 +200,7 @@
     {
       "id": "in_window_curtains_large",
       "pos": [
-        4.35,
+        4.15,
         3.32,
         -5.68
       ],
@@ -187,7 +211,7 @@
     {
       "id": "wall_wisteria_vine",
       "pos": [
-        -1.05,
+        -1.35,
         3.95,
         -5.72
       ],
@@ -197,7 +221,7 @@
     {
       "id": "wall_wisteria_vine",
       "pos": [
-        2.65,
+        2.3,
         3.95,
         -5.72
       ],
@@ -207,9 +231,9 @@
     {
       "id": "ugc_planter_trellis",
       "pos": [
-        0.95,
+        0.45,
         0.0,
-        -4.92
+        -4.78
       ],
       "rot_y": 0.0,
       "ugc_seed": 211,
@@ -222,9 +246,9 @@
     {
       "id": "in_planter_tall",
       "pos": [
-        4.25,
+        4.15,
         0.0,
-        -4.82
+        -4.55
       ],
       "rot_y": -12.0,
       "variant": "cream_pot",
@@ -233,21 +257,21 @@
     {
       "id": "wall_sconce_double_candle",
       "pos": [
-        5.85,
+        6.18,
         3.68,
         -5.72
       ],
       "rot_y": 0.0,
       "inst_uid": "sconce_tea_l",
       "state": {
-        "powered": false,
+        "powered": true,
         "dim_level": 1.15
       }
     },
     {
       "id": "in_hutch_china_cabinet",
       "pos": [
-        7.55,
+        7.65,
         0.0,
         -5.12
       ],
@@ -263,14 +287,18 @@
         -5.72
       ],
       "rot_y": 0.0,
-      "inst_uid": "sconce_tea_r"
+      "inst_uid": "sconce_tea_r",
+      "state": {
+        "powered": true,
+        "dim_level": 1.15
+      }
     },
     {
       "id": "in_window_curtains_large",
       "pos": [
         -9.54,
         3.32,
-        0.65
+        -3.15
       ],
       "rot_y": 90.0,
       "variant": "sage_curtain",
@@ -279,9 +307,9 @@
     {
       "id": "ugc_planter_trellis",
       "pos": [
-        -8.35,
+        -8.95,
         0.0,
-        0.65
+        -2.95
       ],
       "rot_y": 90.0,
       "ugc_seed": 307,
@@ -339,7 +367,7 @@
       "pos": [
         9.54,
         3.32,
-        -1.25
+        -3.15
       ],
       "rot_y": -90.0,
       "variant": "sage_curtain",
@@ -364,7 +392,15 @@
       ],
       "rot_y": -10.0,
       "variant": "blueberry",
-      "inst_uid": "bread_basket_13"
+      "inst_uid": "bread_basket_13",
+      "surface_binding": {
+        "host_uid": "bakery_display_12",
+        "plane_id": "tier_0",
+        "local_x": 0.8,
+        "local_z": 0.0,
+        "rot_y_rel": -10.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_kitchen_island_bar",
@@ -385,7 +421,15 @@
         -0.52
       ],
       "rot_y": 8.0,
-      "inst_uid": "cake_stand_01"
+      "inst_uid": "cake_stand_01",
+      "surface_binding": {
+        "host_uid": "kitchen_island_14",
+        "plane_id": "tier_0",
+        "local_x": -0.8,
+        "local_z": 0.03,
+        "rot_y_rel": 8.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "prop_teapot_cups",
@@ -399,6 +443,14 @@
       "inst_uid": "teapot_01",
       "state": {
         "active_heat": false
+      },
+      "surface_binding": {
+        "host_uid": "kitchen_island_14",
+        "plane_id": "tier_0",
+        "local_x": 0.8,
+        "local_z": 0.03,
+        "rot_y_rel": -14.0,
+        "mirror_rel": false
       }
     },
     {

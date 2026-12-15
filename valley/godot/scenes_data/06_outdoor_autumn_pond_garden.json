@@ -131,7 +131,8 @@
       ],
       "rot_y": 0.0,
       "variant": "warm_brick",
-      "inst_uid": "chimney_stone_20"
+      "inst_uid": "chimney_stone_20",
+      "attached_bldg": "bldg_hillside_teahouse"
     },
     {
       "id": "prop_garden_bench",
@@ -146,9 +147,9 @@
     {
       "id": "tree_birch_lowpoly",
       "pos": [
-        -7.52,
-        0,
-        0.4
+        -8.35,
+        0.0,
+        -0.35
       ],
       "rot_y": 14.0,
       "variant": "autumn_birch",
@@ -168,9 +169,9 @@
     {
       "id": "tree_birch_lowpoly",
       "pos": [
-        7.03,
+        8.05,
         1.32,
-        -3.55
+        -3.75
       ],
       "rot_y": -25.0,
       "variant": "autumn_birch",
@@ -250,9 +251,9 @@
     {
       "id": "env_bush_hydrangea",
       "pos": [
-        5.69,
+        6.45,
         1.32,
-        -1.32
+        -0.75
       ],
       "rot_y": -20.0,
       "variant": "cream_hydrangea",
@@ -261,9 +262,9 @@
     {
       "id": "env_hedge_trimmed_2m",
       "pos": [
-        6.59,
+        8.35,
         1.32,
-        -0.84
+        -1.25
       ],
       "rot_y": 0,
       "variant": "autumn_hedge",
@@ -375,9 +376,9 @@
     {
       "id": "tree_oak_lowpoly",
       "pos": [
-        -10.78,
-        0,
-        1.36
+        -11.35,
+        0.0,
+        1.45
       ],
       "rot_y": 0,
       "inst_uid": "land_44_tree_oak_lowpoly"

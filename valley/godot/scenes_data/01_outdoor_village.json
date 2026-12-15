@@ -95,7 +95,8 @@
         -0.45
       ],
       "rot_y": 0.0,
-      "inst_uid": "chimney_stone_10"
+      "inst_uid": "chimney_stone_10",
+      "attached_bldg": "bldg_main_gable"
     },
     {
       "id": "window_shutters_flowerbox",
@@ -125,8 +126,8 @@
       "id": "window_arched_2f",
       "pos": [
         -2.05,
-        5.02,
-        1.54
+        4.58,
+        1.52
       ],
       "rot_y": 0.0,
       "attached_bldg": "bldg_main_gable",
@@ -222,7 +223,7 @@
       "id": "in_potting_bench",
       "pos": [
         -7.45,
-        0.5,
+        0.0,
         -1.05
       ],
       "rot_y": 0.0,
@@ -403,9 +404,9 @@
     {
       "id": "tree_apple_lowpoly",
       "pos": [
-        -10.05,
+        -11.45,
         0.0,
-        1.45
+        1.35
       ],
       "rot_y": 18.0,
       "inst_uid": "tree_apple_low_39"
@@ -454,8 +455,8 @@
       "id": "env_bush_hydrangea",
       "pos": [
         -9.72,
-        0,
-        3.0
+        0.0,
+        3.45
       ],
       "rot_y": 0,
       "inst_uid": "land_43_env_bush_hydrangea"

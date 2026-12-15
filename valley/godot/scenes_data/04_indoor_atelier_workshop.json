@@ -7,8 +7,16 @@
     "wall_height_m": 5.55,
     "theme": "butter_moss",
     "door_x": 0.0,
-    "partition": {"x": -5.25, "end_z": -1.25, "return_m": -0.75},
-    "front_wing": {"min_x": -2.1, "max_x": 7.5, "depth_m": 2.4},
+    "partition": {
+      "x": -5.25,
+      "end_z": -1.25,
+      "return_m": -0.75
+    },
+    "front_wing": {
+      "min_x": -2.1,
+      "max_x": 7.5,
+      "depth_m": 2.4
+    },
     "exit_portal_to": "res://scenes_data/01_outdoor_village.json",
     "floor_zones": [
       {
@@ -77,7 +85,7 @@
       "pos": [
         -2.25,
         0.0,
-        -4.22
+        -4.06
       ],
       "rot_y": 0.0,
       "inst_uid": "potting_bench_13"
@@ -97,7 +105,7 @@
       "pos": [
         0.85,
         0.0,
-        -4.28
+        -4.12
       ],
       "rot_y": 0.0,
       "inst_uid": "ext_apothecary_02"
@@ -106,32 +114,60 @@
       "id": "prop_table_lamp",
       "pos": [
         0.02,
-        1.97,
-        -4.24
+        1.974,
+        -4.08
       ],
       "rot_y": 0.0,
-      "inst_uid": "workshop_lamp_11"
+      "inst_uid": "workshop_lamp_11",
+      "state": {
+        "powered": true,
+        "dim_level": 1.15
+      },
+      "surface_binding": {
+        "host_uid": "ext_apothecary_02",
+        "plane_id": "tier_0",
+        "local_x": -0.83,
+        "local_z": 0.04,
+        "rot_y_rel": 0.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "prop_potted_herb",
       "pos": [
         0.85,
-        1.97,
-        -4.24
+        1.974,
+        -4.08
       ],
       "rot_y": 15.0,
       "variant": "cream_pot",
-      "inst_uid": "potted_herb_03"
+      "inst_uid": "potted_herb_03",
+      "surface_binding": {
+        "host_uid": "ext_apothecary_02",
+        "plane_id": "tier_0",
+        "local_x": 0.0,
+        "local_z": 0.04,
+        "rot_y_rel": 15.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "prop_book_stack",
       "pos": [
         1.68,
-        1.97,
-        -4.26
+        1.974,
+        -4.1
       ],
       "rot_y": -12.0,
-      "inst_uid": "book_stack_04"
+      "inst_uid": "book_stack_04",
+      "surface_binding": {
+        "host_uid": "ext_apothecary_02",
+        "plane_id": "tier_0",
+        "local_x": 0.83,
+        "local_z": 0.02,
+        "rot_y_rel": -12.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_chair_wood",
@@ -171,7 +207,7 @@
       "pos": [
         5.85,
         0.0,
-        -4.15
+        -4.08
       ],
       "rot_y": 0.0,
       "variant": "sage",
@@ -181,12 +217,20 @@
       "id": "ext_vintage_radio",
       "pos": [
         5.85,
-        1.02,
-        -4.15
+        1.022,
+        -4.08
       ],
       "rot_y": -18.0,
       "variant": "alt_1_fabric_coral",
-      "inst_uid": "ext_vintage_ra_12"
+      "inst_uid": "ext_vintage_ra_12",
+      "surface_binding": {
+        "host_uid": "nightstand_woo_11",
+        "plane_id": "tier_0",
+        "local_x": 0.0,
+        "local_z": 0.0,
+        "rot_y_rel": -18.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "in_armchair_coral",
@@ -220,6 +264,76 @@
       "rot_y": -22.0,
       "mirror_x": true,
       "inst_uid": "planter_tall_16"
+    },
+    {
+      "id": "wall_sconce_double_candle",
+      "inst_uid": "sconce_atelier_01",
+      "pos": [
+        -3.95,
+        3.35,
+        -4.82
+      ],
+      "rot_y": 0.0,
+      "state": {
+        "powered": true,
+        "dim_level": 1.15
+      }
+    },
+    {
+      "id": "wall_sconce_double_candle",
+      "inst_uid": "sconce_atelier_02",
+      "pos": [
+        0.85,
+        3.45,
+        -4.82
+      ],
+      "rot_y": 0.0,
+      "state": {
+        "powered": true,
+        "dim_level": 1.15
+      }
+    },
+    {
+      "id": "wall_sconce_double_candle",
+      "inst_uid": "sconce_atelier_03",
+      "pos": [
+        5.85,
+        3.35,
+        -4.82
+      ],
+      "rot_y": 0.0,
+      "state": {
+        "powered": true,
+        "dim_level": 1.15
+      }
+    },
+    {
+      "id": "in_floor_lamp",
+      "inst_uid": "floor_lamp_atelier_01",
+      "pos": [
+        -6.45,
+        0.0,
+        -3.95
+      ],
+      "rot_y": 25.0,
+      "state": {
+        "powered": true,
+        "dim_level": 1.18
+      }
+    },
+    {
+      "id": "in_floor_lamp",
+      "inst_uid": "floor_lamp_atelier_02",
+      "pos": [
+        6.35,
+        0.0,
+        1.35
+      ],
+      "rot_y": -35.0,
+      "state": {
+        "powered": true,
+        "dim_level": 1.18
+      }
     }
   ]
 }

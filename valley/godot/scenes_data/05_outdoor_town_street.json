@@ -213,7 +213,8 @@
         -0.27
       ],
       "rot_y": 0.0,
-      "inst_uid": "chimney_stone_22"
+      "inst_uid": "chimney_stone_22",
+      "attached_bldg": "bldg_bakery_2f"
     },
     {
       "id": "door_oak_entry",
@@ -310,9 +311,9 @@
     {
       "id": "env_hedge_trimmed_2m",
       "pos": [
-        -7.65,
+        -8.35,
         0.0,
-        1.95
+        2.35
       ],
       "rot_y": 0.0,
       "inst_uid": "env_hedge_trim_30"
@@ -320,9 +321,9 @@
     {
       "id": "env_bush_hydrangea",
       "pos": [
-        -7.95,
+        -8.35,
         0.0,
-        3.15
+        3.65
       ],
       "rot_y": 22.0,
       "variant": "lavender_hydrangea",
@@ -356,7 +357,15 @@
         4.15
       ],
       "rot_y": 12.0,
-      "inst_uid": "bread_basket_35"
+      "inst_uid": "bread_basket_35",
+      "surface_binding": {
+        "host_uid": "tea_table_34",
+        "plane_id": "tier_0",
+        "local_x": 0.2404,
+        "local_z": 0.0388,
+        "rot_y_rel": 22.0,
+        "mirror_rel": false
+      }
     },
     {
       "id": "prop_flowerpots",
@@ -391,7 +400,7 @@
     {
       "id": "tree_apple_lowpoly",
       "pos": [
-        -9.85,
+        -10.65,
         0.0,
         1.25
       ],
@@ -421,9 +430,9 @@
     {
       "id": "tree_birch_lowpoly",
       "pos": [
-        9.26,
+        12.85,
         1.32,
-        -6.57
+        -8.25
       ],
       "rot_y": -18.0,
       "inst_uid": "tree_birch_low_43"
@@ -626,7 +635,9 @@
         2.14
       ],
       "rot_y": 0,
-      "inst_uid": "land_62_foliage_ivy_cluster"
+      "inst_uid": "land_62_foliage_ivy_cluster",
+      "attached_bldg": "bldg_stone_annex",
+      "attached_face": "front"
     },
     {
       "id": "prop_flowerpots",

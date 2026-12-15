@@ -4,11 +4,13 @@ const Fauna = preload("res://scripts/valley_fauna.gd")
 const RAIN = "summer_rain"
 const AUTUMN = "falling_leaves"
 const CLEAR = "clear_pollen"
+const SNOW = "soft_snow"
 const PERIOD = 360.0
 const WATER_TRIM_DB := -8.0
 const LOOPS = ["canopy", "brook", "rain", "roof"]
 const CALL_COUNTS = {"songbirds": 8, "crickets": 4, "frogs": 3, "leaves": 3, "ripples": 3}
 const CALL_GAINS = {"songbirds": 0.18, "crickets": 0.10, "frogs": 0.17, "leaves": 0.14, "ripples": 0.12}
+const SKY_CLEAR_FLOOR := Color(0.05, 0.04, 0.04, 1.0)
 
 var game
 var scene
@@ -45,11 +47,24 @@ var water_gain := 0.0
 var notice: Label
 var remaining := 0.0
 
+var _manual_smooth_active := false
+var _auto_blend_t := 1.0
+var _blend_from_rain := 0.0
+var _blend_from_wet := 0.0
+var _blend_from_cover := 0.0
+var _blend_from_wind := 0.0
+var _last_rebuilt_weather := ""
+var _last_rebuilt_biome := ""
+var _last_applied_night_mult := -1.0
+var _last_applied_always_mult := -1.0
+
+
 func _exit_tree() -> void:
 	call_player.stop()
 	for p_v in players.values():
 		if is_instance_valid(p_v):
 			(p_v as AudioStreamPlayer).stop()
+
 
 func setup(owner_game) -> void:
 	game = owner_game
@@ -106,19 +121,57 @@ func setup(owner_game) -> void:
 	notice.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	game.add_child(notice)
 
+
 func temperate() -> bool:
 	return not scene.is_indoor_scene and scene.outdoor_biome != "arid_sandstone"
+
 
 func animating_sky() -> bool:
 	return automatic and temperate() and scene.scene_weather in [CLEAR, AUTUMN, RAIN]
 
-func pin_weather() -> void:
+
+func _target_weights_for_weather(w_id: String, indoor_flag: bool) -> Vector4:
+	if indoor_flag:
+		return Vector4.ZERO
+	var tr := 1.0 if w_id == RAIN else 0.0
+	var tw := tr
+	var tc := tr * 0.35
+	var tu := 0.68 if w_id == RAIN else 0.0
+	return Vector4(tr, tw, tc, tu)
+
+
+func pin_weather(snap_immediate: bool = false) -> void:
+	var prev_r := rain
+	var prev_w := wet
+	var prev_c := cover
+	var prev_u := wind
+	if scene != null and not scene.transient_weather_base.is_empty():
+		base_weather = scene.scene_weather
+		scene.transient_weather_base = ""
+	elif scene != null and not scene.scene_weather.is_empty():
+		base_weather = scene.scene_weather
 	automatic = false
 	preview = false
 	phase = 0.0
-	scene.transient_weather_base = ""
-	game.weather_system.air_mat.set_shader_parameter("intensity", 1.0)
-	game.weather_system.ripple_mat.set_shader_parameter("intensity", 1.0)
+	_auto_blend_t = 1.0
+	if snap_immediate or scene == null:
+		_manual_smooth_active = false
+		if scene != null:
+			var tw4 := _target_weights_for_weather(scene.scene_weather, scene.is_indoor_scene)
+			rain = tw4.x
+			wet = tw4.y
+			cover = tw4.z
+			wind = tw4.w
+	else:
+		_manual_smooth_active = true
+		rain = prev_r
+		wet = prev_w
+		cover = prev_c
+		wind = prev_u
+	if game != null and game.weather_system != null:
+		game.weather_system.air_mat.set_shader_parameter("intensity", 1.0)
+		game.weather_system.ripple_mat.set_shader_parameter("intensity", rain if _manual_smooth_active else 1.0)
+
 
 func on_scene() -> void:
 	_reset_call()
@@ -127,54 +180,104 @@ func on_scene() -> void:
 			if key != "roof":
 				players[key].volume_db = -100.0
 		roof = maxf(roof, rain)
-		if rain > 0.0: roof_hold = 40.0
+		if rain > 0.01:
+			roof_hold = 40.0
+		else:
+			roof = 0.0
+			roof_hold = 0.0
+			players["roof"].volume_db = -100.0
 	else:
 		roof = 0.0
-	pin_weather()
+		roof_hold = 0.0
+		players["roof"].volume_db = -100.0
+		if scene.scene_weather != RAIN:
+			players["rain"].volume_db = -100.0
+	pin_weather(true)
 	base_weather = scene.scene_weather
-	automatic = temperate() and scene.current_scene_path.begins_with("res://scenes_data/") and base_weather in [CLEAR,AUTUMN]
+	automatic = temperate() and scene.current_scene_path.begins_with("res://scenes_data/") and base_weather in [CLEAR, AUTUMN]
+	_auto_blend_t = 1.0
+	_last_applied_night_mult = -1.0
+	_last_applied_always_mult = -1.0
 	_rebuild()
 	advance(0.0)
+
 
 func shortcut(key: int) -> void:
 	var msg := ""
 	if key == KEY_F7:
 		muted = not muted
 		msg = "环境音 关" if muted else "环境音 开"
-	elif not temperate() or scene.scene_weather == "soft_snow":
+	elif not temperate() or scene.scene_weather == SNOW:
 		msg = ""
 	elif key == KEY_U and automatic:
-		pin_weather()
+		var hold_r := rain
+		var hold_w := wet
+		var hold_c := cover
+		var hold_u := wind
+		pin_weather(false)
 		game._sync_weather_and_lighting()
+		rain = hold_r
+		wet = hold_w
+		cover = hold_c
+		wind = hold_u
+		_manual_smooth_active = true
+		_sync_continuous_weather_visuals(_night())
 		msg = ""
 	else:
+		var hold_r2 := rain
+		var hold_w2 := wet
+		var hold_c2 := cover
+		var hold_u2 := wind
 		if scene.scene_weather != RAIN:
 			base_weather = scene.scene_weather
-		elif base_weather not in [CLEAR,AUTUMN]:
+		elif base_weather not in [CLEAR, AUTUMN]:
 			base_weather = AUTUMN if scene.outdoor_biome == "autumn_ochre" else CLEAR
 		automatic = true
+		_manual_smooth_active = false
 		preview = key == KEY_F6
 		phase = 0.59 if scene.scene_weather == RAIN else (0.34 if preview else 0.0)
+		if preview:
+			_auto_blend_t = 1.0
+		else:
+			_blend_from_rain = hold_r2
+			_blend_from_wet = hold_w2
+			_blend_from_cover = hold_c2
+			_blend_from_wind = hold_u2
+			_auto_blend_t = 0.0
 		game._sync_weather_and_lighting()
+		if not preview:
+			rain = hold_r2
+			wet = hold_w2
+			cover = hold_c2
+			wind = hold_u2
+			_sync_continuous_weather_visuals(_night())
 		msg = ""
 	notice.text = msg
 	remaining = 1.4 if not msg.is_empty() else 0.0
 
+
 func _process(delta: float) -> void:
-	if game == null: return
-	if dirty: _rebuild()
-	remaining = maxf(0.0, remaining - delta)
+	if game == null:
+		return
+	var dt := minf(delta, 0.1)
+	if dirty:
+		_rebuild()
+	remaining = maxf(0.0, remaining - dt)
 	notice.modulate.a = smoothstep(0.0, 0.4, remaining)
-	clock = fmod(clock + delta, 4096.0)
-	advance(delta)
-	_mix(delta)
+	clock = fmod(clock + dt, 4096.0)
+	advance(dt)
+	_mix(dt)
+
 
 func advance(dt: float) -> void:
+	if dirty or ((scene.scene_weather == SNOW) != (_last_rebuilt_weather == SNOW)) or (scene.outdoor_biome != _last_rebuilt_biome):
+		_rebuild()
 	if scene.is_indoor_scene:
-		roof_hold = maxf(0.0, roof_hold-dt)
-		if roof_hold == 0.0: roof = move_toward(roof, 0.0, dt/12.0)
+		roof_hold = maxf(0.0, roof_hold - dt)
+		if roof_hold == 0.0:
+			roof = move_toward(roof, 0.0, dt / 12.0)
 	if automatic and not animating_sky():
-		pin_weather()
+		pin_weather(false)
 		game._sync_weather_and_lighting()
 	if automatic:
 		if not game.workbench.is_open:
@@ -182,46 +285,252 @@ func advance(dt: float) -> void:
 		if phase >= 1.0:
 			phase = fmod(phase, 1.0)
 			preview = false
-		cover = smoothstep(0.36,0.51,phase) * (1.0-smoothstep(0.71,0.92,phase))
-		wind = smoothstep(0.42,0.51,phase) * (1.0-smoothstep(0.59,0.78,phase))
-		rain = smoothstep(0.51,0.56,phase) * (1.0-smoothstep(0.66,0.73,phase))
-		wet = smoothstep(0.51,0.60,phase) * (1.0-smoothstep(0.73,0.95,phase))
-		var wanted := RAIN if rain > 0.0 else base_weather
+		var curve_cover := smoothstep(0.36, 0.51, phase) * (1.0 - smoothstep(0.71, 0.92, phase))
+		var curve_wind := smoothstep(0.42, 0.51, phase) * (1.0 - smoothstep(0.59, 0.78, phase))
+		var curve_rain := smoothstep(0.51, 0.56, phase) * (1.0 - smoothstep(0.66, 0.73, phase))
+		var curve_wet := smoothstep(0.51, 0.60, phase) * (1.0 - smoothstep(0.73, 0.95, phase))
+		if _auto_blend_t < 1.0:
+			_auto_blend_t = 1.0 if dt >= 2.0 else move_toward(_auto_blend_t, 1.0, dt / 1.15)
+			var s_t := smoothstep(0.0, 1.0, _auto_blend_t)
+			cover = lerpf(_blend_from_cover, curve_cover, s_t)
+			wind = lerpf(_blend_from_wind, curve_wind, s_t)
+			rain = lerpf(_blend_from_rain, curve_rain, s_t)
+			wet = lerpf(_blend_from_wet, curve_wet, s_t)
+		else:
+			cover = curve_cover
+			wind = curve_wind
+			rain = curve_rain
+			wet = curve_wet
+		var wanted := RAIN if curve_rain > 0.0 else base_weather
 		if wanted != scene.scene_weather:
 			scene.transient_weather_base = base_weather if wanted == RAIN else ""
 			scene.scene_weather = wanted
+			var keep_r := rain
+			var keep_w := wet
+			var keep_c := cover
+			var keep_u := wind
 			game._sync_weather_and_lighting()
-			game.rpc_daemon.broadcast_event("environment_changed", {"weather":wanted, "biome":scene.outdoor_biome,"solar_hour":game.solar_hour,"time_preset":scene.last_time_preset})
-		game.mat_ground_shared.set_shader_parameter("rain_amount",wet)
-		if game.terrain_grid.mat_water != null:
-			game.terrain_grid.mat_water.set_shader_parameter("rain_amount",rain)
-		game.upscaler_mat.set_shader_parameter("rain_mix",rain)
-		var dusk := smoothstep(15.35,17.45,game.solar_hour) * (1.0-smoothstep(18.45,19.75,game.solar_hour))
-		game.upscaler_mat.set_shader_parameter("sunbeam_strength",lerpf(0.25,0.38,dusk)*(1.0-cover)*(1.0-_night()))
+			rain = keep_r
+			wet = keep_w
+			cover = keep_c
+			wind = keep_u
+			game.rpc_daemon.broadcast_event("environment_changed", {
+				"weather": wanted,
+				"biome": scene.outdoor_biome,
+				"solar_hour": game.solar_hour,
+				"time_preset": scene.last_time_preset
+			})
 	else:
-		rain = 1.0 if scene.scene_weather == RAIN and not scene.is_indoor_scene else 0.0
-		wet = rain
-		cover = rain * 0.35
-		wind = rain * 0.68
+		var tw4 := _target_weights_for_weather(scene.scene_weather, scene.is_indoor_scene)
+		if _manual_smooth_active and not scene.is_indoor_scene and dt < 2.0:
+			var rate := dt * 1.35
+			rain = move_toward(rain, tw4.x, rate)
+			wet = move_toward(wet, tw4.y, dt * 0.95)
+			cover = move_toward(cover, tw4.z, rate)
+			wind = move_toward(wind, tw4.w, rate)
+			if is_equal_approx(rain, tw4.x) and is_equal_approx(wet, tw4.y) and is_equal_approx(cover, tw4.z) and is_equal_approx(wind, tw4.w):
+				_manual_smooth_active = false
+		else:
+			_manual_smooth_active = false
+			rain = tw4.x
+			wet = tw4.y
+			cover = tw4.z
+			wind = tw4.w
+
+	var saved_r := rain
+	var saved_w := wet
+	var saved_c := cover
+	var saved_u := wind
 	var night := _night()
-	var daylight := 0.0 if scene.is_indoor_scene else 1.0-night
+	var daylight := 0.0 if scene.is_indoor_scene else 1.0 - night
 	var air := 0.0 if scene.is_indoor_scene else 1.0
 	if scene.scene_weather == CLEAR and not scene.is_indoor_scene:
-		air = 1.0 - 0.84*night
+		air = 1.0 - 0.84 * night
 	elif scene.scene_weather == RAIN and not scene.is_indoor_scene:
-		air = rain
+		air = saved_r
 	game.weather_system.air_mat.set_shader_parameter("intensity", air)
-	game.weather_system.ripple_mat.set_shader_parameter("intensity", rain)
-	RenderingServer.global_shader_parameter_set("mv_climate",Vector4(roof if scene.is_indoor_scene else cover,wind,daylight,clock))
+	game.weather_system.ripple_mat.set_shader_parameter("intensity", saved_r)
+	RenderingServer.global_shader_parameter_set("mv_climate", Vector4(roof if scene.is_indoor_scene else saved_c, saved_u, daylight, clock))
 	if game.has_method("sync_atmosphere_uniforms"):
 		game.sync_atmosphere_uniforms()
-	fauna.visible = temperate() and scene.scene_weather != "soft_snow" and not game.workbench.is_open
+	if not automatic and _manual_smooth_active:
+		rain = saved_r
+		wet = saved_w
+		cover = saved_c
+		wind = saved_u
+	_sync_continuous_weather_visuals(night)
+	fauna.visible = temperate() and scene.scene_weather != SNOW and not game.workbench.is_open
 	if fauna.visible:
 		fauna.animate(clock, night, rain, wind)
 
+
+func _dusk(night_w: float) -> float:
+	var h: float = game.solar_hour
+	var dusk_aft := smoothstep(15.35, 17.45, h) * (1.0 - smoothstep(18.45, 19.75, h))
+	var dawn_morn := smoothstep(5.35, 6.35, h) * (1.0 - smoothstep(6.75, 8.10, h)) * 0.78
+	return clampf(maxf(dusk_aft, dawn_morn) * (1.0 - night_w * 0.88), 0.0, 1.0)
+
+
+static func _clamp_sky_floor(c: Color) -> Color:
+	return Color(
+		maxf(c.r, SKY_CLEAR_FLOOR.r),
+		maxf(c.g, SKY_CLEAR_FLOOR.g),
+		maxf(c.b, SKY_CLEAR_FLOOR.b),
+		1.0
+	)
+
+
+func _sync_continuous_weather_visuals(night_w: float) -> void:
+	if game == null or scene == null:
+		return
+	var is_in: bool = scene.is_indoor_scene
+	var dusk_w: float = _dusk(night_w)
+	var b_id: String = scene.outdoor_biome
+	var w_id: String = scene.scene_weather
+
+	if game.weather_system != null:
+		game.weather_system.apply_time_of_day_tint(night_w, dusk_w)
+
+	# 1) Sync Environment.background_color continuously across solar hours & weather (with >= Color(0.05, 0.04, 0.04) floor)
+	if game.world_env != null and game.world_env.environment != null:
+		if is_in:
+			var in_bg := Color("#1B1513").lerp(Color("#191312"), dusk_w).lerp(Color("#120F12"), night_w)
+			game.world_env.environment.background_color = _clamp_sky_floor(in_bg)
+		else:
+			var bp_d: Dictionary = MeadowFloraScatter.get_biome_by_id(b_id)
+			var day_bg := Color(String(bp_d.get("bg", "#88B06A")))
+			var rain_bg := day_bg.darkened(0.18).lerp(Color("#4E6878"), 0.32)
+			var overcast_bg_w := clampf(maxf(cover * 0.82, rain), 0.0, 1.0)
+			var cur_bg := day_bg.lerp(rain_bg, overcast_bg_w)
+			var dusk_bg := cur_bg.darkened(0.16).lerp(Color("#5C475E"), 0.34)
+			var night_bg := cur_bg.darkened(0.62).lerp(Color("#1C2238"), 0.58)
+			cur_bg = cur_bg.lerp(dusk_bg, dusk_w).lerp(night_bg, night_w)
+			game.world_env.environment.background_color = _clamp_sky_floor(cur_bg)
+
+	if is_in:
+		return
+
+	# 2) Drive wet specular, overcast light dimming, and daytime rain window/streetlamp warm glow
+	#    continuously from live smoothed (rain, wet, cover, wind) instead of discrete preset jumps!
+	var is_arid: bool = b_id == "arid_sandstone"
+	var overcast_w: float = clampf(maxf(cover * 0.82, rain), 0.0, 1.0)
+	var warm_glow_w: float = clampf(maxf(rain, cover * 0.65), 0.0, 1.0)
+	var wind_w: float = clampf(maxf(wind / 0.68, rain), 0.0, 1.0)
+
+	if game.sun_light != null and game.world_env != null and game.world_env.environment != null:
+		var clear_sun_c := Color("#FFF0DC") if is_arid else Color("#FFF4EA")
+		var day_sun_c := clear_sun_c.lerp(Color("#C9DCF0"), overcast_w)
+		game.sun_light.light_color = day_sun_c.lerp(Color("#FFB457"), dusk_w).lerp(Color("#86A4D4"), night_w)
+		var base_day_e := 1.08 if is_arid else 1.04
+		var day_sun_e := lerpf(base_day_e, 0.74, overcast_w)
+		game.sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.40, night_w)
+
+		var clear_amb_c := Color("#7D768E") if is_arid else Color("#6C7A91")
+		var day_amb_c := clear_amb_c.lerp(Color("#657A92"), overcast_w)
+		var dusk_amb_c := Color("#65587E") if is_arid else Color("#5F5980")
+		game.world_env.environment.ambient_light_color = day_amb_c.lerp(dusk_amb_c, dusk_w).lerp(Color("#373B60"), night_w)
+		var day_amb_e := lerpf(0.54 if is_arid else 0.50, 0.60, overcast_w)
+		game.world_env.environment.ambient_light_energy = lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w)
+
+	var g_bias := lerpf(lerpf(0.30 * overcast_w, 0.40, dusk_w), 1.02, night_w)
+	var g_day_tint := Color(1.0, 1.0, 1.0).lerp(Color(0.85, 0.92, 0.99), overcast_w)
+	var g_tint := g_day_tint.lerp(Color(1.03, 0.89, 0.80), dusk_w).lerp(Color(0.54, 0.65, 0.88), night_w)
+	var sun_up := clampf(1.0 - night_w * 1.18, 0.0, 1.0)
+	var sun_break := clampf(1.0 - cover * 0.76 - rain * 0.38, 0.06, 1.0)
+
+	if game.mat_ground_shared != null:
+		game.mat_ground_shared.set_shader_parameter("rain_amount", wet)
+		game.mat_ground_shared.set_shader_parameter("precip_amount", rain)
+		game.mat_ground_shared.set_shader_parameter("sun_glint_strength", sun_up * sun_break)
+		game.mat_ground_shared.set_shader_parameter("dusk_mix", dusk_w)
+		game.mat_ground_shared.set_shader_parameter("time_shade_bias", g_bias)
+		game.mat_ground_shared.set_shader_parameter("night_tint", g_tint)
+
+	if game.terrain_grid != null:
+		game.terrain_grid.apply_time_of_day(g_bias, g_tint, rain)
+
+	if game.flora_scatter != null:
+		var w_mult := 1.0 + wind * 0.50 + rain * 0.18 + (0.20 if w_id == AUTUMN else 0.0)
+		game.flora_scatter.set_precipitation(rain)
+		game.flora_scatter.apply_time_of_day(g_bias, g_tint, w_mult)
+
+	if game.upscaler_mat != null:
+		game.upscaler_mat.set_shader_parameter("rain_mix", rain)
+		var beam_s := lerpf(0.25, 0.38, dusk_w) * (1.0 - night_w) * (1.0 - clampf(maxf(cover, rain), 0.0, 1.0))
+		game.upscaler_mat.set_shader_parameter("sunbeam_strength", beam_s)
+
+	# Smoothly drive pooled toon materials (overcast shade bias, foliage wind, and warm daytime rain windows)
+	if game.catalog != null:
+		var toon_day_tint := Color(1.0, 1.0, 1.0).lerp(Color(0.86, 0.92, 0.99), overcast_w)
+		var toon_dusk_tint := Color(1.04, 0.89, 0.80)
+		var toon_night_c := Color(0.58, 0.66, 0.88)
+		var toon_cur_tint := toon_day_tint.lerp(toon_dusk_tint, dusk_w).lerp(toon_night_c, night_w)
+		var toon_day_bias := 0.28 * overcast_w
+		var toon_cur_bias := lerpf(lerpf(toon_day_bias, 0.40, dusk_w), 1.05, night_w)
+		var autumn_boost := 1.0 if w_id == AUTUMN else 0.0
+		var fol_ws := lerpf(lerpf(1.60, 1.95, autumn_boost), 2.45, wind_w)
+		var fol_wa := lerpf(lerpf(0.035, 0.045, autumn_boost), 0.058, wind_w)
+
+		var gh_em := lerpf(lerpf(lerpf(0.05, 0.14, warm_glow_w), 0.20, dusk_w), 0.24, night_w)
+		var gh_bias := lerpf(lerpf(toon_day_bias, 0.40, dusk_w), 0.85, night_w)
+		var warm_day_e := lerpf(0.16, 0.98, warm_glow_w)
+		var warm_em := lerpf(lerpf(warm_day_e, 1.45, dusk_w), 1.38, night_w)
+		var warm_t := Color(1.0, 1.0, 1.0).lerp(Color(1.0, 0.96, 0.88), warm_glow_w).lerp(Color(1.0, 0.95, 0.88), dusk_w).lerp(Color(1.0, 0.96, 0.90), night_w)
+		var warm_bias := lerpf(lerpf(0.08 * warm_glow_w, 0.15, dusk_w), 0.15, night_w)
+
+		for key in game.catalog._mat_pool.keys():
+			var key_s: String = String(key)
+			var parts: PackedStringArray = key_s.split("|")
+			if parts.size() < 2:
+				continue
+			var slot_kind: String = parts[0]
+			var glass_mode: String = parts[1]
+			var mat: ShaderMaterial = game.catalog._mat_pool[key]
+			if mat == null:
+				continue
+			if slot_kind == "foliage":
+				mat.set_shader_parameter("wind_sway", true)
+				mat.set_shader_parameter("wind_speed", fol_ws)
+				mat.set_shader_parameter("wind_amp", fol_wa)
+			if slot_kind == "glass":
+				if glass_mode == "greenhouse":
+					mat.set_shader_parameter("time_of_day_shade_bias", gh_bias)
+					mat.set_shader_parameter("night_tint", toon_cur_tint)
+					mat.set_shader_parameter("emissive_strength", gh_em)
+				elif glass_mode != "sky":
+					mat.set_shader_parameter("time_of_day_shade_bias", warm_bias)
+					mat.set_shader_parameter("night_tint", warm_t)
+					mat.set_shader_parameter("emissive_strength", warm_em)
+			else:
+				mat.set_shader_parameter("time_of_day_shade_bias", toon_cur_bias)
+				mat.set_shader_parameter("night_tint", toon_cur_tint)
+
+	# Smoothly drive streetlamp / lantern OmniLight3Ds from warm_glow_w without discrete pop
+	var night_mult := lerpf(lerpf(0.44 * warm_glow_w, 0.74, dusk_w), 1.0, night_w)
+	var always_mult := lerpf(lerpf(lerpf(0.62, 0.80, warm_glow_w), 0.88, dusk_w), 1.0, night_w)
+	if absf(night_mult - _last_applied_night_mult) > 0.002 or absf(always_mult - _last_applied_always_mult) > 0.002:
+		_last_applied_night_mult = night_mult
+		_last_applied_always_mult = always_mult
+		for item in scene.night_point_lights:
+			var l_node: OmniLight3D = item["light"]
+			if is_instance_valid(l_node):
+				var rec_n: Dictionary = item.get("rec", {})
+				var pm_n: float = float(rec_n.get("power_mult", 1.0))
+				var env_n: float = maxf(night_mult, 0.78) if (bool(rec_n.get("force_day_lit", false)) and pm_n > 0.01) else night_mult
+				l_node.light_energy = float(item["base_energy"]) * env_n * pm_n
+		for item in scene.always_point_lights:
+			var a_node: OmniLight3D = item["light"]
+			if is_instance_valid(a_node):
+				var rec_a: Dictionary = item.get("rec", {})
+				var pm_a: float = float(rec_a.get("power_mult", 1.0))
+				a_node.light_energy = float(item["base_energy"]) * always_mult * pm_a
+		scene._enforce_light_visibility_and_cluster_budget()
+
+
 func _night() -> float:
 	var h: float = game.solar_hour
-	return maxf(1.0-smoothstep(5.05,6.65,h),smoothstep(18.25,20.10,h))
+	return maxf(1.0 - smoothstep(5.05, 6.65, h), smoothstep(18.25, 20.10, h))
+
 
 func _mix(dt: float) -> void:
 	timer -= dt
@@ -234,10 +543,12 @@ func _mix(dt: float) -> void:
 		gust_wait = audio_rng.randf_range(3.5, 11.0)
 		gust_target = audio_rng.randf()
 	gust = lerpf(gust, gust_target, 1.0 - exp(-dt * 0.62))
-	_gain("canopy", (0.12 + gust*0.065 + wind*0.135) * outdoors, dt)
-	_gain("brook",water_gain*outdoors,dt)
-	_gain("rain",rain*0.44,dt)
-	_gain("roof",roof*0.35,dt)
+	_gain("canopy", (0.12 + gust * 0.065 + wind * 0.135) * outdoors, dt)
+	_gain("brook", water_gain * outdoors, dt)
+	var eff_rain := 0.0 if (scene.is_indoor_scene or rain < 0.01) else rain * 0.44
+	var eff_roof := 0.0 if (not scene.is_indoor_scene or roof < 0.01) else roof * 0.35
+	_gain("rain", eff_rain, dt, rain < 0.01 or scene.is_indoor_scene)
+	_gain("roof", eff_roof, dt, roof < 0.01 or not scene.is_indoor_scene)
 	_mix_calls(dt)
 
 func _reset_call() -> void:
@@ -292,17 +603,67 @@ func _proximity(points: PackedVector3Array) -> float:
 	var d := 1000.0
 	for pos in points:
 		d = minf(d, pos.distance_squared_to(game.cam_target_pos))
-	return 1.0-smoothstep(2.5,15.0,sqrt(d))
+	return 1.0 - smoothstep(2.5, 15.0, sqrt(d))
 
-func _gain(key: String, gain: float, dt: float) -> void:
+
+func _gain(key: String, gain: float, dt: float, fast_fade: bool = false) -> void:
 	var track: AudioStreamPlayer = players[key]
 	var current := db_to_linear(track.volume_db)
-	var value := lerpf(current,0.0 if muted else gain,1.0-exp(-dt*(16.0 if muted else 2.9)))
-	track.volume_db = linear_to_db(maxf(0.00001,value))
+	var target := 0.0 if muted else gain
+	var speed := 16.0 if (muted or fast_fade) else 2.9
+	var value := lerpf(current, target, 1.0 - exp(-dt * speed))
+	if fast_fade and target <= 0.0001 and value < 0.0005:
+		track.volume_db = -100.0
+		return
+	track.volume_db = linear_to_db(maxf(0.00001, value))
+
+
+func _collect_building_obstacle_boxes() -> Array[Dictionary]:
+	var boxes: Array[Dictionary] = []
+	if scene == null or scene.is_indoor_scene:
+		return boxes
+	var eave_pad := 0.45
+	for b_spec in scene.outdoor_buildings:
+		var bp: Array = b_spec.get("pos", [0.0, 0.0, 0.0])
+		var by: float = float(bp[1])
+		var center_xz := Vector2(float(bp[0]), float(bp[2]))
+		var hw: float = float(b_spec.get("width_m", 4.0)) * 0.5 + eave_pad
+		var hd: float = float(b_spec.get("depth_m", 3.0)) * 0.5 + eave_pad
+		var floors: int = clampi(int(b_spec.get("floors", 1)), 1, 2)
+		var floor_h: float = float(b_spec.get("floor_height_m", 3.35))
+		var plinth_h: float = float(b_spec.get("plinth_height_m", 0.68))
+		var roof_h: float = float(b_spec.get("roof_height_m", 1.88))
+		var top_y: float = by + plinth_h + float(floors) * floor_h + roof_h
+		var b_axis := Vector2.RIGHT.rotated(-deg_to_rad(float(b_spec.get("rot_y", 0.0))))
+		boxes.append({
+			"center": center_xz,
+			"axis": b_axis,
+			"hw": hw,
+			"hd": hd,
+			"min_y": by - 0.30,
+			"top_y": top_y
+		})
+		var w_lay: Dictionary = OutdoorBuildingBuilder.compute_wing_layout(b_spec)
+		if bool(w_lay.get("active", false)):
+			var w_center: Vector2 = center_xz + b_axis * float(w_lay["cx"]) + b_axis.orthogonal() * float(w_lay["cz"])
+			var w_floors: int = int(w_lay.get("floors", 1))
+			var w_top_y: float = by + plinth_h + float(w_floors) * floor_h + roof_h * 0.85
+			boxes.append({
+				"center": w_center,
+				"axis": b_axis,
+				"hw": float(w_lay["width_m"]) * 0.5 + eave_pad,
+				"hd": float(w_lay["depth_m"]) * 0.5 + eave_pad,
+				"min_y": by - 0.30,
+				"top_y": w_top_y
+			})
+	return boxes
+
 
 func _rebuild() -> void:
 	dirty = false
 	timer = 0.0
+	_last_rebuilt_weather = scene.scene_weather if scene != null else ""
+	_last_rebuilt_biome = scene.outdoor_biome if scene != null else ""
 	water.clear()
 	falls.clear()
 	var blossoms := PackedVector3Array()
@@ -312,52 +673,63 @@ func _rebuild() -> void:
 	var paths := PackedVector4Array()
 	var lanes := PackedVector4Array()
 	var grid = game.terrain_grid
+	var bldg_boxes: Array[Dictionary] = _collect_building_obstacle_boxes()
+	fauna.set_environment_obstacles(grid, bldg_boxes)
+	var allow_pond_fish: bool = temperate() and scene.scene_weather != SNOW
 	if temperate():
-		for i in mini(1024,scene.spawned_records.size()):
+		for i in mini(1024, scene.spawned_records.size()):
 			var data: Dictionary = scene.spawned_records[i]["data"]
-			var id := String(data.get("id",""))
-			var xyz: Array = data.get("pos",[0.0,0.0,0.0])
-			var pos := Vector3(xyz[0],xyz[1],xyz[2])
+			var id := String(data.get("id", ""))
+			var xyz: Array = data.get("pos", [0.0, 0.0, 0.0])
+			var pos := Vector3(xyz[0], xyz[1], xyz[2])
 			if id.begins_with("tree_"):
 				var sz: Vector3 = game.catalog.get_block_size_vec(id)
-				perches.append(pos+Vector3.UP*sz.y)
-				trees.append(Vector4(pos.x,pos.z,sz.y*0.94,sz.x*0.51))
-			elif id in ["env_bush_hydrangea","env_wildflower_patch","prop_flowerpots"]:
-				blossoms.append(pos+Vector3.UP*game.catalog.get_block_size_vec(id).y)
+				var perch_pt := pos + Vector3.UP * sz.y
+				if fauna.has_perch_clearance(perch_pt, 0.90):
+					perches.append(perch_pt)
+				trees.append(Vector4(pos.x, pos.z, sz.y * 0.94, sz.x * 0.51))
+			elif id in ["env_bush_hydrangea", "env_wildflower_patch", "prop_flowerpots"]:
+				blossoms.append(pos + Vector3.UP * game.catalog.get_block_size_vec(id).y)
 			elif id == "env_waterside_reeds":
 				bank.append(pos)
 		if grid.is_active:
 			for z in grid.rows:
 				for x in grid.cols:
-					if not grid.is_water(x,z): continue
-					var here: Vector3 = grid.cell_center_world(x,z)
+					if not grid.is_water(x, z):
+						continue
+					var here: Vector3 = grid.cell_center_world(x, z)
 					water.append(here)
-					for step in [Vector2i.RIGHT,Vector2i.DOWN]:
-						var n: Vector2i = Vector2i(x,z)+step
-						if n.x>=grid.cols or n.y>=grid.rows or not grid.is_water(n.x,n.y): continue
-						var other: Vector3 = grid.cell_center_world(n.x,n.y)
-						if is_equal_approx(here.y,other.y):
-							paths.append(Vector4(here.x,here.z,other.x,other.z))
+					for step in [Vector2i.RIGHT, Vector2i.DOWN]:
+						var n: Vector2i = Vector2i(x, z) + step
+						if n.x >= grid.cols or n.y >= grid.rows or not grid.is_water(n.x, n.y):
+							continue
+						var other: Vector3 = grid.cell_center_world(n.x, n.y)
+						if is_equal_approx(here.y, other.y):
+							if allow_pond_fish:
+								paths.append(Vector4(here.x, here.z, other.x, other.z))
 						else:
-							falls.append((here+other)*0.5)
-	# Prefer separated lanes near the camera centre, never crossing weirs.
-	var candidates := Array(paths)
-	candidates.sort_custom(func(a,b): return Vector2(a.x,a.y).length_squared()<Vector2(b.x,b.y).length_squared())
-	for path in candidates:
-		var free := true
-		for other in lanes:
-			if Vector2(path.x+path.z,path.y+path.w).distance_to(Vector2(other.x+other.z,other.y+other.w)) < 7.0:
-				free = false
-		if free: lanes.append(path)
-		if lanes.size()==4: break
+							falls.append((here + other) * 0.5)
+	# Prefer separated lanes near the camera centre, never crossing weirs. Hide pond fish in soft_snow winter freeze.
+	if allow_pond_fish:
+		var candidates := Array(paths)
+		candidates.sort_custom(func(a, b): return Vector2(a.x, a.y).length_squared() < Vector2(b.x, b.y).length_squared())
+		for path in candidates:
+			var free := true
+			for other in lanes:
+				if Vector2(path.x + path.z, path.y + path.w).distance_to(Vector2(other.x + other.z, other.y + other.w)) < 7.0:
+					free = false
+			if free:
+				lanes.append(path)
+			if lanes.size() == 4:
+				break
 	if grid.mat_water != null:
-		grid.mat_water.set_shader_parameter("lane_count",lanes.size())
-		grid.mat_water.set_shader_parameter("crown_count",mini(trees.size(),8))
+		grid.mat_water.set_shader_parameter("lane_count", lanes.size())
+		grid.mat_water.set_shader_parameter("crown_count", mini(trees.size(), 8))
 		lanes.resize(4)
 		trees.resize(8)
-		grid.mat_water.set_shader_parameter("fish_lanes",lanes)
-		grid.mat_water.set_shader_parameter("crowns",trees)
-	fauna.populate(blossoms,perches,bank,water)
+		grid.mat_water.set_shader_parameter("fish_lanes", lanes)
+		grid.mat_water.set_shader_parameter("crowns", trees)
+	fauna.populate(blossoms, perches, bank, water)
 
 
 func get_status_snapshot() -> Dictionary:
@@ -387,7 +759,7 @@ func get_status_snapshot() -> Dictionary:
 		"automatic": automatic,
 		"preview": preview,
 		"base_weather": base_weather,
-		"active_weather": scene.scene_weather if scene != null else CLEAR,
+		"active_weather": scene.scene_weather if scene != null else "",
 		"phase": snappedf(phase, 0.001),
 		"rain": snappedf(rain, 0.001),
 		"wet": snappedf(wet, 0.001),
@@ -413,29 +785,37 @@ func get_status_snapshot() -> Dictionary:
 
 
 func apply_rpc_mode(params: Dictionary) -> Dictionary:
+	if params.has("phase"):
+		var raw_ph: Variant = params["phase"]
+		if not (raw_ph is float or raw_ph is int) or not is_finite(float(raw_ph)):
+			return {"ok": false, "reason": "non_finite_number"}
 	if params.has("ambience_muted"):
 		muted = bool(params["ambience_muted"])
 	if params.has("preview_shower") and bool(params["preview_shower"]):
-		if temperate() and scene.scene_weather != "soft_snow":
+		if temperate() and scene.scene_weather != SNOW:
 			if scene.scene_weather != RAIN:
 				base_weather = scene.scene_weather
 			elif base_weather not in [CLEAR, AUTUMN]:
 				base_weather = AUTUMN if scene.outdoor_biome == "autumn_ochre" else CLEAR
 			automatic = true
+			_manual_smooth_active = false
+			_auto_blend_t = 1.0
 			preview = true
 			phase = 0.59 if scene.scene_weather == RAIN else 0.34
 			game._sync_weather_and_lighting()
 	elif params.has("automatic"):
 		var want_auto := bool(params["automatic"])
 		if not want_auto:
-			pin_weather()
+			pin_weather(true)
 			game._sync_weather_and_lighting()
-		elif temperate() and scene.scene_weather != "soft_snow":
+		elif temperate() and scene.scene_weather != SNOW:
 			if scene.scene_weather != RAIN:
 				base_weather = scene.scene_weather
 			elif base_weather not in [CLEAR, AUTUMN]:
 				base_weather = AUTUMN if scene.outdoor_biome == "autumn_ochre" else CLEAR
 			automatic = true
+			_manual_smooth_active = false
+			_auto_blend_t = 1.0
 			preview = false
 			if params.has("phase"):
 				phase = fposmod(float(params["phase"]), 1.0)

@@ -1702,11 +1702,14 @@ static func collider_layout(block_id: String, b_meta: Dictionary, portal_to: Str
 	var center: Vector3 = (min_v + max_v) * 0.5
 
 	var layer_bits: int = 1
+	var is_wall_mount: bool = (String(b_meta.get("mount", "ground")) == "wall")
 	if bool(b_meta.get("is_wall_host", false)):
 		layer_bits = 1 | 2
+	elif is_wall_mount and bool(b_meta.get("is_surface_host", false)):
+		layer_bits = 4 | 8
 	elif bool(b_meta.get("is_surface_host", false)):
 		layer_bits = 1 | 4
-	elif bool(b_meta.get("is_flat_floor", false)) or String(b_meta.get("mount", "ground")) == "wall" or block_id in ["env_wildflower_patch", "env_tall_grass_tuft"]:
+	elif bool(b_meta.get("is_flat_floor", false)) or is_wall_mount or block_id in ["env_wildflower_patch", "env_tall_grass_tuft"]:
 		layer_bits = 8
 
 	if not portal_to.is_empty():
@@ -1740,7 +1743,10 @@ static func collider_layout(block_id: String, b_meta: Dictionary, portal_to: Str
 		var degrees: Vector3 = raw.get("rot_deg", Vector3.ZERO)
 		var xf := Transform3D(Basis.from_euler(degrees * (PI / 180.0)), offset)
 		boxes.append({"size": size.max(Vector3.ONE * 0.06), "transform": xf})
-		layers |= int(raw.get("layers", 1))
+		var box_l: int = int(raw.get("layers", layer_bits))
+		if is_wall_mount:
+			box_l = (box_l & ~1) | 8
+		layers |= box_l
 	return {"boxes": boxes, "layers": layers, "mode": "compound" if compound else "aabb_box"}
 
 
@@ -2201,8 +2207,24 @@ func apply_ugc_state_to_uid(
 			if slot < 0 or slot >= candidate.sockets.size() or candidate.sockets[slot].get("type") != "seat":
 				return {"ok": false, "reason": "seat_in_use", "msg": "请先让 " + actor.char_id + " 从长椅上起身"}
 		for child in children:
-			if _bound_plane(candidate, child.data.surface_binding).is_empty():
-				return {"ok": false, "reason": "surface_in_use", "msg": "请先移走层板上的物品 " + str(child.data.inst_uid)}
+			var c_link: Dictionary = child.data.surface_binding
+			var cand_pl: Dictionary = _bound_plane(candidate, c_link)
+			if cand_pl.is_empty():
+				return {"ok": false, "reason": "surface_in_use", "msg": "请先移走层板上的物品"}
+			var prev_pl: Dictionary = _bound_plane(rec, c_link)
+			var c_aabb: Dictionary = child.get("aabb", {})
+			var c_sz: Array = c_aabb.get("size", [0.0, 0.0, 0.0])
+			var req_mx: float = clampf(float(c_sz[0]) * 0.42, 0.0, 0.16)
+			var req_mz: float = clampf(float(c_sz[2]) * 0.42, 0.0, 0.16)
+			var cx: float = float(c_link.get("local_x", 0.0))
+			var cz: float = float(c_link.get("local_z", 0.0))
+			if not prev_pl.is_empty():
+				req_mx = minf(req_mx, minf(cx - float(prev_pl.min_x), float(prev_pl.max_x) - cx))
+				req_mz = minf(req_mz, minf(cz - float(prev_pl.min_z), float(prev_pl.max_z) - cz))
+			req_mx = maxf(req_mx, 0.0)
+			req_mz = maxf(req_mz, 0.0)
+			if cx - req_mx < float(cand_pl.min_x) - 0.001 or cx + req_mx > float(cand_pl.max_x) + 0.001 or cz - req_mz < float(cand_pl.min_z) - 0.001 or cz + req_mz > float(cand_pl.max_z) + 0.001:
+				return {"ok": false, "reason": "surface_in_use", "msg": "请先移走层板上的物品"}
 	remove_block_node_bundle(inst, false, not sitters.is_empty())
 	var rebuilt: Node3D = spawn_block_from_entry(next_data, play_fx and children.is_empty() and sitters.is_empty())
 	if capability_bus != null:
@@ -2355,7 +2377,7 @@ func get_record_local_surface_planes(rec: Dictionary) -> Array[Dictionary]:
 	var d: Dictionary = rec.get("data", {})
 	var bid: String = String(d.get("id", ""))
 	var b_meta: Dictionary = catalog.get_block(bid) if catalog != null else {}
-	if bool(b_meta.get("is_surface_host", false)):
+	if bool(b_meta.get("is_surface_host", false)) and not b_meta.has("declarative_surface_planes"):
 		var aabb_d: Dictionary = rec.get("aabb", b_meta.get("aabb", {}))
 		var mn: Array = aabb_d.get("min", [-0.45, 0.0, -0.35])
 		var mx: Array = aabb_d.get("max", [0.45, 0.85, 0.35])

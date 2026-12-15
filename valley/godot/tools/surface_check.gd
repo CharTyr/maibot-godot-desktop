@@ -107,6 +107,30 @@ func run():
 	var conflict = rpc("asset.transform",{"inst_uid":other.inst_uid,"pos":rec(loose).data.pos})
 	check(conflict.get("reason")=="surface_occupied","move into occupied spot")
 	check(not rpc("asset.place_on_surface",{"host_uid":nofx,"block_id":tea,"local_x":"bad"}).ok,"invalid coordinate")
+	# Regression (Ablation F1/F2/F3): wall surface-host layer_bits (4|8, no floor obstacle 1) & child-footprint overhang shrink guard
+	var wall_lay := ValleySceneLoader.collider_layout("test_wall_shelf", {"mount": "wall", "is_surface_host": true, "aabb": {"min": [-0.7, 0.0, 0.0], "max": [0.7, 0.8, 0.35]}})
+	check(int(wall_lay.get("layers", 0)) == (4 | 8), "wall surface host uses pickable+wall layers without floor obstacle 1")
+	var shelf_bp := {
+		"id": "ugc_test_wall_shelf_f1",
+		"name": "测试壁挂层板",
+		"category": "wall_mount",
+		"archetype": "ugc_primitive_assembly",
+		"mount": "wall",
+		"is_surface_host": true,
+		"param_schema": [{"name": "width_m", "type": "float", "min": 1.0, "max": 2.0, "step": 0.2, "default": 2.0}],
+		"primitives": [{"id": "board", "shape": "box", "pos": [0.0, 0.16, 0.16], "size": ["$width_m", 0.06, 0.30], "ramp": "wood_oak"}],
+		"surface_planes": [{"id": "tier_0", "y": 0.19, "min_x": "-$width_m * 0.5 + 0.09", "max_x": "$width_m * 0.5 - 0.09", "min_z": 0.04, "max_z": 0.28}]
+	}
+	loader.catalog.register_ugc_blueprint(shelf_bp, false)
+	check(loader.catalog.get_block("ugc_test_wall_shelf_f1").get("rotatable", true) == false, "wall blueprint defaults rotatable=false")
+	var ws_uid: String = rpc("asset.spawn", {"id": "ugc_test_wall_shelf_f1", "pos": [-2.0, 1.35, -2.8], "ugc_params": {"width_m": 2.0}}).inst_uid
+	var edge_cup: Dictionary = rpc("asset.place_on_surface", {"host_uid": ws_uid, "block_id": tea, "plane_index": 0, "local_x": 0.79})
+	check(bool(edge_cup.get("ok", false)), "edge tea placed at x=0.79 on 2.0m shelf")
+	var overhang_shrink: Dictionary = loader.apply_ugc_state_to_uid(ws_uid, -1, {"width_m": 1.8}, false)
+	check(not bool(overhang_shrink.get("ok", true)) and String(overhang_shrink.get("reason", "")) == "surface_in_use", "child footprint overhang blocks 2.0m->1.8m shrink")
+	rpc("asset.remove", {"inst_uid": edge_cup.inst_uid})
+	var clean_shrink: Dictionary = loader.apply_ugc_state_to_uid(ws_uid, -1, {"width_m": 1.0}, false)
+	check(bool(clean_shrink.get("ok", false)) and float(rec(ws_uid).surface_planes[0].max_x) < 0.45, "declarative surface_planes recompute after shrink")
 	print("SURFACE checks ",checks," failures ",fails)
 	g.queue_free()
 	await process_frame

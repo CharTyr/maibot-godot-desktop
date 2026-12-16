@@ -4,7 +4,10 @@ extends RefCounted
 ##   - residents_on_island: Array[String]（岛上常住居民列表，邀请第 2..N 位居民绝不覆盖或删除既有居民）
 ##   - follow_resident_id: String（默认主角 / 镜头跟随目标）
 ##   - 房间归属与门锁权限（private / household / public），进门权限与屋内物品使用权限严格分离
+##   - 邀请/移除居民支持通过 world_session.commit_gameplay_op 事务回调原子落盘，
+##     移除成员时同步清理座位占用、归还借出物、迁转归属物品并结算钱包余额。
 
+const ItemPolicyScript = preload("res://scripts/valley_item_policy.gd")
 const VALID_ROOM_SCOPES: PackedStringArray = ["private", "household", "public"]
 
 var residents_on_island: Array[String] = []
@@ -65,7 +68,10 @@ func invite_resident(
 	target_scene: String = "res://starter_world/01_starter_island.json",
 	day_serial: int = 1,
 	invited_by: String = "player",
-	world_session = null
+	world_session = null,
+	scene_loader = null,
+	solar_hour: float = 10.5,
+	economy = null
 ) -> Dictionary:
 	var clean_id: String = cid.strip_edges()
 	if clean_id.is_empty():
@@ -81,56 +87,226 @@ func invite_resident(
 	if clean_scene.is_empty():
 		clean_scene = "res://starter_world/01_starter_island.json"
 
-	# 仅追加新居民，绝不删除、覆盖或替换第 1 位或任何已有居民！
-	residents_on_island.append(clean_id)
-	if follow_resident_id.is_empty():
-		follow_resident_id = clean_id
-
-	var home_rec: Dictionary = {
-		"char_id": clean_id,
-		"home_scene": clean_scene,
-		"current_scene": clean_scene,
-		"joined_day": day_serial,
-		"invited_by": invited_by.strip_edges(),
-	}
-	resident_homes[clean_id] = home_rec
-
-	# 若传入 world_session，只追加新居民记录，严禁改动已有居民位置
-	if world_session != null:
-		if not world_session.residents.has(clean_id):
+	var do_invite := func() -> Dictionary:
+		# 仅追加新居民，绝不删除、覆盖或替换第 1 位或任何已有居民！
+		residents_on_island.append(clean_id)
+		if follow_resident_id.is_empty():
+			follow_resident_id = clean_id
+		resident_homes[clean_id] = {
+			"char_id": clean_id,
+			"home_scene": clean_scene,
+			"current_scene": clean_scene,
+			"joined_day": day_serial,
+			"invited_by": invited_by.strip_edges(),
+		}
+		if world_session != null and not world_session.residents.has(clean_id):
 			world_session.residents[clean_id] = {
 				"scene_path": clean_scene,
 				"transferred": true,
 			}
+		if economy != null:
+			economy.ensure_wallet(clean_id)
+		return {
+			"ok": true,
+			"char_id": clean_id,
+			"target_scene": clean_scene,
+			"resident_count": residents_on_island.size(),
+			"follow_resident_id": follow_resident_id,
+			"residents_on_island": residents_on_island.duplicate(),
+		}
 
-	return {
-		"ok": true,
-		"char_id": clean_id,
-		"target_scene": clean_scene,
-		"resident_count": residents_on_island.size(),
-		"follow_resident_id": follow_resident_id,
-		"residents_on_island": residents_on_island.duplicate(),
-	}
+	if world_session != null and world_session.has_method("commit_gameplay_op"):
+		var hh_snap: Dictionary = export_state()
+		var econ_snap: Dictionary = economy.export_state() if economy != null else {}
+		var tx_res: Dictionary = world_session.commit_gameplay_op(scene_loader, solar_hour, do_invite)
+		if not bool(tx_res.get("ok", false)):
+			import_state(hh_snap)
+			if economy != null:
+				economy.import_state(econ_snap)
+		return tx_res
+
+	return do_invite.call()
 
 
-func remove_resident(cid: String, allow_empty: bool = false) -> Dictionary:
+func _settle_departing_resident_items(
+	cid: String,
+	settle_target: String,
+	item_ledger
+) -> Dictionary:
+	var moved_ids: Array[String] = []
+	var returned_loans: Array[String] = []
+	if item_ledger == null:
+		return {"ok": true, "moved_ids": moved_ids, "returned_loans": returned_loans}
+
+	var cid_l: String = cid.strip_edges().to_lower()
+	# 1. 先归还所有借入物（含嵌套容器内借入物）给原主人
+	var policy = ItemPolicyScript.new()
+	var recall_res: Dictionary = policy.recall_all_cross_island_loans(item_ledger, cid)
+	if recall_res.get("returned_item_ids", null) is Array:
+		for rid_v in (recall_res["returned_item_ids"] as Array):
+			returned_loans.append(String(rid_v))
+
+	# 2. 把该居民持有容器内的子物品逐层取出到个人储物，便于干净迁转
+	var safety_rounds: int = 0
+	while safety_rounds < 8:
+		safety_rounds += 1
+		var extracted_any: bool = false
+		var all_items: Array[Dictionary] = item_ledger.list_items({})
+		for it in all_items:
+			var iid: String = String(it.get("item_id", ""))
+			var loc: Dictionary = it.get("location", {}) if it.get("location", null) is Dictionary else {}
+			if String(loc.get("kind", "")) != "container":
+				continue
+			if String(item_ledger.get_root_holder_id(iid)).strip_edges().to_lower() != cid_l:
+				continue
+			if not item_ledger.get_container_children(iid).is_empty():
+				continue
+			var tk: Dictionary = item_ledger.take_from_container(iid, {"kind": "storage", "owner_id": cid}, cid)
+			if bool(tk.get("ok", false)):
+				extracted_any = true
+		if not extracted_any:
+			break
+
+	# 3. 迁转该居民剩余归属/持有物品（背包、手持、个人储物）至 settle_target 的 storage（走 consume_item + create_item，绝不直写 items！）
+	var remaining: Array[Dictionary] = item_ledger.list_items({})
+	for it2 in remaining:
+		var iid2: String = String(it2.get("item_id", ""))
+		var loc2: Dictionary = it2.get("location", {}) if it2.get("location", null) is Dictionary else {}
+		var lkind: String = String(loc2.get("kind", ""))
+		if lkind == "listed":
+			continue
+		var is_possessed_by_cid: bool = String(item_ledger.get_root_holder_id(iid2)).strip_edges().to_lower() == cid_l
+		var is_owned_by_cid: bool = String(it2.get("owner_id", "")).strip_edges().to_lower() == cid_l
+		if not is_possessed_by_cid and not (is_owned_by_cid and lkind == "storage"):
+			continue
+		if not item_ledger.get_container_children(iid2).is_empty() or not item_ledger.get_surface_carried_items(iid2).is_empty():
+			continue
+
+		var cons: Dictionary = item_ledger.consume_item(iid2, cid)
+		if not bool(cons.get("ok", false)):
+			cons = item_ledger.consume_item(iid2, "")
+		if not bool(cons.get("ok", false)):
+			return {"ok": false, "reason": String(cons.get("reason", "settle_consume_failed")), "item_id": iid2}
+
+		var migrated: Dictionary = (cons["item"] as Dictionary).duplicate(true)
+		migrated["owner_id"] = settle_target
+		migrated["location"] = {"kind": "storage", "owner_id": settle_target}
+		var prov: Array = (migrated.get("provenance", []) as Array).duplicate(true) if migrated.get("provenance", null) is Array else []
+		prov.append({
+			"action": "move_out_transfer",
+			"from_id": cid,
+			"to_id": settle_target,
+			"timestamp_unix": int(Time.get_unix_time_from_system()),
+		})
+		migrated["provenance"] = prov
+		var cr: Dictionary = item_ledger.create_item(migrated)
+		if not bool(cr.get("ok", false)):
+			# 恢复原物并返回失败触发事务回滚
+			item_ledger.create_item(cons["item"] as Dictionary)
+			return {"ok": false, "reason": String(cr.get("reason", "settle_create_failed")), "item_id": iid2}
+		moved_ids.append(iid2)
+
+	return {"ok": true, "moved_ids": moved_ids, "returned_loans": returned_loans}
+
+
+func remove_resident(
+	cid: String,
+	allow_empty: bool = false,
+	world_session = null,
+	scene_loader = null,
+	solar_hour: float = 10.5,
+	item_ledger = null,
+	economy = null,
+	shared_activity = null,
+	transfer_to_id: String = "player"
+) -> Dictionary:
 	var clean_id: String = cid.strip_edges()
 	if not has_resident(clean_id):
 		return {"ok": false, "reason": "resident_not_on_island"}
 	if residents_on_island.size() <= 1 and not allow_empty:
 		return {"ok": false, "reason": "cannot_remove_last_resident"}
-	for i in range(residents_on_island.size() - 1, -1, -1):
-		if residents_on_island[i].to_lower() == clean_id.to_lower():
-			residents_on_island.remove_at(i)
-	resident_homes.erase(clean_id)
-	if follow_resident_id.to_lower() == clean_id.to_lower():
-		follow_resident_id = residents_on_island[0] if not residents_on_island.is_empty() else ""
-	return {
-		"ok": true,
-		"removed": clean_id,
-		"follow_resident_id": follow_resident_id,
-		"residents_on_island": residents_on_island.duplicate(),
-	}
+
+	var do_remove := func() -> Dictionary:
+		for i in range(residents_on_island.size() - 1, -1, -1):
+			if residents_on_island[i].to_lower() == clean_id.to_lower():
+				residents_on_island.remove_at(i)
+		resident_homes.erase(clean_id)
+		if follow_resident_id.to_lower() == clean_id.to_lower():
+			follow_resident_id = residents_on_island[0] if not residents_on_island.is_empty() else ""
+
+		var settle_target: String = transfer_to_id.strip_edges()
+		if settle_target.is_empty() or settle_target.to_lower() == clean_id.to_lower():
+			settle_target = follow_resident_id if not follow_resident_id.is_empty() else "player"
+
+		# 1. 清理共享活动座位与场景居民/座椅占用
+		var left_activities: Array[String] = []
+		if shared_activity != null and shared_activity.has_method("leave_all_for_actor"):
+			left_activities = shared_activity.leave_all_for_actor(clean_id)
+		if world_session != null and world_session.has_method("remove_resident_everywhere"):
+			world_session.remove_resident_everywhere(clean_id)
+
+		# 2. 清理房间所有权，避免私人房间失去全部主人变成永久死锁
+		for rk in rooms.keys():
+			var rm: Dictionary = rooms[rk]
+			var owners: Array = rm.get("owner_ids", []) if rm.get("owner_ids", null) is Array else []
+			for oi in range(owners.size() - 1, -1, -1):
+				if String(owners[oi]).strip_edges().to_lower() == clean_id.to_lower():
+					owners.remove_at(oi)
+			var vis: Array = rm.get("allowed_visitors", []) if rm.get("allowed_visitors", null) is Array else []
+			for vi in range(vis.size() - 1, -1, -1):
+				if String(vis[vi]).strip_edges().to_lower() == clean_id.to_lower():
+					vis.remove_at(vi)
+			rm["allowed_visitors"] = vis
+			if String(rm.get("owner_scope", "household")) == "private" and owners.is_empty():
+				if not follow_resident_id.is_empty():
+					owners.append(follow_resident_id)
+				else:
+					rm["owner_scope"] = "household"
+					rm["locked"] = false
+			rm["owner_ids"] = owners
+
+		# 3. 归还借入物并迁转归属物品（优先使用传入 item_ledger，回退 world_session.item_ledger）
+		var eff_ledger = item_ledger if item_ledger != null else (world_session.item_ledger if world_session != null else null)
+		var item_settle: Dictionary = _settle_departing_resident_items(clean_id, settle_target, eff_ledger)
+		if not bool(item_settle.get("ok", false)):
+			return item_settle
+
+		# 4. 结算钱包余额
+		var settled_coins: int = 0
+		if economy != null and economy.has_wallet(clean_id):
+			var bal: int = int(economy.get_balance(clean_id))
+			if bal > 0:
+				var tr_c: Dictionary = economy.transfer_coins(clean_id, settle_target, bal, "resident_move_out_settlement")
+				if not bool(tr_c.get("ok", false)):
+					return {"ok": false, "reason": String(tr_c.get("reason", "wallet_settlement_failed"))}
+				settled_coins = bal
+
+		return {
+			"ok": true,
+			"removed": clean_id,
+			"follow_resident_id": follow_resident_id,
+			"residents_on_island": residents_on_island.duplicate(),
+			"left_activities": left_activities,
+			"moved_item_ids": item_settle.get("moved_ids", []),
+			"returned_loan_ids": item_settle.get("returned_loans", []),
+			"settled_coins": settled_coins,
+			"settled_to": settle_target,
+		}
+
+	if world_session != null and world_session.has_method("commit_gameplay_op"):
+		var hh_snap: Dictionary = export_state()
+		var econ_snap: Dictionary = economy.export_state() if economy != null else {}
+		var sa_snap: Dictionary = shared_activity.export_state() if shared_activity != null else {}
+		var tx_res: Dictionary = world_session.commit_gameplay_op(scene_loader, solar_hour, do_remove)
+		if not bool(tx_res.get("ok", false)):
+			import_state(hh_snap)
+			if economy != null:
+				economy.import_state(econ_snap)
+			if shared_activity != null:
+				shared_activity.import_state(sa_snap)
+		return tx_res
+
+	return do_remove.call()
 
 
 func set_follow_resident(cid: String) -> Dictionary:
@@ -263,7 +439,6 @@ func can_enter_room(room_id: String, actor_id: String) -> Dictionary:
 	if clean_actor.to_lower() == "player":
 		return {"ok": true, "reason": "player_allowed"}
 
-	# 住宅和房间默认自由进出，仅在主人上锁时限制进入
 	if not bool(r.get("locked", false)):
 		return {"ok": true, "reason": "unlocked"}
 
@@ -288,7 +463,6 @@ func can_use_room_item(
 	is_consumptive_or_take: bool = true,
 	owner_online: bool = true
 ) -> Dictionary:
-	# 进门权限与屋内物品使用权限分别判断（基础玩法 §7 & §13）
 	var entry_chk: Dictionary = can_enter_room(room_id, actor_id)
 	if not bool(entry_chk.get("ok", false)):
 		return {"ok": false, "reason": String(entry_chk.get("reason", "room_locked"))}
@@ -304,9 +478,10 @@ func can_use_room_item(
 			return {"ok": true, "reason": "household_shared"}
 		return {"ok": false, "reason": "household_member_required"}
 
-	# private 物品
 	var clean_owner: String = item_owner_id.strip_edges().to_lower()
-	if clean_owner.is_empty() or clean_owner == clean_actor:
+	if clean_owner.is_empty():
+		return {"ok": false, "reason": "unowned_item"}
+	if clean_owner == clean_actor:
 		return {"ok": true, "reason": "owner"}
 	if not is_consumptive_or_take:
 		return {"ok": true, "reason": "casual_non_consumptive_use"}

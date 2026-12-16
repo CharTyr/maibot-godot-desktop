@@ -5,7 +5,8 @@ extends RefCounted
 ##   - 居民自主垂钓与玩家随时接管（take_over_cast 略微提高稀有/变异鱼概率），
 ##     离开窗口或释放控制后居民无缝接回同一 cast_id！
 ##   - 0.9s + 0.3s 咬钩宽限窗；错过或过早提竿仅跑鱼并回到 waiting，不丢失已钓鱼获。
-##   - 鱼篓容量上限校验，装满后自然收竿结束。
+##   - 真实鱼篓容器集成（统一容量 CREEL_CAPACITY = 8，经 item_ledger.get_container_children 实查），
+##     所有物品写入严格走 create_item / put_in_container / update_item_state / consume_item，满包/满篓干净失败零丢鱼。
 ##   - 野鱼与放养鱼严格隔离：放养鱼绝不会被鱼竿钓起，仅可主动捞回，并支持地形改造迁移/收回与撤销无损恢复。
 
 const FishGeneratorScript = preload("res://scripts/valley_fish_generator.gd")
@@ -16,7 +17,8 @@ const TOTAL_BITE_WINDOW_SEC: float = BITE_WINDOW_SEC + BITE_GRACE_SEC
 const CAST_ANIM_SEC: float = 0.6
 const ESCAPE_RECOVER_SEC: float = 0.5
 const LANDED_HOLD_SEC: float = 0.6
-const DEFAULT_CREEL_CAPACITY: int = 8
+const CREEL_CAPACITY: int = 8
+const DEFAULT_CREEL_CAPACITY: int = CREEL_CAPACITY
 const DEFAULT_PLAYER_IDLE_HANDOFF_SEC: float = 10.0
 
 var generator = null
@@ -108,21 +110,79 @@ func get_active_cast_for(actor_id: String) -> Dictionary:
 	return get_cast(String(actor_active_cast[key]))
 
 
+func _inspect_creel_in_ledger(creel_id: String, actor_id: String, item_ledger) -> Dictionary:
+	if item_ledger == null:
+		return {"ok": false, "reason": "no_item_ledger"}
+	var cid: String = creel_id.strip_edges()
+	if cid.is_empty():
+		return {"ok": false, "reason": "missing_creel_id"}
+	var creel_it: Dictionary = item_ledger.get_item(cid)
+	if creel_it.is_empty():
+		return {"ok": false, "reason": "creel_not_found"}
+
+	var st: Dictionary = creel_it.get("state", {}) if creel_it.get("state", null) is Dictionary else {}
+	var k: String = String(creel_it.get("kind", "")).strip_edges().to_lower()
+	var is_cont: bool = bool(creel_it.get("is_container", false)) or bool(st.get("is_container", false)) or (k in ["container", "creel", "basket"])
+	if not is_cont:
+		return {"ok": false, "reason": "invalid_creel_container"}
+
+	var loc: Dictionary = creel_it.get("location", {}) if creel_it.get("location", null) is Dictionary else {}
+	if String(loc.get("kind", "")) == "listed":
+		return {"ok": false, "reason": "creel_listed"}
+
+	var actor_l: String = actor_id.strip_edges().to_lower()
+	if not actor_l.is_empty():
+		var root_h: String = String(item_ledger.get_root_holder_id(cid)).strip_edges().to_lower()
+		if not root_h.is_empty() and root_h != actor_l:
+			return {"ok": false, "reason": "creel_not_possessed"}
+		if root_h.is_empty():
+			var owner_l: String = String(creel_it.get("owner_id", "")).strip_edges().to_lower()
+			var scope: String = String(creel_it.get("owner_scope", "private")).strip_edges().to_lower()
+			if scope == "private" and not owner_l.is_empty() and owner_l != actor_l:
+				return {"ok": false, "reason": "creel_not_accessible"}
+
+	var raw_cap: int = int(creel_it.get("container_capacity", st.get("container_capacity", CREEL_CAPACITY)))
+	var cap: int = mini(CREEL_CAPACITY, maxi(1, raw_cap))
+	var children: Array[Dictionary] = item_ledger.get_container_children(cid)
+	var cur_count: int = children.size()
+	return {
+		"ok": true,
+		"reason": "",
+		"creel_id": cid,
+		"count": cur_count,
+		"capacity": cap,
+		"free": maxi(0, cap - cur_count),
+	}
+
+
 func _has_storage_room(cast_d: Dictionary, item_ledger) -> Dictionary:
 	var creel_id: String = String(cast_d.get("creel_item_id", "")).strip_edges()
-	var creel_cap: int = int(cast_d.get("creel_capacity", DEFAULT_CREEL_CAPACITY))
-	var creel_cnt: int = int(cast_d.get("creel_count", 0))
-	if not creel_id.is_empty():
-		if creel_cnt >= creel_cap:
-			return {"ok": false, "reason": "creel_full", "target": "creel"}
-		return {"ok": true, "reason": "", "target": "creel"}
+	var actor_id: String = String(cast_d.get("actor_id", "")).strip_edges()
+
 	if item_ledger != null:
-		var free_slot: int = int(item_ledger.find_free_backpack_slot(String(cast_d.get("actor_id", ""))))
+		if not creel_id.is_empty():
+			var cr_info: Dictionary = _inspect_creel_in_ledger(creel_id, actor_id, item_ledger)
+			if not bool(cr_info.get("ok", false)):
+				return {"ok": false, "reason": String(cr_info.get("reason", "creel_not_found")), "target": "creel"}
+			var cnt: int = int(cr_info["count"])
+			var cap: int = int(cr_info["capacity"])
+			if cnt >= cap:
+				return {"ok": false, "reason": "creel_full", "target": "creel", "count": cnt, "capacity": cap}
+			return {"ok": true, "reason": "", "target": "creel", "count": cnt, "capacity": cap}
+		var free_slot: int = int(item_ledger.find_free_backpack_slot(actor_id))
 		if free_slot < 0:
 			return {"ok": false, "reason": "backpack_full", "target": "backpack"}
 		return {"ok": true, "reason": "", "target": "backpack", "slot_idx": free_slot}
+
+	# 无账本独立模拟回退（仍统一上限 CREEL_CAPACITY = 8）
+	var creel_cap: int = mini(CREEL_CAPACITY, maxi(1, int(cast_d.get("creel_capacity", CREEL_CAPACITY))))
+	var creel_cnt: int = maxi(0, int(cast_d.get("creel_count", 0)))
+	if not creel_id.is_empty():
+		if creel_cnt >= creel_cap:
+			return {"ok": false, "reason": "creel_full", "target": "creel", "count": creel_cnt, "capacity": creel_cap}
+		return {"ok": true, "reason": "", "target": "creel", "count": creel_cnt, "capacity": creel_cap}
 	if creel_cap > 0 and creel_cnt >= creel_cap:
-		return {"ok": false, "reason": "creel_full", "target": "creel"}
+		return {"ok": false, "reason": "creel_full", "target": "creel", "count": creel_cnt, "capacity": creel_cap}
 	return {"ok": true, "reason": "", "target": "backpack"}
 
 
@@ -146,7 +206,7 @@ func start_cast(params: Dictionary, terrain_grid = null, item_ledger = null) -> 
 			shore_pos = shore_chk["shore_pos"]
 
 	var creel_item_id: String = String(params.get("creel_item_id", "")).strip_edges()
-	var creel_capacity: int = maxi(1, int(params.get("creel_capacity", DEFAULT_CREEL_CAPACITY)))
+	var creel_capacity: int = mini(CREEL_CAPACITY, maxi(1, int(params.get("creel_capacity", CREEL_CAPACITY))))
 	var creel_count: int = maxi(0, int(params.get("creel_count", 0)))
 	var probe_d: Dictionary = {
 		"actor_id": actor_id,
@@ -157,6 +217,10 @@ func start_cast(params: Dictionary, terrain_grid = null, item_ledger = null) -> 
 	var room_chk: Dictionary = _has_storage_room(probe_d, item_ledger)
 	if not bool(room_chk.get("ok", false)):
 		return {"ok": false, "reason": String(room_chk.get("reason", "creel_full"))}
+	if item_ledger != null and not creel_item_id.is_empty():
+		# 以账本真实容器容量与真实子物品数为唯一真源
+		creel_capacity = int(room_chk.get("capacity", CREEL_CAPACITY))
+		creel_count = int(room_chk.get("count", 0))
 
 	_cast_seq += 1
 	var cast_id: String = String(params.get("cast_id", "cast_%s_%03d" % [actor_key, _cast_seq]))
@@ -246,7 +310,6 @@ func release_control(cast_id: String, _reason: String = "player_released") -> Di
 		return {"ok": false, "reason": "cast_ended"}
 	c["controller"] = "resident"
 	c["player_idle_sec"] = 0.0
-	# 保留精确的 cast_id 与当前 phase，不中断这一竿
 	return {"ok": true, "cast_id": cast_id, "cast": c.duplicate(true)}
 
 
@@ -283,7 +346,6 @@ func _prepare_wild_specimen(c: Dictionary) -> Dictionary:
 	var bait_b: float = 0.25 if bool(c.get("bait_used", false)) else 0.0
 	var sid: String = generator.roll_species_id(ctx, attempt_seed, p_ctrl, bait_b)
 	var spec: Dictionary = generator.generate_fish(sid, attempt_seed + 31, p_ctrl)
-	# 野鱼永远独立生成，绝不占用或钓起 stocked_fish 池中的放养鱼
 	spec["is_wild"] = true
 	return spec
 
@@ -360,6 +422,14 @@ func cancel_cast(cast_id: String, reason: String = "cancelled") -> Dictionary:
 
 
 func _finalize_catch(c: Dictionary, encyclopedia, item_ledger, timestamp_unix: int) -> Dictionary:
+	# 前置空位检查：满篓/满包时绝不写入图鉴或丢弃渔获！
+	var room_chk: Dictionary = _has_storage_room(c, item_ledger)
+	if not bool(room_chk.get("ok", false)):
+		return {
+			"ok": false,
+			"reason": String(room_chk.get("reason", "storage_full")),
+		}
+
 	var spec: Dictionary = c.get("pending_specimen", {}) if c.get("pending_specimen", null) is Dictionary else {}
 	if spec.is_empty():
 		spec = _prepare_wild_specimen(c)
@@ -367,47 +437,75 @@ func _finalize_catch(c: Dictionary, encyclopedia, item_ledger, timestamp_unix: i
 	var sc_path: String = String(c.get("scene_path", ""))
 	var day_serial: int = int(c.get("day_serial", 1))
 	var ts: int = timestamp_unix if timestamp_unix > 0 else int(Time.get_unix_time_from_system())
+	var creel_id: String = String(c.get("creel_item_id", "")).strip_edges()
+	var dest_kind: String = "creel" if not creel_id.is_empty() else "backpack"
 
 	var item_spec: Dictionary = generator.build_fish_item_spec(spec, actor_id, actor_id, sc_path, day_serial, ts, false)
 	var item_id: String = ""
-	if item_ledger != null:
-		item_id = String(item_ledger.allocate_item_id("fish"))
-	else:
-		item_id = "item_fish_%s_%d" % [String(spec.get("species_id", "fish")), int(spec.get("seed", 0))]
-	item_spec["item_id"] = item_id
+	var persisted_item: Dictionary = item_spec
 
-	var enc_res: Dictionary = {}
-	if encyclopedia != null:
-		enc_res = encyclopedia.record_catch(spec, actor_id, sc_path, item_id, ts, item_spec)
-	elif bool(spec.get("is_rare_variant", false)):
-		var st_r: Dictionary = item_spec["state"]
-		st_r["protected"] = true
-		st_r["protection_reasons"] = ["rare_variant"]
-
-	var creel_id: String = String(c.get("creel_item_id", "")).strip_edges()
-	var dest_kind: String = "creel" if not creel_id.is_empty() else "backpack"
 	if item_ledger != null:
 		if not creel_id.is_empty():
-			item_spec["location"] = {
-				"kind": "container",
-				"container_id": creel_id,
-				"holder_id": actor_id,
-			}
+			# 经 create_item（临时落入个人储物暂存）-> put_in_container 严格走容器校验；失败即 consume_item 回滚
+			item_spec["location"] = {"kind": "storage", "owner_id": actor_id}
+			var cr_res: Dictionary = item_ledger.create_item(item_spec)
+			if not bool(cr_res.get("ok", false)):
+				return {"ok": false, "reason": String(cr_res.get("reason", "create_item_failed"))}
+			item_id = String(cr_res["item_id"])
+			var put_res: Dictionary = item_ledger.put_in_container(item_id, creel_id, actor_id)
+			if not bool(put_res.get("ok", false)):
+				item_ledger.consume_item(item_id, actor_id)
+				return {"ok": false, "reason": String(put_res.get("reason", "put_in_creel_failed"))}
+			persisted_item = (put_res.get("item", cr_res["item"]) as Dictionary).duplicate(true)
 		else:
-			var free_s: int = int(item_ledger.find_free_backpack_slot(actor_id))
-			if free_s >= 0:
-				item_spec["location"] = {
-					"kind": "backpack",
-					"holder_id": actor_id,
-					"slot_idx": free_s,
-				}
-		item_ledger.items[item_id] = item_spec.duplicate(true)
+			var free_s: int = int(room_chk.get("slot_idx", item_ledger.find_free_backpack_slot(actor_id)))
+			if free_s < 0:
+				return {"ok": false, "reason": "backpack_full"}
+			item_spec["location"] = {
+				"kind": "backpack",
+				"holder_id": actor_id,
+				"slot_idx": free_s,
+			}
+			var cr_bp: Dictionary = item_ledger.create_item(item_spec)
+			if not bool(cr_bp.get("ok", false)):
+				return {"ok": false, "reason": String(cr_bp.get("reason", "create_item_failed"))}
+			item_id = String(cr_bp["item_id"])
+			persisted_item = (cr_bp["item"] as Dictionary).duplicate(true)
+	else:
+		item_id = "item_fish_%s_%d" % [String(spec.get("species_id", "fish")), int(spec.get("seed", 0))]
+		persisted_item["item_id"] = item_id
 
-	c["creel_count"] = int(c.get("creel_count", 0)) + 1
+	# 仅在物品真正落入账本（或模拟模式）后，才登记图鉴并经 update_item_state 打保护标记
+	var enc_res: Dictionary = {}
+	if encyclopedia != null:
+		enc_res = encyclopedia.record_catch(spec, actor_id, sc_path, item_id, ts, persisted_item, item_ledger)
+		if item_ledger != null:
+			var fresh_it: Dictionary = item_ledger.get_item(item_id)
+			if not fresh_it.is_empty():
+				persisted_item = fresh_it
+	elif bool(spec.get("is_rare_variant", false)):
+		if item_ledger != null:
+			var up_res: Dictionary = item_ledger.update_item_state(item_id, {
+				"protected": true,
+				"protection_reasons": ["rare_variant"],
+			}, actor_id)
+			if bool(up_res.get("ok", false)):
+				persisted_item = (up_res["item"] as Dictionary).duplicate(true)
+		else:
+			var st_r: Dictionary = persisted_item["state"]
+			st_r["protected"] = true
+			st_r["protection_reasons"] = ["rare_variant"]
+
+	if item_ledger != null and not creel_id.is_empty():
+		c["creel_count"] = item_ledger.get_container_children(creel_id).size()
+	else:
+		c["creel_count"] = int(c.get("creel_count", 0)) + 1
+
 	var catch_entry: Dictionary = {
+		"ok": true,
 		"item_id": item_id,
 		"specimen": spec.duplicate(true),
-		"item": item_spec.duplicate(true),
+		"item": persisted_item.duplicate(true),
 		"encyclopedia": enc_res,
 		"destination": dest_kind,
 		"timestamp_unix": ts,
@@ -487,6 +585,16 @@ func tick(dt: float, encyclopedia = null, item_ledger = null, timestamp_unix: in
 			"reeling":
 				if float(c["phase_elapsed"]) >= float(c.get("reel_duration", 0.8)):
 					var catch_entry: Dictionary = _finalize_catch(c, encyclopedia, item_ledger, timestamp_unix)
+					if not bool(catch_entry.get("ok", false)):
+						var fail_r: String = String(catch_entry.get("reason", "storage_full"))
+						c["phase"] = "ended"
+						c["end_reason"] = fail_r
+						c["pending_specimen"] = {}
+						var akey_f: String = String(c["actor_id"]).to_lower()
+						if actor_active_cast.get(akey_f, "") == cast_id:
+							actor_active_cast.erase(akey_f)
+						events.append({"event": "fishing_ended", "cast_id": cast_id, "reason": fail_r, "catch_blocked": true})
+						continue
 					c["phase"] = "landed"
 					c["phase_elapsed"] = 0.0
 					events.append({"event": "landed", "cast_id": cast_id, "actor_id": String(c["actor_id"]), "catch": catch_entry})
@@ -628,7 +736,6 @@ func restore_stocked_snapshot(snapshot: Dictionary) -> Dictionary:
 	var sc_path: String = String(snapshot.get("scene_path", "")).strip_edges()
 	if sc_path.is_empty():
 		return {"ok": false, "reason": "invalid_snapshot"}
-	# 清除当前场景的放养/已收回记录，按快照原样恢复（无重复、无丢失）
 	for k in stocked_fish.keys().duplicate():
 		if String((stocked_fish[k] as Dictionary).get("scene_path", "")) == sc_path:
 			stocked_fish.erase(k)
@@ -697,14 +804,11 @@ func reconcile_stocked_fish_with_terrain(
 			continue
 		var cur_cell: Vector2i = _parse_vec2i(entry.get("water_cell", Vector2i.ZERO))
 		if new_water.has(_vec2i_key(cur_cell)):
-			# 原水格仍是水面：保留原位（水域分割时各留在自己所在一侧！）
 			stayed.append(iid)
 			continue
 
-		# 寻找同一片水体中的最近剩余水格
 		var target_cell: Vector2i = Vector2i(-999999, -999999)
 		if not prev_water.is_empty():
-			# 优先沿着改造前的旧水体连通域做 BFS，避免把鱼跨陆地瞬移到完全无关的远方池塘
 			var visited: Dictionary = {_vec2i_key(cur_cell): true}
 			var queue: Array[Vector2i] = [cur_cell]
 			var q_idx: int = 0
@@ -735,7 +839,6 @@ func reconcile_stocked_fish_with_terrain(
 			entry["water_cell"] = target_cell
 			relocated.append({"item_id": iid, "from": cur_cell, "to": target_cell})
 		else:
-			# 整片水域被填平：收回原主人的储物空间，绝不丢失
 			var rec_copy: Dictionary = entry.duplicate(true)
 			rec_copy["recalled_from_cell"] = cur_cell
 			rec_copy["storage_owner_id"] = String(entry.get("owner_id", ""))
@@ -767,20 +870,34 @@ func export_state() -> Dictionary:
 		var roc: Vector2i = _parse_vec2i(r.get("original_cell", rwc))
 		r["water_cell"] = [rwc.x, rwc.y]
 		r["original_cell"] = [roc.x, roc.y]
+		if r.has("recalled_from_cell"):
+			var rfc: Vector2i = _parse_vec2i(r["recalled_from_cell"])
+			r["recalled_from_cell"] = [rfc.x, rfc.y]
 		ser_recalled[k] = r
+	var ser_casts: Dictionary = {}
+	for cid in casts.keys():
+		var cd: Dictionary = (casts[cid] as Dictionary).duplicate(true)
+		var cwc: Vector2i = _parse_vec2i(cd.get("water_cell", Vector2i.ZERO))
+		var csp: Vector3 = _parse_vec3(cd.get("shore_pos", Vector3.ZERO))
+		cd["water_cell"] = [cwc.x, cwc.y]
+		cd["shore_pos"] = [csp.x, csp.y, csp.z]
+		ser_casts[cid] = cd
 	return {
 		"schema": "mai_valley_fishing_v1",
 		"stocked_fish": ser_stocked,
 		"recalled_stocked_storage": ser_recalled,
+		"casts": ser_casts,
+		"actor_active_cast": actor_active_cast.duplicate(true),
+		"cast_seq": _cast_seq,
 		"fish_seed_seq": _fish_seed_seq,
 	}
 
 
 func import_state(raw: Dictionary) -> void:
-	stocked_fish.clear()
-	recalled_stocked_storage.clear()
+	clear()
 	if raw.is_empty():
 		return
+	_cast_seq = maxi(0, int(raw.get("cast_seq", 0)))
 	_fish_seed_seq = maxi(1000, int(raw.get("fish_seed_seq", 1000)))
 	var raw_s: Variant = raw.get("stocked_fish", {})
 	if raw_s is Dictionary:
@@ -799,4 +916,19 @@ func import_state(raw: Dictionary) -> void:
 				var r: Dictionary = (rv as Dictionary).duplicate(true)
 				r["water_cell"] = _parse_vec2i(r.get("water_cell", Vector2i.ZERO))
 				r["original_cell"] = _parse_vec2i(r.get("original_cell", r["water_cell"]))
+				if r.has("recalled_from_cell"):
+					r["recalled_from_cell"] = _parse_vec2i(r["recalled_from_cell"])
 				recalled_stocked_storage[String(k)] = r
+	var raw_c: Variant = raw.get("casts", {})
+	if raw_c is Dictionary:
+		for cid in (raw_c as Dictionary).keys():
+			var cv: Variant = (raw_c as Dictionary)[cid]
+			if cv is Dictionary:
+				var cd: Dictionary = (cv as Dictionary).duplicate(true)
+				cd["water_cell"] = _parse_vec2i(cd.get("water_cell", Vector2i.ZERO))
+				cd["shore_pos"] = _parse_vec3(cd.get("shore_pos", Vector3.ZERO))
+				casts[String(cid)] = cd
+	var raw_ac: Variant = raw.get("actor_active_cast", {})
+	if raw_ac is Dictionary:
+		for ak in (raw_ac as Dictionary).keys():
+			actor_active_cast[String(ak)] = String((raw_ac as Dictionary)[ak])

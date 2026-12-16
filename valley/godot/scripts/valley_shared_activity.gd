@@ -1,9 +1,10 @@
 extends RefCounted
 ## Mai Valley · 多人共享活动服务（preload 安全，不依赖全局 class_name）
-## 遵循基础玩法 §3 #6 与 §14：
+## 遵循基础玩法 §3 #6、§14 与 G5-4：
 ##   - 开放加入 + 零成本拒绝（open_slots、solo_mode 礼貌谢绝）
+##   - 全局座位占用表（occupied_seats）防止双人（含跨活动）抢占同一座椅
+##   - 共餐分享时严格通过 item_ledger.update_item_state 扣减账本中菜肴的真实 servings_left
 ##   - 精确维护 participants: {cid: [{start_t, end_t}]}，中途加入的同伴只记录自己的参与窗口，绝不继承此前未参与的动作
-##   - 支持共餐（每位用餐者取 1 份餐食并落座于不重复的空座位）、共同阅读、共听音乐、并肩晒太阳
 
 const VALID_KINDS: PackedStringArray = [
 	"shared_meal",
@@ -14,11 +15,13 @@ const VALID_KINDS: PackedStringArray = [
 ]
 
 var activities: Dictionary = {} # activity_id -> activity dict
+var occupied_seats: Dictionary = {} # seat_uid -> {activity_id, actor_id}
 var _act_seq: int = 0
 
 
 func clear() -> void:
 	activities.clear()
+	occupied_seats.clear()
 	_act_seq = 0
 
 
@@ -26,6 +29,18 @@ func get_activity(activity_id: String) -> Dictionary:
 	if activities.has(activity_id):
 		return (activities[activity_id] as Dictionary).duplicate(true)
 	return {}
+
+
+func is_seat_occupied(seat_uid: String) -> bool:
+	var suid: String = seat_uid.strip_edges()
+	return not suid.is_empty() and occupied_seats.has(suid)
+
+
+func get_seat_occupant(seat_uid: String) -> String:
+	var suid: String = seat_uid.strip_edges()
+	if not occupied_seats.has(suid):
+		return ""
+	return String((occupied_seats[suid] as Dictionary).get("actor_id", ""))
 
 
 func list_active_activities(scene_path: String = "") -> Array[Dictionary]:
@@ -42,22 +57,85 @@ func list_active_activities(scene_path: String = "") -> Array[Dictionary]:
 	return out
 
 
-func _find_free_seat(act: Dictionary) -> String:
-	var seats: Array = act.get("available_seats", []) if act.get("available_seats", null) is Array else []
+func _find_free_seat_from_list(seats: Array, local_assigned: Dictionary = {}) -> String:
 	if seats.is_empty():
 		return ""
-	var assigned: Dictionary = act.get("seat_assignments", {}) if act.get("seat_assignments", null) is Dictionary else {}
-	var occupied: Dictionary = {}
-	for sv in assigned.values():
-		occupied[String(sv)] = true
+	var local_occ: Dictionary = {}
+	for sv in local_assigned.values():
+		local_occ[String(sv)] = true
 	for seat_v in seats:
 		var suid: String = String(seat_v).strip_edges()
-		if not suid.is_empty() and not occupied.has(suid):
-			return suid
+		if suid.is_empty():
+			continue
+		if local_occ.has(suid) or occupied_seats.has(suid):
+			continue
+		return suid
 	return ""
 
 
-func create_activity(params: Dictionary, dish_item: Dictionary = {}, cooking_service = null) -> Dictionary:
+func _find_free_seat(act: Dictionary) -> String:
+	var seats: Array = act.get("available_seats", []) if act.get("available_seats", null) is Array else []
+	var assigned: Dictionary = act.get("seat_assignments", {}) if act.get("seat_assignments", null) is Dictionary else {}
+	return _find_free_seat_from_list(seats, assigned)
+
+
+func _consume_shared_serving(
+	dish_item_id: String,
+	dish_item: Dictionary,
+	eater_id: String,
+	cooking_service,
+	item_ledger
+) -> Dictionary:
+	var iid: String = dish_item_id.strip_edges()
+	if iid.is_empty():
+		iid = String(dish_item.get("item_id", "")).strip_edges()
+
+	if item_ledger != null and not iid.is_empty():
+		var real_it: Dictionary = item_ledger.get_item(iid)
+		if real_it.is_empty():
+			return {"ok": false, "reason": "dish_not_found"}
+		if cooking_service != null:
+			var sr: Dictionary = cooking_service.take_serving(real_it, eater_id, item_ledger)
+			if not bool(sr.get("ok", false)):
+				return sr
+			if not dish_item.is_empty():
+				dish_item["state"] = ((sr["item"] as Dictionary).get("state", {}) as Dictionary).duplicate(true)
+			return {"ok": true, "servings_left": int(sr.get("servings_left", 0))}
+		var st_l: Dictionary = (real_it.get("state", {}) as Dictionary).duplicate(true) if real_it.get("state", null) is Dictionary else {}
+		var left_l: int = int(st_l.get("servings_left", 0))
+		if left_l <= 0:
+			return {"ok": false, "reason": "no_servings_left"}
+		var eaten_l: Array = (st_l.get("eaten_by", []) as Array).duplicate() if st_l.get("eaten_by", null) is Array else []
+		eaten_l.append(eater_id.strip_edges())
+		var up_r: Dictionary = item_ledger.update_item_state(iid, {
+			"servings_left": left_l - 1,
+			"eaten_by": eaten_l,
+		}, "")
+		if not bool(up_r.get("ok", false)):
+			return {"ok": false, "reason": String(up_r.get("reason", "update_serving_failed"))}
+		if not dish_item.is_empty():
+			dish_item["state"] = ((up_r["item"] as Dictionary).get("state", {}) as Dictionary).duplicate(true)
+		return {"ok": true, "servings_left": left_l - 1}
+
+	if dish_item.is_empty():
+		return {"ok": true, "servings_left": -1}
+	if cooking_service != null:
+		return cooking_service.take_serving(dish_item, eater_id, null)
+	var st_d: Dictionary = dish_item.get("state", {}) if dish_item.get("state", null) is Dictionary else {}
+	var left_n: int = int(st_d.get("servings_left", 0))
+	if left_n <= 0:
+		return {"ok": false, "reason": "no_servings_left"}
+	st_d["servings_left"] = left_n - 1
+	dish_item["state"] = st_d
+	return {"ok": true, "servings_left": left_n - 1}
+
+
+func create_activity(
+	params: Dictionary,
+	dish_item: Dictionary = {},
+	cooking_service = null,
+	item_ledger = null
+) -> Dictionary:
 	var host_id: String = String(params.get("host_id", "")).strip_edges()
 	if host_id.is_empty():
 		return {"ok": false, "reason": "missing_host_id"}
@@ -75,36 +153,31 @@ func create_activity(params: Dictionary, dish_item: Dictionary = {}, cooking_ser
 			if not ss.is_empty() and not seats.has(ss):
 				seats.append(ss)
 
+	var host_seat: String = ""
+	if not seats.is_empty():
+		host_seat = _find_free_seat_from_list(seats, {})
+		if host_seat.is_empty():
+			return {"ok": false, "reason": "no_free_seat"}
+
+	var dish_id: String = String(params.get("dish_item_id", dish_item.get("item_id", ""))).strip_edges()
+	var host_servings: int = 0
+	if kind in ["shared_meal", "tea_time"] and (not dish_item.is_empty() or (item_ledger != null and not dish_id.is_empty())) and bool(params.get("host_takes_serving", true)):
+		var sr: Dictionary = _consume_shared_serving(dish_id, dish_item, host_id, cooking_service, item_ledger)
+		if not bool(sr.get("ok", false)):
+			return sr
+		host_servings = 1
+
 	var max_slots: int = maxi(1, int(params.get("max_slots", maxi(2, seats.size()))))
 	var open_slots: int = int(params.get("open_slots", 0 if solo_mode else maxi(0, max_slots - 1)))
 	if solo_mode:
 		open_slots = 0
-
-	var host_seat: String = ""
-	if not seats.is_empty():
-		host_seat = seats[0]
-
-	var host_servings: int = 0
-	if kind in ["shared_meal", "tea_time"] and not dish_item.is_empty() and bool(params.get("host_takes_serving", true)):
-		if cooking_service != null:
-			var sr: Dictionary = cooking_service.take_serving(dish_item, host_id)
-			if not bool(sr.get("ok", false)):
-				return sr
-			host_servings = 1
-		else:
-			var st_d: Dictionary = dish_item.get("state", {}) if dish_item.get("state", null) is Dictionary else {}
-			var left_n: int = int(st_d.get("servings_left", 0))
-			if left_n <= 0:
-				return {"ok": false, "reason": "no_servings_left"}
-			st_d["servings_left"] = left_n - 1
-			dish_item["state"] = st_d
-			host_servings = 1
 
 	_act_seq += 1
 	var act_id: String = String(params.get("activity_id", "shared_%s_%03d" % [kind, _act_seq]))
 	var seat_map: Dictionary = {}
 	if not host_seat.is_empty():
 		seat_map[host_id] = host_seat
+		occupied_seats[host_seat] = {"activity_id": act_id, "actor_id": host_id}
 
 	var parts_map: Dictionary = {}
 	parts_map[host_id] = [{
@@ -121,7 +194,7 @@ func create_activity(params: Dictionary, dish_item: Dictionary = {}, cooking_ser
 		"host_id": host_id,
 		"scene_path": String(params.get("scene_path", "res://starter_world/02_starter_cottage.json")),
 		"target_uid": String(params.get("target_uid", "")),
-		"dish_item_id": String(params.get("dish_item_id", dish_item.get("item_id", ""))),
+		"dish_item_id": dish_id,
 		"max_slots": max_slots,
 		"open_slots": open_slots,
 		"solo_mode": solo_mode,
@@ -135,7 +208,7 @@ func create_activity(params: Dictionary, dish_item: Dictionary = {}, cooking_ser
 		"timeline_events": [],
 	}
 	activities[act_id] = act
-	return {"ok": true, "activity_id": act_id, "activity": act.duplicate(true)}
+	return {"ok": true, "activity_id": act_id, "seat_uid": host_seat, "activity": act.duplicate(true)}
 
 
 func set_solo_mode(activity_id: String, actor_id: String, enabled: bool) -> Dictionary:
@@ -195,7 +268,8 @@ func join_activity(
 	join_t: float,
 	role: String = "participant",
 	dish_item: Dictionary = {},
-	cooking_service = null
+	cooking_service = null,
+	item_ledger = null
 ) -> Dictionary:
 	var chk: Dictionary = can_join(activity_id, actor_id)
 	if not bool(chk.get("ok", false)):
@@ -204,28 +278,25 @@ func join_activity(
 	var act: Dictionary = activities[activity_id]
 	var clean_actor: String = actor_id.strip_edges()
 	var kind: String = String(act.get("kind", ""))
-
-	var servings_taken: int = 0
-	if kind in ["shared_meal", "tea_time"] and not dish_item.is_empty():
-		if cooking_service != null:
-			var sr: Dictionary = cooking_service.take_serving(dish_item, clean_actor)
-			if not bool(sr.get("ok", false)):
-				return sr
-			servings_taken = 1
-		else:
-			var st_d: Dictionary = dish_item.get("state", {}) if dish_item.get("state", null) is Dictionary else {}
-			var left_n: int = int(st_d.get("servings_left", 0))
-			if left_n <= 0:
-				return {"ok": false, "reason": "no_servings_left"}
-			st_d["servings_left"] = left_n - 1
-			dish_item["state"] = st_d
-			servings_taken = 1
+	var dish_id: String = String(act.get("dish_item_id", dish_item.get("item_id", ""))).strip_edges()
 
 	var seat_uid: String = _find_free_seat(act)
+	var seats: Array = act.get("available_seats", [])
+	if not seats.is_empty() and seat_uid.is_empty():
+		return {"ok": false, "reason": "no_free_seat"}
+
+	var servings_taken: int = 0
+	if kind in ["shared_meal", "tea_time"] and (not dish_item.is_empty() or (item_ledger != null and not dish_id.is_empty())):
+		var sr: Dictionary = _consume_shared_serving(dish_id, dish_item, clean_actor, cooking_service, item_ledger)
+		if not bool(sr.get("ok", false)):
+			return sr
+		servings_taken = 1
+
 	if not seat_uid.is_empty():
 		var seat_map: Dictionary = act["seat_assignments"]
 		seat_map[clean_actor] = seat_uid
 		act["seat_assignments"] = seat_map
+		occupied_seats[seat_uid] = {"activity_id": activity_id, "actor_id": clean_actor}
 
 	var active_arr: Array = act["active_participants"]
 	active_arr.append(clean_actor)
@@ -270,6 +341,10 @@ func leave_activity(activity_id: String, actor_id: String, leave_t: float, _reas
 	var freed_seat: String = String(seat_map.get(clean_actor, ""))
 	seat_map.erase(clean_actor)
 	act["seat_assignments"] = seat_map
+	if not freed_seat.is_empty() and occupied_seats.has(freed_seat):
+		var occ_info: Dictionary = occupied_seats[freed_seat]
+		if String(occ_info.get("activity_id", "")) == activity_id:
+			occupied_seats.erase(freed_seat)
 
 	var parts_map: Dictionary = act.get("participants", {})
 	var windows: Array = parts_map.get(clean_actor, []) if parts_map.get(clean_actor, null) is Array else []
@@ -299,6 +374,24 @@ func leave_activity(activity_id: String, actor_id: String, leave_t: float, _reas
 	}
 
 
+func leave_all_for_actor(actor_id: String, leave_t: float = 0.0) -> Array[String]:
+	var left_ids: Array[String] = []
+	var clean_actor: String = actor_id.strip_edges()
+	var keys: Array = activities.keys()
+	keys.sort()
+	for k in keys:
+		var aid: String = String(k)
+		var act: Dictionary = activities[aid]
+		if String(act.get("status", "")) != "active":
+			continue
+		var active_arr: Array = act.get("active_participants", [])
+		if active_arr.has(clean_actor):
+			var lr: Dictionary = leave_activity(aid, clean_actor, leave_t, "resident_removed")
+			if bool(lr.get("ok", false)):
+				left_ids.append(aid)
+	return left_ids
+
+
 func record_activity_event(activity_id: String, t: float, kind: String, actor_id: String, summary: String) -> Dictionary:
 	if not activities.has(activity_id):
 		return {"ok": false, "reason": "activity_not_found"}
@@ -319,6 +412,11 @@ func end_activity(activity_id: String, end_t: float) -> Dictionary:
 	if not activities.has(activity_id):
 		return {"ok": false, "reason": "activity_not_found"}
 	var act: Dictionary = activities[activity_id]
+	var seat_map: Dictionary = act.get("seat_assignments", {})
+	for sv in seat_map.values():
+		var suid: String = String(sv)
+		if occupied_seats.has(suid) and String((occupied_seats[suid] as Dictionary).get("activity_id", "")) == activity_id:
+			occupied_seats.erase(suid)
 	var parts_map: Dictionary = act.get("participants", {})
 	for cid_v in parts_map.keys():
 		var windows: Array = parts_map[cid_v]
@@ -401,6 +499,7 @@ func export_state() -> Dictionary:
 	return {
 		"schema": "mai_valley_shared_activity_v1",
 		"activities": activities.duplicate(true),
+		"occupied_seats": occupied_seats.duplicate(true),
 		"act_seq": _act_seq,
 	}
 
@@ -412,3 +511,16 @@ func import_state(raw: Dictionary) -> void:
 	_act_seq = maxi(0, int(raw.get("act_seq", 0)))
 	if raw.get("activities", null) is Dictionary:
 		activities = (raw["activities"] as Dictionary).duplicate(true)
+	if raw.get("occupied_seats", null) is Dictionary:
+		occupied_seats = (raw["occupied_seats"] as Dictionary).duplicate(true)
+	else:
+		# 从活跃活动重建全局座位占用表
+		for aid_v in activities.keys():
+			var act: Dictionary = activities[aid_v]
+			if String(act.get("status", "")) != "active":
+				continue
+			var sm: Dictionary = act.get("seat_assignments", {}) if act.get("seat_assignments", null) is Dictionary else {}
+			for cid_v in sm.keys():
+				var suid: String = String(sm[cid_v]).strip_edges()
+				if not suid.is_empty():
+					occupied_seats[suid] = {"activity_id": String(aid_v), "actor_id": String(cid_v)}

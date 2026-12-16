@@ -3,7 +3,8 @@ extends RefCounted
 ## 区分：
 ##   - 树上/灌木上果实（on_tree）：仅居民可采摘，玩家直接点击不直接拾取
 ##   - 地面落果（world_ground）：玩家可左键直接拾取，居民也可采集
-## 保证按 (tree_id + fruit_slot + generation) 唯一键确定性每日刷果与范围分工采摘，绝不重复产出。
+## 保证按 (tree_id + fruit_slot + generation) 唯一键确定性每日刷果与范围分工采摘，绝不重复产出；
+## 严格经由 item_ledger.create_item 落账，满包时干净拒绝且果树/落果零损失。
 
 const DEFAULT_PLANTS_PATH: String = "res://assets/gameplay/plants.json"
 
@@ -137,7 +138,6 @@ func spawn_daily_fruits(day_serial: int, world_seed: int = 101, weather_by_day: 
 		var last_d: int = int(tr.get("last_spawn_day", -999))
 		var regrow_d: int = maxi(1, int(tr.get("regrow_days", 3)))
 
-		# 若同一天重复调用，或者未到再次结果日，则绝不重复刷新
 		if last_d == day_serial:
 			continue
 		if last_d > -999 and (day_serial - last_d) < regrow_d:
@@ -185,7 +185,6 @@ func spawn_daily_fruits(day_serial: int, world_seed: int = 101, weather_by_day: 
 			tr["generation"] = next_gen
 			tr["last_spawn_day"] = day_serial
 
-		# 刮风/下雨日确定性掉落至多 1 枚熟果到地面（world_ground），供玩家直接左键拾取
 		var w_entry: Variant = weather_by_day.get(day_serial, weather_by_day.get(String.num_int64(day_serial), ""))
 		if bool(pdef.get("can_drop_fruit", false)) and _is_windy_or_rainy(w_entry):
 			var rng: RandomNumberGenerator = RandomNumberGenerator.new()
@@ -287,20 +286,22 @@ func harvest_fruit(
 	if not bool(chk.get("ok", false)):
 		return chk
 	var f: Dictionary = fruits[fruit_uid]
-	f["state"] = "harvested"
 	var clean_actor: String = "player" if is_player else actor_id.strip_edges()
+	if clean_actor.is_empty():
+		return {"ok": false, "reason": "missing_actor_id"}
+
+	var free_s: int = -1
+	if item_ledger != null:
+		# 前置满包检查：绝不在背包已满时消耗果树/落果！
+		free_s = int(item_ledger.find_free_backpack_slot(clean_actor))
+		if free_s < 0:
+			return {"ok": false, "reason": "backpack_full"}
+
 	var ts: int = timestamp_unix if timestamp_unix > 0 else int(Time.get_unix_time_from_system())
 	var sid: String = String(f.get("species_id", "apple"))
 	var pdef: Dictionary = plant_defs.get(sid, {}) if plant_defs.has(sid) else {}
 
-	var item_id: String = ""
-	if item_ledger != null:
-		item_id = String(item_ledger.allocate_item_id(String(f.get("item_kind", "fruit"))))
-	else:
-		item_id = "item_%s_%s" % [sid, fruit_uid]
-
 	var item_spec: Dictionary = {
-		"item_id": item_id,
 		"kind": String(f.get("item_kind", "fruit")),
 		"definition_id": "harvest_" + sid,
 		"title": String(f.get("title", sid)),
@@ -328,23 +329,32 @@ func harvest_fruit(
 		},
 	}
 
+	var persisted_item: Dictionary = item_spec
+	var item_id: String = ""
 	if item_ledger != null:
-		var free_s: int = int(item_ledger.find_free_backpack_slot(clean_actor))
-		if free_s >= 0:
-			item_spec["location"] = {
-				"kind": "backpack",
-				"holder_id": clean_actor,
-				"slot_idx": free_s,
-			}
-			item_ledger.items[item_id] = item_spec.duplicate(true)
+		item_spec["location"] = {
+			"kind": "backpack",
+			"holder_id": clean_actor,
+			"slot_idx": free_s,
+		}
+		var cr_res: Dictionary = item_ledger.create_item(item_spec)
+		if not bool(cr_res.get("ok", false)):
+			# 账本写入失败：整步回滚，果实保持未采摘状态！
+			return {"ok": false, "reason": String(cr_res.get("reason", "create_item_failed"))}
+		item_id = String(cr_res["item_id"])
+		persisted_item = (cr_res["item"] as Dictionary).duplicate(true)
+	else:
+		item_id = "item_%s_%s" % [sid, fruit_uid]
+		persisted_item["item_id"] = item_id
 
+	f["state"] = "harvested"
 	f["harvested_by"] = clean_actor
 	f["item_id"] = item_id
 	return {
 		"ok": true,
 		"mode": String(chk.get("mode", "")),
 		"fruit": f.duplicate(true),
-		"item": item_spec,
+		"item": persisted_item,
 	}
 
 
@@ -429,22 +439,27 @@ func execute_range_harvest(
 	var assignments: Dictionary = plan["assignments"]
 	var harvested_items: Array[Dictionary] = []
 	var by_resident: Dictionary = {}
+	var skipped_full: Array[String] = []
 	for rid_v in assignments.keys():
 		var rid: String = String(rid_v)
 		by_resident[rid] = []
 		var uid_list: Array = assignments[rid]
 		for fuid_v in uid_list:
-			var hr: Dictionary = harvest_fruit(String(fuid_v), rid, false, item_ledger, day_serial, timestamp_unix)
+			var fuid: String = String(fuid_v)
+			var hr: Dictionary = harvest_fruit(fuid, rid, false, item_ledger, day_serial, timestamp_unix)
 			if bool(hr.get("ok", false)):
 				harvested_items.append(hr["item"] as Dictionary)
 				var r_arr: Array = by_resident[rid]
-				r_arr.append(String(fuid_v))
+				r_arr.append(fuid)
 				by_resident[rid] = r_arr
+			elif String(hr.get("reason", "")) == "backpack_full":
+				skipped_full.append(fuid)
 	return {
 		"ok": true,
 		"harvested_count": harvested_items.size(),
 		"items": harvested_items,
 		"by_resident": by_resident,
+		"skipped_full": skipped_full,
 	}
 
 

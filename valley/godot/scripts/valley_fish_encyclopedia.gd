@@ -29,13 +29,52 @@ func list_entries() -> Array[Dictionary]:
 	return out
 
 
+func _apply_protection_to_item(
+	item_id: String,
+	actor_id: String,
+	reasons: Array[String],
+	item_ref: Dictionary,
+	item_ledger
+) -> void:
+	if reasons.is_empty():
+		return
+	if item_ledger != null and not item_id.strip_edges().is_empty():
+		var cur_it: Dictionary = item_ledger.get_item(item_id)
+		if not cur_it.is_empty():
+			var cur_st: Dictionary = cur_it.get("state", {}) if cur_it.get("state", null) is Dictionary else {}
+			var merged_r: Array = (cur_st.get("protection_reasons", []) as Array).duplicate() if cur_st.get("protection_reasons", null) is Array else []
+			for r in reasons:
+				if not merged_r.has(r):
+					merged_r.append(r)
+			var up_res: Dictionary = item_ledger.update_item_state(item_id, {
+				"protected": true,
+				"protection_reasons": merged_r,
+			}, actor_id)
+			if not bool(up_res.get("ok", false)):
+				# 回退无 actor 内部路径，确保代表鱼/新纪录保护标记落账
+				item_ledger.update_item_state(item_id, {
+					"protected": true,
+					"protection_reasons": merged_r,
+				}, "")
+	if not item_ref.is_empty():
+		var st: Dictionary = item_ref.get("state", {}) if item_ref.get("state", null) is Dictionary else {}
+		st["protected"] = true
+		var existing_reasons: Array = st.get("protection_reasons", []) if st.get("protection_reasons", null) is Array else []
+		for r in reasons:
+			if not existing_reasons.has(r):
+				existing_reasons.append(r)
+		st["protection_reasons"] = existing_reasons
+		item_ref["state"] = st
+
+
 func record_catch(
 	specimen: Dictionary,
 	actor_id: String,
 	scene_path: String,
 	item_id: String = "",
 	timestamp_unix: int = 0,
-	item_ref: Dictionary = {}
+	item_ref: Dictionary = {},
+	item_ledger = null
 ) -> Dictionary:
 	var sid: String = String(specimen.get("species_id", "")).strip_edges()
 	if sid.is_empty():
@@ -103,15 +142,8 @@ func record_catch(
 		reasons.append("rare_variant")
 
 	var should_protect: bool = not reasons.is_empty()
-	if should_protect and not item_ref.is_empty():
-		var st: Dictionary = item_ref.get("state", {}) if item_ref.get("state", null) is Dictionary else {}
-		st["protected"] = true
-		var existing_reasons: Array = st.get("protection_reasons", []) if st.get("protection_reasons", null) is Array else []
-		for r in reasons:
-			if not existing_reasons.has(r):
-				existing_reasons.append(r)
-		st["protection_reasons"] = existing_reasons
-		item_ref["state"] = st
+	if should_protect:
+		_apply_protection_to_item(item_id, clean_actor, reasons, item_ref, item_ledger)
 
 	return {
 		"ok": true,
@@ -129,7 +161,9 @@ func set_representative(
 	species_id: String,
 	item_id: String,
 	specimen: Dictionary = {},
-	item_ref: Dictionary = {}
+	item_ref: Dictionary = {},
+	item_ledger = null,
+	actor_id: String = ""
 ) -> Dictionary:
 	var sid: String = species_id.strip_edges()
 	if not records.has(sid):
@@ -145,14 +179,8 @@ func set_representative(
 	if not specimen.is_empty():
 		rec["representative_specimen"] = specimen.duplicate(true)
 
-	if not item_ref.is_empty():
-		var st: Dictionary = item_ref.get("state", {}) if item_ref.get("state", null) is Dictionary else {}
-		st["protected"] = true
-		var existing_reasons: Array = st.get("protection_reasons", []) if st.get("protection_reasons", null) is Array else []
-		if not existing_reasons.has("encyclopedia_representative"):
-			existing_reasons.append("encyclopedia_representative")
-		st["protection_reasons"] = existing_reasons
-		item_ref["state"] = st
+	var rep_reasons: Array[String] = ["encyclopedia_representative"]
+	_apply_protection_to_item(item_id, actor_id.strip_edges(), rep_reasons, item_ref, item_ledger)
 
 	return {"ok": true, "species_id": sid, "record": rec.duplicate(true)}
 

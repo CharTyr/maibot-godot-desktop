@@ -4,8 +4,9 @@ extends RefCounted
 ##   - advance_day_range(first_day, last_day, weather_by_day): 露天雨水自动浇水、缺水温和萎蔫（永不枯死）、浇水即刻恢复
 ##   - 精心照料与应季提升繁茂度与轻微产量加成，但严格保持生长天数周期不变
 ##   - display_only 植株允许自主浇水照料，绝不被自主采摘
-##   - 居民自主播种仅限已有菜地/花盆/种植箱的空位，使用有权取用的种子，绝不覆盖已有植株或擅自占用普通空地
-##   - 花卉程序化性状 + 相邻同种不同色花卉自然杂交（花盆/种植箱绝不向容器外蔓延）+ 分株完整保留外观
+##   - 居民自主播种仅限已有菜地/花盆/种植箱的空位，使用有权取用的真实种子并经 item_ledger.consume_item 扣除
+##   - 收获前置检查背包足够空位并经 item_ledger.create_item 落账，满包干净失败绝不损耗作物
+##   - 花卉程序化性状 + 相邻同种不同色花卉自然杂交（带 last_pollinated_day_serial 幂等保护，花盆/种植箱绝不蔓延）
 
 const DEFAULT_PLANTS_PATH: String = "res://assets/gameplay/plants.json"
 const VALID_PLOT_KINDS: PackedStringArray = ["bed", "pot", "planter", "ground"]
@@ -15,6 +16,7 @@ var plant_defs: Dictionary = {}
 var flower_palette: Dictionary = {}
 var plots: Dictionary = {} # plot_uid -> plot dict
 var plants: Dictionary = {} # plant_id -> plant dict
+var last_pollinated_day_serial: int = -999
 var _plant_seq: int = 0
 var _loaded: bool = false
 
@@ -27,6 +29,7 @@ func _init(auto_load: bool = true) -> void:
 func clear() -> void:
 	plots.clear()
 	plants.clear()
+	last_pollinated_day_serial = -999
 	_plant_seq = 0
 
 
@@ -119,7 +122,6 @@ func register_plot(plot_spec: Dictionary) -> Dictionary:
 		kind = "bed"
 	var default_spread: bool = (kind in ["bed", "ground"])
 	var allow_spread: bool = bool(plot_spec.get("allow_spread", default_spread))
-	# 花盆与种植箱硬性禁止向容器外蔓延
 	if kind in ["pot", "planter"]:
 		allow_spread = false
 	var adj: Array[String] = []
@@ -323,7 +325,7 @@ static func _is_seed_authorized_for(seed_item: Dictionary, actor_id: String) -> 
 		return true
 	var owner_id: String = String(seed_item.get("owner_id", "")).strip_edges().to_lower()
 	if owner_id.is_empty():
-		return true
+		return false
 	return owner_id == actor_id.strip_edges().to_lower()
 
 
@@ -332,20 +334,39 @@ func autonomous_plant_in_existing_plot(
 	scene_path: String,
 	seed_items: Array[Dictionary],
 	day_serial: int,
-	rng_seed: int = 101
+	rng_seed: int = 101,
+	item_ledger = null
 ) -> Dictionary:
 	ensure_loaded()
 	var clean_actor: String = actor_id.strip_edges()
 	if clean_actor.is_empty():
 		return {"ok": false, "reason": "missing_actor_id"}
 
-	# 仅筛选有权取用的合法种子
+	var candidate_pool: Array[Dictionary] = []
+	if item_ledger != null:
+		if not seed_items.is_empty():
+			# 强制以账本实存物品为真源，绝不轻信伪造的种子字典
+			for raw_si in seed_items:
+				var sid_id: String = String(raw_si.get("item_id", "")).strip_edges()
+				if sid_id.is_empty():
+					continue
+				var real_it: Dictionary = item_ledger.get_item(sid_id)
+				if not real_it.is_empty():
+					candidate_pool.append(real_it)
+		else:
+			candidate_pool = item_ledger.get_backpack_items_for(clean_actor)
+	else:
+		candidate_pool = seed_items
+
 	var auth_seeds: Array[Dictionary] = []
-	for si in seed_items:
+	for si in candidate_pool:
 		if not _is_seed_authorized_for(si, clean_actor):
 			continue
-		var def_id: String = String(si.get("definition_id", si.get("seed_def_id", ""))).strip_edges()
-		var sp_id: String = String(si.get("species_id", "")).strip_edges()
+		var st_si: Dictionary = si.get("state", {}) if si.get("state", null) is Dictionary else {}
+		if not String(st_si.get("reserved_by_dish", "")).strip_edges().is_empty():
+			continue
+		var def_id: String = String(si.get("definition_id", si.get("seed_def_id", st_si.get("seed_def_id", "")))).strip_edges()
+		var sp_id: String = String(si.get("species_id", st_si.get("species_id", ""))).strip_edges()
 		if sp_id.is_empty() and not def_id.is_empty():
 			sp_id = find_species_by_seed_def(def_id)
 		if not sp_id.is_empty() and plant_defs.has(sp_id):
@@ -374,6 +395,16 @@ func autonomous_plant_in_existing_plot(
 	var chosen_slot: int = find_empty_slot(chosen_plot)
 	var chosen_seed: Dictionary = auth_seeds[rng.randi_range(0, auth_seeds.size() - 1)]
 	var seed_item: Dictionary = chosen_seed["item"]
+	var seed_item_id: String = String(seed_item.get("item_id", "")).strip_edges()
+
+	var consumed_backup: Dictionary = {}
+	if item_ledger != null:
+		if seed_item_id.is_empty():
+			return {"ok": false, "reason": "missing_seed_item_id"}
+		var cons_res: Dictionary = item_ledger.consume_item(seed_item_id, clean_actor)
+		if not bool(cons_res.get("ok", false)):
+			return {"ok": false, "reason": String(cons_res.get("reason", "consume_seed_failed"))}
+		consumed_backup = (cons_res.get("item", {}) as Dictionary).duplicate(true)
 
 	var res: Dictionary = plant_seed({
 		"species_id": String(chosen_seed["species_id"]),
@@ -384,8 +415,13 @@ func autonomous_plant_in_existing_plot(
 		"owner_id": clean_actor,
 		"seed": _stable_hash("auto_seed:%s:%s:%d" % [chosen_plot, String(chosen_seed["species_id"]), day_serial], rng_seed),
 	})
-	if bool(res.get("ok", false)):
-		res["consumed_seed_item_id"] = String(seed_item.get("item_id", ""))
+	if not bool(res.get("ok", false)):
+		# 若播种失败，立即退还已扣减的种子
+		if item_ledger != null and not consumed_backup.is_empty():
+			item_ledger.create_item(consumed_backup)
+		return res
+
+	res["consumed_seed_item_id"] = seed_item_id
 	return res
 
 
@@ -431,7 +467,6 @@ func transplant_plant(plant_id: String, target_plot_uid: String, target_slot: in
 	p["plot_uid"] = target_plot_uid
 	p["slot"] = slot_use
 	p["scene_path"] = String((plots[target_plot_uid] as Dictionary).get("scene_path", p.get("scene_path", "")))
-	# 完整保留 growth_days、flower_traits、tended_days、display_only、yield_remaining
 	return {"ok": true, "plant_id": plant_id, "plant": p.duplicate(true)}
 
 
@@ -444,7 +479,6 @@ func divide_flower(plant_id: String, target_plot_uid: String, target_slot: int =
 	var pdef: Dictionary = plant_defs.get(sid, {})
 	if String(pdef.get("category", "")) != "flower":
 		return {"ok": false, "reason": "not_a_flower"}
-	# 分株完整保留原株 flower_traits 外观
 	return plant_seed({
 		"species_id": sid,
 		"plot_uid": target_plot_uid,
@@ -485,7 +519,6 @@ func _are_plants_adjacent_for_pollination(p_a: Dictionary, p_b: Dictionary) -> b
 		return false
 	var plot_a: Dictionary = plots[plot_a_uid]
 	var plot_b: Dictionary = plots[plot_b_uid]
-	# 花盆与种植箱内的花绝不向容器外蔓延！
 	if not bool(plot_a.get("allow_spread", false)) or not bool(plot_b.get("allow_spread", false)):
 		return false
 	if plot_a_uid == plot_b_uid:
@@ -527,7 +560,6 @@ func _try_cross_pollinate_day(day_serial: int) -> Array[Dictionary]:
 			if not _are_plants_adjacent_for_pollination(pa, pb):
 				continue
 
-			# 寻找所属或相邻可蔓延地块的空位
 			var candidate_plot_uids: Array[String] = [String(pa["plot_uid"]), String(pb["plot_uid"])]
 			var plot_a_adj: Array = (plots[String(pa["plot_uid"])] as Dictionary).get("adjacent_plot_uids", [])
 			for av in plot_a_adj:
@@ -614,7 +646,6 @@ func advance_day_range(
 			var req_growth: int = maxi(1, int(pdef.get("growth_days", 3)))
 			var regrow_d: int = maxi(0, int(pdef.get("regrow_days", 0)))
 
-			# 1. 雨水自动浇灌露天无遮挡植株
 			if rainy and is_outdoor_uncovered:
 				if int(p.get("last_watered_day", -999)) < d:
 					p["tended_days"] = int(p.get("tended_days", 0)) + 1
@@ -622,11 +653,9 @@ func advance_day_range(
 				p["wilted"] = false
 				rain_watered_total += 1
 			else:
-				# 缺水则轻微萎蔫，绝不枯死或消失
 				if int(p.get("last_watered_day", -999)) < d - 1:
 					p["wilted"] = true
 
-			# 2. 按自然游戏日推进生长：精心照料与应季不改变生长天数周期！
 			var prev_g: int = int(p.get("growth_days", 0))
 			var next_g: int = prev_g + 1
 			p["growth_days"] = next_g
@@ -636,11 +665,9 @@ func advance_day_range(
 			p["lushness"] = float(yl["lushness"])
 
 			if prev_g < req_growth and next_g >= req_growth:
-				# 首次成熟挂果/开花
 				p["yield_remaining"] = int(yl["yield"])
 				p["regrow_progress_days"] = 0
 			elif next_g > req_growth and int(p.get("yield_remaining", 0)) <= 0 and regrow_d > 0:
-				# 多收作物 / 剪花再生
 				var rp: int = int(p.get("regrow_progress_days", 0)) + 1
 				if rp >= regrow_d:
 					p["yield_remaining"] = int(yl["yield"])
@@ -648,10 +675,12 @@ func advance_day_range(
 				else:
 					p["regrow_progress_days"] = rp
 
-		# 3. 相邻同种不同色花卉自然杂交（仅在允许蔓延的地块）
-		var day_hybrids: Array[Dictionary] = _try_cross_pollinate_day(d)
-		for h in day_hybrids:
-			hybrids_all.append(h)
+		# 幂等杂交保护：同一游戏日绝不因重复跨日调用而二次杂交！
+		if d > last_pollinated_day_serial:
+			var day_hybrids: Array[Dictionary] = _try_cross_pollinate_day(d)
+			for h in day_hybrids:
+				hybrids_all.append(h)
+			last_pollinated_day_serial = d
 
 	var wilted_cnt: int = 0
 	for pv in plants.values():
@@ -678,6 +707,24 @@ func can_harvest(plant_id: String, is_autonomy: bool = false) -> Dictionary:
 	return {"ok": true, "reason": ""}
 
 
+static func _find_free_backpack_slots(item_ledger, holder_id: String, needed: int) -> Array[int]:
+	var free_slots: Array[int] = []
+	if item_ledger == null or needed <= 0:
+		return free_slots
+	var used: Dictionary = {}
+	var bag: Array[Dictionary] = item_ledger.get_backpack_items_for(holder_id)
+	for it in bag:
+		var loc: Dictionary = it.get("location", {}) if it.get("location", null) is Dictionary else {}
+		used[int(loc.get("slot_idx", -1))] = true
+	var cap: int = int(item_ledger.BACKPACK_CAPACITY)
+	for slot_i in range(cap):
+		if not used.has(slot_i):
+			free_slots.append(slot_i)
+			if free_slots.size() >= needed:
+				break
+	return free_slots
+
+
 func harvest_plant(
 	plant_id: String,
 	actor_id: String,
@@ -690,6 +737,10 @@ func harvest_plant(
 	var chk: Dictionary = can_harvest(plant_id, is_autonomy)
 	if not bool(chk.get("ok", false)):
 		return chk
+	var clean_actor: String = actor_id.strip_edges()
+	if clean_actor.is_empty():
+		return {"ok": false, "reason": "missing_actor_id"}
+
 	var p: Dictionary = plants[plant_id]
 	var sid: String = String(p.get("species_id", ""))
 	var pdef: Dictionary = plant_defs.get(sid, {})
@@ -697,14 +748,22 @@ func harvest_plant(
 	var yield_cnt: int = maxi(1, int(p.get("yield_remaining", 1)))
 	var ts: int = timestamp_unix if timestamp_unix > 0 else int(Time.get_unix_time_from_system())
 
+	var free_slots: Array[int] = []
+	if item_ledger != null:
+		# 前置空位检查：必须有足够容纳全部 yield_cnt 的背包空位，否则干净失败且不损作物！
+		free_slots = _find_free_backpack_slots(item_ledger, clean_actor, yield_cnt)
+		if free_slots.size() < yield_cnt:
+			return {
+				"ok": false,
+				"reason": "backpack_full",
+				"required_slots": yield_cnt,
+				"available_slots": free_slots.size(),
+			}
+
 	var produced_items: Array[Dictionary] = []
+	var created_ids: Array[String] = []
 	for idx in range(yield_cnt):
 		var item_kind: String = String(pdef.get("harvest_item_kind", "ingredient"))
-		var iid: String = ""
-		if item_ledger != null:
-			iid = String(item_ledger.allocate_item_id(item_kind))
-		else:
-			iid = "item_%s_%s_%d" % [sid, plant_id, idx]
 		var st_d: Dictionary = {
 			"species_id": sid,
 			"sell_price": int(pdef.get("sell_price", 16)),
@@ -713,7 +772,6 @@ func harvest_plant(
 		if not (p.get("flower_traits", {}) as Dictionary).is_empty():
 			st_d["flower_traits"] = (p["flower_traits"] as Dictionary).duplicate(true)
 		var it: Dictionary = {
-			"item_id": iid,
 			"kind": item_kind,
 			"definition_id": "harvest_" + sid,
 			"title": String(pdef.get("harvest_title_zh", sid)),
@@ -721,12 +779,12 @@ func harvest_plant(
 			"variant": "default",
 			"handheld_prop": String(pdef.get("handheld_prop", "croissant")),
 			"owner_scope": "private",
-			"owner_id": actor_id.strip_edges(),
-			"creator_id": actor_id.strip_edges(),
+			"owner_id": clean_actor,
+			"creator_id": clean_actor,
 			"reorderable": false,
 			"origin": {
 				"kind": "gardening",
-				"actor_id": actor_id.strip_edges(),
+				"actor_id": clean_actor,
 				"plant_id": plant_id,
 				"plot_uid": String(p.get("plot_uid", "")),
 				"scene_path": String(p.get("scene_path", "")),
@@ -736,15 +794,23 @@ func harvest_plant(
 			"state": st_d,
 		}
 		if item_ledger != null:
-			var free_s: int = int(item_ledger.find_free_backpack_slot(actor_id))
-			if free_s >= 0:
-				it["location"] = {
-					"kind": "backpack",
-					"holder_id": actor_id.strip_edges(),
-					"slot_idx": free_s,
-				}
-				item_ledger.items[iid] = it.duplicate(true)
-		produced_items.append(it)
+			it["location"] = {
+				"kind": "backpack",
+				"holder_id": clean_actor,
+				"slot_idx": free_slots[idx],
+			}
+			var cr_res: Dictionary = item_ledger.create_item(it)
+			if not bool(cr_res.get("ok", false)):
+				# 任一写入失败即整步回滚已创建的产出，且植株保持完好
+				for rollback_id in created_ids:
+					item_ledger.consume_item(rollback_id, clean_actor)
+				return {"ok": false, "reason": String(cr_res.get("reason", "create_item_failed"))}
+			var new_id: String = String(cr_res["item_id"])
+			created_ids.append(new_id)
+			produced_items.append((cr_res["item"] as Dictionary).duplicate(true))
+		else:
+			it["item_id"] = "item_%s_%s_%d" % [sid, plant_id, idx]
+			produced_items.append(it)
 
 	var plant_removed: bool = false
 	if harvest_mode == "single":
@@ -765,7 +831,6 @@ func harvest_plant(
 
 
 func list_autonomy_water_targets(scene_path: String, day_serial: int) -> Array[Dictionary]:
-	# display_only 植株同样允许被自主浇水照料
 	var out: Array[Dictionary] = []
 	var pids: Array = plants.keys()
 	pids.sort()
@@ -779,7 +844,6 @@ func list_autonomy_water_targets(scene_path: String, day_serial: int) -> Array[D
 
 
 func list_autonomy_harvest_targets(scene_path: String) -> Array[Dictionary]:
-	# display_only 植株绝不进入自主采摘清单
 	var out: Array[Dictionary] = []
 	var pids: Array = plants.keys()
 	pids.sort()
@@ -799,6 +863,7 @@ func export_state() -> Dictionary:
 		"schema": "mai_valley_garden_v1",
 		"plots": plots.duplicate(true),
 		"plants": plants.duplicate(true),
+		"last_pollinated_day_serial": last_pollinated_day_serial,
 		"plant_seq": _plant_seq,
 	}
 
@@ -808,6 +873,7 @@ func import_state(raw: Dictionary) -> void:
 	if raw.is_empty():
 		return
 	_plant_seq = maxi(0, int(raw.get("plant_seq", 0)))
+	last_pollinated_day_serial = int(raw.get("last_pollinated_day_serial", -999))
 	var raw_plots: Variant = raw.get("plots", {})
 	if raw_plots is Dictionary:
 		plots = (raw_plots as Dictionary).duplicate(true)

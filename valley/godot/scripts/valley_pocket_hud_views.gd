@@ -888,7 +888,40 @@ class FloorplanCanvas extends Control:
 		var w := maxf(size.x, 470.0)
 		var h := maxf(size.y, 338.0)
 
+		var is_formal_mode: bool = hud != null and hud.has_method("_is_formal_world") and bool(hud.call("_is_formal_world"))
+
 		if home_key == "__outdoor__":
+			if is_formal_mode:
+				var out_p := ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH
+				var out_t := topo.get_friendly_title(out_p)
+				var yard_rect := Rect2(Vector2(w * 0.5 - 110.0, h * 0.54), Vector2(220.0, 96.0))
+				room_boxes.append({
+					"path": out_p,
+					"label": out_t,
+					"tag": "主岛",
+					"rect": yard_rect,
+					"is_outdoor": true,
+					"archetype": "outdoor"
+				})
+				var cottage_p := ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH
+				var cottage_t := topo.get_friendly_title(cottage_p)
+				var cottage_rect := Rect2(Vector2(w * 0.5 - 88.0, yard_rect.position.y - 118.0), Vector2(176.0, 98.0))
+				room_boxes.append({
+					"path": cottage_p,
+					"label": cottage_t,
+					"tag": "小屋",
+					"rect": cottage_rect,
+					"is_outdoor": false,
+					"archetype": "parlor"
+				})
+				door_segments.append({
+					"p0": Vector2(w * 0.5, cottage_rect.end.y),
+					"p1": Vector2(w * 0.5, yard_rect.position.y),
+					"orient": "v"
+				})
+				_center_floorplan_elements(w, h)
+				queue_redraw()
+				return
 			var out_list: Array[int] = []
 			for oi in OUTDOOR_INDICES:
 				out_list.append(oi)
@@ -956,6 +989,19 @@ class FloorplanCanvas extends Control:
 					break
 				main_path = par_p
 				guard += 1
+			home_title = String(hud.call("_clean_scene_title", main_path))
+			out_scene_path = _resolve_custom_room_exterior_path(main_path, loader, topo)
+			if not out_scene_path.is_empty():
+				out_scene_title = String(hud.call("_clean_scene_title", out_scene_path))
+		elif ValleyWorldTopology.FORMAL_HOMES.has(home_key):
+			var f_info: Dictionary = ValleyWorldTopology.FORMAL_HOMES[home_key]
+			main_path = String(f_info.get("path", ""))
+			home_title = String(f_info.get("title", "晴窗小屋"))
+			out_scene_path = String(f_info.get("outside_path", ""))
+			if not out_scene_path.is_empty():
+				out_scene_title = topo.get_friendly_title(out_scene_path)
+		elif is_formal_mode and topo.find_formal_index_by_path(home_key) >= 0:
+			main_path = home_key
 			home_title = String(hud.call("_clean_scene_title", main_path))
 			out_scene_path = _resolve_custom_room_exterior_path(main_path, loader, topo)
 			if not out_scene_path.is_empty():

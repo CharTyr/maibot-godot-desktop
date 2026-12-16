@@ -6,6 +6,7 @@ extends Control
 ##   3. 深色千禧外壳 (#35312D) + 下沉点阵液晶屏 (#202420) + 图文实体键帽 + 选中目标旁纯图标浮动工具条
 
 signal request_switch_scene(scene_idx: int)
+signal request_switch_scene_path(scene_path: String)
 signal open_state_changed(is_open_now: bool)
 var save_world: Callable
 signal request_cycle_biome()
@@ -1633,18 +1634,40 @@ static func _sanitize_scene_picker_title(raw_title: String) -> String:
 	return s if not s.is_empty() else "房间"
 
 
-func refresh_scene_buttons(active_idx: int = -1) -> void:
+var _scene_picker_is_formal: bool = false
+var _scene_picker_current_path: String = ""
+
+
+func refresh_scene_buttons(active_idx: int = -1, is_formal: Variant = null, current_path: String = "") -> void:
 	if active_idx >= 0:
 		active_scene_btn_idx = active_idx
+	if is_formal is bool:
+		_scene_picker_is_formal = bool(is_formal)
+	elif scene_loader != null and world_topology != null and not scene_loader.current_scene_path.is_empty():
+		if not scene_loader.current_scene_path.begins_with("guest://"):
+			_scene_picker_is_formal = world_topology.is_formal_path(scene_loader.current_scene_path)
+	if not current_path.is_empty():
+		_scene_picker_current_path = current_path
+	elif scene_loader != null:
+		_scene_picker_current_path = scene_loader.current_scene_path
 	if scene_btns_box == null:
 		return
 	for c in scene_btns_box.get_children():
 		scene_btns_box.remove_child(c)
 		c.queue_free()
-	var items: Array[Dictionary] = world_topology.scenes if world_topology != null else ValleyWorldTopology.BUILTIN_SCENES
+	var items: Array[Dictionary] = []
+	if world_topology != null:
+		items = world_topology.formal_scenes if _scene_picker_is_formal else world_topology.scenes
+	else:
+		items = ValleyWorldTopology.FORMAL_SCENES if _scene_picker_is_formal else ValleyWorldTopology.BUILTIN_SCENES
 	if items.is_empty():
 		return
 	var cur_i := clampi(active_scene_btn_idx, 0, items.size() - 1)
+	if not _scene_picker_current_path.is_empty():
+		for ii in range(items.size()):
+			if String(items[ii].get("path", "")) == _scene_picker_current_path:
+				cur_i = ii
+				break
 	var cur_title := _sanitize_scene_picker_title(String(items[cur_i].get("title", "房间")))
 	if " · " in cur_title:
 		var pts := cur_title.split(" · ", false)
@@ -1660,6 +1683,19 @@ func refresh_scene_buttons(active_idx: int = -1) -> void:
 	if pixel_font != null:
 		popup.add_theme_font_override("font", pixel_font)
 	popup.add_theme_font_size_override("font_size", 12)
+
+	if _scene_picker_is_formal:
+		for fi in range(items.size()):
+			var f_item: Dictionary = items[fi]
+			popup.add_radio_check_item(_sanitize_scene_picker_title(String(f_item.get("title", ""))), fi)
+			popup.set_item_checked(popup.item_count - 1, fi == cur_i)
+		var cap_items: Array[Dictionary] = items.duplicate(true)
+		popup.id_pressed.connect(func(idx: int) -> void:
+			if idx >= 0 and idx < cap_items.size():
+				emit_signal("request_switch_scene_path", String(cap_items[idx].get("path", "")))
+		)
+		scene_btns_box.add_child(picker)
+		return
 
 	var groups := {}
 	for si in range(items.size()):

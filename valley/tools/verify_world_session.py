@@ -25,14 +25,14 @@ DOOR = "door_oak_entry_01"
 
 
 @contextmanager
-def engine(project: Path):
+def engine(project: Path, slot: str = "integration"):
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
     with tempfile.TemporaryFile("w+") as log:
         proc = subprocess.Popen(
             [GODOT, "--path", str(project), "--headless", "--audio-driver", "Dummy",
-             "--", "--world-slot=integration", f"--rpc-port={port}"],
+             "--", f"--world-slot={slot}", f"--rpc-port={port}"],
             stdout=log, stderr=subprocess.STDOUT)
         client = MaiValleyClient(port=port, timeout=12)
         try:
@@ -313,6 +313,64 @@ def wait_for_arrival(c, path):
     raise AssertionError(f"stair transfer did not finish in {path}: {snap['residents']}")
 
 
+def check_formal_start(project: Path, user_dir: Path):
+    slot = "formal_qa"
+    slot_dir = user_dir / "worlds" / slot
+    island = "res://starter_world/01_starter_island.json"
+    cottage = "res://starter_world/02_starter_cottage.json"
+
+    with engine(project, slot=slot) as c:
+        snap = c.world_get_snapshot()
+        assert snap["scene_path"] == island, snap["scene_path"]
+        assert snap["world"]["world_mode"] == "formal", snap["world"]
+        assert [r["char_id"] for r in snap["residents"]] == ["clover"], snap["residents"]
+        assert c.scene_switch(scene_path=cottage)["ok"]
+        cottage_snap = c.world_get_snapshot()
+        assert cottage_snap["scene_path"] == cottage
+        assert cottage_snap["residents"] == [], cottage_snap["residents"]
+        assert c.scene_switch(scene_path=island)["ok"]
+        assert [r["char_id"] for r in c.world_get_snapshot()["residents"]] == ["clover"]
+        nav = {"char_id": "clover", "target_scene": cottage, "target_pos": [0.0, 0.0, 0.4], "speed_m_s": 10.0}
+        assert c.call("resident.navigate_to", nav)["ok"]
+        for _ in range(100):
+            time.sleep(0.06)
+            if c.ping()["scene_path"] == cottage:
+                people = c.world_get_snapshot(include_assets=False)["residents"]
+                if [p["char_id"] for p in people] == ["clover"]:
+                    break
+        else:
+            raise AssertionError("clover did not enter starter cottage")
+        assert invoke(c, "cottage_floor_lamp_01", "turn_off", "formal-lamp-01")["durable"]
+
+    with engine(project, slot=slot) as c:
+        snap = c.world_get_snapshot()
+        assert snap["scene_path"] == cottage, snap["scene_path"]
+        assert snap["world"]["world_mode"] == "formal", snap["world"]
+        assert [r["char_id"] for r in snap["residents"]] == ["clover"], snap["residents"]
+        assert not asset(c, "cottage_floor_lamp_01")["state"]["powered"]
+        assert c.scene_switch(scene_path=island)["ok"]
+        assert c.world_get_snapshot()["residents"] == []
+        assert c.scene_switch(scene_path=cottage)["ok"]
+        assert [r["char_id"] for r in c.world_get_snapshot()["residents"]] == ["clover"]
+
+    # Corrupt a fresh formal slot and confirm fallback never overwrites the damaged save.
+    bad_slot = "formal_corrupt"
+    bad_dir = user_dir / "worlds" / bad_slot
+    bad_dir.mkdir(parents=True, exist_ok=True)
+    bad_file = bad_dir / "world.json"
+    bad_bytes = b'{"truncated":'
+    bad_file.write_bytes(bad_bytes)
+    with engine(project, slot=bad_slot) as c:
+        snap = c.world_get_snapshot()
+        assert snap["scene_path"] == island
+        assert snap["world"]["world_mode"] == "formal"
+        assert snap["world"]["load_error"] == "corrupt_json"
+        assert not snap["world"]["persistent"]
+    assert bad_file.read_bytes() == bad_bytes
+    assert not (bad_dir / "world.json.bak").exists()
+    print("PASS formal starter cross-process persistence, single resident and corrupt-save protection")
+
+
 def main():
     if sys.platform == "darwin":
         data_root = Path.home() / "Library" / "Application Support"
@@ -337,8 +395,10 @@ def main():
         check_recovery(project, Path(user_dir))
         check_independent_interiors(project, Path(user_dir))
         check_stair_transfer(project)
-        for src in (ROOT / "scenes_data").glob("*.json"):
-            assert src.read_bytes() == (project / "scenes_data" / src.name).read_bytes(), src
+        check_formal_start(project, Path(user_dir))
+        for src in list((ROOT / "scenes_data").glob("*.json")) + list((ROOT / "starter_world").glob("*.json")):
+            rel = src.relative_to(ROOT)
+            assert src.read_bytes() == (project / rel).read_bytes(), src
         print("PASS source templates unchanged")
 
 

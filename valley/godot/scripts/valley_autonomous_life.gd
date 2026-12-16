@@ -880,29 +880,31 @@ func trigger_social_encounter_now(char_a: String = "", char_b: String = "") -> D
 
 
 func _execute_social_greeting_pair(a: ValleyResidentActor, b: ValleyResidentActor) -> String:
-	var dialogues: Array[Array] = [
-		["happy", "今天光影真暖", "heart", "一起喝杯热茶"],
-		["happy", "在这儿碰到你啦", "happy", "好巧呀"],
-		["coffee", "刚泡了桂花茶", "heart", "留我一杯呀"]
+	var icon_pairs: Array[Array] = [
+		["sparkle", "heart"],
+		["chat", "heart"],
+		["leaf", "sparkle"]
 	]
-	var pick: Array = dialogues[posmod(_rng.randi(), dialogues.size())]
+	var pick: Array = icon_pairs[posmod(_rng.randi(), icon_pairs.size())]
 	a.face_towards_world_pos(b.current_anchor_pos, 6.2)
 	b.face_towards_world_pos(a.current_anchor_pos, 6.2)
-	a.trigger_greet_hop()
-	b.trigger_greet_hop()
-	a.show_pixel_bubble(String(pick[0]), String(pick[1]), 5.2)
-	b.show_pixel_bubble(String(pick[2]), String(pick[3]), 5.4)
+	if a.state == ValleyResidentActor.State.STANDING:
+		a.trigger_greet_hop()
+	if b.state == ValleyResidentActor.State.STANDING:
+		b.trigger_greet_hop()
+	a.show_pixel_bubble(String(pick[0]), "", 4.2)
+	b.show_pixel_bubble(String(pick[1]), "", 4.4)
 
 	var ca: String = a.char_id.to_lower()
 	var cb: String = b.char_id.to_lower()
 	if _actor_states.has(ca):
 		(_actor_states[ca] as Dictionary)["next_eval_t"] = _sim_clock + 7.5
-		(_actor_states[ca] as Dictionary)["last_summary"] = "与 %s 偶遇寒暄" % b.char_id
+		(_actor_states[ca] as Dictionary)["last_summary"] = "与 %s 碰面致意" % b.char_id
 	if _actor_states.has(cb):
 		(_actor_states[cb] as Dictionary)["next_eval_t"] = _sim_clock + 8.0
-		(_actor_states[cb] as Dictionary)["last_summary"] = "回应 %s 的招呼" % a.char_id
+		(_actor_states[cb] as Dictionary)["last_summary"] = "向 %s 回应致意" % a.char_id
 
-	var sum_txt: String = "%s 与 %s 对视寒暄:「%s / %s」" % [a.char_id, b.char_id, String(pick[1]), String(pick[3])]
+	var sum_txt: String = "%s 与 %s 碰面打了招呼" % [a.char_id, b.char_id]
 	_record_event("social_encounter", a.char_id, b.char_id, sum_txt)
 	emit_signal("social_encounter_triggered", a.char_id, b.char_id, sum_txt)
 	return sum_txt
@@ -1103,37 +1105,37 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 					capability_bus.notify_seat_occupancy(scene_loader, act.occupied_seat_node, true, act.char_id)
 				if hour >= 21.0 or hour < 5.8:
 					_equip_auto_activity_prop(act, "book")
-					act.show_pixel_bubble("think", "夜读小憩", 6.2)
+					act.show_pixel_bubble("book", "", 4.8)
 				else:
 					_equip_auto_activity_prop(act, fav_drink)
-					act.show_pixel_bubble("coffee", "坐下歇歇", 6.0)
+					act.show_pixel_bubble("tea", "", 4.6)
 				st["next_eval_t"] = _sim_clock + _rng.randf_range(14.0, 21.0)
 				summary = "%s 落座于 #%s (%s) 惬意小憩" % [act.char_id, uid, lbl]
 
 		"musical_stage":
 			_equip_auto_activity_prop(act, "music_sheet")
 			act.trigger_greet_hop()
-			act.show_pixel_bubble("music", "旋律真治愈", 6.0)
+			act.show_pixel_bubble("music", "", 4.6)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(11.5, 16.5)
 			summary = "%s 开启了 #%s (%s) 聆听乐曲" % [act.char_id, uid, lbl]
 
 		"culinary_tea":
 			var prop_c: String = "croissant" if ("bakery" in bid or "cake" in bid) else fav_drink
 			_equip_auto_activity_prop(act, prop_c)
-			act.show_pixel_bubble("coffee", "茶香暖洋洋", 5.8)
+			act.show_pixel_bubble("tea", "", 4.6)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(10.5, 15.0)
 			summary = "%s 在 #%s (%s) 泡茶享点心" % [act.char_id, uid, lbl]
 
 		"study_craft":
 			if "easel" in bid:
 				_equip_auto_activity_prop(act, "paintbrush")
-				act.show_pixel_bubble("happy", "画张新速写", 5.8)
+				act.show_pixel_bubble("sparkle", "", 4.6)
 			elif "potting" in bid or "trellis" in bid:
 				_equip_auto_activity_prop(act, "watering_can")
-				act.show_pixel_bubble("happy", "给花浇点水", 5.8)
+				act.show_pixel_bubble("leaf", "", 4.6)
 			else:
 				_equip_auto_activity_prop(act, "book")
-				act.show_pixel_bubble("think", "翻翻喜欢的书", 5.8)
+				act.show_pixel_bubble("book", "", 4.6)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(11.0, 16.0)
 			summary = "%s 在 #%s (%s) 专注手作阅读" % [act.char_id, uid, lbl]
 
@@ -1142,13 +1144,13 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 				if not (st.get("day_extinguished_uids", null) is Dictionary):
 					st["day_extinguished_uids"] = {}
 				(st["day_extinguished_uids"] as Dictionary)[uid] = true
-				act.show_pixel_bubble("check", "收好白昼灯火", 5.2)
+				act.show_pixel_bubble("check", "", 4.2)
 				st["next_eval_t"] = _sim_clock + _rng.randf_range(10.0, 14.5)
 				summary = "%s 顺手熄灭了白昼灯 #%s (%s)" % [act.char_id, uid, lbl]
 			else:
 				_equip_auto_activity_prop(act, "hand_lantern")
 				act.trigger_greet_hop()
-				act.show_pixel_bubble("happy", "点亮暖灯咯", 5.4)
+				act.show_pixel_bubble("sparkle", "", 4.4)
 				st["next_eval_t"] = _sim_clock + _rng.randf_range(8.5, 12.5)
 				summary = "%s 提灯点亮了 #%s (%s)" % [act.char_id, uid, lbl]
 
@@ -1157,16 +1159,16 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 				if scene_loader.is_world_point_rain_sheltered(act.current_anchor_pos, -0.04):
 					if (act.equipped_prop_id in ["umbrella", "rain_umbrella"]) and bool(act.get_meta("auto_rain_umbrella", false)):
 						act.unequip_handheld_prop()
-					act.show_pixel_bubble("happy", "檐下听夏雨", 5.8)
+					act.show_pixel_bubble("sparkle", "", 4.6)
 					summary = "%s 走入 #%s (%s) 檐下收伞听雨" % [act.char_id, uid, lbl]
 				else:
 					act.equip_handheld_prop(scene_loader.catalog, "umbrella")
 					act.set_meta("auto_rain_umbrella", true)
-					act.show_pixel_bubble("sweat", "撑伞听夏雨", 5.8)
+					act.show_pixel_bubble("sweat", "", 4.6)
 					summary = "%s 撑伞来到 #%s (%s) 避雨听雨" % [act.char_id, uid, lbl]
 			else:
 				_equip_auto_activity_prop(act, "flower_bouquet")
-				act.show_pixel_bubble("happy", "窗边阳光真好", 5.8)
+				act.show_pixel_bubble("leaf", "", 4.6)
 				summary = "%s 来到 #%s (%s) 沐浴天光" % [act.char_id, uid, lbl]
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(10.0, 15.0)
 

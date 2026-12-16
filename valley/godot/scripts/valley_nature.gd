@@ -194,7 +194,8 @@ func on_scene() -> void:
 			players["rain"].volume_db = -100.0
 	pin_weather(true)
 	base_weather = scene.scene_weather
-	automatic = temperate() and scene.current_scene_path.begins_with("res://scenes_data/") and base_weather in [CLEAR, AUTUMN]
+	var is_natural_outdoor: bool = scene.current_scene_path.begins_with("res://scenes_data/") or scene.current_scene_path.begins_with("res://starter_world/")
+	automatic = temperate() and is_natural_outdoor and base_weather in [CLEAR, AUTUMN]
 	_auto_blend_t = 1.0
 	_last_applied_night_mult = -1.0
 	_last_applied_always_mult = -1.0

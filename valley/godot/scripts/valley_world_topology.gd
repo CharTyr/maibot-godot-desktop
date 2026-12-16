@@ -16,12 +16,41 @@ const BUILTIN_SCENES: Array[Dictionary] = [
 ]
 
 var scenes: Array[Dictionary] = []
+var formal_scenes: Array[Dictionary] = []
 var home_keys: Dictionary = {}
+var formal_home_keys: Dictionary = {}
 const Rooms = preload("res://scripts/valley_room_generator.gd")
 var room_plans: Dictionary = {}
 var room_doors: Dictionary = {}
 var upper_floors: Dictionary = {} # upper path -> lower path
 var stair_targets: Dictionary = {} # both directions
+
+const FORMAL_STARTER_OUTDOOR_PATH: String = "res://starter_world/01_starter_island.json"
+const FORMAL_STARTER_COTTAGE_KEY: String = "bldg_starter_cottage"
+const FORMAL_STARTER_COTTAGE_PATH: String = "res://starter_world/02_starter_cottage.json"
+const FORMAL_SCENES: Array[Dictionary] = [
+	{
+		"path": FORMAL_STARTER_OUTDOOR_PATH,
+		"short": "主岛",
+		"title": "晴风小岛",
+		"outdoor": true,
+	},
+	{
+		"path": FORMAL_STARTER_COTTAGE_PATH,
+		"short": "小屋",
+		"title": "晴窗小屋",
+		"home_key": FORMAL_STARTER_COTTAGE_KEY,
+		"outside_path": FORMAL_STARTER_OUTDOOR_PATH,
+	},
+]
+const FORMAL_HOMES: Dictionary = {
+	"bldg_starter_cottage": {
+		"outside_path": FORMAL_STARTER_OUTDOOR_PATH,
+		"path": FORMAL_STARTER_COTTAGE_PATH,
+		"title": "晴窗小屋",
+	},
+}
+const FORMAL_HOME_ORDER: Array[String] = ["bldg_starter_cottage"]
 
 
 # Four original homes retain their public paths and keyboard slots. Other
@@ -42,8 +71,32 @@ const HOMES := {
 
 
 static func home_path(key: String) -> String:
+	if FORMAL_HOMES.has(key):
+		return String(FORMAL_HOMES[key]["path"])
 	var info: Dictionary = HOMES[key]
 	return BUILTIN_SCENES[info.plan].path if info.get("original", false) else "interior://" + key
+
+
+static func is_formal_scene_path(path: String) -> bool:
+	return path.begins_with("res://starter_world/") or path.begins_with("interior://starter_")
+
+
+static func is_dev_scene_path(path: String) -> bool:
+	if path.begins_with("res://scenes_data/"):
+		return true
+	return path.begins_with("interior://") and not path.begins_with("interior://starter_")
+
+
+static func get_home_info(key: String) -> Dictionary:
+	if FORMAL_HOMES.has(key):
+		return FORMAL_HOMES[key]
+	if HOMES.has(key):
+		return HOMES[key]
+	return {}
+
+
+static func has_home_key(key: String) -> bool:
+	return FORMAL_HOMES.has(key) or HOMES.has(key)
 
 
 static func _read_scene(path: String) -> Dictionary:
@@ -186,14 +239,20 @@ func configure_floor(path: String, scene: Dictionary) -> void:
 
 func load_all() -> void:
 	scenes.clear()
+	formal_scenes.clear()
 	for bs in BUILTIN_SCENES:
 		scenes.append(bs.duplicate(true))
+	for fs in FORMAL_SCENES:
+		formal_scenes.append(fs.duplicate(true))
 
 	room_plans.clear()
 	room_doors.clear()
 	upper_floors.clear()
 	stair_targets.clear()
 	home_keys.clear()
+	formal_home_keys.clear()
+	for fkey in FORMAL_HOMES:
+		formal_home_keys[String(FORMAL_HOMES[fkey]["path"])] = fkey
 	for key in HOMES:
 		var path := home_path(key)
 		home_keys[path] = key
@@ -229,10 +288,15 @@ func load_all() -> void:
 			var full_p: String = "user://ugc_scenes/" + f_item
 			var num_s: String = f_item.get_basename().replace("ugc_room_", "")
 			var label_s: String = "[新室#%s]" % num_s
-			scenes.append({"path": full_p, "short": label_s, "title": "自建室内#" + num_s})
-			if f_item.begins_with("ugc_room_"):
-				var data := _read_scene(full_p)
-				if data.has("floor_count"):
+			var data := _read_scene(full_p)
+			var rs_v: Variant = data.get("room_spec", {})
+			var exit_to: String = String((rs_v as Dictionary).get("exit_portal_to", "")) if rs_v is Dictionary else ""
+			var entry_d := {"path": full_p, "short": label_s, "title": "自建室内#" + num_s}
+			if is_formal_scene_path(exit_to):
+				formal_scenes.append(entry_d)
+			else:
+				scenes.append(entry_d)
+				if f_item.begins_with("ugc_room_") and data.has("floor_count"):
 					_register_ugc_rooms(full_p, f_item.get_basename(), "自建室内#" + num_s, data)
 
 
@@ -261,9 +325,27 @@ func find_index_by_path(path: String) -> int:
 	return -1
 
 
+func find_formal_index_by_path(path: String) -> int:
+	for i in range(formal_scenes.size()):
+		if String(formal_scenes[i]["path"]) == path:
+			return i
+	return -1
+
+
+func is_formal_path(path: String) -> bool:
+	return is_formal_scene_path(path) or find_formal_index_by_path(path) >= 0
+
+
+func has_scene_path(path: String) -> bool:
+	return find_index_by_path(path) >= 0 or find_formal_index_by_path(path) >= 0
+
+
 func get_friendly_title(path: String) -> String:
 	if path.is_empty():
 		return "未绑定"
+	for fsd in formal_scenes:
+		if String(fsd["path"]) == path:
+			return String(fsd.get("title", fsd.get("short", path.get_file())))
 	for sd in scenes:
 		if String(sd["path"]) == path:
 			return String(sd.get("title", sd.get("short", path.get_file())))
@@ -420,8 +502,12 @@ func spawn_linked_interior_for_door(scene_loader: ValleySceneLoader, door_node: 
 		scene_loader.update_selected_outdoor_building(changed)
 	scene_loader.bind_portal_target_on_node(door_node, new_scene_path)
 	var short_lbl: String = "[新室#%d]" % room_num
-	scenes.append({"path": new_scene_path, "short": short_lbl, "title": "自建室内#%d(%s)" % [room_num, in_theme]})
-	_register_ugc_rooms(new_scene_path, key, "自建室内#" + str(room_num), new_room_payload)
+	var spawned_entry := {"path": new_scene_path, "short": short_lbl, "title": "自建室内#%d(%s)" % [room_num, in_theme]}
+	if is_formal_path(scene_loader.current_scene_path):
+		formal_scenes.append(spawned_entry)
+	else:
+		scenes.append(spawned_entry)
+		_register_ugc_rooms(new_scene_path, key, "自建室内#" + str(room_num), new_room_payload)
 
 	return {
 		"ok": true,

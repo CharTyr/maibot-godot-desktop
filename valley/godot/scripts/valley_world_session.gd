@@ -16,6 +16,7 @@ var character_packs: Dictionary = {}
 var blueprints: Dictionary = {}
 var catalog_overrides: Dictionary = {}
 var active_scene := ""
+var world_mode := "formal"
 var solar_hour := 10.5
 var store
 var load_error := ""
@@ -56,6 +57,11 @@ func open_slot(name: String) -> void:
 	blueprints = world.get("blueprints", {})
 	catalog_overrides = world.get("catalog_overrides", {})
 	active_scene = world.active_scene
+	var saved_mode: String = String(world.get("world_mode", "")).strip_edges().to_lower()
+	if saved_mode in ["formal", "dev"]:
+		world_mode = saved_mode
+	else:
+		world_mode = "formal" if ValleyWorldTopology.is_formal_scene_path(active_scene) else "dev"
 	solar_hour = world.solar_hour
 	recovered = result.get("recovered", false)
 	if not world.has("interior_version"):
@@ -151,8 +157,12 @@ func capture(loader: ValleySceneLoader, hour: float) -> void:
 		if not actor.equipped_prop_id.is_empty() and not actor.get_meta("auto_rain_umbrella", false):
 			ref["equipped_prop"] = actor.equipped_prop_id
 		refs.append(ref)
-		var tracked: bool = residents.get(cid, {}).get("transferred", false)
+		var tracked: bool = (world_mode == "formal") or residents.get(cid, {}).get("transferred", false)
 		residents[cid] = {"scene_path": path, "transferred": tracked}
+		if world_mode == "formal":
+			for other in scenes:
+				if other != path:
+					_remove_resident(scenes[other], cid)
 	scene["residents_ref"] = refs
 	scenes[path] = scene
 
@@ -162,6 +172,14 @@ func transfer(cid: String, path: String) -> void:
 	for other in scenes:
 		if other != path:
 			_remove_resident(scenes[other], cid)
+
+
+func remove_resident_everywhere(cid: String) -> void:
+	if cid.is_empty():
+		return
+	residents.erase(cid)
+	for sc_path in scenes:
+		_remove_resident(scenes[sc_path], cid)
 
 
 func _remove_resident(scene: Dictionary, cid: String) -> void:
@@ -227,7 +245,7 @@ func prepare_scene(path: String, registry: ValleyCharacterRegistry, reset: bool,
 		ref["char_id"] = registry.resolve_char_id_from_ref(ref)
 	for cid in residents:
 		var person: Dictionary = residents[cid]
-		if person.get("transferred", false) and person.scene_path != path:
+		if (world_mode == "formal" or person.get("transferred", false)) and person.scene_path != path:
 			_remove_resident(scene, cid)
 	return scene
 
@@ -235,9 +253,9 @@ func prepare_scene(path: String, registry: ValleyCharacterRegistry, reset: bool,
 func status() -> Dictionary:
 	var locations := {}
 	for cid in residents:
-		if residents[cid].get("transferred", false):
+		if world_mode == "formal" or residents[cid].get("transferred", false):
 			locations[cid] = residents[cid].scene_path
-	return {"slot": slot, "persistent": store != null and load_error.is_empty(),
+	return {"slot": slot, "world_mode": world_mode, "persistent": store != null and load_error.is_empty(),
 		"load_error": load_error, "recovered": recovered, "resident_locations": locations,
 		"settlement_count": settlements.size()}
 
@@ -247,8 +265,8 @@ func checkpoint() -> Dictionary:
 		return {"ok": false, "reason": load_error}
 	if store == null:
 		return {"ok": false, "reason": "volatile_world"}
-	return store.save_world({"interior_version": 1, "active_scene": active_scene, "solar_hour": solar_hour,
-		"scenes": scenes, "residents": residents, "settlements": settlements,
+	return store.save_world({"interior_version": 1, "world_mode": world_mode, "active_scene": active_scene,
+		"solar_hour": solar_hour, "scenes": scenes, "residents": residents, "settlements": settlements,
 		"character_packs": character_packs, "blueprints": blueprints, "catalog_overrides": catalog_overrides})
 
 

@@ -124,6 +124,7 @@ func _run() -> void:
 	var game = load("res://scenes/main.tscn").instantiate()
 	root.add_child(game)
 	game.autonomy_director.set_enabled(false)
+	game.load_standalone_scene(6)
 	hud = game.pocket_hud
 	for i in 6:
 		await process_frame

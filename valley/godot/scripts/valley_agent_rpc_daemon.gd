@@ -656,6 +656,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				"supported_props": ValleyPropForge.list_supported_props(),
 				"catalog_block_count": scene_loader.catalog.blocks.size() if (scene_loader != null and scene_loader.catalog != null) else 0,
 				"scenes": world_topology.scenes if world_topology != null else [],
+				"formal_scenes": world_topology.formal_scenes if world_topology != null else [],
+				"world_mode": String(main_ctrl.world_session.world_mode) if (main_ctrl != null and main_ctrl.get("world_session") != null) else "formal",
 				"methods": [
 					"rpc.ping", "rpc.describe", "events.subscribe", "events.unsubscribe",
 					"world.get_snapshot", "world.query_spatial", "world.emit_custom_event",

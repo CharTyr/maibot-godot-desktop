@@ -20,14 +20,6 @@ const BUILTIN_CHAR_NAMES_ZH: Dictionary = {
 	"whale": "鲸鲸"
 }
 
-const GREET_LINES_ZH: Array[String] = [
-	"今天风很舒服",
-	"茶刚泡好",
-	"过来坐会儿吧",
-	"阳光落进来了",
-	"正想找你聊聊天"
-]
-
 const HOME_ORDER: Array[String] = [
 	"bldg_main_gable",
 	"bldg_east_wing",
@@ -156,7 +148,6 @@ var _hud_toast_tw: Tween = null
 
 # --- 生活化手帐记录 ---
 var diary_entries: Array[Dictionary] = []
-var _greet_idx: int = 0
 
 
 func setup(p_game: Control) -> void:
@@ -180,7 +171,7 @@ func setup(p_game: Control) -> void:
 	world_bubble_overlay.hud = self
 	add_child(world_bubble_overlay)
 
-	_seed_initial_diary()
+	diary_entries.clear()
 	_build_everyday_bars()
 	_build_resident_card()
 	_build_modals()
@@ -197,12 +188,25 @@ func setup(p_game: Control) -> void:
 	sync_all_state()
 
 
-func _seed_initial_diary() -> void:
-	diary_entries = [
-		{"icon": "leaf", "when": "晨间", "who": "四叶", "text": "给窗台的小盆栽浇了水"},
-		{"icon": "book", "when": "上午", "who": "玛丽娜", "text": "在窗边翻看植物图鉴"},
-		{"icon": "cup", "when": "片刻前", "who": "阿霞", "text": "把刚泡好的热茶端上木桌"}
-	]
+func _is_formal_world() -> bool:
+	if game != null and game.has_method("is_formal_world"):
+		return bool(game.call("is_formal_world"))
+	if scene_loader != null and world_topology != null:
+		return world_topology.is_formal_path(scene_loader.current_scene_path)
+	return false
+
+
+func _default_world_resident_id() -> String:
+	var reg := scene_loader.character_registry if scene_loader != null else null
+	if game != null:
+		var ws: Variant = game.get("world_session")
+		if ws != null and ws.get("residents") is Dictionary:
+			var res_map: Dictionary = ws.get("residents")
+			for cid_k in res_map.keys():
+				var cid_s := String(cid_k)
+				if not cid_s.is_empty() and (reg == null or reg.has_character(cid_s)):
+					return cid_s
+	return "clover" if _is_formal_world() else "marina"
 
 
 func _is_guest_scene_active() -> bool:
@@ -360,8 +364,8 @@ static func sanitize_room_display_title(raw_title: String) -> String:
 	if low.begins_with("ugc_room_"):
 		var num_u := low.trim_prefix("ugc_room_").strip_edges()
 		return ("自建小屋 " + num_u) if not num_u.is_empty() else "自建小屋"
-	if ValleyWorldTopology.HOMES.has(low):
-		var hi: Dictionary = ValleyWorldTopology.HOMES[low]
+	if ValleyWorldTopology.has_home_key(low):
+		var hi: Dictionary = ValleyWorldTopology.get_home_info(low)
 		return String(hi.get("title", "山谷小屋"))
 	if ValleyWorldTopology.Rooms.STYLES.has(low):
 		var st_arr: Array = ValleyWorldTopology.Rooms.STYLES[low]
@@ -560,7 +564,7 @@ func _rebuild_top_right_portraits(actors: Array[ValleyResidentActor]) -> void:
 		else:
 			cids.append(pinned_cid)
 	if cids.is_empty():
-		var fb_cid := selected_resident_id if (not selected_resident_id.is_empty() and (reg == null or reg.has_character(selected_resident_id))) else "marina"
+		var fb_cid := selected_resident_id if (not selected_resident_id.is_empty() and (reg == null or reg.has_character(selected_resident_id))) else _default_world_resident_id()
 		cids.append(fb_cid)
 
 	var sig := "%s|sel=%s|cmd=%s|open=%d|live=%d" % [",".join(cids), selected_resident_id, cmd_cid, 1 if is_resident_card_open else 0, actors.size()]
@@ -947,7 +951,7 @@ func _resolve_active_resident() -> ValleyResidentActor:
 		inspected_resident_actor = null
 		if scene_loader != null and scene_loader.character_registry != null and not selected_resident_id.is_empty():
 			if not scene_loader.character_registry.has_character(selected_resident_id):
-				selected_resident_id = "marina"
+				selected_resident_id = _default_world_resident_id()
 		return null
 	if (
 		inspected_resident_actor != null
@@ -988,7 +992,7 @@ func _refresh_resident_card_contents() -> void:
 		btn_res_seat.display_label = "起身" if act.is_seated_or_seating() else "小坐"
 		btn_res_seat.queue_redraw()
 	else:
-		var fallback_cid := selected_resident_id if not selected_resident_id.is_empty() else "marina"
+		var fallback_cid := selected_resident_id if not selected_resident_id.is_empty() else _default_world_resident_id()
 		res_portrait_rect.texture = UI.get_character_face_icon(reg, fallback_cid)
 		res_name_lbl.text = _char_display_name(fallback_cid)
 		res_state_lbl.text = "这里还没有伙伴"
@@ -1004,6 +1008,8 @@ func _refresh_resident_card_contents() -> void:
 		for c in res_diary_vbox.get_children():
 			res_diary_vbox.remove_child(c)
 			c.queue_free()
+		if diary_entries.is_empty():
+			res_diary_vbox.add_child(UI.make_label("还没有记录", UI.COL_LIGHT_DIM, 12))
 		var start_i := maxi(0, diary_entries.size() - 5)
 		var first_row := true
 		for i in range(diary_entries.size() - 1, start_i - 1, -1):
@@ -1159,7 +1165,12 @@ func _summon_or_switch_character(want_cid: String) -> void:
 		cur_act.clear_pixel_bubble()
 		if game != null and game.has_method("replace_command_resident_id"):
 			game.call("replace_command_resident_id", rep_id, want_cid)
-	_append_diary("users", _char_display_name(want_cid), "推门来到了屋里")
+	if _is_formal_world() and not _is_guest_scene_active() and game != null:
+		var ws_sw: Variant = game.get("world_session")
+		if ws_sw != null:
+			if not rep_id.is_empty() and rep_id != want_cid:
+				ws_sw.call("remove_resident_everywhere", rep_id)
+			ws_sw.call("transfer", want_cid, scene_loader.current_scene_path)
 	_focus_resident(want_cid)
 
 
@@ -1167,11 +1178,11 @@ func _on_resident_chat_pressed() -> void:
 	var act := _resolve_active_resident()
 	if act == null:
 		return
-	var line := GREET_LINES_ZH[_greet_idx % GREET_LINES_ZH.size()]
-	_greet_idx += 1
-	act.trigger_greet_hop()
-	act.show_pixel_bubble("heart", line, 4.2)
-	_append_diary("heart", _char_display_name(act.char_id), "轻声说「%s」" % line)
+	if act.state == ValleyResidentActor.State.STANDING:
+		act.trigger_greet_hop()
+		act.show_pixel_bubble("heart", "", 3.2)
+	else:
+		act.react_to_light_touch()
 	_refresh_resident_card_contents()
 
 
@@ -1203,7 +1214,8 @@ func _on_resident_seat_pressed() -> void:
 	elif _did_resident_acquire_seat(act, res_v):
 		_append_diary("seat", _char_display_name(act.char_id), "找了张舒服的椅子坐下")
 	else:
-		act.show_pixel_bubble("chat", "附近没有空座啦", 2.4)
+		act.show_pixel_bubble("question", "", 2.0)
+		show_toast("附近没有空座")
 	_refresh_resident_card_contents()
 
 
@@ -1312,7 +1324,8 @@ func _build_modals() -> void:
 	map_head.add_child(btn_map_locate)
 	btn_map_enter = UI.PocketKeyButton.new("home", "前往这栋建筑", false, "coral", Vector2(102, 32), false, "前往这里")
 	btn_map_enter.pressed.connect(func() -> void:
-		_on_floorplan_room_clicked(ValleyWorldTopology.home_path(selected_map_home_key))
+		var dest := ValleyWorldTopology.home_path(selected_map_home_key) if ValleyWorldTopology.has_home_key(selected_map_home_key) else selected_map_home_key
+		_on_floorplan_room_clicked(dest)
 	)
 	map_head.add_child(btn_map_enter)
 	var btn_map_close := UI.PocketKeyButton.new("close", "关闭地图 · Esc", false, "normal", Vector2(72, 32), false, "关闭")
@@ -1556,8 +1569,15 @@ func _apply_appearance(recipe: Dictionary, display_name: String, make_copy: bool
 	selected_resident_id = cid
 	if game != null and game.has_method("replace_command_resident_id"):
 		game.call("replace_command_resident_id", current, cid)
+	if _is_formal_world() and not _is_guest_scene_active() and game != null:
+		var ws_ap: Variant = game.get("world_session")
+		if ws_ap != null:
+			if not current.is_empty() and current != cid:
+				ws_ap.call("remove_resident_everywhere", current)
+			ws_ap.call("transfer", cid, scene_loader.current_scene_path)
 	_portrait_strip_sig = ""
-	_append_diary("hanger", display_name, "换了新造型" if change_existing else "来到了山谷")
+	if not _is_formal_world():
+		_append_diary("hanger", display_name, "换了新造型" if change_existing else "来到了山谷")
 	open_modal("")
 	sync_top_bar()
 	var resident := _resolve_active_resident()
@@ -1573,9 +1593,11 @@ func _apply_appearance(recipe: Dictionary, display_name: String, make_copy: bool
 
 func _resolve_home_key_for_scene_path(cur: String) -> String:
 	if cur.is_empty() or scene_loader == null or world_topology == null:
-		return "bldg_main_gable"
+		return ValleyWorldTopology.FORMAL_STARTER_COTTAGE_KEY if _is_formal_world() else "bldg_main_gable"
 	if not scene_loader.is_indoor_scene and not cur.begins_with("guest://"):
 		return "__outdoor__"
+	if world_topology.formal_home_keys.has(cur):
+		return String(world_topology.formal_home_keys[cur])
 	if world_topology.home_keys.has(cur):
 		return String(world_topology.home_keys[cur])
 	if world_topology.room_plans.has(cur):
@@ -1583,10 +1605,15 @@ func _resolve_home_key_for_scene_path(cur: String) -> String:
 		var rk := String(rp.get("key", ""))
 		if not rk.is_empty() and ValleyWorldTopology.HOMES.has(rk):
 			return rk
-	for hk in HOME_ORDER:
-		var hp := ValleyWorldTopology.home_path(hk)
-		if cur == hp or cur.begins_with("interior://" + hk + "/"):
-			return hk
+	for fhk in ValleyWorldTopology.FORMAL_HOME_ORDER:
+		var fhp := ValleyWorldTopology.home_path(fhk)
+		if cur == fhp or cur.begins_with("interior://" + fhk + "/"):
+			return fhk
+	if not _is_formal_world():
+		for hk in HOME_ORDER:
+			var hp := ValleyWorldTopology.home_path(hk)
+			if cur == hp or cur.begins_with("interior://" + hk + "/"):
+				return hk
 	return "__current_room__"
 
 
@@ -1637,10 +1664,12 @@ func _rebuild_map_modal() -> void:
 		)
 		map_nav_vbox.add_child(cur_row)
 
+	var is_formal := _is_formal_world()
 	var empty_faces: Array[Texture2D] = []
 	var out_here := (actual_here_key == "__outdoor__")
 	var out_faces: Array[Texture2D] = live_faces if out_here else empty_faces
-	var out_row := Views.MapDirectoryRow.new("tree", "户外山谷", selected_map_home_key == "__outdoor__", out_here, out_faces)
+	var out_label := world_topology.get_friendly_title(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH) if is_formal else "户外山谷"
+	var out_row := Views.MapDirectoryRow.new("tree", out_label, selected_map_home_key == "__outdoor__", out_here, out_faces)
 	out_row.pressed.connect(func() -> void:
 		UI.play_sfx("tab", self)
 		selected_map_home_key = "__outdoor__"
@@ -1652,10 +1681,11 @@ func _rebuild_map_modal() -> void:
 	rule.custom_minimum_size = Vector2(0, 4)
 	map_nav_vbox.add_child(rule)
 
-	for hk in HOME_ORDER:
-		if not ValleyWorldTopology.HOMES.has(hk):
+	var active_home_order: Array[String] = ValleyWorldTopology.FORMAL_HOME_ORDER if is_formal else HOME_ORDER
+	for hk in active_home_order:
+		if not ValleyWorldTopology.has_home_key(hk):
 			continue
-		var info: Dictionary = ValleyWorldTopology.HOMES[hk]
+		var info: Dictionary = ValleyWorldTopology.get_home_info(hk)
 		var title_s := String(info.get("title", hk))
 		var is_sel := (selected_map_home_key == hk)
 		var is_here := (actual_here_key == hk)
@@ -1669,16 +1699,41 @@ func _rebuild_map_modal() -> void:
 		)
 		map_nav_vbox.add_child(h_row)
 
+	if is_formal:
+		for fsd in world_topology.formal_scenes:
+			var fp := String(fsd.get("path", ""))
+			if fp == ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH or world_topology.formal_home_keys.has(fp):
+				continue
+			if actual_here_key == "__current_room__" and cur_path == fp:
+				continue
+			var u_title := sanitize_room_display_title(String(fsd.get("title", "自建小屋")))
+			var u_row := Views.MapDirectoryRow.new("home", u_title, selected_map_home_key == fp, cur_path == fp, live_faces if cur_path == fp else empty_faces)
+			var cap_fp := fp
+			u_row.pressed.connect(func() -> void:
+				UI.play_sfx("tab", self)
+				selected_map_home_key = cap_fp
+				_rebuild_map_modal()
+			)
+			map_nav_vbox.add_child(u_row)
+
 	btn_map_locate.visible = actual_here_key != selected_map_home_key
-	btn_map_enter.visible = ValleyWorldTopology.HOMES.has(selected_map_home_key) and cur_path != ValleyWorldTopology.home_path(selected_map_home_key)
+	var enter_target := ""
+	if ValleyWorldTopology.has_home_key(selected_map_home_key):
+		enter_target = ValleyWorldTopology.home_path(selected_map_home_key)
+	elif is_formal and world_topology.find_formal_index_by_path(selected_map_home_key) >= 0:
+		enter_target = selected_map_home_key
+	btn_map_enter.visible = not enter_target.is_empty() and cur_path != enter_target
 	if selected_map_home_key == "__outdoor__":
-		map_title_lbl.text = "山谷漫游地图"
+		map_title_lbl.text = out_label if is_formal else "山谷漫游地图"
 	elif selected_map_home_key == "__current_room__":
 		map_title_lbl.text = "%s · 当前位置" % _clean_scene_title(cur_path)
-	else:
-		var h_info: Dictionary = ValleyWorldTopology.HOMES.get(selected_map_home_key, {})
+	elif ValleyWorldTopology.has_home_key(selected_map_home_key):
+		var h_info: Dictionary = ValleyWorldTopology.get_home_info(selected_map_home_key)
 		var base_t := String(h_info.get("title", "建筑户型图"))
 		map_title_lbl.text = ("%s · 当前所在" % base_t) if actual_here_key == selected_map_home_key else base_t
+	else:
+		var custom_t := _clean_scene_title(selected_map_home_key)
+		map_title_lbl.text = ("%s · 当前所在" % custom_t) if cur_path == selected_map_home_key else custom_t
 	floorplan_canvas.rebuild_layout(selected_map_home_key)
 
 
@@ -1727,6 +1782,8 @@ func _return_home_from_guest() -> void:
 	var back_path := ""
 	if ws != null and not String(ws.get("active_scene")).is_empty() and not String(ws.get("active_scene")).begins_with("guest://"):
 		back_path = String(ws.get("active_scene"))
+	elif _is_formal_world():
+		back_path = ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH
 	else:
 		back_path = world_topology.get_path_at(int(game.get("current_scene_idx")))
 	_transition_to_scene_path(back_path)
@@ -1825,8 +1882,8 @@ func _rebuild_visit_modal() -> void:
 				visit_cards_hbox.add_child(u_card)
 				added_saved_cards += 1
 
-	# 若本地尚无存档车票，默认提供第二张邻屋明信片车票，确保始终构成饱满对称的三卡版式
-	if added_saved_cards == 0:
+	# 仅开发演示模式提供邻屋示例车票；正式世界绝不引导至 Demo 场景
+	if added_saved_cards == 0 and not _is_formal_world():
 		var patisserie_path := ValleyWorldTopology.home_path("bldg_lavender_patisserie")
 		var pat_card := Views.PostcardTicketControl.new(
 			"薰衣草甜品店",

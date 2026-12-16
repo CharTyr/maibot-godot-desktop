@@ -43,6 +43,7 @@ var mat_ground_shared: ShaderMaterial
 var flora_scatter: MeadowFloraScatter
 
 var current_scene_idx: int = 0
+var startup_world_slot_override: String = ""
 var command_resident_id: String = ""
 var world_session := preload("res://scripts/valley_world_session.gd").new()
 var _nav_rebake_countdown: int = 0
@@ -128,6 +129,7 @@ func _ready() -> void:
 	if workbench.topology_overlay != null:
 		workbench.topology_overlay.nav_graph = nav_graph
 	workbench.request_switch_scene.connect(load_standalone_scene)
+	workbench.request_switch_scene_path.connect(func(scene_path: String) -> void: load_scene_by_path(scene_path))
 	workbench.save_world = save_world
 	workbench.request_cycle_biome.connect(_cycle_outdoor_biome)
 	workbench.request_cycle_weather.connect(_cycle_outdoor_weather)
@@ -490,7 +492,7 @@ func _post_scene_loaded_sync() -> void:
 		workbench.clear_inspected_target()
 		workbench.marquee_selected_nodes.clear()
 		workbench.marquee_selected_bldgs.clear()
-		workbench.refresh_scene_buttons(current_scene_idx)
+		workbench.refresh_scene_buttons(current_scene_idx, is_formal_world(), scene_loader.current_scene_path)
 		if workbench.is_terra_mode:
 			workbench.set_terra_mode(false)
 		if workbench.is_topology_mode:
@@ -512,17 +514,34 @@ func _post_scene_loaded_sync() -> void:
 		pocket_hud.sync_all_state()
 
 
+func is_formal_world() -> bool:
+	return world_session != null and world_session.world_mode == "formal"
+
+
+func load_formal_starter_scene() -> bool:
+	if world_session != null:
+		world_session.world_mode = "formal"
+	return load_scene_by_path(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH)
+
+
 func _start_world(args: PackedStringArray) -> void:
 	# Headless tools and test scenes should never load or autosave a player's slot.
 	var normal_game := get_tree().current_scene == self and DisplayServer.get_name() != "headless"
 	var cli := OS.get_cmdline_args()
 	var automated := "--quit-after" in cli or "--script" in cli or "-s" in cli
 	var slot := "default" if normal_game and not automated else ""
+	var dev_scene_idx := -1
 	for arg in args:
 		if arg.begins_with("--world-slot="):
 			slot = arg.trim_prefix("--world-slot=")
+		elif arg.begins_with("--dev-scene="):
+			var raw_idx := arg.trim_prefix("--dev-scene=").strip_edges()
+			if raw_idx.is_valid_int():
+				dev_scene_idx = raw_idx.to_int()
 	if "--volatile-world" in args or "--verify-pipeline" in args or "--rpc-daemon-test" in args:
 		slot = ""
+	if not startup_world_slot_override.is_empty():
+		slot = startup_world_slot_override
 	world_session.open_slot(slot)
 	world_session.restore_dependencies(scene_loader)
 	if not world_session.active_scene.is_empty() and world_session.load_error.is_empty():
@@ -538,7 +557,11 @@ func _start_world(args: PackedStringArray) -> void:
 			world_session.load_error = reason
 			world_session.slot = slot_name
 			solar_hour = 10.5
-		load_standalone_scene(6)
+			load_formal_starter_scene()
+		elif dev_scene_idx >= 0 and dev_scene_idx < world_topology.count():
+			load_standalone_scene(dev_scene_idx)
+		else:
+			load_formal_starter_scene()
 	if not world_session.load_error.is_empty():
 		_notice("无法读取世界存档，已暂停写入，原存档将保留。", world_session.load_error)
 	elif world_session.recovered:
@@ -586,6 +609,8 @@ func save_world() -> Dictionary:
 func load_standalone_scene(idx: int) -> bool:
 	if idx < 0 or idx >= world_topology.count():
 		return false
+	if world_session != null:
+		world_session.world_mode = "dev"
 	return load_scene_by_path(world_topology.get_path_at(idx))
 
 
@@ -600,7 +625,7 @@ func _remember_room() -> void:
 
 
 func prepare_destination(scene_path: String, reset: bool = false) -> Dictionary:
-	if world_topology.find_index_by_path(scene_path) < 0:
+	if not world_topology.has_scene_path(scene_path):
 		return {}
 	var initial := {}
 	if world_topology.home_keys.has(scene_path) and (reset or not world_session.scenes.has(scene_path)):
@@ -621,14 +646,20 @@ func prepare_destination(scene_path: String, reset: bool = false) -> Dictionary:
 func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_uid: String = "") -> bool:
 	if not bypass_draft and scene_loader.current_scene_path == scene_path and not scene_path.is_empty():
 		return true
+	if not world_topology.has_scene_path(scene_path):
+		return false
 	var idx := world_topology.find_index_by_path(scene_path)
 	if idx < 0:
-		return false
+		idx = world_topology.find_formal_index_by_path(scene_path)
 	var data := prepare_destination(scene_path, bypass_draft)
 	if data.is_empty():
 		return false
+	if ValleyWorldTopology.is_dev_scene_path(scene_path) and world_session != null:
+		world_session.world_mode = "dev"
 	if data.get("type") == "indoor":
-		if world_topology.home_keys.has(scene_path):
+		if world_topology.formal_home_keys.has(scene_path):
+			data["interior_key"] = world_topology.formal_home_keys[scene_path]
+		elif world_topology.home_keys.has(scene_path):
 			data["interior_key"] = world_topology.home_keys[scene_path]
 		if not world_topology.room_plans.has(scene_path) and not portal_uid.is_empty() and not scene_loader.is_indoor_scene and not scene_loader.current_scene_path.begins_with("guest://") and data.has("room_spec"):
 			data.room_spec.exit_portal_to = scene_loader.current_scene_path
@@ -636,7 +667,7 @@ func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_u
 	if bypass_draft:
 		world_session.scenes.erase(scene_path)
 		world_session.histories.erase(scene_path)
-	current_scene_idx = idx
+	current_scene_idx = maxi(0, idx)
 	_apply_camera_header_from_scene_dict(data)
 	scene_loader.load_scene_from_dict(data, scene_path, cam_pitch_deg, cam_yaw_deg)
 	_post_scene_loaded_sync()
@@ -1463,7 +1494,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				_on_workbench_peek_step(0)
 				return
 			KEY_F1:
-				load_standalone_scene(10)
+				if not is_formal_world():
+					load_standalone_scene(10)
 				return
 			KEY_F2:
 				set_solar_hour(solar_hour - 0.75)
@@ -1472,34 +1504,44 @@ func _unhandled_input(event: InputEvent) -> void:
 				set_solar_hour(solar_hour + 0.75)
 				return
 			KEY_0:
-				load_standalone_scene(9)
+				if not is_formal_world():
+					load_standalone_scene(9)
 				return
 			KEY_1:
-				load_standalone_scene(0)
+				if not is_formal_world():
+					load_standalone_scene(0)
 				return
 			KEY_2:
-				load_standalone_scene(1)
+				if not is_formal_world():
+					load_standalone_scene(1)
 				return
 			KEY_3:
-				load_standalone_scene(2)
+				if not is_formal_world():
+					load_standalone_scene(2)
 				return
 			KEY_4:
-				load_standalone_scene(3)
+				if not is_formal_world():
+					load_standalone_scene(3)
 				return
 			KEY_5:
-				load_standalone_scene(4)
+				if not is_formal_world():
+					load_standalone_scene(4)
 				return
 			KEY_6:
-				load_standalone_scene(5)
+				if not is_formal_world():
+					load_standalone_scene(5)
 				return
 			KEY_7:
-				load_standalone_scene(6)
+				if not is_formal_world():
+					load_standalone_scene(6)
 				return
 			KEY_8:
-				load_standalone_scene(7)
+				if not is_formal_world():
+					load_standalone_scene(7)
 				return
 			KEY_9:
-				load_standalone_scene(8)
+				if not is_formal_world():
+					load_standalone_scene(8)
 				return
 			KEY_H:
 				if not workbench.is_open:

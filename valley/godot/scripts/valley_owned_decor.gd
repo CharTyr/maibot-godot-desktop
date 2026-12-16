@@ -29,7 +29,7 @@ const GRID_STEP_M: float = 0.5
 const PREVIEW_ALPHA: float = 0.88
 
 const LIGHT_PRESETS: Array[Dictionary] = [
-	{"id": "morning", "icon": "sun", "label": "晨", "tip": "晨光", "hour": 6.5},
+	{"id": "morning", "icon": "dawn", "label": "晨", "tip": "晨光", "hour": 6.5},
 	{"id": "day", "icon": "sun", "label": "昼", "tip": "晴昼", "hour": 10.5},
 	{"id": "dusk", "icon": "dusk", "label": "暮", "tip": "暮色", "hour": 17.65},
 	{"id": "night", "icon": "moon", "label": "夜", "tip": "夜色", "hour": 21.5},
@@ -667,9 +667,16 @@ func refresh_shelf() -> void:
 			badge.add_theme_font_override("font", pf)
 		badge.add_theme_font_size_override("font_size", 12)
 		badge.add_theme_color_override("font_color", COL_INK_DEEP)
-		badge.position = Vector2(card_px - 22, card_px - 14)
-		badge.size = Vector2(20, 13)
+		badge.anchor_left = 1.0
+		badge.anchor_right = 1.0
+		badge.anchor_top = 1.0
+		badge.anchor_bottom = 1.0
+		badge.offset_left = -26
+		badge.offset_right = -4
+		badge.offset_top = -17
+		badge.offset_bottom = -4
 		badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+		badge.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
 		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		card.add_child(badge)
 

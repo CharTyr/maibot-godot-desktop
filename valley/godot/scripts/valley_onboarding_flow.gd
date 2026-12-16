@@ -237,7 +237,7 @@ func sync_to_state() -> void:
 			if _whisper_pill != null:
 				_whisper_pill.visible = true
 				_whisper_lbl.text = "在平坦草地上点选一处位置搭起帐篷"
-				_whisper_pill.reset_size()
+				_center_whisper_pill()
 			_ensure_tent_ghost()
 			_sync_halo_position()
 		"gather_fruit":
@@ -256,7 +256,7 @@ func sync_to_state() -> void:
 					int(rt.onboarding.gathered_count),
 					int(rt.onboarding.gather_target),
 				]
-				_whisper_pill.reset_size()
+				_center_whisper_pill()
 		"name_island":
 			mouse_filter = Control.MOUSE_FILTER_STOP
 			_backdrop.color = UI.COL_BACKDROP
@@ -271,11 +271,33 @@ func sync_to_state() -> void:
 			_show_naming_card()
 
 
+func _center_whisper_pill() -> void:
+	if _whisper_pill == null or not _whisper_pill.visible:
+		return
+	_whisper_pill.reset_size()
+	var win_sz: Vector2 = _active_win_size()
+	var pw: float = maxf(160.0, _whisper_pill.size.x)
+	var ph: float = maxf(30.0, _whisper_pill.size.y)
+	var hw: float = roundf(pw * 0.5)
+	_whisper_pill.anchor_left = 0.5
+	_whisper_pill.anchor_right = 0.5
+	_whisper_pill.anchor_top = 0.0
+	_whisper_pill.anchor_bottom = 0.0
+	_whisper_pill.offset_left = -hw
+	_whisper_pill.offset_right = pw - hw
+	_whisper_pill.offset_top = 12.0
+	_whisper_pill.offset_bottom = 12.0 + ph
+
+
 func adapt_to_viewport(win_sz: Vector2) -> void:
 	if _ticket_card != null and _ticket_card.visible:
 		_layout_ticket_card(win_sz)
 	if _name_card != null and _name_card.visible:
 		_layout_name_card(win_sz)
+	if _whisper_pill != null and _whisper_pill.visible:
+		_center_whisper_pill()
+	if _halo_pill != null and _halo_pill.visible:
+		_sync_halo_position()
 
 
 func _active_win_size() -> Vector2:

@@ -1208,14 +1208,14 @@ func upgrade_tent_to_cottage() -> Dictionary:
 
 	var tent_origin: Vector3 = onboarding.get_tent_pos_vec3(Vector3(-2.2, 0.0, -2.6))
 	var tg = game.get("terrain_grid")
-	# Validate future garden bed spot near the cottage before mutating anything
-	var garden_pos: Vector3 = tent_origin + Vector3(0.4, 0.0, 5.0)
+	# Validate future garden bed spot near the cottage with generous porch clearance before mutating anything
+	var garden_pos: Vector3 = tent_origin + Vector3(0.0, 0.0, 6.2)
 	var garden_cands: Array[Vector2] = [
-		Vector2(0.4, 5.0),
-		Vector2(-2.6, 4.4),
-		Vector2(3.2, 4.2),
-		Vector2(-4.4, 2.2),
-		Vector2(4.6, 2.0),
+		Vector2(0.0, 6.2),
+		Vector2(-2.2, 5.8),
+		Vector2(2.6, 5.4),
+		Vector2(0.4, 4.8),
+		Vector2(4.6, 2.6),
 	]
 	for gc in garden_cands:
 		var cand_xz := Vector2(tent_origin.x + gc.x, tent_origin.z + gc.y)

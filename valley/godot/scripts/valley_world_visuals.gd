@@ -23,6 +23,9 @@ var _mat_cache: Dictionary = {}
 var _mat_water_shadow: StandardMaterial3D = null
 var _mat_line: StandardMaterial3D = null
 var _mat_wet_soil: StandardMaterial3D = null
+var _mat_bobber_top: StandardMaterial3D = null
+var _mat_bobber_bot: StandardMaterial3D = null
+var _mat_splash: StandardMaterial3D = null
 
 
 func setup(p_game: Control, p_loader: ValleySceneLoader, p_runtime) -> void:
@@ -64,6 +67,30 @@ func _init_shared_materials() -> void:
 	_mat_wet_soil.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
 	_mat_wet_soil.albedo_color = Color("#4E332B")
 	_mat_wet_soil.roughness = 0.85
+
+	_mat_bobber_top = StandardMaterial3D.new()
+	_mat_bobber_top.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	_mat_bobber_top.albedo_color = Color("#EE895C")
+	_mat_bobber_top.roughness = 0.65
+	_mat_bobber_top.emission_enabled = true
+	_mat_bobber_top.emission = Color("#EE895C")
+	_mat_bobber_top.emission_energy_multiplier = 0.42
+
+	_mat_bobber_bot = StandardMaterial3D.new()
+	_mat_bobber_bot.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	_mat_bobber_bot.albedo_color = Color("#FAF4E6")
+	_mat_bobber_bot.roughness = 0.65
+	_mat_bobber_bot.emission_enabled = true
+	_mat_bobber_bot.emission = Color("#FAF4E6")
+	_mat_bobber_bot.emission_energy_multiplier = 0.42
+
+	_mat_splash = StandardMaterial3D.new()
+	_mat_splash.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	_mat_splash.albedo_color = Color("#FAF8F0")
+	_mat_splash.roughness = 0.65
+	_mat_splash.emission_enabled = true
+	_mat_splash.emission = Color("#FAF8F0")
+	_mat_splash.emission_energy_multiplier = 0.50
 
 
 func _get_palette_mat(ramp_name: String, step_idx: int = 1) -> StandardMaterial3D:
@@ -336,10 +363,15 @@ func _sync_garden_plants() -> void:
 		if rec.is_empty() or not is_instance_valid(rec.get("node", null)):
 			continue
 		var pnode: Node3D = rec["node"] as Node3D
-		var aabb_d: Dictionary = rec.get("aabb", {}) as Dictionary
-		var soil_y: float = float(aabb_d.get("top_y", 0.56))
-		if soil_y > 0.68:
-			soil_y = 0.58
+		var soil_y: float = 0.36
+		var planes: Variant = rec.get("surface_planes", [])
+		if planes is Array and not (planes as Array).is_empty() and (planes as Array)[0] is Dictionary:
+			soil_y = float(((planes as Array)[0] as Dictionary).get("y", 0.36))
+		else:
+			var aabb_d: Dictionary = rec.get("aabb", {}) as Dictionary
+			soil_y = float(aabb_d.get("top_y", 0.36))
+			if soil_y > 0.50:
+				soil_y = 0.36
 		var plants: Array[Dictionary] = runtime.garden.list_plants_in_plot(puid)
 		if plants.is_empty():
 			continue
@@ -534,20 +566,20 @@ func _sync_fishing_bobbers(dt: float) -> void:
 		var y_off: float = 0.0
 		var el: float = float(c.get("phase_elapsed", 0.0))
 		if ph == "nibbling":
-			y_off = -0.07 * absf(sin(el * 12.0))
+			y_off = 0.06 - 0.035 * absf(sin(el * 12.0))
 		elif ph == "biting":
-			y_off = -0.22 - 0.04 * sin(el * 20.0)
+			y_off = 0.035 - 0.025 * sin(el * 20.0)
 		elif ph == "reeling":
-			y_off = -0.10 + 0.08 * sin(el * 18.0)
+			y_off = 0.08 + 0.06 * sin(el * 18.0)
 		elif ph == "landed":
 			y_off = 0.48 * sin(clampf(el / 0.6, 0.0, 1.0) * PI)
 		else:
-			y_off = 0.025 * sin(float(Time.get_ticks_msec()) * 0.004)
+			y_off = 0.09 + 0.025 * sin(float(Time.get_ticks_msec()) * 0.004)
 		var bob_pos := Vector3(wp.x, wp.y + y_off, wp.z)
 		b_node.position = bob_pos
 		splash_node.visible = (ph in ["nibbling", "biting", "reeling"])
 		if splash_node.visible:
-			splash_node.position = Vector3(wp.x, wp.y + 0.02, wp.z)
+			splash_node.position = Vector3(wp.x, wp.y + 0.06, wp.z)
 			var sp_s: float = 1.0 + 0.35 * sin(float(Time.get_ticks_msec()) * 0.02)
 			splash_node.scale = Vector3(sp_s, 1.0, sp_s)
 
@@ -591,35 +623,35 @@ func _ensure_bobber_rig(cast_id: String) -> Dictionary:
 	root.add_child(bobber_wrap)
 	var b_top := MeshInstance3D.new()
 	var bm_t := BoxMesh.new()
-	bm_t.size = Vector3(0.14, 0.11, 0.14)
+	bm_t.size = Vector3(0.22, 0.16, 0.22)
 	b_top.mesh = bm_t
-	b_top.material_override = _get_palette_mat("fabric_coral", 0)
-	b_top.position = Vector3(0.0, 0.05, 0.0)
+	b_top.material_override = _mat_bobber_top
+	b_top.position = Vector3(0.0, 0.09, 0.0)
 	bobber_wrap.add_child(b_top)
 
 	var b_bot := MeshInstance3D.new()
 	var bm_b := BoxMesh.new()
-	bm_b.size = Vector3(0.12, 0.09, 0.12)
+	bm_b.size = Vector3(0.18, 0.12, 0.18)
 	b_bot.mesh = bm_b
-	b_bot.material_override = _get_palette_mat("wall_cream", 0)
-	b_bot.position = Vector3(0.0, -0.04, 0.0)
+	b_bot.material_override = _mat_bobber_bot
+	b_bot.position = Vector3(0.0, -0.02, 0.0)
 	bobber_wrap.add_child(b_bot)
 
 	var line_mi := MeshInstance3D.new()
 	var lm := BoxMesh.new()
-	lm.size = Vector3(0.025, 1.0, 0.025)
+	lm.size = Vector3(0.065, 1.0, 0.065)
 	line_mi.mesh = lm
 	line_mi.material_override = _mat_line
 	root.add_child(line_mi)
 
 	var splash := Node3D.new()
 	splash.visible = false
-	for off in [Vector3(0.22, 0, 0), Vector3(-0.22, 0, 0), Vector3(0, 0, 0.22), Vector3(0, 0, -0.22)]:
+	for off in [Vector3(0.28, 0, 0), Vector3(-0.28, 0, 0), Vector3(0, 0, 0.28), Vector3(0, 0, -0.28)]:
 		var drop := MeshInstance3D.new()
 		var dm := BoxMesh.new()
-		dm.size = Vector3(0.10, 0.05, 0.10)
+		dm.size = Vector3(0.14, 0.06, 0.14)
 		drop.mesh = dm
-		drop.material_override = _get_palette_mat("wall_cream", 0)
+		drop.material_override = _mat_splash
 		drop.position = off
 		splash.add_child(drop)
 	root.add_child(splash)

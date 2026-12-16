@@ -492,13 +492,13 @@ static func validate_tent_site(world_pos: Vector3, terrain_grid, spawned_records
 		}
 
 	# Choose clear adjacent campfire & future garden spots on flat dry ground
-	var camp_pos: Vector3 = snapped + Vector3(2.8, 0.0, 1.0)
+	var camp_pos: Vector3 = snapped + Vector3(1.8, 0.0, 2.2)
 	var camp_offsets: Array[Vector2] = [
-		Vector2(2.8, 1.0),
-		Vector2(-2.8, 1.0),
+		Vector2(1.8, 2.2),
+		Vector2(-1.8, 2.2),
+		Vector2(2.6, 1.2),
 		Vector2(0.0, 3.0),
-		Vector2(2.6, -0.4),
-		Vector2(-2.6, -0.4),
+		Vector2(-2.6, 1.2),
 	]
 	for co in camp_offsets:
 		var cand := Vector2(sx + co.x, sz + co.y)

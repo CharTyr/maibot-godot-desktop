@@ -826,9 +826,19 @@ func _evaluate_preview_at_world_pos(w_pos: Vector3, exclude_rids: Array[RID] = [
 func check_placed_item_occupancy(item_id: String, inst_uid: String, node: Node3D = null) -> Dictionary:
 	var loader: ValleySceneLoader = wb.scene_loader if wb != null else null
 	var ledger: Variant = _resolve_ledger()
-	# 1. 外部注入占用校验回调
+	# 1. 外部注入占用校验回调（兼容 1–3 参回调签名）
 	if occupied_check_cb.is_valid():
-		var cb_res: Variant = occupied_check_cb.call(item_id, inst_uid, node)
+		var cb_argc: int = occupied_check_cb.get_argument_count()
+		var uid_arg: String = inst_uid if not inst_uid.is_empty() else item_id
+		var cb_res: Variant = null
+		if cb_argc >= 3:
+			cb_res = occupied_check_cb.call(item_id, uid_arg, node)
+		elif cb_argc == 2:
+			cb_res = occupied_check_cb.call(item_id, uid_arg)
+		elif cb_argc <= 0:
+			cb_res = occupied_check_cb.call()
+		else:
+			cb_res = occupied_check_cb.call(uid_arg)
 		if cb_res is Dictionary:
 			var d: Dictionary = cb_res
 			if bool(d.get("blocked", false)) or bool(d.get("occupied", false)) or (d.has("ok") and not bool(d["ok"])):

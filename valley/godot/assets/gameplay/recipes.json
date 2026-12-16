@@ -1,0 +1,136 @@
+{
+  "schema": "mai_valley_recipes_v1",
+  "recipes": [
+    {
+      "id": "apple_tart",
+      "name_zh": "暖香苹果派",
+      "station": "stove",
+      "is_drink": false,
+      "servings": 2,
+      "cook_time_s": 12.0,
+      "initial_temp_c": 62.0,
+      "warmth_boost": 0.22,
+      "fullness_boost": 0.42,
+      "sell_price": 46,
+      "flavor_zh": "酥松塔皮裹着温热焦糖苹果，酸甜柔和。",
+      "block_id": "prop_espresso_cake_stand",
+      "handheld_prop": "croissant",
+      "ingredients": [
+        { "kind": "fruit", "species_id": "apple", "count": 1, "label_zh": "晴风苹果" },
+        { "category": "pantry", "def_id": "flour", "count": 1, "label_zh": "小麦面粉" }
+      ]
+    },
+    {
+      "id": "herb_tea",
+      "name_zh": "清露薄荷茶",
+      "station": "stove",
+      "is_drink": true,
+      "servings": 2,
+      "cook_time_s": 6.0,
+      "initial_temp_c": 78.0,
+      "warmth_boost": 0.35,
+      "fullness_boost": 0.1,
+      "sell_price": 28,
+      "flavor_zh": "入口清润回甘，热气里飘着新鲜薄荷叶的草本清香。",
+      "block_id": "prop_teapot_cups",
+      "handheld_prop": "tea_cup",
+      "ingredients": [
+        { "kind": "herb", "count": 1, "label_zh": "香草叶" }
+      ]
+    },
+    {
+      "id": "baked_carp",
+      "name_zh": "香草炉烤鱼",
+      "station": "stove",
+      "is_drink": false,
+      "servings": 2,
+      "cook_time_s": 14.0,
+      "initial_temp_c": 68.0,
+      "warmth_boost": 0.3,
+      "fullness_boost": 0.56,
+      "sell_price": 68,
+      "flavor_zh": "外皮烤得微酥焦香，鱼肉鲜嫩多汁，渗入清淡草本风味。",
+      "block_id": "prop_bread_basket",
+      "handheld_prop": "croissant",
+      "ingredients": [
+        { "kind": "fish", "edible_only": true, "count": 1, "label_zh": "可食用鲜鱼" },
+        { "kind": "herb", "count": 1, "label_zh": "香草叶" }
+      ]
+    },
+    {
+      "id": "strawberry_toast",
+      "name_zh": "奶油草莓吐司",
+      "station": "counter",
+      "is_drink": false,
+      "servings": 1,
+      "cook_time_s": 8.0,
+      "initial_temp_c": 46.0,
+      "warmth_boost": 0.12,
+      "fullness_boost": 0.36,
+      "sell_price": 38,
+      "flavor_zh": "烤得微脆的吐司抹上轻盈奶霜，缀满鲜甜多汁的草莓片。",
+      "block_id": "prop_espresso_cake_stand",
+      "handheld_prop": "croissant",
+      "ingredients": [
+        { "kind": "fruit", "species_id": "strawberry", "count": 1, "label_zh": "奶油草莓" },
+        { "category": "pantry", "def_id": "bread", "count": 1, "label_zh": "松软吐司" }
+      ]
+    },
+    {
+      "id": "carrot_soup",
+      "name_zh": "暖甜胡萝卜浓汤",
+      "station": "stove",
+      "is_drink": false,
+      "servings": 3,
+      "cook_time_s": 11.0,
+      "initial_temp_c": 74.0,
+      "warmth_boost": 0.4,
+      "fullness_boost": 0.46,
+      "sell_price": 44,
+      "flavor_zh": "绵密柔滑带着自然清甜，捧在手里暖意顺着指尖散开。",
+      "block_id": "prop_teapot_cups",
+      "handheld_prop": "tea_cup",
+      "ingredients": [
+        { "kind": "ingredient", "species_id": "carrot", "count": 1, "label_zh": "蜜甜胡萝卜" }
+      ]
+    },
+    {
+      "id": "wildflower_salad",
+      "name_zh": "春风花叶沙拉",
+      "station": "counter",
+      "is_drink": false,
+      "servings": 2,
+      "cook_time_s": 7.0,
+      "initial_temp_c": 24.0,
+      "warmth_boost": 0.05,
+      "fullness_boost": 0.28,
+      "sell_price": 36,
+      "flavor_zh": "脆嫩爽口，鲜花花瓣衬出清冽微甜的田园风味。",
+      "block_id": "prop_bread_basket",
+      "handheld_prop": "croissant",
+      "ingredients": [
+        { "kind": "flower", "count": 1, "label_zh": "可赏鲜花" },
+        { "kind": "ingredient", "count": 1, "label_zh": "新鲜时蔬" }
+      ]
+    },
+    {
+      "id": "island_harvest_stew",
+      "name_zh": "小岛丰收暖锅",
+      "station": "stove",
+      "is_drink": false,
+      "servings": 4,
+      "cook_time_s": 16.0,
+      "initial_temp_c": 76.0,
+      "warmth_boost": 0.46,
+      "fullness_boost": 0.62,
+      "sell_price": 92,
+      "flavor_zh": "时蔬与鲜鱼慢火炖煮成奶白浓汤，适合四位同住者围坐分享。",
+      "block_id": "prop_teapot_cups",
+      "handheld_prop": "tea_cup",
+      "ingredients": [
+        { "kind": "ingredient", "count": 2, "label_zh": "新鲜时蔬" },
+        { "kind": "fish", "edible_only": true, "count": 1, "label_zh": "可食用鲜鱼" }
+      ]
+    }
+  ]
+}

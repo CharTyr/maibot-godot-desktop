@@ -14,6 +14,7 @@ const Studio = preload("res://scripts/valley_character_studio.gd")
 const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
 const BackpackGridView = preload("res://scripts/valley_backpack_grid_view.gd")
 const ShopModal = preload("res://scripts/valley_shop_modal.gd")
+const CookingModal = preload("res://scripts/valley_cooking_modal.gd")
 const EncyclopediaModal = preload("res://scripts/valley_encyclopedia_modal.gd")
 const SettingsModal = preload("res://scripts/valley_settings_modal.gd")
 const EDGE_MARGIN: float = 16.0
@@ -129,6 +130,7 @@ var active_modal: String = "" # "" | "backpack" | "map" | "visit" | "shop" | "en
 var map_sub_tab: String = "island" # "island" | "visit"
 var studio: Studio
 var shop_modal: ShopModal
+var cooking_modal: CookingModal
 var encyclopedia_modal: EncyclopediaModal
 var settings_modal: SettingsModal
 var onboarding_card: UI.PocketShellPanel
@@ -351,6 +353,8 @@ func _adapt_modals_to_viewport() -> void:
 		return
 	if shop_modal != null:
 		shop_modal.adapt_to_viewport(win_sz)
+	if cooking_modal != null:
+		cooking_modal.adapt_to_viewport(win_sz)
 	if encyclopedia_modal != null:
 		encyclopedia_modal.adapt_to_viewport(win_sz)
 	if settings_modal != null:
@@ -2131,6 +2135,11 @@ func _build_modals() -> void:
 	shop_modal.closed.connect(func() -> void: open_modal(""))
 	add_child(shop_modal)
 
+	cooking_modal = CookingModal.new()
+	cooking_modal.setup(game)
+	cooking_modal.closed.connect(func() -> void: open_modal(""))
+	add_child(cooking_modal)
+
 	encyclopedia_modal = EncyclopediaModal.new()
 	encyclopedia_modal.setup(game)
 	encyclopedia_modal.closed.connect(func() -> void: open_modal(""))
@@ -2451,6 +2460,12 @@ func _sync_map_sub_tab() -> void:
 		_rebuild_map_modal()
 
 
+func open_cooking_station(station_uid: String, station_kind: String = "kitchen") -> void:
+	if cooking_modal != null:
+		cooking_modal.open_for_station(station_uid, station_kind)
+	open_modal("cooking")
+
+
 func open_modal(kind: String) -> void:
 	var norm_kind: String = kind
 	if norm_kind == "visit":
@@ -2495,7 +2510,7 @@ func open_modal(kind: String) -> void:
 	if is_instance_valid(_modal_tw):
 		_modal_tw.kill()
 
-	var all_modals: Array = [map_modal, backpack_modal, shop_modal, encyclopedia_modal, settings_modal]
+	var all_modals: Array = [map_modal, backpack_modal, shop_modal, cooking_modal, encyclopedia_modal, settings_modal]
 	if active_modal.is_empty():
 		modal_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		for m in all_modals:
@@ -2526,6 +2541,7 @@ func open_modal(kind: String) -> void:
 		"backpack": backpack_modal,
 		"map": map_modal,
 		"shop": shop_modal,
+		"cooking": cooking_modal,
 		"encyclopedia": encyclopedia_modal,
 		"settings": settings_modal,
 		"maker": studio,
@@ -2546,6 +2562,8 @@ func open_modal(kind: String) -> void:
 		_sync_map_sub_tab()
 	elif active_modal == "shop" and shop_modal != null:
 		shop_modal.refresh()
+	elif active_modal == "cooking" and cooking_modal != null:
+		cooking_modal.refresh()
 	elif active_modal == "encyclopedia" and encyclopedia_modal != null:
 		encyclopedia_modal.refresh()
 	elif active_modal == "settings" and settings_modal != null:

@@ -32,6 +32,11 @@ var _rmb_shift_down: bool = false
 var _drag_hover_actor: ValleyResidentActor = null
 var _drag_hover_start_ms: int = 0
 
+# --- World Hover Hint Pill (unobtrusive, zero keycaps/debug text) ---
+var _hover_hint_label: String = ""
+var _hover_cursor_pos: Vector2 = Vector2.ZERO
+var _hover_hand_active: bool = false
+
 # --- Fishing 4-Beat & Catch Card ---
 var _active_bite_cast_id: String = ""
 var _active_bite_actor_id: String = ""
@@ -256,6 +261,22 @@ func _draw() -> void:
 		var dsp: Vector2 = _world_to_screen(_drag_hover_actor.global_position)
 		_draw_pixel_ground_ring(dsp, 22.0, 11.0, Color("#FFFDF8"), Color("#FFFFFF"))
 
+	# 4. Crisp 2-4 char world hover pill (no keycaps, no debug ids)
+	if not _hover_hint_label.is_empty():
+		var pf: Font = UI.get_pixel_font()
+		var tw: float = float(_hover_hint_label.length()) * 13.0 + 16.0
+		if pf != null:
+			tw = maxf(36.0, pf.get_string_size(_hover_hint_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 14.0)
+		var ph: float = 22.0
+		var win_sz: Vector2 = _active_win_size()
+		var px: float = roundf(clampf(_hover_cursor_pos.x + 12.0, 8.0, maxf(8.0, win_sz.x - tw - 8.0)))
+		var py: float = roundf(clampf(_hover_cursor_pos.y + 14.0, 8.0, maxf(8.0, win_sz.y - ph - 8.0)))
+		var rect := Rect2(px, py, tw, ph)
+		draw_rect(rect, UI.COL_INK, true)
+		draw_rect(rect.grow(-2.0), UI.COL_LIGHT_SHELL, true)
+		if pf != null:
+			draw_string(pf, Vector2(px + 7.0, py + 15.0), _hover_hint_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_LIGHT_TEXT)
+
 	# 3. Fishing cast water ripple / nibble bobber dip
 	if not _water_fx_kind.is_empty() and _water_fx_timer > 0.0:
 		var wsp: Vector2 = _world_to_screen(_water_fx_world_pos)
@@ -339,14 +360,23 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 			tween.tween_callback(shade.queue_free)
 		return true
 
-	# 3. Functional asset / market stall / garden bed
-	var fn_uid: String = String(game.call("_raycast_functional_asset", screen_pos))
-	if not fn_uid.is_empty():
-		if _try_handle_special_asset_left_click(fn_uid):
-			return true
-		if scene_loader.capability_bus != null:
-			scene_loader.capability_bus.interact_with_asset_uid(scene_loader, fn_uid)
-			return true
+	# 3. Direct 3D interactive hits (fallen fruit pickup, fish shadow fishing, apple tree shake, campfire/stove, shop, garden)
+	var dev_hit: Dictionary = _raycast_interactive_collider(screen_pos)
+	if not dev_hit.is_empty():
+		if not String(dev_hit.get("fallen_fruit_uid", "")).is_empty():
+			if _pickup_fruit_by_uid(String(dev_hit["fallen_fruit_uid"])):
+				return true
+		if dev_hit.get("fish_shadow_cell", null) is Vector2i:
+			var scell: Vector2i = dev_hit["fish_shadow_cell"] as Vector2i
+			if _start_fishing_at_water_cell(scell):
+				return true
+		var fn_uid: String = String(dev_hit.get("inst_uid", ""))
+		if not fn_uid.is_empty():
+			if _try_handle_special_asset_left_click(fn_uid):
+				return true
+			if scene_loader.capability_bus != null:
+				scene_loader.capability_bus.interact_with_asset_uid(scene_loader, fn_uid)
+				return true
 
 	# 4. Fallen fruit direct pickup on outdoor ground
 	var hit_ground: Dictionary = _raycast_ground_point(screen_pos)
@@ -364,29 +394,97 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 	var rd: Dictionary = rec.get("data", {}) if not rec.is_empty() else {}
 	var bid: String = String(rd.get("id", "")).to_lower()
 
+	var hud = game.get("pocket_hud") if game != null else null
+	var day_s: int = int(runtime.world_session.world_clock.day_serial) if (runtime != null and runtime.world_session != null and runtime.world_session.world_clock != null) else 1
+
+	# Apple tree shake -> drop 1 ripe fruit onto grass
+	if "tree_apple" in bid and runtime != null and runtime.foraging != null and runtime.world_session != null:
+		var sc_path: String = scene_loader.current_scene_path
+		var tree_fruits: Array[Dictionary] = runtime.foraging.list_fruits_in_scene(sc_path, "on_tree")
+		var dropped_uid := ""
+		for tf in tree_fruits:
+			if String(tf.get("tree_id", "")) == uid:
+				dropped_uid = String(tf.get("fruit_uid", ""))
+				break
+		if runtime.world_visuals != null:
+			runtime.world_visuals.play_tree_shake_fx(uid)
+		if not dropped_uid.is_empty():
+			var d_res: Dictionary = runtime.world_session.commit_gameplay_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+				return runtime.foraging.drop_fruit_to_ground(dropped_uid, _ground_y_at_tree(uid))
+			)
+			if bool(d_res.get("ok", false)):
+				UI.play_sfx("press", self)
+				if runtime.world_visuals != null:
+					runtime.world_visuals.sync_fruits()
+				return true
+		if hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", "果子已经摇落啦")
+		return true
+
 	# Market stall -> open Shop modal
 	if uid == "starter_shop_01" or "market_stall" in bid or "shop_stall" in bid:
-		var hud = game.get("pocket_hud")
 		if hud != null and hud.has_method("open_modal"):
 			hud.call("open_modal", "shop")
 			return true
 
-	# Garden planter / bed -> water or plant
+	# Campfire / stove / cook counter -> open Cooking modal
+	if "campfire" in bid or "cook_counter" in bid or "stove" in bid:
+		if hud != null:
+			var skind: String = "campfire" if "campfire" in bid else "kitchen"
+			if hud.has_method("open_cooking_station"):
+				hud.call("open_cooking_station", uid, skind)
+				return true
+
+	# Garden planter / bed -> smart Harvest -> Water (tool-gated!) -> Plant (seed-gated!)
 	if runtime != null and runtime.garden != null and not runtime.garden.get_plot(uid).is_empty():
-		var day_s: int = int(runtime.world_session.world_clock.day_serial) if (runtime.world_session != null and runtime.world_session.world_clock != null) else 1
 		var plants: Array[Dictionary] = runtime.garden.list_plants_in_plot(uid)
-		var hud = game.get("pocket_hud")
-		if not plants.is_empty():
-			var pid: String = String(plants[0].get("plant_id", ""))
+		# 1. Harvest ready crops first
+		for pl in plants:
+			var pid_h: String = String(pl.get("plant_id", ""))
+			if bool(runtime.garden.can_harvest(pid_h, false).get("ok", false)):
+				var h_res: Dictionary = runtime.world_session.commit_gameplay_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+					return runtime.garden.harvest_plant(pid_h, "player", false, runtime.world_session.item_ledger, day_s)
+				)
+				if bool(h_res.get("ok", false)):
+					UI.play_sfx("success", self)
+					if runtime.world_visuals != null:
+						runtime.world_visuals.sync_garden_plants()
+					if hud != null and hud.has_method("show_toast"):
+						hud.call("show_toast", "收获了作物")
+					return true
+				elif hud != null and hud.has_method("show_toast"):
+					hud.call("show_toast", "口袋已满")
+					return true
+
+		# 2. Water unwatered/wilted plants (STRICT watering_can precondition!)
+		var needs_water_ids: Array[String] = []
+		for pl2 in plants:
+			if int(pl2.get("last_watered_day", -999)) < day_s or bool(pl2.get("wilted", false)):
+				needs_water_ids.append(String(pl2.get("plant_id", "")))
+		if not needs_water_ids.is_empty():
+			var can_chk: Dictionary = runtime.find_accessible_tool("player", "watering_can")
+			if not bool(can_chk.get("ok", false)):
+				UI.play_sfx("tab", self)
+				if hud != null and hud.has_method("show_toast"):
+					hud.call("show_toast", String(can_chk.get("reason_zh", "需要洒水壶才能浇水")))
+				return true
 			var w_res: Dictionary = runtime.world_session.commit_gameplay_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
-				return runtime.garden.water_plant(pid, day_s, "player")
+				var last_w := {"ok": false}
+				for wp_id in needs_water_ids:
+					last_w = runtime.garden.water_plant(wp_id, day_s, "player")
+				return last_w
 			)
 			if bool(w_res.get("ok", false)):
 				UI.play_sfx("success", self)
+				if runtime.world_visuals != null:
+					runtime.world_visuals.sync_garden_plants()
 				if hud != null and hud.has_method("show_toast"):
 					hud.call("show_toast", "已浇水")
 				return true
-		else:
+
+		# 3. Plant seed into empty slot
+		var empty_slot: int = int(runtime.garden.find_empty_slot(uid))
+		if empty_slot >= 0:
 			var seed_item: Dictionary = _find_player_seed_item()
 			if not seed_item.is_empty():
 				var sp_id: String = runtime.garden.find_species_by_seed_def(String(seed_item.get("definition_id", "")))
@@ -395,6 +493,7 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 						return runtime.garden.plant_seed({
 							"plot_uid": uid,
 							"species_id": sp_id,
+							"slot": empty_slot,
 							"actor_id": "player",
 							"day_serial": day_s,
 							"seed_item_id": String(seed_item.get("item_id", "")),
@@ -403,9 +502,21 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 					)
 					if bool(p_res.get("ok", false)):
 						UI.play_sfx("success", self)
+						if runtime.world_visuals != null:
+							runtime.world_visuals.sync_garden_plants()
 						if hud != null and hud.has_method("show_toast"):
 							hud.call("show_toast", "已种下")
 						return true
+			else:
+				UI.play_sfx("tab", self)
+				if hud != null and hud.has_method("show_toast"):
+					hud.call("show_toast", "需要种子才能播种，去杂货摊看看吧")
+				return true
+
+		if not plants.is_empty():
+			if hud != null and hud.has_method("show_toast"):
+				hud.call("show_toast", "今天已经照料好啦")
+			return true
 	return false
 
 
@@ -422,6 +533,97 @@ func _find_player_seed_item() -> Dictionary:
 	return {}
 
 
+func _pickup_fruit_by_uid(fuid: String) -> bool:
+	if runtime == null or runtime.foraging == null or runtime.world_session == null or fuid.is_empty():
+		return false
+	var day_s: int = int(runtime.world_session.world_clock.day_serial) if runtime.world_session.world_clock != null else 1
+	var res: Dictionary = runtime.world_session.commit_item_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+		return runtime.foraging.player_click_fruit(fuid, runtime.world_session.item_ledger, day_s)
+	)
+	var hud = game.get("pocket_hud") if game != null else null
+	if bool(res.get("ok", false)):
+		UI.play_sfx("success", self)
+		if runtime.world_visuals != null:
+			runtime.world_visuals.sync_fruits()
+		if hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", "拾取晴风苹果")
+		return true
+	if String(res.get("reason", "")) == "backpack_full" and hud != null and hud.has_method("show_toast"):
+		hud.call("show_toast", "口袋已满")
+		return true
+	return false
+
+
+func _ground_y_at_tree(uid: String) -> float:
+	if scene_loader == null:
+		return 0.0
+	var rec: Dictionary = scene_loader.find_record_by_uid(uid)
+	if not rec.is_empty() and is_instance_valid(rec.get("node", null)):
+		return (rec["node"] as Node3D).global_position.y
+	return 0.0
+
+
+func _start_fishing_at_water_cell(water_cell: Vector2i) -> bool:
+	if runtime == null or runtime.fishing == null or autonomy_director == null:
+		return false
+	var act: ValleyResidentActor = _resolve_command_target_actor()
+	if act == null:
+		return false
+	var hud = game.get("pocket_hud") if game != null else null
+	var rod_chk: Dictionary = runtime.find_accessible_tool(act.char_id, "fishing_rod")
+	if not bool(rod_chk.get("ok", false)):
+		UI.play_sfx("tab", self)
+		if hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", String(rod_chk.get("reason_zh", "需要鱼竿才能钓鱼")))
+		return true
+	var tg = game.get("terrain_grid") if game != null else null
+	var shore_pos: Vector3 = act.current_anchor_pos
+	if tg != null:
+		var s_res: Dictionary = runtime.fishing.find_shore_for_water(tg, water_cell)
+		if bool(s_res.get("ok", false)):
+			shore_pos = s_res["shore_pos"]
+		else:
+			if hud != null and hud.has_method("show_toast"):
+				hud.call("show_toast", "那处水岸走不到")
+			return true
+	return _dispatch_fishing_command(act.char_id, water_cell, shore_pos, "replace")
+
+
+func _dispatch_fishing_command(cid: String, water_cell: Vector2i, shore_pos: Vector3, mode_s: String) -> bool:
+	var hud = game.get("pocket_hud") if game != null else null
+	var rod_chk: Dictionary = runtime.find_accessible_tool(cid, "fishing_rod")
+	if not bool(rod_chk.get("ok", false)):
+		UI.play_sfx("tab", self)
+		if hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", String(rod_chk.get("reason_zh", "需要鱼竿才能钓鱼")))
+		return false
+	var res: Dictionary = autonomy_director.execute_player_command(cid, {
+		"verb": "fish",
+		"target_pos": [shore_pos.x, shore_pos.y, shore_pos.z],
+		"water_cell": water_cell,
+	}, mode_s, "player")
+	if not bool(res.get("ok", false)):
+		if hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", String(res.get("reason_zh", "暂时不能去钓鱼")))
+		return false
+	if runtime != null and runtime.fishing != null:
+		var cast_res: Dictionary = runtime.fishing.start_cast({
+			"actor_id": cid,
+			"water_cell": water_cell,
+			"shore_pos": shore_pos,
+			"already_at_shore": false,
+			"controller": "player",
+			"scene_path": scene_loader.current_scene_path if scene_loader != null else "",
+		}, game.get("terrain_grid"), runtime.world_session.item_ledger if runtime.world_session != null else null)
+		if bool(cast_res.get("ok", false)):
+			_water_fx_world_pos = shore_pos
+			_water_fx_kind = "ripple"
+			_water_fx_timer = 0.9
+	if hud != null and hud.has_method("sync_top_bar"):
+		hud.call("sync_top_bar")
+	return true
+
+
 func _try_pickup_nearby_fallen_fruit(ground_pos: Vector3) -> bool:
 	if runtime == null or runtime.foraging == null or runtime.world_session == null:
 		return false
@@ -429,23 +631,16 @@ func _try_pickup_nearby_fallen_fruit(ground_pos: Vector3) -> bool:
 	if sc_path.begins_with("guest://"):
 		return false
 	var fallen: Array[Dictionary] = runtime.foraging.list_fruits_in_scene(sc_path, "fallen")
+	if fallen.is_empty():
+		fallen = runtime.foraging.list_fruits_in_scene(sc_path, "world_ground")
 	for f in fallen:
-		var fp_arr: Array = f.get("pos", [0.0, 0.0, 0.0]) as Array
-		if fp_arr.size() < 3:
-			continue
-		var fp := Vector3(float(fp_arr[0]), float(fp_arr[1]), float(fp_arr[2]))
+		var fp_v: Variant = f.get("pos", Vector3.ZERO)
+		var fp: Vector3 = fp_v if fp_v is Vector3 else Vector3.ZERO
+		if fp_v is Array and (fp_v as Array).size() >= 3:
+			var fp_arr: Array = fp_v as Array
+			fp = Vector3(float(fp_arr[0]), float(fp_arr[1]), float(fp_arr[2]))
 		if Vector2(fp.x - ground_pos.x, fp.z - ground_pos.z).length() <= 1.35:
-			var fuid: String = String(f.get("fruit_uid", ""))
-			var day_s: int = int(runtime.world_session.world_clock.day_serial)
-			var res: Dictionary = runtime.world_session.commit_item_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
-				return runtime.foraging.player_click_fruit(fuid, runtime.world_session.item_ledger, day_s)
-			)
-			if bool(res.get("ok", false)):
-				UI.play_sfx("success", self)
-				var hud = game.get("pocket_hud")
-				if hud != null and hud.has_method("show_toast"):
-					hud.call("show_toast", "拾取果实")
-				return true
+			return _pickup_fruit_by_uid(String(f.get("fruit_uid", "")))
 	return false
 
 
@@ -621,20 +816,30 @@ func build_context_actions_at(screen_pos: Vector2) -> Array[Dictionary]:
 			})
 		return actions
 
-	# 3. Ground or water cell target
+	# 3. Ground or water cell target (check both y=-0.20 water surface and y=0.0 ground)
 	var g_hit: Dictionary = _raycast_ground_point(screen_pos)
+	var w_hit: Dictionary = _raycast_ground_point(screen_pos, -ValleyTerrainGrid.WATER_DROP)
+	var water_cell := Vector2i(-999, -999)
+	if bool(w_hit.get("ok", false)):
+		water_cell = _find_water_cell_at(w_hit["pos"])
+	if water_cell == Vector2i(-999, -999) and bool(g_hit.get("ok", false)):
+		water_cell = _find_water_cell_at(g_hit["pos"])
+	if water_cell != Vector2i(-999, -999):
+		var fish_shore: Vector3 = g_hit.get("pos", Vector3.ZERO) if bool(g_hit.get("ok", false)) else Vector3.ZERO
+		if runtime != null and runtime.fishing != null and game != null and game.get("terrain_grid") != null:
+			var sr: Dictionary = runtime.fishing.find_shore_for_water(game.get("terrain_grid"), water_cell)
+			if bool(sr.get("ok", false)):
+				fish_shore = sr["shore_pos"]
+		actions.append({
+			"label": "去钓鱼",
+			"item_short": "水岸",
+			"icon": "fish",
+			"char_id": cid,
+			"water_cell": water_cell,
+			"cmd": {"verb": "fish", "target_pos": [fish_shore.x, fish_shore.y, fish_shore.z]},
+		})
 	if bool(g_hit.get("ok", false)):
 		var gpos: Vector3 = g_hit["pos"]
-		var water_cell: Vector2i = _find_water_cell_at(gpos)
-		if water_cell != Vector2i(-999, -999):
-			actions.append({
-				"label": "去钓鱼",
-				"item_short": "水岸",
-				"icon": "fish",
-				"char_id": cid,
-				"water_cell": water_cell,
-				"cmd": {"verb": "fish", "target_pos": [gpos.x, gpos.y, gpos.z]},
-			})
 		actions.append({
 			"label": "过来",
 			"item_short": "",
@@ -697,31 +902,22 @@ func _execute_context_action(act: Dictionary) -> void:
 	var cid: String = String(act.get("char_id", ""))
 	var cmd: Dictionary = (act.get("cmd", {}) as Dictionary).duplicate(true)
 	var mode_s: String = String(act.get("mode", "replace"))
+	var cmd_verb: String = String(cmd.get("verb", "")).strip_edges().to_lower()
+	if cmd_verb == "fish":
+		var wcell: Vector2i = act.get("water_cell", Vector2i.ZERO)
+		var shore_pos: Vector3 = Vector3.ZERO
+		var tpos: Variant = cmd.get("target_pos", null)
+		if tpos is Array and (tpos as Array).size() >= 3:
+			shore_pos = Vector3(float(tpos[0]), float(tpos[1]), float(tpos[2]))
+		_dispatch_fishing_command(cid, wcell, shore_pos, mode_s)
+		return
+
 	var res: Dictionary = autonomy_director.execute_player_command(cid, cmd, mode_s, "player")
 	if not bool(res.get("ok", false)):
 		var hud_e = game.get("pocket_hud")
 		if hud_e != null and hud_e.has_method("show_toast"):
 			hud_e.call("show_toast", String(res.get("reason_zh", "暂时做不到")))
 	else:
-		# If fishing command accepted, also start fishing cast state for 4-beat interaction
-		if String(cmd.get("verb", "")) == "fish" and runtime != null and runtime.fishing != null:
-			var wcell: Vector2i = act.get("water_cell", Vector2i.ZERO)
-			var shore_pos: Vector3 = Vector3.ZERO
-			var tpos: Variant = cmd.get("target_pos", null)
-			if tpos is Array and (tpos as Array).size() >= 3:
-				shore_pos = Vector3(float(tpos[0]), float(tpos[1]), float(tpos[2]))
-			var cast_res: Dictionary = runtime.fishing.start_cast({
-				"actor_id": cid,
-				"water_cell": wcell,
-				"shore_pos": shore_pos,
-				"already_at_shore": true,
-				"controller": "player",
-				"scene_path": scene_loader.current_scene_path if scene_loader != null else "",
-			}, game.get("terrain_grid"), runtime.world_session.item_ledger if runtime.world_session != null else null)
-			if bool(cast_res.get("ok", false)):
-				_water_fx_world_pos = shore_pos
-				_water_fx_kind = "ripple"
-				_water_fx_timer = 0.9
 		var hud_ok = game.get("pocket_hud")
 		if hud_ok != null and hud_ok.has_method("sync_top_bar"):
 			hud_ok.call("sync_top_bar")
@@ -748,7 +944,93 @@ func _short_item_tag(bid: String, label: String) -> String:
 	return clean.substr(0, 2) if clean.length() >= 2 else clean
 
 
-func _raycast_ground_point(screen_pos: Vector2) -> Dictionary:
+func _raycast_interactive_collider(screen_pos: Vector2) -> Dictionary:
+	if game == null:
+		return {}
+	var cam: Camera3D = game.get("pixel_cam") as Camera3D
+	var vp: SubViewport = game.get("sub_viewport") as SubViewport
+	if cam == null or vp == null:
+		return {}
+	var vp_pt: Vector2 = game.call("screen_to_sub_vp", screen_pos)
+	var ro: Vector3 = cam.project_ray_origin(vp_pt)
+	var rd: Vector3 = cam.project_ray_normal(vp_pt)
+	var space: PhysicsDirectSpaceState3D = vp.find_world_3d().direct_space_state
+	var q: PhysicsRayQueryParameters3D = PhysicsRayQueryParameters3D.create(ro, ro + rd * 120.0, ValleyPhysicsContract.LAYER_INTERACTIVE_DEVICE)
+	var hit: Dictionary = space.intersect_ray(q)
+	if hit.is_empty():
+		return {}
+	var col: Object = hit.get("collider", null)
+	if not (col is Node):
+		return {}
+	var cn: Node = col as Node
+	var out: Dictionary = {}
+	if cn.has_meta("fallen_fruit_uid"):
+		out["fallen_fruit_uid"] = String(cn.get_meta("fallen_fruit_uid"))
+	if cn.has_meta("fish_shadow_cell"):
+		out["fish_shadow_cell"] = cn.get_meta("fish_shadow_cell")
+	if cn.has_meta("inst_uid") and not String(cn.get_meta("inst_uid")).begins_with("fallen_fruit::"):
+		out["inst_uid"] = String(cn.get_meta("inst_uid"))
+	return out
+
+
+func _update_world_hover_hint(screen_pos: Vector2) -> void:
+	_hover_cursor_pos = screen_pos
+	var next_label: String = ""
+	var hud = game.get("pocket_hud") if game != null else null
+	var blocked: bool = has_blocking_popup() or (hud != null and not String(hud.get("active_modal")).is_empty())
+	if not blocked and game != null and scene_loader != null and not scene_loader.is_indoor_scene:
+		if game.call("_raycast_resident", screen_pos) != null:
+			next_label = ""
+		else:
+			var portal: Dictionary = game.call("_portal_hit", screen_pos)
+			if not portal.is_empty():
+				next_label = "进帐篷" if "03_starter_tent" in String(portal.get("destination", "")) else "进小屋"
+			else:
+				var dev_hit: Dictionary = _raycast_interactive_collider(screen_pos)
+				if not String(dev_hit.get("fallen_fruit_uid", "")).is_empty():
+					next_label = "拾取苹果"
+				elif dev_hit.get("fish_shadow_cell", null) is Vector2i:
+					next_label = "钓鱼"
+				elif not String(dev_hit.get("inst_uid", "")).is_empty():
+					var uid: String = String(dev_hit["inst_uid"])
+					var rec: Dictionary = scene_loader.find_record_by_uid(uid)
+					var bid: String = String((rec.get("data", {}) as Dictionary).get("id", "")).to_lower()
+					if "tree_apple" in bid:
+						next_label = "摇果树"
+					elif uid == "starter_shop_01" or "market_stall" in bid:
+						next_label = "逛杂货摊"
+					elif "campfire" in bid or "cook_counter" in bid or "stove" in bid:
+						next_label = "生火做饭"
+					elif runtime != null and runtime.garden != null and not runtime.garden.get_plot(uid).is_empty():
+						var plants: Array[Dictionary] = runtime.garden.list_plants_in_plot(uid)
+						var ready_h := false
+						for pl in plants:
+							if bool(runtime.garden.can_harvest(String(pl.get("plant_id", "")), false).get("ok", false)):
+								ready_h = true
+								break
+						next_label = "收获" if ready_h else ("照料花圃" if not plants.is_empty() else "播种")
+	elif not blocked and game != null and scene_loader != null and scene_loader.is_indoor_scene:
+		var portal_in: Dictionary = game.call("_portal_hit", screen_pos)
+		if not portal_in.is_empty():
+			next_label = "出去"
+		else:
+			var dev_in: Dictionary = _raycast_interactive_collider(screen_pos)
+			if not String(dev_in.get("inst_uid", "")).is_empty():
+				var uid_i: String = String(dev_in["inst_uid"])
+				var rec_i: Dictionary = scene_loader.find_record_by_uid(uid_i)
+				var bid_i: String = String((rec_i.get("data", {}) as Dictionary).get("id", "")).to_lower()
+				if "cook_counter" in bid_i or "stove" in bid_i:
+					next_label = "生火做饭"
+
+	if next_label != _hover_hint_label:
+		_hover_hint_label = next_label
+		var want_hand: bool = not _hover_hint_label.is_empty()
+		if want_hand != _hover_hand_active:
+			_hover_hand_active = want_hand
+			DisplayServer.cursor_set_shape(DisplayServer.CURSOR_POINTING_HAND if want_hand else DisplayServer.CURSOR_ARROW)
+
+
+func _raycast_ground_point(screen_pos: Vector2, plane_y: float = 0.0) -> Dictionary:
 	if game == null:
 		return {"ok": false}
 	var cam: Camera3D = game.get("pixel_cam") as Camera3D
@@ -759,7 +1041,7 @@ func _raycast_ground_point(screen_pos: Vector2) -> Dictionary:
 	var rd: Vector3 = cam.project_ray_normal(vp_pt)
 	if absf(rd.y) < 0.001:
 		return {"ok": false}
-	var t_val: float = (0.0 - ro.y) / rd.y
+	var t_val: float = (plane_y - ro.y) / rd.y
 	if t_val <= 0.0 or t_val > 160.0:
 		return {"ok": false}
 	return {"ok": true, "pos": ro + rd * t_val}
@@ -780,11 +1062,8 @@ func _find_water_cell_at(world_pos: Vector3) -> Vector2i:
 	var gr: int = int(floorf((world_pos.z - oz) / c_sz))
 	if gc < 0 or gc >= cols or gr < 0 or gr >= rows:
 		return Vector2i(-999, -999)
-	var water_arr: Variant = tg.get("water")
-	if water_arr is Array or water_arr is PackedInt32Array:
-		var idx: int = gr * cols + gc
-		if idx >= 0 and idx < water_arr.size() and int(water_arr[idx]) > 0:
-			return Vector2i(gc, gr)
+	if tg.is_water(gc, gr):
+		return Vector2i(gc, gr)
 	return Vector2i(-999, -999)
 
 

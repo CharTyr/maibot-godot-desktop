@@ -24,10 +24,12 @@ const LightingPreviewScript = preload("res://scripts/valley_lighting_preview.gd"
 const ItemPolicyScript = preload("res://scripts/valley_item_policy.gd")
 const FishGeneratorScript = preload("res://scripts/valley_fish_generator.gd")
 const TradeServiceScript = preload("res://scripts/valley_trade_service.gd")
+const WorldVisualsScript = preload("res://scripts/valley_world_visuals.gd")
 
 signal clock_ticked(snapshot: Dictionary)
 signal weather_updated(sample: Dictionary)
 signal fishing_event_emitted(ev: Dictionary)
+signal cooking_completed(dish_result: Dictionary)
 signal private_chat_changed(char_id: String, message: Dictionary, unread_count: int)
 signal pending_gift_changed(offers: Array)
 
@@ -62,6 +64,7 @@ var trade_service = null
 
 # --- World Phenomenon Overlay & Timers ---
 var phenomenon_overlay: PhenomenonOverlayControl = null
+var world_visuals: Node3D = null
 var last_clock_snapshot: Dictionary = {}
 var last_weather_sample: Dictionary = {}
 var current_phenomenon: String = ""
@@ -341,6 +344,11 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAuton
 		phenomenon_overlay = PhenomenonOverlayControl.new()
 		game.add_child(phenomenon_overlay)
 
+	if scene_loader != null and world_visuals == null:
+		world_visuals = WorldVisualsScript.new()
+		world_visuals.setup(game, scene_loader, self)
+		scene_loader.add_child(world_visuals)
+
 	bind_world_session(world_session)
 	_is_ready_bound = true
 
@@ -440,6 +448,8 @@ func on_scene_loaded() -> void:
 		lighting_preview.clear_preview()
 	_ensure_starter_wallets_and_household()
 	_sync_scene_world_interactables()
+	if world_visuals != null:
+		world_visuals.sync_all()
 	var is_formal: bool = game != null and game.has_method("is_formal_world") and bool(game.call("is_formal_world"))
 	var is_dev: bool = game != null and game.has_method("_is_dev_mode_active") and bool(game.call("_is_dev_mode_active"))
 	if world_session != null and (not is_formal or is_dev):
@@ -476,7 +486,7 @@ func _sync_scene_world_interactables() -> void:
 					"plot_uid": uid,
 					"scene_path": sc_path,
 					"kind": "planter" if ("planter" in bid or "flowerpot" in bid) else "garden_bed",
-					"slots": 2 if "flowerpot" in bid else 4,
+					"max_slots": 2 if "flowerpot" in bid else 4,
 					"indoor": scene_loader.is_indoor_scene,
 					"covered": scene_loader.is_indoor_scene,
 				})
@@ -606,6 +616,9 @@ func _process(delta: float) -> void:
 		for fev in f_events:
 			_handle_fishing_event(fev)
 
+	# 3b. Active cooking tick
+	_tick_active_cooking(dt)
+
 	# 4. Resident needs lightweight tick (1Hz)
 	_needs_accum += dt
 	if _needs_accum >= 1.0:
@@ -672,7 +685,173 @@ func _handle_fishing_event(ev: Dictionary) -> void:
 			"outcome": "completed",
 			"summary": "钓到一条 %.1fcm 的%s" % [len_cm, fish_name],
 		})
+		if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+			game.get("pocket_hud").call("sync_top_bar")
 	fishing_event_emitted.emit(ev)
+
+
+# =============================================================================
+# Tool Preconditions & Live Cooking Helpers
+# =============================================================================
+func _is_item_matching_tool(it: Dictionary, tool_type: String) -> bool:
+	var want: String = tool_type.strip_edges().to_lower()
+	if want.is_empty():
+		return false
+	var def_id: String = String(it.get("definition_id", "")).strip_edges().to_lower()
+	var prop_id: String = String(it.get("handheld_prop", "")).strip_edges().to_lower()
+	var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+	var st_tool: String = String(st.get("tool_type", "")).strip_edges().to_lower()
+	return def_id == want or prop_id == want or st_tool == want
+
+
+func find_accessible_tool(actor_id: String, tool_type: String) -> Dictionary:
+	var clean_tool: String = tool_type.strip_edges().to_lower()
+	var missing_msg: String = "需要鱼竿才能钓鱼，去杂货摊看看吧" if clean_tool == "fishing_rod" else ("需要洒水壶才能浇水，去杂货摊看看吧" if clean_tool == "watering_can" else "需要对应工具才能完成")
+	if world_session == null or world_session.item_ledger == null:
+		return {"ok": false, "reason": "missing_tool_" + clean_tool, "reason_zh": missing_msg}
+	var ledger = world_session.item_ledger
+	var actor_l: String = actor_id.strip_edges().to_lower()
+	var keys: Array = ledger.items.keys()
+	keys.sort()
+	for ik in keys:
+		var it: Dictionary = ledger.items[ik] as Dictionary
+		if not _is_item_matching_tool(it, clean_tool):
+			continue
+		var loc: Dictionary = it.get("location", {}) if it.get("location", null) is Dictionary else {}
+		var lk: String = String(loc.get("kind", ""))
+		if lk == "listed":
+			continue
+		var loan_d: Dictionary = it.get("loan", {}) if it.get("loan", null) is Dictionary else {}
+		var borrower: String = String(loan_d.get("borrower_id", "")).strip_edges().to_lower()
+		var root_h: String = String(ledger.get_root_holder_id(String(ik))).strip_edges().to_lower()
+		if root_h == actor_l or root_h == "player" or borrower == actor_l:
+			return {"ok": true, "reason": "", "item": it.duplicate(true)}
+		if lk in ["world_surface", "world_ground"] and borrower.is_empty():
+			var scope: String = String(it.get("owner_scope", "private")).strip_edges().to_lower()
+			var oid: String = String(it.get("owner_id", "")).strip_edges().to_lower()
+			if scope in ["public", "household"] or oid in [actor_l, "player", ""]:
+				return {"ok": true, "reason": "", "item": it.duplicate(true)}
+	return {"ok": false, "reason": "missing_tool_" + clean_tool, "reason_zh": missing_msg}
+
+
+func has_accessible_tool(actor_id: String, tool_type: String) -> bool:
+	return bool(find_accessible_tool(actor_id, tool_type).get("ok", false))
+
+
+func start_player_cooking(recipe_id: String, station_uid: String, actor_id: String = "") -> Dictionary:
+	if cooking == null or world_session == null or world_session.item_ledger == null:
+		return {"ok": false, "reason": "not_ready", "reason_zh": "灶火尚未就绪"}
+	var rec: Dictionary = cooking.get_recipe(recipe_id)
+	if rec.is_empty():
+		return {"ok": false, "reason": "unknown_recipe", "reason_zh": "找不到这道菜谱"}
+	var chef_cid: String = actor_id.strip_edges().to_lower()
+	if chef_cid.is_empty() and game != null:
+		chef_cid = String(game.get("command_resident_id")).strip_edges().to_lower()
+	if chef_cid.is_empty() and scene_loader != null and not scene_loader.resident_actors.is_empty():
+		chef_cid = scene_loader.resident_actors[0].char_id.to_lower()
+	if chef_cid.is_empty():
+		chef_cid = "clover"
+
+	var ledger = world_session.item_ledger
+	var holders: Array[String] = ["player"]
+	if not holders.has(chef_cid):
+		holders.append(chef_cid)
+
+	# Gather accessible candidate items and choose matching holder cleanly
+	var cand_player: Array[Dictionary] = ledger.get_backpack_items_for("player")
+	var cand_chef: Array[Dictionary] = ledger.get_backpack_items_for(chef_cid)
+	var cook_owner: String = "player"
+	var chosen_ids: Array[String] = []
+	var v_player: Dictionary = cooking.validate_ingredients(recipe_id, "player", cand_player, ledger)
+	if bool(v_player.get("ok", false)):
+		cook_owner = "player"
+		for sit in (v_player.get("selected_items", []) as Array):
+			chosen_ids.append(String((sit as Dictionary).get("item_id", "")))
+	else:
+		var v_chef: Dictionary = cooking.validate_ingredients(recipe_id, chef_cid, cand_chef, ledger)
+		if bool(v_chef.get("ok", false)):
+			cook_owner = chef_cid
+			for sit2 in (v_chef.get("selected_items", []) as Array):
+				chosen_ids.append(String((sit2 as Dictionary).get("item_id", "")))
+		else:
+			# Try unifying mixed pool under "player" (since player owns the island pantry)
+			var combined: Array[Dictionary] = []
+			for it_p in cand_player:
+				combined.append(it_p)
+			for it_c in cand_chef:
+				combined.append(it_c)
+			var v_mix: Dictionary = cooking.validate_ingredients(recipe_id, "player", combined, null)
+			if not bool(v_mix.get("ok", false)):
+				return {"ok": false, "reason": String(v_mix.get("reason", "missing_ingredients")), "reason_zh": "材料还不够，去采集或逛摊看看吧"}
+			cook_owner = "player"
+			for sit3 in (v_mix.get("selected_items", []) as Array):
+				chosen_ids.append(String((sit3 as Dictionary).get("item_id", "")))
+
+	var sc_path: String = scene_loader.current_scene_path if scene_loader != null else ""
+	var day_s: int = int(world_session.world_clock.day_serial) if world_session.world_clock != null else 1
+	var solar_h: float = float(world_session.solar_hour)
+	var cook_s: float = maxf(2.0, float(rec.get("cook_time_s", 6.0)))
+	var start_res: Dictionary = world_session.commit_gameplay_op(scene_loader, solar_h, func() -> Dictionary:
+		# Move any mixed resident-held items to player pocket safely before reserving
+		for iid in chosen_ids:
+			if String(ledger.get_root_holder_id(iid)).to_lower() != cook_owner:
+				var fslot: int = int(ledger.find_free_backpack_slot(cook_owner))
+				if fslot >= 0:
+					ledger.move_to_backpack(iid, cook_owner, fslot)
+		return cooking.start_cooking({
+			"actor_id": cook_owner,
+			"recipe_id": recipe_id,
+			"station_uid": station_uid,
+			"scene_path": sc_path,
+			"ingredient_ids": chosen_ids,
+			"day_serial": day_s,
+			"solar_hour": solar_h,
+			"cook_time_s": cook_s,
+		}, ledger)
+	)
+	if not bool(start_res.get("ok", false)):
+		return {"ok": false, "reason": String(start_res.get("reason", "cook_failed")), "reason_zh": "炉灶正在使用中或食材不足"}
+
+	if autonomy_director != null:
+		autonomy_director.execute_player_command(chef_cid, {
+			"verb": "cook",
+			"target_uid": station_uid,
+			"duration_s": cook_s,
+		}, "replace", "player")
+	if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("show_toast"):
+		game.get("pocket_hud").call("show_toast", "开始制作%s" % String(rec.get("name_zh", "料理")))
+	return start_res
+
+
+func _tick_active_cooking(dt: float) -> void:
+	if cooking == null or world_session == null or cooking.active_dishes.is_empty():
+		return
+	var dish_ids: Array = cooking.active_dishes.keys()
+	dish_ids.sort()
+	var now_u: int = int(Time.get_unix_time_from_system())
+	for did_v in dish_ids:
+		var did: String = String(did_v)
+		var d: Dictionary = cooking.get_semi_finished_dish(did)
+		if String(d.get("status", "")) != "cooking":
+			continue
+		var cur_p: float = float(d.get("cooking_progress", 0.0))
+		var total_s: float = maxf(0.1, float(d.get("total_cook_s", 10.0)))
+		var will_finish: bool = (cur_p + dt / total_s) >= 0.9999
+		if will_finish:
+			var fin_res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+				return cooking.advance_cooking(did, dt, world_session.item_ledger, world_session.journal_ledger, now_u)
+			)
+			if bool(fin_res.get("completed", false)):
+				var dish_name: String = String((fin_res.get("item", {}) as Dictionary).get("title", d.get("recipe_name", "料理")))
+				if game != null and game.get("pocket_hud") != null:
+					var hud = game.get("pocket_hud")
+					if hud.has_method("show_toast"):
+						hud.call("show_toast", "做好了%s" % dish_name)
+					if hud.has_method("sync_top_bar"):
+						hud.call("sync_top_bar")
+				cooking_completed.emit(fin_res)
+		else:
+			cooking.advance_cooking(did, dt, world_session.item_ledger, world_session.journal_ledger, now_u)
 
 
 func _on_gateway_private_chat_updated(char_id: String, msg: Dictionary, unread_count: int) -> void:

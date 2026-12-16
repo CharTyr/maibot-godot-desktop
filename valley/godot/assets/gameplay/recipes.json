@@ -2,6 +2,25 @@
   "schema": "mai_valley_recipes_v1",
   "recipes": [
     {
+      "id": "roasted_apple",
+      "name_zh": "炭火蜜烤苹果",
+      "station": "campfire",
+      "camp_friendly": true,
+      "is_drink": false,
+      "servings": 1,
+      "cook_time_s": 5.0,
+      "initial_temp_c": 64.0,
+      "warmth_boost": 0.28,
+      "fullness_boost": 0.36,
+      "sell_price": 30,
+      "flavor_zh": "篝火边慢烤出的蜜甜果香，外皮微皱、果肉绵软温热。",
+      "block_id": "prop_dish_apple_tart",
+      "handheld_prop": "croissant",
+      "ingredients": [
+        { "kind": "fruit", "species_id": "apple", "count": 1, "label_zh": "晴风苹果" }
+      ]
+    },
+    {
       "id": "apple_tart",
       "name_zh": "暖香苹果派",
       "station": "stove",
@@ -24,6 +43,7 @@
       "id": "herb_tea",
       "name_zh": "清露薄荷茶",
       "station": "stove",
+      "camp_friendly": true,
       "is_drink": true,
       "servings": 2,
       "cook_time_s": 6.0,
@@ -42,6 +62,7 @@
       "id": "baked_carp",
       "name_zh": "香草炉烤鱼",
       "station": "stove",
+      "camp_friendly": true,
       "is_drink": false,
       "servings": 2,
       "cook_time_s": 14.0,
@@ -80,6 +101,7 @@
       "id": "carrot_soup",
       "name_zh": "暖甜胡萝卜浓汤",
       "station": "stove",
+      "camp_friendly": true,
       "is_drink": false,
       "servings": 3,
       "cook_time_s": 11.0,

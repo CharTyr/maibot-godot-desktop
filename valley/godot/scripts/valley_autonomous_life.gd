@@ -186,6 +186,11 @@ func _on_scheduler_command_cancelled(actor_id: String, cmd: Dictionary, reason: 
 		if act.state == ValleyResidentActor.State.WALKING and (act.active_nav_meta.has("autonomy_job_tag") or String(act.active_nav_meta.get("owner", "")) == "scheduler"):
 			var nav_cancel_reason: String = "replaced" if (reason.begins_with("preempted") or reason == "replaced") else reason
 			act.cancel_navigation(nav_cancel_reason)
+		var act_chk_rt = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+		if act_chk_rt != null and act_chk_rt.get("fishing") != null:
+			var act_c: Dictionary = act_chk_rt.fishing.get_active_cast_for(cid)
+			if not act_c.is_empty():
+				act_chk_rt.fishing.cancel_cast(String(act_c.get("cast_id", "")), reason)
 		var verb_c: String = String(cmd.get("verb", "")).strip_edges().to_lower()
 		if act.is_seated_or_seating() and (reason in ["player_stop", "stop"] or (verb_c in ["sit", "nap", "rest"] and reason == "cancelled")):
 			var prev_seat: Node3D = act.occupied_seat_node
@@ -3038,6 +3043,16 @@ func _dispatch_scheduled_command(cid: String, cmd: Dictionary) -> Dictionary:
 			return _fail_and_advance(cid, "去不了那个房间")
 		return nav_cross
 
+	var rt_disp = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+	if verb == "fish" and rt_disp != null and rt_disp.has_method("find_accessible_tool"):
+		var rod_chk: Dictionary = rt_disp.find_accessible_tool(cid, "fishing_rod")
+		if not bool(rod_chk.get("ok", false)):
+			return _fail_and_advance(cid, "需要鱼竿才能钓鱼")
+	elif verb == "water" and rt_disp != null and rt_disp.has_method("find_accessible_tool"):
+		var can_chk: Dictionary = rt_disp.find_accessible_tool(cid, "watering_can")
+		if not bool(can_chk.get("ok", false)):
+			return _fail_and_advance(cid, "需要洒水壶才能浇水")
+
 	match verb:
 		"stand":
 			if act.is_seated_or_seating():
@@ -3316,17 +3331,66 @@ func _complete_or_hold_scheduled_verb(
 	if focus_pos != Vector3.ZERO and act.state == ValleyResidentActor.State.STANDING:
 		act.face_towards_world_pos(focus_pos, 8.0)
 
+	var rt_v = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+	var ws_v = _get_world_session()
+	var sc_path_v: String = scene_loader.current_scene_path if scene_loader != null else ""
+	var day_sv: int = int(ws_v.world_clock.day_serial) if (ws_v != null and ws_v.world_clock != null) else 1
+
 	match verb:
 		"fish":
 			act.set_activity_posture("fishing", focus_pos, scene_loader.catalog)
+			if rt_v != null and rt_v.get("fishing") != null:
+				var cur_cast: Dictionary = rt_v.fishing.get_active_cast_for(cid)
+				if not cur_cast.is_empty() and String(cur_cast.get("phase", "")) == "walking_to_shore":
+					rt_v.fishing.arrive_at_shore(String(cur_cast.get("cast_id", "")))
+					if dur_s <= 0.0:
+						dur_s = 12.0
 		"forage":
 			act.set_activity_posture("foraging", focus_pos, scene_loader.catalog)
+			if rt_v != null and rt_v.get("foraging") != null and ws_v != null and ws_v.item_ledger != null:
+				var f_cand: Array[Dictionary] = rt_v.foraging.list_fruits_in_scene(sc_path_v)
+				var chosen_fuid := ""
+				for fr in f_cand:
+					var fst: String = String(fr.get("state", ""))
+					if fst in ["on_tree", "world_ground"] and (target_uid.is_empty() or String(fr.get("tree_id", "")) == target_uid):
+						chosen_fuid = String(fr.get("fruit_uid", ""))
+						break
+				if not chosen_fuid.is_empty():
+					var h_res: Dictionary = ws_v.commit_gameplay_op(scene_loader, float(ws_v.solar_hour), func() -> Dictionary:
+						return rt_v.foraging.harvest_fruit(chosen_fuid, act.char_id, false, ws_v.item_ledger, day_sv)
+					)
+					if bool(h_res.get("ok", false)):
+						if rt_v.get("world_visuals") != null:
+							rt_v.world_visuals.play_tree_shake_fx(target_uid)
+							rt_v.world_visuals.sync_fruits()
+						ws_v.record_journal_fact({
+							"kind": "foraging",
+							"icon": "leaf",
+							"char_id": act.char_id,
+							"participants": [act.char_id],
+							"item_title": String((h_res.get("item", {}) as Dictionary).get("title", "晴风苹果")),
+							"scene_path": sc_path_v,
+							"source": "player" if String(cmd.get("source", "")) == "player" else "autonomous",
+							"outcome": "completed",
+							"summary": "采下了一颗%s" % String((h_res.get("item", {}) as Dictionary).get("title", "晴风苹果")),
+						})
 		"water":
 			act.set_activity_posture("watering", focus_pos, scene_loader.catalog)
+			if rt_v != null and rt_v.get("garden") != null and ws_v != null and not target_uid.is_empty():
+				var g_plants: Array[Dictionary] = rt_v.garden.list_plants_in_plot(target_uid)
+				if not g_plants.is_empty():
+					ws_v.commit_gameplay_op(scene_loader, float(ws_v.solar_hour), func() -> Dictionary:
+						var last_w := {"ok": false}
+						for gp in g_plants:
+							last_w = rt_v.garden.water_plant(String(gp.get("plant_id", "")), day_sv, act.char_id)
+						return last_w
+					)
+					if rt_v.get("world_visuals") != null:
+						rt_v.world_visuals.sync_garden_plants()
 			if not target_uid.is_empty() and capability_bus != null:
 				var rec_w: Dictionary = scene_loader.find_record_by_uid(target_uid)
 				if not rec_w.is_empty():
-					var act_w: String = _find_supported_action(rec_w.get("capabilities", {}), ["toggle_work", "inspect_pulse"])
+					var act_w: String = _find_supported_action(rec_w.get("capabilities", {}), ["tend_garden", "toggle_work", "inspect_pulse"])
 					if not act_w.is_empty():
 						capability_bus.invoke_asset_action(scene_loader, target_uid, act_w)
 		"cook":

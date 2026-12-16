@@ -476,6 +476,20 @@ static func build_handheld_prop_node(
 			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.045, 0.065, Vector3(0.12, 0.14, 0.0), Vector3(0.34, 0.36, 0.0), "fabric_teal", 6)
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.22, 0.06), Vector3(-0.17, 0.22, 0.0), "iron_dark", 0.015)
 
+		"fishing_rod":
+			# 轻木溪畔鱼竿（木柄 + 黄铜卷线轮 + 长竿身 + 珊瑚浮漂坠）
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.048, 0.038, Vector3(0.0, 0.02, 0.0), Vector3(0.06, 0.26, 0.16), "wood_oak", 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.11, 0.10), Vector3(0.05, 0.22, 0.12), "brass_gold", 0.015)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.032, 0.016, Vector3(0.06, 0.26, 0.16), Vector3(0.24, 0.94, 0.72), "roof_honey_thatch", 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.016, 0.008, Vector3(0.24, 0.94, 0.72), Vector3(0.28, 0.62, 0.76), "wall_sky", 4)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.09, 0.11, 0.09), Vector3(0.28, 0.56, 0.76), "fabric_coral", 0.02)
+
+		"apple_fruit", "fruit", "apple":
+			# 手持晴风红苹果
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.24, 0.26), Vector3(0.0, 0.18, 0.0), "roof_berry_red", 0.05)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.06, 0.10, 0.06), Vector3(0.0, 0.32, 0.0), "wood_dark", 0.01)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.06, 0.08), Vector3(0.07, 0.31, 0.02), "foliage_meadow", 0.015, Vector3(0.0, 22.0, -18.0))
+
 		"paintbrush", "palette_brush":
 			# 画室木调色盘与红尖画笔
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.36, 0.05, 0.26), Vector3(-0.04, 0.14, 0.02), "wood_oak", 0.018)

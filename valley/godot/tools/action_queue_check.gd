@@ -345,6 +345,17 @@ func _run() -> void:
 	)
 
 	# First submit a timed fish command, append missing-book read + dependent cook + independent walk, then complete fish so read runs and cascades!
+	g.world_session.item_ledger.create_item({
+		"definition_id": "fishing_rod",
+		"title": "轻木溪畔鱼竿",
+		"kind": "tool",
+		"block_id": "prop_fishing_rod",
+		"handheld_prop": "fishing_rod",
+		"owner_id": "clover",
+		"owner_scope": "private",
+		"location": {"kind": "backpack", "holder_id": "clover", "slot_idx": 0},
+		"state": {"tool_type": "fishing_rod"},
+	})
 	var start_pos: Vector3 = clover.current_anchor_pos
 	var walk_goal: Vector3 = Vector3(-1.4, 0.0, 1.8)
 	life.execute_player_command("clover", {"id": "live_fish", "verb": "fish", "duration_s": 0.15}, "replace")

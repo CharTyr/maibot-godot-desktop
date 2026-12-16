@@ -57,7 +57,7 @@
       ]
     },
     {
-      "match_ids": ["in_stove_castiron", "in_clawfoot_bathtub", "prop_teapot_cups", "prop_espresso_cake_stand", "in_bakery_display_case", "prop_tea_cook_counter"],
+      "match_ids": ["in_stove_castiron", "in_clawfoot_bathtub", "prop_teapot_cups", "prop_espresso_cake_stand", "in_bakery_display_case", "prop_tea_cook_counter", "prop_campfire_warm"],
       "tags": ["thermal", "culinary_or_bath", "steaming", "comfort"],
       "state": {"active_heat": true, "aroma_level": 1.0},
       "emitted_signals": ["on_interacted", "on_heat_on", "on_heat_off", "on_state_changed"],

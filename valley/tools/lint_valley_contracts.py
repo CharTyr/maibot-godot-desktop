@@ -20,10 +20,11 @@ replacing unstructured prose rules with executable checks:
     uniqueness, project.godot [debug] gdscript/warnings/* enforcement, and headless
     Godot --check-only compilation sweep.
   - M6 (consumer_ui_anti_slop_and_keycaps): User-facing UI literal scan across
-    valley_pocket_ui_theme.gd, valley_pocket_hud.gd, valley_pocket_hud_views.gd, and
-    workbench_ui_base.gd banning leaked #uid/inst_uid, user://, res://, mvpm, CAS,
-    raw TCP port numbers, visible [Key] bracket prefixes on display_label, and
-    verifying PocketKeyButton._get_minimum_size().
+    all 14 consumer HUD, modal, owned-decor, command-input, studio, and workbench
+    UI scripts banning leaked #uid/inst_uid, user://, res://, mvpm, CAS, raw TCP
+    ports, #000000, [Space]/[Y]/[\]/[~]/[M]/[U], · Esc/Tab/空格/滚轮, Shift,
+    1.0x/1.4x/1.9x, °, %dF, visible [Key] bracket prefixes, and verifying
+    PocketKeyButton._get_minimum_size().
   - M7 (scene_topology_and_budgets): Validation of all 11 scenes_data/*.json,
     builtin_ugc_prefabs.json, and valley_world_topology.gd (valid block IDs, unique
     inst_uids, acyclic valid surface_binding DAG, <=16 windows, <=64 lights, non-void
@@ -1513,9 +1514,37 @@ FORBIDDEN_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("engine path user:// or res://", re.compile(r"\b(?:user|res)://")),
     ("internal mesh format mvpm", re.compile(r"\bmvpm(?:_v\d+)?\b", re.I)),
     ("internal CAS / sha256 jargon", re.compile(r"(?:\bCAS\b|sha256:)")),
-    ("raw TCP port / loopback endpoint", re.compile(r"(?:\b19770\b|\b127\.0\.0\.1\b|\blocalhost:\d+)")),
+    ("raw TCP port / loopback endpoint", re.compile(r"(?:\b19770\b|\b19780\b|\b127\.0\.0\.1\b|\blocalhost:\d+)")),
+    ("pure black hex #000000", re.compile(r"#000000")),
+    ("explicit bracketed keycap", re.compile(r"\[(?:Space|Y|\\|~|M|U)\]", re.I)),
+    ("numeric camera zoom multiplier", re.compile(r"\b(?:1\.0x|1\.4x|1\.9x)\b")),
 )
+FORBIDDEN_CONSUMER_ONLY_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
+    ("keycap hint suffix (· Esc/Tab/空格/滚轮)", re.compile(r"·\s*(?:Esc|Tab|空格|滚轮)")),
+    ("Shift modifier jargon", re.compile(r"\bShift\b")),
+    ("angle degree symbol (°)", re.compile(r"°")),
+    ("floor abbreviation (%dF)", re.compile(r"%dF")),
+)
+WORKBENCH_DEV_ONLY_FUNCS: Set[str] = {
+    "_build_dev_ui",
+    "update_solar_badge",
+    "_rebuild_context_pill",
+    "_refresh_status_text",
+    "format_acnh_8dir_badge",
+}
 VISIBLE_BRACKET_KEY_RE = re.compile(r"^\s*\[[^\]]{1,12}\]")
+
+
+def _map_gdscript_enclosing_funcs(lines: Sequence[str]) -> Dict[int, str]:
+    out: Dict[int, str] = {}
+    cur = "<top>"
+    for idx, raw in enumerate(lines, 1):
+        code = strip_gdscript_comment(raw).strip()
+        mf = re.match(r"^(?:static\s+)?func\s+([A-Za-z0-9_]+)", code)
+        if mf:
+            cur = mf.group(1)
+        out[idx] = cur
+    return out
 
 
 def _audit_ui_string(
@@ -1525,10 +1554,16 @@ def _audit_ui_string(
     ctx: str,
     forbid_bracket_prefix: bool,
     errors: List[str],
+    *,
+    strict_consumer: bool = True,
 ) -> None:
     for label, pat in FORBIDDEN_UI_PATTERNS:
         if pat.search(val):
             errors.append(f"{rel_file}:{line_no} ({ctx}): forbidden {label} in UI literal {val!r}")
+    if strict_consumer:
+        for label, pat in FORBIDDEN_CONSUMER_ONLY_UI_PATTERNS:
+            if pat.search(val):
+                errors.append(f"{rel_file}:{line_no} ({ctx}): forbidden {label} in consumer UI literal {val!r}")
     if forbid_bracket_prefix and VISIBLE_BRACKET_KEY_RE.search(val):
         errors.append(f"{rel_file}:{line_no} ({ctx}): forbidden visible [Key] bracket prefix in {val!r}")
 
@@ -1552,11 +1587,19 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
         elif "custom_minimum_size" not in pkb_body:
             errors.append("valley_pocket_ui_theme.gd: PocketKeyButton._get_minimum_size() must preserve custom_minimum_size")
 
-    # 2. Scan user-facing UI literals across consumer HUD & Workbench UI files
+    # 2. Scan user-facing UI literals across all 14 consumer HUD, modal & Workbench UI files
     ui_targets = [
-        "valley_pocket_ui_theme.gd",
+        "valley_context_menu.gd",
+        "valley_shop_modal.gd",
+        "valley_encyclopedia_modal.gd",
+        "valley_settings_modal.gd",
+        "valley_owned_decor.gd",
+        "valley_backpack_grid_view.gd",
+        "valley_character_studio.gd",
+        "valley_command_input.gd",
         "valley_pocket_hud.gd",
         "valley_pocket_hud_views.gd",
+        "valley_pocket_ui_theme.gd",
         "workbench_ui_base.gd",
         "workbench_history_controller.gd",
         "workbench_indoor_decor_controller.gd",
@@ -1569,19 +1612,36 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
             continue
         rel_f = f"godot/scripts/{fn}"
         txt = fp.read_text(encoding="utf-8")
+        lines = txt.splitlines()
+        func_by_line = _map_gdscript_enclosing_funcs(lines)
 
-        # Scan balanced calls: PocketKeyButton.new, make_label, _make_label, _show_toast, _set_toast_direct, show_toast
+        def _is_strict_consumer(line_num: int) -> bool:
+            if fn == "workbench_ui_base.gd" and func_by_line.get(line_num, "") in WORKBENCH_DEV_ONLY_FUNCS:
+                return False
+            return True
+
+        # Scan balanced UI text helper calls
         calls = extract_balanced_calls(
             txt,
-            ("PocketKeyButton.new", "make_label", "_make_label", "_show_toast", "_set_toast_direct", "show_toast"),
+            (
+                "PocketKeyButton.new",
+                "make_label",
+                "_make_label",
+                "_show_toast",
+                "_set_toast_direct",
+                "show_toast",
+                "_make_bag_action_btn",
+                "_add_pill_btn",
+            ),
         )
         for cname, lno, arg_str in calls:
             args = split_top_level_args(arg_str)
+            strict_c = _is_strict_consumer(lno)
             if cname == "PocketKeyButton.new":
                 # Signature: (p_icon, p_tip, p_dark, p_tone, p_size, p_icon_only=true, p_display_label="")
                 if len(args) >= 2:
                     for lit in extract_string_literals(args[1]):
-                        _audit_ui_string(lit, rel_f, lno, "PocketKeyButton p_tip", False, errors)
+                        _audit_ui_string(lit, rel_f, lno, "PocketKeyButton p_tip", False, errors, strict_consumer=strict_c)
                 icon_only_expr = args[5].strip() if len(args) >= 6 else "true"
                 is_visible_label = icon_only_expr != "true"
                 if len(args) >= 7:
@@ -1593,32 +1653,45 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                             "PocketKeyButton p_display_label",
                             is_visible_label,
                             errors,
+                            strict_consumer=strict_c,
                         )
+            elif cname == "_add_pill_btn":
+                if len(args) >= 1:
+                    for lit in extract_string_literals(args[0]):
+                        _audit_ui_string(lit, rel_f, lno, "_add_pill_btn label", True, errors, strict_consumer=strict_c)
+                if len(args) >= 2:
+                    for lit in extract_string_literals(args[1]):
+                        _audit_ui_string(lit, rel_f, lno, "_add_pill_btn tip", False, errors, strict_consumer=strict_c)
             elif cname in ("make_label", "_make_label"):
                 if args:
                     # Exclude hex color argument args[1]; only inspect args[0] text expression
                     for lit in extract_string_literals(args[0]):
-                        _audit_ui_string(lit, rel_f, lno, cname, True, errors)
+                        _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
             else:
                 if args:
                     for lit in extract_string_literals(args[0]):
-                        _audit_ui_string(lit, rel_f, lno, cname, True, errors)
+                        _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
 
-        # Also scan direct property assignments (.display_label = ..., .tooltip_text = ..., toast_label.text = ...)
-        for lno, raw_line in enumerate(txt.splitlines(), 1):
+        # Also scan direct property assignments (.display_label =, .tooltip_text =, .text =, .placeholder_text =)
+        for lno, raw_line in enumerate(lines, 1):
             code = strip_gdscript_comment(raw_line)
-            m_prop = re.search(r"\b(display_label|tooltip_text)\s*=\s*(.+)$", code)
+            m_prop = re.search(
+                r"(?:\.(text|tooltip_text|display_label|placeholder_text)|\b(display_label|tooltip_text))\s*(?<![=!<>])=(?!=)\s*(.+)$",
+                code,
+            )
             if m_prop:
-                prop_name = m_prop.group(1)
-                rhs = m_prop.group(2)
+                prop_name = m_prop.group(1) or m_prop.group(2)
+                rhs = m_prop.group(3)
+                strict_c = _is_strict_consumer(lno)
                 for lit in extract_string_literals(rhs):
                     _audit_ui_string(
                         lit,
                         rel_f,
                         lno,
                         f".{prop_name} assignment",
-                        prop_name == "display_label",
+                        prop_name in ("display_label", "text"),
                         errors,
+                        strict_consumer=strict_c,
                     )
 
     return errors

@@ -611,18 +611,21 @@ func _tick_resident_needs(step_s: float) -> void:
 		"is_cold": is_cold,
 		"solar_hour": float(game.get("solar_hour")) if game != null else 10.5,
 	}
-	var active_cids: Array[String] = []
 	for act in scene_loader.resident_actors:
 		if is_instance_valid(act):
-			active_cids.append(act.char_id)
 			resident_needs.tick_needs(act.char_id, step_s, env_info)
-	if household != null:
-		var offscene: Array[String] = []
-		for cid in household.get_residents_on_island():
-			if not active_cids.has(cid):
-				offscene.append(cid)
-		if not offscene.is_empty():
-			resident_needs.tick_offscene_residents(offscene, step_s, env_info)
+	if world_session != null and not world_session.residents.is_empty():
+		var active_path: String = scene_loader.current_scene_path
+		var has_offscene: bool = false
+		for raw_cid in world_session.residents.keys():
+			var info_v: Variant = world_session.residents[raw_cid]
+			if info_v is Dictionary:
+				var sc_path: String = String((info_v as Dictionary).get("scene_path", ""))
+				if not sc_path.is_empty() and sc_path != active_path and not sc_path.begins_with("guest://"):
+					has_offscene = true
+					break
+		if has_offscene:
+			resident_needs.tick_offscene_residents(world_session.residents, active_path, step_s, env_info)
 
 
 func _handle_fishing_event(ev: Dictionary) -> void:

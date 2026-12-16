@@ -539,13 +539,21 @@ func _is_asset_occupied_by_resident(uid: String) -> bool:
 	return false
 
 
+func _is_asset_occupied_by_resident_decor(item_id: String, inst_uid: String, _node: Variant = null) -> bool:
+	if not inst_uid.is_empty() and _is_asset_occupied_by_resident(inst_uid):
+		return true
+	if not item_id.is_empty() and item_id != inst_uid and _is_asset_occupied_by_resident(item_id):
+		return true
+	return false
+
+
 func _sync_workbench_formal_decor_contract() -> void:
 	if workbench == null:
 		return
 	var formal_decor: bool = is_formal_world() and not _is_dev_mode_active()
 	if workbench.has_method("bind_formal_decor_runtime"):
 		var policy = gameplay_runtime.item_policy if gameplay_runtime != null else null
-		workbench.call("bind_formal_decor_runtime", world_session, policy, Callable(self, "_is_asset_occupied_by_resident"))
+		workbench.call("bind_formal_decor_runtime", world_session, policy, Callable(self, "_is_asset_occupied_by_resident_decor"))
 	if workbench.has_method("set_formal_decor_mode"):
 		workbench.call("set_formal_decor_mode", formal_decor)
 
@@ -885,20 +893,26 @@ func _on_workbench_peek_step(dir_step: int, fine: bool = false) -> void:
 		)
 
 
-func _on_workbench_visual_light_preview(preset_or_hour: Variant) -> void:
+func _on_workbench_visual_light_preview(preset_or_hour: Variant, preview_hour: float = -1.0) -> void:
 	if preset_or_hour == null:
 		clear_visual_light_preview()
 		return
 	if preset_or_hour is String:
 		var s: String = (preset_or_hour as String).strip_edges().to_lower()
-		if s.is_empty() or s == "real" or s == "off" or s == "none":
+		if s.is_empty() or s == "clear" or s == "real" or s == "off" or s == "none":
 			clear_visual_light_preview()
 		elif s == "cycle":
 			cycle_visual_light_preview()
+		elif preview_hour >= 0.0 and is_finite(preview_hour):
+			set_visual_light_preview(preview_hour)
 		else:
-			set_visual_light_preview(s)
+			set_visual_light_preview("dawn" if s == "morning" else s)
 	elif preset_or_hour is float or preset_or_hour is int:
-		set_visual_light_preview(float(preset_or_hour))
+		var h: float = float(preset_or_hour)
+		if h < 0.0:
+			clear_visual_light_preview()
+		else:
+			set_visual_light_preview(h)
 
 
 func _on_workbench_adjust_solar_hour(delta_h: float) -> void:

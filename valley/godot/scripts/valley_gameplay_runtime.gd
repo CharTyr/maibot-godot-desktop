@@ -27,6 +27,7 @@ const TradeServiceScript = preload("res://scripts/valley_trade_service.gd")
 const WorldVisualsScript = preload("res://scripts/valley_world_visuals.gd")
 const OnboardingStateScript = preload("res://scripts/valley_onboarding_state.gd")
 const IslandLayoutsScript = preload("res://scripts/valley_island_layouts.gd")
+const MilestonesScript = preload("res://scripts/valley_island_milestones.gd")
 const ThemeUI = preload("res://scripts/valley_pocket_ui_theme.gd")
 
 const COTTAGE_UPGRADE_COST: int = 800
@@ -333,6 +334,7 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAuton
 	private_chat = PrivateChatStoreScript.new()
 	_private_chat_adapter = PrivateChatModuleAdapter.new(private_chat)
 	onboarding = OnboardingStateScript.new()
+	milestones = MilestonesScript.new()
 
 	# Mount Resident Gateway immediately after autonomy_director.setup(...)
 	gateway = ResidentGatewayScript.new()
@@ -390,6 +392,8 @@ func bind_world_session(p_session) -> void:
 	world_session.register_gameplay_module("private_chat", _private_chat_adapter)
 	if onboarding != null:
 		world_session.register_gameplay_module("onboarding", onboarding)
+	if milestones != null:
+		world_session.register_gameplay_module("milestones", milestones)
 
 	# Register live scene reconciler
 	if world_session.item_ledger != null:
@@ -697,6 +701,9 @@ func _handle_fishing_event(ev: Dictionary) -> void:
 			"outcome": "completed",
 			"summary": "钓到一条 %.1fcm 的%s" % [len_cm, fish_name],
 		})
+		if milestones != null and milestones.has_method("mark_completed"):
+			if bool(milestones.call("mark_completed", "first_catch")) and game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+				game.get("pocket_hud").call("sync_top_bar")
 		if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
 			game.get("pocket_hud").call("sync_top_bar")
 	fishing_event_emitted.emit(ev)
@@ -854,6 +861,8 @@ func _tick_active_cooking(dt: float) -> void:
 				return cooking.advance_cooking(did, dt, world_session.item_ledger, world_session.journal_ledger, now_u)
 			)
 			if bool(fin_res.get("completed", false)):
+				if milestones != null and milestones.has_method("mark_completed"):
+					milestones.call("mark_completed", "first_cook")
 				var dish_name: String = String((fin_res.get("item", {}) as Dictionary).get("title", d.get("recipe_name", "料理")))
 				if game != null and game.get("pocket_hud") != null:
 					var hud = game.get("pocket_hud")
@@ -1045,10 +1054,16 @@ func begin_fresh_wild_arrival() -> void:
 	onboarding.begin_fresh_wild()
 	if economy != null:
 		economy.set_balance("player", 0, "fresh_wild_arrival")
+	if milestones != null:
+		milestones.reset()
 	if world_session != null:
 		if world_session.get_gameplay_module("onboarding") == null:
 			world_session.register_gameplay_module("onboarding", onboarding)
 		world_session.gameplay["onboarding"] = onboarding.export_state()
+		if milestones != null:
+			if world_session.get_gameplay_module("milestones") == null:
+				world_session.register_gameplay_module("milestones", milestones)
+			world_session.gameplay["milestones"] = milestones.export_state()
 		if economy != null:
 			world_session.gameplay["economy"] = economy.export_state()
 		world_session.ensure_formal_items_bootstrapped()
@@ -1071,6 +1086,16 @@ func apply_wild_island_layout(layout_id: String) -> Dictionary:
 	var clean_id: String = layout_id.strip_edges().to_lower()
 	var wild_dict: Dictionary = IslandLayoutsScript.build_wild_scene_dict(clean_id)
 	var eff_id: String = String(wild_dict.get("wild_layout_id", "meadow_pond"))
+	if not scene_loader.resident_actors.is_empty() and is_instance_valid(scene_loader.resident_actors[0]):
+		var live_cid: String = String(scene_loader.resident_actors[0].char_id).strip_edges()
+		if not live_cid.is_empty():
+			var w_refs: Array = wild_dict.get("residents_ref", []) as Array
+			if not w_refs.is_empty() and w_refs[0] is Dictionary:
+				var ref0: Dictionary = w_refs[0] as Dictionary
+				ref0["char_id"] = live_cid
+				ref0["sprite"] = live_cid + "_front.png"
+				w_refs[0] = ref0
+				wild_dict["residents_ref"] = w_refs
 	if onboarding != null:
 		onboarding.island_layout_id = eff_id
 		if onboarding.settlement_stage == "cottage":
@@ -1317,4 +1342,77 @@ func upgrade_tent_to_cottage() -> Dictionary:
 				hud.call("sync_top_bar")
 		onboarding_changed.emit(onboarding.phase, onboarding.export_state())
 		settlement_upgraded.emit("cottage")
+	return res
+
+
+# =============================================================================
+# Stage 5C · Forage/Plant Milestone Hooks & Camp Naming Ceremony
+# =============================================================================
+func notify_fruit_picked_up() -> void:
+	if onboarding != null and onboarding.phase == "gather_fruit":
+		onboarding.record_foraged_fruit(1)
+		onboarding_changed.emit(onboarding.phase, onboarding.export_state())
+	if milestones != null and milestones.has_method("mark_completed"):
+		if bool(milestones.call("mark_completed", "first_forage")):
+			if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+				game.get("pocket_hud").call("sync_top_bar")
+
+
+func notify_garden_planted() -> void:
+	if milestones != null and milestones.has_method("mark_completed"):
+		if bool(milestones.call("mark_completed", "first_plant")):
+			if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+				game.get("pocket_hud").call("sync_top_bar")
+
+
+func notify_tool_purchased(def_id: String) -> void:
+	var clean: String = def_id.strip_edges().to_lower()
+	if clean in ["fishing_rod", "watering_can"]:
+		if milestones != null and milestones.has_method("mark_completed"):
+			if bool(milestones.call("mark_completed", "buy_first_tool")):
+				if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+					game.get("pocket_hud").call("sync_top_bar")
+
+
+func complete_arrival_naming(island_name_input: String) -> Dictionary:
+	if world_session == null or onboarding == null or economy == null:
+		return {"ok": false, "reason": "not_ready"}
+	var clean_name: String = island_name_input.strip_edges().left(16)
+	if clean_name.is_empty():
+		clean_name = "晴风小岛"
+	var now_u: int = int(Time.get_unix_time_from_system())
+	var op := func() -> Dictionary:
+		world_session.island_name = clean_name
+		world_session.set_setting("onboarded", true)
+		onboarding.complete_naming(now_u)
+		var pay: Dictionary = economy.credit("player", 220, "arrival_allowance")
+		world_session.record_journal_fact({
+			"kind": "arrival",
+			"icon": "flag",
+			"char_id": "island",
+			"participants": ["player"],
+			"scene_path": ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH,
+			"source": "player",
+			"outcome": "completed",
+			"summary": "登岛纪念日 · 在%s搭起了第一顶帐篷" % clean_name,
+		})
+		return {"ok": true, "island_name": clean_name, "balance": int(pay.get("balance", economy.get_balance("player")))}
+
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), op)
+	if bool(res.get("ok", false)):
+		ThemeUI.play_sfx("success", game)
+		onboarding_changed.emit(onboarding.phase, onboarding.export_state())
+	return res
+
+
+func claim_island_milestone(milestone_id: String) -> Dictionary:
+	if world_session == null or milestones == null or economy == null:
+		return {"ok": false, "reason": "not_ready"}
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		return milestones.claim(milestone_id, economy)
+	)
+	if bool(res.get("ok", false)):
+		ThemeUI.play_sfx("coin", game)
+		if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+			game.get("pocket_hud").call("sync_top_bar")
 	return res

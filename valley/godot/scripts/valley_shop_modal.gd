@@ -378,6 +378,8 @@ func buy_item(def_id: String, buyer_id: String = "player") -> Dictionary:
 	)
 	if bool(res.get("ok", false)):
 		UI.play_sfx("coin", self)
+		if rt.has_method("notify_tool_purchased"):
+			rt.call("notify_tool_purchased", def_id)
 		transaction_completed.emit("buy", res)
 	refresh()
 	return res

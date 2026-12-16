@@ -17,6 +17,7 @@ const ShopModal = preload("res://scripts/valley_shop_modal.gd")
 const CookingModal = preload("res://scripts/valley_cooking_modal.gd")
 const EncyclopediaModal = preload("res://scripts/valley_encyclopedia_modal.gd")
 const SettingsModal = preload("res://scripts/valley_settings_modal.gd")
+const OnboardingFlow = preload("res://scripts/valley_onboarding_flow.gd")
 const EDGE_MARGIN: float = 16.0
 const COMPACT_MAX_W: float = 760.0
 const COMPACT_MAX_H: float = 480.0
@@ -70,6 +71,10 @@ var _clock_lbl: Label
 var _date_lbl: Label
 var _wallet_box: HBoxContainer
 var _wallet_lbl: Label
+var btn_milestones: UI.PocketKeyButton
+var _milestones_dot: ColorRect
+var milestones_popover: UI.PocketShellPanel
+var _milestones_vbox: VBoxContainer
 var _guest_title_lbl: Label
 var guest_camera_btn: UI.PocketKeyButton
 var guest_home_btn: UI.PocketKeyButton
@@ -134,6 +139,7 @@ var cooking_modal: CookingModal
 var encyclopedia_modal: EncyclopediaModal
 var settings_modal: SettingsModal
 var onboarding_card: UI.PocketShellPanel
+var onboarding_flow: OnboardingFlow
 var _return_to_resident := false
 var modal_backdrop: ColorRect
 var backpack_modal: UI.PocketShellPanel
@@ -226,8 +232,13 @@ func setup(p_game: Control) -> void:
 
 	diary_entries.clear()
 	_build_everyday_bars()
+	_build_milestones_popover()
 	_build_resident_card()
 	_build_modals()
+
+	onboarding_flow = OnboardingFlow.new()
+	onboarding_flow.setup(self, p_game)
+	add_child(onboarding_flow)
 	_build_camera_overlay()
 	_build_transition_layers()
 
@@ -302,6 +313,8 @@ func _on_viewport_resized() -> void:
 	sync_top_bar()
 	_reposition_bottom_dock()
 	_adapt_modals_to_viewport()
+	if onboarding_flow != null:
+		onboarding_flow.adapt_to_viewport(win_sz)
 	if world_bubble_overlay != null:
 		world_bubble_overlay.queue_redraw()
 
@@ -370,7 +383,11 @@ func _can_companion_auto_dim() -> bool:
 		return false
 	if workbench != null and workbench.is_open:
 		return false
+	if milestones_popover != null and milestones_popover.visible:
+		return false
 	if onboarding_card != null and onboarding_card.visible:
+		return false
+	if onboarding_flow != null and onboarding_flow.is_active():
 		return false
 	if game != null:
 		var ci: ValleyCommandInput = game.get("command_input") as ValleyCommandInput
@@ -463,10 +480,12 @@ func _set_companion_quiet(quiet: bool, animate: bool) -> void:
 
 
 func _should_skip_onboarding_wizard() -> bool:
+	var u_args := OS.get_cmdline_user_args()
+	if "--force-onboarding" in u_args:
+		return false
 	if DisplayServer.get_name() == "headless":
 		return true
 	var cli := OS.get_cmdline_args()
-	var u_args := OS.get_cmdline_user_args()
 	for flag in ["--headless", "--script", "-s", "--quit-after"]:
 		if flag in cli or flag in u_args:
 			return true
@@ -484,78 +503,16 @@ func _should_skip_onboarding_wizard() -> bool:
 
 
 func _maybe_show_first_run_island_wizard() -> void:
-	if _should_skip_onboarding_wizard() or onboarding_card != null:
+	if _should_skip_onboarding_wizard() or onboarding_flow == null:
 		return
 	var ws = game.get("world_session")
-	var wizard_backdrop := ColorRect.new()
-	wizard_backdrop.name = "FirstRunIslandBackdrop"
-	wizard_backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	wizard_backdrop.color = UI.COL_BACKDROP
-	wizard_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
-	add_child(wizard_backdrop)
-
-	onboarding_card = UI.PocketShellPanel.new(false, 12, 16, 14)
-	onboarding_card.name = "FirstRunIslandWizard"
-	onboarding_card.anchor_left = 0.5
-	onboarding_card.anchor_right = 0.5
-	onboarding_card.anchor_top = 0.5
-	onboarding_card.anchor_bottom = 0.5
-	onboarding_card.offset_left = -160.0
-	onboarding_card.offset_right = 160.0
-	onboarding_card.offset_top = -76.0
-	onboarding_card.offset_bottom = 76.0
-	wizard_backdrop.add_child(onboarding_card)
-
-	var vbox := VBoxContainer.new()
-	vbox.add_theme_constant_override("separation", 10)
-	onboarding_card.add_child(vbox)
-
-	var title := UI.make_label("为小岛起个名字", UI.COL_LIGHT_TEXT, 12)
-	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	vbox.add_child(title)
-
-	var edit := LineEdit.new()
-	edit.text = String(ws.island_name)
-	edit.max_length = 16
-	var pf: Font = UI.get_pixel_font()
-	if pf != null:
-		edit.add_theme_font_override("font", pf)
-	edit.add_theme_font_size_override("font_size", 12)
-	edit.add_theme_color_override("font_color", UI.COL_LIGHT_TEXT)
-	edit.add_theme_color_override("caret_color", UI.COL_INK)
-	edit.add_theme_color_override("selection_color", Color(UI.COL_CORAL.r, UI.COL_CORAL.g, UI.COL_CORAL.b, 0.32))
-	var input_style := UI.make_pixel_tile_style(UI.COL_LIGHT_KEY, UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4)
-	var focus_style := UI.make_pixel_tile_style(UI.COL_LIGHT_LCD, UI.COL_CORAL, UI.COL_LIGHT_KEY_HI, 4)
-	edit.add_theme_stylebox_override("normal", input_style)
-	edit.add_theme_stylebox_override("focus", focus_style)
-	vbox.add_child(edit)
-
-	var confirm_wizard := func() -> void:
-		var nm: String = edit.text.strip_edges()
-		if not nm.is_empty():
-			ws.island_name = nm
-		ws.set_setting("onboarded", true)
-		if game.has_method("save_world"):
-			game.call("save_world")
-		onboarding_card.visible = false
-		onboarding_card = null
-		wizard_backdrop.visible = false
-		wizard_backdrop.queue_free()
-		UI.play_sfx("success", self)
-		sync_top_bar()
-		if active_modal == "map":
-			_rebuild_map_modal()
-
-	edit.text_submitted.connect(func(_submitted_text: String) -> void:
-		confirm_wizard.call()
-	)
-
-	var ok_btn := UI.PocketKeyButton.new("check", "登岛", false, "coral", Vector2(108, 32), false, "登岛")
-	ok_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	ok_btn.pressed.connect(confirm_wizard)
-	vbox.add_child(ok_btn)
-	edit.call_deferred("grab_focus")
-	edit.set_deferred("caret_column", edit.text.length())
+	var rt: ValleyGameplayRuntime = _get_runtime()
+	if rt == null or ws == null:
+		return
+	if rt.onboarding != null and rt.onboarding.phase == "settled" and not bool((ws.settings as Dictionary).get("onboarded", false)):
+		rt.begin_fresh_wild_arrival()
+	onboarding_flow.start_or_resume()
+	sync_all_state()
 
 
 func _is_formal_world() -> bool:
@@ -776,11 +733,11 @@ func _build_everyday_bars() -> void:
 	tl_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	top_left_shell.add_child(tl_hbox)
 
-	# 非点击实时 HH:MM + 12x12 天气图标 + 日期 + 玩家风铃币（继续隐藏房间名胶囊）
+	# 非点击实时 HH:MM + 12x12 天气图标 + 日期 + 玩家风铃币 + 轻量记事（放在 clock_box 内以保持顶栏结构稳定）
 	var clock_box := HBoxContainer.new()
 	clock_box.add_theme_constant_override("separation", 5)
 	clock_box.alignment = BoxContainer.ALIGNMENT_CENTER
-	clock_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clock_box.mouse_filter = Control.MOUSE_FILTER_PASS
 	tl_hbox.add_child(clock_box)
 
 	_clock_icon_rect = TextureRect.new()
@@ -812,6 +769,19 @@ func _build_everyday_bars() -> void:
 	_wallet_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_wallet_box.add_child(_wallet_lbl)
 	clock_box.add_child(_wallet_box)
+
+	btn_milestones = UI.PocketKeyButton.new("", "岛上小事", false, "normal", Vector2(46, 24), false, "记事")
+	btn_milestones.name = "BtnMilestones"
+	btn_milestones.pressed.connect(toggle_milestones_popover)
+	clock_box.add_child(btn_milestones)
+
+	_milestones_dot = ColorRect.new()
+	_milestones_dot.color = UI.COL_CORAL
+	_milestones_dot.size = Vector2(6, 6)
+	_milestones_dot.position = Vector2(38, 2)
+	_milestones_dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_milestones_dot.visible = false
+	btn_milestones.add_child(_milestones_dot)
 
 	_guest_title_lbl = UI.make_label("", UI.COL_LIGHT_TEXT, 12)
 	_guest_title_lbl.visible = false
@@ -898,6 +868,102 @@ func _build_everyday_bars() -> void:
 	dock_hbox.add_child(btn_dock_build)
 
 	call_deferred("_reposition_bottom_dock")
+
+
+func _build_milestones_popover() -> void:
+	milestones_popover = UI.PocketShellPanel.new(false, 10, 12, 10)
+	milestones_popover.name = "IslandMilestonesPopover"
+	milestones_popover.visible = false
+	milestones_popover.position = Vector2(EDGE_MARGIN, EDGE_MARGIN + 42.0)
+	milestones_popover.custom_minimum_size = Vector2(284, 0)
+	add_child(milestones_popover)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 8)
+	milestones_popover.add_child(v)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 6)
+	head.alignment = BoxContainer.ALIGNMENT_CENTER
+	v.add_child(head)
+
+	var t_lbl := UI.make_label("岛上小事", UI.COL_LIGHT_TEXT, 12)
+	t_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(t_lbl)
+
+	var close_b := UI.PocketKeyButton.new("close", "收起", false, "normal", Vector2(24, 24), true)
+	close_b.pressed.connect(func() -> void:
+		milestones_popover.visible = false
+	)
+	head.add_child(close_b)
+
+	var lcd := UI.PocketLcdPanel.new(false, 8, 8, 6)
+	v.add_child(lcd)
+
+	_milestones_vbox = VBoxContainer.new()
+	_milestones_vbox.add_theme_constant_override("separation", 6)
+	lcd.add_child(_milestones_vbox)
+
+
+func toggle_milestones_popover() -> void:
+	if milestones_popover == null:
+		return
+	UI.play_sfx("tab", self)
+	if milestones_popover.visible:
+		milestones_popover.visible = false
+		return
+	if not active_modal.is_empty():
+		open_modal("")
+	_refresh_milestones_popover()
+	milestones_popover.visible = true
+	milestones_popover.reset_size()
+
+
+func _refresh_milestones_popover() -> void:
+	if _milestones_vbox == null:
+		return
+	for ch in _milestones_vbox.get_children():
+		_milestones_vbox.remove_child(ch)
+		ch.queue_free()
+	var rt: ValleyGameplayRuntime = _get_runtime()
+	if rt == null or rt.milestones == null:
+		_milestones_vbox.add_child(UI.make_label("小岛正在记录生活", UI.COL_LIGHT_DIM, 12))
+		return
+	var rows: Array[Dictionary] = rt.milestones.list_milestones()
+	for r in rows:
+		var hbox := HBoxContainer.new()
+		hbox.add_theme_constant_override("separation", 6)
+		hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+		var title_s: String = String(r.get("title_zh", ""))
+		var st: String = String(r.get("status", "pending"))
+		var rew: int = int(r.get("reward", 0))
+		var mid: String = String(r.get("id", ""))
+
+		var lbl := UI.make_label(title_s, UI.COL_LIGHT_TEXT if st != "claimed" else UI.COL_LIGHT_DIM, 12)
+		lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		hbox.add_child(lbl)
+
+		var rew_lbl := UI.make_label("%d 币" % rew, UI.COL_LIGHT_DIM, 12)
+		hbox.add_child(rew_lbl)
+
+		if st == "completed":
+			var cap_mid: String = mid
+			var claim_btn := UI.PocketKeyButton.new("", "领取奖励", false, "coral", Vector2(54, 24), false, "领取")
+			claim_btn.pressed.connect(func() -> void:
+				var c_res: Dictionary = rt.claim_island_milestone(cap_mid)
+				if bool(c_res.get("ok", false)):
+					show_toast("领到 %d 风铃币" % int(c_res.get("reward", rew)))
+				_refresh_milestones_popover()
+				sync_top_bar()
+			)
+			hbox.add_child(claim_btn)
+		elif st == "claimed":
+			var done_lbl := UI.make_label("已领", Color("#4E7859"), 12)
+			hbox.add_child(done_lbl)
+		else:
+			var wait_lbl := UI.make_label("待体验", UI.COL_LIGHT_DIM, 12)
+			hbox.add_child(wait_lbl)
+		_milestones_vbox.add_child(hbox)
 
 
 func _make_unread_mint_dot(pos_xy: Vector2) -> ColorRect:
@@ -2432,6 +2498,9 @@ func _sync_ticket_arrows() -> void:
 func _leave_maker() -> void:
 	var restore_card := _return_to_resident and scene_loader.current_scene_path == studio.source_scene
 	open_modal("")
+	if onboarding_flow != null and onboarding_flow.is_waiting_for_studio():
+		onboarding_flow.on_studio_finished()
+		return
 	if restore_card:
 		set_resident_card_open(true)
 
@@ -2486,6 +2555,8 @@ func open_modal(kind: String) -> void:
 		_return_to_resident = is_resident_card_open
 		studio.begin(reg, act.char_id if act != null else "", scene_loader.current_scene_path)
 	if not norm_kind.is_empty():
+		if milestones_popover != null:
+			milestones_popover.visible = false
 		wake_companion_hud(false)
 		if game != null and game.get("command_input") != null:
 			game.get("command_input").clear_transient_fishing_ui(false)
@@ -2642,6 +2713,9 @@ func _apply_appearance(recipe: Dictionary, display_name: String, make_copy: bool
 			"summary": "换了新造型" if change_existing else "来到了山谷",
 		})
 	open_modal("")
+	if onboarding_flow != null and onboarding_flow.is_waiting_for_studio():
+		onboarding_flow.on_studio_finished()
+		return
 	sync_top_bar()
 	var resident := _resolve_active_resident()
 	if resident != null:
@@ -3572,10 +3646,13 @@ func sync_all_state() -> void:
 		elif active_modal == "visit":
 			_rebuild_visit_modal()
 
-	var show_everyday := (not wb_open) and (not is_camera_mode) and (not _is_capturing_photo)
+	var onboarding_active: bool = onboarding_flow != null and onboarding_flow.is_active()
+	var show_everyday := (not wb_open) and (not is_camera_mode) and (not _is_capturing_photo) and (not onboarding_active)
 	top_left_shell.visible = show_everyday
 	top_right_portraits_box.visible = show_everyday
 	bottom_dock_shell.visible = show_everyday
+	if not show_everyday and milestones_popover != null:
+		milestones_popover.visible = false
 
 	sync_top_bar()
 	_reposition_bottom_dock()
@@ -3610,6 +3687,12 @@ func sync_top_bar() -> void:
 		_wallet_box.visible = (not is_guest) and (not is_compact_companion)
 	if _wallet_lbl != null:
 		_wallet_lbl.text = str(int(clk_info.get("player_coins", 0)))
+	if btn_milestones != null:
+		btn_milestones.visible = (not is_guest) and (not is_compact_companion) and (rt != null and rt.milestones != null)
+		if _milestones_dot != null and rt != null and rt.milestones != null:
+			_milestones_dot.visible = int(rt.milestones.get_claimable_count()) > 0
+	if milestones_popover != null and milestones_popover.visible:
+		_refresh_milestones_popover()
 	if _guest_title_lbl != null:
 		_guest_title_lbl.visible = is_guest
 		if is_guest:

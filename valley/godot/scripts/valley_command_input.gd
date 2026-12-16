@@ -338,6 +338,15 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 		if try_reel_active_fishing():
 			return true
 
+	if runtime != null and runtime.onboarding != null:
+		var ob_phase: String = String(runtime.onboarding.phase)
+		if ob_phase == "pitch_tent":
+			var hud_pt = game.get("pocket_hud")
+			if hud_pt != null and hud_pt.get("onboarding_flow") != null:
+				return bool(hud_pt.get("onboarding_flow").call("handle_world_left_click", screen_pos))
+		elif ob_phase in ["ticket", "name_island"]:
+			return false
+
 	# 1. Resident light touch + static ground ring selection
 	var hit_res: ValleyResidentActor = game.call("_raycast_resident", screen_pos) as ValleyResidentActor
 	if hit_res != null:
@@ -504,6 +513,8 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 						UI.play_sfx("success", self)
 						if runtime.world_visuals != null:
 							runtime.world_visuals.sync_garden_plants()
+						if runtime.has_method("notify_garden_planted"):
+							runtime.call("notify_garden_planted")
 						if hud != null and hud.has_method("show_toast"):
 							hud.call("show_toast", "已种下")
 						return true
@@ -545,6 +556,8 @@ func _pickup_fruit_by_uid(fuid: String) -> bool:
 		UI.play_sfx("success", self)
 		if runtime.world_visuals != null:
 			runtime.world_visuals.sync_fruits()
+		if runtime.has_method("notify_fruit_picked_up"):
+			runtime.call("notify_fruit_picked_up")
 		if hud != null and hud.has_method("show_toast"):
 			hud.call("show_toast", "拾取晴风苹果")
 		return true
@@ -859,6 +872,8 @@ func build_context_actions_at(screen_pos: Vector2) -> Array[Dictionary]:
 
 
 func trigger_right_click_at(screen_pos: Vector2, append_mode: bool = false) -> bool:
+	if runtime != null and runtime.onboarding != null and runtime.onboarding.phase in ["ticket", "pitch_tent", "name_island"]:
+		return false
 	var actions: Array[Dictionary] = build_context_actions_at(screen_pos)
 	if actions.is_empty():
 		return false
@@ -977,7 +992,8 @@ func _update_world_hover_hint(screen_pos: Vector2) -> void:
 	_hover_cursor_pos = screen_pos
 	var next_label: String = ""
 	var hud = game.get("pocket_hud") if game != null else null
-	var blocked: bool = has_blocking_popup() or (hud != null and not String(hud.get("active_modal")).is_empty())
+	var ob_block: bool = runtime != null and runtime.onboarding != null and runtime.onboarding.phase in ["ticket", "pitch_tent", "name_island"]
+	var blocked: bool = ob_block or has_blocking_popup() or (hud != null and not String(hud.get("active_modal")).is_empty())
 	if not blocked and game != null and scene_loader != null and not scene_loader.is_indoor_scene:
 		if game.call("_raycast_resident", screen_pos) != null:
 			next_label = ""

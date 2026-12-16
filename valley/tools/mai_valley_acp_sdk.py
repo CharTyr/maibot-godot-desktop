@@ -103,6 +103,7 @@ class MaiValleyClient:
         "item.set_reading_progress",
         "item.move_in_backpack",
         "item.sort_backpack",
+        "journal.list",
         "vfx.spawn_transient",
         "scene.switch",
         "scene.set_solar_hour",
@@ -1410,6 +1411,20 @@ class MaiValleyClient:
         if holder_id is not None:
             params["holder_id"] = str(holder_id)
         return self.call("item.sort_backpack", params)
+
+    def journal_list(
+        self,
+        *,
+        char_id: str = "",
+        limit: int = 48,
+        kind: str = "",
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"limit": int(limit)}
+        if char_id:
+            params["char_id"] = str(char_id)
+        if kind:
+            params["kind"] = str(kind)
+        return self.call("journal.list", params)
 
 
 if __name__ == "__main__":

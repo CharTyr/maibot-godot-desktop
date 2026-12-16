@@ -10,6 +10,7 @@ extends RefCounted
 
 const DEFAULT_BASE_DIR: String = "user://worlds/default"
 const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
+const JournalLedger = preload("res://scripts/valley_journal_ledger.gd")
 const SCHEMA_ID: String = "mai_valley_world"
 const FORMAT_VERSION: int = 1
 const MIN_SUPPORTED_VERSION: int = 1
@@ -349,6 +350,11 @@ func _validate_world(world: Variant) -> Dictionary:
 				return {"ok": false, "reason": "invalid_activities"}
 			if not (dur_v is int or dur_v is float) or not is_finite(float(dur_v)) or float(dur_v) <= 0.0:
 				return {"ok": false, "reason": "invalid_activities"}
+
+	if w.has("journal"):
+		var j_check: Dictionary = JournalLedger.validate_entries(w["journal"])
+		if not bool(j_check.get("ok", false)):
+			return {"ok": false, "reason": String(j_check.get("reason", "invalid_journal"))}
 
 	if not _is_pure_json(w, 0):
 		return {"ok": false, "reason": "invalid_world"}

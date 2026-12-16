@@ -364,6 +364,20 @@ func _get_claimed_reading_books(ignore_cid: String = "") -> Dictionary:
 	return claimed
 
 
+func _actor_walk_origin(act: ValleyResidentActor) -> Vector3:
+	if act == null:
+		return Vector3.ZERO
+	if act.is_seated_or_seating():
+		if scene_loader != null and is_instance_valid(act.occupied_seat_node):
+			return scene_loader.resolve_safe_seat_stand_pos(
+				act.occupied_seat_node, act.current_anchor_pos, act.seat_facing_deg, act.last_stand_pos
+			)
+		return act.last_stand_pos
+	if act.state == ValleyResidentActor.State.HOPPING_TO_STAND:
+		return act.last_stand_pos
+	return act.current_anchor_pos
+
+
 func _resolve_surface_item_approach(act: ValleyResidentActor, host_uid: String, focus_fallback: Vector3 = Vector3.ZERO) -> Dictionary:
 	if scene_loader == null or act == null:
 		return {"ok": false}
@@ -382,7 +396,7 @@ func _resolve_surface_item_approach(act: ValleyResidentActor, host_uid: String, 
 	var min_z: float = float(min_a[2])
 	var max_z: float = float(max_a[2])
 	var tg_ref: ValleyTerrainGrid = main_ctrl.get("terrain_grid") if main_ctrl != null else null
-	var origin: Vector3 = act.last_stand_pos if (act.is_seated_or_seating() or act.state == ValleyResidentActor.State.HOPPING_TO_STAND) else act.current_anchor_pos
+	var origin: Vector3 = _actor_walk_origin(act)
 	var nav_ready: bool = (nav_graph != null and nav_graph.is_baked)
 
 	var local_probes: Array[Vector3] = [
@@ -685,7 +699,7 @@ func _begin_reading_seek_seat(
 
 	var excluded: Array = act_rec.get("excluded_seats", []) if act_rec.get("excluded_seats", null) is Array else []
 	var affs: Array[Dictionary] = discover_scene_affordances(act)
-	var origin: Vector3 = act.last_stand_pos if (act.is_seated_or_seating() or act.state == ValleyResidentActor.State.HOPPING_TO_STAND) else act.current_anchor_pos
+	var origin: Vector3 = _actor_walk_origin(act)
 	var seat_choices: Array[Dictionary] = []
 	for cand in affs:
 		if String(cand.get("role", "")) != "rest_seat":
@@ -1167,6 +1181,22 @@ func advance_activities(delta: float, non_autonomous_only: bool = false) -> void
 		act_rec["current_progress"] = snappedf(new_prog, 0.0001)
 		act_rec["last_tick_unix"] = int(Time.get_unix_time_from_system())
 		any_reading_progressed = true
+		emit_signal("activity_lifecycle_event", {
+			"event_kind": "reading_progress",
+			"activity_id": String(act_rec.get("activity_id", "")),
+			"char_id": act.char_id,
+			"item_id": item_id,
+			"item_title": String(act_rec.get("item_title", "书籍")),
+			"scene_path": cur_scene,
+			"seat_uid": String(act_rec.get("seat_uid", "")),
+			"book_opened": true,
+			"start_progress": float(act_rec.get("start_progress", 0.0)),
+			"end_progress": float(act_rec["current_progress"]),
+			"elapsed_s": float(act_rec["session_elapsed_s"]),
+			"source": String(act_rec.get("source", "autonomous")),
+			"outcome": "in_progress",
+			"timestamp_unix": int(act_rec["last_tick_unix"]),
+		})
 
 		if act.active_bubble_info.is_empty() and int(floorf(elapsed)) % 7 == 0:
 			act.show_pixel_bubble("book", "", 3.6)
@@ -1252,7 +1282,7 @@ func _try_quiet_stroll(act: ValleyResidentActor, st: Dictionary, instant_nav: bo
 	if scene_loader == null or nav_graph == null or not nav_graph.is_baked:
 		st["next_eval_t"] = _sim_clock + _rng.randf_range(9.0, 14.0)
 		return {"ok": true, "char_id": act.char_id, "role": "quiet_idle", "summary": "安静发了会儿呆"}
-	var origin: Vector3 = act.last_stand_pos if (act.is_seated_or_seating() or act.state == ValleyResidentActor.State.HOPPING_TO_STAND) else act.current_anchor_pos
+	var origin: Vector3 = _actor_walk_origin(act)
 	for _attempt in range(6):
 		var ang: float = _rng.randf_range(0.0, TAU)
 		var rad: float = _rng.randf_range(1.6, 3.8)
@@ -1986,8 +2016,28 @@ func _execute_social_greeting_pair(a: ValleyResidentActor, b: ValleyResidentActo
 		(_actor_states[cb] as Dictionary)["next_eval_t"] = _sim_clock + 8.0
 		(_actor_states[cb] as Dictionary)["last_summary"] = "向 %s 回应致意" % a.char_id
 
-	var sum_txt: String = "%s 与 %s 碰面打了招呼" % [a.char_id, b.char_id]
+	var name_b: String = b.char_id
+	if scene_loader != null and scene_loader.character_registry != null:
+		var rec_b: Dictionary = scene_loader.character_registry.get_character_record(b.char_id, false)
+		var dn_b: String = String(rec_b.get("display_name", "")).strip_edges()
+		if not dn_b.is_empty():
+			name_b = dn_b
+	var sum_txt: String = "和%s碰面打了招呼" % name_b
 	_record_event("social_encounter", a.char_id, b.char_id, sum_txt)
+	emit_signal("activity_lifecycle_event", {
+		"event_kind": "social_encounter",
+		"kind": "social",
+		"icon": "users",
+		"char_id": a.char_id,
+		"participants": [a.char_id, b.char_id],
+		"target_uid": b.char_id,
+		"target_label": name_b,
+		"scene_path": scene_loader.current_scene_path if scene_loader != null else "",
+		"source": "autonomous",
+		"outcome": "done",
+		"summary": sum_txt,
+		"timestamp_unix": int(Time.get_unix_time_from_system()),
+	})
 	emit_signal("social_encounter_triggered", a.char_id, b.char_id, sum_txt)
 	return sum_txt
 
@@ -2056,7 +2106,7 @@ func trigger_autonomous_step_for(
 	var best_score: float = -100.0
 	var waypoints: Array[Vector3] = []
 	var path_len_m := 0.0
-	var origin := act.last_stand_pos if act.is_seated_or_seating() else act.current_anchor_pos
+	var origin := _actor_walk_origin(act)
 	if nav_graph != null and nav_graph.is_baked:
 		for choice in choices:
 			var candidate: Dictionary = choice["aff"]
@@ -2223,6 +2273,10 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 	var rainy_out: bool = _is_rainy_outdoor()
 	var hour: float = _get_solar_hour()
 	var summary: String = ""
+	var j_kind: String = "daily"
+	var j_icon: String = "leaf"
+	var j_item_title: String = ""
+	var j_outcome: String = "done"
 
 	if role in ["musical_stage", "culinary_tea", "study_craft", "lighting_tender"]:
 		var action_id := String(aff.get("action_id", ""))
@@ -2247,6 +2301,8 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 					_equip_auto_activity_prop(act, fav_drink)
 					act.show_pixel_bubble("tea", "", 4.6)
 				st["next_eval_t"] = _sim_clock + _rng.randf_range(14.0, 21.0)
+				j_kind = "seat"
+				j_icon = "seat"
 				summary = "坐在%s上惬意小憩" % lbl
 
 		"musical_stage":
@@ -2254,6 +2310,8 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 			act.trigger_greet_hop()
 			act.show_pixel_bubble("music", "", 4.6)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(11.5, 16.5)
+			j_kind = "music"
+			j_icon = "music"
 			summary = "在%s旁聆听乐曲" % lbl
 
 		"culinary_tea":
@@ -2261,23 +2319,37 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 			_equip_auto_activity_prop(act, prop_c)
 			act.show_pixel_bubble("tea", "", 4.6)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(10.5, 15.0)
+			j_kind = "tea"
+			j_icon = "cup"
 			summary = "在%s旁泡茶享点心" % lbl
 
 		"study_craft":
 			if "easel" in bid:
 				_equip_auto_activity_prop(act, "paintbrush")
 				act.show_pixel_bubble("sparkle", "", 4.6)
-				summary = "在%s前静静写生" % lbl
+				j_kind = "craft_draw"
+				j_icon = "sparkle"
+				j_item_title = "画笔"
+				j_outcome = "tool_held"
+				summary = "在%s前拿起了画笔" % lbl
 			elif "potting" in bid or "trellis" in bid:
 				_equip_auto_activity_prop(act, "watering_can")
 				act.show_pixel_bubble("leaf", "", 4.6)
-				summary = "在%s前照料花草" % lbl
+				j_kind = "tool_pickup"
+				j_icon = "leaf"
+				j_item_title = "水壶"
+				j_outcome = "tool_held"
+				summary = "在%s旁拿起了水壶" % lbl
 			else:
 				act.show_pixel_bubble("sparkle", "", 4.2)
+				j_kind = "tidy"
+				j_icon = "sparkle"
 				summary = "在%s前整理了一会儿" % lbl
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(11.0, 16.0)
 
 		"lighting_tender":
+			j_kind = "lamp"
+			j_icon = "lamp"
 			if bool(aff.get("daytime_turn_off", false)):
 				if not (st.get("day_extinguished_uids", null) is Dictionary):
 					st["day_extinguished_uids"] = {}
@@ -2293,6 +2365,8 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 				summary = "点亮了%s" % lbl
 
 		"window_nature":
+			j_kind = "window"
+			j_icon = "leaf"
 			if rainy_out:
 				if scene_loader.is_world_point_rain_sheltered(act.current_anchor_pos, -0.04):
 					if (act.equipped_prop_id in ["umbrella", "rain_umbrella"]) and bool(act.get_meta("auto_rain_umbrella", false)):
@@ -2313,6 +2387,22 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 	if not summary.is_empty():
 		st["last_summary"] = summary
 		_record_event("affordance_activity", act.char_id, uid, summary)
+		emit_signal("activity_lifecycle_event", {
+			"event_kind": "affordance_executed",
+			"kind": j_kind,
+			"icon": j_icon,
+			"char_id": act.char_id,
+			"participants": [act.char_id],
+			"item_id": "",
+			"item_title": j_item_title,
+			"target_uid": uid,
+			"target_label": lbl,
+			"scene_path": scene_loader.current_scene_path,
+			"source": "autonomous",
+			"outcome": j_outcome,
+			"summary": summary,
+			"timestamp_unix": int(Time.get_unix_time_from_system()),
+		})
 		emit_signal("autonomous_activity_started", act.char_id, role, uid, summary)
 
 

@@ -80,6 +80,9 @@ var res_tab_btns: Array[Button] = []
 var res_lcd_box: UI.PocketLcdPanel
 var res_tab_pages: Array[Control] = []
 var res_diary_vbox: VBoxContainer
+var res_journal_scope: String = "resident" # "resident" | "island"
+var btn_journal_res: Button
+var btn_journal_island: Button
 var res_mood_lbl: Label
 var res_mood_icon: TextureRect
 var res_friends_vbox: VBoxContainer
@@ -788,6 +791,22 @@ func _build_resident_card() -> void:
 	page_diary_wrap.add_theme_constant_override("separation", 6)
 	pages_holder.add_child(page_diary_wrap)
 
+	var j_scope_row := HBoxContainer.new()
+	j_scope_row.add_theme_constant_override("separation", 6)
+	page_diary_wrap.add_child(j_scope_row)
+	btn_journal_res = _make_bag_action_btn("本角色", func() -> void:
+		res_journal_scope = "resident"
+		_refresh_resident_card_contents()
+	)
+	btn_journal_res.custom_minimum_size = Vector2(68, 24)
+	btn_journal_island = _make_bag_action_btn("全岛手帐", func() -> void:
+		res_journal_scope = "island"
+		_refresh_resident_card_contents()
+	)
+	btn_journal_island.custom_minimum_size = Vector2(76, 24)
+	j_scope_row.add_child(btn_journal_res)
+	j_scope_row.add_child(btn_journal_island)
+
 	var page_diary := _resident_scroll()
 	page_diary.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	page_diary_wrap.add_child(page_diary)
@@ -1035,23 +1054,32 @@ func _refresh_resident_card_contents() -> void:
 		res_mood_icon.texture = UI.get_icon(_time_icon_for_hour(hr_now), UI.COL_LIGHT_DIM, 12)
 
 	if res_diary_vbox != null:
+		refresh_journal_from_session(false)
+		if btn_journal_res != null and btn_journal_island != null:
+			var is_res_scope := (res_journal_scope != "island")
+			btn_journal_res.modulate = Color.WHITE if is_res_scope else Color(0.82, 0.82, 0.80, 0.92)
+			btn_journal_island.modulate = Color.WHITE if not is_res_scope else Color(0.82, 0.82, 0.80, 0.92)
 		for c in res_diary_vbox.get_children():
 			res_diary_vbox.remove_child(c)
 			c.queue_free()
-		if diary_entries.is_empty():
+		var target_cid := act.char_id if act != null else (selected_resident_id if not selected_resident_id.is_empty() else _default_world_resident_id())
+		var visible_entries: Array[Dictionary] = _query_journal_entries(target_cid if res_journal_scope != "island" else "")
+		if visible_entries.is_empty():
 			res_diary_vbox.add_child(UI.make_label("还没有记录", UI.COL_LIGHT_DIM, 12))
-		var start_i := maxi(0, diary_entries.size() - 5)
+		var start_i := maxi(0, visible_entries.size() - 6)
 		var first_row := true
-		for i in range(diary_entries.size() - 1, start_i - 1, -1):
+		for i in range(visible_entries.size() - 1, start_i - 1, -1):
 			if not first_row:
 				var dr := Views.PixelDottedRule.new(Color(0.84, 0.81, 0.74, 0.65))
 				dr.custom_minimum_size = Vector2(0, 2)
 				res_diary_vbox.add_child(dr)
 			first_row = false
 
-			var item: Dictionary = diary_entries[i]
+			var item: Dictionary = visible_entries[i]
 			var ic_id := String(item.get("icon", "leaf"))
-			var when_s := "刚刚" if i == diary_entries.size() - 1 else String(item.get("when", "片刻前"))
+			var when_s := _format_journal_time_badge(item, i == visible_entries.size() - 1)
+			var who_zh := _char_display_name(String(item.get("char_id", "")))
+			var text_s := String(item.get("summary", item.get("text", "")))
 
 			var row := HBoxContainer.new()
 			row.add_theme_constant_override("separation", 7)
@@ -1060,7 +1088,7 @@ func _refresh_resident_card_contents() -> void:
 			var badge := Views.DiaryEventBadge.new(ic_id)
 			row.add_child(badge)
 
-			var msg_lbl := UI.make_label("%s · %s" % [String(item.get("who", "")), String(item.get("text", ""))], UI.COL_LIGHT_TEXT, 12)
+			var msg_lbl := UI.make_label("%s · %s" % [who_zh, text_s], UI.COL_LIGHT_TEXT, 12)
 			msg_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 			msg_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			row.add_child(msg_lbl)
@@ -1385,6 +1413,8 @@ func _summon_or_switch_character(want_cid: String) -> void:
 				ws_sw.call("remove_resident_everywhere", rep_id)
 				if ws_sw.get("item_ledger") != null:
 					ws_sw.get("item_ledger").call("rename_holder", rep_id, want_cid)
+				if ws_sw.get("journal_ledger") != null:
+					ws_sw.get("journal_ledger").call("rename_resident", rep_id, want_cid)
 			ws_sw.call("transfer", want_cid, scene_loader.current_scene_path)
 	_focus_resident(want_cid)
 
@@ -1425,13 +1455,79 @@ func _on_resident_seat_pressed() -> void:
 	var res_v: Variant = scene_loader.interact_with_resident(act, false)
 	if was_sitting:
 		if not act.is_seated_or_seating():
-			_append_diary("seat", _char_display_name(act.char_id), "起身舒展了一下")
+			_record_hud_journal_fact({
+				"kind": "seat",
+				"icon": "seat",
+				"char_id": act.char_id,
+				"participants": [act.char_id],
+				"scene_path": scene_loader.current_scene_path,
+				"source": "player",
+				"outcome": "done",
+				"summary": "起身舒展了一下",
+			})
 	elif _did_resident_acquire_seat(act, res_v):
-		_append_diary("seat", _char_display_name(act.char_id), "找了张舒服的椅子坐下")
+		_record_hud_journal_fact({
+			"kind": "seat",
+			"icon": "seat",
+			"char_id": act.char_id,
+			"participants": [act.char_id],
+			"scene_path": scene_loader.current_scene_path,
+			"source": "player",
+			"outcome": "done",
+			"summary": "找了张椅子坐下",
+		})
 	else:
 		act.show_pixel_bubble("question", "", 2.0)
 		show_toast("附近没有空座")
 	_refresh_resident_card_contents()
+
+
+func _get_journal_ledger():
+	if game != null:
+		var ws: Variant = game.get("world_session")
+		if ws != null and ws.get("journal_ledger") != null:
+			return ws.get("journal_ledger")
+	return null
+
+
+func _query_journal_entries(char_id: String = "") -> Array[Dictionary]:
+	var jl = _get_journal_ledger()
+	if jl != null:
+		return jl.query_entries(char_id, 24)
+	return diary_entries.duplicate(true)
+
+
+func _format_journal_time_badge(item: Dictionary, is_latest: bool) -> String:
+	var hr: float = float(item.get("solar_hour", -1.0))
+	if hr >= 0.0:
+		var tot_m: int = int(roundf(hr * 60.0)) % (24 * 60)
+		return "%02d:%02d" % [tot_m / 60, tot_m % 60]
+	return "刚刚" if is_latest else String(item.get("when", "片刻前"))
+
+
+func refresh_journal_from_session(update_card: bool = true) -> void:
+	var jl = _get_journal_ledger()
+	if jl != null:
+		var all_entries: Array[Dictionary] = jl.query_entries("", 64)
+		diary_entries.clear()
+		for e in all_entries:
+			var row: Dictionary = e.duplicate(true)
+			row["who"] = _char_display_name(String(e.get("char_id", "")))
+			row["text"] = String(e.get("summary", ""))
+			diary_entries.append(row)
+	if update_card and is_resident_card_open:
+		_refresh_resident_card_contents()
+
+
+func _record_hud_journal_fact(fact: Dictionary) -> void:
+	if _is_guest_scene_active() or game == null:
+		return
+	var ws: Variant = game.get("world_session")
+	if ws != null and ws.has_method("record_journal_fact"):
+		var f_use := fact.duplicate(true)
+		f_use["solar_hour"] = float(game.get("solar_hour"))
+		ws.call("record_journal_fact", f_use)
+		refresh_journal_from_session(false)
 
 
 func _append_diary(icon_id: String, who_zh: String, action_zh: String) -> void:
@@ -1443,37 +1539,13 @@ func _append_diary(icon_id: String, who_zh: String, action_zh: String) -> void:
 		diary_entries.pop_front()
 
 
-func _on_autonomous_activity_started(cid: String, role_s: String, _uid_s: String, _sum_s: String) -> void:
-	var phrase := "在屋里慢慢踱步"
-	var ic := "leaf"
-	match role_s:
-		"tea", "drink", "culinary_tea":
-			phrase = "去桌边倒了一杯热茶"
-			ic = "cup"
-		"read", "study", "study_craft":
-			phrase = "停在书架前翻看藏书"
-			ic = "book"
-		"lighting_tender":
-			phrase = "提着风灯点亮了暖灯"
-			ic = "lamp"
-		"music", "listen", "musical_stage":
-			phrase = "驻足倾听轻柔的旋律"
-			ic = "music"
-		"rest", "sit", "rest_seat":
-			phrase = "找了个角落安静小坐"
-			ic = "seat"
-		"flower", "garden", "window_nature":
-			phrase = "低头打理窗边花草"
-			ic = "leaf"
-	_append_diary(ic, _char_display_name(cid), phrase)
-	if is_resident_card_open:
-		_refresh_resident_card_contents()
+func _on_autonomous_activity_started(_cid: String, _role_s: String, _uid_s: String, _sum_s: String) -> void:
+	# 手帐完全由 world_session.journal_ledger 接收的真实 activity_lifecycle_event 驱动，不再按角色类别套固定文案。
+	refresh_journal_from_session(true)
 
 
-func _on_social_encounter_triggered(ca: String, cb: String, _sum_s: String) -> void:
-	_append_diary("users", _char_display_name(ca), "和%s聊起了近况" % _char_display_name(cb))
-	if is_resident_card_open:
-		_refresh_resident_card_contents()
+func _on_social_encounter_triggered(_ca: String, _cb: String, _sum_s: String) -> void:
+	refresh_journal_from_session(true)
 
 
 # =============================================================================
@@ -1930,10 +2002,21 @@ func _apply_appearance(recipe: Dictionary, display_name: String, make_copy: bool
 				ws_ap.call("remove_resident_everywhere", current)
 				if ws_ap.get("item_ledger") != null:
 					ws_ap.get("item_ledger").call("rename_holder", current, cid)
+				if ws_ap.get("journal_ledger") != null:
+					ws_ap.get("journal_ledger").call("rename_resident", current, cid)
 			ws_ap.call("transfer", cid, scene_loader.current_scene_path)
 	_portrait_strip_sig = ""
 	if not _is_formal_world():
-		_append_diary("hanger", display_name, "换了新造型" if change_existing else "来到了山谷")
+		_record_hud_journal_fact({
+			"kind": "wardrobe" if change_existing else "arrival",
+			"icon": "hanger",
+			"char_id": cid,
+			"participants": [cid],
+			"scene_path": scene_loader.current_scene_path,
+			"source": "player",
+			"outcome": "done",
+			"summary": "换了新造型" if change_existing else "来到了山谷",
+		})
 	open_modal("")
 	sync_top_bar()
 	var resident := _resolve_active_resident()
@@ -2768,6 +2851,7 @@ func _capture_polaroid_photo() -> void:
 # =============================================================================
 func sync_all_state() -> void:
 	_is_wiping_scene = false
+	refresh_journal_from_session(false)
 	_validate_or_close_resident_card_on_sync()
 
 	var wb_open := workbench != null and workbench.is_open

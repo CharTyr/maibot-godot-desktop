@@ -148,6 +148,7 @@ func _ready() -> void:
 	autonomy_director.social_encounter_triggered.connect(func(ca: String, cb: String, sum_s: String) -> void:
 		rpc_daemon.broadcast_event("resident_social_encounter", {"char_a": ca, "char_b": cb, "summary": sum_s})
 	)
+	autonomy_director.activity_lifecycle_event.connect(_on_activity_lifecycle_event)
 
 	nature = preload("res://scripts/valley_nature.gd").new()
 	sub_viewport.add_child(nature)
@@ -463,6 +464,17 @@ func _apply_camera_header_from_scene_dict(pre_d: Dictionary) -> void:
 		cam_pan_limit_xz = Vector2(3.4, 2.0) if is_in_pre else Vector2(10.5, 6.2)
 	if scene_loader != null:
 		scene_loader.light_budget_focus_pos = cam_target_pos
+
+
+func _on_activity_lifecycle_event(ev: Dictionary) -> void:
+	if world_session == null or ev.is_empty():
+		return
+	var sc_p: String = String(ev.get("scene_path", scene_loader.current_scene_path if scene_loader != null else ""))
+	if sc_p.begins_with("guest://"):
+		return
+	world_session.record_activity_event(ev, solar_hour)
+	if pocket_hud != null and pocket_hud.has_method("refresh_journal_from_session"):
+		pocket_hud.refresh_journal_from_session()
 
 
 func _post_scene_loaded_sync() -> void:

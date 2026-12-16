@@ -463,6 +463,8 @@ def check_reading_continuity(project: Path, user_dir: Path):
         act = status["active_activities"].get("clover", {})
         assert act.get("phase") == "reading" and act.get("item_id") == book_a, act
         assert c.item_get(book_a)["item"]["location"] == {"kind": "held", "holder_id": "clover"}
+        j1 = c.journal_list(char_id="clover", kind="reading")
+        assert j1["ok"] and j1["count"] == 1 and j1["entries"][0]["item_id"] == book_a, j1
 
     # Step 2: Quick restart (< 30s) -> resumes mid-read without offline jump
     with engine(project, slot=slot) as c:
@@ -474,6 +476,9 @@ def check_reading_continuity(project: Path, user_dir: Path):
         assert c.item_get(book_a)["item"]["location"] == {"kind": "held", "holder_id": "clover"}
         prog_before = c.item_get(book_a)["item"]["state"]["reading_progress"]
         assert prog_before < 0.05, prog_before
+        j2 = c.journal_list(char_id="clover", kind="reading")
+        assert j2["ok"] and j2["count"] == 1 and j2["entries"][0]["entry_id"] == j1["entries"][0]["entry_id"], j2
+        assert c.journal_list(char_id="marina", kind="reading")["count"] == 0
 
     # Step 3: Backdate saved_at_unix by 2h -> restart triggers gentle capped offline catch-up
     save_file = slot_dir / "world.json"
@@ -494,7 +499,11 @@ def check_reading_continuity(project: Path, user_dir: Path):
         prog_after = book_after["state"]["reading_progress"]
         assert 0.10 < prog_after <= 0.45, prog_after
         assert sum(1 for x in c.world_get_snapshot()["assets"] if x["inst_uid"] == book_a) == 1
-    print("PASS autonomous reading persistence across quick restart and 2h offline catch-up")
+        j3 = c.journal_list(char_id="clover", kind="reading")
+        assert j3["ok"] and j3["count"] == 1 and j3["entries"][0]["outcome"] == "completed", j3
+        assert j3["entries"][0]["source"] == "offline_catchup", j3
+        assert j3["entries"][0]["entry_id"] == j1["entries"][0]["entry_id"], j3
+    print("PASS autonomous reading & merged factual journal across quick restart and 2h offline catch-up")
 
 
 def main():

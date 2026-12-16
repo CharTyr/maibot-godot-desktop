@@ -4,6 +4,7 @@ extends RefCounted
 ## explicit portal transfer gives that character a single world location.
 
 const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
+const JournalLedger = preload("res://scripts/valley_journal_ledger.gd")
 const LEGACY_CAMERA_YAWS := {
 	"res://scenes_data/05_outdoor_town_street.json": -9.0,
 	"res://scenes_data/06_outdoor_autumn_pond_garden.json": 6.0,
@@ -22,6 +23,7 @@ var character_packs: Dictionary = {}
 var blueprints: Dictionary = {}
 var catalog_overrides: Dictionary = {}
 var item_ledger = ItemLedger.new()
+var journal_ledger = JournalLedger.new()
 var activities: Dictionary = {} # char_id_lower -> active activity dict
 var last_saved_unix: int = 0
 var last_offline_catchup: Array[Dictionary] = []
@@ -65,6 +67,11 @@ func open_slot(name: String) -> void:
 		if not bool(items_check.get("ok", false)):
 			load_error = String(items_check.get("reason", "invalid_items"))
 			return
+	if world.has("journal"):
+		var j_chk: Dictionary = JournalLedger.validate_entries(world["journal"])
+		if not bool(j_chk.get("ok", false)):
+			load_error = String(j_chk.get("reason", "invalid_journal"))
+			return
 	scenes = world.scenes
 	residents = world.residents
 	settlements = world.settlements
@@ -83,6 +90,10 @@ func open_slot(name: String) -> void:
 		item_ledger.clear()
 		if world_mode == "formal":
 			item_ledger.bootstrap_from_formal_templates()
+	if world.has("journal") and world["journal"] is Array:
+		journal_ledger.import_entries(world["journal"] as Array)
+	else:
+		journal_ledger.clear()
 	if world.has("activities") and world["activities"] is Dictionary:
 		activities = (world["activities"] as Dictionary).duplicate(true)
 	else:
@@ -200,6 +211,7 @@ func capture(loader: ValleySceneLoader, hour: float) -> void:
 					_remove_resident(scenes[other], cid)
 	scene["residents_ref"] = refs
 	scenes[path] = scene
+	_sync_active_reading_to_journal()
 
 
 func transfer(cid: String, path: String) -> void:
@@ -296,7 +308,8 @@ func status() -> Dictionary:
 			locations[cid] = residents[cid].scene_path
 	return {"slot": slot, "world_mode": world_mode, "persistent": store != null and load_error.is_empty(),
 		"load_error": load_error, "recovered": recovered, "resident_locations": locations,
-		"settlement_count": settlements.size(), "item_count": item_ledger.items.size()}
+		"settlement_count": settlements.size(), "item_count": item_ledger.items.size(),
+		"journal_count": journal_ledger.entries.size()}
 
 
 func checkpoint() -> Dictionary:
@@ -308,10 +321,76 @@ func checkpoint() -> Dictionary:
 		"solar_hour": solar_hour, "scenes": scenes, "residents": residents, "settlements": settlements,
 		"character_packs": character_packs, "blueprints": blueprints, "catalog_overrides": catalog_overrides,
 		"items": item_ledger.export_items(), "items_bootstrapped": item_ledger.bootstrapped_formal,
-		"activities": activities.duplicate(true)})
+		"activities": activities.duplicate(true), "journal": journal_ledger.export_entries()})
 	if bool(saved.get("ok", false)):
 		last_saved_unix = int(Time.get_unix_time_from_system())
 	return saved
+
+
+func _sync_active_reading_to_journal() -> void:
+	for ck in activities.keys():
+		var act_rec: Dictionary = activities[ck]
+		if String(act_rec.get("kind", "")) != "reading" or not bool(act_rec.get("book_opened", false)):
+			continue
+		var item_id := String(act_rec.get("item_id", ""))
+		var cur_prog := float(act_rec.get("current_progress", 0.0))
+		if not item_id.is_empty():
+			var it: Dictionary = item_ledger.get_item(item_id)
+			if not it.is_empty():
+				cur_prog = float((it.get("state", {}) as Dictionary).get("reading_progress", cur_prog))
+				act_rec["current_progress"] = snappedf(cur_prog, 0.0001)
+		record_activity_event({
+			"event_kind": "reading_progress",
+			"activity_id": String(act_rec.get("activity_id", "")),
+			"char_id": String(act_rec.get("char_id", String(ck))),
+			"item_id": item_id,
+			"item_title": String(act_rec.get("item_title", "书籍")),
+			"scene_path": String(act_rec.get("scene_path", "")),
+			"seat_uid": String(act_rec.get("seat_uid", "")),
+			"book_opened": true,
+			"start_progress": float(act_rec.get("start_progress", 0.0)),
+			"end_progress": cur_prog,
+			"elapsed_s": float(act_rec.get("session_elapsed_s", 0.0)),
+			"source": String(act_rec.get("source", "autonomous")),
+			"outcome": "in_progress",
+			"timestamp_unix": int(act_rec.get("last_tick_unix", int(Time.get_unix_time_from_system()))),
+		}, solar_hour)
+
+
+func record_activity_event(ev: Dictionary, hour: float = -1.0) -> Dictionary:
+	var use_hr := hour if (hour >= 0.0 and is_finite(hour)) else solar_hour
+	return journal_ledger.record_activity_event(ev, use_hr)
+
+
+func record_journal_fact(fact: Dictionary) -> Dictionary:
+	var f_copy := fact.duplicate(true)
+	if not f_copy.has("solar_hour"):
+		f_copy["solar_hour"] = solar_hour
+	return journal_ledger.record_fact(f_copy)
+
+
+func commit_journal_fact(loader: ValleySceneLoader, hour: float, fact: Dictionary) -> Dictionary:
+	if not load_error.is_empty():
+		return {"ok": false, "reason": load_error}
+	if loader != null and loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world"}
+	var before_journal: Array = journal_ledger.export_entries()
+	var before_scenes: Dictionary = scenes.duplicate(true) if store != null else {}
+	var f_copy := fact.duplicate(true)
+	f_copy["solar_hour"] = hour if is_finite(hour) else solar_hour
+	var entry: Dictionary = journal_ledger.record_fact(f_copy)
+	if entry.is_empty():
+		return {"ok": false, "reason": "invalid_fact"}
+	if store != null:
+		if loader != null:
+			capture(loader, hour)
+		var saved: Dictionary = checkpoint()
+		if not bool(saved.get("ok", false)):
+			journal_ledger.import_entries(before_journal)
+			scenes = before_scenes
+			return {"ok": false, "reason": String(saved.get("reason", "save_failed"))}
+		return {"ok": true, "durable": true, "entry": entry}
+	return {"ok": true, "durable": false, "entry": entry}
 
 
 func _finish_saved_reading_activity(
@@ -355,6 +434,7 @@ func _finish_saved_reading_activity(
 		"timestamp_unix": now_unix,
 	}
 	activities.erase(cid_key)
+	record_activity_event(summary, solar_hour)
 	return summary
 
 
@@ -421,6 +501,23 @@ func tick_offscene_activities(
 
 		if elapsed >= target_dur or new_prog >= 0.9999:
 			events.append(_finish_saved_reading_activity(cid_key, act_rec, catalog, "background_sim", ts))
+		elif bool(act_rec.get("book_opened", false)):
+			record_activity_event({
+				"event_kind": "reading_progress",
+				"activity_id": String(act_rec.get("activity_id", "")),
+				"char_id": cid,
+				"item_id": item_id,
+				"item_title": String(act_rec.get("item_title", "书籍")),
+				"scene_path": act_scene,
+				"seat_uid": String(act_rec.get("seat_uid", "")),
+				"book_opened": true,
+				"start_progress": float(act_rec.get("start_progress", 0.0)),
+				"end_progress": new_prog,
+				"elapsed_s": elapsed,
+				"source": "background_sim",
+				"outcome": "in_progress",
+				"timestamp_unix": ts,
+			}, solar_hour)
 	return events
 
 

@@ -677,6 +677,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 					"item.list", "item.get", "item.spawn_on_surface", "item.pickup",
 					"item.stow", "item.take_from_backpack", "item.place_on_surface",
 					"item.set_reading_progress", "item.move_in_backpack", "item.sort_backpack",
+					"journal.list",
 					"vfx.spawn_transient", "scene.switch", "scene.set_environment", "scene.set_solar_hour",
 					"nature.get_status", "nature.set_mode"
 				]
@@ -2178,6 +2179,15 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			if bool(sr_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
 				main_ctrl.pocket_hud.sync_all_state()
 			return sr_res
+
+		"journal.list":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var jl_cid := String(params.get("char_id", "")).strip_edges()
+			var jl_limit := int(params.get("limit", 48))
+			var jl_kind := String(params.get("kind", "")).strip_edges()
+			var jl_entries: Array[Dictionary] = main_ctrl.world_session.journal_ledger.query_entries(jl_cid, jl_limit, jl_kind)
+			return {"ok": true, "count": jl_entries.size(), "entries": jl_entries}
 
 		"world.emit_custom_event":
 			var ev_name: String = String(params.get("event_name", "custom"))

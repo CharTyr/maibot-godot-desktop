@@ -322,12 +322,12 @@ func _apply_compact_bar_geometry() -> void:
 	if top_left_shell != null:
 		top_left_shell.position = Vector2(m_px, m_px)
 	if top_right_portraits_box != null:
-		top_right_portraits_box.offset_left = -m_px - (220.0 if is_compact_companion else 340.0)
+		top_right_portraits_box.offset_left = -m_px - (244.0 if is_compact_companion else 340.0)
 		top_right_portraits_box.offset_right = -m_px
 		top_right_portraits_box.offset_top = m_px
 		top_right_portraits_box.offset_bottom = m_px + (38.0 if is_compact_companion else 52.0)
 	if btn_residents != null:
-		btn_residents.custom_minimum_size = Vector2(56, 32) if is_compact_companion else Vector2(76, 44)
+		btn_residents.custom_minimum_size = Vector2(68, 32) if is_compact_companion else Vector2(76, 44)
 	if btn_settings != null:
 		btn_settings.custom_minimum_size = Vector2(32, 32) if is_compact_companion else Vector2(40, 44)
 	var dock_btn_sz := Vector2(62, 32) if is_compact_companion else Vector2(78, 40)

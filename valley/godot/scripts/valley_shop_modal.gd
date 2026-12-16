@@ -30,15 +30,16 @@ func _init() -> void:
 	anchor_bottom = 0.5
 	offset_left = -286.0
 	offset_right = 286.0
-	offset_top = -214.0
-	offset_bottom = 214.0
-	pivot_offset = Vector2(286.0, 214.0)
+	offset_top = -206.0
+	offset_bottom = 206.0
+	pivot_offset = Vector2(286.0, 206.0)
 
 	var root_v := VBoxContainer.new()
 	root_v.add_theme_constant_override("separation", 10)
 	add_child(root_v)
 
 	var head := HBoxContainer.new()
+	head.custom_minimum_size = Vector2(0, 32)
 	head.add_theme_constant_override("separation", 8)
 	head.alignment = BoxContainer.ALIGNMENT_CENTER
 	root_v.add_child(head)
@@ -67,6 +68,7 @@ func _init() -> void:
 	head.add_child(close_btn)
 
 	var tab_row := HBoxContainer.new()
+	tab_row.custom_minimum_size = Vector2(0, 30)
 	tab_row.add_theme_constant_override("separation", 6)
 	root_v.add_child(tab_row)
 
@@ -116,7 +118,7 @@ func setup(p_game: Control) -> void:
 func adapt_to_viewport(win_sz: Vector2) -> void:
 	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
 	var half_w: float = roundf(minf(286.0, maxf(220.0, win_sz.x * 0.45))) if compact else 286.0
-	var half_h: float = roundf(minf(214.0, maxf(140.0, win_sz.y * 0.43))) if compact else 214.0
+	var half_h: float = roundf(minf(206.0, maxf(140.0, win_sz.y * 0.43))) if compact else 206.0
 	offset_left = -half_w
 	offset_right = half_w
 	offset_top = -half_h
@@ -236,6 +238,7 @@ func refresh() -> void:
 
 func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool) -> void:
 	var row := HBoxContainer.new()
+	row.custom_minimum_size = Vector2(0, 36)
 	row.add_theme_constant_override("separation", 8)
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 
@@ -266,6 +269,7 @@ func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool) -
 
 func _add_sell_row(it: Dictionary, baker: UgcThumbnailBaker, rt: ValleyGameplayRuntime) -> void:
 	var row := HBoxContainer.new()
+	row.custom_minimum_size = Vector2(0, 36)
 	row.add_theme_constant_override("separation", 8)
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 

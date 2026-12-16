@@ -425,7 +425,14 @@ func on_world_started() -> void:
 	_ensure_starter_wallets_and_household()
 	on_scene_loaded()
 	if _should_run_realtime_clock():
+		if world_session != null:
+			world_session.set_realtime_clock_enabled(true)
 		advance_realtime_clock(int(Time.get_unix_time_from_system()))
+	elif world_session != null:
+		var is_formal: bool = game != null and game.has_method("is_formal_world") and bool(game.call("is_formal_world"))
+		var is_dev: bool = game != null and game.has_method("_is_dev_mode_active") and bool(game.call("_is_dev_mode_active"))
+		if not is_formal or is_dev:
+			world_session.set_realtime_clock_enabled(false)
 
 
 func on_scene_loaded() -> void:
@@ -435,6 +442,8 @@ func on_scene_loaded() -> void:
 	_sync_scene_world_interactables()
 	var is_formal: bool = game != null and game.has_method("is_formal_world") and bool(game.call("is_formal_world"))
 	var is_dev: bool = game != null and game.has_method("_is_dev_mode_active") and bool(game.call("_is_dev_mode_active"))
+	if world_session != null and (not is_formal or is_dev):
+		world_session.set_realtime_clock_enabled(false)
 	if game != null and game.get("nature") != null:
 		var nat = game.get("nature")
 		if nat.has_method("set_deterministic_model_enabled"):

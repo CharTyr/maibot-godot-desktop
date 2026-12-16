@@ -663,6 +663,8 @@ func _start_world(args: PackedStringArray) -> void:
 	world_session.restore_dependencies(scene_loader)
 	if not world_session.active_scene.is_empty() and world_session.load_error.is_empty():
 		world_session.apply_offline_catchup(int(Time.get_unix_time_from_system()), scene_loader.catalog)
+		if not is_formal_world() or _is_dev_mode_active():
+			world_session.set_realtime_clock_enabled(false)
 		solar_hour = world_session.solar_hour
 		if not load_scene_by_path(world_session.active_scene):
 			world_session.load_error = "invalid_active_scene"
@@ -784,6 +786,7 @@ func load_standalone_scene(idx: int) -> bool:
 		return false
 	if world_session != null:
 		world_session.world_mode = "dev"
+		world_session.set_realtime_clock_enabled(false)
 	return load_scene_by_path(world_topology.get_path_at(idx))
 
 
@@ -829,6 +832,7 @@ func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_u
 		return false
 	if ValleyWorldTopology.is_dev_scene_path(scene_path) and world_session != null:
 		world_session.world_mode = "dev"
+		world_session.set_realtime_clock_enabled(false)
 	if data.get("type") == "indoor":
 		if world_topology.formal_home_keys.has(scene_path):
 			data["interior_key"] = world_topology.formal_home_keys[scene_path]
@@ -1156,8 +1160,11 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 	if DisplayServer.get_name() == "headless" or _is_dev_mode_active():
 		_dev_solar_pinned = true
 	solar_hour = fposmod(hour_val, 24.0)
-	if world_session != null and not world_session.realtime_clock_enabled:
-		world_session.solar_hour = solar_hour
+	if world_session != null:
+		if _is_dev_mode_active():
+			world_session.set_realtime_clock_enabled(false)
+		if not world_session.realtime_clock_enabled:
+			world_session.solar_hour = solar_hour
 	var night_evening: float = smoothstep(18.25, 20.10, solar_hour)
 	var night_morning: float = 1.0 - smoothstep(5.05, 6.65, solar_hour)
 	var night_w: float = clampf(maxf(night_evening, night_morning), 0.0, 1.0)

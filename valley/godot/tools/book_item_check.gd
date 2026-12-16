@@ -334,6 +334,82 @@ func _run() -> void:
 	}).get("ok", false)), "return book to desk after retry check")
 
 	# -------------------------------------------------------------------------
+	# 6b. Pocket backpack (5x4 = 20 one-item-per-slot): move, swap, sort & modal
+	# -------------------------------------------------------------------------
+	var extra_specs: Array[Dictionary] = [
+		{"id": "item_cup_01", "kind": "drink", "title": "花茶杯", "block_id": "prop_book_stack", "slot": 2},
+		{"id": "item_lamp_01", "kind": "lamp", "title": "暖光台灯", "block_id": "prop_table_lamp", "slot": 5},
+		{"id": "item_basket_01", "kind": "container", "title": "野餐篮", "block_id": "prop_book_stack", "slot": 10},
+	]
+	for sp in extra_specs:
+		var spawned := _rpc(g, "item.spawn_on_surface", {
+			"item_id": sp["id"],
+			"kind": sp["kind"],
+			"title": sp["title"],
+			"block_id": sp["block_id"],
+			"owner_scope": "private",
+			"owner_id": "clover",
+			"host_uid": "cottage_reading_desk",
+			"plane_id": "tier_0",
+			"local_x": 0.95,
+			"local_z": 0.06,
+		})
+		_check(bool(spawned.get("ok", false)), "spawn pocket test item " + String(sp["id"]))
+		var picked := _rpc(g, "item.pickup", {
+			"char_id": "clover",
+			"item_id": sp["id"],
+			"to_hand": false,
+			"slot_idx": sp["slot"],
+		})
+		_check(bool(picked.get("ok", false)), "pack item into exact pocket slot " + String(sp["id"]))
+
+	# Reject out-of-range slot (>= 20)
+	var oob_mv := _rpc(g, "item.move_in_backpack", {
+		"char_id": "clover", "item_id": book_b_id, "slot_idx": 25
+	})
+	_check(not bool(oob_mv.get("ok", true)) and String(oob_mv.get("reason", "")) == "invalid_slot", "reject out-of-range pocket slot")
+
+	# Move book_b to empty slot 7, then swap with lamp at slot 5
+	var mv_empty := _rpc(g, "item.move_in_backpack", {
+		"char_id": "clover", "item_id": book_b_id, "slot_idx": 7
+	})
+	_check(bool(mv_empty.get("ok", false)) and int((mv_empty.get("item", {}) as Dictionary).get("location", {}).get("slot_idx", -1)) == 7, "move item to empty pocket slot 7")
+	var mv_swap := _rpc(g, "item.move_in_backpack", {
+		"char_id": "clover", "item_id": book_b_id, "slot_idx": 5
+	})
+	_check(bool(mv_swap.get("ok", false)) and String(mv_swap.get("swapped_item_id", "")) == "item_lamp_01", "swap pocket slots cleanly")
+	var lamp_after_swap: Dictionary = _rpc(g, "item.get", {"item_id": "item_lamp_01"}).get("item", {})
+	_check(int(lamp_after_swap.get("location", {}).get("slot_idx", -1)) == 7, "swapped item lands in original slot 7")
+
+	# Open pocket backpack modal UI and verify 5x4 occupancy
+	g.pocket_hud.open_modal("backpack")
+	await _frames(6)
+	_check(g.pocket_hud.active_modal == "backpack" and g.pocket_hud.backpack_modal.visible, "open 5x4 pocket backpack modal")
+	var bag_stats: Dictionary = g.world_session.item_ledger.get_backpack_occupancy_stats("clover")
+	_check(int(bag_stats.get("used_slots", 0)) == 4 and int(bag_stats.get("total_slots", 0)) == 20, "pocket occupancy tracks 4/20 slots")
+	g.pocket_hud.open_modal("")
+	await _frames(4)
+
+	# Auto-sort compacts items cleanly into slots 0..3
+	var sorted_res := _rpc(g, "item.sort_backpack", {"char_id": "clover"})
+	_check(bool(sorted_res.get("ok", false)), "auto_sort_backpack succeeds")
+	var sorted_bag: Array[Dictionary] = g.world_session.item_ledger.get_backpack_items_for("clover")
+	var compact_ok := sorted_bag.size() == 4
+	for idx in range(sorted_bag.size()):
+		if int((sorted_bag[idx].get("location", {}) as Dictionary).get("slot_idx", -1)) != idx:
+			compact_ok = false
+	_check(compact_ok, "auto_sort compacts items into slots 0..3")
+
+	# Reload preserves all 4 pocket slots
+	g.queue_free()
+	await _frames(5)
+	g = _spawn_game(slot)
+	await _frames(8)
+	await physics_frame
+	var bag_stats_re: Dictionary = g.world_session.item_ledger.get_backpack_occupancy_stats("clover")
+	_check(int(bag_stats_re.get("used_slots", 0)) == 4 and int(bag_stats_re.get("total_slots", 0)) == 20, "reload preserves all 4 pocket items")
+
+	# -------------------------------------------------------------------------
 	# 7. Guest scene isolation & store validation of corrupt items
 	# -------------------------------------------------------------------------
 	var guest_bundle: Dictionary = g.call("_build_visited_atelier_guest_home_bundle")

@@ -675,7 +675,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 					"resident.sit", "resident.stand", "resident.hop",
 					"resident.list_catalog", "resident.validate_pack", "resident.register_custom", "resident.spawn",
 					"item.list", "item.get", "item.spawn_on_surface", "item.pickup",
-					"item.stow", "item.take_from_backpack", "item.place_on_surface", "item.set_reading_progress",
+					"item.stow", "item.take_from_backpack", "item.place_on_surface",
+					"item.set_reading_progress", "item.move_in_backpack", "item.sort_backpack",
 					"vfx.spawn_transient", "scene.switch", "scene.set_environment", "scene.set_solar_hour",
 					"nature.get_status", "nature.set_mode"
 				]
@@ -2054,11 +2055,12 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			var pk_cid := String(params.get("char_id", params.get("holder_id", ""))).strip_edges()
 			var pk_iid := String(params.get("item_id", "")).strip_edges()
 			var pk_hand := bool(params.get("to_hand", true))
+			var pk_slot := int(params.get("slot_idx", -1))
 			var pk_res: Dictionary = main_ctrl.world_session.commit_item_op(
 				scene_loader,
 				float(main_ctrl.get("solar_hour")),
 				func() -> Dictionary:
-					return main_ctrl.world_session.item_ledger.pickup_item(scene_loader, pk_cid, pk_iid, pk_hand)
+					return main_ctrl.world_session.item_ledger.pickup_item(scene_loader, pk_cid, pk_iid, pk_hand, pk_slot)
 			)
 			if bool(pk_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
 				main_ctrl.pocket_hud.sync_all_state()
@@ -2069,11 +2071,12 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				return {"ok": false, "reason": "session_not_ready"}
 			var st_cid := String(params.get("char_id", params.get("holder_id", ""))).strip_edges()
 			var st_iid := String(params.get("item_id", "")).strip_edges()
+			var st_slot := int(params.get("slot_idx", -1))
 			var st_res: Dictionary = main_ctrl.world_session.commit_item_op(
 				scene_loader,
 				float(main_ctrl.get("solar_hour")),
 				func() -> Dictionary:
-					return main_ctrl.world_session.item_ledger.stow_held_item(scene_loader, st_cid, st_iid)
+					return main_ctrl.world_session.item_ledger.stow_held_item(scene_loader, st_cid, st_iid, st_slot)
 			)
 			if bool(st_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
 				main_ctrl.pocket_hud.sync_all_state()
@@ -2136,6 +2139,36 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			if bool(pr_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
 				main_ctrl.pocket_hud.sync_all_state()
 			return pr_res
+
+		"item.move_in_backpack":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var mv_cid := String(params.get("char_id", params.get("holder_id", ""))).strip_edges()
+			var mv_iid := String(params.get("item_id", "")).strip_edges()
+			var mv_slot := int(params.get("slot_idx", 0))
+			var mv_res: Dictionary = main_ctrl.world_session.commit_item_op(
+				scene_loader,
+				float(main_ctrl.get("solar_hour")),
+				func() -> Dictionary:
+					return main_ctrl.world_session.item_ledger.move_backpack_item(mv_cid, mv_iid, mv_slot)
+			)
+			if bool(mv_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
+				main_ctrl.pocket_hud.sync_all_state()
+			return mv_res
+
+		"item.sort_backpack":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var sr_cid := String(params.get("char_id", params.get("holder_id", ""))).strip_edges()
+			var sr_res: Dictionary = main_ctrl.world_session.commit_item_op(
+				scene_loader,
+				float(main_ctrl.get("solar_hour")),
+				func() -> Dictionary:
+					return main_ctrl.world_session.item_ledger.auto_sort_backpack(sr_cid)
+			)
+			if bool(sr_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
+				main_ctrl.pocket_hud.sync_all_state()
+			return sr_res
 
 		"world.emit_custom_event":
 			var ev_name: String = String(params.get("event_name", "custom"))

@@ -101,6 +101,8 @@ class MaiValleyClient:
         "item.take_from_backpack",
         "item.place_on_surface",
         "item.set_reading_progress",
+        "item.move_in_backpack",
+        "item.sort_backpack",
         "vfx.spawn_transient",
         "scene.switch",
         "scene.set_solar_hour",
@@ -1285,6 +1287,7 @@ class MaiValleyClient:
         *,
         to_hand: bool = True,
         holder_id: Optional[str] = None,
+        slot_idx: Optional[int] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "char_id": str(char_id),
@@ -1293,6 +1296,8 @@ class MaiValleyClient:
         }
         if holder_id is not None:
             params["holder_id"] = str(holder_id)
+        if slot_idx is not None:
+            params["slot_idx"] = int(slot_idx)
         return self.call("item.pickup", params)
 
     def item_stow(
@@ -1301,6 +1306,7 @@ class MaiValleyClient:
         item_id: str = "",
         *,
         holder_id: Optional[str] = None,
+        slot_idx: Optional[int] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "char_id": str(char_id),
@@ -1308,6 +1314,8 @@ class MaiValleyClient:
         }
         if holder_id is not None:
             params["holder_id"] = str(holder_id)
+        if slot_idx is not None:
+            params["slot_idx"] = int(slot_idx)
         return self.call("item.stow", params)
 
     def item_take_from_backpack(
@@ -1374,6 +1382,34 @@ class MaiValleyClient:
         if char_id is not None:
             params["char_id"] = str(char_id)
         return self.call("item.set_reading_progress", params)
+
+    def item_move_in_backpack(
+        self,
+        char_id: str,
+        item_id: str,
+        slot_idx: int,
+        *,
+        holder_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "char_id": str(char_id),
+            "item_id": str(item_id),
+            "slot_idx": int(slot_idx),
+        }
+        if holder_id is not None:
+            params["holder_id"] = str(holder_id)
+        return self.call("item.move_in_backpack", params)
+
+    def item_sort_backpack(
+        self,
+        char_id: str,
+        *,
+        holder_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {"char_id": str(char_id)}
+        if holder_id is not None:
+            params["holder_id"] = str(holder_id)
+        return self.call("item.sort_backpack", params)
 
 
 if __name__ == "__main__":

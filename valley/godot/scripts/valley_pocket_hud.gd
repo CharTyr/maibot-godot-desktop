@@ -12,6 +12,7 @@ const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 const Views = preload("res://scripts/valley_pocket_hud_views.gd")
 const Studio = preload("res://scripts/valley_character_studio.gd")
 const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
+const BackpackGridView = preload("res://scripts/valley_backpack_grid_view.gd")
 const EDGE_MARGIN: float = 16.0
 
 const BUILTIN_CHAR_NAMES_ZH: Dictionary = {
@@ -47,9 +48,6 @@ var world_bubble_overlay: Views.WorldBubbleOverlayControl
 
 # --- 顶层常驻 HUD ---
 var top_left_shell: UI.PocketShellPanel
-var place_btn: Views.RoomHeaderPillButton
-var place_icon_rect: TextureRect
-var place_title_lbl: Label
 var time_btn: UI.PocketKeyButton
 var guest_camera_btn: UI.PocketKeyButton
 var guest_home_btn: UI.PocketKeyButton
@@ -61,6 +59,7 @@ var portrait_online_dot: ColorRect
 var _portrait_strip_sig: String = ""
 
 var bottom_dock_shell: UI.PocketShellPanel
+var btn_dock_bag: UI.PocketKeyButton
 var btn_dock_map: UI.PocketKeyButton
 var btn_dock_visit: UI.PocketKeyButton
 var btn_dock_camera: UI.PocketKeyButton
@@ -95,11 +94,22 @@ var btn_res_dress: UI.PocketKeyButton
 var _resident_tw: Tween = null
 var _seg_pill_tw: Tween = null
 
-# --- 模态遮罩与弹窗 (户型图 / 串门) ---
-var active_modal: String = "" # "" | "map" | "visit" | "maker"
+# --- 模态遮罩与弹窗 (背包 / 户型图 / 串门 / 捏人) ---
+var active_modal: String = "" # "" | "backpack" | "map" | "visit" | "maker"
 var studio: Studio
 var _return_to_resident := false
 var modal_backdrop: ColorRect
+var backpack_modal: UI.PocketShellPanel
+var backpack_grid_canvas: Control
+var bag_portrait_rect: TextureRect
+var bag_title_lbl: Label
+var bag_capacity_lbl: Label
+var btn_bag_sort: UI.PocketKeyButton
+var bag_hand_panel: UI.PocketLcdPanel
+var bag_hand_vbox: VBoxContainer
+var bag_info_vbox: VBoxContainer
+var bag_room_vbox: VBoxContainer
+var selected_bag_item_id: String = ""
 var map_modal: UI.PocketShellPanel
 var map_nav_vbox: VBoxContainer
 var map_title_lbl: Label
@@ -423,21 +433,6 @@ func _build_everyday_bars() -> void:
 	tl_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	top_left_shell.add_child(tl_hbox)
 
-	place_btn = Views.RoomHeaderPillButton.new()
-	place_icon_rect = place_btn.icon_rect
-	place_title_lbl = place_btn.title_lbl
-	place_btn.pressed.connect(func() -> void:
-		UI.play_sfx("press", self)
-		open_modal("map" if active_modal != "map" else "")
-	)
-	tl_hbox.add_child(place_btn)
-
-	var v_rule := ColorRect.new()
-	v_rule.custom_minimum_size = Vector2(2, 18)
-	v_rule.color = UI.COL_LIGHT_RULE
-	v_rule.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	tl_hbox.add_child(v_rule)
-
 	time_btn = UI.PocketKeyButton.new("sun", "切换时段 · 滚轮微调", false, "normal", Vector2(78, 30), false, "10:30")
 	time_btn.pressed.connect(func() -> void:
 		if game != null and game.has_method("_apply_time_of_day"):
@@ -477,13 +472,13 @@ func _build_everyday_bars() -> void:
 	top_right_portraits_box.offset_left = -EDGE_MARGIN - 296.0
 	top_right_portraits_box.offset_right = -EDGE_MARGIN
 	top_right_portraits_box.offset_top = EDGE_MARGIN
-	top_right_portraits_box.offset_bottom = EDGE_MARGIN + 46.0
+	top_right_portraits_box.offset_bottom = EDGE_MARGIN + 52.0
 	top_right_portraits_box.alignment = BoxContainer.ALIGNMENT_END
 	top_right_portraits_box.add_theme_constant_override("separation", 6)
 	top_right_portraits_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(top_right_portraits_box)
 
-	btn_residents = UI.PocketKeyButton.new("users", "查看伙伴与手帐", false, "normal", Vector2(84, 42), false, "伙伴")
+	btn_residents = UI.PocketKeyButton.new("users", "查看伙伴与手帐", false, "normal", Vector2(84, 44), false, "伙伴")
 	btn_residents.pressed.connect(func() -> void: set_resident_card_open(not is_resident_card_open))
 	top_right_portraits_box.add_child(btn_residents)
 	_rebuild_top_right_portraits([])
@@ -499,6 +494,10 @@ func _build_everyday_bars() -> void:
 	var dock_hbox := HBoxContainer.new()
 	dock_hbox.add_theme_constant_override("separation", 6)
 	bottom_dock_shell.add_child(dock_hbox)
+
+	btn_dock_bag = UI.PocketKeyButton.new("folder", "打开随身背包", false, "normal", Vector2(84, 40), false, "背包")
+	btn_dock_bag.pressed.connect(func() -> void: open_modal("backpack" if active_modal != "backpack" else ""))
+	dock_hbox.add_child(btn_dock_bag)
 
 	btn_dock_map = UI.PocketKeyButton.new("map", "查看地图与房间", false, "normal", Vector2(84, 40), false, "地图")
 	btn_dock_map.pressed.connect(func() -> void: open_modal("map" if active_modal != "map" else ""))
@@ -581,8 +580,8 @@ func _rebuild_top_right_portraits(actors: Array[ValleyResidentActor]) -> void:
 			top_right_portraits_box.remove_child(ch)
 			ch.queue_free()
 
-	var btn_sz := Vector2(46, 46) if cids.size() <= 1 else Vector2(42, 42)
-	var dot_pos := Vector2(btn_sz.x - 12.0, btn_sz.y - 13.0)
+	var btn_sz := Vector2(48, 48) if cids.size() <= 1 else Vector2(44, 44)
+	var dot_pos := Vector2(btn_sz.x - 11.0, btn_sz.y - 12.0)
 	top_right_portrait_btn = null
 	portrait_online_dot = null
 
@@ -682,12 +681,12 @@ func _build_resident_card() -> void:
 	head_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	vbox.add_child(head_hbox)
 
-	var p_frame := UI.PocketLcdPanel.new(false, 8, 5, 5)
-	p_frame.custom_minimum_size = Vector2(46, 46)
+	var p_frame := UI.PocketLcdPanel.new(false, 8, 4, 4)
+	p_frame.custom_minimum_size = Vector2(48, 48)
 	head_hbox.add_child(p_frame)
 
 	res_portrait_rect = TextureRect.new()
-	res_portrait_rect.custom_minimum_size = Vector2(36, 36)
+	res_portrait_rect.custom_minimum_size = Vector2(40, 40)
 	res_portrait_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	res_portrait_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	res_portrait_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
@@ -1135,11 +1134,13 @@ func _make_bag_action_btn(label_s: String, cb: Callable) -> Button:
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.text = label_s
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	btn.custom_minimum_size = Vector2(54, 24)
+	btn.custom_minimum_size = Vector2(60, 30)
 	for st in ["normal", "hover", "pressed"]:
-		var style := UI.make_pixel_tile_style(UI.COL_LIGHT_KEY, UI.COL_LIGHT_LCD_RULE if st == "normal" else UI.COL_INK, UI.COL_LIGHT_KEY_HI, 3)
-		style.content_margin_left = 6
-		style.content_margin_right = 6
+		var style := UI.make_pixel_tile_style(UI.COL_LIGHT_KEY, UI.COL_LIGHT_LCD_RULE if st == "normal" else UI.COL_INK, UI.COL_LIGHT_KEY_HI, 4)
+		style.content_margin_left = 8
+		style.content_margin_right = 8
+		style.content_margin_top = 4
+		style.content_margin_bottom = 4
 		btn.add_theme_stylebox_override(st, style)
 		btn.add_theme_color_override("font_color" if st == "normal" else "font_" + st + "_color", UI.COL_LIGHT_TEXT)
 	btn.pressed.connect(cb)
@@ -1170,6 +1171,22 @@ func _refresh_resident_bag_tab(act: ValleyResidentActor) -> void:
 	var held_item: Dictionary = ledger.get_held_item_for(holder_cid)
 	var bag_items: Array[Dictionary] = ledger.get_backpack_items_for(holder_cid)
 	var room_items: Array[Dictionary] = ledger.get_surface_items_in_scene(scene_loader.current_scene_path)
+	var stats: Dictionary = ledger.get_backpack_occupancy_stats(holder_cid)
+
+	var open_grid_btn := UI.PocketKeyButton.new(
+		"folder",
+		"打开随身口袋",
+		false,
+		"mint",
+		Vector2(244, 30),
+		false,
+		"打开随身口袋 (%d/%d)" % [int(stats.get("used_slots", 0)), int(stats.get("total_slots", 20))]
+	)
+	open_grid_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	open_grid_btn.pressed.connect(func() -> void:
+		open_modal("backpack")
+	)
+	res_bag_vbox.add_child(open_grid_btn)
 
 	if held_item.is_empty() and bag_items.is_empty() and room_items.is_empty():
 		res_bag_vbox.add_child(UI.make_label("随身与桌上都是空的", UI.COL_LIGHT_DIM, 12))
@@ -1270,11 +1287,12 @@ func _refresh_resident_bag_tab(act: ValleyResidentActor) -> void:
 func _resident_choice(in_room: bool) -> Button:
 	var key := Button.new()
 	key.focus_mode = Control.FOCUS_NONE
-	key.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	key.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	key.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	key.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	key.custom_minimum_size = Vector2(240, 36) if in_room else Vector2(55, 60)
+	key.custom_minimum_size = Vector2(240, 38) if in_room else Vector2(56, 62)
 	key.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	key.add_theme_constant_override("icon_max_width", 28 if in_room else 38)
 	if in_room:
 		key.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		key.add_theme_constant_override("h_separation", 8)
@@ -1603,6 +1621,131 @@ func _build_modals() -> void:
 	visit_cards_hbox.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_visit_scroll.add_child(visit_cards_hbox)
 
+	# --- C. 一格一物随身口袋弹窗 (左侧手持/详情/身边桌面 + 右侧 5×4 大格子口袋) ---
+	backpack_modal = UI.PocketShellPanel.new(false, 14, 14, 12)
+	backpack_modal.visible = false
+	backpack_modal.anchor_left = 0.5
+	backpack_modal.anchor_right = 0.5
+	backpack_modal.anchor_top = 0.5
+	backpack_modal.anchor_bottom = 0.5
+	backpack_modal.offset_left = -336.0
+	backpack_modal.offset_right = 336.0
+	backpack_modal.offset_top = -208.0
+	backpack_modal.offset_bottom = 208.0
+	backpack_modal.pivot_offset = Vector2(336.0, 208.0)
+	add_child(backpack_modal)
+
+	var bag_root := VBoxContainer.new()
+	bag_root.add_theme_constant_override("separation", 10)
+	backpack_modal.add_child(bag_root)
+
+	var bag_head := HBoxContainer.new()
+	bag_head.add_theme_constant_override("separation", 10)
+	bag_head.alignment = BoxContainer.ALIGNMENT_CENTER
+	bag_root.add_child(bag_head)
+
+	var bag_face_box := UI.PocketLcdPanel.new(false, 8, 3, 3)
+	bag_face_box.custom_minimum_size = Vector2(38, 38)
+	bag_head.add_child(bag_face_box)
+
+	bag_portrait_rect = TextureRect.new()
+	bag_portrait_rect.custom_minimum_size = Vector2(32, 32)
+	bag_portrait_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	bag_portrait_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	bag_portrait_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	bag_face_box.add_child(bag_portrait_rect)
+
+	var bag_title_col := VBoxContainer.new()
+	bag_title_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bag_title_col.add_theme_constant_override("separation", 1)
+	bag_head.add_child(bag_title_col)
+
+	bag_title_lbl = UI.make_label("随身口袋", UI.COL_LIGHT_TEXT, 24)
+	bag_title_col.add_child(bag_title_lbl)
+
+	bag_capacity_lbl = UI.make_label("已放 0 / 20 格", UI.COL_LIGHT_DIM, 12)
+	bag_title_col.add_child(bag_capacity_lbl)
+
+	btn_bag_sort = UI.PocketKeyButton.new("sparkle", "整理口袋物品", false, "normal", Vector2(78, 32), false, "整理")
+	btn_bag_sort.pressed.connect(_on_backpack_sort_pressed)
+	bag_head.add_child(btn_bag_sort)
+
+	var btn_bag_close := UI.PocketKeyButton.new("close", "关闭背包", false, "normal", Vector2(72, 32), false, "关闭")
+	btn_bag_close.pressed.connect(func() -> void: open_modal(""))
+	bag_head.add_child(btn_bag_close)
+
+	var bag_body := HBoxContainer.new()
+	bag_body.add_theme_constant_override("separation", 12)
+	bag_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bag_root.add_child(bag_body)
+
+	# 左侧栏：手持槽 + 物品详情 + 当前房间桌面
+	var bag_left := VBoxContainer.new()
+	bag_left.custom_minimum_size = Vector2(252, 0)
+	bag_left.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bag_left.add_theme_constant_override("separation", 8)
+	bag_body.add_child(bag_left)
+
+	bag_hand_panel = UI.PocketLcdPanel.new(false, 10, 8, 7)
+	bag_hand_panel.custom_minimum_size = Vector2(252, 86)
+	bag_left.add_child(bag_hand_panel)
+
+	bag_hand_vbox = VBoxContainer.new()
+	bag_hand_vbox.add_theme_constant_override("separation", 5)
+	bag_hand_panel.add_child(bag_hand_vbox)
+
+	var bag_info_panel := UI.PocketLcdPanel.new(false, 10, 8, 7)
+	bag_info_panel.custom_minimum_size = Vector2(252, 134)
+	bag_left.add_child(bag_info_panel)
+
+	bag_info_vbox = VBoxContainer.new()
+	bag_info_vbox.add_theme_constant_override("separation", 5)
+	bag_info_panel.add_child(bag_info_vbox)
+
+	var bag_room_panel := UI.PocketLcdPanel.new(false, 10, 8, 7)
+	bag_room_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bag_left.add_child(bag_room_panel)
+
+	var bag_room_wrap := VBoxContainer.new()
+	bag_room_wrap.add_theme_constant_override("separation", 4)
+	bag_room_panel.add_child(bag_room_wrap)
+	bag_room_wrap.add_child(UI.make_label("身边桌面", UI.COL_LIGHT_DIM, 12))
+
+	var bag_room_scroll := _resident_scroll()
+	bag_room_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bag_room_wrap.add_child(bag_room_scroll)
+
+	bag_room_vbox = VBoxContainer.new()
+	bag_room_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bag_room_vbox.add_theme_constant_override("separation", 4)
+	bag_room_scroll.add_child(bag_room_vbox)
+
+	# 右侧栏：5×4 共 20 枚大格子口袋
+	var bag_right := VBoxContainer.new()
+	bag_right.add_theme_constant_override("separation", 6)
+	bag_right.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	bag_right.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	bag_body.add_child(bag_right)
+
+	var bag_grid_lcd := UI.PocketLcdPanel.new(false, 10, 10, 10)
+	bag_grid_lcd.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	bag_right.add_child(bag_grid_lcd)
+
+	backpack_grid_canvas = BackpackGridView.new(66, 8)
+	backpack_grid_canvas.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	backpack_grid_canvas.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	backpack_grid_canvas.hand_drop_zone = bag_hand_panel
+	backpack_grid_canvas.item_selected.connect(_on_backpack_item_selected)
+	backpack_grid_canvas.slot_drop_requested.connect(_on_backpack_slot_drop)
+	backpack_grid_canvas.hand_drop_requested.connect(_on_backpack_hand_drop)
+	backpack_grid_canvas.quick_equip_requested.connect(_on_backpack_quick_equip)
+	backpack_grid_canvas.drag_state_changed.connect(_on_backpack_drag_state_changed)
+	bag_grid_lcd.add_child(backpack_grid_canvas)
+
+	var bag_hint := UI.make_label("拖动整理或交换格子 · 双击拿在手上", UI.COL_LIGHT_DIM, 12)
+	bag_hint.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	bag_right.add_child(bag_hint)
+
 
 func _step_ticket(delta: int) -> void:
 	if visit_cards_hbox.get_child_count() > 0:
@@ -1646,8 +1789,12 @@ func open_modal(kind: String) -> void:
 		studio.dismiss_picker()
 		studio.name_input.release_focus()
 		studio.hide()
+	if active_modal == "backpack" and backpack_grid_canvas != null:
+		backpack_grid_canvas.cancel_drag()
 	active_modal = kind
 	UI.play_sfx("drawer", self)
+	if btn_dock_bag != null:
+		btn_dock_bag.set_active_mint(active_modal == "backpack")
 	btn_dock_map.set_active_mint(active_modal == "map")
 	btn_dock_visit.set_active_mint(active_modal == "visit")
 
@@ -1658,10 +1805,12 @@ func open_modal(kind: String) -> void:
 		modal_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		map_modal.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		visit_modal.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		if backpack_modal != null:
+			backpack_modal.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		_modal_tw = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		_modal_tw.tween_property(modal_backdrop, "modulate:a", 0.0, 0.13)
-		for m in [map_modal, visit_modal]:
-			if m.visible:
+		for m in [map_modal, visit_modal, backpack_modal]:
+			if m != null and m.visible:
 				_modal_tw.tween_property(m, "modulate:a", 0.0, 0.12)
 				_modal_tw.tween_property(m, "scale", Vector2(0.97, 0.97), 0.12)
 		_modal_tw.set_parallel(false)
@@ -1670,20 +1819,27 @@ func open_modal(kind: String) -> void:
 				modal_backdrop.visible = false
 				map_modal.visible = false
 				visit_modal.visible = false
+				if backpack_modal != null:
+					backpack_modal.visible = false
 		)
 		return
 
 	modal_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
 	map_modal.mouse_filter = Control.MOUSE_FILTER_STOP
 	visit_modal.mouse_filter = Control.MOUSE_FILTER_STOP
+	if backpack_modal != null:
+		backpack_modal.mouse_filter = Control.MOUSE_FILTER_STOP
 	modal_backdrop.visible = true
 	modal_backdrop.modulate.a = 0.0
-	var panels := {"map": map_modal, "visit": visit_modal, "maker": studio}
+	var panels := {"backpack": backpack_modal, "map": map_modal, "visit": visit_modal, "maker": studio}
 	var target_panel: PanelContainer = panels[active_modal]
 	for panel in panels.values():
-		panel.visible = panel == target_panel
+		if panel != null:
+			panel.visible = panel == target_panel
 
-	if active_modal == "map":
+	if active_modal == "backpack":
+		_rebuild_backpack_modal()
+	elif active_modal == "map":
 		_sync_selected_home_from_current_scene()
 		_rebuild_map_modal()
 	elif active_modal == "visit":
@@ -2601,6 +2757,12 @@ func sync_all_state() -> void:
 			modal_backdrop.visible = false
 			map_modal.visible = false
 			visit_modal.visible = false
+			if backpack_modal != null:
+				backpack_modal.visible = false
+			if backpack_grid_canvas != null:
+				backpack_grid_canvas.cancel_drag()
+			if btn_dock_bag != null:
+				btn_dock_bag.set_active_mint(false)
 			btn_dock_map.set_active_mint(false)
 			btn_dock_visit.set_active_mint(false)
 		if is_resident_card_open:
@@ -2629,7 +2791,9 @@ func sync_all_state() -> void:
 			set_camera_zoom_index(cam_zoom_idx, false)
 		else:
 			_restore_camera_ortho_zoom_immediate()
-		if active_modal == "map":
+		if active_modal == "backpack":
+			_rebuild_backpack_modal()
+		elif active_modal == "map":
 			_sync_selected_home_from_current_scene()
 			_rebuild_map_modal()
 		elif active_modal == "visit":
@@ -2651,14 +2815,7 @@ func sync_all_state() -> void:
 func sync_top_bar() -> void:
 	if scene_loader == null or game == null:
 		return
-	var cur_path := scene_loader.current_scene_path
 	var is_guest := _is_guest_scene_active()
-	var is_in := scene_loader.is_indoor_scene
-
-	place_icon_rect.texture = UI.get_icon("train" if is_guest else ("home" if is_in else "tree"), UI.COL_LIGHT_TEXT, 24)
-	place_title_lbl.text = _clean_scene_title(cur_path)
-	if place_btn != null:
-		place_btn.refresh_min_size()
 
 	var hr := float(game.get("solar_hour"))
 	var t_icon := _time_icon_for_hour(hr)
@@ -2671,8 +2828,13 @@ func sync_top_bar() -> void:
 
 	guest_camera_btn.visible = is_guest
 	guest_home_btn.visible = is_guest
+	if top_left_shell != null:
+		top_left_shell.reset_size()
 	if btn_dock_build != null:
 		btn_dock_build.visible = not is_guest
+	if btn_dock_bag != null:
+		btn_dock_bag.visible = not is_guest
+	_reposition_bottom_dock()
 
 	_resolve_active_resident()
 	_rebuild_top_right_portraits(scene_loader.resident_actors)
@@ -2682,6 +2844,9 @@ func handle_escape_shortcut() -> bool:
 	if active_modal == "maker":
 		if not studio.dismiss_picker():
 			_leave_maker()
+		return true
+	if active_modal == "backpack" and backpack_grid_canvas != null and bool(backpack_grid_canvas.get("is_dragging")):
+		backpack_grid_canvas.cancel_drag()
 		return true
 	if is_camera_mode:
 		set_camera_mode(false)
@@ -2701,3 +2866,419 @@ func on_resident_clicked_in_world(act: ValleyResidentActor) -> void:
 	sync_top_bar()
 	if is_resident_card_open and selected_resident_id == act.char_id:
 		_refresh_resident_card_contents()
+	if active_modal == "backpack":
+		_rebuild_backpack_modal()
+
+
+# =============================================================================
+# 6. 12×12 空间网格背包弹窗构建、拖拽与旋转交互
+# =============================================================================
+func _active_backpack_holder_id() -> String:
+	var act := _resolve_active_resident()
+	if act != null:
+		return act.char_id
+	if not selected_resident_id.is_empty():
+		return selected_resident_id
+	return _default_world_resident_id()
+
+
+func _format_owner_scope_zh(it: Dictionary) -> String:
+	var scope := String(it.get("owner_scope", "private"))
+	if scope == "public":
+		return "全岛公共"
+	if scope == "household":
+		return "家庭共有"
+	var oid := String(it.get("owner_id", "")).strip_edges()
+	return ("%s的物品" % _char_display_name(oid)) if not oid.is_empty() else "个人物品"
+
+
+func _rebuild_backpack_modal() -> void:
+	if backpack_modal == null or backpack_grid_canvas == null:
+		return
+	var ledger = _get_item_ledger()
+	var holder_cid := _active_backpack_holder_id()
+	var act := _find_live_resident_by_cid(holder_cid)
+	var reg: ValleyCharacterRegistry = scene_loader.character_registry if scene_loader != null else null
+
+	if bag_portrait_rect != null:
+		bag_portrait_rect.texture = UI.get_character_face_icon(reg, holder_cid)
+	if bag_title_lbl != null:
+		bag_title_lbl.text = "%s的随身口袋" % _char_display_name(holder_cid)
+
+	if ledger == null or scene_loader == null or _is_guest_scene_active():
+		if bag_capacity_lbl != null:
+			bag_capacity_lbl.text = "当前场景仅可查看"
+		backpack_grid_canvas.set_items([], "")
+		return
+
+	var held_item: Dictionary = ledger.get_held_item_for(holder_cid)
+	var bag_items: Array[Dictionary] = ledger.get_backpack_items_for(holder_cid)
+	var room_items: Array[Dictionary] = ledger.get_surface_items_in_scene(scene_loader.current_scene_path)
+	var stats: Dictionary = ledger.get_backpack_occupancy_stats(holder_cid)
+
+	if bag_capacity_lbl != null:
+		bag_capacity_lbl.text = "已放 %d / %d 格" % [
+			int(stats.get("used_slots", 0)),
+			int(stats.get("total_slots", 20)),
+		]
+
+	# 若已选物品不存在于当前列表，自动回退到第一件可用物品
+	var sel_item: Dictionary = {}
+	if not selected_bag_item_id.is_empty():
+		sel_item = ledger.get_item(selected_bag_item_id)
+	if sel_item.is_empty():
+		if not bag_items.is_empty():
+			sel_item = bag_items[0]
+		elif not held_item.is_empty():
+			sel_item = held_item
+		elif not room_items.is_empty():
+			sel_item = room_items[0]
+		selected_bag_item_id = String(sel_item.get("item_id", ""))
+
+	backpack_grid_canvas.set_items(bag_items, selected_bag_item_id)
+	_rebuild_backpack_hand_slot(ledger, holder_cid, act, held_item)
+	_rebuild_backpack_inspector(ledger, holder_cid, act, sel_item)
+	_rebuild_backpack_room_list(ledger, holder_cid, act, room_items)
+
+
+func _rebuild_backpack_hand_slot(ledger, holder_cid: String, act: ValleyResidentActor, held_item: Dictionary) -> void:
+	if bag_hand_vbox == null:
+		return
+	for c in bag_hand_vbox.get_children():
+		bag_hand_vbox.remove_child(c)
+		c.queue_free()
+
+	bag_hand_vbox.add_child(UI.make_label("手里拿着", UI.COL_LIGHT_DIM, 12))
+	if held_item.is_empty():
+		var empty_lbl := UI.make_label("空手（可从右侧拖入或双击装备）", UI.COL_LIGHT_DIM, 12)
+		empty_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		bag_hand_vbox.add_child(empty_lbl)
+		return
+
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	bag_hand_vbox.add_child(row)
+
+	var art_wrap := PanelContainer.new()
+	art_wrap.custom_minimum_size = Vector2(48, 48)
+	art_wrap.mouse_default_cursor_shape = Control.CURSOR_DRAG
+	art_wrap.add_theme_stylebox_override("panel", UI.make_pixel_tile_style(Color("#F6F1E4"), UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4))
+	var art := BackpackGridView.ItemArtPreview.new(Vector2(40, 40))
+	art.set_item(held_item)
+	art_wrap.add_child(art)
+	var cap_held := held_item.duplicate(true)
+	art_wrap.gui_input.connect(func(ev: InputEvent) -> void:
+		if ev is InputEventMouseButton and ev.pressed and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+			selected_bag_item_id = String(cap_held.get("item_id", ""))
+			backpack_grid_canvas.begin_external_drag(cap_held, "held")
+			art_wrap.accept_event()
+	)
+	row.add_child(art_wrap)
+
+	var col := VBoxContainer.new()
+	col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	col.add_theme_constant_override("separation", 4)
+	row.add_child(col)
+
+	var title_lbl := UI.make_label(String(held_item.get("title", "物品")), UI.COL_LIGHT_TEXT, 12)
+	title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	col.add_child(title_lbl)
+
+	var btns := HBoxContainer.new()
+	btns.add_theme_constant_override("separation", 4)
+	col.add_child(btns)
+
+	var cap_hid := String(held_item["item_id"])
+	var cap_hblk := String(held_item.get("block_id", "prop_book_stack"))
+	btns.add_child(_make_bag_action_btn("收进背包", func() -> void:
+		var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+			return ledger.stow_held_item(scene_loader, holder_cid, cap_hid)
+		)
+		if not bool(r.get("ok", false)):
+			show_toast("背包空间不足")
+		_rebuild_backpack_modal()
+		if is_resident_card_open:
+			_refresh_resident_card_contents()
+	))
+	if act != null:
+		btns.add_child(_make_bag_action_btn("放回桌上", func() -> void:
+			var spot: Dictionary = ledger.find_available_surface_spot(scene_loader, cap_hblk)
+			if spot.is_empty():
+				show_toast("附近没有空桌面")
+				return
+			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+				return ledger.place_item_on_surface(scene_loader, holder_cid, cap_hid, spot)
+			)
+			if not bool(r.get("ok", false)):
+				show_toast("此处已被占用")
+			_rebuild_backpack_modal()
+			if is_resident_card_open:
+				_refresh_resident_card_contents()
+		))
+
+
+func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResidentActor, sel_item: Dictionary) -> void:
+	if bag_info_vbox == null:
+		return
+	for c in bag_info_vbox.get_children():
+		bag_info_vbox.remove_child(c)
+		c.queue_free()
+
+	bag_info_vbox.add_child(UI.make_label("物品详情", UI.COL_LIGHT_DIM, 12))
+	if sel_item.is_empty():
+		bag_info_vbox.add_child(UI.make_label("点选任意物品查看详情与操作", UI.COL_LIGHT_DIM, 12))
+		return
+
+	var top := HBoxContainer.new()
+	top.add_theme_constant_override("separation", 8)
+	top.alignment = BoxContainer.ALIGNMENT_CENTER
+	bag_info_vbox.add_child(top)
+
+	var art_box := PanelContainer.new()
+	art_box.custom_minimum_size = Vector2(48, 48)
+	art_box.add_theme_stylebox_override("panel", UI.make_pixel_tile_style(Color("#F6F1E4"), UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4))
+	var art := BackpackGridView.ItemArtPreview.new(Vector2(40, 40))
+	art.set_item(sel_item)
+	art_box.add_child(art)
+	top.add_child(art_box)
+
+	var meta_col := VBoxContainer.new()
+	meta_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	meta_col.add_theme_constant_override("separation", 2)
+	top.add_child(meta_col)
+
+	var name_lbl := UI.make_label(String(sel_item.get("title", "物品")), UI.COL_LIGHT_TEXT, 12)
+	name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	meta_col.add_child(name_lbl)
+
+	var loc: Dictionary = sel_item.get("location", {})
+	var lkind := String(loc.get("kind", ""))
+	meta_col.add_child(UI.make_label(_format_owner_scope_zh(sel_item), UI.COL_LIGHT_DIM, 12))
+
+	if String(sel_item.get("kind", "")) == "book":
+		var st: Dictionary = sel_item.get("state", {}) if sel_item.get("state", null) is Dictionary else {}
+		var prog := clampf(float(st.get("reading_progress", 0.0)), 0.0, 1.0)
+		var pct := int(roundf(prog * 100.0))
+		var pages_read := int(st.get("pages_read", 0))
+		var total_pages := maxi(1, int(st.get("total_pages", 120)))
+		bag_info_vbox.add_child(UI.make_label("阅读进度 %d%%（%d / %d 页）" % [pct, pages_read, total_pages], UI.COL_LIGHT_TEXT, 12))
+
+	var act_row := HBoxContainer.new()
+	act_row.add_theme_constant_override("separation", 4)
+	bag_info_vbox.add_child(act_row)
+
+	var cap_id := String(sel_item.get("item_id", ""))
+	var cap_blk := String(sel_item.get("block_id", "prop_book_stack"))
+	if lkind == "backpack":
+		act_row.add_child(_make_bag_action_btn("拿在手上", func() -> void:
+			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+				return ledger.take_from_backpack(scene_loader, holder_cid, cap_id)
+			)
+			if not bool(r.get("ok", false)):
+				show_toast("暂时无法拿出")
+			_rebuild_backpack_modal()
+			if is_resident_card_open:
+				_refresh_resident_card_contents()
+		))
+		if act != null:
+			act_row.add_child(_make_bag_action_btn("放回桌上", func() -> void:
+				var spot: Dictionary = ledger.find_available_surface_spot(scene_loader, cap_blk)
+				if spot.is_empty():
+					show_toast("附近没有空桌面")
+					return
+				var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+					return ledger.place_item_on_surface(scene_loader, holder_cid, cap_id, spot)
+				)
+				if not bool(r.get("ok", false)):
+					show_toast("此处已被占用")
+				_rebuild_backpack_modal()
+				if is_resident_card_open:
+					_refresh_resident_card_contents()
+			))
+	elif lkind == "held":
+		act_row.add_child(_make_bag_action_btn("收进背包", func() -> void:
+			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+				return ledger.stow_held_item(scene_loader, holder_cid, cap_id)
+			)
+			if not bool(r.get("ok", false)):
+				show_toast("背包空间不足")
+			_rebuild_backpack_modal()
+			if is_resident_card_open:
+				_refresh_resident_card_contents()
+		))
+		if act != null:
+			act_row.add_child(_make_bag_action_btn("放回桌上", func() -> void:
+				var spot: Dictionary = ledger.find_available_surface_spot(scene_loader, cap_blk)
+				if spot.is_empty():
+					show_toast("附近没有空桌面")
+					return
+				var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+					return ledger.place_item_on_surface(scene_loader, holder_cid, cap_id, spot)
+				)
+				if not bool(r.get("ok", false)):
+					show_toast("此处已被占用")
+				_rebuild_backpack_modal()
+				if is_resident_card_open:
+					_refresh_resident_card_contents()
+			))
+	elif lkind == "world_surface" and act != null:
+		act_row.add_child(_make_bag_action_btn("拿在手上", func() -> void:
+			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+				return ledger.pickup_item(scene_loader, holder_cid, cap_id, true)
+			)
+			if not bool(r.get("ok", false)):
+				show_toast("暂时无法拿起")
+			_rebuild_backpack_modal()
+			if is_resident_card_open:
+				_refresh_resident_card_contents()
+		))
+		act_row.add_child(_make_bag_action_btn("装进背包", func() -> void:
+			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+				return ledger.pickup_item(scene_loader, holder_cid, cap_id, false)
+			)
+			if not bool(r.get("ok", false)):
+				show_toast("背包空间不足")
+			_rebuild_backpack_modal()
+			if is_resident_card_open:
+				_refresh_resident_card_contents()
+		))
+
+
+func _rebuild_backpack_room_list(ledger, holder_cid: String, act: ValleyResidentActor, room_items: Array[Dictionary]) -> void:
+	if bag_room_vbox == null:
+		return
+	for c in bag_room_vbox.get_children():
+		bag_room_vbox.remove_child(c)
+		c.queue_free()
+
+	if room_items.is_empty():
+		bag_room_vbox.add_child(UI.make_label("桌上暂时没有可收起的小物", UI.COL_LIGHT_DIM, 12))
+		return
+
+	for ri in room_items:
+		var row := HBoxContainer.new()
+		row.add_theme_constant_override("separation", 4)
+		row.alignment = BoxContainer.ALIGNMENT_CENTER
+		var r_lbl := UI.make_label(_format_item_summary_label(ri), UI.COL_LIGHT_TEXT, 12)
+		r_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		r_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		r_lbl.mouse_filter = Control.MOUSE_FILTER_STOP
+		r_lbl.mouse_default_cursor_shape = Control.CURSOR_DRAG if act != null else Control.CURSOR_POINTING_HAND
+		var cap_ri := ri.duplicate(true)
+		var cap_rid := String(ri["item_id"])
+		r_lbl.gui_input.connect(func(ev: InputEvent) -> void:
+			if ev is InputEventMouseButton and ev.pressed and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
+				selected_bag_item_id = cap_rid
+				if act != null:
+					backpack_grid_canvas.begin_external_drag(cap_ri, "world_surface")
+				else:
+					_rebuild_backpack_modal()
+				r_lbl.accept_event()
+		)
+		row.add_child(r_lbl)
+		if act != null:
+			row.add_child(_make_bag_action_btn("装包", func() -> void:
+				var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+					return ledger.pickup_item(scene_loader, holder_cid, cap_rid, false)
+				)
+				if not bool(r.get("ok", false)):
+					show_toast("背包空间不足")
+				selected_bag_item_id = cap_rid
+				_rebuild_backpack_modal()
+				if is_resident_card_open:
+					_refresh_resident_card_contents()
+			))
+		bag_room_vbox.add_child(row)
+
+
+func _on_backpack_item_selected(item_id: String) -> void:
+	selected_bag_item_id = item_id
+	var ledger = _get_item_ledger()
+	if ledger == null:
+		return
+	var holder_cid := _active_backpack_holder_id()
+	var act := _find_live_resident_by_cid(holder_cid)
+	_rebuild_backpack_inspector(ledger, holder_cid, act, ledger.get_item(item_id))
+
+
+func _on_backpack_slot_drop(item_id: String, source_kind: String, target_slot: int) -> void:
+	var ledger = _get_item_ledger()
+	if ledger == null:
+		return
+	var holder_cid := _active_backpack_holder_id()
+	var res: Dictionary = {"ok": false}
+	if source_kind == "backpack":
+		res = _commit_hud_item_op(func() -> Dictionary:
+			return ledger.move_backpack_item(holder_cid, item_id, target_slot)
+		)
+	elif source_kind == "held":
+		res = _commit_hud_item_op(func() -> Dictionary:
+			return ledger.stow_held_item(scene_loader, holder_cid, item_id, target_slot)
+		)
+	elif source_kind == "world_surface":
+		res = _commit_hud_item_op(func() -> Dictionary:
+			return ledger.pickup_item(scene_loader, holder_cid, item_id, false, target_slot)
+		)
+	if bool(res.get("ok", false)):
+		UI.play_sfx("press", self)
+		selected_bag_item_id = item_id
+	else:
+		show_toast("这个格子已经有物品了")
+	_rebuild_backpack_modal()
+	if is_resident_card_open:
+		_refresh_resident_card_contents()
+
+
+func _on_backpack_hand_drop(item_id: String, source_kind: String) -> void:
+	var ledger = _get_item_ledger()
+	if ledger == null:
+		return
+	var holder_cid := _active_backpack_holder_id()
+	var res: Dictionary = {"ok": false}
+	if source_kind == "backpack":
+		res = _commit_hud_item_op(func() -> Dictionary:
+			return ledger.take_from_backpack(scene_loader, holder_cid, item_id)
+		)
+	elif source_kind == "world_surface":
+		res = _commit_hud_item_op(func() -> Dictionary:
+			return ledger.pickup_item(scene_loader, holder_cid, item_id, true)
+		)
+	else:
+		return
+	if bool(res.get("ok", false)):
+		UI.play_sfx("press", self)
+		selected_bag_item_id = item_id
+	else:
+		show_toast("暂时无法拿到手上")
+	_rebuild_backpack_modal()
+	if is_resident_card_open:
+		_refresh_resident_card_contents()
+
+
+func _on_backpack_quick_equip(item_id: String) -> void:
+	_on_backpack_hand_drop(item_id, "backpack")
+
+
+func _on_backpack_sort_pressed() -> void:
+	var ledger = _get_item_ledger()
+	if ledger == null:
+		return
+	var holder_cid := _active_backpack_holder_id()
+	var res: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+		return ledger.auto_sort_backpack(holder_cid)
+	)
+	if bool(res.get("ok", false)):
+		UI.play_sfx("tab", self)
+	_rebuild_backpack_modal()
+	if is_resident_card_open:
+		_refresh_resident_card_contents()
+
+
+func _on_backpack_drag_state_changed(dragging: bool, over_hand: bool) -> void:
+	if bag_hand_panel == null:
+		return
+	if dragging and over_hand:
+		bag_hand_panel.modulate = Color("#E8F6EC")
+	else:
+		bag_hand_panel.modulate = Color.WHITE

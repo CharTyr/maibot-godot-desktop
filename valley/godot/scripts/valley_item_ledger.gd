@@ -3,7 +3,9 @@ extends RefCounted
 ## 单一真源：稳定 item_id、归属、唯一位置与选择性模拟进度。
 ## 每件物品在任意时刻只能处于 world_surface / held / backpack 三者之一，杜绝多处并存或重启复制。
 
-const BACKPACK_CAPACITY: int = 12
+const BACKPACK_COLS: int = 5
+const BACKPACK_ROWS: int = 4
+const BACKPACK_CAPACITY: int = BACKPACK_COLS * BACKPACK_ROWS
 const VALID_LOCATION_KINDS: PackedStringArray = ["world_surface", "held", "backpack"]
 const VALID_OWNER_SCOPES: PackedStringArray = ["private", "household", "public"]
 
@@ -26,6 +28,7 @@ func import_items(raw_items: Dictionary, is_bootstrapped: bool = true) -> void:
 	items = raw_items.duplicate(true)
 	bootstrapped_formal = is_bootstrapped
 	var max_n: int = 0
+	var need_slot_ids: Array[String] = []
 	for k in items.keys():
 		var ks := String(k)
 		var parts := ks.split("_")
@@ -33,7 +36,27 @@ func import_items(raw_items: Dictionary, is_bootstrapped: bool = true) -> void:
 			var tail := parts[parts.size() - 1]
 			if tail.is_valid_int():
 				max_n = maxi(max_n, tail.to_int())
+		var it: Dictionary = items[ks]
+		it.erase("grid_size")
+		var loc: Dictionary = it.get("location", {}) if it.get("location", null) is Dictionary else {}
+		if String(loc.get("kind", "")) == "backpack":
+			if loc.has("slot_idx"):
+				var si := int(loc.get("slot_idx", 0))
+				if si >= 0 and si < BACKPACK_CAPACITY:
+					it["location"] = {"kind": "backpack", "holder_id": String(loc.get("holder_id", "")), "slot_idx": si}
+				else:
+					need_slot_ids.append(ks)
+			else:
+				need_slot_ids.append(ks)
 	next_seq = maxi(next_seq, max_n + 1)
+	if not need_slot_ids.is_empty():
+		need_slot_ids.sort()
+		for nid in need_slot_ids:
+			var it_n: Dictionary = items[nid]
+			var hid := String((it_n.get("location", {}) as Dictionary).get("holder_id", ""))
+			var free_s := find_free_backpack_slot(hid)
+			if free_s >= 0:
+				it_n["location"] = {"kind": "backpack", "holder_id": hid, "slot_idx": free_s}
 
 
 func allocate_item_id(kind: String, requested: String = "") -> String:
@@ -120,7 +143,7 @@ static func validate_items_dict(raw_items: Variant) -> Dictionary:
 				var si := int(sf)
 				if si < 0 or si >= BACKPACK_CAPACITY:
 					return {"ok": false, "reason": "invalid_backpack_slot"}
-				var bkey := "%s::%d" % [bid, si]
+				var bkey := "%s::%d" % [bid.to_lower(), si]
 				if bag_slots.has(bkey):
 					return {"ok": false, "reason": "duplicate_backpack_slot"}
 				bag_slots[bkey] = item_id
@@ -267,6 +290,90 @@ func find_free_backpack_slot(holder_id: String) -> int:
 		if not used.has(slot_i):
 			return slot_i
 	return -1
+
+
+func get_backpack_item_at_slot(holder_id: String, slot_idx: int) -> Dictionary:
+	if slot_idx < 0 or slot_idx >= BACKPACK_CAPACITY:
+		return {}
+	var want := holder_id.strip_edges().to_lower()
+	for it_v in items.values():
+		var it: Dictionary = it_v
+		var loc: Dictionary = it.get("location", {})
+		if String(loc.get("kind", "")) == "backpack" and String(loc.get("holder_id", "")).to_lower() == want and int(loc.get("slot_idx", -1)) == slot_idx:
+			return it.duplicate(true)
+	return {}
+
+
+func get_backpack_occupancy_stats(holder_id: String) -> Dictionary:
+	var bag := get_backpack_items_for(holder_id)
+	return {
+		"cols": BACKPACK_COLS,
+		"rows": BACKPACK_ROWS,
+		"used_slots": bag.size(),
+		"total_slots": BACKPACK_CAPACITY,
+		"item_count": bag.size(),
+	}
+
+
+func move_backpack_item(holder_id: String, item_id: String, target_slot: int) -> Dictionary:
+	if target_slot < 0 or target_slot >= BACKPACK_CAPACITY:
+		return {"ok": false, "reason": "invalid_slot"}
+	if not items.has(item_id):
+		return {"ok": false, "reason": "item_not_found"}
+	var it: Dictionary = items[item_id]
+	var loc: Dictionary = it.get("location", {})
+	var want := holder_id.strip_edges().to_lower()
+	if String(loc.get("kind", "")) != "backpack" or String(loc.get("holder_id", "")).to_lower() != want:
+		return {"ok": false, "reason": "item_not_in_backpack"}
+	var cid := String(loc["holder_id"])
+	var orig_slot := int(loc.get("slot_idx", 0))
+	if orig_slot == target_slot:
+		return {"ok": true, "item": it.duplicate(true), "swapped_item_id": ""}
+	var other := get_backpack_item_at_slot(cid, target_slot)
+	var swapped_id := ""
+	if not other.is_empty():
+		swapped_id = String(other["item_id"])
+		(items[swapped_id] as Dictionary)["location"] = {
+			"kind": "backpack",
+			"holder_id": cid,
+			"slot_idx": orig_slot,
+		}
+	it["location"] = {
+		"kind": "backpack",
+		"holder_id": cid,
+		"slot_idx": target_slot,
+	}
+	return {"ok": true, "item": it.duplicate(true), "swapped_item_id": swapped_id}
+
+
+func auto_sort_backpack(holder_id: String) -> Dictionary:
+	var bag := get_backpack_items_for(holder_id)
+	if bag.is_empty():
+		return {"ok": true, "moved": 0}
+	var cid := String((bag[0].get("location", {}) as Dictionary).get("holder_id", holder_id.strip_edges()))
+	bag.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ka := String(a.get("kind", ""))
+		var kb := String(b.get("kind", ""))
+		if ka != kb:
+			return ka < kb
+		var ta := String(a.get("title", ""))
+		var tb := String(b.get("title", ""))
+		if ta != tb:
+			return ta < tb
+		return String(a.get("item_id", "")) < String(b.get("item_id", ""))
+	)
+	var moved := 0
+	for idx in range(bag.size()):
+		var iid := String(bag[idx]["item_id"])
+		var cur_slot := int(((items[iid] as Dictionary).get("location", {}) as Dictionary).get("slot_idx", -1))
+		if cur_slot != idx:
+			moved += 1
+		(items[iid] as Dictionary)["location"] = {
+			"kind": "backpack",
+			"holder_id": cid,
+			"slot_idx": idx,
+		}
+	return {"ok": true, "moved": moved}
 
 
 func rename_holder(old_cid: String, new_cid: String) -> void:
@@ -540,7 +647,13 @@ func _find_actor(scene_loader: ValleySceneLoader, char_id: String) -> ValleyResi
 	return null
 
 
-func pickup_item(scene_loader: ValleySceneLoader, holder_id: String, item_id: String, to_hand: bool = true) -> Dictionary:
+func pickup_item(
+	scene_loader: ValleySceneLoader,
+	holder_id: String,
+	item_id: String,
+	to_hand: bool = true,
+	slot_idx: int = -1
+) -> Dictionary:
 	if scene_loader == null:
 		return {"ok": false, "reason": "scene_not_ready"}
 	if scene_loader.current_scene_path.begins_with("guest://"):
@@ -565,32 +678,50 @@ func pickup_item(scene_loader: ValleySceneLoader, holder_id: String, item_id: St
 		return {"ok": false, "reason": "surface_block_missing"}
 
 	var prev_held := get_held_item_for(cid)
-	var free_slot := find_free_backpack_slot(cid)
+	var target_slot := -1
 	if to_hand:
-		if not prev_held.is_empty() and String(prev_held["item_id"]) != item_id and free_slot < 0:
-			return {"ok": false, "reason": "hands_and_backpack_full"}
+		if not prev_held.is_empty() and String(prev_held["item_id"]) != item_id:
+			target_slot = find_free_backpack_slot(cid)
+			if target_slot < 0:
+				return {"ok": false, "reason": "hands_and_backpack_full"}
 	else:
-		if free_slot < 0:
-			return {"ok": false, "reason": "backpack_full"}
+		if slot_idx >= 0:
+			if slot_idx >= BACKPACK_CAPACITY:
+				return {"ok": false, "reason": "invalid_slot"}
+			if not get_backpack_item_at_slot(cid, slot_idx).is_empty():
+				return {"ok": false, "reason": "slot_occupied"}
+			target_slot = slot_idx
+		else:
+			target_slot = find_free_backpack_slot(cid)
+			if target_slot < 0:
+				return {"ok": false, "reason": "backpack_full"}
 
-	# Mutate only after all preconditions succeed.
 	if to_hand and not prev_held.is_empty() and String(prev_held["item_id"]) != item_id:
 		var prev_id := String(prev_held["item_id"])
 		(items[prev_id] as Dictionary)["location"] = {
 			"kind": "backpack",
 			"holder_id": cid,
-			"slot_idx": free_slot,
+			"slot_idx": target_slot,
 		}
 	scene_loader.remove_block_node(rec["node"] as Node3D)
 	if to_hand:
 		it["location"] = {"kind": "held", "holder_id": cid}
 		actor.equip_held_item(scene_loader.catalog, item_id, String(it.get("handheld_prop", "book")))
 	else:
-		it["location"] = {"kind": "backpack", "holder_id": cid, "slot_idx": free_slot}
+		it["location"] = {
+			"kind": "backpack",
+			"holder_id": cid,
+			"slot_idx": target_slot,
+		}
 	return {"ok": true, "item": it.duplicate(true)}
 
 
-func stow_held_item(scene_loader: ValleySceneLoader, holder_id: String, item_id: String = "") -> Dictionary:
+func stow_held_item(
+	scene_loader: ValleySceneLoader,
+	holder_id: String,
+	item_id: String = "",
+	slot_idx: int = -1
+) -> Dictionary:
 	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
 		return {"ok": false, "reason": "guest_world"}
 	var clean_holder := holder_id.strip_edges()
@@ -603,19 +734,27 @@ func stow_held_item(scene_loader: ValleySceneLoader, holder_id: String, item_id:
 	if not item_id.is_empty() and item_id != target_id:
 		return {"ok": false, "reason": "item_not_held"}
 	var cid := String((held.get("location", {}) as Dictionary).get("holder_id", clean_holder))
-	var free_slot := find_free_backpack_slot(cid)
-	if free_slot < 0:
-		return {"ok": false, "reason": "backpack_full"}
 	var it: Dictionary = items[target_id]
+	var dst_slot := -1
+	if slot_idx >= 0:
+		if slot_idx >= BACKPACK_CAPACITY:
+			return {"ok": false, "reason": "invalid_slot"}
+		if not get_backpack_item_at_slot(cid, slot_idx).is_empty():
+			return {"ok": false, "reason": "slot_occupied"}
+		dst_slot = slot_idx
+	else:
+		dst_slot = find_free_backpack_slot(cid)
+		if dst_slot < 0:
+			return {"ok": false, "reason": "backpack_full"}
 	it["location"] = {
 		"kind": "backpack",
 		"holder_id": cid,
-		"slot_idx": free_slot,
+		"slot_idx": dst_slot,
 	}
 	var actor := _find_actor(scene_loader, cid)
 	if actor != null and actor.held_item_id == target_id:
 		actor.unequip_handheld_prop()
-	return {"ok": true, "item": it.duplicate(true), "slot_idx": free_slot}
+	return {"ok": true, "item": it.duplicate(true), "slot_idx": dst_slot}
 
 
 func take_from_backpack(scene_loader: ValleySceneLoader, holder_id: String, item_id: String) -> Dictionary:

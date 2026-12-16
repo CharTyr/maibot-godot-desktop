@@ -84,9 +84,10 @@ func _check_map() -> void:
 	await _click(hud.btn_map_enter)
 	await create_timer(0.34).timeout
 	_check(hud.active_modal.is_empty() and hud.scene_loader.current_scene_path == destination, "travel to building")
-	await _click(hud.place_btn)
+	_check(hud.top_left_shell.get_child(0).get_child_count() == 3, "top bar omits room name pill")
+	await _click(hud.btn_dock_map)
 	await create_timer(0.25).timeout
-	_check(hud.active_modal == "map" and not hud.btn_map_enter.visible, "room header opens map at destination")
+	_check(hud.active_modal == "map" and not hud.btn_map_enter.visible, "map button opens map at destination")
 	await _escape()
 
 

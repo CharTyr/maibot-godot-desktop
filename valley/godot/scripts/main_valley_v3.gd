@@ -1417,6 +1417,12 @@ func _input(event: InputEvent) -> void:
 			elif pocket_hud != null and pocket_hud.handle_escape_shortcut():
 				get_viewport().set_input_as_handled()
 				return
+		if (kev.keycode == KEY_B or kev.keycode == KEY_I) and not kev.alt_pressed and not kev.ctrl_pressed and not kev.meta_pressed:
+			if (workbench == null or not workbench.is_open) and pocket_hud != null and not pocket_hud.is_camera_mode:
+				if pocket_hud.active_modal in ["", "backpack"] and (scene_loader == null or not scene_loader.current_scene_path.begins_with("guest://")):
+					pocket_hud.open_modal("backpack" if pocket_hud.active_modal != "backpack" else "")
+					get_viewport().set_input_as_handled()
+					return
 
 
 func _unhandled_input(event: InputEvent) -> void:

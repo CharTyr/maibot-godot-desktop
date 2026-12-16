@@ -1389,13 +1389,58 @@ static func get_character_face_icon(reg: ValleyCharacterRegistry, char_id: Strin
 
 	var w := src_img.get_width()
 	var h := src_img.get_height()
-	var crop_sz := mini(24, mini(w, h))
-	var cx := maxi(0, int(floor(float(w - crop_sz) * 0.5)))
-	var cy := 1 if h >= 26 else 0
-	var head := Image.create(crop_sz, crop_sz, false, Image.FORMAT_RGBA8)
-	head.blit_rect(src_img, Rect2i(cx, cy, crop_sz, crop_sz), Vector2i.ZERO)
-	for py in range(crop_sz):
-		for px in range(crop_sz):
+	# 只取角色完整头部正脸（含帽饰、耳朵、发丝、五官与下巴），隐藏颈肩以下身体部分且绝不裁切头部边界
+	var head_h := mini(h, maxi(1, int(roundf(float(h) * 0.61))))
+	var prev_span := 0
+	var pinch_lo := maxi(1, int(roundf(float(h) * 0.52)))
+	var pinch_hi := mini(head_h, int(roundf(float(h) * 0.61)))
+	for ry in range(h):
+		var rx0 := w
+		var rx1 := -1
+		for rx in range(w):
+			if src_img.get_pixel(rx, ry).a > 0.05:
+				if rx < rx0:
+					rx0 = rx
+				if rx > rx1:
+					rx1 = rx
+		var span := (rx1 - rx0 + 1) if rx1 >= rx0 else 0
+		if ry >= pinch_lo and ry <= pinch_hi and prev_span >= 22 and span > 0 and span <= 16 and (prev_span - span) >= 8:
+			head_h = ry
+			break
+		if span > 0:
+			prev_span = span
+
+	var min_x := w
+	var min_y := head_h
+	var max_x := -1
+	var max_y := -1
+	for py in range(head_h):
+		for px in range(w):
+			if src_img.get_pixel(px, py).a > 0.05:
+				if px < min_x:
+					min_x = px
+				if px > max_x:
+					max_x = px
+				if py < min_y:
+					min_y = py
+				if py > max_y:
+					max_y = py
+	if max_x < min_x or max_y < min_y:
+		min_x = 0
+		min_y = 0
+		max_x = w - 1
+		max_y = head_h - 1
+
+	var bw := max_x - min_x + 1
+	var bh := max_y - min_y + 1
+	var side := maxi(bw, bh) + 2
+	var head := Image.create(side, side, false, Image.FORMAT_RGBA8)
+	head.fill(Color(0, 0, 0, 0))
+	var dst_x := int(floor(float(side - bw) * 0.5))
+	var dst_y := int(floor(float(side - bh) * 0.5))
+	head.blit_rect(src_img, Rect2i(min_x, min_y, bw, bh), Vector2i(dst_x, dst_y))
+	for py in range(side):
+		for px in range(side):
 			var c := head.get_pixel(px, py)
 			if c.a > 0.05 and c.r8 < 26 and c.g8 < 20 and c.b8 < 20:
 				head.set_pixel(px, py, Color(0.16, 0.11, 0.11, c.a))
@@ -1754,7 +1799,13 @@ class PocketKeyButton extends Button:
 		var f := ValleyPocketUiTheme.get_pixel_font()
 		var show_txt := (not icon_only) and (not display_label.is_empty())
 		if custom_face_tex != null:
-			var fsz := Vector2(24.0, 24.0) if minf(size.x, cap_h) >= 34.0 else Vector2(20.0, 20.0)
+			var avail := maxf(18.0, floorf(minf(size.x - 6.0, cap_h - 5.0)))
+			var tex_sz := custom_face_tex.get_size()
+			var max_dim := maxf(1.0, maxf(tex_sz.x, tex_sz.y))
+			var draw_dim := avail
+			if max_dim <= avail and max_dim >= avail - 4.0:
+				draw_dim = max_dim
+			var fsz := Vector2(roundf(tex_sz.x * draw_dim / max_dim), roundf(tex_sz.y * draw_dim / max_dim))
 			var fp := Vector2(roundf((size.x - fsz.x) * 0.5), roundf(y_shift + (cap_h - fsz.y) * 0.5))
 			draw_texture_rect(custom_face_tex, Rect2(fp, fsz), false)
 		elif show_txt and f != null:

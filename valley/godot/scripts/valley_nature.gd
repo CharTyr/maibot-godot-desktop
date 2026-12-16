@@ -1,6 +1,7 @@
 extends Node3D
 ## Transient environment. U and RPC pin the current scene. No simulated state in saves.
 const Fauna = preload("res://scripts/valley_fauna.gd")
+const WeatherModel = preload("res://scripts/valley_weather_model.gd")
 const RAIN = "summer_rain"
 const AUTUMN = "falling_leaves"
 const CLEAR = "clear_pollen"
@@ -15,6 +16,12 @@ const SKY_CLEAR_FLOOR := Color(0.05, 0.04, 0.04, 1.0)
 var game
 var scene
 var fauna = Fauna.new()
+var weather_model = WeatherModel.new()
+var deterministic_model_enabled := false
+var current_season := "summer"
+var current_phenomenon := ""
+var current_phenomenon_label := ""
+var last_weather_sample: Dictionary = {}
 var players := {}
 var audio_rng := RandomNumberGenerator.new()
 var gust := 0.0
@@ -365,8 +372,65 @@ func advance(dt: float) -> void:
 		fauna.animate(clock, night, rain, wind)
 
 
+func _render_hour() -> float:
+	if game == null:
+		return 10.5
+	if game.has_method("get_effective_render_hour"):
+		return float(game.call("get_effective_render_hour"))
+	return float(game.solar_hour)
+
+
+func sample_deterministic_weather(
+	day_key: int,
+	second_of_day: int,
+	hemisphere: String = "north",
+	weather_seed: int = 20260401,
+	month: int = 6
+) -> Dictionary:
+	return weather_model.weather_at(day_key, second_of_day, hemisphere, weather_seed, month)
+
+
+func apply_deterministic_weather(
+	day_key: int,
+	second_of_day: int,
+	hemisphere: String = "north",
+	weather_seed: int = 20260401,
+	month: int = 6,
+	suppress_phenomena: bool = false
+) -> Dictionary:
+	var sample: Dictionary = weather_model.weather_at(day_key, second_of_day, hemisphere, weather_seed, month)
+	last_weather_sample = sample
+	current_season = String(sample.get("season", "summer"))
+	if suppress_phenomena:
+		current_phenomenon = ""
+		current_phenomenon_label = ""
+	else:
+		current_phenomenon = String(sample.get("phenomenon", ""))
+		current_phenomenon_label = String(sample.get("phenomenon_label", ""))
+	if scene != null and not scene.is_indoor_scene and temperate():
+		var target_w: String = String(sample.get("weather_id", CLEAR))
+		rain = float(sample.get("rain", 0.0))
+		wet = float(sample.get("wet", 0.0))
+		cover = float(sample.get("cover", 0.0))
+		wind = float(sample.get("wind", 0.0))
+		if target_w != scene.scene_weather:
+			scene.scene_weather = target_w
+			if game != null and game.has_method("_sync_weather_and_lighting"):
+				var keep_r := rain
+				var keep_w := wet
+				var keep_c := cover
+				var keep_u := wind
+				game._sync_weather_and_lighting()
+				rain = keep_r
+				wet = keep_w
+				cover = keep_c
+				wind = keep_u
+		_sync_continuous_weather_visuals(_night())
+	return sample
+
+
 func _dusk(night_w: float) -> float:
-	var h: float = game.solar_hour
+	var h: float = _render_hour()
 	var dusk_aft := smoothstep(15.35, 17.45, h) * (1.0 - smoothstep(18.45, 19.75, h))
 	var dawn_morn := smoothstep(5.35, 6.35, h) * (1.0 - smoothstep(6.75, 8.10, h)) * 0.78
 	return clampf(maxf(dusk_aft, dawn_morn) * (1.0 - night_w * 0.88), 0.0, 1.0)
@@ -529,7 +593,7 @@ func _sync_continuous_weather_visuals(night_w: float) -> void:
 
 
 func _night() -> float:
-	var h: float = game.solar_hour
+	var h: float = _render_hour()
 	return maxf(1.0 - smoothstep(5.05, 6.65, h), smoothstep(18.25, 20.10, h))
 
 
@@ -761,6 +825,9 @@ func get_status_snapshot() -> Dictionary:
 		"preview": preview,
 		"base_weather": base_weather,
 		"active_weather": scene.scene_weather if scene != null else "",
+		"season": current_season,
+		"phenomenon": current_phenomenon,
+		"phenomenon_label": current_phenomenon_label,
 		"phase": snappedf(phase, 0.001),
 		"rain": snappedf(rain, 0.001),
 		"wet": snappedf(wet, 0.001),

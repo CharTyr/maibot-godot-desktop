@@ -5,6 +5,11 @@ extends RefCounted
 
 const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
 const JournalLedger = preload("res://scripts/valley_journal_ledger.gd")
+const WorldClock = preload("res://scripts/valley_world_clock.gd")
+const WeatherModel = preload("res://scripts/valley_weather_model.gd")
+const DailyCycle = preload("res://scripts/valley_daily_cycle.gd")
+const DEFAULT_ISLAND_NAME: String = "晴风小岛"
+const DEFAULT_WORLD_SEED: int = 20260401
 const LEGACY_CAMERA_YAWS := {
 	"res://scenes_data/05_outdoor_town_street.json": -9.0,
 	"res://scenes_data/06_outdoor_autumn_pond_garden.json": 6.0,
@@ -24,7 +29,16 @@ var blueprints: Dictionary = {}
 var catalog_overrides: Dictionary = {}
 var item_ledger = ItemLedger.new()
 var journal_ledger = JournalLedger.new()
+var world_clock = WorldClock.new()
 var activities: Dictionary = {} # char_id_lower -> active activity dict
+var world_epoch: int = 1
+var economy: Dictionary = {}
+var garden: Dictionary = {}
+var encyclopedia: Dictionary = {}
+var household: Dictionary = {}
+var settings: Dictionary = default_settings()
+var world_seed: int = DEFAULT_WORLD_SEED
+var island_name: String = DEFAULT_ISLAND_NAME
 var last_saved_unix: int = 0
 var last_offline_catchup: Array[Dictionary] = []
 var active_scene := ""
@@ -36,6 +50,27 @@ var recovered := false
 var slot := ""
 
 
+static func default_settings() -> Dictionary:
+	return {
+		"hemisphere": "north",
+		"ambience_muted": false,
+		"sfx_muted": false,
+		"compact_window": false,
+		"always_on_top": false,
+		"companion_corner": "bottom_right",
+		"onboarded": false,
+	}
+
+
+static func _derive_default_seed(slot_name: String) -> int:
+	if slot_name.is_empty():
+		return DEFAULT_WORLD_SEED
+	var h: int = DEFAULT_WORLD_SEED
+	for i in range(slot_name.length()):
+		h = ((h * 33) ^ slot_name.unicode_at(i)) & 0x7FFFFFFF
+	return maxi(1, h)
+
+
 func open_slot(name: String) -> void:
 	if name.is_empty():
 		return
@@ -43,6 +78,7 @@ func open_slot(name: String) -> void:
 		load_error = "invalid_slot"
 		return
 	slot = name
+	world_seed = _derive_default_seed(name)
 	store = preload("res://scripts/valley_world_store.gd").new("user://worlds/" + name)
 	var result: Dictionary = store.load_world()
 	if not result.ok:
@@ -72,6 +108,15 @@ func open_slot(name: String) -> void:
 		if not bool(j_chk.get("ok", false)):
 			load_error = String(j_chk.get("reason", "invalid_journal"))
 			return
+	if world.has("clock"):
+		var clk_chk: Dictionary = WorldClock.validate_state(world["clock"])
+		if not bool(clk_chk.get("ok", false)):
+			load_error = String(clk_chk.get("reason", "invalid_clock"))
+			return
+	for opt_k in ["economy", "garden", "encyclopedia", "household", "settings"]:
+		if world.has(opt_k) and not (world[opt_k] is Dictionary):
+			load_error = "invalid_" + opt_k
+			return
 	scenes = world.scenes
 	residents = world.residents
 	settlements = world.settlements
@@ -98,10 +143,31 @@ func open_slot(name: String) -> void:
 		activities = (world["activities"] as Dictionary).duplicate(true)
 	else:
 		activities = {}
+	settings = default_settings()
+	if world.has("settings") and world["settings"] is Dictionary:
+		var loaded_settings: Dictionary = world["settings"]
+		for sk in loaded_settings.keys():
+			settings[sk] = loaded_settings[sk]
+		if not (String(settings.get("hemisphere", "north")) in ["north", "south"]):
+			settings["hemisphere"] = "north"
+	world_clock = WorldClock.new()
+	if world.has("clock") and world["clock"] is Dictionary:
+		world_clock.import_state(world["clock"] as Dictionary)
+	else:
+		world_clock.set_hemisphere(String(settings.get("hemisphere", "north")))
+	economy = (world["economy"] as Dictionary).duplicate(true) if (world.has("economy") and world["economy"] is Dictionary) else {}
+	garden = (world["garden"] as Dictionary).duplicate(true) if (world.has("garden") and world["garden"] is Dictionary) else {}
+	encyclopedia = (world["encyclopedia"] as Dictionary).duplicate(true) if (world.has("encyclopedia") and world["encyclopedia"] is Dictionary) else {}
+	household = (world["household"] as Dictionary).duplicate(true) if (world.has("household") and world["household"] is Dictionary) else {}
+	world_seed = int(world["world_seed"]) if world.has("world_seed") else _derive_default_seed(name)
+	var loaded_name: String = String(world.get("island_name", "")).strip_edges()
+	island_name = loaded_name if not loaded_name.is_empty() else DEFAULT_ISLAND_NAME
 	last_saved_unix = int(result.get("saved_at_unix", 0))
 	last_offline_catchup.clear()
 	solar_hour = world.solar_hour
-	recovered = result.get("recovered", false)
+	recovered = bool(result.get("recovered", false))
+	var base_epoch: int = maxi(1, int(world.get("world_epoch", 1)))
+	world_epoch = base_epoch + 1 if recovered else base_epoch
 	if not world.has("interior_version"):
 		_split_shared_interiors()
 
@@ -306,7 +372,10 @@ func status() -> Dictionary:
 	for cid in residents:
 		if world_mode == "formal" or residents[cid].get("transferred", false):
 			locations[cid] = residents[cid].scene_path
-	return {"slot": slot, "world_mode": world_mode, "persistent": store != null and load_error.is_empty(),
+	return {"slot": slot, "world_mode": world_mode, "world_epoch": world_epoch,
+		"day_serial": world_clock.day_serial, "island_name": island_name, "world_seed": world_seed,
+		"hemisphere": String(settings.get("hemisphere", world_clock.hemisphere)),
+		"persistent": store != null and load_error.is_empty(),
 		"load_error": load_error, "recovered": recovered, "resident_locations": locations,
 		"settlement_count": settlements.size(), "item_count": item_ledger.items.size(),
 		"journal_count": journal_ledger.entries.size()}
@@ -317,11 +386,16 @@ func checkpoint() -> Dictionary:
 		return {"ok": false, "reason": load_error}
 	if store == null:
 		return {"ok": false, "reason": "volatile_world"}
-	var saved: Dictionary = store.save_world({"interior_version": 1, "world_mode": world_mode, "active_scene": active_scene,
+	var saved: Dictionary = store.save_world({"interior_version": 1, "world_mode": world_mode,
+		"world_epoch": world_epoch, "active_scene": active_scene,
 		"solar_hour": solar_hour, "scenes": scenes, "residents": residents, "settlements": settlements,
 		"character_packs": character_packs, "blueprints": blueprints, "catalog_overrides": catalog_overrides,
 		"items": item_ledger.export_items(), "items_bootstrapped": item_ledger.bootstrapped_formal,
-		"activities": activities.duplicate(true), "journal": journal_ledger.export_entries()})
+		"activities": activities.duplicate(true), "journal": journal_ledger.export_entries(),
+		"clock": world_clock.export_state(), "economy": economy.duplicate(true),
+		"garden": garden.duplicate(true), "encyclopedia": encyclopedia.duplicate(true),
+		"household": household.duplicate(true), "settings": settings.duplicate(true),
+		"world_seed": world_seed, "island_name": island_name})
 	if bool(saved.get("ok", false)):
 		last_saved_unix = int(Time.get_unix_time_from_system())
 	return saved
@@ -572,6 +646,94 @@ func apply_offline_catchup(now_unix: int, catalog: ValleyCatalog = null) -> Arra
 	if not events.is_empty():
 		last_offline_catchup.append_array(events)
 	return events
+
+
+func commit_gameplay_op(loader: ValleySceneLoader, hour: float, op: Callable) -> Dictionary:
+	if not load_error.is_empty():
+		return {"ok": false, "reason": load_error}
+	if loader != null and loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world"}
+	if not op.is_valid():
+		return {"ok": false, "reason": "invalid_op"}
+	var before_items: Dictionary = item_ledger.export_items()
+	var before_boot: bool = item_ledger.bootstrapped_formal
+	var before_journal: Array = journal_ledger.export_entries()
+	var before_economy: Dictionary = economy.duplicate(true)
+	var before_garden: Dictionary = garden.duplicate(true)
+	var before_encyclopedia: Dictionary = encyclopedia.duplicate(true)
+	var before_household: Dictionary = household.duplicate(true)
+	var before_clock: Dictionary = world_clock.export_state()
+	var before_settings: Dictionary = settings.duplicate(true)
+	var before_activities: Dictionary = activities.duplicate(true)
+	var before_scenes: Dictionary = scenes.duplicate(true)
+	var before_residents: Dictionary = residents.duplicate(true)
+	var before_solar_hour: float = solar_hour
+	var raw_res: Variant = op.call()
+	var res: Dictionary = raw_res if raw_res is Dictionary else {"ok": bool(raw_res)}
+	if not bool(res.get("ok", false)):
+		item_ledger.import_items(before_items, before_boot)
+		journal_ledger.import_entries(before_journal)
+		economy = before_economy
+		garden = before_garden
+		encyclopedia = before_encyclopedia
+		household = before_household
+		world_clock.import_state(before_clock)
+		settings = before_settings
+		activities = before_activities
+		scenes = before_scenes
+		residents = before_residents
+		solar_hour = before_solar_hour
+		if loader != null:
+			item_ledger.reconcile_live_surface_items(loader)
+			item_ledger.reconcile_live_actors(loader)
+		return res
+	if store != null:
+		if loader != null:
+			capture(loader, hour)
+		var saved: Dictionary = checkpoint()
+		if not bool(saved.get("ok", false)):
+			item_ledger.import_items(before_items, before_boot)
+			journal_ledger.import_entries(before_journal)
+			economy = before_economy
+			garden = before_garden
+			encyclopedia = before_encyclopedia
+			household = before_household
+			world_clock.import_state(before_clock)
+			settings = before_settings
+			activities = before_activities
+			scenes = before_scenes
+			residents = before_residents
+			solar_hour = before_solar_hour
+			if loader != null:
+				item_ledger.reconcile_live_surface_items(loader)
+				item_ledger.reconcile_live_actors(loader)
+			return {"ok": false, "reason": String(saved.get("reason", "save_failed")), "rolled_back": true}
+		res["durable"] = true
+	else:
+		res["durable"] = false
+	return res
+
+
+func advance_world_clock(now_utc: int, weather_model = null, callbacks: Dictionary = {}) -> Dictionary:
+	var adv: Dictionary = world_clock.advance_to(now_utc)
+	var snap: Dictionary = adv.get("snapshot", {}) as Dictionary
+	if snap.has("solar_hour") and is_finite(float(snap["solar_hour"])):
+		solar_hour = float(snap["solar_hour"])
+	var daily_res: Dictionary = {}
+	var crossed: Array = adv.get("crossed_days", []) as Array
+	if not bool(adv.get("rollback_frozen", false)) and not crossed.is_empty():
+		var day_meta: Dictionary = {}
+		for d_entry in crossed:
+			if d_entry is Dictionary:
+				day_meta[int(d_entry["day_serial"])] = d_entry
+		var cb_merged: Dictionary = callbacks.duplicate()
+		if not cb_merged.has("day_meta"):
+			cb_merged["day_meta"] = day_meta
+		var first_s: int = int((crossed.front() as Dictionary)["day_serial"])
+		var last_s: int = int((crossed.back() as Dictionary)["day_serial"])
+		var wm = weather_model if weather_model != null else WeatherModel.new()
+		daily_res = DailyCycle.new().process_day_range(self, first_s, last_s, wm, cb_merged)
+	return {"clock": adv, "daily_cycle": daily_res}
 
 
 func commit_item_op(loader: ValleySceneLoader, hour: float, op: Callable) -> Dictionary:

@@ -11,6 +11,7 @@ extends RefCounted
 const DEFAULT_BASE_DIR: String = "user://worlds/default"
 const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
 const JournalLedger = preload("res://scripts/valley_journal_ledger.gd")
+const WorldClock = preload("res://scripts/valley_world_clock.gd")
 const SCHEMA_ID: String = "mai_valley_world"
 const FORMAT_VERSION: int = 1
 const MIN_SUPPORTED_VERSION: int = 1
@@ -355,6 +356,44 @@ func _validate_world(world: Variant) -> Dictionary:
 		var j_check: Dictionary = JournalLedger.validate_entries(w["journal"])
 		if not bool(j_check.get("ok", false)):
 			return {"ok": false, "reason": String(j_check.get("reason", "invalid_journal"))}
+
+	if w.has("world_epoch"):
+		var raw_ep: Variant = w["world_epoch"]
+		if not (raw_ep is int or raw_ep is float):
+			return {"ok": false, "reason": "invalid_world_epoch"}
+		var ep_f: float = float(raw_ep)
+		if is_nan(ep_f) or is_inf(ep_f) or floor(ep_f) != ep_f or int(ep_f) < 1:
+			return {"ok": false, "reason": "invalid_world_epoch"}
+
+	if w.has("clock"):
+		var clk_check: Dictionary = WorldClock.validate_state(w["clock"])
+		if not bool(clk_check.get("ok", false)):
+			return {"ok": false, "reason": String(clk_check.get("reason", "invalid_clock"))}
+
+	for opt_dict_key in ["economy", "garden", "encyclopedia", "household"]:
+		if w.has(opt_dict_key) and not (w[opt_dict_key] is Dictionary):
+			return {"ok": false, "reason": "invalid_" + opt_dict_key}
+
+	if w.has("settings"):
+		var st_v: Variant = w["settings"]
+		if not (st_v is Dictionary):
+			return {"ok": false, "reason": "invalid_settings"}
+		var st_d: Dictionary = st_v
+		if st_d.has("hemisphere"):
+			if typeof(st_d["hemisphere"]) != TYPE_STRING or not (String(st_d["hemisphere"]) in ["north", "south"]):
+				return {"ok": false, "reason": "invalid_settings"}
+
+	if w.has("world_seed"):
+		var raw_seed: Variant = w["world_seed"]
+		if not (raw_seed is int or raw_seed is float):
+			return {"ok": false, "reason": "invalid_world_seed"}
+		var seed_f: float = float(raw_seed)
+		if is_nan(seed_f) or is_inf(seed_f) or floor(seed_f) != seed_f:
+			return {"ok": false, "reason": "invalid_world_seed"}
+
+	if w.has("island_name"):
+		if typeof(w["island_name"]) != TYPE_STRING or String(w["island_name"]).length() > 64:
+			return {"ok": false, "reason": "invalid_island_name"}
 
 	if not _is_pure_json(w, 0):
 		return {"ok": false, "reason": "invalid_world"}

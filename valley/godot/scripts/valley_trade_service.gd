@@ -7,7 +7,10 @@ extends RefCounted
 ## - 居民摊位按上架实物库存成交：1 件实物仅成交 1 次，转移原件 item_id 与流转经历，绝不附赠/复制设计图。
 
 const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
+const ItemPolicy = preload("res://scripts/valley_item_policy.gd")
 const ShopCatalog = preload("res://scripts/valley_shop_catalog.gd")
+
+var _default_policy = ItemPolicy.new()
 
 
 static func _norm(s: String) -> String:
@@ -131,7 +134,7 @@ func buy_from_shop(
 		return {"ok": false, "reason": String(create_res.get("reason", "create_failed"))}
 
 	var created_item: Dictionary = create_res["item"]
-	var unlock_res: Dictionary = shop_catalog.unlock_reorder(clean_def, created_item)
+	var unlock_res: Dictionary = shop_catalog.unlock_reorder(clean_def, created_item, clean_buyer)
 	return {
 		"ok": true,
 		"item": created_item,
@@ -157,7 +160,7 @@ func reorder_item(
 	if clean_buyer.is_empty():
 		return {"ok": false, "reason": "invalid_buyer"}
 	var clean_def := def_id.strip_edges()
-	if not shop_catalog.is_reorder_unlocked(clean_def):
+	if not shop_catalog.is_reorder_unlocked(clean_def, clean_buyer):
 		return {"ok": false, "reason": "not_unlocked_for_reorder"}
 	var def: Dictionary = shop_catalog.get_definition(clean_def)
 	if not ShopCatalog.is_reorder_eligible_item(def):
@@ -240,7 +243,8 @@ func sell_item(
 	seller_id: String,
 	item_id: String,
 	confirm_protected: bool = false,
-	shop_catalog = null
+	shop_catalog = null,
+	policy = null
 ) -> Dictionary:
 	if economy == null or item_ledger == null:
 		return {"ok": false, "reason": "service_not_ready"}
@@ -252,7 +256,8 @@ func sell_item(
 
 	var it: Dictionary = item_ledger.items[item_id]
 	var loc: Dictionary = it.get("location", {})
-	if String(loc.get("kind", "")) == "listed":
+	var lkind := String(loc.get("kind", ""))
+	if lkind == "listed":
 		return {"ok": false, "reason": "item_listed"}
 	var loan_d: Dictionary = it.get("loan", {}) if it.get("loan", null) is Dictionary else {}
 	if not loan_d.is_empty() and not String(loan_d.get("borrower_id", "")).strip_edges().is_empty():
@@ -262,30 +267,46 @@ func sell_item(
 
 	var owner_id := String(it.get("owner_id", "")).strip_edges()
 	var seller_l := _norm(clean_seller)
-	if not owner_id.is_empty() and _norm(owner_id) != seller_l:
-		return {"ok": false, "reason": "not_owner"}
+	# Strictly forbid selling unowned/public items (owner_id == "")
 	if owner_id.is_empty():
-		var root_h := _norm(item_ledger.get_root_holder_id(item_id))
-		if not root_h.is_empty() and root_h != seller_l:
-			return {"ok": false, "reason": "not_possessed"}
+		return {"ok": false, "reason": "unowned_item"}
+	if _norm(owner_id) != seller_l:
+		return {"ok": false, "reason": "not_owner"}
+
+	# Verify policy authorization for "sell"
+	var pol = policy if policy != null else _default_policy
+	var perm: Dictionary = pol.can_use(item_ledger, clean_seller, item_id, "sell", true)
+	if not bool(perm.get("allowed", false)):
+		return {"ok": false, "reason": String(perm.get("reason", "not_allowed"))}
+
+	# Verify seller actually possesses the item (hand / backpack / storage / owned container)
+	if not (lkind in ["held", "backpack", "storage", "container"]):
+		return {"ok": false, "reason": "not_possessed"}
+	var root_h := _norm(item_ledger.get_root_holder_id(item_id))
+	if root_h != seller_l:
+		return {"ok": false, "reason": "not_possessed"}
 
 	var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
 	if bool(st.get("protected", false)) and not confirm_protected:
 		return {"ok": false, "reason": "item_protected", "item_id": item_id}
 
 	var price := compute_sell_price(it, shop_catalog)
-	var payout_owner := owner_id if not owner_id.is_empty() else clean_seller
-	var credit_res: Dictionary = economy.credit(payout_owner, price, "sell_item:" + item_id)
+	var consume_res: Dictionary = item_ledger.consume_item(item_id, clean_seller)
+	if not bool(consume_res.get("ok", false)):
+		return {"ok": false, "reason": String(consume_res.get("reason", "consume_failed"))}
+
+	var credit_res: Dictionary = economy.credit(owner_id, price, "sell_item:" + item_id)
 	if not bool(credit_res.get("ok", false)):
+		# Restore consumed item if credit failed
+		item_ledger.items[item_id] = it
 		return {"ok": false, "reason": String(credit_res.get("reason", "credit_failed"))}
 
-	item_ledger.items.erase(item_id)
 	return {
 		"ok": true,
 		"item_id": item_id,
-		"owner_id": payout_owner,
+		"owner_id": owner_id,
 		"price": price,
-		"balance": economy.get_balance(payout_owner),
+		"balance": economy.get_balance(owner_id),
 		"reason": "",
 	}
 
@@ -320,13 +341,16 @@ func list_on_stall(
 
 	var owner_id := String(it.get("owner_id", "")).strip_edges()
 	var seller_l := _norm(clean_seller)
-	if not owner_id.is_empty() and _norm(owner_id) != seller_l:
-		return {"ok": false, "reason": "not_owner"}
 	if owner_id.is_empty():
-		var root_h := _norm(item_ledger.get_root_holder_id(item_id))
-		if root_h != seller_l:
-			return {"ok": false, "reason": "not_possessed"}
-		it["owner_id"] = clean_seller
+		return {"ok": false, "reason": "unowned_item"}
+	if _norm(owner_id) != seller_l:
+		return {"ok": false, "reason": "not_owner"}
+	var perm_list: Dictionary = _default_policy.can_use(item_ledger, clean_seller, item_id, "sell", true)
+	if not bool(perm_list.get("allowed", false)):
+		return {"ok": false, "reason": String(perm_list.get("reason", "not_allowed"))}
+	var root_h := _norm(item_ledger.get_root_holder_id(item_id))
+	if root_h != seller_l:
+		return {"ok": false, "reason": "not_possessed"}
 
 	var now_unix := int(Time.get_unix_time_from_system())
 	it["location"] = {

@@ -84,6 +84,12 @@ static func _is_household_member(it: Dictionary, actor_l: String, context: Dicti
 			if _norm(String(m)) == actor_l:
 				return true
 		return false
+	var top_hm: Variant = it.get("household_members", null)
+	if top_hm is Array:
+		for m1 in (top_hm as Array):
+			if _norm(String(m1)) == actor_l:
+				return true
+		return false
 	var st_v: Variant = it.get("state", null)
 	if st_v is Dictionary and (st_v as Dictionary).has("household_members"):
 		var hm: Variant = (st_v as Dictionary)["household_members"]
@@ -92,9 +98,7 @@ static func _is_household_member(it: Dictionary, actor_l: String, context: Dicti
 				if _norm(String(m2)) == actor_l:
 					return true
 			return false
-	if bool(context.get("is_visitor", false)):
-		return false
-	return true
+	return false
 
 
 static func _deny_or_request(owner_online: bool, reason_online: String = "owner_consent_required") -> Dictionary:
@@ -154,7 +158,7 @@ func can_use(
 	var borrower_l := _norm(String(loan_d.get("borrower_id", "")))
 	var is_loaned := not borrower_l.is_empty() and not _norm(String(loan_d.get("lender_id", ""))).is_empty()
 
-	var is_owner := (not owner_l.is_empty() and owner_l == actor_l) or (owner_l.is_empty() and scope != "public")
+	var is_owner := (not owner_l.is_empty()) and (owner_l == actor_l)
 	var is_borrower := is_loaned and borrower_l == actor_l
 	var is_private_content := _is_private_content(it)
 	var is_hospitality := _is_hospitality_item(it)
@@ -202,6 +206,17 @@ func can_use(
 		if v in ["sell", "give", "destroy"]:
 			return {"ok": false, "allowed": false, "needs_consent": false, "can_request": false, "wake_owner": false, "reason": "borrower_cannot_transfer"}
 		return _deny_or_request(owner_online, "owner_consent_required")
+
+	# Unowned items (owner_id == "") have no ownership; strictly block sell/destroy/give.
+	if owner_l.is_empty() and (v in ["sell", "destroy", "give"]):
+		return {
+			"ok": false,
+			"allowed": false,
+			"needs_consent": false,
+			"can_request": false,
+			"wake_owner": false,
+			"reason": "public_item_not_transferable" if scope == "public" else "unowned_item",
+		}
 
 	# Public scope: open to island residents for daily use and public hospitality/consumables (never sell/destroy someone else's public facility).
 	if scope == "public":
@@ -264,22 +279,33 @@ static func _append_provenance(it: Dictionary, entry: Dictionary) -> void:
 	it["provenance"] = prov
 
 
-static func _deposit_to_holder(item_ledger, it: Dictionary, holder_id: String, prefer_held: bool = false) -> Dictionary:
+static func _deposit_to_holder(
+	item_ledger,
+	it: Dictionary,
+	holder_id: String,
+	prefer_held: bool = false,
+	require_backpack: bool = false
+) -> Dictionary:
 	var clean_h := holder_id.strip_edges()
+	var iid := String(it.get("item_id", ""))
+	if not iid.is_empty() and not item_ledger.get_surface_carried_items(iid).is_empty():
+		return {"ok": false, "reason": "surface_not_empty"}
 	if prefer_held and item_ledger.get_held_item_for(clean_h).is_empty():
 		it["location"] = {"kind": "held", "holder_id": clean_h}
 		return {"ok": true, "location_kind": "held"}
+	var sub_depth: int = item_ledger.get_subtree_depth(iid) if not iid.is_empty() else 0
+	if 1 + sub_depth > ItemLedger.MAX_CONTAINER_DEPTH:
+		return {"ok": false, "reason": "container_depth_exceeded"}
 	var slot_i: int = item_ledger.find_free_backpack_slot(clean_h)
 	if slot_i >= 0:
-		# Check container depth safety if moving a container with descendants into backpack
-		var iid := String(it.get("item_id", ""))
-		if 1 + item_ledger.get_subtree_depth(iid) <= ItemLedger.MAX_CONTAINER_DEPTH:
-			it["location"] = {
-				"kind": "backpack",
-				"holder_id": clean_h,
-				"slot_idx": slot_i,
-			}
-			return {"ok": true, "location_kind": "backpack", "slot_idx": slot_i}
+		it["location"] = {
+			"kind": "backpack",
+			"holder_id": clean_h,
+			"slot_idx": slot_i,
+		}
+		return {"ok": true, "location_kind": "backpack", "slot_idx": slot_i}
+	if require_backpack:
+		return {"ok": false, "reason": "recipient_backpack_full"}
 	it["location"] = {
 		"kind": "storage",
 		"owner_id": clean_h,
@@ -322,15 +348,19 @@ func offer_item(
 			return {"ok": false, "reason": "cannot_give_loaned_item"}
 		if not owner_l.is_empty() and owner_l != from_l:
 			return {"ok": false, "reason": "not_owner"}
-		if owner_l.is_empty() and root_holder_l != from_l:
+		if root_holder_l != from_l:
 			return {"ok": false, "reason": "not_possessed"}
+		if not item_ledger.get_surface_carried_items(item_id).is_empty():
+			return {"ok": false, "reason": "surface_not_empty"}
 	elif clean_mode == "borrow":
 		if is_loaned:
 			return {"ok": false, "reason": "already_loaned"}
 		if not owner_l.is_empty() and owner_l != from_l:
 			return {"ok": false, "reason": "not_owner"}
-		if owner_l.is_empty() and root_holder_l != from_l:
+		if root_holder_l != from_l:
 			return {"ok": false, "reason": "not_possessed"}
+		if not item_ledger.get_surface_carried_items(item_id).is_empty():
+			return {"ok": false, "reason": "surface_not_empty"}
 	elif clean_mode == "show":
 		var can_show := (owner_l == from_l) or (root_holder_l == from_l) or (is_loaned and _norm(String(loan_d.get("borrower_id", ""))) == from_l)
 		if not can_show:
@@ -380,15 +410,23 @@ func resolve_offer(
 	if recipient.is_empty():
 		return {"ok": false, "reason": "invalid_recipient"}
 
-	var offer_id := String(offer.get("offer_id", ""))
+	var offer_id := String(offer.get("offer_id", "")).strip_edges()
+	if _norm(String(offer.get("status", "pending"))) != "pending":
+		return {"ok": false, "reason": "offer_not_pending"}
 	if not offer_id.is_empty():
-		pending_offers.erase(offer_id)
+		if not pending_offers.has(offer_id):
+			return {"ok": false, "reason": "offer_not_pending"}
+		var stored_offer: Dictionary = pending_offers[offer_id]
+		if _norm(String(stored_offer.get("status", "pending"))) != "pending":
+			return {"ok": false, "reason": "offer_not_pending"}
 
 	var it: Dictionary = item_ledger.items[item_id]
 	var resolved_offer := offer.duplicate(true)
 
 	# "show": recipient views the item, altering NEITHER holder NOR ownership.
 	if mode == "show":
+		if not offer_id.is_empty():
+			pending_offers.erase(offer_id)
 		resolved_offer["status"] = "viewed" if accept else "dismissed"
 		return {
 			"ok": true,
@@ -400,6 +438,8 @@ func resolve_offer(
 		}
 
 	if not accept:
+		if not offer_id.is_empty():
+			pending_offers.erase(offer_id)
 		resolved_offer["status"] = "declined"
 		return {
 			"ok": true,
@@ -414,20 +454,30 @@ func resolve_offer(
 	var day_serial := int(options.get("day_serial", 0))
 	var recipient_online := bool(options.get("recipient_online", true))
 	var note := String(offer.get("note", ""))
+	var from_l := _norm(from_id)
+	var cur_loc: Dictionary = it.get("location", {})
+	if String(cur_loc.get("kind", "")) == "listed":
+		return {"ok": false, "reason": "item_listed"}
+	var cur_root_h := _norm(item_ledger.get_root_holder_id(item_id))
+	if cur_root_h.is_empty() or cur_root_h != from_l:
+		return {"ok": false, "reason": "giver_not_possessing"}
+	var require_bag := not bool(options.get("allow_storage_fallback", false))
 
 	if mode == "give":
 		var loan_d: Dictionary = it.get("loan", {}) if it.get("loan", null) is Dictionary else {}
 		if not loan_d.is_empty() and not String(loan_d.get("borrower_id", "")).strip_edges().is_empty():
 			return {"ok": false, "reason": "cannot_give_loaned_item"}
 		var owner_l := _norm(String(it.get("owner_id", "")))
-		if not owner_l.is_empty() and owner_l != _norm(from_id):
+		if not owner_l.is_empty() and owner_l != from_l:
 			return {"ok": false, "reason": "owner_changed"}
 		if not recipient_online and not _is_ordinary_gift(it):
 			return {"ok": false, "reason": "recipient_offline_special_gift"}
 
-		var dep := _deposit_to_holder(item_ledger, it, recipient, bool(options.get("prefer_held", false)))
+		var dep := _deposit_to_holder(item_ledger, it, recipient, bool(options.get("prefer_held", false)), require_bag)
 		if not bool(dep.get("ok", false)):
 			return dep
+		if not offer_id.is_empty():
+			pending_offers.erase(offer_id)
 		it["owner_id"] = recipient
 		it["owner_scope"] = "private"
 		it.erase("loan")
@@ -470,12 +520,14 @@ func resolve_offer(
 		if lender_id.is_empty():
 			lender_id = from_id
 			it["owner_id"] = lender_id
-		elif _norm(lender_id) != _norm(from_id):
+		elif _norm(lender_id) != from_l:
 			return {"ok": false, "reason": "owner_changed"}
 
-		var dep_b := _deposit_to_holder(item_ledger, it, recipient, bool(options.get("prefer_held", false)))
+		var dep_b := _deposit_to_holder(item_ledger, it, recipient, bool(options.get("prefer_held", false)), require_bag)
 		if not bool(dep_b.get("ok", false)):
 			return dep_b
+		if not offer_id.is_empty():
+			pending_offers.erase(offer_id)
 		# Keep owner_id unchanged; record active loan metadata.
 		it["loan"] = {
 			"lender_id": lender_id,

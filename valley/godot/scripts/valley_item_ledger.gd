@@ -36,6 +36,10 @@ func export_items() -> Dictionary:
 	return items.duplicate(true)
 
 
+func serialize_items() -> Dictionary:
+	return export_items()
+
+
 func import_items(raw_items: Dictionary, is_bootstrapped: bool = true) -> void:
 	items = raw_items.duplicate(true)
 	bootstrapped_formal = is_bootstrapped
@@ -218,7 +222,10 @@ static func validate_items_dict(raw_items: Variant) -> Dictionary:
 			return {"ok": false, "reason": "invalid_reorderable"}
 		if it.has("revision"):
 			var rev_v: Variant = it["revision"]
-			if not (rev_v is int or rev_v is float) or not is_finite(float(rev_v)) or int(rev_v) < 0:
+			if not (rev_v is int or rev_v is float):
+				return {"ok": false, "reason": "invalid_revision"}
+			var rev_f := float(rev_v)
+			if not is_finite(rev_f) or floorf(rev_f) != rev_f or int(rev_f) < 0:
 				return {"ok": false, "reason": "invalid_revision"}
 
 		var loc_v: Variant = it.get("location", null)
@@ -321,7 +328,10 @@ static func validate_items_dict(raw_items: Variant) -> Dictionary:
 				var price_v: Variant = loc.get("price", 0)
 				if stall_u.is_empty() or seller.is_empty():
 					return {"ok": false, "reason": "invalid_listed_location"}
-				if not (price_v is int or price_v is float) or not is_finite(float(price_v)) or int(price_v) <= 0:
+				if not (price_v is int or price_v is float):
+					return {"ok": false, "reason": "invalid_listed_price"}
+				var price_f := float(price_v)
+				if not is_finite(price_f) or floorf(price_f) != price_f or int(price_f) <= 0:
 					return {"ok": false, "reason": "invalid_listed_price"}
 
 		var st_v: Variant = it.get("state", {})
@@ -663,6 +673,89 @@ func create_item(spec: Dictionary) -> Dictionary:
 	return {"ok": true, "item": rec.duplicate(true), "item_id": item_id}
 
 
+func consume_item(item_id: String, actor_id: String = "") -> Dictionary:
+	if not items.has(item_id):
+		return {"ok": false, "reason": "item_not_found"}
+	var it: Dictionary = items[item_id]
+	var loc: Dictionary = it.get("location", {})
+	var lkind := String(loc.get("kind", ""))
+	if lkind == "listed":
+		return {"ok": false, "reason": "item_listed"}
+	var loan_d: Dictionary = it.get("loan", {}) if it.get("loan", null) is Dictionary else {}
+	if not loan_d.is_empty() and not String(loan_d.get("borrower_id", "")).strip_edges().is_empty():
+		return {"ok": false, "reason": "item_loaned"}
+	if not get_container_children(item_id).is_empty():
+		return {"ok": false, "reason": "container_not_empty"}
+	if not get_surface_carried_items(item_id).is_empty():
+		return {"ok": false, "reason": "surface_not_empty"}
+
+	var actor_l := actor_id.strip_edges().to_lower()
+	if not actor_l.is_empty():
+		var root_h := get_root_holder_id(item_id).strip_edges().to_lower()
+		if not root_h.is_empty() and root_h != actor_l:
+			return {"ok": false, "reason": "not_possessed"}
+		var owner_l := String(it.get("owner_id", "")).strip_edges().to_lower()
+		var scope := String(it.get("owner_scope", "private")).strip_edges().to_lower()
+		var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+		var is_hosp := bool(st.get("hospitality", false)) or bool(st.get("shared_for_guests", false)) or bool(it.get("hospitality", false))
+		var consented := false
+		var ca_v: Variant = st.get("consented_actors", null)
+		if ca_v is Array:
+			for ca in (ca_v as Array):
+				if String(ca).strip_edges().to_lower() == actor_l:
+					consented = true
+					break
+		if scope == "private" and not owner_l.is_empty() and owner_l != actor_l and not is_hosp and not consented:
+			return {"ok": false, "reason": "not_owner"}
+
+	var removed := it.duplicate(true)
+	items.erase(item_id)
+	return {"ok": true, "item_id": item_id, "item": removed, "reason": ""}
+
+
+func update_item_state(item_id: String, patch: Dictionary, actor_id: String = "") -> Dictionary:
+	if not items.has(item_id):
+		return {"ok": false, "reason": "item_not_found"}
+	var it: Dictionary = items[item_id]
+	var loc: Dictionary = it.get("location", {})
+	var lkind := String(loc.get("kind", ""))
+	var actor_l := actor_id.strip_edges().to_lower()
+	if not actor_l.is_empty():
+		if lkind == "listed":
+			var seller_l := String(loc.get("seller_id", "")).strip_edges().to_lower()
+			if seller_l != actor_l:
+				return {"ok": false, "reason": "item_listed"}
+		var root_h := get_root_holder_id(item_id).strip_edges().to_lower()
+		if not root_h.is_empty() and root_h != actor_l:
+			return {"ok": false, "reason": "not_possessed"}
+		var owner_l := String(it.get("owner_id", "")).strip_edges().to_lower()
+		var scope := String(it.get("owner_scope", "private")).strip_edges().to_lower()
+		var loan_d: Dictionary = it.get("loan", {}) if it.get("loan", null) is Dictionary else {}
+		var borrower_l := String(loan_d.get("borrower_id", "")).strip_edges().to_lower()
+		var cur_st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+		var consented := false
+		var ca_v: Variant = cur_st.get("consented_actors", null)
+		if ca_v is Array:
+			for ca in (ca_v as Array):
+				if String(ca).strip_edges().to_lower() == actor_l:
+					consented = true
+					break
+		if scope == "private" and not owner_l.is_empty() and owner_l != actor_l and borrower_l != actor_l and not consented:
+			return {"ok": false, "reason": "not_owner"}
+
+	var next_st: Dictionary = (it.get("state", {}) as Dictionary).duplicate(true) if it.get("state", null) is Dictionary else {}
+	for pk in patch.keys():
+		next_st[String(pk)] = patch[pk]
+	var trial := items.duplicate(true)
+	(trial[item_id] as Dictionary)["state"] = next_st
+	var chk := validate_items_dict(trial)
+	if not bool(chk.get("ok", false)):
+		return {"ok": false, "reason": String(chk.get("reason", "invalid_item_state"))}
+	it["state"] = next_st
+	_bump_revision(it)
+	return {"ok": true, "item": it.duplicate(true), "reason": ""}
+
+
 func get_container_depth(item_id: String) -> int:
 	if not items.has(item_id):
 		return -1
@@ -799,6 +892,54 @@ func can_carry_or_stow_carrier(carrier_id: String, actor_id: String) -> Dictiona
 	return {"ok": true, "reason": "", "blocking_item_id": ""}
 
 
+func _get_root_location_kind(item_id: String) -> String:
+	var visited: Dictionary = {}
+	var cur := item_id
+	while items.has(cur) and not visited.has(cur):
+		visited[cur] = true
+		var loc: Dictionary = (items[cur] as Dictionary).get("location", {})
+		var lkind := String(loc.get("kind", ""))
+		if lkind == "container":
+			cur = String(loc.get("container_id", ""))
+			continue
+		return lkind
+	return ""
+
+
+func _is_item_accessible_to_actor_for_container(item_id: String, actor_l: String, is_target_container: bool) -> Dictionary:
+	var it: Dictionary = items[item_id]
+	var root_kind := _get_root_location_kind(item_id)
+	if root_kind == "listed":
+		return {"ok": false, "reason": "container_listed" if is_target_container else "item_listed"}
+	if actor_l.is_empty():
+		return {"ok": true, "reason": ""}
+	var root_h := get_root_holder_id(item_id).strip_edges().to_lower()
+	if not root_h.is_empty():
+		if root_h != actor_l:
+			return {"ok": false, "reason": "container_not_possessed_by_actor" if is_target_container else "not_possessed_by_actor"}
+		return {"ok": true, "reason": ""}
+	# Item or container sits in world (world_surface / placed / world_ground)
+	var owner_l := String(it.get("owner_id", "")).strip_edges().to_lower()
+	var scope := String(it.get("owner_scope", "private")).strip_edges().to_lower()
+	var loan_d: Dictionary = it.get("loan", {}) if it.get("loan", null) is Dictionary else {}
+	var borrower_l := String(loan_d.get("borrower_id", "")).strip_edges().to_lower()
+	if borrower_l == actor_l:
+		return {"ok": true, "reason": ""}
+	if not owner_l.is_empty() and owner_l == actor_l:
+		if not borrower_l.is_empty() and borrower_l != actor_l:
+			return {"ok": false, "reason": "item_loaned"}
+		return {"ok": true, "reason": ""}
+	if scope == "public":
+		return {"ok": true, "reason": ""}
+	var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+	var ca_v: Variant = st.get("consented_actors", null)
+	if ca_v is Array:
+		for ca in (ca_v as Array):
+			if String(ca).strip_edges().to_lower() == actor_l:
+				return {"ok": true, "reason": ""}
+	return {"ok": false, "reason": "container_not_accessible" if is_target_container else "not_owner"}
+
+
 func put_in_container(item_id: String, container_id: String, actor_id: String = "", slot_idx: int = -1) -> Dictionary:
 	if not items.has(item_id) or not items.has(container_id):
 		return {"ok": false, "reason": "item_not_found"}
@@ -807,12 +948,27 @@ func put_in_container(item_id: String, container_id: String, actor_id: String = 
 	var parent_it: Dictionary = items[container_id]
 	if not _is_container_item(parent_it):
 		return {"ok": false, "reason": "not_a_container"}
+	# Never allow listed items/containers to be manipulated via container ops
+	if _get_root_location_kind(item_id) == "listed":
+		return {"ok": false, "reason": "item_listed"}
+	if _get_root_location_kind(container_id) == "listed":
+		return {"ok": false, "reason": "container_listed"}
+	# Prevent dangling world_surface children on trays or surface-host items
+	if not get_surface_carried_items(item_id).is_empty():
+		return {"ok": false, "reason": "surface_not_empty"}
 	# Check cycle: container_id must not be a descendant of item_id
 	for desc in get_all_descendants(item_id):
 		if String(desc.get("item_id", "")) == container_id:
 			return {"ok": false, "reason": "container_cycle"}
-	# Check carrier rules if item_id itself carries items
-	if not actor_id.strip_edges().is_empty():
+	# Actor possession/ownership isolation & carrier rules
+	var actor_l := actor_id.strip_edges().to_lower()
+	if not actor_l.is_empty():
+		var item_acc := _is_item_accessible_to_actor_for_container(item_id, actor_l, false)
+		if not bool(item_acc.get("ok", false)):
+			return item_acc
+		var cont_acc := _is_item_accessible_to_actor_for_container(container_id, actor_l, true)
+		if not bool(cont_acc.get("ok", false)):
+			return cont_acc
 		var carry_chk := can_carry_or_stow_carrier(item_id, actor_id)
 		if not bool(carry_chk.get("ok", false)):
 			return carry_chk
@@ -862,13 +1018,44 @@ func put_in_container(item_id: String, container_id: String, actor_id: String = 
 	return {"ok": true, "item": it.duplicate(true), "container_id": container_id, "slot_idx": dst_slot}
 
 
-func take_from_container(item_id: String, dest_location: Dictionary) -> Dictionary:
+func take_from_container(item_id: String, dest_location: Dictionary, actor_id: String = "") -> Dictionary:
 	if not items.has(item_id):
 		return {"ok": false, "reason": "item_not_found"}
 	var it: Dictionary = items[item_id]
 	var loc: Dictionary = it.get("location", {})
 	if String(loc.get("kind", "")) != "container":
 		return {"ok": false, "reason": "item_not_in_container"}
+	if _get_root_location_kind(item_id) == "listed":
+		return {"ok": false, "reason": "container_listed"}
+	var dst_kind := String(dest_location.get("kind", "")).strip_edges().to_lower()
+	if dst_kind == "listed":
+		return {"ok": false, "reason": "cannot_move_to_listed"}
+	var actor_l := actor_id.strip_edges().to_lower()
+	if not actor_l.is_empty():
+		var parent_cid := String(loc.get("container_id", "")).strip_edges()
+		var cont_acc := _is_item_accessible_to_actor_for_container(parent_cid, actor_l, true)
+		if not bool(cont_acc.get("ok", false)):
+			return cont_acc
+		var item_acc := _is_item_accessible_to_actor_for_container(item_id, actor_l, false)
+		if not bool(item_acc.get("ok", false)):
+			return item_acc
+		if dst_kind == "held" or dst_kind == "backpack":
+			if String(dest_location.get("holder_id", "")).strip_edges().to_lower() != actor_l:
+				return {"ok": false, "reason": "dest_holder_mismatch"}
+		elif dst_kind == "storage":
+			if String(dest_location.get("owner_id", "")).strip_edges().to_lower() != actor_l:
+				return {"ok": false, "reason": "dest_owner_mismatch"}
+		elif dst_kind == "container":
+			var dst_cid := String(dest_location.get("container_id", "")).strip_edges()
+			if not items.has(dst_cid):
+				return {"ok": false, "reason": "missing_container"}
+			var dst_acc := _is_item_accessible_to_actor_for_container(dst_cid, actor_l, true)
+			if not bool(dst_acc.get("ok", false)):
+				return dst_acc
+	# Ensure moving into backpack/storage doesn't violate depth <= 3 for nested subtrees
+	if dst_kind == "backpack" or dst_kind == "storage":
+		if 1 + get_subtree_depth(item_id) > MAX_CONTAINER_DEPTH:
+			return {"ok": false, "reason": "container_depth_exceeded"}
 	var trial := items.duplicate(true)
 	(trial[item_id] as Dictionary)["location"] = dest_location.duplicate(true)
 	var chk := validate_items_dict(trial)
@@ -923,10 +1110,17 @@ func stow_tray_to_backpack(
 			return {"ok": false, "reason": "backpack_full"}
 
 	# Convert any surface-bound items sitting on the tray into container children of the tray
-	var next_cslot := existing_children.size()
+	var used_cslots: Dictionary = {}
+	for ech in existing_children:
+		var eloc: Dictionary = ech.get("location", {})
+		if eloc.has("slot_idx"):
+			used_cslots[int(eloc.get("slot_idx", 0))] = true
+	var next_cslot := 0
 	for sc in surf_children:
 		var sc_id := String(sc.get("item_id", ""))
 		if items.has(sc_id):
+			while used_cslots.has(next_cslot):
+				next_cslot += 1
 			var sc_it: Dictionary = items[sc_id]
 			if scene_loader != null:
 				var sc_rec: Dictionary = scene_loader.find_record_by_item_id(sc_id)
@@ -939,6 +1133,7 @@ func stow_tray_to_backpack(
 				"carrier_mode": "tray",
 			}
 			_bump_revision(sc_it)
+			used_cslots[next_cslot] = true
 			next_cslot += 1
 
 	if scene_loader != null:
@@ -984,9 +1179,21 @@ func place_item_in_world(
 	if not (lkind in ["storage", "backpack", "held"]):
 		return {"ok": false, "reason": "item_not_placeable_from_location"}
 	var want := owner_id.strip_edges().to_lower()
+	if want.is_empty():
+		return {"ok": false, "reason": "invalid_actor"}
+	var loan_d: Dictionary = it.get("loan", {}) if it.get("loan", null) is Dictionary else {}
+	if not loan_d.is_empty() and not String(loan_d.get("borrower_id", "")).strip_edges().is_empty():
+		return {"ok": false, "reason": "item_loaned"}
 	var item_owner := String(it.get("owner_id", "")).strip_edges().to_lower()
-	if not item_owner.is_empty() and item_owner != want:
+	if item_owner.is_empty():
+		return {"ok": false, "reason": "unowned_item"}
+	if item_owner != want:
 		return {"ok": false, "reason": "not_owner"}
+	var root_h := get_root_holder_id(item_id).strip_edges().to_lower()
+	if root_h != want:
+		return {"ok": false, "reason": "not_possessed"}
+	if not get_surface_carried_items(item_id).is_empty():
+		return {"ok": false, "reason": "surface_not_empty"}
 	var inst_uid := item_id
 	var clean_pos := [snappedf(float(pos[0]), 0.001), snappedf(float(pos[1]), 0.001), snappedf(float(pos[2]), 0.001)]
 	if scene_loader != null and scene_loader.current_scene_path == sc_path:
@@ -1029,9 +1236,23 @@ func store_placed_item(scene_loader: ValleySceneLoader, owner_id: String, item_i
 	if String(loc.get("kind", "")) != "placed":
 		return {"ok": false, "reason": "item_not_placed"}
 	var want := owner_id.strip_edges().to_lower()
+	if want.is_empty():
+		return {"ok": false, "reason": "invalid_actor"}
 	var item_owner := String(it.get("owner_id", "")).strip_edges().to_lower()
-	if not item_owner.is_empty() and item_owner != want:
+	if item_owner.is_empty():
+		return {"ok": false, "reason": "unowned_item"}
+	if item_owner != want:
 		return {"ok": false, "reason": "not_owner"}
+	# Reject storing furniture that still has items resting on its surface (prevents floating/orphaned props)
+	if not get_surface_carried_items(item_id).is_empty():
+		return {"ok": false, "reason": "surface_not_empty"}
+	if scene_loader != null and String(loc.get("scene_path", "")) == scene_loader.current_scene_path:
+		var p_uid := String(loc.get("inst_uid", item_id))
+		if not scene_loader.surface_children(p_uid).is_empty() or (p_uid != item_id and not scene_loader.surface_children(item_id).is_empty()):
+			return {"ok": false, "reason": "surface_not_empty"}
+	# Reject storing container whose subtree would exceed MAX_CONTAINER_DEPTH (storage counts as level 1)
+	if 1 + get_subtree_depth(item_id) > MAX_CONTAINER_DEPTH:
+		return {"ok": false, "reason": "container_depth_exceeded"}
 	var carry_chk := can_carry_or_stow_carrier(item_id, owner_id)
 	if not bool(carry_chk.get("ok", false)):
 		return carry_chk
@@ -1779,9 +2000,16 @@ func pickup_item(
 		var existing_ch := get_container_children(item_id)
 		if carried_surf.size() + existing_ch.size() > _item_container_capacity(it):
 			return {"ok": false, "reason": "tray_over_capacity"}
-		var next_cs := existing_ch.size()
+		var used_cs: Dictionary = {}
+		for ech in existing_ch:
+			var eloc: Dictionary = ech.get("location", {})
+			if eloc.has("slot_idx"):
+				used_cs[int(eloc.get("slot_idx", 0))] = true
+		var next_cs := 0
 		for sc in carried_surf:
 			var sc_id := String(sc.get("item_id", ""))
+			while used_cs.has(next_cs):
+				next_cs += 1
 			var sc_rec: Dictionary = scene_loader.find_record_by_item_id(sc_id)
 			if not sc_rec.is_empty() and is_instance_valid(sc_rec.get("node", null)):
 				scene_loader.remove_block_node(sc_rec["node"] as Node3D)
@@ -1792,6 +2020,7 @@ func pickup_item(
 					"slot_idx": next_cs,
 					"carrier_mode": "tray",
 				}
+				used_cs[next_cs] = true
 				next_cs += 1
 
 	if to_hand and not prev_held.is_empty() and String(prev_held["item_id"]) != item_id:
@@ -2015,7 +2244,7 @@ static func _is_scene_visible_location(lkind: String) -> bool:
 
 
 func reconcile_scene_dict(scene_dict: Dictionary, scene_path: String, catalog: ValleyCatalog = null) -> void:
-	if items.is_empty() or scene_path.is_empty() or scene_path.begins_with("guest://"):
+	if scene_path.is_empty() or scene_path.begins_with("guest://"):
 		return
 	var blocks: Array = scene_dict.get("blocks", []) if scene_dict.get("blocks", null) is Array else []
 	var seen_ids: Dictionary = {}
@@ -2025,8 +2254,12 @@ func reconcile_scene_dict(scene_dict: Dictionary, scene_path: String, catalog: V
 			continue
 		var bd: Dictionary = bv
 		var iid := String(bd.get("item_id", "")).strip_edges()
-		# Static building/architecture/environment blocks without tracked item_id stay untouched!
-		if iid.is_empty() or not items.has(iid):
+		# Static building/architecture/environment blocks without item_id stay untouched!
+		if iid.is_empty():
+			continue
+		# Remove stale item blocks when deleted/consumed or ledger is empty
+		if not items.has(iid):
+			blocks.remove_at(i)
 			continue
 		var it: Dictionary = items[iid]
 		var loc: Dictionary = it.get("location", {})
@@ -2076,41 +2309,48 @@ func reconcile_scene_dict(scene_dict: Dictionary, scene_path: String, catalog: V
 			})
 			seen_ids[iid] = true
 
-	# Pass 2: Ensure every item located on a surface in this scene has a block entry.
-	for iid in items.keys():
-		if seen_ids.has(iid):
-			continue
-		var it: Dictionary = items[iid]
-		var loc: Dictionary = it.get("location", {})
-		if String(loc.get("kind", "")) != "world_surface" or String(loc.get("scene_path", "")) != scene_path:
-			continue
-		var host_uid := String(loc.get("host_uid", ""))
-		var host_blk: Dictionary = {}
-		for bv2 in blocks:
-			if bv2 is Dictionary and String((bv2 as Dictionary).get("inst_uid", "")) == host_uid:
-				host_blk = bv2
-				break
-		if host_blk.is_empty():
-			continue
-		var pose := _compute_host_surface_pose_dict(host_blk, loc, catalog)
-		var w_pos: Vector3 = pose["pos"]
-		blocks.append({
-			"id": String(it.get("block_id", "prop_book_stack")),
-			"inst_uid": String(loc.get("inst_uid", iid)),
-			"item_id": iid,
-			"pos": [snappedf(w_pos.x, 0.001), snappedf(w_pos.y, 0.001), snappedf(w_pos.z, 0.001)],
-			"rot_y": float(pose["rot_y"]),
-			"variant": String(it.get("variant", "default")),
-			"mirror_x": bool(pose["mirror_x"]),
-			"surface_binding": {
-				"host_uid": host_uid,
-				"plane_id": String(loc.get("plane_id", "tier_0")),
-				"local_x": float(loc.get("local_x", 0.0)),
-				"local_z": float(loc.get("local_z", 0.0)),
-				"rot_y_rel": float(loc.get("rot_y_rel", 0.0)),
-				"mirror_rel": bool(loc.get("mirror_rel", false)),
-			},
-		})
+	# Pass 2 (multi-pass): Ensure nested surface items (e.g. desk -> tray -> book) resolve in topological order.
+	var progressed := true
+	var pass_count := 0
+	while progressed and pass_count < 6:
+		progressed = false
+		pass_count += 1
+		for iid in items.keys():
+			if seen_ids.has(iid):
+				continue
+			var it: Dictionary = items[iid]
+			var loc: Dictionary = it.get("location", {})
+			if String(loc.get("kind", "")) != "world_surface" or String(loc.get("scene_path", "")) != scene_path:
+				continue
+			var host_uid := String(loc.get("host_uid", ""))
+			var host_blk: Dictionary = {}
+			for bv2 in blocks:
+				if bv2 is Dictionary and String((bv2 as Dictionary).get("inst_uid", "")) == host_uid:
+					host_blk = bv2
+					break
+			if host_blk.is_empty():
+				continue
+			var pose := _compute_host_surface_pose_dict(host_blk, loc, catalog)
+			var w_pos: Vector3 = pose["pos"]
+			blocks.append({
+				"id": String(it.get("block_id", "prop_book_stack")),
+				"inst_uid": String(loc.get("inst_uid", iid)),
+				"item_id": iid,
+				"pos": [snappedf(w_pos.x, 0.001), snappedf(w_pos.y, 0.001), snappedf(w_pos.z, 0.001)],
+				"rot_y": float(pose["rot_y"]),
+				"variant": String(it.get("variant", "default")),
+				"mirror_x": bool(pose["mirror_x"]),
+				"surface_binding": {
+					"host_uid": host_uid,
+					"plane_id": String(loc.get("plane_id", "tier_0")),
+					"local_x": float(loc.get("local_x", 0.0)),
+					"local_z": float(loc.get("local_z", 0.0)),
+					"rot_y_rel": float(loc.get("rot_y_rel", 0.0)),
+					"mirror_rel": bool(loc.get("mirror_rel", false)),
+				},
+			})
+			seen_ids[iid] = true
+			progressed = true
 	scene_dict["blocks"] = blocks
 
 
@@ -2203,49 +2443,64 @@ func reconcile_live_surface_items(scene_loader: ValleySceneLoader) -> void:
 			}, false)
 			present_ids[iid] = true
 
-	# Pass 2: Spawn missing world_surface items.
-	for iid in items.keys():
-		if present_ids.has(iid):
-			continue
-		var it: Dictionary = items[iid]
-		var loc: Dictionary = it.get("location", {})
-		if String(loc.get("kind", "")) != "world_surface" or String(loc.get("scene_path", "")) != sc_path:
-			continue
-		var host_uid := String(loc.get("host_uid", ""))
-		var host_rec: Dictionary = scene_loader.find_record_by_uid(host_uid)
-		if host_rec.is_empty():
-			continue
-		var planes: Array[Dictionary] = scene_loader.get_record_local_surface_planes(host_rec)
-		var want_pid := String(loc.get("plane_id", "tier_0"))
-		var pl_d: Dictionary = {}
-		for pv in planes:
-			if String(pv.get("id", "")) == want_pid:
-				pl_d = pv
-				break
-		if pl_d.is_empty() and not planes.is_empty():
-			pl_d = planes[0]
-		if pl_d.is_empty():
-			continue
-		var link := {
-			"host_uid": host_uid,
-			"plane_id": String(pl_d.get("id", want_pid)),
-			"local_x": float(loc.get("local_x", 0.0)),
-			"local_z": float(loc.get("local_z", 0.0)),
-			"rot_y_rel": float(loc.get("rot_y_rel", 0.0)),
-			"mirror_rel": bool(loc.get("mirror_rel", false)),
-		}
-		var pose: Dictionary = ValleySceneLoader.surface_pose(host_rec, link, pl_d)
-		var w_pos: Vector3 = pose["pos"]
-		scene_loader.spawn_block_from_entry({
-			"id": String(it.get("block_id", "prop_book_stack")),
-			"inst_uid": String(loc.get("inst_uid", iid)),
-			"item_id": iid,
-			"pos": [snappedf(w_pos.x, 0.001), snappedf(w_pos.y, 0.001), snappedf(w_pos.z, 0.001)],
-			"rot_y": float(pose["rot_y"]),
-			"variant": String(it.get("variant", "default")),
-			"mirror_x": bool(pose["mirror_x"]),
-			"surface_binding": link,
-		}, false)
+	# Pass 2 (multi-pass): Spawn missing world_surface items including stacked surfaces (e.g. desk -> tray -> book).
+	var live_progressed := true
+	var live_pass := 0
+	while live_progressed and live_pass < 6:
+		live_progressed = false
+		live_pass += 1
+		for iid in items.keys():
+			if present_ids.has(iid):
+				continue
+			var it: Dictionary = items[iid]
+			var loc: Dictionary = it.get("location", {})
+			if String(loc.get("kind", "")) != "world_surface" or String(loc.get("scene_path", "")) != sc_path:
+				continue
+			var host_uid := String(loc.get("host_uid", ""))
+			var host_rec: Dictionary = scene_loader.find_record_by_uid(host_uid)
+			if host_rec.is_empty():
+				continue
+			var planes: Array[Dictionary] = scene_loader.get_record_local_surface_planes(host_rec)
+			var want_pid := String(loc.get("plane_id", "tier_0"))
+			var pl_d: Dictionary = {}
+			for pv in planes:
+				if String(pv.get("id", "")) == want_pid:
+					pl_d = pv
+					break
+			if pl_d.is_empty() and not planes.is_empty():
+				pl_d = planes[0]
+			if pl_d.is_empty():
+				continue
+			var link := {
+				"host_uid": host_uid,
+				"plane_id": String(pl_d.get("id", want_pid)),
+				"local_x": float(loc.get("local_x", 0.0)),
+				"local_z": float(loc.get("local_z", 0.0)),
+				"rot_y_rel": float(loc.get("rot_y_rel", 0.0)),
+				"mirror_rel": bool(loc.get("mirror_rel", false)),
+			}
+			var pose: Dictionary = ValleySceneLoader.surface_pose(host_rec, link, pl_d)
+			var w_pos: Vector3 = pose["pos"]
+			var spawned_surf: Node3D = scene_loader.spawn_block_from_entry({
+				"id": String(it.get("block_id", "prop_book_stack")),
+				"inst_uid": String(loc.get("inst_uid", iid)),
+				"item_id": iid,
+				"pos": [snappedf(w_pos.x, 0.001), snappedf(w_pos.y, 0.001), snappedf(w_pos.z, 0.001)],
+				"rot_y": float(pose["rot_y"]),
+				"variant": String(it.get("variant", "default")),
+				"mirror_x": bool(pose["mirror_x"]),
+				"surface_binding": link,
+			}, false)
+			if spawned_surf != null:
+				present_ids[iid] = true
+				live_progressed = true
+
+
+func reconcile_live_scene(scene_loader: ValleySceneLoader) -> void:
+	if scene_loader == null or scene_loader.current_scene_path.is_empty() or scene_loader.current_scene_path.begins_with("guest://"):
+		return
+	reconcile_live_surface_items(scene_loader)
+	reconcile_live_actors(scene_loader)
 
 
 func reconcile_live_actors(scene_loader: ValleySceneLoader) -> void:

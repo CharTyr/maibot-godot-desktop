@@ -12,6 +12,8 @@ const MAX_TRANSACTION_HISTORY: int = 200
 
 var wallets: Dictionary = {} # owner_id_lower -> int balance
 var last_allowance_day: int = 0
+var starter_player_balance: int = DEFAULT_PLAYER_BALANCE
+var starter_resident_balance: int = DEFAULT_RESIDENT_BALANCE
 var transactions: Array[Dictionary] = []
 
 
@@ -21,8 +23,8 @@ func _init() -> void:
 
 func reset() -> void:
 	wallets = {
-		"player": DEFAULT_PLAYER_BALANCE,
-		"clover": DEFAULT_RESIDENT_BALANCE,
+		"player": starter_player_balance,
+		"clover": starter_resident_balance,
 	}
 	last_allowance_day = 0
 	transactions.clear()
@@ -39,9 +41,42 @@ func ensure_wallet(owner_id: String, initial_balance: int = -1) -> int:
 	if not wallets.has(key):
 		var start_bal := initial_balance
 		if start_bal < 0:
-			start_bal = DEFAULT_PLAYER_BALANCE if key == "player" else DEFAULT_RESIDENT_BALANCE
+			start_bal = starter_player_balance if key == "player" else starter_resident_balance
 		wallets[key] = maxi(0, start_bal)
 	return int(wallets[key])
+
+
+func rename_resident(old_id: String, new_id: String) -> Dictionary:
+	var old_l := _norm_owner(old_id)
+	var new_l := _norm_owner(new_id)
+	if old_l.is_empty() or new_l.is_empty():
+		return {"ok": false, "reason": "invalid_owner"}
+	if old_l == "player" or new_l == "player":
+		return {"ok": false, "reason": "cannot_rename_player"}
+	if old_l == new_l:
+		return {"ok": true, "old_id": old_l, "new_id": new_l, "balance": get_balance(new_l), "reason": ""}
+	if not wallets.has(old_l):
+		return {"ok": false, "reason": "wallet_not_found"}
+	if wallets.has(new_l):
+		return {"ok": false, "reason": "target_wallet_exists"}
+	var bal := int(wallets[old_l])
+	wallets[new_l] = bal
+	wallets.erase(old_l)
+	for tx in transactions:
+		if String(tx.get("owner_id", "")) == old_l:
+			tx["owner_id"] = new_l
+		if String(tx.get("from_id", "")) == old_l:
+			tx["from_id"] = new_l
+		if String(tx.get("to_id", "")) == old_l:
+			tx["to_id"] = new_l
+	_record_tx({
+		"type": "rename",
+		"from_id": old_l,
+		"to_id": new_l,
+		"balance": bal,
+		"timestamp_unix": int(Time.get_unix_time_from_system()),
+	})
+	return {"ok": true, "old_id": old_l, "new_id": new_l, "balance": bal, "reason": ""}
 
 
 func has_wallet(owner_id: String) -> bool:
@@ -198,8 +233,7 @@ func grant_daily_allowance(day_serial: int, resident_ids: Array = [], offline_da
 	sorted_r.sort()
 	for rk_v in sorted_r:
 		var rk := String(rk_v)
-		if not wallets.has(rk):
-			wallets[rk] = DEFAULT_RESIDENT_BALANCE
+		ensure_wallet(rk)
 		var r_res := credit(rk, res_amt, "resident_stipend_d%d" % day_serial)
 		if bool(r_res.get("ok", false)):
 			payouts[rk] = res_amt
@@ -226,6 +260,7 @@ func export_state() -> Dictionary:
 		"currency": CURRENCY_NAME,
 		"wallets": out_wallets,
 		"last_allowance_day": last_allowance_day,
+		"last_allowance_day_serial": last_allowance_day,
 		"transactions": out_tx,
 	}
 
@@ -242,10 +277,12 @@ func import_state(raw: Dictionary) -> void:
 			if not key.is_empty():
 				wallets[key] = maxi(0, int((raw_w as Dictionary)[k]))
 		if not wallets.has("player"):
-			wallets["player"] = DEFAULT_PLAYER_BALANCE
+			wallets["player"] = starter_player_balance
 		if not wallets.has("clover"):
-			wallets["clover"] = DEFAULT_RESIDENT_BALANCE
-	last_allowance_day = maxi(0, int(raw.get("last_allowance_day", 0)))
+			wallets["clover"] = starter_resident_balance
+	var raw_day := int(raw.get("last_allowance_day", 0))
+	var raw_day_serial := int(raw.get("last_allowance_day_serial", 0))
+	last_allowance_day = maxi(0, maxi(raw_day, raw_day_serial))
 	transactions.clear()
 	var raw_tx: Variant = raw.get("transactions", null)
 	if raw_tx is Array:

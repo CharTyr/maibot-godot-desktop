@@ -45,7 +45,7 @@ var seasonal_ids_by_season: Dictionary = {
 	"winter": [],
 }
 var daily_rotation_count: int = DEFAULT_ROTATION_COUNT
-var unlocked_reorder_ids: Dictionary = {} # definition_id -> true
+var unlocked_reorder_by_buyer: Dictionary = {} # buyer_id_lower -> {definition_id: true}
 
 
 func _init(catalog_path: String = DEFAULT_CATALOG_PATH) -> void:
@@ -203,7 +203,17 @@ static func is_reorder_eligible_item(item_or_def: Dictionary) -> bool:
 	return true
 
 
-func unlock_reorder(definition_id: String, item_context: Dictionary = {}) -> Dictionary:
+static func _norm_buyer(buyer_id: String, item_context: Dictionary = {}) -> String:
+	var b := buyer_id.strip_edges().to_lower()
+	if not b.is_empty():
+		return b
+	var ctx_owner := String(item_context.get("owner_id", "")).strip_edges().to_lower()
+	if not ctx_owner.is_empty():
+		return ctx_owner
+	return "player"
+
+
+func unlock_reorder(definition_id: String, item_context: Dictionary = {}, buyer_id: String = "") -> Dictionary:
 	var def_id := definition_id.strip_edges()
 	if def_id.is_empty() or not definitions.has(def_id):
 		return {"ok": false, "unlocked": false, "reason": "not_in_shop_catalog"}
@@ -212,24 +222,38 @@ func unlock_reorder(definition_id: String, item_context: Dictionary = {}) -> Dic
 		return {"ok": false, "unlocked": false, "reason": "not_reorderable"}
 	if not item_context.is_empty() and not is_reorder_eligible_item(item_context):
 		return {"ok": false, "unlocked": false, "reason": "not_reorderable"}
-	var newly_unlocked := not unlocked_reorder_ids.has(def_id)
-	unlocked_reorder_ids[def_id] = true
+	var bkey := _norm_buyer(buyer_id, item_context)
+	if not unlocked_reorder_by_buyer.has(bkey):
+		unlocked_reorder_by_buyer[bkey] = {}
+	var buyer_map: Dictionary = unlocked_reorder_by_buyer[bkey]
+	var newly_unlocked := not buyer_map.has(def_id)
+	buyer_map[def_id] = true
 	return {
 		"ok": true,
 		"unlocked": true,
 		"newly_unlocked": newly_unlocked,
+		"buyer_id": bkey,
 		"definition_id": def_id,
 		"reason": "",
 	}
 
 
-func is_reorder_unlocked(definition_id: String) -> bool:
+func is_reorder_unlocked(definition_id: String, buyer_id: String = "player") -> bool:
 	var key := definition_id.strip_edges()
-	return unlocked_reorder_ids.has(key) and definitions.has(key)
+	if not definitions.has(key):
+		return false
+	var bkey := _norm_buyer(buyer_id)
+	if not unlocked_reorder_by_buyer.has(bkey):
+		return false
+	return (unlocked_reorder_by_buyer[bkey] as Dictionary).has(key)
 
 
-func get_reorder_catalog() -> Array[Dictionary]:
-	var keys: Array = unlocked_reorder_ids.keys()
+func get_reorder_catalog(buyer_id: String = "player") -> Array[Dictionary]:
+	var bkey := _norm_buyer(buyer_id)
+	if not unlocked_reorder_by_buyer.has(bkey):
+		return []
+	var buyer_map: Dictionary = unlocked_reorder_by_buyer[bkey]
+	var keys: Array = buyer_map.keys()
 	keys.sort()
 	var out: Array[Dictionary] = []
 	for k in keys:
@@ -239,21 +263,65 @@ func get_reorder_catalog() -> Array[Dictionary]:
 	return out
 
 
+func rename_buyer(old_id: String, new_id: String) -> void:
+	var old_l := old_id.strip_edges().to_lower()
+	var new_l := new_id.strip_edges().to_lower()
+	if old_l.is_empty() or new_l.is_empty() or old_l == new_l:
+		return
+	if not unlocked_reorder_by_buyer.has(old_l):
+		return
+	var src: Dictionary = unlocked_reorder_by_buyer[old_l]
+	if not unlocked_reorder_by_buyer.has(new_l):
+		unlocked_reorder_by_buyer[new_l] = {}
+	var dst: Dictionary = unlocked_reorder_by_buyer[new_l]
+	for k in src.keys():
+		dst[String(k)] = true
+	unlocked_reorder_by_buyer.erase(old_l)
+
+
 func export_state() -> Dictionary:
-	var ids: Array = unlocked_reorder_ids.keys()
-	ids.sort()
+	var by_buyer: Dictionary = {}
+	var bkeys: Array = unlocked_reorder_by_buyer.keys()
+	bkeys.sort()
+	for bk in bkeys:
+		var b_str := String(bk)
+		var b_map: Dictionary = unlocked_reorder_by_buyer[b_str]
+		var ids: Array = b_map.keys()
+		ids.sort()
+		by_buyer[b_str] = ids
 	return {
-		"unlocked_reorder_ids": ids,
+		"unlocked_reorder_by_buyer": by_buyer,
 	}
 
 
 func import_state(raw: Dictionary) -> void:
-	unlocked_reorder_ids.clear()
+	unlocked_reorder_by_buyer.clear()
 	if raw.is_empty():
 		return
+	var raw_by_buyer: Variant = raw.get("unlocked_reorder_by_buyer", null)
+	if raw_by_buyer is Dictionary:
+		for bk in (raw_by_buyer as Dictionary).keys():
+			var b_str := String(bk).strip_edges().to_lower()
+			if b_str.is_empty():
+				continue
+			var list_v: Variant = (raw_by_buyer as Dictionary)[bk]
+			if not (list_v is Array):
+				continue
+			var dst_map: Dictionary = {}
+			for id_v in (list_v as Array):
+				var def_id := String(id_v).strip_edges()
+				if definitions.has(def_id) and bool((definitions[def_id] as Dictionary).get("reorderable", false)):
+					dst_map[def_id] = true
+			if not dst_map.is_empty():
+				unlocked_reorder_by_buyer[b_str] = dst_map
+		return
+	# Backward compatibility for v1 global unlocked_reorder_ids -> assign to "player"
 	var raw_ids: Variant = raw.get("unlocked_reorder_ids", [])
 	if raw_ids is Array:
-		for id_v in (raw_ids as Array):
-			var def_id := String(id_v).strip_edges()
-			if definitions.has(def_id) and bool((definitions[def_id] as Dictionary).get("reorderable", false)):
-				unlocked_reorder_ids[def_id] = true
+		var p_map: Dictionary = {}
+		for id_v2 in (raw_ids as Array):
+			var def_id2 := String(id_v2).strip_edges()
+			if definitions.has(def_id2) and bool((definitions[def_id2] as Dictionary).get("reorderable", false)):
+				p_map[def_id2] = true
+		if not p_map.is_empty():
+			unlocked_reorder_by_buyer["player"] = p_map

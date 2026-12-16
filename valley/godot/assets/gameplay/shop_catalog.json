@@ -32,10 +32,10 @@
       "reorderable": true,
       "deposit_target": "backpack",
       "is_container": true,
-      "container_capacity": 6,
+      "container_capacity": 8,
       "default_state": {
         "is_container": true,
-        "container_capacity": 6,
+        "container_capacity": 8,
         "container_role": "fish_creel"
       }
     },

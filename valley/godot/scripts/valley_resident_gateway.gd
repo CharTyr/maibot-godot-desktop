@@ -278,8 +278,17 @@ func import_state(data: Dictionary) -> void:
 		_offline_state = (data["offline_state"] as Dictionary).duplicate(true)
 	if data.get("events", null) is Dictionary:
 		resident_events.import_state(data["events"] as Dictionary)
-	# Runtime TCP leases are never carried over from a prior process.
-	_leases.clear()
+	# Preserve live TCP leases whose credential and generation remain valid across in-process
+	# transaction rollbacks; prune any lease whose resident credential was removed or rotated.
+	var stale_lease_cids: Array[String] = []
+	for lk in _leases.keys():
+		var lcid := _norm_cid(String(lk))
+		var lease_d: Dictionary = _leases[lk] if _leases[lk] is Dictionary else {}
+		var lease_gen := int(lease_d.get("credential_gen", -1))
+		if not _cid_to_token_hash.has(lcid) or int(_credential_gen.get(lcid, -2)) != lease_gen:
+			stale_lease_cids.append(lcid)
+	for scid in stale_lease_cids:
+		_leases.erase(scid)
 
 
 func _exit_tree() -> void:

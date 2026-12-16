@@ -122,20 +122,27 @@ func _boot() -> void:
 	game.autonomy_director.advance_activities(2.0)
 	await _frames(2)
 
-	# Attach independent Resident Gateway
-	gateway = ResidentGateway.new()
-	gateway.name = "ValleyResidentGateway"
-	game.add_child(gateway)
-	gateway.setup(game, game.scene_loader, game.autonomy_director, resident_port, true)
+	# Reuse Stage 2 runtime's mounted ResidentGateway to avoid duplicate port binding
+	if game.get("gameplay_runtime") != null and game.gameplay_runtime.get("gateway") != null:
+		gateway = game.gameplay_runtime.gateway
+		if not gateway.is_listening or gateway.active_port <= 0:
+			gateway.start_listening(resident_port)
+	else:
+		gateway = ResidentGateway.new()
+		gateway.name = "ValleyResidentGateway"
+		game.add_child(gateway)
+		gateway.setup(game, game.scene_loader, game.autonomy_director, resident_port, true)
 
 	var c_cred: Dictionary = gateway.issue_credential("clover")
 	var m_cred: Dictionary = gateway.issue_credential("marina")
 	token_clover = String(c_cred.get("token", ""))
 	token_marina = String(m_cred.get("token", ""))
 
-	# Open tiny loopback test-driver control socket so Python can trigger world-side events deterministically
+	# Open tiny loopback test-driver control socket using OS-assigned ephemeral port (0) to prevent port collision
 	ctrl_server = TCPServer.new()
-	ctrl_server.listen(ctrl_port, "127.0.0.1")
+	var ctrl_err := ctrl_server.listen(ctrl_port, "127.0.0.1")
+	if ctrl_err != OK:
+		ctrl_server.listen(0, "127.0.0.1")
 	var bound_ctrl := ctrl_server.get_local_port()
 
 	var ready_info := {
@@ -601,7 +608,6 @@ def run_suite() -> Tuple[int, int]:
             print(f"FAIL {label}")
 
     resident_port = _pick_free_port()
-    ctrl_port = _pick_free_port()
 
     with tempfile.TemporaryDirectory(prefix="mai_valley_resident_e2e_") as tmp_dir:
         tmp_path = Path(tmp_dir)
@@ -632,7 +638,7 @@ def run_suite() -> Tuple[int, int]:
                 str(harness_path),
                 "--",
                 f"--resident-port={resident_port}",
-                f"--ctrl-port={ctrl_port}",
+                "--ctrl-port=0",
                 "--world-slot=resident_proto_e2e",
             ],
             env=env,

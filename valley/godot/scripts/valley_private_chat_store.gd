@@ -6,12 +6,17 @@ extends RefCounted
 ## Isolation guarantees:
 ##   - Resident A can NEVER read or list Resident B's chat.
 ##   - Never writes into journal_ledger, public bubbles, or home_bundles.
+## Unread count direction:
+##   - `unread_for_player` (`unread_count`, viewer="player"): messages sent by resident/agent
+##     that the player has not read yet (for HUD avatar badge).
+##   - `unread_for_resident` (viewer="resident"): messages sent by player that the resident/agent
+##     has not read yet (for self.observe / offline_summary / chat.history).
 
 const MAX_MESSAGES_PER_RESIDENT: int = 300
-const SCHEMA_VERSION: int = 1
+const SCHEMA_VERSION: int = 2
 
 var _slot: String = ""
-# resident_key -> {"messages": Array[Dictionary], "unread_count": int, "next_seq": int}
+# resident_key -> {"messages": Array[Dictionary], "unread_for_player": int, "unread_for_resident": int, "next_seq": int}
 var _buckets: Dictionary = {}
 
 
@@ -45,6 +50,10 @@ func set_slot(slot: String) -> void:
 		_buckets.clear()
 
 
+func reset_cache() -> void:
+	_buckets.clear()
+
+
 func get_slot() -> String:
 	return _slot
 
@@ -63,7 +72,8 @@ func _ensure_bucket(rkey: String) -> Dictionary:
 		return _buckets[rkey]
 	var bucket := {
 		"messages": [],
-		"unread_count": 0,
+		"unread_for_player": 0,
+		"unread_for_resident": 0,
 		"next_seq": 1,
 	}
 	var path := get_storage_path(rkey)
@@ -74,6 +84,7 @@ func _ensure_bucket(rkey: String) -> Dictionary:
 			var pd: Dictionary = parsed
 			if String(pd.get("resident_key", rkey)) == rkey:
 				var raw_msgs: Variant = pd.get("messages", [])
+				var inferred_res_unread := 0
 				if raw_msgs is Array:
 					var loaded_msgs: Array = []
 					var max_seq := 0
@@ -81,12 +92,18 @@ func _ensure_bucket(rkey: String) -> Dictionary:
 						if mv is Dictionary:
 							var md: Dictionary = (mv as Dictionary).duplicate(true)
 							max_seq = maxi(max_seq, int(md.get("seq", 0)))
+							if String(md.get("sender", "")) == "player" and not bool(md.get("read_by_resident", false)):
+								inferred_res_unread += 1
 							loaded_msgs.append(md)
 					if loaded_msgs.size() > MAX_MESSAGES_PER_RESIDENT:
 						loaded_msgs = loaded_msgs.slice(loaded_msgs.size() - MAX_MESSAGES_PER_RESIDENT)
 					bucket["messages"] = loaded_msgs
 					bucket["next_seq"] = maxi(int(pd.get("next_seq", max_seq + 1)), max_seq + 1)
-				bucket["unread_count"] = maxi(0, int(pd.get("unread_count", 0)))
+				bucket["unread_for_player"] = maxi(0, int(pd.get("unread_for_player", pd.get("unread_count", 0))))
+				if pd.has("unread_for_resident"):
+					bucket["unread_for_resident"] = maxi(0, int(pd.get("unread_for_resident", 0)))
+				else:
+					bucket["unread_for_resident"] = inferred_res_unread
 	_buckets[rkey] = bucket
 	return bucket
 
@@ -101,10 +118,12 @@ func _persist_bucket(rkey: String, bucket: Dictionary) -> bool:
 	if mk_err != OK and not DirAccess.dir_exists_absolute(abs_dir):
 		return false
 	var payload := {
-		"schema": "mai_valley_private_chat_v1",
+		"schema": "mai_valley_private_chat_v2",
 		"version": SCHEMA_VERSION,
 		"resident_key": rkey,
-		"unread_count": int(bucket.get("unread_count", 0)),
+		"unread_count": int(bucket.get("unread_for_player", 0)),
+		"unread_for_player": int(bucket.get("unread_for_player", 0)),
+		"unread_for_resident": int(bucket.get("unread_for_resident", 0)),
 		"next_seq": int(bucket.get("next_seq", 1)),
 		"messages": bucket.get("messages", []),
 	}
@@ -137,6 +156,7 @@ func append_message(cid: String, sender: String, text: String, meta: Dictionary 
 	var seq := int(bucket.get("next_seq", 1))
 	bucket["next_seq"] = seq + 1
 	var ts := int(meta.get("timestamp_unix", int(Time.get_unix_time_from_system())))
+	var from_player := (sender_s == "player")
 	var msg := {
 		"msg_id": "pchat_%s_%d" % [rkey, seq],
 		"seq": seq,
@@ -144,7 +164,9 @@ func append_message(cid: String, sender: String, text: String, meta: Dictionary 
 		"sender": sender_s,
 		"text": text_s,
 		"timestamp_unix": ts,
-		"read": sender_s == "player",
+		"read": from_player,
+		"read_by_player": from_player,
+		"read_by_resident": not from_player,
 		"meta": meta.duplicate(true),
 	}
 	var msgs: Array = bucket["messages"]
@@ -152,14 +174,20 @@ func append_message(cid: String, sender: String, text: String, meta: Dictionary 
 	while msgs.size() > MAX_MESSAGES_PER_RESIDENT:
 		msgs.pop_front()
 	bucket["messages"] = msgs
-	if sender_s != "player":
-		bucket["unread_count"] = int(bucket.get("unread_count", 0)) + 1
+	if from_player:
+		bucket["unread_for_resident"] = int(bucket.get("unread_for_resident", 0)) + 1
+	else:
+		bucket["unread_for_player"] = int(bucket.get("unread_for_player", 0)) + 1
 	var saved := _persist_bucket(rkey, bucket)
+	var u_player := int(bucket.get("unread_for_player", 0))
+	var u_res := int(bucket.get("unread_for_resident", 0))
 	return {
 		"ok": true,
 		"persisted": (not _slot.is_empty()) and saved,
 		"message": msg.duplicate(true),
-		"unread_count": int(bucket.get("unread_count", 0)),
+		"unread_count": u_player,
+		"unread_for_player": u_player,
+		"unread_for_resident": u_res,
 	}
 
 
@@ -179,24 +207,36 @@ func get_history(cid: String, limit: int = 50) -> Array[Dictionary]:
 	return out
 
 
-func get_unread_count(cid: String) -> int:
+func get_unread_count(cid: String, viewer: String = "player") -> int:
 	var rkey := sanitize_resident_key(cid)
 	if rkey.is_empty():
 		return 0
 	var bucket := _ensure_bucket(rkey)
-	return maxi(0, int(bucket.get("unread_count", 0)))
+	var v_l := viewer.strip_edges().to_lower()
+	if v_l == "resident" or v_l == "agent":
+		return maxi(0, int(bucket.get("unread_for_resident", 0)))
+	return maxi(0, int(bucket.get("unread_for_player", 0)))
 
 
-func mark_read(cid: String) -> void:
+func mark_read(cid: String, viewer: String = "player") -> void:
 	var rkey := sanitize_resident_key(cid)
 	if rkey.is_empty():
 		return
 	var bucket := _ensure_bucket(rkey)
-	bucket["unread_count"] = 0
+	var v_l := viewer.strip_edges().to_lower()
 	var msgs: Array = bucket.get("messages", [])
-	for mv in msgs:
-		if mv is Dictionary:
-			(mv as Dictionary)["read"] = true
+	if v_l == "resident" or v_l == "agent":
+		bucket["unread_for_resident"] = 0
+		for mv in msgs:
+			if mv is Dictionary:
+				(mv as Dictionary)["read_by_resident"] = true
+	else:
+		bucket["unread_for_player"] = 0
+		for mv in msgs:
+			if mv is Dictionary:
+				var md: Dictionary = mv
+				md["read"] = true
+				md["read_by_player"] = true
 	_persist_bucket(rkey, bucket)
 
 

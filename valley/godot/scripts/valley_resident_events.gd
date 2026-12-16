@@ -1,6 +1,7 @@
 extends RefCounted
 ## Per-resident first-person event stream with monotonically increasing per-resident cursors,
-## short-window coalescing for repeated passive perceptions, and high-priority wake classification.
+## short-window coalescing for repeated passive perceptions, high-priority wake classification,
+## cursor-gap detection on buffer eviction, and state persistence across restarts.
 ##
 ## Rules (Foundation §5.4):
 ##   - High-priority wake events: direct_chat, gift_offer, request, action_failed, extreme_need
@@ -30,6 +31,7 @@ const PASSIVE_KINDS: PackedStringArray = [
 ]
 
 var coalesce_window_ms: int = DEFAULT_COALESCE_WINDOW_MS
+var max_events_per_resident: int = MAX_EVENTS_PER_RESIDENT
 
 # cid_lower -> {
 #   "latest_cursor": int,
@@ -80,6 +82,71 @@ func _ensure_stream(cid_l: String) -> Dictionary:
 			"events": [],
 		}
 	return _streams[cid_l]
+
+
+func reset() -> void:
+	_streams.clear()
+
+
+func export_state() -> Dictionary:
+	var cursors_out: Dictionary = {}
+	var buffers_out: Dictionary = {}
+	for cid_k in _streams.keys():
+		var cid_l := String(cid_k)
+		var st: Dictionary = _streams[cid_l]
+		cursors_out[cid_l] = {
+			"latest_cursor": int(st.get("latest_cursor", 0)),
+			"acked_cursor": int(st.get("acked_cursor", 0)),
+		}
+		var clean_evs: Array = []
+		for ev_v in st.get("events", []):
+			if ev_v is Dictionary:
+				clean_evs.append(_strip_internal_fields(ev_v as Dictionary))
+		buffers_out[cid_l] = clean_evs
+	return {
+		"schema": "mai_valley_resident_events_v1",
+		"event_cursors": cursors_out,
+		"event_buffers": buffers_out,
+	}
+
+
+func import_state(data: Dictionary) -> void:
+	_streams.clear()
+	if data.is_empty():
+		return
+	var raw_cursors: Variant = data.get("event_cursors", {})
+	var raw_buffers: Variant = data.get("event_buffers", {})
+	var cap := maxi(1, max_events_per_resident)
+	if raw_cursors is Dictionary:
+		for cid_k in (raw_cursors as Dictionary).keys():
+			var cid_l := _norm_cid(String(cid_k))
+			if cid_l.is_empty():
+				continue
+			var c_val: Variant = (raw_cursors as Dictionary)[cid_k]
+			var latest := 0
+			var acked := 0
+			if c_val is Dictionary:
+				latest = maxi(0, int((c_val as Dictionary).get("latest_cursor", 0)))
+				acked = clampi(int((c_val as Dictionary).get("acked_cursor", 0)), 0, latest)
+			elif c_val is int or c_val is float:
+				latest = maxi(0, int(c_val))
+			var restored_evs: Array = []
+			if raw_buffers is Dictionary and (raw_buffers as Dictionary).get(cid_k, null) is Array:
+				for ev_v in ((raw_buffers as Dictionary)[cid_k] as Array):
+					if ev_v is Dictionary:
+						var ev_d: Dictionary = (ev_v as Dictionary).duplicate(true)
+						var k_s := String(ev_d.get("kind", "")).strip_edges().to_lower()
+						var pl_d: Dictionary = ev_d.get("payload", {}) if ev_d.get("payload", null) is Dictionary else {}
+						ev_d["_coalesce_key"] = _extract_coalesce_key(k_s, pl_d)
+						latest = maxi(latest, int(ev_d.get("cursor", 0)))
+						restored_evs.append(ev_d)
+			if restored_evs.size() > cap:
+				restored_evs = restored_evs.slice(restored_evs.size() - cap)
+			_streams[cid_l] = {
+				"latest_cursor": latest,
+				"acked_cursor": clampi(acked, 0, latest),
+				"events": restored_evs,
+			}
 
 
 func push_event(
@@ -145,7 +212,8 @@ func push_event(
 		"_coalesce_key": coal_key,
 	}
 	evs.append(ev)
-	while evs.size() > MAX_EVENTS_PER_RESIDENT:
+	var cap := maxi(1, max_events_per_resident)
+	while evs.size() > cap:
 		evs.pop_front()
 	stream["events"] = evs
 	return {
@@ -172,7 +240,19 @@ func read_since(cid: String, cursor: int = 0, limit: int = 64) -> Dictionary:
 	var stream := _ensure_stream(cid_l)
 	var latest := int(stream.get("latest_cursor", 0))
 	var evs: Array = stream.get("events", [])
-	var max_items := maxi(1, limit) if limit > 0 else MAX_EVENTS_PER_RESIDENT
+	var earliest_avail := 0
+	var cursor_gap := false
+	if not evs.is_empty():
+		earliest_avail = int((evs[0] as Dictionary).get("cursor", 0))
+		if earliest_avail > 1 and cursor < earliest_avail - 1:
+			cursor_gap = true
+	elif latest > 0:
+		earliest_avail = latest + 1
+		if cursor < latest:
+			cursor_gap = true
+
+	var cap := maxi(1, max_events_per_resident)
+	var max_items := maxi(1, limit) if limit > 0 else cap
 	var matched: Array[Dictionary] = []
 	var has_more := false
 	for ev_v in evs:
@@ -189,12 +269,16 @@ func read_since(cid: String, cursor: int = 0, limit: int = 64) -> Dictionary:
 	var next_cursor := cursor
 	if not matched.is_empty():
 		next_cursor = int(matched[matched.size() - 1].get("cursor", cursor))
+	elif cursor_gap and earliest_avail > 0:
+		next_cursor = maxi(cursor, latest)
 	return {
 		"ok": true,
 		"char_id": cid_l,
 		"cursor": next_cursor,
 		"latest_cursor": latest,
 		"acked_cursor": int(stream.get("acked_cursor", 0)),
+		"cursor_gap": cursor_gap,
+		"earliest_available_seq": earliest_avail,
 		"events": matched,
 		"has_more": has_more,
 	}

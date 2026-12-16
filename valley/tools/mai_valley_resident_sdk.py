@@ -186,12 +186,15 @@ class MaiValleyResidentClient:
         *,
         char_id: Optional[str] = None,
         lease_ttl_ms: Optional[int] = None,
+        takeover: bool = False,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {"token": str(token)}
         if char_id is not None:
             params["char_id"] = str(char_id)
         if lease_ttl_ms is not None:
             params["lease_ttl_ms"] = int(lease_ttl_ms)
+        if takeover:
+            params["takeover"] = True
         res = self.call("session.authenticate", params)
         if isinstance(res, dict) and res.get("ok"):
             self.char_id = str(res.get("char_id", ""))
@@ -268,18 +271,34 @@ class MaiValleyResidentClient:
         *,
         clear_queue: bool = True,
         lease_id: Optional[str] = None,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "lease_id": str(lease_id if lease_id is not None else self.lease_id),
             "reason": str(reason),
             "clear_queue": bool(clear_queue),
         }
+        if request_id is not None:
+            params["request_id"] = str(request_id)
+        if epoch is not None:
+            params["epoch"] = int(epoch)
         return self.call("action.cancel", params)
 
-    def action_resume(self, *, lease_id: Optional[str] = None) -> Dict[str, Any]:
+    def action_resume(
+        self,
+        *,
+        lease_id: Optional[str] = None,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
+    ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "lease_id": str(lease_id if lease_id is not None else self.lease_id),
         }
+        if request_id is not None:
+            params["request_id"] = str(request_id)
+        if epoch is not None:
+            params["epoch"] = int(epoch)
         return self.call("action.resume", params)
 
     # ---- Events ----
@@ -306,6 +325,8 @@ class MaiValleyResidentClient:
         *,
         lease_id: Optional[str] = None,
         char_id: Optional[str] = None,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "lease_id": str(lease_id if lease_id is not None else self.lease_id),
@@ -315,6 +336,10 @@ class MaiValleyResidentClient:
             params["meta"] = dict(meta)
         if char_id is not None:
             params["char_id"] = str(char_id)
+        if request_id is not None:
+            params["request_id"] = str(request_id)
+        if epoch is not None:
+            params["epoch"] = int(epoch)
         return self.call("chat.send", params)
 
     def chat_history(
@@ -322,10 +347,13 @@ class MaiValleyResidentClient:
         limit: int = 50,
         *,
         char_id: Optional[str] = None,
+        mark_read: Optional[bool] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {"limit": int(limit)}
         if char_id is not None:
             params["char_id"] = str(char_id)
+        if mark_read is not None:
+            params["mark_read"] = bool(mark_read)
         return self.call("chat.history", params)
 
     # ---- Offers & Personal Journal ----
@@ -335,12 +363,18 @@ class MaiValleyResidentClient:
         accept: bool,
         *,
         lease_id: Optional[str] = None,
+        request_id: Optional[str] = None,
+        epoch: Optional[int] = None,
     ) -> Dict[str, Any]:
         params: Dict[str, Any] = {
             "lease_id": str(lease_id if lease_id is not None else self.lease_id),
             "offer_id": str(offer_id),
             "accept": bool(accept),
         }
+        if request_id is not None:
+            params["request_id"] = str(request_id)
+        if epoch is not None:
+            params["epoch"] = int(epoch)
         return self.call("offer.respond", params)
 
     def journal_personal(

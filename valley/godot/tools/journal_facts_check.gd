@@ -294,6 +294,78 @@ func _run() -> void:
 	_check(g.world_session.load_error == "invalid_journal", "corrupted journal save is rejected with invalid_journal (%s)" % g.world_session.load_error)
 	_check(FileAccess.get_file_as_bytes(bad_dir.path_join("world.json")) == bad_bytes, "corrupted journal save bytes remain untouched")
 
+	# =========================================================================
+	# 6. G6-5 Personal Journal Isolation: Zero island_summary leak & scoped participation
+	# =========================================================================
+	var jl_iso = preload("res://scripts/valley_journal_ledger.gd").new()
+	jl_iso.record_fact({
+		"merge_key": "g6_lake_sunset",
+		"kind": "fishing_sunset",
+		"char_id": "clover",
+		"participants": ["clover", "marina"],
+		"scene_path": STARTER_ISLAND,
+		"place_name": "晴风湖畔",
+		"day_serial": 2,
+		"source": "live",
+		"outcome": "completed",
+		"summary": "在晴风湖畔钓了一下午金斑鲤鱼，傍晚和Marina一起看了日落",
+		"detail": {
+			"activity_start_t": 14.0,
+			"participation": {
+				"clover": [{"start_t": 14.0, "end_t": 18.0}],
+				"marina": [{"start_t": 17.5, "end_t": 18.0}],
+			},
+			"timeline": [
+				{"t": 14.5, "actor_id": "clover", "kind": "fishing", "summary": "在晴风湖畔钓起了金斑鲤鱼"},
+				{"t": 17.6, "actor_id": "marina", "kind": "sunset", "summary": "在晴风湖畔一起看了日落"},
+			],
+			"resident_summaries": {
+				"clover": "在晴风湖畔钓到了金斑鲤鱼，傍晚看了日落",
+			},
+		},
+	})
+	var marina_view: Array[Dictionary] = jl_iso.query_entries("marina", 10, "fishing_sunset")
+	_check(marina_view.size() == 1, "late joiner marina sees shared sunset entry")
+	if marina_view.size() == 1:
+		var me: Dictionary = marina_view[0]
+		var m_det: Dictionary = me.get("detail", {})
+		var m_part: Dictionary = m_det.get("participation", {})
+		_check(not me.has("island_summary"), "personal journal strictly strips island_summary")
+		_check(bool(me.get("joined_late", false)), "late joiner flagged joined_late=true")
+		_check(m_part.keys().size() == 1 and m_part.has("marina") and not m_part.has("clover"),
+			"personal journal filters detail.participation strictly to requesting resident")
+		_check(not m_det.has("resident_summaries") and not m_det.has("activity_start_t"),
+			"personal journal strips other residents' summaries and pre-join activity_start_t")
+		_check((m_det.get("timeline", []) as Array).size() == 1, "late joiner timeline excludes pre-join actions")
+		_check(not ("金斑鲤鱼" in String(me.get("summary", ""))) and "日落" in String(me.get("summary", "")),
+			"late joiner summary never leaks pre-join fishing summary")
+	var island_view: Array[Dictionary] = jl_iso.query_entries("", 10, "fishing_sunset")
+	_check(island_view.size() == 1 and "金斑鲤鱼" in String(island_view[0].get("summary", "")),
+		"island-wide journal retains full canonical summary")
+	var i_part: Dictionary = (island_view[0].get("detail", {}) as Dictionary).get("participation", {})
+	_check(i_part.has("clover") and i_part.has("marina"), "island-wide journal preserves all participants")
+
+	# Late joiner with no timeline/summary must still NEVER inherit full pre-join island summary
+	jl_iso.record_fact({
+		"kind": "dinner",
+		"char_id": "clover",
+		"participants": ["clover", "marina"],
+		"scene_path": STARTER_COTTAGE,
+		"place_name": "晴风小屋",
+		"source": "live",
+		"outcome": "completed",
+		"summary": "在晴风小屋忙活了一小时做烤鱼，后来一起吃晚饭",
+		"detail": {
+			"participation": {
+				"clover": [{"start_t": 17.0, "end_t": 19.0}],
+				"marina": [{"start_t": 18.2, "end_t": 19.0}],
+			},
+		},
+	})
+	var m_din: Array[Dictionary] = jl_iso.query_entries("marina", 10, "dinner")
+	_check(m_din.size() == 1 and not m_din[0].has("island_summary") and not ("忙活了一小时做烤鱼" in String(m_din[0].get("summary", ""))),
+		"late joiner without timeline never falls back to pre-join island summary")
+
 	g.queue_free()
 	await _frames(4)
 	_cleanup_temp_slots()

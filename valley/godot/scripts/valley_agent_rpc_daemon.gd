@@ -27,7 +27,7 @@ var is_listening: bool = false
 var _clients: Array[Dictionary] = []
 var _next_client_id: int = 1
 var _bound_actor_signals: Dictionary = {}
-var _pending_portal_transition: Dictionary = {}
+var _pending_portal_transitions: Dictionary = {} # char_id_lower -> portal transition job dict
 var _defer_events := false
 var _deferred_events: Array[Dictionary] = []
 
@@ -154,14 +154,19 @@ func _rebind_resident_signals() -> void:
 
 func _process(_delta: float) -> void:
 	poll_once()
-	if not _pending_portal_transition.is_empty():
-		var rem_frames: int = int(_pending_portal_transition.get("wait_frames", 0)) - 1
-		if rem_frames <= 0:
-			var job: Dictionary = _pending_portal_transition.duplicate(true)
-			_pending_portal_transition.clear()
+	if not _pending_portal_transitions.is_empty():
+		var ready_jobs: Array[Dictionary] = []
+		var keys: Array = _pending_portal_transitions.keys()
+		for ck in keys:
+			var job_ref: Dictionary = _pending_portal_transitions[ck]
+			var rem_frames: int = int(job_ref.get("wait_frames", 0)) - 1
+			if rem_frames <= 0:
+				ready_jobs.append(job_ref.duplicate(true))
+				_pending_portal_transitions.erase(ck)
+			else:
+				job_ref["wait_frames"] = rem_frames
+		for job in ready_jobs:
 			_execute_portal_continuation(job)
-		else:
-			_pending_portal_transition["wait_frames"] = rem_frames
 
 
 func poll_once() -> void:
@@ -350,9 +355,15 @@ func _on_resident_navigation_completed(char_id: String, final_pos: Vector3, arri
 	var kind_s: String = String(nav_meta.get("kind", ""))
 
 	if kind_s == "cross_portal":
+		var route_owner: String = String(nav_meta.get("owner", "daemon")).strip_edges().to_lower()
+		if not route_owner.is_empty() and route_owner != "daemon":
+			return
 		var from_sc: String = scene_loader.current_scene_path if scene_loader != null else ""
 		var to_sc: String = String(nav_meta.get("portal_to", ""))
 		var portal_uid: String = String(nav_meta.get("portal_uid", ""))
+		if to_sc.begins_with("guest://"):
+			broadcast_event("resident_portal_failed", {"char_id": char_id, "reason": "guest_scene_forbidden"})
+			return
 		var carried_prop: String = act.equipped_prop_id if act != null else String(nav_meta.get("equip_prop", ""))
 		if act != null and act.get_meta("auto_rain_umbrella", false):
 			carried_prop = ""
@@ -364,12 +375,17 @@ func _on_resident_navigation_completed(char_id: String, final_pos: Vector3, arri
 				broadcast_event("resident_portal_failed", {"char_id": char_id, "reason": "scene_load_failed"})
 				return
 			_rebind_resident_signals()
-			_pending_portal_transition = {
+			var cid_key: String = char_id.strip_edges().to_lower()
+			if cid_key.is_empty():
+				broadcast_event("resident_portal_failed", {"char_id": char_id, "reason": "missing_char_id"})
+				return
+			_pending_portal_transitions[cid_key] = {
 				"wait_frames": 2,
 				"from_scene": from_sc,
 				"portal_uid": portal_uid,
 				"to_scene": to_sc,
 				"char_id": char_id,
+				"owner": "daemon",
 				"carried_prop": carried_prop,
 				"continuation": nav_meta.get("continuation", {})
 			}
@@ -382,11 +398,18 @@ func _on_resident_navigation_completed(char_id: String, final_pos: Vector3, arri
 func _execute_portal_continuation(job: Dictionary) -> void:
 	if main_ctrl == null or scene_loader == null:
 		return
-	if scene_loader.current_scene_path != job.to_scene:
-		broadcast_event("resident_portal_failed", {"char_id": job.char_id, "reason": "scene_changed"})
+	var cid: String = String(job.get("char_id", "")).strip_edges()
+	if cid.is_empty():
+		broadcast_event("resident_portal_failed", {"char_id": "", "reason": "missing_char_id"})
+		return
+	var to_scene_s: String = String(job.get("to_scene", ""))
+	if to_scene_s.begins_with("guest://"):
+		broadcast_event("resident_portal_failed", {"char_id": cid, "reason": "guest_scene_forbidden"})
+		return
+	if scene_loader.current_scene_path != to_scene_s:
+		broadcast_event("resident_portal_failed", {"char_id": cid, "reason": "scene_changed"})
 		return
 	main_ctrl.call("ensure_nav_graph_baked_now")
-	var cid: String = String(job.get("char_id", "asya"))
 	var carried_prop: String = String(job.get("carried_prop", ""))
 	var cont: Dictionary = job.get("continuation", {})
 
@@ -422,8 +445,8 @@ func _execute_portal_continuation(job: Dictionary) -> void:
 	if arrived_actor == null or arrived_actor.char_id != cid:
 		broadcast_event("resident_portal_failed", {"char_id": cid, "reason": "missing_resident"})
 		return
-	if not String(job.from_scene).begins_with("guest://"):
-		main_ctrl.world_session.transfer(cid, job.to_scene)
+	if not String(job.from_scene).begins_with("guest://") and not to_scene_s.begins_with("guest://"):
+		main_ctrl.world_session.transfer(cid, to_scene_s)
 	if not carried_prop.is_empty():
 		arrived_actor.equip_handheld_prop(scene_loader.catalog, carried_prop)
 	else:
@@ -1518,6 +1541,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 					wps1.append(wv1 as Vector3)
 				act_n.follow_nav_waypoints(wps1, spd_n, inst_n, {
 					"kind": "cross_portal",
+					"owner": "daemon",
 					"portal_uid": String(p_info.get("portal_uid", "")),
 					"portal_to": String(p_info["portal_to"]),
 					"continuation": {"method": "resident.navigate_to", "params": params}
@@ -1596,6 +1620,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 					wps_p.append(wvp as Vector3)
 				act_i.follow_nav_waypoints(wps_p, spd_i, inst_i, {
 					"kind": "cross_portal",
+					"owner": "daemon",
 					"portal_uid": String(portal_d.get("portal_uid", "")),
 					"portal_to": String(portal_d["portal_to"]),
 					"continuation": {"method": "resident.navigate_and_interact", "params": params}
@@ -1634,6 +1659,7 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 					wps_d.append(wvd as Vector3)
 				act_i.follow_nav_waypoints(wps_d, spd_i, inst_i, {
 					"kind": "cross_portal",
+					"owner": "daemon",
 					"portal_uid": target_uid_i,
 					"portal_to": String(ap_info["portal_to"]),
 					"continuation": {}

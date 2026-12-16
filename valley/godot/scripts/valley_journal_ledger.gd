@@ -681,19 +681,29 @@ static func _scope_entry_for_resident(raw_entry: Dictionary, want_cid: String) -
 	var scoped: Dictionary = raw_entry.duplicate(true)
 	if want_cid.is_empty():
 		return scoped
+	# Personal view MUST NEVER leak full-island summary or other residents' pre-join participation windows.
+	scoped.erase("island_summary")
 	var det: Dictionary = scoped.get("detail", {}) if scoped.get("detail", null) is Dictionary else {}
 	var pmap: Variant = det.get("participation", null)
 	if not (pmap is Dictionary) or (pmap as Dictionary).is_empty():
+		det.erase("resident_summaries")
+		scoped["detail"] = det
 		return scoped
 
 	var pdict: Dictionary = pmap
 	var my_key := _find_dict_key_ci(pdict, want_cid)
 	if my_key.is_empty():
+		det.erase("participation")
+		det.erase("resident_summaries")
+		scoped["detail"] = det
 		return scoped
 	var my_wins_v: Variant = pdict.get(my_key, [])
 	if not (my_wins_v is Array) or (my_wins_v as Array).is_empty():
+		det.erase("participation")
+		det.erase("resident_summaries")
+		scoped["detail"] = det
 		return scoped
-	var my_wins: Array = my_wins_v
+	var my_wins: Array = (my_wins_v as Array).duplicate(true)
 
 	var activity_start_t := INF
 	if det.has("activity_start_t") and (det["activity_start_t"] is int or det["activity_start_t"] is float):
@@ -724,6 +734,9 @@ static func _scope_entry_for_resident(raw_entry: Dictionary, want_cid: String) -
 	scoped["joined_late"] = joined_late
 	scoped["scoped_participation"] = my_wins.duplicate(true)
 
+	# Strictly restrict detail.participation to ONLY this resident's windows
+	det["participation"] = {my_key: my_wins.duplicate(true)}
+
 	# Filter timeline / phases / actions strictly to the resident's participation window(s)
 	var filtered_phase_summaries: Array[String] = []
 	var filtered_any_sequence := false
@@ -741,36 +754,36 @@ static func _scope_entry_for_resident(raw_entry: Dictionary, want_cid: String) -
 			if kept_seq.size() < orig_seq.size():
 				filtered_any_sequence = true
 
-	# Determine scoped summary so late joiners never inherit pre-join actions
-	var orig_summary := String(scoped.get("summary", ""))
+	# Determine scoped summary so late joiners never inherit pre-join actions or island_summary
 	var explicit_res_sum := ""
 	if det.get("resident_summaries", null) is Dictionary:
 		var rs_map: Dictionary = det["resident_summaries"]
 		var rsk := _find_dict_key_ci(rs_map, want_cid)
 		if not rsk.is_empty():
 			explicit_res_sum = String(rs_map[rsk]).strip_edges()
+	det.erase("resident_summaries")
 
 	if not explicit_res_sum.is_empty():
-		scoped["island_summary"] = orig_summary
 		scoped["summary"] = explicit_res_sum
 	elif not win_summaries.is_empty():
-		scoped["island_summary"] = orig_summary
 		scoped["summary"] = "，".join(win_summaries)
 	elif (joined_late or filtered_any_sequence) and not filtered_phase_summaries.is_empty():
-		scoped["island_summary"] = orig_summary
 		scoped["summary"] = "，".join(filtered_phase_summaries)
 	elif joined_late:
 		var late_s := String(det.get("late_join_summary", det.get("shared_phase_summary", ""))).strip_edges()
 		if not late_s.is_empty():
-			scoped["island_summary"] = orig_summary
 			scoped["summary"] = late_s
 		else:
 			var shared_lbl := String(det.get("shared_activity_label", "")).strip_edges()
+			var pl_s := String(scoped.get("place_name", scoped.get("scene_name", "")))
 			if not shared_lbl.is_empty():
-				var pl_s := String(scoped.get("place_name", scoped.get("scene_name", "")))
-				scoped["island_summary"] = orig_summary
 				scoped["summary"] = "在%s一起%s" % [pl_s, shared_lbl] if not pl_s.is_empty() else "一起%s" % shared_lbl
+			else:
+				scoped["summary"] = "在%s加入了共同活动" % pl_s if not pl_s.is_empty() else "加入了共同活动"
 
+	if joined_late:
+		det.erase("activity_start_t")
+	scoped.erase("island_summary")
 	scoped["detail"] = det
 	return scoped
 

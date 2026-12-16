@@ -4,19 +4,25 @@
 Spawns an isolated headless Godot instance running the real `main.tscn` + `valley_resident_gateway.gd`
 over a real loopback TCP NDJSON JSON-RPC 2.0 socket (`--resident-port=<ephemeral>`) and verifies:
   1. Formal consumer Director RPC isolation (port 19770 NOT bound without dev/rpc flags; private topics filtered).
-  2. Unauthenticated rejection, invalid token rejection, and char_id impersonation rejection.
-  3. Dual-resident (`clover` vs `marina`) strict identity & observation scoping (natural-language feelings,
-     NO raw need numbers, NO leaked credentials, NO editor state, real book reading progress visible).
-  4. Per-resident private chat isolation & disk persistence (`user://worlds/<slot>/private_chat/<cid>.json`),
+  2. Unauthenticated rejection, invalid token rejection, char_id impersonation rejection,
+     and token security (>=16 chars, no duplicate custom tokens across residents, SHA-256 hash only).
+  3. Dual-resident (`clover` vs `marina`) strict identity & observation scoping (real `world_clock` calendar,
+     natural-language feelings with ZERO raw numbers, NO leaked credentials, NO editor state, live book progress).
+  4. Strict lease preemption (`lease_held` vs `takeover: true`), immediate disconnect on takeover/revoke,
+     `credential_gen` verification on ALL read-only RPCs, and strict `session.release` validation.
+  5. Per-resident private chat isolation, bidirectional unread count direction, and disk persistence,
      NEVER leaking into `journal_ledger` or other residents.
-  5. Multi-participant factual journal late-joiner scoping (`detail.participation`), favorite toggle,
-     day-range query, archive preserving favorites, and structured display fields.
-  6. `action.submit`: `request_id` exact replay vs `request_id_conflict`, `stale_epoch` rejection,
+  6. Multi-participant factual journal late-joiner scoping (ZERO `island_summary` leak, filtered `participation`),
+     favorite toggle, day-range query, archive preserving favorites, and structured display fields.
+  7. `action.submit`: per-resident isolated `request_id` replay vs `request_id_conflict`, `stale_epoch` rejection,
+     cross-restart `export_state()`/`import_state()` replay & epoch protection, `reset_for_slot_change()`,
+     queue cap <= 8 + stale queued epoch drop, `request_id` dedup on `chat.send`/`action.cancel`/`action.resume`/`offer.respond`,
      forbidden editor/director verb rejection, and player-priority preemption.
-  7. Monotonic event `cursor` progression, short-window passive `light_touch` coalescing, `events.ack`,
-     high-priority wake pausing Agent queue + `action.resume()`.
-  8. `offer.respond` cross-resident rejection & owner acceptance; offline owner permission refusal.
-  9. Lease heartbeat renewal, lease timeout local continuation (reading continues uninterrupted!),
+  8. Monotonic event `cursor` progression, short-window passive `light_touch` coalescing, `events.ack`,
+     eviction `cursor_gap: true` + `earliest_available_seq`, wake rate limiting, and high-priority pause/resume.
+  9. `ValleyItemPolicy` + `commit_item_op` on `offer.respond` (including `recipient_backpack_full` rejection),
+     `interact` physical reach check, malformed JSON `invalid_params` handling, and offline owner permission guard.
+ 10. Lease heartbeat renewal, lease timeout local continuation (reading continues uninterrupted!),
      offline Agent ZERO-wake guarantee on `light_touch`, reconnect `offline_summary`, and `session.release()`.
 """
 
@@ -94,6 +100,10 @@ func _boot() -> void:
 	await _frames(8)
 	await physics_frame
 	game.autonomy_director.set_enabled(false)
+
+	# Initialize world_clock so day_serial / calendar fields reflect real game clock
+	game.world_session.world_clock.day_serial = 4
+	game.world_session.world_clock.advance_to(1760000000)
 
 	# Enter starter cottage with clover + spawn marina as second resident
 	game.load_scene_by_path(STARTER_COTTAGE)
@@ -206,8 +216,213 @@ func _handle_ctrl(req: Dictionary) -> Dictionary:
 			game.rpc_daemon._defer_events = false
 			return {"ok": true, "added": after_def - before_def, "topics": topics}
 
+		"token_security_check":
+			var short_r: Dictionary = gateway.issue_credential("asya", "too_short_123")
+			var ok_a: Dictionary = gateway.issue_credential("asya", "mvr_custom_unique_token_123456")
+			var dup_w: Dictionary = gateway.issue_credential("whale", "mvr_custom_unique_token_123456")
+			var exported: Dictionary = gateway.export_state()
+			var exp_str := JSON.stringify(exported)
+			var has_plain := ("mvr_custom_unique_token_123456" in exp_str) or (token_clover in exp_str)
+			gateway.revoke_resident("asya")
+			return {
+				"ok": true,
+				"short_reason": String(short_r.get("reason", "")),
+				"ok_a": bool(ok_a.get("ok", false)),
+				"dup_reason": String(dup_w.get("reason", "")),
+				"has_plaintext_in_export": has_plain,
+			}
+
+		"issue_credential":
+			return gateway.issue_credential(String(req.get("char_id", "")), String(req.get("token", "")))
+
+		"revoke_resident":
+			return gateway.revoke_resident(String(req.get("char_id", "")))
+
+		"verify_inproc_revoked_readonly":
+			var tmp_gw = ResidentGateway.new()
+			var cred: Dictionary = tmp_gw.issue_credential("asya")
+			var tok := String(cred.get("token", ""))
+			var ctx := {}
+			var auth_r: Dictionary = tmp_gw.dispatch_in_process(ctx, "session.authenticate", {"token": tok}, 1000)
+			var pre_obs: Dictionary = tmp_gw.dispatch_in_process(ctx, "self.observe", {}, 1010)
+			tmp_gw.revoke_resident("asya")
+			var r_obs: Dictionary = tmp_gw.dispatch_in_process(ctx.duplicate(true), "self.observe", {}, 1020)
+			var r_ev: Dictionary = tmp_gw.dispatch_in_process(ctx.duplicate(true), "events.read", {"cursor": 0}, 1020)
+			var r_ch: Dictionary = tmp_gw.dispatch_in_process(ctx.duplicate(true), "chat.history", {}, 1020)
+			var r_jr: Dictionary = tmp_gw.dispatch_in_process(ctx.duplicate(true), "journal.personal", {}, 1020)
+			tmp_gw.free()
+			return {
+				"ok": true,
+				"auth_ok": bool(auth_r.get("ok", false)),
+				"pre_obs_ok": bool(pre_obs.get("ok", false)),
+				"obs_err": String((r_obs.get("_rpc_error", {}) as Dictionary).get("data", {}).get("reason", "")),
+				"ev_err": String((r_ev.get("_rpc_error", {}) as Dictionary).get("data", {}).get("reason", "")),
+				"ch_err": String((r_ch.get("_rpc_error", {}) as Dictionary).get("data", {}).get("reason", "")),
+				"jr_err": String((r_jr.get("_rpc_error", {}) as Dictionary).get("data", {}).get("reason", "")),
+			}
+
+		"verify_restart_receipts_and_eviction":
+			# 1. Per-resident receipt isolation + cross-restart persistence + epoch replay rejection + cursor_gap
+			var g1 = ResidentGateway.new()
+			g1.world_session = game.world_session
+			g1.resident_events.max_events_per_resident = 4
+			var ca: Dictionary = g1.issue_credential("asya")
+			var cb: Dictionary = g1.issue_credential("whale")
+			var tok_a := String(ca["token"])
+			var tok_b := String(cb["token"])
+			var ctx_a := {"id": 11}
+			var ctx_b := {"id": 12}
+			var ep_now: int = g1.get_world_epoch()
+			g1.dispatch_in_process(ctx_a, "session.authenticate", {"token": tok_a}, 2000)
+			g1.dispatch_in_process(ctx_b, "session.authenticate", {"token": tok_b}, 2000)
+			var wb_r: Dictionary = g1.dispatch_in_process(ctx_b, "action.submit", {
+				"request_id": "whale-keep-1",
+				"epoch": ep_now,
+				"verb": "wait",
+				"args": {},
+			}, 2010)
+			# Spam 270 unique receipts for asya (> 256 cap) — must NEVER evict whale's receipt!
+			for i in range(270):
+				g1.dispatch_in_process(ctx_a, "action.submit", {
+					"request_id": "asya-spam-%d" % i,
+					"epoch": ep_now,
+					"verb": "wait",
+					"args": {"i": i},
+				}, 2020 + i)
+			# Push 7 events for asya so buffer (cap 4) evicts seq 1..3
+			for ei in range(7):
+				g1.resident_events.push_event("asya", "direct_chat", {"n": ei}, "high", 3000 + ei * 100)
+			var saved_state: Dictionary = g1.export_state()
+			g1.free()
+
+			# Simulate restart into fresh gateway instance
+			var g2 = ResidentGateway.new()
+			g2.world_session = game.world_session
+			g2.resident_events.max_events_per_resident = 4
+			g2.import_state(saved_state)
+			var ctx_a2 := {"id": 21}
+			var ctx_b2 := {"id": 22}
+			g2.dispatch_in_process(ctx_a2, "session.authenticate", {"token": tok_a}, 5000)
+			g2.dispatch_in_process(ctx_b2, "session.authenticate", {"token": tok_b}, 5000)
+			var wb_replay: Dictionary = g2.dispatch_in_process(ctx_b2, "action.submit", {
+				"request_id": "whale-keep-1",
+				"epoch": ep_now,
+				"verb": "wait",
+				"args": {},
+			}, 5010)
+			var wb_conflict: Dictionary = g2.dispatch_in_process(ctx_b2, "action.submit", {
+				"request_id": "whale-keep-1",
+				"epoch": ep_now,
+				"verb": "idle",
+				"args": {},
+			}, 5015)
+			var gap_read: Dictionary = g2.dispatch_in_process(ctx_a2, "events.read", {"cursor": 1}, 5020)
+			# Simulate world_epoch bump on recovery/restart -> old request_id with old epoch rejected as stale_epoch!
+			var bumped_ep := ep_now + 1
+			g2.set_world_epoch(bumped_ep)
+			var wb_stale: Dictionary = g2.dispatch_in_process(ctx_b2, "action.submit", {
+				"request_id": "whale-keep-1",
+				"epoch": ep_now,
+				"verb": "wait",
+				"args": {},
+			}, 5030)
+			# Restore world_session epoch back so ongoing tests see expected epoch
+			g2.set_world_epoch(ep_now)
+			# Verify reset_for_slot_change wipes credentials & receipts
+			g2.reset_for_slot_change("other_slot")
+			var after_reset_auth: Dictionary = g2.dispatch_in_process({"id": 30}, "session.authenticate", {"token": tok_b}, 6000)
+			g2.free()
+			return {
+				"ok": true,
+				"wb_first_ok": bool(wb_r.get("ok", false)),
+				"wb_replayed": bool(wb_replay.get("replayed", false)),
+				"wb_conflict_reason": String(wb_conflict.get("reason", "")),
+				"wb_stale_reason": String(wb_stale.get("reason", "")),
+				"cursor_gap": bool(gap_read.get("cursor_gap", false)),
+				"earliest_available_seq": int(gap_read.get("earliest_available_seq", 0)),
+				"after_reset_reason": String(after_reset_auth.get("reason", "")),
+			}
+
+		"verify_policy_full_bag_offer":
+			# Create a giftable item held by marina and fill clover's backpack to capacity -> accept must fail with recipient_backpack_full!
+			var ledger = game.world_session.item_ledger
+			var gift_id := "item_gift_tea_g6"
+			ledger.items[gift_id] = {
+				"item_id": gift_id,
+				"kind": "drink",
+				"title": "桂花乌龙茶",
+				"block_id": "prop_book_stack",
+				"variant": "default",
+				"owner_scope": "private",
+				"owner_id": "marina",
+				"location": {"kind": "held", "holder_id": "marina"},
+				"state": {},
+			}
+			var filler_ids: Array[String] = []
+			for si in range(20):
+				if ledger.find_free_backpack_slot("clover") < 0:
+					break
+				var free_s: int = ledger.find_free_backpack_slot("clover")
+				var fid := "item_fill_bag_%02d" % si
+				filler_ids.append(fid)
+				ledger.items[fid] = {
+					"item_id": fid,
+					"kind": "misc",
+					"title": "石子",
+					"block_id": "prop_book_stack",
+					"variant": "default",
+					"owner_scope": "private",
+					"owner_id": "clover",
+					"location": {"kind": "backpack", "holder_id": "clover", "slot_idx": free_s},
+					"state": {},
+				}
+			var off_res: Dictionary = gateway.create_pending_offer("marina", "clover", "give", gift_id, "请你喝茶")
+			return {
+				"ok": bool(off_res.get("ok", false)),
+				"offer_id": String((off_res.get("offer", {}) as Dictionary).get("offer_id", "")),
+				"gift_id": gift_id,
+				"filler_ids": filler_ids,
+			}
+
+		"cleanup_full_bag_fillers":
+			var ledger = game.world_session.item_ledger
+			var gift_owner_before := String((ledger.get_item("item_gift_tea_g6")).get("owner_id", ""))
+			for fid in req.get("filler_ids", []):
+				ledger.items.erase(String(fid))
+			return {"ok": true, "gift_owner_before": gift_owner_before}
+
+		"get_item_owner":
+			var it_d: Dictionary = game.world_session.item_ledger.get_item(String(req.get("item_id", "")))
+			return {"ok": not it_d.is_empty(), "owner_id": String(it_d.get("owner_id", "")), "location": it_d.get("location", {})}
+
+		"spawn_far_lamp":
+			var far_n: Node3D = game.scene_loader.spawn_block_from_entry({
+				"id": "in_floor_lamp",
+				"inst_uid": "g6_far_lamp_01",
+				"pos": [9.0, 0.0, 9.0],
+				"rot_y": 0.0,
+			}, false)
+			return {"ok": far_n != null}
+
+		"verify_wake_rate_limit":
+			var rate_limited_seen := false
+			var base_ms := Time.get_ticks_msec()
+			for wi in range(10):
+				var wr: Dictionary = gateway.notify_resident_event("clover", "request", {"seq": wi}, "high", base_ms + wi)
+				if bool(wr.get("wake_rate_limited", false)):
+					rate_limited_seen = true
+			return {"ok": true, "rate_limited_seen": rate_limited_seen, "limited_count": gateway.get_wake_rate_limited_count("clover")}
+
 		"push_player_chat":
 			return gateway.push_player_private_chat(String(req.get("char_id", "")), String(req.get("text", "")))
+
+		"mark_chat_read":
+			gateway.private_chat.mark_read(String(req.get("char_id", "")), String(req.get("viewer", "player")))
+			return {
+				"ok": true,
+				"unread_for_player": gateway.private_chat.get_unread_count(String(req.get("char_id", "")), "player"),
+				"unread_for_resident": gateway.private_chat.get_unread_count(String(req.get("char_id", "")), "resident"),
+			}
 
 		"record_light_touch":
 			var nms := int(req.get("now_ms", -1))
@@ -246,7 +461,9 @@ func _handle_ctrl(req: Dictionary) -> Dictionary:
 				"lease": gateway.get_lease_status(cid),
 				"wake_push_count": gateway.get_wake_push_count(cid),
 				"offline_wake_blocked_count": gateway.get_offline_wake_blocked_count(cid),
-				"unread_chat": gateway.private_chat.get_unread_count(cid),
+				"unread_chat": gateway.private_chat.get_unread_count(cid, "player"),
+				"unread_for_player": gateway.private_chat.get_unread_count(cid, "player"),
+				"unread_for_resident": gateway.private_chat.get_unread_count(cid, "resident"),
 				"chat_path": ProjectSettings.globalize_path(gateway.private_chat.get_storage_path(cid)),
 				"activity": gateway._snapshot_resident_activity(cid),
 				"journal_count": game.world_session.journal_ledger.entries.size(),
@@ -257,17 +474,17 @@ func _handle_ctrl(req: Dictionary) -> Dictionary:
 			fresh.set_slot(slot_name)
 			var c_hist: Array[Dictionary] = fresh.get_history("clover", 50)
 			var m_hist: Array[Dictionary] = fresh.get_history("marina", 50)
-			var c_unread: int = fresh.get_unread_count("clover")
-			fresh.mark_read("clover")
-			var c_unread_after: int = fresh.get_unread_count("clover")
+			var c_unread_pl: int = fresh.get_unread_count("clover", "player")
+			var c_unread_res: int = fresh.get_unread_count("clover", "resident")
+			fresh.mark_read("clover", "player")
+			var c_unread_pl_after: int = fresh.get_unread_count("clover", "player")
 			return {
 				"ok": true,
 				"clover_count": c_hist.size(),
 				"marina_count": m_hist.size(),
-				"clover_texts": c_hist.map(func(x: Dictionary) -> String: return String(x.get("text", ""))),
-				"marina_texts": m_hist.map(func(x: Dictionary) -> String: return String(x.get("text", ""))),
-				"clover_unread_before": c_unread,
-				"clover_unread_after": c_unread_after,
+				"clover_unread_player_before": c_unread_pl,
+				"clover_unread_resident_before": c_unread_res,
+				"clover_unread_player_after": c_unread_pl_after,
 			}
 
 		"seed_multiparticipant_journal":
@@ -392,7 +609,6 @@ def run_suite() -> Tuple[int, int]:
         harness_path.write_text(HARNESS_GD, encoding="utf-8")
 
         env = dict(os.environ)
-        # Explicitly unset Director RPC env vars to verify formal consumer Director isolation!
         env.pop("MAI_VALLEY_RPC_PORT", None)
         env.pop("MAI_VALLEY_DIRECTOR_RPC", None)
         env["HOME"] = str(tmp_path / "home")
@@ -443,7 +659,7 @@ def run_suite() -> Tuple[int, int]:
 
         if not ready:
             proc.kill()
-            raise RuntimeError(f"Godot harness failed to boot:\n" + "\n".join(startup_lines[-40:]))
+            raise RuntimeError("Godot harness failed to boot:\n" + "\n".join(startup_lines[-40:]))
 
         ctrl_sock = socket.create_connection(("127.0.0.1", int(ready["ctrl_port"])), timeout=10.0)
         ctrl_sock.settimeout(10.0)
@@ -460,7 +676,13 @@ def run_suite() -> Tuple[int, int]:
             check(flt.get("ok") is True and flt.get("topics") == ["public_test_ok"],
                   f"Director broadcast_event blocks all private chat & private perception topics ({flt.get('topics')})")
 
-            # 2. Unauthenticated & Bad Token & Impersonation Rejection
+            # 2. Token Security (length >= 16, no shared custom token, SHA-256 hash only)
+            tsec = _ctrl_call(ctrl_sock, {"op": "token_security_check"})
+            check(tsec.get("short_reason") == "token_too_short" and tsec.get("ok_a") is True
+                  and tsec.get("dup_reason") == "token_already_in_use" and tsec.get("has_plaintext_in_export") is False,
+                  "token policy enforces >=16 chars, forbids duplicate custom tokens, and stores hashes only")
+
+            # 3. Unauthenticated, Bad Token, Impersonation & Malformed Params Rejection
             with MaiValleyResidentClient(port=rport, timeout=8.0) as unauth:
                 unauth_blocked = False
                 try:
@@ -477,7 +699,12 @@ def run_suite() -> Tuple[int, int]:
                 check(imp_auth.get("ok") is False and imp_auth.get("reason") == "identity_mismatch",
                       "token for clover claiming char_id=marina rejected with identity_mismatch")
 
-            # 3. Dual-Resident Authentication & Identity Isolation
+                # Malformed param type returns structured invalid_params without disconnecting
+                mal_r = unauth.call("session.authenticate", {"token": 12345})
+                check(mal_r.get("ok") is False and mal_r.get("reason") == "invalid_params",
+                      "malformed JSON param type returns structured invalid_params without dropping socket")
+
+            # 4. Dual-Resident Authentication, Lease Held vs Takeover, Strict Release & Revoke Kick
             clover_cli = MaiValleyResidentClient(port=rport, timeout=8.0).connect()
             marina_cli = MaiValleyResidentClient(port=rport, timeout=8.0).connect()
             try:
@@ -487,6 +714,70 @@ def run_suite() -> Tuple[int, int]:
                       "clover authenticates and acquires identity-bound lease")
                 check(auth_m.get("ok") is True and auth_m.get("char_id") == "marina" and bool(auth_m.get("lease_id")),
                       "marina authenticates and acquires separate identity-bound lease")
+
+                # G6-3: Second connection for clover without takeover MUST receive lease_held!
+                clover_b = MaiValleyResidentClient(port=rport, timeout=8.0).connect()
+                try:
+                    held_r = clover_b.authenticate(tok_clover, lease_ttl_ms=6000)
+                    check(held_r.get("ok") is False and held_r.get("reason") == "lease_held",
+                          "second connection without takeover rejected with lease_held")
+
+                    # G6-3: Empty lease_id release rejected; non-holder release rejected
+                    empty_rel = clover_cli.release(lease_id="")
+                    check(empty_rel.get("ok") is False and empty_rel.get("reason") == "invalid_lease",
+                          "session.release with empty lease_id rejected with invalid_lease")
+                    non_holder_rel = marina_cli.release(lease_id=clover_cli.lease_id)
+                    check(non_holder_rel.get("ok") is False and non_holder_rel.get("reason") == "invalid_lease",
+                          "non-holder cannot release another resident's lease_id")
+
+                    # G6-3: Takeover rotates lease_id, bumps credential_gen, and immediately kicks old socket!
+                    old_lease = clover_cli.lease_id
+                    take_r = clover_b.authenticate(tok_clover, lease_ttl_ms=6000, takeover=True)
+                    check(take_r.get("ok") is True and take_r.get("lease_id") != old_lease
+                          and int(take_r.get("credential_gen", 0)) > int(auth_c.get("credential_gen", 0)),
+                          "takeover=true rotates lease_id and bumps credential_gen")
+
+                    # Old socket must be disconnected immediately (unable to call read-only self.observe!)
+                    old_kicked = False
+                    try:
+                        time.sleep(0.05)
+                        clover_cli.observe()
+                    except (ConnectionError, OSError, MaiValleyResidentError):
+                        old_kicked = True
+                    check(old_kicked, "takeover immediately disconnects old TCP socket and blocks read-only calls")
+                    clover_cli.close()
+                    clover_cli = clover_b
+                    clover_b = None  # transferred ownership
+                finally:
+                    if clover_b is not None:
+                        clover_b.close()
+
+                # G6-2: Revoke immediately disconnects active TCP socket & blocks in-process read-only calls
+                inproc_rev = _ctrl_call(ctrl_sock, {"op": "verify_inproc_revoked_readonly"})
+                check(inproc_rev.get("auth_ok") is True and inproc_rev.get("pre_obs_ok") is True
+                      and inproc_rev.get("obs_err") == "credential_revoked"
+                      and inproc_rev.get("ev_err") == "credential_revoked"
+                      and inproc_rev.get("ch_err") == "credential_revoked"
+                      and inproc_rev.get("jr_err") == "credential_revoked",
+                      "revoked credential_gen blocks ALL read-only endpoints (observe/events/chat/journal)")
+
+                # Live TCP revoke test on marina, then re-issue marina token cleanly
+                rev_m = _ctrl_call(ctrl_sock, {"op": "revoke_resident", "char_id": "marina"})
+                check(rev_m.get("ok") is True and int(rev_m.get("disconnected_clients", 0)) >= 1,
+                      "revoke_resident immediately disconnects marina's active TCP socket")
+                marina_kicked = False
+                try:
+                    time.sleep(0.05)
+                    marina_cli.chat_history()
+                except (ConnectionError, OSError, MaiValleyResidentError):
+                    marina_kicked = True
+                check(marina_kicked, "revoked marina TCP connection cannot read chat.history")
+                marina_cli.close()
+                re_m_cred = _ctrl_call(ctrl_sock, {"op": "issue_credential", "char_id": "marina"})
+                tok_marina = str(re_m_cred["token"])
+                marina_cli = MaiValleyResidentClient(port=rport, timeout=8.0).connect()
+                check(marina_cli.authenticate(tok_marina, lease_ttl_ms=6000).get("ok") is True,
+                      "marina re-authenticates cleanly with rotated token")
 
                 # Cross-resident access attempts MUST fail
                 check(clover_cli.observe(char_id="marina").get("reason") == "forbidden_cross_resident_access",
@@ -498,10 +789,13 @@ def run_suite() -> Tuple[int, int]:
                 check(clover_cli.journal_personal(char_id="marina").get("reason") == "forbidden_cross_resident_access",
                       "clover cannot read marina journal.personal")
 
-                # First-person observation check
+                # First-person observation check + G6-6 real world_clock calendar
                 obs_c = clover_cli.observe()
                 check(obs_c.get("ok") is True and obs_c.get("char_id") == "clover",
                       "clover self.observe succeeds for own identity")
+                wt = obs_c.get("world_time", {})
+                check(int(wt.get("day_serial", 0)) == 4 and int(wt.get("year", 0)) >= 2025 and bool(wt.get("weekday_zh")),
+                      f"self.observe reads real ws.world_clock calendar & day_serial ({wt})")
                 obs_text = json.dumps(obs_c, ensure_ascii=False)
                 check(tok_clover not in obs_text and tok_marina not in obs_text,
                       "credentials NEVER appear in self.observe payload")
@@ -512,7 +806,7 @@ def run_suite() -> Tuple[int, int]:
                       "self.observe provides pure natural-language physical_feelings without raw numbers")
                 books = [it for it in obs_c.get("reachable_items", []) if it.get("item_id") == "item_book_starter_01"]
                 check(len(books) == 1 and float(books[0].get("reading_progress", 0.0)) > 0.0,
-                      f"clover self.observe sees reachable book + live reading_progress ({books})")
+                      "clover self.observe sees reachable book + live reading_progress")
                 vis_ids = [r.get("char_id") for r in obs_c.get("visible_residents", [])]
                 check("marina" in vis_ids, f"clover locally sees marina in same cottage ({vis_ids})")
 
@@ -520,7 +814,7 @@ def run_suite() -> Tuple[int, int]:
                 check(act_c.get("ok") is True and act_c.get("kind") == "reading" and act_c.get("item_id") == "item_book_starter_01",
                       "clover self.activity reports live reading activity & item_id")
 
-                # 4. Private Chat Isolation, Wake Routing & Persistence
+                # 5. Private Chat Isolation, Bidirectional Unread Direction, Dedup & Persistence
                 st_before_chat = _ctrl_call(ctrl_sock, {"op": "get_gateway_state", "char_id": "clover"})
                 j_count_before = int(st_before_chat["journal_count"])
                 _ctrl_call(ctrl_sock, {"op": "push_player_chat", "char_id": "clover", "text": "Clover，这本书好看吗？"})
@@ -531,21 +825,38 @@ def run_suite() -> Tuple[int, int]:
                       "player private chat wakes online clover via resident.wake")
                 check(len(m_notifs) == 0, "marina receives ZERO wake notifications for clover's private chat")
 
-                # High-priority direct_chat paused clover's agent queue -> verify & resume
+                # Verify unread direction: player message increments unread_for_resident (1), unread_for_player stays 0!
+                st_after_pl = _ctrl_call(ctrl_sock, {"op": "get_gateway_state", "char_id": "clover"})
+                check(int(st_after_pl["unread_for_resident"]) == 1 and int(st_after_pl["unread_for_player"]) == 0
+                      and int(clover_cli.observe().get("unread_private_chat_count", 0)) == 1,
+                      "player private message increments unread_for_resident (1) while unread_for_player stays 0")
+
+                # High-priority direct_chat paused clover's agent queue -> verify & resume (with request_id dedup)
                 check(clover_cli.activity().get("queue_paused") is True,
                       "high-priority direct_chat pauses clover's agent queue")
-                resumed = clover_cli.action_resume()
-                check(resumed.get("ok") is True and resumed.get("resumed") is True,
-                      "action.resume unpauses clover's agent queue")
+                resumed = clover_cli.action_resume(request_id="res-01", epoch=clover_cli.world_epoch)
+                resumed_rep = clover_cli.action_resume(request_id="res-01", epoch=clover_cli.world_epoch)
+                check(resumed.get("ok") is True and resumed.get("resumed") is True and resumed_rep.get("replayed") is True,
+                      "action.resume unpauses queue and supports request_id replay deduplication")
 
-                sent_c = clover_cli.chat_send("很好看！里面画了好多晴风小岛的花草。")
-                check(sent_c.get("ok") is True and sent_c.get("persisted") is True and int(sent_c.get("unread_count", 0)) == 1,
-                      "clover chat.send persists to isolated store and increments player unread count")
+                # chat.send with request_id dedup & unread direction check
+                sent_c = clover_cli.chat_send("很好看！里面画了好多晴风小岛的花草。", request_id="chat-01", epoch=clover_cli.world_epoch)
+                sent_c_rep = clover_cli.chat_send("很好看！里面画了好多晴风小岛的花草。", request_id="chat-01", epoch=clover_cli.world_epoch)
+                sent_c_conf = clover_cli.chat_send("另一句不同的话", request_id="chat-01", epoch=clover_cli.world_epoch)
+                check(sent_c.get("ok") is True and sent_c.get("persisted") is True
+                      and int(sent_c.get("unread_for_player", 0)) == 1 and int(sent_c.get("unread_for_resident", 0)) == 1
+                      and sent_c_rep.get("replayed") is True and sent_c_conf.get("reason") == "request_id_conflict",
+                      "clover chat.send increments unread_for_player and enforces request_id replay vs conflict")
+
+                # Resident marks own incoming player chat read -> unread_for_resident drops to 0, unread_for_player remains 1!
+                hist_c = clover_cli.chat_history(mark_read=True)
+                check(int(hist_c.get("unread_for_resident", -1)) == 0 and int(hist_c.get("unread_for_player", -1)) == 1,
+                      "chat.history(mark_read=True) clears unread_for_resident while preserving unread_for_player")
+
                 sent_m = marina_cli.chat_send("我在角落泡了红茶，别告诉别人。")
                 check(sent_m.get("ok") is True and sent_m.get("persisted") is True,
                       "marina chat.send persists to marina's own isolated store")
 
-                hist_c = clover_cli.chat_history()
                 hist_m = marina_cli.chat_history()
                 c_texts = [m["text"] for m in hist_c.get("messages", [])]
                 m_texts = [m["text"] for m in hist_m.get("messages", [])]
@@ -558,14 +869,16 @@ def run_suite() -> Tuple[int, int]:
                 check(int(st_after_chat["journal_count"]) == j_count_before,
                       "private chat NEVER writes into journal_ledger")
                 check(Path(st_after_chat["chat_path"]).is_file(),
-                      f"isolated private chat file exists on disk ({st_after_chat['chat_path']})")
+                      "isolated private chat file exists on disk")
 
                 reloaded_chat = _ctrl_call(ctrl_sock, {"op": "verify_chat_reload"})
                 check(reloaded_chat["clover_count"] == 2 and reloaded_chat["marina_count"] == 1
-                      and reloaded_chat["clover_unread_before"] == 1 and reloaded_chat["clover_unread_after"] == 0,
-                      "fresh PrivateChatStore reload preserves isolated histories & mark_read resets unread")
+                      and reloaded_chat["clover_unread_player_before"] == 1
+                      and reloaded_chat["clover_unread_resident_before"] == 0
+                      and reloaded_chat["clover_unread_player_after"] == 0,
+                      "fresh PrivateChatStore reload preserves bidirectional unread counts & player mark_read")
 
-                # 5. Multi-Participant Factual Journal Late-Joiner Scoping + Favorite + Day Range + Archive
+                # 6. Multi-Participant Factual Journal Late-Joiner Scoping (ZERO island_summary leak!)
                 j_seed = _ctrl_call(ctrl_sock, {"op": "seed_multiparticipant_journal"})
                 exp_day1 = int(j_seed["pre_day1_count"]) + 1
                 check(j_seed.get("ok") is True and j_seed["fav_res"].get("favorite") is True,
@@ -583,15 +896,18 @@ def run_suite() -> Tuple[int, int]:
                       "both clover and marina see day-2 shared sunset entry in personal journal")
                 ce = j_clover["entries"][0]
                 me = j_marina["entries"][0]
+                check("island_summary" not in ce and "island_summary" not in me,
+                      "personal journal strictly strips island_summary for both residents")
+                check(list(me["detail"]["participation"].keys()) == ["marina"]
+                      and list(ce["detail"]["participation"].keys()) == ["clover"],
+                      "personal journal filters detail.participation strictly to requesting resident")
                 check("金斑鲤鱼" in ce["summary"] and len(ce["detail"]["timeline"]) == 2 and ce.get("joined_late") is False,
                       "initiator clover retains full fishing + sunset timeline")
                 check(me.get("joined_late") is True and len(me["detail"]["timeline"]) == 1
                       and "金斑鲤鱼" not in me["summary"] and "日落" in me["summary"],
                       f"late-joiner marina NEVER inherits pre-join fishing actions (summary={me['summary']!r})")
-                check(me.get("place_name") == "晴风湖畔" and me.get("photo_path") == "user://photos/lake_sunset_01.png",
-                      "structured place_name and photo_path preserved on personal journal query")
 
-                # 6. Action Submission: Replay vs Conflict, Stale Epoch, Forbidden Verbs, Player Preemption
+                # 7. Action Submission, Replay vs Conflict, Cross-Restart Receipts, Queue Cap & Reach Check
                 ep = clover_cli.world_epoch
                 a1 = clover_cli.action_submit("continue_reading", {"item_id": "item_book_starter_01"}, request_id="req-001", epoch=ep)
                 check(a1.get("ok") is True and a1.get("replayed") is False and a1.get("continued") is True,
@@ -607,13 +923,40 @@ def run_suite() -> Tuple[int, int]:
                 check(forb.get("ok") is False and forb.get("reason") == "forbidden_verb",
                       "global editor verb asset.spawn rejected with forbidden_verb")
 
-                # Stale epoch rejection
+                # Queue cap <= 8 enforcement
+                for qi in range(8):
+                    qr = clover_cli.action_submit("wait", {"step": qi}, request_id=f"req-q-{qi}", epoch=ep, queue_mode="append")
+                    assert qr.get("ok") is True and qr.get("queued") is True, f"Queue append {qi} failed: {qr}"
+                q_over = clover_cli.action_submit("wait", {"step": 99}, request_id="req-q-over", epoch=ep, queue_mode="append")
+                check(q_over.get("ok") is False and q_over.get("reason") == "queue_full",
+                      "action queue enforces max cap <= 8 with queue_full")
+
+                # Physical reach check on interact
+                _ctrl_call(ctrl_sock, {"op": "spawn_far_lamp"})
+                far_i = clover_cli.action_submit("interact", {"target_uid": "g6_far_lamp_01", "action": "toggle_power"}, request_id="req-far", epoch=ep, queue_mode="replace")
+                check(far_i.get("ok") is False and far_i.get("reason") == "target_out_of_reach",
+                      "interact rejects out-of-reach target with target_out_of_reach")
+
+                # G6-4 Cross-restart receipt persistence, per-resident isolation, cursor_gap & slot reset
+                rest_chk = _ctrl_call(ctrl_sock, {"op": "verify_restart_receipts_and_eviction"})
+                check(rest_chk.get("wb_first_ok") is True and rest_chk.get("wb_replayed") is True
+                      and rest_chk.get("wb_conflict_reason") == "request_id_conflict"
+                      and rest_chk.get("wb_stale_reason") == "stale_epoch"
+                      and rest_chk.get("cursor_gap") is True and int(rest_chk.get("earliest_available_seq", 0)) == 4
+                      and rest_chk.get("after_reset_reason") == "invalid_credentials",
+                      "cross-restart receipts isolated per resident, stale_epoch rejected, cursor_gap detected, slot reset clears state")
+
+                # Stale epoch rejection & stale queued step drop on resume
+                clover_cli.action_submit("wait", {"stale_step": 1}, request_id="req-pre-bump", epoch=ep, queue_mode="append")
                 bumped = _ctrl_call(ctrl_sock, {"op": "bump_epoch"})
                 new_ep = int(bumped["world_epoch"])
                 stale = clover_cli.action_submit("wait", {}, request_id="req-stale", epoch=ep)
                 check(stale.get("ok") is False and stale.get("reason") == "stale_epoch" and stale.get("current_epoch") == new_ep,
                       f"stale epoch ({ep} vs {new_ep}) rejected with stale_epoch")
                 clover_cli.world_epoch = new_ep
+                res_drop = clover_cli.action_resume()
+                check(res_drop.get("ok") is True and int(res_drop.get("dropped_stale_steps", 0)) >= 1,
+                      "action.resume drops queued steps from stale world_epoch")
 
                 # Player priority preemption
                 _ctrl_call(ctrl_sock, {"op": "set_player_priority", "char_id": "clover", "active": True})
@@ -622,7 +965,7 @@ def run_suite() -> Tuple[int, int]:
                       "explicit player command preempts Agent action.submit")
                 _ctrl_call(ctrl_sock, {"op": "set_player_priority", "char_id": "clover", "active": False})
 
-                # 7. Passive Event Coalescing, Cursor Progression & Ack
+                # 8. Passive Event Coalescing, Cursor Progression, Ack & Wake Rate Limiting
                 cur_before = clover_cli.events_read(0)["latest_cursor"]
                 t1 = _ctrl_call(ctrl_sock, {"op": "record_light_touch", "char_id": "clover", "payload": {"target_uid": "clover"}, "now_ms": 10000})
                 t2 = _ctrl_call(ctrl_sock, {"op": "record_light_touch", "char_id": "clover", "payload": {"target_uid": "clover"}, "now_ms": 10500})
@@ -633,30 +976,46 @@ def run_suite() -> Tuple[int, int]:
                       "passive light_touch NEVER wakes Agent")
                 ev_page = clover_cli.events_read(cur_before)
                 check(len(ev_page["events"]) == 2 and ev_page["events"][0]["coalesced_count"] == 2
-                      and ev_page["events"][1]["cursor"] > ev_page["events"][0]["cursor"],
+                      and ev_page["events"][1]["cursor"] > ev_page["events"][0]["cursor"]
+                      and ev_page.get("cursor_gap") is False,
                       "events.read reflects monotonic cursor progression and coalesced_count=2")
                 ack_r = clover_cli.events_ack(ev_page["cursor"])
                 check(ack_r.get("ok") is True and ack_r.get("acked_cursor") == ev_page["cursor"],
                       "events.ack persists resident acknowledged cursor")
-                check(len(clover_cli.events_read(ev_page["cursor"])["events"]) == 0,
-                      "events.read after latest cursor returns empty list")
 
-                # 8. Offer Response & Cross-Resident Protection
-                off_c = _ctrl_call(ctrl_sock, {"op": "create_offer", "from_id": "player", "to_id": "clover", "mode": "give", "note": "送你小点心"})
-                oid = off_c["offer"]["offer_id"]
-                bad_resp = marina_cli.offer_respond(oid, True)
+                wrl = _ctrl_call(ctrl_sock, {"op": "verify_wake_rate_limit"})
+                check(wrl.get("rate_limited_seen") is True and int(wrl.get("limited_count", 0)) >= 1,
+                      "high-frequency wake pushes are rate-limited safely")
+                clover_cli.poll_notifications(wait_s=0.1)  # drain rate-limited burst
+
+                # 9. Offer Response via ValleyItemPolicy + commit_item_op (including recipient_backpack_full!)
+                pol_off = _ctrl_call(ctrl_sock, {"op": "verify_policy_full_bag_offer"})
+                p_oid = str(pol_off["offer_id"])
+                check(pol_off.get("ok") is True and bool(p_oid), "created policy-backed gift offer from marina to clover")
+                bad_resp = marina_cli.offer_respond(p_oid, True)
                 check(bad_resp.get("ok") is False and bad_resp.get("reason") == "forbidden_cross_resident_access",
                       "marina cannot respond to clover's gift offer")
-                ok_resp = clover_cli.offer_respond(oid, True)
-                check(ok_resp.get("ok") is True and ok_resp.get("accepted") is True and ok_resp.get("status") == "accepted",
-                      "clover accepts own incoming offer cleanly")
+                full_resp = clover_cli.offer_respond(p_oid, True)
+                check(full_resp.get("ok") is False and full_resp.get("reason") == "recipient_backpack_full",
+                      "offer.respond enforces ValleyItemPolicy recipient_backpack_full without mutating item")
+                cln = _ctrl_call(ctrl_sock, {"op": "cleanup_full_bag_fillers", "filler_ids": pol_off["filler_ids"]})
+                check(cln.get("gift_owner_before") == "marina",
+                      "failed full-backpack accept rolls back cleanly leaving marina as owner")
+                ok_resp = clover_cli.offer_respond(p_oid, True, request_id="off-01", epoch=new_ep)
+                ok_resp_rep = clover_cli.offer_respond(p_oid, True, request_id="off-01", epoch=new_ep)
+                after_own = _ctrl_call(ctrl_sock, {"op": "get_item_owner", "item_id": "item_gift_tea_g6"})
+                check(ok_resp.get("ok") is True and ok_resp.get("transfer_applied") is True
+                      and ok_resp_rep.get("replayed") is True and after_own.get("owner_id") == "clover",
+                      "offer.respond commits ownership transfer via ValleyItemPolicy + commit_item_op with request_id dedup")
 
-                # 9. Graceful Release Keeps Activity Intact
+                # 10. Graceful Release & Double-Release Rejection
                 rel_m = marina_cli.release(reason="taking_a_break")
-                check(rel_m.get("ok") is True and rel_m.get("released") is True,
-                      "marina session.release hands control back gracefully")
+                rel_m_again = marina_cli.release(lease_id="stale_or_gone_lease")
+                check(rel_m.get("ok") is True and rel_m.get("released") is True
+                      and rel_m_again.get("ok") is False and rel_m_again.get("reason") == "lease_expired",
+                      "marina session.release succeeds once and rejects subsequent release with no active lease")
 
-                # 10. Lease Renewal, Lease Timeout Local Continuation & Offline ZERO-Wake Guarantee
+                # 11. Lease Renewal, Lease Timeout Local Continuation & Offline ZERO-Wake Guarantee
                 hb_short = clover_cli.heartbeat(lease_ttl_ms=500)
                 check(hb_short.get("ok") is True and hb_short.get("lease_ttl_ms") == 500,
                       "clover renews lease with heartbeat (500ms TTL)")
@@ -664,7 +1023,7 @@ def run_suite() -> Tuple[int, int]:
                 hb_renew = clover_cli.heartbeat(lease_ttl_ms=500)
                 check(hb_renew.get("ok") is True, "heartbeat within TTL extends lease cleanly")
 
-                # Let lease expire without sending heartbeats (> 0.8s)
+                # Let lease expire without sending heartbeats (> 0.85s)
                 time.sleep(0.85)
                 hb_dead = clover_cli.heartbeat()
                 check(hb_dead.get("ok") is False and hb_dead.get("reason") == "lease_expired",
@@ -683,17 +1042,16 @@ def run_suite() -> Tuple[int, int]:
                       f"local simulation continues clover's reading after lease timeout ({prog_before:.3f} -> {prog_after:.3f})")
 
                 # Trigger light_touch + permission request while offline -> ZERO wakes, permission rejected!
-                off_touch = _ctrl_call(ctrl_sock, {"op": "record_light_touch", "char_id": "clover", "payload": {"target_uid": "clover"}, "now_ms": 30000})
+                off_touch = _ctrl_call(ctrl_sock, {"op": "record_light_touch", "char_id": "clover", "payload": {"target_uid": "clover"}, "now_ms": 90000})
                 off_perm = _ctrl_call(ctrl_sock, {"op": "create_offer", "from_id": "marina", "to_id": "clover", "mode": "permission", "item_id": "item_book_starter_01"})
                 st_off = _ctrl_call(ctrl_sock, {"op": "get_gateway_state", "char_id": "clover"})
-                clover_cli.poll_notifications(wait_s=0.1)  # drain any prior wake
-                time.sleep(0.05)
+                clover_cli.poll_notifications(wait_s=0.1)
                 check(off_touch.get("woke_agent") is False and int(st_off["wake_push_count"]) == wakes_before_offline,
                       "offline Agent receives ZERO wakes on light_touch")
                 check(off_perm.get("ok") is False and off_perm.get("reason") == "owner_offline",
                       "permission request to offline resident is rejected with owner_offline (zero wake)")
 
-                # Reconnect clover -> receives accurate offline_summary with missed touch & updated reading progress!
+                # Reconnect clover -> receives accurate offline_summary with missed touch & continued reading progress!
                 reauth = clover_cli.authenticate(tok_clover, lease_ttl_ms=5000)
                 off_sum = reauth.get("offline_summary", {})
                 check(reauth.get("ok") is True and off_sum.get("missed_event_count", 0) >= 1

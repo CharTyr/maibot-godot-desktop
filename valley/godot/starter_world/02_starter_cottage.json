@@ -225,6 +225,62 @@
       "state": {
         "powered": true
       }
+    },
+    {
+      "id": "prop_tea_cook_counter",
+      "pos": [
+        -6.15,
+        0.0,
+        -1.05
+      ],
+      "rot_y": 90.0,
+      "variant": "default",
+      "inst_uid": "cottage_cook_counter_01",
+      "state": {
+        "active_heat": true,
+        "aroma_level": 1.0
+      }
+    },
+    {
+      "id": "in_rug_oatmeal_bed",
+      "pos": [
+        3.65,
+        0.01,
+        -0.25
+      ],
+      "rot_y": 0.0,
+      "variant": "default",
+      "inst_uid": "cottage_bed_rug_01"
+    },
+    {
+      "id": "prop_mug_warm",
+      "pos": [
+        2.39,
+        1.022,
+        -3.87
+      ],
+      "rot_y": -22.0,
+      "variant": "default",
+      "inst_uid": "cottage_nightstand_mug_01",
+      "surface_binding": {
+        "host_uid": "cottage_nightstand_01",
+        "plane_id": "tier_0",
+        "local_x": 0.14,
+        "local_z": 0.08,
+        "rot_y_rel": -22.0,
+        "mirror_rel": false
+      }
+    },
+    {
+      "id": "in_doormat_woven",
+      "pos": [
+        0.0,
+        0.01,
+        4.15
+      ],
+      "rot_y": 0.0,
+      "variant": "default",
+      "inst_uid": "cottage_doormat_01"
     }
   ],
   "asset_links": []

@@ -7,6 +7,9 @@ func _process(delta: float) -> void:
 		toast_timer -= delta
 		if toast_timer <= 0.0 and toast_label != null:
 			toast_label.text = ""
+	if is_open and is_formal_decor_mode and owned_decor != null:
+		owned_decor.process_frame_tick(delta)
+		return
 	if is_open and context_pill != null and context_pill.visible:
 		_update_context_pill_screen_position()
 
@@ -38,6 +41,8 @@ func _world_to_screen(world_p: Vector3) -> Vector2:
 
 
 func _is_over_ui(screen_pos: Vector2) -> bool:
+	if is_formal_decor_mode and owned_decor != null:
+		return owned_decor.is_over_ui(screen_pos)
 	var win_sz: Vector2 = get_viewport_rect().size
 	var bot_h: float = 200.0 if is_paint_panel_open else 154.0
 	if screen_pos.y < 64.0 or screen_pos.y > (win_sz.y - bot_h):
@@ -701,6 +706,7 @@ func _begin_grab_on_node(target: Node3D, clone_copy: bool) -> bool:
 		context_leader.queue_redraw()
 	grabbed_block_id = String(d.get("id", ""))
 	grab_start_snap = ValleySceneLoader.capture_node_transform_snapshot(target)
+	grab_saved_record = d.duplicate(true)
 	grab_rot_y = float(d.get("rot_y", 0.0))
 	grab_mirror_x = bool(d.get("mirror_x", target.scale.x < 0.0))
 	grab_y_nudge = 0.0
@@ -769,6 +775,7 @@ func _cancel_active_grab() -> void:
 		)
 	grabbed_node = null
 	grabbed_uid = ""
+	grab_saved_record = {}
 	grab_exclude_rids.clear()
 	_sync_ghost_visibility()
 	_sync_xray_shader_state()
@@ -840,6 +847,7 @@ func _commit_or_revert_active_grab() -> void:
 
 	grabbed_node = null
 	grabbed_uid = ""
+	grab_saved_record = {}
 	grab_exclude_rids.clear()
 	_sync_ghost_visibility()
 	if not finished_uid.is_empty():
@@ -939,6 +947,8 @@ func _raycast_parametric_building(screen_pos: Vector2) -> String:
 func handle_workbench_input(event: InputEvent) -> bool:
 	if not is_open:
 		return false
+	if is_formal_decor_mode and owned_decor != null:
+		return owned_decor.handle_input(event)
 
 	if search_input != null and search_input.has_focus() and event is InputEventKey:
 		var sk: InputEventKey = event as InputEventKey
@@ -2409,3 +2419,51 @@ func update_default_view_occluded_resident_xray() -> void:
 		_sync_extra_xray_focus_points([] as Array[Vector3])
 		if catalog._xray_active or catalog._xray_front_cutaway:
 			catalog.update_xray_cutaway(false, Vector3.ZERO, cam_fwd, xray_radius_m, 0.0, false, 999.0)
+
+
+# =============================================================================
+# 正式浅色自有物品装修公共操作入口（供 UI 与自动化测试调用）
+# =============================================================================
+func get_formal_decor_controller() -> Variant:
+	return owned_decor
+
+
+func formal_select_shelf_item(item_id: String) -> bool:
+	if owned_decor == null:
+		return false
+	return owned_decor.select_shelf_item(item_id)
+
+
+func formal_select_placed_item(item_id: String) -> Dictionary:
+	if owned_decor == null:
+		return {"ok": false, "reason": "formal_decor_uninitialized"}
+	return owned_decor.select_placed_item(item_id)
+
+
+func formal_place_selected_at(world_pos: Vector3, rot_y: float = -9999.0, mirror_x: bool = false) -> Dictionary:
+	if owned_decor == null:
+		return {"ok": false, "reason": "formal_decor_uninitialized"}
+	return owned_decor.place_selected_at(world_pos, rot_y, mirror_x)
+
+
+func formal_rotate_selected(step_deg: float = 45.0) -> Dictionary:
+	if owned_decor == null:
+		return {"ok": false, "reason": "formal_decor_uninitialized"}
+	return owned_decor.rotate_selected(step_deg)
+
+
+func formal_move_selected(world_pos: Vector3, rot_y: float = -9999.0) -> Dictionary:
+	if owned_decor == null:
+		return {"ok": false, "reason": "formal_decor_uninitialized"}
+	return owned_decor.move_or_rotate_selected(world_pos, rot_y)
+
+
+func formal_store_selected() -> Dictionary:
+	if owned_decor == null:
+		return {"ok": false, "reason": "formal_decor_uninitialized"}
+	return owned_decor.store_selected_placed()
+
+
+func formal_set_light_preview(preset_name: String) -> void:
+	if owned_decor != null:
+		owned_decor.toggle_light_preview(preset_name)

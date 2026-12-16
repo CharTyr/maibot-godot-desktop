@@ -17,6 +17,58 @@ const CELL_SPAN_M: float = 4.0
 const FIT_HALF_M: float = 1.44
 const OUTLINE_INK: Color = Color("#422A2D")
 
+const GAMEPLAY_MODEL_ALIASES: Dictionary = {
+	"fishing_rod": ["prop_fishing_rod", "default"],
+	"fish_creel": ["prop_fish_creel", "default"],
+	"watering_can": ["prop_watering_can", "default"],
+	"seed_tomato": ["prop_seed_packet", "tomato"],
+	"seed_strawberry": ["prop_seed_packet", "strawberry"],
+	"seed_carrot": ["prop_seed_packet", "carrot"],
+	"seed_daisy": ["prop_seed_packet", "daisy"],
+	"seed_tulip": ["prop_seed_packet", "tulip"],
+	"seasonal_spring_seed_tulip": ["prop_seed_packet", "tulip"],
+	"seed_herb_mint": ["prop_seed_packet", "herb_mint"],
+	"seasonal_summer_seed_mint": ["prop_seed_packet", "herb_mint"],
+	"seed_apple": ["prop_seed_packet", "apple"],
+	"seed_radish": ["prop_seed_packet", "radish"],
+	"seed_lavender": ["prop_seed_packet", "lavender"],
+	"tea_leaves_starter": ["prop_tea_tin", "default"],
+	"wheat_flour_starter": ["prop_flour_sack", "default"],
+	"serving_tray_wood": ["prop_serving_tray", "default"],
+	"picnic_basket": ["prop_picnic_basket", "default"],
+	"apple": ["prop_fruit_apple", "default"],
+	"tomato": ["prop_fruit_tomato", "default"],
+	"strawberry": ["prop_fruit_strawberry", "default"],
+	"herb_mint": ["prop_herb_mint", "default"],
+	"carrot": ["prop_crop_carrot", "default"],
+	"radish": ["prop_crop_radish", "default"],
+	"daisy": ["prop_flower_daisy", "default"],
+	"lavender": ["prop_flower_lavender", "default"],
+	"tulip": ["prop_flower_tulip", "default"],
+	"apple_tart": ["prop_dish_apple_tart", "default"],
+	"herb_tea": ["prop_dish_herb_tea", "default"],
+	"baked_carp": ["prop_dish_baked_carp", "default"],
+	"strawberry_toast": ["prop_dish_strawberry_toast", "default"],
+	"carrot_soup": ["prop_dish_carrot_soup", "default"],
+	"wildflower_salad": ["prop_dish_wildflower_salad", "default"],
+	"island_harvest_stew": ["prop_dish_harvest_stew", "default"],
+}
+
+const FISH_SPECIES_IDS: PackedStringArray = [
+	"sunny_crucian",
+	"moonlight_bass",
+	"goldspot_carp",
+	"mossrock_catfish",
+	"mist_salmon",
+	"sakura_ayu",
+	"jade_medaka",
+	"silverline_pike",
+	"amber_koi",
+	"startail_betta",
+	"frost_char",
+	"honey_loach",
+]
+
 var catalog: ValleyCatalog
 var icon_textures: Dictionary = {}
 var is_baking: bool = false
@@ -130,11 +182,81 @@ static func make_item_variant_key(block_id: String, variant: String = "default")
 	return "%s@%s" % [clean_bid, clean_var]
 
 
-func get_item_icon_texture(block_id: String, variant: String = "default") -> Texture2D:
+static func resolve_gameplay_visual_pair(block_id: String, variant: String = "default", item: Dictionary = {}) -> PackedStringArray:
 	var clean_bid := block_id.strip_edges()
+	var clean_var := variant.strip_edges()
+	if clean_var.is_empty():
+		clean_var = "default"
+	if not item.is_empty():
+		var def_id := String(item.get("definition_id", "")).strip_edges().to_lower()
+		var kind_s := String(item.get("kind", "")).strip_edges().to_lower()
+		var st_d: Dictionary = item.get("state", {}) if item.get("state", null) is Dictionary else {}
+		if not def_id.is_empty():
+			if GAMEPLAY_MODEL_ALIASES.has(def_id):
+				var al: Array = GAMEPLAY_MODEL_ALIASES[def_id]
+				return PackedStringArray([String(al[0]), String(al[1])])
+			if def_id.begins_with("fish_"):
+				var fvar := String(st_d.get("pattern_variant", st_d.get("variant", "default"))).strip_edges().to_lower()
+				if fvar.is_empty() or fvar == "normal":
+					fvar = "default"
+				return PackedStringArray([def_id, fvar])
+		if kind_s == "fish":
+			var sid_f := String(st_d.get("species_id", "")).strip_edges().to_lower()
+			if not sid_f.is_empty():
+				var fvar2 := String(st_d.get("pattern_variant", "default")).strip_edges().to_lower()
+				if fvar2.is_empty() or fvar2 == "normal":
+					fvar2 = "default"
+				return PackedStringArray(["fish_" + sid_f, fvar2])
+		var rec_id := String(st_d.get("recipe_id", item.get("recipe_id", ""))).strip_edges().to_lower()
+		if not rec_id.is_empty() and GAMEPLAY_MODEL_ALIASES.has(rec_id):
+			var ral: Array = GAMEPLAY_MODEL_ALIASES[rec_id]
+			return PackedStringArray([String(ral[0]), String(ral[1])])
+		var plant_sid := String(st_d.get("plant_species_id", st_d.get("species_id", ""))).strip_edges().to_lower()
+		if kind_s == "seed" and not plant_sid.is_empty():
+			var skey := "seed_" + plant_sid
+			if GAMEPLAY_MODEL_ALIASES.has(skey):
+				var sal: Array = GAMEPLAY_MODEL_ALIASES[skey]
+				return PackedStringArray([String(sal[0]), String(sal[1])])
+			return PackedStringArray(["prop_seed_packet", plant_sid])
+		if kind_s in ["fruit", "herb", "flower", "ingredient", "crop"] and not plant_sid.is_empty() and GAMEPLAY_MODEL_ALIASES.has(plant_sid):
+			var pal_arr: Array = GAMEPLAY_MODEL_ALIASES[plant_sid]
+			var pvar := String(pal_arr[1])
+			var fcol := String(st_d.get("color", "")).strip_edges().to_lower()
+			if kind_s == "flower" and not fcol.is_empty():
+				pvar = fcol
+			return PackedStringArray([String(pal_arr[0]), pvar])
+		if clean_bid.is_empty():
+			clean_bid = String(item.get("block_id", "")).strip_edges()
+		if clean_var == "default":
+			var iv := String(item.get("variant", "default")).strip_edges()
+			if not iv.is_empty():
+				clean_var = iv
+
+	var low_bid := clean_bid.to_lower()
+	if GAMEPLAY_MODEL_ALIASES.has(low_bid):
+		var a2: Array = GAMEPLAY_MODEL_ALIASES[low_bid]
+		var eff_v := String(a2[1]) if (clean_var == "default" or clean_var.is_empty()) else clean_var
+		return PackedStringArray([String(a2[0]), eff_v])
+	if low_bid in FISH_SPECIES_IDS:
+		var fv := "default" if (clean_var.is_empty() or clean_var == "normal") else clean_var
+		return PackedStringArray(["fish_" + low_bid, fv])
+	return PackedStringArray([clean_bid, clean_var])
+
+
+func get_icon_for_item(item: Dictionary) -> Texture2D:
+	if item.is_empty():
+		return _fallback_tex
+	var pair := resolve_gameplay_visual_pair(String(item.get("block_id", "")), String(item.get("variant", "default")), item)
+	return get_item_icon_texture(pair[0], pair[1])
+
+
+func get_item_icon_texture(block_id: String, variant: String = "default") -> Texture2D:
+	var pair := resolve_gameplay_visual_pair(block_id, variant)
+	var clean_bid := pair[0]
+	var clean_var := pair[1]
 	if clean_bid.is_empty():
 		return _fallback_tex
-	var key := make_item_variant_key(clean_bid, variant)
+	var key := make_item_variant_key(clean_bid, clean_var)
 	if icon_textures.has(key):
 		return icon_textures[key]
 	var cache_p: String = _cache_filename_for_key(key)
@@ -145,11 +267,39 @@ func get_item_icon_texture(block_id: String, variant: String = "default") -> Tex
 			icon_textures[key] = tex
 			loaded_from_cache += 1
 			return tex
-	if catalog != null and catalog.has_block(clean_bid) and not is_baking:
-		queue_bake_items([key])
+	if catalog != null and catalog.has_block(clean_bid):
+		if DisplayServer.get_name() == "headless" and catalog.is_ugc_procedural(clean_bid):
+			var sw_tex := _rasterize_procedural_software_icon(clean_bid, clean_var, key)
+			if sw_tex != null:
+				return sw_tex
+		if not is_baking:
+			queue_bake_items([key])
 	if key != clean_bid and icon_textures.has(clean_bid):
 		return icon_textures[clean_bid]
 	return _fallback_tex
+
+
+func _rasterize_procedural_software_icon(block_id: String, variant_name: String, item_key: String) -> Texture2D:
+	if catalog == null or not catalog.is_ugc_procedural(block_id):
+		return null
+	var b_meta: Dictionary = catalog.get_block(block_id)
+	var remap_d: Dictionary = catalog.resolve_effective_remap(block_id, variant_name, {})
+	var res: Dictionary = UgcProceduralAssetBuilder.DeclarativeV2.rasterize_32x32_preview(
+		UgcProceduralAssetBuilder,
+		catalog,
+		b_meta,
+		int(b_meta.get("default_seed", 101)),
+		{},
+		remap_d,
+		0.0
+	)
+	var img: Variant = res.get("image", null)
+	if img is Image and not (img as Image).is_empty():
+		var tex := ImageTexture.create_from_image(img as Image)
+		icon_textures[item_key] = tex
+		baked_this_session += 1
+		return tex
+	return null
 
 
 func get_stats() -> Dictionary:
@@ -182,7 +332,7 @@ func collect_all_catalog_keys() -> Array[String]:
 	for bid_v in b_ids:
 		var bid: String = String(bid_v)
 		var b_meta: Dictionary = catalog.get_block(bid)
-		if bool(b_meta.get("hidden_in_drawer", false)):
+		if bool(b_meta.get("hidden_in_drawer", false)) and not bool(b_meta.get("bake_thumbnail", false)):
 			continue
 		keys.append(bid)
 	if catalog.prefab_mgr != null:
@@ -314,7 +464,7 @@ func _bake_atlas_chunk(chunk_keys: Array[String]) -> void:
 	await RenderingServer.frame_post_draw
 	await RenderingServer.frame_post_draw
 
-	var atlas_img: Image = _vp.get_texture().get_image()
+	var atlas_img: Image = _vp.get_texture().get_image() if (_vp != null and _vp.get_texture() != null) else null
 	if atlas_img != null and not atlas_img.is_empty():
 		for idx in range(chunk_keys.size()):
 			var key: String = chunk_keys[idx]
@@ -325,6 +475,16 @@ func _bake_atlas_chunk(chunk_keys: Array[String]) -> void:
 			final_tile.save_png(_cache_filename_for_key(key))
 			icon_textures[key] = ImageTexture.create_from_image(final_tile)
 			baked_this_session += 1
+	else:
+		for key in chunk_keys:
+			var bid_sw := key
+			var var_sw := "default"
+			if "@" in key:
+				var sp_i := key.find("@")
+				bid_sw = key.substr(0, sp_i)
+				var_sw = key.substr(sp_i + 1)
+			if catalog != null and catalog.is_ugc_procedural(bid_sw):
+				_rasterize_procedural_software_icon(bid_sw, var_sw, key)
 
 	for c in _stage_root.get_children():
 		c.free()

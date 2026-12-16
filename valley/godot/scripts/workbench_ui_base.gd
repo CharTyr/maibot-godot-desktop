@@ -14,8 +14,10 @@ signal request_cycle_weather()
 signal request_ensure_terrain_grid()
 signal request_peek_step(dir_step: int)
 signal request_adjust_solar_hour(delta_hours: float)
+signal request_visual_light_preview(preset_name: String, preview_hour: float)
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
+const OwnedDecorCtrl = preload("res://scripts/valley_owned_decor.gd")
 const MAX_HISTORY: int = 64
 const VP_W: int = 442
 const VP_H: int = 278
@@ -164,6 +166,7 @@ var grabbed_uid: String = ""
 var grabbed_block_id: String = ""
 var grab_is_clone: bool = false
 var grab_start_snap: Dictionary = {}
+var grab_saved_record: Dictionary = {}
 var grab_rot_y: float = 0.0
 var grab_mirror_x: bool = false
 var grab_y_nudge: float = 0.0
@@ -210,6 +213,9 @@ var current_solar_label: String = "10:30"
 
 var history_ctrl: WorkbenchHistoryController = WorkbenchHistoryController.new()
 var indoor_decor_ctrl: WorkbenchIndoorDecorController = WorkbenchIndoorDecorController.new()
+var owned_decor = null
+var is_formal_decor_mode: bool = false
+var formal_decor_root: Control = null
 var undo_stack: Array[Dictionary] = history_ctrl.undo_stack
 var redo_stack: Array[Dictionary] = history_ctrl.redo_stack
 
@@ -277,8 +283,11 @@ func setup(
 	add_child(thumb_baker)
 	thumb_baker.setup(catalog)
 	thumb_baker.thumbnails_ready.connect(func(_st: Dictionary) -> void:
-		if is_open and not is_terra_mode and not is_topology_mode:
-			_rebuild_drawer_items()
+		if is_open:
+			if is_formal_decor_mode:
+				refresh_formal_shelf()
+			elif not is_terra_mode and not is_topology_mode:
+				_rebuild_drawer_items()
 	)
 
 	_build_ui()
@@ -382,6 +391,10 @@ func set_workbench_open(open_state: bool) -> void:
 	if is_instance_valid(_open_anim_tw):
 		_open_anim_tw.kill()
 	if not is_open:
+		if owned_decor != null:
+			owned_decor.on_workbench_closed()
+		else:
+			emit_signal("request_visual_light_preview", "clear", -1.0)
 		if search_input != null and search_input.has_focus():
 			search_input.release_focus()
 		is_terra_mode = false
@@ -426,6 +439,15 @@ func set_workbench_open(open_state: bool) -> void:
 		if thumb_baker != null and not thumb_baker.is_ready and not thumb_baker.is_baking:
 			call_deferred("_force_bake_on_open")
 		refresh_scene_buttons(active_scene_btn_idx)
+		if is_formal_decor_mode:
+			_apply_formal_vs_dev_visibility()
+			if owned_decor != null:
+				owned_decor.on_workbench_opened()
+			if scene_loader != null:
+				scene_loader.set_building_highlight_visible(false)
+			emit_signal("open_state_changed", is_open)
+			return
+		_apply_formal_vs_dev_visibility()
 		_rebuild_mode_drawer()
 		_rebuild_paint_panel()
 		_refresh_ghost_mesh()
@@ -502,10 +524,10 @@ func cycle_xray_mode() -> void:
 func _update_xray_button_visual() -> void:
 	if btn_xray == null:
 		return
-	var txt_map: Dictionary = {"auto": "[\\]透视:自动", "front": "[\\]透视:前剖", "off": "[\\]透视:关"}
+	var txt_map: Dictionary = {"auto": "透视:自动", "front": "透视:前剖", "off": "透视:关"}
 	var tip_map: Dictionary = {"auto": "透视：自动", "front": "透视：前剖", "off": "透视：关闭"}
 	var lbl_map: Dictionary = {"auto": "透视", "front": "前剖", "off": "透视"}
-	btn_xray.text = String(txt_map.get(xray_mode, "[\\]透视:自动"))
+	btn_xray.text = String(txt_map.get(xray_mode, "透视:自动"))
 	btn_xray.tooltip_text = String(tip_map.get(xray_mode, "透视"))
 	if btn_xray is UI.PocketKeyButton:
 		(btn_xray as UI.PocketKeyButton).display_label = String(lbl_map.get(xray_mode, "透视"))
@@ -1638,14 +1660,75 @@ var _scene_picker_is_formal: bool = false
 var _scene_picker_current_path: String = ""
 
 
+func set_formal_decor_mode(enabled: bool) -> void:
+	is_formal_decor_mode = enabled
+	if is_formal_decor_mode:
+		if formal_decor_root == null:
+			_build_formal_ui()
+		is_terra_mode = false
+		is_topology_mode = false
+		is_grab_mode = false
+		is_marquee_mode = false
+		is_marquee_dragging = false
+		is_paint_panel_open = false
+		is_prefab_stamp_mode = false
+		clear_inspected_target()
+		_clear_and_free_ghost_root()
+	else:
+		if owned_decor != null:
+			owned_decor.clear_selection(true)
+			owned_decor.clear_light_preview()
+	_apply_formal_vs_dev_visibility()
+	if is_formal_decor_mode:
+		refresh_formal_shelf()
+
+
+func _apply_formal_vs_dev_visibility() -> void:
+	var show_formal: bool = is_formal_decor_mode and is_open
+	var show_dev: bool = (not is_formal_decor_mode) and is_open
+	if formal_decor_root != null:
+		formal_decor_root.visible = show_formal
+	if top_bar != null:
+		top_bar.visible = show_dev
+	if bottom_panel != null:
+		bottom_panel.visible = show_dev
+	if paint_panel != null and not show_dev:
+		paint_panel.visible = false
+	if context_pill != null and not show_dev:
+		context_pill.visible = false
+	if context_leader != null:
+		context_leader.visible = show_dev
+	if marquee_box_panel != null and not show_dev:
+		marquee_box_panel.visible = false
+	if topology_overlay != null and not show_dev:
+		topology_overlay.visible = false
+
+
+func bind_formal_decor_runtime(world_session: Variant, item_policy: Variant, occupied_check_cb: Callable = Callable()) -> void:
+	if formal_decor_root == null:
+		_build_formal_ui()
+	if owned_decor != null:
+		owned_decor.bind_runtime(world_session, item_policy, occupied_check_cb)
+
+
+func refresh_formal_shelf() -> void:
+	if owned_decor != null:
+		owned_decor.refresh_shelf()
+
+
 func refresh_scene_buttons(active_idx: int = -1, is_formal: Variant = null, current_path: String = "") -> void:
+	var formal_hint_provided: bool = false
 	if active_idx >= 0:
 		active_scene_btn_idx = active_idx
 	if is_formal is bool:
 		_scene_picker_is_formal = bool(is_formal)
+		formal_hint_provided = true
 	elif scene_loader != null and world_topology != null and not scene_loader.current_scene_path.is_empty():
 		if not scene_loader.current_scene_path.begins_with("guest://"):
 			_scene_picker_is_formal = world_topology.is_formal_path(scene_loader.current_scene_path)
+			formal_hint_provided = true
+	if formal_hint_provided and _scene_picker_is_formal != is_formal_decor_mode:
+		set_formal_decor_mode(_scene_picker_is_formal)
 	if not current_path.is_empty():
 		_scene_picker_current_path = current_path
 	elif scene_loader != null:
@@ -1725,6 +1808,21 @@ func refresh_scene_buttons(active_idx: int = -1, is_formal: Variant = null, curr
 
 
 func _build_ui() -> void:
+	_build_dev_ui()
+	_build_formal_ui()
+	_apply_formal_vs_dev_visibility()
+
+
+func _build_formal_ui() -> void:
+	if formal_decor_root != null:
+		return
+	owned_decor = OwnedDecorCtrl.new()
+	formal_decor_root = owned_decor.setup(self)
+	if formal_decor_root != null:
+		add_child(formal_decor_root)
+
+
+func _build_dev_ui() -> void:
 	topology_overlay = UgcTopologyOverlay.new()
 	topology_overlay.setup(scene_loader, scene_loader.capability_bus if scene_loader != null else null, world_topology, pixel_cam, pixel_font)
 	add_child(topology_overlay)
@@ -1779,13 +1877,13 @@ func _build_ui() -> void:
 	row1.add_child(btn_build_mode)
 
 	var btn_g := UI.PocketKeyButton.new("hand", "移动与点选", true, "normal", Vector2(74, 36), false, "移动")
-	btn_g.text = "[Space]抓手"
+	btn_g.text = "抓手"
 	btn_g.pressed.connect(func() -> void: set_grab_mode(not is_grab_mode))
 	btn_grab_mode = btn_g
 	row1.add_child(btn_grab_mode)
 
 	var btn_tr := UI.PocketKeyButton.new("roller", "墙地装修", true, "normal", Vector2(74, 36), false, "地形")
-	btn_tr.text = "[Y]装"
+	btn_tr.text = "装修"
 	btn_tr.pressed.connect(func() -> void: set_terra_mode(not is_terra_mode))
 	btn_terra = btn_tr
 	row1.add_child(btn_terra)
@@ -1797,7 +1895,7 @@ func _build_ui() -> void:
 	row1.add_child(btn_arch_inspect)
 
 	var btn_xr := UI.PocketKeyButton.new("xray", "透视：自动", true, "teal", Vector2(74, 36), false, "透视")
-	btn_xr.text = "[\\]透视:自动"
+	btn_xr.text = "透视:自动"
 	btn_xr.pressed.connect(cycle_xray_mode)
 	btn_xray = btn_xr
 	row1.add_child(btn_xray)
@@ -1845,7 +1943,7 @@ func _build_ui() -> void:
 	row1.add_child(btn_solar_next)
 
 	var btn_tp := UI.PocketKeyButton.new("link_gear", "机关连线", true, "normal", Vector2(74, 36), false, "连线")
-	btn_tp.text = "[~]连线"
+	btn_tp.text = "连线"
 	btn_tp.pressed.connect(func() -> void: set_topology_mode(not is_topology_mode))
 	btn_topology = btn_tp
 	row1.add_child(btn_topology)
@@ -2020,21 +2118,21 @@ func _build_ui() -> void:
 
 	var btn_pt := UI.PocketKeyButton.new("palette", "自由换色", true, "normal", Vector2(60, 30), false, "换色")
 	btn_pt.corner_radius = 8
-	btn_pt.text = "[I]涂装"
+	btn_pt.text = "涂装"
 	btn_pt.pressed.connect(func() -> void: toggle_paint_studio(-1))
 	btn_paint_toggle = btn_pt
 	header_row.add_child(btn_paint_toggle)
 
 	var btn_bm := UI.PocketKeyButton.new("tree", "切换季节", true, "normal", Vector2(60, 30), false, "季节")
 	btn_bm.corner_radius = 8
-	btn_bm.text = "[M]季"
+	btn_bm.text = "季节"
 	btn_bm.pressed.connect(func() -> void: emit_signal("request_cycle_biome"))
 	btn_biome = btn_bm
 	header_row.add_child(btn_biome)
 
 	var btn_wt := UI.PocketKeyButton.new("sun", "切换天气", true, "normal", Vector2(60, 30), false, "天气")
 	btn_wt.corner_radius = 8
-	btn_wt.text = "[U]气"
+	btn_wt.text = "天气"
 	btn_wt.pressed.connect(func() -> void: emit_signal("request_cycle_weather"))
 	btn_weather = btn_wt
 	header_row.add_child(btn_weather)
@@ -2247,6 +2345,8 @@ func get_history_counts() -> Dictionary:
 
 
 func _refresh_history_buttons() -> void:
+	if owned_decor != null:
+		owned_decor._refresh_undo_button()
 	if btn_undo != null:
 		btn_undo.text = "撤%d" % undo_stack.size() if not undo_stack.is_empty() else "撤"
 		if btn_undo is UI.PocketKeyButton:
@@ -3033,7 +3133,7 @@ func _refresh_status_text() -> void:
 
 	if btn_terra != null:
 		btn_terra.visible = not is_topology_mode
-		btn_terra.text = "[Y]装" if is_in else "[Y]岛"
+		btn_terra.text = "装修" if is_in else "地形"
 		btn_terra.tooltip_text = "墙地装修" if is_in else "地形改造"
 		(btn_terra as UI.PocketKeyButton).display_label = "装修" if is_in else "地形"
 	if btn_paint_toggle != null:
@@ -3067,7 +3167,7 @@ func _refresh_status_text() -> void:
 
 	if btn_chem_toggle != null and scene_loader != null and scene_loader.chemistry != null:
 		var c_on: bool = scene_loader.chemistry.enabled
-		btn_chem_toggle.text = ("[H]彩蛋:%d" % scene_loader.chemistry.active_count) if c_on else "[H]彩蛋:关"
+		btn_chem_toggle.text = ("彩蛋:%d" % scene_loader.chemistry.active_count) if c_on else "彩蛋:关"
 
 	if status_label == null:
 		return

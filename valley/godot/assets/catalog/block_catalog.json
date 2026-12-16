@@ -5507,6 +5507,6685 @@
           "fabric_teal": "fabric_ochre"
         }
       }
+    },
+    "prop_garden_bed": {
+      "id": "prop_garden_bed",
+      "label": "户外园艺种植床",
+      "category": "nature_yard",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "ground",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -1.12,
+          0.0,
+          -0.62
+        ],
+        "max": [
+          1.12,
+          0.62,
+          0.62
+        ],
+        "size": [
+          2.24,
+          0.62,
+          1.24
+        ],
+        "top_y": 0.62
+      },
+      "used_ramps": [
+        "wood_cedar",
+        "wood_dark",
+        "wood_oak",
+        "foliage_meadow",
+        "foliage_flower",
+        "foliage_pine"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "oak_light": {
+          "wood_cedar": "wood_oak",
+          "wood_dark": "wood_cedar"
+        },
+        "stone_border": {
+          "wood_cedar": "stone_warm",
+          "wood_dark": "stone_field"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "hollow_box",
+          "size": [
+            2.2,
+            0.42,
+            1.2
+          ],
+          "pos": [
+            0.0,
+            0.21,
+            0.0
+          ],
+          "wall_t": 0.1,
+          "floor_t": 0.08,
+          "open_face": "+y",
+          "ramp": "wood_cedar",
+          "inner_ramp": "wood_dark",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.14,
+            0.5,
+            0.14
+          ],
+          "pos": [
+            -1.04,
+            0.25,
+            -0.54
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.14,
+            0.5,
+            0.14
+          ],
+          "pos": [
+            1.04,
+            0.25,
+            -0.54
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.14,
+            0.5,
+            0.14
+          ],
+          "pos": [
+            -1.04,
+            0.25,
+            0.54
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.14,
+            0.5,
+            0.14
+          ],
+          "pos": [
+            1.04,
+            0.25,
+            0.54
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            1.96,
+            0.24,
+            0.96
+          ],
+          "pos": [
+            0.0,
+            0.22,
+            0.0
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.03,
+          "step_col": 4
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.34,
+            0.96
+          ],
+          "pos": [
+            -0.35,
+            0.24,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.015
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.34,
+            0.96
+          ],
+          "pos": [
+            0.35,
+            0.24,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.015
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.16,
+            0.14,
+            0.16
+          ],
+          "pos": [
+            -0.68,
+            0.44,
+            -0.14
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.14,
+            0.12,
+            0.14
+          ],
+          "pos": [
+            -0.62,
+            0.43,
+            0.18
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.15,
+            0.14,
+            0.15
+          ],
+          "pos": [
+            0.02,
+            0.44,
+            -0.1
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.1,
+            0.09,
+            0.1
+          ],
+          "pos": [
+            0.08,
+            0.52,
+            -0.06
+          ],
+          "ramp": "foliage_flower",
+          "slot": "foliage",
+          "step_col": 1
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.16,
+            0.13,
+            0.16
+          ],
+          "pos": [
+            0.68,
+            0.43,
+            0.06
+          ],
+          "ramp": "foliage_pine",
+          "slot": "foliage"
+        }
+      ],
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 0.36,
+          "min_x": -0.92,
+          "max_x": 0.92,
+          "min_z": -0.44,
+          "max_z": 0.44
+        }
+      ],
+      "declarative_surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 0.36,
+          "min_x": -0.92,
+          "max_x": 0.92,
+          "min_z": -0.44,
+          "max_z": 0.44
+        }
+      ]
+    },
+    "prop_tea_cook_counter": {
+      "id": "prop_tea_cook_counter",
+      "label": "原木茶饮料理台",
+      "category": "kitchen_study",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "ground",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -1.0,
+          0.0,
+          -0.44
+        ],
+        "max": [
+          1.0,
+          1.44,
+          0.46
+        ],
+        "size": [
+          2.0,
+          1.44,
+          0.9
+        ],
+        "top_y": 1.44
+      },
+      "used_ramps": [
+        "wood_dark",
+        "wall_cream",
+        "wood_oak",
+        "brass_gold",
+        "wall_sage",
+        "iron_dark",
+        "terracotta_pot"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "sage_cottage": {
+          "wall_cream": "wall_sage",
+          "wood_oak": "wood_cedar"
+        },
+        "walnut_warm": {
+          "wood_oak": "wood_dark",
+          "wall_sage": "wall_butter"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            1.94,
+            0.12,
+            0.8
+          ],
+          "pos": [
+            0.0,
+            0.06,
+            0.0
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.015
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            1.9,
+            0.8,
+            0.78
+          ],
+          "pos": [
+            0.0,
+            0.52,
+            0.0
+          ],
+          "ramp": "wall_cream",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.54,
+            0.62,
+            0.07
+          ],
+          "pos": [
+            -0.6,
+            0.52,
+            0.39
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.015
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.54,
+            0.62,
+            0.07
+          ],
+          "pos": [
+            0.0,
+            0.52,
+            0.39
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.015
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.54,
+            0.62,
+            0.07
+          ],
+          "pos": [
+            0.6,
+            0.52,
+            0.39
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.015
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.07,
+            0.07
+          ],
+          "pos": [
+            -0.6,
+            0.72,
+            0.44
+          ],
+          "ramp": "brass_gold",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.07,
+            0.07
+          ],
+          "pos": [
+            0.0,
+            0.72,
+            0.44
+          ],
+          "ramp": "brass_gold",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.07,
+            0.07
+          ],
+          "pos": [
+            0.6,
+            0.72,
+            0.44
+          ],
+          "ramp": "brass_gold",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            2.0,
+            0.1,
+            0.88
+          ],
+          "pos": [
+            0.0,
+            0.97,
+            0.01
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            1.98,
+            0.22,
+            0.08
+          ],
+          "pos": [
+            0.0,
+            1.12,
+            -0.39
+          ],
+          "ramp": "wall_sage",
+          "bevel": 0.015
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.48,
+            0.07,
+            0.48
+          ],
+          "pos": [
+            -0.64,
+            1.04,
+            0.02
+          ],
+          "ramp": "iron_dark",
+          "bevel": 0.01
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            -0.64,
+            1.07,
+            0.02
+          ],
+          "profile": [
+            [
+              0.14,
+              0.0
+            ],
+            [
+              0.17,
+              0.08
+            ],
+            [
+              0.15,
+              0.18
+            ],
+            [
+              0.09,
+              0.23
+            ],
+            [
+              0.04,
+              0.27
+            ]
+          ],
+          "sides": 10,
+          "ramp": "terracotta_pot"
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            -0.76,
+            1.24,
+            0.02
+          ],
+          "p_ctrl": [
+            -0.64,
+            1.44,
+            0.02
+          ],
+          "p1": [
+            -0.52,
+            1.24,
+            0.02
+          ],
+          "radius": 0.032,
+          "ramp": "brass_gold"
+        },
+        {
+          "kind": "limb",
+          "p0": [
+            -0.52,
+            1.15,
+            0.02
+          ],
+          "p1": [
+            -0.42,
+            1.24,
+            0.02
+          ],
+          "r_bot": 0.035,
+          "r_top": 0.028,
+          "ramp": "terracotta_pot"
+        }
+      ],
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 1.02,
+          "min_x": -0.22,
+          "max_x": 0.92,
+          "min_z": -0.32,
+          "max_z": 0.36
+        }
+      ],
+      "declarative_surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 1.02,
+          "min_x": -0.22,
+          "max_x": 0.92,
+          "min_z": -0.32,
+          "max_z": 0.36
+        }
+      ]
+    },
+    "prop_low_lantern_wood": {
+      "id": "prop_low_lantern_wood",
+      "label": "池畔低木灯笼",
+      "category": "nature_yard",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "ground",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.24,
+          0.0,
+          -0.24
+        ],
+        "max": [
+          0.24,
+          0.74,
+          0.24
+        ],
+        "size": [
+          0.48,
+          0.74,
+          0.48
+        ],
+        "top_y": 0.74
+      },
+      "used_ramps": [
+        "stone_warm",
+        "wood_dark",
+        "window_night",
+        "wood_cedar"
+      ],
+      "lights": [
+        {
+          "mode": "night",
+          "color": "#FFCC7A",
+          "energy": 0.95,
+          "range": 4.2,
+          "offset": [
+            0.0,
+            0.42,
+            0.0
+          ]
+        }
+      ],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "stone_garden": {
+          "wood_cedar": "stone_warm",
+          "wood_dark": "stone_field"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.46,
+            0.12,
+            0.46
+          ],
+          "pos": [
+            0.0,
+            0.06,
+            0.0
+          ],
+          "ramp": "stone_warm",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.32,
+            0.1,
+            0.32
+          ],
+          "pos": [
+            0.0,
+            0.17,
+            0.0
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.015
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.24,
+            0.32,
+            0.24
+          ],
+          "pos": [
+            0.0,
+            0.38,
+            0.0
+          ],
+          "ramp": "window_night",
+          "slot": "glass",
+          "step_col": 1,
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.36,
+            0.07
+          ],
+          "pos": [
+            -0.14,
+            0.38,
+            -0.14
+          ],
+          "ramp": "wood_cedar",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.36,
+            0.07
+          ],
+          "pos": [
+            0.14,
+            0.38,
+            -0.14
+          ],
+          "ramp": "wood_cedar",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.36,
+            0.07
+          ],
+          "pos": [
+            -0.14,
+            0.38,
+            0.14
+          ],
+          "ramp": "wood_cedar",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.36,
+            0.07
+          ],
+          "pos": [
+            0.14,
+            0.38,
+            0.14
+          ],
+          "ramp": "wood_cedar",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.48,
+            0.1,
+            0.48
+          ],
+          "pos": [
+            0.0,
+            0.6,
+            0.0
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.025
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.22,
+            0.1,
+            0.22
+          ],
+          "pos": [
+            0.0,
+            0.68,
+            0.0
+          ],
+          "ramp": "wood_cedar",
+          "bevel": 0.02
+        }
+      ],
+      "declarative_lights": [
+        {
+          "mode": "night",
+          "color": "#FFCC7A",
+          "energy": 0.95,
+          "range": 4.2,
+          "offset": [
+            0.0,
+            0.42,
+            0.0
+          ]
+        }
+      ]
+    },
+    "prop_fish_creel": {
+      "id": "prop_fish_creel",
+      "label": "编织溪鱼篓",
+      "category": "nature_yard",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "ground",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.26,
+          0.0,
+          -0.24
+        ],
+        "max": [
+          0.26,
+          0.56,
+          0.24
+        ],
+        "size": [
+          0.52,
+          0.56,
+          0.48
+        ],
+        "top_y": 0.56
+      },
+      "used_ramps": [
+        "roof_honey_thatch",
+        "wood_oak",
+        "brass_gold",
+        "wood_dark"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "dark_wicker": {
+          "roof_honey_thatch": "wood_oak",
+          "wood_oak": "wood_dark"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.18,
+              0.0
+            ],
+            [
+              0.24,
+              0.14
+            ],
+            [
+              0.22,
+              0.3
+            ],
+            [
+              0.16,
+              0.38
+            ]
+          ],
+          "sides": 10,
+          "wall_t": 0.05,
+          "open_top": false,
+          "ramp": "roof_honey_thatch"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.16,
+            0.0
+          ],
+          "profile": [
+            [
+              0.245,
+              0.0
+            ],
+            [
+              0.245,
+              0.07
+            ]
+          ],
+          "sides": 10,
+          "ramp": "wood_oak"
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.34,
+            0.08,
+            0.28
+          ],
+          "pos": [
+            0.0,
+            0.4,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.08,
+            0.08,
+            0.08
+          ],
+          "pos": [
+            0.0,
+            0.38,
+            0.16
+          ],
+          "ramp": "brass_gold",
+          "bevel": 0.01
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            -0.2,
+            0.32,
+            0.0
+          ],
+          "p_ctrl": [
+            0.0,
+            0.62,
+            -0.06
+          ],
+          "p1": [
+            0.2,
+            0.32,
+            0.0
+          ],
+          "radius": 0.032,
+          "ramp": "wood_dark"
+        }
+      ]
+    },
+    "prop_mug_warm": {
+      "id": "prop_mug_warm",
+      "label": "手捏暖陶马克杯",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.15,
+          0.0,
+          -0.15
+        ],
+        "max": [
+          0.2,
+          0.24,
+          0.15
+        ],
+        "size": [
+          0.35,
+          0.24,
+          0.3
+        ],
+        "top_y": 0.24
+      },
+      "used_ramps": [
+        "wall_cream",
+        "wood_cedar",
+        "wood_oak"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "sage_mug": {
+          "wall_cream": "wall_sage"
+        },
+        "coral_mug": {
+          "wall_cream": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.09,
+              0.0
+            ],
+            [
+              0.11,
+              0.04
+            ],
+            [
+              0.11,
+              0.2
+            ],
+            [
+              0.1,
+              0.24
+            ]
+          ],
+          "sides": 10,
+          "wall_t": 0.04,
+          "open_top": true,
+          "ramp": "wall_cream",
+          "inner_ramp": "wood_cedar"
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            0.1,
+            0.19,
+            0.0
+          ],
+          "p_ctrl": [
+            0.2,
+            0.12,
+            0.0
+          ],
+          "p1": [
+            0.1,
+            0.06,
+            0.0
+          ],
+          "radius": 0.032,
+          "ramp": "wall_cream"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.14,
+              0.0
+            ],
+            [
+              0.15,
+              0.03
+            ],
+            [
+              0.1,
+              0.03
+            ]
+          ],
+          "sides": 10,
+          "ramp": "wood_oak"
+        }
+      ]
+    },
+    "in_rug_oatmeal_bed": {
+      "id": "in_rug_oatmeal_bed",
+      "label": "燕麦编织床边毯",
+      "category": "indoor_furniture",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "ground",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -1.4,
+          0.0,
+          -0.9
+        ],
+        "max": [
+          1.4,
+          0.055,
+          0.9
+        ],
+        "size": [
+          2.8,
+          0.055,
+          1.8
+        ],
+        "top_y": 0.055
+      },
+      "used_ramps": [
+        "wall_cream",
+        "fabric_cream",
+        "wood_drift"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "sage_trim": {
+          "wood_drift": "wall_sage"
+        },
+        "terracotta_trim": {
+          "wood_drift": "roof_terracotta"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            2.8,
+            0.045,
+            1.8
+          ],
+          "pos": [
+            0.0,
+            0.022,
+            0.0
+          ],
+          "ramp": "wall_cream",
+          "bevel": 0.01,
+          "no_collider": true
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            2.44,
+            0.052,
+            1.48
+          ],
+          "pos": [
+            0.0,
+            0.026,
+            0.0
+          ],
+          "ramp": "fabric_cream",
+          "bevel": 0.008,
+          "no_collider": true
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            2.56,
+            0.054,
+            0.12
+          ],
+          "pos": [
+            0.0,
+            0.027,
+            -0.68
+          ],
+          "ramp": "wood_drift",
+          "bevel": 0.005,
+          "no_collider": true
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            2.56,
+            0.054,
+            0.12
+          ],
+          "pos": [
+            0.0,
+            0.027,
+            0.68
+          ],
+          "ramp": "wood_drift",
+          "bevel": 0.005,
+          "no_collider": true
+        }
+      ]
+    },
+    "in_doormat_woven": {
+      "id": "in_doormat_woven",
+      "label": "入户麻绳编织垫",
+      "category": "indoor_furniture",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "ground",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": true,
+      "brushable": false,
+      "hidden_in_drawer": false,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.9,
+          0.0,
+          -0.5
+        ],
+        "max": [
+          0.9,
+          0.05,
+          0.5
+        ],
+        "size": [
+          1.8,
+          0.05,
+          1.0
+        ],
+        "top_y": 0.05
+      },
+      "used_ramps": [
+        "wood_oak",
+        "roof_honey_thatch",
+        "roof_terracotta"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "teal_stripe": {
+          "roof_terracotta": "fabric_teal"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            1.8,
+            0.04,
+            1.0
+          ],
+          "pos": [
+            0.0,
+            0.02,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.01,
+          "no_collider": true
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            1.54,
+            0.046,
+            0.76
+          ],
+          "pos": [
+            0.0,
+            0.023,
+            0.0
+          ],
+          "ramp": "roof_honey_thatch",
+          "bevel": 0.008,
+          "no_collider": true
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            1.2,
+            0.05,
+            0.1
+          ],
+          "pos": [
+            0.0,
+            0.025,
+            0.0
+          ],
+          "ramp": "roof_terracotta",
+          "bevel": 0.005,
+          "no_collider": true
+        }
+      ]
+    },
+    "prop_fishing_rod": {
+      "id": "prop_fishing_rod",
+      "label": "轻木溪畔鱼竿",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.46,
+          0.04,
+          -0.1
+        ],
+        "max": [
+          0.66,
+          0.8,
+          0.16
+        ],
+        "size": [
+          1.12,
+          0.76,
+          0.26
+        ],
+        "top_y": 0.8
+      },
+      "used_ramps": [
+        "wood_oak",
+        "brass_gold",
+        "roof_honey_thatch",
+        "wall_sky",
+        "fabric_coral"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "limb",
+          "p0": [
+            -0.42,
+            0.06,
+            0.0
+          ],
+          "p1": [
+            -0.16,
+            0.24,
+            0.0
+          ],
+          "r_bot": 0.045,
+          "r_top": 0.042,
+          "ramp": "wood_oak"
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.12,
+            0.1
+          ],
+          "pos": [
+            -0.2,
+            0.14,
+            0.05
+          ],
+          "ramp": "brass_gold",
+          "bevel": 0.02
+        },
+        {
+          "kind": "limb",
+          "p0": [
+            -0.16,
+            0.24,
+            0.0
+          ],
+          "p1": [
+            0.56,
+            0.76,
+            0.0
+          ],
+          "r_bot": 0.036,
+          "r_top": 0.032,
+          "ramp": "roof_honey_thatch"
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            0.56,
+            0.76,
+            0.0
+          ],
+          "p_ctrl": [
+            0.62,
+            0.44,
+            0.04
+          ],
+          "p1": [
+            0.54,
+            0.18,
+            0.06
+          ],
+          "radius": 0.032,
+          "ramp": "wall_sky"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.54,
+            0.08,
+            0.06
+          ],
+          "profile": [
+            [
+              0.04,
+              0.0
+            ],
+            [
+              0.08,
+              0.05
+            ],
+            [
+              0.08,
+              0.1
+            ],
+            [
+              0.03,
+              0.14
+            ]
+          ],
+          "sides": 8,
+          "ramp": "fabric_coral"
+        }
+      ]
+    },
+    "prop_watering_can": {
+      "id": "prop_watering_can",
+      "label": "红铜细嘴洒水壶",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.36,
+          0.0,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.56,
+          0.2
+        ],
+        "size": [
+          0.92,
+          0.56,
+          0.4
+        ],
+        "top_y": 0.56
+      },
+      "used_ramps": [
+        "terracotta_pot",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.18,
+              0.0
+            ],
+            [
+              0.19,
+              0.18
+            ],
+            [
+              0.16,
+              0.34
+            ],
+            [
+              0.12,
+              0.36
+            ]
+          ],
+          "sides": 10,
+          "ramp": "terracotta_pot"
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            -0.15,
+            0.3,
+            0.0
+          ],
+          "p_ctrl": [
+            0.0,
+            0.56,
+            0.0
+          ],
+          "p1": [
+            0.14,
+            0.32,
+            0.0
+          ],
+          "radius": 0.034,
+          "ramp": "brass_gold"
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            -0.16,
+            0.3,
+            0.0
+          ],
+          "p_ctrl": [
+            -0.34,
+            0.18,
+            0.0
+          ],
+          "p1": [
+            -0.17,
+            0.07,
+            0.0
+          ],
+          "radius": 0.034,
+          "ramp": "brass_gold"
+        },
+        {
+          "kind": "limb",
+          "p0": [
+            0.16,
+            0.1,
+            0.0
+          ],
+          "p1": [
+            0.46,
+            0.36,
+            0.0
+          ],
+          "r_bot": 0.045,
+          "r_top": 0.032,
+          "ramp": "terracotta_pot"
+        },
+        {
+          "kind": "limb",
+          "p0": [
+            0.44,
+            0.35,
+            0.0
+          ],
+          "p1": [
+            0.54,
+            0.41,
+            0.0
+          ],
+          "r_bot": 0.04,
+          "r_top": 0.085,
+          "ramp": "brass_gold"
+        }
+      ]
+    },
+    "prop_seed_packet": {
+      "id": "prop_seed_packet",
+      "label": "园艺种子纸包",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.2,
+          0.0,
+          -0.09
+        ],
+        "max": [
+          0.2,
+          0.5,
+          0.12
+        ],
+        "size": [
+          0.4,
+          0.5,
+          0.21
+        ],
+        "top_y": 0.5
+      },
+      "used_ramps": [
+        "wall_butter",
+        "wood_oak",
+        "fabric_coral",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "tomato": {
+          "fabric_coral": "fabric_coral"
+        },
+        "strawberry": {
+          "fabric_coral": "roof_berry_red"
+        },
+        "carrot": {
+          "fabric_coral": "roof_terracotta"
+        },
+        "daisy": {
+          "fabric_coral": "wall_cream"
+        },
+        "tulip": {
+          "fabric_coral": "wall_blush"
+        },
+        "herb_mint": {
+          "fabric_coral": "fabric_teal"
+        },
+        "apple": {
+          "fabric_coral": "roof_berry_red",
+          "wall_butter": "wall_cream"
+        },
+        "radish": {
+          "fabric_coral": "wall_blush",
+          "wall_butter": "wall_cream"
+        },
+        "lavender": {
+          "fabric_coral": "roof_lavender"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.36,
+            0.44,
+            0.12
+          ],
+          "pos": [
+            0.0,
+            0.22,
+            0.0
+          ],
+          "ramp": "wall_butter",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.38,
+            0.08,
+            0.14
+          ],
+          "pos": [
+            0.0,
+            0.46,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.015
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.22,
+            0.2,
+            0.07
+          ],
+          "pos": [
+            0.0,
+            0.22,
+            0.05
+          ],
+          "ramp": "fabric_coral",
+          "bevel": 0.015
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.08,
+            0.07,
+            0.06
+          ],
+          "pos": [
+            0.0,
+            0.33,
+            0.07
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_tea_tin": {
+      "id": "prop_tea_tin",
+      "label": "清香绿茶罐",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.16,
+          0.0,
+          -0.16
+        ],
+        "max": [
+          0.16,
+          0.42,
+          0.16
+        ],
+        "size": [
+          0.32,
+          0.42,
+          0.32
+        ],
+        "top_y": 0.42
+      },
+      "used_ramps": [
+        "wall_sage",
+        "wall_cream",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.14,
+              0.0
+            ],
+            [
+              0.15,
+              0.04
+            ],
+            [
+              0.15,
+              0.3
+            ],
+            [
+              0.13,
+              0.34
+            ]
+          ],
+          "sides": 10,
+          "ramp": "wall_sage"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.12,
+            0.0
+          ],
+          "profile": [
+            [
+              0.156,
+              0.0
+            ],
+            [
+              0.156,
+              0.12
+            ]
+          ],
+          "sides": 10,
+          "ramp": "wall_cream"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.33,
+            0.0
+          ],
+          "profile": [
+            [
+              0.145,
+              0.0
+            ],
+            [
+              0.145,
+              0.06
+            ],
+            [
+              0.06,
+              0.09
+            ]
+          ],
+          "sides": 10,
+          "ramp": "brass_gold"
+        }
+      ]
+    },
+    "prop_flour_sack": {
+      "id": "prop_flour_sack",
+      "label": "石磨小麦粉袋",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.22,
+          0.0,
+          -0.22
+        ],
+        "max": [
+          0.22,
+          0.44,
+          0.24
+        ],
+        "size": [
+          0.44,
+          0.44,
+          0.46
+        ],
+        "top_y": 0.44
+      },
+      "used_ramps": [
+        "fabric_cream",
+        "wood_cedar",
+        "roof_honey_thatch"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.16,
+              0.0
+            ],
+            [
+              0.22,
+              0.12
+            ],
+            [
+              0.2,
+              0.28
+            ],
+            [
+              0.1,
+              0.36
+            ],
+            [
+              0.15,
+              0.44
+            ]
+          ],
+          "sides": 10,
+          "ramp": "fabric_cream"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.33,
+            0.0
+          ],
+          "profile": [
+            [
+              0.12,
+              0.0
+            ],
+            [
+              0.12,
+              0.05
+            ]
+          ],
+          "sides": 10,
+          "ramp": "wood_cedar"
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.14,
+            0.14,
+            0.07
+          ],
+          "pos": [
+            0.0,
+            0.18,
+            0.19
+          ],
+          "ramp": "roof_honey_thatch",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "prop_serving_tray": {
+      "id": "prop_serving_tray",
+      "label": "橡木茶点托盘",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": true,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.38,
+          0.0,
+          -0.22
+        ],
+        "max": [
+          0.38,
+          0.18,
+          0.22
+        ],
+        "size": [
+          0.76,
+          0.18,
+          0.44
+        ],
+        "top_y": 0.18
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_cedar",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "hollow_box",
+          "size": [
+            0.64,
+            0.1,
+            0.44
+          ],
+          "pos": [
+            0.0,
+            0.05,
+            0.0
+          ],
+          "wall_t": 0.065,
+          "floor_t": 0.065,
+          "open_face": "+y",
+          "ramp": "wood_oak",
+          "inner_ramp": "wood_cedar",
+          "bevel": 0.015
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            -0.3,
+            0.1,
+            -0.1
+          ],
+          "p_ctrl": [
+            -0.38,
+            0.18,
+            0.0
+          ],
+          "p1": [
+            -0.3,
+            0.1,
+            0.1
+          ],
+          "radius": 0.032,
+          "ramp": "brass_gold"
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            0.3,
+            0.1,
+            -0.1
+          ],
+          "p_ctrl": [
+            0.38,
+            0.18,
+            0.0
+          ],
+          "p1": [
+            0.3,
+            0.1,
+            0.1
+          ],
+          "radius": 0.032,
+          "ramp": "brass_gold"
+        }
+      ],
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 0.07,
+          "min_x": -0.24,
+          "max_x": 0.24,
+          "min_z": -0.14,
+          "max_z": 0.14
+        }
+      ],
+      "declarative_surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 0.07,
+          "min_x": -0.24,
+          "max_x": 0.24,
+          "min_z": -0.14,
+          "max_z": 0.14
+        }
+      ]
+    },
+    "prop_picnic_basket": {
+      "id": "prop_picnic_basket",
+      "label": "藤编野餐篮",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.3,
+          0.0,
+          -0.22
+        ],
+        "max": [
+          0.3,
+          0.62,
+          0.22
+        ],
+        "size": [
+          0.6,
+          0.62,
+          0.44
+        ],
+        "top_y": 0.62
+      },
+      "used_ramps": [
+        "roof_honey_thatch",
+        "wood_oak",
+        "fabric_coral",
+        "wood_cedar"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.56,
+            0.3,
+            0.38
+          ],
+          "pos": [
+            0.0,
+            0.15,
+            0.0
+          ],
+          "ramp": "roof_honey_thatch",
+          "bevel": 0.03
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.6,
+            0.09,
+            0.42
+          ],
+          "pos": [
+            0.0,
+            0.32,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.24,
+            0.09,
+            0.44
+          ],
+          "pos": [
+            0.0,
+            0.34,
+            0.0
+          ],
+          "ramp": "fabric_coral",
+          "bevel": 0.015
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            -0.24,
+            0.34,
+            0.0
+          ],
+          "p_ctrl": [
+            0.0,
+            0.64,
+            0.0
+          ],
+          "p1": [
+            0.24,
+            0.34,
+            0.0
+          ],
+          "radius": 0.036,
+          "ramp": "wood_cedar"
+        }
+      ]
+    },
+    "fish_sunny_crucian": {
+      "id": "fish_sunny_crucian",
+      "label": "晴溪鲫鱼",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "wall_butter",
+        "wood_oak",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "wall_butter": "wall_cream",
+          "wood_oak": "wall_blush"
+        },
+        "melanistic": {
+          "wall_butter": "iron_dark",
+          "wood_oak": "stone_slate"
+        },
+        "gold": {
+          "wall_butter": "brass_gold",
+          "wood_oak": "fabric_ochre"
+        },
+        "spotted": {
+          "wood_oak": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.5,
+            0.28,
+            0.16
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "wall_butter",
+          "bevel": 0.055999999999999994
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.16,
+            0.2296,
+            0.1376
+          ],
+          "pos": [
+            0.32,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "wall_butter",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.36,
+            0.1008,
+            0.18
+          ],
+          "pos": [
+            0.04,
+            0.26480000000000004,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.22,
+            0.11,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.39849999999999997,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.11
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.11
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.18,
+            0.24,
+            0.07
+          ],
+          "pos": [
+            -0.2784,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.19
+          ],
+          "pos": [
+            0.21000000000000002,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_moonlight_bass": {
+      "id": "fish_moonlight_bass",
+      "label": "月光鲈鱼",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "wall_sky",
+        "stone_slate",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "wall_sky": "wall_cream",
+          "stone_slate": "wall_blush"
+        },
+        "melanistic": {
+          "wall_sky": "iron_dark",
+          "stone_slate": "stone_slate"
+        },
+        "gold": {
+          "wall_sky": "brass_gold",
+          "stone_slate": "fabric_ochre"
+        },
+        "spotted": {
+          "stone_slate": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.62,
+            0.22,
+            0.14
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "wall_sky",
+          "bevel": 0.049
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.1984,
+            0.18039999999999998,
+            0.12040000000000001
+          ],
+          "pos": [
+            0.3872,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "wall_sky",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.44639999999999996,
+            0.07919999999999999,
+            0.16
+          ],
+          "pos": [
+            0.04,
+            0.2552,
+            0.0
+          ],
+          "ramp": "stone_slate",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.28,
+            0.1,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.365,
+            0.0
+          ],
+          "ramp": "stone_slate",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.1
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "stone_slate",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.1
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "stone_slate",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.2,
+            0.24,
+            0.07
+          ],
+          "pos": [
+            -0.34600000000000003,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "stone_slate",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.17
+          ],
+          "pos": [
+            0.2508,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_goldspot_carp": {
+      "id": "fish_goldspot_carp",
+      "label": "金斑鲤鱼",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "brass_gold",
+        "fabric_ochre",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "brass_gold": "wall_cream",
+          "fabric_ochre": "wall_blush"
+        },
+        "melanistic": {
+          "brass_gold": "iron_dark",
+          "fabric_ochre": "stone_slate"
+        },
+        "gold": {
+          "brass_gold": "brass_gold",
+          "fabric_ochre": "fabric_ochre"
+        },
+        "spotted": {
+          "fabric_ochre": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.56,
+            0.3,
+            0.18
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "brass_gold",
+          "bevel": 0.063
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.17920000000000003,
+            0.24599999999999997,
+            0.1548
+          ],
+          "pos": [
+            0.3536,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "brass_gold",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.4032,
+            0.108,
+            0.19999999999999998
+          ],
+          "pos": [
+            0.04,
+            0.268,
+            0.0
+          ],
+          "ramp": "fabric_ochre",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.28,
+            0.13,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.4155,
+            0.0
+          ],
+          "ramp": "fabric_ochre",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.12
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "fabric_ochre",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.12
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "fabric_ochre",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.24,
+            0.3,
+            0.07
+          ],
+          "pos": [
+            -0.33120000000000005,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "fabric_ochre",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.21
+          ],
+          "pos": [
+            0.23040000000000005,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_mossrock_catfish": {
+      "id": "fish_mossrock_catfish",
+      "label": "苔岩鲇鱼",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "roof_moss_green",
+        "wood_dark",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "roof_moss_green": "wall_cream",
+          "wood_dark": "wall_blush"
+        },
+        "melanistic": {
+          "roof_moss_green": "iron_dark",
+          "wood_dark": "stone_slate"
+        },
+        "gold": {
+          "roof_moss_green": "brass_gold",
+          "wood_dark": "fabric_ochre"
+        },
+        "spotted": {
+          "wood_dark": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.64,
+            0.2,
+            0.22
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "roof_moss_green",
+          "bevel": 0.06999999999999999
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.2048,
+            0.164,
+            0.1892
+          ],
+          "pos": [
+            0.39840000000000003,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "roof_moss_green",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.4608,
+            0.072,
+            0.24
+          ],
+          "pos": [
+            0.04,
+            0.252,
+            0.0
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.24,
+            0.09,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.35150000000000003,
+            0.0
+          ],
+          "ramp": "wood_dark",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.14
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.14
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "wood_dark",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.22,
+            0.18,
+            0.07
+          ],
+          "pos": [
+            -0.36360000000000003,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "wood_dark",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.25
+          ],
+          "pos": [
+            0.2576,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        },
+        {
+          "kind": "limb",
+          "p0": [
+            0.36,
+            0.18,
+            0.08
+          ],
+          "p1": [
+            0.48,
+            0.12,
+            0.18
+          ],
+          "r_bot": 0.032,
+          "r_top": 0.032,
+          "ramp": "wood_dark"
+        },
+        {
+          "kind": "limb",
+          "p0": [
+            0.36,
+            0.18,
+            -0.08
+          ],
+          "p1": [
+            0.48,
+            0.12,
+            -0.18
+          ],
+          "r_bot": 0.032,
+          "r_top": 0.032,
+          "ramp": "wood_dark"
+        }
+      ]
+    },
+    "fish_mist_salmon": {
+      "id": "fish_mist_salmon",
+      "label": "雾港鲑",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "fabric_coral",
+        "roof_slate_blue",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "fabric_coral": "wall_cream",
+          "roof_slate_blue": "wall_blush"
+        },
+        "melanistic": {
+          "fabric_coral": "iron_dark",
+          "roof_slate_blue": "stone_slate"
+        },
+        "gold": {
+          "fabric_coral": "brass_gold",
+          "roof_slate_blue": "fabric_ochre"
+        },
+        "spotted": {
+          "roof_slate_blue": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.66,
+            0.24,
+            0.16
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "fabric_coral",
+          "bevel": 0.055999999999999994
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.21120000000000003,
+            0.19679999999999997,
+            0.1376
+          ],
+          "pos": [
+            0.4096,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "fabric_coral",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.4752,
+            0.08639999999999999,
+            0.18
+          ],
+          "pos": [
+            0.04,
+            0.2584,
+            0.0
+          ],
+          "ramp": "roof_slate_blue",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.24,
+            0.1,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.37499999999999994,
+            0.0
+          ],
+          "ramp": "roof_slate_blue",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.11
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "roof_slate_blue",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.11
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "roof_slate_blue",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.22,
+            0.26,
+            0.07
+          ],
+          "pos": [
+            -0.37360000000000004,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "roof_slate_blue",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.19
+          ],
+          "pos": [
+            0.2644,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_sakura_ayu": {
+      "id": "fish_sakura_ayu",
+      "label": "樱瓣香鱼",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "wall_blush",
+        "foliage_flower",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "wall_blush": "wall_cream",
+          "foliage_flower": "wall_blush"
+        },
+        "melanistic": {
+          "wall_blush": "iron_dark",
+          "foliage_flower": "stone_slate"
+        },
+        "gold": {
+          "wall_blush": "brass_gold",
+          "foliage_flower": "fabric_ochre"
+        },
+        "spotted": {
+          "foliage_flower": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.56,
+            0.16,
+            0.12
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "wall_blush",
+          "bevel": 0.041999999999999996
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.17920000000000003,
+            0.13119999999999998,
+            0.1032
+          ],
+          "pos": [
+            0.3536,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "wall_blush",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.4032,
+            0.0576,
+            0.13999999999999999
+          ],
+          "pos": [
+            0.04,
+            0.2456,
+            0.0
+          ],
+          "ramp": "foliage_flower",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.18,
+            0.09,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.3315,
+            0.0
+          ],
+          "ramp": "foliage_flower",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.09
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "foliage_flower",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.09
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "foliage_flower",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.16,
+            0.18,
+            0.07
+          ],
+          "pos": [
+            -0.3008,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "foliage_flower",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.15
+          ],
+          "pos": [
+            0.23040000000000005,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_jade_medaka": {
+      "id": "fish_jade_medaka",
+      "label": "翡翠鳉",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "fabric_teal",
+        "wall_sage",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "fabric_teal": "wall_cream",
+          "wall_sage": "wall_blush"
+        },
+        "melanistic": {
+          "fabric_teal": "iron_dark",
+          "wall_sage": "stone_slate"
+        },
+        "gold": {
+          "fabric_teal": "brass_gold",
+          "wall_sage": "fabric_ochre"
+        },
+        "spotted": {
+          "wall_sage": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.4,
+            0.18,
+            0.12
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "fabric_teal",
+          "bevel": 0.041999999999999996
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.128,
+            0.14759999999999998,
+            0.1032
+          ],
+          "pos": [
+            0.264,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "fabric_teal",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.288,
+            0.0648,
+            0.13999999999999999
+          ],
+          "pos": [
+            0.04,
+            0.2488,
+            0.0
+          ],
+          "ramp": "wall_sage",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.16,
+            0.11,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.3485,
+            0.0
+          ],
+          "ramp": "wall_sage",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.09
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "wall_sage",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.09
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "wall_sage",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.18,
+            0.22,
+            0.07
+          ],
+          "pos": [
+            -0.2284,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "wall_sage",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.15
+          ],
+          "pos": [
+            0.17600000000000002,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_silverline_pike": {
+      "id": "fish_silverline_pike",
+      "label": "银线梭子鱼",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "stone_slate",
+        "sky_water",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "stone_slate": "wall_cream",
+          "sky_water": "wall_blush"
+        },
+        "melanistic": {
+          "stone_slate": "iron_dark",
+          "sky_water": "stone_slate"
+        },
+        "gold": {
+          "stone_slate": "brass_gold",
+          "sky_water": "fabric_ochre"
+        },
+        "spotted": {
+          "sky_water": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.74,
+            0.18,
+            0.14
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "stone_slate",
+          "bevel": 0.049
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.2368,
+            0.14759999999999998,
+            0.12040000000000001
+          ],
+          "pos": [
+            0.4544,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "stone_slate",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.5327999999999999,
+            0.0648,
+            0.16
+          ],
+          "pos": [
+            0.04,
+            0.2488,
+            0.0
+          ],
+          "ramp": "sky_water",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.2,
+            0.1,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.345,
+            0.0
+          ],
+          "ramp": "sky_water",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.1
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "sky_water",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.1
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "sky_water",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.2,
+            0.22,
+            0.07
+          ],
+          "pos": [
+            -0.406,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "sky_water",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.17
+          ],
+          "pos": [
+            0.29159999999999997,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_amber_koi": {
+      "id": "fish_amber_koi",
+      "label": "琥珀锦鲤",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "roof_terracotta",
+        "brass_gold",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "roof_terracotta": "wall_cream",
+          "brass_gold": "wall_blush"
+        },
+        "melanistic": {
+          "roof_terracotta": "iron_dark",
+          "brass_gold": "stone_slate"
+        },
+        "gold": {
+          "roof_terracotta": "brass_gold",
+          "brass_gold": "fabric_ochre"
+        },
+        "spotted": {
+          "brass_gold": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.56,
+            0.3,
+            0.18
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "roof_terracotta",
+          "bevel": 0.063
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.17920000000000003,
+            0.24599999999999997,
+            0.1548
+          ],
+          "pos": [
+            0.3536,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "roof_terracotta",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.4032,
+            0.108,
+            0.19999999999999998
+          ],
+          "pos": [
+            0.04,
+            0.268,
+            0.0
+          ],
+          "ramp": "brass_gold",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.28,
+            0.13,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.4155,
+            0.0
+          ],
+          "ramp": "brass_gold",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.12
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "brass_gold",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.12
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "brass_gold",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.24,
+            0.3,
+            0.07
+          ],
+          "pos": [
+            -0.33120000000000005,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "brass_gold",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.21
+          ],
+          "pos": [
+            0.23040000000000005,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_startail_betta": {
+      "id": "fish_startail_betta",
+      "label": "星尾斗鱼",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "roof_lavender",
+        "fabric_navy",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "roof_lavender": "wall_cream",
+          "fabric_navy": "wall_blush"
+        },
+        "melanistic": {
+          "roof_lavender": "iron_dark",
+          "fabric_navy": "stone_slate"
+        },
+        "gold": {
+          "roof_lavender": "brass_gold",
+          "fabric_navy": "fabric_ochre"
+        },
+        "spotted": {
+          "fabric_navy": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.42,
+            0.22,
+            0.12
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "roof_lavender",
+          "bevel": 0.041999999999999996
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.1344,
+            0.18039999999999998,
+            0.1032
+          ],
+          "pos": [
+            0.2752,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "roof_lavender",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.3024,
+            0.07919999999999999,
+            0.13999999999999999
+          ],
+          "pos": [
+            0.04,
+            0.2552,
+            0.0
+          ],
+          "ramp": "fabric_navy",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.26,
+            0.18,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.393,
+            0.0
+          ],
+          "ramp": "fabric_navy",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.09
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "fabric_navy",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.09
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "fabric_navy",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.3,
+            0.36,
+            0.07
+          ],
+          "pos": [
+            -0.284,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "fabric_navy",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.15
+          ],
+          "pos": [
+            0.18280000000000002,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_frost_char": {
+      "id": "fish_frost_char",
+      "label": "霜溪红点鲑",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "wall_sky",
+        "roof_berry_red",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "wall_sky": "wall_cream",
+          "roof_berry_red": "wall_blush"
+        },
+        "melanistic": {
+          "wall_sky": "iron_dark",
+          "roof_berry_red": "stone_slate"
+        },
+        "gold": {
+          "wall_sky": "brass_gold",
+          "roof_berry_red": "fabric_ochre"
+        },
+        "spotted": {
+          "roof_berry_red": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.66,
+            0.24,
+            0.16
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "wall_sky",
+          "bevel": 0.055999999999999994
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.21120000000000003,
+            0.19679999999999997,
+            0.1376
+          ],
+          "pos": [
+            0.4096,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "wall_sky",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.4752,
+            0.08639999999999999,
+            0.18
+          ],
+          "pos": [
+            0.04,
+            0.2584,
+            0.0
+          ],
+          "ramp": "roof_berry_red",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.24,
+            0.1,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.37499999999999994,
+            0.0
+          ],
+          "ramp": "roof_berry_red",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.11
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "roof_berry_red",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.11
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "roof_berry_red",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.22,
+            0.26,
+            0.07
+          ],
+          "pos": [
+            -0.37360000000000004,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "roof_berry_red",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.19
+          ],
+          "pos": [
+            0.2644,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "fish_honey_loach": {
+      "id": "fish_honey_loach",
+      "label": "蜜纹泥鳅",
+      "category": "wall_surface_prop",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.56,
+          0.06,
+          -0.2
+        ],
+        "max": [
+          0.56,
+          0.52,
+          0.2
+        ],
+        "size": [
+          1.12,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "roof_honey_thatch",
+        "wood_cedar",
+        "outline"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "normal": {},
+        "albino": {
+          "roof_honey_thatch": "wall_cream",
+          "wood_cedar": "wall_blush"
+        },
+        "melanistic": {
+          "roof_honey_thatch": "iron_dark",
+          "wood_cedar": "stone_slate"
+        },
+        "gold": {
+          "roof_honey_thatch": "brass_gold",
+          "wood_cedar": "fabric_ochre"
+        },
+        "spotted": {
+          "wood_cedar": "fabric_coral"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.72,
+            0.14,
+            0.14
+          ],
+          "pos": [
+            0.04,
+            0.22,
+            0.0
+          ],
+          "ramp": "roof_honey_thatch",
+          "bevel": 0.049
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.2304,
+            0.1148,
+            0.12040000000000001
+          ],
+          "pos": [
+            0.4432,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            90.0,
+            0.0
+          ],
+          "ramp": "roof_honey_thatch",
+          "top_ratio": 0.25
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.5184,
+            0.0504,
+            0.16
+          ],
+          "pos": [
+            0.04,
+            0.2424,
+            0.0
+          ],
+          "ramp": "wood_cedar",
+          "bevel": 0.02
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.4,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.02,
+            0.31800000000000006,
+            0.0
+          ],
+          "ramp": "wood_cedar",
+          "slope_dir": "-x",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            0.1
+          ],
+          "rot_deg": [
+            0.0,
+            -24.0,
+            0.0
+          ],
+          "ramp": "wood_cedar",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.08,
+            0.07
+          ],
+          "pos": [
+            0.12,
+            0.16,
+            -0.1
+          ],
+          "rot_deg": [
+            0.0,
+            24.0,
+            0.0
+          ],
+          "ramp": "wood_cedar",
+          "bevel": 0.01
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.18,
+            0.14,
+            0.07
+          ],
+          "pos": [
+            -0.3884,
+            0.22,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "wood_cedar",
+          "top_ratio": 0.18
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.17
+          ],
+          "pos": [
+            0.2848,
+            0.25,
+            0.0
+          ],
+          "ramp": "outline",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "prop_fruit_apple": {
+      "id": "prop_fruit_apple",
+      "label": "晴风苹果",
+      "category": "terrain_flora",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.2,
+          0.0,
+          -0.2
+        ],
+        "max": [
+          0.2,
+          0.4,
+          0.2
+        ],
+        "size": [
+          0.4,
+          0.4,
+          0.4
+        ],
+        "top_y": 0.4
+      },
+      "used_ramps": [
+        "roof_berry_red",
+        "wood_dark",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.08,
+              0.0
+            ],
+            [
+              0.18,
+              0.07
+            ],
+            [
+              0.2,
+              0.18
+            ],
+            [
+              0.16,
+              0.28
+            ],
+            [
+              0.08,
+              0.3
+            ]
+          ],
+          "sides": 10,
+          "ramp": "roof_berry_red"
+        },
+        {
+          "kind": "limb",
+          "p0": [
+            0.0,
+            0.26,
+            0.0
+          ],
+          "p1": [
+            0.03,
+            0.38,
+            0.0
+          ],
+          "r_bot": 0.032,
+          "r_top": 0.032,
+          "ramp": "wood_dark"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.09,
+            0.06,
+            0.06
+          ],
+          "pos": [
+            0.08,
+            0.34,
+            0.02
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_fruit_tomato": {
+      "id": "prop_fruit_tomato",
+      "label": "樱桃番茄",
+      "category": "terrain_flora",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.22,
+          0.0,
+          -0.18
+        ],
+        "max": [
+          0.23,
+          0.29,
+          0.18
+        ],
+        "size": [
+          0.45,
+          0.29,
+          0.36
+        ],
+        "top_y": 0.29
+      },
+      "used_ramps": [
+        "fabric_coral",
+        "roof_berry_red",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            -0.08,
+            0.0,
+            0.04
+          ],
+          "profile": [
+            [
+              0.06,
+              0.0
+            ],
+            [
+              0.14,
+              0.08
+            ],
+            [
+              0.13,
+              0.18
+            ],
+            [
+              0.05,
+              0.22
+            ]
+          ],
+          "sides": 10,
+          "ramp": "fabric_coral"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.11,
+            0.0,
+            -0.05
+          ],
+          "profile": [
+            [
+              0.05,
+              0.0
+            ],
+            [
+              0.12,
+              0.07
+            ],
+            [
+              0.11,
+              0.16
+            ],
+            [
+              0.04,
+              0.2
+            ]
+          ],
+          "sides": 10,
+          "ramp": "roof_berry_red"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.14,
+            0.06,
+            0.12
+          ],
+          "pos": [
+            0.01,
+            0.23,
+            0.0
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_fruit_strawberry": {
+      "id": "prop_fruit_strawberry",
+      "label": "奶油草莓",
+      "category": "terrain_flora",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.18,
+          0.0,
+          -0.18
+        ],
+        "max": [
+          0.18,
+          0.39,
+          0.18
+        ],
+        "size": [
+          0.36,
+          0.39,
+          0.36
+        ],
+        "top_y": 0.39
+      },
+      "used_ramps": [
+        "roof_berry_red",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.04,
+              0.0
+            ],
+            [
+              0.14,
+              0.1
+            ],
+            [
+              0.18,
+              0.22
+            ],
+            [
+              0.12,
+              0.3
+            ],
+            [
+              0.05,
+              0.31
+            ]
+          ],
+          "sides": 10,
+          "ramp": "roof_berry_red"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.14,
+            0.07,
+            0.14
+          ],
+          "pos": [
+            0.0,
+            0.32,
+            0.0
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_herb_mint": {
+      "id": "prop_herb_mint",
+      "label": "清露薄荷叶",
+      "category": "terrain_flora",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.24,
+          0.0,
+          -0.2
+        ],
+        "max": [
+          0.24,
+          0.46,
+          0.2
+        ],
+        "size": [
+          0.48,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.46
+      },
+      "used_ramps": [
+        "foliage_pine",
+        "roof_honey_thatch",
+        "foliage_meadow",
+        "wall_sage"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "limb",
+          "p0": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "p1": [
+            0.0,
+            0.22,
+            0.0
+          ],
+          "r_bot": 0.045,
+          "r_top": 0.05,
+          "ramp": "foliage_pine"
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.12,
+            0.07,
+            0.12
+          ],
+          "pos": [
+            0.0,
+            0.1,
+            0.0
+          ],
+          "ramp": "roof_honey_thatch",
+          "bevel": 0.01
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.16,
+            0.12,
+            0.16
+          ],
+          "pos": [
+            -0.08,
+            0.28,
+            0.04
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.15,
+            0.12,
+            0.15
+          ],
+          "pos": [
+            0.09,
+            0.3,
+            -0.04
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.12,
+            0.1,
+            0.12
+          ],
+          "pos": [
+            0.0,
+            0.36,
+            0.0
+          ],
+          "ramp": "wall_sage",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_crop_carrot": {
+      "id": "prop_crop_carrot",
+      "label": "蜜甜胡萝卜",
+      "category": "terrain_flora",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.28,
+          0.04,
+          -0.14
+        ],
+        "max": [
+          0.42,
+          0.42,
+          0.14
+        ],
+        "size": [
+          0.7,
+          0.38,
+          0.28
+        ],
+        "top_y": 0.42
+      },
+      "used_ramps": [
+        "roof_terracotta",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "limb",
+          "p0": [
+            -0.24,
+            0.08,
+            0.0
+          ],
+          "p1": [
+            0.18,
+            0.26,
+            0.0
+          ],
+          "r_bot": 0.035,
+          "r_top": 0.11,
+          "ramp": "roof_terracotta"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.14,
+            0.11,
+            0.12
+          ],
+          "pos": [
+            0.28,
+            0.3,
+            0.0
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_crop_radish": {
+      "id": "prop_crop_radish",
+      "label": "樱桃水萝卜",
+      "category": "terrain_flora",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.18,
+          0.04,
+          -0.18
+        ],
+        "max": [
+          0.18,
+          0.47,
+          0.18
+        ],
+        "size": [
+          0.36,
+          0.43,
+          0.36
+        ],
+        "top_y": 0.47
+      },
+      "used_ramps": [
+        "wall_blush",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.04,
+            0.0
+          ],
+          "profile": [
+            [
+              0.03,
+              0.0
+            ],
+            [
+              0.16,
+              0.1
+            ],
+            [
+              0.17,
+              0.2
+            ],
+            [
+              0.08,
+              0.26
+            ]
+          ],
+          "sides": 10,
+          "ramp": "wall_blush"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.14,
+            0.12,
+            0.14
+          ],
+          "pos": [
+            0.0,
+            0.35,
+            0.0
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_flower_daisy": {
+      "id": "prop_flower_daisy",
+      "label": "晨光雏菊",
+      "category": "terrain_flora",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.2,
+          0.0,
+          -0.2
+        ],
+        "max": [
+          0.2,
+          0.46,
+          0.2
+        ],
+        "size": [
+          0.4,
+          0.46,
+          0.4
+        ],
+        "top_y": 0.46
+      },
+      "used_ramps": [
+        "foliage_meadow",
+        "wall_cream",
+        "brass_gold"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "butter": {
+          "wall_cream": "wall_butter"
+        },
+        "blush": {
+          "wall_cream": "wall_blush"
+        },
+        "sky": {
+          "wall_cream": "wall_sky"
+        },
+        "coral": {
+          "wall_cream": "fabric_coral"
+        },
+        "lavender": {
+          "wall_cream": "roof_lavender"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "limb",
+          "p0": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "p1": [
+            0.0,
+            0.34,
+            0.0
+          ],
+          "r_bot": 0.032,
+          "r_top": 0.032,
+          "ramp": "foliage_meadow"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.1,
+            0.06,
+            0.07
+          ],
+          "pos": [
+            -0.08,
+            0.16,
+            0.0
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.32,
+            0.0
+          ],
+          "profile": [
+            [
+              0.18,
+              0.0
+            ],
+            [
+              0.2,
+              0.06
+            ],
+            [
+              0.08,
+              0.08
+            ]
+          ],
+          "sides": 10,
+          "ramp": "wall_cream"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.38,
+            0.0
+          ],
+          "profile": [
+            [
+              0.08,
+              0.0
+            ],
+            [
+              0.09,
+              0.05
+            ],
+            [
+              0.04,
+              0.07
+            ]
+          ],
+          "sides": 8,
+          "ramp": "brass_gold"
+        }
+      ]
+    },
+    "prop_flower_lavender": {
+      "id": "prop_flower_lavender",
+      "label": "海风薰衣草",
+      "category": "terrain_flora",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.18,
+          0.0,
+          -0.14
+        ],
+        "max": [
+          0.18,
+          0.6,
+          0.14
+        ],
+        "size": [
+          0.36,
+          0.6,
+          0.28
+        ],
+        "top_y": 0.6
+      },
+      "used_ramps": [
+        "foliage_pine",
+        "fabric_cream",
+        "roof_lavender",
+        "wall_lavender"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "sky": {
+          "roof_lavender": "wall_sky"
+        },
+        "blush": {
+          "roof_lavender": "wall_blush"
+        },
+        "teal": {
+          "roof_lavender": "fabric_teal"
+        },
+        "berry": {
+          "roof_lavender": "roof_berry_red"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "limb",
+          "p0": [
+            -0.05,
+            0.0,
+            0.0
+          ],
+          "p1": [
+            -0.08,
+            0.34,
+            0.02
+          ],
+          "r_bot": 0.032,
+          "r_top": 0.032,
+          "ramp": "foliage_pine"
+        },
+        {
+          "kind": "limb",
+          "p0": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "p1": [
+            0.0,
+            0.38,
+            0.0
+          ],
+          "r_bot": 0.032,
+          "r_top": 0.032,
+          "ramp": "foliage_pine"
+        },
+        {
+          "kind": "limb",
+          "p0": [
+            0.05,
+            0.0,
+            0.0
+          ],
+          "p1": [
+            0.08,
+            0.33,
+            -0.02
+          ],
+          "r_bot": 0.032,
+          "r_top": 0.032,
+          "ramp": "foliage_pine"
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.14,
+            0.07,
+            0.1
+          ],
+          "pos": [
+            0.0,
+            0.14,
+            0.0
+          ],
+          "ramp": "fabric_cream",
+          "bevel": 0.01
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.08,
+            0.14,
+            0.08
+          ],
+          "pos": [
+            -0.09,
+            0.4,
+            0.02
+          ],
+          "ramp": "roof_lavender",
+          "slot": "foliage"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.09,
+            0.16,
+            0.09
+          ],
+          "pos": [
+            0.0,
+            0.44,
+            0.0
+          ],
+          "ramp": "roof_lavender",
+          "slot": "foliage"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.08,
+            0.14,
+            0.08
+          ],
+          "pos": [
+            0.09,
+            0.39,
+            -0.02
+          ],
+          "ramp": "wall_lavender",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_flower_tulip": {
+      "id": "prop_flower_tulip",
+      "label": "暖阳郁金香",
+      "category": "terrain_flora",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.16,
+          0.0,
+          -0.16
+        ],
+        "max": [
+          0.16,
+          0.52,
+          0.16
+        ],
+        "size": [
+          0.32,
+          0.52,
+          0.32
+        ],
+        "top_y": 0.52
+      },
+      "used_ramps": [
+        "foliage_meadow",
+        "fabric_coral",
+        "wall_butter"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {},
+        "butter": {
+          "fabric_coral": "wall_butter"
+        },
+        "berry": {
+          "fabric_coral": "roof_berry_red"
+        },
+        "cream": {
+          "fabric_coral": "wall_cream"
+        },
+        "lavender": {
+          "fabric_coral": "roof_lavender"
+        }
+      },
+      "primitives": [
+        {
+          "kind": "limb",
+          "p0": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "p1": [
+            0.0,
+            0.3,
+            0.0
+          ],
+          "r_bot": 0.034,
+          "r_top": 0.032,
+          "ramp": "foliage_meadow"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.08,
+            0.14,
+            0.06
+          ],
+          "pos": [
+            -0.08,
+            0.16,
+            0.0
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.28,
+            0.0
+          ],
+          "profile": [
+            [
+              0.06,
+              0.0
+            ],
+            [
+              0.14,
+              0.08
+            ],
+            [
+              0.13,
+              0.2
+            ],
+            [
+              0.1,
+              0.24
+            ]
+          ],
+          "sides": 10,
+          "wall_t": 0.04,
+          "open_top": true,
+          "ramp": "fabric_coral",
+          "inner_ramp": "wall_butter"
+        }
+      ]
+    },
+    "prop_dish_apple_tart": {
+      "id": "prop_dish_apple_tart",
+      "label": "暖香苹果派",
+      "category": "kitchen_study",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.26,
+          0.0,
+          -0.26
+        ],
+        "max": [
+          0.26,
+          0.22,
+          0.26
+        ],
+        "size": [
+          0.52,
+          0.22,
+          0.52
+        ],
+        "top_y": 0.22
+      },
+      "used_ramps": [
+        "wall_cream",
+        "roof_honey_thatch",
+        "roof_terracotta",
+        "wood_oak"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.22,
+              0.0
+            ],
+            [
+              0.26,
+              0.04
+            ],
+            [
+              0.24,
+              0.06
+            ]
+          ],
+          "sides": 12,
+          "ramp": "wall_cream"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.04,
+            0.0
+          ],
+          "profile": [
+            [
+              0.18,
+              0.0
+            ],
+            [
+              0.21,
+              0.08
+            ],
+            [
+              0.19,
+              0.12
+            ]
+          ],
+          "sides": 12,
+          "ramp": "roof_honey_thatch"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.13,
+            0.0
+          ],
+          "profile": [
+            [
+              0.17,
+              0.0
+            ],
+            [
+              0.15,
+              0.05
+            ],
+            [
+              0.06,
+              0.06
+            ]
+          ],
+          "sides": 10,
+          "ramp": "roof_terracotta"
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.3,
+            0.07,
+            0.07
+          ],
+          "pos": [
+            0.0,
+            0.17,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.01
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.07,
+            0.07,
+            0.3
+          ],
+          "pos": [
+            0.0,
+            0.17,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.01
+        }
+      ]
+    },
+    "prop_dish_herb_tea": {
+      "id": "prop_dish_herb_tea",
+      "label": "清露薄荷茶",
+      "category": "kitchen_study",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.2,
+          0.0,
+          -0.2
+        ],
+        "max": [
+          0.22,
+          0.29,
+          0.2
+        ],
+        "size": [
+          0.42,
+          0.29,
+          0.4
+        ],
+        "top_y": 0.29
+      },
+      "used_ramps": [
+        "wall_cream",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.16,
+              0.0
+            ],
+            [
+              0.2,
+              0.04
+            ],
+            [
+              0.18,
+              0.05
+            ]
+          ],
+          "sides": 10,
+          "ramp": "wall_cream"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.04,
+            0.0
+          ],
+          "profile": [
+            [
+              0.09,
+              0.0
+            ],
+            [
+              0.13,
+              0.1
+            ],
+            [
+              0.14,
+              0.2
+            ]
+          ],
+          "sides": 10,
+          "wall_t": 0.04,
+          "open_top": true,
+          "ramp": "wall_cream",
+          "inner_ramp": "foliage_meadow"
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            0.12,
+            0.19,
+            0.0
+          ],
+          "p_ctrl": [
+            0.22,
+            0.13,
+            0.0
+          ],
+          "p1": [
+            0.11,
+            0.08,
+            0.0
+          ],
+          "radius": 0.032,
+          "ramp": "wall_cream"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.07,
+            0.05,
+            0.07
+          ],
+          "pos": [
+            -0.02,
+            0.24,
+            0.02
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_dish_baked_carp": {
+      "id": "prop_dish_baked_carp",
+      "label": "香草炉烤鱼",
+      "category": "kitchen_study",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.3,
+          0.0,
+          -0.18
+        ],
+        "max": [
+          0.3,
+          0.28,
+          0.18
+        ],
+        "size": [
+          0.6,
+          0.28,
+          0.36
+        ],
+        "top_y": 0.28
+      },
+      "used_ramps": [
+        "wall_cream",
+        "wood_cedar",
+        "wood_oak",
+        "foliage_meadow",
+        "wall_butter"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.6,
+            0.07,
+            0.34
+          ],
+          "pos": [
+            0.0,
+            0.035,
+            0.0
+          ],
+          "ramp": "wall_cream",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.42,
+            0.14,
+            0.18
+          ],
+          "pos": [
+            0.02,
+            0.13,
+            0.0
+          ],
+          "ramp": "wood_cedar",
+          "bevel": 0.04
+        },
+        {
+          "kind": "wedge",
+          "size": [
+            0.14,
+            0.12,
+            0.1
+          ],
+          "pos": [
+            -0.22,
+            0.13,
+            0.0
+          ],
+          "rot_deg": [
+            0.0,
+            -90.0,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "top_ratio": 0.2
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.08,
+            0.06,
+            0.08
+          ],
+          "pos": [
+            0.06,
+            0.22,
+            0.02
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.09,
+            0.07,
+            0.09
+          ],
+          "pos": [
+            -0.08,
+            0.2,
+            0.04
+          ],
+          "ramp": "wall_butter",
+          "bevel": 0.02
+        }
+      ]
+    },
+    "prop_dish_strawberry_toast": {
+      "id": "prop_dish_strawberry_toast",
+      "label": "奶油草莓吐司",
+      "category": "kitchen_study",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.22,
+          0.0,
+          -0.18
+        ],
+        "max": [
+          0.22,
+          0.28,
+          0.18
+        ],
+        "size": [
+          0.44,
+          0.28,
+          0.36
+        ],
+        "top_y": 0.28
+      },
+      "used_ramps": [
+        "wood_oak",
+        "roof_honey_thatch",
+        "wall_cream",
+        "roof_berry_red"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.42,
+            0.07,
+            0.36
+          ],
+          "pos": [
+            0.0,
+            0.035,
+            0.0
+          ],
+          "ramp": "wood_oak",
+          "bevel": 0.02
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.3,
+            0.1,
+            0.28
+          ],
+          "pos": [
+            0.0,
+            0.11,
+            0.0
+          ],
+          "ramp": "roof_honey_thatch",
+          "bevel": 0.025
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.24,
+            0.07,
+            0.22
+          ],
+          "pos": [
+            0.0,
+            0.18,
+            0.0
+          ],
+          "ramp": "wall_cream",
+          "bevel": 0.02
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            -0.06,
+            0.2,
+            0.04
+          ],
+          "profile": [
+            [
+              0.04,
+              0.0
+            ],
+            [
+              0.07,
+              0.04
+            ],
+            [
+              0.04,
+              0.08
+            ]
+          ],
+          "sides": 8,
+          "ramp": "roof_berry_red"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.07,
+            0.2,
+            -0.03
+          ],
+          "profile": [
+            [
+              0.04,
+              0.0
+            ],
+            [
+              0.07,
+              0.04
+            ],
+            [
+              0.04,
+              0.08
+            ]
+          ],
+          "sides": 8,
+          "ramp": "roof_berry_red"
+        }
+      ]
+    },
+    "prop_dish_carrot_soup": {
+      "id": "prop_dish_carrot_soup",
+      "label": "暖甜胡萝卜浓汤",
+      "category": "kitchen_study",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.24,
+          0.0,
+          -0.24
+        ],
+        "max": [
+          0.24,
+          0.24,
+          0.24
+        ],
+        "size": [
+          0.48,
+          0.24,
+          0.48
+        ],
+        "top_y": 0.24
+      },
+      "used_ramps": [
+        "stone_warm",
+        "roof_terracotta",
+        "wall_cream"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.14,
+              0.0
+            ],
+            [
+              0.22,
+              0.1
+            ],
+            [
+              0.23,
+              0.2
+            ]
+          ],
+          "sides": 12,
+          "wall_t": 0.045,
+          "open_top": true,
+          "ramp": "stone_warm",
+          "inner_ramp": "roof_terracotta"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.16,
+            0.0
+          ],
+          "profile": [
+            [
+              0.17,
+              0.0
+            ],
+            [
+              0.17,
+              0.03
+            ],
+            [
+              0.02,
+              0.04
+            ]
+          ],
+          "sides": 10,
+          "ramp": "roof_terracotta"
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.09,
+            0.07,
+            0.09
+          ],
+          "pos": [
+            0.0,
+            0.2,
+            0.0
+          ],
+          "ramp": "wall_cream",
+          "bevel": 0.02
+        }
+      ]
+    },
+    "prop_dish_wildflower_salad": {
+      "id": "prop_dish_wildflower_salad",
+      "label": "春风花叶沙拉",
+      "category": "kitchen_study",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.26,
+          0.0,
+          -0.26
+        ],
+        "max": [
+          0.26,
+          0.36,
+          0.26
+        ],
+        "size": [
+          0.52,
+          0.36,
+          0.52
+        ],
+        "top_y": 0.36
+      },
+      "used_ramps": [
+        "wood_oak",
+        "wood_cedar",
+        "foliage_meadow",
+        "fabric_coral",
+        "wall_butter"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.16,
+              0.0
+            ],
+            [
+              0.25,
+              0.1
+            ],
+            [
+              0.26,
+              0.18
+            ]
+          ],
+          "sides": 12,
+          "wall_t": 0.045,
+          "open_top": true,
+          "ramp": "wood_oak",
+          "inner_ramp": "wood_cedar"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.2,
+            0.11,
+            0.2
+          ],
+          "pos": [
+            0.0,
+            0.21,
+            0.0
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.08,
+            0.07,
+            0.08
+          ],
+          "pos": [
+            -0.08,
+            0.29,
+            0.04
+          ],
+          "ramp": "fabric_coral",
+          "slot": "foliage"
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.08,
+            0.07,
+            0.08
+          ],
+          "pos": [
+            0.08,
+            0.28,
+            -0.05
+          ],
+          "ramp": "wall_butter",
+          "slot": "foliage"
+        }
+      ]
+    },
+    "prop_dish_harvest_stew": {
+      "id": "prop_dish_harvest_stew",
+      "label": "小岛丰收暖锅",
+      "category": "kitchen_study",
+      "source": "ugc_procedural",
+      "archetype": "ugc_primitive_assembly",
+      "mount": "surface",
+      "rotatable": true,
+      "glass_mode": "warm",
+      "is_wall_host": false,
+      "is_surface_host": false,
+      "is_flat_floor": false,
+      "brushable": false,
+      "hidden_in_drawer": true,
+      "bake_thumbnail": true,
+      "default_seed": 101,
+      "aabb": {
+        "min": [
+          -0.34,
+          0.0,
+          -0.26
+        ],
+        "max": [
+          0.34,
+          0.32,
+          0.26
+        ],
+        "size": [
+          0.68,
+          0.32,
+          0.52
+        ],
+        "top_y": 0.32
+      },
+      "used_ramps": [
+        "iron_dark",
+        "wall_butter",
+        "roof_terracotta",
+        "foliage_meadow"
+      ],
+      "lights": [],
+      "sockets": [],
+      "variants": {
+        "default": {}
+      },
+      "primitives": [
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "profile": [
+            [
+              0.2,
+              0.0
+            ],
+            [
+              0.26,
+              0.08
+            ],
+            [
+              0.26,
+              0.24
+            ],
+            [
+              0.24,
+              0.26
+            ]
+          ],
+          "sides": 12,
+          "wall_t": 0.05,
+          "open_top": true,
+          "ramp": "iron_dark",
+          "inner_ramp": "wall_butter"
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            -0.24,
+            0.2,
+            -0.06
+          ],
+          "p_ctrl": [
+            -0.34,
+            0.22,
+            0.0
+          ],
+          "p1": [
+            -0.24,
+            0.2,
+            0.06
+          ],
+          "radius": 0.032,
+          "ramp": "iron_dark"
+        },
+        {
+          "kind": "curved_tube",
+          "p0": [
+            0.24,
+            0.2,
+            -0.06
+          ],
+          "p_ctrl": [
+            0.34,
+            0.22,
+            0.0
+          ],
+          "p1": [
+            0.24,
+            0.2,
+            0.06
+          ],
+          "radius": 0.032,
+          "ramp": "iron_dark"
+        },
+        {
+          "kind": "lathe",
+          "pos": [
+            0.0,
+            0.2,
+            0.0
+          ],
+          "profile": [
+            [
+              0.2,
+              0.0
+            ],
+            [
+              0.2,
+              0.04
+            ],
+            [
+              0.02,
+              0.05
+            ]
+          ],
+          "sides": 10,
+          "ramp": "wall_butter"
+        },
+        {
+          "kind": "chamfer_box",
+          "size": [
+            0.09,
+            0.07,
+            0.09
+          ],
+          "pos": [
+            -0.07,
+            0.25,
+            0.04
+          ],
+          "ramp": "roof_terracotta",
+          "bevel": 0.02
+        },
+        {
+          "kind": "foliage_puff",
+          "radii": [
+            0.08,
+            0.06,
+            0.08
+          ],
+          "pos": [
+            0.07,
+            0.26,
+            -0.03
+          ],
+          "ramp": "foliage_meadow",
+          "slot": "foliage"
+        }
+      ]
     }
   }
 }

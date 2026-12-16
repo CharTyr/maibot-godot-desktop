@@ -185,6 +185,91 @@ func perform_undo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 				return mu_res
 			toast_s = "已撤销调整"
 			msg = toast_s
+		"owned_place":
+			var od_p: Variant = wb.get("owned_decor") if wb != null else null
+			var ws_p: Variant = od_p._resolve_world_session() if (od_p is Object) else null
+			var led_p: Variant = od_p._resolve_ledger() if (od_p is Object) else null
+			var iid_p: String = String(act.get("item_id", ""))
+			var own_p: String = String(act.get("owner_id", "player"))
+			var uid_op: String = String(act.get("inst_uid", iid_p))
+			if od_p is Object and ws_p != null and led_p != null:
+				var occ_p: Dictionary = od_p.check_placed_item_occupancy(iid_p, uid_op)
+				if bool(occ_p.get("blocked", false)):
+					undo_stack.append(act)
+					wb._show_toast("无法撤销")
+					return {"ok": false, "reason": String(occ_p.get("reason", "seat_in_use"))}
+				var res_op: Dictionary = ws_p.commit_item_op(scene_loader, od_p._resolve_solar_hour(), func() -> Dictionary:
+					return led_p.store_placed_item(scene_loader, own_p, iid_p)
+				)
+				if not bool(res_op.get("ok", false)):
+					undo_stack.append(act)
+					return res_op
+				od_p.clear_selection(false)
+				od_p.refresh_shelf()
+				toast_s = "已撤销摆放"
+				msg = toast_s
+		"owned_store":
+			var od_s: Variant = wb.get("owned_decor") if wb != null else null
+			var ws_s: Variant = od_s._resolve_world_session() if (od_s is Object) else null
+			var led_s: Variant = od_s._resolve_ledger() if (od_s is Object) else null
+			var iid_s: String = String(act.get("item_id", ""))
+			var own_s: String = String(act.get("owner_id", "player"))
+			if od_s is Object and ws_s != null and led_s != null:
+				var res_os: Dictionary = ws_s.commit_item_op(scene_loader, od_s._resolve_solar_hour(), func() -> Dictionary:
+					return led_s.place_item_in_world(scene_loader, own_s, iid_s, act.get("pos", [0.0, 0.0, 0.0]), float(act.get("rot_y", 0.0)), bool(act.get("mirror_x", false)))
+				)
+				if not bool(res_os.get("ok", false)):
+					undo_stack.append(act)
+					return res_os
+				od_s.clear_selection(false)
+				od_s.refresh_shelf()
+				toast_s = "已恢复摆放"
+				msg = toast_s
+		"owned_move":
+			var od_m: Variant = wb.get("owned_decor") if wb != null else null
+			var ws_m: Variant = od_m._resolve_world_session() if (od_m is Object) else null
+			var led_m: Variant = od_m._resolve_ledger() if (od_m is Object) else null
+			var iid_m: String = String(act.get("item_id", ""))
+			var uid_om: String = String(act.get("inst_uid", iid_m))
+			var bf_m: Dictionary = act.get("before", {})
+			if od_m is Object and ws_m != null and led_m != null and not bf_m.is_empty():
+				var occ_m: Dictionary = od_m.check_placed_item_occupancy(iid_m, uid_om)
+				if bool(occ_m.get("blocked", false)):
+					undo_stack.append(act)
+					wb._show_toast("无法撤销")
+					return {"ok": false, "reason": String(occ_m.get("reason", "seat_in_use"))}
+				var rec_om: Dictionary = scene_loader.find_record_by_item_id(iid_m)
+				if rec_om.is_empty():
+					rec_om = scene_loader.find_record_by_uid(uid_om)
+				if not rec_om.is_empty() and is_instance_valid(rec_om.get("node", null)):
+					var res_om: Dictionary = ws_m.commit_item_op(scene_loader, od_m._resolve_solar_hour(), func() -> Dictionary:
+						var bp: Vector3 = bf_m["pos"] as Vector3
+						var br: float = float(bf_m["rot_y"])
+						var bm: bool = bool(bf_m["mirror_x"])
+						var tr_r: Dictionary = scene_loader.transform_placed_block(
+							rec_om["node"] as Node3D, bp, br, bm,
+							String(bf_m.get("attached_bldg", "")), String(bf_m.get("attached_face", "")),
+							true, true, bf_m.get("surface_binding", {})
+						)
+						if not bool(tr_r.get("ok", false)):
+							return tr_r
+						if (led_m.items as Dictionary).has(iid_m):
+							var it_m: Dictionary = led_m.items[iid_m]
+							var lc_m: Dictionary = it_m.get("location", {})
+							if String(lc_m.get("kind", "")) == "placed":
+								lc_m["pos"] = [snappedf(bp.x, 0.001), snappedf(bp.y, 0.001), snappedf(bp.z, 0.001)]
+								lc_m["rot_y"] = snappedf(br, 0.1)
+								lc_m["mirror_x"] = bm
+								it_m["location"] = lc_m
+								it_m["revision"] = int(it_m.get("revision", 0)) + 1
+						return {"ok": true}
+					)
+					if not bool(res_om.get("ok", false)):
+						undo_stack.append(act)
+						return res_om
+				od_m.clear_selection(false)
+				toast_s = "已撤销移动"
+				msg = toast_s
 
 	redo_stack.append(act)
 	wb._refresh_history_buttons()
@@ -286,6 +371,80 @@ func perform_redo(wb: Control, scene_loader: ValleySceneLoader) -> Dictionary:
 				return mr_res
 			toast_s = "已重做调整"
 			msg = toast_s
+		"owned_place":
+			var od_rp: Variant = wb.get("owned_decor") if wb != null else null
+			var ws_rp: Variant = od_rp._resolve_world_session() if (od_rp is Object) else null
+			var led_rp: Variant = od_rp._resolve_ledger() if (od_rp is Object) else null
+			var iid_rp: String = String(act.get("item_id", ""))
+			var own_rp: String = String(act.get("owner_id", "player"))
+			if od_rp is Object and ws_rp != null and led_rp != null:
+				var res_rp: Dictionary = ws_rp.commit_item_op(scene_loader, od_rp._resolve_solar_hour(), func() -> Dictionary:
+					return led_rp.place_item_in_world(scene_loader, own_rp, iid_rp, act.get("pos", [0.0, 0.0, 0.0]), float(act.get("rot_y", 0.0)), bool(act.get("mirror_x", false)))
+				)
+				if not bool(res_rp.get("ok", false)):
+					redo_stack.append(act)
+					return res_rp
+				od_rp.clear_selection(false)
+				od_rp.refresh_shelf()
+				toast_s = "已重做摆放"
+				msg = toast_s
+		"owned_store":
+			var od_rs: Variant = wb.get("owned_decor") if wb != null else null
+			var ws_rs: Variant = od_rs._resolve_world_session() if (od_rs is Object) else null
+			var led_rs: Variant = od_rs._resolve_ledger() if (od_rs is Object) else null
+			var iid_rs: String = String(act.get("item_id", ""))
+			var own_rs: String = String(act.get("owner_id", "player"))
+			if od_rs is Object and ws_rs != null and led_rs != null:
+				var res_rs: Dictionary = ws_rs.commit_item_op(scene_loader, od_rs._resolve_solar_hour(), func() -> Dictionary:
+					return led_rs.store_placed_item(scene_loader, own_rs, iid_rs)
+				)
+				if not bool(res_rs.get("ok", false)):
+					redo_stack.append(act)
+					return res_rs
+				od_rs.clear_selection(false)
+				od_rs.refresh_shelf()
+				toast_s = "已重做收回"
+				msg = toast_s
+		"owned_move":
+			var od_rm: Variant = wb.get("owned_decor") if wb != null else null
+			var ws_rm: Variant = od_rm._resolve_world_session() if (od_rm is Object) else null
+			var led_rm: Variant = od_rm._resolve_ledger() if (od_rm is Object) else null
+			var iid_rm: String = String(act.get("item_id", ""))
+			var uid_rm: String = String(act.get("inst_uid", iid_rm))
+			var af_rm: Dictionary = act.get("after", {})
+			if od_rm is Object and ws_rm != null and led_rm != null and not af_rm.is_empty():
+				var rec_rm: Dictionary = scene_loader.find_record_by_item_id(iid_rm)
+				if rec_rm.is_empty():
+					rec_rm = scene_loader.find_record_by_uid(uid_rm)
+				if not rec_rm.is_empty() and is_instance_valid(rec_rm.get("node", null)):
+					var res_rm: Dictionary = ws_rm.commit_item_op(scene_loader, od_rm._resolve_solar_hour(), func() -> Dictionary:
+						var ap: Vector3 = af_rm["pos"] as Vector3
+						var ar: float = float(af_rm["rot_y"])
+						var am: bool = bool(af_rm["mirror_x"])
+						var tr_r2: Dictionary = scene_loader.transform_placed_block(
+							rec_rm["node"] as Node3D, ap, ar, am,
+							String(af_rm.get("attached_bldg", "")), String(af_rm.get("attached_face", "")),
+							true, true, af_rm.get("surface_binding", {})
+						)
+						if not bool(tr_r2.get("ok", false)):
+							return tr_r2
+						if (led_rm.items as Dictionary).has(iid_rm):
+							var it_r2: Dictionary = led_rm.items[iid_rm]
+							var lc_r2: Dictionary = it_r2.get("location", {})
+							if String(lc_r2.get("kind", "")) == "placed":
+								lc_r2["pos"] = [snappedf(ap.x, 0.001), snappedf(ap.y, 0.001), snappedf(ap.z, 0.001)]
+								lc_r2["rot_y"] = snappedf(ar, 0.1)
+								lc_r2["mirror_x"] = am
+								it_r2["location"] = lc_r2
+								it_r2["revision"] = int(it_r2.get("revision", 0)) + 1
+						return {"ok": true}
+					)
+					if not bool(res_rm.get("ok", false)):
+						redo_stack.append(act)
+						return res_rm
+				od_rm.clear_selection(false)
+				toast_s = "已重做移动"
+				msg = toast_s
 
 	undo_stack.append(act)
 	wb._refresh_history_buttons()

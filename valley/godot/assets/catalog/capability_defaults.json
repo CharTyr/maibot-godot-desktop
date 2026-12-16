@@ -29,7 +29,7 @@
       ]
     },
     {
-      "match_ids": ["lantern_wall_iron", "lantern_pole_wood", "in_floor_lamp", "prop_table_lamp", "wall_sconce_double_candle", "ugc_clock_kiosk_pillar"],
+      "match_ids": ["lantern_wall_iron", "lantern_pole_wood", "in_floor_lamp", "prop_table_lamp", "wall_sconce_double_candle", "ugc_clock_kiosk_pillar", "prop_low_lantern_wood"],
       "tags": ["lighting", "illumination", "switchable"],
       "state": {"powered": true, "dim_level": 1.0},
       "emitted_signals": ["on_interacted", "on_power_on", "on_power_off", "on_state_changed"],
@@ -57,7 +57,7 @@
       ]
     },
     {
-      "match_ids": ["in_stove_castiron", "in_clawfoot_bathtub", "prop_teapot_cups", "prop_espresso_cake_stand", "in_bakery_display_case"],
+      "match_ids": ["in_stove_castiron", "in_clawfoot_bathtub", "prop_teapot_cups", "prop_espresso_cake_stand", "in_bakery_display_case", "prop_tea_cook_counter"],
       "tags": ["thermal", "culinary_or_bath", "steaming", "comfort"],
       "state": {"active_heat": true, "aroma_level": 1.0},
       "emitted_signals": ["on_interacted", "on_heat_on", "on_heat_off", "on_state_changed"],
@@ -81,7 +81,7 @@
       ]
     },
     {
-      "match_ids": ["in_wardrobe_armoire", "in_hutch_china_cabinet", "in_bookcase_double", "ugc_bookshelf_curio", "ext_apothecary_cabinet", "in_wooden_trunk", "ugc_market_stall", "in_nightstand_wood"],
+      "match_ids": ["in_wardrobe_armoire", "in_hutch_china_cabinet", "in_bookcase_double", "ugc_bookshelf_curio", "ext_apothecary_cabinet", "in_wooden_trunk", "ugc_market_stall", "in_nightstand_wood", "prop_fish_creel", "prop_picnic_basket"],
       "tags": ["storage", "container", "knowledge_or_goods"],
       "state": {"open": false, "stocked": true},
       "emitted_signals": ["on_interacted", "on_opened", "on_closed", "on_state_changed"],
@@ -111,6 +111,16 @@
       ],
       "actions": [
         {"id": "toggle_work", "label": "开始/结束作业", "mutates": {"in_use": "!in_use"}, "emits": "on_work_step", "fx": "pulse"}
+      ]
+    },
+    {
+      "match_ids": ["prop_garden_bed"],
+      "tags": ["gardening", "garden_plot", "workstation", "craft"],
+      "state": {"watered": false, "planted": false},
+      "emitted_signals": ["on_interacted", "on_state_changed"],
+      "synergy_auras": [],
+      "actions": [
+        {"id": "tend_garden", "label": "照料花床", "mutates": {"watered": true}, "emits": "on_state_changed", "fx": "pulse"}
       ]
     }
   ],

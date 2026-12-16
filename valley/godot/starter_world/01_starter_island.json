@@ -1534,6 +1534,108 @@
       ],
       "rot_y": -12.0,
       "inst_uid": "starter_boulder_n_01"
+    },
+    {
+      "id": "ugc_market_stall",
+      "pos": [
+        4.6,
+        0.0,
+        -2.2
+      ],
+      "rot_y": 0.0,
+      "variant": "default",
+      "ugc_seed": 307,
+      "ugc_params": {
+        "width_m": 2.75,
+        "goods_mode": "mixed"
+      },
+      "inst_uid": "starter_shop_01"
+    },
+    {
+      "id": "prop_garden_bed",
+      "pos": [
+        -1.8,
+        0.0,
+        4.4
+      ],
+      "rot_y": 0.0,
+      "variant": "default",
+      "inst_uid": "starter_garden_01"
+    },
+    {
+      "id": "in_chair_wood",
+      "pos": [
+        3.35,
+        0.0,
+        3.25
+      ],
+      "rot_y": 98.0,
+      "variant": "sage",
+      "inst_uid": "starter_yard_chair_02"
+    },
+    {
+      "id": "prop_teapot_cups",
+      "pos": [
+        4.65,
+        1.159,
+        3.15
+      ],
+      "rot_y": -12.0,
+      "variant": "cream_pot",
+      "inst_uid": "starter_yard_teapot_01",
+      "surface_binding": {
+        "host_uid": "starter_yard_table_01",
+        "plane_id": "tier_0",
+        "local_x": 0.0,
+        "local_z": 0.0,
+        "rot_y_rel": -18.0,
+        "mirror_rel": false
+      }
+    },
+    {
+      "id": "prop_low_lantern_wood",
+      "pos": [
+        -5.2,
+        0.0,
+        2.8
+      ],
+      "rot_y": 12.0,
+      "inst_uid": "starter_pond_lantern_01",
+      "state": {
+        "powered": true,
+        "dim_level": 1.0
+      }
+    },
+    {
+      "id": "prop_fish_creel",
+      "pos": [
+        -4.65,
+        0.0,
+        3.15
+      ],
+      "rot_y": -24.0,
+      "inst_uid": "starter_pond_creel_01"
+    },
+    {
+      "id": "prop_potted_herb",
+      "pos": [
+        -0.85,
+        0.0,
+        -0.45
+      ],
+      "rot_y": -15.0,
+      "variant": "cream_pot",
+      "inst_uid": "starter_door_herb_01"
+    },
+    {
+      "id": "prop_mailbox",
+      "pos": [
+        -0.55,
+        0.0,
+        0.85
+      ],
+      "rot_y": 16.0,
+      "inst_uid": "starter_path_mailbox_01"
     }
   ],
   "asset_links": []

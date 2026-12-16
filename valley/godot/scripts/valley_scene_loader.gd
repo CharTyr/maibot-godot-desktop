@@ -51,6 +51,7 @@ var outdoor_biome: String = "meadow_summer"
 var transient_weather_base := ""
 var scene_weather: String = "clear_pollen"
 var last_time_preset: int = 0
+var visual_preview_active: bool = false
 var last_dusk_w: float = 0.0
 var last_night_w: float = 0.0
 var last_sun_dir_to_light: Vector3 = Vector3(0.34, 0.79, 0.51).normalized()
@@ -1058,7 +1059,7 @@ func sync_curtains(rec: Dictionary, animate: bool) -> void:
 			entry.light.visible = false
 	if not _is_bulk_loading and is_indoor_scene:
 		rebuild_indoor_window_lighting_rig()
-		apply_continuous_lights(last_dusk_w, last_night_w, last_weather_id)
+		apply_continuous_lights(last_dusk_w, last_night_w, last_weather_id, last_sun_dir_to_light, visual_preview_active)
 
 
 func rebuild_indoor_window_lighting_rig(dir_to_sun: Vector3 = Vector3.ZERO) -> void:
@@ -1429,6 +1430,11 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 	if not catalog.has_block(block_id):
 		push_warning("Catalog missing block_id: " + block_id)
 		return null
+	var req_item_id: String = String(entry.get("item_id", "")).strip_edges()
+	if not req_item_id.is_empty():
+		var stale_rec: Dictionary = find_record_by_item_id(req_item_id)
+		if not stale_rec.is_empty() and is_instance_valid(stale_rec.get("node", null)):
+			remove_block_node(stale_rec["node"] as Node3D)
 
 	var b_meta: Dictionary = catalog.get_block(block_id)
 	var is_ugc: bool = catalog.is_ugc_procedural(block_id)
@@ -2144,23 +2150,35 @@ func refresh_single_record_lights(rec: Dictionary) -> void:
 		_enforce_light_visibility_and_cluster_budget()
 
 
-func apply_lights_for_time(time_preset: int, weather_id: String = "clear_pollen") -> void:
-	last_time_preset = time_preset
+func set_visual_lighting_preview_active(active: bool) -> void:
+	visual_preview_active = active
+
+
+func apply_lights_for_time(time_preset: int, weather_id: String = "clear_pollen", is_visual_preview: bool = false) -> void:
+	if not is_visual_preview and not visual_preview_active:
+		last_time_preset = time_preset
 	var dw: float = 1.0 if time_preset == 1 else 0.0
 	var nw: float = 1.0 if time_preset == 2 else 0.0
-	apply_continuous_lights(dw, nw, weather_id, last_sun_dir_to_light)
+	apply_continuous_lights(dw, nw, weather_id, last_sun_dir_to_light, is_visual_preview)
 
 
-func apply_continuous_lights(dusk_w: float, night_w: float, weather_id: String = "clear_pollen", dir_to_sun: Vector3 = Vector3.ZERO) -> void:
+func apply_continuous_lights(
+	dusk_w: float,
+	night_w: float,
+	weather_id: String = "clear_pollen",
+	dir_to_sun: Vector3 = Vector3.ZERO,
+	is_visual_preview: bool = false
+) -> void:
 	last_dusk_w = clampf(dusk_w, 0.0, 1.0)
 	last_night_w = clampf(night_w, 0.0, 1.0)
 	last_weather_id = weather_id
-	if last_night_w >= 0.55:
-		last_time_preset = 2
-	elif last_dusk_w >= 0.45:
-		last_time_preset = 1
-	else:
-		last_time_preset = 0
+	if not is_visual_preview and not visual_preview_active:
+		if last_night_w >= 0.55:
+			last_time_preset = 2
+		elif last_dusk_w >= 0.45:
+			last_time_preset = 1
+		else:
+			last_time_preset = 0
 
 	var mults: Vector2 = _compute_continuous_light_multipliers(last_dusk_w, last_night_w, weather_id)
 	var win_col: Color = Color("#FFF4DE").lerp(Color("#FFB45E"), last_dusk_w).lerp(Color("#7FA4DE"), last_night_w)

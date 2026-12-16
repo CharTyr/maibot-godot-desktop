@@ -674,6 +674,8 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 					"resident.emote", "resident.equip_prop", "resident.unequip_prop",
 					"resident.sit", "resident.stand", "resident.hop",
 					"resident.list_catalog", "resident.validate_pack", "resident.register_custom", "resident.spawn",
+					"item.list", "item.get", "item.spawn_on_surface", "item.pickup",
+					"item.stow", "item.take_from_backpack", "item.place_on_surface", "item.set_reading_progress",
 					"vfx.spawn_transient", "scene.switch", "scene.set_environment", "scene.set_solar_hour",
 					"nature.get_status", "nature.set_mode"
 				]
@@ -1985,6 +1987,155 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 			var updated_n: Dictionary = main_ctrl.nature.apply_rpc_mode(params)
 			broadcast_event("nature_mode_changed", updated_n)
 			return updated_n
+
+		"item.list":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var list_filters := {
+				"holder_id": String(params.get("holder_id", "")),
+				"scene_path": String(params.get("scene_path", "")),
+				"location_kind": String(params.get("location_kind", "")),
+				"kind": String(params.get("kind", "")),
+				"owner_id": String(params.get("owner_id", "")),
+				"host_uid": String(params.get("host_uid", "")),
+			}
+			var listed: Array[Dictionary] = main_ctrl.world_session.item_ledger.list_items(list_filters)
+			return {"ok": true, "count": listed.size(), "items": listed}
+
+		"item.get":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var get_iid := String(params.get("item_id", "")).strip_edges()
+			var got_item: Dictionary = main_ctrl.world_session.item_ledger.get_item(get_iid)
+			if got_item.is_empty():
+				return {"ok": false, "reason": "item_not_found"}
+			return {"ok": true, "item": got_item}
+
+		"item.spawn_on_surface":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var sp_spec := {
+				"kind": String(params.get("kind", "book")),
+				"title": String(params.get("title", "未命名书籍")),
+				"block_id": String(params.get("block_id", "prop_book_stack")),
+				"variant": String(params.get("variant", "default")),
+				"handheld_prop": String(params.get("handheld_prop", "book")),
+				"owner_scope": String(params.get("owner_scope", "private")),
+				"owner_id": String(params.get("owner_id", "")),
+				"item_id": String(params.get("item_id", "")),
+				"total_pages": int(params.get("total_pages", 120)),
+				"reading_progress": float(params.get("reading_progress", 0.0)),
+			}
+			var sp_target := {
+				"host_uid": String(params.get("host_uid", "")),
+				"local_x": params.get("local_x", 0.0),
+				"local_z": params.get("local_z", 0.0),
+				"rot_y_rel": params.get("rot_y_rel", 0.0),
+				"mirror_x": bool(params.get("mirror_x", false)),
+				"pop_tween": bool(params.get("pop_tween", false)),
+			}
+			if params.has("plane_id"):
+				sp_target["plane_id"] = String(params.get("plane_id", ""))
+			if params.has("plane_index"):
+				sp_target["plane_index"] = params.get("plane_index", 0)
+			var sp_item_res: Dictionary = main_ctrl.world_session.commit_item_op(
+				scene_loader,
+				float(main_ctrl.get("solar_hour")),
+				func() -> Dictionary:
+					return main_ctrl.world_session.item_ledger.spawn_item_on_surface(scene_loader, sp_spec, sp_target)
+			)
+			if bool(sp_item_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
+				main_ctrl.pocket_hud.sync_all_state()
+			return sp_item_res
+
+		"item.pickup":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var pk_cid := String(params.get("char_id", params.get("holder_id", ""))).strip_edges()
+			var pk_iid := String(params.get("item_id", "")).strip_edges()
+			var pk_hand := bool(params.get("to_hand", true))
+			var pk_res: Dictionary = main_ctrl.world_session.commit_item_op(
+				scene_loader,
+				float(main_ctrl.get("solar_hour")),
+				func() -> Dictionary:
+					return main_ctrl.world_session.item_ledger.pickup_item(scene_loader, pk_cid, pk_iid, pk_hand)
+			)
+			if bool(pk_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
+				main_ctrl.pocket_hud.sync_all_state()
+			return pk_res
+
+		"item.stow":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var st_cid := String(params.get("char_id", params.get("holder_id", ""))).strip_edges()
+			var st_iid := String(params.get("item_id", "")).strip_edges()
+			var st_res: Dictionary = main_ctrl.world_session.commit_item_op(
+				scene_loader,
+				float(main_ctrl.get("solar_hour")),
+				func() -> Dictionary:
+					return main_ctrl.world_session.item_ledger.stow_held_item(scene_loader, st_cid, st_iid)
+			)
+			if bool(st_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
+				main_ctrl.pocket_hud.sync_all_state()
+			return st_res
+
+		"item.take_from_backpack":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var tk_cid := String(params.get("char_id", params.get("holder_id", ""))).strip_edges()
+			var tk_iid := String(params.get("item_id", "")).strip_edges()
+			var tk_res: Dictionary = main_ctrl.world_session.commit_item_op(
+				scene_loader,
+				float(main_ctrl.get("solar_hour")),
+				func() -> Dictionary:
+					return main_ctrl.world_session.item_ledger.take_from_backpack(scene_loader, tk_cid, tk_iid)
+			)
+			if bool(tk_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
+				main_ctrl.pocket_hud.sync_all_state()
+			return tk_res
+
+		"item.place_on_surface":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var pl_cid := String(params.get("char_id", params.get("holder_id", ""))).strip_edges()
+			var pl_iid := String(params.get("item_id", "")).strip_edges()
+			var pl_target := {
+				"host_uid": String(params.get("host_uid", "")),
+				"local_x": params.get("local_x", 0.0),
+				"local_z": params.get("local_z", 0.0),
+				"rot_y_rel": params.get("rot_y_rel", 0.0),
+				"mirror_x": bool(params.get("mirror_x", false)),
+				"pop_tween": bool(params.get("pop_tween", false)),
+			}
+			if params.has("plane_id"):
+				pl_target["plane_id"] = String(params.get("plane_id", ""))
+			if params.has("plane_index"):
+				pl_target["plane_index"] = params.get("plane_index", 0)
+			var pl_res: Dictionary = main_ctrl.world_session.commit_item_op(
+				scene_loader,
+				float(main_ctrl.get("solar_hour")),
+				func() -> Dictionary:
+					return main_ctrl.world_session.item_ledger.place_item_on_surface(scene_loader, pl_cid, pl_iid, pl_target)
+			)
+			if bool(pl_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
+				main_ctrl.pocket_hud.sync_all_state()
+			return pl_res
+
+		"item.set_reading_progress":
+			if main_ctrl == null or main_ctrl.get("world_session") == null:
+				return {"ok": false, "reason": "session_not_ready"}
+			var pr_iid := String(params.get("item_id", "")).strip_edges()
+			var pr_val := float(params.get("progress", 0.0))
+			var pr_reader := String(params.get("reader_id", params.get("char_id", ""))).strip_edges()
+			var pr_res: Dictionary = main_ctrl.world_session.commit_item_op(
+				scene_loader,
+				float(main_ctrl.get("solar_hour")),
+				func() -> Dictionary:
+					return main_ctrl.world_session.item_ledger.set_reading_progress(pr_iid, pr_val, pr_reader)
+			)
+			if bool(pr_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
+				main_ctrl.pocket_hud.sync_all_state()
+			return pr_res
 
 		"world.emit_custom_event":
 			var ev_name: String = String(params.get("event_name", "custom"))

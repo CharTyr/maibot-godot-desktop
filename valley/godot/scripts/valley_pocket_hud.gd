@@ -11,6 +11,7 @@ class_name ValleyPocketHud
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 const Views = preload("res://scripts/valley_pocket_hud_views.gd")
 const Studio = preload("res://scripts/valley_character_studio.gd")
+const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
 const EDGE_MARGIN: float = 16.0
 
 const BUILTIN_CHAR_NAMES_ZH: Dictionary = {
@@ -84,6 +85,7 @@ var res_mood_lbl: Label
 var res_mood_icon: TextureRect
 var res_friends_vbox: VBoxContainer
 var res_roster_grid: GridContainer
+var res_bag_vbox: VBoxContainer
 var _listed_friends: Array[String] = []
 var _listed_roster: Array[String] = []
 var btn_res_chat: UI.PocketKeyButton
@@ -305,7 +307,7 @@ func _resident_activity_phrase(act: ValleyResidentActor) -> String:
 		if "umbrella" in pid:
 			return "撑伞听雨"
 		if "book" in pid:
-			return "翻阅手帐"
+			return "拿着书"
 		if "music_sheet" in pid:
 			return "轻哼乐谱"
 		if "lantern" in pid:
@@ -718,14 +720,15 @@ func _build_resident_card() -> void:
 
 	res_seg_pill = Views.SteppedPillControl.new()
 	res_seg_pill.position = Vector2(4, 3)
-	res_seg_pill.size = Vector2(88, 32)
+	res_seg_pill.size = Vector2(65, 32)
 	res_seg_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	res_seg_rail.add_child(res_seg_pill)
 
 	var seg_defs: Array[Dictionary] = [
 		{"icon": "book", "label": "手帐", "tip": "生活手帐"},
 		{"icon": "users", "label": "在场", "tip": "定位在场的伙伴"},
-		{"icon": "hanger", "label": "换人", "tip": "切换角色"}
+		{"icon": "hanger", "label": "换人", "tip": "切换角色"},
+		{"icon": "folder", "label": "背包", "tip": "随身物品与桌面物件"}
 	]
 	res_tab_btns.clear()
 	for ti in range(seg_defs.size()):
@@ -735,15 +738,15 @@ func _build_resident_card() -> void:
 		tb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 		tb.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		tb.tooltip_text = String(seg_defs[ti]["tip"])
-		tb.position = Vector2(4.0 + float(ti) * 88.0, 3.0)
+		tb.position = Vector2(4.0 + float(ti) * 65.0, 3.0)
 		tb.size = res_seg_pill.size
 		tb.text = seg_defs[ti].label
-		tb.add_theme_constant_override("h_separation", 6)
+		tb.add_theme_constant_override("h_separation", 4)
 		for state in ["font_color", "font_hover_color", "font_pressed_color"]:
 			tb.add_theme_color_override(state, UI.COL_LIGHT_TEXT)
 		tb.icon = UI.get_icon(String(seg_defs[ti]["icon"]), UI.COL_INK_DEEP, 12)
 		var empty_s := StyleBoxEmpty.new()
-		empty_s.content_margin_left = 23
+		empty_s.content_margin_left = 10
 		tb.alignment = HORIZONTAL_ALIGNMENT_LEFT
 		tb.add_theme_stylebox_override("normal", empty_s)
 		tb.add_theme_stylebox_override("hover", empty_s)
@@ -818,6 +821,16 @@ func _build_resident_card() -> void:
 	page_roster.add_child(res_roster_grid)
 	res_tab_pages.append(page_roster)
 
+	var page_bag := _resident_scroll()
+	page_bag.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	page_bag.visible = false
+	pages_holder.add_child(page_bag)
+	res_bag_vbox = VBoxContainer.new()
+	res_bag_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	res_bag_vbox.add_theme_constant_override("separation", 6)
+	page_bag.add_child(res_bag_vbox)
+	res_tab_pages.append(page_bag)
+
 	var foot_hbox := HBoxContainer.new()
 	foot_hbox.add_theme_constant_override("separation", 8)
 	vbox.add_child(foot_hbox)
@@ -843,7 +856,7 @@ func _build_resident_card() -> void:
 
 
 func _switch_resident_tab(tab_idx: int, animate: bool = true) -> void:
-	var clamped := clampi(tab_idx, 0, 2)
+	var clamped := clampi(tab_idx, 0, maxi(0, res_tab_btns.size() - 1))
 	var tab_changed := (clamped != active_res_tab)
 	if animate and tab_changed:
 		UI.play_sfx("tab", self)
@@ -1096,6 +1109,163 @@ func _refresh_resident_card_contents() -> void:
 	for i in roster.size():
 		_update_choice(res_roster_grid.get_child(i), roster[i], false)
 
+	_refresh_resident_bag_tab(act)
+
+
+func _get_item_ledger():
+	if game == null:
+		return null
+	var ws: Variant = game.get("world_session")
+	if ws != null and ws.get("item_ledger") != null:
+		return ws.get("item_ledger")
+	return null
+
+
+func _format_item_summary_label(item: Dictionary) -> String:
+	var title_s := String(item.get("title", "物品"))
+	if String(item.get("kind", "")) == "book":
+		var st: Dictionary = item.get("state", {}) if item.get("state", null) is Dictionary else {}
+		var pct := int(roundf(clampf(float(st.get("reading_progress", 0.0)), 0.0, 1.0) * 100.0))
+		return "%s · %d%%" % [title_s, pct]
+	return title_s
+
+
+func _make_bag_action_btn(label_s: String, cb: Callable) -> Button:
+	var btn := Button.new()
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.text = label_s
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.custom_minimum_size = Vector2(54, 24)
+	for st in ["normal", "hover", "pressed"]:
+		var style := UI.make_pixel_tile_style(UI.COL_LIGHT_KEY, UI.COL_LIGHT_LCD_RULE if st == "normal" else UI.COL_INK, UI.COL_LIGHT_KEY_HI, 3)
+		style.content_margin_left = 6
+		style.content_margin_right = 6
+		btn.add_theme_stylebox_override(st, style)
+		btn.add_theme_color_override("font_color" if st == "normal" else "font_" + st + "_color", UI.COL_LIGHT_TEXT)
+	btn.pressed.connect(cb)
+	return btn
+
+
+func _commit_hud_item_op(op: Callable) -> Dictionary:
+	if game == null:
+		return op.call()
+	var ws: Variant = game.get("world_session")
+	if ws != null and ws.has_method("commit_item_op"):
+		return ws.call("commit_item_op", scene_loader, float(game.get("solar_hour")), op)
+	return op.call()
+
+
+func _refresh_resident_bag_tab(act: ValleyResidentActor) -> void:
+	if res_bag_vbox == null:
+		return
+	for c in res_bag_vbox.get_children():
+		res_bag_vbox.remove_child(c)
+		c.queue_free()
+	var ledger = _get_item_ledger()
+	if ledger == null or scene_loader == null or _is_guest_scene_active():
+		res_bag_vbox.add_child(UI.make_label("这里没有可查看的物品", UI.COL_LIGHT_DIM, 12))
+		return
+
+	var holder_cid := act.char_id if act != null else _default_world_resident_id()
+	var held_item: Dictionary = ledger.get_held_item_for(holder_cid)
+	var bag_items: Array[Dictionary] = ledger.get_backpack_items_for(holder_cid)
+	var room_items: Array[Dictionary] = ledger.get_surface_items_in_scene(scene_loader.current_scene_path)
+
+	if held_item.is_empty() and bag_items.is_empty() and room_items.is_empty():
+		res_bag_vbox.add_child(UI.make_label("随身与桌上都是空的", UI.COL_LIGHT_DIM, 12))
+		return
+
+	if not held_item.is_empty():
+		res_bag_vbox.add_child(UI.make_label("手里拿着", UI.COL_LIGHT_DIM, 12))
+		var h_row := HBoxContainer.new()
+		h_row.add_theme_constant_override("separation", 4)
+		h_row.alignment = BoxContainer.ALIGNMENT_CENTER
+		var h_lbl := UI.make_label(_format_item_summary_label(held_item), UI.COL_LIGHT_TEXT, 12)
+		h_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		h_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		h_row.add_child(h_lbl)
+		var cap_hid := String(held_item["item_id"])
+		var cap_hblk := String(held_item.get("block_id", "prop_book_stack"))
+		h_row.add_child(_make_bag_action_btn("收包", func() -> void:
+			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+				return ledger.stow_held_item(scene_loader, holder_cid, cap_hid)
+			)
+			if not bool(r.get("ok", false)):
+				show_toast("暂时无法收包")
+			_refresh_resident_card_contents()
+		))
+		if act != null:
+			h_row.add_child(_make_bag_action_btn("放下", func() -> void:
+				var spot: Dictionary = ledger.find_available_surface_spot(scene_loader, cap_hblk)
+				if spot.is_empty():
+					show_toast("附近没有空桌面")
+					return
+				var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+					return ledger.place_item_on_surface(scene_loader, holder_cid, cap_hid, spot)
+				)
+				if not bool(r.get("ok", false)):
+					show_toast("此处已被占用")
+				_refresh_resident_card_contents()
+			))
+		res_bag_vbox.add_child(h_row)
+
+	if not bag_items.is_empty():
+		res_bag_vbox.add_child(UI.make_label("随身背包", UI.COL_LIGHT_DIM, 12))
+		for bi in bag_items:
+			var b_row := HBoxContainer.new()
+			b_row.add_theme_constant_override("separation", 4)
+			b_row.alignment = BoxContainer.ALIGNMENT_CENTER
+			var b_lbl := UI.make_label(_format_item_summary_label(bi), UI.COL_LIGHT_TEXT, 12)
+			b_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			b_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			b_row.add_child(b_lbl)
+			var cap_bid := String(bi["item_id"])
+			var cap_bblk := String(bi.get("block_id", "prop_book_stack"))
+			b_row.add_child(_make_bag_action_btn("拿出", func() -> void:
+				var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+					return ledger.take_from_backpack(scene_loader, holder_cid, cap_bid)
+				)
+				if not bool(r.get("ok", false)):
+					show_toast("暂时无法拿出")
+				_refresh_resident_card_contents()
+			))
+			if act != null:
+				b_row.add_child(_make_bag_action_btn("放下", func() -> void:
+					var spot: Dictionary = ledger.find_available_surface_spot(scene_loader, cap_bblk)
+					if spot.is_empty():
+						show_toast("附近没有空桌面")
+						return
+					var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+						return ledger.place_item_on_surface(scene_loader, holder_cid, cap_bid, spot)
+					)
+					if not bool(r.get("ok", false)):
+						show_toast("此处已被占用")
+					_refresh_resident_card_contents()
+				))
+			res_bag_vbox.add_child(b_row)
+
+	if not room_items.is_empty():
+		res_bag_vbox.add_child(UI.make_label("当前房间桌面", UI.COL_LIGHT_DIM, 12))
+		for ri in room_items:
+			var r_row := HBoxContainer.new()
+			r_row.add_theme_constant_override("separation", 4)
+			r_row.alignment = BoxContainer.ALIGNMENT_CENTER
+			var r_lbl := UI.make_label(_format_item_summary_label(ri), UI.COL_LIGHT_TEXT, 12)
+			r_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			r_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			r_row.add_child(r_lbl)
+			if act != null:
+				var cap_rid := String(ri["item_id"])
+				r_row.add_child(_make_bag_action_btn("拿起", func() -> void:
+					var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+						return ledger.pickup_item(scene_loader, holder_cid, cap_rid, true)
+					)
+					if not bool(r.get("ok", false)):
+						show_toast("暂时无法拿起")
+					_refresh_resident_card_contents()
+				))
+			res_bag_vbox.add_child(r_row)
+
 
 func _resident_choice(in_room: bool) -> Button:
 	var key := Button.new()
@@ -1170,6 +1340,8 @@ func _summon_or_switch_character(want_cid: String) -> void:
 		if ws_sw != null:
 			if not rep_id.is_empty() and rep_id != want_cid:
 				ws_sw.call("remove_resident_everywhere", rep_id)
+				if ws_sw.get("item_ledger") != null:
+					ws_sw.get("item_ledger").call("rename_holder", rep_id, want_cid)
 			ws_sw.call("transfer", want_cid, scene_loader.current_scene_path)
 	_focus_resident(want_cid)
 
@@ -1574,6 +1746,8 @@ func _apply_appearance(recipe: Dictionary, display_name: String, make_copy: bool
 		if ws_ap != null:
 			if not current.is_empty() and current != cid:
 				ws_ap.call("remove_resident_everywhere", current)
+				if ws_ap.get("item_ledger") != null:
+					ws_ap.get("item_ledger").call("rename_holder", current, cid)
 			ws_ap.call("transfer", cid, scene_loader.current_scene_path)
 	_portrait_strip_sig = ""
 	if not _is_formal_world():

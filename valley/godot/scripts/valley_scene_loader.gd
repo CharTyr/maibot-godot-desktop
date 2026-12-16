@@ -1519,6 +1519,9 @@ func spawn_block_from_entry(entry: Dictionary, play_pop_tween: bool = false) -> 
 		rec_data["custom_capabilities"] = custom_cap.duplicate(true)
 	if not saved_state.is_empty():
 		rec_data["state"] = saved_state.duplicate(true)
+	var item_id_s: String = String(entry.get("item_id", "")).strip_edges()
+	if not item_id_s.is_empty():
+		rec_data["item_id"] = item_id_s
 	if is_ugc:
 		rec_data["ugc_seed"] = ugc_seed
 		if not ugc_params.is_empty():
@@ -2783,6 +2786,17 @@ func get_world_sockets(socket_type: String = "") -> Array[Dictionary]:
 	return out
 
 
+func find_record_by_item_id(item_id: String) -> Dictionary:
+	var want := item_id.strip_edges()
+	if want.is_empty():
+		return {}
+	for rec in spawned_records:
+		var d: Dictionary = rec.get("data", {})
+		if String(d.get("item_id", "")) == want:
+			return rec
+	return {}
+
+
 func serialize_scene_dict() -> Dictionary:
 	var out: Dictionary = raw_scene_header.duplicate(true)
 	if is_indoor_scene and not room_spec.is_empty():
@@ -2817,6 +2831,8 @@ func serialize_scene_dict() -> Dictionary:
 			d.erase("custom_capabilities")
 		if d.has("state") and (d["state"] as Dictionary).is_empty():
 			d.erase("state")
+		if String(d.get("item_id", "")).is_empty():
+			d.erase("item_id")
 		out_blocks.append(d)
 	out["blocks"] = out_blocks
 	# Save socket identity, not a nearest-neighbour guess at the original position.

@@ -98,6 +98,7 @@ var recent_perceptions: Array[Dictionary] = []
 # --- r18: 手持 3D 像素道具挂点节点 ---
 var prop_socket: Node3D
 var equipped_prop_id: String = ""
+var held_item_id: String = ""
 var equipped_prop_node: Node3D = null
 var prop_hand_side: int = 1
 
@@ -582,6 +583,7 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 	unequip_handheld_prop(false)
 	prop_hand_side = target_hand_side
 	equipped_prop_id = clean_id
+	held_item_id = ""
 	equipped_prop_node = built_node
 	set_meta("auto_rain_umbrella", false)
 	set_meta("auto_activity_prop", false)
@@ -591,12 +593,21 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 	return {"ok": true, "char_id": char_id, "equipped_prop": equipped_prop_id}
 
 
+func equip_held_item(catalog: ValleyCatalog, p_item_id: String, prop_id: String, hand_side_override: int = 0) -> Dictionary:
+	var res: Dictionary = equip_handheld_prop(catalog, prop_id, hand_side_override)
+	if bool(res.get("ok", false)):
+		held_item_id = p_item_id.strip_edges()
+		res["held_item_id"] = held_item_id
+	return res
+
+
 func unequip_handheld_prop(emit_ev: bool = true) -> void:
 	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
 		equipped_prop_node.queue_free()
 	equipped_prop_node = null
-	var had_prop: bool = not equipped_prop_id.is_empty()
+	var had_prop: bool = not equipped_prop_id.is_empty() or not held_item_id.is_empty()
 	equipped_prop_id = ""
+	held_item_id = ""
 	set_meta("auto_rain_umbrella", false)
 	set_meta("auto_activity_prop", false)
 	if is_instance_valid(prop_socket):

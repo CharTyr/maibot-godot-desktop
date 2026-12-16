@@ -93,6 +93,14 @@ class MaiValleyClient:
         "resident.validate_pack",
         "resident.register_custom",
         "resident.spawn",
+        "item.list",
+        "item.get",
+        "item.spawn_on_surface",
+        "item.pickup",
+        "item.stow",
+        "item.take_from_backpack",
+        "item.place_on_surface",
+        "item.set_reading_progress",
         "vfx.spawn_transient",
         "scene.switch",
         "scene.set_solar_hour",
@@ -503,6 +511,7 @@ class MaiValleyClient:
         record_undo: bool = True,
         *,
         inst_uid: Optional[str] = None,
+        item_id: Optional[str] = None,
         pop_tween: Optional[bool] = None,
     ) -> Dict[str, Any]:
         payload: Dict[str, Any] = {
@@ -520,6 +529,8 @@ class MaiValleyClient:
             payload["ugc_params"] = dict(ugc_params)
         if inst_uid is not None:
             payload["inst_uid"] = str(inst_uid)
+        if item_id is not None:
+            payload["item_id"] = str(item_id)
         if pop_tween is not None:
             payload["pop_tween"] = bool(pop_tween)
         return self.call("asset.spawn", payload)
@@ -1190,6 +1201,179 @@ class MaiValleyClient:
         if seat_uid:
             params["seat_uid"] = seat_uid
         return self.call("resident.spawn", params)
+
+    # ---- Tracked World Items (Identity, Backpack, Surface Placement & Progress) ----
+    def item_list(
+        self,
+        *,
+        holder_id: Optional[str] = None,
+        scene_path: Optional[str] = None,
+        location_kind: Optional[str] = None,
+        kind: Optional[str] = None,
+        owner_id: Optional[str] = None,
+        host_uid: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {}
+        if holder_id is not None:
+            params["holder_id"] = str(holder_id)
+        if scene_path is not None:
+            params["scene_path"] = str(scene_path)
+        if location_kind is not None:
+            params["location_kind"] = str(location_kind)
+        if kind is not None:
+            params["kind"] = str(kind)
+        if owner_id is not None:
+            params["owner_id"] = str(owner_id)
+        if host_uid is not None:
+            params["host_uid"] = str(host_uid)
+        return self.call("item.list", params)
+
+    def item_get(self, item_id: str) -> Dict[str, Any]:
+        return self.call("item.get", {"item_id": str(item_id)})
+
+    def item_spawn_on_surface(
+        self,
+        host_uid: str,
+        *,
+        kind: str = "book",
+        title: str = "未命名书籍",
+        block_id: str = "prop_book_stack",
+        variant: str = "default",
+        handheld_prop: str = "book",
+        owner_scope: str = "private",
+        owner_id: str = "",
+        item_id: Optional[str] = None,
+        plane_id: Optional[str] = None,
+        plane_index: Optional[int] = None,
+        local_x: float = 0.0,
+        local_z: float = 0.0,
+        rot_y_rel: float = 0.0,
+        mirror_x: bool = False,
+        total_pages: int = 120,
+        reading_progress: float = 0.0,
+        pop_tween: bool = False,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "host_uid": str(host_uid),
+            "kind": str(kind),
+            "title": str(title),
+            "block_id": str(block_id),
+            "variant": str(variant),
+            "handheld_prop": str(handheld_prop),
+            "owner_scope": str(owner_scope),
+            "owner_id": str(owner_id),
+            "local_x": float(local_x),
+            "local_z": float(local_z),
+            "rot_y_rel": float(rot_y_rel),
+            "mirror_x": bool(mirror_x),
+            "total_pages": int(total_pages),
+            "reading_progress": float(reading_progress),
+            "pop_tween": bool(pop_tween),
+        }
+        if item_id is not None:
+            params["item_id"] = str(item_id)
+        if plane_id is not None:
+            params["plane_id"] = str(plane_id)
+        if plane_index is not None:
+            params["plane_index"] = int(plane_index)
+        return self.call("item.spawn_on_surface", params)
+
+    def item_pickup(
+        self,
+        char_id: str,
+        item_id: str,
+        *,
+        to_hand: bool = True,
+        holder_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "char_id": str(char_id),
+            "item_id": str(item_id),
+            "to_hand": bool(to_hand),
+        }
+        if holder_id is not None:
+            params["holder_id"] = str(holder_id)
+        return self.call("item.pickup", params)
+
+    def item_stow(
+        self,
+        char_id: str,
+        item_id: str = "",
+        *,
+        holder_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "char_id": str(char_id),
+            "item_id": str(item_id),
+        }
+        if holder_id is not None:
+            params["holder_id"] = str(holder_id)
+        return self.call("item.stow", params)
+
+    def item_take_from_backpack(
+        self,
+        char_id: str,
+        item_id: str,
+        *,
+        holder_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "char_id": str(char_id),
+            "item_id": str(item_id),
+        }
+        if holder_id is not None:
+            params["holder_id"] = str(holder_id)
+        return self.call("item.take_from_backpack", params)
+
+    def item_place_on_surface(
+        self,
+        char_id: str,
+        item_id: str,
+        host_uid: str,
+        *,
+        holder_id: Optional[str] = None,
+        plane_id: Optional[str] = None,
+        plane_index: Optional[int] = None,
+        local_x: float = 0.0,
+        local_z: float = 0.0,
+        rot_y_rel: float = 0.0,
+        mirror_x: bool = False,
+        pop_tween: bool = False,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "char_id": str(char_id),
+            "item_id": str(item_id),
+            "host_uid": str(host_uid),
+            "local_x": float(local_x),
+            "local_z": float(local_z),
+            "rot_y_rel": float(rot_y_rel),
+            "mirror_x": bool(mirror_x),
+            "pop_tween": bool(pop_tween),
+        }
+        if holder_id is not None:
+            params["holder_id"] = str(holder_id)
+        if plane_id is not None:
+            params["plane_id"] = str(plane_id)
+        if plane_index is not None:
+            params["plane_index"] = int(plane_index)
+        return self.call("item.place_on_surface", params)
+
+    def item_set_reading_progress(
+        self,
+        item_id: str,
+        progress: float,
+        *,
+        reader_id: str = "",
+        char_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        params: Dict[str, Any] = {
+            "item_id": str(item_id),
+            "progress": float(progress),
+            "reader_id": str(reader_id),
+        }
+        if char_id is not None:
+            params["char_id"] = str(char_id)
+        return self.call("item.set_reading_progress", params)
 
 
 if __name__ == "__main__":

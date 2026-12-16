@@ -3,6 +3,7 @@ extends RefCounted
 ## A template may cast the same character in several standalone demos. An
 ## explicit portal transfer gives that character a single world location.
 
+const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
 const LEGACY_CAMERA_YAWS := {
 	"res://scenes_data/05_outdoor_town_street.json": -9.0,
 	"res://scenes_data/06_outdoor_autumn_pond_garden.json": 6.0,
@@ -15,6 +16,7 @@ var histories: Dictionary = {}
 var character_packs: Dictionary = {}
 var blueprints: Dictionary = {}
 var catalog_overrides: Dictionary = {}
+var item_ledger = ItemLedger.new()
 var active_scene := ""
 var world_mode := "formal"
 var solar_hour := 10.5
@@ -50,6 +52,11 @@ func open_slot(name: String) -> void:
 		if not receipt is Dictionary or not receipt.get("fingerprint") is String or not receipt.get("result") is Dictionary:
 			load_error = "invalid_receipt"
 			return
+	if world.has("items"):
+		var items_check: Dictionary = ItemLedger.validate_items_dict(world["items"])
+		if not bool(items_check.get("ok", false)):
+			load_error = String(items_check.get("reason", "invalid_items"))
+			return
 	scenes = world.scenes
 	residents = world.residents
 	settlements = world.settlements
@@ -62,6 +69,12 @@ func open_slot(name: String) -> void:
 		world_mode = saved_mode
 	else:
 		world_mode = "formal" if ValleyWorldTopology.is_formal_scene_path(active_scene) else "dev"
+	if world.has("items"):
+		item_ledger.import_items(world["items"], bool(world.get("items_bootstrapped", true)))
+	else:
+		item_ledger.clear()
+		if world_mode == "formal":
+			item_ledger.bootstrap_from_formal_templates()
 	solar_hour = world.solar_hour
 	recovered = result.get("recovered", false)
 	if not world.has("interior_version"):
@@ -128,6 +141,11 @@ func restore_dependencies(loader: ValleySceneLoader) -> void:
 		loader.catalog.register_ugc_blueprint(bp, false)
 
 
+func ensure_formal_items_bootstrapped() -> void:
+	if world_mode == "formal":
+		item_ledger.bootstrap_from_formal_templates()
+
+
 func capture(loader: ValleySceneLoader, hour: float) -> void:
 	var path := loader.current_scene_path
 	if path.is_empty() or path.begins_with("guest://"):
@@ -136,6 +154,7 @@ func capture(loader: ValleySceneLoader, hour: float) -> void:
 	if is_finite(hour):
 		solar_hour = hour
 	catalog_overrides = loader.capability_bus.runtime_catalog_overrides.duplicate(true)
+	item_ledger.sync_from_live_scene(loader)
 	var scene := loader.serialize_scene_dict()
 	var refs: Array = []
 	for actor in loader.resident_actors:
@@ -154,6 +173,8 @@ func capture(loader: ValleySceneLoader, hour: float) -> void:
 			"sprite": cid + ("_sit.png" if seated else "_front.png")}
 		if seated:
 			ref["seat_uid"] = actor.occupied_socket_uid
+		if not actor.held_item_id.is_empty():
+			ref["held_item_id"] = actor.held_item_id
 		if not actor.equipped_prop_id.is_empty() and not actor.get_meta("auto_rain_umbrella", false):
 			ref["equipped_prop"] = actor.equipped_prop_id
 		refs.append(ref)
@@ -196,7 +217,7 @@ func _remove_resident(scene: Dictionary, cid: String) -> void:
 			state["occupant_id"] = ids.front() if not ids.is_empty() else ""
 
 
-func prepare_scene(path: String, registry: ValleyCharacterRegistry, reset: bool, initial: Dictionary = {}) -> Dictionary:
+func prepare_scene(path: String, registry: ValleyCharacterRegistry, reset: bool, initial: Dictionary = {}, catalog: ValleyCatalog = null) -> Dictionary:
 	if path.is_empty() or path.begins_with("guest://"):
 		return {}
 	var data: Variant = null if reset else scenes.get(path)
@@ -247,6 +268,9 @@ func prepare_scene(path: String, registry: ValleyCharacterRegistry, reset: bool,
 		var person: Dictionary = residents[cid]
 		if (world_mode == "formal" or person.get("transferred", false)) and person.scene_path != path:
 			_remove_resident(scene, cid)
+	if world_mode == "formal":
+		item_ledger.bootstrap_from_formal_templates()
+	item_ledger.reconcile_scene_dict(scene, path, catalog)
 	return scene
 
 
@@ -257,7 +281,7 @@ func status() -> Dictionary:
 			locations[cid] = residents[cid].scene_path
 	return {"slot": slot, "world_mode": world_mode, "persistent": store != null and load_error.is_empty(),
 		"load_error": load_error, "recovered": recovered, "resident_locations": locations,
-		"settlement_count": settlements.size()}
+		"settlement_count": settlements.size(), "item_count": item_ledger.items.size()}
 
 
 func checkpoint() -> Dictionary:
@@ -267,7 +291,34 @@ func checkpoint() -> Dictionary:
 		return {"ok": false, "reason": "volatile_world"}
 	return store.save_world({"interior_version": 1, "world_mode": world_mode, "active_scene": active_scene,
 		"solar_hour": solar_hour, "scenes": scenes, "residents": residents, "settlements": settlements,
-		"character_packs": character_packs, "blueprints": blueprints, "catalog_overrides": catalog_overrides})
+		"character_packs": character_packs, "blueprints": blueprints, "catalog_overrides": catalog_overrides,
+		"items": item_ledger.export_items(), "items_bootstrapped": item_ledger.bootstrapped_formal})
+
+
+func commit_item_op(loader: ValleySceneLoader, hour: float, op: Callable) -> Dictionary:
+	if not load_error.is_empty():
+		return {"ok": false, "reason": load_error}
+	if loader != null and loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world"}
+	var before_items: Dictionary = item_ledger.export_items()
+	var before_boot: bool = item_ledger.bootstrapped_formal
+	var before_scenes: Dictionary = scenes.duplicate(true) if store != null else {}
+	var res: Dictionary = op.call()
+	if not bool(res.get("ok", false)):
+		return res
+	if store != null:
+		capture(loader, hour)
+		var saved: Dictionary = checkpoint()
+		if not bool(saved.get("ok", false)):
+			item_ledger.import_items(before_items, before_boot)
+			scenes = before_scenes
+			item_ledger.reconcile_live_surface_items(loader)
+			item_ledger.reconcile_live_actors(loader)
+			return {"ok": false, "reason": String(saved.get("reason", "save_failed"))}
+		res["durable"] = true
+	else:
+		res["durable"] = false
+	return res
 
 
 # Request IDs are scoped to the world. The scene is part of the fingerprint

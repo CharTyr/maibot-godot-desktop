@@ -9,6 +9,7 @@ extends RefCounted
 ##   world.json.bak.tmp 轮转备份临时文件 (仅备份轮转期间短暂存在)
 
 const DEFAULT_BASE_DIR: String = "user://worlds/default"
+const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
 const SCHEMA_ID: String = "mai_valley_world"
 const FORMAT_VERSION: int = 1
 const MIN_SUPPORTED_VERSION: int = 1
@@ -314,6 +315,11 @@ func _validate_world(world: Variant) -> Dictionary:
 			return {"ok": false, "reason": "invalid_world"}
 		if typeof(scenes_dict[scene_key]) != TYPE_DICTIONARY:
 			return {"ok": false, "reason": "invalid_world"}
+
+	if w.has("items"):
+		var items_check: Dictionary = ItemLedger.validate_items_dict(w["items"])
+		if not bool(items_check.get("ok", false)):
+			return {"ok": false, "reason": String(items_check.get("reason", "invalid_items"))}
 
 	if not _is_pure_json(w, 0):
 		return {"ok": false, "reason": "invalid_world"}

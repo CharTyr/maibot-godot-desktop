@@ -482,6 +482,9 @@ func _post_scene_loaded_sync() -> void:
 
 	mark_nav_graph_dirty()
 
+	if world_session != null and not scene_loader.current_scene_path.begins_with("guest://"):
+		world_session.item_ledger.reconcile_live_actors(scene_loader)
+
 	if rpc_daemon != null:
 		rpc_daemon._rebind_resident_signals()
 
@@ -521,6 +524,7 @@ func is_formal_world() -> bool:
 func load_formal_starter_scene() -> bool:
 	if world_session != null:
 		world_session.world_mode = "formal"
+		world_session.ensure_formal_items_bootstrapped()
 	return load_scene_by_path(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH)
 
 
@@ -638,7 +642,7 @@ func prepare_destination(scene_path: String, reset: bool = false) -> Dictionary:
 		if not parent.get("room_spec") is Dictionary:
 			return {}
 		initial = ValleyWorldTopology.Rooms.generate(parent, plan)
-	var scene := world_session.prepare_scene(scene_path, scene_loader.character_registry, reset, initial)
+	var scene := world_session.prepare_scene(scene_path, scene_loader.character_registry, reset, initial, catalog)
 	world_topology.configure_floor(scene_path, scene)
 	return scene
 

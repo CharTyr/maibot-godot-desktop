@@ -371,6 +371,72 @@ def check_formal_start(project: Path, user_dir: Path):
     print("PASS formal starter cross-process persistence, single resident and corrupt-save protection")
 
 
+def check_book_items(project: Path, user_dir: Path):
+    slot = "book_qa"
+    cottage = "res://starter_world/02_starter_cottage.json"
+    book_a = "item_book_starter_01"
+
+    # Step 1: Enter cottage with Clover, pick up starter book, update progress -> durable across hard restart
+    with engine(project, slot=slot) as c:
+        nav = {"char_id": "clover", "target_scene": cottage, "target_pos": [-1.2, 0.0, 0.2], "speed_m_s": 12.0}
+        assert c.call("resident.navigate_to", nav)["ok"]
+        for _ in range(100):
+            time.sleep(0.06)
+            if c.ping()["scene_path"] == cottage:
+                people = c.world_get_snapshot(include_assets=False)["residents"]
+                if [p["char_id"] for p in people] == ["clover"]:
+                    break
+        else:
+            raise AssertionError("clover did not enter cottage for book test")
+        assert c.item_get(book_a)["ok"]
+        assert c.item_pickup("clover", book_a, to_hand=True)["durable"]
+        assert c.item_set_reading_progress(book_a, 0.40, reader_id="clover")["durable"]
+
+    # Step 2: Restart -> verify 1 copy in hand -> stow to backpack -> restart
+    with engine(project, slot=slot) as c:
+        assert c.ping()["scene_path"] == cottage
+        a = c.item_get(book_a)["item"]
+        assert a["location"] == {"kind": "held", "holder_id": "clover"}
+        assert abs(a["state"]["reading_progress"] - 0.40) < 0.001
+        assert sum(1 for x in c.world_get_snapshot()["assets"] if x["inst_uid"] == book_a) == 0
+        assert c.item_stow("clover", book_a)["durable"]
+
+    # Step 3: Restart -> verify 1 copy in backpack -> take out -> occupied spot fails -> place on desk -> add identical book B -> restart
+    with engine(project, slot=slot) as c:
+        a = c.item_get(book_a)["item"]
+        assert a["location"]["kind"] == "backpack" and a["location"]["holder_id"] == "clover"
+        assert c.item_take_from_backpack("clover", book_a)["durable"]
+        denied = c.item_place_on_surface("clover", book_a, "cottage_reading_desk", plane_id="tier_0", local_x=-0.92, local_z=-0.17)
+        assert not denied["ok"] and denied["reason"] == "surface_occupied", denied
+        assert c.item_get(book_a)["item"]["location"]["kind"] == "held"
+        assert c.item_place_on_surface("clover", book_a, "cottage_reading_desk", plane_id="tier_0", local_x=0.25, local_z=0.06, rot_y_rel=10.0)["durable"]
+        spawn_b = c.item_spawn_on_surface(
+            "cottage_reading_desk",
+            title="晴风植物志",
+            owner_id="clover",
+            plane_id="tier_0",
+            local_x=0.92,
+            local_z=0.06,
+            rot_y_rel=-8.0,
+        )
+        assert spawn_b["ok"] and spawn_b["durable"]
+        book_b = spawn_b["item"]["item_id"]
+        assert book_b != book_a
+        assert c.item_pickup("clover", book_b, to_hand=True)["durable"]
+        assert c.item_set_reading_progress(book_b, 0.75, reader_id="clover")["durable"]
+        assert c.item_stow("clover", book_b)["durable"]
+
+    # Step 4: Final restart -> verify both identical books kept distinct locations & independent progress
+    with engine(project, slot=slot) as c:
+        a = c.item_get(book_a)["item"]
+        b = c.item_get(book_b)["item"]
+        assert a["location"]["kind"] == "world_surface" and abs(a["state"]["reading_progress"] - 0.40) < 0.001
+        assert b["location"]["kind"] == "backpack" and abs(b["state"]["reading_progress"] - 0.75) < 0.001
+        assert sum(1 for x in c.world_get_snapshot()["assets"] if x["inst_uid"] == book_a) == 1
+        assert sum(1 for x in c.world_get_snapshot()["assets"] if x["inst_uid"] == book_b) == 0
+    print("PASS book item identity, backpack, occupied rejection and dual-book progress across restarts")
+
+
 def main():
     if sys.platform == "darwin":
         data_root = Path.home() / "Library" / "Application Support"
@@ -396,6 +462,7 @@ def main():
         check_independent_interiors(project, Path(user_dir))
         check_stair_transfer(project)
         check_formal_start(project, Path(user_dir))
+        check_book_items(project, Path(user_dir))
         for src in list((ROOT / "scenes_data").glob("*.json")) + list((ROOT / "starter_world").glob("*.json")):
             rel = src.relative_to(ROOT)
             assert src.read_bytes() == (project / rel).read_bytes(), src

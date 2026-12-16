@@ -99,6 +99,34 @@
       }
     },
     {
+      "id": "prop_book_stack",
+      "pos": [
+        -2.1,
+        1.333,
+        -2.29
+      ],
+      "rot_y": 10.0,
+      "inst_uid": "item_book_starter_01",
+      "item_id": "item_book_starter_01",
+      "item_meta": {
+        "kind": "book",
+        "title": "晴风植物志",
+        "handheld_prop": "book",
+        "owner_scope": "private",
+        "owner_id": "clover",
+        "total_pages": 120,
+        "reading_progress": 0.0
+      },
+      "surface_binding": {
+        "host_uid": "cottage_reading_desk",
+        "plane_id": "tier_0",
+        "local_x": 0.25,
+        "local_z": 0.06,
+        "rot_y_rel": 10.0,
+        "mirror_rel": false
+      }
+    },
+    {
       "id": "in_chair_wood",
       "pos": [
         -2.25,

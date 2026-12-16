@@ -28,6 +28,8 @@ var stair_targets: Dictionary = {} # both directions
 const FORMAL_STARTER_OUTDOOR_PATH: String = "res://starter_world/01_starter_island.json"
 const FORMAL_STARTER_COTTAGE_KEY: String = "bldg_starter_cottage"
 const FORMAL_STARTER_COTTAGE_PATH: String = "res://starter_world/02_starter_cottage.json"
+const FORMAL_STARTER_TENT_KEY: String = "starter_camp_tent_01"
+const FORMAL_STARTER_TENT_PATH: String = "res://starter_world/03_starter_tent.json"
 const FORMAL_SCENES: Array[Dictionary] = [
 	{
 		"path": FORMAL_STARTER_OUTDOOR_PATH,
@@ -333,16 +335,18 @@ func find_formal_index_by_path(path: String) -> int:
 
 
 func is_formal_path(path: String) -> bool:
-	return is_formal_scene_path(path) or find_formal_index_by_path(path) >= 0
+	return is_formal_scene_path(path) or find_formal_index_by_path(path) >= 0 or path == FORMAL_STARTER_TENT_PATH
 
 
 func has_scene_path(path: String) -> bool:
-	return find_index_by_path(path) >= 0 or find_formal_index_by_path(path) >= 0
+	return find_index_by_path(path) >= 0 or find_formal_index_by_path(path) >= 0 or path == FORMAL_STARTER_TENT_PATH
 
 
 func get_friendly_title(path: String) -> String:
 	if path.is_empty():
 		return "未绑定"
+	if path == FORMAL_STARTER_TENT_PATH:
+		return "露营帐篷"
 	for fsd in formal_scenes:
 		if String(fsd["path"]) == path:
 			return String(fsd.get("title", fsd.get("short", path.get_file())))

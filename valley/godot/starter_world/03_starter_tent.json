@@ -1,0 +1,109 @@
+{
+  "scene_id": "starter_tent",
+  "type": "indoor",
+  "room_spec": {
+    "width_m": 6.4,
+    "depth_m": 5.4,
+    "wall_height_m": 3.4,
+    "theme": "oak_warm",
+    "door_x": 0.0,
+    "front_wing": {
+      "min_x": -1.6,
+      "max_x": 1.6,
+      "depth_m": 1.2
+    },
+    "exit_portal_to": "res://starter_world/01_starter_island.json"
+  },
+  "camera": {
+    "target": [
+      0.0,
+      1.35,
+      0.0
+    ],
+    "ortho_height_m": 10.6,
+    "pitch": -30.0,
+    "yaw": 0.0,
+    "max_peek_yaw_deg": 12.0
+  },
+  "residents_ref": [],
+  "blocks": [
+    {
+      "id": "in_rug_oatmeal_bed",
+      "pos": [
+        0.0,
+        0.01,
+        -0.15
+      ],
+      "rot_y": 0.0,
+      "variant": "default",
+      "inst_uid": "tent_rug_01"
+    },
+    {
+      "id": "in_window_daybed_bench",
+      "pos": [
+        1.2,
+        0.0,
+        -1.75
+      ],
+      "rot_y": 0.0,
+      "variant": "sage_linen",
+      "inst_uid": "tent_cot_01"
+    },
+    {
+      "id": "in_wooden_trunk",
+      "pos": [
+        -1.85,
+        0.0,
+        -1.85
+      ],
+      "rot_y": 0.0,
+      "variant": "default",
+      "inst_uid": "tent_trunk_01"
+    },
+    {
+      "id": "in_nightstand_wood",
+      "pos": [
+        -2.2,
+        0.0,
+        0.35
+      ],
+      "rot_y": 0.0,
+      "variant": "cream",
+      "inst_uid": "tent_crate_table"
+    },
+    {
+      "id": "prop_table_lamp",
+      "pos": [
+        -2.48,
+        1.022,
+        0.22
+      ],
+      "rot_y": 0.0,
+      "variant": "default",
+      "inst_uid": "tent_lantern_01",
+      "state": {
+        "powered": true
+      },
+      "surface_binding": {
+        "host_uid": "tent_crate_table",
+        "plane_id": "tier_0",
+        "local_x": -0.28,
+        "local_z": -0.13,
+        "rot_y_rel": 0.0,
+        "mirror_rel": false
+      }
+    },
+    {
+      "id": "prop_potted_herb",
+      "pos": [
+        2.45,
+        0.0,
+        1.65
+      ],
+      "rot_y": -14.0,
+      "variant": "cream_pot",
+      "inst_uid": "tent_herb_01"
+    }
+  ],
+  "asset_links": []
+}

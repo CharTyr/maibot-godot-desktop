@@ -160,6 +160,8 @@ static func scene_display_name(scene_path: String) -> String:
 	var p := scene_path.strip_edges()
 	if p.is_empty():
 		return "岛上"
+	if p == ValleyWorldTopology.FORMAL_STARTER_TENT_PATH:
+		return "露营帐篷"
 	for fs in ValleyWorldTopology.FORMAL_SCENES:
 		if String(fs.get("path", "")) == p:
 			return String(fs.get("title", "晴风小岛"))
@@ -175,6 +177,8 @@ static func scene_display_name(scene_path: String) -> String:
 			var t := String(bs.get("title", ""))
 			if not t.is_empty():
 				return t
+	if "tent" in p:
+		return "露营帐篷"
 	return "屋里" if ("indoor" in p or "cottage" in p) else "岛上"
 
 

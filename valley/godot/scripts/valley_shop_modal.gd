@@ -199,6 +199,8 @@ func refresh() -> void:
 	var w_seed: int = int(rt.world_session.world_seed)
 
 	if active_tab == 0:
+		if rt.onboarding != null and String(rt.onboarding.settlement_stage) == "tent":
+			_add_cottage_upgrade_banner(rt, bal)
 		var stock: Array[Dictionary] = rt.shop_catalog.get_daily_stock(day_s, season, w_seed)
 		if stock.is_empty():
 			_list_vbox.add_child(UI.make_label("今日货架已空", UI.COL_LIGHT_DIM, 12))
@@ -234,6 +236,59 @@ func refresh() -> void:
 		BackpackGridView.ensure_items_baked(baker, bake_r)
 		for r_def in reorders:
 			_add_buy_row(r_def, baker, true)
+
+
+func _add_cottage_upgrade_banner(rt: ValleyGameplayRuntime, bal: int) -> void:
+	var cost: int = ValleyGameplayRuntime.COTTAGE_UPGRADE_COST
+	var card := UI.PocketLcdPanel.new(false, 8, 8, 6)
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 8)
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	card.add_child(hbox)
+
+	var ic := TextureRect.new()
+	ic.custom_minimum_size = Vector2(24, 24)
+	ic.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	ic.texture = UI.get_icon("home", UI.COL_LIGHT_TEXT, 24)
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	hbox.add_child(ic)
+
+	var txt_col := VBoxContainer.new()
+	txt_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	txt_col.add_theme_constant_override("separation", 2)
+	hbox.add_child(txt_col)
+
+	var title_lbl := UI.make_label("晴窗小屋建设计划", UI.COL_LIGHT_TEXT, 12)
+	txt_col.add_child(title_lbl)
+
+	var sub_lbl := UI.make_label("当前 %d / %d 风铃币" % [bal, cost], UI.COL_LIGHT_DIM, 12)
+	txt_col.add_child(sub_lbl)
+
+	var can_afford: bool = bal >= cost
+	var btn := UI.PocketKeyButton.new(
+		"home",
+		"将露营帐篷扩建为晴窗小屋",
+		false,
+		"coral" if can_afford else "normal",
+		Vector2(84, 30),
+		false,
+		"申请建屋"
+	)
+	btn.disabled = not can_afford
+	btn.pressed.connect(func() -> void:
+		var res: Dictionary = rt.upgrade_tent_to_cottage()
+		if bool(res.get("ok", false)):
+			_status_lbl.text = "小屋落成"
+			transaction_completed.emit("upgrade_cottage", res)
+		else:
+			_status_lbl.text = String(res.get("reason_zh", "暂时无法建屋"))
+		var hud = game.get("pocket_hud") if game != null else null
+		if hud != null and hud.has_method("sync_top_bar"):
+			hud.call("sync_top_bar")
+		refresh()
+	)
+	hbox.add_child(btn)
+	_list_vbox.add_child(card)
 
 
 func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool) -> void:

@@ -859,6 +859,8 @@ func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_u
 	if data.get("type") == "indoor":
 		if world_topology.formal_home_keys.has(scene_path):
 			data["interior_key"] = world_topology.formal_home_keys[scene_path]
+		elif scene_path == ValleyWorldTopology.FORMAL_STARTER_TENT_PATH:
+			data["interior_key"] = ValleyWorldTopology.FORMAL_STARTER_TENT_KEY
 		elif world_topology.home_keys.has(scene_path):
 			data["interior_key"] = world_topology.home_keys[scene_path]
 		if not world_topology.room_plans.has(scene_path) and not portal_uid.is_empty() and not scene_loader.is_indoor_scene and not scene_loader.current_scene_path.begins_with("guest://") and data.has("room_spec"):

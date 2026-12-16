@@ -1677,6 +1677,76 @@ func rename_holder(old_cid: String, new_cid: String) -> void:
 			st["last_reader_id"] = new_s
 
 
+func relocate_item_to_surface(
+	item_id: String,
+	scene_path: String,
+	host_uid: String,
+	plane_id: String = "tier_0",
+	local_x: float = 0.0,
+	local_z: float = 0.0,
+	rot_y_rel: float = 0.0
+) -> Dictionary:
+	if not items.has(item_id):
+		return {"ok": false, "reason": "item_not_found"}
+	var clean_sc: String = scene_path.strip_edges()
+	var clean_host: String = host_uid.strip_edges()
+	if clean_sc.is_empty() or clean_host.is_empty():
+		return {"ok": false, "reason": "invalid_surface_target"}
+	var it: Dictionary = items[item_id]
+	var prev_loc: Dictionary = it.get("location", {}) if it.get("location", null) is Dictionary else {}
+	var inst_uid: String = String(prev_loc.get("inst_uid", item_id)).strip_edges()
+	if inst_uid.is_empty():
+		inst_uid = item_id
+	it["location"] = {
+		"kind": "world_surface",
+		"scene_path": clean_sc,
+		"inst_uid": inst_uid,
+		"host_uid": clean_host,
+		"plane_id": plane_id if not plane_id.strip_edges().is_empty() else "tier_0",
+		"local_x": snappedf(local_x, 0.001),
+		"local_z": snappedf(local_z, 0.001),
+		"rot_y_rel": snappedf(rot_y_rel, 0.1),
+		"mirror_rel": false,
+	}
+	_bump_revision(it)
+	return {"ok": true, "item": it.duplicate(true)}
+
+
+func migrate_scene_items(
+	from_scene_path: String,
+	to_scene_path: String,
+	host_remap: Dictionary = {},
+	fallback_host_uid: String = ""
+) -> int:
+	var src: String = from_scene_path.strip_edges()
+	var dst: String = to_scene_path.strip_edges()
+	if src.is_empty() or dst.is_empty() or src == dst:
+		return 0
+	var migrated: int = 0
+	for iid in items.keys():
+		var it: Dictionary = items[iid]
+		var loc_v: Variant = it.get("location", null)
+		if not (loc_v is Dictionary):
+			continue
+		var loc: Dictionary = loc_v
+		var lkind: String = String(loc.get("kind", ""))
+		if not (lkind in ["world_surface", "world_ground", "placed"]):
+			continue
+		if String(loc.get("scene_path", "")) != src:
+			continue
+		loc["scene_path"] = dst
+		if lkind == "world_surface":
+			var old_host: String = String(loc.get("host_uid", ""))
+			if host_remap.has(old_host):
+				loc["host_uid"] = String(host_remap[old_host])
+			elif not fallback_host_uid.is_empty():
+				loc["host_uid"] = fallback_host_uid
+		it["location"] = loc
+		_bump_revision(it)
+		migrated += 1
+	return migrated
+
+
 static func _block_half_extents_xz(catalog: ValleyCatalog, block_id: String, rot_y_deg: float) -> Vector2:
 	var hx := 0.24
 	var hz := 0.22

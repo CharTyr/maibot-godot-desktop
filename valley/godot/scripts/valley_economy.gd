@@ -83,6 +83,21 @@ func has_wallet(owner_id: String) -> bool:
 	return wallets.has(_norm_owner(owner_id))
 
 
+func set_balance(owner_id: String, amount: int, reason: String = "adjust") -> void:
+	var key := _norm_owner(owner_id)
+	if key.is_empty():
+		return
+	var clean_bal: int = maxi(0, amount)
+	wallets[key] = clean_bal
+	_record_tx({
+		"type": "set",
+		"owner_id": key,
+		"balance": clean_bal,
+		"reason": reason,
+		"timestamp_unix": int(Time.get_unix_time_from_system()),
+	})
+
+
 func get_balance(owner_id: String) -> int:
 	var key := _norm_owner(owner_id)
 	if key.is_empty():

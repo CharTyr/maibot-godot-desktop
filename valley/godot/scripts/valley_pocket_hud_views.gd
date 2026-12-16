@@ -948,9 +948,14 @@ class FloorplanCanvas extends Control:
 
 		if home_key == "__outdoor__":
 			if is_formal_mode:
+				var settlement_stage: String = "cottage"
+				if hud.get("game") != null and hud.get("game").get("gameplay_runtime") != null:
+					var rt_fp = hud.get("game").get("gameplay_runtime")
+					if rt_fp.get("onboarding") != null:
+						settlement_stage = String(rt_fp.get("onboarding").get("settlement_stage"))
 				var out_p := ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH
 				var out_t := topo.get_friendly_title(out_p)
-				var yard_rect := Rect2(Vector2(w * 0.5 - 110.0, h * 0.54), Vector2(220.0, 96.0))
+				var yard_rect := Rect2(Vector2(w * 0.5 - 110.0, h * 0.54 if settlement_stage != "wild" else h * 0.38), Vector2(220.0, 96.0))
 				room_boxes.append({
 					"path": out_p,
 					"label": out_t,
@@ -959,22 +964,39 @@ class FloorplanCanvas extends Control:
 					"is_outdoor": true,
 					"archetype": "outdoor"
 				})
-				var cottage_p := ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH
-				var cottage_t := topo.get_friendly_title(cottage_p)
-				var cottage_rect := Rect2(Vector2(w * 0.5 - 88.0, yard_rect.position.y - 118.0), Vector2(176.0, 98.0))
-				room_boxes.append({
-					"path": cottage_p,
-					"label": cottage_t,
-					"tag": "小屋",
-					"rect": cottage_rect,
-					"is_outdoor": false,
-					"archetype": "parlor"
-				})
-				door_segments.append({
-					"p0": Vector2(w * 0.5, cottage_rect.end.y),
-					"p1": Vector2(w * 0.5, yard_rect.position.y),
-					"orient": "v"
-				})
+				if settlement_stage == "tent":
+					var tent_p := ValleyWorldTopology.FORMAL_STARTER_TENT_PATH
+					var tent_rect := Rect2(Vector2(w * 0.5 - 76.0, yard_rect.position.y - 108.0), Vector2(152.0, 88.0))
+					room_boxes.append({
+						"path": tent_p,
+						"label": "露营帐篷",
+						"tag": "帐篷",
+						"rect": tent_rect,
+						"is_outdoor": false,
+						"archetype": "bedroom"
+					})
+					door_segments.append({
+						"p0": Vector2(w * 0.5, tent_rect.end.y),
+						"p1": Vector2(w * 0.5, yard_rect.position.y),
+						"orient": "v"
+					})
+				elif settlement_stage != "wild":
+					var cottage_p := ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH
+					var cottage_t := topo.get_friendly_title(cottage_p)
+					var cottage_rect := Rect2(Vector2(w * 0.5 - 88.0, yard_rect.position.y - 118.0), Vector2(176.0, 98.0))
+					room_boxes.append({
+						"path": cottage_p,
+						"label": cottage_t,
+						"tag": "小屋",
+						"rect": cottage_rect,
+						"is_outdoor": false,
+						"archetype": "parlor"
+					})
+					door_segments.append({
+						"p0": Vector2(w * 0.5, cottage_rect.end.y),
+						"p1": Vector2(w * 0.5, yard_rect.position.y),
+						"orient": "v"
+					})
 				_center_floorplan_elements(w, h)
 				queue_redraw()
 				return
@@ -1049,6 +1071,11 @@ class FloorplanCanvas extends Control:
 			out_scene_path = _resolve_custom_room_exterior_path(main_path, loader, topo)
 			if not out_scene_path.is_empty():
 				out_scene_title = String(hud.call("_clean_scene_title", out_scene_path))
+		elif home_key == ValleyWorldTopology.FORMAL_STARTER_TENT_KEY:
+			main_path = ValleyWorldTopology.FORMAL_STARTER_TENT_PATH
+			home_title = "露营帐篷"
+			out_scene_path = ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH
+			out_scene_title = topo.get_friendly_title(out_scene_path)
 		elif ValleyWorldTopology.FORMAL_HOMES.has(home_key):
 			var f_info: Dictionary = ValleyWorldTopology.FORMAL_HOMES[home_key]
 			main_path = String(f_info.get("path", ""))

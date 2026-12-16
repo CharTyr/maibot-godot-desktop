@@ -26,6 +26,20 @@ func clear() -> void:
 	spawned_keys.clear()
 
 
+func clear_scene_trees_and_fruits(scene_path: String) -> void:
+	var target: String = scene_path.strip_edges()
+	if target.is_empty():
+		return
+	for tid in trees.keys():
+		if String((trees[tid] as Dictionary).get("scene_path", "")) == target:
+			trees.erase(tid)
+	for fid in fruits.keys():
+		if String((fruits[fid] as Dictionary).get("scene_path", "")) == target:
+			var f: Dictionary = fruits[fid]
+			spawned_keys.erase(String(f.get("fruit_key", "")))
+			fruits.erase(fid)
+
+
 func load_plant_defs(path: String = DEFAULT_PLANTS_PATH) -> Dictionary:
 	plant_defs.clear()
 	_loaded = false

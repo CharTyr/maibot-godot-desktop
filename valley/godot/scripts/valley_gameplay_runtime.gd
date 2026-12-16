@@ -25,6 +25,11 @@ const ItemPolicyScript = preload("res://scripts/valley_item_policy.gd")
 const FishGeneratorScript = preload("res://scripts/valley_fish_generator.gd")
 const TradeServiceScript = preload("res://scripts/valley_trade_service.gd")
 const WorldVisualsScript = preload("res://scripts/valley_world_visuals.gd")
+const OnboardingStateScript = preload("res://scripts/valley_onboarding_state.gd")
+const IslandLayoutsScript = preload("res://scripts/valley_island_layouts.gd")
+const ThemeUI = preload("res://scripts/valley_pocket_ui_theme.gd")
+
+const COTTAGE_UPGRADE_COST: int = 800
 
 signal clock_ticked(snapshot: Dictionary)
 signal weather_updated(sample: Dictionary)
@@ -32,6 +37,8 @@ signal fishing_event_emitted(ev: Dictionary)
 signal cooking_completed(dish_result: Dictionary)
 signal private_chat_changed(char_id: String, message: Dictionary, unread_count: int)
 signal pending_gift_changed(offers: Array)
+signal onboarding_changed(phase: String, state: Dictionary)
+signal settlement_upgraded(stage: String)
 
 var game: Control = null
 var scene_loader: ValleySceneLoader = null
@@ -53,6 +60,8 @@ var gateway: Node = null
 var events = null
 var private_chat = null
 var _private_chat_adapter: PrivateChatModuleAdapter = null
+var onboarding = null
+var milestones = null
 
 # --- Supporting Pure Services ---
 var weather_model = null
@@ -323,6 +332,7 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAuton
 	events = ResidentEventsScript.new()
 	private_chat = PrivateChatStoreScript.new()
 	_private_chat_adapter = PrivateChatModuleAdapter.new(private_chat)
+	onboarding = OnboardingStateScript.new()
 
 	# Mount Resident Gateway immediately after autonomy_director.setup(...)
 	gateway = ResidentGatewayScript.new()
@@ -378,6 +388,8 @@ func bind_world_session(p_session) -> void:
 	world_session.register_gameplay_module("gateway", gateway)
 	world_session.register_gameplay_module("events", events)
 	world_session.register_gameplay_module("private_chat", _private_chat_adapter)
+	if onboarding != null:
+		world_session.register_gameplay_module("onboarding", onboarding)
 
 	# Register live scene reconciler
 	if world_session.item_ledger != null:
@@ -1022,3 +1034,287 @@ func get_clock_display_info() -> Dictionary:
 		"phenomenon_label": current_phenomenon_label,
 		"player_coins": economy.get_balance("player") if economy != null else 0,
 	}
+
+
+# =============================================================================
+# Stage 5B · Wild Arrival, Tent Pitching & Atomic Tent-to-Cottage Upgrade
+# =============================================================================
+func begin_fresh_wild_arrival() -> void:
+	if onboarding == null:
+		onboarding = OnboardingStateScript.new()
+	onboarding.begin_fresh_wild()
+	if economy != null:
+		economy.set_balance("player", 0, "fresh_wild_arrival")
+	if world_session != null:
+		if world_session.get_gameplay_module("onboarding") == null:
+			world_session.register_gameplay_module("onboarding", onboarding)
+		world_session.gameplay["onboarding"] = onboarding.export_state()
+		if economy != null:
+			world_session.gameplay["economy"] = economy.export_state()
+		world_session.ensure_formal_items_bootstrapped()
+		if world_session.item_ledger != null:
+			world_session.item_ledger.relocate_item_to_surface(
+				"item_book_starter_01",
+				ValleyWorldTopology.FORMAL_STARTER_TENT_PATH,
+				"tent_crate_table",
+				"tier_0",
+				0.22,
+				0.08,
+				10.0
+			)
+	onboarding_changed.emit(onboarding.phase, onboarding.export_state())
+
+
+func apply_wild_island_layout(layout_id: String) -> Dictionary:
+	if game == null or scene_loader == null or world_session == null:
+		return {"ok": false, "reason": "not_ready"}
+	var clean_id: String = layout_id.strip_edges().to_lower()
+	var wild_dict: Dictionary = IslandLayoutsScript.build_wild_scene_dict(clean_id)
+	var eff_id: String = String(wild_dict.get("wild_layout_id", "meadow_pond"))
+	if onboarding != null:
+		onboarding.island_layout_id = eff_id
+		if onboarding.settlement_stage == "cottage":
+			onboarding.settlement_stage = "wild"
+	world_session.ensure_formal_items_bootstrapped()
+	if world_session.item_ledger != null:
+		var book_it: Dictionary = world_session.item_ledger.get_item("item_book_starter_01")
+		if not book_it.is_empty():
+			var bloc: Dictionary = book_it.get("location", {}) as Dictionary
+			if String(bloc.get("kind", "")) == "world_surface" and String(bloc.get("scene_path", "")) == ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH:
+				world_session.item_ledger.relocate_item_to_surface(
+					"item_book_starter_01",
+					ValleyWorldTopology.FORMAL_STARTER_TENT_PATH,
+					"tent_crate_table",
+					"tier_0",
+					0.22,
+					0.08,
+					10.0
+				)
+	if foraging != null:
+		foraging.clear_scene_trees_and_fruits(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH)
+	world_session.scenes[ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH] = wild_dict.duplicate(true)
+	world_session.histories.erase(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH)
+	if game.has_method("_apply_camera_header_from_scene_dict"):
+		game.call("_apply_camera_header_from_scene_dict", wild_dict)
+	scene_loader.load_scene_from_dict(
+		wild_dict,
+		ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH,
+		float(game.get("cam_pitch_deg")),
+		float(game.get("cam_yaw_deg"))
+	)
+	if game.has_method("_post_scene_loaded_sync"):
+		game.call("_post_scene_loaded_sync")
+	world_session.capture(scene_loader, float(world_session.solar_hour))
+	return {"ok": true, "layout_id": eff_id}
+
+
+func pitch_camp_tent(world_pos: Vector3) -> Dictionary:
+	if game == null or scene_loader == null or world_session == null or onboarding == null:
+		return {"ok": false, "reason": "not_ready"}
+	if scene_loader.current_scene_path != ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH or scene_loader.is_indoor_scene:
+		return {"ok": false, "reason": "must_be_outdoor", "reason_zh": "需要站在晴风主岛空地上才能搭帐篷"}
+	if onboarding.settlement_stage != "wild":
+		return {"ok": false, "reason": "already_settled", "reason_zh": "营地已经搭好啦"}
+
+	var tg = game.get("terrain_grid")
+	var site: Dictionary = IslandLayoutsScript.validate_tent_site(world_pos, tg, scene_loader.spawned_records)
+	if not bool(site.get("ok", false)):
+		return site
+
+	var snapped_pos: Vector3 = site["snapped_pos"] as Vector3
+	var camp_pos: Vector3 = site["campfire_pos"] as Vector3
+	var op := func() -> Dictionary:
+		var tent_node: Node3D = scene_loader.spawn_block_from_entry({
+			"id": "prop_camp_tent",
+			"inst_uid": "starter_camp_tent_01",
+			"pos": [snappedf(snapped_pos.x, 0.01), snappedf(snapped_pos.y, 0.01), snappedf(snapped_pos.z, 0.01)],
+			"rot_y": 0.0,
+			"variant": "default",
+			"portal_to": ValleyWorldTopology.FORMAL_STARTER_TENT_PATH,
+		}, true)
+		if tent_node == null:
+			return {"ok": false, "reason": "tent_spawn_failed"}
+		var fire_node: Node3D = scene_loader.spawn_block_from_entry({
+			"id": "prop_campfire_warm",
+			"inst_uid": "starter_campfire_01",
+			"pos": [snappedf(camp_pos.x, 0.01), snappedf(camp_pos.y, 0.01), snappedf(camp_pos.z, 0.01)],
+			"rot_y": 0.0,
+			"variant": "default",
+			"state": {"active_heat": true},
+		}, true)
+		if fire_node == null:
+			scene_loader.remove_block_node(tent_node)
+			return {"ok": false, "reason": "campfire_spawn_failed"}
+		onboarding.mark_tent_pitched(snapped_pos, camp_pos)
+		if milestones != null and milestones.has_method("mark_completed"):
+			milestones.call("mark_completed", "pitch_tent")
+		return {"ok": true, "tent_pos": snapped_pos, "campfire_pos": camp_pos}
+
+	var tx_res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), op)
+	if bool(tx_res.get("ok", false)):
+		if game.has_method("mark_nav_graph_dirty"):
+			game.call("mark_nav_graph_dirty")
+		if game.has_method("_refresh_outdoor_flora"):
+			game.call("_refresh_outdoor_flora")
+		if world_visuals != null and world_visuals.has_method("sync_all"):
+			world_visuals.call("sync_all")
+		onboarding_changed.emit(onboarding.phase, onboarding.export_state())
+		settlement_upgraded.emit("tent")
+	return tx_res
+
+
+func upgrade_tent_to_cottage() -> Dictionary:
+	if game == null or scene_loader == null or world_session == null or onboarding == null or economy == null:
+		return {"ok": false, "reason": "not_ready"}
+	if onboarding.settlement_stage != "tent":
+		return {"ok": false, "reason": "not_in_tent_stage", "reason_zh": "目前不在帐篷阶段"}
+	var cur_bal: int = int(economy.get_balance("player"))
+	if cur_bal < COTTAGE_UPGRADE_COST:
+		return {
+			"ok": false,
+			"reason": "insufficient_funds",
+			"reason_zh": "风铃币还不够 %d" % COTTAGE_UPGRADE_COST,
+			"balance": cur_bal,
+			"required": COTTAGE_UPGRADE_COST,
+		}
+	if scene_loader.current_scene_path != ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH:
+		if not game.has_method("load_scene_by_path") or not bool(game.call("load_scene_by_path", ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH)):
+			return {"ok": false, "reason": "must_be_outdoor", "reason_zh": "先走出帐篷到主岛再申请建屋吧"}
+
+	var tent_origin: Vector3 = onboarding.get_tent_pos_vec3(Vector3(-2.2, 0.0, -2.6))
+	var tg = game.get("terrain_grid")
+	# Validate future garden bed spot near the cottage before mutating anything
+	var garden_pos: Vector3 = tent_origin + Vector3(0.4, 0.0, 5.0)
+	var garden_cands: Array[Vector2] = [
+		Vector2(0.4, 5.0),
+		Vector2(-2.6, 4.4),
+		Vector2(3.2, 4.2),
+		Vector2(-4.4, 2.2),
+		Vector2(4.6, 2.0),
+	]
+	for gc in garden_cands:
+		var cand_xz := Vector2(tent_origin.x + gc.x, tent_origin.z + gc.y)
+		if IslandLayoutsScript.is_flat_dry_level1(cand_xz, tg):
+			garden_pos = Vector3(snappedf(cand_xz.x, 0.25), 0.0, snappedf(cand_xz.y, 0.25))
+			break
+
+	var op := func() -> Dictionary:
+		var pay: Dictionary = economy.debit("player", COTTAGE_UPGRADE_COST, "build_cottage")
+		if not bool(pay.get("ok", false)):
+			return pay
+
+		var tent_rec: Dictionary = scene_loader.find_record_by_uid("starter_camp_tent_01")
+		if not tent_rec.is_empty() and tent_rec.get("node", null) is Node3D and is_instance_valid(tent_rec["node"]):
+			scene_loader.remove_block_node(tent_rec["node"] as Node3D)
+		var fire_rec: Dictionary = scene_loader.find_record_by_uid("starter_campfire_01")
+		if not fire_rec.is_empty() and fire_rec.get("node", null) is Node3D and is_instance_valid(fire_rec["node"]):
+			scene_loader.remove_block_node(fire_rec["node"] as Node3D)
+
+		scene_loader.add_outdoor_building_from_spec({
+			"id": ValleyWorldTopology.FORMAL_STARTER_COTTAGE_KEY,
+			"pos": [snappedf(tent_origin.x, 0.01), snappedf(tent_origin.y, 0.01), snappedf(tent_origin.z, 0.01)],
+			"rot_y": 0.0,
+			"width_m": 4.8,
+			"depth_m": 3.4,
+			"floors": 1,
+			"floor_height_m": 3.55,
+			"plinth_height_m": 0.64,
+			"roof_type": "gable",
+			"roof_height_m": 1.95,
+			"theme": "timber_cream",
+			"jetty_2f": false,
+			"portal_to": ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH,
+		}, true)
+
+		var cottage_props: Array[Dictionary] = [
+			{"id": "door_oak_entry", "uid": "door_oak_entry_01", "off": Vector3(0.0, 0.64, 1.76), "portal_to": ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH, "face": "front"},
+			{"id": "porch_awning_2m", "uid": "starter_porch_awning_01", "off": Vector3(0.0, 0.64, 1.78), "variant": "moss_green", "face": "front"},
+			{"id": "window_shutters_flowerbox", "uid": "starter_win_left_01", "off": Vector3(-1.58, 2.38, 1.74), "variant": "blue_shutter", "face": "front"},
+			{"id": "window_shutters_flowerbox", "uid": "starter_win_right_01", "off": Vector3(1.58, 2.38, 1.74), "variant": "blue_shutter", "face": "front"},
+			{"id": "lantern_wall_iron", "uid": "starter_wall_lantern_01", "off": Vector3(1.24, 2.48, 1.78), "face": "front"},
+			{"id": "wall_wisteria_vine", "uid": "starter_wall_vine_01", "off": Vector3(2.02, 3.82, 1.78), "face": "front"},
+			{"id": "chimney_stone", "uid": "starter_chimney_01", "off": Vector3(-1.45, 5.12, -0.45)},
+			{"id": "prop_flowerpots", "uid": "starter_porch_pots_01", "off": Vector3(-2.05, 0.0, 2.25), "rot_y": 14.0},
+			{"id": "prop_potted_herb", "uid": "starter_door_herb_01", "off": Vector3(1.35, 0.0, 2.15), "rot_y": -15.0, "variant": "cream_pot"},
+			{"id": "prop_mailbox", "uid": "starter_path_mailbox_01", "off": Vector3(1.65, 0.0, 3.45), "rot_y": 16.0},
+		]
+		for cp in cottage_props:
+			var p_vec: Vector3 = tent_origin + (cp["off"] as Vector3)
+			var b_entry: Dictionary = {
+				"id": String(cp["id"]),
+				"inst_uid": String(cp["uid"]),
+				"pos": [snappedf(p_vec.x, 0.01), snappedf(p_vec.y, 0.01), snappedf(p_vec.z, 0.01)],
+				"rot_y": float(cp.get("rot_y", 0.0)),
+				"attached_bldg": ValleyWorldTopology.FORMAL_STARTER_COTTAGE_KEY,
+			}
+			if cp.has("face"):
+				b_entry["attached_face"] = String(cp["face"])
+			if cp.has("variant"):
+				b_entry["variant"] = String(cp["variant"])
+			if cp.has("portal_to"):
+				b_entry["portal_to"] = String(cp["portal_to"])
+			scene_loader.spawn_block_from_entry(b_entry, false)
+
+		if scene_loader.find_record_by_uid("starter_garden_01").is_empty():
+			scene_loader.spawn_block_from_entry({
+				"id": "prop_garden_bed",
+				"inst_uid": "starter_garden_01",
+				"pos": [snappedf(garden_pos.x, 0.01), 0.0, snappedf(garden_pos.z, 0.01)],
+				"rot_y": 0.0,
+				"variant": "default",
+			}, true)
+
+		if garden != null and garden.get_plot("starter_garden_01").is_empty():
+			garden.register_plot({
+				"plot_uid": "starter_garden_01",
+				"scene_path": ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH,
+				"kind": "garden_bed",
+				"max_slots": 4,
+				"indoor": false,
+				"covered": false,
+			})
+
+		var migrated: int = 0
+		if world_session.item_ledger != null:
+			migrated = world_session.item_ledger.migrate_scene_items(
+				ValleyWorldTopology.FORMAL_STARTER_TENT_PATH,
+				ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH,
+				{"tent_crate_table": "cottage_reading_desk"},
+				"cottage_reading_desk"
+			)
+
+		var now_u: int = int(Time.get_unix_time_from_system())
+		onboarding.mark_cottage_built(now_u)
+		world_session.record_journal_fact({
+			"kind": "settlement",
+			"icon": "home",
+			"char_id": "island",
+			"participants": ["player"],
+			"scene_path": ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH,
+			"source": "player",
+			"outcome": "completed",
+			"summary": "晴窗小屋落成",
+		})
+		if milestones != null and milestones.has_method("mark_completed"):
+			milestones.call("mark_completed", "build_cottage")
+		return {"ok": true, "migrated_items": migrated, "balance": int(pay.get("balance", 0))}
+
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), op)
+	if bool(res.get("ok", false)):
+		if game.has_method("mark_nav_graph_dirty"):
+			game.call("mark_nav_graph_dirty")
+		if game.has_method("_refresh_outdoor_flora"):
+			game.call("_refresh_outdoor_flora")
+		_sync_scene_world_interactables()
+		if world_visuals != null and world_visuals.has_method("sync_all"):
+			world_visuals.call("sync_all")
+		ThemeUI.play_sfx("success", game)
+		if game.get("pocket_hud") != null:
+			var hud = game.get("pocket_hud")
+			if hud.has_method("show_toast"):
+				hud.call("show_toast", "晴窗小屋落成了")
+			if hud.has_method("sync_top_bar"):
+				hud.call("sync_top_bar")
+		onboarding_changed.emit(onboarding.phase, onboarding.export_state())
+		settlement_upgraded.emit("cottage")
+	return res

@@ -2672,6 +2672,8 @@ func _resolve_home_key_for_scene_path(cur: String) -> String:
 		var fhp := ValleyWorldTopology.home_path(fhk)
 		if cur == fhp or cur.begins_with("interior://" + fhk + "/"):
 			return fhk
+	if _is_formal_world() and cur == ValleyWorldTopology.FORMAL_STARTER_TENT_PATH:
+		return ValleyWorldTopology.FORMAL_STARTER_TENT_KEY
 	if not _is_formal_world():
 		for hk in HOME_ORDER:
 			var hp := ValleyWorldTopology.home_path(hk)
@@ -2748,23 +2750,39 @@ func _rebuild_map_modal() -> void:
 	rule.custom_minimum_size = Vector2(0, 4)
 	map_nav_vbox.add_child(rule)
 
-	var active_home_order: Array[String] = ValleyWorldTopology.FORMAL_HOME_ORDER if is_formal else HOME_ORDER
-	for hk in active_home_order:
-		if not ValleyWorldTopology.has_home_key(hk):
-			continue
-		var info: Dictionary = ValleyWorldTopology.get_home_info(hk)
-		var title_s := String(info.get("title", hk))
-		var is_sel := (selected_map_home_key == hk)
-		var is_here := (actual_here_key == hk)
-		var row_faces: Array[Texture2D] = live_faces if is_here else empty_faces
-		var h_row := Views.MapDirectoryRow.new("home", title_s, is_sel, is_here, row_faces)
-		var cap_hk := hk
-		h_row.pressed.connect(func() -> void:
+	var settlement_stage: String = "cottage"
+	var rt_map: ValleyGameplayRuntime = _get_runtime()
+	if is_formal and rt_map != null and rt_map.onboarding != null:
+		settlement_stage = String(rt_map.onboarding.settlement_stage)
+
+	if is_formal and settlement_stage == "tent":
+		var tent_p := ValleyWorldTopology.FORMAL_STARTER_TENT_PATH
+		var tent_here := (actual_here_key == ValleyWorldTopology.FORMAL_STARTER_TENT_KEY or cur_path == tent_p)
+		var tent_row := Views.MapDirectoryRow.new("home", "露营帐篷", selected_map_home_key == ValleyWorldTopology.FORMAL_STARTER_TENT_KEY or selected_map_home_key == tent_p, tent_here, live_faces if tent_here else empty_faces)
+		tent_row.pressed.connect(func() -> void:
 			UI.play_sfx("tab", self)
-			selected_map_home_key = cap_hk
+			selected_map_home_key = ValleyWorldTopology.FORMAL_STARTER_TENT_KEY
 			_rebuild_map_modal()
 		)
-		map_nav_vbox.add_child(h_row)
+		map_nav_vbox.add_child(tent_row)
+	elif not (is_formal and settlement_stage == "wild"):
+		var active_home_order: Array[String] = ValleyWorldTopology.FORMAL_HOME_ORDER if is_formal else HOME_ORDER
+		for hk in active_home_order:
+			if not ValleyWorldTopology.has_home_key(hk):
+				continue
+			var info: Dictionary = ValleyWorldTopology.get_home_info(hk)
+			var title_s := String(info.get("title", hk))
+			var is_sel := (selected_map_home_key == hk)
+			var is_here := (actual_here_key == hk)
+			var row_faces: Array[Texture2D] = live_faces if is_here else empty_faces
+			var h_row := Views.MapDirectoryRow.new("home", title_s, is_sel, is_here, row_faces)
+			var cap_hk := hk
+			h_row.pressed.connect(func() -> void:
+				UI.play_sfx("tab", self)
+				selected_map_home_key = cap_hk
+				_rebuild_map_modal()
+			)
+			map_nav_vbox.add_child(h_row)
 
 	if is_formal:
 		for fsd in world_topology.formal_scenes:
@@ -2787,6 +2805,8 @@ func _rebuild_map_modal() -> void:
 	var enter_target := ""
 	if ValleyWorldTopology.has_home_key(selected_map_home_key):
 		enter_target = ValleyWorldTopology.home_path(selected_map_home_key)
+	elif is_formal and selected_map_home_key == ValleyWorldTopology.FORMAL_STARTER_TENT_KEY:
+		enter_target = ValleyWorldTopology.FORMAL_STARTER_TENT_PATH
 	elif is_formal and world_topology.find_formal_index_by_path(selected_map_home_key) >= 0:
 		enter_target = selected_map_home_key
 	btn_map_enter.visible = not enter_target.is_empty() and cur_path != enter_target
@@ -2794,6 +2814,8 @@ func _rebuild_map_modal() -> void:
 		map_title_lbl.text = out_label if is_formal else "山谷漫游地图"
 	elif selected_map_home_key == "__current_room__":
 		map_title_lbl.text = "%s · 当前位置" % _clean_scene_title(cur_path)
+	elif selected_map_home_key == ValleyWorldTopology.FORMAL_STARTER_TENT_KEY:
+		map_title_lbl.text = "露营帐篷 · 当前所在" if actual_here_key == ValleyWorldTopology.FORMAL_STARTER_TENT_KEY else "露营帐篷"
 	elif ValleyWorldTopology.has_home_key(selected_map_home_key):
 		var h_info: Dictionary = ValleyWorldTopology.get_home_info(selected_map_home_key)
 		var base_t := String(h_info.get("title", "建筑户型图"))

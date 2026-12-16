@@ -133,8 +133,17 @@ func temperate() -> bool:
 	return not scene.is_indoor_scene and scene.outdoor_biome != "arid_sandstone"
 
 
+func set_deterministic_model_enabled(enabled: bool) -> void:
+	deterministic_model_enabled = enabled
+	if deterministic_model_enabled:
+		automatic = false
+		preview = false
+		_manual_smooth_active = false
+		_auto_blend_t = 1.0
+
+
 func animating_sky() -> bool:
-	return automatic and temperate() and scene.scene_weather in [CLEAR, AUTUMN, RAIN]
+	return (not deterministic_model_enabled) and automatic and temperate() and scene.scene_weather in [CLEAR, AUTUMN, RAIN]
 
 
 func _target_weights_for_weather(w_id: String, indoor_flag: bool) -> Vector4:
@@ -202,7 +211,7 @@ func on_scene() -> void:
 	pin_weather(true)
 	base_weather = scene.scene_weather
 	var is_natural_outdoor: bool = scene.current_scene_path.begins_with("res://scenes_data/") or scene.current_scene_path.begins_with("res://starter_world/")
-	automatic = temperate() and is_natural_outdoor and base_weather in [CLEAR, AUTUMN]
+	automatic = (not deterministic_model_enabled) and temperate() and is_natural_outdoor and base_weather in [CLEAR, AUTUMN]
 	_auto_blend_t = 1.0
 	_last_applied_night_mult = -1.0
 	_last_applied_always_mult = -1.0
@@ -215,6 +224,8 @@ func shortcut(key: int) -> void:
 	if key == KEY_F7:
 		muted = not muted
 		msg = "环境音 关" if muted else "环境音 开"
+	elif deterministic_model_enabled:
+		msg = ""
 	elif not temperate() or scene.scene_weather == SNOW:
 		msg = ""
 	elif key == KEY_U and automatic:
@@ -284,10 +295,20 @@ func advance(dt: float) -> void:
 		roof_hold = maxf(0.0, roof_hold - dt)
 		if roof_hold == 0.0:
 			roof = move_toward(roof, 0.0, dt / 12.0)
-	if automatic and not animating_sky():
+	if deterministic_model_enabled:
+		automatic = false
+		preview = false
+		_manual_smooth_active = false
+	elif automatic and not animating_sky():
 		pin_weather(false)
 		game._sync_weather_and_lighting()
-	if automatic:
+	if deterministic_model_enabled:
+		if scene.is_indoor_scene:
+			rain = 0.0
+			wet = 0.0
+			cover = 0.0
+			wind = 0.0
+	elif automatic:
 		if not game.workbench.is_open:
 			phase += dt / (42.0 if preview else PERIOD)
 		if phase >= 1.0:
@@ -361,7 +382,7 @@ func advance(dt: float) -> void:
 	RenderingServer.global_shader_parameter_set("mv_climate", Vector4(roof if scene.is_indoor_scene else saved_c, saved_u, daylight, clock))
 	if game.has_method("sync_atmosphere_uniforms"):
 		game.sync_atmosphere_uniforms()
-	if not automatic and _manual_smooth_active:
+	if (not automatic and _manual_smooth_active) or deterministic_model_enabled:
 		rain = saved_r
 		wet = saved_w
 		cover = saved_c
@@ -821,6 +842,7 @@ func get_status_snapshot() -> Dictionary:
 	return {
 		"ok": true,
 		"temperate": temperate() if scene != null else false,
+		"deterministic_model_enabled": deterministic_model_enabled,
 		"automatic": automatic,
 		"preview": preview,
 		"base_weather": base_weather,

@@ -5,6 +5,7 @@ extends RefCounted
 ## Never auto-restocks resident stalls.
 
 const WeatherModel = preload("res://scripts/valley_weather_model.gd")
+const Economy = preload("res://scripts/valley_economy.gd")
 
 const MAX_OFFLINE_ALLOWANCE_DAYS: int = 7
 const MIN_CONDENSED_SUMMARY_DAYS: int = 3
@@ -132,7 +133,7 @@ func process_day_range(
 		var meta: Dictionary = day_meta_map.get(day_s, {}) if day_meta_map.get(day_s, null) is Dictionary else {}
 		var offset_from_last: int = last_day_serial - day_s
 		var day_key: int = int(meta.get("civil_day_key", base_day_key - offset_from_last))
-		var month: int = int(meta.get("month", fallback_month))
+		var month: int = int(meta.get("month", fallback_month if meta.is_empty() else WeatherModel.month_from_day_key(day_key)))
 
 		var plan: Dictionary = wm.get_day_plan(day_key, hemisphere, world_seed, month)
 		var season: String = String(plan["season"])
@@ -210,12 +211,13 @@ func process_day_range(
 		econ["shop_daily_seeds"] = latest_shop_seeds.duplicate()
 		econ["shop_rotation_day"] = last_day_serial
 
-	# Grant capped daily allowance & resident stipends
+	# Grant capped daily allowance & resident stipends strictly via ValleyEconomy with last_allowance_day_serial idempotency.
 	var capped_days: int = mini(total_days, MAX_OFFLINE_ALLOWANCE_DAYS)
 	var allowance_granted: Dictionary = {
-		"days_credited": capped_days,
+		"days_credited": 0,
 		"days_requested": total_days,
 		"capped": total_days > MAX_OFFLINE_ALLOWANCE_DAYS,
+		"granted": false,
 		"player_amount": 0,
 		"resident_amounts": {},
 	}
@@ -224,24 +226,76 @@ func process_day_range(
 		var custom_res: Variant = (on_grant_allowance as Callable).call(last_day_serial, resident_ids, capped_days)
 		if custom_res is Dictionary:
 			allowance_granted = (custom_res as Dictionary).duplicate(true)
-			allowance_granted["days_credited"] = capped_days
+			allowance_granted["days_credited"] = int(allowance_granted.get("days_paid", capped_days))
 			allowance_granted["days_requested"] = total_days
 			allowance_granted["capped"] = total_days > MAX_OFFLINE_ALLOWANCE_DAYS
-	elif world_session != null and ("economy" in world_session) and world_session.economy is Dictionary:
-		var econ_d: Dictionary = world_session.economy
-		if not (econ_d.get("wallets", null) is Dictionary):
-			econ_d["wallets"] = {}
-		var wallets: Dictionary = econ_d["wallets"]
-		var player_add: int = DEFAULT_PLAYER_DAILY_ALLOWANCE * capped_days
-		wallets["player"] = int(wallets.get("player", 0)) + player_add
-		allowance_granted["player_amount"] = player_add
-		var res_amts: Dictionary = {}
-		for cid in resident_ids:
-			var r_add: int = DEFAULT_RESIDENT_DAILY_STIPEND * capped_days
-			wallets[cid] = int(wallets.get(cid, 0)) + r_add
-			res_amts[cid] = r_add
-		allowance_granted["resident_amounts"] = res_amts
-		econ_d["last_allowance_day_serial"] = last_day_serial
+	elif world_session != null:
+		var econ_mod: Variant = null
+		if world_session.has_method("get_gameplay_module"):
+			econ_mod = world_session.call("get_gameplay_module", "economy")
+		var econ_dict: Dictionary = world_session.economy if ("economy" in world_session and world_session.economy is Dictionary) else {}
+		var prev_allow_day: int = maxi(
+			int(econ_dict.get("last_allowance_day_serial", 0)),
+			int(econ_dict.get("last_allowance_day", 0))
+		)
+		if econ_mod != null and econ_mod.has_method("grant_daily_allowance"):
+			if "last_allowance_day" in econ_mod:
+				econ_mod.last_allowance_day = maxi(int(econ_mod.last_allowance_day), prev_allow_day)
+			var g_res: Dictionary = econ_mod.call("grant_daily_allowance", last_day_serial, resident_ids, capped_days)
+			var payouts: Dictionary = g_res.get("payouts", {}) if g_res.get("payouts", null) is Dictionary else {}
+			var days_paid: int = int(g_res.get("days_paid", 0))
+			var res_amts: Dictionary = {}
+			for pk in payouts.keys():
+				var pks := String(pk)
+				if pks != "player":
+					res_amts[pks] = int(payouts[pk])
+			allowance_granted = {
+				"days_credited": days_paid,
+				"days_requested": total_days,
+				"capped": total_days > MAX_OFFLINE_ALLOWANCE_DAYS,
+				"granted": bool(g_res.get("granted", false)),
+				"reason": String(g_res.get("reason", "")),
+				"player_amount": int(payouts.get("player", 0)),
+				"resident_amounts": res_amts,
+			}
+			if "economy" in world_session and world_session.economy is Dictionary and econ_mod.has_method("export_state"):
+				var exp_e: Dictionary = econ_mod.call("export_state")
+				for ek in exp_e.keys():
+					world_session.economy[ek] = exp_e[ek]
+				world_session.economy["last_allowance_day_serial"] = int(exp_e.get("last_allowance_day", last_day_serial))
+		elif "economy" in world_session and world_session.economy is Dictionary:
+			var econ_inst = Economy.new()
+			var seed_state: Dictionary = econ_dict.duplicate(true)
+			if prev_allow_day > 0:
+				seed_state["last_allowance_day"] = prev_allow_day
+			if not seed_state.is_empty():
+				econ_inst.import_state(seed_state)
+			# Preserve explicit starter wallets if provided in world_session.economy
+			if econ_dict.has("wallets") and econ_dict["wallets"] is Dictionary:
+				econ_inst.wallets.clear()
+				for wk in (econ_dict["wallets"] as Dictionary).keys():
+					econ_inst.wallets[String(wk).strip_edges().to_lower()] = maxi(0, int((econ_dict["wallets"] as Dictionary)[wk]))
+			var g_res2: Dictionary = econ_inst.grant_daily_allowance(last_day_serial, resident_ids, capped_days)
+			var payouts2: Dictionary = g_res2.get("payouts", {}) if g_res2.get("payouts", null) is Dictionary else {}
+			var days_paid2: int = int(g_res2.get("days_paid", 0))
+			var res_amts2: Dictionary = {}
+			for pk2 in payouts2.keys():
+				var pks2 := String(pk2)
+				if pks2 != "player":
+					res_amts2[pks2] = int(payouts2[pk2])
+			allowance_granted = {
+				"days_credited": days_paid2,
+				"days_requested": total_days,
+				"capped": total_days > MAX_OFFLINE_ALLOWANCE_DAYS,
+				"granted": bool(g_res2.get("granted", false)),
+				"reason": String(g_res2.get("reason", "")),
+				"player_amount": int(payouts2.get("player", 0)),
+				"resident_amounts": res_amts2,
+			}
+			var exp_e2: Dictionary = econ_inst.export_state()
+			for ek2 in exp_e2.keys():
+				world_session.economy[ek2] = exp_e2[ek2]
+			world_session.economy["last_allowance_day_serial"] = int(exp_e2.get("last_allowance_day", prev_allow_day))
 
 	# Condense multi-day offline summaries to 3..7 days
 	var target_window: int = clampi(
@@ -276,26 +330,35 @@ func process_day_range(
 
 
 static func _apply_rain_watering_to_garden_dict(garden_dict: Dictionary, day_serial: int) -> int:
+	var plots_dict: Dictionary = garden_dict.get("plots", {}) if garden_dict.get("plots", null) is Dictionary else {}
 	var plants_v: Variant = garden_dict.get("plants", null)
 	var watered: int = 0
 	if plants_v is Dictionary:
 		for pk in (plants_v as Dictionary).keys():
 			var p_entry: Variant = (plants_v as Dictionary)[pk]
 			if p_entry is Dictionary:
-				watered += _water_outdoor_plant_entry(p_entry as Dictionary, day_serial)
+				watered += _water_outdoor_plant_entry(p_entry as Dictionary, plots_dict, day_serial)
 	elif plants_v is Array:
 		for p_entry in (plants_v as Array):
 			if p_entry is Dictionary:
-				watered += _water_outdoor_plant_entry(p_entry as Dictionary, day_serial)
+				watered += _water_outdoor_plant_entry(p_entry as Dictionary, plots_dict, day_serial)
 	return watered
 
 
-static func _water_outdoor_plant_entry(plant: Dictionary, day_serial: int) -> int:
+static func _water_outdoor_plant_entry(plant: Dictionary, plots_dict: Dictionary, day_serial: int) -> int:
 	if bool(plant.get("indoor", false)) or bool(plant.get("covered", false)):
 		return 0
 	var sc_path: String = String(plant.get("scene_path", ""))
 	if sc_path.begins_with("interior://") or ("indoor" in sc_path):
 		return 0
+	var plot_uid: String = String(plant.get("plot_uid", "")).strip_edges()
+	if not plot_uid.is_empty() and plots_dict.has(plot_uid) and plots_dict[plot_uid] is Dictionary:
+		var plot_d: Dictionary = plots_dict[plot_uid]
+		if bool(plot_d.get("indoor", false)) or bool(plot_d.get("covered", false)):
+			return 0
+		var plot_sc: String = String(plot_d.get("scene_path", ""))
+		if plot_sc.begins_with("interior://") or ("indoor" in plot_sc):
+			return 0
 	plant["last_watered_day"] = day_serial
 	plant["wilted"] = false
 	return 1

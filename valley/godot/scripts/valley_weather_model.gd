@@ -42,6 +42,24 @@ const BUILDUP_SEC: int = 1200 # 20 min cloud buildup before rain
 const DRYING_SEC: int = 2700 # 45 min wet drying after rain
 const RAINBOW_DURATION_SEC: int = 2700 # 45 min generous rainbow window (30-60m)
 const EDGE_RAMP_SEC: int = 360 # 6 min rain onset/fade edge
+const DAY_SECONDS: int = 86400
+const DAY_BOUNDARY_SEC: int = 18000 # 05:00:00 game-day boundary
+
+
+static func month_from_day_key(day_key: int) -> int:
+	# civil_day_key = floor((local_sec - 18000) / 86400.0) -> midday of that game day is day_key * 86400 + 43200
+	var dt: Dictionary = Time.get_datetime_dict_from_unix_time(day_key * DAY_SECONDS + 43200)
+	return clampi(int(dt.get("month", 1)), 1, 12)
+
+
+static func _resolve_target_month(base_day_key: int, target_day_key: int, requested_month: int) -> int:
+	if requested_month <= 0:
+		return month_from_day_key(target_day_key)
+	# If caller passed a real calendar month matching base_day_key, derive target_day_key's exact calendar month
+	# so month boundaries (e.g., Feb 28 -> Mar 1 at 05:00) transition accurately in forecasts.
+	if base_day_key >= 10000 and requested_month == month_from_day_key(base_day_key):
+		return month_from_day_key(target_day_key)
+	return clampi(requested_month, 1, 12)
 
 
 static func _hash_unit(a: int, b: int, c: int) -> float:
@@ -200,15 +218,25 @@ func get_forecast(day_key: int, hemisphere: String, weather_seed: int, month: in
 	var out: Array[Dictionary] = []
 	for offset in range(1, count + 1):
 		var target_key: int = day_key + offset
-		var plan: Dictionary = _compute_day_plan(target_key, hemisphere, weather_seed, month)
+		var target_month: int = _resolve_target_month(day_key, target_key, month)
+		var plan: Dictionary = _compute_day_plan(target_key, hemisphere, weather_seed, target_month)
 		out.append(_summary_from_plan(plan))
 	return out
+
+
+func weather_at_local_sec(local_sec: int, hemisphere: String, weather_seed: int) -> Dictionary:
+	# Unified 05:00 AM civil-day & month boundary: effective_unix = local_sec - 5 * 3600
+	var day_key: int = int(floor(float(local_sec - DAY_BOUNDARY_SEC) / float(DAY_SECONDS)))
+	var game_month: int = month_from_day_key(day_key)
+	var second_of_day: int = posmod(local_sec, DAY_SECONDS)
+	return weather_at(day_key, second_of_day, hemisphere, weather_seed, game_month)
 
 
 func weather_at(day_key: int, second_of_day: int, hemisphere: String, weather_seed: int, month: int) -> Dictionary:
 	var sec: int = posmod(second_of_day, 86400)
 	var sec_f: float = float(sec)
-	var plan: Dictionary = _compute_day_plan(day_key, hemisphere, weather_seed, month)
+	var eff_month: int = month if month > 0 else month_from_day_key(day_key)
+	var plan: Dictionary = _compute_day_plan(day_key, hemisphere, weather_seed, eff_month)
 
 	var season: String = String(plan["season"])
 	var biome_id: String = String(plan["biome_id"])
@@ -256,7 +284,8 @@ func weather_at(day_key: int, second_of_day: int, hemisphere: String, weather_se
 	elif bool(plan["has_fireflies"]) and rain <= 0.01 and sec >= 70200 and sec <= 84600:
 		phenomenon = "fireflies"
 
-	var next_plan: Dictionary = _compute_day_plan(day_key + 1, hemisphere, weather_seed, month)
+	var next_month: int = _resolve_target_month(day_key, day_key + 1, eff_month)
+	var next_plan: Dictionary = _compute_day_plan(day_key + 1, hemisphere, weather_seed, next_month)
 	var forecast_next: Dictionary = _summary_from_plan(next_plan)
 
 	return {

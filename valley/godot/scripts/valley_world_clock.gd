@@ -5,7 +5,8 @@ extends RefCounted
 const DAY_SECONDS: int = 86400
 const DAY_BOUNDARY_SEC: int = 18000 # 05:00:00 local civil day boundary
 const OFFSET_COOLDOWN_SEC: int = 604800 # 7 days = 7 * 86400s
-const DEFAULT_TIMEZONE_OFFSET_SEC: int = 28800 # UTC+8
+const DEFAULT_TIMEZONE_OFFSET_SEC: int = 28800 # UTC+8 fallback
+const AUTO_LOCAL_TIMEZONE: int = -999999
 const MIN_FIXED_OFFSET_SEC: int = -43200 # -12h
 const MAX_FIXED_OFFSET_SEC: int = 43200 # +12h
 const MAX_CROSSED_DAYS_SIM: int = 30
@@ -25,8 +26,11 @@ var day_serial: int = 1
 var hemisphere: String = "north"
 
 
-func _init(p_timezone_offset_sec: int = DEFAULT_TIMEZONE_OFFSET_SEC, p_hemisphere: String = "north") -> void:
-	timezone_offset_sec = clampi(p_timezone_offset_sec, -43200, 50400)
+func _init(p_timezone_offset_sec: int = AUTO_LOCAL_TIMEZONE, p_hemisphere: String = "north") -> void:
+	if p_timezone_offset_sec == AUTO_LOCAL_TIMEZONE:
+		timezone_offset_sec = detect_local_timezone_offset_sec()
+	else:
+		timezone_offset_sec = clampi(p_timezone_offset_sec, -43200, 50400)
 	hemisphere = _normalize_hemisphere(p_hemisphere)
 
 
@@ -49,13 +53,15 @@ static func compute_civil_day_key(local_sec: int) -> int:
 
 
 static func calendar_from_local_sec(local_sec: int) -> Dictionary:
-	var dt: Dictionary = Time.get_datetime_dict_from_unix_time(local_sec)
+	# Game calendar date (year/month/day/weekday_zh) follows the 05:00 AM boundary:
+	# 00:00..04:59 belongs to the previous game day and month (effective_unix - 5*3600).
+	var game_dt: Dictionary = Time.get_datetime_dict_from_unix_time(local_sec - DAY_BOUNDARY_SEC)
 	var second_of_day: int = posmod(local_sec, DAY_SECONDS)
-	var wd_idx: int = clampi(int(dt.get("weekday", 0)), 0, 6)
+	var wd_idx: int = clampi(int(game_dt.get("weekday", 0)), 0, 6)
 	return {
-		"year": int(dt.get("year", 1970)),
-		"month": int(dt.get("month", 1)),
-		"day": int(dt.get("day", 1)),
+		"year": int(game_dt.get("year", 1970)),
+		"month": int(game_dt.get("month", 1)),
+		"day": int(game_dt.get("day", 1)),
 		"weekday_zh": WEEKDAY_ZH[wd_idx],
 		"second_of_day": second_of_day,
 		"solar_hour": float(second_of_day) / 3600.0,
@@ -146,6 +152,7 @@ func advance_to(now_utc: int) -> Dictionary:
 		}
 
 	# Crossed at least one 05:00 AM boundary.
+	var real_days_delta: int = cur_day_key - last_processed_day_key
 	var offset_applied: bool = false
 	var target_day_key: int = cur_day_key
 	if has_pending_offset:
@@ -169,8 +176,8 @@ func advance_to(now_utc: int) -> Dictionary:
 			"snapshot": post_snap,
 		}
 
-	var days_delta: int = target_day_key - last_processed_day_key
-	var prev_day_key: int = last_processed_day_key
+	# Cap days_delta by real_days_delta so a forward pending offset can never mint a bonus extra day!
+	var days_delta: int = mini(real_days_delta, target_day_key - last_processed_day_key)
 	var prev_serial: int = day_serial
 	day_serial = maxi(1, prev_serial + days_delta)
 	last_processed_day_key = target_day_key
@@ -180,7 +187,8 @@ func advance_to(now_utc: int) -> Dictionary:
 	var crossed_days: Array[Dictionary] = []
 	for i in range(sim_count):
 		var step_idx: int = skip_count + i + 1
-		var d_key: int = prev_day_key + step_idx
+		var offset_from_target: int = days_delta - step_idx
+		var d_key: int = target_day_key - offset_from_target
 		var d_serial: int = prev_serial + step_idx
 		# Sample calendar at noon of that civil day (05:00 + 7h = 12:00 local).
 		var noon_local_sec: int = d_key * DAY_SECONDS + DAY_BOUNDARY_SEC + 25200

@@ -12,9 +12,20 @@ const DEFAULT_BASE_DIR: String = "user://worlds/default"
 const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
 const JournalLedger = preload("res://scripts/valley_journal_ledger.gd")
 const WorldClock = preload("res://scripts/valley_world_clock.gd")
+const WeatherModel = preload("res://scripts/valley_weather_model.gd")
 const SCHEMA_ID: String = "mai_valley_world"
-const FORMAT_VERSION: int = 1
+const FORMAT_VERSION: int = 2
 const MIN_SUPPORTED_VERSION: int = 1
+
+const VALID_HEMISPHERES: PackedStringArray = ["north", "south"]
+const VALID_COMPANION_CORNERS: PackedStringArray = ["bottom_right", "bottom_left", "top_right", "top_left"]
+const BOOL_SETTING_KEYS: PackedStringArray = [
+	"ambience_muted",
+	"sfx_muted",
+	"compact_window",
+	"always_on_top",
+	"onboarded",
+]
 
 const SAVE_FILENAME: String = "world.json"
 const BACKUP_FILENAME: String = "world.json.bak"
@@ -53,9 +64,12 @@ func get_temp_path() -> String:
 	return _join_path(base_dir, TEMP_FILENAME)
 
 
-func save_world(world: Dictionary) -> Dictionary:
+func save_world(world: Dictionary, options: Dictionary = {}) -> Dictionary:
 	if not _is_valid_base_dir(base_dir):
 		return {"ok": false, "path": "", "reason": "invalid_base_dir"}
+
+	var rotate_backup: bool = bool(options.get("rotate_backup", true))
+	var saved_at_override: int = int(options.get("saved_at_unix", -1))
 
 	var save_path: String = get_save_path()
 	var bak_path: String = get_backup_path()
@@ -105,10 +119,11 @@ func save_world(world: Dictionary) -> Dictionary:
 			return {"ok": false, "path": save_path, "reason": "future_version"}
 
 	# 4. 封装 schema / version 并序列化。
+	var saved_ts: int = saved_at_override if saved_at_override >= 0 else int(Time.get_unix_time_from_system())
 	var envelope: Dictionary = {
 		"schema": SCHEMA_ID,
 		"version": FORMAT_VERSION,
-		"saved_at_unix": int(Time.get_unix_time_from_system()),
+		"saved_at_unix": saved_ts,
 		"world": normalized_world,
 	}
 	var payload_text: String = JSON.stringify(envelope, "  ", false, true) + "\n"
@@ -128,7 +143,7 @@ func save_world(world: Dictionary) -> Dictionary:
 		return {"ok": false, "path": save_path, "reason": "verify_failed"}
 
 	# 7. 若现有主档有效，先通过独立临时文件安全刷新 .bak，确保替换主档前已有上一份有效备份。
-	if existing_is_valid:
+	if existing_is_valid and rotate_backup:
 		if DirAccess.dir_exists_absolute(bak_abs) or DirAccess.dir_exists_absolute(bak_tmp_abs):
 			_remove_file_if_exists(tmp_path)
 			return {"ok": false, "path": save_path, "reason": "backup_failed"}
@@ -374,14 +389,26 @@ func _validate_world(world: Variant) -> Dictionary:
 		if w.has(opt_dict_key) and not (w[opt_dict_key] is Dictionary):
 			return {"ok": false, "reason": "invalid_" + opt_dict_key}
 
+	if w.has("gameplay"):
+		var gp_check: Dictionary = validate_gameplay(w["gameplay"])
+		if not bool(gp_check.get("ok", false)):
+			return {"ok": false, "reason": String(gp_check.get("reason", "invalid_gameplay"))}
+
 	if w.has("settings"):
-		var st_v: Variant = w["settings"]
-		if not (st_v is Dictionary):
-			return {"ok": false, "reason": "invalid_settings"}
-		var st_d: Dictionary = st_v
-		if st_d.has("hemisphere"):
-			if typeof(st_d["hemisphere"]) != TYPE_STRING or not (String(st_d["hemisphere"]) in ["north", "south"]):
-				return {"ok": false, "reason": "invalid_settings"}
+		var st_check: Dictionary = validate_settings(w["settings"])
+		if not bool(st_check.get("ok", false)):
+			return {"ok": false, "reason": String(st_check.get("reason", "invalid_settings"))}
+
+	if w.has("weather_algo_version"):
+		var raw_wav: Variant = w["weather_algo_version"]
+		if not (raw_wav is int or raw_wav is float):
+			return {"ok": false, "reason": "invalid_weather_algo_version"}
+		var wav_f: float = float(raw_wav)
+		if is_nan(wav_f) or is_inf(wav_f) or floor(wav_f) != wav_f:
+			return {"ok": false, "reason": "invalid_weather_algo_version"}
+		var wav_i: int = int(wav_f)
+		if wav_i < 1 or wav_i > WeatherModel.WEATHER_ALGO_VERSION:
+			return {"ok": false, "reason": "invalid_weather_algo_version"}
 
 	if w.has("world_seed"):
 		var raw_seed: Variant = w["world_seed"]
@@ -523,6 +550,37 @@ func _remove_file_if_exists(path: String) -> void:
 		return
 	if FileAccess.file_exists(path):
 		DirAccess.remove_absolute(abs_path)
+
+
+static func validate_settings(raw: Variant) -> Dictionary:
+	if not (raw is Dictionary):
+		return {"ok": false, "reason": "invalid_settings"}
+	var st_d: Dictionary = raw
+	if st_d.has("hemisphere"):
+		if typeof(st_d["hemisphere"]) != TYPE_STRING or not (String(st_d["hemisphere"]) in VALID_HEMISPHERES):
+			return {"ok": false, "reason": "invalid_settings"}
+	if st_d.has("companion_corner"):
+		if typeof(st_d["companion_corner"]) != TYPE_STRING or not (String(st_d["companion_corner"]) in VALID_COMPANION_CORNERS):
+			return {"ok": false, "reason": "invalid_settings"}
+	for bk in BOOL_SETTING_KEYS:
+		if st_d.has(bk) and typeof(st_d[bk]) != TYPE_BOOL:
+			return {"ok": false, "reason": "invalid_settings"}
+	return {"ok": true, "reason": ""}
+
+
+static func validate_gameplay(raw: Variant) -> Dictionary:
+	if not (raw is Dictionary):
+		return {"ok": false, "reason": "invalid_gameplay"}
+	var gp: Dictionary = raw
+	for mod_k in gp.keys():
+		if typeof(mod_k) != TYPE_STRING:
+			return {"ok": false, "reason": "invalid_gameplay"}
+		var ks: String = String(mod_k).strip_edges()
+		if ks.is_empty() or ks.length() > 64:
+			return {"ok": false, "reason": "invalid_gameplay"}
+		if not (gp[mod_k] is Dictionary):
+			return {"ok": false, "reason": "invalid_gameplay"}
+	return {"ok": true, "reason": ""}
 
 
 static func _normalize_dir(dir: String) -> String:

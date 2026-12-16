@@ -34,6 +34,7 @@ func _run() -> void:
 	_test_corruption_recovery_and_backup_protection()
 	_test_future_and_invalid_versions()
 	_test_write_failures_and_invalid_inputs()
+	_test_v2_format_v1_compat_and_strict_schema()
 
 	_cleanup_dir_recursive(test_root)
 	var root_abs: String = ProjectSettings.globalize_path(test_root)
@@ -520,6 +521,56 @@ func _test_write_failures_and_invalid_inputs() -> void:
 			OS.execute("chmod", ["600", unrd_file_abs])
 			var l_unrd: Dictionary = unrd_store.load_world()
 			_check(bool(l_unrd.ok) and not bool(l_unrd.recovered) and _json_equal(l_unrd.world, w1), "unreadable existing primary remained untouched on disk")
+
+
+func _test_v2_format_v1_compat_and_strict_schema() -> void:
+	_check(WorldStore.FORMAT_VERSION == 2 and WorldStore.MIN_SUPPORTED_VERSION == 1, "WorldStore FORMAT_VERSION == 2 and MIN_SUPPORTED_VERSION == 1")
+	var v1_dir: String = test_root + "/v1_compat_slot"
+	var store: RefCounted = WorldStore.new(v1_dir)
+	var w1: Dictionary = _make_sample_world_v1()
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(v1_dir))
+	_write_raw_text(store.get_save_path(), JSON.stringify({
+		"schema": WorldStore.SCHEMA_ID,
+		"version": 1,
+		"saved_at_unix": 1750000000,
+		"world": w1,
+	}, "  ", false, true) + "\n")
+	var l_v1: Dictionary = store.load_world()
+	_check(bool(l_v1.ok) and _json_equal(l_v1.world, w1), "v1 save loads cleanly under FORMAT_VERSION=2")
+
+	# Strict validation of settings, gameplay, and weather_algo_version
+	var bad_set: Dictionary = w1.duplicate(true)
+	bad_set["settings"] = {"hemisphere": "north", "ambience_muted": "not_a_bool"}
+	_check(not bool(store.save_world(bad_set).ok) and String(store.save_world(bad_set).reason) == "invalid_settings", "reject non-bool settings field")
+
+	var bad_corner: Dictionary = w1.duplicate(true)
+	bad_corner["settings"] = {"companion_corner": "middle"}
+	_check(not bool(store.save_world(bad_corner).ok) and String(store.save_world(bad_corner).reason) == "invalid_settings", "reject invalid companion_corner enum")
+
+	var bad_gp: Dictionary = w1.duplicate(true)
+	bad_gp["gameplay"] = {"economy": "not_a_dict"}
+	_check(not bool(store.save_world(bad_gp).ok) and String(store.save_world(bad_gp).reason) == "invalid_gameplay", "reject non-Dictionary gameplay module entry")
+
+	var bad_wav: Dictionary = w1.duplicate(true)
+	bad_wav["weather_algo_version"] = 99
+	_check(not bool(store.save_world(bad_wav).ok) and String(store.save_world(bad_wav).reason) == "invalid_weather_algo_version", "reject unsupported weather_algo_version")
+
+	var good_v2: Dictionary = w1.duplicate(true)
+	good_v2["world_epoch"] = 2
+	good_v2["weather_algo_version"] = 1
+	good_v2["gameplay"] = {"economy": {"wallets": {"player": 600}}}
+	good_v2["settings"] = {"hemisphere": "south", "ambience_muted": true, "sfx_muted": false, "compact_window": false, "always_on_top": false, "companion_corner": "top_left", "onboarded": true}
+	var s_v2: Dictionary = store.save_world(good_v2)
+	_check(bool(s_v2.ok), "valid v2 payload with gameplay/settings/weather_algo_version saves cleanly")
+	var raw_v2: Variant = JSON.parse_string(FileAccess.get_file_as_string(store.get_save_path()))
+	_check(raw_v2 is Dictionary and int((raw_v2 as Dictionary).get("version", -1)) == 2, "persisted envelope writes version=2")
+
+	# rotate_backup=false preserves existing .bak bytes
+	var bak_before: String = FileAccess.get_file_as_string(store.get_backup_path())
+	good_v2["world_epoch"] = 3
+	var s_norot: Dictionary = store.save_world(good_v2, {"rotate_backup": false, "saved_at_unix": 1750000123})
+	_check(bool(s_norot.ok), "save_world with rotate_backup=false succeeds")
+	_check(FileAccess.get_file_as_string(store.get_backup_path()) == bak_before, "rotate_backup=false preserves existing .bak intact")
 
 
 func _write_raw_text(path: String, text: String) -> void:

@@ -3,7 +3,7 @@ extends SceneTree
 var failures := 0
 
 class FailedStore:
-	func save_world(_world: Dictionary) -> Dictionary:
+	func save_world(_world: Dictionary, _options: Dictionary = {}) -> Dictionary:
 		return {"ok": false, "reason": "test_write_failed"}
 
 
@@ -70,6 +70,57 @@ func _run() -> void:
 	var retry := rpc._execute_method({}, "asset.invoke_action", action)
 	check(retry.ok and retry.state.powered and not retry.durable, "retry executes once after failure")
 	check(rpc._execute_method({}, "asset.invoke_action", action).replayed, "duplicate returns receipt")
+
+	# Nested commit_gameplay_op + scene reconciler + registered module rollback on save failure
+	var econ_mod = preload("res://scripts/valley_economy.gd").new()
+	session.register_gameplay_module("economy", econ_mod)
+	var recon_log: Array[String] = []
+	session.set_scene_reconciler(func(_l: ValleySceneLoader, phase: String) -> void:
+		recon_log.append(phase)
+	)
+	var bal_before: int = econ_mod.get_balance("player")
+	var j_before: int = session.journal_ledger.entries.size()
+	var lamp_before: bool = bool(loader.find_record_by_uid(lamp).capabilities.state.powered)
+	session.store = FailedStore.new()
+	var nested_fail: Dictionary = session.commit_gameplay_op(loader, 12.0, func() -> Dictionary:
+		econ_mod.credit("player", 250, "nested_test_credit")
+		loader.capability_bus.invoke_asset_action(loader, lamp, "toggle_power")
+		session.commit_journal_fact(loader, 12.0, {
+			"kind": "nested_live_test",
+			"char_id": "clover",
+			"summary": "嵌套失败测试记录",
+			"source": "player",
+			"outcome": "completed",
+		})
+		return {"ok": true}
+	)
+	check(not bool(nested_fail["ok"]) and bool(nested_fail.get("rolled_back", false)), "nested live commit_gameplay_op fails and rolls back")
+	check(bool(loader.find_record_by_uid(lamp).capabilities.state.powered) == lamp_before, "nested rollback restored live lamp state")
+	check(econ_mod.get_balance("player") == bal_before, "nested rollback restored registered economy module")
+	check(session.journal_ledger.entries.size() == j_before, "nested rollback restored journal ledger")
+	check(recon_log.has("commit") and recon_log.has("rollback"), "scene reconciler invoked on commit and rollback")
+	session.store = null
+	session.set_scene_reconciler(Callable())
+
+	# Real-time clock sovereignty: capture() must not overwrite solar_hour when realtime_clock_enabled=true
+	session.set_realtime_clock_enabled(true)
+	session.solar_hour = 9.25
+	session.capture(loader, 21.5)
+	check(is_equal_approx(session.solar_hour, 9.25), "realtime clock prevents capture() from overwriting solar_hour with preview hour")
+	session.set_realtime_clock_enabled(false)
+
+	# Deterministic weather exclusivity: nature.advance() must not overwrite deterministic weather values
+	var nat = game.nature
+	game.load_standalone_scene(6)
+	nat.set_deterministic_model_enabled(true)
+	nat.rain = 0.72
+	nat.wet = 0.85
+	nat.cover = 0.64
+	nat.wind = 0.51
+	nat.advance(120.0)
+	check(not nat.automatic and is_equal_approx(nat.rain, 0.72) and is_equal_approx(nat.wet, 0.85), "deterministic_model_enabled prevents legacy timer from overwriting weather")
+	nat.set_deterministic_model_enabled(false)
+	game.load_standalone_scene(1)
 	# The body can be batched, but each hearth owns a separate flame.
 	var hearth := loader.find_record_by_uid("hearth_grand_03")
 	var second := loader.spawn_block_from_entry({"id": "in_hearth_grand", "inst_uid": "second_hearth",

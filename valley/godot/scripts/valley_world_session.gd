@@ -8,8 +8,10 @@ const JournalLedger = preload("res://scripts/valley_journal_ledger.gd")
 const WorldClock = preload("res://scripts/valley_world_clock.gd")
 const WeatherModel = preload("res://scripts/valley_weather_model.gd")
 const DailyCycle = preload("res://scripts/valley_daily_cycle.gd")
+const WorldStore = preload("res://scripts/valley_world_store.gd")
 const DEFAULT_ISLAND_NAME: String = "晴风小岛"
 const DEFAULT_WORLD_SEED: int = 20260401
+const LEGACY_GAMEPLAY_KEYS: PackedStringArray = ["economy", "garden", "encyclopedia", "household"]
 const LEGACY_CAMERA_YAWS := {
 	"res://scenes_data/05_outdoor_town_street.json": -9.0,
 	"res://scenes_data/06_outdoor_autumn_pond_garden.json": 6.0,
@@ -36,9 +38,15 @@ var economy: Dictionary = {}
 var garden: Dictionary = {}
 var encyclopedia: Dictionary = {}
 var household: Dictionary = {}
+var gameplay: Dictionary = {}
+var _gameplay_modules: Dictionary = {} # module_key -> object with export_state()/import_state(dict)
+var _scene_reconciler: Callable = Callable()
+var _txn_depth: int = 0
 var settings: Dictionary = default_settings()
 var world_seed: int = DEFAULT_WORLD_SEED
 var island_name: String = DEFAULT_ISLAND_NAME
+var weather_algo_version: int = WeatherModel.WEATHER_ALGO_VERSION
+var realtime_clock_enabled: bool = false
 var last_saved_unix: int = 0
 var last_offline_catchup: Array[Dictionary] = []
 var active_scene := ""
@@ -48,6 +56,160 @@ var store
 var load_error := ""
 var recovered := false
 var slot := ""
+
+
+func set_scene_reconciler(cb: Callable) -> void:
+	_scene_reconciler = cb
+
+
+func set_realtime_clock_enabled(enabled: bool) -> void:
+	realtime_clock_enabled = enabled
+
+
+func set_hemisphere(hemi: String) -> String:
+	var norm: String = hemi.strip_edges().to_lower()
+	if not (norm in WorldStore.VALID_HEMISPHERES):
+		norm = "north"
+	settings["hemisphere"] = norm
+	world_clock.set_hemisphere(norm)
+	return norm
+
+
+func set_setting(key: String, value: Variant) -> bool:
+	var candidate: Dictionary = settings.duplicate(true)
+	candidate[key] = value
+	var chk: Dictionary = WorldStore.validate_settings(candidate)
+	if not bool(chk.get("ok", false)):
+		return false
+	settings = candidate
+	if key == "hemisphere":
+		world_clock.set_hemisphere(String(settings["hemisphere"]))
+	return true
+
+
+func register_gameplay_module(key: String, mod: Variant) -> bool:
+	var clean_key: String = key.strip_edges()
+	if clean_key.is_empty() or clean_key.length() > 64 or mod == null:
+		return false
+	if not (mod is Object):
+		return false
+	var obj: Object = mod
+	if not obj.has_method("export_state") or not obj.has_method("import_state"):
+		return false
+	_gameplay_modules[clean_key] = obj
+	var seed_state: Dictionary = {}
+	if gameplay.has(clean_key) and gameplay[clean_key] is Dictionary and not (gameplay[clean_key] as Dictionary).is_empty():
+		seed_state = (gameplay[clean_key] as Dictionary).duplicate(true)
+	elif clean_key in LEGACY_GAMEPLAY_KEYS:
+		var legacy_d: Dictionary = _get_legacy_gameplay_dict(clean_key)
+		if not legacy_d.is_empty():
+			seed_state = legacy_d.duplicate(true)
+			gameplay[clean_key] = seed_state.duplicate(true)
+	if not seed_state.is_empty():
+		obj.call("import_state", seed_state)
+	else:
+		var exported: Variant = obj.call("export_state")
+		if exported is Dictionary:
+			gameplay[clean_key] = (exported as Dictionary).duplicate(true)
+			if clean_key in LEGACY_GAMEPLAY_KEYS:
+				_set_legacy_gameplay_dict(clean_key, gameplay[clean_key])
+	return true
+
+
+func unregister_gameplay_module(key: String) -> void:
+	var clean_key: String = key.strip_edges()
+	if _gameplay_modules.has(clean_key):
+		var obj: Object = _gameplay_modules[clean_key]
+		if is_instance_valid(obj) and obj.has_method("export_state"):
+			var exported: Variant = obj.call("export_state")
+			if exported is Dictionary:
+				gameplay[clean_key] = (exported as Dictionary).duplicate(true)
+				if clean_key in LEGACY_GAMEPLAY_KEYS:
+					_set_legacy_gameplay_dict(clean_key, gameplay[clean_key])
+		_gameplay_modules.erase(clean_key)
+
+
+func get_gameplay_module(key: String) -> Variant:
+	return _gameplay_modules.get(key.strip_edges(), null)
+
+
+func _get_legacy_gameplay_dict(key: String) -> Dictionary:
+	match key:
+		"economy":
+			return economy
+		"garden":
+			return garden
+		"encyclopedia":
+			return encyclopedia
+		"household":
+			return household
+	return {}
+
+
+func _set_legacy_gameplay_dict(key: String, val: Dictionary) -> void:
+	var copy_d: Dictionary = val.duplicate(true)
+	match key:
+		"economy":
+			economy = copy_d
+		"garden":
+			garden = copy_d
+		"encyclopedia":
+			encyclopedia = copy_d
+		"household":
+			household = copy_d
+
+
+func _sync_registered_modules_to_gameplay() -> void:
+	for lk in LEGACY_GAMEPLAY_KEYS:
+		if _gameplay_modules.has(lk):
+			var mod_obj: Object = _gameplay_modules[lk]
+			if is_instance_valid(mod_obj) and mod_obj.has_method("export_state"):
+				var exp_v: Variant = mod_obj.call("export_state")
+				if exp_v is Dictionary:
+					var exp_d: Dictionary = (exp_v as Dictionary).duplicate(true)
+					gameplay[lk] = exp_d
+					_set_legacy_gameplay_dict(lk, exp_d)
+		else:
+			var leg_d: Dictionary = _get_legacy_gameplay_dict(lk)
+			if not leg_d.is_empty():
+				gameplay[lk] = leg_d.duplicate(true)
+			elif gameplay.has(lk) and gameplay[lk] is Dictionary:
+				_set_legacy_gameplay_dict(lk, gameplay[lk])
+	for mk in _gameplay_modules.keys():
+		var mks: String = String(mk)
+		if mks in LEGACY_GAMEPLAY_KEYS:
+			continue
+		var other_obj: Object = _gameplay_modules[mk]
+		if is_instance_valid(other_obj) and other_obj.has_method("export_state"):
+			var exp_o: Variant = other_obj.call("export_state")
+			if exp_o is Dictionary:
+				gameplay[mks] = (exp_o as Dictionary).duplicate(true)
+
+
+func _import_gameplay_to_registered_modules() -> void:
+	for mk in _gameplay_modules.keys():
+		var mks: String = String(mk)
+		var mod_obj: Object = _gameplay_modules[mk]
+		if not is_instance_valid(mod_obj) or not mod_obj.has_method("import_state"):
+			continue
+		var state_d: Dictionary = {}
+		if gameplay.has(mks) and gameplay[mks] is Dictionary:
+			state_d = (gameplay[mks] as Dictionary).duplicate(true)
+		elif mks in LEGACY_GAMEPLAY_KEYS:
+			state_d = _get_legacy_gameplay_dict(mks).duplicate(true)
+		mod_obj.call("import_state", state_d)
+
+
+func _invoke_scene_reconciler(loader: ValleySceneLoader, phase: String) -> void:
+	if loader == null or not _scene_reconciler.is_valid():
+		return
+	var arg_count: int = _scene_reconciler.get_argument_count()
+	if arg_count <= 0:
+		_scene_reconciler.call()
+	elif arg_count == 1:
+		_scene_reconciler.call(loader)
+	else:
+		_scene_reconciler.call(loader, phase)
 
 
 static func default_settings() -> Dictionary:
@@ -113,7 +275,22 @@ func open_slot(name: String) -> void:
 		if not bool(clk_chk.get("ok", false)):
 			load_error = String(clk_chk.get("reason", "invalid_clock"))
 			return
-	for opt_k in ["economy", "garden", "encyclopedia", "household", "settings"]:
+	if world.has("settings"):
+		var st_chk: Dictionary = WorldStore.validate_settings(world["settings"])
+		if not bool(st_chk.get("ok", false)):
+			load_error = String(st_chk.get("reason", "invalid_settings"))
+			return
+	if world.has("gameplay"):
+		var gp_chk: Dictionary = WorldStore.validate_gameplay(world["gameplay"])
+		if not bool(gp_chk.get("ok", false)):
+			load_error = String(gp_chk.get("reason", "invalid_gameplay"))
+			return
+	if world.has("weather_algo_version"):
+		var wav_v: Variant = world["weather_algo_version"]
+		if not (wav_v is int or wav_v is float) or not is_finite(float(wav_v)) or int(wav_v) < 1 or int(wav_v) > WeatherModel.WEATHER_ALGO_VERSION:
+			load_error = "invalid_weather_algo_version"
+			return
+	for opt_k in ["economy", "garden", "encyclopedia", "household"]:
 		if world.has(opt_k) and not (world[opt_k] is Dictionary):
 			load_error = "invalid_" + opt_k
 			return
@@ -144,32 +321,53 @@ func open_slot(name: String) -> void:
 	else:
 		activities = {}
 	settings = default_settings()
+	var had_settings_hemi: bool = false
 	if world.has("settings") and world["settings"] is Dictionary:
 		var loaded_settings: Dictionary = world["settings"]
+		had_settings_hemi = loaded_settings.has("hemisphere")
 		for sk in loaded_settings.keys():
 			settings[sk] = loaded_settings[sk]
-		if not (String(settings.get("hemisphere", "north")) in ["north", "south"]):
-			settings["hemisphere"] = "north"
+	last_saved_unix = int(result.get("saved_at_unix", 0))
 	world_clock = WorldClock.new()
 	if world.has("clock") and world["clock"] is Dictionary:
 		world_clock.import_state(world["clock"] as Dictionary)
-	else:
-		world_clock.set_hemisphere(String(settings.get("hemisphere", "north")))
-	economy = (world["economy"] as Dictionary).duplicate(true) if (world.has("economy") and world["economy"] is Dictionary) else {}
-	garden = (world["garden"] as Dictionary).duplicate(true) if (world.has("garden") and world["garden"] is Dictionary) else {}
-	encyclopedia = (world["encyclopedia"] as Dictionary).duplicate(true) if (world.has("encyclopedia") and world["encyclopedia"] is Dictionary) else {}
-	household = (world["household"] as Dictionary).duplicate(true) if (world.has("household") and world["household"] is Dictionary) else {}
+		if not had_settings_hemi and (world["clock"] as Dictionary).has("hemisphere"):
+			settings["hemisphere"] = world_clock.hemisphere
+	elif last_saved_unix > 0:
+		# Legacy v1 saves without a clock block seed high-water from saved_at_unix so elapsed offline days are computed accurately.
+		world_clock.advance_to(last_saved_unix)
+	# Single source of truth: settings.hemisphere always drives world_clock.hemisphere.
+	world_clock.set_hemisphere(String(settings.get("hemisphere", "north")))
+	gameplay = (world["gameplay"] as Dictionary).duplicate(true) if (world.has("gameplay") and world["gameplay"] is Dictionary) else {}
+	for lk in LEGACY_GAMEPLAY_KEYS:
+		if world.has(lk) and world[lk] is Dictionary:
+			var leg_copy: Dictionary = (world[lk] as Dictionary).duplicate(true)
+			_set_legacy_gameplay_dict(lk, leg_copy)
+			if not gameplay.has(lk) or (gameplay[lk] as Dictionary).is_empty():
+				gameplay[lk] = leg_copy.duplicate(true)
+		elif gameplay.has(lk) and gameplay[lk] is Dictionary:
+			_set_legacy_gameplay_dict(lk, gameplay[lk])
+		else:
+			_set_legacy_gameplay_dict(lk, {})
+	_import_gameplay_to_registered_modules()
+	weather_algo_version = int(world.get("weather_algo_version", WeatherModel.WEATHER_ALGO_VERSION))
 	world_seed = int(world["world_seed"]) if world.has("world_seed") else _derive_default_seed(name)
 	var loaded_name: String = String(world.get("island_name", "")).strip_edges()
 	island_name = loaded_name if not loaded_name.is_empty() else DEFAULT_ISLAND_NAME
-	last_saved_unix = int(result.get("saved_at_unix", 0))
 	last_offline_catchup.clear()
 	solar_hour = world.solar_hour
 	recovered = bool(result.get("recovered", false))
-	var base_epoch: int = maxi(1, int(world.get("world_epoch", 1)))
-	world_epoch = base_epoch + 1 if recovered else base_epoch
 	if not world.has("interior_version"):
 		_split_shared_interiors()
+	# Always increment world_epoch on every successful load (normal or backup recovery)
+	# and persist immediately on non-volatile slots to invalidate pre-restart stale requests.
+	var base_epoch: int = maxi(1, int(world.get("world_epoch", 1)))
+	world_epoch = base_epoch + 1
+	if store != null and load_error.is_empty():
+		var epoch_opts: Dictionary = {"rotate_backup": false}
+		if last_saved_unix > 0:
+			epoch_opts["saved_at_unix"] = last_saved_unix
+		store.save_world(_build_save_payload(), epoch_opts)
 
 
 # Older worlds stored all doors of the same plan under one path. Keep the
@@ -242,7 +440,8 @@ func capture(loader: ValleySceneLoader, hour: float) -> void:
 	if path.is_empty() or path.begins_with("guest://"):
 		return
 	active_scene = path
-	if is_finite(hour):
+	# When real-time clock drives the world, external/preview hour must never overwrite authoritative solar_hour.
+	if not realtime_clock_enabled and is_finite(hour):
 		solar_hour = hour
 	catalog_overrides = loader.capability_bus.runtime_catalog_overrides.duplicate(true)
 	item_ledger.sync_from_live_scene(loader)
@@ -375,10 +574,43 @@ func status() -> Dictionary:
 	return {"slot": slot, "world_mode": world_mode, "world_epoch": world_epoch,
 		"day_serial": world_clock.day_serial, "island_name": island_name, "world_seed": world_seed,
 		"hemisphere": String(settings.get("hemisphere", world_clock.hemisphere)),
+		"weather_algo_version": weather_algo_version,
 		"persistent": store != null and load_error.is_empty(),
 		"load_error": load_error, "recovered": recovered, "resident_locations": locations,
 		"settlement_count": settlements.size(), "item_count": item_ledger.items.size(),
 		"journal_count": journal_ledger.entries.size()}
+
+
+func _build_save_payload() -> Dictionary:
+	world_clock.set_hemisphere(String(settings.get("hemisphere", "north")))
+	_sync_registered_modules_to_gameplay()
+	return {
+		"interior_version": 1,
+		"world_mode": world_mode,
+		"world_epoch": world_epoch,
+		"active_scene": active_scene,
+		"solar_hour": solar_hour,
+		"scenes": scenes,
+		"residents": residents,
+		"settlements": settlements,
+		"character_packs": character_packs,
+		"blueprints": blueprints,
+		"catalog_overrides": catalog_overrides,
+		"items": item_ledger.export_items(),
+		"items_bootstrapped": item_ledger.bootstrapped_formal,
+		"activities": activities.duplicate(true),
+		"journal": journal_ledger.export_entries(),
+		"clock": world_clock.export_state(),
+		"economy": economy.duplicate(true),
+		"garden": garden.duplicate(true),
+		"encyclopedia": encyclopedia.duplicate(true),
+		"household": household.duplicate(true),
+		"gameplay": gameplay.duplicate(true),
+		"settings": settings.duplicate(true),
+		"world_seed": world_seed,
+		"island_name": island_name,
+		"weather_algo_version": weather_algo_version,
+	}
 
 
 func checkpoint() -> Dictionary:
@@ -386,16 +618,7 @@ func checkpoint() -> Dictionary:
 		return {"ok": false, "reason": load_error}
 	if store == null:
 		return {"ok": false, "reason": "volatile_world"}
-	var saved: Dictionary = store.save_world({"interior_version": 1, "world_mode": world_mode,
-		"world_epoch": world_epoch, "active_scene": active_scene,
-		"solar_hour": solar_hour, "scenes": scenes, "residents": residents, "settlements": settlements,
-		"character_packs": character_packs, "blueprints": blueprints, "catalog_overrides": catalog_overrides,
-		"items": item_ledger.export_items(), "items_bootstrapped": item_ledger.bootstrapped_formal,
-		"activities": activities.duplicate(true), "journal": journal_ledger.export_entries(),
-		"clock": world_clock.export_state(), "economy": economy.duplicate(true),
-		"garden": garden.duplicate(true), "encyclopedia": encyclopedia.duplicate(true),
-		"household": household.duplicate(true), "settings": settings.duplicate(true),
-		"world_seed": world_seed, "island_name": island_name})
+	var saved: Dictionary = store.save_world(_build_save_payload())
 	if bool(saved.get("ok", false)):
 		last_saved_unix = int(Time.get_unix_time_from_system())
 	return saved
@@ -444,27 +667,15 @@ func record_journal_fact(fact: Dictionary) -> Dictionary:
 
 
 func commit_journal_fact(loader: ValleySceneLoader, hour: float, fact: Dictionary) -> Dictionary:
-	if not load_error.is_empty():
-		return {"ok": false, "reason": load_error}
-	if loader != null and loader.current_scene_path.begins_with("guest://"):
-		return {"ok": false, "reason": "guest_world"}
-	var before_journal: Array = journal_ledger.export_entries()
-	var before_scenes: Dictionary = scenes.duplicate(true) if store != null else {}
-	var f_copy := fact.duplicate(true)
-	f_copy["solar_hour"] = hour if is_finite(hour) else solar_hour
-	var entry: Dictionary = journal_ledger.record_fact(f_copy)
-	if entry.is_empty():
-		return {"ok": false, "reason": "invalid_fact"}
-	if store != null:
-		if loader != null:
-			capture(loader, hour)
-		var saved: Dictionary = checkpoint()
-		if not bool(saved.get("ok", false)):
-			journal_ledger.import_entries(before_journal)
-			scenes = before_scenes
-			return {"ok": false, "reason": String(saved.get("reason", "save_failed"))}
-		return {"ok": true, "durable": true, "entry": entry}
-	return {"ok": true, "durable": false, "entry": entry}
+	return _run_transaction(loader, hour, func() -> Dictionary:
+		var f_copy := fact.duplicate(true)
+		var eff_hour: float = solar_hour if realtime_clock_enabled else (hour if is_finite(hour) else solar_hour)
+		f_copy["solar_hour"] = eff_hour
+		var entry: Dictionary = journal_ledger.record_fact(f_copy)
+		if entry.is_empty():
+			return {"ok": false, "reason": "invalid_fact"}
+		return {"ok": true, "entry": entry}
+	)
 
 
 func _finish_saved_reading_activity(
@@ -648,78 +859,158 @@ func apply_offline_catchup(now_unix: int, catalog: ValleyCatalog = null) -> Arra
 	return events
 
 
-func commit_gameplay_op(loader: ValleySceneLoader, hour: float, op: Callable) -> Dictionary:
+func _snapshot(loader: ValleySceneLoader = null) -> Dictionary:
+	world_clock.set_hemisphere(String(settings.get("hemisphere", "north")))
+	_sync_registered_modules_to_gameplay()
+	var live_cap_states: Dictionary = {}
+	if loader != null:
+		for rec in loader.spawned_records:
+			var r_data: Dictionary = rec.get("data", {})
+			var r_uid: String = String(r_data.get("inst_uid", ""))
+			if not r_uid.is_empty() and rec.has("capabilities") and rec["capabilities"] != null:
+				live_cap_states[r_uid] = (rec["capabilities"].state as Dictionary).duplicate(true)
+	var offline_copy: Array = []
+	for ev in last_offline_catchup:
+		offline_copy.append(ev.duplicate(true))
+	return {
+		"world_mode": world_mode,
+		"world_epoch": world_epoch,
+		"active_scene": active_scene,
+		"solar_hour": solar_hour,
+		"realtime_clock_enabled": realtime_clock_enabled,
+		"scenes": scenes.duplicate(true),
+		"residents": residents.duplicate(true),
+		"settlements": settlements.duplicate(true),
+		"character_packs": character_packs.duplicate(true),
+		"blueprints": blueprints.duplicate(true),
+		"catalog_overrides": catalog_overrides.duplicate(true),
+		"items": item_ledger.export_items(),
+		"items_bootstrapped": item_ledger.bootstrapped_formal,
+		"activities": activities.duplicate(true),
+		"journal": journal_ledger.export_entries(),
+		"clock": world_clock.export_state(),
+		"economy": economy.duplicate(true),
+		"garden": garden.duplicate(true),
+		"encyclopedia": encyclopedia.duplicate(true),
+		"household": household.duplicate(true),
+		"gameplay": gameplay.duplicate(true),
+		"settings": settings.duplicate(true),
+		"world_seed": world_seed,
+		"island_name": island_name,
+		"weather_algo_version": weather_algo_version,
+		"last_offline_catchup": offline_copy,
+		"last_saved_unix": last_saved_unix,
+		"live_cap_states": live_cap_states,
+	}
+
+
+func _restore(snap: Dictionary, loader: ValleySceneLoader = null) -> void:
+	world_mode = String(snap["world_mode"])
+	world_epoch = int(snap["world_epoch"])
+	active_scene = String(snap["active_scene"])
+	solar_hour = float(snap["solar_hour"])
+	realtime_clock_enabled = bool(snap["realtime_clock_enabled"])
+	scenes = (snap["scenes"] as Dictionary).duplicate(true)
+	residents = (snap["residents"] as Dictionary).duplicate(true)
+	settlements = (snap["settlements"] as Dictionary).duplicate(true)
+	character_packs = (snap["character_packs"] as Dictionary).duplicate(true)
+	blueprints = (snap["blueprints"] as Dictionary).duplicate(true)
+	catalog_overrides = (snap["catalog_overrides"] as Dictionary).duplicate(true)
+	item_ledger.import_items((snap["items"] as Dictionary), bool(snap["items_bootstrapped"]))
+	activities = (snap["activities"] as Dictionary).duplicate(true)
+	journal_ledger.import_entries(snap["journal"] as Array)
+	settings = (snap["settings"] as Dictionary).duplicate(true)
+	world_clock.import_state(snap["clock"] as Dictionary)
+	world_clock.set_hemisphere(String(settings.get("hemisphere", "north")))
+	economy = (snap["economy"] as Dictionary).duplicate(true)
+	garden = (snap["garden"] as Dictionary).duplicate(true)
+	encyclopedia = (snap["encyclopedia"] as Dictionary).duplicate(true)
+	household = (snap["household"] as Dictionary).duplicate(true)
+	gameplay = (snap["gameplay"] as Dictionary).duplicate(true)
+	_import_gameplay_to_registered_modules()
+	world_seed = int(snap["world_seed"])
+	island_name = String(snap["island_name"])
+	weather_algo_version = int(snap["weather_algo_version"])
+	last_saved_unix = int(snap["last_saved_unix"])
+	last_offline_catchup.clear()
+	for ev in (snap["last_offline_catchup"] as Array):
+		if ev is Dictionary:
+			last_offline_catchup.append((ev as Dictionary).duplicate(true))
+	if loader != null:
+		if loader.capability_bus != null:
+			loader.capability_bus.runtime_catalog_overrides = catalog_overrides.duplicate(true)
+		item_ledger.reconcile_live_surface_items(loader)
+		item_ledger.reconcile_live_actors(loader)
+		var cap_states: Dictionary = snap.get("live_cap_states", {}) as Dictionary
+		if not cap_states.is_empty():
+			for rec in loader.spawned_records:
+				var r_uid: String = String((rec.get("data", {}) as Dictionary).get("inst_uid", ""))
+				if cap_states.has(r_uid) and rec.has("capabilities") and rec["capabilities"] != null:
+					rec["capabilities"].state = (cap_states[r_uid] as Dictionary).duplicate(true)
+			if loader.capability_bus != null:
+				loader.capability_bus.sync_all_scene_effectors(loader)
+		_invoke_scene_reconciler(loader, "rollback")
+
+
+func _run_transaction(loader: ValleySceneLoader, hour: float, op: Callable) -> Dictionary:
 	if not load_error.is_empty():
 		return {"ok": false, "reason": load_error}
 	if loader != null and loader.current_scene_path.begins_with("guest://"):
 		return {"ok": false, "reason": "guest_world"}
 	if not op.is_valid():
 		return {"ok": false, "reason": "invalid_op"}
-	var before_items: Dictionary = item_ledger.export_items()
-	var before_boot: bool = item_ledger.bootstrapped_formal
-	var before_journal: Array = journal_ledger.export_entries()
-	var before_economy: Dictionary = economy.duplicate(true)
-	var before_garden: Dictionary = garden.duplicate(true)
-	var before_encyclopedia: Dictionary = encyclopedia.duplicate(true)
-	var before_household: Dictionary = household.duplicate(true)
-	var before_clock: Dictionary = world_clock.export_state()
-	var before_settings: Dictionary = settings.duplicate(true)
-	var before_activities: Dictionary = activities.duplicate(true)
-	var before_scenes: Dictionary = scenes.duplicate(true)
-	var before_residents: Dictionary = residents.duplicate(true)
-	var before_solar_hour: float = solar_hour
+	if _txn_depth > 0:
+		_txn_depth += 1
+		var nested_raw: Variant = op.call()
+		_txn_depth -= 1
+		var nested_res: Dictionary = nested_raw if nested_raw is Dictionary else {"ok": bool(nested_raw)}
+		nested_res["nested"] = true
+		nested_res["durable"] = false
+		return nested_res
+	var snap: Dictionary = _snapshot(loader)
+	_txn_depth = 1
 	var raw_res: Variant = op.call()
+	_txn_depth = 0
 	var res: Dictionary = raw_res if raw_res is Dictionary else {"ok": bool(raw_res)}
 	if not bool(res.get("ok", false)):
-		item_ledger.import_items(before_items, before_boot)
-		journal_ledger.import_entries(before_journal)
-		economy = before_economy
-		garden = before_garden
-		encyclopedia = before_encyclopedia
-		household = before_household
-		world_clock.import_state(before_clock)
-		settings = before_settings
-		activities = before_activities
-		scenes = before_scenes
-		residents = before_residents
-		solar_hour = before_solar_hour
-		if loader != null:
-			item_ledger.reconcile_live_surface_items(loader)
-			item_ledger.reconcile_live_actors(loader)
+		_restore(snap, loader)
+		res["rolled_back"] = true
 		return res
 	if store != null:
 		if loader != null:
+			item_ledger.reconcile_live_surface_items(loader)
+			item_ledger.reconcile_live_actors(loader)
+			_invoke_scene_reconciler(loader, "commit")
 			capture(loader, hour)
 		var saved: Dictionary = checkpoint()
 		if not bool(saved.get("ok", false)):
-			item_ledger.import_items(before_items, before_boot)
-			journal_ledger.import_entries(before_journal)
-			economy = before_economy
-			garden = before_garden
-			encyclopedia = before_encyclopedia
-			household = before_household
-			world_clock.import_state(before_clock)
-			settings = before_settings
-			activities = before_activities
-			scenes = before_scenes
-			residents = before_residents
-			solar_hour = before_solar_hour
-			if loader != null:
-				item_ledger.reconcile_live_surface_items(loader)
-				item_ledger.reconcile_live_actors(loader)
+			_restore(snap, loader)
 			return {"ok": false, "reason": String(saved.get("reason", "save_failed")), "rolled_back": true}
 		res["durable"] = true
 	else:
+		if loader != null:
+			_invoke_scene_reconciler(loader, "commit")
 		res["durable"] = false
 	return res
 
 
+func commit_gameplay_op(loader: ValleySceneLoader, hour: float, op: Callable) -> Dictionary:
+	return _run_transaction(loader, hour, op)
+
+
+func commit_item_op(loader: ValleySceneLoader, hour: float, op: Callable) -> Dictionary:
+	return _run_transaction(loader, hour, op)
+
+
 func advance_world_clock(now_utc: int, weather_model = null, callbacks: Dictionary = {}) -> Dictionary:
+	realtime_clock_enabled = true
+	world_clock.set_hemisphere(String(settings.get("hemisphere", "north")))
 	var adv: Dictionary = world_clock.advance_to(now_utc)
 	var snap: Dictionary = adv.get("snapshot", {}) as Dictionary
 	if snap.has("solar_hour") and is_finite(float(snap["solar_hour"])):
 		solar_hour = float(snap["solar_hour"])
 	var daily_res: Dictionary = {}
+	var persisted: bool = false
 	var crossed: Array = adv.get("crossed_days", []) as Array
 	if not bool(adv.get("rollback_frozen", false)) and not crossed.is_empty():
 		var day_meta: Dictionary = {}
@@ -733,33 +1024,38 @@ func advance_world_clock(now_utc: int, weather_model = null, callbacks: Dictiona
 		var last_s: int = int((crossed.back() as Dictionary)["day_serial"])
 		var wm = weather_model if weather_model != null else WeatherModel.new()
 		daily_res = DailyCycle.new().process_day_range(self, first_s, last_s, wm, cb_merged)
-	return {"clock": adv, "daily_cycle": daily_res}
-
-
-func commit_item_op(loader: ValleySceneLoader, hour: float, op: Callable) -> Dictionary:
-	if not load_error.is_empty():
-		return {"ok": false, "reason": load_error}
-	if loader != null and loader.current_scene_path.begins_with("guest://"):
-		return {"ok": false, "reason": "guest_world"}
-	var before_items: Dictionary = item_ledger.export_items()
-	var before_boot: bool = item_ledger.bootstrapped_formal
-	var before_scenes: Dictionary = scenes.duplicate(true) if store != null else {}
-	var res: Dictionary = op.call()
-	if not bool(res.get("ok", false)):
-		return res
-	if store != null:
-		capture(loader, hour)
-		var saved: Dictionary = checkpoint()
-		if not bool(saved.get("ok", false)):
-			item_ledger.import_items(before_items, before_boot)
-			scenes = before_scenes
-			item_ledger.reconcile_live_surface_items(loader)
-			item_ledger.reconcile_live_actors(loader)
-			return {"ok": false, "reason": String(saved.get("reason", "save_failed"))}
-		res["durable"] = true
-	else:
-		res["durable"] = false
-	return res
+		var condensed: Array = daily_res.get("condensed_summary", []) as Array
+		for s_entry in condensed:
+			if not (s_entry is Dictionary):
+				continue
+			var sd: Dictionary = s_entry
+			var d_ser: int = int(sd.get("day_serial", last_s))
+			var summary_str: String = String(sd.get("summary_zh", "")).strip_edges()
+			if not summary_str.is_empty():
+				last_offline_catchup.append(sd.duplicate(true))
+				journal_ledger.record_fact({
+					"kind": "daily_summary",
+					"char_id": "island",
+					"summary": summary_str,
+					"source": "offline_catchup",
+					"outcome": "completed",
+					"day_serial": d_ser,
+					"solar_hour": 5.0,
+					"timestamp_unix": now_utc,
+					"scene_path": active_scene,
+					"merge_key": "daily_cycle_d%d" % d_ser,
+					"detail": {
+						"civil_day_key": int(sd.get("civil_day_key", 0)),
+						"season": String(sd.get("season", "")),
+						"weather_id": String(sd.get("weather_id", "")),
+						"rained": bool(sd.get("rained", false)),
+						"phenomenon": String(sd.get("phenomenon", "")),
+					},
+				})
+		if store != null and load_error.is_empty():
+			var cp_res: Dictionary = checkpoint()
+			persisted = bool(cp_res.get("ok", false))
+	return {"clock": adv, "daily_cycle": daily_res, "persisted": persisted}
 
 
 # Request IDs are scoped to the world. The scene is part of the fingerprint

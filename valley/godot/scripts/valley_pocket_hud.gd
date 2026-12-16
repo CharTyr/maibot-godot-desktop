@@ -283,14 +283,15 @@ func _on_runtime_clock_ticked(_snap: Dictionary) -> void:
 func _get_active_window_size() -> Vector2:
 	if get_tree() != null and get_tree().root != null:
 		var rs: Vector2i = get_tree().root.size
-		if rs.x >= 64 and rs.y >= 64:
-			return Vector2(rs)
+		if rs.x > 64 and rs.y > 64:
+			var int_scale: int = maxi(1, mini(rs.x / 1320, rs.y / 828))
+			return Vector2(floorf(float(rs.x) / float(int_scale)), floorf(float(rs.y) / float(int_scale)))
 	return get_viewport_rect().size
 
 
 func _on_viewport_resized() -> void:
 	var win_sz: Vector2 = _get_active_window_size()
-	if win_sz.x >= 64.0 and win_sz.y >= 64.0:
+	if win_sz.x > 64.0 and win_sz.y > 64.0:
 		if is_node_ready() and size != win_sz:
 			size = win_sz
 		if world_bubble_overlay != null and world_bubble_overlay.is_node_ready() and world_bubble_overlay.size != win_sz:
@@ -336,7 +337,7 @@ func _apply_compact_bar_geometry() -> void:
 			b.queue_redraw()
 	if resident_card != null:
 		var cw: float = 256.0 if is_compact_companion else 296.0
-		var ch: float = minf(310.0, get_viewport_rect().size.y - 68.0) if is_compact_companion else 354.0
+		var ch: float = minf(310.0, _get_active_window_size().y - 68.0) if is_compact_companion else 354.0
 		resident_card.offset_left = -m_px - cw
 		resident_card.offset_right = -m_px
 		resident_card.offset_top = m_px + (38.0 if is_compact_companion else 56.0)
@@ -345,8 +346,8 @@ func _apply_compact_bar_geometry() -> void:
 
 
 func _adapt_modals_to_viewport() -> void:
-	var win_sz: Vector2 = get_viewport_rect().size
-	if win_sz.x < 64.0 or win_sz.y < 64.0:
+	var win_sz: Vector2 = _get_active_window_size()
+	if win_sz.x <= 64.0 or win_sz.y <= 64.0:
 		return
 	if shop_modal != null:
 		shop_modal.adapt_to_viewport(win_sz)
@@ -1323,6 +1324,8 @@ func set_resident_card_open(open_state: bool, focus_actor: ValleyResidentActor =
 	is_resident_card_open = open_state
 	if open_state:
 		wake_companion_hud(false)
+		if game != null and game.get("command_input") != null:
+			game.get("command_input").clear_transient_fishing_ui(false)
 	UI.play_sfx("drawer", self)
 	sync_top_bar()
 	if is_instance_valid(_resident_tw):
@@ -2447,6 +2450,8 @@ func open_modal(kind: String) -> void:
 		studio.begin(reg, act.char_id if act != null else "", scene_loader.current_scene_path)
 	if not norm_kind.is_empty():
 		wake_companion_hud(false)
+		if game != null and game.get("command_input") != null:
+			game.get("command_input").clear_transient_fishing_ui(false)
 		if is_resident_card_open:
 			set_resident_card_open(false)
 	if active_modal == "maker":
@@ -3675,11 +3680,40 @@ func _rebuild_backpack_modal() -> void:
 		selected_bag_item_id = String(sel_item.get("item_id", ""))
 
 	if workbench != null and workbench.thumb_baker != null:
-		backpack_grid_canvas.thumb_baker = workbench.thumb_baker
+		var baker: UgcThumbnailBaker = workbench.thumb_baker
+		backpack_grid_canvas.thumb_baker = baker
+		var bake_all: Array = []
+		for bi in bag_items:
+			bake_all.append(bi)
+		if not held_item.is_empty():
+			bake_all.append(held_item)
+		for ri in room_items:
+			bake_all.append(ri)
+		BackpackGridView.ensure_items_baked(baker, bake_all)
+		if baker.has_signal("thumbnails_ready") and not baker.thumbnails_ready.is_connected(_on_backpack_thumbnails_ready):
+			baker.thumbnails_ready.connect(_on_backpack_thumbnails_ready)
 	backpack_grid_canvas.set_items(bag_items, selected_bag_item_id)
 	_rebuild_backpack_hand_slot(ledger, holder_cid, act, held_item)
 	_rebuild_backpack_inspector(ledger, holder_cid, act, sel_item)
 	_rebuild_backpack_room_list(ledger, holder_cid, act, room_items)
+
+
+func _redraw_canvas_tree(node: Node) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node is CanvasItem:
+		(node as CanvasItem).queue_redraw()
+	for ch in node.get_children():
+		_redraw_canvas_tree(ch)
+
+
+func _on_backpack_thumbnails_ready(_stats: Dictionary) -> void:
+	if backpack_grid_canvas != null and is_instance_valid(backpack_grid_canvas):
+		backpack_grid_canvas.queue_redraw()
+	if active_modal == "backpack" and backpack_modal != null:
+		_redraw_canvas_tree(backpack_modal)
+	if is_resident_card_open and active_res_tab == 3 and resident_card != null:
+		_redraw_canvas_tree(resident_card)
 
 
 func _rebuild_backpack_hand_slot(ledger, holder_cid: String, act: ValleyResidentActor, held_item: Dictionary) -> void:

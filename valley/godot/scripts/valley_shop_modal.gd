@@ -15,6 +15,8 @@ var _wallet_lbl: Label = null
 var _tab_btns: Array[Button] = []
 var _list_vbox: VBoxContainer = null
 var _status_lbl: Label = null
+var _art_previews: Array[Control] = []
+var _bound_baker: UgcThumbnailBaker = null
 
 
 func _init() -> void:
@@ -28,9 +30,9 @@ func _init() -> void:
 	anchor_bottom = 0.5
 	offset_left = -286.0
 	offset_right = 286.0
-	offset_top = -200.0
-	offset_bottom = 200.0
-	pivot_offset = Vector2(286.0, 200.0)
+	offset_top = -214.0
+	offset_bottom = 214.0
+	pivot_offset = Vector2(286.0, 214.0)
 
 	var root_v := VBoxContainer.new()
 	root_v.add_theme_constant_override("separation", 10)
@@ -114,7 +116,7 @@ func setup(p_game: Control) -> void:
 func adapt_to_viewport(win_sz: Vector2) -> void:
 	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
 	var half_w: float = roundf(minf(286.0, maxf(220.0, win_sz.x * 0.45))) if compact else 286.0
-	var half_h: float = roundf(minf(200.0, maxf(140.0, win_sz.y * 0.43))) if compact else 200.0
+	var half_h: float = roundf(minf(214.0, maxf(140.0, win_sz.y * 0.43))) if compact else 214.0
 	offset_left = -half_w
 	offset_right = half_w
 	offset_top = -half_h
@@ -145,10 +147,36 @@ func _style_tabs() -> void:
 			btn.add_theme_color_override("font_color" if st == "normal" else ("font_" + st + "_color"), UI.COL_LIGHT_TEXT)
 
 
+func _bind_baker(baker: UgcThumbnailBaker) -> void:
+	if baker == null or baker == _bound_baker:
+		return
+	_bound_baker = baker
+	if baker.has_signal("thumbnails_ready") and not baker.thumbnails_ready.is_connected(_on_thumbnails_ready):
+		baker.thumbnails_ready.connect(_on_thumbnails_ready)
+
+
+func _on_thumbnails_ready(_stats: Dictionary) -> void:
+	for art in _art_previews:
+		if is_instance_valid(art):
+			art.queue_redraw()
+
+
+func _build_def_preview_item(def: Dictionary) -> Dictionary:
+	var def_id: String = String(def.get("definition_id", def.get("id", "")))
+	return {
+		"definition_id": def_id,
+		"kind": String(def.get("kind", "")),
+		"block_id": String(def.get("block_id", "")),
+		"variant": String(def.get("variant", "default")),
+		"state": (def.get("default_state", {}) as Dictionary).duplicate(true) if def.get("default_state", null) is Dictionary else {},
+	}
+
+
 func refresh() -> void:
 	_style_tabs()
 	if _list_vbox == null:
 		return
+	_art_previews.clear()
 	for ch in _list_vbox.get_children():
 		_list_vbox.remove_child(ch)
 		ch.queue_free()
@@ -163,6 +191,7 @@ func refresh() -> void:
 
 	var wb = game.get("workbench")
 	var baker: UgcThumbnailBaker = wb.thumb_baker if (wb != null and wb.get("thumb_baker") != null) else null
+	_bind_baker(baker)
 	var day_s: int = int(rt.world_session.world_clock.day_serial) if rt.world_session.world_clock != null else 1
 	var season: String = String(rt.last_weather_sample.get("season", "summer"))
 	var w_seed: int = int(rt.world_session.world_seed)
@@ -172,6 +201,10 @@ func refresh() -> void:
 		if stock.is_empty():
 			_list_vbox.add_child(UI.make_label("今日货架已空", UI.COL_LIGHT_DIM, 12))
 			return
+		var bake_list: Array = []
+		for item_def in stock:
+			bake_list.append(_build_def_preview_item(item_def))
+		BackpackGridView.ensure_items_baked(baker, bake_list)
 		for item_def in stock:
 			_add_buy_row(item_def, baker, false)
 	elif active_tab == 1:
@@ -185,6 +218,7 @@ func refresh() -> void:
 		if sellable.is_empty():
 			_list_vbox.add_child(UI.make_label("口袋里没有可出售的物品", UI.COL_LIGHT_DIM, 12))
 			return
+		BackpackGridView.ensure_items_baked(baker, sellable)
 		for s_it in sellable:
 			_add_sell_row(s_it, baker, rt)
 	else:
@@ -192,6 +226,10 @@ func refresh() -> void:
 		if reorders.is_empty():
 			_list_vbox.add_child(UI.make_label("买过的日常物品会收录在这里", UI.COL_LIGHT_DIM, 12))
 			return
+		var bake_r: Array = []
+		for r_def in reorders:
+			bake_r.append(_build_def_preview_item(r_def))
+		BackpackGridView.ensure_items_baked(baker, bake_r)
 		for r_def in reorders:
 			_add_buy_row(r_def, baker, true)
 
@@ -202,7 +240,8 @@ func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool) -
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 
 	var art := BackpackGridView.ItemArtPreview.new(Vector2(36, 36))
-	art.set_item({"block_id": String(def.get("block_id", "")), "variant": String(def.get("variant", "default"))}, baker)
+	art.set_item(_build_def_preview_item(def), baker)
+	_art_previews.append(art)
 	row.add_child(art)
 
 	var name_s: String = String(def.get("title", def.get("label", "物品")))
@@ -211,12 +250,12 @@ func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool) -
 	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	row.add_child(lbl)
 
-	var price: int = int(def.get("buy_price", 0))
+	var price: int = int(def.get("reorder_price", def.get("buy_price", def.get("price", 0)))) if is_reorder else int(def.get("buy_price", def.get("price", 0)))
 	var price_lbl := UI.make_label("%d 币" % price, UI.COL_LIGHT_DIM, 12)
 	row.add_child(price_lbl)
 
 	var def_id: String = String(def.get("definition_id", def.get("id", "")))
-	var act_btn := UI.PocketKeyButton.new("", "再购" if is_reorder else "购买", false, "coral" if not is_reorder else "mint", Vector2(60, 28), false, "再购" if is_reorder else "购买")
+	var act_btn := UI.PocketKeyButton.new("", "再购" if is_reorder else "购买", false, "normal", Vector2(60, 28), false, "再购" if is_reorder else "购买")
 	act_btn.pressed.connect(func() -> void:
 		var res: Dictionary = reorder_item(def_id) if is_reorder else buy_item(def_id)
 		_show_tx_feedback(res, "已订购" if is_reorder else "已买下")
@@ -232,6 +271,7 @@ func _add_sell_row(it: Dictionary, baker: UgcThumbnailBaker, rt: ValleyGameplayR
 
 	var art := BackpackGridView.ItemArtPreview.new(Vector2(36, 36))
 	art.set_item(it, baker)
+	_art_previews.append(art)
 	row.add_child(art)
 
 	var title_s: String = String(it.get("title", "物品"))

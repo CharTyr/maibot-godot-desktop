@@ -4,12 +4,15 @@ class_name ValleyEncyclopediaModal
 ## Displays all fish species, discovery stats, first catcher, max length record (cm), and representative specimen.
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
+const BackpackGridView = preload("res://scripts/valley_backpack_grid_view.gd")
 
 signal closed
 
 var game: Control = null
 var _progress_lbl: Label = null
 var _grid: GridContainer = null
+var _art_previews: Array[Control] = []
+var _bound_baker: UgcThumbnailBaker = null
 
 
 func _init() -> void:
@@ -87,9 +90,24 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 		_grid.columns = 1 if compact else 2
 
 
+func _bind_baker(baker: UgcThumbnailBaker) -> void:
+	if baker == null or baker == _bound_baker:
+		return
+	_bound_baker = baker
+	if baker.has_signal("thumbnails_ready") and not baker.thumbnails_ready.is_connected(_on_thumbnails_ready):
+		baker.thumbnails_ready.connect(_on_thumbnails_ready)
+
+
+func _on_thumbnails_ready(_stats: Dictionary) -> void:
+	for art in _art_previews:
+		if is_instance_valid(art):
+			art.queue_redraw()
+
+
 func refresh() -> void:
 	if _grid == null:
 		return
+	_art_previews.clear()
 	for ch in _grid.get_children():
 		_grid.remove_child(ch)
 		ch.queue_free()
@@ -99,9 +117,29 @@ func refresh() -> void:
 		_grid.add_child(UI.make_label("图鉴尚未整理完成", UI.COL_LIGHT_DIM, 12))
 		return
 
+	var wb = game.get("workbench") if game != null else null
+	var baker: UgcThumbnailBaker = wb.thumb_baker if (wb != null and wb.get("thumb_baker") != null) else null
+	_bind_baker(baker)
+
 	var all_sp: Array[Dictionary] = rt.fish_generator.list_species()
 	var stats: Dictionary = rt.encyclopedia.get_completion_stats(all_sp.size())
 	_progress_lbl.text = "已收录 %d / %d" % [int(stats.get("discovered", 0)), int(stats.get("total", all_sp.size()))]
+
+	var known_items: Array = []
+	for sp_b in all_sp:
+		var sp_id_b: String = String(sp_b.get("species_id", sp_b.get("id", "")))
+		var rec_b: Dictionary = rt.encyclopedia.get_entry(sp_id_b)
+		if not rec_b.is_empty():
+			var fid: String = sp_id_b if sp_id_b.begins_with("fish_") else ("fish_" + sp_id_b)
+			var fvar: String = String(rec_b.get("best_pattern_variant", "default"))
+			known_items.append({
+				"definition_id": fid,
+				"kind": "fish",
+				"block_id": fid,
+				"variant": fvar,
+				"state": {"species_id": sp_id_b, "pattern_variant": fvar},
+			})
+	BackpackGridView.ensure_items_baked(baker, known_items)
 
 	var hud = game.get("pocket_hud")
 	for sp in all_sp:
@@ -125,11 +163,25 @@ func refresh() -> void:
 		hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 		card.add_child(hbox)
 
-		var fish_ic := TextureRect.new()
-		fish_ic.custom_minimum_size = Vector2(24, 24)
-		fish_ic.texture = UI.get_icon("fish", Color("#4D918C") if known else UI.COL_LIGHT_DIM, 24)
-		fish_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
-		hbox.add_child(fish_ic)
+		if known and baker != null:
+			var fid2: String = sp_id if sp_id.begins_with("fish_") else ("fish_" + sp_id)
+			var fvar2: String = String(rec.get("best_pattern_variant", "default"))
+			var art := BackpackGridView.ItemArtPreview.new(Vector2(34, 34))
+			art.set_item({
+				"definition_id": fid2,
+				"kind": "fish",
+				"block_id": fid2,
+				"variant": fvar2,
+				"state": {"species_id": sp_id, "pattern_variant": fvar2},
+			}, baker)
+			_art_previews.append(art)
+			hbox.add_child(art)
+		else:
+			var fish_ic := TextureRect.new()
+			fish_ic.custom_minimum_size = Vector2(24, 24)
+			fish_ic.texture = UI.get_icon("fish", Color("#4D918C") if known else UI.COL_LIGHT_DIM, 24)
+			fish_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+			hbox.add_child(fish_ic)
 
 		var col := VBoxContainer.new()
 		col.size_flags_horizontal = Control.SIZE_EXPAND_FILL

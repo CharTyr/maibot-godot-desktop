@@ -188,6 +188,10 @@ func _ready() -> void:
 	workbench.open_state_changed.connect(func(open_now: bool) -> void:
 		if open_now:
 			_sync_workbench_formal_decor_contract()
+			if command_input != null:
+				command_input.clear_transient_fishing_ui(true)
+				if command_input.context_menu != null:
+					command_input.context_menu.close_menu()
 		else:
 			clear_visual_light_preview()
 		if pocket_hud != null:
@@ -991,11 +995,33 @@ func _sync_weather_and_lighting() -> void:
 	apply_visual_render_hour(get_effective_render_hour())
 
 
+func _sync_root_content_scale() -> void:
+	if get_tree() == null or get_tree().root == null:
+		return
+	var root_win: Window = get_tree().root
+	var rs: Vector2i = root_win.size
+	if rs.x <= 64 or rs.y <= 64:
+		return
+	var int_scale: int = maxi(1, mini(rs.x / 1320, rs.y / 828))
+	if int_scale <= 1:
+		if root_win.content_scale_mode != Window.CONTENT_SCALE_MODE_DISABLED:
+			root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	else:
+		var target_sz := Vector2i(maxi(320, rs.x / int_scale), maxi(200, rs.y / int_scale))
+		if root_win.content_scale_mode != Window.CONTENT_SCALE_MODE_CANVAS_ITEMS:
+			root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
+		if root_win.content_scale_aspect != Window.CONTENT_SCALE_ASPECT_EXPAND:
+			root_win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
+		if root_win.content_scale_size != target_sz:
+			root_win.content_scale_size = target_sz
+
+
 func _get_active_window_size() -> Vector2:
 	if get_tree() != null and get_tree().root != null:
 		var rs: Vector2i = get_tree().root.size
 		if rs.x > 64 and rs.y > 64:
-			return Vector2(rs)
+			var int_scale: int = maxi(1, mini(rs.x / 1320, rs.y / 828))
+			return Vector2(floorf(float(rs.x) / float(int_scale)), floorf(float(rs.y) / float(int_scale)))
 	return get_viewport_rect().size
 
 
@@ -1012,6 +1038,7 @@ func sync_viewport_aspect() -> void:
 	var root_win := get_tree().root.size if (get_tree() != null and get_tree().root != null) else Vector2i.ZERO
 	if DisplayServer.get_name() == "headless" and root_win.x <= 64 and root_win.y <= 64:
 		return
+	_sync_root_content_scale()
 	var win_sz: Vector2 = _get_active_window_size()
 	if win_sz.x < 16.0 or win_sz.y < 16.0:
 		return

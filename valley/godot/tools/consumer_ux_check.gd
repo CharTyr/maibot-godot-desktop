@@ -219,6 +219,34 @@ func _run() -> void:
 	var season_s: String = String(rt.last_weather_sample.get("season", "summer"))
 	var daily_stock: Array[Dictionary] = rt.shop_catalog.get_daily_stock(day_s, season_s, int(ws.world_seed))
 	_check(not daily_stock.is_empty(), "shop modal loads daily stock")
+	var rod_def: Dictionary = {}
+	for sd in daily_stock:
+		if String(sd.get("definition_id", "")) == "fishing_rod":
+			rod_def = sd
+			break
+	var rod_price: int = int(rod_def.get("buy_price", rod_def.get("price", 0)))
+	var shop_texts: Array[String] = []
+	_collect_visible_labels(hud.shop_modal, shop_texts)
+	var saw_rod_price_label := false
+	var saw_zero_price_label := false
+	for st_txt in shop_texts:
+		if st_txt == "%d 币" % rod_price and rod_price > 0:
+			saw_rod_price_label = true
+		if st_txt == "0 币":
+			saw_zero_price_label = true
+	var shop_coral_btns := 0
+	for r_ch in hud.shop_modal._list_vbox.get_children():
+		for sub_ch in r_ch.get_children():
+			if sub_ch.get("tone") == "coral":
+				shop_coral_btns += 1
+	_check(rod_price > 0 and saw_rod_price_label and not saw_zero_price_label, "shop displays real fishing_rod price (%d 币) with zero 0 币 rows" % rod_price)
+	_check(shop_coral_btns == 0, "shop rows use calm neutral buttons without stacked coral CTAs")
+	var rod_pair: PackedStringArray = UgcThumbnailBaker.resolve_gameplay_visual_pair(
+		String(rod_def.get("block_id", "prop_book_stack")),
+		String(rod_def.get("variant", "default")),
+		{"definition_id": "fishing_rod", "kind": "tool", "block_id": String(rod_def.get("block_id", "prop_book_stack"))}
+	)
+	_check(rod_pair.size() >= 1 and rod_pair[0] != "prop_book_stack" and "fishing_rod" in rod_pair[0], "UgcThumbnailBaker resolves fishing_rod to real 3D model (%s)" % String(rod_pair[0] if rod_pair.size() >= 1 else ""))
 	if not daily_stock.is_empty():
 		var pick_def: Dictionary = daily_stock[0]
 		var def_id: String = String(pick_def.get("definition_id", pick_def.get("id", "")))
@@ -271,6 +299,15 @@ func _run() -> void:
 			break
 	await _frames(2)
 	_check(saw_catch and ci.catch_card.visible and ("cm" in ci._catch_meta_lbl.text) and ("kg" in ci._catch_meta_lbl.text), "fishing catch displays CatchCard with cm · kg")
+	_check(String(clover.active_bubble_info.get("text", "")) != "!", "fishing catch clears transient ! bite alert bubble cleanly")
+	var caught_fish_item_id: String = String(ci._active_catch_data.get("item_id", ""))
+	var caught_fish_item: Dictionary = ws.item_ledger.get_item(caught_fish_item_id) if not caught_fish_item_id.is_empty() else {}
+	var fish_pair: PackedStringArray = UgcThumbnailBaker.resolve_gameplay_visual_pair(
+		String(caught_fish_item.get("block_id", "")),
+		String(caught_fish_item.get("variant", "default")),
+		caught_fish_item
+	)
+	_check(fish_pair.size() >= 1 and fish_pair[0].begins_with("fish_") and fish_pair[0] != "prop_bread_basket", "UgcThumbnailBaker resolves caught fish to real 3D fish model (%s)" % String(fish_pair[0] if fish_pair.size() >= 1 else ""))
 	var enc_stats: Dictionary = rt.encyclopedia.get_completion_stats(rt.fish_generator.get_species_count())
 	_check(int(enc_stats.get("discovered", 0)) >= 1, "fish encyclopedia records caught species")
 	hud.open_modal("encyclopedia")

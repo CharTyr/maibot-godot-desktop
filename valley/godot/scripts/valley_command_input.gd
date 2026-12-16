@@ -34,6 +34,7 @@ var _drag_hover_start_ms: int = 0
 
 # --- Fishing 4-Beat & Catch Card ---
 var _active_bite_cast_id: String = ""
+var _active_bite_actor_id: String = ""
 var _bite_elapsed_s: float = 0.0
 var _bite_auto_reeled: bool = false
 var _water_fx_world_pos: Vector3 = Vector3.ZERO
@@ -56,6 +57,7 @@ var _gift_art: Control = null
 var _gift_accept_btn: Button = null
 var _gift_decline_btn: Button = null
 var _active_gift_offer: Dictionary = {}
+var _bound_baker: UgcThumbnailBaker = null
 
 
 func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAutonomousLifeDirector, p_runtime: ValleyGameplayRuntime) -> void:
@@ -789,9 +791,58 @@ func _find_water_cell_at(world_pos: Vector3) -> Vector2i:
 # =============================================================================
 # Fishing 4-Beat Event Handling & CatchCard
 # =============================================================================
+func _clear_bite_alert_bubble(actor_id: String = "") -> void:
+	var target_id: String = actor_id if not actor_id.is_empty() else _active_bite_actor_id
+	if not target_id.is_empty():
+		var act: ValleyResidentActor = _find_actor_by_id(target_id)
+		if act != null:
+			var b_info: Dictionary = act.active_bubble_info
+			if String(b_info.get("text", "")) == "!" or String(b_info.get("emote", "")) == "alert":
+				act.clear_pixel_bubble()
+	elif scene_loader != null:
+		for act2 in scene_loader.resident_actors:
+			if is_instance_valid(act2):
+				var b_info2: Dictionary = act2.active_bubble_info
+				if String(b_info2.get("text", "")) == "!" or String(b_info2.get("emote", "")) == "alert":
+					act2.clear_pixel_bubble()
+	if actor_id.is_empty() or actor_id == _active_bite_actor_id:
+		_active_bite_actor_id = ""
+
+
+func clear_transient_fishing_ui(clear_catch_card: bool = false) -> void:
+	_active_bite_cast_id = ""
+	_bite_elapsed_s = 0.0
+	_bite_auto_reeled = false
+	_clear_bite_alert_bubble("")
+	if clear_catch_card:
+		_confirm_catch_to_bag()
+
+
+func _bind_baker(baker: UgcThumbnailBaker) -> void:
+	if baker == null or baker == _bound_baker:
+		return
+	_bound_baker = baker
+	if baker.has_signal("thumbnails_ready") and not baker.thumbnails_ready.is_connected(_on_thumbnails_ready):
+		baker.thumbnails_ready.connect(_on_thumbnails_ready)
+
+
+func _on_thumbnails_ready(_stats: Dictionary) -> void:
+	if _catch_art != null and is_instance_valid(_catch_art):
+		_catch_art.queue_redraw()
+	if _gift_art != null and is_instance_valid(_gift_art):
+		_gift_art.queue_redraw()
+
+
+func _active_win_size() -> Vector2:
+	if game != null and game.has_method("_get_active_window_size"):
+		return game.call("_get_active_window_size") as Vector2
+	return get_viewport_rect().size
+
+
 func _on_fishing_event(ev: Dictionary) -> void:
 	var kind: String = String(ev.get("event", ""))
 	var cast_id: String = String(ev.get("cast_id", ""))
+	var ev_actor_id: String = String(ev.get("actor_id", ""))
 	if kind == "phase_changed":
 		var ph: String = String(ev.get("phase", ""))
 		if ph == "waiting":
@@ -801,6 +852,8 @@ func _on_fishing_event(ev: Dictionary) -> void:
 			_water_fx_kind = "nibble"
 			_water_fx_timer = 0.65
 			UI.play_sfx("hover", self)
+		elif ph in ["reeling", "done", "cancelled", "escaped", "missed"]:
+			_clear_bite_alert_bubble(ev_actor_id)
 	elif kind == "bite_started":
 		_active_bite_cast_id = cast_id
 		_bite_elapsed_s = 0.0
@@ -808,13 +861,18 @@ func _on_fishing_event(ev: Dictionary) -> void:
 		UI.play_sfx("bite", self)
 		if runtime != null and runtime.fishing != null:
 			var c_d: Dictionary = runtime.fishing.get_cast(cast_id)
-			var cid: String = String(c_d.get("actor_id", ""))
+			var cid: String = String(c_d.get("actor_id", ev_actor_id))
+			_active_bite_actor_id = cid
 			var act: ValleyResidentActor = _find_actor_by_id(cid)
 			if act != null:
 				act.show_pixel_bubble("alert", "!", 1.35)
 	elif kind == "landed" or kind == "caught":
 		_active_bite_cast_id = ""
+		_clear_bite_alert_bubble(ev_actor_id)
 		show_catch_card(ev)
+	elif kind in ["missed", "escaped", "cancelled"]:
+		_active_bite_cast_id = ""
+		_clear_bite_alert_bubble(ev_actor_id)
 
 
 func show_catch_card(ev: Dictionary) -> void:
@@ -823,6 +881,8 @@ func show_catch_card(ev: Dictionary) -> void:
 	var spec: Dictionary = catch_d.get("specimen", {}) as Dictionary
 	var enc_d: Dictionary = catch_d.get("encyclopedia", {}) as Dictionary
 	var fish_name: String = String(spec.get("name_zh", "溪鱼"))
+	var sp_id: String = String(spec.get("species_id", ""))
+	var p_var: String = String(spec.get("pattern_variant", "default"))
 	var len_cm: float = float(spec.get("length_mm", 220)) / 10.0
 	var weight_kg: float = maxf(0.05, snappedf((len_cm * len_cm * len_cm) / 145000.0, 0.01))
 	var is_new_rec: bool = bool(enc_d.get("is_new_record", catch_d.get("is_new_record", false)))
@@ -833,15 +893,21 @@ func show_catch_card(ev: Dictionary) -> void:
 
 	var wb = game.get("workbench") if game != null else null
 	var baker: UgcThumbnailBaker = wb.thumb_baker if (wb != null and wb.get("thumb_baker") != null) else null
+	_bind_baker(baker)
+	var def_id: String = ("fish_" + sp_id) if (not sp_id.is_empty() and not sp_id.begins_with("fish_")) else sp_id
 	var item_preview: Dictionary = {
 		"title": fish_name,
-		"block_id": String(spec.get("block_id", "prop_fish_trophy")),
-		"variant": String(spec.get("pattern_variant", "default")),
+		"definition_id": def_id,
+		"kind": "fish",
+		"block_id": def_id if not def_id.is_empty() else String(spec.get("block_id", "prop_fish_trophy")),
+		"variant": p_var,
+		"state": {"species_id": sp_id, "pattern_variant": p_var},
 	}
+	BackpackGridView.ensure_items_baked(baker, [item_preview])
 	if _catch_art != null and _catch_art.has_method("set_item"):
 		_catch_art.call("set_item", item_preview, baker)
 
-	var win_sz: Vector2 = get_viewport_rect().size
+	var win_sz: Vector2 = _active_win_size()
 	var is_compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
 	var card_sz: Vector2 = Vector2(184.0, 92.0) if is_compact else Vector2(212.0, 104.0)
 	catch_card.custom_minimum_size = card_sz
@@ -893,6 +959,8 @@ func _on_pending_gift_changed(offers: Array) -> void:
 	var item_d: Dictionary = runtime.world_session.item_ledger.get_item(item_id) if (runtime != null and runtime.world_session != null and runtime.world_session.item_ledger != null) else {}
 	var wb = game.get("workbench") if game != null else null
 	var baker: UgcThumbnailBaker = wb.thumb_baker if (wb != null and wb.get("thumb_baker") != null) else null
+	_bind_baker(baker)
+	BackpackGridView.ensure_items_baked(baker, [item_d])
 	if _gift_art != null and _gift_art.has_method("set_item"):
 		_gift_art.call("set_item", item_d, baker)
 	gift_bubble_panel.visible = true
@@ -904,7 +972,7 @@ func _sync_gift_bubble_position() -> void:
 		return
 	var from_cid: String = String(_active_gift_offer.get("from_id", ""))
 	var act: ValleyResidentActor = _find_actor_by_id(from_cid)
-	var win_sz: Vector2 = get_viewport_rect().size
+	var win_sz: Vector2 = _active_win_size()
 	var bsz: Vector2 = gift_bubble_panel.get_combined_minimum_size()
 	bsz.x = maxf(bsz.x, 116.0)
 	bsz.y = maxf(bsz.y, 40.0)

@@ -244,11 +244,41 @@ static func _build_item_tooltip(it: Dictionary) -> String:
 static func resolve_real_item_texture(baker: UgcThumbnailBaker, it: Dictionary) -> Texture2D:
 	if baker == null or it.is_empty():
 		return null
+	if baker.has_method("get_icon_for_item"):
+		var tex: Texture2D = baker.get_icon_for_item(it)
+		if tex != null:
+			return tex
 	var bid := String(it.get("block_id", "")).strip_edges()
 	var variant := String(it.get("variant", "default")).strip_edges()
 	if bid.is_empty():
 		return null
 	return baker.get_item_icon_texture(bid, variant)
+
+
+static func ensure_items_baked(baker: UgcThumbnailBaker, items: Array) -> void:
+	if baker == null or items.is_empty():
+		return
+	var missing: Array[String] = []
+	for raw_it in items:
+		if not (raw_it is Dictionary) or (raw_it as Dictionary).is_empty():
+			continue
+		var it: Dictionary = raw_it as Dictionary
+		var pair: PackedStringArray = UgcThumbnailBaker.resolve_gameplay_visual_pair(
+			String(it.get("block_id", "")),
+			String(it.get("variant", "default")),
+			it
+		)
+		var bid: String = pair[0] if pair.size() >= 1 else ""
+		var vname: String = pair[1] if pair.size() >= 2 else "default"
+		if bid.is_empty():
+			continue
+		if baker.catalog != null and not baker.catalog.has_block(bid):
+			continue
+		var key: String = UgcThumbnailBaker.make_item_variant_key(bid, vname)
+		if not baker.icon_textures.has(key) and not missing.has(key):
+			missing.append(key)
+	if not missing.is_empty():
+		baker.queue_bake_items(missing)
 
 
 static func draw_real_model_thumbnail(canvas: CanvasItem, baker: UgcThumbnailBaker, it: Dictionary, rect: Rect2, alpha_mult: float = 1.0) -> void:

@@ -339,14 +339,19 @@ func _run() -> void:
 	}
 	var wrote_legacy := dev_store.save_world(legacy_world)
 	_check(bool(wrote_legacy.get("ok", false)), "seed legacy dev save without world_mode")
-	var legacy_sha_before := FileAccess.get_sha256(dev_store.get_save_path())
 
 	var g_dev := _spawn_game(dev_slot)
 	await _frames(8)
 	_check(g_dev.scene_loader.current_scene_path == parlor_path, "old dev save restores saved dev scene")
 	_check(not _is_formal_world(g_dev), "old dev save stays in dev mode")
 	_check(absf(float(g_dev.solar_hour) - 16.5) < 0.01, "old dev save restores solar hour")
-	_check(FileAccess.get_sha256(dev_store.get_save_path()) == legacy_sha_before, "opening old dev save does not overwrite file with formal start")
+	var persisted_dev: Dictionary = dev_store.load_world()
+	var persisted_world: Dictionary = persisted_dev.get("world", {}) if persisted_dev.get("world") is Dictionary else {}
+	_check(bool(persisted_dev.get("ok", false)), "opening old dev save keeps readable persisted file")
+	_check(String(persisted_world.get("active_scene", "")) == parlor_path, "opening old dev save does not overwrite active_scene with formal start")
+	_check(String(persisted_world.get("world_mode", "dev")) != "formal", "opening old dev save does not switch persisted world_mode to formal")
+	_check(absf(float(persisted_world.get("solar_hour", -1.0)) - 16.5) < 0.01, "opening old dev save preserves persisted solar_hour")
+	_check(int(persisted_world.get("world_epoch", 0)) == 2, "opening old dev save persists incremented world_epoch=2 for replay guard")
 	_check(g_dev.load_standalone_scene(6) and g_dev.scene_loader.current_scene_path == String(ValleyWorldTopology.BUILTIN_SCENES[6]["path"]), "dev tool load_standalone_scene(6) keeps original index")
 	_free_game(g_dev)
 	await _frames(5)

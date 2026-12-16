@@ -2,9 +2,10 @@
 """Mai Valley v3 · Phase 1 ACP SDK Parameter Contract & Live Behavior Verification Suite.
 
 Verifies:
-  1. Static/wire-payload contract for all 64 RPC methods in MaiValleyClient:
-     - Exact 64 method names preserved in MaiValleyClient.ALL_METHODS.
-     - 1-to-1 typed wrapper coverage for all 64 RPC methods.
+  1. Static/wire-payload contract for all 75 RPC methods in MaiValleyClient:
+     - Historical baseline EXPECTED_64_METHODS remain present and intact.
+     - Exact 75 method names preserved in MaiValleyClient.ALL_METHODS (64 baseline + 10 item.* + journal.list).
+     - 1-to-1 typed wrapper coverage for all 75 RPC methods.
      - Corrected parameter schemas for world_query_spatial, home_export_bundle,
        world_emit_custom_event, asset_invoke_action (with optional request_id),
        resident_navigate_to (target_pos), world_get_snapshot (include_assets),
@@ -119,6 +120,98 @@ EXPECTED_64_METHODS: Tuple[str, ...] = (
     "world.emit_custom_event",
 )
 
+EXPECTED_ITEM_JOURNAL_11_METHODS: Tuple[str, ...] = (
+    "item.list",
+    "item.get",
+    "item.spawn_on_surface",
+    "item.pickup",
+    "item.stow",
+    "item.take_from_backpack",
+    "item.place_on_surface",
+    "item.set_reading_progress",
+    "item.move_in_backpack",
+    "item.sort_backpack",
+    "journal.list",
+)
+
+EXPECTED_75_METHODS: Tuple[str, ...] = (
+    "rpc.ping",
+    "rpc.describe",
+    "events.subscribe",
+    "events.unsubscribe",
+    "world.get_snapshot",
+    "perf.get_metrics",
+    "home.export_bundle",
+    "home.visit_bundle",
+    "cas.has_blobs",
+    "cas.put_blobs",
+    "cas.stats",
+    "nav.get_stats",
+    "nav.rebake",
+    "nav.find_path",
+    "world.query_spatial",
+    "asset.invoke_action",
+    "asset.patch_capabilities",
+    "asset.add_link",
+    "asset.spawn",
+    "asset.transform",
+    "asset.remove",
+    "asset.mutate_ugc",
+    "asset.list_surface_planes",
+    "asset.place_on_surface",
+    "building.spawn",
+    "building.update_spec",
+    "blueprint.list",
+    "blueprint.get",
+    "blueprint.lint",
+    "blueprint.register",
+    "blueprint.preview_thumbnail",
+    "editor.undo",
+    "editor.redo",
+    "editor.set_xray",
+    "editor.inspect_target",
+    "editor.get_thumbnails_stats",
+    "resident.move_to",
+    "resident.navigate_to",
+    "resident.navigate_and_interact",
+    "resident.emote",
+    "resident.equip_prop",
+    "resident.unequip_prop",
+    "resident.sit",
+    "resident.stand",
+    "resident.hop",
+    "resident.list_catalog",
+    "resident.validate_pack",
+    "resident.register_custom",
+    "resident.spawn",
+    "item.list",
+    "item.get",
+    "item.spawn_on_surface",
+    "item.pickup",
+    "item.stow",
+    "item.take_from_backpack",
+    "item.place_on_surface",
+    "item.set_reading_progress",
+    "item.move_in_backpack",
+    "item.sort_backpack",
+    "journal.list",
+    "vfx.spawn_transient",
+    "scene.switch",
+    "scene.set_solar_hour",
+    "scene.set_environment",
+    "room.paint_floor_zone",
+    "room.paint_wall_zone",
+    "room.clear_zones",
+    "room.mount_window",
+    "autonomy.get_status",
+    "autonomy.set_enabled",
+    "autonomy.list_affordances",
+    "autonomy.step_now",
+    "nature.get_status",
+    "nature.set_mode",
+    "world.emit_custom_event",
+)
+
 
 class _RecordingClient(MaiValleyClient):
     """Offline MaiValleyClient stub that records (method, params) without opening a socket."""
@@ -160,12 +253,32 @@ def _xz_dist(a: List[float], b: List[float]) -> float:
 
 
 def verify_offline_wire_contract() -> None:
-    assert len(MaiValleyClient.ALL_METHODS) == 64, f"Expected 64 methods, got {len(MaiValleyClient.ALL_METHODS)}"
-    assert MaiValleyClient.ALL_METHODS == EXPECTED_64_METHODS, (
-        f"ALL_METHODS changed: {set(MaiValleyClient.ALL_METHODS) ^ set(EXPECTED_64_METHODS)}"
+    assert len(EXPECTED_64_METHODS) == 64, f"Baseline tuple drift: {len(EXPECTED_64_METHODS)}"
+    assert len(EXPECTED_ITEM_JOURNAL_11_METHODS) == 11, (
+        f"Expected 11 new item/journal methods, got {len(EXPECTED_ITEM_JOURNAL_11_METHODS)}"
+    )
+    assert len(EXPECTED_75_METHODS) == 75, f"Expected 75 methods in EXPECTED_75_METHODS, got {len(EXPECTED_75_METHODS)}"
+    assert set(EXPECTED_64_METHODS) | set(EXPECTED_ITEM_JOURNAL_11_METHODS) == set(EXPECTED_75_METHODS), (
+        "EXPECTED_75_METHODS must equal EXPECTED_64_METHODS union EXPECTED_ITEM_JOURNAL_11_METHODS"
     )
 
-    for method in MaiValleyClient.ALL_METHODS:
+    all_methods = MaiValleyClient.ALL_METHODS
+    all_methods_set = set(all_methods)
+    assert set(EXPECTED_64_METHODS).issubset(all_methods_set), (
+        f"Missing historical 64 baseline methods: {set(EXPECTED_64_METHODS) - all_methods_set}"
+    )
+    assert [m for m in all_methods if m in EXPECTED_64_METHODS] == list(EXPECTED_64_METHODS), (
+        "Historical 64 baseline method ordering changed in MaiValleyClient.ALL_METHODS"
+    )
+    assert len(all_methods) == 75, f"Expected 75 methods, got {len(all_methods)}"
+    assert all_methods_set == set(EXPECTED_75_METHODS), (
+        f"ALL_METHODS set mismatch: {all_methods_set ^ set(EXPECTED_75_METHODS)}"
+    )
+    assert all_methods == EXPECTED_75_METHODS, (
+        f"ALL_METHODS changed: {all_methods_set ^ set(EXPECTED_75_METHODS)}"
+    )
+
+    for method in EXPECTED_75_METHODS:
         if method == "rpc.ping":
             attr = "ping"
         elif method == "rpc.describe":
@@ -315,6 +428,26 @@ def verify_offline_wire_contract() -> None:
     rc.scene_switch(scene_path="res://scenes_data/02_indoor_cozy_living_room.json")
     assert rc.last() == ("scene.switch", {"scene_path": "res://scenes_data/02_indoor_cozy_living_room.json"})
 
+    # Tracked items & journal wrappers
+    rc.item_list(holder_id="asya", kind="book")
+    assert rc.last() == ("item.list", {"holder_id": "asya", "kind": "book"})
+    rc.item_get("book_01")
+    assert rc.last() == ("item.get", {"item_id": "book_01"})
+    rc.item_pickup("asya", "book_01")
+    assert rc.last() == ("item.pickup", {"char_id": "asya", "item_id": "book_01", "to_hand": True})
+    rc.item_stow("asya", "book_01")
+    assert rc.last() == ("item.stow", {"char_id": "asya", "item_id": "book_01"})
+    rc.item_take_from_backpack("asya", "book_01")
+    assert rc.last() == ("item.take_from_backpack", {"char_id": "asya", "item_id": "book_01"})
+    rc.item_set_reading_progress("book_01", 0.5, reader_id="asya")
+    assert rc.last() == ("item.set_reading_progress", {"item_id": "book_01", "progress": 0.5, "reader_id": "asya"})
+    rc.item_move_in_backpack("asya", "book_01", 2)
+    assert rc.last() == ("item.move_in_backpack", {"char_id": "asya", "item_id": "book_01", "slot_idx": 2})
+    rc.item_sort_backpack("asya")
+    assert rc.last() == ("item.sort_backpack", {"char_id": "asya"})
+    rc.journal_list(char_id="asya", limit=10, kind="reading")
+    assert rc.last() == ("journal.list", {"limit": 10, "char_id": "asya", "kind": "reading"})
+
 
 def verify_live_godot_contract() -> None:
     port = _pick_free_port()
@@ -346,8 +479,13 @@ def verify_live_godot_contract() -> None:
 
                 desc = mv.describe()
                 methods = desc.get("methods", [])
-                assert len(methods) == 64 and set(methods) == set(MaiValleyClient.ALL_METHODS), (
-                    f"Method mismatch: {set(methods) ^ set(MaiValleyClient.ALL_METHODS)}"
+                methods_set = set(methods)
+                assert len(methods) == 75, f"Expected 75 RPC methods, got {len(methods)}"
+                assert set(EXPECTED_64_METHODS).issubset(methods_set), (
+                    f"Missing historical 64 baseline methods: {set(EXPECTED_64_METHODS) - methods_set}"
+                )
+                assert methods_set == set(EXPECTED_75_METHODS) and methods_set == set(MaiValleyClient.ALL_METHODS), (
+                    f"Method mismatch: {methods_set ^ set(MaiValleyClient.ALL_METHODS)}"
                 )
 
                 mv.events_subscribe(["*"])
@@ -609,7 +747,7 @@ def verify_live_godot_contract() -> None:
 
 def main() -> int:
     verify_offline_wire_contract()
-    print("SDK_OFFLINE_WIRE_CONTRACT_PASS methods=64")
+    print("SDK_OFFLINE_WIRE_CONTRACT_PASS methods=75")
     verify_live_godot_contract()
     print("SDK_CONTRACT_ALL_PASSED")
     return 0

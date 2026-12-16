@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Mai Valley v3 · r32 Phase 1 Live ACP JSON-RPC 2.0 Verification Suite (64 methods).
+"""Mai Valley v3 · r32 Phase 1 Live ACP JSON-RPC 2.0 Verification Suite (75 methods).
 Verifies:
-  1. 64-method RPC discovery & MaiValleyClient SDK parity.
+  1. 75-method RPC discovery (64 baseline + 10 item.* + journal.list) & MaiValleyClient SDK parity.
   2. resident.list_catalog (4 official v2 single-track characters, strict_height_px == 46).
   3. resident.validate_pack (rejects 48px wrong height & #000000 pure black; accepts valid 46px pack).
   4. resident.register_custom + resident.spawn + resident.equip_prop + resident.navigate_to
@@ -15,18 +15,17 @@ from __future__ import annotations
 
 import base64
 import copy
-import io
 import math
 import os
 import shutil
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
+import zlib
 from pathlib import Path
 from typing import Any, Dict, List
-
-from PIL import Image
 
 ROOT = Path(__file__).resolve().parent.parent
 GODOT_DIR = ROOT / "godot"
@@ -43,6 +42,11 @@ GODOT_BIN = Path(
 sys.path.insert(0, str(ROOT / "tools"))
 
 from mai_valley_acp_sdk import MaiValleyClient  # noqa: E402
+from verify_sdk_contract import (  # noqa: E402
+    EXPECTED_64_METHODS,
+    EXPECTED_75_METHODS,
+    EXPECTED_ITEM_JOURNAL_11_METHODS,
+)
 
 
 def _pick_free_port() -> int:
@@ -63,6 +67,20 @@ def _build_isolated_env(port: int, user_root: Path) -> Dict[str, str]:
     return env
 
 
+def _encode_rgba_png(w: int, h: int, rows: List[bytearray]) -> bytes:
+    def _chunk(chunk_type: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack("!I", len(data))
+            + chunk_type
+            + data
+            + struct.pack("!I", zlib.crc32(chunk_type + data) & 0xFFFFFFFF)
+        )
+
+    ihdr = struct.pack("!IIBBBBB", w, h, 8, 6, 0, 0, 0)
+    raw = b"".join(b"\x00" + bytes(row) for row in rows)
+    return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IDAT", zlib.compress(raw)) + _chunk(b"IEND", b"")
+
+
 def _build_png_b64(
     w: int,
     h: int,
@@ -70,23 +88,25 @@ def _build_png_b64(
     outline_rgb=(66, 42, 45),
     grounded: bool = True,
 ) -> str:
-    im = Image.new("RGBA", (w, h), (0, 0, 0, 0))
-    px = im.load()
+    rows = [bytearray(w * 4) for _ in range(h)]
+
+    def _set_px(x: int, y: int, rgba: tuple[int, int, int, int]) -> None:
+        off = x * 4
+        rows[y][off : off + 4] = bytes(rgba)
+
     cx = w // 2
     for y in range(2, min(h - 6, 39)):
         hw = 7 if y < 22 else 6
         for x in range(cx - hw, cx + hw + 1):
             edge = x in (cx - hw, cx + hw) or y in (2, min(h - 6, 39) - 1)
-            px[x, y] = (*outline_rgb, 255) if edge else (*body_rgb, 255)
+            _set_px(x, y, (*outline_rgb, 255) if edge else (*body_rgb, 255))
     boot_bot = (h - 1) if grounded else (h - 3)
     for x0, x1 in ((cx - 5, cx - 2), (cx + 2, cx + 5)):
         for y in range(max(2, boot_bot - 4), boot_bot + 1):
             for x in range(x0, x1 + 1):
                 edge = x in (x0, x1) or y == boot_bot
-                px[x, y] = (*outline_rgb, 255) if edge else (92, 62, 54, 255)
-    buf = io.BytesIO()
-    im.save(buf, format="PNG")
-    return base64.b64encode(buf.getvalue()).decode("ascii")
+                _set_px(x, y, (*outline_rgb, 255) if edge else (92, 62, 54, 255))
+    return base64.b64encode(_encode_rgba_png(w, h, rows)).decode("ascii")
 
 
 def _xz_dist(a: List[float], b: List[float]) -> float:
@@ -143,9 +163,19 @@ def run_suite() -> None:
 
                 desc = mv.describe()
                 methods = desc.get("methods", [])
-                assert len(methods) == 64, f"Expected 64 RPC methods, got {len(methods)}"
-                assert set(MaiValleyClient.ALL_METHODS) == set(methods), (
-                    f"SDK mismatch: {set(MaiValleyClient.ALL_METHODS) ^ set(methods)}"
+                method_set = set(methods)
+                assert len(methods) == 75, f"Expected 75 RPC methods, got {len(methods)}"
+                assert set(EXPECTED_64_METHODS).issubset(method_set), (
+                    f"Missing baseline 64 RPC methods: {set(EXPECTED_64_METHODS) - method_set}"
+                )
+                assert set(EXPECTED_ITEM_JOURNAL_11_METHODS).issubset(method_set), (
+                    f"Missing 11 item/journal RPC methods: {set(EXPECTED_ITEM_JOURNAL_11_METHODS) - method_set}"
+                )
+                assert method_set == set(EXPECTED_75_METHODS), (
+                    f"Expected 75 RPC methods mismatch: {method_set ^ set(EXPECTED_75_METHODS)}"
+                )
+                assert set(MaiValleyClient.ALL_METHODS) == method_set, (
+                    f"SDK mismatch: {set(MaiValleyClient.ALL_METHODS) ^ method_set}"
                 )
 
                 mv.events_subscribe(["*"])

@@ -190,6 +190,12 @@ func setup(p_game: Control) -> void:
 	_build_camera_overlay()
 	_build_transition_layers()
 
+	if workbench != null and workbench.thumb_baker != null:
+		if not workbench.thumb_baker.thumbnails_ready.is_connected(_on_thumbnails_ready_refresh):
+			workbench.thumb_baker.thumbnails_ready.connect(_on_thumbnails_ready_refresh)
+		if backpack_grid_canvas != null:
+			backpack_grid_canvas.thumb_baker = workbench.thumb_baker
+
 	var dir_node: Node = p_game.get("autonomy_director") as Node
 	if dir_node != null:
 		if dir_node.has_signal("autonomous_activity_started"):
@@ -1628,11 +1634,11 @@ func _build_modals() -> void:
 	backpack_modal.anchor_right = 0.5
 	backpack_modal.anchor_top = 0.5
 	backpack_modal.anchor_bottom = 0.5
-	backpack_modal.offset_left = -336.0
-	backpack_modal.offset_right = 336.0
-	backpack_modal.offset_top = -208.0
-	backpack_modal.offset_bottom = 208.0
-	backpack_modal.pivot_offset = Vector2(336.0, 208.0)
+	backpack_modal.offset_left = -346.0
+	backpack_modal.offset_right = 346.0
+	backpack_modal.offset_top = -216.0
+	backpack_modal.offset_bottom = 216.0
+	backpack_modal.pivot_offset = Vector2(346.0, 216.0)
 	add_child(backpack_modal)
 
 	var bag_root := VBoxContainer.new()
@@ -1731,7 +1737,8 @@ func _build_modals() -> void:
 	bag_grid_lcd.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	bag_right.add_child(bag_grid_lcd)
 
-	backpack_grid_canvas = BackpackGridView.new(66, 8)
+	backpack_grid_canvas = BackpackGridView.new(70, 8)
+	backpack_grid_canvas.thumb_baker = workbench.thumb_baker if workbench != null else null
 	backpack_grid_canvas.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 	backpack_grid_canvas.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	backpack_grid_canvas.hand_drop_zone = bag_hand_panel
@@ -2873,6 +2880,11 @@ func on_resident_clicked_in_world(act: ValleyResidentActor) -> void:
 # =============================================================================
 # 6. 12×12 空间网格背包弹窗构建、拖拽与旋转交互
 # =============================================================================
+func _on_thumbnails_ready_refresh(_stats: Dictionary) -> void:
+	if active_modal == "backpack":
+		_rebuild_backpack_modal()
+
+
 func _active_backpack_holder_id() -> String:
 	var act := _resolve_active_resident()
 	if act != null:
@@ -2935,6 +2947,8 @@ func _rebuild_backpack_modal() -> void:
 			sel_item = room_items[0]
 		selected_bag_item_id = String(sel_item.get("item_id", ""))
 
+	if workbench != null and workbench.thumb_baker != null:
+		backpack_grid_canvas.thumb_baker = workbench.thumb_baker
 	backpack_grid_canvas.set_items(bag_items, selected_bag_item_id)
 	_rebuild_backpack_hand_slot(ledger, holder_cid, act, held_item)
 	_rebuild_backpack_inspector(ledger, holder_cid, act, sel_item)
@@ -2965,7 +2979,7 @@ func _rebuild_backpack_hand_slot(ledger, holder_cid: String, act: ValleyResident
 	art_wrap.mouse_default_cursor_shape = Control.CURSOR_DRAG
 	art_wrap.add_theme_stylebox_override("panel", UI.make_pixel_tile_style(Color("#F6F1E4"), UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4))
 	var art := BackpackGridView.ItemArtPreview.new(Vector2(40, 40))
-	art.set_item(held_item)
+	art.set_item(held_item, workbench.thumb_baker if workbench != null else null)
 	art_wrap.add_child(art)
 	var cap_held := held_item.duplicate(true)
 	art_wrap.gui_input.connect(func(ev: InputEvent) -> void:
@@ -3039,7 +3053,7 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 	art_box.custom_minimum_size = Vector2(48, 48)
 	art_box.add_theme_stylebox_override("panel", UI.make_pixel_tile_style(Color("#F6F1E4"), UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4))
 	var art := BackpackGridView.ItemArtPreview.new(Vector2(40, 40))
-	art.set_item(sel_item)
+	art.set_item(sel_item, workbench.thumb_baker if workbench != null else null)
 	art_box.add_child(art)
 	top.add_child(art_box)
 

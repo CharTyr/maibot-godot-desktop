@@ -122,6 +122,36 @@ func get_icon_texture(item_key: String) -> Texture2D:
 	return _fallback_tex
 
 
+static func make_item_variant_key(block_id: String, variant: String = "default") -> String:
+	var clean_bid := block_id.strip_edges()
+	var clean_var := variant.strip_edges()
+	if clean_var.is_empty() or clean_var == "default":
+		return clean_bid
+	return "%s@%s" % [clean_bid, clean_var]
+
+
+func get_item_icon_texture(block_id: String, variant: String = "default") -> Texture2D:
+	var clean_bid := block_id.strip_edges()
+	if clean_bid.is_empty():
+		return _fallback_tex
+	var key := make_item_variant_key(clean_bid, variant)
+	if icon_textures.has(key):
+		return icon_textures[key]
+	var cache_p: String = _cache_filename_for_key(key)
+	if FileAccess.file_exists(cache_p):
+		var cached_img: Image = Image.load_from_file(ProjectSettings.globalize_path(cache_p))
+		if cached_img != null and not cached_img.is_empty() and cached_img.get_width() == TILE_PX and cached_img.get_height() == TILE_PX:
+			var tex := ImageTexture.create_from_image(cached_img)
+			icon_textures[key] = tex
+			loaded_from_cache += 1
+			return tex
+	if catalog != null and catalog.has_block(clean_bid) and not is_baking:
+		queue_bake_items([key])
+	if key != clean_bid and icon_textures.has(clean_bid):
+		return icon_textures[clean_bid]
+	return _fallback_tex
+
+
 func get_stats() -> Dictionary:
 	return {
 		"ready": is_ready,
@@ -139,7 +169,7 @@ static func make_prefab_key(prefab_id: String) -> String:
 
 
 static func _cache_filename_for_key(item_key: String) -> String:
-	var safe: String = item_key.replace(":", "__").replace("/", "_").replace(" ", "_")
+	var safe: String = item_key.replace(":", "__").replace("@", "__var__").replace("/", "_").replace(" ", "_")
 	return "%s/%s.png" % [CACHE_DIR, safe]
 
 
@@ -377,6 +407,11 @@ func _instantiate_studio_subject(item_key: String) -> Node3D:
 				pf_root.add_child(sub_node)
 		return pf_root
 
+	if "@" in item_key:
+		var sep := item_key.find("@")
+		var bid_v := item_key.substr(0, sep)
+		var var_v := item_key.substr(sep + 1)
+		return _instantiate_studio_block_node(bid_v, var_v, {})
 	return _instantiate_studio_block_node(item_key, "default", {})
 
 

@@ -337,9 +337,9 @@ func _run() -> void:
 	# 6b. Pocket backpack (5x4 = 20 one-item-per-slot): move, swap, sort & modal
 	# -------------------------------------------------------------------------
 	var extra_specs: Array[Dictionary] = [
-		{"id": "item_cup_01", "kind": "drink", "title": "花茶杯", "block_id": "prop_book_stack", "slot": 2},
-		{"id": "item_lamp_01", "kind": "lamp", "title": "暖光台灯", "block_id": "prop_table_lamp", "slot": 5},
-		{"id": "item_basket_01", "kind": "container", "title": "野餐篮", "block_id": "prop_book_stack", "slot": 10},
+		{"id": "item_cup_01", "kind": "drink", "title": "木盘茶壶双杯", "block_id": "prop_teapot_cups", "slot": 2},
+		{"id": "item_lamp_01", "kind": "lamp", "title": "黄铜桌面小台灯", "block_id": "prop_table_lamp", "slot": 5},
+		{"id": "item_basket_01", "kind": "container", "title": "欧包果酱竹篮", "block_id": "prop_bread_basket", "slot": 10},
 	]
 	for sp in extra_specs:
 		var spawned := _rpc(g, "item.spawn_on_surface", {

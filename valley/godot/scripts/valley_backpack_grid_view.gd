@@ -1,5 +1,5 @@
 extends Control
-## Mai Valley · 一格一物随身口袋网格（5×4 共 20 枚大格子，支持拖拽换位、空位摆放与双击手持）
+## Mai Valley · 一格一物随身口袋网格（5×4 共 20 枚大格子，使用物品真实 3D 模型缩略图，支持拖拽换位、空位摆放与双击手持）
 ## 面向 preload 使用，不声明全局 class_name。
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
@@ -15,8 +15,9 @@ const COLS: int = ItemLedger.BACKPACK_COLS
 const ROWS: int = ItemLedger.BACKPACK_ROWS
 const CAPACITY: int = ItemLedger.BACKPACK_CAPACITY
 
-var slot_px: int = 66
+var slot_px: int = 70
 var gap_px: int = 8
+var thumb_baker: UgcThumbnailBaker = null
 var slot_items: Dictionary = {} # slot_idx -> item dict
 var selected_item_id: String = ""
 var hovered_slot: int = -1
@@ -35,8 +36,8 @@ var drag_target_slot: int = -1
 var drag_over_hand: bool = false
 
 
-func _init(p_slot_px: int = 66, p_gap_px: int = 8) -> void:
-	slot_px = clampi(p_slot_px, 48, 80)
+func _init(p_slot_px: int = 70, p_gap_px: int = 8) -> void:
+	slot_px = clampi(p_slot_px, 48, 84)
 	gap_px = clampi(p_gap_px, 4, 12)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	clip_contents = false
@@ -232,113 +233,27 @@ static func _build_item_tooltip(it: Dictionary) -> String:
 	return title
 
 
-static func _palette_for_item(it: Dictionary) -> Dictionary:
-	var kind := String(it.get("kind", "")).to_lower()
-	var bid := String(it.get("block_id", "")).to_lower()
-	if kind == "book":
-		return {"fill": Color("#E4EFE0"), "sel": Color("#CFE5C5"), "hi": Color("#F7FBF3"), "edge": Color("#5C8063")}
-	if kind in ["drink", "food"]:
-		return {"fill": Color("#FAF6EB"), "sel": Color("#E2EED9"), "hi": Color("#FFFDF8"), "edge": Color("#9A8E7D")}
-	if kind in ["lamp", "tool", "instrument"]:
-		return {"fill": Color("#F5EAD0"), "sel": Color("#F0DBB2"), "hi": Color("#FEF9ED"), "edge": Color("#9A7B4F")}
-	if kind in ["furniture", "furniture_large", "container", "decor"]:
-		return {"fill": Color("#EDE6F1"), "sel": Color("#E0D2E8"), "hi": Color("#FAF6FC"), "edge": Color("#7F6E8A")}
-	if "book" in bid:
-		return {"fill": Color("#E4EFE0"), "sel": Color("#CFE5C5"), "hi": Color("#F7FBF3"), "edge": Color("#5C8063")}
-	if "lamp" in bid or "easel" in bid or "watering" in bid:
-		return {"fill": Color("#F5EAD0"), "sel": Color("#F0DBB2"), "hi": Color("#FEF9ED"), "edge": Color("#9A7B4F")}
-	return {"fill": Color("#FAF6EB"), "sel": Color("#E2EED9"), "hi": Color("#FFFDF8"), "edge": Color("#9A8E7D")}
+static func resolve_real_item_texture(baker: UgcThumbnailBaker, it: Dictionary) -> Texture2D:
+	if baker == null or it.is_empty():
+		return null
+	var bid := String(it.get("block_id", "")).strip_edges()
+	var variant := String(it.get("variant", "default")).strip_edges()
+	if bid.is_empty():
+		return null
+	return baker.get_item_icon_texture(bid, variant)
 
 
-static func draw_item_pixel_art(canvas: CanvasItem, it: Dictionary, rect: Rect2) -> void:
-	var kind := String(it.get("kind", "")).to_lower()
-	var bid := String(it.get("block_id", "")).to_lower()
-	var ink := UI.COL_INK
-	var cx := rect.position.x + rect.size.x * 0.5
-	var cy := rect.position.y + rect.size.y * 0.5
-	var s := minf(rect.size.x, rect.size.y)
-
-	var draw_kind := kind
-	if draw_kind.is_empty() or draw_kind in ["prop", "item", "misc"]:
-		if "book" in bid:
-			draw_kind = "book"
-		elif "lamp" in bid:
-			draw_kind = "lamp"
-		elif "cup" in bid or "tea" in bid:
-			draw_kind = "drink"
-		elif "chair" in bid or "easel" in bid or "watering" in bid:
-			draw_kind = "tool"
-		elif "desk" in bid or "table" in bid or "basket" in bid or "box" in bid:
-			draw_kind = "container"
-
-	if draw_kind == "book":
-		var bw := roundf(s * 0.62)
-		var bh := roundf(s * 0.76)
-		var bx := roundf(cx - bw * 0.5)
-		var by := roundf(cy - bh * 0.5)
-		canvas.draw_rect(Rect2(bx, by, bw, bh), ink, true)
-		canvas.draw_rect(Rect2(bx + 2, by + 2, bw - 4, bh - 4), Color("#638C6B"), true)
-		canvas.draw_rect(Rect2(bx + 2, by + 2, 5, bh - 4), Color("#4A6E52"), true)
-		canvas.draw_rect(Rect2(bx + bw - 6, by + 3, 4, bh - 6), Color("#FAF4E4"), true)
-		var em := maxf(6.0, roundf(bw * 0.28))
-		canvas.draw_rect(Rect2(roundf(bx + 7 + (bw - 14 - em) * 0.5), roundf(by + bh * 0.28), em, em), Color("#DCEAD0"), true)
-		canvas.draw_rect(Rect2(roundf(bx + bw * 0.44), by + bh - 3, 4, 6), Color("#E36F5B"), true)
+static func draw_real_model_thumbnail(canvas: CanvasItem, baker: UgcThumbnailBaker, it: Dictionary, rect: Rect2, alpha_mult: float = 1.0) -> void:
+	var tex := resolve_real_item_texture(baker, it)
+	if tex == null:
 		return
-
-	if draw_kind == "lamp":
-		var shade_w := roundf(s * 0.64)
-		var shade_h := roundf(s * 0.38)
-		var lx := roundf(cx - shade_w * 0.5)
-		var ly := roundf(cy - s * 0.40)
-		canvas.draw_rect(Rect2(lx, ly, shade_w, shade_h), ink, true)
-		canvas.draw_rect(Rect2(lx + 2, ly + 2, shade_w - 4, shade_h - 4), Color("#F6D68B"), true)
-		canvas.draw_rect(Rect2(lx + 4, ly + 2, shade_w - 8, 3), Color("#FFF7DC"), true)
-		var stem_x := roundf(cx - 3.0)
-		canvas.draw_rect(Rect2(stem_x, ly + shade_h, 6, roundf(s * 0.28)), ink, true)
-		canvas.draw_rect(Rect2(stem_x + 2, ly + shade_h, 2, roundf(s * 0.28)), Color("#C49456"), true)
-		var base_w := roundf(s * 0.48)
-		canvas.draw_rect(Rect2(roundf(cx - base_w * 0.5), ly + shade_h + roundf(s * 0.24), base_w, 6), ink, true)
-		canvas.draw_rect(Rect2(roundf(cx - base_w * 0.5) + 2, ly + shade_h + roundf(s * 0.24) + 2, base_w - 4, 2), Color("#D8AA6C"), true)
-		return
-
-	if draw_kind in ["drink", "food"]:
-		var cw := roundf(s * 0.56)
-		var ch := roundf(s * 0.48)
-		var bx := roundf(cx - cw * 0.5 - 2.0)
-		var by := roundf(cy - ch * 0.5 + 3.0)
-		canvas.draw_rect(Rect2(bx, by, cw, ch), ink, true)
-		canvas.draw_rect(Rect2(bx + 2, by + 2, cw - 4, ch - 4), Color("#FFF8EC"), true)
-		canvas.draw_rect(Rect2(bx + 3, by + 3, cw - 6, 4), Color("#B8D4B2"), true)
-		canvas.draw_rect(Rect2(bx + cw, by + 4, 5, maxf(8.0, ch - 8.0)), ink, true)
-		canvas.draw_rect(Rect2(bx + cw, by + 6, 3, maxf(4.0, ch - 12.0)), Color("#FFF8EC"), true)
-		return
-
-	if draw_kind in ["tool", "instrument", "seat_small"]:
-		var bw := roundf(s * 0.58)
-		var bh := roundf(s * 0.72)
-		var bx := roundf(cx - bw * 0.5)
-		var by := roundf(cy - bh * 0.5)
-		canvas.draw_rect(Rect2(bx, by, bw, bh), ink, true)
-		canvas.draw_rect(Rect2(bx + 2, by + 2, bw - 4, bh - 4), Color("#C99663"), true)
-		canvas.draw_rect(Rect2(bx + 4, by + 4, bw - 8, roundf(bh * 0.38)), Color("#E8C496"), true)
-		canvas.draw_rect(Rect2(bx + 4, by + bh - 8, bw - 8, 4), Color("#8B5F3A"), true)
-		return
-
-	if draw_kind in ["furniture", "furniture_large", "container", "decor"]:
-		var bs := roundf(s * 0.72)
-		var bx := roundf(cx - bs * 0.5)
-		var by := roundf(cy - bs * 0.5)
-		canvas.draw_rect(Rect2(bx, by, bs, bs), ink, true)
-		canvas.draw_rect(Rect2(bx + 2, by + 2, bs - 4, bs - 4), Color("#D9BA8C"), true)
-		canvas.draw_rect(Rect2(bx + 2, by + roundf(bs * 0.36), bs - 4, 2), ink, true)
-		canvas.draw_rect(Rect2(roundf(cx - 5.0), by + roundf(bs * 0.28), 10, 7), Color("#F6DFB0"), true)
-		return
-
-	var ic_px := 24
-	var ic_name := "leaf" if ("flower" in bid or "plant" in bid or kind == "seed") else "cube"
-	var ic_tex := UI.get_icon(ic_name, ink, ic_px)
-	if ic_tex != null:
-		canvas.draw_texture(ic_tex, Vector2(roundf(cx - 12.0), roundf(cy - 12.0)))
+	var avail := minf(rect.size.x, rect.size.y)
+	# 32x32 实机等轴模型缩略图优先 2x (64px) 或 1x (32px) 整数倍缩放，保持像素边缘绝对锐利
+	var draw_dim := 64.0 if avail >= 64.0 else (48.0 if avail >= 48.0 else (32.0 if avail >= 32.0 else floorf(avail)))
+	var px := roundf(rect.position.x + (rect.size.x - draw_dim) * 0.5)
+	var py := roundf(rect.position.y + (rect.size.y - draw_dim) * 0.5)
+	var tint := Color(1.0, 1.0, 1.0, alpha_mult)
+	canvas.draw_texture_rect(tex, Rect2(px, py, draw_dim, draw_dim), false, tint)
 
 
 func _draw_pocket_slot(r: Rect2, is_drop_target: bool, is_hover: bool) -> void:
@@ -356,10 +271,9 @@ func _draw_pocket_slot(r: Rect2, is_drop_target: bool, is_hover: bool) -> void:
 
 
 func _draw_item_card(it: Dictionary, r: Rect2, is_sel: bool, is_hov: bool, alpha_mult: float = 1.0) -> void:
-	var pal := _palette_for_item(it)
-	var fill_c: Color = pal["sel"] if is_sel else pal["fill"]
-	var hi_c: Color = pal["hi"]
-	var edge_c: Color = UI.COL_INK if (is_sel or is_hov) else pal["edge"]
+	var fill_c: Color = Color("#D8EAD0") if is_sel else Color("#FAF6EB")
+	var hi_c: Color = Color("#F5FAF2") if is_sel else Color("#FFFDF8")
+	var edge_c: Color = UI.COL_INK if (is_sel or is_hov) else Color("#A59987")
 	fill_c.a *= alpha_mult
 	hi_c.a *= alpha_mult
 	edge_c.a *= alpha_mult
@@ -374,15 +288,15 @@ func _draw_item_card(it: Dictionary, r: Rect2, is_sel: bool, is_hov: bool, alpha
 	draw_rect(Rect2(x + 2, y + 2, w - 4, h - 4), fill_c, true)
 	draw_rect(Rect2(x + 4, y + 2, w - 8, 2), hi_c, true)
 
-	draw_item_pixel_art(self, it, Rect2(x + 6, y + 5, w - 12, h - 14))
+	draw_real_model_thumbnail(self, thumb_baker, it, Rect2(x + 1, y + 1, w - 2, h - 4), alpha_mult)
 
 	if String(it.get("kind", "")) == "book":
 		var st: Dictionary = it.get("state", {})
 		var prog := clampf(float(st.get("reading_progress", 0.0)), 0.0, 1.0)
 		if prog > 0.001:
 			var bw := w - 12.0
-			draw_rect(Rect2(x + 6, y + h - 7, bw, 3), Color(0.76, 0.73, 0.65, 0.9 * alpha_mult), true)
-			draw_rect(Rect2(x + 6, y + h - 7, maxf(3.0, bw * prog), 3), Color(0.38, 0.64, 0.46, alpha_mult), true)
+			draw_rect(Rect2(x + 6, y + h - 6, bw, 3), Color(0.76, 0.73, 0.65, 0.9 * alpha_mult), true)
+			draw_rect(Rect2(x + 6, y + h - 6, maxf(3.0, bw * prog), 3), Color(0.38, 0.64, 0.46, alpha_mult), true)
 
 
 func _draw() -> void:
@@ -410,19 +324,22 @@ func _draw() -> void:
 
 class ItemArtPreview extends Control:
 	var item_dict: Dictionary = {}
+	var thumb_baker: UgcThumbnailBaker = null
 
 	func _init(min_sz: Vector2 = Vector2(48, 48)) -> void:
 		custom_minimum_size = min_sz
 		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		mouse_filter = Control.MOUSE_FILTER_IGNORE
 
-	func set_item(it: Dictionary) -> void:
+	func set_item(it: Dictionary, baker: UgcThumbnailBaker = null) -> void:
 		item_dict = it.duplicate(true)
+		if baker != null:
+			thumb_baker = baker
 		queue_redraw()
 
 	func _draw() -> void:
-		if item_dict.is_empty():
+		if item_dict.is_empty() or thumb_baker == null:
 			return
 		var canvas_script := load("res://scripts/valley_backpack_grid_view.gd")
 		if canvas_script != null:
-			canvas_script.draw_item_pixel_art(self, item_dict, Rect2(Vector2.ZERO, size))
+			canvas_script.draw_real_model_thumbnail(self, thumb_baker, item_dict, Rect2(Vector2.ZERO, size), 1.0)

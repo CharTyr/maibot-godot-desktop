@@ -114,7 +114,10 @@ func request_navigate(
 	var cid: String = actor.char_id.strip_edges().to_lower()
 	var cur_scene: String = loader.current_scene_path
 	_current_scene_path = cur_scene
-	var epoch: int = _resolve_epoch(scene_epochs, cur_scene)
+	var epoch: int = _resolve_epoch(scene_epochs, cur_scene) if not (scene_epochs is int and int(scene_epochs) < 0) else _scene_epoch
+	var route_owner: String = String(nav_meta.get("owner", "scheduler")).strip_edges().to_lower()
+	if route_owner.is_empty():
+		route_owner = "scheduler"
 	var speed_m_s: float = clampf(float(nav_meta.get("speed_m_s", 4.6)), 1.2, 14.0)
 	var instant: bool = bool(nav_meta.get("instant", false))
 	var target_uid: String = String(nav_meta.get("target_uid", "")).strip_edges()
@@ -151,11 +154,17 @@ func request_navigate(
 		var wps1: Array[Vector3] = []
 		wps1.assign(raw_wps1)
 		var cross_meta: Dictionary = nav_meta.duplicate(true)
-		cross_meta["kind"] = "cross_portal"
+		# Use scheduler_cross_portal when owned by scheduler so daemon's legacy cross_portal listener never double-handles it.
+		cross_meta["kind"] = "scheduler_cross_portal" if route_owner == "scheduler" else "cross_portal"
+		cross_meta["owner"] = route_owner
 		cross_meta["portal_uid"] = p_uid
 		cross_meta["portal_to"] = p_to
 		cross_meta["from_scene"] = cur_scene
 		cross_meta["nav_epoch"] = epoch
+		if route_owner == "scheduler":
+			# Keep target_uid inside continuation only so daemon's generic post-action hook is a guaranteed no-op.
+			cross_meta.erase("target_uid")
+			cross_meta["portal_target_uid"] = target_uid
 		if not cross_meta.has("continuation"):
 			cross_meta["continuation"] = {
 				"target_pos": target_pos,
@@ -196,6 +205,7 @@ func request_navigate(
 	var local_meta: Dictionary = nav_meta.duplicate(true)
 	if not local_meta.has("kind"):
 		local_meta["kind"] = "navigate_to"
+	local_meta["owner"] = route_owner
 	local_meta["nav_epoch"] = epoch
 	_active_nav_epochs[cid] = epoch
 	actor.follow_nav_waypoints(wps, speed_m_s, instant, local_meta)
@@ -216,12 +226,18 @@ func on_actor_navigation_completed(
 	nav_meta: Dictionary,
 	loader: ValleySceneLoader,
 	main_ctrl: Node,
-	current_epoch: int = -1
+	current_epoch: int = -1,
+	expected_owner: String = ""
 ) -> Dictionary:
 	if actor == null or not is_instance_valid(actor):
 		return {"ok": false, "reason": "actor_missing"}
+	if not expected_owner.is_empty():
+		var meta_owner: String = String(nav_meta.get("owner", "")).strip_edges().to_lower()
+		if meta_owner != expected_owner.strip_edges().to_lower():
+			return {"ok": false, "ignored": true, "reason": "owner_mismatch"}
 	var cid: String = actor.char_id.strip_edges().to_lower()
-	if current_epoch >= 0 and nav_meta.has("nav_epoch") and int(nav_meta["nav_epoch"]) != current_epoch:
+	var check_epoch: int = current_epoch if current_epoch >= 0 else _scene_epoch
+	if nav_meta.has("nav_epoch") and int(nav_meta["nav_epoch"]) != check_epoch:
 		return {"ok": false, "stale": true, "reason": "stale_epoch"}
 	if _active_nav_epochs.has(cid) and nav_meta.has("nav_epoch") and int(_active_nav_epochs[cid]) != int(nav_meta["nav_epoch"]):
 		return {"ok": false, "stale": true, "reason": "stale_epoch"}
@@ -229,10 +245,14 @@ func on_actor_navigation_completed(
 	_active_nav_epochs.erase(cid)
 	emit_signal("navigation_arrived", actor.char_id, final_pos, arrived, nav_meta.duplicate(true))
 
+	var kind_s: String = String(nav_meta.get("kind", ""))
 	if not arrived:
-		return {"ok": false, "arrived": false, "reason": String(nav_meta.get("reason", "cancelled"))}
+		var fail_reason: String = String(nav_meta.get("reason", "cancelled"))
+		if kind_s in ["cross_portal", "scheduler_cross_portal"] and fail_reason != "replaced":
+			emit_signal("portal_failed", actor.char_id, fail_reason)
+		return {"ok": false, "arrived": false, "reason": fail_reason}
 
-	if String(nav_meta.get("kind", "")) == "cross_portal":
+	if kind_s in ["cross_portal", "scheduler_cross_portal"]:
 		var from_sc: String = String(nav_meta.get("from_scene", loader.current_scene_path if loader != null else ""))
 		var to_sc: String = String(nav_meta.get("portal_to", ""))
 		var portal_uid: String = String(nav_meta.get("portal_uid", ""))
@@ -246,18 +266,21 @@ func on_actor_navigation_completed(
 			emit_signal("portal_failed", actor.char_id, "portal_unavailable")
 			return {"ok": false, "reason": "portal_unavailable"}
 
-		var use_epoch: int = int(nav_meta.get("nav_epoch", _scene_epoch))
+		var use_epoch: int = _scene_epoch
 		var cont: Dictionary = nav_meta.get("continuation", {}) as Dictionary if nav_meta.get("continuation", null) is Dictionary else {}
 		queue_portal_transition(actor.char_id, from_sc, to_sc, portal_uid, carried_prop, cont, use_epoch, int(nav_meta.get("wait_frames", 2)))
 
 		if bool(nav_meta.get("auto_switch_scene", true)) and main_ctrl != null and loader != null and loader.current_scene_path != to_sc:
 			if main_ctrl.has_method("load_scene_by_path"):
+				var epoch_before_load: int = _scene_epoch
 				var loaded_ok: bool = bool(main_ctrl.call("load_scene_by_path", to_sc, false, portal_uid))
 				if not loaded_ok:
 					_pending_portals.erase(cid)
 					emit_signal("portal_failed", actor.char_id, "scene_load_failed")
 					return {"ok": false, "reason": "scene_load_failed"}
-				on_scene_switched(to_sc, loader, main_ctrl)
+				# Only advance scene epoch here if load_scene_by_path did not already invoke on_scene_switched synchronously.
+				if _scene_epoch == epoch_before_load:
+					on_scene_switched(to_sc, loader, main_ctrl)
 		return {"ok": true, "portal_queued": true, "char_id": actor.char_id, "to_scene": to_sc}
 
 	return {"ok": true, "arrived": true, "char_id": actor.char_id}

@@ -14,9 +14,14 @@ const DEFAULT_STATE: Dictionary = {
 	"wetness": 0.0,
 	"comfort": 0.85,
 	"outdoor_rain_sec": 0.0,
+	"shelter_cooldown_sec": 0.0,
+	"nap_cooldown_sec": 0.0,
 	"recent_meal": false,
 	"recent_tea": false,
 }
+
+const SELF_CARE_SHELTER_COOLDOWN_SEC: float = 45.0
+const SELF_CARE_NAP_COOLDOWN_SEC: float = 60.0
 
 # Thresholds for mild (1) and strong (2) comfort icons
 const SLEEPY_MILD: float = 0.65
@@ -65,10 +70,71 @@ func get_state(cid: String) -> Dictionary:
 
 func set_need(cid: String, field: String, value: float) -> void:
 	var st: Dictionary = ensure_resident(cid)
-	if field == "outdoor_rain_sec":
+	if field in ["outdoor_rain_sec", "shelter_cooldown_sec", "nap_cooldown_sec"]:
 		st[field] = maxf(0.0, value)
 	elif field in ["fullness", "energy", "sleepiness", "warmth", "wetness", "comfort"]:
 		st[field] = clampf(value, 0.0, 1.0)
+
+
+func mark_self_care_triggered(cid: String, kind: String, cooldown_sec: float = -1.0) -> void:
+	var st: Dictionary = ensure_resident(cid)
+	var clean_k: String = kind.strip_edges().to_lower()
+	if clean_k in ["self_care_shelter", "shelter"]:
+		st["shelter_cooldown_sec"] = cooldown_sec if cooldown_sec >= 0.0 else SELF_CARE_SHELTER_COOLDOWN_SEC
+		st["outdoor_rain_sec"] = 0.0
+	elif clean_k in ["self_care_nap", "nap"]:
+		st["nap_cooldown_sec"] = cooldown_sec if cooldown_sec >= 0.0 else SELF_CARE_NAP_COOLDOWN_SEC
+
+
+static func _infer_scene_indoor(scene_path: String) -> bool:
+	var low: String = scene_path.strip_edges().to_lower()
+	if low.begins_with("interior://"):
+		return true
+	if "indoor" in low or "cottage" in low or "room" in low or "house" in low or "cafe" in low or "shop" in low:
+		return not ("outdoor" in low)
+	return false
+
+
+func tick_offscene_residents(
+	residents_map: Dictionary,
+	active_scene_path: String,
+	dt_sec: float,
+	global_env: Dictionary = {},
+	active_activities: Dictionary = {}
+) -> Dictionary:
+	## 推进不在当前渲染场景的居民轻量需求与活动体感，保持离场生活连贯。
+	var results: Dictionary = {}
+	if dt_sec <= 0.0 or residents_map.is_empty():
+		return results
+	for raw_cid in residents_map.keys():
+		var info_v: Variant = residents_map[raw_cid]
+		if not (info_v is Dictionary):
+			continue
+		var info: Dictionary = info_v as Dictionary
+		var sc_path: String = String(info.get("scene_path", ""))
+		if sc_path.is_empty() or sc_path == active_scene_path or sc_path.begins_with("guest://"):
+			continue
+		var cid: String = String(raw_cid).strip_edges().to_lower()
+		if cid.is_empty():
+			continue
+		var is_ind: bool = bool(info.get("is_indoor", _infer_scene_indoor(sc_path)))
+		var env: Dictionary = {
+			"is_indoor": is_ind,
+			"is_raining": bool(global_env.get("is_raining", false)),
+			"is_sheltered": is_ind or bool(info.get("is_sheltered", false)),
+			"has_umbrella": bool(info.get("has_umbrella", false)),
+			"near_hearth": bool(info.get("near_hearth", false)),
+			"near_lamp": bool(info.get("near_lamp", false)),
+			"season": String(global_env.get("season", "spring")),
+			"solar_hour": float(global_env.get("solar_hour", 10.5)),
+			"crowded_nearby": 0,
+		}
+		var tick_r: Dictionary = tick_needs(cid, dt_sec, env)
+		if active_activities.has(cid) and active_activities[cid] is Dictionary:
+			var act_d: Dictionary = active_activities[cid] as Dictionary
+			apply_activity_effect(cid, String(act_d.get("kind", "")), dt_sec)
+		results[cid] = tick_r
+	return results
 
 
 func _ambient_warmth_target(env_info: Dictionary) -> float:
@@ -167,6 +233,8 @@ func tick_needs(cid: String, dt_sec: float, env_info: Dictionary = {}) -> Dictio
 	st["wetness"] = wetness
 	st["comfort"] = comfort
 	st["outdoor_rain_sec"] = rain_sec
+	st["shelter_cooldown_sec"] = maxf(0.0, float(st.get("shelter_cooldown_sec", 0.0)) - dt_sec)
+	st["nap_cooldown_sec"] = maxf(0.0, float(st.get("nap_cooldown_sec", 0.0)) - dt_sec)
 	if fullness < 0.72:
 		st["recent_meal"] = false
 	if fullness < 0.76 and warmth < 0.58:
@@ -219,7 +287,7 @@ func evaluate_self_care(cid: String, env_info: Dictionary = {}) -> Dictionary:
 	var is_sheltered: bool = bool(env_info.get("is_sheltered", false))
 	var has_umbrella: bool = bool(env_info.get("has_umbrella", false))
 
-	if float(st["sleepiness"]) >= SLEEPY_SELF_CARE or float(st["energy"]) <= ENERGY_SELF_CARE:
+	if float(st.get("nap_cooldown_sec", 0.0)) <= 0.0 and (float(st["sleepiness"]) >= SLEEPY_SELF_CARE or float(st["energy"]) <= ENERGY_SELF_CARE):
 		return {
 			"kind": "self_care_nap",
 			"verb": "nap",
@@ -228,7 +296,7 @@ func evaluate_self_care(cid: String, env_info: Dictionary = {}) -> Dictionary:
 		}
 
 	var exposed_rain: bool = (not is_indoor) and is_raining and (not is_sheltered) and (not has_umbrella)
-	if exposed_rain and (float(st["wetness"]) >= WET_SELF_CARE or float(st.get("outdoor_rain_sec", 0.0)) >= RAIN_SELF_CARE_SEC):
+	if float(st.get("shelter_cooldown_sec", 0.0)) <= 0.0 and exposed_rain and (float(st["wetness"]) >= WET_SELF_CARE or float(st.get("outdoor_rain_sec", 0.0)) >= RAIN_SELF_CARE_SEC):
 		return {
 			"kind": "self_care_shelter",
 			"verb": "shelter",
@@ -412,6 +480,10 @@ func import_state(raw: Dictionary) -> void:
 				merged[f] = clampf(float(src[f]), 0.0, 1.0)
 		if src.has("outdoor_rain_sec"):
 			merged["outdoor_rain_sec"] = maxf(0.0, float(src["outdoor_rain_sec"]))
+		if src.has("shelter_cooldown_sec"):
+			merged["shelter_cooldown_sec"] = maxf(0.0, float(src["shelter_cooldown_sec"]))
+		if src.has("nap_cooldown_sec"):
+			merged["nap_cooldown_sec"] = maxf(0.0, float(src["nap_cooldown_sec"]))
 		if src.has("recent_meal"):
 			merged["recent_meal"] = bool(src["recent_meal"])
 		if src.has("recent_tea"):

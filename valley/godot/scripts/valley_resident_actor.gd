@@ -994,6 +994,14 @@ func follow_nav_waypoints(
 	instant: bool = false,
 	nav_meta: Dictionary = {}
 ) -> void:
+	if state == State.WALKING and not active_nav_waypoints.is_empty():
+		var replaced_meta: Dictionary = active_nav_meta.duplicate(true)
+		replaced_meta["reason"] = "replaced"
+		active_nav_waypoints.clear()
+		active_nav_meta.clear()
+		_nav_wp_idx = 0
+		emit_signal("navigation_completed", char_id, current_anchor_pos, false, replaced_meta)
+
 	if waypoints.is_empty():
 		emit_signal("move_finished", char_id, current_anchor_pos, true)
 		emit_signal("navigation_completed", char_id, current_anchor_pos, true, nav_meta)

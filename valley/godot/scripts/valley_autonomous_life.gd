@@ -69,14 +69,17 @@ var _pair_cooldown_until: Dictionary = {}
 var _recent_events: Array[Dictionary] = []
 var _affordance_cache_key: String = ""
 var _affordance_static_cache: Array[Dictionary] = []
-var _scene_epoch: int = 0
+var _affordance_epoch: int = 0
 var _tracked_scene_path: String = ""
 var _activity_seq: int = 0
 var _hud_refresh_accum: float = 0.0
 var _read_flush_accum: Dictionary = {} # char_id_lower -> float seconds buffered before next page tick
 var _needs_accum: float = 0.0
+var _watchdog_accum: float = 0.0
+var _stale_slot_age: Dictionary = {} # char_id_lower -> float seconds without live worker
 var _timed_commands: Dictionary = {} # char_id_lower -> { cmd_id, verb, remaining_s, actor_id, target_uid }
 var _dispatch_guard: Dictionary = {} # char_id_lower -> int recursion depth
+var _aborting_cids: Dictionary = {} # char_id_lower -> bool re-entrancy guard
 
 var action_scheduler = ActionSchedulerScript.new()
 var navigation_service = NavigationServiceScript.new()
@@ -138,42 +141,121 @@ func setup(
 			scene_loader.nav_region_dirty.connect(_on_scene_nav_region_dirty)
 	if not action_scheduler.command_failed.is_connected(_on_scheduler_command_failed):
 		action_scheduler.command_failed.connect(_on_scheduler_command_failed)
+	if not action_scheduler.command_cancelled.is_connected(_on_scheduler_command_cancelled):
+		action_scheduler.command_cancelled.connect(_on_scheduler_command_cancelled)
 	if not action_scheduler.autonomy_resumed.is_connected(_on_scheduler_autonomy_resumed):
 		action_scheduler.autonomy_resumed.connect(_on_scheduler_autonomy_resumed)
 	if not navigation_service.continuation_ready.is_connected(_on_nav_continuation_ready):
 		navigation_service.continuation_ready.connect(_on_nav_continuation_ready)
+	if not navigation_service.portal_failed.is_connected(_on_nav_portal_failed):
+		navigation_service.portal_failed.connect(_on_nav_portal_failed)
 	_rebind_actors()
 
 
 func _on_scheduler_command_failed(actor_id: String, cmd: Dictionary, reason_zh: String) -> void:
 	var cid: String = actor_id.strip_edges().to_lower()
 	_timed_commands.erase(cid)
+	_stale_slot_age.erase(cid)
+	var is_player_src: bool = String(cmd.get("source", "")) == "player"
 	var act: ValleyResidentActor = _find_actor(cid)
 	if act != null:
 		act.clear_activity_posture()
-		act.show_pixel_bubble("question", "", 2.4)
+		if is_player_src:
+			act.show_pixel_bubble("question", "", 2.4)
 	_record_event("command_failed", actor_id, String(cmd.get("verb", "")), reason_zh)
-	emit_signal("player_command_failed", actor_id, cmd.duplicate(true), reason_zh)
+	if is_player_src:
+		emit_signal("player_command_failed", actor_id, cmd.duplicate(true), reason_zh)
+
+
+func _on_scheduler_command_cancelled(actor_id: String, cmd: Dictionary, reason: String) -> void:
+	var cid: String = actor_id.strip_edges().to_lower()
+	_timed_commands.erase(cid)
+	_stale_slot_age.erase(cid)
+	if _actor_states.has(cid):
+		var st_c: Dictionary = _actor_states[cid] as Dictionary
+		st_c["active_job"] = {}
+		if reason in ["player_stop", "stop", "cancelled", "clear_all"]:
+			st_c["sit_hold_until_t"] = 0.0
+		_actor_states[cid] = st_c
+	navigation_service.cancel_for(cid)
+	if not (reason in ["scene_changed", "camera_left_scene", "autonomy_disabled"]):
+		_interrupt_reading_record_only(cid, reason)
+	var act: ValleyResidentActor = _find_actor(cid)
+	if act != null:
+		act.clear_activity_posture()
+		if act.state == ValleyResidentActor.State.WALKING and (act.active_nav_meta.has("autonomy_job_tag") or String(act.active_nav_meta.get("owner", "")) == "scheduler"):
+			var nav_cancel_reason: String = "replaced" if (reason.begins_with("preempted") or reason == "replaced") else reason
+			act.cancel_navigation(nav_cancel_reason)
+		var verb_c: String = String(cmd.get("verb", "")).strip_edges().to_lower()
+		if act.is_seated_or_seating() and (reason in ["player_stop", "stop"] or (verb_c in ["sit", "nap", "rest"] and reason == "cancelled")):
+			var prev_seat: Node3D = act.occupied_seat_node
+			var safe_p: Vector3 = scene_loader.resolve_safe_seat_stand_pos(prev_seat, act.current_anchor_pos, act.seat_facing_deg, act.last_stand_pos) if scene_loader != null else act.last_stand_pos
+			act.last_stand_pos = safe_p
+			act.stand_up_to(safe_p, true)
+			if capability_bus != null and prev_seat != null and scene_loader != null:
+				capability_bus.notify_seat_occupancy(scene_loader, prev_seat, false, act.char_id)
 
 
 func _on_scheduler_autonomy_resumed(actor_id: String) -> void:
 	var cid: String = actor_id.strip_edges().to_lower()
 	_timed_commands.erase(cid)
+	_stale_slot_age.erase(cid)
 	if _actor_states.has(cid):
 		var st: Dictionary = _actor_states[cid] as Dictionary
 		st["override_until_t"] = 0.0
-		st["next_eval_t"] = _sim_clock + 2.2
+		var act: ValleyResidentActor = _find_actor(cid)
+		var hold_t: float = float(st.get("sit_hold_until_t", 0.0)) if (act != null and act.is_seated_or_seating()) else 0.0
+		st["next_eval_t"] = maxf(_sim_clock + 2.2, hold_t)
 		_actor_states[cid] = st
 
 
 func _on_nav_continuation_ready(char_id: String, continuation: Dictionary, _actor: ValleyResidentActor) -> void:
 	if continuation.is_empty():
 		return
+	_rebind_actors()
 	var cmd_v: Variant = continuation.get("command", null)
 	if cmd_v is Dictionary and not (cmd_v as Dictionary).is_empty():
 		var cont_cmd: Dictionary = (cmd_v as Dictionary).duplicate(true)
 		cont_cmd["target_scene"] = ""
 		_dispatch_scheduled_command(char_id.strip_edges().to_lower(), cont_cmd)
+
+
+func _on_nav_portal_failed(char_id: String, reason: String) -> void:
+	var cid: String = char_id.strip_edges().to_lower()
+	if cid.is_empty():
+		return
+	var active_cmd: Dictionary = action_scheduler.get_active_command(cid)
+	if not active_cmd.is_empty() and not action_scheduler.get_queue(cid).is_empty():
+		_fail_and_advance(cid, "去不了那个房间")
+		return
+	_abort_scheduled(cid, "portal_failed_" + reason, false)
+
+
+func _abort_scheduled(cid: String, reason: String, clear_paused_agent: bool = false) -> void:
+	var clean_cid: String = cid.strip_edges().to_lower()
+	if clean_cid.is_empty() or bool(_aborting_cids.get(clean_cid, false)):
+		return
+	_aborting_cids[clean_cid] = true
+	_timed_commands.erase(clean_cid)
+	_stale_slot_age.erase(clean_cid)
+	navigation_service.cancel_for(clean_cid)
+	if _actor_states.has(clean_cid):
+		var st: Dictionary = _actor_states[clean_cid] as Dictionary
+		st["active_job"] = {}
+		if reason in ["player_stop", "stop", "scene_changed", "clear_all"]:
+			st["sit_hold_until_t"] = 0.0
+		_actor_states[clean_cid] = st
+	if not (reason in ["scene_changed", "camera_left_scene", "autonomy_disabled"]):
+		_interrupt_reading_record_only(clean_cid, reason)
+	# Release scheduler slot before cancelling actor navigation so priority 40/30 never deadlocks.
+	if not action_scheduler.get_active_command(clean_cid).is_empty() or not action_scheduler.get_queue(clean_cid).is_empty() or (clear_paused_agent and not action_scheduler.get_paused_agent_queue(clean_cid).is_empty()):
+		action_scheduler.cancel(clean_cid, reason, clear_paused_agent)
+	var act: ValleyResidentActor = _find_actor(clean_cid)
+	if act != null:
+		act.clear_activity_posture()
+		if act.state == ValleyResidentActor.State.WALKING and (act.active_nav_meta.has("autonomy_job_tag") or String(act.active_nav_meta.get("owner", "")) == "scheduler"):
+			act.cancel_navigation(reason)
+	_aborting_cids.erase(clean_cid)
 
 
 func _resolve_display_name(char_id: String) -> String:
@@ -202,25 +284,33 @@ static func _clean_consumer_label(raw_label: String, fallback: String = "家具"
 
 func notify_scene_changed() -> void:
 	## 跨场景切换或重新加载场景时清理旧实例绑定、外部礼让冷却与跨场脏 UID 缓存
-	_scene_epoch += 1
+	_affordance_epoch += 1
 	_affordance_cache_key = ""
 	_affordance_static_cache.clear()
 	_bound_actor_iids.clear()
 	_pair_cooldown_until.clear()
 	_read_flush_accum.clear()
 	_timed_commands.clear()
+	_stale_slot_age.clear()
+	if scene_loader != null:
+		_tracked_scene_path = scene_loader.current_scene_path
+		navigation_service.on_scene_switched(_tracked_scene_path, scene_loader, main_ctrl)
+	# Abort scheduled commands for residents NOT actively crossing into this new scene.
+	var sched_snap: Dictionary = action_scheduler.export_snapshot()
+	for sc_cid in sched_snap.keys():
+		var cid_s: String = String(sc_cid)
+		if not navigation_service.has_pending_portal(cid_s):
+			_abort_scheduled(cid_s, "scene_changed", false)
 	for cid in _actor_states.keys():
 		var st: Dictionary = _actor_states[cid]
 		st["active_job"] = {}
 		st["override_until_t"] = 0.0
+		st["sit_hold_until_t"] = 0.0
 		st["last_uid"] = ""
 		st["last_role"] = "idle"
 		st.erase("retry_after")
 		st.erase("day_extinguished_uids")
 		st["next_eval_t"] = _sim_clock + 1.8
-	if scene_loader != null:
-		_tracked_scene_path = scene_loader.current_scene_path
-		navigation_service.on_scene_switched(_tracked_scene_path, scene_loader, main_ctrl, _scene_epoch)
 	_rebind_actors()
 
 
@@ -247,14 +337,15 @@ func _on_scene_structure_changed() -> void:
 	if scene_loader != null and (scene_loader.current_scene_path != _tracked_scene_path or all_replaced):
 		notify_scene_changed()
 		return
-	_scene_epoch += 1
+	_affordance_epoch += 1
 	_affordance_cache_key = ""
 	_affordance_static_cache.clear()
 	_rebind_actors()
 
 
 func _on_scene_nav_region_dirty(_dirty_rect: Rect2, _affects_flora: bool) -> void:
-	_scene_epoch += 1
+	# Only invalidate affordance cache; never bump navigation_service's cross-portal epoch.
+	_affordance_epoch += 1
 	_affordance_cache_key = ""
 	_affordance_static_cache.clear()
 
@@ -312,11 +403,15 @@ func _rebind_actors() -> void:
 func set_enabled(flag: bool) -> Dictionary:
 	enabled = flag
 	if not enabled:
-		for cid in _actor_states.keys():
-			(_actor_states[cid] as Dictionary)["active_job"] = {}
+		for cid_k in _actor_states.keys():
+			var cid_s: String = String(cid_k)
+			if action_scheduler.get_active_priority(cid_s) <= ActionSchedulerScript.PRIO_AUTONOMY:
+				_abort_scheduled(cid_s, "autonomy_disabled", false)
+			else:
+				(_actor_states[cid_k] as Dictionary)["active_job"] = {}
 		if scene_loader != null:
 			for act in scene_loader.resident_actors:
-				if is_instance_valid(act) and act.active_nav_meta.has("autonomy_job_tag"):
+				if is_instance_valid(act) and act.active_nav_meta.has("autonomy_job_tag") and not act.active_nav_meta.has("scheduled_cmd_id"):
 					act.cancel_navigation("autonomy_disabled")
 	return get_status_snapshot()
 
@@ -327,9 +422,7 @@ func notify_external_override(char_id: String, hold_sec: float = DEFAULT_OVERRID
 	if cid.is_empty():
 		return
 	_rebind_actors()
-	interrupt_resident_activity(cid, "external_override")
-	if action_scheduler.get_active_priority(cid) <= ActionSchedulerScript.PRIO_AUTONOMY:
-		action_scheduler.cancel(cid, "external_override")
+	_abort_scheduled(cid, "external_override", false)
 	if not _actor_states.has(cid):
 		_actor_states[cid] = {
 			"next_eval_t": _sim_clock + hold_sec,
@@ -344,23 +437,13 @@ func notify_external_override(char_id: String, hold_sec: float = DEFAULT_OVERRID
 	else:
 		var st: Dictionary = _actor_states[cid]
 		st["active_job"] = {}
+		st["sit_hold_until_t"] = 0.0
 		st["override_until_t"] = maxf(float(st.get("override_until_t", 0.0)), _sim_clock + maxf(hold_sec, 1.0))
 		st["next_eval_t"] = maxf(float(st.get("next_eval_t", 0.0)), float(st["override_until_t"]) + 1.2)
 		st["last_role"] = "external_override"
-		var act := _find_actor(cid)
-		if act != null and act.active_nav_meta.has("autonomy_job_tag"):
-			act.cancel_navigation("interrupted")
 
 
-func interrupt_resident_activity(char_id: String, reason: String = "interrupted") -> bool:
-	var cid := char_id.strip_edges().to_lower()
-	if cid.is_empty():
-		return false
-	if _actor_states.has(cid):
-		(_actor_states[cid] as Dictionary)["active_job"] = {}
-	var act := _find_actor(cid)
-	if act != null and act.active_nav_meta.has("autonomy_job_tag"):
-		act.cancel_navigation("interrupted")
+func _interrupt_reading_record_only(cid: String, reason: String) -> bool:
 	var ws = _get_world_session()
 	if ws == null or not ws.activities.has(cid):
 		return false
@@ -390,17 +473,30 @@ func interrupt_resident_activity(char_id: String, reason: String = "interrupted"
 		"timestamp_unix": int(Time.get_unix_time_from_system()),
 	}
 	emit_signal("activity_lifecycle_event", ev)
-	var active_sched_cmd: Dictionary = action_scheduler.get_active_command(cid)
-	if not active_sched_cmd.is_empty() and String(active_sched_cmd.get("verb", "")) == "read":
-		if reason in ["item_unavailable", "pickup_failed", "item_moved", "actor_missing", "fetch_cancelled"]:
-			var fail_res: Dictionary = action_scheduler.fail_active(cid, "找不到那本书")
-			_dispatch_next_from_scheduler(cid, fail_res)
-		elif reason != "replaced":
-			action_scheduler.cancel(cid, reason)
 	if bool(act_rec.get("book_opened", false)) and ws.store != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
 		ws.capture(scene_loader, _get_solar_hour())
 		ws.checkpoint()
 	return true
+
+
+func interrupt_resident_activity(char_id: String, reason: String = "interrupted") -> bool:
+	var cid := char_id.strip_edges().to_lower()
+	if cid.is_empty():
+		return false
+	if _actor_states.has(cid):
+		(_actor_states[cid] as Dictionary)["active_job"] = {}
+	var had_rec: bool = _interrupt_reading_record_only(cid, reason)
+	var active_sched_cmd: Dictionary = action_scheduler.get_active_command(cid)
+	if not active_sched_cmd.is_empty():
+		if String(active_sched_cmd.get("verb", "")) == "read" and reason in ["item_unavailable", "pickup_failed", "item_moved", "actor_missing", "fetch_cancelled"]:
+			var fail_res: Dictionary = action_scheduler.fail_active(cid, "找不到那本书")
+			_dispatch_next_from_scheduler(cid, fail_res)
+		elif reason != "replaced":
+			action_scheduler.cancel(cid, reason)
+	var act := _find_actor(cid)
+	if act != null and act.state == ValleyResidentActor.State.WALKING and act.active_nav_meta.has("autonomy_job_tag"):
+		act.cancel_navigation("interrupted")
+	return had_rec
 
 
 func notify_item_state_changed(item_id: String = "") -> void:
@@ -1134,8 +1230,9 @@ func _on_reading_seat_arrived(act: ValleyResidentActor, cid: String, arrived: bo
 	var s_info: Dictionary = aff.get("seat_info", {})
 	var sock_uid: String = String(s_info.get("socket_uid", act_rec.get("seat_uid", "")))
 	var reason_s: String = String(nav_meta.get("reason", ""))
-	if not arrived and reason_s == "interrupted":
-		interrupt_resident_activity(cid, "interrupted")
+	if not arrived and reason_s in ["interrupted", "replaced"]:
+		if reason_s != "replaced":
+			interrupt_resident_activity(cid, "interrupted")
 		return
 
 	var seat_ok: bool = arrived and not s_info.is_empty()
@@ -1186,8 +1283,10 @@ func _on_reading_put_away_arrived(act: ValleyResidentActor, cid: String, arrived
 	if held.is_empty() or String(held.get("item_id", "")) != item_id:
 		interrupt_resident_activity(cid, "item_moved")
 		return
-	if not arrived and String(nav_meta.get("reason", "")) == "interrupted":
-		interrupt_resident_activity(cid, "interrupted")
+	var put_reason: String = String(nav_meta.get("reason", ""))
+	if not arrived and put_reason in ["interrupted", "replaced"]:
+		if put_reason != "replaced":
+			interrupt_resident_activity(cid, "interrupted")
 		return
 
 	var target: Dictionary = act_rec.get("put_away_target", {}) if act_rec.get("put_away_target", null) is Dictionary else {}
@@ -1372,6 +1471,7 @@ func reconcile_activities_for_current_scene() -> void:
 							capability_bus.notify_seat_occupancy(scene_loader, act.occupied_seat_node, true, act.char_id)
 			if act.held_item_id != item_id or act.equipped_prop_id != "book":
 				ledger.reconcile_live_actors(scene_loader)
+			_sync_reading_scheduler_phase(cid, item_id, String(act_rec.get("source", "autonomous")), "reading")
 			if _actor_states.has(cid):
 				var st_r: Dictionary = _actor_states[cid]
 				st_r["last_role"] = "reading"
@@ -1423,10 +1523,15 @@ func _process(delta: float) -> void:
 	if scene_loader == null:
 		return
 	if navigation_service.get_pending_portal_count() > 0:
-		navigation_service.tick_pending_portals(scene_loader, main_ctrl, _scene_epoch)
+		navigation_service.tick_pending_portals(scene_loader, main_ctrl)
 	if workbench != null and workbench.is_open and (workbench.is_topology_mode or workbench.is_terra_mode or workbench.grabbed_node != null):
 		return
 	_tick_timed_commands(delta)
+	_watchdog_accum += delta
+	if _watchdog_accum >= 0.5:
+		var dt_wd: float = _watchdog_accum
+		_watchdog_accum = 0.0
+		_tick_scheduler_watchdog(dt_wd)
 	_needs_accum += delta
 	if _needs_accum >= 0.5:
 		var dt_needs: float = _needs_accum
@@ -1631,7 +1736,7 @@ func _compute_affordance_cache_key() -> String:
 	var nav_sig: String = "0"
 	if nav_graph != null and nav_graph.is_baked:
 		nav_sig = "1_%d_%d_%d_%d" % [nav_graph.cols, nav_graph.rows, nav_graph.walkable_count, nav_graph.climb_edge_count]
-	return "%s|%d|%d|%s" % [scene_loader.current_scene_path, _scene_epoch, scene_loader.spawned_records.size(), nav_sig]
+	return "%s|%d|%d|%s" % [scene_loader.current_scene_path, _affordance_epoch, scene_loader.spawned_records.size(), nav_sig]
 
 
 func _rebuild_static_affordance_cache() -> void:
@@ -2304,13 +2409,19 @@ func trigger_autonomous_step_for(
 
 func _on_actor_navigation_completed(char_id: String, final_pos: Vector3, arrived: bool, nav_meta: Dictionary) -> void:
 	var cid: String = char_id.to_lower()
-	if String(nav_meta.get("kind", "")) == "cross_portal":
+	var route_owner: String = String(nav_meta.get("owner", "")).strip_edges().to_lower()
+	if route_owner == "daemon":
+		return
+	var kind_s: String = String(nav_meta.get("kind", ""))
+	if kind_s == "scheduler_cross_portal" or (kind_s == "cross_portal" and route_owner == "scheduler"):
 		var act_p: ValleyResidentActor = _find_actor(cid)
 		if act_p != null:
-			navigation_service.on_actor_navigation_completed(act_p, final_pos, arrived, nav_meta, scene_loader, main_ctrl, _scene_epoch)
+			navigation_service.on_actor_navigation_completed(act_p, final_pos, arrived, nav_meta, scene_loader, main_ctrl, -1, "scheduler")
 		return
 	var job_tag: String = String(nav_meta.get("autonomy_job_tag", ""))
 	if job_tag.is_empty():
+		return
+	if not arrived and String(nav_meta.get("reason", "")) == "replaced":
 		return
 	if not _actor_states.has(cid):
 		return
@@ -2645,14 +2756,9 @@ func get_active_command(actor_id: String) -> Dictionary:
 
 func cancel_resident_commands(actor_id: String, reason: String = "cancelled") -> Dictionary:
 	var cid: String = actor_id.strip_edges().to_lower()
-	_timed_commands.erase(cid)
-	navigation_service.cancel_for(cid)
-	interrupt_resident_activity(cid, reason)
-	var act: ValleyResidentActor = _find_actor(cid)
-	if act != null:
-		act.cancel_navigation(reason)
-		act.clear_activity_posture()
-	return action_scheduler.cancel(cid, reason)
+	var drop_paused: bool = reason in ["player_stop", "stop", "clear_all"]
+	_abort_scheduled(cid, reason, drop_paused)
+	return {"ok": true, "char_id": cid, "reason": reason}
 
 
 func get_resident_comfort_icons(char_id: String) -> Array[Dictionary]:
@@ -2729,12 +2835,63 @@ func _tick_resident_needs(dt_sec: float) -> void:
 		if enabled and not is_guest_sc:
 			var proposal: Dictionary = tick_res.get("self_care_proposal", {}) as Dictionary
 			if not proposal.is_empty() and action_scheduler.get_active_priority(cid) < ActionSchedulerScript.PRIO_SELF_CARE:
+				var sc_kind: String = String(proposal.get("kind", ""))
+				resident_needs.mark_self_care_triggered(cid, sc_kind)
 				execute_player_command(act.char_id, {
 					"verb": String(proposal.get("verb", "nap")),
 					"duration_s": 8.0,
 					"label_zh": String(proposal.get("reason_zh", "")),
-					"meta": {"self_care_kind": String(proposal.get("kind", ""))},
+					"meta": {"self_care_kind": sc_kind},
 				}, "replace", "self_care")
+
+	# Also advance lightweight needs for off-scene residents tracked by world_session.
+	if ws != null and not is_guest_sc and ws.residents is Dictionary and not (ws.residents as Dictionary).is_empty():
+		resident_needs.tick_offscene_residents(
+			ws.residents,
+			scene_loader.current_scene_path,
+			dt_sec,
+			{
+				"solar_hour": _get_solar_hour(),
+				"is_raining": scene_loader.scene_weather == "summer_rain",
+				"season": "spring",
+			},
+			ws.activities
+		)
+
+
+func _tick_scheduler_watchdog(dt_sec: float, stale_threshold_s: float = 1.0) -> Array[String]:
+	var cleaned: Array[String] = []
+	var snap: Dictionary = action_scheduler.export_snapshot()
+	var ws = _get_world_session()
+	for raw_cid in snap.keys():
+		var cid: String = String(raw_cid)
+		var slot: Dictionary = snap[cid] as Dictionary
+		var active_cmd: Dictionary = slot.get("active_cmd", {}) as Dictionary
+		if active_cmd.is_empty():
+			_stale_slot_age.erase(cid)
+			continue
+		var act: ValleyResidentActor = _find_actor(cid)
+		var is_alive: bool = (
+			navigation_service.has_pending_portal(cid)
+			or _timed_commands.has(cid)
+			or (ws != null and ws.activities.has(cid))
+			or (act != null and act.state in [
+				ValleyResidentActor.State.WALKING,
+				ValleyResidentActor.State.HOPPING_TO_SEAT,
+				ValleyResidentActor.State.HOPPING_TO_STAND,
+			])
+		)
+		if is_alive:
+			_stale_slot_age.erase(cid)
+			continue
+		var age: float = float(_stale_slot_age.get(cid, 0.0)) + dt_sec
+		if age >= stale_threshold_s:
+			_stale_slot_age.erase(cid)
+			_abort_scheduled(cid, "watchdog_stale_slot", false)
+			cleaned.append(cid)
+		else:
+			_stale_slot_age[cid] = age
+	return cleaned
 
 
 func _tick_timed_commands(delta: float) -> void:
@@ -2821,6 +2978,7 @@ func _dispatch_next_from_scheduler(cid: String, adv_res: Dictionary) -> void:
 		return
 	var depth: int = int(_dispatch_guard.get(cid, 0))
 	if depth >= 16:
+		_abort_scheduled(cid, "dispatch_depth_limit", true)
 		return
 	_dispatch_guard[cid] = depth + 1
 	_dispatch_scheduled_command(cid, next_cmd)
@@ -2855,6 +3013,8 @@ func _dispatch_scheduled_command(cid: String, cmd: Dictionary) -> Dictionary:
 		var st_c: Dictionary = _actor_states[cid] as Dictionary
 		st_c["active_job"] = {}
 		st_c["override_until_t"] = 0.0
+		if verb != "sit":
+			st_c["sit_hold_until_t"] = 0.0
 		_actor_states[cid] = st_c
 
 	# Cross-scene navigation first when command targets another scene.
@@ -2865,13 +3025,14 @@ func _dispatch_scheduled_command(cid: String, cmd: Dictionary) -> Dictionary:
 			_parse_target_pos(cmd.get("target_pos", null), act.current_anchor_pos),
 			target_scene,
 			{
+				"owner": "scheduler",
 				"instant": instant_flag,
 				"target_uid": target_uid,
 				"continuation": {"command": cmd.duplicate(true)},
 			},
 			nav_graph,
 			scene_loader,
-			_scene_epoch
+			navigation_service.get_scene_epoch()
 		)
 		if not bool(nav_cross.get("ok", false)):
 			return _fail_and_advance(cid, "去不了那个房间")
@@ -2988,7 +3149,14 @@ func _dispatch_scheduled_command(cid: String, cmd: Dictionary) -> Dictionary:
 			var seat_nap: Dictionary = _resolve_seat_affordance_for_cmd(act, target_uid, null)
 			if not act.is_seated_or_seating() and not seat_nap.is_empty():
 				var s_inf_n: Dictionary = seat_nap.get("seat_info", {}) as Dictionary
-				return _start_scheduled_walk(act, cid, cmd, seat_nap["approach_pos"], {"seat_info": s_inf_n, "affordance": seat_nap}, instant_flag)
+				var extra_n: Dictionary = {"seat_info": s_inf_n, "affordance": seat_nap}
+				var rec_n: Dictionary = scene_loader.find_record_by_uid(String(seat_nap.get("inst_uid", "")))
+				if not rec_n.is_empty() and is_instance_valid(rec_n.get("node", null)):
+					var n_node: Node3D = rec_n["node"]
+					extra_n["reserved_socket"] = String(s_inf_n.get("socket_uid", ""))
+					extra_n["target_iid"] = n_node.get_instance_id()
+					extra_n["target_transform"] = n_node.global_transform
+				return _start_scheduled_walk(act, cid, cmd, seat_nap["approach_pos"], extra_n, instant_flag)
 			_complete_or_hold_scheduled_verb(act, cid, cmd, Vector3.ZERO)
 			return {"ok": true, "verb": verb, "cmd_id": cmd_id}
 
@@ -3084,6 +3252,7 @@ func _start_scheduled_walk(
 	_actor_states[cid] = st
 
 	var nav_meta: Dictionary = {
+		"owner": "scheduler",
 		"autonomy_job_tag": job_tag,
 		"scheduled_cmd_id": String(cmd.get("id", "")),
 		"scheduled_verb": String(cmd.get("verb", "")),
@@ -3204,6 +3373,13 @@ func _complete_or_hold_scheduled_verb(
 		"shelter":
 			resident_needs.apply_activity_effect(cid, "shelter", 4.0)
 			act.show_pixel_bubble("sparkle", "", 3.2)
+		"sit":
+			if String(cmd.get("source", "")) == "player" and _actor_states.has(cid):
+				var hold_dur: float = maxf(120.0, dur_s)
+				var st_sit: Dictionary = _actor_states[cid] as Dictionary
+				st_sit["sit_hold_until_t"] = _sim_clock + hold_dur
+				st_sit["next_eval_t"] = maxf(float(st_sit.get("next_eval_t", 0.0)), _sim_clock + hold_dur)
+				_actor_states[cid] = st_sit
 
 	if dur_s > 0.0:
 		_timed_commands[cid] = {

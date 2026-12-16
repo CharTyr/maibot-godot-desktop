@@ -115,6 +115,47 @@ func _test_scheduler_unit() -> void:
 	sched.cancel("clover", "done_test")
 	_check(sched.get_active_command("clover").is_empty() and sched.get_queue("clover").is_empty(), "cancel clears active and queue")
 
+	# G3-5: Shift-append high-priority ordering ahead of lower-priority queued items + request_id dedupe + world_epoch
+	sched.set_world_epoch(3)
+	_check(not bool(sched.submit("clover", {"id": "stale_e", "verb": "walk", "world_epoch": 2}, "replace", "player").get("ok", true)), "scheduler rejects command with stale world_epoch")
+	var r_base_auto: Dictionary = sched.submit("clover", {"id": "au1", "verb": "walk"}, "replace", "autonomy")
+	_check(bool(r_base_auto.get("started", false)), "autonomy baseline started for priority append test")
+	sched.submit("clover", {"id": "au2", "verb": "sit"}, "append", "autonomy")
+	sched.submit("clover", {"id": "ag_q1", "verb": "tea"}, "append", "agent")
+	var r_p_app1: Dictionary = sched.submit("clover", {"id": "pl_q1", "verb": "fish", "request_id": "req_001", "world_epoch": 3}, "append", "player")
+	var r_p_app2: Dictionary = sched.submit("clover", {"id": "pl_q2", "verb": "cook", "request_id": "req_002", "world_epoch": 3}, "append", "player")
+	var q_ordered: Array[Dictionary] = sched.get_queue("clover")
+	_check(
+		q_ordered.size() == 4
+		and String(q_ordered[0].get("id", "")) == "pl_q1"
+		and String(q_ordered[1].get("id", "")) == "pl_q2"
+		and String(q_ordered[2].get("id", "")) == "ag_q1"
+		and String(q_ordered[3].get("id", "")) == "au2",
+		"shift-append places higher-priority player commands ahead of agent/autonomy in FIFO order"
+	)
+	_check(bool(r_p_app1.get("queued", false)) and bool(r_p_app2.get("queued", false)), "high-priority shift-append results report queued")
+
+	# request_id idempotent replay vs conflict
+	var r_replay: Dictionary = sched.submit("clover", {"id": "pl_q1", "verb": "fish", "request_id": "req_001", "world_epoch": 3}, "append", "player")
+	_check(bool(r_replay.get("ok", false)) and bool(r_replay.get("replayed", false)) and sched.get_queue("clover").size() == 4, "identical request_id replays result without duplicating queue entry")
+	var r_conflict: Dictionary = sched.submit("clover", {"id": "pl_q1_diff", "verb": "water", "request_id": "req_001", "world_epoch": 3}, "append", "player")
+	_check(not bool(r_conflict.get("ok", true)) and String(r_conflict.get("reason", "")) == "request_id_conflict", "conflicting payload with same request_id rejected")
+
+	# Agent command cancel cascades dependents & stop clears paused_agent_queue
+	sched.cancel("clover", "clear_all", true)
+	sched.submit("clover", {"id": "ag_root", "verb": "fish"}, "replace", "agent")
+	sched.submit("clover", {"id": "ag_dep1", "verb": "cook", "depends_on": "ag_root"}, "append", "agent")
+	sched.submit("clover", {"id": "ag_dep2", "verb": "tea", "depends_on": "ag_dep1"}, "append", "agent")
+	sched.submit("clover", {"id": "ag_indep", "verb": "walk"}, "append", "agent")
+	var c_ag_root: Dictionary = sched.cancel_command("clover", "ag_root", "agent_cancelled")
+	var sk_ag: Array = c_ag_root.get("skipped_ids", [])
+	_check(sk_ag.has("ag_dep1") and sk_ag.has("ag_dep2") and String(sched.get_active_command("clover").get("id", "")) == "ag_indep", "cancelling agent command cascades its dependents and advances to independent step")
+	sched.submit("clover", {"id": "ag_next", "verb": "sit"}, "append", "agent")
+	sched.submit("clover", {"id": "pl_pre", "verb": "water"}, "replace", "player")
+	_check(sched.get_paused_agent_queue("clover").size() == 1, "player preemption pauses remaining agent queue")
+	sched.cancel("clover", "player_stop")
+	_check(sched.get_paused_agent_queue("clover").is_empty(), "player_stop cancel clears paused_agent_queue")
+
 	# Guest-owned rejection
 	sched.set_guest_owned("visitor_oc", true)
 	var r_guest: Dictionary = sched.submit("visitor_oc", {"id": "g1", "verb": "walk"}, "replace", "player")
@@ -214,11 +255,30 @@ func _test_needs_unit() -> void:
 				feelings_all_clean = false
 	_check(feelings_all_clean, "get_feelings_for_agent returns pure natural language with zero numbers or recommendations")
 
-	# 6. Export / import round-trip
+	# 6. Export / import round-trip + off-scene needs progression + rainy shelter cooldown
 	var snap: Dictionary = needs.export_state()
 	var needs2 = ResidentNeedsScript.new()
 	needs2.import_state(snap)
 	_check(absf(float(needs2.get_state("marina")["wetness"]) - float(needs.get_state("marina")["wetness"])) < 0.0001, "needs export_state/import_state round-trips cleanly")
+
+	# Off-scene residents advance needs cleanly
+	var off_before: float = float(needs2.get_state("whale")["sleepiness"])
+	needs2.tick_offscene_residents(
+		{"whale": {"scene_path": STARTER_COTTAGE}, "clover": {"scene_path": STARTER_ISLAND}},
+		STARTER_ISLAND,
+		60.0,
+		{"solar_hour": 23.0, "is_raining": true, "season": "winter"}
+	)
+	_check(float(needs2.get_state("whale")["sleepiness"]) > off_before, "off-scene resident advances needs cleanly while rendered elsewhere")
+
+	# Rain shelter cooldown prevents infinite re-trigger loop
+	needs2.clear_all()
+	var rain_loop_env := {"is_indoor": false, "is_raining": true, "is_sheltered": false, "has_umbrella": false, "season": "autumn", "solar_hour": 14.0}
+	var first_rain: Dictionary = needs2.tick_needs("clover", 42.0, rain_loop_env)
+	_check(String((first_rain["self_care_proposal"] as Dictionary).get("kind", "")) == "self_care_shelter", "initial prolonged rain proposes self_care_shelter")
+	needs2.mark_self_care_triggered("clover", "self_care_shelter", 45.0)
+	var second_rain: Dictionary = needs2.tick_needs("clover", 5.0, rain_loop_env)
+	_check((second_rain["self_care_proposal"] as Dictionary).is_empty(), "rain shelter cooldown prevents immediate re-trigger lockout loop")
 
 
 func _run() -> void:
@@ -323,11 +383,84 @@ func _run() -> void:
 	var stop_r: Dictionary = life.execute_player_command("clover", {"verb": "stop"}, "replace")
 	_check(bool(stop_r.get("ok", false)) and life.get_active_command("clover").is_empty() and life.get_action_queue("clover").is_empty(), "stop command cancels active activity and queue")
 
-	# Verify sit, stand, forage, water, cook, tea, light verbs cleanly
+	# G3-2: command_cancelled immediately aborts active reading, clears world_session activity & releases slot
+	var read_cancel_cmd: Dictionary = life.execute_player_command("clover", {
+		"id": "cancel_read_test",
+		"verb": "read",
+		"item_id": STARTER_BOOK_ID,
+		"meta": {"instant": false},
+	}, "replace")
+	_check(bool(read_cancel_cmd.get("ok", false)) and g.world_session.activities.has("clover"), "reading started before command_cancelled test")
+	await _frames(2)
+	life.action_scheduler.cancel("clover", "cancelled")
+	await _frames(2)
+	_check(not g.world_session.activities.has("clover") and life.get_active_command("clover").is_empty(), "command_cancelled immediately aborts reading and releases slot")
+	_check(clover.state != ValleyResidentActor.State.WALKING, "command_cancelled stops active reading navigation route")
+
+	# G3-2: follow_nav_waypoints overwriting an active walk emits navigation_completed(false, replaced)
+	var replaced_events: Array[Dictionary] = []
+	var rep_cb := func(cid: String, _pos: Vector3, arrived: bool, meta: Dictionary) -> void:
+		if cid.to_lower() == "clover" and not arrived and String(meta.get("reason", "")) == "replaced":
+			replaced_events.append(meta.duplicate(true))
+	clover.navigation_completed.connect(rep_cb)
+	clover.follow_nav_waypoints([Vector3(-2.5, 0.0, 2.2)], 2.0, false, {"tag": "first_walk"})
+	await _frames(2)
+	clover.follow_nav_waypoints([Vector3(0.4, 0.0, 2.2)], 4.0, true, {"tag": "second_walk"})
+	clover.navigation_completed.disconnect(rep_cb)
+	_check(replaced_events.size() == 1 and String(replaced_events[0].get("tag", "")) == "first_walk", "follow_nav_waypoints emits navigation_completed(false, replaced) for overwritten route")
+
+	# G3-6: Player sit holds comfortably >= 120s, nap reserves seat before walking, non-player failure does not emit player_command_failed
 	var sit_r: Dictionary = life.execute_player_command("clover", {"verb": "sit", "meta": {"instant": true}}, "replace")
 	_check(bool(sit_r.get("ok", false)) and clover.is_seated_or_seating(), "player sit verb seats resident")
+	var st_after_sit: Dictionary = life._actor_states.get("clover", {}) as Dictionary
+	_check(float(st_after_sit.get("next_eval_t", 0.0)) >= life._sim_clock + 115.0, "player sit holds comfortably >= 120s instead of standing up in 2-4s")
 	var stand_r: Dictionary = life.execute_player_command("clover", {"verb": "stand", "meta": {"instant": true}}, "replace")
 	_check(bool(stand_r.get("ok", false)) and not clover.is_seated_or_seating(), "player stand verb stands resident up")
+
+	# Nap reserves seat while walking
+	var nap_r: Dictionary = life.execute_player_command("clover", {"id": "nap_res_test", "verb": "nap", "duration_s": 2.0}, "replace", "self_care")
+	_check(bool(nap_r.get("ok", false)) and clover.state == ValleyResidentActor.State.WALKING and not clover.reserved_socket_uid().is_empty(), "nap reserves seat socket before walking")
+	life.cancel_resident_commands("clover", "player_stop")
+
+	# Non-player command failure must NOT emit player_command_failed
+	var fail_cnt_before: int = live_failed.size()
+	life.execute_player_command("clover", {"id": "agent_bad_read", "verb": "read", "item_id": "missing_agent_book"}, "replace", "agent")
+	_check(live_failed.size() == fail_cnt_before, "agent command failure does not emit player_command_failed UI toast")
+
+	# G3-3: Watchdog cleans up orphaned active scheduler slot safely
+	life.action_scheduler.submit("clover", {"id": "orphan_slot", "verb": "fish"}, "replace", "player")
+	_check(not life.get_active_command("clover").is_empty(), "orphaned slot present before watchdog")
+	var cleaned_wd: Array[String] = life._tick_scheduler_watchdog(1.2, 1.0)
+	_check(cleaned_wd.has("clover") and life.get_active_command("clover").is_empty(), "watchdog safely releases orphaned scheduler slot")
+
+	# G3-4: Scheduler-driven cross-portal transition (STARTER_ISLAND -> STARTER_COTTAGE) + full continuation!
+	g.load_scene_by_path(STARTER_ISLAND)
+	await _frames(8)
+	await physics_frame
+	g.scene_loader.spawn_or_replace_resident("clover", Vector3(0.0, 0.0, 3.0), g.cam_pitch_deg, g.cam_yaw_deg)
+	g.world_session.transfer("clover", STARTER_ISLAND)
+	g.ensure_nav_graph_baked_now()
+	life._rebind_actors()
+	await _frames(4)
+
+	var epoch_before_cross: int = life.navigation_service.get_scene_epoch()
+	var cross_cmd_r: Dictionary = life.execute_player_command("clover", {
+		"id": "cross_to_cottage_sit",
+		"verb": "sit",
+		"target_scene": STARTER_COTTAGE,
+		"meta": {"instant": true},
+	}, "replace")
+	_check(bool(cross_cmd_r.get("ok", false)), "scheduler starts cross-portal command from island to cottage")
+	# Simulate nav_region_dirty mid-transition to verify it NEVER breaks cross-portal epoch!
+	life._on_scene_nav_region_dirty(Rect2(-2.0, -2.0, 4.0, 4.0), false)
+	var epoch_after_load: int = life.navigation_service.get_scene_epoch()
+	_check(epoch_after_load == epoch_before_cross + 1, "cross-portal scene switch increments navigation epoch exactly once (no double increment)")
+
+	var cont_done: bool = await _wait_until(func() -> bool:
+		var c_in: ValleyResidentActor = g.rpc_daemon._find_resident("clover")
+		return g.scene_loader.current_scene_path == STARTER_COTTAGE and c_in != null and c_in.is_seated_or_seating() and life.get_active_command("clover").is_empty()
+	, 180)
+	_check(cont_done, "scheduler-driven cross-portal completes full continuation and seats resident inside cottage")
 
 	# 4. Concurrent Multi-Resident Portal Navigation via ValleyNavigationService
 	var nav_svc = NavigationServiceScript.new()

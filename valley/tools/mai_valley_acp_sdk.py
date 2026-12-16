@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
-"""Mai Valley v3 · Zero-Dependency Python 3 ACP / JSON-RPC 2.0 Client SDK.
+"""Mai Valley v3 · Zero-Dependency Python 3 Director/Dev ACP / JSON-RPC 2.0 Client SDK.
 
-Connects to Mai Valley v3's local TCP NDJSON JSON-RPC 2.0 daemon (default 127.0.0.1:19770)
-and exposes typed convenience wrappers for all 64 RPC methods plus asynchronous event polling.
+Connects to Mai Valley v3's local Director/Dev TCP NDJSON JSON-RPC 2.0 daemon (default 127.0.0.1:19770,
+enabled explicitly via --rpc-port, MAI_VALLEY_RPC_PORT, --rpc-daemon-test, or --dev-scene)
+and exposes typed convenience wrappers for all 75 Director RPC methods plus asynchronous event polling.
+For identity-scoped consumer Resident AI agents, use `mai_valley_resident_sdk.MaiValleyResidentClient` (default port 19780).
 
 Usage:
     from mai_valley_acp_sdk import MaiValleyClient
@@ -41,7 +43,7 @@ class MaiValleyRpcError(RuntimeError):
 
 
 class MaiValleyClient:
-    """Zero-dependency TCP NDJSON JSON-RPC 2.0 client for Mai Valley v3 (64 methods)."""
+    """Zero-dependency TCP NDJSON JSON-RPC 2.0 client for Mai Valley v3 Director/Dev RPC (75 methods)."""
 
     ALL_METHODS: tuple[str, ...] = (
         "rpc.ping",

@@ -39,7 +39,8 @@ func setup(
 	p_topo: ValleyWorldTopology,
 	p_vp: SubViewport,
 	preferred_port: int = 19770,
-	p_nav: ValleyNavGraph3D = null
+	p_nav: ValleyNavGraph3D = null,
+	enable_director_listener: bool = false
 ) -> void:
 	main_ctrl = p_main
 	scene_loader = p_loader
@@ -55,17 +56,45 @@ func setup(
 	if scene_loader != null:
 		scene_loader.structure_changed.connect(_rebind_resident_signals)
 
+	var should_listen: bool = enable_director_listener
 	var req_port: int = preferred_port
 	var env_p: String = OS.get_environment("MAI_VALLEY_RPC_PORT").strip_edges()
-	if not env_p.is_empty() and env_p.is_valid_int():
-		req_port = int(env_p)
+	if not env_p.is_empty():
+		should_listen = true
+		if env_p.is_valid_int():
+			req_port = int(env_p)
+	var env_dir: String = OS.get_environment("MAI_VALLEY_DIRECTOR_RPC").strip_edges().to_lower()
+	if env_dir in ["1", "true", "yes"]:
+		should_listen = true
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--rpc-port="):
+			should_listen = true
 			var p_str: String = arg.substr("--rpc-port=".length())
 			if p_str.is_valid_int():
 				req_port = int(p_str)
+		elif arg == "--rpc-daemon-test" or arg == "--verify-pipeline" or arg == "--director-rpc" or arg.begins_with("--dev-scene="):
+			should_listen = true
 
-	_start_listening(req_port)
+	if should_listen:
+		_start_listening(req_port)
+
+
+func start_director_listener(base_port: int = 19770) -> bool:
+	if is_listening and tcp_server != null and tcp_server.is_listening():
+		return true
+	_start_listening(base_port)
+	return is_listening
+
+
+func stop_director_listener() -> void:
+	for cd in _clients:
+		var peer: StreamPeerTCP = cd["peer"]
+		peer.disconnect_from_host()
+	_clients.clear()
+	if tcp_server != null and tcp_server.is_listening():
+		tcp_server.stop()
+	is_listening = false
+	active_port = 0
 
 
 func _start_listening(base_port: int) -> void:
@@ -215,7 +244,19 @@ func _send_json_to_client(cd: Dictionary, payload: Variant) -> void:
 		peer.put_data(raw)
 
 
+static func _is_private_resident_topic(topic: String, params: Dictionary) -> bool:
+	if bool(params.get("_private", false)) or bool(params.get("is_private", false)):
+		return true
+	var t := topic.strip_edges().to_lower()
+	if t.begins_with("private_") or t.begins_with("private.") or t.begins_with("resident_private") or t.begins_with("chat."):
+		return true
+	return t in ["direct_chat", "private_chat", "light_touch", "private_perception", "resident_wake"]
+
+
 func broadcast_event(topic: String, params: Dictionary) -> void:
+	# Never leak private chat or resident-only private perceptions into Director RPC broadcasts.
+	if _is_private_resident_topic(topic, params):
+		return
 	if _defer_events:
 		_deferred_events.append({"topic": topic, "params": params.duplicate(true)})
 		return

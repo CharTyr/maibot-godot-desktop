@@ -1,0 +1,973 @@
+extends Control
+class_name ValleyCommandInput
+## Mai Valley · Consumer World Command Input, Static Selection Ring, Fishing 4-Beat & Gift Micro-Feedback
+## Handles left-click world interactions, RMB peek vs quick-click context menu, Shift+RMB queue append,
+## fishing cast/nibble/bite/CatchCard, resident gift bubbles, and backpack-to-resident item drag.
+
+const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
+const ContextMenuScript = preload("res://scripts/valley_context_menu.gd")
+const BackpackGridView = preload("res://scripts/valley_backpack_grid_view.gd")
+
+const RMB_DRAG_THRESHOLD_PX: float = 6.0
+const RMB_CLICK_MAX_MS: int = 300
+const FISHING_REEL_WINDOW_SEC: float = 1.15
+const FISHING_AUTO_FALLBACK_SEC: float = 0.85
+const CATCH_CARD_AUTO_BAG_SEC: float = 6.0
+const DRAG_LONG_HOLD_MS: int = 350
+
+var game: Control = null
+var scene_loader: ValleySceneLoader = null
+var autonomy_director: ValleyAutonomousLifeDirector = null
+var runtime: ValleyGameplayRuntime = null
+var context_menu: ValleyContextMenu = null
+
+# --- RMB Peek vs Context Click State ---
+var _rmb_pressed: bool = false
+var _rmb_down_pos: Vector2 = Vector2.ZERO
+var _rmb_down_ms: int = 0
+var _rmb_is_dragging: bool = false
+var _rmb_shift_down: bool = false
+
+# --- Backpack Drag-to-Resident State ---
+var _drag_hover_actor: ValleyResidentActor = null
+var _drag_hover_start_ms: int = 0
+
+# --- Fishing 4-Beat & Catch Card ---
+var _active_bite_cast_id: String = ""
+var _bite_elapsed_s: float = 0.0
+var _bite_auto_reeled: bool = false
+var _water_fx_world_pos: Vector3 = Vector3.ZERO
+var _water_fx_kind: String = "" # "" | "ripple" | "nibble"
+var _water_fx_timer: float = 0.0
+
+var catch_card: UI.PocketShellPanel = null
+var _catch_art: Control = null
+var _catch_name_lbl: Label = null
+var _catch_meta_lbl: Label = null
+var _catch_star_icon: TextureRect = null
+var _catch_bag_btn: UI.PocketKeyButton = null
+var _catch_release_btn: UI.PocketKeyButton = null
+var _catch_auto_timer: float = 0.0
+var _active_catch_data: Dictionary = {}
+
+# --- Clickable Resident Gift Bubble ---
+var gift_bubble_panel: UI.PocketShellPanel = null
+var _gift_art: Control = null
+var _gift_accept_btn: Button = null
+var _gift_decline_btn: Button = null
+var _active_gift_offer: Dictionary = {}
+
+
+func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAutonomousLifeDirector, p_runtime: ValleyGameplayRuntime) -> void:
+	game = p_game
+	scene_loader = p_loader
+	autonomy_director = p_autonomy
+	runtime = p_runtime
+
+	name = "ValleyCommandInput"
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+	context_menu = ContextMenuScript.new()
+	context_menu.action_selected.connect(_on_context_action_selected)
+	add_child(context_menu)
+
+	_build_catch_card()
+	_build_gift_bubble()
+
+	if runtime != null:
+		if not runtime.fishing_event_emitted.is_connected(_on_fishing_event):
+			runtime.fishing_event_emitted.connect(_on_fishing_event)
+		if not runtime.pending_gift_changed.is_connected(_on_pending_gift_changed):
+			runtime.pending_gift_changed.connect(_on_pending_gift_changed)
+
+
+func has_blocking_popup() -> bool:
+	if context_menu != null and context_menu.is_open():
+		return true
+	if catch_card != null and catch_card.visible:
+		return true
+	if gift_bubble_panel != null and gift_bubble_panel.visible:
+		return true
+	return false
+
+
+func dismiss_popups() -> bool:
+	if context_menu != null and context_menu.is_open():
+		context_menu.close_menu()
+		return true
+	if catch_card != null and catch_card.visible:
+		_confirm_catch_to_bag()
+		return true
+	return false
+
+
+func _build_catch_card() -> void:
+	catch_card = UI.PocketShellPanel.new(false, 10, 10, 8)
+	catch_card.name = "FishingCatchCard"
+	catch_card.visible = false
+	catch_card.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(catch_card)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 8)
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	catch_card.add_child(hbox)
+
+	var art_frame := UI.PocketLcdPanel.new(false, 6, 4, 4)
+	art_frame.custom_minimum_size = Vector2(56, 56)
+	hbox.add_child(art_frame)
+
+	_catch_art = BackpackGridView.ItemArtPreview.new(Vector2(48, 48))
+	art_frame.add_child(_catch_art)
+
+	var right_col := VBoxContainer.new()
+	right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_col.add_theme_constant_override("separation", 4)
+	hbox.add_child(right_col)
+
+	var title_row := HBoxContainer.new()
+	title_row.add_theme_constant_override("separation", 4)
+	title_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	right_col.add_child(title_row)
+
+	_catch_name_lbl = UI.make_label("溪流鲫鱼", UI.COL_LIGHT_TEXT, 12)
+	_catch_name_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_catch_name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	title_row.add_child(_catch_name_lbl)
+
+	_catch_star_icon = TextureRect.new()
+	_catch_star_icon.custom_minimum_size = Vector2(12, 12)
+	_catch_star_icon.texture = UI.get_icon("star", UI.COL_CORAL, 12)
+	_catch_star_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	_catch_star_icon.visible = false
+	title_row.add_child(_catch_star_icon)
+
+	_catch_meta_lbl = UI.make_label("24.0 cm · 0.35 kg", UI.COL_LIGHT_DIM, 12)
+	right_col.add_child(_catch_meta_lbl)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.add_theme_constant_override("separation", 6)
+	right_col.add_child(btn_row)
+
+	_catch_bag_btn = UI.PocketKeyButton.new("", "收入随身口袋", false, "coral", Vector2(56, 26), false, "入包")
+	_catch_bag_btn.pressed.connect(_confirm_catch_to_bag)
+	btn_row.add_child(_catch_bag_btn)
+
+	_catch_release_btn = UI.PocketKeyButton.new("", "放归水域", false, "normal", Vector2(56, 26), false, "放生")
+	_catch_release_btn.pressed.connect(_release_active_catch)
+	btn_row.add_child(_catch_release_btn)
+
+
+func _build_gift_bubble() -> void:
+	gift_bubble_panel = UI.PocketShellPanel.new(false, 8, 6, 5)
+	gift_bubble_panel.name = "WorldGiftBubble"
+	gift_bubble_panel.visible = false
+	gift_bubble_panel.mouse_filter = Control.MOUSE_FILTER_STOP
+	gift_bubble_panel.custom_minimum_size = Vector2(132, 42)
+	add_child(gift_bubble_panel)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 6)
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	gift_bubble_panel.add_child(hbox)
+
+	_gift_art = BackpackGridView.ItemArtPreview.new(Vector2(28, 28))
+	hbox.add_child(_gift_art)
+
+	_gift_accept_btn = _make_small_pill_btn("收下", UI.COL_MINT, UI.COL_MINT_INK, func() -> void:
+		_resolve_current_gift(true)
+	)
+	hbox.add_child(_gift_accept_btn)
+
+	_gift_decline_btn = _make_small_pill_btn("婉拒", UI.COL_LIGHT_KEY, UI.COL_LIGHT_TEXT, func() -> void:
+		_resolve_current_gift(false)
+	)
+	hbox.add_child(_gift_decline_btn)
+
+
+func _make_small_pill_btn(label_s: String, fill_c: Color, ink_c: Color, cb: Callable) -> Button:
+	var btn := Button.new()
+	btn.focus_mode = Control.FOCUS_NONE
+	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	btn.custom_minimum_size = Vector2(38, 26)
+	btn.text = label_s
+	var f: Font = UI.get_pixel_font()
+	if f != null:
+		btn.add_theme_font_override("font", f)
+	btn.add_theme_font_size_override("font_size", 12)
+	for st in ["normal", "hover", "pressed"]:
+		var bg: Color = fill_c.lightened(0.06) if st == "hover" else fill_c
+		var sb: StyleBox = UI.make_pixel_tile_style(bg, UI.COL_INK if st != "normal" else UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4)
+		sb.content_margin_left = 6
+		sb.content_margin_right = 6
+		sb.content_margin_top = 3
+		sb.content_margin_bottom = 3
+		btn.add_theme_stylebox_override(st, sb)
+		btn.add_theme_color_override("font_color" if st == "normal" else ("font_" + st + "_color"), ink_c)
+	btn.pressed.connect(cb)
+	return btn
+
+
+func _process(delta: float) -> void:
+	var dt: float = minf(delta, 0.1)
+	if _water_fx_timer > 0.0:
+		_water_fx_timer = maxf(0.0, _water_fx_timer - dt)
+		if _water_fx_timer <= 0.0:
+			_water_fx_kind = ""
+	if not _active_bite_cast_id.is_empty():
+		_bite_elapsed_s += dt
+		if not _bite_auto_reeled and _bite_elapsed_s >= FISHING_AUTO_FALLBACK_SEC:
+			_bite_auto_reeled = true
+			if runtime != null and runtime.fishing != null:
+				var c_d: Dictionary = runtime.fishing.get_cast(_active_bite_cast_id)
+				if String(c_d.get("phase", "")) == "biting":
+					runtime.fishing.player_reel(_active_bite_cast_id)
+		if _bite_elapsed_s >= FISHING_REEL_WINDOW_SEC:
+			_active_bite_cast_id = ""
+
+	if catch_card != null and catch_card.visible and _catch_auto_timer > 0.0:
+		_catch_auto_timer -= dt
+		if _catch_auto_timer <= 0.0:
+			_confirm_catch_to_bag()
+
+	_sync_gift_bubble_position()
+	queue_redraw()
+
+
+func _draw() -> void:
+	if game == null or scene_loader == null:
+		return
+	var cam: Camera3D = game.get("pixel_cam") as Camera3D
+	if cam == null:
+		return
+
+	# 1. Static 2px pixel ground selection ring (NO pulsing or scale animation)
+	var sel_act: ValleyResidentActor = game.call("get_command_resident") as ValleyResidentActor if game.has_method("get_command_resident") else null
+	if sel_act != null and is_instance_valid(sel_act):
+		var sp: Vector2 = _world_to_screen(sel_act.global_position)
+		_draw_pixel_ground_ring(sp, 18.0, 9.0, Color("#F5EFE0"), UI.COL_CORAL)
+
+	# 2. White highlight ring when dragging an item from backpack over a resident
+	if _drag_hover_actor != null and is_instance_valid(_drag_hover_actor):
+		var dsp: Vector2 = _world_to_screen(_drag_hover_actor.global_position)
+		_draw_pixel_ground_ring(dsp, 22.0, 11.0, Color("#FFFDF8"), Color("#FFFFFF"))
+
+	# 3. Fishing cast water ripple / nibble bobber dip
+	if not _water_fx_kind.is_empty() and _water_fx_timer > 0.0:
+		var wsp: Vector2 = _world_to_screen(_water_fx_world_pos)
+		var prog: float = 1.0 - clampf(_water_fx_timer / 0.9, 0.0, 1.0)
+		var r_x: float = roundf(lerpf(6.0, 22.0 if _water_fx_kind == "ripple" else 14.0, prog))
+		var r_y: float = roundf(r_x * 0.52)
+		var col_w: Color = Color("#F5FAFC", clampf(1.0 - prog * 0.85, 0.15, 0.9))
+		_draw_pixel_ground_ring(wsp, r_x, r_y, col_w, Color("#8CC4D8", col_w.a))
+
+
+func _draw_pixel_ground_ring(center: Vector2, rx: float, ry: float, outer_c: Color, inner_c: Color) -> void:
+	var cx: float = roundf(center.x)
+	var cy: float = roundf(center.y)
+	var segs: int = 24
+	for i in range(segs):
+		var a: float = TAU * float(i) / float(segs)
+		var px: float = roundf(cx + cos(a) * rx)
+		var py: float = roundf(cy + sin(a) * ry)
+		draw_rect(Rect2(px, py, 2.0, 2.0), outer_c, true)
+		var ix: float = roundf(cx + cos(a) * maxf(2.0, rx - 2.0))
+		var iy: float = roundf(cy + sin(a) * maxf(1.0, ry - 1.0))
+		draw_rect(Rect2(ix, iy, 2.0, 2.0), inner_c, true)
+
+
+func _world_to_screen(wp: Vector3) -> Vector2:
+	if game != null and game.has_method("_world_to_screen"):
+		return game.call("_world_to_screen", wp)
+	return Vector2.ZERO
+
+
+# =============================================================================
+# World Mouse & Silent Space Input Dispatch
+# =============================================================================
+func handle_silent_space() -> bool:
+	if not _active_bite_cast_id.is_empty():
+		return try_reel_active_fishing()
+	return false
+
+
+func try_reel_active_fishing() -> bool:
+	if runtime == null or runtime.fishing == null or _active_bite_cast_id.is_empty():
+		return false
+	var cast_id: String = _active_bite_cast_id
+	runtime.fishing.take_over_cast(cast_id)
+	var res: Dictionary = runtime.fishing.player_reel(cast_id)
+	_active_bite_cast_id = ""
+	if bool(res.get("ok", false)):
+		UI.play_sfx("success", self)
+		return true
+	return false
+
+
+func handle_left_click(screen_pos: Vector2) -> bool:
+	if game == null or scene_loader == null:
+		return false
+	if context_menu != null and context_menu.is_open():
+		context_menu.close_menu()
+	if not _active_bite_cast_id.is_empty():
+		if try_reel_active_fishing():
+			return true
+
+	# 1. Resident light touch + static ground ring selection
+	var hit_res: ValleyResidentActor = game.call("_raycast_resident", screen_pos) as ValleyResidentActor
+	if hit_res != null:
+		game.call("_light_touch_resident", hit_res)
+		return true
+
+	# 2. Portal entry/exit
+	var portal: Dictionary = game.call("_portal_hit", screen_pos)
+	if not portal.is_empty():
+		var inside: bool = scene_loader.is_indoor_scene
+		if bool(game.call("load_scene_by_path", String(portal.get("destination", "")), false, String(portal.get("uid", "")))) and inside and scene_loader.is_indoor_scene:
+			var shade := ColorRect.new()
+			shade.color = UI.COL_INK_DEEP
+			shade.modulate.a = 0.88
+			shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+			game.add_child(shade)
+			shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+			var tween := shade.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+			tween.tween_property(shade, "modulate:a", 0.0, 0.19)
+			tween.tween_callback(shade.queue_free)
+		return true
+
+	# 3. Functional asset / market stall / garden bed
+	var fn_uid: String = String(game.call("_raycast_functional_asset", screen_pos))
+	if not fn_uid.is_empty():
+		if _try_handle_special_asset_left_click(fn_uid):
+			return true
+		if scene_loader.capability_bus != null:
+			scene_loader.capability_bus.interact_with_asset_uid(scene_loader, fn_uid)
+			return true
+
+	# 4. Fallen fruit direct pickup on outdoor ground
+	var hit_ground: Dictionary = _raycast_ground_point(screen_pos)
+	if bool(hit_ground.get("ok", false)) and _try_pickup_nearby_fallen_fruit(hit_ground["pos"]):
+		return true
+
+	# 5. Empty ground deselect
+	if game.has_method("clear_command_resident"):
+		game.call("clear_command_resident")
+	return true
+
+
+func _try_handle_special_asset_left_click(uid: String) -> bool:
+	var rec: Dictionary = scene_loader.find_record_by_uid(uid)
+	var rd: Dictionary = rec.get("data", {}) if not rec.is_empty() else {}
+	var bid: String = String(rd.get("id", "")).to_lower()
+
+	# Market stall -> open Shop modal
+	if uid == "starter_shop_01" or "market_stall" in bid or "shop_stall" in bid:
+		var hud = game.get("pocket_hud")
+		if hud != null and hud.has_method("open_modal"):
+			hud.call("open_modal", "shop")
+			return true
+
+	# Garden planter / bed -> water or plant
+	if runtime != null and runtime.garden != null and not runtime.garden.get_plot(uid).is_empty():
+		var day_s: int = int(runtime.world_session.world_clock.day_serial) if (runtime.world_session != null and runtime.world_session.world_clock != null) else 1
+		var plants: Array[Dictionary] = runtime.garden.list_plants_in_plot(uid)
+		var hud = game.get("pocket_hud")
+		if not plants.is_empty():
+			var pid: String = String(plants[0].get("plant_id", ""))
+			var w_res: Dictionary = runtime.world_session.commit_gameplay_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+				return runtime.garden.water_plant(pid, day_s, "player")
+			)
+			if bool(w_res.get("ok", false)):
+				UI.play_sfx("success", self)
+				if hud != null and hud.has_method("show_toast"):
+					hud.call("show_toast", "已浇水")
+				return true
+		else:
+			var seed_item: Dictionary = _find_player_seed_item()
+			if not seed_item.is_empty():
+				var sp_id: String = runtime.garden.find_species_by_seed_def(String(seed_item.get("definition_id", "")))
+				if not sp_id.is_empty():
+					var p_res: Dictionary = runtime.world_session.commit_gameplay_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+						return runtime.garden.plant_seed({
+							"plot_uid": uid,
+							"species_id": sp_id,
+							"actor_id": "player",
+							"day_serial": day_s,
+							"seed_item_id": String(seed_item.get("item_id", "")),
+							"item_ledger": runtime.world_session.item_ledger,
+						})
+					)
+					if bool(p_res.get("ok", false)):
+						UI.play_sfx("success", self)
+						if hud != null and hud.has_method("show_toast"):
+							hud.call("show_toast", "已种下")
+						return true
+	return false
+
+
+func _find_player_seed_item() -> Dictionary:
+	if runtime == null or runtime.world_session == null or runtime.world_session.item_ledger == null:
+		return {}
+	for holder_id in ["player", String(game.get("command_resident_id"))]:
+		if holder_id.is_empty():
+			continue
+		for it in runtime.world_session.item_ledger.get_backpack_items_for(holder_id):
+			var def_id: String = String(it.get("definition_id", ""))
+			if def_id.begins_with("seed_"):
+				return it
+	return {}
+
+
+func _try_pickup_nearby_fallen_fruit(ground_pos: Vector3) -> bool:
+	if runtime == null or runtime.foraging == null or runtime.world_session == null:
+		return false
+	var sc_path: String = scene_loader.current_scene_path
+	if sc_path.begins_with("guest://"):
+		return false
+	var fallen: Array[Dictionary] = runtime.foraging.list_fruits_in_scene(sc_path, "fallen")
+	for f in fallen:
+		var fp_arr: Array = f.get("pos", [0.0, 0.0, 0.0]) as Array
+		if fp_arr.size() < 3:
+			continue
+		var fp := Vector3(float(fp_arr[0]), float(fp_arr[1]), float(fp_arr[2]))
+		if Vector2(fp.x - ground_pos.x, fp.z - ground_pos.z).length() <= 1.35:
+			var fuid: String = String(f.get("fruit_uid", ""))
+			var day_s: int = int(runtime.world_session.world_clock.day_serial)
+			var res: Dictionary = runtime.world_session.commit_item_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+				return runtime.foraging.player_click_fruit(fuid, runtime.world_session.item_ledger, day_s)
+			)
+			if bool(res.get("ok", false)):
+				UI.play_sfx("success", self)
+				var hud = game.get("pocket_hud")
+				if hud != null and hud.has_method("show_toast"):
+					hud.call("show_toast", "拾取果实")
+				return true
+	return false
+
+
+func handle_right_button(ev: InputEventMouseButton) -> bool:
+	if ev.pressed:
+		_rmb_pressed = true
+		_rmb_down_pos = ev.position
+		_rmb_down_ms = Time.get_ticks_msec()
+		_rmb_is_dragging = false
+		_rmb_shift_down = ev.shift_pressed
+		return true
+
+	if not _rmb_pressed:
+		return false
+	_rmb_pressed = false
+	var elapsed_ms: int = Time.get_ticks_msec() - _rmb_down_ms
+	var dist_px: float = ev.position.distance_to(_rmb_down_pos)
+	var was_drag: bool = _rmb_is_dragging or dist_px > RMB_DRAG_THRESHOLD_PX
+	_rmb_is_dragging = false
+
+	if was_drag:
+		if game != null:
+			game.set("is_mouse_peeking", false)
+			if ev.shift_pressed:
+				var latched: float = float(game.get("cam_latched_yaw_offset_deg"))
+				var drag_o: float = float(game.get("cam_drag_yaw_offset_deg"))
+				var max_y: float = float(game.get("cam_max_peek_yaw_deg"))
+				game.set("cam_latched_yaw_offset_deg", clampf(latched + drag_o, -max_y, max_y))
+				game.set("cam_drag_yaw_offset_deg", 0.0)
+		return true
+
+	if elapsed_ms <= RMB_CLICK_MAX_MS and dist_px <= RMB_DRAG_THRESHOLD_PX:
+		return trigger_right_click_at(ev.position, ev.shift_pressed or _rmb_shift_down)
+	return true
+
+
+func handle_mouse_motion_for_rmb(ev: InputEventMouseMotion) -> bool:
+	if not _rmb_pressed:
+		return false
+	if not _rmb_is_dragging and ev.position.distance_to(_rmb_down_pos) > RMB_DRAG_THRESHOLD_PX:
+		_rmb_is_dragging = true
+		if context_menu != null and context_menu.is_open():
+			context_menu.close_menu()
+		if game != null:
+			game.set("is_mouse_peeking", true)
+			game.set("mouse_peek_button", MOUSE_BUTTON_RIGHT)
+	if _rmb_is_dragging and game != null:
+		var latched: float = float(game.get("cam_latched_yaw_offset_deg"))
+		var drag_o: float = float(game.get("cam_drag_yaw_offset_deg"))
+		var max_y: float = float(game.get("cam_max_peek_yaw_deg"))
+		var edge_ratio: float = absf(latched + drag_o) / maxf(max_y, 1.0)
+		var soft_gain: float = lerpf(0.11, 0.035, clampf(edge_ratio, 0.0, 1.0))
+		game.set("cam_drag_yaw_offset_deg", clampf(drag_o - ev.relative.x * soft_gain, -max_y - latched, max_y - latched))
+		return true
+	return false
+
+
+func _resolve_command_target_actor() -> ValleyResidentActor:
+	if game == null or scene_loader == null or scene_loader.current_scene_path.begins_with("guest://"):
+		return null
+	var act: ValleyResidentActor = game.call("get_command_resident") as ValleyResidentActor if game.has_method("get_command_resident") else null
+	if act != null and is_instance_valid(act):
+		return act
+	for cand in scene_loader.resident_actors:
+		if is_instance_valid(cand) and not cand.is_queued_for_deletion():
+			game.call("select_command_resident", cand)
+			return cand
+	return null
+
+
+func build_context_actions_at(screen_pos: Vector2) -> Array[Dictionary]:
+	var actions: Array[Dictionary] = []
+	var act: ValleyResidentActor = _resolve_command_target_actor()
+	if act == null:
+		return actions
+	var cid: String = act.char_id
+
+	# 1. Portal target -> go inside / outside
+	var portal: Dictionary = game.call("_portal_hit", screen_pos)
+	if not portal.is_empty():
+		var dest: String = String(portal.get("destination", ""))
+		var dest_in: bool = not scene_loader.is_indoor_scene
+		actions.append({
+			"label": "去屋内" if dest_in else "去屋外",
+			"item_short": "木门",
+			"icon": "home",
+			"char_id": cid,
+			"cmd": {"verb": "walk", "target_scene": dest, "target_uid": String(portal.get("uid", ""))},
+		})
+		return actions
+
+	# 2. Functional asset target
+	var uid: String = String(game.call("_raycast_functional_asset", screen_pos))
+	if not uid.is_empty():
+		var rec: Dictionary = scene_loader.find_record_by_uid(uid)
+		var rd: Dictionary = rec.get("data", {}) if not rec.is_empty() else {}
+		var bid: String = String(rd.get("id", "")).to_lower()
+		var meta: Dictionary = scene_loader.catalog.get_block(bid) if scene_loader.catalog != null else {}
+		var tags: Array = meta.get("tags", []) as Array if meta.get("tags", null) is Array else []
+		var item_short: String = _short_item_tag(bid, String(meta.get("label", "")))
+
+		if uid == "starter_shop_01" or "market_stall" in bid or "shop" in bid:
+			actions.append({
+				"label": "去逛摊位",
+				"item_short": "小摊",
+				"icon": "shop",
+				"char_id": cid,
+				"cmd": {"verb": "walk", "target_uid": uid},
+			})
+		if "seat" in bid or "chair" in bid or "bench" in bid or "sofa" in bid or "bed" in bid or tags.has("seating"):
+			actions.append({
+				"label": "坐这里",
+				"item_short": item_short,
+				"icon": "seat",
+				"char_id": cid,
+				"cmd": {"verb": "sit", "target_uid": uid},
+			})
+		if "book" in bid or "desk" in bid or "bookcase" in bid:
+			actions.append({
+				"label": "看书",
+				"item_short": "书本",
+				"icon": "book",
+				"char_id": cid,
+				"cmd": {"verb": "read", "target_uid": uid},
+			})
+		if "tea" in bid or "coffee" in bid or "table" in bid:
+			actions.append({
+				"label": "喝茶",
+				"item_short": "茶具",
+				"icon": "tea",
+				"char_id": cid,
+				"cmd": {"verb": "tea", "target_uid": uid},
+			})
+		if "lamp" in bid or "lantern" in bid or "sconce" in bid or tags.has("lighting"):
+			actions.append({
+				"label": "开关灯",
+				"item_short": "灯具",
+				"icon": "lamp",
+				"char_id": cid,
+				"cmd": {"verb": "light", "target_uid": uid},
+			})
+		if "planter" in bid or "flower" in bid or "garden" in bid or "pot" in bid:
+			actions.append({
+				"label": "照料花圃",
+				"item_short": "花盆",
+				"icon": "water",
+				"char_id": cid,
+				"cmd": {"verb": "water", "target_uid": uid},
+			})
+		if "tree_apple" in bid:
+			actions.append({
+				"label": "采果子",
+				"item_short": "果树",
+				"icon": "leaf",
+				"char_id": cid,
+				"cmd": {"verb": "forage", "target_uid": uid},
+			})
+		if "stove" in bid or "kitchen" in bid or "counter" in bid:
+			actions.append({
+				"label": "做饭",
+				"item_short": "灶台",
+				"icon": "tea",
+				"char_id": cid,
+				"cmd": {"verb": "cook", "target_uid": uid},
+			})
+		if actions.is_empty():
+			actions.append({
+				"label": "过去看看",
+				"item_short": item_short,
+				"icon": "pin",
+				"char_id": cid,
+				"cmd": {"verb": "walk", "target_uid": uid},
+			})
+		return actions
+
+	# 3. Ground or water cell target
+	var g_hit: Dictionary = _raycast_ground_point(screen_pos)
+	if bool(g_hit.get("ok", false)):
+		var gpos: Vector3 = g_hit["pos"]
+		var water_cell: Vector2i = _find_water_cell_at(gpos)
+		if water_cell != Vector2i(-999, -999):
+			actions.append({
+				"label": "去钓鱼",
+				"item_short": "水岸",
+				"icon": "fish",
+				"char_id": cid,
+				"water_cell": water_cell,
+				"cmd": {"verb": "fish", "target_pos": [gpos.x, gpos.y, gpos.z]},
+			})
+		actions.append({
+			"label": "过来",
+			"item_short": "",
+			"icon": "pin",
+			"char_id": cid,
+			"cmd": {"verb": "walk", "target_pos": [gpos.x, gpos.y, gpos.z]},
+		})
+		if act.is_seated_or_seating():
+			actions.append({
+				"label": "起身",
+				"item_short": "",
+				"icon": "seat",
+				"char_id": cid,
+				"cmd": {"verb": "stand"},
+			})
+	return actions
+
+
+func trigger_right_click_at(screen_pos: Vector2, append_mode: bool = false) -> bool:
+	var actions: Array[Dictionary] = build_context_actions_at(screen_pos)
+	if actions.is_empty():
+		return false
+	if append_mode:
+		var primary: Dictionary = actions[0].duplicate(true)
+		primary["mode"] = "append"
+		_execute_context_action(primary)
+		return true
+	if context_menu != null:
+		context_menu.open_at(screen_pos, actions)
+	return true
+
+
+func _on_context_action_selected(act: Dictionary) -> void:
+	_execute_context_action(act)
+
+
+func _execute_context_action(act: Dictionary) -> void:
+	var kind: String = String(act.get("kind", "command"))
+	if kind == "gift_choice":
+		var mode: String = String(act.get("gift_mode", "give"))
+		if runtime != null:
+			var g_res: Dictionary = runtime.gift_or_show_item_to_resident(
+				String(act.get("from_id", "player")),
+				String(act.get("to_cid", "")),
+				String(act.get("item_id", "")),
+				mode
+			)
+			var hud = game.get("pocket_hud")
+			if hud != null:
+				if bool(g_res.get("ok", false)):
+					hud.call("show_toast", "已送出" if mode == "give" else "已展示")
+				else:
+					hud.call("show_toast", "暂时无法转交")
+				if hud.has_method("_rebuild_backpack_modal") and String(hud.get("active_modal")) == "backpack":
+					hud.call("_rebuild_backpack_modal")
+		return
+
+	if autonomy_director == null:
+		return
+	var cid: String = String(act.get("char_id", ""))
+	var cmd: Dictionary = (act.get("cmd", {}) as Dictionary).duplicate(true)
+	var mode_s: String = String(act.get("mode", "replace"))
+	var res: Dictionary = autonomy_director.execute_player_command(cid, cmd, mode_s, "player")
+	if not bool(res.get("ok", false)):
+		var hud_e = game.get("pocket_hud")
+		if hud_e != null and hud_e.has_method("show_toast"):
+			hud_e.call("show_toast", String(res.get("reason_zh", "暂时做不到")))
+	else:
+		# If fishing command accepted, also start fishing cast state for 4-beat interaction
+		if String(cmd.get("verb", "")) == "fish" and runtime != null and runtime.fishing != null:
+			var wcell: Vector2i = act.get("water_cell", Vector2i.ZERO)
+			var shore_pos: Vector3 = Vector3.ZERO
+			var tpos: Variant = cmd.get("target_pos", null)
+			if tpos is Array and (tpos as Array).size() >= 3:
+				shore_pos = Vector3(float(tpos[0]), float(tpos[1]), float(tpos[2]))
+			var cast_res: Dictionary = runtime.fishing.start_cast({
+				"actor_id": cid,
+				"water_cell": wcell,
+				"shore_pos": shore_pos,
+				"already_at_shore": true,
+				"controller": "player",
+				"scene_path": scene_loader.current_scene_path if scene_loader != null else "",
+			}, game.get("terrain_grid"), runtime.world_session.item_ledger if runtime.world_session != null else null)
+			if bool(cast_res.get("ok", false)):
+				_water_fx_world_pos = shore_pos
+				_water_fx_kind = "ripple"
+				_water_fx_timer = 0.9
+		var hud_ok = game.get("pocket_hud")
+		if hud_ok != null and hud_ok.has_method("sync_top_bar"):
+			hud_ok.call("sync_top_bar")
+
+
+func _short_item_tag(bid: String, label: String) -> String:
+	if "chair" in bid or "bench" in bid or "sofa" in bid:
+		return "座椅"
+	if "book" in bid:
+		return "书本"
+	if "desk" in bid:
+		return "书桌"
+	if "table" in bid:
+		return "小桌"
+	if "lamp" in bid or "lantern" in bid:
+		return "灯具"
+	if "planter" in bid or "flower" in bid:
+		return "花圃"
+	if "tree" in bid:
+		return "果树"
+	if "stall" in bid or "shop" in bid:
+		return "小摊"
+	var clean: String = label.strip_edges()
+	return clean.substr(0, 2) if clean.length() >= 2 else clean
+
+
+func _raycast_ground_point(screen_pos: Vector2) -> Dictionary:
+	if game == null:
+		return {"ok": false}
+	var cam: Camera3D = game.get("pixel_cam") as Camera3D
+	if cam == null:
+		return {"ok": false}
+	var vp_pt: Vector2 = game.call("screen_to_sub_vp", screen_pos)
+	var ro: Vector3 = cam.project_ray_origin(vp_pt)
+	var rd: Vector3 = cam.project_ray_normal(vp_pt)
+	if absf(rd.y) < 0.001:
+		return {"ok": false}
+	var t_val: float = (0.0 - ro.y) / rd.y
+	if t_val <= 0.0 or t_val > 160.0:
+		return {"ok": false}
+	return {"ok": true, "pos": ro + rd * t_val}
+
+
+func _find_water_cell_at(world_pos: Vector3) -> Vector2i:
+	if game == null or scene_loader == null or scene_loader.is_indoor_scene:
+		return Vector2i(-999, -999)
+	var tg = game.get("terrain_grid")
+	if tg == null or not bool(tg.get("is_active")):
+		return Vector2i(-999, -999)
+	var c_sz: float = maxf(0.1, float(tg.get("cell_size_m")))
+	var ox: float = float(tg.get("origin_x"))
+	var oz: float = float(tg.get("origin_z"))
+	var cols: int = int(tg.get("cols"))
+	var rows: int = int(tg.get("rows"))
+	var gc: int = int(floorf((world_pos.x - ox) / c_sz))
+	var gr: int = int(floorf((world_pos.z - oz) / c_sz))
+	if gc < 0 or gc >= cols or gr < 0 or gr >= rows:
+		return Vector2i(-999, -999)
+	var water_arr: Variant = tg.get("water")
+	if water_arr is Array or water_arr is PackedInt32Array:
+		var idx: int = gr * cols + gc
+		if idx >= 0 and idx < water_arr.size() and int(water_arr[idx]) > 0:
+			return Vector2i(gc, gr)
+	return Vector2i(-999, -999)
+
+
+# =============================================================================
+# Fishing 4-Beat Event Handling & CatchCard
+# =============================================================================
+func _on_fishing_event(ev: Dictionary) -> void:
+	var kind: String = String(ev.get("event", ""))
+	var cast_id: String = String(ev.get("cast_id", ""))
+	if kind == "phase_changed":
+		var ph: String = String(ev.get("phase", ""))
+		if ph == "waiting":
+			_water_fx_kind = "ripple"
+			_water_fx_timer = 0.9
+		elif ph == "nibbling":
+			_water_fx_kind = "nibble"
+			_water_fx_timer = 0.65
+			UI.play_sfx("hover", self)
+	elif kind == "bite_started":
+		_active_bite_cast_id = cast_id
+		_bite_elapsed_s = 0.0
+		_bite_auto_reeled = false
+		UI.play_sfx("bite", self)
+		if runtime != null and runtime.fishing != null:
+			var c_d: Dictionary = runtime.fishing.get_cast(cast_id)
+			var cid: String = String(c_d.get("actor_id", ""))
+			var act: ValleyResidentActor = _find_actor_by_id(cid)
+			if act != null:
+				act.show_pixel_bubble("alert", "!", 1.35)
+	elif kind == "landed" or kind == "caught":
+		_active_bite_cast_id = ""
+		show_catch_card(ev)
+
+
+func show_catch_card(ev: Dictionary) -> void:
+	var catch_d: Dictionary = ev.get("catch", ev) as Dictionary if ev.get("catch", null) is Dictionary else ev
+	_active_catch_data = catch_d.duplicate(true)
+	var spec: Dictionary = catch_d.get("specimen", {}) as Dictionary
+	var enc_d: Dictionary = catch_d.get("encyclopedia", {}) as Dictionary
+	var fish_name: String = String(spec.get("name_zh", "溪鱼"))
+	var len_cm: float = float(spec.get("length_mm", 220)) / 10.0
+	var weight_kg: float = maxf(0.05, snappedf((len_cm * len_cm * len_cm) / 145000.0, 0.01))
+	var is_new_rec: bool = bool(enc_d.get("is_new_record", catch_d.get("is_new_record", false)))
+
+	_catch_name_lbl.text = fish_name
+	_catch_meta_lbl.text = "%.1f cm · %.2f kg" % [len_cm, weight_kg]
+	_catch_star_icon.visible = is_new_rec
+
+	var wb = game.get("workbench") if game != null else null
+	var baker: UgcThumbnailBaker = wb.thumb_baker if (wb != null and wb.get("thumb_baker") != null) else null
+	var item_preview: Dictionary = {
+		"title": fish_name,
+		"block_id": String(spec.get("block_id", "prop_fish_trophy")),
+		"variant": String(spec.get("pattern_variant", "default")),
+	}
+	if _catch_art != null and _catch_art.has_method("set_item"):
+		_catch_art.call("set_item", item_preview, baker)
+
+	var win_sz: Vector2 = get_viewport_rect().size
+	var is_compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
+	var card_sz: Vector2 = Vector2(184.0, 92.0) if is_compact else Vector2(212.0, 104.0)
+	catch_card.custom_minimum_size = card_sz
+	catch_card.size = card_sz
+	catch_card.position = Vector2(
+		roundf((win_sz.x - card_sz.x) * 0.5),
+		roundf(maxf(48.0, win_sz.y - card_sz.y - (52.0 if is_compact else 76.0)))
+	)
+	catch_card.visible = true
+	_catch_auto_timer = CATCH_CARD_AUTO_BAG_SEC
+	UI.play_sfx("success", self)
+
+
+func _confirm_catch_to_bag() -> void:
+	if catch_card != null:
+		catch_card.visible = false
+	_catch_auto_timer = 0.0
+	_active_catch_data.clear()
+
+
+func _release_active_catch() -> void:
+	var item_id: String = String(_active_catch_data.get("item_id", ""))
+	if not item_id.is_empty() and runtime != null and runtime.world_session != null and runtime.world_session.item_ledger != null:
+		runtime.world_session.commit_item_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+			return runtime.world_session.item_ledger.consume_item(item_id, "player")
+		)
+	if catch_card != null:
+		catch_card.visible = false
+	_catch_auto_timer = 0.0
+	_active_catch_data.clear()
+	UI.play_sfx("tab", self)
+
+
+# =============================================================================
+# Resident Gift Bubble & Backpack Drag-to-Resident
+# =============================================================================
+func _on_pending_gift_changed(offers: Array) -> void:
+	_active_gift_offer = {}
+	for o in offers:
+		if o is Dictionary and String((o as Dictionary).get("status", "pending")) == "pending":
+			_active_gift_offer = (o as Dictionary).duplicate(true)
+			break
+	if _active_gift_offer.is_empty():
+		if gift_bubble_panel != null:
+			gift_bubble_panel.visible = false
+		return
+
+	var item_id: String = String(_active_gift_offer.get("item_id", ""))
+	var item_d: Dictionary = runtime.world_session.item_ledger.get_item(item_id) if (runtime != null and runtime.world_session != null and runtime.world_session.item_ledger != null) else {}
+	var wb = game.get("workbench") if game != null else null
+	var baker: UgcThumbnailBaker = wb.thumb_baker if (wb != null and wb.get("thumb_baker") != null) else null
+	if _gift_art != null and _gift_art.has_method("set_item"):
+		_gift_art.call("set_item", item_d, baker)
+	gift_bubble_panel.visible = true
+	_sync_gift_bubble_position()
+
+
+func _sync_gift_bubble_position() -> void:
+	if gift_bubble_panel == null or not gift_bubble_panel.visible or _active_gift_offer.is_empty():
+		return
+	var from_cid: String = String(_active_gift_offer.get("from_id", ""))
+	var act: ValleyResidentActor = _find_actor_by_id(from_cid)
+	var win_sz: Vector2 = get_viewport_rect().size
+	var bsz: Vector2 = gift_bubble_panel.get_combined_minimum_size()
+	bsz.x = maxf(bsz.x, 116.0)
+	bsz.y = maxf(bsz.y, 40.0)
+	if act != null:
+		var head_sp: Vector2 = _world_to_screen(act.global_position + Vector3(0.0, 2.5, 0.0))
+		var px: float = roundf(clampf(head_sp.x - bsz.x * 0.5, 10.0, maxf(10.0, win_sz.x - bsz.x - 10.0)))
+		var py: float = roundf(clampf(head_sp.y - bsz.y - 12.0, 44.0, maxf(44.0, win_sz.y - bsz.y - 54.0)))
+		gift_bubble_panel.position = Vector2(px, py)
+	else:
+		gift_bubble_panel.position = Vector2(roundf((win_sz.x - bsz.x) * 0.5), 54.0)
+
+
+func _resolve_current_gift(accept: bool) -> void:
+	if _active_gift_offer.is_empty() or runtime == null:
+		return
+	var oid: String = String(_active_gift_offer.get("offer_id", ""))
+	var res: Dictionary = runtime.resolve_resident_gift_offer(oid, accept)
+	if bool(res.get("ok", false)):
+		UI.play_sfx("success" if accept else "tab", self)
+		var hud = game.get("pocket_hud")
+		if hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", "已收下礼物" if accept else "已婉拒")
+	else:
+		gift_bubble_panel.visible = false
+
+
+func update_world_item_drag(screen_pos: Vector2, active: bool) -> ValleyResidentActor:
+	if not active or game == null:
+		_drag_hover_actor = null
+		_drag_hover_start_ms = 0
+		return null
+	var hit: ValleyResidentActor = game.call("_raycast_resident", screen_pos) as ValleyResidentActor
+	if hit != _drag_hover_actor:
+		_drag_hover_actor = hit
+		_drag_hover_start_ms = Time.get_ticks_msec() if hit != null else 0
+	return _drag_hover_actor
+
+
+func finish_world_item_drag(item_id: String, from_id: String, screen_pos: Vector2) -> bool:
+	var target: ValleyResidentActor = _drag_hover_actor
+	var hold_ms: int = (Time.get_ticks_msec() - _drag_hover_start_ms) if (_drag_hover_actor != null and _drag_hover_start_ms > 0) else 0
+	_drag_hover_actor = null
+	_drag_hover_start_ms = 0
+	if target == null or not is_instance_valid(target) or runtime == null:
+		return false
+	if hold_ms >= DRAG_LONG_HOLD_MS and context_menu != null:
+		context_menu.open_at(screen_pos, [
+			{"kind": "gift_choice", "gift_mode": "give", "label": "送礼", "item_short": "", "icon": "gift", "from_id": from_id, "to_cid": target.char_id, "item_id": item_id},
+			{"kind": "gift_choice", "gift_mode": "show", "label": "展示", "item_short": "", "icon": "sparkle", "from_id": from_id, "to_cid": target.char_id, "item_id": item_id},
+		])
+		return true
+	var res: Dictionary = runtime.gift_or_show_item_to_resident(from_id, target.char_id, item_id, "give")
+	var hud = game.get("pocket_hud")
+	if hud != null and hud.has_method("show_toast"):
+		hud.call("show_toast", "已送出" if bool(res.get("ok", false)) else "暂时无法送出")
+	return bool(res.get("ok", false))
+
+
+func _find_actor_by_id(cid: String) -> ValleyResidentActor:
+	if scene_loader == null or cid.is_empty():
+		return null
+	var low: String = cid.strip_edges().to_lower()
+	for a in scene_loader.resident_actors:
+		if is_instance_valid(a) and a.char_id.to_lower() == low:
+			return a
+	return null

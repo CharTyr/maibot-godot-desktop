@@ -1031,6 +1031,174 @@ const PIXEL_ICONS_12: Dictionary = {
 		"............",
 		"............",
 		"............"
+	],
+	"gear": [
+		".....##.....",
+		"..#..##..#..",
+		"..########..",
+		"...##++##...",
+		"####....####",
+		"####.##.####",
+		"####.##.####",
+		"####....####",
+		"...##++##...",
+		"..########..",
+		"..#..##..#..",
+		".....##....."
+	],
+	"fish": [
+		"............",
+		"............",
+		"....#####...",
+		"..########.#",
+		".###.##++++#",
+		"###########.",
+		".##########.",
+		"..########.#",
+		"....#####...",
+		"............",
+		"............",
+		"............"
+	],
+	"coin": [
+		"....####....",
+		"..########..",
+		".###++++###.",
+		".##++##++##.",
+		".##++##++##.",
+		".##+####+##.",
+		".##++##++##.",
+		".##++##++##.",
+		".###++++###.",
+		"..########..",
+		"....####....",
+		"............"
+	],
+	"rain": [
+		"...#####....",
+		"..#######...",
+		".#########..",
+		".#########..",
+		"............",
+		"..#...#...#.",
+		".##..##..##.",
+		".#...#...#..",
+		"............",
+		"...#...#....",
+		"..##..##....",
+		"..#...#....."
+	],
+	"snow": [
+		".....##.....",
+		"..#..##..#..",
+		"...######...",
+		"....####....",
+		"############",
+		"....####....",
+		"...######...",
+		"..#..##..#..",
+		".....##.....",
+		"............",
+		"............",
+		"............"
+	],
+	"star": [
+		".....##.....",
+		".....##.....",
+		"....####....",
+		".##########.",
+		"..########..",
+		"...######...",
+		"...######...",
+		"..###..###..",
+		"..##....##..",
+		".##......##.",
+		"............",
+		"............"
+	],
+	"gift": [
+		"..###..###..",
+		"...##..##...",
+		".##########.",
+		".####++####.",
+		".##########.",
+		"..###++###..",
+		"..###++###..",
+		"..###++###..",
+		"..###++###..",
+		"..########..",
+		"............",
+		"............"
+	],
+	"shop": [
+		".##########.",
+		"############",
+		"##++##++##++",
+		"############",
+		".##......##.",
+		".##.####.##.",
+		".##.#++#.##.",
+		".##.####.##.",
+		".##......##.",
+		".##########.",
+		"............",
+		"............"
+	],
+	"water": [
+		".....##.....",
+		"....####....",
+		"...##++##...",
+		"..##++++##..",
+		"..###++###..",
+		"..########..",
+		"...######...",
+		"....####....",
+		"............",
+		".###.##.###.",
+		"............",
+		"............"
+	],
+	"hunger": [
+		"............",
+		"..########..",
+		".##########.",
+		".##++++++##.",
+		"############",
+		".##########.",
+		"..########..",
+		"...######...",
+		"............",
+		"............",
+		"............",
+		"............"
+	],
+	"sleep": [
+		"............",
+		".#####......",
+		"....##......",
+		"...##.......",
+		"..##........",
+		".#####..####",
+		"..........##",
+		".........##.",
+		"........##..",
+		".......####.",
+		"............",
+		"............"
+	],
+	"cold": [
+		"....####....",
+		"...##..##...",
+		"...##..##...",
+		"...##..##...",
+		"...##++##...",
+		"..###++###..",
+		"..###++###..",
+		"..########..",
+		"...######...",
+		"....####....",
+		"............",
+		"............"
 	]
 }
 
@@ -1044,6 +1212,7 @@ static var _sfx_players: Array[AudioStreamPlayer] = []
 static var _sfx_ring_idx: int = 0
 static var _sfx_audio_allowed: int = -1 # -1 unknown, 0 muted/headless, 1 active
 static var _last_hover_sfx_ms: int = 0
+static var sfx_muted: bool = false
 
 
 static func get_pixel_font() -> Font:
@@ -1087,13 +1256,13 @@ static func _is_audio_enabled(ctx: Node = null) -> bool:
 			if a == "Dummy":
 				silent = true
 		_sfx_audio_allowed = 0 if silent else 1
-	if _sfx_audio_allowed == 0:
+	if _sfx_audio_allowed == 0 or sfx_muted:
 		return false
 	if ctx != null and ctx.is_inside_tree():
 		var root_vp := ctx.get_tree().root
 		for ch in root_vp.get_children():
-			var nat: Variant = ch.get("nature")
-			if nat != null and bool(nat.get("muted")):
+			var ws: Variant = ch.get("world_session")
+			if ws != null and ws.get("settings") is Dictionary and bool((ws.get("settings") as Dictionary).get("sfx_muted", false)):
 				return false
 	return true
 
@@ -1114,6 +1283,10 @@ static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.105
 		"success":
 			dur = 0.130
+		"bite":
+			dur = 0.165
+		"coin":
+			dur = 0.120
 	var n_samples := int(float(sr) * dur)
 	var pcm := PackedByteArray()
 	pcm.resize(n_samples * 2)
@@ -1150,6 +1323,16 @@ static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 				var lt := t if t < 0.052 else (t - 0.052)
 				var e_ok := exp(-lt * 46.0)
 				s = (sin(TAU * f_ok * t) + 0.28 * sin(TAU * f_ok * 2.0 * t)) * e_ok * 0.34
+			"bite":
+				var f_bi := 1046.50 if t < 0.065 else 1567.98
+				var lt_b := t if t < 0.065 else (t - 0.065)
+				var e_bi := exp(-lt_b * 34.0)
+				s = (sin(TAU * f_bi * t) + 0.32 * sin(TAU * f_bi * 1.5 * t)) * e_bi * 0.42
+			"coin":
+				var f_co := 987.77 if t < 0.045 else 1318.51
+				var lt_c := t if t < 0.045 else (t - 0.045)
+				var e_co := exp(-lt_c * 44.0)
+				s = (sin(TAU * f_co * t) + 0.25 * sin(TAU * f_co * 2.0 * t)) * e_co * 0.32
 
 		var q := clampi(int(roundf(s * 32767.0)), -32767, 32767)
 		var u := q & 0xFFFF
@@ -1586,6 +1769,7 @@ class PocketKeyButton extends Button:
 	var corner_badge: String = ""
 	var corner_radius: int = 8
 	var custom_face_tex: Texture2D = null
+	var bottom_accent_color: Color = Color(0, 0, 0, 0)
 	var enable_sfx: bool = true
 
 	var _hover_t: float = 0.0
@@ -1802,12 +1986,14 @@ class PocketKeyButton extends Button:
 			var avail := maxf(18.0, floorf(minf(size.x - 6.0, cap_h - 5.0)))
 			var tex_sz := custom_face_tex.get_size()
 			var max_dim := maxf(1.0, maxf(tex_sz.x, tex_sz.y))
-			var draw_dim := avail
-			if max_dim <= avail and max_dim >= avail - 4.0:
+			var draw_dim := 24.0 if size.x <= 34.0 else avail
+			if size.x > 34.0 and max_dim <= avail and max_dim >= avail - 4.0:
 				draw_dim = max_dim
 			var fsz := Vector2(roundf(tex_sz.x * draw_dim / max_dim), roundf(tex_sz.y * draw_dim / max_dim))
 			var fp := Vector2(roundf((size.x - fsz.x) * 0.5), roundf(y_shift + (cap_h - fsz.y) * 0.5))
 			draw_texture_rect(custom_face_tex, Rect2(fp, fsz), false)
+			if bottom_accent_color.a > 0.01:
+				draw_rect(Rect2(4.0, roundf(y_shift + cap_h - 4.0), maxf(4.0, size.x - 8.0), 2.0), bottom_accent_color, true)
 		elif show_txt and f != null:
 			# Use crisp 1x (12x12) or 2x (24x24) integer pixel icon beside label
 			var ic_px := 12 if cap_h <= 30.0 else 24

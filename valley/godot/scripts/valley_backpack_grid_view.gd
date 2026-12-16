@@ -8,6 +8,8 @@ const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
 signal item_selected(item_id: String)
 signal slot_drop_requested(item_id: String, source_kind: String, target_slot: int)
 signal hand_drop_requested(item_id: String, source_kind: String)
+signal world_drop_requested(item_id: String, source_kind: String, global_pos: Vector2)
+signal world_drag_moved(global_pos: Vector2, is_dragging_now: bool)
 signal quick_equip_requested(item_id: String)
 signal drag_state_changed(is_dragging: bool, over_hand: bool)
 
@@ -70,6 +72,7 @@ func cancel_drag() -> void:
 	drag_target_slot = -1
 	drag_over_hand = false
 	if was:
+		emit_signal("world_drag_moved", Vector2.ZERO, false)
 		emit_signal("drag_state_changed", false, false)
 	queue_redraw()
 
@@ -205,6 +208,10 @@ func _update_drag_target() -> void:
 			emit_signal("drag_state_changed", true, true)
 			return
 	drag_target_slot = _slot_at_local_pos(drag_pointer_local)
+	if drag_target_slot < 0:
+		emit_signal("world_drag_moved", get_global_mouse_position(), true)
+	else:
+		emit_signal("world_drag_moved", Vector2.ZERO, false)
 	emit_signal("drag_state_changed", true, false)
 
 
@@ -213,6 +220,7 @@ func _finish_drag() -> void:
 	var src := drag_source
 	var dst_slot := drag_target_slot
 	var over_hand := drag_over_hand
+	var release_global := get_global_mouse_position()
 	cancel_drag()
 	if item_id.is_empty():
 		return
@@ -221,7 +229,7 @@ func _finish_drag() -> void:
 	elif dst_slot >= 0:
 		emit_signal("slot_drop_requested", item_id, src, dst_slot)
 	else:
-		UI.play_sfx("close", self)
+		emit_signal("world_drop_requested", item_id, src, release_global)
 
 
 static func _build_item_tooltip(it: Dictionary) -> String:

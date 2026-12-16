@@ -96,6 +96,17 @@ func _ready() -> void:
 	get_window().focus_exited.connect(_finish_stroke)
 
 
+func adapt_to_viewport(win_sz: Vector2) -> void:
+	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
+	var half_w: float = roundf(minf(504.0, maxf(250.0, win_sz.x * 0.47))) if compact else 504.0
+	var half_h: float = roundf(minf(340.0, maxf(164.0, win_sz.y * 0.46))) if compact else 340.0
+	offset_left = -half_w
+	offset_right = half_w
+	offset_top = -half_h
+	offset_bottom = half_h
+	pivot_offset = Vector2(half_w, half_h)
+
+
 func _init() -> void:
 	name = "CharacterStudio"
 	visible = false

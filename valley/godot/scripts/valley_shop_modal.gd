@@ -1,0 +1,349 @@
+extends PanelContainer
+class_name ValleyShopModal
+## Mai Valley · Consumer Island Market Stall Modal (买 / 卖 / 再购)
+## Backed by ValleyTradeService, ValleyShopCatalog, ValleyEconomy, and world_session.commit_gameplay_op.
+
+const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
+const BackpackGridView = preload("res://scripts/valley_backpack_grid_view.gd")
+
+signal closed
+signal transaction_completed(kind: String, result: Dictionary)
+
+var game: Control = null
+var active_tab: int = 0 # 0: 买, 1: 卖, 2: 再购
+var _wallet_lbl: Label = null
+var _tab_btns: Array[Button] = []
+var _list_vbox: VBoxContainer = null
+var _status_lbl: Label = null
+
+
+func _init() -> void:
+	name = "ValleyShopModal"
+	visible = false
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	add_theme_stylebox_override("panel", UI.make_shell_style(false, 14, 14, 12))
+	anchor_left = 0.5
+	anchor_right = 0.5
+	anchor_top = 0.5
+	anchor_bottom = 0.5
+	offset_left = -286.0
+	offset_right = 286.0
+	offset_top = -200.0
+	offset_bottom = 200.0
+	pivot_offset = Vector2(286.0, 200.0)
+
+	var root_v := VBoxContainer.new()
+	root_v.add_theme_constant_override("separation", 10)
+	add_child(root_v)
+
+	var head := HBoxContainer.new()
+	head.add_theme_constant_override("separation", 8)
+	head.alignment = BoxContainer.ALIGNMENT_CENTER
+	root_v.add_child(head)
+
+	var ic := TextureRect.new()
+	ic.custom_minimum_size = Vector2(24, 24)
+	ic.texture = UI.get_icon("shop", UI.COL_LIGHT_TEXT, 24)
+	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	head.add_child(ic)
+
+	var title := UI.make_label("小岛杂货摊", UI.COL_LIGHT_TEXT, 24)
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	head.add_child(title)
+
+	var coin_ic := TextureRect.new()
+	coin_ic.custom_minimum_size = Vector2(12, 12)
+	coin_ic.texture = UI.get_icon("coin", Color("#B97E2E"), 12)
+	coin_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	head.add_child(coin_ic)
+
+	_wallet_lbl = UI.make_label("0 风铃币", UI.COL_LIGHT_TEXT, 12)
+	head.add_child(_wallet_lbl)
+
+	var close_btn := UI.PocketKeyButton.new("close", "关闭商店", false, "normal", Vector2(68, 30), false, "关闭")
+	close_btn.pressed.connect(func() -> void: closed.emit())
+	head.add_child(close_btn)
+
+	var tab_row := HBoxContainer.new()
+	tab_row.add_theme_constant_override("separation", 6)
+	root_v.add_child(tab_row)
+
+	var labels: Array[String] = ["买", "卖", "再购"]
+	for i in range(labels.size()):
+		var tb := Button.new()
+		tb.focus_mode = Control.FOCUS_NONE
+		tb.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+		tb.custom_minimum_size = Vector2(76, 30)
+		tb.text = labels[i]
+		var pf: Font = UI.get_pixel_font()
+		if pf != null:
+			tb.add_theme_font_override("font", pf)
+		tb.add_theme_font_size_override("font_size", 12)
+		var cap_i: int = i
+		tb.pressed.connect(func() -> void:
+			UI.play_sfx("tab", self)
+			set_active_tab(cap_i)
+		)
+		tab_row.add_child(tb)
+		_tab_btns.append(tb)
+
+	_status_lbl = UI.make_label("", UI.COL_LIGHT_DIM, 12)
+	_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	tab_row.add_child(_status_lbl)
+
+	var lcd := UI.PocketLcdPanel.new(false, 10, 10, 8)
+	lcd.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	root_v.add_child(lcd)
+
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	lcd.add_child(scroll)
+
+	_list_vbox = VBoxContainer.new()
+	_list_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_list_vbox.add_theme_constant_override("separation", 6)
+	scroll.add_child(_list_vbox)
+
+
+func setup(p_game: Control) -> void:
+	game = p_game
+
+
+func adapt_to_viewport(win_sz: Vector2) -> void:
+	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
+	var half_w: float = roundf(minf(286.0, maxf(220.0, win_sz.x * 0.45))) if compact else 286.0
+	var half_h: float = roundf(minf(200.0, maxf(140.0, win_sz.y * 0.43))) if compact else 200.0
+	offset_left = -half_w
+	offset_right = half_w
+	offset_top = -half_h
+	offset_bottom = half_h
+	pivot_offset = Vector2(half_w, half_h)
+
+
+func set_active_tab(idx: int) -> void:
+	active_tab = clampi(idx, 0, 2)
+	refresh()
+
+
+func _get_runtime() -> ValleyGameplayRuntime:
+	if game == null:
+		return null
+	return game.get("gameplay_runtime") as ValleyGameplayRuntime
+
+
+func _style_tabs() -> void:
+	for i in range(_tab_btns.size()):
+		var btn: Button = _tab_btns[i]
+		var on: bool = (i == active_tab)
+		var fill_c: Color = Color("#D7EBCE") if on else UI.COL_LIGHT_KEY
+		var edge_c: Color = Color("#4E7859") if on else UI.COL_LIGHT_LCD_RULE
+		for st in ["normal", "hover", "pressed"]:
+			var sb: StyleBox = UI.make_pixel_tile_style(fill_c, UI.COL_INK if st != "normal" else edge_c, UI.COL_LIGHT_KEY_HI, 4)
+			btn.add_theme_stylebox_override(st, sb)
+			btn.add_theme_color_override("font_color" if st == "normal" else ("font_" + st + "_color"), UI.COL_LIGHT_TEXT)
+
+
+func refresh() -> void:
+	_style_tabs()
+	if _list_vbox == null:
+		return
+	for ch in _list_vbox.get_children():
+		_list_vbox.remove_child(ch)
+		ch.queue_free()
+
+	var rt: ValleyGameplayRuntime = _get_runtime()
+	if rt == null or rt.economy == null or rt.shop_catalog == null or rt.world_session == null:
+		_list_vbox.add_child(UI.make_label("小摊正在整理货架", UI.COL_LIGHT_DIM, 12))
+		return
+
+	var bal: int = int(rt.economy.get_balance("player"))
+	_wallet_lbl.text = "%d 风铃币" % bal
+
+	var wb = game.get("workbench")
+	var baker: UgcThumbnailBaker = wb.thumb_baker if (wb != null and wb.get("thumb_baker") != null) else null
+	var day_s: int = int(rt.world_session.world_clock.day_serial) if rt.world_session.world_clock != null else 1
+	var season: String = String(rt.last_weather_sample.get("season", "summer"))
+	var w_seed: int = int(rt.world_session.world_seed)
+
+	if active_tab == 0:
+		var stock: Array[Dictionary] = rt.shop_catalog.get_daily_stock(day_s, season, w_seed)
+		if stock.is_empty():
+			_list_vbox.add_child(UI.make_label("今日货架已空", UI.COL_LIGHT_DIM, 12))
+			return
+		for item_def in stock:
+			_add_buy_row(item_def, baker, false)
+	elif active_tab == 1:
+		var sellable: Array[Dictionary] = []
+		for holder_id in ["player", String(game.get("command_resident_id"))]:
+			if holder_id.is_empty():
+				continue
+			for it in rt.world_session.item_ledger.get_backpack_items_for(holder_id):
+				if String(it.get("owner_id", "")).to_lower() == holder_id.to_lower():
+					sellable.append(it)
+		if sellable.is_empty():
+			_list_vbox.add_child(UI.make_label("口袋里没有可出售的物品", UI.COL_LIGHT_DIM, 12))
+			return
+		for s_it in sellable:
+			_add_sell_row(s_it, baker, rt)
+	else:
+		var reorders: Array[Dictionary] = rt.shop_catalog.get_reorder_catalog("player")
+		if reorders.is_empty():
+			_list_vbox.add_child(UI.make_label("买过的日常物品会收录在这里", UI.COL_LIGHT_DIM, 12))
+			return
+		for r_def in reorders:
+			_add_buy_row(r_def, baker, true)
+
+
+func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+
+	var art := BackpackGridView.ItemArtPreview.new(Vector2(36, 36))
+	art.set_item({"block_id": String(def.get("block_id", "")), "variant": String(def.get("variant", "default"))}, baker)
+	row.add_child(art)
+
+	var name_s: String = String(def.get("title", def.get("label", "物品")))
+	var lbl := UI.make_label(name_s, UI.COL_LIGHT_TEXT, 12)
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	row.add_child(lbl)
+
+	var price: int = int(def.get("buy_price", 0))
+	var price_lbl := UI.make_label("%d 币" % price, UI.COL_LIGHT_DIM, 12)
+	row.add_child(price_lbl)
+
+	var def_id: String = String(def.get("definition_id", def.get("id", "")))
+	var act_btn := UI.PocketKeyButton.new("", "再购" if is_reorder else "购买", false, "coral" if not is_reorder else "mint", Vector2(60, 28), false, "再购" if is_reorder else "购买")
+	act_btn.pressed.connect(func() -> void:
+		var res: Dictionary = reorder_item(def_id) if is_reorder else buy_item(def_id)
+		_show_tx_feedback(res, "已订购" if is_reorder else "已买下")
+	)
+	row.add_child(act_btn)
+	_list_vbox.add_child(row)
+
+
+func _add_sell_row(it: Dictionary, baker: UgcThumbnailBaker, rt: ValleyGameplayRuntime) -> void:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 8)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+
+	var art := BackpackGridView.ItemArtPreview.new(Vector2(36, 36))
+	art.set_item(it, baker)
+	row.add_child(art)
+
+	var title_s: String = String(it.get("title", "物品"))
+	var lbl := UI.make_label(title_s, UI.COL_LIGHT_TEXT, 12)
+	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	row.add_child(lbl)
+
+	var sell_p: int = int(rt.trade_service.compute_sell_price(it, rt.shop_catalog))
+	row.add_child(UI.make_label("+%d 币" % sell_p, UI.COL_LIGHT_DIM, 12))
+
+	var iid: String = String(it.get("item_id", ""))
+	var seller_id: String = String(it.get("owner_id", "player"))
+	var sell_btn := UI.PocketKeyButton.new("", "出售", false, "normal", Vector2(60, 28), false, "出售")
+	sell_btn.pressed.connect(func() -> void:
+		var res: Dictionary = sell_item(iid, false, seller_id)
+		if not bool(res.get("ok", false)) and String(res.get("reason", "")) == "protected_item":
+			_status_lbl.text = "珍贵收藏受保护"
+			return
+		_show_tx_feedback(res, "已售出")
+	)
+	row.add_child(sell_btn)
+	_list_vbox.add_child(row)
+
+
+func buy_item(def_id: String, buyer_id: String = "player") -> Dictionary:
+	var rt: ValleyGameplayRuntime = _get_runtime()
+	if rt == null or rt.world_session == null or rt.trade_service == null:
+		return {"ok": false, "reason": "not_ready"}
+	var day_s: int = int(rt.world_session.world_clock.day_serial) if rt.world_session.world_clock != null else 1
+	var season: String = String(rt.last_weather_sample.get("season", "summer"))
+	var w_seed: int = int(rt.world_session.world_seed)
+	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader
+	var res: Dictionary = rt.world_session.commit_gameplay_op(loader, float(rt.world_session.solar_hour), func() -> Dictionary:
+		return rt.trade_service.buy_from_shop(
+			rt.economy,
+			rt.world_session.item_ledger,
+			rt.shop_catalog,
+			buyer_id,
+			def_id,
+			day_s,
+			season,
+			w_seed
+		)
+	)
+	if bool(res.get("ok", false)):
+		UI.play_sfx("coin", self)
+		transaction_completed.emit("buy", res)
+	refresh()
+	return res
+
+
+func reorder_item(def_id: String, buyer_id: String = "player") -> Dictionary:
+	var rt: ValleyGameplayRuntime = _get_runtime()
+	if rt == null or rt.world_session == null or rt.trade_service == null:
+		return {"ok": false, "reason": "not_ready"}
+	var day_s: int = int(rt.world_session.world_clock.day_serial) if rt.world_session.world_clock != null else 1
+	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader
+	var res: Dictionary = rt.world_session.commit_gameplay_op(loader, float(rt.world_session.solar_hour), func() -> Dictionary:
+		return rt.trade_service.reorder_item(
+			rt.economy,
+			rt.world_session.item_ledger,
+			rt.shop_catalog,
+			buyer_id,
+			def_id,
+			day_s
+		)
+	)
+	if bool(res.get("ok", false)):
+		UI.play_sfx("coin", self)
+		transaction_completed.emit("reorder", res)
+	refresh()
+	return res
+
+
+func sell_item(item_id: String, confirm_protected: bool = false, seller_id: String = "player") -> Dictionary:
+	var rt: ValleyGameplayRuntime = _get_runtime()
+	if rt == null or rt.world_session == null or rt.trade_service == null:
+		return {"ok": false, "reason": "not_ready"}
+	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader
+	var res: Dictionary = rt.world_session.commit_gameplay_op(loader, float(rt.world_session.solar_hour), func() -> Dictionary:
+		return rt.trade_service.sell_item(
+			rt.economy,
+			rt.world_session.item_ledger,
+			seller_id,
+			item_id,
+			confirm_protected,
+			rt.shop_catalog,
+			rt.item_policy
+		)
+	)
+	if bool(res.get("ok", false)):
+		UI.play_sfx("coin", self)
+		transaction_completed.emit("sell", res)
+	refresh()
+	return res
+
+
+func _show_tx_feedback(res: Dictionary, ok_msg: String) -> void:
+	if bool(res.get("ok", false)):
+		_status_lbl.text = ok_msg
+	else:
+		var reason: String = String(res.get("reason", ""))
+		match reason:
+			"insufficient_funds":
+				_status_lbl.text = "风铃币不足"
+			"backpack_full":
+				_status_lbl.text = "口袋已满"
+			"not_unlocked":
+				_status_lbl.text = "尚未收录"
+			_:
+				_status_lbl.text = "暂时无法成交"
+	var hud = game.get("pocket_hud") if game != null else null
+	if hud != null and hud.has_method("sync_top_bar"):
+		hud.call("sync_top_bar")

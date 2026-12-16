@@ -23,6 +23,11 @@ var nav_graph: ValleyNavGraph3D
 var nature
 var rpc_daemon: ValleyAgentRpcDaemon
 var autonomy_director: ValleyAutonomousLifeDirector
+var gameplay_runtime: ValleyGameplayRuntime
+var command_input: ValleyCommandInput
+var _dev_solar_pinned: bool = false
+var _dev_mode_explicit: bool = false
+var _error_overlay: Control = null
 
 var sub_viewport: SubViewport
 var upscaler_rect: TextureRect
@@ -121,6 +126,9 @@ func _ready() -> void:
 	add_child(rpc_daemon)
 	rpc_daemon.setup(self, scene_loader, scene_loader.capability_bus, world_topology, sub_viewport, 19770, nav_graph)
 
+	var u_args_init := OS.get_cmdline_user_args()
+	_detect_dev_mode_flags(u_args_init)
+
 	workbench = SummerhouseWorkbench.new()
 	workbench.rpc_daemon = rpc_daemon
 	workbench.nav_graph = nav_graph
@@ -136,6 +144,8 @@ func _ready() -> void:
 	workbench.request_ensure_terrain_grid.connect(_ensure_terrain_grid_for_current_scene)
 	workbench.request_peek_step.connect(_on_workbench_peek_step)
 	workbench.request_adjust_solar_hour.connect(_on_workbench_adjust_solar_hour)
+	if workbench.has_signal("request_visual_light_preview"):
+		workbench.connect("request_visual_light_preview", _on_workbench_visual_light_preview)
 
 	autonomy_director = ValleyAutonomousLifeDirector.new()
 	autonomy_director.name = "ValleyAutonomousLifeDirector"
@@ -150,6 +160,11 @@ func _ready() -> void:
 	)
 	autonomy_director.activity_lifecycle_event.connect(_on_activity_lifecycle_event)
 
+	gameplay_runtime = ValleyGameplayRuntime.new()
+	gameplay_runtime.name = "ValleyGameplayRuntime"
+	add_child(gameplay_runtime)
+	gameplay_runtime.setup(self, scene_loader, autonomy_director, world_session)
+
 	nature = preload("res://scripts/valley_nature.gd").new()
 	sub_viewport.add_child(nature)
 	nature.setup(self)
@@ -160,22 +175,33 @@ func _ready() -> void:
 	passage_hint.modulate = Color.WHITE
 	add_child(passage_hint)
 
+	command_input = ValleyCommandInput.new()
+	command_input.name = "ValleyCommandInput"
+	add_child(command_input)
+	command_input.setup(self, scene_loader, autonomy_director, gameplay_runtime)
+
 	pocket_hud = ValleyPocketHud.new()
 	pocket_hud.name = "ValleyPocketHud"
 	add_child(pocket_hud)
 	move_child(workbench, get_child_count() - 1)
 	pocket_hud.setup(self)
-	workbench.open_state_changed.connect(func(_open_now: bool) -> void:
+	workbench.open_state_changed.connect(func(open_now: bool) -> void:
+		if open_now:
+			_sync_workbench_formal_decor_contract()
+		else:
+			clear_visual_light_preview()
 		if pocket_hud != null:
 			pocket_hud.sync_all_state()
 	)
 
-	var u_args := OS.get_cmdline_user_args()
-	_start_world(u_args)
+	_start_world(u_args_init)
+	if gameplay_runtime != null:
+		gameplay_runtime.on_world_started()
+	_apply_saved_audio_settings()
 	sync_viewport_aspect()
-	if "--verify-pipeline" in u_args:
+	if "--verify-pipeline" in u_args_init:
 		_run_headless_verification()
-	elif "--rpc-daemon-test" in u_args:
+	elif "--rpc-daemon-test" in u_args_init:
 		_run_external_rpc_daemon_hold()
 
 
@@ -477,8 +503,68 @@ func _on_activity_lifecycle_event(ev: Dictionary) -> void:
 		pocket_hud.refresh_journal_from_session()
 
 
+func _detect_dev_mode_flags(args: PackedStringArray) -> void:
+	_dev_mode_explicit = false
+	var env_dev: String = OS.get_environment("MAI_VALLEY_DEV_MODE").strip_edges().to_lower()
+	if env_dev in ["1", "true", "yes"]:
+		_dev_mode_explicit = true
+	for arg in args:
+		if arg == "--dev-mode" or arg == "--director-rpc" or arg == "--verify-pipeline" or arg == "--rpc-daemon-test" or arg.begins_with("--dev-scene="):
+			_dev_mode_explicit = true
+			break
+
+
+func _is_dev_mode_active() -> bool:
+	return _dev_mode_explicit or (not is_formal_world())
+
+
+func _is_asset_occupied_by_resident(uid: String) -> bool:
+	if uid.is_empty() or scene_loader == null:
+		return false
+	for act in scene_loader.resident_actors:
+		if not is_instance_valid(act):
+			continue
+		if act.is_seated_or_seating() and act.occupied_socket_uid.begins_with(uid + ":"):
+			return true
+		if act.reserved_socket_uid().begins_with(uid + ":"):
+			return true
+	var rec: Dictionary = scene_loader.find_record_by_uid(uid)
+	if not rec.is_empty() and rec.has("capabilities") and rec["capabilities"] != null:
+		var st: Dictionary = rec["capabilities"].state as Dictionary
+		if bool(st.get("occupied", false)):
+			return true
+	if gameplay_runtime != null and gameplay_runtime.shared_activity != null:
+		if gameplay_runtime.shared_activity.is_seat_occupied(uid):
+			return true
+	return false
+
+
+func _sync_workbench_formal_decor_contract() -> void:
+	if workbench == null:
+		return
+	var formal_decor: bool = is_formal_world() and not _is_dev_mode_active()
+	if workbench.has_method("bind_formal_decor_runtime"):
+		var policy = gameplay_runtime.item_policy if gameplay_runtime != null else null
+		workbench.call("bind_formal_decor_runtime", world_session, policy, Callable(self, "_is_asset_occupied_by_resident"))
+	if workbench.has_method("set_formal_decor_mode"):
+		workbench.call("set_formal_decor_mode", formal_decor)
+
+
+func _apply_saved_audio_settings() -> void:
+	if world_session == null or not (world_session.settings is Dictionary):
+		return
+	var amb_muted: bool = bool(world_session.settings.get("ambience_muted", false))
+	var sfx_m: bool = bool(world_session.settings.get("sfx_muted", false))
+	if nature != null:
+		nature.muted = amb_muted
+	ValleyPocketUiTheme.sfx_muted = sfx_m
+
+
 func _post_scene_loaded_sync() -> void:
 	command_resident_id = ""
+	if command_input != null:
+		command_input.dismiss_popups()
+	clear_visual_light_preview()
 	passage_hint.hide()
 	outdoor_terrain_root.visible = not scene_loader.is_indoor_scene
 	if scene_loader.is_indoor_scene:
@@ -505,6 +591,7 @@ func _post_scene_loaded_sync() -> void:
 	if workbench != null:
 		if scene_loader.current_scene_path.begins_with("guest://") and workbench.is_open:
 			workbench.set_workbench_open(false)
+		_sync_workbench_formal_decor_contract()
 		workbench.clear_history()
 		workbench.clear_inspected_target()
 		workbench.marquee_selected_nodes.clear()
@@ -523,6 +610,8 @@ func _post_scene_loaded_sync() -> void:
 	_refresh_outdoor_flora()
 	if nature != null:
 		nature.on_scene()
+	if gameplay_runtime != null:
+		gameplay_runtime.on_scene_loaded()
 	_sync_weather_and_lighting()
 	_apply_camera_yaw_immediately(0.0)
 	if workbench != null and workbench.is_open:
@@ -561,6 +650,8 @@ func _start_world(args: PackedStringArray) -> void:
 	if not startup_world_slot_override.is_empty():
 		slot = startup_world_slot_override
 	world_session.open_slot(slot)
+	if gameplay_runtime != null:
+		gameplay_runtime.on_slot_changed(slot, world_session)
 	world_session.restore_dependencies(scene_loader)
 	if not world_session.active_scene.is_empty() and world_session.load_error.is_empty():
 		world_session.apply_offline_catchup(int(Time.get_unix_time_from_system()), scene_loader.catalog)
@@ -575,6 +666,8 @@ func _start_world(args: PackedStringArray) -> void:
 			world_session = preload("res://scripts/valley_world_session.gd").new()
 			world_session.load_error = reason
 			world_session.slot = slot_name
+			if gameplay_runtime != null:
+				gameplay_runtime.on_slot_changed(slot_name, world_session)
 			solar_hour = 10.5
 			load_formal_starter_scene()
 		elif dev_scene_idx >= 0 and dev_scene_idx < world_topology.count():
@@ -589,33 +682,86 @@ func _start_world(args: PackedStringArray) -> void:
 		get_tree().auto_accept_quit = false
 
 
+func _show_parchment_dialog(message: String, ok_label: String, cancel_label: String = "", on_ok: Callable = Callable()) -> void:
+	if _error_overlay != null and is_instance_valid(_error_overlay):
+		_error_overlay.queue_free()
+		_error_overlay = null
+	var backdrop := ColorRect.new()
+	backdrop.name = "ParchmentNoticeOverlay"
+	backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	backdrop.color = ValleyPocketUiTheme.COL_BACKDROP
+	backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(backdrop)
+	_error_overlay = backdrop
+
+	var card := ValleyPocketUiTheme.PocketShellPanel.new(false, 12, 16, 14)
+	card.anchor_left = 0.5
+	card.anchor_right = 0.5
+	card.anchor_top = 0.5
+	card.anchor_bottom = 0.5
+	card.offset_left = -168.0
+	card.offset_right = 168.0
+	card.offset_top = -72.0
+	card.offset_bottom = 72.0
+	backdrop.add_child(card)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 12)
+	vbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	card.add_child(vbox)
+
+	var lbl := ValleyPocketUiTheme.make_label(message, ValleyPocketUiTheme.COL_LIGHT_TEXT, 12)
+	lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	vbox.add_child(lbl)
+
+	var row := HBoxContainer.new()
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 10)
+	vbox.add_child(row)
+
+	if not cancel_label.is_empty():
+		var btn_cancel := ValleyPocketUiTheme.PocketKeyButton.new("", cancel_label, false, "normal", Vector2(96, 32), false, cancel_label)
+		btn_cancel.pressed.connect(func() -> void:
+			if is_instance_valid(backdrop):
+				backdrop.queue_free()
+			_error_overlay = null
+		)
+		row.add_child(btn_cancel)
+
+	var btn_ok := ValleyPocketUiTheme.PocketKeyButton.new("", ok_label, false, "coral", Vector2(96, 32), false, ok_label)
+	btn_ok.pressed.connect(func() -> void:
+		if is_instance_valid(backdrop):
+			backdrop.queue_free()
+		_error_overlay = null
+		if on_ok.is_valid():
+			on_ok.call()
+	)
+	row.add_child(btn_ok)
+
+
 func _notice(message: String, reason: String) -> void:
 	if DisplayServer.get_name() == "headless":
 		push_warning(message + reason)
 		return
-	var dialog := AcceptDialog.new()
-	dialog.dialog_text = message + ("\n" + reason if not reason.is_empty() else "")
-	add_child(dialog)
-	dialog.confirmed.connect(dialog.queue_free)
-	dialog.canceled.connect(dialog.queue_free)
-	dialog.popup_centered()
+	var body_s: String = message
+	if not reason.is_empty() and _is_dev_mode_active():
+		body_s += "\n" + reason
+	_show_parchment_dialog(body_s, "知道了")
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		if gameplay_runtime != null and gameplay_runtime.fishing != null:
+			gameplay_runtime.fishing.notify_window_blur()
+		return
 	if what != NOTIFICATION_WM_CLOSE_REQUEST or get_tree().auto_accept_quit:
 		return
 	var result := save_world()
 	if result.ok:
 		get_tree().quit()
 		return
-	var dialog := ConfirmationDialog.new()
-	dialog.dialog_text = "保存失败（%s）。要放弃未保存的进度并退出吗？" % result.reason
-	dialog.ok_button_text = "放弃并退出"
-	dialog.cancel_button_text = "返回游戏"
-	add_child(dialog)
-	dialog.confirmed.connect(get_tree().quit)
-	dialog.canceled.connect(dialog.queue_free)
-	dialog.popup_centered()
+	_show_parchment_dialog("世界保存未能完成，要放弃未保存的改动并退出吗？", "放弃并退出", "返回小岛", get_tree().quit)
 
 
 func save_world() -> Dictionary:
@@ -739,8 +885,30 @@ func _on_workbench_peek_step(dir_step: int, fine: bool = false) -> void:
 		)
 
 
+func _on_workbench_visual_light_preview(preset_or_hour: Variant) -> void:
+	if preset_or_hour == null:
+		clear_visual_light_preview()
+		return
+	if preset_or_hour is String:
+		var s: String = (preset_or_hour as String).strip_edges().to_lower()
+		if s.is_empty() or s == "real" or s == "off" or s == "none":
+			clear_visual_light_preview()
+		elif s == "cycle":
+			cycle_visual_light_preview()
+		else:
+			set_visual_light_preview(s)
+	elif preset_or_hour is float or preset_or_hour is int:
+		set_visual_light_preview(float(preset_or_hour))
+
+
 func _on_workbench_adjust_solar_hour(delta_h: float) -> void:
 	if is_nan(delta_h) or is_inf(delta_h):
+		return
+	if is_formal_world() and not _is_dev_mode_active():
+		if absf(delta_h) > 100.0:
+			cycle_visual_light_preview()
+		else:
+			set_visual_light_preview(get_effective_render_hour() + delta_h)
 		return
 	if absf(delta_h) > 100.0:
 		_apply_time_of_day(time_preset + 1)
@@ -748,16 +916,76 @@ func _on_workbench_adjust_solar_hour(delta_h: float) -> void:
 		set_solar_hour(solar_hour + delta_h)
 
 
+func get_effective_render_hour() -> float:
+	if gameplay_runtime != null and gameplay_runtime.lighting_preview != null:
+		return float(gameplay_runtime.lighting_preview.effective_render_hour(solar_hour))
+	return solar_hour
+
+
+func is_visual_light_preview_active() -> bool:
+	return gameplay_runtime != null and gameplay_runtime.lighting_preview != null and bool(gameplay_runtime.lighting_preview.is_active())
+
+
+func set_visual_light_preview(preset_or_hour: Variant) -> Dictionary:
+	if gameplay_runtime == null or gameplay_runtime.lighting_preview == null:
+		return {"ok": false}
+	var lp = gameplay_runtime.lighting_preview
+	if preset_or_hour is String:
+		var ok: bool = lp.set_preview_preset(String(preset_or_hour))
+		if not ok and not lp.is_active():
+			return clear_visual_light_preview()
+	elif preset_or_hour is float or preset_or_hour is int:
+		lp.set_preview_hour(float(preset_or_hour))
+	var eff_h: float = get_effective_render_hour()
+	var res: Dictionary = apply_visual_render_hour(eff_h)
+	gameplay_runtime.sync_deterministic_weather_and_phenomena()
+	if pocket_hud != null:
+		pocket_hud.sync_top_bar()
+	return res
+
+
+func cycle_visual_light_preview() -> String:
+	if gameplay_runtime == null or gameplay_runtime.lighting_preview == null:
+		return ""
+	gameplay_runtime.lighting_preview.cycle_preview_preset()
+	apply_visual_render_hour(get_effective_render_hour())
+	gameplay_runtime.sync_deterministic_weather_and_phenomena()
+	if pocket_hud != null:
+		pocket_hud.sync_top_bar()
+	return String(gameplay_runtime.lighting_preview.get_preset_label())
+
+
+func clear_visual_light_preview() -> Dictionary:
+	if gameplay_runtime != null and gameplay_runtime.lighting_preview != null and gameplay_runtime.lighting_preview.is_active():
+		gameplay_runtime.lighting_preview.clear_preview()
+		var res: Dictionary = apply_visual_render_hour(solar_hour)
+		gameplay_runtime.sync_deterministic_weather_and_phenomena()
+		if pocket_hud != null:
+			pocket_hud.sync_top_bar()
+		return res
+	return {"ok": true, "render_hour": snappedf(solar_hour, 0.01)}
+
+
 func _sync_weather_and_lighting() -> void:
 	if weather_system != null and scene_loader != null:
 		weather_system.configure_weather(scene_loader.scene_weather, scene_loader.is_indoor_scene, scene_loader.outdoor_biome)
 		weather_system.set_camera_angles(cam_pitch_deg, cam_yaw_deg)
-	set_solar_hour(solar_hour)
+	apply_visual_render_hour(get_effective_render_hour())
+
+
+func _get_active_window_size() -> Vector2:
+	if get_tree() != null and get_tree().root != null:
+		var rs: Vector2i = get_tree().root.size
+		if rs.x >= 64 and rs.y >= 64:
+			return Vector2(rs)
+	return get_viewport_rect().size
 
 
 func effective_ortho_size(zoom_factor: float = cam_zoom_scale) -> float:
 	var vp_h: float = float(sub_viewport.size.y) if (sub_viewport != null and pixelation_enabled) else float(VP_H)
-	return base_ortho_size * zoom_factor * (vp_h / float(VP_H))
+	var win_sz: Vector2 = _get_active_window_size()
+	var compact_mult: float = 0.88 if (win_sz.x > 64.0 and (win_sz.x <= 760.0 or win_sz.y <= 480.0)) else 1.0
+	return base_ortho_size * zoom_factor * compact_mult * (vp_h / float(VP_H))
 
 
 func sync_viewport_aspect() -> void:
@@ -766,9 +994,11 @@ func sync_viewport_aspect() -> void:
 	var root_win := get_tree().root.size if (get_tree() != null and get_tree().root != null) else Vector2i.ZERO
 	if DisplayServer.get_name() == "headless" and root_win.x <= 64 and root_win.y <= 64:
 		return
-	var win_sz: Vector2 = get_viewport_rect().size
+	var win_sz: Vector2 = _get_active_window_size()
 	if win_sz.x < 16.0 or win_sz.y < 16.0:
 		return
+	if is_node_ready() and size != win_sz:
+		size = win_sz
 	if pixelation_enabled:
 		var target_w: int = maxi(160, int(ceilf(win_sz.x / 3.0)) + 2)
 		var target_h: int = maxi(120, int(ceilf(win_sz.y / 3.0)) + 2)
@@ -792,7 +1022,7 @@ func sync_viewport_aspect() -> void:
 
 
 func screen_to_sub_vp(screen_pos: Vector2) -> Vector2:
-	var win_sz: Vector2 = get_viewport_rect().size
+	var win_sz: Vector2 = _get_active_window_size()
 	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
 	var uv := Vector2(screen_pos.x / maxf(win_sz.x, 1.0), screen_pos.y / maxf(win_sz.y, 1.0))
 	if pixelation_enabled:
@@ -801,7 +1031,7 @@ func screen_to_sub_vp(screen_pos: Vector2) -> Vector2:
 
 
 func sub_vp_to_screen(vp_pt: Vector2) -> Vector2:
-	var win_sz: Vector2 = get_viewport_rect().size
+	var win_sz: Vector2 = _get_active_window_size()
 	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
 	var adj_pt: Vector2 = vp_pt - (_subpixel_px_offset if pixelation_enabled else Vector2.ZERO)
 	var suv := Vector2(adj_pt.x / maxf(vp_sz.x, 1.0), adj_pt.y / maxf(vp_sz.y, 1.0))
@@ -877,34 +1107,49 @@ static func _eval_twilight_energy_dip(h: float) -> float:
 	return 1.0
 
 
+func sync_authoritative_solar_hour(hour_val: float) -> Dictionary:
+	if is_nan(hour_val) or is_inf(hour_val):
+		return {"ok": false, "reason": "invalid_solar_hour", "solar_hour": snappedf(solar_hour, 0.01)}
+	solar_hour = fposmod(hour_val, 24.0)
+	var night_w: float = clampf(maxf(smoothstep(18.25, 20.10, solar_hour), 1.0 - smoothstep(5.05, 6.65, solar_hour)), 0.0, 1.0)
+	var dusk_w: float = clampf(maxf(
+		smoothstep(15.35, 17.45, solar_hour) * (1.0 - smoothstep(18.45, 19.75, solar_hour)),
+		smoothstep(5.35, 6.35, solar_hour) * (1.0 - smoothstep(6.75, 8.10, solar_hour)) * 0.78
+	) * (1.0 - night_w * 0.88), 0.0, 1.0)
+	if night_w >= 0.55:
+		time_preset = 2
+	elif dusk_w >= 0.45:
+		time_preset = 1
+	else:
+		time_preset = 0
+	var vis_res: Dictionary = apply_visual_render_hour(get_effective_render_hour())
+	if not is_visual_light_preview_active() and scene_loader != null:
+		scene_loader.last_time_preset = time_preset
+	if pocket_hud != null:
+		pocket_hud.sync_top_bar()
+	vis_res["solar_hour"] = snappedf(solar_hour, 0.01)
+	return vis_res
+
+
 func set_solar_hour(hour_val: float) -> Dictionary:
-	## 06:00 - 24:00 连续太阳轨迹引擎: 动态驱动太阳方位角/仰角、色温、室内 3D 窗格遮阳罩与像素阶梯暖灯
+	## 06:00 - 24:00 连续太阳轨迹引擎 (时钟主权入口；纯视觉预览请调用 apply_visual_render_hour)
 	if is_nan(hour_val) or is_inf(hour_val):
 		return {
 			"ok": false,
 			"reason": "invalid_solar_hour",
 			"solar_hour": snappedf(solar_hour, 0.01)
 		}
+	if DisplayServer.get_name() == "headless" or _is_dev_mode_active():
+		_dev_solar_pinned = true
 	solar_hour = fposmod(hour_val, 24.0)
-	var is_in: bool = scene_loader != null and scene_loader.is_indoor_scene
-	var w_id: String = scene_loader.scene_weather if scene_loader != null else "clear_pollen"
-	var b_id: String = scene_loader.outdoor_biome if scene_loader != null else "meadow_summer"
-	# During showers the nature layer interpolates cloud and rain independently.
-	if nature != null and nature.animating_sky():
-		w_id = nature.base_weather
-	var is_arid: bool = (not is_in) and (b_id == "arid_sandstone")
-	var is_rain_out: bool = (not is_in) and (w_id == "summer_rain")
-	var rain_amt: float = 1.0 if is_rain_out else 0.0
-	var wind_mult: float = 1.48 if is_rain_out else (1.22 if (not is_in and w_id == "falling_leaves") else 1.0)
-
+	if world_session != null and not world_session.realtime_clock_enabled:
+		world_session.solar_hour = solar_hour
 	var night_evening: float = smoothstep(18.25, 20.10, solar_hour)
 	var night_morning: float = 1.0 - smoothstep(5.05, 6.65, solar_hour)
 	var night_w: float = clampf(maxf(night_evening, night_morning), 0.0, 1.0)
-
 	var dusk_afternoon: float = smoothstep(15.35, 17.45, solar_hour) * (1.0 - smoothstep(18.45, 19.75, solar_hour))
 	var dawn_morning: float = smoothstep(5.35, 6.35, solar_hour) * (1.0 - smoothstep(6.75, 8.10, solar_hour)) * 0.78
 	var dusk_w: float = clampf(maxf(dusk_afternoon, dawn_morning) * (1.0 - night_w * 0.88), 0.0, 1.0)
-
 	if night_w >= 0.55:
 		time_preset = 2
 	elif dusk_w >= 0.45:
@@ -912,8 +1157,50 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 	else:
 		time_preset = 0
 
+	var vis_res: Dictionary = apply_visual_render_hour(get_effective_render_hour())
+	if not is_visual_light_preview_active() and scene_loader != null:
+		scene_loader.last_time_preset = time_preset
+
+	var phase_zh: String = String(vis_res.get("phase", "晴昼"))
+	if workbench != null:
+		workbench.update_solar_badge(solar_hour, phase_zh)
+		if workbench.is_open:
+			workbench._refresh_status_text()
+	if pocket_hud != null:
+		pocket_hud.sync_top_bar()
+		if pocket_hud.is_resident_card_open:
+			pocket_hud._refresh_resident_card_contents()
+
+	vis_res["solar_hour"] = snappedf(solar_hour, 0.01)
+	vis_res["label"] = workbench.current_solar_label if workbench != null else phase_zh
+	return vis_res
+
+
+func apply_visual_render_hour(hour_val: float) -> Dictionary:
+	## 纯视觉光照渲染：绝不改写 solar_hour、world_session.solar_hour、time_preset 或 scene_loader.last_time_preset
+	if is_nan(hour_val) or is_inf(hour_val):
+		return {"ok": false, "reason": "invalid_render_hour"}
+	var render_h: float = fposmod(hour_val, 24.0)
+	var is_in: bool = scene_loader != null and scene_loader.is_indoor_scene
+	var w_id: String = scene_loader.scene_weather if scene_loader != null else "clear_pollen"
+	var b_id: String = scene_loader.outdoor_biome if scene_loader != null else "meadow_summer"
+	if nature != null and nature.animating_sky():
+		w_id = nature.base_weather
+	var is_arid: bool = (not is_in) and (b_id == "arid_sandstone")
+	var is_rain_out: bool = (not is_in) and (w_id == "summer_rain")
+	var rain_amt: float = 1.0 if is_rain_out else 0.0
+	var wind_mult: float = 1.48 if is_rain_out else (1.22 if (not is_in and w_id == "falling_leaves") else 1.0)
+
+	var night_evening: float = smoothstep(18.25, 20.10, render_h)
+	var night_morning: float = 1.0 - smoothstep(5.05, 6.65, render_h)
+	var night_w: float = clampf(maxf(night_evening, night_morning), 0.0, 1.0)
+
+	var dusk_afternoon: float = smoothstep(15.35, 17.45, render_h) * (1.0 - smoothstep(18.45, 19.75, render_h))
+	var dawn_morning: float = smoothstep(5.35, 6.35, render_h) * (1.0 - smoothstep(6.75, 8.10, render_h)) * 0.78
+	var dusk_w: float = clampf(maxf(dusk_afternoon, dawn_morning) * (1.0 - night_w * 0.88), 0.0, 1.0)
+
 	var moon_q: Quaternion = Quaternion.from_euler(Vector3(deg_to_rad(-50.0), deg_to_rad(-28.0), 0.0))
-	var day_u: float = clampf((solar_hour - 5.8) / (19.0 - 5.8), 0.0, 1.0)
+	var day_u: float = clampf((render_h - 5.8) / (19.0 - 5.8), 0.0, 1.0)
 	var arc_yaw: float = lerpf(-48.0, 46.0, day_u)
 	var arc_sin: float = sin(day_u * PI)
 	var arc_pitch: float = -42.0
@@ -924,13 +1211,13 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 		arc_pitch = lerpf(horizon_p, -56.0, arc_sin)
 	var sun_q: Quaternion = Quaternion.from_euler(Vector3(deg_to_rad(arc_pitch), deg_to_rad(arc_yaw), 0.0))
 	var final_q: Quaternion = sun_q
-	if solar_hour < 4.8 or solar_hour > 20.3:
+	if render_h < 4.8 or render_h > 20.3:
 		final_q = moon_q
-	elif solar_hour < 5.8:
-		var dawn_t: float = smoothstep(4.8, 5.8, solar_hour)
+	elif render_h < 5.8:
+		var dawn_t: float = smoothstep(4.8, 5.8, render_h)
 		final_q = moon_q.slerp(sun_q, dawn_t)
-	elif solar_hour > 19.0:
-		var dusk_t: float = smoothstep(19.0, 20.3, solar_hour)
+	elif render_h > 19.0:
+		var dusk_t: float = smoothstep(19.0, 20.3, render_h)
 		final_q = sun_q.slerp(moon_q, dusk_t)
 
 	var sun_basis: Basis = Basis(final_q)
@@ -944,7 +1231,9 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 
 	catalog.apply_continuous_lighting_state(dusk_w, night_w, is_in, w_id, b_id)
 	if scene_loader != null:
+		var saved_last_preset: int = scene_loader.last_time_preset
 		scene_loader.apply_continuous_lights(dusk_w, night_w, w_id, dir_to_sun)
+		scene_loader.last_time_preset = saved_last_preset
 
 	mat_ground_shared.set_shader_parameter("rain_amount", rain_amt)
 
@@ -962,7 +1251,7 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 	sun_light.light_color = day_sun_c.lerp(dusk_sun_c, dusk_w).lerp(night_sun_c, night_w)
 
 	var day_sun_e: float = 0.74 if is_rain_out else (1.02 if is_in else (1.08 if is_arid else 1.04))
-	var twilight_dip: float = _eval_twilight_energy_dip(solar_hour)
+	var twilight_dip: float = _eval_twilight_energy_dip(render_h)
 	sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.42 if is_in else 0.40, night_w) * twilight_dip
 
 	var day_amb_c: Color = Color("#657A92") if is_rain_out else (Color("#7E889E") if is_in else (Color("#7D768E") if is_arid else Color("#6C7A91")))
@@ -998,30 +1287,20 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 			if is_instance_valid(act):
 				act.set_bubble_ambient_tint(bubble_t)
 
-	sync_atmosphere_uniforms()
+	sync_atmosphere_uniforms(render_h)
 
 	var phase_zh: String = "晴昼"
 	if night_w >= 0.55:
 		phase_zh = "星夜"
 	elif dusk_w >= 0.40:
-		phase_zh = "朝霞" if solar_hour < 12.0 else "晚霞"
-	elif solar_hour >= 14.5:
+		phase_zh = "朝霞" if render_h < 12.0 else "晚霞"
+	elif render_h >= 14.5:
 		phase_zh = "午后"
-
-	if workbench != null:
-		workbench.update_solar_badge(solar_hour, phase_zh)
-		if workbench.is_open:
-			workbench._refresh_status_text()
-	if pocket_hud != null:
-		pocket_hud.sync_top_bar()
-		if pocket_hud.is_resident_card_open:
-			pocket_hud._refresh_resident_card_contents()
 
 	return {
 		"ok": true,
-		"solar_hour": snappedf(solar_hour, 0.01),
+		"render_hour": snappedf(render_h, 0.01),
 		"phase": phase_zh,
-		"label": workbench.current_solar_label if workbench != null else phase_zh,
 		"dusk_mix": snappedf(dusk_w, 0.001),
 		"night_mix": snappedf(night_w, 0.001),
 		"sun_pitch_deg": snappedf(sun_pitch, 0.1),
@@ -1029,28 +1308,29 @@ func set_solar_hour(hour_val: float) -> Dictionary:
 	}
 
 
-func sync_atmosphere_uniforms() -> void:
+func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 	## r31 · 统一同步云量日照衰减、地表湿度/降水分离、雨后日照碎返光、风势联动及 Forward+ 三维晨雾/雨后薄霭
 	var is_in: bool = scene_loader != null and scene_loader.is_indoor_scene
 	var b_id: String = scene_loader.outdoor_biome if scene_loader != null else "meadow_summer"
 	var w_id: String = scene_loader.scene_weather if scene_loader != null else "clear_pollen"
 	var is_arid: bool = (not is_in) and (b_id == "arid_sandstone")
+	var eff_h: float = fposmod(override_hour, 24.0) if (override_hour >= 0.0 and is_finite(override_hour)) else get_effective_render_hour()
 
-	var night_evening: float = smoothstep(18.25, 20.10, solar_hour)
-	var night_morning: float = 1.0 - smoothstep(5.05, 6.65, solar_hour)
+	var night_evening: float = smoothstep(18.25, 20.10, eff_h)
+	var night_morning: float = 1.0 - smoothstep(5.05, 6.65, eff_h)
 	var night_w: float = clampf(maxf(night_evening, night_morning), 0.0, 1.0)
 
-	var dusk_afternoon: float = smoothstep(15.35, 17.45, solar_hour) * (1.0 - smoothstep(18.45, 19.75, solar_hour))
-	var dawn_morning: float = smoothstep(5.35, 6.35, solar_hour) * (1.0 - smoothstep(6.75, 8.10, solar_hour)) * 0.78
+	var dusk_afternoon: float = smoothstep(15.35, 17.45, eff_h) * (1.0 - smoothstep(18.45, 19.75, eff_h))
+	var dawn_morning: float = smoothstep(5.35, 6.35, eff_h) * (1.0 - smoothstep(6.75, 8.10, eff_h)) * 0.78
 	var dusk_w: float = clampf(maxf(dusk_afternoon, dawn_morning) * (1.0 - night_w * 0.88), 0.0, 1.0)
-	var morning_w: float = smoothstep(5.05, 6.45, solar_hour) * (1.0 - smoothstep(7.85, 9.85, solar_hour)) * (1.0 - night_w)
+	var morning_w: float = smoothstep(5.05, 6.45, eff_h) * (1.0 - smoothstep(7.85, 9.85, eff_h)) * (1.0 - night_w)
 
 	var live_rain: float = 0.0
 	var live_wet: float = 0.0
 	var live_cover: float = 0.0
 	var live_wind: float = 0.0
 	if not is_in:
-		if nature != null and bool(nature.automatic):
+		if nature != null and (bool(nature.automatic) or bool(nature.deterministic_model_enabled)):
 			live_rain = clampf(float(nature.rain), 0.0, 1.0)
 			live_wet = clampf(float(nature.wet), 0.0, 1.0)
 			live_cover = clampf(float(nature.cover), 0.0, 1.0)
@@ -1073,7 +1353,7 @@ func sync_atmosphere_uniforms() -> void:
 		sun_light.light_color = day_sun_c.lerp(Color("#FFB457"), dusk_w).lerp(Color("#86A4D4"), night_w)
 		var base_day_e: float = 1.08 if is_arid else 1.04
 		var day_sun_e: float = lerpf(base_day_e, 0.74, cloud_dim)
-		sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.40, night_w) * _eval_twilight_energy_dip(solar_hour)
+		sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.40, night_w) * _eval_twilight_energy_dip(eff_h)
 
 		var clear_amb_c: Color = Color("#7D768E") if is_arid else Color("#6C7A91")
 		var day_amb_c: Color = clear_amb_c.lerp(Color("#657A92"), cloud_dim)
@@ -1235,6 +1515,8 @@ func validate_command_resident() -> void:
 
 
 func replace_command_resident_id(old_cid: String, new_cid: String) -> void:
+	if gameplay_runtime != null and not old_cid.is_empty() and old_cid != new_cid:
+		gameplay_runtime.on_resident_renamed(old_cid, new_cid)
 	if old_cid.is_empty() or command_resident_id != old_cid:
 		return
 	command_resident_id = new_cid
@@ -1247,6 +1529,8 @@ func _light_touch_resident(actor: ValleyResidentActor) -> Dictionary:
 	var perception: Dictionary = actor.react_to_light_touch()
 	if autonomy_director != null and autonomy_director.has_method("record_player_touch_perception"):
 		autonomy_director.record_player_touch_perception(actor, String(perception.get("feedback", "")))
+	if gameplay_runtime != null:
+		gameplay_runtime.record_light_touch(actor, String(perception.get("feedback", "")))
 	if scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
 		select_command_resident(actor)
 	else:
@@ -1424,6 +1708,9 @@ func _input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 				return
 		if kev.keycode == KEY_ESCAPE:
+			if command_input != null and command_input.dismiss_popups():
+				get_viewport().set_input_as_handled()
+				return
 			if workbench != null and workbench.is_open:
 				if workbench.search_input != null and workbench.search_input.has_focus():
 					workbench.search_input.release_focus()
@@ -1459,20 +1746,29 @@ func _unhandled_input(event: InputEvent) -> void:
 				pocket_hud._capture_polaroid_photo()
 				return
 			elif cam_k == KEY_T:
-				_apply_time_of_day(time_preset + 1)
+				if is_formal_world() and not _is_dev_mode_active():
+					cycle_visual_light_preview()
+				else:
+					_apply_time_of_day(time_preset + 1)
 				return
-			elif not (cam_k in [KEY_Q, KEY_E, KEY_COMMA, KEY_PERIOD, KEY_HOME, KEY_F2, KEY_F3]):
+			elif not (cam_k in [KEY_Q, KEY_E, KEY_COMMA, KEY_PERIOD, KEY_HOME]):
 				return
 
 	if event is InputEventMouseMotion:
 		var mm_breeze: InputEventMouseMotion = event as InputEventMouseMotion
 		_update_mouse_meadow_breeze(mm_breeze.position)
 		_show_passage_hint(mm_breeze.position)
+		if command_input != null and (workbench == null or not workbench.is_open) and (pocket_hud == null or not pocket_hud.is_camera_mode):
+			if command_input.handle_mouse_motion_for_rmb(mm_breeze):
+				return
 
 	if event is InputEventMouseButton:
 		var mb_ev: InputEventMouseButton = event as InputEventMouseButton
 		var allow_rmb_peek: bool = (mb_ev.button_index == MOUSE_BUTTON_RIGHT) and (workbench == null or not workbench.is_open)
 		var allow_mmb_peek: bool = (mb_ev.button_index == MOUSE_BUTTON_MIDDLE)
+		if allow_rmb_peek and command_input != null and (pocket_hud == null or not pocket_hud.is_camera_mode):
+			command_input.handle_right_button(mb_ev)
+			return
 		if allow_rmb_peek or allow_mmb_peek:
 			if mb_ev.pressed:
 				is_mouse_peeking = true
@@ -1501,8 +1797,14 @@ func _unhandled_input(event: InputEvent) -> void:
 			if workbench.handle_workbench_input(event):
 				return
 			return
+		# Silent Space reel-in during active fishing bite window
+		if kev.keycode == KEY_SPACE and not kev.alt_pressed and not kev.ctrl_pressed and not kev.meta_pressed:
+			if command_input != null and (workbench == null or not workbench.is_open):
+				if command_input.handle_silent_space():
+					return
+		# Camera framing shortcuts allowed in all modes
 		match kev.keycode:
-			KEY_F6, KEY_F7:
+			KEY_F7:
 				nature.shortcut(kev.keycode)
 				return
 			KEY_Q, KEY_E:
@@ -1518,91 +1820,88 @@ func _unhandled_input(event: InputEvent) -> void:
 			KEY_HOME:
 				_on_workbench_peek_step(0)
 				return
-			KEY_F1:
-				if not is_formal_world():
+		# Explicit developer-only hotkeys (hidden in formal consumer mode)
+		if _is_dev_mode_active():
+			match kev.keycode:
+				KEY_F6:
+					nature.shortcut(kev.keycode)
+					return
+				KEY_F1:
 					load_standalone_scene(10)
-				return
-			KEY_F2:
-				set_solar_hour(solar_hour - 0.75)
-				return
-			KEY_F3:
-				set_solar_hour(solar_hour + 0.75)
-				return
-			KEY_0:
-				if not is_formal_world():
-					load_standalone_scene(9)
-				return
-			KEY_1:
-				if not is_formal_world():
-					load_standalone_scene(0)
-				return
-			KEY_2:
-				if not is_formal_world():
-					load_standalone_scene(1)
-				return
-			KEY_3:
-				if not is_formal_world():
-					load_standalone_scene(2)
-				return
-			KEY_4:
-				if not is_formal_world():
-					load_standalone_scene(3)
-				return
-			KEY_5:
-				if not is_formal_world():
-					load_standalone_scene(4)
-				return
-			KEY_6:
-				if not is_formal_world():
-					load_standalone_scene(5)
-				return
-			KEY_7:
-				if not is_formal_world():
-					load_standalone_scene(6)
-				return
-			KEY_8:
-				if not is_formal_world():
-					load_standalone_scene(7)
-				return
-			KEY_9:
-				if not is_formal_world():
-					load_standalone_scene(8)
-				return
-			KEY_H:
-				if not workbench.is_open:
-					if autonomy_director != null and scene_loader != null:
-						for act_h in scene_loader.resident_actors:
-							if is_instance_valid(act_h):
-								autonomy_director.notify_external_override(act_h.char_id, 12.0)
-					scene_loader.toggle_nearby_residents_seating(false)
-					if pocket_hud != null and pocket_hud.is_resident_card_open:
-						pocket_hud._refresh_resident_card_contents()
 					return
-			KEY_M:
-				if not workbench.is_open:
-					_cycle_outdoor_biome()
+				KEY_F2:
+					set_solar_hour(solar_hour - 0.75)
 					return
-			KEY_U:
-				if not workbench.is_open:
-					if kev.shift_pressed:
-						nature.shortcut(KEY_U)
-					else:
-						_cycle_outdoor_weather()
-					return
-			KEY_P:
-				if not workbench.is_open:
-					toggle_pixelation()
-					return
-			KEY_T:
-				if kev.shift_pressed:
+				KEY_F3:
 					set_solar_hour(solar_hour + 0.75)
-				else:
-					_apply_time_of_day(time_preset + 1)
-				return
-			KEY_R:
-				if not workbench.is_open:
-					scene_loader.trigger_summerhouse_replay()
 					return
+				KEY_0:
+					load_standalone_scene(9)
+					return
+				KEY_1:
+					load_standalone_scene(0)
+					return
+				KEY_2:
+					load_standalone_scene(1)
+					return
+				KEY_3:
+					load_standalone_scene(2)
+					return
+				KEY_4:
+					load_standalone_scene(3)
+					return
+				KEY_5:
+					load_standalone_scene(4)
+					return
+				KEY_6:
+					load_standalone_scene(5)
+					return
+				KEY_7:
+					load_standalone_scene(6)
+					return
+				KEY_8:
+					load_standalone_scene(7)
+					return
+				KEY_9:
+					load_standalone_scene(8)
+					return
+				KEY_H:
+					if not workbench.is_open:
+						if autonomy_director != null and scene_loader != null:
+							for act_h in scene_loader.resident_actors:
+								if is_instance_valid(act_h):
+									autonomy_director.notify_external_override(act_h.char_id, 12.0)
+						scene_loader.toggle_nearby_residents_seating(false)
+						if pocket_hud != null and pocket_hud.is_resident_card_open:
+							pocket_hud._refresh_resident_card_contents()
+						return
+				KEY_M:
+					if not workbench.is_open:
+						_cycle_outdoor_biome()
+						return
+				KEY_U:
+					if not workbench.is_open:
+						if kev.shift_pressed:
+							nature.shortcut(KEY_U)
+						else:
+							_cycle_outdoor_weather()
+						return
+				KEY_P:
+					if not workbench.is_open:
+						toggle_pixelation()
+						return
+				KEY_T:
+					if kev.ctrl_pressed and kev.shift_pressed:
+						set_solar_hour(solar_hour + 1.0)
+					elif kev.shift_pressed:
+						set_solar_hour(solar_hour + 0.75)
+					else:
+						_apply_time_of_day(time_preset + 1)
+					return
+				KEY_R:
+					if not workbench.is_open:
+						scene_loader.trigger_summerhouse_replay()
+						return
 
 	if workbench.is_open:
 		if workbench.handle_workbench_input(event):
@@ -1611,29 +1910,9 @@ func _unhandled_input(event: InputEvent) -> void:
 	if not workbench.is_open and (pocket_hud == null or not pocket_hud.is_camera_mode) and event is InputEventMouseButton and event.pressed:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_LEFT:
-			var hit_res: ValleyResidentActor = _raycast_resident(mb.position)
-			if hit_res != null:
-				_light_touch_resident(hit_res)
+			if command_input != null:
+				command_input.handle_left_click(mb.position)
 				return
-			var portal := _portal_hit(mb.position)
-			if not portal.is_empty():
-				var inside := scene_loader.is_indoor_scene
-				if load_scene_by_path(portal.destination, false, portal.uid) and inside and scene_loader.is_indoor_scene:
-					var shade := ColorRect.new()
-					shade.color = ValleyPocketUiTheme.COL_INK_DEEP
-					shade.modulate.a = 0.88
-					shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
-					add_child(shade)
-					shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-					var tween := shade.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-					tween.tween_property(shade, "modulate:a", 0.0, 0.19)
-					tween.tween_callback(shade.queue_free)
-				return
-			var fn_uid: String = _raycast_functional_asset(mb.position)
-			if not fn_uid.is_empty() and scene_loader.capability_bus != null:
-				scene_loader.capability_bus.interact_with_asset_uid(scene_loader, fn_uid)
-				return
-			clear_command_resident()
 
 
 func _run_external_rpc_daemon_hold() -> void:

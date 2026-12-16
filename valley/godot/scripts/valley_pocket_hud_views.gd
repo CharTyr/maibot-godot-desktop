@@ -404,8 +404,13 @@ class WorldBubbleOverlayControl extends Control:
 		)
 
 		var placed_bubbles: Array[Rect2] = []
-		var top_safe_y := 64.0 if not (hud != null and hud.get("is_camera_mode") == true) else 24.0
-		var bot_safe_y := win_sz.y - 76.0
+		var is_compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
+		var is_quiet: bool = hud != null and hud.get("is_companion_quiet") == true
+		var is_cam_m: bool = hud != null and hud.get("is_camera_mode") == true
+		var top_safe_y := 24.0 if (is_quiet or is_cam_m) else (42.0 if is_compact else 64.0)
+		var bot_safe_y := (win_sz.y - 12.0) if is_quiet else ((win_sz.y - 44.0) if is_compact else (win_sz.y - 76.0))
+		var wrap_max_w := 116.0 if is_compact else 152.0
+		var side_margin := 10.0 if is_compact else 14.0
 
 		for act in speakers:
 			var info: Dictionary = act.active_bubble_info
@@ -417,31 +422,48 @@ class WorldBubbleOverlayControl extends Control:
 			var fill_col: Color = em_meta[2]
 
 			var fsize := 12
-			var lines := _wrap_pixel_lines(font, text_s, fsize, 152.0)
+			var is_bang_badge: bool = (text_s == "!") or (emote_s.strip_edges().to_lower() == "alert" and text_s.is_empty())
+			var lines := PackedStringArray()
 			var has_icon := not em_icon.is_empty()
-			var text_w := 0.0
-			for ln in lines:
-				text_w = maxf(text_w, font.get_string_size(ln, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x)
-
 			var pad_x := 10.0
 			var pad_y := 6.0
-			var icon_span := (16.0 if lines.size() > 0 else 14.0) if has_icon else 0.0
-			var box_w := roundf(clampf(pad_x * 2.0 + icon_span + text_w, 34.0, 204.0))
-			if int(box_w) % 2 == 1:
-				box_w += 1.0
+			var icon_span := 0.0
 			var line_h := 16.0
-			var content_h := maxf(14.0, float(maxi(1, lines.size())) * line_h)
-			var box_h := roundf(pad_y * 2.0 + content_h)
-			if int(box_h) % 2 == 1:
-				box_h += 1.0
+			var box_w := 30.0
+			var box_h := 26.0
+			if is_bang_badge:
+				has_icon = false
+				box_w = 30.0
+				box_h = 26.0
+			else:
+				lines = _wrap_pixel_lines(font, text_s, fsize, wrap_max_w)
+				var text_w := 0.0
+				for ln in lines:
+					text_w = maxf(text_w, font.get_string_size(ln, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x)
+				icon_span = (16.0 if lines.size() > 0 else 14.0) if has_icon else 0.0
+				var max_box_w := 148.0 if is_compact else 204.0
+				box_w = roundf(clampf(pad_x * 2.0 + icon_span + text_w, 34.0, max_box_w))
+				if int(box_w) % 2 == 1:
+					box_w += 1.0
+				var content_h := maxf(14.0, float(maxi(1, lines.size())) * line_h)
+				box_h = roundf(pad_y * 2.0 + content_h)
+				if int(box_h) % 2 == 1:
+					box_h += 1.0
 
 			var crown_y := maxf(2.05, act._bubble_base_y - 0.14)
 			var anchor_sp := _world_to_hud(cam, act.global_position + Vector3(0.0, crown_y, 0.0), win_sz)
 			var base_pos := Vector2(anchor_sp.x - box_w * 0.5, anchor_sp.y - box_h - 9.0 * zoom_scale)
+			var near_top_edge: bool = base_pos.y < top_safe_y + 4.0
+			var side_tail_dir: int = 0 # 0 = bottom tail, -1 = bubble on right (tail on left), 1 = bubble on left (tail on right)
 
-			# 防遮挡求解：多梯级水平/垂直偏移 + 已放置气泡上方/侧方精确避让 + 打开面板避让，严保 4 人同屏边缘与双行长气泡 0 重叠
+			# 防遮挡求解：多梯级水平/垂直偏移 + 顶部贴边自动切左右侧挂尾标 + 已放置气泡避让
 			var x_offsets: Array[float] = [0.0, -42.0, 42.0, -84.0, 84.0, -128.0, 128.0, -176.0, 176.0, 224.0, -224.0]
 			var y_offsets: Array[float] = [0.0, -22.0, -44.0, -68.0, -96.0, -128.0, -162.0, -198.0, 16.0, 38.0]
+			if near_top_edge:
+				var face_clear_x := 28.0 * zoom_scale
+				x_offsets.insert(0, (anchor_sp.x + face_clear_x) - base_pos.x)
+				x_offsets.insert(1, (anchor_sp.x - face_clear_x - box_w) - base_pos.x)
+				y_offsets.insert(0, maxf(top_safe_y, anchor_sp.y - box_h * 0.5) - base_pos.y)
 			for pb_prev in placed_bubbles:
 				y_offsets.append((pb_prev.position.y - box_h - 14.0) - base_pos.y)
 				x_offsets.append((pb_prev.end.x + 8.0) - base_pos.x)
@@ -463,7 +485,7 @@ class WorldBubbleOverlayControl extends Control:
 
 			for dy in y_offsets:
 				for dx in x_offsets:
-					var cand_x := roundf(clampf(base_pos.x + dx, 14.0, maxf(14.0, win_sz.x - box_w - 14.0)))
+					var cand_x := roundf(clampf(base_pos.x + dx, side_margin, maxf(side_margin, win_sz.x - box_w - side_margin)))
 					var cand_y := roundf(clampf(base_pos.y + dy, top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - 7.0)))
 					var cand_r := Rect2(Vector2(cand_x, cand_y), Vector2(box_w, box_h + 7.0))
 					var eff_dx := cand_x - base_pos.x
@@ -504,7 +526,7 @@ class WorldBubbleOverlayControl extends Control:
 			_anim_states[act.char_id] = st_d
 
 			var final_pos := Vector2(
-				clampf(roundf(base_pos.x + smooth_shift.x), 14.0, maxf(14.0, win_sz.x - box_w - 14.0)),
+				clampf(roundf(base_pos.x + smooth_shift.x), side_margin, maxf(side_margin, win_sz.x - box_w - side_margin)),
 				clampf(roundf(base_pos.y + smooth_shift.y), top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - 7.0))
 			)
 			var final_rect := Rect2(final_pos, Vector2(box_w, box_h))
@@ -512,6 +534,13 @@ class WorldBubbleOverlayControl extends Control:
 			placed_bubbles.append(full_bubble_rect)
 			last_placed_rects.append(full_bubble_rect)
 			last_placed_by_char[act.char_id] = full_bubble_rect
+
+			# Determine side-mounted tail when positioned beside head near top safe zone
+			if final_rect.end.y > anchor_sp.y - 4.0:
+				if final_rect.position.x >= anchor_sp.x + 8.0:
+					side_tail_dir = -1
+				elif final_rect.end.x <= anchor_sp.x - 8.0:
+					side_tail_dir = 1
 
 			# 140ms 柔和背弹插值 (0 -> 1.04 -> 1.0)
 			var raw_t := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)
@@ -526,6 +555,10 @@ class WorldBubbleOverlayControl extends Control:
 
 			var tail_tip_x := clampf(roundf(anchor_sp.x), final_rect.position.x + 11.0, final_rect.end.x - 11.0)
 			var pivot := Vector2(tail_tip_x, final_rect.end.y + 6.0)
+			if side_tail_dir == -1:
+				pivot = Vector2(final_rect.position.x - 5.0, clampf(roundf(anchor_sp.y), final_rect.position.y + 8.0, final_rect.end.y - 8.0))
+			elif side_tail_dir == 1:
+				pivot = Vector2(final_rect.end.x + 5.0, clampf(roundf(anchor_sp.y), final_rect.position.y + 8.0, final_rect.end.y - 8.0))
 			draw_set_transform(pivot, 0.0, Vector2(s_back, s_back))
 
 			var rx := roundf(final_rect.position.x - pivot.x)
@@ -546,29 +579,52 @@ class WorldBubbleOverlayControl extends Control:
 			draw_rect(Rect2(rx + 4, ry + 2, rw - 8, 2), hi, true)
 			draw_rect(Rect2(rx + 4, ry + rh - 4, rw - 8, 2), bev, true)
 
-			# 底部阶梯像素小尖角尾巴 (始终精准指向说话角色头顶)
-			var tx := 0.0
-			var ty := ry + rh
-			draw_rect(Rect2(tx - 5, ty - 2, 10, 2), bg, true)
-			draw_rect(Rect2(tx - 5, ty, 10, 2), ink, true)
-			draw_rect(Rect2(tx - 3, ty, 6, 2), bg, true)
-			draw_rect(Rect2(tx - 3, ty + 2, 6, 2), ink, true)
-			draw_rect(Rect2(tx - 1, ty + 2, 2, 2), bg, true)
-			draw_rect(Rect2(tx - 1, ty + 4, 2, 2), ink, true)
+			# 阶梯像素小尖角尾巴 (底部或左右侧挂)
+			if side_tail_dir == -1:
+				var lx := rx
+				draw_rect(Rect2(lx, -5, 2, 10), bg, true)
+				draw_rect(Rect2(lx - 2, -5, 2, 10), ink, true)
+				draw_rect(Rect2(lx - 2, -3, 2, 6), bg, true)
+				draw_rect(Rect2(lx - 4, -3, 2, 6), ink, true)
+				draw_rect(Rect2(lx - 4, -1, 2, 2), bg, true)
+				draw_rect(Rect2(lx - 6, -1, 2, 2), ink, true)
+			elif side_tail_dir == 1:
+				var r_edge := rx + rw
+				draw_rect(Rect2(r_edge - 2, -5, 2, 10), bg, true)
+				draw_rect(Rect2(r_edge, -5, 2, 10), ink, true)
+				draw_rect(Rect2(r_edge, -3, 2, 6), bg, true)
+				draw_rect(Rect2(r_edge + 2, -3, 2, 6), ink, true)
+				draw_rect(Rect2(r_edge + 2, -1, 2, 2), bg, true)
+				draw_rect(Rect2(r_edge + 4, -1, 2, 2), ink, true)
+			else:
+				var tx := 0.0
+				var ty := ry + rh
+				draw_rect(Rect2(tx - 5, ty - 2, 10, 2), bg, true)
+				draw_rect(Rect2(tx - 5, ty, 10, 2), ink, true)
+				draw_rect(Rect2(tx - 3, ty, 6, 2), bg, true)
+				draw_rect(Rect2(tx - 3, ty + 2, 6, 2), ink, true)
+				draw_rect(Rect2(tx - 1, ty + 2, 2, 2), bg, true)
+				draw_rect(Rect2(tx - 1, ty + 4, 2, 2), ink, true)
 
-			# 表情图标 + 14px 高清像素正文
-			var content_x := rx + pad_x
-			if has_icon:
-				var ic_tex := UI.get_icon(em_icon, Color(em_col.r, em_col.g, em_col.b, alpha), 12)
-				if ic_tex != null:
-					draw_texture(ic_tex, Vector2(roundf(content_x), roundf(ry + (rh - 12.0) * 0.5)))
-				content_x += icon_span
+			if is_bang_badge:
+				var bang_col := Color(Color("#C95B4B").r, Color("#C95B4B").g, Color("#C95B4B").b, alpha)
+				var bx0 := roundf(rx + rw * 0.5 - 2.0)
+				var by0 := roundf(ry + 5.0)
+				draw_rect(Rect2(bx0, by0, 4.0, 9.0), bang_col, true)
+				draw_rect(Rect2(bx0, by0 + 11.0, 4.0, 4.0), bang_col, true)
+			else:
+				var content_x := rx + pad_x
+				if has_icon:
+					var ic_tex := UI.get_icon(em_icon, Color(em_col.r, em_col.g, em_col.b, alpha), 12)
+					if ic_tex != null:
+						draw_texture(ic_tex, Vector2(roundf(content_x), roundf(ry + (rh - 12.0) * 0.5)))
+					content_x += icon_span
 
-			var text_col := Color(UI.COL_LIGHT_TEXT.r, UI.COL_LIGHT_TEXT.g, UI.COL_LIGHT_TEXT.b, alpha)
-			var asc := font.get_ascent(fsize)
-			for li in range(lines.size()):
-				var ly := roundf(ry + pad_y + float(li) * line_h + asc - 1.0)
-				draw_string(font, Vector2(roundf(content_x), ly), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, text_col)
+				var text_col := Color(UI.COL_LIGHT_TEXT.r, UI.COL_LIGHT_TEXT.g, UI.COL_LIGHT_TEXT.b, alpha)
+				var asc := font.get_ascent(fsize)
+				for li in range(lines.size()):
+					var ly := roundf(ry + pad_y + float(li) * line_h + asc - 1.0)
+					draw_string(font, Vector2(roundf(content_x), ly), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, text_col)
 
 			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
@@ -1397,7 +1453,7 @@ class FloorplanCanvas extends Control:
 		draw_circle(Vector2(cx_n, cy_n), 11.0, Color(0.85, 0.81, 0.73, 0.55))
 		draw_line(Vector2(cx_n, cy_n + 6), Vector2(cx_n, cy_n - 6), UI.COL_INK, 2.0)
 		draw_colored_polygon(PackedVector2Array([Vector2(cx_n, cy_n - 8), Vector2(cx_n - 4, cy_n - 2), Vector2(cx_n + 4, cy_n - 2)]), UI.COL_CORAL)
-		draw_string(f, Vector2(cx_n - 18, cy_n + 4), "N", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_LIGHT_DIM)
+		draw_string(f, Vector2(cx_n - 20, cy_n + 4), "北", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_LIGHT_DIM)
 
 		if not stair_link.is_empty():
 			_draw_staircase_symbol(stair_link["p0"], stair_link["p1"], f)
@@ -1432,6 +1488,10 @@ class FloorplanCanvas extends Control:
 				draw_texture(UI.get_icon("chevron_right", UI.COL_MINT_INK, 12), box_r.position + Vector2(38, 8))
 			else:
 				var tag_s := String(rb.get("tag", ""))
+				if tag_s == "1F":
+					tag_s = "一楼"
+				elif tag_s == "2F":
+					tag_s = "二楼"
 				draw_string(f, box_r.position + Vector2(10, 19), tag_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_LIGHT_DIM)
 
 			var lbl_s := String(rb.get("label", ""))
@@ -1816,7 +1876,7 @@ class PostcardPhotoView extends Control:
 # =============================================================================
 class CameraViewfinderOverlay extends Control:
 	var hide_bottom_left_corner: bool = false
-	var zoom_label_str: String = "1.0x"
+	var zoom_label_str: String = "远"
 
 	func _draw() -> void:
 		var m := 34.0

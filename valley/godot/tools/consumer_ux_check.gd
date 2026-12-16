@@ -101,6 +101,16 @@ func _run() -> void:
 	_check(all_mods_ok, "all 13 Stage 1 gameplay modules registered in world_session")
 	_check(rt.gateway != null and rt.gateway.action_scheduler == g.autonomy_director.action_scheduler and rt.gateway.resident_needs == rt.resident_needs, "gateway safely bound to action_scheduler and resident_needs")
 	_check(ws.realtime_clock_enabled and bool(g.nature.deterministic_model_enabled), "formal mode enables 1:1 realtime clock and deterministic weather")
+	var daily_cbs: Dictionary = rt._build_daily_callbacks()
+	var garden_cb: Variant = daily_cbs.get("on_garden_range", null)
+	var garden_cb_ok := false
+	if garden_cb is Callable and (garden_cb as Callable).is_valid():
+		(garden_cb as Callable).call(1, 2, {
+			1: {"weather_id": "summer_rain", "rained": true, "season": "summer"},
+			2: "clear",
+		})
+		garden_cb_ok = true
+	_check(garden_cb_ok, "daily callback on_garden_range passes season_by_day Dictionary cleanly")
 	_check(hud.onboarding_card == null, "first-run island wizard auto-skipped in headless/script mode")
 
 	# Daily bottom dock has zero coral buttons

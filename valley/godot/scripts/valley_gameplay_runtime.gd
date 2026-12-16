@@ -502,8 +502,23 @@ func _build_daily_callbacks() -> Dictionary:
 	var cbs: Dictionary = {}
 	if garden != null:
 		cbs["on_garden_range"] = func(first_d: int, last_d: int, weather_by_day: Dictionary) -> void:
-			var w_seed: int = int(world_session.world_seed) if world_session != null else 20260401
-			garden.advance_day_range(first_d, last_d, weather_by_day, w_seed)
+			var season_by_day: Dictionary = {}
+			var hemi: String = String(world_session.settings.get("hemisphere", "north")) if world_session != null else "north"
+			var base_day_key: int = int(last_clock_snapshot.get("civil_day_key", 20000))
+			if world_session != null and world_session.world_clock != null and int(world_session.world_clock.last_processed_day_key) > -999999000:
+				base_day_key = int(world_session.world_clock.last_processed_day_key)
+			var fallback_season: String = String(last_weather_sample.get("season", "spring"))
+			for d in range(first_d, last_d + 1):
+				var w_entry: Variant = weather_by_day.get(d, weather_by_day.get(String.num_int64(d), null))
+				if w_entry is Dictionary and not String((w_entry as Dictionary).get("season", "")).is_empty():
+					season_by_day[d] = String((w_entry as Dictionary)["season"])
+				elif weather_model != null:
+					var d_key: int = base_day_key - (last_d - d)
+					var m_idx: int = WeatherModelScript.month_from_day_key(d_key)
+					season_by_day[d] = WeatherModelScript.season_for_month(m_idx, hemi)
+				else:
+					season_by_day[d] = fallback_season
+			garden.advance_day_range(first_d, last_d, weather_by_day, season_by_day)
 	if foraging != null:
 		cbs["on_forage_range"] = func(_first_d: int, last_d: int, weather_by_day: Dictionary) -> void:
 			var w_seed: int = int(world_session.world_seed) if world_session != null else 20260401

@@ -79,9 +79,14 @@ var anchor_sit_hip_m: float = SIT_HIP_FROM_BOTTOM_M
 
 var sprite_mi: MeshInstance3D
 var shadow_mi: MeshInstance3D
+var selection_ring_mi: MeshInstance3D
+var is_player_selected: bool = false
+var active_activity_posture: String = ""
 var pick_body: StaticBody3D
 var sprite_mat: ShaderMaterial
 var shadow_mat: ShaderMaterial
+
+static var _selection_ring_tex_cache: ImageTexture = null
 
 # --- r18: 1:1 原生像素头顶对话/表情气泡节点 ---
 var bubble_mi: MeshInstance3D
@@ -287,6 +292,28 @@ func _ensure_scene_nodes_built() -> void:
 	shadow_mi.material_override = shadow_mat
 	shadow_mi.position = Vector3(0.0, 0.022, 0.04)
 	add_child(shadow_mi)
+
+	# 静态 2px 阶梯像素地面选中光环 (无浮点旋转/缩放脉冲，严格零 #000000)
+	var ring_mat := StandardMaterial3D.new()
+	ring_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	ring_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+	ring_mat.alpha_scissor_threshold = 0.5
+	ring_mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	ring_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	ring_mat.albedo_texture = _get_or_build_selection_ring_texture()
+	ring_mat.render_priority = 2
+	selection_ring_mi = MeshInstance3D.new()
+	selection_ring_mi.name = "PlayerSelectionRing"
+	var ring_pm := PlaneMesh.new()
+	ring_pm.size = Vector2(1.50, 0.75)
+	selection_ring_mi.mesh = ring_pm
+	selection_ring_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	selection_ring_mi.material_override = ring_mat
+	selection_ring_mi.position = Vector3(0.0, 0.026, 0.04)
+	selection_ring_mi.scale = Vector3.ONE
+	selection_ring_mi.rotation = Vector3.ZERO
+	selection_ring_mi.visible = is_player_selected
+	add_child(selection_ring_mi)
 
 	pick_body = StaticBody3D.new()
 	pick_body.name = "ResidentPickBody"
@@ -505,6 +532,142 @@ func react_to_light_touch() -> Dictionary:
 	return last_touch_perception
 
 
+static func _get_or_build_selection_ring_texture() -> ImageTexture:
+	if _selection_ring_tex_cache != null:
+		return _selection_ring_tex_cache
+	# 24x12 静态 2px 阶梯像素空心椭圆选中环（严格零 #000000）
+	var w: int = 24
+	var h: int = 12
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	img.fill(Color(1.0, 1.0, 1.0, 0.0))
+	var col_outline := Color("#422A2D")
+	var col_ring := Color("#EAC465")
+	var col_hi := Color("#FAF4E6")
+	for y in range(h):
+		for x in range(w):
+			# 2px 步进量化坐标呈现手绘像素椭圆阶梯轮廓
+			var qx: float = (float((x / 2) * 2) + 1.0) / float(w)
+			var qy: float = (float(y) + 0.5) / float(h)
+			var dx: float = (qx - 0.5) * 2.0
+			var dy: float = (qy - 0.5) * 2.0
+			var r2: float = dx * dx + dy * dy
+			if r2 > 1.0 or r2 < 0.44:
+				continue
+			if r2 >= 0.86 or r2 < 0.52:
+				img.set_pixel(x, y, col_outline)
+			elif y <= 3:
+				img.set_pixel(x, y, col_hi)
+			else:
+				img.set_pixel(x, y, col_ring)
+	_selection_ring_tex_cache = ImageTexture.create_from_image(img)
+	return _selection_ring_tex_cache
+
+
+func set_player_selected(selected: bool) -> void:
+	is_player_selected = selected
+	if selection_ring_mi != null:
+		selection_ring_mi.visible = selected
+		selection_ring_mi.scale = Vector3.ONE
+		selection_ring_mi.rotation = Vector3.ZERO
+		_sync_selection_ring_position(0.0)
+
+
+func _sync_selection_ring_position(hop_y: float = 0.0) -> void:
+	if selection_ring_mi == null:
+		return
+	selection_ring_mi.scale = Vector3.ONE
+	selection_ring_mi.rotation = Vector3.ZERO
+	if state == State.SITTING:
+		var floor_y: float = _compute_occlusion_floor_y()
+		selection_ring_mi.position = Vector3(0.0, floor_y - position.y + 0.026, 0.04)
+	else:
+		selection_ring_mi.position = Vector3(0.0, 0.026 - hop_y * 0.92, 0.04)
+
+
+func set_activity_posture(
+	posture_kind: String,
+	target_world_pos: Vector3 = Vector3.ZERO,
+	catalog: ValleyCatalog = null
+) -> Dictionary:
+	var clean: String = posture_kind.strip_edges().to_lower()
+	active_activity_posture = clean
+	if target_world_pos != Vector3.ZERO and state == State.STANDING:
+		face_towards_world_pos(target_world_pos, 10.0)
+	if clean.is_empty():
+		return {"ok": true, "posture": ""}
+
+	match clean:
+		"fishing":
+			if catalog != null and held_item_id.is_empty():
+				equip_handheld_prop(catalog, "fishing_rod")
+				set_meta("auto_activity_prop", true)
+			play_fishing_cue("casting")
+		"foraging":
+			if catalog != null and held_item_id.is_empty():
+				equip_handheld_prop(catalog, "flower_bouquet")
+				set_meta("auto_activity_prop", true)
+			play_foraging_cue()
+		"cooking":
+			if catalog != null and held_item_id.is_empty():
+				equip_handheld_prop(catalog, "croissant")
+				set_meta("auto_activity_prop", true)
+			play_cooking_cue("cooking")
+		"watering":
+			if catalog != null and held_item_id.is_empty():
+				equip_handheld_prop(catalog, "watering_can")
+				set_meta("auto_activity_prop", true)
+			show_pixel_bubble("check", "", 3.6)
+		"tea":
+			if catalog != null and held_item_id.is_empty():
+				equip_handheld_prop(catalog, "tea_cup")
+				set_meta("auto_activity_prop", true)
+			show_pixel_bubble("coffee", "", 4.2)
+		"napping":
+			_forced_blink_timer = maxf(_forced_blink_timer, 0.45)
+			show_pixel_bubble("think", "", 4.6)
+	return {"ok": true, "posture": active_activity_posture}
+
+
+func clear_activity_posture() -> void:
+	active_activity_posture = ""
+	if bool(get_meta("auto_activity_prop", false)) and held_item_id.is_empty():
+		unequip_handheld_prop()
+
+
+func play_fishing_cue(phase: String) -> void:
+	match phase.strip_edges().to_lower():
+		"casting", "waiting":
+			show_pixel_bubble("think", "", 3.2)
+		"nibbling":
+			show_pixel_bubble("question", "", 2.0)
+		"biting":
+			show_pixel_bubble("alert", "", 2.4)
+		"landed":
+			if state == State.STANDING:
+				trigger_greet_hop()
+			show_pixel_bubble("happy", "", 3.6)
+		"escaped":
+			show_pixel_bubble("sweat", "", 2.6)
+		_:
+			show_pixel_bubble("think", "", 2.8)
+
+
+func play_foraging_cue() -> void:
+	if state == State.STANDING:
+		trigger_greet_hop()
+	show_pixel_bubble("happy", "", 3.0)
+
+
+func play_cooking_cue(stage: String = "cooking") -> void:
+	match stage.strip_edges().to_lower():
+		"done", "finished", "served":
+			if state == State.STANDING:
+				trigger_greet_hop()
+			show_pixel_bubble("happy", "", 3.8)
+		_:
+			show_pixel_bubble("coffee", "", 4.0)
+
+
 func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: float = 5.5, style_tone: String = "") -> Dictionary:
 	var built: Dictionary = ValleyPropForge.build_bubble_texture(emote_id, text_str, style_tone)
 	var tex: Texture2D = built["texture"]
@@ -715,6 +878,7 @@ func _enter_standing_immediate(pos: Vector3) -> void:
 	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	shadow_mi.visible = true
 	shadow_mat.set_shader_parameter("opacity_scale", 1.0)
+	_sync_selection_ring_position(0.0)
 	pick_body.position = Vector3(0.0, 1.35, 0.10)
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform(0.0)
@@ -732,6 +896,7 @@ func _enter_sitting_immediate(anchor_pos: Vector3) -> void:
 	sprite_mi.scale = Vector3.ONE
 	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	shadow_mi.visible = false
+	_sync_selection_ring_position(0.0)
 	pick_body.position = Vector3(0.0, 0.92, 0.38)
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform(0.0)
@@ -1216,6 +1381,7 @@ func _process(delta: float) -> void:
 		position = current_anchor_pos
 		shadow_mi.position.y = 0.022
 		shadow_mat.set_shader_parameter("opacity_scale", 1.0)
+		_sync_selection_ring_position(0.0)
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform()
 		_refresh_sprite_texture()
@@ -1266,6 +1432,7 @@ func _process(delta: float) -> void:
 		sprite_mi.scale = Vector3.ONE
 		shadow_mi.position.y = 0.022 - hop_y * 0.92
 		shadow_mat.set_shader_parameter("opacity_scale", clampf(1.0 - hop_y * 1.4, 0.35, 1.0))
+		_sync_selection_ring_position(hop_y)
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform(0.0)
 	elif state == State.SITTING:
@@ -1274,6 +1441,7 @@ func _process(delta: float) -> void:
 		# texture swaps so it can animate without shifting the body or the prop.
 		sprite_mi.position = Vector3.ZERO
 		sprite_mi.scale = Vector3.ONE
+		_sync_selection_ring_position(0.0)
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform(0.0)
 

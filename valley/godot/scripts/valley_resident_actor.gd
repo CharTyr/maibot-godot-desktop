@@ -91,6 +91,9 @@ var hud_bubble_delegate: bool = false
 var _bubble_ttl: float = 0.0
 var _bubble_permanent: bool = false
 var _bubble_base_y: float = 2.98
+var light_touch_count: int = 0
+var last_touch_perception: Dictionary = {}
+var recent_perceptions: Array[Dictionary] = []
 
 # --- r18: 手持 3D 像素道具挂点节点 ---
 var prop_socket: Node3D
@@ -460,6 +463,45 @@ static func build_sitting_resident_mesh(
 
 func is_seated_or_seating() -> bool:
 	return state == State.SITTING or state == State.HOPPING_TO_SEAT
+
+
+func get_state_name() -> String:
+	match state:
+		State.STANDING:
+			return "standing"
+		State.HOPPING_TO_SEAT:
+			return "hopping_to_seat"
+		State.SITTING:
+			return "sitting"
+		State.HOPPING_TO_STAND:
+			return "hopping_to_stand"
+		State.WALKING:
+			return "walking"
+	return "unknown"
+
+
+func react_to_light_touch() -> Dictionary:
+	var feedback: String = "icon"
+	if state == State.STANDING:
+		trigger_greet_hop()
+		feedback = "hop_and_icon"
+	else:
+		_forced_blink_timer = maxf(_forced_blink_timer, 0.14)
+	show_pixel_bubble("heart", "", 1.8)
+	light_touch_count += 1
+	var perception := {
+		"seq": light_touch_count,
+		"kind": "player_light_touch",
+		"char_id": char_id,
+		"state": get_state_name(),
+		"feedback": feedback,
+		"ticks_msec": Time.get_ticks_msec()
+	}
+	last_touch_perception = perception.duplicate(true)
+	recent_perceptions.append(perception)
+	if recent_perceptions.size() > 16:
+		recent_perceptions.pop_front()
+	return last_touch_perception
 
 
 func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: float = 5.5, style_tone: String = "") -> Dictionary:

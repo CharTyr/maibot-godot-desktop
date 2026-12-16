@@ -536,25 +536,34 @@ func _make_online_led_dot(pos_xy: Vector2) -> ColorRect:
 	return dot
 
 
+func get_command_resident_id() -> String:
+	if game == null:
+		return ""
+	var cid: Variant = game.get("command_resident_id")
+	return String(cid) if cid is String else ""
+
+
 func _rebuild_top_right_portraits(actors: Array[ValleyResidentActor]) -> void:
 	if top_right_portraits_box == null:
 		return
 	var reg: ValleyCharacterRegistry = scene_loader.character_registry if scene_loader != null else null
+	var cmd_cid := get_command_resident_id()
 	var all_present: Array[String] = []
 	for a in actors:
 		if is_instance_valid(a) and not all_present.has(a.char_id):
 			all_present.append(a.char_id)
 	var cids: Array[String] = all_present.slice(0, 4)
-	if not selected_resident_id.is_empty() and all_present.has(selected_resident_id) and not cids.has(selected_resident_id):
+	var pinned_cid := selected_resident_id if is_resident_card_open else cmd_cid
+	if not pinned_cid.is_empty() and all_present.has(pinned_cid) and not cids.has(pinned_cid):
 		if cids.size() >= 4:
-			cids[3] = selected_resident_id
+			cids[3] = pinned_cid
 		else:
-			cids.append(selected_resident_id)
+			cids.append(pinned_cid)
 	if cids.is_empty():
 		var fb_cid := selected_resident_id if (not selected_resident_id.is_empty() and (reg == null or reg.has_character(selected_resident_id))) else "marina"
 		cids.append(fb_cid)
 
-	var sig := "%s|sel=%s|open=%d|live=%d" % [",".join(cids), selected_resident_id, 1 if is_resident_card_open else 0, actors.size()]
+	var sig := "%s|sel=%s|cmd=%s|open=%d|live=%d" % [",".join(cids), selected_resident_id, cmd_cid, 1 if is_resident_card_open else 0, actors.size()]
 	if sig == _portrait_strip_sig and top_right_portrait_btn != null and is_instance_valid(top_right_portrait_btn):
 		return
 	_portrait_strip_sig = sig
@@ -573,8 +582,10 @@ func _rebuild_top_right_portraits(actors: Array[ValleyResidentActor]) -> void:
 
 	for i in range(cids.size()):
 		var cid := cids[i]
-		var is_sel := (cid == selected_resident_id) or (selected_resident_id.is_empty() and i == 0)
-		var tone_s := "mint" if (is_sel and (is_resident_card_open or cids.size() > 1)) else "normal"
+		var is_card_focus := is_resident_card_open and ((cid == selected_resident_id) or (selected_resident_id.is_empty() and i == 0))
+		var is_cmd_sel := (not is_resident_card_open) and (not cmd_cid.is_empty()) and (cid == cmd_cid)
+		var is_highlighted := is_card_focus or is_cmd_sel
+		var tone_s := "mint" if is_highlighted else "normal"
 		var pbtn := UI.PocketKeyButton.new("users", _char_display_name(cid), false, tone_s, btn_sz, true)
 		pbtn.custom_face_tex = UI.get_character_face_icon(reg, cid)
 		var dot := _make_online_led_dot(dot_pos)
@@ -586,7 +597,7 @@ func _rebuild_top_right_portraits(actors: Array[ValleyResidentActor]) -> void:
 			_on_top_right_portrait_clicked(cap_cid)
 		)
 		top_right_portraits_box.add_child(pbtn)
-		if is_sel or top_right_portrait_btn == null:
+		if is_highlighted or top_right_portrait_btn == null:
 			top_right_portrait_btn = pbtn
 			portrait_online_dot = dot
 
@@ -905,6 +916,8 @@ func _find_live_resident_by_cid(cid: String) -> ValleyResidentActor:
 
 
 func _validate_or_close_resident_card_on_sync() -> void:
+	if game != null and game.has_method("validate_command_resident"):
+		game.call("validate_command_resident")
 	if scene_loader == null:
 		inspected_resident_actor = null
 		return
@@ -1144,6 +1157,8 @@ func _summon_or_switch_character(want_cid: String) -> void:
 		return
 	if not rep_id.is_empty() and is_instance_valid(cur_act):
 		cur_act.clear_pixel_bubble()
+		if game != null and game.has_method("replace_command_resident_id"):
+			game.call("replace_command_resident_id", rep_id, want_cid)
 	_append_diary("users", _char_display_name(want_cid), "推门来到了屋里")
 	_focus_resident(want_cid)
 
@@ -1539,6 +1554,8 @@ func _apply_appearance(recipe: Dictionary, display_name: String, make_copy: bool
 	if act != null and not change_existing:
 		act.clear_pixel_bubble()
 	selected_resident_id = cid
+	if game != null and game.has_method("replace_command_resident_id"):
+		game.call("replace_command_resident_id", current, cid)
 	_portrait_strip_sig = ""
 	_append_diary("hanger", display_name, "换了新造型" if change_existing else "来到了山谷")
 	open_modal("")
@@ -2344,6 +2361,8 @@ func sync_all_state() -> void:
 	if active_modal == "maker" and (wb_open or scene_loader.current_scene_path != studio.source_scene):
 		open_modal("")
 	if wb_open:
+		if game != null and game.has_method("clear_command_resident"):
+			game.call("clear_command_resident")
 		if not active_modal.is_empty():
 			if is_instance_valid(_modal_tw):
 				_modal_tw.kill()
@@ -2448,10 +2467,6 @@ func handle_escape_shortcut() -> bool:
 func on_resident_clicked_in_world(act: ValleyResidentActor) -> void:
 	if act == null or not is_instance_valid(act):
 		return
-	selected_resident_id = act.char_id
-	inspected_resident_actor = act
 	sync_top_bar()
-	if is_resident_card_open:
+	if is_resident_card_open and selected_resident_id == act.char_id:
 		_refresh_resident_card_contents()
-	else:
-		set_resident_card_open(true, act)

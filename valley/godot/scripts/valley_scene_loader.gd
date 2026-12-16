@@ -3090,14 +3090,16 @@ func resolve_safe_seat_stand_pos(
 	sq.shape = cap
 	sq.collision_mask = ValleyPhysicsContract.LAYER_WORLD_SOLID
 
+	var fallback_candidates: Array[Vector3] = [
+		seat_xz + fwd * 0.65,
+		seat_xz + fwd * 0.48,
+		seat_xz + right * 0.65,
+		seat_xz - right * 0.65,
+		seat_xz - fwd * 0.65
+	]
+
 	for pass_idx in range(2):
-		var cand_list: Array[Vector3] = strict_candidates if pass_idx == 0 else [
-			seat_xz + fwd * 0.65,
-			seat_xz + fwd * 0.48,
-			seat_xz + right * 0.65,
-			seat_xz - right * 0.65,
-			seat_xz - fwd * 0.65
-		]
+		var cand_list: Array[Vector3] = strict_candidates if pass_idx == 0 else fallback_candidates
 		sq.exclude = ([] as Array[RID]) if pass_idx == 0 else seat_rids
 		for raw_c in cand_list:
 			var c_pt: Vector3 = _clamp_indoor_stand_xz(raw_c)

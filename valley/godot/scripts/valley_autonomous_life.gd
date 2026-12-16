@@ -1176,6 +1176,14 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 		emit_signal("autonomous_activity_started", act.char_id, role, uid, summary)
 
 
+func record_player_touch_perception(actor: ValleyResidentActor, feedback: String = "") -> void:
+	## 玩家轻触居民只记录被动感知，不中断导航、不清除预约、也不触发外部接管或唤醒 Agent。
+	if actor == null or not is_instance_valid(actor):
+		return
+	var detail: String = "轻触回应(%s)" % feedback if not feedback.is_empty() else "轻触回应"
+	_record_event("player_light_touch", actor.char_id, "player", detail)
+
+
 func _record_event(kind: String, actor_id: String, target_id: String, summary: String) -> void:
 	_recent_events.append({
 		"t": snappedf(_sim_clock, 0.01),

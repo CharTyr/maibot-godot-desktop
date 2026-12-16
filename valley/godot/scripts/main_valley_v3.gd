@@ -43,6 +43,7 @@ var mat_ground_shared: ShaderMaterial
 var flora_scatter: MeadowFloraScatter
 
 var current_scene_idx: int = 0
+var command_resident_id: String = ""
 var world_session := preload("res://scripts/valley_world_session.gd").new()
 var _nav_rebake_countdown: int = 0
 var _nav_physics_sync_ticks: int = 0
@@ -463,6 +464,7 @@ func _apply_camera_header_from_scene_dict(pre_d: Dictionary) -> void:
 
 
 func _post_scene_loaded_sync() -> void:
+	command_resident_id = ""
 	passage_hint.hide()
 	outdoor_terrain_root.visible = not scene_loader.is_indoor_scene
 	if scene_loader.is_indoor_scene:
@@ -1143,6 +1145,67 @@ func _update_mouse_meadow_breeze(screen_pos: Vector2) -> void:
 			flora_scatter.update_mouse_breeze(Vector2(hit_p.x, hit_p.z))
 
 
+func get_command_resident() -> ValleyResidentActor:
+	if command_resident_id.is_empty() or scene_loader == null:
+		return null
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return null
+	for act in scene_loader.resident_actors:
+		if is_instance_valid(act) and not act.is_queued_for_deletion() and act.char_id == command_resident_id:
+			return act
+	return null
+
+
+func select_command_resident(actor: ValleyResidentActor) -> bool:
+	if actor == null or not is_instance_valid(actor) or actor.is_queued_for_deletion():
+		clear_command_resident()
+		return false
+	if scene_loader == null or scene_loader.current_scene_path.begins_with("guest://") or not scene_loader.resident_actors.has(actor):
+		clear_command_resident()
+		return false
+	command_resident_id = actor.char_id
+	if pocket_hud != null:
+		pocket_hud.sync_top_bar()
+	return true
+
+
+func clear_command_resident() -> void:
+	if command_resident_id.is_empty():
+		return
+	command_resident_id = ""
+	if pocket_hud != null:
+		pocket_hud.sync_top_bar()
+
+
+func validate_command_resident() -> void:
+	if command_resident_id.is_empty():
+		return
+	if get_command_resident() == null:
+		command_resident_id = ""
+
+
+func replace_command_resident_id(old_cid: String, new_cid: String) -> void:
+	if old_cid.is_empty() or command_resident_id != old_cid:
+		return
+	command_resident_id = new_cid
+	validate_command_resident()
+
+
+func _light_touch_resident(actor: ValleyResidentActor) -> Dictionary:
+	if actor == null or not is_instance_valid(actor):
+		return {}
+	var perception: Dictionary = actor.react_to_light_touch()
+	if autonomy_director != null and autonomy_director.has_method("record_player_touch_perception"):
+		autonomy_director.record_player_touch_perception(actor, String(perception.get("feedback", "")))
+	if scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
+		select_command_resident(actor)
+	else:
+		clear_command_resident()
+	if pocket_hud != null:
+		pocket_hud.on_resident_clicked_in_world(actor)
+	return perception
+
+
 func _raycast_resident(screen_pos: Vector2) -> ValleyResidentActor:
 	var vp_pt: Vector2 = screen_to_sub_vp(screen_pos)
 	var ro: Vector3 = pixel_cam.project_ray_origin(vp_pt)
@@ -1479,11 +1542,7 @@ func _unhandled_input(event: InputEvent) -> void:
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			var hit_res: ValleyResidentActor = _raycast_resident(mb.position)
 			if hit_res != null:
-				if autonomy_director != null:
-					autonomy_director.notify_external_override(hit_res.char_id, 18.0)
-				scene_loader.interact_with_resident(hit_res, false)
-				if pocket_hud != null:
-					pocket_hud.on_resident_clicked_in_world(hit_res)
+				_light_touch_resident(hit_res)
 				return
 			var portal := _portal_hit(mb.position)
 			if not portal.is_empty():
@@ -1502,6 +1561,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			var fn_uid: String = _raycast_functional_asset(mb.position)
 			if not fn_uid.is_empty() and scene_loader.capability_bus != null:
 				scene_loader.capability_bus.interact_with_asset_uid(scene_loader, fn_uid)
+				return
+			clear_command_resident()
 
 
 func _run_external_rpc_daemon_hold() -> void:

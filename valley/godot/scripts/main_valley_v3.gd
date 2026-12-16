@@ -994,7 +994,7 @@ func _sync_weather_and_lighting() -> void:
 func _get_active_window_size() -> Vector2:
 	if get_tree() != null and get_tree().root != null:
 		var rs: Vector2i = get_tree().root.size
-		if rs.x >= 64 and rs.y >= 64:
+		if rs.x > 64 and rs.y > 64:
 			return Vector2(rs)
 	return get_viewport_rect().size
 

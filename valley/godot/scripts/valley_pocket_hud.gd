@@ -483,6 +483,13 @@ func _maybe_show_first_run_island_wizard() -> void:
 	if _should_skip_onboarding_wizard() or onboarding_card != null:
 		return
 	var ws = game.get("world_session")
+	var wizard_backdrop := ColorRect.new()
+	wizard_backdrop.name = "FirstRunIslandBackdrop"
+	wizard_backdrop.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	wizard_backdrop.color = UI.COL_BACKDROP
+	wizard_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(wizard_backdrop)
+
 	onboarding_card = UI.PocketShellPanel.new(false, 12, 16, 14)
 	onboarding_card.name = "FirstRunIslandWizard"
 	onboarding_card.anchor_left = 0.5
@@ -493,7 +500,7 @@ func _maybe_show_first_run_island_wizard() -> void:
 	onboarding_card.offset_right = 160.0
 	onboarding_card.offset_top = -76.0
 	onboarding_card.offset_bottom = 76.0
-	add_child(onboarding_card)
+	wizard_backdrop.add_child(onboarding_card)
 
 	var vbox := VBoxContainer.new()
 	vbox.add_theme_constant_override("separation", 10)
@@ -511,12 +518,15 @@ func _maybe_show_first_run_island_wizard() -> void:
 		edit.add_theme_font_override("font", pf)
 	edit.add_theme_font_size_override("font_size", 12)
 	edit.add_theme_color_override("font_color", UI.COL_LIGHT_TEXT)
-	edit.add_theme_stylebox_override("normal", UI.make_pixel_tile_style(UI.COL_LIGHT_KEY, UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4))
+	edit.add_theme_color_override("caret_color", UI.COL_INK)
+	edit.add_theme_color_override("selection_color", Color(UI.COL_CORAL.r, UI.COL_CORAL.g, UI.COL_CORAL.b, 0.32))
+	var input_style := UI.make_pixel_tile_style(UI.COL_LIGHT_KEY, UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4)
+	var focus_style := UI.make_pixel_tile_style(UI.COL_LIGHT_LCD, UI.COL_CORAL, UI.COL_LIGHT_KEY_HI, 4)
+	edit.add_theme_stylebox_override("normal", input_style)
+	edit.add_theme_stylebox_override("focus", focus_style)
 	vbox.add_child(edit)
 
-	var ok_btn := UI.PocketKeyButton.new("check", "登岛", false, "coral", Vector2(108, 32), false, "登岛")
-	ok_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
-	ok_btn.pressed.connect(func() -> void:
+	var confirm_wizard := func() -> void:
 		var nm: String = edit.text.strip_edges()
 		if not nm.is_empty():
 			ws.island_name = nm
@@ -524,12 +534,24 @@ func _maybe_show_first_run_island_wizard() -> void:
 		if game.has_method("save_world"):
 			game.call("save_world")
 		onboarding_card.visible = false
-		onboarding_card.queue_free()
 		onboarding_card = null
+		wizard_backdrop.visible = false
+		wizard_backdrop.queue_free()
 		UI.play_sfx("success", self)
 		sync_top_bar()
+		if active_modal == "map":
+			_rebuild_map_modal()
+
+	edit.text_submitted.connect(func(_submitted_text: String) -> void:
+		confirm_wizard.call()
 	)
+
+	var ok_btn := UI.PocketKeyButton.new("check", "登岛", false, "coral", Vector2(108, 32), false, "登岛")
+	ok_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	ok_btn.pressed.connect(confirm_wizard)
 	vbox.add_child(ok_btn)
+	edit.call_deferred("grab_focus")
+	edit.set_deferred("caret_column", edit.text.length())
 
 
 func _is_formal_world() -> bool:
@@ -2692,6 +2714,10 @@ func _rebuild_map_modal() -> void:
 	var out_here := (actual_here_key == "__outdoor__")
 	var out_faces: Array[Texture2D] = live_faces if out_here else empty_faces
 	var out_label := world_topology.get_friendly_title(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH) if is_formal else "户外山谷"
+	if is_formal and game != null:
+		var ws_map = game.get("world_session")
+		if ws_map != null and not String(ws_map.island_name).strip_edges().is_empty():
+			out_label = String(ws_map.island_name).strip_edges()
 	var out_row := Views.MapDirectoryRow.new("tree", out_label, selected_map_home_key == "__outdoor__", out_here, out_faces)
 	out_row.pressed.connect(func() -> void:
 		UI.play_sfx("tab", self)

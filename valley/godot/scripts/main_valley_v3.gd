@@ -662,6 +662,25 @@ func _start_world(args: PackedStringArray) -> void:
 	if not startup_world_slot_override.is_empty():
 		slot = startup_world_slot_override
 	world_session.open_slot(slot)
+	# 正常消费级启动若命中开发期遗留默认槽，自动备份旧开发档并以全新正式小岛开局；开发模式与指定槽位仍可加载旧档。
+	if normal_game and not automated and slot == "default" and not _dev_mode_explicit and dev_scene_idx < 0 and world_session.load_error.is_empty() and not world_session.active_scene.is_empty() and not is_formal_world():
+		var legacy_store = world_session.store
+		var prev_epoch: int = maxi(1, world_session.world_epoch)
+		if legacy_store != null:
+			var legacy_p: String = legacy_store.get_save_path()
+			var legacy_bak: String = legacy_p.get_base_dir().path_join("world.legacy_dev.json.bak")
+			if FileAccess.file_exists(legacy_p) and not FileAccess.file_exists(legacy_bak):
+				var raw_b: PackedByteArray = FileAccess.get_file_as_bytes(legacy_p)
+				if not raw_b.is_empty():
+					var bf := FileAccess.open(legacy_bak, FileAccess.WRITE)
+					if bf != null:
+						bf.store_buffer(raw_b)
+						bf.close()
+		world_session = preload("res://scripts/valley_world_session.gd").new()
+		world_session.slot = slot
+		world_session.store = legacy_store
+		world_session.world_epoch = prev_epoch
+		world_session.world_mode = "formal"
 	if gameplay_runtime != null:
 		gameplay_runtime.on_slot_changed(slot, world_session)
 	world_session.restore_dependencies(scene_loader)

@@ -14,7 +14,7 @@ compatibility/default_parent_skeleton_in_mesh_instance_3d=true
 
 [application]
 
-config/name="Mai Valley v3 (SUMMERHOUSE 3D Pixel Pipeline)"
+config/name="Mai Valley"
 config/version="r32.0-p2"
 run/main_scene="uid://maivalleyv3main"
 config/features=PackedStringArray("4.7", "Forward Plus")

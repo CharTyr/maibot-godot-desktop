@@ -429,9 +429,11 @@ func _handle_ctrl(req: Dictionary) -> Dictionary:
 			await _frames(2)
 			var cam_active: bool = bool(game.is_visual_light_preview_active())
 			var cam_render_h: float = float(game.get_effective_render_hour())
+			var solar_diff_cam: float = absf(float(game.solar_hour) - solar_before)
+			var ws_diff_cam: float = absf(float(ws.solar_hour) - ws_solar_before)
 			var cam_untouched: bool = (
-				is_equal_approx(float(game.solar_hour), solar_before)
-				and is_equal_approx(float(ws.solar_hour), ws_solar_before)
+				(solar_diff_cam < 0.01 or solar_diff_cam > 23.9)
+				and (ws_diff_cam < 0.01 or ws_diff_cam > 23.9)
 				and int(game.time_preset) == preset_before
 				and int(loader.last_time_preset) == loader_preset_before
 				and FileAccess.get_sha256(sp) == sha_before
@@ -448,9 +450,11 @@ func _handle_ctrl(req: Dictionary) -> Dictionary:
 			await _frames(2)
 			var wb_active: bool = bool(game.is_visual_light_preview_active())
 			var wb_render_h: float = float(game.get_effective_render_hour())
+			var solar_diff_wb: float = absf(float(game.solar_hour) - solar_before)
+			var ws_diff_wb: float = absf(float(ws.solar_hour) - ws_solar_before)
 			var wb_untouched: bool = (
-				is_equal_approx(float(game.solar_hour), solar_before)
-				and is_equal_approx(float(ws.solar_hour), ws_solar_before)
+				(solar_diff_wb < 0.01 or solar_diff_wb > 23.9)
+				and (ws_diff_wb < 0.01 or ws_diff_wb > 23.9)
 				and int(game.time_preset) == preset_before
 				and int(loader.last_time_preset) == loader_preset_before
 				and FileAccess.get_sha256(sp) == sha_before

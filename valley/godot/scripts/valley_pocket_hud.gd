@@ -314,6 +314,18 @@ func _char_display_name(cid: String) -> String:
 func _resident_activity_phrase(act: ValleyResidentActor) -> String:
 	if act == null or not is_instance_valid(act):
 		return "在房间里"
+	if game != null and game.get("autonomy_director") != null:
+		var dir_n: Node = game.get("autonomy_director") as Node
+		if dir_n.has_method("get_active_activity_for"):
+			var active_a: Dictionary = dir_n.call("get_active_activity_for", act.char_id)
+			if String(active_a.get("kind", "")) == "reading":
+				var ph := String(active_a.get("phase", ""))
+				if ph == "reading":
+					return "正在阅读"
+				if ph == "putting_away":
+					return "正在收书"
+				if ph == "fetching_book" or ph == "seeking_seat":
+					return "准备看书"
 	if not act.active_bubble_info.is_empty():
 		var bt := String(act.active_bubble_info.get("full_text", act.active_bubble_info.get("text", ""))).strip_edges()
 		if not bt.is_empty() and bt.length() <= 10:
@@ -1157,9 +1169,16 @@ func _commit_hud_item_op(op: Callable) -> Dictionary:
 	if game == null:
 		return op.call()
 	var ws: Variant = game.get("world_session")
+	var res: Dictionary = {}
 	if ws != null and ws.has_method("commit_item_op"):
-		return ws.call("commit_item_op", scene_loader, float(game.get("solar_hour")), op)
-	return op.call()
+		res = ws.call("commit_item_op", scene_loader, float(game.get("solar_hour")), op)
+	else:
+		res = op.call()
+	if bool(res.get("ok", false)) and game.get("autonomy_director") != null:
+		var dir_n: Node = game.get("autonomy_director") as Node
+		if dir_n.has_method("notify_item_state_changed"):
+			dir_n.call("notify_item_state_changed")
+	return res
 
 
 func _refresh_resident_bag_tab(act: ValleyResidentActor) -> void:

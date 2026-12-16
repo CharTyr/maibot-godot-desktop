@@ -169,6 +169,19 @@ const EMOTE_ICONS_11X11: Dictionary = {
 		"..OAMO.....",
 		"...OO......",
 		"..........."
+	],
+	"book": [
+		"...........",
+		".OOO...OOO.",
+		"OWWWOOOWWWO",
+		"OWNNOWOWNWO",
+		"OWWWOWOWWWO",
+		"OWNNOWOWNWO",
+		"OWWWOWOWWWO",
+		"OTTTOTOTTTO",
+		".OOEEOEEOO.",
+		"....ORO....",
+		"..........."
 	]
 }
 

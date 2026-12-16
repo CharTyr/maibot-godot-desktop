@@ -178,6 +178,7 @@ func load_world() -> Dictionary:
 			return {
 				"ok": true,
 				"world": primary["world"],
+				"saved_at_unix": int(primary.get("saved_at_unix", 0)),
 				"recovered": false,
 				"reason": "",
 			}
@@ -192,6 +193,7 @@ func load_world() -> Dictionary:
 				return {
 					"ok": true,
 					"world": backup["world"],
+					"saved_at_unix": int(backup.get("saved_at_unix", 0)),
 					"recovered": true,
 					"reason": "recovered_from_backup",
 				}
@@ -206,6 +208,7 @@ func load_world() -> Dictionary:
 		return {
 			"ok": true,
 			"world": fallback["world"],
+			"saved_at_unix": int(fallback.get("saved_at_unix", 0)),
 			"recovered": true,
 			"reason": "recovered_from_backup",
 		}
@@ -282,7 +285,8 @@ func _read_and_validate_file(path: String) -> Dictionary:
 		}
 
 	var world_dict: Dictionary = _normalize_world(world_val as Dictionary)
-	return {"ok": true, "world": world_dict, "raw_bytes": raw_bytes, "reason": ""}
+	var saved_unix: int = int(float(env.get("saved_at_unix", 0))) if env.has("saved_at_unix") else 0
+	return {"ok": true, "world": world_dict, "saved_at_unix": saved_unix, "raw_bytes": raw_bytes, "reason": ""}
 
 
 func _validate_world(world: Variant) -> Dictionary:
@@ -320,6 +324,31 @@ func _validate_world(world: Variant) -> Dictionary:
 		var items_check: Dictionary = ItemLedger.validate_items_dict(w["items"])
 		if not bool(items_check.get("ok", false)):
 			return {"ok": false, "reason": String(items_check.get("reason", "invalid_items"))}
+
+	if w.has("activities"):
+		var acts_v: Variant = w["activities"]
+		if not (acts_v is Dictionary):
+			return {"ok": false, "reason": "invalid_activities"}
+		var acts_d: Dictionary = acts_v
+		for cid_k in acts_d.keys():
+			if typeof(cid_k) != TYPE_STRING or String(cid_k).strip_edges().is_empty():
+				return {"ok": false, "reason": "invalid_activities"}
+			var av: Variant = acts_d[cid_k]
+			if not (av is Dictionary):
+				return {"ok": false, "reason": "invalid_activities"}
+			var ad: Dictionary = av
+			if not (String(ad.get("kind", "")) in ["reading"]):
+				return {"ok": false, "reason": "invalid_activities"}
+			if not (String(ad.get("phase", "")) in ["fetching_book", "seeking_seat", "reading", "putting_away"]):
+				return {"ok": false, "reason": "invalid_activities"}
+			if typeof(ad.get("scene_path", "")) != TYPE_STRING or String(ad.get("scene_path", "")).is_empty():
+				return {"ok": false, "reason": "invalid_activities"}
+			var el_v: Variant = ad.get("session_elapsed_s", 0.0)
+			var dur_v: Variant = ad.get("target_duration_s", 16.0)
+			if not (el_v is int or el_v is float) or not is_finite(float(el_v)) or float(el_v) < 0.0:
+				return {"ok": false, "reason": "invalid_activities"}
+			if not (dur_v is int or dur_v is float) or not is_finite(float(dur_v)) or float(dur_v) <= 0.0:
+				return {"ok": false, "reason": "invalid_activities"}
 
 	if not _is_pure_json(w, 0):
 		return {"ok": false, "reason": "invalid_world"}

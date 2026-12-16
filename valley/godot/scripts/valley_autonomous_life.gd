@@ -19,15 +19,20 @@ class_name ValleyAutonomousLifeDirector
 
 signal autonomous_activity_started(char_id: String, role: String, target_uid: String, summary: String)
 signal social_encounter_triggered(char_a: String, char_b: String, summary: String)
+signal activity_lifecycle_event(event: Dictionary)
 
+const ItemLedger = preload("res://scripts/valley_item_ledger.gd")
 const TICK_INTERVAL_SEC: float = 1.25
 const DEFAULT_OVERRIDE_HOLD_SEC: float = 18.0
+const READING_PROGRESS_PER_SEC: float = 0.015
+const READING_SESSION_MIN_SEC: float = 14.0
+const READING_SESSION_MAX_SEC: float = 21.0
 
 const PERSONA_PREFS: Dictionary = {
-	"marina": {"fav_roles": ["musical_stage", "culinary_tea", "rest_seat"], "drink": "tea_cup"},
-	"clover": {"fav_roles": ["study_craft", "window_nature", "rest_seat"], "drink": "coffee_cup"},
-	"asya":   {"fav_roles": ["culinary_tea", "study_craft", "musical_stage"], "drink": "croissant"},
-	"whale":  {"fav_roles": ["rest_seat", "lighting_tender", "window_nature"], "drink": "coffee_cup"}
+	"marina": {"fav_roles": ["musical_stage", "culinary_tea", "rest_seat", "reading"], "drink": "tea_cup"},
+	"clover": {"fav_roles": ["reading", "window_nature", "rest_seat", "study_craft"], "drink": "coffee_cup"},
+	"asya":   {"fav_roles": ["culinary_tea", "study_craft", "musical_stage", "reading"], "drink": "croissant"},
+	"whale":  {"fav_roles": ["rest_seat", "reading", "lighting_tender", "window_nature"], "drink": "coffee_cup"}
 }
 
 var main_ctrl: Control = null
@@ -62,6 +67,38 @@ var _affordance_cache_key: String = ""
 var _affordance_static_cache: Array[Dictionary] = []
 var _scene_epoch: int = 0
 var _tracked_scene_path: String = ""
+var _activity_seq: int = 0
+var _hud_refresh_accum: float = 0.0
+var _read_flush_accum: Dictionary = {} # char_id_lower -> float seconds buffered before next page tick
+
+
+func _get_world_session():
+	if main_ctrl != null and main_ctrl.get("world_session") != null:
+		return main_ctrl.get("world_session")
+	return null
+
+
+func _get_item_ledger():
+	var ws = _get_world_session()
+	if ws != null and ws.get("item_ledger") != null:
+		return ws.get("item_ledger")
+	return null
+
+
+func get_active_activity_for(char_id: String) -> Dictionary:
+	var ws = _get_world_session()
+	if ws == null:
+		return {}
+	var cid := char_id.strip_edges().to_lower()
+	if ws.activities.has(cid):
+		return (ws.activities[cid] as Dictionary).duplicate(true)
+	return {}
+
+
+func _is_formal_world() -> bool:
+	if main_ctrl != null and main_ctrl.has_method("is_formal_world"):
+		return bool(main_ctrl.call("is_formal_world"))
+	return false
 
 
 func _ready() -> void:
@@ -98,6 +135,7 @@ func notify_scene_changed() -> void:
 	_affordance_static_cache.clear()
 	_bound_actor_iids.clear()
 	_pair_cooldown_until.clear()
+	_read_flush_accum.clear()
 	for cid in _actor_states.keys():
 		var st: Dictionary = _actor_states[cid]
 		st["active_job"] = {}
@@ -207,11 +245,12 @@ func set_enabled(flag: bool) -> Dictionary:
 
 
 func notify_external_override(char_id: String, hold_sec: float = DEFAULT_OVERRIDE_HOLD_SEC) -> void:
-	## 外部 Agent (JSON-RPC) 或玩家手动接管角色时调用: 立即清除待执行的自治后续动作并进入礼让期
+	## 外部 Agent (JSON-RPC) 或玩家手动接管角色时调用: 立即结束当前自主活动/预约并进入礼让期
 	var cid: String = char_id.strip_edges().to_lower()
 	if cid.is_empty():
 		return
 	_rebind_actors()
+	interrupt_resident_activity(cid, "external_override")
 	if not _actor_states.has(cid):
 		_actor_states[cid] = {
 			"next_eval_t": _sim_clock + hold_sec,
@@ -234,13 +273,1033 @@ func notify_external_override(char_id: String, hold_sec: float = DEFAULT_OVERRID
 			act.cancel_navigation("interrupted")
 
 
+func interrupt_resident_activity(char_id: String, reason: String = "interrupted") -> bool:
+	var cid := char_id.strip_edges().to_lower()
+	if cid.is_empty():
+		return false
+	if _actor_states.has(cid):
+		(_actor_states[cid] as Dictionary)["active_job"] = {}
+	var act := _find_actor(cid)
+	if act != null and act.active_nav_meta.has("autonomy_job_tag"):
+		act.cancel_navigation("interrupted")
+	var ws = _get_world_session()
+	if ws == null or not ws.activities.has(cid):
+		return false
+	var act_rec: Dictionary = (ws.activities[cid] as Dictionary).duplicate(true)
+	ws.activities.erase(cid)
+	_read_flush_accum.erase(cid)
+	var item_id := String(act_rec.get("item_id", ""))
+	var ledger = _get_item_ledger()
+	var end_prog := float(act_rec.get("current_progress", 0.0))
+	if ledger != null and not item_id.is_empty():
+		var it: Dictionary = ledger.get_item(item_id)
+		if not it.is_empty():
+			end_prog = float((it.get("state", {}) as Dictionary).get("reading_progress", end_prog))
+	var ev := {
+		"event_kind": "reading_interrupted" if bool(act_rec.get("book_opened", false)) else "reading_cancelled",
+		"activity_id": String(act_rec.get("activity_id", "")),
+		"char_id": String(act_rec.get("char_id", cid)),
+		"item_id": item_id,
+		"item_title": String(act_rec.get("item_title", "书籍")),
+		"scene_path": String(act_rec.get("scene_path", "")),
+		"book_opened": bool(act_rec.get("book_opened", false)),
+		"start_progress": snappedf(float(act_rec.get("start_progress", 0.0)), 0.0001),
+		"end_progress": snappedf(end_prog, 0.0001),
+		"elapsed_s": snappedf(float(act_rec.get("session_elapsed_s", 0.0)), 0.1),
+		"source": String(act_rec.get("source", "autonomous")),
+		"outcome": reason,
+		"timestamp_unix": int(Time.get_unix_time_from_system()),
+	}
+	emit_signal("activity_lifecycle_event", ev)
+	if bool(act_rec.get("book_opened", false)) and ws.store != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
+		ws.capture(scene_loader, _get_solar_hour())
+		ws.checkpoint()
+	return true
+
+
+func notify_item_state_changed(item_id: String = "") -> void:
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or ledger == null or ws.activities.is_empty():
+		return
+	var keys: Array = ws.activities.keys()
+	for ck in keys:
+		var cid := String(ck)
+		if not ws.activities.has(cid):
+			continue
+		var rec: Dictionary = ws.activities[cid]
+		if String(rec.get("kind", "")) != "reading":
+			continue
+		var rec_iid := String(rec.get("item_id", ""))
+		if not item_id.is_empty() and rec_iid != item_id:
+			continue
+		var phase := String(rec.get("phase", ""))
+		var holder := String(rec.get("char_id", cid))
+		var sc_path := String(rec.get("scene_path", ""))
+		if phase == "fetching_book":
+			var chk: Dictionary = ledger.is_book_accessible_for(rec_iid, holder, sc_path, scene_loader if (scene_loader != null and scene_loader.current_scene_path == sc_path) else null)
+			if not bool(chk.get("ok", false)) or String(chk.get("location_kind", "")) != "world_surface":
+				interrupt_resident_activity(cid, "item_unavailable")
+		elif phase in ["seeking_seat", "reading", "putting_away"]:
+			var held: Dictionary = ledger.get_held_item_for(holder)
+			if held.is_empty() or String(held.get("item_id", "")) != rec_iid:
+				interrupt_resident_activity(cid, "item_moved")
+
+
+func _get_claimed_reading_books(ignore_cid: String = "") -> Dictionary:
+	var claimed: Dictionary = {}
+	var ws = _get_world_session()
+	if ws == null:
+		return claimed
+	var skip_l := ignore_cid.strip_edges().to_lower()
+	for ck in ws.activities.keys():
+		var cid_k := String(ck)
+		if cid_k == skip_l:
+			continue
+		var rec: Dictionary = ws.activities[cid_k]
+		if String(rec.get("kind", "")) == "reading":
+			var iid := String(rec.get("item_id", ""))
+			if not iid.is_empty():
+				claimed[iid] = true
+	return claimed
+
+
+func _resolve_surface_item_approach(act: ValleyResidentActor, host_uid: String, focus_fallback: Vector3 = Vector3.ZERO) -> Dictionary:
+	if scene_loader == null or act == null:
+		return {"ok": false}
+	_ensure_nav_ready()
+	var host_rec: Dictionary = scene_loader.find_record_by_uid(host_uid)
+	if host_rec.is_empty() or not is_instance_valid(host_rec.get("node", null)):
+		return {"ok": false}
+	var inst: Node3D = host_rec["node"]
+	var bid: String = String((host_rec.get("data", {}) as Dictionary).get("id", ""))
+	var b_meta: Dictionary = scene_loader.catalog.get_block(bid) if scene_loader.catalog != null else {}
+	var aabb_d: Dictionary = host_rec.get("aabb", b_meta.get("aabb", {}))
+	var min_a: Array = aabb_d.get("min", [-0.5, 0.0, -0.5])
+	var max_a: Array = aabb_d.get("max", [0.5, 1.0, 0.5])
+	var min_x: float = float(min_a[0])
+	var max_x: float = float(max_a[0])
+	var min_z: float = float(min_a[2])
+	var max_z: float = float(max_a[2])
+	var tg_ref: ValleyTerrainGrid = main_ctrl.get("terrain_grid") if main_ctrl != null else null
+	var origin: Vector3 = act.last_stand_pos if (act.is_seated_or_seating() or act.state == ValleyResidentActor.State.HOPPING_TO_STAND) else act.current_anchor_pos
+	var nav_ready: bool = (nav_graph != null and nav_graph.is_baked)
+
+	var local_probes: Array[Vector3] = [
+		Vector3(0.0, 0.0, max_z + 0.68),
+		Vector3(max_x + 0.58, 0.0, 0.12),
+		Vector3(min_x - 0.58, 0.0, 0.12),
+		Vector3(max_x + 0.52, 0.0, max_z + 0.42),
+		Vector3(min_x - 0.52, 0.0, max_z + 0.42),
+		Vector3(0.0, 0.0, min_z - 0.68),
+	]
+	var best_waypoints: Array[Vector3] = []
+	var best_pos: Vector3 = Vector3.ZERO
+	var best_len: float = 1.0e9
+	var found := false
+	for lp in local_probes:
+		var cand: Vector3 = inst.to_global(lp)
+		cand.y = _resolve_record_floor_y(host_rec, b_meta, tg_ref, cand)
+		var walk_pt: Vector3 = cand
+		if nav_ready:
+			var ns: Dictionary = _snap_walkable(cand, 2.25)
+			if not bool(ns.get("found", false)):
+				continue
+			walk_pt = ns["pos"]
+			if not scene_loader.can_reach_interaction(walk_pt, host_rec, walk_pt):
+				continue
+			var route: Dictionary = nav_graph.find_path_world(scene_loader.get_world_3d(), origin, walk_pt, true)
+			var rwps: Array = route.get("waypoints", [])
+			if not bool(route.get("ok", false)) or bool(route.get("partial", false)) or rwps.is_empty():
+				continue
+			if walk_pt.distance_to(rwps.back()) > 0.60:
+				continue
+			var rlen: float = float(route.get("length_m", origin.distance_to(walk_pt)))
+			if rlen < best_len:
+				best_len = rlen
+				best_pos = walk_pt
+				best_waypoints.clear()
+				best_waypoints.assign(rwps)
+				found = true
+		else:
+			best_pos = walk_pt
+			best_waypoints = [walk_pt]
+			best_len = origin.distance_to(walk_pt)
+			found = true
+			break
+	if not found:
+		return {"ok": false}
+	return {
+		"ok": true,
+		"approach_pos": best_pos,
+		"focus_pos": focus_fallback if focus_fallback != Vector3.ZERO else inst.global_position,
+		"waypoints": best_waypoints,
+		"path_length_m": best_len,
+		"host_uid": host_uid,
+		"host_rec": host_rec,
+	}
+
+
+func _score_reading_seat(act: ValleyResidentActor, aff: Dictionary, origin: Vector3, preferred_seat_uid: String = "") -> float:
+	var s_info: Dictionary = aff.get("seat_info", {})
+	var sock_uid: String = String(s_info.get("socket_uid", ""))
+	if sock_uid.is_empty():
+		return -999.0
+	var score: float = 1.0
+	if not preferred_seat_uid.is_empty() and sock_uid == preferred_seat_uid:
+		score += 10.0
+	var focus_p: Vector3 = aff.get("focus_pos", aff.get("approach_pos", origin))
+
+	# 优先选择靠窗光线好的座位
+	if scene_loader != null and scene_loader.is_indoor_scene:
+		var min_win_d: float = 999.0
+		for rec in scene_loader.spawned_records:
+			var r_bid: String = String((rec.get("data", {}) as Dictionary).get("id", ""))
+			if RoomShellBuilder.is_indoor_window_block(r_bid):
+				var r_node: Node3D = rec.get("node", null)
+				if is_instance_valid(r_node):
+					var wd: float = Vector2(focus_p.x - r_node.global_position.x, focus_p.z - r_node.global_position.z).length()
+					if wd < min_win_d:
+						min_win_d = wd
+		if min_win_d < 900.0:
+			score += maxf(0.0, 2.2 - min_win_d * 0.24)
+		var bid: String = String(aff.get("block_id", ""))
+		if "chair" in bid or "armchair" in bid or "daybed" in bid:
+			score += 0.18
+
+	var app_p: Vector3 = aff.get("approach_pos", origin)
+	score -= clampf(origin.distance_to(app_p) * 0.04, 0.0, 0.40)
+
+	# 避免贴身冲突，允许同桌/飘窗陪伴
+	if scene_loader != null:
+		for other in scene_loader.resident_actors:
+			if not is_instance_valid(other) or other == act:
+				continue
+			if other.is_seated_or_seating():
+				var seat_d: float = other.current_anchor_pos.distance_to(focus_p)
+				if seat_d > 0.62 and seat_d < 2.85:
+					score += 0.22
+	return score
+
+
+func start_reading_activity(
+	char_id: String,
+	preferred_item_id: String = "",
+	source: String = "autonomous",
+	instant_nav: bool = false,
+	preferred_seat_uid: String = ""
+) -> Dictionary:
+	_rebind_actors()
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if scene_loader == null or ws == null or ledger == null:
+		return {"ok": false, "reason": "session_not_ready"}
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world"}
+	var act: ValleyResidentActor = _find_actor(char_id)
+	if act == null:
+		return {"ok": false, "reason": "resident_not_found"}
+
+	var cid: String = act.char_id.to_lower()
+	if ws.activities.has(cid):
+		if source == "autonomous":
+			return {"ok": false, "char_id": cid, "reason": "activity_in_progress"}
+		interrupt_resident_activity(cid, "replaced")
+	if act.state == ValleyResidentActor.State.WALKING and source == "autonomous":
+		return {"ok": false, "char_id": cid, "reason": "already_walking"}
+
+	var book_item: Dictionary = {}
+	var loc_kind: String = ""
+	if not preferred_item_id.is_empty():
+		var chk: Dictionary = ledger.is_book_accessible_for(preferred_item_id, act.char_id, scene_loader.current_scene_path, scene_loader)
+		if not bool(chk.get("ok", false)):
+			return {"ok": false, "char_id": cid, "reason": String(chk.get("reason", "book_unavailable"))}
+		var claimed_chk: Dictionary = _get_claimed_reading_books(cid)
+		if claimed_chk.has(preferred_item_id) and String(chk.get("location_kind", "")) == "world_surface":
+			return {"ok": false, "char_id": cid, "reason": "book_claimed"}
+		book_item = chk["item"] as Dictionary
+		loc_kind = String(chk.get("location_kind", ""))
+	else:
+		var claimed: Dictionary = _get_claimed_reading_books(cid)
+		var cands: Array[Dictionary] = ledger.find_accessible_books_for(act.char_id, scene_loader.current_scene_path, claimed, scene_loader)
+		if cands.is_empty():
+			return {"ok": false, "char_id": cid, "reason": "no_accessible_book"}
+		book_item = cands[0]
+		loc_kind = String((book_item.get("location", {}) as Dictionary).get("kind", ""))
+
+	var item_id: String = String(book_item.get("item_id", ""))
+	var item_title: String = String(book_item.get("title", "书籍"))
+	var cur_prog: float = float((book_item.get("state", {}) as Dictionary).get("reading_progress", 0.0))
+	var now_unix: int = int(Time.get_unix_time_from_system())
+	_activity_seq += 1
+	var act_rec: Dictionary = {
+		"activity_id": "act_read_%d_%d" % [now_unix, _activity_seq],
+		"kind": "reading",
+		"char_id": act.char_id,
+		"item_id": item_id,
+		"item_title": item_title,
+		"scene_path": scene_loader.current_scene_path,
+		"phase": "fetching_book",
+		"source": source,
+		"book_opened": false,
+		"start_progress": snappedf(cur_prog, 0.0001),
+		"current_progress": snappedf(cur_prog, 0.0001),
+		"session_elapsed_s": 0.0,
+		"target_duration_s": snappedf(_rng.randf_range(READING_SESSION_MIN_SEC, READING_SESSION_MAX_SEC), 0.1),
+		"seat_uid": "",
+		"seat_host_uid": "",
+		"preferred_seat_uid": preferred_seat_uid,
+		"seat_retry_count": 0,
+		"excluded_seats": [],
+		"return_target": {},
+		"background_progressed": false,
+		"offline_progressed": false,
+		"started_at_unix": now_unix,
+		"last_tick_unix": now_unix,
+	}
+
+	var st: Dictionary = _actor_states.get(cid, {})
+	if source == "autonomous":
+		st["override_until_t"] = 0.0
+
+	if loc_kind == "held":
+		if act.held_item_id != item_id or act.equipped_prop_id != "book":
+			ledger.reconcile_live_actors(scene_loader)
+		ws.activities[cid] = act_rec
+		_read_flush_accum[cid] = 0.0
+		_begin_reading_seek_seat(act, act_rec, instant_nav, preferred_seat_uid)
+		return {
+			"ok": true,
+			"char_id": act.char_id,
+			"role": "reading",
+			"item_id": item_id,
+			"phase": String((ws.activities.get(cid, {}) as Dictionary).get("phase", "")),
+		}
+
+	if loc_kind == "backpack":
+		var take_r: Dictionary = ledger.take_from_backpack(scene_loader, act.char_id, item_id)
+		if not bool(take_r.get("ok", false)):
+			return {"ok": false, "char_id": cid, "reason": String(take_r.get("reason", "take_failed"))}
+		ws.activities[cid] = act_rec
+		_read_flush_accum[cid] = 0.0
+		_begin_reading_seek_seat(act, act_rec, instant_nav, preferred_seat_uid)
+		return {
+			"ok": true,
+			"char_id": act.char_id,
+			"role": "reading",
+			"item_id": item_id,
+			"phase": String((ws.activities.get(cid, {}) as Dictionary).get("phase", "")),
+		}
+
+	if loc_kind == "world_surface":
+		var loc: Dictionary = book_item.get("location", {})
+		var host_uid: String = String(loc.get("host_uid", ""))
+		act_rec["return_target"] = {
+			"host_uid": host_uid,
+			"plane_id": String(loc.get("plane_id", "tier_0")),
+			"local_x": float(loc.get("local_x", 0.0)),
+			"local_z": float(loc.get("local_z", 0.0)),
+			"rot_y_rel": float(loc.get("rot_y_rel", 8.0)),
+			"mirror_rel": bool(loc.get("mirror_rel", false)),
+		}
+		var item_blk: Dictionary = scene_loader.find_record_by_item_id(item_id)
+		var focus_fb: Vector3 = (item_blk["node"] as Node3D).global_position if (not item_blk.is_empty() and is_instance_valid(item_blk.get("node", null))) else Vector3.ZERO
+		var app: Dictionary = _resolve_surface_item_approach(act, host_uid, focus_fb)
+		if not bool(app.get("ok", false)):
+			return {"ok": false, "char_id": cid, "reason": "book_unreachable"}
+
+		if act.is_seated_or_seating():
+			var prev_seat: Node3D = act.occupied_seat_node
+			var safe_p: Vector3 = scene_loader.resolve_safe_seat_stand_pos(prev_seat, act.current_anchor_pos, act.seat_facing_deg, act.last_stand_pos)
+			act.last_stand_pos = safe_p
+			act.stand_up_to(safe_p, true)
+			if capability_bus != null and prev_seat != null:
+				capability_bus.notify_seat_occupancy(scene_loader, prev_seat, false, act.char_id)
+		elif act.state == ValleyResidentActor.State.HOPPING_TO_STAND:
+			act.stand_up_to(act.last_stand_pos, true)
+
+		act_rec["phase"] = "fetching_book"
+		act_rec["fetch_host_uid"] = host_uid
+		ws.activities[cid] = act_rec
+		_read_flush_accum[cid] = 0.0
+
+		var job_tag: String = "read_fetch_%s_%d" % [cid, Time.get_ticks_msec() % 100000]
+		st["active_job"] = {
+			"job_tag": job_tag,
+			"reading_phase": "fetching_book",
+			"activity_id": String(act_rec["activity_id"]),
+			"item_id": item_id,
+			"focus_pos": app["focus_pos"],
+		}
+		st["last_uid"] = host_uid
+		st["last_role"] = "reading"
+		st["last_summary"] = "去取《%s》" % item_title
+		st["activity_count"] = int(st.get("activity_count", 0)) + 1
+		st["next_eval_t"] = _sim_clock + 16.0
+		_actor_states[cid] = st
+
+		var wps: Array[Vector3] = []
+		wps.assign(app["waypoints"])
+		act.follow_nav_waypoints(wps, 3.65, instant_nav, {
+			"autonomy_job_tag": job_tag,
+			"reading_phase": "fetching_book",
+			"activity_id": String(act_rec["activity_id"]),
+			"item_id": item_id,
+			"instant_nav": instant_nav,
+		})
+		return {
+			"ok": true,
+			"char_id": act.char_id,
+			"role": "reading",
+			"item_id": item_id,
+			"target_uid": host_uid,
+			"phase": String((ws.activities.get(cid, {}) as Dictionary).get("phase", "fetching_book")),
+		}
+
+	return {"ok": false, "char_id": cid, "reason": "book_unavailable"}
+
+
+func _begin_reading_seek_seat(
+	act: ValleyResidentActor,
+	act_rec: Dictionary,
+	instant_nav: bool = false,
+	preferred_seat_uid: String = ""
+) -> void:
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or ledger == null or scene_loader == null or act == null:
+		return
+	var cid: String = act.char_id.to_lower()
+	var item_id: String = String(act_rec.get("item_id", ""))
+	var held: Dictionary = ledger.get_held_item_for(act.char_id)
+	if held.is_empty() or String(held.get("item_id", "")) != item_id:
+		interrupt_resident_activity(cid, "item_moved")
+		return
+
+	if act.is_seated_or_seating() and (preferred_seat_uid.is_empty() or act.occupied_socket_uid == preferred_seat_uid):
+		act_rec["seat_uid"] = act.occupied_socket_uid
+		var parts: PackedStringArray = act.occupied_socket_uid.split(":")
+		act_rec["seat_host_uid"] = parts[0] if parts.size() > 0 else ""
+		_enter_reading_phase(act, act_rec)
+		return
+
+	var excluded: Array = act_rec.get("excluded_seats", []) if act_rec.get("excluded_seats", null) is Array else []
+	var affs: Array[Dictionary] = discover_scene_affordances(act)
+	var origin: Vector3 = act.last_stand_pos if (act.is_seated_or_seating() or act.state == ValleyResidentActor.State.HOPPING_TO_STAND) else act.current_anchor_pos
+	var seat_choices: Array[Dictionary] = []
+	for cand in affs:
+		if String(cand.get("role", "")) != "rest_seat":
+			continue
+		var s_info: Dictionary = cand.get("seat_info", {})
+		var sock_uid: String = String(s_info.get("socket_uid", ""))
+		if sock_uid.is_empty() or excluded.has(sock_uid):
+			continue
+		if scene_loader._is_seat_uid_occupied(sock_uid, act):
+			continue
+		var sc: float = _score_reading_seat(act, cand, origin, preferred_seat_uid)
+		if sc > -50.0:
+			seat_choices.append({"score": sc, "aff": cand})
+	seat_choices.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["score"]) > float(b["score"]))
+
+	var best_aff: Dictionary = {}
+	var best_wps: Array[Vector3] = []
+	var nav_ready: bool = (nav_graph != null and nav_graph.is_baked)
+	for ch in seat_choices:
+		var cand: Dictionary = ch["aff"]
+		var uid: String = String(cand.get("inst_uid", ""))
+		var rec: Dictionary = scene_loader.find_record_by_uid(uid)
+		if rec.is_empty() or not is_instance_valid(rec.get("node", null)):
+			continue
+		var goal: Vector3 = cand["approach_pos"]
+		if nav_ready:
+			if not scene_loader.can_reach_interaction(goal, rec, goal):
+				continue
+			var route: Dictionary = nav_graph.find_path_world(scene_loader.get_world_3d(), origin, goal, true)
+			var rwps: Array = route.get("waypoints", [])
+			if not bool(route.get("ok", false)) or bool(route.get("partial", false)) or rwps.is_empty():
+				continue
+			if goal.distance_to(rwps.back()) > 0.60:
+				continue
+			best_wps.clear()
+			best_wps.assign(rwps)
+		else:
+			best_wps = [goal]
+		best_aff = cand.duplicate(false)
+		var rnode: Node3D = rec["node"]
+		best_aff["target_iid"] = rnode.get_instance_id()
+		best_aff["target_transform"] = rnode.global_transform
+		break
+
+	if best_aff.is_empty():
+		act_rec["seat_uid"] = ""
+		act_rec["seat_host_uid"] = ""
+		_enter_reading_phase(act, act_rec)
+		return
+
+	if act.is_seated_or_seating():
+		var prev_seat: Node3D = act.occupied_seat_node
+		var safe_p2: Vector3 = scene_loader.resolve_safe_seat_stand_pos(prev_seat, act.current_anchor_pos, act.seat_facing_deg, act.last_stand_pos)
+		act.last_stand_pos = safe_p2
+		act.stand_up_to(safe_p2, true)
+		if capability_bus != null and prev_seat != null:
+			capability_bus.notify_seat_occupancy(scene_loader, prev_seat, false, act.char_id)
+	elif act.state == ValleyResidentActor.State.HOPPING_TO_STAND:
+		act.stand_up_to(act.last_stand_pos, true)
+
+	var s_info_best: Dictionary = best_aff["seat_info"]
+	var chosen_sock: String = String(s_info_best["socket_uid"])
+	act_rec["phase"] = "seeking_seat"
+	act_rec["seat_uid"] = chosen_sock
+	act_rec["seat_host_uid"] = String(best_aff.get("inst_uid", ""))
+	act_rec["last_tick_unix"] = int(Time.get_unix_time_from_system())
+
+	var job_tag: String = "read_seat_%s_%d" % [cid, Time.get_ticks_msec() % 100000]
+	var st: Dictionary = _actor_states.get(cid, {})
+	st["active_job"] = {
+		"job_tag": job_tag,
+		"reading_phase": "seeking_seat",
+		"activity_id": String(act_rec["activity_id"]),
+		"item_id": item_id,
+		"affordance": best_aff,
+	}
+	st["last_role"] = "reading"
+	st["last_uid"] = String(best_aff.get("inst_uid", ""))
+	st["last_summary"] = "找座位读《%s》" % String(act_rec.get("item_title", "书籍"))
+	_actor_states[cid] = st
+
+	act.follow_nav_waypoints(best_wps, 3.65, instant_nav, {
+		"autonomy_job_tag": job_tag,
+		"reading_phase": "seeking_seat",
+		"activity_id": String(act_rec["activity_id"]),
+		"item_id": item_id,
+		"instant_nav": instant_nav,
+		"reserved_socket": chosen_sock,
+		"target_iid": best_aff["target_iid"],
+		"target_transform": best_aff["target_transform"],
+	})
+
+
+func _enter_reading_phase(act: ValleyResidentActor, act_rec: Dictionary) -> void:
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or ledger == null or act == null:
+		return
+	var cid: String = act.char_id.to_lower()
+	var item_id: String = String(act_rec.get("item_id", ""))
+	var held: Dictionary = ledger.get_held_item_for(act.char_id)
+	if held.is_empty() or String(held.get("item_id", "")) != item_id:
+		interrupt_resident_activity(cid, "item_moved")
+		return
+
+	if act.held_item_id != item_id or act.equipped_prop_id != "book":
+		ledger.reconcile_live_actors(scene_loader)
+
+	var cur_prog: float = float((held.get("state", {}) as Dictionary).get("reading_progress", act_rec.get("current_progress", 0.0)))
+	var first_open: bool = not bool(act_rec.get("book_opened", false))
+	act_rec["phase"] = "reading"
+	act_rec["book_opened"] = true
+	if first_open:
+		act_rec["start_progress"] = snappedf(cur_prog, 0.0001)
+	act_rec["current_progress"] = snappedf(cur_prog, 0.0001)
+	act_rec["last_tick_unix"] = int(Time.get_unix_time_from_system())
+	_read_flush_accum[cid] = 0.0
+
+	act.show_pixel_bubble("book", "", 4.4)
+	var title_s: String = String(act_rec.get("item_title", "书籍"))
+	var st: Dictionary = _actor_states.get(cid, {})
+	st["active_job"] = {}
+	st["last_role"] = "reading"
+	st["last_summary"] = "正在读《%s》" % title_s
+	st["next_eval_t"] = _sim_clock + maxf(10.0, float(act_rec.get("target_duration_s", 16.0)))
+	_actor_states[cid] = st
+
+	if first_open:
+		var ev := {
+			"event_kind": "reading_started",
+			"activity_id": String(act_rec.get("activity_id", "")),
+			"char_id": act.char_id,
+			"item_id": item_id,
+			"item_title": title_s,
+			"scene_path": String(act_rec.get("scene_path", "")),
+			"seat_uid": String(act_rec.get("seat_uid", "")),
+			"book_opened": true,
+			"start_progress": float(act_rec["start_progress"]),
+			"end_progress": float(act_rec["current_progress"]),
+			"elapsed_s": 0.0,
+			"source": String(act_rec.get("source", "autonomous")),
+			"outcome": "in_progress",
+			"timestamp_unix": int(act_rec["last_tick_unix"]),
+		}
+		emit_signal("activity_lifecycle_event", ev)
+		var sum_txt := "翻开了《%s》" % title_s
+		_record_event("affordance_activity", act.char_id, String(act_rec.get("seat_host_uid", item_id)), sum_txt)
+		emit_signal("autonomous_activity_started", act.char_id, "reading", String(act_rec.get("seat_host_uid", item_id)), sum_txt)
+		if ws.store != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
+			ws.capture(scene_loader, _get_solar_hour())
+			ws.checkpoint()
+
+
+func _begin_reading_put_away(act: ValleyResidentActor, act_rec: Dictionary) -> void:
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or ledger == null or scene_loader == null or act == null:
+		return
+	var cid: String = act.char_id.to_lower()
+	var item_id: String = String(act_rec.get("item_id", ""))
+	var held: Dictionary = ledger.get_held_item_for(act.char_id)
+	if held.is_empty() or String(held.get("item_id", "")) != item_id:
+		interrupt_resident_activity(cid, "item_moved")
+		return
+
+	act_rec["phase"] = "putting_away"
+	var block_id: String = String(held.get("block_id", "prop_book_stack"))
+	var ret_target: Dictionary = act_rec.get("return_target", {}) if act_rec.get("return_target", null) is Dictionary else {}
+	var chosen_target: Dictionary = {}
+	var orig_host_uid: String = String(ret_target.get("host_uid", ""))
+
+	if not ret_target.is_empty() and not orig_host_uid.is_empty():
+		var chk_ret: Dictionary = ItemLedger._resolve_surface_target(scene_loader, block_id, ret_target, item_id)
+		if bool(chk_ret.get("ok", false)):
+			chosen_target = ret_target.duplicate(true)
+	if chosen_target.is_empty():
+		chosen_target = ledger.find_available_surface_spot(scene_loader, block_id, orig_host_uid)
+
+	if not chosen_target.is_empty():
+		var target_host: String = String(chosen_target.get("host_uid", ""))
+		var app: Dictionary = _resolve_surface_item_approach(act, target_host)
+		if bool(app.get("ok", false)):
+			if act.is_seated_or_seating():
+				var prev_seat: Node3D = act.occupied_seat_node
+				var safe_p3: Vector3 = scene_loader.resolve_safe_seat_stand_pos(prev_seat, act.current_anchor_pos, act.seat_facing_deg, act.last_stand_pos)
+				act.last_stand_pos = safe_p3
+				act.stand_up_to(safe_p3, true)
+				if capability_bus != null and prev_seat != null:
+					capability_bus.notify_seat_occupancy(scene_loader, prev_seat, false, act.char_id)
+			elif act.state == ValleyResidentActor.State.HOPPING_TO_STAND:
+				act.stand_up_to(act.last_stand_pos, true)
+			act_rec["put_away_target"] = chosen_target
+			var job_tag: String = "read_put_%s_%d" % [cid, Time.get_ticks_msec() % 100000]
+			var st: Dictionary = _actor_states.get(cid, {})
+			st["active_job"] = {
+				"job_tag": job_tag,
+				"reading_phase": "putting_away",
+				"activity_id": String(act_rec["activity_id"]),
+				"item_id": item_id,
+				"focus_pos": app["focus_pos"],
+			}
+			st["last_summary"] = "准备收好《%s》" % String(act_rec.get("item_title", "书籍"))
+			_actor_states[cid] = st
+			var wps: Array[Vector3] = []
+			wps.assign(app["waypoints"])
+			act.follow_nav_waypoints(wps, 3.65, false, {
+				"autonomy_job_tag": job_tag,
+				"reading_phase": "putting_away",
+				"activity_id": String(act_rec["activity_id"]),
+				"item_id": item_id,
+			})
+			return
+
+	# Fallback: no reachable free surface -> stand and stow cleanly in backpack
+	if act.is_seated_or_seating():
+		var prev_s2: Node3D = act.occupied_seat_node
+		var safe_p4: Vector3 = scene_loader.resolve_safe_seat_stand_pos(prev_s2, act.current_anchor_pos, act.seat_facing_deg, act.last_stand_pos)
+		act.last_stand_pos = safe_p4
+		act.stand_up_to(safe_p4, true)
+		if capability_bus != null and prev_s2 != null:
+			capability_bus.notify_seat_occupancy(scene_loader, prev_s2, false, act.char_id)
+	elif act.state == ValleyResidentActor.State.HOPPING_TO_STAND:
+		act.stand_up_to(act.last_stand_pos, true)
+	var stow_r: Dictionary = ledger.stow_held_item(scene_loader, act.char_id, item_id)
+	_finalize_reading_activity(act, act_rec, "backpack" if bool(stow_r.get("ok", false)) else "held")
+
+
+func _finalize_reading_activity(act: ValleyResidentActor, act_rec: Dictionary, dest_kind: String) -> void:
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or act == null:
+		return
+	var cid: String = act.char_id.to_lower()
+	var item_id: String = String(act_rec.get("item_id", ""))
+	var title_s: String = String(act_rec.get("item_title", "书籍"))
+	var end_prog: float = float(act_rec.get("current_progress", 0.0))
+	if ledger != null and not item_id.is_empty():
+		var it: Dictionary = ledger.get_item(item_id)
+		if not it.is_empty():
+			end_prog = float((it.get("state", {}) as Dictionary).get("reading_progress", end_prog))
+
+	ws.activities.erase(cid)
+	_read_flush_accum.erase(cid)
+
+	var st: Dictionary = _actor_states.get(cid, {})
+	st["active_job"] = {}
+	st["last_role"] = "reading"
+	st["last_summary"] = "读完放好了《%s》" % title_s
+	st["next_eval_t"] = _sim_clock + _rng.randf_range(13.0, 20.0)
+	_actor_states[cid] = st
+
+	act.show_pixel_bubble("sparkle", "", 3.6)
+
+	var ev := {
+		"event_kind": "reading_finished",
+		"activity_id": String(act_rec.get("activity_id", "")),
+		"char_id": act.char_id,
+		"item_id": item_id,
+		"item_title": title_s,
+		"scene_path": String(act_rec.get("scene_path", "")),
+		"seat_uid": String(act_rec.get("seat_uid", "")),
+		"book_opened": bool(act_rec.get("book_opened", true)),
+		"start_progress": snappedf(float(act_rec.get("start_progress", 0.0)), 0.0001),
+		"end_progress": snappedf(end_prog, 0.0001),
+		"elapsed_s": snappedf(float(act_rec.get("session_elapsed_s", 0.0)), 0.1),
+		"source": String(act_rec.get("source", "autonomous")),
+		"outcome": "completed",
+		"returned_to": dest_kind,
+		"timestamp_unix": int(Time.get_unix_time_from_system()),
+	}
+	_record_event("reading_finished", act.char_id, item_id, "读完并收好了《%s》" % title_s)
+	emit_signal("activity_lifecycle_event", ev)
+
+	if ws.store != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
+		ws.capture(scene_loader, _get_solar_hour())
+		ws.checkpoint()
+	if main_ctrl != null and main_ctrl.get("pocket_hud") != null:
+		var hud = main_ctrl.get("pocket_hud")
+		if hud.has_method("sync_all_state"):
+			hud.call("sync_all_state")
+
+
+func _on_reading_fetch_arrived(act: ValleyResidentActor, cid: String, arrived: bool, nav_meta: Dictionary) -> void:
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or ledger == null or not ws.activities.has(cid):
+		return
+	var act_rec: Dictionary = ws.activities[cid]
+	if String(act_rec.get("activity_id", "")) != String(nav_meta.get("activity_id", "")) or String(act_rec.get("phase", "")) != "fetching_book":
+		return
+	if not arrived:
+		interrupt_resident_activity(cid, String(nav_meta.get("reason", "fetch_cancelled")))
+		return
+
+	var item_id: String = String(act_rec.get("item_id", ""))
+	# 到达二次校验：书必须仍在当前场景表面且归属允许
+	var chk: Dictionary = ledger.is_book_accessible_for(item_id, act.char_id, scene_loader.current_scene_path, scene_loader)
+	if not bool(chk.get("ok", false)) or String(chk.get("location_kind", "")) != "world_surface":
+		act.show_pixel_bubble("question", "", 2.4)
+		interrupt_resident_activity(cid, "item_unavailable")
+		if _actor_states.has(cid):
+			(_actor_states[cid] as Dictionary)["next_eval_t"] = _sim_clock + 6.0
+		return
+
+	var pk: Dictionary = ledger.pickup_item(scene_loader, act.char_id, item_id, true)
+	if not bool(pk.get("ok", false)):
+		act.show_pixel_bubble("question", "", 2.4)
+		interrupt_resident_activity(cid, String(pk.get("reason", "pickup_failed")))
+		return
+
+	var cur_prog: float = float(((pk["item"] as Dictionary).get("state", {}) as Dictionary).get("reading_progress", 0.0))
+	act_rec["start_progress"] = snappedf(cur_prog, 0.0001)
+	act_rec["current_progress"] = snappedf(cur_prog, 0.0001)
+	_begin_reading_seek_seat(act, act_rec, bool(nav_meta.get("instant_nav", false)), String(act_rec.get("preferred_seat_uid", "")))
+
+
+func _on_reading_seat_arrived(act: ValleyResidentActor, cid: String, arrived: bool, nav_meta: Dictionary, active_job: Dictionary) -> void:
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or ledger == null or not ws.activities.has(cid):
+		return
+	var act_rec: Dictionary = ws.activities[cid]
+	if String(act_rec.get("activity_id", "")) != String(nav_meta.get("activity_id", "")) or String(act_rec.get("phase", "")) != "seeking_seat":
+		return
+	var item_id: String = String(act_rec.get("item_id", ""))
+	var held: Dictionary = ledger.get_held_item_for(act.char_id)
+	if held.is_empty() or String(held.get("item_id", "")) != item_id:
+		interrupt_resident_activity(cid, "item_moved")
+		return
+
+	var aff: Dictionary = active_job.get("affordance", {})
+	var s_info: Dictionary = aff.get("seat_info", {})
+	var sock_uid: String = String(s_info.get("socket_uid", act_rec.get("seat_uid", "")))
+	var reason_s: String = String(nav_meta.get("reason", ""))
+	if not arrived and reason_s == "interrupted":
+		interrupt_resident_activity(cid, "interrupted")
+		return
+
+	var seat_ok: bool = arrived and not s_info.is_empty()
+	if seat_ok:
+		var rec: Dictionary = scene_loader.find_record_by_uid(String(aff.get("inst_uid", "")))
+		var rec_node: Node3D = rec.get("node", null) if not rec.is_empty() else null
+		if (rec.is_empty()
+			or not is_instance_valid(rec_node)
+			or rec_node.get_instance_id() != int(aff.get("target_iid", -1))
+			or rec_node.global_transform != aff.get("target_transform", Transform3D.IDENTITY)
+			or scene_loader._is_seat_uid_occupied(sock_uid, act)):
+			seat_ok = false
+
+	if not seat_ok:
+		var excl: Array = act_rec.get("excluded_seats", []) if act_rec.get("excluded_seats", null) is Array else []
+		if not sock_uid.is_empty() and not excl.has(sock_uid):
+			excl.append(sock_uid)
+		act_rec["excluded_seats"] = excl
+		var tries: int = int(act_rec.get("seat_retry_count", 0)) + 1
+		act_rec["seat_retry_count"] = tries
+		act_rec["preferred_seat_uid"] = ""
+		if tries <= 3:
+			_begin_reading_seek_seat(act, act_rec, bool(nav_meta.get("instant_nav", false)), "")
+		else:
+			act_rec["seat_uid"] = ""
+			act_rec["seat_host_uid"] = ""
+			_enter_reading_phase(act, act_rec)
+		return
+
+	act.sit_at_socket(s_info, bool(nav_meta.get("instant_nav", false)))
+	if capability_bus != null and act.occupied_seat_node != null:
+		capability_bus.notify_seat_occupancy(scene_loader, act.occupied_seat_node, true, act.char_id)
+	act_rec["seat_uid"] = sock_uid
+	act_rec["seat_host_uid"] = String(aff.get("inst_uid", ""))
+	_enter_reading_phase(act, act_rec)
+
+
+func _on_reading_put_away_arrived(act: ValleyResidentActor, cid: String, arrived: bool, nav_meta: Dictionary) -> void:
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or ledger == null or not ws.activities.has(cid):
+		return
+	var act_rec: Dictionary = ws.activities[cid]
+	if String(act_rec.get("activity_id", "")) != String(nav_meta.get("activity_id", "")) or String(act_rec.get("phase", "")) != "putting_away":
+		return
+	var item_id: String = String(act_rec.get("item_id", ""))
+	var held: Dictionary = ledger.get_held_item_for(act.char_id)
+	if held.is_empty() or String(held.get("item_id", "")) != item_id:
+		interrupt_resident_activity(cid, "item_moved")
+		return
+	if not arrived and String(nav_meta.get("reason", "")) == "interrupted":
+		interrupt_resident_activity(cid, "interrupted")
+		return
+
+	var target: Dictionary = act_rec.get("put_away_target", {}) if act_rec.get("put_away_target", null) is Dictionary else {}
+	if arrived and not target.is_empty():
+		var place_r: Dictionary = ledger.place_item_on_surface(scene_loader, act.char_id, item_id, target)
+		if bool(place_r.get("ok", false)):
+			_finalize_reading_activity(act, act_rec, "world_surface")
+			return
+		# 目标桌面中途被占用：尝试同桌或房间内其他空位，否则收入背包
+		var block_id: String = String(held.get("block_id", "prop_book_stack"))
+		var alt_target: Dictionary = ledger.find_available_surface_spot(scene_loader, block_id, String(target.get("host_uid", "")))
+		if not alt_target.is_empty() and String(alt_target.get("host_uid", "")) == String(target.get("host_uid", "")):
+			var place_alt: Dictionary = ledger.place_item_on_surface(scene_loader, act.char_id, item_id, alt_target)
+			if bool(place_alt.get("ok", false)):
+				_finalize_reading_activity(act, act_rec, "world_surface")
+				return
+
+	var stow_r: Dictionary = ledger.stow_held_item(scene_loader, act.char_id, item_id)
+	_finalize_reading_activity(act, act_rec, "backpack" if bool(stow_r.get("ok", false)) else "held")
+
+
+func advance_activities(delta: float, non_autonomous_only: bool = false) -> void:
+	if delta <= 0.0 or scene_loader == null:
+		return
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or ledger == null or ws.activities.is_empty():
+		return
+	var cur_scene: String = scene_loader.current_scene_path
+	if cur_scene.begins_with("guest://"):
+		return
+
+	# 1. 切镜头期间的离场房间简化推进（与关机补算严格分离）
+	var off_events: Array[Dictionary] = ws.tick_offscene_activities(cur_scene, delta, scene_loader.catalog)
+	for ev in off_events:
+		emit_signal("activity_lifecycle_event", ev)
+
+	# 2. 当前活跃场景内的进行中活动
+	var keys: Array = ws.activities.keys()
+	var any_reading_progressed := false
+	for ck in keys:
+		var cid: String = String(ck)
+		if not ws.activities.has(cid):
+			continue
+		var act_rec: Dictionary = ws.activities[cid]
+		if String(act_rec.get("kind", "")) != "reading":
+			continue
+		if String(act_rec.get("scene_path", "")) != cur_scene:
+			continue
+		var act: ValleyResidentActor = _find_actor(cid)
+		if act == null or not is_instance_valid(act):
+			continue
+		var phase: String = String(act_rec.get("phase", ""))
+
+		if phase == "seeking_seat":
+			var seat_uid: String = String(act_rec.get("seat_uid", ""))
+			if act.state == ValleyResidentActor.State.WALKING and not seat_uid.is_empty() and scene_loader._is_seat_uid_occupied(seat_uid, act):
+				act.cancel_navigation("seat_taken")
+			continue
+
+		if phase != "reading":
+			continue
+		if non_autonomous_only and String(act_rec.get("source", "autonomous")) == "autonomous":
+			continue
+
+		var item_id: String = String(act_rec.get("item_id", ""))
+		var held: Dictionary = ledger.get_held_item_for(act.char_id)
+		if held.is_empty() or String(held.get("item_id", "")) != item_id:
+			interrupt_resident_activity(cid, "item_moved")
+			continue
+
+		var step_s: float = 0.0
+		if delta >= 0.5:
+			step_s = delta + float(_read_flush_accum.get(cid, 0.0))
+			_read_flush_accum[cid] = 0.0
+		else:
+			var buf: float = float(_read_flush_accum.get(cid, 0.0)) + delta
+			if buf >= 1.0:
+				step_s = buf
+				_read_flush_accum[cid] = 0.0
+			else:
+				_read_flush_accum[cid] = buf
+				continue
+
+		var adv: Dictionary = ledger.advance_reading_progress(item_id, step_s * READING_PROGRESS_PER_SEC, act.char_id)
+		var new_prog: float = float(act_rec.get("current_progress", 0.0))
+		if bool(adv.get("ok", false)):
+			new_prog = float(((adv["item"] as Dictionary).get("state", {}) as Dictionary).get("reading_progress", new_prog))
+		var elapsed: float = float(act_rec.get("session_elapsed_s", 0.0)) + step_s
+		act_rec["session_elapsed_s"] = snappedf(elapsed, 0.01)
+		act_rec["current_progress"] = snappedf(new_prog, 0.0001)
+		act_rec["last_tick_unix"] = int(Time.get_unix_time_from_system())
+		any_reading_progressed = true
+
+		if act.active_bubble_info.is_empty() and int(floorf(elapsed)) % 7 == 0:
+			act.show_pixel_bubble("book", "", 3.6)
+
+		var target_dur: float = maxf(4.0, float(act_rec.get("target_duration_s", 16.0)))
+		if elapsed >= target_dur or new_prog >= 0.9999:
+			_begin_reading_put_away(act, act_rec)
+
+	if any_reading_progressed and main_ctrl != null and main_ctrl.get("pocket_hud") != null:
+		_hud_refresh_accum += delta
+		if _hud_refresh_accum >= 1.2:
+			_hud_refresh_accum = 0.0
+			var hud = main_ctrl.get("pocket_hud")
+			if bool(hud.get("is_resident_card_open")) and hud.has_method("_refresh_resident_card_contents"):
+				hud.call("_refresh_resident_card_contents")
+
+
+func reconcile_activities_for_current_scene() -> void:
+	_rebind_actors()
+	var ws = _get_world_session()
+	var ledger = _get_item_ledger()
+	if ws == null or ledger == null or scene_loader == null:
+		return
+	var cur_scene: String = scene_loader.current_scene_path
+	if cur_scene.begins_with("guest://") or ws.activities.is_empty():
+		return
+
+	var keys: Array = ws.activities.keys()
+	for ck in keys:
+		var cid: String = String(ck)
+		if not ws.activities.has(cid):
+			continue
+		var act_rec: Dictionary = ws.activities[cid]
+		if String(act_rec.get("kind", "")) != "reading" or String(act_rec.get("scene_path", "")) != cur_scene:
+			continue
+		_read_flush_accum[cid] = 0.0
+		var act: ValleyResidentActor = _find_actor(cid)
+		if act == null or not is_instance_valid(act):
+			continue
+		var item_id: String = String(act_rec.get("item_id", ""))
+		var phase: String = String(act_rec.get("phase", ""))
+
+		if phase == "fetching_book":
+			var chk: Dictionary = ledger.is_book_accessible_for(item_id, act.char_id, cur_scene, scene_loader)
+			if not bool(chk.get("ok", false)):
+				ws.activities.erase(cid)
+			else:
+				var src_s: String = String(act_rec.get("source", "autonomous"))
+				var pref_seat: String = String(act_rec.get("preferred_seat_uid", ""))
+				ws.activities.erase(cid)
+				start_reading_activity(act.char_id, item_id, src_s, false, pref_seat)
+			continue
+
+		var held: Dictionary = ledger.get_held_item_for(act.char_id)
+		if held.is_empty() or String(held.get("item_id", "")) != item_id:
+			ws.activities.erase(cid)
+			continue
+
+		if phase == "seeking_seat":
+			_begin_reading_seek_seat(act, act_rec, false, String(act_rec.get("preferred_seat_uid", "")))
+		elif phase == "putting_away":
+			_begin_reading_put_away(act, act_rec)
+		elif phase == "reading":
+			var seat_uid: String = String(act_rec.get("seat_uid", ""))
+			if not seat_uid.is_empty() and not act.is_seated_or_seating():
+				var host_uid: String = String(act_rec.get("seat_host_uid", seat_uid.split(":")[0]))
+				var h_rec: Dictionary = scene_loader.find_record_by_uid(host_uid)
+				if not h_rec.is_empty() and is_instance_valid(h_rec.get("node", null)) and not scene_loader._is_seat_uid_occupied(seat_uid, act):
+					var s_info: Dictionary = scene_loader.find_nearest_seat_anchor((h_rec["node"] as Node3D).global_position, 2.5, true, act, h_rec["node"])
+					if bool(s_info.get("found", false)):
+						act.sit_at_socket(s_info, true)
+						if capability_bus != null and act.occupied_seat_node != null:
+							capability_bus.notify_seat_occupancy(scene_loader, act.occupied_seat_node, true, act.char_id)
+			if act.held_item_id != item_id or act.equipped_prop_id != "book":
+				ledger.reconcile_live_actors(scene_loader)
+			if _actor_states.has(cid):
+				var st_r: Dictionary = _actor_states[cid]
+				st_r["last_role"] = "reading"
+				st_r["last_summary"] = "正在读《%s》" % String(act_rec.get("item_title", "书籍"))
+
+
+func _try_quiet_stroll(act: ValleyResidentActor, st: Dictionary, instant_nav: bool) -> Dictionary:
+	if scene_loader == null or nav_graph == null or not nav_graph.is_baked:
+		st["next_eval_t"] = _sim_clock + _rng.randf_range(9.0, 14.0)
+		return {"ok": true, "char_id": act.char_id, "role": "quiet_idle", "summary": "安静发了会儿呆"}
+	var origin: Vector3 = act.last_stand_pos if (act.is_seated_or_seating() or act.state == ValleyResidentActor.State.HOPPING_TO_STAND) else act.current_anchor_pos
+	for _attempt in range(6):
+		var ang: float = _rng.randf_range(0.0, TAU)
+		var rad: float = _rng.randf_range(1.6, 3.8)
+		var probe: Vector3 = origin + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+		var snapped: Dictionary = _snap_walkable(probe, 1.4)
+		if not bool(snapped.get("found", false)):
+			continue
+		var goal: Vector3 = snapped["pos"]
+		if absf(goal.y - origin.y) > 0.55 or origin.distance_to(goal) < 1.1:
+			continue
+		var route: Dictionary = nav_graph.find_path_world(scene_loader.get_world_3d(), origin, goal, true)
+		var rwps: Array = route.get("waypoints", [])
+		if not bool(route.get("ok", false)) or bool(route.get("partial", false)) or rwps.is_empty():
+			continue
+		if act.is_seated_or_seating():
+			var prev_s: Node3D = act.occupied_seat_node
+			act.stand_up_to(act.last_stand_pos, true)
+			if capability_bus != null and prev_s != null:
+				capability_bus.notify_seat_occupancy(scene_loader, prev_s, false, act.char_id)
+		var cid: String = act.char_id.to_lower()
+		var job_tag: String = "stroll_%s_%d" % [cid, Time.get_ticks_msec() % 100000]
+		st["active_job"] = {"job_tag": job_tag, "quiet_stroll": true}
+		st["last_role"] = "quiet_stroll"
+		st["last_summary"] = "在屋里慢慢踱步"
+		st["next_eval_t"] = _sim_clock + _rng.randf_range(10.0, 16.0)
+		var wps: Array[Vector3] = []
+		wps.assign(rwps)
+		act.follow_nav_waypoints(wps, 3.1, instant_nav, {"autonomy_job_tag": job_tag, "quiet_stroll": true})
+		return {"ok": true, "char_id": act.char_id, "role": "quiet_stroll", "summary": "在屋里慢慢踱步"}
+	st["next_eval_t"] = _sim_clock + _rng.randf_range(9.0, 14.0)
+	return {"ok": true, "char_id": act.char_id, "role": "quiet_idle", "summary": "安静发了会儿呆"}
+
+
 var _shelter_accum: float = 0.0
 
 func _process(delta: float) -> void:
 	_sim_clock += delta
-	if not enabled or scene_loader == null:
+	if scene_loader == null:
 		return
 	if workbench != null and workbench.is_open and (workbench.is_topology_mode or workbench.is_terra_mode or workbench.grabbed_node != null):
+		return
+	if enabled:
+		advance_activities(delta)
+	else:
+		# 即使暂停自由调度，玩家/Agent 明确下达的活动仍继续推进
+		advance_activities(delta, true)
+	if not enabled:
 		return
 	_shelter_accum += delta
 	if _shelter_accum >= 0.18:
@@ -529,13 +1588,30 @@ func _rebuild_static_affordance_cache() -> void:
 				var local_anc: Vector3 = Vector3(float(off[0]), float(off[1]), float(off[2]))
 				var world_anc: Vector3 = inst.to_global(local_anc)
 				var world_yaw: float = float(d.get("rot_y", 0.0)) + (-1.0 if bool(d.get("mirror_x", false)) else 1.0) * float(sd.get("facing_deg", 0.0))
-				var stand_front: Vector3 = inst.to_global(Vector3(local_anc.x, 0.0, front_z + 0.62))
-				var snap_p: Vector3 = stand_front
+				var seat_probes: Array[Vector3] = [
+					Vector3(local_anc.x, 0.0, front_z + 0.62),
+					Vector3(float(max_a[0]) + 0.56, 0.0, local_anc.z),
+					Vector3(float(min_a[0]) - 0.56, 0.0, local_anc.z),
+					Vector3(local_anc.x, 0.0, back_z - 0.60),
+				]
+				var snap_p: Vector3 = inst.to_global(seat_probes[0])
+				var seat_found: bool = not nav_ready
 				if nav_ready:
-					var ns: Dictionary = _snap_walkable(stand_front, 1.85)
-					if not bool(ns.get("found", false)) or absf(Vector3(ns["pos"]).y - stand_front.y) > 0.52:
-						continue
-					snap_p = ns["pos"]
+					for sp_local in seat_probes:
+						var sp_world: Vector3 = inst.to_global(sp_local)
+						var ns: Dictionary = _snap_walkable(sp_world, 1.65)
+						if not bool(ns.get("found", false)):
+							continue
+						var cand_p: Vector3 = ns["pos"]
+						if absf(cand_p.y - sp_world.y) > 0.52:
+							continue
+						if not scene_loader.can_reach_interaction(cand_p, rec, cand_p):
+							continue
+						snap_p = cand_p
+						seat_found = true
+						break
+				if not seat_found:
+					continue
 				_affordance_static_cache.append({
 					"role": "rest_seat",
 					"inst_uid": uid,
@@ -766,6 +1842,9 @@ func _score_affordance_for_actor(
 func _equip_auto_activity_prop(act: ValleyResidentActor, prop_id: String) -> void:
 	if scene_loader == null or act == null:
 		return
+	# 严禁凭空变出书本道具，也绝不覆盖角色当前真实持有的账本物品
+	if prop_id == "book" or not act.held_item_id.is_empty():
+		return
 	var rainy_out: bool = _is_rainy_outdoor()
 	if rainy_out and (not act.is_seated_or_seating()) and (not scene_loader.is_world_point_rain_sheltered(act.current_anchor_pos, -0.04)):
 		# 雨天户外无遮蔽站立时严禁剥夺当前自动雨伞!
@@ -792,6 +1871,7 @@ func _evaluate_tick() -> void:
 		if _try_natural_social_encounter():
 			return
 
+	var ws = _get_world_session()
 	# 每次心跳至多调度 1 位到期空闲角色开启下一段微生活，节奏舒缓自然不嘈杂
 	for act in scene_loader.resident_actors:
 		if not is_instance_valid(act):
@@ -801,6 +1881,8 @@ func _evaluate_tick() -> void:
 		if _sim_clock < float(st.get("override_until_t", 0.0)):
 			continue
 		if _sim_clock < float(st.get("next_eval_t", 0.0)):
+			continue
+		if ws != null and ws.activities.has(cid):
 			continue
 		if act.state == ValleyResidentActor.State.WALKING or act.state == ValleyResidentActor.State.HOPPING_TO_SEAT or act.state == ValleyResidentActor.State.HOPPING_TO_STAND:
 			continue
@@ -927,6 +2009,33 @@ func trigger_autonomous_step_for(
 	var st: Dictionary = _actor_states.get(cid, {})
 	if act.state == ValleyResidentActor.State.WALKING:
 		return {"ok": false, "char_id": cid, "reason": "already_walking"}
+	var ws = _get_world_session()
+	if preferred_role == "reading":
+		return start_reading_activity(act.char_id, "", "autonomous", instant_nav)
+	if preferred_role == "quiet_stroll":
+		return _try_quiet_stroll(act, st, instant_nav)
+	if preferred_role.is_empty():
+		if ws != null and ws.activities.has(cid):
+			return {"ok": false, "char_id": cid, "reason": "activity_in_progress"}
+		# 存在真实可读的书时，优先自然开启一轮完整阅读，而非机械空逛
+		var ledger = _get_item_ledger()
+		if ledger != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
+			var cands_b: Array[Dictionary] = ledger.find_accessible_books_for(act.char_id, scene_loader.current_scene_path, _get_claimed_reading_books(cid), scene_loader)
+			if not cands_b.is_empty():
+				var read_prob: float = 0.60 if String(st.get("last_role", "")) != "reading" else 0.18
+				if _rng.randf() < read_prob:
+					var read_try: Dictionary = start_reading_activity(act.char_id, "", "autonomous", instant_nav)
+					if bool(read_try.get("ok", false)):
+						return read_try
+		# 偶尔安静发呆或慢悠悠踱步，避免机械反复在家具之间折返
+		var idle_roll: float = _rng.randf()
+		if idle_roll < 0.14 and String(st.get("last_role", "")) != "quiet_idle":
+			st["last_role"] = "quiet_idle"
+			st["last_summary"] = "静静看了一会儿风景"
+			st["next_eval_t"] = _sim_clock + _rng.randf_range(9.0, 15.0)
+			return {"ok": true, "char_id": act.char_id, "role": "quiet_idle", "summary": "静静看了一会儿风景"}
+		if idle_roll < 0.24 and String(st.get("last_role", "")) != "quiet_stroll":
+			return _try_quiet_stroll(act, st, instant_nav)
 	st["override_until_t"] = 0.0
 	var affs: Array[Dictionary] = discover_scene_affordances(act)
 	if affs.is_empty():
@@ -985,9 +2094,13 @@ func trigger_autonomous_step_for(
 	# 若当前正坐在旧椅子上，先起身释放旧座位联动信号
 	if act.is_seated_or_seating():
 		var prev_seat: Node3D = act.occupied_seat_node
-		act.stand_up_to(act.last_stand_pos, true)
+		var safe_p2: Vector3 = scene_loader.resolve_safe_seat_stand_pos(prev_seat, act.current_anchor_pos, act.seat_facing_deg, act.last_stand_pos)
+		act.last_stand_pos = safe_p2
+		act.stand_up_to(safe_p2, true)
 		if capability_bus != null and prev_seat != null:
 			capability_bus.notify_seat_occupancy(scene_loader, prev_seat, false, act.char_id)
+	elif act.state == ValleyResidentActor.State.HOPPING_TO_STAND:
+		act.stand_up_to(act.last_stand_pos, true)
 
 	var job_tag: String = "auto_%s_%d" % [cid, Time.get_ticks_msec() % 100000]
 	var job: Dictionary = {
@@ -1039,13 +2152,39 @@ func _on_actor_navigation_completed(char_id: String, _final_pos: Vector3, arrive
 	if not _actor_states.has(cid):
 		return
 	var st: Dictionary = _actor_states[cid]
-	if _sim_clock < float(st.get("override_until_t", 0.0)):
+	var is_non_auto_read: bool = false
+	if nav_meta.has("reading_phase"):
+		var ws_cb = _get_world_session()
+		if ws_cb != null and ws_cb.activities.has(cid):
+			var rec_cb: Dictionary = ws_cb.activities[cid]
+			if String(rec_cb.get("source", "autonomous")) != "autonomous":
+				is_non_auto_read = true
+	if _sim_clock < float(st.get("override_until_t", 0.0)) and not is_non_auto_read:
 		st["active_job"] = {}
 		return
 	var active_job: Dictionary = st.get("active_job", {})
 	if String(active_job.get("job_tag", "")) != job_tag:
 		return
 	st["active_job"] = {}
+
+	var act: ValleyResidentActor = _find_actor(cid)
+	if nav_meta.has("reading_phase"):
+		if act == null:
+			interrupt_resident_activity(cid, "actor_missing")
+			return
+		var r_phase: String = String(nav_meta.get("reading_phase", ""))
+		if r_phase == "fetching_book":
+			_on_reading_fetch_arrived(act, cid, arrived, nav_meta)
+		elif r_phase == "seeking_seat":
+			_on_reading_seat_arrived(act, cid, arrived, nav_meta, active_job)
+		elif r_phase == "putting_away":
+			_on_reading_put_away_arrived(act, cid, arrived, nav_meta)
+		return
+
+	if bool(nav_meta.get("quiet_stroll", false)):
+		st["next_eval_t"] = _sim_clock + _rng.randf_range(8.5, 14.0)
+		return
+
 	var aff: Dictionary = active_job.get("affordance", {})
 	if not arrived:
 		if nav_meta.get("reason", "") in ["blocked", "wrong_level", "reservation_timeout", "resident_blocked"]:
@@ -1053,7 +2192,6 @@ func _on_actor_navigation_completed(char_id: String, _final_pos: Vector3, arrive
 		st["next_eval_t"] = _sim_clock + 4.5
 		return
 
-	var act: ValleyResidentActor = _find_actor(cid)
 	if act == null:
 		return
 	var rec: Dictionary = scene_loader.find_record_by_uid(String(aff.get("inst_uid", "")))
@@ -1104,40 +2242,40 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 				if capability_bus != null and act.occupied_seat_node != null:
 					capability_bus.notify_seat_occupancy(scene_loader, act.occupied_seat_node, true, act.char_id)
 				if hour >= 21.0 or hour < 5.8:
-					_equip_auto_activity_prop(act, "book")
-					act.show_pixel_bubble("book", "", 4.8)
+					act.show_pixel_bubble("sparkle", "", 4.6)
 				else:
 					_equip_auto_activity_prop(act, fav_drink)
 					act.show_pixel_bubble("tea", "", 4.6)
 				st["next_eval_t"] = _sim_clock + _rng.randf_range(14.0, 21.0)
-				summary = "%s 落座于 #%s (%s) 惬意小憩" % [act.char_id, uid, lbl]
+				summary = "坐在%s上惬意小憩" % lbl
 
 		"musical_stage":
 			_equip_auto_activity_prop(act, "music_sheet")
 			act.trigger_greet_hop()
 			act.show_pixel_bubble("music", "", 4.6)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(11.5, 16.5)
-			summary = "%s 开启了 #%s (%s) 聆听乐曲" % [act.char_id, uid, lbl]
+			summary = "在%s旁聆听乐曲" % lbl
 
 		"culinary_tea":
 			var prop_c: String = "croissant" if ("bakery" in bid or "cake" in bid) else fav_drink
 			_equip_auto_activity_prop(act, prop_c)
 			act.show_pixel_bubble("tea", "", 4.6)
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(10.5, 15.0)
-			summary = "%s 在 #%s (%s) 泡茶享点心" % [act.char_id, uid, lbl]
+			summary = "在%s旁泡茶享点心" % lbl
 
 		"study_craft":
 			if "easel" in bid:
 				_equip_auto_activity_prop(act, "paintbrush")
 				act.show_pixel_bubble("sparkle", "", 4.6)
+				summary = "在%s前静静写生" % lbl
 			elif "potting" in bid or "trellis" in bid:
 				_equip_auto_activity_prop(act, "watering_can")
 				act.show_pixel_bubble("leaf", "", 4.6)
+				summary = "在%s前照料花草" % lbl
 			else:
-				_equip_auto_activity_prop(act, "book")
-				act.show_pixel_bubble("book", "", 4.6)
+				act.show_pixel_bubble("sparkle", "", 4.2)
+				summary = "在%s前整理了一会儿" % lbl
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(11.0, 16.0)
-			summary = "%s 在 #%s (%s) 专注手作阅读" % [act.char_id, uid, lbl]
 
 		"lighting_tender":
 			if bool(aff.get("daytime_turn_off", false)):
@@ -1146,13 +2284,13 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 				(st["day_extinguished_uids"] as Dictionary)[uid] = true
 				act.show_pixel_bubble("check", "", 4.2)
 				st["next_eval_t"] = _sim_clock + _rng.randf_range(10.0, 14.5)
-				summary = "%s 顺手熄灭了白昼灯 #%s (%s)" % [act.char_id, uid, lbl]
+				summary = "顺手熄灭了%s" % lbl
 			else:
 				_equip_auto_activity_prop(act, "hand_lantern")
 				act.trigger_greet_hop()
 				act.show_pixel_bubble("sparkle", "", 4.4)
 				st["next_eval_t"] = _sim_clock + _rng.randf_range(8.5, 12.5)
-				summary = "%s 提灯点亮了 #%s (%s)" % [act.char_id, uid, lbl]
+				summary = "点亮了%s" % lbl
 
 		"window_nature":
 			if rainy_out:
@@ -1160,16 +2298,16 @@ func _perform_arrival_affordance(act: ValleyResidentActor, st: Dictionary, aff: 
 					if (act.equipped_prop_id in ["umbrella", "rain_umbrella"]) and bool(act.get_meta("auto_rain_umbrella", false)):
 						act.unequip_handheld_prop()
 					act.show_pixel_bubble("sparkle", "", 4.6)
-					summary = "%s 走入 #%s (%s) 檐下收伞听雨" % [act.char_id, uid, lbl]
+					summary = "在%s檐下收伞听雨" % lbl
 				else:
 					act.equip_handheld_prop(scene_loader.catalog, "umbrella")
 					act.set_meta("auto_rain_umbrella", true)
 					act.show_pixel_bubble("sweat", "", 4.6)
-					summary = "%s 撑伞来到 #%s (%s) 避雨听雨" % [act.char_id, uid, lbl]
+					summary = "撑伞来到%s旁听雨" % lbl
 			else:
 				_equip_auto_activity_prop(act, "flower_bouquet")
 				act.show_pixel_bubble("leaf", "", 4.6)
-				summary = "%s 来到 #%s (%s) 沐浴天光" % [act.char_id, uid, lbl]
+				summary = "来到%s边晒了会儿太阳" % lbl
 			st["next_eval_t"] = _sim_clock + _rng.randf_range(10.0, 15.0)
 
 	if not summary.is_empty():
@@ -1200,6 +2338,7 @@ func _record_event(kind: String, actor_id: String, target_id: String, summary: S
 
 func get_status_snapshot() -> Dictionary:
 	# A1: 纯只读状态快照，绝不触发 _rebind_actors 副作用
+	var ws = _get_world_session()
 	var actors_out: Array[Dictionary] = []
 	if scene_loader != null:
 		for act in scene_loader.resident_actors:
@@ -1208,11 +2347,14 @@ func get_status_snapshot() -> Dictionary:
 			var cid: String = act.char_id.to_lower()
 			var st: Dictionary = _actor_states.get(cid, {})
 			var ov_rem: float = maxf(0.0, float(st.get("override_until_t", 0.0)) - _sim_clock)
+			var cur_act: Dictionary = (ws.activities[cid] as Dictionary).duplicate(true) if (ws != null and ws.activities.has(cid)) else {}
 			actors_out.append({
 				"char_id": act.char_id,
 				"state": act.get_state_name() if act.has_method("get_state_name") else str(act.state),
 				"pos": [snappedf(act.position.x, 0.01), snappedf(act.position.y, 0.01), snappedf(act.position.z, 0.01)],
 				"equipped_prop": act.equipped_prop_id,
+				"held_item_id": act.held_item_id,
+				"active_activity": cur_act,
 				"last_role": String(st.get("last_role", "idle")),
 				"last_uid": String(st.get("last_uid", "")),
 				"last_summary": String(st.get("last_summary", "")),
@@ -1228,6 +2370,7 @@ func get_status_snapshot() -> Dictionary:
 		"rainy_outdoor": _is_rainy_outdoor(),
 		"affordance_count": affs.size(),
 		"residents": actors_out,
+		"active_activities": ws.activities.duplicate(true) if ws != null else {},
 		"recent_events": _recent_events.duplicate(true)
 	}
 

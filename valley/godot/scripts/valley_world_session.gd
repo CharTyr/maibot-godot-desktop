@@ -9,6 +9,11 @@ const LEGACY_CAMERA_YAWS := {
 	"res://scenes_data/06_outdoor_autumn_pond_garden.json": 6.0,
 }
 
+const READING_PROGRESS_PER_SEC: float = 0.015
+const OFFLINE_MIN_ELAPSED_SEC: int = 30
+const OFFLINE_READING_RATIO: float = 0.25
+const OFFLINE_MAX_READING_SEC: float = 24.0
+
 var scenes: Dictionary = {}
 var residents: Dictionary = {}
 var settlements: Dictionary = {}
@@ -17,6 +22,9 @@ var character_packs: Dictionary = {}
 var blueprints: Dictionary = {}
 var catalog_overrides: Dictionary = {}
 var item_ledger = ItemLedger.new()
+var activities: Dictionary = {} # char_id_lower -> active activity dict
+var last_saved_unix: int = 0
+var last_offline_catchup: Array[Dictionary] = []
 var active_scene := ""
 var world_mode := "formal"
 var solar_hour := 10.5
@@ -75,6 +83,12 @@ func open_slot(name: String) -> void:
 		item_ledger.clear()
 		if world_mode == "formal":
 			item_ledger.bootstrap_from_formal_templates()
+	if world.has("activities") and world["activities"] is Dictionary:
+		activities = (world["activities"] as Dictionary).duplicate(true)
+	else:
+		activities = {}
+	last_saved_unix = int(result.get("saved_at_unix", 0))
+	last_offline_catchup.clear()
 	solar_hour = world.solar_hour
 	recovered = result.get("recovered", false)
 	if not world.has("interior_version"):
@@ -199,6 +213,7 @@ func remove_resident_everywhere(cid: String) -> void:
 	if cid.is_empty():
 		return
 	residents.erase(cid)
+	activities.erase(cid.strip_edges().to_lower())
 	for sc_path in scenes:
 		_remove_resident(scenes[sc_path], cid)
 
@@ -289,10 +304,177 @@ func checkpoint() -> Dictionary:
 		return {"ok": false, "reason": load_error}
 	if store == null:
 		return {"ok": false, "reason": "volatile_world"}
-	return store.save_world({"interior_version": 1, "world_mode": world_mode, "active_scene": active_scene,
+	var saved: Dictionary = store.save_world({"interior_version": 1, "world_mode": world_mode, "active_scene": active_scene,
 		"solar_hour": solar_hour, "scenes": scenes, "residents": residents, "settlements": settlements,
 		"character_packs": character_packs, "blueprints": blueprints, "catalog_overrides": catalog_overrides,
-		"items": item_ledger.export_items(), "items_bootstrapped": item_ledger.bootstrapped_formal})
+		"items": item_ledger.export_items(), "items_bootstrapped": item_ledger.bootstrapped_formal,
+		"activities": activities.duplicate(true)})
+	if bool(saved.get("ok", false)):
+		last_saved_unix = int(Time.get_unix_time_from_system())
+	return saved
+
+
+func _finish_saved_reading_activity(
+	cid_key: String,
+	act_rec: Dictionary,
+	catalog: ValleyCatalog,
+	source_tag: String,
+	now_unix: int
+) -> Dictionary:
+	var cid := String(act_rec.get("char_id", cid_key))
+	var item_id := String(act_rec.get("item_id", ""))
+	var sc_path := String(act_rec.get("scene_path", ""))
+	var return_target: Dictionary = act_rec.get("return_target", {}) if act_rec.get("return_target", null) is Dictionary else {}
+	var dest_kind := "backpack"
+	if not sc_path.is_empty() and scenes.has(sc_path) and scenes[sc_path] is Dictionary:
+		var place_res: Dictionary = item_ledger.place_item_on_saved_scene_surface(
+			scenes[sc_path], sc_path, catalog, cid, item_id, return_target
+		)
+		if bool(place_res.get("ok", false)):
+			dest_kind = String(place_res.get("destination", "world_surface"))
+	else:
+		var stow_res: Dictionary = item_ledger.stow_held_item(null, cid, item_id)
+		if bool(stow_res.get("ok", false)):
+			dest_kind = "backpack"
+	var final_item: Dictionary = item_ledger.get_item(item_id)
+	var end_prog := float((final_item.get("state", {}) as Dictionary).get("reading_progress", act_rec.get("current_progress", 0.0)))
+	var summary := {
+		"event_kind": "reading_finished",
+		"activity_id": String(act_rec.get("activity_id", "")),
+		"char_id": cid,
+		"item_id": item_id,
+		"item_title": String(act_rec.get("item_title", final_item.get("title", "书籍"))),
+		"scene_path": sc_path,
+		"book_opened": bool(act_rec.get("book_opened", true)),
+		"start_progress": snappedf(float(act_rec.get("start_progress", 0.0)), 0.0001),
+		"end_progress": snappedf(end_prog, 0.0001),
+		"elapsed_s": snappedf(float(act_rec.get("session_elapsed_s", 0.0)), 0.1),
+		"source": source_tag,
+		"outcome": "completed",
+		"returned_to": dest_kind,
+		"timestamp_unix": now_unix,
+	}
+	activities.erase(cid_key)
+	return summary
+
+
+func tick_offscene_activities(
+	active_scene_path: String,
+	delta_s: float,
+	catalog: ValleyCatalog = null,
+	now_unix: int = -1
+) -> Array[Dictionary]:
+	## 游戏运行中、镜头切到别的场景时的简化推进（与关机补算严格分离）。
+	var events: Array[Dictionary] = []
+	if delta_s <= 0.0 or activities.is_empty():
+		return events
+	var ts := now_unix if now_unix > 0 else int(Time.get_unix_time_from_system())
+	var keys := activities.keys()
+	for ck in keys:
+		var cid_key := String(ck)
+		if not activities.has(cid_key):
+			continue
+		var act_rec: Dictionary = activities[cid_key]
+		if String(act_rec.get("kind", "")) != "reading":
+			continue
+		var act_scene := String(act_rec.get("scene_path", ""))
+		if act_scene == active_scene_path or act_scene.is_empty():
+			continue
+		var cid := String(act_rec.get("char_id", cid_key))
+		var item_id := String(act_rec.get("item_id", ""))
+		var phase := String(act_rec.get("phase", ""))
+
+		if phase == "fetching_book":
+			# 尚未拿起书：仅检查书是否还在原地，不凭空隔空开读
+			var chk: Dictionary = item_ledger.is_book_accessible_for(item_id, cid, act_scene)
+			if not bool(chk.get("ok", false)):
+				activities.erase(cid_key)
+			continue
+
+		if phase == "putting_away":
+			events.append(_finish_saved_reading_activity(cid_key, act_rec, catalog, "background_sim", ts))
+			continue
+
+		var held: Dictionary = item_ledger.get_held_item_for(cid)
+		if held.is_empty() or String(held.get("item_id", "")) != item_id:
+			activities.erase(cid_key)
+			continue
+
+		if phase == "seeking_seat":
+			act_rec["phase"] = "reading"
+			if not bool(act_rec.get("book_opened", false)):
+				act_rec["book_opened"] = true
+				var cur_p := float((held.get("state", {}) as Dictionary).get("reading_progress", 0.0))
+				act_rec["start_progress"] = snappedf(cur_p, 0.0001)
+				act_rec["current_progress"] = snappedf(cur_p, 0.0001)
+
+		var target_dur := maxf(4.0, float(act_rec.get("target_duration_s", 16.0)))
+		var elapsed := float(act_rec.get("session_elapsed_s", 0.0)) + delta_s
+		var adv_res: Dictionary = item_ledger.advance_reading_progress(item_id, delta_s * READING_PROGRESS_PER_SEC, cid)
+		var new_prog := float(act_rec.get("current_progress", 0.0))
+		if bool(adv_res.get("ok", false)):
+			new_prog = float(((adv_res["item"] as Dictionary).get("state", {}) as Dictionary).get("reading_progress", new_prog))
+		act_rec["session_elapsed_s"] = snappedf(elapsed, 0.01)
+		act_rec["current_progress"] = snappedf(new_prog, 0.0001)
+		act_rec["background_progressed"] = true
+		act_rec["last_tick_unix"] = ts
+
+		if elapsed >= target_dur or new_prog >= 0.9999:
+			events.append(_finish_saved_reading_activity(cid_key, act_rec, catalog, "background_sim", ts))
+	return events
+
+
+func apply_offline_catchup(now_unix: int, catalog: ValleyCatalog = null) -> Array[Dictionary]:
+	## 关机重开后的温和上限补算（遵循总纲第八节与第六节防系统时钟回拨规则），与切镜头推进完全分离。
+	var events: Array[Dictionary] = []
+	if last_saved_unix <= 0 or now_unix <= last_saved_unix:
+		return events
+	var elapsed_sec := now_unix - last_saved_unix
+	if elapsed_sec < OFFLINE_MIN_ELAPSED_SEC:
+		return events
+	last_saved_unix = now_unix
+	if activities.is_empty():
+		return events
+	var keys := activities.keys()
+	for ck in keys:
+		var cid_key := String(ck)
+		if not activities.has(cid_key):
+			continue
+		var act_rec: Dictionary = activities[cid_key]
+		if String(act_rec.get("kind", "")) != "reading":
+			continue
+		var cid := String(act_rec.get("char_id", cid_key))
+		var item_id := String(act_rec.get("item_id", ""))
+		var phase := String(act_rec.get("phase", ""))
+		if phase == "fetching_book" or not bool(act_rec.get("book_opened", false)):
+			# 关机前尚未翻开书：取消该次未开始尝试，不虚构未发生的阅读
+			activities.erase(cid_key)
+			continue
+		if phase == "putting_away":
+			events.append(_finish_saved_reading_activity(cid_key, act_rec, catalog, "offline_catchup", now_unix))
+			continue
+		var held: Dictionary = item_ledger.get_held_item_for(cid)
+		if held.is_empty() or String(held.get("item_id", "")) != item_id:
+			activities.erase(cid_key)
+			continue
+		var target_dur := maxf(4.0, float(act_rec.get("target_duration_s", 16.0)))
+		var cur_elapsed := float(act_rec.get("session_elapsed_s", 0.0))
+		var rem_s := maxf(0.0, target_dur - cur_elapsed)
+		var sim_s := minf(rem_s, minf(float(elapsed_sec) * OFFLINE_READING_RATIO, OFFLINE_MAX_READING_SEC))
+		if sim_s > 0.01:
+			var adv: Dictionary = item_ledger.advance_reading_progress(item_id, sim_s * READING_PROGRESS_PER_SEC, cid)
+			var new_p := float(act_rec.get("current_progress", 0.0))
+			if bool(adv.get("ok", false)):
+				new_p = float(((adv["item"] as Dictionary).get("state", {}) as Dictionary).get("reading_progress", new_p))
+			act_rec["session_elapsed_s"] = snappedf(cur_elapsed + sim_s, 0.01)
+			act_rec["current_progress"] = snappedf(new_p, 0.0001)
+			act_rec["offline_progressed"] = true
+			act_rec["last_tick_unix"] = now_unix
+			if float(act_rec["session_elapsed_s"]) >= target_dur - 0.01 or new_p >= 0.9999:
+				events.append(_finish_saved_reading_activity(cid_key, act_rec, catalog, "offline_catchup", now_unix))
+	if not events.is_empty():
+		last_offline_catchup.append_array(events)
+	return events
 
 
 func commit_item_op(loader: ValleySceneLoader, hour: float, op: Callable) -> Dictionary:

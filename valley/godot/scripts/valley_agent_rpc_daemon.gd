@@ -2062,8 +2062,11 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				func() -> Dictionary:
 					return main_ctrl.world_session.item_ledger.pickup_item(scene_loader, pk_cid, pk_iid, pk_hand, pk_slot)
 			)
-			if bool(pk_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
-				main_ctrl.pocket_hud.sync_all_state()
+			if bool(pk_res.get("ok", false)):
+				if autonomy_director != null:
+					autonomy_director.notify_item_state_changed(pk_iid)
+				if main_ctrl.get("pocket_hud") != null:
+					main_ctrl.pocket_hud.sync_all_state()
 			return pk_res
 
 		"item.stow":
@@ -2078,8 +2081,11 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				func() -> Dictionary:
 					return main_ctrl.world_session.item_ledger.stow_held_item(scene_loader, st_cid, st_iid, st_slot)
 			)
-			if bool(st_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
-				main_ctrl.pocket_hud.sync_all_state()
+			if bool(st_res.get("ok", false)):
+				if autonomy_director != null:
+					autonomy_director.notify_item_state_changed(st_iid)
+				if main_ctrl.get("pocket_hud") != null:
+					main_ctrl.pocket_hud.sync_all_state()
 			return st_res
 
 		"item.take_from_backpack":
@@ -2120,8 +2126,11 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary) -> Dict
 				func() -> Dictionary:
 					return main_ctrl.world_session.item_ledger.place_item_on_surface(scene_loader, pl_cid, pl_iid, pl_target)
 			)
-			if bool(pl_res.get("ok", false)) and main_ctrl.get("pocket_hud") != null:
-				main_ctrl.pocket_hud.sync_all_state()
+			if bool(pl_res.get("ok", false)):
+				if autonomy_director != null:
+					autonomy_director.notify_item_state_changed(pl_iid)
+				if main_ctrl.get("pocket_hud") != null:
+					main_ctrl.pocket_hud.sync_all_state()
 			return pl_res
 
 		"item.set_reading_progress":

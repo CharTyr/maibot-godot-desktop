@@ -484,6 +484,8 @@ func _post_scene_loaded_sync() -> void:
 
 	if world_session != null and not scene_loader.current_scene_path.begins_with("guest://"):
 		world_session.item_ledger.reconcile_live_actors(scene_loader)
+	if autonomy_director != null and not scene_loader.current_scene_path.begins_with("guest://"):
+		autonomy_director.reconcile_activities_for_current_scene()
 
 	if rpc_daemon != null:
 		rpc_daemon._rebind_resident_signals()
@@ -549,6 +551,7 @@ func _start_world(args: PackedStringArray) -> void:
 	world_session.open_slot(slot)
 	world_session.restore_dependencies(scene_loader)
 	if not world_session.active_scene.is_empty() and world_session.load_error.is_empty():
+		world_session.apply_offline_catchup(int(Time.get_unix_time_from_system()), scene_loader.catalog)
 		solar_hour = world_session.solar_hour
 		if not load_scene_by_path(world_session.active_scene):
 			world_session.load_error = "invalid_active_scene"
@@ -1555,6 +1558,10 @@ func _unhandled_input(event: InputEvent) -> void:
 				return
 			KEY_H:
 				if not workbench.is_open:
+					if autonomy_director != null and scene_loader != null:
+						for act_h in scene_loader.resident_actors:
+							if is_instance_valid(act_h):
+								autonomy_director.notify_external_override(act_h.char_id, 12.0)
 					scene_loader.toggle_nearby_residents_seating(false)
 					if pocket_hud != null and pocket_hud.is_resident_card_open:
 						pocket_hud._refresh_resident_card_contents()

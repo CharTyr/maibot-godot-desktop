@@ -279,6 +279,285 @@ func get_surface_items_in_scene(scene_path: String) -> Array[Dictionary]:
 	return list_items({"scene_path": scene_path, "location_kind": "world_surface"})
 
 
+static func can_resident_use_item(it: Dictionary, holder_id: String) -> bool:
+	var scope := String(it.get("owner_scope", "private")).strip_edges().to_lower()
+	if scope in ["public", "household"]:
+		return true
+	var owner_id := String(it.get("owner_id", "")).strip_edges().to_lower()
+	if owner_id.is_empty():
+		return true
+	return owner_id == holder_id.strip_edges().to_lower()
+
+
+func is_book_accessible_for(
+	item_id: String,
+	holder_id: String,
+	scene_path: String,
+	live_loader: ValleySceneLoader = null
+) -> Dictionary:
+	if not items.has(item_id):
+		return {"ok": false, "location_kind": "", "item": {}, "reason": "item_not_found"}
+	var it: Dictionary = items[item_id]
+	if String(it.get("kind", "")).to_lower() != "book":
+		return {"ok": false, "location_kind": "", "item": {}, "reason": "not_a_book"}
+	var loc: Dictionary = it.get("location", {})
+	var lkind := String(loc.get("kind", ""))
+	var want_h := holder_id.strip_edges().to_lower()
+	if lkind == "held":
+		if String(loc.get("holder_id", "")).to_lower() != want_h:
+			return {"ok": false, "location_kind": lkind, "item": {}, "reason": "held_by_other"}
+		return {"ok": true, "location_kind": "held", "item": it.duplicate(true), "reason": ""}
+	if lkind == "backpack":
+		if String(loc.get("holder_id", "")).to_lower() != want_h:
+			return {"ok": false, "location_kind": lkind, "item": {}, "reason": "in_other_backpack"}
+		return {"ok": true, "location_kind": "backpack", "item": it.duplicate(true), "reason": ""}
+	if lkind == "world_surface":
+		if String(loc.get("scene_path", "")) != scene_path:
+			return {"ok": false, "location_kind": lkind, "item": {}, "reason": "in_other_scene"}
+		if not can_resident_use_item(it, holder_id):
+			return {"ok": false, "location_kind": lkind, "item": {}, "reason": "owner_permission_required"}
+		if live_loader != null and live_loader.current_scene_path == scene_path:
+			var rec: Dictionary = live_loader.find_record_by_item_id(item_id)
+			if rec.is_empty():
+				rec = live_loader.find_record_by_uid(String(loc.get("inst_uid", "")))
+			if rec.is_empty() or not is_instance_valid(rec.get("node", null)):
+				return {"ok": false, "location_kind": lkind, "item": {}, "reason": "surface_block_missing"}
+		return {"ok": true, "location_kind": "world_surface", "item": it.duplicate(true), "reason": ""}
+	return {"ok": false, "location_kind": lkind, "item": {}, "reason": "unavailable"}
+
+
+func find_accessible_books_for(
+	holder_id: String,
+	scene_path: String,
+	exclude_item_ids: Dictionary = {},
+	live_loader: ValleySceneLoader = null
+) -> Array[Dictionary]:
+	var cands: Array[Dictionary] = []
+	for iid_k in items.keys():
+		var iid := String(iid_k)
+		if exclude_item_ids.has(iid):
+			continue
+		var chk := is_book_accessible_for(iid, holder_id, scene_path, live_loader)
+		if bool(chk.get("ok", false)):
+			cands.append(chk["item"] as Dictionary)
+	cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var pa := float((a.get("state", {}) as Dictionary).get("reading_progress", 0.0))
+		var pb := float((b.get("state", {}) as Dictionary).get("reading_progress", 0.0))
+		var a_unfin := pa < 0.9999
+		var b_unfin := pb < 0.9999
+		if a_unfin != b_unfin:
+			return a_unfin
+		# Prefer books already started (continuation!) among unfinished books
+		var a_started := pa > 0.001
+		var b_started := pb > 0.001
+		if a_started != b_started:
+			return a_started
+		var la := String((a.get("location", {}) as Dictionary).get("kind", ""))
+		var lb := String((b.get("location", {}) as Dictionary).get("kind", ""))
+		var rank_a := 0 if la == "held" else (1 if la == "world_surface" else 2)
+		var rank_b := 0 if lb == "held" else (1 if lb == "world_surface" else 2)
+		if rank_a != rank_b:
+			return rank_a < rank_b
+		return String(a.get("item_id", "")) < String(b.get("item_id", ""))
+	)
+	return cands
+
+
+static func _is_saved_surface_spot_occupied(
+	scene_dict: Dictionary,
+	catalog: ValleyCatalog,
+	host_uid: String,
+	plane_id: String,
+	lx: float,
+	lz: float,
+	rot_y_rel: float,
+	item_block_id: String,
+	except_item_id: String = ""
+) -> bool:
+	var my_ext := _block_half_extents_xz(catalog, item_block_id, rot_y_rel)
+	var blocks: Array = scene_dict.get("blocks", []) if scene_dict.get("blocks", null) is Array else []
+	for bv in blocks:
+		if not (bv is Dictionary):
+			continue
+		var bd: Dictionary = bv
+		if not except_item_id.is_empty() and String(bd.get("item_id", "")) == except_item_id:
+			continue
+		var sb: Variant = bd.get("surface_binding", null)
+		if not (sb is Dictionary):
+			continue
+		var sbd: Dictionary = sb
+		if String(sbd.get("host_uid", "")) != host_uid or String(sbd.get("plane_id", "")) != plane_id:
+			continue
+		var other_ext := _block_half_extents_xz(catalog, String(bd.get("id", "")), float(sbd.get("rot_y_rel", 0.0)))
+		var min_dx := (my_ext.x + other_ext.x) * 0.82
+		var min_dz := (my_ext.y + other_ext.y) * 0.82
+		if absf(float(sbd.get("local_x", 0.0)) - lx) < min_dx and absf(float(sbd.get("local_z", 0.0)) - lz) < min_dz:
+			return true
+	return false
+
+
+static func _clear_saved_resident_hand_and_seat(scene_dict: Dictionary, holder_id: String, stand_up: bool = true) -> void:
+	var want := holder_id.strip_edges().to_lower()
+	var refs: Array = scene_dict.get("residents_ref", []) if scene_dict.get("residents_ref", null) is Array else []
+	for rv in refs:
+		if not (rv is Dictionary):
+			continue
+		var r: Dictionary = rv
+		if String(r.get("char_id", "")).to_lower() != want:
+			continue
+		r.erase("held_item_id")
+		if String(r.get("equipped_prop", "")) == "book":
+			r.erase("equipped_prop")
+		if stand_up:
+			r.erase("seat_uid")
+			r["sprite"] = String(r.get("char_id", holder_id)) + "_front.png"
+	if stand_up:
+		for bv in scene_dict.get("blocks", []):
+			if not (bv is Dictionary):
+				continue
+			var st: Variant = (bv as Dictionary).get("state", null)
+			if not (st is Dictionary):
+				continue
+			var st_d: Dictionary = st
+			var ids: Array = st_d.get("occupant_ids", []) if st_d.get("occupant_ids", null) is Array else []
+			var changed := false
+			for i in range(ids.size() - 1, -1, -1):
+				if String(ids[i]).to_lower() == want:
+					ids.remove_at(i)
+					changed = true
+			if String(st_d.get("occupant_id", "")).to_lower() == want:
+				changed = true
+			if changed:
+				st_d["occupant_ids"] = ids
+				st_d["occupied"] = not ids.is_empty()
+				st_d["occupant_id"] = String(ids[0]) if not ids.is_empty() else ""
+
+
+func place_item_on_saved_scene_surface(
+	scene_dict: Dictionary,
+	scene_path: String,
+	catalog: ValleyCatalog,
+	holder_id: String,
+	item_id: String,
+	preferred_target: Dictionary = {}
+) -> Dictionary:
+	if not items.has(item_id):
+		return {"ok": false, "reason": "item_not_found"}
+	var it: Dictionary = items[item_id]
+	var loc: Dictionary = it.get("location", {})
+	var want := holder_id.strip_edges().to_lower()
+	if not (String(loc.get("kind", "")) in ["held", "backpack"]) or String(loc.get("holder_id", "")).to_lower() != want:
+		return {"ok": false, "reason": "item_not_possessed"}
+	var cid := String(loc["holder_id"])
+	var block_id := String(it.get("block_id", "prop_book_stack"))
+	var blocks: Array = scene_dict.get("blocks", []) if scene_dict.get("blocks", null) is Array else []
+
+	var chosen_link := {}
+	# 1. Try preferred return target first
+	if not preferred_target.is_empty():
+		var pref_host := String(preferred_target.get("host_uid", ""))
+		var pref_plane := String(preferred_target.get("plane_id", "tier_0"))
+		var host_exists := false
+		for bv in blocks:
+			if bv is Dictionary and String((bv as Dictionary).get("inst_uid", "")) == pref_host:
+				host_exists = true
+				break
+		if host_exists:
+			var plx := float(preferred_target.get("local_x", 0.0))
+			var plz := float(preferred_target.get("local_z", 0.0))
+			var prot := float(preferred_target.get("rot_y_rel", 0.0))
+			if not _is_saved_surface_spot_occupied(scene_dict, catalog, pref_host, pref_plane, plx, plz, prot, block_id, item_id):
+				chosen_link = {
+					"host_uid": pref_host,
+					"plane_id": pref_plane,
+					"local_x": snappedf(plx, 0.001),
+					"local_z": snappedf(plz, 0.001),
+					"rot_y_rel": snappedf(prot, 0.1),
+					"mirror_rel": bool(preferred_target.get("mirror_rel", false)),
+				}
+
+	# 2. Scan alternate surface spots on saved scene blocks
+	if chosen_link.is_empty() and catalog != null:
+		var pref_uid := String(preferred_target.get("host_uid", ""))
+		var host_list: Array[Dictionary] = []
+		for bv in blocks:
+			if not (bv is Dictionary):
+				continue
+			var bd: Dictionary = bv
+			var h_bid := String(bd.get("id", ""))
+			if not catalog.has_block(h_bid):
+				continue
+			var sps: Variant = catalog.get_block(h_bid).get("surface_planes", [])
+			if not (sps is Array) or (sps as Array).is_empty():
+				continue
+			if String(bd.get("inst_uid", "")) == pref_uid:
+				host_list.push_front(bd)
+			else:
+				host_list.append(bd)
+		for h_blk in host_list:
+			var h_uid := String(h_blk.get("inst_uid", ""))
+			var h_meta: Dictionary = catalog.get_block(String(h_blk.get("id", "")))
+			var planes: Array = h_meta.get("surface_planes", [])
+			for pv in planes:
+				if not (pv is Dictionary):
+					continue
+				var pl: Dictionary = pv
+				var pid := String(pl.get("id", "tier_0"))
+				var min_x := float(pl.get("min_x", -0.3))
+				var max_x := float(pl.get("max_x", 0.3))
+				var min_z := float(pl.get("min_z", -0.25))
+				var max_z := float(pl.get("max_z", 0.25))
+				var cx := (min_x + max_x) * 0.5
+				var cz := (min_z + max_z) * 0.5
+				var xs: Array[float] = [cx, cx + 0.35, cx - 0.35, cx + 0.72, cx - 0.72, max_x - 0.32, min_x + 0.32]
+				var zs: Array[float] = [cz, cz + 0.16, cz - 0.16]
+				for xc in xs:
+					if xc < min_x + 0.15 or xc > max_x - 0.15:
+						continue
+					for zc in zs:
+						if zc < min_z + 0.12 or zc > max_z - 0.12:
+							continue
+						if not _is_saved_surface_spot_occupied(scene_dict, catalog, h_uid, pid, xc, zc, 8.0, block_id, item_id):
+							chosen_link = {
+								"host_uid": h_uid,
+								"plane_id": pid,
+								"local_x": snappedf(xc, 0.001),
+								"local_z": snappedf(zc, 0.001),
+								"rot_y_rel": 8.0,
+								"mirror_rel": false,
+							}
+							break
+					if not chosen_link.is_empty():
+						break
+				if not chosen_link.is_empty():
+					break
+			if not chosen_link.is_empty():
+				break
+
+	if not chosen_link.is_empty():
+		it["location"] = {
+			"kind": "world_surface",
+			"scene_path": scene_path,
+			"inst_uid": item_id,
+			"host_uid": String(chosen_link["host_uid"]),
+			"plane_id": String(chosen_link["plane_id"]),
+			"local_x": float(chosen_link["local_x"]),
+			"local_z": float(chosen_link["local_z"]),
+			"rot_y_rel": float(chosen_link["rot_y_rel"]),
+			"mirror_rel": bool(chosen_link["mirror_rel"]),
+		}
+		reconcile_scene_dict(scene_dict, scene_path, catalog)
+		_clear_saved_resident_hand_and_seat(scene_dict, cid, true)
+		return {"ok": true, "destination": "world_surface", "item": it.duplicate(true)}
+
+	# 3. Fallback: stow cleanly in backpack if no free surface exists
+	var stow_res := stow_held_item(null, cid, item_id)
+	if bool(stow_res.get("ok", false)):
+		_clear_saved_resident_hand_and_seat(scene_dict, cid, true)
+		return {"ok": true, "destination": "backpack", "item": stow_res["item"]}
+	return {"ok": false, "reason": "no_return_destination"}
+
+
 func find_free_backpack_slot(holder_id: String) -> int:
 	var want := holder_id.strip_edges().to_lower()
 	var used: Dictionary = {}

@@ -437,6 +437,66 @@ def check_book_items(project: Path, user_dir: Path):
     print("PASS book item identity, backpack, occupied rejection and dual-book progress across restarts")
 
 
+def check_reading_continuity(project: Path, user_dir: Path):
+    slot = "reading_qa"
+    slot_dir = user_dir / "worlds" / slot
+    cottage = "res://starter_world/02_starter_cottage.json"
+    book_a = "item_book_starter_01"
+
+    # Step 1: Enter cottage, start autonomous reading, verify seated + held book, save world
+    with engine(project, slot=slot) as c:
+        c.call("autonomy.set_enabled", {"enabled": False})
+        nav = {"char_id": "clover", "target_scene": cottage, "target_pos": [0.2, 0.0, 1.8], "speed_m_s": 12.0}
+        assert c.call("resident.navigate_to", nav)["ok"]
+        for _ in range(150):
+            time.sleep(0.06)
+            if c.ping()["scene_path"] == cottage:
+                st_r = c.call("autonomy.get_status", {})
+                people = st_r.get("residents", [])
+                if [p["char_id"] for p in people] == ["clover"] and people[0].get("state") != "walking":
+                    break
+        else:
+            raise AssertionError("clover did not enter cottage for reading test")
+        step = c.call("autonomy.step_now", {"char_id": "clover", "preferred_role": "reading", "instant": True})
+        assert step["ok"] and step.get("phase") == "reading", step
+        status = c.call("autonomy.get_status", {})
+        act = status["active_activities"].get("clover", {})
+        assert act.get("phase") == "reading" and act.get("item_id") == book_a, act
+        assert c.item_get(book_a)["item"]["location"] == {"kind": "held", "holder_id": "clover"}
+
+    # Step 2: Quick restart (< 30s) -> resumes mid-read without offline jump
+    with engine(project, slot=slot) as c:
+        c.call("autonomy.set_enabled", {"enabled": False})
+        assert c.ping()["scene_path"] == cottage
+        status = c.call("autonomy.get_status", {})
+        act = status["active_activities"].get("clover", {})
+        assert act.get("phase") == "reading" and act.get("item_id") == book_a, act
+        assert c.item_get(book_a)["item"]["location"] == {"kind": "held", "holder_id": "clover"}
+        prog_before = c.item_get(book_a)["item"]["state"]["reading_progress"]
+        assert prog_before < 0.05, prog_before
+
+    # Step 3: Backdate saved_at_unix by 2h -> restart triggers gentle capped offline catch-up
+    save_file = slot_dir / "world.json"
+    env = json.loads(save_file.read_text(encoding="utf-8"))
+    env["saved_at_unix"] = int(env.get("saved_at_unix", time.time())) - 7200
+    save_file.write_text(json.dumps(env, ensure_ascii=False), encoding="utf-8")
+    bak_file = slot_dir / "world.json.bak"
+    if bak_file.exists():
+        bak_file.unlink()
+
+    with engine(project, slot=slot) as c:
+        c.call("autonomy.set_enabled", {"enabled": False})
+        assert c.ping()["scene_path"] == cottage
+        status = c.call("autonomy.get_status", {})
+        assert "clover" not in status.get("active_activities", {}), status
+        book_after = c.item_get(book_a)["item"]
+        assert book_after["location"]["kind"] == "world_surface", book_after["location"]
+        prog_after = book_after["state"]["reading_progress"]
+        assert 0.10 < prog_after <= 0.45, prog_after
+        assert sum(1 for x in c.world_get_snapshot()["assets"] if x["inst_uid"] == book_a) == 1
+    print("PASS autonomous reading persistence across quick restart and 2h offline catch-up")
+
+
 def main():
     if sys.platform == "darwin":
         data_root = Path.home() / "Library" / "Application Support"
@@ -463,6 +523,7 @@ def main():
         check_stair_transfer(project)
         check_formal_start(project, Path(user_dir))
         check_book_items(project, Path(user_dir))
+        check_reading_continuity(project, Path(user_dir))
         for src in list((ROOT / "scenes_data").glob("*.json")) + list((ROOT / "starter_world").glob("*.json")):
             rel = src.relative_to(ROOT)
             assert src.read_bytes() == (project / rel).read_bytes(), src

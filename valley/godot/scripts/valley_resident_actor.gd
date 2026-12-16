@@ -834,7 +834,7 @@ func follow_nav_waypoints(
 		emit_signal("navigation_completed", char_id, current_anchor_pos, true, nav_meta)
 		return
 
-	if is_seated_or_seating():
+	if is_seated_or_seating() or state == State.HOPPING_TO_STAND:
 		stand_up_to(last_stand_pos, true)
 
 	if state != State.WALKING:

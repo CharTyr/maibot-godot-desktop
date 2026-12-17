@@ -71,11 +71,17 @@ func invite_resident(
 	world_session = null,
 	scene_loader = null,
 	solar_hour: float = 10.5,
-	economy = null
+	economy = null,
+	character_registry = null
 ) -> Dictionary:
 	var clean_id: String = cid.strip_edges()
 	if clean_id.is_empty():
 		return {"ok": false, "reason": "invalid_resident_id"}
+	var reg = character_registry
+	if reg == null and scene_loader != null and scene_loader.get("character_registry") != null:
+		reg = scene_loader.get("character_registry")
+	if reg != null and reg.has_method("has_character") and not bool(reg.call("has_character", clean_id)):
+		return {"ok": false, "reason": "unknown_character"}
 	if has_resident(clean_id):
 		return {
 			"ok": false,

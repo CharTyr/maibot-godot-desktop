@@ -37,7 +37,7 @@
       "fullness_boost": 0.42,
       "sell_price": 58,
       "flavor_zh": "酥松塔皮裹着温热焦糖苹果，酸甜柔和。",
-      "block_id": "prop_espresso_cake_stand",
+      "block_id": "prop_dish_apple_tart",
       "handheld_prop": "croissant",
       "ingredients": [
         {
@@ -67,7 +67,7 @@
       "fullness_boost": 0.1,
       "sell_price": 38,
       "flavor_zh": "入口清润回甘，热气里飘着新鲜薄荷叶的草本清香。",
-      "block_id": "prop_teapot_cups",
+      "block_id": "prop_dish_herb_tea",
       "handheld_prop": "tea_cup",
       "ingredients": [
         {
@@ -90,7 +90,7 @@
       "fullness_boost": 0.56,
       "sell_price": 76,
       "flavor_zh": "外皮烤得微酥焦香，鱼肉鲜嫩多汁，渗入清淡草本风味。",
-      "block_id": "prop_bread_basket",
+      "block_id": "prop_dish_baked_carp",
       "handheld_prop": "croissant",
       "ingredients": [
         {
@@ -118,7 +118,7 @@
       "fullness_boost": 0.36,
       "sell_price": 56,
       "flavor_zh": "烤得微脆的吐司抹上轻盈奶霜，缀满鲜甜多汁的草莓片。",
-      "block_id": "prop_espresso_cake_stand",
+      "block_id": "prop_dish_strawberry_toast",
       "handheld_prop": "croissant",
       "ingredients": [
         {
@@ -148,8 +148,8 @@
       "fullness_boost": 0.46,
       "sell_price": 48,
       "flavor_zh": "绵密柔滑带着自然清甜，捧在手里暖意顺着指尖散开。",
-      "block_id": "prop_teapot_cups",
-      "handheld_prop": "tea_cup",
+      "block_id": "prop_dish_carrot_soup",
+      "handheld_prop": "soup_bowl",
       "ingredients": [
         {
           "kind": "ingredient",
@@ -171,7 +171,7 @@
       "fullness_boost": 0.28,
       "sell_price": 48,
       "flavor_zh": "脆嫩爽口，鲜花花瓣衬出清冽微甜的田园风味。",
-      "block_id": "prop_bread_basket",
+      "block_id": "prop_dish_wildflower_salad",
       "handheld_prop": "croissant",
       "ingredients": [
         {
@@ -198,8 +198,8 @@
       "fullness_boost": 0.62,
       "sell_price": 108,
       "flavor_zh": "时蔬与鲜鱼慢火炖煮成奶白浓汤，适合四位同住者围坐分享。",
-      "block_id": "prop_teapot_cups",
-      "handheld_prop": "tea_cup",
+      "block_id": "prop_dish_harvest_stew",
+      "handheld_prop": "soup_bowl",
       "ingredients": [
         {
           "kind": "ingredient",

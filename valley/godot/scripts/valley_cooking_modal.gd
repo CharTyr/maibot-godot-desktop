@@ -229,6 +229,7 @@ func refresh() -> void:
 	else:
 		_status_lbl.text = "备齐口袋食材即可下锅"
 
+	var used_coral_cta: bool = false
 	for idx in range(shown.size()):
 		var rec: Dictionary = shown[idx]
 		var preview_it: Dictionary = bake_items[idx]
@@ -247,11 +248,11 @@ func refresh() -> void:
 			ing_parts.append("%s %d/%d" % [String(r_d.get("label_zh", "食材")), mini(have_c, need_c), need_c])
 
 		var row := HBoxContainer.new()
-		row.custom_minimum_size = Vector2(0, 42)
+		row.custom_minimum_size = Vector2(0, 52)
 		row.add_theme_constant_override("separation", 8)
 		row.alignment = BoxContainer.ALIGNMENT_CENTER
 
-		var art := BackpackGridView.ItemArtPreview.new(Vector2(36, 36))
+		var art := BackpackGridView.ItemArtPreview.new(Vector2(40, 40))
 		art.set_item(preview_it, baker)
 		_art_previews.append(art)
 		row.add_child(art)
@@ -261,19 +262,34 @@ func refresh() -> void:
 		mid_v.add_theme_constant_override("separation", 2)
 		row.add_child(mid_v)
 
-		var name_lbl := UI.make_label(String(rec.get("name_zh", rid)), UI.COL_LIGHT_TEXT, 12)
+		var servings_n: int = maxi(1, int(rec.get("servings", 1)))
+		var title_text: String = "%s · %d份" % [String(rec.get("name_zh", rid)), servings_n]
+		var name_lbl := UI.make_label(title_text, UI.COL_LIGHT_TEXT, 12)
 		name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		mid_v.add_child(name_lbl)
+
+		var flavor_s: String = String(rec.get("flavor_zh", "")).strip_edges()
+		if not flavor_s.is_empty():
+			var fl_lbl := UI.make_label(flavor_s, UI.COL_LIGHT_DIM, 12)
+			fl_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+			mid_v.add_child(fl_lbl)
 
 		var ing_lbl := UI.make_label(" · ".join(ing_parts), Color("#4E7859") if all_ok else UI.COL_LIGHT_DIM, 12)
 		ing_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		mid_v.add_child(ing_lbl)
 
+		var btn_tone: String = "normal"
+		if all_ok:
+			if not used_coral_cta:
+				btn_tone = "coral"
+				used_coral_cta = true
+			else:
+				btn_tone = "mint"
 		var cook_btn := UI.PocketKeyButton.new(
 			"",
 			"开始烹制",
 			false,
-			"coral" if all_ok else "normal",
+			btn_tone,
 			Vector2(64, 30),
 			false,
 			"烹煮中" if busy else ("下锅" if all_ok else "缺料")

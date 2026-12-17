@@ -213,6 +213,7 @@ const EMOTE_ICONS_11X11: Dictionary = {
 
 const SUPPORTED_PROPS: Array[String] = [
 	"coffee_cup",
+	"soup_bowl",
 	"croissant",
 	"music_sheet",
 	"hand_lantern",
@@ -443,6 +444,13 @@ static func build_handheld_prop_node(
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.28, 0.30, 0.28), Vector3(0.0, 0.21, 0.0), "fabric_coral" if clean_id == "coffee_cup" else "wall_sage", 0.03)
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.05, 0.22), Vector3(0.0, 0.35, 0.0), "wood_dark", 0.01)
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.18, 0.07), Vector3(0.18, 0.21, 0.0), "wall_cream", 0.015)
+
+		"soup_bowl", "stew_bowl":
+			# 暖陶深汤碗 + 金暖浓汤液面 + 小木汤匙
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.44, 0.07, 0.44), Vector3(0.0, 0.035, 0.0), "wood_oak", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.36, 0.22, 0.36), Vector3(0.0, 0.17, 0.0), "wall_cream", 0.04)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.28, 0.05, 0.28), Vector3(0.0, 0.27, 0.0), "fabric_ochre", 0.015)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.06, 0.24, 0.05), Vector3(0.14, 0.32, -0.02), "wood_cedar", 0.01, Vector3(0.0, 0.0, -24.0))
 
 		"croissant", "pastry":
 			# 甜品街酥皮牛角可颂托盘

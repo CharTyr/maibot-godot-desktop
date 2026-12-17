@@ -237,7 +237,7 @@ func _sync_fruits() -> void:
 				var pa: Array = p_v as Array
 				gp = Vector3(float(pa[0]), float(pa[1]), float(pa[2]))
 			var gy: float = _sample_ground_y(gp.x, gp.z, gp.y)
-			var ground_apple: Node3D = _build_apple_mesh_node(0.28, true, fuid)
+			var ground_apple: Node3D = _build_apple_mesh_node(0.33, true, fuid)
 			ground_apple.position = Vector3(gp.x, gy + 0.04, gp.z)
 			_fruits_root.add_child(ground_apple)
 			if _fruits_bootstrapped and not _known_ground_fruits.has(fuid):
@@ -313,6 +313,21 @@ func _build_apple_mesh_node(scale_m: float, pickable_ground: bool, fruit_uid: St
 	vis_wrap.add_child(leaf)
 
 	if pickable_ground:
+		# Soft warm ground highlight halo so fallen apples read instantly against grass
+		var halo := MeshInstance3D.new()
+		halo.name = "FallenFruitHalo"
+		var hm := BoxMesh.new()
+		hm.size = Vector3(scale_m * 1.48, 0.025, scale_m * 1.48)
+		halo.mesh = hm
+		halo.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var hmat := StandardMaterial3D.new()
+		hmat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		hmat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		hmat.albedo_color = Color(1.0, 0.94, 0.76, 0.42)
+		halo.material_override = hmat
+		halo.position = Vector3(0.0, 0.018, 0.0)
+		root.add_child(halo)
+
 		var sb := StaticBody3D.new()
 		sb.collision_layer = ValleyPhysicsContract.LAYER_INTERACTIVE_DEVICE
 		sb.collision_mask = 0
@@ -633,52 +648,148 @@ func _build_garden_plant_node(pl: Dictionary, pdef: Dictionary, prog: float, rea
 		bush.position = Vector3(0.0, 0.24, 0.0)
 		root.add_child(bush)
 	else:
-		# Mature / budding / flowering / fruiting
-		var stem2 := MeshInstance3D.new()
-		var stm2 := BoxMesh.new()
-		stm2.size = Vector3(0.10, 0.30, 0.10)
-		stem2.mesh = stm2
-		stem2.material_override = _get_palette_mat(leaf_ramp, 1)
-		stem2.position = Vector3(0.0, 0.18, 0.0)
-		root.add_child(stem2)
-
-		var bush2 := MeshInstance3D.new()
-		var bsm2 := BoxMesh.new()
-		bsm2.size = Vector3(0.32, 0.22, 0.32)
-		bush2.mesh = bsm2
-		bush2.material_override = _get_palette_mat(leaf_ramp, 0)
-		bush2.position = Vector3(0.0, 0.28, 0.0)
-		root.add_child(bush2)
-
-		if cat_s == "flower" or ready:
-			var bloom_r: String = flower_ramp if cat_s == "flower" else String(pdef.get("palette_ramp", "roof_berry_red"))
-			var bloom := MeshInstance3D.new()
-			var blm := BoxMesh.new()
-			var bl_sz: float = 0.22 if ready else 0.13
-			blm.size = Vector3(bl_sz, bl_sz * 0.85, bl_sz)
-			bloom.mesh = blm
-			bloom.material_override = _get_palette_mat(bloom_r, 0 if cat_s == "flower" else 1)
-			bloom.position = Vector3(0.0, 0.42, 0.04)
-			root.add_child(bloom)
-			if ready and cat_s != "flower":
-				var fruit2 := MeshInstance3D.new()
-				var fm2 := BoxMesh.new()
-				fm2.size = Vector3(0.13, 0.12, 0.13)
-				fruit2.mesh = fm2
-				fruit2.material_override = _get_palette_mat(bloom_r, 1)
-				fruit2.position = Vector3(-0.11, 0.33, -0.07)
-				root.add_child(fruit2)
+		# Mature / budding / flowering / fruiting with bespoke recognizable silhouettes per species!
+		var sid_p: String = String(pl.get("species_id", pdef.get("id", ""))).strip_edges().to_lower()
+		if sid_p == "carrot" or sid_p == "radish":
+			# Bright tapered root shoulder poking above soil + feathered green frond plume
+			var root_r: String = "roof_terracotta" if sid_p == "carrot" else "wall_blush"
+			var bulb := MeshInstance3D.new()
+			var bbm := BoxMesh.new()
+			bbm.size = Vector3(0.20, 0.16 if ready else 0.10, 0.20)
+			bulb.mesh = bbm
+			bulb.material_override = _get_palette_mat(root_r, 0 if ready else 1)
+			bulb.position = Vector3(0.0, 0.10, 0.0)
+			root.add_child(bulb)
+			for f_ang in [-28.0, 0.0, 28.0]:
+				var frond := MeshInstance3D.new()
+				var fm := BoxMesh.new()
+				fm.size = Vector3(0.11, 0.30, 0.08)
+				frond.mesh = fm
+				frond.material_override = _get_palette_mat(leaf_ramp, 0)
+				frond.position = Vector3(sin(deg_to_rad(f_ang)) * 0.09, 0.28, cos(deg_to_rad(f_ang)) * 0.04)
+				frond.rotation_degrees = Vector3(12.0, f_ang, -f_ang * 0.9)
+				root.add_child(frond)
+		elif sid_p == "strawberry":
+			# Low spreading rosette leaves + plump hanging ruby-red berries + white blossom dot
+			for l_off in [Vector3(-0.12, 0.11, 0.05), Vector3(0.12, 0.12, -0.04), Vector3(0.0, 0.15, 0.09)]:
+				var l_mi := MeshInstance3D.new()
+				var l_bm := BoxMesh.new()
+				l_bm.size = Vector3(0.20, 0.09, 0.18)
+				l_mi.mesh = l_bm
+				l_mi.material_override = _get_palette_mat(leaf_ramp, 0)
+				l_mi.position = l_off
+				root.add_child(l_mi)
 			if ready:
-				var dew := MeshInstance3D.new()
-				dew.name = "RipeDewSparkle"
-				var dwm := BoxMesh.new()
-				dwm.size = Vector3(0.085, 0.085, 0.085)
-				dew.mesh = dwm
-				dew.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-				dew.material_override = _mat_splash
-				dew.position = Vector3(0.10, 0.56, 0.06)
-				root.add_child(dew)
-				_ripe_sparkles.append(dew)
+				for b_off in [Vector3(-0.11, 0.15, 0.14), Vector3(0.12, 0.17, 0.10), Vector3(0.02, 0.21, -0.10)]:
+					var berry := MeshInstance3D.new()
+					var brm := BoxMesh.new()
+					brm.size = Vector3(0.13, 0.14, 0.13)
+					berry.mesh = brm
+					berry.material_override = _get_palette_mat("roof_berry_red", 1)
+					berry.position = b_off
+					root.add_child(berry)
+			else:
+				var sb_fl := MeshInstance3D.new()
+				var sbm := BoxMesh.new()
+				sbm.size = Vector3(0.10, 0.08, 0.10)
+				sb_fl.mesh = sbm
+				sb_fl.material_override = _get_palette_mat("wall_cream", 0)
+				sb_fl.position = Vector3(0.04, 0.23, 0.05)
+				root.add_child(sb_fl)
+		elif sid_p == "tomato":
+			# Tall wooden trellis stake + leafy vine + bright coral-red tomato clusters
+			var stake := MeshInstance3D.new()
+			var skm := BoxMesh.new()
+			skm.size = Vector3(0.06, 0.56, 0.06)
+			stake.mesh = skm
+			stake.material_override = _get_palette_mat("wood_dark", 1)
+			stake.position = Vector3(-0.04, 0.28, -0.04)
+			root.add_child(stake)
+			var vine := MeshInstance3D.new()
+			var vnm := BoxMesh.new()
+			vnm.size = Vector3(0.28, 0.34, 0.26)
+			vine.mesh = vnm
+			vine.material_override = _get_palette_mat(leaf_ramp, 0)
+			vine.position = Vector3(0.02, 0.30, 0.02)
+			root.add_child(vine)
+			if ready:
+				for t_off in [Vector3(0.12, 0.38, 0.11), Vector3(-0.10, 0.26, 0.12), Vector3(0.06, 0.48, -0.04)]:
+					var tom := MeshInstance3D.new()
+					var tmm := BoxMesh.new()
+					tmm.size = Vector3(0.14, 0.14, 0.14)
+					tom.mesh = tmm
+					tom.material_override = _get_palette_mat("fabric_coral", 0)
+					tom.position = t_off
+					root.add_child(tom)
+		elif cat_s == "flower":
+			# Slender leafy stem + radial 4-petal blossom crown around butter-gold stamen
+			var f_stem := MeshInstance3D.new()
+			var fsm := BoxMesh.new()
+			fsm.size = Vector3(0.07, 0.34, 0.07)
+			f_stem.mesh = fsm
+			f_stem.material_override = _get_palette_mat(leaf_ramp, 1)
+			f_stem.position = Vector3(0.0, 0.18, 0.0)
+			root.add_child(f_stem)
+			var f_leaf := MeshInstance3D.new()
+			var flm := BoxMesh.new()
+			flm.size = Vector3(0.24, 0.08, 0.14)
+			f_leaf.mesh = flm
+			f_leaf.material_override = _get_palette_mat(leaf_ramp, 0)
+			f_leaf.position = Vector3(0.0, 0.14, 0.0)
+			root.add_child(f_leaf)
+			var head_y: float = 0.38
+			var p_sz: float = 0.12 if ready else 0.08
+			for p_off in [Vector3(p_sz * 0.85, 0, 0), Vector3(-p_sz * 0.85, 0, 0), Vector3(0, 0, p_sz * 0.85), Vector3(0, 0, -p_sz * 0.85)]:
+				var pet := MeshInstance3D.new()
+				var ptm := BoxMesh.new()
+				ptm.size = Vector3(p_sz, 0.06, p_sz)
+				pet.mesh = ptm
+				pet.material_override = _get_palette_mat(flower_ramp, 0)
+				pet.position = Vector3(0.0, head_y, 0.0) + p_off
+				root.add_child(pet)
+			var ctr_fl := MeshInstance3D.new()
+			var cfm := BoxMesh.new()
+			cfm.size = Vector3(p_sz * 0.9, 0.08, p_sz * 0.9)
+			ctr_fl.mesh = cfm
+			ctr_fl.material_override = _get_palette_mat("wall_butter", 0)
+			ctr_fl.position = Vector3(0.0, head_y + 0.02, 0.0)
+			root.add_child(ctr_fl)
+		else:
+			# Lush tiered herb / leafy crop (mint & custom crops)
+			var stem2 := MeshInstance3D.new()
+			var stm2 := BoxMesh.new()
+			stm2.size = Vector3(0.10, 0.28, 0.10)
+			stem2.mesh = stm2
+			stem2.material_override = _get_palette_mat(leaf_ramp, 1)
+			stem2.position = Vector3(0.0, 0.16, 0.0)
+			root.add_child(stem2)
+			var bush2 := MeshInstance3D.new()
+			var bsm2 := BoxMesh.new()
+			bsm2.size = Vector3(0.32, 0.20, 0.32)
+			bush2.mesh = bsm2
+			bush2.material_override = _get_palette_mat(leaf_ramp, 0)
+			bush2.position = Vector3(0.0, 0.27, 0.0)
+			root.add_child(bush2)
+			if ready:
+				var top_l := MeshInstance3D.new()
+				var tlm := BoxMesh.new()
+				tlm.size = Vector3(0.20, 0.14, 0.20)
+				top_l.mesh = tlm
+				top_l.material_override = _get_palette_mat("fabric_teal" if sid_p == "herb_mint" else String(pdef.get("palette_ramp", "foliage_meadow")), 0)
+				top_l.position = Vector3(0.0, 0.40, 0.0)
+				root.add_child(top_l)
+
+		if ready:
+			var dew := MeshInstance3D.new()
+			dew.name = "RipeDewSparkle"
+			var dwm := BoxMesh.new()
+			dwm.size = Vector3(0.085, 0.085, 0.085)
+			dew.mesh = dwm
+			dew.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			dew.material_override = _mat_splash
+			dew.position = Vector3(0.10, 0.56, 0.06)
+			root.add_child(dew)
+			_ripe_sparkles.append(dew)
 	return root
 
 

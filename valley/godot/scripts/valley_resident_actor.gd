@@ -714,9 +714,43 @@ func _spawn_fishing_trophy(extra: Dictionary) -> void:
 	var built: Node3D = ValleyPropForge.build_handheld_prop_node(cat, trophy_prop, "fabric_coral", prop_hand_side)
 	if built != null:
 		built.name = "FishingCatchTrophy3D"
+		# Attach 3 sparkling golden pixel motes around the caught fish
+		var sp_mat := StandardMaterial3D.new()
+		sp_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		sp_mat.albedo_color = Color("#FFF4B8")
+		for si in range(3):
+			var sp_mi := MeshInstance3D.new()
+			sp_mi.name = "TrophySparkle_%d" % si
+			var sp_bm := BoxMesh.new()
+			sp_bm.size = Vector3(0.09, 0.09, 0.09)
+			sp_mi.mesh = sp_bm
+			sp_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			sp_mi.material_override = sp_mat
+			var ang: float = float(si) * TAU / 3.0
+			sp_mi.position = Vector3(cos(ang) * 0.34, 0.16 + sin(ang) * 0.18, 0.14)
+			built.add_child(sp_mi)
 		add_child(built)
 		_fishing_trophy_node = built
-		_fishing_trophy_timer = 1.18
+		_fishing_trophy_timer = 1.25
+
+
+func _face_fishing_water_stance(water_pos: Vector3, hold_sec: float = 14.0) -> void:
+	if state != State.STANDING or water_pos == Vector3.ZERO:
+		return
+	var rel_xz: Vector2 = Vector2(water_pos.x - current_anchor_pos.x, water_pos.z - current_anchor_pos.z)
+	if rel_xz.length_squared() < 0.0004:
+		return
+	var dir_n: Vector2 = rel_xz.normalized()
+	# South-shore polish: when casting almost straight North (-Z), turn 35 deg diagonally so rod, line & bobber stay exposed!
+	if dir_n.y < -0.78 and absf(dir_n.x) < 0.45:
+		var side_sgn: float = float(prop_hand_side) if prop_hand_side != 0 else 1.0
+		dir_n = Vector2(0.58 * side_sgn, -0.81).normalized()
+	_world_facing_xz = dir_n
+	_has_world_facing = true
+	_standing_facing_ttl = maxf(0.0, hold_sec)
+	_update_standing_facing_from_world()
+	_sync_attachments_transform(0.0)
+	_refresh_sprite_texture()
 
 
 func get_fishing_motion_phase() -> String:
@@ -757,7 +791,7 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 		_fishing_phase = "nibbling"
 		_fishing_pulse_timer = 0.38
 		if _fishing_water_pos != Vector3.ZERO and state == State.STANDING:
-			face_towards_world_pos(_fishing_water_pos, 14.0)
+			_face_fishing_water_stance(_fishing_water_pos, 14.0)
 		_sync_attachments_transform(0.0)
 		return
 
@@ -788,7 +822,7 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 			_clear_fishing_trophy()
 
 	if ph != "landed" and _fishing_water_pos != Vector3.ZERO and state == State.STANDING and _fishing_trophy_timer <= 0.0:
-		face_towards_world_pos(_fishing_water_pos, 16.0)
+		_face_fishing_water_stance(_fishing_water_pos, 16.0)
 	if bool(extra.get("show_bubble", false)):
 		play_fishing_cue(ph)
 	_sync_attachments_transform(0.0)
@@ -961,9 +995,16 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 
 	if _fishing_trophy_node != null and is_instance_valid(_fishing_trophy_node):
 		var trophy_side: float = float(prop_hand_side)
-		# Hold caught fish proudly above head with clean face clearance (never overlapping eyes)
-		_fishing_trophy_node.position = sprite_mi.position + cam_right * (0.12 * trophy_side) + Vector3(0.0, 2.48, 0.0) + cam_fwd * 0.24
-		_fishing_trophy_node.rotation_degrees = Vector3(cam_pitch_deg * 0.30, cam_yaw_deg + sin(_anim_time * 12.0) * 9.0, 6.0 * trophy_side + sin(_anim_time * 15.0) * 5.0)
+		# Hold caught fish proudly at upper-front-side completely clear of beret & face
+		_fishing_trophy_node.position = sprite_mi.position + cam_right * (0.48 * trophy_side) + Vector3(0.0, 2.34, 0.0) + cam_fwd * 0.44
+		_fishing_trophy_node.rotation_degrees = Vector3(cam_pitch_deg * 0.25, cam_yaw_deg + sin(_anim_time * 12.0) * 9.0, 10.0 * trophy_side + sin(_anim_time * 15.0) * 5.0)
+		for si in range(3):
+			var sp_n: Node3D = _fishing_trophy_node.get_node_or_null("TrophySparkle_%d" % si) as Node3D
+			if sp_n != null:
+				var ang_s: float = _anim_time * 4.2 + float(si) * TAU / 3.0
+				sp_n.position = Vector3(cos(ang_s) * 0.38, 0.16 + sin(ang_s * 1.4) * 0.16, 0.14)
+				var s_sc: float = 0.65 + 0.45 * absf(sin(_anim_time * 7.5 + float(si)))
+				sp_n.scale = Vector3.ONE * s_sc
 
 	if prop_socket != null and equipped_prop_node != null:
 		var side_f: float = float(prop_hand_side)
@@ -1728,7 +1769,7 @@ func _process(delta: float) -> void:
 			if _fishing_trophy_timer <= 0.0:
 				_clear_fishing_trophy()
 				if not _fishing_phase.is_empty() and _fishing_water_pos != Vector3.ZERO and state == State.STANDING:
-					face_towards_world_pos(_fishing_water_pos, 14.0)
+					_face_fishing_water_stance(_fishing_water_pos, 14.0)
 
 	if state == State.STANDING:
 		var hop_y: float = 0.0

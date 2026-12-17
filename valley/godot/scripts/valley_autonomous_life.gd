@@ -32,11 +32,18 @@ const READING_PROGRESS_PER_SEC: float = 0.015
 const READING_SESSION_MIN_SEC: float = 14.0
 const READING_SESSION_MAX_SEC: float = 21.0
 
+const BUILTIN_CHAR_NAMES_ZH: Dictionary = {
+	"marina": "玛丽娜",
+	"asya": "阿霞",
+	"clover": "四叶",
+	"whale": "鲸鲸",
+}
+
 const PERSONA_PREFS: Dictionary = {
-	"marina": {"fav_roles": ["musical_stage", "culinary_tea", "rest_seat", "reading"], "drink": "tea_cup"},
-	"clover": {"fav_roles": ["reading", "window_nature", "rest_seat", "study_craft"], "drink": "coffee_cup"},
-	"asya":   {"fav_roles": ["culinary_tea", "study_craft", "musical_stage", "reading"], "drink": "croissant"},
-	"whale":  {"fav_roles": ["rest_seat", "reading", "lighting_tender", "window_nature"], "drink": "coffee_cup"}
+	"marina": {"fav_roles": ["musical_stage", "culinary_tea", "rest_seat", "reading"], "drink": "tea_cup", "habits": {"fish": 0.6, "water": 0.65, "forage": 0.55, "gift": 0.8, "gaze": 1.0}},
+	"clover": {"fav_roles": ["reading", "window_nature", "rest_seat", "study_craft"], "drink": "coffee_cup", "habits": {"fish": 0.45, "water": 1.0, "forage": 0.9, "gift": 0.75, "gaze": 0.85}},
+	"asya":   {"fav_roles": ["culinary_tea", "study_craft", "musical_stage", "reading"], "drink": "croissant", "habits": {"fish": 0.35, "water": 0.75, "forage": 0.95, "gift": 0.9, "gaze": 0.6}},
+	"whale":  {"fav_roles": ["rest_seat", "reading", "lighting_tender", "window_nature"], "drink": "coffee_cup", "habits": {"fish": 1.0, "water": 0.35, "forage": 0.4, "gift": 0.55, "gaze": 0.95}}
 }
 
 var main_ctrl: Control = null
@@ -48,14 +55,21 @@ var workbench: SummerhouseWorkbench = null
 var enabled: bool = true
 
 func _resolve_persona_prefs(cid: String) -> Dictionary:
+	var low: String = cid.strip_edges().to_lower()
 	var reg: ValleyCharacterRegistry = null
 	if scene_loader != null and scene_loader.get("character_registry") != null:
 		reg = scene_loader.character_registry
 	else:
 		reg = ValleyCharacterRegistry.get_shared()
+	var out: Dictionary = {}
 	if reg != null and reg.has_character(cid):
-		return reg.get_persona_prefs(cid)
-	return PERSONA_PREFS.get(cid, {"fav_roles": ["rest_seat", "window_nature", "culinary_tea"], "drink": "tea_cup"})
+		out = reg.get_persona_prefs(cid).duplicate(true)
+	else:
+		out = (PERSONA_PREFS.get(low, {"fav_roles": ["rest_seat", "window_nature", "culinary_tea"], "drink": "tea_cup"}) as Dictionary).duplicate(true)
+	if not (out.get("habits", null) is Dictionary) or (out["habits"] as Dictionary).is_empty():
+		var fb: Dictionary = PERSONA_PREFS.get(low, {}) as Dictionary
+		out["habits"] = (fb.get("habits", {"fish": 0.5, "water": 0.6, "forage": 0.6, "gift": 0.5, "gaze": 0.7}) as Dictionary).duplicate(true)
+	return out
 
 
 var _tick_accum: float = 0.0
@@ -266,13 +280,18 @@ func _abort_scheduled(cid: String, reason: String, clear_paused_agent: bool = fa
 
 func _resolve_display_name(char_id: String) -> String:
 	var clean: String = char_id.strip_edges()
+	var low: String = clean.to_lower()
+	if BUILTIN_CHAR_NAMES_ZH.has(low):
+		return String(BUILTIN_CHAR_NAMES_ZH[low])
 	if scene_loader != null and scene_loader.character_registry != null:
 		var rec: Dictionary = scene_loader.character_registry.get_character_record(clean, false)
 		var spec_v: Variant = rec.get("spec", null)
 		if spec_v is Dictionary:
-			var sdn: String = String((spec_v as Dictionary).get("display_name", "")).strip_edges()
-			if not sdn.is_empty():
-				return sdn
+			var sp: Dictionary = spec_v as Dictionary
+			for k in ["display_name", "shortLabel", "name"]:
+				var sdn: String = String(sp.get(k, "")).strip_edges()
+				if not sdn.is_empty():
+					return sdn
 		var dn: String = String(rec.get("display_name", "")).strip_edges()
 		if not dn.is_empty():
 			return dn
@@ -2167,9 +2186,175 @@ func _evaluate_tick() -> void:
 		if not (st.get("active_job", {}) as Dictionary).is_empty():
 			st["active_job"] = {}
 
+		if _try_micro_drama(act, st):
+			return
+
 		var res: Dictionary = trigger_autonomous_step_for(cid, "", false)
 		if bool(res.get("ok", false)):
 			return
+
+
+func _try_micro_drama(act: ValleyResidentActor, st: Dictionary) -> bool:
+	if not enabled or scene_loader == null or act == null or not is_instance_valid(act):
+		return false
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return false
+	var cid: String = act.char_id.to_lower()
+	var ws = _get_world_session()
+	if ws != null and ws.activities.has(cid):
+		return false
+	if _sim_clock < float(st.get("micro_drama_cd_until", 0.0)):
+		return false
+	var day_s: int = int(ws.world_clock.day_serial) if (ws != null and ws.world_clock != null) else 1
+	if int(st.get("micro_drama_day", -1)) != day_s:
+		st["micro_drama_day"] = day_s
+		st["micro_drama_count"] = 0
+	if int(st.get("micro_drama_count", 0)) >= 6:
+		return false
+	var rt = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+	if rt == null or ws == null:
+		return false
+
+	var prefs: Dictionary = _resolve_persona_prefs(act.char_id)
+	var habits: Dictionary = prefs.get("habits", {}) as Dictionary if prefs.get("habits", null) is Dictionary else {}
+	var is_outdoor: bool = not scene_loader.is_indoor_scene
+	var need_st: Dictionary = resident_needs.get_state(cid)
+	var rain_amt: float = 0.0
+	if rt.get("last_weather_sample") is Dictionary:
+		rain_amt = float((rt.get("last_weather_sample") as Dictionary).get("rain_intensity", 0.0))
+	if scene_loader.scene_weather == "summer_rain":
+		rain_amt = maxf(rain_amt, 0.75)
+
+	# 1. Hungry self-initiated dining at hot tabletop dish (single-diner two-stage shared meal)
+	if float(need_st.get("fullness", 1.0)) < 0.35 and ws.item_ledger != null:
+		var surf_items: Array[Dictionary] = ws.item_ledger.get_surface_items_in_scene(scene_loader.current_scene_path)
+		for sit in surf_items:
+			var sk: String = String(sit.get("kind", "")).to_lower()
+			var sst: Dictionary = sit.get("state", {}) if sit.get("state", null) is Dictionary else {}
+			if (sk in ["food", "dish", "tea", "drink"]) and int(sst.get("servings_left", sst.get("servings_remaining", 0))) > 0 and float(sst.get("temp_c", 22.0)) >= 40.0:
+				var mres: Dictionary = rt.host_tabletop_shared_meal(String(sit.get("item_id", "")), "", [act.char_id], "autonomy")
+				if bool(mres.get("ok", false)):
+					st["micro_drama_cd_until"] = _sim_clock + 95.0
+					st["micro_drama_count"] = int(st.get("micro_drama_count", 0)) + 1
+					st["next_eval_t"] = _sim_clock + 16.0
+					return true
+
+	# Build weighted candidate pool among living micro-dramas
+	var candidates: Array[Dictionary] = []
+
+	# 2. Garden watering (unwatered planted outdoor plot)
+	if is_outdoor and rain_amt < 0.35 and rt.get("garden") != null and rt.has_accessible_tool(act.char_id, "watering_can"):
+		for puid_v in rt.garden.plots.keys():
+			var puid: String = String(puid_v)
+			var pd: Dictionary = rt.garden.get_plot(puid)
+			if String(pd.get("scene_path", "")) != scene_loader.current_scene_path:
+				continue
+			var pls: Array[Dictionary] = rt.garden.list_plants_in_plot(puid)
+			var needs_w: bool = false
+			for pl in pls:
+				if int(pl.get("last_watered_day", -999)) < day_s:
+					needs_w = true
+					break
+			if needs_w:
+				var rec_p: Dictionary = scene_loader.find_record_by_uid(puid)
+				if not rec_p.is_empty() and (nav_graph == null or not nav_graph.is_baked or bool(nav_graph.compute_asset_approach_point(scene_loader, rec_p, act.current_anchor_pos, act).get("ok", false))):
+					candidates.append({"kind": "water", "weight": float(habits.get("water", 0.6)), "target_uid": puid})
+					break
+
+	# 3. Autonomous shore fishing (only when rain < 0.5, rod accessible, water reachable)
+	if is_outdoor and rain_amt < 0.5 and rt.get("fishing") != null and rt.has_accessible_tool(act.char_id, "fishing_rod"):
+		var tg = main_ctrl.get("terrain_grid") if main_ctrl != null else null
+		if tg != null and bool(tg.get("is_active")):
+			var best_wc := Vector2i(-1, -1)
+			var best_d := 1.0e9
+			for rz in range(1, int(tg.rows) - 1):
+				for cx in range(1, int(tg.cols) - 1):
+					if tg.is_water(cx, rz):
+						var sh: Dictionary = rt.fishing.find_shore_for_water(tg, Vector2i(cx, rz))
+						if bool(sh.get("ok", false)):
+							var sp: Vector3 = sh["shore_pos"]
+							var d_s: float = sp.distance_to(act.current_anchor_pos)
+							if d_s < best_d and d_s <= 14.0:
+								best_d = d_s
+								best_wc = Vector2i(cx, rz)
+			if best_wc.x >= 0:
+				candidates.append({"kind": "fish", "weight": float(habits.get("fish", 0.5)), "water_cell": best_wc})
+
+	# 4. Forage ripe ground fruit
+	if is_outdoor and rt.get("foraging") != null:
+		var frs: Array[Dictionary] = rt.foraging.list_fruits_in_scene(scene_loader.current_scene_path)
+		for fr in frs:
+			if String(fr.get("state", "")) == "world_ground":
+				var pv: Variant = fr.get("pos", Vector3.ZERO)
+				var gp: Vector3 = pv if pv is Vector3 else Vector3.ZERO
+				if pv is Array and (pv as Array).size() >= 3:
+					gp = Vector3(float((pv as Array)[0]), float((pv as Array)[1]), float((pv as Array)[2]))
+				if gp.distance_to(act.current_anchor_pos) <= 12.0:
+					candidates.append({"kind": "forage", "weight": float(habits.get("forage", 0.6)), "target_pos": gp, "tree_id": String(fr.get("tree_id", ""))})
+					break
+
+	# 5. Spontaneous small gift offer to player (resident holds shareable non-protected item, no pending gift)
+	if ws.item_ledger != null and not rt.has_pending_gift_from(act.char_id):
+		var bp_items: Array[Dictionary] = ws.item_ledger.get_backpack_items_for(act.char_id)
+		for bi in bp_items:
+			var bk: String = String(bi.get("kind", "")).to_lower()
+			var bst: Dictionary = bi.get("state", {}) if bi.get("state", null) is Dictionary else {}
+			if bk in ["fruit", "flower", "fish", "herb"] and not bool(bst.get("protected", false)):
+				candidates.append({"kind": "gift", "weight": float(habits.get("gift", 0.5)) * 0.65, "item_id": String(bi.get("item_id", ""))})
+				break
+
+	# 6. Natural phenomenon / sunset stargazing
+	var phen: String = String(rt.get("current_phenomenon")) if rt != null else ""
+	if is_outdoor and (not phen.is_empty() or _get_solar_hour() >= 17.2 or _get_solar_hour() <= 6.8):
+		candidates.append({"kind": "gaze", "weight": float(habits.get("gaze", 0.7)) * (1.5 if not phen.is_empty() else 0.45)})
+
+	if candidates.is_empty():
+		return false
+	# Keep natural pacing: ~32% chance on eligible eval ticks so furniture/reading autonomy stays lively too
+	if _rng.randf() > 0.34:
+		return false
+
+	var total_w: float = 0.0
+	for c in candidates:
+		total_w += maxf(0.05, float(c.get("weight", 0.5)))
+	var pick_r: float = _rng.randf() * total_w
+	var chosen: Dictionary = candidates[0]
+	var acc_w: float = 0.0
+	for c2 in candidates:
+		acc_w += maxf(0.05, float(c2.get("weight", 0.5)))
+		if pick_r <= acc_w:
+			chosen = c2
+			break
+
+	var dk: String = String(chosen.get("kind", ""))
+	var dispatched: bool = false
+	match dk:
+		"water":
+			var r_w: Dictionary = execute_player_command(act.char_id, {"verb": "water", "target_uid": String(chosen["target_uid"]), "duration_s": 4.0}, "replace", "autonomy")
+			dispatched = bool(r_w.get("ok", false))
+		"fish":
+			var r_f: Dictionary = execute_player_command(act.char_id, {"verb": "fish", "water_cell": chosen["water_cell"], "duration_s": 14.0}, "replace", "autonomy")
+			dispatched = bool(r_f.get("ok", false))
+		"forage":
+			var r_fo: Dictionary = execute_player_command(act.char_id, {"verb": "forage", "target_uid": String(chosen.get("tree_id", "")), "target_pos": chosen["target_pos"], "duration_s": 3.0}, "replace", "autonomy")
+			dispatched = bool(r_fo.get("ok", false))
+		"gift":
+			var r_g: Dictionary = rt.create_resident_gift_offer(act.char_id, "player", String(chosen["item_id"]), "")
+			if bool(r_g.get("ok", false)):
+				if act.state == ValleyResidentActor.State.STANDING:
+					act.trigger_greet_hop()
+				act.show_pixel_bubble("heart", "", 3.4)
+				dispatched = true
+		"gaze":
+			act.show_pixel_bubble("sparkle" if not phen.is_empty() else "leaf", "", 3.4)
+			dispatched = true
+
+	if dispatched:
+		st["micro_drama_cd_until"] = _sim_clock + 95.0 + _rng.randf_range(0.0, 35.0)
+		st["micro_drama_count"] = int(st.get("micro_drama_count", 0)) + 1
+		st["next_eval_t"] = _sim_clock + 14.0
+		return true
+	return false
 
 
 func _try_natural_social_encounter() -> bool:
@@ -2835,6 +3020,7 @@ func _build_env_info_for(act: ValleyResidentActor) -> Dictionary:
 	return {
 		"is_indoor": is_indoor,
 		"is_raining": rainy_out,
+		"is_cold": (not is_indoor) and scene_loader.scene_weather == "soft_snow",
 		"is_sheltered": sheltered,
 		"has_umbrella": has_umb,
 		"near_hearth": near_hearth,
@@ -2848,6 +3034,8 @@ func _tick_resident_needs(dt_sec: float) -> void:
 	if scene_loader == null or scene_loader.resident_actors.is_empty():
 		return
 	var is_guest_sc: bool = scene_loader.current_scene_path.begins_with("guest://")
+	if is_guest_sc:
+		return
 	var ws = _get_world_session()
 	for act in scene_loader.resident_actors:
 		if not is_instance_valid(act):
@@ -2897,6 +3085,7 @@ func _tick_resident_needs(dt_sec: float) -> void:
 			{
 				"solar_hour": _get_solar_hour(),
 				"is_raining": scene_loader.scene_weather == "summer_rain",
+				"is_cold": scene_loader.scene_weather == "soft_snow",
 				"season": "spring",
 			},
 			ws.activities
@@ -3183,12 +3372,14 @@ func _dispatch_scheduled_command(cid: String, cmd: Dictionary) -> Dictionary:
 				if not prev_cast.is_empty():
 					rt_disp.fishing.cancel_cast(String(prev_cast.get("cast_id", "")), "replaced")
 				var ws_f = _get_world_session()
+				var creel_id_f: String = rt_disp.find_possessed_creel(act.char_id, src_str == "player") if rt_disp.has_method("find_possessed_creel") else ""
 				var cast_res: Dictionary = rt_disp.fishing.start_cast({
 					"actor_id": act.char_id,
 					"water_cell": wc_f,
 					"shore_pos": goal_v,
 					"already_at_shore": false,
 					"controller": "player" if src_str == "player" else "resident",
+					"creel_item_id": creel_id_f,
 					"scene_path": scene_loader.current_scene_path if scene_loader != null else "",
 					"day_serial": int(ws_f.world_clock.day_serial) if (ws_f != null and ws_f.world_clock != null) else 1,
 				}, tg_f, ws_f.item_ledger if ws_f != null else null)

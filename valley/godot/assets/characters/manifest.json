@@ -61,7 +61,14 @@
           "window_nature",
           "rest_seat"
         ],
-        "drink": "coffee_cup"
+        "drink": "coffee_cup",
+        "habits": {
+          "fish": 0.45,
+          "water": 1.0,
+          "forage": 0.9,
+          "gift": 0.75,
+          "gaze": 0.85
+        }
       },
       "vfx": {
         "emoteBurst": [
@@ -163,7 +170,14 @@
           "lighting_tender",
           "window_nature"
         ],
-        "drink": "coffee_cup"
+        "drink": "coffee_cup",
+        "habits": {
+          "fish": 1.0,
+          "water": 0.35,
+          "forage": 0.4,
+          "gift": 0.55,
+          "gaze": 0.95
+        }
       },
       "vfx": {
         "emoteBurst": [
@@ -265,7 +279,14 @@
           "study_craft",
           "musical_stage"
         ],
-        "drink": "croissant"
+        "drink": "croissant",
+        "habits": {
+          "fish": 0.35,
+          "water": 0.75,
+          "forage": 0.95,
+          "gift": 0.9,
+          "gaze": 0.6
+        }
       },
       "vfx": {
         "emoteBurst": [
@@ -368,7 +389,14 @@
           "culinary_tea",
           "rest_seat"
         ],
-        "drink": "tea_cup"
+        "drink": "tea_cup",
+        "habits": {
+          "fish": 0.6,
+          "water": 0.65,
+          "forage": 0.55,
+          "gift": 0.8,
+          "gaze": 1.0
+        }
       },
       "vfx": {
         "emoteBurst": [

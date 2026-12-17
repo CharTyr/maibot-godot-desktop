@@ -655,14 +655,19 @@ func _sync_active_reading_to_journal() -> void:
 
 
 func record_activity_event(ev: Dictionary, hour: float = -1.0) -> Dictionary:
-	var use_hr := hour if (hour >= 0.0 and is_finite(hour)) else solar_hour
-	return journal_ledger.record_activity_event(ev, use_hr)
+	var use_hr := solar_hour if realtime_clock_enabled else (hour if (hour >= 0.0 and is_finite(hour)) else solar_hour)
+	var ev_copy := ev.duplicate(true)
+	if not ev_copy.has("day_serial") and world_clock != null:
+		ev_copy["day_serial"] = maxi(1, int(world_clock.day_serial))
+	return journal_ledger.record_activity_event(ev_copy, use_hr)
 
 
 func record_journal_fact(fact: Dictionary) -> Dictionary:
 	var f_copy := fact.duplicate(true)
-	if not f_copy.has("solar_hour"):
+	if realtime_clock_enabled or not f_copy.has("solar_hour"):
 		f_copy["solar_hour"] = solar_hour
+	if not f_copy.has("day_serial") and world_clock != null:
+		f_copy["day_serial"] = maxi(1, int(world_clock.day_serial))
 	return journal_ledger.record_fact(f_copy)
 
 

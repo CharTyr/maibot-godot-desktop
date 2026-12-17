@@ -110,7 +110,7 @@ func get_active_cast_for(actor_id: String) -> Dictionary:
 	return get_cast(String(actor_active_cast[key]))
 
 
-func _inspect_creel_in_ledger(creel_id: String, actor_id: String, item_ledger) -> Dictionary:
+func _inspect_creel_in_ledger(creel_id: String, actor_id: String, item_ledger, allow_player_creel: bool = false) -> Dictionary:
 	if item_ledger == null:
 		return {"ok": false, "reason": "no_item_ledger"}
 	var cid: String = creel_id.strip_edges()
@@ -133,12 +133,13 @@ func _inspect_creel_in_ledger(creel_id: String, actor_id: String, item_ledger) -
 	var actor_l: String = actor_id.strip_edges().to_lower()
 	if not actor_l.is_empty():
 		var root_h: String = String(item_ledger.get_root_holder_id(cid)).strip_edges().to_lower()
-		if not root_h.is_empty() and root_h != actor_l:
+		var player_ok: bool = allow_player_creel and root_h == "player"
+		if not root_h.is_empty() and root_h != actor_l and not player_ok:
 			return {"ok": false, "reason": "creel_not_possessed"}
 		if root_h.is_empty():
 			var owner_l: String = String(creel_it.get("owner_id", "")).strip_edges().to_lower()
 			var scope: String = String(creel_it.get("owner_scope", "private")).strip_edges().to_lower()
-			if scope == "private" and not owner_l.is_empty() and owner_l != actor_l:
+			if scope == "private" and not owner_l.is_empty() and owner_l != actor_l and not (allow_player_creel and owner_l == "player"):
 				return {"ok": false, "reason": "creel_not_accessible"}
 
 	var raw_cap: int = int(creel_it.get("container_capacity", st.get("container_capacity", CREEL_CAPACITY)))
@@ -158,10 +159,11 @@ func _inspect_creel_in_ledger(creel_id: String, actor_id: String, item_ledger) -
 func _has_storage_room(cast_d: Dictionary, item_ledger) -> Dictionary:
 	var creel_id: String = String(cast_d.get("creel_item_id", "")).strip_edges()
 	var actor_id: String = String(cast_d.get("actor_id", "")).strip_edges()
+	var allow_player_cr: bool = String(cast_d.get("controller", "resident")).strip_edges().to_lower() == "player" or bool(cast_d.get("player_participated", false))
 
 	if item_ledger != null:
 		if not creel_id.is_empty():
-			var cr_info: Dictionary = _inspect_creel_in_ledger(creel_id, actor_id, item_ledger)
+			var cr_info: Dictionary = _inspect_creel_in_ledger(creel_id, actor_id, item_ledger, allow_player_cr)
 			if not bool(cr_info.get("ok", false)):
 				return {"ok": false, "reason": String(cr_info.get("reason", "creel_not_found")), "target": "creel"}
 			var cnt: int = int(cr_info["count"])
@@ -210,6 +212,7 @@ func start_cast(params: Dictionary, terrain_grid = null, item_ledger = null) -> 
 	var creel_count: int = maxi(0, int(params.get("creel_count", 0)))
 	var probe_d: Dictionary = {
 		"actor_id": actor_id,
+		"controller": String(params.get("controller", "resident")).strip_edges().to_lower(),
 		"creel_item_id": creel_item_id,
 		"creel_capacity": creel_capacity,
 		"creel_count": creel_count,
@@ -446,15 +449,20 @@ func _finalize_catch(c: Dictionary, encyclopedia, item_ledger, timestamp_unix: i
 
 	if item_ledger != null:
 		if not creel_id.is_empty():
-			# 经 create_item（临时落入个人储物暂存）-> put_in_container 严格走容器校验；失败即 consume_item 回滚
-			item_spec["location"] = {"kind": "storage", "owner_id": actor_id}
+			# 经 create_item（临时落入持篓者储物暂存）-> put_in_container 严格走容器校验；失败即 consume_item 回滚
+			var creel_holder: String = actor_id
+			var root_cr_h: String = String(item_ledger.get_root_holder_id(creel_id)).strip_edges()
+			if root_cr_h.to_lower() == "player" and (String(c.get("controller", "")) == "player" or bool(c.get("player_participated", false))):
+				creel_holder = "player"
+				item_spec["owner_id"] = "player"
+			item_spec["location"] = {"kind": "storage", "owner_id": creel_holder}
 			var cr_res: Dictionary = item_ledger.create_item(item_spec)
 			if not bool(cr_res.get("ok", false)):
 				return {"ok": false, "reason": String(cr_res.get("reason", "create_item_failed"))}
 			item_id = String(cr_res["item_id"])
-			var put_res: Dictionary = item_ledger.put_in_container(item_id, creel_id, actor_id)
+			var put_res: Dictionary = item_ledger.put_in_container(item_id, creel_id, creel_holder)
 			if not bool(put_res.get("ok", false)):
-				item_ledger.consume_item(item_id, actor_id)
+				item_ledger.consume_item(item_id, creel_holder)
 				return {"ok": false, "reason": String(put_res.get("reason", "put_in_creel_failed"))}
 			persisted_item = (put_res.get("item", cr_res["item"]) as Dictionary).duplicate(true)
 		else:

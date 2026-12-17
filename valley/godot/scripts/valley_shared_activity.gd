@@ -205,6 +205,7 @@ func create_activity(
 		"seat_assignments": seat_map,
 		"active_participants": [host_id],
 		"participants": parts_map,
+		"diner_state": {},
 		"timeline_events": [],
 	}
 	activities[act_id] = act
@@ -269,7 +270,8 @@ func join_activity(
 	role: String = "participant",
 	dish_item: Dictionary = {},
 	cooking_service = null,
-	item_ledger = null
+	item_ledger = null,
+	defer_serving: bool = false
 ) -> Dictionary:
 	var chk: Dictionary = can_join(activity_id, actor_id)
 	if not bool(chk.get("ok", false)):
@@ -286,7 +288,7 @@ func join_activity(
 		return {"ok": false, "reason": "no_free_seat"}
 
 	var servings_taken: int = 0
-	if kind in ["shared_meal", "tea_time"] and (not dish_item.is_empty() or (item_ledger != null and not dish_id.is_empty())):
+	if not defer_serving and kind in ["shared_meal", "tea_time"] and (not dish_item.is_empty() or (item_ledger != null and not dish_id.is_empty())):
 		var sr: Dictionary = _consume_shared_serving(dish_id, dish_item, clean_actor, cooking_service, item_ledger)
 		if not bool(sr.get("ok", false)):
 			return sr
@@ -323,6 +325,58 @@ func join_activity(
 		"servings_taken": servings_taken,
 		"activity": act.duplicate(true),
 	}
+
+
+func take_serving(
+	activity_id: String,
+	actor_id: String,
+	dish_item: Dictionary = {},
+	cooking_service = null,
+	item_ledger = null
+) -> Dictionary:
+	if not activities.has(activity_id):
+		return {"ok": false, "reason": "activity_not_found"}
+	var act: Dictionary = activities[activity_id]
+	if String(act.get("status", "")) != "active":
+		return {"ok": false, "reason": "activity_ended"}
+	var clean_actor: String = actor_id.strip_edges()
+	if clean_actor.is_empty():
+		return {"ok": false, "reason": "missing_actor_id"}
+	var dish_id: String = String(act.get("dish_item_id", dish_item.get("item_id", ""))).strip_edges()
+	var sr: Dictionary = _consume_shared_serving(dish_id, dish_item, clean_actor, cooking_service, item_ledger)
+	if not bool(sr.get("ok", false)):
+		return sr
+	var parts_map: Dictionary = act.get("participants", {})
+	var windows: Array = parts_map.get(clean_actor, []) if parts_map.get(clean_actor, null) is Array else []
+	if not windows.is_empty():
+		var last_w: Dictionary = windows[windows.size() - 1]
+		last_w["servings_taken"] = int(last_w.get("servings_taken", 0)) + 1
+		windows[windows.size() - 1] = last_w
+		parts_map[clean_actor] = windows
+		act["participants"] = parts_map
+	return {
+		"ok": true,
+		"activity_id": activity_id,
+		"actor_id": clean_actor,
+		"servings_left": int(sr.get("servings_left", -1)),
+	}
+
+
+func set_diner_state(activity_id: String, actor_id: String, state_dict: Dictionary) -> void:
+	if not activities.has(activity_id):
+		return
+	var act: Dictionary = activities[activity_id]
+	var ds: Dictionary = act.get("diner_state", {}) if act.get("diner_state", null) is Dictionary else {}
+	ds[actor_id.strip_edges()] = state_dict.duplicate(true)
+	act["diner_state"] = ds
+
+
+func get_diner_states(activity_id: String) -> Dictionary:
+	if not activities.has(activity_id):
+		return {}
+	var act: Dictionary = activities[activity_id]
+	var ds: Dictionary = act.get("diner_state", {}) if act.get("diner_state", null) is Dictionary else {}
+	return ds.duplicate(true)
 
 
 func leave_activity(activity_id: String, actor_id: String, leave_t: float, _reason: String = "left") -> Dictionary:
@@ -511,6 +565,23 @@ func import_state(raw: Dictionary) -> void:
 	_act_seq = maxi(0, int(raw.get("act_seq", 0)))
 	if raw.get("activities", null) is Dictionary:
 		activities = (raw["activities"] as Dictionary).duplicate(true)
+		for aid_k in activities.keys():
+			var act_i: Dictionary = activities[aid_k]
+			if act_i.get("diner_state", null) is Dictionary:
+				var ds_i: Dictionary = act_i["diner_state"] as Dictionary
+				for d_cid in ds_i.keys():
+					if ds_i[d_cid] is Dictionary and String((ds_i[d_cid] as Dictionary).get("state", "")) == "WALKING":
+						(ds_i[d_cid] as Dictionary)["state"] = "ABANDONED"
+						var sm_i: Dictionary = act_i.get("seat_assignments", {}) if act_i.get("seat_assignments", null) is Dictionary else {}
+						var freed_s: String = String(sm_i.get(d_cid, ""))
+						sm_i.erase(d_cid)
+						act_i["seat_assignments"] = sm_i
+						if not freed_s.is_empty():
+							occupied_seats.erase(freed_s)
+						var act_p: Array = act_i.get("active_participants", []) as Array
+						act_p.erase(d_cid)
+						act_i["active_participants"] = act_p
+				act_i["diner_state"] = ds_i
 	if raw.get("occupied_seats", null) is Dictionary:
 		occupied_seats = (raw["occupied_seats"] as Dictionary).duplicate(true)
 	else:

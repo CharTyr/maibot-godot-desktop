@@ -63,6 +63,13 @@ var _catch_release_btn: UI.PocketKeyButton = null
 var _catch_auto_timer: float = 0.0
 var _active_catch_data: Dictionary = {}
 
+var dish_ready_card: PanelContainer = null
+var _dish_ready_art: Control = null
+var _dish_ready_name_lbl: Label = null
+var _dish_ready_meta_lbl: Label = null
+var _dish_ready_item_id: String = ""
+var _dish_ready_auto_timer: float = 0.0
+
 # --- Clickable Resident Gift Bubble ---
 var gift_bubble_panel: UI.PocketShellPanel = null
 var _gift_art: Control = null
@@ -88,6 +95,7 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAuton
 	add_child(context_menu)
 
 	_build_catch_card()
+	_build_dish_ready_card()
 	_build_gift_bubble()
 
 	if runtime != null:
@@ -95,12 +103,16 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAuton
 			runtime.fishing_event_emitted.connect(_on_fishing_event)
 		if not runtime.pending_gift_changed.is_connected(_on_pending_gift_changed):
 			runtime.pending_gift_changed.connect(_on_pending_gift_changed)
+		if runtime.has_signal("cooking_completed") and not runtime.cooking_completed.is_connected(_on_cooking_completed):
+			runtime.cooking_completed.connect(_on_cooking_completed)
 
 
 func has_blocking_popup() -> bool:
 	if context_menu != null and context_menu.is_open():
 		return true
 	if catch_card != null and catch_card.visible:
+		return true
+	if dish_ready_card != null and dish_ready_card.visible:
 		return true
 	if gift_bubble_panel != null and gift_bubble_panel.visible:
 		return true
@@ -124,7 +136,99 @@ func dismiss_popups() -> bool:
 	if catch_card != null and catch_card.visible:
 		_confirm_catch_to_bag()
 		return true
+	if dish_ready_card != null and dish_ready_card.visible:
+		_dismiss_dish_ready_card()
+		return true
 	return false
+
+
+func _build_dish_ready_card() -> void:
+	dish_ready_card = UI.PocketShellPanel.new(false, 10, 10, 8)
+	dish_ready_card.name = "CookingDishReadyCard"
+	dish_ready_card.visible = false
+	dish_ready_card.mouse_filter = Control.MOUSE_FILTER_STOP
+	add_child(dish_ready_card)
+
+	var hbox := HBoxContainer.new()
+	hbox.add_theme_constant_override("separation", 8)
+	hbox.alignment = BoxContainer.ALIGNMENT_CENTER
+	dish_ready_card.add_child(hbox)
+
+	var art_frame := UI.PocketLcdPanel.new(false, 6, 4, 4)
+	art_frame.custom_minimum_size = Vector2(56, 56)
+	art_frame.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	art_frame.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	hbox.add_child(art_frame)
+
+	_dish_ready_art = BackpackGridView.ItemArtPreview.new(Vector2(48, 48))
+	art_frame.add_child(_dish_ready_art)
+
+	var right_col := VBoxContainer.new()
+	right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_col.add_theme_constant_override("separation", 4)
+	hbox.add_child(right_col)
+
+	_dish_ready_name_lbl = UI.make_label("刚出锅", UI.COL_LIGHT_TEXT, 12)
+	_dish_ready_name_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	right_col.add_child(_dish_ready_name_lbl)
+
+	_dish_ready_meta_lbl = UI.make_label("趁热端上桌一起享用吧", UI.COL_LIGHT_DIM, 12)
+	right_col.add_child(_dish_ready_meta_lbl)
+
+	var btn_row := HBoxContainer.new()
+	btn_row.add_theme_constant_override("separation", 6)
+	right_col.add_child(btn_row)
+
+	var serve_btn := UI.PocketKeyButton.new("", "立刻摆桌招呼共餐", false, "coral", Vector2(92, 26), false, "端上桌开饭")
+	serve_btn.pressed.connect(func() -> void:
+		var iid_s: String = _dish_ready_item_id
+		_dismiss_dish_ready_card()
+		if runtime != null and not iid_s.is_empty():
+			var mr: Dictionary = runtime.host_tabletop_shared_meal(iid_s)
+			if not bool(mr.get("ok", false)) and game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("show_toast"):
+				game.get("pocket_hud").call("show_toast", String(mr.get("reason_zh", "已收进口袋，靠近餐桌就能开饭")))
+	)
+	btn_row.add_child(serve_btn)
+
+	var keep_btn := UI.PocketKeyButton.new("", "先留在口袋里", false, "normal", Vector2(56, 26), false, "收进包")
+	keep_btn.pressed.connect(_dismiss_dish_ready_card)
+	btn_row.add_child(keep_btn)
+
+
+func _dismiss_dish_ready_card() -> void:
+	if dish_ready_card != null:
+		dish_ready_card.visible = false
+	_dish_ready_item_id = ""
+	_dish_ready_auto_timer = 0.0
+
+
+func _on_cooking_completed(fin_res: Dictionary) -> void:
+	if dish_ready_card == null or DisplayServer.get_name() == "headless":
+		return
+	var it: Dictionary = fin_res.get("item", {}) if fin_res.get("item", null) is Dictionary else {}
+	if it.is_empty():
+		return
+	_dish_ready_item_id = String(it.get("item_id", ""))
+	var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+	var title_s: String = String(it.get("title", "热腾腾料理"))
+	var serv_n: int = maxi(1, int(st.get("servings_left", st.get("servings_total", 1))))
+	var temp_l: String = String(st.get("temp_label", "热气腾腾"))
+	if _dish_ready_name_lbl != null:
+		_dish_ready_name_lbl.text = "刚出锅 · %s" % title_s
+	if _dish_ready_meta_lbl != null:
+		_dish_ready_meta_lbl.text = "%d 份 · %s" % [serv_n, temp_l]
+	var wb = game.get("workbench") if game != null else null
+	var baker: UgcThumbnailBaker = wb.thumb_baker if (wb != null and wb.get("thumb_baker") != null) else null
+	if _dish_ready_art != null:
+		BackpackGridView.ensure_items_baked(baker, [it])
+		_dish_ready_art.call("set_item", it, baker)
+	var win_sz: Vector2 = _active_win_size()
+	var card_w: float = minf(268.0, win_sz.x - 16.0)
+	var card_h: float = 96.0
+	dish_ready_card.size = Vector2(card_w, card_h)
+	dish_ready_card.position = Vector2(roundf((win_sz.x - card_w) * 0.5), roundf(clampf(win_sz.y - card_h - 68.0, 44.0, win_sz.y - card_h - 12.0)))
+	dish_ready_card.visible = true
+	_dish_ready_auto_timer = 8.0
 
 
 func _build_catch_card() -> void:
@@ -266,6 +370,11 @@ func _process(delta: float) -> void:
 		if _catch_auto_timer <= 0.0:
 			_confirm_catch_to_bag()
 
+	if dish_ready_card != null and dish_ready_card.visible and _dish_ready_auto_timer > 0.0:
+		_dish_ready_auto_timer -= dt
+		if _dish_ready_auto_timer <= 0.0:
+			_dismiss_dish_ready_card()
+
 	_sync_gift_bubble_position()
 	if not _hover_hint_label.is_empty() and game != null:
 		var wb_p = game.get("workbench")
@@ -276,8 +385,14 @@ func _process(delta: float) -> void:
 	var sel_sp: Vector2 = _world_to_screen(sel_act.global_position).round() if (sel_act != null and is_instance_valid(sel_act)) else Vector2(-9999.0, -9999.0)
 	var drag_sp: Vector2 = _world_to_screen(_drag_hover_actor.global_position).round() if (_drag_hover_actor != null and is_instance_valid(_drag_hover_actor)) else Vector2(-9999.0, -9999.0)
 	var q_len_sig: int = runtime.get_resident_queue_length(sel_act.char_id) if (sel_act != null and is_instance_valid(sel_act) and runtime != null) else 0
-	var overlay_sig: int = hash(sel_sp) ^ (hash(drag_sp) * 31) ^ (hash(_hover_hint_label) * 131) ^ (hash(_hover_cursor_pos.round()) * 997) ^ int(round(_water_fx_timer * 120.0)) ^ (q_len_sig * 4099)
-	if overlay_sig != _last_overlay_draw_sig or _water_fx_timer > 0.0:
+	var cook_prog_sig: int = 0
+	if runtime != null and runtime.cooking != null and not runtime.cooking.active_dishes.is_empty():
+		for dk_s in runtime.cooking.active_dishes.keys():
+			var d_s: Dictionary = runtime.cooking.active_dishes[dk_s]
+			if String(d_s.get("status", "")) == "cooking":
+				cook_prog_sig ^= int(roundf(float(d_s.get("cooking_progress", 0.0)) * 200.0)) + 17
+	var overlay_sig: int = hash(sel_sp) ^ (hash(drag_sp) * 31) ^ (hash(_hover_hint_label) * 131) ^ (hash(_hover_cursor_pos.round()) * 997) ^ int(round(_water_fx_timer * 120.0)) ^ (q_len_sig * 4099) ^ (cook_prog_sig * 16381)
+	if overlay_sig != _last_overlay_draw_sig or _water_fx_timer > 0.0 or cook_prog_sig != 0:
 		_last_overlay_draw_sig = overlay_sig
 		queue_redraw()
 
@@ -325,6 +440,31 @@ func _draw() -> void:
 		var r_y: float = roundf(r_x * 0.52)
 		var col_w: Color = Color("#F5FAFC", clampf(1.0 - prog * 0.85, 0.15, 0.9))
 		_draw_pixel_ground_ring(wsp, r_x, r_y, col_w, Color("#8CC4D8", col_w.a))
+
+	# 5. World-space stovetop pixel progress bar over active campfire/stove cooking
+	if runtime != null and runtime.cooking != null and not runtime.cooking.active_dishes.is_empty():
+		var cur_sc_d: String = scene_loader.current_scene_path
+		for dk_d in runtime.cooking.active_dishes.keys():
+			var d_d: Dictionary = runtime.cooking.active_dishes[dk_d]
+			if String(d_d.get("status", "")) != "cooking" or String(d_d.get("scene_path", "")) != cur_sc_d:
+				continue
+			var suid_d: String = String(d_d.get("station_uid", ""))
+			var st_rec: Dictionary = scene_loader.find_record_by_uid(suid_d)
+			if st_rec.is_empty() or not is_instance_valid(st_rec.get("node", null)):
+				continue
+			var st_wp: Vector3 = (st_rec["node"] as Node3D).global_position + Vector3(0.0, 1.65, 0.0)
+			var st_sp: Vector2 = _world_to_screen(st_wp)
+			if st_sp.x < -500.0:
+				continue
+			var bar_w: float = 54.0
+			var bar_h: float = 10.0
+			var bx: float = roundf(st_sp.x - bar_w * 0.5)
+			var by: float = roundf(st_sp.y - 16.0)
+			draw_rect(Rect2(bx, by, bar_w, bar_h), UI.COL_INK, true)
+			draw_rect(Rect2(bx + 2.0, by + 2.0, bar_w - 4.0, bar_h - 4.0), UI.COL_LIGHT_LCD, true)
+			var pct_c: float = clampf(float(d_d.get("cooking_progress", 0.0)), 0.04, 1.0)
+			var fill_w: float = roundf((bar_w - 4.0) * pct_c)
+			draw_rect(Rect2(bx + 2.0, by + 2.0, fill_w, bar_h - 4.0), UI.COL_CORAL, true)
 
 
 func _resolve_cmd_world_pos(cmd: Dictionary) -> Vector3:
@@ -729,6 +869,14 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 	# Cottage wooden mailbox -> tactile wobble + cozy seasonal island note
 	if "mailbox" in bid:
 		return _interact_with_mailbox(uid, rec, day_s)
+
+	# Placed wooden trunk / picnic basket / fish creel -> open inline container view in backpack
+	if ("wooden_trunk" in bid or "fish_creel" in bid or "picnic_basket" in bid) and runtime != null and runtime.world_session != null and runtime.world_session.item_ledger != null:
+		var cont_iid: String = String(rd.get("item_id", "")).strip_edges()
+		if not cont_iid.is_empty() and not runtime.world_session.item_ledger.get_item(cont_iid).is_empty():
+			if hud != null and hud.has_method("open_backpack_on_item"):
+				hud.call("open_backpack_on_item", cont_iid)
+				return true
 
 	# Market stall -> open Shop modal
 	if uid == "starter_shop_01" or "market_stall" in bid or "shop_stall" in bid:
@@ -1415,16 +1563,34 @@ func _update_world_hover_hint(screen_pos: Vector2) -> void:
 						next_label = "摇果树"
 					elif uid == "starter_shop_01" or "market_stall" in bid:
 						next_label = "逛杂货摊"
+					elif "wooden_trunk" in bid and not String(rd_h.get("item_id", "")).is_empty():
+						next_label = "打开储物箱"
 					elif "campfire" in bid or "cook_counter" in bid or "stove" in bid:
 						next_label = "生火做饭"
 					elif runtime != null and runtime.garden != null and not runtime.garden.get_plot(uid).is_empty():
 						var plants: Array[Dictionary] = runtime.garden.list_plants_in_plot(uid)
-						var ready_h := false
+						var day_hv: int = int(runtime.world_session.world_clock.day_serial) if (runtime.world_session != null and runtime.world_session.world_clock != null) else 1
+						var ready_name := ""
+						var dry_cnt: int = 0
+						var prog_str := ""
 						for pl in plants:
-							if bool(runtime.garden.can_harvest(String(pl.get("plant_id", "")), false).get("ok", false)):
-								ready_h = true
+							var pid_hv: String = String(pl.get("plant_id", ""))
+							var sp_d: Dictionary = runtime.garden.get_species(String(pl.get("species_id", "")))
+							var sp_zh: String = String(sp_d.get("harvest_title_zh", sp_d.get("name_zh", "作物")))
+							if bool(runtime.garden.can_harvest(pid_hv, false).get("ok", false)):
+								ready_name = sp_zh
 								break
-						next_label = "收获" if ready_h else ("照料花圃" if not plants.is_empty() else "播种")
+							if int(pl.get("last_watered_day", -999)) < day_hv:
+								dry_cnt += 1
+							if prog_str.is_empty():
+								var req_d: int = maxi(1, int(sp_d.get("growth_days", 3)))
+								prog_str = "%s %d/%d天" % [sp_zh, mini(req_d, int(pl.get("growth_days", 0))), req_d]
+						if not ready_name.is_empty():
+							next_label = "可收获 · %s" % ready_name
+						elif not plants.is_empty():
+							next_label = ("待浇水 · %s" if dry_cnt > 0 else "已浇水 · %s") % prog_str
+						else:
+							next_label = "点击播种"
 	elif not blocked and game != null and scene_loader != null and scene_loader.is_indoor_scene:
 		var portal_in: Dictionary = game.call("_portal_hit", screen_pos)
 		if not portal_in.is_empty():
@@ -1441,6 +1607,8 @@ func _update_world_hover_hint(screen_pos: Vector2) -> void:
 					next_label = "温热料理" if (_is_dish_cool_for_reheat(hov_dish_i) and runtime != null and runtime.has_nearby_heat_station()) else "招呼共餐"
 				elif _is_dining_table_block(bid_i) and not _find_player_cooked_dish_item().is_empty():
 					next_label = "摆菜共餐"
+				elif "wooden_trunk" in bid_i and not String(rd_i.get("item_id", "")).is_empty():
+					next_label = "打开储物箱"
 				elif "cook_counter" in bid_i or "stove" in bid_i:
 					next_label = "生火做饭"
 

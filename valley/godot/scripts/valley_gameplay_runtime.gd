@@ -329,7 +329,10 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAuton
 	cooking.ensure_loaded()
 	shared_activity = SharedActivityScript.new()
 	household = HouseholdServiceScript.new()
-	resident_needs = ResidentNeedsScript.new()
+	if autonomy_director != null and autonomy_director.get("resident_needs") != null:
+		resident_needs = autonomy_director.resident_needs
+	else:
+		resident_needs = ResidentNeedsScript.new()
 	events = ResidentEventsScript.new()
 	private_chat = PrivateChatStoreScript.new()
 	_private_chat_adapter = PrivateChatModuleAdapter.new(private_chat)
@@ -637,13 +640,14 @@ func _process(delta: float) -> void:
 	# 3b. Active cooking tick
 	_tick_active_cooking(dt)
 
-	# 4. Resident needs & tabletop dish cooling lightweight tick (1Hz)
+	# 4. Resident needs, tabletop dish cooling & two-stage shared meal driver (1Hz)
 	_needs_accum += dt
 	if _needs_accum >= 1.0:
 		var step_s: float = _needs_accum
 		_needs_accum = 0.0
 		_tick_resident_needs(step_s)
 		_cool_tabletop_dishes(step_s)
+		_advance_shared_meals(step_s)
 
 	# 5. Meteor shower gentle outdoor stargazing cue
 	if current_phenomenon == "meteor_shower" and scene_loader != null and not scene_loader.is_indoor_scene:
@@ -658,6 +662,9 @@ func _process(delta: float) -> void:
 
 func _tick_resident_needs(step_s: float) -> void:
 	if resident_needs == null or scene_loader == null or scene_loader.current_scene_path.begins_with("guest://"):
+		return
+	# Single ticker: autonomy_director already owns & ticks the shared resident_needs instance.
+	if autonomy_director != null and autonomy_director.get("resident_needs") == resident_needs:
 		return
 	var is_raining: bool = (not scene_loader.is_indoor_scene) and scene_loader.scene_weather == "summer_rain"
 	var is_cold: bool = (not scene_loader.is_indoor_scene) and scene_loader.scene_weather == "soft_snow"
@@ -713,9 +720,169 @@ func _handle_fishing_event(ev: Dictionary) -> void:
 				game.get("pocket_hud").call("sync_top_bar")
 		if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
 			game.get("pocket_hud").call("sync_top_bar")
-		var cheer_txt: String = "好大一条" if (len_cm >= 26.0 or is_rec) else "钓上来啦"
-		_trigger_nearby_bystander_celebration("happy", cheer_txt, actor_id)
+		_trigger_nearby_bystander_celebration("sparkle" if (len_cm >= 26.0 or is_rec) else "heart", "", actor_id)
 	fishing_event_emitted.emit(ev)
+
+
+func find_possessed_creel(actor_id: String, include_player: bool = false) -> String:
+	if world_session == null or world_session.item_ledger == null:
+		return ""
+	var ledger = world_session.item_ledger
+	var want_holders: Array[String] = []
+	var al: String = actor_id.strip_edges().to_lower()
+	if not al.is_empty():
+		want_holders.append(al)
+	if include_player and not want_holders.has("player"):
+		want_holders.append("player")
+	var keys: Array = ledger.items.keys()
+	keys.sort()
+	for want_h in want_holders:
+		for ik in keys:
+			var it: Dictionary = ledger.items[ik] as Dictionary
+			var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+			var def_l: String = String(it.get("definition_id", "")).strip_edges().to_lower()
+			var role_l: String = String(st.get("container_role", "")).strip_edges().to_lower()
+			if role_l != "fish_creel" and def_l != "fish_creel":
+				continue
+			var loc: Dictionary = it.get("location", {}) if it.get("location", null) is Dictionary else {}
+			if String(loc.get("kind", "")) == "listed":
+				continue
+			if String(ledger.get_root_holder_id(String(ik))).strip_edges().to_lower() != want_h:
+				continue
+			var cap: int = mini(FishingActivityScript.CREEL_CAPACITY, maxi(1, int(it.get("container_capacity", st.get("container_capacity", FishingActivityScript.CREEL_CAPACITY)))))
+			if ledger.get_container_children(String(ik)).size() < cap:
+				return String(ik)
+	return ""
+
+
+func put_item_in_container_op(item_id: String, container_id: String, actor_id: String = "player") -> Dictionary:
+	if world_session == null or world_session.item_ledger == null or scene_loader == null:
+		return {"ok": false, "reason": "not_ready", "reason_zh": "物品系统尚未就绪"}
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world", "reason_zh": "访客小院仅可参观"}
+	var ledger = world_session.item_ledger
+	var src_it: Dictionary = ledger.get_item(item_id)
+	var cont_it: Dictionary = ledger.get_item(container_id)
+	if src_it.is_empty() or cont_it.is_empty():
+		return {"ok": false, "reason": "item_not_found", "reason_zh": "找不到对应物品或容器"}
+	# UI safety: keep consumer containers flat (1 level) — never pack a container inside a container via HUD.
+	var src_st: Dictionary = src_it.get("state", {}) if src_it.get("state", null) is Dictionary else {}
+	var src_is_cont: bool = bool(src_it.get("is_container", false)) or bool(src_it.get("is_tray", false)) or bool(src_st.get("is_container", false)) or bool(src_st.get("is_tray", false)) or (String(src_it.get("kind", "")).to_lower() in ["container", "tray", "creel", "basket"])
+	if src_is_cont:
+		return {"ok": false, "reason": "no_nested_container_ui", "reason_zh": "不能把容器再放进容器里"}
+	var clean_actor: String = actor_id.strip_edges()
+	if clean_actor.is_empty():
+		clean_actor = "player"
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		var pr: Dictionary = ledger.put_in_container(item_id, container_id, clean_actor)
+		if bool(pr.get("ok", false)):
+			ledger.reconcile_live_scene(scene_loader)
+		return pr
+	)
+	if not bool(res.get("ok", false)):
+		var r_s: String = String(res.get("reason", "put_failed"))
+		var zh: String = "容器已经放满啦" if r_s == "container_over_capacity" else ("暂时放不进去" if r_s != "not_owner" else "这件物品属于同伴")
+		res["reason_zh"] = zh
+	return res
+
+
+func take_item_from_container_op(item_id: String, dest_holder_id: String = "player", actor_id: String = "player") -> Dictionary:
+	if world_session == null or world_session.item_ledger == null or scene_loader == null:
+		return {"ok": false, "reason": "not_ready", "reason_zh": "物品系统尚未就绪"}
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world", "reason_zh": "访客小院仅可参观"}
+	var ledger = world_session.item_ledger
+	var dst_h: String = dest_holder_id.strip_edges()
+	if dst_h.is_empty():
+		dst_h = "player"
+	var clean_actor: String = actor_id.strip_edges()
+	if clean_actor.is_empty():
+		clean_actor = dst_h
+	var free_slot: int = int(ledger.find_free_backpack_slot(dst_h))
+	if free_slot < 0:
+		return {"ok": false, "reason": "backpack_full", "reason_zh": "背包已满，先腾出一格吧"}
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		return ledger.take_from_container(item_id, {
+			"kind": "backpack",
+			"holder_id": dst_h,
+			"slot_idx": free_slot,
+		}, clean_actor)
+	)
+	if not bool(res.get("ok", false)):
+		res["reason_zh"] = "暂时无法取出"
+	return res
+
+
+func place_item_on_carrier_op(item_id: String, tray_item_id: String, actor_id: String = "player") -> Dictionary:
+	if world_session == null or world_session.item_ledger == null or scene_loader == null:
+		return {"ok": false, "reason": "not_ready", "reason_zh": "托盘尚未就绪"}
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world", "reason_zh": "访客小院仅可参观"}
+	var ledger = world_session.item_ledger
+	var tray_it: Dictionary = ledger.get_item(tray_item_id)
+	if tray_it.is_empty():
+		return {"ok": false, "reason": "item_not_found", "reason_zh": "找不到托盘"}
+	var tloc: Dictionary = tray_it.get("location", {}) if tray_it.get("location", null) is Dictionary else {}
+	if String(tloc.get("kind", "")) == "world_surface":
+		var host_uid_t: String = String(tloc.get("inst_uid", tray_item_id))
+		var spot_t: Dictionary = {
+			"scene_path": String(tloc.get("scene_path", scene_loader.current_scene_path)),
+			"host_uid": host_uid_t,
+			"plane_id": "tier_0",
+			"local_x": 0.0,
+			"local_z": 0.0,
+			"rot_y_rel": 0.0,
+		}
+		var clean_a: String = actor_id.strip_edges() if not actor_id.strip_edges().is_empty() else "player"
+		var r_surf: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+			var pr: Dictionary = ledger.place_item_on_surface(scene_loader, clean_a, item_id, spot_t)
+			if not bool(pr.get("ok", false)):
+				return ledger.put_in_container(item_id, tray_item_id, clean_a)
+			return pr
+		)
+		return r_surf
+	return put_item_in_container_op(item_id, tray_item_id, actor_id)
+
+
+func serve_tray_onto_table_op(tray_item_id: String, actor_id: String = "player", preferred_table_uid: String = "") -> Dictionary:
+	if world_session == null or world_session.item_ledger == null or scene_loader == null:
+		return {"ok": false, "reason": "not_ready", "reason_zh": "托盘尚未就绪"}
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world", "reason_zh": "访客小院仅可参观"}
+	var ledger = world_session.item_ledger
+	var tray_it: Dictionary = ledger.get_item(tray_item_id)
+	if tray_it.is_empty():
+		return {"ok": false, "reason": "item_not_found", "reason_zh": "找不到托盘"}
+	var clean_a: String = actor_id.strip_edges() if not actor_id.strip_edges().is_empty() else "player"
+	var blk_id: String = String(tray_it.get("block_id", "prop_teapot_cups"))
+	var spot: Dictionary = {}
+	if not preferred_table_uid.is_empty():
+		spot = ledger.find_available_surface_spot(scene_loader, blk_id, preferred_table_uid)
+	if spot.is_empty():
+		spot = _pick_dining_table_spot_for_dish(blk_id)
+	if spot.is_empty():
+		return {"ok": false, "reason": "no_table_surface", "reason_zh": "附近没有可端放托盘的空桌面"}
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		return ledger.place_item_on_surface(scene_loader, clean_a, tray_item_id, spot)
+	)
+	if bool(res.get("ok", false)):
+		ToyboxSfx.play("cook_chime", game if game != null else self)
+	return res
+
+
+func stow_tray_with_contents_op(tray_item_id: String, actor_id: String = "player") -> Dictionary:
+	if world_session == null or world_session.item_ledger == null or scene_loader == null:
+		return {"ok": false, "reason": "not_ready", "reason_zh": "托盘尚未就绪"}
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world", "reason_zh": "访客小院仅可参观"}
+	var ledger = world_session.item_ledger
+	var clean_a: String = actor_id.strip_edges() if not actor_id.strip_edges().is_empty() else "player"
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		return ledger.stow_tray_to_backpack(scene_loader, clean_a, tray_item_id)
+	)
+	if not bool(res.get("ok", false)):
+		res["reason_zh"] = "背包空间不足或托盘内物品正在使用中"
+	return res
 
 
 # =============================================================================
@@ -908,7 +1075,7 @@ func _on_dish_cooked_finished(fin_res: Dictionary, d: Dictionary) -> void:
 		if hud.has_method("sync_top_bar"):
 			hud.call("sync_top_bar")
 	ToyboxSfx.play("cook_chime", game if game != null else self)
-	_trigger_nearby_bystander_celebration("heart", "好香呀")
+	_trigger_nearby_bystander_celebration("heart", "")
 	cooking_completed.emit(fin_res)
 
 
@@ -1568,7 +1735,8 @@ func _trigger_nearby_bystander_celebration(emote_id: String, phrase: String, exc
 		if act.active_bubble_info.is_empty():
 			if act.state == ValleyResidentActor.State.STANDING:
 				act.trigger_greet_hop()
-			act.show_pixel_bubble(emote_id, phrase, 2.8)
+			# Offline residents use icon-only bubbles (zero hardcoded dialogue lines)
+			act.show_pixel_bubble(emote_id, "", 2.8)
 			break
 
 
@@ -1776,8 +1944,6 @@ func _apply_meal_satisfaction(cid: String, fullness_b: float, warmth_b: float, i
 		return
 	if resident_needs != null and resident_needs.has_method("satisfy_meal"):
 		resident_needs.satisfy_meal(clean_cid, fullness_b, warmth_b, is_drink)
-	if autonomy_director != null and autonomy_director.get("resident_needs") != null and autonomy_director.resident_needs != resident_needs:
-		autonomy_director.resident_needs.satisfy_meal(clean_cid, fullness_b, warmth_b, is_drink)
 
 
 func has_nearby_heat_station(max_dist_m: float = 6.5) -> bool:
@@ -1862,7 +2028,7 @@ func taste_dish_item(item_id: String, eater_cid: String = "") -> Dictionary:
 				if is_instance_valid(act) and act.char_id.to_lower() == eff_eater.to_lower():
 					if act.state == ValleyResidentActor.State.STANDING:
 						act.trigger_greet_hop()
-					act.show_pixel_bubble("heart", "真香", 2.4)
+					act.show_pixel_bubble("heart", "", 2.4)
 					break
 	return res
 
@@ -1944,7 +2110,7 @@ func stock_caught_fish_to_pond(item_id: String, preferred_water_cell: Vector2i =
 		if milestones != null and milestones.has_method("mark_completed"):
 			if bool(milestones.call("mark_completed", "stock_first_fish")) and game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
 				game.get("pocket_hud").call("sync_top_bar")
-		_trigger_nearby_bystander_celebration("sparkle", "游走啦")
+		_trigger_nearby_bystander_celebration("sparkle", "")
 	return tx
 
 
@@ -1981,7 +2147,96 @@ func _pick_dining_table_spot_for_dish(block_id: String) -> Dictionary:
 	return ledger.find_available_surface_spot(scene_loader, block_id)
 
 
-func host_tabletop_shared_meal(dish_item_id: String, preferred_table_uid: String = "") -> Dictionary:
+func _resolve_meal_handheld_prop(dish_it: Dictionary, is_drink: bool) -> String:
+	var hp: String = String(dish_it.get("handheld_prop", "")).strip_edges().to_lower()
+	if hp in ["soup_bowl", "tea_cup", "coffee_cup", "croissant"]:
+		return hp
+	var def_l: String = String(dish_it.get("definition_id", "")).to_lower()
+	var title_l: String = String(dish_it.get("title", "")).to_lower()
+	if "soup" in def_l or "stew" in def_l or "汤" in title_l or "锅" in title_l:
+		return "soup_bowl"
+	return "tea_cup" if is_drink else "croissant"
+
+
+static func _collect_collision_rids(node: Node, out: Array[RID]) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	if node is CollisionObject3D:
+		out.append((node as CollisionObject3D).get_rid())
+	for ch in node.get_children():
+		_collect_collision_rids(ch, out)
+
+
+func _find_valid_dining_seats_for_table(table_pos: Vector3, table_uid: String) -> Array[Dictionary]:
+	var seat_rows: Array[Dictionary] = []
+	if autonomy_director == null or scene_loader == null:
+		return seat_rows
+	var w3d: World3D = scene_loader.get_world_3d()
+	var table_rids: Array[RID] = []
+	var table_bound_uids: Dictionary = {table_uid: true}
+	var tbl_rec: Dictionary = scene_loader.find_record_by_uid(table_uid)
+	if not tbl_rec.is_empty() and is_instance_valid(tbl_rec.get("node", null)):
+		_collect_collision_rids(tbl_rec["node"] as Node, table_rids)
+	for rec_sb in scene_loader.spawned_records:
+		var d_sb: Dictionary = rec_sb.get("data", {}) if rec_sb.get("data", null) is Dictionary else {}
+		var sb_d: Variant = d_sb.get("surface_binding", null)
+		if sb_d is Dictionary and String((sb_d as Dictionary).get("host_uid", "")) == table_uid:
+			var sb_uid: String = String(d_sb.get("inst_uid", ""))
+			if not sb_uid.is_empty():
+				table_bound_uids[sb_uid] = true
+			if is_instance_valid(rec_sb.get("node", null)):
+				_collect_collision_rids(rec_sb["node"] as Node, table_rids)
+	for aff in autonomy_director.discover_scene_affordances(null, true):
+		if String(aff.get("role", "")) != "rest_seat":
+			continue
+		var s_info: Dictionary = aff.get("seat_info", {}) as Dictionary
+		var sock_uid: String = String(s_info.get("socket_uid", ""))
+		var block_uid: String = String(aff.get("inst_uid", ""))
+		if sock_uid.is_empty() or block_uid.is_empty():
+			continue
+		if shared_activity != null and shared_activity.is_seat_occupied(sock_uid):
+			continue
+		var seat_pos: Vector3 = s_info.get("anchor_pos", aff.get("focus_pos", aff.get("approach_pos", table_pos))) as Vector3
+		var seat_floor_y: float = float((aff.get("approach_pos", seat_pos) as Vector3).y)
+		if absf(seat_floor_y - table_pos.y) >= 0.50:
+			continue
+		var delta_xz := Vector2(table_pos.x - seat_pos.x, table_pos.z - seat_pos.z)
+		var dist_xz: float = delta_xz.length()
+		if dist_xz < 0.35 or dist_xz > 1.85:
+			continue
+		var to_table_xz: Vector2 = delta_xz / maxf(0.001, dist_xz)
+		var yaw_rad: float = deg_to_rad(float(s_info.get("facing_deg", 0.0)))
+		var seat_fwd_xz := Vector2(sin(yaw_rad), cos(yaw_rad))
+		if seat_fwd_xz.dot(to_table_xz) < 0.50:
+			continue
+		if w3d != null and block_uid != table_uid:
+			var ex_rids: Array[RID] = table_rids.duplicate()
+			var s_node: Variant = s_info.get("seat_node", null)
+			if s_node is Node and is_instance_valid(s_node):
+				_collect_collision_rids(s_node as Node, ex_rids)
+			var eye_y: float = maxf(seat_pos.y, table_pos.y) + 0.95
+			var eye_seat := Vector3(seat_pos.x, eye_y, seat_pos.z)
+			var eye_table := Vector3(table_pos.x, eye_y, table_pos.z)
+			var los: Dictionary = ValleyPhysicsContract.raycast_los(w3d, eye_seat, eye_table, false, ex_rids)
+			if not bool(los.get("clear", true)):
+				var blk_u: String = String(los.get("blocked_by_uid", ""))
+				if not table_bound_uids.has(blk_u) and blk_u != block_uid:
+					continue
+		seat_rows.append({
+			"sock_uid": sock_uid,
+			"block_uid": block_uid,
+			"dist": dist_xz,
+		})
+	seat_rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["dist"]) < float(b["dist"]))
+	return seat_rows
+
+
+func host_tabletop_shared_meal(
+	dish_item_id: String,
+	preferred_table_uid: String = "",
+	explicit_actor_ids: Array[String] = [],
+	cmd_source: String = "player"
+) -> Dictionary:
 	if cooking == null or shared_activity == null or world_session == null or world_session.item_ledger == null or scene_loader == null:
 		return {"ok": false, "reason": "not_ready", "reason_zh": "餐桌尚未就绪"}
 	if scene_loader.current_scene_path.begins_with("guest://"):
@@ -2000,7 +2255,7 @@ func host_tabletop_shared_meal(dish_item_id: String, preferred_table_uid: String
 	if lkind in ["backpack", "held"]:
 		var holder_id: String = String(dloc.get("holder_id", "player"))
 		var spot: Dictionary = {}
-		var blk_id_s: String = String(dish_it.get("block_id", "prop_bread_basket"))
+		var blk_id_s: String = String(dish_it.get("block_id", "prop_dish_baked_carp"))
 		if not preferred_table_uid.is_empty():
 			spot = ledger.find_available_surface_spot(scene_loader, blk_id_s, preferred_table_uid)
 		if spot.is_empty():
@@ -2025,8 +2280,13 @@ func host_tabletop_shared_meal(dish_item_id: String, preferred_table_uid: String
 
 	var diner_actors: Array[ValleyResidentActor] = []
 	var cmd_cid: String = String(game.get("command_resident_id")).to_lower() if game != null else ""
+	var want_filter: Dictionary = {}
+	for ec in explicit_actor_ids:
+		want_filter[ec.strip_edges().to_lower()] = true
 	for act in scene_loader.resident_actors:
 		if is_instance_valid(act) and not act.is_queued_for_deletion():
+			if not want_filter.is_empty() and not want_filter.has(act.char_id.to_lower()):
+				continue
 			if not cmd_cid.is_empty() and act.char_id.to_lower() == cmd_cid:
 				diner_actors.push_front(act)
 			else:
@@ -2034,41 +2294,31 @@ func host_tabletop_shared_meal(dish_item_id: String, preferred_table_uid: String
 	if diner_actors.is_empty():
 		return {"ok": false, "reason": "no_residents_here", "reason_zh": "屋里或附近还没有同住伙伴"}
 
-	var seat_rows: Array[Dictionary] = []
-	if autonomy_director != null:
-		for aff in autonomy_director.discover_scene_affordances(null, true):
-			if String(aff.get("role", "")) != "rest_seat":
-				continue
-			var s_info: Dictionary = aff.get("seat_info", {}) as Dictionary
-			var sock_uid: String = String(s_info.get("socket_uid", ""))
-			var block_uid: String = String(aff.get("inst_uid", ""))
-			if sock_uid.is_empty() or block_uid.is_empty():
-				continue
-			var fp: Vector3 = aff.get("focus_pos", aff.get("approach_pos", table_pos)) as Vector3
-			var dist_t: float = fp.distance_to(table_pos)
-			if dist_t <= 4.2:
-				seat_rows.append({"sock_uid": sock_uid, "block_uid": block_uid, "dist": dist_t})
-	seat_rows.sort_custom(func(a: Dictionary, b: Dictionary) -> bool: return float(a["dist"]) < float(b["dist"])
-	)
-
+	var seat_rows: Array[Dictionary] = _find_valid_dining_seats_for_table(table_pos, host_table_uid)
 	var avail_seat_uids: Array[String] = []
 	var sock_to_block: Dictionary = {}
 	for sr in seat_rows:
 		var su: String = String(sr["sock_uid"])
-		if not shared_activity.is_seat_occupied(su) and not avail_seat_uids.has(su):
+		if not avail_seat_uids.has(su):
 			avail_seat_uids.append(su)
 			sock_to_block[su] = String(sr["block_uid"])
 
-	var max_diners: int = maxi(1, mini(servings_left, mini(3, diner_actors.size())))
+	if avail_seat_uids.is_empty():
+		return {"ok": false, "reason": "no_free_seat", "reason_zh": "桌旁还没有面向餐桌的空椅子，放把椅子就能围坐啦"}
+
+	var max_diners: int = mini(avail_seat_uids.size(), mini(servings_left, mini(3, diner_actors.size())))
 	var chosen_actors: Array[ValleyResidentActor] = diner_actors.slice(0, max_diners)
-	var activity_seat_pool: Array = avail_seat_uids if avail_seat_uids.size() >= chosen_actors.size() else []
 
 	var is_drink: bool = bool(dst.get("is_drink", String(dish_it.get("kind", "")).to_lower() in ["tea", "drink"]))
 	var act_kind: String = "tea_time" if is_drink else "shared_meal"
 	var dish_title: String = String(dish_it.get("title", "热菜"))
 	var sc_path: String = scene_loader.current_scene_path
 	var now_t: float = float(Time.get_ticks_msec()) / 1000.0
+	var fb_boost: float = float(dst.get("fullness_boost", 0.34))
+	var wb_boost: float = float(dst.get("warmth_boost", 0.24))
+	var prop_eat: String = _resolve_meal_handheld_prop(dish_it, is_drink)
 
+	# Stage 1: Reserve seats & create activity WITHOUT deducting servings yet (dish stays intact steaming on table!)
 	var tx_res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
 		for da in chosen_actors:
 			shared_activity.leave_all_for_actor(da.char_id, now_t)
@@ -2079,10 +2329,10 @@ func host_tabletop_shared_meal(dish_item_id: String, preferred_table_uid: String
 			"scene_path": sc_path,
 			"target_uid": host_table_uid,
 			"dish_item_id": dish_item_id,
-			"available_seats": activity_seat_pool,
+			"available_seats": avail_seat_uids,
 			"max_slots": maxi(2, chosen_actors.size()),
 			"open_slots": maxi(0, chosen_actors.size() - 1),
-			"host_takes_serving": true,
+			"host_takes_serving": false,
 			"start_t": now_t,
 		}, dish_it, cooking, ledger)
 		if not bool(cr_act.get("ok", false)):
@@ -2094,50 +2344,42 @@ func host_tabletop_shared_meal(dish_item_id: String, preferred_table_uid: String
 			seat_by_cid[host_cid] = String(cr_act["seat_uid"])
 		for idx in range(1, chosen_actors.size()):
 			var guest_cid: String = chosen_actors[idx].char_id
-			var jr: Dictionary = shared_activity.join_activity(aid, guest_cid, now_t, "participant", dish_it, cooking, ledger)
+			var jr: Dictionary = shared_activity.join_activity(aid, guest_cid, now_t, "participant", dish_it, cooking, ledger, true)
 			if bool(jr.get("ok", false)):
 				joined_cids.append(guest_cid)
 				if not String(jr.get("seat_uid", "")).is_empty():
 					seat_by_cid[guest_cid] = String(jr["seat_uid"])
 
-		var after_it: Dictionary = ledger.get_item(dish_item_id)
-		var rem_servings: int = int(((after_it.get("state", {}) as Dictionary).get("servings_left", 0))) if not after_it.is_empty() else 0
-		if rem_servings <= 0 and not after_it.is_empty():
-			ledger.consume_item(dish_item_id, "")
-			ledger.reconcile_live_scene(scene_loader)
-
-		var hud_ref = game.get("pocket_hud") if game != null else null
-		var names_zh: PackedStringArray = []
 		for jc in joined_cids:
-			if hud_ref != null and hud_ref.has_method("_char_display_name"):
-				names_zh.append(String(hud_ref.call("_char_display_name", jc)))
-			else:
-				names_zh.append(jc)
-		var sum_s: String = ("与%s围坐桌旁共品了%s" % ["、".join(names_zh.slice(1)), dish_title]) if names_zh.size() >= 2 else ("在桌旁享用了%s" % dish_title)
-		world_session.record_journal_fact({
-			"kind": "shared_meal",
-			"icon": "tea" if is_drink else "heart",
-			"char_id": host_cid,
-			"participants": joined_cids,
-			"target_uid": host_table_uid,
-			"item_title": dish_title,
-			"scene_path": sc_path,
-			"source": "player",
-			"outcome": "completed",
-			"summary": sum_s,
-		})
+			var s_uid: String = String(seat_by_cid.get(jc, ""))
+			var blk_u: String = String(sock_to_block.get(s_uid, s_uid.split(":")[0] if ":" in s_uid else ""))
+			shared_activity.set_diner_state(aid, jc, {
+				"state": "WALKING",
+				"seat_uid": s_uid,
+				"seat_block_uid": blk_u,
+				"elapsed_s": 0.0,
+				"eat_duration_s": 10.0,
+				"fullness_boost": fb_boost,
+				"warmth_boost": wb_boost,
+				"is_drink": is_drink,
+				"handheld_prop": prop_eat,
+				"dish_title": dish_title,
+				"table_uid": host_table_uid,
+				"source": cmd_source,
+			})
 		return {
 			"ok": true,
 			"activity_id": aid,
 			"participants": joined_cids,
 			"seat_by_cid": seat_by_cid,
-			"servings_left": rem_servings,
+			"reserved_seats": seat_by_cid.size(),
+			"servings_left": servings_left,
 			"dish_title": dish_title,
 		}
 	)
 	if not bool(tx_res.get("ok", false)):
 		var fail_r: String = String(tx_res.get("reason", "meal_failed"))
-		var fail_zh: String = "桌旁还没有空椅子，放把椅子就能围坐啦"
+		var fail_zh: String = "桌旁还没有面向餐桌的空椅子，放把椅子就能围坐啦"
 		match fail_r:
 			"no_servings_left":
 				fail_zh = "这道料理已经分完啦"
@@ -2145,54 +2387,188 @@ func host_tabletop_shared_meal(dish_item_id: String, preferred_table_uid: String
 				fail_zh = "附近暂时没有同住伙伴"
 			"dish_not_found":
 				fail_zh = "桌上的料理已经收起啦"
-			_:
-				if avail_seat_uids.is_empty():
-					fail_zh = "桌旁还没有空椅子，放把椅子就能围坐啦"
-				else:
-					fail_zh = "伙伴正在忙，稍后再招呼共餐吧"
 		return {"ok": false, "reason": fail_r, "reason_zh": fail_zh}
 
 	var joined_list: Array = tx_res.get("participants", []) as Array
 	var seat_map_out: Dictionary = tx_res.get("seat_by_cid", {}) as Dictionary
-	var fb_boost: float = float(dst.get("fullness_boost", 0.34))
-	var wb_boost: float = float(dst.get("warmth_boost", 0.24))
-	var prop_eat: String = "tea_cup" if is_drink else "croissant"
 	for idx_d in range(chosen_actors.size()):
 		var da2: ValleyResidentActor = chosen_actors[idx_d]
 		if not joined_list.has(da2.char_id):
 			continue
-		_apply_meal_satisfaction(da2.char_id, fb_boost, wb_boost, is_drink)
 		var assigned_sock: String = String(seat_map_out.get(da2.char_id, ""))
-		if assigned_sock.is_empty() and idx_d < avail_seat_uids.size():
-			assigned_sock = avail_seat_uids[idx_d]
 		var seat_blk_uid: String = String(sock_to_block.get(assigned_sock, assigned_sock.split(":")[0] if ":" in assigned_sock else ""))
-		if autonomy_director != null:
-			if not seat_blk_uid.is_empty():
-				autonomy_director.execute_player_command(da2.char_id, {
-					"verb": "sit",
-					"target_uid": seat_blk_uid,
-					"duration_s": 14.0,
-				}, "replace", "player")
-			elif not host_table_uid.is_empty():
-				autonomy_director.execute_player_command(da2.char_id, {
-					"verb": "tea",
-					"target_uid": host_table_uid,
-					"duration_s": 10.0,
-				}, "replace", "player")
-		if da2.held_item_id.is_empty() and scene_loader.catalog != null:
-			da2.equip_handheld_prop(scene_loader.catalog, prop_eat)
-			da2.set_meta("auto_activity_prop", true)
-		da2.show_pixel_bubble("tea" if is_drink else "heart", "一起吃吧" if joined_list.size() >= 2 else "开动啦", 3.2)
+		if autonomy_director != null and not seat_blk_uid.is_empty():
+			autonomy_director.execute_player_command(da2.char_id, {
+				"verb": "sit",
+				"target_uid": seat_blk_uid,
+				"seat_uid": assigned_sock,
+				"duration_s": 16.0,
+			}, "replace", cmd_source)
+		da2.show_pixel_bubble("tea" if is_drink else "heart", "", 2.8)
 
-	ToyboxSfx.play("cook_chime", game if game != null else self)
-	if milestones != null and milestones.has_method("mark_completed"):
-		milestones.call("mark_completed", "shared_meal")
+	if cmd_source == "player":
+		ToyboxSfx.play("cook_chime", game if game != null else self)
 	if world_visuals != null and world_visuals.has_method("sync_all"):
 		world_visuals.call("sync_all")
 	var hud_out = game.get("pocket_hud") if game != null else null
-	if hud_out != null:
+	if hud_out != null and cmd_source == "player":
 		if hud_out.has_method("show_toast"):
 			hud_out.call("show_toast", ("招呼伙伴围坐享用%s" % dish_title) if joined_list.size() >= 2 else ("端上桌享用%s" % dish_title))
 		if hud_out.has_method("sync_top_bar"):
 			hud_out.call("sync_top_bar")
 	return tx_res
+
+
+func _find_live_actor(cid: String) -> ValleyResidentActor:
+	if scene_loader == null:
+		return null
+	var low: String = cid.strip_edges().to_lower()
+	for act in scene_loader.resident_actors:
+		if is_instance_valid(act) and not act.is_queued_for_deletion() and act.char_id.to_lower() == low:
+			return act
+	return null
+
+
+func _advance_shared_meals(step_s: float) -> void:
+	if shared_activity == null or world_session == null or world_session.item_ledger == null or scene_loader == null:
+		return
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return
+	var ledger = world_session.item_ledger
+	var cur_sc: String = scene_loader.current_scene_path
+	var now_t: float = float(Time.get_ticks_msec()) / 1000.0
+	var active_acts: Array[Dictionary] = shared_activity.list_active_activities(cur_sc)
+	for act_copy in active_acts:
+		var aid: String = String(act_copy.get("activity_id", ""))
+		var akind: String = String(act_copy.get("kind", ""))
+		if not (akind in ["shared_meal", "tea_time"]):
+			continue
+		var ds_map: Dictionary = shared_activity.get_diner_states(aid)
+		if ds_map.is_empty():
+			continue
+		var dish_id: String = String(act_copy.get("dish_item_id", ""))
+		var all_settled: bool = true
+		var ate_cids: Array[String] = []
+		var sample_title: String = "料理"
+		var sample_table: String = String(act_copy.get("target_uid", ""))
+		var sample_is_drink: bool = (akind == "tea_time")
+		var sample_source: String = "player"
+
+		for d_cid_v in ds_map.keys():
+			var d_cid: String = String(d_cid_v)
+			var dst_i: Dictionary = (ds_map[d_cid] as Dictionary).duplicate(true)
+			var phase_s: String = String(dst_i.get("state", "DONE"))
+			sample_title = String(dst_i.get("dish_title", sample_title))
+			sample_is_drink = bool(dst_i.get("is_drink", sample_is_drink))
+			sample_source = String(dst_i.get("source", sample_source))
+			if phase_s == "DONE" or phase_s == "ABANDONED":
+				if phase_s == "DONE":
+					ate_cids.append(d_cid)
+				continue
+
+			all_settled = false
+			var actor: ValleyResidentActor = _find_live_actor(d_cid)
+			var elapsed: float = float(dst_i.get("elapsed_s", 0.0)) + step_s
+			dst_i["elapsed_s"] = elapsed
+
+			if phase_s == "WALKING":
+				var preempted: bool = false
+				if autonomy_director != null and autonomy_director.action_scheduler != null:
+					var acmd: Dictionary = autonomy_director.action_scheduler.get_active_command(d_cid)
+					if not acmd.is_empty() and String(acmd.get("verb", "")).to_lower() != "sit":
+						preempted = true
+				var seat_uid: String = String(dst_i.get("seat_uid", ""))
+				var seat_blk: String = String(dst_i.get("seat_block_uid", ""))
+				var arrived_seated: bool = false
+				if actor != null and actor.is_seated_or_seating():
+					if not seat_uid.is_empty() and actor.occupied_socket_uid == seat_uid:
+						arrived_seated = true
+					elif not seat_blk.is_empty() and actor.occupied_socket_uid.begins_with(seat_blk + ":"):
+						arrived_seated = true
+				if arrived_seated:
+					# Stage 2: Actually seated at dining table -> take serving, apply needs, equip bowl/cup, show icon bubble!
+					var dish_live: Dictionary = ledger.get_item(dish_id)
+					var sr_tx: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+						return shared_activity.take_serving(aid, d_cid, dish_live, cooking, ledger)
+					)
+					if bool(sr_tx.get("ok", false)):
+						_apply_meal_satisfaction(d_cid, float(dst_i.get("fullness_boost", 0.34)), float(dst_i.get("warmth_boost", 0.24)), bool(dst_i.get("is_drink", false)))
+						var h_prop: String = String(dst_i.get("handheld_prop", "croissant"))
+						if actor.held_item_id.is_empty() and scene_loader.catalog != null:
+							actor.equip_handheld_prop(scene_loader.catalog, h_prop)
+							actor.set_meta("auto_activity_prop", true)
+						actor.show_pixel_bubble("tea" if bool(dst_i.get("is_drink", false)) else "heart", "", 3.0)
+						dst_i["state"] = "EATING"
+						dst_i["elapsed_s"] = 0.0
+						shared_activity.set_diner_state(aid, d_cid, dst_i)
+					else:
+						dst_i["state"] = "ABANDONED"
+						shared_activity.set_diner_state(aid, d_cid, dst_i)
+						shared_activity.leave_activity(aid, d_cid, now_t, "no_servings")
+				elif actor == null or preempted or elapsed > 20.0:
+					dst_i["state"] = "ABANDONED"
+					shared_activity.set_diner_state(aid, d_cid, dst_i)
+					shared_activity.leave_activity(aid, d_cid, now_t, "abandoned")
+				else:
+					shared_activity.set_diner_state(aid, d_cid, dst_i)
+			elif phase_s == "EATING":
+				var eat_dur: float = maxf(2.0, float(dst_i.get("eat_duration_s", 10.0)))
+				var left_seat: bool = (actor == null) or (not actor.is_seated_or_seating())
+				if elapsed >= eat_dur or left_seat:
+					if actor != null and bool(actor.get_meta("auto_activity_prop", false)):
+						actor.unequip_handheld_prop()
+						actor.set_meta("auto_activity_prop", false)
+					dst_i["state"] = "DONE"
+					shared_activity.set_diner_state(aid, d_cid, dst_i)
+					shared_activity.leave_activity(aid, d_cid, now_t, "finished_meal")
+					ate_cids.append(d_cid)
+				else:
+					shared_activity.set_diner_state(aid, d_cid, dst_i)
+
+		# Re-check whether all diners are now settled
+		var final_ds: Dictionary = shared_activity.get_diner_states(aid)
+		all_settled = true
+		ate_cids.clear()
+		for fc_v in final_ds.keys():
+			var st_f: String = String((final_ds[fc_v] as Dictionary).get("state", "DONE"))
+			if st_f == "DONE":
+				ate_cids.append(String(fc_v))
+			elif st_f != "ABANDONED":
+				all_settled = false
+
+		if all_settled:
+			world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+				shared_activity.end_activity(aid, now_t)
+				var rem_it: Dictionary = ledger.get_item(dish_id)
+				if not rem_it.is_empty():
+					var rem_st: Dictionary = rem_it.get("state", {}) if rem_it.get("state", null) is Dictionary else {}
+					if int(rem_st.get("servings_left", rem_st.get("servings_remaining", 0))) <= 0:
+						ledger.consume_item(dish_id, "")
+						ledger.reconcile_live_scene(scene_loader)
+				if not ate_cids.is_empty():
+					var hud_ref = game.get("pocket_hud") if game != null else null
+					var names_zh: PackedStringArray = []
+					for jc in ate_cids:
+						if hud_ref != null and hud_ref.has_method("_char_display_name"):
+							names_zh.append(String(hud_ref.call("_char_display_name", jc)))
+						else:
+							names_zh.append(jc)
+					var sum_s: String = ("与%s围坐桌旁共品了%s" % ["、".join(names_zh.slice(1)), sample_title]) if names_zh.size() >= 2 else ("在桌旁享用了%s" % sample_title)
+					world_session.record_journal_fact({
+						"kind": "shared_meal",
+						"icon": "tea" if sample_is_drink else "heart",
+						"char_id": ate_cids[0],
+						"participants": ate_cids,
+						"target_uid": sample_table,
+						"item_title": sample_title,
+						"scene_path": cur_sc,
+						"source": sample_source if sample_source in ["player", "autonomous", "agent"] else "player",
+						"outcome": "completed",
+						"summary": sum_s,
+					})
+				return {"ok": true}
+			)
+			if not ate_cids.is_empty() and milestones != null and milestones.has_method("mark_completed"):
+				milestones.call("mark_completed", "shared_meal")
+			if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+				game.get("pocket_hud").call("sync_top_bar")

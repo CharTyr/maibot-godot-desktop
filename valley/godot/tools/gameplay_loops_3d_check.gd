@@ -273,8 +273,20 @@ func _run() -> void:
 	loader.spawn_block_from_entry({
 		"id": "outdoor_cafe_bistro_set",
 		"inst_uid": "test_dining_bistro_01",
-		"pos": [-1.2, 0.0, 2.4],
+		"pos": [-1.2, 0.0, 4.4],
 		"rot_y": 0.0,
+	}, false)
+	loader.spawn_block_from_entry({
+		"id": "in_chair_wood",
+		"inst_uid": "test_dining_chair_l",
+		"pos": [-2.75, 0.0, 4.4],
+		"rot_y": 90.0,
+	}, false)
+	loader.spawn_block_from_entry({
+		"id": "in_chair_wood",
+		"inst_uid": "test_dining_chair_r",
+		"pos": [0.35, 0.0, 4.4],
+		"rot_y": -90.0,
 	}, false)
 	loader.spawn_block_from_entry({
 		"id": "prop_mailbox",
@@ -282,9 +294,14 @@ func _run() -> void:
 		"pos": [2.2, 0.0, 2.6],
 		"rot_y": 0.0,
 	}, false)
-	loader.ensure_resident_present("asya", Vector3(-0.4, 0.0, 2.8), g.cam_pitch_deg, g.cam_yaw_deg)
+	life.execute_player_command("clover", {"verb": "stop"}, "replace", "player")
+	loader.ensure_resident_present("asya", Vector3(0.6, 0.0, 3.5), g.cam_pitch_deg, g.cam_yaw_deg)
+	clover.current_anchor_pos = Vector3(-2.6, 0.0, 3.5)
+	clover.global_position = Vector3(-2.6, 0.0, 3.5)
+	clover.last_stand_pos = Vector3(-2.6, 0.0, 3.5)
 	await _frames(4)
 	await physics_frame
+	g.mark_nav_graph_dirty()
 	g.ensure_nav_graph_baked_now()
 
 	# Multi-serving hot tea pot placed on table -> emits 3D steam -> summons both OCs to dine together!
@@ -316,8 +333,26 @@ func _run() -> void:
 	hud.set_resident_card_open(false)
 
 	var meal_res: Dictionary = rt.host_tabletop_shared_meal(tea_iid)
-	_check(bool(meal_res.get("ok", false)) and (meal_res.get("participants", []) as Array).size() >= 2 and int(meal_res.get("servings_left", -1)) == 1, "host_tabletop_shared_meal seats co-living OCs and deducts real servings (%s)" % str(meal_res))
-	_check(float(rt.resident_needs.get_state("clover").get("fullness", 0.0)) > 0.40, "shared meal restores resident fullness & warmth")
+	_check(
+		bool(meal_res.get("ok", false))
+		and (meal_res.get("participants", []) as Array).size() >= 2
+		and int(meal_res.get("reserved_seats", 0)) == 2
+		and int(meal_res.get("servings_left", -1)) == 3,
+		"Stage 1 host_tabletop_shared_meal reserves facing dining seats without instant serving evaporation (%s)" % str(meal_res)
+	)
+	# Step simulation until both seated diners arrive and take their servings
+	for _sm_i in range(360):
+		await physics_frame
+		rt._advance_shared_meals(1.0 / 60.0)
+		var cur_tea_it: Dictionary = ws.item_ledger.get_item(tea_iid)
+		var cur_left: int = int(((cur_tea_it.get("state", {}) as Dictionary).get("servings_left", 3)))
+		if cur_left == 1:
+			break
+	var post_tea_it: Dictionary = ws.item_ledger.get_item(tea_iid)
+	var post_left: int = int(((post_tea_it.get("state", {}) as Dictionary).get("servings_left", -1)))
+	_check(post_left == 1, "Stage 2 seated diners deduct exact 2 servings leaving 1 on table (got=%d ds=%s)" % [post_left, str(rt.shared_activity.get_diner_states(String(meal_res.get("activity_id", ""))))])
+	_check(float(rt.resident_needs.get_state("clover").get("fullness", 0.0)) > 0.40, "Stage 2 shared meal restores resident fullness & warmth upon sitting")
+	_check(rt.resident_needs == life.resident_needs, "gameplay_runtime and autonomy_director share single ResidentNeeds instance")
 	_check(ci._try_handle_special_asset_left_click("test_mailbox_01"), "clicking cottage mailbox plays tactile wobble & island note")
 
 	var touch_res: Dictionary = g._light_touch_resident(clover)

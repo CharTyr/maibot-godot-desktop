@@ -1870,26 +1870,75 @@ func _refresh_resident_cohab_tab(act: ValleyResidentActor, target_cid: String, r
 			res_roster_grid.add_child(inv_btn)
 
 
+func _find_safe_invite_spawn_pos(base_pos: Vector3) -> Vector3:
+	var ng = game.get("nav_graph") if game != null else null
+	var fallback_p: Vector3 = Vector3(0.0, 0.0, 2.2) if (scene_loader != null and scene_loader.is_indoor_scene) else (base_pos + Vector3(1.25, 0.0, 0.5))
+	var angles: Array[float] = [0.0, 0.78, -0.78, 1.57, -1.57, 2.35, -2.35, 3.14]
+	var radii: Array[float] = [1.25, 1.75, 2.25]
+	for rad in radii:
+		for ang in angles:
+			var cand: Vector3 = base_pos + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
+			if ng != null and bool(ng.get("is_baked")):
+				var snapped: Dictionary = ng.find_nearest_walkable(cand, 0.9)
+				if not bool(snapped.get("found", false)):
+					continue
+				cand = snapped["pos"] as Vector3
+				if cand.distance_to(base_pos) < 0.90 or cand.distance_to(base_pos) > 2.85:
+					continue
+			var clear_ok: bool = true
+			if scene_loader != null:
+				for rec in scene_loader.spawned_records:
+					var rn: Variant = rec.get("node", null)
+					if rn is Node3D and is_instance_valid(rn):
+						var rp: Vector3 = (rn as Node3D).global_position
+						if Vector2(cand.x - rp.x, cand.z - rp.z).length() < 0.68:
+							clear_ok = false
+							break
+				if clear_ok:
+					for act_o in scene_loader.resident_actors:
+						if is_instance_valid(act_o):
+							var ap: Vector3 = act_o.global_position
+							if Vector2(cand.x - ap.x, cand.z - ap.z).length() < 0.65:
+								clear_ok = false
+								break
+			if clear_ok:
+				return cand
+	return fallback_p
+
+
 func _invite_resident_non_destructively(want_cid: String) -> void:
 	if scene_loader == null or game == null or _is_guest_scene_active():
 		return
+	if scene_loader.character_registry != null and not scene_loader.character_registry.has_character(want_cid):
+		show_toast("找不到这位伙伴")
+		return
 	var rt: ValleyGameplayRuntime = _get_runtime()
+	var ws = game.get("world_session")
 	if rt != null and rt.household != null and not rt.household.has_resident(want_cid):
-		var inv_res: Dictionary = rt.household.invite_resident(want_cid, ValleyWorldTopology.FORMAL_STARTER_COTTAGE_KEY)
+		var day_s: int = int(ws.world_clock.day_serial) if (ws != null and ws.world_clock != null) else 1
+		var inv_res: Dictionary = rt.household.invite_resident(
+			want_cid,
+			scene_loader.current_scene_path,
+			day_s,
+			"player",
+			ws,
+			scene_loader,
+			float(ws.solar_hour) if ws != null else 10.5,
+			rt.economy,
+			scene_loader.character_registry
+		)
 		if not bool(inv_res.get("ok", false)):
 			show_toast("暂时无法邀请")
 			return
 	var cur_act := _resolve_active_resident()
 	var base_pos := cur_act.last_stand_pos if cur_act != null else Vector3(0.0, 0.0, 1.0)
-	var off_i := maxi(1, scene_loader.resident_actors.size())
-	var spawn_pos := base_pos + Vector3(1.1 * (1.0 if off_i % 2 == 1 else -1.0), 0.0, 0.35)
+	var spawn_pos := _find_safe_invite_spawn_pos(base_pos)
 	var res := scene_loader.spawn_or_replace_resident(want_cid, spawn_pos, float(game.get("cam_pitch_deg")), float(game.get("cam_yaw_deg")), "")
 	if bool(res.get("ok", false)):
 		if rt != null and rt.economy != null:
 			rt.economy.ensure_wallet(want_cid)
 		if rt != null and rt.resident_needs != null:
 			rt.resident_needs.ensure_resident(want_cid)
-		var ws = game.get("world_session")
 		if ws != null:
 			ws.transfer(want_cid, scene_loader.current_scene_path)
 		UI.play_sfx("success", self)
@@ -4107,6 +4156,30 @@ func _rebuild_backpack_hand_slot(ledger, holder_cid: String, act: ValleyResident
 		))
 
 
+func open_backpack_on_item(item_id: String) -> void:
+	if item_id.strip_edges().is_empty():
+		return
+	selected_bag_item_id = item_id
+	bag_holder_mode = "player"
+	open_modal("backpack")
+
+
+func _is_item_container_or_tray(it: Dictionary) -> bool:
+	if it.is_empty():
+		return false
+	var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+	var k: String = String(it.get("kind", "")).to_lower()
+	var def_l: String = String(it.get("definition_id", "")).to_lower()
+	return bool(it.get("is_container", false)) or bool(it.get("is_tray", false)) or bool(st.get("is_container", false)) or bool(st.get("is_tray", false)) or (k in ["container", "tray", "creel", "basket"]) or (def_l in ["fish_creel", "picnic_basket", "furn_wooden_trunk", "serving_tray_wood"])
+
+
+func _is_item_tray_only(it: Dictionary) -> bool:
+	if it.is_empty():
+		return false
+	var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+	return bool(it.get("is_tray", false)) or bool(st.get("is_tray", false)) or String(it.get("kind", "")).to_lower() == "tray" or String(it.get("definition_id", "")).to_lower() == "serving_tray_wood"
+
+
 func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResidentActor, sel_item: Dictionary) -> void:
 	if bag_info_vbox == null:
 		return
@@ -4268,6 +4341,115 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 			if is_resident_card_open:
 				_refresh_resident_card_contents()
 		))
+
+	# Inline Level-2 Container / Tray viewer (fish_creel, furn_wooden_trunk, picnic_basket, serving_tray_wood)
+	if _is_item_container_or_tray(sel_item) and rt_insp != null:
+		var is_tray_sel: bool = _is_item_tray_only(sel_item)
+		var cont_children: Array[Dictionary] = ledger.get_container_children(cap_id)
+		var surf_children: Array[Dictionary] = ledger.get_surface_carried_items(cap_id)
+		var all_inside: Array[Dictionary] = []
+		for ch_c in cont_children:
+			all_inside.append(ch_c)
+		for ch_s in surf_children:
+			all_inside.append(ch_s)
+		var cap_n: int = maxi(1, int(sel_item.get("container_capacity", sel_st_d.get("container_capacity", sel_item.get("tray_capacity", sel_st_d.get("tray_capacity", 6))))))
+		var cap_lbl_s: String = ("托盘已盛 %d / %d" if is_tray_sel else "容器已装 %d / %d") % [all_inside.size(), cap_n]
+		bag_info_vbox.add_child(UI.make_label(cap_lbl_s, Color("#4E7859"), 12))
+
+		if is_tray_sel:
+			var tray_acts := HFlowContainer.new()
+			tray_acts.add_theme_constant_override("h_separation", 4)
+			tray_acts.add_theme_constant_override("v_separation", 4)
+			bag_info_vbox.add_child(tray_acts)
+			if lkind != "world_surface":
+				tray_acts.add_child(_make_bag_action_btn("端上餐桌", func() -> void:
+					var sr_t: Dictionary = rt_insp.serve_tray_onto_table_op(cap_id, holder_cid)
+					if bool(sr_t.get("ok", false)):
+						show_toast("已将托盘端上餐桌")
+						_rebuild_backpack_modal()
+					else:
+						show_toast(String(sr_t.get("reason_zh", "附近没有空桌面")))
+				))
+			else:
+				tray_acts.add_child(_make_bag_action_btn("连盘收起", func() -> void:
+					var st_t: Dictionary = rt_insp.stow_tray_with_contents_op(cap_id, holder_cid)
+					if bool(st_t.get("ok", false)):
+						show_toast("已连同茶点一起收进背包")
+						_rebuild_backpack_modal()
+					else:
+						show_toast(String(st_t.get("reason_zh", "背包空间不足")))
+				))
+
+		# Quick store 1 eligible non-container item from pocket into this container/tray
+		if all_inside.size() < cap_n:
+			var is_creel_sel: bool = String(sel_st_d.get("container_role", "")) == "fish_creel" or String(sel_item.get("definition_id", "")) == "fish_creel"
+			var storable_items: Array[Dictionary] = []
+			for cand_it in ledger.get_backpack_items_for(holder_cid):
+				var ciid: String = String(cand_it.get("item_id", ""))
+				if ciid == cap_id or _is_item_container_or_tray(cand_it):
+					continue
+				var ck: String = String(cand_it.get("kind", "")).to_lower()
+				if is_creel_sel and ck != "fish":
+					continue
+				if is_tray_sel and not (ck in ["food", "tea", "dish", "drink", "fruit"]):
+					continue
+				storable_items.append(cand_it)
+			if not storable_items.is_empty():
+				var first_store: Dictionary = storable_items[0]
+				var store_id: String = String(first_store.get("item_id", ""))
+				var store_nm: String = String(first_store.get("title", "物品")).left(6)
+				var store_btn_txt: String = ("放上 %s" if is_tray_sel else "存入 %s") % store_nm
+				act_row.add_child(_make_bag_action_btn(store_btn_txt, func() -> void:
+					var pr: Dictionary = rt_insp.place_item_on_carrier_op(store_id, cap_id, holder_cid) if is_tray_sel else rt_insp.put_item_in_container_op(store_id, cap_id, holder_cid)
+					if bool(pr.get("ok", false)):
+						UI.play_sfx("tab", self)
+						_rebuild_backpack_modal()
+					else:
+						show_toast(String(pr.get("reason_zh", "暂时放不进去")))
+				))
+
+		if all_inside.is_empty():
+			bag_info_vbox.add_child(UI.make_label("里面现在空空的", UI.COL_LIGHT_DIM, 12))
+		else:
+			for ci in all_inside.slice(0, 6):
+				var ci_id: String = String(ci.get("item_id", ""))
+				var ci_k: String = String(ci.get("kind", "")).to_lower()
+				var ci_row := HBoxContainer.new()
+				ci_row.add_theme_constant_override("separation", 4)
+				ci_row.alignment = BoxContainer.ALIGNMENT_CENTER
+				var ci_art := BackpackGridView.ItemArtPreview.new(Vector2(20, 20))
+				ci_art.set_item(ci, workbench.thumb_baker if workbench != null else null)
+				ci_row.add_child(ci_art)
+				var ci_lbl := UI.make_label(String(ci.get("title", "物品")), UI.COL_LIGHT_TEXT, 12)
+				ci_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+				ci_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+				ci_row.add_child(ci_lbl)
+				if ci_k == "fish" and scene_loader != null and not scene_loader.is_indoor_scene:
+					var st_btn := _make_bag_action_btn("放养", func() -> void:
+						var tk_r: Dictionary = rt_insp.take_item_from_container_op(ci_id, holder_cid, holder_cid)
+						if bool(tk_r.get("ok", false)):
+							var st_r: Dictionary = rt_insp.stock_caught_fish_to_pond(ci_id)
+							if bool(st_r.get("ok", false)):
+								show_toast("已放养进池塘")
+							else:
+								show_toast(String(st_r.get("reason_zh", "已取出到背包")))
+							_rebuild_backpack_modal()
+						else:
+							show_toast(String(tk_r.get("reason_zh", "背包已满")))
+					)
+					st_btn.custom_minimum_size = Vector2(44, 24)
+					ci_row.add_child(st_btn)
+				var tk_btn := _make_bag_action_btn("取出", func() -> void:
+					var tk_r2: Dictionary = rt_insp.take_item_from_container_op(ci_id, holder_cid, holder_cid)
+					if bool(tk_r2.get("ok", false)):
+						UI.play_sfx("tab", self)
+						_rebuild_backpack_modal()
+					else:
+						show_toast(String(tk_r2.get("reason_zh", "背包已满")))
+				)
+				tk_btn.custom_minimum_size = Vector2(44, 24)
+				ci_row.add_child(tk_btn)
+				bag_info_vbox.add_child(ci_row)
 
 
 func _rebuild_backpack_room_list(ledger, holder_cid: String, act: ValleyResidentActor, room_items: Array[Dictionary]) -> void:

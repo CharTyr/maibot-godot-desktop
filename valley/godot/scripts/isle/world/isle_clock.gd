@@ -14,6 +14,7 @@ var last_day_key: int = 0
 var high_water_day_key: int = 0
 var last_seen_local_sec: int = 0
 var last_observed_utc_sec: int = 0 # Monotonic UTC+fixed_offset observation watermark (immune to DST!)
+var high_water_utc_sec: int = 0 # Persisted strictly-monotonic UTC high-water mark (never lowered on rollback!)
 var clock_rollback_event_id: int = 0
 var days_elapsed: int = 1
 var sim_now_utc_override: int = -1 # >= 0 in headless deterministic tests
@@ -31,6 +32,7 @@ func initialize_fresh(p_hemisphere: String = "north", p_now_utc: int = -1) -> vo
 	high_water_day_key = dk
 	last_seen_local_sec = loc
 	last_observed_utc_sec = eff_utc
+	high_water_utc_sec = eff_utc
 	clock_rollback_event_id = 0
 	days_elapsed = 1
 
@@ -142,10 +144,23 @@ func observe_now() -> bool:
 	## Advances in-memory monotonic UTC watermark during live play (carried out on next commit).
 	## Returns true if a backward clock jump was detected right now!
 	var eff_utc := get_effective_utc_sec()
+	if eff_utc > high_water_utc_sec:
+		high_water_utc_sec = eff_utc
 	if last_observed_utc_sec > 0 and eff_utc < last_observed_utc_sec - NTP_JITTER_TOLERANCE_SEC:
 		return true
 	if eff_utc > last_observed_utc_sec:
 		last_observed_utc_sec = eff_utc
+	return false
+
+
+func is_clock_rolled_back() -> bool:
+	## True whenever current clock sits behind EITHER high_water_day_key OR persisted high_water_utc_sec
+	## (blocks same-day rollback exploits like Sat 22:00 -> Sat 19:00 even after _guard_clock_before_economic_op!).
+	if get_current_day_key() < high_water_day_key:
+		return true
+	var eff_utc := get_effective_utc_sec()
+	if high_water_utc_sec > 0 and eff_utc < high_water_utc_sec - NTP_JITTER_TOLERANCE_SEC:
+		return true
 	return false
 
 
@@ -183,9 +198,11 @@ func apply_rollover_evaluation(ev: Dictionary) -> void:
 	var is_rb := bool(ev.get("rolled_back", false))
 	if is_rb:
 		clock_rollback_event_id += 1
+		high_water_utc_sec = maxi(high_water_utc_sec, last_observed_utc_sec)
 		last_observed_utc_sec = eff_utc
 	else:
 		last_observed_utc_sec = maxi(last_observed_utc_sec, eff_utc)
+		high_water_utc_sec = maxi(high_water_utc_sec, last_observed_utc_sec)
 	var delta := int(ev.get("delta_days", 0))
 	if delta > 0:
 		high_water_day_key = maxi(high_water_day_key, cur_dk)
@@ -217,6 +234,7 @@ func to_dict() -> Dictionary:
 		"high_water_day_key": high_water_day_key,
 		"last_seen_local_sec": last_seen_local_sec,
 		"last_observed_utc_sec": last_observed_utc_sec,
+		"high_water_utc_sec": high_water_utc_sec,
 		"clock_rollback_event_id": clock_rollback_event_id,
 		"days_elapsed": days_elapsed,
 	}
@@ -233,5 +251,9 @@ func from_dict(d: Dictionary) -> void:
 		last_observed_utc_sec = int(d.get("last_observed_utc_sec", get_effective_utc_sec()))
 	else:
 		last_observed_utc_sec = last_seen_local_sec - timezone_offset_sec
+	if d.has("high_water_utc_sec"):
+		high_water_utc_sec = maxi(last_observed_utc_sec, int(d.get("high_water_utc_sec", last_observed_utc_sec)))
+	else:
+		high_water_utc_sec = last_observed_utc_sec
 	clock_rollback_event_id = maxi(0, int(d.get("clock_rollback_event_id", 0)))
 	days_elapsed = maxi(1, int(d.get("days_elapsed", 1)))

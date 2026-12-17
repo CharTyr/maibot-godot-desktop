@@ -124,6 +124,11 @@ const ICON_DUOTONE := {
 	"pants": [Color("#3C587A"), Color("#8AB4D8")],
 	"hat": [Color("#7A5236"), Color("#E6B84C")],
 	"meteor": [Color("#4C568E"), Color("#F8D466")],
+	"star_rating": [Color("#B58632"), Color("#FFE47A")],
+	"guitar": [Color("#7D513B"), Color("#E6B84C")],
+	"trophy": [Color("#946834"), Color("#F8D668")],
+	"flower_bell": [Color("#3E7A4E"), Color("#FAF4E6")],
+	"vinyl": [Color("#3A3235"), Color("#F08A5D")],
 	"palette": [Color("#6E4B3A"), Color("#F08A5D")],
 	"sofa": [Color("#7A4F38"), Color("#8FD6A0")],
 	"lamp": [Color("#6E583A"), Color("#F8D466")],
@@ -484,12 +489,16 @@ static func draw_rainbow_emblem(ci: CanvasItem, pos: Vector2, h: float = 14.0) -
 
 
 static func draw_led(ci: CanvasItem, pos: Vector2, active: bool = true) -> void:
+	draw_colored_led(ci, pos, active, COL_LED, Color("#D8FFE4"))
+
+
+static func draw_colored_led(ci: CanvasItem, pos: Vector2, active: bool, lit_col: Color, hi_col: Color) -> void:
 	var x := roundf(pos.x)
 	var y := roundf(pos.y)
 	_draw_chamfer_rect(ci, x, y, 8.0, 8.0, 2.0, COL_LINE)
-	ci.draw_rect(Rect2(x + 2.0, y + 2.0, 4.0, 4.0), COL_LED if active else Color("#8A8578"), true)
+	ci.draw_rect(Rect2(x + 2.0, y + 2.0, 4.0, 4.0), lit_col if active else Color("#8A8578"), true)
 	if active:
-		ci.draw_rect(Rect2(x + 2.0, y + 2.0, 2.0, 2.0), Color("#D8FFE4"), true)
+		ci.draw_rect(Rect2(x + 2.0, y + 2.0, 2.0, 2.0), hi_col, true)
 
 
 static func draw_segmented_meter(ci: CanvasItem, r: Rect2, frac: float, segments: int = 10, fill_c: Color = COL_METER) -> void:

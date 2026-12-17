@@ -33,6 +33,7 @@ const IsleAirportModalScript = preload("res://scripts/isle/ui/isle_airport_modal
 const IsleTailorModalScript = preload("res://scripts/isle/ui/isle_tailor_modal.gd")
 const IsleDesignModalScript = preload("res://scripts/isle/ui/isle_design_modal.gd")
 const IsleVisitorModalScript = preload("res://scripts/isle/ui/isle_visitor_modal.gd")
+const IsleConcertModalScript = preload("res://scripts/isle/ui/isle_concert_modal.gd")
 
 signal interact_requested()
 signal world_context_action_selected(action: Dictionary)
@@ -104,6 +105,13 @@ signal visitor_redeem_rug_tickets_requested()
 signal visitor_claim_star_diy_requested()
 signal visitor_turn_in_gull_parts_requested()
 signal visitor_buy_stall_item_requested(stock_idx: int)
+signal town_hall_refresh_rating_requested()
+signal town_hall_claim_golden_can_requested()
+signal home_simulate_hha_requested()
+signal concert_request_live_requested(req_mode: String, arg: String)
+signal concert_finish_live_requested()
+signal concert_register_record_requested(pocket_slot: int)
+signal concert_play_jukebox_requested(song_id: String)
 
 var hud: IsleHudScript
 var context_menu: IsleContextMenuScript
@@ -132,6 +140,7 @@ var airport_modal: IsleAirportModalScript
 var tailor_modal: IsleTailorModalScript
 var design_modal: IsleDesignModalScript
 var visitor_modal: IsleVisitorModalScript
+var concert_modal: IsleConcertModalScript
 
 var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
@@ -151,7 +160,7 @@ func _sync_viewport_sizes() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_last_vp_size = vs
-	for c in [hud, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal]:
+	for c in [hud, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -280,6 +289,10 @@ func _ensure_built() -> void:
 	visitor_modal.name = "IsleVisitorModal"
 	add_child(visitor_modal)
 
+	concert_modal = IsleConcertModalScript.new()
+	concert_modal.name = "IsleConcertModal"
+	add_child(concert_modal)
+
 	_sync_viewport_sizes()
 	if get_viewport() != null:
 		get_viewport().size_changed.connect(_sync_viewport_sizes)
@@ -334,6 +347,7 @@ func _ensure_built() -> void:
 	home_modal.withdraw_storage_requested.connect(func(i: int) -> void: home_withdraw_requested.emit(i))
 	home_modal.enter_interior_decor_requested.connect(func() -> void: enter_interior_decor_requested.emit())
 	home_modal.set_roof_color_requested.connect(func(rc: String) -> void: home_roof_color_requested.emit(rc))
+	home_modal.simulate_hha_requested.connect(func() -> void: home_simulate_hha_requested.emit())
 	home_modal.closed.connect(_sync_hud_modal_flags)
 
 	mailbox_modal.mark_read_requested.connect(func(id: String) -> void: mailbox_mark_read_requested.emit(id))
@@ -351,6 +365,8 @@ func _ensure_built() -> void:
 	town_hall_modal.donate_project_requested.connect(func(a: int) -> void: town_hall_donate_project_requested.emit(a))
 	town_hall_modal.cancel_project_requested.connect(func() -> void: town_hall_cancel_project_requested.emit())
 	town_hall_modal.buy_plot_requested.connect(func() -> void: town_hall_buy_plot_requested.emit())
+	town_hall_modal.refresh_rating_requested.connect(func() -> void: town_hall_refresh_rating_requested.emit())
+	town_hall_modal.claim_golden_can_requested.connect(func() -> void: town_hall_claim_golden_can_requested.emit())
 	town_hall_modal.closed.connect(_sync_hud_modal_flags)
 
 	reactions_ui.reaction_triggered.connect(func(rid: String) -> void: reaction_triggered.emit(rid))
@@ -392,6 +408,12 @@ func _ensure_built() -> void:
 	visitor_modal.turn_in_gull_parts_requested.connect(func() -> void: visitor_turn_in_gull_parts_requested.emit())
 	visitor_modal.buy_stall_item_requested.connect(func(si: int) -> void: visitor_buy_stall_item_requested.emit(si))
 	visitor_modal.closed.connect(_sync_hud_modal_flags)
+
+	concert_modal.request_live_song_requested.connect(func(rm: String, arg: String) -> void: concert_request_live_requested.emit(rm, arg))
+	concert_modal.finish_live_concert_requested.connect(func() -> void: concert_finish_live_requested.emit())
+	concert_modal.register_pocket_record_requested.connect(func(sl: int) -> void: concert_register_record_requested.emit(sl))
+	concert_modal.play_jukebox_song_requested.connect(func(sid: String) -> void: concert_play_jukebox_requested.emit(sid))
+	concert_modal.closed.connect(_sync_hud_modal_flags)
 
 	pocket_modal.action_requested.connect(func(a: String, s: int, e: Dictionary) -> void: pocket_action_requested.emit(a, s, e))
 	pocket_modal.closed.connect(_sync_hud_modal_flags)
@@ -470,6 +492,12 @@ func setup_m5(db: Variant, closet: Variant, tailor: Variant, designs: Variant, v
 	visitor_modal.setup(db, visitors, tailor, pockets, wallet, clock, thumb_baker, town_hall, closet)
 
 
+func setup_m6(db: Variant, island_eval: Variant, concert: Variant, home_eval: Variant, pockets: Variant, diy: Variant = null) -> void:
+	town_hall_modal.setup_m6(island_eval, concert, diy)
+	home_modal.setup_m6(home_eval)
+	concert_modal.setup(db, concert, pockets)
+
+
 func setup_interior(game: Node, catalog: ValleyCatalog, db: Variant, pockets: Variant, home: Variant, stage: Variant, ctrl: Node, actor: ValleyResidentActor, thumb_baker: Variant = null) -> void:
 	decor_ui.setup(game, catalog, db, pockets, home, stage, ctrl, actor, thumb_baker)
 
@@ -485,7 +513,7 @@ func is_any_modal_open() -> bool:
 		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or mailbox_modal.is_open \
 		or camera_mode.is_open or decor_ui.is_open \
 		or town_hall_modal.is_open or reactions_ui.is_open or villager_modal.is_open or gift_picker_modal.is_open or airport_modal.is_open \
-		or tailor_modal.is_open or design_modal.is_open or visitor_modal.is_open
+		or tailor_modal.is_open or design_modal.is_open or visitor_modal.is_open or concert_modal.is_open
 
 
 func is_input_blocked() -> bool:
@@ -535,6 +563,14 @@ func close_all_modals() -> void:
 	if tailor_modal.is_open: tailor_modal.close_modal()
 	if design_modal.is_open: design_modal.close_modal()
 	if visitor_modal.is_open: visitor_modal.close_modal()
+	if concert_modal.is_open: concert_modal.close_modal()
+	_sync_hud_modal_flags()
+
+
+func open_concert(p_mode: String = "live_concert") -> void:
+	close_all_modals()
+	concert_modal.open_modal(p_mode)
+	IsleMotionScript.animate_modal_open(concert_modal, 0.185)
 	_sync_hud_modal_flags()
 
 
@@ -770,6 +806,8 @@ func refresh_all_views() -> void:
 		design_modal.queue_redraw()
 	if visitor_modal.is_open:
 		visitor_modal.queue_redraw()
+	if concert_modal.is_open:
+		concert_modal.queue_redraw()
 
 
 func _sync_hud_modal_flags() -> void:

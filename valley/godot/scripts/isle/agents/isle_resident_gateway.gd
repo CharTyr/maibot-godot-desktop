@@ -122,6 +122,9 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var shp: Variant = isle_kernel.get("shop")
 	var tlr: Variant = isle_kernel.get("tailor")
 	var th: Variant = isle_kernel.get("town_hall")
+	var iev: Variant = isle_kernel.get("island_eval")
+	var con: Variant = isle_kernel.get("concert")
+	var hev: Variant = isle_kernel.get("home_eval")
 	var sess_o: Variant = isle_kernel.get("session")
 	var dk := int(clk.call("get_current_day_key")) if clk != null else 0
 	var hw_dk := int(clk.get("high_water_day_key")) if clk != null else dk
@@ -129,7 +132,12 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var hr_o := int(dt_o.get("hour", 10))
 	var hemi_o := String(clk.get("hemisphere")) if clk != null else "north"
 	var wseed_o := int(sess_o.get("world_seed")) if sess_o != null else 101
+	var rb_o := bool(clk.call("is_clock_rolled_back")) if (clk != null and clk.has_method("is_clock_rolled_back")) else false
+	var perf_o := int(isle_kernel.get("_live_song_steps_left")) > 0 if isle_kernel != null else false
 	var vis_today: Array = vis.call("get_visitors_today", dk, hw_dk, hr_o) as Array if (vis != null and vis.has_method("get_visitors_today")) else []
+	if con != null and con.has_method("is_xian_on_plaza") and bool(con.call("is_xian_on_plaza", dk, hw_dk, hr_o, rb_o, perf_o)):
+		if not vis_today.has("musician_xian"):
+			vis_today.append("musician_xian")
 	var winfo_o := IsleWeatherScript.day(wseed_o, dk, hemi_o)
 	var t_open := (tlr != null and int(tlr.get("stage")) >= IsleTailorScript.STAGE_OPEN and IsleTailorScript.is_open_at_hour(hr_o, th))
 	var isle_obs := {
@@ -140,6 +148,10 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"starry_night": int(winfo_o.get("meteor", 0)) > 0,
 		"shop_tier": int(shp.get("stage")) if shp != null else 0,
 		"tailor_open": t_open,
+		"island_stars": int(iev.get("cached_stars")) if iev != null else 1,
+		"concert_tonight": bool(con != null and con.has_method("is_concert_window_open") and bool(con.call("is_concert_window_open", dk, hw_dk, hr_o, rb_o))),
+		"island_designer_unlocked": bool(iev != null and bool(iev.get("island_designer_unlocked"))),
+		"hha_last_rank": String(hev.get("last_rank")) if hev != null else "",
 	}
 	if vil != null:
 		var ros: Dictionary = vil.get("roster") as Dictionary

@@ -247,6 +247,12 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"zodiac_star_fragment":
 			_build_star_fragment(root, "zodiac")
 			return root
+		"flower_lily_of_valley":
+			_build_lily_of_valley(root, false)
+			return root
+		"hha_pennant", "hha_plaque_bronze", "hha_plaque_silver", "hha_plaque_gold", "hha_trophy_bronze", "hha_trophy_silver", "hha_trophy_gold":
+			_build_hha_award(root, item_id)
+			return root
 		"communicator_part", "rusty_part":
 			_build_comm_part(root, item_id == "rusty_part")
 			return root
@@ -305,6 +311,9 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		return root
 	if item_id.begins_with("fossil_"):
 		_build_assessed_fossil(root, item_id, db.get_fossil(item_id) if db != null else {})
+		return root
+	if item_id.begins_with("music_song_"):
+		_build_music_record(root, item_id, db)
 		return root
 	if item_id.begins_with("sea_"):
 		_build_sea_creature(root, item_id, idef)
@@ -1232,3 +1241,220 @@ static func _build_specimen_trophy(root: Node3D, _item_id: String, idef: Diction
 		root.add_child(sub)
 	else:
 		_add_sphere(root, Vector3(0.0, 0.34, 0.0), 0.20, Color(String(idef.get("color", "#EAC465"))))
+
+
+static func _build_lily_of_valley(root: Node3D, is_planted_outdoor: bool = false) -> void:
+	## Carbon M6 §2.1: Sculpted 5-Star cliff-edge Lily of the Valley with twin emerald clasping leaves,
+	## 3-segment arched stem pivot (sways in breeze!), and 5 drooping ivory bell blooms (#FAF4E6).
+	if not is_planted_outdoor:
+		_add_cyl(root, Vector3(0.0, 0.09, 0.0), 0.16, 0.20, 0.18, Color("#C47254"))
+		_add_cyl(root, Vector3(0.0, 0.19, 0.0), 0.21, 0.21, 0.04, Color("#D48566"))
+		_add_cyl(root, Vector3(0.0, 0.195, 0.0), 0.17, 0.17, 0.02, Color("#567A4A"))
+	var base_y := 0.0 if is_planted_outdoor else 0.19
+	_add_box(root, Vector3(-0.14, base_y + 0.22, 0.04), Vector3(0.16, 0.42, 0.08), Color("#3E7A4E"), Vector3(0.12, 0.25, 0.38))
+	_add_box(root, Vector3(0.04, base_y + 0.20, -0.05), Vector3(0.15, 0.38, 0.08), Color("#52945E"), Vector3(-0.10, -0.20, -0.22))
+	var piv := Node3D.new()
+	piv.name = "StemArchPivot"
+	piv.position = Vector3(0.0, base_y, 0.0)
+	root.add_child(piv)
+	_add_cyl(piv, Vector3(-0.02, 0.18, 0.0), 0.026, 0.022, 0.34, Color("#4C8E58"))
+	_add_box(piv, Vector3(0.08, 0.44, 0.0), Vector3(0.036, 0.28, 0.036), Color("#589E62"), Vector3(0.0, 0.0, -0.62))
+	_add_box(piv, Vector3(0.27, 0.56, 0.0), Vector3(0.030, 0.24, 0.030), Color("#68AE6E"), Vector3(0.0, 0.0, -1.28))
+	var bell_offs := [
+		Vector3(0.06, 0.36, 0.02), Vector3(0.15, 0.45, -0.02),
+		Vector3(0.24, 0.51, 0.02), Vector3(0.33, 0.52, -0.01), Vector3(0.41, 0.47, 0.01),
+	]
+	var bell_sc := [1.05, 1.00, 0.94, 0.88, 0.80]
+	for bi in range(bell_offs.size()):
+		var bo: Vector3 = bell_offs[bi]
+		var s: float = bell_sc[bi]
+		_add_box(piv, bo + Vector3(0.0, 0.055 * s, 0.0), Vector3(0.018, 0.06 * s, 0.018), Color("#68AE6E"))
+		_add_sphere(piv, bo + Vector3(0.0, 0.028 * s, 0.0), 0.042 * s, Color("#E4DFCF"))
+		_add_cyl(piv, bo - Vector3(0.0, 0.015 * s, 0.0), 0.068 * s, 0.044 * s, 0.085 * s, Color("#FAF4E6"))
+		_add_box(piv, bo - Vector3(0.0, 0.052 * s, 0.0), Vector3(0.11 * s, 0.022 * s, 0.045 * s), Color("#FAF4E6"))
+		_add_box(piv, bo - Vector3(0.0, 0.052 * s, 0.0), Vector3(0.045 * s, 0.022 * s, 0.11 * s), Color("#FAF4E6"))
+		_add_sphere(piv, bo - Vector3(0.0, 0.055 * s, 0.0), 0.022 * s, Color("#EAD07A"))
+
+
+static func _build_hha_award(root: Node3D, item_id: String) -> void:
+	## Carbon M6 §2.3: 7 distinct HHA Awards across 3 unmistakable silhouettes (Pennant, Shield Plaque, Twin-Handle Chalice Trophy).
+	if item_id == "hha_pennant":
+		_add_box(root, Vector3(0.0, 0.62, 0.0), Vector3(0.66, 0.055, 0.055), Color("#C99862"))
+		_add_sphere(root, Vector3(-0.35, 0.62, 0.0), 0.048, Color("#EAC465"))
+		_add_sphere(root, Vector3(0.35, 0.62, 0.0), 0.048, Color("#EAC465"))
+		_add_box(root, Vector3(-0.11, 0.72, 0.0), Vector3(0.24, 0.025, 0.025), Color("#B58632"), Vector3(0.0, 0.0, 0.68))
+		_add_box(root, Vector3(0.11, 0.72, 0.0), Vector3(0.24, 0.025, 0.025), Color("#B58632"), Vector3(0.0, 0.0, -0.68))
+		_add_box(root, Vector3(0.0, 0.37, 0.0), Vector3(0.52, 0.44, 0.036), Color("#D26563"))
+		_add_box(root, Vector3(-0.15, 0.11, 0.0), Vector3(0.20, 0.22, 0.036), Color("#D26563"), Vector3(0.0, 0.0, -0.28))
+		_add_box(root, Vector3(0.15, 0.11, 0.0), Vector3(0.20, 0.22, 0.036), Color("#D26563"), Vector3(0.0, 0.0, 0.28))
+		_add_box(root, Vector3(0.0, 0.39, 0.028), Vector3(0.18, 0.14, 0.025), Color("#FAF4E6"))
+		_add_box(root, Vector3(0.0, 0.49, 0.028), Vector3(0.22, 0.07, 0.025), Color("#EAC465"))
+		return
+
+	var c_main := Color("#B87344")
+	var c_hi := Color("#DFA06E")
+	var c_dk := Color("#7E482A")
+	var c_wood := Color("#6E4B3A")
+	if "silver" in item_id:
+		c_main = Color("#C4CCD6"); c_hi = Color("#EEF3F8"); c_dk = Color("#7E8896"); c_wood = Color("#583733")
+	elif "gold" in item_id:
+		c_main = Color("#EAC465"); c_hi = Color("#FFF1B5"); c_dk = Color("#B58632"); c_wood = Color("#943F44")
+
+	if item_id.begins_with("hha_plaque_"):
+		_add_box(root, Vector3(0.0, 0.36, -0.02), Vector3(0.56, 0.62, 0.06), c_wood)
+		_add_box(root, Vector3(0.0, 0.42, 0.02), Vector3(0.38, 0.34, 0.05), c_main)
+		_add_box(root, Vector3(0.0, 0.25, 0.02), Vector3(0.26, 0.26, 0.05), c_main, Vector3(0.0, 0.0, 0.785))
+		_add_box(root, Vector3(0.0, 0.40, 0.055), Vector3(0.16, 0.13, 0.025), Color("#FAF4E6"))
+		_add_box(root, Vector3(0.0, 0.49, 0.055), Vector3(0.20, 0.06, 0.025), c_hi)
+		if "gold" in item_id:
+			_add_box(root, Vector3(-0.26, 0.46, 0.025), Vector3(0.14, 0.08, 0.03), c_hi, Vector3(0.0, 0.0, 0.32))
+			_add_box(root, Vector3(0.26, 0.46, 0.025), Vector3(0.14, 0.08, 0.03), c_hi, Vector3(0.0, 0.0, -0.32))
+		return
+
+	# Twin-handle Chalice Trophy (Bronze / Silver / Gold)
+	var t_sc := 0.92 if "bronze" in item_id else (1.0 if "silver" in item_id else 1.12)
+	var base_c := Color("#FAF4E6") if "gold" in item_id else c_wood
+	_add_box(root, Vector3(0.0, 0.07 * t_sc, 0.0), Vector3(0.38, 0.14, 0.34) * t_sc, base_c)
+	_add_box(root, Vector3(0.0, 0.08 * t_sc, 0.175 * t_sc), Vector3(0.22, 0.06, 0.02) * t_sc, c_hi)
+	_add_cyl(root, Vector3(0.0, 0.21 * t_sc, 0.0), 0.065 * t_sc, 0.045 * t_sc, 0.16 * t_sc, c_dk)
+	_add_cyl(root, Vector3(0.0, 0.41 * t_sc, 0.0), 0.095 * t_sc, 0.185 * t_sc, 0.26 * t_sc, c_main)
+	_add_cyl(root, Vector3(0.0, 0.54 * t_sc, 0.0), 0.195 * t_sc, 0.195 * t_sc, 0.035 * t_sc, c_hi)
+	# Twin open C-handles
+	for side in [-1.0, 1.0]:
+		_add_box(root, Vector3(side * 0.21 * t_sc, 0.49 * t_sc, 0.0), Vector3(0.12, 0.035, 0.04) * t_sc, c_hi)
+		_add_box(root, Vector3(side * 0.26 * t_sc, 0.40 * t_sc, 0.0), Vector3(0.035, 0.18, 0.04) * t_sc, c_dk)
+		_add_box(root, Vector3(side * 0.19 * t_sc, 0.32 * t_sc, 0.0), Vector3(0.12, 0.035, 0.04) * t_sc, c_hi)
+	# House & Star crown finial
+	_add_box(root, Vector3(0.0, 0.62 * t_sc, 0.0), Vector3(0.14, 0.11, 0.12) * t_sc, c_hi)
+	_add_box(root, Vector3(0.0, 0.70 * t_sc, 0.0), Vector3(0.18, 0.06, 0.16) * t_sc, c_main)
+	if "gold" in item_id:
+		_add_box(root, Vector3(-0.14 * t_sc, 0.22 * t_sc, 0.14 * t_sc), Vector3(0.05, 0.18, 0.02) * t_sc, Color("#E5816E"), Vector3(0.0, 0.0, 0.24))
+		_add_box(root, Vector3(0.14 * t_sc, 0.22 * t_sc, 0.14 * t_sc), Vector3(0.05, 0.18, 0.02) * t_sc, Color("#E5816E"), Vector3(0.0, 0.0, -0.24))
+
+
+static func build_song_cover_image(song_def: Dictionary) -> Image:
+	## Procedural 16x16 pastel geometric vinyl sleeve artwork (shared by 3D vinyl models & IsleConcertModal!).
+	## Strictly zero #000000 pixels!
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	var cov: Dictionary = song_def.get("cover", {}) as Dictionary
+	var bg := Color.html(String(cov.get("bg", "#EAF3F8")))
+	var ca := Color.html(String(cov.get("a", "#68AEA8")))
+	var cb := Color.html(String(cov.get("b", "#F08A5D")))
+	var bd := Color("#422A2D")
+	var motif := String(cov.get("motif", "wave_sun"))
+	img.fill(bg)
+	for y in range(16):
+		for x in range(16):
+			if x == 0 or y == 0 or x == 15 or y == 15:
+				img.set_pixel(x, y, bd)
+				continue
+			var draw_a := false
+			var draw_b := false
+			match motif:
+				"wave_sun":
+					if (x - 10) * (x - 10) + (y - 5) * (y - 5) <= 6: draw_b = true
+					elif y >= 10 + ((x / 2) % 2): draw_a = true
+				"wheat":
+					if abs(x - (15 - y)) <= 1: draw_a = true
+					elif ((x + y) % 4 == 0) and y > 3 and y < 13: draw_b = true
+				"flame":
+					if abs(x - 8) <= maxi(0, (y - 5) / 2) and y >= 5 and y <= 13: draw_a = true
+					if abs(x - 8) <= maxi(0, (y - 8) / 2) and y >= 8 and y <= 12: draw_b = true
+				"moon_star":
+					if (x - 6) * (x - 6) + (y - 7) * (y - 7) <= 10 and (x - 8) * (x - 8) + (y - 6) * (y - 6) > 8: draw_a = true
+					elif (x == 11 and y >= 4 and y <= 8) or (y == 6 and x >= 9 and x <= 13): draw_b = true
+				"citrus":
+					if (x - 8) * (x - 8) + (y - 9) * (y - 9) <= 22 and y >= 8: draw_a = true
+					elif (x == 5 and y == 5) or (x == 11 and y == 4) or (x == 8 and y == 3): draw_b = true
+				"tide":
+					if y >= 9 + (1 if x % 3 == 0 else 0): draw_a = true
+					if y == 9 and x % 2 == 0: draw_b = true
+				"pine":
+					if abs(x - 8) <= (y - 3) / 2 and y >= 3 and y <= 12: draw_a = true
+					elif y == 13 or y == 14: draw_b = true
+				"wing":
+					if abs((x - 3) - (13 - y)) <= 2 and y >= 5 and y <= 11: draw_b = true
+					elif y <= 5 and x >= 8 and x <= 13: draw_a = true
+				"lily":
+					if x == 5 and y >= 5 and y <= 13: draw_b = true
+					elif y == 5 and x >= 5 and x <= 11: draw_b = true
+					elif (x in [7, 9, 11]) and (y in [7, 8]): draw_a = true
+				"teacup":
+					if x >= 4 and x <= 11 and y >= 8 and y <= 12: draw_a = true
+					elif (x == 6 or x == 9) and y >= 4 and y <= 6: draw_b = true
+				"rain_window":
+					if x == 8 or y == 8: draw_a = true
+					elif x >= 4 and x <= 12 and y >= 4 and y <= 12: draw_b = true
+				_:
+					if (x + y) % 6 < 2: draw_a = true
+					elif (x + y) % 6 == 3: draw_b = true
+			if draw_b:
+				img.set_pixel(x, y, cb)
+			elif draw_a:
+				img.set_pixel(x, y, ca)
+	return img
+
+
+static func _build_music_record(root: Node3D, item_id: String, db: IsleContentDBScript) -> void:
+	## Carbon M6 §2.4: Vintage 16x16 pastel geometric record sleeve + warm plum charcoal #2F282A vinyl disc (ZERO pure black!).
+	var song_id := item_id.trim_prefix("music_")
+	var sdef: Dictionary = db.get_song_def(song_id) if (db != null and db.has_method("get_song_def")) else {}
+	var cov_img := build_song_cover_image(sdef)
+	var cov_tex := ImageTexture.create_from_image(cov_img)
+	# Oak tabletop display easel bar
+	_add_box(root, Vector3(0.0, 0.025, 0.0), Vector3(0.56, 0.05, 0.14), Color("#C99862"))
+	# Square vintage paper sleeve body + crisp UNSHADED front/back 16x16 pixel artwork quads (zero light washout!)
+	_add_box(root, Vector3(-0.06, 0.29, 0.0), Vector3(0.50, 0.50, 0.036), Color("#E8DFC8"))
+	var smat := StandardMaterial3D.new()
+	smat.albedo_texture = cov_tex
+	smat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	smat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.49, 0.49)
+	var front_art := MeshInstance3D.new()
+	front_art.mesh = qm
+	front_art.position = Vector3(-0.06, 0.29, 0.020)
+	front_art.material_override = smat
+	root.add_child(front_art)
+	var back_art := MeshInstance3D.new()
+	back_art.mesh = qm
+	back_art.position = Vector3(-0.06, 0.29, -0.020)
+	back_art.rotation_degrees = Vector3(0.0, 180.0, 0.0)
+	back_art.material_override = smat
+	root.add_child(back_art)
+	# Protruding warm plum charcoal vinyl disc (#2F282A) + groove highlight (#463D40) + accent center label!
+	var disc := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = 0.22; cm.bottom_radius = 0.22; cm.height = 0.018; cm.radial_segments = 16
+	disc.mesh = cm
+	disc.position = Vector3(0.14, 0.29, -0.004)
+	disc.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	var dmat := StandardMaterial3D.new()
+	dmat.albedo_color = Color("#2F282A")
+	dmat.roughness = 0.52
+	disc.material_override = dmat
+	root.add_child(disc)
+	var sheen := MeshInstance3D.new()
+	var sm2 := CylinderMesh.new()
+	sm2.top_radius = 0.16; sm2.bottom_radius = 0.16; sm2.height = 0.020; sm2.radial_segments = 16
+	sheen.mesh = sm2
+	sheen.position = Vector3(0.14, 0.29, -0.004)
+	sheen.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	var shmat := StandardMaterial3D.new()
+	shmat.albedo_color = Color("#463D40")
+	shmat.roughness = 0.45
+	sheen.material_override = shmat
+	root.add_child(sheen)
+	var lbl_col := Color.html(String((sdef.get("cover", {}) as Dictionary).get("b", "#F08A5D")))
+	var lbl := MeshInstance3D.new()
+	var lm := CylinderMesh.new()
+	lm.top_radius = 0.075; lm.bottom_radius = 0.075; lm.height = 0.024; lm.radial_segments = 12
+	lbl.mesh = lm
+	lbl.position = Vector3(0.14, 0.29, -0.004)
+	lbl.rotation_degrees = Vector3(90.0, 0.0, 0.0)
+	var lmat := StandardMaterial3D.new()
+	lmat.albedo_color = lbl_col
+	lmat.roughness = 0.72
+	lbl.material_override = lmat
+	root.add_child(lbl)

@@ -1639,6 +1639,11 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         "assets/isle_data/critters_sea.json",
         "assets/isle_data/clothing_m5.json",
         "assets/isle_data/visitors.json",
+        "scripts/isle/meta/isle_island_eval.gd",
+        "scripts/isle/facilities/isle_concert.gd",
+        "scripts/isle/meta/isle_home_eval.gd",
+        "scripts/isle/ui/isle_concert_modal.gd",
+        "assets/isle_data/m6_eval_concert.json",
     ]
     for rel_m5 in m5_plus_paths:
         fp_m5 = godot_dir / rel_m5

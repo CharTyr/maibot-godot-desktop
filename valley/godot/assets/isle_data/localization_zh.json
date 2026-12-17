@@ -111,12 +111,12 @@
     },
     "musician_xian": {
       "id": "musician_xian",
-      "name": "弦",
-      "role": "流浪木吉他乐手",
-      "nameplate_bg": "#EFE4CE",
+      "name": "弦音",
+      "role": "行吟木吉他乐手",
+      "nameplate_bg": "#D4E0C8",
       "nameplate_fg": "#231918",
-      "voice_pitch": 0.90,
-      "appearance_seed": "musician_xian_ivory"
+      "voice_pitch": 0.91,
+      "appearance_seed": "musician_xian_sage_folk"
     },
     "starter_uchi": {
       "id": "starter_uchi",

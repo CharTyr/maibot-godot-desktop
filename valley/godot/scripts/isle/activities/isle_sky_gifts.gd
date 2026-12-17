@@ -64,10 +64,15 @@ func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: Isl
 
 	var rng := IsleRngScript.for_stream(world_seed, "daily_bottle", day_key)
 	var spot := beach_cells[rng.randi_range(0, beach_cells.size() - 1)]
-	var pool: Array[String] = diy.get_unlearned_recipe_ids() if diy != null else []
+	var pool: Array[String] = diy.get_unlearned_recipe_ids(false) if diy != null else []
 	if pool.is_empty():
-		for r in db.recipes:
-			pool.append(String((r as Dictionary).get("id", "")))
+		if diy != null:
+			pool = diy.get_all_droppable_recipe_ids()
+		else:
+			for r in db.recipes:
+				var cand_r := String((r as Dictionary).get("id", ""))
+				if not cand_r.is_empty() and not IsleDiyScript.PROGRESSION_LOCKED_RECIPES.has(cand_r):
+					pool.append(cand_r)
 	var rid := pool[rng.randi_range(0, pool.size() - 1)] if not pool.is_empty() else "diy_wooden_chair"
 	var pid := "bottle_d%d" % day_key
 	tile_map.add_placement({
@@ -225,8 +230,8 @@ func open_present(slot_idx: int, pockets: IslePocketsScript, wallet: IsleWalletS
 		var mats := ["clay", "iron_nugget", "stone", "gold_nugget"]
 		reward_id = mats[3] if rng.randf() < 0.08 else mats[rng.randi_range(0, 2)]
 		reward_qty = 1 if reward_id == "gold_nugget" else 5
-	elif roll < 0.78 and diy != null and not diy.get_unlearned_recipe_ids().is_empty():
-		var pool := diy.get_unlearned_recipe_ids()
+	elif roll < 0.78 and diy != null and not diy.get_unlearned_recipe_ids(false).is_empty():
+		var pool := diy.get_unlearned_recipe_ids(false)
 		reward_id = "diy_recipe_card"
 		reward_meta = {"recipe_id": pool[rng.randi_range(0, pool.size() - 1)]}
 	else:

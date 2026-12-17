@@ -255,6 +255,10 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 		model.rotation_degrees = Vector3(0.0, -76.0, 0.0)
 	elif item_id in ["sea_starfish", "sea_sand_dollar_live", "sea_sea_urchin", "sea_slate_pencil_urchin", "sea_moon_jellyfish", "zodiac_star_fragment"]:
 		model.rotation_degrees = Vector3(24.0, -28.0, 0.0)
+	elif item_id.begins_with("music_song_"):
+		model.rotation_degrees = Vector3(-18.0, 24.0, 0.0)
+	elif item_id.begins_with("hha_") or item_id == "flower_lily_of_valley":
+		model.rotation_degrees = Vector3(-6.0, -14.0, 0.0)
 
 
 func _compute_aabb(node: Node3D) -> AABB:

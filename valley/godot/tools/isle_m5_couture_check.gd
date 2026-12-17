@@ -38,9 +38,9 @@ func _run() -> void:
 	print("=== MaiValley ACNH M5 Couture, Migration, Designs & Shop T2 Check ===")
 	var tmp_root := "user://isle_m5_couture_test_%d_%d" % [int(Time.get_unix_time_from_system()), OS.get_process_id()]
 
-	# 1. Save migration chain v1 -> v5, v3 -> v5, v4 -> v5 & v6 future_version rejection (Opus §4 Invariant #1)
+	# 1. Save migration chain v1 -> current, v3 -> current, v4 -> current & future_version rejection (Opus §4 Invariant #1)
 	var sv := IsleSaveScript.new(tmp_root)
-	_assert(IsleSaveScript.CURRENT_VERSION == 5, "IsleSave.CURRENT_VERSION == 5")
+	_assert(IsleSaveScript.CURRENT_VERSION >= 5, "IsleSave.CURRENT_VERSION >= 5")
 	for src_ver in [1, 3, 4]:
 		var sample_mods := {
 			"tile_map": {}, "clock": {"high_water_day_key": 20500}, "wallet": {}, "stamina": {},
@@ -50,7 +50,7 @@ func _run() -> void:
 			sample_mods["shop"] = {"stage": 1, "building_cell": [40, 40]}
 		var sample := {"schema": IsleSaveScript.SCHEMA, "version": src_ver, "world_seed": 20260501, "modules": sample_mods}
 		var mres: Dictionary = sv.run_migrations(sample, src_ver)
-		_assert(bool(mres.get("ok", false)) and int(mres.get("version", 0)) == 5, "Migration v%d -> v5 succeeds" % src_ver)
+		_assert(bool(mres.get("ok", false)) and int(mres.get("version", 0)) == IsleSaveScript.CURRENT_VERSION, "Migration v%d -> current succeeds" % src_ver)
 		var mw: Dictionary = mres.get("world", {}) as Dictionary
 		var mmods: Dictionary = mw.get("modules", {}) as Dictionary
 		for rk in ["closet", "tailor", "designs", "diving", "visitors", "starlight"]:
@@ -61,15 +61,16 @@ func _run() -> void:
 			var sh_m: Dictionary = mmods.get("shop", {}) as Dictionary
 			_assert(int(sh_m.get("t1_opened_day_key", -1)) == 20500, "v%d -> v5 backfills shop.t1_opened_day_key = hw (20500)" % src_ver)
 
-	# Future version v6 rejected cleanly on disk parse
-	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(sv.slot_dir("v6_future")))
-	var v6_path := sv.primary_path("v6_future")
-	var v6_env := IsleSaveScript.build_envelope({"modules": {}}, 1, 6)
+	# Future version (CURRENT_VERSION + 1) rejected cleanly on disk parse
+	var fut_ver := IsleSaveScript.CURRENT_VERSION + 1
+	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(sv.slot_dir("future_ver")))
+	var v6_path := sv.primary_path("future_ver")
+	var v6_env := IsleSaveScript.build_envelope({"modules": {}}, 1, fut_ver)
 	var v6_f := FileAccess.open(v6_path, FileAccess.WRITE)
 	v6_f.store_string(JSON.stringify(v6_env))
 	v6_f.close()
 	var v6_res: Dictionary = sv.parse_and_validate_file(v6_path)
-	_assert(not bool(v6_res.get("ok", false)) and String(v6_res.get("reason", "")) == "future_version", "v6 save rejected as future_version")
+	_assert(not bool(v6_res.get("ok", false)) and String(v6_res.get("reason", "")) == "future_version", "v%d save rejected as future_version" % fut_ver)
 
 	# Empty from_dict({}) passes validate_state() on all 6 new modules
 	for m_obj in [IsleClosetScript.new(), IsleTailorScript.new(), IsleDesignsScript.new(), preload("res://scripts/isle/activities/isle_diving.gd").new(), preload("res://scripts/isle/facilities/isle_visitors.gd").new(), preload("res://scripts/isle/meta/isle_starlight.gd").new()]:

@@ -9,11 +9,13 @@ class_name IsleTownHallModal
 ##   4. 公共基建 (3x2 Bridges / Inclines / Housing Plots + inline donation progress & donate/cancel)
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 const IsleConstructionScript = preload("res://scripts/isle/facilities/isle_construction.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleVillagersScript = preload("res://scripts/isle/social/isle_villagers.gd")
+const IsleIslandEvalScript = preload("res://scripts/isle/meta/isle_island_eval.gd")
 
 signal save_tune_requested(notes: Array)
 signal save_flag_requested(pixels: PackedInt32Array)
@@ -23,6 +25,8 @@ signal start_incline_requested(style_id: String)
 signal donate_project_requested(amount: int)
 signal cancel_project_requested()
 signal buy_plot_requested()
+signal refresh_rating_requested()
+signal claim_golden_can_requested()
 signal closed()
 
 const TABS := [
@@ -30,15 +34,24 @@ const TABS := [
 	{"id": "flag", "label": "岛旗绘制", "short": "岛旗", "icon": "flag"},
 	{"id": "ordinance", "label": "岛屿条例", "short": "条例", "icon": "star"},
 	{"id": "infra", "label": "公共基建", "short": "基建", "icon": "bridge"},
+	{"id": "rating", "label": "岛屿星级", "short": "星级", "icon": "star_rating"},
 ]
+
+const STAR_STAMP_DUR_S: float = 0.180
+const STAR_STAMP_STAGGER_S: float = 0.045
+const STAR_STAMP_START_SCALE: float = 0.88
 
 var db: IsleContentDBScript
 var town_hall: IsleTownHallScript
 var construction: IsleConstructionScript
 var wallet: IsleWalletScript
 var villagers: IsleVillagersScript
+var island_eval: IsleIslandEvalScript = null
+var concert: Variant = null
+var diy: Variant = null
 var thumb_baker: Variant = null
 var tile_map: Variant = null
+var _star_anim_t: float = 1.0
 
 var is_open: bool = false
 var active_tab: String = "tune"
@@ -90,14 +103,27 @@ func setup(p_db: IsleContentDBScript, p_th: IsleTownHallScript, p_con: IsleConst
 	thumb_baker = p_baker
 
 
+func setup_m6(p_eval: IsleIslandEvalScript, p_concert: Variant = null, p_diy: Variant = null) -> void:
+	island_eval = p_eval
+	concert = p_concert
+	diy = p_diy
+
+
+func trigger_star_stamp_anim() -> void:
+	_star_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	queue_redraw()
+
+
 func open_modal(initial_tab: String = "tune") -> void:
 	is_open = true
 	visible = true
-	active_tab = initial_tab if initial_tab in ["tune", "flag", "ordinance", "infra"] else "tune"
+	active_tab = initial_tab if initial_tab in ["tune", "flag", "ordinance", "infra", "rating"] else "tune"
 	_status_msg = ""
 	_tune_playing = false
 	_tune_play_step = -1
 	_flag_undo.clear()
+	if active_tab == "rating":
+		trigger_star_stamp_anim()
 	if town_hall != null:
 		_edit_tune = town_hall.tune.duplicate()
 		_edit_flag = town_hall.flag_pixels.duplicate()
@@ -131,7 +157,12 @@ func get_panel_rect() -> Rect2:
 
 
 func _process(delta: float) -> void:
-	if not is_open or not _tune_playing:
+	if not is_open:
+		return
+	if active_tab == "rating" and _star_anim_t < 1.0:
+		_star_anim_t = minf(1.0, _star_anim_t + delta / 0.42)
+		queue_redraw()
+	if not _tune_playing:
 		return
 	_tune_play_acc += delta
 	if _tune_play_acc >= 0.18:
@@ -211,6 +242,8 @@ func _gui_input(event: InputEvent) -> void:
 					active_tab = nid
 					_tune_playing = false
 					_status_msg = ""
+					if active_tab == "rating":
+						trigger_star_stamp_anim()
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw()
 				accept_event()
@@ -249,6 +282,13 @@ func _gui_input(event: InputEvent) -> void:
 					break
 
 
+func _is_golden_can_claimable_live() -> bool:
+	if island_eval == null or island_eval.golden_can_diy_granted:
+		return false
+	var rep := island_eval.compute_report(tile_map, db, villagers, town_hall, construction)
+	return int(rep.get("stars", island_eval.cached_stars)) >= 5
+
+
 func _trigger_primary_cta() -> void:
 	ValleyPocketUiTheme.play_sfx("confirm", self)
 	match active_tab:
@@ -267,6 +307,12 @@ func _trigger_primary_cta() -> void:
 				start_incline_requested.emit(_sel_infra_id)
 			elif _infra_sub == "plot":
 				buy_plot_requested.emit()
+		"rating":
+			if _is_golden_can_claimable_live():
+				claim_golden_can_requested.emit()
+			else:
+				trigger_star_stamp_anim()
+				refresh_rating_requested.emit()
 
 
 func _handle_hit(kind: String, val: Variant) -> void:
@@ -400,6 +446,8 @@ func _draw() -> void:
 		_draw_flag_tab(f)
 	elif active_tab == "ordinance":
 		_draw_ordinance_tab(f)
+	elif active_tab == "rating":
+		_draw_rating_tab(f)
 	else:
 		_draw_infra_tab(f)
 
@@ -437,6 +485,20 @@ func _draw() -> void:
 			else:
 				if foot_txt.is_empty(): foot_txt = "自动勘选河岸或崖边并立起募捐桩" if not _is_compact else "勘选岸边立募捐桩"
 				cta_lbl = "启动工程"
+		"rating":
+			foot_icon = "star_rating"
+			var live_rep := island_eval.compute_report(tile_map, db, villagers, town_hall, construction) if island_eval != null else {}
+			var live_stars := int(live_rep.get("stars", island_eval.cached_stars if island_eval != null else 1))
+			var can_claim_gold := _is_golden_can_claimable_live()
+			if foot_txt.is_empty():
+				if can_claim_gold:
+					foot_txt = "恭喜达成五星！可领取金色浇水壶 DIY 配方" if not _is_compact else "达成五星！可领金水壶配方"
+				elif live_stars >= 3:
+					foot_txt = "每周六晚弦音将在广场举办木吉他音乐会" if not _is_compact else "周六晚弦音广场音乐会已开启"
+				else:
+					foot_txt = "提升建设与自然度迈向三星海岛吧" if not _is_compact else "提升星级开启广场音乐会"
+			cta_icon = "gift" if can_claim_gold else "sparkle"
+			cta_lbl = ("领金水壶" if _is_compact else "领取金水壶配方") if can_claim_gold else ("重测星级" if _is_compact else "刷新星级评估")
 	M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	M.draw_icon_keycap(self, _cta_rect, cta_icon, cta_lbl, "coral")
 
@@ -680,3 +742,149 @@ func _draw_infra_tab(f: Font) -> void:
 		if not _is_compact:
 			M.draw_text(self, f, Vector2(r.position.x + 8.0, r.position.y + 116.0), M.fit_text_px(String(item.get("desc", "")), cw - 16.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 16.0, 12, M.COL_SCREEN_DIM)
 		_hit_boxes.append({"rect": r, "kind": "infra_pick", "val": iid})
+
+
+func _draw_rating_tab(f: Font) -> void:
+	M.draw_lcd_screen(self, _body_rect, false, true)
+	var rep: Dictionary = {}
+	if island_eval != null:
+		# Pure read-only live report (ZERO state mutation inside _draw() & always up-to-date on tab switch!)
+		rep = island_eval.compute_report(tile_map, db, villagers, town_hall, construction)
+	var stars := int(rep.get("stars", island_eval.cached_stars if island_eval != null else 1))
+	var dev_pts := int(rep.get("dev_pts", island_eval.cached_dev_pts if island_eval != null else 0))
+	var scn_pts := int(rep.get("scenery_pts", island_eval.cached_scenery_pts if island_eval != null else 0))
+	var vil_cnt := int(rep.get("villager_count", villagers.get_villager_count() if villagers != null else 0))
+	var infra_cnt := int(rep.get("bridge_count", 0)) + int(rep.get("incline_count", 0))
+	var furn_cnt := int(rep.get("furniture_count", 0))
+	var flora_cnt := int(rep.get("adult_tree_count", 0)) + int(rep.get("flower_count", 0))
+	var diy_cnt := int(rep.get("diy_outdoor_count", 0))
+	var clutter_cnt := int(rep.get("clutter_count", 0))
+	var tip_line := String(rep.get("advice", "多布置户外家具与花木，让晴风岛更加热闹温馨吧！"))
+	var star_title := String(rep.get("star_title", IsleIslandEvalScript.get_star_title(stars)))
+
+	var bx := _body_rect.position.x
+	var by := _body_rect.position.y
+	var bw := _body_rect.size.x
+	var pad := 12.0 if _is_compact else 18.0
+
+	# Region A: Top 5-Star Stamp Banner ($animate STAR_STAMP)
+	var slot_sz := 34.0 if _is_compact else 52.0
+	var slot_gap := 6.0 if _is_compact else 10.0
+	var sx0 := bx + pad
+	var sy0 := by + (9.0 if _is_compact else 16.0)
+	var anim_sec := _star_anim_t * 0.42
+	for si in range(5):
+		var lit := (si < stars)
+		var sr := Rect2(sx0 + float(si) * (slot_sz + slot_gap), sy0, slot_sz, slot_sz)
+		if lit:
+			var u := clampf((anim_sec - float(si) * STAR_STAMP_STAGGER_S) / STAR_STAMP_DUR_S, 0.0, 1.0)
+			if DisplayServer.get_name() == "headless":
+				u = 1.0
+			var sc := lerpf(STAR_STAMP_START_SCALE, 1.0, IsleMotionScript.ease_out_gentle_back(u))
+			var al := clampf(u / 0.62, 0.0, 1.0)
+			var w_sc := roundf(slot_sz * sc)
+			var off := roundf((slot_sz - w_sc) * 0.5)
+			var ar := Rect2(sr.position.x + off, sr.position.y + off, w_sc, w_sc)
+			M._draw_chamfer_rect(self, ar.position.x, ar.position.y, ar.size.x, ar.size.y, 2.0, Color(0.875, 0.710, 0.325, al))
+			draw_rect(ar.grow(-2.0), Color(1.0, 0.957, 0.808, al), true)
+			draw_rect(Rect2(ar.position.x + 2.0, ar.position.y + 2.0, ar.size.x - 4.0, 2.0), Color(1.0, 0.992, 0.957, al), true)
+			var ic_s := M.get_duotone_icon("star_rating", 12 if _is_compact else 24)
+			if ic_s != null:
+				var isz := 16.0 if _is_compact else 24.0
+				draw_texture_rect(ic_s, Rect2(roundf(ar.position.x + (ar.size.x - isz) * 0.5), roundf(ar.position.y + (ar.size.y - isz) * 0.5), isz, isz), false, Color(1.0, 1.0, 1.0, al))
+			if stars >= 5 and si == 4:
+				var fb := M.get_duotone_icon("flower_bell", 12)
+				if fb != null:
+					draw_texture_rect(fb, Rect2(ar.end.x - 13.0, ar.end.y - 13.0, 12.0, 12.0), false, Color(1.0, 1.0, 1.0, al))
+		else:
+			M._draw_chamfer_rect(self, sr.position.x, sr.position.y, sr.size.x, sr.size.y, 2.0, Color("#C8C0AE"))
+			draw_rect(sr.grow(-1.0), Color("#EAE4D3"), true)
+			var ic_dim := M.get_duotone_icon("star", 12 if _is_compact else 24, false)
+			if ic_dim != null:
+				var isz2 := 14.0 if _is_compact else 22.0
+				draw_texture_rect(ic_dim, Rect2(roundf(sr.position.x + (sr.size.x - isz2) * 0.5), roundf(sr.position.y + (sr.size.y - isz2) * 0.5), isz2, isz2), false, Color("#ACA598"))
+
+	var info_x := bx + (216.0 if _is_compact else 336.0)
+	var info_w := bx + bw - pad - info_x
+	var stars_glyph := "★".repeat(stars) + "☆".repeat(5 - stars)
+	var title_line := "%s · %s" % [stars_glyph, star_title]
+	M.draw_text(self, f, Vector2(info_x, by + (22.0 if _is_compact else 36.0)), M.fit_text_px(title_line, info_w, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, info_w, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
+
+	var ms_text := ""
+	var ms_bg := Color("#F3EFE2")
+	var ms_bd := M.COL_RULE
+	var ms_ink := M.COL_SCREEN_DIM
+	if stars >= 5:
+		ms_text = "5星悬崖铃兰与金水壶配方已解锁" if not _is_compact else "悬崖铃兰与金水壶已解锁"
+		ms_bg = Color("#FFF4CE"); ms_bd = M.COL_GOLD; ms_ink = Color("#7A531E")
+	elif stars >= 3:
+		ms_text = "3星弦音周六广场音乐会已开启" if not _is_compact else "弦音周六音乐会已开启"
+		ms_bg = Color("#EDF6EE"); ms_bd = M.COL_METER; ms_ink = M.COL_ACCENT_TEXT
+	else:
+		ms_text = "达到 3 星即可邀请弦音举办海岛音乐会" if not _is_compact else "满 3 星开启弦音音乐会"
+	M.draw_badge_pill(self, Rect2(info_x, by + (28.0 if _is_compact else 46.0), info_w, 20.0 if _is_compact else 26.0), "guitar" if stars >= 3 else "star_rating", ms_text, ms_bg, ms_bd, ms_ink)
+
+	# Hairline 1
+	var hl1_y := by + (52.0 if _is_compact else 84.0)
+	var hl2_y := by + (154.0 if _is_compact else 248.0)
+	M.draw_hairline(self, bx + pad, hl1_y, bw - pad * 2.0)
+
+	# Region B: Dual-Axis Development (Left) & Scenery (Right)
+	var mid_x := roundf(bx + bw * 0.5)
+	M.draw_hairline(self, mid_x, hl1_y + 8.0, hl2_y - hl1_y - 16.0, true)
+
+	var col_pad := 10.0 if _is_compact else 18.0
+	var lx := bx + pad
+	var lw := mid_x - lx - col_pad
+	var rx := mid_x + col_pad
+	var rw := bx + bw - pad - rx
+	var by_m := hl1_y + (10.0 if _is_compact else 18.0)
+
+	# Left: Development
+	var ic_dev := M.get_duotone_icon("hardhat", 12)
+	if ic_dev != null: draw_texture(ic_dev, Vector2(lx, by_m))
+	M.draw_text(self, f, Vector2(lx + 16.0, by_m + 10.0), "建设度", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(lx + lw - 100.0, by_m + 10.0), "%d / 665" % dev_pts, HORIZONTAL_ALIGNMENT_RIGHT, 100.0, 12, M.COL_ACCENT_TEXT)
+	M.draw_segmented_meter(self, Rect2(lx, by_m + (16.0 if _is_compact else 22.0), lw, 10.0 if _is_compact else 14.0), clampf(float(dev_pts) / 665.0, 0.0, 1.0), 12, Color("#3FAE72"))
+
+	var p_h := 22.0 if _is_compact else 28.0
+	var p1_y := by_m + (34.0 if _is_compact else 50.0)
+	var p2_y := p1_y + p_h + (6.0 if _is_compact else 10.0)
+	var vil_ok := vil_cnt >= 8
+	M.draw_badge_pill(self, Rect2(lx, p1_y, lw, p_h), "users", "常驻岛民 %d / 10 位" % vil_cnt, Color("#EDF6EE") if vil_ok else Color("#F3EFE2"), M.COL_METER if vil_ok else M.COL_RULE, M.COL_ACCENT_TEXT if vil_ok else M.COL_SCREEN_INK)
+	var infra_txt := ("桥坡 %d · 家具 %d" % [infra_cnt, furn_cnt]) if _is_compact else ("桥坡设施 %d 处 · 户外家具 %d 件" % [infra_cnt, furn_cnt])
+	M.draw_badge_pill(self, Rect2(lx, p2_y, lw, p_h), "bridge", infra_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+
+	# Right: Scenery
+	var ic_scn := M.get_duotone_icon("flower_bell", 12)
+	if ic_scn != null: draw_texture(ic_scn, Vector2(rx, by_m))
+	M.draw_text(self, f, Vector2(rx + 16.0, by_m + 10.0), "自然度", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(rx + rw - 100.0, by_m + 10.0), "%d / 450" % scn_pts, HORIZONTAL_ALIGNMENT_RIGHT, 100.0, 12, M.COL_ACCENT_TEXT)
+	M.draw_segmented_meter(self, Rect2(rx, by_m + (16.0 if _is_compact else 22.0), rw, 10.0 if _is_compact else 14.0), clampf(float(scn_pts) / 450.0, 0.0, 1.0), 12, Color("#6BC484"))
+
+	var flora_txt := ("花木 %d · 手作 %d" % [flora_cnt, diy_cnt]) if _is_compact else ("繁茂花木 %d 株 · 手作景致 %d 件" % [flora_cnt, diy_cnt])
+	M.draw_badge_pill(self, Rect2(rx, p1_y, rw, p_h), "leaf", flora_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+	var clut_bad := clutter_cnt > IsleIslandEvalScript.CLUTTER_LIMIT
+	var clut_txt := ("杂物 %d · 超标扣星" % clutter_cnt) if (clut_bad and _is_compact) else (("散落杂物 %d · 超标扣星" % clutter_cnt) if clut_bad else (("杂物 %d · 整洁" % clutter_cnt) if _is_compact else ("散落杂物 %d · 整洁" % clutter_cnt)))
+	M.draw_badge_pill(self, Rect2(rx, p2_y, rw, p_h), "trash", clut_txt, Color("#FDF1EA") if clut_bad else Color("#EDF6EE"), Color("#E6B094") if clut_bad else Color("#A9D2B2"), M.COL_DANGER if clut_bad else M.COL_ACCENT_TEXT)
+
+	# Hairline 2 + Region C: Secretary Kui's 1-Line Deterministic Tip
+	M.draw_hairline(self, bx + pad, hl2_y, bw - pad * 2.0)
+	var av_sz := 24.0 if _is_compact else 30.0
+	var tip_y := hl2_y + (8.0 if _is_compact else 22.0)
+	var av_r := Rect2(bx + pad, tip_y, av_sz, av_sz)
+	M._draw_chamfer_rect(self, av_r.position.x, av_r.position.y, av_r.size.x, av_r.size.y, 2.0, M.COL_GOLD)
+	draw_rect(av_r.grow(-1.0), Color("#FAF3DF"), true)
+	var ic_kui := M.get_duotone_icon("star_rating", 12)
+	if ic_kui != null:
+		draw_texture(ic_kui, Vector2(roundf(av_r.position.x + (av_sz - 12.0) * 0.5), roundf(av_r.position.y + (av_sz - 12.0) * 0.5)))
+	var tx_k := av_r.end.x + 10.0
+	var tw_k := bx + bw - pad - tx_k
+	M.draw_text(self, f, Vector2(tx_k, tip_y + (10.0 if _is_compact else 13.0)), "小葵简报", HORIZONTAL_ALIGNMENT_LEFT, 80.0, 12, M.COL_ACCENT_TEXT, true)
+	var tlines := M.wrap_text_px(tip_line, tw_k, 12)
+	if _is_compact:
+		for tli in range(mini(2, tlines.size())):
+			M.draw_text(self, f, Vector2(tx_k, tip_y + 24.0 + float(tli) * 14.0), tlines[tli], HORIZONTAL_ALIGNMENT_LEFT, tw_k, 12, M.COL_INK_DEEP)
+	else:
+		for tli in range(mini(2, tlines.size())):
+			M.draw_text(self, f, Vector2(tx_k, tip_y + 34.0 + float(tli) * 18.0), tlines[tli], HORIZONTAL_ALIGNMENT_LEFT, tw_k, 12, M.COL_INK_DEEP)

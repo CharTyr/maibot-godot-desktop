@@ -19,6 +19,7 @@ const PATH_MYSTERY := "res://assets/isle_data/mystery_islands.json"
 const PATH_SEA := "res://assets/isle_data/critters_sea.json"
 const PATH_CLOTHING_M5 := "res://assets/isle_data/clothing_m5.json"
 const PATH_VISITORS := "res://assets/isle_data/visitors.json"
+const PATH_M6 := "res://assets/isle_data/m6_eval_concert.json"
 
 var l10n: Dictionary = {}
 var npcs: Dictionary = {}
@@ -51,6 +52,10 @@ var sea_by_id: Dictionary = {}
 var clothing_m5: Dictionary = {}
 var garments_by_id: Dictionary = {}
 var visitors_data: Dictionary = {}
+var m6_data: Dictionary = {}
+var songs_m6: Array = []
+var songs_by_id: Dictionary = {}
+var hha_overrides: Dictionary = {}
 var loaded: bool = false
 
 
@@ -71,6 +76,7 @@ func load_all() -> bool:
 	var sea_doc := _load_json(PATH_SEA)
 	var clo_doc := _load_json(PATH_CLOTHING_M5)
 	var vis_doc := _load_json(PATH_VISITORS)
+	var m6_doc := _load_json(PATH_M6)
 
 	npcs = (l10n.get("npcs", {}) as Dictionary).duplicate(true)
 	items = (items_doc.get("items", {}) as Dictionary).duplicate(true)
@@ -308,6 +314,24 @@ func load_all() -> bool:
 					"specimen_kind": "bug",
 					"tags": ["furniture", "specimen_model"],
 				}
+
+	# M6: 12 Acoustic Songs, Vinyl Records, 7 Home Aesthetics Awards, Cliff Lily-of-the-Valley & Scoring Metadata!
+	m6_data = m6_doc.duplicate(true)
+	songs_m6 = m6_doc.get("songs", []) as Array
+	songs_by_id.clear()
+	for s_v in songs_m6:
+		if s_v is Dictionary:
+			var sid_m6 := String((s_v as Dictionary).get("id", ""))
+			if not sid_m6.is_empty():
+				songs_by_id[sid_m6] = s_v
+	hha_overrides = (m6_doc.get("hha_overrides", {}) as Dictionary).duplicate(true)
+	var m6_items: Array = m6_doc.get("items", []) as Array
+	for mi_v in m6_items:
+		if mi_v is Dictionary:
+			var mid_d := (mi_v as Dictionary).duplicate(true)
+			var mid_k := String(mid_d.get("id", ""))
+			if not mid_k.is_empty() and not items.has(mid_k):
+				items[mid_k] = mid_d
 
 	# Snapshot immutable static IDs so runtime AI UGC can NEVER overwrite a static item!
 	_static_item_ids.clear()
@@ -551,12 +575,68 @@ func get_furniture_drop_pool() -> Array[String]:
 		var d: Dictionary = items[k] as Dictionary
 		if String(d.get("category", "")) == "furniture":
 			var tags: Array = d.get("tags", []) as Array
-			# Opus G5: exclude AI UGC, Villager Photos, and M5 Visitor/Starlight/Mermaid/Nautical/Specimen exclusives so M1-M4 drop pools stay bit-exact!
-			if tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model"):
+			# Opus G5: exclude AI UGC, Villager Photos, M5 Visitor/Starlight/Mermaid/Nautical/Specimen & M6 Vinyl/Trophy exclusives so M1-M4 drop pools stay bit-exact!
+			if tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy"):
 				continue
 			out.append(String(k))
 	out.sort()
 	return out
+
+
+func get_all_songs() -> Array:
+	return songs_m6
+
+
+func get_song_def(song_id: String) -> Dictionary:
+	return (songs_by_id.get(song_id, {}) as Dictionary)
+
+
+func get_hha_meta(item_id: String, variant: String = "") -> Dictionary:
+	if hha_overrides.has(item_id):
+		var ov := (hha_overrides[item_id] as Dictionary).duplicate(true)
+		var cols: Array = (ov.get("hha_colors", []) as Array).duplicate()
+		var v_low := variant.strip_edges().to_lower()
+		if v_low in ["red", "coral", "crimson", "berry", "rose"] and not cols.has("red"):
+			cols.append("red")
+		elif v_low in ["yellow", "gold", "honey", "amber", "ochre"] and not cols.has("yellow"):
+			cols.append("yellow")
+		elif v_low in ["green", "mint", "sage", "moss", "leaf"] and not cols.has("green"):
+			cols.append("green")
+		ov["hha_colors"] = cols
+		return ov
+	var idef := get_item(item_id)
+	var base_p := 151
+	var tags: Array = idef.get("tags", []) as Array
+	if tags.has("hha_trophy") or item_id.begins_with("photo_"):
+		base_p = 500
+	elif tags.has("specimen_model") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("visitor_rug") or tags.has("mystery_decor"):
+		base_p = 351
+	elif tags.has("diy") or tags.has("ugc") or tags.has("music_record"):
+		base_p = 251
+	var hcat := ""
+	if tags.has("specimen_model"): hcat = "specimen"
+	elif tags.has("music") or tags.has("music_record"): hcat = "musical"
+	elif tags.has("light"): hcat = "lighting"
+	elif tags.has("plant") or tags.has("flower"): hcat = "plant"
+	elif tags.has("nautical"): hcat = "nautical"
+	var hser := ""
+	if tags.has("mermaid"): hser = "mermaid"
+	elif tags.has("starlight"): hser = "starlight"
+	var cols_fb: Array = []
+	var v_l := variant.strip_edges().to_lower()
+	if v_l in ["red", "coral", "crimson", "berry", "rose"]: cols_fb.append("red")
+	elif v_l in ["yellow", "gold", "honey", "amber", "ochre"]: cols_fb.append("yellow")
+	elif v_l in ["green", "mint", "sage", "moss", "leaf"]: cols_fb.append("green")
+	elif tags.has("plant") or tags.has("flower"): cols_fb.append("green")
+	elif tags.has("light") or tags.has("starlight"): cols_fb.append("yellow")
+	else: cols_fb.append("brown")
+	return {
+		"hha_base": base_p,
+		"hha_colors": cols_fb,
+		"hha_series": hser,
+		"hha_category": hcat,
+		"hha_lucky": tags.has("lucky") or item_id.begins_with("photo_") or item_id.begins_with("hha_"),
+	}
 
 
 func get_shell_pool() -> Array[String]:

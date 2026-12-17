@@ -454,7 +454,7 @@ func _is_decoratable_item(iid: String, db: IsleContentDBScript) -> bool:
 	if db.item_has_tag(iid, "unsellable"):
 		return false
 	var cat := db.get_item_category(iid)
-	return cat in ["furniture", "fish", "bug", "fossil", "turnip"]
+	return cat in ["furniture", "fish", "bug", "fossil", "turnip", "flower"]
 
 
 func _find_room_item_index(r_items: Array, uid: String) -> int:

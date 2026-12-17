@@ -1,0 +1,267 @@
+{
+  "schema": "mai_valley_isle_m6_v1",
+  "songs": [
+    {
+      "id": "song_01",
+      "title": "晴风晚风",
+      "genre": "海岛民谣",
+      "mood": "breezy",
+      "bpm": 88,
+      "root_hz": 261.63,
+      "cover": {"bg": "#EAF3F8", "a": "#68AEA8", "b": "#F08A5D", "motif": "wave_sun"},
+      "bars": [
+        [0, 2, 4, 5], [4, 2, 1, 0], [2, 4, 5, 7], [5, 4, 2, -1],
+        [0, 2, 4, 7], [5, 4, 2, 1], [0, 1, 2, 4], [2, 1, 0, -1],
+        [4, 5, 7, 5], [4, 2, 4, 5], [2, 4, 2, 1], [0, 2, 4, -1],
+        [5, 4, 2, 0], [1, 2, 4, 5], [4, 2, 1, 2], [0, -1, 0, -1]
+      ]
+    },
+    {
+      "id": "song_02",
+      "title": "麦穗华尔兹",
+      "genre": "木吉他三拍",
+      "mood": "cozy",
+      "bpm": 96,
+      "root_hz": 293.66,
+      "cover": {"bg": "#FCF2D2", "a": "#DFB553", "b": "#7C985A", "motif": "wheat"},
+      "bars": [
+        [0, 2, 4, 2], [1, 2, 4, 5], [4, 2, 1, 2], [0, 2, -1, 0],
+        [2, 4, 5, 4], [2, 1, 0, 1], [2, 4, 5, 7], [5, 4, 2, -1],
+        [4, 5, 4, 2], [1, 2, 4, 2], [0, 1, 2, 4], [2, 1, 0, -1],
+        [5, 7, 5, 4], [2, 4, 2, 1], [0, 2, 1, 0], [0, -1, -1, -1]
+      ]
+    },
+    {
+      "id": "song_03",
+      "title": "篝火波萨",
+      "genre": "暖夜波萨",
+      "mood": "cozy",
+      "bpm": 104,
+      "root_hz": 246.94,
+      "cover": {"bg": "#FAE8DF", "a": "#E5816E", "b": "#F8D466", "motif": "flame"},
+      "bars": [
+        [0, -1, 2, 4], [5, 4, -1, 2], [1, -1, 2, 4], [2, 0, -1, 1],
+        [4, -1, 5, 7], [5, 4, 2, -1], [2, 4, 2, 1], [0, -1, 2, 0],
+        [0, 2, -1, 4], [5, -1, 4, 2], [4, 5, 7, -1], [5, 4, 2, 1],
+        [2, -1, 4, 2], [1, 2, 0, -1], [0, 2, 4, 2], [0, -1, 0, -1]
+      ]
+    },
+    {
+      "id": "song_04",
+      "title": "星夜指弹",
+      "genre": "静谧指弹",
+      "mood": "wistful",
+      "bpm": 76,
+      "root_hz": 220.00,
+      "cover": {"bg": "#3F5273", "a": "#FFF1B5", "b": "#BDB2D1", "motif": "moon_star"},
+      "bars": [
+        [0, 2, 5, 4], [2, 0, -1, 1], [2, 4, 7, 5], [4, 2, -1, 0],
+        [5, 4, 2, 1], [0, 2, 4, -1], [4, 5, 7, 5], [4, 2, 1, 0],
+        [0, 1, 2, 4], [5, 4, 2, -1], [2, 4, 5, 4], [2, 1, 0, -1],
+        [7, 5, 4, 2], [4, 2, 1, 0], [1, 2, 0, -1], [0, -1, -1, -1]
+      ]
+    },
+    {
+      "id": "song_05",
+      "title": "蜜柑汽水",
+      "genre": "轻快扫弦",
+      "mood": "adventure",
+      "bpm": 118,
+      "root_hz": 329.63,
+      "cover": {"bg": "#FFF4DC", "a": "#F09B54", "b": "#8FD6A0", "motif": "citrus"},
+      "bars": [
+        [0, 2, 4, 5], [7, 5, 4, 2], [0, 4, 2, 5], [4, 2, 1, 0],
+        [2, 4, 5, 7], [7, 5, 4, 5], [4, 2, 1, 2], [0, 2, 4, -1],
+        [5, 7, 5, 4], [2, 4, 5, 4], [0, 2, 4, 2], [1, 2, 4, 5],
+        [7, 5, 4, 2], [4, 5, 4, 2], [1, 0, 2, 4], [0, 4, 0, -1]
+      ]
+    },
+    {
+      "id": "song_06",
+      "title": "双湾潮汐",
+      "genre": "海岸慢谣",
+      "mood": "breezy",
+      "bpm": 84,
+      "root_hz": 261.63,
+      "cover": {"bg": "#D8F0FA", "a": "#4879A6", "b": "#FAF4E6", "motif": "tide"},
+      "bars": [
+        [0, 1, 2, -1], [4, 2, 1, 0], [2, 4, 5, -1], [4, 2, 0, -1],
+        [5, 4, 2, 1], [2, 4, 5, 7], [5, 4, 2, -1], [1, 2, 0, -1],
+        [0, 2, 4, 5], [4, 2, 4, -1], [5, 7, 5, 4], [2, 1, 0, -1],
+        [4, 2, 1, 2], [0, 1, 2, 4], [2, 1, 0, -1], [0, -1, -1, -1]
+      ]
+    },
+    {
+      "id": "song_07",
+      "title": "云杉晨雾",
+      "genre": "森林木歌",
+      "mood": "wistful",
+      "bpm": 80,
+      "root_hz": 246.94,
+      "cover": {"bg": "#EBF2E2", "a": "#4E7859", "b": "#D9CAB4", "motif": "pine"},
+      "bars": [
+        [0, 2, 1, 0], [2, 4, 5, -1], [4, 2, 1, 2], [0, -1, 2, 0],
+        [5, 4, 2, 4], [7, 5, 4, -1], [2, 4, 2, 1], [0, 1, 2, -1],
+        [4, 5, 4, 2], [1, 2, 4, -1], [5, 4, 2, 0], [1, 0, -1, 1],
+        [2, 4, 5, 4], [2, 1, 2, 0], [0, 2, 1, 0], [0, -1, -1, -1]
+      ]
+    },
+    {
+      "id": "song_08",
+      "title": "海燕航线",
+      "genre": "旅途民谣",
+      "mood": "adventure",
+      "bpm": 112,
+      "root_hz": 293.66,
+      "cover": {"bg": "#CFE1EE", "a": "#5E7EB2", "b": "#EE895C", "motif": "wing"},
+      "bars": [
+        [0, 4, 2, 5], [4, 5, 7, 5], [4, 2, 4, 2], [1, 2, 0, -1],
+        [0, 2, 4, 7], [5, 4, 2, 4], [5, 7, 5, 4], [2, 4, 5, -1],
+        [7, 5, 4, 2], [0, 2, 4, 5], [4, 2, 1, 2], [4, 5, 4, 2],
+        [0, 4, 5, 7], [5, 4, 2, 1], [2, 4, 2, 0], [0, -1, 0, -1]
+      ]
+    },
+    {
+      "id": "song_09",
+      "title": "铃兰山崖",
+      "genre": "悬崖叙事曲",
+      "mood": "breezy",
+      "bpm": 78,
+      "root_hz": 329.63,
+      "cover": {"bg": "#D4E0C8", "a": "#FAF4E6", "b": "#466E44", "motif": "lily"},
+      "bars": [
+        [4, 5, 7, -1], [5, 4, 2, 0], [1, 2, 4, -1], [2, 1, 0, -1],
+        [0, 2, 4, 5], [7, 5, 4, -1], [4, 2, 4, 5], [2, 1, 0, -1],
+        [5, 7, 5, 4], [2, 4, 2, 1], [0, 2, 4, 2], [1, 0, -1, 0],
+        [4, 5, 4, 2], [1, 2, 4, 2], [0, 1, 0, -1], [0, -1, -1, -1]
+      ]
+    },
+    {
+      "id": "song_10",
+      "title": "暖灯茶叙",
+      "genre": "午后木琴",
+      "mood": "cozy",
+      "bpm": 92,
+      "root_hz": 261.63,
+      "cover": {"bg": "#EFE4CE", "a": "#C48556", "b": "#98CFC8", "motif": "teacup"},
+      "bars": [
+        [2, 4, 2, 0], [1, 2, 4, 5], [4, 2, 1, 0], [2, 1, 0, -1],
+        [0, 2, 4, 2], [4, 5, 4, 2], [1, 2, 4, 2], [0, -1, 2, 0],
+        [5, 4, 2, 4], [5, 7, 5, 4], [2, 4, 2, 1], [0, 2, 1, -1],
+        [4, 2, 0, 1], [2, 4, 5, 4], [2, 1, 0, 2], [0, -1, -1, -1]
+      ]
+    },
+    {
+      "id": "song_11",
+      "title": "雨窗留声",
+      "genre": "雨夜慢板",
+      "mood": "wistful",
+      "bpm": 72,
+      "root_hz": 220.00,
+      "cover": {"bg": "#DCD3EA", "a": "#7E7699", "b": "#FFE58F", "motif": "rain_window"},
+      "bars": [
+        [0, -1, 2, 1], [0, 2, 4, -1], [5, 4, 2, -1], [1, 0, -1, 0],
+        [2, 4, 5, 4], [2, 1, 0, -1], [4, 5, 4, 2], [1, 2, 0, -1],
+        [7, 5, 4, -1], [2, 4, 2, 1], [0, 1, 2, -1], [4, 2, 1, 0],
+        [5, 4, 2, 1], [0, 2, 1, -1], [0, -1, 2, 0], [0, -1, -1, -1]
+      ]
+    },
+    {
+      "id": "song_12",
+      "title": "晴风岛歌",
+      "genre": "广场合奏曲",
+      "mood": "adventure",
+      "bpm": 100,
+      "root_hz": 293.66,
+      "cover": {"bg": "#FBF9F0", "a": "#E45B49", "b": "#6BC484", "motif": "rainbow_guitar"},
+      "bars": [
+        [0, 2, 4, 5], [7, 5, 4, -1], [4, 5, 7, 5], [4, 2, 0, -1],
+        [2, 4, 5, 4], [2, 1, 0, 2], [4, 5, 7, 5], [4, 2, 1, -1],
+        [0, 4, 5, 4], [2, 4, 5, 7], [5, 4, 2, 1], [0, 2, 4, -1],
+        [5, 7, 5, 4], [2, 4, 2, 1], [0, 2, 4, 2], [0, 4, 0, -1]
+      ]
+    }
+  ],
+  "items": [
+    {
+      "id": "flower_lily_of_valley",
+      "name": "铃兰",
+      "category": "flower",
+      "stack_limit": 10,
+      "buy_price": 0,
+      "sell_price": 222,
+      "place": "surface",
+      "fp": [2, 2],
+      "tags": ["flower", "lucky", "lily_of_valley", "plant"]
+    },
+    {"id": "music_song_01", "name": "黑胶·晴风晚风", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_02", "name": "黑胶·麦穗华尔兹", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_03", "name": "黑胶·篝火波萨", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_04", "name": "黑胶·星夜指弹", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_05", "name": "黑胶·蜜柑汽水", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_06", "name": "黑胶·双湾潮汐", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_07", "name": "黑胶·云杉晨雾", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_08", "name": "黑胶·海燕航线", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_09", "name": "黑胶·铃兰山崖", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_10", "name": "黑胶·暖灯茶叙", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_11", "name": "黑胶·雨窗留声", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_12", "name": "黑胶·晴风岛歌", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "hha_pennant", "name": "美家纪念三角旗", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 500, "place": "wall", "fp": [2, 1], "tags": ["furniture", "hha_trophy", "lucky"]},
+    {"id": "hha_plaque_bronze", "name": "美家青铜盾牌挂匾", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 800, "place": "wall", "fp": [2, 1], "tags": ["furniture", "hha_trophy", "lucky"]},
+    {"id": "hha_plaque_silver", "name": "美家白银盾牌挂匾", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1200, "place": "wall", "fp": [2, 1], "tags": ["furniture", "hha_trophy", "lucky"]},
+    {"id": "hha_plaque_gold", "name": "美家黄金盾牌挂匾", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2000, "place": "wall", "fp": [2, 1], "tags": ["furniture", "hha_trophy", "lucky"]},
+    {"id": "hha_trophy_bronze", "name": "美家青铜星冠奖杯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2500, "place": "surface", "fp": [2, 2], "tags": ["furniture", "hha_trophy", "lucky"]},
+    {"id": "hha_trophy_silver", "name": "美家白银星冠奖杯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 4000, "place": "surface", "fp": [2, 2], "tags": ["furniture", "hha_trophy", "lucky"]},
+    {"id": "hha_trophy_gold", "name": "美家黄金星冠奖杯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 6000, "place": "surface", "fp": [2, 2], "tags": ["furniture", "hha_trophy", "lucky"]}
+  ],
+  "hha_sets": [
+    {"id": "wooden_dining", "name": "原木餐桌套装", "items": ["furn_wooden_table", "furn_wooden_chair"]},
+    {"id": "stone_patio", "name": "石庭雅座套装", "items": ["furn_stone_table", "furn_stone_stool"]},
+    {"id": "camp_trio", "name": "露营三件套", "items": ["camp_cot", "camp_lantern", "camp_radio"]},
+    {"id": "tea_table", "name": "午后茶歇套装", "items": ["furn_dining_table", "furn_tea_set"]}
+  ],
+  "hha_overrides": {
+    "camp_cot": {"hha_base": 251, "hha_colors": ["green", "brown"], "hha_series": "camp"},
+    "camp_lantern": {"hha_base": 251, "hha_colors": ["yellow", "red"], "hha_series": "camp", "hha_category": "lighting"},
+    "camp_radio": {"hha_base": 251, "hha_colors": ["red", "cream"], "hha_series": "camp", "hha_category": "musical"},
+    "furn_camp_stool": {"hha_base": 251, "hha_colors": ["green", "brown"], "hha_series": "camp"},
+    "furn_wooden_chair": {"hha_base": 251, "hha_colors": ["brown", "yellow"], "hha_series": "wooden"},
+    "furn_wooden_table": {"hha_base": 251, "hha_colors": ["brown", "yellow"], "hha_series": "wooden"},
+    "furn_hay_bed": {"hha_base": 251, "hha_colors": ["brown", "yellow"], "hha_series": "wooden"},
+    "furn_wardrobe": {"hha_base": 251, "hha_colors": ["brown", "cream"], "hha_series": "wooden"},
+    "furn_bookshelf": {"hha_base": 251, "hha_colors": ["brown", "red"], "hha_series": "wooden"},
+    "furn_diy_workbench": {"hha_base": 251, "hha_colors": ["brown", "yellow"], "hha_series": "wooden"},
+    "furn_campfire": {"hha_base": 251, "hha_colors": ["red", "yellow"], "hha_category": "lighting"},
+    "furn_stone_stool": {"hha_base": 251, "hha_colors": ["gray", "green"], "hha_series": "stone"},
+    "furn_stone_table": {"hha_base": 251, "hha_colors": ["gray", "green"], "hha_series": "stone"},
+    "furn_brick_oven": {"hha_base": 351, "hha_colors": ["red", "brown"], "hha_series": "stone", "hha_category": "lighting"},
+    "furn_plush_sofa": {"hha_base": 351, "hha_colors": ["red", "cream"], "hha_series": "cozy"},
+    "furn_dining_table": {"hha_base": 351, "hha_colors": ["brown", "yellow"], "hha_series": "cozy"},
+    "furn_kitchen_stove": {"hha_base": 351, "hha_colors": ["red", "cream"], "hha_series": "cozy"},
+    "furn_desk_lamp": {"hha_base": 251, "hha_colors": ["yellow", "cream"], "hha_series": "cozy", "hha_category": "lighting"},
+    "furn_record_player": {"hha_base": 351, "hha_colors": ["brown", "yellow"], "hha_series": "cozy", "hha_category": "musical"},
+    "furn_tea_set": {"hha_base": 251, "hha_colors": ["green", "cream"], "hha_series": "cozy"},
+    "furn_picnic_basket": {"hha_base": 251, "hha_colors": ["brown", "red"], "hha_series": "cozy"},
+    "furn_ceramic_vase": {"hha_base": 251, "hha_colors": ["green", "blue"], "hha_series": "cozy", "hha_category": "plant"},
+    "furn_potted_plant": {"hha_base": 251, "hha_colors": ["green", "brown"], "hha_category": "plant"},
+    "furn_wall_clock": {"hha_base": 251, "hha_colors": ["yellow", "brown"], "hha_series": "cozy"},
+    "furn_crescent_chair": {"hha_base": 451, "hha_colors": ["yellow", "cream"], "hha_series": "starlight", "hha_lucky": true},
+    "furn_starry_garland": {"hha_base": 351, "hha_colors": ["yellow", "pink"], "hha_series": "starlight", "hha_category": "lighting"},
+    "furn_nova_light": {"hha_base": 351, "hha_colors": ["yellow", "cream"], "hha_series": "starlight", "hha_category": "lighting"},
+    "furn_mermaid_bed": {"hha_base": 351, "hha_colors": ["pink", "blue"], "hha_series": "mermaid"},
+    "furn_mermaid_vanity": {"hha_base": 351, "hha_colors": ["pink", "blue"], "hha_series": "mermaid"},
+    "furn_mermaid_lamp": {"hha_base": 351, "hha_colors": ["pink", "yellow"], "hha_series": "mermaid", "hha_category": "lighting"},
+    "furn_mermaid_shelf": {"hha_base": 351, "hha_colors": ["pink", "green"], "hha_series": "mermaid"},
+    "furn_nautical_compass": {"hha_base": 351, "hha_colors": ["yellow", "brown"], "hha_category": "nautical"},
+    "furn_ship_bottle": {"hha_base": 351, "hha_colors": ["brown", "yellow"], "hha_category": "nautical"},
+    "furn_harbor_lighthouse": {"hha_base": 351, "hha_colors": ["red", "cream"], "hha_category": "nautical"},
+    "flower_lily_of_valley": {"hha_base": 451, "hha_colors": ["green", "cream"], "hha_category": "plant", "hha_lucky": true},
+    "hha_pennant": {"hha_base": 450, "hha_colors": ["red", "yellow"], "hha_lucky": true},
+    "hha_plaque_bronze": {"hha_base": 500, "hha_colors": ["brown", "yellow"], "hha_lucky": true},
+    "hha_plaque_silver": {"hha_base": 550, "hha_colors": ["gray", "cream"], "hha_lucky": true},
+    "hha_plaque_gold": {"hha_base": 650, "hha_colors": ["yellow", "red"], "hha_lucky": true},
+    "hha_trophy_bronze": {"hha_base": 700, "hha_colors": ["brown", "yellow"], "hha_lucky": true},
+    "hha_trophy_silver": {"hha_base": 750, "hha_colors": ["gray", "cream"], "hha_lucky": true},
+    "hha_trophy_gold": {"hha_base": 800, "hha_colors": ["yellow", "red"], "hha_lucky": true}
+  }
+}

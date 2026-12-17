@@ -8,7 +8,7 @@ class_name IsleSave
 ##   - Atomic .tmp -> verify -> .bak -> rename -> readback with commit_unknown lock detection.
 
 const SCHEMA := "mai_valley_isle"
-const CURRENT_VERSION := 5
+const CURRENT_VERSION := 6
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
 const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
@@ -93,6 +93,17 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 						apps.append("designs")
 						ob["unlocked_apps"] = apps
 				mods["onboarding"] = ob
+			out["modules"] = mods
+		return out
+	)
+	# Built-in v5 (M5) -> v6 (M6) migration: 1-5 Star Island Eval, Plaza Acoustic Concert & Home Aesthetics Assoc!
+	register_migration(5, func(w: Dictionary) -> Dictionary:
+		var out := w.duplicate(true)
+		if out.get("modules") is Dictionary:
+			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			for k in ["island_eval", "concert", "home_eval"]:
+				if not mods.has(k):
+					mods[k] = {}
 			out["modules"] = mods
 		return out
 	)

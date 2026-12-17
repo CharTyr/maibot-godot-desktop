@@ -270,6 +270,51 @@ func hit_rock(
 	}
 
 
+static func resolve_flower_dig_item_id(p: Dictionary, db: IsleContentDBScript) -> String:
+	## Resolves canonical pocket item ID for ANY planted flower:
+	##   1. Explicit `item_id` (e.g. `flower_lily_of_valley` or M7 `flower_*` items)
+	##   2. Native island `def_id` (direct item if present, else matching `seed_*` packet)
+	##   3. Seeded `seed_id` (e.g. `seed_rose_red`, `seed_tulip_yellow`, `seed_cosmos_white`)
+	##   4. Species fallback for native flowers before M7 full flower catalog
+	var iid := String(p.get("item_id", "")).strip_edges()
+	if not iid.is_empty() and (db == null or db.has_item(iid)):
+		return iid
+	var did := String(p.get("def_id", "")).strip_edges()
+	if not did.is_empty():
+		if db == null or db.has_item(did):
+			return did
+		if did.begins_with("flower_"):
+			var cand_s := "seed_" + did.trim_prefix("flower_")
+			if db.has_item(cand_s):
+				return cand_s
+	var sid := String(p.get("seed_id", "")).strip_edges()
+	if not sid.is_empty() and (db == null or db.has_item(sid)):
+		return sid
+	var meta_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+	var sp := String(meta_d.get("species", "")).strip_edges().to_lower()
+	if sp.is_empty():
+		var src_s := did if not did.is_empty() else iid
+		for cand_sp in ["windflower", "hyacinth", "cosmos", "tulip", "pansy", "lily", "rose", "mum"]:
+			if cand_sp in src_s:
+				sp = cand_sp
+				break
+	if db != null:
+		const SPECIES_DEFAULT_SEED := {
+			"rose": "seed_rose_red",
+			"tulip": "seed_tulip_yellow",
+			"cosmos": "seed_cosmos_white",
+			"lily": "seed_lily_red",
+			"hyacinth": "seed_hyacinth_red",
+			"pansy": "seed_pansy_red",
+			"mum": "seed_mum_red",
+			"windflower": "seed_windflower_red",
+		}
+		var mapped := String(SPECIES_DEFAULT_SEED.get(sp, ""))
+		if not mapped.is_empty() and db.has_item(mapped):
+			return mapped
+	return iid if not iid.is_empty() else (sid if not sid.is_empty() else did)
+
+
 func shovel_interact(
 	cell: Vector2i,
 	tile_map: IsleTileMapScript,
@@ -328,6 +373,20 @@ func shovel_interact(
 			if nook_miles != null:
 				nook_miles.record_stat("clams_dug", 1)
 			return {"ok": true, "action": "dug_clam", "item_id": "manila_clam", "tool_broke": bool(dur_c.get("broke", false))}
+
+		# 3b. Dig planted flower (Lily-of-the-Valley, seeded flowers via seed_id, & native island flowers via def_id!) into pockets
+		if kind == "flower":
+			var fiid := resolve_flower_dig_item_id(ex_copy, db)
+			if fiid.is_empty() or (db != null and not db.has_item(fiid)):
+				return {"ok": false, "reason": "not_diggable_flower"}
+			if not pockets.can_add(fiid, 1):
+				return {"ok": false, "reason": "pocket_full"}
+			if not tile_map.remove_placement(pid):
+				return {"ok": false, "reason": "map_write_fenced"}
+			var ar_f := pockets.add_item(fiid, 1)
+			if not bool(ar_f.get("ok", false)):
+				return ar_f
+			return {"ok": true, "action": "dug_flower", "item_id": fiid}
 
 		# 4. Fill an existing hole (no durability cost!)
 		if kind == "hole" or kind == "glow_hole":

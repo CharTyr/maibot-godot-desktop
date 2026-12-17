@@ -7,11 +7,13 @@ class_name IsleHomeModal
 ##          horizontal hairline w/ 28px breathing gap above [roof] 屋顶瓦色 warm swatches!)
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const IsleHomeEvalScript = preload("res://scripts/isle/meta/isle_home_eval.gd")
 
 signal upgrade_home_requested()
 signal upgrade_storage_requested()
@@ -19,11 +21,24 @@ signal deposit_slot_requested(pocket_slot: int)
 signal withdraw_storage_requested(storage_idx: int)
 signal enter_interior_decor_requested()
 signal set_roof_color_requested(roof_color: String)
+signal simulate_hha_requested()
 signal closed()
 
 const TABS: Array[Dictionary] = [
 	{"id": "storage", "label": "居家仓库", "short": "仓库", "icon": "package"},
 	{"id": "upgrade", "label": "扩建与房贷", "short": "扩建", "icon": "house_edit"},
+	{"id": "hha", "label": "家装评鉴", "short": "评鉴", "icon": "trophy"},
+]
+
+const LED_IGNITE_DUR_S: float = 0.160
+const LED_IGNITE_STAGGER_S: float = 0.055
+const ROOM_ORDER: Array[Dictionary] = [
+	{"id": "main", "label": "主厅"},
+	{"id": "back", "label": "后室"},
+	{"id": "left", "label": "左室"},
+	{"id": "right", "label": "右室"},
+	{"id": "upstairs", "label": "二楼"},
+	{"id": "basement", "label": "地下室"},
 ]
 
 const STORAGE_FILTERS: Array[Dictionary] = [
@@ -48,10 +63,12 @@ var pockets: IslePocketsScript
 var wallet: IsleWalletScript
 var home: IsleHomeScript
 var onboarding: IsleOnboardingScript
+var home_eval: IsleHomeEvalScript = null
 var thumb_baker: Variant = null
 
 var is_open: bool = false
 var _tab: String = "storage"
+var _fs_anim_t: float = 1.0
 var _storage_filter: String = "all"
 var _storage_page: int = 0
 var _pocket_page: int = 0
@@ -87,14 +104,31 @@ func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_wallet: Is
 	thumb_baker = p_baker
 
 
+func setup_m6(p_home_eval: IsleHomeEvalScript) -> void:
+	home_eval = p_home_eval
+
+
+func trigger_feng_shui_ignite() -> void:
+	_fs_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	queue_redraw()
+
+
+func _process(delta: float) -> void:
+	if is_open and _tab == "hha" and _fs_anim_t < 1.0:
+		_fs_anim_t = minf(1.0, _fs_anim_t + delta / 0.34)
+		queue_redraw()
+
+
 func open_modal(initial_tab: String = "storage") -> void:
-	_tab = "upgrade" if initial_tab == "upgrade" else "storage"
+	_tab = initial_tab if initial_tab in ["storage", "upgrade", "hha"] else "storage"
 	is_open = true
 	visible = true
 	_selected_storage_idx = -1
 	_selected_pocket_idx = -1
 	_storage_page = 0
 	_pocket_page = 0
+	if _tab == "hha":
+		trigger_feng_shui_ignite()
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
@@ -143,15 +177,15 @@ func _compute_layout() -> void:
 	_tab_rects.clear()
 	var tx := px + pad
 	var ty := py + pad + hdr_h + 6.0
-	var tw := 72.0 if _is_compact else 124.0
+	var tw := 72.0 if _is_compact else 116.0
 	var th := 22.0 if _is_compact else 26.0
 	for _i in range(TABS.size()):
 		_tab_rects.append(Rect2(tx, ty, tw, th))
 		tx += tw + (6.0 if _is_compact else 8.0)
 
 	_filter_rects.clear()
-	if _tab == "storage":
-		var fx := _tab_rects[1].end.x + (10.0 if _is_compact else 18.0)
+	if _tab == "storage" and not _tab_rects.is_empty():
+		var fx := _tab_rects[_tab_rects.size() - 1].end.x + (10.0 if _is_compact else 16.0)
 		var fw := 28.0 if _is_compact else 64.0
 		for _fi in range(STORAGE_FILTERS.size()):
 			_filter_rects.append(Rect2(fx, ty + 1.0, fw, th - 2.0))
@@ -244,6 +278,9 @@ func _gui_input(event: InputEvent) -> void:
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
 				_tab = String(TABS[ti]["id"])
+				if _tab == "hha":
+					trigger_feng_shui_ignite()
+				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw(); accept_event(); return
 		if _enter_3d_rect.has_point(mp):
 			close_modal()
@@ -302,6 +339,12 @@ func _gui_input(event: InputEvent) -> void:
 					upgrade_storage_requested.emit()
 				else:
 					upgrade_home_requested.emit()
+				accept_event(); return
+		elif _tab == "hha":
+			if _cta_rect.has_point(mp):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				trigger_feng_shui_ignite()
+				simulate_hha_requested.emit()
 				accept_event(); return
 
 
@@ -515,3 +558,192 @@ func _draw() -> void:
 		elif home.stage >= 7 and home.loan_balance == 0:
 			u_lbl = "住宅与仓库已满级"
 		M.draw_icon_keycap(self, _cta_rect, "house_edit", u_lbl, "coral" if can_upg else "locked")
+
+	elif _tab == "hha":
+		var br_h := Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
+		_draw_hha_tab(f, br_h)
+
+
+func _draw_hha_tab(f: Font, br: Rect2) -> void:
+	M.draw_lcd_screen(self, br, false, true)
+	var rep: Dictionary = {}
+	if home_eval != null:
+		rep = home_eval.evaluate_home(home, db)
+	var eligible := bool(rep.get("eligible", false))
+	var score := int(rep.get("total_score", 0))
+	var rank := String(rep.get("rank", "B")) if eligible else "-"
+	var fs_tot := int(rep.get("feng_shui_total", 0))
+	var east_on := bool(rep.get("east_red_any", false))
+	var west_on := bool(rep.get("west_yellow_any", false))
+	var south_on := bool(rep.get("south_green_any", false))
+	var dn_pts := int(rep.get("daily_necessities_pts", 0))
+	var harm_pts := int(rep.get("harmony_bonus_total", 0))
+	var rooms_map: Dictionary = rep.get("rooms", {}) as Dictionary
+	var unlocked_rooms: Array = rep.get("unlocked_rooms", []) as Array
+
+	var lpad := 10.0 if _is_compact else 16.0
+	var ix := br.position.x + lpad
+	var iw := br.size.x - lpad * 2.0
+	var top_y := br.position.y + (8.0 if _is_compact else 14.0)
+	var upper_h := 142.0 if _is_compact else 256.0
+	var left_w := floorf(iw * 0.44)
+	var mid_x := ix + left_w + (8.0 if _is_compact else 12.0)
+	var right_x := mid_x + (8.0 if _is_compact else 12.0)
+	var right_w := ix + iw - right_x
+
+	# Upper Left: Rank Badge + Total Score + 3-Wall Feng Shui Compass
+	var rk_sz := 36.0 if _is_compact else 54.0
+	var rk_r := Rect2(ix, top_y, rk_sz, rk_sz)
+	var rk_bg := Color("#FFF3CC") if rank == "S" else (Color("#E8F6EB") if rank == "A" else Color("#F3EFE2"))
+	var rk_bd := M.COL_GOLD if rank == "S" else (M.COL_METER if rank == "A" else Color("#78A8C8"))
+	var rk_ink := Color("#946834") if rank == "S" else (M.COL_ACCENT_TEXT if rank == "A" else M.COL_INK_DEEP)
+	M._draw_chamfer_rect(self, rk_r.position.x, rk_r.position.y, rk_r.size.x, rk_r.size.y, 2.0, rk_bd)
+	draw_rect(rk_r.grow(-2.0), rk_bg, true)
+	M.draw_text(self, f, Vector2(rk_r.position.x, rk_r.position.y + (26.0 if _is_compact else 37.0)), rank, HORIZONTAL_ALIGNMENT_CENTER, rk_sz, 18 if _is_compact else 26, rk_ink, true)
+
+	var sc_x := rk_r.end.x + (8.0 if _is_compact else 12.0)
+	var sc_w := left_w - rk_sz - (8.0 if _is_compact else 12.0)
+	M.draw_text(self, f, Vector2(sc_x, top_y + (11.0 if _is_compact else 14.0)), "美家评鉴" if _is_compact else "晴风美家评鉴总分", HORIZONTAL_ALIGNMENT_LEFT, sc_w, 12, M.COL_SCREEN_DIM)
+	var sc_str := "%s 分" % IsleWalletScript.format_number(score) if eligible else "待建小屋"
+	M.draw_text(self, f, Vector2(sc_x, top_y + (29.0 if _is_compact else 38.0)), M.fit_text_px(sc_str, sc_w, 16 if _is_compact else 20), HORIZONTAL_ALIGNMENT_LEFT, sc_w, 16 if _is_compact else 20, M.COL_INK_DEEP, true)
+	if not _is_compact:
+		M.draw_text(self, f, Vector2(sc_x, top_y + 54.0), "周日 05:00 邮寄嘉奖", HORIZONTAL_ALIGNMENT_LEFT, sc_w, 12, M.COL_ACCENT_TEXT)
+
+	# 3-Wall Feng Shui Indicator (West-Yellow, East-Red, South-Green) w/ $animate FENG_SHUI_IGNITE
+	var fs_y := top_y + (48.0 if _is_compact else 74.0)
+	var anim_s := _fs_anim_t * 0.34
+	var u_east := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui((anim_s - 0.0) / LED_IGNITE_DUR_S)
+	var u_west := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui((anim_s - LED_IGNITE_STAGGER_S) / LED_IGNITE_DUR_S)
+	var u_south := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui((anim_s - LED_IGNITE_STAGGER_S * 2.0) / LED_IGNITE_DUR_S)
+	var off_c := Color("#8A8578")
+	var col_east := off_c.lerp(Color("#E45B49"), u_east) if east_on else off_c
+	var col_west := off_c.lerp(Color("#F2C44E"), u_west) if west_on else off_c
+	var col_south := off_c.lerp(Color("#4FD07A"), u_south) if south_on else off_c
+
+	if _is_compact:
+		var cw_f := floorf((left_w - 12.0) / 3.0)
+		var fcards := [
+			["西·黄", west_on, col_west, Color("#FFF8D8")],
+			["东·红", east_on, col_east, Color("#FFDAD4")],
+			["南·绿", south_on, col_south, Color("#D8FFE4")],
+		]
+		for fi in range(3):
+			var fd: Array = fcards[fi] as Array
+			var fr := Rect2(ix + float(fi) * (cw_f + 6.0), fs_y, cw_f, 48.0)
+			var is_lit := bool(fd[1])
+			draw_rect(fr, M.COL_METER if is_lit else M.COL_RULE, true)
+			draw_rect(fr.grow(-1.0), Color("#EDF6EE") if is_lit else Color("#F3EFE2"), true)
+			M.draw_colored_led(self, Vector2(roundf(fr.position.x + (cw_f - 8.0) * 0.5), fr.position.y + 6.0), is_lit, fd[2] as Color, fd[3] as Color)
+			M.draw_text(self, f, Vector2(fr.position.x, fr.position.y + 28.0), String(fd[0]), HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(fr.position.x, fr.position.y + 43.0), "+500" if is_lit else "待摆", HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_ACCENT_TEXT if is_lit else M.COL_SCREEN_DIM)
+		M.draw_badge_pill(self, Rect2(ix, fs_y + 56.0, left_w, 22.0), "sparkle", "风水 +%d · 地下室不计" % fs_tot, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+	else:
+		# Desktop miniature room compass diagram (88x68px) + 3 colored LED rows
+		M.draw_text(self, f, Vector2(ix, fs_y + 10.0), "三墙风水方位罗盘（每房最高 +1,500）", HORIZONTAL_ALIGNMENT_LEFT, left_w, 12, M.COL_INK_DEEP, true)
+		var comp_r := Rect2(ix, fs_y + 22.0, 88.0, 68.0)
+		draw_rect(comp_r, M.COL_LINE, true)
+		draw_rect(comp_r.grow(-1.0), Color("#F4EFE0"), true)
+		# North window mark
+		draw_rect(Rect2(comp_r.position.x + 28.0, comp_r.position.y + 1.0, 32.0, 4.0), Color("#8AB8D0"), true)
+		# West-Yellow (-X), East-Red (+X), South-Green (+Z) bands
+		draw_rect(Rect2(comp_r.position.x + 2.0, comp_r.position.y + 8.0, 6.0, comp_r.size.y - 16.0), col_west if west_on else Color("#D8D0BE"), true)
+		draw_rect(Rect2(comp_r.end.x - 8.0, comp_r.position.y + 8.0, 6.0, comp_r.size.y - 16.0), col_east if east_on else Color("#D8D0BE"), true)
+		draw_rect(Rect2(comp_r.position.x + 10.0, comp_r.end.y - 8.0, comp_r.size.x - 20.0, 6.0), col_south if south_on else Color("#D8D0BE"), true)
+		M.draw_text(self, f, Vector2(comp_r.position.x, comp_r.position.y + 38.0), "北窗", HORIZONTAL_ALIGNMENT_CENTER, comp_r.size.x, 12, M.COL_SCREEN_DIM)
+
+		var row_x := comp_r.end.x + 12.0
+		var row_w := ix + left_w - row_x
+		var frows := [
+			["西墙·黄", west_on, col_west, Color("#FFF8D8")],
+			["东墙·红", east_on, col_east, Color("#FFDAD4")],
+			["南墙·绿", south_on, col_south, Color("#D8FFE4")],
+		]
+		for ri in range(3):
+			var rd_f: Array = frows[ri] as Array
+			var ry_f := fs_y + 22.0 + float(ri) * 24.0
+			var is_lit2 := bool(rd_f[1])
+			M.draw_colored_led(self, Vector2(row_x, ry_f + 4.0), is_lit2, rd_f[2] as Color, rd_f[3] as Color)
+			M.draw_text(self, f, Vector2(row_x + 14.0, ry_f + 13.0), String(rd_f[0]), HORIZONTAL_ALIGNMENT_LEFT, 86.0, 12, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(row_x + row_w - 64.0, ry_f + 13.0), "+500/房" if is_lit2 else "待布置", HORIZONTAL_ALIGNMENT_RIGHT, 64.0, 12, M.COL_ACCENT_TEXT if is_lit2 else M.COL_SCREEN_DIM)
+		M.draw_badge_pill(self, Rect2(ix, fs_y + 104.0, left_w, 26.0), "sparkle", "风水总加成 +%d 分（地下室不计风水）" % fs_tot, Color("#EDF6EE") if fs_tot > 0 else Color("#F3EFE2"), M.COL_METER if fs_tot > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if fs_tot > 0 else M.COL_SCREEN_DIM)
+
+	# Vertical Hairline
+	M.draw_hairline(self, mid_x, top_y, upper_h - (8.0 if _is_compact else 12.0), true)
+
+	# Upper Right: 2x3 6-Room Score Cards + Bottom Harmony Bar
+	var rgap := 6.0 if _is_compact else 10.0
+	var rcw := floorf((right_w - rgap) * 0.5)
+	var rch := 32.0 if _is_compact else 54.0
+	for ri in range(ROOM_ORDER.size()):
+		var rm := ROOM_ORDER[ri] as Dictionary
+		var rid := String(rm["id"])
+		var rlbl := String(rm["label"])
+		var col := ri % 2
+		var row := ri / 2
+		var rr := Rect2(right_x + float(col) * (rcw + rgap), top_y + float(row) * (rch + rgap), rcw, rch)
+		var is_unl := unlocked_rooms.has(rid)
+		var rdat: Dictionary = rooms_map.get(rid, {}) as Dictionary
+		draw_rect(rr, M.COL_RULE, true)
+		draw_rect(rr.grow(-1.0), Color("#F3EFE2") if is_unl else Color("#EAE4D3"), true)
+		if _is_compact:
+			M.draw_text(self, f, Vector2(rr.position.x + 8.0, rr.position.y + 21.0), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 48.0, 12, M.COL_INK_DEEP if is_unl else M.COL_SCREEN_DIM)
+			var val_s := ("%s" % IsleWalletScript.format_number(int(rdat.get("score", 0)))) if is_unl else "未扩建"
+			M.draw_text(self, f, Vector2(rr.end.x - 66.0, rr.position.y + 21.0), val_s, HORIZONTAL_ALIGNMENT_RIGHT, 58.0, 12, M.COL_ACCENT_TEXT if is_unl else M.COL_SCREEN_DIM)
+		else:
+			M.draw_text(self, f, Vector2(rr.position.x + 12.0, rr.position.y + 22.0), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 72.0, 12, M.COL_INK_DEEP if is_unl else M.COL_SCREEN_DIM, is_unl)
+			var val_s2 := ("%s 分" % IsleWalletScript.format_number(int(rdat.get("score", 0)))) if is_unl else "未扩建"
+			M.draw_text(self, f, Vector2(rr.end.x - 94.0, rr.position.y + 22.0), val_s2, HORIZONTAL_ALIGNMENT_RIGHT, 82.0, 12, M.COL_ACCENT_TEXT if is_unl else M.COL_SCREEN_DIM)
+			var sub_r := ("摆设 %d · 风水 +%d" % [int(rdat.get("n_floor", 0)) + int(rdat.get("n_wall", 0)), int(rdat.get("feng_shui_pts", 0))]) if is_unl else "扩建住宅后解锁"
+			M.draw_text(self, f, Vector2(rr.position.x + 12.0, rr.position.y + 42.0), sub_r, HORIZONTAL_ALIGNMENT_LEFT, rcw - 24.0, 12, M.COL_SCREEN_DIM)
+
+	var hbar_y := top_y + 3.0 * rch + 2.0 * rgap + (8.0 if _is_compact else 14.0)
+	var hbar_txt := ("四件套 +%d · 协调 +%d" % [dn_pts, harm_pts]) if _is_compact else ("生活四件套 +%d  ·  同系协调 +%d  ·  幸运 +%d" % [dn_pts, harm_pts, int(rep.get("lucky_pts", 0))])
+	M.draw_badge_pill(self, Rect2(right_x, hbar_y, right_w, 22.0 if _is_compact else 28.0), "sparkle", hbar_txt, Color("#EDF6EE") if dn_pts > 0 else Color("#F3EFE2"), M.COL_METER if dn_pts > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if dn_pts > 0 else M.COL_SCREEN_INK)
+
+	# Horizontal Hairline separating Upper Breakdown & 7-Trophy Milestone Ladder
+	var hl_y := top_y + upper_h
+	M.draw_hairline(self, ix, hl_y, iw)
+
+	# Lower Half: 7-Trophy Milestone Ladder (10k..150k with real 3D thumbnails!)
+	var t_y := hl_y + (8.0 if _is_compact else 12.0)
+	var t_gap := 4.0 if _is_compact else 8.0
+	var t_w := floorf((iw - 6.0 * t_gap) / 7.0)
+	var t_h := 48.0 if _is_compact else 72.0
+	var awarded: Array = home_eval.awarded_tiers if home_eval != null else []
+	var found_next := false
+	for ti in range(IsleHomeEvalScript.TROPHY_TIERS.size()):
+		var td: Dictionary = IsleHomeEvalScript.TROPHY_TIERS[ti]
+		var tid := String(td["id"])
+		var item_id := String(td["item_id"])
+		var is_earned := awarded.has(tid) or (score >= int(td["min_score"]))
+		var is_next := (not is_earned) and (not found_next)
+		if is_next:
+			found_next = true
+		var tr := Rect2(ix + float(ti) * (t_w + t_gap), t_y, t_w, t_h)
+		var tbg := Color("#E8F6EB") if is_earned else (Color("#FFF7E4") if is_next else Color("#F3EFE2"))
+		var tbd := M.COL_METER if is_earned else (M.COL_GOLD if is_next else M.COL_RULE)
+		draw_rect(tr, tbd, true)
+		draw_rect(tr.grow(-1.0), tbg, true)
+		var th_tex: Texture2D = thumb_baker.get_thumb(item_id, "") if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+		var isz := 24.0 if _is_compact else 36.0
+		var ix_t := roundf(tr.position.x + (t_w - isz) * 0.5)
+		var iy_t := tr.position.y + (3.0 if _is_compact else 6.0)
+		if th_tex != null:
+			draw_texture_rect(th_tex, Rect2(ix_t, iy_t, isz, isz), false, Color.WHITE if is_earned else Color(0.85, 0.82, 0.76, 0.72))
+		else:
+			var tic := M.get_duotone_icon("trophy", 12 if _is_compact else 24)
+			if tic != null:
+				draw_texture_rect(tic, Rect2(ix_t, iy_t, isz, isz), false, Color.WHITE if is_earned else Color("#A59E90"))
+		if is_earned and not _is_compact:
+			var ck := M.get_duotone_icon("check", 12)
+			if ck != null:
+				draw_texture(ck, Vector2(tr.end.x - 14.0, tr.position.y + 3.0))
+		if _is_compact:
+			var sh_s := "%s%s" % [String(td["short"]), "✓" if is_earned else ""]
+			M.draw_text(self, f, Vector2(tr.position.x, tr.end.y - 4.0), sh_s, HORIZONTAL_ALIGNMENT_CENTER, t_w, 12, M.COL_ACCENT_TEXT if is_earned else M.COL_SCREEN_DIM)
+		else:
+			M.draw_text(self, f, Vector2(tr.position.x + 2.0, tr.end.y - 18.0), String(td["label"]), HORIZONTAL_ALIGNMENT_CENTER, t_w - 4.0, 12, M.COL_INK_DEEP if is_earned else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(tr.position.x + 2.0, tr.end.y - 4.0), String(td["short"]), HORIZONTAL_ALIGNMENT_CENTER, t_w - 4.0, 12, M.COL_ACCENT_TEXT if is_earned else M.COL_SCREEN_DIM)
+
+	# Footer Single Coral CTA
+	M.draw_icon_keycap(self, _cta_rect, "trophy", "模拟评鉴" if _is_compact else "即时模拟评鉴", "coral" if eligible else "locked")

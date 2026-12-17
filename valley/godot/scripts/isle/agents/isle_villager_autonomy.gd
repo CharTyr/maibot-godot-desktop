@@ -201,6 +201,8 @@ func tick(delta: float, villagers: Variant, world_props: Variant, tile_map: Isle
 			control[cid] = {"owner": "autonomy", "prio": PRIO_AUTONOMY, "gen": 1}
 		if get_owner(cid) != "autonomy":
 			continue
+		if world_props != null and world_props.has_method("is_concert_spectator") and bool(world_props.call("is_concert_spectator", cid)):
+			continue
 		var p := plans.get(cid, {}) as Dictionary
 		if p.is_empty() or int(p.get("day_key", -1)) != day_key or int(p.get("slot_hour", -1)) != clock_hour:
 			_plan_for_hour(cid, day_key, clock_hour, world_seed, tile_map)

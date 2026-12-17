@@ -8,6 +8,10 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 
+const PROGRESSION_LOCKED_RECIPES: Array[String] = [
+	"diy_golden_watering_can",
+]
+
 var db: IsleContentDBScript
 var learned_recipes: Array[String] = []
 var crafted_count: int = 0
@@ -57,6 +61,8 @@ func learn_card_from_pocket(pockets: IslePocketsScript, slot_idx: int, nook_mile
 		return {"ok": false, "reason": "not_recipe_card"}
 	var meta := sd.get("meta", {}) as Dictionary
 	var rid := String(meta.get("recipe_id", ""))
+	if PROGRESSION_LOCKED_RECIPES.has(rid):
+		return {"ok": false, "reason": "progression_locked_recipe"}
 	var lr := learn_recipe(rid, nook_miles)
 	if not bool(lr.get("ok", false)):
 		return lr
@@ -64,13 +70,26 @@ func learn_card_from_pocket(pockets: IslePocketsScript, slot_idx: int, nook_mile
 	return {"ok": true, "recipe_id": rid}
 
 
-func get_unlearned_recipe_ids() -> Array[String]:
+func get_unlearned_recipe_ids(include_progression_locked: bool = false) -> Array[String]:
 	var out: Array[String] = []
 	if db == null:
 		return out
 	for r in db.recipes:
 		var rid := String((r as Dictionary).get("id", ""))
 		if not rid.is_empty() and not learned_recipes.has(rid):
+			if not include_progression_locked and PROGRESSION_LOCKED_RECIPES.has(rid):
+				continue
+			out.append(rid)
+	return out
+
+
+func get_all_droppable_recipe_ids() -> Array[String]:
+	var out: Array[String] = []
+	if db == null:
+		return out
+	for r in db.recipes:
+		var rid := String((r as Dictionary).get("id", ""))
+		if not rid.is_empty() and not PROGRESSION_LOCKED_RECIPES.has(rid):
 			out.append(rid)
 	return out
 

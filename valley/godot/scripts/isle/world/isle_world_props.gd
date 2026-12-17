@@ -65,6 +65,15 @@ var _time_acc: float = 0.0
 var _last_center_acre: Vector2i = Vector2i(-99, -99)
 var _last_cam_pitch: float = -28.5
 var _last_cam_yaw: float = 0.0
+var _concert_stage_root: Node3D = null
+var _concert_stage_light: OmniLight3D = null
+var _concert_notes: Array[Dictionary] = []
+var _concert_bokeh: Array[Dictionary] = []
+var _concert_note_acc: float = 0.0
+var _concert_playing: bool = false
+var _concert_active: bool = false
+var _lily_pivots: Array[Dictionary] = []
+var _concert_spectator_ids: Array[String] = []
 
 
 func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleContentDBScript) -> void:
@@ -744,6 +753,14 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 			recipe["outfit"] = 2; recipe["fabric"] = 8; recipe["trim"] = 6; recipe["boots"] = 1
 			recipe["bottom"] = 3; recipe["bottom_color"] = 6; recipe["hat"] = 1; recipe["hat_color"] = 6
 			recipe["glasses"] = 0; recipe["clip"] = 0; recipe["clip_color"] = 0
+		"musician_xian": # 弦音（周六广场木吉他民谣乐手）：暖燕麦琥珀尾蓬松卷发 + 一绺长刘海 + 侧马尾 + 鼠尾草绿围巾配奶油粗针毛衣
+			recipe["skin"] = 2; recipe["face"] = 0; recipe["eye_shape"] = 2; recipe["eyes"] = 3; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 2; recipe["brows"] = 1; recipe["mouth"] = 1
+			recipe["hair"] = 2; recipe["bangs"] = 11; recipe["locks"] = 9; recipe["hair_color"] = 8; recipe["tips"] = 3; recipe["dye"] = 0
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 1; recipe["fabric"] = 7; recipe["trim"] = 8; recipe["boots"] = 2
+			recipe["bottom"] = 3; recipe["bottom_color"] = 2; recipe["hat"] = 0; recipe["hat_color"] = 0
+			recipe["glasses"] = 0; recipe["clip"] = 0; recipe["clip_color"] = 0
 		_:
 			recipe = CharacterMakerScript.from_seed(absi(npc_id.hash()) + 104729)
 			recipe["hat"] = 0 # Keep player's beret signature silhouette unique!
@@ -790,6 +807,8 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 				layout_spots[vis_id] = Vector2i(po.x + 5, po.y + 5)
 			elif vis_id == "visitor_xingyu":
 				layout_spots[vis_id] = Vector2i(po.x + 1, po.y + 5)
+			elif vis_id == "musician_xian":
+				layout_spots[vis_id] = Vector2i(po.x + 3, po.y + 4)
 			elif vis_id == "visitor_ouming":
 				# Place Captain 鸥鸣 cleanly on the sunny south beach west of the airport
 				var b_cell := Vector2i(clampi(at.x - 10, 12, IsleTileMapScript.WIDTH - 12), clampi(at.y - 2, 12, IsleTileMapScript.HEIGHT - 8))
@@ -863,6 +882,8 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 		else:
 			actor.setup_resident("res://assets/characters/marina_front.png", wp, {}, _last_cam_pitch, _last_cam_yaw, reg)
 		_npc_actors[nid] = actor
+		if String(nid) == "musician_xian" and catalog != null:
+			actor.equip_handheld_prop(catalog, "acoustic_guitar")
 
 
 func get_nearest_npc(world_pos: Vector3, max_dist_m: float = 3.2) -> Dictionary:
@@ -1265,6 +1286,54 @@ func _process(delta: float) -> void:
 		var tp := _otter_node.get_node_or_null("TailPivot") as Node3D
 		if tp != null:
 			tp.rotation.x = sin(_time_acc * 3.1) * 0.12
+	# M6: Gentle breeze sway on planted cliff-edge Lily of the Valley stems!
+	if not _lily_pivots.is_empty():
+		var keep_l: Array[Dictionary] = []
+		for lp_d in _lily_pivots:
+			var raw_l: Variant = lp_d.get("node", null)
+			if raw_l != null and is_instance_valid(raw_l):
+				var lp_n := raw_l as Node3D
+				lp_n.rotation.z = sin(_time_acc * 2.1 + float(lp_d["phase"])) * 0.065
+				keep_l.append(lp_d)
+		_lily_pivots = keep_l
+	# M6: Saturday Concert Stage warm breathing glow, floating pixel 8th-notes & bokeh motes (static-safe in headless!)
+	if _concert_active and _concert_stage_light != null and is_instance_valid(_concert_stage_light):
+		_concert_stage_light.light_energy = 0.62 + (sin(_time_acc * 4.2) * 0.05 if _concert_playing else 0.0)
+	if _concert_active and _concert_playing and DisplayServer.get_name() != "headless":
+		_concert_note_acc += delta
+		if _concert_note_acc >= 0.55 and _concert_notes.size() < 6 and _concert_stage_root != null and is_instance_valid(_concert_stage_root):
+			_concert_note_acc = 0.0
+			_spawn_concert_music_note(_concert_stage_root.global_position + Vector3(0.0, 1.55, 3.85))
+	if not _concert_notes.is_empty():
+		var keep_n: Array[Dictionary] = []
+		for nd in _concert_notes:
+			var raw_n: Variant = nd.get("node", null)
+			var nt := float(nd["t"]) + delta
+			var ndur := float(nd["dur"])
+			if nt >= ndur or raw_n == null or not is_instance_valid(raw_n):
+				if raw_n != null and is_instance_valid(raw_n):
+					(raw_n as Node3D).queue_free()
+			else:
+				var nn := raw_n as Node3D
+				var u := nt / ndur
+				var base_p: Vector3 = nd["base"] as Vector3
+				nn.position = base_p + Vector3(sin(u * TAU * 1.2 + float(nd["phase"])) * 0.24, nt * 0.52, 0.0)
+				var sc_n := lerpf(0.86, 1.0, minf(1.0, nt / 0.22))
+				nn.scale = Vector3.ONE * sc_n
+				nd["t"] = nt
+				keep_n.append(nd)
+		_concert_notes = keep_n
+	if not _concert_bokeh.is_empty() and DisplayServer.get_name() != "headless":
+		var keep_b: Array[Dictionary] = []
+		for bd_m in _concert_bokeh:
+			var raw_b: Variant = bd_m.get("node", null)
+			if raw_b != null and is_instance_valid(raw_b):
+				var bn := raw_b as Node3D
+				var bp: Vector3 = bd_m["base"] as Vector3
+				var ph_b := float(bd_m["phase"])
+				bn.position = bp + Vector3(sin(_time_acc * 0.7 + ph_b) * 0.14, sin(_time_acc * 1.1 + ph_b * 1.3) * 0.12, 0.0)
+				keep_b.append(bd_m)
+		_concert_bokeh = keep_b
 	if not _meteor_streaks.is_empty():
 		var keep_m: Array[Dictionary] = []
 		for ms in _meteor_streaks:
@@ -1908,6 +1977,16 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "flower":
+		var fiid := String(p.get("item_id", ""))
+		if fiid == "flower_lily_of_valley":
+			var l_wrap := Node3D.new()
+			l_wrap.scale = Vector3.ONE * 1.65
+			IsleItemModelForgeScript._build_lily_of_valley(l_wrap, true)
+			root.add_child(l_wrap)
+			var lpiv := l_wrap.get_node_or_null("StemArchPivot") as Node3D
+			if lpiv != null:
+				_lily_pivots.append({"node": lpiv, "phase": float((cx * 17 + cz * 31) % 62) * 0.1})
+			return root
 		var fh := absi(cx * 919 ^ cz * 4211)
 		var fvars := ["default", "lavender_field", "coral_poppies"]
 		var inst := _instantiate_catalog_block("env_wildflower_patch", fvars[fh % fvars.size()])
@@ -2459,3 +2538,180 @@ func spawn_wish_stardust(player_pos: Vector3) -> void:
 		st.position = ctr
 		_fx_root.add_child(st)
 		_wish_stars.append({"node": st, "center": ctr, "angle": float(i) * TAU / 8.0, "t": 0.0, "dur": 0.58})
+
+
+func is_concert_spectator(vid: String) -> bool:
+	return _concert_spectator_ids.has(vid.strip_edges().to_lower())
+
+
+func sync_m6_concert_stage(concert_active: bool, is_playing: bool, villagers: Variant = null, autonomy_ref: Variant = null) -> void:
+	## Carbon M6 §1.3: Saturday Evening Plaza Acoustic Guitar Stage (`PlazaConcertStage`).
+	## Shifts PlazaCampfire cleanly to (3.15, 0, 4.55) to avoid overlap; builds woven rug, oak stool,
+	## open leather guitar case, brass music stand, 7-bulb warm Edison string lights, OmniLight3D (#FFB868),
+	## 4 wide-arc audience chairs leaving central sightline to Xian 100% unobstructed, and warm night bokeh motes!
+	_concert_active = concert_active
+	_concert_playing = is_playing
+	if _landmarks_root == null or tile_map == null:
+		_concert_spectator_ids.clear()
+		return
+	var hall_n: Node3D = null
+	for ch in _landmarks_root.get_children():
+		if ch.name in ["ResidentServicesHall", "ResidentServicesTent"]:
+			hall_n = ch as Node3D
+			break
+	if hall_n != null:
+		var fire_n := hall_n.get_node_or_null("PlazaCampfire") as Node3D
+		if fire_n != null:
+			fire_n.position = Vector3(3.15, 0.0, 4.55) if concert_active else Vector3(0.0, 0.0, 4.10)
+
+	if not concert_active:
+		_concert_spectator_ids.clear()
+		if _concert_stage_root != null and is_instance_valid(_concert_stage_root):
+			_concert_stage_root.queue_free()
+			_concert_stage_root = null
+			_concert_stage_light = null
+		_concert_bokeh.clear()
+		return
+
+	if _concert_stage_root == null or not is_instance_valid(_concert_stage_root):
+		var st := Node3D.new()
+		st.name = "PlazaConcertStage"
+		var po := tile_map.get_plaza_origin()
+		var hall_w := tile_map.cell_center_world(po.x + 3, po.y + 2)
+		st.position = Vector3(hall_w.x, hall_w.y, hall_w.z)
+		_landmarks_root.add_child(st)
+		_concert_stage_root = st
+
+		# Central woven rug & sage trim
+		var rug := _make_palette_box(Vector3(2.40, 0.035, 1.65), "fabric_cream")
+		rug.position = Vector3(0.0, 0.018, 3.85); st.add_child(rug)
+		var trim := _make_palette_box(Vector3(2.04, 0.042, 1.32), "wall_sage")
+		trim.position = Vector3(0.0, 0.022, 3.85); st.add_child(trim)
+
+		# Musician high oak stool
+		var stool_top := _make_palette_box(Vector3(0.50, 0.07, 0.50), "wood_oak")
+		stool_top.position = Vector3(0.0, 0.52, 3.72); st.add_child(stool_top)
+		for lx in [-0.16, 0.16]:
+			for lz in [-0.16, 0.16]:
+				var leg := _make_palette_box(Vector3(0.055, 0.50, 0.055), "wood_dark")
+				leg.position = Vector3(lx, 0.25, 3.72 + lz); st.add_child(leg)
+		var footring := _make_palette_box(Vector3(0.36, 0.03, 0.36), "brass_gold")
+		footring.position = Vector3(0.0, 0.18, 3.72); st.add_child(footring)
+
+		# Open vintage leather guitar case (left) + Brass music stand (right)
+		var gcase := _make_palette_box(Vector3(0.76, 0.12, 0.34), "wood_dark")
+		gcase.position = Vector3(-0.92, 0.06, 3.65); gcase.rotation_degrees.y = 18.0; st.add_child(gcase)
+		var glining := _make_palette_box(Vector3(0.68, 0.04, 0.26), "wall_sage")
+		glining.position = Vector3(-0.92, 0.125, 3.65); glining.rotation_degrees.y = 18.0; st.add_child(glining)
+		var mstand_pole := _make_palette_box(Vector3(0.045, 0.92, 0.045), "iron_dark")
+		mstand_pole.position = Vector3(0.78, 0.46, 4.02); st.add_child(mstand_pole)
+		var mstand_board := _make_palette_box(Vector3(0.42, 0.30, 0.035), "wood_oak")
+		mstand_board.position = Vector3(0.78, 0.94, 4.02); mstand_board.rotation_degrees = Vector3(-28.0, -24.0, 0.0); st.add_child(mstand_board)
+		var mstand_sheet := _make_palette_box(Vector3(0.34, 0.24, 0.042), "wall_cream")
+		mstand_sheet.position = Vector3(0.78, 0.945, 4.03); mstand_sheet.rotation_degrees = Vector3(-28.0, -24.0, 0.0); st.add_child(mstand_sheet)
+
+		# Edison String Light Arch Posts (set wide on outer plaza shoulders so Mai & Kui stay 100% unobstructed!)
+		for px_p in [-3.30, 3.30]:
+			var post := _make_palette_box(Vector3(0.14, 2.35, 0.14), "wood_cedar")
+			post.position = Vector3(px_p, 1.175, 4.10); st.add_child(post)
+			var plinth := _make_palette_box(Vector3(0.34, 0.22, 0.34), "stone_warm")
+			plinth.position = Vector3(px_p, 0.11, 4.10); st.add_child(plinth)
+		for bi in range(7):
+			var u := float(bi) / 6.0
+			var bx := lerpf(-3.05, 3.05, u)
+			var sag := 4.0 * u * (1.0 - u) * 0.34
+			var by := 2.28 - sag
+			var cap := _make_palette_box(Vector3(0.08, 0.08, 0.08), "brass_gold")
+			cap.position = Vector3(bx, by, 4.10); st.add_child(cap)
+			var bulb := _make_box_mesh(Vector3(0.13, 0.16, 0.13), Color("#FFD27D"), true)
+			bulb.position = Vector3(bx, by - 0.11, 4.10); st.add_child(bulb)
+			if bi < 6:
+				var nx := lerpf(-3.05, 3.05, float(bi + 1) / 6.0)
+				var ny := 2.28 - 4.0 * (float(bi + 1) / 6.0) * (1.0 - float(bi + 1) / 6.0) * 0.34
+				var wire := _make_palette_box(Vector3(1.04, 0.03, 0.03), "iron_dark")
+				wire.position = Vector3((bx + nx) * 0.5, (by + ny) * 0.5 + 0.02, 4.10); st.add_child(wire)
+
+		var sl := OmniLight3D.new()
+		sl.position = Vector3(0.0, 2.15, 4.30)
+		sl.light_color = Color("#FFB868")
+		sl.light_energy = 0.72
+		sl.omni_range = 6.4
+		sl.omni_attenuation = 1.55
+		st.add_child(sl)
+		_concert_stage_light = sl
+
+		# 4 Wide-Arc Audience Chairs (leaves central x in [-1.6, +1.6] 100% open so Xian's face & guitar are NEVER occluded!)
+		var seats := [
+			{"p": Vector3(-3.05, 0.0, 5.15), "ry": 146.0},
+			{"p": Vector3(-2.15, 0.0, 6.25), "ry": 160.0},
+			{"p": Vector3(2.15, 0.0, 6.25), "ry": -160.0},
+			{"p": Vector3(3.05, 0.0, 5.15), "ry": -146.0},
+		]
+		for si in range(seats.size()):
+			var s_pos: Vector3 = seats[si]["p"] as Vector3
+			var s_ry: float = float(seats[si]["ry"])
+			var ch_node := Node3D.new()
+			ch_node.position = s_pos; ch_node.rotation_degrees.y = s_ry
+			var seat_b := _make_palette_box(Vector3(0.50, 0.06, 0.44), "fabric_cream")
+			seat_b.position = Vector3(0.0, 0.38, 0.0); ch_node.add_child(seat_b)
+			var back_b := _make_palette_box(Vector3(0.50, 0.38, 0.06), "wood_oak")
+			back_b.position = Vector3(0.0, 0.58, -0.20); ch_node.add_child(back_b)
+			for clx in [-0.20, 0.20]:
+				for clz in [-0.17, 0.17]:
+					var cleg := _make_palette_box(Vector3(0.05, 0.38, 0.05), "wood_cedar")
+					cleg.position = Vector3(clx, 0.19, clz); ch_node.add_child(cleg)
+			st.add_child(ch_node)
+
+		# 8 Warm Night Bokeh Motes
+		_concert_bokeh.clear()
+		for mi in range(8):
+			var ang := float(mi) * TAU / 8.0
+			var rad := 2.2 + float(mi % 2) * 0.9
+			var bp := Vector3(cos(ang) * rad, 1.0 + float(mi % 3) * 0.55, 3.9 + sin(ang) * 0.9)
+			var mcol := Color("#FFE29A", 0.36) if mi % 2 == 0 else Color("#F9B7A2", 0.28)
+			var mote := _make_box_mesh(Vector3(0.14, 0.14, 0.02), mcol, true)
+			mote.rotation_degrees.z = 45.0
+			mote.position = bp
+			st.add_child(mote)
+			_concert_bokeh.append({"node": mote, "base": bp, "phase": float(mi) * 0.9})
+
+	# Position up to 3 autonomy-owned resident spectators on the wide outer wings (respects Agent leases & NEVER blocks Xian's face!)
+	_concert_spectator_ids.clear()
+	if villagers != null and _concert_stage_root != null:
+		var ros: Dictionary = villagers.get("roster") as Dictionary
+		var seat_offsets := [Vector3(-3.05, 0.0, 5.15), Vector3(3.05, 0.0, 5.15), Vector3(-2.15, 0.0, 6.25)]
+		var placed_s := 0
+		for vid_k in ros.keys():
+			if placed_s >= seat_offsets.size():
+				break
+			var cid := String(vid_k).strip_edges().to_lower()
+			if autonomy_ref != null and autonomy_ref.has_method("get_owner") and String(autonomy_ref.call("get_owner", cid)) != "autonomy":
+				continue
+			var act := get_npc_actor(cid)
+			if act != null:
+				var target_p: Vector3 = _concert_stage_root.position + (seat_offsets[placed_s] as Vector3)
+				act.current_anchor_pos = target_p
+				act.position = target_p
+				_concert_spectator_ids.append(cid)
+				placed_s += 1
+	if is_playing and _concert_stage_root != null and _concert_notes.is_empty() and DisplayServer.get_name() != "headless":
+		for ni in range(3):
+			_spawn_concert_music_note(_concert_stage_root.global_position + Vector3(-0.75 + float(ni) * 0.75, 1.75 + float(ni) * 0.22, 3.65))
+
+
+func _spawn_concert_music_note(origin_w: Vector3) -> void:
+	if _fx_root == null:
+		return
+	var cols: Array[Color] = [Color("#F08A5D"), Color("#F8D466"), Color("#8FD6A0")]
+	var col: Color = cols[_concert_notes.size() % cols.size()]
+	var note := Node3D.new()
+	var head := _make_box_mesh(Vector3(0.16, 0.12, 0.05), col, true)
+	note.add_child(head)
+	var stem := _make_box_mesh(Vector3(0.045, 0.26, 0.05), col, true)
+	stem.position = Vector3(0.065, 0.13, 0.0); note.add_child(stem)
+	var flag := _make_box_mesh(Vector3(0.12, 0.055, 0.05), col, true)
+	flag.position = Vector3(0.115, 0.23, 0.0); note.add_child(flag)
+	var bpos := origin_w + Vector3(randf_range(-0.35, 0.35), 0.0, 0.0)
+	note.position = bpos
+	_fx_root.add_child(note)
+	_concert_notes.append({"node": note, "base": bpos, "t": 0.0, "dur": 2.20, "phase": randf_range(0.0, TAU)})

@@ -249,7 +249,7 @@ func _matches_shelf_filter(iid: String) -> bool:
 	if db == null or not db.has_item(iid) or db.item_has_tag(iid, "unsellable"):
 		return false
 	var cat := db.get_item_category(iid)
-	if not (cat in ["furniture", "fish", "bug", "fossil"]):
+	if not (cat in ["furniture", "fish", "bug", "fossil", "flower"]):
 		return false
 	if _shelf_cat == "all":
 		return true
@@ -257,7 +257,7 @@ func _matches_shelf_filter(iid: String) -> bool:
 		return cat in ["fish", "bug", "fossil"]
 	var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
 	if _shelf_cat == "floor":
-		return cat == "furniture" and (layer == "floor" or layer == "rug")
+		return (cat == "furniture" or cat == "flower") and (layer == "floor" or layer == "rug")
 	if _shelf_cat == "surface":
 		return layer == "surface"
 	if _shelf_cat == "wall":

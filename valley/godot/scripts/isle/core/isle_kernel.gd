@@ -61,6 +61,9 @@ const IsleDesignsScript = preload("res://scripts/isle/activities/isle_designs.gd
 const IsleDivingScript = preload("res://scripts/isle/activities/isle_diving.gd")
 const IsleVisitorsScript = preload("res://scripts/isle/facilities/isle_visitors.gd")
 const IsleStarlightScript = preload("res://scripts/isle/meta/isle_starlight.gd")
+const IsleIslandEvalScript = preload("res://scripts/isle/meta/isle_island_eval.gd")
+const IsleConcertScript = preload("res://scripts/isle/facilities/isle_concert.gd")
+const IsleHomeEvalScript = preload("res://scripts/isle/meta/isle_home_eval.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 
 const MUSEUM_ENABLED: bool = false # Deferred per user scope ("大头菜和博物馆可以先不做")
@@ -106,6 +109,9 @@ var designs: IsleDesignsScript
 var diving: IsleDivingScript
 var visitors: IsleVisitorsScript
 var starlight: IsleStarlightScript
+var island_eval: IsleIslandEvalScript
+var concert: IsleConcertScript
+var home_eval: IsleHomeEvalScript
 var sea_field: IsleSeaFieldScript
 var swim_state: IsleSwimStateScript
 var swim_motor: IsleSwimMotorScript
@@ -139,6 +145,19 @@ var _splash_ring_pos: Vector3 = Vector3.ZERO
 var _splash_ring_t: float = 0.0
 var _m5_effect_acc: float = 0.0
 var _last_visitors_today_sig: String = ""
+var _last_concert_stage_sig: String = ""
+var _last_sprint_cell: Vector2i = Vector2i(-1, -1)
+var _live_song_id: String = ""
+var _live_song_steps_left: int = 0
+var _live_song_step_idx: int = 0
+var _live_song_acc: float = 0.0
+var _live_song_freqs: Array[float] = []
+var _live_song_bpm: float = 96.0
+var _pending_concert_req: Dictionary = {}
+var _indoor_jukebox_acc: float = 0.0
+var _indoor_jukebox_step: int = 0
+var _indoor_jukebox_freqs: Array[float] = []
+var _indoor_jukebox_id: String = ""
 
 
 func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "") -> Dictionary:
@@ -221,6 +240,9 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	diving = IsleDivingScript.new()
 	visitors = IsleVisitorsScript.new()
 	starlight = IsleStarlightScript.new()
+	island_eval = IsleIslandEvalScript.new()
+	concert = IsleConcertScript.new()
+	home_eval = IsleHomeEvalScript.new()
 	sea_field = IsleSeaFieldScript.new()
 	swim_state = IsleSwimStateScript.new()
 	swim_motor = IsleSwimMotorScript.new()
@@ -273,6 +295,9 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	session.register_module("diving", _wrap_module(diving))
 	session.register_module("visitors", _wrap_module(visitors))
 	session.register_module("starlight", _wrap_module(starlight))
+	session.register_module("island_eval", _wrap_module(island_eval))
+	session.register_module("concert", _wrap_module(concert))
+	session.register_module("home_eval", _wrap_module(home_eval))
 	session.register_module("resident_gateway", resident_gateway)
 	# P0-New: Register Mystery Island tour_map & Diving runtime as in-memory transactional rollback participants (NEVER persisted to isle.json!)
 	session.register_ephemeral_module("mystery_tour_map", mystery_tour.export_tour_ephemeral, mystery_tour.import_tour_ephemeral)
@@ -315,6 +340,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 				wallet.add_pocket_bells(2500, false)
 				villagers.ensure_m4_bootstrap(db, tile_map)
 				IsleDayRolloverScript.ensure_m5_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map, _get_player_base_recipe("clover"))
+				IsleDayRolloverScript.ensure_m6_bootstrap(db, _m3_bundle(), tile_map)
 			return {"ok": true}
 		)
 		if not bool(gen_res.get("ok", false)):
@@ -342,6 +368,12 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 				session.commit_op("system", "m5_bootstrap", func() -> Dictionary:
 					var booted5 := IsleDayRolloverScript.ensure_m5_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map, _get_player_base_recipe(onboarding.player_preset))
 					return {"ok": true, "bootstrapped": booted5}
+				)
+			# Same-day v5 -> v6 save bootstrap (evaluates island stars & syncs 3-star concert/designer unlock!)
+			if not island_eval.bootstrapped:
+				session.commit_op("system", "m6_bootstrap", func() -> Dictionary:
+					var booted6 := IsleDayRolloverScript.ensure_m6_bootstrap(db, _m3_bundle(), tile_map)
+					return {"ok": true, "bootstrapped": booted6}
 				)
 
 	var allow_ugc_sweep := (not session.read_only) and (not session.commit_unknown_locked) and (not bool(open_res.get("recovered_from_backup", false)))
@@ -412,6 +444,24 @@ func _validate_cross_module_consistency() -> String:
 			var did := String(closet.worn_design[wk])
 			if not did.is_empty() and designs.get_slot_by_id(did).is_empty():
 				return "corrupt_dangling_worn_design"
+	if concert != null and concert.debut_played:
+		if island_eval != null and not island_eval.island_designer_unlocked:
+			return "corrupt_concert_designer_mismatch"
+		if onboarding != null and onboarding.phone_unlocked and not onboarding.is_app_unlocked("designer"):
+			return "corrupt_concert_phone_designer_mismatch"
+	elif concert != null and not concert.debut_played:
+		if island_eval != null and island_eval.island_designer_unlocked:
+			return "corrupt_designer_without_debut"
+		if onboarding != null and onboarding.is_app_unlocked("designer"):
+			return "corrupt_phone_designer_without_debut"
+	if island_eval != null and island_eval.golden_can_diy_granted and diy != null and not diy.is_learned("diy_golden_watering_can"):
+		return "corrupt_golden_can_diy_missing"
+	if concert != null and db != null:
+		for tid in concert.jukebox_tracks:
+			if not db.songs_by_id.has(tid):
+				return "corrupt_unknown_jukebox_song"
+		if not concert.active_indoor_song_id.is_empty() and not db.songs_by_id.has(concert.active_indoor_song_id):
+			return "corrupt_unknown_active_jukebox_song"
 	return ""
 
 
@@ -719,6 +769,7 @@ func _mount_ui() -> void:
 	ui_root.setup_m3(db, pockets, wallet, clock, onboarding, shop, nook_stop, home, turnips, mailbox, thumb_baker)
 	ui_root.setup_m4(db, pockets, wallet, clock, town_hall, construction, villagers, mystery_tour, autonomy, resident_gateway, thumb_baker, cat)
 	ui_root.setup_m5(db, closet, tailor, designs, visitors, pockets, wallet, clock, thumb_baker, town_hall)
+	ui_root.setup_m6(db, island_eval, concert, home_eval, pockets, diy)
 	ui_root.setup_interior(game, cat, db, pockets, home, interior_stage, player_controller, player_actor, thumb_baker)
 	ui_root.setup_camera_mode(camera_rig, onboarding, clock)
 	thumb_baker.thumbnails_ready.connect(func() -> void:
@@ -800,6 +851,13 @@ func _mount_ui() -> void:
 	ui_root.visitor_claim_star_diy_requested.connect(_on_visitor_claim_star_diy)
 	ui_root.visitor_turn_in_gull_parts_requested.connect(_on_visitor_turn_in_gull_parts)
 	ui_root.visitor_buy_stall_item_requested.connect(_on_visitor_buy_stall_item)
+	ui_root.town_hall_refresh_rating_requested.connect(func() -> void: evaluate_island_op())
+	ui_root.town_hall_claim_golden_can_requested.connect(func() -> void: claim_golden_can_diy_op())
+	ui_root.home_simulate_hha_requested.connect(_on_home_simulate_hha)
+	ui_root.concert_request_live_requested.connect(func(rm: String, arg: String) -> void: perform_concert_op(rm, arg))
+	ui_root.concert_finish_live_requested.connect(func() -> void: finish_live_concert_op())
+	ui_root.concert_register_record_requested.connect(func(sl: int) -> void: register_jukebox_record_op(sl))
+	ui_root.concert_play_jukebox_requested.connect(func(sid: String) -> void: play_jukebox_song_op(sid))
 
 
 func _sync_ground_actor_contacts(delta: float) -> void:
@@ -1044,8 +1102,11 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 						"face_pos": npos,
 					})
 				elif not on_tour and nid_s == "secretary_kui":
+					actions.append({"kind": "town_hall_rating", "label": "岛屿星级", "icon": "star_rating", "stand_pos": stand_n, "face_pos": npos})
 					actions.append({"kind": "town_hall_counter", "label": "岛务柜台", "icon": "flag", "stand_pos": stand_n, "face_pos": npos})
 					actions.append({"kind": "villager_roster", "label": "伙伴名录", "icon": "users", "immediate": true})
+				elif not on_tour and nid_s == "musician_xian":
+					actions.append({"kind": "open_live_concert", "label": "点歌音乐会", "icon": "guitar", "stand_pos": stand_n, "face_pos": npos})
 				elif nid_s == "pilot_haiyan":
 					actions.append({"kind": "airport_counter", "label": "离岛出行" if not on_tour else "返回本岛", "icon": "plane", "stand_pos": stand_n, "face_pos": npos})
 				elif not on_tour and nid_s == "curator_moyu" and MUSEUM_ENABLED and museum != null and museum.stage != "none":
@@ -1091,6 +1152,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 					actions.append({"kind": "home_hub", "label": "进帐篷" if home.stage <= 0 else "进屋", "icon": "home", "stand_pos": stand_h, "face_pos": amap.cell_center_world(tc.x + 1, tc.y + 1)})
 					if home.stage >= 1:
 						actions.append({"kind": "open_home_storage", "label": "仓库", "icon": "package", "stand_pos": stand_h, "face_pos": door_w})
+						actions.append({"kind": "open_home_hha", "label": "家装评鉴", "icon": "trophy", "stand_pos": stand_h, "face_pos": door_w})
 						actions.append({"kind": "open_home_upgrade", "label": "扩建", "icon": "roof", "stand_pos": stand_h, "face_pos": door_w})
 					actions.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": amap.cell_center_world(mb_c.x, mb_c.y + 1), "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
 				return actions
@@ -1200,6 +1262,13 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			actions.append({"kind": "pickup_bottle", "pid": String(gp["id"]), "label": "漂流瓶", "icon": "gift", "stand_pos": gpos, "face_pos": gpos})
 		elif gk == "weed":
 			actions.append({"kind": "pickup", "cell": cell, "label": "拔草", "icon": "leaf", "stand_pos": gpos, "face_pos": gpos})
+		elif gk == "flower":
+			var has_sh_fl := _find_tool_slot_by_kind("shovel") >= 0
+			var adj_fl := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+			var sp_fl := amap.cell_center_world(adj_fl.x, adj_fl.y) if adj_fl.x >= 0 else gpos
+			var fl_iid := IsleRocksAndDigScript.resolve_flower_dig_item_id(gp, db)
+			var fl_nm := db.get_item_name(fl_iid) if (not fl_iid.is_empty() and db.has_item(fl_iid)) else "花朵"
+			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": ("挖·%s" % fl_nm.substr(0, 3)) if has_sh_fl else "需铲子", "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "disabled": not has_sh_fl, "stand_pos": sp_fl, "face_pos": gpos})
 		elif gk == "ground_item" or gk == "shell" or gk == "star_shard":
 			var nm := db.get_item_name(String(gp.get("item_id", "")))
 			actions.append({"kind": "pickup", "cell": cell, "label": "拾·%s" % nm.substr(0, 3), "icon": "meteor" if gk == "star_shard" else "hand", "stand_pos": gpos, "face_pos": gpos})
@@ -1392,6 +1461,16 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 	if k == "town_hall_counter":
 		ui_root.open_town_hall("tune")
 		return
+	if k == "town_hall_rating":
+		evaluate_island_op(true)
+		ui_root.open_town_hall("rating")
+		return
+	if k == "open_live_concert":
+		_open_musician_xian_interaction()
+		return
+	if k == "open_home_hha":
+		ui_root.open_home("hha")
+		return
 	if k == "airport_counter":
 		ui_root.open_airport()
 		return
@@ -1497,6 +1576,7 @@ func _process(delta: float) -> void:
 		if interior_stage != null and interior_stage.is_active:
 			interior_stage.tick(delta)
 			_update_indoor_context_prompt()
+			_tick_indoor_jukebox_audio(delta)
 		else:
 			var pc := get_player_cell()
 			var dt_live := clock.get_datetime()
@@ -1552,6 +1632,7 @@ func _process(delta: float) -> void:
 			var on_tour_live := (mystery_tour != null and mystery_tour.is_active)
 			var amap_live := _active_outdoor_map()
 			_tick_m5_outdoor_runtime(delta, pc, dt_live, on_tour_live)
+			_tick_m6_outdoor_runtime(delta, pc, on_tour_live)
 			if not on_tour_live and sky_gifts != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
 				sky_gifts.tick_balloon(delta, clock.get_local_unix_sec(), session.world_seed, tile_map, int(dt_live.get("hour", 10)))
 				if sky_gifts.balloon_active:
@@ -2013,6 +2094,7 @@ func _on_world_interact() -> void:
 				"filled_hole": ui_root.show_toast("已填平地洞")
 				"dug_stump": ui_root.show_toast("已铲除树桩")
 				"uprooted_tree": ui_root.show_toast("连根挖起了整棵树！可在口袋里选择原地移栽")
+				"dug_flower": ui_root.show_toast("连根挖起了 %s！（可重新种下或带回屋内装饰）" % db.get_item_name(String(sh_res.get("item_id", ""))))
 			if amap_sh == tile_map and tile_nav != null:
 				var sh_ac := IsleTileMapScript.cell_to_acre(cc.x, cc.y)
 				tile_nav.patch_acre(sh_ac.x, sh_ac.y)
@@ -2197,7 +2279,11 @@ func _talk_to_npc(npc_id: String) -> void:
 		_talk_to_steward()
 		return
 	if npc_id == "secretary_kui":
-		ui_root.open_town_hall("tune")
+		evaluate_island_op(true)
+		ui_root.open_town_hall("rating")
+		return
+	if npc_id == "musician_xian":
+		_open_musician_xian_interaction()
 		return
 	if npc_id == "pilot_haiyan":
 		ui_root.open_airport()
@@ -2848,6 +2934,9 @@ func _m3_bundle() -> Dictionary:
 		"diving": diving,
 		"visitors": visitors,
 		"starlight": starlight,
+		"island_eval": island_eval,
+		"concert": concert,
+		"home_eval": home_eval,
 		"onboarding": onboarding,
 	}
 
@@ -3450,11 +3539,14 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 		ui_root.show_toast("在 %s 上惬意地小憩了一会儿" % fname)
 		return
 	if sub == "music":
-		var timbre_key := "gramophone" if "record" in fiid else "radio"
-		if game != null and game.is_inside_tree():
-			ValleyToyboxSfxScript.play_instrument_note(timbre_key, game)
-		player_actor.show_pixel_bubble("music", "", 2.4)
-		ui_root.show_toast("%s 响起了轻快温暖的海岛小调～" % fname)
+		if ui_root != null and concert != null:
+			ui_root.open_concert("jukebox")
+		else:
+			var timbre_key := "gramophone" if "record" in fiid else "radio"
+			if game != null and game.is_inside_tree():
+				ValleyToyboxSfxScript.play_instrument_note(timbre_key, game)
+			player_actor.show_pixel_bubble("music", "", 2.4)
+			ui_root.show_toast("%s 响起了轻快温暖的海岛小调～" % fname)
 		return
 	if sub == "hearth":
 		_play_world_foley("lamp_on")
@@ -3804,6 +3896,8 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 	if not bool(res.get("ok", false)):
 		return res
 	_clear_outdoor_critter_runtime()
+	_cancel_live_concert_runtime()
+	_last_concert_stage_sig = ""
 	# Switch render & nav targets to tour_map (kernel.tile_map stays fenced & untouched!)
 	var tmap: IsleTileMapScript = mystery_tour.tour_map
 	var tnav: IsleTileNavScript = mystery_tour.tour_nav
@@ -3817,6 +3911,7 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 	if world_props != null:
 		world_props.tile_map = tmap
 		world_props.clear_dynamic_props()
+		world_props.sync_m6_concert_stage(false, false, null)
 		world_props.rebuild_landmarks(onboarding, null, null, true)
 		world_props.sync_npcs(onboarding, null, null, null, String(res.get("recruit_vid", "")), true)
 		world_props.sync_active_props(acre, 1, true)
@@ -3867,7 +3962,9 @@ func return_from_mystery_tour() -> Dictionary:
 		world_props.tile_map = tile_map
 		world_props.clear_dynamic_props()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false)
+		_last_concert_stage_sig = ""
 		_sync_main_island_npcs()
+		_sync_m6_concert_stage(true)
 		world_props.sync_active_props(acre, 1, true)
 		world_props.sync_m5_world_effects(diving, designs)
 	if ui_root != null and ui_root.hud != null:
@@ -3942,19 +4039,28 @@ func _refresh_player_closet_appearance() -> void:
 
 
 func _get_visitors_today_ids() -> Array[String]:
-	if visitors == null or clock == null:
-		return []
+	var out: Array[String] = []
+	if clock == null:
+		return out
+	var cur_dk := clock.get_current_day_key()
+	var hw_dk := clock.high_water_day_key
 	var hr := int(clock.get_datetime().get("hour", 10))
-	return visitors.get_visitors_today(clock.get_current_day_key(), clock.high_water_day_key, hr)
+	if visitors != null:
+		for vid in visitors.get_visitors_today(cur_dk, hw_dk, hr):
+			out.append(vid)
+	if concert != null and concert.is_xian_on_plaza(cur_dk, hw_dk, hr, clock.is_clock_rolled_back(), _live_song_steps_left > 0) and not out.has("musician_xian"):
+		out.append("musician_xian")
+	return out
 
 
 func _sync_main_island_npcs() -> void:
-	## Single authoritative main-island NPC sync so Town Hall upgrades, villager recruits & rollovers NEVER wipe today's visitors!
+	## Single authoritative main-island NPC sync so Town Hall upgrades, villager recruits & rollovers NEVER wipe today's visitors or Musician Xian!
 	if world_props == null:
 		return
 	var vis_now := _get_visitors_today_ids()
 	_last_visitors_today_sig = ",".join(vis_now)
 	world_props.sync_npcs(onboarding, museum, villagers, town_hall, "", false, vis_now)
+	_sync_m6_concert_stage(false)
 
 
 func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, on_tour_live: bool) -> void:
@@ -4645,3 +4751,334 @@ func _on_visitor_buy_stall_item(stock_idx: int) -> void:
 			ui_root.visitor_modal.set_status("衣橱里已有同款同色衣物啦")
 		else:
 			ui_root.visitor_modal.set_status("随身铃钱不足")
+
+
+# ==============================================================================
+# M6: Island Star Rating, Saturday Acoustic Concert, Jukebox & Home Aesthetics
+# ==============================================================================
+
+func _sync_m6_concert_stage(force: bool = false) -> void:
+	if world_props == null or clock == null or concert == null:
+		return
+	var on_tour := (mystery_tour != null and mystery_tour.is_active)
+	var cur_dk := clock.get_current_day_key()
+	var hw_dk := clock.high_water_day_key
+	var hr := int(clock.get_datetime().get("hour", 10))
+	var rb := clock.is_clock_rolled_back()
+	var perf_now := _live_song_steps_left > 0
+	var active := (not on_tour) and concert.is_xian_on_plaza(cur_dk, hw_dk, hr, rb, perf_now)
+	var playing := active and (perf_now or concert.is_concert_window_open(cur_dk, hw_dk, hr, rb))
+	var sig := "%s|%s|%d" % [str(active), str(playing), villagers.get_villager_count() if villagers != null else 0]
+	if force or sig != _last_concert_stage_sig:
+		_last_concert_stage_sig = sig
+		world_props.sync_m6_concert_stage(active, playing, villagers, autonomy)
+
+
+static func _compile_song_freqs(sdef: Dictionary) -> Array[float]:
+	## Compiles 16-bar scale-degree `bars` + `root_hz` into exact 64-step acoustic guitar frequencies (0.0 = rest).
+	const MAJOR_SEMITONES := [0, 2, 4, 5, 7, 9, 11, 12, 14, 16]
+	var out: Array[float] = []
+	var root_hz := float(sdef.get("root_hz", 261.63))
+	var bars_v: Variant = sdef.get("bars", [])
+	if bars_v is Array:
+		for bar in (bars_v as Array):
+			if bar is Array:
+				for deg_v in (bar as Array):
+					var deg := int(deg_v)
+					if deg < 0:
+						out.append(0.0)
+					else:
+						var semi: int = MAJOR_SEMITONES[clampi(deg, 0, MAJOR_SEMITONES.size() - 1)]
+						out.append(root_hz * pow(2.0, float(semi) / 12.0))
+	if out.is_empty():
+		out = [root_hz, root_hz * 1.25, root_hz * 1.5, root_hz * 2.0]
+	return out
+
+
+func _tick_m6_outdoor_runtime(delta: float, pc: Vector2i, on_tour_live: bool) -> void:
+	if not on_tour_live:
+		_sync_m6_concert_stage(false)
+		# P1-03: Sprinting flower trample commits atomically through session.commit_op (strictly honors read_only & rollback!).
+		if player_controller != null and player_controller.is_running() and pc != _last_sprint_cell:
+			_last_sprint_cell = pc
+			if session != null and not session.read_only and not session.commit_unknown_locked and IsleIslandEvalScript.can_trample_flower_at(tile_map, pc.x, pc.y):
+				var tr_res := session.commit_op("player", "trample_flower", func() -> Dictionary:
+					var tr := IsleIslandEvalScript.try_trample_flower_at(tile_map, pc.x, pc.y, true)
+					if not bool(tr.get("trampled", false)):
+						return {"ok": false, "reason": String(tr.get("reason", "not_trampled"))}
+					tr["ok"] = true
+					return tr
+				)
+				if bool(tr_res.get("ok", false)) and world_props != null:
+					world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
+		elif player_controller == null or not player_controller.is_running():
+			_last_sprint_cell = pc
+
+	# Live Plaza Acoustic Guitar 16-bar Sequencer (P1-04: settles atomically upon final 64th note!)
+	if not on_tour_live and _live_song_steps_left > 0 and not _live_song_freqs.is_empty():
+		var step_dur := 60.0 / maxf(60.0, _live_song_bpm) * 0.5
+		_live_song_acc += delta
+		if _live_song_acc >= step_dur:
+			_live_song_acc -= step_dur
+			var freq: float = _live_song_freqs[_live_song_step_idx % _live_song_freqs.size()]
+			if freq > 1.0:
+				var is_bass := (_live_song_step_idx % 4 == 0)
+				var ctx: Node = game if (game != null and game.is_inside_tree()) else self
+				ValleyToyboxSfxScript.play_acoustic_guitar_note(freq, step_dur * 1.45, is_bass, ctx)
+			_live_song_step_idx += 1
+			_live_song_steps_left -= 1
+			if _live_song_steps_left <= 0:
+				finish_live_concert_op()
+
+
+func _tick_indoor_jukebox_audio(delta: float) -> void:
+	# P2-04: Home jukebox ONLY plays inside the player's own house (NEVER in Tailor Shop, General Store, or villager homes!).
+	if interior_stage == null or not interior_stage.is_active or interior_stage.site_id != "home:player":
+		return
+	if concert == null or concert.active_indoor_song_id.is_empty() or db == null:
+		return
+	var sdef := db.get_song_def(concert.active_indoor_song_id)
+	if sdef.is_empty():
+		return
+	if _indoor_jukebox_id != concert.active_indoor_song_id or _indoor_jukebox_freqs.is_empty():
+		_indoor_jukebox_id = concert.active_indoor_song_id
+		_indoor_jukebox_freqs = _compile_song_freqs(sdef)
+	var bpm := float(int(sdef.get("bpm", 96)))
+	var step_dur := 60.0 / maxf(60.0, bpm) * 0.5
+	_indoor_jukebox_acc += delta
+	if _indoor_jukebox_acc >= step_dur:
+		_indoor_jukebox_acc -= step_dur
+		var freq: float = _indoor_jukebox_freqs[_indoor_jukebox_step % _indoor_jukebox_freqs.size()]
+		if freq > 1.0:
+			var ctx: Node = game if (game != null and game.is_inside_tree()) else self
+			ValleyToyboxSfxScript.play_acoustic_guitar_note(freq, step_dur * 1.35, _indoor_jukebox_step % 4 == 0, ctx)
+		_indoor_jukebox_step += 1
+
+
+func _start_live_song_playback(song_id: String) -> void:
+	if db == null:
+		return
+	var sdef := db.get_song_def(song_id)
+	if sdef.is_empty():
+		return
+	_live_song_id = song_id
+	_live_song_freqs = _compile_song_freqs(sdef)
+	_live_song_bpm = float(int(sdef.get("bpm", 96)))
+	_live_song_step_idx = 0
+	_live_song_steps_left = _live_song_freqs.size()
+	_live_song_acc = 0.0
+	if ui_root != null and ui_root.concert_modal != null:
+		ui_root.concert_modal.is_playing_live = true
+	if world_props != null:
+		_sync_m6_concert_stage(true)
+
+
+func _cancel_live_concert_runtime() -> void:
+	## Stops in-progress live concert audio/state cleanly without premature settlement (e.g., departing on Mystery Tour).
+	_live_song_id = ""
+	_live_song_steps_left = 0
+	_live_song_step_idx = 0
+	_live_song_acc = 0.0
+	_live_song_freqs.clear()
+	_pending_concert_req.clear()
+	if ui_root != null and ui_root.concert_modal != null:
+		ui_root.concert_modal.is_playing_live = false
+
+
+func _open_musician_xian_interaction() -> void:
+	if concert == null or clock == null:
+		return
+	var cur_dk := clock.get_current_day_key()
+	var hw_dk := clock.high_water_day_key
+	var hr := int(clock.get_datetime().get("hour", 10))
+	var rb := clock.is_clock_rolled_back()
+	if _live_song_steps_left <= 0 and not concert.is_concert_window_open(cur_dk, hw_dk, hr, rb):
+		if ui_root != null:
+			var msg := "时钟回拨期间暂不能点歌演出哦，恢复正常时间后再来找我吧。" if rb else "午安呀，我正在广场给木吉他调音～傍晚 18:00 音乐会正式开场，到时候记得来找我点歌！"
+			ui_root.open_dialogue([{"speaker_id": "musician_xian", "text": msg}])
+		return
+	if ui_root != null:
+		ui_root.open_concert("live_concert")
+
+
+func evaluate_island_op(silent: bool = false) -> Dictionary:
+	if island_eval == null or session == null:
+		return {"ok": false, "reason": "missing_dep"}
+	var res := session.commit_op("player", "eval_island", func() -> Dictionary:
+		var rep := island_eval.recompute(tile_map, db, villagers, town_hall, construction)
+		var unlocked_now := false
+		if int(rep.get("stars", 1)) >= 3 and concert != null and not concert.unlocked:
+			unlocked_now = concert.unlock_from_3star()
+		rep["ok"] = true
+		rep["concert_unlocked_now"] = unlocked_now
+		return rep
+	)
+	if bool(res.get("ok", false)):
+		if bool(res.get("concert_unlocked_now", false)):
+			_sync_main_island_npcs()
+		if ui_root != null:
+			if not silent:
+				var st := int(res.get("stars", 1))
+				ui_root.town_hall_modal.set_status("评估完成：%d 星（发展 %d · 自然 %d）" % [st, int(res.get("dev_pts", 0)), int(res.get("scenery_pts", 0))])
+				ui_root.show_toast("晴风岛当前评价：%d 星 · %s" % [st, String(res.get("star_title", ""))])
+			ui_root.refresh_all_views()
+	return res
+
+
+func claim_golden_can_diy_op() -> Dictionary:
+	if island_eval == null or session == null:
+		return {"ok": false, "reason": "missing_dep"}
+	var res := session.commit_op("player", "claim_golden_can_diy", func() -> Dictionary:
+		island_eval.recompute(tile_map, db, villagers, town_hall, construction)
+		return island_eval.grant_five_star_golden_can_if_eligible(diy, nook_miles)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if ui_root != null:
+			ui_root.town_hall_modal.set_status("已学会「金色浇水壶」DIY 配方！")
+			ui_root.show_toast("五星贺礼！已学会「金色浇水壶」DIY 配方！")
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ui_root.town_hall_modal.set_status("达到 5 星评价后即可领取金色浇水壶配方")
+	return res
+
+
+func perform_concert_op(req_mode: String = "title", arg: String = "song_01", finish_immediately: bool = false) -> Dictionary:
+	## P1-04 & P1-05: Validates eligibility & starts live 64-step plaza performance FIRST (keeping Xian + stage active!),
+	## then commits debut/vinyl/Designer unlock atomically upon song completion or explicit curtain-call skip!
+	_guard_clock_before_economic_op()
+	var lm := _require_land_mode(false, false)
+	if not bool(lm.get("ok", false)):
+		return lm
+	if _live_song_steps_left > 0 or not _pending_concert_req.is_empty():
+		return {"ok": false, "reason": "concert_already_performing"}
+	var cur_dk := clock.get_current_day_key()
+	var hw_dk := clock.high_water_day_key
+	var hr := int(clock.get_datetime().get("hour", 20))
+	var rb := clock.is_clock_rolled_back()
+	var prep := concert.prepare_concert_request(req_mode, arg, cur_dk, hw_dk, hr, session.world_seed, db, rb)
+	if not bool(prep.get("ok", false)):
+		if ui_root != null:
+			var rr := String(prep.get("reason", ""))
+			var emsg := "18:00 后才能点歌演出哦" if rr == "concert_not_open" else ("回拨时钟期间暂无法点歌" if rr == "clock_rolled_back" else "需要满 3 星才能开启广场音乐会")
+			ui_root.concert_modal.set_status(emsg)
+			ui_root.show_toast(emsg)
+		return prep
+
+	var sid := String(prep.get("song_id", "song_01"))
+	var sdef := prep.get("song", {}) as Dictionary
+	var s_title := String(sdef.get("title", sid))
+	_pending_concert_req = {
+		"mode": req_mode,
+		"arg": arg,
+		"song_id": sid,
+		"title": s_title,
+	}
+	_start_live_song_playback(sid)
+	_sync_main_island_npcs()
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	if ui_root != null:
+		ui_root.concert_modal.set_status("弦音正在演奏「%s」…（听完或点「跳至终曲」谢幕领黑胶）" % s_title)
+		ui_root.show_toast("弦音拨动琴弦，正在广场演奏「%s」～" % s_title)
+		ui_root.refresh_all_views()
+	if finish_immediately:
+		return finish_live_concert_op()
+	return {"ok": true, "performing": true, "song_id": sid, "title": s_title, "steps": _live_song_steps_left}
+
+
+func finish_live_concert_op() -> Dictionary:
+	## Atomically settles the currently performing live concert (final 64th step OR explicit skip/curtain call).
+	if _pending_concert_req.is_empty():
+		_cancel_live_concert_runtime()
+		return {"ok": false, "reason": "no_pending_concert"}
+	_guard_clock_before_economic_op()
+	var req := _pending_concert_req.duplicate(true)
+	_live_song_steps_left = 0
+	_live_song_acc = 0.0
+	_pending_concert_req.clear()
+	if ui_root != null and ui_root.concert_modal != null:
+		ui_root.concert_modal.is_playing_live = false
+
+	var cur_dk := clock.get_current_day_key()
+	var hw_dk := clock.high_water_day_key
+	var hr := int(clock.get_datetime().get("hour", 20))
+	var rb := clock.is_clock_rolled_back()
+	var locked_sid := String(req.get("song_id", "song_01"))
+	var res := session.commit_op("player", "concert_request", func() -> Dictionary:
+		# P1-04: Always settle the EXACT locked song_id that was played (never re-roll random/mood across day change!)
+		return concert.perform_concert_request(
+			"title",
+			locked_sid,
+			cur_dk, hw_dk, hr, session.world_seed, db, pockets, mailbox, island_eval, onboarding, nook_miles, rb, true
+		)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		var s_title := String(res.get("title", req.get("title", "")))
+		if bool(res.get("record_granted", false)) and thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
+			thumb_baker.call("queue_bake_item", String(res.get("record_id", "")), "")
+		_sync_main_island_npcs()
+		_sync_m6_concert_stage(true)
+		_sync_world_visual_hooks()
+		if ui_root != null:
+			var st_msg := "「%s」演奏落幕！" % s_title
+			if bool(res.get("record_granted", false)):
+				st_msg += "（获赠实体黑胶%s）" % ("已寄信箱" if String(res.get("delivered_to", "")) == "mailbox" else "已入口袋")
+			if bool(res.get("debut_completed", false)):
+				st_msg = "首场音乐会圆满落幕！岛屿规划师 App 已解锁！"
+			ui_root.concert_modal.set_status(st_msg)
+			ui_root.show_toast(st_msg)
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		var rr := String(res.get("reason", ""))
+		var emsg := "回拨时钟期间暂无法完成演出结算" if rr == "clock_rolled_back" else "演出结算失败"
+		ui_root.concert_modal.set_status(emsg)
+		ui_root.show_toast(emsg)
+	return res
+
+
+func register_jukebox_record_op(pocket_slot: int) -> Dictionary:
+	var res := session.commit_op("player", "register_jukebox_record", func() -> Dictionary:
+		return concert.register_record_from_pocket(pocket_slot, pockets, db)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		var sdef := db.get_song_def(String(res.get("song_id", "")))
+		if ui_root != null:
+			ui_root.concert_modal.set_status("已将「%s」黑胶登记至居家唱机！" % String(sdef.get("title", "")))
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ui_root.concert_modal.set_status("这张唱片已经登记过啦")
+	return res
+
+
+func play_jukebox_song_op(song_id: String) -> Dictionary:
+	var res := session.commit_op("player", "play_jukebox_song", func() -> Dictionary:
+		return concert.set_active_indoor_song(song_id)
+	)
+	if bool(res.get("ok", false)):
+		_indoor_jukebox_step = 0
+		_indoor_jukebox_acc = 0.0
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null:
+			if song_id.is_empty():
+				ui_root.concert_modal.set_status("已停止播放唱机")
+			else:
+				var sdef := db.get_song_def(song_id)
+				ui_root.concert_modal.set_status("正在室内循环播放「%s」～" % String(sdef.get("title", song_id)))
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ui_root.concert_modal.set_status("请先获得并登记这张黑胶唱片")
+	return res
+
+
+func _on_home_simulate_hha() -> void:
+	if home_eval == null or home == null or db == null:
+		return
+	var rep := home_eval.evaluate_home(home, db, clock.get_season_id() if clock != null else "summer")
+	if ui_root != null:
+		if bool(rep.get("eligible", false)):
+			ui_root.show_toast("晴风美家模拟评鉴：%s 分（%s 级 · 风水 +%d）" % [IsleWalletScript.format_number(int(rep.get("total_score", 0))), String(rep.get("rank", "B")), int(rep.get("feng_shui_total", 0))])
+		else:
+			ui_root.show_toast(String(rep.get("tip", "建起小屋后即可参加家装评鉴")))
+		ui_root.refresh_all_views()

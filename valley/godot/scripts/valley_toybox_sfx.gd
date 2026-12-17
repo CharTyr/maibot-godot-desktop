@@ -445,3 +445,40 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 				s = (sin(ph) * exp(-t * 14.0) * 0.42 + lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * 2.4 * 0.34)
 		buf[i] = clampf(s * atk * rel, -0.9, 0.9)
 	return _pack_pcm(buf)
+
+
+static func play_acoustic_guitar_note(freq_hz: float, dur_sec: float, is_bass_thumb: bool, ctx: Node) -> void:
+	## Procedural warm spruce-body acoustic guitar pluck for Saturday evening plaza concerts & indoor record players!
+	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+		return
+	var f_clamped := clampf(freq_hz, 82.0, 1320.0)
+	var d_clamped := clampf(dur_sec, 0.14, 1.15)
+	var cache_key := "guitar_%d_%d_%s" % [int(roundf(f_clamped)), int(roundf(d_clamped * 100.0)), "b" if is_bass_thumb else "m"]
+	UI.ensure_audio_buses()
+	if not _wav_cache.has(cache_key):
+		var n := int(float(SAMPLE_RATE) * d_clamped)
+		var inv_sr := 1.0 / float(SAMPLE_RATE)
+		var buf := PackedFloat32Array()
+		buf.resize(n)
+		var ph := 0.0
+		var decay := 4.4 if is_bass_thumb else 5.8
+		for i in range(n):
+			var t := float(i) * inv_sr
+			var atk := minf(1.0, t / 0.004)
+			var rel := clampf((d_clamped - t) / 0.025, 0.0, 1.0)
+			var env := exp(-t * decay)
+			var bright_env := exp(-t * 14.5)
+			ph += TAU * f_clamped * inv_sr
+			var body := sin(ph) * 0.72 + sin(ph * 2.0) * (0.20 if is_bass_thumb else 0.28) * exp(-t * 2.2)
+			var pluck := (sin(ph * 3.0) * 0.12 + sin(ph * 4.0) * 0.06) * bright_env
+			var amp := 0.24 if is_bass_thumb else 0.28
+			buf[i] = clampf((body + pluck) * env * atk * rel * amp, -0.88, 0.88)
+		_wav_cache[cache_key] = _pack_pcm(buf)
+	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
+	if pl == null:
+		return
+	pl.bus = "SFX"
+	pl.stream = _wav_cache[cache_key]
+	pl.pitch_scale = 1.0
+	pl.volume_db = -17.5 if is_bass_thumb else -16.0
+	pl.play()

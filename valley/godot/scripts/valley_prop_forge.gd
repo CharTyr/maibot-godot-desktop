@@ -248,7 +248,8 @@ const SUPPORTED_PROPS: Array[String] = [
 	"berry_fruit",
 	"carrot_crop",
 	"radish_crop",
-	"caught_fish"
+	"caught_fish",
+	"acoustic_guitar"
 ]
 
 static var _atlas_loaded: bool = false
@@ -715,6 +716,19 @@ static func build_handheld_prop_node(
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.07, 0.04, 0.07), Vector3(0.02, 0.17, 0.08), "fabric_teal", 0.01)
 			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.028, 0.022, Vector3(0.08, 0.06, -0.02), Vector3(0.16, 0.48, 0.06), "wood_dark", 6)
 			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.036, 0.010, Vector3(0.16, 0.48, 0.06), Vector3(0.18, 0.58, 0.08), "roof_berry_red", 6)
+
+		"acoustic_guitar":
+			# Carbon M6 §1.2 原声云杉木吉他（8字共鸣箱 + 胡桃音孔 + 绯红护板 + 黄铜弦钮 + 奶油琴弦）
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.36, 0.28, 0.11), Vector3(-0.10, 0.16, 0.08), "wood_oak", 0.045, Vector3(0.0, 0.0, -22.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.27, 0.22, 0.105), Vector3(0.08, 0.26, 0.08), "wood_oak", 0.038, Vector3(0.0, 0.0, -22.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.38, 0.29, 0.06), Vector3(-0.10, 0.16, 0.04), "wood_cedar", 0.045, Vector3(0.0, 0.0, -22.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.11, 0.12), Vector3(0.01, 0.22, 0.085), "wood_dark", 0.035)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.07, 0.118), Vector3(-0.04, 0.15, 0.085), "roof_berry_red", 0.02, Vector3(0.0, 0.0, -22.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.09, 0.035, 0.12), Vector3(-0.14, 0.13, 0.086), "wood_dark", 0.008, Vector3(0.0, 0.0, -22.0))
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.038, 0.032, Vector3(0.16, 0.31, 0.08), Vector3(0.48, 0.49, 0.08), "wood_dark", 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.13, 0.07, 0.04), Vector3(0.53, 0.52, 0.08), "wood_cedar", 0.01, Vector3(0.0, 0.0, -22.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.09, 0.02, 0.05), Vector3(0.53, 0.56, 0.08), "brass_gold", 0.004, Vector3(0.0, 0.0, -22.0))
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.012, 0.010, Vector3(-0.12, 0.14, 0.14), Vector3(0.49, 0.50, 0.11), "wall_cream", 4)
 
 		_:
 			# 通用精致木礼盒回退，保证任意自定义 prop_id 永不报错

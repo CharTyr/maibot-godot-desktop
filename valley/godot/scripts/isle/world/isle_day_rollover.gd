@@ -117,6 +117,30 @@ static func ensure_m5_bootstrap(
 	return changed
 
 
+static func ensure_m6_bootstrap(
+	db: IsleContentDBScript,
+	m6: Dictionary,
+	tile_map: IsleTileMapScript = null
+) -> bool:
+	## Idempotent one-time same-day M6 bootstrap (evaluates initial island stars & syncs 3-star concert/designer unlock).
+	if db == null or m6.is_empty():
+		return false
+	var iev: Variant = m6.get("island_eval", null)
+	var con: Variant = m6.get("concert", null)
+	var onb: Variant = m6.get("onboarding", null)
+	if iev == null or bool(iev.get("bootstrapped")):
+		return false
+	iev.call("recompute", tile_map, db, m6.get("villagers", null), m6.get("town_hall", null), m6.get("construction", null))
+	if int(iev.get("cached_stars")) >= 3 and con != null and not bool(con.get("unlocked")):
+		con.call("unlock_from_3star")
+	if con != null and bool(con.get("debut_played")):
+		iev.set("island_designer_unlocked", true)
+		if onb != null and onb.has_method("unlock_app"):
+			onb.call("unlock_app", "designer")
+	iev.set("bootstrapped", true)
+	return true
+
+
 static func apply_rollover_days(
 	clock: IsleClockScript,
 	tile_map: IsleTileMapScript,
@@ -164,6 +188,9 @@ static func apply_rollover_days(
 	var m5_visitors: Variant = m3.get("visitors", null)
 	var m5_starlight: Variant = m3.get("starlight", null)
 	var m5_diving: Variant = m3.get("diving", null)
+	var m6_island_eval: Variant = m3.get("island_eval", null)
+	var m6_concert: Variant = m3.get("concert", null)
+	var m6_home_eval: Variant = m3.get("home_eval", null)
 	var touched_acres: Array[Vector2i] = []
 
 	for dk_v in sim_days:
@@ -268,6 +295,38 @@ static func apply_rollover_days(
 		if m5_visitors.has_method("open_visit"):
 			var ov: Dictionary = m5_visitors.call("open_visit", cur_dk, clock.high_water_day_key, tile_map, world_seed) as Dictionary
 			summary["visitors_opened"] = ov.get("opened", [])
+
+	# M6-1: Post-rollover Island Star Evaluation & 3-star Concert Unlock (ONLY on cur_dk == hw_dk!)
+	if m6_island_eval != null and cur_dk == clock.high_water_day_key:
+		m6_island_eval.call("recompute", tile_map, db, m4_villagers, m4_town_hall, m4_construction)
+		if int(m6_island_eval.get("cached_stars")) >= 3 and m6_concert != null and not bool(m6_concert.get("unlocked")):
+			m6_concert.call("unlock_from_3star")
+		if m6_concert != null and m6_concert.has_method("on_day_rollover"):
+			m6_concert.call("on_day_rollover", cur_dk)
+		# M6-2: 5-star Weekly Cliff-Edge Lily-of-the-Valley Spawn (strictly forward non-rollback!)
+		if not rolled_back and not sim_days.is_empty() and int(m6_island_eval.get("cached_stars")) == 5:
+			var lily_res: Dictionary = m6_island_eval.call("try_spawn_weekly_lily", tile_map, world_seed, cur_dk, clock.high_water_day_key) as Dictionary
+			if bool(lily_res.get("spawned", false)):
+				summary["lily_spawned"] = true
+				var l_ac: Vector2i = lily_res.get("acre", Vector2i(-1, -1)) as Vector2i
+				if l_ac.x >= 0 and not touched_acres.has(l_ac):
+					touched_acres.append(l_ac)
+					summary["touched_acres"] = touched_acres
+
+	# M6-3: Sunday 05:00 Home Aesthetics Association Settlement (at most latest Sunday in sim_days; rollback-immune!)
+	if m6_home_eval != null and not rolled_back and cur_dk == clock.high_water_day_key and not sim_days.is_empty():
+		var latest_sunday_dk := -1
+		for dk_s in sim_days:
+			var dk_i := int(dk_s)
+			if IsleClockScript.get_game_day_weekday(dk_i) == 0 and dk_i > latest_sunday_dk:
+				latest_sunday_dk = dk_i
+		if latest_sunday_dk >= 0:
+			var hha_res: Dictionary = m6_home_eval.call("settle_sunday_if_due", latest_sunday_dk, cur_dk, clock.high_water_day_key, m3_home, db, m3_mailbox, clock.get_season_id()) as Dictionary
+			if bool(hha_res.get("settled", false)):
+				summary["hha_settled"] = true
+				summary["hha_score"] = int(hha_res.get("score", 0))
+				summary["hha_rank"] = String(hha_res.get("rank", ""))
+				summary["hha_trophy"] = String(hha_res.get("trophy_id", ""))
 	if m3_turnips != null and clock != null:
 		var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
 		if m3_turnips.has_method("ensure_week_generated"):

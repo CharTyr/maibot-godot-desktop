@@ -36,6 +36,7 @@ static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = 
 		"tool_golden_slingshot": return "slingshot_golden"
 		"tool_vault_pole": return "vault_pole"
 		"tool_ladder": return "ladder"
+		"tool_star_wand": return "star_wand"
 	return ""
 
 
@@ -114,7 +115,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	var idef: Dictionary = db.get_item(item_id) if db != null else {}
 
 	# 1. ALL ACNH tools route through ValleyPropForge FIRST so 48x48 icons == exact 3D handheld tools!
-	if item_id.begins_with("tool_") and catalog != null:
+	if item_id.begins_with("tool_") and item_id != "tool_star_wand" and catalog != null:
 		var hpid := resolve_handheld_prop_id(item_id, db)
 		if not hpid.is_empty():
 			var paint_r := tool_paint_ramp_for_variant(variant_override)
@@ -228,6 +229,42 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"wrapping_paper":
 			_build_wrapping_paper(root)
 			return root
+		"tailor_kit":
+			_build_tailor_kit(root)
+			return root
+		"wetsuit_stripe", "wetsuit_leaf":
+			_build_wetsuit_item(root, item_id == "wetsuit_leaf")
+			return root
+		"natural_pearl":
+			_build_pearl(root)
+			return root
+		"star_fragment":
+			_build_star_fragment(root, "normal")
+			return root
+		"large_star_fragment":
+			_build_star_fragment(root, "large")
+			return root
+		"zodiac_star_fragment":
+			_build_star_fragment(root, "zodiac")
+			return root
+		"communicator_part", "rusty_part":
+			_build_comm_part(root, item_id == "rusty_part")
+			return root
+		"tool_star_wand":
+			_build_star_wand(root)
+			return root
+		"furn_crescent_chair", "furn_nova_light", "furn_starry_garland":
+			_build_starlight_furniture(root, item_id)
+			return root
+		"furn_mermaid_lamp", "furn_mermaid_vanity", "furn_mermaid_shelf", "furn_mermaid_bed":
+			_build_mermaid_furniture(root, item_id)
+			return root
+		"furn_nautical_compass", "furn_harbor_lighthouse", "furn_ship_bottle":
+			_build_nautical_furniture(root, item_id)
+			return root
+		"furn_tailor_sewing_table", "furn_tailor_garment_rack", "furn_tailor_fitting_curtain", "furn_tailor_sewing", "furn_tailor_rack", "furn_tailor_mannequin", "furn_tailor_booth":
+			_build_tailor_prop(root, item_id)
+			return root
 		"seed_rose_red", "seed_tulip_yellow", "seed_cosmos_white", "sapling_hardwood", "sapling_cedar", "potted_tree":
 			_build_seed_or_sapling(root, item_id, item_meta)
 			return root
@@ -268,6 +305,12 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		return root
 	if item_id.begins_with("fossil_"):
 		_build_assessed_fossil(root, item_id, db.get_fossil(item_id) if db != null else {})
+		return root
+	if item_id.begins_with("sea_"):
+		_build_sea_creature(root, item_id, idef)
+		return root
+	if item_id.begins_with("model_"):
+		_build_specimen_trophy(root, item_id, idef, db)
 		return root
 
 	# 4. Headless-safe fallback for any remaining furniture IDs
@@ -914,3 +957,278 @@ static func _add_cyl(parent: Node3D, pos: Vector3, r_bot: float, r_top: float, h
 	m.roughness = 0.84
 	mi.material_override = m
 	parent.add_child(mi)
+
+
+static func _build_tailor_kit(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.22, 0.0), Vector3(0.66, 0.36, 0.50), Color("#D26563"))
+	_add_box(root, Vector3(0.0, 0.22, 0.0), Vector3(0.70, 0.10, 0.14), Color("#FAF4E6"))
+	_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.42, 0.06, 0.08), Color("#EAC465"), Vector3(0.0, 0.48, 0.0))
+	_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.42, 0.06, 0.08), Color("#EAC465"), Vector3(0.0, -0.48, 0.0))
+
+
+static func _build_wetsuit_item(root: Node3D, is_leaf: bool) -> void:
+	var main_c := Color("#5E9D89") if is_leaf else Color("#4879A6")
+	var acc_c := Color("#A8E098") if is_leaf else Color("#FAF6EE")
+	_add_box(root, Vector3(0.0, 0.46, 0.0), Vector3(0.42, 0.48, 0.14), main_c)
+	_add_box(root, Vector3(-0.28, 0.56, 0.0), Vector3(0.18, 0.22, 0.12), main_c, Vector3(0.0, 0.0, 0.32))
+	_add_box(root, Vector3(0.28, 0.56, 0.0), Vector3(0.18, 0.22, 0.12), main_c, Vector3(0.0, 0.0, -0.32))
+	_add_box(root, Vector3(-0.11, 0.14, 0.0), Vector3(0.16, 0.24, 0.12), main_c)
+	_add_box(root, Vector3(0.11, 0.14, 0.0), Vector3(0.16, 0.24, 0.12), main_c)
+	if is_leaf:
+		_add_sphere(root, Vector3(0.0, 0.48, 0.08), 0.11, acc_c)
+	else:
+		for sy in [0.34, 0.46, 0.58]:
+			_add_box(root, Vector3(0.0, sy, 0.0), Vector3(0.44, 0.05, 0.15), acc_c)
+
+
+static func _build_pearl(root: Node3D) -> void:
+	_add_cyl(root, Vector3(0.0, 0.06, 0.0), 0.28, 0.22, 0.08, Color("#8EB8C8"))
+	_add_sphere(root, Vector3(0.0, 0.26, 0.0), 0.20, Color("#FAF6EE"))
+	_add_sphere(root, Vector3(-0.06, 0.33, 0.10), 0.06, Color("#FFFDF8"))
+
+
+static func _build_star_fragment(root: Node3D, kind: String) -> void:
+	var main_c := Color("#F5D45E") if kind == "normal" else (Color("#FAF2D6") if kind == "large" else Color("#B498D6"))
+	var sc := 1.32 if kind == "large" else 1.0
+	_add_sphere(root, Vector3(0.0, 0.26 * sc, 0.0), 0.17 * sc, main_c)
+	var pts := 6 if kind == "large" else 5
+	for i in range(pts):
+		var a := float(i) * TAU / float(pts)
+		var mi := MeshInstance3D.new()
+		var cm := CylinderMesh.new()
+		cm.bottom_radius = 0.092 * sc
+		cm.top_radius = 0.028 * sc
+		cm.height = 0.19 * sc
+		cm.radial_segments = 8
+		mi.mesh = cm
+		mi.position = Vector3(cos(a) * 0.19 * sc, 0.26 * sc, sin(a) * 0.19 * sc)
+		mi.rotation = Vector3(0.0, -a, -PI * 0.5)
+		var m := StandardMaterial3D.new()
+		m.albedo_color = main_c
+		m.emission_enabled = true
+		m.emission = main_c
+		m.emission_energy_multiplier = 0.35 if kind == "large" else 0.22
+		mi.material_override = m
+		root.add_child(mi)
+	_add_cyl(root, Vector3(0.0, 0.42 * sc, 0.0), 0.08 * sc, 0.025 * sc, 0.14 * sc, Color("#FFF2B2"))
+	if kind == "zodiac":
+		var ring_p := Node3D.new()
+		ring_p.position = Vector3(0.0, 0.26, 0.0)
+		ring_p.rotation_degrees = Vector3(32.0, 0.0, -18.0)
+		for ri in range(8):
+			var ra := float(ri) * TAU / 8.0
+			_add_box(ring_p, Vector3(cos(ra) * 0.30, 0.0, sin(ra) * 0.30), Vector3(0.22, 0.042, 0.042), Color("#EAC465"), Vector3(0.0, -ra + PI * 0.5, 0.0))
+		root.add_child(ring_p)
+
+
+static func _build_comm_part(root: Node3D, is_rusty: bool) -> void:
+	var col := Color("#9B6A4A") if is_rusty else Color("#78A8C8")
+	var acc := Color("#6E4B3A") if is_rusty else Color("#EAC465")
+	_add_cyl(root, Vector3(0.0, 0.12, 0.0), 0.22, 0.22, 0.10, col)
+	for i in range(6):
+		var a := float(i) * TAU / 6.0
+		_add_box(root, Vector3(cos(a) * 0.24, 0.12, sin(a) * 0.24), Vector3(0.10, 0.10, 0.08), acc, Vector3(0.0, -a, 0.0))
+	_add_cyl(root, Vector3(0.0, 0.24, 0.0), 0.06, 0.06, 0.16, acc)
+
+
+static func _build_star_wand(root: Node3D) -> void:
+	_add_cyl(root, Vector3(0.0, 0.34, 0.0), 0.038, 0.032, 0.62, Color("#8E6444"))
+	var star_top := Node3D.new()
+	star_top.position = Vector3(0.0, 0.50, 0.0)
+	star_top.scale = Vector3.ONE * 0.72
+	_build_star_fragment(star_top, "normal")
+	root.add_child(star_top)
+
+
+static func _build_starlight_furniture(root: Node3D, item_id: String) -> void:
+	match item_id:
+		"furn_crescent_chair":
+			for i in range(7):
+				var ang := lerpf(-1.05, 1.45, float(i) / 6.0)
+				_add_box(root, Vector3(cos(ang) * 0.42 - 0.12, 0.52 + sin(ang) * 0.42, 0.0), Vector3(0.24, 0.24, 0.42), Color("#F5D45E"), Vector3(0.0, 0.0, ang))
+		"furn_nova_light":
+			var n_s := Node3D.new()
+			n_s.scale = Vector3.ONE * 1.45
+			_build_star_fragment(n_s, "large")
+			root.add_child(n_s)
+		_:
+			for i in range(5):
+				var sx := (float(i) - 2.0) * 0.18
+				var sy := 0.44 - absf(sx) * 0.28
+				_add_sphere(root, Vector3(sx, sy, 0.0), 0.09, Color("#F8D466") if i % 2 == 0 else Color("#B498D6"))
+
+
+static func _build_mermaid_furniture(root: Node3D, item_id: String) -> void:
+	var pk := Color("#F2A8BA")
+	var tl := Color("#88D4CE")
+	var pl := Color("#FAF6EE")
+	match item_id:
+		"furn_mermaid_bed":
+			_add_cyl(root, Vector3(0.0, 0.18, 0.0), 0.58, 0.54, 0.26, pk)
+			_add_box(root, Vector3(0.0, 0.54, -0.44), Vector3(0.92, 0.56, 0.16), tl)
+			_add_sphere(root, Vector3(0.0, 0.36, -0.22), 0.16, pl)
+		"furn_mermaid_vanity":
+			_add_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.86, 0.44, 0.42), tl)
+			_add_sphere(root, Vector3(0.0, 0.78, -0.14), 0.26, pk)
+			_add_sphere(root, Vector3(0.0, 0.78, -0.10), 0.19, Color("#D8F0FA"))
+		"furn_mermaid_shelf":
+			_add_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.68, 0.88, 0.30), pk)
+			_add_box(root, Vector3(0.0, 0.34, 0.04), Vector3(0.58, 0.06, 0.28), tl)
+			_add_box(root, Vector3(0.0, 0.62, 0.04), Vector3(0.58, 0.06, 0.28), tl)
+			_add_sphere(root, Vector3(0.0, 0.74, 0.06), 0.10, pl)
+		_:
+			_add_cyl(root, Vector3(0.0, 0.08, 0.0), 0.26, 0.20, 0.12, tl)
+			_add_box(root, Vector3(0.0, 0.32, -0.14), Vector3(0.42, 0.38, 0.10), pk, Vector3(-0.35, 0.0, 0.0))
+			_add_sphere(root, Vector3(0.0, 0.26, 0.04), 0.15, pl)
+
+
+static func _build_nautical_furniture(root: Node3D, item_id: String) -> void:
+	match item_id:
+		"furn_harbor_lighthouse":
+			_add_cyl(root, Vector3(0.0, 0.26, 0.0), 0.28, 0.22, 0.48, Color("#FAF4E6"))
+			_add_cyl(root, Vector3(0.0, 0.56, 0.0), 0.22, 0.17, 0.28, Color("#D45B52"))
+			_add_cyl(root, Vector3(0.0, 0.80, 0.0), 0.16, 0.16, 0.22, Color("#FFE49C"))
+			_add_cyl(root, Vector3(0.0, 0.98, 0.0), 0.20, 0.04, 0.18, Color("#4879A6"))
+		"furn_ship_bottle":
+			_add_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.62, 0.10, 0.28), Color("#7D513B"))
+			_add_cyl(root, Vector3(0.0, 0.28, 0.0), 0.18, 0.18, 0.56, Color("#A8DCE8"))
+			_add_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.18, 0.18, 0.06), Color("#FAF4E6"))
+		_:
+			_add_cyl(root, Vector3(0.0, 0.16, 0.0), 0.28, 0.24, 0.24, Color("#7D513B"))
+			_add_cyl(root, Vector3(0.0, 0.34, 0.0), 0.26, 0.26, 0.08, Color("#EAC465"))
+			_add_box(root, Vector3(0.0, 0.40, 0.0), Vector3(0.32, 0.04, 0.06), Color("#D45B52"))
+
+
+static func _build_tailor_prop(root: Node3D, item_id: String) -> void:
+	match item_id:
+		"furn_tailor_sewing", "furn_tailor_sewing_table":
+			_add_box(root, Vector3(0.0, 0.72, 0.0), Vector3(1.28, 0.08, 0.68), Color("#B88454"))
+			_add_box(root, Vector3(-0.54, 0.36, 0.0), Vector3(0.08, 0.68, 0.54), Color("#3E383C"))
+			_add_box(root, Vector3(0.54, 0.36, 0.0), Vector3(0.08, 0.68, 0.54), Color("#3E383C"))
+			_add_box(root, Vector3(0.0, 0.94, 0.0), Vector3(0.52, 0.24, 0.22), Color("#3E383C"))
+			_add_cyl(root, Vector3(0.28, 0.94, 0.0), 0.10, 0.10, 0.06, Color("#EAC465"))
+			_add_box(root, Vector3(-0.38, 0.58, 0.34), Vector3(0.42, 0.46, 0.06), Color("#498A89"))
+		"furn_tailor_rack", "furn_tailor_garment_rack":
+			_add_box(root, Vector3(-0.84, 0.80, 0.0), Vector3(0.10, 1.60, 0.46), Color("#C48556"))
+			_add_box(root, Vector3(0.84, 0.80, 0.0), Vector3(0.10, 1.60, 0.46), Color("#C48556"))
+			_add_box(root, Vector3(0.0, 1.48, 0.0), Vector3(1.76, 0.06, 0.06), Color("#EAC465"))
+			var gcols := [Color("#D26563"), Color("#498A89"), Color("#E6B84C"), Color("#8AB4D8")]
+			for gi in range(4):
+				_add_box(root, Vector3(-0.54 + float(gi) * 0.36, 1.04, 0.0), Vector3(0.28, 0.68, 0.12), gcols[gi])
+		"furn_tailor_mannequin":
+			_add_cyl(root, Vector3(0.0, 0.06, 0.0), 0.28, 0.24, 0.08, Color("#7D513B"))
+			_add_cyl(root, Vector3(0.0, 0.48, 0.0), 0.05, 0.05, 0.82, Color("#6E4B3A"))
+			_add_cyl(root, Vector3(0.0, 0.86, 0.0), 0.26, 0.16, 0.42, Color("#D26563"))
+			_add_cyl(root, Vector3(0.0, 1.18, 0.0), 0.16, 0.20, 0.32, Color("#FAF4E6"))
+			_add_box(root, Vector3(0.0, 1.24, 0.12), Vector3(0.32, 0.10, 0.12), Color("#EAC465"))
+			_add_sphere(root, Vector3(0.0, 1.42, 0.0), 0.09, Color("#7D513B"))
+		_:
+			_add_box(root, Vector3(0.0, 2.66, 0.0), Vector3(1.62, 0.12, 1.50), Color("#6E4B3A"))
+			for cx_p in [-0.76, 0.76]:
+				for cz_p in [-0.70, 0.70]:
+					_add_box(root, Vector3(cx_p, 1.34, cz_p), Vector3(0.10, 2.68, 0.10), Color("#6E4B3A"))
+			_add_box(root, Vector3(-0.46, 1.32, 0.68), Vector3(0.56, 2.48, 0.08), Color("#B1474F"))
+			_add_box(root, Vector3(0.46, 1.32, 0.68), Vector3(0.56, 2.48, 0.08), Color("#B1474F"))
+			_add_box(root, Vector3(0.0, 0.04, 0.0), Vector3(1.36, 0.05, 1.24), Color("#E2AE62"))
+
+
+static func _build_sea_creature(root: Node3D, item_id: String, idef: Dictionary) -> void:
+	var mk := String(idef.get("mesh_kind", "bivalve_fan"))
+	var c1 := Color(String(idef.get("color", "#68B4C4")))
+	var c2 := Color(String(idef.get("accent", "#FAF4E6")))
+	match mk:
+		"bivalve_fan":
+			_add_cyl(root, Vector3(0.0, 0.18, 0.0), 0.34, 0.30, 0.16, c1)
+			for rib in range(-2, 3):
+				_add_box(root, Vector3(float(rib) * 0.10, 0.25, 0.04), Vector3(0.05, 0.08, 0.50), c2, Vector3(0.0, float(rib) * 0.18, 0.0))
+			_add_box(root, Vector3(0.0, 0.14, -0.28), Vector3(0.32, 0.12, 0.12), c1)
+			if item_id == "sea_pearl_oyster":
+				_add_sphere(root, Vector3(0.0, 0.26, 0.08), 0.11, Color("#FAF6EE"))
+		"star_echino":
+			if item_id in ["sea_sea_urchin", "sea_slate_pencil_urchin"]:
+				_add_sphere(root, Vector3(0.0, 0.24, 0.0), 0.20, c1)
+				var sp_n := 10 if item_id == "sea_slate_pencil_urchin" else 14
+				for si in range(sp_n):
+					var sa := float(si) * TAU / float(sp_n)
+					var sy := 0.24 + (0.12 if si % 2 == 0 else -0.02)
+					_add_box(root, Vector3(cos(sa) * 0.24, sy, sin(sa) * 0.24), Vector3(0.24, 0.055 if item_id == "sea_slate_pencil_urchin" else 0.035, 0.055 if item_id == "sea_slate_pencil_urchin" else 0.035), c2, Vector3(0.0, -sa, 0.32))
+			elif item_id == "sea_sand_dollar_live":
+				_add_cyl(root, Vector3(0.0, 0.10, 0.0), 0.34, 0.32, 0.09, c1)
+				for pi in range(5):
+					var pa := float(pi) * TAU / 5.0
+					_add_box(root, Vector3(cos(pa) * 0.14, 0.15, sin(pa) * 0.14), Vector3(0.16, 0.03, 0.06), c2, Vector3(0.0, -pa, 0.0))
+			else:
+				_add_sphere(root, Vector3(0.0, 0.16, 0.0), 0.14, c1)
+				for ai in range(5):
+					var aa := float(ai) * TAU / 5.0
+					_add_box(root, Vector3(cos(aa) * 0.22, 0.14, sin(aa) * 0.22), Vector3(0.32, 0.09, 0.12), c1, Vector3(0.0, -aa, 0.0))
+					_add_sphere(root, Vector3(cos(aa) * 0.18, 0.20, sin(aa) * 0.18), 0.04, c2)
+		"cephalopod":
+			_add_sphere(root, Vector3(0.0, 0.42, 0.0), 0.24, c1)
+			_add_sphere(root, Vector3(-0.10, 0.38, 0.20), 0.055, Color("#FAF4E6"))
+			_add_sphere(root, Vector3(0.10, 0.38, 0.20), 0.055, Color("#FAF4E6"))
+			_add_sphere(root, Vector3(-0.10, 0.38, 0.24), 0.028, Color("#352826"))
+			_add_sphere(root, Vector3(0.10, 0.38, 0.24), 0.028, Color("#352826"))
+			for ti in range(8):
+				var ta := float(ti) * TAU / 8.0
+				_add_box(root, Vector3(cos(ta) * 0.24, 0.14, sin(ta) * 0.24), Vector3(0.24, 0.08, 0.08), c1 if ti % 2 == 0 else c2, Vector3(0.0, -ta, -0.35))
+		"crustacean_crab":
+			var leg_scale := 1.45 if item_id == "sea_spider_crab" else 1.0
+			_add_box(root, Vector3(0.0, 0.26 * leg_scale, 0.0), Vector3(0.42, 0.18, 0.32), c1)
+			_add_box(root, Vector3(-0.26, 0.28 * leg_scale, 0.24), Vector3(0.16, 0.12, 0.18), c2)
+			_add_box(root, Vector3(0.26, 0.28 * leg_scale, 0.24), Vector3(0.16, 0.12, 0.18), c2)
+			for side in [-1.0, 1.0]:
+				for li in range(4):
+					var lz := -0.14 + float(li) * 0.10
+					_add_box(root, Vector3(side * 0.34 * leg_scale, 0.16 * leg_scale, lz), Vector3(0.32 * leg_scale, 0.055, 0.055), c1, Vector3(0.0, 0.0, -side * 0.45))
+		"shrimp_isopod":
+			for seg in range(5):
+				var sz_f := 1.0 - float(seg) * 0.11
+				_add_box(root, Vector3(0.0, 0.22 - float(seg) * 0.015, -0.24 + float(seg) * 0.13), Vector3(0.30 * sz_f, 0.16 * sz_f, 0.12), c1 if seg % 2 == 0 else c2)
+			_add_box(root, Vector3(-0.10, 0.24, 0.40), Vector3(0.03, 0.03, 0.28), c2, Vector3(0.0, -0.25, 0.0))
+			_add_box(root, Vector3(0.10, 0.24, 0.40), Vector3(0.03, 0.03, 0.28), c2, Vector3(0.0, 0.25, 0.0))
+		"nautilus_spiral":
+			_add_cyl(root, Vector3(0.0, 0.28, 0.0), 0.28, 0.26, 0.20, c1)
+			for st in range(5):
+				var sa := float(st) * TAU / 5.0
+				_add_box(root, Vector3(cos(sa) * 0.14, 0.38, sin(sa) * 0.14), Vector3(0.22, 0.04, 0.06), c2, Vector3(0.0, -sa, 0.0))
+		"flora_grape_kelp":
+			if item_id == "sea_grapes":
+				for gx in [-0.10, 0.10]:
+					_add_cyl(root, Vector3(gx, 0.28, 0.0), 0.03, 0.025, 0.48, c1)
+					for gi in range(6):
+						var ga := float(gi) * 1.15
+						_add_sphere(root, Vector3(gx + cos(ga) * 0.08, 0.14 + float(gi) * 0.07, sin(ga) * 0.08), 0.055, c2 if gi % 2 == 0 else c1)
+			elif item_id == "sea_anemone":
+				_add_cyl(root, Vector3(0.0, 0.18, 0.0), 0.22, 0.26, 0.28, c1)
+				for ti in range(8):
+					var ta := float(ti) * TAU / 8.0
+					_add_box(root, Vector3(cos(ta) * 0.18, 0.38, sin(ta) * 0.18), Vector3(0.06, 0.22, 0.06), c2, Vector3(sin(ta) * 0.38, 0.0, -cos(ta) * 0.38))
+			else:
+				_add_box(root, Vector3(-0.08, 0.32, 0.0), Vector3(0.20, 0.56, 0.06), c1, Vector3(0.0, 0.18, 0.14))
+				_add_box(root, Vector3(0.10, 0.30, 0.04), Vector3(0.18, 0.50, 0.06), c2, Vector3(0.0, -0.22, -0.16))
+		_:
+			if item_id == "sea_spotted_garden_eel":
+				_add_cyl(root, Vector3(0.0, 0.26, 0.0), 0.075, 0.065, 0.48, c1)
+				_add_sphere(root, Vector3(0.06, 0.50, 0.04), 0.085, c1)
+				for dy in [0.16, 0.28, 0.40]:
+					_add_sphere(root, Vector3(0.0, dy, 0.06), 0.032, c2)
+			else:
+				_add_sphere(root, Vector3(0.0, 0.42, 0.0), 0.24, c1)
+				_add_cyl(root, Vector3(0.0, 0.42, 0.0), 0.14, 0.14, 0.08, c2)
+				for ti in range(4):
+					var ta := float(ti) * TAU / 4.0
+					_add_box(root, Vector3(cos(ta) * 0.12, 0.18, sin(ta) * 0.12), Vector3(0.035, 0.28, 0.035), c2)
+
+
+static func _build_specimen_trophy(root: Node3D, _item_id: String, idef: Dictionary, db: IsleContentDBScript) -> void:
+	_add_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.56, 0.14, 0.42), Color("#6E4B3A"))
+	_add_box(root, Vector3(0.0, 0.08, 0.22), Vector3(0.26, 0.07, 0.03), Color("#EAC465"))
+	var c_id := String(idef.get("specimen_critter_id", ""))
+	if not c_id.is_empty() and db != null and db.has_item(c_id):
+		var sub := build_item_model(c_id, db, null)
+		sub.position = Vector3(0.0, 0.18, 0.0)
+		sub.scale = Vector3.ONE * 1.18
+		root.add_child(sub)
+	else:
+		_add_sphere(root, Vector3(0.0, 0.34, 0.0), 0.20, Color(String(idef.get("color", "#EAC465"))))

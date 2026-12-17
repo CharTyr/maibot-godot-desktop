@@ -42,6 +42,12 @@ var _balloon_node: Node3D
 var _balloon_shadow: Node3D
 var _mailbox_flag_pivot: Node3D = null
 var _mailbox_flag_raised: bool = false
+var _spinning_wheel_pivot: Node3D = null
+var _otter_node: Node3D = null
+var _design_ground_nodes: Dictionary = {} # "cx,cz" -> {node, design_id, rev}
+var _meteor_streaks: Array[Dictionary] = [] # [{node, start, end, t, dur}]
+var _wish_stars: Array[Dictionary] = [] # [{node, center, angle, t, dur}]
+var _visitors_today_cache: Array[String] = []
 
 var _prop_nodes: Dictionary = {} # placement_id -> Node3D
 var _acre_flora_nodes: Dictionary = {} # Vector2i acre -> Node3D
@@ -682,6 +688,62 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 		"vil_shayu": # 砂羽：暖陶棕长发 + 砂金旅行斗篷
 			recipe["hair"] = 5; recipe["bangs"] = 7; recipe["hair_color"] = 2; recipe["eyes"] = 3
 			recipe["outfit"] = 0; recipe["fabric"] = 3; recipe["trim"] = 7; recipe["mouth"] = 4; recipe["skin"] = 3
+		"tailor_fangsha": # 纺纱（云锦衣坊前台裁缝）：莓果挑染暖金高马尾 + 樱结夹 + 茜红白领裁缝套装
+			recipe["skin"] = 2; recipe["face"] = 2; recipe["eye_shape"] = 0; recipe["eyes"] = 3; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 2; recipe["mouth"] = 1
+			recipe["hair"] = 5; recipe["bangs"] = 9; recipe["locks"] = 4; recipe["hair_color"] = 4; recipe["tips"] = 3; recipe["dye"] = 2
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 2; recipe["fabric"] = 4; recipe["trim"] = 8; recipe["boots"] = 2
+			recipe["bottom"] = 1; recipe["bottom_color"] = 2; recipe["hat"] = 0; recipe["hat_color"] = 0
+			recipe["glasses"] = 0; recipe["clip"] = 2; recipe["clip_color"] = 3
+		"tailor_zhijin": # 织锦（云锦衣坊刺绣姐姐）：栗棕公主切中分 + 圆框匠人镜 + 月白织带 + 薄荷衣配杏糖披肩
+			recipe["skin"] = 1; recipe["face"] = 0; recipe["eye_shape"] = 2; recipe["eyes"] = 7; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 3; recipe["mouth"] = 2
+			recipe["hair"] = 11; recipe["bangs"] = 4; recipe["locks"] = 0; recipe["hair_color"] = 2; recipe["tips"] = 8; recipe["dye"] = 0
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 1; recipe["fabric"] = 3; recipe["trim"] = 7; recipe["boots"] = 1
+			recipe["bottom"] = 1; recipe["bottom_color"] = 1; recipe["hat"] = 2; recipe["hat_color"] = 8
+			recipe["glasses"] = 1; recipe["clip"] = 0; recipe["clip_color"] = 0
+		"visitor_chanming": # 蝉鸣（酷红/墨绿捕虫达人）：酷红挑染墨绿冲天狼尾 + 琥珀猫瞳 + 墨绿猎装斜挎包配酷红内衬
+			recipe["skin"] = 3; recipe["face"] = 1; recipe["eye_shape"] = 4; recipe["eyes"] = 3; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 2; recipe["mouth"] = 4
+			recipe["hair"] = 9; recipe["bangs"] = 6; recipe["locks"] = 11; recipe["hair_color"] = 4; recipe["tips"] = 7; recipe["dye"] = 2
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 0; recipe["fabric"] = 7; recipe["trim"] = 4; recipe["boots"] = 1
+			recipe["bottom"] = 2; recipe["bottom_color"] = 1; recipe["hat"] = 0; recipe["hat_color"] = 0
+			recipe["glasses"] = 0; recipe["clip"] = 3; recipe["clip_color"] = 4
+		"visitor_langhua": # 浪花（浅蓝钓手马甲客）：海盐蓝海浪卷短双尾 + 阳光雀斑 + 浅蓝钓手斜挎马甲配亮橙扣与黄胶靴
+			recipe["skin"] = 4; recipe["face"] = 1; recipe["eye_shape"] = 1; recipe["eyes"] = 6; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 0; recipe["mouth"] = 1
+			recipe["hair"] = 5; recipe["bangs"] = 10; recipe["locks"] = 7; recipe["hair_color"] = 6; recipe["tips"] = 8; recipe["dye"] = 0
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 0; recipe["fabric"] = 6; recipe["trim"] = 3; recipe["boots"] = 3
+			recipe["bottom"] = 2; recipe["bottom_color"] = 6; recipe["hat"] = 0; recipe["hat_color"] = 0
+			recipe["glasses"] = 0; recipe["clip"] = 4; recipe["clip_color"] = 3
+		"visitor_rongsha": # 绒砂（暖驼色流苏地毯商）：栗棕螺旋卷 + 暖驼垂耳头巾感 + 暖驼流苏披肩配陶棕长衫与亚麻阔裤
+			recipe["skin"] = 6; recipe["face"] = 0; recipe["eye_shape"] = 3; recipe["eyes"] = 7; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 2; recipe["eye_level"] = 0; recipe["brows"] = 1; recipe["mouth"] = 1
+			recipe["hair"] = 10; recipe["bangs"] = 4; recipe["locks"] = 0; recipe["hair_color"] = 2; recipe["tips"] = 3; recipe["dye"] = 0
+			recipe["ears"] = 2; recipe["ear_color"] = 3
+			recipe["outfit"] = 1; recipe["fabric"] = 3; recipe["trim"] = 2; recipe["boots"] = 2
+			recipe["bottom"] = 3; recipe["bottom_color"] = 8; recipe["hat"] = 0; recipe["hat_color"] = 0
+			recipe["glasses"] = 0; recipe["clip"] = 0; recipe["clip_color"] = 0
+		"visitor_xingyu": # 星语（深蓝星月披肩学者）：夜海蓝半染藤紫水母发 + 金紫异色星瞳 + 金星发夹 + 深蓝星辉流苏裙袍
+			recipe["skin"] = 1; recipe["face"] = 2; recipe["eye_shape"] = 1; recipe["eyes"] = 3; recipe["left_eye"] = 5
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 0; recipe["mouth"] = 1
+			recipe["hair"] = 8; recipe["bangs"] = 7; recipe["locks"] = 0; recipe["hair_color"] = 6; recipe["tips"] = 5; recipe["dye"] = 1
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 3; recipe["fabric"] = 6; recipe["trim"] = 8; recipe["boots"] = 1
+			recipe["bottom"] = 0; recipe["bottom_color"] = 0; recipe["hat"] = 0; recipe["hat_color"] = 0
+			recipe["glasses"] = 0; recipe["clip"] = 4; recipe["clip_color"] = 3
+		"visitor_ouming": # 鸥鸣（水手蓝白条纹船长）：月白挑染海蓝短发 + 海蓝水手帽 + 迷糊八字眉 + 白衣蓝领水手套装
+			recipe["skin"] = 3; recipe["face"] = 2; recipe["eye_shape"] = 2; recipe["eyes"] = 6; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 3; recipe["mouth"] = 3
+			recipe["hair"] = 0; recipe["bangs"] = 5; recipe["locks"] = 0; recipe["hair_color"] = 8; recipe["tips"] = 6; recipe["dye"] = 2
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 2; recipe["fabric"] = 8; recipe["trim"] = 6; recipe["boots"] = 1
+			recipe["bottom"] = 3; recipe["bottom_color"] = 6; recipe["hat"] = 1; recipe["hat_color"] = 6
+			recipe["glasses"] = 0; recipe["clip"] = 0; recipe["clip_color"] = 0
 		_:
 			recipe = CharacterMakerScript.from_seed(absi(npc_id.hash()) + 104729)
 			recipe["hat"] = 0 # Keep player's beret signature silhouette unique!
@@ -694,13 +756,17 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 	return reg.get_character_record("marina", true)
 
 
-func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, villagers: Variant = null, town_hall: Variant = null, tour_recruit_vid: String = "", is_tour_island: bool = false) -> void:
+func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, villagers: Variant = null, town_hall: Variant = null, tour_recruit_vid: String = "", is_tour_island: bool = false, visitors_today: Array = []) -> void:
 	if tile_map == null or db == null:
 		return
 	if villagers != null:
 		_villagers_ref = villagers
 	if town_hall != null:
 		_town_hall_ref = town_hall
+	if not is_tour_island:
+		_visitors_today_cache.clear()
+		for vv in visitors_today:
+			_visitors_today_cache.append(String(vv))
 	var po := tile_map.get_plaza_origin()
 	var at := tile_map.get_airport_tile()
 	var layout_spots: Dictionary = {}
@@ -718,6 +784,20 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 		}
 		if _town_hall_ref != null and int(_town_hall_ref.get("stage")) >= 1:
 			layout_spots["secretary_kui"] = Vector2i(po.x + 4, po.y + 3)
+		# M5 Weekly Rotating Visitors + Night Starlight Scholar!
+		for vis_id in _visitors_today_cache:
+			if vis_id in ["tailor_fangsha", "visitor_rongsha", "visitor_chanming", "visitor_langhua"]:
+				layout_spots[vis_id] = Vector2i(po.x + 5, po.y + 5)
+			elif vis_id == "visitor_xingyu":
+				layout_spots[vis_id] = Vector2i(po.x + 1, po.y + 5)
+			elif vis_id == "visitor_ouming":
+				# Place Captain 鸥鸣 cleanly on the sunny south beach west of the airport
+				var b_cell := Vector2i(clampi(at.x - 10, 12, IsleTileMapScript.WIDTH - 12), clampi(at.y - 2, 12, IsleTileMapScript.HEIGHT - 8))
+				for bx in range(at.x - 16, at.x - 5):
+					for bz in range(IsleTileMapScript.HEIGHT - 14, IsleTileMapScript.HEIGHT - 6):
+						if tile_map.get_ground(bx, bz) == IsleTileMapScript.Ground.BEACH and tile_map.get_walkable_land(bx, bz):
+							b_cell = Vector2i(bx, bz); break
+				layout_spots[vis_id] = b_cell
 		if _villagers_ref != null:
 			var ros: Dictionary = _villagers_ref.get("roster") as Dictionary
 			for vid_k in ros.keys():
@@ -1002,7 +1082,7 @@ func _rebuild_building_footprint_cache() -> void:
 	for pv in tile_map.placements.values():
 		var p := pv as Dictionary
 		var k := String(p.get("kind", ""))
-		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "museum_tent", "campsite"]:
+		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "shop_t2", "tailor_site", "tailor_shop", "museum_tent", "campsite"]:
 			var cx := int(p.get("cx", 0))
 			var cz := int(p.get("cz", 0))
 			var w := maxi(1, int(p.get("w", 3)))
@@ -1177,6 +1257,48 @@ func _process(delta: float) -> void:
 		_mailbox_flag_pivot.rotation_degrees.z = -4.0 + sin(_time_acc * 3.8) * 5.0
 	if _island_flag_pivot != null and is_instance_valid(_island_flag_pivot):
 		_island_flag_pivot.rotation_degrees.y = sin(_time_acc * 2.6) * 6.5
+	if _spinning_wheel_pivot != null and is_instance_valid(_spinning_wheel_pivot):
+		_spinning_wheel_pivot.rotation.z += delta * 0.65
+	if _otter_node != null and is_instance_valid(_otter_node) and _otter_node.visible:
+		_otter_node.position.y = IsleTileMapScript.WATER_SURFACE_Y - 0.04 + sin(_time_acc * 2.1) * 0.042
+		_otter_node.rotation.z = sin(_time_acc * 1.35) * 0.05
+		var tp := _otter_node.get_node_or_null("TailPivot") as Node3D
+		if tp != null:
+			tp.rotation.x = sin(_time_acc * 3.1) * 0.12
+	if not _meteor_streaks.is_empty():
+		var keep_m: Array[Dictionary] = []
+		for ms in _meteor_streaks:
+			var mn: Node3D = ms["node"] as Node3D
+			var mt := float(ms["t"]) + delta
+			var mdur := float(ms["dur"])
+			if mt >= mdur or mn == null or not is_instance_valid(mn):
+				if mn != null and is_instance_valid(mn):
+					mn.queue_free()
+			else:
+				var u := mt / mdur
+				mn.position = (ms["start"] as Vector3).lerp(ms["end"] as Vector3, u)
+				ms["t"] = mt
+				keep_m.append(ms)
+		_meteor_streaks = keep_m
+	if not _wish_stars.is_empty():
+		var keep_w: Array[Dictionary] = []
+		for ws in _wish_stars:
+			var wn: Node3D = ws["node"] as Node3D
+			var wt := float(ws["t"]) + delta
+			var wdur := float(ws["dur"])
+			if wt >= wdur or wn == null or not is_instance_valid(wn):
+				if wn != null and is_instance_valid(wn):
+					wn.queue_free()
+			else:
+				var u := wt / wdur
+				var ang := float(ws["angle"]) + u * 3.4
+				var rad := lerpf(0.12, 0.76, u)
+				var ctr := ws["center"] as Vector3
+				wn.position = ctr + Vector3(cos(ang) * rad, u * 0.84, sin(ang) * rad)
+				wn.scale = Vector3.ONE * (1.0 - u * 0.75)
+				ws["t"] = wt
+				keep_w.append(ws)
+		_wish_stars = keep_w
 	if not _shake_anims.is_empty():
 		var done: Array = []
 		for pid in _shake_anims.keys():
@@ -1475,6 +1597,184 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		db_slot.position = Vector3(-2.95, 0.76, 2.98); root.add_child(db_slot)
 		return root
 
+	if kind == "shop_t2":
+		# Carbon §1.3: True 2-Floor General Store T2 (`floors:2`, `jetty_2f:true`, `mansard` slate-blue roof!)
+		if catalog != null:
+			var t2_spec := {
+				"id": "shop_t2_bldg",
+				"pos": [0.0, 0.0, 0.0],
+				"width_m": 6.8,
+				"depth_m": 4.4,
+				"floors": 2,
+				"floor_height_m": 2.85,
+				"plinth_height_m": 0.66,
+				"jetty_2f": true,
+				"roof_type": "mansard",
+				"roof_height_m": 1.95,
+				"wing_mode": "none",
+				"theme": "butter_bakery",
+				"wall_ramp": "wall_butter",
+				"trim_ramp": "wood_cedar",
+				"roof_ramp": "roof_slate_blue",
+			}
+			root.add_child(OutdoorBuildingBuilder.build_building_node(t2_spec, catalog))
+			var fz0 := OutdoorBuildingBuilder.compute_front_wall_local_z(t2_spec, 0)
+			var fz1 := fz0 + 0.14
+			_add_catalog_piece(root, "door_double_glass_french", Vector3(-0.55, 0.66, fz0), 0.0, Vector3.ONE, "oak_classic")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(-0.55, 0.0, fz0 + 0.78), 0.0, Vector3(0.95, 0.68, 0.68))
+			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.12, fz0 + 0.05), 0.0, Vector3(1.88, 1.05, 1.10), "ochre_stripe")
+			# 2F Carved Relief Signboard + Bell Emblem
+			var sb_frm := _make_palette_box(Vector3(2.76, 0.76, 0.14), "wood_dark")
+			sb_frm.position = Vector3(0.0, 4.38, fz1 + 0.12); root.add_child(sb_frm)
+			var sb_in := _make_palette_box(Vector3(2.52, 0.54, 0.16), "wall_cream")
+			sb_in.position = Vector3(0.0, 4.38, fz1 + 0.12); root.add_child(sb_in)
+			var sb_emb := _make_palette_box(Vector3(0.38, 0.38, 0.20), "brass_gold")
+			sb_emb.position = Vector3(0.0, 4.38, fz1 + 0.14); root.add_child(sb_emb)
+			_add_catalog_piece(root, "wall_shop_signboard", Vector3(3.52, 3.85, 0.95), 90.0, Vector3.ONE * 1.24, "tea_house")
+			for sx_w in [-2.12, 2.12]:
+				_add_catalog_piece(root, "window_arched_2f", Vector3(sx_w, 4.46, fz1), 0.0, Vector3.ONE, "oak_light")
+				_add_catalog_piece(root, "wall_balcony_wood_2m", Vector3(sx_w, 3.62, fz1 + 0.06), 0.0, Vector3.ONE * 0.76, "sage_rail")
+			_add_catalog_piece(root, "roof_dormer_gable", Vector3(0.0, 6.32, 0.82), 0.0, Vector3.ONE * 0.88, "slate_blue")
+			_add_catalog_piece(root, "roof_weathervane_spire", Vector3(0.0, 8.12, 0.0), 0.0, Vector3.ONE, "verdigris_teal")
+			_add_catalog_piece(root, "window_bay_oriel", Vector3(1.96, 1.98, fz0), 0.0, Vector3.ONE * 0.94, "terracotta_roof")
+			var stand_b := _make_palette_box(Vector3(1.68, 0.56, 0.72), "wood_oak")
+			stand_b.position = Vector3(2.05, 0.28, fz0 + 0.92); root.add_child(stand_b)
+			_add_catalog_piece(root, "prop_bread_basket", Vector3(1.60, 0.56, fz0 + 0.92), -10.0, Vector3.ONE * 0.86)
+			_add_catalog_piece(root, "prop_flowerpots", Vector3(2.42, 0.56, fz0 + 0.92), 14.0, Vector3.ONE * 0.82)
+			_add_catalog_piece(root, "lantern_wall_iron", Vector3(-1.86, 2.50, fz0 + 0.05), 0.0, Vector3.ONE)
+			_add_catalog_piece(root, "lantern_wall_iron", Vector3(0.76, 2.50, fz0 + 0.05), 0.0, Vector3.ONE)
+			_add_catalog_piece(root, "lantern_pole_wood", Vector3(-3.55, 0.0, fz0 + 0.90), 25.0, Vector3.ONE)
+			_add_catalog_piece(root, "lantern_pole_wood", Vector3(3.55, 0.0, fz0 + 0.90), -145.0, Vector3.ONE)
+			var l_t2 := OmniLight3D.new()
+			l_t2.position = Vector3(-0.55, 2.85, fz0 + 0.65)
+			l_t2.light_color = Color("#FFBA5E"); l_t2.light_energy = 0.52; l_t2.omni_range = 4.2; l_t2.omni_attenuation = 1.75
+			root.add_child(l_t2)
+		# Upgraded Brass-Trimmed Teal 24h Drop-Off Box
+		var db2 := _make_palette_box(Vector3(0.88, 1.02, 0.68), "fabric_teal")
+		db2.position = Vector3(-3.05, 0.51, 2.74); root.add_child(db2)
+		var db2_top := _make_palette_box(Vector3(0.96, 0.14, 0.76), "wood_cedar")
+		db2_top.position = Vector3(-3.05, 1.06, 2.74); db2_top.rotation.x = 0.12; root.add_child(db2_top)
+		var db2_slot := _make_palette_box(Vector3(0.54, 0.10, 0.08), "brass_gold")
+		db2_slot.position = Vector3(-3.05, 0.78, 3.08); root.add_child(db2_slot)
+		return root
+
+	if kind == "tailor_site":
+		for sx in [-3.2, 3.2]:
+			for sz in [-2.4, 2.4]:
+				var ps := _make_palette_box(Vector3(0.18, 0.82, 0.18), "wood_cedar")
+				ps.position = Vector3(sx, 0.41, sz); root.add_child(ps)
+		var rp_f := _make_palette_box(Vector3(6.4, 0.06, 0.06), "fabric_coral")
+		rp_f.position = Vector3(0.0, 0.58, 2.4); root.add_child(rp_f)
+		var b_p := _make_palette_box(Vector3(1.20, 0.72, 0.12), "roof_berry_red")
+		b_p.position = Vector3(0.0, 1.15, 2.2); root.add_child(b_p)
+		return root
+
+	if kind == "tailor_shop":
+		# Carbon §1.2: 云锦衣坊 (`gambrel` berry-red roof, blush timber walls, twin window mannequins, spinning wheel & fabric bolt rack!)
+		if catalog != null:
+			var t_spec := {
+				"id": "tailor_shop_bldg",
+				"pos": [0.0, 0.0, 0.0],
+				"width_m": 6.2,
+				"depth_m": 4.0,
+				"floors": 1,
+				"floor_height_m": 3.60,
+				"plinth_height_m": 0.64,
+				"roof_type": "gambrel",
+				"roof_height_m": 2.15,
+				"wing_mode": "none",
+				"recessed_porch": false,
+				"theme": "blush_townhouse",
+				"wall_ramp": "wall_blush",
+				"trim_ramp": "wood_cedar",
+				"roof_ramp": "roof_berry_red",
+			}
+			root.add_child(OutdoorBuildingBuilder.build_building_node(t_spec, catalog))
+			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(t_spec, 0)
+			# Lower Terracotta Brick Wainscot
+			for wx_b in [-1.98, 1.98]:
+				var wain := _make_palette_box(Vector3(2.15, 0.78, 0.14), "terracotta_pot")
+				wain.position = Vector3(wx_b, 1.03, fz + 0.02); root.add_child(wain)
+			_add_catalog_piece(root, "door_oak_entry", Vector3(0.0, 0.64, fz), 0.0, Vector3.ONE, "berry_door")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.76), 0.0, Vector3(0.92, 0.66, 0.68))
+			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.04, fz + 0.04), 0.0, Vector3(1.18, 1.0, 1.0), "default")
+			# Twin Window Mannequins
+			for wi in range(2):
+				var xw := -1.96 if wi == 0 else 1.96
+				var w_frm := _make_palette_box(Vector3(1.52, 1.64, 0.32), "wood_cedar")
+				w_frm.position = Vector3(xw, 1.92, fz + 0.10); root.add_child(w_frm)
+				var w_bk := _make_palette_box(Vector3(1.32, 1.44, 0.06), "wall_cream")
+				w_bk.position = Vector3(xw, 1.92, fz + 0.02); root.add_child(w_bk)
+				var m_post := _make_palette_box(Vector3(0.10, 1.05, 0.10), "wood_oak")
+				m_post.position = Vector3(xw, 1.56, fz + 0.14); root.add_child(m_post)
+				if wi == 0:
+					var bust := _make_palette_box(Vector3(0.38, 0.44, 0.22), "fabric_cream")
+					bust.position = Vector3(xw, 1.88, fz + 0.14); root.add_child(bust)
+					var dress := _make_palette_box(Vector3(0.46, 0.42, 0.28), "fabric_coral")
+					dress.position = Vector3(xw, 1.56, fz + 0.14); root.add_child(dress)
+				else:
+					var coat := _make_palette_box(Vector3(0.42, 0.56, 0.24), "fabric_teal")
+					coat.position = Vector3(xw, 1.80, fz + 0.14); root.add_child(coat)
+					var scarf := _make_palette_box(Vector3(0.24, 0.14, 0.26), "fabric_navy")
+					scarf.position = Vector3(xw, 2.04, fz + 0.14); root.add_child(scarf)
+				var glass := _make_box_mesh(Vector3(1.36, 1.48, 0.04), Color("#CBE8F6", 0.34), true)
+				glass.position = Vector3(xw, 1.92, fz + 0.25); root.add_child(glass)
+				var wl := OmniLight3D.new()
+				wl.position = Vector3(xw, 2.38, fz + 0.32)
+				wl.light_color = Color("#FFC978"); wl.light_energy = 0.36; wl.omni_range = 2.4; wl.omni_attenuation = 1.8
+				root.add_child(wl)
+			# Crossed Brass Scissors Gable Signboard
+			var g_pl := _make_palette_box(Vector3(1.44, 0.62, 0.10), "wood_dark")
+			g_pl.position = Vector3(0.0, 4.48, fz + 0.18); root.add_child(g_pl)
+			var sc1 := _make_palette_box(Vector3(0.58, 0.09, 0.06), "brass_gold")
+			sc1.position = Vector3(0.0, 4.48, fz + 0.24); sc1.rotation_degrees.z = 28.0; root.add_child(sc1)
+			var sc2 := _make_palette_box(Vector3(0.58, 0.09, 0.06), "brass_gold")
+			sc2.position = Vector3(0.0, 4.48, fz + 0.24); sc2.rotation_degrees.z = -28.0; root.add_child(sc2)
+			_add_catalog_piece(root, "wall_shop_signboard", Vector3(3.16, 2.78, 0.90), 90.0, Vector3.ONE, "berry_inn")
+			# Outdoor Slow-Rotating Wooden Spinning Wheel (`SpinningWheelRig`)
+			var sw_rig := Node3D.new()
+			sw_rig.name = "SpinningWheelRig"
+			sw_rig.position = Vector3(-2.52, 0.0, fz + 0.92)
+			sw_rig.rotation_degrees.y = 18.0
+			var sw_base := _make_palette_box(Vector3(0.78, 0.10, 0.36), "wood_oak")
+			sw_base.position = Vector3(0.0, 0.38, 0.0); sw_rig.add_child(sw_base)
+			for lx in [-0.28, 0.28]:
+				var leg := _make_palette_box(Vector3(0.08, 0.42, 0.08), "wood_dark")
+				leg.position = Vector3(lx, 0.21, 0.0); sw_rig.add_child(leg)
+			var wpiv := Node3D.new()
+			wpiv.name = "WheelPivot"
+			wpiv.position = Vector3(-0.16, 0.78, 0.0)
+			for seg in range(8):
+				var sa := float(seg) * TAU / 8.0
+				var rim := _make_palette_box(Vector3(0.28, 0.055, 0.055), "wood_cedar")
+				rim.position = Vector3(cos(sa) * 0.34, sin(sa) * 0.34, 0.0)
+				rim.rotation.z = sa + PI * 0.5
+				wpiv.add_child(rim)
+			for spk in [0.0, PI * 0.25, PI * 0.5, PI * 0.75]:
+				var s_bar := _make_palette_box(Vector3(0.66, 0.045, 0.045), "wood_cedar")
+				s_bar.rotation.z = spk; wpiv.add_child(s_bar)
+			sw_rig.add_child(wpiv)
+			_spinning_wheel_pivot = wpiv
+			var yarn := _make_palette_box(Vector3(0.16, 0.14, 0.14), "fabric_cream")
+			yarn.position = Vector3(0.24, 0.54, 0.0); sw_rig.add_child(yarn)
+			root.add_child(sw_rig)
+			# Outdoor 3-Color Fabric Bolt Rack (`FabricBoltRack`)
+			var fb_rig := Node3D.new()
+			fb_rig.name = "FabricBoltRack"
+			fb_rig.position = Vector3(2.54, 0.0, fz + 0.88)
+			fb_rig.rotation_degrees.y = -16.0
+			var rack_f := _make_palette_box(Vector3(0.96, 1.12, 0.10), "wood_cedar")
+			rack_f.position = Vector3(0.0, 0.56, -0.18); fb_rig.add_child(rack_f)
+			var bolt_ramps := ["fabric_coral", "fabric_teal", "fabric_ochre"]
+			for bi in range(3):
+				var bx := -0.28 + float(bi) * 0.28
+				var bolt := _make_palette_box(Vector3(0.22, 0.92, 0.22), bolt_ramps[bi])
+				bolt.position = Vector3(bx, 0.48, 0.04); bolt.rotation_degrees.x = -12.0; fb_rig.add_child(bolt)
+				var core := _make_palette_box(Vector3(0.12, 0.94, 0.12), "fabric_cream")
+				core.position = Vector3(bx, 0.48, 0.04); core.rotation_degrees.x = -12.0; fb_rig.add_child(core)
+			root.add_child(fb_rig)
+		return root
+
 	if kind == "museum_tent":
 		_build_tent_pavilion(root, 1.38, "default")
 		_add_catalog_piece(root, "wall_banner_tapestry", Vector3(0.0, 2.45, 2.38), 0.0, Vector3.ONE * 0.86, "coral_gold")
@@ -1537,6 +1837,30 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		pin.position = Vector3(0.0, 0.025, 0.0); root.add_child(pin)
 		var jet := _make_box_mesh(Vector3(0.12, 0.55, 0.12), Color(0.86, 0.94, 0.98, 0.82), true)
 		jet.position = Vector3(0.0, 0.30, 0.0); root.add_child(jet)
+		return root
+
+	if kind == "comm_part":
+		var pin_c := _make_box_mesh(Vector3(0.28, 0.06, 0.28), Color("#6E5A48"))
+		pin_c.position = Vector3(0.0, 0.03, 0.0); root.add_child(pin_c)
+		var jet_c := _make_box_mesh(Vector3(0.14, 0.68, 0.14), Color("#B8E6FA", 0.88), true)
+		jet_c.position = Vector3(0.0, 0.36, 0.0); root.add_child(jet_c)
+		var glint_c := _make_box_mesh(Vector3(0.16, 0.08, 0.16), Color("#EAC465"), true)
+		glint_c.position = Vector3(0.0, 0.08, 0.0); root.add_child(glint_c)
+		return root
+
+	if kind == "star_shard":
+		var sh_id := String(p.get("item_id", "star_fragment"))
+		var sh_m := IsleItemModelForgeScript.build_item_model(sh_id, db, catalog)
+		sh_m.position = Vector3(0.0, 0.04, 0.0)
+		sh_m.rotation_degrees = Vector3(14.0, float(cx * 37 + cz * 19), 0.0)
+		root.add_child(sh_m)
+		var sh_l := OmniLight3D.new()
+		sh_l.position = Vector3(0.0, 0.42, 0.0)
+		sh_l.light_color = Color("#FFEAA0")
+		sh_l.light_energy = 0.38 if sh_id == "large_star_fragment" else 0.24
+		sh_l.omni_range = 2.1
+		sh_l.omni_attenuation = 1.8
+		root.add_child(sh_l)
 		return root
 
 	if kind == "message_bottle":
@@ -2001,3 +2325,137 @@ func _make_box_mesh(sz: Vector3, col: Color, emissive: bool = false) -> MeshInst
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mi.material_override = m
 	return mi
+
+
+func sync_m5_world_effects(diving: Variant, designs: Variant) -> void:
+	## Syncs floating 3D sea otter `otter_langzhe` & custom design 1.92x1.92m ground mats!
+	if _critters_root == null or tile_map == null:
+		return
+	if diving != null and bool(diving.get("otter_visible")):
+		if _otter_node == null or not is_instance_valid(_otter_node):
+			_otter_node = _build_sea_otter_node()
+			_critters_root.add_child(_otter_node)
+		var opos: Vector3 = diving.get("otter_active_pos") as Vector3
+		_otter_node.position = Vector3(opos.x, IsleTileMapScript.WATER_SURFACE_Y - 0.04, opos.z)
+		_otter_node.visible = true
+	elif _otter_node != null and is_instance_valid(_otter_node):
+		_otter_node.visible = false
+
+	# Custom design ground mats (nearest-filtered 1.92x1.92m decals lying cleanly on grass/beach)
+	if designs != null and _props_root != null:
+		var gr: Dictionary = designs.get("ground") as Dictionary
+		var keep_keys: Dictionary = {}
+		for gk in gr.keys():
+			var did := String(gr[gk])
+			var sl: Dictionary = designs.call("get_slot_by_id", did) as Dictionary
+			if sl.is_empty():
+				continue
+			keep_keys[String(gk)] = true
+			var rev := int(sl.get("rev", 1))
+			var need := not _design_ground_nodes.has(String(gk))
+			if not need:
+				var cur_e := _design_ground_nodes[String(gk)] as Dictionary
+				if String(cur_e.get("design_id", "")) != did or int(cur_e.get("rev", -1)) != rev or not is_instance_valid(cur_e.get("node")):
+					if is_instance_valid(cur_e.get("node")):
+						(cur_e["node"] as Node).queue_free()
+					need = true
+			if need:
+				var parts := String(gk).split(",")
+				if parts.size() == 2:
+					var dcx := int(parts[0]); var dcz := int(parts[1])
+					var img: Image = designs.call("build_texture_image", did) as Image
+					if img != null:
+						var mi := MeshInstance3D.new()
+						var pm := PlaneMesh.new()
+						pm.size = Vector2(1.92, 1.92)
+						mi.mesh = pm
+						var mat := StandardMaterial3D.new()
+						mat.albedo_texture = ImageTexture.create_from_image(img)
+						mat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+						mat.roughness = 0.94
+						mi.material_override = mat
+						var wp := tile_map.cell_center_world(dcx, dcz)
+						mi.position = Vector3(wp.x, wp.y + 0.035, wp.z)
+						_props_root.add_child(mi)
+						_design_ground_nodes[String(gk)] = {"node": mi, "design_id": did, "rev": rev}
+		for old_k in _design_ground_nodes.keys():
+			if not keep_keys.has(String(old_k)):
+				var oe := _design_ground_nodes[old_k] as Dictionary
+				if is_instance_valid(oe.get("node")):
+					(oe["node"] as Node).queue_free()
+				_design_ground_nodes.erase(old_k)
+
+
+func _build_sea_otter_node() -> Node3D:
+	## Carbon §1.5: Sculpted 3D back-floating sea otter `otter_langzhe` holding a coral scallop!
+	var root := Node3D.new()
+	root.name = "SeaOtterLangzhe"
+	var body := _make_palette_box(Vector3(0.60, 0.34, 1.04), "wood_cedar")
+	body.position = Vector3(0.0, 0.06, 0.0); root.add_child(body)
+	var belly := _make_palette_box(Vector3(0.44, 0.10, 0.72), "wall_cream")
+	belly.position = Vector3(0.0, 0.21, 0.04); root.add_child(belly)
+	var scarf := _make_palette_box(Vector3(0.54, 0.11, 0.46), "fabric_ochre")
+	scarf.position = Vector3(0.0, 0.16, -0.36); root.add_child(scarf)
+	var head := _make_palette_box(Vector3(0.48, 0.38, 0.44), "wood_cedar")
+	head.position = Vector3(0.0, 0.22, -0.56); head.rotation_degrees.x = 16.0; root.add_child(head)
+	for ex in [-0.23, 0.23]:
+		var ear := _make_palette_box(Vector3(0.10, 0.10, 0.08), "wood_dark")
+		ear.position = Vector3(ex, 0.35, -0.54); root.add_child(ear)
+	for wx in [-0.10, 0.10]:
+		var pad := _make_palette_box(Vector3(0.17, 0.12, 0.14), "fabric_cream")
+		pad.position = Vector3(wx, 0.27, -0.74); root.add_child(pad)
+	var nose := _make_palette_box(Vector3(0.10, 0.08, 0.08), "wood_dark")
+	nose.position = Vector3(0.0, 0.33, -0.78); root.add_child(nose)
+	for sx in [-0.14, 0.14]:
+		var eye := _make_box_mesh(Vector3(0.06, 0.06, 0.06), Color("#422A2D"))
+		eye.position = Vector3(sx, 0.35, -0.72); root.add_child(eye)
+	for px in [-0.17, 0.17]:
+		var paw := _make_palette_box(Vector3(0.13, 0.11, 0.22), "wood_dark")
+		paw.position = Vector3(px, 0.28, -0.05); paw.rotation_degrees.y = -22.0 if px < 0.0 else 22.0; root.add_child(paw)
+	var scal := _make_palette_box(Vector3(0.24, 0.08, 0.22), "fabric_coral")
+	scal.position = Vector3(0.0, 0.30, -0.05); root.add_child(scal)
+	var tail := _make_palette_box(Vector3(0.24, 0.10, 0.42), "wood_dark")
+	tail.name = "TailPivot"
+	tail.position = Vector3(0.0, 0.04, 0.66); root.add_child(tail)
+	for fx in [-0.21, 0.21]:
+		var foot := _make_palette_box(Vector3(0.16, 0.22, 0.09), "wood_dark")
+		foot.position = Vector3(fx, 0.15, 0.46); root.add_child(foot)
+	return root
+
+
+func spawn_sky_meteor_streak(player_pos: Vector3) -> void:
+	## Carbon §3.1: Upper 26% sky-band diagonal warm-gold pixel meteor streak + grazing OmniLight3D!
+	if _fx_root == null:
+		return
+	var rig := Node3D.new()
+	var core := _make_box_mesh(Vector3(0.22, 0.22, 0.22), Color("#FFF8DC"), true)
+	core.rotation_degrees = Vector3(0.0, 0.0, 45.0)
+	rig.add_child(core)
+	var t_cols := [Color("#FFF2B2"), Color("#F6D265"), Color("#E6B854"), Color("#B8C8D8"), Color("#88BCE0"), Color("#78B8E0")]
+	for si in range(6):
+		var seg := _make_box_mesh(Vector3(0.46, maxf(0.05, 0.16 - float(si) * 0.022), 0.10), t_cols[si], true)
+		seg.position = Vector3(0.32 + float(si) * 0.42, 0.06 + float(si) * 0.09, -0.10 - float(si) * 0.12)
+		seg.rotation_degrees = Vector3(0.0, 14.0, 14.0)
+		rig.add_child(seg)
+	var ml := OmniLight3D.new()
+	ml.light_color = Color("#FFE694"); ml.light_energy = 0.38; ml.omni_range = 9.0; ml.omni_attenuation = 1.5
+	rig.add_child(ml)
+	var p0 := player_pos + Vector3(6.5, 6.6, -7.2)
+	var p1 := player_pos + Vector3(-6.5, 5.0, -4.0)
+	rig.position = p0
+	_fx_root.add_child(rig)
+	_meteor_streaks.append({"node": rig, "start": p0, "end": p1, "t": 0.0, "dur": 1.15})
+
+
+func spawn_wish_stardust(player_pos: Vector3) -> void:
+	## Carbon §3.2: 8 spiraling golden/amber pixel stardust grains rising from clasped hands!
+	if _fx_root == null:
+		return
+	var ctr := player_pos + Vector3(0.0, 1.32, 0.24)
+	for i in range(8):
+		var col := Color("#FFF3B8") if i % 2 == 0 else Color("#F6C458")
+		var st := _make_box_mesh(Vector3(0.11, 0.11, 0.11), col, true)
+		st.rotation_degrees = Vector3(45.0, 45.0, 0.0)
+		st.position = ctr
+		_fx_root.add_child(st)
+		_wish_stars.append({"node": st, "center": ctr, "angle": float(i) * TAU / 8.0, "t": 0.0, "dur": 0.58})

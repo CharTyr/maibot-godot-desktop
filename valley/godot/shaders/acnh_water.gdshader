@@ -21,6 +21,12 @@ uniform float meteor_mix : hint_range(0.0, 1.0) = 0.0;
 uniform int player_ripple_count = 0;
 uniform vec4 player_ripples[4];
 
+// M5 Diving & Underwater Caustics (`gokayfem/glsl-studies` dual-layer Voronoi pixel caustics + 3-tier sea bubbles)
+uniform float dive_submerge_mix : hint_range(0.0, 1.0) = 0.0;
+uniform vec4 dive_splash_ring = vec4(0.0, 0.0, 1.0, 1.35);
+uniform int dive_bubble_count = 0;
+uniform vec4 dive_bubbles[12]; // xy=world_xz, z=speed_tier(0=static,1=slow,2=fast), w=phase_seed
+
 varying vec3 v_world_pos;
 varying vec3 v_world_nrm;
 varying vec4 v_col;
@@ -51,6 +57,41 @@ float vnoise(vec2 p) {
 		mix(hash21(i + vec2(0.0, 1.0)), hash21(i + vec2(1.0, 1.0)), f.x),
 		f.y
 	);
+}
+
+// `gokayfem/glsl-studies` inspired 2x2 domain-warped dual Voronoi pixel caustics web
+float voronoiCaustic2x2(vec2 p, float t) {
+	vec2 n = floor(p);
+	vec2 f = p - n;
+	vec2 quad = step(vec2(0.5), f) - 1.0;
+	float d1 = 4.0;
+	float d2 = 4.0;
+	for (int j = 0; j <= 1; j++) {
+		for (int i = 0; i <= 1; i++) {
+			vec2 off = quad + vec2(float(i), float(j));
+			vec2 h = hash22(n + off);
+			vec2 pt = off + 0.5 + 0.38 * sin(t * 1.15 + 6.2831853 * h);
+			vec2 dv = pt - f;
+			float d = dot(dv, dv);
+			if (d < d1) {
+				d2 = d1;
+				d1 = d;
+			} else {
+				d2 = min(d2, d);
+			}
+		}
+	}
+	float ridge = sqrt(max(d2, 0.0)) - sqrt(max(d1, 0.0));
+	return 1.0 - smoothstep(0.035, 0.21, ridge);
+}
+
+float evalPixelVoronoiCaustics(vec2 bed_px, vec2 slope_v, float t, float submerge_w) {
+	vec2 uv_a = (bed_px + slope_v * 3.2) * 0.082 + vec2(t * 0.13, -t * 0.08);
+	vec2 uv_b = (bed_px * vec2(0.92, -1.04) - slope_v * 2.4) * 0.112 + vec2(-t * 0.10, t * 0.12);
+	float ca = voronoiCaustic2x2(uv_a, t);
+	float cb = voronoiCaustic2x2(uv_b, t * 0.86 + 2.17);
+	float web = max(ca * 0.78, cb * 0.62) + ca * cb * 0.46;
+	return (step(0.46, web) * 0.46 + step(0.76, web) * 0.54) * mix(1.0, 1.48, submerge_w);
 }
 
 float foamBubbleWalls(vec2 p) {
@@ -276,12 +317,14 @@ void fragment() {
 		float pebMask = (1.0 - smoothstep(0.18, 0.34, pebR)) * smoothstep(0.32, 0.72, pebSeed);
 		vec3 bedCol = mix(sandCol, cobbleCol, pebMask);
 
-		float causticWave = sin(bedPos.y * 0.26 + bedPos.x * 0.12 + slope.y * 3.2 - TIME * 1.65
-			+ 2.2 * vnoise(bedPos * 0.08 + TIME * 0.18));
-		float caustic = exp(-sq(causticWave / 0.28)) * (1.0 - 0.52 * depthNorm) * (1.0 - night_approx * 0.85) * (1.0 - rain_amount * 0.6);
-		bedCol += vec3(0.24, 0.28, 0.19) * caustic * 0.88;
+		float voroCaustic = evalPixelVoronoiCaustics(bedPos, slope, TIME, dive_submerge_mix);
+		float caustic = voroCaustic * mix(1.0 - 0.46 * depthNorm, 0.92, dive_submerge_mix) * (1.0 - night_approx * 0.75) * (1.0 - rain_amount * 0.55);
+		bedCol += mix(vec3(0.24, 0.34, 0.30), vec3(0.32, 0.54, 0.56), dive_submerge_mix) * caustic * 0.68;
 
 		vec3 transmit = exp(-depthNorm * 1.75 * vec3(0.76, 0.22, 0.15));
+		if (dive_submerge_mix > 0.005) {
+			transmit = mix(transmit, vec3(0.56, 0.78, 0.90), dive_submerge_mix * 0.64);
+		}
 		vec3 shallowTint = bedCol * vec3(0.84, 0.96, 0.97);
 		vec3 water = mix(water_deep, shallowTint, transmit * 0.78);
 
@@ -415,6 +458,44 @@ void fragment() {
 			}
 			water *= (1.0 - p_tr * 0.26);
 			water = mix(water, water_foam, clamp(p_hi * 0.88, 0.0, 0.92));
+		}
+
+		// M5 Deep-Sea Creature Shadows, 3-Tier Rising Bubbles & Dive Plunge Ring
+		if (v_world_nrm.y > 0.72 && !on_float_flora && shorePx > 0.4) {
+			vec2 dq_xz = (floor(v_world_pos.xz * 16.0) + 0.5) / 16.0;
+			if (dive_bubble_count > 0) {
+				for (int bi = 0; bi < 12; bi++) {
+					if (bi >= dive_bubble_count) break;
+					vec4 db = dive_bubbles[bi];
+					vec2 d = dq_xz - db.xy;
+					if (dot(d, d) > 0.92) continue;
+					float tier = clamp(db.z, 0.0, 2.0);
+					float r_sh = mix(0.28, 0.46, tier * 0.5);
+					float sh_a = mix(0.20, 0.74, dive_submerge_mix) * (1.0 - smoothstep(r_sh * 0.68, r_sh, length(d)));
+					water = mix(water, vec3(0.149, 0.231, 0.302), sh_a);
+					float rate = (tier < 0.5) ? 0.65 : ((tier < 1.5) ? 1.35 : 2.45);
+					float max_br = (tier < 0.5) ? 0.18 : ((tier < 1.5) ? 0.26 : 0.34);
+					float ph = fract(TIME * rate + db.w);
+					float cur_br = mix(0.05, max_br, ph);
+					float ring_a = (1.0 - smoothstep(0.018, 0.055, abs(length(d) - cur_br))) * (1.0 - ph);
+					if (tier > 1.5) {
+						float ph2 = fract(ph + 0.45);
+						float cur_br2 = mix(0.05, max_br * 0.78, ph2);
+						ring_a = max(ring_a, (1.0 - smoothstep(0.018, 0.05, abs(length(d) - cur_br2))) * (1.0 - ph2) * 0.85);
+					}
+					water = mix(water, water_foam, clamp(ring_a * 0.90, 0.0, 0.90));
+				}
+			}
+			float sp_ph = clamp(dive_splash_ring.z, 0.0, 1.0);
+			if (sp_ph < 0.995) {
+				float sd_r = length(dq_xz - dive_splash_ring.xy);
+				float s_max = max(0.5, dive_splash_ring.w);
+				float sr1 = mix(0.08, s_max, pow(sp_ph, 0.70));
+				float sr2 = sr1 * 0.58;
+				float env_s = (1.0 - sp_ph) * (1.0 - sp_ph);
+				float sa = max(1.0 - smoothstep(0.03, 0.095, abs(sd_r - sr1)), (1.0 - smoothstep(0.025, 0.08, abs(sd_r - sr2))) * 0.72) * env_s;
+				water = mix(water, water_foam, clamp(sa * 0.94, 0.0, 0.94));
+			}
 		}
 
 		// World-space water-reflected rainbow prism & meteor-shower star streaks

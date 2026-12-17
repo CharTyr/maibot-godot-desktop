@@ -8,11 +8,15 @@ const FABRICS := [
 	[0x442b30,0x644327,0x8b6a3b,0xb79050], [0x4f303b,0x824865,0x9c668d,0xcb92af],
 	[0x513627,0x875d43,0xcfae84,0xe1bd90], [0x373755,0x494879,0x6873aa,0x96aadc],
 	[0x715653,0xc9b09c,0xfff4df,0xfffaec],
+	[0x2b3e58,0x3c5c82,0x5882b0,0x94c2e4], [0x2c4846,0x3c6c64,0x5e9d89,0xa8d6b8],
+	[0x6e5b52,0xc4b09c,0xf6ecdc,0xfffaf0], [0x6a4f58,0xb8969e,0xf4e4df,0xfff6f2],
 ]
 const TRIMS := [
 	[0x402932,0x6c3326,0x9d593a,0xd88f55], [0x41313b,0x70694e,0x96916d,0xb9b089],
 	[0x5a181b,0x81272a,0xa23842,0xa24848], [0x4f4368,0xa59cbc,0xe0daea,0xfff9f1],
 	[0x4b3840,0x756267,0x9c8681,0xc4aaa0],
+	[0x5e4a44,0x9e948c,0xe6e0d6,0xfaf6ee], [0x3d5537,0x688c52,0x9ec46a,0xd8e89e],
+	[0x564642,0x8e7c74,0xc2b0a4,0xe6d8cc], [0x584048,0x946a76,0xd09aa6,0xf2ccd4],
 ]
 const BOTTOM_COLORS := [[], [0x432e3d,0x5e4152,0x985469,0xd08989], [0x392937,0x434059,0x59607a,0x8590ac], [0x392937,0x434059,0x59607a,0x8590ac]]
 const HAT_COLORS := [[], [0x422a2d,0x6f423c,0x87574b,0xb77566], [0x36395d,0x9093b5,0xd6d2e5,0xfffaf4]]
@@ -150,14 +154,14 @@ static func _skirt_row(row: String, pose: int, y: int) -> String:
 
 static func _body(image: Image, r: Dictionary, pose: int, c: Dictionary, bottom: bool) -> void:
 	var pattern: Array = BODY[pose]
-	var base: Array = BASIC[pose] if r.outfit == 4 else []
+	var base: Array = BASIC[pose] if r.outfit in [4, 5, 6, 7] else []
 	var fabric: Array = c.trim if r.outfit == 1 else c.fabric
-	var lower: Array = c.bottom if bottom else c.trim
-	var pants: bool = r.bottom in [2, 3] if bottom else r.outfit in [0, 1, 4]
+	var lower: Array = c.bottom if bottom else (c.fabric if r.outfit in [5, 6] else c.trim)
+	var pants: bool = r.bottom in [2, 3] if bottom else r.outfit in [0, 1, 4, 5, 6, 7]
 	var boot_y := 42 if pose == 0 else 43
 	var turn := absi(Head.TURN[pose])
-	# 学院装自带百褶裙。侧面用同一条腰线切换裤装和裙摆，袖口在裙褶前方。
-	var skirt: bool = r.bottom == 1 or (r.bottom == 0 and r.outfit == 2)
+	# 学院装与自制连衣裙自带裙摆。侧面用同一条腰线切换裤装和裙摆，袖口在裙褶前方。
+	var skirt: bool = r.bottom == 1 or (r.bottom == 0 and r.outfit in [2, 8])
 	var mid := 24 + turn * 2
 	if r.outfit == 3 and turn == 2 and not r.bottom:
 		pattern = SIDE_DRESS
@@ -199,9 +203,14 @@ static func _body(image: Image, r: Dictionary, pose: int, c: Dictionary, bottom:
 				else:
 					if r.outfit in [1,2] and shade == 2 and (x + y / 3) % 4 == 1:
 						shade = 3
-					if r.outfit == 4 and shade == 3:
-						shade = 2
-					color = fabric[shade]
+					if r.outfit == 5 and shade >= 1 and (y % 3) == 0:
+						color = c.trim[3]
+					elif r.outfit == 6 and shade >= 1 and ((x + y) % 5) == 0:
+						color = c.trim[3]
+					else:
+						if r.outfit in [4, 7] and shade == 3:
+							shade = 2
+						color = fabric[shade]
 			elif group == 1:
 				color = c.trim[shade]
 			elif group == 2:

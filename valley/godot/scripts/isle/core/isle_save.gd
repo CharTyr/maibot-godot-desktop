@@ -8,7 +8,7 @@ class_name IsleSave
 ##   - Atomic .tmp -> verify -> .bak -> rename -> readback with commit_unknown lock detection.
 
 const SCHEMA := "mai_valley_isle"
-const CURRENT_VERSION := 4
+const CURRENT_VERSION := 5
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
 const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
@@ -67,6 +67,32 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 						var d_raw := String(bd.get("dir", "east"))
 						if d_raw == "west": bd["dir"] = "east"
 						elif d_raw == "north": bd["dir"] = "south"
+			out["modules"] = mods
+		return out
+	)
+	# Built-in v4 (M4) -> v5 (M5) migration: Closet, Tailor, Designs, Diving, Weekly Visitors, Starlight & Shop T2 backfill!
+	register_migration(4, func(w: Dictionary) -> Dictionary:
+		var out := w.duplicate(true)
+		if out.get("modules") is Dictionary:
+			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			for k in ["closet", "tailor", "designs", "diving", "visitors", "starlight"]:
+				if not mods.has(k):
+					mods[k] = {}
+			var sh: Dictionary = (mods.get("shop", {}) as Dictionary).duplicate(true)
+			var hw := int((mods.get("clock", {}) as Dictionary).get("high_water_day_key", -1))
+			if not sh.has("t1_opened_day_key"):
+				sh["t1_opened_day_key"] = hw if int(sh.get("stage", 0)) >= 1 else -1
+			sh["t2_pending_day_key"] = int(sh.get("t2_pending_day_key", -1))
+			mods["shop"] = sh
+			var ob_v: Variant = mods.get("onboarding", null)
+			if ob_v is Dictionary:
+				var ob: Dictionary = (ob_v as Dictionary).duplicate(true)
+				if bool(ob.get("phone_unlocked", false)):
+					var apps: Array = (ob.get("unlocked_apps", []) as Array).duplicate()
+					if not apps.has("designs"):
+						apps.append("designs")
+						ob["unlocked_apps"] = apps
+				mods["onboarding"] = ob
 			out["modules"] = mods
 		return out
 	)

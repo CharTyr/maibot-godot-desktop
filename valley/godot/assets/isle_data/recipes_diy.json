@@ -40,6 +40,15 @@
     {"id": "diy_brick_oven", "output": "furn_brick_oven", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"clay": 8, "iron_nugget": 2, "wood_normal": 6}},
     {"id": "diy_wood_fence", "output": "fence_simple_wood", "qty": 10, "category": "fences", "starter": true, "ingredients": {"wood_soft": 6}},
     {"id": "diy_stone_fence", "output": "fence_stone", "qty": 10, "category": "fences", "starter": false, "ingredients": {"stone": 4, "clay": 4}},
-    {"id": "diy_potted_plant", "output": "furn_potted_plant", "qty": 1, "category": "misc", "starter": false, "ingredients": {"weed_clump": 5, "clay": 5}}
+    {"id": "diy_potted_plant", "output": "furn_potted_plant", "qty": 1, "category": "misc", "starter": false, "ingredients": {"weed_clump": 5, "clay": 5}},
+
+    {"id": "diy_star_wand", "output": "tool_star_wand", "qty": 1, "category": "tools", "starter": false, "ingredients": {"star_fragment": 3, "large_star_fragment": 1}},
+    {"id": "diy_crescent_chair", "output": "furn_crescent_chair", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"star_fragment": 7, "large_star_fragment": 1}},
+    {"id": "diy_nova_light", "output": "furn_nova_light", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"star_fragment": 5}},
+    {"id": "diy_starry_garland", "output": "furn_starry_garland", "qty": 1, "category": "misc", "starter": false, "ingredients": {"star_fragment": 10}},
+    {"id": "diy_mermaid_lamp", "output": "furn_mermaid_lamp", "qty": 1, "category": "misc", "starter": false, "ingredients": {"natural_pearl": 1, "shell_conch": 3, "iron_nugget": 2}},
+    {"id": "diy_mermaid_vanity", "output": "furn_mermaid_vanity", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"natural_pearl": 1, "shell_giant_clam": 1, "shell_coral": 2}},
+    {"id": "diy_mermaid_shelf", "output": "furn_mermaid_shelf", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"natural_pearl": 1, "shell_coral": 4}},
+    {"id": "diy_mermaid_bed", "output": "furn_mermaid_bed", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"natural_pearl": 2, "shell_giant_clam": 2, "shell_sand_dollar": 5}}
   ]
 }

@@ -133,6 +133,56 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			spec["finishes"] = {"laying": FLOOR_LAYING_KEYS[floor_pat]}
 		return spec
 
+	# M5 云锦衣坊 3D Interior (`tailor_shop`, Carbon §1.2: 11.2m x 8.0m x 4.9m, blush_walnut + lavender_conservatory center)
+	if site_id == "tailor_shop":
+		return {
+			"site_id": "tailor_shop",
+			"room_id": "main",
+			"style": "house_room",
+			"title_zh": "云锦衣坊",
+			"width_m": 11.2,
+			"depth_m": 8.0,
+			"wall_height_m": 4.9,
+			"door_x": 0.0,
+			"front_exit": true,
+			"theme": "blush_walnut",
+			"floor_zones": [{"theme": "lavender_conservatory", "rect": [-2.6, -1.6, 5.2, 3.4]}],
+			"camera_ortho_h": 11.6,
+			"camera_zoom": 0.78,
+			"camera_peek_limit": 14.0,
+			"editable": false,
+			"windows": [
+				{"wall": "back", "offset": -3.0, "y": 2.55},
+				{"wall": "back", "offset": 3.0, "y": 2.55},
+			],
+			"links": [],
+		}
+
+	# M5 晴风杂货铺 T2 3D Interior (`shop_t2`, Carbon §1.3: 12.8m x 8.8m x 5.0m, terracotta_bakery + oak_warm gallery)
+	if site_id == "shop_t2":
+		return {
+			"site_id": "shop_t2",
+			"room_id": "main",
+			"style": "house_room",
+			"title_zh": "晴风杂货铺 · 二代店",
+			"width_m": 12.8,
+			"depth_m": 8.8,
+			"wall_height_m": 5.0,
+			"door_x": 0.0,
+			"front_exit": true,
+			"theme": "terracotta_bakery",
+			"floor_zones": [{"theme": "oak_warm", "rect": [-4.8, -3.6, 9.6, 3.4]}],
+			"camera_ortho_h": 12.6,
+			"camera_zoom": 0.84,
+			"camera_peek_limit": 14.0,
+			"editable": false,
+			"windows": [
+				{"wall": "back", "offset": -3.4, "y": 2.65},
+				{"wall": "back", "offset": 3.4, "y": 2.65},
+			],
+			"links": [],
+		}
+
 	# Generic Villager / Facility room fallback (ready for M4 Villager Houses & M5 Museum/Tailor!)
 	return {
 		"site_id": site_id,

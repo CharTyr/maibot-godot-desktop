@@ -139,6 +139,78 @@
       "nameplate_fg": "#231918",
       "voice_pitch": 0.98,
       "appearance_seed": "whale"
+    },
+    "tailor_fangsha": {
+      "id": "tailor_fangsha",
+      "name": "纺纱",
+      "role": "云锦衣坊前台裁缝",
+      "nameplate_bg": "#C45C54",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 1.10,
+      "appearance_seed": "tailor_fangsha"
+    },
+    "tailor_zhijin": {
+      "id": "tailor_zhijin",
+      "name": "织锦",
+      "role": "云锦衣坊刺绣姐姐",
+      "nameplate_bg": "#498A89",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 0.98,
+      "appearance_seed": "tailor_zhijin"
+    },
+    "visitor_chanming": {
+      "id": "visitor_chanming",
+      "name": "蝉鸣",
+      "role": "昆虫生态收藏家",
+      "nameplate_bg": "#395244",
+      "nameplate_fg": "#FAF4E6",
+      "voice_pitch": 1.05,
+      "appearance_seed": "visitor_chanming"
+    },
+    "visitor_langhua": {
+      "id": "visitor_langhua",
+      "name": "浪花",
+      "role": "海湾鲜鱼钓手",
+      "nameplate_bg": "#4879A6",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 1.14,
+      "appearance_seed": "visitor_langhua"
+    },
+    "visitor_rongsha": {
+      "id": "visitor_rongsha",
+      "name": "绒砂",
+      "role": "远方织毯行商",
+      "nameplate_bg": "#A87448",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 0.92,
+      "appearance_seed": "visitor_rongsha"
+    },
+    "visitor_xingyu": {
+      "id": "visitor_xingyu",
+      "name": "星语",
+      "role": "星象旅人学者",
+      "nameplate_bg": "#33446D",
+      "nameplate_fg": "#FFF1B5",
+      "voice_pitch": 1.16,
+      "appearance_seed": "visitor_xingyu"
+    },
+    "visitor_ouming": {
+      "id": "visitor_ouming",
+      "name": "鸥鸣",
+      "role": "落难航海船长",
+      "nameplate_bg": "#577090",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 0.89,
+      "appearance_seed": "visitor_ouming"
+    },
+    "otter_langzhe": {
+      "id": "otter_langzhe",
+      "name": "浪哲",
+      "role": "外海漫游海獭",
+      "nameplate_bg": "#9D6040",
+      "nameplate_fg": "#FAF4E6",
+      "voice_pitch": 0.85,
+      "appearance_seed": "otter_langzhe"
     }
   },
   "player_presets": [

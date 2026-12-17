@@ -253,6 +253,8 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 	## so the arched bamboo rod, spinning reel, taut fishing line & coral/cream bobber read unmistakably!
 	if item_id in ["tool_flimsy_rod", "tool_rod", "tool_golden_rod"]:
 		model.rotation_degrees = Vector3(0.0, -76.0, 0.0)
+	elif item_id in ["sea_starfish", "sea_sand_dollar_live", "sea_sea_urchin", "sea_slate_pencil_urchin", "sea_moon_jellyfish", "zodiac_star_fragment"]:
+		model.rotation_degrees = Vector3(24.0, -28.0, 0.0)
 
 
 func _compute_aabb(node: Node3D) -> AABB:

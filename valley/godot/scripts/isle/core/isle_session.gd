@@ -13,6 +13,8 @@ const IsleEventBusScript = preload("res://scripts/isle/core/isle_event_bus.gd")
 
 const MAX_RECEIPTS := 256
 
+signal world_imported()
+
 var store: IsleSaveScript
 var event_bus: IsleEventBusScript
 var slot_name: String = "default"
@@ -147,6 +149,7 @@ func import_world_dict(world_d: Dictionary) -> void:
 		if m != null and m.has_method("import_state"):
 			var sub: Dictionary = mods_d.get(k, {}) as Dictionary if (mods_d.get(k) is Dictionary) else {}
 			m.call("import_state", sub.duplicate(true))
+	world_imported.emit()
 
 
 func validate_all_modules() -> Array[String]:

@@ -16,10 +16,13 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
 
 const STAGE_TENT_COUNTER := 0 # Lizi & Songguo sell at Resident Services tent before store built
 const STAGE_T1 := 1
 const STAGE_T2 := 2
+const T2_MIN_DAYS_OPEN: int = 30
+const T2_MIN_VOLUME_BELLS: int = 200000
 
 const BUILD_REQUIREMENTS := {
 	"wood_normal": 30,
@@ -35,6 +38,7 @@ const CABINET_ITEMS: Array[String] = [
 	"tool_flimsy_shovel",
 	"tool_flimsy_watering_can",
 	"tool_slingshot",
+	"wetsuit_stripe",
 	"customization_kit",
 	"medicine",
 	"wrapping_paper",
@@ -44,9 +48,14 @@ const CABINET_ITEMS: Array[String] = [
 	"sapling_hardwood",
 	"sapling_cedar",
 ]
+const T2_EXTRA_CABINET_ITEMS: Array[String] = [
+	"wetsuit_leaf",
+]
 
 var stage: int = STAGE_TENT_COUNTER
 var building_cell: Vector2i = Vector2i(-1, -1)
+var t1_opened_day_key: int = -1
+var t2_pending_day_key: int = -1
 var build_progress: Dictionary = {"wood_normal": 0, "wood_soft": 0, "wood_hard": 0, "iron_nugget": 0}
 var stock_day_key: int = -1
 var daily_limited: Array[Dictionary] = [] # [{id, price, sold}]
@@ -60,6 +69,8 @@ var _import_corrupt_reasons: Array[String] = []
 func reset_fresh(_seed: int = 0) -> void:
 	stage = STAGE_TENT_COUNTER
 	building_cell = Vector2i(-1, -1)
+	t1_opened_day_key = -1
+	t2_pending_day_key = -1
 	build_progress = {"wood_normal": 0, "wood_soft": 0, "wood_hard": 0, "iron_nugget": 0}
 	stock_day_key = -1
 	daily_limited.clear()
@@ -95,7 +106,20 @@ func get_remaining_build_requirements() -> Dictionary:
 	return rem
 
 
-func donate_build_materials(pockets: IslePocketsScript, tile_map: IsleTileMapScript, player_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
+func is_renovating_on_day(cur_dk: int) -> bool:
+	return t2_pending_day_key >= 0 and cur_dk >= 0 and cur_dk == t2_pending_day_key
+
+
+func get_cabinet_items() -> Array[String]:
+	var out := CABINET_ITEMS.duplicate()
+	if stage >= STAGE_T2:
+		for ex in T2_EXTRA_CABINET_ITEMS:
+			if not out.has(ex):
+				out.append(ex)
+	return out
+
+
+func donate_build_materials(pockets: IslePocketsScript, tile_map: IsleTileMapScript, player_cell: Vector2i = Vector2i(-1, -1), cur_dk: int = -1) -> Dictionary:
 	if stage >= STAGE_T1:
 		return {"ok": false, "reason": "already_built"}
 	if pockets == null:
@@ -125,7 +149,7 @@ func donate_build_materials(pockets: IslePocketsScript, tile_map: IsleTileMapScr
 	# If final donation completes the drive, validate & place T1 building BEFORE consuming materials!
 	var built := false
 	if all_done:
-		if not open_t1_store(tile_map, player_cell):
+		if not open_t1_store(tile_map, player_cell, cur_dk):
 			return {"ok": false, "reason": "no_valid_store_site", "progress": build_progress.duplicate()}
 		built = true
 
@@ -134,55 +158,66 @@ func donate_build_materials(pockets: IslePocketsScript, tile_map: IsleTileMapScr
 	return {"ok": true, "built_t1": built, "donated": to_consume, "progress": build_progress.duplicate()}
 
 
-func open_t1_store(tile_map: IsleTileMapScript, player_cell: Vector2i = Vector2i(-1, -1)) -> bool:
+func open_t1_store(tile_map: IsleTileMapScript, player_cell: Vector2i = Vector2i(-1, -1), cur_dk: int = -1) -> bool:
 	if stage >= STAGE_T1 and building_cell.x >= 0:
+		if t1_opened_day_key < 0 and cur_dk >= 0:
+			t1_opened_day_key = cur_dk
 		return true
 	if tile_map == null:
 		return false
-	var po := tile_map.get_plaza_origin()
-	var offsets := [Vector2i(-8, 2), Vector2i(10, 2), Vector2i(-8, -5), Vector2i(10, -5), Vector2i(-10, 4), Vector2i(12, 4)]
-	for off: Vector2i in offsets:
-		var cx: int = po.x + off.x
-		var cz: int = po.y + off.y
-		if _can_place_4x3(tile_map, cx, cz, player_cell):
-			var placed := tile_map.add_placement({
-				"id": "shop_t1",
-				"kind": "shop_t1",
-				"interior_site": "shop",
-				"cx": cx,
-				"cz": cz,
+	var offsets: Array[Vector2i] = [Vector2i(-8, 2), Vector2i(10, 2), Vector2i(-8, -5), Vector2i(10, -5), Vector2i(-10, 4), Vector2i(12, 4)]
+	var spot := IsleBuildingSitesScript.find_site_4x3(tile_map, offsets, player_cell)
+	if spot.x < 0:
+		return false
+	var placed := tile_map.add_placement({
+		"id": "shop_t1",
+		"kind": "shop_t1",
+		"interior_site": "shop",
+		"cx": spot.x,
+		"cz": spot.y,
+		"w": 4,
+		"h": 3,
+		"blocking": true,
+	})
+	if not placed:
+		return false
+	stage = STAGE_T1
+	building_cell = spot
+	if cur_dk >= 0:
+		t1_opened_day_key = cur_dk
+	tile_map.landmarks["shop_cell"] = [spot.x, spot.y]
+	IsleBuildingSitesScript.clear_front_porch_foliage(tile_map, spot.x, spot.y)
+	return true
+
+
+func maybe_advance_t2(dk: int, visitors: Variant, tile_map: IsleTileMapScript) -> Dictionary:
+	## Opus M5 §3.4 & §5 #10: MUST be called BEFORE `shop.on_day_rollover` inside 05:00 day rollover!
+	## Conditions: stage == T1, dk - t1_opened_day_key >= 30, lifetime_volume_bells >= 200,000, ever_visited["tailor_fangsha"].
+	## Day N meeting conditions sets `t2_pending_day_key = dk` (closed for renovation); Day N+1 swaps in-place to `shop_t2` (same 4x3 footprint!).
+	if stage == STAGE_T1 and t2_pending_day_key >= 0 and dk > t2_pending_day_key:
+		stage = STAGE_T2
+		t2_pending_day_key = -1
+		if tile_map != null and building_cell.x >= 0:
+			tile_map.remove_placement("shop_t1")
+			tile_map.add_placement({
+				"id": "shop_t2",
+				"kind": "shop_t2",
+				"interior_site": "shop_t2",
+				"cx": building_cell.x,
+				"cz": building_cell.y,
 				"w": 4,
 				"h": 3,
 				"blocking": true,
 			})
-			if placed:
-				stage = STAGE_T1
-				building_cell = Vector2i(cx, cz)
-				tile_map.landmarks["shop_cell"] = [cx, cz]
-				_clear_front_porch_foliage(tile_map, cx, cz)
-				return true
-	# Fallback scan on Tier-1 grass
-	for cz in range(28, IsleTileMapScript.HEIGHT - 22):
-		for cx in range(16, IsleTileMapScript.WIDTH - 20):
-			if _can_place_4x3(tile_map, cx, cz, player_cell):
-				var placed := tile_map.add_placement({
-					"id": "shop_t1",
-					"kind": "shop_t1",
-					"interior_site": "shop",
-					"cx": cx,
-					"cz": cz,
-					"w": 4,
-					"h": 3,
-					"blocking": true,
-				})
-				if placed:
-					stage = STAGE_T1
-					building_cell = Vector2i(cx, cz)
-					tile_map.landmarks["shop_cell"] = [cx, cz]
-					_clear_front_porch_foliage(tile_map, cx, cz)
-					return true
-	# NEVER set stage = STAGE_T1 if placement failed!
-	return false
+			tile_map.landmarks["shop_cell"] = [building_cell.x, building_cell.y]
+		return {"upgraded_t2": true, "pending_t2": false}
+	if stage == STAGE_T1 and t2_pending_day_key < 0 and t1_opened_day_key >= 0:
+		var days_open := dk - t1_opened_day_key
+		var ever_v: Dictionary = visitors.get("ever_visited") as Dictionary if (visitors != null and visitors.get("ever_visited") is Dictionary) else {}
+		if days_open >= T2_MIN_DAYS_OPEN and lifetime_volume_bells >= T2_MIN_VOLUME_BELLS and bool(ever_v.get("tailor_fangsha", false)):
+			t2_pending_day_key = dk
+			return {"upgraded_t2": false, "pending_t2": true}
+	return {"upgraded_t2": false, "pending_t2": false}
 
 
 func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox: IsleMailboxScript, world_seed: int, day_key: int) -> Dictionary:
@@ -207,19 +242,43 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 		var pool: Array[String] = []
 		for k in db.items.keys():
 			var d: Dictionary = db.items[k] as Dictionary
-			if String(d.get("category", "")) == "furniture" and int(d.get("buy_price", 0)) > 0:
+			var tags_k: Array = d.get("tags", []) as Array
+			if String(d.get("category", "")) == "furniture" and int(d.get("buy_price", 0)) > 0 and not tags_k.has("visitor_rug") and not tags_k.has("mystery_decor"):
 				pool.append(String(k))
 		pool.sort()
 		rng.shuffle(pool)
-		var slots_n := 4 if stage >= STAGE_T2 else 3
 		daily_limited.clear()
-		for i in range(mini(slots_n, pool.size())):
-			var iid := pool[i]
-			daily_limited.append({
-				"id": iid,
-				"price": maxi(1, int(db.get_item(iid).get("buy_price", 1500))),
-				"sold": false,
-			})
+		if stage >= STAGE_T2:
+			# M5 T2 Expanded Shelf: 3 Large Limited (limit=1) + 2 Small Unlimited (limit=-1)!
+			var large_n := mini(3, pool.size())
+			for i in range(large_n):
+				var iid := pool[i]
+				daily_limited.append({
+					"id": iid,
+					"price": maxi(1, int(db.get_item(iid).get("buy_price", 1500))),
+					"sold": false,
+					"size": "large",
+					"limit": 1,
+				})
+			for j in range(large_n, mini(large_n + 2, pool.size())):
+				var iid_s := pool[j]
+				daily_limited.append({
+					"id": iid_s,
+					"price": maxi(1, int(db.get_item(iid_s).get("buy_price", 1200))),
+					"sold": false,
+					"size": "small",
+					"limit": -1,
+				})
+		else:
+			for i in range(mini(3, pool.size())):
+				var iid := pool[i]
+				daily_limited.append({
+					"id": iid,
+					"price": maxi(1, int(db.get_item(iid).get("buy_price", 1500))),
+					"sold": false,
+					"size": "large",
+					"limit": 1,
+				})
 		# Pick Hot Item from craftable furniture/misc DIY recipes
 		var diy_pool: Array[String] = []
 		for r in db.recipes:
@@ -234,13 +293,16 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 	return summary
 
 
-func buy_limited(idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript, nook_stop: Variant = null, nook_miles: IsleNookMilesScript = null, cur_hour: int = -1) -> Dictionary:
+func buy_limited(idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript, nook_stop: Variant = null, nook_miles: IsleNookMilesScript = null, cur_hour: int = -1, cur_dk: int = -1) -> Dictionary:
+	if is_renovating_on_day(cur_dk):
+		return {"ok": false, "reason": "store_renovating"}
 	if cur_hour >= 0 and stage >= STAGE_T1 and not is_store_open_now(cur_hour):
 		return {"ok": false, "reason": "store_closed"}
 	if idx < 0 or idx >= daily_limited.size():
 		return {"ok": false, "reason": "invalid_slot"}
 	var entry := daily_limited[idx]
-	if bool(entry.get("sold", false)):
+	var lim := int(entry.get("limit", 1))
+	if lim > 0 and bool(entry.get("sold", false)):
 		return {"ok": false, "reason": "sold_out"}
 	var iid := String(entry.get("id", ""))
 	if db == null or not db.has_item(iid):
@@ -255,8 +317,9 @@ func buy_limited(idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript,
 	if not wallet.spend_pocket_bells(price):
 		return {"ok": false, "reason": "payment_failed"}
 	pockets.add_item(iid, 1)
-	entry["sold"] = true
-	daily_limited[idx] = entry
+	if lim > 0:
+		entry["sold"] = true
+		daily_limited[idx] = entry
 	lifetime_volume_bells += price
 	if nook_stop != null and nook_stop.has_method("record_catalog_item"):
 		nook_stop.call("record_catalog_item", iid)
@@ -265,10 +328,12 @@ func buy_limited(idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript,
 	return {"ok": true, "item_id": iid, "price": price}
 
 
-func buy_cabinet(item_id: String, qty: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript, nook_stop: Variant = null, nook_miles: IsleNookMilesScript = null, cur_hour: int = -1) -> Dictionary:
+func buy_cabinet(item_id: String, qty: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript, nook_stop: Variant = null, nook_miles: IsleNookMilesScript = null, cur_hour: int = -1, cur_dk: int = -1) -> Dictionary:
+	if is_renovating_on_day(cur_dk):
+		return {"ok": false, "reason": "store_renovating"}
 	if cur_hour >= 0 and stage >= STAGE_T1 and not is_store_open_now(cur_hour):
 		return {"ok": false, "reason": "store_closed"}
-	if not CABINET_ITEMS.has(item_id) or qty < 1 or qty > 5:
+	if not get_cabinet_items().has(item_id) or qty < 1 or qty > 5:
 		return {"ok": false, "reason": "invalid_item"}
 	var base_unit := int(db.get_item(item_id).get("buy_price", 0)) if db != null else 0
 	var unit_p := effective_buy_price(base_unit)
@@ -340,10 +405,13 @@ func sell_slots(
 	use_dropoff: bool = false,
 	nook_miles: IsleNookMilesScript = null,
 	cur_hour: int = -1,
-	town_hall: Variant = null
+	town_hall: Variant = null,
+	cur_dk: int = -1
 ) -> Dictionary:
 	if pockets == null or wallet == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
+	if not use_dropoff and is_renovating_on_day(cur_dk):
+		return {"ok": false, "reason": "store_renovating"}
 	if cur_hour >= 0 and stage >= STAGE_T1 and not use_dropoff and not is_store_open(cur_hour, town_hall):
 		return {"ok": false, "reason": "store_closed"}
 	var seen: Dictionary = {}
@@ -398,64 +466,20 @@ func sell_slots(
 
 
 func _can_place_4x3(tile_map: IsleTileMapScript, cx: int, cz: int, player_cell: Vector2i = Vector2i(-1, -1)) -> bool:
-	if cx < 10 or cz < 10 or cx + 4 >= IsleTileMapScript.WIDTH - 10 or cz + 4 >= IsleTileMapScript.HEIGHT - 10:
-		return false
-	# Never build on top of the player or block the plaza front apron
-	var po := tile_map.get_plaza_origin()
-	var plaza_apron := Rect2i(po.x - 1, po.y - 1, 10, 8)
-	if plaza_apron.intersects(Rect2i(cx, cz, 4, 4)):
-		return false
-	if player_cell.x >= cx and player_cell.x < cx + 4 and player_cell.y >= cz and player_cell.y < cz + 4:
-		return false
-	# Keep a clean perimeter + 4-tile south yard around ALL existing buildings/tents so storefronts never jam behind tents!
-	var site_pad := Rect2i(cx - 2, cz - 2, 8, 9)
-	for pv in tile_map.placements.values():
-		var pd := pv as Dictionary
-		var pk := String(pd.get("kind", ""))
-		if pk in ["player_tent", "player_house", "villager_tent", "villager_house", "museum_tent", "museum_building", "shop_t1"]:
-			var br := Rect2i(int(pd.get("cx", 0)), int(pd.get("cz", 0)), maxi(1, int(pd.get("w", 1))), maxi(1, int(pd.get("h", 1))))
-			if site_pad.intersects(br):
-				return false
-	var el: int = tile_map.get_height(cx, cz)
-	for dz in range(3):
-		for dx in range(4):
-			if tile_map.get_ground(cx + dx, cz + dz) != IsleTileMapScript.Ground.GRASS:
-				return false
-			if tile_map.get_height(cx + dx, cz + dz) != el:
-				return false
-			if tile_map.get_path(cx + dx, cz + dz) != IsleTileMapScript.PathKind.NONE:
-				return false
-			if not tile_map.get_any_placement_at(cx + dx, cz + dz).is_empty():
-				return false
-	# Ensure a spacious 2-tile walkable front lawn south of the storefront
-	for dz in [3, 4]:
-		for dx in [0, 1, 2, 3]:
-			if not tile_map.get_walkable_land(cx + dx, cz + dz):
-				return false
-			if tile_map.get_height(cx + dx, cz + dz) != el:
-				return false
-	return true
+	return IsleBuildingSitesScript.can_place_4x3(tile_map, cx, cz, player_cell)
 
 
 func _clear_front_porch_foliage(tile_map: IsleTileMapScript, cx: int, cz: int) -> void:
-	var to_rm: Array[String] = []
-	for dz in [3, 4]:
-		for dx in range(-1, 5):
-			var p := tile_map.get_any_placement_at(cx + dx, cz + dz)
-			var pk := String(p.get("kind", ""))
-			if pk in ["tree", "cedar", "weed"]:
-				var pid := String(p.get("id", ""))
-				if not pid.is_empty() and not to_rm.has(pid):
-					to_rm.append(pid)
-	for pid in to_rm:
-		tile_map.remove_placement(pid)
+	IsleBuildingSitesScript.clear_front_porch_foliage(tile_map, cx, cz)
 
 
 func to_dict() -> Dictionary:
 	return {
-		"_v": 1,
+		"_v": 2,
 		"stage": stage,
 		"building_cell": [building_cell.x, building_cell.y],
+		"t1_opened_day_key": t1_opened_day_key,
+		"t2_pending_day_key": t2_pending_day_key,
 		"build_progress": build_progress.duplicate(true),
 		"stock_day_key": stock_day_key,
 		"daily_limited": daily_limited.duplicate(true),
@@ -474,6 +498,8 @@ func from_dict(d: Dictionary) -> void:
 	var bc := d.get("building_cell", [-1, -1]) as Array
 	if bc.size() >= 2:
 		building_cell = Vector2i(int(bc[0]), int(bc[1]))
+	t1_opened_day_key = int(d.get("t1_opened_day_key", -1))
+	t2_pending_day_key = int(d.get("t2_pending_day_key", -1))
 	var bp := d.get("build_progress", {}) as Dictionary
 	for k in BUILD_REQUIREMENTS.keys():
 		var rv := int(bp.get(k, 0))

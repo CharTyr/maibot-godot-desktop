@@ -1,0 +1,38 @@
+{
+  "schema": "mai_valley_isle_clothing_m5_v1",
+  "garments": [
+    {"id": "coat_post", "slot": "outfit", "name": "海风旅行外套", "short": "海风外套", "price": 1400, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "coat_check", "slot": "outfit", "name": "暖格纹围巾大衣", "short": "格纹大衣", "price": 1680, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "coat_school", "slot": "outfit", "name": "晴风学院套装", "short": "学院套装", "price": 1800, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "dress_whale", "slot": "outfit", "name": "鲸尾海浪裙", "short": "鲸尾长裙", "price": 2200, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "base_daily", "slot": "outfit", "name": "棉麻日常打底衫", "short": "日常打底", "price": 600, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "wetsuit_stripe", "slot": "outfit", "name": "蓝白条纹潜水服", "short": "条纹潜服", "price": 3000, "starter": false, "wetsuit": true, "dyes": [0,3,4,6,7]},
+    {"id": "wetsuit_leaf", "slot": "outfit", "name": "晴风树叶潜水服", "short": "树叶潜服", "price": 3200, "starter": false, "wetsuit": true, "dyes": [0,2,5,6,7]},
+    {"id": "canvas_tee", "slot": "outfit", "name": "自制织纹短衫", "short": "织纹短衫", "price": 900, "starter": false, "custom_canvas": true, "dyes": [0,3,6,7,8]},
+    {"id": "canvas_dress", "slot": "outfit", "name": "自制织纹连衣裙", "short": "织纹长裙", "price": 1400, "starter": false, "custom_canvas": true, "dyes": [0,4,5,7,8]},
+    {"id": "skirt_pleated", "slot": "bottom", "name": "百褶学院裙", "short": "百褶短裙", "price": 1100, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "pants_short", "slot": "bottom", "name": "轻便亚麻短裤", "short": "亚麻短裤", "price": 880, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "pants_long", "slot": "bottom", "name": "直筒帆布长裤", "short": "帆布长裤", "price": 1200, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "beret_clover", "slot": "hat", "name": "四叶呢绒贝雷帽", "short": "四叶贝雷", "price": 1080, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "band_lace", "slot": "hat", "name": "蕾丝织带发箍", "short": "蕾丝发箍", "price": 960, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "glasses_round", "slot": "glasses", "name": "暖棕复古圆框镜", "short": "复古圆镜", "price": 1100, "starter": true, "dyes": [0]},
+    {"id": "pin_daisy", "slot": "clip", "name": "小雏菊发夹", "short": "雏菊发夹", "price": 560, "starter": true, "dyes": [0,3,4,6,7,8]},
+    {"id": "pin_bow", "slot": "clip", "name": "茜红蝴蝶结发夹", "short": "蝴蝶发夹", "price": 640, "starter": true, "dyes": [0,3,4,5,7,8]},
+    {"id": "pin_leaf", "slot": "clip", "name": "青叶发夹", "short": "青叶发夹", "price": 560, "starter": true, "dyes": [0,2,3,6,7]},
+    {"id": "pin_star", "slot": "clip", "name": "金星发夹", "short": "金星发夹", "price": 780, "starter": true, "dyes": [0,3,4,5,6,8]}
+  ],
+  "stall_daily_catalog": [
+    {"id": "coat_check", "slot": "outfit", "dye": 4, "price": 1680, "name": "莓果格纹围巾大衣"},
+    {"id": "coat_school", "slot": "outfit", "dye": 6, "price": 1800, "name": "海盐学院套装"},
+    {"id": "dress_whale", "slot": "outfit", "dye": 7, "price": 2200, "name": "薄荷鲸尾海浪裙"},
+    {"id": "coat_post", "slot": "outfit", "dye": 3, "price": 1400, "name": "杏糖旅行外套"},
+    {"id": "skirt_pleated", "slot": "bottom", "dye": 5, "price": 1100, "name": "藤紫百褶裙"},
+    {"id": "pants_long", "slot": "bottom", "dye": 2, "price": 1200, "name": "栗棕帆布长裤"},
+    {"id": "beret_clover", "slot": "hat", "dye": 4, "price": 1080, "name": "茜红呢绒贝雷帽"},
+    {"id": "band_lace", "slot": "hat", "dye": 8, "price": 960, "name": "月白蕾丝发箍"},
+    {"id": "pin_star", "slot": "clip", "dye": 3, "price": 780, "name": "暖金星星发夹"},
+    {"id": "pin_bow", "slot": "clip", "dye": 4, "price": 640, "name": "莓果蝴蝶结发夹"},
+    {"id": "canvas_tee", "slot": "outfit", "dye": 8, "price": 900, "name": "自制织纹短衫"},
+    {"id": "canvas_dress", "slot": "outfit", "dye": 8, "price": 1400, "name": "自制织纹连衣裙"}
+  ]
+}

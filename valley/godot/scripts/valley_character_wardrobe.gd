@@ -3,7 +3,7 @@ extends RefCounted
 ## 存档中 appearance 只有角色本体，wardrobe 保存装备栏与每件物品的定制内容。
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const SLOTS := {
-	"outfit": ["coat_post", "coat_check", "coat_school", "dress_whale", ""],
+	"outfit": ["coat_post", "coat_check", "coat_school", "dress_whale", "", "wetsuit_stripe", "wetsuit_leaf", "canvas_tee", "canvas_dress"],
 	"bottom": ["", "skirt_pleated", "pants_short", "pants_long"],
 	"hat": ["", "beret_clover", "band_lace"],
 	"glasses": ["", "glasses_round"],

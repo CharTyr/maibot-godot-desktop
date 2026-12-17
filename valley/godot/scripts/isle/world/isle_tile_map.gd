@@ -11,6 +11,7 @@ const ACRES_X: int = 7
 const ACRES_Z: int = 6
 const TILE_SIZE_M: float = 2.0
 const LAYER_HEIGHT_M: float = 1.32
+const WATER_SURFACE_Y: float = -0.22
 const ORIGIN_X: float = -112.0
 const ORIGIN_Z: float = -96.0
 const CELL_COUNT: int = WIDTH * HEIGHT

@@ -9,7 +9,7 @@ const HAIR := ["碎短发", "内扣短发", "蓬松卷发", "波浪长发", "及
 	"精灵短发", "齐肩直发", "水母头", "层次狼尾", "螺旋卷", "公主切"]
 const LOCKS := ["无", "双丸子", "麻花辫", "双马尾", "高马尾", "低双髻",
 	"侧麻花", "短双尾", "折耳髻", "侧马尾", "双环辫", "冲天翘"]
-const OUTFITS := ["旅行外套", "格纹围巾", "学院套装", "鲸尾裙", "打底装"]
+const OUTFITS := ["旅行外套", "格纹围巾", "学院套装", "鲸尾裙", "打底装", "条纹潜水服", "树叶潜水服", "自制短衫", "自制连衣裙"]
 const FACES := ["自然", "雀斑", "红晕"]
 const MOUTHS := ["无", "微笑", "抿嘴", "惊讶", "猫嘴"]
 const CLIPS := ["无", "雏菊", "樱结", "嫩芽", "星星"]
@@ -83,7 +83,8 @@ static func from_seed(value: int) -> Dictionary:
 	rng.seed = value
 	var recipe := new_recipe()
 	for field in OPTIONS:
-		recipe[field] = rng.randi_range(0, OPTIONS[field].size() - 1)
+		var lim: int = 5 if field == "outfit" else OPTIONS[field].size()
+		recipe[field] = rng.randi_range(0, lim - 1)
 	# 保留参考脸的大眼和低眼位作为主要落点。发色决定随机配色的选择范围。
 	for field in ["eyes", "eye_shape", "left_eye", "tips", "ears", "locks", "clip", "face", "mouth", "bottom", "hat", "glasses", "eye_gap", "eye_level", "brows"]:
 		if rng.randf() < 0.68:

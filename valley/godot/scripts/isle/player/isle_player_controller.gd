@@ -12,6 +12,9 @@ const IsleTerrainChunksScript = preload("res://scripts/isle/world/isle_terrain_c
 const IsleCameraRigScript = preload("res://scripts/isle/player/isle_camera_rig.gd")
 const IsleEventBusScript = preload("res://scripts/isle/core/isle_event_bus.gd")
 const IsleMotorScript = preload("res://scripts/isle/player/isle_motor.gd")
+const IsleSeaFieldScript = preload("res://scripts/isle/world/isle_sea_field.gd")
+const IsleSwimMotorScript = preload("res://scripts/isle/player/isle_swim_motor.gd")
+const IsleSwimStateScript = preload("res://scripts/isle/player/isle_swim_state.gd")
 
 signal interact_requested(target_cell: Vector2i, facing_xz: Vector2)
 signal world_left_clicked(screen_pos: Vector2, hit: Dictionary)
@@ -36,6 +39,9 @@ var current_acre: Vector2i = Vector2i(-1, -1)
 var allow_vault_nav: bool = false
 var allow_ladder_nav: bool = false
 var interior_walk: Variant = null # Non-null IsleInteriorWalk when inside any 3D interior!
+var swim_field: IsleSeaFieldScript = null # Non-null ONLY while actively swimming (mutually exclusive w/ interior_walk!)
+var swim_motor: IsleSwimMotorScript = null
+var swim_state: IsleSwimStateScript = null
 
 var _nav_waypoints: Array[Vector3] = []
 var _nav_wp_idx: int = 0
@@ -185,9 +191,32 @@ func is_sneaking() -> bool:
 
 
 func set_interior_walk(p_walk: Variant) -> void:
+	if p_walk != null:
+		swim_field = null
+		swim_motor = null
+		if swim_state != null:
+			swim_state.force_land()
 	interior_walk = p_walk
 	cancel_click_walk(true)
 	motor.reset()
+
+
+func set_swim_context(p_sea_field: IsleSeaFieldScript, p_swim_motor: IsleSwimMotorScript, p_swim_state: IsleSwimStateScript) -> void:
+	## Enforces Opus §2 invariant: `interior_walk` and `swim_field` can NEVER be non-null simultaneously!
+	if p_sea_field != null:
+		interior_walk = null
+		swim_field = p_sea_field
+		swim_motor = p_swim_motor
+		swim_state = p_swim_state
+		if swim_motor != null:
+			swim_motor.reset(motor.facing_xz)
+	else:
+		if swim_motor != null:
+			motor.facing_xz = swim_motor.facing_xz
+		swim_field = null
+		swim_motor = null
+		motor.reset()
+	cancel_click_walk(true)
 
 
 func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pending: bool = true) -> bool:
@@ -210,6 +239,20 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 		if not _nav_waypoints.is_empty():
 			_show_dest_ring(_nav_waypoints[_nav_waypoints.size() - 1], not clear_pending)
 		return not _nav_waypoints.is_empty()
+	if swim_field != null:
+		var sea_wps := swim_field.find_sea_path_world(actor.current_anchor_pos, world_pt)
+		if sea_wps.is_empty():
+			return false
+		_nav_waypoints.clear()
+		for wp_s in sea_wps:
+			_nav_waypoints.append(wp_s)
+		_nav_wp_idx = 0
+		_nav_running = run_fast
+		_stuck_timer_s = 0.0
+		_last_step_pos = actor.current_anchor_pos
+		if not _nav_waypoints.is_empty():
+			_show_dest_ring(_nav_waypoints[_nav_waypoints.size() - 1], not clear_pending)
+		return true
 	if tile_nav == null:
 		return false
 	var res := tile_nav.find_path_world(actor.current_anchor_pos, world_pt, allow_vault_nav, allow_ladder_nav)
@@ -439,6 +482,8 @@ func _process(delta: float) -> void:
 	var step_dt := delta * (0.52 if _nav_sneaking else 1.0)
 	if interior_walk != null:
 		motor.step_interior(actor, interior_walk, world_dir, running and not _nav_sneaking, step_dt)
+	elif swim_field != null and swim_motor != null and swim_state != null:
+		swim_motor.step_swim(actor, swim_field, swim_state, world_dir, running and not _nav_sneaking, step_dt)
 	else:
 		motor.step(actor, tile_map, world_dir, running and not _nav_sneaking, step_dt)
 

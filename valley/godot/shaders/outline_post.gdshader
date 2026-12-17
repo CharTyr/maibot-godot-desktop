@@ -25,6 +25,7 @@ uniform float dusk_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float night_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float rain_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float indoor_mix : hint_range(0.0, 1.0) = 0.0;
+uniform float underwater_mix : hint_range(0.0, 1.0) = 0.0;
 uniform bool hd2d_enabled = true;
 uniform bool turbo_mode = false;
 
@@ -423,6 +424,11 @@ void fragment() {
 		} else if (indoor_mix > 0.5) {
 			vec3 indoorTint = mix(vec3(0.965, 0.955, 1.028), vec3(1.035, 1.010, 0.965), smoothstep(0.24, 0.72, luma));
 			col = mix(col, col * indoorTint, indoorRoomMask);
+		}
+
+		if (underwater_mix > 0.005) {
+			vec3 uwTint = mix(vec3(0.76, 0.92, 0.99), vec3(0.54, 0.78, 0.93), smoothstep(0.05, 0.88, length(SCREEN_UV - vec2(0.5))));
+			col = mix(col, col * uwTint + vec3(0.024, 0.062, 0.092), underwater_mix * 0.56);
 		}
 
 		vec2 vd = (SCREEN_UV - vec2(0.5)) * vec2(1.02, 1.12);

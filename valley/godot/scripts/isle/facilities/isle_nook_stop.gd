@@ -23,6 +23,7 @@ const MILES_CATALOG: Array[Dictionary] = [
 	{"id": "pocket_40", "name": "终极口袋收纳（扩至 40 格）", "cost": 8000, "once": true, "kind": "pocket_upgrade", "target_cap": 40, "requires": "pocket_30"},
 	{"id": "pretty_good_tools", "name": "好用工具配方集（全 5 套）", "cost": 3000, "once": true, "kind": "recipe_pack", "recipes": ["diy_rod", "diy_net", "diy_iron_axe", "diy_shovel", "diy_watering_can"]},
 	{"id": "nook_miles_ticket", "name": "晴风旅行券", "cost": 2000, "once": false, "kind": "item", "item_id": "nook_miles_ticket"},
+	{"id": "wetsuit_leaf", "name": "晴风树叶潜水服", "cost": 800, "once": false, "kind": "item", "item_id": "wetsuit_leaf"},
 	{"id": "bell_voucher", "name": "铃钱兑换券（值 3,000）", "cost": 500, "once": false, "kind": "item", "item_id": "bell_voucher"},
 	{"id": "diy_stone_fence", "name": "矮石围栏 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_stone_fence"},
 	{"id": "diy_brick_oven", "name": "红砖烤炉 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_brick_oven"},

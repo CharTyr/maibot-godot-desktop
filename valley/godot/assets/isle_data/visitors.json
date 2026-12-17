@@ -1,0 +1,29 @@
+{
+  "schema": "mai_valley_isle_visitors_v1",
+  "plaza_visitors": ["visitor_rongsha", "tailor_fangsha", "visitor_chanming", "visitor_langhua"],
+  "beach_visitor": "visitor_ouming",
+  "star_visitor": "visitor_xingyu",
+  "rugs": {
+    "S": {"price": 1000, "tickets": 1, "pool": ["rug_welcome_stripe", "rug_clover_round"]},
+    "M": {"price": 1500, "tickets": 2, "pool": ["rug_woven_kilim", "rug_amber_check"]},
+    "L": {"price": 2000, "tickets": 3, "pool": ["rug_harbor_mosaic", "rug_garden_botanical"]}
+  },
+  "mystery_wall_floor": ["wall_starry_window", "wall_cloud_terrace", "floor_ocean_ripple", "floor_mossy_cobble"],
+  "gull_souvenirs": ["furn_nautical_compass", "furn_harbor_lighthouse", "furn_ship_bottle"],
+  "starlight_diys": ["diy_star_wand", "diy_crescent_chair", "diy_nova_light", "diy_starry_garland"],
+  "mermaid_diys": ["diy_mermaid_lamp", "diy_mermaid_vanity", "diy_mermaid_shelf", "diy_mermaid_bed"],
+  "zodiac_months": {
+    "1": {"id": "capricorn", "name": "摩羯座", "color": "#8E96B8", "stars": [[0.18,0.42],[0.38,0.34],[0.62,0.28],[0.82,0.46],[0.64,0.72],[0.38,0.68]], "edges": [[0,1],[1,2],[2,3],[3,4],[4,5],[5,0]]},
+    "2": {"id": "aquarius", "name": "水瓶座", "color": "#70C8D4", "stars": [[0.20,0.30],[0.38,0.42],[0.54,0.34],[0.70,0.48],[0.58,0.68],[0.78,0.72]], "edges": [[0,1],[1,2],[2,3],[3,4],[4,5]]},
+    "3": {"id": "pisces", "name": "双鱼座", "color": "#8CBCE8", "stars": [[0.20,0.28],[0.32,0.52],[0.48,0.74],[0.64,0.54],[0.80,0.38],[0.72,0.26]], "edges": [[0,1],[1,2],[2,3],[3,4],[4,5],[5,3]]},
+    "4": {"id": "aries", "name": "白羊座", "color": "#E87A64", "stars": [[0.22,0.36],[0.48,0.40],[0.68,0.52],[0.76,0.66]], "edges": [[0,1],[1,2],[2,3]]},
+    "5": {"id": "taurus", "name": "金牛座", "color": "#DF9A60", "stars": [[0.22,0.26],[0.42,0.46],[0.54,0.52],[0.36,0.68],[0.74,0.34],[0.82,0.56]], "edges": [[0,1],[1,2],[2,3],[1,4],[2,5]]},
+    "6": {"id": "gemini", "name": "双子座", "color": "#F2C660", "stars": [[0.30,0.24],[0.66,0.26],[0.34,0.48],[0.62,0.50],[0.26,0.74],[0.72,0.74]], "edges": [[0,1],[0,2],[2,4],[1,3],[3,5],[2,3]]},
+    "7": {"id": "cancer", "name": "巨蟹座", "color": "#94C8B4", "stars": [[0.48,0.24],[0.48,0.48],[0.26,0.68],[0.72,0.64]], "edges": [[0,1],[1,2],[1,3]]},
+    "8": {"id": "leo", "name": "狮子座", "color": "#EEA844", "stars": [[0.26,0.30],[0.38,0.24],[0.42,0.42],[0.30,0.54],[0.58,0.56],[0.80,0.62],[0.64,0.74]], "edges": [[0,1],[1,2],[2,3],[3,4],[4,5],[5,6],[6,4]]},
+    "9": {"id": "virgo", "name": "处女座", "color": "#B498D6", "stars": [[0.20,0.34],[0.38,0.44],[0.54,0.32],[0.68,0.48],[0.52,0.68],[0.78,0.72]], "edges": [[0,1],[1,2],[2,3],[1,4],[4,3],[3,5]]},
+    "10": {"id": "libra", "name": "天秤座", "color": "#E28CA4", "stars": [[0.48,0.24],[0.24,0.48],[0.74,0.46],[0.34,0.74],[0.66,0.72]], "edges": [[0,1],[0,2],[1,2],[1,3],[2,4]]},
+    "11": {"id": "scorpius", "name": "天蝎座", "color": "#D46874", "stars": [[0.22,0.26],[0.32,0.38],[0.46,0.48],[0.56,0.62],[0.72,0.72],[0.82,0.58],[0.74,0.48]], "edges": [[0,1],[1,2],[2,3],[3,4],[4,5],[5,6]]},
+    "12": {"id": "sagittarius", "name": "射手座", "color": "#74A8D8", "stars": [[0.26,0.58],[0.44,0.34],[0.64,0.38],[0.78,0.54],[0.58,0.70],[0.38,0.68]], "edges": [[0,1],[1,2],[2,3],[3,4],[4,5],[5,0],[1,4]]}
+  }
+}

@@ -30,6 +30,9 @@ const IsleReactionsUiScript = preload("res://scripts/isle/ui/isle_reactions_ui.g
 const IsleVillagerModalScript = preload("res://scripts/isle/ui/isle_villager_modal.gd")
 const IsleGiftPickerModalScript = preload("res://scripts/isle/ui/isle_gift_picker_modal.gd")
 const IsleAirportModalScript = preload("res://scripts/isle/ui/isle_airport_modal.gd")
+const IsleTailorModalScript = preload("res://scripts/isle/ui/isle_tailor_modal.gd")
+const IsleDesignModalScript = preload("res://scripts/isle/ui/isle_design_modal.gd")
+const IsleVisitorModalScript = preload("res://scripts/isle/ui/isle_visitor_modal.gd")
 
 signal interact_requested()
 signal world_context_action_selected(action: Dictionary)
@@ -88,6 +91,19 @@ signal villager_visit_house_requested(vid: String)
 signal villager_recruit_requested(vid: String)
 signal airport_depart_tour_requested()
 signal airport_return_home_requested()
+signal tailor_shop_checkout_requested(cart: Array)
+signal wardrobe_apply_requested(equipped: Dictionary, equipped_variant: Dictionary)
+signal design_saved(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array)
+signal design_wear_requested(design_id: String)
+signal design_ground_requested(design_id: String)
+signal design_flag_requested(design_id: String)
+signal visitor_sell_premium_requested(visitor_id: String, slot_indices: Array)
+signal visitor_commission_requested(visitor_id: String, critter_id: String)
+signal visitor_buy_rug_requested(size_key: String)
+signal visitor_redeem_rug_tickets_requested()
+signal visitor_claim_star_diy_requested()
+signal visitor_turn_in_gull_parts_requested()
+signal visitor_buy_stall_item_requested(stock_idx: int)
 
 var hud: IsleHudScript
 var context_menu: IsleContextMenuScript
@@ -113,6 +129,9 @@ var reactions_ui: IsleReactionsUiScript
 var villager_modal: IsleVillagerModalScript
 var gift_picker_modal: IsleGiftPickerModalScript
 var airport_modal: IsleAirportModalScript
+var tailor_modal: IsleTailorModalScript
+var design_modal: IsleDesignModalScript
+var visitor_modal: IsleVisitorModalScript
 
 var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
@@ -132,7 +151,7 @@ func _sync_viewport_sizes() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_last_vp_size = vs
-	for c in [hud, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal]:
+	for c in [hud, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -249,6 +268,18 @@ func _ensure_built() -> void:
 	airport_modal.name = "IsleAirportModal"
 	add_child(airport_modal)
 
+	tailor_modal = IsleTailorModalScript.new()
+	tailor_modal.name = "IsleTailorModal"
+	add_child(tailor_modal)
+
+	design_modal = IsleDesignModalScript.new()
+	design_modal.name = "IsleDesignModal"
+	add_child(design_modal)
+
+	visitor_modal = IsleVisitorModalScript.new()
+	visitor_modal.name = "IsleVisitorModal"
+	add_child(visitor_modal)
+
 	_sync_viewport_sizes()
 	if get_viewport() != null:
 		get_viewport().size_changed.connect(_sync_viewport_sizes)
@@ -343,6 +374,25 @@ func _ensure_built() -> void:
 	airport_modal.return_home_requested.connect(func() -> void: airport_return_home_requested.emit())
 	airport_modal.closed.connect(_sync_hud_modal_flags)
 
+	tailor_modal.shop_checkout_requested.connect(func(cart: Array) -> void: tailor_shop_checkout_requested.emit(cart))
+	tailor_modal.wardrobe_apply_requested.connect(func(eq: Dictionary, ev: Dictionary) -> void: wardrobe_apply_requested.emit(eq, ev))
+	tailor_modal.closed.connect(_sync_hud_modal_flags)
+
+	design_modal.design_saved.connect(func(did: String, k: String, nm: String, px: PackedInt32Array) -> void: design_saved.emit(did, k, nm, px))
+	design_modal.design_wear_requested.connect(func(did: String) -> void: design_wear_requested.emit(did))
+	design_modal.design_ground_requested.connect(func(did: String) -> void: design_ground_requested.emit(did))
+	design_modal.design_flag_requested.connect(func(did: String) -> void: design_flag_requested.emit(did))
+	design_modal.closed.connect(_sync_hud_modal_flags)
+
+	visitor_modal.sell_premium_requested.connect(func(vid: String, sl: Array) -> void: visitor_sell_premium_requested.emit(vid, sl))
+	visitor_modal.commission_requested.connect(func(vid: String, cid: String) -> void: visitor_commission_requested.emit(vid, cid))
+	visitor_modal.buy_rug_requested.connect(func(sk: String) -> void: visitor_buy_rug_requested.emit(sk))
+	visitor_modal.redeem_rug_tickets_requested.connect(func() -> void: visitor_redeem_rug_tickets_requested.emit())
+	visitor_modal.claim_star_diy_requested.connect(func() -> void: visitor_claim_star_diy_requested.emit())
+	visitor_modal.turn_in_gull_parts_requested.connect(func() -> void: visitor_turn_in_gull_parts_requested.emit())
+	visitor_modal.buy_stall_item_requested.connect(func(si: int) -> void: visitor_buy_stall_item_requested.emit(si))
+	visitor_modal.closed.connect(_sync_hud_modal_flags)
+
 	pocket_modal.action_requested.connect(func(a: String, s: int, e: Dictionary) -> void: pocket_action_requested.emit(a, s, e))
 	pocket_modal.closed.connect(_sync_hud_modal_flags)
 
@@ -414,6 +464,12 @@ func setup_m4(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, to
 	airport_modal.setup(pockets, mystery_tour, villagers)
 
 
+func setup_m5(db: Variant, closet: Variant, tailor: Variant, designs: Variant, visitors: Variant, pockets: Variant, wallet: Variant, clock: Variant, thumb_baker: Variant = null, town_hall: Variant = null) -> void:
+	tailor_modal.setup(db, closet, tailor, wallet, town_hall)
+	design_modal.setup(designs)
+	visitor_modal.setup(db, visitors, tailor, pockets, wallet, clock, thumb_baker, town_hall, closet)
+
+
 func setup_interior(game: Node, catalog: ValleyCatalog, db: Variant, pockets: Variant, home: Variant, stage: Variant, ctrl: Node, actor: ValleyResidentActor, thumb_baker: Variant = null) -> void:
 	decor_ui.setup(game, catalog, db, pockets, home, stage, ctrl, actor, thumb_baker)
 
@@ -428,7 +484,8 @@ func is_any_modal_open() -> bool:
 		or tool_ring_ui.is_open or diy_modal.is_open or critterpedia_modal.is_open or museum_modal.is_open \
 		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or mailbox_modal.is_open \
 		or camera_mode.is_open or decor_ui.is_open \
-		or town_hall_modal.is_open or reactions_ui.is_open or villager_modal.is_open or gift_picker_modal.is_open or airport_modal.is_open
+		or town_hall_modal.is_open or reactions_ui.is_open or villager_modal.is_open or gift_picker_modal.is_open or airport_modal.is_open \
+		or tailor_modal.is_open or design_modal.is_open or visitor_modal.is_open
 
 
 func is_input_blocked() -> bool:
@@ -475,6 +532,27 @@ func close_all_modals() -> void:
 	if villager_modal.is_open: villager_modal.close_modal()
 	if gift_picker_modal.is_open: gift_picker_modal.close_modal()
 	if airport_modal.is_open: airport_modal.close_modal()
+	if tailor_modal.is_open: tailor_modal.close_modal()
+	if design_modal.is_open: design_modal.close_modal()
+	if visitor_modal.is_open: visitor_modal.close_modal()
+	_sync_hud_modal_flags()
+
+
+func open_tailor(p_mode: String = "shop", p_base_recipe: Dictionary = {}) -> void:
+	close_all_modals()
+	tailor_modal.open_modal(p_mode, p_base_recipe)
+	_sync_hud_modal_flags()
+
+
+func open_design_studio() -> void:
+	close_all_modals()
+	design_modal.open_modal()
+	_sync_hud_modal_flags()
+
+
+func open_visitor(p_visitor_id: String, p_native_fruit: String = "fruit_apple") -> void:
+	close_all_modals()
+	visitor_modal.open_modal(p_visitor_id, p_native_fruit)
 	_sync_hud_modal_flags()
 
 
@@ -686,6 +764,12 @@ func refresh_all_views() -> void:
 		gift_picker_modal.queue_redraw()
 	if airport_modal.is_open:
 		airport_modal.queue_redraw()
+	if tailor_modal.is_open:
+		tailor_modal.queue_redraw()
+	if design_modal.is_open:
+		design_modal.queue_redraw()
+	if visitor_modal.is_open:
+		visitor_modal.queue_redraw()
 
 
 func _sync_hud_modal_flags() -> void:

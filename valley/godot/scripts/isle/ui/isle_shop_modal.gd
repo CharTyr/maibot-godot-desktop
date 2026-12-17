@@ -110,7 +110,7 @@ func _all_buy_entries() -> Array[Dictionary]:
 		var dl := shop.daily_limited[i]
 		var base_p := int(dl["price"])
 		entries.append({"kind": "limited", "idx": i, "id": String(dl["id"]), "price": shop.effective_buy_price(base_p), "sold": bool(dl.get("sold", false)), "badge": "今日限定"})
-	for cid in IsleShopScript.CABINET_ITEMS:
+	for cid in shop.get_cabinet_items():
 		var pr := int(db.get_item(cid).get("buy_price", 0)) if db != null else 0
 		entries.append({"kind": "cabinet", "idx": -1, "id": cid, "price": shop.effective_buy_price(pr), "sold": false, "badge": ""})
 	return entries

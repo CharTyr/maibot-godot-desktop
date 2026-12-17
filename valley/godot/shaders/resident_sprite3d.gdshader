@@ -10,6 +10,8 @@ render_mode diffuse_toon, specular_disabled, cull_disabled;
 
 uniform sampler2D sprite_tex : source_color, filter_nearest, repeat_disable;
 uniform vec3 night_ambient_floor : source_color = vec3(0.96, 0.96, 0.98);
+uniform float swim_waterline_uv : hint_range(0.0, 1.0) = 1.0;
+uniform float swim_submerge_mix : hint_range(0.0, 1.0) = 0.0;
 
 varying float v_upright_y;
 
@@ -47,11 +49,26 @@ void vertex() {
 }
 
 void fragment() {
-	vec4 tex = texture(sprite_tex, UV);
+	vec2 sample_uv = UV;
+	if (swim_waterline_uv < 0.99 && UV.y > swim_waterline_uv && swim_submerge_mix < 0.5) {
+		float wave_px = floor(sin(TIME * 4.5 + UV.y * 28.0) * 1.4) / 48.0;
+		sample_uv.x = clamp(sample_uv.x + wave_px, 0.0, 1.0);
+	}
+	vec4 tex = texture(sprite_tex, sample_uv);
 	if (tex.a < 0.5) {
 		discard;
 	}
-	ALBEDO = tex.rgb;
+	vec3 rgb = tex.rgb;
+	if (swim_submerge_mix > 0.01) {
+		rgb = mix(rgb, rgb * vec3(0.64, 0.86, 0.97) + vec3(0.04, 0.11, 0.17), swim_submerge_mix);
+	} else if (swim_waterline_uv < 0.99) {
+		if (abs(UV.y - swim_waterline_uv) < 0.025) {
+			rgb = mix(rgb, vec3(0.922, 0.976, 0.969), 0.78);
+		} else if (UV.y > swim_waterline_uv) {
+			rgb = mix(rgb, vec3(0.24, 0.58, 0.76), 0.68);
+		}
+	}
+	ALBEDO = rgb;
 	ROUGHNESS = 0.5;
 	SPECULAR = 0.0;
 

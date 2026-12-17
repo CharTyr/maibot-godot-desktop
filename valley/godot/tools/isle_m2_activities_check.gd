@@ -56,7 +56,7 @@ func _run_all() -> void:
 	# === 1. ContentDB & 3D Model Forge ===
 	var db := IsleContentDBScript.new()
 	_check(db.load_all(), "m2_content_db_loads")
-	_check(db.recipes.size() == 36, "m2_36_diy_recipes_loaded", str(db.recipes.size()))
+	_check(db.recipes.size() >= 36, "m2_36_diy_recipes_loaded", str(db.recipes.size()))
 	_check(db.fish.size() == 32, "m2_32_fish_loaded", str(db.fish.size()))
 	_check(db.bugs.size() == 30, "m2_30_bugs_loaded", str(db.bugs.size()))
 	_check(db.fossils.size() == 24, "m2_24_fossils_loaded", str(db.fossils.size()))

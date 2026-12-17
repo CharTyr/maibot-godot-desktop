@@ -244,7 +244,7 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 	var qty := 1
 	if kind == "weed":
 		item_id = "weed_clump"
-	elif kind == "ground_item" or kind == "shell":
+	elif kind == "ground_item" or kind == "shell" or kind == "star_shard":
 		item_id = String(gp.get("item_id", ""))
 		qty = maxi(1, int(gp.get("qty", 1)))
 	else:

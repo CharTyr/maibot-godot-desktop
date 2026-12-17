@@ -257,6 +257,12 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.190
 		"cook_chime":
 			dur = 0.340
+		"meteor_chime":
+			dur = 0.420
+		"wish_confirm":
+			dur = 0.520
+		"dive_splash":
+			dur = 0.240
 		"wood_tap":
 			dur = 0.082
 		"cottage_fanfare":
@@ -410,5 +416,32 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			"door_step":
 				lp = lp + 0.16 * (wn - lp)
 				s = (sin(TAU * 165.0 * t) * exp(-t * 62.0) * 0.36 + lp * exp(-t * 105.0) * 0.14)
+			"meteor_chime":
+				# Carbon §3.1: Gentle warm celesta double-grace note (E6 1318.5 Hz + B6 1975.5 Hz at t=0.055s)
+				var e1: float = minf(1.0, t / 0.004) * exp(-t * 4.8)
+				var m1: float = (sin(TAU * 1318.5 * t) * 0.72 + sin(TAU * 2637.0 * t) * 0.24) * e1
+				var m2: float = 0.0
+				if t >= 0.055:
+					var t2: float = t - 0.055
+					var e2: float = minf(1.0, t2 / 0.004) * exp(-t2 * 5.2)
+					m2 = (sin(TAU * 1975.5 * t2) * 0.68 + sin(TAU * 3951.0 * t2) * 0.20) * e2
+				s = (m1 + m2) * 0.24
+			"wish_confirm":
+				# Carbon §3.2: Warm C5-E5-G5-C6 harp arpeggio
+				var w_freqs: Array[float] = [523.25, 659.25, 783.99, 1046.50]
+				var w_starts: Array[float] = [0.00, 0.075, 0.150, 0.225]
+				var w_acc: float = 0.0
+				for wi in range(w_freqs.size()):
+					var wt: float = t - w_starts[wi]
+					if wt >= 0.0:
+						var we: float = minf(1.0, wt / 0.005) * exp(-wt * 6.4)
+						w_acc += (sin(TAU * w_freqs[wi] * wt) * 0.76 + sin(TAU * w_freqs[wi] * 2.0 * wt) * 0.18) * we
+				s = w_acc * 0.22
+			"dive_splash":
+				lp = lp + 0.16 * (wn - lp)
+				lp2 = lp2 + 0.14 * (lp - lp2)
+				var f_dv: float = lerpf(360.0, 115.0, minf(1.0, t / 0.14))
+				ph += TAU * f_dv * inv_sr
+				s = (sin(ph) * exp(-t * 14.0) * 0.42 + lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * 2.4 * 0.34)
 		buf[i] = clampf(s * atk * rel, -0.9, 0.9)
 	return _pack_pcm(buf)

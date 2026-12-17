@@ -16,6 +16,9 @@ const PATH_VILLAGERS := "res://assets/isle_data/villagers_pool.json"
 const PATH_TOWN_HALL := "res://assets/isle_data/town_hall.json"
 const PATH_CONSTRUCTION := "res://assets/isle_data/construction.json"
 const PATH_MYSTERY := "res://assets/isle_data/mystery_islands.json"
+const PATH_SEA := "res://assets/isle_data/critters_sea.json"
+const PATH_CLOTHING_M5 := "res://assets/isle_data/clothing_m5.json"
+const PATH_VISITORS := "res://assets/isle_data/visitors.json"
 
 var l10n: Dictionary = {}
 var npcs: Dictionary = {}
@@ -43,6 +46,11 @@ var construction_data: Dictionary = {}
 var bridges_by_id: Dictionary = {}
 var inclines_by_id: Dictionary = {}
 var mystery_archetypes: Array = []
+var sea_creatures: Array = []
+var sea_by_id: Dictionary = {}
+var clothing_m5: Dictionary = {}
+var garments_by_id: Dictionary = {}
+var visitors_data: Dictionary = {}
 var loaded: bool = false
 
 
@@ -60,6 +68,9 @@ func load_all() -> bool:
 	var th_doc := _load_json(PATH_TOWN_HALL)
 	var con_doc := _load_json(PATH_CONSTRUCTION)
 	var mys_doc := _load_json(PATH_MYSTERY)
+	var sea_doc := _load_json(PATH_SEA)
+	var clo_doc := _load_json(PATH_CLOTHING_M5)
+	var vis_doc := _load_json(PATH_VISITORS)
 
 	npcs = (l10n.get("npcs", {}) as Dictionary).duplicate(true)
 	items = (items_doc.get("items", {}) as Dictionary).duplicate(true)
@@ -216,6 +227,87 @@ func load_all() -> bool:
 
 	# M4 Mystery Island Archetypes
 	mystery_archetypes = (mys_doc.get("archetypes", []) as Array).duplicate(true)
+
+	# M5 Deep-Sea Creatures (32 species; NEVER marked donatable while MUSEUM_ENABLED=false!)
+	sea_creatures = (sea_doc.get("sea_creatures", []) as Array).duplicate(true)
+	sea_by_id.clear()
+	for sc_v in sea_creatures:
+		if sc_v is Dictionary:
+			var scd := sc_v as Dictionary
+			var scid := String(scd.get("id", ""))
+			if scid != "":
+				sea_by_id[scid] = scd
+				if not items.has(scid):
+					items[scid] = {
+						"name": String(scd.get("name", scid)),
+						"category": "sea",
+						"stack_limit": 1,
+						"sell_price": int(scd.get("price", 500)),
+						"buy_price": 0,
+						"icon": "snorkel",
+						"color": String(scd.get("color", "#68B4C4")),
+						"accent": String(scd.get("accent", "#FAF4E6")),
+						"mesh_kind": String(scd.get("mesh_kind", "bivalve_fan")),
+						"shadow": int(scd.get("shadow", 2)),
+						"speed": int(scd.get("speed", 1)),
+						"bubble": String(scd.get("bubble", "pulse")),
+						"habitat": "deep_sea",
+						"tags": ["critter", "sea"],
+					}
+
+	# M5 Tailor Clothing & Wetsuit Catalog + Visitor Data
+	clothing_m5 = clo_doc.duplicate(true)
+	garments_by_id.clear()
+	for gv in (clo_doc.get("garments", []) as Array):
+		if gv is Dictionary:
+			var gd := gv as Dictionary
+			var gid := String(gd.get("id", ""))
+			if gid != "":
+				garments_by_id[gid] = gd
+	visitors_data = vis_doc.duplicate(true)
+
+	# M5 Auto-registered 3D Specimen Trophy Furniture for Visitor Bug/Fish Commissions!
+	for f_v in fish:
+		if f_v is Dictionary:
+			var fd2 := f_v as Dictionary
+			var fid2 := String(fd2.get("id", ""))
+			var mfid := "model_%s" % fid2
+			if not fid2.is_empty() and not items.has(mfid):
+				items[mfid] = {
+					"name": "%s标本模型" % String(fd2.get("name", fid2)),
+					"category": "furniture",
+					"stack_limit": 1,
+					"sell_price": int(fd2.get("price", 150)) * 3,
+					"buy_price": 0,
+					"icon": "fish",
+					"color": String(fd2.get("color", "#7CA4B4")),
+					"fp": [2, 2],
+					"place": "surface",
+					"specimen_critter_id": fid2,
+					"specimen_kind": "fish",
+					"tags": ["furniture", "specimen_model"],
+				}
+	for b_v in bugs:
+		if b_v is Dictionary:
+			var bd2 := b_v as Dictionary
+			var bid2 := String(bd2.get("id", ""))
+			var mbid := "model_%s" % bid2
+			if not bid2.is_empty() and not items.has(mbid):
+				items[mbid] = {
+					"name": "%s标本模型" % String(bd2.get("name", bid2)),
+					"category": "furniture",
+					"stack_limit": 1,
+					"sell_price": int(bd2.get("price", 160)) * 3,
+					"buy_price": 0,
+					"icon": "butterfly",
+					"color": String(bd2.get("color", "#EED264")),
+					"accent": String(bd2.get("accent", "#422A2D")),
+					"fp": [2, 2],
+					"place": "surface",
+					"specimen_critter_id": bid2,
+					"specimen_kind": "bug",
+					"tags": ["furniture", "specimen_model"],
+				}
 
 	# Snapshot immutable static IDs so runtime AI UGC can NEVER overwrite a static item!
 	_static_item_ids.clear()
@@ -391,6 +483,19 @@ func get_fossil(fid: String) -> Dictionary:
 	return fossils_by_id.get(fid, {}) as Dictionary
 
 
+func get_sea_creature(sid: String) -> Dictionary:
+	return sea_by_id.get(sid, {}) as Dictionary
+
+
+func get_garment_def(gid: String) -> Dictionary:
+	return garments_by_id.get(gid, {}) as Dictionary
+
+
+func get_zodiac_for_month(month: int) -> Dictionary:
+	var zm: Dictionary = visitors_data.get("zodiac_months", {}) as Dictionary
+	return zm.get(str(clampi(month, 1, 12)), {}) as Dictionary
+
+
 static func effective_months(def: Dictionary, hemisphere: String) -> Array[int]:
 	## Shifts northern-hemisphere active months by +6 mod 12 for southern hemisphere (authentic ACNH rule!).
 	var raw: Array = def.get("months_n", []) as Array
@@ -446,8 +551,8 @@ func get_furniture_drop_pool() -> Array[String]:
 		var d: Dictionary = items[k] as Dictionary
 		if String(d.get("category", "")) == "furniture":
 			var tags: Array = d.get("tags", []) as Array
-			# Opus G5: exclude AI UGC and Villager Framed Photos so seeded drop pools NEVER drift!
-			if tags.has("ugc") or tags.has("villager_photo"):
+			# Opus G5: exclude AI UGC, Villager Photos, and M5 Visitor/Starlight/Mermaid/Nautical/Specimen exclusives so M1-M4 drop pools stay bit-exact!
+			if tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model"):
 				continue
 			out.append(String(k))
 	out.sort()

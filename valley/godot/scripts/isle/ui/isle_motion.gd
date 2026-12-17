@@ -59,3 +59,38 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 	tw.tween_property(ctrl, "modulate:a", 1.0, duration_s * 0.82)
 	tw.tween_property(ctrl, "position:y", base_y, duration_s)
 	ctrl.set_meta("_isle_motion_tw", tw)
+
+
+static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), duration_s: float = EXIT_DUR_S) -> void:
+	## Faster 135ms ease-out exit (never scale(0)); immediately completes in headless mode.
+	if ctrl == null or not is_instance_valid(ctrl):
+		if on_done.is_valid():
+			on_done.call()
+		return
+	if DisplayServer.get_name() == "headless" or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
+		ctrl.visible = false
+		ctrl.scale = Vector2.ONE
+		ctrl.modulate.a = 1.0
+		if on_done.is_valid():
+			on_done.call()
+		return
+	if ctrl.has_meta("_isle_motion_tw"):
+		var old_tw: Variant = ctrl.get_meta("_isle_motion_tw")
+		if old_tw is Tween and (old_tw as Tween).is_valid():
+			(old_tw as Tween).kill()
+	ctrl.pivot_offset = ctrl.size * 0.5
+	var tw := ctrl.create_tween()
+	tw.set_parallel(true)
+	tw.set_trans(Tween.TRANS_QUINT)
+	tw.set_ease(Tween.EASE_OUT)
+	tw.tween_property(ctrl, "scale", Vector2(0.96, 0.96), duration_s)
+	tw.tween_property(ctrl, "modulate:a", 0.0, duration_s)
+	tw.finished.connect(func() -> void:
+		if is_instance_valid(ctrl):
+			ctrl.visible = false
+			ctrl.scale = Vector2.ONE
+			ctrl.modulate.a = 1.0
+		if on_done.is_valid():
+			on_done.call()
+	)
+	ctrl.set_meta("_isle_motion_tw", tw)

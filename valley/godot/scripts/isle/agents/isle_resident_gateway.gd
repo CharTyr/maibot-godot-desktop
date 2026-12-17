@@ -7,6 +7,8 @@ class_name IsleResidentGateway
 const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
 const IsleUgcRegistryScript = preload("res://scripts/isle/agents/isle_ugc_registry.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
+const IsleTailorScript = preload("res://scripts/isle/facilities/isle_tailor.gd")
 
 const ISLE_VERBS: PackedStringArray = [
 	"create_ugc_item",
@@ -116,11 +118,28 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var clk: Variant = isle_kernel.get("clock")
 	var ugc: Variant = isle_kernel.get("ugc_registry")
 	var tour: Variant = isle_kernel.get("mystery_tour")
+	var vis: Variant = isle_kernel.get("visitors")
+	var shp: Variant = isle_kernel.get("shop")
+	var tlr: Variant = isle_kernel.get("tailor")
+	var th: Variant = isle_kernel.get("town_hall")
+	var sess_o: Variant = isle_kernel.get("session")
 	var dk := int(clk.call("get_current_day_key")) if clk != null else 0
+	var hw_dk := int(clk.get("high_water_day_key")) if clk != null else dk
+	var dt_o: Dictionary = clk.call("get_datetime") as Dictionary if clk != null else {}
+	var hr_o := int(dt_o.get("hour", 10))
+	var hemi_o := String(clk.get("hemisphere")) if clk != null else "north"
+	var wseed_o := int(sess_o.get("world_seed")) if sess_o != null else 101
+	var vis_today: Array = vis.call("get_visitors_today", dk, hw_dk, hr_o) as Array if (vis != null and vis.has_method("get_visitors_today")) else []
+	var winfo_o := IsleWeatherScript.day(wseed_o, dk, hemi_o)
+	var t_open := (tlr != null and int(tlr.get("stage")) >= IsleTailorScript.STAGE_OPEN and IsleTailorScript.is_open_at_hour(hr_o, th))
 	var isle_obs := {
 		"day_key": dk,
 		"player_away": bool(tour != null and bool(tour.get("is_active"))),
 		"ugc_remaining_today": int(ugc.call("get_remaining_quota", cid, dk)) if ugc != null else 0,
+		"visitors_today": vis_today,
+		"starry_night": int(winfo_o.get("meteor", 0)) > 0,
+		"shop_tier": int(shp.get("stage")) if shp != null else 0,
+		"tailor_open": t_open,
 	}
 	if vil != null:
 		var ros: Dictionary = vil.get("roster") as Dictionary
@@ -530,6 +549,9 @@ func _exec_place_item(cid: String, args: Dictionary) -> Dictionary:
 					touched_ac.append(ac_t)
 		if nav != null and nav.has_method("patch_acres"):
 			nav.call("patch_acres", touched_ac)
+		var sf: Variant = isle_kernel.get("sea_field")
+		if sf != null and sf.has_method("rebuild"):
+			sf.call("rebuild", tm, nav)
 		if wp_n != null and wp_n.has_method("sync_active_props") and not touched_ac.is_empty():
 			wp_n.call("sync_active_props", touched_ac[0], 1, true)
 	return pres

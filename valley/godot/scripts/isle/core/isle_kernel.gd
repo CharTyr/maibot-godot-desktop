@@ -51,6 +51,16 @@ const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_village
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 const IsleConstructionScript = preload("res://scripts/isle/facilities/isle_construction.gd")
 const IsleMysteryTourScript = preload("res://scripts/isle/facilities/isle_mystery_tour.gd")
+const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
+const IsleSeaFieldScript = preload("res://scripts/isle/world/isle_sea_field.gd")
+const IsleSwimStateScript = preload("res://scripts/isle/player/isle_swim_state.gd")
+const IsleSwimMotorScript = preload("res://scripts/isle/player/isle_swim_motor.gd")
+const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
+const IsleTailorScript = preload("res://scripts/isle/facilities/isle_tailor.gd")
+const IsleDesignsScript = preload("res://scripts/isle/activities/isle_designs.gd")
+const IsleDivingScript = preload("res://scripts/isle/activities/isle_diving.gd")
+const IsleVisitorsScript = preload("res://scripts/isle/facilities/isle_visitors.gd")
+const IsleStarlightScript = preload("res://scripts/isle/meta/isle_starlight.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 
 const MUSEUM_ENABLED: bool = false # Deferred per user scope ("大头菜和博物馆可以先不做")
@@ -90,6 +100,15 @@ var villagers: IsleVillagersScript
 var town_hall: IsleTownHallScript
 var construction: IsleConstructionScript
 var mystery_tour: IsleMysteryTourScript
+var closet: IsleClosetScript
+var tailor: IsleTailorScript
+var designs: IsleDesignsScript
+var diving: IsleDivingScript
+var visitors: IsleVisitorsScript
+var starlight: IsleStarlightScript
+var sea_field: IsleSeaFieldScript
+var swim_state: IsleSwimStateScript
+var swim_motor: IsleSwimMotorScript
 var resident_gateway: IsleResidentGatewayScript
 var autonomy: IsleVillagerAutonomyScript
 var camera_rig: IsleCameraRigScript
@@ -114,6 +133,12 @@ var _indoor_seated: bool = false
 var _indoor_stand_pos: Vector3 = Vector3.ZERO
 var _gift_picker_vid: String = ""
 var _gift_picker_gen: int = -1
+var _last_meteor_idx_seen: int = -1
+var _active_meteor_idx: int = -1
+var _splash_ring_pos: Vector3 = Vector3.ZERO
+var _splash_ring_t: float = 0.0
+var _m5_effect_acc: float = 0.0
+var _last_visitors_today_sig: String = ""
 
 
 func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "") -> Dictionary:
@@ -190,6 +215,15 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	shop.town_hall_ref = town_hall
 	construction = IsleConstructionScript.new()
 	mystery_tour = IsleMysteryTourScript.new()
+	closet = IsleClosetScript.new()
+	tailor = IsleTailorScript.new()
+	designs = IsleDesignsScript.new()
+	diving = IsleDivingScript.new()
+	visitors = IsleVisitorsScript.new()
+	starlight = IsleStarlightScript.new()
+	sea_field = IsleSeaFieldScript.new()
+	swim_state = IsleSwimStateScript.new()
+	swim_motor = IsleSwimMotorScript.new()
 	autonomy = IsleVillagerAutonomyScript.new()
 	resident_gateway = IsleResidentGatewayScript.new()
 	resident_gateway.name = "IsleResidentGateway"
@@ -233,9 +267,17 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	session.register_module("town_hall", _wrap_module(town_hall))
 	session.register_module("construction", _wrap_module(construction))
 	session.register_module("mystery_tour", _wrap_module(mystery_tour))
+	session.register_module("closet", _wrap_module(closet))
+	session.register_module("tailor", _wrap_module(tailor))
+	session.register_module("designs", _wrap_module(designs))
+	session.register_module("diving", _wrap_module(diving))
+	session.register_module("visitors", _wrap_module(visitors))
+	session.register_module("starlight", _wrap_module(starlight))
 	session.register_module("resident_gateway", resident_gateway)
-	# P0-New: Register Mystery Island tour_map as in-memory transactional rollback participant (NEVER persisted to isle.json!)
+	# P0-New: Register Mystery Island tour_map & Diving runtime as in-memory transactional rollback participants (NEVER persisted to isle.json!)
 	session.register_ephemeral_module("mystery_tour_map", mystery_tour.export_tour_ephemeral, mystery_tour.import_tour_ephemeral)
+	session.register_ephemeral_module("diving_runtime", diving.export_runtime_ephemeral, diving.import_runtime_ephemeral)
+	session.world_imported.connect(_on_session_world_imported)
 
 	var open_res := session.open_or_create(slot, seed_v)
 	if not bool(open_res.get("ok", false)):
@@ -272,6 +314,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 				onboarding.wake_up_day2(wallet)
 				wallet.add_pocket_bells(2500, false)
 				villagers.ensure_m4_bootstrap(db, tile_map)
+				IsleDayRolloverScript.ensure_m5_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map, _get_player_base_recipe("clover"))
 			return {"ok": true}
 		)
 		if not bool(gen_res.get("ok", false)):
@@ -294,12 +337,21 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 					var booted4 := villagers.ensure_m4_bootstrap(db, tile_map)
 					return {"ok": true, "bootstrapped": booted4}
 				)
+			# Same-day v4 -> v5 save bootstrap (imports wardrobe defaults, preset designs, tailor daily stock, weekly visitor plan & unlocks designs app!)
+			if not closet.bootstrapped or designs.slots.is_empty() or tailor.stock_day_key < 0 or visitors.plan_week_id < 0 or (onboarding.phone_unlocked and not onboarding.is_app_unlocked("designs")):
+				session.commit_op("system", "m5_bootstrap", func() -> Dictionary:
+					var booted5 := IsleDayRolloverScript.ensure_m5_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map, _get_player_base_recipe(onboarding.player_preset))
+					return {"ok": true, "bootstrapped": booted5}
+				)
 
 	var allow_ugc_sweep := (not session.read_only) and (not session.commit_unknown_locked) and (not bool(open_res.get("recovered_from_backup", false)))
 	ugc_registry.set_read_only_guard(session.read_only or session.commit_unknown_locked)
 	ugc_registry.sync_all_to_runtime(allow_ugc_sweep)
 	tile_nav = IsleTileNavScript.new()
 	tile_nav.setup(tile_map)
+	sea_field.rebuild(tile_map, tile_nav)
+	diving.restore_otter_if_pending(clock.get_current_day_key(), clock.high_water_day_key, sea_field)
+	_last_visitors_today_sig = ",".join(_get_visitors_today_ids())
 
 	_mount_scene_objects()
 	_mount_ui()
@@ -355,7 +407,20 @@ func _validate_cross_module_consistency() -> String:
 				return "corrupt_home_stage_mismatch"
 		elif home != null and home.stage == 0 and tk != "player_tent":
 			return "corrupt_tent_stage_placement_kind_mismatch"
+	if closet != null and designs != null:
+		for wk in closet.worn_design.keys():
+			var did := String(closet.worn_design[wk])
+			if not did.is_empty() and designs.get_slot_by_id(did).is_empty():
+				return "corrupt_dangling_worn_design"
 	return ""
+
+
+func _on_session_world_imported() -> void:
+	if diving != null and clock != null and sea_field != null:
+		var anchor := player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
+		diving.restore_otter_if_pending(clock.get_current_day_key(), clock.high_water_day_key, sea_field, anchor)
+		if world_props != null:
+			world_props.sync_m5_world_effects(diving, designs)
 
 
 func _tag_fruit_trees(fruit_id: String) -> void:
@@ -413,6 +478,8 @@ func check_and_apply_day_rollover() -> Dictionary:
 		return {"ok": true, "summary": sum}
 	)
 	if bool(res.get("ok", false)):
+		if swim_state != null and swim_state.is_in_water():
+			force_land_from_swim()
 		var sum_d: Dictionary = res.get("summary", {}) as Dictionary
 		var t_acres: Array = sum_d.get("touched_acres", []) as Array
 		if not t_acres.is_empty():
@@ -424,16 +491,19 @@ func check_and_apply_day_rollover() -> Dictionary:
 					terrain_chunks.rebuild_acre(ac.x, ac.y)
 			if tile_nav != null:
 				tile_nav.patch_acres(t_acres)
+			if sea_field != null:
+				sea_field.rebuild(tile_map, tile_nav)
 			if world_props != null:
 				world_props.sync_bridges()
 		if bool(sum_d.get("hall_upgraded", false)) and world_props != null:
 			world_props.rebuild_landmarks(onboarding, town_hall, villagers)
-			world_props.sync_npcs(onboarding, museum, villagers, town_hall)
+			_sync_main_island_npcs()
 		event_bus.day_rolled_over.emit(clock.get_current_day_key(), int(ev.get("delta_days", 0)))
 		if world_props != null and player_actor != null:
 			var pc := IsleTileMapScript.world_to_cell(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z)
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
-			world_props.sync_npcs(onboarding, museum, villagers, town_hall)
+			_sync_main_island_npcs()
+			world_props.sync_m5_world_effects(diving, designs)
 			_sync_world_visual_hooks()
 		if ui_root != null:
 			ui_root.refresh_all_views()
@@ -503,7 +573,8 @@ func _mount_scene_objects() -> void:
 	_outdoor_root.add_child(world_props)
 	world_props.setup(tile_map, cat, db)
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
-	world_props.sync_npcs(onboarding, museum, villagers, town_hall)
+	_sync_main_island_npcs()
+	world_props.sync_m5_world_effects(diving, designs)
 
 	var spawn_c := _get_initial_spawn_cell()
 	var spawn_acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
@@ -562,7 +633,7 @@ func _sync_player_handheld_prop() -> void:
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	if cat == null:
 		return
-	if interior_stage != null and interior_stage.is_active:
+	if (interior_stage != null and interior_stage.is_active) or (swim_state != null and swim_state.is_in_water()):
 		player_actor.equip_handheld_prop(cat, "")
 		return
 	var eq := pockets.get_equipped_item()
@@ -624,6 +695,8 @@ func _spawn_player_avatar(spawn_pos: Vector3, cat: ValleyCatalog, loader: Valley
 		var p_rec := rec.duplicate(true)
 		p_rec["id"] = pid
 		p_rec["name"] = onboarding.player_name
+		if closet != null and closet.bootstrapped and p_rec.get("recipe") is Dictionary:
+			p_rec["recipe"] = closet.apply_to_recipe(p_rec["recipe"] as Dictionary, designs)
 		act.setup_resident_from_record(p_rec, spawn_pos, {}, pitch_d, yaw_d, false)
 	else:
 		act.setup_resident("res://assets/characters/%s_front.png" % pid, spawn_pos, {}, pitch_d, yaw_d, reg)
@@ -645,6 +718,7 @@ func _mount_ui() -> void:
 	ui_root.setup_m2(db, pockets, clock, tool_ring, diy, critterpedia, museum, thumb_baker, cat)
 	ui_root.setup_m3(db, pockets, wallet, clock, onboarding, shop, nook_stop, home, turnips, mailbox, thumb_baker)
 	ui_root.setup_m4(db, pockets, wallet, clock, town_hall, construction, villagers, mystery_tour, autonomy, resident_gateway, thumb_baker, cat)
+	ui_root.setup_m5(db, closet, tailor, designs, visitors, pockets, wallet, clock, thumb_baker, town_hall)
 	ui_root.setup_interior(game, cat, db, pockets, home, interior_stage, player_controller, player_actor, thumb_baker)
 	ui_root.setup_camera_mode(camera_rig, onboarding, clock)
 	thumb_baker.thumbnails_ready.connect(func() -> void:
@@ -713,6 +787,19 @@ func _mount_ui() -> void:
 	ui_root.villager_recruit_requested.connect(_on_recruit_villager)
 	ui_root.airport_depart_tour_requested.connect(func() -> void: depart_mystery_tour())
 	ui_root.airport_return_home_requested.connect(func() -> void: return_from_mystery_tour())
+	ui_root.tailor_shop_checkout_requested.connect(_on_tailor_shop_checkout)
+	ui_root.wardrobe_apply_requested.connect(_on_wardrobe_apply)
+	ui_root.design_saved.connect(_on_design_saved)
+	ui_root.design_wear_requested.connect(_on_design_wear)
+	ui_root.design_ground_requested.connect(_on_design_ground)
+	ui_root.design_flag_requested.connect(_on_design_flag)
+	ui_root.visitor_sell_premium_requested.connect(_on_visitor_sell_premium)
+	ui_root.visitor_commission_requested.connect(_on_visitor_commission)
+	ui_root.visitor_buy_rug_requested.connect(_on_visitor_buy_rug)
+	ui_root.visitor_redeem_rug_tickets_requested.connect(_on_visitor_redeem_rug_tickets)
+	ui_root.visitor_claim_star_diy_requested.connect(_on_visitor_claim_star_diy)
+	ui_root.visitor_turn_in_gull_parts_requested.connect(_on_visitor_turn_in_gull_parts)
+	ui_root.visitor_buy_stall_item_requested.connect(_on_visitor_buy_stall_item)
 
 
 func _sync_ground_actor_contacts(delta: float) -> void:
@@ -854,9 +941,20 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			var fiid := String(fent.get("id", ""))
 			var fname := db.get_item_name(fiid)
 			var stand_i := interior_stage.walk.clamp_to_nearest_walkable(wp + Vector3(0.0, 0.0, 0.85))
+			if interior_stage.site_id == "tailor_shop":
+				if fiid == "furn_tailor_sewing":
+					actions.append({"kind": "talk_weaver", "label": "和织锦聊织布", "icon": "scissors", "stand_pos": stand_i, "face_pos": wp})
+				else:
+					actions.append({"kind": "open_tailor_fitting", "label": "进试衣间选购", "icon": "shirt", "stand_pos": stand_i, "face_pos": wp})
+				return actions
+			if interior_stage.site_id == "shop_t2":
+				actions.append({"kind": "shop", "dropoff": false, "label": "挑选商品", "icon": "shop", "stand_pos": stand_i, "face_pos": wp})
+				return actions
 			if db.item_has_tag(fiid, "light"):
 				var is_on := interior_stage.is_furniture_light_on(f_uid)
 				actions.append({"kind": "indoor_furniture", "sub": "toggle_light", "uid": f_uid, "item_id": fiid, "label": "关灯" if is_on else "开灯", "icon": "sun", "stand_pos": stand_i, "face_pos": wp})
+			elif db.item_has_tag(fiid, "wardrobe") or fiid.find("wardrobe") >= 0 or fiid.find("dresser") >= 0:
+				actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": stand_i, "face_pos": wp})
 			elif db.item_has_tag(fiid, "seat"):
 				actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": wp})
 			elif db.item_has_tag(fiid, "bed"):
@@ -885,7 +983,28 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 	if amap == null or not amap.in_bounds(cell.x, cell.y):
 		return actions
 
-	# 0. Active fishing bobber takes instant priority on any left click!
+	# 0. Active swimming mode takes priority for ocean navigation, diving, otter trade & beach exit!
+	if swim_state != null and swim_state.is_in_water():
+		if diving != null and diving.otter_visible and Vector2(diving.otter_active_pos.x - wp.x, diving.otter_active_pos.z - wp.z).length() <= 2.4:
+			actions.append({"kind": "trade_otter", "label": "送扇贝给浪哲", "icon": "snorkel", "immediate": true})
+			return actions
+		if sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
+			var sea_w := amap.cell_center_world(cell.x, cell.y)
+			sea_w.y = IsleTileMapScript.WATER_SURFACE_Y
+			actions.append({"kind": "swim_to", "label": "游到这里", "icon": "snorkel", "stand_pos": sea_w, "face_pos": sea_w})
+			actions.append({"kind": "dive", "label": "原地潜入深海", "icon": "snorkel", "immediate": true})
+			return actions
+		if sea_field != null and sea_field.is_exit_cell(cell):
+			var ex_sea := sea_field.get_entry_sea_cell(cell)
+			if ex_sea.x >= 0:
+				var ex_sw := amap.cell_center_world(ex_sea.x, ex_sea.y)
+				ex_sw.y = IsleTileMapScript.WATER_SURFACE_Y
+				actions.append({"kind": "exit_water", "cell": cell, "label": "登上沙滩", "icon": "pin", "stand_pos": ex_sw, "face_pos": amap.cell_center_world(cell.x, cell.y)})
+				return actions
+		actions.append({"kind": "dive", "label": "潜入深海", "icon": "snorkel", "immediate": true})
+		return actions
+
+	# 0b. Active fishing bobber takes instant priority on any left click!
 	if fishing != null and fishing.cast_state != "idle":
 		actions.append({"kind": "reel_fish", "label": "立即收杆" if fishing.cast_state == "biting" else "拉回鱼线", "icon": "fish", "immediate": true})
 		return actions
@@ -931,6 +1050,8 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 					actions.append({"kind": "airport_counter", "label": "离岛出行" if not on_tour else "返回本岛", "icon": "plane", "stand_pos": stand_n, "face_pos": npos})
 				elif not on_tour and nid_s == "curator_moyu" and MUSEUM_ENABLED and museum != null and museum.stage != "none":
 					actions.append({"kind": "museum_counter", "label": "捐赠鉴定", "icon": "owl", "stand_pos": stand_n, "face_pos": npos})
+				elif not on_tour and nid_s in ["visitor_chanming", "visitor_langhua", "visitor_rongsha", "visitor_xingyu", "visitor_ouming", "tailor_fangsha", "tailor_zhijin"]:
+					actions.append({"kind": "visitor_interact", "npc_id": nid_s, "label": "光顾摊位" if nid_s in ["visitor_rongsha", "tailor_fangsha"] else "互动委托", "icon": "scissors" if nid_s.begins_with("tailor_") else ("meteor" if nid_s == "visitor_xingyu" else "sparkle"), "stand_pos": stand_n, "face_pos": npos})
 				elif not on_tour and villagers != null and villagers.roster.has(nid_s):
 					actions.append({"kind": "gift_villager", "npc_id": nid_s, "label": "送礼物", "icon": "gift", "stand_pos": stand_n, "face_pos": npos})
 					actions.append({"kind": "visit_villager_house", "npc_id": nid_s, "label": "参观家里", "icon": "home", "immediate": true})
@@ -974,19 +1095,37 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 					actions.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": amap.cell_center_world(mb_c.x, mb_c.y + 1), "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
 				return actions
 
-		# 5. General Store T1
+		# 5. General Store T1 / T2
 		if shop != null and shop.stage >= IsleShopScript.STAGE_T1 and shop.building_cell.x >= 0:
 			var sc := shop.building_cell
 			var sr := Rect2i(sc.x, sc.y, 4, 3)
 			var sdoor := Vector2i(sc.x + 2, sc.y + 3)
 			if sr.has_point(cell) or cell == sdoor or cell == Vector2i(sc.x + 1, sc.y + 3):
 				var hr_now := int(clock.get_datetime().get("hour", 10))
-				var open_now := IsleShopScript.is_store_open(hr_now, town_hall)
+				var renov_now := shop.is_renovating_on_day(clock.get_current_day_key())
+				var open_now := (not renov_now) and IsleShopScript.is_store_open(hr_now, town_hall)
 				var stand_s := amap.cell_center_world(sdoor.x, sdoor.y)
 				var face_s := amap.cell_center_world(sc.x + 2, sc.y + 1)
 				if open_now:
-					actions.append({"kind": "shop", "dropoff": false, "label": "进店", "icon": "shop", "stand_pos": stand_s, "face_pos": face_s})
+					if shop.stage >= IsleShopScript.STAGE_T2:
+						actions.append({"kind": "enter_shop_t2", "label": "进二代店", "icon": "shop", "stand_pos": stand_s, "face_pos": face_s})
+					actions.append({"kind": "shop", "dropoff": false, "label": "柜台选购", "icon": "shop", "stand_pos": stand_s, "face_pos": face_s})
 				actions.append({"kind": "shop", "dropoff": true, "label": "收购箱", "icon": "package", "stand_pos": stand_s, "face_pos": face_s})
+				return actions
+
+		# 5a. Cloud-Brocade Tailor Shop (云锦衣坊)
+		if tailor != null and tailor.stage >= IsleTailorScript.STAGE_OPEN and tailor.site_cell.x >= 0:
+			var tc_s := tailor.site_cell
+			var tr := Rect2i(tc_s.x, tc_s.y, 4, 3)
+			var tdoor := Vector2i(tc_s.x + 2, tc_s.y + 3)
+			if tr.has_point(cell) or cell == tdoor or cell == Vector2i(tc_s.x + 1, tc_s.y + 3):
+				var hr_t := int(clock.get_datetime().get("hour", 10))
+				var open_t := IsleTailorScript.is_open_at_hour(hr_t, town_hall)
+				var stand_t := amap.cell_center_world(tdoor.x, tdoor.y)
+				var face_t := amap.cell_center_world(tc_s.x + 2, tc_s.y + 1)
+				actions.append({"kind": "enter_tailor_shop", "label": "进云锦衣坊" if open_t else "衣坊已打烊", "icon": "scissors", "disabled": not open_t, "stand_pos": stand_t, "face_pos": face_t})
+				if open_t:
+					actions.append({"kind": "open_tailor_fitting", "label": "进试衣间", "icon": "shirt", "stand_pos": stand_t, "face_pos": face_t})
 				return actions
 
 		# 5b. Active Sky Balloon (clicking balloon or its ground shadow walks under & shoots w/ Slingshot!)
@@ -1033,10 +1172,16 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 						actions.append({"kind": "swing_net", "require_tool": "net", "label": "捕虫" if has_net else "需虫网", "icon": "butterfly", "disabled": not has_net, "stand_pos": sp_bug, "face_pos": bpos})
 					return actions
 
-	# 7. Water / Fish Shadow (River, Sea, Pond) -> walk to shoreline & cast rod or scatter bait!
+	# 7. Water / Fish Shadow / Ocean Swimming (River, Sea, Pond)
 	var g := amap.get_ground(cell.x, cell.y)
 	if g in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND]:
 		var shore := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+		if not on_tour and g == IsleTileMapScript.Ground.SEA and closet != null and closet.is_wearing_wetsuit() and sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
+			var entry_c := sea_field.find_nearest_entry_cell(cell, 6)
+			if entry_c.x >= 0:
+				var adj_sea_c := sea_field.get_entry_sea_cell(entry_c)
+				if adj_sea_c.x >= 0:
+					actions.append({"kind": "enter_water", "sea_cell": adj_sea_c, "label": "下海潜水", "icon": "snorkel", "stand_pos": amap.cell_center_world(entry_c.x, entry_c.y), "face_pos": amap.cell_center_world(adj_sea_c.x, adj_sea_c.y)})
 		if shore.x >= 0:
 			var has_rod := _find_tool_slot_by_kind("rod") >= 0
 			var shore_w := amap.cell_center_world(shore.x, shore.y)
@@ -1055,9 +1200,14 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			actions.append({"kind": "pickup_bottle", "pid": String(gp["id"]), "label": "漂流瓶", "icon": "gift", "stand_pos": gpos, "face_pos": gpos})
 		elif gk == "weed":
 			actions.append({"kind": "pickup", "cell": cell, "label": "拔草", "icon": "leaf", "stand_pos": gpos, "face_pos": gpos})
-		elif gk == "ground_item" or gk == "shell":
+		elif gk == "ground_item" or gk == "shell" or gk == "star_shard":
 			var nm := db.get_item_name(String(gp.get("item_id", "")))
-			actions.append({"kind": "pickup", "cell": cell, "label": "拾·%s" % nm.substr(0, 3), "icon": "hand", "stand_pos": gpos, "face_pos": gpos})
+			actions.append({"kind": "pickup", "cell": cell, "label": "拾·%s" % nm.substr(0, 3), "icon": "meteor" if gk == "star_shard" else "hand", "stand_pos": gpos, "face_pos": gpos})
+		elif gk == "comm_part":
+			var has_sh_cp := _find_tool_slot_by_kind("shovel") >= 0
+			var adj_cp := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
+			var sp_cp := amap.cell_center_world(adj_cp.x, adj_cp.y) if adj_cp.x >= 0 else gpos
+			actions.append({"kind": "dig_comm_part", "pid": String(gp["id"]), "cell": cell, "require_tool": "shovel", "label": "挖通讯零件" if has_sh_cp else "需铲子", "icon": "hammer", "disabled": not has_sh_cp, "stand_pos": sp_cp, "face_pos": gpos})
 		elif gk == "glow_hole":
 			var adj_gh := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 			var sp_gh := amap.cell_center_world(adj_gh.x, adj_gh.y) if adj_gh.x >= 0 else gpos
@@ -1146,8 +1296,8 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 	if acts.is_empty():
 		return
 	var k0 := String(acts[0].get("kind", ""))
-	# Clicking open walkable ground walks immediately; biting fish reels immediately!
-	if k0 == "walk" or k0 == "reel_fish":
+	# Clicking open walkable ground walks immediately; swimming / biting fish executes immediately!
+	if k0 == "walk" or k0 == "swim_to" or k0 == "reel_fish":
 		_dispatch_rimworld_action(acts[0])
 		return
 	# Clicking ANY interactable object springs open bouncy icon-led action pills right at screen_pos!
@@ -1174,11 +1324,13 @@ func _dispatch_rimworld_action(act: Dictionary) -> void:
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	var k := String(act.get("kind", ""))
-	if k == "walk":
+	if k == "walk" or k == "swim_to":
 		_stand_up_if_seated()
 		var dst: Vector3 = act.get("stand_pos", Vector3.ZERO) as Vector3
 		var run_f := Vector2(dst.x - player_actor.current_anchor_pos.x, dst.z - player_actor.current_anchor_pos.z).length() >= 9.0
 		player_controller.walk_to_world_point(dst, run_f, true)
+		if k == "swim_to" and swim_motor != null:
+			swim_motor.trigger_stroke_pulse()
 		return
 	_stand_up_if_seated()
 	if bool(act.get("immediate", false)):
@@ -1200,6 +1352,42 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 			return
 	if k == "museum_counter":
 		ui_root.open_museum()
+		return
+	if k == "enter_tailor_shop":
+		enter_tailor_shop()
+		return
+	if k == "enter_shop_t2":
+		enter_shop_t2()
+		return
+	if k == "open_tailor_fitting":
+		open_tailor_fitting()
+		return
+	if k == "open_wardrobe":
+		open_home_wardrobe()
+		return
+	if k == "talk_weaver":
+		_do_talk_weaver()
+		return
+	if k == "visitor_interact":
+		_open_m5_visitor(String(act.get("npc_id", "")))
+		return
+	if k == "enter_water":
+		enter_water(act.get("sea_cell", Vector2i(-1, -1)) as Vector2i)
+		return
+	if k == "dive":
+		start_dive()
+		return
+	if k == "exit_water":
+		exit_water(act.get("cell", Vector2i(-1, -1)) as Vector2i)
+		return
+	if k == "trade_otter":
+		trade_with_otter()
+		return
+	if k == "dig_comm_part":
+		_do_dig_comm_part(String(act.get("pid", "")), act.get("cell", get_player_cell()) as Vector2i)
+		return
+	if k == "wish_meteor":
+		wish_on_meteor()
 		return
 	if k == "town_hall_counter":
 		ui_root.open_town_hall("tune")
@@ -1268,6 +1456,8 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 			var g_cell: Vector2i = b_res.get("cell", cc_gh) as Vector2i
 			var g_acre := IsleTileMapScript.cell_to_acre(g_cell.x, g_cell.y)
 			tile_nav.patch_acre(g_acre.x, g_acre.y)
+			if sea_field != null:
+				sea_field.rebuild(tile_map, tile_nav)
 			world_props.sync_active_props(g_acre, 1, true)
 			ui_root.refresh_all_views()
 		else:
@@ -1361,6 +1551,7 @@ func _process(delta: float) -> void:
 						_faint_player_home("被狼蛛追上咬了一口，醒来时已经回到家门口...")
 			var on_tour_live := (mystery_tour != null and mystery_tour.is_active)
 			var amap_live := _active_outdoor_map()
+			_tick_m5_outdoor_runtime(delta, pc, dt_live, on_tour_live)
 			if not on_tour_live and sky_gifts != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
 				sky_gifts.tick_balloon(delta, clock.get_local_unix_sec(), session.world_seed, tile_map, int(dt_live.get("hour", 10)))
 				if sky_gifts.balloon_active:
@@ -1401,6 +1592,22 @@ func _update_context_prompt(pc: Vector2i) -> void:
 		return
 	world_props.hide_tent_ghost()
 
+	# 00. Swimming mode prompts (dive / trade otter / climb ashore)
+	if swim_state != null and swim_state.is_in_water():
+		if diving != null and diving.otter_visible and Vector2(diving.otter_active_pos.x - player_actor.current_anchor_pos.x, diving.otter_active_pos.z - player_actor.current_anchor_pos.z).length() <= 3.6:
+			_last_context_target = {"kind": "trade_otter"}
+			ui_root.hud.set_context_prompt("把扇贝送给海獭浪哲")
+			return
+		if sea_field != null:
+			var ex_c := sea_field.get_exit_land_cell(pc)
+			if ex_c.x >= 0:
+				_last_context_target = {"kind": "exit_water", "cell": ex_c}
+				ui_root.hud.set_context_prompt("登上沙滩")
+				return
+		_last_context_target = {"kind": "dive"}
+		ui_root.hud.set_context_prompt("深海潜泳中..." if swim_state.is_diving() else "潜入深海捕捞")
+		return
+
 	# 0. Active fishing bobber takes highest priority (instant reel-in on bite!)
 	if fishing != null and fishing.cast_state != "idle":
 		_last_context_target = {"kind": "reel_fish"}
@@ -1410,6 +1617,12 @@ func _update_context_prompt(pc: Vector2i) -> void:
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	var eq_kind := String(eq.get("tool_kind", ""))
 	var fdir := _get_facing_cell_dir()
+
+	# 0a. Active shooting star in clear night sky while bare-handed -> instant Wish!
+	if _active_meteor_idx >= 0 and eq.is_empty() and not (mystery_tour != null and mystery_tour.is_active):
+		_last_context_target = {"kind": "wish_meteor"}
+		ui_root.hud.set_context_prompt("流星划过！空手合掌许愿")
+		return
 
 	# 0b. Balloon overhead with Slingshot equipped (Home Island ONLY!)
 	var on_tour_p := (mystery_tour != null and mystery_tour.is_active)
@@ -1465,9 +1678,17 @@ func _update_context_prompt(pc: Vector2i) -> void:
 		var sc_door := Vector2i(shop.building_cell.x + 2, shop.building_cell.y + 3)
 		if pc.distance_to(sc_door) <= 2.2:
 			var hr_now := int(clock.get_datetime().get("hour", 10))
-			var open_now := IsleShopScript.is_store_open(hr_now, town_hall)
-			_last_context_target = {"kind": "shop", "dropoff": not open_now}
-			ui_root.hud.set_context_prompt("进入晴风杂货铺" if open_now else "使用 24h 收购箱")
+			var open_now := (not shop.is_renovating_on_day(clock.get_current_day_key())) and IsleShopScript.is_store_open(hr_now, town_hall)
+			_last_context_target = {"kind": "enter_shop_t2" if (open_now and shop.stage >= IsleShopScript.STAGE_T2) else "shop", "dropoff": not open_now}
+			ui_root.hud.set_context_prompt(("进入晴风杂货铺" if open_now else "使用 24h 收购箱"))
+			return
+	if not on_tour and tailor != null and tailor.stage >= IsleTailorScript.STAGE_OPEN and tailor.site_cell.x >= 0:
+		var tc_door := Vector2i(tailor.site_cell.x + 2, tailor.site_cell.y + 3)
+		if pc.distance_to(tc_door) <= 2.2:
+			var hr_t2 := int(clock.get_datetime().get("hour", 10))
+			var open_t2 := IsleTailorScript.is_open_at_hour(hr_t2, town_hall)
+			_last_context_target = {"kind": "enter_tailor_shop"}
+			ui_root.hud.set_context_prompt("进入云锦衣坊" if open_t2 else "云锦衣坊已打烊 (09:00–21:00)")
 			return
 	for check_wb in [pc + fdir, pc + Vector2i(0, -1), pc + Vector2i(0, 1), pc + Vector2i(-1, 0), pc + Vector2i(1, 0)]:
 		var wbp := amap.get_placement_at(check_wb.x, check_wb.y)
@@ -1517,10 +1738,14 @@ func _update_context_prompt(pc: Vector2i) -> void:
 				_last_context_target = {"kind": "pickup", "cell": check_c}
 				ui_root.hud.set_context_prompt("拔除杂草")
 				return
-			if k == "ground_item" or k == "shell":
+			if k == "ground_item" or k == "shell" or k == "star_shard":
 				var nm := db.get_item_name(String(gp.get("item_id", "")))
 				_last_context_target = {"kind": "pickup", "cell": check_c}
 				ui_root.hud.set_context_prompt("拾取 %s" % nm)
+				return
+			if eq_kind == "shovel" and k == "comm_part":
+				_last_context_target = {"kind": "dig_comm_part", "pid": String(gp["id"]), "cell": check_c}
+				ui_root.hud.set_context_prompt("挖掘通讯零件")
 				return
 			if eq_kind == "shovel" and k in ["fossil_spot", "glow_spot", "clam_spurt", "hole", "glow_hole"]:
 				var lbl := "挖掘星星化石" if k == "fossil_spot" else ("挖掘发光地面" if k == "glow_spot" else ("挖掘蛤蜊" if k == "clam_spurt" else "填平地洞"))
@@ -1575,6 +1800,30 @@ func _on_world_interact() -> void:
 	var k := String(_last_context_target.get("kind", ""))
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
+	if k == "dive":
+		start_dive()
+		return
+	if k == "exit_water":
+		exit_water(_last_context_target.get("cell", Vector2i(-1, -1)) as Vector2i)
+		return
+	if k == "trade_otter":
+		trade_with_otter()
+		return
+	if k == "wish_meteor":
+		wish_on_meteor()
+		return
+	if k == "enter_tailor_shop":
+		enter_tailor_shop()
+		return
+	if k == "enter_shop_t2":
+		enter_shop_t2()
+		return
+	if k == "dig_comm_part":
+		_do_dig_comm_part(String(_last_context_target.get("pid", "")), _last_context_target.get("cell", pc) as Vector2i)
+		return
+	if swim_state != null and swim_state.is_in_water():
+		ui_root.show_toast("游泳时无法执行陆地操作")
+		return
 	if k == "pitch_tent":
 		if bool(_last_context_target.get("valid", false)):
 			var tc: Vector2i = _last_context_target["cell"] as Vector2i
@@ -1728,6 +1977,11 @@ func _on_world_interact() -> void:
 			var dc_r: Vector2i = h_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
 			if bool(h_res.get("smashed", false)):
 				ValleyPocketUiTheme.play_sfx("success", self)
+				if amap_r == tile_map and tile_nav != null:
+					var r_ac := IsleTileMapScript.cell_to_acre(cc.x, cc.y)
+					tile_nav.patch_acre(r_ac.x, r_ac.y)
+					if sea_field != null:
+						sea_field.rebuild(tile_map, tile_nav)
 				ui_root.show_toast("咔嚓！消耗 1 体力敲碎了岩石（明日将再生）")
 			else:
 				var pushed := _apply_rock_knockback(cc)
@@ -1759,6 +2013,11 @@ func _on_world_interact() -> void:
 				"filled_hole": ui_root.show_toast("已填平地洞")
 				"dug_stump": ui_root.show_toast("已铲除树桩")
 				"uprooted_tree": ui_root.show_toast("连根挖起了整棵树！可在口袋里选择原地移栽")
+			if amap_sh == tile_map and tile_nav != null:
+				var sh_ac := IsleTileMapScript.cell_to_acre(cc.x, cc.y)
+				tile_nav.patch_acre(sh_ac.x, sh_ac.y)
+				if sea_field != null:
+					sea_field.rebuild(tile_map, tile_nav)
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
 			ui_root.refresh_all_views()
 		elif String(sh_res.get("reason", "")) == "pocket_full":
@@ -1870,6 +2129,7 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		return
 	ui_root.onboarding_ui.close_ui()
 	tile_nav.setup(tile_map)
+	sea_field.rebuild(tile_map, tile_nav)
 	terrain_chunks.sync_grid_data_texture()
 	_apply_season_visuals()
 	var spawn_c := _get_initial_spawn_cell()
@@ -1878,8 +2138,9 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	terrain_chunks.set_active_window(acre, 1, true)
 	world_props.clear_dynamic_props()
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
-	world_props.sync_npcs(onboarding, museum, villagers, town_hall)
+	_sync_main_island_npcs()
 	world_props.sync_active_props(acre, 1, true)
+	world_props.sync_m5_world_effects(diving, designs)
 	# Apply the player's newly selected appearance preset immediately!
 	_apply_player_preset(onboarding.player_preset, tile_map.cell_center_world(spawn_c.x, spawn_c.y))
 	teleport_player_to_cell(spawn_c)
@@ -1943,6 +2204,9 @@ func _talk_to_npc(npc_id: String) -> void:
 		return
 	if npc_id == "curator_moyu":
 		ui_root.open_museum()
+		return
+	if npc_id in ["visitor_chanming", "visitor_langhua", "visitor_rongsha", "visitor_xingyu", "visitor_ouming", "tailor_fangsha", "tailor_zhijin"]:
+		_open_m5_visitor(npc_id)
 		return
 	if villagers != null and villagers.roster.has(npc_id):
 		var player_gen := claim_villager_for_player(npc_id)
@@ -2013,7 +2277,7 @@ func _talk_to_steward() -> void:
 					ui_root.show_toast("口袋空间不足，请先留出一格再来领取帐篷包" if String(br.get("reason", "")) == "pocket_full" else "保存失败，请重试")
 					return
 				tile_nav.setup(tile_map)
-				world_props.sync_npcs(onboarding, museum)
+				_sync_main_island_npcs()
 				var pc := get_player_cell()
 				world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 				ui_root.show_toast("获得 露营帐篷包！")
@@ -2120,12 +2384,17 @@ func _on_island_named(chosen_name: String) -> void:
 
 
 func _do_sleep_into_day2() -> void:
+	var mode_chk := _require_land_mode(true, false)
+	if not bool(mode_chk.get("ok", false)):
+		ui_root.show_toast("请先上岸再回帐篷休息")
+		return
 	var res := session.commit_op("player", "sleep_day1_to_day2", func() -> Dictionary:
 		clock.advance_to_next_morning(8)
 		var ev := clock.evaluate_rollover()
 		IsleDayRolloverScript.apply_rollover_days(clock, tile_map, trees, nook_miles, db, session.world_seed, ev, rocks_dig, sky_gifts, diy, _m3_bundle())
 		var w_r := onboarding.wake_up_day2(wallet)
 		villagers.ensure_m4_bootstrap(db, tile_map)
+		IsleDayRolloverScript.ensure_m5_bootstrap(clock, db, session.world_seed, _m3_bundle(), tile_map, _get_player_base_recipe(onboarding.player_preset))
 		return w_r
 	)
 	if not bool(res.get("ok", false)):
@@ -2134,9 +2403,10 @@ func _do_sleep_into_day2() -> void:
 	if game != null and game.has_method("set_solar_hour"):
 		game.call("set_solar_hour", clock.get_hour_float())
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
-	world_props.sync_npcs(onboarding, museum, villagers, town_hall)
+	_sync_main_island_npcs()
 	var pc := get_player_cell()
 	world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
+	world_props.sync_m5_world_effects(diving, designs)
 	ui_root.refresh_all_views()
 	ui_root.open_dialogue([
 		{"speaker_id": "steward_mai", "text": "早安，%s！欢迎迎来「%s」崭新的清晨！" % [onboarding.player_name, onboarding.island_name]},
@@ -2147,13 +2417,19 @@ func _do_sleep_into_day2() -> void:
 
 func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void:
 	var is_indoor := interior_stage != null and interior_stage.is_active
-	if is_indoor and action in ["drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent"]:
+	var is_swim := swim_state != null and swim_state.is_in_water()
+	if is_swim and action in ["equip", "unequip", "drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "place_tailor_kit"]:
+		ui_root.show_toast("在海里游泳时无法执行此操作，请先登上沙滩")
+		return
+	if is_indoor and action in ["drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit"]:
 		ui_root.show_toast("室内布置请点击右下「布置」，户外操作需先走出家门哦")
 		return
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
 	var res := session.commit_op("player", "pocket_%s" % action, func() -> Dictionary:
-		if is_indoor and action in ["drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent"]:
+		if is_swim and action in ["equip", "unequip", "drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "place_tailor_kit"]:
+			return {"ok": false, "reason": "player_swimming"}
+		if is_indoor and action in ["drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit"]:
 			return {"ok": false, "reason": "outdoor_only_action"}
 		match action:
 			"sort":
@@ -2200,6 +2476,21 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				return rocks_dig.bury_bells_in_glow_hole(gh_pid, slot_idx, _active_outdoor_map(), pockets, db, session.world_seed, pc)
 			"pitch_tent":
 				return {"ok": true, "close_and_pitch": true}
+			"wear_wetsuit":
+				var ws_sd := pockets.get_slot(slot_idx)
+				var ws_id := String(ws_sd.get("id", ""))
+				if not (ws_id in IsleClosetScript.WETSUIT_IDS):
+					return {"ok": false, "reason": "not_wetsuit"}
+				closet.grant_garment(ws_id, 0)
+				var eq_w := closet.equip_garment("outfit", ws_id, 0)
+				if not bool(eq_w.get("ok", false)):
+					return eq_w
+				pockets.remove_slot(slot_idx, 1)
+				return {"ok": true, "wetsuit_id": ws_id}
+			"place_tailor_kit":
+				if mystery_tour != null and mystery_tour.is_active:
+					return {"ok": false, "reason": "on_mystery_tour"}
+				return tailor.place_tailor_site(pockets, tile_map, clock.get_current_day_key(), pc)
 			_:
 				return {"ok": false, "reason": "unknown_action"}
 	)
@@ -2229,18 +2520,34 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			ui_root.show_toast("服下了草药，红肿瞬间全消啦！")
 		elif action == "place":
 			var p_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(pc.x, pc.y)]) as Array
-			var nav_p: IsleTileNavScript = mystery_tour.tour_nav if (mystery_tour != null and mystery_tour.is_active and mystery_tour.tour_nav != null) else tile_nav
+			var on_tour_p := (mystery_tour != null and mystery_tour.is_active)
+			var nav_p: IsleTileNavScript = mystery_tour.tour_nav if (on_tour_p and mystery_tour.tour_nav != null) else tile_nav
 			if nav_p != null:
 				nav_p.patch_acres(p_acres)
+			if not on_tour_p and sea_field != null:
+				sea_field.rebuild(tile_map, tile_nav)
 		elif action == "plant":
 			_play_world_foley("wood_tap")
 			ValleyPocketUiTheme.play_sfx("success", self)
 			tile_nav.patch_acre(IsleTileMapScript.cell_to_acre(pc.x, pc.y).x, IsleTileMapScript.cell_to_acre(pc.x, pc.y).y)
+			if sea_field != null:
+				sea_field.rebuild(tile_map, tile_nav)
 			ui_root.show_toast("栽种完成！给小岛又添了一抹绿意")
 		elif action == "bury_bells":
 			var bc_m: Vector2i = res.get("cell", pc) as Vector2i
 			tile_nav.patch_acre(IsleTileMapScript.cell_to_acre(bc_m.x, bc_m.y).x, IsleTileMapScript.cell_to_acre(bc_m.x, bc_m.y).y)
+			if sea_field != null:
+				sea_field.rebuild(tile_map, tile_nav)
 			ui_root.show_toast("埋下了 %s 铃钱！3 天后将结出摇钱树！" % IsleWalletScript.format_number(int(res.get("buried_amount", 1000))))
+		elif action == "wear_wetsuit":
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			_refresh_player_closet_appearance()
+			ui_root.show_toast("换上了 %s！走到海边沙滩就能下海潜水啦" % db.get_item_name(String(res.get("wetsuit_id", "wetsuit_stripe"))))
+		elif action == "place_tailor_kit":
+			ValleyPocketUiTheme.play_sfx("success", self)
+			tile_nav.setup(tile_map)
+			sea_field.rebuild(tile_map, tile_nav)
+			ui_root.show_toast("「云锦衣坊」选址动工啦！明日 05:00 正式落成开业")
 		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 		_sync_player_handheld_prop()
 		ui_root.refresh_all_views()
@@ -2263,6 +2570,7 @@ func _on_phone_app(app_id: String) -> void:
 		"nook_miles": ui_root.open_miles()
 		"critterpedia": ui_root.open_critterpedia()
 		"diy": ui_root.open_diy(false)
+		"designs": ui_root.open_design_studio()
 		"map": ui_root.open_map()
 		"passport": ui_root.open_passport()
 		"neighbors": ui_root.open_villagers()
@@ -2272,6 +2580,8 @@ func _on_phone_app(app_id: String) -> void:
 			ui_root.camera_mode.force_fail_for_test = _test_force_photo_fail
 			ui_root.open_camera_mode()
 		"rescue":
+			if swim_state != null and swim_state.is_in_water():
+				force_land_from_swim()
 			var po := tile_map.get_plaza_origin()
 			teleport_player_to_cell(Vector2i(po.x + 3, po.y + 6))
 			ui_root.show_toast("海风救援已将你安全送回广场")
@@ -2348,6 +2658,9 @@ func _on_title_changed(pref: String, suff: String) -> void:
 
 func _on_tool_ring_chosen(ring_idx: int) -> void:
 	var res := session.commit_op("player", "equip_tool_ring", func() -> Dictionary:
+		var lm := _require_land_mode(true, true)
+		if not bool(lm.get("ok", false)):
+			return lm
 		return tool_ring.equip_from_ring(ring_idx, pockets)
 	)
 	if bool(res.get("ok", false)):
@@ -2356,15 +2669,25 @@ func _on_tool_ring_chosen(ring_idx: int) -> void:
 		if bool(res.get("unequipped", false)):
 			ui_root.show_toast("已收起工具")
 		else:
-			ui_root.show_toast("已装备 %s" % db.get_item_name(String(res.get("item_id", ""))))
+			var eq_iid := String(res.get("item_id", ""))
+			ui_root.show_toast("已装备 %s" % db.get_item_name(eq_iid))
+			if eq_iid == "tool_star_wand":
+				open_home_wardrobe()
 		ui_root.refresh_all_views()
+	elif String(res.get("reason", "")) == "player_swimming":
+		ui_root.show_toast("海里游泳时无法手持工具哦")
 
 
 func _on_tool_unequip() -> void:
-	session.commit_op("player", "unequip_tool", func() -> Dictionary:
+	var res := session.commit_op("player", "unequip_tool", func() -> Dictionary:
+		var lm := _require_land_mode(true, true)
+		if not bool(lm.get("ok", false)):
+			return lm
 		pockets.unequip()
 		return {"ok": true}
 	)
+	if not bool(res.get("ok", false)):
+		return
 	_sync_player_handheld_prop()
 	ui_root.show_toast("已收起手持工具")
 	ui_root.refresh_all_views()
@@ -2461,7 +2784,7 @@ func _do_donate_to_mai() -> void:
 		if bool(res.get("unlocked_tent", false)):
 			var pc := get_player_cell()
 			tile_nav.setup(tile_map)
-			world_props.sync_npcs(onboarding, museum)
+			_sync_main_island_npcs()
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 			ui_root.open_dialogue([
 				{"speaker_id": "steward_mai", "text": "集齐 5 种珍贵生物啦！我的老朋友馆长「墨羽」已经赶来搭起了博物帐篷！"},
@@ -2508,12 +2831,32 @@ func _find_adjacent_glow_hole(pc: Vector2i, fdir: Vector2i) -> String:
 
 
 func _m3_bundle() -> Dictionary:
-	return {"home": home, "shop": shop, "nook_stop": nook_stop, "turnips": turnips, "mailbox": mailbox, "wallet": wallet, "pockets": pockets, "town_hall": town_hall, "construction": construction, "villagers": villagers}
+	return {
+		"home": home,
+		"shop": shop,
+		"nook_stop": nook_stop,
+		"turnips": turnips,
+		"mailbox": mailbox,
+		"wallet": wallet,
+		"pockets": pockets,
+		"town_hall": town_hall,
+		"construction": construction,
+		"villagers": villagers,
+		"closet": closet,
+		"tailor": tailor,
+		"designs": designs,
+		"diving": diving,
+		"visitors": visitors,
+		"starlight": starlight,
+		"onboarding": onboarding,
+	}
 
 
 func _talk_to_shop_twin(npc_id: String) -> void:
 	var hr := int(clock.get_datetime().get("hour", 10))
-	var t1_closed := (shop.stage >= IsleShopScript.STAGE_T1 and not IsleShopScript.is_store_open(hr, town_hall))
+	var cur_dk := clock.get_current_day_key()
+	var renov_now := shop.is_renovating_on_day(cur_dk)
+	var t1_closed := renov_now or (shop.stage >= IsleShopScript.STAGE_T1 and not IsleShopScript.is_store_open(hr, town_hall))
 	var choices: Array = []
 	if t1_closed:
 		choices.append({"id": "dropoff", "label": "使用 24h 收购箱（八折次日入账）"})
@@ -2543,8 +2886,9 @@ func _talk_to_shop_twin(npc_id: String) -> void:
 
 func _do_donate_shop_t1() -> void:
 	var pc_now := get_player_cell()
+	var cur_dk := clock.get_current_day_key()
 	var res := session.commit_op("player", "donate_shop_t1", func() -> Dictionary:
-		return shop.donate_build_materials(pockets, tile_map, pc_now)
+		return shop.donate_build_materials(pockets, tile_map, pc_now, cur_dk)
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
@@ -2576,6 +2920,9 @@ func _do_donate_shop_t1() -> void:
 
 
 func enter_player_home(room_id: String = "main") -> Dictionary:
+	var lm := _require_land_mode(true, false)
+	if not bool(lm.get("ok", false)):
+		return lm
 	if interior_stage == null:
 		return {"ok": false, "reason": "no_interior_stage"}
 	ui_root.close_all_modals()
@@ -2697,44 +3044,49 @@ func _on_home_roof_color(rc: String) -> void:
 func _on_shop_buy_limited(idx: int) -> void:
 	_guard_clock_before_economic_op()
 	var hr := int(clock.get_datetime().get("hour", 10))
+	var cur_dk := clock.get_current_day_key()
 	var res := session.commit_op("player", "shop_buy_limited", func() -> Dictionary:
-		return shop.buy_limited(idx, pockets, wallet, db, nook_stop, nook_miles, hr)
+		return shop.buy_limited(idx, pockets, wallet, db, nook_stop, nook_miles, hr, cur_dk)
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.show_toast("购入 %s！" % db.get_item_name(String(res.get("item_id", ""))))
 		ui_root.refresh_all_views()
 	else:
-		ui_root.show_toast("商店已打烊" if String(res.get("reason", "")) == "store_closed" else "铃钱不足或口袋已满")
+		var r := String(res.get("reason", ""))
+		ui_root.show_toast("杂货铺正在扩建装修，明日焕新开业！" if r == "store_renovating" else ("商店已打烊" if r == "store_closed" else "铃钱不足或口袋已满"))
 
 
 func _on_shop_buy_cabinet(item_id: String, qty: int) -> void:
 	_guard_clock_before_economic_op()
 	var hr := int(clock.get_datetime().get("hour", 10))
+	var cur_dk := clock.get_current_day_key()
 	var res := session.commit_op("player", "shop_buy_cabinet", func() -> Dictionary:
-		return shop.buy_cabinet(item_id, qty, pockets, wallet, db, nook_stop, nook_miles, hr)
+		return shop.buy_cabinet(item_id, qty, pockets, wallet, db, nook_stop, nook_miles, hr, cur_dk)
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.show_toast("购入 %s ×%d！" % [db.get_item_name(item_id), qty])
 		ui_root.refresh_all_views()
 	else:
-		ui_root.show_toast("商店已打烊" if String(res.get("reason", "")) == "store_closed" else "铃钱不足或口袋已满")
+		var r := String(res.get("reason", ""))
+		ui_root.show_toast("杂货铺正在扩建装修，明日焕新开业！" if r == "store_renovating" else ("商店已打烊" if r == "store_closed" else "铃钱不足或口袋已满"))
 
 
 func _on_shop_sell_slots(slot_indices: Array, use_dropoff: bool) -> void:
 	_guard_clock_before_economic_op()
 	var hr := int(clock.get_datetime().get("hour", 10))
+	var cur_dk := clock.get_current_day_key()
 	var res := session.commit_op("player", "shop_sell", func() -> Dictionary:
-		return shop.sell_slots(slot_indices, pockets, wallet, db, onboarding.native_fruit, use_dropoff, nook_miles, hr, town_hall)
+		return shop.sell_slots(slot_indices, pockets, wallet, db, onboarding.native_fruit, use_dropoff, nook_miles, hr, town_hall, cur_dk)
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var amt_s := IsleWalletScript.format_number(int(res.get("payout", 0)))
 		ui_root.show_toast(("已投入收购箱！次日入账 %s 铃钱" if use_dropoff else "出售成功！获得 %s 铃钱") % amt_s)
 		ui_root.refresh_all_views()
-	elif String(res.get("reason", "")) == "store_closed":
-		ui_root.show_toast("商店已打烊，请使用门口 24h 收购箱")
+	elif String(res.get("reason", "")) in ["store_closed", "store_renovating"]:
+		ui_root.show_toast("商店暂未营业，请使用门口 24h 收购箱")
 
 
 func _on_turnip_buy(qty: int) -> void:
@@ -3131,7 +3483,7 @@ func _do_upgrade_town_hall(immediate: bool = true) -> void:
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if world_props != null:
 			world_props.rebuild_landmarks(onboarding, town_hall, villagers)
-			world_props.sync_npcs(onboarding, museum, villagers, town_hall)
+			_sync_main_island_npcs()
 			_sync_world_visual_hooks()
 		ui_root.show_toast("晴风岛屿服务处大楼落成！小葵已正式到任柜台！")
 		ui_root.refresh_all_views()
@@ -3377,6 +3729,10 @@ func _on_villager_gift(vid: String, pocket_slot: int, auto_wrap: bool) -> void:
 
 
 func _on_visit_villager_house(vid: String) -> void:
+	if swim_state != null and swim_state.is_in_water():
+		if ui_root != null:
+			ui_root.show_toast("请先登上沙滩再登门拜访伙伴哦")
+		return
 	if mystery_tour != null and mystery_tour.is_active:
 		if ui_root != null:
 			ui_root.show_toast("离岛探险中暂不可登门拜访主岛居民，返航后再去吧")
@@ -3408,7 +3764,7 @@ func _on_recruit_villager(vid: String) -> void:
 			tile_nav.setup(tile_map)
 			var pc := get_player_cell()
 			if world_props != null:
-				world_props.sync_npcs(onboarding, museum, villagers, town_hall)
+				_sync_main_island_npcs()
 				world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 		if ui_root != null:
 			ui_root.show_toast("太棒了！「%s」欣然同意搬来晴风岛定居！" % vname)
@@ -3430,7 +3786,9 @@ func _clear_outdoor_critter_runtime() -> void:
 
 
 func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
-	## Opus Invariant #1 & P1-02: Persist ticket consumption FIRST; activate tour_map & write_fence ONLY AFTER commit succeeds!
+	## Opus Invariant #1 & M5 §2: Reject while swimming; persist ticket consumption FIRST!
+	if swim_state != null and swim_state.is_in_water():
+		return {"ok": false, "reason": "player_swimming"}
 	if mystery_tour == null or mystery_tour.is_active:
 		return {"ok": false, "reason": "already_on_tour"}
 	if interior_stage != null and interior_stage.is_active:
@@ -3509,8 +3867,9 @@ func return_from_mystery_tour() -> Dictionary:
 		world_props.tile_map = tile_map
 		world_props.clear_dynamic_props()
 		world_props.rebuild_landmarks(onboarding, town_hall, villagers, false)
-		world_props.sync_npcs(onboarding, museum, villagers, town_hall, "", false)
+		_sync_main_island_npcs()
 		world_props.sync_active_props(acre, 1, true)
+		world_props.sync_m5_world_effects(diving, designs)
 	if ui_root != null and ui_root.hud != null:
 		ui_root.hud.tile_map = tile_map
 		ui_root.hud.rebuild_minimap_texture()
@@ -3519,6 +3878,8 @@ func return_from_mystery_tour() -> Dictionary:
 		player_controller.tile_nav = tile_nav
 	if trees != null:
 		trees.tile_map = tile_map
+	if sea_field != null:
+		sea_field.rebuild(tile_map, tile_nav)
 	teleport_player_to_cell(spawn_c)
 	_sync_world_visual_hooks()
 	check_and_apply_day_rollover()
@@ -3526,3 +3887,761 @@ func return_from_mystery_tour() -> Dictionary:
 		ui_root.show_toast("水上飞机平安返航晴风岛！")
 		ui_root.refresh_all_views()
 	return ret
+
+
+# ==============================================================================
+# M5: Mode Guards, Ocean Swimming/Diving, Starlight Wishing, Tailor, Designs & Visitors
+# ==============================================================================
+
+func get_player_mode() -> String:
+	if interior_stage != null and interior_stage.is_active:
+		return "interior"
+	if swim_state != null and swim_state.is_in_water():
+		return "swimming"
+	if mystery_tour != null and mystery_tour.is_active:
+		return "tour"
+	return "land"
+
+
+func _require_land_mode(allow_interior: bool = false, allow_tour: bool = true) -> Dictionary:
+	if swim_state != null and swim_state.is_in_water():
+		return {"ok": false, "reason": "player_swimming"}
+	if not allow_interior and interior_stage != null and interior_stage.is_active:
+		return {"ok": false, "reason": "outdoor_only_action"}
+	if not allow_tour and mystery_tour != null and mystery_tour.is_active:
+		return {"ok": false, "reason": "on_mystery_tour"}
+	return {"ok": true}
+
+
+func _get_player_base_recipe(preset_id: String = "") -> Dictionary:
+	var pid := preset_id if not preset_id.is_empty() else (onboarding.player_preset if onboarding != null else "clover")
+	if not (pid in ["clover", "marina", "asya", "whale"]):
+		pid = "clover"
+	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
+	var reg: ValleyCharacterRegistry = loader.character_registry if (loader != null and loader.character_registry != null) else ValleyCharacterRegistry.get_shared(cat)
+	if reg != null:
+		var rec := reg.get_character_record(pid, true)
+		if rec.get("recipe") is Dictionary:
+			return (rec["recipe"] as Dictionary).duplicate(true)
+	return {}
+
+
+func _refresh_player_closet_appearance() -> void:
+	if player_actor == null or closet == null:
+		return
+	var base := _get_player_base_recipe()
+	if base.is_empty():
+		return
+	var final_rec := {
+		"id": onboarding.player_preset if onboarding != null else "clover",
+		"name": onboarding.player_name if onboarding != null else "四叶",
+		"recipe": closet.apply_to_recipe(base, designs),
+	}
+	player_actor.apply_character_record(final_rec, true)
+
+
+func _get_visitors_today_ids() -> Array[String]:
+	if visitors == null or clock == null:
+		return []
+	var hr := int(clock.get_datetime().get("hour", 10))
+	return visitors.get_visitors_today(clock.get_current_day_key(), clock.high_water_day_key, hr)
+
+
+func _sync_main_island_npcs() -> void:
+	## Single authoritative main-island NPC sync so Town Hall upgrades, villager recruits & rollovers NEVER wipe today's visitors!
+	if world_props == null:
+		return
+	var vis_now := _get_visitors_today_ids()
+	_last_visitors_today_sig = ",".join(vis_now)
+	world_props.sync_npcs(onboarding, museum, villagers, town_hall, "", false, vis_now)
+
+
+func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, on_tour_live: bool) -> void:
+	_splash_ring_t = maxf(0.0, _splash_ring_t - delta * 1.45)
+	var cur_dk := clock.get_current_day_key()
+	var hw_dk := clock.high_water_day_key
+	var gate_dk := maxi(cur_dk, hw_dk)
+	var hr_now := int(dt_live.get("hour", 10))
+	var min_now := int(dt_live.get("minute", 0))
+	var sec_now := int(dt_live.get("second", 0))
+
+	# 1. Swimming & Diving pure-runtime state machine
+	if swim_state != null and swim_state.is_in_water():
+		var sev := swim_state.tick(delta)
+		if sev == "entered_surface":
+			if swim_state.target_sea_cell.x >= 0 and player_actor != null:
+				var sw := tile_map.cell_center_world(swim_state.target_sea_cell.x, swim_state.target_sea_cell.y)
+				sw.y = IsleTileMapScript.WATER_SURFACE_Y
+				player_actor.current_anchor_pos = sw
+		elif sev == "dive_resolved":
+			var catch_r := resolve_dive_catch_op()
+			swim_state.clear_dive_resolution_pending()
+			if bool(catch_r.get("ok", false)) and ui_root != null:
+				_play_world_foley("reel_splash")
+				ValleyPocketUiTheme.play_sfx("success", self)
+				ui_root.hud.show_catch_card(
+					String(catch_r.get("item_id", "")),
+					String(catch_r.get("name", "")),
+					float(catch_r.get("cm", 12.0)),
+					String(catch_r.get("quip", "")),
+					bool(catch_r.get("is_new", false)),
+					0,
+					thumb_baker,
+					false
+				)
+				if bool(catch_r.get("summoned_otter", false)):
+					ui_root.show_toast("远海浮起一只仰泳海獭！浪哲似乎对你的扇贝很感兴趣～")
+				if world_props != null:
+					world_props.sync_m5_world_effects(diving, designs)
+				ui_root.refresh_all_views()
+			if swim_state.pending_exit_after_surface:
+				var pend_lc := swim_state.target_exit_cell
+				swim_state.pending_exit_after_surface = false
+				swim_state.target_exit_cell = Vector2i(-1, -1)
+				if pend_lc.x >= 0:
+					exit_water(pend_lc)
+		elif sev == "exited_land":
+			_finish_exit_to_land(swim_state.target_exit_cell, false)
+
+	# 2. Deep-sea shadows & flee simulation (Home island only)
+	if not on_tour_live and diving != null and sea_field != null and player_actor != null:
+		_m5_effect_acc += delta
+		if _m5_effect_acc >= 1.6:
+			_m5_effect_acc = 0.0
+			if cur_dk == hw_dk:
+				diving.refresh_nearby_spawns(pc, sea_field, db, session.world_seed, gate_dk, clock.hemisphere, int(dt_live.get("month", 6)), hr_now)
+			if world_props != null:
+				world_props.sync_m5_world_effects(diving, designs)
+		if swim_state != null and swim_state.is_in_water():
+			var fast_now := swim_motor != null and swim_motor.is_fast_stroke
+			diving.tick_shadows(delta, player_actor.current_anchor_pos, fast_now, swim_state.is_diving(), sea_field)
+
+	# 3. Deterministic shooting stars (19:00 - 04:59) & dynamic visitor presence sync (e.g. visitor_xingyu at 19:00!)
+	if not on_tour_live and visitors != null and world_props != null:
+		var vis_now := _get_visitors_today_ids()
+		var vis_sig := ",".join(vis_now)
+		if vis_sig != _last_visitors_today_sig:
+			_sync_main_island_npcs()
+	var starry_now := false
+	_active_meteor_idx = -1
+	if not on_tour_live and (hr_now >= 19 or hr_now < 5):
+		var winfo := IsleWeatherScript.day(session.world_seed, cur_dk, clock.hemisphere)
+		if int(winfo.get("meteor", 0)) > 0:
+			starry_now = true
+			var s19 := IsleWeatherScript.sec_since_1900(hr_now, min_now, sec_now)
+			var midx := IsleWeatherScript.active_meteor_at(session.world_seed, cur_dk, s19, IsleWeatherScript.DEFAULT_WISH_WINDOW_SEC, clock.hemisphere)
+			_active_meteor_idx = midx
+			if midx >= 0 and midx != _last_meteor_idx_seen:
+				_last_meteor_idx_seen = midx
+				if world_props != null and player_actor != null:
+					world_props.spawn_sky_meteor_streak(player_actor.current_anchor_pos)
+				_play_world_foley("meteor_chime")
+
+	# 4. Sync M5 water, post-process & swimmer waterline shaders
+	_sync_m5_shaders(starry_now)
+
+
+func _sync_m5_shaders(starry_now: bool) -> void:
+	var in_water := swim_state != null and swim_state.is_in_water()
+	var sub_mix := swim_state.submerge_blend if in_water else 0.0
+	if terrain_chunks != null and terrain_chunks.mat_water != null:
+		terrain_chunks.mat_water.set_shader_parameter("dive_submerge_mix", sub_mix)
+		terrain_chunks.mat_water.set_shader_parameter("meteor_mix", 1.0 if starry_now else 0.0)
+		var b_arr: Array[Vector4] = []
+		if diving != null:
+			for sv in diving.active_spawns.values():
+				if b_arr.size() >= 12:
+					break
+				var sd := sv as Dictionary
+				var wp: Vector3 = sd.get("world_pos", Vector3.ZERO) as Vector3
+				var bst := String(sd.get("bubble", "pulse"))
+				var bf := 3.0 if bst == "glint" else (2.0 if bst == "burst" else (1.0 if bst == "pulse" else 0.0))
+				b_arr.append(Vector4(wp.x, wp.z, float(int(sd.get("shadow", 2))), bf))
+		var bcnt := b_arr.size()
+		while b_arr.size() < 12:
+			b_arr.append(Vector4(9999.0, 9999.0, 0.0, 0.0))
+		terrain_chunks.mat_water.set_shader_parameter("dive_bubble_count", bcnt)
+		terrain_chunks.mat_water.set_shader_parameter("dive_bubbles", b_arr)
+		terrain_chunks.mat_water.set_shader_parameter("dive_splash_ring", Vector4(_splash_ring_pos.x, _splash_ring_pos.z, _splash_ring_t, 1.0 if _splash_ring_t > 0.01 else 0.0))
+	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	if cat != null and cat.outline_post_mat != null:
+		cat.outline_post_mat.set_shader_parameter("underwater_mix", sub_mix * 0.85)
+	if player_actor != null and player_actor.sprite_mat != null:
+		player_actor.sprite_mat.set_shader_parameter("swim_waterline_uv", 0.62 if in_water else 1.0)
+		player_actor.sprite_mat.set_shader_parameter("swim_submerge_mix", sub_mix)
+
+
+func enter_water(sea_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
+	## Pure runtime ocean entry (NEVER calls commit_op). Enforces wetsuit + walkable beach entry + strict 4-adjacent sea cell!
+	if swim_state == null or sea_field == null or player_actor == null or tile_nav == null:
+		return {"ok": false, "reason": "missing_dep"}
+	var pc := get_player_cell()
+	var on_entry := sea_field.is_entry_cell(pc) and tile_nav.is_walkable(pc.x, pc.y)
+	var in_int := interior_stage != null and interior_stage.is_active
+	var on_t := mystery_tour != null and mystery_tour.is_active
+	var ui_blk := ui_root != null and ui_root.is_any_modal_open()
+	var chk := swim_state.can_enter(closet != null and closet.is_wearing_wetsuit(), on_entry, in_int, on_t, ui_blk)
+	if not bool(chk.get("ok", false)):
+		if ui_root != null and String(chk.get("reason", "")) == "need_wetsuit":
+			ui_root.show_toast("请先穿上潜水服再下海潜水哦")
+		return chk
+	var target_s := sea_cell if sea_cell.x >= 0 else sea_field.get_entry_sea_cell(pc)
+	if target_s.x < 0 or not sea_field.is_swimmable(target_s.x, target_s.y):
+		return {"ok": false, "reason": "no_swimmable_sea"}
+	if absi(target_s.x - pc.x) + absi(target_s.y - pc.y) != 1:
+		return {"ok": false, "reason": "sea_cell_not_adjacent"}
+	if not swim_state.begin_enter(target_s):
+		return {"ok": false, "reason": "enter_failed"}
+	var sw := tile_map.cell_center_world(target_s.x, target_s.y)
+	sw.y = IsleTileMapScript.WATER_SURFACE_Y
+	player_actor.current_anchor_pos = sw
+	player_actor.position = Vector3(sw.x, sw.y - 0.58, sw.z)
+	if player_controller != null:
+		player_controller.set_swim_context(sea_field, swim_motor, swim_state)
+	_sync_player_handheld_prop()
+	_splash_ring_pos = sw
+	_splash_ring_t = 1.0
+	_play_world_foley("dive_splash")
+	_sync_m5_shaders(false)
+	return {"ok": true, "sea_cell": target_s}
+
+
+func start_dive() -> Dictionary:
+	if swim_state == null or not swim_state.is_surface():
+		return {"ok": false, "reason": "not_on_surface"}
+	if not swim_state.begin_dive():
+		return {"ok": false, "reason": "dive_failed"}
+	if player_actor != null:
+		_splash_ring_pos = player_actor.current_anchor_pos
+		_splash_ring_t = 1.0
+	_play_world_foley("dive_splash")
+	return {"ok": true}
+
+
+func resolve_dive_catch_op() -> Dictionary:
+	## Strict server-authoritative dive catch:
+	## - NEVER accepts external spoofed spawn_id or bypass flags; resolves ONLY live nearby shadow during an unconsumed dive window!
+	if diving == null or player_actor == null or swim_state == null:
+		return {"ok": false, "reason": "missing_dep"}
+	if not swim_state.has_active_dive_window():
+		return {"ok": false, "reason": "dive_already_consumed" if swim_state.dive_catch_consumed else "not_diving"}
+	var sid := diving.find_catchable_spawn(player_actor.current_anchor_pos, 1.45)
+	if sid.is_empty():
+		return {"ok": false, "reason": "nothing_underneath"}
+	var parsed := IsleDivingScript.parse_spawn_id(sid)
+	if not bool(parsed.get("ok", false)):
+		return {"ok": false, "reason": "invalid_spawn_id"}
+	var canon_sid := "%d:%d:%d" % [int(parsed["dk"]), int(parsed["hour"]), int(parsed["serial"])]
+	var dt := clock.get_datetime()
+	var m_now := int(dt.get("month", 6))
+	var hr_now := int(dt.get("hour", 12))
+	var d_str := clock.get_date_key_string()
+	var ppos := player_actor.current_anchor_pos
+	var res := session.commit_op("player", "dive_catch", func() -> Dictionary:
+		return diving.resolve_dive_catch(canon_sid, true, clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, clock.hemisphere, m_now, pockets, db, critterpedia, nook_miles, d_str, ppos, sea_field, hr_now)
+	, "dive:%s" % canon_sid, {"spawn_id": canon_sid})
+	if bool(res.get("ok", false)):
+		swim_state.consume_dive_window()
+	return res
+
+
+func exit_water(exit_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
+	if swim_state == null or not swim_state.is_in_water() or sea_field == null or tile_nav == null:
+		return {"ok": false, "reason": "not_swimming"}
+	var pc := get_player_cell()
+	var lc := exit_cell if exit_cell.x >= 0 else sea_field.get_exit_land_cell(pc)
+	if lc.x < 0 or not sea_field.is_exit_cell(lc):
+		return {"ok": false, "reason": "no_exit_beach"}
+	if absi(lc.x - pc.x) + absi(lc.y - pc.y) != 1:
+		return {"ok": false, "reason": "exit_cell_not_adjacent"}
+	if not tile_nav.is_walkable(lc.x, lc.y):
+		sea_field.rebuild(tile_map, tile_nav)
+		return {"ok": false, "reason": "exit_cell_blocked"}
+	if not swim_state.begin_exit(lc):
+		return {"ok": false, "reason": "exit_failed"}
+	return {"ok": true, "exit_cell": lc}
+
+
+func _finish_exit_to_land(exit_cell: Vector2i, is_forced: bool = false) -> void:
+	var lc := exit_cell
+	var pc := get_player_cell()
+	var adj_ok := is_forced or (lc.x >= 0 and absi(lc.x - pc.x) + absi(lc.y - pc.y) == 1)
+	var live_ok := adj_ok and lc.x >= 0 and sea_field != null and sea_field.is_exit_cell(lc) and tile_nav != null and tile_nav.is_walkable(lc.x, lc.y)
+	if not is_forced and not live_ok:
+		# Player swam away or target beach cell became blocked mid-exit -> stay safely on water surface (NEVER teleport!)
+		if sea_field != null and tile_map != null and tile_nav != null:
+			sea_field.rebuild(tile_map, tile_nav)
+		if swim_state != null:
+			swim_state.mode = IsleSwimStateScript.Mode.SURFACE
+			swim_state.timer_s = 0.0
+			swim_state.target_exit_cell = Vector2i(-1, -1)
+			swim_state.pending_exit_after_surface = false
+		return
+	if not live_ok:
+		if sea_field != null and tile_map != null and tile_nav != null:
+			sea_field.rebuild(tile_map, tile_nav)
+		var near := sea_field.find_nearest_exit_for_sea_cell(pc, 40) if sea_field != null else {}
+		var cand: Vector2i = near.get("land_cell", _get_initial_spawn_cell()) as Vector2i if bool(near.get("ok", false)) else _get_initial_spawn_cell()
+		lc = cand if (tile_nav != null and tile_nav.is_walkable(cand.x, cand.y)) else _get_initial_spawn_cell()
+	if swim_state != null:
+		swim_state.force_land()
+	if player_controller != null:
+		player_controller.set_swim_context(null, null, null)
+	if player_actor != null and tile_map != null:
+		var lw := tile_map.cell_center_world(lc.x, lc.y)
+		player_actor.current_anchor_pos = lw
+		player_actor.position = lw
+	_sync_player_handheld_prop()
+	_sync_m5_shaders(false)
+
+
+func force_land_from_swim() -> void:
+	if swim_state == null or not swim_state.is_in_water():
+		return
+	_finish_exit_to_land(Vector2i(-1, -1), true)
+
+
+func trade_with_otter() -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "otter_trade", func() -> Dictionary:
+		return diving.trade_scallop_with_otter(clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, pockets, diy, db)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if String(res.get("reward_kind", "")) == "diy":
+			var rec := db.get_recipe(String(res.get("recipe_id", "")))
+			ui_root.show_toast("浪哲开心地收下了扇贝，送你「%s」人鱼配方！" % db.get_item_name(String(rec.get("output", ""))))
+		else:
+			ui_root.show_toast("浪哲开心地收下了扇贝，回赠你一颗「天然珍珠」！")
+		if world_props != null:
+			world_props.sync_m5_world_effects(diving, designs)
+		ui_root.refresh_all_views()
+	return res
+
+
+func wish_on_meteor(explicit_meteor_idx: int = -1, explicit_sec_1900: float = -1.0) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var lm := _require_land_mode(false, false)
+	if not bool(lm.get("ok", false)):
+		return lm
+	var bare := pockets.get_equipped_item().is_empty()
+	var dt := clock.get_datetime()
+	var s19 := explicit_sec_1900 if explicit_sec_1900 >= 0.0 else IsleWeatherScript.sec_since_1900(int(dt.get("hour", 21)), int(dt.get("minute", 0)), int(dt.get("second", 0)))
+	var cur_dk := clock.get_current_day_key()
+	var midx := explicit_meteor_idx if explicit_meteor_idx >= 0 else IsleWeatherScript.active_meteor_at(session.world_seed, cur_dk, s19, IsleWeatherScript.DEFAULT_WISH_WINDOW_SEC, clock.hemisphere)
+	var req_id := "wish:%d:%d" % [cur_dk, midx]
+	var res := session.commit_op("player", "star_wish", func() -> Dictionary:
+		return starlight.make_wish(midx, cur_dk, clock.high_water_day_key, clock.clock_rollback_event_id, s19, session.world_seed, clock.hemisphere, bare, nook_miles)
+	, req_id, {"dk": cur_dk, "meteor_idx": midx})
+	if bool(res.get("ok", false)):
+		_play_world_foley("wish_confirm")
+		if world_props != null and player_actor != null:
+			world_props.spawn_wish_stardust(player_actor.current_anchor_pos)
+			player_actor.trigger_greet_hop()
+			player_actor.show_pixel_bubble("sparkle", "", 2.0)
+		if ui_root != null:
+			ui_root.show_toast("闭眼许下星愿！（今夜第 %d / 20 愿，明早沙滩见）" % int(res.get("wish_count", 1)))
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		var r := String(res.get("reason", ""))
+		if r == "must_be_bare_handed": ui_root.show_toast("请先收起手中工具，空手合掌向流星许愿")
+		elif r == "max_wishes_reached": ui_root.show_toast("今夜已许满 20 次星愿，期待明早的星星碎片吧！")
+	return res
+
+
+func enter_tailor_shop() -> Dictionary:
+	var lm := _require_land_mode(false, false)
+	if not bool(lm.get("ok", false)):
+		return lm
+	if tailor == null or tailor.stage < IsleTailorScript.STAGE_OPEN:
+		return {"ok": false, "reason": "shop_not_built"}
+	var hr := int(clock.get_datetime().get("hour", 10))
+	if not IsleTailorScript.is_open_at_hour(hr, town_hall):
+		if ui_root != null:
+			ui_root.show_toast("云锦衣坊已打烊（营业时间 09:00–21:00）")
+		return {"ok": false, "reason": "store_closed"}
+	var room_dict := {
+		"theme": "blush_walnut",
+		"width_m": 11.2,
+		"depth_m": 8.0,
+		"wall_height_m": 4.9,
+		"items": [
+			{"uid": "t_sewing", "id": "furn_tailor_sewing", "x2": -7, "z2": -4, "rot": 0},
+			{"uid": "t_rack", "id": "furn_tailor_rack", "x2": -2, "z2": -5, "rot": 0},
+			{"uid": "t_mann1", "id": "furn_tailor_mannequin", "x2": -4, "z2": 0, "rot": 0},
+			{"uid": "t_mann2", "id": "furn_tailor_mannequin", "x2": 3, "z2": 0, "rot": 0},
+			{"uid": "t_booth", "id": "furn_tailor_booth", "x2": 7, "z2": -4, "rot": 0},
+		],
+	}
+	if ui_root != null:
+		ui_root.close_all_modals()
+	var res := interior_stage.enter_custom_room("tailor_shop", "云锦衣坊", room_dict, false)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("open", self)
+		_sync_player_handheld_prop()
+	return res
+
+
+func enter_shop_t2() -> Dictionary:
+	var lm := _require_land_mode(false, false)
+	if not bool(lm.get("ok", false)):
+		return lm
+	if shop == null or shop.stage < IsleShopScript.STAGE_T2:
+		return {"ok": false, "reason": "shop_not_t2"}
+	var hr := int(clock.get_datetime().get("hour", 10))
+	if shop.is_renovating_on_day(clock.get_current_day_key()) or not IsleShopScript.is_store_open(hr, town_hall):
+		if ui_root != null:
+			ui_root.show_toast("晴风杂货铺暂未营业，可使用门口 24h 收购箱")
+		return {"ok": false, "reason": "store_closed"}
+	var room_dict := {
+		"theme": "terracotta_bakery",
+		"width_m": 12.8,
+		"depth_m": 8.8,
+		"wall_height_m": 5.0,
+		"items": [
+			{"uid": "s_lim0", "id": "furn_plush_sofa", "x2": -8, "z2": -5, "rot": 0},
+			{"uid": "s_lim1", "id": "furn_dining_table", "x2": -1, "z2": -5, "rot": 0},
+			{"uid": "s_lim2", "id": "furn_wardrobe", "x2": 7, "z2": -5, "rot": 0},
+			{"uid": "s_sm0", "id": "furn_mermaid_lamp", "x2": -6, "z2": 1, "rot": 0},
+			{"uid": "s_sm1", "id": "furn_ceramic_vase", "x2": 5, "z2": 1, "rot": 0},
+			{"uid": "s_sm2", "id": "furn_record_player", "x2": 8, "z2": 1, "rot": 0},
+		],
+	}
+	if ui_root != null:
+		ui_root.close_all_modals()
+	var res := interior_stage.enter_custom_room("shop_t2", "晴风杂货铺 · 二代店", room_dict, false)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("open", self)
+		_sync_player_handheld_prop()
+	return res
+
+
+func open_tailor_fitting() -> Dictionary:
+	var lm := _require_land_mode(true, false)
+	if not bool(lm.get("ok", false)):
+		if ui_root != null:
+			ui_root.show_toast("请先上岸再进入试衣间哦")
+		return lm
+	var hr := int(clock.get_datetime().get("hour", 10))
+	var gate := tailor.can_enter_fitting_room(closet, hr, town_hall)
+	if not bool(gate.get("ok", false)):
+		if ui_root != null:
+			var rr := String(gate.get("reason", ""))
+			if rr == "wetsuit_forbidden": ui_root.show_toast("穿着潜水服不能进试衣间哦！请先换下潜水服")
+			elif rr == "store_closed": ui_root.show_toast("云锦衣坊已打烊")
+			else: ui_root.show_toast("云锦衣坊尚未开业")
+		return gate
+	if ui_root != null:
+		ui_root.open_tailor("shop", _get_player_base_recipe())
+	return {"ok": true}
+
+
+func open_home_wardrobe() -> Dictionary:
+	var lm := _require_land_mode(true, true)
+	if not bool(lm.get("ok", false)):
+		if ui_root != null:
+			ui_root.show_toast("游泳时无法更换衣服哦")
+		return lm
+	if ui_root != null:
+		ui_root.open_tailor("wardrobe", _get_player_base_recipe())
+	return {"ok": true}
+
+
+func _on_tailor_shop_checkout(cart: Array) -> void:
+	_guard_clock_before_economic_op()
+	var hr := int(clock.get_datetime().get("hour", 10))
+	var res := session.commit_op("player", "tailor_checkout", func() -> Dictionary:
+		var lm := _require_land_mode(true, false)
+		if not bool(lm.get("ok", false)):
+			return lm
+		return tailor.buy_fitting_room_batch(cart, closet, wallet, db, hr, town_hall, true)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		_refresh_player_closet_appearance()
+		if ui_root != null:
+			ui_root.tailor_modal.clear_cart_after_checkout()
+			ui_root.tailor_modal.set_status("结账成功！购入 %d 件新装并已存入衣橱" % int(res.get("count", 0)))
+			ui_root.show_toast("购入 %d 件新衣（-%s 铃钱）！" % [int(res.get("count", 0)), IsleWalletScript.format_number(int(res.get("total_cost", 0)))])
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		var rr := String(res.get("reason", ""))
+		if rr == "wetsuit_forbidden": ui_root.tailor_modal.set_status("请先脱下潜水服再试穿选购")
+		elif rr == "insufficient_bells": ui_root.tailor_modal.set_status("随身铃钱不足哦")
+		elif rr == "store_closed": ui_root.tailor_modal.set_status("云锦衣坊已打烊")
+		elif rr == "already_owned": ui_root.tailor_modal.set_status("清单内有已拥有的同配色单品")
+		elif rr == "duplicate_cart_item": ui_root.tailor_modal.set_status("清单内存在重复单品")
+		else: ui_root.tailor_modal.set_status("结账未能完成")
+
+
+func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary) -> void:
+	var res := session.commit_op("player", "wardrobe_equip", func() -> Dictionary:
+		var lm := _require_land_mode(true, true)
+		if not bool(lm.get("ok", false)):
+			return lm
+		for sk in IsleClosetScript.VALID_SLOTS:
+			if eq.has(sk):
+				var gid := String(eq[sk])
+				var dv := int(ev.get(sk, 0))
+				var r := closet.equip_garment(sk, gid, dv)
+				if not bool(r.get("ok", false)):
+					return r
+		return {"ok": true}
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		_refresh_player_closet_appearance()
+		if ui_root != null:
+			ui_root.tailor_modal.set_status("焕然一新！穿搭已保存")
+			ui_root.show_toast("已换上新穿搭！")
+			ui_root.refresh_all_views()
+
+
+func _do_talk_weaver() -> void:
+	var gate_dk := maxi(clock.get_current_day_key(), clock.high_water_day_key)
+	var res := session.commit_op("player", "talk_weaver", func() -> Dictionary:
+		return tailor.talk_to_weaver(gate_dk)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		var cnt := int(res.get("talk_count", 1))
+		if bool(res.get("fabric_unlocked", false)):
+			ui_root.open_dialogue([{"speaker_id": "tailor_zhijin", "text": "谢谢你每天都来陪我聊织布～这批手工织花布料送给你，做 DIY 改色时都能用上哦！（好感 %d/10 已解锁）" % cnt}])
+		else:
+			ui_root.open_dialogue([{"speaker_id": "tailor_zhijin", "text": "哒哒哒……这匹棉麻织得正顺手，欢迎常来衣坊坐坐呀。（熟络进度 %d/10）" % cnt}])
+
+
+func _on_design_saved(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array) -> void:
+	var res := session.commit_op("player", "save_design", func() -> Dictionary:
+		var lm := _require_land_mode(true, true)
+		if not bool(lm.get("ok", false)):
+			return lm
+		return designs.save_slot(design_id, kind, design_name, pixels)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		_refresh_player_closet_appearance()
+		if world_props != null:
+			world_props.sync_m5_world_effects(diving, designs)
+		if ui_root != null:
+			ui_root.design_modal.set_status("图案已保存！")
+			ui_root.refresh_all_views()
+
+
+func _on_design_wear(design_id: String) -> void:
+	var res := session.commit_op("player", "wear_design", func() -> Dictionary:
+		var lm := _require_land_mode(true, true)
+		if not bool(lm.get("ok", false)):
+			return lm
+		if designs.get_slot_by_id(design_id).is_empty():
+			return {"ok": false, "reason": "unknown_design"}
+		return closet.set_worn_design(design_id, "canvas_tee")
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		_refresh_player_closet_appearance()
+		if ui_root != null:
+			ui_root.design_modal.set_status("已穿在身上！")
+			ui_root.show_toast("已穿上自制图案画布衫！")
+			ui_root.refresh_all_views()
+
+
+func _on_design_ground(design_id: String) -> void:
+	var pc := get_player_cell()
+	var res := session.commit_op("player", "design_ground", func() -> Dictionary:
+		var lm := _require_land_mode(false, false)
+		if not bool(lm.get("ok", false)):
+			return lm
+		return designs.apply_to_ground(tile_map, pc.x, pc.y, design_id)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if world_props != null:
+			world_props.sync_m5_world_effects(diving, designs)
+		if ui_root != null:
+			ui_root.design_modal.set_status("已铺设在脚下草坪！")
+			ui_root.show_toast("已在脚下铺设自制地砖图案")
+	elif ui_root != null:
+		ui_root.design_modal.set_status("此处已有道路或无法铺设图案")
+
+
+func _on_design_flag(design_id: String) -> void:
+	var res := session.commit_op("player", "design_flag", func() -> Dictionary:
+		var lm := _require_land_mode(true, false)
+		if not bool(lm.get("ok", false)):
+			return lm
+		return designs.copy_to_island_flag(town_hall, design_id)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if world_props != null:
+			world_props.refresh_island_flag(town_hall)
+		if ui_root != null:
+			ui_root.design_modal.set_status("已设为晴风岛岛旗！")
+			ui_root.show_toast("岛旗已更新为你的专属设计！")
+			ui_root.refresh_all_views()
+
+
+func _open_m5_visitor(vid: String) -> void:
+	if vid == "tailor_zhijin":
+		_do_talk_weaver()
+		return
+	if vid == "tailor_fangsha":
+		var cur_dk_t := clock.get_current_day_key()
+		var hw_dk_t := clock.high_water_day_key
+		if tailor.stage == IsleTailorScript.STAGE_OPEN:
+			open_tailor_fitting()
+			return
+		var fangsha_live := cur_dk_t >= hw_dk_t and String(visitors.active_plaza.get("vid", "")) == "tailor_fangsha" and int(visitors.active_plaza.get("dk", -1)) == cur_dk_t
+		var visit_id := String(visitors.active_plaza.get("visit_id", ""))
+		if fangsha_live and tailor.can_issue_construction_kit(visit_id):
+			var kr := session.commit_op("player", "issue_tailor_kit", func() -> Dictionary:
+				return tailor.issue_construction_kit_if_eligible(visit_id, cur_dk_t, mailbox)
+			)
+			if bool(kr.get("ok", false)) and ui_root != null:
+				ValleyPocketUiTheme.play_sfx("success", self)
+				_sync_world_visual_hooks()
+				ui_root.open_dialogue([{"speaker_id": "tailor_fangsha", "text": "谢谢你这么捧场！我和姐姐织锦决定在晴风岛开一家正式的「云锦衣坊」，施工包已经寄到你家信箱啦！"}])
+				ui_root.refresh_all_views()
+				return
+	if ui_root != null:
+		ui_root.open_visitor(vid, onboarding.native_fruit)
+
+
+func _do_dig_comm_part(pid: String, cc: Vector2i) -> void:
+	var res := session.commit_op("player", "dig_comm_part", func() -> Dictionary:
+		var lm := _require_land_mode(false, false)
+		if not bool(lm.get("ok", false)):
+			return lm
+		return visitors.dig_gull_part(pid, clock.get_current_day_key(), clock.high_water_day_key, tile_map, pockets)
+	)
+	if bool(res.get("ok", false)):
+		_play_world_foley("wood_tap")
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if world_props != null:
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
+		if ui_root != null:
+			ui_root.show_toast("挖出一枚「通讯器零件」（已收集 %d / 5）！" % visitors.count_valid_gull_parts(pockets))
+			ui_root.refresh_all_views()
+	elif ui_root != null and String(res.get("reason", "")) == "pocket_full":
+		ui_root.show_toast("口袋已满，请先留出一格空位")
+
+
+func _on_visitor_sell_premium(vid: String, slot_indices: Array) -> void:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "visitor_sell_premium", func() -> Dictionary:
+		return visitors.sell_critters_premium(vid, slot_indices, clock.get_current_day_key(), clock.high_water_day_key, pockets, wallet, db, onboarding.native_fruit)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if ui_root != null:
+			ui_root.visitor_modal.set_status("1.5倍高价收购成功！+%s 铃钱" % IsleWalletScript.format_number(int(res.get("payout", 0))))
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ui_root.visitor_modal.set_status("请先勾选对应的虫子或鱼类")
+
+
+func _on_visitor_commission(vid: String, critter_id: String) -> void:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "visitor_commission", func() -> Dictionary:
+		return visitors.commission_specimen(vid, critter_id, clock.get_current_day_key(), clock.high_water_day_key, pockets, db)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if ui_root != null:
+			ui_root.visitor_modal.set_status("标本委托已接单！明日 05:00 寄达信箱")
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		var r := String(res.get("reason", ""))
+		ui_root.visitor_modal.set_status("本次来访已委托过标本啦" if r == "already_commissioned_this_visit" else "需要 3 只同种生物才能制作标本")
+
+
+func _on_visitor_buy_rug(size_key: String) -> void:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "visitor_buy_rug", func() -> Dictionary:
+		return visitors.buy_rug(size_key, clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, pockets, wallet, db)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null:
+			ui_root.visitor_modal.set_status("购入 %s！（+%d 绒砂券，共 %d 张）" % [db.get_item_name(String(res.get("item_id", ""))), int(res.get("tickets_earned", 1)), int(res.get("rug_tickets", 0))])
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ui_root.visitor_modal.set_status("随身铃钱不足或口袋已满")
+
+
+func _on_visitor_redeem_rug_tickets() -> void:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "visitor_redeem_tickets", func() -> Dictionary:
+		return visitors.redeem_rug_tickets(clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, pockets, db)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if ui_root != null:
+			ui_root.visitor_modal.set_status("5 张券兑换成功！获得神秘装潢「%s」" % db.get_item_name(String(res.get("item_id", ""))))
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ui_root.visitor_modal.set_status("需要满 5 张绒砂券且口袋留空")
+
+
+func _on_visitor_claim_star_diy() -> void:
+	_guard_clock_before_economic_op()
+	var hr := int(clock.get_datetime().get("hour", 20))
+	var res := session.commit_op("player", "visitor_claim_star_diy", func() -> Dictionary:
+		return visitors.claim_star_diy(clock.get_current_day_key(), clock.high_water_day_key, hr, session.world_seed, diy, pockets, db)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if ui_root != null:
+			if String(res.get("reward_kind", "")) == "diy":
+				var rec := db.get_recipe(String(res.get("recipe_id", "")))
+				ui_root.visitor_modal.set_status("学会星空 DIY：「%s」！" % db.get_item_name(String(rec.get("output", ""))))
+			else:
+				ui_root.visitor_modal.set_status("收到星语赠送的星星碎片 ×5！")
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ui_root.visitor_modal.set_status("今晚已经领过星语的礼物啦")
+
+
+func _on_visitor_turn_in_gull_parts() -> void:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "visitor_turn_in_gull", func() -> Dictionary:
+		return visitors.turn_in_gull_parts(clock.get_current_day_key(), clock.high_water_day_key, session.world_seed, pockets, db)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if ui_root != null:
+			ui_root.visitor_modal.set_status("5 枚零件已修好通讯器！明日寄来异域航海纪念品")
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ui_root.visitor_modal.set_status("请先在沙滩喷水点挖齐 5 枚有效通讯零件")
+
+
+func _on_visitor_buy_stall_item(stock_idx: int) -> void:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "tailor_stall_buy", func() -> Dictionary:
+		var lm := _require_land_mode(false, false)
+		if not bool(lm.get("ok", false)):
+			return lm
+		var cur_dk := clock.get_current_day_key()
+		var hw_dk := clock.high_water_day_key
+		if cur_dk < hw_dk:
+			return {"ok": false, "reason": "clock_rolled_back"}
+		if String(visitors.active_plaza.get("vid", "")) != "tailor_fangsha" or int(visitors.active_plaza.get("dk", -1)) != cur_dk:
+			return {"ok": false, "reason": "visitor_not_present"}
+		var vid_now := String(visitors.active_plaza.get("visit_id", ""))
+		return tailor.buy_from_stall(stock_idx, vid_now, closet, wallet, town_hall)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null:
+			ui_root.visitor_modal.set_status("已购入并存入衣橱！（摊位累计 %s 铃钱）" % IsleWalletScript.format_number(int(res.get("stall_spent_bells", 0))))
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		var rr := String(res.get("reason", ""))
+		if rr == "clock_rolled_back" or rr == "visitor_not_present":
+			ui_root.visitor_modal.set_status("纺纱今日暂未在广场摆摊")
+		elif rr == "already_owned":
+			ui_root.visitor_modal.set_status("衣橱里已有同款同色衣物啦")
+		else:
+			ui_root.visitor_modal.set_status("随身铃钱不足")

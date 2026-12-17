@@ -15,7 +15,7 @@ signal closed()
 const TABS: Array[Dictionary] = [
 	{"id": "fish", "label": "鱼类", "icon": "fish"},
 	{"id": "bug", "label": "昆虫", "icon": "butterfly"},
-	{"id": "sea", "label": "海产", "icon": "sparkle"},
+	{"id": "sea", "label": "海产", "icon": "snorkel"},
 ]
 
 const HABITAT_ZH := {
@@ -25,6 +25,7 @@ const HABITAT_ZH := {
 	"river_mouth": "河口",
 	"sea": "大海",
 	"pier": "栈桥",
+	"deep_sea": "全岛外海",
 	"flying": "空中飞行",
 	"flowers": "花丛",
 	"trees": "树干",
@@ -104,7 +105,7 @@ func _current_list() -> Array:
 		return db.fish
 	if _tab_id == "bug":
 		return db.bugs
-	return [] # Sea creatures unlock in M5 (tab shows cozy diving unlock notice!)
+	return db.sea_creatures
 
 
 func _ensure_selection() -> void:
@@ -233,7 +234,7 @@ func _draw() -> void:
 		var tf := M.draw_keycap(self, _tab_rects[ti], "mint" if active else "neutral", false, false)
 		var icon_t := M.get_duotone_icon(String(TABS[ti]["icon"]), 12)
 		draw_texture_rect(icon_t, Rect2(tf.position.x + 5.0, tf.position.y + 3.0, 12.0, 12.0), false)
-		var tot := db.fish.size() if tid == "fish" else (db.bugs.size() if tid == "bug" else 0)
+		var tot := db.fish.size() if tid == "fish" else (db.bugs.size() if tid == "bug" else db.sea_creatures.size())
 		var got := critterpedia.count_caught_in_category(tid)
 		var lbl := "%s %d/%d" % [String(TABS[ti]["label"]), got, tot] if tot > 0 else String(TABS[ti]["label"])
 		M.draw_text(self, f, Vector2(tf.position.x + 20.0, tf.position.y + 13.0), lbl, HORIZONTAL_ALIGNMENT_LEFT, tf.size.x - 22.0, 12, M.COL_ON_INK if active else M.COL_INK)
@@ -247,11 +248,6 @@ func _draw() -> void:
 	var right_x := left_r.end.x + (8.0 if _is_compact else 14.0)
 	var right_r := Rect2(right_x, body_y, px + pw - pad - right_x, body_h)
 	M.draw_lcd_screen(self, right_r, false, true)
-
-	if _tab_id == "sea":
-		M.draw_text(self, f, Vector2(left_r.position.x + 12.0, left_r.position.y + 50.0), "穿戴潜水衣下海后开启海产图鉴", HORIZONTAL_ALIGNMENT_CENTER, left_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(right_r.position.x + 12.0, right_r.position.y + 50.0), "敬请期待潜水探索", HORIZONTAL_ALIGNMENT_CENTER, right_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
-		return
 
 	# Specimen Grid
 	for c in _cell_rects:
@@ -281,7 +277,7 @@ func _draw() -> void:
 	# Detail Pane
 	if _selected_id.is_empty():
 		return
-	var def := db.get_fish(_selected_id) if _tab_id == "fish" else db.get_bug(_selected_id)
+	var def := db.get_fish(_selected_id) if _tab_id == "fish" else (db.get_bug(_selected_id) if _tab_id == "bug" else db.get_sea_creature(_selected_id))
 	var caught_sel := critterpedia.has_caught(_selected_id)
 	var entry := critterpedia.get_entry(_selected_id)
 	var rx := right_r.position.x + 8.0
@@ -300,12 +296,21 @@ func _draw() -> void:
 
 	var disp_nm := String(def.get("name", _selected_id)) if caught_sel else "未遇见"
 	M.draw_text(self, f, Vector2(rx + pbox + 8.0, ry + 15.0), disp_nm, HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_SCREEN_INK)
-	var hab_s := String(HABITAT_ZH.get(String(def.get("habitat", "")), "海岛"))
-	var price_s := "%d 铃钱" % int(def.get("price", 0)) if caught_sel else "栖息：%s" % hab_s
-	M.draw_text(self, f, Vector2(rx + pbox + 8.0, ry + 31.0), price_s, HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_SCREEN_DIM)
+	var hab_s := String(HABITAT_ZH.get(String(def.get("habitat", "deep_sea" if _tab_id == "sea" else "")), "全岛外海" if _tab_id == "sea" else "海岛"))
+	var price_s := "%d 铃钱" % int(def.get("price", 0)) if caught_sel else ("栖息：%s" % hab_s)
+	if _tab_id == "sea" and not caught_sel:
+		var spd_arr: Array[String] = ["静止", "慢速", "中速", "快速"]
+		var spd_zh: String = spd_arr[clampi(int(def.get("speed", 1)), 0, 3)]
+		var bub_zh := "单泡" if String(def.get("bubble", "pulse")) == "trickle" else ("连泡" if String(def.get("bubble", "pulse")) == "pulse" else "急泡")
+		price_s = "线索：%s · %s" % [spd_zh, bub_zh]
+	M.draw_text(self, f, Vector2(rx + pbox + 8.0, ry + 31.0), M.fit_text_px(price_s, rw - pbox - 8.0, 12), HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_SCREEN_DIM)
 	if caught_sel:
 		var don_txt := "已捐赠博物馆" if bool(entry.get("donated", false)) else ("最大 %.1f cm · %s" % [float(entry.get("max_cm", 0.0)), hab_s])
-		M.draw_text(self, f, Vector2(rx + pbox + 8.0, ry + 46.0 if not _is_compact else ry + 44.0), don_txt, HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_ACCENT_TEXT if bool(entry.get("donated", false)) else M.COL_SCREEN_DIM)
+		if _tab_id == "sea":
+			var spd_arr2: Array[String] = ["静止", "慢速", "中速", "快速"]
+			var spd_zh2: String = spd_arr2[clampi(int(def.get("speed", 1)), 0, 3)]
+			don_txt = "最大 %.1f cm · %s" % [float(entry.get("max_cm", 0.0)), spd_zh2]
+		M.draw_text(self, f, Vector2(rx + pbox + 8.0, ry + 46.0 if not _is_compact else ry + 44.0), M.fit_text_px(don_txt, rw - pbox - 8.0, 12), HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_ACCENT_TEXT if bool(entry.get("donated", false)) else M.COL_SCREEN_DIM)
 
 	# 12-Month Seasonal Matrix (6x2)
 	var my := ry + pbox + (14.0 if _is_compact else 20.0)

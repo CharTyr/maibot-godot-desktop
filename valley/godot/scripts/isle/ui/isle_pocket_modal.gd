@@ -177,6 +177,10 @@ func _open_slot_popover(slot_idx: int) -> void:
 	_popover_actions.clear()
 	if iid == "camp_tent_kit":
 		_popover_actions.append({"id": "pitch_tent", "label": "在此搭帐篷", "primary": true})
+	elif iid == "tailor_kit":
+		_popover_actions.append({"id": "place_tailor_kit", "label": "选址建云锦衣坊", "primary": true})
+	elif iid == "wetsuit_stripe" or iid == "wetsuit_leaf":
+		_popover_actions.append({"id": "wear_wetsuit", "label": "穿上潜水服", "primary": true})
 	elif iid == "diy_recipe_card":
 		_popover_actions.append({"id": "learn_recipe", "label": "学习 DIY 配方", "primary": true})
 	elif iid == "balloon_present":

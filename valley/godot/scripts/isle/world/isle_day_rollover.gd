@@ -72,6 +72,51 @@ static func ensure_m3_bootstrap(
 	return changed
 
 
+static func ensure_m5_bootstrap(
+	clock: IsleClockScript,
+	db: IsleContentDBScript,
+	world_seed: int,
+	m5: Dictionary,
+	tile_map: IsleTileMapScript = null,
+	base_recipe: Dictionary = {}
+) -> bool:
+	## Idempotent same-day M5 bootstrap (e.g. after v4->v5 migration when needs_commit==false).
+	if clock == null or db == null or m5.is_empty():
+		return false
+	var changed := false
+	var cur_dk := clock.get_current_day_key()
+	var hw_dk := maxi(cur_dk, clock.high_water_day_key)
+	var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
+
+	var closet: Variant = m5.get("closet", null)
+	var designs: Variant = m5.get("designs", null)
+	var tailor: Variant = m5.get("tailor", null)
+	var visitors: Variant = m5.get("visitors", null)
+	var shop: Variant = m5.get("shop", null)
+	var onboarding: Variant = m5.get("onboarding", null)
+
+	if onboarding != null and bool(onboarding.get("phone_unlocked")) and not bool(onboarding.call("is_app_unlocked", "designs")):
+		onboarding.call("unlock_app", "designs")
+		changed = true
+	if closet != null and not bool(closet.get("bootstrapped")):
+		closet.call("bootstrap_from_recipe", base_recipe)
+		changed = true
+	if designs != null and (designs.get("slots") as Array).is_empty():
+		designs.call("ensure_presets")
+		changed = true
+	if tailor != null and int(tailor.get("stock_day_key")) < 0:
+		tailor.call("ensure_daily_stock", db, world_seed, cur_dk)
+		changed = true
+	if visitors != null and int(visitors.get("plan_week_id")) < 0:
+		var s_stg := int(shop.get("stage")) if shop != null else 0
+		var t_stg := int(tailor.get("stage")) if tailor != null else 0
+		visitors.call("ensure_week_plan", cur_wid, world_seed, s_stg >= 1 and t_stg < 2, clock.hemisphere)
+		if cur_dk == hw_dk:
+			visitors.call("open_visit", cur_dk, hw_dk, tile_map, world_seed)
+		changed = true
+	return changed
+
+
 static func apply_rollover_days(
 	clock: IsleClockScript,
 	tile_map: IsleTileMapScript,
@@ -115,6 +160,10 @@ static func apply_rollover_days(
 	var m4_town_hall: Variant = m3.get("town_hall", null)
 	var m4_construction: Variant = m3.get("construction", null)
 	var m4_villagers: Variant = m3.get("villagers", null)
+	var m5_tailor: Variant = m3.get("tailor", null)
+	var m5_visitors: Variant = m3.get("visitors", null)
+	var m5_starlight: Variant = m3.get("starlight", null)
+	var m5_diving: Variant = m3.get("diving", null)
 	var touched_acres: Array[Vector2i] = []
 
 	for dk_v in sim_days:
@@ -174,8 +223,34 @@ static func apply_rollover_days(
 			var vs_sum: Dictionary = m4_villagers.call("on_day_rollover", db, tile_map, world_seed, dk)
 			if not String(vs_sum.get("campsite_visitor", "")).is_empty():
 				summary["campsite_visitor"] = String(vs_sum.get("campsite_visitor", ""))
+		if m3_shop != null and m3_shop.has_method("maybe_advance_t2"):
+			var t2_res: Dictionary = m3_shop.call("maybe_advance_t2", dk, m5_visitors, tile_map) as Dictionary
+			if bool(t2_res.get("upgraded_t2", false)):
+				summary["shop_upgraded_t2"] = true
+			elif bool(t2_res.get("pending_t2", false)):
+				summary["shop_t2_pending"] = true
 		if m3_shop != null and m3_shop.has_method("on_day_rollover"):
 			m3_shop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, dk)
+		if m5_tailor != null and m5_tailor.has_method("on_day_rollover"):
+			var tl_r: Dictionary = m5_tailor.call("on_day_rollover", dk, tile_map, db, world_seed) as Dictionary
+			if bool(tl_r.get("opened_shop", false)):
+				summary["tailor_opened"] = true
+		if m5_visitors != null:
+			if m5_visitors.has_method("close_visit"):
+				m5_visitors.call("close_visit", dk, tile_map)
+			if m5_visitors.has_method("ensure_week_plan"):
+				var shop_stg_now := int(m3_shop.get("stage")) if m3_shop != null else 0
+				var tailor_stg_now := int(m5_tailor.get("stage")) if m5_tailor != null else 0
+				var fangsha_ok := (shop_stg_now >= 1 and tailor_stg_now < 2)
+				m5_visitors.call("ensure_week_plan", IsleClockScript.get_week_id_for_day_key(dk), world_seed, fangsha_ok, clock.hemisphere)
+			if m5_visitors.has_method("flush_ledger"):
+				summary["visitor_mail_sent"] = int(summary.get("visitor_mail_sent", 0)) + int(m5_visitors.call("flush_ledger", dk, m3_mailbox))
+		if m5_starlight != null and m5_starlight.has_method("payout_if_due"):
+			var sl_r: Dictionary = m5_starlight.call("payout_if_due", dk, tile_map, m3_mailbox, world_seed) as Dictionary
+			if bool(sl_r.get("settled", false)):
+				summary["star_shards_settled"] = int(summary.get("star_shards_settled", 0)) + int(sl_r.get("total", 0))
+		if m5_diving != null and m5_diving.has_method("on_day"):
+			m5_diving.call("on_day", dk)
 		if m3_stop != null and m3_stop.has_method("on_day_rollover"):
 			# Use the EXACT calendar year-month for simulated day `dk` (handles multi-month absence accurately!)
 			var ym_s := IsleClockScript.get_game_day_ym(dk)
@@ -184,6 +259,15 @@ static func apply_rollover_days(
 
 	# Turnip week generation + STRICT spoilage on new Sunday OR ANY backward clock rollback (using 05:00 game-day week_id!)
 	var cur_dk := clock.get_current_day_key()
+	# Opus §1.4 & §5 #5: Open visitor & bury Gulliver parts ONLY for today (`cur_dk == hw`), NEVER 30x across skipped days!
+	if m5_visitors != null and cur_dk == clock.high_water_day_key:
+		if m5_visitors.has_method("ensure_week_plan"):
+			var s_now := int(m3_shop.get("stage")) if m3_shop != null else 0
+			var t_now := int(m5_tailor.get("stage")) if m5_tailor != null else 0
+			m5_visitors.call("ensure_week_plan", IsleClockScript.get_week_id_for_day_key(cur_dk), world_seed, s_now >= 1 and t_now < 2, clock.hemisphere)
+		if m5_visitors.has_method("open_visit"):
+			var ov: Dictionary = m5_visitors.call("open_visit", cur_dk, clock.high_water_day_key, tile_map, world_seed) as Dictionary
+			summary["visitors_opened"] = ov.get("opened", [])
 	if m3_turnips != null and clock != null:
 		var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
 		if m3_turnips.has_method("ensure_week_generated"):

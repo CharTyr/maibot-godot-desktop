@@ -1597,6 +1597,57 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
                     if res_err:
                         errors.append(res_err)
 
+    # 3. Opus M5 Gate A: Every IsleKernel registered module MUST be covered by v1 baseline or IsleSave migrations!
+    kernel_p = godot_dir / "scripts/isle/core/isle_kernel.gd"
+    save_p = godot_dir / "scripts/isle/core/isle_save.gd"
+    if kernel_p.is_file() and save_p.is_file():
+        k_txt = kernel_p.read_text(encoding="utf-8")
+        s_txt = save_p.read_text(encoding="utf-8")
+        reg_mods = set(re.findall(r'session\.register_module\s*\(\s*"([a-z0-9_]+)"', k_txt))
+        v1_mods = {"tile_map", "clock", "wallet", "stamina", "pockets", "trees", "nook_miles", "onboarding"}
+        mig_mods: Set[str] = set()
+        for m_arr in re.finditer(r"for\s+k\s+in\s+\[([^\]]+)\]", s_txt):
+            for lit in re.findall(r'"([a-z0-9_]+)"', m_arr.group(1)):
+                mig_mods.add(lit)
+        uncovered = sorted(reg_mods - (v1_mods | mig_mods))
+        if uncovered:
+            errors.append(
+                f"isle_save.gd: IsleKernel registers module(s) {uncovered} missing from v1 baseline & register_migration() chain (would lock legacy saves read-only!)"
+            )
+
+    # 4. Opus M5 Gate B: Zero-Nintendo-Naming scan on M5+ new scripts & data JSONs!
+    nintendo_ban_re = re.compile(
+        r"\b(mabel|sable|labelle|saharah|flick|gulliver|celeste|pascal|able_sisters|kicks|leif|redd|brewster|blathers|isabelle|timmy|tommy|orville|wilbur|tom_nook|kk_slider)\b",
+        re.I,
+    )
+    m5_plus_paths = [
+        "scripts/isle/world/isle_weather.gd",
+        "scripts/isle/world/isle_sea_field.gd",
+        "scripts/isle/player/isle_swim_state.gd",
+        "scripts/isle/player/isle_swim_motor.gd",
+        "scripts/isle/player/isle_closet.gd",
+        "scripts/isle/facilities/isle_building_sites.gd",
+        "scripts/isle/facilities/isle_tailor.gd",
+        "scripts/isle/activities/isle_designs.gd",
+        "scripts/isle/activities/isle_diving.gd",
+        "scripts/isle/facilities/isle_visitor_scheduler.gd",
+        "scripts/isle/facilities/isle_visitors.gd",
+        "scripts/isle/meta/isle_starlight.gd",
+        "scripts/isle/ui/isle_tailor_modal.gd",
+        "scripts/isle/ui/isle_design_modal.gd",
+        "scripts/isle/ui/isle_visitor_modal.gd",
+        "assets/isle_data/critters_sea.json",
+        "assets/isle_data/clothing_m5.json",
+        "assets/isle_data/visitors.json",
+    ]
+    for rel_m5 in m5_plus_paths:
+        fp_m5 = godot_dir / rel_m5
+        if fp_m5.is_file():
+            for lno, raw_ln in enumerate(fp_m5.read_text(encoding="utf-8").splitlines(), 1):
+                m_nin = nintendo_ban_re.search(raw_ln)
+                if m_nin:
+                    errors.append(f"godot/{rel_m5}:{lno}: forbidden Nintendo name '{m_nin.group(0)}' in M5+ original asset/code")
+
     return errors
 
 

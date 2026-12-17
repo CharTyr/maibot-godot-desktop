@@ -233,6 +233,14 @@ class MaiValleyResidentClient:
 
     # ---- First-Person Observation & Activity ----
     def observe(self, *, char_id: Optional[str] = None) -> Dict[str, Any]:
+        """Returns first-person observation snapshot for the bound resident.
+
+        In ACNH Isle mode, `obs["isle"]` includes readonly public world cues:
+          - `visitors_today`: list[str] of active public visitors (`[]` on rolled-back clock)
+          - `starry_night`: bool indicating clear shooting-star evening sky
+          - `shop_tier`: int (0=tent counter, 1=General Store T1, 2=General Store T2)
+          - `tailor_open`: bool indicating whether Cloud-Brocade Tailor Shop is open now
+        """
         params: Dict[str, Any] = {}
         if char_id is not None:
             params["char_id"] = str(char_id)

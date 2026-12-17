@@ -2236,11 +2236,13 @@ func _try_micro_drama(act: ValleyResidentActor, st: Dictionary) -> bool:
 
 	# 1. Hungry self-initiated dining at hot tabletop dish (single-diner two-stage shared meal)
 	if float(need_st.get("fullness", 1.0)) < 0.35 and ws.item_ledger != null:
+		var found_hot_dish: bool = false
 		var surf_items: Array[Dictionary] = ws.item_ledger.get_surface_items_in_scene(scene_loader.current_scene_path)
 		for sit in surf_items:
 			var sk: String = String(sit.get("kind", "")).to_lower()
 			var sst: Dictionary = sit.get("state", {}) if sit.get("state", null) is Dictionary else {}
 			if (sk in ["food", "dish", "tea", "drink"]) and int(sst.get("servings_left", sst.get("servings_remaining", 0))) > 0 and float(sst.get("temp_c", 22.0)) >= 40.0:
+				found_hot_dish = true
 				var solo_diners: Array[String] = [act.char_id]
 				var mres: Dictionary = rt.host_tabletop_shared_meal(String(sit.get("item_id", "")), "", solo_diners, "autonomy")
 				if bool(mres.get("ok", false)):
@@ -2248,6 +2250,27 @@ func _try_micro_drama(act: ValleyResidentActor, st: Dictionary) -> bool:
 					st["micro_drama_count"] = int(st.get("micro_drama_count", 0)) + 1
 					st["next_eval_t"] = _sim_clock + 16.0
 					return true
+		if not found_hot_dish and rt.has_method("note_thwarted_affordance"):
+			rt.call("note_thwarted_affordance", cid, "hot_meal", scene_loader.current_scene_path)
+
+	# 1b. Stage 8 Pillar 2: Observe genuine thwarted affordances (strictly factual, zero fabricated quests)
+	if rt.has_method("note_thwarted_affordance"):
+		var cur_hr: float = _get_solar_hour()
+		if (not is_outdoor) and (cur_hr >= 18.0 or cur_hr <= 6.2) and rt.has_method("_scene_has_lit_lamp_record") and (rt.call("_scene_has_lit_lamp_record") as Dictionary).is_empty():
+			rt.call("note_thwarted_affordance", cid, "warm_lamp", scene_loader.current_scene_path)
+		var is_chilly_out: bool = is_outdoor and (rain_amt >= 0.45 or scene_loader.scene_weather == "soft_snow" or String((rt.get("last_weather_sample") as Dictionary).get("season", "") if rt.get("last_weather_sample") is Dictionary else "") == "winter")
+		if is_chilly_out and rt.has_method("_scene_has_hearth_record") and (rt.call("_scene_has_hearth_record") as Dictionary).is_empty():
+			rt.call("note_thwarted_affordance", cid, "warm_hearth", scene_loader.current_scene_path)
+		if rt.has_method("_scene_find_free_seat_uid") and String(rt.call("_scene_find_free_seat_uid")).is_empty():
+			rt.call("note_thwarted_affordance", cid, "cozy_seat", scene_loader.current_scene_path)
+		if is_outdoor and rain_amt < 0.45 and not rt.has_accessible_tool(act.char_id, "fishing_rod"):
+			var tg_w = main_ctrl.get("terrain_grid") if main_ctrl != null else null
+			if tg_w != null and bool(tg_w.get("is_active")):
+				rt.call("note_thwarted_affordance", cid, "fishing_rod", scene_loader.current_scene_path)
+		if rt.has_method("get_tonight_forecast_summary"):
+			var tfc: Dictionary = rt.call("get_tonight_forecast_summary")
+			if not String(tfc.get("tonight_phenomenon", "")).is_empty():
+				rt.call("note_thwarted_affordance", cid, "stargaze", scene_loader.current_scene_path)
 
 	# Build weighted candidate pool among living micro-dramas
 	var candidates: Array[Dictionary] = []

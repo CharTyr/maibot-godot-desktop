@@ -30,6 +30,7 @@ const OnboardingStateScript = preload("res://scripts/valley_onboarding_state.gd"
 const IslandLayoutsScript = preload("res://scripts/valley_island_layouts.gd")
 const MilestonesScript = preload("res://scripts/valley_island_milestones.gd")
 const MailboxServiceScript = preload("res://scripts/valley_mailbox_service.gd")
+const ResidentWishesScript = preload("res://scripts/valley_resident_wishes.gd")
 const ThemeUI = preload("res://scripts/valley_pocket_ui_theme.gd")
 
 const COTTAGE_UPGRADE_COST: int = 800
@@ -43,6 +44,7 @@ signal pending_gift_changed(offers: Array)
 signal onboarding_changed(phase: String, state: Dictionary)
 signal settlement_upgraded(stage: String)
 signal mailbox_updated()
+signal wishes_updated()
 
 var game: Control = null
 var scene_loader: ValleySceneLoader = null
@@ -67,6 +69,7 @@ var _private_chat_adapter: PrivateChatModuleAdapter = null
 var onboarding = null
 var milestones = null
 var mailbox = null
+var wishes = null
 
 # --- Supporting Pure Services ---
 var weather_model = null
@@ -89,6 +92,8 @@ var pending_resident_gifts: Array[Dictionary] = []
 
 var _clock_accum: float = 0.0
 var _needs_accum: float = 0.0
+var _wish_eval_accum: float = 0.0
+var _wish_bubble_cd_ms: Dictionary = {} # cid -> next allowed msec
 var _meteor_gaze_accum: float = 0.0
 var _is_ready_bound: bool = false
 
@@ -344,6 +349,7 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAuton
 	onboarding = OnboardingStateScript.new()
 	milestones = MilestonesScript.new()
 	mailbox = MailboxServiceScript.new()
+	wishes = ResidentWishesScript.new()
 
 	# Mount Resident Gateway immediately after autonomy_director.setup(...)
 	gateway = ResidentGatewayScript.new()
@@ -405,6 +411,8 @@ func bind_world_session(p_session) -> void:
 		world_session.register_gameplay_module("milestones", milestones)
 	if mailbox != null:
 		world_session.register_gameplay_module("mailbox", mailbox)
+	if wishes != null:
+		world_session.register_gameplay_module("wishes", wishes)
 
 	# Register live scene reconciler
 	if world_session.item_ledger != null:
@@ -705,6 +713,13 @@ func _process(delta: float) -> void:
 		_cool_tabletop_dishes(step_s)
 		_advance_shared_meals(step_s)
 
+	# 4b. Affordance-driven resident wish evaluation & gentle icon-only cloud cues (~2.5s cadence)
+	_wish_eval_accum += dt
+	if _wish_eval_accum >= 2.5:
+		_wish_eval_accum = 0.0
+		evaluate_resident_wishes(false)
+		_tick_wish_bubble_cues()
+
 	# 5. Meteor shower gentle outdoor stargazing cue
 	if current_phenomenon == "meteor_shower" and scene_loader != null and not scene_loader.is_indoor_scene:
 		if lighting_preview == null or not lighting_preview.should_suppress_phenomena():
@@ -771,6 +786,8 @@ func _handle_fishing_event(ev: Dictionary) -> void:
 			"outcome": "completed",
 			"summary": "钓到一条 %.1fcm 的%s" % [len_cm, fish_name],
 		})
+		if is_rec and not actor_id.is_empty() and actor_id.to_lower() != "player":
+			note_thwarted_affordance(actor_id, "show_catch", scene_loader.current_scene_path if scene_loader != null else "")
 		if milestones != null and milestones.has_method("mark_completed"):
 			if bool(milestones.call("mark_completed", "first_catch")) and game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
 				game.get("pocket_hud").call("sync_top_bar")
@@ -1179,6 +1196,12 @@ func _on_gateway_private_chat_updated(char_id: String, msg: Dictionary, unread_c
 # Gateway & Lifecycle Forwarding Helpers
 # =============================================================================
 func record_light_touch(actor: ValleyResidentActor, feedback: String = "") -> Dictionary:
+	if actor != null and is_instance_valid(actor) and wishes != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
+		var cid_lt: String = actor.char_id.to_lower()
+		if wishes.has_active_wish(cid_lt, "show_catch"):
+			_complete_resident_wish(actor, "show_catch", {"trigger": "light_touch"})
+		elif wishes.has_active_wish(cid_lt, "stargaze") and (not current_phenomenon.is_empty() or (game != null and float(game.get("solar_hour")) >= 17.5)):
+			_complete_resident_wish(actor, "stargaze", {"trigger": "light_touch"})
 	if gateway == null or actor == null or not is_instance_valid(actor):
 		return {}
 	return gateway.record_light_touch(actor.char_id, {
@@ -3095,3 +3118,222 @@ func flush_pending_guest_return_postcards() -> void:
 	_pending_guest_return_postcards.clear()
 	for meta in batch:
 		record_guest_visit_return_postcard(meta)
+
+
+# =============================================================================
+# Stage 8 Pillar 2 · Affordance-Driven Resident Wishes & Auto-Fulfillment Loop
+# =============================================================================
+func note_thwarted_affordance(char_id: String, kind: String, scene_path: String = "", context: Dictionary = {}) -> Dictionary:
+	if wishes == null or world_session == null:
+		return {"ok": false, "reason": "wishes_unavailable"}
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_read_only"}
+	var cur_d: int = int(world_session.world_clock.day_serial) if world_session.world_clock != null else 1
+	var sp: String = scene_path if not scene_path.is_empty() else (scene_loader.current_scene_path if scene_loader != null else "")
+	var res: Dictionary = wishes.note_wish(char_id, kind, cur_d, sp, context)
+	if bool(res.get("ok", false)) and bool(res.get("created", false)):
+		wishes_updated.emit()
+	return res
+
+
+func _scene_has_lit_lamp_record() -> Dictionary:
+	if scene_loader == null:
+		return {}
+	for rec in scene_loader.spawned_records:
+		if not (rec is Dictionary):
+			continue
+		var d: Dictionary = rec.get("data", {}) if rec.get("data", null) is Dictionary else {}
+		var bid: String = String(d.get("id", "")).to_lower()
+		if ("lamp" in bid) or ("lantern" in bid) or ("sconce" in bid) or ("chandelier" in bid) or ("candle" in bid):
+			var caps: Dictionary = rec.get("capabilities", {}) if rec.get("capabilities", null) is Dictionary else {}
+			var st: Dictionary = caps.get("state", {}) if caps.get("state", null) is Dictionary else {}
+			if st.has("lit") and not bool(st.get("lit", true)):
+				continue
+			if st.has("on") and not bool(st.get("on", true)):
+				continue
+			return rec
+	return {}
+
+
+func _scene_has_hearth_record() -> Dictionary:
+	if scene_loader == null:
+		return {}
+	for rec in scene_loader.spawned_records:
+		if not (rec is Dictionary):
+			continue
+		var d: Dictionary = rec.get("data", {}) if rec.get("data", null) is Dictionary else {}
+		var bid: String = String(d.get("id", "")).to_lower()
+		if ("campfire" in bid) or ("fireplace" in bid) or ("stove" in bid) or ("hearth" in bid):
+			return rec
+	return {}
+
+
+func _scene_find_hot_tabletop_dish_id() -> String:
+	if scene_loader == null or world_session == null or world_session.item_ledger == null:
+		return ""
+	for it in world_session.item_ledger.get_surface_items_in_scene(scene_loader.current_scene_path):
+		var ik: String = String(it.get("kind", "")).to_lower()
+		var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+		if (ik in ["food", "dish", "tea", "drink"]) and int(st.get("servings_left", st.get("servings_remaining", 0))) > 0 and float(st.get("temp_c", 22.0)) >= 40.0:
+			return String(it.get("item_id", ""))
+	return ""
+
+
+func _scene_find_free_seat_uid() -> String:
+	if scene_loader == null or not scene_loader.has_method("find_nearest_seat_anchor"):
+		return ""
+	var seat_d: Dictionary = scene_loader.find_nearest_seat_anchor(Vector3.ZERO, INF, true)
+	if bool(seat_d.get("found", false)):
+		return String(seat_d.get("socket_uid", ""))
+	return ""
+
+
+func _can_autonomy_react_for_wish(act: ValleyResidentActor) -> bool:
+	if act == null or not is_instance_valid(act) or autonomy_director == null:
+		return false
+	var cid: String = act.char_id.to_lower()
+	if world_session != null and world_session.activities.has(cid):
+		return false
+	if autonomy_director.action_scheduler != null and int(autonomy_director.action_scheduler.get_active_priority(cid)) > 10:
+		return false
+	return true
+
+
+func _complete_resident_wish(act: ValleyResidentActor, kind: String, detail: Dictionary = {}) -> Dictionary:
+	if wishes == null or world_session == null or act == null or not is_instance_valid(act):
+		return {"ok": false, "reason": "unavailable"}
+	var cid: String = act.char_id.to_lower()
+	var cur_d: int = int(world_session.world_clock.day_serial) if world_session.world_clock != null else 1
+	var sc_path: String = scene_loader.current_scene_path if scene_loader != null else ""
+	var ful: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		var fr: Dictionary = wishes.fulfill_wish(cid, kind, cur_d, detail)
+		if bool(fr.get("ok", false)) and world_session.journal_ledger != null:
+			world_session.record_journal_fact({
+				"kind": "wish_fulfilled",
+				"icon": String(fr.get("icon_id", "sparkle")),
+				"char_id": cid,
+				"participants": [cid],
+				"scene_path": sc_path,
+				"source": "autonomous",
+				"outcome": "completed",
+				"summary": String(fr.get("journal_summary", "完成了心里的小念头")),
+			})
+		return fr
+	)
+	if not bool(ful.get("ok", false)):
+		return ful
+
+	# Visible joyful reaction (strictly icon-only, zero fabricated prose!)
+	var react_icon: String = "sparkle" if (kind in ["fishing_rod", "stargaze", "show_catch"]) else "heart"
+	if act.state == ValleyResidentActor.State.STANDING:
+		act.trigger_greet_hop()
+	act.show_pixel_bubble(react_icon, "", 3.6)
+
+	# Resident immediately enjoys the newly fulfilled object/dish when not busy with player/agent commands
+	if _can_autonomy_react_for_wish(act):
+		match kind:
+			"hot_meal":
+				var dish_id: String = String(detail.get("dish_item_id", ""))
+				if not dish_id.is_empty():
+					var solo_d: Array[String] = [act.char_id]
+					host_tabletop_shared_meal(dish_id, "", solo_d, "autonomy")
+			"cozy_seat":
+				var seat_u: String = String(detail.get("seat_uid", ""))
+				if not seat_u.is_empty():
+					autonomy_director.execute_player_command(act.char_id, {"verb": "sit", "target_uid": seat_u}, "replace", "autonomy")
+			"warm_lamp", "warm_hearth":
+				var obj_u: String = String(detail.get("target_uid", ""))
+				if not obj_u.is_empty():
+					autonomy_director.execute_player_command(act.char_id, {"verb": "approach", "target_uid": obj_u}, "replace", "autonomy")
+
+	# Non-guaranteed (~33%) small physical gift offer — strictly avoids vending-machine feel!
+	if bool(ful.get("should_consider_gift", false)) and world_session.item_ledger != null and not has_pending_gift_from(act.char_id):
+		for bi in world_session.item_ledger.get_backpack_items_for(act.char_id):
+			var bk: String = String(bi.get("kind", "")).to_lower()
+			var bst: Dictionary = bi.get("state", {}) if bi.get("state", null) is Dictionary else {}
+			if (bk in ["fruit", "flower", "herb"]) and not bool(bst.get("protected", false)):
+				create_resident_gift_offer(act.char_id, "player", String(bi.get("item_id", "")), "")
+				break
+
+	wishes_updated.emit()
+	return ful
+
+
+func evaluate_resident_wishes(_force_now: bool = false) -> Array[Dictionary]:
+	var fulfilled_list: Array[Dictionary] = []
+	if wishes == null or scene_loader == null or world_session == null:
+		return fulfilled_list
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return fulfilled_list
+	var lamp_rec: Dictionary = _scene_has_lit_lamp_record() if scene_loader.is_indoor_scene else {}
+	var hearth_rec: Dictionary = _scene_has_hearth_record()
+	var hot_dish_id: String = _scene_find_hot_tabletop_dish_id()
+	var free_seat_uid: String = _scene_find_free_seat_uid()
+	var live_phenom: String = current_phenomenon if (lighting_preview == null or not lighting_preview.should_suppress_phenomena()) else ""
+
+	for act in scene_loader.resident_actors:
+		if not is_instance_valid(act):
+			continue
+		var cid: String = act.char_id.to_lower()
+		var active_ws: Array[Dictionary] = wishes.get_active_wishes(cid)
+		for w in active_ws:
+			var wk: String = String(w.get("kind", ""))
+			var met: bool = false
+			var detail: Dictionary = {}
+			match wk:
+				"warm_lamp":
+					if scene_loader.is_indoor_scene and not lamp_rec.is_empty():
+						met = true
+						detail["target_uid"] = String(lamp_rec.get("uid", ""))
+				"hot_meal":
+					if not hot_dish_id.is_empty():
+						met = true
+						detail["dish_item_id"] = hot_dish_id
+				"warm_hearth":
+					if not hearth_rec.is_empty():
+						met = true
+						detail["target_uid"] = String(hearth_rec.get("uid", ""))
+				"cozy_seat":
+					if not free_seat_uid.is_empty():
+						met = true
+						detail["seat_uid"] = free_seat_uid
+				"fishing_rod":
+					if has_accessible_tool(act.char_id, "fishing_rod"):
+						met = true
+				"stargaze":
+					if not scene_loader.is_indoor_scene and not live_phenom.is_empty():
+						met = true
+						detail["phenomenon"] = live_phenom
+			if met:
+				var fres: Dictionary = _complete_resident_wish(act, wk, detail)
+				if bool(fres.get("ok", false)):
+					fulfilled_list.append(fres)
+					break # fulfill at most 1 wish per resident per tick so reactions read cleanly
+	return fulfilled_list
+
+
+func _tick_wish_bubble_cues() -> void:
+	if wishes == null or scene_loader == null or world_session == null:
+		return
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return
+	if autonomy_director != null and not autonomy_director.enabled:
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	for act in scene_loader.resident_actors:
+		if not is_instance_valid(act):
+			continue
+		var cid: String = act.char_id.to_lower()
+		# Never interrupt reading or existing speech/action bubbles
+		if world_session.activities.has(cid):
+			continue
+		if not act.active_bubble_info.is_empty():
+			continue
+		if now_ms < int(_wish_bubble_cd_ms.get(cid, 0)):
+			continue
+		var pw: Dictionary = wishes.get_primary_wish(cid)
+		if pw.is_empty():
+			continue
+		var ic_id: String = String(pw.get("icon_id", "sparkle"))
+		act.show_pixel_bubble("wish:" + ic_id, "", 4.8)
+		_wish_bubble_cd_ms[cid] = now_ms + 24000

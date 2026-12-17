@@ -283,6 +283,8 @@ func setup(p_game: Control) -> void:
 			rt.clock_ticked.connect(_on_runtime_clock_ticked)
 		if not rt.mailbox_updated.is_connected(_on_runtime_mailbox_updated):
 			rt.mailbox_updated.connect(_on_runtime_mailbox_updated)
+		if rt.has_signal("wishes_updated") and not rt.is_connected("wishes_updated", _on_runtime_wishes_updated):
+			rt.connect("wishes_updated", _on_runtime_wishes_updated)
 
 	if get_viewport() != null and not get_viewport().size_changed.is_connected(_on_viewport_resized):
 		get_viewport().size_changed.connect(_on_viewport_resized)
@@ -317,6 +319,11 @@ func _on_runtime_mailbox_updated() -> void:
 	if active_modal == "mailbox" and mailbox_modal != null and not bool(mailbox_modal.get("_is_refreshing")):
 		mailbox_modal.refresh()
 	sync_top_bar()
+
+
+func _on_runtime_wishes_updated() -> void:
+	if is_resident_card_open and active_res_tab == 2:
+		_refresh_resident_card_contents()
 
 
 func _get_active_window_size() -> Vector2:
@@ -1881,6 +1888,26 @@ func _refresh_resident_cohab_tab(act: ValleyResidentActor, target_cid: String, r
 			chip.add_child(tr)
 			chip.add_child(UI.make_label(String(ci.get("tip", ci.get("label", ""))), UI.COL_LIGHT_DIM, 12))
 			res_comfort_hbox.add_child(chip)
+		# Stage 8 Pillar 2: Subtle icon-only wish badges (max 2, zero quest checkboxes or meters)
+		if rt != null and rt.get("wishes") != null and rt.wishes.has_method("get_active_wishes"):
+			var active_ws: Array[Dictionary] = rt.wishes.get_active_wishes(target_cid)
+			for w_it in active_ws.slice(0, 2):
+				var w_ic := String(w_it.get("icon_id", "sparkle"))
+				var w_tone := String(w_it.get("tone", "serene"))
+				var w_pill := PanelContainer.new()
+				w_pill.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+				var w_bd := Color("#7A5A43") if w_tone == "warm" else Color("#636E5B")
+				w_pill.add_theme_stylebox_override(
+					"panel",
+					UI.make_pixel_tile_style(Color("#FFFDF7"), w_bd, Color("#FFFFFF"), 3)
+				)
+				var w_tr := TextureRect.new()
+				w_tr.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+				w_tr.custom_minimum_size = Vector2(12, 12)
+				w_tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+				w_tr.texture = UI.get_icon(w_ic, Color("#C8842E") if w_tone == "warm" else Color("#5E8266"), 12)
+				w_pill.add_child(w_tr)
+				res_comfort_hbox.add_child(w_pill)
 
 	var present: Array[String] = []
 	for other in scene_loader.resident_actors:

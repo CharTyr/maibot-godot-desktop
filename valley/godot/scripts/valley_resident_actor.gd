@@ -946,16 +946,20 @@ func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: floa
 
 	_bubble_permanent = (duration_s <= 0.0)
 	_bubble_ttl = maxf(duration_s, 0.0)
+	var raw_em_l: String = emote_id.strip_edges().to_lower()
+	var is_wish_em: bool = raw_em_l.begins_with("wish:")
+	var stored_em: String = raw_em_l if is_wish_em else String(built["emote"])
 	active_bubble_info = {
-		"emote": String(built["emote"]),
-		"text": String(built["text"]),
-		"full_text": text_str.strip_edges(),
+		"emote": stored_em,
+		"kind": "wish" if is_wish_em else "speech",
+		"text": "" if is_wish_em else String(built["text"]),
+		"full_text": "" if is_wish_em else text_str.strip_edges(),
 		"style": String(built["style"]),
 		"width_px": int(built["width_px"]),
 		"height_px": int(built["height_px"])
 	}
 	_sync_attachments_transform(0.0)
-	emit_signal("bubble_changed", char_id, String(built["emote"]), String(built["text"]), true)
+	emit_signal("bubble_changed", char_id, stored_em, String(active_bubble_info["text"]), true)
 	return active_bubble_info.duplicate(true)
 
 

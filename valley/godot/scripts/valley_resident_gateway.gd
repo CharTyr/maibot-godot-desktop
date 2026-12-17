@@ -1580,12 +1580,15 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 
 	var mb_unread: int = 0
 	var tonight_fc: Dictionary = {}
+	var sensory_ctx: Array[String] = []
 	if main_ctrl != null and main_ctrl.get("gameplay_runtime") != null:
 		var rt_obs = main_ctrl.get("gameplay_runtime")
 		if rt_obs.get("mailbox") != null and rt_obs.mailbox.has_method("get_unread_count"):
 			mb_unread = int(rt_obs.mailbox.get_unread_count())
 		if rt_obs.has_method("get_tonight_forecast_summary"):
 			tonight_fc = rt_obs.call("get_tonight_forecast_summary")
+		if rt_obs.get("wishes") != null and rt_obs.wishes.has_method("get_sensory_context"):
+			sensory_ctx = rt_obs.wishes.get_sensory_context(bound_cid)
 
 	return {
 		"ok": true,
@@ -1595,6 +1598,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"environment": _build_resident_env_info(act),
 		"forecast_tonight": tonight_fc,
 		"mailbox_unread": mb_unread,
+		"sensory_context": sensory_ctx,
 		"location": {
 			"scene_path": sc_path,
 			"place_name": place_name,

@@ -415,14 +415,26 @@ class WorldBubbleOverlayControl extends Control:
 		for act in speakers:
 			var info: Dictionary = act.active_bubble_info
 			var emote_s := String(info.get("emote", ""))
-			var text_s := String(info.get("full_text", info.get("text", ""))).strip_edges()
-			var em_meta := _emote_icon_and_color(emote_s)
-			var em_icon := String(em_meta[0])
+			var emote_l := emote_s.strip_edges().to_lower()
+			var is_wish_bubble: bool = (String(info.get("kind", "")) == "wish") or emote_l.begins_with("wish:")
+			var wish_icon_id: String = emote_l.substr(5) if emote_l.begins_with("wish:") else emote_l
+			var text_s := "" if is_wish_bubble else String(info.get("full_text", info.get("text", ""))).strip_edges()
+			var em_meta := _emote_icon_and_color(wish_icon_id if is_wish_bubble else emote_s)
+			var em_icon := wish_icon_id if is_wish_bubble else String(em_meta[0])
 			var em_col: Color = em_meta[1]
 			var fill_col: Color = em_meta[2]
+			if is_wish_bubble:
+				match wish_icon_id:
+					"lamp": em_col = Color("#C8842E")
+					"soup": em_col = Color("#C46843")
+					"fire": em_col = Color("#D96B43")
+					"seat": em_col = Color("#5E8266")
+					"fish": em_col = Color("#4D8A8C")
+					"sparkle": em_col = Color("#C68B34")
+					_: em_col = Color("#C68B34")
 
 			var fsize := 12
-			var is_bang_badge: bool = (text_s == "!") or (emote_s.strip_edges().to_lower() == "alert" and text_s.is_empty())
+			var is_bang_badge: bool = (not is_wish_bubble) and ((text_s == "!") or (emote_l == "alert" and text_s.is_empty()))
 			var lines := PackedStringArray()
 			var has_icon := not em_icon.is_empty()
 			var pad_x := 10.0
@@ -431,7 +443,11 @@ class WorldBubbleOverlayControl extends Control:
 			var line_h := 16.0
 			var box_w := 30.0
 			var box_h := 26.0
-			if is_bang_badge:
+			if is_wish_bubble:
+				has_icon = true
+				box_w = 26.0 if is_compact else 32.0
+				box_h = 24.0 if is_compact else 28.0
+			elif is_bang_badge:
 				has_icon = false
 				box_w = 30.0
 				box_h = 26.0
@@ -452,7 +468,13 @@ class WorldBubbleOverlayControl extends Control:
 
 			var crown_y := maxf(2.05, act._bubble_base_y - 0.14)
 			var anchor_sp := _world_to_hud(cam, act.global_position + Vector3(0.0, crown_y, 0.0), win_sz)
+			var wish_side_sign: float = 1.0 if (anchor_sp.x < win_sz.x * 0.72) else -1.0
 			var base_pos := Vector2(anchor_sp.x - box_w * 0.5, anchor_sp.y - box_h - 9.0 * zoom_scale)
+			if is_wish_bubble:
+				var tx_off := (14.0 if is_compact else 18.0) * wish_side_sign
+				var ty_off := (11.0 if is_compact else 13.0) * zoom_scale
+				base_pos = Vector2(roundf(anchor_sp.x - box_w * 0.5 + tx_off), roundf(anchor_sp.y - box_h - ty_off))
+			var tail_pad_h := 10.0 if is_wish_bubble else 7.0
 			var near_top_edge: bool = base_pos.y < top_safe_y + 4.0
 			var side_tail_dir: int = 0 # 0 = bottom tail, -1 = bubble on right (tail on left), 1 = bubble on left (tail on right)
 
@@ -527,10 +549,10 @@ class WorldBubbleOverlayControl extends Control:
 
 			var final_pos := Vector2(
 				clampf(roundf(base_pos.x + smooth_shift.x), side_margin, maxf(side_margin, win_sz.x - box_w - side_margin)),
-				clampf(roundf(base_pos.y + smooth_shift.y), top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - 7.0))
+				clampf(roundf(base_pos.y + smooth_shift.y), top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - tail_pad_h))
 			)
 			var final_rect := Rect2(final_pos, Vector2(box_w, box_h))
-			var full_bubble_rect := Rect2(final_pos, Vector2(box_w, box_h + 7.0))
+			var full_bubble_rect := Rect2(final_pos, Vector2(box_w, box_h + tail_pad_h))
 			placed_bubbles.append(full_bubble_rect)
 			last_placed_rects.append(full_bubble_rect)
 			last_placed_by_char[act.char_id] = full_bubble_rect
@@ -541,6 +563,60 @@ class WorldBubbleOverlayControl extends Control:
 					side_tail_dir = -1
 				elif final_rect.end.x <= anchor_sp.x - 8.0:
 					side_tail_dir = 1
+
+			if is_wish_bubble:
+				# Stage 8 Pillar 2: Soft stepped cloud thought-bubble with 2 detached thought dots & integer +-1px bob
+				var w_alpha := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)
+				var bob_y := roundf(sin(float(Time.get_ticks_msec()) * 0.0026 + float(absi(act.char_id.hash()) % 17)) * 1.0)
+				var wrx := roundf(final_rect.position.x)
+				var wry := roundf(final_rect.position.y + bob_y)
+				var wrw := final_rect.size.x
+				var wrh := final_rect.size.y
+				var is_warm_wish: bool = (wish_icon_id in ["lamp", "soup", "fire"])
+				var bc_raw: Color = Color("#7A5A43") if is_warm_wish else Color("#636E5B")
+				var cu_raw: Color = Color("#F6EAD9") if is_warm_wish else Color("#E8F0E6")
+				var border_c := Color(bc_raw.r, bc_raw.g, bc_raw.b, w_alpha)
+				var cushion_c := Color(cu_raw.r, cu_raw.g, cu_raw.b, w_alpha)
+				var fill_c := Color(1.0, 0.992, 0.969, w_alpha) # #FFFDF7
+				var drop_c := Color(0.24, 0.18, 0.16, 0.14 * w_alpha)
+
+				# Subtle warm shadow + cloud arches + side ears
+				draw_rect(Rect2(wrx + 4, wry + 3, wrw - 8, wrh), drop_c, true)
+				draw_rect(Rect2(wrx + 6, wry - 2, wrw - 12, wrh + 4), border_c, true)
+				draw_rect(Rect2(wrx + 2, wry, wrw - 4, wrh), border_c, true)
+				draw_rect(Rect2(wrx, wry + 4, wrw, wrh - 8), border_c, true)
+				draw_rect(Rect2(wrx - 2, wry + 7, wrw + 4, wrh - 14), border_c, true)
+
+				# Inner milk-cream cloud body + 2px semantic bottom cushion
+				draw_rect(Rect2(wrx + 6, wry, wrw - 12, wrh), fill_c, true)
+				draw_rect(Rect2(wrx + 2, wry + 2, wrw - 4, wrh - 4), fill_c, true)
+				draw_rect(Rect2(wrx, wry + 7, wrw, wrh - 14), fill_c, true)
+				draw_rect(Rect2(wrx + 4, wry + wrh - 4, wrw - 8, 2), cushion_c, true)
+
+				# 2 detached pixel thought-trail dots (bottom or side-mounted)
+				if side_tail_dir == -1:
+					var mid_y := roundf(wry + wrh * 0.5)
+					draw_rect(Rect2(wrx - 7, mid_y, 4, 4), border_c, true)
+					draw_rect(Rect2(wrx - 6, mid_y + 1, 2, 2), fill_c, true)
+					draw_rect(Rect2(wrx - 11, mid_y + 3, 2, 2), border_c, true)
+				elif side_tail_dir == 1:
+					var r_ex := wrx + wrw
+					var mid_y2 := roundf(wry + wrh * 0.5)
+					draw_rect(Rect2(r_ex + 3, mid_y2, 4, 4), border_c, true)
+					draw_rect(Rect2(r_ex + 4, mid_y2 + 1, 2, 2), fill_c, true)
+					draw_rect(Rect2(r_ex + 9, mid_y2 + 3, 2, 2), border_c, true)
+				else:
+					var d_tx := roundf(clampf(anchor_sp.x, wrx + 8.0, wrx + wrw - 8.0))
+					var d_sign := 1.0 if (d_tx > anchor_sp.x) else -1.0
+					draw_rect(Rect2(d_tx - 2, wry + wrh + 3, 4, 4), border_c, true)
+					draw_rect(Rect2(d_tx - 1, wry + wrh + 4, 2, 2), fill_c, true)
+					draw_rect(Rect2(d_tx - 1 - 4 * d_sign, wry + wrh + 8, 2, 2), border_c, true)
+
+				# Crisp 1x 12x12 centered wish icon
+				var w_ic_tex := UI.get_icon(em_icon, Color(em_col.r, em_col.g, em_col.b, w_alpha), 12)
+				if w_ic_tex != null:
+					draw_texture(w_ic_tex, Vector2(roundf(wrx + (wrw - 12.0) * 0.5), roundf(wry + (wrh - 12.0) * 0.5)))
+				continue
 
 			# 140ms 柔和背弹插值 (0 -> 1.04 -> 1.0)
 			var raw_t := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)

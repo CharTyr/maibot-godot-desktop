@@ -221,7 +221,9 @@ func _sync_mailbox_flag(immediate: bool = false) -> void:
 	if pivot == null:
 		pivot = Node3D.new()
 		pivot.name = "MailboxUnreadFlagPivot"
-		pivot.position = Vector3(0.30, 1.72, 0.22)
+		# Mounted cleanly on the front-left shoulder outside GLB's static right-side fixture (x=0.312..0.384)
+		# and clear of the neighboring lantern post on +X, with zero coplanar mesh overlap.
+		pivot.position = Vector3(-0.35, 1.74, 0.24)
 		host_node.add_child(pivot)
 
 		var mat_pin := StandardMaterial3D.new()
@@ -260,41 +262,42 @@ func _sync_mailbox_flag(immediate: bool = false) -> void:
 		var staff_mi := MeshInstance3D.new()
 		staff_mi.name = "FlagStaff"
 		var staff_m := BoxMesh.new()
-		staff_m.size = Vector3(0.065, 0.64, 0.065)
+		staff_m.size = Vector3(0.06, 0.66, 0.06)
 		staff_mi.mesh = staff_m
 		staff_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		staff_mi.material_override = mat_staff
-		staff_mi.position = Vector3(0.02, 0.30, 0.02)
+		staff_mi.position = Vector3(-0.02, 0.33, 0.0)
 		pivot.add_child(staff_mi)
 
+		# Edge-to-edge touching stepped pennant extending -X (main x=[-0.35..-0.05], step x=[-0.47..-0.35], zero overlap)
 		var main_mi := MeshInstance3D.new()
 		main_mi.name = "FlagPennantMain"
 		var main_m := BoxMesh.new()
-		main_m.size = Vector3(0.36, 0.26, 0.08)
+		main_m.size = Vector3(0.30, 0.26, 0.07)
 		main_mi.mesh = main_m
 		main_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		main_mi.material_override = mat_pennant
-		main_mi.position = Vector3(0.20, 0.52, 0.04)
+		main_mi.position = Vector3(-0.20, 0.53, 0.0)
 		pivot.add_child(main_mi)
 
 		var trim_mi := MeshInstance3D.new()
 		trim_mi.name = "FlagPennantTrim"
 		var trim_m := BoxMesh.new()
-		trim_m.size = Vector3(0.24, 0.06, 0.09)
+		trim_m.size = Vector3(0.22, 0.06, 0.082)
 		trim_mi.mesh = trim_m
 		trim_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		trim_mi.material_override = mat_trim
-		trim_mi.position = Vector3(0.18, 0.52, 0.04)
+		trim_mi.position = Vector3(-0.20, 0.53, 0.0)
 		pivot.add_child(trim_mi)
 
 		var step_mi := MeshInstance3D.new()
 		step_mi.name = "FlagPennantStep"
 		var step_m := BoxMesh.new()
-		step_m.size = Vector3(0.15, 0.16, 0.08)
+		step_m.size = Vector3(0.12, 0.16, 0.07)
 		step_mi.mesh = step_m
 		step_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		step_mi.material_override = mat_pennant
-		step_mi.position = Vector3(0.42, 0.56, 0.04)
+		step_mi.position = Vector3(-0.41, 0.56, 0.0)
 		pivot.add_child(step_mi)
 	else:
 		var main_ex: MeshInstance3D = pivot.get_node_or_null("FlagPennantMain") as MeshInstance3D

@@ -4,12 +4,14 @@ class_name ValleyMailboxModal
 ## 2-column warm parchment newspaper & parcel modal:
 ##   - Left column: Today's Morning Almanac (weather, tonight phenomenon & tomorrow rain forecast,
 ##     2-3 real yesterday journal facts, daily shop highlight with 3D baked preview).
-##   - Right column: Parcels, online Resident Agent letters, and guest visit postcards.
-##     Offline parcels strictly show zero fabricated prose; single Coral primary CTA at bottom.
+##   - Right column: ALL parcels, online Resident Agent letters, and guest visit postcards (no 24-entry cap).
+##     Scrollable long-letter preview strip (full 280 chars readable), individual claim for selected parcel
+##     + neutral secondary batch-claim button (strictly ONE Coral primary CTA per modal), centered icons.
 ## Strictly obeys 1320x828 & 540x360 zero-overflow, pure_black_px == 0, TEXTURE_FILTER_NEAREST.
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 const BackpackGridView = preload("res://scripts/valley_backpack_grid_view.gd")
+const MailboxService = preload("res://scripts/valley_mailbox_service.gd")
 
 signal closed
 signal mail_claimed(mail_id: String, result: Dictionary)
@@ -35,6 +37,7 @@ var game: Control = null
 var _is_compact: bool = false
 var _selected_mail_id: String = ""
 var _status_msg: String = ""
+var _is_refreshing: bool = false
 
 var _root_v: VBoxContainer = null
 var _masthead_panel: PanelContainer = null
@@ -56,9 +59,12 @@ var _parcels_head_lbl: Label = null
 var _parcels_scroll: ScrollContainer = null
 var _parcels_vbox: VBoxContainer = null
 var _letter_preview_panel: PanelContainer = null
+var _letter_preview_scroll: ScrollContainer = null
 var _letter_preview_lbl: Label = null
 var _status_lbl: Label = null
+var _action_hbox: HBoxContainer = null
 var _claim_btn: UI.PocketKeyButton = null
+var _claim_all_btn: UI.PocketKeyButton = null
 var _bound_baker: UgcThumbnailBaker = null
 
 
@@ -156,7 +162,7 @@ func _init() -> void:
 	_almanac_lcd.custom_minimum_size = Vector2.ZERO
 	_almanac_lcd.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_almanac_lcd.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_almanac_lcd.size_flags_stretch_ratio = 1.08
+	_almanac_lcd.size_flags_stretch_ratio = 1.06
 	body_h.add_child(_almanac_lcd)
 
 	_almanac_scroll = ScrollContainer.new()
@@ -177,7 +183,7 @@ func _init() -> void:
 	_parcels_panel.custom_minimum_size = Vector2.ZERO
 	_parcels_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_parcels_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_parcels_panel.size_flags_stretch_ratio = 0.96
+	_parcels_panel.size_flags_stretch_ratio = 0.98
 	_parcels_panel.add_theme_stylebox_override(
 		"panel",
 		UI.make_pixel_tile_style(Color("#F4EDE3"), Color("#D6D0C0"), Color("#FFFFFF"), 8)
@@ -187,7 +193,7 @@ func _init() -> void:
 	var pv := VBoxContainer.new()
 	pv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	pv.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	pv.add_theme_constant_override("separation", 6)
+	pv.add_theme_constant_override("separation", 5)
 	_parcels_panel.add_child(pv)
 
 	var ph := HBoxContainer.new()
@@ -219,7 +225,7 @@ func _init() -> void:
 	_parcels_vbox.add_theme_constant_override("separation", 5)
 	_parcels_scroll.add_child(_parcels_vbox)
 
-	# Optional letter/postcard body preview strip (strictly hidden for offline parcels)
+	# Scrollable letter/postcard body preview strip (reads full 280 chars cleanly; strictly hidden for offline parcels)
 	_letter_preview_panel = PanelContainer.new()
 	_letter_preview_panel.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_letter_preview_panel.visible = false
@@ -229,22 +235,39 @@ func _init() -> void:
 	)
 	pv.add_child(_letter_preview_panel)
 
+	_letter_preview_scroll = ScrollContainer.new()
+	_letter_preview_scroll.custom_minimum_size = Vector2(0, 56)
+	_letter_preview_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_letter_preview_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_letter_preview_panel.add_child(_letter_preview_scroll)
+
 	_letter_preview_lbl = UI.make_label("", UI.COL_LIGHT_TEXT, 12)
+	_letter_preview_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_letter_preview_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_letter_preview_lbl.max_lines_visible = 3
-	_letter_preview_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	_letter_preview_panel.add_child(_letter_preview_lbl)
+	_letter_preview_scroll.add_child(_letter_preview_lbl)
 
 	_status_lbl = UI.make_label("", Color("#A04D36"), 12)
 	_status_lbl.visible = false
 	_status_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	pv.add_child(_status_lbl)
 
-	_claim_btn = UI.PocketKeyButton.new("check", "收取信箱包裹", false, "normal", Vector2(120, 30), false, "信箱已收妥")
+	# Bottom action bar: strictly ONE Coral primary CTA + optional neutral secondary batch button
+	_action_hbox = HBoxContainer.new()
+	_action_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_action_hbox.add_theme_constant_override("separation", 6)
+	pv.add_child(_action_hbox)
+
+	_claim_btn = UI.PocketKeyButton.new("check", "收取信箱包裹", false, "normal", Vector2(104, 30), false, "信箱已收妥")
 	_claim_btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_claim_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_claim_btn.pressed.connect(_on_claim_primary_pressed)
-	pv.add_child(_claim_btn)
+	_action_hbox.add_child(_claim_btn)
+
+	_claim_all_btn = UI.PocketKeyButton.new("gift", "一键收下全部包裹", false, "normal", Vector2(76, 30), false, "全收")
+	_claim_all_btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_claim_all_btn.visible = false
+	_claim_all_btn.pressed.connect(_on_claim_all_pressed)
+	_action_hbox.add_child(_claim_all_btn)
 
 
 func setup(p_game: Control) -> void:
@@ -272,8 +295,8 @@ func _get_thumb_baker() -> UgcThumbnailBaker:
 
 
 func _on_thumbs_ready(_stats: Dictionary) -> void:
-	if visible:
-		refresh(false)
+	if visible and not _is_refreshing:
+		refresh()
 
 
 func adapt_to_viewport(win_sz: Vector2) -> void:
@@ -311,11 +334,14 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 			"panel",
 			UI.make_pixel_tile_style(Color("#F4EDE3"), Color("#D6D0C0"), Color("#FFFFFF"), 6 if compact else 8)
 		)
+	if _letter_preview_scroll != null:
+		_letter_preview_scroll.custom_minimum_size = Vector2(0, 40) if compact else Vector2(0, 58)
 	if _claim_btn != null:
-		_claim_btn.custom_minimum_size = Vector2(108, 26) if compact else Vector2(128, 30)
+		_claim_btn.custom_minimum_size = Vector2(96, 26) if compact else Vector2(114, 30)
 		_claim_btn.queue_redraw()
-	if _letter_preview_lbl != null:
-		_letter_preview_lbl.max_lines_visible = 2 if compact else 4
+	if _claim_all_btn != null:
+		_claim_all_btn.custom_minimum_size = Vector2(68, 26) if compact else Vector2(78, 30)
+		_claim_all_btn.queue_redraw()
 
 
 func _season_icon_spec(season_s: String) -> Dictionary:
@@ -331,30 +357,56 @@ func _season_icon_spec(season_s: String) -> Dictionary:
 
 
 func _weather_icon_spec(weather_id: String) -> Dictionary:
-	match weather_id.strip_edges().to_lower():
-		"rain":
-			return {"icon": "rain", "color": Color("#5C88A8")}
-		"snow":
-			return {"icon": "snow", "color": Color("#6D98AB")}
-		"leaf_fall":
-			return {"icon": "maple", "color": Color("#C96B49")}
-		_:
-			return {"icon": "sun", "color": Color("#CF8B34")}
+	if MailboxService.is_rain_weather(weather_id):
+		return {"icon": "rain", "color": Color("#5C88A8")}
+	if MailboxService.is_snow_weather(weather_id):
+		return {"icon": "snow", "color": Color("#6D98AB")}
+	if MailboxService.is_autumn_leaf_weather(weather_id):
+		return {"icon": "maple", "color": Color("#C96B49")}
+	return {"icon": "sun", "color": Color("#CF8B34")}
 
 
-func refresh(mark_almanac_seen: bool = true) -> void:
+func on_modal_opened() -> void:
+	## Called ONCE by HUD when opening the mailbox modal (never called recursively from refresh!).
+	_status_msg = ""
 	var rt: ValleyGameplayRuntime = _get_runtime()
 	if rt == null or rt.mailbox == null:
 		return
+	if rt.has_method("flush_pending_guest_return_postcards"):
+		rt.call("flush_pending_guest_return_postcards")
 	if rt.mailbox.get_latest_almanac().is_empty():
 		rt.ensure_morning_almanac()
-	if mark_almanac_seen:
-		var latest_a: Dictionary = rt.mailbox.get_latest_almanac()
-		if not latest_a.is_empty() and not bool(latest_a.get("read", false)):
-			rt.mark_mailbox_read_op("")
+	var latest_a: Dictionary = rt.mailbox.get_latest_almanac()
+	if not latest_a.is_empty() and not bool(latest_a.get("read", false)):
+		rt.mark_mailbox_read_op("")
+	# Auto-mark the first entry as read if it is auto-previewed with visible text and no unclaimed attachment
+	var non_almanac: Array[Dictionary] = rt.mailbox.list_entries(0, false)
+	if not non_almanac.is_empty():
+		var first_e: Dictionary = non_almanac[0]
+		if _selected_mail_id.is_empty() or rt.mailbox.get_entry(_selected_mail_id).is_empty():
+			_selected_mail_id = String(first_e.get("mail_id", ""))
+		var sel_e: Dictionary = rt.mailbox.get_entry(_selected_mail_id)
+		var sel_k: String = String(sel_e.get("kind", ""))
+		var sel_body: String = String(sel_e.get("body_text", "")).strip_edges()
+		if sel_k != "parcel" and not sel_body.is_empty() and not bool(sel_e.get("read", false)):
+			rt.mark_mailbox_read_op(_selected_mail_id)
+	refresh()
+
+
+func select_mail(mail_id: String) -> void:
+	_on_mail_row_clicked(mail_id)
+
+
+func refresh(_mark_almanac_seen: bool = false) -> void:
+	if _is_refreshing:
+		return
+	var rt: ValleyGameplayRuntime = _get_runtime()
+	if rt == null or rt.mailbox == null:
+		return
+	_is_refreshing = true
 
 	var almanac: Dictionary = rt.mailbox.get_latest_almanac()
-	var non_almanac: Array[Dictionary] = rt.mailbox.list_entries(24, false)
+	var non_almanac: Array[Dictionary] = rt.mailbox.list_entries(0, false)
 	var baker: UgcThumbnailBaker = _get_thumb_baker()
 
 	# Pre-bake all 3D item icons shown inside the modal
@@ -382,7 +434,7 @@ func refresh(mark_almanac_seen: bool = true) -> void:
 		_title_lbl.text = "%s晨报" % (island_nm.left(4) if island_nm.length() > 4 else island_nm)
 	if _day_lbl != null:
 		_day_lbl.text = "· %s" % String(almanac.get("date_label", "第%d日" % int(almanac.get("day_serial", 1))))
-	var w_id: String = String(almanac.get("weather_id", "clear"))
+	var w_id: String = String(almanac.get("weather_id", "clear_pollen"))
 	var w_spec: Dictionary = _weather_icon_spec(w_id)
 	if _weather_icon_rect != null:
 		_weather_icon_rect.texture = UI.get_icon(String(w_spec["icon"]), w_spec["color"] as Color, 12)
@@ -394,6 +446,7 @@ func refresh(mark_almanac_seen: bool = true) -> void:
 
 	# 3. Right column: Parcels & Letters
 	_rebuild_parcels_column(non_almanac, baker)
+	_is_refreshing = false
 
 
 func _rebuild_almanac_column(almanac: Dictionary, baker: UgcThumbnailBaker) -> void:
@@ -428,7 +481,7 @@ func _rebuild_almanac_column(almanac: Dictionary, baker: UgcThumbnailBaker) -> v
 	fc_row1.add_child(fc_ic1)
 
 	var fc_txt1 := UI.make_label(
-		String(almanac.get("tonight_forecast_zh", "今日风和日丽，适合在岛上慢慢逛一逛")),
+		String(almanac.get("tonight_forecast_zh", "今日风和日丽，适合在岛上慢逛")),
 		UI.COL_LIGHT_TEXT,
 		12
 	)
@@ -542,6 +595,9 @@ func _rebuild_parcels_column(entries: Array[Dictionary], baker: UgcThumbnailBake
 		if not att_check.is_empty() and not bool(e.get("claimed", false)):
 			unclaimed_ids.append(String(e.get("mail_id", "")))
 
+	var sel_att: Dictionary = selected_entry.get("attached_item_spec", {}) if selected_entry.get("attached_item_spec", null) is Dictionary else {}
+	var selected_claimable: bool = (not selected_entry.is_empty()) and (not sel_att.is_empty()) and (not bool(selected_entry.get("claimed", false)))
+
 	if entries.is_empty():
 		var empty_lbl := UI.make_label("今日还没有新的信件与包裹", UI.COL_LIGHT_DIM, 12)
 		empty_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -551,13 +607,15 @@ func _rebuild_parcels_column(entries: Array[Dictionary], baker: UgcThumbnailBake
 		for e in entries:
 			_parcels_vbox.add_child(_build_mail_row(e, baker))
 
-	# Show body preview strip ONLY for letters/postcards that actually carry non-empty body_text
+	# Scrollable letter/postcard body preview strip (strictly hidden for offline parcels)
 	var sel_kind: String = String(selected_entry.get("kind", ""))
 	var sel_body: String = String(selected_entry.get("body_text", "")).strip_edges()
 	if _letter_preview_panel != null and _letter_preview_lbl != null:
 		if sel_kind != "parcel" and not sel_body.is_empty():
 			_letter_preview_panel.visible = true
 			_letter_preview_lbl.text = sel_body
+			if _letter_preview_scroll != null:
+				_letter_preview_scroll.scroll_vertical = 0
 		else:
 			_letter_preview_panel.visible = false
 			_letter_preview_lbl.text = ""
@@ -566,24 +624,43 @@ func _rebuild_parcels_column(entries: Array[Dictionary], baker: UgcThumbnailBake
 		_status_lbl.visible = not _status_msg.is_empty()
 		_status_lbl.text = _status_msg
 
-	# Single Coral primary CTA rule
-	if _claim_btn != null:
-		if unclaimed_ids.size() >= 2:
+	# Single Coral primary CTA rule + individual selected claim + neutral secondary batch claim
+	if _claim_btn != null and _claim_all_btn != null:
+		if selected_claimable and unclaimed_ids.size() >= 2:
+			_claim_btn.tone = "coral"
+			_claim_btn.icon_name = "package"
+			_claim_btn.display_label = "拆开这件"
+			_claim_btn.disabled = false
+			_claim_all_btn.visible = true
+			_claim_all_btn.tone = "normal"
+			_claim_all_btn.display_label = "全收(%d)" % unclaimed_ids.size()
+			_claim_all_btn.disabled = false
+		elif selected_claimable:
+			_claim_btn.tone = "coral"
+			_claim_btn.icon_name = "package"
+			_claim_btn.display_label = "拆开收进背包"
+			_claim_btn.disabled = false
+			_claim_all_btn.visible = false
+		elif unclaimed_ids.size() >= 2:
 			_claim_btn.tone = "coral"
 			_claim_btn.icon_name = "gift"
 			_claim_btn.display_label = "收下全部"
 			_claim_btn.disabled = false
+			_claim_all_btn.visible = false
 		elif unclaimed_ids.size() == 1:
 			_claim_btn.tone = "coral"
 			_claim_btn.icon_name = "package"
 			_claim_btn.display_label = "拆开收进背包"
 			_claim_btn.disabled = false
+			_claim_all_btn.visible = false
 		else:
 			_claim_btn.tone = "normal"
 			_claim_btn.icon_name = "check"
 			_claim_btn.display_label = "信箱已收妥"
 			_claim_btn.disabled = true
+			_claim_all_btn.visible = false
 		_claim_btn.queue_redraw()
+		_claim_all_btn.queue_redraw()
 
 
 func _build_mail_row(entry: Dictionary, baker: UgcThumbnailBaker) -> PanelContainer:
@@ -601,6 +678,7 @@ func _build_mail_row(entry: Dictionary, baker: UgcThumbnailBaker) -> PanelContai
 	var card := PanelContainer.new()
 	card.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	card.mouse_filter = Control.MOUSE_FILTER_STOP
+	card.focus_mode = Control.FOCUS_ALL
 	card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	card.custom_minimum_size = Vector2(0, 44 if _is_compact else 50)
 	card.add_theme_stylebox_override(
@@ -610,6 +688,10 @@ func _build_mail_row(entry: Dictionary, baker: UgcThumbnailBaker) -> PanelContai
 	card.gui_input.connect(func(ev: InputEvent) -> void:
 		if ev is InputEventMouseButton and ev.pressed and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 			_on_mail_row_clicked(mid)
+		elif ev is InputEventKey and ev.pressed and not ev.echo:
+			var kc: Key = (ev as InputEventKey).keycode
+			if kc == KEY_ENTER or kc == KEY_KP_ENTER or kc == KEY_SPACE:
+				_on_mail_row_clicked(mid)
 	)
 
 	var row := HBoxContainer.new()
@@ -625,23 +707,33 @@ func _build_mail_row(entry: Dictionary, baker: UgcThumbnailBaker) -> PanelContai
 	slot_box.custom_minimum_size = Vector2(slot_sz, slot_sz)
 	slot_box.add_theme_stylebox_override(
 		"panel",
-		UI.make_pixel_tile_style(Color("#F4EDE3"), Color("#D6D0C0"), Color("#FFFDF8"), 2)
+		UI.make_pixel_tile_style(Color("#F4EDE3"), Color("#D6D0C0"), Color("#FFFDF8"), 3)
 	)
 	row.add_child(slot_box)
 
 	if has_attach:
-		var art := BackpackGridView.ItemArtPreview.new(Vector2(slot_sz - 4, slot_sz - 4))
+		var art := BackpackGridView.ItemArtPreview.new(Vector2(slot_sz - 6, slot_sz - 6))
 		art.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		art.set_item(att, baker)
 		slot_box.add_child(art)
 	else:
+		# Centered fixed-size pixel icon with generous inner margin (eliminates 0px border touch!)
+		var cen := CenterContainer.new()
+		cen.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		cen.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		cen.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		slot_box.add_child(cen)
+
 		var ic_r := TextureRect.new()
 		ic_r.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		ic_r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		ic_r.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+		ic_r.expand_mode = TextureRect.EXPAND_KEEP_SIZE
+		ic_r.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
+		var ic_px: int = 12 if _is_compact else 24
 		var ic_name := "ticket" if kind == "postcard" else "chat"
-		ic_r.texture = UI.get_icon(ic_name, Color("#5E8266"), 24)
-		slot_box.add_child(ic_r)
+		ic_r.custom_minimum_size = Vector2(ic_px, ic_px)
+		ic_r.texture = UI.get_icon(ic_name, Color("#5E8266"), ic_px)
+		cen.add_child(ic_r)
 
 	var tv := VBoxContainer.new()
 	tv.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -695,14 +787,39 @@ func _on_mail_row_clicked(mail_id: String) -> void:
 		var e: Dictionary = rt.mailbox.get_entry(mail_id)
 		if not e.is_empty() and not bool(e.get("read", false)):
 			rt.mark_mailbox_read_op(mail_id)
-	refresh(false)
+	refresh()
 
 
 func _on_claim_primary_pressed() -> void:
 	var rt: ValleyGameplayRuntime = _get_runtime()
 	if rt == null or rt.mailbox == null:
 		return
-	var entries: Array[Dictionary] = rt.mailbox.list_entries(24, false)
+	# If the currently selected entry has an unclaimed attachment, claim strictly that entry!
+	if not _selected_mail_id.is_empty():
+		var sel: Dictionary = rt.mailbox.get_entry(_selected_mail_id)
+		var sel_att: Dictionary = sel.get("attached_item_spec", {}) if sel.get("attached_item_spec", null) is Dictionary else {}
+		if not sel.is_empty() and not sel_att.is_empty() and not bool(sel.get("claimed", false)):
+			var one_res: Dictionary = rt.claim_mailbox_attachment_op(_selected_mail_id, "player")
+			if bool(one_res.get("ok", false)):
+				UI.play_sfx("success", self)
+				_status_msg = "已收进小岛行囊"
+				mail_claimed.emit(_selected_mail_id, one_res)
+			else:
+				UI.play_sfx("tab", self)
+				if String(one_res.get("reason", "")) == "backpack_full":
+					_status_msg = "口袋已满，请先腾出空位"
+				else:
+					_status_msg = String(one_res.get("reason_zh", "暂时无法领取"))
+			refresh()
+			return
+	_on_claim_all_pressed()
+
+
+func _on_claim_all_pressed() -> void:
+	var rt: ValleyGameplayRuntime = _get_runtime()
+	if rt == null or rt.mailbox == null:
+		return
+	var entries: Array[Dictionary] = rt.mailbox.list_entries(0, false)
 	var unclaimed: Array[String] = []
 	for e in entries:
 		var att: Dictionary = e.get("attached_item_spec", {}) if e.get("attached_item_spec", null) is Dictionary else {}
@@ -712,29 +829,31 @@ func _on_claim_primary_pressed() -> void:
 		return
 
 	var claimed_cnt: int = 0
-	var blocked_full: bool = false
-	var last_res: Dictionary = {}
+	var fail_reason: String = ""
+	var fail_reason_zh: String = ""
 	for mid in unclaimed:
 		var res: Dictionary = rt.claim_mailbox_attachment_op(mid, "player")
-		last_res = res
 		if bool(res.get("ok", false)):
 			claimed_cnt += 1
 			mail_claimed.emit(mid, res)
 		else:
-			if String(res.get("reason", "")) == "backpack_full":
-				blocked_full = true
+			fail_reason = String(res.get("reason", "claim_failed"))
+			fail_reason_zh = String(res.get("reason_zh", "暂时无法领取"))
 			break
 
-	if claimed_cnt > 0:
+	var remain_cnt: int = unclaimed.size() - claimed_cnt
+	if claimed_cnt > 0 and remain_cnt == 0:
 		UI.play_sfx("success", self)
-		if blocked_full:
-			_status_msg = "已收下 %d 件，口袋满了，其余仍留在信箱" % claimed_cnt
-		else:
-			_status_msg = "已收进小岛行囊"
-	elif blocked_full:
+		_status_msg = "已全部收进小岛行囊" if claimed_cnt >= 2 else "已收进小岛行囊"
+	elif claimed_cnt > 0 and remain_cnt > 0:
+		UI.play_sfx("tab", self)
+		var why_s := "口袋满了" if fail_reason == "backpack_full" else fail_reason_zh
+		_status_msg = "已收下 %d 件，余 %d 件留在信箱（%s）" % [claimed_cnt, remain_cnt, why_s]
+	elif fail_reason == "backpack_full":
 		UI.play_sfx("tab", self)
 		_status_msg = "口袋已满，请先腾出空位"
 	else:
-		_status_msg = String(last_res.get("reason_zh", "暂时无法领取"))
+		UI.play_sfx("tab", self)
+		_status_msg = fail_reason_zh if not fail_reason_zh.is_empty() else "暂时无法领取"
 
-	refresh(false)
+	refresh()

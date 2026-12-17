@@ -82,6 +82,7 @@ var world_visuals: Node3D = null
 var last_clock_snapshot: Dictionary = {}
 var last_weather_sample: Dictionary = {}
 var active_guest_owner_meta: Dictionary = {}
+var _pending_guest_return_postcards: Array[Dictionary] = []
 var current_phenomenon: String = ""
 var current_phenomenon_label: String = ""
 var pending_resident_gifts: Array[Dictionary] = []
@@ -488,6 +489,7 @@ func on_scene_loaded() -> void:
 			nat.deterministic_model_enabled = (is_formal and not is_dev)
 	sync_deterministic_weather_and_phenomena()
 	if is_formal and not is_dev and mailbox != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
+		flush_pending_guest_return_postcards()
 		var cur_d_mb: int = int(world_session.world_clock.day_serial) if (world_session != null and world_session.world_clock != null) else 1
 		if int(mailbox.last_almanac_day) < cur_d_mb:
 			ensure_morning_almanac(cur_d_mb)
@@ -572,6 +574,19 @@ func _build_daily_callbacks() -> Dictionary:
 		cbs["on_mail_delivery"] = func(_first_d: int, last_d: int, weather_by_day: Dictionary, _seeds: Array, summaries: Array) -> void:
 			var w_info: Dictionary = weather_by_day.get(last_d, {}) as Dictionary if weather_by_day.get(last_d, null) is Dictionary else {}
 			ensure_morning_almanac(last_d, w_info, summaries)
+			# Formal offline resident silent physical parcel on alternating days (strictly zero prose!)
+			if last_d >= 2 and (last_d % 2 == 0) and household != null and not household.residents_on_island.is_empty():
+				var res_ids: Array = household.residents_on_island.duplicate()
+				res_ids.sort()
+				var chosen_cid: String = String(res_ids[absi(last_d) % res_ids.size()])
+				var hud_m = game.get("pocket_hud") if game != null else null
+				var chosen_nm: String = String(hud_m.call("_char_display_name", chosen_cid)) if (hud_m != null and hud_m.has_method("_char_display_name")) else chosen_cid
+				var gift_pool: Array[Dictionary] = [
+					{"kind": "fruit", "definition_id": "harvest_apple", "title": "晨露红苹果", "block_id": "prop_bread_basket", "handheld_prop": "apple_fruit", "state": {"edible": true, "servings_left": 1, "species_id": "apple"}},
+					{"kind": "tea", "definition_id": "dish_floral_tea", "title": "岛上花果茶", "block_id": "prop_teapot_cups", "handheld_prop": "tea_cup", "state": {"edible": true, "servings_left": 1, "temp_c": 52.0}},
+				]
+				var chosen_gift: Dictionary = gift_pool[absi(last_d / 2) % gift_pool.size()]
+				mailbox.deliver_offline_parcel(chosen_cid, chosen_nm, "heart", chosen_gift, last_d, "offline_day_%d_%s" % [last_d, chosen_cid])
 	return cbs
 
 
@@ -2801,7 +2816,7 @@ func ensure_morning_almanac(day_serial: int = -1, weather_info: Dictionary = {},
 		for i in range(all_j.size() - 1, -1, -1):
 			var je: Dictionary = all_j[i]
 			var jkind: String = String(je.get("kind", "")).to_lower()
-			if jkind in ["day_summary", "offline_summary", "offline_day"]:
+			if jkind in ["day_summary", "daily_summary", "offline_summary", "offline_day"]:
 				continue
 			var jsum: String = String(je.get("summary", "")).strip_edges()
 			if jsum.is_empty():
@@ -2813,12 +2828,16 @@ func ensure_morning_almanac(day_serial: int = -1, weather_info: Dictionary = {},
 				highlights.append(line_s)
 			if highlights.size() >= 3:
 				break
-	if highlights.size() < 3:
+	if highlights.size() < 3 and cur_day > 1:
 		var src_off: Array = offline_summaries if not offline_summaries.is_empty() else (world_session.last_offline_catchup as Array)
 		for idx_o in range(src_off.size() - 1, -1, -1):
 			var ov: Variant = src_off[idx_o]
 			if ov is Dictionary:
-				var osum: String = String((ov as Dictionary).get("summary_zh", (ov as Dictionary).get("summary", ""))).strip_edges()
+				var od: Dictionary = ov as Dictionary
+				# P1-2: strictly only include yesterday's (cur_day - 1) summary, never today's!
+				if int(od.get("day_serial", -1)) != cur_day - 1:
+					continue
+				var osum: String = String(od.get("summary_zh", od.get("summary", ""))).strip_edges()
 				if not osum.is_empty() and not highlights.has(osum):
 					highlights.append(osum)
 			if highlights.size() >= 3:
@@ -2936,6 +2955,7 @@ func deliver_agent_letter_op(sender_id: String, title_zh: String, body_text: Str
 	var sender_nm: String = String(hud_ref.call("_char_display_name", clean_cid)) if (hud_ref != null and hud_ref.has_method("_char_display_name")) else clean_cid
 	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
 		var attach_spec: Dictionary = {}
+		var reserved_mid: String = mailbox.reserve_mail_id("letter", cur_day)
 		if not clean_attach.is_empty():
 			var ledger = world_session.item_ledger
 			if ledger == null:
@@ -2943,12 +2963,29 @@ func deliver_agent_letter_op(sender_id: String, title_zh: String, body_text: Str
 			var it: Dictionary = ledger.get_item(clean_attach)
 			if it.is_empty():
 				return {"ok": false, "reason": "item_not_found"}
-			var holder_s: String = String(ledger.get_root_holder_id(clean_attach)).strip_edges().to_lower()
+			# P0-1: enforce full gift-transfer policy (must own AND physically possess; no listed/loaned/in-escrow/surface-carrying items)
+			var loc_cur: Dictionary = it.get("location", {}) as Dictionary if it.get("location", null) is Dictionary else {}
+			if String(loc_cur.get("kind", "")) == "listed":
+				return {"ok": false, "reason": "item_listed"}
+			if String(loc_cur.get("kind", "")) == "storage" and String(loc_cur.get("owner_id", "")) == MailboxServiceScript.MAILBOX_ESCROW_OWNER:
+				return {"ok": false, "reason": "already_in_mailbox"}
+			var loan_d: Dictionary = it.get("loan", {}) as Dictionary if it.get("loan", null) is Dictionary else {}
+			if not loan_d.is_empty() and not String(loan_d.get("borrower_id", "")).strip_edges().is_empty():
+				return {"ok": false, "reason": "cannot_give_loaned_item"}
 			var owner_s: String = String(it.get("owner_id", "")).strip_edges().to_lower()
-			if holder_s != clean_cid and owner_s != clean_cid:
-				return {"ok": false, "reason": "not_item_holder"}
-			# Hold real item in mailbox transit storage until player claims into backpack (zero duplication)
-			var mv_r: Dictionary = ledger.move_item_location(clean_attach, {"kind": "storage", "owner_id": "player"}, clean_cid)
+			var holder_s: String = String(ledger.get_root_holder_id(clean_attach)).strip_edges().to_lower()
+			if not owner_s.is_empty() and owner_s != clean_cid:
+				return {"ok": false, "reason": "not_owner"}
+			if holder_s != clean_cid:
+				return {"ok": false, "reason": "not_possessed"}
+			if not ledger.get_surface_carried_items(clean_attach).is_empty():
+				return {"ok": false, "reason": "surface_not_empty"}
+			# Move into exclusive mailbox escrow bound to this exact mail_id
+			var mv_r: Dictionary = ledger.move_item_location(
+				clean_attach,
+				{"kind": "storage", "owner_id": MailboxServiceScript.MAILBOX_ESCROW_OWNER, "mail_id": reserved_mid},
+				clean_cid
+			)
 			if not bool(mv_r.get("ok", false)):
 				return mv_r
 			attach_spec = {
@@ -2958,9 +2995,10 @@ func deliver_agent_letter_op(sender_id: String, title_zh: String, body_text: Str
 				"kind": String(it.get("kind", "item")),
 				"block_id": String(it.get("block_id", "prop_book_stack")),
 				"variant": String(it.get("variant", "default")),
+				"handheld_prop": String(it.get("handheld_prop", "")),
 				"state": (it.get("state", {}) as Dictionary).duplicate(true) if it.get("state", null) is Dictionary else {},
 			}
-		var d_res: Dictionary = mailbox.deliver_agent_letter(clean_cid, sender_nm, title_zh, body_text, attach_spec, cur_day)
+		var d_res: Dictionary = mailbox.deliver_agent_letter(clean_cid, sender_nm, title_zh, body_text, attach_spec, cur_day, reserved_mid)
 		if not bool(d_res.get("ok", false)):
 			return d_res
 		if events != null and events.has_method("push_event"):
@@ -2985,8 +3023,15 @@ func record_guest_visit_return_postcard(guest_meta: Dictionary) -> Dictionary:
 		return {"ok": false, "reason": "no_guest_meta"}
 	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
 		return {"ok": false, "reason": "still_in_guest"}
+	var meta_copy: Dictionary = guest_meta.duplicate(true)
+	if String(meta_copy.get("visit_id", "")).strip_edges().is_empty():
+		meta_copy["visit_id"] = "visit_%d_%s" % [int(Time.get_unix_time_from_system()), String(meta_copy.get("author_id", "guest")).strip_edges()]
+	if String(meta_copy.get("weather_label", "")).strip_edges().is_empty():
+		var wid_m: String = String(meta_copy.get("weather_id", last_weather_sample.get("weather_id", ""))).strip_edges()
+		if not wid_m.is_empty():
+			meta_copy["weather_label"] = String(WeatherModelScript.WEATHER_LABELS.get(wid_m, ""))
 	var cur_day: int = int(world_session.world_clock.day_serial) if world_session.world_clock != null else 1
-	var host_title: String = String(guest_meta.get("home_title", guest_meta.get("island_name", "朋友的小岛"))).strip_edges()
+	var host_title: String = String(meta_copy.get("home_title", meta_copy.get("island_name", "朋友的小岛"))).strip_edges()
 	if host_title.is_empty():
 		host_title = "朋友的小岛"
 	var souvenir: Dictionary = {
@@ -2995,11 +3040,12 @@ func record_guest_visit_return_postcard(guest_meta: Dictionary) -> Dictionary:
 		"kind": "tea",
 		"block_id": "prop_teapot_cups",
 		"variant": "default",
+		"handheld_prop": "tea_cup",
 		"state": {"species_id": "tea", "servings_left": 2, "temp_c": 62.0, "temp_label": "温热"},
 	}
 	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
-		var pc_r: Dictionary = mailbox.deliver_visit_postcard(guest_meta, cur_day, souvenir)
-		if bool(pc_r.get("ok", false)) and world_session.journal_ledger != null:
+		var pc_r: Dictionary = mailbox.deliver_visit_postcard(meta_copy, cur_day, souvenir)
+		if bool(pc_r.get("ok", false)) and bool(pc_r.get("created", true)) and world_session.journal_ledger != null:
 			var lead_cid: String = household.follow_resident_id if (household != null and not String(household.follow_resident_id).is_empty()) else "clover"
 			world_session.record_journal_fact({
 				"kind": "visit",
@@ -3017,4 +3063,24 @@ func record_guest_visit_return_postcard(guest_meta: Dictionary) -> Dictionary:
 		mailbox_updated.emit()
 		if world_visuals != null and world_visuals.has_method("sync_mailbox_flag"):
 			world_visuals.call("sync_mailbox_flag")
+	else:
+		var vid_q: String = String(meta_copy.get("visit_id", ""))
+		var dup_q: bool = false
+		for pm in _pending_guest_return_postcards:
+			if String(pm.get("visit_id", "")) == vid_q:
+				dup_q = true
+				break
+		if not dup_q:
+			_pending_guest_return_postcards.append(meta_copy)
 	return res
+
+
+func flush_pending_guest_return_postcards() -> void:
+	if _pending_guest_return_postcards.is_empty():
+		return
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+		return
+	var batch: Array[Dictionary] = _pending_guest_return_postcards.duplicate(true)
+	_pending_guest_return_postcards.clear()
+	for meta in batch:
+		record_guest_visit_return_postcard(meta)

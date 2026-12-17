@@ -966,8 +966,15 @@ func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_u
 	if gameplay_runtime != null and not scene_path.begins_with("guest://"):
 		if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://") and not gameplay_runtime.active_guest_owner_meta.is_empty():
 			departed_guest_meta = gameplay_runtime.active_guest_owner_meta.duplicate(true)
+			departed_guest_meta["visit_id"] = "visit_%d_%s" % [int(Time.get_unix_time_from_system()), String(departed_guest_meta.get("author_id", "guest")).strip_edges()]
 			if not gameplay_runtime.last_weather_sample.is_empty():
-				departed_guest_meta["weather_label"] = String(gameplay_runtime.last_weather_sample.get("weather_label", ""))
+				var w_id_g: String = String(gameplay_runtime.last_weather_sample.get("weather_id", "")).strip_edges()
+				departed_guest_meta["weather_id"] = w_id_g
+				var w_lbl_g: String = String(gameplay_runtime.last_weather_sample.get("weather_label", "")).strip_edges()
+				if w_lbl_g.is_empty() and not w_id_g.is_empty():
+					w_lbl_g = String(ValleyGameplayRuntime.WeatherModelScript.WEATHER_LABELS.get(w_id_g, ""))
+				if not w_lbl_g.is_empty():
+					departed_guest_meta["weather_label"] = w_lbl_g
 		gameplay_runtime.active_guest_owner_meta.clear()
 	if bypass_draft:
 		world_session.scenes.erase(scene_path)

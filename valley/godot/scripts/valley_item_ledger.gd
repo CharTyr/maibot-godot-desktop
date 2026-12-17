@@ -764,10 +764,20 @@ func move_item_location(item_id: String, dest_location: Dictionary, actor_id: St
 	var it: Dictionary = items[item_id]
 	var actor_l := actor_id.strip_edges().to_lower()
 	if not actor_l.is_empty():
+		var cur_loc: Dictionary = it.get("location", {}) as Dictionary if it.get("location", null) is Dictionary else {}
+		if String(cur_loc.get("kind", "")) == "listed":
+			return {"ok": false, "reason": "item_listed"}
+		var loan_d: Dictionary = it.get("loan", {}) as Dictionary if it.get("loan", null) is Dictionary else {}
+		if not loan_d.is_empty() and not String(loan_d.get("borrower_id", "")).strip_edges().is_empty():
+			return {"ok": false, "reason": "cannot_give_loaned_item"}
 		var root_h := get_root_holder_id(item_id).strip_edges().to_lower()
 		var owner_l := String(it.get("owner_id", "")).strip_edges().to_lower()
-		if not root_h.is_empty() and root_h != actor_l and owner_l != actor_l:
+		if not owner_l.is_empty() and owner_l != actor_l:
+			return {"ok": false, "reason": "not_owner"}
+		if root_h != actor_l:
 			return {"ok": false, "reason": "not_possessed"}
+		if not get_surface_carried_items(item_id).is_empty():
+			return {"ok": false, "reason": "surface_not_empty"}
 	var trial := items.duplicate(true)
 	(trial[item_id] as Dictionary)["location"] = dest_location.duplicate(true)
 	var chk := validate_items_dict(trial)

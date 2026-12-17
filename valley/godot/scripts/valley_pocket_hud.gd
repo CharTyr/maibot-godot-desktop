@@ -314,8 +314,8 @@ func _on_runtime_clock_ticked(_snap: Dictionary) -> void:
 
 
 func _on_runtime_mailbox_updated() -> void:
-	if active_modal == "mailbox" and mailbox_modal != null:
-		mailbox_modal.refresh(false)
+	if active_modal == "mailbox" and mailbox_modal != null and not bool(mailbox_modal.get("_is_refreshing")):
+		mailbox_modal.refresh()
 	sync_top_bar()
 
 
@@ -356,6 +356,7 @@ func _update_compact_mode_state() -> void:
 		if not is_compact_companion and is_companion_quiet:
 			wake_companion_hud(false)
 	_apply_compact_bar_geometry()
+	_set_compact_modal_chrome_hidden(is_compact_companion and not active_modal.is_empty())
 
 
 func _apply_compact_bar_geometry() -> void:
@@ -2952,6 +2953,8 @@ func open_modal(kind: String) -> void:
 
 	var all_modals: Array = [map_modal, backpack_modal, shop_modal, cooking_modal, encyclopedia_modal, settings_modal, mailbox_modal]
 	if active_modal.is_empty():
+		if is_compact_companion:
+			_set_compact_modal_chrome_hidden(false)
 		modal_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		for m in all_modals:
 			if m != null:
@@ -2977,6 +2980,8 @@ func open_modal(kind: String) -> void:
 			(m as Control).mouse_filter = Control.MOUSE_FILTER_STOP
 	modal_backdrop.visible = true
 	modal_backdrop.modulate.a = 0.0
+	if is_compact_companion:
+		_set_compact_modal_chrome_hidden(true)
 	var panels := {
 		"backpack": backpack_modal,
 		"map": map_modal,
@@ -3010,7 +3015,7 @@ func open_modal(kind: String) -> void:
 	elif active_modal == "settings" and settings_modal != null:
 		settings_modal.refresh()
 	elif active_modal == "mailbox" and mailbox_modal != null:
-		mailbox_modal.refresh(true)
+		mailbox_modal.on_modal_opened()
 
 	target_panel.visible = true
 	target_panel.modulate.a = 0.0
@@ -4181,11 +4186,21 @@ func on_resident_clicked_in_world(act: ValleyResidentActor) -> void:
 # =============================================================================
 # 6. 12×12 空间网格背包弹窗构建、拖拽与旋转交互
 # =============================================================================
+func _set_compact_modal_chrome_hidden(hidden: bool) -> void:
+	var vis: bool = not hidden
+	if top_left_shell != null:
+		top_left_shell.visible = vis
+	if top_right_portraits_box != null:
+		top_right_portraits_box.visible = vis
+	if bottom_dock_shell != null:
+		bottom_dock_shell.visible = vis and (not _is_guest_scene_active()) and (not is_camera_mode)
+
+
 func _on_thumbnails_ready_refresh(_stats: Dictionary) -> void:
 	if active_modal == "backpack":
 		_rebuild_backpack_modal()
 	elif active_modal == "mailbox" and mailbox_modal != null:
-		mailbox_modal.refresh(false)
+		mailbox_modal.refresh()
 
 
 func _resolve_companion_holder_id() -> String:

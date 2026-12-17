@@ -1188,7 +1188,7 @@
       "mount": "ground",
       "glass_mode": "warm",
       "is_wall_host": false,
-      "is_surface_host": false,
+      "is_surface_host": true,
       "is_flat_floor": false,
       "brushable": false,
       "hidden_in_drawer": false,
@@ -1229,7 +1229,33 @@
         "sage_paint": {
           "wood_dark": "roof_moss_green"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 1.18,
+          "min_x": -1.68,
+          "max_x": 1.68,
+          "min_z": -0.26,
+          "max_z": 0.36
+        },
+        {
+          "id": "tier_1",
+          "y": 2.24,
+          "min_x": -1.68,
+          "max_x": 1.68,
+          "min_z": -0.26,
+          "max_z": 0.36
+        },
+        {
+          "id": "tier_2",
+          "y": 3.3,
+          "min_x": -1.68,
+          "max_x": 1.68,
+          "min_z": -0.26,
+          "max_z": 0.36
+        }
+      ]
     },
     "in_chair_wood": {
       "id": "in_chair_wood",
@@ -1730,7 +1756,7 @@
       "mount": "ground",
       "glass_mode": "greenhouse",
       "is_wall_host": false,
-      "is_surface_host": false,
+      "is_surface_host": true,
       "is_flat_floor": false,
       "brushable": false,
       "hidden_in_drawer": false,
@@ -1779,7 +1805,25 @@
         "teal_hutch": {
           "wall_sage": "fabric_teal"
         }
-      }
+      },
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 1.54,
+          "min_x": -1.12,
+          "max_x": 1.12,
+          "min_z": -0.34,
+          "max_z": 0.42
+        },
+        {
+          "id": "tier_1",
+          "y": 2.66,
+          "min_x": -1.08,
+          "max_x": 1.08,
+          "min_z": -0.28,
+          "max_z": 0.36
+        }
+      ]
     },
     "in_kitchen_counter": {
       "id": "in_kitchen_counter",
@@ -2537,7 +2581,7 @@
       "mount": "wall",
       "glass_mode": "warm",
       "is_wall_host": false,
-      "is_surface_host": false,
+      "is_surface_host": true,
       "is_flat_floor": false,
       "brushable": false,
       "hidden_in_drawer": false,
@@ -2576,7 +2620,25 @@
           "wood_oak": "wall_cream"
         }
       },
-      "rotatable": false
+      "rotatable": false,
+      "surface_planes": [
+        {
+          "id": "tier_0",
+          "y": 0.12,
+          "min_x": -1.48,
+          "max_x": 1.48,
+          "min_z": 0.06,
+          "max_z": 0.42
+        },
+        {
+          "id": "tier_1",
+          "y": 0.78,
+          "min_x": -1.48,
+          "max_x": 1.48,
+          "min_z": 0.06,
+          "max_z": 0.42
+        }
+      ]
     },
     "in_wardrobe_armoire": {
       "id": "in_wardrobe_armoire",

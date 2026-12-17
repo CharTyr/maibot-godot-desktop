@@ -2683,7 +2683,7 @@ func raycast_multi_surface_planes(ro: Vector3, rd: Vector3, exclude_uid: String 
 			):
 				var w_pt: Vector3 = xf * Vector3(l_pt.x, py, l_pt.z)
 				var host_origin_y: float = xf.origin.y
-				if (py > 0.02 or w_pt.y > 0.04) and w_pt.y <= host_origin_y + 3.0:
+				if (py > 0.02 or w_pt.y > 0.04) and w_pt.y <= host_origin_y + 4.2:
 					best_t = t_hit
 					best_hit = {
 						"found": true,

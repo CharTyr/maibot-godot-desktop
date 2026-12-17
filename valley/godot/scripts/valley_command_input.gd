@@ -50,7 +50,10 @@ var _water_fx_timer: float = 0.0
 var _last_overlay_draw_sig: int = -1
 var _water_ripples_meta: Array[Dictionary] = [] # [{ "pos": Vector2, "start_s": float, "max_r": float }]
 var _water_ripples_dirty: bool = false
-var _daily_rustle_rewards: Dictionary = {} # "day:uid" -> true
+var _daily_rustle_rewards: Dictionary = {}
+var _fruit_pickup_combo: int = 0
+var _last_fruit_pickup_ms: int = -9999
+var _drawn_waypoint_badges: Array[Dictionary] = [] # "day:uid" -> true
 
 var catch_card: UI.PocketShellPanel = null
 var _catch_art: Control = null
@@ -385,6 +388,10 @@ func _process(delta: float) -> void:
 	var sel_sp: Vector2 = _world_to_screen(sel_act.global_position).round() if (sel_act != null and is_instance_valid(sel_act)) else Vector2(-9999.0, -9999.0)
 	var drag_sp: Vector2 = _world_to_screen(_drag_hover_actor.global_position).round() if (_drag_hover_actor != null and is_instance_valid(_drag_hover_actor)) else Vector2(-9999.0, -9999.0)
 	var q_len_sig: int = runtime.get_resident_queue_length(sel_act.char_id) if (sel_act != null and is_instance_valid(sel_act) and runtime != null) else 0
+	if sel_act != null and is_instance_valid(sel_act) and autonomy_director != null and autonomy_director.action_scheduler != null:
+		var act_cmd_sig: Dictionary = autonomy_director.action_scheduler.get_active_command(sel_act.char_id)
+		if not act_cmd_sig.is_empty() and String(act_cmd_sig.get("source", "")) == "player":
+			q_len_sig = (q_len_sig + 1) * 17
 	var cook_prog_sig: int = 0
 	if runtime != null and runtime.cooking != null and not runtime.cooking.active_dishes.is_empty():
 		for dk_s in runtime.cooking.active_dishes.keys():
@@ -485,31 +492,34 @@ func _resolve_cmd_world_pos(cmd: Dictionary) -> Vector3:
 
 
 func _draw_resident_queue_waypoints(act: ValleyResidentActor) -> void:
+	_drawn_waypoint_badges.clear()
 	if autonomy_director == null or autonomy_director.action_scheduler == null:
 		return
 	var q: Array[Dictionary] = autonomy_director.action_scheduler.get_queue(act.char_id)
 	var active_c: Dictionary = autonomy_director.action_scheduler.get_active_command(act.char_id)
-	if q.is_empty():
+	var has_player_active: bool = (not active_c.is_empty() and String(active_c.get("source", "")) == "player")
+	if q.is_empty() and not has_player_active:
 		return
-	var steps: Array[Vector2] = []
+	var steps: Array[Dictionary] = []
 	var prev_pt: Vector2 = _world_to_screen(act.global_position)
-	if not active_c.is_empty() and String(active_c.get("source", "")) == "player":
+	if has_player_active:
 		var ap: Vector3 = _resolve_cmd_world_pos(active_c)
 		if ap.x < 9000.0:
 			var asp: Vector2 = _world_to_screen(ap)
 			if asp.x > -900.0:
-				steps.append(asp)
+				steps.append({"pt": asp, "cmd_id": String(active_c.get("cmd_id", "")), "queued": false})
 	for qcmd in q:
 		var qp: Vector3 = _resolve_cmd_world_pos(qcmd)
 		if qp.x < 9000.0:
 			var qsp: Vector2 = _world_to_screen(qp)
 			if qsp.x > -900.0:
-				steps.append(qsp)
+				steps.append({"pt": qsp, "cmd_id": String(qcmd.get("cmd_id", "")), "queued": true})
 	if steps.is_empty():
 		return
 	var pf: Font = UI.get_pixel_font()
 	for idx in range(steps.size()):
-		var pt: Vector2 = steps[idx].round()
+		var st_d: Dictionary = steps[idx]
+		var pt: Vector2 = (st_d["pt"] as Vector2).round()
 		var dist_px: float = prev_pt.distance_to(pt)
 		if dist_px > 10.0:
 			var dot_n: int = clampi(int(dist_px / 10.0), 2, 24)
@@ -523,6 +533,12 @@ func _draw_resident_queue_waypoints(act: ValleyResidentActor) -> void:
 		if pf != null:
 			var num_s: String = str(idx + 1)
 			draw_string(pf, Vector2(pt.x - 3.0, pt.y + 4.0), num_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#FFFBF4") if idx == 0 else UI.COL_LIGHT_TEXT)
+		if bool(st_d.get("queued", false)) and not String(st_d.get("cmd_id", "")).is_empty():
+			_drawn_waypoint_badges.append({
+				"rect": badge.grow(3.0),
+				"char_id": act.char_id,
+				"cmd_id": String(st_d["cmd_id"]),
+			})
 		prev_pt = pt
 
 
@@ -622,6 +638,18 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 		return false
 	if context_menu != null and context_menu.is_open():
 		context_menu.close_menu()
+	if not _drawn_waypoint_badges.is_empty() and autonomy_director != null and autonomy_director.action_scheduler != null:
+		for wb_info in _drawn_waypoint_badges:
+			var b_rect: Rect2 = wb_info.get("rect", Rect2()) as Rect2
+			if b_rect.has_point(screen_pos):
+				var w_cid: String = String(wb_info.get("char_id", ""))
+				var w_cmd_id: String = String(wb_info.get("cmd_id", ""))
+				if not w_cid.is_empty() and not w_cmd_id.is_empty():
+					var c_res: Dictionary = autonomy_director.action_scheduler.cancel_command(w_cid, w_cmd_id)
+					if bool(c_res.get("ok", false)):
+						UI.play_sfx("tab", self)
+						queue_redraw()
+						return true
 	if not _active_bite_cast_id.is_empty():
 		if try_reel_active_fishing():
 			return true
@@ -663,6 +691,11 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 		clear_hover_hint()
 		var inside: bool = scene_loader.is_indoor_scene
 		var dest_p: String = String(portal.get("destination", ""))
+		if scene_loader.current_scene_path.begins_with("guest://") and not dest_p.begins_with("guest://"):
+			var hud_p: Variant = game.get("pocket_hud") if game != null else null
+			if hud_p != null and (hud_p as Object).has_method("show_toast"):
+				(hud_p as Object).call("show_toast", "做客参观中暂未开放进入屋内")
+			return true
 		var follow_cid: String = runtime.maybe_companion_follow_into_interior(dest_p) if runtime != null else ""
 		var loaded_ok: bool = bool(game.call("load_scene_by_path", dest_p, false, String(portal.get("uid", ""))))
 		if loaded_ok:
@@ -713,7 +746,12 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 			_trigger_interactive_water_plop(g_pos)
 			return true
 
-	# 5. Empty ground deselect
+	# 5. Empty ground deselect & close transient milestones popover
+	var hud_emp = game.get("pocket_hud") if game != null else null
+	if hud_emp != null and hud_emp.get("milestones_popover") is Control:
+		var mp_ctrl: Control = hud_emp.get("milestones_popover") as Control
+		if mp_ctrl.visible:
+			mp_ctrl.visible = false
 	if game.has_method("clear_command_resident"):
 		game.call("clear_command_resident")
 	return true
@@ -768,7 +806,7 @@ func _resolve_tabletop_dish_item_for_record(rd: Dictionary) -> Dictionary:
 
 
 func _interact_with_mailbox(uid: String, rec: Dictionary, day_s: int) -> bool:
-	UI.play_sfx("tab", self)
+	ToyboxSfx.play("wood_tap", self, 0.04, -1.5)
 	var node: Node3D = rec.get("node", null) as Node3D
 	if node != null and is_instance_valid(node) and node.is_inside_tree():
 		var base_rot: Vector3 = node.rotation_degrees
@@ -880,12 +918,20 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 
 	# Market stall -> open Shop modal
 	if uid == "starter_shop_01" or "market_stall" in bid or "shop_stall" in bid:
+		if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+			if hud != null and hud.has_method("show_toast"):
+				hud.call("show_toast", "做客参观中仅可浏览摊位摆设")
+			return true
 		if hud != null and hud.has_method("open_modal"):
 			hud.call("open_modal", "shop")
 			return true
 
 	# Campfire / stove / cook counter -> open Cooking modal
 	if "campfire" in bid or "cook_counter" in bid or "stove" in bid:
+		if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+			if hud != null and hud.has_method("show_toast"):
+				hud.call("show_toast", "做客参观中暂不借用主人灶台")
+			return true
 		if hud != null:
 			var skind: String = "campfire" if "campfire" in bid else "kitchen"
 			if hud.has_method("open_cooking_station"):
@@ -1005,7 +1051,13 @@ func _pickup_fruit_by_uid(fuid: String) -> bool:
 	)
 	var hud = game.get("pocket_hud") if game != null else null
 	if bool(res.get("ok", false)):
-		UI.play_sfx("success", self)
+		var now_fp: int = Time.get_ticks_msec()
+		if now_fp - _last_fruit_pickup_ms <= 2200:
+			_fruit_pickup_combo = mini(_fruit_pickup_combo + 1, 7)
+		else:
+			_fruit_pickup_combo = 0
+		_last_fruit_pickup_ms = now_fp
+		ToyboxSfx.play("crop_pluck", self, 0.0, 0.5, pow(2.0, float(_fruit_pickup_combo) / 12.0))
 		if runtime.world_visuals != null:
 			runtime.world_visuals.sync_fruits()
 		if runtime.has_method("notify_fruit_picked_up"):
@@ -1095,6 +1147,7 @@ func _dispatch_fishing_command(cid: String, water_cell: Vector2i, shore_pos: Vec
 			_water_fx_world_pos = water_pos if water_pos != Vector3.ZERO else shore_pos
 			_water_fx_kind = "ripple"
 			_water_fx_timer = 0.9
+			ToyboxSfx.play("water_plop", self, 0.04, -2.5)
 	if hud != null and hud.has_method("sync_top_bar"):
 		hud.call("sync_top_bar")
 	return true
@@ -1148,7 +1201,7 @@ func handle_right_button(ev: InputEventMouseButton) -> bool:
 				game.set("cam_drag_yaw_offset_deg", 0.0)
 		return true
 
-	if elapsed_ms <= RMB_CLICK_MAX_MS and dist_px <= RMB_DRAG_THRESHOLD_PX:
+	if dist_px <= RMB_DRAG_THRESHOLD_PX:
 		return trigger_right_click_at(ev.position, ev.shift_pressed or _rmb_shift_down)
 	return true
 
@@ -1302,6 +1355,15 @@ func build_context_actions_at(screen_pos: Vector2) -> Array[Dictionary]:
 				"char_id": cid,
 				"cmd": {"verb": "water", "target_uid": uid},
 			})
+			if runtime != null and runtime.garden != null and not scene_loader.current_scene_path.begins_with("guest://"):
+				if not runtime.garden.list_plants_in_plot(uid).is_empty():
+					actions.append({
+						"kind": "clear_garden_plot",
+						"label": "清理花圃",
+						"item_short": "花盆",
+						"icon": "leaf",
+						"plot_uid": uid,
+					})
 		if "tree_apple" in bid:
 			actions.append({
 				"label": "采果子",
@@ -1350,6 +1412,15 @@ func build_context_actions_at(screen_pos: Vector2) -> Array[Dictionary]:
 			"water_cell": water_cell,
 			"cmd": {"verb": "fish", "target_pos": [fish_shore.x, fish_shore.y, fish_shore.z], "meta": {"water_cell": water_cell}},
 		})
+		if runtime != null and runtime.fishing != null and not scene_loader.current_scene_path.begins_with("guest://"):
+			if not runtime.fishing.get_stocked_fish_in_scene(scene_loader.current_scene_path).is_empty():
+				actions.append({
+					"kind": "scoop_stocked_fish",
+					"label": "捞回放养鱼",
+					"item_short": "池塘",
+					"icon": "fish",
+					"water_cell": water_cell,
+				})
 	if bool(g_hit.get("ok", false)):
 		var gpos: Vector3 = g_hit["pos"]
 		actions.append({
@@ -1405,6 +1476,29 @@ func _execute_context_action(act: Dictionary) -> void:
 			var hud_m = game.get("pocket_hud") if game != null else null
 			if not bool(mr.get("ok", false)) and hud_m != null and hud_m.has_method("show_toast"):
 				hud_m.call("show_toast", String(mr.get("reason_zh", "桌旁还没有空椅子，放把椅子就能围坐啦")))
+		return
+	if kind == "scoop_stocked_fish":
+		if runtime != null and runtime.has_method("scoop_nearest_stocked_fish_to_bag"):
+			var sc_r: Dictionary = runtime.scoop_nearest_stocked_fish_to_bag(act.get("water_cell", Vector2i(-999, -999)))
+			var hud_sc = game.get("pocket_hud") if game != null else null
+			if hud_sc != null and hud_sc.has_method("show_toast"):
+				hud_sc.call("show_toast", ("已将%s捞回行囊" % String(sc_r.get("title", "小鱼"))) if bool(sc_r.get("ok", false)) else String(sc_r.get("reason_zh", "暂时没捞到")))
+		return
+	if kind == "clear_garden_plot":
+		var puid_c: String = String(act.get("plot_uid", ""))
+		if runtime != null and runtime.garden != null and runtime.world_session != null and not puid_c.is_empty():
+			var clr_r: Dictionary = runtime.world_session.commit_gameplay_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+				return runtime.garden.clear_plot_plants(puid_c)
+			)
+			var hud_cl = game.get("pocket_hud") if game != null else null
+			if bool(clr_r.get("ok", false)):
+				ToyboxSfx.play("crop_pluck", self, 0.04, -1.5)
+				if runtime.world_visuals != null:
+					runtime.world_visuals.sync_garden_plants()
+				if hud_cl != null and hud_cl.has_method("show_toast"):
+					hud_cl.call("show_toast", "已清理出空花圃，可以重新播种啦")
+			elif hud_cl != null and hud_cl.has_method("show_toast"):
+				hud_cl.call("show_toast", "这里已经是空花圃啦")
 		return
 	if kind == "check_mailbox":
 		var mb_uid: String = String(act.get("inst_uid", ""))
@@ -1766,13 +1860,13 @@ func _on_fishing_event(ev: Dictionary) -> void:
 		elif ph == "nibbling":
 			_water_fx_kind = "nibble"
 			_water_fx_timer = 0.65
-			UI.play_sfx("hover", self)
+			ToyboxSfx.play("water_plop", self, 0.05, -5.0)
 		elif ph in ["reeling", "done", "cancelled", "escaped", "missed"]:
 			_clear_bite_alert_bubble(ev_actor_id)
 	elif kind == "nibble":
 		_water_fx_kind = "nibble"
 		_water_fx_timer = 0.45
-		UI.play_sfx("hover", self)
+		ToyboxSfx.play("water_plop", self, 0.05, -5.0)
 	elif kind == "bite_started":
 		_active_bite_cast_id = cast_id
 		_bite_elapsed_s = 0.0
@@ -1848,6 +1942,10 @@ func show_catch_card(ev: Dictionary) -> void:
 		roundf((win_sz.x - card_sz.x) * 0.5),
 		roundf(maxf(48.0, win_sz.y - card_sz.y - (52.0 if is_compact else 76.0)))
 	)
+	if game != null and game.get("pocket_hud") != null:
+		var hud_cc = game.get("pocket_hud")
+		if hud_cc.get("milestones_popover") is Control:
+			(hud_cc.get("milestones_popover") as Control).visible = false
 	catch_card.visible = true
 	_catch_auto_timer = CATCH_CARD_AUTO_BAG_SEC
 	UI.play_sfx("success", self)
@@ -1969,8 +2067,10 @@ func finish_world_item_drag(item_id: String, from_id: String, screen_pos: Vector
 	var hold_ms: int = (Time.get_ticks_msec() - _drag_hover_start_ms) if (_drag_hover_actor != null and _drag_hover_start_ms > 0) else 0
 	_drag_hover_actor = null
 	_drag_hover_start_ms = 0
-	if target == null or not is_instance_valid(target) or runtime == null:
+	if runtime == null or runtime.world_session == null or runtime.world_session.item_ledger == null:
 		return false
+	if target == null or not is_instance_valid(target):
+		return _try_finish_world_object_drop(item_id, from_id, screen_pos)
 	if hold_ms >= DRAG_LONG_HOLD_MS and context_menu != null:
 		context_menu.open_at(screen_pos, [
 			{"kind": "gift_choice", "gift_mode": "give", "label": "送礼", "item_short": "", "icon": "gift", "from_id": from_id, "to_cid": target.char_id, "item_id": item_id},
@@ -1982,6 +2082,86 @@ func finish_world_item_drag(item_id: String, from_id: String, screen_pos: Vector
 	if hud != null and hud.has_method("show_toast"):
 		hud.call("show_toast", "已送出" if bool(res.get("ok", false)) else "暂时无法送出")
 	return bool(res.get("ok", false))
+
+
+func _try_finish_world_object_drop(item_id: String, from_id: String, screen_pos: Vector2) -> bool:
+	if game == null or scene_loader == null or scene_loader.current_scene_path.begins_with("guest://"):
+		return false
+	var ledger = runtime.world_session.item_ledger
+	var it: Dictionary = ledger.get_item(item_id)
+	if it.is_empty():
+		return false
+	var ikind: String = String(it.get("kind", "")).to_lower()
+	var def_id: String = String(it.get("definition_id", "")).to_lower()
+	var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+	var hud = game.get("pocket_hud")
+	var uid: String = String(game.call("_raycast_functional_asset", screen_pos))
+	if not uid.is_empty():
+		var rec: Dictionary = scene_loader.find_record_by_uid(uid)
+		var rd: Dictionary = rec.get("data", {}) as Dictionary
+		var bid: String = String(rd.get("id", "")).to_lower()
+		# 1. Drop cooked dish/tea or serving tray onto dining table
+		if _is_dining_table_block(bid):
+			if (ikind in ["food", "tea", "dish", "drink"]) and int(st.get("servings_left", st.get("servings_remaining", 0))) > 0:
+				var mr: Dictionary = runtime.host_tabletop_shared_meal(item_id, uid)
+				if bool(mr.get("ok", false)):
+					if hud != null and hud.has_method("open_modal"):
+						hud.call("open_modal", "")
+					return true
+				elif hud != null and hud.has_method("show_toast"):
+					hud.call("show_toast", String(mr.get("reason_zh", "桌旁还没有空椅子")))
+				return false
+			if ikind == "tray" or bool(it.get("is_tray", false)) or def_id == "serving_tray_wood":
+				var tr: Dictionary = runtime.serve_tray_onto_table_op(item_id, from_id, uid)
+				if bool(tr.get("ok", false)):
+					if hud != null and hud.has_method("show_toast"):
+						hud.call("show_toast", "已将托盘端上桌面")
+					return true
+		# 2. Drop seed packet onto garden plot
+		if runtime.garden != null and not runtime.garden.get_plot(uid).is_empty() and (ikind == "seed" or def_id.begins_with("seed_")):
+			var empty_slot: int = int(runtime.garden.find_empty_slot(uid))
+			var sp_id: String = String(st.get("plant_species_id", "")).strip_edges()
+			if sp_id.is_empty():
+				sp_id = runtime.garden.find_species_by_seed_def(def_id)
+			if empty_slot >= 0 and not sp_id.is_empty():
+				var day_s: int = int(runtime.world_session.world_clock.day_serial) if runtime.world_session.world_clock != null else 1
+				var p_res: Dictionary = runtime.world_session.commit_gameplay_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+					return runtime.garden.plant_seed({
+						"plot_uid": uid,
+						"species_id": sp_id,
+						"slot": empty_slot,
+						"actor_id": from_id if not from_id.is_empty() else "player",
+						"day_serial": day_s,
+						"seed_item_id": item_id,
+						"item_ledger": ledger,
+					})
+				)
+				if bool(p_res.get("ok", false)):
+					UI.play_sfx("success", self)
+					if runtime.world_visuals != null:
+						runtime.world_visuals.sync_garden_plants()
+					if hud != null and hud.has_method("show_toast"):
+						hud.call("show_toast", "种下了%s" % String(it.get("title", "种子")).replace("种子包", "").replace("花种包", ""))
+					return true
+	# 3. Drop caught fish into outdoor pond water
+	if ikind == "fish" and not scene_loader.is_indoor_scene:
+		var w_hit: Dictionary = _raycast_ground_point(screen_pos, -ValleyTerrainGrid.WATER_DROP)
+		var g_hit: Dictionary = _raycast_ground_point(screen_pos)
+		var wcell := Vector2i(-999, -999)
+		if bool(w_hit.get("ok", false)):
+			wcell = _find_water_cell_at(w_hit["pos"])
+		if wcell == Vector2i(-999, -999) and bool(g_hit.get("ok", false)):
+			wcell = _find_water_cell_at(g_hit["pos"])
+		if wcell != Vector2i(-999, -999):
+			var st_f: Dictionary = runtime.stock_caught_fish_to_pond(item_id)
+			if bool(st_f.get("ok", false)):
+				ToyboxSfx.play("water_plop", self, 0.04, 0.0)
+				if hud != null and hud.has_method("show_toast"):
+					hud.call("show_toast", "已放养进岛上池塘")
+				return true
+			elif hud != null and hud.has_method("show_toast"):
+				hud.call("show_toast", String(st_f.get("reason_zh", "暂时无法放养")))
+	return false
 
 
 func _find_actor_by_id(cid: String) -> ValleyResidentActor:

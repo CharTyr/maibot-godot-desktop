@@ -109,6 +109,33 @@ static func base_weather_for_season(season: String) -> String:
 	return WEATHER_AUTUMN if season == "autumn" else WEATHER_CLEAR
 
 
+static func _is_snow_day_raw(day_key: int, hemisphere: String, weather_seed: int, month: int) -> bool:
+	var season: String = season_for_month(month, hemisphere)
+	if season != "winter":
+		return false
+	var chance: float = float(SEASON_PRECIP_CHANCE.get("winter", 0.38))
+	return _hash_unit(day_key, weather_seed, 101) < chance
+
+
+static func _is_first_snow_of_early_winter(day_key: int, hemisphere: String, weather_seed: int, month: int) -> bool:
+	if not is_early_winter_month(month, hemisphere):
+		return false
+	var dom: int = 1
+	if day_key >= 10000 and month == month_from_day_key(day_key):
+		var dt: Dictionary = Time.get_datetime_dict_from_unix_time(day_key * DAY_SECONDS + 43200)
+		dom = clampi(int(dt.get("day", 1)), 1, 31)
+	else:
+		dom = posmod(day_key, 30) + 1
+	for back in range(1, dom):
+		var prev_k: int = day_key - back
+		var prev_m: int = _resolve_target_month(day_key, prev_k, month)
+		if not is_early_winter_month(prev_m, hemisphere):
+			break
+		if _is_snow_day_raw(prev_k, hemisphere, weather_seed, prev_m):
+			return false
+	return true
+
+
 static func _compute_day_plan(day_key: int, hemisphere: String, weather_seed: int, month: int) -> Dictionary:
 	var season: String = season_for_month(month, hemisphere)
 	var biome_id: String = biome_for_season(season)
@@ -145,7 +172,7 @@ static func _compute_day_plan(day_key: int, hemisphere: String, weather_seed: in
 	var rainbow_start_sec: int = precip_end_sec if has_rainbow else -1
 	var rainbow_end_sec: int = (precip_end_sec + RAINBOW_DURATION_SEC) if has_rainbow else -1
 
-	var has_first_snow: bool = is_snow and early_winter
+	var has_first_snow: bool = is_snow and early_winter and _is_first_snow_of_early_winter(day_key, hemisphere, weather_seed, month)
 	var has_fireflies: bool = (season == "summer") and (r_firefly < 0.45) and (not is_rain or precip_end_sec <= 68400)
 	var has_meteor_shower: bool = (not has_precip or precip_end_sec <= 68400) and (r_meteor < 0.14)
 

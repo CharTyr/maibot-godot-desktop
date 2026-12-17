@@ -470,7 +470,8 @@ func _assemble_validated_record(
 		},
 		"persona": {
 			"fav_roles": fav_roles,
-			"drink": drink_s
+			"drink": drink_s,
+			"habits": ((raw_spec.get("persona", {}) as Dictionary).get("habits", {}) as Dictionary).duplicate(true) if (raw_spec.get("persona", null) is Dictionary and (raw_spec.get("persona", {}) as Dictionary).get("habits", null) is Dictionary) else {}
 		}
 	}
 

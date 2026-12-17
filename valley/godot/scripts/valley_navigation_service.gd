@@ -270,7 +270,14 @@ func on_actor_navigation_completed(
 		var cont: Dictionary = nav_meta.get("continuation", {}) as Dictionary if nav_meta.get("continuation", null) is Dictionary else {}
 		queue_portal_transition(actor.char_id, from_sc, to_sc, portal_uid, carried_prop, cont, use_epoch, int(nav_meta.get("wait_frames", 2)))
 
-		if bool(nav_meta.get("auto_switch_scene", true)) and main_ctrl != null and loader != null and loader.current_scene_path != to_sc:
+		var allow_cam_switch: bool = bool(nav_meta.get("auto_switch_scene", true))
+		if allow_cam_switch and not bool(nav_meta.get("force_scene_switch", false)) and main_ctrl != null:
+			var rt_nav = main_ctrl.get("gameplay_runtime")
+			if rt_nav != null and rt_nav.get("household") != null:
+				var flw_id := String(rt_nav.get("household").get("follow_resident_id")).strip_edges().to_lower()
+				if not flw_id.is_empty() and flw_id != cid:
+					allow_cam_switch = false
+		if allow_cam_switch and main_ctrl != null and loader != null and loader.current_scene_path != to_sc:
 			if main_ctrl.has_method("load_scene_by_path"):
 				var epoch_before_load: int = _scene_epoch
 				var loaded_ok: bool = bool(main_ctrl.call("load_scene_by_path", to_sc, false, portal_uid))

@@ -160,6 +160,7 @@ var preview_mirror_x: bool = false
 var preview_attached_bldg: String = ""
 var preview_attached_face: String = ""
 var preview_surface_binding: Dictionary = {}
+var preview_support_rids: Array[RID] = []
 var preview_can_commit: bool = true
 var preview_invalid_reason: String = ""
 var is_dragging_placed: bool = false
@@ -728,6 +729,7 @@ func clear_selection(revert_drag: bool = true) -> void:
 	selected_variant = "default"
 	selected_inst_uid = ""
 	preview_surface_binding = {}
+	preview_support_rids.clear()
 	preview_attached_bldg = ""
 	preview_attached_face = ""
 	preview_can_commit = true
@@ -843,16 +845,60 @@ func _rebuild_preview_ghost() -> void:
 		wb.sub_viewport.add_child(g_node)
 
 
+func _collect_active_support_rids(extra_rids: Array[RID] = []) -> Array[RID]:
+	var merged: Array[RID] = extra_rids.duplicate()
+	for srid in preview_support_rids:
+		if srid.is_valid() and not merged.has(srid):
+			merged.append(srid)
+	if wb != null and wb.scene_loader != null:
+		if not preview_surface_binding.is_empty():
+			var huid: String = String(preview_surface_binding.get("host_uid", ""))
+			if not huid.is_empty():
+				var hrec: Dictionary = wb.scene_loader.find_record_by_uid(huid)
+				if not hrec.is_empty() and is_instance_valid(hrec.get("node", null)):
+					for hrid in ValleySceneLoader.collect_node_collider_rids(hrec["node"] as Node3D):
+						if hrid.is_valid() and not merged.has(hrid):
+							merged.append(hrid)
+		if not preview_attached_bldg.is_empty():
+			var brec: Dictionary = wb.scene_loader.find_record_by_uid(preview_attached_bldg)
+			if not brec.is_empty() and is_instance_valid(brec.get("node", null)):
+				for brid in ValleySceneLoader.collect_node_collider_rids(brec["node"] as Node3D):
+					if brid.is_valid() and not merged.has(brid):
+						merged.append(brid)
+		if not preview_attached_face.is_empty() and wb.scene_loader.get("room_shell_root") != null:
+			var rshell: Variant = wb.scene_loader.get("room_shell_root")
+			if rshell is Node3D and is_instance_valid(rshell):
+				for wrid in ValleySceneLoader.collect_node_collider_rids(rshell as Node3D):
+					if wrid.is_valid() and not merged.has(wrid):
+						merged.append(wrid)
+	return merged
+
+
 func _evaluate_preview_at_world_pos(w_pos: Vector3, exclude_rids: Array[RID] = []) -> void:
 	preview_world_pos = w_pos
 	if wb == null or wb.catalog == null or not wb.catalog.has_block(selected_block_id):
 		preview_can_commit = false
 		preview_invalid_reason = "invalid_block"
 		return
-	var has_ov: bool = wb.check_placement_overlap_world(selected_block_id, w_pos, preview_rot_y, exclude_rids, 1 if preview_mirror_x else 0)
-	var in_room: bool = wb._is_footprint_inside_room(selected_block_id, w_pos, preview_rot_y, preview_mirror_x)
-	preview_can_commit = (not has_ov) and in_room
-	preview_invalid_reason = "" if preview_can_commit else ("outside_room" if not in_room else "overlap")
+	var b_meta: Dictionary = wb.catalog.get_block(selected_block_id)
+	var mount_m: String = String(b_meta.get("mount", "ground")).strip_edges().to_lower()
+	if preview_surface_binding.is_empty() and (mount_m == "surface" or w_pos.y > 0.12) and wb.scene_loader != null:
+		var phit: Dictionary = wb.scene_loader.raycast_multi_surface_planes(Vector3(w_pos.x, maxf(w_pos.y + 1.2, 2.2), w_pos.z), Vector3.DOWN, selected_inst_uid)
+		if bool(phit.get("found", false)):
+			var php: Vector3 = phit["position"] as Vector3
+			w_pos = Vector3(w_pos.x, php.y, w_pos.z)
+			preview_world_pos = w_pos
+			preview_surface_binding = wb.scene_loader.make_surface_binding(phit, w_pos, preview_rot_y, preview_mirror_x, selected_inst_uid)
+	var eff_exclude: Array[RID] = _collect_active_support_rids(exclude_rids)
+	var wall_ok: bool = (mount_m != "wall") or (not preview_attached_face.is_empty()) or (not preview_attached_bldg.is_empty())
+	var has_ov: bool = false
+	if wall_ok:
+		has_ov = wb.check_placement_overlap_world(selected_block_id, w_pos, preview_rot_y, eff_exclude, 1 if preview_mirror_x else 0)
+	var in_room: bool = true
+	if mount_m != "wall" and preview_surface_binding.is_empty() and w_pos.y <= 0.15:
+		in_room = wb._is_footprint_inside_room(selected_block_id, w_pos, preview_rot_y, preview_mirror_x)
+	preview_can_commit = wall_ok and (not has_ov) and in_room
+	preview_invalid_reason = "" if preview_can_commit else ("wall_required" if not wall_ok else ("outside_room" if not in_room else "overlap"))
 	if wb.ghost_root != null and is_instance_valid(wb.ghost_root):
 		wb.ghost_root.position = preview_world_pos
 		wb.ghost_root.basis = Basis(Vector3.UP, deg_to_rad(preview_rot_y)) * Basis.from_scale(Vector3(-1.0 if preview_mirror_x else 1.0, 1.0, 1.0))
@@ -945,8 +991,9 @@ func select_placed_item(item_id: String) -> Dictionary:
 	preview_attached_face = String(d.get("attached_face", ""))
 	preview_surface_binding = (d.get("surface_binding", {}) as Dictionary).duplicate(true) if d.get("surface_binding", null) is Dictionary else {}
 	var occ: Dictionary = check_placed_item_occupancy(real_iid, uid, inst)
-	preview_can_commit = not bool(occ["blocked"])
-	preview_invalid_reason = String(occ["reason"])
+	var move_blocked: bool = bool(occ["blocked"]) and String(occ["reason"]) != "surface_not_empty"
+	preview_can_commit = not move_blocked
+	preview_invalid_reason = String(occ["reason"]) if move_blocked else "" 
 	placed_drag_origin = ValleySceneLoader.capture_node_transform_snapshot(inst)
 	if bool(occ["blocked"]) and overlay != null:
 		overlay.trigger_conflict_shake()
@@ -969,8 +1016,6 @@ func place_selected_at(world_pos: Vector3, rot_y: float = -9999.0, mirror_x: boo
 	if not preview_can_commit:
 		if overlay != null:
 			overlay.trigger_conflict_shake()
-		if wb != null:
-			wb._show_blocker_hint("位置已占用")
 		_update_overlay_and_capsule()
 		return {"ok": false, "reason": preview_invalid_reason if not preview_invalid_reason.is_empty() else "overlap"}
 
@@ -1052,13 +1097,11 @@ func move_or_rotate_selected(new_pos: Vector3, new_rot_y: float = -9999.0) -> Di
 	var inst: Node3D = rec["node"]
 	var uid: String = String((rec["data"] as Dictionary).get("inst_uid", selected_inst_uid))
 	var occ: Dictionary = check_placed_item_occupancy(selected_item_id, uid, inst)
-	if bool(occ["blocked"]):
+	if bool(occ["blocked"]) and String(occ["reason"]) != "surface_not_empty":
 		preview_can_commit = false
 		preview_invalid_reason = String(occ["reason"])
 		if overlay != null:
 			overlay.trigger_conflict_shake()
-		if wb != null:
-			wb._show_blocker_hint("有人坐着" if preview_invalid_reason == "seat_in_use" else "台面有物")
 		_update_overlay_and_capsule()
 		return {"ok": false, "reason": preview_invalid_reason}
 
@@ -1066,6 +1109,15 @@ func move_or_rotate_selected(new_pos: Vector3, new_rot_y: float = -9999.0) -> Di
 	if wb != null and wb._is_wall_only_block(selected_block_id):
 		target_rot = float((rec["data"] as Dictionary).get("rot_y", inst.rotation_degrees.y))
 	var ex_rids: Array[RID] = ValleySceneLoader.collect_node_collider_rids(inst)
+	for srec in loader.spawned_records:
+		var sd: Dictionary = srec.get("data", {}) as Dictionary
+		var sb: Variant = sd.get("surface_binding", null)
+		if sb is Dictionary and String((sb as Dictionary).get("host_uid", "")) == uid:
+			var sn: Node3D = srec.get("node", null) as Node3D
+			if sn != null and is_instance_valid(sn):
+				for crid in ValleySceneLoader.collect_node_collider_rids(sn):
+					if not ex_rids.has(crid):
+						ex_rids.append(crid)
 	var has_ov: bool = wb.check_placement_overlap_world(selected_block_id, new_pos, target_rot, ex_rids, 1 if preview_mirror_x else 0, rec)
 	var in_room: bool = wb._is_footprint_inside_room(selected_block_id, new_pos, target_rot, preview_mirror_x, rec)
 	if has_ov or not in_room:
@@ -1073,8 +1125,6 @@ func move_or_rotate_selected(new_pos: Vector3, new_rot_y: float = -9999.0) -> Di
 		preview_invalid_reason = "outside_room" if not in_room else "overlap"
 		if overlay != null:
 			overlay.trigger_conflict_shake()
-		if wb != null:
-			wb._show_blocker_hint("位置已占用")
 		_update_overlay_and_capsule()
 		return {"ok": false, "reason": preview_invalid_reason}
 
@@ -1174,8 +1224,6 @@ func store_selected_placed() -> Dictionary:
 		preview_invalid_reason = String(occ["reason"])
 		if overlay != null:
 			overlay.trigger_conflict_shake()
-		if wb != null:
-			wb._show_blocker_hint("有人坐着" if preview_invalid_reason == "seat_in_use" else "台面有物")
 		_update_overlay_and_capsule()
 		return {"ok": false, "reason": preview_invalid_reason}
 
@@ -1324,10 +1372,11 @@ func _update_overlay_and_capsule() -> void:
 		if not preview_can_commit and action_capsule.visible:
 			var r_zh: String = "此处空间不足"
 			match preview_invalid_reason:
-				"surface_not_empty": r_zh = "台面上还有物品"
-				"seat_occupied", "occupied": r_zh = "伙伴正在使用中"
+				"surface_not_empty": r_zh = "收纳前请先取下台面物品"
+				"seat_in_use", "seat_occupied", "occupied": r_zh = "伙伴正在使用中"
 				"overlap", "collision": r_zh = "与其他物品重叠"
-				"out_of_bounds", "off_floor": r_zh = "超出可摆放区域"
+				"outside_room", "out_of_bounds", "off_floor": r_zh = "超出可摆放区域"
+				"wall_required": r_zh = "这件饰品需要挂在墙上"
 			conflict_lbl.text = r_zh
 			conflict_pill.reset_size()
 			var cp_sz: Vector2 = conflict_pill.get_combined_minimum_size()
@@ -1380,6 +1429,9 @@ func handle_input(event: InputEvent) -> bool:
 			preview_attached_bldg = String(res["attached_bldg"])
 			preview_attached_face = String(res["attached_face"])
 			preview_surface_binding = res.get("surface_binding", {})
+			preview_support_rids.clear()
+			if res.get("support_rids", null) is Array:
+				preview_support_rids.assign(res["support_rids"])
 			preview_can_commit = bool(res["can_commit"])
 			preview_invalid_reason = String(res.get("invalid_reason", ""))
 			if wb.ghost_root != null and is_instance_valid(wb.ghost_root):
@@ -1392,7 +1444,17 @@ func handle_input(event: InputEvent) -> bool:
 			var rec: Dictionary = wb.scene_loader.find_record_by_item_id(selected_item_id)
 			if not rec.is_empty() and is_instance_valid(rec.get("node", null)):
 				var inst: Node3D = rec["node"]
+				var drag_uid: String = String((rec.get("data", {}) as Dictionary).get("inst_uid", selected_inst_uid))
 				var ex_rids: Array[RID] = ValleySceneLoader.collect_node_collider_rids(inst)
+				for srec_d in wb.scene_loader.spawned_records:
+					var sd_d: Dictionary = srec_d.get("data", {}) as Dictionary
+					var sb_d: Variant = sd_d.get("surface_binding", null)
+					if sb_d is Dictionary and String((sb_d as Dictionary).get("host_uid", "")) == drag_uid:
+						var sn_d: Node3D = srec_d.get("node", null) as Node3D
+						if sn_d != null and is_instance_valid(sn_d):
+							for crid_d in ValleySceneLoader.collect_node_collider_rids(sn_d):
+								if not ex_rids.has(crid_d):
+									ex_rids.append(crid_d)
 				var res_m: Dictionary = wb._compute_smart_placement(mm.position, selected_block_id, false, preview_rot_y, 0.0, Input.is_key_pressed(KEY_SHIFT), false, ex_rids)
 				preview_world_pos = res_m["pos"] as Vector3
 				preview_rot_y = float(res_m["rot_y"])

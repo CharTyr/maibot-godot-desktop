@@ -226,6 +226,9 @@ const SUPPORTED_PROPS: Array[String] = [
 	"paintbrush",
 	"fishing_rod",
 	"apple_fruit",
+	"berry_fruit",
+	"carrot_crop",
+	"radish_crop",
 	"caught_fish"
 ]
 
@@ -540,11 +543,27 @@ static func build_handheld_prop_node(
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.13, 0.13, 0.06), Vector3(-0.24, 0.20, 0.02), fish_ramp, 0.015, Vector3(0.0, 0.0, -28.0))
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.055, 0.055, 0.165), Vector3(0.13, 0.28, 0.02), "iron_dark", 0.01)
 
-		"apple_fruit", "fruit", "apple":
-			# 手持晴风红苹果
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.24, 0.26), Vector3(0.0, 0.18, 0.0), "roof_berry_red", 0.05)
+		"apple_fruit", "fruit", "apple", "tomato":
+			# 手持晴风红苹果 / 樱桃番茄
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.24, 0.26), Vector3(0.0, 0.18, 0.0), "fabric_coral" if clean_id == "tomato" else "roof_berry_red", 0.05)
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.06, 0.10, 0.06), Vector3(0.0, 0.32, 0.0), "wood_dark", 0.01)
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.06, 0.08), Vector3(0.07, 0.31, 0.02), "foliage_meadow", 0.015, Vector3(0.0, 22.0, -18.0))
+
+		"berry_fruit", "strawberry":
+			# 奶油草莓（莓红锥果 + 翠绿萼叶）
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.13, 0.055, Vector3(0.0, 0.26, 0.0), Vector3(0.0, 0.06, 0.0), "roof_berry_red", 8)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.055, 0.22), Vector3(0.0, 0.28, 0.0), "foliage_meadow", 0.015)
+
+		"carrot_crop", "carrot":
+			# 蜜甜胡萝卜（暖橙锥根 + 蓬松青绿叶簇）
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.105, 0.028, Vector3(0.0, 0.30, 0.0), Vector3(0.0, 0.04, 0.0), "roof_terracotta", 8)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.14, 0.13, 0.14), Vector3(0.0, 0.37, 0.0), "foliage_meadow", 0.025)
+
+		"radish_crop", "radish":
+			# 樱桃水萝卜（粉红圆润根球 + 奶油白尾尖 + 嫩绿菜叶）
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.23, 0.21, 0.23), Vector3(0.0, 0.19, 0.0), "wall_blush", 0.045)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.055, 0.016, Vector3(0.0, 0.10, 0.0), Vector3(0.0, 0.02, 0.0), "wall_cream", 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.14, 0.12, 0.14), Vector3(0.0, 0.34, 0.0), "foliage_meadow", 0.025)
 
 		"paintbrush", "palette_brush":
 			# 画室木调色盘与红尖画笔

@@ -22,6 +22,7 @@ var _btn_tier_quality: Button = null
 var _btn_tier_turbo: Button = null
 var _tokens_vbox: VBoxContainer = null
 var _feedback_lbl: Label = null
+var _body_vbox: VBoxContainer = null
 
 
 func _init() -> void:
@@ -73,16 +74,19 @@ func _init() -> void:
 	lcd.add_child(scroll)
 
 	var body := VBoxContainer.new()
+	_body_vbox = body
 	body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	body.add_theme_constant_override("separation", 10)
+	body.add_theme_constant_override("separation", 8)
 	scroll.add_child(body)
 
 	# 1. Island Name
 	var name_row := HBoxContainer.new()
 	name_row.add_theme_constant_override("separation", 8)
-	name_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	name_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 	body.add_child(name_row)
-	name_row.add_child(UI.make_label("小岛名称", UI.COL_LIGHT_TEXT, 12))
+	var lbl_r1 := UI.make_label("小岛名称", UI.COL_LIGHT_TEXT, 12)
+	lbl_r1.custom_minimum_size = Vector2(64, 0)
+	name_row.add_child(lbl_r1)
 	_island_name_edit = LineEdit.new()
 	_island_name_edit.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_island_name_edit.max_length = 16
@@ -91,18 +95,21 @@ func _init() -> void:
 		_island_name_edit.add_theme_font_override("font", pf)
 	_island_name_edit.add_theme_font_size_override("font_size", 12)
 	_island_name_edit.add_theme_color_override("font_color", UI.COL_LIGHT_TEXT)
+	_island_name_edit.add_theme_color_override("font_placeholder_color", UI.COL_LIGHT_DIM)
 	_island_name_edit.add_theme_stylebox_override("normal", UI.make_pixel_tile_style(UI.COL_LIGHT_KEY, UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4))
 	name_row.add_child(_island_name_edit)
-	var save_name_btn := UI.PocketKeyButton.new("check", "保存岛名", false, "mint", Vector2(64, 28), false, "保存")
+	var save_name_btn := UI.PocketKeyButton.new("check", "保存岛名", false, "mint", Vector2(64, 26), false, "保存")
 	save_name_btn.pressed.connect(_on_save_island_name)
 	name_row.add_child(save_name_btn)
 
 	# 2. Hemisphere
 	var hemi_row := HBoxContainer.new()
 	hemi_row.add_theme_constant_override("separation", 8)
-	hemi_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	hemi_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 	body.add_child(hemi_row)
-	hemi_row.add_child(UI.make_label("季节半球", UI.COL_LIGHT_TEXT, 12))
+	var lbl_r2 := UI.make_label("季节半球", UI.COL_LIGHT_TEXT, 12)
+	lbl_r2.custom_minimum_size = Vector2(64, 0)
+	hemi_row.add_child(lbl_r2)
 	_btn_hemi_north = _make_toggle_btn("北半球", func() -> void: _set_hemisphere("north"))
 	_btn_hemi_south = _make_toggle_btn("南半球", func() -> void: _set_hemisphere("south"))
 	hemi_row.add_child(_btn_hemi_north)
@@ -111,17 +118,19 @@ func _init() -> void:
 	# 3. 7-day cooldown time offset
 	var off_row := HBoxContainer.new()
 	off_row.add_theme_constant_override("separation", 6)
-	off_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	off_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 	body.add_child(off_row)
-	off_row.add_child(UI.make_label("时差偏移", UI.COL_LIGHT_TEXT, 12))
-	var minus_btn := UI.PocketKeyButton.new("", "减少一小时", false, "normal", Vector2(46, 28), false, "-1时")
+	var lbl_r3 := UI.make_label("时差偏移", UI.COL_LIGHT_TEXT, 12)
+	lbl_r3.custom_minimum_size = Vector2(64, 0)
+	off_row.add_child(lbl_r3)
+	var minus_btn := UI.PocketKeyButton.new("", "减少一小时", false, "normal", Vector2(46, 26), false, "-1时")
 	minus_btn.pressed.connect(func() -> void: _step_offset(-1))
-	var plus_btn := UI.PocketKeyButton.new("", "增加一小时", false, "normal", Vector2(46, 28), false, "+1时")
+	var plus_btn := UI.PocketKeyButton.new("", "增加一小时", false, "normal", Vector2(46, 26), false, "+1时")
 	plus_btn.pressed.connect(func() -> void: _step_offset(1))
 	_offset_lbl = UI.make_label("0 时", UI.COL_LIGHT_TEXT, 12)
-	_offset_lbl.custom_minimum_size = Vector2(56, 20)
+	_offset_lbl.custom_minimum_size = Vector2(52, 20)
 	_offset_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	var apply_off_btn := UI.PocketKeyButton.new("", "预约时差", false, "normal", Vector2(68, 28), false, "应用")
+	var apply_off_btn := UI.PocketKeyButton.new("", "预约时差", false, "normal", Vector2(64, 26), false, "应用")
 	apply_off_btn.pressed.connect(_apply_time_offset)
 	off_row.add_child(minus_btn)
 	off_row.add_child(_offset_lbl)
@@ -131,22 +140,26 @@ func _init() -> void:
 	# 4. Audio white-noise & SFX volume levels (cycle: 轻柔 / 适中 / 充盈 / 关)
 	var audio_row := HBoxContainer.new()
 	audio_row.add_theme_constant_override("separation", 8)
-	audio_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	audio_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 	body.add_child(audio_row)
-	audio_row.add_child(UI.make_label("声音调节", UI.COL_LIGHT_TEXT, 12))
+	var lbl_r4 := UI.make_label("声音调节", UI.COL_LIGHT_TEXT, 12)
+	lbl_r4.custom_minimum_size = Vector2(64, 0)
+	audio_row.add_child(lbl_r4)
 	_btn_amb_mute = _make_toggle_btn("环境音：轻柔", _toggle_ambience)
-	_btn_amb_mute.custom_minimum_size = Vector2(104, 28)
+	_btn_amb_mute.custom_minimum_size = Vector2(104, 26)
 	_btn_sfx_mute = _make_toggle_btn("音效：轻柔", _toggle_sfx)
-	_btn_sfx_mute.custom_minimum_size = Vector2(92, 28)
+	_btn_sfx_mute.custom_minimum_size = Vector2(92, 26)
 	audio_row.add_child(_btn_amb_mute)
 	audio_row.add_child(_btn_sfx_mute)
 
 	# 4b. Graphics & power efficiency tier
 	var perf_row := HBoxContainer.new()
 	perf_row.add_theme_constant_override("separation", 8)
-	perf_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	perf_row.alignment = BoxContainer.ALIGNMENT_BEGIN
 	body.add_child(perf_row)
-	perf_row.add_child(UI.make_label("画面模式", UI.COL_LIGHT_TEXT, 12))
+	var lbl_r5 := UI.make_label("画面模式", UI.COL_LIGHT_TEXT, 12)
+	lbl_r5.custom_minimum_size = Vector2(64, 0)
+	perf_row.add_child(lbl_r5)
 	_btn_tier_quality = _make_toggle_btn("细腻画质", func() -> void: _set_perf_tier("quality"))
 	_btn_tier_turbo = _make_toggle_btn("轻快省电", func() -> void: _set_perf_tier("turbo"))
 	perf_row.add_child(_btn_tier_quality)
@@ -179,6 +192,8 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 	pivot_offset = Vector2(half_w, half_h)
 	if _title_lbl != null:
 		_title_lbl.add_theme_font_size_override("font_size", 12 if compact else 24)
+	if _body_vbox != null:
+		_body_vbox.add_theme_constant_override("separation", 5 if compact else 8)
 
 
 func _make_toggle_btn(lbl: String, cb: Callable) -> Button:
@@ -406,6 +421,8 @@ func _issue_token_for(cid: String) -> void:
 		return
 	var res: Dictionary = rt.gateway.issue_credential(cid)
 	if bool(res.get("ok", false)):
+		if not rt.gateway.is_listening:
+			rt.gateway.start_listening()
 		var tok: String = String(res.get("token", ""))
 		if DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
 			DisplayServer.clipboard_set(tok)

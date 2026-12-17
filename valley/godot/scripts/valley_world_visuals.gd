@@ -171,6 +171,7 @@ func sync_all() -> void:
 	_fruits_bootstrapped = false
 	_known_ground_fruits.clear()
 	_apple_drops.clear()
+	_tree_shakes.clear()
 	_ceremony_puffs.clear()
 	_sync_fruits()
 	_sync_fish_shadows()
@@ -459,13 +460,22 @@ func _sync_stocked_fish() -> void:
 	_stocked_swim_agents.clear()
 	if scene_loader == null or game == null or runtime == null or runtime.fishing == null:
 		return
-	if scene_loader.is_indoor_scene or scene_loader.current_scene_path.begins_with("guest://"):
+	if scene_loader.is_indoor_scene:
 		return
 	var tg = game.get("terrain_grid")
 	if tg == null or not bool(tg.get("is_active")):
 		return
 	var sc_path: String = scene_loader.current_scene_path
-	var entries: Array[Dictionary] = runtime.fishing.get_stocked_fish_in_scene(sc_path)
+	var entries: Array[Dictionary] = []
+	if sc_path.begins_with("guest://"):
+		if runtime.get("active_guest_owner_meta") is Dictionary:
+			var raw_gf: Variant = (runtime.get("active_guest_owner_meta") as Dictionary).get("stocked_fish", [])
+			if raw_gf is Array:
+				for gfv in (raw_gf as Array):
+					if gfv is Dictionary:
+						entries.append(gfv as Dictionary)
+	else:
+		entries = runtime.fishing.get_stocked_fish_in_scene(sc_path)
 	var cell_sz: float = maxf(0.5, float(tg.get("cell_size_m")))
 	for idx in range(entries.size()):
 		var entry: Dictionary = entries[idx]
@@ -482,10 +492,18 @@ func _sync_stocked_fish() -> void:
 		var sid: String = String(spec.get("species_id", "")).to_lower()
 		var pvar: String = String(spec.get("pattern_variant", "")).to_lower()
 		var ramp_s: String = "fabric_teal"
-		if bool(spec.get("is_rare_variant", false)) or "gold" in sid or "koi" in sid or "gold" in pvar:
+		if "albin" in pvar or "moon" in pvar or "white" in pvar:
+			ramp_s = "fabric_cream"
+		elif "melan" in pvar or "ink" in pvar or "black" in pvar or "shadow" in pvar:
+			ramp_s = "iron_dark"
+		elif "star" in pvar or "indigo" in pvar or "night" in pvar:
+			ramp_s = "fabric_navy"
+		elif "gold" in pvar or "gold" in sid or ("koi" in sid and pvar in ["", "default", "common"]):
 			ramp_s = "brass_gold"
 		elif "carp" in sid or "salmon" in sid or "trout" in sid or "coral" in pvar or "red" in pvar:
 			ramp_s = "fabric_coral"
+		elif bool(spec.get("is_rare_variant", false)):
+			ramp_s = "brass_gold"
 		var sf_node: Node3D = _build_stocked_fish_node(String(entry.get("item_id", str(idx))), len_m, ramp_s)
 		sf_node.position = Vector3(ctr.x, wy - 0.035, ctr.z)
 		_stocked_fish_root.add_child(sf_node)
@@ -925,10 +943,11 @@ func _tick_tree_shakes(dt: float) -> void:
 	var done_shakes: Array[String] = []
 	for uid in _tree_shakes.keys():
 		var rec: Dictionary = _tree_shakes[uid]
-		var tnode: Node3D = rec.get("node", null) as Node3D
-		if tnode == null or not is_instance_valid(tnode):
+		var raw_n: Variant = rec.get("node", null)
+		if raw_n == null or not is_instance_valid(raw_n) or not (raw_n is Node3D):
 			done_shakes.append(String(uid))
 			continue
+		var tnode: Node3D = raw_n as Node3D
 		var t: float = float(rec["t"]) + dt
 		var dur: float = float(rec["dur"])
 		rec["t"] = t

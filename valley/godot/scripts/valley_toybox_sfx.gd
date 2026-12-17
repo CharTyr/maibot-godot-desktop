@@ -28,12 +28,13 @@ static var _melody_step: int = 0
 static var _last_play_ms: Dictionary = {}
 
 
-static func play(kind: String, ctx: Node, pitch_jitter: float = 0.03, vol_offset_db: float = 0.0) -> void:
+static func play(kind: String, ctx: Node, pitch_jitter: float = 0.03, vol_offset_db: float = 0.0, pitch_scale_override: float = -1.0) -> void:
 	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
 		return
 	var now_ms: int = Time.get_ticks_msec()
 	var prev_ms: int = int(_last_play_ms.get(kind, -999))
-	if now_ms - prev_ms < 95:
+	var min_gap_ms: int = 45 if pitch_scale_override > 0.0 else 95
+	if now_ms - prev_ms < min_gap_ms:
 		return
 	_last_play_ms[kind] = now_ms
 
@@ -46,7 +47,9 @@ static func play(kind: String, ctx: Node, pitch_jitter: float = 0.03, vol_offset
 		return
 	pl.bus = "SFX"
 	pl.stream = _wav_cache[kind]
-	if pitch_jitter > 0.001:
+	if pitch_scale_override > 0.05:
+		pl.pitch_scale = clampf(pitch_scale_override, 0.5, 2.2)
+	elif pitch_jitter > 0.001:
 		var h: float = fposmod(sin(float(now_ms) * 0.0713) * 43758.5453, 1.0)
 		pl.pitch_scale = 1.0 + (h * 2.0 - 1.0) * pitch_jitter
 	else:
@@ -297,7 +300,7 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 				lp = lp + alpha * (wn - lp)
 				lp2 = lp2 + alpha * (lp - lp2)
 				var env_c: float = sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 6.5)
-				s = lp2 * env_c * 0.42
+				s = lp2 * env_c * 2.4
 			"hearth_on":
 				lp = lp + 0.06 * (wn - lp)
 				var pop1: float = sin(TAU * 195.0 * t) * exp(-t * 42.0) * 0.34
@@ -313,7 +316,7 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 				lp2 = lp2 + 0.18 * (lp - lp2)
 				var burst1: float = exp(-pow((t - 0.036) / 0.032, 2.0))
 				var burst2: float = exp(-pow((t - 0.108) / 0.038, 2.0)) * 0.78
-				s = lp2 * (burst1 + burst2) * 0.44
+				s = lp2 * (burst1 + burst2) * 2.2
 			"apple_drop":
 				s = sin(TAU * 310.0 * t) * exp(-t * 48.0) * 0.32
 				if t >= 0.095:
@@ -336,7 +339,7 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 				var f_pr: float = 390.0 + 55.0 * sin(TAU * 12.0 * t)
 				ph += TAU * f_pr * inv_sr
 				var ripple_mod: float = 0.76 + 0.24 * sin(TAU * 18.0 * t)
-				s = (lp2 * 0.78 + sin(ph) * 0.08) * ripple_mod * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.36
+				s = (lp2 * 3.2 + sin(ph) * 0.08) * ripple_mod * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.36
 			"cook_chime":
 				var fn: float = 523.25 if t < 0.095 else (659.25 if t < 0.190 else 783.99)
 				var lt: float = t if t < 0.095 else ((t - 0.095) if t < 0.190 else (t - 0.190))
@@ -362,7 +365,7 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			"step_grass":
 				lp = lp + 0.14 * (wn - lp)
 				lp2 = lp2 + 0.14 * (lp - lp2)
-				s = lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 28.0) * 0.34
+				s = lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 28.0) * 2.4
 			"step_snow":
 				lp = lp + 0.22 * (wn - lp)
 				var crunch: float = lp * (0.72 + 0.28 * sin(TAU * 42.0 * t))
@@ -379,7 +382,7 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 				var u_rs: float = clampf(t / dur, 0.0, 1.0)
 				var f_rs: float = 340.0 + 460.0 * sin(u_rs * PI * 0.65)
 				ph += TAU * f_rs * inv_sr
-				s = (lp2 * 0.72 + sin(ph) * 0.18) * sin(u_rs * PI) * exp(-t * 7.5) * 0.40
+				s = (lp2 * 2.8 + sin(ph) * 0.18) * sin(u_rs * PI) * exp(-t * 7.5) * 0.40
 			"campfire_crackle":
 				lp = lp + 0.26 * (wn - lp)
 				var pop_env: float = exp(-pow((t - 0.018) / 0.012, 2.0)) + 0.55 * exp(-pow((t - 0.058) / 0.010, 2.0))

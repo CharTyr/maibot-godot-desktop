@@ -99,6 +99,9 @@ var hud_bubble_delegate: bool = false
 var _bubble_ttl: float = 0.0
 var _bubble_permanent: bool = false
 var _bubble_base_y: float = 2.98
+var _bubble_pages: Array[String] = []
+var _bubble_page_idx: int = 0
+var _bubble_page_dur: float = 2.6
 var light_touch_count: int = 0
 var last_touch_perception: Dictionary = {}
 var recent_perceptions: Array[Dictionary] = []
@@ -863,7 +866,70 @@ func play_cooking_cue(stage: String = "cooking") -> void:
 			show_pixel_bubble("coffee", "", 4.0)
 
 
+static func _split_speech_pages(raw_text: String, max_chars: int = 12) -> Array[String]:
+	var clean := raw_text.strip_edges()
+	var pages: Array[String] = []
+	if clean.is_empty():
+		return pages
+	if clean.length() <= max_chars:
+		pages.append(clean)
+		return pages
+	var pos := 0
+	var total := clean.length()
+	var break_chars := "，。！？；、,.!?; "
+	while pos < total and pages.size() < 4:
+		if total - pos <= max_chars:
+			pages.append(clean.substr(pos).strip_edges())
+			break
+		var cut := max_chars
+		for back in range(max_chars, maxi(5, max_chars - 5), -1):
+			var ch := clean.substr(pos + back - 1, 1)
+			if ch in break_chars:
+				cut = back
+				break
+		pages.append(clean.substr(pos, cut).strip_edges())
+		pos += cut
+	return pages
+
+
+func _apply_bubble_page(emote_id: String, page_text: String, full_text: String, page_dur: float, style_tone: String) -> Dictionary:
+	var built: Dictionary = ValleyPropForge.build_bubble_texture(emote_id, page_text, style_tone)
+	var tex: Texture2D = built["texture"]
+	var w_m: float = float(built["width_px"]) / PIXELS_PER_METER
+	var h_m: float = float(built["height_px"]) / PIXELS_PER_METER
+	var qm: QuadMesh = QuadMesh.new()
+	qm.size = Vector2(w_m, h_m)
+	qm.center_offset = Vector3(0.0, h_m * 0.5, 0.0)
+	bubble_mi.mesh = qm
+	bubble_mat.set_shader_parameter("bubble_tex", tex)
+	bubble_mat.set_shader_parameter("opacity", 0.0 if hud_bubble_delegate else 1.0)
+	bubble_mi.scale = Vector3.ONE
+	bubble_mi.visible = true
+	_bubble_ttl = maxf(page_dur, 0.0)
+	active_bubble_info = {
+		"emote": String(built["emote"]),
+		"text": String(built["text"]),
+		"full_text": full_text,
+		"page_index": _bubble_page_idx,
+		"page_count": maxi(1, _bubble_pages.size()),
+		"style": String(built["style"]),
+		"width_px": int(built["width_px"]),
+		"height_px": int(built["height_px"])
+	}
+	_sync_attachments_transform(0.0)
+	emit_signal("bubble_changed", char_id, String(built["emote"]), String(built["text"]), true)
+	return active_bubble_info.duplicate(true)
+
+
 func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: float = 5.5, style_tone: String = "") -> Dictionary:
+	var clean_full := text_str.strip_edges()
+	_bubble_pages = _split_speech_pages(clean_full, 12)
+	_bubble_page_idx = 0
+	_bubble_permanent = (duration_s <= 0.0)
+	if _bubble_pages.size() > 1 and not _bubble_permanent:
+		_bubble_page_dur = clampf(duration_s / float(_bubble_pages.size()), 2.1, 3.2)
+		return _apply_bubble_page(emote_id, _bubble_pages[0], clean_full, _bubble_page_dur, style_tone)
+	_bubble_pages.clear()
 	var built: Dictionary = ValleyPropForge.build_bubble_texture(emote_id, text_str, style_tone)
 	var tex: Texture2D = built["texture"]
 	var w_m: float = float(built["width_px"]) / PIXELS_PER_METER
@@ -898,6 +964,8 @@ func clear_pixel_bubble() -> void:
 		bubble_mi.visible = false
 	_bubble_ttl = 0.0
 	_bubble_permanent = false
+	_bubble_pages.clear()
+	_bubble_page_idx = 0
 	var prev_e: String = String(active_bubble_info.get("emote", ""))
 	var prev_t: String = String(active_bubble_info.get("text", ""))
 	active_bubble_info.clear()
@@ -982,7 +1050,8 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 	if bubble_mi != null and bubble_mi.visible:
 		# Layout runs after movement so it sees all speakers in the same frame.
 		var top_pad_m: float = float(anchor_head_top_row) / PIXELS_PER_METER
-		_bubble_base_y = 2.3125 if state == State.SITTING else snappedf(_stand_h_m - top_pad_m + 0.25, 0.0625)
+		var sit_ahoge_lift: float = maxf(0.0, float(6 - anchor_head_top_row) / PIXELS_PER_METER)
+		_bubble_base_y = snappedf(2.3125 + sit_ahoge_lift, 0.0625) if state == State.SITTING else snappedf(_stand_h_m - top_pad_m + 0.25, 0.0625)
 		if equipped_prop_id in ["umbrella", "rain_umbrella"]:
 			# Project the finial plus a two-pixel gap into the bubble's world-up frame.
 			var pitch := deg_to_rad(cam_pitch_deg)
@@ -1640,7 +1709,17 @@ func _process(delta: float) -> void:
 	if not active_bubble_info.is_empty() and not _bubble_permanent:
 		_bubble_ttl -= delta
 		if _bubble_ttl <= 0.0:
-			clear_pixel_bubble()
+			if _bubble_pages.size() > 1 and (_bubble_page_idx + 1) < _bubble_pages.size():
+				_bubble_page_idx += 1
+				_apply_bubble_page(
+					String(active_bubble_info.get("emote", "")),
+					_bubble_pages[_bubble_page_idx],
+					String(active_bubble_info.get("full_text", "")),
+					_bubble_page_dur,
+					String(active_bubble_info.get("style", ""))
+				)
+			else:
+				clear_pixel_bubble()
 
 	if state == State.WALKING:
 		if active_nav_meta.has("reserved_socket"):

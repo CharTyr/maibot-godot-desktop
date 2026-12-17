@@ -60,6 +60,12 @@ const ALLOWED_VERBS: PackedStringArray = [
 	"place_item",
 	"interact",
 	"wait",
+	"cook",
+	"host_meal",
+	"eat",
+	"offer_item",
+	"enter_portal",
+	"annotate_journal",
 ]
 
 var main_ctrl: Control = null
@@ -160,6 +166,10 @@ func _sync_private_chat_slot() -> void:
 	if ws != null:
 		var slot_s := String(ws.get("slot"))
 		private_chat.set_slot(slot_s)
+
+
+func has_any_credentials() -> bool:
+	return not _cid_to_token_hash.is_empty()
 
 
 func start_listening(base_port: int = DEFAULT_PORT) -> bool:
@@ -289,6 +299,8 @@ func import_state(data: Dictionary) -> void:
 			stale_lease_cids.append(lcid)
 	for scid in stale_lease_cids:
 		_leases.erase(scid)
+	if not _cid_to_token_hash.is_empty() and not is_listening and DisplayServer.get_name() != "headless":
+		start_listening(DEFAULT_PORT)
 
 
 func _exit_tree() -> void:
@@ -740,6 +752,12 @@ func record_heard_speech(
 		var dist := act.current_anchor_pos.distance_to(speaker_pos)
 		if dist > effective_dist:
 			continue
+		if scene_loader.get_world_3d() != null and dist > 0.65:
+			var eye_from := speaker_pos + Vector3(0.0, 1.05, 0.0)
+			var eye_to := act.current_anchor_pos + Vector3(0.0, 1.05, 0.0)
+			var los := ValleyPhysicsContract.raycast_los(scene_loader.get_world_3d(), eye_from, eye_to, true)
+			if not bool(los.get("clear", true)):
+				continue
 		listeners.append(lid)
 		var buf: Array = _heard_speech.get(lid, [])
 		buf.append({
@@ -752,6 +770,19 @@ func record_heard_speech(
 		while buf.size() > MAX_HEARD_SPEECH:
 			buf.pop_front()
 		_heard_speech[lid] = buf
+		var dir_l := _norm_cid(directed_to)
+		var is_directed := (dir_l == lid)
+		notify_resident_event(
+			lid,
+			"direct_speech" if is_directed else "witnessed_speech",
+			{
+				"speaker_id": spk_l,
+				"text": clean_txt,
+				"directed_to": dir_l,
+				"distance_m": snappedf(dist, 0.1),
+			},
+			"high" if is_directed else "passive"
+		)
 	return listeners
 
 
@@ -1259,10 +1290,75 @@ func _handle_release(cd: Dictionary, bound_cid: String, params: Dictionary, now_
 	}
 
 
+func _build_resident_env_info(act: ValleyResidentActor) -> Dictionary:
+	var is_in_b: bool = scene_loader.is_indoor_scene if scene_loader != null else true
+	var w_str: String = String(scene_loader.scene_weather) if scene_loader != null else "clear_pollen"
+	var rt_pf = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+	if rt_pf != null and rt_pf.get("last_weather_sample") is Dictionary and not (rt_pf.get("last_weather_sample") as Dictionary).is_empty():
+		w_str = String((rt_pf.get("last_weather_sample") as Dictionary).get("weather_id", (rt_pf.get("last_weather_sample") as Dictionary).get("weather", w_str)))
+	var season_s: String = ""
+	if rt_pf != null and rt_pf.get("last_weather_sample") is Dictionary:
+		season_s = String((rt_pf.get("last_weather_sample") as Dictionary).get("season", ""))
+	if season_s.is_empty():
+		season_s = "summer"
+	var near_hearth_b := false
+	var near_lamp_b := false
+	if act != null and scene_loader != null:
+		for rec_h in scene_loader.spawned_records:
+			var rn_h: Variant = rec_h.get("node", null)
+			if not (rn_h is Node3D) or not is_instance_valid(rn_h):
+				continue
+			var bid_h := String((rec_h.get("data", {}) as Dictionary).get("id", "")).to_lower()
+			var d_h := act.current_anchor_pos.distance_to((rn_h as Node3D).global_position)
+			if d_h <= 3.8 and ("hearth" in bid_h or "campfire" in bid_h or "stove" in bid_h):
+				near_hearth_b = true
+			elif d_h <= 3.2 and ("lamp" in bid_h or "lantern" in bid_h or "sconce" in bid_h):
+				near_lamp_b = true
+	return {
+		"indoor": is_in_b,
+		"is_indoor": is_in_b,
+		"weather": w_str,
+		"is_raining": "rain" in w_str.to_lower() or "storm" in w_str.to_lower(),
+		"is_snowing": "snow" in w_str.to_lower(),
+		"season": season_s,
+		"near_hearth": near_hearth_b,
+		"near_lamp": near_lamp_b,
+		"solar_hour": float(main_ctrl.get("solar_hour")) if main_ctrl != null else 10.5,
+		"seated": act.is_seated_or_seating() if act != null else false,
+	}
+
+
 func _build_physical_feelings(bound_cid: String, act: ValleyResidentActor) -> Dictionary:
+	var is_in_b: bool = scene_loader.is_indoor_scene if scene_loader != null else true
+	var w_str: String = String(scene_loader.scene_weather) if scene_loader != null else "clear_pollen"
+	var rt_pf = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+	if rt_pf != null and rt_pf.get("last_weather_sample") is Dictionary and not (rt_pf.get("last_weather_sample") as Dictionary).is_empty():
+		w_str = String((rt_pf.get("last_weather_sample") as Dictionary).get("weather", w_str))
+	var season_s: String = String(main_ctrl.get("current_season")) if (main_ctrl != null and main_ctrl.get("current_season") != null) else ""
+	if season_s.is_empty() and rt_pf != null and rt_pf.get("last_weather_sample") is Dictionary:
+		season_s = String((rt_pf.get("last_weather_sample") as Dictionary).get("season", ""))
+	var near_hearth_b := false
+	var near_lamp_b := false
+	if act != null and scene_loader != null:
+		for rec_h in scene_loader.spawned_records:
+			var rn_h: Variant = rec_h.get("node", null)
+			if not (rn_h is Node3D) or not is_instance_valid(rn_h):
+				continue
+			var bid_h := String((rec_h.get("data", {}) as Dictionary).get("id", "")).to_lower()
+			var d_h := act.current_anchor_pos.distance_to((rn_h as Node3D).global_position)
+			if d_h <= 3.8 and ("hearth" in bid_h or "campfire" in bid_h or "stove" in bid_h):
+				near_hearth_b = true
+			elif d_h <= 3.2 and ("lamp" in bid_h or "lantern" in bid_h or "sconce" in bid_h):
+				near_lamp_b = true
 	var env_info := {
-		"indoor": scene_loader.is_indoor_scene if scene_loader != null else true,
-		"weather": scene_loader.scene_weather if scene_loader != null else "clear_pollen",
+		"indoor": is_in_b,
+		"is_indoor": is_in_b,
+		"weather": w_str,
+		"is_raining": "rain" in w_str.to_lower() or "storm" in w_str.to_lower(),
+		"is_snowing": "snow" in w_str.to_lower(),
+		"season": season_s,
+		"near_hearth": near_hearth_b,
+		"near_lamp": near_lamp_b,
 		"solar_hour": float(main_ctrl.get("solar_hour")) if main_ctrl != null else 10.5,
 		"seated": act.is_seated_or_seating() if act != null else false,
 	}
@@ -1381,25 +1477,30 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				"activity_kind": String(other_act.get("kind", "")),
 			})
 
-	# 2. Reachable items (own held, own backpack, and same-scene world surface/ground items within physical reach)
+	# 2. Reachable items (<=4.5m) & Visible room/yard items (<=12.5m, carrying food aroma/temperature)
 	var reachable_items: Array[Dictionary] = []
+	var visible_items: Array[Dictionary] = []
 	if ws != null and ws.get("item_ledger") != null:
 		var ledger = ws.item_ledger
 		var all_items: Array[Dictionary] = ledger.list_items({})
 		for it in all_items:
 			var loc: Dictionary = it.get("location", {})
 			var lkind := String(loc.get("kind", ""))
-			var include_it := false
+			var include_reach := false
+			var include_vis := false
 			var item_dist := 0.0
 			if lkind in ["held", "backpack"] and _norm_cid(String(loc.get("holder_id", ""))) == bound_cid:
-				include_it = true
+				include_reach = true
+				include_vis = true
 			elif lkind in ["world_surface", "world_ground"] and String(loc.get("scene_path", "")) == sc_path:
 				if in_live_scene:
 					item_dist = _item_world_distance(my_pos, loc)
-					include_it = (item_dist <= MAX_REACH_DIST_M)
+					include_reach = (item_dist <= MAX_REACH_DIST_M)
+					include_vis = (item_dist <= 12.5)
 				else:
-					include_it = true
-			if not include_it:
+					include_reach = true
+					include_vis = true
+			if not include_reach and not include_vis:
 				continue
 			var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
 			var entry := {
@@ -1416,7 +1517,17 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 				entry["reading_progress"] = snappedf(float(st.get("reading_progress", 0.0)), 0.0001)
 				entry["pages_read"] = int(st.get("pages_read", 0))
 				entry["total_pages"] = int(st.get("total_pages", 120))
-			reachable_items.append(entry)
+			if st.has("temp_label") or st.has("temp_c"):
+				var tc := float(st.get("temp_c", 22.0))
+				entry["temp_label"] = String(st.get("temp_label", "热气腾腾" if tc >= 55.0 else ("温热" if tc >= 40.0 else "放凉了")))
+			if st.has("servings_left") or st.has("servings_remaining"):
+				entry["servings_left"] = int(st.get("servings_left", st.get("servings_remaining", 1)))
+			if st.has("flavor_zh") and not String(st.get("flavor_zh", "")).is_empty():
+				entry["flavor_zh"] = String(st.get("flavor_zh", ""))
+			if include_reach:
+				reachable_items.append(entry)
+			if include_vis:
+				visible_items.append(entry)
 
 	# 3. Local activities & open slots (seats & affordances in current scene)
 	var activities_and_slots: Array[Dictionary] = []
@@ -1471,6 +1582,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"char_id": bound_cid,
 		"world_epoch": get_world_epoch(),
 		"world_time": _resolve_world_time_dict(),
+		"environment": _build_resident_env_info(act),
 		"location": {
 			"scene_path": sc_path,
 			"place_name": place_name,
@@ -1480,6 +1592,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		},
 		"visible_residents": visible_residents,
 		"reachable_items": reachable_items,
+		"visible_items": visible_items,
 		"activities_and_slots": activities_and_slots,
 		"exits": exits,
 		"heard_speech": heard,
@@ -1577,7 +1690,9 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 	if _has_player_priority(bound_cid):
 		return {"ok": false, "reason": "preempted_by_player", "char_id": bound_cid}
 
-	if queue_mode == "append" and (bool(_agent_queue_paused.get(bound_cid, false)) or not _snapshot_resident_activity(bound_cid).is_empty() or not (_agent_queues.get(bound_cid, []) as Array).is_empty()):
+	var act_q := _find_actor(bound_cid)
+	var is_walking_now: bool = (act_q != null and act_q.state == ValleyResidentActor.State.WALKING)
+	if queue_mode == "append" and (bool(_agent_queue_paused.get(bound_cid, false)) or is_walking_now or not _snapshot_resident_activity(bound_cid).is_empty() or not (_agent_queues.get(bound_cid, []) as Array).is_empty()):
 		var q_arr: Array = _agent_queues.get(bound_cid, [])
 		if q_arr.size() >= MAX_AGENT_QUEUE_LEN:
 			return {"ok": false, "reason": "queue_full", "max_queue_len": MAX_AGENT_QUEUE_LEN}
@@ -1794,6 +1909,65 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 
 		"wait":
 			return {"ok": true, "waited": true}
+
+		"cook":
+			var rt_c = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+			if rt_c == null or not rt_c.has_method("start_player_cooking"):
+				return {"ok": false, "reason": "cooking_unavailable"}
+			var rec_id := String(args.get("recipe_id", "roasted_apple")).strip_edges()
+			var st_uid := String(args.get("station_uid", "")).strip_edges()
+			var skind := String(args.get("station_kind", "kitchen" if (scene_loader != null and scene_loader.is_indoor_scene) else "campfire"))
+			return rt_c.start_player_cooking(rec_id, bound_cid, skind, st_uid)
+
+		"host_meal", "eat":
+			var rt_m = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+			if rt_m == null or not rt_m.has_method("host_tabletop_shared_meal"):
+				return {"ok": false, "reason": "meal_unavailable"}
+			var dish_id := String(args.get("item_id", "")).strip_edges()
+			var tbl_uid := String(args.get("table_uid", "")).strip_edges()
+			var inv_arr: Array[String] = []
+			if verb == "eat":
+				inv_arr.append(bound_cid)
+			elif args.get("invited_ids", null) is Array:
+				for iv in (args["invited_ids"] as Array):
+					inv_arr.append(String(iv))
+			return rt_m.host_tabletop_shared_meal(dish_id, tbl_uid, inv_arr, "agent")
+
+		"offer_item":
+			var rt_o = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+			if rt_o == null or not rt_o.has_method("create_resident_gift_offer"):
+				return {"ok": false, "reason": "offer_unavailable"}
+			var to_id := String(args.get("to_id", "player")).strip_edges()
+			var off_iid := String(args.get("item_id", "")).strip_edges()
+			var note_s := String(args.get("note", "")).strip_edges()
+			return rt_o.create_resident_gift_offer(bound_cid, to_id, off_iid, note_s)
+
+		"enter_portal":
+			if act == null or scene_loader == null or autonomy_director == null or autonomy_director.navigation_service == null:
+				return {"ok": false, "reason": "portal_unavailable"}
+			var p_uid := String(args.get("portal_uid", "")).strip_edges()
+			var dest_sc := String(args.get("target_scene", "")).strip_edges()
+			if dest_sc.is_empty() and scene_loader.is_indoor_scene and scene_loader.room_spec is Dictionary:
+				dest_sc = String(scene_loader.room_spec.get("exit_portal_to", "")).strip_edges()
+			if dest_sc.is_empty():
+				for r_p in scene_loader.spawned_records:
+					var rd_p: Dictionary = r_p.get("data", {})
+					if not p_uid.is_empty() and String(rd_p.get("inst_uid", "")) != p_uid:
+						continue
+					if not String(rd_p.get("portal_to", "")).is_empty():
+						dest_sc = String(rd_p.get("portal_to", ""))
+						p_uid = String(rd_p.get("inst_uid", p_uid))
+						break
+			if dest_sc.is_empty():
+				return {"ok": false, "reason": "portal_not_found"}
+			return autonomy_director.navigation_service.request_navigate(act, Vector3.ZERO, dest_sc, {"portal_uid": p_uid, "auto_switch_scene": false, "owner": "agent"}, autonomy_director.nav_graph, scene_loader)
+
+		"annotate_journal":
+			if ws == null or ws.get("journal_ledger") == null:
+				return {"ok": false, "reason": "journal_unavailable"}
+			var eid_a := String(args.get("entry_id", "")).strip_edges()
+			var note_a := String(args.get("note", args.get("text", ""))).strip_edges()
+			return ws.journal_ledger.annotate_entry(eid_a, bound_cid, note_a)
 
 	return {"ok": false, "reason": "forbidden_verb"}
 

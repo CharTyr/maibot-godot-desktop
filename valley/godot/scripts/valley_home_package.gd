@@ -282,7 +282,11 @@ static func _export_legacy_v1_bundle(
 		"engine": "Mai Valley v3 (%s)" % ProjectSettings.get_setting("application/config/version"),
 		"owner": {
 			"author_id": String(owner_meta.get("author_id", "local_creator")),
-			"home_title": String(owner_meta.get("home_title", scene_dict.get("title", "未命名家园")))
+			"home_title": String(owner_meta.get("home_title", scene_dict.get("title", "未命名家园"))),
+			"hemisphere": String(owner_meta.get("hemisphere", "")),
+			"fixed_offset_sec": int(owner_meta.get("fixed_offset_sec", 0)),
+			"world_seed": int(owner_meta.get("world_seed", 0)),
+			"stocked_fish": (owner_meta.get("stocked_fish", []) as Array).duplicate(true) if owner_meta.get("stocked_fish", null) is Array else []
 		},
 		"stats": {
 			"block_count": blocks_arr.size(),
@@ -458,13 +462,22 @@ static func export_portable_home_bundle_v2(
 			rd.erase("sprite")
 
 	var content_sig: String = ValleyCasStore.sha256_string(ValleyCasStore.canonicalize_variant(scene_dict, {}))
+	var owner_out: Dictionary = {
+		"author_id": String(owner_meta.get("author_id", "local_creator")),
+		"home_title": String(owner_meta.get("home_title", scene_dict.get("title", "未命名家园"))),
+	}
+	if owner_meta.has("hemisphere") and not String(owner_meta.get("hemisphere", "")).is_empty():
+		owner_out["hemisphere"] = String(owner_meta["hemisphere"])
+	if owner_meta.has("fixed_offset_sec"):
+		owner_out["fixed_offset_sec"] = int(owner_meta["fixed_offset_sec"])
+	if owner_meta.has("world_seed"):
+		owner_out["world_seed"] = int(owner_meta["world_seed"])
+	if owner_meta.has("stocked_fish") and owner_meta["stocked_fish"] is Array:
+		owner_out["stocked_fish"] = (owner_meta["stocked_fish"] as Array).duplicate(true)
 	var out_bundle: Dictionary = {
 		"schema": SCHEMA_ID_V2,
 		"engine": "Mai Valley v3 (%s)" % ProjectSettings.get_setting("application/config/version"),
-		"owner": {
-			"author_id": String(owner_meta.get("author_id", "local_creator")),
-			"home_title": String(owner_meta.get("home_title", scene_dict.get("title", "未命名家园")))
-		},
+		"owner": owner_out,
 		"stats": {
 			"block_count": blocks_arr.size(),
 			"building_count": (scene_dict.get("buildings", []) as Array).size(),

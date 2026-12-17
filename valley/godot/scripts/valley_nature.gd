@@ -505,7 +505,8 @@ func advance(dt: float) -> void:
 		_sync_continuous_weather_visuals(night)
 	fauna.visible = temperate() and scene.scene_weather != SNOW and not game.workbench.is_open
 	if fauna.visible:
-		fauna.animate(clock, night, rain, wind)
+		var winter_now: bool = deterministic_model_enabled and current_season == "winter"
+		fauna.animate(clock, night, rain, wind, winter_now)
 
 
 func _render_hour() -> float:

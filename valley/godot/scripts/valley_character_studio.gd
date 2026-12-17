@@ -3,6 +3,7 @@ extends PanelContainer
 
 signal canceled
 signal applied(recipe: Dictionary, display_name: String, make_copy: bool)
+signal applied_cohab(recipe: Dictionary, display_name: String)
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
@@ -87,6 +88,7 @@ var name_input: LineEdit
 var message: Label
 var confirm: UI.PocketKeyButton
 var copy_button: UI.PocketKeyButton
+var cohab_button: UI.PocketKeyButton
 var undo: UI.PocketKeyButton
 var walk: UI.PocketKeyButton
 var sit: UI.PocketKeyButton
@@ -240,6 +242,8 @@ func _apply_layout_density(compact: bool) -> void:
 		name_input.custom_minimum_size = Vector2(116, 28) if compact else Vector2(260, 40)
 	if copy_button != null:
 		copy_button.custom_minimum_size = Vector2(78, 28) if compact else Vector2(120, 32)
+	if cohab_button != null:
+		cohab_button.custom_minimum_size = Vector2(84, 28) if compact else Vector2(124, 32)
 	if confirm != null:
 		confirm.custom_minimum_size = Vector2(96, 28) if compact else Vector2(168, 40)
 	_place_portrait()
@@ -758,6 +762,7 @@ func _build_footer(parent: Control) -> void:
 	message.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	footer.add_child(message)
+	cohab_button = _key(footer, "users", "创建并同住", 124, _submit_cohab)
 	copy_button = _key(footer, "copy", "另存并切换", 120, _submit.bind(true))
 	confirm = _key(footer, "check", "创建并切换", 168, _submit.bind(false))
 	confirm.tone = "coral"
@@ -776,6 +781,7 @@ func begin(reg: ValleyCharacterRegistry, cid: String, scene_path: String) -> voi
 		original = Maker.new_recipe()
 	original_name = spec.name if editing else SUGGESTIONS.pick_random()
 	copy_button.visible = editing
+	cohab_button.visible = not editing
 	confirm.display_label = "应用造型" if editing else "创建并切换"
 	confirm.queue_redraw()
 	_direction = 0
@@ -987,6 +993,17 @@ func _submit(make_copy: bool) -> void:
 		name_input.grab_focus()
 		return
 	applied.emit(recipe, text, make_copy)
+
+
+func _submit_cohab() -> void:
+	dismiss_picker()
+	_finish_stroke()
+	var text := name_input.text.strip_edges()
+	if text.is_empty():
+		message.text = "请填写名字"
+		name_input.grab_focus()
+		return
+	applied_cohab.emit(recipe, text)
 
 
 func _build_ink_tools(rows: VBoxContainer) -> void:

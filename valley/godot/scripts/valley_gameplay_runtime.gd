@@ -78,6 +78,7 @@ var phenomenon_overlay: PhenomenonOverlayControl = null
 var world_visuals: Node3D = null
 var last_clock_snapshot: Dictionary = {}
 var last_weather_sample: Dictionary = {}
+var active_guest_owner_meta: Dictionary = {}
 var current_phenomenon: String = ""
 var current_phenomenon_label: String = ""
 var pending_resident_gifts: Array[Dictionary] = []
@@ -585,6 +586,23 @@ func sync_deterministic_weather_and_phenomena() -> Dictionary:
 	var month: int = int(snap.get("month", 6))
 	var hemi: String = String(world_session.settings.get("hemisphere", "north"))
 	var w_seed: int = int(world_session.world_seed)
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://") and not active_guest_owner_meta.is_empty():
+		var g_hemi := String(active_guest_owner_meta.get("hemisphere", "")).strip_edges().to_lower()
+		if g_hemi in ["north", "south"]:
+			hemi = g_hemi
+		var g_seed := int(active_guest_owner_meta.get("world_seed", 0))
+		if g_seed != 0:
+			w_seed = g_seed
+		if active_guest_owner_meta.has("fixed_offset_sec") and world_session.world_clock != null:
+			var g_off := int(active_guest_owner_meta.get("fixed_offset_sec", 0))
+			var local_off := int(world_session.world_clock.fixed_offset_sec)
+			var adj_utc := now_utc + (g_off - local_off)
+			var g_snap: Dictionary = world_session.world_clock.sample(adj_utc)
+			day_key = int(g_snap.get("civil_day_key", day_key))
+			sec_of_day = int(g_snap.get("second_of_day", sec_of_day))
+			month = int(g_snap.get("month", month))
+			if game != null:
+				game.call("set_solar_hour", float(sec_of_day) / 3600.0)
 	var suppress: bool = lighting_preview != null and lighting_preview.should_suppress_phenomena()
 
 	var sample: Dictionary = {}
@@ -854,7 +872,11 @@ func serve_tray_onto_table_op(tray_item_id: String, actor_id: String = "player",
 	if tray_it.is_empty():
 		return {"ok": false, "reason": "item_not_found", "reason_zh": "找不到托盘"}
 	var clean_a: String = actor_id.strip_edges() if not actor_id.strip_edges().is_empty() else "player"
-	var blk_id: String = String(tray_it.get("block_id", "prop_teapot_cups"))
+	if String(tray_it.get("block_id", "")) in ["", "prop_teapot_cups"] and scene_loader.catalog != null and scene_loader.catalog.has_block("prop_serving_tray"):
+		if (ledger.items as Dictionary).has(tray_item_id):
+			((ledger.items as Dictionary)[tray_item_id] as Dictionary)["block_id"] = "prop_serving_tray"
+			tray_it = ledger.get_item(tray_item_id)
+	var blk_id: String = String(tray_it.get("block_id", "prop_serving_tray"))
 	var spot: Dictionary = {}
 	if not preferred_table_uid.is_empty():
 		spot = ledger.find_available_surface_spot(scene_loader, blk_id, preferred_table_uid)
@@ -863,7 +885,39 @@ func serve_tray_onto_table_op(tray_item_id: String, actor_id: String = "player",
 	if spot.is_empty():
 		return {"ok": false, "reason": "no_table_surface", "reason_zh": "附近没有可端放托盘的空桌面"}
 	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
-		return ledger.place_item_on_surface(scene_loader, clean_a, tray_item_id, spot)
+		var pl_r: Dictionary = ledger.place_item_on_surface(scene_loader, clean_a, tray_item_id, spot)
+		if not bool(pl_r.get("ok", false)):
+			return pl_r
+		var tray_live: Dictionary = ledger.get_item(tray_item_id)
+		var tray_loc: Dictionary = tray_live.get("location", {}) as Dictionary
+		var tray_uid: String = String(tray_loc.get("inst_uid", tray_item_id))
+		var tray_children: Array[Dictionary] = ledger.get_container_children(tray_item_id)
+		var offsets: Array[Vector2] = [Vector2(-0.13, -0.05), Vector2(0.13, -0.05), Vector2(-0.13, 0.06), Vector2(0.13, 0.06)]
+		var unpacked: int = 0
+		for idx_c in range(mini(tray_children.size(), offsets.size())):
+			var ch_d: Dictionary = tray_children[idx_c]
+			var ch_id: String = String(ch_d.get("item_id", ""))
+			if ch_id.is_empty() or not (ledger.items as Dictionary).has(ch_id):
+				continue
+			var off_v: Vector2 = offsets[idx_c]
+			var ch_it: Dictionary = (ledger.items as Dictionary)[ch_id]
+			ch_it["location"] = {
+				"kind": "world_surface",
+				"scene_path": scene_loader.current_scene_path,
+				"inst_uid": ch_id,
+				"host_uid": tray_uid,
+				"plane_id": "tier_0",
+				"local_x": off_v.x,
+				"local_z": off_v.y,
+				"rot_y_rel": 0.0,
+				"mirror_rel": false,
+			}
+			ch_it["revision"] = int(ch_it.get("revision", 0)) + 1
+			unpacked += 1
+		if unpacked > 0:
+			ledger.reconcile_live_surface_items(scene_loader)
+		pl_r["unpacked_children"] = unpacked
+		return pl_r
 	)
 	if bool(res.get("ok", false)):
 		ToyboxSfx.play("cook_chime", game if game != null else self)
@@ -1560,6 +1614,18 @@ func upgrade_tent_to_cottage() -> Dictionary:
 					nook_pos = Vector3(snappedf(nc.x, 0.25), 0.0, snappedf(nc.y, 0.25))
 					nook_ok = true
 					break
+			if not nook_ok:
+				for nc2 in nook_cands:
+					var c2_clear: bool = (
+						IslandLayoutsScript.is_flat_dry_level1(nc2, tg)
+						and IslandLayoutsScript.is_flat_dry_level1(nc2 + Vector2(-1.45, 0.0), tg)
+						and IslandLayoutsScript.is_flat_dry_level1(nc2 + Vector2(1.45, 0.0), tg)
+						and IslandLayoutsScript._is_clear_of_props(nc2, scene_loader.spawned_records, 2.05)
+					)
+					if c2_clear and nc2.distance_to(Vector2(garden_pos.x, garden_pos.z)) >= 2.1:
+						nook_pos = Vector3(snappedf(nc2.x, 0.25), 0.0, snappedf(nc2.y, 0.25))
+						nook_ok = true
+						break
 			if nook_ok:
 				scene_loader.spawn_block_from_entry({
 					"id": "prop_tea_table",
@@ -1571,17 +1637,37 @@ func upgrade_tent_to_cottage() -> Dictionary:
 				scene_loader.spawn_block_from_entry({
 					"id": "in_chair_wood",
 					"inst_uid": "starter_yard_chair_01",
-					"pos": [snappedf(nook_pos.x + 1.55, 0.01), 0.0, snappedf(nook_pos.z, 0.01)],
+					"pos": [snappedf(nook_pos.x + 1.68, 0.01), 0.0, snappedf(nook_pos.z, 0.01)],
 					"rot_y": -90.0,
 					"variant": "default",
 				}, true)
 				scene_loader.spawn_block_from_entry({
 					"id": "in_chair_wood",
 					"inst_uid": "starter_yard_chair_02",
-					"pos": [snappedf(nook_pos.x - 1.55, 0.01), 0.0, snappedf(nook_pos.z, 0.01)],
+					"pos": [snappedf(nook_pos.x - 1.68, 0.01), 0.0, snappedf(nook_pos.z, 0.01)],
 					"rot_y": 90.0,
 					"variant": "sage",
 				}, true)
+			elif world_session.item_ledger != null:
+				world_session.item_ledger.create_item({
+					"kind": "furniture",
+					"title": "庭院原木茶桌",
+					"block_id": "prop_tea_table",
+					"variant": "default",
+					"owner_scope": "private",
+					"owner_id": "player",
+					"location": {"kind": "storage", "owner_id": "player"},
+				})
+				for ch_var in ["default", "sage"]:
+					world_session.item_ledger.create_item({
+						"kind": "furniture",
+						"title": "高靠背实木椅",
+						"block_id": "in_chair_wood",
+						"variant": ch_var,
+						"owner_scope": "private",
+						"owner_id": "player",
+						"location": {"kind": "storage", "owner_id": "player"},
+					})
 
 		if world_session.residents is Dictionary:
 			for r_cid_k in world_session.residents.keys():
@@ -2075,12 +2161,14 @@ func stock_caught_fish_to_pond(item_id: String, preferred_water_cell: Vector2i =
 
 	var fst: Dictionary = fish_it.get("state", {}) if fish_it.get("state", null) is Dictionary else {}
 	var fish_title: String = String(fish_it.get("title", fst.get("species_name", "小鱼")))
+	var saved_fish_snap: Dictionary = fish_it.duplicate(true)
 	var spec: Dictionary = {
 		"species_id": String(fst.get("species_id", String(fish_it.get("definition_id", "fish")).trim_prefix("fish_"))),
 		"species_name": fish_title,
 		"pattern_variant": String(fst.get("pattern_variant", fish_it.get("variant", "default"))),
 		"length_mm": int(fst.get("length_mm", 220)),
 		"is_rare_variant": bool(fst.get("is_rare_variant", false)),
+		"saved_item": saved_fish_snap,
 	}
 	var sc_path: String = scene_loader.current_scene_path
 	var tx: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
@@ -2112,6 +2200,63 @@ func stock_caught_fish_to_pond(item_id: String, preferred_water_cell: Vector2i =
 				game.get("pocket_hud").call("sync_top_bar")
 		_trigger_nearby_bystander_celebration("sparkle", "")
 	return tx
+
+
+func scoop_nearest_stocked_fish_to_bag(water_cell: Vector2i = Vector2i(-999, -999)) -> Dictionary:
+	if world_session == null or world_session.item_ledger == null or scene_loader == null or fishing == null:
+		return {"ok": false, "reason": "runtime_not_ready"}
+	if scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_world"}
+	var sc_path: String = scene_loader.current_scene_path
+	var list_s: Array[Dictionary] = fishing.get_stocked_fish_in_scene(sc_path)
+	if list_s.is_empty():
+		return {"ok": false, "reason": "no_stocked_fish"}
+	var best_id: String = String(list_s[0].get("item_id", ""))
+	var best_d: float = 999999.0
+	if water_cell.x > -900:
+		for ent in list_s:
+			var wc_v: Variant = ent.get("water_cell", Vector2i.ZERO)
+			var wc: Vector2i = wc_v if wc_v is Vector2i else Vector2i.ZERO
+			if wc_v is Array and (wc_v as Array).size() >= 2:
+				wc = Vector2i(int((wc_v as Array)[0]), int((wc_v as Array)[1]))
+			var d: float = Vector2(wc - water_cell).length()
+			if d < best_d:
+				best_d = d
+				best_id = String(ent.get("item_id", ""))
+	var ledger = world_session.item_ledger
+	var tx_sc: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		var free_slot: int = ledger.find_free_backpack_slot("player")
+		if free_slot < 0:
+			return {"ok": false, "reason": "backpack_full", "reason_zh": "小岛行囊已经装满啦"}
+		var sc_res: Dictionary = fishing.scoop_stocked_fish(best_id, "player")
+		if not bool(sc_res.get("ok", false)):
+			return sc_res
+		var entry_d: Dictionary = sc_res.get("entry", {}) as Dictionary
+		var spec_d: Dictionary = entry_d.get("specimen", {}) as Dictionary
+		var restore_it: Dictionary = (spec_d.get("saved_item", {}) as Dictionary).duplicate(true) if spec_d.get("saved_item", null) is Dictionary else {}
+		if restore_it.is_empty():
+			restore_it = {
+				"item_id": best_id,
+				"kind": "fish",
+				"title": String(spec_d.get("species_name", "池塘小鱼")),
+				"block_id": "prop_fish_basket",
+				"variant": String(spec_d.get("pattern_variant", "default")),
+				"owner_scope": "private",
+				"owner_id": "player",
+				"state": spec_d.duplicate(true),
+			}
+		restore_it["item_id"] = best_id if not ledger.items.has(best_id) else ""
+		restore_it["location"] = {"kind": "backpack", "holder_id": "player", "slot_idx": free_slot}
+		var cr: Dictionary = ledger.create_item(restore_it)
+		if not bool(cr.get("ok", false)):
+			return cr
+		return {"ok": true, "item_id": String((cr["item"] as Dictionary).get("item_id", best_id)), "title": String(restore_it.get("title", "小鱼"))}
+	)
+	if bool(tx_sc.get("ok", false)):
+		ToyboxSfx.play("water_plop", game if game != null else self)
+		if world_visuals != null and world_visuals.has_method("sync_stocked_fish"):
+			world_visuals.call("sync_stocked_fish")
+	return tx_sc
 
 
 func _pick_dining_table_spot_for_dish(block_id: String) -> Dictionary:
@@ -2222,6 +2367,12 @@ func _find_valid_dining_seats_for_table(table_pos: Vector3, table_uid: String) -
 				var blk_u: String = String(los.get("blocked_by_uid", ""))
 				if not table_bound_uids.has(blk_u) and blk_u != block_uid:
 					continue
+		var ng_d = game.get("nav_graph") if game != null else null
+		if ng_d != null and bool(ng_d.get("is_baked")) and ng_d.has_method("find_nearest_walkable_index"):
+			var app_p: Vector3 = aff.get("approach_pos", seat_pos) as Vector3
+			var w_idx_d: int = int(ng_d.call("find_nearest_walkable_index", app_p, 0.55))
+			if w_idx_d < 0:
+				continue
 		seat_rows.append({
 			"sock_uid": sock_uid,
 			"block_uid": block_uid,
@@ -2306,7 +2457,7 @@ func host_tabletop_shared_meal(
 	if avail_seat_uids.is_empty():
 		return {"ok": false, "reason": "no_free_seat", "reason_zh": "桌旁还没有面向餐桌的空椅子，放把椅子就能围坐啦"}
 
-	var max_diners: int = mini(avail_seat_uids.size(), mini(servings_left, mini(3, diner_actors.size())))
+	var max_diners: int = mini(avail_seat_uids.size(), mini(servings_left, mini(6, diner_actors.size())))
 	var chosen_actors: Array[ValleyResidentActor] = diner_actors.slice(0, max_diners)
 
 	var is_drink: bool = bool(dst.get("is_drink", String(dish_it.get("kind", "")).to_lower() in ["tea", "drink"]))
@@ -2402,7 +2553,8 @@ func host_tabletop_shared_meal(
 				"verb": "sit",
 				"target_uid": seat_blk_uid,
 				"seat_uid": assigned_sock,
-				"duration_s": 16.0,
+				"meta": {"seat_uid": assigned_sock},
+				"duration_s": 11.2,
 			}, "replace", cmd_source)
 		da2.show_pixel_bubble("tea" if is_drink else "heart", "", 2.8)
 

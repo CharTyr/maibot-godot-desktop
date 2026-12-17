@@ -459,6 +459,22 @@ func water_plant(plant_id: String, day_serial: int, _actor_id: String = "") -> D
 	}
 
 
+func clear_plot_plants(plot_uid: String) -> Dictionary:
+	var puid: String = plot_uid.strip_edges()
+	if puid.is_empty() or not plots.has(puid):
+		return {"ok": false, "reason": "plot_not_found"}
+	var removed_ids: Array[String] = []
+	for pid_k in plants.keys():
+		var p_d: Dictionary = plants[pid_k]
+		if String(p_d.get("plot_uid", "")) == puid:
+			removed_ids.append(String(pid_k))
+	if removed_ids.is_empty():
+		return {"ok": false, "reason": "plot_already_empty"}
+	for rid in removed_ids:
+		plants.erase(rid)
+	return {"ok": true, "plot_uid": puid, "removed_count": removed_ids.size(), "removed_ids": removed_ids}
+
+
 func set_display_only(plant_id: String, enabled: bool) -> Dictionary:
 	if not plants.has(plant_id):
 		return {"ok": false, "reason": "plant_not_found"}

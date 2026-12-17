@@ -90,6 +90,7 @@ var _last_outdoor_occ_actor_cnt: int = -1
 var _free_cam_zoom_factor: float = 1.0
 var _last_hover_probe_pos: Vector2 = Vector2(-999.0, -999.0)
 var performance_tier: String = "quality" # "quality" | "turbo"
+var _unfocused_fps_throttled: bool = false
 var _turbo_last_sig: int = -1
 var _turbo_ambient_accum: float = 0.0
 var _turbo_force_frames: int = 2
@@ -870,7 +871,16 @@ func _notice(message: String, reason: String) -> void:
 
 
 func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_WINDOW_FOCUS_IN:
+		if _unfocused_fps_throttled:
+			_unfocused_fps_throttled = false
+			Engine.max_fps = 0
+			request_3d_frame(3)
+		return
 	if what == NOTIFICATION_WM_WINDOW_FOCUS_OUT:
+		if DisplayServer.get_name() != "headless" and not _unfocused_fps_throttled:
+			_unfocused_fps_throttled = true
+			Engine.max_fps = 18
 		if gameplay_runtime != null and gameplay_runtime.fishing != null:
 			gameplay_runtime.fishing.notify_window_blur()
 		return
@@ -952,12 +962,16 @@ func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_u
 		if not world_topology.room_plans.has(scene_path) and not portal_uid.is_empty() and not scene_loader.is_indoor_scene and not scene_loader.current_scene_path.begins_with("guest://") and data.has("room_spec"):
 			data.room_spec.exit_portal_to = scene_loader.current_scene_path
 	_remember_room()
+	if gameplay_runtime != null and not scene_path.begins_with("guest://"):
+		gameplay_runtime.active_guest_owner_meta.clear()
 	if bypass_draft:
 		world_session.scenes.erase(scene_path)
 		world_session.histories.erase(scene_path)
 	current_scene_idx = maxi(0, idx)
 	_apply_camera_header_from_scene_dict(data)
 	scene_loader.load_scene_from_dict(data, scene_path, cam_pitch_deg, cam_yaw_deg)
+	if not portal_uid.is_empty():
+		ToyboxSfx.play("door_step", self)
 	_post_scene_loaded_sync()
 	if world_session.histories.has(scene_path):
 		workbench.history_ctrl.import_snapshot(world_session.histories[scene_path])
@@ -973,10 +987,14 @@ func visit_home_bundle_dict(payload: Dictionary, persist_custom_bps: bool = fals
 	var author_tag: String = String(owner_d.get("author_id", "guest")).strip_edges()
 	var v_path: String = "guest://%s/home.json" % (author_tag if not author_tag.is_empty() else "player")
 	_remember_room()
+	if gameplay_runtime != null:
+		gameplay_runtime.active_guest_owner_meta = owner_d.duplicate(true)
 	_apply_camera_header_from_scene_dict(raw_sc)
 	var visit_report: Dictionary = scene_loader.load_home_bundle(payload, v_path, cam_pitch_deg, cam_yaw_deg, persist_custom_bps)
 	if visit_report.get("ok", false):
 		_post_scene_loaded_sync()
+	elif gameplay_runtime != null:
+		gameplay_runtime.active_guest_owner_meta.clear()
 	return visit_report
 
 
@@ -2022,6 +2040,21 @@ func _process(delta: float) -> void:
 		var pan_delta: Vector3 = (right_xz * move.x + fwd_xz * move.y) * (delta * 6.5)
 		cam_desired_target_pos.x = clampf(cam_desired_target_pos.x + pan_delta.x, cam_home_target_pos.x - cam_pan_limit_xz.x, cam_home_target_pos.x + cam_pan_limit_xz.x)
 		cam_desired_target_pos.z = clampf(cam_desired_target_pos.z + pan_delta.z, cam_home_target_pos.z - cam_pan_limit_xz.y, cam_home_target_pos.z + cam_pan_limit_xz.y)
+	elif not is_mouse_peeking and (workbench == null or not workbench.is_open) and (pocket_hud == null or not pocket_hud.is_camera_mode):
+		var follow_act: ValleyResidentActor = get_command_resident()
+		if follow_act != null and follow_act.state == ValleyResidentActor.State.WALKING:
+			var ap_f: Vector3 = follow_act.global_position
+			var dead_x: float = maxf(1.8, cam_pan_limit_xz.x * 0.36)
+			var dead_z: float = maxf(1.2, cam_pan_limit_xz.y * 0.36)
+			var want_x: float = cam_desired_target_pos.x
+			var want_z: float = cam_desired_target_pos.z
+			if absf(ap_f.x - cam_desired_target_pos.x) > dead_x:
+				want_x = ap_f.x - signf(ap_f.x - cam_desired_target_pos.x) * dead_x
+			if absf(ap_f.z - cam_desired_target_pos.z) > dead_z:
+				want_z = ap_f.z - signf(ap_f.z - cam_desired_target_pos.z) * dead_z
+			var soft_k: float = 1.0 - exp(-3.4 * delta)
+			cam_desired_target_pos.x = clampf(lerpf(cam_desired_target_pos.x, want_x, soft_k), cam_home_target_pos.x - cam_pan_limit_xz.x, cam_home_target_pos.x + cam_pan_limit_xz.x)
+			cam_desired_target_pos.z = clampf(lerpf(cam_desired_target_pos.z, want_z, soft_k), cam_home_target_pos.z - cam_pan_limit_xz.y, cam_home_target_pos.z + cam_pan_limit_xz.y)
 
 	if cam_target_pos.distance_squared_to(cam_desired_target_pos) > 0.000004:
 		cam_target_pos = cam_target_pos.lerp(cam_desired_target_pos, 1.0 - exp(-13.0 * delta))
@@ -2189,8 +2222,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				set_performance_tier(next_tier)
 				if world_session != null:
 					world_session.set_setting("performance_tier", next_tier)
-					if world_session.has_method("save_world"):
-						world_session.call("save_world")
+					save_world()
 				if pocket_hud != null and pocket_hud.has_method("show_toast"):
 					pocket_hud.call("show_toast", "已开启轻快省电模式" if next_tier == "turbo" else "已恢复细腻画质模式")
 				return

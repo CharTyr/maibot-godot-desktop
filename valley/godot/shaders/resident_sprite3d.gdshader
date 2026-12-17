@@ -63,7 +63,11 @@ void fragment() {
 		view_z += clamp(v_upright_y, 0.0, 2.05) * tan_pitch;
 	}
 	vec4 clip_p = PROJECTION_MATRIX * vec4(VERTEX.xy, view_z, 1.0);
+#if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+	DEPTH = (clip_p.z / clip_p.w) * 0.5 + 0.5;
+#else
 	DEPTH = clip_p.z / clip_p.w;
+#endif
 }
 
 void light() {

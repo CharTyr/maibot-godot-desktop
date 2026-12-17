@@ -29,7 +29,7 @@
       "sell_price": 18,
       "palette_ramp": "roof_berry_red",
       "block_id": "tree_apple_lowpoly",
-      "handheld_prop": "croissant"
+      "handheld_prop": "apple_fruit"
     },
     {
       "id": "tomato",
@@ -48,7 +48,7 @@
       "sell_price": 16,
       "palette_ramp": "fabric_coral",
       "block_id": "prop_potted_herb",
-      "handheld_prop": "croissant"
+      "handheld_prop": "apple_fruit"
     },
     {
       "id": "strawberry",
@@ -67,7 +67,7 @@
       "sell_price": 20,
       "palette_ramp": "roof_berry_red",
       "block_id": "prop_potted_herb",
-      "handheld_prop": "croissant"
+      "handheld_prop": "berry_fruit"
     },
     {
       "id": "herb_mint",
@@ -105,7 +105,7 @@
       "sell_price": 22,
       "palette_ramp": "roof_terracotta",
       "block_id": "prop_potted_herb",
-      "handheld_prop": "croissant"
+      "handheld_prop": "carrot_crop"
     },
     {
       "id": "radish",
@@ -124,7 +124,7 @@
       "sell_price": 18,
       "palette_ramp": "wall_blush",
       "block_id": "prop_potted_herb",
-      "handheld_prop": "croissant"
+      "handheld_prop": "radish_crop"
     },
     {
       "id": "daisy",
@@ -145,11 +145,31 @@
       "block_id": "prop_flowerpots",
       "handheld_prop": "paintbrush",
       "flower_genes": {
-        "colors": ["cream", "butter", "blush", "sky"],
-        "mutation_colors": ["coral", "lavender"],
-        "petal_shapes": ["rounded", "slender", "fluted"],
-        "patterns": ["solid", "gradient", "freckled"],
-        "stamen_colors": ["butter", "ochre", "coral"]
+        "colors": [
+          "cream",
+          "butter",
+          "blush",
+          "sky"
+        ],
+        "mutation_colors": [
+          "coral",
+          "lavender"
+        ],
+        "petal_shapes": [
+          "rounded",
+          "slender",
+          "fluted"
+        ],
+        "patterns": [
+          "solid",
+          "gradient",
+          "freckled"
+        ],
+        "stamen_colors": [
+          "butter",
+          "ochre",
+          "coral"
+        ]
       }
     },
     {
@@ -171,11 +191,31 @@
       "block_id": "prop_flowerpots",
       "handheld_prop": "paintbrush",
       "flower_genes": {
-        "colors": ["lavender", "sky", "blush", "cream"],
-        "mutation_colors": ["teal", "berry"],
-        "petal_shapes": ["spike", "plume", "tufted"],
-        "patterns": ["solid", "gradient", "tipped"],
-        "stamen_colors": ["cream", "butter", "lavender"]
+        "colors": [
+          "lavender",
+          "sky",
+          "blush",
+          "cream"
+        ],
+        "mutation_colors": [
+          "teal",
+          "berry"
+        ],
+        "petal_shapes": [
+          "spike",
+          "plume",
+          "tufted"
+        ],
+        "patterns": [
+          "solid",
+          "gradient",
+          "tipped"
+        ],
+        "stamen_colors": [
+          "cream",
+          "butter",
+          "lavender"
+        ]
       }
     },
     {
@@ -197,11 +237,31 @@
       "block_id": "prop_flowerpots",
       "handheld_prop": "paintbrush",
       "flower_genes": {
-        "colors": ["coral", "butter", "berry", "cream"],
-        "mutation_colors": ["lavender", "ochre"],
-        "petal_shapes": ["cup", "pointed", "ruffled"],
-        "patterns": ["solid", "flamed", "edged"],
-        "stamen_colors": ["ochre", "butter", "cream"]
+        "colors": [
+          "coral",
+          "butter",
+          "berry",
+          "cream"
+        ],
+        "mutation_colors": [
+          "lavender",
+          "ochre"
+        ],
+        "petal_shapes": [
+          "cup",
+          "pointed",
+          "ruffled"
+        ],
+        "patterns": [
+          "solid",
+          "flamed",
+          "edged"
+        ],
+        "stamen_colors": [
+          "ochre",
+          "butter",
+          "cream"
+        ]
       }
     }
   ]

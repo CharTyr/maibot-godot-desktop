@@ -196,11 +196,12 @@ func _pose(parts: Array, p: Vector3, yaw: float, flap: float) -> void:
 	parts[2].rotation.z = flap
 
 
-func animate(t: float, night: float, rain: float, wind: float) -> void:
+func animate(t: float, night: float, rain: float, wind: float, hide_insects: bool = false) -> void:
 	var day := night < 0.47 and rain < 0.14 and wind < 0.85
+	var insect_day := day and (not hide_insects)
 	for i in butterflies.size():
 		var wings: Array = butterflies[i]
-		if not day or i >= petals.size():
+		if not insect_day or i >= petals.size():
 			wings[0].visible = false
 			continue
 		var a := t * (0.86 + 0.083 * i) + i * 4.21
@@ -212,7 +213,7 @@ func animate(t: float, night: float, rain: float, wind: float) -> void:
 		_pose(wings, p, a + PI * 0.5, 0.58 + 0.68 * sin(a * 24.0))
 	for i in skimmers.size():
 		var wings: Array = skimmers[i]
-		if not day or i >= pools.size():
+		if not insect_day or i >= pools.size():
 			wings[0].visible = false
 			continue
 		var a := t * (1.37 + i * 0.34) + i * 2.3
@@ -247,7 +248,7 @@ func animate(t: float, night: float, rain: float, wind: float) -> void:
 		_pose(wings, p, yaw, flap)
 	for i in sparks.size():
 		var point: MeshInstance3D = sparks[i]
-		if night < 0.10 or rain > 0.24 or i >= lights.size() * 2:
+		if hide_insects or night < 0.10 or rain > 0.24 or i >= lights.size() * 2:
 			point.visible = false
 			continue
 		var a := t * (0.64 + 0.06 * (i % 6)) + 2.4 * i

@@ -1443,6 +1443,7 @@ func _build_resident_card() -> void:
 		res_chat_input.add_theme_font_override("font", chat_f)
 	res_chat_input.add_theme_font_size_override("font_size", 12)
 	res_chat_input.add_theme_color_override("font_color", UI.COL_LIGHT_TEXT)
+	res_chat_input.add_theme_color_override("font_placeholder_color", UI.COL_LIGHT_DIM)
 	res_chat_input.add_theme_stylebox_override("normal", UI.make_pixel_tile_style(UI.COL_LIGHT_KEY, UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 4))
 	res_chat_input.text_submitted.connect(func(_t: String) -> void: _on_send_private_chat())
 	chat_in_row.add_child(res_chat_input)
@@ -1725,8 +1726,17 @@ func _refresh_resident_card_contents() -> void:
 			var when_s := _format_journal_time_badge(item, i == visible_entries.size() - 1)
 			var who_zh := _char_display_name(String(item.get("char_id", "")))
 			var text_s := String(item.get("summary", item.get("text", "")))
+			var det_d: Dictionary = item.get("detail", {}) as Dictionary if item.get("detail", null) is Dictionary else {}
+			if det_d.get("resident_notes", null) is Dictionary:
+				var rn_map: Dictionary = det_d["resident_notes"]
+				for rn_cid in rn_map.keys():
+					var rn_raw: Variant = rn_map[rn_cid]
+					var rn_txt: String = String((rn_raw as Dictionary).get("note", "")).strip_edges() if rn_raw is Dictionary else String(rn_raw).strip_edges()
+					if not rn_txt.is_empty():
+						text_s += "（%s注：%s）" % [_char_display_name(String(rn_cid)), rn_txt]
+						break
 			var entry_id := String(item.get("entry_id", ""))
-			var is_fav := bool(item.get("favorited", false))
+			var is_fav := bool(item.get("favorite", item.get("favorited", false)))
 
 			var row := HBoxContainer.new()
 			row.add_theme_constant_override("separation", 6)
@@ -1810,6 +1820,9 @@ func _refresh_resident_chat_tab(target_cid: String, rt: ValleyGameplayRuntime) -
 
 func _on_send_private_chat() -> void:
 	if res_chat_input == null:
+		return
+	if _is_guest_scene_active():
+		show_toast("做客参观中暂不支持私聊")
 		return
 	var txt: String = res_chat_input.text.strip_edges()
 	if txt.is_empty():
@@ -1914,6 +1927,8 @@ func _refresh_resident_cohab_tab(act: ValleyResidentActor, target_cid: String, r
 			var flw_btn := _make_bag_action_btn("跟随 %s" % _char_display_name(follow_cid).left(4), func() -> void:
 				if rt != null and rt.household != null:
 					rt.household.set_follow_resident(follow_cid)
+				if game != null:
+					game.set("cam_soft_follow_enabled", true)
 				_focus_resident(follow_cid)
 				show_toast("镜头已跟随 %s" % _char_display_name(follow_cid))
 			)
@@ -1934,10 +1949,11 @@ func _refresh_resident_cohab_tab(act: ValleyResidentActor, target_cid: String, r
 					var cap_sp: String = where_sp
 					var cap_hc: String = hh_cid
 					var go_btn := _make_bag_action_btn("去找 %s" % _char_display_name(cap_hc).left(4), func() -> void:
-						if game != null and game.has_method("switch_to_scene_path"):
+						if game != null and game.has_method("load_scene_by_path"):
 							selected_resident_id = cap_hc
 							set_resident_card_open(false)
-							game.call("switch_to_scene_path", cap_sp)
+							if bool(game.call("load_scene_by_path", cap_sp)):
+								_focus_resident(cap_hc)
 					)
 					go_btn.custom_minimum_size = Vector2(82, 26)
 					res_cohab_actions_hbox.add_child(go_btn)
@@ -1963,18 +1979,20 @@ func _refresh_resident_cohab_tab(act: ValleyResidentActor, target_cid: String, r
 
 func _find_safe_invite_spawn_pos(base_pos: Vector3) -> Vector3:
 	var ng = game.get("nav_graph") if game != null else null
-	var fallback_p: Vector3 = Vector3(0.0, 0.0, 2.2) if (scene_loader != null and scene_loader.is_indoor_scene) else (base_pos + Vector3(1.25, 0.0, 0.5))
+	var existing_cnt: int = scene_loader.resident_actors.size() if scene_loader != null else 0
+	var fb_ang: float = float(existing_cnt) * 1.15
+	var fallback_p: Vector3 = (Vector3(0.0, 0.0, 1.8) + Vector3(cos(fb_ang) * 0.95, 0.0, sin(fb_ang) * 0.95)) if (scene_loader != null and scene_loader.is_indoor_scene) else (base_pos + Vector3(cos(fb_ang) * 1.35, 0.0, sin(fb_ang) * 1.35))
 	var angles: Array[float] = [0.0, 0.78, -0.78, 1.57, -1.57, 2.35, -2.35, 3.14]
-	var radii: Array[float] = [1.25, 1.75, 2.25]
+	var radii: Array[float] = [1.25, 1.75, 2.25, 2.85]
 	for rad in radii:
 		for ang in angles:
 			var cand: Vector3 = base_pos + Vector3(cos(ang) * rad, 0.0, sin(ang) * rad)
-			if ng != null and bool(ng.get("is_baked")):
-				var snapped: Dictionary = ng.find_nearest_walkable(cand, 0.9)
-				if not bool(snapped.get("found", false)):
+			if ng != null and bool(ng.get("is_baked")) and ng.has_method("find_nearest_walkable_index"):
+				var w_idx: int = int(ng.call("find_nearest_walkable_index", cand, 1.25))
+				if w_idx < 0:
 					continue
-				cand = snapped["pos"] as Vector3
-				if cand.distance_to(base_pos) < 0.90 or cand.distance_to(base_pos) > 2.85:
+				cand = ng.call("index_to_world", w_idx) as Vector3
+				if cand.distance_to(base_pos) < 0.80 or cand.distance_to(base_pos) > 3.45:
 					continue
 			var clear_ok: bool = true
 			if scene_loader != null:
@@ -2488,6 +2506,7 @@ func _build_modals() -> void:
 	studio = Studio.new()
 	studio.canceled.connect(_leave_maker)
 	studio.applied.connect(_apply_appearance)
+	studio.applied_cohab.connect(_apply_appearance_cohab)
 	add_child(studio)
 
 	shop_modal = ShopModal.new()
@@ -2977,6 +2996,25 @@ func open_modal(kind: String) -> void:
 	_modal_tw.tween_property(target_panel, "modulate:a", 1.0, 0.18)
 
 
+func _apply_appearance_cohab(recipe: Dictionary, display_name: String) -> void:
+	if active_modal != "maker" or scene_loader == null or scene_loader.current_scene_path.begins_with("guest://"):
+		return
+	var reg := scene_loader.character_registry
+	var cid := "oc_%x" % randi()
+	while reg.has_character(cid):
+		cid = "oc_%x" % randi()
+	var pack := studio.maker.generate(recipe, cid, display_name)
+	if pack.is_empty():
+		studio.message.text = "造型不完整，请重新选择"
+		return
+	var added := reg.register_custom_from_images(pack.spec, pack.images, false, false, false)
+	if not added.ok:
+		studio.message.text = "造型生成失败，请换个搭配"
+		return
+	_leave_maker()
+	_invite_resident_non_destructively(cid)
+
+
 func _apply_appearance(recipe: Dictionary, display_name: String, make_copy: bool) -> void:
 	if active_modal != "maker" or scene_loader.current_scene_path.begins_with("guest://"):
 		return
@@ -3027,6 +3065,9 @@ func _apply_appearance(recipe: Dictionary, display_name: String, make_copy: bool
 					ws_ap.get("item_ledger").call("rename_holder", current, cid)
 				if ws_ap.get("journal_ledger") != null:
 					ws_ap.get("journal_ledger").call("rename_resident", current, cid)
+				var rt_ap: ValleyGameplayRuntime = _get_runtime()
+				if rt_ap != null and rt_ap.household != null:
+					rt_ap.household.replace_resident_id(current, cid, scene_loader.current_scene_path)
 			ws_ap.call("transfer", cid, scene_loader.current_scene_path)
 	_portrait_strip_sig = ""
 	if not _is_formal_world():
@@ -3488,10 +3529,26 @@ func _share_current_home_bundle() -> void:
 	if cat == null:
 		return
 	var cur_title := _clean_scene_title(scene_loader.current_scene_path)
+	var ws_sh: Variant = game.get("world_session") if game != null else null
+	var rt_sh: ValleyGameplayRuntime = _get_runtime()
+	var author_s := "山谷主人"
+	var owner_meta := {"author_id": author_s, "home_title": cur_title}
+	if ws_sh != null:
+		var st_sh: Dictionary = ws_sh.get("settings") if ws_sh.get("settings") is Dictionary else {}
+		var isl_n := String(st_sh.get("island_name", "")).strip_edges()
+		if not isl_n.is_empty():
+			owner_meta["author_id"] = isl_n
+			owner_meta["island_name"] = isl_n
+		owner_meta["hemisphere"] = String(st_sh.get("hemisphere", "north"))
+		owner_meta["world_seed"] = int(ws_sh.get("world_seed"))
+		if ws_sh.get("world_clock") != null:
+			owner_meta["fixed_offset_sec"] = int(ws_sh.get("world_clock").get("fixed_offset_sec"))
+	if rt_sh != null and rt_sh.fishing != null and not scene_loader.is_indoor_scene:
+		owner_meta["stocked_fish"] = rt_sh.fishing.get_stocked_fish_in_scene(scene_loader.current_scene_path)
 	var bundle := ValleyHomePackage.export_portable_home_bundle_v2(
 		scene_loader,
 		cat,
-		{"author_id": "山谷主人", "home_title": cur_title},
+		owner_meta,
 		true
 	)
 	var snap_img := _capture_live_room_snapshot_img(204, 126)
@@ -4801,15 +4858,25 @@ func _on_backpack_hand_drop(item_id: String, source_kind: String) -> void:
 		_refresh_resident_card_contents()
 
 
+func _set_backpack_world_peek_fade(faded: bool) -> void:
+	if backpack_modal != null:
+		backpack_modal.modulate.a = 0.20 if faded else 1.0
+	if modal_backdrop != null and active_modal == "backpack":
+		modal_backdrop.modulate.a = 0.14 if faded else 1.0
+
+
 func _on_backpack_world_drag_moved(global_pos: Vector2, is_dragging_now: bool) -> void:
 	if game == null:
 		return
+	var outside_bag: bool = is_dragging_now and backpack_modal != null and backpack_modal.visible and (not backpack_modal.get_global_rect().has_point(global_pos))
+	_set_backpack_world_peek_fade(outside_bag)
 	var ci: ValleyCommandInput = game.get("command_input") as ValleyCommandInput
 	if ci != null:
 		ci.update_world_item_drag(global_pos, is_dragging_now)
 
 
 func _on_backpack_world_drop(item_id: String, _source_kind: String, global_pos: Vector2) -> void:
+	_set_backpack_world_peek_fade(false)
 	if game == null:
 		return
 	var ci: ValleyCommandInput = game.get("command_input") as ValleyCommandInput
@@ -4842,6 +4909,8 @@ func _on_backpack_sort_pressed() -> void:
 
 
 func _on_backpack_drag_state_changed(dragging: bool, over_hand: bool) -> void:
+	if not dragging:
+		_set_backpack_world_peek_fade(false)
 	if bag_hand_panel == null:
 		return
 	if dragging and over_hand:

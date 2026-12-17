@@ -439,8 +439,10 @@ func get_feelings_for_agent(cid: String, env_info: Dictionary = {}) -> Dictionar
 	if body_notes.is_empty():
 		body_notes.append("身体舒展轻快，感觉很自在")
 
-	var is_indoor: bool = bool(env_info.get("is_indoor", true))
-	var is_raining: bool = bool(env_info.get("is_raining", false))
+	var is_indoor: bool = bool(env_info.get("is_indoor", env_info.get("indoor", true)))
+	var weather_s: String = String(env_info.get("weather", "")).strip_edges().to_lower()
+	var is_raining: bool = bool(env_info.get("is_raining", "rain" in weather_s or "storm" in weather_s))
+	var is_snowing: bool = bool(env_info.get("is_snowing", "snow" in weather_s))
 	var near_hearth: bool = bool(env_info.get("near_hearth", false))
 	var near_lamp: bool = bool(env_info.get("near_lamp", false))
 	var season: String = String(env_info.get("season", "")).strip_edges().to_lower()
@@ -449,7 +451,9 @@ func get_feelings_for_agent(cid: String, env_info: Dictionary = {}) -> Dictionar
 		env_notes.append("炉火旁烘着柔和的暖意")
 	elif near_lamp:
 		env_notes.append("灯下光线温和")
-	if is_raining:
+	if is_snowing:
+		env_notes.append("窗外飘着细雪，屋里安静暖和" if is_indoor else "细雪轻轻落下，冬日空气清冽")
+	elif is_raining:
 		env_notes.append("窗外雨声淅沥" if is_indoor else "细雨正落下来")
 	elif not is_indoor:
 		match season:

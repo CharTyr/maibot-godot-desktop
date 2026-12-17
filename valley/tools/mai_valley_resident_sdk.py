@@ -397,6 +397,24 @@ class MaiValleyResidentClient:
             params["char_id"] = str(char_id)
         return self.call("journal.personal", params)
 
+    def annotate_journal(
+        self,
+        entry_id: str,
+        note: str,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "annotate_journal",
+            {"entry_id": str(entry_id), "note": str(note)},
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
+            queue_mode="replace",
+        )
+
 
 if __name__ == "__main__":
     import argparse

@@ -518,6 +518,40 @@ func record_participation(
 	return {"ok": false, "reason": "entry_not_found"}
 
 
+func annotate_entry(entry_id: String, char_id: String, note_text: String) -> Dictionary:
+	var clean_cid := char_id.strip_edges().to_lower()
+	var clean_note := note_text.strip_edges()
+	if clean_cid.is_empty() or clean_note.is_empty():
+		return {"ok": false, "reason": "empty_annotation"}
+	if clean_note.length() > 240:
+		clean_note = clean_note.substr(0, 240)
+	var target_idx := -1
+	if entry_id.strip_edges().is_empty():
+		for idx_r in range(entries.size() - 1, -1, -1):
+			if _entry_matches_resident(entries[idx_r], clean_cid):
+				target_idx = idx_r
+				break
+	else:
+		for idx in range(entries.size()):
+			if String((entries[idx] as Dictionary).get("entry_id", "")) == entry_id.strip_edges():
+				if _entry_matches_resident(entries[idx], clean_cid):
+					target_idx = idx
+				break
+	if target_idx < 0:
+		return {"ok": false, "reason": "entry_not_found"}
+	var e: Dictionary = entries[target_idx]
+	var det: Dictionary = (e.get("detail", {}) as Dictionary).duplicate(true) if e.get("detail", null) is Dictionary else {}
+	var notes_map: Dictionary = (det.get("resident_notes", {}) as Dictionary).duplicate(true) if det.get("resident_notes", null) is Dictionary else {}
+	notes_map[clean_cid] = {
+		"text": clean_note,
+		"updated_unix": int(Time.get_unix_time_from_system()),
+	}
+	det["resident_notes"] = notes_map
+	e["detail"] = det
+	entries[target_idx] = e
+	return {"ok": true, "entry_id": String(e.get("entry_id", "")), "char_id": clean_cid, "note": clean_note}
+
+
 func set_favorite(entry_id: String, fav: bool) -> Dictionary:
 	var target_id := entry_id.strip_edges()
 	if target_id.is_empty():

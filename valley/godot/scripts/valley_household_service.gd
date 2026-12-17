@@ -23,6 +23,35 @@ func clear() -> void:
 	rooms.clear()
 
 
+func replace_resident_id(old_cid: String, new_cid: String, scene_path: String = "") -> void:
+	var o_clean := old_cid.strip_edges()
+	var n_clean := new_cid.strip_edges()
+	if n_clean.is_empty() or o_clean == n_clean:
+		return
+	var replaced := false
+	for idx in range(residents_on_island.size()):
+		if residents_on_island[idx].to_lower() == o_clean.to_lower():
+			residents_on_island[idx] = n_clean
+			replaced = true
+			break
+	if not replaced and not has_resident(n_clean):
+		residents_on_island.append(n_clean)
+	if follow_resident_id.to_lower() == o_clean.to_lower() or follow_resident_id.is_empty():
+		follow_resident_id = n_clean
+	var prev_home: Dictionary = {}
+	for hk in resident_homes.keys():
+		if String(hk).to_lower() == o_clean.to_lower():
+			prev_home = (resident_homes[hk] as Dictionary).duplicate(true)
+			resident_homes.erase(hk)
+			break
+	prev_home["char_id"] = n_clean
+	if not scene_path.is_empty():
+		prev_home["current_scene"] = scene_path
+		if not prev_home.has("home_scene"):
+			prev_home["home_scene"] = scene_path
+	resident_homes[n_clean] = prev_home
+
+
 func has_resident(cid: String) -> bool:
 	var want: String = cid.strip_edges().to_lower()
 	for r in residents_on_island:

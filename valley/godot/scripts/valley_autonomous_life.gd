@@ -516,6 +516,9 @@ func interrupt_resident_activity(char_id: String, reason: String = "interrupted"
 	if _actor_states.has(cid):
 		(_actor_states[cid] as Dictionary)["active_job"] = {}
 	var had_rec: bool = _interrupt_reading_record_only(cid, reason)
+	var act := _find_actor(cid)
+	if act != null and act.state == ValleyResidentActor.State.WALKING and act.active_nav_meta.has("autonomy_job_tag"):
+		act.cancel_navigation("interrupted")
 	var active_sched_cmd: Dictionary = action_scheduler.get_active_command(cid)
 	if not active_sched_cmd.is_empty():
 		if String(active_sched_cmd.get("verb", "")) == "read" and reason in ["item_unavailable", "pickup_failed", "item_moved", "actor_missing", "fetch_cancelled"]:
@@ -523,9 +526,6 @@ func interrupt_resident_activity(char_id: String, reason: String = "interrupted"
 			_dispatch_next_from_scheduler(cid, fail_res)
 		elif reason != "replaced":
 			action_scheduler.cancel(cid, reason)
-	var act := _find_actor(cid)
-	if act != null and act.state == ValleyResidentActor.State.WALKING and act.active_nav_meta.has("autonomy_job_tag"):
-		act.cancel_navigation("interrupted")
 	return had_rec
 
 
@@ -752,14 +752,23 @@ func start_reading_activity(
 	else:
 		var claimed: Dictionary = _get_claimed_reading_books(cid)
 		var cands: Array[Dictionary] = ledger.find_accessible_books_for(act.char_id, scene_loader.current_scene_path, claimed, scene_loader)
+		if source == "autonomous":
+			var unfin_cands: Array[Dictionary] = []
+			for cb in cands:
+				if float((cb.get("state", {}) as Dictionary).get("reading_progress", 0.0)) < 0.9999:
+					unfin_cands.append(cb)
+			cands = unfin_cands
 		if cands.is_empty():
-			return {"ok": false, "char_id": cid, "reason": "no_accessible_book"}
+			return {"ok": false, "char_id": cid, "reason": "all_books_finished" if source == "autonomous" else "no_accessible_book"}
 		book_item = cands[0]
 		loc_kind = String((book_item.get("location", {}) as Dictionary).get("kind", ""))
 
 	var item_id: String = String(book_item.get("item_id", ""))
 	var item_title: String = String(book_item.get("title", "书籍"))
 	var cur_prog: float = float((book_item.get("state", {}) as Dictionary).get("reading_progress", 0.0))
+	if cur_prog >= 0.9999 and source != "autonomous":
+		ledger.set_reading_progress(item_id, 0.0, act.char_id)
+		cur_prog = 0.0
 	var now_unix: int = int(Time.get_unix_time_from_system())
 	_activity_seq += 1
 	var act_rec: Dictionary = {
@@ -2232,7 +2241,8 @@ func _try_micro_drama(act: ValleyResidentActor, st: Dictionary) -> bool:
 			var sk: String = String(sit.get("kind", "")).to_lower()
 			var sst: Dictionary = sit.get("state", {}) if sit.get("state", null) is Dictionary else {}
 			if (sk in ["food", "dish", "tea", "drink"]) and int(sst.get("servings_left", sst.get("servings_remaining", 0))) > 0 and float(sst.get("temp_c", 22.0)) >= 40.0:
-				var mres: Dictionary = rt.host_tabletop_shared_meal(String(sit.get("item_id", "")), "", [act.char_id], "autonomy")
+				var solo_diners: Array[String] = [act.char_id]
+				var mres: Dictionary = rt.host_tabletop_shared_meal(String(sit.get("item_id", "")), "", solo_diners, "autonomy")
 				if bool(mres.get("ok", false)):
 					st["micro_drama_cd_until"] = _sim_clock + 95.0
 					st["micro_drama_count"] = int(st.get("micro_drama_count", 0)) + 1
@@ -2500,7 +2510,11 @@ func trigger_autonomous_step_for(
 		# 存在真实可读的书时，优先自然开启一轮完整阅读，而非机械空逛
 		var ledger = _get_item_ledger()
 		if ledger != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
-			var cands_b: Array[Dictionary] = ledger.find_accessible_books_for(act.char_id, scene_loader.current_scene_path, _get_claimed_reading_books(cid), scene_loader)
+			var raw_books: Array[Dictionary] = ledger.find_accessible_books_for(act.char_id, scene_loader.current_scene_path, _get_claimed_reading_books(cid), scene_loader)
+			var cands_b: Array[Dictionary] = []
+			for rb in raw_books:
+				if float((rb.get("state", {}) as Dictionary).get("reading_progress", 0.0)) < 0.9999:
+					cands_b.append(rb)
 			if not cands_b.is_empty():
 				var read_prob: float = 0.60 if String(st.get("last_role", "")) != "reading" else 0.18
 				if _rng.randf() < read_prob:
@@ -3619,6 +3633,17 @@ func _complete_or_hold_scheduled_verb(
 			act.set_activity_posture("fishing", fish_focus, scene_loader.catalog)
 			if rt_v != null and rt_v.get("fishing") != null:
 				var cur_cast: Dictionary = rt_v.fishing.get_active_cast_for(cid)
+				if cur_cast.is_empty() and main_ctrl != null and main_ctrl.get("terrain_grid") != null:
+					var wc_auto: Variant = cmd.get("water_cell", cmd_meta.get("water_cell", null))
+					if wc_auto != null:
+						rt_v.fishing.start_cast({
+							"actor_id": act.char_id,
+							"controller": "resident",
+							"water_cell": wc_auto,
+							"shore_pos": act.current_anchor_pos,
+							"already_at_shore": true,
+						}, main_ctrl.get("terrain_grid"), ws_v.item_ledger if ws_v != null else null)
+						cur_cast = rt_v.fishing.get_active_cast_for(cid)
 				if not cur_cast.is_empty():
 					if String(cur_cast.get("phase", "")) == "walking_to_shore":
 						rt_v.fishing.arrive_at_shore(String(cur_cast.get("cast_id", "")))
@@ -3830,7 +3855,7 @@ func notify_newly_placed_furniture(changed_uids: Array) -> Dictionary:
 		var lbl: String = _clean_consumer_label(String(meta.get("label", "")), "新家具")
 		if act.state == ValleyResidentActor.State.STANDING:
 			act.trigger_greet_hop()
-		act.show_pixel_bubble("happy", "新家具", 2.6)
+		act.show_pixel_bubble("happy", "", 2.6)
 		var want_verb: String = "walk"
 		if "seat" in bid or "chair" in bid or "bench" in bid or "sofa" in bid or "bed" in bid or tags.has("seating"):
 			want_verb = "sit"

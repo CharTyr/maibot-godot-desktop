@@ -632,7 +632,8 @@ func _compute_smart_placement(
 		"has_overlap": has_overlap,
 		"can_commit": allow_commit,
 		"invalid_reason": invalid_reason,
-		"wall_mounted": wall_mounted
+		"wall_mounted": wall_mounted,
+		"support_rids": support_rids
 	}
 
 

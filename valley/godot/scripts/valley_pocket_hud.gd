@@ -119,10 +119,12 @@ var res_chat_input: LineEdit
 var res_chat_send_btn: UI.PocketKeyButton
 var res_comfort_hbox: HBoxContainer
 var res_friends_vbox: VBoxContainer
+var res_cohab_actions_hbox: HFlowContainer = null
 var res_roster_grid: GridContainer
 var res_bag_vbox: VBoxContainer
 var _listed_friends: Array[String] = []
 var _listed_roster: Array[String] = []
+var _res_foot_hbox: HBoxContainer = null
 var btn_res_chat: UI.PocketKeyButton
 var btn_res_seat: UI.PocketKeyButton
 var btn_res_maker: UI.PocketKeyButton
@@ -147,6 +149,7 @@ var backpack_grid_canvas: Control
 var bag_portrait_rect: TextureRect
 var bag_title_lbl: Label
 var bag_capacity_lbl: Label
+var _bag_tab_player: UI.PocketKeyButton = null
 var btn_bag_holder_toggle: UI.PocketKeyButton = null
 var bag_holder_mode: String = "player"
 var btn_bag_sort: UI.PocketKeyButton
@@ -156,6 +159,8 @@ var bag_info_vbox: VBoxContainer
 var bag_room_vbox: VBoxContainer
 var _bag_left_scroll: ScrollContainer = null
 var _bag_left_col: VBoxContainer = null
+var _bag_head_hbox: HBoxContainer = null
+var _bag_face_box: Control = null
 var _bag_info_panel: UI.PocketLcdPanel = null
 var _bag_room_panel: UI.PocketLcdPanel = null
 var _bag_close_btn: UI.PocketKeyButton = null
@@ -356,6 +361,12 @@ func _apply_compact_bar_geometry() -> void:
 		btn_residents.custom_minimum_size = Vector2(68, 32) if is_compact_companion else Vector2(76, 44)
 	if btn_settings != null:
 		btn_settings.custom_minimum_size = Vector2(32, 32) if is_compact_companion else Vector2(40, 44)
+	if btn_milestones != null:
+		btn_milestones.custom_minimum_size = Vector2(34, 22) if is_compact_companion else Vector2(46, 24)
+		btn_milestones.display_label = "记" if is_compact_companion else "记事"
+		btn_milestones.queue_redraw()
+		if _milestones_dot != null:
+			_milestones_dot.position = Vector2(26, 2) if is_compact_companion else Vector2(38, 2)
 	var dock_btn_sz := Vector2(62, 32) if is_compact_companion else Vector2(78, 40)
 	for b in [btn_dock_bag, btn_dock_map, btn_dock_camera, btn_dock_encyclopedia, btn_dock_build]:
 		if b != null:
@@ -364,15 +375,24 @@ func _apply_compact_bar_geometry() -> void:
 	if resident_card != null:
 		var win_now: Vector2 = _get_active_window_size()
 		var cw: float = minf(296.0, win_now.x - 16.0)
-		var ch: float = minf(296.0, win_now.y - 54.0) if is_compact_companion else 354.0
+		var ch: float = minf(306.0, win_now.y - 48.0) if is_compact_companion else 354.0
 		resident_card.offset_left = -m_px - cw
 		resident_card.offset_right = -m_px
-		resident_card.offset_top = m_px + (38.0 if is_compact_companion else 56.0)
+		resident_card.offset_top = m_px + (32.0 if is_compact_companion else 56.0)
 		resident_card.offset_bottom = resident_card.offset_top + ch
 	if res_lcd_box != null:
-		res_lcd_box.custom_minimum_size = Vector2(240, 110) if is_compact_companion else Vector2(268, 176)
+		res_lcd_box.custom_minimum_size = Vector2(240, 138) if is_compact_companion else Vector2(268, 176)
 	if _res_pages_holder != null:
-		_res_pages_holder.custom_minimum_size = Vector2(224, 96) if is_compact_companion else Vector2(250, 158)
+		_res_pages_holder.custom_minimum_size = Vector2(224, 130) if is_compact_companion else Vector2(250, 158)
+	for rb_ft in [btn_res_chat, btn_res_dress, btn_res_seat]:
+		if rb_ft != null:
+			rb_ft.custom_minimum_size.y = 26 if is_compact_companion else 34
+			rb_ft.queue_redraw()
+	if res_roster_grid != null:
+		res_roster_grid.add_theme_constant_override("v_separation", 4 if is_compact_companion else 6)
+		for rc_b in res_roster_grid.get_children():
+			if rc_b is Button:
+				(rc_b as Button).custom_minimum_size.y = 24 if is_compact_companion else 30
 	if _milestones_scroll != null:
 		var m_win: Vector2 = _get_active_window_size()
 		_milestones_scroll.custom_minimum_size = Vector2(246, minf(210.0, maxf(140.0, m_win.y - 120.0))) if is_compact_companion else Vector2(260, 290)
@@ -400,7 +420,7 @@ func _adapt_modals_to_viewport() -> void:
 				backpack_grid_canvas.call("set_slot_metrics", 46, 4)
 			else:
 				backpack_grid_canvas.call("set_slot_metrics", 70, 8)
-		var lw: float = 176.0 if compact else 252.0
+		var lw: float = 194.0 if compact else 252.0
 		if _bag_left_scroll != null:
 			_bag_left_scroll.custom_minimum_size = Vector2(lw, 0)
 		if _bag_left_col != null:
@@ -411,14 +431,27 @@ func _adapt_modals_to_viewport() -> void:
 			_bag_info_panel.custom_minimum_size = Vector2(lw - 4.0, 96 if compact else 116)
 		if _bag_room_panel != null:
 			_bag_room_panel.custom_minimum_size = Vector2(lw - 4.0, 88 if compact else 118)
+		if _bag_head_hbox != null:
+			_bag_head_hbox.add_theme_constant_override("separation", 4 if compact else 10)
+		if _bag_face_box != null:
+			_bag_face_box.visible = not compact
 		if bag_title_lbl != null:
 			bag_title_lbl.add_theme_font_size_override("font_size", 12 if compact else 24)
+		if _bag_tab_player != null:
+			_bag_tab_player.custom_minimum_size = Vector2(72, 26) if compact else Vector2(92, 30)
+			_bag_tab_player.display_label = "行囊" if compact else "小岛行囊"
+			_bag_tab_player.queue_redraw()
 		if btn_bag_holder_toggle != null:
-			btn_bag_holder_toggle.custom_minimum_size = Vector2(92, 28) if compact else Vector2(96, 32)
+			btn_bag_holder_toggle.custom_minimum_size = Vector2(72, 26) if compact else Vector2(96, 30)
+			btn_bag_holder_toggle.queue_redraw()
 		if btn_bag_sort != null:
-			btn_bag_sort.custom_minimum_size = Vector2(64, 28) if compact else Vector2(78, 32)
+			btn_bag_sort.custom_minimum_size = Vector2(72, 26) if compact else Vector2(76, 30)
+			btn_bag_sort.queue_redraw()
 		if _bag_close_btn != null:
-			_bag_close_btn.custom_minimum_size = Vector2(64, 28) if compact else Vector2(72, 32)
+			_bag_close_btn.icon_only = compact
+			_bag_close_btn.display_label = "" if compact else "关闭"
+			_bag_close_btn.custom_minimum_size = Vector2(30, 26) if compact else Vector2(72, 30)
+			_bag_close_btn.queue_redraw()
 
 	if map_modal != null:
 		var m_hw: float = minf(262.0 if compact else 370.0, max_hw)
@@ -550,6 +583,8 @@ func _set_companion_quiet(quiet: bool, animate: bool) -> void:
 			top_right_portraits_box.modulate.a = bar_alpha
 		if bottom_dock_shell != null:
 			bottom_dock_shell.modulate.a = bar_alpha
+	if is_compact_companion:
+		sync_top_bar()
 	if world_bubble_overlay != null:
 		world_bubble_overlay.queue_redraw()
 
@@ -649,7 +684,7 @@ func show_toast(msg: String) -> void:
 		var wp_node: Variant = onboarding_flow.get("_whisper_pill")
 		if wp_node is Control and (wp_node as Control).visible:
 			whisper_on = true
-	var toast_top: float = 52.0 if whisper_on else (EDGE_MARGIN + 6.0)
+	var toast_top: float = 46.0 if is_compact_companion else (52.0 if whisper_on else (EDGE_MARGIN + 6.0))
 	hud_toast_shell.offset_top = toast_top
 	hud_toast_shell.offset_bottom = toast_top + 32.0
 	if is_inside_tree():
@@ -1029,6 +1064,7 @@ func _refresh_milestones_popover() -> void:
 		_milestones_vbox.add_child(UI.make_label("小岛正在记录生活", UI.COL_LIGHT_DIM, 12))
 		return
 	var rows: Array[Dictionary] = rt.milestones.list_milestones()
+	var used_coral_cta := false
 	for r in rows:
 		var hbox := HBoxContainer.new()
 		hbox.add_theme_constant_override("separation", 6)
@@ -1047,7 +1083,9 @@ func _refresh_milestones_popover() -> void:
 
 		if st == "completed":
 			var cap_mid: String = mid
-			var claim_btn := UI.PocketKeyButton.new("", "领取奖励", false, "coral", Vector2(54, 24), false, "领取")
+			var btn_tone: String = "mint" if used_coral_cta else "coral"
+			used_coral_cta = true
+			var claim_btn := UI.PocketKeyButton.new("", "领取奖励", false, btn_tone, Vector2(54, 24), false, "领取")
 			claim_btn.pressed.connect(func() -> void:
 				var c_res: Dictionary = rt.claim_island_milestone(cap_mid)
 				if bool(c_res.get("ok", false)):
@@ -1434,6 +1472,12 @@ func _build_resident_card() -> void:
 	res_friends_vbox.add_theme_constant_override("separation", 5)
 	cohab_col.add_child(res_friends_vbox)
 
+	res_cohab_actions_hbox = HFlowContainer.new()
+	res_cohab_actions_hbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	res_cohab_actions_hbox.add_theme_constant_override("h_separation", 5)
+	res_cohab_actions_hbox.add_theme_constant_override("v_separation", 4)
+	cohab_col.add_child(res_cohab_actions_hbox)
+
 	res_roster_grid = GridContainer.new()
 	res_roster_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	res_roster_grid.columns = 2
@@ -1456,6 +1500,7 @@ func _build_resident_card() -> void:
 	var foot_hbox := HBoxContainer.new()
 	foot_hbox.add_theme_constant_override("separation", 8)
 	vbox.add_child(foot_hbox)
+	_res_foot_hbox = foot_hbox
 
 	btn_res_chat = UI.PocketKeyButton.new("chat", "搭话", false, "normal", Vector2(128, 34), false, "搭话")
 	btn_res_chat.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1520,6 +1565,11 @@ func set_resident_card_open(open_state: bool, focus_actor: ValleyResidentActor =
 			game.get("command_input").clear_transient_fishing_ui(false)
 			game.get("command_input").dismiss_popups()
 	UI.play_sfx("drawer", self)
+	if bottom_dock_shell != null and is_compact_companion:
+		var wb_open_rc: bool = workbench != null and workbench.is_open
+		var ob_act_rc: bool = onboarding_flow != null and onboarding_flow.is_active()
+		var show_ev_rc: bool = (not wb_open_rc) and (not is_camera_mode) and (not _is_capturing_photo) and (not ob_act_rc)
+		bottom_dock_shell.visible = show_ev_rc and (not is_resident_card_open)
 	sync_top_bar()
 	if is_instance_valid(_resident_tw):
 		_resident_tw.kill()
@@ -1626,6 +1676,8 @@ func _refresh_resident_card_contents() -> void:
 	var reg := scene_loader.character_registry
 	btn_res_maker.visible = not scene_loader.current_scene_path.begins_with("guest://")
 	var act := _resolve_active_resident()
+	if _res_foot_hbox != null:
+		_res_foot_hbox.visible = (active_res_tab == 0 or active_res_tab == 2)
 	btn_res_dress.visible = btn_res_maker.visible and act != null and act.char_id.begins_with("oc_") and act.character_spec.has("appearance")
 	for key in [btn_res_chat, btn_res_seat]:
 		key.disabled = act == null
@@ -1851,6 +1903,45 @@ func _refresh_resident_cohab_tab(act: ValleyResidentActor, target_cid: String, r
 			row.get_node("Marker").texture = UI.get_icon("check" if other == act else "pin", UI.COL_LIGHT_TEXT, 12)
 		index += 1
 
+	# 当前同住伙伴快捷操作条（镜头跟随 / 切去所在处 / 暂离小岛，同时保留上方整行按钮点击聚焦）
+	if res_cohab_actions_hbox != null:
+		for c in res_cohab_actions_hbox.get_children():
+			res_cohab_actions_hbox.remove_child(c)
+			c.queue_free()
+		var ws_co = game.get("world_session") if game != null else null
+		if act != null and not _is_guest_scene_active():
+			var follow_cid: String = act.char_id
+			var flw_btn := _make_bag_action_btn("跟随 %s" % _char_display_name(follow_cid).left(4), func() -> void:
+				if rt != null and rt.household != null:
+					rt.household.set_follow_resident(follow_cid)
+				_focus_resident(follow_cid)
+				show_toast("镜头已跟随 %s" % _char_display_name(follow_cid))
+			)
+			flw_btn.custom_minimum_size = Vector2(78, 26)
+			res_cohab_actions_hbox.add_child(flw_btn)
+			var all_hh: Array[String] = rt.household.get_residents_on_island() if (rt != null and rt.household != null) else []
+			if all_hh.size() > 1 and rt.household.has_resident(follow_cid):
+				var dep_btn := _make_bag_action_btn("暂离", _depart_resident_cleanly.bind(follow_cid))
+				dep_btn.custom_minimum_size = Vector2(52, 26)
+				res_cohab_actions_hbox.add_child(dep_btn)
+		if rt != null and rt.household != null and ws_co != null and not _is_guest_scene_active():
+			var cur_sp: String = scene_loader.current_scene_path if scene_loader != null else ""
+			for hh_cid in rt.household.get_residents_on_island():
+				if present.has(hh_cid):
+					continue
+				var where_sp: String = String(ws_co.get_resident_scene(hh_cid)) if ws_co.has_method("get_resident_scene") else ""
+				if not where_sp.is_empty() and where_sp != cur_sp:
+					var cap_sp: String = where_sp
+					var cap_hc: String = hh_cid
+					var go_btn := _make_bag_action_btn("去找 %s" % _char_display_name(cap_hc).left(4), func() -> void:
+						if game != null and game.has_method("switch_to_scene_path"):
+							selected_resident_id = cap_hc
+							set_resident_card_open(false)
+							game.call("switch_to_scene_path", cap_sp)
+					)
+					go_btn.custom_minimum_size = Vector2(82, 26)
+					res_cohab_actions_hbox.add_child(go_btn)
+
 	# 非破坏性邀请同住（绝不静默删旧居民！）
 	if res_roster_grid == null or reg == null:
 		return
@@ -1866,7 +1957,7 @@ func _refresh_resident_cohab_tab(act: ValleyResidentActor, target_cid: String, r
 			c.queue_free()
 		for ucid in uninvited:
 			var inv_btn := _make_bag_action_btn("邀请 " + _char_display_name(ucid), _invite_resident_non_destructively.bind(ucid))
-			inv_btn.custom_minimum_size = Vector2(114, 30)
+			inv_btn.custom_minimum_size = Vector2(114, 24 if is_compact_companion else 30)
 			res_roster_grid.add_child(inv_btn)
 
 
@@ -1947,6 +2038,46 @@ func _invite_resident_non_destructively(want_cid: String) -> void:
 		_listed_roster = []
 		sync_top_bar()
 		_refresh_resident_card_contents()
+
+
+func _depart_resident_cleanly(target_cid: String) -> void:
+	if scene_loader == null or game == null or _is_guest_scene_active():
+		return
+	var rt: ValleyGameplayRuntime = _get_runtime()
+	var ws = game.get("world_session")
+	if rt == null or rt.household == null:
+		return
+	var rem_res: Dictionary = rt.household.remove_resident(
+		target_cid,
+		false,
+		ws,
+		scene_loader,
+		float(ws.solar_hour) if ws != null else 10.5,
+		ws.item_ledger if ws != null else null,
+		rt.economy,
+		rt.shared_activity,
+		"player"
+	)
+	if not bool(rem_res.get("ok", false)):
+		show_toast("至少需要留下一位伙伴")
+		return
+	var live_act := _find_live_resident_by_cid(target_cid)
+	if live_act != null and is_instance_valid(live_act):
+		if scene_loader.has_method("release_seat_for"):
+			scene_loader.release_seat_for(live_act)
+		scene_loader.resident_actors.erase(live_act)
+		live_act.queue_free()
+	var next_cid: String = String(rem_res.get("follow_resident_id", ""))
+	if not next_cid.is_empty():
+		selected_resident_id = next_cid
+	inspected_resident_actor = _find_live_resident_by_cid(selected_resident_id)
+	_portrait_strip_sig = ""
+	_listed_friends = []
+	_listed_roster = []
+	UI.play_sfx("tab", self)
+	show_toast("%s 暂时离开去旅行了" % _char_display_name(target_cid))
+	sync_top_bar()
+	_refresh_resident_card_contents()
 
 
 func _get_item_ledger():
@@ -2541,10 +2672,12 @@ func _build_modals() -> void:
 	bag_head.add_theme_constant_override("separation", 10)
 	bag_head.alignment = BoxContainer.ALIGNMENT_CENTER
 	bag_root.add_child(bag_head)
+	_bag_head_hbox = bag_head
 
 	var bag_face_box := UI.PocketLcdPanel.new(false, 8, 3, 3)
 	bag_face_box.custom_minimum_size = Vector2(38, 38)
 	bag_head.add_child(bag_face_box)
+	_bag_face_box = bag_face_box
 
 	bag_portrait_rect = TextureRect.new()
 	bag_portrait_rect.custom_minimum_size = Vector2(32, 32)
@@ -2564,19 +2697,30 @@ func _build_modals() -> void:
 	bag_capacity_lbl = UI.make_label("已放 0 / 20 格", UI.COL_LIGHT_DIM, 12)
 	bag_title_col.add_child(bag_capacity_lbl)
 
-	btn_bag_holder_toggle = UI.PocketKeyButton.new("user", "切换我的口袋与伙伴口袋", false, "mint", Vector2(96, 32), false, "伙伴口袋")
+	_bag_tab_player = UI.PocketKeyButton.new("folder", "查看小岛行囊", false, "mint", Vector2(88, 30), false, "小岛行囊")
+	_bag_tab_player.pressed.connect(func() -> void:
+		if bag_holder_mode != "player":
+			UI.play_sfx("tab", self)
+			bag_holder_mode = "player"
+			selected_bag_item_id = ""
+			_rebuild_backpack_modal()
+	)
+	bag_head.add_child(_bag_tab_player)
+
+	btn_bag_holder_toggle = UI.PocketKeyButton.new("user", "查看伙伴口袋", false, "normal", Vector2(94, 30), false, "伙伴口袋")
 	btn_bag_holder_toggle.pressed.connect(func() -> void:
+		UI.play_sfx("tab", self)
 		bag_holder_mode = "resident" if bag_holder_mode == "player" else "player"
 		selected_bag_item_id = ""
 		_rebuild_backpack_modal()
 	)
 	bag_head.add_child(btn_bag_holder_toggle)
 
-	btn_bag_sort = UI.PocketKeyButton.new("sparkle", "整理口袋物品", false, "normal", Vector2(78, 32), false, "整理")
+	btn_bag_sort = UI.PocketKeyButton.new("sparkle", "整理口袋物品", false, "normal", Vector2(74, 30), false, "整理")
 	btn_bag_sort.pressed.connect(_on_backpack_sort_pressed)
 	bag_head.add_child(btn_bag_sort)
 
-	_bag_close_btn = UI.PocketKeyButton.new("close", "关闭背包", false, "normal", Vector2(72, 32), false, "关闭")
+	_bag_close_btn = UI.PocketKeyButton.new("close", "关闭背包", false, "normal", Vector2(68, 30), false, "关闭")
 	_bag_close_btn.pressed.connect(func() -> void: open_modal(""))
 	bag_head.add_child(_bag_close_btn)
 
@@ -3841,7 +3985,7 @@ func sync_all_state() -> void:
 	var show_everyday := (not wb_open) and (not is_camera_mode) and (not _is_capturing_photo) and (not onboarding_active)
 	top_left_shell.visible = show_everyday
 	top_right_portraits_box.visible = show_everyday
-	bottom_dock_shell.visible = show_everyday
+	bottom_dock_shell.visible = show_everyday and not (is_compact_companion and is_resident_card_open)
 	if not show_everyday and milestones_popover != null:
 		milestones_popover.visible = false
 
@@ -3875,11 +4019,11 @@ func sync_top_bar() -> void:
 		_date_lbl.text = String(clk_info.get("date_str", ""))
 		_date_lbl.visible = (not is_guest) and (not is_compact_companion) and (not _date_lbl.text.is_empty())
 	if _wallet_box != null:
-		_wallet_box.visible = (not is_guest) and (not is_compact_companion)
+		_wallet_box.visible = (not is_guest) and (not is_companion_quiet)
 	if _wallet_lbl != null:
 		_wallet_lbl.text = str(int(clk_info.get("player_coins", 0)))
 	if btn_milestones != null:
-		btn_milestones.visible = (not is_guest) and (not is_compact_companion) and (rt != null and rt.milestones != null)
+		btn_milestones.visible = (not is_guest) and (not is_companion_quiet) and (rt != null and rt.milestones != null)
 		if _milestones_dot != null and rt != null and rt.milestones != null:
 			_milestones_dot.visible = int(rt.milestones.get_claimable_count()) > 0
 	if milestones_popover != null and milestones_popover.visible:
@@ -3995,13 +4139,24 @@ func _rebuild_backpack_modal() -> void:
 	var act := _find_live_resident_by_cid(holder_cid)
 	var reg: ValleyCharacterRegistry = scene_loader.character_registry if scene_loader != null else null
 
+	var is_formal_bag: bool = _is_formal_world()
+	var partner_cid_lbl: String = _resolve_companion_holder_id()
+	var partner_tab_txt: String = "伙伴" if is_compact_companion else ("%s口袋" % _char_display_name(partner_cid_lbl).left(3) if not partner_cid_lbl.is_empty() else "伙伴口袋")
+	if _bag_tab_player != null:
+		_bag_tab_player.visible = is_formal_bag
+		_bag_tab_player.display_label = "行囊" if is_compact_companion else "小岛行囊"
+		_bag_tab_player.set_active_mint(holder_cid == "player")
+		_bag_tab_player.queue_redraw()
 	if btn_bag_holder_toggle != null:
-		btn_bag_holder_toggle.visible = _is_formal_world()
-		var next_lbl_b: String = "伙伴口袋" if holder_cid == "player" else "我的口袋"
-		btn_bag_holder_toggle.display_label = next_lbl_b
-		btn_bag_holder_toggle.text = "   " + next_lbl_b
+		btn_bag_holder_toggle.visible = is_formal_bag
+		btn_bag_holder_toggle.display_label = partner_tab_txt
+		btn_bag_holder_toggle.text = "   " + partner_tab_txt
 		btn_bag_holder_toggle.set_active_mint(holder_cid != "player")
 		btn_bag_holder_toggle.queue_redraw()
+	if bag_hand_panel != null:
+		bag_hand_panel.visible = (holder_cid != "player")
+		if backpack_grid_canvas != null:
+			backpack_grid_canvas.hand_drop_zone = bag_hand_panel if bag_hand_panel.visible else null
 	if bag_portrait_rect != null:
 		if holder_cid == "player":
 			bag_portrait_rect.texture = UI.get_icon("folder", UI.COL_LIGHT_TEXT, 24)
@@ -4049,6 +4204,12 @@ func _rebuild_backpack_modal() -> void:
 		var bake_all: Array = []
 		for bi in bag_items:
 			bake_all.append(bi)
+			if _is_item_container_or_tray(bi):
+				var bid_c: String = String(bi.get("item_id", ""))
+				for ch_in in ledger.get_container_children(bid_c):
+					bake_all.append(ch_in)
+				for ch_sf in ledger.get_surface_carried_items(bid_c):
+					bake_all.append(ch_sf)
 		if not held_item.is_empty():
 			bake_all.append(held_item)
 		for ri in room_items:
@@ -4056,8 +4217,19 @@ func _rebuild_backpack_modal() -> void:
 		BackpackGridView.ensure_items_baked(baker, bake_all)
 		if baker.has_signal("thumbnails_ready") and not baker.thumbnails_ready.is_connected(_on_backpack_thumbnails_ready):
 			baker.thumbnails_ready.connect(_on_backpack_thumbnails_ready)
-	backpack_grid_canvas.set_items(bag_items, selected_bag_item_id)
-	_rebuild_backpack_hand_slot(ledger, holder_cid, act, held_item)
+	if _bag_room_panel != null:
+		_bag_room_panel.visible = (not is_compact_companion) or (not room_items.is_empty())
+	var decorated_bag_items: Array[Dictionary] = []
+	for bi_raw in bag_items:
+		var bi_copy: Dictionary = bi_raw.duplicate(true)
+		if _is_item_container_or_tray(bi_copy):
+			var bi_id: String = String(bi_copy.get("item_id", ""))
+			var fill_cnt: int = ledger.get_container_children(bi_id).size() + ledger.get_surface_carried_items(bi_id).size()
+			bi_copy["_ui_fill_count"] = fill_cnt
+		decorated_bag_items.append(bi_copy)
+	backpack_grid_canvas.set_items(decorated_bag_items, selected_bag_item_id)
+	if bag_hand_panel != null and bag_hand_panel.visible:
+		_rebuild_backpack_hand_slot(ledger, holder_cid, act, held_item)
 	_rebuild_backpack_inspector(ledger, holder_cid, act, sel_item)
 	_rebuild_backpack_room_list(ledger, holder_cid, act, room_items)
 
@@ -4245,6 +4417,37 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 	var rt_insp: ValleyGameplayRuntime = _get_runtime()
 	var is_player_bag: bool = (holder_cid.to_lower() == "player")
 	var can_surface_op: bool = (act != null) or is_player_bag
+	if sel_kind_s == "seed":
+		act_row.add_child(_make_bag_action_btn("去花圃播种", func() -> void:
+			open_modal("")
+			show_toast("点击空花圃即可种下这包种子")
+		))
+	if sel_kind_s == "fish":
+		if rt_insp != null and scene_loader != null and not scene_loader.is_indoor_scene and lkind == "backpack":
+			act_row.add_child(_make_bag_action_btn("放养进池塘", func() -> void:
+				var st_f: Dictionary = rt_insp.stock_caught_fish_to_pond(cap_id)
+				if bool(st_f.get("ok", false)):
+					show_toast("已放养进岛上池塘")
+					selected_bag_item_id = ""
+					_rebuild_backpack_modal()
+				else:
+					show_toast(String(st_f.get("reason_zh", "池塘里已经很热闹了")))
+			))
+		act_row.add_child(_make_bag_action_btn("查看图鉴", func() -> void:
+			open_modal("encyclopedia")
+		))
+	if is_player_bag and lkind == "backpack" and not _is_item_container_or_tray(sel_item) and act != null and rt_insp != null:
+		var gift_target_cid: String = act.char_id
+		act_row.add_child(_make_bag_action_btn("转交 %s" % _char_display_name(gift_target_cid).left(3), func() -> void:
+			var gr_p: Dictionary = rt_insp.gift_or_show_item_to_resident("player", gift_target_cid, cap_id, "give")
+			if bool(gr_p.get("ok", false)):
+				UI.play_sfx("success", self)
+				show_toast("已交给 %s" % _char_display_name(gift_target_cid))
+				selected_bag_item_id = ""
+				_rebuild_backpack_modal()
+			else:
+				show_toast(String(gr_p.get("reason_zh", "对方口袋装不下了")))
+		))
 	if is_dish_kind or sel_kind_s == "fruit":
 		act_row.add_child(_make_bag_action_btn("品尝", func() -> void:
 			_taste_selected_bag_item(cap_id)
@@ -4415,15 +4618,16 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 				var ci_id: String = String(ci.get("item_id", ""))
 				var ci_k: String = String(ci.get("kind", "")).to_lower()
 				var ci_row := HBoxContainer.new()
-				ci_row.add_theme_constant_override("separation", 4)
+				ci_row.add_theme_constant_override("separation", 2 if is_compact_companion else 4)
 				ci_row.alignment = BoxContainer.ALIGNMENT_CENTER
-				var ci_art := BackpackGridView.ItemArtPreview.new(Vector2(20, 20))
+				var ci_art := BackpackGridView.ItemArtPreview.new(Vector2(16, 16) if is_compact_companion else Vector2(20, 20))
 				ci_art.set_item(ci, workbench.thumb_baker if workbench != null else null)
 				ci_row.add_child(ci_art)
 				var ci_lbl := UI.make_label(String(ci.get("title", "物品")), UI.COL_LIGHT_TEXT, 12)
 				ci_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 				ci_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 				ci_row.add_child(ci_lbl)
+				var cbtn_sz := Vector2(36, 22) if is_compact_companion else Vector2(44, 24)
 				if ci_k == "fish" and scene_loader != null and not scene_loader.is_indoor_scene:
 					var st_btn := _make_bag_action_btn("放养", func() -> void:
 						var tk_r: Dictionary = rt_insp.take_item_from_container_op(ci_id, holder_cid, holder_cid)
@@ -4437,7 +4641,7 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 						else:
 							show_toast(String(tk_r.get("reason_zh", "背包已满")))
 					)
-					st_btn.custom_minimum_size = Vector2(44, 24)
+					st_btn.custom_minimum_size = cbtn_sz
 					ci_row.add_child(st_btn)
 				var tk_btn := _make_bag_action_btn("取出", func() -> void:
 					var tk_r2: Dictionary = rt_insp.take_item_from_container_op(ci_id, holder_cid, holder_cid)
@@ -4447,7 +4651,7 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 					else:
 						show_toast(String(tk_r2.get("reason_zh", "背包已满")))
 				)
-				tk_btn.custom_minimum_size = Vector2(44, 24)
+				tk_btn.custom_minimum_size = cbtn_sz
 				ci_row.add_child(tk_btn)
 				bag_info_vbox.add_child(ci_row)
 

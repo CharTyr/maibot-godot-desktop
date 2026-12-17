@@ -950,55 +950,44 @@ class FloorplanCanvas extends Control:
 		if home_key == "__outdoor__":
 			if is_formal_mode:
 				var settlement_stage: String = "cottage"
-				if hud.get("game") != null and hud.get("game").get("gameplay_runtime") != null:
-					var rt_fp = hud.get("game").get("gameplay_runtime")
+				var rt_fp: Variant = null
+				var game_fp: Variant = hud.get("game")
+				if game_fp != null and game_fp.get("gameplay_runtime") != null:
+					rt_fp = game_fp.get("gameplay_runtime")
 					if rt_fp.get("onboarding") != null:
 						settlement_stage = String(rt_fp.get("onboarding").get("settlement_stage"))
 				var out_p := ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH
-				var out_t := topo.get_friendly_title(out_p)
-				var yard_rect := Rect2(Vector2(w * 0.5 - 110.0, h * 0.54 if settlement_stage != "wild" else h * 0.38), Vector2(220.0, 96.0))
+				var out_t := String(hud.call("_clean_scene_title", out_p)) if hud.has_method("_clean_scene_title") else topo.get_friendly_title(out_p)
+				var map_m: float = 16.0
+				var map_w: float = maxf(180.0, w - map_m * 2.0)
+				var map_h: float = maxf(120.0, h - map_m * 2.0)
+				var map_rect := Rect2(Vector2(roundf((w - map_w) * 0.5), roundf((h - map_h) * 0.5)), Vector2(roundf(map_w), roundf(map_h)))
 				room_boxes.append({
 					"path": out_p,
 					"label": out_t,
 					"tag": "主岛",
-					"rect": yard_rect,
+					"rect": map_rect,
 					"is_outdoor": true,
+					"is_live_island_map": true,
 					"archetype": "outdoor"
 				})
-				if settlement_stage == "tent":
-					var tent_p := ValleyWorldTopology.FORMAL_STARTER_TENT_PATH
-					var tent_rect := Rect2(Vector2(w * 0.5 - 76.0, yard_rect.position.y - 108.0), Vector2(152.0, 88.0))
+				if settlement_stage != "wild":
+					var home_p := ValleyWorldTopology.FORMAL_STARTER_TENT_PATH if settlement_stage == "tent" else ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH
+					var home_t := "露营帐篷" if settlement_stage == "tent" else topo.get_friendly_title(home_p)
+					var tent_wpos: Vector3 = rt_fp.onboarding.get_tent_pos_vec3(Vector3(-2.2, 0.0, -2.6)) if (rt_fp != null and rt_fp.get("onboarding") != null) else Vector3(-2.2, 0.0, -2.6)
+					var tg_fp: Variant = game_fp.get("terrain_grid") if game_fp != null else null
+					var home_pt: Vector2 = _world_xz_to_island_map(tent_wpos, map_rect, tg_fp)
+					var hb_sz := Vector2(58.0, 40.0) if settlement_stage == "tent" else Vector2(68.0, 44.0)
+					var home_r := Rect2(Vector2(roundf(clampf(home_pt.x - hb_sz.x * 0.5, map_rect.position.x + 12.0, map_rect.end.x - hb_sz.x - 12.0)), roundf(clampf(home_pt.y - hb_sz.y * 0.5, map_rect.position.y + 12.0, map_rect.end.y - hb_sz.y - 12.0))), hb_sz)
 					room_boxes.append({
-						"path": tent_p,
-						"label": "露营帐篷",
-						"tag": "帐篷",
-						"rect": tent_rect,
+						"path": home_p,
+						"label": home_t,
+						"tag": "帐篷" if settlement_stage == "tent" else "小屋",
+						"rect": home_r,
 						"is_outdoor": false,
-						"archetype": "bedroom"
+						"is_island_building_pin": true,
+						"archetype": "bedroom" if settlement_stage == "tent" else "parlor"
 					})
-					door_segments.append({
-						"p0": Vector2(w * 0.5, tent_rect.end.y),
-						"p1": Vector2(w * 0.5, yard_rect.position.y),
-						"orient": "v"
-					})
-				elif settlement_stage != "wild":
-					var cottage_p := ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH
-					var cottage_t := topo.get_friendly_title(cottage_p)
-					var cottage_rect := Rect2(Vector2(w * 0.5 - 88.0, yard_rect.position.y - 118.0), Vector2(176.0, 98.0))
-					room_boxes.append({
-						"path": cottage_p,
-						"label": cottage_t,
-						"tag": "小屋",
-						"rect": cottage_rect,
-						"is_outdoor": false,
-						"archetype": "parlor"
-					})
-					door_segments.append({
-						"p0": Vector2(w * 0.5, cottage_rect.end.y),
-						"p1": Vector2(w * 0.5, yard_rect.position.y),
-						"orient": "v"
-					})
-				_center_floorplan_elements(w, h)
 				queue_redraw()
 				return
 			var out_list: Array[int] = []
@@ -1259,19 +1248,145 @@ class FloorplanCanvas extends Control:
 		if event is InputEventMouseMotion:
 			var mp := (event as InputEventMouseMotion).position
 			var hit := -1
-			for i in range(room_boxes.size()):
+			for i in range(room_boxes.size() - 1, -1, -1):
 				if (room_boxes[i]["rect"] as Rect2).has_point(mp):
 					hit = i
 					break
 			_set_hovered_room(hit)
 		elif event is InputEventMouseButton and event.pressed and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 			var mp2 := (event as InputEventMouseButton).position
-			for i in range(room_boxes.size()):
+			for i in range(room_boxes.size() - 1, -1, -1):
 				var rb: Dictionary = room_boxes[i]
 				if (rb["rect"] as Rect2).has_point(mp2):
 					emit_signal("room_clicked", String(rb["path"]))
 					accept_event()
 					return
+
+
+	func _world_xz_to_island_map(wp: Vector3, map_r: Rect2, tg: Variant) -> Vector2:
+		var inner := map_r.grow(-6.0)
+		var min_x := -15.0
+		var max_x := 15.0
+		var min_z := -11.0
+		var max_z := 11.0
+		if tg != null and int(tg.get("cols")) > 0 and int(tg.get("rows")) > 0:
+			var csz: float = maxf(0.5, float(tg.get("cell_size_m")))
+			var half_w: float = float(int(tg.get("cols"))) * csz * 0.5
+			var half_d: float = float(int(tg.get("rows"))) * csz * 0.5
+			min_x = -half_w
+			max_x = half_w
+			min_z = -half_d
+			max_z = half_d
+		var ux := clampf((wp.x - min_x) / maxf(1.0, max_x - min_x), 0.04, 0.96)
+		var uz := clampf((wp.z - min_z) / maxf(1.0, max_z - min_z), 0.04, 0.96)
+		return Vector2(roundf(inner.position.x + ux * inner.size.x), roundf(inner.position.y + uz * inner.size.y))
+
+
+	func _draw_live_terrain_island_map(box_r: Rect2, is_cur: bool, loader: ValleySceneLoader) -> void:
+		var x := roundf(box_r.position.x)
+		var y := roundf(box_r.position.y)
+		var w := roundf(box_r.size.x)
+		var h := roundf(box_r.size.y)
+		draw_rect(Rect2(x, y, w, h), UI.COL_CORAL if is_cur else UI.COL_INK, true)
+		var inner := Rect2(x + 2.0, y + 2.0, w - 4.0, h - 4.0)
+		draw_rect(inner, Color("#73B4C2"), true) # Coastal sea surround
+
+		var game_n: Variant = hud.get("game") if hud != null else null
+		var tg: Variant = game_n.get("terrain_grid") if game_n != null else null
+		var cols: int = 0
+		var rows: int = 0
+		var cells_arr: Array = []
+		if tg != null and bool(tg.get("is_active")) and int(tg.get("cols")) > 0 and int(tg.get("rows")) > 0:
+			cols = int(tg.get("cols"))
+			rows = int(tg.get("rows"))
+		elif game_n != null and game_n.get("world_session") != null:
+			var sc_d: Dictionary = game_n.get("world_session").scenes.get(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH, {}) as Dictionary
+			var td: Dictionary = sc_d.get("terrain", {}) if sc_d.get("terrain", null) is Dictionary else {}
+			cols = int(td.get("cols", 0))
+			rows = int(td.get("rows", 0))
+			cells_arr = td.get("cells", []) as Array if td.get("cells", null) is Array else []
+
+		if cols > 0 and rows > 0:
+			var map_in := inner.grow(-4.0)
+			var cw: float = map_in.size.x / float(cols)
+			var ch: float = map_in.size.y / float(rows)
+			for rz in range(rows):
+				for cx in range(cols):
+					var lv: int = 1
+					var wat: bool = false
+					var is_ramp: bool = false
+					if tg != null and bool(tg.get("is_active")) and int(tg.get("cols")) == cols:
+						lv = int(tg.get_level(cx, rz))
+						wat = bool(tg.is_water(cx, rz))
+						if tg.has_method("is_ramp"):
+							is_ramp = bool(tg.is_ramp(cx, rz))
+					elif rz < cells_arr.size() and cells_arr[rz] is Array and cx < (cells_arr[rz] as Array).size():
+						var cell_v: Variant = (cells_arr[rz] as Array)[cx]
+						if cell_v is Dictionary:
+							lv = int((cell_v as Dictionary).get("level", 1))
+							wat = bool((cell_v as Dictionary).get("water", false))
+							is_ramp = String((cell_v as Dictionary).get("ramp_dir", "")) != ""
+						elif cell_v is int or cell_v is float:
+							lv = int(cell_v)
+					var px := floorf(map_in.position.x + float(cx) * cw)
+					var py := floorf(map_in.position.y + float(rz) * ch)
+					var pw := ceilf(cw) + 0.5
+					var ph := ceilf(ch) + 0.5
+					var col_c := Color("#B8D29B")
+					if wat:
+						col_c = Color("#6FB2BF")
+					elif is_ramp:
+						col_c = Color("#DFC496")
+					elif lv <= 0:
+						col_c = Color("#E7D6B3")
+					elif lv == 2:
+						col_c = Color("#9FC07F")
+					elif lv >= 3:
+						col_c = Color("#87AB6B")
+					draw_rect(Rect2(px, py, pw, ph), col_c, true)
+					if wat and rz > 0:
+						draw_rect(Rect2(px, py, pw, 1.5), Color("#B8E3E8"), true)
+
+		# Project outdoor trees, shop stall & garden beds from live scene or saved outdoor scene
+		var recs_src: Array = []
+		if loader != null and not loader.is_indoor_scene and loader.current_scene_path == ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH:
+			for sr in loader.spawned_records:
+				recs_src.append(sr.get("data", {}))
+		elif game_n != null and game_n.get("world_session") != null:
+			var sc_o: Dictionary = game_n.get("world_session").scenes.get(ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH, {}) as Dictionary
+			recs_src = sc_o.get("blocks", []) as Array if sc_o.get("blocks", null) is Array else []
+		for rd_v in recs_src:
+			if not (rd_v is Dictionary):
+				continue
+			var rd: Dictionary = rd_v as Dictionary
+			var bid: String = String(rd.get("id", "")).to_lower()
+			var p_a: Array = rd.get("pos", [0.0, 0.0, 0.0]) as Array if rd.get("pos", null) is Array else [0.0, 0.0, 0.0]
+			if p_a.size() < 3:
+				continue
+			var pt: Vector2 = _world_xz_to_island_map(Vector3(float(p_a[0]), 0.0, float(p_a[2])), box_r, tg)
+			if "tree_" in bid:
+				var tc: Color = Color("#5B8449") if "apple" in bid else Color("#6C9257")
+				draw_rect(Rect2(pt.x - 4, pt.y - 4, 8, 8), tc, true)
+				if "apple" in bid:
+					draw_rect(Rect2(pt.x - 1, pt.y - 2, 2, 2), Color("#D85C54"), true)
+			elif "market_stall" in bid or "shop_stall" in bid or String(rd.get("inst_uid", "")) == "starter_shop_01":
+				draw_rect(Rect2(pt.x - 7, pt.y - 5, 14, 10), UI.COL_INK, true)
+				draw_rect(Rect2(pt.x - 5, pt.y - 3, 10, 6), Color("#EE895C"), true)
+			elif "garden" in bid or "planter" in bid:
+				draw_rect(Rect2(pt.x - 5, pt.y - 3, 10, 6), Color("#8B6349"), true)
+
+		# Draw live resident mini-portraits at their actual outdoor coordinates!
+		if loader != null and not loader.is_indoor_scene and loader.character_registry != null:
+			var reg_m: ValleyCharacterRegistry = loader.character_registry
+			for act_m in loader.resident_actors:
+				if not is_instance_valid(act_m):
+					continue
+				var apt: Vector2 = _world_xz_to_island_map(act_m.global_position, box_r, tg)
+				var face_t: Texture2D = UI.get_character_face_icon(reg_m, act_m.char_id)
+				draw_rect(Rect2(apt.x - 9, apt.y - 9, 18, 18), UI.COL_INK, true)
+				draw_rect(Rect2(apt.x - 7, apt.y - 7, 14, 14), UI.COL_LIGHT_LCD, true)
+				if face_t != null:
+					draw_texture_rect(face_t, Rect2(apt.x - 7, apt.y - 7, 14, 14), false)
 
 	func _draw_drafting_grid() -> void:
 		var minor_c := Color(0.68, 0.63, 0.53, 0.14)
@@ -1378,6 +1493,9 @@ class FloorplanCanvas extends Control:
 		var is_out := bool(rb.get("is_outdoor", false))
 
 		if is_out:
+			if bool(rb.get("is_live_island_map", false)):
+				_draw_live_terrain_island_map(box_r, is_cur, loader)
+				return
 			var lawn_fill := Color("#FBF0D9") if is_cur else (Color("#EEF4E3") if is_hov else Color("#E5ECD8"))
 			if is_cur:
 				draw_rect(Rect2(x - 3, y - 3, w + 6, h + 6), UI.COL_CORAL, false, 2.0)
@@ -1506,6 +1624,9 @@ class FloorplanCanvas extends Control:
 			var is_hov := (i == hovered_idx)
 			var box_r := Rect2(rect.position + Vector2(0.0, -2.0 if is_hov else 0.0), rect.size)
 
+			var is_live_map: bool = bool(rb.get("is_live_island_map", false))
+			var is_bldg_pin: bool = bool(rb.get("is_island_building_pin", false))
+
 			if is_cur:
 				var pill_r := Rect2(box_r.position + Vector2(8, 8), Vector2(38, 16))
 				draw_rect(pill_r, UI.COL_CORAL, true)
@@ -1514,7 +1635,7 @@ class FloorplanCanvas extends Control:
 			elif is_hov:
 				draw_string(f, box_r.position + Vector2(9, 19), "前往", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_MINT_INK)
 				draw_texture(UI.get_icon("chevron_right", UI.COL_MINT_INK, 12), box_r.position + Vector2(38, 8))
-			else:
+			elif not is_bldg_pin and not is_live_map:
 				var tag_s := String(rb.get("tag", ""))
 				if tag_s == "1F":
 					tag_s = "一楼"
@@ -1522,15 +1643,16 @@ class FloorplanCanvas extends Control:
 					tag_s = "二楼"
 				draw_string(f, box_r.position + Vector2(10, 19), tag_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, UI.COL_LIGHT_DIM)
 
-			var lbl_s := String(rb.get("label", ""))
-			var t_col := UI.COL_CORAL_INK if is_cur else UI.COL_LIGHT_TEXT
-			var t_sz := f.get_string_size(lbl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
-			var tx := box_r.position.x + maxf(10.0, (box_r.size.x - t_sz.x) * 0.5)
-			var ty := box_r.position.y + box_r.size.y * 0.56
-			draw_rect(Rect2(Vector2(roundf(tx - 4.0), roundf(ty - 12.0)), Vector2(minf(t_sz.x + 8.0, box_r.size.x - 14.0), 16.0)), Color(1.0, 0.98, 0.94, 0.82), true)
-			draw_string(f, Vector2(roundf(tx), roundf(ty)), lbl_s, HORIZONTAL_ALIGNMENT_LEFT, box_r.size.x - 16.0, 12, t_col)
+			if not is_live_map:
+				var lbl_s := String(rb.get("label", ""))
+				var t_col := UI.COL_CORAL_INK if is_cur else UI.COL_LIGHT_TEXT
+				var t_sz := f.get_string_size(lbl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
+				var tx := box_r.position.x + maxf(6.0, (box_r.size.x - t_sz.x) * 0.5)
+				var ty := box_r.position.y + box_r.size.y * (0.60 if is_bldg_pin else 0.56)
+				draw_rect(Rect2(Vector2(roundf(tx - 4.0), roundf(ty - 12.0)), Vector2(minf(t_sz.x + 8.0, box_r.size.x - 10.0), 16.0)), Color(1.0, 0.98, 0.94, 0.88), true)
+				draw_string(f, Vector2(roundf(tx), roundf(ty)), lbl_s, HORIZONTAL_ALIGNMENT_LEFT, box_r.size.x - 12.0, 12, t_col)
 
-			if is_cur and loader != null:
+			if is_cur and loader != null and not is_live_map:
 				var reg := loader.character_registry
 				var pin_x := box_r.end.x - 28.0
 				for act in loader.resident_actors:

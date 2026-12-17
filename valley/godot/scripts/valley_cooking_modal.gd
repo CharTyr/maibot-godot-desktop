@@ -30,9 +30,9 @@ func _init() -> void:
 	anchor_bottom = 0.5
 	offset_left = -268.0
 	offset_right = 268.0
-	offset_top = -188.0
-	offset_bottom = 188.0
-	pivot_offset = Vector2(268.0, 188.0)
+	offset_top = -199.0
+	offset_bottom = 199.0
+	pivot_offset = Vector2(268.0, 199.0)
 
 	var root_v := VBoxContainer.new()
 	root_v.add_theme_constant_override("separation", 10)
@@ -93,7 +93,7 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 	var max_hw: float = maxf(180.0, floorf((win_sz.x - 16.0) * 0.5))
 	var max_hh: float = maxf(120.0, floorf((win_sz.y - 16.0) * 0.5))
 	var half_w: float = minf(268.0, max_hw)
-	var half_h: float = minf(188.0, max_hh)
+	var half_h: float = minf(199.0, max_hh)
 	offset_left = -half_w
 	offset_right = half_w
 	offset_top = -half_h

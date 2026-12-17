@@ -194,8 +194,9 @@ func _run() -> void:
 	hud._on_viewport_resized()
 	await _frames(3)
 	var compact_ortho: float = g.effective_ortho_size(1.0)
+	var unscaled_compact_ortho: float = float(g.base_ortho_size) * (float(g.sub_viewport.size.y) / float(g.VP_H))
 	_check(hud.is_compact_companion, "540x360 activates compact companion mode")
-	_check(compact_ortho < std_ortho * 0.92, "compact mode applies 0.88x ortho camera zoom")
+	_check(compact_ortho > unscaled_compact_ortho * 1.20, "compact 540x360 pulls back camera (1.28x terrarium framing)")
 
 	hud.advance_companion_idle(5.2)
 	await _frames(2)

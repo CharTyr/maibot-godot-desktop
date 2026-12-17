@@ -46,24 +46,27 @@ func open_at(screen_pos: Vector2, actions: Array[Dictionary]) -> void:
 	for idx in range(_actions.size()):
 		var act: Dictionary = _actions[idx]
 		var verb_label: String = String(act.get("label", "前往")).strip_edges()
-		if verb_label.length() > 4:
-			verb_label = verb_label.substr(0, 4)
+		if verb_label.length() > 6:
+			verb_label = verb_label.substr(0, 6)
 		var item_short: String = String(act.get("item_short", "")).strip_edges()
-		if item_short.length() > 2:
-			item_short = item_short.substr(0, 2)
+		if item_short.length() > 3:
+			item_short = item_short.substr(0, 3)
 		var icon_id: String = String(act.get("icon", "pin"))
 		var text_disp: String = verb_label if item_short.is_empty() else ("%s·%s" % [verb_label, item_short])
 
 		var btn := Button.new()
 		btn.focus_mode = Control.FOCUS_NONE
 		btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		btn.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		btn.alignment = HORIZONTAL_ALIGNMENT_LEFT
-		btn.custom_minimum_size = Vector2(108, 28)
+		var px_f: Font = UI.get_pixel_font()
+		var text_w: float = float(text_disp.length()) * 13.0 + 36.0
+		if px_f != null:
+			text_w = px_f.get_string_size(text_disp, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 38.0
+		btn.custom_minimum_size = Vector2(maxf(112.0, ceilf(text_w)), 28)
 		btn.text = text_disp
 		btn.icon = UI.get_icon(icon_id, UI.COL_LIGHT_TEXT, 12)
 		btn.add_theme_constant_override("h_separation", 6)
-		var px_f: Font = UI.get_pixel_font()
 		if px_f != null:
 			btn.add_theme_font_override("font", px_f)
 		btn.add_theme_font_size_override("font_size", 12)
@@ -128,5 +131,8 @@ func _input(event: InputEvent) -> void:
 		var mb: InputEventMouseButton = event as InputEventMouseButton
 		if _panel != null and not _panel.get_global_rect().has_point(mb.position):
 			close_menu()
-			if mb.button_index == MOUSE_BUTTON_LEFT:
+			# Only consume click if NOT hovering a HUD button so clicking HUD chrome works in one click
+			var hov_c: Control = get_viewport().gui_get_hovered_control()
+			var hit_hud_btn: bool = hov_c != null and (hov_c is BaseButton or hov_c is LineEdit)
+			if mb.button_index == MOUSE_BUTTON_LEFT and not hit_hud_btn:
 				get_viewport().set_input_as_handled()

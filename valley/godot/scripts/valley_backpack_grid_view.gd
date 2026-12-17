@@ -335,15 +335,72 @@ func _draw_item_card(it: Dictionary, r: Rect2, is_sel: bool, is_hov: bool, alpha
 	draw_rect(Rect2(x + 2, y + 2, w - 4, h - 4), fill_c, true)
 	draw_rect(Rect2(x + 4, y + 2, w - 8, 2), hi_c, true)
 
-	draw_real_model_thumbnail(self, thumb_baker, it, Rect2(x + 1, y + 1, w - 2, h - 4), alpha_mult)
+	var ikind_s: String = String(it.get("kind", "")).to_lower()
+	var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+	var is_dish_card: bool = ikind_s in ["food", "tea", "dish", "drink"] or int(st.get("servings_left", 0)) > 0
+	var is_cont_card: bool = bool(it.get("is_container", false)) or bool(it.get("is_tray", false)) or bool(st.get("is_container", false)) or bool(st.get("is_tray", false)) or ikind_s in ["container", "tray"]
+	var has_corner_badge: bool = (ikind_s == "seed") or is_dish_card or is_cont_card
+	var art_rect: Rect2 = Rect2(x + 3, y + 1, w - 6, h - 13) if (has_corner_badge and w < 54.0) else Rect2(x + 1, y + 1, w - 2, h - 4)
+	draw_real_model_thumbnail(self, thumb_baker, it, art_rect, alpha_mult)
 
-	if String(it.get("kind", "")) == "book":
-		var st: Dictionary = it.get("state", {})
+	var pf: Font = UI.get_pixel_font()
+	if ikind_s == "book":
 		var prog := clampf(float(st.get("reading_progress", 0.0)), 0.0, 1.0)
 		if prog > 0.001:
 			var bw := w - 12.0
 			draw_rect(Rect2(x + 6, y + h - 6, bw, 3), Color(0.76, 0.73, 0.65, 0.9 * alpha_mult), true)
 			draw_rect(Rect2(x + 6, y + h - 6, maxf(3.0, bw * prog), 3), Color(0.38, 0.64, 0.46, alpha_mult), true)
+	elif ikind_s == "seed":
+		# Distinct crop-colored pip + 1-char crop tag so seed packets are instantly readable
+		var sp_s: String = (
+			String(st.get("plant_species_id", "")) + " "
+			+ String(st.get("species_id", "")) + " "
+			+ String(it.get("definition_id", "")) + " "
+			+ String(it.get("variant", "")) + " "
+			+ String(it.get("title", ""))
+		).to_lower()
+		var pip_c: Color = Color("#D98245")
+		var seed_tag: String = "种"
+		if "carrot" in sp_s or "萝卜" in sp_s:
+			pip_c = Color("#D97A3E")
+			seed_tag = "萝"
+		elif "strawberry" in sp_s or "草莓" in sp_s:
+			pip_c = Color("#CF545B")
+			seed_tag = "莓"
+		elif "tomato" in sp_s or "番茄" in sp_s:
+			pip_c = Color("#E0664D")
+			seed_tag = "茄"
+		elif "daisy" in sp_s or "雏菊" in sp_s:
+			pip_c = Color("#E8C85B")
+			seed_tag = "菊"
+		elif "mint" in sp_s or "薄荷" in sp_s:
+			pip_c = Color("#5CA88E")
+			seed_tag = "荷"
+		elif "tulip" in sp_s or "郁金香" in sp_s:
+			pip_c = Color("#E27A6E")
+			seed_tag = "郁"
+		pip_c.a *= alpha_mult
+		draw_rect(Rect2(x + 4, y + 4, 6, 6), pip_c, true)
+		if pf != null and w >= 40.0:
+			draw_rect(Rect2(x + w - 16, y + h - 15, 13, 12), Color(fill_c.r, fill_c.g, fill_c.b, 0.92 * alpha_mult), true)
+			draw_string(pf, Vector2(x + w - 15, y + h - 5), seed_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(UI.COL_INK.r, UI.COL_INK.g, UI.COL_INK.b, alpha_mult))
+	elif is_dish_card:
+		var serv_l: int = int(st.get("servings_left", st.get("servings_remaining", 0)))
+		var temp_c: float = float(st.get("temp_c", 22.0))
+		var t_dot_c: Color = Color("#EE895C", alpha_mult) if temp_c >= 45.0 else Color("#8EC7D2", alpha_mult)
+		draw_rect(Rect2(x + w - 10, y + 5, 5, 5), t_dot_c, true)
+		if serv_l > 0 and pf != null and w >= 40.0:
+			draw_rect(Rect2(x + w - 20, y + h - 15, 17, 12), Color(fill_c.r, fill_c.g, fill_c.b, 0.92 * alpha_mult), true)
+			draw_string(pf, Vector2(x + w - 19, y + h - 5), "×%d" % serv_l, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(UI.COL_INK.r, UI.COL_INK.g, UI.COL_INK.b, alpha_mult))
+	elif is_cont_card:
+		var fill_n: int = int(it.get("_ui_fill_count", 0))
+		var cap_n: int = maxi(1, int(it.get("container_capacity", st.get("container_capacity", it.get("tray_capacity", st.get("tray_capacity", 6))))))
+		var badge_c: Color = Color("#4E7859", alpha_mult) if fill_n > 0 else Color(UI.COL_LIGHT_DIM.r, UI.COL_LIGHT_DIM.g, UI.COL_LIGHT_DIM.b, alpha_mult)
+		if pf != null and w >= 40.0:
+			var b_str: String = "%d/%d" % [fill_n, cap_n]
+			var b_w: float = pf.get_string_size(b_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+			draw_rect(Rect2(x + 4, y + h - 15, b_w + 3, 12), Color(fill_c.r, fill_c.g, fill_c.b, 0.92 * alpha_mult), true)
+			draw_string(pf, Vector2(x + 5, y + h - 5), b_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, badge_c)
 
 
 func _draw() -> void:

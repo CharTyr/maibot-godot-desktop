@@ -16,6 +16,8 @@ var _close_btn: UI.PocketKeyButton = null
 var _wallet_lbl: Label = null
 var _tab_btns: Array[Button] = []
 var _list_vbox: VBoxContainer = null
+var _cards_grid: GridContainer = null
+var _is_compact_shop: bool = false
 var _status_lbl: Label = null
 var _go_decorate_btn: UI.PocketKeyButton = null
 var _art_previews: Array[Control] = []
@@ -31,11 +33,11 @@ func _init() -> void:
 	anchor_right = 0.5
 	anchor_top = 0.5
 	anchor_bottom = 0.5
-	offset_left = -286.0
-	offset_right = 286.0
-	offset_top = -206.0
-	offset_bottom = 206.0
-	pivot_offset = Vector2(286.0, 206.0)
+	offset_left = -300.0
+	offset_right = 300.0
+	offset_top = -210.0
+	offset_bottom = 210.0
+	pivot_offset = Vector2(300.0, 210.0)
 
 	var root_v := VBoxContainer.new()
 	root_v.add_theme_constant_override("separation", 10)
@@ -127,10 +129,11 @@ func setup(p_game: Control) -> void:
 
 func adapt_to_viewport(win_sz: Vector2) -> void:
 	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
+	_is_compact_shop = compact
 	var max_hw: float = maxf(180.0, floorf((win_sz.x - 16.0) * 0.5))
 	var max_hh: float = maxf(130.0, floorf((win_sz.y - 16.0) * 0.5))
-	var half_w: float = minf(286.0, max_hw)
-	var half_h: float = minf(206.0, max_hh)
+	var half_w: float = minf(300.0, max_hw)
+	var half_h: float = minf(210.0, max_hh)
 	offset_left = -half_w
 	offset_right = half_w
 	offset_top = -half_h
@@ -143,6 +146,8 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 	for tb in _tab_btns:
 		if is_instance_valid(tb):
 			tb.custom_minimum_size = Vector2(46, 26) if compact else Vector2(62, 28)
+	if _cards_grid != null and is_instance_valid(_cards_grid):
+		_cards_grid.columns = 1 if win_sz.x < 480.0 else 2
 
 
 func set_active_tab(idx: int) -> void:
@@ -255,6 +260,8 @@ func refresh() -> void:
 		for f_def in filtered:
 			bake_list.append(_build_def_preview_item(f_def))
 		BackpackGridView.ensure_items_baked(baker, bake_list)
+		_cards_grid = _make_cards_grid()
+		_list_vbox.add_child(_cards_grid)
 		for f_def2 in filtered:
 			_add_buy_row(f_def2, baker, false, rt)
 	elif active_tab == 3:
@@ -269,6 +276,8 @@ func refresh() -> void:
 			_list_vbox.add_child(UI.make_label("口袋里没有可出售的物品", UI.COL_LIGHT_DIM, 12))
 			return
 		BackpackGridView.ensure_items_baked(baker, sellable)
+		_cards_grid = _make_cards_grid()
+		_list_vbox.add_child(_cards_grid)
 		for s_it in sellable:
 			_add_sell_row(s_it, baker, rt)
 	else:
@@ -280,8 +289,52 @@ func refresh() -> void:
 		for r_def in reorders:
 			bake_r.append(_build_def_preview_item(r_def))
 		BackpackGridView.ensure_items_baked(baker, bake_r)
+		_cards_grid = _make_cards_grid()
+		_list_vbox.add_child(_cards_grid)
 		for r_def in reorders:
 			_add_buy_row(r_def, baker, true, rt)
+
+
+func _make_cards_grid() -> GridContainer:
+	var g := GridContainer.new()
+	var win_w: float = get_viewport_rect().size.x if is_inside_tree() else 1320.0
+	g.columns = 1 if (win_w > 64.0 and win_w < 480.0) else 2
+	g.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	g.add_theme_constant_override("h_separation", 8)
+	g.add_theme_constant_override("v_separation", 8)
+	return g
+
+
+func _count_owned_by_def(rt: ValleyGameplayRuntime, def_id: String) -> int:
+	if rt == null or rt.world_session == null or rt.world_session.item_ledger == null:
+		return 0
+	var want_l: String = def_id.strip_edges().to_lower()
+	var n: int = 0
+	for ik in rt.world_session.item_ledger.items.keys():
+		var it: Dictionary = rt.world_session.item_ledger.items[ik] as Dictionary
+		if String(it.get("definition_id", "")).strip_edges().to_lower() == want_l:
+			n += 1
+	return n
+
+
+static func _shop_badge_zh(def: Dictionary, owned_n: int, is_reorder: bool) -> String:
+	if is_reorder:
+		return "已有×%d" % owned_n if owned_n > 0 else "常备补货"
+	var grp: String = String(def.get("stock_group", "")).to_lower()
+	var tag: String = "当季" if grp == "seasonal" else ("今日" if grp == "daily_rotation" else "")
+	if owned_n > 0:
+		return ("%s · 已有×%d" % [tag, owned_n]) if not tag.is_empty() else ("已有×%d" % owned_n)
+	if not tag.is_empty():
+		return tag + "限定" if grp == "seasonal" else "今日轮换"
+	var k: String = String(def.get("kind", "")).to_lower()
+	match k:
+		"tool": return "随身工具"
+		"seed": return "花圃良种"
+		"container": return "便携收纳"
+		"tray": return "茶点托盘"
+		"ingredient": return "厨房常备"
+		"book": return "随身读物"
+	return "小岛好物"
 
 
 func _add_cottage_upgrade_banner(rt: ValleyGameplayRuntime, bal: int) -> void:
@@ -360,63 +413,118 @@ func _add_cottage_upgrade_banner(rt: ValleyGameplayRuntime, bal: int) -> void:
 
 
 func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool, rt: ValleyGameplayRuntime = null) -> void:
-	var row := HBoxContainer.new()
-	row.custom_minimum_size = Vector2(0, 36)
-	row.add_theme_constant_override("separation", 8)
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb: StyleBox = UI.make_pixel_tile_style(Color("#FAF8F0"), Color("#D6D0C0"), Color("#FFFFFF"), 4)
+	sb.content_margin_left = 7
+	sb.content_margin_right = 7
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	card.add_theme_stylebox_override("panel", sb)
 
-	var art := BackpackGridView.ItemArtPreview.new(Vector2(36, 36))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 7)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	card.add_child(row)
+
+	var well := PanelContainer.new()
+	well.custom_minimum_size = Vector2(46, 46)
+	well.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	well.add_theme_stylebox_override("panel", UI.make_pixel_tile_style(Color("#F4EDE3"), Color("#DCD4C2"), Color("#FFFFFF"), 4))
+	var art := BackpackGridView.ItemArtPreview.new(Vector2(40, 40))
 	art.set_item(_build_def_preview_item(def), baker)
 	_art_previews.append(art)
-	row.add_child(art)
+	well.add_child(art)
+	row.add_child(well)
+
+	var right_v := VBoxContainer.new()
+	right_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_v.add_theme_constant_override("separation", 3)
+	row.add_child(right_v)
 
 	var name_s: String = String(def.get("title", def.get("label", "物品")))
 	var lbl := UI.make_label(name_s, UI.COL_LIGHT_TEXT, 12)
-	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	row.add_child(lbl)
-
-	var price: int = int(def.get("reorder_price", def.get("buy_price", def.get("price", 0)))) if is_reorder else int(def.get("buy_price", def.get("price", 0)))
-	var price_lbl := UI.make_label("%d 币" % price, UI.COL_LIGHT_DIM, 12)
-	row.add_child(price_lbl)
+	right_v.add_child(lbl)
 
 	var def_id: String = String(def.get("definition_id", def.get("id", "")))
+	var owned_cnt: int = _count_owned_by_def(rt, def_id)
+	var badge_s: String = _shop_badge_zh(def, owned_cnt, is_reorder)
+	var badge_l := UI.make_label(badge_s, Color("#4E7859") if ("当季" in badge_s or "今日" in badge_s) else UI.COL_LIGHT_DIM, 12)
+	badge_l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	right_v.add_child(badge_l)
+
+	var foot := HBoxContainer.new()
+	foot.add_theme_constant_override("separation", 4)
+	foot.alignment = BoxContainer.ALIGNMENT_CENTER
+	right_v.add_child(foot)
+
+	var price: int = int(def.get("reorder_price", def.get("buy_price", def.get("price", 0)))) if is_reorder else int(def.get("buy_price", def.get("price", 0)))
+	var price_lbl := UI.make_label("%d 币" % price, Color("#8F5E1E"), 12)
+	price_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	foot.add_child(price_lbl)
+
 	var already_owned_tool: bool = (not is_reorder) and _is_unique_tool_already_owned(rt, def)
 	var btn_txt: String = "已拥有" if already_owned_tool else ("再购" if is_reorder else "购买")
-	var act_btn := UI.PocketKeyButton.new("", btn_txt, false, "mint" if already_owned_tool else "normal", Vector2(60, 28), false, btn_txt)
+	var act_btn := UI.PocketKeyButton.new("", btn_txt, false, "mint" if already_owned_tool else "normal", Vector2(54, 24), false, btn_txt)
 	act_btn.disabled = already_owned_tool
 	if not already_owned_tool:
 		act_btn.pressed.connect(func() -> void:
 			var res: Dictionary = reorder_item(def_id) if is_reorder else buy_item(def_id)
 			_show_tx_feedback(res, "已订购" if is_reorder else "已买下")
 		)
-	row.add_child(act_btn)
-	_list_vbox.add_child(row)
+	foot.add_child(act_btn)
+	(_cards_grid if _cards_grid != null else _list_vbox).add_child(card)
 
 
 func _add_sell_row(it: Dictionary, baker: UgcThumbnailBaker, rt: ValleyGameplayRuntime) -> void:
-	var row := HBoxContainer.new()
-	row.custom_minimum_size = Vector2(0, 36)
-	row.add_theme_constant_override("separation", 8)
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	var card := PanelContainer.new()
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var sb: StyleBox = UI.make_pixel_tile_style(Color("#FAF8F0"), Color("#D6D0C0"), Color("#FFFFFF"), 4)
+	sb.content_margin_left = 7
+	sb.content_margin_right = 7
+	sb.content_margin_top = 6
+	sb.content_margin_bottom = 6
+	card.add_theme_stylebox_override("panel", sb)
 
-	var art := BackpackGridView.ItemArtPreview.new(Vector2(36, 36))
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", 7)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	card.add_child(row)
+
+	var well := PanelContainer.new()
+	well.custom_minimum_size = Vector2(46, 46)
+	well.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	well.add_theme_stylebox_override("panel", UI.make_pixel_tile_style(Color("#F4EDE3"), Color("#DCD4C2"), Color("#FFFFFF"), 4))
+	var art := BackpackGridView.ItemArtPreview.new(Vector2(40, 40))
 	art.set_item(it, baker)
 	_art_previews.append(art)
-	row.add_child(art)
+	well.add_child(art)
+	row.add_child(well)
+
+	var right_v := VBoxContainer.new()
+	right_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	right_v.add_theme_constant_override("separation", 4)
+	row.add_child(right_v)
 
 	var title_s: String = String(it.get("title", "物品"))
 	var lbl := UI.make_label(title_s, UI.COL_LIGHT_TEXT, 12)
-	lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	row.add_child(lbl)
+	right_v.add_child(lbl)
+
+	var foot := HBoxContainer.new()
+	foot.add_theme_constant_override("separation", 4)
+	foot.alignment = BoxContainer.ALIGNMENT_CENTER
+	right_v.add_child(foot)
 
 	var sell_p: int = int(rt.trade_service.compute_sell_price(it, rt.shop_catalog))
-	row.add_child(UI.make_label("+%d 币" % sell_p, UI.COL_LIGHT_DIM, 12))
+	var sp_lbl := UI.make_label("+%d 币" % sell_p, Color("#4E7859"), 12)
+	sp_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	foot.add_child(sp_lbl)
 
 	var iid: String = String(it.get("item_id", ""))
 	var seller_id: String = String(it.get("owner_id", "player"))
-	var sell_btn := UI.PocketKeyButton.new("", "出售", false, "normal", Vector2(60, 28), false, "出售")
+	var sell_btn := UI.PocketKeyButton.new("", "出售", false, "normal", Vector2(54, 24), false, "出售")
 	sell_btn.pressed.connect(func() -> void:
 		var res: Dictionary = sell_item(iid, false, seller_id)
 		if not bool(res.get("ok", false)) and String(res.get("reason", "")) == "protected_item":
@@ -424,8 +532,8 @@ func _add_sell_row(it: Dictionary, baker: UgcThumbnailBaker, rt: ValleyGameplayR
 			return
 		_show_tx_feedback(res, "已售出")
 	)
-	row.add_child(sell_btn)
-	_list_vbox.add_child(row)
+	foot.add_child(sell_btn)
+	(_cards_grid if _cards_grid != null else _list_vbox).add_child(card)
 
 
 func buy_item(def_id: String, buyer_id: String = "player") -> Dictionary:

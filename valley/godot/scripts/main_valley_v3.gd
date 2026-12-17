@@ -1198,7 +1198,12 @@ func reset_free_cam_zoom() -> void:
 func effective_ortho_size(zoom_factor: float = cam_zoom_scale) -> float:
 	var vp_h: float = float(sub_viewport.size.y) if (sub_viewport != null and pixelation_enabled) else float(VP_H)
 	var win_sz: Vector2 = _get_active_window_size()
-	var compact_mult: float = 0.88 if (win_sz.x > 64.0 and (win_sz.x <= 760.0 or win_sz.y <= 480.0)) else 1.0
+	var compact_mult: float = 1.0
+	if win_sz.x > 64.0 and win_sz.y > 64.0:
+		if win_sz.y <= 390.0:
+			compact_mult = 1.28
+		elif win_sz.x <= 760.0 or win_sz.y <= 480.0:
+			compact_mult = 1.14
 	return base_ortho_size * zoom_factor * compact_mult * (vp_h / float(VP_H))
 
 

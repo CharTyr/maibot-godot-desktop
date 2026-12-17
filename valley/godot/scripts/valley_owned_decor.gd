@@ -135,6 +135,8 @@ var empty_lbl: Label = null
 var btn_cap_place: Button = null
 var btn_cap_rotate: Button = null
 var btn_cap_store: Button = null
+var conflict_pill: PanelContainer = null
+var conflict_lbl: Label = null
 
 var world_session: Variant = null
 var item_policy: Variant = null
@@ -218,12 +220,8 @@ func _resolve_solar_hour() -> float:
 	return 10.5
 
 
-func _make_warm_box(bg_col: Color, bd_col: Color, pad_h: int = 8, pad_v: int = 4, radius: int = 8, bd_w: int = 1) -> StyleBoxFlat:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg_col
-	sb.border_color = bd_col
-	sb.set_border_width_all(bd_w)
-	sb.set_corner_radius_all(radius)
+func _make_warm_box(bg_col: Color, bd_col: Color, pad_h: int = 8, pad_v: int = 4, radius: int = 6, bd_w: int = 2) -> StyleBox:
+	var sb: StyleBox = UI.make_pixel_tile_style(bg_col, bd_col, UI.COL_LIGHT_KEY_HI, maxi(4, radius))
 	sb.content_margin_left = pad_h
 	sb.content_margin_right = pad_h
 	sb.content_margin_top = pad_v
@@ -231,7 +229,7 @@ func _make_warm_box(bg_col: Color, bd_col: Color, pad_h: int = 8, pad_v: int = 4
 	return sb
 
 
-func _style_warm_btn(btn: Button, bg: Color, bd: Color, ink: Color, pad_h: int = 8, pad_v: int = 3, radius: int = 6) -> void:
+func _style_warm_btn(btn: Button, bg: Color, bd: Color, ink: Color, pad_h: int = 8, pad_v: int = 3, radius: int = 4) -> void:
 	if btn == null:
 		return
 	var pf: Font = UI.get_pixel_font()
@@ -242,10 +240,10 @@ func _style_warm_btn(btn: Button, bg: Color, bd: Color, ink: Color, pad_h: int =
 	btn.add_theme_color_override("font_hover_color", ink)
 	btn.add_theme_color_override("font_pressed_color", ink)
 	btn.add_theme_color_override("font_disabled_color", COL_DISABLED_INK)
-	btn.add_theme_stylebox_override("normal", _make_warm_box(bg, bd, pad_h, pad_v, radius, 1))
-	btn.add_theme_stylebox_override("hover", _make_warm_box(bg.lightened(0.05), COL_INK, pad_h, pad_v, radius, 1))
-	btn.add_theme_stylebox_override("pressed", _make_warm_box(bg.darkened(0.06), COL_INK, pad_h, pad_v, radius, 1))
-	btn.add_theme_stylebox_override("disabled", _make_warm_box(COL_DISABLED_BG, COL_RULE, pad_h, pad_v, radius, 1))
+	btn.add_theme_stylebox_override("normal", _make_warm_box(bg, bd, pad_h, pad_v, radius, 2))
+	btn.add_theme_stylebox_override("hover", _make_warm_box(bg.lightened(0.05), COL_INK, pad_h, pad_v, radius, 2))
+	btn.add_theme_stylebox_override("pressed", _make_warm_box(bg.darkened(0.06), COL_INK, pad_h, pad_v, radius, 2))
+	btn.add_theme_stylebox_override("disabled", _make_warm_box(COL_DISABLED_BG, COL_RULE, pad_h, pad_v, radius, 2))
 	btn.focus_mode = Control.FOCUS_NONE
 	btn.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 
@@ -266,18 +264,17 @@ func _build_ui() -> void:
 	overlay.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	root_ctrl.add_child(overlay)
 
-	# 1. 顶部右上角 34px 暖浅色浮条（<= 2 层嵌套）
-	top_bar = PanelContainer.new()
+	# 1. 顶部右上角 2px 阶梯像素暖浅色浮条（<= 2 层嵌套）
+	top_bar = UI.PocketShellPanel.new(false, 10, 6, 4)
 	top_bar.name = "FormalTopBar"
 	top_bar.anchor_left = 1.0
 	top_bar.anchor_right = 1.0
 	top_bar.anchor_top = 0.0
 	top_bar.anchor_bottom = 0.0
 	top_bar.offset_top = 10
-	top_bar.offset_bottom = 44
+	top_bar.offset_bottom = 48
 	top_bar.offset_right = -12
 	top_bar.grow_horizontal = Control.GROW_DIRECTION_BEGIN
-	top_bar.add_theme_stylebox_override("panel", _make_warm_box(COL_SHELL, COL_RULE, 6, 4, 8, 1))
 	root_ctrl.add_child(top_bar)
 
 	var top_row := HBoxContainer.new()
@@ -322,12 +319,20 @@ func _build_ui() -> void:
 	)
 	top_row.add_child(btn_done)
 
-	# 2. 占地框下方 10px 浮现的 26px 高三键胶囊条：放这 / 旋转 / 收回
-	action_capsule = PanelContainer.new()
+	# 2. 占地框下方 10px 浮现的 2px 像素三键胶囊条：放这 / 旋转 / 收回 + 冲突原因轻签
+	conflict_pill = PanelContainer.new()
+	conflict_pill.name = "FormalConflictPill"
+	conflict_pill.visible = false
+	conflict_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	conflict_pill.add_theme_stylebox_override("panel", _make_warm_box(COL_CARD, COL_DANGER, 8, 2, 4, 2))
+	conflict_lbl = UI.make_label("此处无法摆放", COL_DANGER, 12)
+	conflict_pill.add_child(conflict_lbl)
+	root_ctrl.add_child(conflict_pill)
+
+	action_capsule = UI.PocketShellPanel.new(false, 8, 6, 4)
 	action_capsule.name = "FormalActionCapsule"
 	action_capsule.visible = false
-	action_capsule.custom_minimum_size = Vector2(168, 26)
-	action_capsule.add_theme_stylebox_override("panel", _make_warm_box(COL_SHELL, COL_RULE, 4, 2, 8, 1))
+	action_capsule.custom_minimum_size = Vector2(174, 30)
 	root_ctrl.add_child(action_capsule)
 
 	var cap_row := HBoxContainer.new()
@@ -362,18 +367,17 @@ func _build_ui() -> void:
 	btn_cap_store.pressed.connect(func() -> void: store_or_cancel_selected())
 	cap_row.add_child(btn_cap_store)
 
-	# 3. 底部暖浅色自有货架（标准窗 92px / 紧凑窗 72px，<= 2 层嵌套）
-	bottom_shelf = PanelContainer.new()
+	# 3. 底部居中自适应 2px 阶梯像素自有货架（告别 83% 空白条）
+	bottom_shelf = UI.PocketShellPanel.new(false, 12, 10, 8)
 	bottom_shelf.name = "FormalBottomShelf"
-	bottom_shelf.anchor_left = 0.0
-	bottom_shelf.anchor_right = 1.0
+	bottom_shelf.anchor_left = 0.5
+	bottom_shelf.anchor_right = 0.5
 	bottom_shelf.anchor_top = 1.0
 	bottom_shelf.anchor_bottom = 1.0
-	bottom_shelf.offset_left = 12
-	bottom_shelf.offset_right = -12
-	bottom_shelf.offset_top = -102
+	bottom_shelf.offset_left = -160
+	bottom_shelf.offset_right = 160
+	bottom_shelf.offset_top = -124
 	bottom_shelf.offset_bottom = -10
-	bottom_shelf.add_theme_stylebox_override("panel", _make_warm_box(COL_SHELL, COL_RULE, 8, 6, 10, 1))
 	root_ctrl.add_child(bottom_shelf)
 
 	var shelf_vbox := VBoxContainer.new()
@@ -444,10 +448,16 @@ func _sync_responsive_layout() -> void:
 		return
 	var win_sz: Vector2 = root_ctrl.get_viewport_rect().size
 	var want_compact: bool = (win_sz.x <= 760.0 or win_sz.y <= 480.0)
-	var shelf_h: float = 72.0 if want_compact else 92.0
+	var shelf_h: float = 104.0 if want_compact else 118.0
 	bottom_shelf.offset_top = -(shelf_h + 10.0)
 	bottom_shelf.offset_bottom = -10.0
-	shelf_scroll.custom_minimum_size = Vector2(0, 38 if want_compact else 50)
+	shelf_scroll.custom_minimum_size = Vector2(0, 66 if want_compact else 76)
+	var item_cnt: int = maxi(1, _last_shelf_groups.size())
+	var card_w: float = 58.0 if want_compact else 68.0
+	var desired_w: float = clampf(float(item_cnt) * (card_w + 6.0) + 36.0, 248.0, minf(680.0, maxf(248.0, win_sz.x - 24.0)))
+	var half_w: float = roundf(desired_w * 0.5)
+	bottom_shelf.offset_left = -half_w
+	bottom_shelf.offset_right = half_w
 	if want_compact != is_compact_layout:
 		is_compact_layout = want_compact
 		refresh_shelf()
@@ -625,8 +635,9 @@ func refresh_shelf() -> void:
 	_last_shelf_groups = groups
 	if empty_lbl != null:
 		empty_lbl.visible = groups.is_empty()
-	var card_px: int = 36 if is_compact_layout else 46
-	var icon_px: int = 28 if is_compact_layout else 36
+	var card_w: int = 58 if is_compact_layout else 68
+	var card_h: int = 62 if is_compact_layout else 72
+	var icon_px: int = 34 if is_compact_layout else 42
 	var pf: Font = UI.get_pixel_font()
 	var baker: UgcThumbnailBaker = wb.thumb_baker if wb != null else null
 	for grp in groups:
@@ -640,17 +651,18 @@ func refresh_shelf() -> void:
 
 		var card := Button.new()
 		card.name = "ShelfCard_" + String(grp["block_id"])
-		card.custom_minimum_size = Vector2(card_px, card_px)
+		card.custom_minimum_size = Vector2(card_w, card_h)
 		card.focus_mode = Control.FOCUS_NONE
 		card.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		card.tooltip_text = String(grp["title"])
+		var fill_c: Color = Color("#E8F6EC") if is_sel else COL_CARD
 		var bd_c: Color = COL_MINT if is_sel else COL_RULE
-		card.add_theme_stylebox_override("normal", _make_warm_box(COL_CARD, bd_c, 2, 2, 6, 2 if is_sel else 1))
-		card.add_theme_stylebox_override("hover", _make_warm_box(COL_CARD.lightened(0.03), COL_INK, 2, 2, 6, 1))
-		card.add_theme_stylebox_override("pressed", _make_warm_box(COL_SHELL, COL_INK, 2, 2, 6, 1))
+		card.add_theme_stylebox_override("normal", _make_warm_box(fill_c, bd_c, 2, 2, 4, 2))
+		card.add_theme_stylebox_override("hover", _make_warm_box(fill_c.lightened(0.03), COL_INK, 2, 2, 4, 2))
+		card.add_theme_stylebox_override("pressed", _make_warm_box(COL_SHELL, COL_INK, 2, 2, 4, 2))
 
 		var tex_r := TextureRect.new()
-		tex_r.position = Vector2(floorf(float(card_px - icon_px) * 0.5), floorf(float(card_px - icon_px) * 0.5) - 1.0)
+		tex_r.position = Vector2(floorf(float(card_w - icon_px) * 0.5), 4.0)
 		tex_r.size = Vector2(icon_px, icon_px)
 		tex_r.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		tex_r.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
@@ -659,6 +671,20 @@ func refresh_shelf() -> void:
 		if baker != null:
 			tex_r.texture = baker.get_icon_for_item(sample)
 		card.add_child(tex_r)
+
+		var name_l := Label.new()
+		name_l.name = "ItemNameLbl"
+		name_l.text = String(grp["title"])
+		if pf != null:
+			name_l.add_theme_font_override("font", pf)
+		name_l.add_theme_font_size_override("font_size", 12)
+		name_l.add_theme_color_override("font_color", COL_INK)
+		name_l.position = Vector2(4.0, float(card_h - 19))
+		name_l.size = Vector2(float(card_w - 8), 15.0)
+		name_l.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+		name_l.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+		name_l.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		card.add_child(name_l)
 
 		var badge := Label.new()
 		badge.name = "CountBadge"
@@ -669,14 +695,15 @@ func refresh_shelf() -> void:
 		badge.add_theme_color_override("font_color", COL_INK_DEEP)
 		badge.anchor_left = 1.0
 		badge.anchor_right = 1.0
-		badge.anchor_top = 1.0
-		badge.anchor_bottom = 1.0
-		badge.offset_left = -26
+		badge.anchor_top = 0.0
+		badge.anchor_bottom = 0.0
+		badge.offset_left = -28
 		badge.offset_right = -4
-		badge.offset_top = -17
-		badge.offset_bottom = -4
+		badge.offset_top = 2
+		badge.offset_bottom = 16
 		badge.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
-		badge.vertical_alignment = VERTICAL_ALIGNMENT_BOTTOM
+		badge.vertical_alignment = VERTICAL_ALIGNMENT_TOP
+		badge.visible = cnt > 1
 		badge.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		card.add_child(badge)
 
@@ -686,6 +713,7 @@ func refresh_shelf() -> void:
 			select_shelf_item(cap_id)
 		)
 		shelf_items_box.add_child(card)
+	_sync_responsive_layout()
 	_refresh_undo_button()
 
 
@@ -713,6 +741,8 @@ func clear_selection(revert_drag: bool = true) -> void:
 		overlay.queue_redraw()
 	if action_capsule != null:
 		action_capsule.visible = false
+	if conflict_pill != null:
+		conflict_pill.visible = false
 
 
 func select_shelf_item(item_id: String) -> bool:
@@ -1290,6 +1320,23 @@ func _update_overlay_and_capsule() -> void:
 		btn_cap_place.disabled = not preview_can_commit
 	if btn_cap_rotate != null:
 		btn_cap_rotate.disabled = (wb != null and wb._is_wall_only_block(selected_block_id))
+	if conflict_pill != null and conflict_lbl != null and action_capsule != null:
+		if not preview_can_commit and action_capsule.visible:
+			var r_zh: String = "此处空间不足"
+			match preview_invalid_reason:
+				"surface_not_empty": r_zh = "台面上还有物品"
+				"seat_occupied", "occupied": r_zh = "伙伴正在使用中"
+				"overlap", "collision": r_zh = "与其他物品重叠"
+				"out_of_bounds", "off_floor": r_zh = "超出可摆放区域"
+			conflict_lbl.text = r_zh
+			conflict_pill.reset_size()
+			var cp_sz: Vector2 = conflict_pill.get_combined_minimum_size()
+			var cap_pos: Vector2 = action_capsule.position
+			var cap_box_sz: Vector2 = action_capsule.size if action_capsule.size.x > 1.0 else cap_sz
+			conflict_pill.position = Vector2(roundf(cap_pos.x + (cap_box_sz.x - cp_sz.x) * 0.5), roundf(maxf(8.0, cap_pos.y - cp_sz.y - 4.0)))
+			conflict_pill.visible = true
+		else:
+			conflict_pill.visible = false
 
 
 func process_frame_tick(delta: float) -> void:

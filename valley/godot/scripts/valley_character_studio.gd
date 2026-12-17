@@ -90,6 +90,31 @@ var copy_button: UI.PocketKeyButton
 var undo: UI.PocketKeyButton
 var walk: UI.PocketKeyButton
 var sit: UI.PocketKeyButton
+var _zoom: int = ZOOM
+var _is_compact := false
+var _root_col: VBoxContainer
+var _top_row: HBoxContainer
+var _title_icon: TextureRect
+var _title_lbl: Label
+var _btn_copy_code: UI.PocketKeyButton
+var _btn_paste_code: UI.PocketKeyButton
+var _btn_restore: UI.PocketKeyButton
+var _btn_rand: UI.PocketKeyButton
+var _btn_close: UI.PocketKeyButton
+var _body_row: HBoxContainer
+var _left_col: VBoxContainer
+var _preview_ctrl_row: HBoxContainer
+var _btn_turn_l: UI.PocketKeyButton
+var _btn_turn_r: UI.PocketKeyButton
+var _wardrobe_col: VBoxContainer
+var _nav_row: HBoxContainer
+var _page_scrolls: Array[ScrollContainer] = []
+var _page_rows: Array[VBoxContainer] = []
+var _field_labels: Array[Label] = []
+var _footer_row: HBoxContainer
+var _name_lbl: Label
+var _btn_undress: UI.PocketKeyButton
+var _btn_body_code: UI.PocketKeyButton
 
 
 func _ready() -> void:
@@ -98,18 +123,134 @@ func _ready() -> void:
 
 func adapt_to_viewport(win_sz: Vector2) -> void:
 	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
-	var half_w: float = roundf(minf(504.0, maxf(250.0, win_sz.x * 0.47))) if compact else 504.0
-	var half_h: float = roundf(minf(340.0, maxf(164.0, win_sz.y * 0.46))) if compact else 340.0
+	var max_hw: float = maxf(240.0, floorf((win_sz.x - 16.0) * 0.5))
+	var max_hh: float = maxf(160.0, floorf((win_sz.y - 16.0) * 0.5))
+	var half_w: float = minf(340.0 if compact else 504.0, max_hw)
+	var half_h: float = minf(218.0 if compact else 340.0, max_hh)
 	offset_left = -half_w
 	offset_right = half_w
 	offset_top = -half_h
 	offset_bottom = half_h
 	pivot_offset = Vector2(half_w, half_h)
+	_apply_layout_density(compact)
+
+
+func _apply_layout_density(compact: bool) -> void:
+	_is_compact = compact
+	_zoom = 3 if compact else ZOOM
+	add_theme_stylebox_override("panel", UI.make_shell_style(false, 10 if compact else 14, 8 if compact else 18, 8 if compact else 15))
+	if _root_col != null:
+		_root_col.add_theme_constant_override("separation", 6 if compact else 12)
+	if _top_row != null:
+		_top_row.add_theme_constant_override("separation", 4 if compact else 8)
+	if _title_icon != null:
+		_title_icon.visible = not compact
+	if _title_lbl != null:
+		_title_lbl.text = "捏人" if compact else "捏人小屋"
+		_title_lbl.add_theme_font_size_override("font_size", 12 if compact else 24)
+	if _btn_copy_code != null:
+		_btn_copy_code.visible = not compact
+	if _btn_paste_code != null:
+		_btn_paste_code.visible = not compact
+	if _btn_restore != null:
+		_btn_restore.visible = not compact
+	if undo != null:
+		undo.custom_minimum_size = Vector2(46, 24) if compact else Vector2(68, 32)
+	if redo != null:
+		redo.custom_minimum_size = Vector2(46, 24) if compact else Vector2(68, 32)
+	if _btn_rand != null:
+		_btn_rand.custom_minimum_size = Vector2(52, 24) if compact else Vector2(76, 32)
+	if _btn_close != null:
+		_btn_close.custom_minimum_size = Vector2(26, 24) if compact else Vector2(32, 32)
+	if _body_row != null:
+		_body_row.add_theme_constant_override("separation", 8 if compact else 20)
+	if _left_col != null:
+		_left_col.custom_minimum_size.x = 148 if compact else 368
+		_left_col.add_theme_constant_override("separation", 4 if compact else 10)
+	if preview != null:
+		preview.custom_minimum_size = Vector2(134, 152) if compact else Vector2(348, 392)
+		preview.queue_redraw()
+	if _preview_ctrl_row != null:
+		_preview_ctrl_row.add_theme_constant_override("separation", 2 if compact else 8)
+	if _btn_turn_l != null:
+		_btn_turn_l.custom_minimum_size = Vector2(22, 26) if compact else Vector2(36, 40)
+	if _btn_turn_r != null:
+		_btn_turn_r.custom_minimum_size = Vector2(22, 26) if compact else Vector2(36, 40)
+	if angle != null:
+		angle.custom_minimum_size.y = 26 if compact else 40
+	if walk != null:
+		walk.custom_minimum_size = Vector2(32, 26) if compact else Vector2(82, 40)
+		walk.display_label = ("停" if walking else "走") if compact else ("停下" if walking else "走走")
+		walk.queue_redraw()
+	if sit != null:
+		sit.custom_minimum_size = Vector2(34, 26) if compact else Vector2(88, 40)
+		sit.display_label = ("起" if pose == 6 else "坐") if compact else ("站起" if pose == 6 else "坐下")
+		sit.queue_redraw()
+	if _wardrobe_col != null:
+		_wardrobe_col.add_theme_constant_override("separation", 4 if compact else 10)
+	if _nav_row != null:
+		_nav_row.add_theme_constant_override("separation", 3 if compact else 6)
+	for tb in tabs:
+		tb.custom_minimum_size = Vector2(44, 26) if compact else Vector2(80, 44)
+	for pg in pages:
+		if pg is PanelContainer:
+			(pg as PanelContainer).add_theme_stylebox_override("panel", UI.make_lcd_style(false, 8 if compact else 10, 6 if compact else 14, 6 if compact else 14))
+	for si_p in range(_page_scrolls.size()):
+		var sc_p: ScrollContainer = _page_scrolls[si_p]
+		sc_p.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+	for pi_r in range(_page_rows.size()):
+		_page_rows[pi_r].add_theme_constant_override("separation", 4 if compact else (9 if pi_r == 1 else 12))
+	for field in HAIR_PARTS:
+		if _hair_grids.has(field):
+			var g: GridContainer = _hair_grids[field]
+			g.columns = 2 if field == "ears" else (3 if compact else 6)
+			g.add_theme_constant_override("h_separation", 4 if compact else 6)
+			g.add_theme_constant_override("v_separation", 4 if compact else 8)
+		if _hair_tabs.has(field):
+			(_hair_tabs[field] as Button).custom_minimum_size = Vector2(54, 24) if compact else Vector2(27, 36)
+		if choices.has(field):
+			for tile in choices[field]:
+				(tile as Button).custom_minimum_size = Vector2(62, 86) if compact else Vector2(82, 106)
+	for fl in _field_labels:
+		fl.custom_minimum_size.x = 34 if compact else 50
+	for field in choices:
+		if field in HAIR_PARTS:
+			continue
+		for b_raw in choices[field]:
+			var b: Button = b_raw
+			if field in Maker.COLOR_FIELDS:
+				b.custom_minimum_size = Vector2(18, 22) if compact else Vector2(34, 38)
+				b.queue_redraw()
+			elif field in ["outfit", "hat", "clip", "glasses"]:
+				b.custom_minimum_size = Vector2(42, 52 if field != "glasses" else 42) if compact else Vector2(27, 78 if field != "glasses" else 56)
+			else:
+				b.custom_minimum_size = Vector2(22, 26) if compact else Vector2(27, 38)
+	for field in pickers:
+		var pk: Button = pickers[field]
+		pk.custom_minimum_size = Vector2(52, 26) if compact else Vector2(84, 38)
+	if _btn_undress != null:
+		_btn_undress.custom_minimum_size = Vector2(110, 26) if compact else Vector2(196, 32)
+	if _btn_body_code != null:
+		_btn_body_code.custom_minimum_size = Vector2(82, 26) if compact else Vector2(134, 32)
+	if _footer_row != null:
+		_footer_row.add_theme_constant_override("separation", 6 if compact else 10)
+	if _name_lbl != null:
+		_name_lbl.visible = not compact
+	if name_input != null:
+		name_input.custom_minimum_size = Vector2(116, 28) if compact else Vector2(260, 40)
+	if copy_button != null:
+		copy_button.custom_minimum_size = Vector2(78, 28) if compact else Vector2(120, 32)
+	if confirm != null:
+		confirm.custom_minimum_size = Vector2(96, 28) if compact else Vector2(168, 40)
+	_place_portrait()
+	if _pixel_view != null:
+		_pixel_view.queue_redraw()
 
 
 func _init() -> void:
 	name = "CharacterStudio"
 	visible = false
+	clip_contents = true
 	set_process(false)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	add_theme_stylebox_override("panel", UI.make_shell_style(false, 14, 18, 15))
@@ -127,29 +268,38 @@ func _init() -> void:
 	var column := VBoxContainer.new()
 	column.add_theme_constant_override("separation", 12)
 	add_child(column)
+	_root_col = column
 	var top := _row(column, 8)
+	_top_row = top
 	var icon := TextureRect.new()
 	icon.texture = UI.get_icon("leaf", Color("528062"), 24)
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
 	top.add_child(icon)
+	_title_icon = icon
 	var title := UI.make_label("捏人小屋", UI.COL_LIGHT_TEXT, 24)
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
-	_key(top, "copy", "复制造型码", 116, _copy_code)
-	_key(top, "folder", "导入造型码", 116, _paste_code)
+	_title_lbl = title
+	_btn_copy_code = _key(top, "copy", "复制造型码", 116, _copy_code)
+	_btn_paste_code = _key(top, "folder", "导入造型码", 116, _paste_code)
 	undo = _key(top, "undo", "撤销", 68, _undo)
 	redo = _key(top, "redo", "重做", 68, _redo)
-	_key(top, "", "还原", 62, _restore)
-	_key(top, "dice", "随机", 76, _randomize)
-	_key(top, "close", "", 32, canceled.emit).tooltip_text = "取消"
+	_btn_restore = _key(top, "", "还原", 62, _restore)
+	_btn_rand = _key(top, "dice", "随机", 76, _randomize)
+	_btn_close = _key(top, "close", "", 32, canceled.emit)
+	_btn_close.tooltip_text = "取消"
 	var body := _row(column, 20)
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_body_row = body
 	_build_preview(body)
 	var wardrobe := VBoxContainer.new()
 	wardrobe.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	wardrobe.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	wardrobe.add_theme_constant_override("separation", 10)
 	body.add_child(wardrobe)
+	_wardrobe_col = wardrobe
 	var nav := _row(wardrobe, 6)
+	_nav_row = nav
 	for i in SECTIONS.size():
 		var icon_name: String = ["leaf", "users", "hanger", "sparkle", "palette"][i]
 		var button := _key(nav, icon_name, SECTIONS[i], 80, _select_page.bind(i))
@@ -158,11 +308,23 @@ func _init() -> void:
 		tabs.append(button)
 		var panel := UI.PocketLcdPanel.new(false, 10, 14, 14)
 		panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		panel.clip_contents = true
 		wardrobe.add_child(panel)
 		pages.append(panel)
+		var scroll := ScrollContainer.new()
+		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		panel.add_child(scroll)
+		_page_scrolls.append(scroll)
 		var rows := VBoxContainer.new()
+		rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		rows.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		rows.add_theme_constant_override("separation", 9 if i == 1 else 12)
-		panel.add_child(rows)
+		scroll.add_child(rows)
+		_page_rows.append(rows)
 		if i == 0:
 			_build_hair(rows)
 		for field in PAGES[i]:
@@ -173,17 +335,23 @@ func _init() -> void:
 			_build_ink_tools(rows)
 		if i == 2:
 			var actions := _row(rows, 8)
-			var undress := _key(actions, "hanger", "换回打底装 · 摘下配饰", 196, _unequip_all)
-			undress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-			var body_code := _key(actions, "copy", "复制本体码", 134, _copy_code.bind(true))
-			body_code.tooltip_text = "仅复制角色本体，导入时保留当前穿搭"
+			_btn_undress = _key(actions, "hanger", "换回打底装 · 摘下配饰", 196, _unequip_all)
+			_btn_undress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+			_btn_body_code = _key(actions, "copy", "复制本体码", 134, _copy_code.bind(true))
+			_btn_body_code.tooltip_text = "仅复制角色本体，导入时保留当前穿搭"
 	_palette_panel = UI.PocketLcdPanel.new(false, 10, 18, 18)
 	_palette_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_palette_panel.clip_contents = true
 	wardrobe.add_child(_palette_panel)
+	var pal_scroll := ScrollContainer.new()
+	pal_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	pal_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_palette_panel.add_child(pal_scroll)
 	palette = Palette.new()
+	palette.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	palette.previewed.connect(_preview_color)
 	palette.finished.connect(_finish_color)
-	_palette_panel.add_child(palette)
+	pal_scroll.add_child(palette)
 	_palette_panel.hide()
 	_select_hair("hair")
 	_select_page(0)
@@ -209,11 +377,14 @@ func _build_preview(parent: Control) -> void:
 	left.add_theme_constant_override("separation", 10)
 	left.custom_minimum_size.x = 368
 	parent.add_child(left)
+	_left_col = left
 	var frame := UI.PocketLcdPanel.new(false, 10, 6, 6)
 	frame.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	frame.clip_contents = true
 	left.add_child(frame)
 	preview = Control.new()
 	preview.custom_minimum_size = Vector2(348, 392)
+	preview.clip_contents = true
 	preview.draw.connect(_draw_meadow)
 	frame.add_child(preview)
 	portrait = TextureRect.new()
@@ -228,12 +399,15 @@ func _build_preview(parent: Control) -> void:
 	preview.add_child(_pixel_view)
 	preview.resized.connect(_place_portrait)
 	var controls := _row(left, 8)
-	_key(controls, "chevron_left", "", 36, _turn.bind(-1)).tooltip_text = "向左转"
+	_preview_ctrl_row = controls
+	_btn_turn_l = _key(controls, "chevron_left", "", 36, _turn.bind(-1))
+	_btn_turn_l.tooltip_text = "向左转"
 	angle = UI.make_label("正面", UI.COL_LIGHT_TEXT, 12)
 	angle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	angle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	controls.add_child(angle)
-	_key(controls, "chevron_right", "", 36, _turn.bind(1)).tooltip_text = "向右转"
+	_btn_turn_r = _key(controls, "chevron_right", "", 36, _turn.bind(1))
+	_btn_turn_r.tooltip_text = "向右转"
 	walk = _key(controls, "", "走走", 82, _walk)
 	sit = _key(controls, "seat", "坐下", 88, _sit)
 	for button in controls.get_children():
@@ -241,39 +415,42 @@ func _build_preview(parent: Control) -> void:
 
 
 func _draw_meadow() -> void:
-	var w := ceili(preview.size.x / ZOOM)
-	var ground := floori(preview.size.y / ZOOM) - 9
+	var z: int = maxi(2, _zoom)
+	var w := ceili(preview.size.x / float(z))
+	var ground := floori(preview.size.y / float(z)) - 9
 	preview.draw_rect(Rect2(Vector2.ZERO, preview.size), Color("f9e8c9"))
 	for band in [0,1,2,3]:
-		preview.draw_rect(Rect2(0, 0, preview.size.x, (ground - 14 - band * 7) * ZOOM), Color(["f8ebd3", "f3ecd8", "e7ebd9", "dae9de"][band]))
+		preview.draw_rect(Rect2(0, 0, preview.size.x, (ground - 14 - band * 7) * z), Color(["f8ebd3", "f3ecd8", "e7ebd9", "dae9de"][band]))
 	for cloud in [Vector3i(2, 8, 12), Vector3i(w-15, 13, 11), Vector3i(5, 24, 6), Vector3i(w-10, 28, 8)]:
 		for line in 3:
 			var width: int = cloud.z - 3 * line
 			if width > 0:
-				preview.draw_rect(Rect2((cloud.x + line) * ZOOM, (cloud.y-line) * ZOOM, width * ZOOM, ZOOM), Color("fff9e6"))
+				preview.draw_rect(Rect2((cloud.x + line) * z, (cloud.y-line) * z, width * z, z), Color("fff9e6"))
 	for x in w:
 		var hill := ground - 14 + roundi(sin(x * 0.14 - 1.2) * 5.0)
 		var ridge := ground - 8 + roundi(sin(x * 0.22 + 0.8) * 3.0)
 		var grass := ground - 2 + roundi(sin(x * 0.23))
-		var width := minf(ZOOM, preview.size.x - x * ZOOM)
+		var width := minf(float(z), preview.size.x - x * z)
 		for edge in [[hill, "dadcb5"], [ridge, "bdce9f"], [grass, "d5d99c"], [grass + 3, "c2cd8e"]]:
-			preview.draw_rect(Rect2(x * ZOOM, edge[0] * ZOOM, width, preview.size.y - edge[0] * ZOOM), Color(edge[1]))
+			preview.draw_rect(Rect2(x * z, edge[0] * z, width, preview.size.y - edge[0] * z), Color(edge[1]))
 	for p in [Vector2i(2,-3), Vector2i(7,2), Vector2i(12,6), Vector2i(w-13,4), Vector2i(w-8,-3), Vector2i(w-5,1)]:
-		var pos := Vector2(p.x, ground + p.y) * ZOOM
-		preview.draw_rect(Rect2(pos, Vector2(ZOOM, ZOOM*2)), Color("8ca269"))
-		preview.draw_rect(Rect2(pos + Vector2(ZOOM, ZOOM), Vector2(ZOOM,ZOOM)), Color("8ca269"))
-		preview.draw_rect(Rect2(pos - Vector2(0, ZOOM), Vector2(ZOOM,ZOOM)), Color("fff9dc") if p.x%2 else Color("f2a886"))
+		var pos := Vector2(p.x, ground + p.y) * float(z)
+		preview.draw_rect(Rect2(pos, Vector2(z, z*2)), Color("8ca269"))
+		preview.draw_rect(Rect2(pos + Vector2(z, z), Vector2(z,z)), Color("8ca269"))
+		preview.draw_rect(Rect2(pos - Vector2(0, z), Vector2(z,z)), Color("fff9dc") if p.x%2 else Color("f2a886"))
 	var cx := roundi(preview.size.x * 0.5)
 	for i in 5:
-		var half := (11 - absi(2-i)*2) * ZOOM
-		preview.draw_rect(Rect2(cx - half, (ground+i) * ZOOM, half*2, ZOOM), Color("9eab70"))
+		var half := (11 - absi(2-i)*2) * z
+		preview.draw_rect(Rect2(cx - half, (ground+i) * z, half*2, z), Color("9eab70"))
 
 
 func _place_portrait() -> void:
-	if portrait.texture == null:
+	if portrait == null or portrait.texture == null or preview == null:
 		return
-	portrait.size = portrait.texture.get_size() * ZOOM
-	portrait.position = Vector2(roundf((preview.size.x - portrait.size.x) * 0.5), (floorf(preview.size.y / ZOOM) - 7) * ZOOM - portrait.size.y)
+	var z: float = float(maxi(2, _zoom))
+	portrait.size = portrait.texture.get_size() * z
+	var ground_y: float = (floorf(preview.size.y / z) - (5.0 if _is_compact else 7.0)) * z
+	portrait.position = Vector2(roundf((preview.size.x - portrait.size.x) * 0.5), maxf(2.0, ground_y - portrait.size.y))
 	_pixel_view.position = portrait.position
 	_pixel_view.size = portrait.size
 
@@ -381,6 +558,7 @@ func _build_field(rows: VBoxContainer, field: String) -> HBoxContainer:
 	var label := UI.make_label(FIELDS[field], UI.COL_LIGHT_TEXT, 12)
 	label.custom_minimum_size.x = 50
 	row.add_child(label)
+	_field_labels.append(label)
 	var options: Array = Maker.OPTIONS[field]
 	choices[field] = []
 	for i in options.size():
@@ -529,6 +707,20 @@ func _draw_field_color(key: Button, field: String, i: int) -> void:
 func _draw_swatch(key: Button, color: Color, symbol: String = "") -> void:
 	var pos := (key.size * 0.5).floor()
 	var selected := key.button_pressed
+	var compact_sw: bool = key.size.x < 28.0 or key.size.y < 28.0
+	if compact_sw:
+		if selected or key.is_hovered():
+			var edge := Color("477553") if selected else UI.COL_LIGHT_DIM
+			key.draw_rect(Rect2(pos - Vector2(10, 11), Vector2(20, 22)), edge)
+			key.draw_rect(Rect2(pos - Vector2(11, 10), Vector2(22, 20)), edge)
+			key.draw_rect(Rect2(pos - Vector2(9, 9), Vector2(18, 18)), UI.COL_LIGHT_LCD)
+		key.draw_rect(Rect2(pos - Vector2(7, 8), Vector2(14, 16)), color)
+		key.draw_rect(Rect2(pos - Vector2(8, 7), Vector2(16, 14)), color)
+		key.draw_rect(Rect2(pos + Vector2(-7, 5), Vector2(14, 3)), color.darkened(0.13))
+		if selected or not symbol.is_empty():
+			var ink := UI.COL_INK if color.get_luminance() > 0.38 else UI.COL_LIGHT_KEY_HOVER
+			key.draw_texture(UI.get_icon(symbol if symbol else "check", ink, 12), pos - Vector2(6, 6))
+		return
 	if selected or key.is_hovered():
 		var edge := Color("477553") if selected else UI.COL_LIGHT_DIM
 		key.draw_rect(Rect2(pos-Vector2(16,18), Vector2(32,36)), edge)
@@ -544,7 +736,9 @@ func _draw_swatch(key: Button, color: Color, symbol: String = "") -> void:
 
 func _build_footer(parent: Control) -> void:
 	var footer := _row(parent, 10)
-	footer.add_child(UI.make_label("名字", UI.COL_LIGHT_TEXT, 12))
+	_footer_row = footer
+	_name_lbl = UI.make_label("名字", UI.COL_LIGHT_TEXT, 12)
+	footer.add_child(_name_lbl)
 	name_input = LineEdit.new()
 	name_input.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
 	name_input.max_length = 10
@@ -759,9 +953,11 @@ func _refresh_preview() -> void:
 	_pixel_view.visible = in_ink and not _palette_panel.visible
 	_pixel_view.queue_redraw()
 	sit.set_active_mint(pose == 6)
-	sit.display_label = "站起" if pose == 6 else "坐下"
+	sit.display_label = ("起" if pose == 6 else "坐") if _is_compact else ("站起" if pose == 6 else "坐下")
+	sit.queue_redraw()
 	walk.set_active_mint(walking)
-	walk.display_label = "停下" if walking else "走走"
+	walk.display_label = ("停" if walking else "走") if _is_compact else ("停下" if walking else "走走")
+	walk.queue_redraw()
 	_steps.clear()
 	if walking:
 		var rig: Vector3i = Maker.Clothes.RIG[pose]
@@ -944,11 +1140,12 @@ func _toggle_mirror() -> void:
 func _draw_grid() -> void:
 	if not _check_grid:
 		return
+	var z: int = maxi(2, _zoom)
 	var tint := Color(0.24, 0.14, 0.13, 0.15)
 	for y in Ink.SIZE.y + 1:
-		_pixel_view.draw_rect(Rect2(0, y * ZOOM, Ink.SIZE.x * ZOOM, 1), tint)
+		_pixel_view.draw_rect(Rect2(0, y * z, Ink.SIZE.x * z, 1), tint)
 	for x in Ink.SIZE.x + 1:
-		_pixel_view.draw_rect(Rect2(x * ZOOM, 0, 1, Ink.SIZE.y * ZOOM), UI.COL_CORAL if _mirror and x == 24 else tint)
+		_pixel_view.draw_rect(Rect2(x * z, 0, 1, Ink.SIZE.y * z), UI.COL_CORAL if _mirror and x == 24 else tint)
 
 
 func _select_tool(i: int) -> void:
@@ -984,7 +1181,7 @@ func _editable_copy(slot: String) -> Dictionary:
 func _paint_input(event: InputEvent) -> void:
 	if walking or _palette_panel.visible or _section != 4 or not event is InputEventMouse:
 		return
-	var pos := Vector2i((event.position / ZOOM).floor())
+	var pos := Vector2i((event.position / float(maxi(2, _zoom))).floor())
 	var inside := Rect2i(Vector2i.ZERO, Ink.SIZE).has_point(pos)
 	if event is InputEventMouseButton:
 		if event.button_index != MOUSE_BUTTON_LEFT:

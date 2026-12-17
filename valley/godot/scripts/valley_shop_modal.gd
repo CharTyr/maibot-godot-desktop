@@ -10,7 +10,9 @@ signal closed
 signal transaction_completed(kind: String, result: Dictionary)
 
 var game: Control = null
-var active_tab: int = 0 # 0: 买, 1: 卖, 2: 再购
+var active_tab: int = 0 # 0: 工具, 1: 农产, 2: 家具, 3: 出售, 4: 再购
+var _title_lbl: Label = null
+var _close_btn: UI.PocketKeyButton = null
 var _wallet_lbl: Label = null
 var _tab_btns: Array[Button] = []
 var _list_vbox: VBoxContainer = null
@@ -51,9 +53,10 @@ func _init() -> void:
 	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	head.add_child(ic)
 
-	var title := UI.make_label("小岛杂货摊", UI.COL_LIGHT_TEXT, 24)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(title)
+	_title_lbl = UI.make_label("小岛杂货摊", UI.COL_LIGHT_TEXT, 24)
+	_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	head.add_child(_title_lbl)
 
 	var coin_ic := TextureRect.new()
 	coin_ic.custom_minimum_size = Vector2(12, 12)
@@ -64,21 +67,21 @@ func _init() -> void:
 	_wallet_lbl = UI.make_label("0 风铃币", UI.COL_LIGHT_TEXT, 12)
 	head.add_child(_wallet_lbl)
 
-	var close_btn := UI.PocketKeyButton.new("close", "关闭商店", false, "normal", Vector2(68, 30), false, "关闭")
-	close_btn.pressed.connect(func() -> void: closed.emit())
-	head.add_child(close_btn)
+	_close_btn = UI.PocketKeyButton.new("close", "关闭商店", false, "normal", Vector2(68, 30), false, "关闭")
+	_close_btn.pressed.connect(func() -> void: closed.emit())
+	head.add_child(_close_btn)
 
 	var tab_row := HBoxContainer.new()
 	tab_row.custom_minimum_size = Vector2(0, 30)
-	tab_row.add_theme_constant_override("separation", 6)
+	tab_row.add_theme_constant_override("separation", 5)
 	root_v.add_child(tab_row)
 
-	var labels: Array[String] = ["买", "卖", "再购"]
+	var labels: Array[String] = ["工具", "农产", "家具", "出售", "再购"]
 	for i in range(labels.size()):
 		var tb := Button.new()
 		tb.focus_mode = Control.FOCUS_NONE
 		tb.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-		tb.custom_minimum_size = Vector2(76, 30)
+		tb.custom_minimum_size = Vector2(62, 28)
 		tb.text = labels[i]
 		var pf: Font = UI.get_pixel_font()
 		if pf != null:
@@ -95,9 +98,10 @@ func _init() -> void:
 	_status_lbl = UI.make_label("", UI.COL_LIGHT_DIM, 12)
 	_status_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	_status_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	tab_row.add_child(_status_lbl)
 
-	_go_decorate_btn = UI.PocketKeyButton.new("hammer", "立刻布置新买的家园家具", false, "mint", Vector2(78, 28), false, "去布置")
+	_go_decorate_btn = UI.PocketKeyButton.new("hammer", "立刻布置新买的家园家具", false, "mint", Vector2(72, 28), false, "去布置")
 	_go_decorate_btn.visible = false
 	_go_decorate_btn.pressed.connect(_on_go_decorate_pressed)
 	tab_row.add_child(_go_decorate_btn)
@@ -123,20 +127,50 @@ func setup(p_game: Control) -> void:
 
 func adapt_to_viewport(win_sz: Vector2) -> void:
 	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
-	var half_w: float = roundf(minf(286.0, maxf(220.0, win_sz.x * 0.45))) if compact else 286.0
-	var half_h: float = roundf(minf(206.0, maxf(140.0, win_sz.y * 0.43))) if compact else 206.0
+	var max_hw: float = maxf(180.0, floorf((win_sz.x - 16.0) * 0.5))
+	var max_hh: float = maxf(130.0, floorf((win_sz.y - 16.0) * 0.5))
+	var half_w: float = minf(286.0, max_hw)
+	var half_h: float = minf(206.0, max_hh)
 	offset_left = -half_w
 	offset_right = half_w
 	offset_top = -half_h
 	offset_bottom = half_h
 	pivot_offset = Vector2(half_w, half_h)
+	if _title_lbl != null:
+		_title_lbl.add_theme_font_size_override("font_size", 12 if compact else 24)
+	if _close_btn != null:
+		_close_btn.custom_minimum_size = Vector2(54, 28) if compact else Vector2(68, 30)
+	for tb in _tab_btns:
+		if is_instance_valid(tb):
+			tb.custom_minimum_size = Vector2(46, 26) if compact else Vector2(62, 28)
 
 
 func set_active_tab(idx: int) -> void:
-	active_tab = clampi(idx, 0, 2)
+	active_tab = clampi(idx, 0, 4)
 	if _go_decorate_btn != null:
 		_go_decorate_btn.visible = false
 	refresh()
+
+
+func _buy_category_for_def(def: Dictionary) -> int:
+	## 0: 工具/日用, 1: 农产/食材, 2: 家具/装饰
+	var ik: String = String(def.get("kind", "")).strip_edges().to_lower()
+	var dep: String = String(def.get("deposit_target", "")).strip_edges().to_lower()
+	if ik in ["seed", "ingredient", "pantry", "crop", "fruit", "food", "tea", "dish", "drink"]:
+		return 1
+	if dep == "storage" or ik in ["furniture", "decor", "placeable", "lighting", "seating"]:
+		return 2
+	return 0
+
+
+func _is_unique_tool_already_owned(rt: ValleyGameplayRuntime, def: Dictionary) -> bool:
+	if rt == null or String(def.get("kind", "")).strip_edges().to_lower() != "tool":
+		return false
+	var d_st: Dictionary = def.get("default_state", {}) as Dictionary if def.get("default_state", null) is Dictionary else {}
+	var tool_type: String = String(d_st.get("tool_type", def.get("definition_id", ""))).strip_edges().to_lower()
+	if tool_type.is_empty():
+		return false
+	return rt.has_accessible_tool("player", tool_type)
 
 
 func _get_runtime() -> ValleyGameplayRuntime:
@@ -206,20 +240,24 @@ func refresh() -> void:
 	var season: String = String(rt.last_weather_sample.get("season", "summer"))
 	var w_seed: int = int(rt.world_session.world_seed)
 
-	if active_tab == 0:
-		if rt.onboarding != null and String(rt.onboarding.settlement_stage) == "tent":
+	if active_tab in [0, 1, 2]:
+		if active_tab == 0 and rt.onboarding != null and String(rt.onboarding.settlement_stage) == "tent":
 			_add_cottage_upgrade_banner(rt, bal)
 		var stock: Array[Dictionary] = rt.shop_catalog.get_daily_stock(day_s, season, w_seed)
-		if stock.is_empty():
-			_list_vbox.add_child(UI.make_label("今日货架已空", UI.COL_LIGHT_DIM, 12))
+		var filtered: Array[Dictionary] = []
+		for item_def in stock:
+			if _buy_category_for_def(item_def) == active_tab:
+				filtered.append(item_def)
+		if filtered.is_empty():
+			_list_vbox.add_child(UI.make_label("这个分类今天已售空", UI.COL_LIGHT_DIM, 12))
 			return
 		var bake_list: Array = []
-		for item_def in stock:
-			bake_list.append(_build_def_preview_item(item_def))
+		for f_def in filtered:
+			bake_list.append(_build_def_preview_item(f_def))
 		BackpackGridView.ensure_items_baked(baker, bake_list)
-		for item_def in stock:
-			_add_buy_row(item_def, baker, false)
-	elif active_tab == 1:
+		for f_def2 in filtered:
+			_add_buy_row(f_def2, baker, false, rt)
+	elif active_tab == 3:
 		var sellable: Array[Dictionary] = []
 		for holder_id in ["player", String(game.get("command_resident_id"))]:
 			if holder_id.is_empty():
@@ -243,7 +281,7 @@ func refresh() -> void:
 			bake_r.append(_build_def_preview_item(r_def))
 		BackpackGridView.ensure_items_baked(baker, bake_r)
 		for r_def in reorders:
-			_add_buy_row(r_def, baker, true)
+			_add_buy_row(r_def, baker, true, rt)
 
 
 func _add_cottage_upgrade_banner(rt: ValleyGameplayRuntime, bal: int) -> void:
@@ -269,8 +307,30 @@ func _add_cottage_upgrade_banner(rt: ValleyGameplayRuntime, bal: int) -> void:
 	var title_lbl := UI.make_label("晴窗小屋建设计划", UI.COL_LIGHT_TEXT, 12)
 	txt_col.add_child(title_lbl)
 
-	var sub_lbl := UI.make_label("当前 %d / %d 风铃币" % [bal, cost], UI.COL_LIGHT_DIM, 12)
+	var remain_c: int = maxi(0, cost - bal)
+	var sub_txt: String = "已攒够 %d / %d 风铃币" % [bal, cost] if remain_c <= 0 else "已攒 %d / %d 风铃币 · 还差 %d" % [bal, cost, remain_c]
+	var sub_lbl := UI.make_label(sub_txt, UI.COL_LIGHT_DIM, 12)
+	sub_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	txt_col.add_child(sub_lbl)
+
+	var bar_bg := PanelContainer.new()
+	bar_bg.custom_minimum_size = Vector2(0, 10)
+	bar_bg.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var track_sb := StyleBoxFlat.new()
+	track_sb.bg_color = Color("#E7DFCE")
+	track_sb.border_color = UI.COL_INK
+	track_sb.set_border_width_all(2)
+	track_sb.set_content_margin_all(0)
+	bar_bg.add_theme_stylebox_override("panel", track_sb)
+	var fill_ratio: float = clampf(float(bal) / float(maxi(1, cost)), 0.0, 1.0)
+	var bar_fill := ColorRect.new()
+	bar_fill.color = UI.COL_CORAL if fill_ratio >= 1.0 else Color("#8AC795")
+	bar_fill.anchor_left = 0.0
+	bar_fill.anchor_top = 0.0
+	bar_fill.anchor_bottom = 1.0
+	bar_fill.anchor_right = fill_ratio
+	bar_bg.add_child(bar_fill)
+	txt_col.add_child(bar_bg)
 
 	var can_afford: bool = bal >= cost
 	var btn := UI.PocketKeyButton.new(
@@ -299,7 +359,7 @@ func _add_cottage_upgrade_banner(rt: ValleyGameplayRuntime, bal: int) -> void:
 	_list_vbox.add_child(card)
 
 
-func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool) -> void:
+func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool, rt: ValleyGameplayRuntime = null) -> void:
 	var row := HBoxContainer.new()
 	row.custom_minimum_size = Vector2(0, 36)
 	row.add_theme_constant_override("separation", 8)
@@ -321,11 +381,15 @@ func _add_buy_row(def: Dictionary, baker: UgcThumbnailBaker, is_reorder: bool) -
 	row.add_child(price_lbl)
 
 	var def_id: String = String(def.get("definition_id", def.get("id", "")))
-	var act_btn := UI.PocketKeyButton.new("", "再购" if is_reorder else "购买", false, "normal", Vector2(60, 28), false, "再购" if is_reorder else "购买")
-	act_btn.pressed.connect(func() -> void:
-		var res: Dictionary = reorder_item(def_id) if is_reorder else buy_item(def_id)
-		_show_tx_feedback(res, "已订购" if is_reorder else "已买下")
-	)
+	var already_owned_tool: bool = (not is_reorder) and _is_unique_tool_already_owned(rt, def)
+	var btn_txt: String = "已拥有" if already_owned_tool else ("再购" if is_reorder else "购买")
+	var act_btn := UI.PocketKeyButton.new("", btn_txt, false, "mint" if already_owned_tool else "normal", Vector2(60, 28), false, btn_txt)
+	act_btn.disabled = already_owned_tool
+	if not already_owned_tool:
+		act_btn.pressed.connect(func() -> void:
+			var res: Dictionary = reorder_item(def_id) if is_reorder else buy_item(def_id)
+			_show_tx_feedback(res, "已订购" if is_reorder else "已买下")
+		)
 	row.add_child(act_btn)
 	_list_vbox.add_child(row)
 

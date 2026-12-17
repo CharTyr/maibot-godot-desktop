@@ -8,8 +8,11 @@ const MILESTONE_DEFS: Array[Dictionary] = [
 	{"id": "first_forage", "title_zh": "初尝岛果", "reward": 60},
 	{"id": "buy_first_tool", "title_zh": "备齐露营工具", "reward": 80},
 	{"id": "first_catch", "title_zh": "第一尾溪鱼", "reward": 120},
+	{"id": "stock_first_fish", "title_zh": "池塘添新邻", "reward": 100},
 	{"id": "first_plant", "title_zh": "种下第一株芽", "reward": 100},
 	{"id": "first_cook", "title_zh": "营火第一道小食", "reward": 120},
+	{"id": "first_decor", "title_zh": "布置小角落", "reward": 120},
+	{"id": "shared_meal", "title_zh": "围坐共餐", "reward": 120},
 	{"id": "build_cottage", "title_zh": "晴窗小屋落成", "reward": 200},
 ]
 

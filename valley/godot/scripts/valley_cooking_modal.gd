@@ -90,13 +90,17 @@ func open_for_station(p_uid: String, p_kind: String) -> void:
 
 func adapt_to_viewport(win_sz: Vector2) -> void:
 	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
-	var half_w: float = roundf(minf(268.0, maxf(210.0, win_sz.x * 0.44))) if compact else 268.0
-	var half_h: float = roundf(minf(188.0, maxf(135.0, win_sz.y * 0.42))) if compact else 188.0
+	var max_hw: float = maxf(180.0, floorf((win_sz.x - 16.0) * 0.5))
+	var max_hh: float = maxf(120.0, floorf((win_sz.y - 16.0) * 0.5))
+	var half_w: float = minf(268.0, max_hw)
+	var half_h: float = minf(188.0, max_hh)
 	offset_left = -half_w
 	offset_right = half_w
 	offset_top = -half_h
 	offset_bottom = half_h
 	pivot_offset = Vector2(half_w, half_h)
+	if _title_lbl != null:
+		_title_lbl.add_theme_font_size_override("font_size", 12 if compact else 24)
 
 
 func _get_runtime() -> ValleyGameplayRuntime:

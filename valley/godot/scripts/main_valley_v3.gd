@@ -1785,6 +1785,8 @@ func _notify_autonomy_of_newly_placed_furniture() -> void:
 	_wb_pre_open_block_sigs.clear()
 	if not changed.is_empty():
 		autonomy_director.notify_newly_placed_furniture(changed)
+		if gameplay_runtime != null and gameplay_runtime.has_method("notify_decor_placed"):
+			gameplay_runtime.notify_decor_placed()
 
 
 func _light_touch_resident(actor: ValleyResidentActor) -> Dictionary:

@@ -39,16 +39,25 @@ var drag_over_hand: bool = false
 
 
 func _init(p_slot_px: int = 70, p_gap_px: int = 8) -> void:
-	slot_px = clampi(p_slot_px, 48, 84)
-	gap_px = clampi(p_gap_px, 4, 12)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	clip_contents = false
 	z_index = 8
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_slot_metrics(p_slot_px, p_gap_px)
+
+
+func set_slot_metrics(p_slot_px: int, p_gap_px: int) -> void:
+	var next_s: int = clampi(p_slot_px, 40, 84)
+	var next_g: int = clampi(p_gap_px, 4, 12)
+	if next_s == slot_px and next_g == gap_px and custom_minimum_size.x > 0.0:
+		return
+	slot_px = next_s
+	gap_px = next_g
 	var total_w := float(COLS * slot_px + (COLS - 1) * gap_px)
 	var total_h := float(ROWS * slot_px + (ROWS - 1) * gap_px)
 	custom_minimum_size = Vector2(total_w, total_h)
 	size = custom_minimum_size
+	queue_redraw()
 
 
 func set_items(p_items: Array[Dictionary], p_selected_id: String = "") -> void:

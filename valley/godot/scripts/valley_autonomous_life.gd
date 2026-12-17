@@ -84,6 +84,7 @@ var _aborting_cids: Dictionary = {} # char_id_lower -> bool re-entrancy guard
 var action_scheduler = ActionSchedulerScript.new()
 var navigation_service = NavigationServiceScript.new()
 var resident_needs = ResidentNeedsScript.new()
+var _comfort_bubble_cooldown: Dictionary = {} # char_id_lower -> remaining sec
 
 
 func _get_world_session():
@@ -2874,6 +2875,18 @@ func _tick_resident_needs(dt_sec: float) -> void:
 					"label_zh": String(proposal.get("reason_zh", "")),
 					"meta": {"self_care_kind": sc_kind},
 				}, "replace", "self_care")
+			else:
+				var cd_left: float = maxf(0.0, float(_comfort_bubble_cooldown.get(cid, 6.0)) - dt_sec)
+				_comfort_bubble_cooldown[cid] = cd_left
+				var active_verb: String = String(active_cmd.get("verb", "")).strip_edges().to_lower()
+				var busy_act: bool = (ws != null and ws.activities.has(cid)) or (active_verb in ["read", "fish", "cook"])
+				if cd_left <= 0.0 and not busy_act and act.active_bubble_info.is_empty() and (act.state == ValleyResidentActor.State.STANDING or act.is_seated_or_seating()):
+					var c_icons: Array[Dictionary] = resident_needs.get_comfort_icons(cid)
+					if not c_icons.is_empty():
+						var ck: String = String(c_icons[0].get("kind", ""))
+						var emote_id: String = "coffee" if ck == "hungry" else ("think" if ck in ["sleepy", "tired"] else "sweat")
+						act.show_pixel_bubble(emote_id, "", 2.6)
+						_comfort_bubble_cooldown[cid] = 24.0
 
 	# Also advance lightweight needs for off-scene residents tracked by world_session.
 	if ws != null and not is_guest_sc and ws.residents is Dictionary and not (ws.residents as Dictionary).is_empty():

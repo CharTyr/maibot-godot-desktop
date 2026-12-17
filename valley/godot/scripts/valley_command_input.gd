@@ -275,7 +275,8 @@ func _process(delta: float) -> void:
 	var sel_act: ValleyResidentActor = game.call("get_command_resident") as ValleyResidentActor if (game != null and game.has_method("get_command_resident")) else null
 	var sel_sp: Vector2 = _world_to_screen(sel_act.global_position).round() if (sel_act != null and is_instance_valid(sel_act)) else Vector2(-9999.0, -9999.0)
 	var drag_sp: Vector2 = _world_to_screen(_drag_hover_actor.global_position).round() if (_drag_hover_actor != null and is_instance_valid(_drag_hover_actor)) else Vector2(-9999.0, -9999.0)
-	var overlay_sig: int = hash(sel_sp) ^ (hash(drag_sp) * 31) ^ (hash(_hover_hint_label) * 131) ^ (hash(_hover_cursor_pos.round()) * 997) ^ int(round(_water_fx_timer * 120.0))
+	var q_len_sig: int = runtime.get_resident_queue_length(sel_act.char_id) if (sel_act != null and is_instance_valid(sel_act) and runtime != null) else 0
+	var overlay_sig: int = hash(sel_sp) ^ (hash(drag_sp) * 31) ^ (hash(_hover_hint_label) * 131) ^ (hash(_hover_cursor_pos.round()) * 997) ^ int(round(_water_fx_timer * 120.0)) ^ (q_len_sig * 4099)
 	if overlay_sig != _last_overlay_draw_sig or _water_fx_timer > 0.0:
 		_last_overlay_draw_sig = overlay_sig
 		queue_redraw()
@@ -293,6 +294,7 @@ func _draw() -> void:
 	if sel_act != null and is_instance_valid(sel_act):
 		var sp: Vector2 = _world_to_screen(sel_act.global_position)
 		_draw_pixel_ground_ring(sp, 18.0, 9.0, Color("#F5EFE0"), UI.COL_CORAL)
+		_draw_resident_queue_waypoints(sel_act)
 
 	# 2. White highlight ring when dragging an item from backpack over a resident
 	if _drag_hover_actor != null and is_instance_valid(_drag_hover_actor):
@@ -323,6 +325,65 @@ func _draw() -> void:
 		var r_y: float = roundf(r_x * 0.52)
 		var col_w: Color = Color("#F5FAFC", clampf(1.0 - prog * 0.85, 0.15, 0.9))
 		_draw_pixel_ground_ring(wsp, r_x, r_y, col_w, Color("#8CC4D8", col_w.a))
+
+
+func _resolve_cmd_world_pos(cmd: Dictionary) -> Vector3:
+	if cmd.is_empty():
+		return Vector3(9999.0, 0.0, 9999.0)
+	var tuid: String = String(cmd.get("target_uid", "")).strip_edges()
+	if not tuid.is_empty() and scene_loader != null:
+		var rec: Dictionary = scene_loader.find_record_by_uid(tuid)
+		if not rec.is_empty() and is_instance_valid(rec.get("node", null)):
+			return (rec["node"] as Node3D).global_position
+	var tpos: Variant = cmd.get("target_pos", null)
+	if tpos is Vector3:
+		return tpos as Vector3
+	if tpos is Array and (tpos as Array).size() >= 3:
+		var arr: Array = tpos as Array
+		return Vector3(float(arr[0]), float(arr[1]), float(arr[2]))
+	return Vector3(9999.0, 0.0, 9999.0)
+
+
+func _draw_resident_queue_waypoints(act: ValleyResidentActor) -> void:
+	if autonomy_director == null or autonomy_director.action_scheduler == null:
+		return
+	var q: Array[Dictionary] = autonomy_director.action_scheduler.get_queue(act.char_id)
+	var active_c: Dictionary = autonomy_director.action_scheduler.get_active_command(act.char_id)
+	if q.is_empty():
+		return
+	var steps: Array[Vector2] = []
+	var prev_pt: Vector2 = _world_to_screen(act.global_position)
+	if not active_c.is_empty() and String(active_c.get("source", "")) == "player":
+		var ap: Vector3 = _resolve_cmd_world_pos(active_c)
+		if ap.x < 9000.0:
+			var asp: Vector2 = _world_to_screen(ap)
+			if asp.x > -900.0:
+				steps.append(asp)
+	for qcmd in q:
+		var qp: Vector3 = _resolve_cmd_world_pos(qcmd)
+		if qp.x < 9000.0:
+			var qsp: Vector2 = _world_to_screen(qp)
+			if qsp.x > -900.0:
+				steps.append(qsp)
+	if steps.is_empty():
+		return
+	var pf: Font = UI.get_pixel_font()
+	for idx in range(steps.size()):
+		var pt: Vector2 = steps[idx].round()
+		var dist_px: float = prev_pt.distance_to(pt)
+		if dist_px > 10.0:
+			var dot_n: int = clampi(int(dist_px / 10.0), 2, 24)
+			for di in range(1, dot_n):
+				var dp: Vector2 = prev_pt.lerp(pt, float(di) / float(dot_n)).round()
+				draw_rect(Rect2(dp.x - 1.0, dp.y - 1.0, 3.0, 3.0), UI.COL_INK, true)
+				draw_rect(Rect2(dp.x, dp.y, 1.0, 1.0), Color("#F5EFE0"), true)
+		var badge := Rect2(pt.x - 8.0, pt.y - 8.0, 16.0, 16.0)
+		draw_rect(badge, UI.COL_INK, true)
+		draw_rect(badge.grow(-2.0), UI.COL_CORAL if idx == 0 else UI.COL_LIGHT_SHELL, true)
+		if pf != null:
+			var num_s: String = str(idx + 1)
+			draw_string(pf, Vector2(pt.x - 3.0, pt.y + 4.0), num_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#FFFBF4") if idx == 0 else UI.COL_LIGHT_TEXT)
+		prev_pt = pt
 
 
 func _draw_pixel_ground_ring(center: Vector2, rx: float, ry: float, outer_c: Color, inner_c: Color) -> void:
@@ -461,16 +522,22 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 	if not portal.is_empty():
 		clear_hover_hint()
 		var inside: bool = scene_loader.is_indoor_scene
-		if bool(game.call("load_scene_by_path", String(portal.get("destination", "")), false, String(portal.get("uid", "")))) and inside and scene_loader.is_indoor_scene:
-			var shade := ColorRect.new()
-			shade.color = UI.COL_INK_DEEP
-			shade.modulate.a = 0.88
-			shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
-			game.add_child(shade)
-			shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-			var tween := shade.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-			tween.tween_property(shade, "modulate:a", 0.0, 0.19)
-			tween.tween_callback(shade.queue_free)
+		var dest_p: String = String(portal.get("destination", ""))
+		var follow_cid: String = runtime.maybe_companion_follow_into_interior(dest_p) if runtime != null else ""
+		var loaded_ok: bool = bool(game.call("load_scene_by_path", dest_p, false, String(portal.get("uid", ""))))
+		if loaded_ok:
+			if runtime != null and not follow_cid.is_empty():
+				runtime.complete_companion_follow_after_load(follow_cid, dest_p)
+			if inside and scene_loader.is_indoor_scene:
+				var shade := ColorRect.new()
+				shade.color = UI.COL_INK_DEEP
+				shade.modulate.a = 0.88
+				shade.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				game.add_child(shade)
+				shade.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+				var tween := shade.create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+				tween.tween_property(shade, "modulate:a", 0.0, 0.19)
+				tween.tween_callback(shade.queue_free)
 		return true
 
 	# 3. Direct 3D interactive hits (fallen fruit pickup, fish shadow fishing, apple tree shake, campfire/stove, shop, garden)
@@ -480,6 +547,8 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 			if _pickup_fruit_by_uid(String(dev_hit["fallen_fruit_uid"])):
 				return true
 		if dev_hit.get("fish_shadow_cell", null) is Vector2i:
+			if not _active_player_cast_id.is_empty() and _try_early_reel_spook():
+				return true
 			var scell: Vector2i = dev_hit["fish_shadow_cell"] as Vector2i
 			if _start_fishing_at_water_cell(scell):
 				return true
@@ -508,6 +577,34 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 	if game.has_method("clear_command_resident"):
 		game.call("clear_command_resident")
 	return true
+
+
+func _is_dish_cool_for_reheat(dish_it: Dictionary) -> bool:
+	if dish_it.is_empty():
+		return false
+	var st: Dictionary = dish_it.get("state", {}) if dish_it.get("state", null) is Dictionary else {}
+	if not st.has("temp_c"):
+		return false
+	return float(st.get("temp_c", 60.0)) < 42.0
+
+
+func _is_dining_table_block(bid: String) -> bool:
+	return ("tea_table" in bid) or ("dining_table" in bid) or ("coffee_table" in bid) or ("crate_table" in bid) or ("cafe_bistro" in bid)
+
+
+func _find_player_cooked_dish_item() -> Dictionary:
+	if runtime == null or runtime.world_session == null or runtime.world_session.item_ledger == null:
+		return {}
+	for holder_id in ["player", String(game.get("command_resident_id"))]:
+		if holder_id.is_empty():
+			continue
+		for it in runtime.world_session.item_ledger.get_backpack_items_for(holder_id):
+			var ikind: String = String(it.get("kind", "")).to_lower()
+			var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+			var left: int = int(st.get("servings_left", st.get("servings_remaining", 0)))
+			if (ikind in ["food", "tea", "dish", "drink"]) and left > 0:
+				return it
+	return {}
 
 
 func _resolve_tabletop_dish_item_for_record(rd: Dictionary) -> Dictionary:
@@ -605,13 +702,29 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 						hud.call("sync_top_bar")
 		return true
 
-	# Tabletop steaming dish/tea -> summon co-living residents to pull up chairs & dine together!
+	# Tabletop dish/tea -> if cooled and near stove/campfire, reheat first; otherwise summon co-living residents to dine!
 	var dish_on_table: Dictionary = _resolve_tabletop_dish_item_for_record(rd)
 	if not dish_on_table.is_empty() and runtime != null:
-		var meal_res: Dictionary = runtime.host_tabletop_shared_meal(String(dish_on_table.get("item_id", "")))
+		var d_iid: String = String(dish_on_table.get("item_id", ""))
+		if _is_dish_cool_for_reheat(dish_on_table) and runtime.has_nearby_heat_station():
+			var rh_res: Dictionary = runtime.reheat_dish_item(d_iid)
+			if bool(rh_res.get("ok", false)):
+				if hud != null and hud.has_method("show_toast"):
+					hud.call("show_toast", "温热好啦，再点一次招呼大家共餐")
+				return true
+		var meal_res: Dictionary = runtime.host_tabletop_shared_meal(d_iid)
 		if not bool(meal_res.get("ok", false)) and hud != null and hud.has_method("show_toast"):
-			hud.call("show_toast", String(meal_res.get("reason_zh", "暂时凑不齐餐位")))
+			hud.call("show_toast", String(meal_res.get("reason_zh", "桌旁还没有空椅子，放把椅子就能围坐啦")))
 		return true
+
+	# Direct left-click on a dining table while carrying cooked dish/tea -> serve onto this table & invite everyone!
+	if _is_dining_table_block(bid) and runtime != null:
+		var bag_dish: Dictionary = _find_player_cooked_dish_item()
+		if not bag_dish.is_empty():
+			var serve_res: Dictionary = runtime.host_tabletop_shared_meal(String(bag_dish.get("item_id", "")), uid)
+			if not bool(serve_res.get("ok", false)) and hud != null and hud.has_method("show_toast"):
+				hud.call("show_toast", String(serve_res.get("reason_zh", "桌旁还没有空椅子，放把椅子就能围坐啦")))
+			return true
 
 	# Cottage wooden mailbox -> tactile wobble + cozy seasonal island note
 	if "mailbox" in bid:
@@ -792,7 +905,19 @@ func _start_fishing_at_water_cell(water_cell: Vector2i) -> bool:
 			if hud != null and hud.has_method("show_toast"):
 				hud.call("show_toast", "那处水岸走不到")
 			return true
-	return _dispatch_fishing_command(act.char_id, water_cell, shore_pos, "replace", water_pos)
+	var ok_disp: bool = _dispatch_fishing_command(act.char_id, water_cell, shore_pos, "replace", water_pos)
+	if ok_disp and game != null and game.get("cam_desired_target_pos") is Vector3:
+		var cur_des: Vector3 = game.get("cam_desired_target_pos") as Vector3
+		var home_p: Vector3 = game.get("cam_home_target_pos") as Vector3 if game.get("cam_home_target_pos") is Vector3 else cur_des
+		var lim_xz: Vector2 = game.get("cam_pan_limit_xz") as Vector2 if game.get("cam_pan_limit_xz") is Vector2 else Vector2(10.5, 6.2)
+		var focus_p: Vector3 = shore_pos.lerp(water_pos, 0.40)
+		var next_cam := Vector3(
+			clampf(focus_p.x, home_p.x - lim_xz.x, home_p.x + lim_xz.x),
+			cur_des.y,
+			clampf(focus_p.z, home_p.z - lim_xz.y, home_p.z + lim_xz.y)
+		)
+		game.set("cam_desired_target_pos", next_cam)
+	return ok_disp
 
 
 func _dispatch_fishing_command(cid: String, water_cell: Vector2i, shore_pos: Vector3, mode_s: String, water_pos: Vector3 = Vector3.ZERO) -> bool:
@@ -946,6 +1071,14 @@ func build_context_actions_at(screen_pos: Vector2) -> Array[Dictionary]:
 		var item_short: String = _short_item_tag(bid, String(meta.get("label", "")))
 		var dish_ctx_it: Dictionary = _resolve_tabletop_dish_item_for_record(rd)
 		if not dish_ctx_it.is_empty():
+			if _is_dish_cool_for_reheat(dish_ctx_it) and runtime != null and runtime.has_nearby_heat_station():
+				actions.append({
+					"kind": "reheat_dish",
+					"label": "端去复热",
+					"item_short": "料理",
+					"icon": "tea",
+					"dish_item_id": String(dish_ctx_it.get("item_id", "")),
+				})
 			actions.append({
 				"kind": "host_shared_meal",
 				"label": "招呼共餐",
@@ -953,6 +1086,17 @@ func build_context_actions_at(screen_pos: Vector2) -> Array[Dictionary]:
 				"icon": "tea",
 				"dish_item_id": String(dish_ctx_it.get("item_id", "")),
 			})
+		elif _is_dining_table_block(bid):
+			var carried_dish: Dictionary = _find_player_cooked_dish_item()
+			if not carried_dish.is_empty():
+				actions.append({
+					"kind": "host_shared_meal",
+					"label": "摆菜共餐",
+					"item_short": "餐桌",
+					"icon": "tea",
+					"dish_item_id": String(carried_dish.get("item_id", "")),
+					"table_uid": uid,
+				})
 		if "mailbox" in bid:
 			actions.append({
 				"kind": "check_mailbox",
@@ -1100,12 +1244,19 @@ func _on_context_action_selected(act: Dictionary) -> void:
 
 func _execute_context_action(act: Dictionary) -> void:
 	var kind: String = String(act.get("kind", "command"))
+	if kind == "reheat_dish":
+		if runtime != null:
+			var rh: Dictionary = runtime.reheat_dish_item(String(act.get("dish_item_id", "")))
+			var hud_r = game.get("pocket_hud") if game != null else null
+			if hud_r != null and hud_r.has_method("show_toast"):
+				hud_r.call("show_toast", "已经重新温热好啦" if bool(rh.get("ok", false)) else String(rh.get("reason_zh", "靠近篝火或灶台就能温热啦")))
+		return
 	if kind == "host_shared_meal":
 		if runtime != null:
-			var mr: Dictionary = runtime.host_tabletop_shared_meal(String(act.get("dish_item_id", "")))
+			var mr: Dictionary = runtime.host_tabletop_shared_meal(String(act.get("dish_item_id", "")), String(act.get("table_uid", "")))
 			var hud_m = game.get("pocket_hud") if game != null else null
 			if not bool(mr.get("ok", false)) and hud_m != null and hud_m.has_method("show_toast"):
-				hud_m.call("show_toast", String(mr.get("reason_zh", "暂时凑不齐餐位")))
+				hud_m.call("show_toast", String(mr.get("reason_zh", "桌旁还没有空椅子，放把椅子就能围坐啦")))
 		return
 	if kind == "check_mailbox":
 		var mb_uid: String = String(act.get("inst_uid", ""))
@@ -1253,8 +1404,11 @@ func _update_world_hover_hint(screen_pos: Vector2) -> void:
 					var rec: Dictionary = scene_loader.find_record_by_uid(uid)
 					var rd_h: Dictionary = rec.get("data", {}) as Dictionary
 					var bid: String = String(rd_h.get("id", "")).to_lower()
-					if not _resolve_tabletop_dish_item_for_record(rd_h).is_empty():
-						next_label = "招呼共餐"
+					var hov_dish: Dictionary = _resolve_tabletop_dish_item_for_record(rd_h)
+					if not hov_dish.is_empty():
+						next_label = "温热料理" if (_is_dish_cool_for_reheat(hov_dish) and runtime != null and runtime.has_nearby_heat_station()) else "招呼共餐"
+					elif _is_dining_table_block(bid) and not _find_player_cooked_dish_item().is_empty():
+						next_label = "摆菜共餐"
 					elif "mailbox" in bid:
 						next_label = "看信箱"
 					elif "tree_apple" in bid:
@@ -1282,8 +1436,11 @@ func _update_world_hover_hint(screen_pos: Vector2) -> void:
 				var rec_i: Dictionary = scene_loader.find_record_by_uid(uid_i)
 				var rd_i: Dictionary = rec_i.get("data", {}) as Dictionary
 				var bid_i: String = String(rd_i.get("id", "")).to_lower()
-				if not _resolve_tabletop_dish_item_for_record(rd_i).is_empty():
-					next_label = "招呼共餐"
+				var hov_dish_i: Dictionary = _resolve_tabletop_dish_item_for_record(rd_i)
+				if not hov_dish_i.is_empty():
+					next_label = "温热料理" if (_is_dish_cool_for_reheat(hov_dish_i) and runtime != null and runtime.has_nearby_heat_station()) else "招呼共餐"
+				elif _is_dining_table_block(bid_i) and not _find_player_cooked_dish_item().is_empty():
+					next_label = "摆菜共餐"
 				elif "cook_counter" in bid_i or "stove" in bid_i:
 					next_label = "生火做饭"
 

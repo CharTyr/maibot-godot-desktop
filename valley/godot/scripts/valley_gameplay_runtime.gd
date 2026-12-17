@@ -1367,6 +1367,48 @@ func upgrade_tent_to_cottage() -> Dictionary:
 				"state": {"active_heat": true},
 			}, true)
 
+		if scene_loader.find_record_by_uid("starter_yard_table_01").is_empty():
+			var nook_cands: Array[Vector2] = [
+				Vector2(tent_origin.x + 5.2, tent_origin.z + 4.1),
+				Vector2(garden_pos.x + 3.6, garden_pos.z + 0.6),
+				Vector2(tent_origin.x - 4.8, tent_origin.z + 3.4),
+				Vector2(tent_origin.x + 4.8, tent_origin.z - 0.8),
+			]
+			var nook_pos := Vector3.ZERO
+			var nook_ok := false
+			for nc in nook_cands:
+				var c_clear: bool = (
+					IslandLayoutsScript.is_flat_dry_level1(nc, tg)
+					and IslandLayoutsScript.is_flat_dry_level1(nc + Vector2(-1.55, 0.0), tg)
+					and IslandLayoutsScript.is_flat_dry_level1(nc + Vector2(1.55, 0.0), tg)
+				)
+				if c_clear and nc.distance_to(Vector2(garden_pos.x, garden_pos.z)) >= 2.2:
+					nook_pos = Vector3(snappedf(nc.x, 0.25), 0.0, snappedf(nc.y, 0.25))
+					nook_ok = true
+					break
+			if nook_ok:
+				scene_loader.spawn_block_from_entry({
+					"id": "prop_tea_table",
+					"inst_uid": "starter_yard_table_01",
+					"pos": [snappedf(nook_pos.x, 0.01), 0.0, snappedf(nook_pos.z, 0.01)],
+					"rot_y": 0.0,
+					"variant": "default",
+				}, true)
+				scene_loader.spawn_block_from_entry({
+					"id": "in_chair_wood",
+					"inst_uid": "starter_yard_chair_01",
+					"pos": [snappedf(nook_pos.x + 1.55, 0.01), 0.0, snappedf(nook_pos.z, 0.01)],
+					"rot_y": -90.0,
+					"variant": "default",
+				}, true)
+				scene_loader.spawn_block_from_entry({
+					"id": "in_chair_wood",
+					"inst_uid": "starter_yard_chair_02",
+					"pos": [snappedf(nook_pos.x - 1.55, 0.01), 0.0, snappedf(nook_pos.z, 0.01)],
+					"rot_y": 90.0,
+					"variant": "sage",
+				}, true)
+
 		if world_session.residents is Dictionary:
 			for r_cid_k in world_session.residents.keys():
 				var r_info_v: Variant = world_session.residents[r_cid_k]
@@ -1465,6 +1507,114 @@ func notify_tool_purchased(def_id: String) -> void:
 			if bool(milestones.call("mark_completed", "buy_first_tool")):
 				if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
 					game.get("pocket_hud").call("sync_top_bar")
+
+
+func notify_decor_placed() -> void:
+	if milestones != null and milestones.has_method("mark_completed"):
+		if bool(milestones.call("mark_completed", "first_decor")):
+			if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+				game.get("pocket_hud").call("sync_top_bar")
+
+
+func _is_resident_busy_for_follow(cid: String) -> bool:
+	var cl: String = cid.strip_edges().to_lower()
+	if world_session != null and world_session.activities.has(cl):
+		return true
+	if fishing != null and not fishing.get_active_cast_for(cid).is_empty():
+		return true
+	if cooking != null and not cooking.active_dishes.is_empty():
+		for dk in cooking.active_dishes.keys():
+			var d_d: Dictionary = cooking.active_dishes[dk] as Dictionary
+			if String(d_d.get("owner_id", d_d.get("creator_id", ""))).to_lower() == cl and String(d_d.get("status", "")) == "cooking":
+				return true
+	if autonomy_director != null and autonomy_director.action_scheduler != null:
+		var acmd: Dictionary = autonomy_director.action_scheduler.get_active_command(cid)
+		if not acmd.is_empty():
+			var v: String = String(acmd.get("verb", "")).strip_edges().to_lower()
+			if v in ["read", "fish", "cook"]:
+				return true
+	return false
+
+
+func maybe_companion_follow_into_interior(dest_path: String, allow_unselected: bool = false) -> String:
+	## Only called by interactive player portal clicks and map "前往这里" clicks —
+	## never by programmatic load_scene_by_path() calls, keeping off-scene camera-away tests intact.
+	## Peeking into the cottage with no selected resident preserves camera-independent viewing;
+	## entering the camping tent, clicking via Map, or having a selected companion brings them along.
+	if scene_loader == null or world_session == null or game == null:
+		return ""
+	if world_session.world_mode != "formal" or dest_path.is_empty() or dest_path.begins_with("guest://"):
+		return ""
+	var entering_tent: bool = (not scene_loader.is_indoor_scene) and dest_path == ValleyWorldTopology.FORMAL_STARTER_TENT_PATH
+	var entering_cottage: bool = (not scene_loader.is_indoor_scene) and dest_path == ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH
+	var exiting_home: bool = scene_loader.is_indoor_scene and dest_path == ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH
+	if not entering_tent and not entering_cottage and not exiting_home:
+		return ""
+	# If destination already has any tracked resident, do not pull another companion over.
+	if world_session.residents is Dictionary:
+		for raw_cid in world_session.residents.keys():
+			var info_v: Variant = world_session.residents[raw_cid]
+			if info_v is Dictionary and String((info_v as Dictionary).get("scene_path", "")) == dest_path:
+				return ""
+	if world_session.scenes.has(dest_path):
+		var dst_sc: Dictionary = world_session.scenes[dest_path] as Dictionary
+		var dst_refs: Array = dst_sc.get("residents_ref", []) as Array
+		if not dst_refs.is_empty():
+			return ""
+
+	var lead: ValleyResidentActor = game.call("get_command_resident") as ValleyResidentActor if game.has_method("get_command_resident") else null
+	if (lead == null or not is_instance_valid(lead)) and (entering_tent or allow_unselected):
+		for cand in scene_loader.resident_actors:
+			if is_instance_valid(cand) and not cand.is_queued_for_deletion():
+				lead = cand
+				break
+	if lead == null or not is_instance_valid(lead):
+		return ""
+	if _is_resident_busy_for_follow(lead.char_id):
+		return ""
+	# When exiting indoors, only follow back outside if standing idle (keep seated/resting residents indoors).
+	if exiting_home and lead.state != ValleyResidentActor.State.STANDING:
+		return ""
+
+	var cid: String = lead.char_id
+	if autonomy_director != null and autonomy_director.action_scheduler != null:
+		if autonomy_director.action_scheduler.get_active_priority(cid) <= 10:
+			autonomy_director.action_scheduler.cancel(cid, "follow_companion")
+	world_session.transfer(cid, dest_path)
+	return cid
+
+
+func complete_companion_follow_after_load(follow_cid: String, dest_path: String) -> void:
+	if follow_cid.is_empty() or scene_loader == null or game == null or world_session == null:
+		return
+	if scene_loader.current_scene_path != dest_path:
+		return
+	for existing in scene_loader.resident_actors:
+		if is_instance_valid(existing) and existing.char_id.to_lower() == follow_cid.to_lower():
+			return
+	var spawn_pos := Vector3(0.0, 0.0, 1.35)
+	if dest_path == ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH:
+		spawn_pos = Vector3(0.0, 0.0, 2.35)
+	elif dest_path == ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH:
+		var tent_p: Vector3 = onboarding.get_tent_pos_vec3(Vector3(-2.0, 0.0, -2.0)) if onboarding != null else Vector3(-2.0, 0.0, -2.0)
+		spawn_pos = Vector3(tent_p.x, 0.0, tent_p.z + 3.4)
+	var sp_res: Dictionary = scene_loader.spawn_or_replace_resident(
+		follow_cid,
+		spawn_pos,
+		float(game.get("cam_pitch_deg")),
+		float(game.get("cam_yaw_deg")),
+		""
+	)
+	if bool(sp_res.get("ok", false)):
+		var act: ValleyResidentActor = sp_res.get("actor", null) as ValleyResidentActor
+		if act != null and is_instance_valid(act):
+			if game.has_method("select_command_resident"):
+				game.call("select_command_resident", act)
+			act.trigger_greet_hop()
+		world_session.capture(scene_loader, float(world_session.solar_hour))
+		var hud = game.get("pocket_hud")
+		if hud != null and hud.has_method("sync_top_bar"):
+			hud.call("sync_top_bar")
 
 
 func complete_arrival_naming(island_name_input: String) -> Dictionary:
@@ -1702,6 +1852,9 @@ func stock_caught_fish_to_pond(item_id: String, preferred_water_cell: Vector2i =
 		ToyboxSfx.play("water_plop", game if game != null else self)
 		if world_visuals != null and world_visuals.has_method("sync_stocked_fish"):
 			world_visuals.call("sync_stocked_fish")
+		if milestones != null and milestones.has_method("mark_completed"):
+			if bool(milestones.call("mark_completed", "stock_first_fish")) and game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+				game.get("pocket_hud").call("sync_top_bar")
 		_trigger_nearby_bystander_celebration("sparkle", "游走啦")
 	return tx
 
@@ -1739,7 +1892,7 @@ func _pick_dining_table_spot_for_dish(block_id: String) -> Dictionary:
 	return ledger.find_available_surface_spot(scene_loader, block_id)
 
 
-func host_tabletop_shared_meal(dish_item_id: String) -> Dictionary:
+func host_tabletop_shared_meal(dish_item_id: String, preferred_table_uid: String = "") -> Dictionary:
 	if cooking == null or shared_activity == null or world_session == null or world_session.item_ledger == null or scene_loader == null:
 		return {"ok": false, "reason": "not_ready", "reason_zh": "餐桌尚未就绪"}
 	if scene_loader.current_scene_path.begins_with("guest://"):
@@ -1757,7 +1910,12 @@ func host_tabletop_shared_meal(dish_item_id: String) -> Dictionary:
 	var lkind: String = String(dloc.get("kind", ""))
 	if lkind in ["backpack", "held"]:
 		var holder_id: String = String(dloc.get("holder_id", "player"))
-		var spot: Dictionary = _pick_dining_table_spot_for_dish(String(dish_it.get("block_id", "prop_bread_basket")))
+		var spot: Dictionary = {}
+		var blk_id_s: String = String(dish_it.get("block_id", "prop_bread_basket"))
+		if not preferred_table_uid.is_empty():
+			spot = ledger.find_available_surface_spot(scene_loader, blk_id_s, preferred_table_uid)
+		if spot.is_empty():
+			spot = _pick_dining_table_spot_for_dish(blk_id_s)
 		if spot.is_empty():
 			return {"ok": false, "reason": "no_table_surface", "reason_zh": "附近没有可摆餐的空桌面"}
 		var place_tx: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
@@ -1889,7 +2047,21 @@ func host_tabletop_shared_meal(dish_item_id: String) -> Dictionary:
 		}
 	)
 	if not bool(tx_res.get("ok", false)):
-		return {"ok": false, "reason": String(tx_res.get("reason", "meal_failed")), "reason_zh": "暂时凑不齐餐位"}
+		var fail_r: String = String(tx_res.get("reason", "meal_failed"))
+		var fail_zh: String = "桌旁还没有空椅子，放把椅子就能围坐啦"
+		match fail_r:
+			"no_servings_left":
+				fail_zh = "这道料理已经分完啦"
+			"no_residents_here":
+				fail_zh = "附近暂时没有同住伙伴"
+			"dish_not_found":
+				fail_zh = "桌上的料理已经收起啦"
+			_:
+				if avail_seat_uids.is_empty():
+					fail_zh = "桌旁还没有空椅子，放把椅子就能围坐啦"
+				else:
+					fail_zh = "伙伴正在忙，稍后再招呼共餐吧"
+		return {"ok": false, "reason": fail_r, "reason_zh": fail_zh}
 
 	var joined_list: Array = tx_res.get("participants", []) as Array
 	var seat_map_out: Dictionary = tx_res.get("seat_by_cid", {}) as Dictionary
@@ -1924,6 +2096,8 @@ func host_tabletop_shared_meal(dish_item_id: String) -> Dictionary:
 		da2.show_pixel_bubble("tea" if is_drink else "heart", "一起吃吧" if joined_list.size() >= 2 else "开动啦", 3.2)
 
 	ToyboxSfx.play("cook_chime", game if game != null else self)
+	if milestones != null and milestones.has_method("mark_completed"):
+		milestones.call("mark_completed", "shared_meal")
 	if world_visuals != null and world_visuals.has_method("sync_all"):
 		world_visuals.call("sync_all")
 	var hud_out = game.get("pocket_hud") if game != null else null

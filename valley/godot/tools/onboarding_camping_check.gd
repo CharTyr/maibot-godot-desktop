@@ -152,7 +152,8 @@ func _run() -> void:
 	# Verify milestones popover renders clean labels
 	hud.toggle_milestones_popover()
 	await _frames(3)
-	_check(hud.milestones_popover.visible and hud._milestones_vbox.get_child_count() == 7, "milestones popover shows all 7 岛上小事 rows")
+	var expected_ms: int = rt.milestones.MILESTONE_DEFS.size()
+	_check(hud.milestones_popover.visible and hud._milestones_vbox.get_child_count() == expected_ms, "milestones popover shows all %d 岛上小事 rows" % expected_ms)
 	hud.toggle_milestones_popover()
 
 	# 7. Reload saved slot -> stays settled without re-running wizard, preserves coins/name/milestones

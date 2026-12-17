@@ -9,6 +9,7 @@ const BackpackGridView = preload("res://scripts/valley_backpack_grid_view.gd")
 signal closed
 
 var game: Control = null
+var _title_lbl: Label = null
 var _progress_lbl: Label = null
 var _grid: GridContainer = null
 var _art_previews: Array[Control] = []
@@ -45,9 +46,10 @@ func _init() -> void:
 	ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	head.add_child(ic)
 
-	var title := UI.make_label("全岛鱼类图鉴", UI.COL_LIGHT_TEXT, 24)
-	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	head.add_child(title)
+	_title_lbl = UI.make_label("全岛鱼类图鉴", UI.COL_LIGHT_TEXT, 24)
+	_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	head.add_child(_title_lbl)
 
 	_progress_lbl = UI.make_label("已收录 0 / 0", UI.COL_LIGHT_DIM, 12)
 	head.add_child(_progress_lbl)
@@ -79,13 +81,17 @@ func setup(p_game: Control) -> void:
 
 func adapt_to_viewport(win_sz: Vector2) -> void:
 	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
-	var half_w: float = roundf(minf(290.0, maxf(218.0, win_sz.x * 0.45))) if compact else 290.0
-	var half_h: float = roundf(minf(196.0, maxf(138.0, win_sz.y * 0.43))) if compact else 196.0
+	var max_hw: float = maxf(180.0, floorf((win_sz.x - 16.0) * 0.5))
+	var max_hh: float = maxf(120.0, floorf((win_sz.y - 16.0) * 0.5))
+	var half_w: float = minf(290.0, max_hw)
+	var half_h: float = minf(196.0, max_hh)
 	offset_left = -half_w
 	offset_right = half_w
 	offset_top = -half_h
 	offset_bottom = half_h
 	pivot_offset = Vector2(half_w, half_h)
+	if _title_lbl != null:
+		_title_lbl.add_theme_font_size_override("font_size", 12 if compact else 24)
 	if _grid != null:
 		_grid.columns = 1 if compact else 2
 

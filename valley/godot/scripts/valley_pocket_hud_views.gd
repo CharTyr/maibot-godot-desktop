@@ -879,6 +879,7 @@ class FloorplanCanvas extends Control:
 
 	func _init() -> void:
 		texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+		clip_contents = true
 		resized.connect(func() -> void: rebuild_layout(home_key))
 		mouse_exited.connect(func() -> void: _set_hovered_room(-1))
 
@@ -941,8 +942,8 @@ class FloorplanCanvas extends Control:
 
 		var topo: ValleyWorldTopology = hud.get("world_topology") as ValleyWorldTopology
 		var loader: ValleySceneLoader = hud.get("scene_loader") as ValleySceneLoader
-		var w := maxf(size.x, 470.0)
-		var h := maxf(size.y, 338.0)
+		var w := size.x if size.x >= 120.0 else 470.0
+		var h := size.y if size.y >= 120.0 else 338.0
 
 		var is_formal_mode: bool = hud != null and hud.has_method("_is_formal_world") and bool(hud.call("_is_formal_world"))
 
@@ -1217,8 +1218,8 @@ class FloorplanCanvas extends Control:
 		var bounds: Rect2 = room_boxes[0]["rect"]
 		for rb_v in room_boxes:
 			bounds = bounds.merge(rb_v["rect"] as Rect2)
-		var max_span_w := maxf(220.0, w - 30.0)
-		var max_span_h := maxf(180.0, h - 30.0)
+		var max_span_w := maxf(160.0, w - 24.0)
+		var max_span_h := maxf(140.0, h - 24.0)
 		var fit_s := minf(1.0, minf(max_span_w / maxf(bounds.size.x, 1.0), max_span_h / maxf(bounds.size.y, 1.0)))
 		if fit_s < 0.999:
 			var piv := bounds.get_center()

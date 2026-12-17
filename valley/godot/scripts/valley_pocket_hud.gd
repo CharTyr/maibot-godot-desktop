@@ -154,6 +154,15 @@ var bag_hand_panel: UI.PocketLcdPanel
 var bag_hand_vbox: VBoxContainer
 var bag_info_vbox: VBoxContainer
 var bag_room_vbox: VBoxContainer
+var _bag_left_scroll: ScrollContainer = null
+var _bag_left_col: VBoxContainer = null
+var _bag_info_panel: UI.PocketLcdPanel = null
+var _bag_room_panel: UI.PocketLcdPanel = null
+var _bag_close_btn: UI.PocketKeyButton = null
+var _map_nav_scroll: ScrollContainer = null
+var _map_close_btn: UI.PocketKeyButton = null
+var _res_pages_holder: Control = null
+var _milestones_scroll: ScrollContainer = null
 var selected_bag_item_id: String = ""
 var map_modal: UI.PocketShellPanel
 var _map_tab_island_btn: Button
@@ -353,12 +362,20 @@ func _apply_compact_bar_geometry() -> void:
 			b.custom_minimum_size = dock_btn_sz
 			b.queue_redraw()
 	if resident_card != null:
-		var cw: float = 256.0 if is_compact_companion else 296.0
-		var ch: float = minf(310.0, _get_active_window_size().y - 68.0) if is_compact_companion else 354.0
+		var win_now: Vector2 = _get_active_window_size()
+		var cw: float = minf(296.0, win_now.x - 16.0)
+		var ch: float = minf(296.0, win_now.y - 54.0) if is_compact_companion else 354.0
 		resident_card.offset_left = -m_px - cw
 		resident_card.offset_right = -m_px
 		resident_card.offset_top = m_px + (38.0 if is_compact_companion else 56.0)
 		resident_card.offset_bottom = resident_card.offset_top + ch
+	if res_lcd_box != null:
+		res_lcd_box.custom_minimum_size = Vector2(240, 110) if is_compact_companion else Vector2(268, 176)
+	if _res_pages_holder != null:
+		_res_pages_holder.custom_minimum_size = Vector2(224, 96) if is_compact_companion else Vector2(250, 158)
+	if _milestones_scroll != null:
+		var m_win: Vector2 = _get_active_window_size()
+		_milestones_scroll.custom_minimum_size = Vector2(246, minf(210.0, maxf(140.0, m_win.y - 120.0))) if is_compact_companion else Vector2(260, 290)
 	_reposition_bottom_dock()
 
 
@@ -366,6 +383,62 @@ func _adapt_modals_to_viewport() -> void:
 	var win_sz: Vector2 = _get_active_window_size()
 	if win_sz.x <= 64.0 or win_sz.y <= 64.0:
 		return
+	var compact: bool = (win_sz.x <= COMPACT_MAX_W) or (win_sz.y <= COMPACT_MAX_H)
+	var max_hw: float = maxf(180.0, floorf((win_sz.x - 16.0) * 0.5))
+	var max_hh: float = maxf(120.0, floorf((win_sz.y - 16.0) * 0.5))
+
+	if backpack_modal != null:
+		var b_hw: float = minf(262.0 if compact else 346.0, max_hw)
+		var b_hh: float = minf(172.0 if compact else 216.0, max_hh)
+		backpack_modal.offset_left = -b_hw
+		backpack_modal.offset_right = b_hw
+		backpack_modal.offset_top = -b_hh
+		backpack_modal.offset_bottom = b_hh
+		backpack_modal.pivot_offset = Vector2(b_hw, b_hh)
+		if backpack_grid_canvas != null and backpack_grid_canvas.has_method("set_slot_metrics"):
+			if compact:
+				backpack_grid_canvas.call("set_slot_metrics", 46, 4)
+			else:
+				backpack_grid_canvas.call("set_slot_metrics", 70, 8)
+		var lw: float = 176.0 if compact else 252.0
+		if _bag_left_scroll != null:
+			_bag_left_scroll.custom_minimum_size = Vector2(lw, 0)
+		if _bag_left_col != null:
+			_bag_left_col.custom_minimum_size = Vector2(lw - 4.0, 0)
+		if bag_hand_panel != null:
+			bag_hand_panel.custom_minimum_size = Vector2(lw - 4.0, 74 if compact else 86)
+		if _bag_info_panel != null:
+			_bag_info_panel.custom_minimum_size = Vector2(lw - 4.0, 96 if compact else 116)
+		if _bag_room_panel != null:
+			_bag_room_panel.custom_minimum_size = Vector2(lw - 4.0, 88 if compact else 118)
+		if bag_title_lbl != null:
+			bag_title_lbl.add_theme_font_size_override("font_size", 12 if compact else 24)
+		if btn_bag_holder_toggle != null:
+			btn_bag_holder_toggle.custom_minimum_size = Vector2(92, 28) if compact else Vector2(96, 32)
+		if btn_bag_sort != null:
+			btn_bag_sort.custom_minimum_size = Vector2(64, 28) if compact else Vector2(78, 32)
+		if _bag_close_btn != null:
+			_bag_close_btn.custom_minimum_size = Vector2(64, 28) if compact else Vector2(72, 32)
+
+	if map_modal != null:
+		var m_hw: float = minf(262.0 if compact else 370.0, max_hw)
+		var m_hh: float = minf(172.0 if compact else 240.0, max_hh)
+		map_modal.offset_left = -m_hw
+		map_modal.offset_right = m_hw
+		map_modal.offset_top = -m_hh
+		map_modal.offset_bottom = m_hh
+		map_modal.pivot_offset = Vector2(m_hw, m_hh)
+		if _map_nav_scroll != null:
+			_map_nav_scroll.custom_minimum_size = Vector2(132, 180) if compact else Vector2(190, 362)
+		if map_title_lbl != null:
+			map_title_lbl.add_theme_font_size_override("font_size", 12 if compact else 24)
+		if btn_map_locate != null:
+			btn_map_locate.custom_minimum_size = Vector2(64, 28) if compact else Vector2(88, 32)
+		if btn_map_enter != null:
+			btn_map_enter.custom_minimum_size = Vector2(70, 28) if compact else Vector2(96, 32)
+		if _map_close_btn != null:
+			_map_close_btn.custom_minimum_size = Vector2(52, 28) if compact else Vector2(68, 32)
+
 	if shop_modal != null:
 		shop_modal.adapt_to_viewport(win_sz)
 	if cooking_modal != null:
@@ -920,9 +993,15 @@ func _build_milestones_popover() -> void:
 	var lcd := UI.PocketLcdPanel.new(false, 8, 8, 6)
 	v.add_child(lcd)
 
+	_milestones_scroll = _resident_scroll()
+	_milestones_scroll.custom_minimum_size = Vector2(260, 290)
+	_milestones_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	lcd.add_child(_milestones_scroll)
+
 	_milestones_vbox = VBoxContainer.new()
+	_milestones_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_milestones_vbox.add_theme_constant_override("separation", 6)
-	lcd.add_child(_milestones_vbox)
+	_milestones_scroll.add_child(_milestones_vbox)
 
 
 func toggle_milestones_popover() -> void:
@@ -1254,6 +1333,7 @@ func _build_resident_card() -> void:
 	var pages_holder := Control.new()
 	pages_holder.custom_minimum_size = Vector2(250, 158)
 	res_lcd_box.add_child(pages_holder)
+	_res_pages_holder = pages_holder
 
 	res_tab_pages.clear()
 	# Tab 0: 手帐 (本角色 / 全岛 / 收藏；零情绪猜测语)
@@ -1445,19 +1525,22 @@ func set_resident_card_open(open_state: bool, focus_actor: ValleyResidentActor =
 		_resident_tw.kill()
 
 	var m_px: float = 8.0 if is_compact_companion else EDGE_MARGIN
-	var cw: float = 256.0 if is_compact_companion else 296.0
+	var win_now_rc: Vector2 = _get_active_window_size()
+	var cw: float = minf(296.0, win_now_rc.x - 16.0)
 	var base_left := -m_px - cw
 	var base_right := -m_px
 	if is_resident_card_open:
 		_refresh_resident_card_contents()
 		resident_card.visible = true
 		resident_card.modulate.a = 0.0
-		resident_card.offset_left = base_left + 18.0
-		resident_card.offset_right = base_right + 18.0
+		var slide_dx: float = 0.0 if is_compact_companion else 18.0
+		resident_card.offset_left = base_left + slide_dx
+		resident_card.offset_right = base_right + slide_dx
 		_resident_tw = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		_resident_tw.tween_property(resident_card, "modulate:a", 1.0, 0.20)
-		_resident_tw.tween_property(resident_card, "offset_left", base_left, 0.22)
-		_resident_tw.tween_property(resident_card, "offset_right", base_right, 0.22)
+		if slide_dx > 0.0:
+			_resident_tw.tween_property(resident_card, "offset_left", base_left, 0.22)
+			_resident_tw.tween_property(resident_card, "offset_right", base_right, 0.22)
 	else:
 		_resident_tw = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		_resident_tw.tween_property(resident_card, "modulate:a", 0.0, 0.13)
@@ -2306,12 +2389,12 @@ func _build_modals() -> void:
 		_on_floorplan_room_clicked(dest)
 	)
 	map_head.add_child(btn_map_enter)
-	var btn_map_close := UI.PocketKeyButton.new("close", "关闭地图", false, "normal", Vector2(68, 32), false, "关闭")
-	btn_map_close.pressed.connect(func() -> void: open_modal(""))
-	map_head.add_child(btn_map_close)
+	_map_close_btn = UI.PocketKeyButton.new("close", "关闭地图", false, "normal", Vector2(68, 32), false, "关闭")
+	_map_close_btn.pressed.connect(func() -> void: open_modal(""))
+	map_head.add_child(_map_close_btn)
 
 	var map_body := HBoxContainer.new()
-	map_body.add_theme_constant_override("separation", 12)
+	map_body.add_theme_constant_override("separation", 10)
 	map_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	map_vbox.add_child(map_body)
 	_map_island_body = map_body
@@ -2321,6 +2404,7 @@ func _build_modals() -> void:
 	nav_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	nav_scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_SHOW_NEVER
 	map_body.add_child(nav_scroll)
+	_map_nav_scroll = nav_scroll
 
 	map_nav_vbox = VBoxContainer.new()
 	map_nav_vbox.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -2443,24 +2527,32 @@ func _build_modals() -> void:
 	btn_bag_sort.pressed.connect(_on_backpack_sort_pressed)
 	bag_head.add_child(btn_bag_sort)
 
-	var btn_bag_close := UI.PocketKeyButton.new("close", "关闭背包", false, "normal", Vector2(72, 32), false, "关闭")
-	btn_bag_close.pressed.connect(func() -> void: open_modal(""))
-	bag_head.add_child(btn_bag_close)
+	_bag_close_btn = UI.PocketKeyButton.new("close", "关闭背包", false, "normal", Vector2(72, 32), false, "关闭")
+	_bag_close_btn.pressed.connect(func() -> void: open_modal(""))
+	bag_head.add_child(_bag_close_btn)
 
 	var bag_body := HBoxContainer.new()
-	bag_body.add_theme_constant_override("separation", 12)
+	bag_body.add_theme_constant_override("separation", 8)
 	bag_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	bag_root.add_child(bag_body)
 
-	# 左侧栏：手持槽 + 物品详情 + 当前房间桌面
+	# 左侧栏（可滚动适配小窗）：手持槽 + 物品详情 + 当前房间桌面
+	_bag_left_scroll = _resident_scroll()
+	_bag_left_scroll.custom_minimum_size = Vector2(252, 0)
+	_bag_left_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_bag_left_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	bag_body.add_child(_bag_left_scroll)
+
 	var bag_left := VBoxContainer.new()
-	bag_left.custom_minimum_size = Vector2(252, 0)
+	bag_left.custom_minimum_size = Vector2(248, 0)
+	bag_left.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	bag_left.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	bag_left.add_theme_constant_override("separation", 8)
-	bag_body.add_child(bag_left)
+	_bag_left_scroll.add_child(bag_left)
+	_bag_left_col = bag_left
 
 	bag_hand_panel = UI.PocketLcdPanel.new(false, 10, 8, 7)
-	bag_hand_panel.custom_minimum_size = Vector2(252, 86)
+	bag_hand_panel.custom_minimum_size = Vector2(248, 86)
 	bag_left.add_child(bag_hand_panel)
 
 	bag_hand_vbox = VBoxContainer.new()
@@ -2468,17 +2560,19 @@ func _build_modals() -> void:
 	bag_hand_panel.add_child(bag_hand_vbox)
 
 	var bag_info_panel := UI.PocketLcdPanel.new(false, 10, 8, 7)
-	bag_info_panel.custom_minimum_size = Vector2(252, 116)
+	bag_info_panel.custom_minimum_size = Vector2(248, 116)
 	bag_left.add_child(bag_info_panel)
+	_bag_info_panel = bag_info_panel
 
 	bag_info_vbox = VBoxContainer.new()
 	bag_info_vbox.add_theme_constant_override("separation", 5)
 	bag_info_panel.add_child(bag_info_vbox)
 
 	var bag_room_panel := UI.PocketLcdPanel.new(false, 10, 8, 7)
-	bag_room_panel.custom_minimum_size = Vector2(252, 118)
+	bag_room_panel.custom_minimum_size = Vector2(248, 118)
 	bag_room_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	bag_left.add_child(bag_room_panel)
+	_bag_room_panel = bag_room_panel
 
 	var bag_room_wrap := VBoxContainer.new()
 	bag_room_wrap.add_theme_constant_override("separation", 4)
@@ -2957,9 +3051,12 @@ func _transition_to_scene_path(target_path: String) -> void:
 		return
 	if is_instance_valid(_wipe_tw):
 		_wipe_tw.kill()
+	var rt_tr: ValleyGameplayRuntime = _get_runtime()
 	if not is_inside_tree() or room_wipe_rect == null:
 		_is_wiping_scene = false
-		game.call("load_scene_by_path", target_path)
+		var f_cid0: String = rt_tr.maybe_companion_follow_into_interior(target_path, true) if rt_tr != null else ""
+		if bool(game.call("load_scene_by_path", target_path)) and rt_tr != null and not f_cid0.is_empty():
+			rt_tr.complete_companion_follow_after_load(f_cid0, target_path)
 		sync_all_state()
 		return
 	_is_wiping_scene = true
@@ -2969,7 +3066,9 @@ func _transition_to_scene_path(target_path: String) -> void:
 	_wipe_tw.tween_property(room_wipe_rect, "modulate:a", 0.88, 0.09)
 	_wipe_tw.tween_callback(func() -> void:
 		_is_wiping_scene = false
-		game.call("load_scene_by_path", target_path)
+		var f_cid: String = rt_tr.maybe_companion_follow_into_interior(target_path, true) if rt_tr != null else ""
+		if bool(game.call("load_scene_by_path", target_path)) and rt_tr != null and not f_cid.is_empty():
+			rt_tr.complete_companion_follow_after_load(f_cid, target_path)
 		sync_all_state()
 	)
 	_wipe_tw.tween_property(room_wipe_rect, "modulate:a", 0.0, 0.14)
@@ -3847,7 +3946,6 @@ func _rebuild_backpack_modal() -> void:
 	var act := _find_live_resident_by_cid(holder_cid)
 	var reg: ValleyCharacterRegistry = scene_loader.character_registry if scene_loader != null else null
 
-	var comp_cid: String = _resolve_companion_holder_id()
 	if btn_bag_holder_toggle != null:
 		btn_bag_holder_toggle.visible = _is_formal_world()
 		var next_lbl_b: String = "伙伴口袋" if holder_cid == "player" else "我的口袋"
@@ -3856,18 +3954,15 @@ func _rebuild_backpack_modal() -> void:
 		btn_bag_holder_toggle.set_active_mint(holder_cid != "player")
 		btn_bag_holder_toggle.queue_redraw()
 	if bag_portrait_rect != null:
-		var face_cid: String = comp_cid if holder_cid == "player" else holder_cid
-		bag_portrait_rect.texture = UI.get_character_face_icon(reg, face_cid)
+		if holder_cid == "player":
+			bag_portrait_rect.texture = UI.get_icon("folder", UI.COL_LIGHT_TEXT, 24)
+		else:
+			bag_portrait_rect.texture = UI.get_character_face_icon(reg, holder_cid)
 	if bag_title_lbl != null:
 		if holder_cid == "player":
-			var p_name: String = "我"
-			if game != null and game.get("gameplay_runtime") != null and game.gameplay_runtime.onboarding != null:
-				var raw_pn: String = String(game.gameplay_runtime.onboarding.player_name).strip_edges()
-				if not raw_pn.is_empty():
-					p_name = raw_pn
-			bag_title_lbl.text = "%s的随身包" % p_name
+			bag_title_lbl.text = "小岛行囊"
 		else:
-			bag_title_lbl.text = "%s的随身口袋" % _char_display_name(holder_cid)
+			bag_title_lbl.text = "%s的口袋" % _char_display_name(holder_cid)
 
 	if ledger == null or scene_loader == null or _is_guest_scene_active():
 		if bag_capacity_lbl != null:

@@ -243,7 +243,7 @@ func _apply_layout_density(compact: bool) -> void:
 	if copy_button != null:
 		copy_button.custom_minimum_size = Vector2(78, 28) if compact else Vector2(120, 32)
 	if cohab_button != null:
-		cohab_button.custom_minimum_size = Vector2(84, 28) if compact else Vector2(124, 32)
+		cohab_button.custom_minimum_size = Vector2(98, 28) if compact else Vector2(124, 32)
 	if confirm != null:
 		confirm.custom_minimum_size = Vector2(96, 28) if compact else Vector2(168, 40)
 	_place_portrait()

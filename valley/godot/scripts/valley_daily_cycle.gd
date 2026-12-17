@@ -204,6 +204,9 @@ func process_day_range(
 	var on_forage_range: Variant = callbacks.get("on_forage_range", null)
 	if on_forage_range is Callable and (on_forage_range as Callable).is_valid():
 		(on_forage_range as Callable).call(first_day_serial, last_day_serial, weather_by_day)
+	var on_mail_delivery: Variant = callbacks.get("on_mail_delivery", null)
+	if on_mail_delivery is Callable and (on_mail_delivery as Callable).is_valid():
+		(on_mail_delivery as Callable).call(first_day_serial, last_day_serial, weather_by_day, latest_shop_seeds, full_summaries)
 
 	# Persist shop daily seed rotation ONLY (NEVER touch or restock resident stalls)
 	if world_session != null and ("economy" in world_session) and world_session.economy is Dictionary:

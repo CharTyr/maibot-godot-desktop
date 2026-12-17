@@ -29,6 +29,7 @@ const WorldVisualsScript = preload("res://scripts/valley_world_visuals.gd")
 const OnboardingStateScript = preload("res://scripts/valley_onboarding_state.gd")
 const IslandLayoutsScript = preload("res://scripts/valley_island_layouts.gd")
 const MilestonesScript = preload("res://scripts/valley_island_milestones.gd")
+const MailboxServiceScript = preload("res://scripts/valley_mailbox_service.gd")
 const ThemeUI = preload("res://scripts/valley_pocket_ui_theme.gd")
 
 const COTTAGE_UPGRADE_COST: int = 800
@@ -41,6 +42,7 @@ signal private_chat_changed(char_id: String, message: Dictionary, unread_count: 
 signal pending_gift_changed(offers: Array)
 signal onboarding_changed(phase: String, state: Dictionary)
 signal settlement_upgraded(stage: String)
+signal mailbox_updated()
 
 var game: Control = null
 var scene_loader: ValleySceneLoader = null
@@ -64,6 +66,7 @@ var private_chat = null
 var _private_chat_adapter: PrivateChatModuleAdapter = null
 var onboarding = null
 var milestones = null
+var mailbox = null
 
 # --- Supporting Pure Services ---
 var weather_model = null
@@ -339,6 +342,7 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAuton
 	_private_chat_adapter = PrivateChatModuleAdapter.new(private_chat)
 	onboarding = OnboardingStateScript.new()
 	milestones = MilestonesScript.new()
+	mailbox = MailboxServiceScript.new()
 
 	# Mount Resident Gateway immediately after autonomy_director.setup(...)
 	gateway = ResidentGatewayScript.new()
@@ -398,6 +402,8 @@ func bind_world_session(p_session) -> void:
 		world_session.register_gameplay_module("onboarding", onboarding)
 	if milestones != null:
 		world_session.register_gameplay_module("milestones", milestones)
+	if mailbox != null:
+		world_session.register_gameplay_module("mailbox", mailbox)
 
 	# Register live scene reconciler
 	if world_session.item_ledger != null:
@@ -481,6 +487,12 @@ func on_scene_loaded() -> void:
 		else:
 			nat.deterministic_model_enabled = (is_formal and not is_dev)
 	sync_deterministic_weather_and_phenomena()
+	if is_formal and not is_dev and mailbox != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
+		var cur_d_mb: int = int(world_session.world_clock.day_serial) if (world_session != null and world_session.world_clock != null) else 1
+		if int(mailbox.last_almanac_day) < cur_d_mb:
+			ensure_morning_almanac(cur_d_mb)
+		if world_visuals != null and world_visuals.has_method("sync_mailbox_flag"):
+			world_visuals.call("sync_mailbox_flag")
 
 
 func _sync_scene_world_interactables() -> void:
@@ -556,6 +568,10 @@ func _build_daily_callbacks() -> Dictionary:
 	if world_session != null and world_session.journal_ledger != null:
 		cbs["on_day_crossed"] = func(day_s: int, _info: Dictionary) -> void:
 			world_session.journal_ledger.archive_entries_before(day_s)
+	if mailbox != null:
+		cbs["on_mail_delivery"] = func(_first_d: int, last_d: int, weather_by_day: Dictionary, _seeds: Array, summaries: Array) -> void:
+			var w_info: Dictionary = weather_by_day.get(last_d, {}) as Dictionary if weather_by_day.get(last_d, null) is Dictionary else {}
+			ensure_morning_almanac(last_d, w_info, summaries)
 	return cbs
 
 
@@ -2724,3 +2740,281 @@ func _advance_shared_meals(step_s: float) -> void:
 				milestones.call("mark_completed", "shared_meal")
 			if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
 				game.get("pocket_hud").call("sync_top_bar")
+
+
+# =============================================================================
+# Stage 8 Pillar 1 · Morning Mailbox, Island Almanac & Postcard Return Loop
+# =============================================================================
+func _sample_authoritative_clock_snapshot() -> Dictionary:
+	if world_session != null and world_session.world_clock != null:
+		var utc_ref: int = int(world_session.world_clock.utc_high_water)
+		if utc_ref <= 0:
+			utc_ref = int(Time.get_unix_time_from_system())
+		return world_session.world_clock.sample(utc_ref)
+	return last_clock_snapshot
+
+
+func get_tonight_forecast_summary() -> Dictionary:
+	if weather_model == null or world_session == null:
+		return {}
+	var snap: Dictionary = _sample_authoritative_clock_snapshot()
+	var day_key: int = int(snap.get("civil_day_key", 20000))
+	var month: int = int(snap.get("month", WeatherModelScript.month_from_day_key(day_key)))
+	var hemi: String = String(world_session.settings.get("hemisphere", "north"))
+	var w_seed: int = int(world_session.world_seed)
+	var today_plan: Dictionary = weather_model.get_day_plan(day_key, hemi, w_seed, month)
+	var fc_arr: Array[Dictionary] = weather_model.get_forecast(day_key, hemi, w_seed, month, 1)
+	var tomorrow_d: Dictionary = fc_arr[0] if not fc_arr.is_empty() else {}
+	var phenom_id: String = String(today_plan.get("primary_phenomenon", "")).strip_edges().to_lower()
+	var w_id: String = WeatherModelScript.WEATHER_SNOW if bool(today_plan.get("is_snow", false)) else (WeatherModelScript.WEATHER_RAIN if bool(today_plan.get("is_rain", false)) else String(today_plan.get("base_weather", "clear")))
+	return {
+		"season": String(today_plan.get("season", "spring")),
+		"weather_id": w_id,
+		"weather_label": String(WeatherModelScript.WEATHER_LABELS.get(w_id, "晴朗")),
+		"tonight_phenomenon": phenom_id,
+		"tonight_phenomenon_label": String(WeatherModelScript.PHENOMENON_LABELS.get(phenom_id, "")),
+		"tonight_forecast_zh": MailboxServiceScript.build_phenomenon_forecast_zh(phenom_id, w_id),
+		"tomorrow_weather_label": String(tomorrow_d.get("summary_label", tomorrow_d.get("weather_label", ""))),
+		"tomorrow_rained": bool(tomorrow_d.get("will_rain", tomorrow_d.get("rained", false))),
+		"tomorrow_phenomenon_label": String(tomorrow_d.get("phenomenon_label", "")),
+	}
+
+
+func ensure_morning_almanac(day_serial: int = -1, weather_info: Dictionary = {}, offline_summaries: Array = []) -> Dictionary:
+	if mailbox == null or world_session == null:
+		return {"ok": false, "reason": "mailbox_unavailable"}
+	var cur_day: int = day_serial if day_serial > 0 else (int(world_session.world_clock.day_serial) if world_session.world_clock != null else 1)
+	var fc: Dictionary = get_tonight_forecast_summary()
+	var snap: Dictionary = _sample_authoritative_clock_snapshot()
+	var m_i: int = int(snap.get("month", 6))
+	var d_i: int = int(snap.get("day", cur_day))
+	var date_lbl: String = "%d月%d日" % [m_i, d_i] if (m_i >= 1 and m_i <= 12 and d_i >= 1 and d_i <= 31) else ("第%d日" % cur_day)
+	var island_nm: String = String(world_session.island_name).strip_edges()
+	if island_nm.is_empty():
+		island_nm = "晴风小岛"
+
+	# Gather 2-3 real yesterday highlights from journal_ledger, supplemented by offline catchup summaries
+	var highlights: Array[String] = []
+	var hud_ref = game.get("pocket_hud") if game != null else null
+	if world_session.journal_ledger != null:
+		var all_j: Array[Dictionary] = world_session.journal_ledger.query_by_day_range(cur_day - 1, cur_day - 1, "", "", true) if cur_day > 1 else world_session.journal_ledger.query_entries("", 16)
+		for i in range(all_j.size() - 1, -1, -1):
+			var je: Dictionary = all_j[i]
+			var jkind: String = String(je.get("kind", "")).to_lower()
+			if jkind in ["day_summary", "offline_summary", "offline_day"]:
+				continue
+			var jsum: String = String(je.get("summary", "")).strip_edges()
+			if jsum.is_empty():
+				continue
+			var jcid: String = String(je.get("char_id", "")).strip_edges()
+			var who_zh: String = String(hud_ref.call("_char_display_name", jcid)) if (hud_ref != null and hud_ref.has_method("_char_display_name") and not jcid.is_empty()) else jcid
+			var line_s: String = ("%s · %s" % [who_zh, jsum]) if (not who_zh.is_empty() and not jsum.begins_with(who_zh)) else jsum
+			if not highlights.has(line_s):
+				highlights.append(line_s)
+			if highlights.size() >= 3:
+				break
+	if highlights.size() < 3:
+		var src_off: Array = offline_summaries if not offline_summaries.is_empty() else (world_session.last_offline_catchup as Array)
+		for idx_o in range(src_off.size() - 1, -1, -1):
+			var ov: Variant = src_off[idx_o]
+			if ov is Dictionary:
+				var osum: String = String((ov as Dictionary).get("summary_zh", (ov as Dictionary).get("summary", ""))).strip_edges()
+				if not osum.is_empty() and not highlights.has(osum):
+					highlights.append(osum)
+			if highlights.size() >= 3:
+				break
+
+	# Pick today's featured daily-rotation shop item (furniture/seed)
+	var feat_shop: Dictionary = {}
+	if shop_catalog != null:
+		var season_s: String = String(weather_info.get("season", fc.get("season", "spring")))
+		var stock: Array[Dictionary] = shop_catalog.get_daily_stock(cur_day, season_s, int(world_session.world_seed))
+		var rot_picks: Array[Dictionary] = []
+		for sd in stock:
+			var grp: String = String(sd.get("stock_group", ""))
+			if grp == "daily_rotation" or String(sd.get("kind", "")) == "furniture":
+				rot_picks.append(sd)
+		var pick_src: Array[Dictionary] = rot_picks if not rot_picks.is_empty() else stock
+		if not pick_src.is_empty():
+			var chosen: Dictionary = pick_src[absi(cur_day * 17 + int(world_session.world_seed)) % pick_src.size()]
+			var p_val: int = int(chosen.get("buy_price", chosen.get("price", 0)))
+			feat_shop = {
+				"definition_id": String(chosen.get("definition_id", "")),
+				"title": String(chosen.get("title", "")),
+				"kind": String(chosen.get("kind", "")),
+				"block_id": String(chosen.get("block_id", "prop_book_stack")),
+				"variant": String(chosen.get("variant", "default")),
+				"price": p_val,
+				"buy_price": p_val,
+			}
+
+	var res: Dictionary = mailbox.compose_morning_almanac({
+		"day_serial": cur_day,
+		"date_label": date_lbl,
+		"island_name": island_nm,
+		"season": String(weather_info.get("season", fc.get("season", "spring"))),
+		"weather_id": String(weather_info.get("weather_id", fc.get("weather_id", "clear"))),
+		"weather_label": String(weather_info.get("weather_label", fc.get("weather_label", "晴朗"))),
+		"tonight_phenomenon": String(weather_info.get("phenomenon", fc.get("tonight_phenomenon", ""))),
+		"tonight_forecast_zh": String(fc.get("tonight_forecast_zh", "")),
+		"tomorrow_weather_label": String(fc.get("tomorrow_weather_label", "")),
+		"tomorrow_rained": bool(fc.get("tomorrow_rained", false)),
+		"tomorrow_phenomenon_label": String(fc.get("tomorrow_phenomenon_label", "")),
+		"yesterday_highlights": highlights,
+		"featured_shop": feat_shop,
+	})
+	if bool(res.get("ok", false)):
+		mailbox_updated.emit()
+		if world_visuals != null and world_visuals.has_method("sync_mailbox_flag"):
+			world_visuals.call("sync_mailbox_flag")
+	return res
+
+
+func mark_mailbox_read_op(mail_id: String = "") -> Dictionary:
+	if mailbox == null or world_session == null:
+		return {"ok": false, "reason": "mailbox_unavailable"}
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_read_only"}
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		if mail_id.strip_edges().is_empty():
+			mailbox.mark_almanac_read()
+		else:
+			mailbox.mark_entry_read(mail_id)
+		return {"ok": true, "unread": mailbox.get_unread_count()}
+	)
+	if bool(res.get("ok", false)):
+		mailbox_updated.emit()
+		if world_visuals != null and world_visuals.has_method("sync_mailbox_flag"):
+			world_visuals.call("sync_mailbox_flag")
+	return res
+
+
+func claim_mailbox_attachment_op(mail_id: String, holder_id: String = "player") -> Dictionary:
+	if mailbox == null or world_session == null or world_session.item_ledger == null:
+		return {"ok": false, "reason": "mailbox_unavailable", "reason_zh": "信箱暂时无法使用"}
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_read_only", "reason_zh": "串门时无法拆取本岛包裹"}
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		return mailbox.claim_attachment(mail_id, world_session.item_ledger, holder_id)
+	)
+	if bool(res.get("ok", false)):
+		mailbox_updated.emit()
+		if world_visuals != null and world_visuals.has_method("sync_mailbox_flag"):
+			world_visuals.call("sync_mailbox_flag")
+		if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
+			game.get("pocket_hud").call("sync_top_bar")
+	return res
+
+
+func deliver_offline_parcel_op(sender_id: String, icon_id: String, item_spec: Dictionary) -> Dictionary:
+	if mailbox == null or world_session == null:
+		return {"ok": false, "reason": "mailbox_unavailable"}
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_read_only"}
+	var cur_day: int = int(world_session.world_clock.day_serial) if world_session.world_clock != null else 1
+	var hud_ref = game.get("pocket_hud") if game != null else null
+	var sender_nm: String = String(hud_ref.call("_char_display_name", sender_id)) if (hud_ref != null and hud_ref.has_method("_char_display_name")) else sender_id
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		return mailbox.deliver_offline_parcel(sender_id, sender_nm, icon_id, item_spec, cur_day)
+	)
+	if bool(res.get("ok", false)):
+		mailbox_updated.emit()
+		if world_visuals != null and world_visuals.has_method("sync_mailbox_flag"):
+			world_visuals.call("sync_mailbox_flag")
+	return res
+
+
+func deliver_agent_letter_op(sender_id: String, title_zh: String, body_text: String, attach_item_id: String = "") -> Dictionary:
+	if mailbox == null or world_session == null:
+		return {"ok": false, "reason": "mailbox_unavailable"}
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_read_only"}
+	var clean_cid := sender_id.strip_edges().to_lower()
+	var clean_attach := attach_item_id.strip_edges()
+	var cur_day: int = int(world_session.world_clock.day_serial) if world_session.world_clock != null else 1
+	var hud_ref = game.get("pocket_hud") if game != null else null
+	var sender_nm: String = String(hud_ref.call("_char_display_name", clean_cid)) if (hud_ref != null and hud_ref.has_method("_char_display_name")) else clean_cid
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		var attach_spec: Dictionary = {}
+		if not clean_attach.is_empty():
+			var ledger = world_session.item_ledger
+			if ledger == null:
+				return {"ok": false, "reason": "ledger_unavailable"}
+			var it: Dictionary = ledger.get_item(clean_attach)
+			if it.is_empty():
+				return {"ok": false, "reason": "item_not_found"}
+			var holder_s: String = String(ledger.get_root_holder_id(clean_attach)).strip_edges().to_lower()
+			var owner_s: String = String(it.get("owner_id", "")).strip_edges().to_lower()
+			if holder_s != clean_cid and owner_s != clean_cid:
+				return {"ok": false, "reason": "not_item_holder"}
+			# Hold real item in mailbox transit storage until player claims into backpack (zero duplication)
+			var mv_r: Dictionary = ledger.move_item_location(clean_attach, {"kind": "storage", "owner_id": "player"}, clean_cid)
+			if not bool(mv_r.get("ok", false)):
+				return mv_r
+			attach_spec = {
+				"existing_item_id": clean_attach,
+				"definition_id": String(it.get("definition_id", "")),
+				"title": String(it.get("title", "随信礼物")),
+				"kind": String(it.get("kind", "item")),
+				"block_id": String(it.get("block_id", "prop_book_stack")),
+				"variant": String(it.get("variant", "default")),
+				"state": (it.get("state", {}) as Dictionary).duplicate(true) if it.get("state", null) is Dictionary else {},
+			}
+		var d_res: Dictionary = mailbox.deliver_agent_letter(clean_cid, sender_nm, title_zh, body_text, attach_spec, cur_day)
+		if not bool(d_res.get("ok", false)):
+			return d_res
+		if events != null and events.has_method("push_event"):
+			var entry_d: Dictionary = d_res.get("entry", {}) as Dictionary
+			events.push_event(clean_cid, "mail.delivered", {
+				"mail_id": String(entry_d.get("mail_id", "")),
+				"kind": "letter",
+				"title_zh": String(entry_d.get("title_zh", "")),
+				"has_attachment": not attach_spec.is_empty(),
+			})
+		return d_res
+	)
+	if bool(res.get("ok", false)):
+		mailbox_updated.emit()
+		if world_visuals != null and world_visuals.has_method("sync_mailbox_flag"):
+			world_visuals.call("sync_mailbox_flag")
+	return res
+
+
+func record_guest_visit_return_postcard(guest_meta: Dictionary) -> Dictionary:
+	if mailbox == null or world_session == null or guest_meta.is_empty():
+		return {"ok": false, "reason": "no_guest_meta"}
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "still_in_guest"}
+	var cur_day: int = int(world_session.world_clock.day_serial) if world_session.world_clock != null else 1
+	var host_title: String = String(guest_meta.get("home_title", guest_meta.get("island_name", "朋友的小岛"))).strip_edges()
+	if host_title.is_empty():
+		host_title = "朋友的小岛"
+	var souvenir: Dictionary = {
+		"definition_id": "tea_leaves_starter",
+		"title": "%s茶礼" % host_title.left(5),
+		"kind": "tea",
+		"block_id": "prop_teapot_cups",
+		"variant": "default",
+		"state": {"species_id": "tea", "servings_left": 2, "temp_c": 62.0, "temp_label": "温热"},
+	}
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		var pc_r: Dictionary = mailbox.deliver_visit_postcard(guest_meta, cur_day, souvenir)
+		if bool(pc_r.get("ok", false)) and world_session.journal_ledger != null:
+			var lead_cid: String = household.follow_resident_id if (household != null and not String(household.follow_resident_id).is_empty()) else "clover"
+			world_session.record_journal_fact({
+				"kind": "visit",
+				"icon": "map",
+				"char_id": lead_cid,
+				"participants": [lead_cid],
+				"scene_path": scene_loader.current_scene_path if scene_loader != null else ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH,
+				"source": "guest_sim",
+				"outcome": "completed",
+				"summary": "从「%s」串门归来，信箱收到了纪念明信片" % host_title,
+			})
+		return pc_r
+	)
+	if bool(res.get("ok", false)):
+		mailbox_updated.emit()
+		if world_visuals != null and world_visuals.has_method("sync_mailbox_flag"):
+			world_visuals.call("sync_mailbox_flag")
+	return res

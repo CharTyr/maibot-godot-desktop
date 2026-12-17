@@ -756,6 +756,41 @@ func update_item_state(item_id: String, patch: Dictionary, actor_id: String = ""
 	return {"ok": true, "item": it.duplicate(true), "reason": ""}
 
 
+func move_item_location(item_id: String, dest_location: Dictionary, actor_id: String = "") -> Dictionary:
+	if not items.has(item_id):
+		return {"ok": false, "reason": "item_not_found"}
+	if dest_location.is_empty():
+		return {"ok": false, "reason": "invalid_location"}
+	var it: Dictionary = items[item_id]
+	var actor_l := actor_id.strip_edges().to_lower()
+	if not actor_l.is_empty():
+		var root_h := get_root_holder_id(item_id).strip_edges().to_lower()
+		var owner_l := String(it.get("owner_id", "")).strip_edges().to_lower()
+		if not root_h.is_empty() and root_h != actor_l and owner_l != actor_l:
+			return {"ok": false, "reason": "not_possessed"}
+	var trial := items.duplicate(true)
+	(trial[item_id] as Dictionary)["location"] = dest_location.duplicate(true)
+	var chk := validate_items_dict(trial)
+	if not bool(chk.get("ok", false)):
+		return {"ok": false, "reason": String(chk.get("reason", "invalid_location"))}
+	it["location"] = dest_location.duplicate(true)
+	_bump_revision(it)
+	return {"ok": true, "item": it.duplicate(true), "reason": ""}
+
+
+func set_item_owner(item_id: String, new_owner_id: String, new_scope: String = "private") -> Dictionary:
+	if not items.has(item_id):
+		return {"ok": false, "reason": "item_not_found"}
+	var it: Dictionary = items[item_id]
+	var clean_scope := new_scope.strip_edges().to_lower()
+	if not (clean_scope in ["private", "household", "public"]):
+		clean_scope = "private"
+	it["owner_id"] = new_owner_id.strip_edges()
+	it["owner_scope"] = clean_scope
+	_bump_revision(it)
+	return {"ok": true, "item": it.duplicate(true), "reason": ""}
+
+
 func get_container_depth(item_id: String) -> int:
 	if not items.has(item_id):
 		return -1

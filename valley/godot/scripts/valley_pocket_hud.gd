@@ -17,6 +17,7 @@ const ShopModal = preload("res://scripts/valley_shop_modal.gd")
 const CookingModal = preload("res://scripts/valley_cooking_modal.gd")
 const EncyclopediaModal = preload("res://scripts/valley_encyclopedia_modal.gd")
 const SettingsModal = preload("res://scripts/valley_settings_modal.gd")
+const MailboxModal = preload("res://scripts/valley_mailbox_modal.gd")
 const OnboardingFlow = preload("res://scripts/valley_onboarding_flow.gd")
 const EDGE_MARGIN: float = 16.0
 const COMPACT_MAX_W: float = 760.0
@@ -140,6 +141,7 @@ var shop_modal: ShopModal
 var cooking_modal: CookingModal
 var encyclopedia_modal: EncyclopediaModal
 var settings_modal: SettingsModal
+var mailbox_modal: MailboxModal
 var onboarding_card: UI.PocketShellPanel
 var onboarding_flow: OnboardingFlow
 var _return_to_resident := false
@@ -279,6 +281,8 @@ func setup(p_game: Control) -> void:
 			rt.pending_gift_changed.connect(_on_runtime_pending_gift_changed)
 		if not rt.clock_ticked.is_connected(_on_runtime_clock_ticked):
 			rt.clock_ticked.connect(_on_runtime_clock_ticked)
+		if not rt.mailbox_updated.is_connected(_on_runtime_mailbox_updated):
+			rt.mailbox_updated.connect(_on_runtime_mailbox_updated)
 
 	if get_viewport() != null and not get_viewport().size_changed.is_connected(_on_viewport_resized):
 		get_viewport().size_changed.connect(_on_viewport_resized)
@@ -306,6 +310,12 @@ func _on_runtime_pending_gift_changed(_offers: Array) -> void:
 
 
 func _on_runtime_clock_ticked(_snap: Dictionary) -> void:
+	sync_top_bar()
+
+
+func _on_runtime_mailbox_updated() -> void:
+	if active_modal == "mailbox" and mailbox_modal != null:
+		mailbox_modal.refresh(false)
 	sync_top_bar()
 
 
@@ -480,6 +490,8 @@ func _adapt_modals_to_viewport() -> void:
 		encyclopedia_modal.adapt_to_viewport(win_sz)
 	if settings_modal != null:
 		settings_modal.adapt_to_viewport(win_sz)
+	if mailbox_modal != null:
+		mailbox_modal.adapt_to_viewport(win_sz)
 	if studio != null and studio.has_method("adapt_to_viewport"):
 		studio.call("adapt_to_viewport", win_sz)
 
@@ -2530,6 +2542,16 @@ func _build_modals() -> void:
 	settings_modal.settings_changed.connect(func() -> void: sync_top_bar())
 	add_child(settings_modal)
 
+	mailbox_modal = MailboxModal.new()
+	mailbox_modal.setup(game)
+	mailbox_modal.closed.connect(func() -> void: open_modal(""))
+	mailbox_modal.mail_claimed.connect(func(_mid: String, _res: Dictionary) -> void:
+		sync_top_bar()
+		if active_modal == "backpack":
+			_rebuild_backpack_modal()
+	)
+	add_child(mailbox_modal)
+
 	# 地图弹窗（内置 [本岛 | 串门] 切换，正式模式无假演示好友）
 	map_modal = UI.PocketShellPanel.new(false, 14, 14, 12)
 	map_modal.visible = false
@@ -2928,7 +2950,7 @@ func open_modal(kind: String) -> void:
 	if is_instance_valid(_modal_tw):
 		_modal_tw.kill()
 
-	var all_modals: Array = [map_modal, backpack_modal, shop_modal, cooking_modal, encyclopedia_modal, settings_modal]
+	var all_modals: Array = [map_modal, backpack_modal, shop_modal, cooking_modal, encyclopedia_modal, settings_modal, mailbox_modal]
 	if active_modal.is_empty():
 		modal_backdrop.mouse_filter = Control.MOUSE_FILTER_IGNORE
 		for m in all_modals:
@@ -2962,6 +2984,7 @@ func open_modal(kind: String) -> void:
 		"cooking": cooking_modal,
 		"encyclopedia": encyclopedia_modal,
 		"settings": settings_modal,
+		"mailbox": mailbox_modal,
 		"maker": studio,
 	}
 	if not panels.has(active_modal):
@@ -2986,6 +3009,8 @@ func open_modal(kind: String) -> void:
 		encyclopedia_modal.refresh()
 	elif active_modal == "settings" and settings_modal != null:
 		settings_modal.refresh()
+	elif active_modal == "mailbox" and mailbox_modal != null:
+		mailbox_modal.refresh(true)
 
 	target_panel.visible = true
 	target_panel.modulate.a = 0.0
@@ -3993,7 +4018,7 @@ func sync_all_state() -> void:
 				_modal_tw.kill()
 			active_modal = ""
 			modal_backdrop.visible = false
-			for m_wb in [map_modal, backpack_modal, shop_modal, encyclopedia_modal, settings_modal]:
+			for m_wb in [map_modal, backpack_modal, shop_modal, cooking_modal, encyclopedia_modal, settings_modal, mailbox_modal]:
 				if m_wb != null:
 					(m_wb as Control).visible = false
 			if backpack_grid_canvas != null:
@@ -4159,6 +4184,8 @@ func on_resident_clicked_in_world(act: ValleyResidentActor) -> void:
 func _on_thumbnails_ready_refresh(_stats: Dictionary) -> void:
 	if active_modal == "backpack":
 		_rebuild_backpack_modal()
+	elif active_modal == "mailbox" and mailbox_modal != null:
+		mailbox_modal.refresh(false)
 
 
 func _resolve_companion_holder_id() -> String:

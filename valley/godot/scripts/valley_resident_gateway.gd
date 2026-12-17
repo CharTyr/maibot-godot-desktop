@@ -66,6 +66,7 @@ const ALLOWED_VERBS: PackedStringArray = [
 	"offer_item",
 	"enter_portal",
 	"annotate_journal",
+	"post_letter",
 ]
 
 var main_ctrl: Control = null
@@ -1577,12 +1578,23 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		if hv is Dictionary:
 			heard.append((hv as Dictionary).duplicate(true))
 
+	var mb_unread: int = 0
+	var tonight_fc: Dictionary = {}
+	if main_ctrl != null and main_ctrl.get("gameplay_runtime") != null:
+		var rt_obs = main_ctrl.get("gameplay_runtime")
+		if rt_obs.get("mailbox") != null and rt_obs.mailbox.has_method("get_unread_count"):
+			mb_unread = int(rt_obs.mailbox.get_unread_count())
+		if rt_obs.has_method("get_tonight_forecast_summary"):
+			tonight_fc = rt_obs.call("get_tonight_forecast_summary")
+
 	return {
 		"ok": true,
 		"char_id": bound_cid,
 		"world_epoch": get_world_epoch(),
 		"world_time": _resolve_world_time_dict(),
 		"environment": _build_resident_env_info(act),
+		"forecast_tonight": tonight_fc,
+		"mailbox_unread": mb_unread,
 		"location": {
 			"scene_path": sc_path,
 			"place_name": place_name,
@@ -1968,6 +1980,17 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			var eid_a := String(args.get("entry_id", "")).strip_edges()
 			var note_a := String(args.get("note", args.get("text", ""))).strip_edges()
 			return ws.journal_ledger.annotate_entry(eid_a, bound_cid, note_a)
+
+		"post_letter":
+			if main_ctrl == null or main_ctrl.get("gameplay_runtime") == null:
+				return {"ok": false, "reason": "runtime_unavailable"}
+			var rt_pl = main_ctrl.get("gameplay_runtime")
+			if not rt_pl.has_method("deliver_agent_letter_op"):
+				return {"ok": false, "reason": "mailbox_unavailable"}
+			var title_pl := String(args.get("title", args.get("title_zh", ""))).strip_edges()
+			var body_pl := String(args.get("body", args.get("text", ""))).strip_edges()
+			var item_pl := String(args.get("item_id", "")).strip_edges()
+			return rt_pl.call("deliver_agent_letter_op", bound_cid, title_pl, body_pl, item_pl)
 
 	return {"ok": false, "reason": "forbidden_verb"}
 

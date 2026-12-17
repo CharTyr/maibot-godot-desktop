@@ -805,7 +805,7 @@ func _resolve_tabletop_dish_item_for_record(rd: Dictionary) -> Dictionary:
 	return {}
 
 
-func _interact_with_mailbox(uid: String, rec: Dictionary, day_s: int) -> bool:
+func _interact_with_mailbox(_uid: String, rec: Dictionary, _day_s: int) -> bool:
 	ToyboxSfx.play("wood_tap", self, 0.04, -1.5)
 	var node: Node3D = rec.get("node", null) as Node3D
 	if node != null and is_instance_valid(node) and node.is_inside_tree():
@@ -814,15 +814,13 @@ func _interact_with_mailbox(uid: String, rec: Dictionary, day_s: int) -> bool:
 		tw.tween_property(node, "rotation_degrees:z", base_rot.z + 6.5, 0.07)
 		tw.tween_property(node, "rotation_degrees:z", base_rot.z - 4.2, 0.09)
 		tw.tween_property(node, "rotation_degrees:z", base_rot.z, 0.09)
-	var notes: Array[String] = [
-		"信箱里躺着一张晴风群岛的问候明信片",
-		"海风捎来小摊今日新鲜到货的便签",
-		"信箱干干净净，木盖还带着阳光的暖意",
-		"夹着一片压平的秋叶书签",
-	]
 	var hud = game.get("pocket_hud") if game != null else null
-	if hud != null and hud.has_method("show_toast"):
-		hud.call("show_toast", notes[absi((day_s * 31) ^ uid.hash()) % notes.size()])
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+		if hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", "这是主人的木信箱")
+		return true
+	if hud != null and hud.has_method("open_modal"):
+		hud.call("open_modal", "mailbox")
 	return true
 
 

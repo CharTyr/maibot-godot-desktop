@@ -24,6 +24,7 @@ var _table_steam_rigs: Dictionary = {} # item_id -> { "root": Node3D, "puffs": A
 var _fish_swim_agents: Array[Dictionary] = []
 var _stocked_swim_agents: Array[Dictionary] = []
 var _tree_shakes: Dictionary = {} # uid -> { "node": Node3D, "t": float, "dur": float, "orig_rot_z": float }
+var _mailbox_flag_rig: Dictionary = {} # { "pivot": Node3D, "mat_pennant": StandardMaterial3D, "raised": bool, "tween": Tween, "host_uid": String }
 var _bobber_rigs: Dictionary = {} # cast_id -> { "root": Node3D, "bobber": MeshInstance3D, "line": MeshInstance3D, "splash": Node3D }
 var _known_ground_fruits: Dictionary = {}
 var _fruits_bootstrapped: bool = false
@@ -177,6 +178,156 @@ func sync_all() -> void:
 	_sync_fish_shadows()
 	_sync_stocked_fish()
 	_sync_garden_plants()
+	_sync_mailbox_flag(true)
+
+
+func sync_mailbox_flag() -> void:
+	_sync_mailbox_flag(false)
+
+
+func _find_mailbox_record() -> Dictionary:
+	if scene_loader == null:
+		return {}
+	for rec in scene_loader.spawned_records:
+		if not (rec is Dictionary):
+			continue
+		var d: Dictionary = rec.get("data", {}) if rec.get("data", null) is Dictionary else {}
+		var uid_s: String = String(rec.get("uid", d.get("inst_uid", "")))
+		var bid_s: String = String(d.get("id", "")).to_lower()
+		if uid_s == "starter_path_mailbox_01" or uid_s == "starter_mailbox_01" or ("mailbox" in bid_s):
+			return rec
+	return {}
+
+
+func _sync_mailbox_flag(immediate: bool = false) -> void:
+	if scene_loader == null or runtime == null or runtime.mailbox == null:
+		_mailbox_flag_rig.clear()
+		return
+	var cur_sc: String = scene_loader.current_scene_path
+	if cur_sc.begins_with("guest://") or scene_loader.is_indoor_scene:
+		_mailbox_flag_rig.clear()
+		return
+	var rec: Dictionary = _find_mailbox_record()
+	if rec.is_empty():
+		_mailbox_flag_rig.clear()
+		return
+	var host_node: Node3D = rec.get("node", null) as Node3D
+	if host_node == null or not is_instance_valid(host_node):
+		_mailbox_flag_rig.clear()
+		return
+	var host_uid: String = String(rec.get("uid", ""))
+	var pivot: Node3D = host_node.get_node_or_null("MailboxUnreadFlagPivot") as Node3D
+	var mat_pennant: StandardMaterial3D = null
+	if pivot == null:
+		pivot = Node3D.new()
+		pivot.name = "MailboxUnreadFlagPivot"
+		pivot.position = Vector3(0.30, 1.72, 0.22)
+		host_node.add_child(pivot)
+
+		var mat_pin := StandardMaterial3D.new()
+		mat_pin.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		mat_pin.albedo_color = Color("#D9A84E")
+		mat_pin.roughness = 0.55
+
+		var mat_staff := StandardMaterial3D.new()
+		mat_staff.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		mat_staff.albedo_color = Color("#422A2D")
+		mat_staff.roughness = 0.72
+
+		mat_pennant = StandardMaterial3D.new()
+		mat_pennant.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		mat_pennant.albedo_color = Color("#D94B38")
+		mat_pennant.roughness = 0.58
+		mat_pennant.emission_enabled = true
+		mat_pennant.emission = Color("#E65F43")
+		mat_pennant.emission_energy_multiplier = 0.24
+
+		var mat_trim := StandardMaterial3D.new()
+		mat_trim.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+		mat_trim.albedo_color = Color("#FAF8F0")
+		mat_trim.roughness = 0.65
+
+		var pin_mi := MeshInstance3D.new()
+		pin_mi.name = "FlagPin"
+		var pin_m := BoxMesh.new()
+		pin_m.size = Vector3(0.08, 0.08, 0.08)
+		pin_mi.mesh = pin_m
+		pin_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		pin_mi.material_override = mat_pin
+		pin_mi.position = Vector3.ZERO
+		pivot.add_child(pin_mi)
+
+		var staff_mi := MeshInstance3D.new()
+		staff_mi.name = "FlagStaff"
+		var staff_m := BoxMesh.new()
+		staff_m.size = Vector3(0.065, 0.64, 0.065)
+		staff_mi.mesh = staff_m
+		staff_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		staff_mi.material_override = mat_staff
+		staff_mi.position = Vector3(0.02, 0.30, 0.02)
+		pivot.add_child(staff_mi)
+
+		var main_mi := MeshInstance3D.new()
+		main_mi.name = "FlagPennantMain"
+		var main_m := BoxMesh.new()
+		main_m.size = Vector3(0.36, 0.26, 0.08)
+		main_mi.mesh = main_m
+		main_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		main_mi.material_override = mat_pennant
+		main_mi.position = Vector3(0.20, 0.52, 0.04)
+		pivot.add_child(main_mi)
+
+		var trim_mi := MeshInstance3D.new()
+		trim_mi.name = "FlagPennantTrim"
+		var trim_m := BoxMesh.new()
+		trim_m.size = Vector3(0.24, 0.06, 0.09)
+		trim_mi.mesh = trim_m
+		trim_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		trim_mi.material_override = mat_trim
+		trim_mi.position = Vector3(0.18, 0.52, 0.04)
+		pivot.add_child(trim_mi)
+
+		var step_mi := MeshInstance3D.new()
+		step_mi.name = "FlagPennantStep"
+		var step_m := BoxMesh.new()
+		step_m.size = Vector3(0.15, 0.16, 0.08)
+		step_mi.mesh = step_m
+		step_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		step_mi.material_override = mat_pennant
+		step_mi.position = Vector3(0.42, 0.56, 0.04)
+		pivot.add_child(step_mi)
+	else:
+		var main_ex: MeshInstance3D = pivot.get_node_or_null("FlagPennantMain") as MeshInstance3D
+		if main_ex != null and main_ex.material_override is StandardMaterial3D:
+			mat_pennant = main_ex.material_override as StandardMaterial3D
+
+	var should_raise: bool = runtime.mailbox.has_unread_or_unclaimed()
+	var prev_raised: bool = bool(_mailbox_flag_rig.get("raised", not should_raise))
+	var prev_tw: Variant = _mailbox_flag_rig.get("tween", null)
+	if prev_tw is Tween and is_instance_valid(prev_tw):
+		(prev_tw as Tween).kill()
+	if mat_pennant != null:
+		mat_pennant.emission_energy_multiplier = 0.16 if should_raise else 0.0
+
+	var target_rot: Vector3 = Vector3(0.0, 0.0, -3.0) if should_raise else Vector3(88.0, 0.0, 0.0)
+	var new_tw: Tween = null
+	if immediate or (not pivot.is_inside_tree()) or (prev_raised == should_raise and _mailbox_flag_rig.get("host_uid", "") == host_uid):
+		pivot.rotation_degrees = target_rot
+	else:
+		if should_raise:
+			new_tw = pivot.create_tween().set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			new_tw.tween_property(pivot, "rotation_degrees", target_rot, 0.26)
+		else:
+			new_tw = pivot.create_tween().set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
+			new_tw.tween_property(pivot, "rotation_degrees", target_rot, 0.22)
+
+	_mailbox_flag_rig = {
+		"pivot": pivot,
+		"mat_pennant": mat_pennant,
+		"raised": should_raise,
+		"tween": new_tw,
+		"host_uid": host_uid,
+	}
 
 
 func sync_fruits() -> void:
@@ -935,6 +1086,14 @@ func _process(delta: float) -> void:
 	# 2. Tree shake wobble (fast skip when idle)
 	if not _tree_shakes.is_empty():
 		_tick_tree_shakes(dt)
+	# 2b. Mailbox unread red flag gentle sea breeze
+	if not _mailbox_flag_rig.is_empty() and bool(_mailbox_flag_rig.get("raised", false)):
+		var flag_pv: Node3D = _mailbox_flag_rig.get("pivot", null) as Node3D
+		if flag_pv != null and is_instance_valid(flag_pv):
+			var f_tw: Variant = _mailbox_flag_rig.get("tween", null)
+			if not (f_tw is Tween and is_instance_valid(f_tw) and (f_tw as Tween).is_running()):
+				flag_pv.rotation_degrees.x = sin(_sim_t * 2.4) * 5.5 + sin(_sim_t * 5.1) * 1.8
+				flag_pv.rotation_degrees.z = -3.0 + sin(_sim_t * 1.9 + 0.8) * 3.2
 	if (runtime != null and runtime.fishing != null and not runtime.fishing.casts.is_empty()) or not _bobber_rigs.is_empty():
 		_sync_fishing_bobbers(dt)
 

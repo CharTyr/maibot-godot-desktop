@@ -962,7 +962,12 @@ func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_u
 		if not world_topology.room_plans.has(scene_path) and not portal_uid.is_empty() and not scene_loader.is_indoor_scene and not scene_loader.current_scene_path.begins_with("guest://") and data.has("room_spec"):
 			data.room_spec.exit_portal_to = scene_loader.current_scene_path
 	_remember_room()
+	var departed_guest_meta: Dictionary = {}
 	if gameplay_runtime != null and not scene_path.begins_with("guest://"):
+		if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://") and not gameplay_runtime.active_guest_owner_meta.is_empty():
+			departed_guest_meta = gameplay_runtime.active_guest_owner_meta.duplicate(true)
+			if not gameplay_runtime.last_weather_sample.is_empty():
+				departed_guest_meta["weather_label"] = String(gameplay_runtime.last_weather_sample.get("weather_label", ""))
 		gameplay_runtime.active_guest_owner_meta.clear()
 	if bypass_draft:
 		world_session.scenes.erase(scene_path)
@@ -973,6 +978,8 @@ func load_scene_by_path(scene_path: String, bypass_draft: bool = false, portal_u
 	if not portal_uid.is_empty():
 		ToyboxSfx.play("door_step", self)
 	_post_scene_loaded_sync()
+	if not departed_guest_meta.is_empty() and gameplay_runtime != null and gameplay_runtime.has_method("record_guest_visit_return_postcard"):
+		gameplay_runtime.call("record_guest_visit_return_postcard", departed_guest_meta)
 	if world_session.histories.has(scene_path):
 		workbench.history_ctrl.import_snapshot(world_session.histories[scene_path])
 		workbench._refresh_history_buttons()

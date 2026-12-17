@@ -415,6 +415,30 @@ class MaiValleyResidentClient:
             queue_mode="replace",
         )
 
+    def post_letter(
+        self,
+        body: str,
+        *,
+        title: str = "",
+        item_id: str = "",
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"body": str(body)}
+        if title:
+            args["title"] = str(title)
+        if item_id:
+            args["item_id"] = str(item_id)
+        return self.action_submit(
+            "post_letter",
+            args,
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
+            queue_mode="replace",
+        )
+
 
 if __name__ == "__main__":
     import argparse

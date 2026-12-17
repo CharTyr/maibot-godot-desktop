@@ -51,6 +51,8 @@ var flora_scatter: MeadowFloraScatter
 var current_scene_idx: int = 0
 var startup_world_slot_override: String = ""
 var command_resident_id: String = ""
+var isle_mode_active: bool = false
+var isle_kernel: Node = null
 var world_session := preload("res://scripts/valley_world_session.gd").new()
 var _nav_rebake_countdown: int = 0
 var _nav_physics_sync_ticks: int = 0
@@ -215,6 +217,17 @@ func _ready() -> void:
 		if pocket_hud != null:
 			pocket_hud.sync_all_state()
 	)
+
+	if "--isle" in u_args_init:
+		isle_mode_active = true
+		var kernel_sc := load("res://scripts/isle/core/isle_kernel.gd")
+		isle_kernel = kernel_sc.new()
+		isle_kernel.name = "IsleKernel"
+		add_child(isle_kernel)
+		isle_kernel.call("boot", self, u_args_init)
+		_apply_saved_audio_settings()
+		sync_viewport_aspect()
+		return
 
 	_start_world(u_args_init)
 	if gameplay_runtime != null:
@@ -1580,7 +1593,12 @@ func _resolve_visual_season_state(is_in: bool, w_id: String, b_id: String) -> Di
 	if b_id == "autumn_ochre":
 		return {"season": "autumn", "season_id": 2, "snow_cover": 0.0}
 	var s_str: String = ""
-	if gameplay_runtime != null and gameplay_runtime.last_weather_sample is Dictionary:
+	if isle_mode_active and isle_kernel != null and isle_kernel.get("tile_map") != null:
+		var hemi_i: String = String(isle_kernel.get("tile_map").get("hemisphere"))
+		var dt_now: Dictionary = Time.get_datetime_dict_from_system()
+		var cur_m: int = clampi(int(dt_now.get("month", 6)), 1, 12)
+		s_str = preload("res://scripts/valley_weather_model.gd").season_for_month(cur_m, hemi_i)
+	elif gameplay_runtime != null and gameplay_runtime.last_weather_sample is Dictionary:
 		s_str = String(gameplay_runtime.last_weather_sample.get("season", "")).strip_edges().to_lower()
 	if s_str.is_empty() and nature != null and bool(nature.deterministic_model_enabled):
 		s_str = String(nature.current_season).strip_edges().to_lower()
@@ -2034,6 +2052,10 @@ func _process(delta: float) -> void:
 		cam_dirty = true
 
 	var move: Vector2 = Vector2.ZERO
+	if isle_mode_active:
+		if cam_dirty:
+			_snap_camera_to_texel_grid()
+		return
 	var modal_blocking: bool = (pocket_hud != null and not pocket_hud.active_modal.is_empty())
 	if not modal_blocking and (workbench == null or workbench.search_input == null or not workbench.search_input.has_focus()):
 		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT):

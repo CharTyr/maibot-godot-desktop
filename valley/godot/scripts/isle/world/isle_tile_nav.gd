@@ -1,0 +1,214 @@
+extends RefCounted
+class_name IsleTileNav
+## Fast analytical 2.5D tile A* navigation for the 112x96 ACNH island.
+## Zero physics raycast baking; supports incremental patch_acre(), ramp/bridge traversal,
+## tool-gated edges (vaulting pole across 1-tile river, ladder across +/-1 cliff tier),
+## and strict exact-cell reachability checks (never auto-snaps blocked doorways!).
+
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+
+const DIRS_4 := [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]
+const DIRS_DIAG := [Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-1, -1)]
+
+var tile_map: IsleTileMapScript
+var _walkable_bits: PackedByteArray = PackedByteArray()
+var last_patch_ms: float = 0.0
+
+
+func setup(p_tile_map: IsleTileMapScript) -> void:
+	tile_map = p_tile_map
+	rebuild_all()
+
+
+func rebuild_all() -> float:
+	var t0 := Time.get_ticks_usec()
+	_walkable_bits.resize(IsleTileMapScript.CELL_COUNT)
+	if tile_map == null:
+		_walkable_bits.fill(0)
+		return 0.0
+	for cz in range(IsleTileMapScript.HEIGHT):
+		for cx in range(IsleTileMapScript.WIDTH):
+			_walkable_bits[IsleTileMapScript.idx(cx, cz)] = 1 if tile_map.get_walkable_land(cx, cz) else 0
+	last_patch_ms = float(Time.get_ticks_usec() - t0) / 1000.0
+	return last_patch_ms
+
+
+func patch_acre(ax: int, az: int) -> float:
+	if tile_map == null:
+		return 0.0
+	var t0 := Time.get_ticks_usec()
+	var x0 := maxi(0, ax * IsleTileMapScript.ACRE_SIZE - 1)
+	var z0 := maxi(0, az * IsleTileMapScript.ACRE_SIZE - 1)
+	var x1 := mini(IsleTileMapScript.WIDTH, (ax + 1) * IsleTileMapScript.ACRE_SIZE + 1)
+	var z1 := mini(IsleTileMapScript.HEIGHT, (az + 1) * IsleTileMapScript.ACRE_SIZE + 1)
+	for cz in range(z0, z1):
+		for cx in range(x0, x1):
+			_walkable_bits[IsleTileMapScript.idx(cx, cz)] = 1 if tile_map.get_walkable_land(cx, cz) else 0
+	last_patch_ms = float(Time.get_ticks_usec() - t0) / 1000.0
+	return last_patch_ms
+
+
+func is_walkable(cx: int, cz: int) -> bool:
+	if not IsleTileMapScript.in_bounds(cx, cz):
+		return false
+	return _walkable_bits[IsleTileMapScript.idx(cx, cz)] == 1
+
+
+func _can_step_elevation(from_c: Vector2i, to_c: Vector2i, allow_ladder: bool) -> String:
+	var h0 := tile_map.get_height(from_c.x, from_c.y)
+	var h1 := tile_map.get_height(to_c.x, to_c.y)
+	var dh := absi(h1 - h0)
+	if dh == 0:
+		return "walk"
+	# Beach (0) <-> L1 grass (1) is a seamless gentle coastal step
+	if (h0 == 0 and h1 == 1) or (h0 == 1 and h1 == 0):
+		return "walk"
+	if dh == 1:
+		# Check incline ramp on either cell connecting the two heights
+		var r0 := tile_map.get_ramp_at(from_c.x, from_c.y)
+		if not r0.is_empty():
+			return "walk"
+		var r1 := tile_map.get_ramp_at(to_c.x, to_c.y)
+		if not r1.is_empty():
+			return "walk"
+		if allow_ladder:
+			return "ladder"
+	return ""
+
+
+func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = false, allow_ladder: bool = false, max_expansions: int = 4096) -> Dictionary:
+	## Strict A*: NEVER auto-snaps goal_c to another cell. Returns {ok, cells, edges}.
+	if tile_map == null or not is_walkable(start_c.x, start_c.y) or not is_walkable(goal_c.x, goal_c.y):
+		return {"ok": false, "cells": [], "edges": []}
+	if start_c == goal_c:
+		return {"ok": true, "cells": [start_c], "edges": []}
+
+	var open_heap: Array = [[0.0, IsleTileMapScript.idx(start_c.x, start_c.y)]]
+	var g_score: Dictionary = {IsleTileMapScript.idx(start_c.x, start_c.y): 0.0}
+	var came_from: Dictionary = {}
+	var edge_kind: Dictionary = {}
+	var closed: Dictionary = {}
+	var expansions := 0
+
+	while not open_heap.is_empty() and expansions < max_expansions:
+		# Pop lowest f-score item
+		var best_i := 0
+		var best_f: float = float((open_heap[0] as Array)[0])
+		for i in range(1, open_heap.size()):
+			var fi: float = float((open_heap[i] as Array)[0])
+			if fi < best_f:
+				best_f = fi
+				best_i = i
+		var cur_pair: Array = open_heap[best_i] as Array
+		open_heap.remove_at(best_i)
+		var cur_idx: int = int(cur_pair[1])
+		if closed.has(cur_idx):
+			continue
+		closed[cur_idx] = true
+		expansions += 1
+
+		var cx := cur_idx % IsleTileMapScript.WIDTH
+		var cz := cur_idx / IsleTileMapScript.WIDTH
+		var cur_c := Vector2i(cx, cz)
+		if cur_c == goal_c:
+			var cells_out: Array[Vector2i] = []
+			var edges_out: Array[String] = []
+			var walk_idx := cur_idx
+			while true:
+				cells_out.append(Vector2i(walk_idx % IsleTileMapScript.WIDTH, walk_idx / IsleTileMapScript.WIDTH))
+				if not came_from.has(walk_idx):
+					break
+				edges_out.append(String(edge_kind.get(walk_idx, "walk")))
+				walk_idx = int(came_from[walk_idx])
+			cells_out.reverse()
+			edges_out.reverse()
+			return {"ok": true, "cells": cells_out, "edges": edges_out}
+
+		var cur_g: float = float(g_score[cur_idx])
+
+		# 4 cardinal neighbors + optional vault jumps across 1-2 river tiles
+		for d in DIRS_4:
+			var nc: Vector2i = cur_c + d
+			if is_walkable(nc.x, nc.y):
+				var ek := _can_step_elevation(cur_c, nc, allow_ladder)
+				if not ek.is_empty():
+					var n_idx := IsleTileMapScript.idx(nc.x, nc.y)
+					if not closed.has(n_idx):
+						var step_cost := 1.0 if ek == "walk" else 2.6
+						var cand_g := cur_g + step_cost
+						if not g_score.has(n_idx) or cand_g < float(g_score[n_idx]):
+							g_score[n_idx] = cand_g
+							came_from[n_idx] = cur_idx
+							edge_kind[n_idx] = ek
+							var h_est := float(absi(goal_c.x - nc.x) + absi(goal_c.y - nc.y))
+							open_heap.append([cand_g + h_est, n_idx])
+			elif allow_vault and tile_map.is_freshwater_cell(nc.x, nc.y):
+				# Vaulting pole jumps across 1 or 2 freshwater tiles onto same-height dry land
+				for span in [2, 3]:
+					var land_c: Vector2i = cur_c + d * span
+					if not is_walkable(land_c.x, land_c.y):
+						continue
+					if tile_map.get_height(land_c.x, land_c.y) != tile_map.get_height(cur_c.x, cur_c.y):
+						continue
+					var all_water := true
+					for k in range(1, span):
+						var mid_c: Vector2i = cur_c + d * k
+						if not tile_map.is_freshwater_cell(mid_c.x, mid_c.y):
+							all_water = false
+							break
+					if not all_water:
+						continue
+					var l_idx := IsleTileMapScript.idx(land_c.x, land_c.y)
+					if not closed.has(l_idx):
+						var cand_g := cur_g + float(span) + 1.8
+						if not g_score.has(l_idx) or cand_g < float(g_score[l_idx]):
+							g_score[l_idx] = cand_g
+							came_from[l_idx] = cur_idx
+							edge_kind[l_idx] = "vault"
+							var h_est := float(absi(goal_c.x - land_c.x) + absi(goal_c.y - land_c.y))
+							open_heap.append([cand_g + h_est, l_idx])
+					break
+
+		# Safe diagonal steps (only when both orthogonal flanking cells are walkable & same height)
+		for dd in DIRS_DIAG:
+			var nc: Vector2i = cur_c + dd
+			if not is_walkable(nc.x, nc.y):
+				continue
+			var fl_a := Vector2i(cur_c.x + dd.x, cur_c.y)
+			var fl_b := Vector2i(cur_c.x, cur_c.y + dd.y)
+			if not is_walkable(fl_a.x, fl_a.y) or not is_walkable(fl_b.x, fl_b.y):
+				continue
+			if _can_step_elevation(cur_c, nc, false) != "walk":
+				continue
+			if _can_step_elevation(cur_c, fl_a, false) != "walk" or _can_step_elevation(cur_c, fl_b, false) != "walk":
+				continue
+			var n_idx := IsleTileMapScript.idx(nc.x, nc.y)
+			if closed.has(n_idx):
+				continue
+			var cand_g := cur_g + 1.414
+			if not g_score.has(n_idx) or cand_g < float(g_score[n_idx]):
+				g_score[n_idx] = cand_g
+				came_from[n_idx] = cur_idx
+				edge_kind[n_idx] = "walk"
+				var h_est := float(absi(goal_c.x - nc.x) + absi(goal_c.y - nc.y))
+				open_heap.append([cand_g + h_est, n_idx])
+
+	return {"ok": false, "cells": [], "edges": []}
+
+
+func find_path_world(from_world: Vector3, to_world: Vector3, allow_vault: bool = false, allow_ladder: bool = false) -> Dictionary:
+	var c0 := IsleTileMapScript.world_to_cell(from_world.x, from_world.z)
+	var c1 := IsleTileMapScript.world_to_cell(to_world.x, to_world.z)
+	var res := find_path_cells(c0, c1, allow_vault, allow_ladder)
+	if not bool(res.get("ok", false)):
+		return {"ok": false, "waypoints": [], "edges": []}
+	var wps: Array[Vector3] = []
+	var cells: Array = res["cells"] as Array
+	for i in range(cells.size()):
+		var c: Vector2i = cells[i] as Vector2i
+		if i == cells.size() - 1:
+			var ty := tile_map.world_surface_y(to_world.x, to_world.z)
+			wps.append(Vector3(to_world.x, ty, to_world.z))
+		else:
+			wps.append(tile_map.cell_center_world(c.x, c.y))
+	return {"ok": true, "waypoints": wps, "cells": cells, "edges": res["edges"]}

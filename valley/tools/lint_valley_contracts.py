@@ -493,7 +493,7 @@ def check_m1_pure_black_floor(valley_root: Path) -> List[str]:
     hex_black_lit_re = re.compile(r"""["']#?000000([0-9a-fA-F]{2})?["']""")
     color_ctor_re = re.compile(r"\b(Color8?)\s*\(([^()]*)\)")
 
-    for gd in sorted((godot_dir / "scripts").glob("*.gd")):
+    for gd in sorted((godot_dir / "scripts").rglob("*.gd")):
         rel_gd = str(gd.relative_to(valley_root))
         lines = gd.read_text(encoding="utf-8").splitlines()
         for lno, raw_line in enumerate(lines, 1):
@@ -619,7 +619,7 @@ def check_m2_pixel_viewport_and_font_contract(valley_root: Path) -> List[str]:
 
     # Verify every GDScript loading a .ttf or constructing FontFile disables AA, subpixel positioning, and hinting
     font_loader_count = 0
-    for gd in sorted((godot_dir / "scripts").glob("*.gd")):
+    for gd in sorted((godot_dir / "scripts").rglob("*.gd")):
         rel_gd = str(gd.relative_to(valley_root))
         clean_lines = [strip_gdscript_comment(ln) for ln in gd.read_text(encoding="utf-8").splitlines()]
         clean_txt = "\n".join(clean_lines)
@@ -1385,7 +1385,7 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         ("shaders", {".gdshader", ".gdshaderinc"}),
     ):
         sub_dir = godot_dir / sub
-        for f in sorted(sub_dir.iterdir()):
+        for f in sorted(sub_dir.rglob("*")):
             if f.is_file() and f.suffix in exts:
                 uid_p = Path(str(f) + ".uid")
                 rel_f = str(f.relative_to(valley_root))
@@ -1604,6 +1604,10 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
         "workbench_history_controller.gd",
         "workbench_indoor_decor_controller.gd",
     ]
+    isle_ui_dir = scripts_dir / "isle" / "ui"
+    if isle_ui_dir.is_dir():
+        for igd in sorted(isle_ui_dir.rglob("*.gd")):
+            ui_targets.append(str(igd.relative_to(scripts_dir)))
 
     for fn in ui_targets:
         fp = scripts_dir / fn

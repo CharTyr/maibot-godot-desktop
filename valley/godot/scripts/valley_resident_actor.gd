@@ -19,7 +19,8 @@ enum State {
 	HOPPING_TO_SEAT,
 	SITTING,
 	HOPPING_TO_STAND,
-	WALKING
+	WALKING,
+	DRIVEN
 }
 
 const PIXELS_PER_METER: float = 16.0
@@ -1348,6 +1349,12 @@ func reserved_socket_uid() -> String:
 
 
 func cancel_navigation(reason: String = "interrupted") -> void:
+	if state == State.DRIVEN:
+		_apply_camera_orientation(0.0)
+		_sync_attachments_transform()
+		_refresh_sprite_texture()
+		return
+
 	if state == State.WALKING:
 		_finish_active_navigation(false, reason)
 
@@ -1560,6 +1567,57 @@ func set_occlusion_hint(enabled: bool) -> void:
 	sprite_mi.material_overlay = wanted
 
 
+func begin_driven_control() -> void:
+	if state == State.WALKING:
+		cancel_navigation("player_override")
+	state = State.DRIVEN
+	_walk_stuck_accum = 0.0
+	_travel_speed = 0.0
+
+
+func end_driven_control() -> void:
+	if state == State.DRIVEN:
+		state = State.STANDING
+		sprite_mi.position = Vector3.ZERO
+		_travel_speed = 0.0
+		_stride.reset()
+		_refresh_sprite_texture()
+
+
+func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float, run_ratio: float = 1.0) -> void:
+	if state != State.DRIVEN:
+		state = State.DRIVEN
+	var before := current_anchor_pos
+	current_anchor_pos = new_anchor
+	var disp := new_anchor - before
+	var disp_xz := Vector2(disp.x, disp.z)
+	if facing_xz.length_squared() > 0.0001:
+		_world_facing_xz = facing_xz.normalized()
+		_has_world_facing = true
+	if moved_m > 0.0008 and disp_xz.length_squared() > 0.000001:
+		_stride.advance(disp_xz, deg_to_rad(cam_yaw_deg))
+		_walk_facing_back = _stride._back
+		_footstep_dist_m += disp_xz.length()
+		if _footstep_dist_m >= 0.96:
+			_footstep_dist_m = fmod(_footstep_dist_m, 0.96)
+			_emit_soft_footstep()
+		var weight := _stride.weight_offset() * clampf(run_ratio, 0.35, 1.0)
+		var yaw := deg_to_rad(cam_yaw_deg)
+		sprite_mi.position = Vector3(cos(yaw), 0.0, -sin(yaw)) * weight
+	else:
+		_stride.reset()
+		_update_standing_facing_from_world()
+		sprite_mi.position = Vector3.ZERO
+	position = current_anchor_pos
+	shadow_mi.position.y = 0.022
+	if shadow_mat != null:
+		shadow_mat.set_shader_parameter("opacity_scale", 1.0)
+	_sync_selection_ring_position(0.0)
+	_apply_camera_orientation(0.0)
+	_sync_attachments_transform()
+	_refresh_sprite_texture()
+
+
 func _emit_soft_footstep() -> void:
 	if DisplayServer.get_name() == "headless":
 		return
@@ -1724,6 +1782,12 @@ func _process(delta: float) -> void:
 				)
 			else:
 				clear_pixel_bubble()
+
+	if state == State.DRIVEN:
+		_apply_camera_orientation(0.0)
+		_sync_attachments_transform()
+		_refresh_sprite_texture()
+		return
 
 	if state == State.WALKING:
 		if active_nav_meta.has("reserved_socket"):

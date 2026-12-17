@@ -1,0 +1,441 @@
+extends RefCounted
+class_name IsleTileMap
+## 112x96 ACNH island logical tile map (7x6 = 42 acres, 16x16 tiles per acre, 2.0m per tile).
+## Single authoritative source of truth for ground type, cliff elevation, paths, chamfers,
+## ramps, bridges, and sparse multi-tile object/building placements.
+
+const WIDTH: int = 112
+const HEIGHT: int = 96
+const ACRE_SIZE: int = 16
+const ACRES_X: int = 7
+const ACRES_Z: int = 6
+const TILE_SIZE_M: float = 2.0
+const LAYER_HEIGHT_M: float = 1.32
+const ORIGIN_X: float = -112.0
+const ORIGIN_Z: float = -96.0
+const CELL_COUNT: int = WIDTH * HEIGHT
+
+enum Ground {
+	SEA = 0,
+	BEACH = 1,
+	ROCK_SHORE = 2,
+	GRASS = 3,
+	RIVER = 4,
+	POND = 5,
+	WATERFALL = 6,
+	PLAZA = 7,
+	AIRPORT_DOCK = 8,
+}
+
+enum PathKind {
+	NONE = 0,
+	DIRT = 1,
+	DARK_DIRT = 2,
+	SAND = 3,
+	STONE = 4,
+	BRICK = 5,
+	WOOD = 6,
+	TERRACOTTA = 7,
+	CUSTOM = 8,
+}
+
+var layout_id: int = 0
+var island_name: String = "晴风岛"
+var hemisphere: String = "north" # "north" | "south"
+var native_fruit: String = "apple" # apple | orange | peach | pear | cherry
+var native_flower: String = "cosmos"
+
+var ground_arr: PackedByteArray = PackedByteArray()
+var height_arr: PackedByteArray = PackedByteArray() # 0=sea/beach, 1=L1 grass, 2=L2 cliff, 3=L3 cliff
+var path_arr: PackedByteArray = PackedByteArray()
+var chamfer_arr: PackedByteArray = PackedByteArray() # 255=auto, 0=square, 1..15=bitmask
+
+var ramps: Dictionary = {} # "cx,cz" -> {cx, cz, dir, style}
+var bridges: Dictionary = {} # bridge_id -> {id, cx, cz, dir, span, style}
+var placements: Dictionary = {} # placement_id -> {id, def_id, kind, cx, cz, w, h, rot, variant, meta}
+var landmarks: Dictionary = {} # plaza_origin, airport_tile, pier_tile, secret_beach_tile, river_mouths, spawn_tile
+
+var _occ_by_cell: Dictionary = {} # cell_idx -> placement_id
+var _bridge_cells: Dictionary = {} # cell_idx -> bridge_id
+var terrain_revision: int = 0
+
+
+func _init() -> void:
+	clear()
+
+
+func clear() -> void:
+	ground_arr.resize(CELL_COUNT)
+	height_arr.resize(CELL_COUNT)
+	path_arr.resize(CELL_COUNT)
+	chamfer_arr.resize(CELL_COUNT)
+	ground_arr.fill(Ground.SEA)
+	height_arr.fill(0)
+	path_arr.fill(PathKind.NONE)
+	chamfer_arr.fill(255)
+	ramps.clear()
+	bridges.clear()
+	placements.clear()
+	landmarks.clear()
+	_occ_by_cell.clear()
+	_bridge_cells.clear()
+	terrain_revision = 0
+
+
+static func in_bounds(cx: int, cz: int) -> bool:
+	return cx >= 0 and cx < WIDTH and cz >= 0 and cz < HEIGHT
+
+
+static func idx(cx: int, cz: int) -> int:
+	return cz * WIDTH + cx
+
+
+static func cell_to_acre(cx: int, cz: int) -> Vector2i:
+	return Vector2i(clampi(cx / ACRE_SIZE, 0, ACRES_X - 1), clampi(cz / ACRE_SIZE, 0, ACRES_Z - 1))
+
+
+static func world_to_cell(wx: float, wz: float) -> Vector2i:
+	var cx := int(floor((wx - ORIGIN_X) / TILE_SIZE_M))
+	var cz := int(floor((wz - ORIGIN_Z) / TILE_SIZE_M))
+	return Vector2i(clampi(cx, 0, WIDTH - 1), clampi(cz, 0, HEIGHT - 1))
+
+
+static func cell_center_xz(cx: int, cz: int) -> Vector2:
+	return Vector2(
+		ORIGIN_X + (float(cx) + 0.5) * TILE_SIZE_M,
+		ORIGIN_Z + (float(cz) + 0.5) * TILE_SIZE_M
+	)
+
+
+static func tier_y(lv: int) -> float:
+	if lv <= 0:
+		return -0.18 # Beach / coastal apron slightly below L1 grass
+	return float(lv - 1) * LAYER_HEIGHT_M
+
+
+func get_ground(cx: int, cz: int) -> int:
+	if not in_bounds(cx, cz):
+		return Ground.SEA
+	return ground_arr[idx(cx, cz)]
+
+
+func set_ground(cx: int, cz: int, g: int) -> void:
+	if in_bounds(cx, cz):
+		ground_arr[idx(cx, cz)] = clampi(g, 0, 8)
+
+
+func get_height(cx: int, cz: int) -> int:
+	if not in_bounds(cx, cz):
+		return 0
+	return height_arr[idx(cx, cz)]
+
+
+func set_height(cx: int, cz: int, h: int) -> void:
+	if in_bounds(cx, cz):
+		height_arr[idx(cx, cz)] = clampi(h, 0, 3)
+
+
+func get_path(cx: int, cz: int) -> int:
+	if not in_bounds(cx, cz):
+		return PathKind.NONE
+	return path_arr[idx(cx, cz)]
+
+
+func set_path(cx: int, cz: int, p: int) -> void:
+	if in_bounds(cx, cz):
+		path_arr[idx(cx, cz)] = clampi(p, 0, 8)
+
+
+func get_chamfer(cx: int, cz: int) -> int:
+	if not in_bounds(cx, cz):
+		return 0
+	return chamfer_arr[idx(cx, cz)]
+
+
+func set_chamfer(cx: int, cz: int, mask_val: int) -> void:
+	if in_bounds(cx, cz):
+		chamfer_arr[idx(cx, cz)] = clampi(mask_val, 0, 255)
+
+
+func is_water_cell(cx: int, cz: int) -> bool:
+	var g := get_ground(cx, cz)
+	return g == Ground.SEA or g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL
+
+
+func is_freshwater_cell(cx: int, cz: int) -> bool:
+	var g := get_ground(cx, cz)
+	return g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL
+
+
+func is_bridge_cell(cx: int, cz: int) -> bool:
+	return in_bounds(cx, cz) and _bridge_cells.has(idx(cx, cz))
+
+
+func get_ramp_at(cx: int, cz: int) -> Dictionary:
+	var key := "%d,%d" % [cx, cz]
+	return ramps.get(key, {}) as Dictionary
+
+
+func set_ramp(cx: int, cz: int, dir: String, style: String = "stone") -> void:
+	var key := "%d,%d" % [cx, cz]
+	ramps[key] = {"cx": cx, "cz": cz, "dir": dir, "style": style}
+	terrain_revision += 1
+
+
+func erase_ramp(cx: int, cz: int) -> void:
+	var key := "%d,%d" % [cx, cz]
+	if ramps.erase(key):
+		terrain_revision += 1
+
+
+func add_bridge(bridge_id: String, cx: int, cz: int, dir: String, span: int = 3, style: String = "log_bridge") -> void:
+	bridges[bridge_id] = {"id": bridge_id, "cx": cx, "cz": cz, "dir": dir, "span": span, "style": style}
+	_rebuild_bridge_index()
+	terrain_revision += 1
+
+
+func remove_bridge(bridge_id: String) -> void:
+	if bridges.erase(bridge_id):
+		_rebuild_bridge_index()
+		terrain_revision += 1
+
+
+func _rebuild_bridge_index() -> void:
+	_bridge_cells.clear()
+	for bid_k in bridges.keys():
+		var bd: Dictionary = bridges[bid_k] as Dictionary
+		var cx: int = int(bd.get("cx", 0))
+		var cz: int = int(bd.get("cz", 0))
+		var dir: String = String(bd.get("dir", "east"))
+		var span: int = clampi(int(bd.get("span", 3)), 2, 5)
+		var dx := 1 if (dir == "east" or dir == "west") else 0
+		var dz := 1 if (dir == "north" or dir == "south") else 0
+		for i in range(span):
+			for side in range(2): # 2 tiles wide (4m) ACNH bridge
+				var tx := cx + dx * i + (0 if dx != 0 else side)
+				var tz := cz + dz * i + (side if dx != 0 else 0)
+				if in_bounds(tx, tz):
+					_bridge_cells[idx(tx, tz)] = String(bid_k)
+
+
+func cell_surface_y(cx: int, cz: int) -> float:
+	if is_bridge_cell(cx, cz):
+		return tier_y(maxi(1, get_height(cx, cz))) + 0.14
+	var lv := get_height(cx, cz)
+	if is_water_cell(cx, cz):
+		return tier_y(lv) - 0.20
+	return tier_y(lv)
+
+
+func world_surface_y(wx: float, wz: float) -> float:
+	var c := world_to_cell(wx, wz)
+	var ramp := get_ramp_at(c.x, c.y)
+	if not ramp.is_empty():
+		var lv := get_height(c.x, c.y)
+		var base_y := tier_y(lv)
+		var x0 := ORIGIN_X + float(c.x) * TILE_SIZE_M
+		var z0 := ORIGIN_Z + float(c.y) * TILE_SIZE_M
+		var u := clampf((wx - x0) / TILE_SIZE_M, 0.0, 1.0)
+		var v := clampf((wz - z0) / TILE_SIZE_M, 0.0, 1.0)
+		var t := 0.0
+		match String(ramp.get("dir", "north")):
+			"north": t = 1.0 - v
+			"south": t = v
+			"east": t = u
+			"west": t = 1.0 - u
+		return base_y + t * LAYER_HEIGHT_M
+	return cell_surface_y(c.x, c.y)
+
+
+func cell_center_world(cx: int, cz: int) -> Vector3:
+	var xz := cell_center_xz(cx, cz)
+	return Vector3(xz.x, world_surface_y(xz.x, xz.y), xz.y)
+
+
+func get_effective_chamfer_mask(cx: int, cz: int) -> int:
+	var raw := get_chamfer(cx, cz)
+	if raw != 255:
+		return raw & 15
+	if is_water_cell(cx, cz):
+		return 0
+	var lv := get_height(cx, cz)
+	if lv <= 1:
+		return 0
+	var n_low := get_height(cx, cz - 1) < lv
+	var s_low := get_height(cx, cz + 1) < lv
+	var w_low := get_height(cx - 1, cz) < lv
+	var e_low := get_height(cx + 1, cz) < lv
+	var mask := 0
+	if n_low and w_low: mask |= 1
+	if n_low and e_low: mask |= 2
+	if s_low and e_low: mask |= 4
+	if s_low and w_low: mask |= 8
+	return mask
+
+
+func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = false, allow_non_blocking: bool = false) -> bool:
+	var base_lv := get_height(cx, cz)
+	for dz in range(h):
+		for dx in range(w):
+			var tx := cx + dx
+			var tz := cz + dz
+			if not in_bounds(tx, tz):
+				return false
+			var g := get_ground(tx, tz)
+			if g == Ground.SEA or g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL or g == Ground.PLAZA or g == Ground.AIRPORT_DOCK:
+				return false
+			if not allow_beach and (g == Ground.BEACH or g == Ground.ROCK_SHORE):
+				return false
+			if get_height(tx, tz) != base_lv:
+				return false
+			if not get_ramp_at(tx, tz).is_empty() or is_bridge_cell(tx, tz):
+				return false
+			if not allow_non_blocking and _occ_by_cell.has(idx(tx, tz)):
+				return false
+	return true
+
+
+func add_placement(entry: Dictionary) -> bool:
+	var pid := String(entry.get("id", ""))
+	if pid.is_empty():
+		return false
+	var cx := int(entry.get("cx", 0))
+	var cz := int(entry.get("cz", 0))
+	var w := maxi(1, int(entry.get("w", 1)))
+	var h := maxi(1, int(entry.get("h", 1)))
+	var blocking: bool = bool(entry.get("blocking", true))
+	if blocking:
+		for dz in range(h):
+			for dx in range(w):
+				if not in_bounds(cx + dx, cz + dz):
+					return false
+				var ci := idx(cx + dx, cz + dz)
+				if _occ_by_cell.has(ci) and String(_occ_by_cell[ci]) != pid:
+					return false
+	placements[pid] = entry.duplicate(true)
+	if blocking:
+		for dz in range(h):
+			for dx in range(w):
+				_occ_by_cell[idx(cx + dx, cz + dz)] = pid
+	return true
+
+
+func remove_placement(pid: String) -> Dictionary:
+	if not placements.has(pid):
+		return {}
+	var old: Dictionary = placements[pid] as Dictionary
+	placements.erase(pid)
+	var cx := int(old.get("cx", 0))
+	var cz := int(old.get("cz", 0))
+	var w := maxi(1, int(old.get("w", 1)))
+	var h := maxi(1, int(old.get("h", 1)))
+	for dz in range(h):
+		for dx in range(w):
+			if in_bounds(cx + dx, cz + dz):
+				var ci := idx(cx + dx, cz + dz)
+				if String(_occ_by_cell.get(ci, "")) == pid:
+					_occ_by_cell.erase(ci)
+	return old
+
+
+func get_placement_at(cx: int, cz: int) -> Dictionary:
+	if not in_bounds(cx, cz):
+		return {}
+	var pid := String(_occ_by_cell.get(idx(cx, cz), ""))
+	if pid.is_empty():
+		return {}
+	return placements.get(pid, {}) as Dictionary
+
+
+func is_cell_blocked_by_placement(cx: int, cz: int) -> bool:
+	var p := get_placement_at(cx, cz)
+	if p.is_empty():
+		return false
+	return bool(p.get("blocking", true))
+
+
+func get_walkable_land(cx: int, cz: int) -> bool:
+	if not in_bounds(cx, cz):
+		return false
+	if is_bridge_cell(cx, cz):
+		return true
+	if is_water_cell(cx, cz):
+		return false
+	if is_cell_blocked_by_placement(cx, cz):
+		return false
+	return true
+
+
+func _rebuild_occupancy_index() -> void:
+	_occ_by_cell.clear()
+	for pid_k in placements.keys():
+		var p: Dictionary = placements[pid_k] as Dictionary
+		if not bool(p.get("blocking", true)):
+			continue
+		var cx := int(p.get("cx", 0))
+		var cz := int(p.get("cz", 0))
+		var w := maxi(1, int(p.get("w", 1)))
+		var h := maxi(1, int(p.get("h", 1)))
+		for dz in range(h):
+			for dx in range(w):
+				if in_bounds(cx + dx, cz + dz):
+					_occ_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
+
+
+func export_state() -> Dictionary:
+	return {
+		"_v": 1,
+		"layout_id": layout_id,
+		"island_name": island_name,
+		"hemisphere": hemisphere,
+		"native_fruit": native_fruit,
+		"native_flower": native_flower,
+		"terrain_revision": terrain_revision,
+		"ground_b64": Marshalls.raw_to_base64(ground_arr),
+		"height_b64": Marshalls.raw_to_base64(height_arr),
+		"path_b64": Marshalls.raw_to_base64(path_arr),
+		"chamfer_b64": Marshalls.raw_to_base64(chamfer_arr),
+		"ramps": ramps.duplicate(true),
+		"bridges": bridges.duplicate(true),
+		"placements": placements.duplicate(true),
+		"landmarks": landmarks.duplicate(true),
+	}
+
+
+func import_state(d: Dictionary) -> void:
+	clear()
+	if d.is_empty():
+		return
+	layout_id = int(d.get("layout_id", 0))
+	island_name = String(d.get("island_name", "晴风岛"))
+	hemisphere = String(d.get("hemisphere", "north"))
+	native_fruit = String(d.get("native_fruit", "apple"))
+	native_flower = String(d.get("native_flower", "cosmos"))
+	terrain_revision = int(d.get("terrain_revision", 0))
+	var g_raw := Marshalls.base64_to_raw(String(d.get("ground_b64", "")))
+	if g_raw.size() == CELL_COUNT:
+		ground_arr = g_raw
+	var h_raw := Marshalls.base64_to_raw(String(d.get("height_b64", "")))
+	if h_raw.size() == CELL_COUNT:
+		height_arr = h_raw
+	var p_raw := Marshalls.base64_to_raw(String(d.get("path_b64", "")))
+	if p_raw.size() == CELL_COUNT:
+		path_arr = p_raw
+	var c_raw := Marshalls.base64_to_raw(String(d.get("chamfer_b64", "")))
+	if c_raw.size() == CELL_COUNT:
+		chamfer_arr = c_raw
+	ramps = (d.get("ramps", {}) as Dictionary).duplicate(true) if (d.get("ramps") is Dictionary) else {}
+	bridges = (d.get("bridges", {}) as Dictionary).duplicate(true) if (d.get("bridges") is Dictionary) else {}
+	placements = (d.get("placements", {}) as Dictionary).duplicate(true) if (d.get("placements") is Dictionary) else {}
+	landmarks = (d.get("landmarks", {}) as Dictionary).duplicate(true) if (d.get("landmarks") is Dictionary) else {}
+	_rebuild_bridge_index()
+	_rebuild_occupancy_index()
+
+
+func validate_state() -> Array[String]:
+	var errs: Array[String] = []
+	if ground_arr.size() != CELL_COUNT or height_arr.size() != CELL_COUNT:
+		errs.append("invalid_array_size")
+	if not (hemisphere in ["north", "south"]):
+		errs.append("invalid_hemisphere")
+	return errs

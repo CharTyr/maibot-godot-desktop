@@ -1,0 +1,276 @@
+extends RefCounted
+class_name IsleSave
+## Parameterized, isolated, corruption-safe world persistence for MaiValley ACNH baseline.
+## Enforces:
+##   - Independent schema ("mai_valley_isle") and root directory ("user://isles/")
+##   - Explicit version migration chain (MIGRATIONS[v] -> v+1)
+##   - Zero overwrite of corrupt primary saves (backup recovery opens read-only; explicit recovery copy)
+##   - Atomic .tmp -> verify -> .bak -> rename -> readback with commit_unknown lock detection.
+
+const SCHEMA := "mai_valley_isle"
+const CURRENT_VERSION := 1
+const MIN_SUPPORTED_VERSION := 1
+const DEFAULT_ROOT_DIR := "user://isles"
+const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
+
+var root_dir: String = DEFAULT_ROOT_DIR
+var recovery_dir: String = DEFAULT_RECOVERY_DIR
+var migrations: Dictionary = {} # int from_ver -> Callable(world: Dictionary) -> Dictionary
+
+## Fault-injection hooks strictly for automated verification tests (all false in production)
+var _test_fail_before_rename: bool = false
+var _test_fail_after_rename_readback: bool = false
+
+
+func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAULT_RECOVERY_DIR) -> void:
+	if not p_root_dir.is_empty():
+		root_dir = p_root_dir.trim_suffix("/")
+	if not p_recovery_dir.is_empty():
+		recovery_dir = p_recovery_dir.trim_suffix("/")
+
+
+func register_migration(from_version: int, fn: Callable) -> void:
+	migrations[from_version] = fn
+
+
+func slot_dir(slot_name: String) -> String:
+	return "%s/%s" % [root_dir, _sanitize_slot(slot_name)]
+
+
+func primary_path(slot_name: String) -> String:
+	return "%s/isle.json" % slot_dir(slot_name)
+
+
+func backup_path(slot_name: String) -> String:
+	return "%s/isle.json.bak" % slot_dir(slot_name)
+
+
+func temp_path(slot_name: String) -> String:
+	return "%s/isle.json.tmp" % slot_dir(slot_name)
+
+
+static func _sanitize_slot(slot_name: String) -> String:
+	var s := slot_name.strip_edges().to_lower()
+	var out := ""
+	for i in range(s.length()):
+		var c := s.unicode_at(i)
+		var ok := (c >= 97 and c <= 122) or (c >= 48 and c <= 57) or c == 95 or c == 45
+		if ok:
+			out += s.substr(i, 1)
+	return out if not out.is_empty() else "default"
+
+
+static func _canonical_str(v: Variant) -> String:
+	match typeof(v):
+		TYPE_NIL:
+			return "null"
+		TYPE_BOOL:
+			return "true" if bool(v) else "false"
+		TYPE_INT:
+			return str(int(v))
+		TYPE_FLOAT:
+			var fv: float = float(v)
+			if is_nan(fv) or is_inf(fv):
+				return "0"
+			if absf(fv - roundf(fv)) < 0.000001 and absf(fv) < 9007199254740992.0:
+				return str(int(round(fv)))
+			return "%.6f" % fv
+		TYPE_STRING:
+			return JSON.stringify(String(v))
+		TYPE_ARRAY:
+			var parts: PackedStringArray = PackedStringArray()
+			for item in (v as Array):
+				parts.append(_canonical_str(item))
+			return "[" + ",".join(parts) + "]"
+		TYPE_DICTIONARY:
+			var d: Dictionary = v as Dictionary
+			var keys: Array = d.keys()
+			keys.sort_custom(func(a: Variant, b: Variant) -> bool: return String(a) < String(b))
+			var kparts: PackedStringArray = PackedStringArray()
+			for k in keys:
+				kparts.append("%s:%s" % [JSON.stringify(String(k)), _canonical_str(d[k])])
+			return "{" + ",".join(kparts) + "}"
+		_:
+			return JSON.stringify(str(v))
+
+
+static func canonical_checksum(world_dict: Dictionary) -> String:
+	return _canonical_str(world_dict).sha256_text()
+
+
+static func build_envelope(world_dict: Dictionary, generation: int, version_num: int = CURRENT_VERSION) -> Dictionary:
+	return {
+		"schema": SCHEMA,
+		"version": version_num,
+		"saved_at_unix": int(Time.get_unix_time_from_system()),
+		"generation": generation,
+		"payload_checksum": canonical_checksum(world_dict),
+		"world": world_dict,
+	}
+
+
+func parse_and_validate_file(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {"ok": false, "reason": "missing"}
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return {"ok": false, "reason": "open_failed"}
+	var raw_txt: String = f.get_as_text()
+	f.close()
+	if raw_txt.strip_edges().is_empty():
+		return {"ok": false, "reason": "empty_file"}
+	var parser := JSON.new()
+	if parser.parse(raw_txt) != OK or not (parser.data is Dictionary):
+		return {"ok": false, "reason": "corrupt_json"}
+	var env: Dictionary = parser.data as Dictionary
+	var sc: String = String(env.get("schema", ""))
+	if sc != SCHEMA:
+		return {"ok": false, "reason": "foreign_schema", "found_schema": sc}
+	var ver: int = int(env.get("version", 0))
+	if ver > CURRENT_VERSION:
+		return {"ok": false, "reason": "future_version", "version": ver}
+	if ver < MIN_SUPPORTED_VERSION:
+		return {"ok": false, "reason": "unsupported_version", "version": ver}
+	var world_v: Variant = env.get("world", null)
+	if not (world_v is Dictionary):
+		return {"ok": false, "reason": "missing_world"}
+	var world_d: Dictionary = world_v as Dictionary
+	var stored_cs: String = String(env.get("payload_checksum", ""))
+	if not stored_cs.is_empty():
+		var actual_cs: String = canonical_checksum(world_d)
+		if actual_cs != stored_cs:
+			return {"ok": false, "reason": "checksum_mismatch"}
+	return {
+		"ok": true,
+		"version": ver,
+		"generation": int(env.get("generation", 0)),
+		"world": world_d,
+		"envelope": env,
+	}
+
+
+func run_migrations(world_dict: Dictionary, from_version: int) -> Dictionary:
+	var cur_ver: int = from_version
+	var cur_world: Dictionary = world_dict.duplicate(true)
+	while cur_ver < CURRENT_VERSION:
+		if not migrations.has(cur_ver):
+			return {"ok": false, "reason": "missing_migration_step", "from_version": cur_ver}
+		var fn: Callable = migrations[cur_ver]
+		var next_v: Variant = fn.call(cur_world)
+		if not (next_v is Dictionary):
+			return {"ok": false, "reason": "migration_failed", "from_version": cur_ver}
+		cur_world = (next_v as Dictionary).duplicate(true)
+		cur_ver += 1
+	return {"ok": true, "version": cur_ver, "world": cur_world}
+
+
+func open_slot(slot_name: String) -> Dictionary:
+	## Follows Astra's zero-overwrite load decision table strictly:
+	##   - Primary valid -> normal writable open
+	##   - Primary corrupt/missing & backup valid -> read-only recovery (NEVER overwrites corrupt primary!)
+	##   - Both corrupt / future version / foreign schema -> refuse load & lock writes
+	##   - Both missing -> ok=true, is_new=true
+	var p_path := primary_path(slot_name)
+	var b_path := backup_path(slot_name)
+	var p_exists := FileAccess.file_exists(p_path)
+	var b_exists := FileAccess.file_exists(b_path)
+
+	if not p_exists and not b_exists:
+		return {"ok": true, "is_new": true, "read_only": false, "generation": 0, "world": {}}
+
+	var p_res: Dictionary = parse_and_validate_file(p_path) if p_exists else {"ok": false, "reason": "missing"}
+	if bool(p_res.get("ok", false)):
+		var mig: Dictionary = run_migrations(p_res["world"] as Dictionary, int(p_res["version"]))
+		if not bool(mig.get("ok", false)):
+			return {"ok": false, "read_only": true, "reason": String(mig.get("reason", "migration_failed"))}
+		return {
+			"ok": true,
+			"is_new": false,
+			"read_only": false,
+			"recovered_from_backup": false,
+			"migrated_from": int(p_res["version"]),
+			"generation": int(p_res["generation"]),
+			"world": mig["world"],
+		}
+
+	var p_reason: String = String(p_res.get("reason", "corrupt"))
+	if p_reason in ["future_version", "foreign_schema", "unsupported_version"]:
+		return {"ok": false, "read_only": true, "reason": p_reason, "detail": p_res}
+
+	# Primary is missing or corrupt: inspect backup in strict READ-ONLY mode!
+	if b_exists:
+		var b_res: Dictionary = parse_and_validate_file(b_path)
+		if bool(b_res.get("ok", false)):
+			var mig_b: Dictionary = run_migrations(b_res["world"] as Dictionary, int(b_res["version"]))
+			if bool(mig_b.get("ok", false)):
+				return {
+					"ok": true,
+					"is_new": false,
+					"read_only": true,
+					"recovered_from_backup": true,
+					"primary_error": p_reason,
+					"generation": int(b_res["generation"]),
+					"world": mig_b["world"],
+				}
+
+	return {
+		"ok": false,
+		"read_only": true,
+		"reason": p_reason,
+		"backup_checked": b_exists,
+	}
+
+
+func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation: int) -> Dictionary:
+	var dir_p := slot_dir(slot_name)
+	var mk_err := DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir_p))
+	if mk_err != OK:
+		return {"ok": false, "status": "rolled_back", "reason": "mkdir_failed"}
+
+	var env: Dictionary = build_envelope(world_dict, next_generation, CURRENT_VERSION)
+	var encoded: String = JSON.stringify(env, "", true)
+	var t_path := temp_path(slot_name)
+	var p_path := primary_path(slot_name)
+	var b_path := backup_path(slot_name)
+
+	var tf: FileAccess = FileAccess.open(t_path, FileAccess.WRITE)
+	if tf == null:
+		return {"ok": false, "status": "rolled_back", "reason": "tmp_open_failed"}
+	tf.store_string(encoded)
+	tf.flush()
+	tf.close()
+
+	# Pre-rename verification of .tmp file
+	var tmp_check: Dictionary = parse_and_validate_file(t_path)
+	if _test_fail_before_rename or not bool(tmp_check.get("ok", false)):
+		return {"ok": false, "status": "rolled_back", "reason": "tmp_verify_failed"}
+
+	# Refresh .bak from existing valid primary before replacing primary
+	if FileAccess.file_exists(p_path):
+		var old_chk: Dictionary = parse_and_validate_file(p_path)
+		if bool(old_chk.get("ok", false)):
+			var old_bytes: PackedByteArray = FileAccess.get_file_as_bytes(p_path)
+			var bf: FileAccess = FileAccess.open(b_path, FileAccess.WRITE)
+			if bf != null:
+				bf.store_buffer(old_bytes)
+				bf.flush()
+				bf.close()
+
+	var abs_t := ProjectSettings.globalize_path(t_path)
+	var abs_p := ProjectSettings.globalize_path(p_path)
+	var ren_err := DirAccess.rename_absolute(abs_t, abs_p)
+	if ren_err != OK:
+		return {"ok": false, "status": "rolled_back", "reason": "rename_failed", "err": ren_err}
+
+	# Post-rename readback confirmation: failure here means disk state is uncertain -> commit_unknown!
+	var rb_check: Dictionary = parse_and_validate_file(p_path)
+	if _test_fail_after_rename_readback or not bool(rb_check.get("ok", false)):
+		return {"ok": false, "status": "commit_unknown", "reason": "readback_failed_after_replace"}
+
+	return {"ok": true, "status": "committed", "generation": next_generation, "path": p_path}
+
+
+func create_recovery_copy(source_slot: String, world_dict: Dictionary, recovery_id: String = "") -> Dictionary:
+	var rid := recovery_id if not recovery_id.is_empty() else ("%s_%d" % [_sanitize_slot(source_slot), int(Time.get_unix_time_from_system())])
+	var rec_store: Variant = get_script().new(recovery_dir, recovery_dir)
+	return rec_store.save_slot_atomic(rid, world_dict, 1)

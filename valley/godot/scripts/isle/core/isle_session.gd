@@ -1,0 +1,260 @@
+extends RefCounted
+class_name IsleSession
+## Single authoritative transactional session for MaiValley ACNH baseline.
+## Guarantees:
+##   - One write gate: commit_op(...)
+##   - Nested transactions share root rollback_only flag (inner failure can NEVER be swallowed)
+##   - Persisted monotonic next_seq ID allocator (deleted IDs never recycled)
+##   - Request-ID deduplication + request_id_conflict detection
+##   - Read-only & commit_unknown write locks + guest/mystery-island mutation prohibition.
+
+const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
+const IsleEventBusScript = preload("res://scripts/isle/core/isle_event_bus.gd")
+
+const MAX_RECEIPTS := 256
+
+var store: IsleSaveScript
+var event_bus: IsleEventBusScript
+var slot_name: String = "default"
+var world_id: String = ""
+var world_seed: int = 20260501
+var world_revision: int = 0
+var save_generation: int = 0
+var next_seq: int = 1
+var read_only: bool = false
+var commit_unknown_locked: bool = false
+var is_ephemeral_scene: bool = false # true on guest:// or mystery island tours
+var volatile_mode: bool = false
+
+var _modules: Dictionary = {} # key -> Object (export_state / import_state / optional validate_state)
+var _module_order: Array[String] = []
+var _receipts: Dictionary = {} # request_id -> {args_hash, result, revision}
+var _receipt_order: Array[String] = []
+
+var _tx_depth: int = 0
+var _tx_rollback_only: bool = false
+var _tx_root_snapshot: Dictionary = {}
+
+
+func _init(p_store: IsleSaveScript = null, p_bus: IsleEventBusScript = null) -> void:
+	store = p_store if p_store != null else IsleSaveScript.new()
+	event_bus = p_bus
+
+
+func register_module(key: String, mod: Object) -> void:
+	if key.is_empty() or mod == null:
+		return
+	if not _modules.has(key):
+		_module_order.append(key)
+	_modules[key] = mod
+
+
+func get_module(key: String) -> Object:
+	return _modules.get(key, null) as Object
+
+
+func alloc_id(prefix: String = "id") -> String:
+	var seq := next_seq
+	next_seq += 1
+	return "%s_%06d" % [prefix, seq]
+
+
+func open_or_create(p_slot: String, p_seed: int = 20260501) -> Dictionary:
+	slot_name = p_slot
+	commit_unknown_locked = false
+	read_only = false
+	if volatile_mode:
+		_init_fresh_world(p_seed)
+		return {"ok": true, "is_new": true, "read_only": false, "volatile": true}
+
+	var res: Dictionary = store.open_slot(slot_name)
+	if not bool(res.get("ok", false)):
+		read_only = true
+		return res
+	if bool(res.get("is_new", false)):
+		_init_fresh_world(p_seed)
+		var first_save := _persist_current_world()
+		if not bool(first_save.get("ok", false)):
+			return first_save
+		return {"ok": true, "is_new": true, "read_only": false}
+
+	read_only = bool(res.get("read_only", false))
+	save_generation = int(res.get("generation", 0))
+	import_world_dict(res["world"] as Dictionary)
+	return res
+
+
+func _init_fresh_world(p_seed: int) -> void:
+	world_seed = p_seed if p_seed != 0 else 20260501
+	world_id = "isle_%s_%d" % [slot_name, world_seed]
+	world_revision = 0
+	save_generation = 0
+	next_seq = 1
+	_receipts.clear()
+	_receipt_order.clear()
+	for k in _module_order:
+		var m: Object = _modules[k]
+		if m != null and m.has_method("reset_fresh"):
+			m.call("reset_fresh", world_seed)
+
+
+func export_world_dict() -> Dictionary:
+	var mods_d: Dictionary = {}
+	for k in _module_order:
+		var m: Object = _modules[k]
+		if m != null and m.has_method("export_state"):
+			mods_d[k] = (m.call("export_state") as Dictionary).duplicate(true)
+	return {
+		"world_schema": IsleSaveScript.SCHEMA,
+		"world_id": world_id,
+		"world_seed": world_seed,
+		"world_revision": world_revision,
+		"next_seq": next_seq,
+		"receipts": _receipts.duplicate(true),
+		"receipt_order": _receipt_order.duplicate(),
+		"modules": mods_d,
+	}
+
+
+func import_world_dict(world_d: Dictionary) -> void:
+	world_id = String(world_d.get("world_id", "isle_%s" % slot_name))
+	world_seed = int(world_d.get("world_seed", 20260501))
+	world_revision = int(world_d.get("world_revision", 0))
+	next_seq = maxi(1, int(world_d.get("next_seq", 1)))
+	_receipts = (world_d.get("receipts", {}) as Dictionary).duplicate(true) if (world_d.get("receipts") is Dictionary) else {}
+	_receipt_order.clear()
+	for r_id in (world_d.get("receipt_order", []) as Array):
+		_receipt_order.append(String(r_id))
+	var mods_d: Dictionary = world_d.get("modules", {}) as Dictionary if (world_d.get("modules") is Dictionary) else {}
+	for k in _module_order:
+		var m: Object = _modules[k]
+		if m != null and m.has_method("import_state"):
+			var sub: Dictionary = mods_d.get(k, {}) as Dictionary if (mods_d.get(k) is Dictionary) else {}
+			m.call("import_state", sub.duplicate(true))
+
+
+func validate_all_modules() -> Array[String]:
+	var errs: Array[String] = []
+	if next_seq < 1:
+		errs.append("invalid_next_seq")
+	for k in _module_order:
+		var m: Object = _modules[k]
+		if m != null and m.has_method("validate_state"):
+			var sub_errs: Variant = m.call("validate_state")
+			if sub_errs is Array:
+				for e in (sub_errs as Array):
+					errs.append("%s:%s" % [k, String(e)])
+	return errs
+
+
+func _persist_current_world() -> Dictionary:
+	if volatile_mode:
+		save_generation += 1
+		return {"ok": true, "status": "committed", "generation": save_generation}
+	var next_gen := save_generation + 1
+	var w_dict := export_world_dict()
+	var sres: Dictionary = store.save_slot_atomic(slot_name, w_dict, next_gen)
+	if bool(sres.get("ok", false)):
+		save_generation = next_gen
+	elif String(sres.get("status", "")) == "commit_unknown":
+		commit_unknown_locked = true
+		read_only = true
+	return sres
+
+
+func _record_receipt(request_id: String, args_hash: String, result: Dictionary) -> void:
+	if request_id.is_empty():
+		return
+	if not _receipts.has(request_id):
+		_receipt_order.append(request_id)
+	_receipts[request_id] = {
+		"args_hash": args_hash,
+		"result": result.duplicate(true),
+		"revision": world_revision,
+	}
+	while _receipt_order.size() > MAX_RECEIPTS:
+		var oldest: String = _receipt_order.pop_front()
+		_receipts.erase(oldest)
+
+
+func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: String = "", request_args: Dictionary = {}) -> Dictionary:
+	if commit_unknown_locked:
+		return {"ok": false, "status": "commit_unknown", "reason": "commit_unknown_write_locked"}
+	if read_only:
+		return {"ok": false, "status": "rejected", "reason": "read_only_session"}
+	if is_ephemeral_scene:
+		return {"ok": false, "status": "rejected", "reason": "ephemeral_scene_read_only"}
+
+	var args_hash := ""
+	if not request_id.is_empty():
+		args_hash = JSON.stringify({"actor": actor_id, "op": op_name, "args": request_args}, "", true).sha256_text()
+		if _receipts.has(request_id):
+			var rec: Dictionary = _receipts[request_id] as Dictionary
+			if String(rec.get("args_hash", "")) != args_hash:
+				return {"ok": false, "status": "rejected", "reason": "request_id_conflict"}
+			var replay: Dictionary = (rec.get("result", {}) as Dictionary).duplicate(true)
+			replay["replayed"] = true
+			return replay
+
+	var is_root := (_tx_depth == 0)
+	if is_root:
+		_tx_root_snapshot = export_world_dict()
+		_tx_rollback_only = false
+
+	_tx_depth += 1
+	var raw_res: Variant = fn.call()
+	_tx_depth -= 1
+
+	var res: Dictionary = raw_res as Dictionary if (raw_res is Dictionary) else {"ok": false, "reason": "invalid_op_return"}
+	var op_ok: bool = bool(res.get("ok", false))
+	if not op_ok:
+		_tx_rollback_only = true
+
+	if not is_root:
+		# Nested operation: do not persist yet; propagate failure flag up to root
+		if not op_ok:
+			res["status"] = String(res.get("status", "rejected"))
+		return res
+
+	# Root transaction finalization
+	if _tx_rollback_only or not op_ok:
+		import_world_dict(_tx_root_snapshot)
+		_tx_root_snapshot = {}
+		var fail_out: Dictionary = res.duplicate(true)
+		fail_out["ok"] = false
+		fail_out["status"] = "rolled_back"
+		if op_ok and _tx_rollback_only:
+			fail_out["reason"] = "nested_transaction_rollback_only"
+		_tx_rollback_only = false
+		return fail_out
+
+	var val_errs := validate_all_modules()
+	if not val_errs.is_empty():
+		import_world_dict(_tx_root_snapshot)
+		_tx_root_snapshot = {}
+		_tx_rollback_only = false
+		return {"ok": false, "status": "rolled_back", "reason": "validation_failed", "errors": val_errs}
+
+	world_revision += 1
+	res["revision"] = world_revision
+	res["status"] = "committed"
+	_record_receipt(request_id, args_hash, res)
+
+	var save_res := _persist_current_world()
+	if not bool(save_res.get("ok", false)):
+		var st := String(save_res.get("status", "rolled_back"))
+		if st != "commit_unknown":
+			import_world_dict(_tx_root_snapshot)
+		_tx_root_snapshot = {}
+		_tx_rollback_only = false
+		return {
+			"ok": false,
+			"status": st,
+			"reason": String(save_res.get("reason", "save_failed")),
+		}
+
+	_tx_root_snapshot = {}
+	_tx_rollback_only = false
+	if event_bus != null:
+		event_bus.transaction_committed.emit(op_name, world_revision)
+	return res

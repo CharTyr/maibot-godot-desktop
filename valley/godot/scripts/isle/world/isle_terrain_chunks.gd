@@ -1,0 +1,709 @@
+extends Node3D
+class_name IsleTerrainChunks
+## 42-acre (7x6, 16x16 tiles each) chunked HD-2D terrain mesh + collider builder for IsleTileMap.
+## Reuses MaiValley's exact meadow_grass, toon_palette, and acnh_water shaders.
+## Supports O(16x16) per-acre rebuild (< 50 ms) and 3x3 active streaming window around the player.
+
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+
+const CHAMFER_CUT: float = 0.78
+const WATER_CORNER_CUT: float = 0.72
+const LIP_OVERHANG: float = 0.10
+const LIP_THICK: float = 0.18
+const WATER_DROP: float = 0.22
+const RIVERBED_DROP: float = 0.54
+
+var tile_map: IsleTileMapScript
+var catalog: ValleyCatalog
+var mat_ground: ShaderMaterial
+var mat_cliff: ShaderMaterial
+var mat_water: ShaderMaterial
+var grid_data_tex: ImageTexture = null
+
+var current_season_id: String = "summer"
+var current_snow_cover: float = 0.0
+
+var _chunks: Dictionary = {} # Vector2i(ax, az) -> Dictionary {root, grass_mi, cliff_mi, water_mi, land_body, water_body, cliff_body}
+var _active_center_acre: Vector2i = Vector2i(-99, -99)
+var _active_radius: int = 1
+var last_acre_rebuild_ms: float = 0.0
+
+
+func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground: ShaderMaterial) -> void:
+	tile_map = p_tile_map
+	catalog = p_catalog
+	mat_ground = p_mat_ground
+	mat_cliff = catalog.get_surface_material("palette", "warm", {}, false) if catalog != null else null
+	mat_water = ShaderMaterial.new()
+	mat_water.shader = load("res://shaders/acnh_water.gdshader")
+	mat_water.set_shader_parameter("chamfer_banks", true)
+	mat_water.set_shader_parameter("chamfer_cut_m", CHAMFER_CUT)
+	mat_water.set_shader_parameter("fillet_cut_m", WATER_CORNER_CUT)
+	if mat_ground != null:
+		mat_ground.set_shader_parameter("grid_mode", true)
+		mat_ground.set_shader_parameter("show_build_grid", false)
+		mat_ground.set_shader_parameter("season_id", 1)
+		mat_ground.set_shader_parameter("snow_cover", 0.0)
+	sync_grid_data_texture()
+
+
+func sync_grid_data_texture() -> void:
+	if tile_map == null:
+		return
+	var w := IsleTileMapScript.WIDTH
+	var h := IsleTileMapScript.HEIGHT
+	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	for cz in range(h):
+		for cx in range(w):
+			var lv := clampi(maxi(1, tile_map.get_height(cx, cz)), 1, 4)
+			var g := tile_map.get_ground(cx, cz)
+			var pk := tile_map.get_path(cx, cz)
+			var surf := 0
+			if g == IsleTileMapScript.Ground.PLAZA or pk == IsleTileMapScript.PathKind.BRICK or pk == IsleTileMapScript.PathKind.TERRACOTTA:
+				surf = 3
+			elif g == IsleTileMapScript.Ground.BEACH or g == IsleTileMapScript.Ground.AIRPORT_DOCK or pk in [IsleTileMapScript.PathKind.DIRT, IsleTileMapScript.PathKind.DARK_DIRT, IsleTileMapScript.PathKind.SAND, IsleTileMapScript.PathKind.WOOD]:
+				surf = 2
+			elif g == IsleTileMapScript.Ground.ROCK_SHORE or pk == IsleTileMapScript.PathKind.STONE:
+				surf = 1
+			var wat := 1 if tile_map.is_water_cell(cx, cz) else 0
+			var has_ramp := not tile_map.get_ramp_at(cx, cz).is_empty()
+			var has_higher_nb := (
+				tile_map.get_height(cx, cz - 1) > lv
+				or tile_map.get_height(cx, cz + 1) > lv
+				or tile_map.get_height(cx - 1, cz) > lv
+				or tile_map.get_height(cx + 1, cz) > lv
+			)
+			var flag_f := 1.0 if has_ramp else (0.5 if has_higher_nb else 0.0)
+			img.set_pixel(cx, cz, Color(float(surf * 64) / 255.0, float(wat), float(lv * 50) / 255.0, flag_f))
+	if grid_data_tex == null or grid_data_tex.get_width() != w or grid_data_tex.get_height() != h:
+		grid_data_tex = ImageTexture.create_from_image(img)
+	else:
+		grid_data_tex.update(img)
+	if mat_water != null:
+		mat_water.set_shader_parameter("land_cells", grid_data_tex)
+		mat_water.set_shader_parameter("land_origin", Vector2(IsleTileMapScript.ORIGIN_X, IsleTileMapScript.ORIGIN_Z))
+		mat_water.set_shader_parameter("land_step", IsleTileMapScript.TILE_SIZE_M)
+	if mat_ground != null:
+		mat_ground.set_shader_parameter("grid_mode", true)
+		mat_ground.set_shader_parameter("grid_data_tex", grid_data_tex)
+		mat_ground.set_shader_parameter("grid_origin", Vector2(IsleTileMapScript.ORIGIN_X, IsleTileMapScript.ORIGIN_Z))
+		mat_ground.set_shader_parameter("grid_dims", Vector2(float(w), float(h)))
+		mat_ground.set_shader_parameter("grid_cell_size", IsleTileMapScript.TILE_SIZE_M)
+
+
+func apply_time_of_day(time_shade_bias: float, night_tint: Color, rain_amt: float = 0.0) -> void:
+	if mat_water != null:
+		mat_water.set_shader_parameter("time_shade_bias", time_shade_bias)
+		mat_water.set_shader_parameter("night_tint", night_tint)
+		mat_water.set_shader_parameter("rain_amount", rain_amt)
+		mat_water.set_shader_parameter("autumn_pond", current_season_id == "autumn")
+
+
+func apply_season_state(season_id: String, snow_cover: float) -> void:
+	var clean_s := season_id.strip_edges().to_lower()
+	if clean_s.is_empty():
+		clean_s = "summer"
+	var clamped_snow := clampf(snow_cover, 0.0, 1.0)
+	var need_rebake := (clean_s != current_season_id) or (absf(clamped_snow - current_snow_cover) >= 0.35)
+	current_season_id = clean_s
+	current_snow_cover = clamped_snow
+	if mat_water != null:
+		mat_water.set_shader_parameter("autumn_pond", current_season_id == "autumn")
+	if need_rebake:
+		for ak in _chunks.keys():
+			var a := ak as Vector2i
+			if bool((_chunks[a] as Dictionary).get("visible", false)):
+				rebuild_acre(a.x, a.y)
+
+
+func clear_all_chunks() -> void:
+	for ak in _chunks.keys():
+		var cd: Dictionary = _chunks[ak] as Dictionary
+		var r: Node3D = cd.get("root", null) as Node3D
+		if r != null and is_instance_valid(r):
+			r.queue_free()
+	_chunks.clear()
+	_active_center_acre = Vector2i(-99, -99)
+
+
+func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = false) -> int:
+	var clamped_c := Vector2i(
+		clampi(center_acre.x, 0, IsleTileMapScript.ACRES_X - 1),
+		clampi(center_acre.y, 0, IsleTileMapScript.ACRES_Z - 1)
+	)
+	if not force and clamped_c == _active_center_acre and radius == _active_radius and not _chunks.is_empty():
+		return 0
+	_active_center_acre = clamped_c
+	_active_radius = maxi(1, radius)
+
+	var wanted: Dictionary = {}
+	var built_count := 0
+	for az in range(maxi(0, clamped_c.y - _active_radius), mini(IsleTileMapScript.ACRES_Z, clamped_c.y + _active_radius + 1)):
+		for ax in range(maxi(0, clamped_c.x - _active_radius), mini(IsleTileMapScript.ACRES_X, clamped_c.x + _active_radius + 1)):
+			var key := Vector2i(ax, az)
+			wanted[key] = true
+			if not _chunks.has(key):
+				rebuild_acre(ax, az)
+				built_count += 1
+			else:
+				var cd: Dictionary = _chunks[key] as Dictionary
+				var rn: Node3D = cd["root"] as Node3D
+				rn.visible = true
+				cd["visible"] = true
+
+	for ak in _chunks.keys():
+		if not wanted.has(ak):
+			var cd: Dictionary = _chunks[ak] as Dictionary
+			var rn: Node3D = cd["root"] as Node3D
+			if rn != null and is_instance_valid(rn):
+				rn.visible = false
+			cd["visible"] = false
+	return built_count
+
+
+func get_active_acre_count() -> int:
+	var cnt := 0
+	for ak in _chunks.keys():
+		if bool((_chunks[ak] as Dictionary).get("visible", false)):
+			cnt += 1
+	return cnt
+
+
+func rebuild_acre(ax: int, az: int) -> float:
+	if tile_map == null or ax < 0 or ax >= IsleTileMapScript.ACRES_X or az < 0 or az >= IsleTileMapScript.ACRES_Z:
+		return 0.0
+	var t0_us := Time.get_ticks_usec()
+	var key := Vector2i(ax, az)
+	var cd: Dictionary = _chunks.get(key, {}) as Dictionary
+	if cd.is_empty():
+		var r := Node3D.new()
+		r.name = "Acre_%d_%d" % [ax, az]
+		add_child(r)
+
+		var g_mi := MeshInstance3D.new()
+		g_mi.name = "Grass"
+		g_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		g_mi.material_override = mat_ground
+		r.add_child(g_mi)
+
+		var c_mi := MeshInstance3D.new()
+		c_mi.name = "Cliffs"
+		c_mi.material_override = mat_cliff
+		r.add_child(c_mi)
+
+		var w_mi := MeshInstance3D.new()
+		w_mi.name = "Water"
+		w_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		w_mi.material_override = mat_water
+		r.add_child(w_mi)
+
+		var lb := StaticBody3D.new()
+		lb.name = "LandBody"
+		lb.collision_layer = 4 | 64
+		lb.collision_mask = 0
+		lb.set_meta("is_terrain_grid", true)
+		lb.set_meta("is_water_cell", false)
+		r.add_child(lb)
+
+		var wb := StaticBody3D.new()
+		wb.name = "WaterBody"
+		wb.collision_layer = 1 | 64
+		wb.collision_mask = 0
+		wb.set_meta("is_terrain_grid", true)
+		wb.set_meta("is_water_cell", true)
+		r.add_child(wb)
+
+		var cb := StaticBody3D.new()
+		cb.name = "CliffBody"
+		cb.collision_layer = 1
+		cb.collision_mask = 0
+		cb.set_meta("is_cliff_wall", true)
+		r.add_child(cb)
+
+		var init_vis := true
+		if _active_center_acre.x >= 0:
+			init_vis = (absi(ax - _active_center_acre.x) <= _active_radius and absi(az - _active_center_acre.y) <= _active_radius)
+		r.visible = init_vis
+		cd = {
+			"root": r, "grass_mi": g_mi, "cliff_mi": c_mi, "water_mi": w_mi,
+			"land_body": lb, "water_body": wb, "cliff_body": cb, "visible": init_vis,
+		}
+		_chunks[key] = cd
+
+	var st_grass := SurfaceTool.new()
+	st_grass.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var st_cliff := SurfaceTool.new()
+	st_cliff.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var st_water := SurfaceTool.new()
+	st_water.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var lb_n: StaticBody3D = cd["land_body"] as StaticBody3D
+	var wb_n: StaticBody3D = cd["water_body"] as StaticBody3D
+	var cb_n: StaticBody3D = cd["cliff_body"] as StaticBody3D
+	for b in [lb_n, wb_n, cb_n]:
+		for ch in b.get_children():
+			ch.free()
+
+	var is_winter := (current_snow_cover >= 0.45 or current_season_id == "winter")
+	var uv_lip := _ramp_uv("wall_cream" if is_winter else ("fabric_ochre" if current_season_id == "autumn" else "foliage_meadow"))
+	var uv_earth := _ramp_uv("stone_slate" if is_winter else "wood_cedar")
+	var uv_earth_deep := _ramp_uv("iron_dark" if is_winter else "wood_dark")
+	var uv_stone_a := _ramp_uv("stone_field")
+	var uv_stone_b := _ramp_uv("stone_warm")
+	var uv_wood := _ramp_uv("wood_oak")
+
+	var x_start := ax * IsleTileMapScript.ACRE_SIZE
+	var z_start := az * IsleTileMapScript.ACRE_SIZE
+	var x_end := mini(IsleTileMapScript.WIDTH, x_start + IsleTileMapScript.ACRE_SIZE)
+	var z_end := mini(IsleTileMapScript.HEIGHT, z_start + IsleTileMapScript.ACRE_SIZE)
+	var cs := IsleTileMapScript.TILE_SIZE_M
+
+	for cz in range(z_start, z_end):
+		# Row-run merged colliders per acre for fast physics & low shape count
+		_build_row_colliders(lb_n, wb_n, cb_n, x_start, x_end, cz)
+		for cx in range(x_start, x_end):
+			var x0 := IsleTileMapScript.ORIGIN_X + float(cx) * cs
+			var x1 := x0 + cs
+			var z0 := IsleTileMapScript.ORIGIN_Z + float(cz) * cs
+			var z1 := z0 + cs
+			var lv := tile_map.get_height(cx, cz)
+			var y_top := IsleTileMapScript.tier_y(lv)
+			var g := tile_map.get_ground(cx, cz)
+			var ramp := tile_map.get_ramp_at(cx, cz)
+
+			if not ramp.is_empty():
+				_emit_ramp(st_cliff, x0, x1, z0, z1, y_top, IsleTileMapScript.LAYER_HEIGHT_M, String(ramp.get("dir", "north")), uv_stone_a, uv_stone_b)
+				continue
+
+			if tile_map.is_bridge_cell(cx, cz):
+				var by := IsleTileMapScript.tier_y(maxi(1, lv)) + 0.12
+				_emit_box(st_cliff, Vector3((x0 + x1) * 0.5, by - 0.06, (z0 + z1) * 0.5), Vector3(cs, 0.14, cs), uv_wood)
+
+			if tile_map.is_water_cell(cx, cz):
+				_emit_water_cell(st_grass, st_cliff, st_water, cx, cz, lv, g, x0, x1, z0, z1, y_top, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b)
+				continue
+
+			var surf_col := _tile_surface_color(g, tile_map.get_path(cx, cz))
+			var drop_n := tile_map.get_height(cx, cz - 1) < lv
+			var drop_s := tile_map.get_height(cx, cz + 1) < lv
+			var drop_w := tile_map.get_height(cx - 1, cz) < lv
+			var drop_e := tile_map.get_height(cx + 1, cz) < lv
+
+			# Natural ACNH 45-degree outer corner chamfers on BOTH cliffs AND water peninsulas!
+			var cmask := tile_map.get_effective_chamfer_mask(cx, cz)
+			var w_n := tile_map.is_water_cell(cx, cz - 1)
+			var w_s := tile_map.is_water_cell(cx, cz + 1)
+			var w_w := tile_map.is_water_cell(cx - 1, cz)
+			var w_e := tile_map.is_water_cell(cx + 1, cz)
+			if not tile_map.is_bridge_cell(cx, cz) and g != IsleTileMapScript.Ground.PLAZA and g != IsleTileMapScript.Ground.AIRPORT_DOCK:
+				if (drop_n or w_n) and (drop_w or w_w): cmask |= 1
+				if (drop_n or w_n) and (drop_e or w_e): cmask |= 2
+				if (drop_s or w_s) and (drop_e or w_e): cmask |= 4
+				if (drop_s or w_s) and (drop_w or w_w): cmask |= 8
+
+			var c_nw := CHAMFER_CUT if (cmask & 1) != 0 else 0.0
+			var c_ne := CHAMFER_CUT if (cmask & 2) != 0 else 0.0
+			var c_se := CHAMFER_CUT if (cmask & 4) != 0 else 0.0
+			var c_sw := CHAMFER_CUT if (cmask & 8) != 0 else 0.0
+
+			_emit_chamfered_grass_poly(st_grass, x0, x1, z0, z1, y_top, c_nw, c_ne, c_se, c_sw, surf_col)
+
+			# Fill chamfered corner under-triangles cleanly (water surface if corner borders water, else lower grass)
+			if c_nw > 0.0:
+				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx - 1, cz - 1, cx, cz - 1, cx - 1, cz,
+					Vector3(x0, 0, z0), Vector3(x0 + c_nw, 0, z0), Vector3(x0, 0, z0 + c_nw), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b)
+			if c_ne > 0.0:
+				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx + 1, cz - 1, cx, cz - 1, cx + 1, cz,
+					Vector3(x1, 0, z0), Vector3(x1, 0, z0 + c_ne), Vector3(x1 - c_ne, 0, z0), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b)
+			if c_se > 0.0:
+				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx + 1, cz + 1, cx, cz + 1, cx + 1, cz,
+					Vector3(x1, 0, z1), Vector3(x1 - c_se, 0, z1), Vector3(x1, 0, z1 - c_se), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b)
+			if c_sw > 0.0:
+				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx - 1, cz + 1, cx, cz + 1, cx - 1, cz,
+					Vector3(x0, 0, z1), Vector3(x0, 0, z1 - c_sw), Vector3(x0 + c_sw, 0, z1), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b)
+
+			# Straight cliff walls trimmed cleanly by corner chamfers
+			if drop_n:
+				var ny := IsleTileMapScript.tier_y(tile_map.get_height(cx, cz - 1))
+				_emit_cliff_span(st_cliff, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, ny, Vector3(0, 0, -1), uv_lip, uv_earth, uv_earth_deep)
+			if drop_s:
+				var sy := IsleTileMapScript.tier_y(tile_map.get_height(cx, cz + 1))
+				_emit_cliff_span(st_cliff, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, sy, Vector3(0, 0, 1), uv_lip, uv_earth, uv_earth_deep)
+			if drop_w:
+				var wy := IsleTileMapScript.tier_y(tile_map.get_height(cx - 1, cz))
+				_emit_cliff_span(st_cliff, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, wy, Vector3(-1, 0, 0), uv_lip, uv_earth, uv_earth_deep)
+			if drop_e:
+				var ey := IsleTileMapScript.tier_y(tile_map.get_height(cx + 1, cz))
+				_emit_cliff_span(st_cliff, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, ey, Vector3(1, 0, 0), uv_lip, uv_earth, uv_earth_deep)
+
+	(cd["grass_mi"] as MeshInstance3D).mesh = st_grass.commit()
+	(cd["cliff_mi"] as MeshInstance3D).mesh = st_cliff.commit()
+	(cd["water_mi"] as MeshInstance3D).mesh = st_water.commit()
+
+	last_acre_rebuild_ms = float(Time.get_ticks_usec() - t0_us) / 1000.0
+	return last_acre_rebuild_ms
+
+
+func _build_row_colliders(lb: StaticBody3D, wb: StaticBody3D, cb: StaticBody3D, x0_i: int, x1_i: int, cz: int) -> void:
+	var cs := IsleTileMapScript.TILE_SIZE_M
+	var zc := IsleTileMapScript.ORIGIN_Z + (float(cz) + 0.5) * cs
+	var cx := x0_i
+	while cx < x1_i:
+		var is_w := tile_map.is_water_cell(cx, cz) and not tile_map.is_bridge_cell(cx, cz)
+		var lv := tile_map.get_height(cx, cz)
+		var ramp := tile_map.get_ramp_at(cx, cz)
+		if not ramp.is_empty():
+			# Individual sloped box for ramp
+			var sh := CollisionShape3D.new()
+			var bx := BoxShape3D.new()
+			bx.size = Vector3(cs, 0.30, cs * 1.15)
+			sh.shape = bx
+			var xc := IsleTileMapScript.ORIGIN_X + (float(cx) + 0.5) * cs
+			var mid_y := IsleTileMapScript.tier_y(lv) + IsleTileMapScript.LAYER_HEIGHT_M * 0.5 - 0.14
+			sh.position = Vector3(xc, mid_y, zc)
+			var slope_rad := atan2(IsleTileMapScript.LAYER_HEIGHT_M, cs)
+			match String(ramp.get("dir", "north")):
+				"north": sh.rotation = Vector3(slope_rad, 0.0, 0.0)
+				"south": sh.rotation = Vector3(-slope_rad, 0.0, 0.0)
+				"east": sh.rotation = Vector3(0.0, 0.0, slope_rad)
+				"west": sh.rotation = Vector3(0.0, 0.0, -slope_rad)
+			lb.add_child(sh)
+			cx += 1
+			continue
+
+		var run_end := cx + 1
+		while run_end < x1_i:
+			if not tile_map.get_ramp_at(run_end, cz).is_empty():
+				break
+			var rw := tile_map.is_water_cell(run_end, cz) and not tile_map.is_bridge_cell(run_end, cz)
+			if rw != is_w or tile_map.get_height(run_end, cz) != lv:
+				break
+			run_end += 1
+
+		var run_w := float(run_end - cx) * cs
+		var run_xc := IsleTileMapScript.ORIGIN_X + (float(cx) + float(run_end - cx) * 0.5) * cs
+		var top_y := (IsleTileMapScript.tier_y(lv) - WATER_DROP) if is_w else IsleTileMapScript.tier_y(lv)
+		var thickness := 0.32
+		var sh2 := CollisionShape3D.new()
+		var bx2 := BoxShape3D.new()
+		bx2.size = Vector3(run_w, thickness, cs)
+		sh2.shape = bx2
+		sh2.position = Vector3(run_xc, top_y - thickness * 0.5, zc)
+		if is_w:
+			wb.add_child(sh2)
+		else:
+			lb.add_child(sh2)
+			if lv >= 2:
+				var csh := CollisionShape3D.new()
+				var cbx := BoxShape3D.new()
+				cbx.size = Vector3(run_w, IsleTileMapScript.LAYER_HEIGHT_M, cs)
+				csh.shape = cbx
+				csh.position = Vector3(run_xc, top_y - IsleTileMapScript.LAYER_HEIGHT_M * 0.5 - 0.04, zc)
+				cb.add_child(csh)
+		cx = run_end
+
+
+func _ramp_uv(name_s: String) -> Vector2:
+	if catalog != null:
+		return catalog.get_ramp_uv(name_s)
+	return Vector2(0.5, 0.5)
+
+
+func _tile_surface_color(g: int, path_k: int) -> Color:
+	if g == IsleTileMapScript.Ground.BEACH:
+		return Color(0.95, 0.88, 0.68, 1.0)
+	if g == IsleTileMapScript.Ground.ROCK_SHORE:
+		return Color(0.60, 0.60, 0.62, 1.0)
+	if g == IsleTileMapScript.Ground.PLAZA:
+		return Color(0.84, 0.62, 0.49, 1.0)
+	if g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+		return Color(0.76, 0.59, 0.44, 1.0)
+	match path_k:
+		IsleTileMapScript.PathKind.DIRT: return Color(0.82, 0.72, 0.55, 1.0)
+		IsleTileMapScript.PathKind.DARK_DIRT: return Color(0.64, 0.52, 0.39, 1.0)
+		IsleTileMapScript.PathKind.SAND: return Color(0.94, 0.87, 0.68, 1.0)
+		IsleTileMapScript.PathKind.STONE: return Color(0.76, 0.76, 0.74, 1.0)
+		IsleTileMapScript.PathKind.BRICK, IsleTileMapScript.PathKind.TERRACOTTA: return Color(0.82, 0.60, 0.48, 1.0)
+		IsleTileMapScript.PathKind.WOOD: return Color(0.74, 0.57, 0.41, 1.0)
+	return Color(1.0, 1.0, 1.0, 1.0)
+
+
+func _emit_chamfered_grass_poly(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y: float, c_nw: float, c_ne: float, c_se: float, c_sw: float, col: Color) -> void:
+	if c_nw <= 0.0 and c_ne <= 0.0 and c_se <= 0.0 and c_sw <= 0.0:
+		_emit_grass_quad(st, x0, x1, z0, z1, y, col)
+		return
+	var pts: Array[Vector3] = [
+		Vector3(x0 + c_nw, y, z0),
+		Vector3(x1 - c_ne, y, z0),
+		Vector3(x1, y, z0 + c_ne),
+		Vector3(x1, y, z1 - c_se),
+		Vector3(x1 - c_se, y, z1),
+		Vector3(x0 + c_sw, y, z1),
+		Vector3(x0, y, z1 - c_sw),
+		Vector3(x0, y, z0 + c_nw),
+	]
+	var center := Vector3((x0 + x1) * 0.5, y, (z0 + z1) * 0.5)
+	st.set_color(col)
+	st.set_normal(Vector3.UP)
+	for i in range(pts.size()):
+		var a := pts[i]
+		var b := pts[(i + 1) % pts.size()]
+		if a.distance_squared_to(b) > 0.0001:
+			st.set_uv(Vector2(center.x, center.z)); st.add_vertex(center)
+			st.set_uv(Vector2(a.x, a.z)); st.add_vertex(a)
+			st.set_uv(Vector2(b.x, b.z)); st.add_vertex(b)
+
+
+func _emit_corner_under_fill(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: SurfaceTool, cx: int, cz: int, _dx: int, _dz: int, na_x: int, na_z: int, nb_x: int, nb_z: int, p_corner: Vector3, p_a: Vector3, p_b: Vector3, y_top: float, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2, uv_bed: Vector2) -> void:
+	var lv := tile_map.get_height(cx, cz)
+	var is_wat := tile_map.is_water_cell(na_x, na_z) or tile_map.is_water_cell(nb_x, nb_z)
+	var low_lv := mini(tile_map.get_height(na_x, na_z), tile_map.get_height(nb_x, nb_z))
+	var out_n := Vector3(p_corner.x - (p_a.x + p_b.x) * 0.5, 0.0, p_corner.z - (p_a.z + p_b.z) * 0.5).normalized()
+	if is_wat:
+		var wy := IsleTileMapScript.tier_y(mini(lv, low_lv)) - WATER_DROP
+		var by := IsleTileMapScript.tier_y(mini(lv, low_lv)) - RIVERBED_DROP
+		# Water surface triangle filling beveled peninsula corner
+		st_water.set_color(Color(0.0, 0.65, 0.0, 1.0))
+		st_water.set_normal(Vector3.UP)
+		st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(p_corner.x, wy, p_corner.z))
+		st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(p_a.x, wy, p_a.z))
+		st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(p_b.x, wy, p_b.z))
+		# Diagonal bank wall: flush earthen rim for same-level water, full cliff wall only when higher tier drops into water
+		if low_lv < lv:
+			_emit_cliff_span(st_cliff, p_a, p_b, y_top, by, out_n, uv_lip, uv_earth, uv_deep)
+		else:
+			_emit_bank_span(st_cliff, p_a, p_b, y_top, by, out_n, uv_earth)
+		# Bed triangle
+		st_cliff.set_color(Color.WHITE)
+		st_cliff.set_normal(Vector3.UP)
+		st_cliff.set_uv(uv_bed); st_cliff.add_vertex(Vector3(p_corner.x, by, p_corner.z))
+		st_cliff.set_uv(uv_bed); st_cliff.add_vertex(Vector3(p_a.x, by, p_a.z))
+		st_cliff.set_uv(uv_bed); st_cliff.add_vertex(Vector3(p_b.x, by, p_b.z))
+	elif low_lv < lv:
+		var ly := IsleTileMapScript.tier_y(low_lv)
+		var lcol := _tile_surface_color(tile_map.get_ground(na_x, na_z), tile_map.get_path(na_x, na_z))
+		st_grass.set_color(lcol)
+		st_grass.set_normal(Vector3.UP)
+		st_grass.set_uv(Vector2(p_corner.x, p_corner.z)); st_grass.add_vertex(Vector3(p_corner.x, ly, p_corner.z))
+		st_grass.set_uv(Vector2(p_a.x, p_a.z)); st_grass.add_vertex(Vector3(p_a.x, ly, p_a.z))
+		st_grass.set_uv(Vector2(p_b.x, p_b.z)); st_grass.add_vertex(Vector3(p_b.x, ly, p_b.z))
+		_emit_cliff_span(st_cliff, p_a, p_b, y_top, ly, out_n, uv_lip, uv_earth, uv_deep)
+
+
+func _emit_bank_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y_bot: float, out_n: Vector3, uv_earth: Vector2) -> void:
+	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
+	if span < 0.04:
+		return
+	var top_y := y_top - 0.015
+	var h := maxf(0.12, top_y - y_bot)
+	var mid := Vector3((pa.x + pb.x) * 0.5, 0.0, (pa.z + pb.z) * 0.5)
+	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
+	_emit_oriented_box(st, Vector3(mid.x, y_bot + h * 0.5, mid.z) - fwd * 0.04, fwd, Vector3(span + 0.02, h, 0.09), uv_earth)
+
+
+func _emit_cliff_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y_bot: float, out_n: Vector3, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2) -> void:
+	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
+	if span < 0.05:
+		return
+	var h := maxf(0.18, y_top - y_bot)
+	var mid := Vector3((pa.x + pb.x) * 0.5, 0.0, (pa.z + pb.z) * 0.5)
+	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
+	_emit_oriented_box(st, Vector3(mid.x, y_bot + h * 0.5, mid.z) - fwd * 0.06, fwd, Vector3(span, h, 0.14), uv_earth if h < 1.8 else uv_deep)
+	_emit_oriented_box(st, Vector3(mid.x, y_top - LIP_THICK * 0.45, mid.z) + fwd * (LIP_OVERHANG * 0.35), fwd, Vector3(span + 0.04, LIP_THICK, 0.18 + LIP_OVERHANG), uv_lip)
+
+
+func _emit_oriented_box(st: SurfaceTool, center: Vector3, fwd_ax: Vector3, sz: Vector3, uv: Vector2) -> void:
+	# Strictly right-handed basis (right_ax = UP x fwd_ax) so all faces have CW front winding!
+	var f_n := Vector3(fwd_ax.x, 0.0, fwd_ax.z).normalized()
+	var r_n := Vector3.UP.cross(f_n).normalized()
+	var rx := r_n * (sz.x * 0.5)
+	var uy := Vector3.UP * (sz.y * 0.5)
+	var fz := f_n * (sz.z * 0.5)
+	var v000 := center - rx - uy - fz; var v100 := center + rx - uy - fz
+	var v110 := center + rx + uy - fz; var v010 := center - rx + uy - fz
+	var v001 := center - rx - uy + fz; var v101 := center + rx - uy + fz
+	var v111 := center + rx + uy + fz; var v011 := center - rx + uy + fz
+	_q(st, v010, v110, v111, v011, Vector3.UP, uv)
+	_q(st, v011, v111, v101, v001, f_n, uv)
+	_q(st, v110, v010, v000, v100, -f_n, uv)
+	_q(st, v111, v110, v100, v101, r_n, uv)
+	_q(st, v010, v011, v001, v000, -r_n, uv)
+
+
+func _emit_grass_quad(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y: float, col: Color) -> void:
+	st.set_color(col)
+	st.set_normal(Vector3.UP)
+	st.set_uv(Vector2(x0, z0))
+	st.add_vertex(Vector3(x0, y, z0))
+	st.set_uv(Vector2(x1, z0))
+	st.add_vertex(Vector3(x1, y, z0))
+	st.set_uv(Vector2(x1, z1))
+	st.add_vertex(Vector3(x1, y, z1))
+
+	st.set_uv(Vector2(x0, z0))
+	st.add_vertex(Vector3(x0, y, z0))
+	st.set_uv(Vector2(x1, z1))
+	st.add_vertex(Vector3(x1, y, z1))
+	st.set_uv(Vector2(x0, z1))
+	st.add_vertex(Vector3(x0, y, z1))
+
+
+func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: SurfaceTool, cx: int, cz: int, lv: int, g: int, x0: float, x1: float, z0: float, z1: float, y_top: float, uv_earth: Vector2, uv_earth_deep: Vector2, uv_stone_a: Vector2, uv_bed: Vector2) -> void:
+	var wy := y_top - WATER_DROP
+	var by := y_top - RIVERBED_DROP
+	# Riverbed / seabed base
+	_emit_box(st_cliff, Vector3((x0 + x1) * 0.5, by - 0.05, (z0 + z1) * 0.5), Vector3(x1 - x0, 0.10, z1 - z0), uv_bed)
+
+	# Soft 45-degree grassy inner fillets where 2 orthogonal neighbors are same-level dry land
+	var dry_n := (tile_map.get_height(cx, cz - 1) == lv and not tile_map.is_water_cell(cx, cz - 1) and tile_map.get_ramp_at(cx, cz - 1).is_empty())
+	var dry_e := (tile_map.get_height(cx + 1, cz) == lv and not tile_map.is_water_cell(cx + 1, cz) and tile_map.get_ramp_at(cx + 1, cz).is_empty())
+	var dry_s := (tile_map.get_height(cx, cz + 1) == lv and not tile_map.is_water_cell(cx, cz + 1) and tile_map.get_ramp_at(cx, cz + 1).is_empty())
+	var dry_w := (tile_map.get_height(cx - 1, cz) == lv and not tile_map.is_water_cell(cx - 1, cz) and tile_map.get_ramp_at(cx - 1, cz).is_empty())
+	var cut_nw := WATER_CORNER_CUT if (dry_n and dry_w) else 0.0
+	var cut_ne := WATER_CORNER_CUT if (dry_n and dry_e) else 0.0
+	var cut_se := WATER_CORNER_CUT if (dry_s and dry_e) else 0.0
+	var cut_sw := WATER_CORNER_CUT if (dry_s and dry_w) else 0.0
+	var fillet_col := Color(1.0, 1.0, 1.0, 1.0)
+	if cut_nw > 0.0:
+		st_grass.set_color(fillet_col); st_grass.set_normal(Vector3.UP)
+		st_grass.set_uv(Vector2(x0, z0)); st_grass.add_vertex(Vector3(x0, y_top, z0))
+		st_grass.set_uv(Vector2(x0 + cut_nw, z0)); st_grass.add_vertex(Vector3(x0 + cut_nw, y_top, z0))
+		st_grass.set_uv(Vector2(x0, z0 + cut_nw)); st_grass.add_vertex(Vector3(x0, y_top, z0 + cut_nw))
+		_emit_bank_span(st_cliff, Vector3(x0, 0, z0 + cut_nw), Vector3(x0 + cut_nw, 0, z0), y_top, by, Vector3(0.7071, 0, 0.7071), uv_earth)
+	if cut_ne > 0.0:
+		st_grass.set_color(fillet_col); st_grass.set_normal(Vector3.UP)
+		st_grass.set_uv(Vector2(x1, z0)); st_grass.add_vertex(Vector3(x1, y_top, z0))
+		st_grass.set_uv(Vector2(x1, z0 + cut_ne)); st_grass.add_vertex(Vector3(x1, y_top, z0 + cut_ne))
+		st_grass.set_uv(Vector2(x1 - cut_ne, z0)); st_grass.add_vertex(Vector3(x1 - cut_ne, y_top, z0))
+		_emit_bank_span(st_cliff, Vector3(x1 - cut_ne, 0, z0), Vector3(x1, 0, z0 + cut_ne), y_top, by, Vector3(-0.7071, 0, 0.7071), uv_earth)
+	if cut_se > 0.0:
+		st_grass.set_color(fillet_col); st_grass.set_normal(Vector3.UP)
+		st_grass.set_uv(Vector2(x1, z1)); st_grass.add_vertex(Vector3(x1, y_top, z1))
+		st_grass.set_uv(Vector2(x1 - cut_se, z1)); st_grass.add_vertex(Vector3(x1 - cut_se, y_top, z1))
+		st_grass.set_uv(Vector2(x1, z1 - cut_se)); st_grass.add_vertex(Vector3(x1, y_top, z1 - cut_se))
+		_emit_bank_span(st_cliff, Vector3(x1, 0, z1 - cut_se), Vector3(x1 - cut_se, 0, z1), y_top, by, Vector3(-0.7071, 0, -0.7071), uv_earth)
+	if cut_sw > 0.0:
+		st_grass.set_color(fillet_col); st_grass.set_normal(Vector3.UP)
+		st_grass.set_uv(Vector2(x0, z1)); st_grass.add_vertex(Vector3(x0, y_top, z1))
+		st_grass.set_uv(Vector2(x0, z1 - cut_sw)); st_grass.add_vertex(Vector3(x0, y_top, z1 - cut_sw))
+		st_grass.set_uv(Vector2(x0 + cut_sw, z1)); st_grass.add_vertex(Vector3(x0 + cut_sw, y_top, z1))
+		_emit_bank_span(st_cliff, Vector3(x0 + cut_sw, 0, z1), Vector3(x0, 0, z1 - cut_sw), y_top, by, Vector3(0.7071, 0, -0.7071), uv_earth)
+
+	# Water surface quad (r=0 horizontal surface, g=shore foam factor)
+	var shore_f := 0.25 if g == IsleTileMapScript.Ground.SEA else 0.55
+	var col_w := Color(0.0, shore_f, 0.0, 1.0)
+	st_water.set_color(col_w)
+	st_water.set_normal(Vector3.UP)
+	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy, z0))
+	st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(x1, wy, z0))
+	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, wy, z1))
+	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy, z0))
+	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, wy, z1))
+	st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(x0, wy, z1))
+
+	# Waterfall sheet when water drops onto a lower southern/eastern/western neighbor
+	for nb in [[0, 1, Vector3(0, 0, 1)], [1, 0, Vector3(1, 0, 0)], [-1, 0, Vector3(-1, 0, 0)]]:
+		var nlv := tile_map.get_height(cx + int(nb[0]), cz + int(nb[1]))
+		if nlv < lv:
+			var ny := IsleTileMapScript.tier_y(nlv) - WATER_DROP
+			var nrm: Vector3 = nb[2] as Vector3
+			st_water.set_color(Color(1.0, 0.85, 0.0, 1.0))
+			st_water.set_normal(nrm)
+			if int(nb[1]) == 1:
+				st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy, z1))
+				st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(x1, wy, z1))
+				st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, ny, z1))
+				st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy, z1))
+				st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, ny, z1))
+				st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(x0, ny, z1))
+			else:
+				var fx := x1 if int(nb[0]) == 1 else x0
+				st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(fx, wy, z0))
+				st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(fx, wy, z1))
+				st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(fx, ny, z1))
+				st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(fx, wy, z0))
+				st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(fx, ny, z1))
+				st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(fx, ny, z0))
+	# Cohesive earthen bank rim along straight dry edges, seamlessly trimmed by both inner fillets and adjacent land chamfers!
+	if dry_n:
+		var trim_l := maxf(cut_nw, CHAMFER_CUT if (not dry_w and tile_map.is_water_cell(cx - 1, cz - 1)) else 0.0)
+		var trim_r := maxf(cut_ne, CHAMFER_CUT if (not dry_e and tile_map.is_water_cell(cx + 1, cz - 1)) else 0.0)
+		_emit_bank_span(st_cliff, Vector3(x0 + trim_l, 0, z0), Vector3(x1 - trim_r, 0, z0), y_top, by, Vector3(0, 0, 1), uv_earth)
+	if dry_s:
+		var trim_l := maxf(cut_sw, CHAMFER_CUT if (not dry_w and tile_map.is_water_cell(cx - 1, cz + 1)) else 0.0)
+		var trim_r := maxf(cut_se, CHAMFER_CUT if (not dry_e and tile_map.is_water_cell(cx + 1, cz + 1)) else 0.0)
+		_emit_bank_span(st_cliff, Vector3(x1 - trim_r, 0, z1), Vector3(x0 + trim_l, 0, z1), y_top, by, Vector3(0, 0, -1), uv_earth)
+	if dry_w:
+		var trim_t := maxf(cut_nw, CHAMFER_CUT if (not dry_n and tile_map.is_water_cell(cx - 1, cz - 1)) else 0.0)
+		var trim_b := maxf(cut_sw, CHAMFER_CUT if (not dry_s and tile_map.is_water_cell(cx - 1, cz + 1)) else 0.0)
+		_emit_bank_span(st_cliff, Vector3(x0, 0, z1 - trim_b), Vector3(x0, 0, z0 + trim_t), y_top, by, Vector3(1, 0, 0), uv_earth)
+	if dry_e:
+		var trim_t := maxf(cut_ne, CHAMFER_CUT if (not dry_n and tile_map.is_water_cell(cx + 1, cz - 1)) else 0.0)
+		var trim_b := maxf(cut_se, CHAMFER_CUT if (not dry_s and tile_map.is_water_cell(cx + 1, cz + 1)) else 0.0)
+		_emit_bank_span(st_cliff, Vector3(x1, 0, z0 + trim_t), Vector3(x1, 0, z1 - trim_b), y_top, by, Vector3(-1, 0, 0), uv_earth)
+
+
+func _emit_cliff_face(st: SurfaceTool, mid_xz: Vector3, span: float, y_top: float, y_bot: float, nrm: Vector3, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2) -> void:
+	var h := maxf(0.18, y_top - y_bot)
+	var is_z := absf(nrm.z) > 0.5
+	var sz_wall := Vector3(span, h, 0.14) if is_z else Vector3(0.14, h, span)
+	var c_wall := Vector3(mid_xz.x, y_bot + h * 0.5, mid_xz.z) - nrm * 0.06
+	_emit_box(st, c_wall, sz_wall, uv_earth if h < 1.8 else uv_deep)
+	# Overhanging grass/snow lip
+	var sz_lip := Vector3(span + 0.06, LIP_THICK, 0.18 + LIP_OVERHANG) if is_z else Vector3(0.18 + LIP_OVERHANG, LIP_THICK, span + 0.06)
+	var c_lip := Vector3(mid_xz.x, y_top - LIP_THICK * 0.45, mid_xz.z) + nrm * (LIP_OVERHANG * 0.4)
+	_emit_box(st, c_lip, sz_lip, uv_lip)
+
+
+func _emit_ramp(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_base: float, rise: float, dir: String, uv_a: Vector2, uv_b: Vector2) -> void:
+	var steps := 6
+	var w := x1 - x0
+	var d := z1 - z0
+	for i in range(steps):
+		var frac := float(i + 1) / float(steps)
+		var sh := rise * frac
+		var cx_s := (x0 + x1) * 0.5
+		var cz_s := (z0 + z1) * 0.5
+		var sx := w
+		var sz := d / float(steps)
+		match dir:
+			"north":
+				cz_s = z1 - (float(i) + 0.5) * sz
+			"south":
+				cz_s = z0 + (float(i) + 0.5) * sz
+			"east":
+				sx = w / float(steps)
+				sz = d
+				cx_s = x0 + (float(i) + 0.5) * sx
+			"west":
+				sx = w / float(steps)
+				sz = d
+				cx_s = x1 - (float(i) + 0.5) * sx
+		_emit_box(st, Vector3(cx_s, y_base + sh * 0.5, cz_s), Vector3(sx, sh, sz), uv_a if (i % 2 == 0) else uv_b)
+
+
+func _emit_box(st: SurfaceTool, center: Vector3, sz: Vector3, uv: Vector2) -> void:
+	var hx := sz.x * 0.5
+	var hy := sz.y * 0.5
+	var hz := sz.z * 0.5
+	var v000 := center + Vector3(-hx, -hy, -hz)
+	var v100 := center + Vector3(hx, -hy, -hz)
+	var v110 := center + Vector3(hx, hy, -hz)
+	var v010 := center + Vector3(-hx, hy, -hz)
+	var v001 := center + Vector3(-hx, -hy, hz)
+	var v101 := center + Vector3(hx, -hy, hz)
+	var v111 := center + Vector3(hx, hy, hz)
+	var v011 := center + Vector3(-hx, hy, hz)
+	_q(st, v010, v110, v111, v011, Vector3.UP, uv)
+	_q(st, v011, v111, v101, v001, Vector3(0, 0, 1), uv)
+	_q(st, v110, v010, v000, v100, Vector3(0, 0, -1), uv)
+	_q(st, v111, v110, v100, v101, Vector3(1, 0, 0), uv)
+	_q(st, v010, v011, v001, v000, Vector3(-1, 0, 0), uv)
+
+
+func _q(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3, uv: Vector2) -> void:
+	st.set_color(Color.WHITE)
+	st.set_normal(n)
+	st.set_uv(uv)
+	st.add_vertex(a); st.add_vertex(b); st.add_vertex(c)
+	st.add_vertex(a); st.add_vertex(c); st.add_vertex(d)

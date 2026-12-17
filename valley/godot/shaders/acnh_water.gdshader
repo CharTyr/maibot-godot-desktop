@@ -79,6 +79,9 @@ uniform int lane_count = 0;
 uniform vec4 crowns[8];
 uniform int crown_count = 0;
 uniform bool autumn_pond = false;
+uniform bool chamfer_banks = false;
+uniform float chamfer_cut_m = 0.78;
+uniform float fillet_cut_m = 0.72;
 uniform sampler2D land_cells : filter_nearest, repeat_disable;
 uniform vec2 land_origin;
 uniform float land_step = 2.0;
@@ -94,7 +97,43 @@ float bank_distance(vec2 xz) {
 	ivec2 c = ivec2(floor(grid));
 	vec2 f = fract(grid) - 0.5;
 	ivec2 near_dir = ivec2(sign(f));
+	if (near_dir.x == 0) near_dir.x = 1;
+	if (near_dir.y == 0) near_dir.y = 1;
 	vec2 d = (0.5 - abs(f)) * (land_step * 16.0);
+	if (chamfer_banks) {
+		float c_px = chamfer_cut_m * 16.0;
+		float f_px = fillet_cut_m * 16.0;
+		if (solid_bank(c)) {
+			// Water triangle sitting inside a 45-degree chamfered outer land corner.
+			return max(0.0, (c_px - (d.x + d.y)) * 0.70710678);
+		}
+		bool side = solid_bank(c + ivec2(near_dir.x, 0));
+		bool end = solid_bank(c + ivec2(0, near_dir.y));
+		bool diag = solid_bank(c + near_dir);
+		if (side && end) {
+			// Inner concave corner with 45-degree grassy fillet.
+			float d_diag = max(0.0, (d.x + d.y - f_px) * 0.70710678);
+			return min(min(d.x, d.y), d_diag);
+		}
+		if (side && !end) {
+			if (!diag) {
+				// Adjacent land cell has its outer corner chamfered away.
+				return max(d.x, (d.x + max(0.0, c_px - d.y)) * 0.70710678);
+			}
+			return d.x;
+		}
+		if (!side && end) {
+			if (!diag) {
+				return max(d.y, (d.y + max(0.0, c_px - d.x)) * 0.70710678);
+			}
+			return d.y;
+		}
+		if (diag) {
+			// Water cell diagonally outside a 45-degree chamfered peninsula tip.
+			return (d.x + d.y + c_px) * 0.70710678;
+		}
+		return 40.0;
+	}
 	bool side = solid_bank(c + ivec2(near_dir.x, 0));
 	bool end = solid_bank(c + ivec2(0, near_dir.y));
 	float dist = min(side ? d.x : 40.0, end ? d.y : 40.0);

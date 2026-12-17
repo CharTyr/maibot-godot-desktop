@@ -1,0 +1,29 @@
+{
+  "schema": "mai_valley_isle_fossils_v1",
+  "fossils": [
+    {"id": "fossil_trex_skull", "name": "暴龙的头", "set": "trex", "price": 6000, "blurb": "白垩纪晚期的陆地霸主，厚重的头骨与锯齿状牙齿至今令人肃然起敬。"},
+    {"id": "fossil_trex_torso", "name": "暴龙的身体", "set": "trex", "price": 5500, "blurb": "粗壮的胸腔与后肢骨架支撑着庞大身躯，短小前肢则保留着精妙平衡。"},
+    {"id": "fossil_trex_tail", "name": "暴龙的尾巴", "set": "trex", "price": 5000, "blurb": "长而有力的尾椎在奔跑时充当平衡杆，使它能够敏捷转向。"},
+    {"id": "fossil_tricera_skull", "name": "三角龙的头", "set": "tricera", "price": 5500, "blurb": "华丽的骨质颈盾与三支尖角，是远古草原上最坚固的守护之盾。"},
+    {"id": "fossil_tricera_torso", "name": "三角龙的身体", "set": "tricera", "price": 5000, "blurb": "四足稳健着地的植食巨兽，肩胛骨厚实宽大。"},
+    {"id": "fossil_tricera_tail", "name": "三角龙的尾巴", "set": "tricera", "price": 4500, "blurb": "与身形相比略显短巧的尾部化石，保存得完整清晰。"},
+    {"id": "fossil_brachio_skull", "name": "腕龙的头", "set": "brachio", "price": 6000, "blurb": "高耸拱起的鼻骨冠饰，能轻松采食高大松柏树冠的嫩叶。"},
+    {"id": "fossil_brachio_chest", "name": "腕龙的胸部", "set": "brachio", "price": 5500, "blurb": "前肢比后肢更长的独特比例，赋予它优雅挺拔的身姿。"},
+    {"id": "fossil_brachio_pelvis", "name": "腕龙的腰部", "set": "brachio", "price": 5000, "blurb": "宛如石拱门般结实的盆骨结构，见证了侏罗纪巨人的重量。"},
+    {"id": "fossil_brachio_tail", "name": "腕龙的尾巴", "set": "brachio", "price": 5500, "blurb": "逐节纤细延伸的尾骨，在静谧的展厅中宛如流动的线条。"},
+    {"id": "fossil_stego_skull", "name": "剑龙的头", "set": "stego", "price": 5000, "blurb": "小巧狭长的吻部，适合贴近地面啃食低矮的蕨类植物。"},
+    {"id": "fossil_stego_torso", "name": "剑龙的身体", "set": "stego", "price": 4500, "blurb": "背脊上交错排列的菱形骨板，既能调节体温又极具辨识度。"},
+    {"id": "fossil_stego_tail", "name": "剑龙的尾巴", "set": "stego", "price": 4000, "blurb": "末端生有四根锐利尾刺，是抵御掠食者的最后防线。"},
+    {"id": "fossil_mammoth_skull", "name": "长毛象的头", "set": "mammoth", "price": 3000, "blurb": "优雅弯曲的巨型象牙，曾在冰河时期的苍茫雪原上拨开积雪。"},
+    {"id": "fossil_mammoth_torso", "name": "长毛象的身体", "set": "mammoth", "price": 2500, "blurb": "高耸的肩峰与紧凑的体格，帮助它们在严寒中锁住温暖。"},
+    {"id": "fossil_plesio_skull", "name": "薄片龙的头", "set": "plesio", "price": 4000, "blurb": "修长蛇颈的尽头生着细密尖牙，是远古海洋的灵巧捕鱼手。"},
+    {"id": "fossil_plesio_torso", "name": "薄片龙的身体", "set": "plesio", "price": 4500, "blurb": "四片宽大的桨状鳍肢，仿佛在碧海之中展翅滑翔。"},
+    {"id": "fossil_plesio_tail", "name": "薄片龙的尾巴", "set": "plesio", "price": 4500, "blurb": "短小精悍的尾椎，配合四鳍完成优雅的潜游转身。"},
+    {"id": "fossil_amber", "name": "琥珀", "set": "standalone", "price": 1200, "blurb": "数千万年前松柏树脂凝固而成，温暖的蜜糖光泽里封印着远古时光。"},
+    {"id": "fossil_ammonite", "name": "菊石", "set": "standalone", "price": 1100, "blurb": "螺旋对称的完美贝壳印记，古生代与中生代海域最常见的见证者。"},
+    {"id": "fossil_trilobite", "name": "三叶虫", "set": "standalone", "price": 1300, "blurb": "纵贯寒武纪至二叠纪的古老节肢动物，三瓣分明的背甲纹理历历在目。"},
+    {"id": "fossil_shark_tooth", "name": "鲨鱼牙齿化石", "set": "standalone", "price": 1000, "blurb": "呈螺旋状排列的奇特古鲨齿列，仿佛一只远古圆锯。"},
+    {"id": "fossil_acanthostega", "name": "棘螈", "set": "standalone", "price": 2000, "blurb": "长有八指四肢却仍栖息水中的过渡物种，记录了生命迈向陆地的序章。"},
+    {"id": "fossil_australopith", "name": "南方古猿", "set": "standalone", "price": 1100, "blurb": "迈出直立行走第一步的远古亲族，在博物馆展厅里静静凝望后世。"}
+  ]
+}

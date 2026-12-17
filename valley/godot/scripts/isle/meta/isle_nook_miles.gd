@@ -36,6 +36,13 @@ func setup(p_db: IsleContentDBScript) -> void:
 	equipped_suffix = unlocked_suffixes[0]
 
 
+func set_stat_max(stat_key: String, target_val: int) -> Array:
+	var prev := int(stats.get(stat_key, 0))
+	if target_val <= prev:
+		return []
+	return record_stat(stat_key, target_val - prev)
+
+
 func record_stat(stat_key: String, delta: int = 1) -> Array:
 	## Increments stat and returns any newly completed (unclaimed) card/milestone notifications.
 	if delta <= 0 or stat_key.is_empty():

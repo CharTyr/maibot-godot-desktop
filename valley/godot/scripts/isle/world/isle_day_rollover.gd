@@ -23,7 +23,10 @@ static func apply_rollover_days(
 	nook_miles: IsleNookMilesScript,
 	db: IsleContentDBScript,
 	world_seed: int,
-	ev: Dictionary
+	ev: Dictionary,
+	rocks_dig: Variant = null,
+	sky_gifts: Variant = null,
+	diy: Variant = null
 ) -> Dictionary:
 	var sim_days: Array = ev.get("sim_day_keys", []) as Array
 	var skipped_excess := int(ev.get("skipped_excess_days", 0))
@@ -55,6 +58,12 @@ static func apply_rollover_days(
 			summary["weeds_added"] = int(summary["weeds_added"]) + _spawn_weeds(tile_map, world_seed, dk, 2)
 			summary["branches_added"] = int(summary["branches_added"]) + _replenish_branches(tile_map, trees, world_seed, dk)
 			summary["shells_added"] = int(summary["shells_added"]) + _replenish_shells(tile_map, trees, db, world_seed, dk)
+			if rocks_dig != null and rocks_dig.has_method("on_day_rollover"):
+				var r_sum: Dictionary = rocks_dig.call("on_day_rollover", tile_map, world_seed, dk)
+				summary["fossils_added"] = int(summary.get("fossils_added", 0)) + int(r_sum.get("fossils_added", 0))
+				summary["rocks_respawned"] = int(summary.get("rocks_respawned", 0)) + int(r_sum.get("rocks_respawned", 0))
+			if sky_gifts != null and sky_gifts.has_method("spawn_daily_bottle"):
+				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk)
 
 	# Only refresh daily Miles+ cards on forward rollover or initial Day-1 bootstrap (NEVER on rollback!)
 	var cur_dk := clock.get_current_day_key()

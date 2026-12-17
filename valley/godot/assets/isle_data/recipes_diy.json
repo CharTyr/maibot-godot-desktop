@@ -1,0 +1,45 @@
+{
+  "schema": "mai_valley_isle_diy_v1",
+  "recipes": [
+    {"id": "diy_flimsy_rod", "output": "tool_flimsy_rod", "qty": 1, "category": "tools", "starter": true, "ingredients": {"tree_branch": 5}},
+    {"id": "diy_flimsy_net", "output": "tool_flimsy_net", "qty": 1, "category": "tools", "starter": true, "ingredients": {"tree_branch": 5}},
+    {"id": "diy_flimsy_axe", "output": "tool_flimsy_axe", "qty": 1, "category": "tools", "starter": true, "ingredients": {"tree_branch": 5, "stone": 1}},
+    {"id": "diy_flimsy_shovel", "output": "tool_flimsy_shovel", "qty": 1, "category": "tools", "starter": true, "ingredients": {"wood_hard": 5}},
+    {"id": "diy_flimsy_watering_can", "output": "tool_flimsy_watering_can", "qty": 1, "category": "tools", "starter": true, "ingredients": {"wood_soft": 5}},
+    {"id": "diy_slingshot", "output": "tool_slingshot", "qty": 1, "category": "tools", "starter": true, "ingredients": {"wood_hard": 5}},
+    {"id": "diy_vault_pole", "output": "tool_vault_pole", "qty": 1, "category": "tools", "starter": true, "ingredients": {"wood_soft": 5}},
+    {"id": "diy_ladder", "output": "tool_ladder", "qty": 1, "category": "tools", "starter": true, "ingredients": {"wood_normal": 4, "wood_hard": 4, "wood_soft": 4}},
+
+    {"id": "diy_rod", "output": "tool_rod", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_flimsy_rod": 1, "iron_nugget": 1}},
+    {"id": "diy_net", "output": "tool_net", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_flimsy_net": 1, "iron_nugget": 1}},
+    {"id": "diy_stone_axe", "output": "tool_stone_axe", "qty": 1, "category": "tools", "starter": true, "ingredients": {"tool_flimsy_axe": 1, "wood_normal": 3}},
+    {"id": "diy_iron_axe", "output": "tool_iron_axe", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_flimsy_axe": 1, "wood_normal": 3, "iron_nugget": 1}},
+    {"id": "diy_shovel", "output": "tool_shovel", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_flimsy_shovel": 1, "iron_nugget": 1}},
+    {"id": "diy_watering_can", "output": "tool_watering_can", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_flimsy_watering_can": 1, "iron_nugget": 1}},
+
+    {"id": "diy_golden_rod", "output": "tool_golden_rod", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_rod": 1, "gold_nugget": 1}},
+    {"id": "diy_golden_net", "output": "tool_golden_net", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_net": 1, "gold_nugget": 1}},
+    {"id": "diy_golden_axe", "output": "tool_golden_axe", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_iron_axe": 1, "gold_nugget": 1}},
+    {"id": "diy_golden_shovel", "output": "tool_golden_shovel", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_shovel": 1, "gold_nugget": 1}},
+    {"id": "diy_golden_watering_can", "output": "tool_golden_watering_can", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_watering_can": 1, "gold_nugget": 1}},
+    {"id": "diy_golden_slingshot", "output": "tool_golden_slingshot", "qty": 1, "category": "tools", "starter": false, "ingredients": {"tool_slingshot": 1, "gold_nugget": 1}},
+
+    {"id": "diy_medicine", "output": "medicine", "qty": 1, "category": "misc", "starter": true, "ingredients": {"wasp_nest": 1, "weed_clump": 3}},
+    {"id": "diy_fish_bait", "output": "fish_bait", "qty": 1, "category": "misc", "starter": true, "ingredients": {"manila_clam": 1}},
+    {"id": "diy_campfire", "output": "furn_campfire", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"tree_branch": 3}},
+    {"id": "diy_workbench", "output": "furn_diy_workbench", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_hard": 5, "iron_nugget": 1}},
+
+    {"id": "diy_wooden_chair", "output": "furn_wooden_chair", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_normal": 6}},
+    {"id": "diy_wooden_table", "output": "furn_wooden_table", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_normal": 15}},
+    {"id": "diy_camp_stool", "output": "furn_camp_stool", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_soft": 4}},
+    {"id": "diy_bookshelf", "output": "furn_bookshelf", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"wood_normal": 10, "wood_hard": 5}},
+    {"id": "diy_stone_stool", "output": "furn_stone_stool", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"stone": 3}},
+    {"id": "diy_stone_table", "output": "furn_stone_table", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"stone": 8}},
+    {"id": "diy_hay_bed", "output": "furn_hay_bed", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"weed_clump": 20}},
+    {"id": "diy_classic_pitcher", "output": "furn_tea_set", "qty": 1, "category": "misc", "starter": false, "ingredients": {"clay": 4}},
+    {"id": "diy_brick_oven", "output": "furn_brick_oven", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"clay": 8, "iron_nugget": 2, "wood_normal": 6}},
+    {"id": "diy_wood_fence", "output": "fence_simple_wood", "qty": 10, "category": "fences", "starter": true, "ingredients": {"wood_soft": 6}},
+    {"id": "diy_stone_fence", "output": "fence_stone", "qty": 10, "category": "fences", "starter": false, "ingredients": {"stone": 4, "clay": 4}},
+    {"id": "diy_potted_plant", "output": "furn_potted_plant", "qty": 1, "category": "misc", "starter": false, "ingredients": {"weed_clump": 5, "clay": 5}}
+  ]
+}

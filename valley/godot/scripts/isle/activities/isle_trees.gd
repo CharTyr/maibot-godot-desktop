@@ -247,7 +247,13 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 		return {"ok": false, "reason": "invalid_item"}
 	if not pockets.can_add(item_id, qty):
 		return {"ok": false, "reason": "pocket_full"}
-	var added := pockets.add_item(item_id, qty, int(gp.get("durability", -1)), String(gp.get("variant", "")))
+	if gp.has("bells_amount") and wallet != null:
+		var bamt := int(gp.get("bells_amount", 0))
+		if bamt > 0:
+			wallet.add_pocket_bells(bamt, true)
+			tile_map.remove_placement(pid)
+			return {"ok": true, "item_id": item_id, "qty": 1, "bells": bamt, "removed_pid": pid}
+	var added := pockets.add_item(item_id, qty, int(gp.get("durability", -1)), String(gp.get("variant", "")), gp.get("meta", {}) as Dictionary)
 	if not bool(added.get("ok", false)):
 		return added
 	tile_map.remove_placement(pid)
@@ -321,7 +327,7 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 		return {"ok": false, "reason": "empty_slot"}
 	var iid := String(sd.get("id", ""))
 	var cat := db.get_item_category(iid)
-	if cat != "furniture":
+	if cat != "furniture" and cat != "fence":
 		return drop_from_pocket(slot_idx, player_cell, facing_dir)
 	var target := player_cell + facing_dir
 	if not tile_map.can_place_footprint(target.x, target.y, 1, 1, true, false):
@@ -333,7 +339,7 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 	var pid := "pf_%d_%d_%d" % [target.x, target.y, ground_seq]
 	var entry := {
 		"id": pid,
-		"kind": "furniture",
+		"kind": "fence" if cat == "fence" else "furniture",
 		"item_id": iid,
 		"cx": target.x,
 		"cz": target.y,

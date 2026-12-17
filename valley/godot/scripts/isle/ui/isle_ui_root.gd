@@ -13,6 +13,10 @@ const IsleNookMilesModalScript = preload("res://scripts/isle/ui/isle_nook_miles_
 const IsleMapModalScript = preload("res://scripts/isle/ui/isle_map_modal.gd")
 const IslePassportModalScript = preload("res://scripts/isle/ui/isle_passport_modal.gd")
 const IsleOnboardingUiScript = preload("res://scripts/isle/ui/isle_onboarding_ui.gd")
+const IsleToolRingUiScript = preload("res://scripts/isle/ui/isle_tool_ring_ui.gd")
+const IsleDiyModalScript = preload("res://scripts/isle/ui/isle_diy_modal.gd")
+const IsleCritterpediaModalScript = preload("res://scripts/isle/ui/isle_critterpedia_modal.gd")
+const IsleMuseumModalScript = preload("res://scripts/isle/ui/isle_museum_modal.gd")
 
 signal interact_requested()
 signal pocket_action_requested(action: String, slot_idx: int, extra: Dictionary)
@@ -23,6 +27,11 @@ signal claim_all_miles_requested()
 signal title_changed(prefix: String, suffix: String)
 signal checkin_completed(player_name: String, preset_id: String, hemisphere: String, layout_idx: int)
 signal island_named(chosen_name: String)
+signal tool_ring_slot_chosen(ring_idx: int)
+signal tool_unequip_requested()
+signal diy_craft_requested(recipe_id: String, batch_qty: int)
+signal museum_assess_requested()
+signal museum_donate_requested(slot_indices: Array)
 
 var hud: IsleHudScript
 var dialogue: IsleDialogueBoxScript
@@ -32,6 +41,10 @@ var miles_modal: IsleNookMilesModalScript
 var map_modal: IsleMapModalScript
 var passport_modal: IslePassportModalScript
 var onboarding_ui: IsleOnboardingUiScript
+var tool_ring_ui: IsleToolRingUiScript
+var diy_modal: IsleDiyModalScript
+var critterpedia_modal: IsleCritterpediaModalScript
+var museum_modal: IsleMuseumModalScript
 
 var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
@@ -51,7 +64,7 @@ func _sync_viewport_sizes() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_last_vp_size = vs
-	for c in [hud, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui]:
+	for c in [hud, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -97,18 +110,44 @@ func _ready() -> void:
 	onboarding_ui.name = "IsleOnboardingUi"
 	add_child(onboarding_ui)
 
+	tool_ring_ui = IsleToolRingUiScript.new()
+	tool_ring_ui.name = "IsleToolRingUi"
+	add_child(tool_ring_ui)
+
+	diy_modal = IsleDiyModalScript.new()
+	diy_modal.name = "IsleDiyModal"
+	add_child(diy_modal)
+
+	critterpedia_modal = IsleCritterpediaModalScript.new()
+	critterpedia_modal.name = "IsleCritterpediaModal"
+	add_child(critterpedia_modal)
+
+	museum_modal = IsleMuseumModalScript.new()
+	museum_modal.name = "IsleMuseumModal"
+	add_child(museum_modal)
+
 	_sync_viewport_sizes()
 	if get_viewport() != null:
 		get_viewport().size_changed.connect(_sync_viewport_sizes)
 
 	hud.phone_pressed.connect(func() -> void: toggle_phone())
 	hud.pockets_pressed.connect(func() -> void: toggle_pockets())
-	hud.tools_pressed.connect(func() -> void:
-		# M2 introduces radial Tool Ring; in M1 quickly opens Pockets to equip tools cleanly
-		toggle_pockets()
-	)
+	hud.tools_pressed.connect(func() -> void: toggle_tool_ring())
 	hud.map_pressed.connect(func() -> void: open_map())
 	hud.context_action_pressed.connect(func() -> void: interact_requested.emit())
+
+	tool_ring_ui.ring_slot_chosen.connect(func(ri: int) -> void: tool_ring_slot_chosen.emit(ri))
+	tool_ring_ui.unequip_requested.connect(func() -> void: tool_unequip_requested.emit())
+	tool_ring_ui.closed.connect(_sync_hud_modal_flags)
+
+	diy_modal.craft_requested.connect(func(rid: String, bq: int) -> void: diy_craft_requested.emit(rid, bq))
+	diy_modal.closed.connect(_sync_hud_modal_flags)
+
+	critterpedia_modal.closed.connect(_sync_hud_modal_flags)
+
+	museum_modal.assess_requested.connect(func() -> void: museum_assess_requested.emit())
+	museum_modal.batch_donate_requested.connect(func(slots: Array) -> void: museum_donate_requested.emit(slots))
+	museum_modal.closed.connect(_sync_hud_modal_flags)
 
 	pocket_modal.action_requested.connect(func(a: String, s: int, e: Dictionary) -> void: pocket_action_requested.emit(a, s, e))
 	pocket_modal.closed.connect(_sync_hud_modal_flags)
@@ -157,9 +196,17 @@ func setup_all(db: Variant, tile_map: Variant, clock: Variant, stamina: Variant,
 	_sync_hud_modal_flags()
 
 
+func setup_m2(db: Variant, pockets: Variant, clock: Variant, tool_ring: Variant, diy: Variant, critterpedia: Variant, museum: Variant, thumb_baker: Variant = null) -> void:
+	tool_ring_ui.setup(db, pockets, tool_ring, thumb_baker)
+	diy_modal.setup(db, pockets, diy, thumb_baker)
+	critterpedia_modal.setup(db, critterpedia, clock, thumb_baker)
+	museum_modal.setup(db, pockets, museum, thumb_baker)
+
+
 func is_any_modal_open() -> bool:
 	return pocket_modal.is_open or nook_phone.is_open or miles_modal.is_open \
-		or map_modal.is_open or passport_modal.is_open or onboarding_ui.visible
+		or map_modal.is_open or passport_modal.is_open or onboarding_ui.visible \
+		or tool_ring_ui.is_open or diy_modal.is_open or critterpedia_modal.is_open or museum_modal.is_open
 
 
 func is_input_blocked() -> bool:
@@ -172,6 +219,39 @@ func close_all_modals() -> void:
 	if miles_modal.is_open: miles_modal.close_modal()
 	if map_modal.is_open: map_modal.close_modal()
 	if passport_modal.is_open: passport_modal.close_modal()
+	if tool_ring_ui.is_open: tool_ring_ui.close_ring()
+	if diy_modal.is_open: diy_modal.close_modal()
+	if critterpedia_modal.is_open: critterpedia_modal.close_modal()
+	if museum_modal.is_open: museum_modal.close_modal()
+	_sync_hud_modal_flags()
+
+
+func toggle_tool_ring() -> void:
+	if onboarding_ui.visible or dialogue.is_open:
+		return
+	if tool_ring_ui.is_open:
+		tool_ring_ui.close_ring()
+	else:
+		close_all_modals()
+		tool_ring_ui.open_ring()
+	_sync_hud_modal_flags()
+
+
+func open_diy(at_workbench: bool = true) -> void:
+	close_all_modals()
+	diy_modal.open_modal(at_workbench)
+	_sync_hud_modal_flags()
+
+
+func open_critterpedia(tab_id: String = "fish") -> void:
+	close_all_modals()
+	critterpedia_modal.open_modal(tab_id)
+	_sync_hud_modal_flags()
+
+
+func open_museum(blurb: String = "") -> void:
+	close_all_modals()
+	museum_modal.open_modal(blurb)
 	_sync_hud_modal_flags()
 
 
@@ -237,6 +317,14 @@ func refresh_all_views() -> void:
 		passport_modal.queue_redraw()
 	if nook_phone.is_open:
 		nook_phone.queue_redraw()
+	if tool_ring_ui.is_open:
+		tool_ring_ui.queue_redraw()
+	if diy_modal.is_open:
+		diy_modal.refresh()
+	if critterpedia_modal.is_open:
+		critterpedia_modal.queue_redraw()
+	if museum_modal.is_open:
+		museum_modal.queue_redraw()
 
 
 func _sync_hud_modal_flags() -> void:
@@ -269,6 +357,9 @@ func _unhandled_input(event: InputEvent) -> void:
 			if hud.onboarding == null or hud.onboarding.phone_unlocked:
 				open_map()
 				get_viewport().set_input_as_handled()
+		KEY_T, KEY_R:
+			toggle_tool_ring()
+			get_viewport().set_input_as_handled()
 		KEY_E, KEY_SPACE:
 			if not is_any_modal_open():
 				interact_requested.emit()

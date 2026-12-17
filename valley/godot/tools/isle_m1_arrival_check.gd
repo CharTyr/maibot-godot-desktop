@@ -452,16 +452,12 @@ func _test_astra_security_and_forge_regressions() -> void:
 	# 3d. P0-C: Dedicated full-module landmark/terrain/phase consistency rejections!
 	var tm_bad := IsleTileMapScript.new()
 	IsleIslandGenScript.generate_island(tm_bad, 88, 0, "north", "一致测")
-	var base_mods := {
-		"tile_map": tm_bad.export_state(),
-		"clock": IsleClockScript.new().to_dict(),
-		"wallet": IsleWalletScript.new().to_dict(),
-		"stamina": IsleStaminaScript.new().to_dict(),
-		"pockets": IslePocketsScript.new().to_dict(),
-		"trees": IsleTreesScript.new().to_dict(),
-		"nook_miles": IsleNookMilesScript.new().to_dict(),
-		"onboarding": IsleOnboardingScript.new().to_dict(),
-	}
+	var k_tpl := IsleKernelScript.new()
+	k_tpl.boot(null, PackedStringArray(["--volatile-world"]), tmp_dir)
+	var base_mods: Dictionary = (k_tpl.session.export_world_dict().get("modules", {}) as Dictionary).duplicate(true)
+	k_tpl.free()
+	base_mods["tile_map"] = tm_bad.export_state()
+	base_mods["onboarding"] = IsleOnboardingScript.new().to_dict()
 	# Case 1: Out-of-bounds plaza_origin with all 8 modules present
 	var m_oob := base_mods.duplicate(true)
 	(m_oob["tile_map"] as Dictionary)["landmarks"] = {"plaza_origin": [999, 999], "airport_tile": [56, 86]}

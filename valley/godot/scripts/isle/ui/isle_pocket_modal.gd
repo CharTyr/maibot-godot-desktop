@@ -177,6 +177,12 @@ func _open_slot_popover(slot_idx: int) -> void:
 	_popover_actions.clear()
 	if iid == "camp_tent_kit":
 		_popover_actions.append({"id": "pitch_tent", "label": "在此搭帐篷", "primary": true})
+	elif iid == "diy_recipe_card":
+		_popover_actions.append({"id": "learn_recipe", "label": "学习 DIY 配方", "primary": true})
+	elif iid == "balloon_present":
+		_popover_actions.append({"id": "open_present", "label": "拆开礼物盒", "primary": true})
+	elif iid == "fish_bait":
+		_popover_actions.append({"id": "scatter_bait", "label": "撒下鱼饲料", "primary": true})
 	elif cat == "tool":
 		if pockets.equipped_slot == slot_idx:
 			_popover_actions.append({"id": "unequip", "label": "收起工具"})
@@ -184,9 +190,10 @@ func _open_slot_popover(slot_idx: int) -> void:
 			_popover_actions.append({"id": "equip", "label": "拿在手上", "primary": true})
 	elif cat == "bells_bag":
 		_popover_actions.append({"id": "open_bag", "label": "收回钱包", "primary": true})
+		_popover_actions.append({"id": "bury_bells", "label": "埋入发光坑"})
 	elif db.get_edible_stamina(iid) > 0:
 		_popover_actions.append({"id": "eat", "label": "食用 (+1体力)", "primary": true})
-	if cat == "furniture":
+	if cat == "furniture" or cat == "fence":
 		_popover_actions.append({"id": "place", "label": "摆放在岛上", "primary": true})
 	if qty > 1:
 		_popover_actions.append({"id": "split_one", "label": "分出 1 个"})

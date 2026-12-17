@@ -1,11 +1,17 @@
 extends RefCounted
 class_name IsleContentDB
 ## Authoritative read-only content catalog for MaiValley ACNH Isle mode.
-## Loads localization_zh.json, items_core.json, and nook_miles.json once.
+## Loads localization, items_core, nook_miles, recipes_diy, critters_fish, critters_bugs, and fossils.
+## Auto-registers fish, bugs, and assessed fossils into `items` so pockets, sales, museum, and 3D thumb baker
+## share ONE unified authoritative ID space.
 
 const PATH_L10N := "res://assets/isle_data/localization_zh.json"
 const PATH_ITEMS := "res://assets/isle_data/items_core.json"
 const PATH_MILES := "res://assets/isle_data/nook_miles.json"
+const PATH_DIY := "res://assets/isle_data/recipes_diy.json"
+const PATH_FISH := "res://assets/isle_data/critters_fish.json"
+const PATH_BUGS := "res://assets/isle_data/critters_bugs.json"
+const PATH_FOSSILS := "res://assets/isle_data/fossils.json"
 
 var l10n: Dictionary = {}
 var npcs: Dictionary = {}
@@ -13,6 +19,14 @@ var items: Dictionary = {}
 var milestones: Array = []
 var milestones_by_id: Dictionary = {}
 var miles_plus_pool: Array = []
+var recipes: Array = []
+var recipes_by_id: Dictionary = {}
+var fish: Array = []
+var fish_by_id: Dictionary = {}
+var bugs: Array = []
+var bugs_by_id: Dictionary = {}
+var fossils: Array = []
+var fossils_by_id: Dictionary = {}
 var loaded: bool = false
 
 
@@ -22,8 +36,13 @@ func load_all() -> bool:
 	l10n = _load_json(PATH_L10N)
 	var items_doc := _load_json(PATH_ITEMS)
 	var miles_doc := _load_json(PATH_MILES)
+	var diy_doc := _load_json(PATH_DIY)
+	var fish_doc := _load_json(PATH_FISH)
+	var bugs_doc := _load_json(PATH_BUGS)
+	var fossils_doc := _load_json(PATH_FOSSILS)
+
 	npcs = l10n.get("npcs", {}) as Dictionary
-	items = items_doc.get("items", {}) as Dictionary
+	items = (items_doc.get("items", {}) as Dictionary).duplicate(true)
 	milestones = miles_doc.get("milestones", []) as Array
 	milestones_by_id.clear()
 	for m in milestones:
@@ -32,6 +51,82 @@ func load_all() -> bool:
 			if mid != "":
 				milestones_by_id[mid] = m
 	miles_plus_pool = miles_doc.get("miles_plus_pool", []) as Array
+
+	recipes = diy_doc.get("recipes", []) as Array
+	recipes_by_id.clear()
+	for r in recipes:
+		if r is Dictionary:
+			var rid := String((r as Dictionary).get("id", ""))
+			if rid != "":
+				recipes_by_id[rid] = r
+
+	fish = fish_doc.get("fish", []) as Array
+	fish_by_id.clear()
+	for f in fish:
+		if f is Dictionary:
+			var fd := f as Dictionary
+			var fid := String(fd.get("id", ""))
+			if fid != "":
+				fish_by_id[fid] = fd
+				if not items.has(fid):
+					items[fid] = {
+						"name": String(fd.get("name", fid)),
+						"category": "fish",
+						"stack_limit": 1,
+						"sell_price": int(fd.get("price", 150)),
+						"buy_price": 0,
+						"icon": "fish",
+						"color": String(fd.get("color", "#7CA4B4")),
+						"habitat": String(fd.get("habitat", "river")),
+						"shadow": int(fd.get("shadow", 2)),
+						"tags": ["critter", "fish", "donatable"],
+					}
+
+	bugs = bugs_doc.get("bugs", []) as Array
+	bugs_by_id.clear()
+	for b in bugs:
+		if b is Dictionary:
+			var bd := b as Dictionary
+			var bid := String(bd.get("id", ""))
+			if bid != "":
+				bugs_by_id[bid] = bd
+				if not items.has(bid):
+					items[bid] = {
+						"name": String(bd.get("name", bid)),
+						"category": "bug",
+						"stack_limit": 1,
+						"sell_price": int(bd.get("price", 160)),
+						"buy_price": 0,
+						"icon": "butterfly",
+						"color": String(bd.get("color", "#EED264")),
+						"accent": String(bd.get("accent", "#422A2D")),
+						"mesh_kind": String(bd.get("mesh_kind", "butterfly")),
+						"habitat": String(bd.get("habitat", "flying")),
+						"tags": ["critter", "bug", "donatable"],
+					}
+
+	fossils = fossils_doc.get("fossils", []) as Array
+	fossils_by_id.clear()
+	for fs in fossils:
+		if fs is Dictionary:
+			var fsd := fs as Dictionary
+			var fsid := String(fsd.get("id", ""))
+			if fsid != "":
+				fossils_by_id[fsid] = fsd
+				if not items.has(fsid):
+					items[fsid] = {
+						"name": String(fsd.get("name", fsid)),
+						"category": "fossil",
+						"stack_limit": 1,
+						"sell_price": int(fsd.get("price", 1500)),
+						"buy_price": 0,
+						"icon": "star",
+						"color": "#DFCBB0",
+						"fossil_set": String(fsd.get("set", "standalone")),
+						"blurb": String(fsd.get("blurb", "")),
+						"tags": ["fossil", "assessed", "donatable"],
+					}
+
 	loaded = not items.is_empty() and not npcs.is_empty()
 	return loaded
 
@@ -116,6 +211,68 @@ func get_island_layouts() -> Array:
 
 func get_milestone(mid: String) -> Dictionary:
 	return milestones_by_id.get(mid, {}) as Dictionary
+
+
+func get_recipe(rid: String) -> Dictionary:
+	return recipes_by_id.get(rid, {}) as Dictionary
+
+
+func get_starter_recipe_ids() -> Array[String]:
+	var out: Array[String] = []
+	for r in recipes:
+		var rd := r as Dictionary
+		if bool(rd.get("starter", false)):
+			out.append(String(rd.get("id", "")))
+	return out
+
+
+func get_fish(fid: String) -> Dictionary:
+	return fish_by_id.get(fid, {}) as Dictionary
+
+
+func get_bug(bid: String) -> Dictionary:
+	return bugs_by_id.get(bid, {}) as Dictionary
+
+
+func get_fossil(fid: String) -> Dictionary:
+	return fossils_by_id.get(fid, {}) as Dictionary
+
+
+static func effective_months(def: Dictionary, hemisphere: String) -> Array[int]:
+	## Shifts northern-hemisphere active months by +6 mod 12 for southern hemisphere (authentic ACNH rule!).
+	var raw: Array = def.get("months_n", []) as Array
+	var out: Array[int] = []
+	var shift := 6 if hemisphere == "south" else 0
+	for mv in raw:
+		var m := ((int(mv) - 1 + shift) % 12) + 1
+		out.append(m)
+	out.sort()
+	return out
+
+
+static func is_hour_in_window(hour: int, hours_pair: Array) -> bool:
+	if hours_pair.size() < 2:
+		return true
+	var h0 := int(hours_pair[0])
+	var h1 := int(hours_pair[1])
+	if h0 == 0 and h1 >= 24:
+		return true
+	var h := posmod(hour, 24)
+	if h0 < h1:
+		return h >= h0 and h < h1
+	# Overnight wrap (e.g. 16..9 or 19..4)
+	return h >= h0 or h < h1
+
+
+static func is_critter_active(def: Dictionary, hemisphere: String, month: int, hour: int, is_raining: bool = false) -> bool:
+	if bool(def.get("rain_only", false)) and not is_raining:
+		return false
+	if bool(def.get("no_rain", false)) and is_raining:
+		return false
+	var ms := effective_months(def, hemisphere)
+	if not ms.has(month):
+		return false
+	return is_hour_in_window(hour, def.get("hours", [0, 24]) as Array)
 
 
 func get_season_zh(season_id: String) -> String:

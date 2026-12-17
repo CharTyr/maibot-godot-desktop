@@ -6,6 +6,7 @@ class_name IsleItemModelForge
 ## Shared identically by BOTH IsleWorldProps (live 3D world) AND IsleItemThumbBaker (real 3D pocket icons!).
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
 
 
 static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: ValleyCatalog = null) -> Node3D:
@@ -53,9 +54,58 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"camp_radio":
 			_build_camp_radio(root)
 			return root
+		"manila_clam":
+			_build_manila_clam(root)
+			return root
+		"fish_bait":
+			_build_fish_bait(root)
+			return root
+		"fossil_unassessed":
+			_build_unassessed_fossil(root)
+			return root
+		"diy_recipe_card":
+			_build_diy_recipe_card(root)
+			return root
+		"balloon_present":
+			_build_balloon_present(root)
+			return root
+		"furn_campfire":
+			_build_campfire(root)
+			return root
+		"furn_diy_workbench":
+			_build_diy_workbench(root)
+			return root
+		"furn_stone_stool":
+			_build_stone_piece(root, false)
+			return root
+		"furn_stone_table":
+			_build_stone_piece(root, true)
+			return root
+		"furn_hay_bed":
+			_build_hay_bed(root)
+			return root
+		"furn_brick_oven":
+			_build_brick_oven(root)
+			return root
+		"fence_simple_wood":
+			_build_fence(root, false)
+			return root
+		"fence_stone":
+			_build_fence(root, true)
+			return root
 
 	if item_id.begins_with("tool_"):
 		_build_tool(root, item_id)
+		return root
+	if item_id.begins_with("fish_"):
+		_build_fish(root, item_id, db.get_fish(item_id) if db != null else {})
+		return root
+	if item_id.begins_with("bug_"):
+		var bnode := IsleBugGeneratorScript.build_bug_node(db.get_bug(item_id) if db != null else {"id": item_id}, true)
+		root.add_child(bnode)
+		return root
+	if item_id.begins_with("fossil_"):
+		_build_assessed_fossil(root, item_id, db.get_fossil(item_id) if db != null else {})
 		return root
 
 	# 2. Catalog .glb / UGC furniture models (exact 3D furniture look!)
@@ -336,6 +386,181 @@ static func _build_bookshelf(root: Node3D) -> void:
 	_add_box(root, Vector3(-0.14, 0.56, 0.04), Vector3(0.16, 0.20, 0.22), Color("#D86858"))
 	_add_box(root, Vector3(0.08, 0.56, 0.04), Vector3(0.18, 0.18, 0.22), Color("#6AA878"))
 	_add_box(root, Vector3(0.0, 0.26, 0.04), Vector3(0.42, 0.20, 0.22), Color("#6A8EB8"))
+
+
+static func _build_manila_clam(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.56, 0.24, 0.44), Color("#B4A492"))
+	_add_box(root, Vector3(0.0, 0.30, 0.0), Vector3(0.46, 0.08, 0.36), Color("#8E7E6C"))
+	_add_box(root, Vector3(0.0, 0.20, 0.22), Vector3(0.40, 0.06, 0.05), Color("#E6DCC8"))
+
+
+static func _build_fish_bait(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.46, 0.48, 0.28), Color("#D2AE78"))
+	_add_box(root, Vector3(0.0, 0.50, 0.0), Vector3(0.36, 0.10, 0.22), Color("#A47848"))
+	_add_box(root, Vector3(0.0, 0.28, 0.15), Vector3(0.26, 0.14, 0.04), Color("#4E8AB4"))
+
+
+static func _build_unassessed_fossil(root: Node3D) -> void:
+	# Iconic ACNH sky-blue round fossil stone with cream spiral ammonite relief
+	_add_sphere(root, Vector3(0.0, 0.28, 0.0), 0.32, Color("#5696C2"))
+	_add_box(root, Vector3(0.0, 0.28, 0.28), Vector3(0.32, 0.32, 0.06), Color("#F2E8D4"), Vector3(0.0, 0.0, 0.35))
+	_add_box(root, Vector3(0.04, 0.30, 0.31), Vector3(0.16, 0.16, 0.05), Color("#5696C2"))
+
+
+static func _build_diy_recipe_card(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.62, 0.44, 0.10), Color("#F4E6C8"), Vector3(-0.18, 0.22, 0.0))
+	_add_box(root, Vector3(0.0, 0.38, 0.05), Vector3(0.56, 0.14, 0.05), Color("#E4CCA2"), Vector3(-0.18, 0.22, 0.0))
+	_add_sphere(root, Vector3(0.0, 0.28, 0.09), 0.11, Color("#E67A52"))
+
+
+static func _build_balloon_present(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.52, 0.48, 0.52), Color("#E26B5C"))
+	_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.56, 0.50, 0.12), Color("#F4D668"))
+	_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.12, 0.50, 0.56), Color("#F4D668"))
+	_add_sphere(root, Vector3(0.0, 0.54, 0.0), 0.12, Color("#F4D668"))
+
+
+static func _build_campfire(root: Node3D) -> void:
+	for i in range(6):
+		var a := float(i) * TAU / 6.0
+		_add_box(root, Vector3(cos(a) * 0.26, 0.08, sin(a) * 0.26), Vector3(0.14, 0.14, 0.14), Color("#8C8A84"))
+	_add_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.46, 0.10, 0.10), Color("#7A4E32"), Vector3(0.0, 0.6, 0.0))
+	_add_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.46, 0.10, 0.10), Color("#6A4028"), Vector3(0.0, -0.6, 0.0))
+	_add_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.24, 0.36, 0.24), Color("#F2783C"))
+	_add_box(root, Vector3(0.0, 0.38, 0.0), Vector3(0.14, 0.24, 0.14), Color("#FCE06A"))
+
+
+static func _build_diy_workbench(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.76, 0.10, 0.46), Color("#C49058"))
+	for sx in [-0.30, 0.30]:
+		for sz in [-0.16, 0.16]:
+			_add_box(root, Vector3(sx, 0.22, sz), Vector3(0.09, 0.44, 0.09), Color("#8E5E38"))
+	_add_box(root, Vector3(-0.18, 0.54, 0.0), Vector3(0.24, 0.08, 0.12), Color("#6E7884"), Vector3(0.0, 0.4, 0.0))
+	_add_box(root, Vector3(0.18, 0.56, -0.06), Vector3(0.22, 0.14, 0.18), Color("#D86B54"))
+
+
+static func _build_stone_piece(root: Node3D, is_table: bool) -> void:
+	if is_table:
+		_add_box(root, Vector3(0.0, 0.42, 0.0), Vector3(0.72, 0.14, 0.72), Color("#989690"))
+		_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.36, 0.36, 0.36), Color("#7A7874"))
+	else:
+		_add_box(root, Vector3(0.0, 0.20, 0.0), Vector3(0.46, 0.36, 0.46), Color("#94928C"))
+
+
+static func _build_hay_bed(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.76, 0.28, 0.52), Color("#D6BA68"))
+	_add_box(root, Vector3(-0.24, 0.34, 0.0), Vector3(0.20, 0.10, 0.40), Color("#E8D48C"))
+	_add_box(root, Vector3(0.12, 0.24, 0.0), Vector3(0.42, 0.24, 0.54), Color("#B8984C"))
+
+
+static func _build_brick_oven(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.68, 0.52, 0.56), Color("#B45E48"))
+	_add_box(root, Vector3(0.0, 0.56, -0.04), Vector3(0.56, 0.22, 0.46), Color("#9E4E3C"))
+	_add_box(root, Vector3(0.0, 0.74, -0.14), Vector3(0.20, 0.28, 0.20), Color("#8C4434"))
+	_add_box(root, Vector3(0.0, 0.28, 0.29), Vector3(0.28, 0.22, 0.05), Color("#F08A48"))
+
+
+static func _build_fence(root: Node3D, is_stone: bool) -> void:
+	if is_stone:
+		_add_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.84, 0.44, 0.22), Color("#8E8C86"))
+		_add_box(root, Vector3(-0.26, 0.36, 0.02), Vector3(0.24, 0.22, 0.24), Color("#A2A09A"))
+		_add_box(root, Vector3(0.24, 0.20, 0.02), Vector3(0.26, 0.20, 0.24), Color("#7C7A74"))
+	else:
+		for sx in [-0.30, 0.0, 0.30]:
+			_add_box(root, Vector3(sx, 0.32, 0.0), Vector3(0.12, 0.60, 0.10), Color("#B88652"))
+		_add_box(root, Vector3(0.0, 0.42, 0.0), Vector3(0.76, 0.09, 0.08), Color("#CCA06C"))
+		_add_box(root, Vector3(0.0, 0.20, 0.0), Vector3(0.76, 0.09, 0.08), Color("#CCA06C"))
+
+
+static func _build_fish(root: Node3D, item_id: String, fdef: Dictionary) -> void:
+	var c := Color.html(String(fdef.get("color", "#7CA4B4")))
+	var belly := c.lightened(0.32)
+	var fin := c.darkened(0.18)
+	var shadow := int(fdef.get("shadow", 2))
+	if item_id == "fish_frog":
+		_add_sphere(root, Vector3(0.0, 0.20, 0.0), 0.24, c)
+		_add_sphere(root, Vector3(-0.12, 0.38, 0.14), 0.08, Color("#EAE6D4"))
+		_add_sphere(root, Vector3(0.12, 0.38, 0.14), 0.08, Color("#EAE6D4"))
+		_add_box(root, Vector3(-0.22, 0.10, -0.10), Vector3(0.18, 0.10, 0.22), fin)
+		_add_box(root, Vector3(0.22, 0.10, -0.10), Vector3(0.18, 0.10, 0.22), fin)
+		return
+	if item_id == "fish_crawfish":
+		_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.56, 0.16, 0.22), c)
+		_add_box(root, Vector3(0.34, 0.18, 0.14), Vector3(0.22, 0.10, 0.12), fin, Vector3(0.0, -0.3, 0.0))
+		_add_box(root, Vector3(0.34, 0.18, -0.14), Vector3(0.22, 0.10, 0.12), fin, Vector3(0.0, 0.3, 0.0))
+		return
+	var len_x := 0.54 if shadow <= 2 else (0.68 if shadow <= 4 else 0.84)
+	var h_y := 0.28 if shadow <= 3 else 0.34
+	if item_id == "fish_oarfish":
+		len_x = 0.92; h_y = 0.16
+	# Graceful sculpted 3D fish: tapered oval torso + bright belly + forked V-tail + dorsal/pectoral fins + white-ring eye!
+	var torso := MeshInstance3D.new()
+	var sm := SphereMesh.new(); sm.radius = 0.24; sm.height = 0.48; sm.radial_segments = 12; sm.rings = 8
+	torso.mesh = sm
+	torso.position = Vector3(0.08, 0.28, 0.0)
+	torso.scale = Vector3(len_x / 0.46, h_y / 0.44, 0.46)
+	var mt := StandardMaterial3D.new()
+	mt.albedo_color = Color(maxf(c.r, 0.16), maxf(c.g, 0.12), maxf(c.b, 0.12))
+	mt.roughness = 0.80
+	torso.material_override = mt
+	root.add_child(torso)
+	# Lighter curved belly stripe
+	var b_mi := MeshInstance3D.new()
+	b_mi.mesh = sm
+	b_mi.position = Vector3(0.08, 0.22, 0.0)
+	b_mi.scale = Vector3(len_x / 0.56, h_y / 0.72, 0.48)
+	var mb := StandardMaterial3D.new()
+	mb.albedo_color = Color(maxf(belly.r, 0.18), maxf(belly.g, 0.14), maxf(belly.b, 0.14))
+	mb.roughness = 0.84
+	b_mi.material_override = mb
+	root.add_child(b_mi)
+	# Forked upper & lower tail lobes (unmistakable fish silhouette!)
+	var tail_x := 0.08 - len_x * 0.56
+	_add_box(root, Vector3(tail_x, 0.36, 0.0), Vector3(0.24, 0.14, 0.06), fin, Vector3(0.0, 0.0, 0.48))
+	_add_box(root, Vector3(tail_x, 0.20, 0.0), Vector3(0.24, 0.14, 0.06), fin, Vector3(0.0, 0.0, -0.48))
+	# Side pectoral fins
+	_add_box(root, Vector3(0.10, 0.24, 0.14), Vector3(0.18, 0.10, 0.05), fin, Vector3(0.35, -0.45, 0.0))
+	_add_box(root, Vector3(0.10, 0.24, -0.14), Vector3(0.18, 0.10, 0.05), fin, Vector3(-0.35, 0.45, 0.0))
+	if shadow == 7 or item_id == "fish_great_white_shark":
+		_add_box(root, Vector3(0.04, 0.48, 0.0), Vector3(0.20, 0.26, 0.06), fin, Vector3(0.0, 0.0, 0.28))
+	else:
+		_add_box(root, Vector3(0.02, 0.43, 0.0), Vector3(len_x * 0.40, 0.14, 0.06), fin, Vector3(0.0, 0.0, 0.15))
+	# Bright white-ringed pixel eyes on both sides
+	_add_sphere(root, Vector3(0.08 + len_x * 0.32, 0.33, 0.10), 0.062, Color("#F8F4EA"))
+	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, 0.12), 0.036, Color("#2F2826"))
+	_add_sphere(root, Vector3(0.08 + len_x * 0.32, 0.33, -0.10), 0.062, Color("#F8F4EA"))
+	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, -0.12), 0.036, Color("#2F2826"))
+
+
+static func _build_assessed_fossil(root: Node3D, item_id: String, fdef: Dictionary) -> void:
+	# Warm ivory bone sculpture mounted on museum walnut plinth
+	_add_box(root, Vector3(0.0, 0.06, 0.0), Vector3(0.68, 0.10, 0.50), Color("#6E4F38"))
+	var bone := Color("#F0E6D2")
+	var bone_sh := Color("#D6C6AA")
+	if item_id == "fossil_amber":
+		_add_sphere(root, Vector3(0.0, 0.30, 0.0), 0.24, Color("#E49E38"))
+		_add_box(root, Vector3(0.0, 0.30, 0.14), Vector3(0.10, 0.10, 0.06), Color("#5E3824"))
+	elif "skull" in item_id:
+		_add_box(root, Vector3(0.04, 0.34, 0.0), Vector3(0.54, 0.30, 0.34), bone)
+		_add_box(root, Vector3(0.22, 0.24, 0.0), Vector3(0.30, 0.14, 0.26), bone_sh)
+		_add_box(root, Vector3(0.04, 0.38, 0.17), Vector3(0.12, 0.10, 0.04), Color("#4A3A32"))
+		if "tricera" in item_id:
+			_add_box(root, Vector3(-0.22, 0.44, 0.0), Vector3(0.10, 0.36, 0.44), bone_sh, Vector3(0.0, 0.0, 0.25))
+		elif "mammoth" in item_id:
+			_add_box(root, Vector3(0.32, 0.28, 0.14), Vector3(0.34, 0.08, 0.08), bone, Vector3(0.0, 0.2, 0.45))
+			_add_box(root, Vector3(0.32, 0.28, -0.14), Vector3(0.34, 0.08, 0.08), bone, Vector3(0.0, -0.2, 0.45))
+	elif "tail" in item_id:
+		for i in range(4):
+			var s := 0.20 - float(i) * 0.03
+			_add_box(root, Vector3(-0.24 + float(i) * 0.16, 0.24 + float(i) * 0.03, 0.0), Vector3(0.14, s, s), bone)
+	elif "torso" in item_id or "chest" in item_id or "pelvis" in item_id:
+		_add_box(root, Vector3(0.0, 0.36, 0.0), Vector3(0.54, 0.12, 0.14), bone)
+		for rx in [-0.18, 0.0, 0.18]:
+			_add_box(root, Vector3(rx, 0.24, 0.0), Vector3(0.08, 0.28, 0.34), bone_sh)
+	else:
+		_add_sphere(root, Vector3(0.0, 0.28, 0.0), 0.24, bone_sh)
+		_add_box(root, Vector3(0.0, 0.30, 0.18), Vector3(0.24, 0.18, 0.10), bone, Vector3(0.0, 0.0, 0.4))
+	var _unused := fdef
 
 
 static func _add_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Color, rot: Vector3 = Vector3.ZERO) -> void:

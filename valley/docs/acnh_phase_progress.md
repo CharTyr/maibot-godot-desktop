@@ -1,6 +1,6 @@
 # MaiValley × ACNH 100% 完整玩法基线 · 总进度账本
 
-> **旧自创玩法归档锚点**：branch `archive/custom-gameplay-stage8` / tag `archive-pre-acnh-stage8` @ `306f9b1`（原 Stage 1–8 完整存档，永不丢失）
+> **旧自创玩法归档锚点**：branch `archive/custom-gameplay-stage8` / tag `archive-pre-acnh-stage8` @ `306f9b1`
 > **当前开发分支**：`valley`（本地按阶段提交，未推送）
 > **总体设计文档**：[acnh_master_design.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_master_design.md)
 > **顾问规范留档**：
@@ -14,11 +14,11 @@
 
 | 阶段 | 状态 | 阶段文档 | 本地 Commit | 自动化门禁 | 实机 Metal & 顾问验收 |
 |---|---|---|---|---|---|
-| **Archive** | ✅ 完成 | — | `306f9b1` (`archive-pre-acnh-stage8`) | 全部旧套件全绿 | 旧玩法完整归档 |
+| **Archive** | ✅ 完成 | — | `306f9b1` | 全部旧套件全绿 | 旧玩法完整归档 |
 | **M0 绞杀者底座** | ✅ 完成 | [M0.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M0.md) | `2cf784a` | `m0_check 32/32`, `lint 7/7` | 4 张 Metal 原图 `pure_black_px=0`，45° 倒角 SDF 河岸实机验证通过 |
-| **M1 登岛头几天 & 正式切换** | ✅ 完成 | [M1.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M1.md) | 待记（本次提交） | `m1_check 100/100`, `m0_check 32/32`, `lint 7/7` | **GPT-6.3 Astra 终验 PASS**：16 张 Metal 原图 `pure_black_px=0`，圆润千禧 UI + 3D 模型缩略图 + 对称双屏翻盖掌机（280ms 动效）+ 全链路存档防覆写 |
-| **M2 工具、DIY、岩石化石与生物图鉴** | 🔄 进行中 | [M2.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M2.md) | — | 开发中 | 计划全量圆润千禧 UI + 实机 Metal 双分辨率抓拍 |
-| **M3 经济、房贷、商店与大头菜** | ⬜ 待开始 | `M3.md` | — | — | 计划含 Astra 审查 |
+| **M1 登岛头几天 & 正式切换** | ✅ 完成 | [M1.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M1.md) | `40c4cf5` | `m1_check 100/100`, `lint 7/7` | **GPT-6.3 Astra 终验 PASS**：16 张 Metal 原图 `pure_black_px=0`，圆润千禧 UI + 3D 模型缩略图 + 对称双屏翻盖掌机（280ms 动效） |
+| **M2 工具、DIY、岩石化石与生物图鉴** | ✅ 完成 | [M2.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M2.md) | 提交中 | `m2_check 63/63`, `m1 100/100`, `m0 32/32`, `lint 7/7` | 8 张 Metal 原图 `pure_black_px=0`（157 件 3D 模型缩略图），全套圆润千禧 UI 实机目视核验通过 |
+| **M3 经济、房贷、商店与大头菜** | 🔄 进行中 | [M3.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M3.md) | — | 开发中 | 计划含 10 万次大头菜统计回归 + Metal 双分辨率 + **GPT-6.3 Astra M3 审查** |
 | **M4 村民生态、服务处升级与水上航空** | ⬜ 待开始 | `M4.md` | — | — | 待拍片 |
 | **M5 每周访客、完整博物馆、裁缝店、设计画板与潜水** | ⬜ 待开始 | `M5.md` | — | — | 计划含 Astra 审查 |
 | **M6 1–5 星评价、广场演唱会与快乐家协会** | ⬜ 待开始 | `M6.md` | — | — | 待拍片 |
@@ -29,13 +29,10 @@
 
 ## 已完成里程碑速览
 
-- **M0 绞杀者底座 (`2cf784a`)**：升级 `lint_valley_contracts.py` M1/M2/M5/M6 递归覆盖 `scripts/isle/**`；落盘安全存档 `IsleSave` 与原子事务 `IsleSession`；落盘 `112×96` (42-acre) 分块 HD-2D 地形与 45° 倒角连续距离场水岸 + 解析 2.5D A* 寻路 + 4 套海岛生成器；完成玩家直控 `State.DRIVEN` + 像素锁跟随镜头 + WASD/高层悬崖精确射线点地寻路。
-- **M1 登岛头几天 & 正式切换 (Astra PASS)**：落盘全原创 MaiValley 角色/道具/里程碑目录；实现 05:00 换日与 30 日离线补跑、20→40 栈式口袋（原子替换、铃钱袋拆分）、摇树/拔草/拾贝/吃果体力、5 档集章里程碑与每日 Miles+ 暖金卡、完整露营登岛 7 阶段状态机；建立圆润化 MaiBot 千禧硬件设计系统（`IsleMillenniumTheme` + 双色点缀图标 + `IsleItemModelForge`/`IsleItemThumbBaker` 实机 3D 模型缩略图 + 对称 NDS Lite 翻盖双屏掌机 280ms 动效）；切换 `main_valley_v3.gd` 默认正式入口并通过 Astra 6 轮严格安全与像素终验。
+- **M0 (`2cf784a`)**：绞杀者底座、`IsleSave`/`IsleSession` 原子事务与安全存档、42-acre 45° 倒角地形与 2.5D A* 寻路、直控玩家与像素锁镜头。
+- **M1 (`40c4cf5`, Astra PASS)**：原创角色/物品/里程碑目录、05:00 换日与 30 日补跑、20→40 栈式口袋、露营登岛 7 阶段、圆润千禧硬件 UI + 双色像素图标 + 真实 3D 模型缩略图 + 对称 NDS Lite 翻盖双屏掌机（280ms 动效）。
+- **M2 (本次提交)**：36 DIY 配方 + 32 季节鱼 + 30 程序化 3D 昆虫 + 24 化石 + 157 件实机 3D 缩略图；8 格工具轮盘与精确有效耐久；原子满包 DIY 手作台与批量 `×1..×5`；每日漂流瓶与 5 分钟气球；6 岩石（精确 16,100 铃钱石 8 连击 + 水果碎石次日再生）、发光坑摇钱树、4 星星化石、砍树/树桩、撑杆跳河与梯子爬崖；多栖息地钓鱼与程序化振翅昆虫；博物馆帐篷与馆长墨羽批量鉴定/捐赠（15 件主馆前置）；`IsleSave` v1→v2 迁移链。
 
-## 当前活跃阶段摘要：M2（工具环、DIY、6 岩石、化石、完整钓鱼、程序化昆虫与博物馆帐篷）
+## 当前活跃阶段摘要：M3（经济、房贷与 6 房间住宅、5000 格仓库、商店 T1、千禧终端机、大头菜股市与 DIY 改造）
 
-- **正在做**：
-  1. 扩充 `items_core.json`、`IsleContentDB`、`IsleItemModelForge` 覆盖 M2 全系标准/金色工具、鱼饵、蛤蜊、未鉴定/24 种化石、32 种鱼类、30 种昆虫与 DIY 家具/栅栏（全部具备真实 3D 模型缩略图）；
-  2. 落地核心系统：`IsleToolRing`、`IsleDiy`（原子满包合成 + 批量 1–5）、`IsleSkyGifts`（漂流瓶 + 5 分钟气球）、`IsleRocksAndDig`（6 岩石 8 连击 + 16,100 铃钱石 + 发光钱坑/摇钱树 + 4 化石 + 砍树/挖树 + 撑杆跳河/梯子爬崖）、`IsleFishing`、`IsleBugs` & `IsleBugGenerator`（程序化 3D 振翅昆虫）、`IsleCritterpedia`、`IsleMuseum`（5 生物解锁博物馆帐篷 + 馆长墨羽批量鉴定/捐赠）；
-  3. 落地全套圆润千禧风 M2 UI：`IsleToolRingUi`、`IsleDiyModal`、`IsleCritterpediaModal`、`IsleMuseumModal`，接入 `IsleNookPhone` 解锁图鉴与 DIY 应用并同步 `IsleWorldProps` 渲染；
-  4. 跑通 `isle_m2_activities_check.gd`、`lint 7/7`、实机 Metal 双分辨率抓拍验收并本地提交。
+- **正在做**：编写 `M3.md` 并实现 `IsleHome`（5,000 里数移居贷→6 阶段 98k..2,498k 铃钱房贷→6 间可进入 3D 房间与 80→5,000 格仓库+室内网格装修）、`IsleShop`（栗子&松果商店 T1、每日轮换陈列、当日高价热卖 200%、24h 收购箱 80% 次日入 ABD）、`IsleNookStop`（千禧终端机：连续 7 日登录里数、里数兑换含 30/40 口袋与工具轮盘/工具进阶、Nook 网购每日 5 件次日邮寄信箱、ABD 存取款与月息+还贷）、`IsleTurnipMarket`（周日菜芽购入 + 精确 4 种模式波形与马尔可夫转移 + 周日/回拨腐烂 + 10 万次统计测试）、`IsleCustomization`（改色包改造家具/工具刷新耐久），配套全套圆润千禧 UI、实机 Metal 抓拍及 **GPT-6.3 Astra M3 审查**。

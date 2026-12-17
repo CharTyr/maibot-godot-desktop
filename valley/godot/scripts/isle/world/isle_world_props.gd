@@ -7,6 +7,7 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
+const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
 
 var tile_map: IsleTileMapScript
 var catalog: ValleyCatalog
@@ -15,13 +16,19 @@ var db: IsleContentDBScript
 var _landmarks_root: Node3D
 var _props_root: Node3D
 var _npcs_root: Node3D
+var _critters_root: Node3D
 var _ghost_node: Node3D
 var _seaplane_node: Node3D
 var _campfire_flame: Node3D
 var _campfire_light: OmniLight3D
+var _bobber_node: Node3D
+var _balloon_node: Node3D
+var _balloon_shadow: Node3D
 
 var _prop_nodes: Dictionary = {} # placement_id -> Node3D
 var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
+var _fish_nodes: Dictionary = {} # shadow_uid -> Node3D
+var _bug_nodes: Dictionary = {} # bug_uid -> Node3D
 var _shake_anims: Dictionary = {} # placement_id -> float remaining_sec
 var _mat_palette: ShaderMaterial
 var _time_acc: float = 0.0
@@ -43,6 +50,9 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleCo
 	_npcs_root = Node3D.new()
 	_npcs_root.name = "IsleNpcs"
 	add_child(_npcs_root)
+	_critters_root = Node3D.new()
+	_critters_root.name = "IsleLivingCritters"
+	add_child(_critters_root)
 
 
 func rebuild_landmarks(onboarding: IsleOnboardingScript) -> void:
@@ -173,7 +183,7 @@ func _build_airport_dock_and_seaplane() -> void:
 		plane.add_child(flt)
 
 
-func sync_npcs(onboarding: IsleOnboardingScript) -> void:
+func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null) -> void:
 	if tile_map == null or db == null:
 		return
 	var po := tile_map.get_plaza_origin()
@@ -189,6 +199,10 @@ func sync_npcs(onboarding: IsleOnboardingScript) -> void:
 			if onboarding.villager_tent_cells.has(sid):
 				var tc: Vector2i = onboarding.villager_tent_cells[sid] as Vector2i
 				layout_spots[sid] = Vector2i(tc.x + 1, tc.y + 4)
+	if museum != null and String(museum.get("stage")) != "none":
+		var mc: Vector2i = museum.get("tent_cell") as Vector2i
+		if mc.x >= 0:
+			layout_spots["curator_moyu"] = Vector2i(mc.x + 2, mc.y + 3)
 
 	# Give each plaza NPC a visually distinct outfit & palette tint so no two look identical!
 	var preset_map := {
@@ -197,6 +211,7 @@ func sync_npcs(onboarding: IsleOnboardingScript) -> void:
 		"twin_songguo": "whale",
 		"starter_uchi": "clover",
 		"starter_jock": "marina",
+		"curator_moyu": "whale",
 	}
 	var tint_map := {
 		"steward_mai": Color(1.0, 0.92, 0.78),
@@ -204,6 +219,7 @@ func sync_npcs(onboarding: IsleOnboardingScript) -> void:
 		"twin_songguo": Color(0.88, 0.96, 1.0),
 		"starter_uchi": Color(1.0, 0.86, 0.92),
 		"starter_jock": Color(0.84, 0.98, 0.86),
+		"curator_moyu": Color(0.92, 0.84, 0.74),
 	}
 	var reg: ValleyCharacterRegistry = ValleyCharacterRegistry.get_shared(catalog)
 
@@ -384,6 +400,97 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		_add_tent_mesh(root, Vector3.ZERO, Vector2(3.8, 3.2), 2.35, Color(0.96, 0.92, 0.84), roof_c, Color(0.68, 0.48, 0.30))
 		return root
 
+	if kind == "museum_tent":
+		# Expedition Canvas Museum Tent (5.4m x 3.8m) w/ Curator Moyu golden owl plaque!
+		_add_tent_mesh(root, Vector3.ZERO, Vector2(5.4, 3.8), 2.75, Color(0.90, 0.84, 0.72), Color(0.56, 0.44, 0.34), Color(0.46, 0.34, 0.24))
+		var plaque := _make_box_mesh(Vector3(0.95, 0.62, 0.12), Color(0.84, 0.68, 0.34))
+		plaque.position = Vector3(0.0, 1.88, 1.98)
+		root.add_child(plaque)
+		return root
+
+	if kind == "fossil_spot":
+		# Iconic ACNH 4-point dark-earth star crack X-mark!
+		var bar1 := _make_box_mesh(Vector3(0.82, 0.05, 0.14), Color(0.32, 0.24, 0.18))
+		bar1.position = Vector3(0.0, 0.03, 0.0); bar1.rotation.y = 0.785
+		root.add_child(bar1)
+		var bar2 := _make_box_mesh(Vector3(0.82, 0.05, 0.14), Color(0.32, 0.24, 0.18))
+		bar2.position = Vector3(0.0, 0.03, 0.0); bar2.rotation.y = -0.785
+		root.add_child(bar2)
+		return root
+
+	if kind == "glow_spot" or kind == "glow_hole":
+		var glow := _make_box_mesh(Vector3(0.68, 0.08, 0.68), Color(0.98, 0.86, 0.38), true)
+		glow.position = Vector3(0.0, 0.05, 0.0)
+		root.add_child(glow)
+		var gl := OmniLight3D.new()
+		gl.position = Vector3(0.0, 0.55, 0.0)
+		gl.light_color = Color(1.0, 0.88, 0.44)
+		gl.light_energy = 1.25
+		gl.omni_range = 3.2
+		root.add_child(gl)
+		return root
+
+	if kind == "hole":
+		var rim := _make_box_mesh(Vector3(0.92, 0.07, 0.92), Color(0.56, 0.44, 0.32))
+		rim.position = Vector3(0.0, 0.03, 0.0)
+		root.add_child(rim)
+		var pit := _make_box_mesh(Vector3(0.66, 0.08, 0.66), Color(0.24, 0.18, 0.15))
+		pit.position = Vector3(0.0, 0.04, 0.0)
+		root.add_child(pit)
+		return root
+
+	if kind == "stump":
+		var tr := _make_box_mesh(Vector3(0.76, 0.44, 0.76), Color(0.58, 0.40, 0.26))
+		tr.position = Vector3(0.0, 0.22, 0.0)
+		root.add_child(tr)
+		var ring := _make_box_mesh(Vector3(0.64, 0.06, 0.64), Color(0.88, 0.76, 0.56))
+		ring.position = Vector3(0.0, 0.45, 0.0)
+		root.add_child(ring)
+		return root
+
+	if kind == "money_tree_sapling":
+		var st := _make_box_mesh(Vector3(0.18, 0.85, 0.18), Color(0.64, 0.46, 0.28))
+		st.position = Vector3(0.0, 0.42, 0.0)
+		root.add_child(st)
+		var lf := _make_box_mesh(Vector3(0.72, 0.52, 0.72), Color(0.54, 0.78, 0.44))
+		lf.position = Vector3(0.0, 0.95, 0.0)
+		root.add_child(lf)
+		return root
+
+	if kind == "money_tree":
+		var inst_m := _instantiate_catalog_block("tree_oak_lowpoly")
+		if inst_m != null:
+			root.add_child(inst_m)
+		for off in [Vector3(-0.46, 2.25, 0.40), Vector3(0.46, 2.36, 0.36), Vector3(0.0, 2.70, 0.48)]:
+			var bag := _make_box_mesh(Vector3(0.32, 0.34, 0.32), Color(0.95, 0.78, 0.30))
+			bag.position = off
+			root.add_child(bag)
+		return root
+
+	if kind == "clam_spurt":
+		var pin := _make_box_mesh(Vector3(0.24, 0.05, 0.24), Color(0.42, 0.36, 0.30))
+		pin.position = Vector3(0.0, 0.025, 0.0)
+		root.add_child(pin)
+		var jet := _make_box_mesh(Vector3(0.12, 0.55, 0.12), Color(0.86, 0.94, 0.98, 0.82), true)
+		jet.position = Vector3(0.0, 0.30, 0.0)
+		root.add_child(jet)
+		return root
+
+	if kind == "message_bottle":
+		var btl := _make_box_mesh(Vector3(0.26, 0.26, 0.62), Color(0.68, 0.86, 0.82, 0.85))
+		btl.position = Vector3(0.0, 0.14, 0.0); btl.rotation.y = 0.5
+		root.add_child(btl)
+		var scr := _make_box_mesh(Vector3(0.16, 0.16, 0.38), Color(0.94, 0.86, 0.66))
+		scr.position = Vector3(0.0, 0.14, 0.0); scr.rotation.y = 0.5
+		root.add_child(scr)
+		return root
+
+	if kind == "fence":
+		var model_f := IsleItemModelForgeScript.build_item_model(String(p.get("item_id", "fence_simple_wood")), db, catalog)
+		model_f.scale = Vector3.ONE * 1.9
+		root.add_child(model_f)
+		return root
+
 	if kind == "tree" or kind == "fruit_tree" or kind == "hardwood_tree" or kind == "cedar_tree":
 		var is_f := (kind == "fruit_tree") or (String(p.get("subtype", "")) == "fruit")
 		var is_c := (kind == "cedar_tree") or (String(p.get("subtype", "")) == "cedar")
@@ -554,6 +661,122 @@ func _add_tent_mesh(parent: Node3D, offset: Vector3, footprint: Vector2, height:
 	lamp_l.light_energy = 0.85
 	lamp_l.omni_range = 4.2
 	parent.add_child(lamp_l)
+
+
+func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Variant) -> void:
+	if _critters_root == null or tile_map == null:
+		return
+	# 1. Underwater Fish Shadows + Bobber + Bite (!) Indicator
+	var want_fish: Dictionary = {}
+	if fishing != null:
+		var shadows: Dictionary = fishing.get("active_shadows") as Dictionary
+		for uid in shadows.keys():
+			var s := shadows[uid] as Dictionary
+			want_fish[uid] = true
+			if not _fish_nodes.has(uid) or not is_instance_valid(_fish_nodes[uid]):
+				var fn := Node3D.new()
+				var sh_sz := clampi(int(s.get("shadow", 2)), 1, 7)
+				var len_m := 0.38 + float(sh_sz) * 0.16
+				var wid_m := 0.18 + float(sh_sz) * 0.05
+				var body := _make_box_mesh(Vector3(wid_m, 0.08, len_m), Color(0.22, 0.28, 0.34, 0.78))
+				fn.add_child(body)
+				if sh_sz == 7:
+					var fin := _make_box_mesh(Vector3(0.08, 0.32, 0.24), Color(0.26, 0.32, 0.38))
+					fin.position = Vector3(0.0, 0.16, 0.0)
+					fn.add_child(fin)
+				_critters_root.add_child(fn)
+				_fish_nodes[uid] = fn
+			var node_f := _fish_nodes[uid] as Node3D
+			var wp: Vector3 = s["world_pos"] as Vector3
+			node_f.position = wp + Vector3(sin(_time_acc * 1.4 + float(sh_sz_hash(uid))) * 0.18, 0.0, cos(_time_acc * 1.1) * 0.14)
+			node_f.rotation.y = float(s.get("facing", 0.0)) + sin(_time_acc * 2.2) * 0.18
+		# Bobber & Bite (!)
+		var cstate := String(fishing.get("cast_state"))
+		if cstate != "idle":
+			if _bobber_node == null or not is_instance_valid(_bobber_node):
+				_bobber_node = Node3D.new()
+				var top_b := _make_box_mesh(Vector3(0.20, 0.14, 0.20), Color(0.92, 0.36, 0.30))
+				top_b.position = Vector3(0.0, 0.10, 0.0)
+				_bobber_node.add_child(top_b)
+				var bot_b := _make_box_mesh(Vector3(0.20, 0.12, 0.20), Color(0.96, 0.94, 0.88))
+				_bobber_node.add_child(bot_b)
+				var excl := _make_box_mesh(Vector3(0.16, 0.56, 0.16), Color(0.95, 0.48, 0.34), true)
+				excl.name = "BiteExcl"
+				excl.position = Vector3(0.0, 0.85, 0.0)
+				_bobber_node.add_child(excl)
+				_critters_root.add_child(_bobber_node)
+			_bobber_node.visible = true
+			var bpos: Vector3 = fishing.get("cast_bobber_pos") as Vector3
+			var dip := -0.18 if cstate == "biting" else (-0.07 if cstate == "nibbling" else sin(_time_acc * 4.0) * 0.03)
+			_bobber_node.position = bpos + Vector3(0.0, dip, 0.0)
+			var ex := _bobber_node.get_node_or_null("BiteExcl")
+			if ex != null:
+				ex.visible = (cstate == "biting")
+		elif _bobber_node != null and is_instance_valid(_bobber_node):
+			_bobber_node.visible = false
+
+	for old_f in _fish_nodes.keys():
+		if not want_fish.has(old_f):
+			if is_instance_valid(_fish_nodes[old_f]): (_fish_nodes[old_f] as Node3D).queue_free()
+			_fish_nodes.erase(old_f)
+
+	# 2. Procedural Animated 3D Bugs
+	var want_bugs: Dictionary = {}
+	if bugs != null and db != null:
+		var abugs: Dictionary = bugs.get("active_bugs") as Dictionary
+		for uid in abugs.keys():
+			var b := abugs[uid] as Dictionary
+			want_bugs[uid] = true
+			if not _bug_nodes.has(uid) or not is_instance_valid(_bug_nodes[uid]):
+				var bdef := db.get_bug(String(b.get("bug_id", "")))
+				var bn := IsleBugGeneratorScript.build_bug_node(bdef, false)
+				_critters_root.add_child(bn)
+				_bug_nodes[uid] = bn
+			var node_b := _bug_nodes[uid] as Node3D
+			node_b.position = b["world_pos"] as Vector3
+			IsleBugGeneratorScript.animate_bug(node_b, _time_acc, float(b.get("phase", 0.0)))
+	for old_b in _bug_nodes.keys():
+		if not want_bugs.has(old_b):
+			if is_instance_valid(_bug_nodes[old_b]): (_bug_nodes[old_b] as Node3D).queue_free()
+			_bug_nodes.erase(old_b)
+
+	# 3. Drifting Colored Balloon Present + Ground Aiming Shadow
+	if sky_gifts != null and bool(sky_gifts.get("balloon_active")):
+		if _balloon_node == null or not is_instance_valid(_balloon_node):
+			_balloon_node = Node3D.new()
+			var sph := MeshInstance3D.new()
+			var sm := SphereMesh.new(); sm.radius = 0.62; sm.height = 1.24; sm.radial_segments = 12; sm.rings = 8
+			sph.mesh = sm; sph.name = "BalloonOrb"
+			sph.position = Vector3(0.0, 0.95, 0.0)
+			_balloon_node.add_child(sph)
+			var box := _make_box_mesh(Vector3(0.55, 0.50, 0.55), Color(0.94, 0.86, 0.62))
+			box.position = Vector3(0.0, -0.35, 0.0)
+			_balloon_node.add_child(box)
+			_critters_root.add_child(_balloon_node)
+		if _balloon_shadow == null or not is_instance_valid(_balloon_shadow):
+			_balloon_shadow = _make_box_mesh(Vector3(1.15, 0.05, 1.15), Color(0.24, 0.22, 0.20, 0.55))
+			_critters_root.add_child(_balloon_shadow)
+		var bc: Vector2 = sky_gifts.get("balloon_cell_f") as Vector2
+		var wx := IsleTileMapScript.ORIGIN_X + (bc.x + 0.5) * IsleTileMapScript.TILE_SIZE_M
+		var wz := IsleTileMapScript.ORIGIN_Z + (bc.y + 0.5) * IsleTileMapScript.TILE_SIZE_M
+		var wy := tile_map.world_surface_y(wx, wz)
+		_balloon_node.visible = true
+		_balloon_node.position = Vector3(wx, wy + 5.2 + sin(_time_acc * 2.4) * 0.24, wz)
+		var orb := _balloon_node.get_node_or_null("BalloonOrb") as MeshInstance3D
+		if orb != null:
+			var col_name := String(sky_gifts.get("balloon_color"))
+			var bc_col := Color("#E25A4E") if col_name == "red" else (Color("#528EC4") if col_name == "blue" else (Color("#ECC448") if col_name == "yellow" else Color("#62B474")))
+			var m_b := StandardMaterial3D.new(); m_b.albedo_color = bc_col; m_b.roughness = 0.65
+			orb.material_override = m_b
+		_balloon_shadow.visible = true
+		_balloon_shadow.position = Vector3(wx, wy + 0.05, wz)
+	else:
+		if _balloon_node != null and is_instance_valid(_balloon_node): _balloon_node.visible = false
+		if _balloon_shadow != null and is_instance_valid(_balloon_shadow): _balloon_shadow.visible = false
+
+
+func sh_sz_hash(s: String) -> int:
+	return s.hash() & 255
 
 
 func _make_box_mesh(sz: Vector3, col: Color, emissive: bool = false) -> MeshInstance3D:

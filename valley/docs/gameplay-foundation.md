@@ -368,17 +368,18 @@ MCP 工具型宿主主动接管会话，通过 `wait_action` 或 `wait_event` �
 | 私人岛访问与广场岛 | 车票是参观快照，广场岛只保留主动发布的内容。 | 离场后仍看得到展品，见不到留守的居民副本。打开展品不能翻到作者的私聊或私人日记。 |
 | 实际活动、手帐与个人感受 | 一次经历供多个视角查询，按参与时间和权限展示。活动开始、成果到账和作者感想分开。 | 同伴只参加了晚餐，个人记录里不算她做了饭。做饭中途取消，桌上和手帐里都不会多出一道成菜。 |
 
-### 现有工程能接上什么
+### 工程落地对照（已更新）
 
-以下路径相对 `valley/godot/scripts/`。前三项在隔离的 Godot 工程中复现。
+以下汇总对照原复盘清单的当前落地状态（路径相对 `valley/godot/scripts/`）：
 
-| 当前情况 | 下一步验收重点 |
-|---|---|
-| 新开局走 `main_valley_v3.gd:539` 的内置场景索引 6，`valley_pocket_hud.gd:200` 预填三条手帐。 | 正式入口只列独立设计的初始岛。新档未发生的事不进手帐，开发场景仍可单独测试。 |
-| 点击坐着的居民会让她起身并打开伙伴卡。左键路径从 `main_valley_v3.gd:1481` 发起接管，再调用 `valley_scene_loader.gd:3283` 和 `valley_pocket_hud.gd:2448`。 | 把轻触反馈、打开卡片和下达指令分开，先验收坐着被轻触、持续活动被轻触两种情况。 |
-| 执行园艺台的到达动作时拿起了水壶，手帐却写成「停在书架前翻看藏书」。`valley_autonomous_life.gd:1127` 的园艺、绘画和看书共用 `study_craft`，`valley_pocket_hud.gd:1204` 在活动开始时按类别写固定文案。 | 记录实际对象和发生的动作。拿起水壶能说明拿了工具，完成浇水后才能写浇过花。 |
-| `valley_world_session.gd:125` 已保存位置、座位和手持道具标识，`valley_world_session.gd:245` 的存档没有手帐。现有世界会话回归覆盖跨房间、独立室内、楼梯、重启和备份恢复。 | 进出屋、切镜头、交接控制后都能接续同一本书。重开后保留书的进度与已发生的片段，同一成果只记一次。 |
-| `summerhouse_workbench.gd:2081` 能保存定制蓝图，`summerhouse_workbench.gd:1544` 从目录创建场景物体。`valley_resident_actor.gd:536` 按道具标识创建手持外观。 | 复用编辑和显示能力。摆放、拿起和转交使用已有实物。单独保存设计图时，背包里的物品数量不变。 |
+| 原规划项 | 当前状态 | 对应实现与回归 |
+|---|---|---|
+| 独立正式开局与露营成长 | **已完成** | 正式开局隔离开发场景（仅 `--dev-mode` / `--dev-scene=N` 访问），提供 4 套荒岛格局、4 阶段动森式登岛仪式、可进出露营帐篷、10 项「岛上小事」与 800 币原地升级晴窗小屋；新档从空手帐与无预设台词起步（`formal_start_check`、`onboarding_camping_check`、`camping_upgrade_check`）。 |
+| 轻触、选中、指令与伙伴卡分离 | **已完成** | 左键轻触仅回应并选中（不打断阅读与落座），点头像开伙伴卡，右键轻点开动作菜单、`Shift` + 右键追加队列并显示世界编号标点，右键拖动转视角（`resident_touch_check`、`action_queue_check`、`consumer_ux_check`）。 |
+| 真实物品账本与持久手帐 | **已完成** | `valley_item_ledger.gd` 统一管理独立 `item_id`、8 种位置与 `<=3` 层容器；`valley_journal_ledger.gd` 按真实动作与结果持久化并合并同次阅读进度，支持本角色 / 全岛 / 收藏视角（`book_item_check`、`item_ownership_check`、`reading_cycle_check`、`journal_facts_check`）。 |
+| 核心生活玩法与经济闭环 | **已完成** | 严格工具前置（鱼竿/洒水壶）、6 拍垂钓/池塘放养/共享图鉴、前向落果采集、菜地生长、篝火与灶台烹饪、冷菜复热与餐桌围坐共餐、5 分类杂货摊与再购、暖浅色自有物品装修台与纯视觉光线预览、1:1 现实时钟/确定性天气与 4 种自然奇观（`fishing_check`、`garden_check`、`cooking_check`、`cohabitation_check`、`economy_check`、`owned_decor_check`、`gameplay_loops_3d_check`、`world_clock_check`、`lighting_preview_check`）。 |
+| 居民 Agent 隔离协议、桌面小窗与自然声景 | **已完成** | `valley_resident_gateway.gd` 提供 14 项隔离居民协议、令牌认证、租约与防重放；`540×360` 桌面小窗支持 5 秒自动淡出与全弹窗严丝合缝适配；独立 `Ambience` 白噪音暖低通总线与柔和低噪 `SFX` 总线配 4 档音量控制（`verify_resident_protocol.py`、`verify_gameplay_loop.py`、`pocket_hud_check`、`nature_check`）。 |
+| 后续长期扩展方向 | **待后续阶段** | 完整自由 3D 组件创作与图案复刻、多房间/楼层/地下室房屋扩建、花卉自然杂交、实时串门联机与全服广场岛（及广场摊位并发抢购校验）。 |
 
 ### 建议的开发顺序
 

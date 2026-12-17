@@ -93,6 +93,7 @@ var performance_tier: String = "quality" # "quality" | "turbo"
 var _turbo_last_sig: int = -1
 var _turbo_ambient_accum: float = 0.0
 var _turbo_force_frames: int = 2
+var _wb_pre_open_block_sigs: Dictionary = {}
 
 func _exit_tree() -> void:
 	if scene_loader != null:
@@ -201,6 +202,7 @@ func _ready() -> void:
 	pocket_hud.setup(self)
 	workbench.open_state_changed.connect(func(open_now: bool) -> void:
 		if open_now:
+			_wb_pre_open_block_sigs = _snapshot_placed_block_sigs()
 			_sync_workbench_formal_decor_contract()
 			if command_input != null:
 				command_input.clear_transient_fishing_ui(true)
@@ -208,6 +210,7 @@ func _ready() -> void:
 					command_input.context_menu.close_menu()
 		else:
 			clear_visual_light_preview()
+			_notify_autonomy_of_newly_placed_furniture()
 		if pocket_hud != null:
 			pocket_hud.sync_all_state()
 	)
@@ -390,7 +393,11 @@ func _build_environment_and_lights() -> void:
 	env.ambient_light_color = Color("#6E7B90")
 	env.ambient_light_energy = 0.52
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.glow_enabled = false
+	env.glow_enabled = true
+	env.glow_intensity = 0.22
+	env.glow_strength = 0.65
+	env.glow_bloom = 0.03
+	env.glow_hdr_threshold = 1.25
 
 	world_env = WorldEnvironment.new()
 	world_env.environment = env
@@ -404,7 +411,7 @@ func _build_environment_and_lights() -> void:
 	sun_light.shadow_bias = 0.024
 	sun_light.shadow_normal_bias = 0.92
 	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	sun_light.directional_shadow_max_distance = 44.0
+	sun_light.directional_shadow_max_distance = 68.0
 	sub_viewport.add_child(sun_light)
 
 
@@ -437,18 +444,20 @@ static func _lut_tile_vnoise(px: float, py: float, period: int, seed_off: int) -
 static func _build_meadow_noise_lut() -> ImageTexture:
 	if _cached_meadow_noise_lut != null:
 		return _cached_meadow_noise_lut
-	var sz: int = 128
+	var sz: int = 256
+	var inv_sz: float = 1.0 / float(sz)
 	var bytes := PackedByteArray()
 	bytes.resize(sz * sz * 4)
 	var idx: int = 0
 	for y in range(sz):
-		var fy: float = float(y)
+		var uy: float = float(y) * inv_sz
 		for x in range(sz):
-			var fx: float = float(x)
-			# Tileable multi-octave turf & clump noise (period 128 texels)
-			var macro_n: float = 0.67 * _lut_tile_vnoise(fx * 0.0625, fy * 0.0625, 8, 1) + 0.33 * _lut_tile_vnoise(fx * 0.125, fy * 0.125, 16, 2)
-			var mid_n: float = _lut_tile_vnoise(fx * 0.25, fy * 0.25, 32, 3)
-			var clump_n: float = 0.67 * _lut_tile_vnoise(fx * 0.125, fy * 0.125, 16, 4) + 0.33 * _lut_tile_vnoise(fx * 0.25, fy * 0.25, 32, 5)
+			var ux: float = float(x) * inv_sz
+			# Tileable multi-octave turf & clump noise mapped to 512 wp (32m) matching authentic wavelengths:
+			# macro ~6.4m (period 5 & 10), mid ~1.45m (period 22), clump ~3.55m (period 9 & 18)
+			var macro_n: float = 0.67 * _lut_tile_vnoise(ux * 5.0, uy * 5.0, 5, 1) + 0.33 * _lut_tile_vnoise(ux * 10.0, uy * 10.0, 10, 2)
+			var mid_n: float = _lut_tile_vnoise(ux * 22.0, uy * 22.0, 22, 3)
+			var clump_n: float = 0.67 * _lut_tile_vnoise(ux * 9.0, uy * 9.0, 9, 4) + 0.33 * _lut_tile_vnoise(ux * 18.0, uy * 18.0, 18, 5)
 			var grain_n: float = _lut_hash(x, y, 7)
 			bytes[idx] = clampi(int(roundf(macro_n * 255.0)), 0, 255)
 			bytes[idx + 1] = clampi(int(roundf(mid_n * 255.0)), 0, 255)
@@ -484,7 +493,7 @@ func _build_outdoor_terrain() -> void:
 	var upm: PlaneMesh = PlaneMesh.new()
 	upm.size = Vector2(160.0, 60.0)
 	upper_lawn.mesh = upm
-	upper_lawn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	upper_lawn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	upper_lawn.position = Vector3(0.0, 0.80, -33.85)
 	upper_lawn.material_override = mat_ground_shared
 	flat_ground_root.add_child(upper_lawn)
@@ -632,14 +641,18 @@ func _sync_workbench_formal_decor_contract() -> void:
 
 
 func _apply_saved_audio_settings() -> void:
+	ValleyPocketUiTheme.ensure_audio_buses()
 	if world_session == null or not (world_session.settings is Dictionary):
 		return
 	var amb_muted: bool = bool(world_session.settings.get("ambience_muted", false))
 	var sfx_m: bool = bool(world_session.settings.get("sfx_muted", false))
+	var amb_lv: String = "off" if amb_muted else String(world_session.settings.get("ambience_volume", "soft"))
+	var sfx_lv: String = "off" if sfx_m else String(world_session.settings.get("sfx_volume", "soft"))
 	var saved_tier: String = String(world_session.settings.get("performance_tier", "quality"))
 	if nature != null:
-		nature.muted = amb_muted
-	ValleyPocketUiTheme.sfx_muted = sfx_m
+		nature.muted = amb_muted or (amb_lv == "off")
+	ValleyPocketUiTheme.sfx_muted = sfx_m or (sfx_lv == "off")
+	ValleyPocketUiTheme.apply_bus_volume_levels(amb_lv, sfx_lv)
 	if saved_tier in ["quality", "turbo"] and saved_tier != performance_tier:
 		set_performance_tier(saved_tier)
 
@@ -1135,6 +1148,8 @@ func set_performance_tier(tier: String) -> void:
 		catalog.outline_post_mat.set_shader_parameter("turbo_mode", is_turbo)
 	if upscaler_mat != null:
 		upscaler_mat.set_shader_parameter("hd2d_enabled", not is_turbo)
+	if world_env != null and world_env.environment != null:
+		world_env.environment.glow_enabled = not is_turbo
 	if sun_light != null:
 		sun_light.shadow_enabled = not is_turbo
 	if flora_scatter != null:
@@ -1147,7 +1162,7 @@ func set_performance_tier(tier: String) -> void:
 
 func _compute_turbo_scene_sig() -> int:
 	var h: int = int(roundf(cam_target_pos.x * 32.0)) ^ (int(roundf(cam_target_pos.z * 32.0)) * 31)
-	h = h ^ (int(roundf(cam_yaw_deg * 20.0)) * 131) ^ (int(roundf(cam_zoom_scale * 200.0)) * 997)
+	h = h ^ (int(roundf((cam_yaw_deg + cam_current_yaw_offset_deg) * 20.0)) * 131) ^ (int(roundf(cam_zoom_scale * 200.0)) * 997)
 	h = h ^ (int(roundf(get_effective_render_hour() * 60.0)) * 8191)
 	if scene_loader != null:
 		for act in scene_loader.resident_actors:
@@ -1156,6 +1171,19 @@ func _compute_turbo_scene_sig() -> int:
 				h = (h * 33) ^ int(roundf(ap.x * 16.0)) ^ (int(roundf(ap.y * 16.0)) * 7) ^ (int(roundf(ap.z * 16.0)) * 19)
 				if act.sprite_mi != null and act.sprite_mi.material_override is ShaderMaterial:
 					h = h ^ int(act.state)
+				if act.bubble_mi != null and act.bubble_mi.visible:
+					h = h ^ 0x55AA
+				if act.has_method("get_fishing_motion_phase") and not String(act.call("get_fishing_motion_phase")).is_empty():
+					h = h ^ (int(Time.get_ticks_msec() / 50) * 17)
+	if gameplay_runtime != null and gameplay_runtime.world_visuals != null:
+		var wv = gameplay_runtime.world_visuals
+		var has_active_fx: bool = (
+			(wv.get("_apple_drops") is Array and not (wv.get("_apple_drops") as Array).is_empty())
+			or (wv.get("_table_steam_rigs") is Dictionary and not (wv.get("_table_steam_rigs") as Dictionary).is_empty())
+			or (wv.get("_stocked_swim_agents") is Array and not (wv.get("_stocked_swim_agents") as Array).is_empty())
+		)
+		if has_active_fx:
+			h = h ^ (int(Time.get_ticks_msec() / 80) * 29)
 	return h
 
 
@@ -1415,7 +1443,7 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 	var sun_eul: Vector3 = sun_basis.get_euler()
 	var sun_pitch: float = rad_to_deg(sun_eul.x)
 	var sun_yaw: float = rad_to_deg(sun_eul.y)
-	sun_light.directional_shadow_max_distance = 36.0 if is_in else 44.0
+	sun_light.directional_shadow_max_distance = 56.0 if is_in else 68.0
 
 	var dir_to_sun: Vector3 = sun_basis.z.normalized()
 
@@ -1723,11 +1751,80 @@ func replace_command_resident_id(old_cid: String, new_cid: String) -> void:
 	validate_command_resident()
 
 
+func _snapshot_placed_block_sigs() -> Dictionary:
+	var out: Dictionary = {}
+	if scene_loader == null:
+		return out
+	for rec in scene_loader.spawned_records:
+		var rd: Dictionary = rec.get("data", {}) as Dictionary
+		var uid: String = String(rd.get("inst_uid", ""))
+		var rn: Node3D = rec.get("node", null) as Node3D
+		if uid.is_empty() or rn == null or not is_instance_valid(rn):
+			continue
+		if bool(rd.get("ground_item", false)):
+			continue
+		out[uid] = rn.global_position
+	return out
+
+
+func _notify_autonomy_of_newly_placed_furniture() -> void:
+	if scene_loader == null or autonomy_director == null or not autonomy_director.has_method("notify_newly_placed_furniture"):
+		_wb_pre_open_block_sigs.clear()
+		return
+	var after_sigs: Dictionary = _snapshot_placed_block_sigs()
+	var changed: Array[String] = []
+	for uid_k in after_sigs.keys():
+		var uid_s: String = String(uid_k)
+		if not _wb_pre_open_block_sigs.has(uid_s):
+			changed.append(uid_s)
+		else:
+			var p0: Vector3 = _wb_pre_open_block_sigs[uid_s] as Vector3
+			var p1: Vector3 = after_sigs[uid_s] as Vector3
+			if p0.distance_to(p1) > 0.25:
+				changed.append(uid_s)
+	_wb_pre_open_block_sigs.clear()
+	if not changed.is_empty():
+		autonomy_director.notify_newly_placed_furniture(changed)
+
+
 func _light_touch_resident(actor: ValleyResidentActor) -> Dictionary:
 	if actor == null or not is_instance_valid(actor):
 		return {}
 	ToyboxSfx.play_resident_chirp(actor.char_id, self)
-	var perception: Dictionary = actor.react_to_light_touch()
+	var is_rain_out: bool = scene_loader != null and (not scene_loader.is_indoor_scene) and scene_loader.scene_weather == "summer_rain"
+	var touch_ctx: Dictionary = {
+		"is_raining": is_rain_out,
+		"is_wet_or_cold": is_rain_out,
+		"is_hungry": false,
+		"is_sleepy": false,
+		"activity_kind": "",
+		"role": "",
+	}
+	if autonomy_director != null:
+		var active_c: Dictionary = autonomy_director.get_active_command(actor.char_id)
+		if not active_c.is_empty():
+			var verb_s: String = String(active_c.get("verb", "")).to_lower()
+			touch_ctx["active_verb"] = verb_s
+			if touch_ctx["activity_kind"] == "":
+				touch_ctx["activity_kind"] = verb_s
+		var active_a: Dictionary = autonomy_director.get_active_activity_for(actor.char_id)
+		var ak_s: String = String(active_a.get("kind", "")).to_lower()
+		if not ak_s.is_empty():
+			touch_ctx["activity_kind"] = ak_s
+		if ak_s == "reading":
+			touch_ctx["reading"] = true
+		var c_icons: Array = autonomy_director.get_resident_comfort_icons(actor.char_id)
+		touch_ctx["comfort_icons"] = c_icons
+		for ci_v in c_icons:
+			if ci_v is Dictionary:
+				var cid_k: String = String((ci_v as Dictionary).get("id", (ci_v as Dictionary).get("icon", ""))).to_lower()
+				if cid_k in ["hungry", "hunger", "starving"]:
+					touch_ctx["is_hungry"] = true
+				elif cid_k in ["cold", "wet", "chilly", "rain_wet"]:
+					touch_ctx["is_wet_or_cold"] = true
+				elif cid_k in ["sleepy", "tired", "drowsy", "exhausted"]:
+					touch_ctx["is_sleepy"] = true
+	var perception: Dictionary = actor.react_to_light_touch(touch_ctx)
 	if autonomy_director != null and autonomy_director.has_method("record_player_touch_perception"):
 		autonomy_director.record_player_touch_perception(actor, String(perception.get("feedback", "")))
 	if gameplay_runtime != null:
@@ -2046,6 +2143,8 @@ func _unhandled_input(event: InputEvent) -> void:
 				set_performance_tier(next_tier)
 				if world_session != null:
 					world_session.set_setting("performance_tier", next_tier)
+					if world_session.has_method("save_world"):
+						world_session.call("save_world")
 				if pocket_hud != null and pocket_hud.has_method("show_toast"):
 					pocket_hud.call("show_toast", "已开启轻快省电模式" if next_tier == "turbo" else "已恢复细腻画质模式")
 				return

@@ -39,6 +39,7 @@ var _hover_cursor_pos: Vector2 = Vector2.ZERO
 var _hover_hand_active: bool = false
 
 # --- Fishing 4-Beat & Catch Card ---
+var _active_player_cast_id: String = ""
 var _active_bite_cast_id: String = ""
 var _active_bite_actor_id: String = ""
 var _bite_elapsed_s: float = 0.0
@@ -47,8 +48,8 @@ var _water_fx_world_pos: Vector3 = Vector3.ZERO
 var _water_fx_kind: String = "" # "" | "ripple" | "nibble"
 var _water_fx_timer: float = 0.0
 var _last_overlay_draw_sig: int = -1
-var _water_ripples_ring: Array[Vector4] = [Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO]
-var _water_ripple_slot: int = 0
+var _water_ripples_meta: Array[Dictionary] = [] # [{ "pos": Vector2, "start_s": float, "max_r": float }]
+var _water_ripples_dirty: bool = false
 var _daily_rustle_rewards: Dictionary = {} # "day:uid" -> true
 
 var catch_card: UI.PocketShellPanel = null
@@ -57,6 +58,7 @@ var _catch_name_lbl: Label = null
 var _catch_meta_lbl: Label = null
 var _catch_star_icon: TextureRect = null
 var _catch_bag_btn: UI.PocketKeyButton = null
+var _catch_stock_btn: UI.PocketKeyButton = null
 var _catch_release_btn: UI.PocketKeyButton = null
 var _catch_auto_timer: float = 0.0
 var _active_catch_data: Dictionary = {}
@@ -163,11 +165,15 @@ func _build_catch_card() -> void:
 	btn_row.add_theme_constant_override("separation", 6)
 	right_col.add_child(btn_row)
 
-	_catch_bag_btn = UI.PocketKeyButton.new("", "收入随身口袋", false, "coral", Vector2(56, 26), false, "入包")
+	_catch_bag_btn = UI.PocketKeyButton.new("", "收入随身口袋", false, "coral", Vector2(52, 26), false, "入包")
 	_catch_bag_btn.pressed.connect(_confirm_catch_to_bag)
 	btn_row.add_child(_catch_bag_btn)
 
-	_catch_release_btn = UI.PocketKeyButton.new("", "放归水域", false, "normal", Vector2(56, 26), false, "放生")
+	_catch_stock_btn = UI.PocketKeyButton.new("", "放养进小岛池塘", false, "mint", Vector2(52, 26), false, "放养")
+	_catch_stock_btn.pressed.connect(_stock_active_catch_to_pond)
+	btn_row.add_child(_catch_stock_btn)
+
+	_catch_release_btn = UI.PocketKeyButton.new("", "放归水域", false, "normal", Vector2(52, 26), false, "放生")
 	_catch_release_btn.pressed.connect(_release_active_catch)
 	btn_row.add_child(_catch_release_btn)
 
@@ -228,14 +234,18 @@ func _process(delta: float) -> void:
 		_water_fx_timer = maxf(0.0, _water_fx_timer - dt)
 		if _water_fx_timer <= 0.0:
 			_water_fx_kind = ""
+	if not _water_ripples_meta.is_empty() or _water_ripples_dirty:
+		_sync_active_water_ripples()
 	if not _active_bite_cast_id.is_empty():
 		_bite_elapsed_s += dt
 		if not _bite_auto_reeled and _bite_elapsed_s >= FISHING_AUTO_FALLBACK_SEC:
-			_bite_auto_reeled = true
 			if runtime != null and runtime.fishing != null:
 				var c_d: Dictionary = runtime.fishing.get_cast(_active_bite_cast_id)
-				if String(c_d.get("phase", "")) == "biting":
-					runtime.fishing.player_reel(_active_bite_cast_id)
+				if String(c_d.get("phase", "")) == "biting" and _should_auto_reel_player_cast(c_d):
+					_bite_auto_reeled = true
+					var auto_r: Dictionary = runtime.fishing.player_reel(_active_bite_cast_id)
+					if bool(auto_r.get("ok", false)):
+						_notify_actor_fishing_phase(c_d, "reeling")
 		if _bite_elapsed_s >= FISHING_REEL_WINDOW_SEC:
 			_active_bite_cast_id = ""
 
@@ -321,9 +331,55 @@ func _world_to_screen(wp: Vector3) -> Vector2:
 # =============================================================================
 # World Mouse & Silent Space Input Dispatch
 # =============================================================================
+func _should_auto_reel_player_cast(c_d: Dictionary) -> bool:
+	if String(c_d.get("controller", "resident")) != "player":
+		return true
+	var hud = game.get("pocket_hud") if game != null else null
+	if hud != null and bool(hud.get("is_companion_quiet")):
+		return true
+	var win: Window = get_window()
+	if win != null and DisplayServer.get_name() != "headless" and not win.has_focus():
+		return true
+	return false
+
+
+func _notify_actor_fishing_phase(c_d: Dictionary, phase_name: String, extra: Dictionary = {}) -> void:
+	if scene_loader == null or c_d.is_empty():
+		return
+	var act: ValleyResidentActor = _find_actor_by_id(String(c_d.get("actor_id", "")))
+	if act == null:
+		return
+	var w_pos: Vector3 = Vector3.ZERO
+	if runtime != null and runtime.world_visuals != null and runtime.world_visuals.has_method("_resolve_cast_water_pos"):
+		w_pos = runtime.world_visuals.call("_resolve_cast_water_pos", c_d)
+	var ex: Dictionary = extra.duplicate(false)
+	ex["catalog"] = scene_loader.catalog
+	act.set_fishing_motion_phase(phase_name, w_pos, ex)
+
+
+func _try_early_reel_spook() -> bool:
+	if runtime == null or runtime.fishing == null or _active_player_cast_id.is_empty():
+		return false
+	var c_d: Dictionary = runtime.fishing.get_cast(_active_player_cast_id)
+	var ph: String = String(c_d.get("phase", ""))
+	if not (ph in ["waiting", "nibbling"]):
+		return false
+	var res: Dictionary = runtime.fishing.player_reel(_active_player_cast_id)
+	if String(res.get("result", "")) == "escaped":
+		ToyboxSfx.play("water_plop", self, 0.08)
+		_notify_actor_fishing_phase(c_d, "escaped", {"show_bubble": true})
+		var hud = game.get("pocket_hud") if game != null else null
+		if hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", "提竿太早，鱼儿受惊游走了")
+		return true
+	return false
+
+
 func handle_silent_space() -> bool:
 	if not _active_bite_cast_id.is_empty():
 		return try_reel_active_fishing()
+	if _try_early_reel_spook():
+		return true
 	return false
 
 
@@ -335,7 +391,10 @@ func try_reel_active_fishing() -> bool:
 	var res: Dictionary = runtime.fishing.player_reel(cast_id)
 	_active_bite_cast_id = ""
 	if bool(res.get("ok", false)):
-		UI.play_sfx("success", self)
+		var c_d: Dictionary = res.get("cast", runtime.fishing.get_cast(cast_id)) as Dictionary
+		_notify_actor_fishing_phase(c_d, "reeling")
+		_clear_bite_alert_bubble(String(c_d.get("actor_id", "")))
+		ToyboxSfx.play("water_plop", self, 0.08)
 		return true
 	return false
 
@@ -398,7 +457,7 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 				scene_loader.capability_bus.interact_with_asset_uid(scene_loader, fn_uid)
 				return true
 
-	# 4. Fallen fruit direct pickup or interactive water stone-plop ripple on outdoor ground
+	# 4. Fallen fruit direct pickup or interactive water stone-plop / early-reel spook on outdoor water
 	var hit_ground: Dictionary = _raycast_ground_point(screen_pos)
 	if bool(hit_ground.get("ok", false)):
 		var g_pos: Vector3 = hit_ground["pos"]
@@ -406,12 +465,55 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 			return true
 		var w_cell: Vector2i = _find_water_cell_at(g_pos)
 		if w_cell.x >= 0:
+			if not _active_player_cast_id.is_empty() and _try_early_reel_spook():
+				return true
 			_trigger_interactive_water_plop(g_pos)
 			return true
 
 	# 5. Empty ground deselect
 	if game.has_method("clear_command_resident"):
 		game.call("clear_command_resident")
+	return true
+
+
+func _resolve_tabletop_dish_item_for_record(rd: Dictionary) -> Dictionary:
+	if runtime == null or runtime.world_session == null or runtime.world_session.item_ledger == null:
+		return {}
+	var iid: String = String(rd.get("item_id", "")).strip_edges()
+	if iid.is_empty():
+		return {}
+	var it: Dictionary = runtime.world_session.item_ledger.get_item(iid)
+	if it.is_empty():
+		return {}
+	var loc: Dictionary = it.get("location", {}) if it.get("location", null) is Dictionary else {}
+	if String(loc.get("kind", "")) != "world_surface":
+		return {}
+	var ikind: String = String(it.get("kind", "")).to_lower()
+	var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+	var left: int = int(st.get("servings_left", st.get("servings_remaining", 0)))
+	if (ikind in ["food", "tea", "dish", "drink"]) and left > 0:
+		return it
+	return {}
+
+
+func _interact_with_mailbox(uid: String, rec: Dictionary, day_s: int) -> bool:
+	UI.play_sfx("tab", self)
+	var node: Node3D = rec.get("node", null) as Node3D
+	if node != null and is_instance_valid(node) and node.is_inside_tree():
+		var base_rot: Vector3 = node.rotation_degrees
+		var tw := node.create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		tw.tween_property(node, "rotation_degrees:z", base_rot.z + 6.5, 0.07)
+		tw.tween_property(node, "rotation_degrees:z", base_rot.z - 4.2, 0.09)
+		tw.tween_property(node, "rotation_degrees:z", base_rot.z, 0.09)
+	var notes: Array[String] = [
+		"信箱里躺着一张晴风群岛的问候明信片",
+		"海风捎来小摊今日新鲜到货的便签",
+		"信箱干干净净，木盖还带着阳光的暖意",
+		"夹着一片压平的秋叶书签",
+	]
+	var hud = game.get("pocket_hud") if game != null else null
+	if hud != null and hud.has_method("show_toast"):
+		hud.call("show_toast", notes[absi((day_s * 31) ^ uid.hash()) % notes.size()])
 	return true
 
 
@@ -468,6 +570,18 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 					if hud.has_method("sync_top_bar"):
 						hud.call("sync_top_bar")
 		return true
+
+	# Tabletop steaming dish/tea -> summon co-living residents to pull up chairs & dine together!
+	var dish_on_table: Dictionary = _resolve_tabletop_dish_item_for_record(rd)
+	if not dish_on_table.is_empty() and runtime != null:
+		var meal_res: Dictionary = runtime.host_tabletop_shared_meal(String(dish_on_table.get("item_id", "")))
+		if not bool(meal_res.get("ok", false)) and hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", String(meal_res.get("reason_zh", "暂时凑不齐餐位")))
+		return true
+
+	# Cottage wooden mailbox -> tactile wobble + cozy seasonal island note
+	if "mailbox" in bid:
+		return _interact_with_mailbox(uid, rec, day_s)
 
 	# Market stall -> open Shop modal
 	if uid == "starter_shop_01" or "market_stall" in bid or "shop_stall" in bid:
@@ -634,18 +748,20 @@ func _start_fishing_at_water_cell(water_cell: Vector2i) -> bool:
 		return true
 	var tg = game.get("terrain_grid") if game != null else null
 	var shore_pos: Vector3 = act.current_anchor_pos
+	var water_pos: Vector3 = shore_pos
 	if tg != null:
 		var s_res: Dictionary = runtime.fishing.find_shore_for_water(tg, water_cell)
 		if bool(s_res.get("ok", false)):
 			shore_pos = s_res["shore_pos"]
+			water_pos = s_res.get("water_pos", shore_pos) as Vector3
 		else:
 			if hud != null and hud.has_method("show_toast"):
 				hud.call("show_toast", "那处水岸走不到")
 			return true
-	return _dispatch_fishing_command(act.char_id, water_cell, shore_pos, "replace")
+	return _dispatch_fishing_command(act.char_id, water_cell, shore_pos, "replace", water_pos)
 
 
-func _dispatch_fishing_command(cid: String, water_cell: Vector2i, shore_pos: Vector3, mode_s: String) -> bool:
+func _dispatch_fishing_command(cid: String, water_cell: Vector2i, shore_pos: Vector3, mode_s: String, water_pos: Vector3 = Vector3.ZERO) -> bool:
 	var hud = game.get("pocket_hud") if game != null else null
 	var rod_chk: Dictionary = runtime.find_accessible_tool(cid, "fishing_rod")
 	if not bool(rod_chk.get("ok", false)):
@@ -656,23 +772,20 @@ func _dispatch_fishing_command(cid: String, water_cell: Vector2i, shore_pos: Vec
 	var res: Dictionary = autonomy_director.execute_player_command(cid, {
 		"verb": "fish",
 		"target_pos": [shore_pos.x, shore_pos.y, shore_pos.z],
-		"water_cell": water_cell,
+		"meta": {"water_cell": water_cell},
 	}, mode_s, "player")
 	if not bool(res.get("ok", false)):
 		if hud != null and hud.has_method("show_toast"):
 			hud.call("show_toast", String(res.get("reason_zh", "暂时不能去钓鱼")))
 		return false
-	if runtime != null and runtime.fishing != null:
-		var cast_res: Dictionary = runtime.fishing.start_cast({
-			"actor_id": cid,
-			"water_cell": water_cell,
-			"shore_pos": shore_pos,
-			"already_at_shore": false,
-			"controller": "player",
-			"scene_path": scene_loader.current_scene_path if scene_loader != null else "",
-		}, game.get("terrain_grid"), runtime.world_session.item_ledger if runtime.world_session != null else null)
-		if bool(cast_res.get("ok", false)):
-			_water_fx_world_pos = shore_pos
+	var disp: Dictionary = res.get("dispatch", {}) as Dictionary if res.get("dispatch", null) is Dictionary else {}
+	if not bool(res.get("queued", false)) and not disp.is_empty() and not bool(disp.get("ok", true)):
+		return false
+	if not bool(res.get("queued", false)) and runtime != null and runtime.fishing != null:
+		var active_c: Dictionary = runtime.fishing.get_active_cast_for(cid)
+		if not active_c.is_empty():
+			_active_player_cast_id = String(active_c.get("cast_id", ""))
+			_water_fx_world_pos = water_pos if water_pos != Vector3.ZERO else shore_pos
 			_water_fx_kind = "ripple"
 			_water_fx_timer = 0.9
 	if hud != null and hud.has_method("sync_top_bar"):
@@ -797,6 +910,23 @@ func build_context_actions_at(screen_pos: Vector2) -> Array[Dictionary]:
 		var meta: Dictionary = scene_loader.catalog.get_block(bid) if scene_loader.catalog != null else {}
 		var tags: Array = meta.get("tags", []) as Array if meta.get("tags", null) is Array else []
 		var item_short: String = _short_item_tag(bid, String(meta.get("label", "")))
+		var dish_ctx_it: Dictionary = _resolve_tabletop_dish_item_for_record(rd)
+		if not dish_ctx_it.is_empty():
+			actions.append({
+				"kind": "host_shared_meal",
+				"label": "招呼共餐",
+				"item_short": "料理",
+				"icon": "tea",
+				"dish_item_id": String(dish_ctx_it.get("item_id", "")),
+			})
+		if "mailbox" in bid:
+			actions.append({
+				"kind": "check_mailbox",
+				"label": "看信箱",
+				"item_short": "信箱",
+				"icon": "home",
+				"inst_uid": uid,
+			})
 
 		if uid == "starter_shop_01" or "market_stall" in bid or "shop" in bid:
 			actions.append({
@@ -892,7 +1022,7 @@ func build_context_actions_at(screen_pos: Vector2) -> Array[Dictionary]:
 			"icon": "fish",
 			"char_id": cid,
 			"water_cell": water_cell,
-			"cmd": {"verb": "fish", "target_pos": [fish_shore.x, fish_shore.y, fish_shore.z]},
+			"cmd": {"verb": "fish", "target_pos": [fish_shore.x, fish_shore.y, fish_shore.z], "meta": {"water_cell": water_cell}},
 		})
 	if bool(g_hit.get("ok", false)):
 		var gpos: Vector3 = g_hit["pos"]
@@ -936,6 +1066,19 @@ func _on_context_action_selected(act: Dictionary) -> void:
 
 func _execute_context_action(act: Dictionary) -> void:
 	var kind: String = String(act.get("kind", "command"))
+	if kind == "host_shared_meal":
+		if runtime != null:
+			var mr: Dictionary = runtime.host_tabletop_shared_meal(String(act.get("dish_item_id", "")))
+			var hud_m = game.get("pocket_hud") if game != null else null
+			if not bool(mr.get("ok", false)) and hud_m != null and hud_m.has_method("show_toast"):
+				hud_m.call("show_toast", String(mr.get("reason_zh", "暂时凑不齐餐位")))
+		return
+	if kind == "check_mailbox":
+		var mb_uid: String = String(act.get("inst_uid", ""))
+		var mb_rec: Dictionary = scene_loader.find_record_by_uid(mb_uid) if scene_loader != null else {}
+		var day_m: int = int(runtime.world_session.world_clock.day_serial) if (runtime != null and runtime.world_session != null and runtime.world_session.world_clock != null) else 1
+		_interact_with_mailbox(mb_uid, mb_rec, day_m)
+		return
 	if kind == "gift_choice":
 		var mode: String = String(act.get("gift_mode", "give"))
 		if runtime != null:
@@ -1053,8 +1196,13 @@ func _update_world_hover_hint(screen_pos: Vector2) -> void:
 				elif not String(dev_hit.get("inst_uid", "")).is_empty():
 					var uid: String = String(dev_hit["inst_uid"])
 					var rec: Dictionary = scene_loader.find_record_by_uid(uid)
-					var bid: String = String((rec.get("data", {}) as Dictionary).get("id", "")).to_lower()
-					if "tree_apple" in bid:
+					var rd_h: Dictionary = rec.get("data", {}) as Dictionary
+					var bid: String = String(rd_h.get("id", "")).to_lower()
+					if not _resolve_tabletop_dish_item_for_record(rd_h).is_empty():
+						next_label = "招呼共餐"
+					elif "mailbox" in bid:
+						next_label = "看信箱"
+					elif "tree_apple" in bid:
 						next_label = "摇果树"
 					elif uid == "starter_shop_01" or "market_stall" in bid:
 						next_label = "逛杂货摊"
@@ -1077,8 +1225,11 @@ func _update_world_hover_hint(screen_pos: Vector2) -> void:
 			if not String(dev_in.get("inst_uid", "")).is_empty():
 				var uid_i: String = String(dev_in["inst_uid"])
 				var rec_i: Dictionary = scene_loader.find_record_by_uid(uid_i)
-				var bid_i: String = String((rec_i.get("data", {}) as Dictionary).get("id", "")).to_lower()
-				if "cook_counter" in bid_i or "stove" in bid_i:
+				var rd_i: Dictionary = rec_i.get("data", {}) as Dictionary
+				var bid_i: String = String(rd_i.get("id", "")).to_lower()
+				if not _resolve_tabletop_dish_item_for_record(rd_i).is_empty():
+					next_label = "招呼共餐"
+				elif "cook_counter" in bid_i or "stove" in bid_i:
 					next_label = "生火做饭"
 
 	if next_label != _hover_hint_label:
@@ -1111,16 +1262,40 @@ func _trigger_interactive_water_plop(world_pos: Vector3) -> void:
 	_water_fx_world_pos = Vector3(world_pos.x, -0.18, world_pos.z)
 	_water_fx_kind = "ripple"
 	_water_fx_timer = 0.90
-	var tg = game.get("terrain_grid") if game != null else null
-	if tg != null and tg.get("mat_water") != null:
-		var now_t: float = float(Time.get_ticks_msec()) / 1000.0
-		_water_ripples_ring[_water_ripple_slot % 4] = Vector4(world_pos.x, world_pos.z, now_t, 1.0)
-		_water_ripple_slot += 1
-		var packed := PackedVector4Array()
-		for rv in _water_ripples_ring:
-			packed.append(rv)
-		(tg.mat_water as ShaderMaterial).set_shader_parameter("player_ripples", packed)
+	var now_t: float = float(Time.get_ticks_msec()) * 0.001
+	_water_ripples_meta.append({"pos": Vector2(world_pos.x, world_pos.z), "start_s": now_t, "max_r": 0.95})
+	while _water_ripples_meta.size() > 4:
+		_water_ripples_meta.pop_front()
+	_water_ripples_dirty = true
+	_sync_active_water_ripples()
+	if game != null and game.has_method("request_3d_frame"):
+		game.call("request_3d_frame", 6)
 	queue_redraw()
+
+
+func _sync_active_water_ripples() -> void:
+	var tg = game.get("terrain_grid") if game != null else null
+	if tg == null or tg.get("mat_water") == null:
+		_water_ripples_meta.clear()
+		_water_ripples_dirty = false
+		return
+	var now_t: float = float(Time.get_ticks_msec()) * 0.001
+	var kept: Array[Dictionary] = []
+	var packed := PackedVector4Array()
+	for entry in _water_ripples_meta:
+		var ph: float = (now_t - float(entry.get("start_s", now_t))) / 1.15
+		if ph >= 0.0 and ph < 1.0:
+			kept.append(entry)
+			var p2: Vector2 = entry["pos"] as Vector2
+			packed.append(Vector4(p2.x, p2.y, clampf(ph, 0.0, 0.999), float(entry.get("max_r", 0.95))))
+	_water_ripples_meta = kept
+	var cnt: int = packed.size()
+	while packed.size() < 4:
+		packed.append(Vector4(0.0, 0.0, 1.0, 0.5))
+	var wm: ShaderMaterial = tg.mat_water as ShaderMaterial
+	wm.set_shader_parameter("player_ripple_count", cnt)
+	wm.set_shader_parameter("player_ripples", packed)
+	_water_ripples_dirty = false
 
 
 func _find_water_cell_at(world_pos: Vector3) -> Vector2i:
@@ -1165,6 +1340,7 @@ func _clear_bite_alert_bubble(actor_id: String = "") -> void:
 
 
 func clear_transient_fishing_ui(clear_catch_card: bool = false) -> void:
+	_active_player_cast_id = ""
 	_active_bite_cast_id = ""
 	_bite_elapsed_s = 0.0
 	_bite_auto_reeled = false
@@ -1198,6 +1374,10 @@ func _on_fishing_event(ev: Dictionary) -> void:
 	var kind: String = String(ev.get("event", ""))
 	var cast_id: String = String(ev.get("cast_id", ""))
 	var ev_actor_id: String = String(ev.get("actor_id", ""))
+	if not cast_id.is_empty() and runtime != null and runtime.fishing != null:
+		var cast_chk: Dictionary = runtime.fishing.get_cast(cast_id)
+		if String(cast_chk.get("controller", "")) == "player":
+			_active_player_cast_id = cast_id
 	if kind == "phase_changed":
 		var ph: String = String(ev.get("phase", ""))
 		if ph == "waiting":
@@ -1209,11 +1389,16 @@ func _on_fishing_event(ev: Dictionary) -> void:
 			UI.play_sfx("hover", self)
 		elif ph in ["reeling", "done", "cancelled", "escaped", "missed"]:
 			_clear_bite_alert_bubble(ev_actor_id)
+	elif kind == "nibble":
+		_water_fx_kind = "nibble"
+		_water_fx_timer = 0.45
+		UI.play_sfx("hover", self)
 	elif kind == "bite_started":
 		_active_bite_cast_id = cast_id
 		_bite_elapsed_s = 0.0
 		_bite_auto_reeled = false
 		UI.play_sfx("bite", self)
+		ToyboxSfx.play("water_plop", self, 0.16)
 		if runtime != null and runtime.fishing != null:
 			var c_d: Dictionary = runtime.fishing.get_cast(cast_id)
 			var cid: String = String(c_d.get("actor_id", ev_actor_id))
@@ -1224,8 +1409,16 @@ func _on_fishing_event(ev: Dictionary) -> void:
 	elif kind == "landed" or kind == "caught":
 		_active_bite_cast_id = ""
 		_clear_bite_alert_bubble(ev_actor_id)
+		ToyboxSfx.play("cook_chime", self)
 		show_catch_card(ev)
+	elif kind == "fishing_ended":
+		if cast_id == _active_player_cast_id:
+			_active_player_cast_id = ""
+		_active_bite_cast_id = ""
+		_clear_bite_alert_bubble(ev_actor_id)
 	elif kind in ["missed", "escaped", "cancelled"]:
+		if kind == "cancelled" and cast_id == _active_player_cast_id:
+			_active_player_cast_id = ""
 		_active_bite_cast_id = ""
 		_clear_bite_alert_bubble(ev_actor_id)
 
@@ -1262,9 +1455,13 @@ func show_catch_card(ev: Dictionary) -> void:
 	if _catch_art != null and _catch_art.has_method("set_item"):
 		_catch_art.call("set_item", item_preview, baker)
 
+	var can_stock_here: bool = scene_loader != null and not scene_loader.is_indoor_scene and not scene_loader.current_scene_path.begins_with("guest://")
+	if _catch_stock_btn != null:
+		_catch_stock_btn.visible = can_stock_here
 	var win_sz: Vector2 = _active_win_size()
 	var is_compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
-	var card_sz: Vector2 = Vector2(184.0, 92.0) if is_compact else Vector2(212.0, 104.0)
+	var card_w: float = (218.0 if can_stock_here else 184.0) if is_compact else (246.0 if can_stock_here else 212.0)
+	var card_sz: Vector2 = Vector2(card_w, 92.0 if is_compact else 104.0)
 	catch_card.custom_minimum_size = card_sz
 	catch_card.size = card_sz
 	catch_card.position = Vector2(
@@ -1283,11 +1480,27 @@ func _confirm_catch_to_bag() -> void:
 	_active_catch_data.clear()
 
 
+func _stock_active_catch_to_pond() -> void:
+	var item_id: String = String(_active_catch_data.get("item_id", ""))
+	var hud = game.get("pocket_hud") if game != null else null
+	if not item_id.is_empty() and runtime != null:
+		var st_res: Dictionary = runtime.stock_caught_fish_to_pond(item_id)
+		if bool(st_res.get("ok", false)):
+			if hud != null and hud.has_method("show_toast"):
+				hud.call("show_toast", "已放养进岛上池塘")
+		elif hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", String(st_res.get("reason_zh", "暂时无法放养")))
+	if catch_card != null:
+		catch_card.visible = false
+	_catch_auto_timer = 0.0
+	_active_catch_data.clear()
+
+
 func _release_active_catch() -> void:
 	var item_id: String = String(_active_catch_data.get("item_id", ""))
 	if not item_id.is_empty() and runtime != null and runtime.world_session != null and runtime.world_session.item_ledger != null:
 		runtime.world_session.commit_item_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
-			return runtime.world_session.item_ledger.consume_item(item_id, "player")
+			return runtime.world_session.item_ledger.consume_item(item_id, "")
 		)
 	if catch_card != null:
 		catch_card.visible = false

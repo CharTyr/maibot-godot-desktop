@@ -146,7 +146,7 @@ vec2 sampleBuildingChemistry(vec2 world_xz) {
 		}
 		vec4 br = bldg_rects[i];
 		vec2 delta = world_xz - br.xy;
-		if (dot(delta, delta) > 64.0) {
+		if (dot(delta, delta) > 256.0) {
 			continue;
 		}
 		vec2 axis = footprint_axis[i];
@@ -170,7 +170,7 @@ float sampleRainShelter(vec2 world_xz, vec2 wp, float fallback_chem) {
 			}
 			vec4 sr = shelter_rects[i];
 			vec2 delta = world_xz - sr.xy;
-			if (dot(delta, delta) > 81.0) {
+			if (dot(delta, delta) > 256.0) {
 				continue;
 			}
 			vec2 axis = shelter_axes[i];
@@ -453,11 +453,11 @@ void fragment() {
 
 	float sunnyDayLift = clamp((1.0 - clamp(time_shade_bias * 0.85, 0.0, 1.0)) * (1.0 - mv_climate.x * 0.72 - precip_amount * 0.45), 0.0, 1.0);
 
-	// 1. Velvet meadow turf base (1-tap prebaked 128x128 RGBA8 LUT eliminates 21 hash21 calls/px)
-	vec4 lutSample = has_noise_lut ? textureLod(meadow_noise_lut, wp * (1.0 / 128.0), 0.0) : vec4(0.0);
+	// 1. Velvet meadow turf base (1-tap prebaked 256x256 RGBA8 LUT over 512 wp = 32m period, matching original wavelengths)
+	vec4 lutSample = has_noise_lut ? textureLod(meadow_noise_lut, wp * (1.0 / 512.0), 0.0) : vec4(0.0);
 	float macroPatch = has_noise_lut ? lutSample.r : fbm2(wp * 0.010);
 	float midPatch   = has_noise_lut ? lutSample.g : vnoise(wp * 0.042 + vec2(31.4, 12.8));
-	float microGrain = has_noise_lut ? lutSample.a : hash21(wp);
+	float microGrain = hash21(wp);
 	float breezeSwell = (mv_fast_sin(v_world_pos.x * 0.36 + v_world_pos.z * 0.24 - TIME * 1.15) * 0.5 + 0.5) * clamp(wind_strength * 1.75, 0.0, 1.0);
 
 	vec3 turfDeep = mix(grass_shade, grass_base, 0.24);
@@ -606,7 +606,7 @@ void fragment() {
 
 	bool canGrowTufts = !turbo_mode
 		&& !far_apron
-		&& abs(v_world_pos.x) < 25.0 && abs(v_world_pos.z) < 21.0
+		&& abs(v_world_pos.x) < 52.0 && abs(v_world_pos.z) < 42.0
 		&& !(onConstructed && hereSurf == 4)
 		&& !(onConstructed && insideDist > 8.8)
 		&& !insideBldg
@@ -617,7 +617,6 @@ void fragment() {
 		bool hasNearbyMouse = dot(wp - mouse_wp, wp - mouse_wp) < 260.0;
 		float spawnThresh = 0.82 - grass_density * 0.48;
 		vec3 pixelBaseWind = evalPixelBaseWind(v_world_pos.xz);
-		float pixelClumpBase = has_noise_lut ? lutSample.b : fbm2(wp * 0.017 + vec2(5.2, -9.4));
 		vec2 cellFracPx = wp - vec2(baseCell) * CELL;
 		int dy_max = (cellFracPx.y >= 2.75) ? 2 : 1;
 		int dx_min = -1;
@@ -643,8 +642,9 @@ void fragment() {
 					continue;
 				}
 
+				float rootClumpBase = has_noise_lut ? textureLod(meadow_noise_lut, root * (1.0 / 512.0), 0.0).b : fbm2(root * 0.017 + vec2(5.2, -9.4));
 				float subClump = hash21(cf + vec2(13.1, 29.7));
-				float approxDensity = pixelClumpBase * 0.74 + subClump * 0.26;
+				float approxDensity = rootClumpBase * 0.74 + subClump * 0.26;
 				if (approxDensity + densityMargin < spawnThresh) {
 					continue;
 				}
@@ -920,13 +920,21 @@ void light() {
 		float clean_sh = smoothstep(0.24, 0.82, sh);
 		vec3 lit_mul = mix(shadow_col, vec3(1.00, 0.995, 0.98), clean_sh);
 		lit_mul *= max(1.0 - time_shade_bias * 0.21, 0.45);
-		vec3 sun_spark = mix(vec3(1.00, 0.95, 0.80), vec3(1.00, 0.78, 0.50), dusk_mix) * (wet_sun_spark * clean_sh * 0.52);
-		DIFFUSE_LIGHT += lit_mul * night_tint + sun_spark / max(ALBEDO, vec3(0.04));
+		DIFFUSE_LIGHT += lit_mul * night_tint;
+		if (wet_sun_spark > 0.001) {
+			vec3 sun_glint_col = mix(vec3(1.00, 0.95, 0.80), vec3(1.00, 0.78, 0.50), dusk_mix);
+			SPECULAR_LIGHT += sun_glint_col * (wet_sun_spark * clean_sh * 0.46);
+		}
 	} else {
 		float a = clamp(ATTENUATION, 0.0, 1.0);
 		float s_att = (a * a * (3.0 - 2.0 * a));
-		float gloss_boost = 1.0 + wet_gloss * 0.68;
+		float gloss_boost = 1.0 + wet_gloss * 0.42;
 		vec3 raw_e = LIGHT_COLOR * (s_att * 0.78 * gloss_boost);
 		DIFFUSE_LIGHT += raw_e / (vec3(1.0) + raw_e * 0.92);
+		if (wet_gloss > 0.02) {
+			float across = exp(-pow(LIGHT.x * 3.8, 2.0));
+			float light_streak = wet_gloss * across * smoothstep(0.04, 0.62, LIGHT.z);
+			SPECULAR_LIGHT += min(vec3(0.52), LIGHT_COLOR * a * light_streak * 0.56);
+		}
 	}
 }

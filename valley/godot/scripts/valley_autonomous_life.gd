@@ -2889,6 +2889,7 @@ func _tick_scheduler_watchdog(dt_sec: float, stale_threshold_s: float = 1.0) -> 
 	var cleaned: Array[String] = []
 	var snap: Dictionary = action_scheduler.export_snapshot()
 	var ws = _get_world_session()
+	var rt_wd = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
 	for raw_cid in snap.keys():
 		var cid: String = String(raw_cid)
 		var slot: Dictionary = snap[cid] as Dictionary
@@ -2897,9 +2898,16 @@ func _tick_scheduler_watchdog(dt_sec: float, stale_threshold_s: float = 1.0) -> 
 			_stale_slot_age.erase(cid)
 			continue
 		var act: ValleyResidentActor = _find_actor(cid)
+		var has_live_cast: bool = (
+			String(active_cmd.get("verb", "")).to_lower() == "fish"
+			and rt_wd != null
+			and rt_wd.get("fishing") != null
+			and not rt_wd.fishing.get_active_cast_for(cid).is_empty()
+		)
 		var is_alive: bool = (
 			navigation_service.has_pending_portal(cid)
 			or _timed_commands.has(cid)
+			or has_live_cast
 			or (ws != null and ws.activities.has(cid))
 			or (act != null and act.state in [
 				ValleyResidentActor.State.WALKING,
@@ -3135,7 +3143,42 @@ func _dispatch_scheduled_command(cid: String, cmd: Dictionary) -> Dictionary:
 			var goal_v: Vector3 = act.current_anchor_pos
 			var focus_v: Vector3 = Vector3.ZERO
 			var needs_walk: bool = false
-			if not target_uid.is_empty():
+			var raw_wc: Variant = cmd.get("water_cell", meta.get("water_cell", null))
+			if verb == "fish" and raw_wc != null and rt_disp != null and rt_disp.get("fishing") != null:
+				var tg_f = main_ctrl.get("terrain_grid") if main_ctrl != null else null
+				var wc_f: Vector2i = raw_wc if raw_wc is Vector2i else Vector2i.ZERO
+				if raw_wc is Array and (raw_wc as Array).size() >= 2:
+					wc_f = Vector2i(int((raw_wc as Array)[0]), int((raw_wc as Array)[1]))
+				goal_v = _parse_target_pos(cmd.get("target_pos", null), act.current_anchor_pos)
+				focus_v = goal_v
+				if tg_f != null:
+					var sh_f: Dictionary = rt_disp.fishing.find_shore_for_water(tg_f, wc_f)
+					if not bool(sh_f.get("ok", false)):
+						return _fail_and_advance(cid, "那处水岸走不到")
+					goal_v = sh_f["shore_pos"]
+					focus_v = sh_f["water_pos"]
+				var w_pos_arr: Array = [focus_v.x, focus_v.y, focus_v.z]
+				cmd["water_pos"] = w_pos_arr
+				action_scheduler.set_active_meta(cid, "water_pos", w_pos_arr)
+				needs_walk = act.current_anchor_pos.distance_to(goal_v) > 0.95
+				var prev_cast: Dictionary = rt_disp.fishing.get_active_cast_for(cid)
+				if not prev_cast.is_empty():
+					rt_disp.fishing.cancel_cast(String(prev_cast.get("cast_id", "")), "replaced")
+				var ws_f = _get_world_session()
+				var cast_res: Dictionary = rt_disp.fishing.start_cast({
+					"actor_id": act.char_id,
+					"water_cell": wc_f,
+					"shore_pos": goal_v,
+					"already_at_shore": false,
+					"controller": "player" if src_str == "player" else "resident",
+					"scene_path": scene_loader.current_scene_path if scene_loader != null else "",
+					"day_serial": int(ws_f.world_clock.day_serial) if (ws_f != null and ws_f.world_clock != null) else 1,
+				}, tg_f, ws_f.item_ledger if ws_f != null else null)
+				if not bool(cast_res.get("ok", false)):
+					var c_reason: String = String(cast_res.get("reason", ""))
+					var c_msg: String = "口袋已满" if "full" in c_reason else "暂时无法抛竿"
+					return _fail_and_advance(cid, c_msg)
+			elif not target_uid.is_empty():
 				var rec_t: Dictionary = scene_loader.find_record_by_uid(target_uid)
 				if rec_t.is_empty() or not is_instance_valid(rec_t.get("node", null)):
 					var miss_msg: String = "找不到那盏灯" if verb == "light" else "找不到目标"
@@ -3359,13 +3402,20 @@ func _complete_or_hold_scheduled_verb(
 
 	match verb:
 		"fish":
-			act.set_activity_posture("fishing", focus_pos, scene_loader.catalog)
+			if not act.held_item_id.is_empty() and ws_v != null and ws_v.item_ledger != null:
+				ws_v.item_ledger.stow_held_item(scene_loader, act.char_id, act.held_item_id)
+			var cmd_meta: Dictionary = cmd.get("meta", {}) as Dictionary if cmd.get("meta", null) is Dictionary else {}
+			var raw_wpos: Variant = cmd.get("water_pos", cmd_meta.get("water_pos", null))
+			var fish_focus: Vector3 = _parse_target_pos(raw_wpos, focus_pos) if raw_wpos != null else focus_pos
+			act.set_activity_posture("fishing", fish_focus, scene_loader.catalog)
 			if rt_v != null and rt_v.get("fishing") != null:
 				var cur_cast: Dictionary = rt_v.fishing.get_active_cast_for(cid)
-				if not cur_cast.is_empty() and String(cur_cast.get("phase", "")) == "walking_to_shore":
-					rt_v.fishing.arrive_at_shore(String(cur_cast.get("cast_id", "")))
+				if not cur_cast.is_empty():
+					if String(cur_cast.get("phase", "")) == "walking_to_shore":
+						rt_v.fishing.arrive_at_shore(String(cur_cast.get("cast_id", "")))
+					act.set_fishing_motion_phase("casting", fish_focus, {"catalog": scene_loader.catalog})
 					if dur_s <= 0.0:
-						dur_s = 12.0
+						return
 		"forage":
 			act.set_activity_posture("foraging", focus_pos, scene_loader.catalog)
 			if rt_v != null and rt_v.get("foraging") != null and ws_v != null and ws_v.item_ledger != null:
@@ -3478,3 +3528,112 @@ func _complete_or_hold_scheduled_verb(
 
 	var comp_res: Dictionary = action_scheduler.complete_active(cid, {"verb": verb, "target_uid": target_uid})
 	_dispatch_next_from_scheduler(cid, comp_res)
+
+
+func on_fishing_activity_event(ev: Dictionary) -> void:
+	if scene_loader == null:
+		return
+	var rt_e = main_ctrl.get("gameplay_runtime") if main_ctrl != null else null
+	var cast_id: String = String(ev.get("cast_id", ""))
+	var c_d: Dictionary = rt_e.fishing.get_cast(cast_id) if (rt_e != null and rt_e.get("fishing") != null and not cast_id.is_empty()) else {}
+	var actor_id: String = String(ev.get("actor_id", c_d.get("actor_id", ""))).strip_edges()
+	if actor_id.is_empty():
+		return
+	var cid: String = actor_id.to_lower()
+	var act: ValleyResidentActor = _find_actor(cid)
+	var ev_kind: String = String(ev.get("event", ""))
+	var w_pos: Vector3 = Vector3.ZERO
+	if not c_d.is_empty() and rt_e != null and rt_e.get("world_visuals") != null and rt_e.world_visuals.has_method("_resolve_cast_water_pos"):
+		w_pos = rt_e.world_visuals.call("_resolve_cast_water_pos", c_d)
+
+	if act != null and is_instance_valid(act):
+		if ev_kind != "fishing_ended" and act.equipped_prop_id != "fishing_rod" and act.held_item_id.is_empty() and scene_loader.catalog != null:
+			act.equip_handheld_prop(scene_loader.catalog, "fishing_rod")
+			act.set_meta("auto_activity_prop", true)
+		match ev_kind:
+			"phase_changed", "returned_to_waiting":
+				var ph_n: String = String(ev.get("phase", "waiting"))
+				act.set_fishing_motion_phase(ph_n, w_pos, {"catalog": scene_loader.catalog})
+			"nibble":
+				act.set_fishing_motion_phase("nibble_pulse", w_pos, {"catalog": scene_loader.catalog})
+			"bite_started":
+				act.set_fishing_motion_phase("biting", w_pos, {"catalog": scene_loader.catalog})
+			"resident_hooked":
+				act.set_fishing_motion_phase("reeling", w_pos, {"catalog": scene_loader.catalog})
+			"landed", "caught":
+				var catch_d: Dictionary = ev.get("catch", ev) as Dictionary if ev.get("catch", null) is Dictionary else ev
+				var spec_d: Dictionary = catch_d.get("specimen", {}) as Dictionary if catch_d.get("specimen", null) is Dictionary else {}
+				act.set_fishing_motion_phase("landed", w_pos, {"catalog": scene_loader.catalog, "specimen": spec_d, "show_bubble": true})
+			"escaped":
+				act.set_fishing_motion_phase("escaped", w_pos, {"catalog": scene_loader.catalog, "show_bubble": true})
+			"fishing_ended":
+				act.clear_activity_posture()
+
+	if ev_kind == "fishing_ended":
+		var active_cmd: Dictionary = action_scheduler.get_active_command(cid)
+		if not active_cmd.is_empty() and String(active_cmd.get("verb", "")).to_lower() == "fish" and not _timed_commands.has(cid):
+			var comp_f: Dictionary = action_scheduler.complete_active(cid, {"verb": "fish", "reason": String(ev.get("reason", ""))})
+			_dispatch_next_from_scheduler(cid, comp_f)
+
+
+func notify_newly_placed_furniture(changed_uids: Array) -> Dictionary:
+	if scene_loader == null or changed_uids.is_empty() or scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "curious_actors": 0}
+	_affordance_epoch += 1
+	_affordance_cache_key = ""
+	_affordance_static_cache.clear()
+	_ensure_nav_ready()
+	_rebind_actors()
+
+	var ws = _get_world_session()
+	var assigned: int = 0
+	var used_uids: Dictionary = {}
+	for act in scene_loader.resident_actors:
+		if not is_instance_valid(act) or assigned >= 2:
+			continue
+		var cid: String = act.char_id.to_lower()
+		if action_scheduler.get_active_priority(cid) > ActionSchedulerScript.PRIO_AUTONOMY:
+			continue
+		if ws != null and ws.activities.has(cid):
+			continue
+		var picked_uid: String = ""
+		var picked_rec: Dictionary = {}
+		var best_d: float = 1.0e9
+		for raw_uid in changed_uids:
+			var uid_s: String = String(raw_uid).strip_edges()
+			if uid_s.is_empty() or used_uids.has(uid_s):
+				continue
+			var rec_f: Dictionary = scene_loader.find_record_by_uid(uid_s)
+			if rec_f.is_empty() or not is_instance_valid(rec_f.get("node", null)):
+				continue
+			var fn: Node3D = rec_f["node"] as Node3D
+			var d: float = act.current_anchor_pos.distance_to(fn.global_position)
+			if d < best_d:
+				best_d = d
+				picked_uid = uid_s
+				picked_rec = rec_f
+		if picked_uid.is_empty():
+			continue
+		used_uids[picked_uid] = true
+		var bid: String = String((picked_rec.get("data", {}) as Dictionary).get("id", "")).to_lower()
+		var meta: Dictionary = scene_loader.catalog.get_block(bid) if scene_loader.catalog != null else {}
+		var tags: Array = meta.get("tags", []) as Array if meta.get("tags", null) is Array else []
+		var lbl: String = _clean_consumer_label(String(meta.get("label", "")), "新家具")
+		if act.state == ValleyResidentActor.State.STANDING:
+			act.trigger_greet_hop()
+		act.show_pixel_bubble("happy", "新家具", 2.6)
+		var want_verb: String = "walk"
+		if "seat" in bid or "chair" in bid or "bench" in bid or "sofa" in bid or "bed" in bid or tags.has("seating"):
+			want_verb = "sit"
+		elif "lamp" in bid or "lantern" in bid or "sconce" in bid or tags.has("lighting"):
+			want_verb = "light"
+		elif "tea" in bid or "coffee" in bid:
+			want_verb = "tea"
+		execute_player_command(act.char_id, {
+			"verb": want_verb,
+			"target_uid": picked_uid,
+			"label_zh": "看看" + lbl,
+		}, "replace", "autonomous")
+		_record_event("new_furniture_curiosity", act.char_id, picked_uid, "好奇走近新添置的%s" % lbl)
+		assigned += 1
+	return {"ok": assigned > 0, "curious_actors": assigned}

@@ -12,14 +12,24 @@ var runtime = null
 
 var _fruits_root: Node3D = null
 var _fish_shadows_root: Node3D = null
+var _stocked_fish_root: Node3D = null
 var _garden_root: Node3D = null
 var _bobbers_root: Node3D = null
 var _cooking_fx_root: Node3D = null
+var _table_steam_root: Node3D = null
 var _cooking_rigs: Dictionary = {} # station_uid -> { "root": Node3D, "puffs": Array[MeshInstance3D], "t": float }
+var _table_steam_rigs: Dictionary = {} # item_id -> { "root": Node3D, "puffs": Array[MeshInstance3D], "t": float }
 
 var _fish_swim_agents: Array[Dictionary] = []
+var _stocked_swim_agents: Array[Dictionary] = []
 var _tree_shakes: Dictionary = {} # uid -> { "node": Node3D, "t": float, "dur": float, "orig_rot_z": float }
 var _bobber_rigs: Dictionary = {} # cast_id -> { "root": Node3D, "bobber": MeshInstance3D, "line": MeshInstance3D, "splash": Node3D }
+var _known_ground_fruits: Dictionary = {}
+var _fruits_bootstrapped: bool = false
+var _fruits_tracked_scene: String = ""
+var _apple_drops: Array[Dictionary] = []
+var _ripe_sparkles: Array[Node3D] = []
+var _sim_t: float = 0.0
 
 var _mat_cache: Dictionary = {}
 var _mat_water_shadow: StandardMaterial3D = null
@@ -44,6 +54,10 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_runtime) -> void:
 	_fish_shadows_root.name = "WorldFishShadowsRoot"
 	add_child(_fish_shadows_root)
 
+	_stocked_fish_root = Node3D.new()
+	_stocked_fish_root.name = "WorldStockedFishRoot"
+	add_child(_stocked_fish_root)
+
 	_garden_root = Node3D.new()
 	_garden_root.name = "WorldGardenCropsRoot"
 	add_child(_garden_root)
@@ -55,6 +69,10 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_runtime) -> void:
 	_cooking_fx_root = Node3D.new()
 	_cooking_fx_root.name = "WorldCookingFxRoot"
 	add_child(_cooking_fx_root)
+
+	_table_steam_root = Node3D.new()
+	_table_steam_root.name = "WorldTableSteamRoot"
+	add_child(_table_steam_root)
 
 	_init_shared_materials()
 
@@ -115,6 +133,9 @@ func _get_palette_mat(ramp_name: String, step_idx: int = 1) -> StandardMaterial3
 			"foliage_meadow": col = Color("#637C55")
 			"wood_dark": col = Color("#694C42")
 			"fabric_coral": col = Color("#EE895C")
+			"fabric_teal": col = Color("#68AEA8")
+			"brass_gold": col = Color("#EAC465")
+			"iron_dark": col = Color("#4D5366")
 			"wall_cream": col = Color("#FAF4E6")
 			"wall_butter": col = Color("#F2DFAB")
 			"roof_terracotta": col = Color("#C96B49")
@@ -141,14 +162,24 @@ func _clear_children(n: Node3D) -> void:
 func sync_all() -> void:
 	_clear_bobbers()
 	_clear_children(_cooking_fx_root)
+	_clear_children(_table_steam_root)
 	_cooking_rigs.clear()
+	_table_steam_rigs.clear()
+	_fruits_bootstrapped = false
+	_known_ground_fruits.clear()
+	_apple_drops.clear()
 	_sync_fruits()
 	_sync_fish_shadows()
+	_sync_stocked_fish()
 	_sync_garden_plants()
 
 
 func sync_fruits() -> void:
 	_sync_fruits()
+
+
+func sync_stocked_fish() -> void:
+	_sync_stocked_fish()
 
 
 func sync_garden_plants() -> void:
@@ -157,9 +188,14 @@ func sync_garden_plants() -> void:
 
 func _sync_fruits() -> void:
 	_clear_children(_fruits_root)
+	_apple_drops.clear()
 	if scene_loader == null or runtime == null or runtime.foraging == null:
 		return
 	var sc_path: String = scene_loader.current_scene_path
+	if sc_path != _fruits_tracked_scene:
+		_fruits_tracked_scene = sc_path
+		_fruits_bootstrapped = false
+		_known_ground_fruits.clear()
 	if sc_path.begins_with("guest://") or scene_loader.is_indoor_scene:
 		return
 	var fruits: Array[Dictionary] = runtime.foraging.list_fruits_in_scene(sc_path)
@@ -171,6 +207,7 @@ func _sync_fruits() -> void:
 		Vector3(0.84, 2.24, -0.25),
 		Vector3(0.12, 2.68, -0.68),
 	]
+	var next_ground_set: Dictionary = {}
 	for f in fruits:
 		var st: String = String(f.get("state", ""))
 		if st == "harvested":
@@ -189,6 +226,7 @@ func _sync_fruits() -> void:
 			apple_n.position = apple_pos
 			_fruits_root.add_child(apple_n)
 		elif st == "world_ground":
+			next_ground_set[fuid] = true
 			var p_v: Variant = f.get("pos", Vector3.ZERO)
 			var gp: Vector3 = p_v if p_v is Vector3 else Vector3.ZERO
 			if p_v is Array and (p_v as Array).size() >= 3:
@@ -198,11 +236,49 @@ func _sync_fruits() -> void:
 			var ground_apple: Node3D = _build_apple_mesh_node(0.28, true, fuid)
 			ground_apple.position = Vector3(gp.x, gy + 0.04, gp.z)
 			_fruits_root.add_child(ground_apple)
+			if _fruits_bootstrapped and not _known_ground_fruits.has(fuid):
+				var v_wrap: Node3D = ground_apple.get_node_or_null("AppleVisualWrap") as Node3D
+				if v_wrap != null:
+					var start_off := Vector3(0.0, 1.85, 0.0)
+					var tid_g: String = String(f.get("tree_id", ""))
+					var slot_g: int = int(f.get("fruit_slot", 0))
+					var rec_g: Dictionary = scene_loader.find_record_by_uid(tid_g)
+					if not rec_g.is_empty() and is_instance_valid(rec_g.get("node", null)):
+						var tn_g: Node3D = rec_g["node"] as Node3D
+						var br_pos: Vector3 = tn_g.global_position + tree_slot_offsets[slot_g % tree_slot_offsets.size()]
+						start_off = br_pos - ground_apple.position
+					v_wrap.position = start_off
+					var puff_n := Node3D.new()
+					puff_n.name = "DropGrassPuff"
+					puff_n.visible = false
+					for p_off in [Vector3(0.16, 0.04, 0.08), Vector3(-0.15, 0.04, 0.10), Vector3(0.02, 0.04, -0.16)]:
+						var pm_i := MeshInstance3D.new()
+						var p_bm := BoxMesh.new()
+						p_bm.size = Vector3(0.09, 0.07, 0.09)
+						pm_i.mesh = p_bm
+						pm_i.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+						pm_i.material_override = _get_palette_mat("foliage_meadow", 0)
+						pm_i.position = p_off
+						puff_n.add_child(pm_i)
+					ground_apple.add_child(puff_n)
+					_apple_drops.append({
+						"wrap": v_wrap,
+						"puff": puff_n,
+						"start_off": start_off,
+						"t": 0.0,
+						"dur": 0.52,
+					})
+	_known_ground_fruits = next_ground_set
+	_fruits_bootstrapped = true
 
 
 func _build_apple_mesh_node(scale_m: float, pickable_ground: bool, fruit_uid: String) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Fruit_" + fruit_uid
+
+	var vis_wrap := Node3D.new()
+	vis_wrap.name = "AppleVisualWrap"
+	root.add_child(vis_wrap)
 
 	var body := MeshInstance3D.new()
 	var bm := BoxMesh.new()
@@ -211,7 +287,7 @@ func _build_apple_mesh_node(scale_m: float, pickable_ground: bool, fruit_uid: St
 	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.material_override = _get_palette_mat("roof_berry_red", 1)
 	body.position = Vector3(0.0, scale_m * 0.46, 0.0)
-	root.add_child(body)
+	vis_wrap.add_child(body)
 
 	var stem := MeshInstance3D.new()
 	var sm := BoxMesh.new()
@@ -220,7 +296,7 @@ func _build_apple_mesh_node(scale_m: float, pickable_ground: bool, fruit_uid: St
 	stem.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	stem.material_override = _get_palette_mat("wood_dark", 1)
 	stem.position = Vector3(0.0, scale_m * 1.0, 0.0)
-	root.add_child(stem)
+	vis_wrap.add_child(stem)
 
 	var leaf := MeshInstance3D.new()
 	var lm := BoxMesh.new()
@@ -230,7 +306,7 @@ func _build_apple_mesh_node(scale_m: float, pickable_ground: bool, fruit_uid: St
 	leaf.material_override = _get_palette_mat("foliage_meadow", 0)
 	leaf.position = Vector3(scale_m * 0.22, scale_m * 0.98, 0.0)
 	leaf.rotation_degrees = Vector3(0.0, 18.0, -16.0)
-	root.add_child(leaf)
+	vis_wrap.add_child(leaf)
 
 	if pickable_ground:
 		var sb := StaticBody3D.new()
@@ -359,8 +435,88 @@ func _build_fish_shadow_node(cell: Vector2i, length_m: float, idx: int) -> Node3
 	return root
 
 
+func _sync_stocked_fish() -> void:
+	_clear_children(_stocked_fish_root)
+	_stocked_swim_agents.clear()
+	if scene_loader == null or game == null or runtime == null or runtime.fishing == null:
+		return
+	if scene_loader.is_indoor_scene or scene_loader.current_scene_path.begins_with("guest://"):
+		return
+	var tg = game.get("terrain_grid")
+	if tg == null or not bool(tg.get("is_active")):
+		return
+	var sc_path: String = scene_loader.current_scene_path
+	var entries: Array[Dictionary] = runtime.fishing.get_stocked_fish_in_scene(sc_path)
+	var cell_sz: float = maxf(0.5, float(tg.get("cell_size_m")))
+	for idx in range(entries.size()):
+		var entry: Dictionary = entries[idx]
+		var wc_v: Variant = entry.get("water_cell", Vector2i.ZERO)
+		var wc: Vector2i = wc_v if wc_v is Vector2i else Vector2i.ZERO
+		if wc_v is Array and (wc_v as Array).size() >= 2:
+			wc = Vector2i(int((wc_v as Array)[0]), int((wc_v as Array)[1]))
+		if not tg.is_in_bounds(wc.x, wc.y) or not tg.is_water(wc.x, wc.y):
+			continue
+		var ctr: Vector3 = tg.cell_center_world(wc.x, wc.y)
+		var wy: float = tg.tier_y(int(tg.get_level(wc.x, wc.y))) - ValleyTerrainGrid.WATER_DROP
+		var spec: Dictionary = entry.get("specimen", {}) as Dictionary if entry.get("specimen", null) is Dictionary else {}
+		var len_m: float = clampf(float(spec.get("length_mm", 220)) / 700.0, 0.24, 0.48)
+		var sid: String = String(spec.get("species_id", "")).to_lower()
+		var pvar: String = String(spec.get("pattern_variant", "")).to_lower()
+		var ramp_s: String = "fabric_teal"
+		if bool(spec.get("is_rare_variant", false)) or "gold" in sid or "koi" in sid or "gold" in pvar:
+			ramp_s = "brass_gold"
+		elif "carp" in sid or "salmon" in sid or "trout" in sid or "coral" in pvar or "red" in pvar:
+			ramp_s = "fabric_coral"
+		var sf_node: Node3D = _build_stocked_fish_node(String(entry.get("item_id", str(idx))), len_m, ramp_s)
+		sf_node.position = Vector3(ctr.x, wy - 0.035, ctr.z)
+		_stocked_fish_root.add_child(sf_node)
+		_stocked_swim_agents.append({
+			"node": sf_node,
+			"radius": minf(cell_sz * 0.34, 0.68),
+			"phase": float(idx) * 1.9 + 0.4,
+			"speed": 1.05 + float(idx % 3) * 0.22,
+		})
+
+
+func _build_stocked_fish_node(item_id: String, length_m: float, ramp_name: String) -> Node3D:
+	var root := Node3D.new()
+	root.name = "StockedFish_" + item_id
+	var vis := Node3D.new()
+	vis.name = "StockedVisual"
+	root.add_child(vis)
+
+	var body := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = Vector3(length_m * 0.46, 0.11, length_m)
+	body.mesh = bm
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	body.material_override = _get_palette_mat(ramp_name, 0)
+	vis.add_child(body)
+
+	var belly := MeshInstance3D.new()
+	var blm := BoxMesh.new()
+	blm.size = Vector3(length_m * 0.40, 0.05, length_m * 0.78)
+	belly.mesh = blm
+	belly.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	belly.material_override = _get_palette_mat("wall_cream", 0)
+	belly.position = Vector3(0.0, -0.04, 0.02)
+	vis.add_child(belly)
+
+	var tail := MeshInstance3D.new()
+	tail.name = "TailFin"
+	var tm := BoxMesh.new()
+	tm.size = Vector3(length_m * 0.54, 0.09, length_m * 0.36)
+	tail.mesh = tm
+	tail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	tail.material_override = _get_palette_mat(ramp_name, 1)
+	tail.position = Vector3(0.0, 0.01, -length_m * 0.62)
+	vis.add_child(tail)
+	return root
+
+
 func _sync_garden_plants() -> void:
 	_clear_children(_garden_root)
+	_ripe_sparkles.clear()
 	if scene_loader == null or runtime == null or runtime.garden == null:
 		return
 	var sc_path: String = scene_loader.current_scene_path
@@ -416,10 +572,12 @@ func _sync_garden_plants() -> void:
 			var base_pos: Vector3 = pnode.global_position + Vector3(world_off.x, soil_y - 0.02, world_off.z)
 			var sid: String = String(pl.get("species_id", "daisy"))
 			var pdef: Dictionary = runtime.garden.get_species(sid)
+			var pid_s: String = String(pl.get("plant_id", ""))
 			var req_g: int = maxi(1, int(pdef.get("growth_days", 3)))
 			var done_g: int = int(pl.get("growth_days", 0))
 			var prog: float = clampf(float(done_g) / float(req_g), 0.0, 1.0)
-			var ready: bool = int(pl.get("yield_remaining", 0)) > 0 or prog >= 1.0
+			var can_h: bool = (not pid_s.is_empty()) and bool(runtime.garden.can_harvest(pid_s, false).get("ok", false))
+			var ready: bool = can_h or int(pl.get("yield_remaining", 0)) > 0 or prog >= 1.0
 			var wilted: bool = bool(pl.get("wilted", false))
 			var plant_n := _build_garden_plant_node(pl, pdef, prog, ready, wilted)
 			plant_n.position = base_pos
@@ -443,7 +601,7 @@ func _build_garden_plant_node(pl: Dictionary, pdef: Dictionary, prog: float, rea
 	mound.position = Vector3(0.0, 0.02, 0.0)
 	root.add_child(mound)
 
-	if prog < 0.35:
+	if prog < 0.35 and not ready:
 		# Tiny twin sprout
 		for sx in [-0.05, 0.05]:
 			var sp := MeshInstance3D.new()
@@ -454,7 +612,7 @@ func _build_garden_plant_node(pl: Dictionary, pdef: Dictionary, prog: float, rea
 			sp.position = Vector3(sx, 0.09, 0.0)
 			sp.rotation_degrees = Vector3(0.0, 0.0, -24.0 if sx < 0.0 else 24.0)
 			root.add_child(sp)
-	elif prog < 0.70:
+	elif prog < 0.70 and not ready:
 		# Leafy stem
 		var stem := MeshInstance3D.new()
 		var stm := BoxMesh.new()
@@ -506,6 +664,17 @@ func _build_garden_plant_node(pl: Dictionary, pdef: Dictionary, prog: float, rea
 				fruit2.material_override = _get_palette_mat(bloom_r, 1)
 				fruit2.position = Vector3(-0.11, 0.33, -0.07)
 				root.add_child(fruit2)
+			if ready:
+				var dew := MeshInstance3D.new()
+				dew.name = "RipeDewSparkle"
+				var dwm := BoxMesh.new()
+				dwm.size = Vector3(0.085, 0.085, 0.085)
+				dew.mesh = dwm
+				dew.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				dew.material_override = _mat_splash
+				dew.position = Vector3(0.10, 0.56, 0.06)
+				root.add_child(dew)
+				_ripe_sparkles.append(dew)
 	return root
 
 
@@ -522,16 +691,74 @@ func _process(delta: float) -> void:
 	var dt: float = minf(delta, 0.1)
 	if dt <= 0.0:
 		return
+	_sim_t += dt
 
 	_tick_cooking_simmer_fx(dt)
+	_tick_tabletop_dish_steam_fx(dt)
+	if not _apple_drops.is_empty():
+		_tick_apple_drops(dt)
+	if not _ripe_sparkles.is_empty():
+		for si in range(_ripe_sparkles.size()):
+			var sp_n: Node3D = _ripe_sparkles[si]
+			if is_instance_valid(sp_n):
+				sp_n.position.y = 0.55 + sin(_sim_t * 2.6 + float(si) * 1.3) * 0.035
 
-	# 1. Swim pond fish visuals inside stationary cell colliders (zero physics broadphase BVH churn!)
-	for fa in _fish_swim_agents:
+	# Resolve active cast bobber target for pond fish shadow stalking
+	var stalk_cast: Dictionary = {}
+	var stalk_bob_wp := Vector3.ZERO
+	var stalk_agent_idx: int = -1
+	if runtime != null and runtime.fishing != null and scene_loader != null and not runtime.fishing.casts.is_empty():
+		var cur_sc: String = scene_loader.current_scene_path
+		for cid_k in runtime.fishing.casts.keys():
+			var cd: Dictionary = runtime.fishing.casts[cid_k]
+			var c_ph: String = String(cd.get("phase", "ended"))
+			if String(cd.get("scene_path", "")) == cur_sc and c_ph in ["waiting", "nibbling", "biting", "reeling", "escaped"]:
+				stalk_cast = cd
+				stalk_bob_wp = _resolve_cast_water_pos(cd)
+				break
+		if not stalk_cast.is_empty():
+			var best_fd: float = 4.2
+			for fi in range(_fish_swim_agents.size()):
+				var f_ctr: Vector3 = _fish_swim_agents[fi]["center"]
+				var fd: float = Vector2(f_ctr.x - stalk_bob_wp.x, f_ctr.z - stalk_bob_wp.z).length()
+				if fd < best_fd:
+					best_fd = fd
+					stalk_agent_idx = fi
+
+	# 1. Swim pond fish visuals inside stationary cell colliders (with bobber stalking & pecking!)
+	for fi in range(_fish_swim_agents.size()):
+		var fa: Dictionary = _fish_swim_agents[fi]
 		var fn: Node3D = fa.get("node", null) as Node3D
 		if fn == null or not is_instance_valid(fn):
 			continue
 		var vis_n: Node3D = fn.get_node_or_null("FishVisual") as Node3D
 		var target_n: Node3D = vis_n if vis_n != null else fn
+		if fi == stalk_agent_idx and vis_n != null:
+			var c_ph2: String = String(stalk_cast.get("phase", "waiting"))
+			var c_el: float = float(stalk_cast.get("phase_elapsed", 0.0))
+			var f_ctr2: Vector3 = fa["center"]
+			var rel_bob := Vector3(stalk_bob_wp.x - f_ctr2.x, 0.0, stalk_bob_wp.z - f_ctr2.z)
+			if rel_bob.length() > 1.85:
+				rel_bob = rel_bob.normalized() * 1.85
+			var approach_dir: Vector3 = rel_bob.normalized() if rel_bob.length_squared() > 0.002 else Vector3.BACK
+			var want_pos := Vector3.ZERO
+			var want_yaw: float = atan2(approach_dir.x, approach_dir.z)
+			match c_ph2:
+				"waiting":
+					want_pos = rel_bob - approach_dir * 0.42 + Vector3(sin(_sim_t * 2.2) * 0.08, 0.0, cos(_sim_t * 1.8) * 0.08)
+				"nibbling":
+					var peck: float = 0.14 + 0.18 * (1.0 - absf(sin(c_el * 12.0)))
+					want_pos = rel_bob - approach_dir * peck
+				"biting", "reeling":
+					want_pos = rel_bob - approach_dir * 0.08
+					want_yaw += sin(_sim_t * 26.0) * 0.28
+				"escaped":
+					want_pos = -approach_dir * minf(0.85, 0.25 + c_el * 1.4)
+					want_yaw = atan2(-approach_dir.x, -approach_dir.z)
+			vis_n.position = vis_n.position.lerp(want_pos, clampf(dt * 8.5, 0.0, 1.0))
+			target_n.rotation.y = lerp_angle(target_n.rotation.y, want_yaw, clampf(dt * 11.0, 0.0, 1.0))
+			continue
+
 		var ph: float = float(fa["phase"]) + dt * float(fa["speed"])
 		fa["phase"] = ph
 		var r: float = float(fa["radius"])
@@ -540,12 +767,34 @@ func _process(delta: float) -> void:
 		var dx: float = -sin(ph) * r
 		var dz: float = cos(ph * 1.4) * r * 0.72 * 1.4
 		if vis_n != null:
-			vis_n.position = Vector3(lx, 0.0, lz)
+			vis_n.position = vis_n.position.lerp(Vector3(lx, 0.0, lz), clampf(dt * 5.0, 0.0, 1.0))
 		else:
 			var ctr: Vector3 = fa["center"]
 			fn.position = Vector3(ctr.x + lx, ctr.y, ctr.z + lz)
 		if absf(dx) + absf(dz) > 0.001:
 			target_n.rotation.y = atan2(dx, dz)
+
+	# 1b. Swim stocked colorful pond fish
+	for sa in _stocked_swim_agents:
+		var sfn: Node3D = sa.get("node", null) as Node3D
+		if sfn == null or not is_instance_valid(sfn):
+			continue
+		var svis: Node3D = sfn.get_node_or_null("StockedVisual") as Node3D
+		if svis == null:
+			continue
+		var sph: float = float(sa["phase"]) + dt * float(sa["speed"])
+		sa["phase"] = sph
+		var sr: float = float(sa["radius"])
+		var slx: float = sin(sph) * sr
+		var slz: float = sin(sph * 2.0) * sr * 0.56
+		var sdx: float = cos(sph) * sr
+		var sdz: float = cos(sph * 2.0) * sr * 1.12
+		svis.position = Vector3(slx, sin(sph * 3.0) * 0.015, slz)
+		if absf(sdx) + absf(sdz) > 0.001:
+			svis.rotation.y = atan2(sdx, sdz)
+		var stail: Node3D = svis.get_node_or_null("TailFin") as Node3D
+		if stail != null:
+			stail.rotation.y = sin(sph * 9.0) * 0.28
 
 	# 2. Tree shake wobble (fast skip when idle)
 	if not _tree_shakes.is_empty():
@@ -714,11 +963,118 @@ func _resolve_actor_rod_tip(actor_id: String, fallback_wp: Vector3) -> Vector3:
 		var low: String = actor_id.to_lower()
 		for act in scene_loader.resident_actors:
 			if is_instance_valid(act) and act.char_id.to_lower() == low:
+				if act.has_method("get_fishing_rod_tip_world_pos"):
+					return act.get_fishing_rod_tip_world_pos(fallback_wp)
 				var dir_to_w: Vector3 = fallback_wp - act.global_position
 				dir_to_w.y = 0.0
 				var fwd: Vector3 = dir_to_w.normalized() if dir_to_w.length_squared() > 0.01 else Vector3.FORWARD
-				return act.global_position + fwd * 0.95 + Vector3(0.0, 1.52, 0.0)
+				return act.global_position + fwd * 1.15 + Vector3(0.0, 1.54, 0.0)
 	return fallback_wp + Vector3(1.2, 1.6, -0.8)
+
+
+func _tick_apple_drops(dt: float) -> void:
+	for i in range(_apple_drops.size() - 1, -1, -1):
+		var d: Dictionary = _apple_drops[i]
+		var wrap: Node3D = d.get("wrap", null) as Node3D
+		var puff: Node3D = d.get("puff", null) as Node3D
+		if wrap == null or not is_instance_valid(wrap):
+			_apple_drops.remove_at(i)
+			continue
+		var t: float = float(d["t"]) + dt
+		var dur: float = maxf(0.1, float(d["dur"]))
+		d["t"] = t
+		var prog: float = clampf(t / dur, 0.0, 1.0)
+		var start_off: Vector3 = d["start_off"]
+		if prog >= 1.0:
+			wrap.position = Vector3.ZERO
+			if puff != null and is_instance_valid(puff):
+				puff.queue_free()
+			_apple_drops.remove_at(i)
+			continue
+		if prog < 0.56:
+			var f_t: float = prog / 0.56
+			var xz_off: Vector3 = Vector3(start_off.x, 0.0, start_off.z) * (1.0 - f_t)
+			var y_off: float = maxf(0.4, start_off.y) * (1.0 - f_t * f_t)
+			wrap.position = Vector3(xz_off.x, y_off, xz_off.z)
+		elif prog < 0.82:
+			var b1_t: float = (prog - 0.56) / 0.26
+			wrap.position = Vector3(0.0, sin(b1_t * PI) * 0.34, 0.0)
+			if puff != null and is_instance_valid(puff):
+				puff.visible = true
+				puff.scale = Vector3.ONE * (1.0 + b1_t * 0.75)
+				puff.position.y = b1_t * 0.14
+		else:
+			var b2_t: float = (prog - 0.82) / 0.18
+			wrap.position = Vector3(0.0, sin(b2_t * PI) * 0.11, 0.0)
+			if puff != null and is_instance_valid(puff):
+				puff.visible = false
+		_apple_drops[i] = d
+
+
+func _tick_tabletop_dish_steam_fx(dt: float) -> void:
+	if _table_steam_root == null or scene_loader == null or runtime == null or runtime.world_session == null:
+		return
+	var ledger = runtime.world_session.item_ledger
+	if ledger == null:
+		return
+	var cur_sc: String = scene_loader.current_scene_path
+	var active_hot_items: Dictionary = {}
+	for iid_k in ledger.items.keys():
+		var it: Dictionary = ledger.items[iid_k]
+		var ikind: String = String(it.get("kind", "")).to_lower()
+		if not (ikind in ["food", "tea", "dish", "drink"]):
+			continue
+		var loc: Dictionary = it.get("location", {}) if it.get("location", null) is Dictionary else {}
+		if String(loc.get("kind", "")) != "world_surface" or String(loc.get("scene_path", "")) != cur_sc:
+			continue
+		var st: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+		var temp_c: float = float(st.get("temp_c", 20.0))
+		var servings: int = int(st.get("servings_left", st.get("servings_remaining", 1)))
+		if temp_c >= 45.0 and servings > 0:
+			active_hot_items[String(iid_k)] = temp_c
+
+	for iid_s in active_hot_items.keys():
+		var rec_it: Dictionary = scene_loader.find_record_by_item_id(String(iid_s))
+		if rec_it.is_empty() or not is_instance_valid(rec_it.get("node", null)):
+			continue
+		var d_node: Node3D = rec_it["node"] as Node3D
+		if not _table_steam_rigs.has(iid_s):
+			var s_root := Node3D.new()
+			s_root.name = "TableDishSteam_" + String(iid_s)
+			var puffs: Array[MeshInstance3D] = []
+			for pi in range(2):
+				var p_mi := MeshInstance3D.new()
+				var pm := BoxMesh.new()
+				pm.size = Vector3(0.10, 0.09, 0.10)
+				p_mi.mesh = pm
+				p_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				p_mi.material_override = _mat_splash
+				s_root.add_child(p_mi)
+				puffs.append(p_mi)
+			_table_steam_root.add_child(s_root)
+			_table_steam_rigs[iid_s] = {"root": s_root, "puffs": puffs, "t": float(absi(String(iid_s).hash()) % 10) * 0.17}
+		var s_rig: Dictionary = _table_steam_rigs[iid_s]
+		var sr_node: Node3D = s_rig["root"] as Node3D
+		sr_node.global_position = d_node.global_position + Vector3(0.0, 0.16, 0.0)
+		var nt: float = float(s_rig["t"]) + dt
+		s_rig["t"] = nt
+		var hot_ratio: float = clampf((float(active_hot_items[iid_s]) - 45.0) / 40.0, 0.35, 1.0)
+		var sp_arr: Array = s_rig["puffs"] as Array
+		for pi2 in range(sp_arr.size()):
+			var p_mi2: MeshInstance3D = sp_arr[pi2] as MeshInstance3D
+			var cyc: float = fposmod(nt * 0.72 + float(pi2) * 0.5, 1.0)
+			p_mi2.position = Vector3(sin(nt * 2.1 + float(pi2) * 2.6) * 0.07, 0.08 + cyc * 0.52, cos(nt * 1.7 + float(pi2)) * 0.05)
+			p_mi2.scale = Vector3.ONE * maxf(0.14, sin(cyc * PI) * hot_ratio)
+
+	var stale_hot: Array[String] = []
+	for ex_id in _table_steam_rigs.keys():
+		if not active_hot_items.has(ex_id):
+			stale_hot.append(String(ex_id))
+	for sh_id in stale_hot:
+		var old_sr: Dictionary = _table_steam_rigs[sh_id]
+		if is_instance_valid(old_sr.get("root", null)):
+			(old_sr["root"] as Node3D).queue_free()
+		_table_steam_rigs.erase(sh_id)
 
 
 func _tick_cooking_simmer_fx(dt: float) -> void:

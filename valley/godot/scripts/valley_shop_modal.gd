@@ -15,6 +15,7 @@ var _wallet_lbl: Label = null
 var _tab_btns: Array[Button] = []
 var _list_vbox: VBoxContainer = null
 var _status_lbl: Label = null
+var _go_decorate_btn: UI.PocketKeyButton = null
 var _art_previews: Array[Control] = []
 var _bound_baker: UgcThumbnailBaker = null
 
@@ -96,6 +97,11 @@ func _init() -> void:
 	_status_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
 	tab_row.add_child(_status_lbl)
 
+	_go_decorate_btn = UI.PocketKeyButton.new("hammer", "立刻布置新买的家园家具", false, "mint", Vector2(78, 28), false, "去布置")
+	_go_decorate_btn.visible = false
+	_go_decorate_btn.pressed.connect(_on_go_decorate_pressed)
+	tab_row.add_child(_go_decorate_btn)
+
 	var lcd := UI.PocketLcdPanel.new(false, 10, 10, 8)
 	lcd.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	root_v.add_child(lcd)
@@ -128,6 +134,8 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 
 func set_active_tab(idx: int) -> void:
 	active_tab = clampi(idx, 0, 2)
+	if _go_decorate_btn != null:
+		_go_decorate_btn.visible = false
 	refresh()
 
 
@@ -431,9 +439,40 @@ func sell_item(item_id: String, confirm_protected: bool = false, seller_id: Stri
 	return res
 
 
+func _is_furniture_tx_item(it: Dictionary) -> bool:
+	if it.is_empty():
+		return false
+	var ik: String = String(it.get("kind", "")).strip_edges().to_lower()
+	if ik in ["furniture", "decor", "placeable", "lighting", "seating"]:
+		return true
+	return not (ik in ["tool", "seed", "ingredient", "pantry", "fish", "fruit", "food", "tea", "dish", "drink", "book", ""])
+
+
+func _on_go_decorate_pressed() -> void:
+	if _go_decorate_btn != null:
+		_go_decorate_btn.visible = false
+	closed.emit()
+	if game == null:
+		return
+	var wb = game.get("workbench")
+	var hud = game.get("pocket_hud")
+	if wb != null:
+		if game.has_method("_sync_workbench_formal_decor_contract"):
+			game.call("_sync_workbench_formal_decor_contract")
+		wb.set_workbench_open(true)
+		if hud != null and hud.has_method("sync_all_state"):
+			hud.call("sync_all_state")
+
+
 func _show_tx_feedback(res: Dictionary, ok_msg: String) -> void:
 	if bool(res.get("ok", false)):
-		_status_lbl.text = ok_msg
+		var bought_it: Dictionary = res.get("item", {}) as Dictionary if res.get("item", null) is Dictionary else {}
+		if _is_furniture_tx_item(bought_it):
+			_status_lbl.text = "已收入家装袋"
+			if _go_decorate_btn != null:
+				_go_decorate_btn.visible = true
+		else:
+			_status_lbl.text = ok_msg
 	else:
 		var reason: String = String(res.get("reason", ""))
 		match reason:

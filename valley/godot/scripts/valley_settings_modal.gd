@@ -112,10 +112,10 @@ func _init() -> void:
 	off_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	body.add_child(off_row)
 	off_row.add_child(UI.make_label("时差偏移", UI.COL_LIGHT_TEXT, 12))
-	var minus_btn := _make_toggle_btn("-1时", func() -> void: _step_offset(-1))
-	minus_btn.custom_minimum_size = Vector2(46, 26)
-	var plus_btn := _make_toggle_btn("+1时", func() -> void: _step_offset(1))
-	plus_btn.custom_minimum_size = Vector2(46, 26)
+	var minus_btn := UI.PocketKeyButton.new("", "减少一小时", false, "normal", Vector2(46, 28), false, "-1时")
+	minus_btn.pressed.connect(func() -> void: _step_offset(-1))
+	var plus_btn := UI.PocketKeyButton.new("", "增加一小时", false, "normal", Vector2(46, 28), false, "+1时")
+	plus_btn.pressed.connect(func() -> void: _step_offset(1))
 	_offset_lbl = UI.make_label("0 时", UI.COL_LIGHT_TEXT, 12)
 	_offset_lbl.custom_minimum_size = Vector2(56, 20)
 	_offset_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -126,14 +126,16 @@ func _init() -> void:
 	off_row.add_child(plus_btn)
 	off_row.add_child(apply_off_btn)
 
-	# 4. Audio toggles
+	# 4. Audio white-noise & SFX volume levels (cycle: 轻柔 / 适中 / 充盈 / 关)
 	var audio_row := HBoxContainer.new()
 	audio_row.add_theme_constant_override("separation", 8)
 	audio_row.alignment = BoxContainer.ALIGNMENT_CENTER
 	body.add_child(audio_row)
-	audio_row.add_child(UI.make_label("声音开关", UI.COL_LIGHT_TEXT, 12))
-	_btn_amb_mute = _make_toggle_btn("环境音：开", _toggle_ambience)
-	_btn_sfx_mute = _make_toggle_btn("音效：开", _toggle_sfx)
+	audio_row.add_child(UI.make_label("声音调节", UI.COL_LIGHT_TEXT, 12))
+	_btn_amb_mute = _make_toggle_btn("环境音：轻柔", _toggle_ambience)
+	_btn_amb_mute.custom_minimum_size = Vector2(104, 28)
+	_btn_sfx_mute = _make_toggle_btn("音效：轻柔", _toggle_sfx)
+	_btn_sfx_mute.custom_minimum_size = Vector2(92, 28)
 	audio_row.add_child(_btn_amb_mute)
 	audio_row.add_child(_btn_sfx_mute)
 
@@ -214,12 +216,14 @@ func refresh() -> void:
 		_offset_hours = int(roundf(float(cur_sec) / 3600.0))
 	_update_offset_label()
 
-	var amb_m: bool = bool(ws.settings.get("ambience_muted", false))
-	var sfx_m: bool = bool(ws.settings.get("sfx_muted", false))
-	_btn_amb_mute.text = "环境音：关" if amb_m else "环境音：开"
-	_btn_sfx_mute.text = "音效：关" if sfx_m else "音效：开"
-	_style_toggle(_btn_amb_mute, not amb_m)
-	_style_toggle(_btn_sfx_mute, not sfx_m)
+	var amb_lv: String = _resolve_volume_level(ws.settings, "ambience_volume", "ambience_muted")
+	var sfx_lv: String = _resolve_volume_level(ws.settings, "sfx_volume", "sfx_muted")
+	var amb_names: Dictionary = {"off": "关", "soft": "轻柔", "medium": "适中", "full": "充盈"}
+	var sfx_names: Dictionary = {"off": "关", "soft": "轻柔", "medium": "适中", "full": "清脆"}
+	_btn_amb_mute.text = "环境音：%s" % String(amb_names.get(amb_lv, "轻柔"))
+	_btn_sfx_mute.text = "音效：%s" % String(sfx_names.get(sfx_lv, "轻柔"))
+	_style_toggle(_btn_amb_mute, amb_lv != "off")
+	_style_toggle(_btn_sfx_mute, sfx_lv != "off")
 	var cur_tier: String = String(game.get("performance_tier")) if game.get("performance_tier") != null else String(ws.settings.get("performance_tier", "quality"))
 	_style_toggle(_btn_tier_quality, cur_tier != "turbo")
 	_style_toggle(_btn_tier_turbo, cur_tier == "turbo")
@@ -320,14 +324,29 @@ func _set_perf_tier(tier: String) -> void:
 	settings_changed.emit()
 
 
+static func _resolve_volume_level(settings: Dictionary, vol_key: String, mute_key: String) -> String:
+	if bool(settings.get(mute_key, false)):
+		return "off"
+	var lv: String = String(settings.get(vol_key, "soft")).strip_edges().to_lower()
+	return lv if lv in ["off", "soft", "medium", "full"] else "soft"
+
+
+static func _next_volume_level(cur: String) -> String:
+	var order: Array[String] = ["soft", "medium", "full", "off"]
+	var idx: int = order.find(cur)
+	return order[(idx + 1) % order.size()] if idx >= 0 else "soft"
+
+
 func _toggle_ambience() -> void:
 	if game == null:
 		return
 	var ws = game.get("world_session")
 	if ws == null:
 		return
-	var cur: bool = bool(ws.settings.get("ambience_muted", false))
-	ws.set_setting("ambience_muted", not cur)
+	var cur_lv: String = _resolve_volume_level(ws.settings, "ambience_volume", "ambience_muted")
+	var next_lv: String = _next_volume_level(cur_lv)
+	ws.set_setting("ambience_volume", next_lv)
+	ws.set_setting("ambience_muted", next_lv == "off")
 	if game.has_method("_apply_saved_audio_settings"):
 		game.call("_apply_saved_audio_settings")
 	if game.has_method("save_world") and ws.store != null:
@@ -342,10 +361,14 @@ func _toggle_sfx() -> void:
 	var ws = game.get("world_session")
 	if ws == null:
 		return
-	var cur: bool = bool(ws.settings.get("sfx_muted", false))
-	ws.set_setting("sfx_muted", not cur)
+	var cur_lv: String = _resolve_volume_level(ws.settings, "sfx_volume", "sfx_muted")
+	var next_lv: String = _next_volume_level(cur_lv)
+	ws.set_setting("sfx_volume", next_lv)
+	ws.set_setting("sfx_muted", next_lv == "off")
 	if game.has_method("_apply_saved_audio_settings"):
 		game.call("_apply_saved_audio_settings")
+	if next_lv != "off":
+		UI.play_sfx("tab", self)
 	if game.has_method("save_world") and ws.store != null:
 		game.call("save_world")
 	refresh()

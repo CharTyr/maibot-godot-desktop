@@ -28,7 +28,8 @@ const DIRECTIONAL_PROPS: Array[String] = [
 	"paintbrush",
 	"palette_brush",
 	"wrench",
-	"wrench_tool"
+	"wrench_tool",
+	"fishing_rod"
 ]
 
 # 保留向后兼容常量只读视图，运行时实际统一走 ValleyCharacterRegistry
@@ -153,6 +154,18 @@ var _walk_speed: float = 4.4
 var _walk_facing_back: bool = false
 const ARRIVAL_HEIGHT_M := 0.14
 var _walk_stuck_accum: float = 0.0
+
+# --- 6 阶段垂钓角色与 3D 鱼竿编舞状态 + 轻触情境连击 ---
+var _fishing_phase: String = ""
+var _fishing_phase_t: float = 0.0
+var _fishing_water_pos: Vector3 = Vector3.ZERO
+var _fishing_pulse_timer: float = 0.0
+var _fishing_bite_hop_timer: float = 0.0
+var _fishing_celebrate_timer: float = 0.0
+var _fishing_trophy_node: Node3D = null
+var _fishing_trophy_timer: float = 0.0
+var _last_touch_ms: int = 0
+var _touch_combo: int = 0
 
 
 func setup_resident(
@@ -509,14 +522,49 @@ func get_state_name() -> String:
 	return "unknown"
 
 
-func react_to_light_touch() -> Dictionary:
+func react_to_light_touch(context_hint: Dictionary = {}) -> Dictionary:
+	var now_ms: int = Time.get_ticks_msec()
+	if _last_touch_ms > 0 and (now_ms - _last_touch_ms) <= 2200:
+		_touch_combo += 1
+	else:
+		_touch_combo = 1
+	_last_touch_ms = now_ms
+
 	var feedback: String = "icon"
 	if state == State.STANDING:
+		_greet_hop_dur = 0.29 if (_touch_combo >= 3 and _fishing_phase.is_empty()) else 0.24
 		trigger_greet_hop()
 		feedback = "hop_and_icon"
 	else:
-		_forced_blink_timer = maxf(_forced_blink_timer, 0.14)
-	show_pixel_bubble("heart", "", 1.8)
+		_forced_blink_timer = maxf(_forced_blink_timer, 0.16)
+
+	var chosen_emote: String = "heart"
+	var act_kind: String = String(context_hint.get("activity_kind", "")).to_lower()
+	var role_kind: String = String(context_hint.get("role", "")).to_lower()
+	if _fishing_phase == "biting":
+		chosen_emote = "alert"
+	elif _fishing_phase in ["waiting", "nibbling", "reeling"]:
+		chosen_emote = "think"
+	elif equipped_prop_id == "book" or act_kind == "reading":
+		chosen_emote = "book" if _touch_combo == 1 else "heart"
+	elif equipped_prop_id in ["coffee_cup", "tea_cup", "croissant", "pastry"] or active_activity_posture in ["tea", "cooking"]:
+		chosen_emote = "coffee" if _touch_combo == 1 else "happy"
+	elif equipped_prop_id == "music_sheet" or role_kind == "musical_stage":
+		chosen_emote = "music"
+	elif equipped_prop_id in ["watering_can", "flower_bouquet", "apple_fruit"] or active_activity_posture in ["watering", "foraging"]:
+		chosen_emote = "leaf"
+	elif bool(context_hint.get("is_wet_or_cold", false)):
+		chosen_emote = "sweat"
+	elif bool(context_hint.get("is_hungry", false)):
+		chosen_emote = "coffee"
+	elif bool(context_hint.get("is_sleepy", false)):
+		chosen_emote = "think"
+	elif _touch_combo == 2:
+		chosen_emote = "happy"
+	elif _touch_combo >= 3:
+		chosen_emote = "music" if (_touch_combo % 2 == 1) else "chat"
+
+	show_pixel_bubble(chosen_emote, "", 1.8)
 	light_touch_count += 1
 	var perception := {
 		"seq": light_touch_count,
@@ -524,7 +572,9 @@ func react_to_light_touch() -> Dictionary:
 		"char_id": char_id,
 		"state": get_state_name(),
 		"feedback": feedback,
-		"ticks_msec": Time.get_ticks_msec()
+		"emote": chosen_emote,
+		"combo": _touch_combo,
+		"ticks_msec": now_ms
 	}
 	last_touch_perception = perception.duplicate(true)
 	recent_perceptions.append(perception)
@@ -600,9 +650,10 @@ func set_activity_posture(
 	match clean:
 		"fishing":
 			if catalog != null and held_item_id.is_empty():
-				equip_handheld_prop(catalog, "fishing_rod")
+				if equipped_prop_id != "fishing_rod":
+					equip_handheld_prop(catalog, "fishing_rod")
 				set_meta("auto_activity_prop", true)
-			play_fishing_cue("casting")
+			set_fishing_motion_phase("casting", target_world_pos, {"catalog": catalog, "show_bubble": true})
 		"foraging":
 			if catalog != null and held_item_id.is_empty():
 				equip_handheld_prop(catalog, "flower_bouquet")
@@ -631,8 +682,115 @@ func set_activity_posture(
 
 func clear_activity_posture() -> void:
 	active_activity_posture = ""
+	set_fishing_motion_phase("")
+	if state == State.STANDING and sprite_mi != null:
+		sprite_mi.position = Vector3.ZERO
 	if bool(get_meta("auto_activity_prop", false)) and held_item_id.is_empty():
 		unequip_handheld_prop()
+
+
+func _clear_fishing_trophy() -> void:
+	if _fishing_trophy_node != null and is_instance_valid(_fishing_trophy_node):
+		_fishing_trophy_node.queue_free()
+	_fishing_trophy_node = null
+	_fishing_trophy_timer = 0.0
+
+
+func _spawn_fishing_trophy(extra: Dictionary) -> void:
+	_clear_fishing_trophy()
+	var cat: ValleyCatalog = extra.get("catalog", null) as ValleyCatalog
+	if cat == null:
+		return
+	var spec: Dictionary = extra.get("specimen", {}) as Dictionary if extra.get("specimen", null) is Dictionary else {}
+	var sid: String = String(spec.get("species_id", "")).to_lower()
+	var pvar: String = String(spec.get("pattern_variant", "")).to_lower()
+	var trophy_prop: String = "caught_fish_teal"
+	if bool(spec.get("is_rare_variant", false)) or "gold" in sid or "koi" in sid or "gold" in pvar:
+		trophy_prop = "caught_fish_gold"
+	elif "carp" in sid or "salmon" in sid or "trout" in sid or "coral" in pvar or "red" in pvar:
+		trophy_prop = "caught_fish_coral"
+	var built: Node3D = ValleyPropForge.build_handheld_prop_node(cat, trophy_prop, "fabric_coral", prop_hand_side)
+	if built != null:
+		built.name = "FishingCatchTrophy3D"
+		add_child(built)
+		_fishing_trophy_node = built
+		_fishing_trophy_timer = 1.18
+
+
+func get_fishing_motion_phase() -> String:
+	return _fishing_phase
+
+
+func get_fishing_rod_tip_world_pos(fallback_wp: Vector3 = Vector3.ZERO) -> Vector3:
+	if equipped_prop_id == "fishing_rod" and equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+		var tip_n: Node3D = equipped_prop_node.get_node_or_null("RodTipAnchor") as Node3D
+		if tip_n != null and tip_n.is_inside_tree():
+			return tip_n.global_position
+	var base_p: Vector3 = global_position if is_inside_tree() else current_anchor_pos
+	var dir_w: Vector3 = fallback_wp - base_p
+	dir_w.y = 0.0
+	var fwd: Vector3 = dir_w.normalized() if dir_w.length_squared() > 0.01 else Vector3.FORWARD
+	return base_p + fwd * 1.18 + Vector3(0.0, 1.56, 0.0)
+
+
+func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.ZERO, extra: Dictionary = {}) -> void:
+	var ph: String = phase.strip_edges().to_lower()
+	if water_world_pos != Vector3.ZERO:
+		_fishing_water_pos = water_world_pos
+	if ph in ["", "ended", "cancelled", "done"]:
+		_fishing_phase = ""
+		_fishing_phase_t = 0.0
+		_fishing_pulse_timer = 0.0
+		_fishing_bite_hop_timer = 0.0
+		_fishing_celebrate_timer = 0.0
+		_clear_fishing_trophy()
+		if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+			var il_idle: Node3D = equipped_prop_node.get_node_or_null("IdleLure") as Node3D
+			if il_idle != null:
+				il_idle.visible = true
+		_sync_attachments_transform(0.0)
+		return
+
+	if ph == "nibble_pulse":
+		_fishing_phase = "nibbling"
+		_fishing_pulse_timer = 0.38
+		if _fishing_water_pos != Vector3.ZERO and state == State.STANDING:
+			face_towards_world_pos(_fishing_water_pos, 14.0)
+		_sync_attachments_transform(0.0)
+		return
+
+	_fishing_phase = ph
+	_fishing_phase_t = 0.0
+	match ph:
+		"casting":
+			_clear_fishing_trophy()
+			_fishing_pulse_timer = 0.0
+		"waiting":
+			_fishing_pulse_timer = 0.0
+		"nibbling":
+			_fishing_pulse_timer = 0.38
+		"biting":
+			_clear_fishing_trophy()
+			_fishing_bite_hop_timer = 0.22
+		"reeling":
+			_clear_fishing_trophy()
+		"landed":
+			_fishing_celebrate_timer = 0.56
+			_spawn_fishing_trophy(extra)
+			if state == State.STANDING:
+				var yaw_r: float = deg_to_rad(cam_yaw_deg)
+				_world_facing_xz = Vector2(sin(yaw_r), cos(yaw_r))
+				_has_world_facing = true
+				_update_standing_facing_from_world()
+		"escaped":
+			_clear_fishing_trophy()
+
+	if ph != "landed" and _fishing_water_pos != Vector3.ZERO and state == State.STANDING and _fishing_trophy_timer <= 0.0:
+		face_towards_world_pos(_fishing_water_pos, 16.0)
+	if bool(extra.get("show_bubble", false)):
+		play_fishing_cue(ph)
+	_sync_attachments_transform(0.0)
+	_refresh_sprite_texture()
 
 
 func play_fishing_cue(phase: String) -> void:
@@ -799,6 +957,11 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 		bubble_mi.rotation_degrees = Vector3(cam_pitch_deg, cam_yaw_deg, 0.0)
 		bubble_mi.scale = Vector3.ONE
 
+	if _fishing_trophy_node != null and is_instance_valid(_fishing_trophy_node):
+		var trophy_side: float = float(prop_hand_side)
+		_fishing_trophy_node.position = sprite_mi.position + cam_right * (-0.24 * trophy_side) + Vector3(0.0, 1.38, 0.0) + cam_fwd * 0.36
+		_fishing_trophy_node.rotation_degrees = Vector3(cam_pitch_deg * 0.35, cam_yaw_deg + sin(_anim_time * 13.0) * 11.0, 8.0 * trophy_side + sin(_anim_time * 17.0) * 6.0)
+
 	if prop_socket != null and equipped_prop_node != null:
 		var side_f: float = float(prop_hand_side)
 		var is_dir_prop: bool = equipped_prop_id in DIRECTIONAL_PROPS
@@ -809,6 +972,93 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			if state == State.SITTING:
 				offset.y = -0.45
 			prop_socket.transform = Transform3D(umbrella_basis, umbrella_basis * offset + sprite_mi.position)
+		elif equipped_prop_id == "fishing_rod":
+			var swing_fr: float = stride_bob * 0.42
+			var hand_off_fr: Vector3 = cam_right * (anchor_hand_front_m.x * side_f) + Vector3(0.0, anchor_hand_front_m.y + swing_fr, 0.0) + cam_fwd * anchor_hand_front_m.z
+			if state == State.SITTING:
+				hand_off_fr = cam_right * (0.24 * side_f) + Vector3(0.0, anchor_hand_sit_m.y + 0.08, 0.0) + cam_fwd * 0.28
+			elif has_dedicated_side and ((state == State.WALKING and _stride.side_dir() != 0) or (state == State.STANDING and _standing_facing_mode == "side" and _standing_facing_dir != 0)):
+				var fr_s: float = float(_stride.side_dir() if state == State.WALKING else _standing_facing_dir)
+				hand_off_fr = cam_right * (anchor_hand_side_m.x * fr_s) + Vector3(0.0, anchor_hand_side_m.y + swing_fr, 0.0) + cam_fwd * anchor_hand_side_m.z
+			elif has_dedicated_diag and ((state == State.WALKING and _stride.diag_dir() != 0 and not _walk_facing_back) or (state == State.STANDING and _standing_facing_mode == "diag" and _standing_facing_dir != 0)):
+				var fr_d: float = float(_stride.diag_dir() if state == State.WALKING else _standing_facing_dir)
+				var fr_dx: float = lerpf(anchor_hand_side_m.x, anchor_hand_front_m.x, 0.5) * fr_d
+				var fr_dz: float = lerpf(anchor_hand_side_m.z, anchor_hand_front_m.z, 0.5)
+				hand_off_fr = cam_right * fr_dx + Vector3(0.0, anchor_hand_front_m.y + swing_fr, 0.0) + cam_fwd * fr_dz
+			elif (state == State.WALKING and _walk_facing_back) or (state == State.STANDING and _standing_facing_mode == "back"):
+				hand_off_fr = cam_right * (anchor_hand_front_m.x * 0.58 * side_f) + Vector3(0.0, anchor_hand_front_m.y + swing_fr, 0.0) - cam_fwd * 0.20
+
+			var aim_xz: Vector2 = Vector2(sin(yaw_rad), cos(yaw_rad))
+			if not _fishing_phase.is_empty() and _fishing_water_pos != Vector3.ZERO:
+				var to_w: Vector2 = Vector2(_fishing_water_pos.x - current_anchor_pos.x, _fishing_water_pos.z - current_anchor_pos.z)
+				if to_w.length_squared() > 0.0025:
+					aim_xz = to_w.normalized()
+				elif _has_world_facing and _world_facing_xz.length_squared() > 0.0025:
+					aim_xz = _world_facing_xz.normalized()
+			elif _has_world_facing and _world_facing_xz.length_squared() > 0.0025:
+				aim_xz = _world_facing_xz.normalized()
+
+			var rod_yaw_rad: float = atan2(aim_xz.x, aim_xz.y)
+			var rod_pitch_rad: float = -0.34 + stride_bob * 0.35
+			var rod_yaw_off_rad: float = -0.16 * side_f
+			var rod_roll_rad: float = 0.0
+			var show_idle_lure: bool = true
+
+			if not _fishing_phase.is_empty() and state != State.WALKING:
+				rod_yaw_off_rad = 0.0
+				match _fishing_phase:
+					"casting":
+						var ct: float = clampf(_fishing_phase_t / 0.60, 0.0, 1.0)
+						show_idle_lure = (ct < 0.34)
+						if ct < 0.36:
+							var u: float = ct / 0.36
+							rod_pitch_rad = lerpf(-0.20, -1.22, u * u * (3.0 - 2.0 * u))
+						elif ct < 0.72:
+							var w: float = (ct - 0.36) / 0.36
+							rod_pitch_rad = lerpf(-1.22, 0.36, 1.0 - pow(1.0 - w, 3.0))
+						else:
+							var st_c: float = (ct - 0.72) / 0.28
+							rod_pitch_rad = lerpf(0.36, 0.05, st_c)
+					"waiting":
+						if _fishing_trophy_timer > 0.0:
+							show_idle_lure = true
+							rod_pitch_rad = -0.78
+							rod_yaw_off_rad = -0.35 * side_f
+						else:
+							show_idle_lure = false
+							rod_pitch_rad = 0.05 + sin(_anim_time * 1.85) * 0.045
+							rod_yaw_off_rad = sin(_anim_time * 1.10) * 0.035
+					"nibbling":
+						show_idle_lure = false
+						var p_age: float = maxf(0.0, 0.38 - _fishing_pulse_timer)
+						var dip: float = (exp(-p_age * 5.2) * absf(sin(p_age * 24.0)) * 0.28) if _fishing_pulse_timer > 0.0 else (0.03 * sin(_fishing_phase_t * 9.0))
+						rod_pitch_rad = 0.08 + dip
+						rod_roll_rad = (sin(p_age * 26.0) * 0.08 * exp(-p_age * 4.5)) if _fishing_pulse_timer > 0.0 else 0.0
+					"biting":
+						show_idle_lure = false
+						rod_pitch_rad = 0.46 + sin(_fishing_phase_t * 38.0) * 0.07
+						rod_yaw_off_rad = sin(_fishing_phase_t * 29.0) * 0.045
+						rod_roll_rad = cos(_fishing_phase_t * 34.0) * 0.06
+					"reeling":
+						show_idle_lure = false
+						var p_cyc: float = fposmod(_fishing_phase_t * 3.2, 1.0)
+						var pull_arc: float = sin(p_cyc * PI)
+						rod_pitch_rad = lerpf(0.34, -0.48, pull_arc) + sin(_fishing_phase_t * 42.0) * 0.035
+						rod_roll_rad = sin(_fishing_phase_t * 22.0) * 0.11
+						rod_yaw_off_rad = sin(_fishing_phase_t * 6.4) * 0.06
+					"landed":
+						show_idle_lure = true
+						rod_pitch_rad = -0.82 + sin(_fishing_phase_t * 10.0) * 0.06
+						rod_yaw_off_rad = -0.38 * side_f
+					"escaped":
+						show_idle_lure = true
+						rod_pitch_rad = -0.64 * exp(-_fishing_phase_t * 5.2) + sin(_fishing_phase_t * 18.0) * 0.05
+
+			var idle_lure_n: Node3D = equipped_prop_node.get_node_or_null("IdleLure") as Node3D
+			if idle_lure_n != null:
+				idle_lure_n.visible = show_idle_lure
+			var rod_basis: Basis = Basis(Vector3.UP, rod_yaw_rad + rod_yaw_off_rad) * Basis(Vector3.RIGHT, rod_pitch_rad) * Basis(Vector3.FORWARD, rod_roll_rad)
+			prop_socket.transform = Transform3D(rod_basis, sprite_mi.position + hand_off_fr)
 		elif state == State.SITTING:
 			prop_socket.scale = Vector3.ONE
 			var rel_sit_yaw: float = wrapf(seat_facing_deg - cam_yaw_deg, -180.0, 180.0)
@@ -1433,12 +1683,66 @@ func _process(delta: float) -> void:
 				_refresh_sprite_texture()
 		return
 
+	if not _fishing_phase.is_empty() or _fishing_trophy_timer > 0.0:
+		_fishing_phase_t += delta
+		if _fishing_pulse_timer > 0.0:
+			_fishing_pulse_timer = maxf(0.0, _fishing_pulse_timer - delta)
+		if _fishing_bite_hop_timer > 0.0:
+			_fishing_bite_hop_timer = maxf(0.0, _fishing_bite_hop_timer - delta)
+		if _fishing_celebrate_timer > 0.0:
+			_fishing_celebrate_timer = maxf(0.0, _fishing_celebrate_timer - delta)
+		if _fishing_trophy_timer > 0.0:
+			_fishing_trophy_timer = maxf(0.0, _fishing_trophy_timer - delta)
+			if _fishing_trophy_timer <= 0.0:
+				_clear_fishing_trophy()
+				if not _fishing_phase.is_empty() and _fishing_water_pos != Vector3.ZERO and state == State.STANDING:
+					face_towards_world_pos(_fishing_water_pos, 14.0)
+
 	if state == State.STANDING:
 		var hop_y: float = 0.0
 		if _greet_hop_timer > 0.0:
 			_greet_hop_timer = maxf(0.0, _greet_hop_timer - delta)
 			var gt: float = 1.0 - (_greet_hop_timer / _greet_hop_dur)
 			hop_y = sin(gt * PI) * 0.34
+
+		var fish_hop_y: float = 0.0
+		var fish_shift_px: int = 0
+		if not _fishing_phase.is_empty():
+			match _fishing_phase:
+				"casting":
+					var ct_b: float = clampf(_fishing_phase_t / 0.60, 0.0, 1.0)
+					if ct_b < 0.36:
+						fish_shift_px = -1
+					elif ct_b < 0.72:
+						fish_hop_y = sin(((ct_b - 0.36) / 0.36) * PI) * 0.24
+						fish_shift_px = 1
+				"biting":
+					fish_shift_px = -1
+					if _fishing_bite_hop_timer > 0.0:
+						var bt: float = 1.0 - (_fishing_bite_hop_timer / 0.22)
+						fish_hop_y = sin(bt * PI) * 0.26
+				"reeling":
+					var r_cyc: float = fposmod(_fishing_phase_t * 3.2, 1.0)
+					var r_arc: float = sin(r_cyc * PI)
+					fish_hop_y = r_arc * 0.16
+					fish_shift_px = -2 if r_arc > 0.52 else -1
+				"landed":
+					pass
+		if _fishing_celebrate_timer > 0.0:
+			var cel_t: float = 1.0 - (_fishing_celebrate_timer / 0.56)
+			fish_hop_y = maxf(fish_hop_y, absf(sin(cel_t * PI * 2.0)) * 0.32)
+
+		hop_y = maxf(hop_y, fish_hop_y)
+		if fish_shift_px != 0:
+			var yaw_s: float = deg_to_rad(cam_yaw_deg)
+			var c_right: Vector3 = Vector3(cos(yaw_s), 0.0, -sin(yaw_s))
+			var to_wxz: Vector2 = Vector2(_fishing_water_pos.x - current_anchor_pos.x, _fishing_water_pos.z - current_anchor_pos.z)
+			var w_dot: float = to_wxz.dot(Vector2(c_right.x, c_right.z))
+			var dir_sgn: float = (1.0 if w_dot >= 0.0 else -1.0) if absf(w_dot) > 0.08 else float(prop_hand_side)
+			sprite_mi.position = c_right * (float(fish_shift_px) * dir_sgn / PIXELS_PER_METER)
+		else:
+			sprite_mi.position = Vector3.ZERO
+
 		position = current_anchor_pos + Vector3(0.0, hop_y, 0.0)
 		# 锁定 1.0 整数纹理比例，杜绝非整数缩放导致最近邻采样在眼部/嘴部吃掉 1px 像素行
 		sprite_mi.scale = Vector3.ONE

@@ -57,7 +57,7 @@ func setup(p_catalog: ValleyCatalog, p_mat_ground: ShaderMaterial) -> void:
 
 	grass_mesh_inst = MeshInstance3D.new()
 	grass_mesh_inst.name = "GridGrassCaps"
-	grass_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	grass_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	grass_mesh_inst.material_override = mat_ground
 	add_child(grass_mesh_inst)
 

@@ -190,7 +190,7 @@ func _gui_input(event: InputEvent) -> void:
 					_press_item = hit.duplicate(true)
 					_press_pos = mb.position
 					emit_signal("item_selected", iid)
-					UI.play_sfx("hover", self)
+					UI.play_sfx("press", self)
 					queue_redraw()
 				else:
 					_press_item = {}

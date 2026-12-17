@@ -10,7 +10,8 @@ const PERIOD = 360.0
 const WATER_TRIM_DB := -8.0
 const LOOPS = ["canopy", "brook", "rain", "roof"]
 const CALL_COUNTS = {"songbirds": 8, "crickets": 4, "frogs": 3, "leaves": 3, "ripples": 3}
-const CALL_GAINS = {"songbirds": 0.18, "crickets": 0.10, "frogs": 0.17, "leaves": 0.14, "ripples": 0.12}
+const CALL_GAINS = {"songbirds": 0.072, "crickets": 0.046, "frogs": 0.060, "leaves": 0.066, "ripples": 0.056}
+const UITheme = preload("res://scripts/valley_pocket_ui_theme.gd")
 const SKY_CLEAR_FLOOR := Color(0.05, 0.04, 0.04, 1.0)
 
 var game
@@ -88,9 +89,11 @@ func setup(owner_game) -> void:
 	if ad_idx >= 0 and ad_idx + 1 < cmd_args.size() and cmd_args[ad_idx + 1] == "Dummy":
 		silent = true
 	playback = not silent or not Engine.get_write_movie_path().is_empty()
+	UITheme.ensure_audio_buses()
 	for key in LOOPS:
 		var player := AudioStreamPlayer.new()
 		player.name = "Ambient_" + key
+		player.bus = "Ambience"
 		var stream := load("res://assets/ambience/%s.ogg" % key) as AudioStreamOggVorbis
 		stream.loop = true
 		player.stream = stream
@@ -101,6 +104,7 @@ func setup(owner_game) -> void:
 			player.pitch_scale = audio_rng.randf_range(0.97, 1.03)
 			player.play(audio_rng.randf_range(0.0, stream.get_length()))
 	call_player.name = "Ambient_Call"
+	call_player.bus = "Ambience"
 	add_child(call_player)
 	for kind in CALL_COUNTS:
 		var clips: Array[AudioStreamOggVorbis] = []
@@ -192,6 +196,7 @@ func pin_weather(snap_immediate: bool = false) -> void:
 
 func on_scene() -> void:
 	_reset_call()
+	UITheme.set_ambience_indoor_filter(scene != null and scene.is_indoor_scene)
 	if scene.is_indoor_scene:
 		for key in LOOPS:
 			if key != "roof":
@@ -634,13 +639,13 @@ func _mix(dt: float) -> void:
 	var outdoors := 0.0 if scene.is_indoor_scene else 1.0
 	gust_wait -= dt
 	if gust_wait <= 0.0:
-		gust_wait = audio_rng.randf_range(3.5, 11.0)
+		gust_wait = audio_rng.randf_range(8.0, 20.0)
 		gust_target = audio_rng.randf()
-	gust = lerpf(gust, gust_target, 1.0 - exp(-dt * 0.62))
-	_gain("canopy", (0.12 + gust * 0.065 + wind * 0.135) * outdoors, dt)
+	gust = lerpf(gust, gust_target, 1.0 - exp(-dt * 0.24))
+	_gain("canopy", (0.082 + gust * 0.042 + wind * 0.088) * outdoors, dt)
 	_gain("brook", water_gain * outdoors, dt)
-	var eff_rain := 0.0 if (scene.is_indoor_scene or rain < 0.01) else rain * 0.44
-	var eff_roof := 0.0 if (not scene.is_indoor_scene or roof < 0.01) else roof * 0.35
+	var eff_rain := 0.0 if (scene.is_indoor_scene or rain < 0.01) else rain * 0.28
+	var eff_roof := 0.0 if (not scene.is_indoor_scene or roof < 0.01) else roof * 0.24
 	_gain("rain", eff_rain, dt, rain < 0.01 or scene.is_indoor_scene)
 	_gain("roof", eff_roof, dt, roof < 0.01 or not scene.is_indoor_scene)
 	_mix_calls(dt)
@@ -648,7 +653,7 @@ func _mix(dt: float) -> void:
 func _reset_call() -> void:
 	call_player.stop()
 	call_kind = ""
-	call_wait = audio_rng.randf_range(2.0, 6.0)
+	call_wait = audio_rng.randf_range(5.5, 11.5)
 
 func _next_phrase(kind: String) -> AudioStreamOggVorbis:
 	# Exhaust each bank before reusing clips. Preserve history across scene changes.
@@ -691,7 +696,7 @@ func _mix_calls(dt: float) -> void:
 	call_player.volume_db = linear_to_db(maxf(gain, 0.00001))
 	if playback: call_player.play()
 	var dawn: bool = game.solar_hour >= 6.0 and game.solar_hour < 9.0
-	call_wait = audio_rng.randf_range(5.0, 11.0) if dawn else audio_rng.randf_range(7.0, 17.0)
+	call_wait = audio_rng.randf_range(8.5, 15.0) if dawn else audio_rng.randf_range(10.5, 17.2)
 
 func _proximity(points: PackedVector3Array) -> float:
 	var d := 1000.0
@@ -706,11 +711,14 @@ func _gain(key: String, gain: float, dt: float, fast_fade: bool = false) -> void
 	if target <= 0.0001 and track.volume_db <= -99.0:
 		return
 	var current: float = 0.0 if track.volume_db <= -99.0 else db_to_linear(track.volume_db)
+	if target <= 0.0001 and current < 0.0008:
+		track.volume_db = -100.0
+		return
 	if absf(current - target) < 0.0003:
 		return
-	var speed: float = 16.0 if (muted or fast_fade) else 2.9
+	var speed: float = 16.0 if (muted or fast_fade) else 2.4
 	var value: float = lerpf(current, target, 1.0 - exp(-dt * speed))
-	if fast_fade and target <= 0.0001 and value < 0.0005:
+	if target <= 0.0001 and value < 0.0006:
 		track.volume_db = -100.0
 		return
 	track.volume_db = linear_to_db(maxf(0.00001, value))

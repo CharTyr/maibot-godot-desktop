@@ -280,6 +280,21 @@ func apply_activity_effect(cid: String, verb: String, dt_sec: float) -> void:
 			st["energy"] = clampf(float(st["energy"]) - 0.004 * dt_sec, 0.08, 1.0)
 
 
+func satisfy_meal(cid: String, fullness_delta: float = 0.36, warmth_delta: float = 0.24, is_drink: bool = false) -> Dictionary:
+	var st: Dictionary = ensure_resident(cid)
+	st["fullness"] = clampf(float(st["fullness"]) + maxf(0.05, fullness_delta), 0.0, 1.0)
+	if warmth_delta > 0.0:
+		st["warmth"] = clampf(maxf(float(st["warmth"]), move_toward(float(st["warmth"]), 0.64, warmth_delta)), 0.0, 1.0)
+	st["energy"] = clampf(float(st["energy"]) + (0.14 if is_drink else 0.18), 0.0, 1.0)
+	st["sleepiness"] = clampf(float(st["sleepiness"]) - (0.08 if is_drink else 0.05), 0.0, 1.0)
+	st["comfort"] = clampf(float(st["comfort"]) + 0.10, 0.0, 1.0)
+	if is_drink:
+		st["recent_tea"] = true
+	else:
+		st["recent_meal"] = true
+	return st.duplicate(true)
+
+
 func evaluate_self_care(cid: String, env_info: Dictionary = {}) -> Dictionary:
 	var st: Dictionary = ensure_resident(cid)
 	var is_indoor: bool = bool(env_info.get("is_indoor", true))

@@ -1240,7 +1240,74 @@ static var _sfx_players: Array[AudioStreamPlayer] = []
 static var _sfx_ring_idx: int = 0
 static var _sfx_audio_allowed: int = -1 # -1 unknown, 0 muted/headless, 1 active
 static var _last_hover_sfx_ms: int = 0
+static var _last_ui_sfx_ms: int = 0
+static var _last_ui_sfx_kind: String = ""
+static var _last_ui_sfx_player: AudioStreamPlayer = null
 static var sfx_muted: bool = false
+static var sfx_volume_level: String = "soft" # "off" | "soft" | "medium" | "full"
+static var ambience_volume_level: String = "soft" # "off" | "soft" | "medium" | "full"
+static var _audio_buses_ready: bool = false
+static var _ambience_lpf_fx: AudioEffectLowPassFilter = null
+
+
+static func ensure_audio_buses() -> void:
+	if _audio_buses_ready:
+		return
+	_audio_buses_ready = true
+	var amb_idx: int = AudioServer.get_bus_index("Ambience")
+	if amb_idx < 0:
+		AudioServer.add_bus()
+		amb_idx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(amb_idx, "Ambience")
+		AudioServer.set_bus_send(amb_idx, "Master")
+		var lpf := AudioEffectLowPassFilter.new()
+		lpf.cutoff_hz = 2500.0
+		lpf.resonance = 0.35
+		lpf.db = AudioEffectFilter.FILTER_12DB
+		AudioServer.add_bus_effect(amb_idx, lpf)
+		_ambience_lpf_fx = lpf
+		var rev := AudioEffectReverb.new()
+		rev.room_size = 0.44
+		rev.damping = 0.78
+		rev.spread = 0.72
+		rev.dry = 0.86
+		rev.wet = 0.16
+		AudioServer.add_bus_effect(amb_idx, rev)
+	var sfx_idx: int = AudioServer.get_bus_index("SFX")
+	if sfx_idx < 0:
+		AudioServer.add_bus()
+		sfx_idx = AudioServer.bus_count - 1
+		AudioServer.set_bus_name(sfx_idx, "SFX")
+		AudioServer.set_bus_send(sfx_idx, "Master")
+		var s_lpf := AudioEffectLowPassFilter.new()
+		s_lpf.cutoff_hz = 3200.0
+		s_lpf.resonance = 0.30
+		s_lpf.db = AudioEffectFilter.FILTER_12DB
+		AudioServer.add_bus_effect(sfx_idx, s_lpf)
+	apply_bus_volume_levels(ambience_volume_level, sfx_volume_level)
+
+
+static func set_ambience_indoor_filter(is_indoor: bool) -> void:
+	ensure_audio_buses()
+	if _ambience_lpf_fx != null:
+		_ambience_lpf_fx.cutoff_hz = 1150.0 if is_indoor else 2500.0
+
+
+static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> void:
+	ambience_volume_level = amb_level if amb_level in ["off", "soft", "medium", "full"] else "soft"
+	sfx_volume_level = sfx_level if sfx_level in ["off", "soft", "medium", "full"] else "soft"
+	var amb_idx: int = AudioServer.get_bus_index("Ambience")
+	if amb_idx >= 0:
+		var amb_off: bool = (ambience_volume_level == "off")
+		AudioServer.set_bus_mute(amb_idx, amb_off)
+		var amb_db: float = -9.5 if ambience_volume_level == "soft" else (-5.0 if ambience_volume_level == "medium" else -1.5)
+		AudioServer.set_bus_volume_db(amb_idx, amb_db)
+	var sfx_idx: int = AudioServer.get_bus_index("SFX")
+	if sfx_idx >= 0:
+		var s_off: bool = (sfx_volume_level == "off") or sfx_muted
+		AudioServer.set_bus_mute(sfx_idx, s_off)
+		var sfx_db: float = -2.5 if sfx_volume_level == "soft" else (1.5 if sfx_volume_level == "medium" else 4.5)
+		AudioServer.set_bus_volume_db(sfx_idx, sfx_db)
 
 
 static func get_pixel_font() -> Font:
@@ -1297,77 +1364,86 @@ static func _is_audio_enabled(ctx: Node = null) -> bool:
 
 static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 	var sr := 22050
-	var dur := 0.04
+	var dur := 0.042
 	match kind:
 		"hover":
-			dur = 0.016
+			dur = 0.018
 		"press":
-			dur = 0.030
+			dur = 0.036
 		"tab":
-			dur = 0.048
+			dur = 0.056
 		"drawer":
-			dur = 0.070
+			dur = 0.078
 		"shutter":
-			dur = 0.105
+			dur = 0.092
 		"success":
-			dur = 0.130
+			dur = 0.145
 		"bite":
-			dur = 0.165
+			dur = 0.175
 		"coin":
-			dur = 0.120
+			dur = 0.130
 		"close":
-			dur = 0.055
+			dur = 0.062
 	var n_samples := int(float(sr) * dur)
 	var pcm := PackedByteArray()
 	pcm.resize(n_samples * 2)
+	var inv_sr := 1.0 / float(sr)
+	var ph1 := 0.0
+	var ph2 := 0.0
 
 	for i in range(n_samples):
-		var t := float(i) / float(sr)
+		var t := float(i) * inv_sr
+		var atk := minf(1.0, t / 0.0035)
+		var rel := clampf((dur - t) / 0.006, 0.0, 1.0)
 		var s := 0.0
 		match kind:
 			"hover":
-				var env := exp(-t * 210.0)
-				s = sin(TAU * lerpf(660.0, 460.0, t / dur) * t) * env * 0.22
+				var f_h := lerpf(380.0, 310.0, t / dur)
+				ph1 += TAU * f_h * inv_sr
+				s = sin(ph1) * exp(-t * 170.0) * 0.14
 			"press":
-				var env1 := exp(-t * 155.0)
-				var env2 := exp(-t * 95.0)
-				s = (sin(TAU * 1180.0 * t) * env1 * 0.34 + sin(TAU * 330.0 * t) * env2 * 0.38)
+				var f_p := lerpf(320.0, 210.0, clampf(t / dur, 0.0, 1.0))
+				ph1 += TAU * f_p * inv_sr
+				s = sin(ph1) * exp(-t * 115.0) * 0.28
 			"tab":
-				var f_tab := 587.33 if t < 0.022 else 783.99
-				var env_t := exp(-(fposmod(t, 0.024)) * 115.0)
-				s = asin(sin(TAU * f_tab * t)) * (2.0 / PI) * env_t * 0.32
+				var f_tab := 392.00 if t < 0.026 else 493.88
+				var lt_t := t if t < 0.026 else (t - 0.026)
+				var env_t := minf(1.0, lt_t / 0.003) * exp(-lt_t * 78.0)
+				s = sin(TAU * f_tab * lt_t) * env_t * 0.26
 			"drawer":
-				var f_dr := lerpf(310.0, 520.0, clampf(t / dur, 0.0, 1.0))
-				var env_d := sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 24.0)
-				s = sin(TAU * f_dr * t) * env_d * 0.28
+				var f_dr := lerpf(210.0, 310.0, clampf(t / dur, 0.0, 1.0))
+				ph1 += TAU * f_dr * inv_sr
+				var env_d := sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 22.0)
+				s = sin(ph1) * env_d * 0.24
 			"shutter":
-				if t < 0.032:
-					var e1 := exp(-t * 150.0)
-					s = (sin(TAU * 1760.0 * t) + 0.5 * sin(TAU * 920.0 * t)) * e1 * 0.34
-				elif t >= 0.046:
-					var t2 := t - 0.046
-					var e2 := exp(-t2 * 130.0)
-					s = (sin(TAU * 1340.0 * t2) + 0.6 * sin(TAU * 640.0 * t2)) * e2 * 0.32
+				if t < 0.028:
+					var e1 := minf(1.0, t / 0.0025) * exp(-t * 125.0)
+					s = (sin(TAU * 680.0 * t) * 0.55 + sin(TAU * 360.0 * t) * 0.45) * e1 * 0.28
+				elif t >= 0.042:
+					var t2 := t - 0.042
+					var e2 := minf(1.0, t2 / 0.0025) * exp(-t2 * 115.0)
+					s = (sin(TAU * 520.0 * t2) * 0.55 + sin(TAU * 290.0 * t2) * 0.45) * e2 * 0.26
 			"success":
-				var f_ok := 659.25 if t < 0.052 else 987.77
-				var lt := t if t < 0.052 else (t - 0.052)
-				var e_ok := exp(-lt * 46.0)
-				s = (sin(TAU * f_ok * t) + 0.28 * sin(TAU * f_ok * 2.0 * t)) * e_ok * 0.34
+				var f_ok := 523.25 if t < 0.062 else 659.25
+				var lt := t if t < 0.062 else (t - 0.062)
+				var e_ok := minf(1.0, lt / 0.0035) * exp(-lt * 34.0)
+				s = (sin(TAU * f_ok * lt) * 0.80 + sin(TAU * f_ok * 2.0 * lt) * 0.14) * e_ok * 0.28
 			"bite":
-				var f_bi := 1046.50 if t < 0.065 else 1567.98
-				var lt_b := t if t < 0.065 else (t - 0.065)
-				var e_bi := exp(-lt_b * 34.0)
-				s = (sin(TAU * f_bi * t) + 0.32 * sin(TAU * f_bi * 1.5 * t)) * e_bi * 0.42
+				var f_bi := 659.25 if t < 0.072 else 880.00
+				var lt_b := t if t < 0.072 else (t - 0.072)
+				var e_bi := minf(1.0, lt_b / 0.003) * exp(-lt_b * 28.0)
+				s = (sin(TAU * f_bi * lt_b) * 0.78 + sin(TAU * f_bi * 1.5 * lt_b) * 0.16) * e_bi * 0.34
 			"coin":
-				var f_co := 987.77 if t < 0.045 else 1318.51
-				var lt_c := t if t < 0.045 else (t - 0.045)
-				var e_co := exp(-lt_c * 44.0)
-				s = (sin(TAU * f_co * t) + 0.25 * sin(TAU * f_co * 2.0 * t)) * e_co * 0.32
+				var f_co := 587.33 if t < 0.052 else 880.00
+				var lt_c := t if t < 0.052 else (t - 0.052)
+				var e_co := minf(1.0, lt_c / 0.003) * exp(-lt_c * 38.0)
+				s = (sin(TAU * f_co * lt_c) * 0.82 + sin(TAU * f_co * 2.0 * lt_c) * 0.12) * e_co * 0.26
 			"close":
-				var f_cl := 523.25 if t < 0.025 else 392.00
-				var lt_cl := t if t < 0.025 else (t - 0.025)
-				var e_cl := exp(-lt_cl * 92.0)
-				s = sin(TAU * f_cl * t) * e_cl * 0.28
+				var f_cl := 392.00 if t < 0.028 else 293.66
+				var lt_cl := t if t < 0.028 else (t - 0.028)
+				var e_cl := minf(1.0, lt_cl / 0.003) * exp(-lt_cl * 74.0)
+				s = sin(TAU * f_cl * lt_cl) * e_cl * 0.24
+		s *= atk * rel
 
 		var q := clampi(int(roundf(s * 32767.0)), -32767, 32767)
 		var u := q & 0xFFFF
@@ -1386,10 +1462,17 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 	if ctx == null or not ctx.is_inside_tree() or not _is_audio_enabled(ctx):
 		return
 	if kind == "hover":
-		var now_ms := Time.get_ticks_msec()
-		if now_ms - _last_hover_sfx_ms < 45:
+		return
+	ensure_audio_buses()
+	var now_ms := Time.get_ticks_msec()
+	# Deduplicate overlapping button-down "press" + immediate semantic callback sound ("tab"/"drawer"/"coin"/"success"/"close")
+	if _last_ui_sfx_ms > 0 and (now_ms - _last_ui_sfx_ms) < 55:
+		if kind == "press":
 			return
-		_last_hover_sfx_ms = now_ms
+		if _last_ui_sfx_kind == "press" and _last_ui_sfx_player != null and is_instance_valid(_last_ui_sfx_player):
+			_last_ui_sfx_player.stop()
+		elif kind == _last_ui_sfx_kind:
+			return
 
 	if not _sfx_streams.has(kind):
 		_sfx_streams[kind] = _build_sfx_wav(kind)
@@ -1405,15 +1488,32 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 		for idx in range(4):
 			var pl := AudioStreamPlayer.new()
 			pl.name = "PocketUiSfx_%d" % idx
-			pl.volume_db = -14.5
+			pl.bus = "SFX"
+			pl.volume_db = -22.5
 			root_vp.add_child(pl)
 			_sfx_players.append(pl)
 
 	var player := _sfx_players[_sfx_ring_idx % _sfx_players.size()]
 	_sfx_ring_idx += 1
+	player.bus = "SFX"
 	player.stream = _sfx_streams[kind]
-	player.volume_db = -21.0 if kind == "hover" else (-13.5 if kind == "shutter" else -15.5)
+	var target_db := -23.0
+	match kind:
+		"bite":
+			target_db = -19.0
+		"shutter":
+			target_db = -20.5
+		"success", "coin":
+			target_db = -21.5
+		"close", "drawer":
+			target_db = -24.0
+		_:
+			target_db = -23.0
+	player.volume_db = target_db
 	player.play()
+	_last_ui_sfx_ms = now_ms
+	_last_ui_sfx_kind = kind
+	_last_ui_sfx_player = player
 
 
 # =============================================================================
@@ -1903,8 +2003,6 @@ class PocketKeyButton extends Button:
 	func _on_mouse_entered() -> void:
 		if disabled:
 			return
-		if enable_sfx:
-			ValleyPocketUiTheme.play_sfx("hover", self)
 		if is_instance_valid(_hover_tw):
 			_hover_tw.kill()
 		_hover_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)

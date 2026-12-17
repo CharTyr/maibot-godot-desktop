@@ -3,13 +3,13 @@ global uniform vec4 mv_climate;
 
 float mv_fast_sin(float x) {
 	float u = fract(x * 0.15915494 + 0.25);
-	float tri = abs(u * 4.0 - 2.0) - 1.0;
+	float tri = 1.0 - abs(u * 4.0 - 2.0);
 	return tri * (1.5 - 0.5 * tri * tri);
 }
 
 float mv_fast_cos(float x) {
 	float u = fract(x * 0.15915494 + 0.5);
-	float tri = abs(u * 4.0 - 2.0) - 1.0;
+	float tri = 1.0 - abs(u * 4.0 - 2.0);
 	return tri * (1.5 - 0.5 * tri * tri);
 }
 

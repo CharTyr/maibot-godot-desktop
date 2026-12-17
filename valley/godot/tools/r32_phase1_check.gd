@@ -354,7 +354,7 @@ func _run() -> void:
 
 	var min_gap := INF
 	var on_deck := true
-	for _f in range(140):
+	for _f in range(240):
 		await _step(1, is_headless)
 		var dxz := Vector2(custom_actor.position.x - marina_actor.position.x, custom_actor.position.z - marina_actor.position.z).length()
 		min_gap = minf(min_gap, dxz)

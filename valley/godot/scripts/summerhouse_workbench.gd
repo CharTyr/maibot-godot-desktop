@@ -2386,6 +2386,7 @@ func _sync_extra_xray_focus_points(extra_pts: Array[Vector3]) -> void:
 
 func update_default_view_occluded_resident_xray() -> void:
 	if is_open or catalog == null or pixel_cam == null or scene_loader == null or sub_viewport == null:
+		_last_indoor_xray_probe_sig = 0
 		return
 	if xray_mode == "off" or not scene_loader.is_indoor_scene or scene_loader.resident_actors.is_empty():
 		_last_indoor_xray_probe_sig = 0
@@ -2393,7 +2394,7 @@ func update_default_view_occluded_resident_xray() -> void:
 			catalog.update_xray_cutaway(false, Vector3.ZERO, Vector3(0.0, -0.47, -0.88), xray_radius_m, 0.0, false, 999.0)
 		_sync_extra_xray_focus_points([] as Array[Vector3])
 		return
-	var probe_h: int = hash(pixel_cam.global_position.snapped(Vector3(0.03, 0.03, 0.03))) ^ hash(pixel_cam.global_rotation.snapped(Vector3(0.01, 0.01, 0.01)))
+	var probe_h: int = hash(pixel_cam.global_position.snapped(Vector3(0.03, 0.03, 0.03))) ^ hash(pixel_cam.global_rotation.snapped(Vector3(0.01, 0.01, 0.01))) ^ (scene_loader.spawned_records.size() * 7919)
 	for act_h in scene_loader.resident_actors:
 		if is_instance_valid(act_h):
 			probe_h = (probe_h * 16777619) ^ hash(act_h.global_position.snapped(Vector3(0.03, 0.03, 0.03)))

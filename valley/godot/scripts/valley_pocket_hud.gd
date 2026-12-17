@@ -1686,8 +1686,18 @@ func _refresh_resident_cohab_tab(act: ValleyResidentActor, target_cid: String, r
 			c.queue_free()
 		var icons: Array[Dictionary] = rt.resident_needs.get_comfort_icons(target_cid) if (rt != null and rt.resident_needs != null) else []
 		for ci in icons.slice(0, 2):
-			var ic_key: String = String(ci.get("icon", "sparkle"))
-			var icon_name: String = "sleep" if "sleep" in ic_key or "tired" in ic_key else ("hunger" if "hunger" in ic_key or "food" in ic_key else ("cold" if "cold" in ic_key else ("water" if "wet" in ic_key else "sparkle")))
+			var ic_key: String = String(ci.get("kind", ci.get("icon", "sparkle"))).to_lower()
+			var icon_name: String = "sparkle"
+			if "sleep" in ic_key or "tired" in ic_key:
+				icon_name = "sleep"
+			elif "hung" in ic_key or "food" in ic_key:
+				icon_name = "hunger"
+			elif "cold" in ic_key or "hot" in ic_key:
+				icon_name = "cold"
+			elif "wet" in ic_key:
+				icon_name = "water"
+			elif "cramp" in ic_key:
+				icon_name = "users"
 			var chip := HBoxContainer.new()
 			chip.add_theme_constant_override("separation", 3)
 			var tr := TextureRect.new()
@@ -1695,7 +1705,7 @@ func _refresh_resident_cohab_tab(act: ValleyResidentActor, target_cid: String, r
 			tr.texture = UI.get_icon(icon_name, UI.COL_LIGHT_TEXT, 12)
 			tr.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 			chip.add_child(tr)
-			chip.add_child(UI.make_label(String(ci.get("label", "")), UI.COL_LIGHT_DIM, 12))
+			chip.add_child(UI.make_label(String(ci.get("tip", ci.get("label", ""))), UI.COL_LIGHT_DIM, 12))
 			res_comfort_hbox.add_child(chip)
 
 	var present: Array[String] = []
@@ -4033,35 +4043,61 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 		var total_pages := maxi(1, int(st.get("total_pages", 120)))
 		bag_info_vbox.add_child(UI.make_label("阅读进度 %d%%（%d / %d 页）" % [pct, pages_read, total_pages], UI.COL_LIGHT_TEXT, 12))
 
-	var act_row := HBoxContainer.new()
-	act_row.add_theme_constant_override("separation", 4)
-	bag_info_vbox.add_child(act_row)
-
 	var cap_id := String(sel_item.get("item_id", ""))
 	var cap_blk := String(sel_item.get("block_id", "prop_book_stack"))
 	var sel_kind_s: String = String(sel_item.get("kind", "")).to_lower()
 	var sel_st_d: Dictionary = sel_item.get("state", {}) if sel_item.get("state", null) is Dictionary else {}
-	var dish_servings: int = int(sel_st_d.get("servings_remaining", 0))
+	var dish_servings: int = int(sel_st_d.get("servings_left", sel_st_d.get("servings_remaining", 0)))
+	var is_dish_kind: bool = sel_kind_s in ["food", "tea", "dish", "drink"] or dish_servings > 0
+	var temp_lbl_s: String = String(sel_st_d.get("temp_label", "")).strip_edges()
 	if dish_servings > 0:
-		bag_info_vbox.add_child(UI.make_label("余量 %d 份 · 趁热享用" % dish_servings, UI.COL_LIGHT_DIM, 12))
-	if sel_kind_s in ["dish", "drink", "fruit"] or dish_servings > 0:
+		var hint_s: String = temp_lbl_s if not temp_lbl_s.is_empty() else "趁热享用"
+		bag_info_vbox.add_child(UI.make_label("余量 %d 份 · %s" % [dish_servings, hint_s], UI.COL_LIGHT_DIM, 12))
+
+	var act_row := HFlowContainer.new()
+	act_row.add_theme_constant_override("h_separation", 4)
+	act_row.add_theme_constant_override("v_separation", 4)
+	bag_info_vbox.add_child(act_row)
+
+	var rt_insp: ValleyGameplayRuntime = _get_runtime()
+	var is_player_bag: bool = (holder_cid.to_lower() == "player")
+	var can_surface_op: bool = (act != null) or is_player_bag
+	if is_dish_kind or sel_kind_s == "fruit":
 		act_row.add_child(_make_bag_action_btn("品尝", func() -> void:
 			_taste_selected_bag_item(cap_id)
 		))
-	if lkind == "backpack":
-		act_row.add_child(_make_bag_action_btn("拿在手上", func() -> void:
-			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
-				return ledger.take_from_backpack(scene_loader, holder_cid, cap_id)
-			)
-			if not bool(r.get("ok", false)):
-				show_toast("暂时无法拿出")
-			_rebuild_backpack_modal()
-			if is_resident_card_open:
-				_refresh_resident_card_contents()
+	if is_dish_kind and dish_servings > 0 and rt_insp != null:
+		act_row.add_child(_make_bag_action_btn("摆桌共餐", func() -> void:
+			var mr: Dictionary = rt_insp.host_tabletop_shared_meal(cap_id)
+			if bool(mr.get("ok", false)):
+				open_modal("")
+			else:
+				show_toast(String(mr.get("reason_zh", "暂时凑不齐餐位")))
 		))
-		if act != null:
-			act_row.add_child(_make_bag_action_btn("放回桌上", func() -> void:
-				var spot: Dictionary = ledger.find_available_surface_spot(scene_loader, cap_blk)
+		if float(sel_st_d.get("temp_c", 60.0)) < 42.0:
+			act_row.add_child(_make_bag_action_btn("温热", func() -> void:
+				var rr: Dictionary = rt_insp.reheat_dish_item(cap_id)
+				if bool(rr.get("ok", false)):
+					show_toast("已重新温热")
+					_rebuild_backpack_modal()
+				else:
+					show_toast(String(rr.get("reason_zh", "靠近灶火就能温热")))
+			))
+	if lkind == "backpack":
+		if not is_player_bag:
+			act_row.add_child(_make_bag_action_btn("拿在手上", func() -> void:
+				var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+					return ledger.take_from_backpack(scene_loader, holder_cid, cap_id)
+				)
+				if not bool(r.get("ok", false)):
+					show_toast("暂时无法拿出")
+				_rebuild_backpack_modal()
+				if is_resident_card_open:
+					_refresh_resident_card_contents()
+			))
+		if can_surface_op:
+			act_row.add_child(_make_bag_action_btn("摆上桌" if is_dish_kind else "放回桌上", func() -> void:
+				var spot: Dictionary = rt_insp._pick_dining_table_spot_for_dish(cap_blk) if (is_dish_kind and rt_insp != null) else ledger.find_available_surface_spot(scene_loader, cap_blk)
 				if spot.is_empty():
 					show_toast("附近没有空桌面")
 					return
@@ -4085,9 +4121,9 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 			if is_resident_card_open:
 				_refresh_resident_card_contents()
 		))
-		if act != null:
-			act_row.add_child(_make_bag_action_btn("放回桌上", func() -> void:
-				var spot: Dictionary = ledger.find_available_surface_spot(scene_loader, cap_blk)
+		if can_surface_op:
+			act_row.add_child(_make_bag_action_btn("摆上桌" if is_dish_kind else "放回桌上", func() -> void:
+				var spot: Dictionary = rt_insp._pick_dining_table_spot_for_dish(cap_blk) if (is_dish_kind and rt_insp != null) else ledger.find_available_surface_spot(scene_loader, cap_blk)
 				if spot.is_empty():
 					show_toast("附近没有空桌面")
 					return
@@ -4100,17 +4136,18 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 				if is_resident_card_open:
 					_refresh_resident_card_contents()
 			))
-	elif lkind == "world_surface" and act != null:
-		act_row.add_child(_make_bag_action_btn("拿在手上", func() -> void:
-			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
-				return ledger.pickup_item(scene_loader, holder_cid, cap_id, true)
-			)
-			if not bool(r.get("ok", false)):
-				show_toast("暂时无法拿起")
-			_rebuild_backpack_modal()
-			if is_resident_card_open:
-				_refresh_resident_card_contents()
-		))
+	elif lkind == "world_surface" and can_surface_op:
+		if not is_player_bag and act != null:
+			act_row.add_child(_make_bag_action_btn("拿在手上", func() -> void:
+				var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+					return ledger.pickup_item(scene_loader, holder_cid, cap_id, true)
+				)
+				if not bool(r.get("ok", false)):
+					show_toast("暂时无法拿起")
+				_rebuild_backpack_modal()
+				if is_resident_card_open:
+					_refresh_resident_card_contents()
+			))
 		act_row.add_child(_make_bag_action_btn("装进背包", func() -> void:
 			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
 				return ledger.pickup_item(scene_loader, holder_cid, cap_id, false)
@@ -4134,6 +4171,8 @@ func _rebuild_backpack_room_list(ledger, holder_cid: String, act: ValleyResident
 		bag_room_vbox.add_child(UI.make_label("桌上暂时没有可收起的小物", UI.COL_LIGHT_DIM, 12))
 		return
 
+	var can_pick: bool = (act != null) or (holder_cid.to_lower() == "player")
+	var rt_rm: ValleyGameplayRuntime = _get_runtime()
 	for ri in room_items:
 		var row := HBoxContainer.new()
 		row.add_theme_constant_override("separation", 4)
@@ -4142,20 +4181,30 @@ func _rebuild_backpack_room_list(ledger, holder_cid: String, act: ValleyResident
 		r_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		r_lbl.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 		r_lbl.mouse_filter = Control.MOUSE_FILTER_STOP
-		r_lbl.mouse_default_cursor_shape = Control.CURSOR_DRAG if act != null else Control.CURSOR_POINTING_HAND
+		r_lbl.mouse_default_cursor_shape = Control.CURSOR_DRAG if can_pick else Control.CURSOR_POINTING_HAND
 		var cap_ri := ri.duplicate(true)
 		var cap_rid := String(ri["item_id"])
 		r_lbl.gui_input.connect(func(ev: InputEvent) -> void:
 			if ev is InputEventMouseButton and ev.pressed and (ev as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
 				selected_bag_item_id = cap_rid
-				if act != null:
+				if can_pick:
 					backpack_grid_canvas.begin_external_drag(cap_ri, "world_surface")
 				else:
 					_rebuild_backpack_modal()
 				r_lbl.accept_event()
 		)
 		row.add_child(r_lbl)
-		if act != null:
+		var ri_st: Dictionary = ri.get("state", {}) if ri.get("state", null) is Dictionary else {}
+		var ri_left: int = int(ri_st.get("servings_left", ri_st.get("servings_remaining", 0)))
+		if ri_left > 0 and rt_rm != null:
+			row.add_child(_make_bag_action_btn("共餐", func() -> void:
+				var mr: Dictionary = rt_rm.host_tabletop_shared_meal(cap_rid)
+				if bool(mr.get("ok", false)):
+					open_modal("")
+				else:
+					show_toast(String(mr.get("reason_zh", "暂时凑不齐餐位")))
+			))
+		if can_pick:
 			row.add_child(_make_bag_action_btn("装包", func() -> void:
 				var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
 					return ledger.pickup_item(scene_loader, holder_cid, cap_rid, false)
@@ -4177,32 +4226,19 @@ func _taste_selected_bag_item(item_id: String) -> void:
 	var it: Dictionary = ledger.get_item(item_id)
 	if it.is_empty():
 		return
-	var rt = game.get("gameplay_runtime")
+	var rt: ValleyGameplayRuntime = _get_runtime()
 	var eater_cid: String = _resolve_companion_holder_id()
-	var eater_act: ValleyResidentActor = _find_live_resident_by_cid(eater_cid)
 	var title_s: String = String(it.get("title", "美食"))
-	var st_d: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
-	var did_ok: bool = false
-	if rt != null and rt.cooking != null and (String(it.get("kind", "")) in ["dish", "drink"] or st_d.has("servings_remaining")):
-		var s_res: Dictionary = _commit_hud_item_op(func() -> Dictionary:
-			return rt.cooking.take_serving(it, eater_cid if not eater_cid.is_empty() else "player", ledger)
-		)
-		did_ok = bool(s_res.get("ok", false))
-	elif String(it.get("kind", "")) == "fruit":
-		var f_res: Dictionary = _commit_hud_item_op(func() -> Dictionary:
-			return ledger.consume_item(item_id, "player")
-		)
-		did_ok = bool(f_res.get("ok", false))
-	if did_ok:
-		UI.play_sfx("success", self)
-		if rt != null and rt.resident_needs != null and not eater_cid.is_empty():
-			rt.resident_needs.satisfy_meal(eater_cid, 0.35, 0.25)
-		if eater_act != null and is_instance_valid(eater_act):
-			eater_act.show_pixel_bubble("heart", "真香", 2.4)
-		show_toast("品尝了%s" % title_s)
-		_rebuild_backpack_modal()
-		if is_resident_card_open:
-			_refresh_resident_card_contents()
+	if rt != null:
+		var t_res: Dictionary = rt.taste_dish_item(item_id, eater_cid)
+		if bool(t_res.get("ok", false)):
+			UI.play_sfx("success", self)
+			show_toast("品尝了%s" % title_s)
+			_rebuild_backpack_modal()
+			if is_resident_card_open:
+				_refresh_resident_card_contents()
+		else:
+			show_toast("暂时无法品尝")
 
 
 func _on_backpack_item_selected(item_id: String) -> void:

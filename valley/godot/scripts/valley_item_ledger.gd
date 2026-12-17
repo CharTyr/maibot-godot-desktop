@@ -2014,10 +2014,14 @@ func pickup_item(
 		return {"ok": false, "reason": "guest_world"}
 	if not items.has(item_id):
 		return {"ok": false, "reason": "item_not_found"}
-	var actor := _find_actor(scene_loader, holder_id)
-	if actor == null:
+	var clean_holder := holder_id.strip_edges()
+	var is_player_pocket := clean_holder.to_lower() == "player"
+	if is_player_pocket and to_hand:
+		to_hand = false
+	var actor := _find_actor(scene_loader, clean_holder)
+	if actor == null and not is_player_pocket:
 		return {"ok": false, "reason": "resident_not_in_scene"}
-	var cid := actor.char_id
+	var cid := "player" if is_player_pocket else actor.char_id
 	var it: Dictionary = items[item_id]
 	var loc: Dictionary = it.get("location", {})
 	var lkind := String(loc.get("kind", ""))
@@ -2101,7 +2105,7 @@ func pickup_item(
 			"slot_idx": target_slot,
 		}
 	scene_loader.remove_block_node(rec["node"] as Node3D)
-	if to_hand:
+	if to_hand and actor != null:
 		it["location"] = {"kind": "held", "holder_id": cid}
 		actor.equip_held_item(scene_loader.catalog, item_id, String(it.get("handheld_prop", "book")))
 	else:
@@ -2200,8 +2204,9 @@ func place_item_on_surface(scene_loader: ValleySceneLoader, holder_id: String, i
 	if not (lkind in ["held", "backpack"]) or String(loc.get("holder_id", "")).to_lower() != want:
 		return {"ok": false, "reason": "item_not_possessed"}
 	var cid := String(loc["holder_id"])
+	var is_player_p := cid.strip_edges().to_lower() == "player"
 	var actor := _find_actor(scene_loader, cid)
-	if actor == null:
+	if actor == null and not is_player_p:
 		return {"ok": false, "reason": "resident_not_in_scene"}
 
 	var block_id := String(it.get("block_id", "prop_book_stack"))
@@ -2239,7 +2244,7 @@ func place_item_on_surface(scene_loader: ValleySceneLoader, holder_id: String, i
 		"rot_y_rel": float(link["rot_y_rel"]),
 		"mirror_rel": bool(link["mirror_rel"]),
 	}
-	if was_held and actor.held_item_id == item_id:
+	if was_held and actor != null and actor.held_item_id == item_id:
 		actor.unequip_handheld_prop()
 	return {
 		"ok": true,

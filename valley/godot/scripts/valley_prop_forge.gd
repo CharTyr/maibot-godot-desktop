@@ -222,7 +222,10 @@ const SUPPORTED_PROPS: Array[String] = [
 	"defuse_kit",
 	"umbrella",
 	"watering_can",
-	"paintbrush"
+	"paintbrush",
+	"fishing_rod",
+	"apple_fruit",
+	"caught_fish"
 ]
 
 static var _atlas_loaded: bool = false
@@ -503,12 +506,31 @@ static func build_handheld_prop_node(
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.22, 0.06), Vector3(-0.17, 0.22, 0.0), "iron_dark", 0.015)
 
 		"fishing_rod":
-			# 轻木溪畔鱼竿（木柄 + 黄铜卷线轮 + 长竿身 + 珊瑚浮漂坠）
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.048, 0.038, Vector3(0.0, 0.02, 0.0), Vector3(0.06, 0.26, 0.16), "wood_oak", 6)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.11, 0.10), Vector3(0.05, 0.22, 0.12), "brass_gold", 0.015)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.032, 0.016, Vector3(0.06, 0.26, 0.16), Vector3(0.24, 0.94, 0.72), "roof_honey_thatch", 6)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.016, 0.008, Vector3(0.24, 0.94, 0.72), Vector3(0.28, 0.62, 0.76), "wall_sky", 4)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.09, 0.11, 0.09), Vector3(0.28, 0.56, 0.76), "fabric_coral", 0.02)
+			# 轻木溪畔鱼竿（深橡尾托 + 软木握把 + 黄铜摇臂卷线轮 + 双节竹竿 + 导环与珊瑚竿尖）
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.054, 0.048, Vector3(0.0, -0.06, -0.14), Vector3(0.0, 0.04, 0.04), "wood_dark", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.062, 0.056, Vector3(0.0, 0.03, 0.03), Vector3(0.0, 0.16, 0.26), "wood_oak", 8)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.085, 0.085, 0.065), Vector3(0.0, 0.17, 0.28), "brass_gold", 0.015)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.12, 0.13), Vector3(0.0, 0.06, 0.22), "brass_gold", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.17, 0.048, 0.048), Vector3(0.075, 0.06, 0.22), "iron_dark", 0.01)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.040, 0.026, Vector3(0.0, 0.17, 0.28), Vector3(0.0, 0.54, 0.90), "roof_honey_thatch", 8)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.062, 0.062, 0.055), Vector3(0.0, 0.36, 0.60), "iron_dark", 0.01)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.056, 0.056, 0.050), Vector3(0.0, 0.68, 1.12), "iron_dark", 0.01)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.025, 0.014, Vector3(0.0, 0.54, 0.90), Vector3(0.0, 0.88, 1.46), "wall_butter", 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.052, 0.052, 0.062), Vector3(0.0, 0.88, 1.46), "fabric_coral", 0.012)
+
+		"caught_fish", "caught_fish_gold", "caught_fish_coral", "caught_fish_teal":
+			# 钓起渔获欢呼举鱼造型（丰满鱼身 + 奶油鱼腹 + 背鳍胸鳍 + 燕尾 + 深铁像素鱼眼，零纯黑）
+			var fish_ramp: String = "fabric_teal"
+			if clean_id == "caught_fish_gold":
+				fish_ramp = "brass_gold"
+			elif clean_id == "caught_fish_coral":
+				fish_ramp = "fabric_coral"
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.42, 0.23, 0.15), Vector3(0.0, 0.25, 0.02), fish_ramp, 0.045)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.32, 0.09, 0.155), Vector3(0.02, 0.17, 0.02), "wall_cream", 0.025)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.14, 0.11, 0.045), Vector3(0.02, 0.38, 0.02), fish_ramp, 0.012, Vector3(0.0, 0.0, -14.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.13, 0.13, 0.06), Vector3(-0.24, 0.30, 0.02), fish_ramp, 0.015, Vector3(0.0, 0.0, 28.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.13, 0.13, 0.06), Vector3(-0.24, 0.20, 0.02), fish_ramp, 0.015, Vector3(0.0, 0.0, -28.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.055, 0.055, 0.165), Vector3(0.13, 0.28, 0.02), "iron_dark", 0.01)
 
 		"apple_fruit", "fruit", "apple":
 			# 手持晴风红苹果
@@ -551,6 +573,26 @@ static func build_handheld_prop_node(
 	mi.mesh = arr_mesh
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	root.add_child(mi)
+
+	if clean_id == "fishing_rod":
+		var rod_tip := Node3D.new()
+		rod_tip.name = "RodTipAnchor"
+		rod_tip.position = Vector3(0.0, 0.88, 1.46)
+		root.add_child(rod_tip)
+		var lure_ctx: UgcProceduralAssetBuilder.BuildCtx = UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+		UgcProceduralAssetBuilder.add_tapered_limb(lure_ctx, 0.012, 0.010, Vector3(0.0, 0.88, 1.46), Vector3(0.0, 0.60, 1.46), "wall_cream", 4)
+		UgcProceduralAssetBuilder.add_chamfer_box(lure_ctx, Vector3(0.09, 0.10, 0.09), Vector3(0.0, 0.56, 1.46), "fabric_coral", 0.02)
+		UgcProceduralAssetBuilder.add_chamfer_box(lure_ctx, Vector3(0.075, 0.07, 0.075), Vector3(0.0, 0.49, 1.46), "wall_cream", 0.015)
+		var lure_mesh := ArrayMesh.new()
+		if int(lure_ctx.counts["palette"]) > 0:
+			var lst: SurfaceTool = lure_ctx.sts["palette"]
+			lst.commit(lure_mesh)
+			lure_mesh.surface_set_material(0, catalog.get_surface_material("palette", "warm", {}, false))
+		var idle_lure := MeshInstance3D.new()
+		idle_lure.name = "IdleLure"
+		idle_lure.mesh = lure_mesh
+		idle_lure.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		root.add_child(idle_lure)
 
 	if not attach_light.is_empty():
 		var omni: OmniLight3D = OmniLight3D.new()

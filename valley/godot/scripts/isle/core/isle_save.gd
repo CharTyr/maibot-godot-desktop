@@ -136,14 +136,22 @@ func parse_and_validate_file(path: String) -> Dictionary:
 		return {"ok": false, "reason": "missing_world"}
 	var world_d: Dictionary = world_v as Dictionary
 	var stored_cs: String = String(env.get("payload_checksum", ""))
-	if not stored_cs.is_empty():
-		var actual_cs: String = canonical_checksum(world_d)
-		if actual_cs != stored_cs:
-			return {"ok": false, "reason": "checksum_mismatch"}
+	if stored_cs.is_empty():
+		return {"ok": false, "reason": "missing_checksum"}
+	var raw_gen: Variant = env.get("generation", null)
+	if not (raw_gen is int or raw_gen is float):
+		return {"ok": false, "reason": "invalid_generation"}
+	var gen_f: float = float(raw_gen)
+	if gen_f < 1.0 or gen_f != floor(gen_f):
+		return {"ok": false, "reason": "invalid_generation"}
+	var gen_v: int = int(gen_f)
+	var actual_cs: String = canonical_checksum(world_d)
+	if actual_cs != stored_cs:
+		return {"ok": false, "reason": "checksum_mismatch"}
 	return {
 		"ok": true,
 		"version": ver,
-		"generation": int(env.get("generation", 0)),
+		"generation": gen_v,
 		"world": world_d,
 		"envelope": env,
 	}
@@ -221,17 +229,46 @@ func open_slot(slot_name: String) -> Dictionary:
 	}
 
 
-func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation: int) -> Dictionary:
+func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation: int, expected_prev_generation: int = -1) -> Dictionary:
 	var dir_p := slot_dir(slot_name)
 	var mk_err := DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir_p))
 	if mk_err != OK:
 		return {"ok": false, "status": "rolled_back", "reason": "mkdir_failed"}
 
-	var env: Dictionary = build_envelope(world_dict, next_generation, CURRENT_VERSION)
-	var encoded: String = JSON.stringify(env, "", true)
-	var t_path := temp_path(slot_name)
 	var p_path := primary_path(slot_name)
 	var b_path := backup_path(slot_name)
+	var t_path := temp_path(slot_name)
+
+	# P0-02 Runtime primary protection: NEVER overwrite a missing/corrupted/diverged primary on disk!
+	var p_exists := FileAccess.file_exists(p_path)
+	if expected_prev_generation > 0 and not p_exists:
+		return {"ok": false, "status": "rolled_back", "reason": "primary_missing_on_disk_refuse_overwrite"}
+	if p_exists:
+		if expected_prev_generation == 0:
+			return {"ok": false, "status": "rolled_back", "reason": "unexpected_existing_primary_on_new_slot"}
+		var old_chk: Dictionary = parse_and_validate_file(p_path)
+		if not bool(old_chk.get("ok", false)):
+			return {"ok": false, "status": "rolled_back", "reason": "primary_corrupted_on_disk_refuse_overwrite", "primary_error": String(old_chk.get("reason", "corrupt"))}
+		if expected_prev_generation > 0 and int(old_chk.get("generation", -1)) != expected_prev_generation:
+			return {"ok": false, "status": "rolled_back", "reason": "primary_generation_mismatch_on_disk"}
+		# Backup existing valid primary & verify exact byte identity before touching primary!
+		var old_bytes: PackedByteArray = FileAccess.get_file_as_bytes(p_path)
+		if old_bytes.is_empty():
+			return {"ok": false, "status": "rolled_back", "reason": "backup_read_failed"}
+		var bf: FileAccess = FileAccess.open(b_path, FileAccess.WRITE)
+		if bf == null:
+			return {"ok": false, "status": "rolled_back", "reason": "backup_open_failed"}
+		bf.store_buffer(old_bytes)
+		bf.flush()
+		bf.close()
+		var bak_bytes: PackedByteArray = FileAccess.get_file_as_bytes(b_path)
+		var bak_chk: Dictionary = parse_and_validate_file(b_path)
+		if bak_bytes != old_bytes or not bool(bak_chk.get("ok", false)):
+			return {"ok": false, "status": "rolled_back", "reason": "backup_verify_failed"}
+
+	var env: Dictionary = build_envelope(world_dict, next_generation, CURRENT_VERSION)
+	var expected_cs: String = String(env.get("payload_checksum", ""))
+	var encoded: String = JSON.stringify(env, "", true)
 
 	var tf: FileAccess = FileAccess.open(t_path, FileAccess.WRITE)
 	if tf == null:
@@ -240,21 +277,11 @@ func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation
 	tf.flush()
 	tf.close()
 
-	# Pre-rename verification of .tmp file
+	# Pre-rename verification of .tmp file (generation + payload_checksum exact match!)
 	var tmp_check: Dictionary = parse_and_validate_file(t_path)
-	if _test_fail_before_rename or not bool(tmp_check.get("ok", false)):
+	var tmp_env: Dictionary = tmp_check.get("envelope", {}) as Dictionary
+	if _test_fail_before_rename or not bool(tmp_check.get("ok", false)) or int(tmp_check.get("generation", -1)) != next_generation or String(tmp_env.get("payload_checksum", "")) != expected_cs:
 		return {"ok": false, "status": "rolled_back", "reason": "tmp_verify_failed"}
-
-	# Refresh .bak from existing valid primary before replacing primary
-	if FileAccess.file_exists(p_path):
-		var old_chk: Dictionary = parse_and_validate_file(p_path)
-		if bool(old_chk.get("ok", false)):
-			var old_bytes: PackedByteArray = FileAccess.get_file_as_bytes(p_path)
-			var bf: FileAccess = FileAccess.open(b_path, FileAccess.WRITE)
-			if bf != null:
-				bf.store_buffer(old_bytes)
-				bf.flush()
-				bf.close()
 
 	var abs_t := ProjectSettings.globalize_path(t_path)
 	var abs_p := ProjectSettings.globalize_path(p_path)
@@ -262,9 +289,10 @@ func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation
 	if ren_err != OK:
 		return {"ok": false, "status": "rolled_back", "reason": "rename_failed", "err": ren_err}
 
-	# Post-rename readback confirmation: failure here means disk state is uncertain -> commit_unknown!
+	# Post-rename readback confirmation (generation + payload_checksum exact match -> else commit_unknown!)
 	var rb_check: Dictionary = parse_and_validate_file(p_path)
-	if _test_fail_after_rename_readback or not bool(rb_check.get("ok", false)):
+	var rb_env: Dictionary = rb_check.get("envelope", {}) as Dictionary
+	if _test_fail_after_rename_readback or not bool(rb_check.get("ok", false)) or int(rb_check.get("generation", -1)) != next_generation or String(rb_env.get("payload_checksum", "")) != expected_cs:
 		return {"ok": false, "status": "commit_unknown", "reason": "readback_failed_after_replace"}
 
 	return {"ok": true, "status": "committed", "generation": next_generation, "path": p_path}

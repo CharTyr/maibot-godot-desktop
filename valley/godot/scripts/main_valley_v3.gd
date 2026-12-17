@@ -218,13 +218,22 @@ func _ready() -> void:
 			pocket_hud.sync_all_state()
 	)
 
-	if "--isle" in u_args_init:
+	var wants_legacy := false
+	for ua in u_args_init:
+		if ua in ["--legacy-world", "--verify-pipeline", "--rpc-daemon-test"] \
+				or ua.begins_with("--dev-scene") or ua.begins_with("--verify-scene") \
+				or ua.begins_with("--scene=") or ua.begins_with("--world-slot="):
+			wants_legacy = true
+			break
+	if ("--isle" in u_args_init) or (not wants_legacy):
 		isle_mode_active = true
 		var kernel_sc := load("res://scripts/isle/core/isle_kernel.gd")
 		isle_kernel = kernel_sc.new()
 		isle_kernel.name = "IsleKernel"
 		add_child(isle_kernel)
-		isle_kernel.call("boot", self, u_args_init)
+		var boot_res: Variant = isle_kernel.call("boot", self, u_args_init)
+		if boot_res is Dictionary and not bool((boot_res as Dictionary).get("ok", false)):
+			push_error("IsleKernel boot failed: %s" % str(boot_res))
 		_apply_saved_audio_settings()
 		sync_viewport_aspect()
 		return
@@ -2125,6 +2134,8 @@ func _show_passage_hint(pos: Vector2) -> void:
 
 
 func _input(event: InputEvent) -> void:
+	if isle_mode_active:
+		return
 	if event is InputEventKey and event.pressed and not event.echo:
 		var kev: InputEventKey = event as InputEventKey
 		if kev.keycode == KEY_TAB and not kev.alt_pressed and not kev.ctrl_pressed and not kev.meta_pressed:
@@ -2162,6 +2173,8 @@ func _input(event: InputEvent) -> void:
 
 
 func _unhandled_input(event: InputEvent) -> void:
+	if isle_mode_active:
+		return
 	if pocket_hud != null and not pocket_hud.active_modal.is_empty():
 		return
 

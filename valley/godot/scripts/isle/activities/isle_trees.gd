@@ -1,0 +1,370 @@
+extends RefCounted
+class_name IsleTrees
+## World gathering & item interactions on IsleTileMap:
+## - Shake trees (3 ripe fruits w/ 3-day regrow, infinite branches, daily 2 furniture, daily 5 wasps, daily 10 coins)
+## - Pick up ground items (fruits, branches, shells, furniture leaves, Bell bags) & pull weeds
+## - Drop / Place items from pockets & eat fruit for stamina.
+
+const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
+const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
+const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+
+var db: IsleContentDBScript
+var tile_map: IsleTileMapScript
+var pockets: IslePocketsScript
+var wallet: IsleWalletScript
+var stamina: IsleStaminaScript
+var nook_miles: IsleNookMilesScript
+
+var native_fruit: String = "fruit_apple"
+var daily_secret_day: int = -1
+var daily_furniture_trees: Dictionary = {} # tree_pid -> item_id (2 per day)
+var daily_wasp_trees: Dictionary = {} # tree_pid -> true (5 per day)
+var daily_coin_trees: Dictionary = {} # tree_pid -> true (10 per day)
+var tree_shake_counts: Dictionary = {} # tree_pid -> shakes today
+var ground_seq: int = 1
+
+
+func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_pockets: IslePocketsScript, p_wallet: IsleWalletScript, p_stamina: IsleStaminaScript, p_miles: IsleNookMilesScript) -> void:
+	db = p_db
+	tile_map = p_map
+	pockets = p_pockets
+	wallet = p_wallet
+	stamina = p_stamina
+	nook_miles = p_miles
+
+
+static func is_tree_kind(k: String) -> bool:
+	return k == "tree" or k == "fruit_tree" or k == "hardwood_tree" or k == "cedar_tree"
+
+
+static func is_fruit_tree(p: Dictionary) -> bool:
+	var k := String(p.get("kind", ""))
+	return k == "fruit_tree" or (k == "tree" and String(p.get("subtype", "")) == "fruit")
+
+
+func roll_daily_tree_secrets(day_key: int, world_seed: int, force: bool = false) -> void:
+	if tile_map == null or (not force and daily_secret_day == day_key):
+		return
+	daily_secret_day = day_key
+	daily_furniture_trees.clear()
+	daily_wasp_trees.clear()
+	daily_coin_trees.clear()
+	tree_shake_counts.clear()
+
+	var non_fruit_trees: Array[String] = []
+	for pid_k in tile_map.placements.keys():
+		var p: Dictionary = tile_map.placements[pid_k] as Dictionary
+		if not is_tree_kind(String(p.get("kind", ""))):
+			continue
+		if is_fruit_tree(p):
+			# Regrow fruit after 3 days!
+			var regrow := int(p.get("fruit_regrow_day", 0))
+			if int(p.get("fruit_count", 3)) < 3 and day_key >= regrow:
+				p["fruit_count"] = 3
+				tile_map.placements[pid_k] = p
+		else:
+			non_fruit_trees.append(String(pid_k))
+
+	non_fruit_trees.sort()
+	var rng := IsleRngScript.for_stream(world_seed, "daily_tree_secrets", day_key)
+	rng.shuffle(non_fruit_trees)
+	var furn_pool := db.get_furniture_drop_pool() if db != null else []
+	var idx_t := 0
+	for _i in range(mini(2, non_fruit_trees.size() - idx_t)):
+		var tid := non_fruit_trees[idx_t]
+		idx_t += 1
+		var fid := furn_pool[rng.randi_range(0, furn_pool.size() - 1)] if not furn_pool.is_empty() else "furn_wooden_chair"
+		daily_furniture_trees[tid] = fid
+	for _i in range(mini(5, non_fruit_trees.size() - idx_t)):
+		daily_wasp_trees[non_fruit_trees[idx_t]] = true
+		idx_t += 1
+	for _i in range(mini(10, non_fruit_trees.size() - idx_t)):
+		daily_coin_trees[non_fruit_trees[idx_t]] = true
+		idx_t += 1
+
+
+func find_free_drop_cells(cx: int, cz: int, count: int) -> Array[Vector2i]:
+	var offsets := [
+		Vector2i(0, 1), Vector2i(-1, 1), Vector2i(1, 1),
+		Vector2i(-1, 0), Vector2i(1, 0),
+		Vector2i(0, -1), Vector2i(-1, -1), Vector2i(1, -1),
+		Vector2i(0, 2), Vector2i(-2, 0), Vector2i(2, 0),
+	]
+	var out: Array[Vector2i] = []
+	var base_lv := tile_map.get_height(cx, cz)
+	for off_v in offsets:
+		var off: Vector2i = off_v as Vector2i
+		var tx: int = cx + off.x
+		var tz: int = cz + off.y
+		if not tile_map.in_bounds(tx, tz):
+			continue
+		if tile_map.get_height(tx, tz) != base_lv:
+			continue
+		if not tile_map.get_walkable_land(tx, tz):
+			continue
+		if not tile_map.get_any_placement_at(tx, tz).is_empty():
+			continue
+		out.append(Vector2i(tx, tz))
+		if out.size() >= count:
+			break
+	return out
+
+
+func spawn_ground_item(cx: int, cz: int, item_id: String, qty: int = 1, kind_override: String = "ground_item", extra: Dictionary = {}) -> Dictionary:
+	if tile_map == null or not tile_map.in_bounds(cx, cz):
+		return {}
+	if not tile_map.get_any_placement_at(cx, cz).is_empty():
+		return {}
+	ground_seq += 1
+	var pid := "gi_%d_%d_%d" % [cx, cz, ground_seq]
+	var entry := {
+		"id": pid,
+		"kind": kind_override,
+		"item_id": item_id,
+		"qty": maxi(1, qty),
+		"cx": cx,
+		"cz": cz,
+		"w": 1,
+		"h": 1,
+		"blocking": false,
+	}
+	for k in extra.keys():
+		entry[k] = extra[k]
+	tile_map.add_placement(entry)
+	return entry
+
+
+func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionary:
+	if tile_map == null:
+		return {"ok": false, "reason": "no_map"}
+	var p := tile_map.get_placement_at(cx, cz)
+	if p.is_empty() or not is_tree_kind(String(p.get("kind", ""))):
+		return {"ok": false, "reason": "no_tree"}
+	var pid := String(p.get("id", ""))
+	var shakes := int(tree_shake_counts.get(pid, 0)) + 1
+	tree_shake_counts[pid] = shakes
+	if nook_miles != null:
+		nook_miles.record_stat("trees_shaken", 1)
+
+	var spawned: Array = []
+
+	# 1. Ripe fruit tree drops 3 fruits (sets 3-day regrow whenever ANY fruit falls!)
+	if is_fruit_tree(p):
+		var fc := int(p.get("fruit_count", 3))
+		if fc > 0:
+			var fruit_id := String(p.get("fruit_id", native_fruit))
+			var spots := find_free_drop_cells(cx, cz, fc)
+			if spots.is_empty():
+				return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
+			for sp in spots:
+				var g := spawn_ground_item(sp.x, sp.y, fruit_id, 1)
+				if not g.is_empty():
+					spawned.append(g)
+			p["fruit_count"] = maxi(0, fc - spawned.size())
+			if spawned.size() > 0:
+				p["fruit_regrow_day"] = day_key + 3
+			tile_map.placements[pid] = p
+			return {"ok": true, "outcome": "fruit", "tree_id": pid, "spawned": spawned, "fruit_id": fruit_id}
+
+	# 2. Daily secret hidden furniture (2/day on non-fruit trees) - check free drop space BEFORE consuming eligibility!
+	if daily_furniture_trees.has(pid):
+		var spots := find_free_drop_cells(cx, cz, 1)
+		if spots.is_empty():
+			return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
+		var fid := String(daily_furniture_trees[pid])
+		var g := spawn_ground_item(spots[0].x, spots[0].y, fid, 1)
+		if g.is_empty():
+			return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
+		daily_furniture_trees.erase(pid)
+		spawned.append(g)
+		if nook_miles != null:
+			nook_miles.record_stat("furniture_shaken", 1)
+		return {"ok": true, "outcome": "furniture", "tree_id": pid, "spawned": spawned, "item_id": fid}
+
+	# 3. Daily wasp nest (5/day on non-fruit trees) - check free drop space BEFORE consuming eligibility!
+	if daily_wasp_trees.has(pid):
+		var spots := find_free_drop_cells(cx, cz, 1)
+		if spots.is_empty():
+			return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
+		var g := spawn_ground_item(spots[0].x, spots[0].y, "wasp_nest", 1)
+		if g.is_empty():
+			return {"ok": true, "outcome": "blocked_drop", "tree_id": pid, "spawned": []}
+		daily_wasp_trees.erase(pid)
+		spawned.append(g)
+		return {"ok": true, "outcome": "wasp", "tree_id": pid, "spawned": spawned}
+
+	# 4. Daily 100-Bell coin drop (10/day) - conserve full 100 Bells before consuming eligibility!
+	if daily_coin_trees.has(pid):
+		if wallet != null:
+			if wallet.pocket_bells <= IsleWalletScript.POCKET_BELLS_CAP - 100:
+				wallet.add_pocket_bells(100, true)
+			elif wallet.add_abd_bells(100, true):
+				pass
+			else:
+				return {"ok": true, "outcome": "wallet_full", "tree_id": pid, "spawned": []}
+		daily_coin_trees.erase(pid)
+		if nook_miles != null:
+			nook_miles.record_stat("bells_earned", 100)
+		return {"ok": true, "outcome": "bells", "tree_id": pid, "bells": 100, "spawned": []}
+
+	# 5. Infinite branch harvest on repeat shakes (ACNH classic!)
+	var rng := IsleRngScript.for_stream(world_seed, "tree_branch_shake", day_key, "%s:%d" % [pid, shakes])
+	if shakes <= 3 or rng.randf() < 0.55:
+		var spots := find_free_drop_cells(cx, cz, 1)
+		if not spots.is_empty():
+			var g := spawn_ground_item(spots[0].x, spots[0].y, "tree_branch", 1)
+			if not g.is_empty():
+				spawned.append(g)
+			return {"ok": true, "outcome": "branch", "tree_id": pid, "spawned": spawned}
+
+	return {"ok": true, "outcome": "rustle", "tree_id": pid, "spawned": []}
+
+
+func pickup_at(cx: int, cz: int) -> Dictionary:
+	if tile_map == null or pockets == null:
+		return {"ok": false, "reason": "not_ready"}
+	var gp := tile_map.get_ground_placement_at(cx, cz)
+	if gp.is_empty():
+		return {"ok": false, "reason": "nothing_here"}
+	var kind := String(gp.get("kind", ""))
+	var pid := String(gp.get("id", ""))
+	var item_id := ""
+	var qty := 1
+	if kind == "weed":
+		item_id = "weed_clump"
+	elif kind == "ground_item" or kind == "shell":
+		item_id = String(gp.get("item_id", ""))
+		qty = maxi(1, int(gp.get("qty", 1)))
+	else:
+		return {"ok": false, "reason": "not_pickable"}
+
+	if item_id.is_empty():
+		return {"ok": false, "reason": "invalid_item"}
+	if not pockets.can_add(item_id, qty):
+		return {"ok": false, "reason": "pocket_full"}
+	var added := pockets.add_item(item_id, qty, int(gp.get("durability", -1)), String(gp.get("variant", "")))
+	if not bool(added.get("ok", false)):
+		return added
+	tile_map.remove_placement(pid)
+
+	# Only credit gathering Miles stats for natural world items (prevent drop->pickup farming exploit!)
+	if nook_miles != null and not bool(gp.get("player_dropped", false)):
+		if item_id == "weed_clump":
+			nook_miles.record_stat("weeds_picked", qty)
+		elif item_id == "tree_branch":
+			nook_miles.record_stat("branches_picked", qty)
+		elif db != null and db.get_item_category(item_id) == "fruit":
+			nook_miles.record_stat("fruit_picked", qty)
+		elif db != null and db.get_item_category(item_id) == "shell":
+			nook_miles.record_stat("shells_picked", qty)
+	return {"ok": true, "item_id": item_id, "qty": qty, "removed_pid": pid}
+
+
+func eat_from_pocket(slot_idx: int) -> Dictionary:
+	if pockets == null or stamina == null or db == null:
+		return {"ok": false, "reason": "not_ready"}
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	var iid := String(sd.get("id", ""))
+	var pts := db.get_edible_stamina(iid)
+	if pts <= 0:
+		return {"ok": false, "reason": "not_edible"}
+	if stamina.current >= IsleStaminaScript.MAX_STAMINA:
+		return {"ok": false, "reason": "stamina_full"}
+	var rm := pockets.remove_slot(slot_idx, 1)
+	if not bool(rm.get("ok", false)):
+		return rm
+	var gained := stamina.eat(pts)
+	if nook_miles != null:
+		nook_miles.record_stat("fruit_eaten", 1)
+	return {"ok": true, "item_id": iid, "gained": gained, "stamina": stamina.current}
+
+
+func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i) -> Dictionary:
+	if pockets == null or tile_map == null:
+		return {"ok": false, "reason": "not_ready"}
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	var target := player_cell + facing_dir
+	var drop_cell := Vector2i(-1, -1)
+	if tile_map.in_bounds(target.x, target.y) and tile_map.get_walkable_land(target.x, target.y) and tile_map.get_any_placement_at(target.x, target.y).is_empty():
+		drop_cell = target
+	else:
+		var alt := find_free_drop_cells(player_cell.x, player_cell.y, 1)
+		if not alt.is_empty():
+			drop_cell = alt[0]
+	if drop_cell.x < 0:
+		return {"ok": false, "reason": "no_space_around"}
+	var rm := pockets.remove_slot(slot_idx, int(sd.get("qty", 1)))
+	if not bool(rm.get("ok", false)):
+		return rm
+	var entry := spawn_ground_item(drop_cell.x, drop_cell.y, String(sd.get("id", "")), int(sd.get("qty", 1)), "ground_item", {
+		"durability": int(sd.get("durability", -1)),
+		"variant": String(sd.get("variant", "")),
+		"player_dropped": true,
+	})
+	return {"ok": true, "entry": entry, "cell": drop_cell}
+
+
+func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i) -> Dictionary:
+	if pockets == null or tile_map == null or db == null:
+		return {"ok": false, "reason": "not_ready"}
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	var iid := String(sd.get("id", ""))
+	var cat := db.get_item_category(iid)
+	if cat != "furniture":
+		return drop_from_pocket(slot_idx, player_cell, facing_dir)
+	var target := player_cell + facing_dir
+	if not tile_map.can_place_footprint(target.x, target.y, 1, 1, true, false):
+		return {"ok": false, "reason": "blocked"}
+	var rm := pockets.remove_slot(slot_idx, 1)
+	if not bool(rm.get("ok", false)):
+		return rm
+	ground_seq += 1
+	var pid := "pf_%d_%d_%d" % [target.x, target.y, ground_seq]
+	var entry := {
+		"id": pid,
+		"kind": "furniture",
+		"item_id": iid,
+		"cx": target.x,
+		"cz": target.y,
+		"w": 1,
+		"h": 1,
+		"blocking": true,
+		"variant": String(sd.get("variant", "")),
+	}
+	tile_map.add_placement(entry)
+	if nook_miles != null:
+		nook_miles.record_stat("items_placed", 1)
+	return {"ok": true, "entry": entry, "cell": target}
+
+
+func to_dict() -> Dictionary:
+	return {
+		"native_fruit": native_fruit,
+		"daily_secret_day": daily_secret_day,
+		"daily_furniture_trees": daily_furniture_trees.duplicate(true),
+		"daily_wasp_trees": daily_wasp_trees.duplicate(true),
+		"daily_coin_trees": daily_coin_trees.duplicate(true),
+		"tree_shake_counts": tree_shake_counts.duplicate(true),
+		"ground_seq": ground_seq,
+	}
+
+
+func from_dict(d: Dictionary) -> void:
+	native_fruit = String(d.get("native_fruit", "fruit_apple"))
+	daily_secret_day = int(d.get("daily_secret_day", -1))
+	daily_furniture_trees = (d.get("daily_furniture_trees", {}) as Dictionary).duplicate(true)
+	daily_wasp_trees = (d.get("daily_wasp_trees", {}) as Dictionary).duplicate(true)
+	daily_coin_trees = (d.get("daily_coin_trees", {}) as Dictionary).duplicate(true)
+	tree_shake_counts = (d.get("tree_shake_counts", {}) as Dictionary).duplicate(true)
+	ground_seq = maxi(1, int(d.get("ground_seq", 1)))

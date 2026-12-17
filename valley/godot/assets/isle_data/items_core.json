@@ -1,0 +1,56 @@
+{
+  "schema": "mai_valley_isle_items_v1",
+  "items": {
+    "fruit_apple": {"name": "苹果", "category": "fruit", "stack_limit": 10, "sell_price": 100, "buy_price": 400, "edible_stamina": 1, "block_id": "item_apple", "icon": "apple", "color": "#D4645C", "tags": ["fruit", "native_candidate", "edible"]},
+    "fruit_pear": {"name": "香梨", "category": "fruit", "stack_limit": 10, "sell_price": 100, "buy_price": 400, "edible_stamina": 1, "block_id": "item_apple", "icon": "apple", "color": "#A8C66C", "tags": ["fruit", "native_candidate", "edible"]},
+    "fruit_peach": {"name": "水蜜桃", "category": "fruit", "stack_limit": 10, "sell_price": 100, "buy_price": 400, "edible_stamina": 1, "block_id": "item_apple", "icon": "apple", "color": "#F0A0A4", "tags": ["fruit", "native_candidate", "edible"]},
+    "fruit_cherry": {"name": "樱桃", "category": "fruit", "stack_limit": 10, "sell_price": 100, "buy_price": 400, "edible_stamina": 1, "block_id": "item_apple", "icon": "apple", "color": "#C64B58", "tags": ["fruit", "native_candidate", "edible"]},
+    "fruit_orange": {"name": "甜橙", "category": "fruit", "stack_limit": 10, "sell_price": 100, "buy_price": 400, "edible_stamina": 1, "block_id": "item_apple", "icon": "apple", "color": "#E89B4C", "tags": ["fruit", "native_candidate", "edible"]},
+    "fruit_coconut": {"name": "椰子", "category": "fruit", "stack_limit": 10, "sell_price": 250, "buy_price": 1000, "edible_stamina": 1, "block_id": "item_apple", "icon": "apple", "color": "#8E6342", "tags": ["fruit", "beach_fruit", "edible"]},
+
+    "tree_branch": {"name": "树枝", "category": "material", "stack_limit": 30, "sell_price": 5, "buy_price": 0, "block_id": "wood_log", "icon": "leaf_item", "color": "#9B704A", "tags": ["material", "craft"]},
+    "weed_clump": {"name": "杂草", "category": "material", "stack_limit": 99, "sell_price": 10, "buy_price": 0, "block_id": "env_wildflower_patch", "icon": "leaf_item", "color": "#749B52", "tags": ["material", "weed", "craft"]},
+    "wood_soft": {"name": "软木材", "category": "material", "stack_limit": 30, "sell_price": 60, "buy_price": 0, "block_id": "wood_log", "icon": "leaf_item", "color": "#D4A876", "tags": ["material", "wood", "craft"]},
+    "wood_normal": {"name": "木材", "category": "material", "stack_limit": 30, "sell_price": 60, "buy_price": 0, "block_id": "wood_log", "icon": "leaf_item", "color": "#B37E4D", "tags": ["material", "wood", "craft"]},
+    "wood_hard": {"name": "硬木材", "category": "material", "stack_limit": 30, "sell_price": 60, "buy_price": 0, "block_id": "wood_log", "icon": "leaf_item", "color": "#7D513B", "tags": ["material", "wood", "craft"]},
+    "stone": {"name": "石头", "category": "material", "stack_limit": 30, "sell_price": 75, "buy_price": 0, "block_id": "env_mossy_boulders", "icon": "leaf_item", "color": "#8C8A84", "tags": ["material", "mineral", "craft"]},
+    "clay": {"name": "黏土", "category": "material", "stack_limit": 30, "sell_price": 100, "buy_price": 0, "block_id": "env_mossy_boulders", "icon": "leaf_item", "color": "#B87A56", "tags": ["material", "mineral", "craft"]},
+    "iron_nugget": {"name": "铁矿石", "category": "material", "stack_limit": 30, "sell_price": 375, "buy_price": 0, "block_id": "env_mossy_boulders", "icon": "leaf_item", "color": "#5E6872", "tags": ["material", "mineral", "craft"]},
+    "gold_nugget": {"name": "金矿石", "category": "material", "stack_limit": 30, "sell_price": 10000, "buy_price": 0, "block_id": "env_mossy_boulders", "icon": "leaf_item", "color": "#DFB553", "tags": ["material", "mineral", "craft"]},
+    "wasp_nest": {"name": "蜂巢", "category": "material", "stack_limit": 10, "sell_price": 300, "buy_price": 0, "block_id": "item_apple", "icon": "leaf_item", "color": "#C9A56B", "tags": ["material", "craft"]},
+    "medicine": {"name": "药", "category": "consumable", "stack_limit": 10, "sell_price": 100, "buy_price": 400, "edible_stamina": 0, "block_id": "item_tea_cup", "icon": "heart", "color": "#E68068", "tags": ["consumable", "cure"]},
+
+    "shell_sand_dollar": {"name": "沙钱贝", "category": "shell", "stack_limit": 10, "sell_price": 120, "buy_price": 0, "block_id": "item_tea_cup", "icon": "sparkle", "color": "#EAE1D1", "tags": ["shell", "beach"]},
+    "shell_coral": {"name": "珊瑚", "category": "shell", "stack_limit": 10, "sell_price": 500, "buy_price": 0, "block_id": "item_tea_cup", "icon": "sparkle", "color": "#E69586", "tags": ["shell", "beach"]},
+    "shell_venus_comb": {"name": "骨螺", "category": "shell", "stack_limit": 10, "sell_price": 300, "buy_price": 0, "block_id": "item_tea_cup", "icon": "sparkle", "color": "#DFC6AE", "tags": ["shell", "beach"]},
+    "shell_conch": {"name": "海螺", "category": "shell", "stack_limit": 10, "sell_price": 700, "buy_price": 0, "block_id": "item_tea_cup", "icon": "sparkle", "color": "#D98A7A", "tags": ["shell", "beach"]},
+    "shell_cowrie": {"name": "宝螺", "category": "shell", "stack_limit": 10, "sell_price": 60, "buy_price": 0, "block_id": "item_tea_cup", "icon": "sparkle", "color": "#D4BEA6", "tags": ["shell", "beach"]},
+    "shell_giant_clam": {"name": "砗磲", "category": "shell", "stack_limit": 10, "sell_price": 900, "buy_price": 0, "block_id": "item_tea_cup", "icon": "sparkle", "color": "#94B7C2", "tags": ["shell", "beach"]},
+
+    "bells_bag_1000": {"name": "1,000 铃钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 1000, "buy_price": 0, "bells_value": 1000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
+    "bells_bag_10000": {"name": "10,000 铃钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 10000, "buy_price": 0, "bells_value": 10000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
+    "bells_bag_99000": {"name": "99,000 铃钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 99000, "buy_price": 0, "bells_value": 99000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
+
+    "camp_tent_kit": {"name": "露营帐篷包", "category": "kit", "stack_limit": 1, "sell_price": 0, "buy_price": 0, "icon": "tent", "color": "#DFB553", "tags": ["onboarding", "tent_kit", "unsellable"]},
+    "camp_cot": {"name": "折叠行军床", "category": "furniture", "stack_limit": 1, "sell_price": 450, "buy_price": 1800, "block_id": "bed_single", "icon": "leaf_item", "color": "#94B388", "tags": ["furniture", "bed"]},
+    "camp_lantern": {"name": "暖光露营灯", "category": "furniture", "stack_limit": 1, "sell_price": 375, "buy_price": 1500, "block_id": "table_lamp", "icon": "leaf_item", "color": "#E6A65C", "tags": ["furniture", "light"]},
+    "camp_radio": {"name": "便携小收音机", "category": "furniture", "stack_limit": 1, "sell_price": 350, "buy_price": 1400, "block_id": "item_book", "icon": "leaf_item", "color": "#7EB4B0", "tags": ["furniture", "music"]},
+    "furn_wooden_chair": {"name": "原木餐椅", "category": "furniture", "stack_limit": 1, "sell_price": 360, "buy_price": 1440, "block_id": "chair_wood", "icon": "leaf_item", "color": "#C59560", "tags": ["furniture", "seat"]},
+    "furn_wooden_table": {"name": "原木小桌", "category": "furniture", "stack_limit": 1, "sell_price": 600, "buy_price": 2400, "block_id": "table_wood", "icon": "leaf_item", "color": "#B98552", "tags": ["furniture", "table"]},
+    "furn_desk_lamp": {"name": "暖光台灯", "category": "furniture", "stack_limit": 1, "sell_price": 420, "buy_price": 1680, "block_id": "table_lamp", "icon": "leaf_item", "color": "#E8C374", "tags": ["furniture", "light"]},
+    "furn_potted_plant": {"name": "龟背竹盆栽", "category": "furniture", "stack_limit": 1, "sell_price": 480, "buy_price": 1920, "block_id": "env_bush_hydrangea", "icon": "leaf_item", "color": "#6AA46C", "tags": ["furniture", "plant"]},
+    "furn_tea_set": {"name": "陶釉茶具组", "category": "furniture", "stack_limit": 1, "sell_price": 520, "buy_price": 2080, "block_id": "item_tea_cup", "icon": "leaf_item", "color": "#88B4A8", "tags": ["furniture", "misc"]},
+    "furn_bookshelf": {"name": "橡木书架", "category": "furniture", "stack_limit": 1, "sell_price": 900, "buy_price": 3600, "block_id": "bookshelf", "icon": "leaf_item", "color": "#8E5E3E", "tags": ["furniture", "storage_decor"]},
+    "furn_camp_stool": {"name": "帆布马扎", "category": "furniture", "stack_limit": 1, "sell_price": 300, "buy_price": 1200, "block_id": "chair_wood", "icon": "leaf_item", "color": "#D4B88E", "tags": ["furniture", "seat"]},
+    "furn_picnic_basket": {"name": "藤编野餐篮", "category": "furniture", "stack_limit": 1, "sell_price": 460, "buy_price": 1840, "block_id": "table_wood", "icon": "leaf_item", "color": "#C69A64", "tags": ["furniture", "misc"]},
+
+    "tool_flimsy_rod": {"name": "简陋钓竿", "category": "tool", "tool_kind": "rod", "stack_limit": 1, "durability_max": 10, "sell_price": 100, "buy_price": 400, "block_id": "item_fishing_rod", "icon": "tool_ring", "color": "#B38554", "tags": ["tool", "flimsy"]},
+    "tool_flimsy_net": {"name": "简陋捕虫网", "category": "tool", "tool_kind": "net", "stack_limit": 1, "durability_max": 10, "sell_price": 100, "buy_price": 400, "block_id": "item_fishing_rod", "icon": "butterfly", "color": "#86B87A", "tags": ["tool", "flimsy"]},
+    "tool_flimsy_axe": {"name": "简陋斧头", "category": "tool", "tool_kind": "axe", "stack_limit": 1, "durability_max": 40, "sell_price": 200, "buy_price": 800, "block_id": "wood_log", "icon": "diy_card", "color": "#9B7B58", "tags": ["tool", "flimsy"]},
+    "tool_flimsy_shovel": {"name": "简陋铲子", "category": "tool", "tool_kind": "shovel", "stack_limit": 1, "durability_max": 40, "sell_price": 200, "buy_price": 800, "block_id": "wood_log", "icon": "tool_ring", "color": "#A68662", "tags": ["tool", "flimsy"]},
+    "tool_flimsy_watering_can": {"name": "简陋浇水壶", "category": "tool", "tool_kind": "watering_can", "stack_limit": 1, "durability_max": 20, "sell_price": 200, "buy_price": 800, "block_id": "item_tea_cup", "icon": "tool_ring", "color": "#7EB4C2", "tags": ["tool", "flimsy"]},
+    "tool_slingshot": {"name": "弹弓", "category": "tool", "tool_kind": "slingshot", "stack_limit": 1, "durability_max": 20, "sell_price": 225, "buy_price": 900, "block_id": "wood_log", "icon": "tool_ring", "color": "#C47D4E", "tags": ["tool"]},
+    "tool_vault_pole": {"name": "撑杆跳杆", "category": "tool", "tool_kind": "vault_pole", "stack_limit": 1, "durability_max": 0, "sell_price": 300, "buy_price": 0, "block_id": "wood_log", "icon": "tool_ring", "color": "#A67C52", "tags": ["tool", "unbreakable"]},
+    "tool_ladder": {"name": "梯子", "category": "tool", "tool_kind": "ladder", "stack_limit": 1, "durability_max": 0, "sell_price": 450, "buy_price": 0, "block_id": "wood_log", "icon": "tool_ring", "color": "#946842", "tags": ["tool", "unbreakable"]}
+  }
+}

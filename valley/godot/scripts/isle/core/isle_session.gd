@@ -72,15 +72,29 @@ func open_or_create(p_slot: String, p_seed: int = 20260501) -> Dictionary:
 		read_only = true
 		return res
 	if bool(res.get("is_new", false)):
+		# Defer disk write until the caller's first real atomic commit_op (eliminates half-initialized save window!)
 		_init_fresh_world(p_seed)
-		var first_save := _persist_current_world()
-		if not bool(first_save.get("ok", false)):
-			return first_save
 		return {"ok": true, "is_new": true, "read_only": false}
+
+	# P0-01 Strict existing-save integrity gate: require EVERY registered module dictionary present + valid!
+	var world_d: Dictionary = res["world"] as Dictionary
+	var mods_v: Variant = world_d.get("modules", null)
+	if not (mods_v is Dictionary):
+		read_only = true
+		return {"ok": false, "read_only": true, "reason": "corrupt_missing_modules_container"}
+	var mods_d := mods_v as Dictionary
+	for k in _module_order:
+		if not mods_d.has(k) or not (mods_d[k] is Dictionary):
+			read_only = true
+			return {"ok": false, "read_only": true, "reason": "corrupt_missing_module", "module": k}
 
 	read_only = bool(res.get("read_only", false))
 	save_generation = int(res.get("generation", 0))
-	import_world_dict(res["world"] as Dictionary)
+	import_world_dict(world_d)
+	var val_errs := validate_all_modules()
+	if not val_errs.is_empty():
+		read_only = true
+		return {"ok": false, "read_only": true, "reason": "corrupt_module_validation_failed", "errors": val_errs}
 	return res
 
 
@@ -153,11 +167,13 @@ func _persist_current_world() -> Dictionary:
 		return {"ok": true, "status": "committed", "generation": save_generation}
 	var next_gen := save_generation + 1
 	var w_dict := export_world_dict()
-	var sres: Dictionary = store.save_slot_atomic(slot_name, w_dict, next_gen)
+	var sres: Dictionary = store.save_slot_atomic(slot_name, w_dict, next_gen, save_generation)
 	if bool(sres.get("ok", false)):
 		save_generation = next_gen
 	elif String(sres.get("status", "")) == "commit_unknown":
 		commit_unknown_locked = true
+		read_only = true
+	elif String(sres.get("reason", "")) in ["primary_corrupted_on_disk_refuse_overwrite", "primary_generation_mismatch_on_disk", "primary_missing_on_disk_refuse_overwrite"]:
 		read_only = true
 	return sres
 

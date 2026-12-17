@@ -1,0 +1,175 @@
+{
+  "schema": "mai_valley_isle_l10n_v1",
+  "npcs": {
+    "steward_mai": {
+      "id": "steward_mai",
+      "name": "麦叔",
+      "role": "岛屿事务主理人",
+      "nameplate_bg": "#7D513B",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 0.88,
+      "appearance_seed": "steward_mai_warm_oat"
+    },
+    "twin_lizi": {
+      "id": "twin_lizi",
+      "name": "栗子",
+      "role": "海岛补给学徒",
+      "nameplate_bg": "#D97A3E",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 1.18,
+      "appearance_seed": "twin_lizi_apricot"
+    },
+    "twin_songguo": {
+      "id": "twin_songguo",
+      "name": "松果",
+      "role": "海岛补给学徒",
+      "nameplate_bg": "#D97A3E",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 1.24,
+      "appearance_seed": "twin_songguo_apricot"
+    },
+    "secretary_kui": {
+      "id": "secretary_kui",
+      "name": "小葵",
+      "role": "服务处事务官",
+      "nameplate_bg": "#F2D272",
+      "nameplate_fg": "#422A2D",
+      "voice_pitch": 1.12,
+      "appearance_seed": "secretary_kui_sun"
+    },
+    "curator_moyu": {
+      "id": "curator_moyu",
+      "name": "墨羽",
+      "role": "自然博物馆长",
+      "nameplate_bg": "#583733",
+      "nameplate_fg": "#FAF4E6",
+      "voice_pitch": 0.84,
+      "appearance_seed": "curator_moyu_owl"
+    },
+    "stargazer_xinglan": {
+      "id": "stargazer_xinglan",
+      "name": "星澜",
+      "role": "观星旅人",
+      "nameplate_bg": "#B1474F",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 1.15,
+      "appearance_seed": "stargazer_xinglan_berry"
+    },
+    "pilot_yunyi": {
+      "id": "pilot_yunyi",
+      "name": "云翼",
+      "role": "水上航站柜员",
+      "nameplate_bg": "#4879A6",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 0.96,
+      "appearance_seed": "pilot_yunyi_sky"
+    },
+    "pilot_fengduo": {
+      "id": "pilot_fengduo",
+      "name": "风舵",
+      "role": "水上飞机机长",
+      "nameplate_bg": "#4879A6",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 0.86,
+      "appearance_seed": "pilot_fengduo_sky"
+    },
+    "tailor_zhiyun": {
+      "id": "tailor_zhiyun",
+      "name": "织云",
+      "role": "裁缝工坊店主",
+      "nameplate_bg": "#445D8E",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 1.08,
+      "appearance_seed": "tailor_zhiyun_cobalt"
+    },
+    "tailor_xiulan": {
+      "id": "tailor_xiulan",
+      "name": "绣岚",
+      "role": "织布机匠人",
+      "nameplate_bg": "#833F3D",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 1.00,
+      "appearance_seed": "tailor_xiulan_chestnut"
+    },
+    "botanist_qinghe": {
+      "id": "botanist_qinghe",
+      "name": "青禾",
+      "role": "园艺巡游商人",
+      "nameplate_bg": "#5B8C67",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 1.04,
+      "appearance_seed": "botanist_qinghe_mint"
+    },
+    "turnip_caiya": {
+      "id": "turnip_caiya",
+      "name": "菜芽",
+      "role": "周日大头菜小贩",
+      "nameplate_bg": "#6A8F44",
+      "nameplate_fg": "#FAF8F0",
+      "voice_pitch": 1.26,
+      "appearance_seed": "turnip_caiya_sprout"
+    },
+    "musician_xian": {
+      "id": "musician_xian",
+      "name": "弦",
+      "role": "流浪木吉他乐手",
+      "nameplate_bg": "#EFE4CE",
+      "nameplate_fg": "#231918",
+      "voice_pitch": 0.90,
+      "appearance_seed": "musician_xian_ivory"
+    },
+    "starter_uchi": {
+      "id": "starter_uchi",
+      "name": "朝霞",
+      "role": "首批移居伙伴",
+      "personality": "big_sister",
+      "hobby": "music",
+      "nameplate_bg": "#E7A37B",
+      "nameplate_fg": "#231918",
+      "voice_pitch": 1.06,
+      "appearance_seed": "asya"
+    },
+    "starter_jock": {
+      "id": "starter_jock",
+      "name": "阿奔",
+      "role": "首批移居伙伴",
+      "personality": "jock",
+      "hobby": "fitness",
+      "nameplate_bg": "#A3B874",
+      "nameplate_fg": "#231918",
+      "voice_pitch": 0.98,
+      "appearance_seed": "whale"
+    }
+  },
+  "player_presets": [
+    {"id": "clover", "name": "四叶", "desc": "暖橘波波头 · 贝雷帽"},
+    {"id": "marina", "name": "海风", "desc": "海蓝短发 · 航海衫"},
+    {"id": "asya", "name": "晴夏", "desc": "柔紫长发 · 暖樱衫"},
+    {"id": "whale", "name": "鲸语", "desc": "深蓝卷发 · 晴空帽"}
+  ],
+  "island_layouts": [
+    {"index": 0, "name": "双湾晴原", "desc": "南东双河口 · 宽阔中央草坪"},
+    {"index": 1, "name": "双南溪谷", "desc": "双南向河口 · 环抱岛心半岛"},
+    {"index": 2, "name": "西岸风崖", "desc": "南西双河口 · 东侧大片林地"},
+    {"index": 3, "name": "弯月高台", "desc": "三层瀑布高崖 · 静谧山间湖"}
+  ],
+  "seasons_zh": {
+    "spring": "春",
+    "summer": "夏",
+    "autumn": "秋",
+    "winter": "冬"
+  },
+  "weekdays_zh": ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
+  "default_island_names": ["晴风岛", "麦穗湾", "微光屿", "铃兰岛", "云杉洲"],
+  "title_prefixes_default": ["初来乍到的", "悠闲的", "热爱自然的", "早起的"],
+  "title_suffixes_default": ["岛民", "露营客", "拾荒者", "漫步者"],
+  "ui": {
+    "phone_name": "晴风手机",
+    "currency_bells": "铃钱",
+    "currency_miles": "里数",
+    "service_tent": "服务处帐篷",
+    "service_hall": "岛屿服务处",
+    "airport": "海风航空港",
+    "player_tent": "我的露营帐篷"
+  }
+}

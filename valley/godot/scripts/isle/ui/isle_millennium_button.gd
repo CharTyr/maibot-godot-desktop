@@ -1,0 +1,103 @@
+extends Button
+class_name IsleMillenniumButton
+## Authentic MaiBot Millennium (千禧) 3D Mechanical Keycap Button.
+## Sharp 0px hardware silhouette, 5px extruded keycap skirt, 2px glossy top-left bevel,
+## physical 2px press sink, optional green status LED, and crisp 12px integer pixel text.
+
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+
+var icon_name: String = ""
+var display_label: String = ""
+var tone: String = "normal" # "normal" | "mint" | "coral" | "danger" | "gold" | "locked"
+var icon_only: bool = false
+var is_active_pressed: bool = false
+var show_led: bool = false
+var led_active: bool = false
+
+var _hovered: bool = false
+var _down: bool = false
+
+
+func _init(p_icon: String = "", p_tip: String = "", p_tone: String = "normal", p_size: Vector2 = Vector2(72, 32), p_icon_only: bool = false, p_label: String = "") -> void:
+	icon_name = p_icon
+	tooltip_text = p_tip
+	tone = p_tone
+	icon_only = p_icon_only
+	display_label = p_label
+	custom_minimum_size = p_size
+	size = p_size
+	focus_mode = Control.FOCUS_NONE
+	mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	flat = true
+	clip_text = true
+	var empty_sb := StyleBoxEmpty.new()
+	for st in ["normal", "hover", "pressed", "disabled", "focus"]:
+		add_theme_stylebox_override(st, empty_sb)
+	var trans := Color(0.2, 0.2, 0.2, 0.0)
+	for ck in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color", "font_disabled_color"]:
+		add_theme_color_override(ck, trans)
+	mouse_entered.connect(func() -> void: _hovered = true; queue_redraw())
+	mouse_exited.connect(func() -> void: _hovered = false; queue_redraw())
+	button_down.connect(func() -> void:
+		_down = true
+		ValleyPocketUiTheme.play_sfx("press", self)
+		queue_redraw()
+	)
+	button_up.connect(func() -> void: _down = false; queue_redraw())
+
+
+func set_key_size(sz: Vector2) -> void:
+	custom_minimum_size = sz
+	size = sz
+	queue_redraw()
+
+
+func _draw() -> void:
+	var eff_tone := "mint" if is_active_pressed else tone
+	if disabled:
+		eff_tone = "locked"
+	var face_r: Rect2 = M.draw_keycap(self, Rect2(Vector2.ZERO, size), eff_tone, _down or is_active_pressed, _hovered and not disabled)
+	var ink: Color = M.COL_INK_DEEP
+	if eff_tone == "mint" or eff_tone == "on":
+		ink = M.COL_ON_INK
+	elif eff_tone == "coral" or eff_tone == "hot":
+		ink = M.COL_HOT_INK
+	elif eff_tone == "danger":
+		ink = Color("#FFF9F2")
+	elif eff_tone == "locked":
+		ink = M.COL_SCREEN_DIM
+
+	var f := ValleyPocketUiTheme.get_pixel_font()
+	var show_txt := (not icon_only) and (not display_label.is_empty())
+	var led_space := 10.0 if show_led else 0.0
+	var use_custom_ink := (eff_tone == "coral" or eff_tone == "hot" or eff_tone == "danger")
+	if show_txt and f != null:
+		var ic_px := 12
+		var ic_tex: Texture2D = null
+		if not icon_name.is_empty():
+			if use_custom_ink:
+				ic_tex = M.get_duotone_icon(icon_name, ic_px, disabled, ink, Color("#FFF3DC"))
+			else:
+				ic_tex = M.get_duotone_icon(icon_name, ic_px, disabled)
+		var tw := f.get_string_size(display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		var gap := float(ic_px + 4) if ic_tex != null else 0.0
+		var content_w := tw + gap + led_space
+		var sx := roundf(face_r.position.x + maxf(4.0, (face_r.size.x - content_w) * 0.5))
+		if show_led:
+			M.draw_led(self, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - 8.0) * 0.5)), led_active)
+			sx += 11.0
+		if ic_tex != null:
+			draw_texture(ic_tex, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - float(ic_px)) * 0.5)))
+			sx += gap
+		var ty := roundf(face_r.position.y + (face_r.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+		draw_string(f, Vector2(sx, ty), display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
+	elif not icon_name.is_empty():
+		var ic_sz := 12 if minf(face_r.size.x, face_r.size.y) < 22.0 else 24
+		if icon_only and minf(face_r.size.x, face_r.size.y) <= 28.0:
+			ic_sz = 12
+		var ic_tex: Texture2D = M.get_duotone_icon(icon_name, ic_sz, disabled, ink if use_custom_ink else Color(0, 0, 0, 0), Color("#FFF3DC") if use_custom_ink else Color(0, 0, 0, 0))
+		if ic_tex != null:
+			draw_texture(ic_tex, Vector2(roundf(face_r.position.x + (face_r.size.x - float(ic_sz)) * 0.5), roundf(face_r.position.y + (face_r.size.y - float(ic_sz)) * 0.5)))
+	if show_led and icon_only:
+		M.draw_led(self, Vector2(roundf(size.x - 10.0), 2.0), led_active)

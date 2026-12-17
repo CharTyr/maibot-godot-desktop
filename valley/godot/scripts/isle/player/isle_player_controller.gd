@@ -79,6 +79,14 @@ func cancel_click_walk() -> void:
 	_nav_wp_idx = 0
 
 
+func is_moving() -> bool:
+	return not _nav_waypoints.is_empty() or _forced_input_xz.length_squared() > 0.001 \
+		or Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_A) \
+		or Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_D) \
+		or Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_DOWN) \
+		or Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_RIGHT)
+
+
 func walk_to_world_point(world_pt: Vector3) -> bool:
 	if actor == null or tile_nav == null:
 		return false

@@ -1,0 +1,657 @@
+extends SceneTree
+## M1 Arrival, Pockets, Clock, Rollover, Trees, Nook Miles & UI headless verification suite.
+
+const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
+const IsleDayRolloverScript = preload("res://scripts/isle/world/isle_day_rollover.gd")
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleStaminaScript = preload("res://scripts/isle/player/isle_stamina.gd")
+const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
+const IsleTreesScript = preload("res://scripts/isle/activities/isle_trees.gd")
+const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
+const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
+const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
+const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
+
+var _pass: int = 0
+var _fail: int = 0
+
+
+func _check(cond: bool, name_s: String, detail: String = "") -> void:
+	if cond:
+		_pass += 1
+		print("[PASS] %s" % name_s)
+	else:
+		_fail += 1
+		push_error("[FAIL] %s :: %s" % [name_s, detail])
+
+
+func _initialize() -> void:
+	call_deferred("_run_all")
+
+
+func _run_all() -> void:
+	_test_content_db()
+	_test_clock_and_rollback()
+	_test_pockets_and_wallet()
+	_test_trees_and_rollover_35_days()
+	_test_nook_miles_and_plus()
+	_test_onboarding_day1_to_day2()
+	_test_astra_security_and_forge_regressions()
+	await _test_live_kernel_and_ui()
+
+	print("[SUMMARY] isle_m1_arrival_check: passed=%d failed=%d" % [_pass, _fail])
+	quit(0 if _fail == 0 else 1)
+
+
+func _test_content_db() -> void:
+	var db := IsleContentDBScript.new()
+	_check(db.load_all(), "content_db_loads_all_json")
+	_check(db.npcs.size() >= 14, "content_db_has_original_cast")
+	_check(db.get_npc_name("steward_mai") == "麦叔", "original_steward_name_is_mai")
+	# Ensure zero copyrighted Nintendo character names leaked into NPCs
+	var has_nintendo := false
+	for nid in db.npcs.keys():
+		var nm := db.get_npc_name(String(nid))
+		for bad in ["狸克", "豆狸", "粒狸", "西施惠", "傅达", "K.K."]:
+			if bad in nm:
+				has_nintendo = true
+	_check(not has_nintendo, "zero_nintendo_character_names")
+	_check(db.get_sell_price("fruit_apple", "fruit_apple") == 100, "native_fruit_sells_100")
+	_check(db.get_sell_price("fruit_peach", "fruit_apple") == 500, "foreign_fruit_sells_500")
+	_check(db.milestones.size() >= 16 and db.miles_plus_pool.size() >= 10, "miles_data_populated")
+
+
+func _test_clock_and_rollback() -> void:
+	var clk := IsleClockScript.new()
+	# Local time: 2026-06-10 04:59:00 UTC+8 -> UTC = 2026-06-09 20:59:00
+	var base_utc := Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 6, "day": 9, "hour": 20, "minute": 59, "second": 0})
+	clk.initialize_fresh("north", base_utc)
+	clk.timezone_offset_sec = 28800
+	clk.last_day_key = clk.get_current_day_key()
+	clk.high_water_day_key = clk.last_day_key
+	var dk_before := clk.get_current_day_key()
+	clk.sim_now_utc_override = base_utc + 120 # 05:01:00 local -> next game day!
+	var ev := clk.evaluate_rollover()
+	_check(int(ev["delta_days"]) == 1 and int(ev["current_day_key"]) == dk_before + 1, "clock_0500_rollover_boundary")
+	clk.apply_rollover_evaluation(ev)
+	_check(clk.get_season_id() == "summer", "north_june_is_summer")
+	clk.hemisphere = "south"
+	_check(clk.get_season_id() == "winter", "south_june_is_winter")
+	# Simulate backward time jump
+	clk.sim_now_utc_override = base_utc - 86400
+	var ev_back := clk.evaluate_rollover()
+	_check(bool(ev_back["rolled_back"]), "clock_detects_backward_rollback")
+	clk.apply_rollover_evaluation(ev_back)
+	_check(clk.clock_rollback_event_id == 1, "clock_rollback_event_id_bumped")
+
+
+func _test_pockets_and_wallet() -> void:
+	var db := IsleContentDBScript.new()
+	db.load_all()
+	var w := IsleWalletScript.new()
+	var p := IslePocketsScript.new()
+	p.setup(db, 20)
+	_check(p.capacity == 20 and p.count_free_slots() == 20, "pockets_start_20_slots")
+	var r1 := p.add_item("fruit_apple", 25)
+	_check(bool(r1["ok"]) and p.count_item("fruit_apple") == 25 and p.count_used_slots() == 3, "fruit_stacks_by_10_into_3_slots")
+	# Upgrade 20 -> 30 -> 40
+	_check(p.upgrade_capacity(30) and p.upgrade_capacity(40) and p.capacity == 40, "pockets_upgrade_20_30_40")
+	# Atomic replace when completely full (fill remaining 37 slots with branches)
+	for _i in range(37):
+		p.add_item("tree_branch", 30)
+	_check(p.count_free_slots() == 0, "pockets_completely_full_40")
+	_check(not p.can_add("camp_cot", 1), "full_pockets_rejects_extra_add")
+	_check(p.can_replace_items({"tree_branch": 30}, [{"id": "camp_cot", "qty": 1}]), "astra_atomic_replace_allows_full_pocket_craft")
+	# Failure on insufficient consume must leave state untouched
+	var before_apples := p.count_item("fruit_apple")
+	var bad_c := p.consume_items({"fruit_apple": 99})
+	_check(not bool(bad_c["ok"]) and p.count_item("fruit_apple") == before_apples, "consume_failure_zero_mutation")
+	# Bell bag splitting & opening
+	p.remove_slot(39, 30) # free 1 slot
+	w.add_pocket_bells(15000)
+	var sp := p.split_bells_bag(10000, w)
+	_check(bool(sp["ok"]) and w.pocket_bells == 5000 and p.count_item("bells_bag_10000") == 1, "bells_bag_10k_split_ok")
+	var bag_slot := -1
+	for i in range(p.capacity):
+		if String(p.get_slot(i).get("id", "")) == "bells_bag_10000":
+			bag_slot = i
+			break
+	var op := p.open_bells_bag(bag_slot, w)
+	_check(bool(op["ok"]) and w.pocket_bells == 15000, "bells_bag_open_restores_wallet")
+	# Sorting merges partial stacks
+	p.split_one(0)
+	var before_used := p.count_used_slots()
+	p.sort_pockets()
+	_check(p.count_used_slots() <= before_used, "sort_pockets_merges_cleanly")
+
+
+func _test_trees_and_rollover_35_days() -> void:
+	var db := IsleContentDBScript.new()
+	db.load_all()
+	var tm := IsleTileMapScript.new()
+	IsleIslandGenScript.generate_island(tm, 20260501, 0, "north", "测试岛")
+	var w := IsleWalletScript.new()
+	var s := IsleStaminaScript.new()
+	var p := IslePocketsScript.new()
+	p.setup(db, 40)
+	var m := IsleNookMilesScript.new()
+	m.setup(db)
+	var tr := IsleTreesScript.new()
+	tr.setup(db, tm, p, w, s, m)
+	tr.native_fruit = "fruit_apple"
+	for pid_k in tm.placements.keys():
+		var pd: Dictionary = tm.placements[pid_k] as Dictionary
+		if IsleTreesScript.is_fruit_tree(pd):
+			pd["fruit_id"] = "fruit_apple"
+			pd["fruit_count"] = 3
+			tm.placements[pid_k] = pd
+	tr.roll_daily_tree_secrets(100, 20260501)
+	_check(tr.daily_furniture_trees.size() == 2 and tr.daily_wasp_trees.size() == 5 and tr.daily_coin_trees.size() == 10, "daily_tree_secrets_exact_2_5_10")
+
+	# Shake a fruit tree -> drops up to 3 fruits & regrows on day 103
+	var f_cell := Vector2i(-1, -1)
+	var f_pid := ""
+	for pid_k in tm.placements.keys():
+		var pd: Dictionary = tm.placements[pid_k] as Dictionary
+		if IsleTreesScript.is_fruit_tree(pd):
+			f_cell = Vector2i(int(pd["cx"]), int(pd["cz"]))
+			f_pid = String(pid_k)
+			break
+	var sh := tr.shake_tree_at(f_cell.x, f_cell.y, 100, 20260501)
+	_check(bool(sh["ok"]) and String(sh["outcome"]) == "fruit" and (sh["spawned"] as Array).size() >= 1, "shake_fruit_tree_drops_fruit")
+	# Pick up dropped fruit and eat it for stamina!
+	var first_drop: Dictionary = (sh["spawned"] as Array)[0] as Dictionary
+	var pk := tr.pickup_at(int(first_drop["cx"]), int(first_drop["cz"]))
+	_check(bool(pk["ok"]) and p.count_item("fruit_apple") == 1, "pickup_dropped_fruit_ok")
+	var eat_r := tr.eat_from_pocket(0)
+	_check(bool(eat_r["ok"]) and s.current == 1, "eat_fruit_grants_stamina_1")
+
+	# 35-day fast-forward rollover soak!
+	var clk := IsleClockScript.new()
+	clk.initialize_fresh("north", 1780000000)
+	clk.last_day_key = 100
+	clk.high_water_day_key = 100
+	var sim_days: Array[int] = []
+	for d in range(106, 136):
+		sim_days.append(d)
+	var ev35 := {"local_sec": clk.get_local_unix_sec() + 35 * 86400, "current_day_key": 135, "delta_days": 35, "sim_day_keys": sim_days, "skipped_excess_days": 5, "rolled_back": false}
+	var r35 := IsleDayRolloverScript.apply_rollover_days(clk, tm, tr, m, db, 20260501, ev35)
+	_check(int(r35["days_processed"]) == 30 and int(r35["skipped_excess_days"]) == 5, "rollover_35_days_splits_30_plus_5")
+	var weed_cnt := 0
+	var shell_cnt := 0
+	for pv in tm.placements.values():
+		var kd := String((pv as Dictionary).get("kind", ""))
+		if kd == "weed": weed_cnt += 1
+		elif kd == "shell": shell_cnt += 1
+	_check(weed_cnt <= IsleDayRolloverScript.MAX_WEEDS, "weeds_strictly_capped_at_150", "weeds=%d" % weed_cnt)
+	_check(shell_cnt >= 6 and shell_cnt <= IsleDayRolloverScript.MAX_BEACH_SHELLS, "beach_shells_replenished", "shells=%d" % shell_cnt)
+	_check(int((tm.placements[f_pid] as Dictionary).get("fruit_count", 0)) == 3, "fruit_regrew_after_3_days")
+
+
+func _test_nook_miles_and_plus() -> void:
+	var db := IsleContentDBScript.new()
+	db.load_all()
+	var w := IsleWalletScript.new()
+	var m := IsleNookMilesScript.new()
+	m.setup(db)
+	m.refresh_daily_plus_cards(200, 9999)
+	_check(m.active_plus_cards.size() == 5 and int((m.active_plus_cards[0] as Dictionary)["mult"]) == 5, "miles_plus_5_cards_with_x5_slot0")
+	# Complete slot 0 task and claim
+	var c0 := m.active_plus_cards[0] as Dictionary
+	m.record_stat(String(c0["stat"]), int(c0["target"]))
+	_check(m.can_claim_plus_card(0), "miles_plus_slot0_claimable")
+	var cl0 := m.claim_plus_card(0, w, 9999)
+	_check(bool(cl0["ok"]) and w.miles == int(c0["reward"]) * 5, "miles_plus_x5_reward_exact")
+	_check(int((m.active_plus_cards[0] as Dictionary)["mult"]) == 1, "miles_plus_deals_fresh_replacement")
+	# Claim milestone tier & unlock passport title
+	m.record_stat("weeds_picked", 5)
+	_check(m.can_claim_tier("ms_weeds", 0), "milestone_tier0_claimable")
+	var cm := m.claim_milestone_tier("ms_weeds", 0, w, "6/10")
+	_check(bool(cm["ok"]) and m.unlocked_prefixes.has("爱整洁的"), "milestone_claim_unlocks_title_word")
+
+
+func _test_onboarding_day1_to_day2() -> void:
+	var db := IsleContentDBScript.new()
+	db.load_all()
+	var tm := IsleTileMapScript.new()
+	IsleIslandGenScript.generate_island(tm, 20260501, 1, "south", "微光屿")
+	var w := IsleWalletScript.new()
+	var p := IslePocketsScript.new()
+	p.setup(db, 20)
+	var m := IsleNookMilesScript.new()
+	m.setup(db)
+	var onb := IsleOnboardingScript.new()
+	_check(onb.phase == IsleOnboardingScript.PHASE_CHECKIN, "onboarding_starts_in_checkin")
+	onb.complete_checkin("海风", "marina", "south", 1, "2026-12-17", "fruit_peach")
+	_check(onb.phase == IsleOnboardingScript.PHASE_LANDED_DOCK, "onboarding_moves_to_landed_dock")
+	onb.finish_plaza_briefing(p, tm)
+	_check(onb.phase == IsleOnboardingScript.PHASE_PITCH_TENT and p.count_item("camp_tent_kit") == 1, "briefing_gives_tent_kit")
+	_check(onb.villager_tent_cells.size() == 2, "two_starter_villager_tents_placed")
+	# Find valid tent spot & pitch
+	var po := tm.get_plaza_origin()
+	var spot := Vector2i(-1, -1)
+	for dz in range(-8, 12):
+		for dx in range(-12, 16):
+			if IsleOnboardingScript.can_pitch_tent_at(tm, po.x + dx, po.y + dz):
+				spot = Vector2i(po.x + dx, po.y + dz)
+				break
+		if spot.x >= 0:
+			break
+	var pr := onb.pitch_player_tent(tm, p, m, spot.x, spot.y)
+	_check(bool(pr["ok"]) and onb.phase == IsleOnboardingScript.PHASE_GATHER_CAMPFIRE and p.count_item("camp_cot") == 1, "pitch_tent_gives_cot_and_advances")
+	# Deliver 10 branches + 6 native fruits
+	p.add_item("tree_branch", 10)
+	p.add_item("fruit_peach", 6)
+	var dr := onb.deliver_campfire_supplies(p)
+	_check(bool(dr["ok"]) and onb.phase == IsleOnboardingScript.PHASE_NAMING_CEREMONY and p.count_item("tree_branch") == 0, "campfire_delivery_consumes_supplies")
+	onb.complete_naming_ceremony("星海湾", m)
+	_check(onb.phase == IsleOnboardingScript.PHASE_DAY1_SLEEP and onb.island_name == "星海湾", "naming_ceremony_sets_island_name")
+	var wr := onb.wake_up_day2(w)
+	_check(bool(wr["ok"]) and onb.phase == IsleOnboardingScript.PHASE_ACTIVE and onb.phone_unlocked and onb.is_app_unlocked("nook_miles"), "day2_unlocks_phone_and_apps")
+
+
+func _test_live_kernel_and_ui() -> void:
+	# 1. Default boot (no --isle-layout) starts in PHASE_CHECKIN with onboarding UI visible!
+	var k_new := IsleKernelScript.new()
+	root.add_child(k_new)
+	var r_new := k_new.boot(null, PackedStringArray(["--volatile-world"]))
+	_check(bool(r_new.get("ok", false)) and k_new.onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN, "default_boot_starts_in_checkin")
+	_check(k_new.ui_root.onboarding_ui.visible, "onboarding_ui_visible_on_fresh_boot")
+	k_new.queue_free()
+	await process_frame
+
+	# 2. Active boot with full UI bounds verification at BOTH 1320x828 and 540x360!
+	var k := IsleKernelScript.new()
+	root.add_child(k)
+	var r := k.boot(null, PackedStringArray(["--isle", "--volatile-world", "--isle-layout=0", "--isle-hemi=south"]))
+	_check(bool(r.get("ok", false)) and k.onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE, "active_boot_reaches_day2_active")
+	k.pockets.upgrade_capacity(40)
+	for sz in [Vector2(1320, 828), Vector2(540, 360)]:
+		k.ui_root.pocket_modal.size = sz
+		k.ui_root.pocket_modal.open_modal()
+		var pr: Rect2 = k.ui_root.pocket_modal._panel_rect
+		_check(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= sz.x and pr.end.y <= sz.y, "pocket_40_fits_%dx%d" % [int(sz.x), int(sz.y)], str(pr))
+		k.ui_root.pocket_modal.close_modal()
+
+		k.ui_root.nook_phone.size = sz
+		k.ui_root.nook_phone.open_phone()
+		var phr: Rect2 = k.ui_root.nook_phone._phone_rect
+		_check(phr.position.x >= 0.0 and phr.position.y >= 0.0 and phr.end.x <= sz.x and phr.end.y <= sz.y, "phone_fits_%dx%d" % [int(sz.x), int(sz.y)], str(phr))
+		# Symmetric DS Lite proportions: upper & lower screens match exact width & bottom utility pills are strictly disjoint!
+		var top_l: Rect2 = k.ui_root.nook_phone._top_lcd
+		var bot_l: Rect2 = k.ui_root.nook_phone._bot_lcd
+		var pills: Array[Rect2] = [k.ui_root.nook_phone._pill_miles_rect, k.ui_root.nook_phone._pill_mute_rect, k.ui_root.nook_phone._pill_close_rect]
+		var any_ov := (absf(top_l.size.x - bot_l.size.x) > 0.5)
+		for i_a in range(pills.size()):
+			for i_b in range(i_a + 1, pills.size()):
+				if pills[i_a].intersects(pills[i_b], true):
+					any_ov = true
+		_check(not any_ov, "ds_handheld_symmetric_and_disjoint_%dx%d" % [int(sz.x), int(sz.y)])
+		k.ui_root.nook_phone.close_phone()
+
+		k.ui_root.miles_modal.size = sz
+		k.ui_root.miles_modal.open_modal()
+		var mr: Rect2 = k.ui_root.miles_modal._panel_rect
+		_check(mr.position.x >= 0.0 and mr.position.y >= 0.0 and mr.end.x <= sz.x and mr.end.y <= sz.y, "miles_fits_%dx%d" % [int(sz.x), int(sz.y)], str(mr))
+		k.ui_root.miles_modal.close_modal()
+
+		k.ui_root.map_modal.size = sz
+		k.ui_root.map_modal.open_modal(Vector2i(56, 60))
+		var mapr: Rect2 = k.ui_root.map_modal._panel_rect
+		_check(mapr.position.x >= 0.0 and mapr.position.y >= 0.0 and mapr.end.x <= sz.x and mapr.end.y <= sz.y, "map_fits_%dx%d" % [int(sz.x), int(sz.y)], str(mapr))
+		k.ui_root.map_modal.close_modal()
+
+		k.ui_root.passport_modal.size = sz
+		k.ui_root.passport_modal.open_modal()
+		var psr: Rect2 = k.ui_root.passport_modal._panel_rect
+		_check(psr.position.x >= 0.0 and psr.position.y >= 0.0 and psr.end.x <= sz.x and psr.end.y <= sz.y, "passport_fits_%dx%d" % [int(sz.x), int(sz.y)], str(psr))
+		k.ui_root.passport_modal.close_modal()
+
+	# Verify DS handheld fits cleanly at intermediate 800x500 window too (P2-E)!
+	k.ui_root.nook_phone.size = Vector2(800, 500)
+	k.ui_root.nook_phone.open_phone()
+	var phr800: Rect2 = k.ui_root.nook_phone._phone_rect
+	_check(phr800.position.x >= 0.0 and phr800.position.y >= 0.0 and phr800.end.x <= 800.0 and phr800.end.y <= 500.0, "ds_handheld_fits_800x500", str(phr800))
+	k.ui_root.nook_phone.close_phone()
+
+	k.queue_free()
+	await process_frame
+
+
+func _test_astra_security_and_forge_regressions() -> void:
+	var db := IsleContentDBScript.new()
+	db.load_all()
+
+	# 1. P0-01: IsleSave rejects missing payload_checksum
+	var tmp_dir := OS.get_user_data_dir().path_join("isle_m1_astra_test_%d" % Time.get_ticks_usec())
+	var sv := IsleSaveScript.new(tmp_dir)
+	var bad_path: String = sv.primary_path("corrupt_no_cs")
+	DirAccess.make_dir_recursive_absolute(bad_path.get_base_dir())
+	var fa := FileAccess.open(bad_path, FileAccess.WRITE)
+	fa.store_string(JSON.stringify({"schema": "mai_valley_isle", "version": 1, "generation": 1, "world": {}}))
+	fa.close()
+	var rd: Dictionary = sv.open_slot("corrupt_no_cs")
+	_check(not bool(rd.get("ok", false)) and String(rd.get("reason", "")) == "missing_checksum", "astra_p0_missing_checksum_rejected")
+
+	# 2. P0-01: Corrupt existing save missing landmarks/modules MUST NOT be overwritten (byte-for-byte disk check!)
+	var bad_valid: Dictionary = sv.save_slot_atomic("corrupt_no_lm", {"world_seed": 7, "op_seq": 1, "modules": {"tile_map": {"landmarks": {}}}}, 1)
+	_check(bool(bad_valid.get("ok", false)), "astra_p0_wrote_corrupt_no_lm")
+	var raw_before_bytes := FileAccess.get_file_as_bytes(sv.primary_path("corrupt_no_lm"))
+	var k_bad := IsleKernelScript.new()
+	var br := k_bad.boot(null, PackedStringArray(["--isle-slot=corrupt_no_lm"]), tmp_dir)
+	var raw_after_bytes := FileAccess.get_file_as_bytes(sv.primary_path("corrupt_no_lm"))
+	_check(not bool(br.get("ok", false)) and k_bad.session.read_only and raw_before_bytes == raw_after_bytes, "astra_p0_corrupt_save_not_overwritten_exact_bytes")
+	k_bad.free()
+
+	# 2b. P0-01: Existing save with valid landmarks BUT missing onboarding module MUST be rejected & locked read-only!
+	var tm_ok := IsleTileMapScript.new()
+	IsleIslandGenScript.generate_island(tm_ok, 99, 0, "north", "原岛")
+	var partial_mods := {
+		"tile_map": tm_ok.export_state(),
+		"clock": IsleClockScript.new().to_dict(),
+		"wallet": IsleWalletScript.new().to_dict(),
+		"stamina": IsleStaminaScript.new().to_dict(),
+		"pockets": IslePocketsScript.new().to_dict(),
+		"trees": IsleTreesScript.new().to_dict(),
+		"nook_miles": IsleNookMilesScript.new().to_dict(),
+	}
+	sv.save_slot_atomic("missing_onb", {"world_seed": 99, "world_revision": 1, "next_seq": 1, "modules": partial_mods}, 1)
+	var raw_onb_before := FileAccess.get_file_as_bytes(sv.primary_path("missing_onb"))
+	var k_no_onb := IsleKernelScript.new()
+	var br_onb := k_no_onb.boot(null, PackedStringArray(["--isle-slot=missing_onb"]), tmp_dir)
+	_check(not bool(br_onb.get("ok", false)) and String(br_onb.get("reason", "")) == "corrupt_missing_module" and FileAccess.get_file_as_bytes(sv.primary_path("missing_onb")) == raw_onb_before, "astra_p0_missing_onboarding_module_rejected_and_preserved")
+	k_no_onb.free()
+
+	# 2c. P0-02: Runtime disk corruption during active session refuses overwrite & preserves disk bytes!
+	var k_rt := IsleKernelScript.new()
+	root.add_child(k_rt)
+	var rt_boot := k_rt.boot(null, PackedStringArray(["--isle-slot=rt_corrupt_slot", "--isle-layout=0"]), tmp_dir)
+	_check(bool(rt_boot.get("ok", false)), "astra_p0_rt_slot_boot_ok")
+	var rt_path := sv.primary_path("rt_corrupt_slot")
+	var corrupt_txt := "{runtime_disk_corruption_do_not_overwrite"
+	var cf := FileAccess.open(rt_path, FileAccess.WRITE)
+	cf.store_string(corrupt_txt)
+	cf.close()
+	var rt_commit := k_rt.session.commit_op("player", "mutate_after_corrupt", func() -> Dictionary:
+		k_rt.wallet.add_pocket_bells(500)
+		return {"ok": true}
+	)
+	_check(not bool(rt_commit.get("ok", false)) and String(rt_commit.get("reason", "")) == "primary_corrupted_on_disk_refuse_overwrite" and FileAccess.get_file_as_string(rt_path) == corrupt_txt and k_rt.session.read_only, "astra_p0_runtime_disk_corruption_refuses_overwrite")
+	k_rt.queue_free()
+
+	# 3. P1-01 & P0-01: Cross-05:00 checkin keeps days_visited==0 BEFORE checkin, settles Day-1 ONCE (==1) AFTER, and repeat checkin keeps 100% full canonical world checksum intact!
+	var k_norm := IsleKernelScript.new()
+	root.add_child(k_norm)
+	k_norm.boot(null, PackedStringArray(["--volatile-world"]))
+	k_norm.clock.sim_now_utc_override = k_norm.clock.get_now_utc_sec() + 86400 * 2
+	k_norm.check_and_apply_day_rollover()
+	_check(k_norm.nook_miles.get_stat("days_visited") == 0, "astra_p1_pre_checkin_rollover_paused_zero_days")
+	k_norm._on_checkin_completed("四叶", "clover", "south", 0)
+	_check(k_norm.nook_miles.get_stat("days_visited") == 1, "astra_p1_cross_day_checkin_single_rollover", "days=%d" % k_norm.nook_miles.get_stat("days_visited"))
+	var full_hash_before: String = IsleSaveScript.canonical_checksum(k_norm.session.export_world_dict())
+	k_norm._on_checkin_completed("入侵", "whale", "north", 3)
+	var full_hash_after: String = IsleSaveScript.canonical_checksum(k_norm.session.export_world_dict())
+	_check(full_hash_before == full_hash_after, "astra_p0_repeat_checkin_zero_mutation_full_canonical_digest")
+	# Read-only failure on naming keeps onboarding UI open for retry (P1-04)
+	k_norm.ui_root.onboarding_ui.open_naming("晴风岛")
+	k_norm.session.read_only = true
+	k_norm.ui_root.onboarding_ui._on_next()
+	_check(k_norm.ui_root.onboarding_ui.visible, "astra_p1_failed_commit_keeps_onboarding_ui_open")
+	# P1-D: Headless / unavailable viewport photo (without _test_force_photo_fail) does NOT increment photos_taken!
+	k_norm.session.read_only = false
+	k_norm._test_force_photo_fail = false
+	var p_before := k_norm.nook_miles.get_stat("photos_taken")
+	k_norm._on_phone_app("camera")
+	_check(k_norm.nook_miles.get_stat("photos_taken") == p_before, "astra_p1_headless_photo_zero_stat_increment")
+	k_norm.queue_free()
+
+	# 3b. P0-A: Milestone claim persists cleanly across save/load roundtrip AND failed transaction rollback (ZERO double-claim!)
+	var k_ms := IsleKernelScript.new()
+	root.add_child(k_ms)
+	k_ms.boot(null, PackedStringArray(["--isle-slot=ms_roundtrip", "--isle-layout=0"]), tmp_dir)
+	var ms_claim := k_ms.session.commit_op("player", "claim_weeds_tier0", func() -> Dictionary:
+		k_ms.nook_miles.record_stat("weeds_picked", 5)
+		return k_ms.nook_miles.claim_milestone_tier("ms_weeds", 0, k_ms.wallet, "6/10")
+	)
+	_check(bool(ms_claim.get("ok", false)) and k_ms.nook_miles.is_tier_claimed("ms_weeds", 0) and k_ms.nook_miles.unlocked_prefixes.has("爱整洁的"), "astra_p0a_milestone_claimed_and_title_unlocked")
+	# Trigger a rolled-back transaction -> claimed tier & unlocked title MUST remain intact!
+	var fail_tx := k_ms.session.commit_op("player", "force_rollback", func() -> Dictionary:
+		return {"ok": false, "reason": "forced"}
+	)
+	_check(not bool(fail_tx.get("ok", true)) and k_ms.nook_miles.is_tier_claimed("ms_weeds", 0) and not k_ms.nook_miles.can_claim_tier("ms_weeds", 0) and k_ms.nook_miles.unlocked_prefixes.has("爱整洁的"), "astra_p0a_rollback_preserves_claimed_milestone_and_title")
+	k_ms.queue_free()
+	# Reopen from disk -> claimed tier & 4 default titles + unlocked title MUST survive!
+	var k_ms2 := IsleKernelScript.new()
+	root.add_child(k_ms2)
+	var ms2_b := k_ms2.boot(null, PackedStringArray(["--isle-slot=ms_roundtrip"]), tmp_dir)
+	_check(bool(ms2_b.get("ok", false)) and k_ms2.nook_miles.is_tier_claimed("ms_weeds", 0) and not k_ms2.nook_miles.can_claim_tier("ms_weeds", 0) and k_ms2.nook_miles.unlocked_prefixes.has("爱整洁的") and k_ms2.nook_miles.unlocked_prefixes.has("悠闲的"), "astra_p0a_disk_reload_preserves_milestone_titles_and_blocks_reclaim")
+
+	# 3c. P0-B: Runtime missing primary AND external generation mismatch on disk refuse overwrite & lock read-only!
+	var ms_path := sv.primary_path("ms_roundtrip")
+	var orig_env := sv.parse_and_validate_file(ms_path)
+	var bumped := sv.save_slot_atomic("ms_roundtrip", orig_env["world"] as Dictionary, int(orig_env["generation"]) + 5, -1)
+	_check(bool(bumped.get("ok", false)), "astra_p0b_simulated_external_gen_bump")
+	var gen_mm := k_ms2.session.commit_op("player", "after_gen_mismatch", func() -> Dictionary:
+		k_ms2.wallet.add_pocket_bells(10)
+		return {"ok": true}
+	)
+	_check(not bool(gen_mm.get("ok", true)) and String(gen_mm.get("reason", "")) == "primary_generation_mismatch_on_disk" and k_ms2.session.read_only, "astra_p0b_generation_mismatch_refuses_overwrite")
+	k_ms2.session.read_only = false
+	DirAccess.remove_absolute(ProjectSettings.globalize_path(ms_path))
+	var miss_c := k_ms2.session.commit_op("player", "after_primary_deleted", func() -> Dictionary:
+		k_ms2.wallet.add_pocket_bells(10)
+		return {"ok": true}
+	)
+	_check(not bool(miss_c.get("ok", true)) and String(miss_c.get("reason", "")) == "primary_missing_on_disk_refuse_overwrite" and k_ms2.session.read_only and not FileAccess.file_exists(ms_path), "astra_p0b_runtime_missing_primary_refuses_overwrite")
+	k_ms2.queue_free()
+
+	# 3d. P0-C: Dedicated full-module landmark/terrain/phase consistency rejections!
+	var tm_bad := IsleTileMapScript.new()
+	IsleIslandGenScript.generate_island(tm_bad, 88, 0, "north", "一致测")
+	var base_mods := {
+		"tile_map": tm_bad.export_state(),
+		"clock": IsleClockScript.new().to_dict(),
+		"wallet": IsleWalletScript.new().to_dict(),
+		"stamina": IsleStaminaScript.new().to_dict(),
+		"pockets": IslePocketsScript.new().to_dict(),
+		"trees": IsleTreesScript.new().to_dict(),
+		"nook_miles": IsleNookMilesScript.new().to_dict(),
+		"onboarding": IsleOnboardingScript.new().to_dict(),
+	}
+	# Case 1: Out-of-bounds plaza_origin with all 8 modules present
+	var m_oob := base_mods.duplicate(true)
+	(m_oob["tile_map"] as Dictionary)["landmarks"] = {"plaza_origin": [999, 999], "airport_tile": [56, 86]}
+	sv.save_slot_atomic("bad_lm_oob", {"world_seed": 88, "world_revision": 1, "next_seq": 1, "modules": m_oob}, 1)
+	var k_oob := IsleKernelScript.new()
+	var br_oob := k_oob.boot(null, PackedStringArray(["--isle-slot=bad_lm_oob"]), tmp_dir)
+	_check(not bool(br_oob.get("ok", false)) and k_oob.session.read_only, "astra_p0c_oob_landmark_rejected_with_all_modules")
+	k_oob.free()
+	# Case 2: PHASE_ACTIVE without player_tent placement on map OR phone_unlocked=false
+	var m_act := base_mods.duplicate(true)
+	(m_act["onboarding"] as Dictionary)["phase"] = IsleOnboardingScript.PHASE_ACTIVE
+	(m_act["onboarding"] as Dictionary)["phone_unlocked"] = true
+	(m_act["onboarding"] as Dictionary)["player_tent_cell"] = [40, 40]
+	sv.save_slot_atomic("bad_active_notent", {"world_seed": 88, "world_revision": 1, "next_seq": 1, "modules": m_act}, 1)
+	var k_ant := IsleKernelScript.new()
+	var br_ant := k_ant.boot(null, PackedStringArray(["--isle-slot=bad_active_notent"]), tmp_dir)
+	_check(not bool(br_ant.get("ok", false)) and String(br_ant.get("reason", "")) == "corrupt_missing_player_tent_placement" and k_ant.session.read_only, "astra_p0c_active_missing_tent_rejected")
+	k_ant.free()
+	# Case 3: PHASE_PITCH_TENT without camp_tent_kit in pockets
+	var m_pt := base_mods.duplicate(true)
+	(m_pt["onboarding"] as Dictionary)["phase"] = IsleOnboardingScript.PHASE_PITCH_TENT
+	sv.save_slot_atomic("bad_pitch_nokit", {"world_seed": 88, "world_revision": 1, "next_seq": 1, "modules": m_pt}, 1)
+	var k_pnk := IsleKernelScript.new()
+	var br_pnk := k_pnk.boot(null, PackedStringArray(["--isle-slot=bad_pitch_nokit"]), tmp_dir)
+	_check(not bool(br_pnk.get("ok", false)) and String(br_pnk.get("reason", "")) == "corrupt_pitch_tent_missing_kit" and k_pnk.session.read_only, "astra_p0c_pitch_tent_missing_kit_rejected")
+	k_pnk.free()
+	# Case 4: Negative generation rejected by IsleSave.parse_and_validate_file (P0-B)
+	var neg_path: String = sv.primary_path("neg_gen")
+	DirAccess.make_dir_recursive_absolute(neg_path.get_base_dir())
+	var neg_env := IsleSaveScript.build_envelope({"world_seed": 88, "modules": base_mods}, -3, 1)
+	var fn := FileAccess.open(neg_path, FileAccess.WRITE)
+	fn.store_string(JSON.stringify(neg_env))
+	fn.close()
+	var neg_rd := sv.open_slot("neg_gen")
+	_check(not bool(neg_rd.get("ok", true)) and String(neg_rd.get("reason", "")) == "invalid_generation", "astra_p0b_negative_generation_rejected")
+	# Case 5: Tent at cz=93 (with matching placement; entrance cz+3=96 OOB) + LANDED_DOCK illegal tent/coord rejected (P0-C)
+	var m_cz93 := base_mods.duplicate(true)
+	(m_cz93["onboarding"] as Dictionary)["phase"] = IsleOnboardingScript.PHASE_ACTIVE
+	(m_cz93["onboarding"] as Dictionary)["phone_unlocked"] = true
+	(m_cz93["onboarding"] as Dictionary)["player_tent_cell"] = [40, 93]
+	((m_cz93["tile_map"] as Dictionary)["placements"] as Dictionary)["pt_cz93"] = {"id": "pt_cz93", "kind": "player_tent", "cx": 40, "cz": 93, "w": 3, "h": 3}
+	sv.save_slot_atomic("bad_tent_cz93", {"world_seed": 88, "world_revision": 1, "next_seq": 1, "modules": m_cz93}, 1)
+	var k_cz93 := IsleKernelScript.new()
+	var br_cz93 := k_cz93.boot(null, PackedStringArray(["--isle-slot=bad_tent_cz93"]), tmp_dir)
+	var cz93_errs: Array = br_cz93.get("errors", []) as Array
+	_check(not bool(br_cz93.get("ok", true)) and String(br_cz93.get("reason", "")) == "corrupt_module_validation_failed" and cz93_errs.has("onboarding:invalid_player_tent_cell_after_pitch") and k_cz93.session.read_only, "astra_p0c_tent_entrance_cz96_oob_rejected")
+	k_cz93.free()
+	var m_ld := base_mods.duplicate(true)
+	(m_ld["onboarding"] as Dictionary)["phase"] = IsleOnboardingScript.PHASE_LANDED_DOCK
+	((m_ld["tile_map"] as Dictionary)["placements"] as Dictionary)["pt_illegal"] = {"id": "pt_illegal", "kind": "player_tent", "cx": 40, "cz": 40, "w": 3, "h": 3}
+	sv.save_slot_atomic("bad_landed_tent", {"world_seed": 88, "world_revision": 1, "next_seq": 1, "modules": m_ld}, 1)
+	var k_ld := IsleKernelScript.new()
+	var br_ld := k_ld.boot(null, PackedStringArray(["--isle-slot=bad_landed_tent"]), tmp_dir)
+	_check(not bool(br_ld.get("ok", true)) and String(br_ld.get("reason", "")) == "corrupt_landed_dock_unexpected_tent" and k_ld.session.read_only, "astra_p0c_landed_dock_unexpected_tent_rejected")
+	k_ld.free()
+	var m_ld_neg := base_mods.duplicate(true)
+	(m_ld_neg["onboarding"] as Dictionary)["phase"] = IsleOnboardingScript.PHASE_LANDED_DOCK
+	(m_ld_neg["onboarding"] as Dictionary)["player_tent_cell"] = [-1, 40]
+	sv.save_slot_atomic("bad_landed_negx", {"world_seed": 88, "world_revision": 1, "next_seq": 1, "modules": m_ld_neg}, 1)
+	var k_ld_neg := IsleKernelScript.new()
+	var br_ld_neg := k_ld_neg.boot(null, PackedStringArray(["--isle-slot=bad_landed_negx"]), tmp_dir)
+	_check(not bool(br_ld_neg.get("ok", true)) and String(br_ld_neg.get("reason", "")) == "corrupt_landed_dock_unexpected_tent" and k_ld_neg.session.read_only, "astra_p0c_landed_dock_negx_coord_rejected")
+	k_ld_neg.free()
+
+	# 4. P1-02: Clock rollback NEVER refreshes x5 (slot 0) OR x2 (slot 1), nor on restoring to high-water day!
+	var clk := IsleClockScript.new()
+	var base_utc := Time.get_unix_time_from_datetime_dict({"year": 2026, "month": 6, "day": 10, "hour": 10, "minute": 0, "second": 0})
+	clk.initialize_fresh("north", base_utc)
+	var tm := IsleTileMapScript.new()
+	IsleIslandGenScript.generate_island(tm, 777, 0, "north", "回拨测")
+	var w := IsleWalletScript.new()
+	var s := IsleStaminaScript.new()
+	var p := IslePocketsScript.new()
+	p.setup(db, 20)
+	var nm := IsleNookMilesScript.new()
+	nm.setup(db)
+	var tr := IsleTreesScript.new()
+	tr.setup(db, tm, p, w, s, nm)
+	nm.refresh_daily_plus_cards(clk.get_current_day_key(), 777)
+	var c0 := nm.active_plus_cards[0] as Dictionary
+	var c1 := nm.active_plus_cards[1] as Dictionary
+	nm.record_stat(String(c0["stat"]), int(c0["target"]))
+	nm.record_stat(String(c1["stat"]), int(c1["target"]))
+	nm.claim_plus_card(0, w, 777)
+	nm.claim_plus_card(1, w, 777)
+	_check(int((nm.active_plus_cards[0] as Dictionary)["mult"]) == 1 and int((nm.active_plus_cards[1] as Dictionary)["mult"]) == 1, "astra_p1_plus_slot0_and_slot1_claimed_to_x1")
+	clk.sim_now_utc_override = base_utc - 86400 * 2
+	IsleDayRolloverScript.apply_rollover_days(clk, tm, tr, nm, db, 777, clk.evaluate_rollover())
+	_check(int((nm.active_plus_cards[0] as Dictionary)["mult"]) == 1 and int((nm.active_plus_cards[1] as Dictionary)["mult"]) == 1, "astra_p1_rollback_does_not_reset_x5_or_x2")
+	clk.sim_now_utc_override = base_utc # Restore back to original high-water day
+	IsleDayRolloverScript.apply_rollover_days(clk, tm, tr, nm, db, 777, clk.evaluate_rollover())
+	_check(int((nm.active_plus_cards[0] as Dictionary)["mult"]) == 1 and int((nm.active_plus_cards[1] as Dictionary)["mult"]) == 1, "astra_p1_restore_to_highwater_does_not_reset_multipliers")
+
+	# 5. P1-03: Dropping and re-picking weeds does NOT farm weeds_picked
+	p.add_item("weed_clump", 5)
+	var before_w := nm.get_stat("weeds_picked")
+	var po := tm.get_plaza_origin()
+	var drp := tr.drop_from_pocket(0, Vector2i(po.x + 2, po.y + 8), Vector2i(0, 1))
+	_check(bool(drp.get("ok", false)), "astra_p1_drop_weed_ok")
+	var dp_cell: Vector2i = drp["cell"] as Vector2i
+	var pk2 := tr.pickup_at(dp_cell.x, dp_cell.y)
+	_check(bool(pk2.get("ok", false)) and nm.get_stat("weeds_picked") == before_w, "astra_p1_drop_pickup_zero_miles_farm")
+
+	# 6. P1-04: Full-pocket tent pitch rejected cleanly, THEN freeing 1 slot succeeds & grants BOTH cot + lantern!
+	var p_full := IslePocketsScript.new()
+	p_full.setup(db, 20)
+	for _i in range(19):
+		p_full.add_item("camp_cot", 1)
+	var onb := IsleOnboardingScript.new()
+	onb.complete_checkin("满包测试", "clover", "north", 0, "2026-06-10", "fruit_apple")
+	var bf := onb.finish_plaza_briefing(p_full, tm)
+	_check(bool(bf.get("ok", false)) and p_full.count_free_slots() == 0, "astra_p1_tent_kit_fills_20th_slot")
+	var spot := Vector2i(-1, -1)
+	for dz in range(-8, 12):
+		for dx in range(-12, 16):
+			if IsleOnboardingScript.can_pitch_tent_at(tm, po.x + dx, po.y + dz):
+				spot = Vector2i(po.x + dx, po.y + dz)
+				break
+		if spot.x >= 0:
+			break
+	var bad_pitch := onb.pitch_player_tent(tm, p_full, nm, spot.x, spot.y)
+	_check(not bool(bad_pitch.get("ok", false)) and String(bad_pitch.get("reason", "")) == "pocket_full_for_gifts" and p_full.count_item("camp_tent_kit") == 1, "astra_p1_full_pocket_tent_rejected_kit_preserved")
+	p_full.remove_slot(0, 1) # Free 1 slot (18 cots + 1 tent kit = 19/20 -> replacing kit leaves 2 slots!)
+	var ok_pitch := onb.pitch_player_tent(tm, p_full, nm, spot.x, spot.y)
+	_check(bool(ok_pitch.get("ok", false)) and p_full.count_item("camp_cot") == 19 and p_full.count_item("camp_lantern") == 1, "astra_p1_free_1_slot_tent_grants_both_gifts")
+
+	# 7. P1-05: Unconditional coin tree conservation + blocked furniture/wasp drop preserves eligibility!
+	w.pocket_bells = 99950
+	w.abd_bells = 0
+	tr.roll_daily_tree_secrets(500, 123, true)
+	_check(tr.daily_coin_trees.size() >= 2 and tr.daily_furniture_trees.size() >= 1 and tr.daily_wasp_trees.size() >= 1, "astra_p1_tree_secrets_nonempty_unconditional")
+	var keys_c := tr.daily_coin_trees.keys()
+	var cpid1 := String(keys_c[0])
+	var cp1: Dictionary = tm.placements.get(cpid1, {}) as Dictionary
+	var csh1 := tr.shake_tree_at(int(cp1["cx"]), int(cp1["cz"]), 500, 123)
+	_check(bool(csh1.get("ok", false)) and (w.pocket_bells + w.abd_bells) == 100050, "astra_p1_coin_tree_conserves_full_100_via_abd")
+	w.abd_bells = IsleWalletScript.ABD_CAP
+	var cpid2 := String(keys_c[1])
+	var cp2: Dictionary = tm.placements.get(cpid2, {}) as Dictionary
+	var csh2 := tr.shake_tree_at(int(cp2["cx"]), int(cp2["cz"]), 500, 123)
+	_check(String(csh2.get("outcome", "")) == "wallet_full" and tr.daily_coin_trees.has(cpid2), "astra_p1_coin_tree_both_full_preserves_eligibility")
+	# Surround a furniture tree on ALL 11 drop offsets -> blocked_drop keeps eligibility!
+	var fpid := String(tr.daily_furniture_trees.keys()[0])
+	var fp_d: Dictionary = tm.placements.get(fpid, {}) as Dictionary
+	var fcx := int(fp_d["cx"])
+	var fcz := int(fp_d["cz"])
+	for off in [Vector2i(0,1), Vector2i(-1,1), Vector2i(1,1), Vector2i(-1,0), Vector2i(1,0), Vector2i(0,-1), Vector2i(-1,-1), Vector2i(1,-1), Vector2i(0,2), Vector2i(-2,0), Vector2i(2,0)]:
+		var off_v: Vector2i = off as Vector2i
+		var bx: int = fcx + off_v.x
+		var bz: int = fcz + off_v.y
+		if tm.in_bounds(bx, bz) and tm.get_any_placement_at(bx, bz).is_empty():
+			tm.add_placement({"id": "blk_%d_%d" % [bx, bz], "kind": "weed", "item_id": "weed_clump", "cx": bx, "cz": bz, "w": 1, "h": 1, "blocking": false})
+	var fsh := tr.shake_tree_at(fcx, fcz, 500, 123)
+	_check(String(fsh.get("outcome", "")) == "blocked_drop" and tr.daily_furniture_trees.has(fpid), "astra_p1_blocked_furniture_tree_keeps_eligibility")
+
+	# 8. P1-06 & P2: Pockets & NookMiles strict sanitization + sort preserves equipped tool with distinct durability!
+	var p_tamper := IslePocketsScript.new()
+	p_tamper.setup(db, 20)
+	p_tamper.from_dict({"capacity": 20, "equipped_slot": 99, "slots": [{"id": "nonexistent_hack", "qty": 999}, {"id": "fruit_apple", "qty": 500}]})
+	_check(p_tamper.get_slot(0).is_empty() and int(p_tamper.get_slot(1).get("qty", 0)) == 10 and p_tamper.validate_state().is_empty(), "astra_p1_pockets_from_dict_sanitized")
+	# Two identical rods with different durability -> equip worn rod (dur=3), sort, verify worn rod stays equipped!
+	var p_sort := IslePocketsScript.new()
+	p_sort.setup(db, 20)
+	p_sort.add_item("weed_clump", 2)
+	p_sort.add_item("tool_flimsy_rod", 1, 10)
+	p_sort.add_item("tool_flimsy_rod", 1, 3)
+	p_sort.equip_slot(2)
+	p_sort.sort_pockets()
+	_check(p_sort.equipped_slot >= 0 and int(p_sort.get_slot(p_sort.equipped_slot).get("durability", -1)) == 3, "astra_p2_sort_preserves_exact_equipped_tool_durability")
+	# NookMiles strict from_dict sanitization (duplicate IDs, bad mult=3, unknown ID, forged title!)
+	var nm_t := IsleNookMilesScript.new()
+	nm_t.setup(db)
+	nm_t.from_dict({
+		"plus_day_key": 200,
+		"active_plus_cards": [
+			{"id": "mp_weeds_5", "mult": 3, "reward": 999999},
+			{"id": "mp_weeds_5", "mult": 5},
+			{"id": "nonexistent_card", "mult": 2},
+		],
+		"equipped_prefix": "伪造称号",
+		"equipped_suffix": "作弊王",
+	})
+	_check(nm_t.active_plus_cards.size() == 5 and int((nm_t.active_plus_cards[0] as Dictionary)["mult"]) == 1 and int((nm_t.active_plus_cards[0] as Dictionary)["reward"]) < 1000 and nm_t.validate_state().is_empty(), "astra_p1_nook_miles_from_dict_authoritative_rebind")
+
+	# 9. IsleItemModelForge builds valid 3D mesh for EVERY catalog item + DS handheld D-pad cursor works!
+	var built_ok := 0
+	for iid_k in db.items.keys():
+		var m_node := IsleItemModelForgeScript.build_item_model(String(iid_k), db, null)
+		if m_node != null and m_node.get_child_count() > 0:
+			built_ok += 1
+		if m_node != null:
+			m_node.free()
+	_check(built_ok == db.items.size() and built_ok >= 30, "item_model_forge_builds_all_items", "built=%d/%d" % [built_ok, db.items.size()])

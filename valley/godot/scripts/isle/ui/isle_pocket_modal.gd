@@ -1,0 +1,484 @@
+extends Control
+class_name IslePocketModal
+## MaiBot Millennium (千禧) Hardware 10x2 / 10x3 / 10x4 Stackable Pocket Modal.
+## - Molded beige plastic chassis w/ 4-stripe retro emblem, cooling vents & engraved header groove
+## - Recessed dot-matrix LCD tray containing tactile mechanical keycap item slots
+## - EVERY occupied slot renders its REAL 32x32 3D isometric model thumbnail from IsleItemThumbBaker!
+## - Dark oscilloscope Bells purse bar w/ click-to-split mechanical popover + capacity segmented meter
+## - 1320x828 & 540x360 zero-overflow layout (fits all 40 slots at 540x360 with zero scrollbars!).
+
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+
+signal action_requested(action: String, slot_idx: int, extra: Dictionary)
+signal closed()
+
+var db: IsleContentDBScript
+var pockets: IslePocketsScript
+var wallet: IsleWalletScript
+var onboarding: IsleOnboardingScript
+var thumb_baker: Variant = null
+
+var is_open: bool = false
+var _selected_slot: int = -1
+var _hover_slot: int = -1
+var _popover_open: bool = false
+var _popover_actions: Array = [] # [{id, label, primary}]
+var _popover_rect: Rect2 = Rect2()
+var _popover_btn_rects: Array[Rect2] = []
+var _bells_pop_open: bool = false
+var _bells_pop_rect: Rect2 = Rect2()
+var _bells_btn_rects: Array[Dictionary] = []
+
+var _panel_rect: Rect2 = Rect2()
+var _slot_rects: Array[Rect2] = []
+var _bells_bar_rect: Rect2 = Rect2()
+var _sort_btn: MBtn
+var _close_btn: MBtn
+var _is_compact: bool = false
+
+
+func _ready() -> void:
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	visible = false
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	theme = ValleyPocketUiTheme.get_root_theme()
+
+	_sort_btn = MBtn.new("sliders", "整理口袋", "normal", Vector2(72, 32), false, "整理")
+	_sort_btn.pressed.connect(func() -> void:
+		_close_popovers()
+		action_requested.emit("sort", -1, {})
+	)
+	add_child(_sort_btn)
+
+	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(72, 32), false, "关闭")
+	_close_btn.pressed.connect(func() -> void: close_modal())
+	add_child(_close_btn)
+
+
+func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_wallet: IsleWalletScript, p_onb: IsleOnboardingScript, p_baker: Variant = null) -> void:
+	db = p_db
+	pockets = p_pockets
+	wallet = p_wallet
+	onboarding = p_onb
+	thumb_baker = p_baker
+
+
+func open_modal() -> void:
+	is_open = true
+	visible = true
+	_selected_slot = -1
+	_close_popovers()
+	_compute_layout()
+	queue_redraw()
+
+
+func close_modal() -> void:
+	if not is_open:
+		return
+	is_open = false
+	visible = false
+	_close_popovers()
+	closed.emit()
+
+
+func refresh() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func _close_popovers() -> void:
+	_popover_open = false
+	_popover_actions.clear()
+	_bells_pop_open = false
+
+
+func _compute_layout() -> void:
+	var vs := size
+	if vs.x < 10.0 or vs.y < 10.0:
+		return
+	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
+	var rows := maxi(2, (pockets.capacity if pockets != null else 20) / 10)
+	var cell := 44.0 if _is_compact else 56.0
+	var gap := 4.0 if _is_compact else 6.0
+	var top_h := 38.0 if _is_compact else 56.0
+	var bot_h := 34.0 if _is_compact else 44.0
+	var pad := 10.0 if _is_compact else 18.0
+	var grid_w := 10.0 * cell + 9.0 * gap
+	var grid_h := float(rows) * cell + float(rows - 1) * gap
+	var pw := minf(vs.x - 16.0, grid_w + pad * 2.0 + 20.0)
+	var ph := minf(vs.y - 12.0, top_h + bot_h + grid_h + pad * 2.0 + 18.0)
+	# Tight fit at 540x360 when 40 slots are unlocked!
+	if _is_compact and rows >= 4:
+		cell = 42.0
+		gap = 3.0
+		top_h = 34.0
+		bot_h = 30.0
+		pad = 8.0
+		grid_w = 10.0 * cell + 9.0 * gap
+		grid_h = float(rows) * cell + float(rows - 1) * gap
+		pw = minf(vs.x - 12.0, grid_w + pad * 2.0 + 16.0)
+		ph = minf(vs.y - 10.0, top_h + bot_h + grid_h + pad * 2.0 + 14.0)
+	var px := roundf((vs.x - pw) * 0.5)
+	var py := roundf((vs.y - ph) * 0.5)
+	_panel_rect = Rect2(px, py, pw, ph)
+
+	var btn_h := 26.0 if _is_compact else 34.0
+	var btn_y := roundf(py + (6.0 if _is_compact else 11.0))
+	if _is_compact:
+		_close_btn.icon_only = true
+		_sort_btn.icon_only = true
+		_close_btn.set_key_size(Vector2(28.0, btn_h))
+		_sort_btn.set_key_size(Vector2(28.0, btn_h))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), btn_y)
+		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 34.0), btn_y)
+	else:
+		_close_btn.icon_only = false
+		_sort_btn.icon_only = false
+		_close_btn.set_key_size(Vector2(72.0, btn_h))
+		_sort_btn.set_key_size(Vector2(72.0, btn_h))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 72.0), btn_y)
+		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 80.0), btn_y)
+
+	_slot_rects.clear()
+	var gx0 := roundf(px + (pw - grid_w) * 0.5)
+	var gy0 := roundf(py + top_h + (10.0 if _is_compact else 14.0))
+	var cap := pockets.capacity if pockets != null else 20
+	for i in range(cap):
+		var col_i := i % 10
+		var row_i := i / 10
+		_slot_rects.append(Rect2(gx0 + float(col_i) * (cell + gap), gy0 + float(row_i) * (cell + gap), cell, cell))
+
+	_bells_bar_rect = Rect2(roundf(px + pad), roundf(py + ph - bot_h - (4.0 if _is_compact else 8.0)), 176.0 if _is_compact else 234.0, bot_h - 4.0)
+
+
+func _open_slot_popover(slot_idx: int) -> void:
+	if pockets == null or db == null:
+		return
+	if _slot_rects.size() <= slot_idx:
+		_compute_layout()
+	if _slot_rects.size() <= slot_idx:
+		return
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty():
+		_close_popovers()
+		return
+	_bells_pop_open = false
+	_selected_slot = slot_idx
+	var iid := String(sd.get("id", ""))
+	var cat := db.get_item_category(iid)
+	var qty := int(sd.get("qty", 1))
+	_popover_actions.clear()
+	if iid == "camp_tent_kit":
+		_popover_actions.append({"id": "pitch_tent", "label": "在此搭帐篷", "primary": true})
+	elif cat == "tool":
+		if pockets.equipped_slot == slot_idx:
+			_popover_actions.append({"id": "unequip", "label": "收起工具"})
+		else:
+			_popover_actions.append({"id": "equip", "label": "拿在手上", "primary": true})
+	elif cat == "bells_bag":
+		_popover_actions.append({"id": "open_bag", "label": "收回钱包", "primary": true})
+	elif db.get_edible_stamina(iid) > 0:
+		_popover_actions.append({"id": "eat", "label": "食用 (+1体力)", "primary": true})
+	if cat == "furniture":
+		_popover_actions.append({"id": "place", "label": "摆放在岛上", "primary": true})
+	if qty > 1:
+		_popover_actions.append({"id": "split_one", "label": "分出 1 个"})
+	if iid != "camp_tent_kit":
+		_popover_actions.append({"id": "drop", "label": "放在地面"})
+	_popover_actions.append({"id": "cancel", "label": "取消"})
+
+	var sr: Rect2 = _slot_rects[slot_idx]
+	var pop_w := 118.0 if _is_compact else 132.0
+	var row_h := 26.0 if _is_compact else 30.0
+	var pop_h := float(_popover_actions.size()) * row_h + 14.0
+	var px := sr.end.x + 8.0
+	if px + pop_w > size.x - 8.0:
+		px = sr.position.x - pop_w - 8.0
+	var py := clampf(sr.position.y, 8.0, size.y - pop_h - 8.0)
+	_popover_rect = Rect2(roundf(px), roundf(py), pop_w, pop_h)
+	_popover_btn_rects.clear()
+	for i in range(_popover_actions.size()):
+		_popover_btn_rects.append(Rect2(_popover_rect.position.x + 7.0, _popover_rect.position.y + 7.0 + float(i) * row_h, pop_w - 14.0, row_h - 3.0))
+	_popover_open = true
+	queue_redraw()
+
+
+func _open_bells_popover() -> void:
+	_popover_open = false
+	_bells_pop_open = true
+	var pop_w := 162.0
+	var row_h := 28.0
+	var opts := [
+		{"amount": 1000, "label": "分出 1,000 铃钱袋"},
+		{"amount": 10000, "label": "分出 10,000 铃钱袋"},
+		{"amount": 99000, "label": "分出 99,000 铃钱袋"},
+	]
+	var pop_h := float(opts.size()) * row_h + 14.0
+	var px := _bells_bar_rect.position.x
+	var py := maxf(8.0, _bells_bar_rect.position.y - pop_h - 8.0)
+	_bells_pop_rect = Rect2(roundf(px), roundf(py), pop_w, pop_h)
+	_bells_btn_rects.clear()
+	for i in range(opts.size()):
+		_bells_btn_rects.append({
+			"amount": opts[i]["amount"],
+			"label": opts[i]["label"],
+			"rect": Rect2(_bells_pop_rect.position.x + 7.0, _bells_pop_rect.position.y + 7.0 + float(i) * row_h, pop_w - 14.0, row_h - 3.0),
+		})
+	queue_redraw()
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not is_open:
+		return
+	if event is InputEventMouseMotion:
+		var mp: Vector2 = (event as InputEventMouseMotion).position
+		var h := -1
+		for i in range(_slot_rects.size()):
+			if _slot_rects[i].has_point(mp):
+				h = i
+				break
+		if h != _hover_slot:
+			_hover_slot = h
+			queue_redraw()
+	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if _popover_open or _bells_pop_open:
+				_close_popovers()
+				queue_redraw()
+			else:
+				close_modal()
+			accept_event()
+			return
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		if _popover_open:
+			for i in range(_popover_btn_rects.size()):
+				if _popover_btn_rects[i].has_point(mb.position):
+					var aid := String((_popover_actions[i] as Dictionary).get("id", "cancel"))
+					var sidx := _selected_slot
+					_close_popovers()
+					if aid != "cancel":
+						action_requested.emit(aid, sidx, {})
+					queue_redraw()
+					accept_event()
+					return
+			_close_popovers()
+			queue_redraw()
+			accept_event()
+			return
+		if _bells_pop_open:
+			for b in _bells_btn_rects:
+				if (b["rect"] as Rect2).has_point(mb.position):
+					var amt := int(b["amount"])
+					_close_popovers()
+					action_requested.emit("split_bells", -1, {"amount": amt})
+					queue_redraw()
+					accept_event()
+					return
+			_close_popovers()
+			queue_redraw()
+			accept_event()
+			return
+		if _bells_bar_rect.has_point(mb.position):
+			_open_bells_popover()
+			accept_event()
+			return
+		for i in range(_slot_rects.size()):
+			if _slot_rects[i].has_point(mb.position):
+				ValleyPocketUiTheme.play_sfx("press", self)
+				var sd := pockets.get_slot(i) if pockets != null else {}
+				if not sd.is_empty():
+					_open_slot_popover(i)
+				else:
+					_selected_slot = i
+					queue_redraw()
+				accept_event()
+				return
+		if not _panel_rect.has_point(mb.position):
+			close_modal()
+			accept_event()
+
+
+func _get_item_thumb(iid: String) -> Texture2D:
+	if thumb_baker != null and thumb_baker.has_method("get_thumb"):
+		var t: Variant = thumb_baker.call("get_thumb", iid)
+		if t is Texture2D:
+			return t as Texture2D
+	return null
+
+
+func _draw() -> void:
+	if not is_open:
+		return
+	_compute_layout()
+	var f := ValleyPocketUiTheme.get_pixel_font()
+	if f == null:
+		return
+
+	# Backdrop & Molded Beige Plastic Hardware Chassis
+	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
+	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
+
+	var pad := 10.0 if _is_compact else 18.0
+	var hx := roundf(_panel_rect.position.x + pad)
+	var hy := roundf(_panel_rect.position.y + (6.0 if _is_compact else 11.0))
+
+	# 4-stripe Millennium retro emblem on top-left
+	var ew: float = M.draw_rainbow_emblem(self, Vector2(hx, hy + (6.0 if _is_compact else 8.0)), 10.0 if _is_compact else 14.0)
+	hx += ew + (6.0 if _is_compact else 10.0)
+
+	# Recessed LCD Item-Inspector Header Bar (shows REAL 3D item thumb + name + price!)
+	var focus_idx := _selected_slot if (_popover_open and _selected_slot >= 0) else (_hover_slot if _hover_slot >= 0 else _selected_slot)
+	var focus_iid := ""
+	var item_banner := "随身口袋"
+	if pockets != null and focus_idx >= 0:
+		var sd := pockets.get_slot(focus_idx)
+		if not sd.is_empty():
+			focus_iid = String(sd.get("id", ""))
+			var nm := db.get_item_name(focus_iid) if db != null else focus_iid
+			var q := int(sd.get("qty", 1))
+			var nat_f := onboarding.native_fruit if onboarding != null else "fruit_apple"
+			var sp := db.get_sell_price(focus_iid, nat_f) if db != null else 0
+			if _is_compact:
+				item_banner = "%s ×%d" % [nm, q] if q > 1 else nm
+			else:
+				var price_s := (" · 估价 %s 铃钱" % IsleWalletScript.format_number(sp)) if sp > 0 else ""
+				item_banner = ("%s ×%d%s" % [nm, q, price_s]) if q > 1 else ("%s%s" % [nm, price_s])
+
+	var bub_h := 26.0 if _is_compact else 34.0
+	var right_lim := _sort_btn.position.x - (8.0 if _is_compact else 46.0)
+	var bub_w := maxf(120.0, right_lim - hx)
+	var bub_r := Rect2(hx, hy, bub_w, bub_h)
+	M.draw_lcd_screen(self, bub_r, false, true)
+
+	var tx_start := bub_r.position.x + 10.0
+	if not focus_iid.is_empty():
+		var ft := _get_item_thumb(focus_iid)
+		if ft != null:
+			var tsz := 20.0 if _is_compact else 28.0
+			draw_texture_rect(ft, Rect2(roundf(bub_r.position.x + 6.0), roundf(bub_r.position.y + (bub_h - tsz) * 0.5), tsz, tsz), false)
+			tx_start = bub_r.position.x + tsz + 12.0
+	var by_t := roundf(bub_r.position.y + (bub_h + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+	draw_string(f, Vector2(roundf(tx_start), by_t), item_banner, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+
+	# Cooling louvers between inspector LCD and Sort keycap (standard width)
+	if not _is_compact and _sort_btn.position.x - bub_r.end.x >= 34.0:
+		M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + 11.0), 6, 12.0)
+
+	# Engraved horizontal chassis groove under header
+	var groove_y := roundf(_panel_rect.position.y + (36.0 if _is_compact else 52.0))
+	M.draw_engraved_groove(self, _panel_rect.position.x + 10.0, groove_y, _panel_rect.size.x - 20.0)
+
+	# Deeply Recessed Dot-Matrix LCD Bay holding the 10-column Pocket Matrix
+	if not _slot_rects.is_empty():
+		var first_r := _slot_rects[0]
+		var last_r := _slot_rects[_slot_rects.size() - 1]
+		var tray_pad := 6.0 if _is_compact else 8.0
+		var lcd_r := Rect2(first_r.position - Vector2(tray_pad, tray_pad), (last_r.end - first_r.position) + Vector2(tray_pad * 2.0, tray_pad * 2.0))
+		M.draw_lcd_screen(self, lcd_r, false, true)
+
+	# Slots with REAL 3D Model Thumbnails!
+	for i in range(_slot_rects.size()):
+		var sr := _slot_rects[i]
+		var sd := pockets.get_slot(i) if pockets != null else {}
+		var occupied := not sd.is_empty()
+		var is_eq := pockets != null and pockets.equipped_slot == i
+		var is_sel := (i == _selected_slot and _popover_open)
+		var is_hov := (i == _hover_slot)
+		var face: Rect2 = M.draw_slot_keytile(self, sr, is_sel, is_eq, is_hov, occupied)
+
+		if occupied:
+			var iid := String(sd.get("id", ""))
+			var qty := int(sd.get("qty", 1))
+			var max_d := db.get_durability_max(iid) if db != null else 0
+			var thumb := _get_item_thumb(iid)
+			if thumb != null:
+				# Strictly separate 3D model zone from bottom qty badge & durability bar -> ZERO pixel overlap!
+				var avail_h := face.size.y
+				if qty > 1:
+					avail_h = face.size.y - 13.0
+				elif max_d > 0:
+					avail_h = face.size.y - 6.0
+				var draw_sz := minf(32.0, floorf(minf(face.size.x - 2.0, avail_h)))
+				draw_sz = maxf(18.0, draw_sz)
+				var tx := roundf(face.position.x + (face.size.x - draw_sz) * 0.5)
+				var ty := roundf(face.position.y + maxf(0.0, (avail_h - draw_sz) * 0.5))
+				draw_texture_rect(thumb, Rect2(tx, ty, draw_sz, draw_sz), false)
+			else:
+				var def := db.get_item(iid) if db != null else {}
+				var ic := M.get_duotone_icon(String(def.get("icon", "leaf_item")), 24, false)
+				if ic != null:
+					draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), roundf(face.position.y + (face.size.y - 24.0) * 0.5)))
+
+			# Stack count crisp pixel micro-badge strictly below model zone!
+			if qty > 1:
+				var qs := str(qty)
+				var qw := f.get_string_size(qs, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+				var qr := Rect2(roundf(face.end.x - qw - 5.0), roundf(face.end.y - 12.0), qw + 4.0, 12.0)
+				draw_rect(Rect2(qr.position.x - 1.0, qr.position.y - 1.0, qr.size.x + 2.0, qr.size.y + 2.0), M.COL_LINE, true)
+				draw_rect(qr, M.COL_SCREEN, true)
+				draw_string(f, Vector2(roundf(qr.position.x + 2.0), roundf(qr.position.y + 10.0)), qs, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+
+			# Glowing green hardware LED on equipped tool slot
+			if is_eq:
+				M.draw_led(self, Vector2(roundf(face.position.x + 2.0), roundf(face.position.y + 2.0)), true)
+
+			# Durability micro-bar for breakable tools
+			if max_d > 0:
+				var cur_d := int(sd.get("durability", max_d))
+				var frac := clampf(float(cur_d) / float(max_d), 0.0, 1.0)
+				var bar_w := face.size.x - 6.0
+				draw_rect(Rect2(face.position.x + 3.0, face.end.y - 4.0, bar_w, 3.0), M.COL_METER_TRACK, true)
+				var bc := M.COL_METER if frac > 0.3 else (M.COL_GOLD if frac > 0.1 else M.COL_DANGER)
+				draw_rect(Rect2(face.position.x + 3.0, face.end.y - 4.0, roundf(bar_w * frac), 3.0), bc, true)
+
+	# Bottom-Left Dark Oscilloscope Bells Purse Module (clickable to split Bell bags!)
+	M.draw_lcd_screen(self, _bells_bar_rect, true, true)
+	var b_ic := M.get_duotone_icon("bell_bag", 12, false)
+	if b_ic != null:
+		draw_texture(b_ic, Vector2(roundf(_bells_bar_rect.position.x + 9.0), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 12.0) * 0.5)))
+	var bells_n := wallet.pocket_bells if wallet != null else 0
+	var bells_s := "%s 铃钱" % IsleWalletScript.format_number(bells_n)
+	var bl_y := roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+	draw_string(f, Vector2(roundf(_bells_bar_rect.position.x + 26.0), bl_y), bells_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
+
+	# Bottom-Right Segmented Capacity Meter + Used/Cap Readout
+	if pockets != null:
+		var used := pockets.count_used_slots()
+		var cap := maxi(1, pockets.capacity)
+		var cap_s := "%d / %d" % [used, cap]
+		var cap_w := f.get_string_size(cap_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		var cap_x := roundf(_panel_rect.end.x - pad - cap_w)
+		draw_string(f, Vector2(cap_x, bl_y), cap_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
+		if not _is_compact:
+			var meter_r := Rect2(roundf(cap_x - 104.0), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 14.0) * 0.5), 94.0, 14.0)
+			M.draw_segmented_meter(self, meter_r, float(used) / float(cap), 10, M.COL_METER)
+
+	# Floating Millennium Sub-Chassis Item Action Popover
+	if _popover_open:
+		M.draw_chassis(self, _popover_rect, true, M.COL_SHELL)
+		for i in range(_popover_actions.size()):
+			var ad: Dictionary = _popover_actions[i] as Dictionary
+			var rr := _popover_btn_rects[i]
+			var is_prim := bool(ad.get("primary", false))
+			var face := M.draw_keycap(self, rr, "coral" if is_prim else "normal", false, false)
+			var ty := roundf(face.position.y + (face.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+			draw_string(f, Vector2(roundf(face.position.x + 8.0), ty), String(ad.get("label", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_INK if is_prim else M.COL_INK_DEEP)
+
+	# Floating Millennium Sub-Chassis Bells Split Popover
+	if _bells_pop_open:
+		M.draw_chassis(self, _bells_pop_rect, true, M.COL_SHELL)
+		for b in _bells_btn_rects:
+			var rr: Rect2 = b["rect"] as Rect2
+			var ok := wallet != null and wallet.pocket_bells >= int(b["amount"])
+			var face := M.draw_keycap(self, rr, "normal" if ok else "locked", false, false)
+			var ty := roundf(face.position.y + (face.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+			draw_string(f, Vector2(roundf(face.position.x + 8.0), ty), String(b["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if ok else M.COL_SCREEN_DIM)

@@ -8,10 +8,14 @@
 
 ## 1. 不可妥协铁律（每阶段门禁）
 
-1. **美学零妥协（M1–M3, M6）**：
-   - `pure_black_px == 0`（最深暖墨 `#231918`，轮廓 `#422A2D`，严禁 `#000000`）。
-   - 暖羊皮纸体系：`#F4EDE3` / `#ECE5D5` / `#ECE2D4` / `#FAF8F0`，Coral `#EE895C` 单焦点主按钮（每页最多 1 个），Mint `#94D6A4` 激活态，Teal `#7EC8C2` 狸端机，暖金 `#DFB553` 里程+。
-   - 字体严格锁定 `fusion-pixel-12px-zh_hans.ttf` 的 `12px` 或 `24px` 整数倍，`TEXTURE_FILTER_NEAREST`，`2px` 阶梯像素圆角。
+1. **美学与千禧硬件 UI 零妥协（M1–M3, M6）**：
+   - `pure_black_px == 0`（最深暖墨 `#231918` / `#2F2B25`，严禁 `#000000`）。
+   - **MaiBot 千禧（Millennium）实体硬件 UI 体系**（参考 MaiBot WebUI `millennium.css` 三重材质语言）：
+     1. **米色注塑塑料机壳**（`#DDD4BF` / `#EBE4D2` + 5px 塑料微颗粒质感 + `2px #5A544A` 硬边框 + `2px #F6F1E3` 左上高光 / `#BDB39C` 右下倒角 + `6px` 实心偏移投影 + 丝印凹槽横线 + 四色复古条徽章 + `||||||` 散热百叶 + 绿色硬件 LED `#4FD07A` + 分段进度条 `#3FAE72`）。
+     2. **深陷点阵 LCD 屏与深色示波器屏**（浅色 `#FBF9F0` 3px 内嵌阴影 + 微格网；深色示波器 `#403C37` + `#5A554D` 栅格 + `#8FD6A0` 荧光薄荷读数）。
+     3. **厚实立体机械键帽**（`#F3EEE1` 常规 / `#8FD6A0` 薄荷激活 / `#F08A5D` 珊瑚单焦点主按钮（每页最多 1 个），`5px` 立体下壁与 `2px` 按下行程）。
+   - **真实 3D 物品模型缩略图**（用户明确指示）：口袋、工具轮盘、DIY、商店、图鉴、仓库等所有物品格必须展示 `IsleItemModelForge` + `IsleItemThumbBaker` 烘焙的 **真实 3D 等轴模型外观**（`32×32` `TEXTURE_FILTER_NEAREST` + `1px #422A2D` 像素描边），严禁退化为统一平面类型图标。
+   - 字体严格锁定 `fusion-pixel-12px-zh_hans.ttf` 的 `12px` 或 `24px` 整数倍，`TEXTURE_FILTER_NEAREST`，锐利 `0px` 硬件直角。
    - **零开发杂项**：屏幕绝不出现 `[Space]`/`[E]`/`[Tab]`/`[Esc]`、`#uid`、`res://`、调试倍速。
    - **双视口零溢出**：所有新 UI 均须通过 `1320×828` 与 `540×360` 零裁切校验与实机 Metal 截图复核。
 2. **拒绝壳子与敷衍**：每项系统必须做到可玩闭环 + 确定性自动化测试 + 实机 macOS Metal Forward+ 像素验收（关键里程碑交由 GPT-6.3 Astra 终验）。
@@ -31,7 +35,8 @@
 | D2 | 物品与容器模型 | **新建值类型 `IsleStack` + `IslePlacement` + 统一 `IsleContainer`**（口袋 20→30→40、房屋仓库 0→80..5000、信箱、回收箱） | 原生支持堆叠上限、独立工具耐久、原子预留与转移；旧 `valley_item_ledger.gd` 降级隔离不污染新路径 |
 | D3 | 新动作表现与 M3 | 保持所有角色 100% 符合 M3 13 槽位规范；工具挥动/垂钓/捕虫/挖掘/撑杆/梯子/游泳采用 `DRIVEN` 姿态偏移 + `ValleyPropForge` 程序化 3D 工具与弧光/水花粒子 | 零破坏 M3 静态门禁，零人工切图依赖，100% 程序化一致画风 |
 | D4 | 时间与 05:00 日结 | 1:1 真实时间 + **05:00 换日** + `IsleDayRollover` 幂等确定性管线（分批离线推进）+ 回拨检测 `rollback_event_id` 触发大头菜腐烂 | 完美还原动森现实时间流逝与防大头菜回拨作弊，支持 headless 确定性快进 |
-| D5 | 角色与文案（用户明确指示） | **绝不照抄动森角色**！玩法与 UI 交互 100% 对标动森，但全部常驻 NPC、每周旅人与 8 性格村民均采用 **MaiValley 原创角色**（复用四叶/玛丽娜/阿霞/鲸鲸 + `ValleyCharacterMaker` 程序化原创角色：麦叔/葵/栗子与松果/墨羽馆长/晴织与暖织/海风与浪花/笋芽/彩翼/潮音/青苔/砚/岚/星铃/小荧魂/帆/弦/醇），集中于 `assets/isle_data/localization_zh.json` | 兼具 100% 完整动森玩法与 100% 原生 MaiValley 世界观和零版权风险 |
+| D5 | 角色与文案（用户明确指示） | **绝不照抄动森角色**！玩法与 UI 交互 100% 对标动森，但全部常驻 NPC、每周旅人与 8 性格村民均采用 **MaiValley 原创角色**（复用四叶/玛丽娜/阿霞/鲸鲸 + `ValleyCharacterMaker` 程序化原创角色：麦叔/小葵/栗子与松果/墨羽馆长/织云与绣岚/云翼与风舵/菜芽/朝霞/阿奔/青禾/星澜/弦/醇），集中于 `assets/isle_data/localization_zh.json` | 兼具 100% 完整动森玩法与 100% 原生 MaiValley 世界观和零版权风险 |
+| D6 | UI 材质与背包图标（用户明确指示） | 全面采用 **MaiBot WebUI 千禧（Millennium）实体硬件主题**（`IsleMillenniumTheme` + `IsleMillenniumButton`），并用 `IsleItemModelForge` + `IsleItemThumbBaker` 为全部物品实时烘焙 **真实 3D 模型缩略图** | 彻底告别单调扁平框体与抽象类型图标，让复古掌机/台式硬件质感与 HD-2D 像素海岛完美统一 |
 
 ---
 

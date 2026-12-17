@@ -19,6 +19,29 @@ static func stream(world_seed: int, domain: String, day_key: int = 0, extra: Str
 	return rng
 
 
+class StreamHandle extends RefCounted:
+	var _rng: RandomNumberGenerator
+	func _init(p_rng: RandomNumberGenerator) -> void:
+		_rng = p_rng
+	func randi_range(a: int, b: int) -> int:
+		return _rng.randi_range(a, b)
+	func randf() -> float:
+		return _rng.randf()
+	func randf_range(a: float, b: float) -> float:
+		return _rng.randf_range(a, b)
+	func shuffle(arr: Array) -> void:
+		var n := arr.size()
+		for i in range(n - 1, 0, -1):
+			var j := _rng.randi_range(0, i)
+			var tmp: Variant = arr[i]
+			arr[i] = arr[j]
+			arr[j] = tmp
+
+
+static func for_stream(world_seed: int, domain: String, day_key: int = 0, extra: String = "") -> StreamHandle:
+	return StreamHandle.new(stream(world_seed, domain, day_key, extra))
+
+
 static func pick_weighted(rng: RandomNumberGenerator, entries: Array, weight_key: String = "weight") -> Variant:
 	if entries.is_empty():
 		return null

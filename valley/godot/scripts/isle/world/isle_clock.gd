@@ -1,0 +1,178 @@
+extends RefCounted
+class_name IsleClock
+## ACNH 05:00 game-day boundary clock with high-water mark, rollback detection,
+## hemisphere-aware seasons, and deterministic simulation advance.
+
+const ROLLOVER_SEC_OF_DAY: int = 18000 # 05:00 local time
+const SEC_PER_DAY: int = 86400
+
+var hemisphere: String = "north" # "north" | "south"
+var timezone_offset_sec: int = 28800 # default UTC+8
+var fixed_offset_sec: int = 0
+var last_day_key: int = 0
+var high_water_day_key: int = 0
+var last_seen_local_sec: int = 0
+var clock_rollback_event_id: int = 0
+var days_elapsed: int = 1
+var sim_now_utc_override: int = -1 # >= 0 in headless deterministic tests
+
+
+func initialize_fresh(p_hemisphere: String = "north", p_now_utc: int = -1) -> void:
+	hemisphere = "south" if p_hemisphere == "south" else "north"
+	timezone_offset_sec = int(Time.get_time_zone_from_system().get("bias", 480)) * 60
+	fixed_offset_sec = 0
+	sim_now_utc_override = p_now_utc
+	var loc := get_local_unix_sec()
+	var dk := day_key_for_local_sec(loc)
+	last_day_key = dk
+	high_water_day_key = dk
+	last_seen_local_sec = loc
+	clock_rollback_event_id = 0
+	days_elapsed = 1
+
+
+func get_now_utc_sec() -> int:
+	if sim_now_utc_override >= 0:
+		return sim_now_utc_override
+	return int(Time.get_unix_time_from_system())
+
+
+func get_local_unix_sec() -> int:
+	return get_now_utc_sec() + timezone_offset_sec + fixed_offset_sec
+
+
+static func day_key_for_local_sec(local_sec: int) -> int:
+	return int(floor(float(local_sec - ROLLOVER_SEC_OF_DAY) / float(SEC_PER_DAY)))
+
+
+func get_current_day_key() -> int:
+	return day_key_for_local_sec(get_local_unix_sec())
+
+
+func get_datetime() -> Dictionary:
+	return Time.get_datetime_dict_from_unix_time(get_local_unix_sec())
+
+
+func get_date_key_string(dk: int = -1) -> String:
+	var use_dk := dk if dk >= 0 else get_current_day_key()
+	var mid_sec := use_dk * SEC_PER_DAY + ROLLOVER_SEC_OF_DAY + 43200
+	var dt := Time.get_datetime_dict_from_unix_time(mid_sec)
+	return "%04d-%02d-%02d" % [int(dt.get("year", 2026)), int(dt.get("month", 1)), int(dt.get("day", 1))]
+
+
+func get_hour_float() -> float:
+	var dt := get_datetime()
+	return float(dt.get("hour", 10)) + float(dt.get("minute", 0)) / 60.0
+
+
+func get_time_hm_string() -> String:
+	var dt := get_datetime()
+	return "%02d:%02d" % [int(dt.get("hour", 10)), int(dt.get("minute", 0))]
+
+
+func get_season_id() -> String:
+	var dt := get_datetime()
+	var m := int(dt.get("month", 6))
+	var north_season := "summer"
+	if m >= 3 and m <= 5:
+		north_season = "spring"
+	elif m >= 6 and m <= 8:
+		north_season = "summer"
+	elif m >= 9 and m <= 11:
+		north_season = "autumn"
+	else:
+		north_season = "winter"
+	if hemisphere == "south":
+		match north_season:
+			"spring": return "autumn"
+			"summer": return "winter"
+			"autumn": return "spring"
+			"winter": return "summer"
+	return north_season
+
+
+func get_time_band() -> String:
+	var h := get_hour_float()
+	if h >= 5.0 and h < 7.5:
+		return "dawn"
+	if h >= 7.5 and h < 17.0:
+		return "day"
+	if h >= 17.0 and h < 19.5:
+		return "dusk"
+	return "night"
+
+
+func evaluate_rollover() -> Dictionary:
+	## Pure check: does NOT mutate clock. Call apply_rollover_evaluation inside an atomic commit_op!
+	var loc := get_local_unix_sec()
+	var cur_dk := day_key_for_local_sec(loc)
+	var rolled_back := (cur_dk < last_day_key) or (last_seen_local_sec > 0 and loc < last_seen_local_sec - 300)
+	var delta_days := maxi(0, cur_dk - high_water_day_key)
+	var day_keys: Array[int] = []
+	if delta_days > 0:
+		var sim_count := mini(delta_days, 30)
+		var start_dk := cur_dk - sim_count + 1
+		for d in range(start_dk, cur_dk + 1):
+			day_keys.append(d)
+	return {
+		"local_sec": loc,
+		"current_day_key": cur_dk,
+		"previous_day_key": last_day_key,
+		"high_water_day_key": high_water_day_key,
+		"delta_days": delta_days,
+		"sim_day_keys": day_keys,
+		"skipped_excess_days": maxi(0, delta_days - 30),
+		"rolled_back": rolled_back,
+		"needs_commit": delta_days > 0 or rolled_back,
+	}
+
+
+func apply_rollover_evaluation(ev: Dictionary) -> void:
+	var loc := int(ev.get("local_sec", get_local_unix_sec()))
+	var cur_dk := int(ev.get("current_day_key", get_current_day_key()))
+	if bool(ev.get("rolled_back", false)):
+		clock_rollback_event_id += 1
+	var delta := int(ev.get("delta_days", 0))
+	if delta > 0:
+		high_water_day_key = maxi(high_water_day_key, cur_dk)
+		days_elapsed += delta
+	last_day_key = cur_dk
+	last_seen_local_sec = loc
+
+
+func advance_simulated_seconds(sec: int) -> void:
+	fixed_offset_sec += sec
+
+
+func advance_to_next_morning(hour: int = 8) -> void:
+	## Advances fixed_offset_sec so the local clock lands at next game-day's morning (default 08:00).
+	var cur_dk := get_current_day_key()
+	var target_local := (cur_dk + 1) * SEC_PER_DAY + hour * 3600
+	var cur_local := get_local_unix_sec()
+	if target_local <= cur_local:
+		target_local += SEC_PER_DAY
+	fixed_offset_sec += (target_local - cur_local)
+
+
+func to_dict() -> Dictionary:
+	return {
+		"hemisphere": hemisphere,
+		"timezone_offset_sec": timezone_offset_sec,
+		"fixed_offset_sec": fixed_offset_sec,
+		"last_day_key": last_day_key,
+		"high_water_day_key": high_water_day_key,
+		"last_seen_local_sec": last_seen_local_sec,
+		"clock_rollback_event_id": clock_rollback_event_id,
+		"days_elapsed": days_elapsed,
+	}
+
+
+func from_dict(d: Dictionary) -> void:
+	hemisphere = "south" if String(d.get("hemisphere", "north")) == "south" else "north"
+	timezone_offset_sec = int(d.get("timezone_offset_sec", timezone_offset_sec))
+	fixed_offset_sec = int(d.get("fixed_offset_sec", 0))
+	last_day_key = int(d.get("last_day_key", get_current_day_key()))
+	high_water_day_key = int(d.get("high_water_day_key", last_day_key))
+	last_seen_local_sec = int(d.get("last_seen_local_sec", get_local_unix_sec()))
+	clock_rollback_event_id = int(d.get("clock_rollback_event_id", 0))
+	days_elapsed = maxi(1, int(d.get("days_elapsed", 1)))

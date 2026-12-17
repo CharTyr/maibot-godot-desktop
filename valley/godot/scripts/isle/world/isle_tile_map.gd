@@ -55,7 +55,8 @@ var bridges: Dictionary = {} # bridge_id -> {id, cx, cz, dir, span, style}
 var placements: Dictionary = {} # placement_id -> {id, def_id, kind, cx, cz, w, h, rot, variant, meta}
 var landmarks: Dictionary = {} # plaza_origin, airport_tile, pier_tile, secret_beach_tile, river_mouths, spawn_tile
 
-var _occ_by_cell: Dictionary = {} # cell_idx -> placement_id
+var _occ_by_cell: Dictionary = {} # cell_idx -> blocking placement_id
+var _ground_by_cell: Dictionary = {} # cell_idx -> non-blocking placement_id (ground item / weed / flower)
 var _bridge_cells: Dictionary = {} # cell_idx -> bridge_id
 var terrain_revision: int = 0
 
@@ -78,6 +79,7 @@ func clear() -> void:
 	placements.clear()
 	landmarks.clear()
 	_occ_by_cell.clear()
+	_ground_by_cell.clear()
 	_bridge_cells.clear()
 	terrain_revision = 0
 
@@ -301,8 +303,8 @@ func add_placement(entry: Dictionary) -> bool:
 		return false
 	var cx := int(entry.get("cx", 0))
 	var cz := int(entry.get("cz", 0))
-	var w := maxi(1, int(entry.get("w", 1)))
-	var h := maxi(1, int(entry.get("h", 1)))
+	var w := clampi(int(entry.get("w", 1)), 1, 16)
+	var h := clampi(int(entry.get("h", 1)), 1, 16)
 	var blocking: bool = bool(entry.get("blocking", true))
 	if blocking:
 		for dz in range(h):
@@ -317,6 +319,8 @@ func add_placement(entry: Dictionary) -> bool:
 		for dz in range(h):
 			for dx in range(w):
 				_occ_by_cell[idx(cx + dx, cz + dz)] = pid
+	else:
+		_ground_by_cell[idx(cx, cz)] = pid
 	return true
 
 
@@ -327,14 +331,16 @@ func remove_placement(pid: String) -> Dictionary:
 	placements.erase(pid)
 	var cx := int(old.get("cx", 0))
 	var cz := int(old.get("cz", 0))
-	var w := maxi(1, int(old.get("w", 1)))
-	var h := maxi(1, int(old.get("h", 1)))
+	var w := clampi(int(old.get("w", 1)), 1, 16)
+	var h := clampi(int(old.get("h", 1)), 1, 16)
 	for dz in range(h):
 		for dx in range(w):
 			if in_bounds(cx + dx, cz + dz):
 				var ci := idx(cx + dx, cz + dz)
 				if String(_occ_by_cell.get(ci, "")) == pid:
 					_occ_by_cell.erase(ci)
+				if String(_ground_by_cell.get(ci, "")) == pid:
+					_ground_by_cell.erase(ci)
 	return old
 
 
@@ -345,6 +351,43 @@ func get_placement_at(cx: int, cz: int) -> Dictionary:
 	if pid.is_empty():
 		return {}
 	return placements.get(pid, {}) as Dictionary
+
+
+func get_ground_placement_at(cx: int, cz: int) -> Dictionary:
+	if not in_bounds(cx, cz):
+		return {}
+	var pid := String(_ground_by_cell.get(idx(cx, cz), ""))
+	if pid.is_empty():
+		return {}
+	return placements.get(pid, {}) as Dictionary
+
+
+func get_any_placement_at(cx: int, cz: int) -> Dictionary:
+	var b := get_placement_at(cx, cz)
+	if not b.is_empty():
+		return b
+	return get_ground_placement_at(cx, cz)
+
+
+func rebuild_placement_indices() -> void:
+	_occ_by_cell.clear()
+	_ground_by_cell.clear()
+	for pid_k in placements.keys():
+		var p: Dictionary = placements[pid_k] as Dictionary
+		var cx := int(p.get("cx", 0))
+		var cz := int(p.get("cz", 0))
+		var w := clampi(int(p.get("w", 1)), 1, 16)
+		var h := clampi(int(p.get("h", 1)), 1, 16)
+		p["w"] = w
+		p["h"] = h
+		placements[pid_k] = p
+		if bool(p.get("blocking", true)):
+			for dz in range(h):
+				for dx in range(w):
+					if in_bounds(cx + dx, cz + dz):
+						_occ_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
+		elif in_bounds(cx, cz):
+			_ground_by_cell[idx(cx, cz)] = String(pid_k)
 
 
 func is_cell_blocked_by_placement(cx: int, cz: int) -> bool:
@@ -366,20 +409,26 @@ func get_walkable_land(cx: int, cz: int) -> bool:
 	return true
 
 
+func get_plaza_origin() -> Vector2i:
+	var p: Variant = landmarks.get("plaza_origin", [53, 52])
+	if p is Array and (p as Array).size() >= 2:
+		return Vector2i(int((p as Array)[0]), int((p as Array)[1]))
+	if p is Vector2i:
+		return p as Vector2i
+	return Vector2i(53, 52)
+
+
+func get_airport_tile() -> Vector2i:
+	var p: Variant = landmarks.get("airport_tile", [56, 86])
+	if p is Array and (p as Array).size() >= 2:
+		return Vector2i(int((p as Array)[0]), int((p as Array)[1]))
+	if p is Vector2i:
+		return p as Vector2i
+	return Vector2i(56, 86)
+
+
 func _rebuild_occupancy_index() -> void:
-	_occ_by_cell.clear()
-	for pid_k in placements.keys():
-		var p: Dictionary = placements[pid_k] as Dictionary
-		if not bool(p.get("blocking", true)):
-			continue
-		var cx := int(p.get("cx", 0))
-		var cz := int(p.get("cz", 0))
-		var w := maxi(1, int(p.get("w", 1)))
-		var h := maxi(1, int(p.get("h", 1)))
-		for dz in range(h):
-			for dx in range(w):
-				if in_bounds(cx + dx, cz + dz):
-					_occ_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
+	rebuild_placement_indices()
 
 
 func export_state() -> Dictionary:
@@ -402,9 +451,14 @@ func export_state() -> Dictionary:
 	}
 
 
+var _import_errors: Array[String] = []
+
+
 func import_state(d: Dictionary) -> void:
 	clear()
+	_import_errors.clear()
 	if d.is_empty():
+		_import_errors.append("empty_tile_map_state")
 		return
 	layout_id = int(d.get("layout_id", 0))
 	island_name = String(d.get("island_name", "晴风岛"))
@@ -415,15 +469,23 @@ func import_state(d: Dictionary) -> void:
 	var g_raw := Marshalls.base64_to_raw(String(d.get("ground_b64", "")))
 	if g_raw.size() == CELL_COUNT:
 		ground_arr = g_raw
+	else:
+		_import_errors.append("corrupt_ground_array_size")
 	var h_raw := Marshalls.base64_to_raw(String(d.get("height_b64", "")))
 	if h_raw.size() == CELL_COUNT:
 		height_arr = h_raw
+	else:
+		_import_errors.append("corrupt_height_array_size")
 	var p_raw := Marshalls.base64_to_raw(String(d.get("path_b64", "")))
 	if p_raw.size() == CELL_COUNT:
 		path_arr = p_raw
+	else:
+		_import_errors.append("corrupt_path_array_size")
 	var c_raw := Marshalls.base64_to_raw(String(d.get("chamfer_b64", "")))
 	if c_raw.size() == CELL_COUNT:
 		chamfer_arr = c_raw
+	else:
+		_import_errors.append("corrupt_chamfer_array_size")
 	ramps = (d.get("ramps", {}) as Dictionary).duplicate(true) if (d.get("ramps") is Dictionary) else {}
 	bridges = (d.get("bridges", {}) as Dictionary).duplicate(true) if (d.get("bridges") is Dictionary) else {}
 	placements = (d.get("placements", {}) as Dictionary).duplicate(true) if (d.get("placements") is Dictionary) else {}
@@ -433,9 +495,32 @@ func import_state(d: Dictionary) -> void:
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if ground_arr.size() != CELL_COUNT or height_arr.size() != CELL_COUNT:
 		errs.append("invalid_array_size")
 	if not (hemisphere in ["north", "south"]):
 		errs.append("invalid_hemisphere")
+	if landmarks.is_empty() or not landmarks.has("plaza_origin") or not landmarks.has("airport_tile"):
+		errs.append("missing_required_landmarks")
+	else:
+		for lkey in ["plaza_origin", "airport_tile"]:
+			var lv: Variant = landmarks.get(lkey, null)
+			var ok_coord := false
+			if lv is Array and (lv as Array).size() >= 2:
+				ok_coord = in_bounds(int((lv as Array)[0]), int((lv as Array)[1]))
+			elif lv is Vector2i:
+				ok_coord = in_bounds((lv as Vector2i).x, (lv as Vector2i).y)
+			if not ok_coord:
+				errs.append("invalid_landmark_coord_%s" % lkey)
+	for pid_k in placements.keys():
+		var p: Variant = placements[pid_k]
+		if not (p is Dictionary):
+			errs.append("invalid_placement_type")
+			break
+		var pd := p as Dictionary
+		var pw := int(pd.get("w", 1))
+		var ph := int(pd.get("h", 1))
+		if pw < 1 or pw > 16 or ph < 1 or ph > 16:
+			errs.append("invalid_placement_footprint")
+			break
 	return errs

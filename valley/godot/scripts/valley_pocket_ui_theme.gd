@@ -2181,7 +2181,7 @@ class PocketKeyButton extends Button:
 
 		var ink_c: Color = pal["ink"]
 		if disabled:
-			ink_c.a = 0.45
+			ink_c.a = 0.94 if eff_tone == "mint" else 0.45
 
 		var f := ValleyPocketUiTheme.get_pixel_font()
 		var show_txt := (not icon_only) and (not display_label.is_empty())

@@ -902,9 +902,22 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 				hud.call("show_toast", String(serve_res.get("reason_zh", "桌旁还没有空椅子，放把椅子就能围坐啦")))
 			return true
 
-	# Cottage wooden mailbox -> tactile wobble + cozy seasonal island note
+	# Cottage wooden mailbox -> tactile wobble + Morning Almanac & Mailbox modal
 	if "mailbox" in bid:
 		return _interact_with_mailbox(uid, rec, day_s)
+
+	# Seaside bulletin board or cottage writing desk「岛务册」-> open Island Ledger modal
+	if uid == "island_bulletin_board_01" or uid == "cottage_reading_desk":
+		if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+			if hud != null and hud.has_method("show_toast"):
+				hud.call("show_toast", "这是主人的海边布告栏" if uid == "island_bulletin_board_01" else "这是主人的书桌")
+			return true
+		ToyboxSfx.play("wood_tap", self, 0.03, -2.0)
+		if hud != null and hud.has_method("open_modal"):
+			if uid == "island_bulletin_board_01" and hud.get("island_ledger_modal") != null:
+				hud.get("island_ledger_modal").select_project("seaside_bulletin_board")
+			hud.call("open_modal", "island_ledger")
+			return true
 
 	# Placed wooden trunk / picnic basket / fish creel -> open inline container view in backpack
 	if ("wooden_trunk" in bid or "fish_creel" in bid or "picnic_basket" in bid) and runtime != null and runtime.world_session != null and runtime.world_session.item_ledger != null:

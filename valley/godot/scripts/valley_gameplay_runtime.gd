@@ -31,6 +31,7 @@ const IslandLayoutsScript = preload("res://scripts/valley_island_layouts.gd")
 const MilestonesScript = preload("res://scripts/valley_island_milestones.gd")
 const MailboxServiceScript = preload("res://scripts/valley_mailbox_service.gd")
 const ResidentWishesScript = preload("res://scripts/valley_resident_wishes.gd")
+const IslandProjectsScript = preload("res://scripts/valley_island_projects.gd")
 const ThemeUI = preload("res://scripts/valley_pocket_ui_theme.gd")
 
 const COTTAGE_UPGRADE_COST: int = 800
@@ -45,6 +46,7 @@ signal onboarding_changed(phase: String, state: Dictionary)
 signal settlement_upgraded(stage: String)
 signal mailbox_updated()
 signal wishes_updated()
+signal island_projects_updated()
 
 var game: Control = null
 var scene_loader: ValleySceneLoader = null
@@ -70,6 +72,7 @@ var onboarding = null
 var milestones = null
 var mailbox = null
 var wishes = null
+var island_projects = null
 
 # --- Supporting Pure Services ---
 var weather_model = null
@@ -350,6 +353,7 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_autonomy: ValleyAuton
 	milestones = MilestonesScript.new()
 	mailbox = MailboxServiceScript.new()
 	wishes = ResidentWishesScript.new()
+	island_projects = IslandProjectsScript.new()
 
 	# Mount Resident Gateway immediately after autonomy_director.setup(...)
 	gateway = ResidentGatewayScript.new()
@@ -413,6 +417,8 @@ func bind_world_session(p_session) -> void:
 		world_session.register_gameplay_module("mailbox", mailbox)
 	if wishes != null:
 		world_session.register_gameplay_module("wishes", wishes)
+	if island_projects != null:
+		world_session.register_gameplay_module("island_projects", island_projects)
 
 	# Register live scene reconciler
 	if world_session.item_ledger != null:
@@ -503,6 +509,8 @@ func on_scene_loaded() -> void:
 			ensure_morning_almanac(cur_d_mb)
 		if world_visuals != null and world_visuals.has_method("sync_mailbox_flag"):
 			world_visuals.call("sync_mailbox_flag")
+	if is_formal and not is_dev and island_projects != null and scene_loader != null and not scene_loader.current_scene_path.begins_with("guest://"):
+		sync_completed_island_projects_to_world()
 
 
 func _sync_scene_world_interactables() -> void:
@@ -3091,6 +3099,8 @@ func record_guest_visit_return_postcard(guest_meta: Dictionary) -> Dictionary:
 				"outcome": "completed",
 				"summary": "从「%s」串门归来，信箱收到了纪念明信片" % host_title,
 			})
+			if island_projects != null and island_projects.is_bulletin_unlocked():
+				island_projects.add_bulletin_note("visitor", host_title, "串门归来留念：拜访了「%s」" % host_title, "guest_sim", cur_day)
 		return pc_r
 	)
 	if bool(res.get("ok", false)):
@@ -3337,3 +3347,260 @@ func _tick_wish_bubble_cues() -> void:
 		var ic_id: String = String(pw.get("icon_id", "sparkle"))
 		act.show_pixel_bubble("wish:" + ic_id, "", 4.8)
 		_wish_bubble_cd_ms[cid] = now_ms + 24000
+
+
+# =============================================================================
+# Stage 8 Pillar 3 · 「岛务册」 Multi-Installment Co-Build Island Projects
+# =============================================================================
+func contribute_to_island_project_op(
+	project_id: String,
+	contributor_id: String = "player",
+	coins_amount: int = 0,
+	item_id: String = "",
+	note_text: String = ""
+) -> Dictionary:
+	if island_projects == null or world_session == null:
+		return {"ok": false, "reason": "projects_unavailable", "reason_zh": "岛务册暂不可用"}
+	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
+		return {"ok": false, "reason": "guest_read_only", "reason_zh": "做客参观中无法投入本岛项目"}
+	var clean_pid := project_id.strip_edges().to_lower()
+	var clean_cid := contributor_id.strip_edges().to_lower()
+	if clean_cid.is_empty():
+		clean_cid = "player"
+	var cur_d: int = int(world_session.world_clock.day_serial) if world_session.world_clock != null else 1
+	var hud_ref = game.get("pocket_hud") if game != null else null
+	var who_zh: String = "谷主" if clean_cid == "player" else (String(hud_ref.call("_char_display_name", clean_cid)) if (hud_ref != null and hud_ref.has_method("_char_display_name")) else clean_cid)
+
+	var res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
+		var clean_note := note_text.strip_edges()
+		if not clean_note.is_empty() and clean_pid == "seaside_bulletin_board" and coins_amount <= 0 and item_id.strip_edges().is_empty():
+			if not island_projects.is_bulletin_unlocked():
+				return {"ok": false, "reason": "bulletin_not_built", "reason_zh": "海边布告栏尚未落成"}
+			var n_src: String = "player" if clean_cid == "player" else "agent"
+			return island_projects.add_bulletin_note(clean_cid, who_zh, clean_note, n_src, cur_d)
+
+		var out_d: Dictionary = {"ok": false, "reason": "nothing_contributed", "reason_zh": "请先选择要投入的风铃币或岛产"}
+		var did_any: bool = false
+		var just_completed: bool = false
+		var coins_done: int = 0
+		var item_done_title: String = ""
+
+		if coins_amount > 0:
+			var cr: Dictionary = island_projects.contribute_coins(clean_pid, clean_cid, coins_amount, economy, cur_d)
+			if not bool(cr.get("ok", false)):
+				return cr
+			did_any = true
+			coins_done = int(cr.get("coins_contributed", 0))
+			just_completed = just_completed or bool(cr.get("just_completed", false))
+			out_d = cr
+
+		if not item_id.strip_edges().is_empty():
+			var ir: Dictionary = island_projects.contribute_produce_item(clean_pid, clean_cid, item_id, world_session.item_ledger, cur_d)
+			if not bool(ir.get("ok", false)):
+				return ir
+			did_any = true
+			item_done_title = String(ir.get("item_title", "岛产"))
+			just_completed = just_completed or bool(ir.get("just_completed", false))
+			out_d = ir
+
+		if not did_any:
+			return out_d
+
+		var pv: Dictionary = island_projects.get_project_view(clean_pid)
+		var p_title: String = String(pv.get("title_zh", clean_pid))
+		if world_session.journal_ledger != null:
+			if just_completed:
+				world_session.record_journal_fact({
+					"kind": "project_completed",
+					"icon": String(pv.get("icon", "sparkle")),
+					"char_id": clean_cid if clean_cid != "player" else (household.follow_resident_id if (household != null and not String(household.follow_resident_id).is_empty()) else "clover"),
+					"participants": [clean_cid] if clean_cid != "player" else ["player"],
+					"scene_path": scene_loader.current_scene_path if scene_loader != null else ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH,
+					"source": "player" if clean_cid == "player" else "agent",
+					"outcome": "completed",
+					"summary": String(pv.get("completed_journal_zh", "「%s」在岛上落成了" % p_title)),
+				})
+			elif clean_cid != "player":
+				var c_part := ("投入了 %d 枚风铃币" % coins_done) if coins_done > 0 else ("交来了%s" % item_done_title)
+				world_session.record_journal_fact({
+					"kind": "project_contribution",
+					"icon": "coin" if coins_done > 0 else "package",
+					"char_id": clean_cid,
+					"participants": [clean_cid],
+					"scene_path": scene_loader.current_scene_path if scene_loader != null else ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH,
+					"source": "agent",
+					"outcome": "completed",
+					"summary": "为「%s」%s" % [p_title, c_part],
+				})
+
+		if just_completed and events != null and events.has_method("push_event"):
+			events.push_event(clean_cid, "island.project_completed", {
+				"project_id": clean_pid,
+				"title_zh": p_title,
+			})
+
+		out_d["coins_contributed"] = coins_done
+		out_d["item_title"] = item_done_title
+		out_d["just_completed"] = just_completed
+		out_d["project"] = pv
+		return out_d
+	)
+
+	if bool(res.get("ok", false)):
+		island_projects_updated.emit()
+		if bool(res.get("just_completed", false)):
+			sync_completed_island_projects_to_world()
+			_play_project_completion_ceremony(clean_pid)
+		if hud_ref != null and hud_ref.has_method("sync_top_bar"):
+			hud_ref.call("sync_top_bar")
+	return res
+
+
+func _play_project_completion_ceremony(project_id: String) -> void:
+	var pv: Dictionary = island_projects.get_project_view(project_id) if island_projects != null else {}
+	if pv.is_empty():
+		return
+	var a_arr: Array = pv.get("anchor_pos", [0.0, 0.0, 0.0]) as Array
+	var anchor := Vector3(float(a_arr[0]), float(a_arr[1]), float(a_arr[2])) if a_arr.size() >= 3 else Vector3.ZERO
+	if world_visuals != null and scene_loader != null and not scene_loader.is_indoor_scene:
+		world_visuals.spawn_cottage_inauguration_fx(anchor)
+	ToyboxSfx.play("inauguration_chord", game if game != null else self, 0.0, -1.0)
+	_trigger_nearby_bystander_celebration("sparkle", "")
+	if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("show_toast"):
+		game.get("pocket_hud").call("show_toast", "「%s」已在小岛落成！" % String(pv.get("title_zh", "新设施")))
+
+
+func sync_completed_island_projects_to_world() -> void:
+	if island_projects == null or scene_loader == null:
+		return
+	var cur_sc: String = scene_loader.current_scene_path
+	if cur_sc.begins_with("guest://"):
+		return
+	# 1. Wooden Pier rare-fish bonus + 3D pier visuals
+	if fishing != null:
+		fishing.island_pier_bonus = island_projects.get_fishing_rare_bonus()
+	if world_visuals != null and world_visuals.has_method("sync_island_projects"):
+		world_visuals.call("sync_island_projects")
+
+	# 2. Cottage 2F Loft topology unlock (both outdoor and indoor)
+	if island_projects.is_cottage_2f_unlocked() and game != null and game.get("world_topology") != null:
+		var topo = game.get("world_topology")
+		if topo.has_method("unlock_starter_cottage_2f"):
+			topo.call("unlock_starter_cottage_2f")
+		if cur_sc == ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH and scene_loader.is_indoor_scene and not scene_loader.room_spec.has("stairs"):
+			var tmp_sc: Dictionary = {"room_spec": scene_loader.room_spec.duplicate(true)}
+			topo.call("configure_floor", cur_sc, tmp_sc)
+			if (tmp_sc.get("room_spec", {}) as Dictionary).has("stairs"):
+				scene_loader.update_room_spec(tmp_sc["room_spec"] as Dictionary)
+
+	if scene_loader.is_indoor_scene:
+		return
+
+	# 3. Outdoor physical structures on starter island
+	var tg = game.get("terrain_grid") if game != null else null
+	if island_projects.is_greenhouse_unlocked():
+		if scene_loader.find_record_by_uid("island_greenhouse_base_01").is_empty():
+			var gh_pos := Vector3(-10.40, 0.0, -3.10)
+			if tg != null and bool(tg.get("is_active")) and not IslandLayoutsScript.is_flat_dry_level1(Vector2(gh_pos.x, gh_pos.z), tg):
+				for alt_v in [Vector2(10.60, -0.40), Vector2(-11.20, -1.60), Vector2(3.10, -5.65)]:
+					if IslandLayoutsScript.is_flat_dry_level1(alt_v, tg):
+						gh_pos = Vector3(alt_v.x, 0.0, alt_v.y)
+						break
+			scene_loader.spawn_block_from_entry({
+				"id": "greenhouse_base_3m",
+				"inst_uid": "island_greenhouse_base_01",
+				"pos": [gh_pos.x, 0.0, gh_pos.z],
+				"rot_y": 0.0,
+				"variant": "cream",
+			}, true)
+			scene_loader.spawn_block_from_entry({
+				"id": "greenhouse_roof_3m",
+				"inst_uid": "island_greenhouse_roof_01",
+				"pos": [gh_pos.x, 0.0, gh_pos.z],
+				"rot_y": 0.0,
+			}, true)
+			scene_loader.spawn_block_from_entry({
+				"id": "in_potting_bench",
+				"inst_uid": "island_greenhouse_bench_01",
+				"pos": [gh_pos.x, 0.0, gh_pos.z - 0.55],
+				"rot_y": 0.0,
+			}, true)
+			scene_loader.spawn_block_from_entry({
+				"id": "prop_potted_herb",
+				"inst_uid": "island_greenhouse_herb_01",
+				"pos": [gh_pos.x - 1.65, 0.0, gh_pos.z + 1.93],
+				"rot_y": 0.0,
+				"variant": "cream_pot",
+			}, true)
+			scene_loader.spawn_block_from_entry({
+				"id": "prop_low_lantern_wood",
+				"inst_uid": "island_greenhouse_lantern_01",
+				"pos": [gh_pos.x + 1.65, 0.0, gh_pos.z + 1.90],
+				"rot_y": 0.0,
+			}, true)
+		if garden != null and garden.get_plot("island_greenhouse_bench_01").is_empty():
+			garden.register_plot({
+				"plot_uid": "island_greenhouse_bench_01",
+				"scene_path": cur_sc,
+				"kind": "planter",
+				"max_slots": 4,
+				"outdoor": false,
+				"covered": true,
+			})
+
+	if island_projects.is_bulletin_unlocked():
+		if scene_loader.find_record_by_uid("island_bulletin_bench_01").is_empty():
+			scene_loader.spawn_block_from_entry({
+				"id": "prop_garden_bench",
+				"inst_uid": "island_bulletin_bench_01",
+				"pos": [3.15, 0.0, 6.55],
+				"rot_y": -6.0,
+				"variant": "sage_bench",
+			}, true)
+
+	if island_projects.is_cottage_2f_unlocked():
+		var upgraded_bldg: Dictionary = {}
+		for b_spec in scene_loader.outdoor_buildings:
+			if String(b_spec.get("id", "")) == ValleyWorldTopology.FORMAL_STARTER_COTTAGE_KEY:
+				if int(b_spec.get("floors", 1)) < 2:
+					b_spec["floors"] = 2
+					b_spec["jetty_2f"] = true
+					upgraded_bldg = b_spec
+				break
+		if not upgraded_bldg.is_empty():
+			scene_loader._rebuild_all_outdoor_buildings()
+			scene_loader.emit_signal("structure_changed")
+			var bp: Array = upgraded_bldg.get("pos", [-2.2, 0.0, -2.6]) as Array
+			var bx: float = float(bp[0]) if bp.size() >= 3 else -2.2
+			var by: float = float(bp[1]) if bp.size() >= 3 else 0.0
+			var bz: float = float(bp[2]) if bp.size() >= 3 else -2.6
+			var floor_h: float = float(upgraded_bldg.get("floor_height_m", 3.55))
+			var depth_z: float = float(upgraded_bldg.get("depth_m", 3.4))
+			var front_z_2f: float = bz + (depth_z + 0.28) * 0.5 + 0.02
+			var win_y_2f: float = snappedf(by + 2.38 + floor_h, 0.01)
+			# Raise cottage chimney cleanly for 2F roof
+			var ch_rec: Dictionary = scene_loader.find_record_by_uid("starter_chimney_01")
+			if not ch_rec.is_empty():
+				var ch_d: Dictionary = (ch_rec.get("data", {}) as Dictionary).duplicate(true)
+				var ch_p: Array = ch_d.get("pos", [bx - 1.45, by + 5.12, bz - 0.45]) as Array
+				if ch_p.size() >= 3 and float(ch_p[1]) < by + 7.5:
+					ch_d["pos"] = [float(ch_p[0]), snappedf(float(ch_p[1]) + floor_h, 0.01), float(ch_p[2])]
+					var old_ch: Node3D = ch_rec.get("node", null) as Node3D
+					if old_ch != null and is_instance_valid(old_ch):
+						scene_loader.remove_block_node_bundle(old_ch, false, true)
+						scene_loader.spawn_block_from_entry(ch_d, true)
+			# Add matching 2F blue-shutter flowerbox windows on jettied upper facade
+			for w_pair in [
+				{"uid": "starter_win_2f_left_01", "dx": -1.58},
+				{"uid": "starter_win_2f_right_01", "dx": 1.58},
+			]:
+				if scene_loader.find_record_by_uid(String(w_pair["uid"])).is_empty():
+					scene_loader.spawn_block_from_entry({
+						"id": "window_shutters_flowerbox",
+						"inst_uid": String(w_pair["uid"]),
+						"pos": [snappedf(bx + float(w_pair["dx"]), 0.01), win_y_2f, snappedf(front_z_2f, 0.01)],
+						"rot_y": 0.0,
+						"variant": "blue_shutter",
+						"attached_bldg": ValleyWorldTopology.FORMAL_STARTER_COTTAGE_KEY,
+						"attached_face": "front",
+					}, true)

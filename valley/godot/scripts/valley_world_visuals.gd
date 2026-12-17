@@ -18,6 +18,7 @@ var _garden_root: Node3D = null
 var _bobbers_root: Node3D = null
 var _cooking_fx_root: Node3D = null
 var _table_steam_root: Node3D = null
+var _projects_root: Node3D = null
 var _cooking_rigs: Dictionary = {} # station_uid -> { "root": Node3D, "puffs": Array[MeshInstance3D], "t": float }
 var _table_steam_rigs: Dictionary = {} # item_id -> { "root": Node3D, "puffs": Array[MeshInstance3D], "t": float }
 
@@ -77,6 +78,10 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_runtime) -> void:
 	_table_steam_root = Node3D.new()
 	_table_steam_root.name = "WorldTableSteamRoot"
 	add_child(_table_steam_root)
+
+	_projects_root = Node3D.new()
+	_projects_root.name = "WorldIslandProjectsRoot"
+	add_child(_projects_root)
 
 	_init_shared_materials()
 
@@ -179,6 +184,296 @@ func sync_all() -> void:
 	_sync_stocked_fish()
 	_sync_garden_plants()
 	_sync_mailbox_flag(true)
+	sync_island_projects()
+
+
+func sync_island_projects() -> void:
+	if _projects_root == null:
+		return
+	_clear_children(_projects_root)
+	if scene_loader == null or runtime == null or runtime.get("island_projects") == null:
+		return
+	var cur_sc: String = scene_loader.current_scene_path
+	if cur_sc.begins_with("guest://") or scene_loader.is_indoor_scene:
+		return
+	var projs = runtime.island_projects
+	if projs.is_completed("wooden_pier"):
+		_build_wooden_pier_node()
+	if projs.is_completed("seaside_bulletin_board"):
+		_build_seaside_bulletin_node()
+
+
+func _make_solid_mat(hex_s: String, rough: float = 0.72, emit_hex: String = "", emit_e: float = 0.0) -> StandardMaterial3D:
+	var m := StandardMaterial3D.new()
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	m.albedo_color = Color(hex_s)
+	m.roughness = rough
+	if not emit_hex.is_empty() and emit_e > 0.0:
+		m.emission_enabled = true
+		m.emission = Color(emit_hex)
+		m.emission_energy_multiplier = emit_e
+	return m
+
+
+func _build_wooden_pier_node() -> void:
+	var root_p := Node3D.new()
+	root_p.name = "IslandProjectWoodenPier"
+	var base_y: float = _sample_ground_y(-10.20, 1.50, 0.0)
+	root_p.position = Vector3(-10.20, base_y, 2.80)
+	_projects_root.add_child(root_p)
+
+	var mat_cedar := _make_solid_mat("#A97852", 0.78)
+	var mat_oak := _make_solid_mat("#936544", 0.80)
+	var mat_piling := _make_solid_mat("#5A3D36", 0.85)
+	var mat_rope := _make_solid_mat("#DFC89E", 0.82)
+	var mat_brass := _make_solid_mat("#EAC465", 0.45)
+	var mat_bulb := _make_solid_mat("#FFE49E", 0.30, "#FFD59A", 1.35)
+
+	# 2 longitudinal stringers + 7 stepped cross planks (1.76m wide x 2.66m long, anchored on north bank z=1.65 jutting over pond to z=4.25)
+	for sx in [-0.62, 0.62]:
+		var st_mi := MeshInstance3D.new()
+		var st_bm := BoxMesh.new()
+		st_bm.size = Vector3(0.14, 0.10, 2.60)
+		st_mi.mesh = st_bm
+		st_mi.material_override = mat_piling
+		st_mi.position = Vector3(sx, -0.02, 0.10)
+		root_p.add_child(st_mi)
+
+	for pi in range(7):
+		var pl_mi := MeshInstance3D.new()
+		var pl_bm := BoxMesh.new()
+		pl_bm.size = Vector3(1.76, 0.09, 0.32)
+		pl_mi.mesh = pl_bm
+		pl_mi.material_override = mat_cedar if (pi % 2 == 0) else mat_oak
+		pl_mi.position = Vector3(0.0, 0.035, -1.04 + float(pi) * 0.38)
+		root_p.add_child(pl_mi)
+
+	# 4 underwater timber pilings plunging to riverbed y=-0.52
+	for px in [-0.78, 0.78]:
+		for pz in [-0.90, 1.18]:
+			var pil := MeshInstance3D.new()
+			var pbm := BoxMesh.new()
+			pbm.size = Vector3(0.16, 0.66, 0.16)
+			pil.mesh = pbm
+			pil.material_override = mat_piling
+			pil.position = Vector3(px, -0.24, pz)
+			root_p.add_child(pil)
+
+	# 2 front mooring bollards with coiled hemp rope
+	for mx in [-0.78, 0.78]:
+		var bol := MeshInstance3D.new()
+		var bbm := BoxMesh.new()
+		bbm.size = Vector3(0.17, 0.48, 0.17)
+		bol.mesh = bbm
+		bol.material_override = mat_piling
+		bol.position = Vector3(mx, 0.31, 1.24)
+		root_p.add_child(bol)
+		var rp := MeshInstance3D.new()
+		var rbm := BoxMesh.new()
+		rbm.size = Vector3(0.22, 0.09, 0.22)
+		rp.mesh = rbm
+		rp.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		rp.material_override = mat_rope
+		rp.position = Vector3(mx, 0.38, 1.24)
+		root_p.add_child(rp)
+
+	# Front-right brass harbor lantern + warm beacon glow
+	var l_post := MeshInstance3D.new()
+	var lp_bm := BoxMesh.new()
+	lp_bm.size = Vector3(0.09, 0.56, 0.09)
+	l_post.mesh = lp_bm
+	l_post.material_override = mat_piling
+	l_post.position = Vector3(0.76, 0.74, 1.24)
+	root_p.add_child(l_post)
+
+	var l_cap := MeshInstance3D.new()
+	var lc_bm := BoxMesh.new()
+	lc_bm.size = Vector3(0.26, 0.08, 0.26)
+	l_cap.mesh = lc_bm
+	l_cap.material_override = mat_brass
+	l_cap.position = Vector3(0.76, 1.08, 1.24)
+	root_p.add_child(l_cap)
+
+	var l_core := MeshInstance3D.new()
+	var lco_bm := BoxMesh.new()
+	lco_bm.size = Vector3(0.18, 0.20, 0.18)
+	l_core.mesh = lco_bm
+	l_core.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	l_core.material_override = mat_bulb
+	l_core.position = Vector3(0.76, 0.94, 1.24)
+	root_p.add_child(l_core)
+
+	var lantern_light := OmniLight3D.new()
+	lantern_light.light_color = Color("#FFD59A")
+	lantern_light.light_energy = 1.25
+	lantern_light.omni_range = 4.2
+	lantern_light.shadow_enabled = false
+	lantern_light.position = Vector3(0.76, 0.98, 1.24)
+	root_p.add_child(lantern_light)
+
+	# Walkable deck collider ONLY (strictly NOT LAYER_WORLD_SOLID so water clicks & fishing remain 100% clear!)
+	var deck_body := StaticBody3D.new()
+	deck_body.name = "PierDeckWalkable"
+	deck_body.collision_layer = ValleyPhysicsContract.LAYER_WALKABLE_SURFACE | ValleyPhysicsContract.LAYER_INTERACTIVE_DEVICE
+	deck_body.collision_mask = 0
+	var deck_col := CollisionShape3D.new()
+	var deck_box := BoxShape3D.new()
+	deck_box.size = Vector3(1.76, 0.12, 2.64)
+	deck_col.shape = deck_box
+	deck_col.position = Vector3(0.0, 0.04, 0.10)
+	deck_body.add_child(deck_col)
+	root_p.add_child(deck_body)
+
+
+func _build_seaside_bulletin_node() -> void:
+	var root_b := Node3D.new()
+	root_b.name = "IslandProjectBulletinBoard"
+	var base_y: float = _sample_ground_y(0.15, 6.45, 0.0)
+	root_b.position = Vector3(0.15, base_y, 6.45)
+	root_b.rotation_degrees = Vector3(0.0, 4.0, 0.0)
+	_projects_root.add_child(root_b)
+
+	var mat_stone := _make_solid_mat("#B8ADA0", 0.88)
+	var mat_wood := _make_solid_mat("#7B5642", 0.78)
+	var mat_cork := _make_solid_mat("#C89B6E", 0.84)
+	var mat_roof := _make_solid_mat("#C96B49", 0.72)
+	var mat_pin := _make_solid_mat("#EE895C", 0.55)
+	var mat_bulb := _make_solid_mat("#FFE39F", 0.35, "#FFE39F", 0.85)
+
+	# Stone grounding plinth
+	var pl := MeshInstance3D.new()
+	var plm := BoxMesh.new()
+	plm.size = Vector3(1.76, 0.12, 0.46)
+	pl.mesh = plm
+	pl.material_override = mat_stone
+	pl.position = Vector3(0.0, 0.06, 0.0)
+	root_b.add_child(pl)
+
+	# Dual posts
+	for px in [-0.74, 0.74]:
+		var post := MeshInstance3D.new()
+		var pbm := BoxMesh.new()
+		pbm.size = Vector3(0.14, 1.88, 0.14)
+		post.mesh = pbm
+		post.material_override = mat_wood
+		post.position = Vector3(px, 0.94, 0.0)
+		root_b.add_child(post)
+
+	# Frame & corkboard backing
+	var frm := MeshInstance3D.new()
+	var fbm := BoxMesh.new()
+	fbm.size = Vector3(1.48, 0.96, 0.14)
+	frm.mesh = fbm
+	frm.material_override = mat_wood
+	frm.position = Vector3(0.0, 1.32, 0.0)
+	root_b.add_child(frm)
+
+	var cork := MeshInstance3D.new()
+	var cbm := BoxMesh.new()
+	cbm.size = Vector3(1.30, 0.78, 0.16)
+	cork.mesh = cbm
+	cork.material_override = mat_cork
+	cork.position = Vector3(0.0, 1.32, 0.02)
+	root_b.add_child(cork)
+
+	# Stepped terracotta awning roof
+	var rf1 := MeshInstance3D.new()
+	var rf1m := BoxMesh.new()
+	rf1m.size = Vector3(1.84, 0.14, 0.50)
+	rf1.mesh = rf1m
+	rf1.material_override = mat_roof
+	rf1.position = Vector3(0.0, 1.90, 0.02)
+	root_b.add_child(rf1)
+
+	var rf2 := MeshInstance3D.new()
+	var rf2m := BoxMesh.new()
+	rf2m.size = Vector3(1.56, 0.12, 0.34)
+	rf2.mesh = rf2m
+	rf2.material_override = mat_roof
+	rf2.position = Vector3(0.0, 2.02, 0.0)
+	root_b.add_child(rf2)
+
+	# 3 stepped pixel notes + coral pin
+	var note_specs: Array[Dictionary] = [
+		{"pos": Vector3(-0.38, 1.40, 0.115), "sz": Vector3(0.32, 0.36, 0.02), "col": "#FAF8F0"},
+		{"pos": Vector3(0.04, 1.24, 0.115), "sz": Vector3(0.34, 0.30, 0.02), "col": "#DCEAD8"},
+		{"pos": Vector3(0.42, 1.42, 0.115), "sz": Vector3(0.28, 0.34, 0.02), "col": "#F7E3B5"},
+	]
+	for ns in note_specs:
+		var nm := MeshInstance3D.new()
+		var nbm := BoxMesh.new()
+		nbm.size = ns["sz"]
+		nm.mesh = nbm
+		nm.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		nm.material_override = _make_solid_mat(String(ns["col"]), 0.70)
+		nm.position = ns["pos"]
+		root_b.add_child(nm)
+
+	var pin_mi := MeshInstance3D.new()
+	var pin_bm := BoxMesh.new()
+	pin_bm.size = Vector3(0.07, 0.07, 0.05)
+	pin_mi.mesh = pin_bm
+	pin_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	pin_mi.material_override = mat_pin
+	pin_mi.position = Vector3(-0.38, 1.54, 0.13)
+	root_b.add_child(pin_mi)
+
+	# Flanking fairy-light posts & 5 warm amber bulbs framing the bulletin board cleanly (clear of bench at x=3.15!)
+	var mat_cord := _make_solid_mat("#4D3630", 0.85)
+	var posts_world: Array[Vector3] = [Vector3(-1.02, base_y, 6.40), Vector3(1.32, base_y, 6.40)]
+	for pw in posts_world:
+		var fp := MeshInstance3D.new()
+		var fp_bm := BoxMesh.new()
+		fp_bm.size = Vector3(0.11, 2.38, 0.11)
+		fp.mesh = fp_bm
+		fp.material_override = mat_wood
+		fp.position = pw + Vector3(0.0, 1.19, 0.0)
+		_projects_root.add_child(fp)
+
+	var cord_mi := MeshInstance3D.new()
+	var cord_bm := BoxMesh.new()
+	cord_bm.size = Vector3(2.34, 0.035, 0.035)
+	cord_mi.mesh = cord_bm
+	cord_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	cord_mi.material_override = mat_cord
+	cord_mi.position = Vector3(0.15, base_y + 2.30, 6.40)
+	_projects_root.add_child(cord_mi)
+
+	for bi in range(5):
+		var t: float = float(bi + 1) / 6.0
+		var bp: Vector3 = posts_world[0].lerp(posts_world[1], t)
+		var sag: float = -sin(t * PI) * 0.16
+		var bulb := MeshInstance3D.new()
+		var b_bm := BoxMesh.new()
+		b_bm.size = Vector3(0.11, 0.11, 0.11)
+		bulb.mesh = b_bm
+		bulb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		bulb.material_override = mat_bulb
+		bulb.position = Vector3(bp.x, base_y + 2.24 + sag, bp.z)
+		_projects_root.add_child(bulb)
+
+	var fairy_l := OmniLight3D.new()
+	fairy_l.light_color = Color("#FFE39F")
+	fairy_l.light_energy = 0.85
+	fairy_l.omni_range = 4.2
+	fairy_l.shadow_enabled = false
+	fairy_l.position = Vector3(0.15, base_y + 2.15, 6.42)
+	_projects_root.add_child(fairy_l)
+
+	# Clickable interactive StaticBody3D so players can left-click the bulletin board directly
+	var click_b := StaticBody3D.new()
+	click_b.name = "BulletinBoardInteractable"
+	click_b.collision_layer = ValleyPhysicsContract.LAYER_INTERACTIVE_DEVICE
+	click_b.collision_mask = 0
+	click_b.set_meta("inst_uid", "island_bulletin_board_01")
+	click_b.set_meta("island_bulletin", true)
+	var col_s := CollisionShape3D.new()
+	var c_box := BoxShape3D.new()
+	c_box.size = Vector3(1.80, 2.10, 0.56)
+	col_s.shape = c_box
+	col_s.position = Vector3(0.0, 1.05, 0.0)
+	click_b.add_child(col_s)
+	root_b.add_child(click_b)
 
 
 func sync_mailbox_flag() -> void:

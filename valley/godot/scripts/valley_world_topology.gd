@@ -80,13 +80,17 @@ static func home_path(key: String) -> String:
 
 
 static func is_formal_scene_path(path: String) -> bool:
-	return path.begins_with("res://starter_world/") or path.begins_with("interior://starter_")
+	return (
+		path.begins_with("res://starter_world/")
+		or path.begins_with("interior://starter_")
+		or path.begins_with("interior://bldg_starter_cottage")
+	)
 
 
 static func is_dev_scene_path(path: String) -> bool:
 	if path.begins_with("res://scenes_data/"):
 		return true
-	return path.begins_with("interior://") and not path.begins_with("interior://starter_")
+	return path.begins_with("interior://") and not is_formal_scene_path(path)
 
 
 static func get_home_info(key: String) -> Dictionary:
@@ -212,6 +216,50 @@ func _register_upper(lower: String, key: String, title: String) -> void:
 	_register_rooms(upper, key, label, 2, layout)
 
 
+func unlock_starter_cottage_2f() -> String:
+	## Stage 8 Pillar 3: Dynamically unlocks `interior://bldg_starter_cottage/2` (2F partner loft)
+	## when `cottage_2f_loft` project completes, connecting stairs cleanly to 02_starter_cottage.json.
+	var lower: String = FORMAL_STARTER_COTTAGE_PATH
+	var key: String = FORMAL_STARTER_COTTAGE_KEY
+	var upper: String = "interior://" + key + "/2"
+	if upper_floors.has(upper):
+		return upper
+	var label: String = "晴窗小屋 · 二楼阁楼"
+	upper_floors[upper] = lower
+	stair_targets[lower] = upper
+	stair_targets[upper] = lower
+	room_plans[upper] = {"key": key, "floor_number": 2, "kind": "bedroom", "parent": lower, "landing": true, "return_side": "front"}
+	formal_home_keys[upper] = key
+	var exists_fs: bool = false
+	for fs in formal_scenes:
+		if String(fs.get("path", "")) == upper:
+			exists_fs = true
+			break
+	if not exists_fs:
+		formal_scenes.append({
+			"path": upper,
+			"short": "阁楼",
+			"title": label,
+			"home_key": key,
+			"floor_number": 2,
+			"parent": lower,
+		})
+	var exists_s: bool = false
+	for s in scenes:
+		if String(s.get("path", "")) == upper:
+			exists_s = true
+			break
+	if not exists_s:
+		scenes.append({
+			"path": upper,
+			"short": "阁楼",
+			"title": label,
+			"floor_number": 2,
+			"parent": lower,
+		})
+	return upper
+
+
 func configure_floor(path: String, scene: Dictionary) -> void:
 	if not scene.has("room_spec"):
 		return
@@ -221,10 +269,11 @@ func configure_floor(path: String, scene: Dictionary) -> void:
 	elif room_plans.has(path):
 		# Rebuild the return route for old saves and direct room selections too.
 		var plan: Dictionary = room_plans[path]
+		var ret_side: String = String(plan.get("return_side", "front"))
 		room["exit_portal_to"] = plan.parent
-		room["exit_side"] = plan.return_side
-		if plan.return_side != "front":
-			room["room_doors"] = [{"side": plan.return_side, "target": plan.parent, "name": get_friendly_title(plan.parent)}]
+		room["exit_side"] = ret_side
+		if ret_side != "front":
+			room["room_doors"] = [{"side": ret_side, "target": plan.parent, "name": get_friendly_title(plan.parent)}]
 		else:
 			room.erase("room_doors")
 	if not stair_targets.has(path):

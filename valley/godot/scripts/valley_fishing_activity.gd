@@ -28,6 +28,7 @@ var stocked_fish: Dictionary = {} # item_id -> stocked entry dict
 var recalled_stocked_storage: Dictionary = {} # item_id -> recalled record dict
 var _cast_seq: int = 0
 var _fish_seed_seq: int = 1000
+var island_pier_bonus: float = 0.0
 
 
 func _init(p_generator = null) -> void:
@@ -346,7 +347,7 @@ func _prepare_wild_specimen(c: Dictionary) -> Dictionary:
 		"season": String(c.get("season", "spring")),
 	}
 	var p_ctrl: bool = (String(c.get("controller", "resident")) == "player") or bool(c.get("player_participated", false))
-	var bait_b: float = 0.25 if bool(c.get("bait_used", false)) else 0.0
+	var bait_b: float = (0.25 if bool(c.get("bait_used", false)) else 0.0) + island_pier_bonus
 	var sid: String = generator.roll_species_id(ctx, attempt_seed, p_ctrl, bait_b)
 	var spec: Dictionary = generator.generate_fish(sid, attempt_seed + 31, p_ctrl)
 	spec["is_wild"] = true

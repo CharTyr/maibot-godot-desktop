@@ -18,6 +18,7 @@ const CookingModal = preload("res://scripts/valley_cooking_modal.gd")
 const EncyclopediaModal = preload("res://scripts/valley_encyclopedia_modal.gd")
 const SettingsModal = preload("res://scripts/valley_settings_modal.gd")
 const MailboxModal = preload("res://scripts/valley_mailbox_modal.gd")
+const IslandLedgerModal = preload("res://scripts/valley_island_ledger_modal.gd")
 const OnboardingFlow = preload("res://scripts/valley_onboarding_flow.gd")
 const EDGE_MARGIN: float = 16.0
 const COMPACT_MAX_W: float = 760.0
@@ -76,6 +77,7 @@ var btn_milestones: UI.PocketKeyButton
 var _milestones_dot: ColorRect
 var milestones_popover: UI.PocketShellPanel
 var _milestones_vbox: VBoxContainer
+var _milestones_ledger_btn: UI.PocketKeyButton
 var _guest_title_lbl: Label
 var guest_camera_btn: UI.PocketKeyButton
 var guest_home_btn: UI.PocketKeyButton
@@ -142,6 +144,7 @@ var cooking_modal: CookingModal
 var encyclopedia_modal: EncyclopediaModal
 var settings_modal: SettingsModal
 var mailbox_modal: MailboxModal
+var island_ledger_modal: IslandLedgerModal
 var onboarding_card: UI.PocketShellPanel
 var onboarding_flow: OnboardingFlow
 var _return_to_resident := false
@@ -285,6 +288,8 @@ func setup(p_game: Control) -> void:
 			rt.mailbox_updated.connect(_on_runtime_mailbox_updated)
 		if rt.has_signal("wishes_updated") and not rt.is_connected("wishes_updated", _on_runtime_wishes_updated):
 			rt.connect("wishes_updated", _on_runtime_wishes_updated)
+		if rt.has_signal("island_projects_updated") and not rt.is_connected("island_projects_updated", _on_runtime_island_projects_updated):
+			rt.connect("island_projects_updated", _on_runtime_island_projects_updated)
 
 	if get_viewport() != null and not get_viewport().size_changed.is_connected(_on_viewport_resized):
 		get_viewport().size_changed.connect(_on_viewport_resized)
@@ -324,6 +329,12 @@ func _on_runtime_mailbox_updated() -> void:
 func _on_runtime_wishes_updated() -> void:
 	if is_resident_card_open and active_res_tab == 2:
 		_refresh_resident_card_contents()
+
+
+func _on_runtime_island_projects_updated() -> void:
+	if active_modal == "island_ledger" and island_ledger_modal != null and not bool(island_ledger_modal.get("_is_refreshing")):
+		island_ledger_modal.refresh()
+	sync_top_bar()
 
 
 func _get_active_window_size() -> Vector2:
@@ -500,6 +511,8 @@ func _adapt_modals_to_viewport() -> void:
 		settings_modal.adapt_to_viewport(win_sz)
 	if mailbox_modal != null:
 		mailbox_modal.adapt_to_viewport(win_sz)
+	if island_ledger_modal != null:
+		island_ledger_modal.adapt_to_viewport(win_sz)
 	if studio != null and studio.has_method("adapt_to_viewport"):
 		studio.call("adapt_to_viewport", win_sz)
 
@@ -1045,6 +1058,16 @@ func _build_milestones_popover() -> void:
 	)
 	head.add_child(close_b)
 
+	_milestones_ledger_btn = UI.PocketKeyButton.new("book", "打开晴风岛务册共建项目", false, "normal", Vector2(240, 28), false, "晴风岛务册 (0/4)")
+	_milestones_ledger_btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_milestones_ledger_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_milestones_ledger_btn.pressed.connect(func() -> void:
+		if milestones_popover != null:
+			milestones_popover.visible = false
+		open_modal("island_ledger")
+	)
+	v.add_child(_milestones_ledger_btn)
+
 	var lcd := UI.PocketLcdPanel.new(false, 8, 8, 6)
 	v.add_child(lcd)
 
@@ -1083,6 +1106,13 @@ func _refresh_milestones_popover() -> void:
 	if rt == null or rt.milestones == null:
 		_milestones_vbox.add_child(UI.make_label("小岛正在记录生活", UI.COL_LIGHT_DIM, 12))
 		return
+	if _milestones_ledger_btn != null:
+		var has_projs: bool = rt.get("island_projects") != null and rt.island_projects.has_method("get_completed_count")
+		_milestones_ledger_btn.visible = has_projs
+		if has_projs:
+			var p_done: int = int(rt.island_projects.get_completed_count())
+			_milestones_ledger_btn.display_label = "晴风岛务册 (%d/4)" % p_done
+			_milestones_ledger_btn.queue_redraw()
 	var rows: Array[Dictionary] = rt.milestones.list_milestones()
 	var used_coral_cta := false
 	for r in rows:
@@ -2580,6 +2610,16 @@ func _build_modals() -> void:
 	)
 	add_child(mailbox_modal)
 
+	island_ledger_modal = IslandLedgerModal.new()
+	island_ledger_modal.setup(game)
+	island_ledger_modal.closed.connect(func() -> void: open_modal(""))
+	island_ledger_modal.contributed.connect(func(_pid: String, _res: Dictionary) -> void:
+		sync_top_bar()
+		if active_modal == "backpack":
+			_rebuild_backpack_modal()
+	)
+	add_child(island_ledger_modal)
+
 	# 地图弹窗（内置 [本岛 | 串门] 切换，正式模式无假演示好友）
 	map_modal = UI.PocketShellPanel.new(false, 14, 14, 12)
 	map_modal.visible = false
@@ -2978,7 +3018,7 @@ func open_modal(kind: String) -> void:
 	if is_instance_valid(_modal_tw):
 		_modal_tw.kill()
 
-	var all_modals: Array = [map_modal, backpack_modal, shop_modal, cooking_modal, encyclopedia_modal, settings_modal, mailbox_modal]
+	var all_modals: Array = [map_modal, backpack_modal, shop_modal, cooking_modal, encyclopedia_modal, settings_modal, mailbox_modal, island_ledger_modal]
 	if active_modal.is_empty():
 		if is_compact_companion:
 			_set_compact_modal_chrome_hidden(false)
@@ -3017,6 +3057,7 @@ func open_modal(kind: String) -> void:
 		"encyclopedia": encyclopedia_modal,
 		"settings": settings_modal,
 		"mailbox": mailbox_modal,
+		"island_ledger": island_ledger_modal,
 		"maker": studio,
 	}
 	if not panels.has(active_modal):
@@ -3043,6 +3084,8 @@ func open_modal(kind: String) -> void:
 		settings_modal.refresh()
 	elif active_modal == "mailbox" and mailbox_modal != null:
 		mailbox_modal.on_modal_opened()
+	elif active_modal == "island_ledger" and island_ledger_modal != null:
+		island_ledger_modal.on_modal_opened()
 
 	target_panel.visible = true
 	target_panel.modulate.a = 0.0
@@ -4050,7 +4093,7 @@ func sync_all_state() -> void:
 				_modal_tw.kill()
 			active_modal = ""
 			modal_backdrop.visible = false
-			for m_wb in [map_modal, backpack_modal, shop_modal, cooking_modal, encyclopedia_modal, settings_modal, mailbox_modal]:
+			for m_wb in [map_modal, backpack_modal, shop_modal, cooking_modal, encyclopedia_modal, settings_modal, mailbox_modal, island_ledger_modal]:
 				if m_wb != null:
 					(m_wb as Control).visible = false
 			if backpack_grid_canvas != null:
@@ -4228,6 +4271,8 @@ func _on_thumbnails_ready_refresh(_stats: Dictionary) -> void:
 		_rebuild_backpack_modal()
 	elif active_modal == "mailbox" and mailbox_modal != null:
 		mailbox_modal.refresh()
+	elif active_modal == "island_ledger" and island_ledger_modal != null:
+		island_ledger_modal.refresh()
 
 
 func _resolve_companion_holder_id() -> String:

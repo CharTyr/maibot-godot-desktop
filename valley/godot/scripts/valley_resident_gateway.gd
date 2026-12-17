@@ -67,6 +67,7 @@ const ALLOWED_VERBS: PackedStringArray = [
 	"enter_portal",
 	"annotate_journal",
 	"post_letter",
+	"contribute",
 ]
 
 var main_ctrl: Control = null
@@ -1581,6 +1582,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var mb_unread: int = 0
 	var tonight_fc: Dictionary = {}
 	var sensory_ctx: Array[String] = []
+	var island_projs: Array[Dictionary] = []
 	if main_ctrl != null and main_ctrl.get("gameplay_runtime") != null:
 		var rt_obs = main_ctrl.get("gameplay_runtime")
 		if rt_obs.get("mailbox") != null and rt_obs.mailbox.has_method("get_unread_count"):
@@ -1589,6 +1591,17 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			tonight_fc = rt_obs.call("get_tonight_forecast_summary")
 		if rt_obs.get("wishes") != null and rt_obs.wishes.has_method("get_sensory_context"):
 			sensory_ctx = rt_obs.wishes.get_sensory_context(bound_cid)
+		if rt_obs.get("island_projects") != null and rt_obs.island_projects.has_method("list_projects"):
+			for pv_o in rt_obs.island_projects.list_projects():
+				island_projs.append({
+					"project_id": String(pv_o["project_id"]),
+					"title_zh": String(pv_o["title_zh"]),
+					"coins_paid": int(pv_o["coins_paid"]),
+					"target_coins": int(pv_o["target_coins"]),
+					"produce_paid": int(pv_o["produce_paid"]),
+					"target_produce": int(pv_o["target_produce"]),
+					"completed": bool(pv_o["completed"]),
+				})
 
 	return {
 		"ok": true,
@@ -1599,6 +1612,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"forecast_tonight": tonight_fc,
 		"mailbox_unread": mb_unread,
 		"sensory_context": sensory_ctx,
+		"island_projects": island_projs,
 		"location": {
 			"scene_path": sc_path,
 			"place_name": place_name,
@@ -1995,6 +2009,18 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			var body_pl := String(args.get("body", args.get("text", ""))).strip_edges()
 			var item_pl := String(args.get("item_id", "")).strip_edges()
 			return rt_pl.call("deliver_agent_letter_op", bound_cid, title_pl, body_pl, item_pl)
+
+		"contribute":
+			if main_ctrl == null or main_ctrl.get("gameplay_runtime") == null:
+				return {"ok": false, "reason": "runtime_unavailable"}
+			var rt_ct = main_ctrl.get("gameplay_runtime")
+			if not rt_ct.has_method("contribute_to_island_project_op"):
+				return {"ok": false, "reason": "projects_unavailable"}
+			var pid_c := String(args.get("project_id", "")).strip_edges()
+			var coins_c: int = int(args.get("coins", 0))
+			var item_c := String(args.get("item_id", "")).strip_edges()
+			var note_c := String(args.get("note", "")).strip_edges()
+			return rt_ct.call("contribute_to_island_project_op", pid_c, bound_cid, coins_c, item_c, note_c)
 
 	return {"ok": false, "reason": "forbidden_verb"}
 

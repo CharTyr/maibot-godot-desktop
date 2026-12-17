@@ -439,6 +439,33 @@ class MaiValleyResidentClient:
             queue_mode="replace",
         )
 
+    def contribute(
+        self,
+        project_id: str,
+        *,
+        coins: int = 0,
+        item_id: str = "",
+        note: str = "",
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"project_id": str(project_id)}
+        if coins > 0:
+            args["coins"] = int(coins)
+        if item_id:
+            args["item_id"] = str(item_id)
+        if note:
+            args["note"] = str(note)
+        return self.action_submit(
+            "contribute",
+            args,
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
+            queue_mode="replace",
+        )
+
 
 if __name__ == "__main__":
     import argparse

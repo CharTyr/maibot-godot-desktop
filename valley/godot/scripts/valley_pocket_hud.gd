@@ -571,6 +571,14 @@ func show_toast(msg: String) -> void:
 	var min_sz := hud_toast_shell.get_combined_minimum_size()
 	hud_toast_shell.offset_left = -roundf(min_sz.x * 0.5)
 	hud_toast_shell.offset_right = roundf(min_sz.x * 0.5)
+	var whisper_on := false
+	if onboarding_flow != null and onboarding_flow.visible:
+		var wp_node: Variant = onboarding_flow.get("_whisper_pill")
+		if wp_node is Control and (wp_node as Control).visible:
+			whisper_on = true
+	var toast_top: float = 52.0 if whisper_on else (EDGE_MARGIN + 6.0)
+	hud_toast_shell.offset_top = toast_top
+	hud_toast_shell.offset_bottom = toast_top + 32.0
 	if is_inside_tree():
 		_hud_toast_tw = create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
 		_hud_toast_tw.tween_interval(1.45)
@@ -706,6 +714,10 @@ func _clean_scene_title(scene_path: String) -> String:
 			if not raw_t.is_empty():
 				return sanitize_room_display_title(raw_t)
 		return "朋友的小院"
+	if scene_path == ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH and game != null:
+		var ws_t = game.get("world_session")
+		if ws_t != null and not String(ws_t.island_name).strip_edges().is_empty():
+			return String(ws_t.island_name).strip_edges()
 	if world_topology != null and not scene_path.is_empty():
 		var ft := world_topology.get_friendly_title(scene_path)
 		if " · " in ft:
@@ -1426,6 +1438,7 @@ func set_resident_card_open(open_state: bool, focus_actor: ValleyResidentActor =
 		wake_companion_hud(false)
 		if game != null and game.get("command_input") != null:
 			game.get("command_input").clear_transient_fishing_ui(false)
+			game.get("command_input").dismiss_popups()
 	UI.play_sfx("drawer", self)
 	sync_top_bar()
 	if is_instance_valid(_resident_tw):
@@ -2455,7 +2468,7 @@ func _build_modals() -> void:
 	bag_hand_panel.add_child(bag_hand_vbox)
 
 	var bag_info_panel := UI.PocketLcdPanel.new(false, 10, 8, 7)
-	bag_info_panel.custom_minimum_size = Vector2(252, 134)
+	bag_info_panel.custom_minimum_size = Vector2(252, 116)
 	bag_left.add_child(bag_info_panel)
 
 	bag_info_vbox = VBoxContainer.new()
@@ -2463,6 +2476,7 @@ func _build_modals() -> void:
 	bag_info_panel.add_child(bag_info_vbox)
 
 	var bag_room_panel := UI.PocketLcdPanel.new(false, 10, 8, 7)
+	bag_room_panel.custom_minimum_size = Vector2(252, 118)
 	bag_room_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	bag_left.add_child(bag_room_panel)
 
@@ -2586,6 +2600,7 @@ func open_modal(kind: String) -> void:
 		wake_companion_hud(false)
 		if game != null and game.get("command_input") != null:
 			game.get("command_input").clear_transient_fishing_ui(false)
+			game.get("command_input").dismiss_popups()
 		if is_resident_card_open:
 			set_resident_card_open(false)
 	if active_modal == "maker":

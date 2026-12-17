@@ -116,10 +116,10 @@ static func _build_grid_spec(layout_id: String) -> Dictionary:
 
 	match clean_id:
 		"meadow_pond":
-			ramps.append({"cx": 8, "cz": 3, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 10, "cz": 3, "dir": "north", "style": "stone"})
 			ramps.append({"cx": 4, "cz": 3, "dir": "north", "style": "stone"})
 		"east_cove":
-			ramps.append({"cx": 8, "cz": 4, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 10, "cz": 4, "dir": "north", "style": "stone"})
 			ramps.append({"cx": 4, "cz": 2, "dir": "north", "style": "stone"})
 		"twin_bank":
 			ramps.append({"cx": 7, "cz": 3, "dir": "north", "style": "stone"})
@@ -245,7 +245,7 @@ static func _layout_props(layout_id: String) -> Dictionary:
 				"cam_target": [-0.2, 1.45, 0.85],
 				"apple_trees": [
 					[-8.4, 0.0, -2.2],
-					[-4.8, 0.0, 4.8],
+					[-6.2, 0.0, 5.2],
 					[8.6, 0.0, 2.6],
 				],
 				"trees": [
@@ -486,6 +486,23 @@ static func validate_tent_site(world_pos: Vector3, terrain_grid, spawned_records
 				"reason_zh": "这里离水边或高坡太近，换片平坦草地吧",
 				"snapped_pos": snapped,
 			}
+
+	# Prevent placing tents/future cottages across or directly blocking any stone terrace ramp
+	if terrain_grid != null and bool(terrain_grid.get("is_active")):
+		var r_list: Variant = terrain_grid.get("ramps")
+		if r_list is Array:
+			for rv in r_list:
+				if rv is Dictionary:
+					var rcx: int = int((rv as Dictionary).get("cx", -99))
+					var rcz: int = int((rv as Dictionary).get("cz", -99))
+					var rctr: Vector3 = terrain_grid.cell_center_world(rcx, rcz)
+					if absf(sx - rctr.x) < 2.8 and sz >= rctr.z - 1.2 and sz <= rctr.z + 2.8:
+						return {
+							"ok": false,
+							"reason": "blocks_stairs",
+							"reason_zh": "这里紧挨北侧石阶，留出过道换块平地吧",
+							"snapped_pos": snapped,
+						}
 
 	if not _is_clear_of_props(Vector2(sx, sz), spawned_records, 2.65):
 		return {

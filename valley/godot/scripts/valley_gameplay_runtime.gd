@@ -1236,6 +1236,8 @@ func pitch_camp_tent(world_pos: Vector3) -> Dictionary:
 			game.call("_refresh_outdoor_flora")
 		if world_visuals != null and world_visuals.has_method("sync_all"):
 			world_visuals.call("sync_all")
+		if game.get("command_input") != null and game.get("command_input").has_method("clear_hover_hint"):
+			game.get("command_input").call("clear_hover_hint")
 		onboarding_changed.emit(onboarding.phase, onboarding.export_state())
 		settlement_upgraded.emit("tent")
 	return tx_res
@@ -1405,6 +1407,8 @@ func upgrade_tent_to_cottage() -> Dictionary:
 		_sync_scene_world_interactables()
 		if world_visuals != null and world_visuals.has_method("sync_all"):
 			world_visuals.call("sync_all")
+		if game.get("command_input") != null and game.get("command_input").has_method("clear_hover_hint"):
+			game.get("command_input").call("clear_hover_hint")
 		ToyboxSfx.play("cook_chime", game)
 		_trigger_nearby_bystander_celebration("happy", "新家真暖")
 		if game.get("pocket_hud") != null:

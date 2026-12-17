@@ -232,8 +232,17 @@ func drop_fruit_to_ground(fruit_uid: String, ground_y: float = 0.0) -> Dictionar
 	if String(f.get("state", "")) != "on_tree":
 		return {"ok": false, "reason": "fruit_not_on_tree"}
 	f["state"] = "world_ground"
-	var p: Vector3 = f["pos"] if f.get("pos", null) is Vector3 else Vector3.ZERO
-	f["pos"] = Vector3(p.x + 0.35, ground_y, p.z + 0.35)
+	var tid: String = String(f.get("tree_id", ""))
+	var slot_i: int = int(f.get("fruit_slot", 0))
+	var base_p: Vector3 = f["pos"] if f.get("pos", null) is Vector3 else Vector3.ZERO
+	if trees.has(tid):
+		var tr: Dictionary = trees[tid] as Dictionary
+		if tr.get("pos", null) is Vector3:
+			base_p = tr["pos"] as Vector3
+	# Fan fallen apples onto open front-south grass cleanly clear of the trunk collider
+	var fan_x: float = (float(slot_i % 3) - 1.0) * 0.62
+	var fan_z: float = 1.25 + float(slot_i % 2) * 0.24
+	f["pos"] = Vector3(base_p.x + fan_x, ground_y, base_p.z + fan_z)
 	return {"ok": true, "fruit": f.duplicate(true)}
 
 

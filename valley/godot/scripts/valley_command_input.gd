@@ -107,7 +107,17 @@ func has_blocking_popup() -> bool:
 	return false
 
 
+func clear_hover_hint() -> void:
+	if not _hover_hint_label.is_empty():
+		_hover_hint_label = ""
+		queue_redraw()
+	if _hover_hand_active:
+		_hover_hand_active = false
+		DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
+
+
 func dismiss_popups() -> bool:
+	clear_hover_hint()
 	if context_menu != null and context_menu.is_open():
 		context_menu.close_menu()
 		return true
@@ -131,6 +141,8 @@ func _build_catch_card() -> void:
 
 	var art_frame := UI.PocketLcdPanel.new(false, 6, 4, 4)
 	art_frame.custom_minimum_size = Vector2(56, 56)
+	art_frame.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+	art_frame.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	hbox.add_child(art_frame)
 
 	_catch_art = BackpackGridView.ItemArtPreview.new(Vector2(48, 48))
@@ -255,6 +267,11 @@ func _process(delta: float) -> void:
 			_confirm_catch_to_bag()
 
 	_sync_gift_bubble_position()
+	if not _hover_hint_label.is_empty() and game != null:
+		var wb_p = game.get("workbench")
+		var hud_p = game.get("pocket_hud")
+		if has_blocking_popup() or (wb_p != null and bool(wb_p.get("is_open"))) or (hud_p != null and (not String(hud_p.get("active_modal")).is_empty() or bool(hud_p.get("is_resident_card_open")))):
+			clear_hover_hint()
 	var sel_act: ValleyResidentActor = game.call("get_command_resident") as ValleyResidentActor if (game != null and game.has_method("get_command_resident")) else null
 	var sel_sp: Vector2 = _world_to_screen(sel_act.global_position).round() if (sel_act != null and is_instance_valid(sel_act)) else Vector2(-9999.0, -9999.0)
 	var drag_sp: Vector2 = _world_to_screen(_drag_hover_actor.global_position).round() if (_drag_hover_actor != null and is_instance_valid(_drag_hover_actor)) else Vector2(-9999.0, -9999.0)
@@ -417,6 +434,22 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 		elif ob_phase in ["ticket", "name_island"]:
 			return false
 
+	# 0. Fallen ground fruit priority (never blocked by apple tree trunk collider)
+	var direct_fruit_uid: String = _find_fallen_fruit_at_screen_pos(screen_pos, 34.0)
+	if not direct_fruit_uid.is_empty():
+		if _pickup_fruit_by_uid(direct_fruit_uid):
+			clear_hover_hint()
+			return true
+
+	# 0b. Tabletop dish priority over resident standing/sitting behind the table
+	var pre_hit: Dictionary = _raycast_interactive_collider(screen_pos)
+	if not pre_hit.is_empty() and not String(pre_hit.get("inst_uid", "")).is_empty():
+		var pre_uid: String = String(pre_hit["inst_uid"])
+		var pre_rec: Dictionary = scene_loader.find_record_by_uid(pre_uid)
+		if not pre_rec.is_empty() and not _resolve_tabletop_dish_item_for_record(pre_rec.get("data", {}) as Dictionary).is_empty():
+			if _try_handle_special_asset_left_click(pre_uid):
+				return true
+
 	# 1. Resident light touch + static ground ring selection
 	var hit_res: ValleyResidentActor = game.call("_raycast_resident", screen_pos) as ValleyResidentActor
 	if hit_res != null:
@@ -426,6 +459,7 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 	# 2. Portal entry/exit
 	var portal: Dictionary = game.call("_portal_hit", screen_pos)
 	if not portal.is_empty():
+		clear_hover_hint()
 		var inside: bool = scene_loader.is_indoor_scene
 		if bool(game.call("load_scene_by_path", String(portal.get("destination", "")), false, String(portal.get("uid", "")))) and inside and scene_loader.is_indoor_scene:
 			var shade := ColorRect.new()
@@ -440,7 +474,7 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 		return true
 
 	# 3. Direct 3D interactive hits (fallen fruit pickup, fish shadow fishing, apple tree shake, campfire/stove, shop, garden)
-	var dev_hit: Dictionary = _raycast_interactive_collider(screen_pos)
+	var dev_hit: Dictionary = pre_hit if not pre_hit.is_empty() else _raycast_interactive_collider(screen_pos)
 	if not dev_hit.is_empty():
 		if not String(dev_hit.get("fallen_fruit_uid", "")).is_empty():
 			if _pickup_fruit_by_uid(String(dev_hit["fallen_fruit_uid"])):
@@ -1174,14 +1208,35 @@ func _raycast_interactive_collider(screen_pos: Vector2) -> Dictionary:
 	return out
 
 
+func _find_fallen_fruit_at_screen_pos(screen_pos: Vector2, max_px: float = 34.0) -> String:
+	if runtime == null or runtime.foraging == null or scene_loader == null or scene_loader.is_indoor_scene:
+		return ""
+	var ground_fruits: Array[Dictionary] = runtime.foraging.list_fruits_in_scene(scene_loader.current_scene_path, "world_ground")
+	var best_uid: String = ""
+	var best_d: float = max_px
+	for gf in ground_fruits:
+		var fp: Variant = gf.get("pos", null)
+		if fp is Vector3:
+			var sp: Vector2 = _world_to_screen((fp as Vector3) + Vector3(0.0, 0.16, 0.0))
+			if sp.x > -900.0:
+				var d: float = sp.distance_to(screen_pos)
+				if d <= best_d:
+					best_d = d
+					best_uid = String(gf.get("fruit_uid", ""))
+	return best_uid
+
+
 func _update_world_hover_hint(screen_pos: Vector2) -> void:
 	_hover_cursor_pos = screen_pos
 	var next_label: String = ""
 	var hud = game.get("pocket_hud") if game != null else null
+	var wb = game.get("workbench") if game != null else null
 	var ob_block: bool = runtime != null and runtime.onboarding != null and runtime.onboarding.phase in ["ticket", "pitch_tent", "name_island"]
-	var blocked: bool = ob_block or has_blocking_popup() or (hud != null and not String(hud.get("active_modal")).is_empty())
+	var blocked: bool = ob_block or has_blocking_popup() or (wb != null and bool(wb.get("is_open"))) or (hud != null and (not String(hud.get("active_modal")).is_empty() or bool(hud.get("is_resident_card_open"))))
 	if not blocked and game != null and scene_loader != null and not scene_loader.is_indoor_scene:
-		if game.call("_raycast_resident", screen_pos) != null:
+		if not _find_fallen_fruit_at_screen_pos(screen_pos, 34.0).is_empty():
+			next_label = "拾取苹果"
+		elif game.call("_raycast_resident", screen_pos) != null:
 			next_label = ""
 		else:
 			var portal: Dictionary = game.call("_portal_hit", screen_pos)
@@ -1533,6 +1588,11 @@ func _on_pending_gift_changed(offers: Array) -> void:
 		_gift_art.call("set_item", item_d, baker)
 	gift_bubble_panel.visible = true
 	_sync_gift_bubble_position()
+	if not _hover_hint_label.is_empty() and game != null:
+		var wb_p = game.get("workbench")
+		var hud_p = game.get("pocket_hud")
+		if has_blocking_popup() or (wb_p != null and bool(wb_p.get("is_open"))) or (hud_p != null and (not String(hud_p.get("active_modal")).is_empty() or bool(hud_p.get("is_resident_card_open")))):
+			clear_hover_hint()
 
 
 func _sync_gift_bubble_position() -> void:

@@ -1331,21 +1331,21 @@
     {
       "id": "prop_tea_table",
       "pos": [
-        4.65,
+        5.2,
         0.0,
-        3.15
+        3.7
       ],
-      "rot_y": 6.0,
+      "rot_y": 0.0,
       "inst_uid": "starter_yard_table_01"
     },
     {
       "id": "in_chair_wood",
       "pos": [
-        6.15,
+        6.8,
         0.0,
-        3.1
+        3.7
       ],
-      "rot_y": -84.0,
+      "rot_y": -90.0,
       "variant": "sage",
       "inst_uid": "starter_yard_chair_01"
     },
@@ -1565,20 +1565,20 @@
     {
       "id": "in_chair_wood",
       "pos": [
-        3.35,
+        3.6,
         0.0,
-        3.25
+        3.7
       ],
-      "rot_y": 98.0,
+      "rot_y": 90.0,
       "variant": "sage",
       "inst_uid": "starter_yard_chair_02"
     },
     {
       "id": "prop_teapot_cups",
       "pos": [
-        4.65,
+        5.2,
         1.159,
-        3.15
+        3.7
       ],
       "rot_y": -12.0,
       "variant": "cream_pot",

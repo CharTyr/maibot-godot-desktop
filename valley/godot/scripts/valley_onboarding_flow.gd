@@ -654,6 +654,8 @@ func _rebuild_ticket_step() -> void:
 			var frame := UI.PocketLcdPanel.new(false, 6, 4, 4)
 			var p_sz: int = 56 if compact else 64
 			frame.custom_minimum_size = Vector2(p_sz + 8, p_sz + 8)
+			frame.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
+			frame.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			mid_row.add_child(frame)
 
 			_portrait_tex_rect = TextureRect.new()
@@ -728,6 +730,9 @@ func _open_studio_from_ticket() -> void:
 	visible = false
 	_backdrop.visible = false
 	hud.call("open_modal", "maker")
+	var st = hud.get("studio")
+	if st != null and st.has_method("show_wardrobe"):
+		st.call("show_wardrobe")
 
 
 func on_studio_finished() -> void:

@@ -267,6 +267,11 @@ func _resolve_display_name(char_id: String) -> String:
 	var clean: String = char_id.strip_edges()
 	if scene_loader != null and scene_loader.character_registry != null:
 		var rec: Dictionary = scene_loader.character_registry.get_character_record(clean, false)
+		var spec_v: Variant = rec.get("spec", null)
+		if spec_v is Dictionary:
+			var sdn: String = String((spec_v as Dictionary).get("display_name", "")).strip_edges()
+			if not sdn.is_empty():
+				return sdn
 		var dn: String = String(rec.get("display_name", "")).strip_edges()
 		if not dn.is_empty():
 			return dn

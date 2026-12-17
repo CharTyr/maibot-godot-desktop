@@ -959,8 +959,9 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 
 	if _fishing_trophy_node != null and is_instance_valid(_fishing_trophy_node):
 		var trophy_side: float = float(prop_hand_side)
-		_fishing_trophy_node.position = sprite_mi.position + cam_right * (-0.24 * trophy_side) + Vector3(0.0, 1.38, 0.0) + cam_fwd * 0.36
-		_fishing_trophy_node.rotation_degrees = Vector3(cam_pitch_deg * 0.35, cam_yaw_deg + sin(_anim_time * 13.0) * 11.0, 8.0 * trophy_side + sin(_anim_time * 17.0) * 6.0)
+		# Hold caught fish proudly above head with clean face clearance (never overlapping eyes)
+		_fishing_trophy_node.position = sprite_mi.position + cam_right * (0.12 * trophy_side) + Vector3(0.0, 2.48, 0.0) + cam_fwd * 0.24
+		_fishing_trophy_node.rotation_degrees = Vector3(cam_pitch_deg * 0.30, cam_yaw_deg + sin(_anim_time * 12.0) * 9.0, 6.0 * trophy_side + sin(_anim_time * 15.0) * 5.0)
 
 	if prop_socket != null and equipped_prop_node != null:
 		var side_f: float = float(prop_hand_side)

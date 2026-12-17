@@ -624,7 +624,7 @@ func _rebuild_parcels_column(entries: Array[Dictionary], baker: UgcThumbnailBake
 		_status_lbl.visible = not _status_msg.is_empty()
 		_status_lbl.text = _status_msg
 
-	# Single Coral primary CTA rule + individual selected claim + neutral secondary batch claim
+	# Single Coral primary CTA rule + strict separation between individual selected claim and batch claim
 	if _claim_btn != null and _claim_all_btn != null:
 		if selected_claimable and unclaimed_ids.size() >= 2:
 			_claim_btn.tone = "coral"
@@ -641,18 +641,16 @@ func _rebuild_parcels_column(entries: Array[Dictionary], baker: UgcThumbnailBake
 			_claim_btn.display_label = "拆开收进背包"
 			_claim_btn.disabled = false
 			_claim_all_btn.visible = false
-		elif unclaimed_ids.size() >= 2:
-			_claim_btn.tone = "coral"
-			_claim_btn.icon_name = "gift"
-			_claim_btn.display_label = "收下全部"
-			_claim_btn.disabled = false
-			_claim_all_btn.visible = false
-		elif unclaimed_ids.size() == 1:
-			_claim_btn.tone = "coral"
-			_claim_btn.icon_name = "package"
-			_claim_btn.display_label = "拆开收进背包"
-			_claim_btn.disabled = false
-			_claim_all_btn.visible = false
+		elif unclaimed_ids.size() >= 1:
+			# Selected row is text-only or already claimed -> disable individual button; offer explicit batch CTA as sole Coral
+			_claim_btn.tone = "normal"
+			_claim_btn.icon_name = "check"
+			_claim_btn.display_label = "本封已收妥" if (not sel_att.is_empty()) else "本封无包裹"
+			_claim_btn.disabled = true
+			_claim_all_btn.visible = true
+			_claim_all_btn.tone = "coral"
+			_claim_all_btn.display_label = ("全收(%d)" % unclaimed_ids.size()) if unclaimed_ids.size() >= 2 else "收待领包裹"
+			_claim_all_btn.disabled = false
 		else:
 			_claim_btn.tone = "normal"
 			_claim_btn.icon_name = "check"
@@ -792,27 +790,25 @@ func _on_mail_row_clicked(mail_id: String) -> void:
 
 func _on_claim_primary_pressed() -> void:
 	var rt: ValleyGameplayRuntime = _get_runtime()
-	if rt == null or rt.mailbox == null:
+	if rt == null or rt.mailbox == null or _selected_mail_id.is_empty():
 		return
-	# If the currently selected entry has an unclaimed attachment, claim strictly that entry!
-	if not _selected_mail_id.is_empty():
-		var sel: Dictionary = rt.mailbox.get_entry(_selected_mail_id)
-		var sel_att: Dictionary = sel.get("attached_item_spec", {}) if sel.get("attached_item_spec", null) is Dictionary else {}
-		if not sel.is_empty() and not sel_att.is_empty() and not bool(sel.get("claimed", false)):
-			var one_res: Dictionary = rt.claim_mailbox_attachment_op(_selected_mail_id, "player")
-			if bool(one_res.get("ok", false)):
-				UI.play_sfx("success", self)
-				_status_msg = "已收进小岛行囊"
-				mail_claimed.emit(_selected_mail_id, one_res)
-			else:
-				UI.play_sfx("tab", self)
-				if String(one_res.get("reason", "")) == "backpack_full":
-					_status_msg = "口袋已满，请先腾出空位"
-				else:
-					_status_msg = String(one_res.get("reason_zh", "暂时无法领取"))
-			refresh()
-			return
-	_on_claim_all_pressed()
+	# Strictly claims ONLY the currently selected entry (never falls back to batch-claiming unselected parcels)
+	var sel: Dictionary = rt.mailbox.get_entry(_selected_mail_id)
+	var sel_att: Dictionary = sel.get("attached_item_spec", {}) if sel.get("attached_item_spec", null) is Dictionary else {}
+	if sel.is_empty() or sel_att.is_empty() or bool(sel.get("claimed", false)):
+		return
+	var one_res: Dictionary = rt.claim_mailbox_attachment_op(_selected_mail_id, "player")
+	if bool(one_res.get("ok", false)):
+		UI.play_sfx("success", self)
+		_status_msg = "已收进小岛行囊"
+		mail_claimed.emit(_selected_mail_id, one_res)
+	else:
+		UI.play_sfx("tab", self)
+		if String(one_res.get("reason", "")) == "backpack_full":
+			_status_msg = "口袋已满，请先腾出空位"
+		else:
+			_status_msg = String(one_res.get("reason_zh", "暂时无法领取"))
+	refresh()
 
 
 func _on_claim_all_pressed() -> void:

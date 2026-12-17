@@ -772,12 +772,16 @@ func move_item_location(item_id: String, dest_location: Dictionary, actor_id: St
 			return {"ok": false, "reason": "cannot_give_loaned_item"}
 		var root_h := get_root_holder_id(item_id).strip_edges().to_lower()
 		var owner_l := String(it.get("owner_id", "")).strip_edges().to_lower()
-		if not owner_l.is_empty() and owner_l != actor_l:
+		if owner_l.is_empty():
+			return {"ok": false, "reason": "unowned_item"}
+		if owner_l != actor_l:
 			return {"ok": false, "reason": "not_owner"}
 		if root_h != actor_l:
 			return {"ok": false, "reason": "not_possessed"}
 		if not get_surface_carried_items(item_id).is_empty():
 			return {"ok": false, "reason": "surface_not_empty"}
+		if not get_container_children(item_id).is_empty():
+			return {"ok": false, "reason": "container_not_empty"}
 	var trial := items.duplicate(true)
 	(trial[item_id] as Dictionary)["location"] = dest_location.duplicate(true)
 	var chk := validate_items_dict(trial)

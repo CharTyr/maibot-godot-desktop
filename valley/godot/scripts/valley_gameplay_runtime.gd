@@ -574,19 +574,26 @@ func _build_daily_callbacks() -> Dictionary:
 		cbs["on_mail_delivery"] = func(_first_d: int, last_d: int, weather_by_day: Dictionary, _seeds: Array, summaries: Array) -> void:
 			var w_info: Dictionary = weather_by_day.get(last_d, {}) as Dictionary if weather_by_day.get(last_d, null) is Dictionary else {}
 			ensure_morning_almanac(last_d, w_info, summaries)
-			# Formal offline resident silent physical parcel on alternating days (strictly zero prose!)
-			if last_d >= 2 and (last_d % 2 == 0) and household != null and not household.residents_on_island.is_empty():
+			# Formal offline resident silent physical parcel across multi-day offline span (even days, max 3 per catchup, zero prose!)
+			if household != null and not household.residents_on_island.is_empty():
 				var res_ids: Array = household.residents_on_island.duplicate()
 				res_ids.sort()
-				var chosen_cid: String = String(res_ids[absi(last_d) % res_ids.size()])
 				var hud_m = game.get("pocket_hud") if game != null else null
-				var chosen_nm: String = String(hud_m.call("_char_display_name", chosen_cid)) if (hud_m != null and hud_m.has_method("_char_display_name")) else chosen_cid
 				var gift_pool: Array[Dictionary] = [
 					{"kind": "fruit", "definition_id": "harvest_apple", "title": "晨露红苹果", "block_id": "prop_bread_basket", "handheld_prop": "apple_fruit", "state": {"edible": true, "servings_left": 1, "species_id": "apple"}},
 					{"kind": "tea", "definition_id": "dish_floral_tea", "title": "岛上花果茶", "block_id": "prop_teapot_cups", "handheld_prop": "tea_cup", "state": {"edible": true, "servings_left": 1, "temp_c": 52.0}},
 				]
-				var chosen_gift: Dictionary = gift_pool[absi(last_d / 2) % gift_pool.size()]
-				mailbox.deliver_offline_parcel(chosen_cid, chosen_nm, "heart", chosen_gift, last_d, "offline_day_%d_%s" % [last_d, chosen_cid])
+				var even_days: Array[int] = []
+				for d_ev in range(maxi(2, _first_d), last_d + 1):
+					if d_ev % 2 == 0:
+						even_days.append(d_ev)
+				if even_days.size() > 3:
+					even_days = even_days.slice(even_days.size() - 3)
+				for d_ev2 in even_days:
+					var chosen_cid: String = String(res_ids[absi(d_ev2) % res_ids.size()])
+					var chosen_nm: String = String(hud_m.call("_char_display_name", chosen_cid)) if (hud_m != null and hud_m.has_method("_char_display_name")) else chosen_cid
+					var chosen_gift: Dictionary = gift_pool[absi(d_ev2 / 2) % gift_pool.size()]
+					mailbox.deliver_offline_parcel(chosen_cid, chosen_nm, "heart", chosen_gift, d_ev2, "offline_day_%d_%s" % [d_ev2, chosen_cid])
 	return cbs
 
 
@@ -2808,11 +2815,11 @@ func ensure_morning_almanac(day_serial: int = -1, weather_info: Dictionary = {},
 	if island_nm.is_empty():
 		island_nm = "晴风小岛"
 
-	# Gather 2-3 real yesterday highlights from journal_ledger, supplemented by offline catchup summaries
+	# Gather 2-3 real yesterday highlights from journal_ledger (strictly cur_day > 1 so Day 1 never leaks today's facts!)
 	var highlights: Array[String] = []
 	var hud_ref = game.get("pocket_hud") if game != null else null
-	if world_session.journal_ledger != null:
-		var all_j: Array[Dictionary] = world_session.journal_ledger.query_by_day_range(cur_day - 1, cur_day - 1, "", "", true) if cur_day > 1 else world_session.journal_ledger.query_entries("", 16)
+	if cur_day > 1 and world_session.journal_ledger != null:
+		var all_j: Array[Dictionary] = world_session.journal_ledger.query_by_day_range(cur_day - 1, cur_day - 1, "", "", true)
 		for i in range(all_j.size() - 1, -1, -1):
 			var je: Dictionary = all_j[i]
 			var jkind: String = String(je.get("kind", "")).to_lower()
@@ -2974,12 +2981,16 @@ func deliver_agent_letter_op(sender_id: String, title_zh: String, body_text: Str
 				return {"ok": false, "reason": "cannot_give_loaned_item"}
 			var owner_s: String = String(it.get("owner_id", "")).strip_edges().to_lower()
 			var holder_s: String = String(ledger.get_root_holder_id(clean_attach)).strip_edges().to_lower()
-			if not owner_s.is_empty() and owner_s != clean_cid:
+			if owner_s.is_empty():
+				return {"ok": false, "reason": "unowned_item"}
+			if owner_s != clean_cid:
 				return {"ok": false, "reason": "not_owner"}
 			if holder_s != clean_cid:
 				return {"ok": false, "reason": "not_possessed"}
 			if not ledger.get_surface_carried_items(clean_attach).is_empty():
 				return {"ok": false, "reason": "surface_not_empty"}
+			if not ledger.get_container_children(clean_attach).is_empty():
+				return {"ok": false, "reason": "container_not_empty"}
 			# Move into exclusive mailbox escrow bound to this exact mail_id
 			var mv_r: Dictionary = ledger.move_item_location(
 				clean_attach,

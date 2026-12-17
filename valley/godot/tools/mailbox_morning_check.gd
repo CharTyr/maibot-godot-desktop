@@ -104,6 +104,26 @@ func _run_all() -> void:
 	if flag_pv != null:
 		_check(absf(flag_pv.rotation_degrees.x) < 20.0, "3d_flag_raised_when_unread")
 
+	# 1b. Day-1 today fact MUST NOT leak into Day-1 yesterday_highlights when almanac is recomposed!
+	ws.journal_ledger.record_fact({
+		"kind": "forage",
+		"icon": "leaf",
+		"char_id": "clover",
+		"participants": ["clover"],
+		"scene_path": loader.current_scene_path,
+		"source": "autonomy",
+		"outcome": "done",
+		"summary": "首日实时采集不应混入昨日小记",
+		"day_serial": 1,
+	})
+	rt.ensure_morning_almanac(1)
+	var day1_re: Dictionary = rt.mailbox.get_latest_almanac()
+	var day1_leaked: bool = false
+	for h1 in (day1_re.get("yesterday_highlights", []) as Array):
+		if "首日实时采集" in String(h1):
+			day1_leaked = true
+	_check(not day1_leaked, "day1_almanac_never_leaks_day1_facts_as_yesterday")
+
 	# 2. Clicking mailbox opens modal & marks almanac read -> flag lowers
 	_check(ci._try_handle_special_asset_left_click("starter_path_mailbox_01"), "mailbox_left_click_handled")
 	await process_frame
@@ -190,7 +210,8 @@ func _run_all() -> void:
 		"location": {"kind": "backpack", "holder_id": "clover", "slot_idx": ws.item_ledger.find_free_backpack_slot("clover")},
 	})
 	var attached_iid: String = String((c_item_r.get("item", {}) as Dictionary).get("item_id", ""))
-	var long_body: String = "今晚池塘边特别安静，晚风把芦苇吹得轻轻晃动，我把新整理好的《晴风手抄笔记》一起放进信箱啦。里面记着最近几天岛上的天气变化、潮汐规律，还有几处最容易钓到稀罕鱼的水湾位置，明天有空的话我们一起去看看吧！"
+	# Real 270+ char letter testing true scrollable reading inside ScrollContainer
+	var long_body: String = "今晚池塘边特别安静，晚风把芦苇吹得轻轻晃动，我把新整理好的《晴风手抄笔记》一起放进信箱啦。里面详细记着最近几周晴风小岛的潮汐规律、晴雨转换前后鱼群最爱出没的水湾点位、春夏秋冬四季花圃浇水的心得，还有几道用岛上自产果蔬与鲜鱼就能在篝火上慢慢炖出来的暖身汤品食谱。等明天晨光洒满木栈道的时候，我们可以端着热茶一起在桌边翻一翻，再去西边水岸试试新发现的抛竿角落，说不定还能遇见图鉴里还没记过的闪光锦鲤呢。祝你今晚好梦，明天岛上见！"
 	var l1: Dictionary = rt.deliver_agent_letter_op("clover", "池塘边的长信", long_body, attached_iid)
 	_check(bool(l1.get("ok", false)), "agent_letter_with_attachment_delivered", str(l1))
 	var l1_id: String = String((l1.get("entry", {}) as Dictionary).get("mail_id", ""))
@@ -259,20 +280,103 @@ func _run_all() -> void:
 	var ghost_claim: Dictionary = rt.claim_mailbox_attachment_op(ghost_mid, "player")
 	_check(not bool(ghost_claim.get("ok", true)) and String(ghost_claim.get("reason", "")) == "attachment_missing", "missing_existing_item_never_remints", str(ghost_claim))
 
-	# 7. P1-5: Individual selected parcel claim claims ONLY the selected entry!
+	# 6g. P0-1: Unowned public item MUST NOT be privatized via post_letter!
+	var unowned_r: Dictionary = ws.item_ledger.create_item({
+		"kind": "book",
+		"title": "公共漂流瓶",
+		"block_id": "prop_book_stack",
+		"owner_id": "",
+		"owner_scope": "public",
+		"location": {"kind": "backpack", "holder_id": "clover", "slot_idx": ws.item_ledger.find_free_backpack_slot("clover")},
+	})
+	var unowned_iid: String = String((unowned_r.get("item", {}) as Dictionary).get("item_id", ""))
+	var unowned_send: Dictionary = rt.deliver_agent_letter_op("clover", "私寄无主物", "试试", unowned_iid)
+	_check(not bool(unowned_send.get("ok", true)) and String(unowned_send.get("reason", "")) == "unowned_item", "unowned_item_send_rejected", str(unowned_send))
+
+	# 6h. P0-2: Non-empty container (carrying child item) MUST be rejected!
+	var bag_cont_r: Dictionary = ws.item_ledger.create_item({
+		"kind": "container",
+		"title": "四叶的野餐篮",
+		"block_id": "prop_picnic_basket",
+		"owner_id": "clover",
+		"owner_scope": "private",
+		"state": {"container_capacity": 4},
+		"location": {"kind": "backpack", "holder_id": "clover", "slot_idx": ws.item_ledger.find_free_backpack_slot("clover")},
+	})
+	var bag_cont_iid: String = String((bag_cont_r.get("item", {}) as Dictionary).get("item_id", ""))
+	var inner_child_r: Dictionary = ws.item_ledger.create_item({
+		"kind": "fruit",
+		"title": "篮中借来的果子",
+		"block_id": "prop_bread_basket",
+		"owner_id": "marina",
+		"owner_scope": "private",
+		"location": {"kind": "container", "container_id": bag_cont_iid, "slot_idx": 0},
+	})
+	_check(bool(inner_child_r.get("ok", false)), "created_nonempty_container_for_security_test")
+	var cont_send: Dictionary = rt.deliver_agent_letter_op("clover", "寄非空容器", "试试", bag_cont_iid)
+	_check(not bool(cont_send.get("ok", true)) and String(cont_send.get("reason", "")) == "container_not_empty", "nonempty_container_send_rejected", str(cont_send))
+
+	# 6i. Escrow mail_id mismatch rejected (`attachment_escrow_mismatch`)!
+	var wrong_esc_letter: Dictionary = rt.mailbox.deliver_agent_letter("clover", "四叶", "错绑托管信", "测试托管校验", {
+		"existing_item_id": attached_iid, # actually bound to l1_id, NOT this mail!
+		"kind": "book",
+		"title": "冒领笔记",
+		"block_id": "prop_book_stack",
+	}, cur_d + 1)
+	var wrong_esc_mid: String = String((wrong_esc_letter.get("entry", {}) as Dictionary).get("mail_id", ""))
+	var wrong_esc_claim: Dictionary = rt.claim_mailbox_attachment_op(wrong_esc_mid, "player")
+	_check(not bool(wrong_esc_claim.get("ok", true)) and String(wrong_esc_claim.get("reason", "")) == "attachment_escrow_mismatch", "escrow_mail_id_mismatch_rejected", str(wrong_esc_claim))
+
+	# 6j. Legacy 8a90421 storage/player escrow migration works once and never duplicates!
+	var leg_item_r: Dictionary = ws.item_ledger.create_item({
+		"kind": "book",
+		"title": "旧版托管书",
+		"block_id": "prop_book_stack",
+		"owner_id": "clover",
+		"owner_scope": "private",
+		"location": {"kind": "storage", "owner_id": "player"},
+	})
+	var leg_iid: String = String((leg_item_r.get("item", {}) as Dictionary).get("item_id", ""))
+	var leg_mail_r: Dictionary = rt.mailbox.deliver_agent_letter("clover", "四叶", "旧档来信", "旧版存档附物", {
+		"existing_item_id": leg_iid,
+		"kind": "book",
+		"title": "旧版托管书",
+		"block_id": "prop_book_stack",
+	}, cur_d + 1)
+	var leg_mid: String = String((leg_mail_r.get("entry", {}) as Dictionary).get("mail_id", ""))
+	var leg_claim: Dictionary = rt.claim_mailbox_attachment_op(leg_mid, "player")
+	_check(bool(leg_claim.get("ok", false)) and String((ws.item_ledger.get_item(leg_iid).get("location", {}) as Dictionary).get("holder_id", "")) == "player", "legacy_storage_escrow_claim_migrates_cleanly", str(leg_claim))
+
+	# 6k. Selecting a text-only letter disables primary button & NEVER claims unselected parcels!
+	var text_only_r: Dictionary = rt.deliver_agent_letter_op("clover", "纯文字问候信", "只写了一段话，没有附带包裹。")
+	var text_only_mid: String = String((text_only_r.get("entry", {}) as Dictionary).get("mail_id", ""))
+
+	# 7. P1-5: Selecting text-only letter keeps primary button disabled and NEVER claims other parcels!
 	var target_parcel_id: String = String(sp_e.get("mail_id", ""))
 	hud.open_modal("mailbox")
 	await process_frame
+	hud.mailbox_modal.select_mail(text_only_mid)
+	await process_frame
+	_check(hud.mailbox_modal._claim_btn.disabled, "text_only_selection_disables_individual_claim_btn")
+	_check(hud.mailbox_modal._claim_all_btn.visible and hud.mailbox_modal._claim_all_btn.tone == "coral", "text_only_selection_promotes_batch_btn_as_sole_coral")
+	hud.mailbox_modal._on_claim_primary_pressed()
+	await process_frame
+	_check(not bool(rt.mailbox.get_entry(target_parcel_id).get("claimed", true)), "text_only_primary_press_never_claims_other_parcel")
+
 	hud.mailbox_modal.select_mail(target_parcel_id)
 	hud.mailbox_modal._on_claim_primary_pressed()
 	await process_frame
 	_check(bool(rt.mailbox.get_entry(target_parcel_id).get("claimed", false)), "selected_parcel_claimed_individually")
 	_check(not bool(rt.mailbox.get_entry(l1_id).get("claimed", true)), "unselected_letter_attachment_stayed_unclaimed")
 
-	# Also verify long letter preview keeps full text without truncation!
+	# Also verify 200+ char long letter is truly scrollable to bottom inside ScrollContainer!
 	hud.mailbox_modal.select_mail(l1_id)
-	await process_frame
+	for _lf in range(3):
+		await process_frame
 	_check(hud.mailbox_modal._letter_preview_lbl.text == long_body, "long_letter_full_text_preserved_in_scrollable_preview")
+	var sc_bar: VScrollBar = hud.mailbox_modal._letter_preview_scroll.get_v_scroll_bar()
+	var can_scroll_long: bool = hud.mailbox_modal._letter_preview_lbl.size.y > hud.mailbox_modal._letter_preview_scroll.size.y
+	_check(can_scroll_long and sc_bar != null and sc_bar.max_value > sc_bar.page, "long_200char_letter_actually_scrollable_to_end", "lbl_h=%.1f sc_h=%.1f" % [hud.mailbox_modal._letter_preview_lbl.size.y, hud.mailbox_modal._letter_preview_scroll.size.y])
 
 	# Claim the real agent letter attachment cleanly -> moves into player backpack
 	hud.mailbox_modal._on_claim_primary_pressed()
@@ -282,7 +386,7 @@ func _run_all() -> void:
 	hud.open_modal("")
 	await process_frame
 
-	# 8. P0-2 & P1-1: 45 unread letters backlog -> almanac protected, zero recursion on open, oldest parcel #46 still reachable & claimable!
+	# 8. P0-2 & P1-1: 65 unread letters ACTUALLY trigger MAX_ENTRIES=60 pruning -> almanac & unclaimed parcel survive, zero recursion!
 	var old_parcel_r: Dictionary = rt.deliver_offline_parcel_op("clover", "heart", {
 		"kind": "fruit",
 		"definition_id": "harvest_apple",
@@ -291,22 +395,38 @@ func _run_all() -> void:
 		"handheld_prop": "apple_fruit",
 	})
 	var old_parcel_id: String = String((old_parcel_r.get("entry", {}) as Dictionary).get("mail_id", ""))
-	for li in range(42):
+	for li in range(65):
 		rt.mailbox.deliver_agent_letter("clover", "四叶", "积压来信 #%d" % (li + 1), "第 %d 封海风短笺" % (li + 1), {}, cur_d + 1)
-	_check(not rt.mailbox.get_latest_almanac().is_empty(), "almanac_survives_42_unread_backlog")
+	_check(rt.mailbox.entries.size() <= MailboxServiceScript.MAX_ENTRIES, "65_unread_letters_triggered_pruning_cap", "size=%d" % rt.mailbox.entries.size())
+	_check(not rt.mailbox.get_latest_almanac().is_empty(), "almanac_survives_65_unread_pruning")
 	# Opening modal must NOT recurse or crash!
 	hud.open_modal("mailbox")
 	await process_frame
-	_check(hud.active_modal == "mailbox" and hud.mailbox_modal.visible, "opening_modal_with_42_unread_no_recursion")
+	_check(hud.active_modal == "mailbox" and hud.mailbox_modal.visible, "opening_modal_with_65_unread_no_recursion")
 	var all_listed: Array[Dictionary] = rt.mailbox.list_entries(0, false)
 	var found_old_parcel: bool = false
 	for me in all_listed:
 		if String(me.get("mail_id", "")) == old_parcel_id:
 			found_old_parcel = true
 			break
-	_check(found_old_parcel, "old_parcel_beyond_24_still_reachable_in_full_list", "total=%d" % all_listed.size())
+	_check(found_old_parcel, "old_parcel_beyond_24_survives_pruning_and_reachable", "total=%d" % all_listed.size())
 	hud.open_modal("")
 	await process_frame
+
+	# 8b. P2: Multi-day offline catchup (Day 2 -> Day 6) delivers BOTH Day 4 and Day 6 even-day offline parcels!
+	var multi_utc: int = maxi(int(ws.world_clock.utc_high_water), int(Time.get_unix_time_from_system())) + 4 * 86400
+	rt.advance_realtime_clock(multi_utc)
+	await process_frame
+	var saw_d4_parcel: bool = false
+	var saw_d6_parcel: bool = false
+	for ep in rt.mailbox.list_entries(0, false):
+		if String(ep.get("kind", "")) == "parcel":
+			var dd_k: String = String(ep.get("dedup_key", ""))
+			if dd_k.begins_with("offline_day_4_"):
+				saw_d4_parcel = true
+			elif dd_k.begins_with("offline_day_6_"):
+				saw_d6_parcel = true
+	_check(saw_d4_parcel and saw_d6_parcel, "multi_day_offline_delivers_all_even_day_parcels", "d4=%s d6=%s" % [str(saw_d4_parcel), str(saw_d6_parcel)])
 
 	# 9. Real guest visit (`visit_home_bundle_dict`) -> return home delivers postcard with mapped weather label + guest_sim journal fact!
 	var guest_bundle: Dictionary = {
@@ -337,7 +457,7 @@ func _run_all() -> void:
 	_check(obs_res.has("forecast_tonight") and not (obs_res.get("forecast_tonight", {}) as Dictionary).is_empty(), "gateway_observe_exposes_forecast_tonight")
 	_check(int(obs_res.get("mailbox_unread", 0)) >= 1, "gateway_observe_exposes_mailbox_unread")
 
-	# 11. Full-backpack claim fails cleanly without losing item
+	# 11. Full-backpack claim fails cleanly + batch partial-success feedback when 1 slot free for >=2 parcels!
 	var filler_ids: Array[String] = []
 	while true:
 		var free_s: int = ws.item_ledger.find_free_backpack_slot("player")
@@ -355,8 +475,18 @@ func _run_all() -> void:
 	_check(not bool(full_c.get("ok", true)) and String(full_c.get("reason", "")) == "backpack_full", "full_bag_claim_rejected_cleanly")
 	if not filler_ids.is_empty():
 		ws.item_ledger.consume_item(filler_ids[0])
+	# Now exactly 1 free slot while >=2 unclaimed parcels exist -> batch claim should report partial success accurately!
+	hud.open_modal("mailbox")
+	await process_frame
+	hud.mailbox_modal._on_claim_all_pressed()
+	await process_frame
+	_check("已收下 1 件" in hud.mailbox_modal._status_msg and "留在信箱" in hud.mailbox_modal._status_msg, "batch_partial_claim_reports_exact_counts", hud.mailbox_modal._status_msg)
+	if filler_ids.size() >= 2:
+		ws.item_ledger.consume_item(filler_ids[1])
 	var ok_c: Dictionary = rt.claim_mailbox_attachment_op(old_parcel_id, "player")
-	_check(bool(ok_c.get("ok", false)), "old_parcel_beyond_24_claimed_after_freeing_slot")
+	_check(bool(ok_c.get("ok", false)) or String(ok_c.get("reason", "")) == "already_claimed", "old_parcel_beyond_24_claimed_after_freeing_slot", str(ok_c))
+	hud.open_modal("")
+	await process_frame
 
 	# 12. Persistence roundtrip
 	var exported: Dictionary = rt.mailbox.export_state()

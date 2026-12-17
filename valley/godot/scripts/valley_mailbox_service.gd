@@ -472,9 +472,20 @@ func claim_attachment(mail_id: String, item_ledger, holder_id: String = "player"
 			if ex_it.is_empty():
 				return {"ok": false, "reason": "attachment_missing", "reason_zh": "这件随信附物已不在信箱中"}
 			var ex_loc: Dictionary = ex_it.get("location", {}) as Dictionary if ex_it.get("location", null) is Dictionary else {}
-			if String(ex_loc.get("kind", "")) != "storage" \
-				or String(ex_loc.get("owner_id", "")) != MAILBOX_ESCROW_OWNER \
-				or String(ex_loc.get("mail_id", "")) != clean_id:
+			var is_exact_escrow: bool = (
+				String(ex_loc.get("kind", "")) == "storage"
+				and String(ex_loc.get("owner_id", "")) == MAILBOX_ESCROW_OWNER
+				and String(ex_loc.get("mail_id", "")) == clean_id
+			)
+			# Backward-compatible migration for legacy 8a90421 saves that stored agent attachments under storage/player
+			var is_legacy_escrow: bool = (
+				String(ex_loc.get("kind", "")) == "storage"
+				and String(ex_loc.get("owner_id", "")) == target_holder
+				and String(ex_loc.get("mail_id", "")).is_empty()
+				and not String(e.get("sender_id", "")).strip_edges().is_empty()
+				and String(ex_it.get("owner_id", "")).strip_edges().to_lower() == String(e.get("sender_id", "")).strip_edges().to_lower()
+			)
+			if not is_exact_escrow and not is_legacy_escrow:
 				return {"ok": false, "reason": "attachment_escrow_mismatch", "reason_zh": "随信附物托管校验未通过"}
 			var mv_r: Dictionary = item_ledger.move_item_location(
 				existing_id,

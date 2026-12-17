@@ -1,0 +1,353 @@
+extends RefCounted
+class_name IsleTownHall
+## Resident Services Hall (升级版岛屿服务处 · 小葵柜台):
+##   - Stage 0 (Tent) -> Stage 1 (Resident Services Hall, upgrades at 05:00 once >= 3 villagers & Shop T1)
+##   - 16-beat Island Tune (0..15 note values)
+##   - 16x16 Island Flag (256 palette indices 0..15 -> ZERO pure black possible!)
+##   - 4 Authentic ACNH Island Ordinances (20,000 Bells, 1 active, effective next 05:00, pure integer math!)
+
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
+
+const ORDINANCE_FEE: int = 20000
+const VALID_ORDINANCES: PackedStringArray = ["", "beautiful", "early_bird", "night_owl", "bell_boom"]
+
+# Carbon's 16 warm zero-black flag colors (guaranteed pure_black_px == 0!)
+const FLAG_PALETTE_HEX: PackedStringArray = [
+	"#FAF4E6", "#F2DFAB", "#E5816E", "#D26563",
+	"#DFB553", "#95B04C", "#68AEA8", "#9CCEE8",
+	"#5E7EB2", "#A199B9", "#EED1C6", "#C99862",
+	"#876652", "#94A0B0", "#583733", "#422A2D",
+]
+
+# 0..12 = Low G..High E scale; 13 = sustain "—"; 14 = rest "·"; 15 = random playful "?"
+const DEFAULT_TUNE: Array[int] = [3, 5, 7, 13, 10, 8, 7, 13, 5, 7, 8, 10, 7, 13, 14, 14]
+const NOTE_LABELS: PackedStringArray = [
+	"5̣", "6̣", "7̣", "1", "2", "3", "4", "5", "6", "7", "1̇", "2̇", "3̇", "—", "·", "?",
+]
+const NOTE_SEMITONES: Array[int] = [
+	-5, -3, -1, 0, 2, 4, 5, 7, 9, 11, 12, 14, 16, -99, -99, 7,
+]
+
+var stage: int = 0 # 0 = Service Tent, 1 = Resident Services Hall
+var upgrade_pending_day: int = -1
+var tune: Array[int] = []
+var flag_pixels: PackedInt32Array = PackedInt32Array() # length 256 (16x16), values 0..15
+var active_ordinance: String = ""
+var pending_ordinance: String = "__none__" # "__none__" = no pending change; "" = repeal
+var ordinance_effective_day: int = -1
+
+
+func _init() -> void:
+	reset_fresh(0)
+
+
+func reset_fresh(_seed: int = 0) -> void:
+	stage = 0
+	upgrade_pending_day = -1
+	tune = DEFAULT_TUNE.duplicate()
+	flag_pixels = build_preset_flag(0)
+	active_ordinance = ""
+	pending_ordinance = "__none__"
+	ordinance_effective_day = -1
+
+
+static func build_preset_flag(preset_idx: int) -> PackedInt32Array:
+	## 4 Original warm pixel-art 16x16 island emblems (zero pure black!):
+	## 0 = 晴风麦穗 (Breeze Wheat), 1 = 双湾海浪 (Twin Waves), 2 = 红果苹果 (Sunny Apple), 3 = 星月夜空 (Starry Night)
+	var px := PackedInt32Array()
+	px.resize(256)
+	var p := posmod(preset_idx, 4)
+	if p == 0:
+		px.fill(0) # Cream bg
+		for y in range(16):
+			for x in range(16):
+				if y == 0 or y == 15 or x == 0 or x == 15:
+					px[y * 16 + x] = 6 # Teal border
+				elif y >= 11:
+					px[y * 16 + x] = 5 # Meadow hill
+				elif (x == 7 or x == 8) and y >= 4 and y <= 12:
+					px[y * 16 + x] = 4 # Golden wheat stem
+				elif (x == 5 or x == 6 or x == 9 or x == 10) and y in [4, 6, 8]:
+					px[y * 16 + x] = 1 # Wheat ears
+				elif (x == 12 and y == 3) or (x == 11 and y == 4) or (x == 12 and y == 4):
+					px[y * 16 + x] = 2 # Coral sun dot
+	elif p == 1:
+		for y in range(16):
+			for x in range(16):
+				if y < 7: px[y * 16 + x] = 7 # Sky blue
+				elif y < 11: px[y * 16 + x] = 6 if ((x + y) % 4 != 0) else 0 # Teal wave + foam
+				else: px[y * 16 + x] = 8 # Harbor navy
+				if x >= 10 and x <= 13 and y >= 2 and y <= 5:
+					px[y * 16 + x] = 4 # Warm sun
+	elif p == 2:
+		px.fill(1) # Butter cream
+		for y in range(16):
+			for x in range(16):
+				var dx := float(x) - 7.5
+				var dy := float(y) - 9.0
+				if dx * dx + dy * dy <= 22.0:
+					px[y * 16 + x] = 3 if dx > 1.5 else 2 # Coral/berry apple
+				if x == 7 and y >= 3 and y <= 5:
+					px[y * 16 + x] = 12 # Stem
+				if x >= 8 and x <= 11 and y >= 3 and y <= 4:
+					px[y * 16 + x] = 5 # Leaf
+	else:
+		px.fill(8) # Deep harbor sky
+		for y in range(16):
+			for x in range(16):
+				if y == 0 or y == 15 or x == 0 or x == 15:
+					px[y * 16 + x] = 4 # Gold frame
+				elif (x == 5 and y == 5) or (x == 6 and y == 4) or (x == 6 and y == 6) or (x == 5 and y == 7) or (x == 4 and y == 5) or (x == 4 and y == 6):
+					px[y * 16 + x] = 1 # Crescent moon
+				elif (x == 11 and y == 4) or (x == 10 and y == 10) or (x == 4 and y == 12):
+					px[y * 16 + x] = 4 # Stars
+	return px
+
+
+func build_flag_image() -> Image:
+	var img := Image.create(16, 16, false, Image.FORMAT_RGBA8)
+	for y in range(16):
+		for x in range(16):
+			var idx := clampi(flag_pixels[y * 16 + x] if y * 16 + x < flag_pixels.size() else 0, 0, FLAG_PALETTE_HEX.size() - 1)
+			img.set_pixel(x, y, Color.html(FLAG_PALETTE_HEX[idx]))
+	return img
+
+
+func set_tune(new_notes: Array) -> Dictionary:
+	if new_notes.size() != 16:
+		return {"ok": false, "reason": "bad_tune_length"}
+	var clean: Array[int] = []
+	for nv in new_notes:
+		clean.append(clampi(int(nv), 0, 15))
+	tune = clean
+	return {"ok": true, "tune": tune.duplicate()}
+
+
+func set_flag_pixels(new_px: PackedInt32Array) -> Dictionary:
+	if new_px.size() != 256:
+		return {"ok": false, "reason": "bad_flag_size"}
+	var clean := PackedInt32Array()
+	clean.resize(256)
+	for i in range(256):
+		clean[i] = clampi(int(new_px[i]), 0, FLAG_PALETTE_HEX.size() - 1)
+	flag_pixels = clean
+	return {"ok": true}
+
+
+func request_hall_upgrade(villager_count: int, shop_stage: int, cur_day_key: int, immediate: bool = false) -> Dictionary:
+	if stage >= 1:
+		return {"ok": false, "reason": "already_upgraded"}
+	if villager_count < 3 or shop_stage < 1:
+		return {"ok": false, "reason": "prereq_not_met", "need_villagers": 3, "need_shop_t1": true}
+	if immediate:
+		stage = 1
+		upgrade_pending_day = -1
+		return {"ok": true, "stage": 1, "immediate": true}
+	upgrade_pending_day = cur_day_key + 1
+	return {"ok": true, "scheduled_day": upgrade_pending_day}
+
+
+func enact_ordinance(ord_id: String, cur_day_key: int, wallet: IsleWalletScript, nook_miles: IsleNookMilesScript = null, immediate_for_test: bool = false) -> Dictionary:
+	if not (ord_id in VALID_ORDINANCES):
+		return {"ok": false, "reason": "invalid_ordinance"}
+	if stage < 1 and not immediate_for_test:
+		return {"ok": false, "reason": "need_town_hall"}
+	if ord_id == active_ordinance and pending_ordinance == "__none__":
+		return {"ok": false, "reason": "already_active"}
+	if ord_id == pending_ordinance:
+		return {"ok": false, "reason": "already_pending"}
+	if wallet == null:
+		return {"ok": false, "reason": "missing_wallet"}
+	if not ord_id.is_empty():
+		if not wallet.spend_any(ORDINANCE_FEE):
+			return {"ok": false, "reason": "insufficient_bells"}
+	if immediate_for_test:
+		active_ordinance = ord_id
+		pending_ordinance = "__none__"
+		ordinance_effective_day = -1
+	else:
+		pending_ordinance = ord_id
+		ordinance_effective_day = cur_day_key + 1
+	if nook_miles != null and not ord_id.is_empty():
+		nook_miles.record_stat("ordinances_enacted", 1)
+	return {"ok": true, "active": active_ordinance, "pending": pending_ordinance, "effective_day": ordinance_effective_day}
+
+
+func on_day_rollover(day_key: int, villager_count: int, shop_stage: int) -> Dictionary:
+	var summary := {"hall_upgraded": false, "ordinance_changed": false, "active_ordinance": active_ordinance}
+	if stage == 0:
+		if (upgrade_pending_day >= 0 and day_key >= upgrade_pending_day) or (villager_count >= 3 and shop_stage >= 1):
+			stage = 1
+			upgrade_pending_day = -1
+			summary["hall_upgraded"] = true
+	if pending_ordinance != "__none__" and day_key >= ordinance_effective_day:
+		active_ordinance = pending_ordinance
+		pending_ordinance = "__none__"
+		ordinance_effective_day = -1
+		summary["ordinance_changed"] = true
+		summary["active_ordinance"] = active_ordinance
+	return summary
+
+
+# Pure Ordinance Getters (Opus Invariant #4 — live reads, pure integer math!)
+func get_shop_hours() -> Vector2i:
+	if active_ordinance == "early_bird":
+		return Vector2i(7, 22)
+	if active_ordinance == "night_owl":
+		return Vector2i(8, 23)
+	return Vector2i(8, 22)
+
+
+func is_bell_boom() -> bool:
+	return active_ordinance == "bell_boom"
+
+
+func is_beautiful_island() -> bool:
+	return active_ordinance == "beautiful"
+
+
+func apply_buy_price(base_price: int) -> int:
+	if base_price <= 0 or active_ordinance != "bell_boom":
+		return base_price
+	return int((base_price * 6 + 4) / 5)
+
+
+func apply_sell_unit_price(unit_price: int) -> int:
+	if unit_price <= 0 or active_ordinance != "bell_boom":
+		return unit_price
+	return int((unit_price * 6) / 5)
+
+
+func encode_flag_hex() -> String:
+	var parts := PackedStringArray()
+	for i in range(256):
+		var v := clampi(flag_pixels[i] if i < flag_pixels.size() else 0, 0, 15)
+		parts.append("%x" % v)
+	return "".join(parts)
+
+
+func decode_flag_hex(hex_s: String) -> PackedInt32Array:
+	var out := PackedInt32Array()
+	out.resize(256)
+	if hex_s.length() != 256:
+		return build_preset_flag(0)
+	for i in range(256):
+		var ch := hex_s.substr(i, 1).to_lower()
+		var idx := "0123456789abcdef".find(ch)
+		out[i] = clampi(idx if idx >= 0 else 0, 0, 15)
+	return out
+
+
+func to_dict() -> Dictionary:
+	return {
+		"_v": 1,
+		"stage": stage,
+		"upgrade_pending_day": upgrade_pending_day,
+		"tune": tune.duplicate(),
+		"flag_hex": encode_flag_hex(),
+		"active_ordinance": active_ordinance,
+		"pending_ordinance": pending_ordinance,
+		"ordinance_effective_day": ordinance_effective_day,
+	}
+
+
+func from_dict(d: Dictionary) -> void:
+	reset_fresh(0)
+	stage = clampi(int(d.get("stage", 0)), 0, 1)
+	upgrade_pending_day = int(d.get("upgrade_pending_day", -1))
+	var t_in: Variant = d.get("tune", [])
+	if t_in is Array and (t_in as Array).size() == 16:
+		tune.clear()
+		for nv in (t_in as Array):
+			tune.append(clampi(int(nv), 0, 15))
+	var fh := String(d.get("flag_hex", ""))
+	if fh.length() == 256:
+		flag_pixels = decode_flag_hex(fh)
+	var ao := String(d.get("active_ordinance", ""))
+	if ao in VALID_ORDINANCES:
+		active_ordinance = ao
+	var po := String(d.get("pending_ordinance", "__none__"))
+	if po == "__none__" or (po in VALID_ORDINANCES):
+		pending_ordinance = po
+	ordinance_effective_day = int(d.get("ordinance_effective_day", -1))
+
+
+const NOTE_FREQS_HZ: PackedFloat32Array = [
+	196.00, 220.00, 246.94, 261.63, 293.66, 329.63, 349.23,
+	392.00, 440.00, 493.88, 523.25, 587.33, 659.25,
+]
+
+
+static func get_note_freq_hz(note_idx: int) -> float:
+	## Exact pitched frequency in Hz for Island Tune steps 0..12 (G3..E5 diatonic); returns 0.0 for sustain (13) / rest (14).
+	if note_idx == 15:
+		return NOTE_FREQS_HZ[posmod(Time.get_ticks_msec() / 17, NOTE_FREQS_HZ.size())]
+	if note_idx >= 0 and note_idx < NOTE_FREQS_HZ.size():
+		return NOTE_FREQS_HZ[note_idx]
+	return 0.0
+
+
+static func build_tune_playback_events(notes: Array, beat_sec: float = 0.18) -> Array[Dictionary]:
+	## Converts a 16-beat Island Tune array into pitched events [{step, note_idx, hz, duration_sec}] honoring sustain (13) & rest (14)!
+	var out: Array[Dictionary] = []
+	var n := mini(16, notes.size())
+	var i := 0
+	while i < n:
+		var nv := int(notes[i])
+		if nv == 14 or nv == 13:
+			i += 1
+			continue
+		var dur := beat_sec
+		var j := i + 1
+		while j < n and int(notes[j]) == 13:
+			dur += beat_sec
+			j += 1
+		out.append({"step": i, "note_idx": nv, "hz": get_note_freq_hz(nv), "duration_sec": dur})
+		i = j
+	return out
+
+
+static func play_pitched_note(host: Node, note_idx: int, duration_sec: float = 0.22) -> void:
+	## Synthesizes a warm wooden-celesta pitched tone at the exact diatonic Hz frequency (zero external audio files needed!).
+	if host == null or not host.is_inside_tree() or DisplayServer.get_name() == "headless":
+		return
+	var hz := get_note_freq_hz(note_idx)
+	if hz <= 0.0:
+		return
+	var sr := 22050
+	var dur := clampf(duration_sec, 0.12, 3.6)
+	var samples := int(float(sr) * dur)
+	var pcm := PackedByteArray()
+	pcm.resize(samples * 2)
+	for s in range(samples):
+		var t := float(s) / float(sr)
+		var env := minf(1.0, t / 0.012) * exp(-t * (4.2 / maxf(0.18, dur)))
+		var wave := (sin(TAU * hz * t) * 0.72 + sin(TAU * hz * 2.0 * t) * 0.20 + sin(TAU * hz * 3.0 * t) * 0.06) * env * 0.32
+		var iv := clampi(int(round(wave * 32767.0)), -32768, 32767)
+		pcm[s * 2] = iv & 0xFF
+		pcm[s * 2 + 1] = (iv >> 8) & 0xFF
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = sr
+	wav.stereo = false
+	wav.data = pcm
+	var p := AudioStreamPlayer.new()
+	p.stream = wav
+	p.volume_db = -8.0
+	host.add_child(p)
+	p.finished.connect(p.queue_free)
+	p.play()
+
+
+func validate_state() -> Array[String]:
+	var errs: Array[String] = []
+	if stage < 0 or stage > 1:
+		errs.append("invalid_town_hall_stage")
+	if tune.size() != 16:
+		errs.append("invalid_island_tune_length")
+	if flag_pixels.size() != 256:
+		errs.append("invalid_island_flag_size")
+	if not (active_ordinance in VALID_ORDINANCES):
+		errs.append("invalid_ordinance")
+	return errs

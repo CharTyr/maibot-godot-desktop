@@ -156,14 +156,11 @@ func shoot_balloon(player_cell: Vector2i, pockets: IslePocketsScript, tile_map: 
 	if dist > 6.5:
 		return {"ok": false, "reason": "too_far", "dist": dist}
 
-	var col := balloon_color
-	balloon_active = false
-	balloons_popped += 1
-	var dur := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
-	if nook_miles != null:
-		nook_miles.record_stat("balloons_popped", 1)
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
 
-	# Find safe land cell inside 3x3 around balloon shadow (splashes if over water/cluttered!)
+	var col := balloon_color
+	# Find safe land cell inside 3x3 around balloon shadow BEFORE mutating balloon state!
 	var drop_spots: Array[Vector2i] = []
 	if tile_map.get_walkable_land(bc.x, bc.y) and tile_map.get_any_placement_at(bc.x, bc.y).is_empty():
 		drop_spots.append(bc)
@@ -171,13 +168,19 @@ func shoot_balloon(player_cell: Vector2i, pockets: IslePocketsScript, tile_map: 
 		drop_spots = trees.find_free_drop_cells(bc.x, bc.y, 1)
 
 	if drop_spots.is_empty():
-		return {"ok": true, "popped": true, "splashed": true, "color": col, "tool_broke": bool(dur.get("broke", false))}
+		balloon_active = false
+		balloons_popped += 1
+		var dur_sp := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
+		if nook_miles != null:
+			nook_miles.record_stat("balloons_popped", 1)
+		return {"ok": true, "popped": true, "splashed": true, "color": col, "tool_broke": bool(dur_sp.get("broke", false))}
 
 	var dc := drop_spots[0]
-	var rng := IsleRngScript.for_stream(world_seed, "balloon_loot", balloons_popped)
+	var next_pop := balloons_popped + 1
+	var rng := IsleRngScript.for_stream(world_seed, "balloon_loot", next_pop)
 	var meta := {"color": col, "loot_seed": rng.randi_range(1, 999999)}
-	var pid := "present_%d_%d_%d" % [balloons_popped, dc.x, dc.y]
-	tile_map.add_placement({
+	var pid := "present_%d_%d_%d" % [next_pop, dc.x, dc.y]
+	var placed := tile_map.add_placement({
 		"id": pid,
 		"kind": "ground_item",
 		"cx": dc.x,
@@ -189,6 +192,13 @@ func shoot_balloon(player_cell: Vector2i, pockets: IslePocketsScript, tile_map: 
 		"qty": 1,
 		"meta": meta,
 	})
+	if not placed:
+		return {"ok": false, "reason": "drop_placement_failed"}
+	balloon_active = false
+	balloons_popped = next_pop
+	var dur := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
+	if nook_miles != null:
+		nook_miles.record_stat("balloons_popped", 1)
 	return {"ok": true, "popped": true, "splashed": false, "color": col, "drop_cell": dc, "placement_id": pid, "tool_broke": bool(dur.get("broke", false))}
 
 

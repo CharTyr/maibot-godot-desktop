@@ -114,17 +114,23 @@ func _is_point_walkable_from(tile_map: IsleTileMapScript, from_cell: Vector2i, w
 	var max_z := IsleTileMapScript.ORIGIN_Z + float(IsleTileMapScript.HEIGHT) * IsleTileMapScript.TILE_SIZE_M - 0.4
 	if wx < min_x or wx > max_x or wz < min_z or wz > max_z:
 		return false
-	# Check center + actor radius margin against non-walkable tiles and cliff drops
+	# Check center + actor radius margin against non-walkable tiles, cliffs, AND ramp cheek walls (shared w/ IsleTileNav!)
+	var nav_cls = preload("res://scripts/isle/world/isle_tile_nav.gd")
 	for off in [Vector2.ZERO, Vector2(ACTOR_RADIUS_M, 0), Vector2(-ACTOR_RADIUS_M, 0), Vector2(0, ACTOR_RADIUS_M), Vector2(0, -ACTOR_RADIUS_M)]:
 		var c := IsleTileMapScript.world_to_cell(wx + off.x, wz + off.y)
 		if not tile_map.get_walkable_land(c.x, c.y):
 			return false
-		var h0 := tile_map.get_height(from_cell.x, from_cell.y)
-		var h1 := tile_map.get_height(c.x, c.y)
-		var dh := absi(h1 - h0)
-		if dh > 1:
-			return false
-		if dh == 1 and not ((h0 == 0 and h1 == 1) or (h0 == 1 and h1 == 0)):
-			if tile_map.get_ramp_at(from_cell.x, from_cell.y).is_empty() and tile_map.get_ramp_at(c.x, c.y).is_empty():
-				return false
+		if c != from_cell:
+			var step_v := c - from_cell
+			if absi(step_v.x) <= 1 and absi(step_v.y) <= 1 and (step_v.x == 0 or step_v.y == 0):
+				if String(nav_cls.can_step_between_cells(tile_map, from_cell, c, false)).is_empty():
+					return false
+			else:
+				# Diagonal corner: both orthogonal intermediate steps must respect cheek walls & cliff steps
+				var mid_x := Vector2i(c.x, from_cell.y)
+				var mid_z := Vector2i(from_cell.x, c.y)
+				var ok_a := tile_map.get_walkable_land(mid_x.x, mid_x.y) and not String(nav_cls.can_step_between_cells(tile_map, from_cell, mid_x, false)).is_empty() and not String(nav_cls.can_step_between_cells(tile_map, mid_x, c, false)).is_empty()
+				var ok_b := tile_map.get_walkable_land(mid_z.x, mid_z.y) and not String(nav_cls.can_step_between_cells(tile_map, from_cell, mid_z, false)).is_empty() and not String(nav_cls.can_step_between_cells(tile_map, mid_z, c, false)).is_empty()
+				if not ok_a and not ok_b:
+					return false
 	return true

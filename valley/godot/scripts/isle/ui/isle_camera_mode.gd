@@ -374,7 +374,7 @@ func _draw() -> void:
 
 		# Clean live top-left camera telemetry pill (no redundant "景别" prefix!)
 		var yaw_deg := float(camera_rig.call("get_current_yaw_deg")) if (camera_rig != null and camera_rig.has_method("get_current_yaw_deg")) else 0.0
-		var yaw_s := "正中" if absf(yaw_deg) < 1.0 else ("左斜 %d°" % int(roundf(absf(yaw_deg))) if yaw_deg < 0.0 else "右斜 %d°" % int(roundf(yaw_deg)))
+		var yaw_s := "正中" if absf(yaw_deg) < 1.0 else ("左斜" if yaw_deg < 0.0 else "右斜")
 		var tel := "%s景 · %s · %s" % [ZOOM_LABELS[_zoom_idx], yaw_s, String(FILTER_PRESETS[_filter_idx]["label"])]
 		var pill_w := clampf(M.measure_text_px(tel, 12) + 32.0, 140.0, 210.0)
 		var pill_r := Rect2(vf.position.x + (14.0 if _is_compact else 18.0), vf.position.y + (12.0 if _is_compact else 14.0), pill_w, 22.0)

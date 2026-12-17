@@ -13,11 +13,19 @@ const DIRS_DIAG := [Vector2i(1, 1), Vector2i(-1, 1), Vector2i(1, -1), Vector2i(-
 var tile_map: IsleTileMapScript
 var _walkable_bits: PackedByteArray = PackedByteArray()
 var last_patch_ms: float = 0.0
+var built_revision: int = -1
+var _dirty_acres: Dictionary = {} # Vector2i -> true
 
 
 func setup(p_tile_map: IsleTileMapScript) -> void:
 	tile_map = p_tile_map
 	rebuild_all()
+
+
+func mark_acres_dirty(acres: Array) -> void:
+	for a in acres:
+		if a is Vector2i:
+			_dirty_acres[a as Vector2i] = true
 
 
 func rebuild_all() -> float:
@@ -29,11 +37,13 @@ func rebuild_all() -> float:
 	for cz in range(IsleTileMapScript.HEIGHT):
 		for cx in range(IsleTileMapScript.WIDTH):
 			_walkable_bits[IsleTileMapScript.idx(cx, cz)] = 1 if tile_map.get_walkable_land(cx, cz) else 0
+	_dirty_acres.clear()
+	built_revision = tile_map.terrain_revision
 	last_patch_ms = float(Time.get_ticks_usec() - t0) / 1000.0
 	return last_patch_ms
 
 
-func patch_acre(ax: int, az: int) -> float:
+func patch_acre(ax: int, az: int, advance_revision: bool = true) -> float:
 	if tile_map == null:
 		return 0.0
 	var t0 := Time.get_ticks_usec()
@@ -44,8 +54,24 @@ func patch_acre(ax: int, az: int) -> float:
 	for cz in range(z0, z1):
 		for cx in range(x0, x1):
 			_walkable_bits[IsleTileMapScript.idx(cx, cz)] = 1 if tile_map.get_walkable_land(cx, cz) else 0
+	_dirty_acres.erase(Vector2i(ax, az))
+	if advance_revision and _dirty_acres.is_empty():
+		built_revision = tile_map.terrain_revision
 	last_patch_ms = float(Time.get_ticks_usec() - t0) / 1000.0
 	return last_patch_ms
+
+
+func patch_acres(acres: Array) -> float:
+	var total_ms := 0.0
+	mark_acres_dirty(acres)
+	for a in acres:
+		if a is Vector2i:
+			var av := a as Vector2i
+			total_ms += patch_acre(av.x, av.y, false)
+	if tile_map != null and _dirty_acres.is_empty():
+		built_revision = tile_map.terrain_revision
+	last_patch_ms = total_ms
+	return total_ms
 
 
 func is_walkable(cx: int, cz: int) -> bool:
@@ -54,26 +80,55 @@ func is_walkable(cx: int, cz: int) -> bool:
 	return _walkable_bits[IsleTileMapScript.idx(cx, cz)] == 1
 
 
-func _can_step_elevation(from_c: Vector2i, to_c: Vector2i, allow_ladder: bool) -> String:
-	var h0 := tile_map.get_height(from_c.x, from_c.y)
-	var h1 := tile_map.get_height(to_c.x, to_c.y)
+static func _step_matches_ramp_axis(step: Vector2i, ramp_dir: String) -> bool:
+	## Opus G3/#3: Ramps may ONLY be climbed/descended along their declared axis (zero side-climbing!).
+	if ramp_dir == "north" or ramp_dir == "south":
+		return step.x == 0 and absi(step.y) == 1
+	if ramp_dir == "east" or ramp_dir == "west":
+		return step.y == 0 and absi(step.x) == 1
+	return false
+
+
+static func can_step_between_cells(tm: IsleTileMapScript, from_c: Vector2i, to_c: Vector2i, allow_ladder: bool = false) -> String:
+	## Single authoritative transition rule shared by BOTH A* (IsleTileNav) AND direct movement (IsleMotor)!
+	## Enforces ramp cheek walls at ALL heights (blocks side-entry & side-exit, while permitting lateral steps
+	## between two side-by-side tiles of the SAME 2-wide staircase!).
+	if tm == null:
+		return ""
+	if from_c == to_c:
+		return "walk"
+	var step := to_c - from_c
+	var r0 := tm.get_ramp_at(from_c.x, from_c.y)
+	var r1 := tm.get_ramp_at(to_c.x, to_c.y)
+	var h0 := tm.get_height(from_c.x, from_c.y)
+	var h1 := tm.get_height(to_c.x, to_c.y)
 	var dh := absi(h1 - h0)
+	if not r0.is_empty() and r1.is_empty():
+		if not _step_matches_ramp_axis(step, String(r0.get("dir", ""))):
+			return ""
+	elif not r1.is_empty() and r0.is_empty():
+		if not _step_matches_ramp_axis(step, String(r1.get("dir", ""))):
+			return ""
+	elif not r0.is_empty() and not r1.is_empty():
+		# Two adjacent ramp cells: allow lateral crossing only if SAME direction & height (2-wide staircase!)
+		if String(r0.get("dir", "")) != String(r1.get("dir", "")) or dh != 0:
+			return ""
 	if dh == 0:
 		return "walk"
-	# Beach (0) <-> L1 grass (1) is a seamless gentle coastal step
 	if (h0 == 0 and h1 == 1) or (h0 == 1 and h1 == 0):
 		return "walk"
 	if dh == 1:
-		# Check incline ramp on either cell connecting the two heights
-		var r0 := tile_map.get_ramp_at(from_c.x, from_c.y)
-		if not r0.is_empty():
+		if not r0.is_empty() and _step_matches_ramp_axis(step, String(r0.get("dir", ""))):
 			return "walk"
-		var r1 := tile_map.get_ramp_at(to_c.x, to_c.y)
-		if not r1.is_empty():
+		if not r1.is_empty() and _step_matches_ramp_axis(step, String(r1.get("dir", ""))):
 			return "walk"
 		if allow_ladder:
 			return "ladder"
 	return ""
+
+
+func _can_step_elevation(from_c: Vector2i, to_c: Vector2i, allow_ladder: bool) -> String:
+	return can_step_between_cells(tile_map, from_c, to_c, allow_ladder)
 
 
 func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = false, allow_ladder: bool = false, max_expansions: int = 4096) -> Dictionary:

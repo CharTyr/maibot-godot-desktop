@@ -466,6 +466,58 @@ class MaiValleyResidentClient:
             queue_mode="replace",
         )
 
+    # --- MaiValley ACNH Isle AI-Native Living & Procedural Creation Verbs ---
+
+    def create_ugc_item(
+        self,
+        name: str,
+        place: str,
+        fp: List[int],
+        tags: List[str],
+        blueprint: Dict[str, Any],
+        *,
+        dry_run: bool = False,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "create_ugc_item",
+            {
+                "name": str(name),
+                "place": str(place),
+                "fp": [int(fp[0]), int(fp[1])],
+                "tags": [str(t) for t in tags],
+                "blueprint": dict(blueprint),
+                "dry_run": bool(dry_run),
+            },
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
+            queue_mode="replace",
+        )
+
+    def fish(self, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
+        return self.action_submit("fish", {}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+
+    def water_flower(self, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
+        return self.action_submit("water_flower", {}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+
+    def shake_tree(self, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
+        return self.action_submit("shake_tree", {}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+
+    def react(self, reaction: str, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
+        return self.action_submit("react", {"reaction": str(reaction)}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+
+    def donate_project(self, bells: int = 500, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
+        return self.action_submit("donate_project", {"bells": int(bells)}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+
+    def gift_player(self, item_id: str, *, note: str = "", request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
+        args: Dict[str, Any] = {"item_id": str(item_id)}
+        if note:
+            args["note"] = str(note)
+        return self.action_submit("gift_player", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+
 
 if __name__ == "__main__":
     import argparse

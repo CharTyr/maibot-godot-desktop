@@ -25,6 +25,11 @@ const IsleCameraModeScript = preload("res://scripts/isle/ui/isle_camera_mode.gd"
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleInteriorDecorUiScript = preload("res://scripts/isle/ui/isle_interior_decor_ui.gd")
 const IsleContextMenuScript = preload("res://scripts/isle/ui/isle_context_menu.gd")
+const IsleTownHallModalScript = preload("res://scripts/isle/ui/isle_town_hall_modal.gd")
+const IsleReactionsUiScript = preload("res://scripts/isle/ui/isle_reactions_ui.gd")
+const IsleVillagerModalScript = preload("res://scripts/isle/ui/isle_villager_modal.gd")
+const IsleGiftPickerModalScript = preload("res://scripts/isle/ui/isle_gift_picker_modal.gd")
+const IsleAirportModalScript = preload("res://scripts/isle/ui/isle_airport_modal.gd")
 
 signal interact_requested()
 signal world_context_action_selected(action: Dictionary)
@@ -67,6 +72,22 @@ signal interior_room_switch_requested(room_id: String)
 signal mailbox_mark_read_requested(mail_id: String)
 signal mailbox_claim_requested(mail_id: String)
 signal camera_photo_saved(photo_path: String)
+signal town_hall_save_tune_requested(notes: Array)
+signal town_hall_save_flag_requested(pixels: PackedInt32Array)
+signal town_hall_ordinance_requested(ord_id: String)
+signal town_hall_start_bridge_requested(style_id: String)
+signal town_hall_start_incline_requested(style_id: String)
+signal town_hall_donate_project_requested(amount: int)
+signal town_hall_cancel_project_requested()
+signal town_hall_buy_plot_requested()
+signal reaction_triggered(reaction_id: String)
+signal villager_gift_requested(vid: String, pocket_slot: int, auto_wrap: bool)
+signal gift_picker_opened(vid: String)
+signal gift_picker_closed(vid: String)
+signal villager_visit_house_requested(vid: String)
+signal villager_recruit_requested(vid: String)
+signal airport_depart_tour_requested()
+signal airport_return_home_requested()
 
 var hud: IsleHudScript
 var context_menu: IsleContextMenuScript
@@ -87,6 +108,11 @@ var nook_stop_modal: IsleNookStopModalScript
 var home_modal: IsleHomeModalScript
 var mailbox_modal: IsleMailboxModalScript
 var camera_mode: IsleCameraModeScript
+var town_hall_modal: IsleTownHallModalScript
+var reactions_ui: IsleReactionsUiScript
+var villager_modal: IsleVillagerModalScript
+var gift_picker_modal: IsleGiftPickerModalScript
+var airport_modal: IsleAirportModalScript
 
 var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
@@ -106,7 +132,7 @@ func _sync_viewport_sizes() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_last_vp_size = vs
-	for c in [hud, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode]:
+	for c in [hud, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -203,6 +229,26 @@ func _ensure_built() -> void:
 	camera_mode.name = "IsleCameraMode"
 	add_child(camera_mode)
 
+	town_hall_modal = IsleTownHallModalScript.new()
+	town_hall_modal.name = "IsleTownHallModal"
+	add_child(town_hall_modal)
+
+	reactions_ui = IsleReactionsUiScript.new()
+	reactions_ui.name = "IsleReactionsUi"
+	add_child(reactions_ui)
+
+	villager_modal = IsleVillagerModalScript.new()
+	villager_modal.name = "IsleVillagerModal"
+	add_child(villager_modal)
+
+	gift_picker_modal = IsleGiftPickerModalScript.new()
+	gift_picker_modal.name = "IsleGiftPickerModal"
+	add_child(gift_picker_modal)
+
+	airport_modal = IsleAirportModalScript.new()
+	airport_modal.name = "IsleAirportModal"
+	add_child(airport_modal)
+
 	_sync_viewport_sizes()
 	if get_viewport() != null:
 		get_viewport().size_changed.connect(_sync_viewport_sizes)
@@ -266,6 +312,37 @@ func _ensure_built() -> void:
 	camera_mode.photo_saved.connect(func(pp: String) -> void: camera_photo_saved.emit(pp))
 	camera_mode.mode_closed.connect(_sync_hud_modal_flags)
 
+	town_hall_modal.save_tune_requested.connect(func(n: Array) -> void: town_hall_save_tune_requested.emit(n))
+	town_hall_modal.save_flag_requested.connect(func(p: PackedInt32Array) -> void: town_hall_save_flag_requested.emit(p))
+	town_hall_modal.enact_ordinance_requested.connect(func(o: String) -> void: town_hall_ordinance_requested.emit(o))
+	town_hall_modal.start_bridge_requested.connect(func(s: String) -> void: town_hall_start_bridge_requested.emit(s))
+	town_hall_modal.start_incline_requested.connect(func(s: String) -> void: town_hall_start_incline_requested.emit(s))
+	town_hall_modal.donate_project_requested.connect(func(a: int) -> void: town_hall_donate_project_requested.emit(a))
+	town_hall_modal.cancel_project_requested.connect(func() -> void: town_hall_cancel_project_requested.emit())
+	town_hall_modal.buy_plot_requested.connect(func() -> void: town_hall_buy_plot_requested.emit())
+	town_hall_modal.closed.connect(_sync_hud_modal_flags)
+
+	reactions_ui.reaction_triggered.connect(func(rid: String) -> void: reaction_triggered.emit(rid))
+	reactions_ui.closed.connect(_sync_hud_modal_flags)
+
+	villager_modal.gift_villager_requested.connect(func(vid: String) -> void:
+		var nm := villager_modal.db.get_npc_name(vid) if villager_modal.db != null else vid
+		open_gift_picker(vid, nm)
+	)
+	villager_modal.visit_house_requested.connect(func(vid: String) -> void: villager_visit_house_requested.emit(vid))
+	villager_modal.recruit_camper_requested.connect(func(vid: String) -> void: villager_recruit_requested.emit(vid))
+	villager_modal.closed.connect(_sync_hud_modal_flags)
+
+	gift_picker_modal.gift_confirmed.connect(func(vid: String, sl: int, aw: bool) -> void: villager_gift_requested.emit(vid, sl, aw))
+	gift_picker_modal.closed.connect(func() -> void:
+		_sync_hud_modal_flags()
+		gift_picker_closed.emit(gift_picker_modal.target_vid)
+	)
+
+	airport_modal.depart_tour_requested.connect(func() -> void: airport_depart_tour_requested.emit())
+	airport_modal.return_home_requested.connect(func() -> void: airport_return_home_requested.emit())
+	airport_modal.closed.connect(_sync_hud_modal_flags)
+
 	pocket_modal.action_requested.connect(func(a: String, s: int, e: Dictionary) -> void: pocket_action_requested.emit(a, s, e))
 	pocket_modal.closed.connect(_sync_hud_modal_flags)
 
@@ -328,6 +405,15 @@ func setup_m3(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, on
 	mailbox_modal.setup(db, mailbox, thumb_baker)
 
 
+func setup_m4(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, town_hall: Variant, construction: Variant, villagers: Variant, mystery_tour: Variant, autonomy: Variant, gateway: Variant, thumb_baker: Variant = null, catalog: ValleyCatalog = null) -> void:
+	town_hall_modal.setup(db, town_hall, construction, wallet, villagers, thumb_baker)
+	town_hall_modal.tile_map = hud.tile_map
+	reactions_ui.setup(db, villagers)
+	villager_modal.setup(db, villagers, clock, autonomy, gateway, thumb_baker, catalog)
+	gift_picker_modal.setup(db, pockets, thumb_baker)
+	airport_modal.setup(pockets, mystery_tour, villagers)
+
+
 func setup_interior(game: Node, catalog: ValleyCatalog, db: Variant, pockets: Variant, home: Variant, stage: Variant, ctrl: Node, actor: ValleyResidentActor, thumb_baker: Variant = null) -> void:
 	decor_ui.setup(game, catalog, db, pockets, home, stage, ctrl, actor, thumb_baker)
 
@@ -341,7 +427,8 @@ func is_any_modal_open() -> bool:
 		or map_modal.is_open or passport_modal.is_open or onboarding_ui.visible \
 		or tool_ring_ui.is_open or diy_modal.is_open or critterpedia_modal.is_open or museum_modal.is_open \
 		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or mailbox_modal.is_open \
-		or camera_mode.is_open or decor_ui.is_open
+		or camera_mode.is_open or decor_ui.is_open \
+		or town_hall_modal.is_open or reactions_ui.is_open or villager_modal.is_open or gift_picker_modal.is_open or airport_modal.is_open
 
 
 func is_input_blocked() -> bool:
@@ -383,6 +470,52 @@ func close_all_modals() -> void:
 	if mailbox_modal.is_open: mailbox_modal.close_modal()
 	if camera_mode.is_open: camera_mode.close_mode()
 	if decor_ui.is_open: decor_ui.close_mode()
+	if town_hall_modal.is_open: town_hall_modal.close_modal()
+	if reactions_ui.is_open: reactions_ui.close_wheel()
+	if villager_modal.is_open: villager_modal.close_modal()
+	if gift_picker_modal.is_open: gift_picker_modal.close_modal()
+	if airport_modal.is_open: airport_modal.close_modal()
+	_sync_hud_modal_flags()
+
+
+func open_town_hall(tab: String = "tune") -> void:
+	close_all_modals()
+	town_hall_modal.open_modal(tab)
+	IsleMotionScript.animate_modal_open(town_hall_modal, 0.185)
+	_sync_hud_modal_flags()
+
+
+func toggle_reactions() -> void:
+	if onboarding_ui.visible or dialogue.is_open:
+		return
+	if reactions_ui.is_open:
+		reactions_ui.close_wheel()
+	else:
+		close_all_modals()
+		reactions_ui.open_wheel()
+	_sync_hud_modal_flags()
+
+
+func open_villagers(focus_vid: String = "") -> void:
+	close_all_modals()
+	villager_modal.open_modal(focus_vid)
+	IsleMotionScript.animate_modal_open(villager_modal, 0.185)
+	_sync_hud_modal_flags()
+
+
+func open_gift_picker(vid: String, disp_name: String) -> void:
+	close_all_modals()
+	gift_picker_modal.open_for_villager(vid, disp_name)
+	gift_picker_opened.emit(vid)
+	if gift_picker_modal.is_open:
+		IsleMotionScript.animate_modal_open(gift_picker_modal, 0.165)
+	_sync_hud_modal_flags()
+
+
+func open_airport() -> void:
+	close_all_modals()
+	airport_modal.open_modal()
+	IsleMotionScript.animate_modal_open(airport_modal, 0.185)
 	_sync_hud_modal_flags()
 
 
@@ -543,6 +676,16 @@ func refresh_all_views() -> void:
 		mailbox_modal.queue_redraw()
 	if decor_ui.is_open:
 		decor_ui.refresh()
+	if town_hall_modal.is_open:
+		town_hall_modal.queue_redraw()
+	if reactions_ui.is_open:
+		reactions_ui.queue_redraw()
+	if villager_modal.is_open:
+		villager_modal.queue_redraw()
+	if gift_picker_modal.is_open:
+		gift_picker_modal.queue_redraw()
+	if airport_modal.is_open:
+		airport_modal.queue_redraw()
 
 
 func _sync_hud_modal_flags() -> void:
@@ -579,6 +722,10 @@ func _unhandled_input(event: InputEvent) -> void:
 		KEY_T, KEY_R:
 			if not decor_ui.is_open:
 				toggle_tool_ring()
+				get_viewport().set_input_as_handled()
+		KEY_Z:
+			if not decor_ui.is_open:
+				toggle_reactions()
 				get_viewport().set_input_as_handled()
 		KEY_H:
 			if hud.in_interior and hud.interior_editable and not is_any_modal_open():

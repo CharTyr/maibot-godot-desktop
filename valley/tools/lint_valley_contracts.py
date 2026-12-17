@@ -1367,6 +1367,100 @@ def check_m4_catalog_capability_rpc_sdk_parity(valley_root: Path) -> List[str]:
                 f"RPC parity '{mname}' ({wrapper_name}): SDK kwarg '{kw}' mismatches daemon params {sorted(daemon_keys)}"
             )
 
+    # M4b: Resident Gateway + Isle Verb & UGC Ramp Whitelist Parity (Opus M4 gate!)
+    rgw_base_p = godot_dir / "scripts/valley_resident_gateway.gd"
+    rgw_isle_p = godot_dir / "scripts/isle/agents/isle_resident_gateway.gd"
+    rsdk_p = valley_root / "tools/mai_valley_resident_sdk.py"
+    ugc_val_p = godot_dir / "scripts/isle/agents/isle_ugc_validator.gd"
+    ugc_decl_p = valley_root / "godot" / "scripts" / "ugc_declarative_v2.gd"
+    for req_label, req_p in (
+        ("valley_resident_gateway.gd", rgw_base_p),
+        ("isle_resident_gateway.gd", rgw_isle_p),
+        ("mai_valley_resident_sdk.py", rsdk_p),
+        ("isle_ugc_validator.gd", ugc_val_p),
+        ("ugc_declarative_v2.gd", ugc_decl_p),
+    ):
+        if not req_p.is_file():
+            errors.append(f"M4b resident_verb_parity: required contract file missing ({req_label})")
+
+    if rgw_base_p.is_file() and rgw_isle_p.is_file() and rsdk_p.is_file():
+        def _parse_gd_string_array(txt: str, const_name: str) -> Set[str]:
+            m = re.search(rf"const\s+{const_name}\s*(?::\s*(?:PackedStringArray|Array\[String\]))?\s*=\s*\[(.*?)\]", txt, re.S)
+            if not m:
+                return set()
+            return set(re.findall(r'"([a-z0-9_]+)"', m.group(1)))
+
+        base_verbs = _parse_gd_string_array(rgw_base_p.read_text(encoding="utf-8"), "ALLOWED_VERBS")
+        rgw_isle_txt = rgw_isle_p.read_text(encoding="utf-8")
+        isle_verbs = _parse_gd_string_array(rgw_isle_txt, "ISLE_VERBS")
+        if not base_verbs:
+            errors.append("M4b resident_verb_parity: failed to parse ALLOWED_VERBS from valley_resident_gateway.gd")
+        if not isle_verbs:
+            errors.append("M4b resident_verb_parity: failed to parse ISLE_VERBS from isle_resident_gateway.gd")
+        server_verbs = base_verbs | isle_verbs
+        rsdk_txt = rsdk_p.read_text(encoding="utf-8")
+        sdk_verbs = set(re.findall(r'self\.action_submit\(\s*"([a-z0-9_]+)"', rsdk_txt))
+        extra_sdk = sorted(sdk_verbs - server_verbs)
+        if extra_sdk:
+            errors.append(f"M4b resident_verb_parity: SDK calls unknown server verbs {extra_sdk}")
+        missing_isle = sorted(isle_verbs - sdk_verbs)
+        if missing_isle:
+            errors.append(f"M4b resident_verb_parity: ISLE_VERBS missing typed SDK helpers {missing_isle}")
+        # Verify every declared ISLE_VERB has an actual `match verb:` dispatch arm at exact arm indentation!
+        m_exec = re.search(r"func\s+_execute_resident_verb\b.*?(?=\nfunc\s+|\Z)", rgw_isle_txt, re.S)
+        if not m_exec:
+            errors.append("M4b resident_verb_parity: isle_resident_gateway.gd missing _execute_resident_verb")
+        else:
+            exec_lines = [strip_gdscript_comment(ln) for ln in m_exec.group(0).splitlines()]
+            dispatched: Set[str] = set()
+            match_indent = -1
+            arm_indent = -1
+            for ln in exec_lines:
+                if not ln.strip():
+                    continue
+                ind = len(ln) - len(ln.lstrip("\t "))
+                if match_indent < 0:
+                    if re.match(r"^\s+match\s+verb\s*:\s*$", ln):
+                        match_indent = ind
+                    continue
+                if ind <= match_indent:
+                    break
+                if arm_indent < 0:
+                    arm_indent = ind
+                if ind == arm_indent:
+                    arm_m = re.match(r'^\s+((?:"[a-z0-9_]+"\s*,\s*)*"[a-z0-9_]+")\s*:\s*$', ln)
+                    if arm_m:
+                        for v_arm in re.findall(r'"([a-z0-9_]+)"', arm_m.group(1)):
+                            dispatched.add(v_arm)
+            missing_dispatch = sorted(isle_verbs - dispatched)
+            if missing_dispatch:
+                errors.append(f"M4b resident_verb_parity: ISLE_VERBS missing _execute_resident_verb dispatch branch {missing_dispatch}")
+    if ugc_val_p.is_file():
+        ugc_val_txt = ugc_val_p.read_text(encoding="utf-8")
+        m_rmp = re.search(r"const\s+UGC_RAMP_WHITELIST\s*(?::\s*(?:PackedStringArray|Array\[String\]))?\s*=\s*\[(.*?)\]", ugc_val_txt, re.S)
+        if not m_rmp:
+            errors.append("M4b resident_verb_parity: failed to parse UGC_RAMP_WHITELIST from isle_ugc_validator.gd")
+        else:
+            wl_ramps = set(re.findall(r'"([a-z0-9_]+)"', m_rmp.group(1)))
+            bad_wl = sorted(wl_ramps - valid_ramps)
+            if bad_wl:
+                errors.append(f"M4b resident_verb_parity: UGC_RAMP_WHITELIST contains unknown palette ramps {bad_wl}")
+            forbidden_wl = sorted(r for r in wl_ramps if r == "outline" or "black" in r or "outline" in r)
+            if forbidden_wl:
+                errors.append(f"M4b resident_verb_parity: UGC_RAMP_WHITELIST contains forbidden dark/outline ramps {forbidden_wl}")
+        # Auto-verify EVERY renderer-consumed *_ramp key in ugc_declarative_v2.gd is validated by AUX_RAMP_KEYS!
+        if ugc_decl_p.is_file():
+            m_aux = re.search(r"const\s+AUX_RAMP_KEYS\s*(?::\s*(?:PackedStringArray|Array\[String\]))?\s*=\s*\[(.*?)\]", ugc_val_txt, re.S)
+            if not m_aux:
+                errors.append("M4b resident_verb_parity: failed to parse AUX_RAMP_KEYS from isle_ugc_validator.gd")
+            else:
+                aux_keys = set(re.findall(r'"([a-z0-9_]+)"', m_aux.group(1)))
+                decl_txt = ugc_decl_p.read_text(encoding="utf-8")
+                renderer_ramp_keys = set(re.findall(r'\.get\(\s*"([a-z0-9_]*ramp)"', decl_txt)) | set(re.findall(r'\[\s*"([a-z0-9_]*ramp)"\s*\]', decl_txt))
+                missing_aux = sorted(k for k in renderer_ramp_keys if k not in aux_keys)
+                if missing_aux:
+                    errors.append(f"M4b resident_verb_parity: ugc_declarative_v2 ramp keys missing from AUX_RAMP_KEYS {missing_aux}")
+
     return errors
 
 
@@ -1624,7 +1718,7 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                 return False
             return True
 
-        # Scan balanced UI text helper calls
+        # Scan balanced UI text helper calls (including Millennium canvas draw helpers!)
         calls = extract_balanced_calls(
             txt,
             (
@@ -1636,8 +1730,30 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                 "show_toast",
                 "_make_bag_action_btn",
                 "_add_pill_btn",
+                "M.draw_text",
+                "M.draw_badge_pill",
+                "M.draw_icon_keycap",
+                "M.draw_module_header",
             ),
         )
+        # Also audit ALL player-visible string literals inside isle/ui/*.gd (including const/var tables!) with full _audit_ui_string rules!
+        if fn.startswith("isle/ui/"):
+            banned_rx = re.compile(r"(\b(?:19780|127\.0\.0\.1|localhost|Lloid|Nook|JSON-RPC|TODO|FIXME)\b|#000000|\bsha256:)", re.I)
+            for l_idx, raw_ln in enumerate(lines, 1):
+                code_ln = strip_gdscript_comment(raw_ln)
+                if re.match(r"^\s*(class_name|extends|signal)\b", code_ln) or "preload(" in code_ln:
+                    continue
+                for lit in extract_string_literals(code_ln):
+                    if lit.startswith("res://") or lit.startswith("uid://"):
+                        continue
+                    if lit in ("nook_miles_ticket", "nook_stop", "nook_miles"):
+                        continue
+                    m_ban = banned_rx.search(lit)
+                    if m_ban:
+                        errors.append(f"{rel_f}:{l_idx}: Forbidden UI/dev/brand token '{m_ban.group(0)}' in string literal {lit!r}")
+                    # Apply full consumer-UI keycap/jargon audit to ALL non-identifier literals (including const tables)!
+                    if not re.match(r"^[a-z0-9_:/.-]+$", lit) and not re.match(r"^#[0-9a-fA-F]{6,8}$", lit):
+                        _audit_ui_string(lit, rel_f, l_idx, "ui_string_literal", True, errors, strict_consumer=True)
         for cname, lno, arg_str in calls:
             args = split_top_level_args(arg_str)
             strict_c = _is_strict_consumer(lno)
@@ -1670,6 +1786,16 @@ def check_m6_consumer_ui_anti_slop_and_keycaps(valley_root: Path) -> List[str]:
                 if args:
                     # Exclude hex color argument args[1]; only inspect args[0] text expression
                     for lit in extract_string_literals(args[0]):
+                        _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
+            elif cname in ("M.draw_text", "M.draw_badge_pill", "M.draw_icon_keycap"):
+                # Signature: (ci, font/rect, pos/icon, text/label, ...) -> actual visible string is args[3]!
+                if len(args) >= 4:
+                    for lit in extract_string_literals(args[3]):
+                        _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
+            elif cname == "M.draw_module_header":
+                # Signature: (ci, panel_r, title, font, ...) -> actual visible title is args[2]!
+                if len(args) >= 3:
+                    for lit in extract_string_literals(args[2]):
                         _audit_ui_string(lit, rel_f, lno, cname, True, errors, strict_consumer=strict_c)
             else:
                 if args:

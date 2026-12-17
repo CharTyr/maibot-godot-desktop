@@ -88,7 +88,19 @@ func roll_daily_tree_secrets(day_key: int, world_seed: int, force: bool = false)
 		idx_t += 1
 
 
+func _can_drop_at(cx: int, cz: int) -> bool:
+	if tile_map == null or not tile_map.in_bounds(cx, cz):
+		return false
+	if not tile_map.get_walkable_land(cx, cz):
+		return false
+	if tile_map.is_bridge_cell(cx, cz) or not tile_map.get_ramp_at(cx, cz).is_empty():
+		return false
+	return tile_map.get_any_placement_at(cx, cz).is_empty()
+
+
 func find_free_drop_cells(cx: int, cz: int, count: int) -> Array[Vector2i]:
+	if tile_map == null:
+		return []
 	var offsets := [
 		Vector2i(0, 1), Vector2i(-1, 1), Vector2i(1, 1),
 		Vector2i(-1, 0), Vector2i(1, 0),
@@ -101,13 +113,9 @@ func find_free_drop_cells(cx: int, cz: int, count: int) -> Array[Vector2i]:
 		var off: Vector2i = off_v as Vector2i
 		var tx: int = cx + off.x
 		var tz: int = cz + off.y
-		if not tile_map.in_bounds(tx, tz):
+		if not _can_drop_at(tx, tz):
 			continue
 		if tile_map.get_height(tx, tz) != base_lv:
-			continue
-		if not tile_map.get_walkable_land(tx, tz):
-			continue
-		if not tile_map.get_any_placement_at(tx, tz).is_empty():
 			continue
 		out.append(Vector2i(tx, tz))
 		if out.size() >= count:
@@ -116,9 +124,7 @@ func find_free_drop_cells(cx: int, cz: int, count: int) -> Array[Vector2i]:
 
 
 func spawn_ground_item(cx: int, cz: int, item_id: String, qty: int = 1, kind_override: String = "ground_item", extra: Dictionary = {}) -> Dictionary:
-	if tile_map == null or not tile_map.in_bounds(cx, cz):
-		return {}
-	if not tile_map.get_any_placement_at(cx, cz).is_empty():
+	if not _can_drop_at(cx, cz):
 		return {}
 	ground_seq += 1
 	var pid := "gi_%d_%d_%d" % [cx, cz, ground_seq]
@@ -135,7 +141,8 @@ func spawn_ground_item(cx: int, cz: int, item_id: String, qty: int = 1, kind_ove
 	}
 	for k in extra.keys():
 		entry[k] = extra[k]
-	tile_map.add_placement(entry)
+	if not tile_map.add_placement(entry):
+		return {}
 	return entry
 
 
@@ -304,7 +311,7 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 		return {"ok": false, "reason": "empty_slot"}
 	var target := player_cell + facing_dir
 	var drop_cell := Vector2i(-1, -1)
-	if tile_map.in_bounds(target.x, target.y) and tile_map.get_walkable_land(target.x, target.y) and tile_map.get_any_placement_at(target.x, target.y).is_empty():
+	if _can_drop_at(target.x, target.y) and tile_map.get_height(target.x, target.y) == tile_map.get_height(player_cell.x, player_cell.y):
 		drop_cell = target
 	else:
 		var alt := find_free_drop_cells(player_cell.x, player_cell.y, 1)
@@ -312,15 +319,18 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 			drop_cell = alt[0]
 	if drop_cell.x < 0:
 		return {"ok": false, "reason": "no_space_around"}
-	var rm := pockets.remove_slot(slot_idx, int(sd.get("qty", 1)))
-	if not bool(rm.get("ok", false)):
-		return rm
 	var entry := spawn_ground_item(drop_cell.x, drop_cell.y, String(sd.get("id", "")), int(sd.get("qty", 1)), "ground_item", {
 		"durability": int(sd.get("durability", -1)),
 		"variant": String(sd.get("variant", "")),
 		"meta": (sd.get("meta", {}) as Dictionary).duplicate(true),
 		"player_dropped": true,
 	})
+	if entry.is_empty():
+		return {"ok": false, "reason": "drop_placement_failed"}
+	var rm := pockets.remove_slot(slot_idx, int(sd.get("qty", 1)))
+	if not bool(rm.get("ok", false)):
+		tile_map.remove_placement(String(entry.get("id", "")))
+		return rm
 	return {"ok": true, "entry": entry, "cell": drop_cell}
 
 
@@ -334,12 +344,21 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 	var cat := db.get_item_category(iid)
 	if cat != "furniture" and cat != "fence":
 		return drop_from_pocket(slot_idx, player_cell, facing_dir)
+	var idef := db.get_item(iid)
+	var fp_a: Array = idef.get("fp", [2, 2]) as Array
+	var w_t := maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
+	var h_t := maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
+	var tags_a: Array = idef.get("tags", []) as Array
+	var is_blocking := not (String(idef.get("place", "floor")) == "rug" or tags_a.has("rug") or tags_a.has("mat"))
 	var target := player_cell + facing_dir
-	if not tile_map.can_place_footprint(target.x, target.y, 1, 1, true, false):
+	if facing_dir.x < 0 and w_t > 1:
+		target.x -= (w_t - 1)
+	if facing_dir.y < 0 and h_t > 1:
+		target.y -= (h_t - 1)
+	if is_blocking and Rect2i(target.x, target.y, w_t, h_t).has_point(player_cell):
+		return {"ok": false, "reason": "overlaps_player"}
+	if not tile_map.can_place_footprint(target.x, target.y, w_t, h_t, true, false):
 		return {"ok": false, "reason": "blocked"}
-	var rm := pockets.remove_slot(slot_idx, 1)
-	if not bool(rm.get("ok", false)):
-		return rm
 	ground_seq += 1
 	var pid := "pf_%d_%d_%d" % [target.x, target.y, ground_seq]
 	var entry := {
@@ -348,16 +367,27 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 		"item_id": iid,
 		"cx": target.x,
 		"cz": target.y,
-		"w": 1,
-		"h": 1,
-		"blocking": true,
+		"w": w_t,
+		"h": h_t,
+		"blocking": is_blocking,
 		"variant": String(sd.get("variant", "")),
 		"meta": (sd.get("meta", {}) as Dictionary).duplicate(true),
 	}
-	tile_map.add_placement(entry)
+	if not tile_map.add_placement(entry):
+		return {"ok": false, "reason": "placement_failed"}
+	var rm := pockets.remove_slot(slot_idx, 1)
+	if not bool(rm.get("ok", false)):
+		tile_map.remove_placement(pid)
+		return rm
 	if nook_miles != null:
 		nook_miles.record_stat("items_placed", 1)
-	return {"ok": true, "entry": entry, "cell": target}
+	var touched_acres: Array[Vector2i] = []
+	for dz in range(h_t):
+		for dx in range(w_t):
+			var ac := IsleTileMapScript.cell_to_acre(target.x + dx, target.y + dz)
+			if not touched_acres.has(ac):
+				touched_acres.append(ac)
+	return {"ok": true, "entry": entry, "cell": target, "touched_acres": touched_acres}
 
 
 func to_dict() -> Dictionary:

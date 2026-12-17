@@ -8,7 +8,7 @@ class_name IsleSave
 ##   - Atomic .tmp -> verify -> .bak -> rename -> readback with commit_unknown lock detection.
 
 const SCHEMA := "mai_valley_isle"
-const CURRENT_VERSION := 3
+const CURRENT_VERSION := 4
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
 const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
@@ -49,6 +49,27 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 			out["modules"] = mods
 		return out
 	)
+	# Built-in v3 (M3) -> v4 (M4) migration: AI-native UGC, Villagers, Town Hall, Construction, Mystery Tours, Gateway!
+	register_migration(3, func(w: Dictionary) -> Dictionary:
+		var out := w.duplicate(true)
+		if out.get("modules") is Dictionary:
+			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			for k in ["ugc_registry", "villagers", "town_hall", "construction", "mystery_tour", "resident_gateway"]:
+				if not mods.has(k):
+					mods[k] = {}
+			var tm_v: Variant = mods.get("tile_map", null)
+			if tm_v is Dictionary and (tm_v as Dictionary).get("bridges", null) is Dictionary:
+				var brs := (tm_v as Dictionary)["bridges"] as Dictionary
+				for bk in brs.keys():
+					if brs[bk] is Dictionary:
+						var bd := brs[bk] as Dictionary
+						bd["span"] = clampi(int(bd.get("span", 3)), 2, 5)
+						var d_raw := String(bd.get("dir", "east"))
+						if d_raw == "west": bd["dir"] = "east"
+						elif d_raw == "north": bd["dir"] = "south"
+			out["modules"] = mods
+		return out
+	)
 
 
 func register_migration(from_version: int, fn: Callable) -> void:
@@ -69,6 +90,120 @@ func backup_path(slot_name: String) -> String:
 
 func temp_path(slot_name: String) -> String:
 	return "%s/isle.json.tmp" % slot_dir(slot_name)
+
+
+func ugc_dir(slot_name: String) -> String:
+	return "%s/ugc" % slot_dir(slot_name)
+
+
+func ugc_blob_path(slot_name: String, bp_hash: String) -> String:
+	var clean_h := bp_hash.strip_edges().to_lower()
+	return "%s/%s.json" % [ugc_dir(slot_name), clean_h]
+
+
+func write_blob_atomic(slot_name: String, bp_hash: String, payload: Dictionary) -> Dictionary:
+	## Content-addressed write-once side file for AI-crafted UGC blueprints (keeps isle.json small & .bak safe!).
+	var clean_h := bp_hash.strip_edges().to_lower()
+	if clean_h.length() < 16:
+		return {"ok": false, "reason": "bad_hash"}
+	var dir_p := ugc_dir(slot_name)
+	var mk_err := DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(dir_p))
+	if mk_err != OK:
+		return {"ok": false, "reason": "mkdir_failed"}
+	var dst := ugc_blob_path(slot_name, clean_h)
+	if FileAccess.file_exists(dst):
+		var ex := read_blob_verified(slot_name, clean_h)
+		if bool(ex.get("ok", false)):
+			return {"ok": true, "already_exists": true, "path": dst}
+	var canonical := _canonical_str(payload)
+	if canonical.sha256_text() != clean_h:
+		return {"ok": false, "reason": "hash_mismatch"}
+	var tmp := "%s.tmp" % dst
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return {"ok": false, "reason": "open_failed"}
+	f.store_string(canonical)
+	f.flush()
+	f.close()
+	var ren := DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(dst))
+	if ren != OK:
+		return {"ok": false, "reason": "rename_failed"}
+	var chk := read_blob_verified(slot_name, clean_h)
+	if not bool(chk.get("ok", false)):
+		return {"ok": false, "reason": "readback_failed"}
+	return {"ok": true, "path": dst}
+
+
+func read_blob_verified(slot_name: String, bp_hash: String) -> Dictionary:
+	var clean_h := bp_hash.strip_edges().to_lower()
+	var p := ugc_blob_path(slot_name, clean_h)
+	if not FileAccess.file_exists(p):
+		return {"ok": false, "reason": "missing"}
+	var raw := FileAccess.get_file_as_string(p)
+	var parsed: Variant = JSON.parse_string(raw)
+	if not (parsed is Dictionary):
+		return {"ok": false, "reason": "corrupt_json"}
+	var d := parsed as Dictionary
+	if _canonical_str(d).sha256_text() != clean_h:
+		return {"ok": false, "reason": "hash_mismatch"}
+	return {"ok": true, "data": d}
+
+
+func collect_slot_ugc_hashes(slot_name: String) -> Dictionary:
+	## Collects the UNION of bp_hashes referenced by BOTH valid primary AND valid backup saves so orphan sweep NEVER deletes backup/primary blueprints!
+	var keep: Dictionary = {}
+	for path_s in [primary_path(slot_name), backup_path(slot_name)]:
+		if not FileAccess.file_exists(path_s):
+			continue
+		var chk := parse_and_validate_file(path_s)
+		if not bool(chk.get("ok", false)):
+			continue
+		var w := chk.get("world", {}) as Dictionary
+		var mods := w.get("modules", {}) as Dictionary
+		var ugc_m := mods.get("ugc_registry", {}) as Dictionary
+		var defs_d := ugc_m.get("defs", {}) as Dictionary
+		for dk in defs_d.keys():
+			if defs_d[dk] is Dictionary:
+				var h := String((defs_d[dk] as Dictionary).get("bp_hash", "")).strip_edges().to_lower()
+				if _is_sha256_hex(h):
+					keep[h] = true
+	return keep
+
+
+static func _is_sha256_hex(s: String) -> bool:
+	if s.length() != 64:
+		return false
+	for i in range(64):
+		var c := s.unicode_at(i)
+		var is_d := (c >= 48 and c <= 57)
+		var is_a := (c >= 97 and c <= 102)
+		if not (is_d or is_a):
+			return false
+	return true
+
+
+func sweep_orphan_ugc_blobs(slot_name: String, keep_hashes: Dictionary) -> int:
+	var dir_abs := ProjectSettings.globalize_path(ugc_dir(slot_name))
+	var d := DirAccess.open(dir_abs)
+	if d == null:
+		return 0
+	var union_keep := collect_slot_ugc_hashes(slot_name)
+	for hk in keep_hashes.keys():
+		var ch := String(hk).strip_edges().to_lower()
+		if _is_sha256_hex(ch):
+			union_keep[ch] = true
+	var removed := 0
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while not fn.is_empty():
+		if not d.current_is_dir() and fn.ends_with(".json"):
+			var h := fn.trim_suffix(".json")
+			if _is_sha256_hex(h) and not union_keep.has(h):
+				if d.remove(fn) == OK:
+					removed += 1
+		fn = d.get_next()
+	d.list_dir_end()
+	return removed
 
 
 static func _sanitize_slot(slot_name: String) -> String:

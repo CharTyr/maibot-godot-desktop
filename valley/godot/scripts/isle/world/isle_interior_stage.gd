@@ -54,6 +54,8 @@ var _entry_cooldown_s: float = 0.0
 var _saved_outdoor_weather: String = "clear_pollen"
 var _saved_outdoor_biome: String = "meadow_summer"
 var _current_clock_hour_fn: Callable = Callable()
+var _custom_site_ctx: Dictionary = {}
+var _custom_room_items: Array = []
 
 
 func setup(
@@ -141,12 +143,27 @@ func switch_room(new_room_id: String, entry: String = "front") -> Dictionary:
 	return {"ok": true, "room_id": room_id, "spawn": sp}
 
 
+func enter_custom_room(p_site_id: String, title_zh: String, room_dict: Dictionary, editable: bool = false) -> Dictionary:
+	_custom_site_ctx = {
+		"title_zh": title_zh,
+		"theme": String(room_dict.get("theme", "oak_warm")),
+		"width_m": float(room_dict.get("width_m", 9.6)),
+		"depth_m": float(room_dict.get("depth_m", 7.2)),
+		"wall_height_m": float(room_dict.get("wall_height_m", 4.6)),
+		"editable": editable,
+	}
+	_custom_room_items = (room_dict.get("items", []) as Array).duplicate(true)
+	return enter(p_site_id, "main", "front")
+
+
 func exit() -> Dictionary:
 	if not is_active:
 		return {"ok": false, "reason": "not_in_interior"}
 	is_active = false
 	decor_mode = false
 	visual_light_preview_idx = -1
+	_custom_site_ctx = {}
+	_custom_room_items = []
 
 	_teardown_interior_nodes()
 	_restore_outdoor_world()
@@ -224,7 +241,7 @@ func set_visual_light_preview(preset_idx: int) -> void:
 func get_room_items() -> Array:
 	if site_id == "home:player" and home != null and home.rooms.has(room_id):
 		return (home.rooms[room_id] as Dictionary).get("items", []) as Array
-	return []
+	return _custom_room_items
 
 
 func get_furniture_node(uid: String) -> Node3D:
@@ -251,12 +268,15 @@ func toggle_furniture_light(uid: String) -> Dictionary:
 	var n := get_furniture_node(uid)
 	if n == null or not is_instance_valid(n):
 		return {"ok": false, "reason": "not_found"}
-	var glow := n.get_node_or_null("FixtureGlow") as OmniLight3D
-	if glow == null:
+	var lights := n.find_children("*", "OmniLight3D", true, false)
+	if lights.is_empty():
 		return {"ok": false, "reason": "not_light"}
 	var next_on := not is_furniture_light_on(uid)
 	_lamp_states[uid] = next_on
-	glow.visible = next_on
+	for lv in lights:
+		var ol := lv as OmniLight3D
+		if ol != null:
+			ol.visible = next_on
 	return {"ok": true, "is_on": next_on}
 
 
@@ -315,7 +335,7 @@ func tick(delta: float) -> void:
 func _resolve_current_spec() -> Dictionary:
 	if site_id == "home:player" and home != null:
 		return home.get_room_spec(room_id)
-	return IsleInteriorSpecsScript.site_room_spec(site_id, room_id, {})
+	return IsleInteriorSpecsScript.site_room_spec(site_id, room_id, _custom_site_ctx)
 
 
 func _rebuild_room_scene(rebuild_shell: bool) -> void:
@@ -471,8 +491,17 @@ func _rebuild_furniture_nodes() -> void:
 		node.name = "Furn_" + uid
 		node.position = pos
 		node.rotation_degrees.y = float(rot)
-		# Add cozy toggleable warm lamp glow on indoor light fixtures!
-		if iid in ["furn_desk_lamp", "camp_lantern", "furn_campfire"]:
+		# Add / bind cozy toggleable warm lamp glow on indoor light fixtures (including AI-crafted UGC lights!)
+		var idef_l: Dictionary = db.get_item(iid) if db != null else {}
+		var tags_l: Array = idef_l.get("tags", []) as Array
+		var is_light_item := (iid in ["furn_desk_lamp", "camp_lantern", "furn_campfire"]) or tags_l.has("light")
+		var found_light := false
+		for ol_n in node.find_children("*", "OmniLight3D", true, false):
+			var ol := ol_n as OmniLight3D
+			if ol != null:
+				ol.visible = is_furniture_light_on(uid)
+				found_light = true
+		if is_light_item and not found_light:
 			var glow := OmniLight3D.new()
 			glow.name = "FixtureGlow"
 			glow.light_color = Color("#FFBF78")

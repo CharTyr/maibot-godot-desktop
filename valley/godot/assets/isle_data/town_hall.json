@@ -1,0 +1,63 @@
+{
+  "schema": "mai_valley_isle_town_hall_v1",
+  "ordinance_fee": 20000,
+  "flag_palette": [
+    "#FAF4E6", "#F2DFAB", "#E5816E", "#D26563",
+    "#DFB553", "#95B04C", "#68AEA8", "#9CCEE8",
+    "#5E7EB2", "#A199B9", "#EED1C6", "#C99862",
+    "#876652", "#94A0B0", "#583733", "#422A2D"
+  ],
+  "ordinances": [
+    {
+      "id": "beautiful",
+      "name": "美丽海岛条例",
+      "icon": "sakura",
+      "desc": "花草自动滋润易杂交 · 杂草减半 · 垂钓零垃圾",
+      "short": "花草繁茂 · 垂钓零垃圾"
+    },
+    {
+      "id": "early_bird",
+      "name": "早起海岛条例",
+      "icon": "dawn",
+      "desc": "商铺提前至 07:00 营业 · 岛民晨间活力漫步",
+      "short": "商铺 07:00 提早开门"
+    },
+    {
+      "id": "night_owl",
+      "name": "夜猫子海岛条例",
+      "icon": "moon",
+      "desc": "商铺延长至 23:00 打烊 · 夜晚灯火热闹漫步",
+      "short": "商铺 23:00 延迟打烊"
+    },
+    {
+      "id": "bell_boom",
+      "name": "铃钱繁荣条例",
+      "icon": "bell_bag",
+      "desc": "商铺买卖价格均 +20%（房贷与公共基建除外）",
+      "short": "商铺买卖 +20%"
+    }
+  ],
+  "tune_presets": [
+    {"id": "breeze_morning", "name": "晴风晨曲", "notes": [3, 5, 7, 13, 10, 8, 7, 13, 5, 7, 8, 10, 7, 13, 14, 14]},
+    {"id": "wheat_afternoon", "name": "麦穗午后", "notes": [6, 7, 8, 10, 8, 13, 7, 14, 5, 6, 7, 8, 6, 13, 14, 14]},
+    {"id": "starlight_lullaby", "name": "星夜摇篮", "notes": [10, 8, 7, 13, 5, 7, 8, 13, 7, 6, 5, 3, 5, 13, 14, 14]}
+  ],
+  "reactions": [
+    {"id": "wave", "name": "元气挥手", "icon": "hand", "bubble": "wave", "starter": true},
+    {"id": "joy", "name": "灿烂开心", "icon": "sun", "bubble": "sparkle", "starter": true},
+    {"id": "clap", "name": "开心鼓掌", "icon": "sparkle", "bubble": "sparkle", "starter": true},
+    {"id": "love", "name": "满满爱意", "icon": "heart", "bubble": "heart", "starter": true},
+    {"id": "shock", "name": "惊喜瞪眼", "icon": "alert", "bubble": "alert", "starter": true},
+    {"id": "curious", "name": "歪头思考", "icon": "question", "bubble": "question", "starter": true},
+    {"id": "shy", "name": "脸红害羞", "icon": "sakura", "bubble": "heart", "starter": true},
+    {"id": "sleepy", "name": "困倦哈欠", "icon": "sleep", "bubble": "sleep", "starter": true},
+    {"id": "cheer", "name": "欢呼喝彩", "icon": "star", "bubble": "sparkle", "starter": false},
+    {"id": "sing", "name": "哼唱岛歌", "icon": "music", "bubble": "music", "starter": false},
+    {"id": "sweat", "name": "擦擦冷汗", "icon": "water", "bubble": "sweat", "starter": false},
+    {"id": "idea", "name": "叮咚灵感", "icon": "lamp", "bubble": "idea", "starter": false},
+    {"id": "tea", "name": "惬意品茶", "icon": "tea", "bubble": "tea", "starter": false},
+    {"id": "flourish", "name": "旋转致意", "icon": "sakura", "bubble": "sparkle", "starter": false},
+    {"id": "pride", "name": "得意叉腰", "icon": "crown", "bubble": "sparkle", "starter": false},
+    {"id": "doze", "name": "闭眼打盹", "icon": "moon", "bubble": "sleep", "starter": false}
+  ]
+}

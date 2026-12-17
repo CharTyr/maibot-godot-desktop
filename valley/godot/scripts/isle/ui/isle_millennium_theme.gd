@@ -136,6 +136,15 @@ const ICON_DUOTONE := {
 	"search": [Color("#385A82"), Color("#78C4E4")],
 	"terminal": [Color("#4A443A"), Color("#6BC484")],
 	"sleep": [Color("#4C72A8"), Color("#F8D466")],
+	"bridge": [Color("#6A5848"), Color("#F08A5D")],
+	"plane": [Color("#385A82"), Color("#F08A5D")],
+	"sakura": [Color("#C95C76"), Color("#F9BFD0")],
+	"alert": [Color("#C8524C"), Color("#F8D466")],
+	"question": [Color("#4A6478"), Color("#E6B84C")],
+	"stamp": [Color("#6E4B3A"), Color("#6BC484")],
+	"sweat": [Color("#4A80A4"), Color("#A6DAF2")],
+	"tea": [Color("#6E4B3A"), Color("#8FD6A0")],
+	"ticket": [Color("#36645B"), Color("#F2C44E")],
 }
 
 static var _speck_tex: ImageTexture = null

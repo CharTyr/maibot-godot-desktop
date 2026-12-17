@@ -1670,6 +1670,10 @@ func _handle_activity(bound_cid: String) -> Dictionary:
 	}
 
 
+func _is_verb_allowed(verb: String) -> bool:
+	return verb in ALLOWED_VERBS
+
+
 func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary, now_ms: int) -> Dictionary:
 	var lease_chk := _validate_active_lease(cd, bound_cid, params, now_ms, false)
 	if not bool(lease_chk.get("ok", false)):
@@ -1713,7 +1717,7 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 		return rec_chk["response"]
 
 	# Reject forbidden editor/director verbs
-	if verb.is_empty() or ("." in verb) or not (verb in ALLOWED_VERBS):
+	if verb.is_empty() or ("." in verb) or not _is_verb_allowed(verb):
 		return {"ok": false, "reason": "forbidden_verb", "verb": verb}
 
 	# Priority hierarchy: Player explicit command > Agent
@@ -1750,8 +1754,10 @@ func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary
 	exec_res["request_id"] = req_id
 	exec_res["epoch"] = req_epoch
 	exec_res["verb"] = verb
-	exec_res["replayed"] = false
-	_record_receipt(bound_cid, req_epoch, req_id, "action.submit", fingerprint, exec_res)
+	if not exec_res.has("replayed"):
+		exec_res["replayed"] = false
+	if String(exec_res.get("reason", "")) != "request_id_conflict" and not bool(exec_res.get("dry_run", false)):
+		_record_receipt(bound_cid, req_epoch, req_id, "action.submit", fingerprint, exec_res)
 	resident_action_dispatched.emit(bound_cid, verb, args, exec_res.duplicate(true))
 
 	if not bool(exec_res.get("ok", false)):

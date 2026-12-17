@@ -112,15 +112,44 @@ static func apply_rollover_days(
 	var m3_mailbox: Variant = m3.get("mailbox", null)
 	var m3_wallet: Variant = m3.get("wallet", null)
 	var m3_pockets: Variant = m3.get("pockets", null)
+	var m4_town_hall: Variant = m3.get("town_hall", null)
+	var m4_construction: Variant = m3.get("construction", null)
+	var m4_villagers: Variant = m3.get("villagers", null)
+	var touched_acres: Array[Vector2i] = []
 
 	for dk_v in sim_days:
 		var dk := int(dk_v)
 		if nook_miles != null:
 			nook_miles.record_stat("days_visited", 1)
+		# Activate scheduled Town Hall upgrade & pending Island Ordinance FIRST so today's ecology obeys the new ordinance immediately!
+		if m4_town_hall != null and m4_town_hall.has_method("on_day_rollover"):
+			var v_cnt := int(m4_villagers.call("get_villager_count")) if (m4_villagers != null and m4_villagers.has_method("get_villager_count")) else 0
+			var s_stg := int(m3_shop.get("stage")) if m3_shop != null else 0
+			var th_sum: Dictionary = m4_town_hall.call("on_day_rollover", dk, v_cnt, s_stg)
+			if bool(th_sum.get("hall_upgraded", false)):
+				summary["hall_upgraded"] = true
+			if bool(th_sum.get("ordinance_changed", false)):
+				summary["active_ordinance"] = String(th_sum.get("active_ordinance", ""))
 		if trees != null:
 			trees.roll_daily_tree_secrets(dk, world_seed)
+		var is_beautiful: bool = (m4_town_hall != null and m4_town_hall.has_method("is_beautiful_island") and bool(m4_town_hall.call("is_beautiful_island")))
+		var weed_want := 1 if is_beautiful else 2
 		if tile_map != null:
-			summary["weeds_added"] = int(summary["weeds_added"]) + _spawn_weeds(tile_map, world_seed, dk, 2)
+			# Reset daily flower watering state; Beautiful Island ordinance automatically waters all flowers every morning!
+			var watered_auto := 0
+			for fpk in tile_map.placements.keys():
+				var fp_d := tile_map.placements[fpk] as Dictionary
+				if String(fp_d.get("kind", "")) == "flower":
+					var fp_copy := fp_d.duplicate(true)
+					var fm: Dictionary = (fp_copy.get("meta", {}) as Dictionary).duplicate(true)
+					fm["watered_today"] = is_beautiful
+					fp_copy["meta"] = fm
+					fp_copy.erase("watered")
+					if tile_map.update_placement(String(fpk), fp_copy) and is_beautiful:
+						watered_auto += 1
+			if watered_auto > 0:
+				summary["flowers_auto_watered"] = watered_auto
+			summary["weeds_added"] = int(summary["weeds_added"]) + _spawn_weeds(tile_map, world_seed, dk, weed_want)
 			summary["branches_added"] = int(summary["branches_added"]) + _replenish_branches(tile_map, trees, world_seed, dk)
 			summary["shells_added"] = int(summary["shells_added"]) + _replenish_shells(tile_map, trees, db, world_seed, dk)
 			if rocks_dig != null and rocks_dig.has_method("on_day_rollover"):
@@ -131,12 +160,27 @@ static func apply_rollover_days(
 				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk)
 		if m3_home != null and m3_home.has_method("complete_pending_upgrade"):
 			m3_home.call("complete_pending_upgrade", tile_map)
+		if m4_construction != null and m4_construction.has_method("complete_funded_project"):
+			var cr_c: Dictionary = m4_construction.call("complete_funded_project", tile_map)
+			if bool(cr_c.get("ok", false)):
+				summary["construction_completed"] = String(cr_c.get("completed_id", ""))
+				for ac_v in (cr_c.get("touched_acres", []) as Array):
+					var ac := ac_v as Vector2i
+					if not touched_acres.has(ac):
+						touched_acres.append(ac)
+			elif String(cr_c.get("reason", "")) not in ["none", "not_funded"]:
+				summary["construction_blocked_reason"] = String(cr_c.get("reason", "blocked"))
+		if m4_villagers != null and m4_villagers.has_method("on_day_rollover"):
+			var vs_sum: Dictionary = m4_villagers.call("on_day_rollover", db, tile_map, world_seed, dk)
+			if not String(vs_sum.get("campsite_visitor", "")).is_empty():
+				summary["campsite_visitor"] = String(vs_sum.get("campsite_visitor", ""))
 		if m3_shop != null and m3_shop.has_method("on_day_rollover"):
 			m3_shop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, dk)
 		if m3_stop != null and m3_stop.has_method("on_day_rollover"):
 			# Use the EXACT calendar year-month for simulated day `dk` (handles multi-month absence accurately!)
 			var ym_s := IsleClockScript.get_game_day_ym(dk)
 			m3_stop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, dk, ym_s)
+	summary["touched_acres"] = touched_acres
 
 	# Turnip week generation + STRICT spoilage on new Sunday OR ANY backward clock rollback (using 05:00 game-day week_id!)
 	var cur_dk := clock.get_current_day_key()

@@ -12,10 +12,15 @@ const PATH_DIY := "res://assets/isle_data/recipes_diy.json"
 const PATH_FISH := "res://assets/isle_data/critters_fish.json"
 const PATH_BUGS := "res://assets/isle_data/critters_bugs.json"
 const PATH_FOSSILS := "res://assets/isle_data/fossils.json"
+const PATH_VILLAGERS := "res://assets/isle_data/villagers_pool.json"
+const PATH_TOWN_HALL := "res://assets/isle_data/town_hall.json"
+const PATH_CONSTRUCTION := "res://assets/isle_data/construction.json"
+const PATH_MYSTERY := "res://assets/isle_data/mystery_islands.json"
 
 var l10n: Dictionary = {}
 var npcs: Dictionary = {}
 var items: Dictionary = {}
+var _static_item_ids: Dictionary = {} # item_id -> true (immutable static IDs!)
 var milestones: Array = []
 var milestones_by_id: Dictionary = {}
 var miles_plus_pool: Array = []
@@ -27,6 +32,17 @@ var bugs: Array = []
 var bugs_by_id: Dictionary = {}
 var fossils: Array = []
 var fossils_by_id: Dictionary = {}
+var villagers_pool: Array = []
+var villagers_by_id: Dictionary = {}
+var personalities: Dictionary = {}
+var hobbies: Dictionary = {}
+var town_hall_data: Dictionary = {}
+var reactions: Array = []
+var reactions_by_id: Dictionary = {}
+var construction_data: Dictionary = {}
+var bridges_by_id: Dictionary = {}
+var inclines_by_id: Dictionary = {}
+var mystery_archetypes: Array = []
 var loaded: bool = false
 
 
@@ -40,8 +56,12 @@ func load_all() -> bool:
 	var fish_doc := _load_json(PATH_FISH)
 	var bugs_doc := _load_json(PATH_BUGS)
 	var fossils_doc := _load_json(PATH_FOSSILS)
+	var vil_doc := _load_json(PATH_VILLAGERS)
+	var th_doc := _load_json(PATH_TOWN_HALL)
+	var con_doc := _load_json(PATH_CONSTRUCTION)
+	var mys_doc := _load_json(PATH_MYSTERY)
 
-	npcs = l10n.get("npcs", {}) as Dictionary
+	npcs = (l10n.get("npcs", {}) as Dictionary).duplicate(true)
 	items = (items_doc.get("items", {}) as Dictionary).duplicate(true)
 	milestones = miles_doc.get("milestones", []) as Array
 	milestones_by_id.clear()
@@ -127,8 +147,141 @@ func load_all() -> bool:
 						"tags": ["fossil", "assessed", "donatable"],
 					}
 
+	# M4 Villagers Pool + auto-registered Framed Villager Photos!
+	personalities = (vil_doc.get("personalities", {}) as Dictionary).duplicate(true)
+	hobbies = (vil_doc.get("hobbies", {}) as Dictionary).duplicate(true)
+	villagers_pool = (vil_doc.get("villagers", []) as Array).duplicate(true)
+	villagers_by_id.clear()
+	for v_it in villagers_pool:
+		if v_it is Dictionary:
+			var vd := v_it as Dictionary
+			var vid := String(vd.get("id", ""))
+			if vid != "":
+				villagers_by_id[vid] = vd
+				if not npcs.has(vid):
+					npcs[vid] = {
+						"id": vid,
+						"name": String(vd.get("name", vid)),
+						"role": "海岛居民",
+						"personality": String(vd.get("personality", "normal")),
+						"hobby": String(vd.get("hobby", "nature")),
+						"nameplate_bg": String(vd.get("nameplate_bg", "#E7A37B")),
+						"nameplate_fg": String(vd.get("nameplate_fg", "#231918")),
+						"voice_pitch": float(vd.get("voice_pitch", 1.0)),
+						"appearance_seed": String(vd.get("sprite_id", "clover")),
+					}
+				var photo_id := "photo_%s" % vid
+				if not items.has(photo_id):
+					items[photo_id] = {
+						"name": "%s的相框照片" % String(vd.get("name", vid)),
+						"category": "furniture",
+						"stack_limit": 1,
+						"sell_price": 10,
+						"buy_price": 0,
+						"icon": "star",
+						"color": String(vd.get("nameplate_bg", "#E7A37B")),
+						"fp": [1, 1],
+						"place": "surface",
+						"villager_id": vid,
+						"tags": ["furniture", "photo", "villager_photo"],
+					}
+
+	# M4 Town Hall (Ordinances, Tunes, Reactions)
+	town_hall_data = th_doc.duplicate(true)
+	reactions = (th_doc.get("reactions", []) as Array).duplicate(true)
+	reactions_by_id.clear()
+	for r_it in reactions:
+		if r_it is Dictionary:
+			var rcd := r_it as Dictionary
+			var rcid := String(rcd.get("id", ""))
+			if rcid != "":
+				reactions_by_id[rcid] = rcd
+
+	# M4 Construction (5 Bridges & 4 Inclines)
+	construction_data = con_doc.duplicate(true)
+	bridges_by_id.clear()
+	for br in (con_doc.get("bridges", []) as Array):
+		if br is Dictionary:
+			var brd := br as Dictionary
+			var brid := String(brd.get("id", ""))
+			if brid != "":
+				bridges_by_id[brid] = brd
+	inclines_by_id.clear()
+	for inc in (con_doc.get("inclines", []) as Array):
+		if inc is Dictionary:
+			var incd := inc as Dictionary
+			var incid := String(incd.get("id", ""))
+			if incid != "":
+				inclines_by_id[incid] = incd
+
+	# M4 Mystery Island Archetypes
+	mystery_archetypes = (mys_doc.get("archetypes", []) as Array).duplicate(true)
+
+	# Snapshot immutable static IDs so runtime AI UGC can NEVER overwrite a static item!
+	_static_item_ids.clear()
+	for sk in items.keys():
+		_static_item_ids[String(sk)] = true
+
 	loaded = not items.is_empty() and not npcs.is_empty()
 	return loaded
+
+
+func register_runtime_item(item_id: String, def: Dictionary) -> bool:
+	## Registers an AI-crafted procedural UGC item into the live item DB.
+	## Strictly refuses non-ugc_* IDs or collisions with immutable static items, and enforces sell_price == 0!
+	var cid := item_id.strip_edges()
+	if not cid.begins_with("ugc_") or _static_item_ids.has(cid):
+		return false
+	var clean := def.duplicate(true)
+	clean["category"] = "furniture"
+	clean["stack_limit"] = 1
+	clean["sell_price"] = 0
+	clean["buy_price"] = 0
+	clean["block_id"] = cid
+	var tags_in: Array = clean.get("tags", []) as Array
+	var tags_out: Array = []
+	for tv in tags_in:
+		var ts := String(tv)
+		if ts != "unsellable" and not tags_out.has(ts):
+			tags_out.append(ts)
+	if not tags_out.has("furniture"):
+		tags_out.append("furniture")
+	if not tags_out.has("ugc"):
+		tags_out.append("ugc")
+	clean["tags"] = tags_out
+	items[cid] = clean
+	return true
+
+
+func unregister_runtime_item(item_id: String) -> bool:
+	var cid := item_id.strip_edges()
+	if cid.is_empty() or _static_item_ids.has(cid) or not cid.begins_with("ugc_"):
+		return false
+	if items.has(cid):
+		items.erase(cid)
+		return true
+	return false
+
+
+func get_villager_def(vid: String) -> Dictionary:
+	return villagers_by_id.get(vid, {}) as Dictionary
+
+
+func get_bridge_def(style_id: String) -> Dictionary:
+	return bridges_by_id.get(style_id, {}) as Dictionary
+
+
+func get_incline_def(style_id: String) -> Dictionary:
+	return inclines_by_id.get(style_id, {}) as Dictionary
+
+
+func get_reaction_def(rid: String) -> Dictionary:
+	if reactions_by_id.has(rid):
+		return reactions_by_id[rid] as Dictionary
+	for rv in (town_hall_data.get("reactions", []) as Array):
+		if rv is Dictionary and String((rv as Dictionary).get("id", "")) == rid:
+			return rv as Dictionary
+	return {"id": rid, "name": rid, "icon": "sparkle", "bubble": "sparkle"}
 
 
 func _load_json(path: String) -> Dictionary:
@@ -292,6 +445,10 @@ func get_furniture_drop_pool() -> Array[String]:
 	for k in items.keys():
 		var d: Dictionary = items[k] as Dictionary
 		if String(d.get("category", "")) == "furniture":
+			var tags: Array = d.get("tags", []) as Array
+			# Opus G5: exclude AI UGC and Villager Framed Photos so seeded drop pools NEVER drift!
+			if tags.has("ugc") or tags.has("villager_photo"):
+				continue
 			out.append(String(k))
 	out.sort()
 	return out

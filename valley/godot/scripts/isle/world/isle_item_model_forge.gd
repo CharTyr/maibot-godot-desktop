@@ -76,6 +76,29 @@ static func instantiate_catalog_block(catalog: ValleyCatalog, bid: String, varia
 	if catalog.is_ugc_procedural(bid):
 		var pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, false)
 		inst = pkg.get("node", null) as Node3D
+		if inst != null:
+			# P2-04: Instantiate validated declarative_lights / lights metadata into live OmniLight3D nodes!
+			var l_arr: Array = pkg.get("lights", []) as Array
+			if l_arr.is_empty():
+				l_arr = blk.get("declarative_lights", blk.get("lights", [])) as Array
+			var has_existing_light := false
+			for ch in inst.get_children():
+				if ch is OmniLight3D:
+					has_existing_light = true; break
+			if not has_existing_light:
+				for lv in l_arr:
+					if lv is Dictionary:
+						var ld := lv as Dictionary
+						var ol := OmniLight3D.new()
+						var lp: Array = ld.get("offset", ld.get("pos", [0.0, 0.9, 0.0])) as Array
+						ol.position = Vector3(float(lp[0]) if lp.size() >= 1 else 0.0, float(lp[1]) if lp.size() >= 2 else 0.9, float(lp[2]) if lp.size() >= 3 else 0.0)
+						var hex_s := String(ld.get("color", "#FFB866"))
+						ol.light_color = Color.html(hex_s) if Color.html_is_valid(hex_s) else Color("#FFB866")
+						ol.light_energy = clampf(float(ld.get("energy", 0.55)), 0.15, 1.8)
+						ol.omni_range = clampf(float(ld.get("range", 3.4)), 1.2, 6.0)
+						ol.omni_attenuation = 1.6
+						ol.set_meta("ugc_light", true)
+						inst.add_child(ol)
 	else:
 		var packed := catalog.get_cached_glb_scene(bid)
 		if packed != null:

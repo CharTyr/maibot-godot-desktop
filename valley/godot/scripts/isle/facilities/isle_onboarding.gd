@@ -194,7 +194,7 @@ func wake_up_day2(wallet: IsleWalletScript) -> Dictionary:
 	if phase != PHASE_DAY1_SLEEP:
 		return {"ok": false, "reason": "wrong_phase"}
 	phone_unlocked = true
-	unlocked_apps = ["camera", "nook_miles", "critterpedia", "diy", "map", "passport", "rescue"]
+	unlocked_apps = ["camera", "nook_miles", "critterpedia", "diy", "map", "passport", "neighbors", "rescue"]
 	if wallet != null and wallet.miles == 0:
 		wallet.add_miles(500) # Welcome bonus miles so player immediately sees Nook Miles balance
 	phase = PHASE_ACTIVE
@@ -213,7 +213,11 @@ func unlock_app(app_id: String) -> void:
 
 
 func is_app_unlocked(app_id: String) -> bool:
-	return phone_unlocked and unlocked_apps.has(app_id)
+	if not phone_unlocked:
+		return false
+	if app_id == "neighbors":
+		return true
+	return unlocked_apps.has(app_id)
 
 
 func get_current_objective_hint(pockets: IslePocketsScript) -> String:

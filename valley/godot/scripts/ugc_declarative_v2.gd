@@ -1267,7 +1267,9 @@ static func build_declarative_assembly(
 		"expanded_records": [],
 		"auto_colliders": [],
 		"auto_surface_planes": [],
-		"has_hollow_or_arch": false
+		"has_hollow_or_arch": false,
+		"visits": 0,
+		"visit_budget_exceeded": false,
 	}
 
 	var prims_v: Variant = bp.get("primitives", [])
@@ -1294,6 +1296,8 @@ static func build_declarative_assembly(
 
 	return {
 		"emitted_count": int(state["emitted"]),
+		"visit_count": int(state.get("visits", 0)),
+		"visit_budget_exceeded": bool(state.get("visit_budget_exceeded", false)),
 		"sockets": eval_sockets,
 		"lights": eval_lights,
 		"surface_planes": final_planes,
@@ -1314,6 +1318,11 @@ static func _expand_and_emit_prim_list(
 		return
 	for idx in range(items.size()):
 		if int(state["emitted"]) >= MAX_EXPANDED_PRIMS:
+			break
+		var next_vis: int = int(state.get("visits", 0)) + 1
+		state["visits"] = next_vis
+		if next_vis > 512:
+			state["visit_budget_exceeded"] = true
 			break
 		var pv: Variant = items[idx]
 		if not (pv is Dictionary):
@@ -1386,6 +1395,9 @@ static func _run_repeat_linear(
 	var child_items: Array = pd.get("items", []) if pd.get("items", null) is Array else []
 
 	for i in range(cnt):
+		if bool(state.get("visit_budget_exceeded", false)) or int(state.get("visits", 0)) >= 512:
+			state["visit_budget_exceeded"] = true
+			break
 		var t: float = 0.5 if cnt == 1 else (float(i) / float(cnt - 1))
 		var child_scope: Dictionary = scope.duplicate(false)
 		child_scope["i"] = i
@@ -1431,6 +1443,9 @@ static func _run_repeat_radial(
 	var child_items: Array = pd.get("items", []) if pd.get("items", null) is Array else []
 
 	for i in range(cnt):
+		if bool(state.get("visit_budget_exceeded", false)) or int(state.get("visits", 0)) >= 512:
+			state["visit_budget_exceeded"] = true
+			break
 		var frac: float = (float(i) / float(cnt)) if full_circle else (0.5 if cnt == 1 else float(i) / float(cnt - 1))
 		var ang_deg: float = start_d + arc_d * frac
 		var ang_rad: float = deg_to_rad(ang_deg)
@@ -2163,9 +2178,13 @@ static func lint_blueprint(
 
 	var arch: String = String(bp.get("archetype", "ugc_primitive_assembly"))
 	var exp_count: int = 0
+	var visit_budget_exceeded: bool = false
 	if arch == "ugc_primitive_assembly" or not arch.begins_with("ugc_"):
 		var decl_res: Dictionary = build_declarative_assembly(ctx, bp, eff_p, seed_use)
 		exp_count = int(decl_res["emitted_count"])
+		visit_budget_exceeded = bool(decl_res.get("visit_budget_exceeded", false))
+		if visit_budget_exceeded:
+			errors.append("Expanded visit budget exceeded (>512)")
 		var recs: Array = decl_res["expanded_records"]
 		for ri in range(recs.size()):
 			var rd: Dictionary = recs[ri]

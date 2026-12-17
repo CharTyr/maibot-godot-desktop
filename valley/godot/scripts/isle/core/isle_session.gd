@@ -34,6 +34,8 @@ var _receipt_order: Array[String] = []
 var _tx_depth: int = 0
 var _tx_rollback_only: bool = false
 var _tx_root_snapshot: Dictionary = {}
+var _tx_ephemeral_snapshot: Dictionary = {}
+var _ephemeral_modules: Dictionary = {} # key -> {export: Callable, import: Callable} (in-memory rollback only!)
 
 
 func _init(p_store: IsleSaveScript = null, p_bus: IsleEventBusScript = null) -> void:
@@ -193,6 +195,44 @@ func _record_receipt(request_id: String, args_hash: String, result: Dictionary) 
 		_receipts.erase(oldest)
 
 
+func register_ephemeral_module(key: String, export_fn: Callable, import_fn: Callable) -> void:
+	## Registers an in-memory transactional participant (e.g. Mystery Island tour_map).
+	## Snapshotted & restored atomically on commit_op rollback, NEVER persisted to isle.json!
+	_ephemeral_modules[key] = {"export": export_fn, "import": import_fn}
+
+
+func _snapshot_ephemeral_modules() -> Dictionary:
+	var out: Dictionary = {}
+	for k in _ephemeral_modules.keys():
+		var pair := _ephemeral_modules[k] as Dictionary
+		var fn: Callable = pair["export"] as Callable
+		if fn.is_valid():
+			out[k] = fn.call()
+	return out
+
+
+func _restore_ephemeral_modules(snap: Dictionary) -> void:
+	for k in _ephemeral_modules.keys():
+		if snap.has(k):
+			var pair := _ephemeral_modules[k] as Dictionary
+			var fn: Callable = pair["import"] as Callable
+			if fn.is_valid():
+				fn.call(snap[k])
+
+
+func lookup_receipt(actor_id: String, op_name: String, request_id: String, request_args: Dictionary = {}) -> Dictionary:
+	## Checks persisted transactional receipts BEFORE mutable pre-checks (guarantees post-reboot idempotent replay!).
+	if request_id.is_empty() or not _receipts.has(request_id):
+		return {"found": false}
+	var args_hash := JSON.stringify({"actor": actor_id, "op": op_name, "args": request_args}, "", true).sha256_text()
+	var rec: Dictionary = _receipts[request_id] as Dictionary
+	if String(rec.get("args_hash", "")) != args_hash:
+		return {"found": true, "conflict": true, "reason": "request_id_conflict"}
+	var replay: Dictionary = (rec.get("result", {}) as Dictionary).duplicate(true)
+	replay["replayed"] = true
+	return {"found": true, "conflict": false, "result": replay}
+
+
 func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: String = "", request_args: Dictionary = {}) -> Dictionary:
 	if commit_unknown_locked:
 		return {"ok": false, "status": "commit_unknown", "reason": "commit_unknown_write_locked"}
@@ -215,6 +255,7 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 	var is_root := (_tx_depth == 0)
 	if is_root:
 		_tx_root_snapshot = export_world_dict()
+		_tx_ephemeral_snapshot = _snapshot_ephemeral_modules()
 		_tx_rollback_only = false
 
 	_tx_depth += 1
@@ -235,7 +276,9 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 	# Root transaction finalization
 	if _tx_rollback_only or not op_ok:
 		import_world_dict(_tx_root_snapshot)
+		_restore_ephemeral_modules(_tx_ephemeral_snapshot)
 		_tx_root_snapshot = {}
+		_tx_ephemeral_snapshot = {}
 		var fail_out: Dictionary = res.duplicate(true)
 		fail_out["ok"] = false
 		fail_out["status"] = "rolled_back"
@@ -247,7 +290,9 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 	var val_errs := validate_all_modules()
 	if not val_errs.is_empty():
 		import_world_dict(_tx_root_snapshot)
+		_restore_ephemeral_modules(_tx_ephemeral_snapshot)
 		_tx_root_snapshot = {}
+		_tx_ephemeral_snapshot = {}
 		_tx_rollback_only = false
 		return {"ok": false, "status": "rolled_back", "reason": "validation_failed", "errors": val_errs}
 
@@ -261,7 +306,9 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 		var st := String(save_res.get("status", "rolled_back"))
 		if st != "commit_unknown":
 			import_world_dict(_tx_root_snapshot)
+			_restore_ephemeral_modules(_tx_ephemeral_snapshot)
 		_tx_root_snapshot = {}
+		_tx_ephemeral_snapshot = {}
 		_tx_rollback_only = false
 		return {
 			"ok": false,
@@ -270,6 +317,7 @@ func commit_op(actor_id: String, op_name: String, fn: Callable, request_id: Stri
 		}
 
 	_tx_root_snapshot = {}
+	_tx_ephemeral_snapshot = {}
 	_tx_rollback_only = false
 	if event_bus != null:
 		event_bus.transaction_committed.emit(op_name, world_revision)

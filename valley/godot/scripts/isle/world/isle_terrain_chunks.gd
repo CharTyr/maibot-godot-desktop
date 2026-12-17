@@ -272,12 +272,15 @@ func rebuild_acre(ax: int, az: int) -> float:
 			var ramp := tile_map.get_ramp_at(cx, cz)
 
 			if not ramp.is_empty():
-				_emit_ramp(st_cliff, x0, x1, z0, z1, y_top, IsleTileMapScript.LAYER_HEIGHT_M, String(ramp.get("dir", "north")), uv_stone_a, uv_stone_b)
+				var r_dir := String(ramp.get("dir", "north"))
+				var r_sty := String(ramp.get("style", "stone_staircase"))
+				var is_ns_r := (r_dir == "north" or r_dir == "south")
+				var nb_l := tile_map.get_ramp_at(cx - 1, cz) if is_ns_r else tile_map.get_ramp_at(cx, cz - 1)
+				var nb_r := tile_map.get_ramp_at(cx + 1, cz) if is_ns_r else tile_map.get_ramp_at(cx, cz + 1)
+				var skip_l := (not nb_l.is_empty() and String(nb_l.get("dir", "")) == r_dir and String(nb_l.get("style", "")) == r_sty)
+				var skip_r := (not nb_r.is_empty() and String(nb_r.get("dir", "")) == r_dir and String(nb_r.get("style", "")) == r_sty)
+				_emit_ramp(st_cliff, x0, x1, z0, z1, y_top, IsleTileMapScript.LAYER_HEIGHT_M, r_dir, r_sty, is_winter, uv_lip, uv_earth, uv_stone_a, uv_stone_b, not skip_l, not skip_r)
 				continue
-
-			if tile_map.is_bridge_cell(cx, cz):
-				var by := IsleTileMapScript.tier_y(maxi(1, lv)) + 0.12
-				_emit_box(st_cliff, Vector3((x0 + x1) * 0.5, by - 0.06, (z0 + z1) * 0.5), Vector3(cs, 0.14, cs), uv_wood)
 
 			if tile_map.is_water_cell(cx, cz):
 				_emit_water_cell(st_grass, st_cliff, st_water, cx, cz, lv, g, x0, x1, z0, z1, y_top, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b)
@@ -655,13 +658,26 @@ func _emit_cliff_face(st: SurfaceTool, mid_xz: Vector3, span: float, y_top: floa
 	_emit_box(st, c_lip, sz_lip, uv_lip)
 
 
-func _emit_ramp(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_base: float, rise: float, dir: String, uv_a: Vector2, uv_b: Vector2) -> void:
-	var steps := 6
+func _emit_ramp(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_base: float, rise: float, dir: String, style: String, is_winter: bool, uv_lip: Vector2, uv_earth: Vector2, uv_stone_a: Vector2, uv_stone_b: Vector2, emit_side_a: bool = true, emit_side_b: bool = true) -> void:
+	## Carbon's 4 Palette-Material 3D Inclines w/ -0.14m cheek walls preventing oblique-camera side gaps!
+	var uv_oak := _ramp_uv("wood_oak")
+	var uv_cedar := _ramp_uv("wood_cedar")
+	var uv_dark := _ramp_uv("wood_dark")
+	var uv_brick := _ramp_uv("terracotta_pot")
+	var uv_slate := _ramp_uv("stone_slate")
+	var uv_iron := _ramp_uv("iron_dark")
+	var uv_ochre := _ramp_uv("fabric_ochre")
+	var uv_snow := _ramp_uv("wall_cream")
 	var w := x1 - x0
 	var d := z1 - z0
+	var is_ns := (dir == "north" or dir == "south")
+	var steps := 10 if style == "natural_ramp" else 8
+	var y_sub := y_base - 0.14
+
 	for i in range(steps):
 		var frac := float(i + 1) / float(steps)
-		var sh := rise * frac
+		var y_step_top := y_base + rise * frac
+		var sh := y_step_top - y_sub
 		var cx_s := (x0 + x1) * 0.5
 		var cz_s := (z0 + z1) * 0.5
 		var sx := w
@@ -679,7 +695,81 @@ func _emit_ramp(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_b
 				sx = w / float(steps)
 				sz = d
 				cx_s = x1 - (float(i) + 0.5) * sx
-		_emit_box(st, Vector3(cx_s, y_base + sh * 0.5, cz_s), Vector3(sx, sh, sz), uv_a if (i % 2 == 0) else uv_b)
+
+		var uv_body := uv_stone_a if (i % 2 == 0) else uv_stone_b
+		var uv_tread := uv_stone_b if (i % 2 == 0) else uv_stone_a
+		var uv_cheek := uv_stone_a
+		if style == "natural_ramp":
+			uv_body = uv_earth
+			uv_tread = uv_snow if is_winter else uv_ochre
+			uv_cheek = uv_lip
+		elif style == "log_staircase":
+			uv_body = uv_cedar
+			uv_tread = uv_oak
+			uv_cheek = uv_dark
+		elif style == "brick_staircase":
+			uv_body = uv_brick
+			uv_tread = uv_stone_b
+			uv_cheek = uv_brick
+
+		_emit_box(st, Vector3(cx_s, y_sub + sh * 0.5, cz_s), Vector3(sx, sh, sz), uv_body)
+		# Crisp 0.05m tread lip (overhangs slightly forward for unmistakable pixel-art step silhouette!)
+		_emit_box(st, Vector3(cx_s, y_step_top - 0.025, cz_s), Vector3(sx * 0.86 if is_ns else sx, 0.05, sz if is_ns else sz * 0.86), uv_tread)
+
+		# Side cheek walls / shoulders anchored down to y_base - 0.14m (outer edges only for wide 2-tile stairs!)
+		var cheek_h := sh + (0.14 if style != "natural_ramp" else 0.06)
+		var cheek_y := y_sub + cheek_h * 0.5
+		var cheek_t := 0.22
+		if is_ns:
+			if emit_side_a:
+				_emit_box(st, Vector3(x0 + cheek_t * 0.5, cheek_y, cz_s), Vector3(cheek_t, cheek_h, sz + 0.02), uv_cheek)
+			if emit_side_b:
+				_emit_box(st, Vector3(x1 - cheek_t * 0.5, cheek_y, cz_s), Vector3(cheek_t, cheek_h, sz + 0.02), uv_cheek)
+			if style == "stone_staircase":
+				if emit_side_a:
+					_emit_box(st, Vector3(x0 + cheek_t * 0.5, y_sub + cheek_h + 0.03, cz_s), Vector3(cheek_t + 0.04, 0.06, sz + 0.02), uv_slate)
+				if emit_side_b:
+					_emit_box(st, Vector3(x1 - cheek_t * 0.5, y_sub + cheek_h + 0.03, cz_s), Vector3(cheek_t + 0.04, 0.06, sz + 0.02), uv_slate)
+			elif style == "brick_staircase":
+				if emit_side_a:
+					_emit_box(st, Vector3(x0 + cheek_t * 0.5, y_sub + cheek_h + 0.03, cz_s), Vector3(cheek_t + 0.04, 0.06, sz + 0.02), uv_stone_b)
+				if emit_side_b:
+					_emit_box(st, Vector3(x1 - cheek_t * 0.5, y_sub + cheek_h + 0.03, cz_s), Vector3(cheek_t + 0.04, 0.06, sz + 0.02), uv_stone_b)
+				if i % 3 == 0:
+					if emit_side_a:
+						_emit_box(st, Vector3(x0 + cheek_t * 0.5, y_sub + cheek_h + 0.28, cz_s), Vector3(0.06, 0.44, 0.06), uv_iron)
+					if emit_side_b:
+						_emit_box(st, Vector3(x1 - cheek_t * 0.5, y_sub + cheek_h + 0.28, cz_s), Vector3(0.06, 0.44, 0.06), uv_iron)
+			elif style == "log_staircase" and i % 2 == 0:
+				if emit_side_a:
+					_emit_box(st, Vector3(x0 + cheek_t * 0.5, y_sub + cheek_h + 0.14, cz_s), Vector3(0.16, 0.28, 0.16), uv_dark)
+				if emit_side_b:
+					_emit_box(st, Vector3(x1 - cheek_t * 0.5, y_sub + cheek_h + 0.14, cz_s), Vector3(0.16, 0.28, 0.16), uv_dark)
+		else:
+			if emit_side_a:
+				_emit_box(st, Vector3(cx_s, cheek_y, z0 + cheek_t * 0.5), Vector3(sx + 0.02, cheek_h, cheek_t), uv_cheek)
+			if emit_side_b:
+				_emit_box(st, Vector3(cx_s, cheek_y, z1 - cheek_t * 0.5), Vector3(sx + 0.02, cheek_h, cheek_t), uv_cheek)
+			if style == "stone_staircase":
+				if emit_side_a:
+					_emit_box(st, Vector3(cx_s, y_sub + cheek_h + 0.03, z0 + cheek_t * 0.5), Vector3(sx + 0.02, 0.06, cheek_t + 0.04), uv_slate)
+				if emit_side_b:
+					_emit_box(st, Vector3(cx_s, y_sub + cheek_h + 0.03, z1 - cheek_t * 0.5), Vector3(sx + 0.02, 0.06, cheek_t + 0.04), uv_slate)
+			elif style == "brick_staircase":
+				if emit_side_a:
+					_emit_box(st, Vector3(cx_s, y_sub + cheek_h + 0.03, z0 + cheek_t * 0.5), Vector3(sx + 0.02, 0.06, cheek_t + 0.04), uv_stone_b)
+				if emit_side_b:
+					_emit_box(st, Vector3(cx_s, y_sub + cheek_h + 0.03, z1 - cheek_t * 0.5), Vector3(sx + 0.02, 0.06, cheek_t + 0.04), uv_stone_b)
+				if i % 3 == 0:
+					if emit_side_a:
+						_emit_box(st, Vector3(cx_s, y_sub + cheek_h + 0.28, z0 + cheek_t * 0.5), Vector3(0.06, 0.44, 0.06), uv_iron)
+					if emit_side_b:
+						_emit_box(st, Vector3(cx_s, y_sub + cheek_h + 0.28, z1 - cheek_t * 0.5), Vector3(0.06, 0.44, 0.06), uv_iron)
+			elif style == "log_staircase" and i % 2 == 0:
+				if emit_side_a:
+					_emit_box(st, Vector3(cx_s, y_sub + cheek_h + 0.14, z0 + cheek_t * 0.5), Vector3(0.16, 0.28, 0.16), uv_dark)
+				if emit_side_b:
+					_emit_box(st, Vector3(cx_s, y_sub + cheek_h + 0.14, z1 - cheek_t * 0.5), Vector3(0.16, 0.28, 0.16), uv_dark)
 
 
 func _emit_box(st: SurfaceTool, center: Vector3, sz: Vector3, uv: Vector2) -> void:

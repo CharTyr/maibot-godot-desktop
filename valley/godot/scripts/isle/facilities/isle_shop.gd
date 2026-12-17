@@ -53,6 +53,7 @@ var daily_limited: Array[Dictionary] = [] # [{id, price, sold}]
 var hot_item_id: String = ""
 var pending_dropoff_bells: int = 0
 var lifetime_volume_bells: int = 0 # Tracks combined buy+sell volume for T2 upgrade (200,000 Bells in M5!)
+var town_hall_ref: Variant = null # Live IsleTownHall ref for Early Bird / Night Owl / Bell Boom!
 var _import_corrupt_reasons: Array[String] = []
 
 
@@ -68,8 +69,23 @@ func reset_fresh(_seed: int = 0) -> void:
 	_import_corrupt_reasons.clear()
 
 
-static func is_store_open(hour: int) -> bool:
+static func is_store_open(hour: int, town_hall: Variant = null) -> bool:
+	if town_hall != null and town_hall.has_method("get_shop_hours"):
+		var hrs: Vector2i = town_hall.call("get_shop_hours") as Vector2i
+		return hour >= hrs.x and hour < hrs.y
 	return hour >= 8 and hour < 22
+
+
+func is_store_open_now(hour: int) -> bool:
+	return is_store_open(hour, town_hall_ref)
+
+
+func effective_buy_price(base_price: int) -> int:
+	if base_price <= 0:
+		return 0
+	if town_hall_ref != null and town_hall_ref.has_method("apply_buy_price"):
+		return int(town_hall_ref.call("apply_buy_price", base_price))
+	return base_price
 
 
 func get_remaining_build_requirements() -> Dictionary:
@@ -219,7 +235,7 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 
 
 func buy_limited(idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript, nook_stop: Variant = null, nook_miles: IsleNookMilesScript = null, cur_hour: int = -1) -> Dictionary:
-	if cur_hour >= 0 and stage >= STAGE_T1 and not is_store_open(cur_hour):
+	if cur_hour >= 0 and stage >= STAGE_T1 and not is_store_open_now(cur_hour):
 		return {"ok": false, "reason": "store_closed"}
 	if idx < 0 or idx >= daily_limited.size():
 		return {"ok": false, "reason": "invalid_slot"}
@@ -229,7 +245,7 @@ func buy_limited(idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript,
 	var iid := String(entry.get("id", ""))
 	if db == null or not db.has_item(iid):
 		return {"ok": false, "reason": "invalid_item"}
-	var price := int(entry.get("price", 0))
+	var price := effective_buy_price(int(entry.get("price", 0)))
 	if price <= 0:
 		return {"ok": false, "reason": "invalid_price"}
 	if wallet == null or wallet.pocket_bells < price:
@@ -250,11 +266,12 @@ func buy_limited(idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript,
 
 
 func buy_cabinet(item_id: String, qty: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript, nook_stop: Variant = null, nook_miles: IsleNookMilesScript = null, cur_hour: int = -1) -> Dictionary:
-	if cur_hour >= 0 and stage >= STAGE_T1 and not is_store_open(cur_hour):
+	if cur_hour >= 0 and stage >= STAGE_T1 and not is_store_open_now(cur_hour):
 		return {"ok": false, "reason": "store_closed"}
 	if not CABINET_ITEMS.has(item_id) or qty < 1 or qty > 5:
 		return {"ok": false, "reason": "invalid_item"}
-	var unit_p := int(db.get_item(item_id).get("buy_price", 0)) if db != null else 0
+	var base_unit := int(db.get_item(item_id).get("buy_price", 0)) if db != null else 0
+	var unit_p := effective_buy_price(base_unit)
 	if unit_p <= 0:
 		return {"ok": false, "reason": "not_for_sale"}
 	var total_p := unit_p * qty
@@ -273,14 +290,13 @@ func buy_cabinet(item_id: String, qty: int, pockets: IslePocketsScript, wallet: 
 	return {"ok": true, "item_id": item_id, "qty": qty, "price": total_p}
 
 
-func quote_slot_sell(sd: Dictionary, db: IsleContentDBScript, native_fruit: String, use_dropoff: bool = false) -> int:
+static func quote_single_unit_sell(sd: Dictionary, db: IsleContentDBScript, native_fruit: String) -> int:
 	if sd.is_empty() or db == null:
 		return 0
 	var iid := String(sd.get("id", ""))
-	if iid == "turnip" or db.item_has_tag(iid, "unsellable") or db.get_item_category(iid) == "bells_bag":
+	if iid == "turnip" or db.item_has_tag(iid, "unsellable") or db.item_has_tag(iid, "ugc") or db.get_item_category(iid) == "bells_bag":
 		return 0
 	var unit := db.get_sell_price(iid, native_fruit)
-	# Deterministically recompute ValleyFishGenerator specimen price from (species, length_mm, variant) — NEVER trust arbitrary meta.sell_price!
 	if iid.begins_with("fish_") and unit > 0:
 		var fdef := db.get_fish(iid)
 		var m_v: Variant = sd.get("meta", {})
@@ -295,13 +311,23 @@ func quote_slot_sell(sd: Dictionary, db: IsleContentDBScript, native_fruit: Stri
 			var pv := String(md.get("pattern_variant", String(sd.get("variant", "normal")))).to_lower()
 			var var_m := 1.45 if pv == "gold" else (1.35 if pv in ["albino", "melanistic"] else (1.30 if pv == "spotted" else 1.0))
 			unit = maxi(1, int(roundf(float(unit) * size_m * var_m)))
+	return maxi(0, unit)
+
+
+func quote_slot_sell(sd: Dictionary, db: IsleContentDBScript, native_fruit: String, use_dropoff: bool = false) -> int:
+	## Opus Invariant #4 pure integer Bell Boom math:
+	##   base -> hot item x2 -> Bell Boom unit*6/5 (floor) -> *qty -> dropoff gross*4/5 (floor). UGC sells for 0.
+	var unit := quote_single_unit_sell(sd, db, native_fruit)
 	if unit <= 0:
 		return 0
+	var iid := String(sd.get("id", ""))
 	if iid == hot_item_id:
-		unit *= 2 # 200% Hot Item bonus!
+		unit *= 2
+	if town_hall_ref != null and town_hall_ref.has_method("apply_sell_unit_price"):
+		unit = int(town_hall_ref.call("apply_sell_unit_price", unit))
 	var gross := unit * maxi(1, int(sd.get("qty", 1)))
 	if use_dropoff:
-		return int(floor(float(gross) * 0.80))
+		return int((gross * 4) / 5)
 	return gross
 
 
@@ -313,11 +339,12 @@ func sell_slots(
 	native_fruit: String,
 	use_dropoff: bool = false,
 	nook_miles: IsleNookMilesScript = null,
-	cur_hour: int = -1
+	cur_hour: int = -1,
+	town_hall: Variant = null
 ) -> Dictionary:
 	if pockets == null or wallet == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
-	if cur_hour >= 0 and stage >= STAGE_T1 and not use_dropoff and not is_store_open(cur_hour):
+	if cur_hour >= 0 and stage >= STAGE_T1 and not use_dropoff and not is_store_open(cur_hour, town_hall):
 		return {"ok": false, "reason": "store_closed"}
 	var seen: Dictionary = {}
 	var valid_slots: Array[int] = []

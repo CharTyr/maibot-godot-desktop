@@ -1,0 +1,702 @@
+extends RefCounted
+class_name IsleVillagers
+## Authentic ACNH 10-Villager Community, Datamined 0-255 Friendship, Gift-Wrap +1,
+## >=750-Bell Framed Photo RNG, Housing Plots, Campsite Visitors & AI Companion Inventory (module "villagers").
+
+const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
+const IsleMailboxScript = preload("res://scripts/isle/meta/isle_mailbox.gd")
+const IsleShopScript = preload("res://scripts/isle/facilities/isle_shop.gd")
+const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+
+const MAX_VILLAGERS: int = 10
+const MAX_VILLAGER_INVENTORY: int = 8
+const PLOT_KIT_COST: int = 10000
+const FRIENDSHIP_START: int = 25
+const FRIENDSHIP_GIFT_UNLOCK: int = 30
+const FRIENDSHIP_PHOTO_MIN: int = 150
+const FRIENDSHIP_MAX: int = 255
+const PHOTO_MIN_SELL_VALUE: int = 750
+const RETURN_GIFT_MIN_SELL_VALUE: int = 250
+
+const TRASH_ITEMS: PackedStringArray = ["weed_clump", "tree_branch", "turnip_spoiled", "wasp_nest"]
+
+# roster: vid -> {id, personality, hobby, plot_id, house_cell:[cx,cz], house_style_idx, friendship:0..255,
+#   last_talk_day, last_gift_day, photo_given, favor:{day_key,kind,target_item,status},
+#   inventory:[{id,qty,variant,meta}], ugc_crafted:[item_id...], unlocked_reaction_given:bool}
+var roster: Dictionary = {}
+# plots: plot_id -> {id, cx, cz, state:"empty"|"sold"|"occupied", vid:""}
+var plots: Dictionary = {}
+# campsite: {built:bool, cx:int, cz:int, visitor_id:String, visitor_day:int, recruited_day:int}
+var campsite: Dictionary = {"built": false, "cx": -1, "cz": -1, "visitor_id": "", "visitor_day": -1, "recruited_day": -1}
+var unlocked_reactions: Array[String] = []
+var equipped_reactions: Array[String] = []
+var last_rollover_day: int = -1
+
+
+func _init() -> void:
+	reset_fresh(0)
+
+
+func reset_fresh(_seed: int = 0) -> void:
+	roster.clear()
+	plots.clear()
+	campsite = {"built": false, "cx": -1, "cz": -1, "visitor_id": "", "visitor_day": -1, "recruited_day": -1}
+	unlocked_reactions = ["wave", "joy", "clap", "love", "shock", "curious", "shy", "sleepy"]
+	equipped_reactions = ["wave", "joy", "clap", "love", "shock", "curious", "shy", "sleepy"]
+	last_rollover_day = -1
+
+
+func ensure_m4_bootstrap(db: IsleContentDBScript, tile_map: IsleTileMapScript) -> bool:
+	## Idempotently populates starter villagers (朝霞 & 阿奔) + Campsite deck if missing!
+	if db == null or tile_map == null:
+		return false
+	var changed := false
+	# 1. Seed starter villagers from existing villager_tent placements OR find clean 3x3 grass spots!
+	for starter_id in ["starter_uchi", "starter_jock"]:
+		if not roster.has(starter_id):
+			var def := db.get_villager_def(starter_id)
+			var cell := _find_existing_villager_placement(tile_map, starter_id)
+			if cell.x < 0:
+				cell = find_clear_house_spot(tile_map, starter_id.hash())
+			var pid := "plot_%s" % starter_id
+			if cell.x >= 0:
+				plots[pid] = {"id": pid, "cx": cell.x, "cz": cell.y, "state": "occupied", "vid": starter_id}
+				# Upgrade/ensure villager_house placement on tile_map
+				_place_villager_building(tile_map, starter_id, cell, int(def.get("house_style_idx", 0)))
+			roster[starter_id] = _make_villager_record(starter_id, def, pid, cell)
+			changed = true
+
+	# 2. Ensure Campsite timber deck exists on a scenic 4x4 coastal/grass spot!
+	if not bool(campsite.get("built", false)):
+		var cs := _find_clear_footprint(tile_map, 4, 4, 40404)
+		if cs.x >= 0:
+			tile_map.add_placement({
+				"id": "campsite_deck",
+				"kind": "campsite",
+				"cx": cs.x,
+				"cz": cs.y,
+				"w": 4,
+				"h": 4,
+				"blocking": true,
+			})
+			campsite["built"] = true
+			campsite["cx"] = cs.x
+			campsite["cz"] = cs.y
+			changed = true
+	return changed
+
+
+func _make_villager_record(vid: String, def: Dictionary, plot_id: String, cell: Vector2i) -> Dictionary:
+	return {
+		"id": vid,
+		"personality": String(def.get("personality", "normal")),
+		"hobby": String(def.get("hobby", "nature")),
+		"plot_id": plot_id,
+		"house_cell": [cell.x, cell.y],
+		"house_style_idx": int(def.get("house_style_idx", 0)),
+		"friendship": FRIENDSHIP_START,
+		"last_talk_day": -1,
+		"last_gift_day": -1,
+		"photo_given": false,
+		"favor": {},
+		"inventory": [],
+		"ugc_crafted": [],
+		"unlocked_reaction_given": false,
+	}
+
+
+func get_villager_count() -> int:
+	return roster.size()
+
+
+static func get_friendship_tier(pts: int) -> int:
+	if pts >= 200: return 6
+	if pts >= 150: return 5
+	if pts >= 100: return 4
+	if pts >= 60: return 3
+	if pts >= 30: return 2
+	return 1
+
+
+static func get_friendship_label(pts: int) -> String:
+	match get_friendship_tier(pts):
+		6: return "挚友"
+		5: return "知己"
+		4: return "好友"
+		3: return "熟络"
+		2: return "邻里"
+		_: return "初识"
+
+
+func get_empty_plot_ids() -> Array[String]:
+	var out: Array[String] = []
+	for pk in plots.keys():
+		var pd := plots[pk] as Dictionary
+		if String(pd.get("state", "")) == "empty":
+			out.append(String(pk))
+	out.sort()
+	return out
+
+
+func has_empty_plot() -> bool:
+	return not get_empty_plot_ids().is_empty()
+
+
+func get_unrecruited_pool(db: IsleContentDBScript) -> Array[String]:
+	var out: Array[String] = []
+	if db == null:
+		return out
+	for v_it in db.villagers_pool:
+		if v_it is Dictionary:
+			var vid := String((v_it as Dictionary).get("id", ""))
+			if not vid.is_empty() and not roster.has(vid):
+				out.append(vid)
+	return out
+
+
+func buy_housing_plot(tile_map: IsleTileMapScript, wallet: IsleWalletScript, preferred_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
+	## Buys an empty 3x3 housing plot (10,000 Bells, max 10 total plots + villagers).
+	if tile_map == null or wallet == null:
+		return {"ok": false, "reason": "missing_dep"}
+	if plots.size() >= MAX_VILLAGERS:
+		return {"ok": false, "reason": "max_villagers_reached"}
+	if (wallet.pocket_bells + wallet.abd_bells) < PLOT_KIT_COST:
+		return {"ok": false, "reason": "insufficient_bells"}
+	var cell := preferred_cell
+	if cell.x < 0 or not _can_place_house_at(tile_map, cell.x, cell.y):
+		cell = find_clear_house_spot(tile_map, plots.size() * 97 + 19)
+	if cell.x < 0:
+		return {"ok": false, "reason": "no_clear_plot_site"}
+	var pid := "plot_%d" % (plots.size() + 1)
+	while plots.has(pid):
+		pid += "x"
+	if not tile_map.add_placement({"id": "house_%s" % pid, "kind": "housing_plot", "cx": cell.x, "cz": cell.y, "w": 3, "h": 3, "blocking": true, "plot_id": pid}):
+		return {"ok": false, "reason": "site_blocked"}
+	wallet.spend_any(PLOT_KIT_COST)
+	plots[pid] = {"id": pid, "cx": cell.x, "cz": cell.y, "state": "empty", "vid": ""}
+	return {"ok": true, "plot_id": pid, "cell": cell}
+
+
+func recruit_villager(vid: String, db: IsleContentDBScript, tile_map: IsleTileMapScript, day_key: int, immediate: bool = true) -> Dictionary:
+	## Recruits a villager from Campsite or Mystery Island into an available empty housing plot (or auto-plots if < 10 & immediate!).
+	if db == null or tile_map == null or not db.villagers_by_id.has(vid):
+		return {"ok": false, "reason": "unknown_villager"}
+	if roster.has(vid):
+		return {"ok": false, "reason": "already_resident"}
+	for pv in plots.values():
+		var p_chk := pv as Dictionary
+		if String(p_chk.get("state", "")) == "sold" and String(p_chk.get("vid", "")) == vid:
+			return {"ok": false, "reason": "already_recruited_pending"}
+	if roster.size() >= MAX_VILLAGERS:
+		return {"ok": false, "reason": "island_full"}
+	var empty_ids := get_empty_plot_ids()
+	if empty_ids.is_empty():
+		return {"ok": false, "reason": "no_empty_plot"}
+	var pid := empty_ids[0]
+	var pd := plots[pid] as Dictionary
+	var cell := Vector2i(int(pd.get("cx", -1)), int(pd.get("cz", -1)))
+	var def := db.get_villager_def(vid)
+	if immediate:
+		if tile_map.write_fence:
+			return {"ok": false, "reason": "map_write_fenced"}
+		var old_plot_p := tile_map.remove_placement("house_%s" % pid)
+		if not _place_villager_building(tile_map, vid, cell, int(def.get("house_style_idx", roster.size() % 10))):
+			if not old_plot_p.is_empty():
+				tile_map.add_placement(old_plot_p)
+			return {"ok": false, "reason": "house_build_failed"}
+		pd["state"] = "occupied"
+		pd["vid"] = vid
+		plots[pid] = pd
+		roster[vid] = _make_villager_record(vid, def, pid, cell)
+		if String(campsite.get("visitor_id", "")) == vid:
+			campsite["visitor_id"] = ""
+			campsite["recruited_day"] = day_key
+		return {"ok": true, "vid": vid, "plot_id": pid, "cell": cell, "moved_in": true}
+	pd["state"] = "sold"
+	pd["vid"] = vid
+	plots[pid] = pd
+	if String(campsite.get("visitor_id", "")) == vid:
+		campsite["visitor_id"] = ""
+		campsite["recruited_day"] = day_key
+	return {"ok": true, "vid": vid, "plot_id": pid, "cell": cell, "moved_in": false}
+
+
+func settle_pending_sold_plots(tile_map: IsleTileMapScript, db: IsleContentDBScript) -> Array[String]:
+	## Atomically builds houses & moves in villagers reserved on "sold" plots (e.g. after returning from Mystery Island!).
+	var moved: Array[String] = []
+	if tile_map == null or db == null or tile_map.write_fence:
+		return moved
+	for pk in plots.keys():
+		var pd := plots[pk] as Dictionary
+		if String(pd.get("state", "")) != "sold":
+			continue
+		var vid := String(pd.get("vid", ""))
+		if vid.is_empty() or roster.has(vid) or not db.villagers_by_id.has(vid):
+			continue
+		var cell := Vector2i(int(pd.get("cx", -1)), int(pd.get("cz", -1)))
+		var def := db.get_villager_def(vid)
+		var old_plot_p := tile_map.remove_placement("house_%s" % String(pk))
+		if not _place_villager_building(tile_map, vid, cell, int(def.get("house_style_idx", roster.size() % 10))):
+			if not old_plot_p.is_empty():
+				tile_map.add_placement(old_plot_p)
+			continue
+		pd["state"] = "occupied"
+		plots[pk] = pd
+		roster[vid] = _make_villager_record(vid, def, String(pk), cell)
+		moved.append(vid)
+	return moved
+
+
+func spend_villager_daily_budget(vid: String, day_key: int, amount: int) -> Dictionary:
+	## Real per-villager daily Bells stipend budget (max 2,000 Bells/day/villager, rejects <=0 & rollback-immune!).
+	if not roster.has(vid):
+		return {"ok": false, "reason": "not_resident"}
+	if amount <= 0:
+		return {"ok": false, "reason": "invalid_amount"}
+	var v := roster[vid] as Dictionary
+	var min_d := int(v.get("donate_min_day", -1))
+	if min_d >= 0 and day_key < min_d:
+		return {"ok": false, "reason": "villager_daily_budget_exhausted", "remaining": 0}
+	var b_by_day: Dictionary = (v.get("donate_budget_by_day", {}) as Dictionary).duplicate()
+	var dk_s := str(day_key)
+	var spent := maxi(0, int(b_by_day.get(dk_s, 0)))
+	var daily_cap := 2000
+	var rem := maxi(0, daily_cap - spent)
+	if rem <= 0:
+		return {"ok": false, "reason": "villager_daily_budget_exhausted", "remaining": 0}
+	if amount > rem:
+		return {"ok": false, "reason": "exceeds_villager_daily_budget", "remaining": rem}
+	b_by_day[dk_s] = spent + amount
+	if b_by_day.size() > 64:
+		var ks := b_by_day.keys()
+		ks.sort_custom(func(a, b) -> bool: return int(a) < int(b))
+		while b_by_day.size() > 64 and not ks.is_empty():
+			var dropped := int(ks.pop_front())
+			b_by_day.erase(str(dropped))
+			min_d = maxi(min_d, dropped + 1)
+	v["donate_min_day"] = min_d
+	v["donate_budget_by_day"] = b_by_day
+	roster[vid] = v
+	return {"ok": true, "spent": amount, "remaining": daily_cap - (spent + amount)}
+
+
+func talk_to_villager(vid: String, day_key: int, db: IsleContentDBScript, world_seed: int, nook_miles: IsleNookMilesScript = null) -> Dictionary:
+	## First talk each day grants +1 friendship, unlocks new reaction at friendship milestones, & may offer a cozy daily favor!
+	if not roster.has(vid):
+		return {"ok": false, "reason": "not_resident"}
+	var v := roster[vid] as Dictionary
+	var first_today := int(v.get("last_talk_day", -1)) != day_key
+	var pts_added := 0
+	if first_today:
+		v["last_talk_day"] = day_key
+		v["friendship"] = clampi(int(v.get("friendship", FRIENDSHIP_START)) + 1, 0, FRIENDSHIP_MAX)
+		pts_added = 1
+		if nook_miles != null:
+			nook_miles.record_stat("villagers_talked", 1)
+
+	# Unlock an extra reaction when villager reaches >= 35 friendship!
+	var new_reaction := ""
+	if int(v.get("friendship", 0)) >= 35 and not bool(v.get("unlocked_reaction_given", false)) and db != null:
+		for r_it in db.reactions:
+			var rcd := r_it as Dictionary
+			var rcid := String(rcd.get("id", ""))
+			if not rcid.is_empty() and not unlocked_reactions.has(rcid):
+				unlocked_reactions.append(rcid)
+				v["unlocked_reaction_given"] = true
+				new_reaction = rcid
+				break
+
+	# Generate a gentle daily favor if none today (e.g., bring a fruit or shell!)
+	var fav := v.get("favor", {}) as Dictionary
+	if int(fav.get("day_key", -1)) != day_key:
+		var rng := IsleRngScript.for_stream(world_seed, "villager_favor_%s" % vid, day_key)
+		var wants := ["fruit_apple", "fruit_orange", "shell_coral", "shell_sand_dollar", "wood_normal"]
+		fav = {"day_key": day_key, "kind": "deliver_item", "target_item": wants[rng.randi_range(0, wants.size() - 1)], "status": "open"}
+		v["favor"] = fav
+	roster[vid] = v
+	var def := db.get_villager_def(vid) if db != null else {}
+	var pers := String(def.get("personality", "normal"))
+	var p_info: Dictionary = (db.personalities.get(pers, {}) as Dictionary) if db != null else {}
+	var greets: Array = p_info.get("greetings", ["今天岛上微风真舒服呀！"]) as Array
+	var line := String(greets[posmod(day_key + vid.hash(), maxi(1, greets.size()))])
+	return {
+		"ok": true,
+		"vid": vid,
+		"first_today": first_today,
+		"pts_added": pts_added,
+		"friendship": int(v["friendship"]),
+		"can_gift": int(v["friendship"]) >= FRIENDSHIP_GIFT_UNLOCK and int(v.get("last_gift_day", -1)) != day_key,
+		"new_reaction": new_reaction,
+		"favor": fav,
+		"greeting": line,
+	}
+
+
+static func compute_gift_friendship_points(item_id: String, wrapped: bool, db: IsleContentDBScript, villager_def: Dictionary = {}) -> int:
+	## Datamined ACNH gift points table:
+	##   Furniture +3; Flower/Fish/Bug/Tool/Song/Favored +2; Fruit/Misc +1; Trash -2; Wrapped +1 bonus applied uniformly!
+	var pts := 1
+	if item_id in TRASH_ITEMS:
+		pts = -2
+	else:
+		var cat := db.get_item_category(item_id) if db != null else "misc"
+		if cat == "furniture":
+			pts = 3
+		elif cat in ["fish", "bug", "tool", "flower", "seed", "clothing"]:
+			pts = 2
+	if wrapped:
+		pts += 1
+	return pts
+
+
+static func compute_photo_basis_points(friendship_pts: int) -> int:
+	## Exact datamined ACNH Framed Photo probability in integer basis points (out of 10,000):
+	##   < 150 pts -> 0 bp (0%)
+	##   >= 150 pts -> 600 + 4 * (min(pts, 255) - 150) bp (6.00% .. 10.20%)!
+	if friendship_pts < FRIENDSHIP_PHOTO_MIN:
+		return 0
+	return 600 + 4 * (mini(friendship_pts, FRIENDSHIP_MAX) - FRIENDSHIP_PHOTO_MIN)
+
+
+func give_gift(
+	vid: String,
+	slot_idx: int,
+	wrap_with_paper: bool,
+	day_key: int,
+	pockets: IslePocketsScript,
+	wallet: IsleWalletScript,
+	db: IsleContentDBScript,
+	native_fruit: String,
+	world_seed: int,
+	mailbox: IsleMailboxScript = null,
+	nook_miles: IsleNookMilesScript = null
+) -> Dictionary:
+	## Authentic ACNH daily gift transaction:
+	##   - Unlocks at friendship >= 30, max 1 counted gift/villager/day
+	##   - Optional one-click wrapping paper (+1 friendship, stacks sell price together!)
+	##   - Sell value < 250 -> thank-you only; 250..749 -> return gift; >= 750 & pts >= 150 -> Framed Photo RNG!
+	if not roster.has(vid) or pockets == null or db == null:
+		return {"ok": false, "reason": "missing_dep"}
+	var v := roster[vid] as Dictionary
+	var pts_now := int(v.get("friendship", FRIENDSHIP_START))
+	if pts_now < FRIENDSHIP_GIFT_UNLOCK:
+		return {"ok": false, "reason": "friendship_too_low"}
+	var gift_min_d := int(v.get("gift_min_day", -1))
+	var gift_days: Dictionary = (v.get("gift_days", {}) as Dictionary).duplicate()
+	if (gift_min_d >= 0 and day_key < gift_min_d) or int(v.get("last_gift_day", -1)) == day_key or gift_days.has(str(day_key)):
+		return {"ok": false, "reason": "already_gifted_today"}
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	var iid := String(sd.get("id", ""))
+	if iid in ["camp_tent_kit", "wrapping_paper"] or iid.begins_with("bells_bag_"):
+		return {"ok": false, "reason": "ungiftable_item"}
+
+	var already_wrapped := bool((sd.get("meta", {}) as Dictionary).get("wrapped", false))
+	var use_wrap := already_wrapped
+	var consume_paper := false
+	if wrap_with_paper and not already_wrapped:
+		if pockets.count_item("wrapping_paper") < 1:
+			return {"ok": false, "reason": "no_wrapping_paper"}
+		use_wrap = true
+		consume_paper = true
+
+	# Authentic ACNH rule: wrapped stack gives whole stack value (e.g. 2 foreign fruits = 1000 Bells!), unwrapped gives 1!
+	var give_qty := int(sd.get("qty", 1)) if use_wrap else 1
+	var unit_sell := IsleShopScript.quote_single_unit_sell(sd, db, native_fruit)
+	var total_sell_val := unit_sell * give_qty
+
+	pockets.remove_slot(slot_idx, give_qty)
+	if consume_paper:
+		pockets.consume_items({"wrapping_paper": 1})
+
+	var def := db.get_villager_def(vid)
+	var delta_pts := compute_gift_friendship_points(iid, use_wrap, db, def)
+	# Bonus +2 if matching today's open favor!
+	var fav := v.get("favor", {}) as Dictionary
+	var completed_favor := false
+	if String(fav.get("status", "")) == "open" and String(fav.get("target_item", "")) == iid:
+		delta_pts += 2
+		fav["status"] = "done"
+		v["favor"] = fav
+		completed_favor = true
+
+	var new_pts := clampi(pts_now + delta_pts, 0, FRIENDSHIP_MAX)
+	v["friendship"] = new_pts
+	v["last_gift_day"] = day_key
+	gift_days[str(day_key)] = true
+	if gift_days.size() > 64:
+		var gks := gift_days.keys()
+		gks.sort_custom(func(a, b) -> bool: return int(a) < int(b))
+		while gift_days.size() > 64 and not gks.is_empty():
+			var dropped_g := int(gks.pop_front())
+			gift_days.erase(str(dropped_g))
+			gift_min_d = maxi(gift_min_d, dropped_g + 1)
+	v["gift_min_day"] = gift_min_d
+	v["gift_days"] = gift_days
+
+	# Determine return gift (and Framed Photo eligibility!)
+	var return_item_id := ""
+	var return_bells := 0
+	var got_photo := false
+	var mailed_return := false
+	if total_sell_val >= RETURN_GIFT_MIN_SELL_VALUE and not (iid in TRASH_ITEMS):
+		var bp := compute_photo_basis_points(new_pts)
+		var rng := IsleRngScript.for_stream(world_seed, "villager_photo_%s" % vid, day_key * 17 + new_pts)
+		if total_sell_val >= PHOTO_MIN_SELL_VALUE and bp > 0 and not bool(v.get("photo_given", false)) and rng.randi_range(0, 9999) < bp:
+			got_photo = true
+			v["photo_given"] = true
+			return_item_id = "photo_%s" % vid
+		else:
+			var pool := db.get_furniture_drop_pool()
+			if not pool.is_empty() and rng.randf() < 0.65:
+				return_item_id = pool[rng.randi_range(0, pool.size() - 1)]
+			else:
+				return_bells = 500 if total_sell_val < 1500 else 1000
+
+	if not return_item_id.is_empty():
+		if pockets.can_add(return_item_id, 1):
+			pockets.add_item(return_item_id, 1)
+		elif mailbox != null:
+			# Authentic ACNH Full-Pocket Trick: full pockets mails the return gift / photo cleanly!
+			mailbox.deliver_letter(
+				String(def.get("name", vid)),
+				"回礼小心意～" if not got_photo else "送给你我的相框照片！",
+				"刚才看你口袋装得满满的，就把这份回礼好好包起来寄到你信箱啦！",
+				day_key,
+				{"item_id": return_item_id, "qty": 1}
+			)
+			mailed_return = true
+	elif return_bells > 0:
+		var credited := false
+		if wallet != null and wallet.can_credit_bells(return_bells):
+			var cres := wallet.credit_bells(return_bells, true)
+			credited = bool(cres.get("ok", false))
+		if not credited:
+			if mailbox != null:
+				mailbox.deliver_letter(
+					String(def.get("name", vid)),
+					"回礼零花钱～",
+					"刚才看你钱包和储蓄都满啦，就把回礼零花钱装进信封寄到你信箱啦！",
+					day_key,
+					{"bells": return_bells}
+				)
+				mailed_return = true
+			else:
+				return {"ok": false, "reason": "wallet_and_abd_full"}
+
+	roster[vid] = v
+	if nook_miles != null:
+		nook_miles.record_stat("gifts_given", 1)
+		if got_photo:
+			nook_miles.record_stat("villager_photos_earned", 1)
+	return {
+		"ok": true,
+		"vid": vid,
+		"item_id": iid,
+		"wrapped": use_wrap,
+		"sell_value": total_sell_val,
+		"delta_pts": delta_pts,
+		"friendship": new_pts,
+		"completed_favor": completed_favor,
+		"got_photo": got_photo,
+		"return_item_id": return_item_id,
+		"return_bells": return_bells,
+		"mailed_return": mailed_return,
+	}
+
+
+func add_item_to_villager_inventory(vid: String, item_id: String, is_ugc: bool = false, variant: String = "", meta: Dictionary = {}) -> Dictionary:
+	if not roster.has(vid):
+		return {"ok": false, "reason": "not_resident"}
+	var v := roster[vid] as Dictionary
+	var inv: Array = v.get("inventory", []) as Array
+	if inv.size() >= MAX_VILLAGER_INVENTORY:
+		return {"ok": false, "reason": "villager_inventory_full"}
+	inv.append({"id": item_id, "qty": 1, "variant": variant, "meta": meta.duplicate(true)})
+	v["inventory"] = inv
+	if is_ugc:
+		var ulist: Array = v.get("ugc_crafted", []) as Array
+		if not ulist.has(item_id):
+			ulist.append(item_id)
+		v["ugc_crafted"] = ulist
+	roster[vid] = v
+	return {"ok": true, "inventory_size": inv.size()}
+
+
+func remove_item_from_villager_inventory(vid: String, item_id: String) -> Dictionary:
+	if not roster.has(vid):
+		return {"ok": false, "reason": "not_resident"}
+	var v := roster[vid] as Dictionary
+	var inv: Array = v.get("inventory", []) as Array
+	for i in range(inv.size()):
+		var it := inv[i] as Dictionary
+		if String(it.get("id", "")) == item_id:
+			inv.remove_at(i)
+			v["inventory"] = inv
+			roster[vid] = v
+			return {"ok": true, "item": it}
+	return {"ok": false, "reason": "item_not_in_inventory"}
+
+
+func on_day_rollover(db: IsleContentDBScript, tile_map: IsleTileMapScript, world_seed: int, day_key: int) -> Dictionary:
+	var summary := {"moved_in": [], "campsite_visitor": ""}
+	if db == null or tile_map == null:
+		return summary
+	last_rollover_day = day_key
+	# 1. Finalize any "sold" housing plots into full moved-in villager houses (shared atomic path w/ rollback on failure)!
+	var moved_in := settle_pending_sold_plots(tile_map, db)
+	for mvid in moved_in:
+		(summary["moved_in"] as Array).append(mvid)
+
+	# 2. Campsite visitor arrival check (20% daily chance once campsite built & unrecruited villagers remain!)
+	if bool(campsite.get("built", false)):
+		var unrec := get_unrecruited_pool(db)
+		if unrec.is_empty():
+			campsite["visitor_id"] = ""
+		else:
+			var rng := IsleRngScript.for_stream(world_seed, "campsite_visitor", day_key)
+			var days_since := day_key - int(campsite.get("visitor_day", -10))
+			if days_since >= 3 and rng.randf() < (0.28 if days_since < 6 else 0.75):
+				var pick := unrec[rng.randi_range(0, unrec.size() - 1)]
+				campsite["visitor_id"] = pick
+				campsite["visitor_day"] = day_key
+				summary["campsite_visitor"] = pick
+			else:
+				campsite["visitor_id"] = ""
+	return summary
+
+
+func _find_existing_villager_placement(tile_map: IsleTileMapScript, vid: String) -> Vector2i:
+	for pv in tile_map.placements.values():
+		var pd := pv as Dictionary
+		if String(pd.get("kind", "")) in ["villager_tent", "villager_house"] and String(pd.get("npc_id", "")) == vid:
+			return Vector2i(int(pd.get("cx", -1)), int(pd.get("cz", -1)))
+	return Vector2i(-1, -1)
+
+
+func _place_villager_building(tile_map: IsleTileMapScript, vid: String, cell: Vector2i, style_idx: int) -> bool:
+	if tile_map == null or tile_map.write_fence:
+		return false
+	# Replace any prior starter tent for this villager cleanly
+	var to_rm: Array[String] = []
+	for pk in tile_map.placements.keys():
+		var pd := tile_map.placements[pk] as Dictionary
+		if String(pd.get("kind", "")) in ["villager_tent", "villager_house"] and String(pd.get("npc_id", "")) == vid:
+			to_rm.append(String(pk))
+	var removed_old: Array[Dictionary] = []
+	for rm_id in to_rm:
+		var old_p := tile_map.remove_placement(rm_id)
+		if not old_p.is_empty():
+			removed_old.append(old_p)
+	var added := tile_map.add_placement({
+		"id": "vhouse_%s" % vid,
+		"kind": "villager_house",
+		"npc_id": vid,
+		"house_style_idx": style_idx,
+		"style_idx": style_idx,
+		"cx": cell.x,
+		"cz": cell.y,
+		"w": 3,
+		"h": 3,
+		"blocking": true,
+	})
+	if not added:
+		for old_p in removed_old:
+			tile_map.add_placement(old_p)
+		return false
+	return true
+
+
+static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	if not tile_map.can_place_footprint(cx, cz, 3, 3, false):
+		return false
+	# Ensure walkable 1-tile front entrance porch at (cx+1, cz+3)!
+	if not tile_map.in_bounds(cx + 1, cz + 3) or not tile_map.get_walkable_land(cx + 1, cz + 3):
+		return false
+	if tile_map.get_height(cx + 1, cz + 3) != tile_map.get_height(cx, cz):
+		return false
+	return true
+
+
+static func find_clear_house_spot(tile_map: IsleTileMapScript, salt: int) -> Vector2i:
+	var po := tile_map.get_plaza_origin()
+	var rng := IsleRngScript.for_stream(202604, "vhouse_spot", salt)
+	for rad in [10, 16, 24, 34]:
+		for _a in range(60):
+			var cx := clampi(po.x + rng.randi_range(-rad, rad), 12, IsleTileMapScript.WIDTH - 16)
+			var cz := clampi(po.y + rng.randi_range(-rad, rad), 14, IsleTileMapScript.HEIGHT - 18)
+			if _can_place_house_at(tile_map, cx, cz):
+				return Vector2i(cx, cz)
+	return Vector2i(-1, -1)
+
+
+static func _find_clear_footprint(tile_map: IsleTileMapScript, w: int, h: int, salt: int) -> Vector2i:
+	var po := tile_map.get_plaza_origin()
+	var rng := IsleRngScript.for_stream(202604, "campsite_spot", salt)
+	for rad in [14, 22, 32]:
+		for _a in range(80):
+			var cx := clampi(po.x + rng.randi_range(-rad, rad), 12, IsleTileMapScript.WIDTH - 16)
+			var cz := clampi(po.y + rng.randi_range(-rad, rad), 14, IsleTileMapScript.HEIGHT - 18)
+			if tile_map.can_place_footprint(cx, cz, w, h, false):
+				if tile_map.in_bounds(cx + 1, cz + h) and tile_map.get_walkable_land(cx + 1, cz + h):
+					return Vector2i(cx, cz)
+	return Vector2i(-1, -1)
+
+
+func to_dict() -> Dictionary:
+	return {
+		"_v": 1,
+		"roster": roster.duplicate(true),
+		"plots": plots.duplicate(true),
+		"campsite": campsite.duplicate(true),
+		"unlocked_reactions": unlocked_reactions.duplicate(),
+		"equipped_reactions": equipped_reactions.duplicate(),
+		"last_rollover_day": last_rollover_day,
+	}
+
+
+func from_dict(d: Dictionary) -> void:
+	reset_fresh(0)
+	var r_in: Variant = d.get("roster", {})
+	if r_in is Dictionary:
+		for k in (r_in as Dictionary).keys():
+			if (r_in as Dictionary)[k] is Dictionary:
+				var vr := ((r_in as Dictionary)[k] as Dictionary).duplicate(true)
+				vr["friendship"] = clampi(int(vr.get("friendship", FRIENDSHIP_START)), 0, FRIENDSHIP_MAX)
+				roster[String(k)] = vr
+	var p_in: Variant = d.get("plots", {})
+	if p_in is Dictionary:
+		for k in (p_in as Dictionary).keys():
+			if (p_in as Dictionary)[k] is Dictionary:
+				plots[String(k)] = ((p_in as Dictionary)[k] as Dictionary).duplicate(true)
+	if d.get("campsite") is Dictionary:
+		campsite = (d["campsite"] as Dictionary).duplicate(true)
+	var ur: Variant = d.get("unlocked_reactions", [])
+	if ur is Array and not (ur as Array).is_empty():
+		unlocked_reactions.clear()
+		for rv in (ur as Array):
+			unlocked_reactions.append(String(rv))
+	var er: Variant = d.get("equipped_reactions", [])
+	if er is Array and (er as Array).size() == 8:
+		equipped_reactions.clear()
+		for rv in (er as Array):
+			equipped_reactions.append(String(rv))
+	last_rollover_day = int(d.get("last_rollover_day", -1))
+
+
+func validate_state() -> Array[String]:
+	var errs: Array[String] = []
+	if roster.size() > MAX_VILLAGERS:
+		errs.append("villagers_exceed_max_10")
+	for k in roster.keys():
+		var v := roster[k] as Dictionary
+		var f := int(v.get("friendship", 0))
+		if f < 0 or f > FRIENDSHIP_MAX:
+			errs.append("invalid_villager_friendship")
+			break
+	return errs

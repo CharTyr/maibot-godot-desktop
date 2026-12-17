@@ -59,6 +59,7 @@ var _occ_by_cell: Dictionary = {} # cell_idx -> blocking placement_id
 var _ground_by_cell: Dictionary = {} # cell_idx -> non-blocking placement_id (ground item / weed / flower)
 var _bridge_cells: Dictionary = {} # cell_idx -> bridge_id
 var terrain_revision: int = 0
+var write_fence: bool = false # Opus Invariant #1: blocks ALL mutations to main island during Mystery Tours!
 
 
 func _init() -> void:
@@ -122,8 +123,13 @@ func get_ground(cx: int, cz: int) -> int:
 
 
 func set_ground(cx: int, cz: int, g: int) -> void:
-	if in_bounds(cx, cz):
-		ground_arr[idx(cx, cz)] = clampi(g, 0, 8)
+	if write_fence or not in_bounds(cx, cz):
+		return
+	var i := idx(cx, cz)
+	var v := clampi(g, 0, 8)
+	if ground_arr[i] != v:
+		ground_arr[i] = v
+		terrain_revision += 1
 
 
 func get_height(cx: int, cz: int) -> int:
@@ -133,8 +139,13 @@ func get_height(cx: int, cz: int) -> int:
 
 
 func set_height(cx: int, cz: int, h: int) -> void:
-	if in_bounds(cx, cz):
-		height_arr[idx(cx, cz)] = clampi(h, 0, 3)
+	if write_fence or not in_bounds(cx, cz):
+		return
+	var i := idx(cx, cz)
+	var v := clampi(h, 0, 3)
+	if height_arr[i] != v:
+		height_arr[i] = v
+		terrain_revision += 1
 
 
 func get_path(cx: int, cz: int) -> int:
@@ -144,8 +155,13 @@ func get_path(cx: int, cz: int) -> int:
 
 
 func set_path(cx: int, cz: int, p: int) -> void:
-	if in_bounds(cx, cz):
-		path_arr[idx(cx, cz)] = clampi(p, 0, 8)
+	if write_fence or not in_bounds(cx, cz):
+		return
+	var i := idx(cx, cz)
+	var v := clampi(p, 0, 8)
+	if path_arr[i] != v:
+		path_arr[i] = v
+		terrain_revision += 1
 
 
 func get_chamfer(cx: int, cz: int) -> int:
@@ -155,8 +171,9 @@ func get_chamfer(cx: int, cz: int) -> int:
 
 
 func set_chamfer(cx: int, cz: int, mask_val: int) -> void:
-	if in_bounds(cx, cz):
-		chamfer_arr[idx(cx, cz)] = clampi(mask_val, 0, 255)
+	if write_fence or not in_bounds(cx, cz):
+		return
+	chamfer_arr[idx(cx, cz)] = clampi(mask_val, 0, 255)
 
 
 func is_water_cell(cx: int, cz: int) -> bool:
@@ -179,24 +196,36 @@ func get_ramp_at(cx: int, cz: int) -> Dictionary:
 
 
 func set_ramp(cx: int, cz: int, dir: String, style: String = "stone") -> void:
+	if write_fence or not in_bounds(cx, cz):
+		return
 	var key := "%d,%d" % [cx, cz]
 	ramps[key] = {"cx": cx, "cz": cz, "dir": dir, "style": style}
 	terrain_revision += 1
 
 
 func erase_ramp(cx: int, cz: int) -> void:
+	if write_fence:
+		return
 	var key := "%d,%d" % [cx, cz]
 	if ramps.erase(key):
 		terrain_revision += 1
 
 
-func add_bridge(bridge_id: String, cx: int, cz: int, dir: String, span: int = 3, style: String = "log_bridge") -> void:
-	bridges[bridge_id] = {"id": bridge_id, "cx": cx, "cz": cz, "dir": dir, "span": span, "style": style}
+func add_bridge(bridge_id: String, cx: int, cz: int, dir: String, span: int = 3, style: String = "log_bridge") -> bool:
+	if write_fence or bridge_id.is_empty():
+		return false
+	# Opus G2: canonicalize direction ("east" or "south") & store clamped span 2..5 so visuals & nav match!
+	var c_dir := "east" if (dir == "east" or dir == "west") else "south"
+	var c_span := clampi(span, 2, 5)
+	bridges[bridge_id] = {"id": bridge_id, "cx": cx, "cz": cz, "dir": c_dir, "span": c_span, "style": style}
 	_rebuild_bridge_index()
 	terrain_revision += 1
+	return true
 
 
 func remove_bridge(bridge_id: String) -> void:
+	if write_fence:
+		return
 	if bridges.erase(bridge_id):
 		_rebuild_bridge_index()
 		terrain_revision += 1
@@ -292,39 +321,67 @@ func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = f
 				return false
 			if not get_ramp_at(tx, tz).is_empty() or is_bridge_cell(tx, tz):
 				return false
-			if not allow_non_blocking and _occ_by_cell.has(idx(tx, tz)):
+			if not allow_non_blocking and (_occ_by_cell.has(idx(tx, tz)) or _ground_by_cell.has(idx(tx, tz))):
 				return false
 	return true
 
 
 func add_placement(entry: Dictionary) -> bool:
+	if write_fence:
+		return false
 	var pid := String(entry.get("id", ""))
-	if pid.is_empty():
+	if pid.is_empty() or placements.has(pid):
 		return false
 	var cx := int(entry.get("cx", 0))
 	var cz := int(entry.get("cz", 0))
 	var w := clampi(int(entry.get("w", 1)), 1, 16)
 	var h := clampi(int(entry.get("h", 1)), 1, 16)
 	var blocking: bool = bool(entry.get("blocking", true))
-	if blocking:
-		for dz in range(h):
-			for dx in range(w):
-				if not in_bounds(cx + dx, cz + dz):
-					return false
-				var ci := idx(cx + dx, cz + dz)
-				if _occ_by_cell.has(ci) and String(_occ_by_cell[ci]) != pid:
-					return false
+	var allow_infra := String(entry.get("kind", "")) == "construction_site"
+	for dz in range(h):
+		for dx in range(w):
+			if not in_bounds(cx + dx, cz + dz):
+				return false
+			# Opus G3: refuse placing regular items/buildings onto bridge or ramp cells!
+			if not allow_infra and (is_bridge_cell(cx + dx, cz + dz) or not get_ramp_at(cx + dx, cz + dz).is_empty()):
+				return false
+			var ci := idx(cx + dx, cz + dz)
+			if _occ_by_cell.has(ci) and String(_occ_by_cell[ci]) != pid:
+				return false
+			if _ground_by_cell.has(ci) and String(_ground_by_cell[ci]) != pid:
+				return false
 	placements[pid] = entry.duplicate(true)
 	if blocking:
 		for dz in range(h):
 			for dx in range(w):
 				_occ_by_cell[idx(cx + dx, cz + dz)] = pid
 	else:
-		_ground_by_cell[idx(cx, cz)] = pid
+		for dz in range(h):
+			for dx in range(w):
+				_ground_by_cell[idx(cx + dx, cz + dz)] = pid
+	return true
+
+
+func update_placement(pid: String, updated: Dictionary) -> bool:
+	## Strict write_fence-guarded in-place update for existing placements (NEVER bypass placements[] directly!).
+	if write_fence or pid.is_empty() or not placements.has(pid):
+		return false
+	var old := placements[pid] as Dictionary
+	var copy := updated.duplicate(true)
+	copy["id"] = pid
+	if bool(old.get("blocking", true)) != bool(copy.get("blocking", true)) or int(old.get("cx", 0)) != int(copy.get("cx", 0)) or int(old.get("cz", 0)) != int(copy.get("cz", 0)) or int(old.get("w", 1)) != int(copy.get("w", 1)) or int(old.get("h", 1)) != int(copy.get("h", 1)):
+		remove_placement(pid)
+		if not add_placement(copy):
+			add_placement(old)
+			return false
+		return true
+	placements[pid] = copy
 	return true
 
 
 func remove_placement(pid: String) -> Dictionary:
+	if write_fence:
+		return {}
 	if not placements.has(pid):
 		return {}
 	var old: Dictionary = placements[pid] as Dictionary
@@ -386,8 +443,11 @@ func rebuild_placement_indices() -> void:
 				for dx in range(w):
 					if in_bounds(cx + dx, cz + dz):
 						_occ_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
-		elif in_bounds(cx, cz):
-			_ground_by_cell[idx(cx, cz)] = String(pid_k)
+		else:
+			for dz in range(h):
+				for dx in range(w):
+					if in_bounds(cx + dx, cz + dz):
+						_ground_by_cell[idx(cx + dx, cz + dz)] = String(pid_k)
 
 
 func is_cell_blocked_by_placement(cx: int, cz: int) -> bool:

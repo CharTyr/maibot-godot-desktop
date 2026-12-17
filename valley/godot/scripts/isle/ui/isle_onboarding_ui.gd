@@ -237,7 +237,7 @@ func _draw() -> void:
 	var cw := _card_rect.size.x
 
 	# Top-right stamped travel badge ("N°01" / "篝火") w/ generous inner padding (zero border collision!)
-	var stamp_txt := "N°01" if mode == "checkin" else "篝火"
+	var stamp_txt := "NO.01" if mode == "checkin" else "篝火"
 	var st_tw := f.get_string_size(stamp_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 	var st_w := roundf(st_tw + 20.0)
 	var st_h := 24.0 if _is_compact else 26.0

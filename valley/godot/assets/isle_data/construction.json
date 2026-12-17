@@ -1,0 +1,20 @@
+{
+  "schema": "mai_valley_isle_construction_v1",
+  "max_bridges": 10,
+  "max_inclines": 10,
+  "demolish_fee": 10000,
+  "relocate_fee": 10000,
+  "bridges": [
+    {"id": "log_bridge", "name": "野趣原木桥", "cost": 98000, "desc": "去皮原木横铺，配野石桥台与木桩栏杆", "ramp_a": "wood_cedar", "ramp_b": "wood_oak", "rail": "wood_dark"},
+    {"id": "suspension_bridge", "name": "溪谷绳索吊桥", "cost": 129800, "desc": "四柱双缆轻悬索桥，微风摇曳溪谷韵味", "ramp_a": "wood_drift", "ramp_b": "wood_oak", "rail": "fabric_ochre"},
+    {"id": "wooden_plank_bridge", "name": "海风木桩桥", "cost": 168000, "desc": "厚实橡木甲板直插河床木桩，配黄铜柱帽", "ramp_a": "wood_oak", "ramp_b": "wood_dark", "rail": "brass_gold"},
+    {"id": "stone_bridge", "name": "青石拱廊桥", "cost": 168000, "desc": "券石缓拱配青石护栏与四角石庭灯", "ramp_a": "stone_warm", "ramp_b": "stone_field", "rail": "stone_slate"},
+    {"id": "brick_bridge", "name": "红砖市政桥", "cost": 228000, "desc": "红砖拱腹镶暖石压顶，配夜间暖铜柱灯", "ramp_a": "terracotta_pot", "ramp_b": "roof_terracotta", "rail": "stone_warm"}
+  ],
+  "inclines": [
+    {"id": "natural_ramp", "name": "绿茵自然缓坡", "cost": 98000, "desc": "夯土步道配两侧草皮护肩，冬日自动覆雪", "ramp_a": "stone_warm", "ramp_b": "foliage_meadow", "rail": "wood_cedar"},
+    {"id": "log_staircase", "name": "林间原木台阶", "cost": 98000, "desc": "8 级劈木踏板配斜向枕木与圆木桩护边", "ramp_a": "wood_oak", "ramp_b": "wood_cedar", "rail": "wood_dark"},
+    {"id": "stone_staircase", "name": "青石砌筑石阶", "cost": 168000, "desc": "8 级错缝暖青石阶配阶梯式石砌护坡", "ramp_a": "stone_warm", "ramp_b": "stone_field", "rail": "stone_slate"},
+    {"id": "brick_staircase", "name": "红砖扶手阶梯", "cost": 228000, "desc": "8 级红砖暖石踏阶配锻铁扶手栏杆", "ramp_a": "terracotta_pot", "ramp_b": "stone_warm", "rail": "iron_dark"}
+  ]
+}

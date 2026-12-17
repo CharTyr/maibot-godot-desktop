@@ -57,14 +57,14 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 	# 1. Grow planted Money Tree saplings (+1 day -> matures at day 3 into 3 Bell bags!)
 	var to_mature: Array[String] = []
 	for pid_k in tile_map.placements.keys():
-		var p := tile_map.placements[pid_k] as Dictionary
+		var p := (tile_map.placements[pid_k] as Dictionary).duplicate(true)
 		if String(p.get("kind", "")) == "money_tree_sapling":
 			var age := int(p.get("age_days", 0)) + 1
 			p["age_days"] = age
 			if age >= 3:
 				to_mature.append(String(pid_k))
 			else:
-				tile_map.placements[pid_k] = p
+				tile_map.update_placement(String(pid_k), p)
 	for mpid in to_mature:
 		var sp := (tile_map.placements[mpid] as Dictionary).duplicate(true)
 		sp["kind"] = "money_tree"
@@ -200,7 +200,7 @@ func hit_rock(
 			return {"ok": true, "expired": true, "reason": "combo_window_expired"}
 
 	# Ensure at least one free surrounding cell for drop (or wallet/ABD capacity for money rock BEFORE consuming hit!)
-	var is_money := (rock_pid == money_rock_id)
+	var is_money := (rock_pid == money_rock_id) or bool(rp.get("money_rock", false))
 	var free_cells := trees.find_free_drop_cells(rx, rz, 1) if trees != null else []
 	if free_cells.is_empty():
 		if not is_money:
@@ -287,8 +287,9 @@ func shovel_interact(
 
 	var existing := tile_map.get_any_placement_at(cell.x, cell.y)
 	if not existing.is_empty():
-		var kind := String(existing.get("kind", ""))
-		var pid := String(existing.get("id", ""))
+		var ex_copy := existing.duplicate(true)
+		var kind := String(ex_copy.get("kind", ""))
+		var pid := String(ex_copy.get("id", ""))
 		# 1. Dig Glowing Spot -> 1,000 Bells bag + leaves glow_hole!
 		if kind == "glow_spot":
 			if not pockets.can_add("bells_bag_1000", 1):
@@ -298,8 +299,9 @@ func shovel_interact(
 					return {"ok": false, "reason": "pocket_full"}
 			else:
 				pockets.add_item("bells_bag_1000", 1)
-			existing["kind"] = "glow_hole"
-			tile_map.placements[pid] = existing
+			ex_copy["kind"] = "glow_hole"
+			if not tile_map.update_placement(pid, ex_copy):
+				return {"ok": false, "reason": "map_write_fenced"}
 			var dur_g := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
 			return {"ok": true, "action": "dug_glow_spot", "bells": 1000, "hole_id": pid, "tool_broke": bool(dur_g.get("broke", false))}
 
@@ -308,8 +310,9 @@ func shovel_interact(
 			if not pockets.can_add("fossil_unassessed", 1):
 				return {"ok": false, "reason": "pocket_full"}
 			pockets.add_item("fossil_unassessed", 1)
-			existing["kind"] = "hole"
-			tile_map.placements[pid] = existing
+			ex_copy["kind"] = "hole"
+			if not tile_map.update_placement(pid, ex_copy):
+				return {"ok": false, "reason": "map_write_fenced"}
 			var dur_f := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
 			if nook_miles != null:
 				nook_miles.record_stat("fossils_dug", 1)
@@ -495,7 +498,9 @@ func bury_bells_in_glow_hole(
 func shake_money_tree(tree_pid: String, tile_map: IsleTileMapScript, wallet: IsleWalletScript) -> Dictionary:
 	if tile_map == null or not tile_map.placements.has(tree_pid):
 		return {"ok": false, "reason": "not_found"}
-	var tp := tile_map.placements[tree_pid] as Dictionary
+	if tile_map.write_fence:
+		return {"ok": false, "reason": "map_write_fenced"}
+	var tp := (tile_map.placements[tree_pid] as Dictionary).duplicate(true)
 	if String(tp.get("kind", "")) != "money_tree":
 		return {"ok": false, "reason": "not_money_tree"}
 	var bags := int(tp.get("bags_left", 0))
@@ -503,14 +508,15 @@ func shake_money_tree(tree_pid: String, tile_map: IsleTileMapScript, wallet: Isl
 		return {"ok": false, "reason": "already_harvested"}
 	var bag_val := int(tp.get("bag_value", 1000))
 	var total := bag_val * bags
-	if wallet != null:
-		if not wallet.can_credit_bells(total):
-			return {"ok": false, "reason": "wallet_and_abd_full"}
-		wallet.credit_bells(total, true)
-	# After harvesting once, Money Tree becomes a permanent regular hardwood tree (exact ACNH rule!)
+	if wallet != null and not wallet.can_credit_bells(total):
+		return {"ok": false, "reason": "wallet_and_abd_full"}
+	# After harvesting once, Money Tree becomes a permanent regular hardwood tree (strictly via write_fence-guarded update!)
 	tp["kind"] = "hardwood_tree"
 	tp["bags_left"] = 0
-	tile_map.placements[tree_pid] = tp
+	if not tile_map.update_placement(tree_pid, tp):
+		return {"ok": false, "reason": "map_write_fenced"}
+	if wallet != null:
+		wallet.credit_bells(total, true)
 	return {"ok": true, "bags": bags, "bag_value": bag_val, "total_bells": total}
 
 
@@ -525,7 +531,7 @@ func chop_tree(
 ) -> Dictionary:
 	if tile_map == null or not tile_map.placements.has(tree_pid):
 		return {"ok": false, "reason": "not_found"}
-	var tp := tile_map.placements[tree_pid] as Dictionary
+	var tp := (tile_map.placements[tree_pid] as Dictionary).duplicate(true)
 	if not IsleTreesScript.is_tree_kind(String(tp.get("kind", ""))):
 		return {"ok": false, "reason": "not_tree"}
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
@@ -561,7 +567,8 @@ func chop_tree(
 		felled = true
 		tp["kind"] = "stump"
 		tp["blocking"] = true
-		tile_map.placements[tree_pid] = tp
+		if not tile_map.update_placement(tree_pid, tp):
+			return {"ok": false, "reason": "map_write_fenced"}
 		if nook_miles != null:
 			nook_miles.record_stat("trees_chopped", 1)
 

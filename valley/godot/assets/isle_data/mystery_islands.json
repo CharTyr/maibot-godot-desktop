@@ -1,0 +1,49 @@
+{
+  "schema": "mai_valley_isle_mystery_islands_v1",
+  "archetypes": [
+    {
+      "id": "sister_fruit",
+      "name": "姊妹果林岛",
+      "weight": 42,
+      "desc": "盛产本岛以外的异域甜果，沿河环绕着郁郁葱葱的果园。",
+      "rocks": 4,
+      "all_money_rocks": false,
+      "night_tarantula": false,
+      "bamboo": false,
+      "fossils": 1
+    },
+    {
+      "id": "bamboo_grove",
+      "name": "青翠竹林岛",
+      "weight": 26,
+      "desc": "地势平坦开阔，清风拂过成片翠林与丰富矿石，沙滩常有漂流瓶。",
+      "rocks": 4,
+      "all_money_rocks": false,
+      "night_tarantula": false,
+      "bamboo": true,
+      "fossils": 1
+    },
+    {
+      "id": "money_rock_isle",
+      "name": "金矿环湖岛",
+      "weight": 14,
+      "desc": "湖心小洲上立着 5 座沉甸甸的铃钱巨岩！带上撑杆跳跃过去吧。",
+      "rocks": 5,
+      "all_money_rocks": true,
+      "night_tarantula": false,
+      "bamboo": false,
+      "fossils": 1
+    },
+    {
+      "id": "tarantula_atoll",
+      "name": "星夜狼蛛岛",
+      "weight": 18,
+      "desc": "八角溪流环抱中央草坪，高价值昆虫格外活跃，捕虫网请握紧！",
+      "rocks": 4,
+      "all_money_rocks": false,
+      "night_tarantula": true,
+      "bamboo": false,
+      "fossils": 2
+    }
+  ]
+}

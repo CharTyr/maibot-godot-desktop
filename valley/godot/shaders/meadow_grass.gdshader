@@ -630,30 +630,61 @@ void fragment() {
 		}
 	}
 
-	// 2b. Winter stepped 4-tone snow blanket (leaves warm dry shelter rings under building eaves)
+	// 2b. Winter sculpted 5-tone snowdrifts w/ wind ripples, frosted moss peeks, crisp footprints & ice-crystal glints
 	float snowMask = 0.0;
 	if (snow_cover > 0.01 && !(onConstructed && hereSurf == 4)) {
-		float driftVal = macroPatch * 0.62 + midPatch * 0.38;
+		float driftWave = sin(wp.x * 0.14 + wp.y * 0.28 + vnoise(wp * 0.055) * 4.2) * 0.5 + 0.5;
+		float moundVal = vnoise(wp * 0.095 + vec2(11.3, 4.7)) * 0.55 + vnoise(wp * 0.21 + vec2(3.1, 17.9)) * 0.45;
+		float driftVal = macroPatch * 0.38 + midPatch * 0.22 + moundVal * 0.26 + driftWave * 0.14;
 		float shelterCut = eaveShelter * 0.58 + (insideBldg ? 0.90 : 0.0);
-		float pathThin = onConstructed ? 0.34 : 0.0;
-		float rawSnow = smoothstep(0.18, 0.46, driftVal + snow_cover * 0.54 - shelterCut - pathThin);
+		float pathThin = onConstructed ? 0.38 : 0.0;
+		// Natural ~12% frosted turf/clover peek patches in wind-scoured troughs so snow NEVER looks like a flat carpet!
+		float peekCut = smoothstep(0.68, 0.90, vnoise(wp * 0.045 + vec2(52.1, 19.4))) * 0.34;
+		float rawSnow = smoothstep(0.22, 0.54, driftVal + snow_cover * 0.44 - shelterCut - pathThin - peekCut);
 		snowMask = clamp(rawSnow * snow_cover, 0.0, 1.0);
 		if (snowMask > 0.01) {
-			float qSnow = floor(clamp(driftVal * 1.25 - 0.12 + tierLift * 1.0 + (microGrain - 0.5) * 0.22, 0.0, 1.0) * 4.0) / 4.0;
-			vec3 snowHollow = vec3(0.710, 0.762, 0.868); // Crisp lavender-blue hollow
-			vec3 snowPowder = vec3(0.798, 0.832, 0.896); // Cool powder mid-tone
-			vec3 snowCream  = vec3(0.868, 0.866, 0.858); // Soft winter cream drift
-			vec3 snowCrust  = vec3(0.912, 0.910, 0.896); // Sunlit crest with headroom below 1.0
-			vec3 snowCol = mix(snowHollow, snowPowder, smoothstep(0.0, 0.35, qSnow));
-			snowCol = mix(snowCol, snowCream, smoothstep(0.32, 0.68, qSnow));
-			snowCol = mix(snowCol, snowCrust, smoothstep(0.68, 1.0, qSnow));
-			baseTurf = mix(baseTurf, snowCol, snowMask * (onConstructed ? 0.54 : 0.90));
+			// Directional wind-carved sastrugi ridge lighting (warm sunlit crest vs crisp periwinkle hollow!)
+			float ridgeLit = smoothstep(0.28, 0.78, driftWave * 0.62 + moundVal * 0.38);
+			float qSnow = floor(clamp(driftVal * 1.15 - 0.10 + ridgeLit * 0.22 + tierLift * 0.9 + (microGrain - 0.5) * 0.24, 0.0, 1.0) * 5.0) / 5.0;
+			vec3 snowDeep   = vec3(0.618, 0.688, 0.822); // Crisp shaded blue-lavender snow trough
+			vec3 snowHollow = vec3(0.708, 0.764, 0.872); // Cool periwinkle wind-shadow slope
+			vec3 snowPowder = vec3(0.795, 0.832, 0.896); // Soft powder mid-tone
+			vec3 snowCream  = vec3(0.868, 0.866, 0.854); // Warm winter cream drift
+			vec3 snowCrust  = vec3(0.918, 0.914, 0.898); // Sunlit crest with headroom below 1.0
+			vec3 snowCol = mix(snowDeep, snowHollow, smoothstep(0.0, 0.25, qSnow));
+			snowCol = mix(snowCol, snowPowder, smoothstep(0.22, 0.52, qSnow));
+			snowCol = mix(snowCol, snowCream, smoothstep(0.48, 0.78, qSnow));
+			snowCol = mix(snowCol, snowCrust, smoothstep(0.75, 1.0, qSnow));
+			// Crisp 1-texel pixel pebble/pine-needle speckles & sunlit frost glints
+			float frostGrain = hash21(floor(wp * 0.5));
+			if (frostGrain > 0.976 && qSnow > 0.55) {
+				snowCol = mix(snowCol, vec3(0.97, 0.97, 0.95), 0.72);
+			} else if (frostGrain < 0.032 && !onConstructed) {
+				snowCol = mix(snowCol, sShade * 0.95, 0.42);
+			}
+			// Soft stepped snow footprints pressed behind walking player & residents!
+			if (hasNearbyActor && !onConstructed) {
+				float fpDepth = 0.0;
+				for (int ak = 0; ak < 16; ak++) {
+					if (ak >= actor_contact_count) break;
+					vec4 ac = actor_contacts[ak];
+					vec2 df = v_world_pos.xz - ac.xz;
+					float d2f = dot(df, df);
+					if (d2f < 0.14 && abs(ac.y - v_world_pos.y) < 0.45) {
+						fpDepth = max(fpDepth, exp(-d2f / 0.036) * clamp(abs(ac.w), 0.25, 1.0));
+					}
+				}
+				if (fpDepth > 0.08) {
+					snowCol = mix(snowCol, snowDeep * 0.90, clamp(fpDepth * 0.68, 0.0, 0.68));
+				}
+			}
+			baseTurf = mix(baseTurf, snowCol, snowMask * (onConstructed ? 0.48 : 0.88));
 		}
 	}
 
 	vec3 grassCol = baseTurf;
 
-	float effGrassDens = grass_density * mix(1.0, 0.26, snow_cover);
+	float effGrassDens = grass_density * mix(1.0, 0.50, snow_cover);
 	float effFlowerDens = flower_density * (1.0 - smoothstep(0.06, 0.36, snow_cover));
 
 	bool canGrowTufts = !turbo_mode

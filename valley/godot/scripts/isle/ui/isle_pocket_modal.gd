@@ -49,14 +49,14 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
 
-	_sort_btn = MBtn.new("sliders", "整理口袋", "normal", Vector2(72, 32), false, "整理")
+	_sort_btn = MBtn.new("sort", "整理口袋", "normal", Vector2(64, 30), false, "整理")
 	_sort_btn.pressed.connect(func() -> void:
 		_close_popovers()
 		action_requested.emit("sort", -1, {})
 	)
 	add_child(_sort_btn)
 
-	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(72, 32), false, "关闭")
+	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(32, 30), true, "")
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
@@ -129,22 +129,22 @@ func _compute_layout() -> void:
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var btn_h := 26.0 if _is_compact else 34.0
-	var btn_y := roundf(py + (6.0 if _is_compact else 11.0))
+	var btn_h := 24.0 if _is_compact else 30.0
+	var btn_y := roundf(py + (7.0 if _is_compact else 12.0))
 	if _is_compact:
 		_close_btn.icon_only = true
 		_sort_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(28.0, btn_h))
-		_sort_btn.set_key_size(Vector2(28.0, btn_h))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), btn_y)
-		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 34.0), btn_y)
+		_close_btn.set_key_size(Vector2(26.0, btn_h))
+		_sort_btn.set_key_size(Vector2(26.0, btn_h))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 26.0), btn_y)
+		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 32.0), btn_y)
 	else:
-		_close_btn.icon_only = false
+		_close_btn.icon_only = true
 		_sort_btn.icon_only = false
-		_close_btn.set_key_size(Vector2(72.0, btn_h))
-		_sort_btn.set_key_size(Vector2(72.0, btn_h))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 72.0), btn_y)
-		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 80.0), btn_y)
+		_close_btn.set_key_size(Vector2(32.0, btn_h))
+		_sort_btn.set_key_size(Vector2(64.0, btn_h))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), btn_y)
+		_sort_btn.position = Vector2(roundf(_close_btn.position.x - 72.0), btn_y)
 
 	_slot_rects.clear()
 	var gx0 := roundf(px + (pw - grid_w) * 0.5)
@@ -183,6 +183,10 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "open_present", "label": "拆开礼物盒", "primary": true})
 	elif iid == "fish_bait":
 		_popover_actions.append({"id": "scatter_bait", "label": "撒下鱼饲料", "primary": true})
+	elif iid == "medicine":
+		_popover_actions.append({"id": "use_medicine", "label": "服药消肿", "primary": true})
+	elif iid == "potted_tree" or cat == "seed":
+		_popover_actions.append({"id": "plant", "label": "原地栽种", "primary": true})
 	elif cat == "tool":
 		if pockets.equipped_slot == slot_idx:
 			_popover_actions.append({"id": "unequip", "label": "收起工具"})
@@ -314,9 +318,9 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 
 
-func _get_item_thumb(iid: String) -> Texture2D:
+func _get_item_thumb(iid: String, var_s: String = "") -> Texture2D:
 	if thumb_baker != null and thumb_baker.has_method("get_thumb"):
-		var t: Variant = thumb_baker.call("get_thumb", iid)
+		var t: Variant = thumb_baker.call("get_thumb", iid, var_s)
 		if t is Texture2D:
 			return t as Texture2D
 	return null
@@ -342,14 +346,16 @@ func _draw() -> void:
 	var ew: float = M.draw_rainbow_emblem(self, Vector2(hx, hy + (6.0 if _is_compact else 8.0)), 10.0 if _is_compact else 14.0)
 	hx += ew + (6.0 if _is_compact else 10.0)
 
-	# Recessed LCD Item-Inspector Header Bar (shows REAL 3D item thumb + name + price!)
+	# Clean Millennium Header Title + Conditional Compact Item Inspector Pill (NO fake empty search-box!)
 	var focus_idx := _selected_slot if (_popover_open and _selected_slot >= 0) else (_hover_slot if _hover_slot >= 0 else _selected_slot)
 	var focus_iid := ""
-	var item_banner := "随身口袋"
+	var focus_var := ""
+	var item_banner := ""
 	if pockets != null and focus_idx >= 0:
 		var sd := pockets.get_slot(focus_idx)
 		if not sd.is_empty():
 			focus_iid = String(sd.get("id", ""))
+			focus_var = String(sd.get("variant", ""))
 			var nm := db.get_item_name(focus_iid) if db != null else focus_iid
 			var q := int(sd.get("qty", 1))
 			var nat_f := onboarding.native_fruit if onboarding != null else "fruit_apple"
@@ -362,23 +368,28 @@ func _draw() -> void:
 
 	var bub_h := 26.0 if _is_compact else 34.0
 	var right_lim := _sort_btn.position.x - (8.0 if _is_compact else 46.0)
-	var bub_w := maxf(120.0, right_lim - hx)
-	var bub_r := Rect2(hx, hy, bub_w, bub_h)
-	M.draw_lcd_screen(self, bub_r, false, true)
-
-	var tx_start := bub_r.position.x + 10.0
-	if not focus_iid.is_empty():
-		var ft := _get_item_thumb(focus_iid)
+	if focus_iid.is_empty():
+		var fsz := 12 if _is_compact else 16
+		var ty_h := roundf(hy + (bub_h + f.get_ascent(fsz) - f.get_descent(fsz)) * 0.5)
+		M.draw_text(self, f, Vector2(hx, ty_h), "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_INK_DEEP, true)
+		if not _is_compact:
+			M.draw_text(self, f, Vector2(hx + 84.0, ty_h - 1.0), "点击物品可装备、摆放或放置地面", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		if not _is_compact and _sort_btn.position.x - (hx + 278.0) >= 34.0:
+			M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + 11.0), 6, 12.0)
+	else:
+		var bub_w := minf(maxf(132.0, right_lim - hx), 340.0 if not _is_compact else (right_lim - hx))
+		var bub_r := Rect2(hx, hy, bub_w, bub_h)
+		M.draw_lcd_screen(self, bub_r, false, false)
+		var tx_start := bub_r.position.x + 8.0
+		var ft := _get_item_thumb(focus_iid, focus_var)
 		if ft != null:
-			var tsz := 20.0 if _is_compact else 28.0
-			draw_texture_rect(ft, Rect2(roundf(bub_r.position.x + 6.0), roundf(bub_r.position.y + (bub_h - tsz) * 0.5), tsz, tsz), false)
-			tx_start = bub_r.position.x + tsz + 12.0
-	var by_t := roundf(bub_r.position.y + (bub_h + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-	draw_string(f, Vector2(roundf(tx_start), by_t), item_banner, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-
-	# Cooling louvers between inspector LCD and Sort keycap (standard width)
-	if not _is_compact and _sort_btn.position.x - bub_r.end.x >= 34.0:
-		M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + 11.0), 6, 12.0)
+			var tsz := 22.0 if _is_compact else 28.0
+			draw_texture_rect(ft, Rect2(roundf(bub_r.position.x + 4.0), roundf(bub_r.position.y + (bub_h - tsz) * 0.5), tsz, tsz), false)
+			tx_start = bub_r.position.x + tsz + 8.0
+		var by_t := roundf(bub_r.position.y + (bub_h + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+		M.draw_text(self, f, Vector2(roundf(tx_start), by_t), M.fit_text_px(item_banner, bub_r.end.x - tx_start - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		if not _is_compact and _sort_btn.position.x - bub_r.end.x >= 34.0:
+			M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + 11.0), 6, 12.0)
 
 	# Engraved horizontal chassis groove under header
 	var groove_y := roundf(_panel_rect.position.y + (36.0 if _is_compact else 52.0))
@@ -404,18 +415,14 @@ func _draw() -> void:
 
 		if occupied:
 			var iid := String(sd.get("id", ""))
+			var var_s := String(sd.get("variant", ""))
 			var qty := int(sd.get("qty", 1))
-			var max_d := db.get_durability_max(iid) if db != null else 0
-			var thumb := _get_item_thumb(iid)
+			var thumb := _get_item_thumb(iid, var_s)
 			if thumb != null:
-				# Strictly separate 3D model zone from bottom qty badge & durability bar -> ZERO pixel overlap!
-				var avail_h := face.size.y
-				if qty > 1:
-					avail_h = face.size.y - 13.0
-				elif max_d > 0:
-					avail_h = face.size.y - 6.0
-				var draw_sz := minf(32.0, floorf(minf(face.size.x - 2.0, avail_h)))
-				draw_sz = maxf(18.0, draw_sz)
+				# Large crisp 3D model filling ~85% of tile while keeping bottom qty badge clean!
+				var avail_h := face.size.y - (11.0 if qty > 1 else 0.0)
+				var draw_sz := floorf(minf(face.size.x - 2.0, avail_h))
+				draw_sz = maxf(24.0, draw_sz)
 				var tx := roundf(face.position.x + (face.size.x - draw_sz) * 0.5)
 				var ty := roundf(face.position.y + maxf(0.0, (avail_h - draw_sz) * 0.5))
 				draw_texture_rect(thumb, Rect2(tx, ty, draw_sz, draw_sz), false)
@@ -432,30 +439,21 @@ func _draw() -> void:
 				var qr := Rect2(roundf(face.end.x - qw - 5.0), roundf(face.end.y - 12.0), qw + 4.0, 12.0)
 				draw_rect(Rect2(qr.position.x - 1.0, qr.position.y - 1.0, qr.size.x + 2.0, qr.size.y + 2.0), M.COL_LINE, true)
 				draw_rect(qr, M.COL_SCREEN, true)
-				draw_string(f, Vector2(roundf(qr.position.x + 2.0), roundf(qr.position.y + 10.0)), qs, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+				M.draw_text(self, f, Vector2(roundf(qr.position.x + 2.0), roundf(qr.position.y + 10.0)), qs, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 			# Glowing green hardware LED on equipped tool slot
 			if is_eq:
 				M.draw_led(self, Vector2(roundf(face.position.x + 2.0), roundf(face.position.y + 2.0)), true)
 
-			# Durability micro-bar for breakable tools
-			if max_d > 0:
-				var cur_d := int(sd.get("durability", max_d))
-				var frac := clampf(float(cur_d) / float(max_d), 0.0, 1.0)
-				var bar_w := face.size.x - 6.0
-				draw_rect(Rect2(face.position.x + 3.0, face.end.y - 4.0, bar_w, 3.0), M.COL_METER_TRACK, true)
-				var bc := M.COL_METER if frac > 0.3 else (M.COL_GOLD if frac > 0.1 else M.COL_DANGER)
-				draw_rect(Rect2(face.position.x + 3.0, face.end.y - 4.0, roundf(bar_w * frac), 3.0), bc, true)
-
-	# Bottom-Left Dark Oscilloscope Bells Purse Module (clickable to split Bell bags!)
-	M.draw_lcd_screen(self, _bells_bar_rect, true, true)
+	# Bottom-Left Warm Recessed Bells Purse Module (balanced visual weight w/ right meter!)
+	M.draw_lcd_screen(self, _bells_bar_rect, false, false)
 	var b_ic := M.get_duotone_icon("bell_bag", 12, false)
 	if b_ic != null:
 		draw_texture(b_ic, Vector2(roundf(_bells_bar_rect.position.x + 9.0), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 12.0) * 0.5)))
 	var bells_n := wallet.pocket_bells if wallet != null else 0
 	var bells_s := "%s 铃钱" % IsleWalletScript.format_number(bells_n)
 	var bl_y := roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-	draw_string(f, Vector2(roundf(_bells_bar_rect.position.x + 26.0), bl_y), bells_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
+	M.draw_text(self, f, Vector2(roundf(_bells_bar_rect.position.x + 26.0), bl_y), bells_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 
 	# Bottom-Right Segmented Capacity Meter + Used/Cap Readout
 	if pockets != null:
@@ -464,7 +462,7 @@ func _draw() -> void:
 		var cap_s := "%d / %d" % [used, cap]
 		var cap_w := f.get_string_size(cap_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 		var cap_x := roundf(_panel_rect.end.x - pad - cap_w)
-		draw_string(f, Vector2(cap_x, bl_y), cap_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
+		M.draw_text(self, f, Vector2(cap_x, bl_y), cap_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
 		if not _is_compact:
 			var meter_r := Rect2(roundf(cap_x - 104.0), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 14.0) * 0.5), 94.0, 14.0)
 			M.draw_segmented_meter(self, meter_r, float(used) / float(cap), 10, M.COL_METER)
@@ -478,7 +476,7 @@ func _draw() -> void:
 			var is_prim := bool(ad.get("primary", false))
 			var face := M.draw_keycap(self, rr, "coral" if is_prim else "normal", false, false)
 			var ty := roundf(face.position.y + (face.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			draw_string(f, Vector2(roundf(face.position.x + 8.0), ty), String(ad.get("label", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_INK if is_prim else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(roundf(face.position.x + 8.0), ty), String(ad.get("label", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_INK if is_prim else M.COL_INK_DEEP)
 
 	# Floating Millennium Sub-Chassis Bells Split Popover
 	if _bells_pop_open:
@@ -488,4 +486,4 @@ func _draw() -> void:
 			var ok := wallet != null and wallet.pocket_bells >= int(b["amount"])
 			var face := M.draw_keycap(self, rr, "normal" if ok else "locked", false, false)
 			var ty := roundf(face.position.y + (face.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			draw_string(f, Vector2(roundf(face.position.x + 8.0), ty), String(b["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if ok else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(roundf(face.position.x + 8.0), ty), String(b["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if ok else M.COL_SCREEN_DIM)

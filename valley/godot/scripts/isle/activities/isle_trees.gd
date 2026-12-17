@@ -245,15 +245,19 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 
 	if item_id.is_empty():
 		return {"ok": false, "reason": "invalid_item"}
-	if not pockets.can_add(item_id, qty):
-		return {"ok": false, "reason": "pocket_full"}
+	var gp_var := String(gp.get("variant", ""))
+	var gp_meta := (gp.get("meta", {}) as Dictionary).duplicate(true)
 	if gp.has("bells_amount") and wallet != null:
 		var bamt := int(gp.get("bells_amount", 0))
 		if bamt > 0:
-			wallet.add_pocket_bells(bamt, true)
+			var cr := wallet.credit_bells(bamt, true)
+			if not bool(cr.get("ok", false)):
+				return {"ok": false, "reason": "wallet_and_abd_full"}
 			tile_map.remove_placement(pid)
 			return {"ok": true, "item_id": item_id, "qty": 1, "bells": bamt, "removed_pid": pid}
-	var added := pockets.add_item(item_id, qty, int(gp.get("durability", -1)), String(gp.get("variant", "")), gp.get("meta", {}) as Dictionary)
+	if not pockets.can_add(item_id, qty, gp_var, gp_meta):
+		return {"ok": false, "reason": "pocket_full"}
+	var added := pockets.add_item(item_id, qty, int(gp.get("durability", -1)), gp_var, gp_meta)
 	if not bool(added.get("ok", false)):
 		return added
 	tile_map.remove_placement(pid)
@@ -314,6 +318,7 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 	var entry := spawn_ground_item(drop_cell.x, drop_cell.y, String(sd.get("id", "")), int(sd.get("qty", 1)), "ground_item", {
 		"durability": int(sd.get("durability", -1)),
 		"variant": String(sd.get("variant", "")),
+		"meta": (sd.get("meta", {}) as Dictionary).duplicate(true),
 		"player_dropped": true,
 	})
 	return {"ok": true, "entry": entry, "cell": drop_cell}
@@ -347,6 +352,7 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 		"h": 1,
 		"blocking": true,
 		"variant": String(sd.get("variant", "")),
+		"meta": (sd.get("meta", {}) as Dictionary).duplicate(true),
 	}
 	tile_map.add_placement(entry)
 	if nook_miles != null:

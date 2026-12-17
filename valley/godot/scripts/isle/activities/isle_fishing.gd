@@ -1,9 +1,13 @@
 extends RefCounted
 class_name IsleFishing
-## Complete ACNH Multi-Habitat Seasonal Fishing Activity Engine.
-## Handles river / clifftop / river_mouth / pond / pier / sea habitat detection,
-## shadow spawning (sizes 1..7), Fish Bait instant spawn, cast -> nibble (1..4) -> bite (!) -> reel,
-## forgiving 1.15s bite window, exact length/variant roll, and zero durability loss on missed casts!
+## Authentic ACNH Fishing Engine:
+## - 6 Habitats: river, pond, clifftop, river_mouth, sea, pier + hemisphere +6 month shift & live rain_only rules
+## - Real 1..7 Shadow Sizes (7 = Shark w/ protruding dorsal fin), ZERO phantom fish spawning on empty cast!
+## - True ACNH Behavior State Machine:
+##     floating (river downstream bobber drift!) -> noticing (vision cone!) -> approaching (fish physically swims to bobber!)
+##     -> nibbling (1..5 random taps w/ variable 0.65..1.65s cadence!) -> biting (heavy plunge, rarity-scaled window + golden rod bonus!)
+## - Pond fish periodically turn 360°; river fish face upstream; running near water scares nearby fish shadows!
+## - Cast Master consecutive catch streak + 32 playful ACNH-style Chinese catch quips + full-pocket safe handling.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
@@ -12,19 +16,71 @@ const IsleToolRingScript = preload("res://scripts/isle/player/isle_tool_ring.gd"
 const IsleCritterpediaScript = preload("res://scripts/isle/meta/isle_critterpedia.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+const ValleyFishGenScript = preload("res://scripts/valley_fish_generator.gd")
 
-const BITE_WINDOW_SEC: float = 1.15
 const MAX_ACTIVE_SHADOWS: int = 8
+const VISION_RADIUS_M: float = 4.6
+const VISION_COS_MIN: float = 0.22 # ~77 deg half-cone in front of fish nose
+const SPLASH_NOTICE_RADIUS_M: float = 1.35 # Bobber landing right next to a fish immediately gets attention
+const APPROACH_SPEED_MPS: float = 1.95
+const RIVER_DRIFT_MPS: float = 0.42
+const RUN_SCARE_RADIUS_M: float = 3.1
 
-## Runtime active fishing state
-var active_shadows: Dictionary = {} # uid -> {uid, fish_id, habitat, cell: Vector2i, shadow: int, world_pos: Vector3}
-var cast_state: String = "idle" # idle, waiting, nibbling, biting
+const FISH_QUIPS_ZH := {
+	"fish_crucian_carp": "钓到了鲫鱼！今天也「鲫」极向上地生活吧～",
+	"fish_dace": "钓到了雅罗鱼！清溪里闪闪发光的小优雅！",
+	"fish_carp": "钓到了鲤鱼！池塘里慢悠悠的大个子！",
+	"fish_koi": "钓到了锦鲤！好运气这不就游到手里啦！",
+	"fish_goldfish": "钓到了金鱼！圆滚滚的像一盏游动的小灯笼～",
+	"fish_killifish": "钓到了青鳉！虽小却充满元气呢！",
+	"fish_crawfish": "钓到了螯虾！钳子挥舞得好精神呀！",
+	"fish_frog": "钓到了青蛙！呱呱——它好像在夸你手气好！",
+	"fish_black_bass": "钓到了黑鲈鱼！河里的老熟人又来报道啦！",
+	"fish_yellow_perch": "钓到了黄鲈鱼！金灿灿的条纹真显眼！",
+	"fish_loach": "钓到了泥鳅！滑溜溜差点从指缝溜走！",
+	"fish_sweetfish": "钓到了香鱼！听说它带着淡淡的夏溪清香呢！",
+	"fish_cherry_salmon": "钓到了樱花钩吻鲑！山涧悬崖里的春日珍宝！",
+	"fish_char": "钓到了红点鲑！躲在悬崖激流里也被你发现了！",
+	"fish_golden_trout": "钓到了金鳟！整条鱼像洒满了阳光金粉！",
+	"fish_stringfish": "钓到了远东哲罗鱼！传说中的悬崖巨物到手！",
+	"fish_salmon": "钓到了鲑鱼！逆流而上的勇气可嘉！",
+	"fish_sturgeon": "钓到了鲟鱼！河口霸主，沉甸甸的手感！",
+	"fish_dorado": "钓到了黄金河虎！闪耀着黄金般的霸气光泽！",
+	"fish_arapaima": "钓到了巨骨舌鱼！这长度简直像一艘小船！",
+	"fish_horse_mackerel": "钓到了竹荚鱼！大海每天都会送上的轻快问候～",
+	"fish_sea_bass": "钓到了鲈鱼！哎呀，海里果然又遇见老朋友了！",
+	"fish_red_snapper": "钓到了鲷鱼！红彤彤的真喜庆呀！",
+	"fish_olive_flounder": "钓到了比目鱼！藏在海底沙地里也被你看穿啦！",
+	"fish_squid": "钓到了鱿鱼！噗——差点喷出一口墨汁！",
+	"fish_clownfish": "钓到了小丑鱼！橘白相间，可爱得像珊瑚礁精灵！",
+	"fish_sea_butterfly": "钓到了海天使！冰海里翩翩起舞的小翅膀～",
+	"fish_tuna": "钓到了金枪鱼！栈桥尽头的重量级大胜！",
+	"fish_blue_marlin": "钓到了旗鱼！背鳍帅得像乘风破浪的帆！",
+	"fish_great_white_shark": "钓到了大白鲨！居然靠一根鱼竿把它拉上来了！！",
+	"fish_oarfish": "钓到了皇带鱼！传说中的深海银缎现身啦！",
+	"fish_coelacanth": "钓到了腔棘鱼！雨幕中跨越亿年的活化石奇迹！！",
+}
+
+var active_shadows: Dictionary = {} # uid -> {uid, fish_id, habitat, cell, shadow, price, world_pos, home_pos, facing, target_facing, turn_timer, ai_state, nibble_lunge}
+var cast_state: String = "idle" # idle, floating, noticing, approaching, waiting, nibbling, biting
+var cast_habitat: String = ""
 var cast_bobber_cell: Vector2i = Vector2i(-1, -1)
 var cast_bobber_pos: Vector3 = Vector3.ZERO
+var cast_is_golden_rod: bool = false
 var hooked_shadow_uid: String = ""
 var state_timer: float = 0.0
 var nibbles_remaining: int = 0
+var cast_streak: int = 0
+var best_cast_streak: int = 0
 var _spawn_seq: int = 0
+var _tick_seq: int = 0
+var _fish_gen: ValleyFishGenScript = null
+
+
+func _ensure_fish_gen() -> ValleyFishGenScript:
+	if _fish_gen == null:
+		_fish_gen = ValleyFishGenScript.new(true)
+	return _fish_gen
 
 
 func reset_runtime() -> void:
@@ -33,7 +89,12 @@ func reset_runtime() -> void:
 
 
 func cancel_cast() -> void:
+	if not hooked_shadow_uid.is_empty() and active_shadows.has(hooked_shadow_uid):
+		var sh := active_shadows[hooked_shadow_uid] as Dictionary
+		sh["ai_state"] = "idle"
+		sh["nibble_lunge"] = 0.0
 	cast_state = "idle"
+	cast_habitat = ""
 	hooked_shadow_uid = ""
 	state_timer = 0.0
 	nibbles_remaining = 0
@@ -44,7 +105,6 @@ static func detect_water_habitat(tile_map: IsleTileMapScript, cell: Vector2i) ->
 		return ""
 	var g := tile_map.get_ground(cell.x, cell.y)
 	if g == IsleTileMapScript.Ground.SEA:
-		# Check proximity to pier landmark
 		var pier_v: Variant = tile_map.landmarks.get("pier_tile", null)
 		if pier_v is Array and (pier_v as Array).size() >= 2:
 			var pc := Vector2i(int((pier_v as Array)[0]), int((pier_v as Array)[1]))
@@ -56,7 +116,6 @@ static func detect_water_habitat(tile_map: IsleTileMapScript, cell: Vector2i) ->
 	if g == IsleTileMapScript.Ground.RIVER:
 		if tile_map.get_height(cell.x, cell.y) >= 2:
 			return "clifftop"
-		# Check if adjacent to ocean -> river_mouth!
 		for dz in range(-2, 3):
 			for dx in range(-2, 3):
 				if tile_map.in_bounds(cell.x + dx, cell.y + dz) and tile_map.get_ground(cell.x + dx, cell.y + dz) == IsleTileMapScript.Ground.SEA:
@@ -77,7 +136,6 @@ static func get_eligible_fish(db: IsleContentDBScript, habitat: String, hemisphe
 			continue
 		if IsleContentDBScript.is_critter_active(fd, hemisphere, month, hour, is_raining):
 			out.append(fd)
-	# Guaranteed fallback if narrow window yielded empty
 	if out.is_empty():
 		for f in db.fish:
 			var fd := f as Dictionary
@@ -98,7 +156,6 @@ func refresh_nearby_shadows(
 ) -> void:
 	if tile_map == null or db == null:
 		return
-	# Despawn far shadows (> 22 tiles from player)
 	var drop_uids: Array[String] = []
 	for uid in active_shadows.keys():
 		if uid == hooked_shadow_uid:
@@ -114,7 +171,7 @@ func refresh_nearby_shadows(
 		return
 
 	var rng := IsleRngScript.for_stream(world_seed, "fish_spawn", _spawn_seq + month * 100 + hour)
-	for _attempt in range(36):
+	for _attempt in range(44):
 		if active_shadows.size() >= MAX_ACTIVE_SHADOWS:
 			break
 		var cx := clampi(player_cell.x + rng.randi_range(-14, 14), 2, IsleTileMapScript.WIDTH - 3)
@@ -135,7 +192,8 @@ func spawn_shadow_at(
 	month: int,
 	hour: int,
 	is_raining: bool,
-	world_seed: int
+	world_seed: int,
+	face_toward_world: Vector3 = Vector3.INF
 ) -> Dictionary:
 	var hab := detect_water_habitat(tile_map, cell)
 	if hab.is_empty():
@@ -145,12 +203,11 @@ func spawn_shadow_at(
 		return {}
 	_spawn_seq += 1
 	var rng := IsleRngScript.for_stream(world_seed, "fish_pick", _spawn_seq * 31 + cell.x * 7 + cell.y)
-	# Weight rarer high-price fish slightly lower than common fish
 	var total_w := 0.0
 	var weights: Array[float] = []
 	for fd in pool:
 		var price := maxf(100.0, float(fd.get("price", 200)))
-		var w := clampf(1800.0 / price, 0.18, 6.0)
+		var w := clampf(1800.0 / price, 0.16, 6.0)
 		weights.append(w)
 		total_w += w
 	var r := rng.randf() * total_w
@@ -163,15 +220,27 @@ func spawn_shadow_at(
 			break
 	var uid := "fsh_%d" % _spawn_seq
 	var wp := tile_map.cell_center_world(cell.x, cell.y)
-	wp.y = tile_map.world_surface_y(wp.x, wp.z) + 0.06
+	wp.y = tile_map.world_surface_y(wp.x, wp.z) + 0.05
+	# River fish naturally face upstream (-Z = PI rad), pond/sea face varied directions (or toward bait caster!)
+	var init_facing := PI + rng.randf_range(-0.35, 0.35) if hab in ["river", "clifftop", "river_mouth"] else rng.randf() * TAU
+	if face_toward_world.is_finite():
+		var to_p := Vector2(face_toward_world.x - wp.x, face_toward_world.z - wp.z)
+		if to_p.length_squared() > 0.01:
+			init_facing = atan2(to_p.x, to_p.y)
 	var rec := {
 		"uid": uid,
 		"fish_id": String(chosen["id"]),
 		"habitat": hab,
 		"cell": cell,
 		"shadow": int(chosen.get("shadow", 2)),
+		"price": int(chosen.get("price", 200)),
 		"world_pos": wp,
-		"facing": rng.randf() * TAU,
+		"home_pos": wp,
+		"facing": init_facing,
+		"target_facing": init_facing,
+		"turn_timer": rng.randf_range(2.2, 4.4),
+		"ai_state": "idle", # idle, noticing, approaching, nibbling, biting
+		"nibble_lunge": 0.0,
 	}
 	active_shadows[uid] = rec
 	return rec
@@ -187,16 +256,49 @@ func scatter_bait(
 	month: int,
 	hour: int,
 	is_raining: bool,
-	world_seed: int
+	world_seed: int,
+	target_water_cell: Vector2i = Vector2i(-1, -1)
 ) -> Dictionary:
 	if pockets.count_item("fish_bait") < 1:
 		return {"ok": false, "reason": "no_bait"}
-	var target_water := find_water_cell_ahead(player_cell, facing_dir, tile_map)
+	var target_water := target_water_cell if (target_water_cell.x >= 0 and not detect_water_habitat(tile_map, target_water_cell).is_empty()) else find_water_cell_ahead(player_cell, facing_dir, tile_map)
 	if target_water.x < 0:
 		return {"ok": false, "reason": "no_water_ahead"}
 	pockets.consume_items({"fish_bait": 1})
-	var sh := spawn_shadow_at(target_water, tile_map, db, hemisphere, month, hour, is_raining, world_seed)
+	# Clear any existing non-hooked shadow within 2.6m of target cell (authentic ACNH bait replaces nearby shadow!)
+	var target_w := tile_map.cell_center_world(target_water.x, target_water.y)
+	var to_clear: Array[String] = []
+	for uid in active_shadows.keys():
+		if String(uid) == hooked_shadow_uid:
+			continue
+		var sd := active_shadows[uid] as Dictionary
+		var sp: Vector3 = sd.get("world_pos", Vector3.ZERO) as Vector3
+		if Vector2(sp.x - target_w.x, sp.z - target_w.z).length() <= 2.6:
+			to_clear.append(String(uid))
+	for cid in to_clear:
+		active_shadows.erase(cid)
+	var p_world := tile_map.cell_center_world(player_cell.x, player_cell.y)
+	var sh := spawn_shadow_at(target_water, tile_map, db, hemisphere, month, hour, is_raining, world_seed, p_world)
 	return {"ok": not sh.is_empty(), "shadow": sh, "cell": target_water}
+
+
+func scare_fish_near(world_pos: Vector3, is_running: bool) -> int:
+	## Authentic ACNH detail: running right along the water's edge startles nearby fish shadows!
+	if not is_running or active_shadows.is_empty():
+		return 0
+	var scared: Array[String] = []
+	for uid in active_shadows.keys():
+		if uid == hooked_shadow_uid and cast_state in ["nibbling", "biting"]:
+			continue
+		var sd := active_shadows[uid] as Dictionary
+		var sp: Vector3 = sd["world_pos"] as Vector3
+		if Vector2(sp.x - world_pos.x, sp.z - world_pos.z).length() <= RUN_SCARE_RADIUS_M:
+			scared.append(String(uid))
+	for uid in scared:
+		if uid == hooked_shadow_uid:
+			cancel_cast()
+		active_shadows.erase(uid)
+	return scared.size()
 
 
 func find_water_cell_ahead(player_cell: Vector2i, facing_dir: Vector2i, tile_map: IsleTileMapScript) -> Vector2i:
@@ -206,7 +308,6 @@ func find_water_cell_ahead(player_cell: Vector2i, facing_dir: Vector2i, tile_map
 			var c: Vector2i = player_cell + dir * dist
 			if not detect_water_habitat(tile_map, c).is_empty():
 				return c
-	# Fallback check 8 surrounding cells
 	for off: Vector2i in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 2), Vector2i(0, -2), Vector2i(2, 0), Vector2i(-2, 0)]:
 		var c: Vector2i = player_cell + off
 		if not detect_water_habitat(tile_map, c).is_empty():
@@ -220,73 +321,297 @@ func cast_rod(
 	tile_map: IsleTileMapScript,
 	pockets: IslePocketsScript,
 	db: IsleContentDBScript,
-	hemisphere: String,
-	month: int,
-	hour: int,
-	is_raining: bool,
-	world_seed: int
+	_hemisphere: String,
+	_month: int,
+	_hour: int,
+	_is_raining: bool,
+	world_seed: int,
+	target_water_cell: Vector2i = Vector2i(-1, -1)
 ) -> Dictionary:
+	## Authentic ACNH cast: drops bobber into water, NEVER invents a phantom fish!
+	## Fish in vision cone notice the bobber, turn toward it, swim up, nibble 1..5 times, then plunge!
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	if String(eq.get("tool_kind", "")) != "rod":
 		return {"ok": false, "reason": "need_rod"}
-	var wcell := find_water_cell_ahead(player_cell, facing_dir, tile_map)
+	var wcell := target_water_cell if (target_water_cell.x >= 0 and not detect_water_habitat(tile_map, target_water_cell).is_empty()) else find_water_cell_ahead(player_cell, facing_dir, tile_map)
 	if wcell.x < 0:
 		return {"ok": false, "reason": "no_water_ahead"}
 
+	cancel_cast()
+	cast_habitat = detect_water_habitat(tile_map, wcell)
 	cast_bobber_cell = wcell
 	cast_bobber_pos = tile_map.cell_center_world(wcell.x, wcell.y)
 	cast_bobber_pos.y = tile_map.world_surface_y(cast_bobber_pos.x, cast_bobber_pos.z) + 0.08
+	cast_is_golden_rod = (String(eq.get("tier", "")) == "golden")
+	cast_state = "floating"
+	state_timer = 0.0
 
-	# Find nearest existing shadow within 3.2 tiles, or spawn one cleanly so fishing feels responsive!
+	# Immediately check if bobber landed inside a nearby fish's vision cone (or splash radius!)
+	# If bobber lands concentrically right on top of an existing shadow (<0.86m), offset bobber
+	# smoothly toward the caster along a verified water vector so ZERO frame-0 overlap or pop occurs!
+	for uid_o in active_shadows.keys():
+		var sh_o := active_shadows[uid_o] as Dictionary
+		var sp_o: Vector3 = sh_o["world_pos"] as Vector3
+		var d_o := Vector2(cast_bobber_pos.x - sp_o.x, cast_bobber_pos.z - sp_o.z).length()
+		if d_o < 0.86:
+			var p_w := tile_map.cell_center_world(player_cell.x, player_cell.y)
+			var to_p := Vector2(p_w.x - sp_o.x, p_w.z - sp_o.z)
+			var pref := to_p.normalized() if to_p.length_squared() > 0.01 else Vector2(0.0, -1.0)
+			for cand_v in [pref, -pref, Vector2(-pref.y, pref.x), Vector2(pref.y, -pref.x), Vector2(0.0, 1.0), Vector2(0.0, -1.0), Vector2(1.0, 0.0), Vector2(-1.0, 0.0)]:
+				var np := Vector3(sp_o.x + cand_v.x * 0.96, cast_bobber_pos.y, sp_o.z + cand_v.y * 0.96)
+				if _water_path_clear(tile_map, sp_o, np):
+					cast_bobber_pos = np
+					cast_bobber_cell = IsleTileMapScript.world_to_cell(np.x, np.z)
+					break
+			break
+	var noticed := _try_attract_shadow(world_seed, true, tile_map)
+	return {
+		"ok": true,
+		"bobber_cell": cast_bobber_cell,
+		"habitat": cast_habitat,
+		"noticed": noticed,
+		"shadow_uid": hooked_shadow_uid,
+		"nibbles": nibbles_remaining,
+	}
+
+
+static func _water_path_clear(tile_map: IsleTileMapScript, p0: Vector3, p1: Vector3) -> bool:
+	## Exact Amanatides-Woo 2D grid DDA supercover traversal:
+	## Checks EVERY intersected cell AND BOTH orthogonal corner neighbors whenever crossing a grid vertex
+	## (t_max_x == t_max_z within epsilon) so fish can NEVER cut across a dry land corner!
+	if tile_map == null:
+		return true
+	var ts := IsleTileMapScript.TILE_SIZE_M
+	var gx0 := (p0.x - IsleTileMapScript.ORIGIN_X) / ts
+	var gz0 := (p0.z - IsleTileMapScript.ORIGIN_Z) / ts
+	var gx1 := (p1.x - IsleTileMapScript.ORIGIN_X) / ts
+	var gz1 := (p1.z - IsleTileMapScript.ORIGIN_Z) / ts
+	var cx := int(floor(gx0))
+	var cz := int(floor(gz0))
+	var tx := int(floor(gx1))
+	var tz := int(floor(gz1))
+	if detect_water_habitat(tile_map, Vector2i(cx, cz)).is_empty() or detect_water_habitat(tile_map, Vector2i(tx, tz)).is_empty():
+		return false
+	if cx == tx and cz == tz:
+		return true
+	var dx := gx1 - gx0
+	var dz := gz1 - gz0
+	var sx := 1 if dx > 0.0 else (-1 if dx < 0.0 else 0)
+	var sz := 1 if dz > 0.0 else (-1 if dz < 0.0 else 0)
+	var t_dx := absf(1.0 / dx) if sx != 0 else 1e9
+	var t_dz := absf(1.0 / dz) if sz != 0 else 1e9
+	var t_max_x := ((float(cx + 1) - gx0) / dx) if sx > 0 else (((float(cx) - gx0) / dx) if sx < 0 else 1e9)
+	var t_max_z := ((float(cz + 1) - gz0) / dz) if sz > 0 else (((float(cz) - gz0) / dz) if sz < 0 else 1e9)
+	const EPS := 1e-5
+	var guard := 0
+	while (cx != tx or cz != tz) and guard < 64:
+		guard += 1
+		var t_next := minf(t_max_x, t_max_z)
+		if t_next > 1.0 + EPS:
+			break
+		if absf(t_max_x - t_max_z) <= EPS and sx != 0 and sz != 0:
+			# Exact grid vertex crossing: BOTH orthogonal flank cells AND diagonal target MUST be water!
+			if detect_water_habitat(tile_map, Vector2i(cx + sx, cz)).is_empty():
+				return false
+			if detect_water_habitat(tile_map, Vector2i(cx, cz + sz)).is_empty():
+				return false
+			cx += sx
+			cz += sz
+			t_max_x += t_dx
+			t_max_z += t_dz
+		elif t_max_x < t_max_z:
+			cx += sx
+			t_max_x += t_dx
+		else:
+			cz += sz
+			t_max_z += t_dz
+		if detect_water_habitat(tile_map, Vector2i(cx, cz)).is_empty():
+			return false
+		if t_next >= 1.0 - EPS:
+			break
+	return true
+
+
+func _try_attract_shadow(world_seed: int, on_landing_splash: bool = false, tile_map: IsleTileMapScript = null) -> bool:
 	var best_uid := ""
-	var best_d := 3.2
+	var best_d := VISION_RADIUS_M
 	for uid in active_shadows.keys():
-		var sc: Vector2i = (active_shadows[uid] as Dictionary)["cell"] as Vector2i
-		var d := Vector2(float(sc.x - wcell.x), float(sc.y - wcell.y)).length()
-		if d < best_d:
+		var sh := active_shadows[uid] as Dictionary
+		var sp: Vector3 = sh["world_pos"] as Vector3
+		var to_bob := Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z)
+		var d := to_bob.length()
+		if d >= best_d:
+			continue
+		var f_ang := float(sh.get("facing", 0.0))
+		var f_vec := Vector2(sin(f_ang), cos(f_ang))
+		var in_cone := (d <= 0.15) or (to_bob.normalized().dot(f_vec) >= VISION_COS_MIN)
+		var in_splash := on_landing_splash and d <= SPLASH_NOTICE_RADIUS_M
+		if (in_cone or in_splash) and _water_path_clear(tile_map, sp, cast_bobber_pos):
 			best_d = d
 			best_uid = String(uid)
 	if best_uid.is_empty():
-		var fresh := spawn_shadow_at(wcell, tile_map, db, hemisphere, month, hour, is_raining, world_seed)
-		best_uid = String(fresh.get("uid", ""))
-	if best_uid.is_empty():
-		cast_state = "idle"
-		return {"ok": false, "reason": "no_fish_here"}
-
+		return false
 	hooked_shadow_uid = best_uid
-	var rng := IsleRngScript.for_stream(world_seed, "fish_nibble", _spawn_seq)
-	nibbles_remaining = rng.randi_range(1, 3)
-	cast_state = "waiting"
-	state_timer = 0.75
-	return {"ok": true, "bobber_cell": wcell, "shadow_uid": best_uid, "nibbles": nibbles_remaining}
+	var hsh := active_shadows[best_uid] as Dictionary
+	var to_b := Vector2(cast_bobber_pos.x - (hsh["world_pos"] as Vector3).x, cast_bobber_pos.z - (hsh["world_pos"] as Vector3).z)
+	if to_b.length_squared() > 0.01:
+		hsh["target_facing"] = atan2(to_b.x, to_b.y)
+	hsh["ai_state"] = "noticing"
+	_tick_seq += 1
+	var rng := IsleRngScript.for_stream(world_seed, "fish_nibble_cnt", _spawn_seq * 17 + _tick_seq)
+	# Authentic ACNH: 0..4 nibbles before final bite (= 1..5 total strikes, 5th ALWAYS bites!)
+	nibbles_remaining = rng.randi_range(1, 4)
+	cast_state = "noticing"
+	state_timer = 0.36
+	return true
 
 
-func tick_cast(delta: float) -> Dictionary:
-	## Advances cast state machine: waiting -> nibbling (1..3 dips) -> biting (! 1.15s) -> escaped.
+static func bite_window_for_fish(price: int, shadow_sz: int, golden_rod: bool) -> float:
+	var base := 1.05
+	if shadow_sz == 7 or price >= 10000:
+		base = 0.62
+	elif price >= 5000:
+		base = 0.74
+	elif price >= 1000:
+		base = 0.86
+	return base + (0.22 if golden_rod else 0.0)
+
+
+func tick_shadows(delta: float, world_seed: int = 101) -> void:
+	## Drives ambient pond fish turning & smooth heading interpolation for all active shadows!
+	for uid in active_shadows.keys():
+		var sh := active_shadows[uid] as Dictionary
+		var ai := String(sh.get("ai_state", "idle"))
+		var cur_f := float(sh.get("facing", 0.0))
+		var tgt_f := float(sh.get("target_facing", cur_f))
+		var turn_spd := 7.5 if ai != "idle" else 1.8
+		sh["facing"] = lerp_angle(cur_f, tgt_f, clampf(delta * turn_spd, 0.0, 1.0))
+		sh["nibble_lunge"] = move_toward(float(sh.get("nibble_lunge", 0.0)), 0.0, delta * 1.4)
+		if ai == "idle" and String(sh.get("habitat", "")) == "pond":
+			var tt := float(sh.get("turn_timer", 3.0)) - delta
+			if tt <= 0.0:
+				_tick_seq += 1
+				var rng := IsleRngScript.for_stream(world_seed, "pond_turn", _tick_seq * 13 + uid.hash())
+				sh["target_facing"] = cur_f + rng.randf_range(0.9, 2.3) * (1.0 if rng.randf() > 0.5 else -1.0)
+				sh["turn_timer"] = rng.randf_range(2.4, 4.6)
+			else:
+				sh["turn_timer"] = tt
+
+
+func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int = 101) -> Dictionary:
+	## Advances authentic ACNH fishing state machine:
+	## floating -> noticing -> approaching -> nibbling (1..4 taps w/ variable cadence) -> biting (rarity window) -> escaped!
+	tick_shadows(delta, world_seed)
 	if cast_state == "idle":
 		return {"event": "none"}
+
+	# 1. Floating on water: drift slowly downstream in rivers & scan fish vision cones!
+	if cast_state == "floating":
+		if tile_map != null and cast_habitat in ["river", "clifftop", "river_mouth"]:
+			var next_pos := cast_bobber_pos + Vector3(0.0, 0.0, RIVER_DRIFT_MPS * delta)
+			var nc := IsleTileMapScript.world_to_cell(next_pos.x, next_pos.z)
+			if not detect_water_habitat(tile_map, nc).is_empty():
+				cast_bobber_pos = next_pos
+				cast_bobber_cell = nc
+		if _try_attract_shadow(world_seed, false, tile_map):
+			return {"event": "notice", "shadow_uid": hooked_shadow_uid}
+		return {"event": "none"}
+
+	# Ensure hooked shadow still exists
+	if not active_shadows.has(hooked_shadow_uid):
+		cancel_cast()
+		return {"event": "none"}
+	var sh := active_shadows[hooked_shadow_uid] as Dictionary
+	var sp: Vector3 = sh["world_pos"] as Vector3
+
+	# 2. Noticing: fish pauses & rotates nose directly toward bobber
+	if cast_state == "noticing":
+		var to_b := Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z)
+		if to_b.length_squared() > 0.01:
+			sh["target_facing"] = atan2(to_b.x, to_b.y)
+		state_timer -= delta
+		if state_timer <= 0.0:
+			cast_state = "approaching"
+			sh["ai_state"] = "approaching"
+		return {"event": "none"}
+
+	# 3. Approaching: fish physically glides smoothly to bobber snout distance (~0.98m, NEVER teleports in a single frame!)
+	if cast_state == "approaching":
+		var to_b := Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z)
+		var dist := to_b.length()
+		if dist < 0.86:
+			var back_dir := Vector2(-sin(float(sh.get("facing", 0.0))), -cos(float(sh.get("facing", 0.0))))
+			if dist > 0.05:
+				back_dir = -to_b.normalized()
+			var step_b := minf(0.98 - dist, APPROACH_SPEED_MPS * delta)
+			var moved_b := false
+			for cd in [back_dir, Vector2(0.0, 1.0), Vector2(0.0, -1.0), Vector2(1.0, 0.0), Vector2(-1.0, 0.0)]:
+				var backed := Vector3(sp.x + cd.x * step_b, sp.y, sp.z + cd.y * step_b)
+				if tile_map == null or _water_path_clear(tile_map, sp, backed):
+					sp = backed
+					sh["world_pos"] = sp
+					var face_b := Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z)
+					if face_b.length_squared() > 0.01:
+						sh["target_facing"] = atan2(face_b.x, face_b.y)
+					moved_b = true
+					break
+			if moved_b and Vector2(cast_bobber_pos.x - sp.x, cast_bobber_pos.z - sp.z).length() < 0.86:
+				return {"event": "none"}
+		elif dist > 1.05:
+			var dir2 := to_b.normalized()
+			var step := minf(dist - 1.00, APPROACH_SPEED_MPS * delta)
+			var next_sp := Vector3(sp.x + dir2.x * step, sp.y, sp.z + dir2.y * step)
+			if tile_map != null and not _water_path_clear(tile_map, sp, next_sp):
+				# Never allow a fish to swim across dry land or clip a land corner; release attention cleanly!
+				sh["ai_state"] = "idle"
+				hooked_shadow_uid = ""
+				cast_state = "floating"
+				state_timer = 0.0
+				return {"event": "none"}
+			sp = next_sp
+			sh["world_pos"] = sp
+			sh["target_facing"] = atan2(dir2.x, dir2.y)
+			return {"event": "none"}
+		# Arrived at bobber -> start first nibble/bite sequence!
+		cast_state = "waiting"
+		sh["ai_state"] = "nibbling"
+		state_timer = 0.25
+		return {"event": "none"}
+
+	# 4. Waiting / Nibbling / Biting cadence
 	state_timer -= delta
 	if state_timer > 0.0:
 		return {"event": "none"}
+
 	if cast_state == "waiting":
 		if nibbles_remaining > 0:
 			nibbles_remaining -= 1
 			cast_state = "nibbling"
-			state_timer = 0.65
+			sh["ai_state"] = "nibbling"
+			sh["nibble_lunge"] = 0.26
+			state_timer = 0.38
 			return {"event": "nibble"}
 		cast_state = "biting"
-		state_timer = BITE_WINDOW_SEC
+		sh["ai_state"] = "biting"
+		sh["nibble_lunge"] = 0.36
+		state_timer = bite_window_for_fish(int(sh.get("price", 200)), int(sh.get("shadow", 2)), cast_is_golden_rod)
 		return {"event": "bite"}
+
 	if cast_state == "nibbling":
 		cast_state = "waiting"
-		state_timer = 0.55
+		_tick_seq += 1
+		var rng := IsleRngScript.for_stream(world_seed, "fish_pause", _tick_seq * 23 + _spawn_seq)
+		# Authentic variable ACNH suspense pause between nibbles (0.65s..1.65s)
+		state_timer = rng.randf_range(0.65, 1.55)
 		return {"event": "none"}
+
 	if cast_state == "biting":
-		# Fish got away! Zero durability penalty!
 		var escaped_uid := hooked_shadow_uid
 		active_shadows.erase(escaped_uid)
+		cast_streak = 0
 		cancel_cast()
 		return {"event": "escaped"}
+
 	return {"event": "none"}
 
 
@@ -300,13 +625,19 @@ func reel_in(
 ) -> Dictionary:
 	if cast_state == "idle":
 		return {"ok": false, "reason": "not_cast"}
+	# Retrieving empty bobber before any fish noticed -> safe pull-back, ZERO streak loss & ZERO scared fish!
+	if cast_state == "floating":
+		cancel_cast()
+		return {"ok": false, "reason": "retrieved_empty", "escaped": false}
 	if cast_state != "biting":
-		# Early pull scares the fish, costs 0 durability (authentic ACNH!)
+		# Early pull startles the interested fish & resets Cast Master streak!
 		active_shadows.erase(hooked_shadow_uid)
+		cast_streak = 0
 		cancel_cast()
 		return {"ok": false, "reason": "pulled_too_early", "escaped": true}
 
 	var sh: Dictionary = active_shadows.get(hooked_shadow_uid, {}) as Dictionary
+	var catch_pos := cast_bobber_pos
 	active_shadows.erase(hooked_shadow_uid)
 	cancel_cast()
 	if sh.is_empty():
@@ -314,33 +645,63 @@ func reel_in(
 
 	var fid := String(sh.get("fish_id", "fish_crucian_carp"))
 	var fdef := db.get_fish(fid)
-	var rng := IsleRngScript.for_stream(world_seed, "fish_catch_%s" % fid, _spawn_seq * 19 + 7)
-	var cm_min := float(fdef.get("cm_min", 15.0))
-	var cm_max := float(fdef.get("cm_max", 35.0))
-	var cm_val := snappedf(rng.randf_range(cm_min, cm_max), 0.1)
-	var vr := rng.randf()
-	var variant := "classic"
-	if vr > 0.94:
-		variant = "midnight_gleam"
-	elif vr > 0.85:
-		variant = "sakura_tint"
-	elif vr > 0.72:
-		variant = "amber_sheen"
+	# Reuse MaiValley's deterministic procedural fish generator (3 decoupled streams: bell-curve mm, 5 variants, morph & price)!
+	var fish_seed := absi(int(world_seed * 1103515245 + _spawn_seq * 12345 + fid.hash())) & 0x7FFFFFFF
+	var fgen := _ensure_fish_gen()
+	var spec := fgen.generate_specimen_from_spec(fdef, fish_seed, true)
+	var cm_val := float(spec.get("length_cm", snappedf(float(fdef.get("cm_min", 20.0)), 0.1)))
+	var variant := String(spec.get("pattern_variant", "normal"))
+	var variant_label := String(spec.get("pattern_variant_label", "常见纹色"))
+	var is_rare_var := bool(spec.get("is_rare_variant", false))
+	var size_class := String(spec.get("size_class", "common"))
+	var sell_price := int(spec.get("sell_price", int(fdef.get("price", 200))))
+	var fish_meta := {
+		"cm": cm_val,
+		"length_mm": int(spec.get("length_mm", int(roundf(cm_val * 10.0)))),
+		"seed": fish_seed,
+		"size_class": size_class,
+		"pattern_variant": variant,
+		"pattern_variant_label": variant_label,
+		"is_rare_variant": is_rare_var,
+		"body_scale_ratio": float(spec.get("body_scale_ratio", 1.0)),
+		"fin_scale_ratio": float(spec.get("fin_scale_ratio", 1.0)),
+		"pattern_density": float(spec.get("pattern_density", 0.5)),
+		"color_shift": float(spec.get("color_shift", 0.0)),
+		"sell_price": sell_price,
+	}
+
+	cast_streak += 1
+	best_cast_streak = maxi(best_cast_streak, cast_streak)
+	if nook_miles != null:
+		nook_miles.record_stat("cast_streak_best", best_cast_streak)
 
 	var kept_in_pocket := false
-	if pockets.can_add(fid, 1, variant, {"cm": cm_val}):
-		pockets.add_item(fid, 1, -1, variant, {"cm": cm_val})
+	if pockets.can_add(fid, 1, variant, fish_meta):
+		pockets.add_item(fid, 1, -1, variant, fish_meta)
 		kept_in_pocket = true
 
 	var log_res := critterpedia.record_catch(fid, "fish", cm_val, date_str, variant, nook_miles) if critterpedia != null else {}
 	var dur := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
+	var fname := String(fdef.get("name", fid))
+	var quip := String(FISH_QUIPS_ZH.get(fid, "钓到了 %s！真是一次酣畅淋漓的垂钓！" % fname))
 	return {
 		"ok": true,
 		"fish_id": fid,
-		"name": String(fdef.get("name", fid)),
+		"name": fname,
 		"cm": cm_val,
+		"length_mm": int(fish_meta["length_mm"]),
+		"size_class": size_class,
 		"variant": variant,
+		"variant_label": variant_label,
+		"is_rare_variant": is_rare_var,
+		"sell_price": sell_price,
+		"specimen": spec,
+		"fish_meta": fish_meta,
+		"catch_quip": quip,
+		"catch_pos": catch_pos,
+		"cast_streak": cast_streak,
 		"kept_in_pocket": kept_in_pocket,
+		"full_pocket": not kept_in_pocket,
 		"is_new": bool(log_res.get("is_new", false)),
 		"is_record": bool(log_res.get("is_record", false)),
 		"tool_broke": bool(dur.get("broke", false)),

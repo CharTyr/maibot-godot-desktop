@@ -70,9 +70,9 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	var compact := (vs.x <= 760.0 or vs.y <= 480.0)
-	_ring_radius = 80.0 if compact else 112.0
-	_slot_radius = 24.0 if compact else 30.0
-	_center_radius = 40.0 if compact else 54.0
+	_ring_radius = 84.0 if compact else 126.0
+	_slot_radius = 28.0 if compact else 36.0
+	_center_radius = 44.0 if compact else 60.0
 	_center_pos = Vector2(roundf(vs.x * 0.5), roundf(vs.y * 0.5))
 	_slot_centers.clear()
 	for i in range(IsleToolRingScript.RING_SIZE):
@@ -130,9 +130,28 @@ func _draw() -> void:
 
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.18, 0.16, 0.14, 0.34), true)
 
-	# Connecting hardware ring track
-	draw_arc(_center_pos, _ring_radius, 0.0, TAU, 48, M.COL_LINE, 4.0, false)
-	draw_arc(_center_pos, _ring_radius, 0.0, TAU, 48, M.COL_PANEL, 2.0, false)
+	# 24px Translucent Molded Beige Ring Cartridge Track (replaces jagged thin white circle wire!)
+	var track_w := 20.0 if size.x <= 760.0 else 26.0
+	draw_arc(_center_pos, _ring_radius, 0.0, TAU, 64, Color(0.35, 0.33, 0.29, 0.65), track_w + 4.0, false)
+	draw_arc(_center_pos, _ring_radius, 0.0, TAU, 64, Color(0.92, 0.89, 0.82, 0.78), track_w, false)
+	draw_arc(_center_pos, _ring_radius - track_w * 0.5 + 1.0, 0.0, TAU, 64, Color(0.96, 0.94, 0.89, 0.72), 1.5, false)
+
+	# Coral directional pointer pointing from hub toward hovered/equipped slot
+	var ptr_idx := _hover_idx
+	if ptr_idx < 0:
+		for i in range(IsleToolRingScript.RING_SIZE):
+			var ps0 := tool_ring.resolve_pocket_slot_for_ring(i, pockets)
+			if ps0 >= 0 and ps0 == pockets.equipped_slot:
+				ptr_idx = i
+				break
+	if ptr_idx >= 0 and ptr_idx < _slot_centers.size():
+		var dir_p := (_slot_centers[ptr_idx] - _center_pos).normalized()
+		var perp := Vector2(-dir_p.y, dir_p.x)
+		var tip := _center_pos + dir_p * (_center_radius + 14.0)
+		var b1 := _center_pos + dir_p * (_center_radius + 3.0) + perp * 7.0
+		var b2 := _center_pos + dir_p * (_center_radius + 3.0) - perp * 7.0
+		draw_colored_polygon(PackedVector2Array([tip, b1, b2]), M.COL_HOT)
+		draw_polyline(PackedVector2Array([tip, b1, b2, tip]), M.COL_LINE, 1.5)
 
 	# Central Millennium recessed LCD hub
 	var hub_r := Rect2(
@@ -160,13 +179,13 @@ func _draw() -> void:
 
 	if not preview_id.is_empty():
 		var nm := db.get_item_name(preview_id)
-		draw_string(f, Vector2(lcd_r.position.x + 4.0, roundf(lcd_r.position.y + lcd_r.size.y * 0.48)), nm, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_INK)
-		var dmax := db.get_durability_max(preview_id)
-		var sub := "永不损坏" if dmax <= 0 else ("耐久 %d/%d" % [int(pockets.get_slot(preview_slot).get("durability", dmax)), dmax])
-		draw_string(f, Vector2(lcd_r.position.x + 4.0, roundf(lcd_r.position.y + lcd_r.size.y * 0.80)), sub, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, roundf(lcd_r.position.y + lcd_r.size.y * 0.48)), nm, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_INK)
+		var tier_s := String(db.get_item(preview_id).get("tier", "standard"))
+		var sub := "当前手持" if (preview_slot == pockets.equipped_slot) else ("金色工坊" if tier_s == "golden" else ("轻巧工具" if tier_s == "flimsy" else "常用工具"))
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, roundf(lcd_r.position.y + lcd_r.size.y * 0.80)), sub, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_ACCENT_TEXT if preview_slot == pockets.equipped_slot else M.COL_SCREEN_DIM)
 	else:
 		var lbl := "收起工具" if not eq_id.is_empty() else "工具轮盘"
-		draw_string(f, Vector2(lcd_r.position.x + 4.0, roundf(lcd_r.position.y + lcd_r.size.y * 0.58)), lbl, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(lcd_r.position.x + 4.0, roundf(lcd_r.position.y + lcd_r.size.y * 0.58)), lbl, HORIZONTAL_ALIGNMENT_CENTER, lcd_r.size.x - 8.0, 12, M.COL_SCREEN_DIM)
 
 	# 8 radial tool keycaps
 	for i in range(IsleToolRingScript.RING_SIZE):
@@ -181,25 +200,17 @@ func _draw() -> void:
 		var face := M.draw_keycap(self, sr, tone, is_hov, false)
 
 		if not iid.is_empty():
-			var dmax := db.get_durability_max(iid)
-			var dur_h := 6.0 if dmax > 0 else 0.0
-			var avail_h := maxf(16.0, face.size.y - dur_h - 4.0)
-			var thumb: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+			var avail_h := maxf(18.0, face.size.y - 4.0)
+			var slot_var := String(pockets.get_slot(pslot).get("variant", ""))
+			var thumb: Texture2D = thumb_baker.get_thumb(iid, slot_var) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if thumb != null:
-				var tsz := minf(32.0, minf(face.size.x - 4.0, avail_h))
+				var tsz := floorf(minf(face.size.x - 4.0, avail_h))
 				var tx := roundf(face.position.x + (face.size.x - tsz) * 0.5)
-				var ty := roundf(face.position.y + (avail_h - tsz) * 0.5 + 2.0)
+				var ty := roundf(face.position.y + (face.size.y - tsz) * 0.5)
 				draw_texture_rect(thumb, Rect2(tx, ty, tsz, tsz), false)
 			else:
 				var icon_n := String(db.get_item(iid).get("icon", "tool_ring"))
 				var tex := M.get_duotone_icon(icon_n, 24)
-				draw_texture_rect(tex, Rect2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), roundf(face.position.y + 4.0), 24.0, 24.0), false)
-			if dmax > 0:
-				var cur_d := int(pockets.get_slot(pslot).get("durability", dmax))
-				var ratio := clampf(float(cur_d) / float(dmax), 0.0, 1.0)
-				var bar_r := Rect2(face.position.x + 5.0, face.end.y - 6.0, face.size.x - 10.0, 4.0)
-				draw_rect(bar_r, M.COL_METER_TRACK, true)
-				var bar_c := M.COL_METER if ratio > 0.35 else (M.COL_GOLD if ratio > 0.15 else M.COL_HOT)
-				draw_rect(Rect2(bar_r.position, Vector2(roundf(bar_r.size.x * ratio), bar_r.size.y)), bar_c, true)
+				draw_texture_rect(tex, Rect2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), roundf(face.position.y + (face.size.y - 24.0) * 0.5), 24.0, 24.0), false)
 		else:
 			draw_rect(Rect2(roundf(face.position.x + face.size.x * 0.5 - 3.0), roundf(face.position.y + face.size.y * 0.5 - 1.0), 6.0, 2.0), M.COL_VENT, true)

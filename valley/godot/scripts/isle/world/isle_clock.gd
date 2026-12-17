@@ -1,10 +1,11 @@
 extends RefCounted
 class_name IsleClock
-## ACNH 05:00 game-day boundary clock with high-water mark, rollback detection,
-## hemisphere-aware seasons, and deterministic simulation advance.
+## ACNH 05:00 game-day boundary clock with UTC monotonic high-water mark (DST-immune),
+## same-day & cross-day rollback detection, hemisphere-aware seasons, and deterministic simulation.
 
 const ROLLOVER_SEC_OF_DAY: int = 18000 # 05:00 local time
 const SEC_PER_DAY: int = 86400
+const NTP_JITTER_TOLERANCE_SEC: int = 2 # Strict same-day rollback detection without tripping 1s NTP drift
 
 var hemisphere: String = "north" # "north" | "south"
 var timezone_offset_sec: int = 28800 # default UTC+8
@@ -12,6 +13,7 @@ var fixed_offset_sec: int = 0
 var last_day_key: int = 0
 var high_water_day_key: int = 0
 var last_seen_local_sec: int = 0
+var last_observed_utc_sec: int = 0 # Monotonic UTC+fixed_offset observation watermark (immune to DST!)
 var clock_rollback_event_id: int = 0
 var days_elapsed: int = 1
 var sim_now_utc_override: int = -1 # >= 0 in headless deterministic tests
@@ -22,11 +24,13 @@ func initialize_fresh(p_hemisphere: String = "north", p_now_utc: int = -1) -> vo
 	timezone_offset_sec = int(Time.get_time_zone_from_system().get("bias", 480)) * 60
 	fixed_offset_sec = 0
 	sim_now_utc_override = p_now_utc
+	var eff_utc := get_effective_utc_sec()
 	var loc := get_local_unix_sec()
 	var dk := day_key_for_local_sec(loc)
 	last_day_key = dk
 	high_water_day_key = dk
 	last_seen_local_sec = loc
+	last_observed_utc_sec = eff_utc
 	clock_rollback_event_id = 0
 	days_elapsed = 1
 
@@ -37,6 +41,11 @@ func get_now_utc_sec() -> int:
 	return int(Time.get_unix_time_from_system())
 
 
+func get_effective_utc_sec() -> int:
+	## Monotonic UTC timeline including simulation offset (completely immune to local DST shifts!).
+	return get_now_utc_sec() + fixed_offset_sec
+
+
 func get_local_unix_sec() -> int:
 	return get_now_utc_sec() + timezone_offset_sec + fixed_offset_sec
 
@@ -45,8 +54,36 @@ static func day_key_for_local_sec(local_sec: int) -> int:
 	return int(floor(float(local_sec - ROLLOVER_SEC_OF_DAY) / float(SEC_PER_DAY)))
 
 
+static func get_game_day_datetime(day_key: int) -> Dictionary:
+	## Canonical calendar date for a 05:00 game-day (anchored at 17:00 local of that game-day).
+	var mid_sec := day_key * SEC_PER_DAY + ROLLOVER_SEC_OF_DAY + 43200
+	return Time.get_datetime_dict_from_unix_time(mid_sec)
+
+
+static func get_game_day_weekday(day_key: int) -> int:
+	## Consistent Sunday=0..Saturday=6 for ALL hours 05:00..04:59 of the game-day!
+	return int(get_game_day_datetime(day_key).get("weekday", 1))
+
+
+static func get_game_day_ym(day_key: int) -> String:
+	var dt := get_game_day_datetime(day_key)
+	return "%04d-%02d" % [int(dt.get("year", 2026)), int(dt.get("month", 1))]
+
+
+static func get_week_id_for_day_key(day_key: int) -> int:
+	return day_key - posmod(get_game_day_weekday(day_key), 7)
+
+
 func get_current_day_key() -> int:
 	return day_key_for_local_sec(get_local_unix_sec())
+
+
+func get_current_week_id() -> int:
+	return get_week_id_for_day_key(get_current_day_key())
+
+
+func get_current_game_weekday() -> int:
+	return get_game_day_weekday(get_current_day_key())
 
 
 func get_datetime() -> Dictionary:
@@ -55,8 +92,7 @@ func get_datetime() -> Dictionary:
 
 func get_date_key_string(dk: int = -1) -> String:
 	var use_dk := dk if dk >= 0 else get_current_day_key()
-	var mid_sec := use_dk * SEC_PER_DAY + ROLLOVER_SEC_OF_DAY + 43200
-	var dt := Time.get_datetime_dict_from_unix_time(mid_sec)
+	var dt := get_game_day_datetime(use_dk)
 	return "%04d-%02d-%02d" % [int(dt.get("year", 2026)), int(dt.get("month", 1)), int(dt.get("day", 1))]
 
 
@@ -102,11 +138,23 @@ func get_time_band() -> String:
 	return "night"
 
 
+func observe_now() -> bool:
+	## Advances in-memory monotonic UTC watermark during live play (carried out on next commit).
+	## Returns true if a backward clock jump was detected right now!
+	var eff_utc := get_effective_utc_sec()
+	if last_observed_utc_sec > 0 and eff_utc < last_observed_utc_sec - NTP_JITTER_TOLERANCE_SEC:
+		return true
+	if eff_utc > last_observed_utc_sec:
+		last_observed_utc_sec = eff_utc
+	return false
+
+
 func evaluate_rollover() -> Dictionary:
 	## Pure check: does NOT mutate clock. Call apply_rollover_evaluation inside an atomic commit_op!
+	var eff_utc := get_effective_utc_sec()
 	var loc := get_local_unix_sec()
 	var cur_dk := day_key_for_local_sec(loc)
-	var rolled_back := (cur_dk < last_day_key) or (last_seen_local_sec > 0 and loc < last_seen_local_sec - 300)
+	var rolled_back := (cur_dk < last_day_key) or (last_observed_utc_sec > 0 and eff_utc < last_observed_utc_sec - NTP_JITTER_TOLERANCE_SEC)
 	var delta_days := maxi(0, cur_dk - high_water_day_key)
 	var day_keys: Array[int] = []
 	if delta_days > 0:
@@ -115,6 +163,7 @@ func evaluate_rollover() -> Dictionary:
 		for d in range(start_dk, cur_dk + 1):
 			day_keys.append(d)
 	return {
+		"eff_utc": eff_utc,
 		"local_sec": loc,
 		"current_day_key": cur_dk,
 		"previous_day_key": last_day_key,
@@ -128,10 +177,15 @@ func evaluate_rollover() -> Dictionary:
 
 
 func apply_rollover_evaluation(ev: Dictionary) -> void:
+	var eff_utc := int(ev.get("eff_utc", get_effective_utc_sec()))
 	var loc := int(ev.get("local_sec", get_local_unix_sec()))
 	var cur_dk := int(ev.get("current_day_key", get_current_day_key()))
-	if bool(ev.get("rolled_back", false)):
+	var is_rb := bool(ev.get("rolled_back", false))
+	if is_rb:
 		clock_rollback_event_id += 1
+		last_observed_utc_sec = eff_utc
+	else:
+		last_observed_utc_sec = maxi(last_observed_utc_sec, eff_utc)
 	var delta := int(ev.get("delta_days", 0))
 	if delta > 0:
 		high_water_day_key = maxi(high_water_day_key, cur_dk)
@@ -162,6 +216,7 @@ func to_dict() -> Dictionary:
 		"last_day_key": last_day_key,
 		"high_water_day_key": high_water_day_key,
 		"last_seen_local_sec": last_seen_local_sec,
+		"last_observed_utc_sec": last_observed_utc_sec,
 		"clock_rollback_event_id": clock_rollback_event_id,
 		"days_elapsed": days_elapsed,
 	}
@@ -174,5 +229,9 @@ func from_dict(d: Dictionary) -> void:
 	last_day_key = int(d.get("last_day_key", get_current_day_key()))
 	high_water_day_key = int(d.get("high_water_day_key", last_day_key))
 	last_seen_local_sec = int(d.get("last_seen_local_sec", get_local_unix_sec()))
-	clock_rollback_event_id = int(d.get("clock_rollback_event_id", 0))
+	if d.has("last_observed_utc_sec"):
+		last_observed_utc_sec = int(d.get("last_observed_utc_sec", get_effective_utc_sec()))
+	else:
+		last_observed_utc_sec = last_seen_local_sec - timezone_offset_sec
+	clock_rollback_event_id = maxi(0, int(d.get("clock_rollback_event_id", 0)))
 	days_elapsed = maxi(1, int(d.get("days_elapsed", 1)))

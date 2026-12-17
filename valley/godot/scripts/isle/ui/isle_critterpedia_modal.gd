@@ -128,7 +128,8 @@ func _compute_layout() -> void:
 
 	var pad := 10.0 if _is_compact else 16.0
 	var hdr_h := 26.0 if _is_compact else 32.0
-	_close_rect = Rect2(px + pw - pad - (52.0 if _is_compact else 64.0), py + pad, 52.0 if _is_compact else 64.0, hdr_h - 2.0)
+	var close_w := 26.0 if _is_compact else 32.0
+	_close_rect = Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h - 2.0)
 
 	_tab_rects.clear()
 	var tx := px + pad
@@ -222,9 +223,8 @@ func _draw() -> void:
 	var ph := _panel_rect.size.y
 
 	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 4.0), 10.0)
-	draw_string(f, Vector2(px + pad + 32.0, py + pad + 16.0), "生物图鉴", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	var clf := M.draw_keycap(self, _close_rect, "neutral", false, false)
-	draw_string(f, Vector2(clf.position.x, clf.position.y + 13.0), "关闭", HORIZONTAL_ALIGNMENT_CENTER, clf.size.x, 12, M.COL_INK)
+	M.draw_text(self, f, Vector2(px + pad + 32.0, py + pad + (16.0 if _is_compact else 19.0)), "生物图鉴", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
+	M.draw_icon_keycap(self, _close_rect, "close", "", "neutral")
 
 	# 3 Category Tabs with caught counters
 	for ti in range(TABS.size()):
@@ -236,7 +236,7 @@ func _draw() -> void:
 		var tot := db.fish.size() if tid == "fish" else (db.bugs.size() if tid == "bug" else 0)
 		var got := critterpedia.count_caught_in_category(tid)
 		var lbl := "%s %d/%d" % [String(TABS[ti]["label"]), got, tot] if tot > 0 else String(TABS[ti]["label"])
-		draw_string(f, Vector2(tf.position.x + 20.0, tf.position.y + 13.0), lbl, HORIZONTAL_ALIGNMENT_LEFT, tf.size.x - 22.0, 12, M.COL_ON_INK if active else M.COL_INK)
+		M.draw_text(self, f, Vector2(tf.position.x + 20.0, tf.position.y + 13.0), lbl, HORIZONTAL_ALIGNMENT_LEFT, tf.size.x - 22.0, 12, M.COL_ON_INK if active else M.COL_INK)
 
 	var body_y := _tab_rects[0].end.y + 6.0
 	var body_h := py + ph - pad - body_y
@@ -249,8 +249,8 @@ func _draw() -> void:
 	M.draw_lcd_screen(self, right_r, false, true)
 
 	if _tab_id == "sea":
-		draw_string(f, Vector2(left_r.position.x + 12.0, left_r.position.y + 50.0), "穿戴潜水衣下海后开启海产图鉴", HORIZONTAL_ALIGNMENT_CENTER, left_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
-		draw_string(f, Vector2(right_r.position.x + 12.0, right_r.position.y + 50.0), "敬请期待潜水探索", HORIZONTAL_ALIGNMENT_CENTER, right_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(left_r.position.x + 12.0, left_r.position.y + 50.0), "穿戴潜水衣下海后开启海产图鉴", HORIZONTAL_ALIGNMENT_CENTER, left_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(right_r.position.x + 12.0, right_r.position.y + 50.0), "敬请期待潜水探索", HORIZONTAL_ALIGNMENT_CENTER, right_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 		return
 
 	# Specimen Grid
@@ -264,19 +264,19 @@ func _draw() -> void:
 		if caught:
 			var th: Texture2D = thumb_baker.get_thumb(cid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
-				var tsz := minf(32.0, minf(cf.size.x - 4.0, cf.size.y - 4.0))
+				var tsz := floorf(minf(cf.size.x - 4.0, cf.size.y - 4.0))
 				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (cf.size.y - tsz) * 0.5), tsz, tsz), false)
 			if donated:
 				# Crisp golden owl museum stamp pip in top-right corner
 				draw_rect(Rect2(cf.end.x - 9.0, cf.position.y + 3.0, 6.0, 6.0), M.COL_GOLD, true)
 				draw_rect(Rect2(cf.end.x - 8.0, cf.position.y + 4.0, 4.0, 4.0), M.COL_LINE, false, 1.0)
 		else:
-			draw_string(f, Vector2(cf.position.x, roundf(cf.position.y + cf.size.y * 0.62)), "?", HORIZONTAL_ALIGNMENT_CENTER, cf.size.x, 12, M.COL_VENT)
+			M.draw_text(self, f, Vector2(cf.position.x, roundf(cf.position.y + cf.size.y * 0.62)), "?", HORIZONTAL_ALIGNMENT_CENTER, cf.size.x, 12, M.COL_VENT)
 
 	var suf := M.draw_keycap(self, _scroll_up_rect, "neutral", false, false)
-	draw_string(f, Vector2(suf.position.x, suf.position.y + 13.0), "▲", HORIZONTAL_ALIGNMENT_CENTER, suf.size.x, 12, M.COL_INK)
+	M.draw_text(self, f, Vector2(suf.position.x, suf.position.y + 13.0), "▲", HORIZONTAL_ALIGNMENT_CENTER, suf.size.x, 12, M.COL_INK)
 	var sdf := M.draw_keycap(self, _scroll_dn_rect, "neutral", false, false)
-	draw_string(f, Vector2(sdf.position.x, sdf.position.y + 13.0), "▼", HORIZONTAL_ALIGNMENT_CENTER, sdf.size.x, 12, M.COL_INK)
+	M.draw_text(self, f, Vector2(sdf.position.x, sdf.position.y + 13.0), "▼", HORIZONTAL_ALIGNMENT_CENTER, sdf.size.x, 12, M.COL_INK)
 
 	# Detail Pane
 	if _selected_id.is_empty():
@@ -288,28 +288,28 @@ func _draw() -> void:
 	var ry := right_r.position.y + 8.0
 	var rw := right_r.size.x - 16.0
 
-	var pbox := 40.0 if _is_compact else 56.0
+	var pbox := 48.0 if _is_compact else 72.0
 	draw_rect(Rect2(rx, ry, pbox, pbox), M.COL_SHELL, true)
 	draw_rect(Rect2(rx, ry, pbox, pbox), M.COL_RULE, false, 1.0)
 	if caught_sel:
 		var thb: Texture2D = thumb_baker.get_thumb(_selected_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		if thb != null:
-			draw_texture_rect(thb, Rect2(rx + 4.0, ry + 4.0, pbox - 8.0, pbox - 8.0), false)
+			draw_texture_rect(thb, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0), false)
 	else:
-		draw_string(f, Vector2(rx, ry + pbox * 0.60), "?", HORIZONTAL_ALIGNMENT_CENTER, pbox, 12, M.COL_VENT)
+		M.draw_text(self, f, Vector2(rx, ry + pbox * 0.60), "?", HORIZONTAL_ALIGNMENT_CENTER, pbox, 12, M.COL_VENT)
 
 	var disp_nm := String(def.get("name", _selected_id)) if caught_sel else "未遇见"
-	draw_string(f, Vector2(rx + pbox + 8.0, ry + 15.0), disp_nm, HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_SCREEN_INK)
+	M.draw_text(self, f, Vector2(rx + pbox + 8.0, ry + 15.0), disp_nm, HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_SCREEN_INK)
 	var hab_s := String(HABITAT_ZH.get(String(def.get("habitat", "")), "海岛"))
 	var price_s := "%d 铃钱" % int(def.get("price", 0)) if caught_sel else "栖息：%s" % hab_s
-	draw_string(f, Vector2(rx + pbox + 8.0, ry + 31.0), price_s, HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx + pbox + 8.0, ry + 31.0), price_s, HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_SCREEN_DIM)
 	if caught_sel:
 		var don_txt := "已捐赠博物馆" if bool(entry.get("donated", false)) else ("最大 %.1f cm · %s" % [float(entry.get("max_cm", 0.0)), hab_s])
-		draw_string(f, Vector2(rx + pbox + 8.0, ry + 46.0 if not _is_compact else ry + 44.0), don_txt, HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_ACCENT_TEXT if bool(entry.get("donated", false)) else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rx + pbox + 8.0, ry + 46.0 if not _is_compact else ry + 44.0), don_txt, HORIZONTAL_ALIGNMENT_LEFT, rw - pbox - 8.0, 12, M.COL_ACCENT_TEXT if bool(entry.get("donated", false)) else M.COL_SCREEN_DIM)
 
 	# 12-Month Seasonal Matrix (6x2)
-	var my := ry + pbox + (20.0 if _is_compact else 24.0)
-	draw_string(f, Vector2(rx, my), "出现月份", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var my := ry + pbox + (14.0 if _is_compact else 20.0)
+	M.draw_text(self, f, Vector2(rx, my), "出现月份", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	my += 6.0
 	var hemi := clock.hemisphere if clock != null else "north"
 	var cur_month := int(clock.get_datetime().get("month", 6)) if clock != null else 6
@@ -325,13 +325,13 @@ func _draw() -> void:
 		var is_act := active_ms.has(m_num)
 		draw_rect(mr, M.COL_ON if is_act else M.COL_SHELL, true)
 		draw_rect(mr, M.COL_HOT if m_num == cur_month else M.COL_RULE, false, 2.0 if m_num == cur_month else 1.0)
-		draw_string(f, Vector2(mr.position.x, mr.position.y + (12.0 if _is_compact else 15.0)), "%d" % m_num, HORIZONTAL_ALIGNMENT_CENTER, mr.size.x, 12, M.COL_ON_INK if is_act else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(mr.position.x, mr.position.y + (12.0 if _is_compact else 15.0)), "%d" % m_num, HORIZONTAL_ALIGNMENT_CENTER, mr.size.x, 12, M.COL_ON_INK if is_act else M.COL_SCREEN_DIM)
 
 	# 24-Hour Active Band + Live Coral Hour Needle
-	var hy := my + (mch + 3.0) * 2.0 + (12.0 if _is_compact else 18.0)
+	var hy := my + (mch + 3.0) * 2.0 + (11.0 if _is_compact else 16.0)
 	var hrs := def.get("hours", [0, 24]) as Array
 	var hr_lbl := "出现时段 · 全天" if (hrs.size() >= 2 and int(hrs[0]) == 0 and int(hrs[1]) >= 24) else ("出现时段 · %02d:00–%02d:00" % [int(hrs[0]), int(hrs[1])])
-	draw_string(f, Vector2(rx, hy), hr_lbl, HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx, hy), hr_lbl, HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_SCREEN_DIM)
 	hy += 6.0
 	var band_h := 14.0 if _is_compact else 18.0
 	var seg_w := rw / 24.0
@@ -344,7 +344,7 @@ func _draw() -> void:
 	# 4-Variant Collector Pips
 	if caught_sel:
 		var vy := hy + band_h + (12.0 if _is_compact else 18.0)
-		draw_string(f, Vector2(rx, vy + 10.0), "花纹收集", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rx, vy + 10.0), "花纹收集", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		var vars: Array = entry.get("variants", []) as Array
 		for vi in range(IsleCritterpediaScript.VARIANT_IDS.size()):
 			var has_v := vars.has(IsleCritterpediaScript.VARIANT_IDS[vi])

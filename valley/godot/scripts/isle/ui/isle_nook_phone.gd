@@ -366,7 +366,7 @@ func _draw() -> void:
 			M.draw_led(self, Vector2(cr.end.x - 7.0, cr.position.y - 2.0), true)
 		var lbl := String(ad["short"])
 		var lw := f.get_string_size(lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		draw_string(f, Vector2(roundf(r.position.x + (r.size.x - lw) * 0.5), roundf(cr.end.y + (13.0 if _is_compact else 15.0))), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if unlocked else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(r.position.x + (r.size.x - lw) * 0.5), roundf(cr.end.y + (13.0 if _is_compact else 15.0))), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if unlocked else M.COL_SCREEN_DIM)
 	if lcd_wake < 1.0:
 		var flash_b := (1.0 - lcd_wake) * 0.72
 		draw_rect(Rect2(anim_bot_lcd.position + Vector2(3.0, 3.0), anim_bot_lcd.size - Vector2(6.0, 6.0)), Color(0.98, 0.97, 0.92, flash_b), true)
@@ -378,18 +378,18 @@ func _draw() -> void:
 	var f_m := M.draw_keycap(self, _pill_miles_rect, "coral" if has_claim else "normal", false, false)
 	var m_txt := "领里程" if _is_compact else ("里程 · 可领" if has_claim else "快捷里程")
 	var m_tw := f.get_string_size(m_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-	draw_string(f, Vector2(roundf(f_m.position.x + (f_m.size.x - m_tw) * 0.5), roundf(f_m.position.y + (f_m.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), m_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_INK if has_claim else M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(roundf(f_m.position.x + (f_m.size.x - m_tw) * 0.5), roundf(f_m.position.y + (f_m.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), m_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_INK if has_claim else M.COL_INK_DEEP)
 
 	var is_muted := ValleyPocketUiTheme.sfx_muted
 	var f_s := M.draw_keycap(self, _pill_mute_rect, "locked" if is_muted else "normal", is_muted, false)
 	M.draw_led(self, Vector2(f_s.position.x + 6.0, roundf(f_s.position.y + (f_s.size.y - 8.0) * 0.5)), not is_muted)
 	var s_txt := "已静音" if is_muted else ("音效开" if _is_compact else "音效 · 开")
-	draw_string(f, Vector2(roundf(f_s.position.x + 18.0), roundf(f_s.position.y + (f_s.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), s_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM if is_muted else M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(roundf(f_s.position.x + 18.0), roundf(f_s.position.y + (f_s.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), s_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM if is_muted else M.COL_INK_DEEP)
 
 	var f_c := M.draw_keycap(self, _pill_close_rect, "normal", false, false)
 	var c_txt := "合盖"
 	var c_tw := f.get_string_size(c_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-	draw_string(f, Vector2(roundf(f_c.position.x + (f_c.size.x - c_tw) * 0.5), roundf(f_c.position.y + (f_c.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), c_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(roundf(f_c.position.x + (f_c.size.x - c_tw) * 0.5), roundf(f_c.position.y + (f_c.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), c_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 
 func _draw_top_screen_content(f: Font) -> void:
@@ -403,7 +403,7 @@ func _draw_top_screen_content(f: Font) -> void:
 	var hm := clock.get_time_hm_string() if clock != null else "10:00"
 	var status_s := "%s · %s" % [iname, hm]
 	var sw := f.get_string_size(status_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-	draw_string(f, Vector2(roundf(sbar.position.x + (sbar.size.x - sw) * 0.5), roundf(sbar.position.y + (sb_h + f.get_ascent(12) - f.get_descent(12)) * 0.5)), status_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)
+	M.draw_text(self, f, Vector2(roundf(sbar.position.x + (sbar.size.x - sw) * 0.5), roundf(sbar.position.y + (sb_h + f.get_ascent(12) - f.get_descent(12)) * 0.5)), status_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)
 	var leaf_ic := M.get_duotone_icon("leaf", 12, false)
 	if leaf_ic != null:
 		draw_texture(leaf_ic, Vector2(roundf(sbar.end.x - 18.0), roundf(sbar.position.y + (sb_h - 12.0) * 0.5)))
@@ -419,13 +419,13 @@ func _draw_top_screen_content(f: Font) -> void:
 		if ic != null:
 			draw_texture(ic, Vector2(roundf(body.position.x + 4.0), roundf(body.position.y + (body.size.y - 24.0) * 0.5)))
 		var title_s := String(ad["full"]) if unlocked else ("%s（随岛屿成长解锁）" % String(ad["short"]))
-		draw_string(f, Vector2(roundf(body.position.x + 36.0), roundf(body.position.y + 18.0)), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		M.draw_text(self, f, Vector2(roundf(body.position.x + 36.0), roundf(body.position.y + 18.0)), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 		var sub_s := String(ad["desc"])
 		if aid == "nook_miles" and wallet != null:
 			sub_s = "余额 %s 里 · 可领 %d 项" % [IsleWalletScript.format_number(wallet.miles), nook_miles.count_claimable_total() if nook_miles != null else 0]
 		elif wallet != null:
 			sub_s = "铃钱 %s · 里数 %s" % [IsleWalletScript.format_number(wallet.pocket_bells), IsleWalletScript.format_number(wallet.miles)]
-		draw_string(f, Vector2(roundf(body.position.x + 36.0), roundf(body.position.y + 38.0)), sub_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if unlocked else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(body.position.x + 36.0), roundf(body.position.y + 38.0)), sub_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if unlocked else M.COL_SCREEN_DIM)
 		return
 
 	# Standard 1320x828 Balanced Dual-Column Upper Screen (124px Live Preview + Right Telemetry!)
@@ -452,27 +452,27 @@ func _draw_top_screen_content(f: Font) -> void:
 			draw_texture(ic, Vector2(roundf(preview_box.position.x + (left_w - 24.0) * 0.5), roundf(preview_box.position.y + 24.0)))
 		var badge_s := String(ad["short"])
 		var bw := f.get_string_size(badge_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		draw_string(f, Vector2(roundf(preview_box.position.x + (left_w - bw) * 0.5), roundf(preview_box.position.y + 68.0)), badge_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)
+		M.draw_text(self, f, Vector2(roundf(preview_box.position.x + (left_w - bw) * 0.5), roundf(preview_box.position.y + 68.0)), badge_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)
 		var st_tag := "准备就绪" if unlocked else "待解锁"
 		var stw := f.get_string_size(st_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		draw_string(f, Vector2(roundf(preview_box.position.x + (left_w - stw) * 0.5), roundf(preview_box.end.y - 16.0)), st_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON if unlocked else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(preview_box.position.x + (left_w - stw) * 0.5), roundf(preview_box.end.y - 16.0)), st_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON if unlocked else M.COL_SCREEN_DIM)
 
 	var max_rw := body.end.x - tx - 2.0
 	var title_str := String(ad["full"])
 	while title_str.length() > 4 and f.get_string_size(title_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x > max_rw:
 		title_str = title_str.substr(0, title_str.length() - 1)
-	draw_string(f, Vector2(tx, roundf(body.position.y + 20.0)), title_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+	M.draw_text(self, f, Vector2(tx, roundf(body.position.y + 20.0)), title_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 	draw_rect(Rect2(tx, roundf(body.position.y + 28.0), max_rw, 1.0), M.COL_RULE, true)
 
 	var desc_str := String(ad["desc"])
 	while desc_str.length() > 4 and f.get_string_size(desc_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x > max_rw:
 		desc_str = desc_str.substr(0, desc_str.length() - 1)
-	draw_string(f, Vector2(tx, roundf(body.position.y + 46.0)), desc_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(tx, roundf(body.position.y + 46.0)), desc_str, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	var bells_n := wallet.pocket_bells if wallet != null else 0
 	var miles_n := wallet.miles if wallet != null else 0
 	var claim_n := nook_miles.count_claimable_total() if nook_miles != null else 0
-	draw_string(f, Vector2(tx, roundf(body.position.y + 78.0)), "铃钱：%s" % IsleWalletScript.format_number(bells_n), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-	draw_string(f, Vector2(tx, roundf(body.position.y + 100.0)), "里数：%s 里" % IsleWalletScript.format_number(miles_n), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+	M.draw_text(self, f, Vector2(tx, roundf(body.position.y + 78.0)), "铃钱：%s" % IsleWalletScript.format_number(bells_n), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+	M.draw_text(self, f, Vector2(tx, roundf(body.position.y + 100.0)), "里数：%s 里" % IsleWalletScript.format_number(miles_n), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 	var foot_s := ("待领：%d 项里程" % claim_n) if claim_n > 0 else "轻点下屏图标启动"
-	draw_string(f, Vector2(tx, roundf(body.end.y - 10.0)), foot_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#C45E34") if claim_n > 0 else M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(tx, roundf(body.end.y - 10.0)), foot_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#C45E34") if claim_n > 0 else M.COL_SCREEN_DIM)

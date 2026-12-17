@@ -29,6 +29,7 @@ var daily_day_key: int = -1
 var money_rock_id: String = ""
 var rock_hits_today: Dictionary = {} # rock_pid -> int (0..8)
 var rock_combo_start_ms: Dictionary = {} # rock_pid -> int ms (transient runtime window)
+var rock_combo_start_unix: Dictionary = {} # rock_pid -> int unix sec (persisted across reload/rollback)
 var tree_chops_today: Dictionary = {} # tree_pid -> int (0..3)
 var glow_spot_day: int = -1
 
@@ -38,6 +39,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	money_rock_id = ""
 	rock_hits_today.clear()
 	rock_combo_start_ms.clear()
+	rock_combo_start_unix.clear()
 	tree_chops_today.clear()
 	glow_spot_day = -1
 
@@ -49,6 +51,7 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 	daily_day_key = day_key
 	rock_hits_today.clear()
 	rock_combo_start_ms.clear()
+	rock_combo_start_unix.clear()
 	tree_chops_today.clear()
 
 	# 1. Grow planted Money Tree saplings (+1 day -> matures at day 3 into 3 Bell bags!)
@@ -63,10 +66,12 @@ func on_day_rollover(tile_map: IsleTileMapScript, world_seed: int, day_key: int)
 			else:
 				tile_map.placements[pid_k] = p
 	for mpid in to_mature:
-		var sp := tile_map.placements[mpid] as Dictionary
+		var sp := (tile_map.placements[mpid] as Dictionary).duplicate(true)
 		sp["kind"] = "money_tree"
+		sp["blocking"] = true
 		sp["bags_left"] = 3
-		tile_map.placements[mpid] = sp
+		tile_map.remove_placement(mpid)
+		tile_map.add_placement(sp)
 		summary["money_trees_grown"] = int(summary["money_trees_grown"]) + 1
 
 	# 2. Respawn at most 1 smashed rock per day up to TARGET_ROCKS (6)
@@ -135,7 +140,8 @@ func hit_rock(
 	db: IsleContentDBScript,
 	nook_miles: IsleNookMilesScript,
 	now_ms: int,
-	world_seed: int
+	world_seed: int,
+	now_unix_sec: int = -1
 ) -> Dictionary:
 	if tile_map == null or not tile_map.placements.has(rock_pid):
 		return {"ok": false, "reason": "not_found"}
@@ -149,6 +155,7 @@ func hit_rock(
 
 	var rx := int(rp.get("cx", 0))
 	var rz := int(rp.get("cz", 0))
+	var eff_unix := now_unix_sec if now_unix_sec >= 0 else int(Time.get_unix_time_from_system())
 
 	# Fruit stamina > 0: SMASHES the rock cleanly (1 stamina, drops 1 stone, respawns 1/day)!
 	if stamina != null and stamina.current > 0:
@@ -156,29 +163,51 @@ func hit_rock(
 		tile_map.remove_placement(rock_pid)
 		rock_hits_today.erase(rock_pid)
 		rock_combo_start_ms.erase(rock_pid)
+		rock_combo_start_unix.erase(rock_pid)
 		var drop_c := Vector2i(rx, rz)
 		if trees != null:
 			trees.spawn_ground_item(drop_c.x, drop_c.y, "stone", 1)
 		var dur_s := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
 		return {"ok": true, "smashed": true, "item_id": "stone", "tool_broke": bool(dur_s.get("broke", false))}
 
-	# Timed 10-second 8-hit combo!
+	# Timed 10-second 8-hit combo! Window persisted in save so rollback/reload can NEVER reset it!
 	var hits_done := int(rock_hits_today.get(rock_pid, 0))
 	if hits_done >= 8:
 		return {"ok": false, "reason": "rock_exhausted"}
 	if hits_done == 0:
 		rock_combo_start_ms[rock_pid] = now_ms
+		rock_combo_start_unix[rock_pid] = eff_unix
 	else:
-		var t0 := int(rock_combo_start_ms.get(rock_pid, now_ms))
-		if now_ms - t0 > ROCK_COMBO_WINDOW_MS:
-			rock_hits_today[rock_pid] = 8 # Window expired for today!
-			return {"ok": false, "reason": "combo_window_expired"}
+		var expired := false
+		if rock_combo_start_ms.has(rock_pid):
+			var t0 := int(rock_combo_start_ms[rock_pid])
+			if now_ms - t0 > ROCK_COMBO_WINDOW_MS or now_ms < t0:
+				expired = true
+		elif rock_combo_start_unix.has(rock_pid):
+			var u0 := int(rock_combo_start_unix[rock_pid])
+			if eff_unix - u0 > int(ROCK_COMBO_WINDOW_MS / 1000) or eff_unix < u0:
+				expired = true
+			else:
+				rock_combo_start_ms[rock_pid] = now_ms - maxi(0, (eff_unix - u0) * 1000)
+		else:
+			# Reloaded mid-combo rock without valid start timestamp -> treat 10s window as expired!
+			expired = true
+		if expired:
+			rock_hits_today[rock_pid] = 8
+			rock_combo_start_ms.erase(rock_pid)
+			rock_combo_start_unix.erase(rock_pid)
+			# Return ok=true + expired=true so transactional commit_op persists exhaustion instead of rolling it back!
+			return {"ok": true, "expired": true, "reason": "combo_window_expired"}
 
-	# Ensure at least one free surrounding cell for drop (or wallet/ABD for money rock)
+	# Ensure at least one free surrounding cell for drop (or wallet/ABD capacity for money rock BEFORE consuming hit!)
 	var is_money := (rock_pid == money_rock_id)
 	var free_cells := trees.find_free_drop_cells(rx, rz, 1) if trees != null else []
-	if free_cells.is_empty() and not is_money:
-		return {"ok": false, "reason": "surrounding_blocked"}
+	if free_cells.is_empty():
+		if not is_money:
+			return {"ok": false, "reason": "surrounding_blocked"}
+		var need_bells := MONEY_ROCK_SEQ[hits_done]
+		if wallet == null or not wallet.can_credit_bells(need_bells):
+			return {"ok": false, "reason": "wallet_and_abd_full"}
 
 	var hit_idx := hits_done # 0..7
 	rock_hits_today[rock_pid] = hits_done + 1
@@ -203,7 +232,7 @@ func hit_rock(
 				"bells_amount": bells_amt,
 			})
 		elif wallet != null:
-			wallet.add_pocket_bells(bells_amt, true)
+			wallet.credit_bells(bells_amt, true)
 		if nook_miles != null:
 			nook_miles.record_stat("rocks_hit", 1)
 			if hit_idx == 7:
@@ -263,8 +292,8 @@ func shovel_interact(
 		# 1. Dig Glowing Spot -> 1,000 Bells bag + leaves glow_hole!
 		if kind == "glow_spot":
 			if not pockets.can_add("bells_bag_1000", 1):
-				if wallet != null:
-					wallet.add_pocket_bells(1000, true)
+				if wallet != null and wallet.can_credit_bells(1000):
+					wallet.credit_bells(1000, true)
 				else:
 					return {"ok": false, "reason": "pocket_full"}
 			else:
@@ -308,14 +337,24 @@ func shovel_interact(
 			var dur_st := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
 			return {"ok": true, "action": "dug_stump", "tool_broke": bool(dur_st.get("broke", false))}
 
-		# 6. Dig up a whole tree if fruit stamina > 0!
+		# 6. Dig up a whole tree if fruit stamina > 0! Stores real replantable potted_tree in Pockets (exact ACNH rule!)
 		if IsleTreesScript.is_tree_kind(kind):
 			if stamina == null or stamina.current <= 0:
 				return {"ok": false, "reason": "need_stamina_for_tree"}
+			var t_meta := {
+				"tree_kind": kind,
+				"subtype": String(existing.get("subtype", "")),
+				"fruit_id": String(existing.get("fruit_id", "")),
+				"fruit_count": int(existing.get("fruit_count", 0)),
+				"fruit_regrow_day": int(existing.get("fruit_regrow_day", 0)),
+			}
+			if not pockets.can_add("potted_tree", 1, "", t_meta):
+				return {"ok": false, "reason": "pocket_full"}
 			stamina.consume(1)
 			tile_map.remove_placement(pid)
+			pockets.add_item("potted_tree", 1, -1, "", t_meta)
 			var dur_t := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
-			return {"ok": true, "action": "uprooted_tree", "tool_broke": bool(dur_t.get("broke", false))}
+			return {"ok": true, "action": "uprooted_tree", "item_id": "potted_tree", "tree_meta": t_meta, "tool_broke": bool(dur_t.get("broke", false))}
 
 		return {"ok": false, "reason": "cell_occupied"}
 
@@ -328,6 +367,80 @@ func shovel_interact(
 	var hpid := "hole_%d_%d" % [cell.x, cell.y]
 	tile_map.add_placement({"id": hpid, "kind": "hole", "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": false})
 	return {"ok": true, "action": "dug_hole", "hole_id": hpid}
+
+
+func plant_from_pocket(
+	slot_idx: int,
+	cell: Vector2i,
+	tile_map: IsleTileMapScript,
+	pockets: IslePocketsScript,
+	db: IsleContentDBScript,
+	nook_miles: IsleNookMilesScript = null,
+	player_cell: Vector2i = Vector2i(-1, -1)
+) -> Dictionary:
+	## Replants uprooted whole trees (potted_tree), nursery saplings, or flower seeds cleanly onto grass!
+	if tile_map == null or pockets == null or not tile_map.in_bounds(cell.x, cell.y):
+		return {"ok": false, "reason": "oob"}
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	var iid := String(sd.get("id", ""))
+	var is_blocking_plant := iid in ["potted_tree", "sapling_hardwood", "sapling_cedar"]
+	if is_blocking_plant and player_cell.x >= 0 and cell == player_cell:
+		return {"ok": false, "reason": "cannot_plant_on_player"}
+	if tile_map.get_ground(cell.x, cell.y) != IsleTileMapScript.Ground.GRASS or tile_map.get_path(cell.x, cell.y) != IsleTileMapScript.PathKind.NONE:
+		return {"ok": false, "reason": "need_grass"}
+	var existing := tile_map.get_any_placement_at(cell.x, cell.y)
+	if not existing.is_empty():
+		if String(existing.get("kind", "")) == "hole":
+			tile_map.remove_placement(String(existing["id"]))
+		else:
+			return {"ok": false, "reason": "blocked"}
+
+	if iid == "potted_tree":
+		var meta := sd.get("meta", {}) as Dictionary
+		var tk := String(meta.get("tree_kind", "hardwood_tree"))
+		var rec := {
+			"id": "tree_replant_%d_%d_%d" % [daily_day_key, cell.x, cell.y],
+			"kind": tk,
+			"cx": cell.x,
+			"cz": cell.y,
+			"w": 1,
+			"h": 1,
+			"blocking": true,
+		}
+		if not String(meta.get("subtype", "")).is_empty():
+			rec["subtype"] = String(meta["subtype"])
+		if not String(meta.get("fruit_id", "")).is_empty():
+			rec["fruit_id"] = String(meta["fruit_id"])
+			rec["fruit_count"] = int(meta.get("fruit_count", 0))
+			if int(meta.get("fruit_regrow_day", 0)) > 0:
+				rec["fruit_regrow_day"] = int(meta.get("fruit_regrow_day", 0))
+		if not tile_map.add_placement(rec):
+			return {"ok": false, "reason": "blocked"}
+		pockets.remove_slot(slot_idx, 1)
+		return {"ok": true, "planted": tk, "cell": cell}
+
+	if iid == "sapling_hardwood" or iid == "sapling_cedar":
+		var tk := "cedar_tree" if iid == "sapling_cedar" else "hardwood_tree"
+		var rec := {"id": "sap_%d_%d_%d" % [daily_day_key, cell.x, cell.y], "kind": tk, "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": true}
+		if not tile_map.add_placement(rec):
+			return {"ok": false, "reason": "blocked"}
+		pockets.remove_slot(slot_idx, 1)
+		if nook_miles != null:
+			nook_miles.record_stat("trees_planted", 1)
+		return {"ok": true, "planted": tk, "cell": cell}
+
+	if db != null and db.get_item_category(iid) == "seed":
+		var frec := {"id": "flw_%d_%d_%d" % [daily_day_key, cell.x, cell.y], "kind": "flower", "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": false, "seed_id": iid}
+		if not tile_map.add_placement(frec):
+			return {"ok": false, "reason": "blocked"}
+		pockets.remove_slot(slot_idx, 1)
+		if nook_miles != null:
+			nook_miles.record_stat("flowers_planted", 1)
+		return {"ok": true, "planted": "flower", "cell": cell}
+
+	return {"ok": false, "reason": "not_plantable"}
 
 
 static func compute_money_tree_bag_value(buried_amount: int, world_seed: int, salt: int) -> int:
@@ -349,27 +462,34 @@ func bury_bells_in_glow_hole(
 	tile_map: IsleTileMapScript,
 	pockets: IslePocketsScript,
 	db: IsleContentDBScript,
-	world_seed: int
+	world_seed: int,
+	player_cell: Vector2i = Vector2i(-1, -1)
 ) -> Dictionary:
 	if tile_map == null or pockets == null or not tile_map.placements.has(hole_pid):
 		return {"ok": false, "reason": "no_glow_hole"}
-	var hp := tile_map.placements[hole_pid] as Dictionary
+	var hp := (tile_map.placements[hole_pid] as Dictionary).duplicate(true)
 	if String(hp.get("kind", "")) != "glow_hole":
 		return {"ok": false, "reason": "not_glow_hole"}
+	var hcell := Vector2i(int(hp.get("cx", -1)), int(hp.get("cz", -1)))
+	if player_cell.x >= 0 and hcell == player_cell:
+		return {"ok": false, "reason": "cannot_bury_on_player"}
 	var sd := pockets.get_slot(slot_idx)
 	var iid := String(sd.get("id", ""))
 	if not iid.begins_with("bells_bag_"):
 		return {"ok": false, "reason": "need_bells_bag"}
 	var amt := int(db.get_item(iid).get("bells_value", 1000))
-	pockets.remove_slot(slot_idx, 1)
 	var bag_val := compute_money_tree_bag_value(amt, world_seed, daily_day_key * 101 + int(hp.get("cx", 0)))
 	hp["kind"] = "money_tree_sapling"
 	hp["blocking"] = true
 	hp["buried_amount"] = amt
 	hp["bag_value"] = bag_val
 	hp["age_days"] = 0
-	tile_map.placements[hole_pid] = hp
-	return {"ok": true, "buried_amount": amt, "bag_value": bag_val, "sapling_id": hole_pid}
+	# Remove non-blocking glow_hole and re-insert as blocking sapling so tile_map occupancy index updates immediately!
+	tile_map.remove_placement(hole_pid)
+	if not tile_map.add_placement(hp):
+		return {"ok": false, "reason": "blocked"}
+	pockets.remove_slot(slot_idx, 1)
+	return {"ok": true, "buried_amount": amt, "bag_value": bag_val, "sapling_id": hole_pid, "cell": hcell}
 
 
 func shake_money_tree(tree_pid: String, tile_map: IsleTileMapScript, wallet: IsleWalletScript) -> Dictionary:
@@ -384,7 +504,9 @@ func shake_money_tree(tree_pid: String, tile_map: IsleTileMapScript, wallet: Isl
 	var bag_val := int(tp.get("bag_value", 1000))
 	var total := bag_val * bags
 	if wallet != null:
-		wallet.add_pocket_bells(total, true)
+		if not wallet.can_credit_bells(total):
+			return {"ok": false, "reason": "wallet_and_abd_full"}
+		wallet.credit_bells(total, true)
 	# After harvesting once, Money Tree becomes a permanent regular hardwood tree (exact ACNH rule!)
 	tp["kind"] = "hardwood_tree"
 	tp["bags_left"] = 0
@@ -551,10 +673,11 @@ func _find_clear_beach_spot(tile_map: IsleTileMapScript, rng: Variant) -> Vector
 
 func to_dict() -> Dictionary:
 	return {
-		"_v": 1,
+		"_v": 2,
 		"daily_day_key": daily_day_key,
 		"money_rock_id": money_rock_id,
 		"rock_hits_today": rock_hits_today.duplicate(true),
+		"rock_combo_start_unix": rock_combo_start_unix.duplicate(true),
 		"tree_chops_today": tree_chops_today.duplicate(true),
 		"glow_spot_day": glow_spot_day,
 	}
@@ -568,6 +691,9 @@ func from_dict(d: Dictionary) -> void:
 	var rh := d.get("rock_hits_today", {}) as Dictionary
 	for k in rh.keys():
 		rock_hits_today[String(k)] = clampi(int(rh[k]), 0, 8)
+	var rcu := d.get("rock_combo_start_unix", {}) as Dictionary
+	for k in rcu.keys():
+		rock_combo_start_unix[String(k)] = int(rcu[k])
 	var tc := d.get("tree_chops_today", {}) as Dictionary
 	for k in tc.keys():
 		tree_chops_today[String(k)] = clampi(int(tc[k]), 0, 3)

@@ -27,11 +27,30 @@ const PIXELS_PER_METER: float = 16.0
 const SIT_HIP_FROM_BOTTOM_M: float = 7.0 / 16.0
 const DIRECTIONAL_PROPS: Array[String] = [
 	"watering_can",
+	"watering_can_flimsy",
+	"watering_can_golden",
 	"paintbrush",
 	"palette_brush",
 	"wrench",
 	"wrench_tool",
-	"fishing_rod"
+	"fishing_rod",
+	"fishing_rod_flimsy",
+	"fishing_rod_golden",
+	"bug_net",
+	"bug_net_flimsy",
+	"bug_net_golden",
+	"camp_axe",
+	"camp_axe_flimsy",
+	"camp_axe_stone",
+	"camp_axe_iron",
+	"camp_axe_golden",
+	"shovel",
+	"shovel_flimsy",
+	"shovel_golden",
+	"slingshot",
+	"slingshot_golden",
+	"vault_pole",
+	"ladder"
 ]
 
 # 保留向后兼容常量只读视图，运行时实际统一走 ValleyCharacterRegistry
@@ -153,6 +172,7 @@ var _hop_show_back: bool = false
 var _walk_target: Vector3 = Vector3.ZERO
 var _passing := preload("res://scripts/resident_passing.gd").new()
 var _stride := preload("res://scripts/resident_stride.gd").new()
+var _driven_moving: bool = false
 var _travel_speed := 0.0
 var _heading := Vector2.ZERO
 var _walk_speed: float = 4.4
@@ -992,7 +1012,7 @@ func refresh_bubble_delegate_opacity() -> void:
 		bubble_mat.set_shader_parameter("opacity", 0.0 if hud_bubble_delegate else 1.0)
 
 
-func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_override: int = 0) -> Dictionary:
+func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_override: int = 0, paint_ramp: String = "") -> Dictionary:
 	var clean_id: String = prop_id.strip_edges().to_lower()
 	if clean_id.is_empty() or clean_id == "none":
 		unequip_handheld_prop()
@@ -1007,7 +1027,7 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 		cloth = umbrella_ramp if not umbrella_ramp.is_empty() else "fabric_coral"
 		if catalog != null and not catalog.ramp_rows.is_empty() and not catalog.ramp_rows.has(cloth):
 			cloth = "fabric_coral"
-	var built_node: Node3D = ValleyPropForge.build_handheld_prop_node(catalog, clean_id, cloth, target_hand_side)
+	var built_node: Node3D = ValleyPropForge.build_handheld_prop_node(catalog, clean_id, cloth, target_hand_side, paint_ramp)
 	if built_node == null:
 		return {"ok": false, "char_id": char_id, "msg": "Failed to build prop: " + clean_id}
 
@@ -1062,8 +1082,9 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			var pitch := deg_to_rad(cam_pitch_deg)
 			var clearance := 4.54 + 0.125 - (0.45 if state == State.SITTING else 0.0)
 			_bubble_base_y = (clearance + absf(sin(pitch)) * 0.25) / maxf(0.5, cos(pitch))
-		elif equipped_prop_id in ["fishing_rod", "broom", "lantern", "hand_lantern"] and state != State.SITTING:
+		elif equipped_prop_id.begins_with("fishing_rod") or equipped_prop_id in ["broom", "lantern", "hand_lantern"] and state != State.SITTING:
 			_bubble_base_y += 0.3125
+		bubble_mi.position = Vector3(sprite_mi.position.x, _bubble_base_y, sprite_mi.position.z + 0.08)
 		bubble_mi.rotation_degrees = Vector3(cam_pitch_deg, cam_yaw_deg, 0.0)
 		bubble_mi.scale = Vector3.ONE
 
@@ -1090,20 +1111,22 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			if state == State.SITTING:
 				offset.y = -0.45
 			prop_socket.transform = Transform3D(umbrella_basis, umbrella_basis * offset + sprite_mi.position)
-		elif equipped_prop_id == "fishing_rod":
+		elif equipped_prop_id.begins_with("fishing_rod"):
 			var swing_fr: float = stride_bob * 0.42
 			var hand_off_fr: Vector3 = cam_right * (anchor_hand_front_m.x * side_f) + Vector3(0.0, anchor_hand_front_m.y + swing_fr, 0.0) + cam_fwd * anchor_hand_front_m.z
+			var fr_walk: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
+			var fr_stand: bool = (state == State.STANDING) or (state == State.DRIVEN and not _driven_moving)
 			if state == State.SITTING:
 				hand_off_fr = cam_right * (0.24 * side_f) + Vector3(0.0, anchor_hand_sit_m.y + 0.08, 0.0) + cam_fwd * 0.28
-			elif has_dedicated_side and ((state == State.WALKING and _stride.side_dir() != 0) or (state == State.STANDING and _standing_facing_mode == "side" and _standing_facing_dir != 0)):
-				var fr_s: float = float(_stride.side_dir() if state == State.WALKING else _standing_facing_dir)
+			elif has_dedicated_side and ((fr_walk and _stride.side_dir() != 0) or (fr_stand and _standing_facing_mode == "side" and _standing_facing_dir != 0)):
+				var fr_s: float = float(_stride.side_dir() if fr_walk else _standing_facing_dir)
 				hand_off_fr = cam_right * (anchor_hand_side_m.x * fr_s) + Vector3(0.0, anchor_hand_side_m.y + swing_fr, 0.0) + cam_fwd * anchor_hand_side_m.z
-			elif has_dedicated_diag and ((state == State.WALKING and _stride.diag_dir() != 0 and not _walk_facing_back) or (state == State.STANDING and _standing_facing_mode == "diag" and _standing_facing_dir != 0)):
-				var fr_d: float = float(_stride.diag_dir() if state == State.WALKING else _standing_facing_dir)
+			elif has_dedicated_diag and ((fr_walk and _stride.diag_dir() != 0 and not _walk_facing_back) or (fr_stand and _standing_facing_mode == "diag" and _standing_facing_dir != 0)):
+				var fr_d: float = float(_stride.diag_dir() if fr_walk else _standing_facing_dir)
 				var fr_dx: float = lerpf(anchor_hand_side_m.x, anchor_hand_front_m.x, 0.5) * fr_d
 				var fr_dz: float = lerpf(anchor_hand_side_m.z, anchor_hand_front_m.z, 0.5)
 				hand_off_fr = cam_right * fr_dx + Vector3(0.0, anchor_hand_front_m.y + swing_fr, 0.0) + cam_fwd * fr_dz
-			elif (state == State.WALKING and _walk_facing_back) or (state == State.STANDING and _standing_facing_mode == "back"):
+			elif (fr_walk and _walk_facing_back) or (fr_stand and _standing_facing_mode == "back"):
 				hand_off_fr = cam_right * (anchor_hand_front_m.x * 0.58 * side_f) + Vector3(0.0, anchor_hand_front_m.y + swing_fr, 0.0) - cam_fwd * 0.20
 
 			var aim_xz: Vector2 = Vector2(sin(yaw_rad), cos(yaw_rad))
@@ -1196,15 +1219,15 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 				var flip_sit_f: float = 180.0 if (is_dir_prop and side_f < 0.0) else 0.0
 				prop_socket.position = cam_right * sit_lat_x + Vector3(0.0, sit_y, 0.0) + cam_fwd * sit_lap_z
 				prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 16.0 * side_f + flip_sit_f, 0.0)
-		elif has_dedicated_side and ((state == State.WALKING and _stride.side_dir() != 0) or (state == State.STANDING and _standing_facing_mode == "side" and _standing_facing_dir != 0)):
-			var walk_s: float = float(_stride.side_dir() if state == State.WALKING else _standing_facing_dir)
+		elif has_dedicated_side and (((state == State.WALKING or (state == State.DRIVEN and _driven_moving)) and _stride.side_dir() != 0) or ((state == State.STANDING or (state == State.DRIVEN and not _driven_moving)) and _standing_facing_mode == "side" and _standing_facing_dir != 0)):
+			var walk_s: float = float(_stride.side_dir() if (state == State.WALKING or (state == State.DRIVEN and _driven_moving)) else _standing_facing_dir)
 			var swing_y_s: float = stride_bob * 0.42
 			var flip_y_s: float = 180.0 if (is_dir_prop and walk_s < 0.0) else 0.0
 			prop_socket.scale = Vector3.ONE
 			prop_socket.position = sprite_mi.position + cam_right * (anchor_hand_side_m.x * walk_s) + Vector3(0.0, anchor_hand_side_m.y + swing_y_s, 0.0) + cam_fwd * anchor_hand_side_m.z
 			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 14.0 * walk_s + flip_y_s, 0.0)
-		elif has_dedicated_diag and ((state == State.WALKING and _stride.diag_dir() != 0 and not _walk_facing_back) or (state == State.STANDING and _standing_facing_mode == "diag" and _standing_facing_dir != 0)):
-			var diag_s: float = float(_stride.diag_dir() if state == State.WALKING else _standing_facing_dir)
+		elif has_dedicated_diag and (((state == State.WALKING or (state == State.DRIVEN and _driven_moving)) and _stride.diag_dir() != 0 and not _walk_facing_back) or ((state == State.STANDING or (state == State.DRIVEN and not _driven_moving)) and _standing_facing_mode == "diag" and _standing_facing_dir != 0)):
+			var diag_s: float = float(_stride.diag_dir() if (state == State.WALKING or (state == State.DRIVEN and _driven_moving)) else _standing_facing_dir)
 			var swing_y_d: float = stride_bob * 0.42
 			var flip_y_d: float = 180.0 if (is_dir_prop and diag_s < 0.0) else 0.0
 			var diag_x: float = lerpf(anchor_hand_side_m.x, anchor_hand_front_m.x, 0.5) * diag_s
@@ -1212,7 +1235,7 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			prop_socket.scale = Vector3.ONE
 			prop_socket.position = sprite_mi.position + cam_right * diag_x + Vector3(0.0, anchor_hand_front_m.y + swing_y_d, 0.0) + cam_fwd * diag_z
 			prop_socket.rotation_degrees = Vector3(0.0, cam_yaw_deg - 16.0 * diag_s + flip_y_d, 0.0)
-		elif (state == State.WALKING and _walk_facing_back) or (state == State.STANDING and _standing_facing_mode == "back"):
+		elif ((state == State.WALKING or (state == State.DRIVEN and _driven_moving)) and _walk_facing_back) or ((state == State.STANDING or (state == State.DRIVEN and not _driven_moving)) and _standing_facing_mode == "back"):
 			var swing_y_b: float = stride_bob * 0.42
 			var flip_y_b: float = 180.0 if (is_dir_prop and side_f < 0.0) else 0.0
 			prop_socket.scale = Vector3.ONE
@@ -1506,7 +1529,7 @@ func set_force_blink_preview(enabled: bool) -> void:
 func sync_to_camera(p_pitch_deg: float, p_yaw_deg: float) -> void:
 	cam_pitch_deg = p_pitch_deg
 	cam_yaw_deg = p_yaw_deg
-	if state == State.STANDING and _has_world_facing:
+	if (state == State.STANDING or (state == State.DRIVEN and not _driven_moving)) and _has_world_facing:
 		_update_standing_facing_from_world()
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform(0.0)
@@ -1573,6 +1596,7 @@ func begin_driven_control() -> void:
 	state = State.DRIVEN
 	_walk_stuck_accum = 0.0
 	_travel_speed = 0.0
+	_driven_moving = false
 
 
 func end_driven_control() -> void:
@@ -1580,6 +1604,7 @@ func end_driven_control() -> void:
 		state = State.STANDING
 		sprite_mi.position = Vector3.ZERO
 		_travel_speed = 0.0
+		_driven_moving = false
 		_stride.reset()
 		_refresh_sprite_texture()
 
@@ -1595,20 +1620,27 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 		_world_facing_xz = facing_xz.normalized()
 		_has_world_facing = true
 	if moved_m > 0.0008 and disp_xz.length_squared() > 0.000001:
-		_stride.advance(disp_xz, deg_to_rad(cam_yaw_deg))
+		_driven_moving = true
+		# Cozy grounded stride cadence (~2.6 steps/s walk, ~4.2 steps/s run) — zero frantic leg twitch!
+		_stride.advance(disp_xz * 0.62, deg_to_rad(cam_yaw_deg))
 		_walk_facing_back = _stride._back
 		_footstep_dist_m += disp_xz.length()
 		if _footstep_dist_m >= 0.96:
 			_footstep_dist_m = fmod(_footstep_dist_m, 0.96)
 			_emit_soft_footstep()
-		var weight := _stride.weight_offset() * clampf(run_ratio, 0.35, 1.0)
-		var yaw := deg_to_rad(cam_yaw_deg)
-		sprite_mi.position = Vector3(cos(yaw), 0.0, -sin(yaw)) * weight
+		# Keep sprite centered on snapped texel grid so 46px pixel rows NEVER shimmer or blur while moving!
+		sprite_mi.position = Vector3.ZERO
 	else:
+		_driven_moving = false
 		_stride.reset()
 		_update_standing_facing_from_world()
 		sprite_mi.position = Vector3.ZERO
-	position = current_anchor_pos
+	# Snap visual render node to exact 1/16m texel grid while keeping current_anchor_pos smooth for physics/camera!
+	position = Vector3(
+		roundf(current_anchor_pos.x * PIXELS_PER_METER) / PIXELS_PER_METER,
+		roundf(current_anchor_pos.y * PIXELS_PER_METER) / PIXELS_PER_METER,
+		roundf(current_anchor_pos.z * PIXELS_PER_METER) / PIXELS_PER_METER
+	)
 	shadow_mi.position.y = 0.022
 	if shadow_mat != null:
 		shadow_mat.set_shader_parameter("opacity_scale", 1.0)
@@ -1625,6 +1657,28 @@ func _emit_soft_footstep() -> void:
 	var root_vp := get_tree().root if get_tree() != null else null
 	if root_vp != null:
 		for ch in root_vp.get_children():
+			var ik: Variant = ch.get("isle_kernel")
+			if ik != null and bool(ch.get("isle_mode_active")):
+				var sc_i: Variant = ch.get("scene_loader")
+				if sc_i != null and bool(sc_i.get("is_indoor_scene")):
+					surf = "wood"
+				else:
+					var tm: Variant = ik.get("tile_map")
+					var clk: Variant = ik.get("clock")
+					var season_s: String = String(clk.call("get_season_id")) if (clk != null and clk.has_method("get_season_id")) else "summer"
+					if tm != null and tm.has_method("get_ground") and tm.has_method("get_path"):
+						var c_isle: Vector2i = tm.call("world_to_cell", current_anchor_pos.x, current_anchor_pos.z)
+						var g_id: int = int(tm.call("get_ground", c_isle.x, c_isle.y))
+						var p_id: int = int(tm.call("get_path", c_isle.x, c_isle.y))
+						if g_id == 4: # DOCK
+							surf = "wood"
+						elif p_id == 1 or p_id == 2 or p_id == 5: # Plaza / stone / brick
+							surf = "stone"
+						elif season_s == "winter" and g_id == 0:
+							surf = "snow"
+						else:
+							surf = "grass"
+				break
 			var sc_l: Variant = ch.get("scene_loader")
 			if sc_l != null:
 				if bool(sc_l.get("is_indoor_scene")):
@@ -1650,6 +1704,7 @@ func _refresh_sprite_texture() -> void:
 	var using_side_profile: bool = false
 	var using_diag_profile: bool = false
 	var strip_key: String = ""
+	var is_walking_pose: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
 
 	if state == State.SITTING:
 		var rel_sit_yaw: float = wrapf(seat_facing_deg - cam_yaw_deg, -180.0, 180.0)
@@ -1668,7 +1723,7 @@ func _refresh_sprite_texture() -> void:
 				sprite_mi.mesh = _sit_mesh
 	elif ((state == State.HOPPING_TO_SEAT or state == State.HOPPING_TO_STAND) and _hop_show_back and (_hop_timer < _hop_duration * 0.65)):
 		chosen = tex_back
-	elif state == State.WALKING:
+	elif is_walking_pose:
 		var s_dir: int = _stride.side_dir()
 		var d_dir: int = _stride.diag_dir()
 		if has_dedicated_side and s_dir != 0:
@@ -1701,7 +1756,7 @@ func _refresh_sprite_texture() -> void:
 		else:
 			chosen = tex_front_blink if blink else tex_front
 
-	if state == State.WALKING and chosen != null:
+	if is_walking_pose and chosen != null:
 		if not strip_key.is_empty() and walk_strips.has(strip_key):
 			var sd: Dictionary = walk_strips[strip_key]
 			chosen = _stride.frame_from_strip(sd["texture"], chosen, int(sd["frames"]))

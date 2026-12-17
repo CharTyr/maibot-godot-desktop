@@ -98,11 +98,108 @@ const ICON_DUOTONE := {
 	"chat": [Color("#4E5E72"), Color("#8FD6A0")],
 	"fire": [Color("#D85C3A"), Color("#F8CA5A")],
 	"star": [Color("#C88E28"), Color("#F8D668")],
+	"mail": [Color("#5A4A3F"), Color("#F08A5D")],
+	"envelope_open": [Color("#6E6559"), Color("#8FD6A0")],
+	"deposit": [Color("#4A443A"), Color("#5FB87A")],
+	"withdraw": [Color("#4A443A"), Color("#F08A5D")],
+	"sort": [Color("#4A443A"), Color("#5FB87A")],
+	"turnip": [Color("#7A6E5D"), Color("#5FB87A")],
+	"chart": [Color("#4A6478"), Color("#5FB87A")],
+	"dawn": [Color("#C86D51"), Color("#F6C46A")],
+	"dusk": [Color("#8C4E5E"), Color("#F0935B")],
+	"undo": [Color("#4E473E"), Color("#78A8C8")],
+	"redo": [Color("#4E473E"), Color("#78A8C8")],
+	"rotate_90": [Color("#4A6478"), Color("#6BC484")],
+	"rotate_45": [Color("#4A6478"), Color("#78C4E4")],
+	"check": [Color("#2A6B46"), Color("#7CD49B")],
+	"package": [Color("#7A5236"), Color("#E6B84C")],
+	"folder": [Color("#7A5C3E"), Color("#E6B84C")],
+	"roller": [Color("#6E4B3A"), Color("#F08A5D")],
+	"hammer": [Color("#5A5047"), Color("#E6B84C")],
+	"logout": [Color("#5A4A3F"), Color("#F08A5D")],
+	"zoom_in": [Color("#385A82"), Color("#78C4E4")],
+	"palette": [Color("#6E4B3A"), Color("#F08A5D")],
+	"sofa": [Color("#7A4F38"), Color("#8FD6A0")],
+	"lamp": [Color("#6E583A"), Color("#F8D466")],
+	"window": [Color("#4A6478"), Color("#A8D8F0")],
+	"roof": [Color("#8C4A3C"), Color("#F08A5D")],
+	"house_edit": [Color("#6A4B3A"), Color("#6BC484")],
+	"home": [Color("#6A4B3A"), Color("#F08A5D")],
+	"arch": [Color("#6A5848"), Color("#8FD6A0")],
+	"cup": [Color("#6E4B3A"), Color("#E6B84C")],
+	"fence_yard": [Color("#7A5A3E"), Color("#8FD6A0")],
+	"cube_plus": [Color("#4A6478"), Color("#6BC484")],
+	"pin": [Color("#4A443A"), Color("#F08A5D")],
+	"hand": [Color("#7A5844"), Color("#F08A5D")],
+	"chevron_left": [Color("#4A443A"), Color("#6E6559")],
+	"chevron_right": [Color("#4A443A"), Color("#6E6559")],
+	"search": [Color("#385A82"), Color("#78C4E4")],
+	"terminal": [Color("#4A443A"), Color("#6BC484")],
+	"sleep": [Color("#4C72A8"), Color("#F8D466")],
 }
 
 static var _speck_tex: ImageTexture = null
 static var _lcd_grid_tex: ImageTexture = null
 static var _duotone_cache: Dictionary = {}
+static var _body_font: Font = null
+static var _bold_font: Font = null
+
+
+static func get_body_font() -> Font:
+	## Crisp pixel font w/ generous 2px glyph spacing so 12px horizontal SoftBold breathes cleanly.
+	if _body_font != null:
+		return _body_font
+	var pf := ValleyPocketUiTheme.get_pixel_font()
+	if pf is FontVariation and (pf as FontVariation).base_font != null:
+		var fv := FontVariation.new()
+		fv.base_font = (pf as FontVariation).base_font
+		fv.variation_embolden = 0.0
+		fv.spacing_glyph = 1
+		_body_font = fv
+	else:
+		_body_font = pf
+	return _body_font
+
+
+static func get_bold_font() -> Font:
+	## Chunky emboldened pixel headline font for 16px / 24px headers & key readouts.
+	if _bold_font != null:
+		return _bold_font
+	var pf := ValleyPocketUiTheme.get_pixel_font()
+	if pf is FontVariation and (pf as FontVariation).base_font != null:
+		var fv := FontVariation.new()
+		fv.base_font = (pf as FontVariation).base_font
+		fv.variation_embolden = 0.42
+		fv.spacing_glyph = 1
+		_bold_font = fv
+	else:
+		_bold_font = pf
+	return _bold_font
+
+
+static func draw_text(ci: CanvasItem, _font: Font, pos: Vector2, text: String, align: HorizontalAlignment = HORIZONTAL_ALIGNMENT_LEFT, width: float = -1.0, font_size: int = 12, color: Color = COL_INK_DEEP, bevel: bool = false) -> void:
+	## Cozy chunky pixel typography renderer:
+	##   - >= 15px: true emboldened pixel headline font (variation_embolden=0.42)
+	##   - <= 13px (12px): horizontal 1px SoftBold (+1,0 @ 78% ink) keeping dense CJK counters 100% open!
+	if ci == null or text.is_empty():
+		return
+	var p := Vector2(roundf(pos.x), roundf(pos.y))
+	if font_size >= 15:
+		var bf := get_bold_font()
+		if bf == null:
+			return
+		if bevel:
+			ci.draw_string(bf, p + Vector2(0.0, 1.0), text, align, width, font_size, Color(0.96, 0.94, 0.89, 0.72))
+		ci.draw_string(bf, p, text, align, width, font_size, color)
+	else:
+		var f := get_body_font()
+		if f == null:
+			return
+		if bevel:
+			ci.draw_string(f, p + Vector2(0.0, 1.0), text, align, width, font_size, Color(0.96, 0.94, 0.89, 0.65))
+		var bold_pass := Color(color.r, color.g, color.b, color.a * 0.78)
+		ci.draw_string(f, p + Vector2(1.0, 0.0), text, align, width, font_size, bold_pass)
+		ci.draw_string(f, p, text, align, width, font_size, color)
 
 
 static func get_speck_texture() -> ImageTexture:
@@ -408,10 +505,11 @@ static func draw_module_header(ci: CanvasItem, panel_r: Rect2, title: String, fo
 		var ew := draw_rainbow_emblem(ci, Vector2(x, roundf(y_mid - (eh + 4.0) * 0.5)), eh)
 		x += ew + (6.0 if is_compact else 10.0)
 	if font != null and not title.is_empty():
-		var fsz := 12 if is_compact else 24
-		var ty := roundf(y_mid + (font.get_ascent(fsz) - font.get_descent(fsz)) * 0.5)
-		ci.draw_string(font, Vector2(x, ty), title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, COL_INK_DEEP)
-		x += font.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x + 12.0
+		var fsz := 12 if is_compact else 16
+		var use_f := get_body_font() if is_compact else get_bold_font()
+		var ty := roundf(y_mid + (use_f.get_ascent(fsz) - use_f.get_descent(fsz)) * 0.5)
+		draw_text(ci, use_f, Vector2(x, ty), title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, COL_INK_DEEP, true)
+		x += use_f.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x + 12.0
 	if show_vents and not is_compact and right_limit_x - x >= 44.0:
 		draw_vent_louvers(ci, right_limit_x - 10.0, roundf(y_mid - 6.0), 6, 12.0)
 	var groove_y := roundf(panel_r.position.y + header_h)
@@ -441,3 +539,228 @@ static func draw_slot_keytile(ci: CanvasItem, r: Rect2, selected: bool = false, 
 		ci.draw_rect(well, Color("#FFFBF0") if selected else Color("#E8F6EB"), true)
 		return well
 	return face
+
+
+static func measure_text_px(text: String, font_size: int = 12) -> float:
+	if text.is_empty():
+		return 0.0
+	var f := get_bold_font() if font_size >= 15 else get_body_font()
+	if f == null:
+		return float(text.length()) * float(font_size)
+	var extra := 1.0 if font_size <= 13 else 0.0
+	return f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + extra
+
+
+static func fit_text_px(text: String, max_px: float, font_size: int = 12) -> String:
+	## Exact pixel-width text fitter replacing blind .substr() cuts. Adds ".." only when truly wider than max_px!
+	if text.is_empty() or max_px <= 4.0:
+		return ""
+	if measure_text_px(text, font_size) <= max_px:
+		return text
+	var ell := ".."
+	var ell_w := measure_text_px(ell, font_size)
+	var budget := maxf(4.0, max_px - ell_w)
+	var lo := 0
+	var hi := text.length()
+	while lo < hi:
+		var mid := (lo + hi + 1) / 2
+		if measure_text_px(text.substr(0, mid), font_size) <= budget:
+			lo = mid
+		else:
+			hi = mid - 1
+	if lo <= 0:
+		return text.substr(0, 1)
+	return text.substr(0, lo) + ell
+
+
+static func wrap_text_px(text: String, max_px: float, font_size: int = 12) -> PackedStringArray:
+	## Exact pixel-measured CJK/Latin line wrapper w/ Kinsoku punctuation handling (zero dropped chars!).
+	var lines := PackedStringArray()
+	if text.is_empty() or max_px <= 14.0:
+		return lines
+	var kinsoku_tail := "。，！？、；：）》」』.,!?;:)"
+	for raw_para in text.split("\n"):
+		var para := String(raw_para)
+		if para.is_empty():
+			lines.append("")
+			continue
+		var pos := 0
+		var n := para.length()
+		while pos < n:
+			var take := 1
+			while pos + take <= n:
+				var cand := para.substr(pos, take)
+				if measure_text_px(cand, font_size) > max_px:
+					take = maxi(1, take - 1)
+					break
+				if pos + take == n:
+					break
+				take += 1
+			# Keep ASCII numbers/words (e.g. "12,400", "ABD") atomic across line breaks!
+			var ascii_word := "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz,."
+			if pos + take < n and take > 1:
+				var c_end := para.substr(pos + take - 1, 1)
+				var c_next := para.substr(pos + take, 1)
+				if ascii_word.contains(c_end) and ascii_word.contains(c_next):
+					var back := take
+					while back > 1 and ascii_word.contains(para.substr(pos + back - 1, 1)):
+						back -= 1
+					if back > 0 and back < take:
+						take = back
+			# Avoid stranding a closing punctuation mark at the start of the next line if it fits or pull one char down
+			if pos + take < n and kinsoku_tail.contains(para.substr(pos + take, 1)):
+				if measure_text_px(para.substr(pos, take + 1), font_size) <= max_px + 2.0:
+					take += 1
+				elif take > 2:
+					take -= 1
+			lines.append(para.substr(pos, take).strip_edges(false, true))
+			pos += take
+			while pos < n and para.substr(pos, 1) == " ":
+				pos += 1
+	return lines
+
+
+static func draw_hairline(ci: CanvasItem, x0: float, y0: float, length: float, vertical: bool = false, col: Color = COL_RULE) -> void:
+	## 1px pixel-aligned editorial divider replacing illegal 3rd-layer nested chassis boxes!
+	if length <= 1.0:
+		return
+	if vertical:
+		ci.draw_rect(Rect2(roundf(x0), roundf(y0), 1.0, roundf(length)), col, true)
+	else:
+		ci.draw_rect(Rect2(roundf(x0), roundf(y0), roundf(length), 1.0), col, true)
+
+
+static func draw_icon_keycap(
+	ci: CanvasItem,
+	r: Rect2,
+	icon_name: String,
+	label: String = "",
+	tone: String = "normal",
+	pressed: bool = false,
+	hovered: bool = false,
+	force_icon_px: int = 12
+) -> Rect2:
+	## Icon-first mechanical keycap (design-taste-frontend x Rounded Millennium):
+	## - label == "" -> centered crisp duotone pixel icon
+	## - label != "" -> centered [12x12 duotone icon + 4px gap + 12px pixel text]
+	var norm_tone := "normal" if tone == "neutral" else tone
+	var face := draw_keycap(ci, r, norm_tone, pressed, hovered)
+	var muted := (norm_tone == "locked")
+	var ink := COL_INK_DEEP
+	match norm_tone:
+		"mint", "on": ink = COL_ON_INK
+		"coral", "hot": ink = COL_HOT_INK
+		"danger": ink = Color("#FFF9F2")
+		"locked": ink = COL_SCREEN_DIM
+	var use_custom := (norm_tone in ["coral", "hot", "danger"])
+	var p_ov := ink if use_custom else Color(0, 0, 0, 0)
+	var a_ov := Color("#FFF3DC") if use_custom else Color(0, 0, 0, 0)
+
+	if label.is_empty() and not icon_name.is_empty():
+		var ic_sz := force_icon_px
+		var tex := get_duotone_icon(icon_name, ic_sz, muted, p_ov, a_ov)
+		if tex != null:
+			ci.draw_texture(tex, Vector2(
+				roundf(face.position.x + (face.size.x - float(ic_sz)) * 0.5),
+				roundf(face.position.y + (face.size.y - float(ic_sz)) * 0.5)
+			))
+		return face
+
+	var f := get_body_font()
+	var tex_l: ImageTexture = get_duotone_icon(icon_name, 12, muted, p_ov, a_ov) if not icon_name.is_empty() else null
+	var ic_gap := 16.0 if tex_l != null else 0.0
+	var clean_lbl := fit_text_px(label, maxf(12.0, face.size.x - ic_gap - 6.0), 12)
+	var tw := measure_text_px(clean_lbl, 12)
+	var sx := roundf(face.position.x + maxf(3.0, (face.size.x - (ic_gap + tw)) * 0.5))
+	if tex_l != null:
+		ci.draw_texture(tex_l, Vector2(sx, roundf(face.position.y + (face.size.y - 12.0) * 0.5)))
+		sx += 16.0
+	var asc := (f.get_ascent(12) - f.get_descent(12)) if f != null else 9.0
+	var ty := roundf(face.position.y + (face.size.y + asc) * 0.5)
+	draw_text(ci, f, Vector2(sx, ty), clean_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, ink)
+	return face
+
+
+static func draw_stat_tile(
+	ci: CanvasItem,
+	r: Rect2,
+	icon_name: String,
+	label: String,
+	value_text: String,
+	value_col: Color = COL_INK_DEEP,
+	compact: bool = false
+) -> void:
+	## Flat 1px-bordered big-number KPI tile (max 2 boxes deep, zero nested drop shadow!)
+	var x := roundf(r.position.x)
+	var y := roundf(r.position.y)
+	var w := roundf(r.size.x)
+	var h := roundf(r.size.y)
+	_draw_chamfer_rect(ci, x, y, w, h, 2.0, COL_RULE)
+	ci.draw_rect(Rect2(x + 1.0, y + 1.0, w - 2.0, h - 2.0), Color("#F3EFE2"), true)
+	var pad_x := 8.0 if compact else 12.0
+	var lx := x + pad_x
+	if not icon_name.is_empty():
+		var ic := get_duotone_icon(icon_name, 12, false)
+		if ic != null:
+			ci.draw_texture(ic, Vector2(lx, y + (5.0 if compact else 8.0)))
+			lx += 16.0
+	var f := get_body_font()
+	draw_text(ci, f, Vector2(lx, y + (15.0 if compact else 18.0)), fit_text_px(label, w - (lx - x) - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_SCREEN_DIM)
+	var val_sz := 16 if (compact or h < 56.0) else 20
+	var bf := get_bold_font()
+	draw_text(ci, bf, Vector2(x + pad_x, y + h - (6.0 if compact else 9.0)), fit_text_px(value_text, w - pad_x * 2.0, val_sz), HORIZONTAL_ALIGNMENT_LEFT, -1.0, val_sz, value_col)
+
+
+static func draw_badge_pill(
+	ci: CanvasItem,
+	r: Rect2,
+	icon_name: String,
+	text: String,
+	bg_col: Color = Color("#F3EFE2"),
+	border_col: Color = COL_RULE,
+	text_col: Color = COL_SCREEN_INK
+) -> void:
+	## Lightweight 1px-bordered status/ticker/schedule pill w/ optically centered duotone icon + text.
+	var x := roundf(r.position.x)
+	var y := roundf(r.position.y)
+	var w := roundf(r.size.x)
+	var h := roundf(r.size.y)
+	_draw_chamfer_rect(ci, x, y, w, h, 2.0, border_col)
+	ci.draw_rect(Rect2(x + 1.0, y + 1.0, w - 2.0, h - 2.0), bg_col, true)
+	var tx := x + 7.0
+	if not icon_name.is_empty():
+		var ic := get_duotone_icon(icon_name, 12, false)
+		if ic != null:
+			ci.draw_texture(ic, Vector2(tx, roundf(y + (h - 12.0) * 0.5)))
+			tx += 16.0
+	var f := get_body_font()
+	var asc := (f.get_ascent(12) - f.get_descent(12)) if f != null else 9.0
+	var ty := roundf(y + (h + asc) * 0.5)
+	draw_text(ci, f, Vector2(tx, ty), fit_text_px(text, x + w - tx - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, text_col)
+
+
+static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages: int, compact: bool = false) -> Dictionary:
+	## Unified Millennium hardware pagination widget using crisp pixel chevron icons!
+	if total_pages <= 1:
+		return {"prev_rect": Rect2(), "next_rect": Rect2()}
+	var h := roundf(r.size.y)
+	var btn_w := 22.0 if compact else 28.0
+	var mid_w := 48.0 if compact else 58.0
+	var total_w := btn_w * 2.0 + mid_w + 8.0
+	var x0 := roundf(r.position.x + (r.size.x - total_w) * 0.5)
+	var y0 := roundf(r.position.y)
+	var prev_r := Rect2(x0, y0, btn_w, h)
+	var mid_r := Rect2(x0 + btn_w + 4.0, y0 + 1.0, mid_w, maxf(14.0, h - 2.0))
+	var next_r := Rect2(mid_r.end.x + 4.0, y0, btn_w, h)
+	var f := get_body_font()
+
+	var can_prev := page > 0
+	draw_icon_keycap(ci, prev_r, "chevron_left", "", "normal" if can_prev else "locked")
+
+	draw_lcd_screen(ci, mid_r, false, false)
+	var ty_m := roundf(mid_r.position.y + (mid_r.size.y + (f.get_ascent(12) - f.get_descent(12) if f != null else 9.0)) * 0.5)
+	draw_text(ci, f, Vector2(mid_r.position.x, ty_m), "%d/%d" % [page + 1, total_pages], HORIZONTAL_ALIGNMENT_CENTER, mid_r.size.x, 12, COL_SCREEN_INK)
+
+	var can_next := page + 1 < total_pages
+	draw_icon_keycap(ci, next_r, "chevron_right", "", "normal" if can_next else "locked")
+	return {"prev_rect": prev_r, "next_rect": next_r}

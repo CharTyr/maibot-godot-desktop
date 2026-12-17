@@ -90,8 +90,24 @@ func equip_slot(idx: int) -> bool:
 	var s := slots[idx] as Dictionary
 	if s.is_empty():
 		return false
+	var iid := String(s.get("id", ""))
+	if db != null and db.get_item_category(iid) != "tool":
+		return false
 	equipped_slot = idx
 	return true
+
+
+func find_first_tool_slot(preferred_id: String = "") -> int:
+	if not preferred_id.is_empty():
+		for i in range(slots.size()):
+			var s := slots[i] as Dictionary
+			if not s.is_empty() and String(s.get("id", "")) == preferred_id:
+				return i
+	for i in range(slots.size()):
+		var s := slots[i] as Dictionary
+		if not s.is_empty() and db != null and db.get_item_category(String(s.get("id", ""))) == "tool":
+			return i
+	return -1
 
 
 func unequip() -> void:
@@ -411,23 +427,13 @@ func open_bells_bag(idx: int, wallet: IsleWalletScript) -> Dictionary:
 
 
 func deduct_equipped_durability() -> Dictionary:
+	## MaiValley Cozy Policy: tools have NO durability and never break!
 	if equipped_slot < 0 or equipped_slot >= slots.size():
 		return {"ok": false, "broke": false}
 	var sd := slots[equipped_slot] as Dictionary
 	if sd.is_empty():
 		return {"ok": false, "broke": false}
-	var iid := String(sd.get("id", ""))
-	var max_d := _default_durability(iid)
-	if max_d <= 0:
-		return {"ok": true, "broke": false, "remaining": 0}
-	var rem := int(sd.get("durability", max_d)) - 1
-	if rem <= 0:
-		slots[equipped_slot] = {}
-		equipped_slot = -1
-		return {"ok": true, "broke": true, "broken_id": iid, "remaining": 0}
-	sd["durability"] = rem
-	slots[equipped_slot] = sd
-	return {"ok": true, "broke": false, "remaining": rem}
+	return {"ok": true, "broke": false, "remaining": 0, "unbreakable": true}
 
 
 func to_dict() -> Dictionary:
@@ -469,6 +475,8 @@ func from_dict(d: Dictionary) -> void:
 			slots.append({})
 	equipped_slot = int(d.get("equipped_slot", -1))
 	if equipped_slot < -1 or equipped_slot >= capacity or (equipped_slot >= 0 and (slots[equipped_slot] as Dictionary).is_empty()):
+		equipped_slot = -1
+	elif equipped_slot >= 0 and db != null and db.get_item_category(String((slots[equipped_slot] as Dictionary).get("id", ""))) != "tool":
 		equipped_slot = -1
 
 

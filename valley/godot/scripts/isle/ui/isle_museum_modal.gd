@@ -119,7 +119,8 @@ func _compute_layout() -> void:
 
 	var pad := 10.0 if _is_compact else 16.0
 	var hdr_h := 26.0 if _is_compact else 32.0
-	_close_rect = Rect2(px + pw - pad - (52.0 if _is_compact else 64.0), py + pad, 52.0 if _is_compact else 64.0, hdr_h - 2.0)
+	var close_w := 26.0 if _is_compact else 32.0
+	_close_rect = Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h - 2.0)
 
 	var foot_h := 30.0 if _is_compact else 36.0
 	var foot_y := py + ph - pad - foot_h
@@ -204,22 +205,21 @@ func _draw() -> void:
 	draw_texture_rect(icon_book, Rect2(px + pad + 32.0, py + pad + 6.0, 12.0, 12.0), false)
 	var tot := museum.total_donations()
 	var hdr_s := "馆长墨羽 · 馆藏 %d 件（鱼%d / 虫%d / 化石%d）" % [tot, museum.donated_fish.size(), museum.donated_bugs.size(), museum.donated_fossils.size()]
-	draw_string(f, Vector2(px + pad + 48.0, py + pad + 16.0), hdr_s, HORIZONTAL_ALIGNMENT_LEFT, pw - pad * 2.0 - 116.0, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(px + pad + 48.0, py + pad + (16.0 if _is_compact else 19.0)), hdr_s, HORIZONTAL_ALIGNMENT_LEFT, pw - pad * 2.0 - 116.0, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
 
-	var clf := M.draw_keycap(self, _close_rect, "neutral", false, false)
-	draw_string(f, Vector2(clf.position.x, clf.position.y + 13.0), "关闭", HORIZONTAL_ALIGNMENT_CENTER, clf.size.x, 12, M.COL_INK)
+	M.draw_icon_keycap(self, _close_rect, "close", "", "neutral")
 
 	# Curator Blurb & Upgrade Meter LCD Strip
 	var strip_y := py + pad + (28.0 if _is_compact else 34.0)
 	var strip_h := 44.0 if _is_compact else 58.0
 	var strip_r := Rect2(px + pad, strip_y, pw - pad * 2.0, strip_h)
 	M.draw_lcd_screen(self, strip_r, false, true)
-	draw_string(f, Vector2(strip_r.position.x + 8.0, strip_r.position.y + 16.0), _status_blurb, HORIZONTAL_ALIGNMENT_LEFT, strip_r.size.x - 16.0, 12, M.COL_SCREEN_INK)
+	M.draw_text(self, f, Vector2(strip_r.position.x + 8.0, strip_r.position.y + 16.0), _status_blurb, HORIZONTAL_ALIGNMENT_LEFT, strip_r.size.x - 16.0, 12, M.COL_SCREEN_INK)
 	var prog := clampf(float(tot) / float(IsleMuseumScript.HALL_UPGRADE_TARGET), 0.0, 1.0)
 	var meter_lbl := "主馆筹建进度：%d / %d" % [mini(tot, IsleMuseumScript.HALL_UPGRADE_TARGET), IsleMuseumScript.HALL_UPGRADE_TARGET]
 	if tot >= IsleMuseumScript.HALL_UPGRADE_TARGET:
 		meter_lbl = "已达成 15 件馆藏！随时准备兴建宏伟博物馆主馆"
-	draw_string(f, Vector2(strip_r.position.x + 8.0, strip_r.end.y - 9.0), meter_lbl, HORIZONTAL_ALIGNMENT_LEFT, strip_r.size.x * 0.58, 12, M.COL_ACCENT_TEXT)
+	M.draw_text(self, f, Vector2(strip_r.position.x + 8.0, strip_r.end.y - 9.0), meter_lbl, HORIZONTAL_ALIGNMENT_LEFT, strip_r.size.x * 0.58, 12, M.COL_ACCENT_TEXT)
 	M.draw_segmented_meter(self, Rect2(strip_r.end.x - (140.0 if _is_compact else 210.0), strip_r.end.y - 18.0, 132.0 if _is_compact else 200.0, 11.0), prog, 10)
 
 	# Donatable Grid LCD
@@ -228,7 +228,7 @@ func _draw() -> void:
 	M.draw_lcd_screen(self, grid_r, false, true)
 
 	if _item_cards.is_empty():
-		draw_string(f, Vector2(grid_r.position.x + 12.0, roundf(grid_r.position.y + grid_r.size.y * 0.52)), "口袋中暂无尚未捐赠的新生物或已鉴定化石", HORIZONTAL_ALIGNMENT_CENTER, grid_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(grid_r.position.x + 12.0, roundf(grid_r.position.y + grid_r.size.y * 0.52)), "口袋中暂无尚未捐赠的新生物或已鉴定化石", HORIZONTAL_ALIGNMENT_CENTER, grid_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 	else:
 		for cd in _item_cards:
 			var cr := cd["rect"] as Rect2
@@ -238,24 +238,22 @@ func _draw() -> void:
 			var cf := M.draw_keycap(self, cr, "mint" if is_sel else "neutral", false, false)
 			var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
-				var tsz := minf(32.0, minf(cf.size.x - 6.0, cf.size.y - 16.0))
+				var tsz := floorf(minf(cf.size.x - 6.0, cf.size.y - 16.0))
 				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + 2.0), tsz, tsz), false)
 			M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), is_sel)
 			var nm := db.get_item_name(iid)
 			if nm.length() > 5:
 				nm = nm.substr(0, 5)
-			draw_string(f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 
-	# Bottom buttons: Neutral/Mint Assess + Single Coral Batch Donate CTA
+	# Bottom buttons: Icon-led Mint Assess + Single Coral Batch Donate CTA
 	var un_n := _unassessed_count()
-	var af := M.draw_keycap(self, _assess_rect, "mint" if un_n > 0 else "neutral", false, false)
-	var a_lbl := ("批量鉴定化石 (%d)" % un_n) if un_n > 0 else "暂无未鉴定化石"
-	draw_string(f, Vector2(af.position.x, af.position.y + (15.0 if _is_compact else 18.0)), a_lbl, HORIZONTAL_ALIGNMENT_CENTER, af.size.x, 12, M.COL_ON_INK if un_n > 0 else M.COL_SCREEN_DIM)
+	var a_lbl := ("鉴定化石 (%d)" % un_n) if un_n > 0 else "无未鉴定化石"
+	M.draw_icon_keycap(self, _assess_rect, "sparkle", a_lbl, "mint" if un_n > 0 else "locked")
 
 	var sel_n := 0
 	for k in _selected_slots.keys():
 		if bool(_selected_slots[k]):
 			sel_n += 1
-	var df := M.draw_keycap(self, _donate_rect, "coral" if sel_n > 0 else "neutral", false, false)
-	var d_lbl := ("批量捐赠 (%d 件)" % sel_n) if sel_n > 0 else "请勾选藏品"
-	draw_string(f, Vector2(df.position.x, df.position.y + (15.0 if _is_compact else 18.0)), d_lbl, HORIZONTAL_ALIGNMENT_CENTER, df.size.x, 12, M.COL_HOT_INK if sel_n > 0 else M.COL_SCREEN_DIM)
+	var d_lbl := ("捐赠 (%d 件)" % sel_n) if sel_n > 0 else "请勾选藏品"
+	M.draw_icon_keycap(self, _donate_rect, "owl", d_lbl, "coral" if sel_n > 0 else "locked")

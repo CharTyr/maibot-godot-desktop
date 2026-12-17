@@ -103,23 +103,36 @@ func pickup_bottle(pid: String, tile_map: IsleTileMapScript, pockets: IslePocket
 	return {"ok": true, "recipe_id": rid}
 
 
-func tick_balloon(delta: float, local_unix_sec: int, world_seed: int, tile_map: IsleTileMapScript) -> void:
+func tick_balloon(delta: float, local_unix_sec: int, world_seed: int, tile_map: IsleTileMapScript, local_hour: int = -1) -> void:
 	if balloon_active:
 		balloon_cell_f.x += balloon_dir_x * 1.15 * delta
 		if balloon_cell_f.x < 4.0 or balloon_cell_f.x > float(IsleTileMapScript.WIDTH - 5):
 			balloon_active = false
 		return
-	var slot_5m := local_unix_sec / 300
-	if slot_5m != balloon_last_slot_5m:
+	# Authentic ACNH :x4 / :x9 5-minute coastal arrival slots (strictly monotonic so rollback never respawns!)
+	var slot_5m := int(floor(float(local_unix_sec - 240) / 300.0))
+	if balloon_last_slot_5m < 0:
+		# Initialize baseline without spawning mid-slot; only spawn immediately if inside the :x4/:x9 arrival minute!
+		var min_in_5 := posmod(int(floor(float(local_unix_sec) / 60.0)), 5)
 		balloon_last_slot_5m = slot_5m
-		spawn_balloon_now(world_seed, slot_5m, tile_map)
+		if min_in_5 == 4:
+			spawn_balloon_now(world_seed, slot_5m, tile_map, -1.0, local_hour)
+		return
+	if slot_5m > balloon_last_slot_5m:
+		balloon_last_slot_5m = slot_5m
+		spawn_balloon_now(world_seed, slot_5m, tile_map, -1.0, local_hour)
 
 
-func spawn_balloon_now(world_seed: int, salt: int, tile_map: IsleTileMapScript = null, override_z: float = -1.0) -> Dictionary:
+func spawn_balloon_now(world_seed: int, salt: int, tile_map: IsleTileMapScript = null, override_z: float = -1.0, local_hour: int = -1) -> Dictionary:
 	var rng := IsleRngScript.for_stream(world_seed, "balloon_spawn", salt)
 	balloon_active = true
 	balloon_color = BALLOON_COLORS[rng.randi_range(0, BALLOON_COLORS.size() - 1)]
+	# Authentic ACNH Day/Night Wind Reversal: 06:00-17:59 blows from one coast, 18:00-05:59 reverses!
 	var from_west := (salt % 2 == 0)
+	if local_hour >= 0:
+		var day_from_west := ((world_seed & 1) == 0)
+		var is_daytime := (local_hour >= 6 and local_hour < 18)
+		from_west = day_from_west if is_daytime else (not day_from_west)
 	balloon_dir_x = 1.0 if from_west else -1.0
 	var bz := override_z
 	if bz < 0.0:
@@ -129,7 +142,7 @@ func spawn_balloon_now(world_seed: int, salt: int, tile_map: IsleTileMapScript =
 		else:
 			bz = float(rng.randi_range(28, 70))
 	balloon_cell_f = Vector2(10.0 if from_west else float(IsleTileMapScript.WIDTH - 11), bz)
-	return {"ok": true, "color": balloon_color, "cell_f": balloon_cell_f}
+	return {"ok": true, "color": balloon_color, "cell_f": balloon_cell_f, "dir_x": balloon_dir_x}
 
 
 func shoot_balloon(player_cell: Vector2i, pockets: IslePocketsScript, tile_map: IsleTileMapScript, trees: IsleTreesScript, db: IsleContentDBScript, nook_miles: IsleNookMilesScript, world_seed: int) -> Dictionary:
@@ -215,7 +228,7 @@ func open_present(slot_idx: int, pockets: IslePocketsScript, wallet: IsleWalletS
 	if not bool(a_res.get("ok", false)):
 		# Should never fail since removing 1 slot freed 1 slot; defensive fallback to wallet if Bells
 		if reward_id.begins_with("bells_bag_") and wallet != null:
-			wallet.add_pocket_bells(int(db.get_item(reward_id).get("bells_value", 1000)), true)
+			wallet.credit_bells(int(db.get_item(reward_id).get("bells_value", 1000)), true)
 		else:
 			return {"ok": false, "reason": "pocket_full"}
 	return {"ok": true, "reward_id": reward_id, "qty": reward_qty, "meta": reward_meta}

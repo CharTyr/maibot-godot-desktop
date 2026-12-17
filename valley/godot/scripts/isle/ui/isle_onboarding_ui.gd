@@ -97,7 +97,8 @@ func open_checkin() -> void:
 	chosen_preset = "clover"
 	chosen_hemisphere = "north"
 	chosen_layout = 0
-	_name_edit.text = chosen_name
+	if _name_edit != null:
+		_name_edit.text = chosen_name
 	visible = true
 	_sync_controls()
 	queue_redraw()
@@ -106,7 +107,8 @@ func open_checkin() -> void:
 func open_naming(default_island: String = "晴风岛") -> void:
 	mode = "naming"
 	chosen_name = default_island
-	_name_edit.text = default_island
+	if _name_edit != null:
+		_name_edit.text = default_island
 	visible = true
 	_sync_controls()
 	queue_redraw()
@@ -241,7 +243,7 @@ func _draw() -> void:
 	var st_h := 24.0 if _is_compact else 26.0
 	var st_r := Rect2(roundf(cx + cw - pad - st_w), roundf(cy + (7.0 if _is_compact else 11.0)), st_w, st_h)
 	M.draw_lcd_screen(self, st_r, true, false)
-	draw_string(f, Vector2(roundf(st_r.position.x + (st_w - st_tw) * 0.5), roundf(st_r.position.y + (st_h + f.get_ascent(12) - f.get_descent(12)) * 0.5)), stamp_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
+	M.draw_text(self, f, Vector2(roundf(st_r.position.x + (st_w - st_tw) * 0.5), roundf(st_r.position.y + (st_h + f.get_ascent(12) - f.get_descent(12)) * 0.5)), stamp_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
 
 	# Top-left 4-stripe retro emblem + Title + Cooling vents + Engraved groove
 	var eh := 10.0 if _is_compact else 12.0
@@ -250,20 +252,20 @@ func _draw() -> void:
 	if mode == "checkin":
 		var titles := ["无人岛登机登记 · 形象与姓名", "选择海岛所在半球", "挑选你的海岛地形（4 选 1）", "核对海风航空登机牌"]
 		title = titles[clampi(step, 0, 3)]
-	draw_string(f, Vector2(roundf(cx + pad + ew + 8.0), roundf(cy + (22.0 if _is_compact else 28.0))), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(roundf(cx + pad + ew + 8.0), roundf(cy + (22.0 if _is_compact else 28.0))), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	if not _is_compact:
 		M.draw_vent_louvers(self, st_r.position.x - 10.0, cy + 18.0, 5, 10.0)
 	M.draw_engraved_groove(self, cx + 10.0, cy + (38.0 if _is_compact else 46.0), cw - 20.0)
 
 	_item_rects.clear()
 	if mode == "naming":
-		draw_string(f, Vector2(roundf(cx + pad), roundf(cy + 72.0)), "大家正围坐在篝火旁期待着这座新岛的名字：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(cy + 72.0)), "大家正围坐在篝火旁期待着这座新岛的名字：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		return
 
 	if step == 0:
 		var lbl_y := cy + (70.0 if _is_compact else 80.0)
-		draw_string(f, Vector2(roundf(cx + pad), lbl_y), "你的名字", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
-		draw_string(f, Vector2(roundf(cx + pad), lbl_y + 30.0), "选择登岛形象", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
+		M.draw_text(self, f, Vector2(roundf(cx + pad), lbl_y), "你的名字", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
+		M.draw_text(self, f, Vector2(roundf(cx + pad), lbl_y + 30.0), "选择登岛形象", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
 		var presets := db.get_player_presets() if db != null else []
 		var gap := 8.0
 		var bw := floorf((cw - pad * 2.0 - gap * 3.0) / 4.0)
@@ -286,10 +288,10 @@ func _draw() -> void:
 				M.draw_led(self, Vector2(face.position.x + 5.0, face.end.y - 16.0), true)
 			var nm := String(pd.get("name", pid))
 			var nw := f.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-			draw_string(f, Vector2(roundf(face.position.x + (face.size.x - nw) * 0.5), roundf(face.end.y - 7.0)), nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(roundf(face.position.x + (face.size.x - nw) * 0.5), roundf(face.end.y - 7.0)), nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
 
 	elif step == 1:
-		draw_string(f, Vector2(roundf(cx + pad), roundf(cy + (60.0 if _is_compact else 72.0))), "季节与昆虫鱼类会随所在半球真实变化：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(cy + (60.0 if _is_compact else 72.0))), "季节与昆虫鱼类会随所在半球真实变化：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		var gap := 14.0
 		var bw := floorf((cw - pad * 2.0 - gap) * 0.5)
 		var bh := 124.0 if _is_compact else 156.0
@@ -311,13 +313,13 @@ func _draw() -> void:
 				draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), roundf(face.position.y + 20.0)))
 			var nm := String(hd["name"])
 			var nw := f.get_string_size(nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-			draw_string(f, Vector2(roundf(face.position.x + (face.size.x - nw) * 0.5), roundf(face.position.y + 70.0)), nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(roundf(face.position.x + (face.size.x - nw) * 0.5), roundf(face.position.y + 70.0)), nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
 			var ss := String(hd["season"])
 			var sw := f.get_string_size(ss, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-			draw_string(f, Vector2(roundf(face.position.x + (face.size.x - sw) * 0.5), roundf(face.position.y + 94.0)), ss, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(roundf(face.position.x + (face.size.x - sw) * 0.5), roundf(face.position.y + 94.0)), ss, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
 
 	elif step == 2:
-		draw_string(f, Vector2(roundf(cx + pad), roundf(cy + (58.0 if _is_compact else 68.0))), "航站整理出四座天然海岛，选一座作为你的新家：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(cy + (58.0 if _is_compact else 68.0))), "航站整理出四座天然海岛，选一座作为你的新家：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		var layouts := db.get_island_layouts() if db != null else []
 		var gap := 8.0
 		var bw := floorf((cw - pad * 2.0 - gap) * 0.5)
@@ -338,8 +340,8 @@ func _draw() -> void:
 				draw_texture_rect(_candidate_texs[i], Rect2(map_frame.position + Vector2(3.0, 3.0), map_frame.size - Vector2(6.0, 6.0)), false)
 				var tx := roundf(map_frame.end.x + 8.0)
 				var lnm := String((layouts[i] as Dictionary).get("name", "候选海岛")) if i < layouts.size() else "候选海岛"
-				draw_string(f, Vector2(tx, roundf(face.position.y + 30.0)), lnm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
-				draw_string(f, Vector2(tx, roundf(face.position.y + 52.0)), "方案 %d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(tx, roundf(face.position.y + 30.0)), lnm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+				M.draw_text(self, f, Vector2(tx, roundf(face.position.y + 52.0)), "方案 %d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
 
 	elif step == 3:
 		var box := Rect2(roundf(cx + pad), roundf(cy + (54.0 if _is_compact else 64.0)), roundf(cw - pad * 2.0), 174.0 if _is_compact else 212.0)
@@ -356,7 +358,7 @@ func _draw() -> void:
 		var rh := 28.0 if _is_compact else 34.0
 		for i in range(rows.size()):
 			var ry := roundf(box.position.y + 28.0 + float(i) * rh)
-			draw_string(f, Vector2(roundf(box.position.x + 16.0), ry), rows[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if i < 3 else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(roundf(box.position.x + 16.0), ry), rows[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if i < 3 else M.COL_SCREEN_DIM)
 			if i < rows.size() - 1:
 				draw_rect(Rect2(box.position.x + 12.0, ry + 8.0, box.size.x - 24.0, 1.0), M.COL_RULE, true)
 

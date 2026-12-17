@@ -91,7 +91,7 @@ func _draw() -> void:
 			draw_texture(ic_tex, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - float(ic_px)) * 0.5)))
 			sx += gap
 		var ty := roundf(face_r.position.y + (face_r.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-		draw_string(f, Vector2(sx, ty), display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
+		M.draw_text(self, f, Vector2(sx, ty), display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
 	elif not icon_name.is_empty():
 		var ic_sz := 12 if minf(face_r.size.x, face_r.size.y) < 22.0 else 24
 		if icon_only and minf(face_r.size.x, face_r.size.y) <= 28.0:

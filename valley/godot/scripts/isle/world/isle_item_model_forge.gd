@@ -7,13 +7,113 @@ class_name IsleItemModelForge
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
+const ValleyPropForgeScript = preload("res://scripts/valley_prop_forge.gd")
 
 
-static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: ValleyCatalog = null) -> Node3D:
+static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = null) -> String:
+	if db != null and db.has_item(item_id):
+		var pid := String(db.get_item(item_id).get("prop_id", "")).strip_edges()
+		if not pid.is_empty():
+			return pid
+	match item_id:
+		"tool_flimsy_rod": return "fishing_rod_flimsy"
+		"tool_rod": return "fishing_rod"
+		"tool_golden_rod": return "fishing_rod_golden"
+		"tool_flimsy_net": return "bug_net_flimsy"
+		"tool_net": return "bug_net"
+		"tool_golden_net": return "bug_net_golden"
+		"tool_flimsy_axe": return "camp_axe_flimsy"
+		"tool_stone_axe": return "camp_axe_stone"
+		"tool_iron_axe": return "camp_axe_iron"
+		"tool_golden_axe": return "camp_axe_golden"
+		"tool_flimsy_shovel": return "shovel_flimsy"
+		"tool_shovel": return "shovel"
+		"tool_golden_shovel": return "shovel_golden"
+		"tool_flimsy_watering_can": return "watering_can_flimsy"
+		"tool_watering_can": return "watering_can"
+		"tool_golden_watering_can": return "watering_can_golden"
+		"tool_slingshot": return "slingshot"
+		"tool_golden_slingshot": return "slingshot_golden"
+		"tool_vault_pole": return "vault_pole"
+		"tool_ladder": return "ladder"
+	return ""
+
+
+static func tool_paint_ramp_for_variant(variant: String) -> String:
+	match variant.strip_edges().to_lower():
+		"natural": return "wood_oak"
+		"walnut": return "wood_dark"
+		"cream": return "fabric_cream"
+		"mint": return "fabric_teal"
+		"coral": return "fabric_coral"
+		"navy": return "fabric_navy"
+	return ""
+
+
+static func _palette_remap_for_custom_variant(variant: String) -> Dictionary:
+	match variant.strip_edges().to_lower():
+		"natural": return {"wood_cedar": "wood_oak"}
+		"walnut": return {"wood_oak": "wood_dark", "wood_cedar": "wood_dark"}
+		"cream": return {"fabric_coral": "fabric_cream", "fabric_teal": "wall_cream", "wood_oak": "wall_cream"}
+		"mint": return {"fabric_coral": "fabric_teal", "fabric_ochre": "wall_sage", "wood_oak": "wall_sage"}
+		"coral": return {"fabric_teal": "fabric_coral", "fabric_navy": "fabric_coral", "wall_cream": "fabric_coral"}
+		"navy": return {"fabric_coral": "fabric_navy", "fabric_teal": "fabric_navy", "fabric_ochre": "fabric_navy"}
+	return {}
+
+
+static func instantiate_catalog_block(catalog: ValleyCatalog, bid: String, variant_override: String = "default") -> Node3D:
+	if catalog == null or bid.is_empty() or not catalog.has_block(bid):
+		return null
+	var blk := catalog.get_block(bid)
+	var use_var := variant_override.strip_edges()
+	if use_var.is_empty():
+		use_var = "default"
+	var remap: Dictionary = catalog.resolve_variant_remap(bid, use_var) if catalog.has_method("resolve_variant_remap") else {}
+	if remap.is_empty() and use_var != "default":
+		remap = _palette_remap_for_custom_variant(use_var)
+	var glass_mode := String(blk.get("glass_mode", "warm"))
+	var inst: Node3D = null
+	if catalog.is_ugc_procedural(bid):
+		var pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, false)
+		inst = pkg.get("node", null) as Node3D
+	else:
+		var packed := catalog.get_cached_glb_scene(bid)
+		if packed != null:
+			inst = packed.instantiate() as Node3D
+	if inst != null and not catalog.is_ugc_procedural(bid):
+		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, glass_mode, remap, false, false)
+	return inst
+
+
+static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: ValleyCatalog = null, variant_override: String = "", item_meta: Dictionary = {}) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Model_%s" % item_id
+	var idef: Dictionary = db.get_item(item_id) if db != null else {}
 
-	# 1. Dedicated sculpted 3D models by item ID (unmistakable silhouettes at 32x32 and in world!)
+	# 1. ALL ACNH tools route through ValleyPropForge FIRST so 48x48 icons == exact 3D handheld tools!
+	if item_id.begins_with("tool_") and catalog != null:
+		var hpid := resolve_handheld_prop_id(item_id, db)
+		if not hpid.is_empty():
+			var paint_r := tool_paint_ramp_for_variant(variant_override)
+			var prop_n := ValleyPropForgeScript.build_handheld_prop_node(catalog, hpid, "fabric_coral", 1, paint_r)
+			if prop_n != null:
+				prop_n.scale = Vector3.ONE
+				root.add_child(prop_n)
+				return root
+
+	# 2. REAL handcrafted palette-ramped .glb / UGC assets from block_catalog.json FIRST!
+	if catalog != null and not idef.is_empty():
+		var bid := String(idef.get("block_id", "")).strip_edges()
+		if not bid.is_empty() and catalog.has_block(bid):
+			var use_var := variant_override.strip_edges()
+			if use_var.is_empty():
+				use_var = String(idef.get("default_variant", "default")).strip_edges()
+			var inst := instantiate_catalog_block(catalog, bid, use_var)
+			if inst != null:
+				root.add_child(inst)
+				return root
+
+	# 3. Sculpted procedural 3D models ONLY for items without a dedicated block_catalog .glb!
 	match item_id:
 		"fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry", "fruit_orange", "fruit_coconut":
 			_build_fruit(root, item_id)
@@ -93,12 +193,51 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"fence_stone":
 			_build_fence(root, true)
 			return root
+		"turnip", "turnip_spoiled":
+			_build_turnip(root, item_id == "turnip_spoiled")
+			return root
+		"customization_kit":
+			_build_custom_kit(root, catalog)
+			return root
+		"nook_miles_ticket", "bell_voucher":
+			_build_ticket(root, item_id == "bell_voucher")
+			return root
+		"wrapping_paper":
+			_build_wrapping_paper(root)
+			return root
+		"seed_rose_red", "seed_tulip_yellow", "seed_cosmos_white", "sapling_hardwood", "sapling_cedar", "potted_tree":
+			_build_seed_or_sapling(root, item_id, item_meta)
+			return root
+		"furn_kitchen_stove":
+			_build_kitchen_stove(root)
+			return root
+		"furn_plush_sofa":
+			_build_sofa(root)
+			return root
+		"furn_wardrobe":
+			_build_wardrobe(root)
+			return root
+		"furn_record_player":
+			_build_record_player(root)
+			return root
+		"furn_rug_woven":
+			_build_rug(root)
+			return root
+		"furn_wall_clock":
+			_build_wall_clock(root)
+			return root
+		"furn_ceramic_vase":
+			_build_vase(root, catalog)
+			return root
+		"furn_dining_table":
+			_build_table_or_basket(root, false)
+			return root
 
 	if item_id.begins_with("tool_"):
 		_build_tool(root, item_id)
 		return root
 	if item_id.begins_with("fish_"):
-		_build_fish(root, item_id, db.get_fish(item_id) if db != null else {})
+		_build_fish(root, item_id, db.get_fish(item_id) if db != null else {}, variant_override, item_meta)
 		return root
 	if item_id.begins_with("bug_"):
 		var bnode := IsleBugGeneratorScript.build_bug_node(db.get_bug(item_id) if db != null else {"id": item_id}, true)
@@ -108,26 +247,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		_build_assessed_fossil(root, item_id, db.get_fossil(item_id) if db != null else {})
 		return root
 
-	# 2. Catalog .glb / UGC furniture models (exact 3D furniture look!)
-	if db != null and catalog != null:
-		var bid := String(db.get_item(item_id).get("block_id", ""))
-		if not bid.is_empty() and catalog.has_block(bid):
-			var blk := catalog.get_block(bid)
-			var inst: Node3D = null
-			if catalog.is_ugc_procedural(bid):
-				var pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, {}, false)
-				inst = pkg.get("node", null) as Node3D
-			else:
-				var packed := catalog.get_cached_glb_scene(bid)
-				if packed != null:
-					inst = packed.instantiate() as Node3D
-			if inst != null:
-				if not catalog.is_ugc_procedural(bid):
-					ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, "clear", {}, false, false)
-				root.add_child(inst)
-				return root
-
-	# 3. Bespoke procedural furniture fallbacks so every single item still shows real 3D form!
+	# 4. Headless-safe fallback for any remaining furniture IDs
 	match item_id:
 		"furn_wooden_chair", "furn_camp_stool":
 			_build_chair(root, Color("#C6945A") if item_id == "furn_wooden_chair" else Color("#D8BF92"))
@@ -142,7 +262,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"furn_bookshelf":
 			_build_bookshelf(root)
 		_:
-			var col := Color.html(String(db.get_item(item_id).get("color", "#D4A876"))) if db != null else Color("#D4A876")
+			var col := Color.html(String(idef.get("color", "#D4A876"))) if not idef.is_empty() else Color("#D4A876")
 			_add_box(root, Vector3(0.0, 0.25, 0.0), Vector3(0.50, 0.50, 0.50), col)
 	return root
 
@@ -472,64 +592,86 @@ static func _build_fence(root: Node3D, is_stone: bool) -> void:
 		_add_box(root, Vector3(0.0, 0.20, 0.0), Vector3(0.76, 0.09, 0.08), Color("#CCA06C"))
 
 
-static func _build_fish(root: Node3D, item_id: String, fdef: Dictionary) -> void:
+static func _build_fish(root: Node3D, item_id: String, fdef: Dictionary, variant_override: String = "", item_meta: Dictionary = {}) -> void:
 	var c := Color.html(String(fdef.get("color", "#7CA4B4")))
-	var belly := c.lightened(0.32)
-	var fin := c.darkened(0.18)
+	var v_key := variant_override.strip_edges().to_lower()
+	if v_key.is_empty():
+		v_key = String(item_meta.get("pattern_variant", "normal")).strip_edges().to_lower()
+	var color_shift := float(item_meta.get("color_shift", 0.0))
+	if absf(color_shift) > 0.001:
+		c = Color.from_hsv(fposmod(c.h + color_shift, 1.0), clampf(c.s, 0.15, 0.85), clampf(c.v, 0.25, 0.94))
+	# Apply ValleyFishGenerator 5-variant palette remaps (albino/melanistic/gold/spotted) visibly in 3D!
+	match v_key:
+		"albino":
+			c = Color("#F2ECE2")
+		"melanistic":
+			c = Color("#3D4250")
+		"gold":
+			c = Color("#EAC24E")
+	var belly := Color("#F9E0DA") if v_key == "albino" else (Color("#667084") if v_key == "melanistic" else (Color("#FBF0C4") if v_key == "gold" else c.lightened(0.32)))
+	var fin := Color("#E48E82") if v_key == "albino" else (Color("#525A6B") if v_key == "melanistic" else (Color("#D68E32") if v_key == "gold" else c.darkened(0.18)))
+	var body_sc := clampf(float(item_meta.get("body_scale_ratio", 1.0)), 0.84, 1.18)
+	var fin_sc := clampf(float(item_meta.get("fin_scale_ratio", 1.0)), 0.84, 1.24)
 	var shadow := int(fdef.get("shadow", 2))
 	if item_id == "fish_frog":
-		_add_sphere(root, Vector3(0.0, 0.20, 0.0), 0.24, c)
+		_add_sphere(root, Vector3(0.0, 0.20, 0.0), 0.24 * body_sc, c)
 		_add_sphere(root, Vector3(-0.12, 0.38, 0.14), 0.08, Color("#EAE6D4"))
 		_add_sphere(root, Vector3(0.12, 0.38, 0.14), 0.08, Color("#EAE6D4"))
-		_add_box(root, Vector3(-0.22, 0.10, -0.10), Vector3(0.18, 0.10, 0.22), fin)
-		_add_box(root, Vector3(0.22, 0.10, -0.10), Vector3(0.18, 0.10, 0.22), fin)
+		_add_box(root, Vector3(-0.22, 0.10, -0.10), Vector3(0.18, 0.10, 0.22) * fin_sc, fin)
+		_add_box(root, Vector3(0.22, 0.10, -0.10), Vector3(0.18, 0.10, 0.22) * fin_sc, fin)
 		return
 	if item_id == "fish_crawfish":
-		_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.56, 0.16, 0.22), c)
-		_add_box(root, Vector3(0.34, 0.18, 0.14), Vector3(0.22, 0.10, 0.12), fin, Vector3(0.0, -0.3, 0.0))
-		_add_box(root, Vector3(0.34, 0.18, -0.14), Vector3(0.22, 0.10, 0.12), fin, Vector3(0.0, 0.3, 0.0))
+		_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.56, 0.16, 0.22) * body_sc, c)
+		_add_box(root, Vector3(0.34, 0.18, 0.14), Vector3(0.22, 0.10, 0.12) * fin_sc, fin, Vector3(0.0, -0.3, 0.0))
+		_add_box(root, Vector3(0.34, 0.18, -0.14), Vector3(0.22, 0.10, 0.12) * fin_sc, fin, Vector3(0.0, 0.3, 0.0))
 		return
-	var len_x := 0.54 if shadow <= 2 else (0.68 if shadow <= 4 else 0.84)
-	var h_y := 0.28 if shadow <= 3 else 0.34
+	var len_x := (0.54 if shadow <= 2 else (0.68 if shadow <= 4 else 0.84)) * body_sc
+	var h_y := (0.28 if shadow <= 3 else 0.34) * body_sc
 	if item_id == "fish_oarfish":
-		len_x = 0.92; h_y = 0.16
+		len_x = 0.92 * body_sc; h_y = 0.16 * body_sc
 	# Graceful sculpted 3D fish: tapered oval torso + bright belly + forked V-tail + dorsal/pectoral fins + white-ring eye!
 	var torso := MeshInstance3D.new()
 	var sm := SphereMesh.new(); sm.radius = 0.24; sm.height = 0.48; sm.radial_segments = 12; sm.rings = 8
 	torso.mesh = sm
 	torso.position = Vector3(0.08, 0.28, 0.0)
-	torso.scale = Vector3(len_x / 0.46, h_y / 0.44, 0.46)
+	torso.scale = Vector3(len_x / 0.46, h_y / 0.44, 0.46 * body_sc)
 	var mt := StandardMaterial3D.new()
 	mt.albedo_color = Color(maxf(c.r, 0.16), maxf(c.g, 0.12), maxf(c.b, 0.12))
-	mt.roughness = 0.80
+	mt.roughness = 0.72 if v_key == "gold" else 0.80
 	torso.material_override = mt
 	root.add_child(torso)
 	# Lighter curved belly stripe
 	var b_mi := MeshInstance3D.new()
 	b_mi.mesh = sm
 	b_mi.position = Vector3(0.08, 0.22, 0.0)
-	b_mi.scale = Vector3(len_x / 0.56, h_y / 0.72, 0.48)
+	b_mi.scale = Vector3(len_x / 0.56, h_y / 0.72, 0.48 * body_sc)
 	var mb := StandardMaterial3D.new()
 	mb.albedo_color = Color(maxf(belly.r, 0.18), maxf(belly.g, 0.14), maxf(belly.b, 0.14))
 	mb.roughness = 0.84
 	b_mi.material_override = mb
 	root.add_child(b_mi)
-	# Forked upper & lower tail lobes (unmistakable fish silhouette!)
+	# Spotted variant dorsal dappled stars!
+	if v_key == "spotted":
+		var spot_c := Color("#FAF2DA")
+		for sx in [-0.08, 0.06, 0.18]:
+			_add_sphere(root, Vector3(sx, 0.34, 0.095 * body_sc), 0.038, spot_c)
+			_add_sphere(root, Vector3(sx, 0.34, -0.095 * body_sc), 0.038, spot_c)
+	# Forked upper & lower tail lobes (scaled by procedural fin_scale_ratio!)
 	var tail_x := 0.08 - len_x * 0.56
-	_add_box(root, Vector3(tail_x, 0.36, 0.0), Vector3(0.24, 0.14, 0.06), fin, Vector3(0.0, 0.0, 0.48))
-	_add_box(root, Vector3(tail_x, 0.20, 0.0), Vector3(0.24, 0.14, 0.06), fin, Vector3(0.0, 0.0, -0.48))
+	_add_box(root, Vector3(tail_x, 0.36, 0.0), Vector3(0.24 * fin_sc, 0.14 * fin_sc, 0.06), fin, Vector3(0.0, 0.0, 0.48))
+	_add_box(root, Vector3(tail_x, 0.20, 0.0), Vector3(0.24 * fin_sc, 0.14 * fin_sc, 0.06), fin, Vector3(0.0, 0.0, -0.48))
 	# Side pectoral fins
-	_add_box(root, Vector3(0.10, 0.24, 0.14), Vector3(0.18, 0.10, 0.05), fin, Vector3(0.35, -0.45, 0.0))
-	_add_box(root, Vector3(0.10, 0.24, -0.14), Vector3(0.18, 0.10, 0.05), fin, Vector3(-0.35, 0.45, 0.0))
+	_add_box(root, Vector3(0.10, 0.24, 0.14 * body_sc), Vector3(0.18 * fin_sc, 0.10 * fin_sc, 0.05), fin, Vector3(0.35, -0.45, 0.0))
+	_add_box(root, Vector3(0.10, 0.24, -0.14 * body_sc), Vector3(0.18 * fin_sc, 0.10 * fin_sc, 0.05), fin, Vector3(-0.35, 0.45, 0.0))
 	if shadow == 7 or item_id == "fish_great_white_shark":
-		_add_box(root, Vector3(0.04, 0.48, 0.0), Vector3(0.20, 0.26, 0.06), fin, Vector3(0.0, 0.0, 0.28))
+		_add_box(root, Vector3(0.04, 0.48, 0.0), Vector3(0.20 * fin_sc, 0.26 * fin_sc, 0.06), fin, Vector3(0.0, 0.0, 0.28))
 	else:
-		_add_box(root, Vector3(0.02, 0.43, 0.0), Vector3(len_x * 0.40, 0.14, 0.06), fin, Vector3(0.0, 0.0, 0.15))
+		_add_box(root, Vector3(0.02, 0.43, 0.0), Vector3(len_x * 0.40, 0.14 * fin_sc, 0.06), fin, Vector3(0.0, 0.0, 0.15))
 	# Bright white-ringed pixel eyes on both sides
-	_add_sphere(root, Vector3(0.08 + len_x * 0.32, 0.33, 0.10), 0.062, Color("#F8F4EA"))
-	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, 0.12), 0.036, Color("#2F2826"))
-	_add_sphere(root, Vector3(0.08 + len_x * 0.32, 0.33, -0.10), 0.062, Color("#F8F4EA"))
-	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, -0.12), 0.036, Color("#2F2826"))
+	_add_sphere(root, Vector3(0.08 + len_x * 0.32, 0.33, 0.10 * body_sc), 0.062, Color("#F8F4EA"))
+	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, 0.12 * body_sc), 0.036, Color("#2F2826"))
+	_add_sphere(root, Vector3(0.08 + len_x * 0.32, 0.33, -0.10 * body_sc), 0.062, Color("#F8F4EA"))
+	_add_sphere(root, Vector3(0.08 + len_x * 0.34, 0.33, -0.12 * body_sc), 0.036, Color("#2F2826"))
 
 
 static func _build_assessed_fossil(root: Node3D, item_id: String, fdef: Dictionary) -> void:
@@ -563,6 +705,147 @@ static func _build_assessed_fossil(root: Node3D, item_id: String, fdef: Dictiona
 	var _unused := fdef
 
 
+static func _build_turnip(root: Node3D, spoiled: bool) -> void:
+	var body_c := Color("#6E5A46") if spoiled else Color("#F6F1E6")
+	var leaf_c := Color("#544A3C") if spoiled else Color("#66B054")
+	_add_sphere(root, Vector3(0.0, 0.24, 0.0), 0.26, body_c)
+	_add_box(root, Vector3(-0.10, 0.52, 0.0), Vector3(0.14, 0.26, 0.10), leaf_c, Vector3(0.0, 0.2, 0.35))
+	_add_box(root, Vector3(0.10, 0.52, 0.0), Vector3(0.14, 0.26, 0.10), leaf_c, Vector3(0.0, -0.2, -0.35))
+
+
+static func _build_custom_kit(root: Node3D, catalog: ValleyCatalog = null) -> void:
+	## Carbon Craft: Wooden Paint Caddy + Coral/Teal Paint Cans + Angled Red-Tip Paintbrush!
+	if catalog != null:
+		var ctx := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+		UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.62, 0.26, 0.42), Vector3(0.0, 0.13, 0.0), "wood_oak", 0.02)
+		UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.56, 0.16, 0.07), Vector3(0.0, 0.34, 0.0), "wood_cedar", 0.015)
+		UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.42, 0.06, 0.08), Vector3(0.0, 0.45, 0.0), "wood_dark", 0.012)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.11, 0.11, Vector3(-0.14, 0.22, 0.07), Vector3(-0.14, 0.40, 0.07), "wall_cream", 8)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.10, 0.10, Vector3(-0.14, 0.39, 0.07), Vector3(-0.14, 0.43, 0.07), "fabric_coral", 8)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.10, 0.10, Vector3(0.14, 0.22, 0.07), Vector3(0.14, 0.38, 0.07), "wall_cream", 8)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.09, 0.09, Vector3(0.14, 0.37, 0.07), Vector3(0.14, 0.41, 0.07), "fabric_teal", 8)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.030, 0.024, Vector3(0.04, 0.24, -0.06), Vector3(0.24, 0.64, -0.02), "wood_dark", 6)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.048, 0.014, Vector3(0.24, 0.64, -0.02), Vector3(0.30, 0.78, 0.0), "roof_berry_red", 6)
+		var am := ArrayMesh.new()
+		if int(ctx.counts["palette"]) > 0:
+			(ctx.sts["palette"] as SurfaceTool).commit(am)
+			am.surface_set_material(0, catalog.get_surface_material("palette", "warm", {}, false))
+		var mi := MeshInstance3D.new()
+		mi.mesh = am
+		root.add_child(mi)
+		return
+	_add_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.60, 0.26, 0.40), Color("#C99862"))
+	_add_box(root, Vector3(0.0, 0.38, 0.0), Vector3(0.46, 0.07, 0.08), Color("#7D513B"))
+	_add_box(root, Vector3(-0.14, 0.30, 0.06), Vector3(0.20, 0.22, 0.20), Color("#F4EDE0"))
+	_add_box(root, Vector3(-0.14, 0.42, 0.06), Vector3(0.18, 0.05, 0.18), Color("#EE895C"))
+	_add_box(root, Vector3(0.14, 0.30, 0.06), Vector3(0.18, 0.20, 0.18), Color("#F4EDE0"))
+	_add_box(root, Vector3(0.14, 0.41, 0.06), Vector3(0.16, 0.05, 0.16), Color("#68AEA8"))
+	_add_box(root, Vector3(0.16, 0.48, -0.06), Vector3(0.06, 0.46, 0.06), Color("#6E4832"), Vector3(0.0, 0.0, -0.45))
+	_add_box(root, Vector3(0.26, 0.68, -0.06), Vector3(0.09, 0.14, 0.09), Color("#D8524A"), Vector3(0.0, 0.0, -0.45))
+
+
+static func _build_ticket(root: Node3D, is_bell: bool) -> void:
+	var bg := Color("#F4D468") if is_bell else Color("#74C498")
+	var stripe := Color("#D8584C") if is_bell else Color("#F8F2E4")
+	_add_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.74, 0.40, 0.08), bg, Vector3(-0.18, 0.22, 0.0))
+	_add_box(root, Vector3(0.0, 0.32, 0.05), Vector3(0.66, 0.12, 0.04), stripe, Vector3(-0.18, 0.22, 0.0))
+
+
+static func _build_wrapping_paper(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.24, 0.68, 0.24), Color("#E88E9A"), Vector3(0.0, 0.3, -0.35))
+	_add_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.26, 0.12, 0.26), Color("#F6E098"), Vector3(0.0, 0.3, -0.35))
+
+
+static func _build_seed_or_sapling(root: Node3D, item_id: String, item_meta: Dictionary = {}) -> void:
+	var tk := String(item_meta.get("tree_kind", ""))
+	if item_id == "sapling_cedar" or (item_id == "potted_tree" and tk == "cedar_tree"):
+		# Distinct 3-tier conical cedar pine sapling / uprooted tree in nursery burlap wrap!
+		var sc := 1.18 if item_id == "potted_tree" else 1.0
+		_add_box(root, Vector3(0.0, 0.13, 0.0), Vector3(0.36, 0.24, 0.36) * sc, Color("#8D6744"))
+		_add_cyl(root, Vector3(0.0, 0.30, 0.0), 0.06 * sc, 0.05 * sc, 0.18 * sc, Color("#6D4A32"))
+		_add_cyl(root, Vector3(0.0, 0.44, 0.0), 0.27 * sc, 0.09 * sc, 0.22 * sc, Color("#3B6E4A"))
+		_add_cyl(root, Vector3(0.0, 0.60, 0.0), 0.20 * sc, 0.06 * sc, 0.20 * sc, Color("#467F54"))
+		_add_cyl(root, Vector3(0.0, 0.74, 0.0), 0.13 * sc, 0.015, 0.18 * sc, Color("#569160"))
+	elif item_id.begins_with("sapling_") or item_id == "potted_tree":
+		# Round broadleaf sapling / uprooted whole tree in tied burlap rootball!
+		var sc := 1.18 if item_id == "potted_tree" else 1.0
+		_add_box(root, Vector3(0.0, 0.13, 0.0), Vector3(0.36, 0.24, 0.36) * sc, Color("#8D6744"))
+		_add_cyl(root, Vector3(0.0, 0.32, 0.0), 0.06 * sc, 0.05 * sc, 0.20 * sc, Color("#7A5438"))
+		_add_sphere(root, Vector3(0.0, 0.54, 0.0), 0.26 * sc, Color("#6EA854"))
+		_add_sphere(root, Vector3(0.11, 0.62, 0.08), 0.14 * sc, Color("#88BE62"))
+		if item_id == "potted_tree" and tk == "fruit_tree":
+			_add_sphere(root, Vector3(-0.14, 0.56, 0.16), 0.075, Color("#D86058"))
+			_add_sphere(root, Vector3(0.14, 0.52, 0.15), 0.075, Color("#D86058"))
+	else:
+		_add_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.46, 0.54, 0.14), Color("#F2E6CE"))
+		var fc := Color("#D85858") if "rose" in item_id else (Color("#ECC44C") if "tulip" in item_id else Color("#FAF6EC"))
+		_add_sphere(root, Vector3(0.0, 0.32, 0.09), 0.13, fc)
+
+
+static func _build_kitchen_stove(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.32, 0.0), Vector3(0.70, 0.62, 0.54), Color("#586874"))
+	_add_box(root, Vector3(0.0, 0.65, 0.0), Vector3(0.72, 0.06, 0.56), Color("#3E464E"))
+	_add_box(root, Vector3(0.0, 0.26, 0.28), Vector3(0.48, 0.32, 0.04), Color("#86949E"))
+	_add_sphere(root, Vector3(-0.16, 0.72, 0.0), 0.12, Color("#D86852"))
+
+
+static func _build_sofa(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.20, 0.04), Vector3(0.84, 0.28, 0.48), Color("#E8CEAE"))
+	_add_box(root, Vector3(0.0, 0.44, -0.16), Vector3(0.84, 0.36, 0.16), Color("#DFC09C"))
+	_add_box(root, Vector3(-0.36, 0.34, 0.02), Vector3(0.14, 0.28, 0.50), Color("#D4B48E"))
+	_add_box(root, Vector3(0.36, 0.34, 0.02), Vector3(0.14, 0.28, 0.50), Color("#D4B48E"))
+
+
+static func _build_wardrobe(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.64, 0.86, 0.38), Color("#A6764A"))
+	_add_box(root, Vector3(-0.14, 0.46, 0.20), Vector3(0.24, 0.68, 0.04), Color("#B8885C"))
+	_add_box(root, Vector3(0.14, 0.46, 0.20), Vector3(0.24, 0.68, 0.04), Color("#B8885C"))
+
+
+static func _build_record_player(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.18, 0.0), Vector3(0.64, 0.24, 0.52), Color("#7E5640"))
+	_add_box(root, Vector3(-0.04, 0.33, 0.0), Vector3(0.42, 0.05, 0.42), Color("#34302E"))
+	_add_sphere(root, Vector3(-0.04, 0.36, 0.0), 0.09, Color("#E46854"))
+
+
+static func _build_rug(root: Node3D) -> void:
+	_add_box(root, Vector3(0.0, 0.06, 0.0), Vector3(0.84, 0.07, 0.62), Color("#D48E68"))
+	_add_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.66, 0.06, 0.44), Color("#F2DEC0"))
+
+
+static func _build_wall_clock(root: Node3D) -> void:
+	_add_sphere(root, Vector3(0.0, 0.34, 0.0), 0.30, Color("#B88454"))
+	_add_sphere(root, Vector3(0.0, 0.34, 0.06), 0.24, Color("#FAF4E6"))
+	_add_box(root, Vector3(0.0, 0.40, 0.29), Vector3(0.04, 0.16, 0.04), Color("#3E322C"))
+	_add_box(root, Vector3(0.08, 0.34, 0.29), Vector3(0.14, 0.04, 0.04), Color("#3E322C"))
+
+
+static func _build_vase(root: Node3D, catalog: ValleyCatalog = null) -> void:
+	## Carbon Craft: Tapered Celadon Porcelain Vase + Two Coral Plum Blossom Sprigs!
+	if catalog != null:
+		var ctx := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.13, 0.24, Vector3(0.0, 0.02, 0.0), Vector3(0.0, 0.28, 0.0), "fabric_teal", 10)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.24, 0.10, Vector3(0.0, 0.28, 0.0), Vector3(0.0, 0.50, 0.0), "fabric_teal", 10)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.10, 0.13, Vector3(0.0, 0.50, 0.0), Vector3(0.0, 0.62, 0.0), "fabric_teal", 10)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.022, 0.015, Vector3(0.0, 0.56, 0.0), Vector3(0.20, 0.92, 0.04), "wood_dark", 6)
+		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.020, 0.014, Vector3(0.0, 0.56, 0.0), Vector3(-0.16, 0.84, -0.04), "wood_dark", 6)
+		for bp in [Vector3(0.16, 0.86, 0.06), Vector3(0.22, 0.94, 0.02), Vector3(-0.14, 0.82, -0.02), Vector3(0.08, 0.78, 0.05)]:
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.11, 0.09), bp, "fabric_coral", 0.025)
+		var am := ArrayMesh.new()
+		if int(ctx.counts["palette"]) > 0:
+			(ctx.sts["palette"] as SurfaceTool).commit(am)
+			am.surface_set_material(0, catalog.get_surface_material("palette", "warm", {}, false))
+		var mi := MeshInstance3D.new()
+		mi.mesh = am
+		root.add_child(mi)
+		return
+	_add_sphere(root, Vector3(0.0, 0.26, 0.0), 0.22, Color("#68AEA8"))
+	_add_box(root, Vector3(0.0, 0.50, 0.0), Vector3(0.16, 0.24, 0.16), Color("#7CC0BA"))
+	_add_box(root, Vector3(0.10, 0.72, 0.0), Vector3(0.04, 0.34, 0.04), Color("#6E4832"), Vector3(0.0, 0.0, -0.35))
+	_add_sphere(root, Vector3(0.16, 0.84, 0.02), 0.09, Color("#E5816E"))
+	_add_sphere(root, Vector3(-0.10, 0.76, -0.02), 0.08, Color("#F9B7A2"))
+
+
 static func _add_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Color, rot: Vector3 = Vector3.ZERO) -> void:
 	var mi := MeshInstance3D.new()
 	var bm := BoxMesh.new()
@@ -589,5 +872,22 @@ static func _add_sphere(parent: Node3D, pos: Vector3, radius: float, col: Color)
 	var m := StandardMaterial3D.new()
 	m.albedo_color = Color(maxf(col.r, 0.16), maxf(col.g, 0.12), maxf(col.b, 0.12))
 	m.roughness = 0.82
+	mi.material_override = m
+	parent.add_child(mi)
+
+
+static func _add_cyl(parent: Node3D, pos: Vector3, r_bot: float, r_top: float, height: float, col: Color) -> void:
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.bottom_radius = r_bot
+	cm.top_radius = r_top
+	cm.height = height
+	cm.radial_segments = 10
+	cm.rings = 1
+	mi.mesh = cm
+	mi.position = pos
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(maxf(col.r, 0.16), maxf(col.g, 0.12), maxf(col.b, 0.12))
+	m.roughness = 0.84
 	mi.material_override = m
 	parent.add_child(mi)

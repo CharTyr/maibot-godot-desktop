@@ -1,0 +1,517 @@
+extends Control
+class_name IsleHomeModal
+## MaiValley Rounded Millennium × Design-Taste-Frontend Player Home Hub (我的家).
+## - Tab 1: 居家仓库 (Icon-led 5 category filters, clean dual-column storage/pocket grids, [sofa 3D 布置])
+## - Tab 2: 扩建与房贷 (Editorial 2-column architectural split: Left current home + 2 flat stat tiles,
+##          vertical hairline, Right flat blueprint card w/ visual `→` diffs + zero 3rd-layer chassis,
+##          horizontal hairline w/ 28px breathing gap above [roof] 屋顶瓦色 warm swatches!)
+
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
+const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+
+signal upgrade_home_requested()
+signal upgrade_storage_requested()
+signal deposit_slot_requested(pocket_slot: int)
+signal withdraw_storage_requested(storage_idx: int)
+signal enter_interior_decor_requested()
+signal set_roof_color_requested(roof_color: String)
+signal closed()
+
+const TABS: Array[Dictionary] = [
+	{"id": "storage", "label": "居家仓库", "short": "仓库", "icon": "package"},
+	{"id": "upgrade", "label": "扩建与房贷", "short": "扩建", "icon": "house_edit"},
+]
+
+const STORAGE_FILTERS: Array[Dictionary] = [
+	{"id": "all", "label": "全部", "icon": "folder"},
+	{"id": "furniture", "label": "家具", "icon": "sofa"},
+	{"id": "material", "label": "材料", "icon": "leaf"},
+	{"id": "tool", "label": "工具", "icon": "hammer"},
+	{"id": "critter", "label": "生物", "icon": "butterfly"},
+]
+
+const ROOF_SWATCHES: Array[Dictionary] = [
+	{"id": "terracotta", "label": "红陶", "col": Color("#D16D4A")},
+	{"id": "moss_green", "label": "苔绿", "col": Color("#639463")},
+	{"id": "slate_blue", "label": "石青", "col": Color("#5B7894")},
+	{"id": "berry_red", "label": "浆红", "col": Color("#B85058")},
+	{"id": "honey_ochre", "label": "蜜黄", "col": Color("#D9A84E")},
+	{"id": "lavender", "label": "梅紫", "col": Color("#9A6E86")},
+]
+
+var db: IsleContentDBScript
+var pockets: IslePocketsScript
+var wallet: IsleWalletScript
+var home: IsleHomeScript
+var onboarding: IsleOnboardingScript
+var thumb_baker: Variant = null
+
+var is_open: bool = false
+var _tab: String = "storage"
+var _storage_filter: String = "all"
+var _storage_page: int = 0
+var _pocket_page: int = 0
+var _selected_storage_idx: int = -1
+var _selected_pocket_idx: int = -1
+var _is_compact: bool = false
+
+var _panel_rect: Rect2 = Rect2()
+var _close_rect: Rect2 = Rect2()
+var _tab_rects: Array[Rect2] = []
+var _filter_rects: Array[Rect2] = []
+var _storage_cards: Array[Dictionary] = []
+var _pocket_cards: Array[Dictionary] = []
+var _storage_pag: Dictionary = {}
+var _pocket_pag: Dictionary = {}
+var _roof_rects: Array[Dictionary] = []
+var _enter_3d_rect: Rect2 = Rect2()
+var _cta_rect: Rect2 = Rect2()
+
+
+func _ready() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+
+
+func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_wallet: IsleWalletScript, p_home: IsleHomeScript, p_onb: IsleOnboardingScript, p_baker: Variant = null) -> void:
+	db = p_db
+	pockets = p_pockets
+	wallet = p_wallet
+	home = p_home
+	onboarding = p_onb
+	thumb_baker = p_baker
+
+
+func open_modal(initial_tab: String = "storage") -> void:
+	_tab = "upgrade" if initial_tab == "upgrade" else "storage"
+	is_open = true
+	visible = true
+	_selected_storage_idx = -1
+	_selected_pocket_idx = -1
+	_storage_page = 0
+	_pocket_page = 0
+	_compute_layout()
+	ValleyPocketUiTheme.play_sfx("open", self)
+	queue_redraw()
+
+
+func close_modal() -> void:
+	if not is_open:
+		return
+	is_open = false
+	visible = false
+	closed.emit()
+
+
+func get_panel_rect() -> Rect2:
+	_compute_layout()
+	return _panel_rect
+
+
+func _item_matches_filter(iid: String) -> bool:
+	if _storage_filter == "all" or db == null:
+		return true
+	var cat := db.get_item_category(iid)
+	if _storage_filter == "critter":
+		return cat in ["fish", "bug", "fossil"]
+	if _storage_filter == "material":
+		return cat in ["material", "fruit", "seed", "turnip", "consumable"]
+	return cat == _storage_filter
+
+
+func _compute_layout() -> void:
+	var vs := size
+	if vs.x < 10.0 or vs.y < 10.0:
+		return
+	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
+	var pw := 516.0 if _is_compact else 828.0
+	var ph := 340.0 if _is_compact else 520.0
+	var px := roundf((vs.x - pw) * 0.5)
+	var py := roundf((vs.y - ph) * 0.5)
+	_panel_rect = Rect2(px, py, pw, ph)
+
+	var pad := 10.0 if _is_compact else 16.0
+	var hdr_h := 26.0 if _is_compact else 30.0
+	var close_w := 26.0 if _is_compact else 32.0
+	_close_rect = Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h - 2.0 if _is_compact else hdr_h)
+
+	_tab_rects.clear()
+	var tx := px + pad
+	var ty := py + pad + hdr_h + 6.0
+	var tw := 72.0 if _is_compact else 124.0
+	var th := 22.0 if _is_compact else 26.0
+	for _i in range(TABS.size()):
+		_tab_rects.append(Rect2(tx, ty, tw, th))
+		tx += tw + (6.0 if _is_compact else 8.0)
+
+	_filter_rects.clear()
+	if _tab == "storage":
+		var fx := _tab_rects[1].end.x + (10.0 if _is_compact else 18.0)
+		var fw := 28.0 if _is_compact else 64.0
+		for _fi in range(STORAGE_FILTERS.size()):
+			_filter_rects.append(Rect2(fx, ty + 1.0, fw, th - 2.0))
+			fx += fw + (4.0 if _is_compact else 6.0)
+
+	var foot_h := 30.0 if _is_compact else 36.0
+	var foot_y := py + ph - pad - foot_h
+	_enter_3d_rect = Rect2(px + pad, foot_y, 82.0 if _is_compact else 132.0, foot_h)
+	_cta_rect = Rect2(px + pw - pad - (156.0 if _is_compact else 212.0), foot_y, 156.0 if _is_compact else 212.0, foot_h)
+
+	var body_y := ty + th + 8.0
+	var body_h := foot_y - body_y - 8.0
+	_storage_cards.clear()
+	_pocket_cards.clear()
+	_roof_rects.clear()
+
+	if _tab == "storage" and home != null and pockets != null:
+		var half_w := floorf((pw - pad * 2.0 - (10.0 if _is_compact else 14.0)) * 0.5)
+		var cols := 4 if _is_compact else 5
+		var gap := 4.0 if _is_compact else 6.0
+		var cw := floorf((half_w - 16.0 - gap * float(cols - 1)) / float(cols))
+		var ch := 44.0 if _is_compact else 54.0
+		var pag_reserve := 26.0 if _is_compact else 32.0
+		var max_r := maxi(1, int(floor((body_h - 26.0 - pag_reserve) / (ch + gap))))
+		var per_page := cols * max_r
+
+		var s_list: Array[Dictionary] = []
+		for i in range(home.storage_items.size()):
+			var st := home.storage_items[i]
+			if _item_matches_filter(String(st.get("id", ""))):
+				s_list.append({"idx": i, "id": String(st["id"]), "qty": int(st.get("qty", 1)), "variant": String(st.get("variant", ""))})
+		var s_pages := maxi(1, int(ceil(float(s_list.size()) / float(per_page))))
+		_storage_page = clampi(_storage_page, 0, s_pages - 1)
+		var s0 := _storage_page * per_page
+		for k in range(mini(per_page, s_list.size() - s0)):
+			var r_i := k / cols; var c_i := k % cols
+			var item := s_list[s0 + k]
+			item["rect"] = Rect2(px + pad + 8.0 + float(c_i) * (cw + gap), body_y + 24.0 + float(r_i) * (ch + gap), cw, ch)
+			_storage_cards.append(item)
+
+		var rx0 := px + pad + half_w + (10.0 if _is_compact else 14.0)
+		var p_list: Array[Dictionary] = []
+		for si in range(pockets.slots.size()):
+			var sd := pockets.get_slot(si)
+			if not sd.is_empty() and _item_matches_filter(String(sd.get("id", ""))):
+				p_list.append({"slot_idx": si, "id": String(sd["id"]), "qty": int(sd.get("qty", 1)), "variant": String(sd.get("variant", ""))})
+		var p_pages := maxi(1, int(ceil(float(p_list.size()) / float(per_page))))
+		_pocket_page = clampi(_pocket_page, 0, p_pages - 1)
+		var p0 := _pocket_page * per_page
+		for k in range(mini(per_page, p_list.size() - p0)):
+			var r_i := k / cols; var c_i := k % cols
+			var item := p_list[p0 + k]
+			item["rect"] = Rect2(rx0 + 8.0 + float(c_i) * (cw + gap), body_y + 24.0 + float(r_i) * (ch + gap), cw, ch)
+			_pocket_cards.append(item)
+	elif _tab == "upgrade":
+		var lpad := 12.0 if _is_compact else 18.0
+		var rx := px + pad + lpad
+		var sw_y := body_y + body_h - (36.0 if _is_compact else 52.0)
+		var sw_gap := 6.0 if _is_compact else 10.0
+		var sw_w := floorf((pw - pad * 2.0 - lpad * 2.0 - sw_gap * 5.0) / 6.0)
+		var sw_h := 26.0 if _is_compact else 34.0
+		for i in range(ROOF_SWATCHES.size()):
+			_roof_rects.append({"swatch": ROOF_SWATCHES[i], "rect": Rect2(rx + float(i) * (sw_w + sw_gap), sw_y, sw_w, sw_h)})
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not is_open:
+		return
+	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			close_modal(); accept_event(); return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and _tab == "storage":
+			if mb.position.x < _panel_rect.position.x + _panel_rect.size.x * 0.5:
+				_storage_page = maxi(0, _storage_page - 1)
+			else:
+				_pocket_page = maxi(0, _pocket_page - 1)
+			queue_redraw(); accept_event(); return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and _tab == "storage":
+			if mb.position.x < _panel_rect.position.x + _panel_rect.size.x * 0.5:
+				_storage_page += 1
+			else:
+				_pocket_page += 1
+			queue_redraw(); accept_event(); return
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		var mp := mb.position
+		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
+			close_modal(); accept_event(); return
+		for ti in range(_tab_rects.size()):
+			if _tab_rects[ti].has_point(mp):
+				_tab = String(TABS[ti]["id"])
+				queue_redraw(); accept_event(); return
+		if _enter_3d_rect.has_point(mp):
+			close_modal()
+			enter_interior_decor_requested.emit()
+			accept_event(); return
+		if _tab == "storage":
+			for fi in range(_filter_rects.size()):
+				if _filter_rects[fi].has_point(mp):
+					_storage_filter = String(STORAGE_FILTERS[fi]["id"])
+					_storage_page = 0; _pocket_page = 0
+					_selected_storage_idx = -1; _selected_pocket_idx = -1
+					queue_redraw(); accept_event(); return
+			var spr: Rect2 = _storage_pag.get("prev_rect", Rect2()) as Rect2
+			var snr: Rect2 = _storage_pag.get("next_rect", Rect2()) as Rect2
+			if spr.has_area() and spr.has_point(mp): _storage_page = maxi(0, _storage_page - 1); queue_redraw(); accept_event(); return
+			if snr.has_area() and snr.has_point(mp): _storage_page += 1; queue_redraw(); accept_event(); return
+			var ppr: Rect2 = _pocket_pag.get("prev_rect", Rect2()) as Rect2
+			var pnr: Rect2 = _pocket_pag.get("next_rect", Rect2()) as Rect2
+			if ppr.has_area() and ppr.has_point(mp): _pocket_page = maxi(0, _pocket_page - 1); queue_redraw(); accept_event(); return
+			if pnr.has_area() and pnr.has_point(mp): _pocket_page += 1; queue_redraw(); accept_event(); return
+			for sc in _storage_cards:
+				if (sc["rect"] as Rect2).has_point(mp):
+					var idx := int(sc["idx"])
+					if mb.double_click or _selected_storage_idx == idx:
+						withdraw_storage_requested.emit(idx)
+						_selected_storage_idx = -1
+					else:
+						_selected_storage_idx = idx
+						_selected_pocket_idx = -1
+					queue_redraw(); accept_event(); return
+			for pc in _pocket_cards:
+				if (pc["rect"] as Rect2).has_point(mp):
+					var sidx := int(pc["slot_idx"])
+					if mb.double_click or _selected_pocket_idx == sidx:
+						deposit_slot_requested.emit(sidx)
+						_selected_pocket_idx = -1
+					else:
+						_selected_pocket_idx = sidx
+						_selected_storage_idx = -1
+					queue_redraw(); accept_event(); return
+			if _cta_rect.has_point(mp):
+				if _selected_storage_idx >= 0:
+					withdraw_storage_requested.emit(_selected_storage_idx)
+					_selected_storage_idx = -1
+				elif _selected_pocket_idx >= 0:
+					deposit_slot_requested.emit(_selected_pocket_idx)
+					_selected_pocket_idx = -1
+				accept_event(); return
+		elif _tab == "upgrade":
+			for rr in _roof_rects:
+				if (rr["rect"] as Rect2).has_point(mp) and home != null and home.stage >= 1:
+					set_roof_color_requested.emit(String((rr["swatch"] as Dictionary)["id"]))
+					queue_redraw(); accept_event(); return
+			if _cta_rect.has_point(mp):
+				if home != null and home.stage >= 7 and home.loan_balance == 0:
+					upgrade_storage_requested.emit()
+				else:
+					upgrade_home_requested.emit()
+				accept_event(); return
+
+
+func _draw() -> void:
+	if not is_open or db == null or home == null:
+		return
+	_compute_layout()
+	var f := M.get_body_font()
+	if f == null:
+		return
+
+	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
+	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
+
+	var pad := 10.0 if _is_compact else 16.0
+	var px := _panel_rect.position.x
+	var py := _panel_rect.position.y
+	var pw := _panel_rect.size.x
+
+	# Clean Header: Rainbow emblem + title + storage capacity pill + pure [close] icon!
+	var st_name := String(IsleHomeScript.HOUSE_STAGES[clampi(home.stage, 0, 7)]["name"])
+	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 4.0), 10.0)
+	M.draw_text(self, f, Vector2(px + pad + 30.0, py + pad + (16.0 if _is_compact else 19.0)), "我的家 · %s" % st_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
+	var cap_s := "%d/%d" % [home.get_storage_used_count(), home.get_storage_capacity()]
+	var cap_w := clampf(M.measure_text_px(cap_s, 12) + 32.0, 72.0, 112.0)
+	M.draw_badge_pill(self, Rect2(_close_rect.position.x - cap_w - 8.0, py + pad + 1.0, cap_w, _close_rect.size.y - 2.0), "package", cap_s)
+	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
+
+	for ti in range(TABS.size()):
+		var act := (String(TABS[ti]["id"]) == _tab)
+		var tlbl := String(TABS[ti]["short"]) if _is_compact else String(TABS[ti]["label"])
+		M.draw_icon_keycap(self, _tab_rects[ti], String(TABS[ti]["icon"]), tlbl, "mint" if act else "normal", act)
+
+	if _tab == "storage":
+		for fi in range(_filter_rects.size()):
+			var fact := (String(STORAGE_FILTERS[fi]["id"]) == _storage_filter)
+			M.draw_icon_keycap(self, _filter_rects[fi], String(STORAGE_FILTERS[fi]["icon"]), "" if _is_compact else String(STORAGE_FILTERS[fi]["label"]), "mint" if fact else "normal", fact)
+
+	# Bottom-Left Direct 3D Decorate Mode Entry (Icon-First!)
+	M.draw_icon_keycap(self, _enter_3d_rect, "sofa", "布置" if _is_compact else "3D 布置", "mint")
+
+	var body_y := _tab_rects[0].end.y + 8.0
+	var body_h := _cta_rect.position.y - body_y - 8.0
+	_storage_pag = {}
+	_pocket_pag = {}
+
+	if _tab == "storage":
+		var split_gap := 10.0 if _is_compact else 14.0
+		var half_w := floorf((pw - pad * 2.0 - split_gap) * 0.5)
+		var lr := Rect2(px + pad, body_y, half_w, body_h)
+		var rr := Rect2(px + pad + half_w + split_gap, body_y, pw - pad * 2.0 - half_w - split_gap, body_h)
+		M.draw_lcd_screen(self, lr, false, true)
+		M.draw_lcd_screen(self, rr, false, true)
+		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 17.0), "居家仓库", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 17.0), "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+
+		for sc in _storage_cards:
+			var r := sc["rect"] as Rect2
+			var is_sel := (_selected_storage_idx == int(sc["idx"]))
+			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", false, false)
+			var th: Texture2D = thumb_baker.get_thumb(String(sc["id"]), String(sc.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+			if th != null:
+				var tsz := floorf(minf(cf.size.x - 4.0, cf.size.y - 4.0))
+				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (cf.size.y - tsz) * 0.5), tsz, tsz), false)
+			if int(sc["qty"]) > 1:
+				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(sc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_INK_DEEP)
+		for pc in _pocket_cards:
+			var r := pc["rect"] as Rect2
+			var is_sel := (_selected_pocket_idx == int(pc["slot_idx"]))
+			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", false, false)
+			var th: Texture2D = thumb_baker.get_thumb(String(pc["id"]), String(pc.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+			if th != null:
+				var tsz := floorf(minf(cf.size.x - 4.0, cf.size.y - 4.0))
+				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (cf.size.y - tsz) * 0.5), tsz, tsz), false)
+			if int(pc["qty"]) > 1:
+				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(pc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_INK_DEEP)
+
+		var cols := 4 if _is_compact else 5
+		var ch := 44.0 if _is_compact else 54.0
+		var gap := 4.0 if _is_compact else 6.0
+		var pag_h := 20.0 if _is_compact else 24.0
+		var max_r := maxi(1, int(floor((body_h - 26.0 - (pag_h + 6.0)) / (ch + gap))))
+		var per_page := cols * max_r
+		var s_total := 0
+		for st in home.storage_items:
+			if _item_matches_filter(String(st.get("id", ""))): s_total += 1
+		var p_total := 0
+		if pockets != null:
+			for si in range(pockets.slots.size()):
+				var sd := pockets.get_slot(si)
+				if not sd.is_empty() and _item_matches_filter(String(sd.get("id", ""))): p_total += 1
+		_storage_pag = M.draw_pagination_bar(self, Rect2(lr.position.x + 8.0, lr.end.y - pag_h - 4.0, lr.size.x - 16.0, pag_h), _storage_page, maxi(1, int(ceil(float(s_total) / float(per_page)))), _is_compact)
+		_pocket_pag = M.draw_pagination_bar(self, Rect2(rr.position.x + 8.0, rr.end.y - pag_h - 4.0, rr.size.x - 16.0, pag_h), _pocket_page, maxi(1, int(ceil(float(p_total) / float(per_page)))), _is_compact)
+
+		var sel_desc := ""
+		if _selected_storage_idx >= 0 and _selected_storage_idx < home.storage_items.size():
+			sel_desc = "取出 · %s" % db.get_item_name(String(home.storage_items[_selected_storage_idx]["id"]))
+		elif _selected_pocket_idx >= 0 and pockets != null and not pockets.get_slot(_selected_pocket_idx).is_empty():
+			sel_desc = "存入 · %s" % db.get_item_name(String(pockets.get_slot(_selected_pocket_idx)["id"]))
+		if not sel_desc.is_empty() and not _is_compact:
+			var mid_w := _cta_rect.position.x - _enter_3d_rect.end.x - 16.0
+			M.draw_text(self, f, Vector2(_enter_3d_rect.end.x + 8.0, _cta_rect.position.y + 21.0), M.fit_text_px(sel_desc, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_INK)
+
+		var can_act := _selected_storage_idx >= 0 or (_selected_pocket_idx >= 0 and home.stage > 0)
+		var b_ic := "withdraw" if _selected_storage_idx >= 0 else ("deposit" if _selected_pocket_idx >= 0 else "package")
+		var blbl := "取出到口袋" if _selected_storage_idx >= 0 else ("存入仓库" if _selected_pocket_idx >= 0 else "点选物品存取")
+		M.draw_icon_keycap(self, _cta_rect, b_ic, blbl, "coral" if can_act else "locked")
+
+	elif _tab == "upgrade":
+		var br := Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
+		M.draw_lcd_screen(self, br, false, true)
+		var lpad := 12.0 if _is_compact else 18.0
+		var ix := br.position.x + lpad
+		var iw := br.size.x - lpad * 2.0
+		var top_y := br.position.y + (12.0 if _is_compact else 18.0)
+
+		var roof_top := (_roof_rects[0]["rect"] as Rect2).position.y
+		var hl_y := roof_top - (26.0 if _is_compact else 38.0)
+		var split_h := maxf(80.0, hl_y - top_y - (10.0 if _is_compact else 16.0))
+		var left_w := floorf(iw * 0.45)
+		var mid_x := ix + left_w + (10.0 if _is_compact else 16.0)
+		var right_x := mid_x + (10.0 if _is_compact else 16.0)
+		var right_w := ix + iw - right_x
+
+		# LEFT COLUMN: Current Home Summary (16px bold headline + 7-seg meter + 2 flat stat tiles + debt badge)
+		var ic_h := M.get_duotone_icon("home", 12, false)
+		if ic_h != null:
+			draw_texture(ic_h, Vector2(ix, top_y))
+		M.draw_text(self, f, Vector2(ix + 16.0, top_y + 10.0), "当前 · 第 %d / 7 阶" % home.stage, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(ix, top_y + (26.0 if _is_compact else 36.0)), M.fit_text_px(st_name, left_w, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+		M.draw_segmented_meter(self, Rect2(ix, top_y + (34.0 if _is_compact else 48.0), left_w, 8.0 if _is_compact else 11.0), float(home.stage) / 7.0, 7)
+
+		if _is_compact:
+			M.draw_badge_pill(self, Rect2(ix, top_y + 48.0, left_w, 22.0), "arch", "%d/6 间  ·  %d 格" % [home.get_unlocked_rooms().size(), home.get_storage_capacity()])
+		else:
+			var tw_s := floorf((left_w - 10.0) * 0.5)
+			M.draw_stat_tile(self, Rect2(ix, top_y + 72.0, tw_s, 56.0), "arch", "房间", "%d / 6" % home.get_unlocked_rooms().size(), M.COL_INK_DEEP, true)
+			M.draw_stat_tile(self, Rect2(ix + tw_s + 10.0, top_y + 72.0, left_w - tw_s - 10.0, 56.0), "package", "仓库", "%d 格" % home.get_storage_capacity(), M.COL_ACCENT_TEXT, true)
+
+		var debt_y := top_y + split_h - (24.0 if _is_compact else 28.0)
+		if home.loan_balance > 0:
+			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "coin", "待还房贷 %s" % IsleWalletScript.format_number(home.loan_balance), Color("#FDF1EA"), Color("#E6B094"), M.COL_DANGER)
+		else:
+			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "check", "当前无房贷", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+
+		# CENTER VERTICAL HAIRLINE
+		M.draw_hairline(self, mid_x, top_y, split_h, true)
+
+		# RIGHT COLUMN: Flat Architectural Blueprint Card (1px COL_RULE border, ZERO nested chassis!)
+		var bp_r := Rect2(right_x, top_y, right_w, split_h)
+		M._draw_chamfer_rect(self, bp_r.position.x, bp_r.position.y, bp_r.size.x, bp_r.size.y, 2.0, M.COL_RULE)
+		draw_rect(Rect2(bp_r.position.x + 1.0, bp_r.position.y + 1.0, bp_r.size.x - 2.0, bp_r.size.y - 2.0), Color("#F3EFE2"), true)
+		var bx := bp_r.position.x + (10.0 if _is_compact else 16.0)
+		var bw := bp_r.size.x - (20.0 if _is_compact else 32.0)
+		var by0 := bp_r.position.y + (10.0 if _is_compact else 16.0)
+		if home.stage < 7:
+			var next_d := IsleHomeScript.HOUSE_STAGES[home.stage + 1]
+			var next_rooms: Array = next_d["rooms"] as Array
+			var ic_sp := M.get_duotone_icon("sparkle", 12, false)
+			if ic_sp != null:
+				draw_texture(ic_sp, Vector2(bx, by0))
+			M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), "下一阶扩建蓝图", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(bx, by0 + (26.0 if _is_compact else 36.0)), M.fit_text_px(String(next_d["name"]), bw, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+			var r1_y := by0 + (46.0 if _is_compact else 68.0)
+			var r2_y := r1_y + (22.0 if _is_compact else 34.0)
+			var diff_sz := 12 if _is_compact else 16
+			M.draw_text(self, f, Vector2(bx, r1_y), "房间数量", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(bx + bw - 120.0, r1_y), "%d → %d 间" % [home.get_unlocked_rooms().size(), next_rooms.size()], HORIZONTAL_ALIGNMENT_RIGHT, 120.0, diff_sz, M.COL_ACCENT_TEXT)
+			M.draw_hairline(self, bx, r1_y + 8.0, bw)
+			M.draw_text(self, f, Vector2(bx, r2_y), "仓库上限", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(bx + bw - 130.0, r2_y), "%d → %d 格" % [home.get_storage_capacity(), int(next_d["storage"])], HORIZONTAL_ALIGNMENT_RIGHT, 130.0, diff_sz, M.COL_ACCENT_TEXT)
+			M.draw_hairline(self, bx, r2_y + 8.0, bw)
+			var lo_y := bp_r.end.y - (10.0 if _is_compact else 16.0)
+			M.draw_text(self, f, Vector2(bx, lo_y), "免息房贷", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(bx + bw - 150.0, lo_y), "%s 铃钱" % IsleWalletScript.format_number(int(next_d["loan"])), HORIZONTAL_ALIGNMENT_RIGHT, 150.0, diff_sz, M.COL_INK_DEEP)
+		else:
+			M.draw_text(self, f, Vector2(bx, by0 + 20.0), "全 6 房间满级海岛豪宅已落成！", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(bx, by0 + 48.0), "满级后可继续扩容仓库，最高可达 5,000 格。", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+
+		# HORIZONTAL HAIRLINE w/ 28px+ guaranteed clearance above Roof Swatches!
+		M.draw_hairline(self, ix, hl_y, iw)
+		var ic_rf := M.get_duotone_icon("roof", 12, false)
+		if ic_rf != null:
+			draw_texture(ic_rf, Vector2(ix, roof_top - (18.0 if _is_compact else 22.0)))
+		M.draw_text(self, f, Vector2(ix + 16.0, roof_top - (8.0 if _is_compact else 12.0)), "屋顶瓦色", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		if not _is_compact:
+			M.draw_text(self, f, Vector2(ix + iw - 120.0, roof_top - 12.0), "随时免费切换", HORIZONTAL_ALIGNMENT_RIGHT, 120.0, 12, M.COL_SCREEN_DIM)
+		for rr in _roof_rects:
+			var sw := rr["swatch"] as Dictionary
+			var r := rr["rect"] as Rect2
+			var is_sel := (home.roof_color == String(sw["id"]))
+			var rf := M.draw_keycap(self, r, "mint" if is_sel else ("normal" if home.stage >= 1 else "locked"), is_sel, false)
+			var box_sz := 12.0 if _is_compact else 14.0
+			var sw_r := Rect2(rf.position.x + 6.0, roundf(rf.position.y + (rf.size.y - box_sz) * 0.5), box_sz, box_sz)
+			draw_rect(sw_r, sw["col"] as Color, true)
+			draw_rect(sw_r, M.COL_LINE, false, 1.0)
+			M.draw_text(self, f, Vector2(sw_r.end.x + 6.0, roundf(rf.position.y + rf.size.y * 0.5 + 4.0)), String(sw["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+
+		var can_upg := false
+		var u_lbl := "请先结清当前房贷"
+		if onboarding != null and not onboarding.relocation_paid:
+			u_lbl = "请先结清移居贷"
+		elif home.loan_balance == 0 and home.stage < 7:
+			can_upg = true
+			var next_d2 := IsleHomeScript.HOUSE_STAGES[home.stage + 1]
+			u_lbl = "扩建 · %s" % M.fit_text_px(String(next_d2["name"]), _cta_rect.size.x - 68.0, 12)
+		elif home.stage >= 7 and home.loan_balance == 0 and home.storage_upgrade_tier < IsleHomeScript.STORAGE_UPGRADES.size():
+			var nu := IsleHomeScript.STORAGE_UPGRADES[home.storage_upgrade_tier]
+			can_upg = wallet != null and (wallet.pocket_bells + wallet.abd_bells >= int(nu["cost"]))
+			u_lbl = "扩容至 %d 格" % int(nu["capacity"])
+		elif home.stage >= 7 and home.loan_balance == 0:
+			u_lbl = "住宅与仓库已满级"
+		M.draw_icon_keycap(self, _cta_rect, "house_edit", u_lbl, "coral" if can_upg else "locked")

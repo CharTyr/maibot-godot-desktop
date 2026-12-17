@@ -1,6 +1,7 @@
 extends RefCounted
 class_name IsleWallet
 ## Authoritative ACNH player wallet: Pocket Bells (cap 99,999), ABD savings, and Miles.
+## Supports atomic credit_bells() (overflows seamlessly to ABD with cap guard) and spend_any().
 
 const POCKET_BELLS_CAP: int = 99999
 const ABD_CAP: int = 999999999
@@ -12,6 +13,33 @@ var miles: int = 0
 var total_bells_earned: int = 0
 var total_miles_earned: int = 0
 var total_miles_spent: int = 0
+
+
+func can_credit_bells(amount: int) -> bool:
+	if amount < 0:
+		return false
+	var pocket_room := maxi(0, POCKET_BELLS_CAP - pocket_bells)
+	var abd_room := maxi(0, ABD_CAP - abd_bells)
+	return (pocket_room + abd_room) >= amount
+
+
+func credit_bells(amount: int, count_as_earned: bool = true) -> Dictionary:
+	## Atomically credits Bells: fills Pocket up to 99,999 and routes any overflow cleanly to ABD.
+	## Refuses BEFORE mutating if combined Pocket+ABD capacity cannot hold the full amount!
+	if amount < 0:
+		return {"ok": false, "reason": "negative_amount", "to_pocket": 0, "to_abd": 0, "total": 0}
+	if amount == 0:
+		return {"ok": true, "to_pocket": 0, "to_abd": 0, "total": 0}
+	if not can_credit_bells(amount):
+		return {"ok": false, "reason": "wallet_and_abd_full", "to_pocket": 0, "to_abd": 0, "total": 0}
+	var pocket_room := maxi(0, POCKET_BELLS_CAP - pocket_bells)
+	var to_pocket := mini(amount, pocket_room)
+	var to_abd := amount - to_pocket
+	pocket_bells += to_pocket
+	abd_bells += to_abd
+	if count_as_earned:
+		total_bells_earned += amount
+	return {"ok": true, "to_pocket": to_pocket, "to_abd": to_abd, "total": amount}
 
 
 func add_pocket_bells(amount: int, count_as_earned: bool = true) -> Dictionary:
@@ -30,6 +58,18 @@ func spend_pocket_bells(amount: int) -> bool:
 	if amount < 0 or pocket_bells < amount:
 		return false
 	pocket_bells -= amount
+	return true
+
+
+func spend_any(amount: int) -> bool:
+	## Atomically spends from Pocket Bells first, then ABD savings if needed.
+	if amount < 0 or (pocket_bells + abd_bells) < amount:
+		return false
+	var from_p := mini(pocket_bells, amount)
+	pocket_bells -= from_p
+	var rem := amount - from_p
+	if rem > 0:
+		abd_bells -= rem
 	return true
 
 

@@ -223,8 +223,27 @@ const SUPPORTED_PROPS: Array[String] = [
 	"defuse_kit",
 	"umbrella",
 	"watering_can",
+	"watering_can_flimsy",
+	"watering_can_golden",
 	"paintbrush",
 	"fishing_rod",
+	"fishing_rod_flimsy",
+	"fishing_rod_golden",
+	"bug_net",
+	"bug_net_flimsy",
+	"bug_net_golden",
+	"camp_axe",
+	"camp_axe_flimsy",
+	"camp_axe_stone",
+	"camp_axe_iron",
+	"camp_axe_golden",
+	"shovel",
+	"shovel_flimsy",
+	"shovel_golden",
+	"slingshot",
+	"slingshot_golden",
+	"vault_pole",
+	"ladder",
 	"apple_fruit",
 	"berry_fruit",
 	"carrot_crop",
@@ -429,13 +448,17 @@ static func build_handheld_prop_node(
 	catalog: ValleyCatalog,
 	prop_id: String,
 	umbrella_fabric: String = "fabric_coral",
-	hand_side: int = 1
+	hand_side: int = 1,
+	paint_ramp: String = ""
 ) -> Node3D:
 	var clean_id: String = prop_id.strip_edges().to_lower()
 	if clean_id.is_empty() or clean_id == "none":
 		return null
 	if catalog == null:
 		return null
+	var p_ramp: String = paint_ramp.strip_edges()
+	if not p_ramp.is_empty() and not catalog.ramp_rows.is_empty() and not catalog.ramp_rows.has(p_ramp):
+		p_ramp = ""
 
 	var ctx: UgcProceduralAssetBuilder.BuildCtx = UgcProceduralAssetBuilder.BuildCtx.new(catalog)
 	var attach_light: Dictionary = {}
@@ -510,24 +533,144 @@ static func build_handheld_prop_node(
 		"umbrella", "rain_umbrella":
 			_build_rain_parasol(ctx, umbrella_fabric)
 
-		"watering_can":
-			# 园艺青绿长嘴洒水壶
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.16, 0.15, Vector3(0.0, 0.04, 0.0), Vector3(0.0, 0.34, 0.0), "fabric_teal", 8)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.045, 0.065, Vector3(0.12, 0.14, 0.0), Vector3(0.34, 0.36, 0.0), "fabric_teal", 6)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.22, 0.06), Vector3(-0.17, 0.22, 0.0), "iron_dark", 0.015)
+		"watering_can", "watering_can_flimsy", "watering_can_golden":
+			# 园艺长嘴洒水壶（XY平面饱满造型：桶身束腰 + 斜向上长嘴 + 莲蓬花洒头 + 镂空D型拱形提手）
+			var can_ramp: String = p_ramp if (not p_ramp.is_empty() and clean_id == "watering_can") else ("wood_oak" if clean_id.ends_with("_flimsy") else ("brass_gold" if clean_id.ends_with("_golden") else "fabric_teal"))
+			var rim_ramp: String = "wood_dark" if clean_id.ends_with("_flimsy") else ("wall_butter" if clean_id.ends_with("_golden") else "iron_dark")
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.175, 0.160, Vector3(0.0, 0.02, 0.0), Vector3(0.0, 0.34, 0.0), can_ramp, 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.184, 0.184, Vector3(0.0, 0.02, 0.0), Vector3(0.0, 0.06, 0.0), rim_ramp, 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.170, 0.170, Vector3(0.0, 0.30, 0.0), Vector3(0.0, 0.345, 0.0), rim_ramp, 8)
+			# 长嘴与喇叭形花洒莲蓬头
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.052, 0.036, Vector3(0.13, 0.11, 0.0), Vector3(0.37, 0.35, 0.0), can_ramp, 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.044, 0.098, Vector3(0.35, 0.33, 0.0), Vector3(0.45, 0.43, 0.0), "brass_gold" if not clean_id.ends_with("_flimsy") else "wood_drift", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.088, 0.088, Vector3(0.44, 0.42, 0.0), Vector3(0.46, 0.44, 0.0), "wall_cream", 8)
+			# 清晰镂空的后背+顶弓提手
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.032, 0.032, Vector3(-0.15, 0.10, 0.0), Vector3(-0.24, 0.13, 0.0), rim_ramp, 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.032, 0.032, Vector3(-0.24, 0.13, 0.0), Vector3(-0.23, 0.34, 0.0), rim_ramp, 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.032, 0.032, Vector3(-0.23, 0.34, 0.0), Vector3(-0.08, 0.42, 0.0), rim_ramp, 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.032, 0.032, Vector3(-0.08, 0.42, 0.0), Vector3(0.08, 0.36, 0.0), rim_ramp, 6)
 
-		"fishing_rod":
-			# 轻木溪畔鱼竿（深橡尾托 + 软木握把 + 黄铜摇臂卷线轮 + 双节竹竿 + 导环与珊瑚竿尖）
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.054, 0.048, Vector3(0.0, -0.06, -0.14), Vector3(0.0, 0.04, 0.04), "wood_dark", 8)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.062, 0.056, Vector3(0.0, 0.03, 0.03), Vector3(0.0, 0.16, 0.26), "wood_oak", 8)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.085, 0.085, 0.065), Vector3(0.0, 0.17, 0.28), "brass_gold", 0.015)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.12, 0.13), Vector3(0.0, 0.06, 0.22), "brass_gold", 0.02)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.17, 0.048, 0.048), Vector3(0.075, 0.06, 0.22), "iron_dark", 0.01)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.040, 0.026, Vector3(0.0, 0.17, 0.28), Vector3(0.0, 0.54, 0.90), "roof_honey_thatch", 8)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.062, 0.062, 0.055), Vector3(0.0, 0.36, 0.60), "iron_dark", 0.01)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.056, 0.056, 0.050), Vector3(0.0, 0.68, 1.12), "iron_dark", 0.01)
-			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.025, 0.014, Vector3(0.0, 0.54, 0.90), Vector3(0.0, 0.88, 1.46), "wall_butter", 6)
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.052, 0.052, 0.062), Vector3(0.0, 0.88, 1.46), "fabric_coral", 0.012)
+		"fishing_rod", "fishing_rod_flimsy", "fishing_rod_golden":
+			# 溪畔弯弓钓竿（+Z朝向水域以配合抛竿动画，缩略图工坊自动侧转76°呈现完整侧面弯弓+纺车轮+垂线红白浮标）
+			var is_flimsy_r: bool = clean_id.ends_with("_flimsy")
+			var is_gold_r: bool = clean_id.ends_with("_golden")
+			var rod_a: String = p_ramp if (not p_ramp.is_empty() and clean_id == "fishing_rod") else ("wood_oak" if is_flimsy_r else ("brass_gold" if is_gold_r else "roof_honey_thatch"))
+			var rod_b: String = "wood_drift" if is_flimsy_r else "wall_butter"
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.056, 0.050, Vector3(0.0, -0.06, -0.10), Vector3(0.0, 0.04, 0.04), "wood_dark", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.062, 0.056, Vector3(0.0, 0.04, 0.04), Vector3(0.0, 0.18, 0.24), "wood_cedar" if not is_gold_r else "fabric_coral", 8)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.088, 0.088, 0.070), Vector3(0.0, 0.19, 0.26), "brass_gold", 0.015)
+			if not is_flimsy_r:
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.082, 0.082, Vector3(-0.05, 0.06, 0.24), Vector3(0.05, 0.06, 0.24), "brass_gold", 8)
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.055, 0.12, 0.055), Vector3(0.0, 0.13, 0.24), "iron_dark", 0.012)
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.18, 0.044, 0.044), Vector3(0.075, 0.06, 0.24), "iron_dark", 0.01)
+			# 三段自然上扬微弯竿体 + 导环
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.044, 0.032, Vector3(0.0, 0.18, 0.24), Vector3(0.0, 0.56, 0.72), rod_a, 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.032, 0.024, Vector3(0.0, 0.56, 0.72), Vector3(0.0, 0.84, 1.16), rod_a, 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.024, 0.018, Vector3(0.0, 0.84, 1.16), Vector3(0.0, 0.88, 1.46), rod_b, 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.068, 0.068, 0.055), Vector3(0.0, 0.42, 0.54), "iron_dark", 0.01)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.060, 0.060, 0.050), Vector3(0.0, 0.74, 1.00), "iron_dark", 0.01)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.056, 0.056, 0.060), Vector3(0.0, 0.88, 1.46), "fabric_coral", 0.012)
+
+		"bug_net", "bug_net_flimsy", "bug_net_golden":
+			# 竹节捕虫网（XY平面斜向造型：左下竹柄 + 黄铜套箍 + 宽口连续圆圈 + 蓬松垂坠白纱网袋，手持与图标皆一眼辨认！）
+			var shaft_r: String = "brass_gold" if clean_id.ends_with("_golden") else "wood_oak"
+			var hoop_r: String = p_ramp if (not p_ramp.is_empty() and clean_id == "bug_net") else ("wood_drift" if clean_id.ends_with("_flimsy") else ("brass_gold" if clean_id.ends_with("_golden") else "foliage_meadow"))
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.046, 0.038, Vector3(-0.40, -0.22, 0.0), Vector3(0.16, 0.34, 0.0), shaft_r, 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.058, 0.058, Vector3(-0.22, -0.04, 0.0), Vector3(-0.18, 0.00, 0.0), "wood_dark", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.054, 0.054, Vector3(-0.02, 0.16, 0.0), Vector3(0.02, 0.20, 0.0), "wood_dark", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.056, 0.052, Vector3(0.12, 0.30, 0.0), Vector3(0.20, 0.38, 0.0), "brass_gold", 8)
+			# 12段连续闭合圆捕虫圈（朝镜头微倾展现清晰圆口）
+			var h_c := Vector3(0.40, 0.54, 0.0)
+			var h_u := Vector3(0.84, 0.44, 0.32).normalized()
+			var h_v := Vector3(-0.28, 0.18, 0.94).normalized()
+			var h_r := 0.26
+			for seg_i in range(12):
+				var a0 := float(seg_i) * TAU / 12.0
+				var a1 := float((seg_i + 1) % 12) * TAU / 12.0
+				var p0 := h_c + (h_u * cos(a0) + h_v * sin(a0)) * h_r
+				var p1 := h_c + (h_u * cos(a1) + h_v * sin(a1)) * h_r
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.034, 0.034, p0, p1, hoop_r, 6)
+			# 蓬松下垂奶油白网兜（两段弧形收尾，避免死板圆锥）
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.23, 0.18, Vector3(0.40, 0.50, 0.0), Vector3(0.47, 0.24, -0.03), "fabric_cream", 10, "palette", 1)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.18, 0.06, Vector3(0.47, 0.24, -0.03), Vector3(0.54, 0.07, -0.05), "fabric_cream", 10, "palette", 2)
+
+		"camp_axe", "camp_axe_flimsy", "camp_axe_stone", "camp_axe_iron", "camp_axe_golden":
+			# 露营斧头（XY平面经典斜柄+向右展开扇形斧刃：微弯硬木柄 + 斧眼套筒 + 宽阔斧面 + 高光锐刃！）
+			var is_stone_a: bool = clean_id.ends_with("_flimsy") or clean_id.ends_with("_stone")
+			var is_gold_a: bool = clean_id.ends_with("_golden")
+			var head_r: String = "stone_field" if is_stone_a else ("brass_gold" if is_gold_a else "iron_dark")
+			var edge_r: String = "stone_warm" if is_stone_a else ("wall_butter" if is_gold_a else "stone_slate")
+			# 微弯硬木斧柄 + 尾端护托
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.056, 0.048, Vector3(-0.34, -0.22, 0.0), Vector3(-0.08, 0.12, 0.0), "wood_cedar", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.048, 0.046, Vector3(-0.08, 0.12, 0.0), Vector3(0.18, 0.48, 0.0), "wood_cedar", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.066, 0.058, Vector3(-0.37, -0.26, 0.0), Vector3(-0.31, -0.18, 0.0), "wood_dark", 8)
+			# 垂直于手柄展开的斧头（绕Z旋转-36°与手柄正交！）
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.18, 0.14, 0.115), Vector3(0.15, 0.44, 0.0), head_r, 0.02, Vector3(0.0, 0.0, -36.0))
+			if is_stone_a:
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.20, 0.055, 0.135), Vector3(0.15, 0.44, 0.0), "fabric_ochre", 0.012, Vector3(0.0, 0.0, -36.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.06, 0.17, 0.132), Vector3(0.15, 0.44, 0.0), "fabric_ochre", 0.012, Vector3(0.0, 0.0, -36.0))
+			elif not is_gold_a:
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.09, 0.16, 0.105), Vector3(0.22, 0.39, 0.0), "roof_berry_red", 0.015, Vector3(0.0, 0.0, -36.0))
+			# 宽大扇形斧颊 + 亮色锋利刃口
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.20, 0.28, 0.086), Vector3(0.30, 0.33, 0.0), head_r, 0.022, Vector3(0.0, 0.0, -36.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.085, 0.35, 0.056), Vector3(0.41, 0.25, 0.0), edge_r, 0.014, Vector3(0.0, 0.0, -36.0), "palette", 0)
+
+		"shovel", "shovel_flimsy", "shovel_golden":
+			# 园艺尖头铲（XY平面45°清晰剪影：左下镂空珊瑚D型握把 + 橡木长柄 + 金属踏肩 + 宽阔尖头桃心铲斗！）
+			var blade_r: String = "wood_cedar" if clean_id.ends_with("_flimsy") else ("brass_gold" if clean_id.ends_with("_golden") else "iron_dark")
+			var grip_r: String = p_ramp if (not p_ramp.is_empty() and clean_id == "shovel") else ("wood_dark" if clean_id.ends_with("_flimsy") else ("brass_gold" if clean_id.ends_with("_golden") else "roof_berry_red"))
+			var trim_r: String = "wood_oak" if clean_id.ends_with("_flimsy") else ("wall_butter" if clean_id.ends_with("_golden") else "stone_slate")
+			# 镂空D型握把（清晰可见中间空洞）
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.032, 0.032, Vector3(-0.49, -0.31, 0.0), Vector3(-0.31, -0.49, 0.0), grip_r, 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.028, 0.028, Vector3(-0.48, -0.32, 0.0), Vector3(-0.35, -0.25, 0.0), grip_r, 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.028, 0.028, Vector3(-0.32, -0.48, 0.0), Vector3(-0.25, -0.35, 0.0), grip_r, 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.034, 0.034, Vector3(-0.35, -0.25, 0.0), Vector3(-0.25, -0.35, 0.0), grip_r, 6)
+			# 主木杆 + 金属套筒
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.044, 0.040, Vector3(-0.30, -0.30, 0.0), Vector3(0.14, 0.14, 0.0), "wood_oak", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.052, 0.052, Vector3(0.06, 0.06, 0.0), Vector3(0.16, 0.16, 0.0), trim_r, 8)
+			# 宽大金属踏肩 + 宽阔凹面尖头铲斗（绕Z=-45°使宽铲面正对视角！）
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.32, 0.068, 0.088), Vector3(0.16, 0.16, 0.0), trim_r, 0.015, Vector3(0.0, 0.0, -45.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.28, 0.26, 0.062), Vector3(0.28, 0.28, 0.0), blade_r, 0.022, Vector3(0.0, 0.0, -45.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.20, 0.20, 0.052), Vector3(0.41, 0.41, 0.0), blade_r, 0.016, Vector3(0.0, 0.0, 0.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.06, 0.24, 0.072), Vector3(0.29, 0.29, 0.01), trim_r, 0.012, Vector3(0.0, 0.0, -45.0))
+
+		"slingshot", "slingshot_golden":
+			# 树杈弹弓（XY平面饱满对称Y叉 + 青绿缠把 + 紧绷珊瑚红双皮筋 + 皮革弹兜）
+			var fork_r: String = "brass_gold" if clean_id.ends_with("_golden") else "wood_cedar"
+			var sling_grip: String = p_ramp if (not p_ramp.is_empty() and clean_id == "slingshot") else "fabric_teal"
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.054, 0.048, Vector3(0.0, -0.08, 0.0), Vector3(0.0, 0.22, 0.0), fork_r, 8)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.12, 0.13, 0.12), Vector3(0.0, 0.06, 0.0), sling_grip, 0.018)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.046, 0.038, Vector3(0.0, 0.20, 0.0), Vector3(-0.22, 0.54, 0.0), fork_r, 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.046, 0.038, Vector3(0.0, 0.20, 0.0), Vector3(0.22, 0.54, 0.0), fork_r, 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.022, 0.020, Vector3(-0.21, 0.50, 0.0), Vector3(-0.05, 0.48, -0.07), "fabric_coral", 6)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.022, 0.020, Vector3(0.21, 0.50, 0.0), Vector3(0.05, 0.48, -0.07), "fabric_coral", 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.09, 0.065), Vector3(0.0, 0.48, -0.07), "wood_dark", 0.014)
+
+		"vault_pole":
+			# 跨河竹节撑杆（XY平面45°修长撑杆 + 3道竹节环 + 鲜明珊瑚红握把缠带 + 双端黄铜包头与圆头垫）
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.046, 0.040, Vector3(-0.48, -0.34, 0.0), Vector3(0.50, 0.64, 0.0), "wall_butter", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.060, 0.060, Vector3(-0.10, 0.04, 0.0), Vector3(0.12, 0.26, 0.0), "fabric_coral", 8)
+			for t_node in [0.22, 0.76]:
+				var pn := Vector3(-0.48, -0.34, 0.0).lerp(Vector3(0.50, 0.64, 0.0), t_node)
+				var pd := Vector3(0.028, 0.028, 0.0)
+				UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.056, 0.056, pn - pd, pn + pd, "wood_dark", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.062, 0.058, Vector3(-0.52, -0.38, 0.0), Vector3(-0.44, -0.30, 0.0), "brass_gold", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.058, 0.066, Vector3(0.46, 0.60, 0.0), Vector3(0.54, 0.68, 0.0), "brass_gold", 8)
+
+		"ladder":
+			# 便携杉木爬梯（XY平面微斜-14°正对镜头：清晰双侧杉木长梁 + 四级厚实橡木扁横档 + 镂空梯格 + 黄铜铆钉！）
+			var ang_l := deg_to_rad(-14.0)
+			var u_l := Vector3(-sin(ang_l), cos(ang_l), 0.0)
+			var v_l := Vector3(cos(ang_l), sin(ang_l), 0.0)
+			var lc := Vector3(0.04, 0.38, 0.0)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.082, 1.04, 0.082), lc - v_l * 0.22, "wood_cedar", 0.016, Vector3(0.0, 0.0, -14.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.082, 1.04, 0.082), lc + v_l * 0.22, "wood_cedar", 0.016, Vector3(0.0, 0.0, -14.0))
+			for r_i in range(4):
+				var t_r := -0.34 + float(r_i) * 0.225
+				var rp := lc + u_l * t_r
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.40, 0.072, 0.068), rp, "wood_oak", 0.012, Vector3(0.0, 0.0, -14.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.032, 0.046, 0.046), rp - v_l * 0.26, "brass_gold", 0.008, Vector3(0.0, 0.0, -14.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.032, 0.046, 0.046), rp + v_l * 0.26, "brass_gold", 0.008, Vector3(0.0, 0.0, -14.0))
 
 		"caught_fish", "caught_fish_gold", "caught_fish_coral", "caught_fish_teal":
 			# 钓起渔获欢呼举鱼造型（丰满鱼身 + 奶油鱼腹 + 背鳍胸鳍 + 燕尾 + 深铁像素鱼眼，零纯黑）
@@ -601,15 +744,15 @@ static func build_handheld_prop_node(
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	root.add_child(mi)
 
-	if clean_id == "fishing_rod":
+	if clean_id.begins_with("fishing_rod"):
 		var rod_tip := Node3D.new()
 		rod_tip.name = "RodTipAnchor"
 		rod_tip.position = Vector3(0.0, 0.88, 1.46)
 		root.add_child(rod_tip)
 		var lure_ctx: UgcProceduralAssetBuilder.BuildCtx = UgcProceduralAssetBuilder.BuildCtx.new(catalog)
-		UgcProceduralAssetBuilder.add_tapered_limb(lure_ctx, 0.012, 0.010, Vector3(0.0, 0.88, 1.46), Vector3(0.0, 0.60, 1.46), "wall_cream", 4)
-		UgcProceduralAssetBuilder.add_chamfer_box(lure_ctx, Vector3(0.09, 0.10, 0.09), Vector3(0.0, 0.56, 1.46), "fabric_coral", 0.02)
-		UgcProceduralAssetBuilder.add_chamfer_box(lure_ctx, Vector3(0.075, 0.07, 0.075), Vector3(0.0, 0.49, 1.46), "wall_cream", 0.015)
+		UgcProceduralAssetBuilder.add_tapered_limb(lure_ctx, 0.026, 0.022, Vector3(0.0, 0.88, 1.46), Vector3(0.0, 0.44, 1.46), "iron_dark", 6)
+		UgcProceduralAssetBuilder.add_chamfer_box(lure_ctx, Vector3(0.145, 0.115, 0.145), Vector3(0.0, 0.42, 1.46), "fabric_coral", 0.032)
+		UgcProceduralAssetBuilder.add_chamfer_box(lure_ctx, Vector3(0.130, 0.095, 0.130), Vector3(0.0, 0.33, 1.46), "wall_cream", 0.028)
 		var lure_mesh := ArrayMesh.new()
 		if int(lure_ctx.counts["palette"]) > 0:
 			var lst: SurfaceTool = lure_ctx.sts["palette"]

@@ -9,6 +9,7 @@ class_name IsleHud
 ## - Top-center: Clean Millennium LCD toast & Day-1 onboarding whisper strip.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
@@ -23,6 +24,10 @@ signal pockets_pressed()
 signal tools_pressed()
 signal map_pressed()
 signal context_action_pressed()
+signal decor_mode_pressed()
+signal home_storage_pressed()
+signal exit_interior_pressed()
+signal recenter_camera_pressed()
 
 var db: IsleContentDBScript
 var tile_map: IsleTileMapScript
@@ -38,16 +43,28 @@ var player_moving: bool = false
 var context_prompt_label: String = ""
 var modal_blocking: bool = false
 var dialogue_open: bool = false
+var in_interior: bool = false
+var interior_editable: bool = false
+var home_stage: int = 0
 
 var _phone_btn: MBtn
 var _pockets_btn: MBtn
 var _tools_btn: MBtn
 var _ctx_btn: MBtn
+var _decor_btn: MBtn
+var _storage_btn: MBtn
+var _exit_in_btn: MBtn
+var _recenter_btn: MBtn
 
 var _minimap_tex: ImageTexture = null
 var _minimap_rect: Rect2 = Rect2()
 var _toast_text: String = ""
 var _toast_ttl: float = 0.0
+var _toast_vis_t: float = 0.0
+var _catch_card: Dictionary = {}
+var _catch_card_ttl: float = 0.0
+var _catch_vis_t: float = 0.0
+var _thumb_baker_ref: Variant = null
 var _idle_sec: float = 0.0
 var _chrome_alpha: float = 1.0
 var _last_mouse_pos: Vector2 = Vector2.ZERO
@@ -79,6 +96,26 @@ func _ready() -> void:
 	_ctx_btn.pressed.connect(func() -> void: context_action_pressed.emit())
 	add_child(_ctx_btn)
 
+	_decor_btn = MBtn.new("house_edit", "3D 布置房间", "mint", Vector2(66, 34), false, "布置")
+	_decor_btn.visible = false
+	_decor_btn.pressed.connect(func() -> void: decor_mode_pressed.emit())
+	add_child(_decor_btn)
+
+	_storage_btn = MBtn.new("package", "居家仓库", "normal", Vector2(66, 34), false, "仓库")
+	_storage_btn.visible = false
+	_storage_btn.pressed.connect(func() -> void: home_storage_pressed.emit())
+	add_child(_storage_btn)
+
+	_exit_in_btn = MBtn.new("logout", "走出家门", "normal", Vector2(36, 34), true, "")
+	_exit_in_btn.visible = false
+	_exit_in_btn.pressed.connect(func() -> void: exit_interior_pressed.emit())
+	add_child(_exit_in_btn)
+
+	_recenter_btn = MBtn.new("pin", "镜头居中角色", "normal", Vector2(36, 34), true, "")
+	_recenter_btn.visible = false
+	_recenter_btn.pressed.connect(func() -> void: recenter_camera_pressed.emit())
+	add_child(_recenter_btn)
+
 
 func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClockScript, p_stamina: IsleStaminaScript, p_miles: IsleNookMilesScript, p_onb: IsleOnboardingScript, p_pockets: IslePocketsScript) -> void:
 	db = p_db
@@ -109,6 +146,24 @@ func rebuild_minimap_texture() -> void:
 	var col_dock := Color("#B89268")
 	var col_path := Color("#D9C59A")
 	var col_tent := Color("#F08A5D")
+	var col_shop := Color("#5F8EA8")
+	var season_id := clock.get_season_id() if clock != null else "summer"
+	if season_id == "winter":
+		col_sea = Color("#6B9BB2")
+		col_river = Color("#6FA4BA")
+		col_beach = Color("#DFD8C6")
+		col_l1 = Color("#E2E9F2")
+		col_l2 = Color("#CEDAE8")
+		col_l3 = Color("#B8C8DC")
+		col_path = Color("#CDBFA4")
+	elif season_id == "autumn":
+		col_l1 = Color("#D8B87A")
+		col_l2 = Color("#C49D5E")
+		col_l3 = Color("#AD8246")
+	elif season_id == "spring":
+		col_l1 = Color("#C4DE9F")
+		col_l2 = Color("#AACA84")
+		col_l3 = Color("#8FB46A")
 
 	for z in range(h):
 		for x in range(w):
@@ -136,13 +191,15 @@ func rebuild_minimap_texture() -> void:
 	for p_v in tile_map.placements.values():
 		var p := p_v as Dictionary
 		var k := String(p.get("kind", ""))
-		if k == "player_tent" or k == "villager_tent":
+		if k in ["player_tent", "player_house", "villager_tent", "shop_t1"]:
 			var px := int(p.get("cx", 0))
 			var pz := int(p.get("cz", 0))
-			for dz in range(3):
-				for dx in range(3):
+			var sz_i := 4 if k in ["player_house", "shop_t1"] else 3
+			var mc := col_tent if (k == "player_tent" or k == "player_house") else (col_shop if k == "shop_t1" else Color("#E4A876"))
+			for dz in range(sz_i):
+				for dx in range(sz_i):
 					if tile_map.in_bounds(px + dx, pz + dz):
-						img.set_pixel(px + dx, pz + dz, col_tent if k == "player_tent" else Color("#E4A876"))
+						img.set_pixel(px + dx, pz + dz, mc)
 
 	_minimap_tex = ImageTexture.create_from_image(img)
 	queue_redraw()
@@ -154,14 +211,42 @@ func show_toast(msg: String, duration: float = 2.6) -> void:
 	queue_redraw()
 
 
+func clear_toast() -> void:
+	_toast_text = ""
+	_toast_ttl = 0.0
+	_catch_card.clear()
+	_catch_card_ttl = 0.0
+	queue_redraw()
+
+
+func show_catch_card(item_id: String, disp_name: String, cm_val: float, quip: String, is_new: bool, streak: int, thumb_baker: Variant = null, full_pocket: bool = false, variant_badge: String = "", variant: String = "") -> void:
+	_thumb_baker_ref = thumb_baker
+	_catch_card = {
+		"item_id": item_id,
+		"name": disp_name,
+		"cm": cm_val,
+		"quip": quip,
+		"is_new": is_new,
+		"streak": streak,
+		"full_pocket": full_pocket,
+		"variant_badge": variant_badge,
+		"variant": variant,
+	}
+	_catch_card_ttl = 4.0
+	_toast_text = ""
+	_toast_ttl = 0.0
+	queue_redraw()
+
+
 func set_context_prompt(label: String) -> void:
-	if context_prompt_label == label:
+	var eff := "" if (in_interior and label == "走出家门") else label
+	if context_prompt_label == eff:
 		return
-	context_prompt_label = label
-	if label.is_empty() or modal_blocking or dialogue_open:
+	context_prompt_label = eff
+	if eff.is_empty() or modal_blocking or dialogue_open:
 		_ctx_btn.visible = false
 	else:
-		_ctx_btn.display_label = label
+		_ctx_btn.display_label = eff
 		_ctx_btn.visible = true
 		_layout_controls()
 
@@ -182,6 +267,37 @@ func _layout_controls() -> void:
 	else:
 		_phone_btn.set_key_size(Vector2(40.0, 40.0))
 		_phone_btn.position = Vector2(m, m)
+
+	# Icon-first indoor quick pills OR outdoor RimWorld free-camera recenter icon key!
+	var show_in := in_interior and not modal_blocking and not dialogue_open
+	var in_x := (_phone_btn.position.x + _phone_btn.size.x + 8.0) if _phone_btn.visible else m
+	var in_h := 30.0 if _is_compact else 34.0
+	var in_y := roundf(m + (3.0 if not _is_compact else 0.0))
+	_recenter_btn.visible = (not in_interior) and phone_unlocked and not modal_blocking and not dialogue_open
+	if _recenter_btn.visible:
+		_recenter_btn.icon_only = true
+		_recenter_btn.set_key_size(Vector2(30.0 if _is_compact else 36.0, in_h))
+		_recenter_btn.position = Vector2(roundf(in_x), in_y)
+	_decor_btn.visible = show_in and interior_editable
+	if _decor_btn.visible:
+		_decor_btn.icon_only = _is_compact
+		_decor_btn.display_label = "" if _is_compact else "布置"
+		_decor_btn.set_key_size(Vector2(30.0 if _is_compact else 66.0, in_h))
+		_decor_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _decor_btn.position.x + _decor_btn.size.x + 6.0
+	_storage_btn.visible = show_in and interior_editable and home_stage >= 1
+	if _storage_btn.visible:
+		_storage_btn.icon_only = _is_compact
+		_storage_btn.display_label = "" if _is_compact else "仓库"
+		_storage_btn.set_key_size(Vector2(30.0 if _is_compact else 66.0, in_h))
+		_storage_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _storage_btn.position.x + _storage_btn.size.x + 6.0
+	_exit_in_btn.visible = show_in
+	if _exit_in_btn.visible:
+		_exit_in_btn.icon_only = true
+		_exit_in_btn.display_label = ""
+		_exit_in_btn.set_key_size(Vector2(30.0 if _is_compact else 36.0, in_h))
+		_exit_in_btn.position = Vector2(roundf(in_x), in_y)
 
 	var hide_bottom := modal_blocking or dialogue_open
 	_pockets_btn.visible = not hide_bottom
@@ -220,8 +336,18 @@ func _process(delta: float) -> void:
 		_layout_controls()
 	if _toast_ttl > 0.0:
 		_toast_ttl = maxf(0.0, _toast_ttl - delta)
+		_toast_vis_t = move_toward(_toast_vis_t, 1.0, delta / 0.17)
 		if _toast_ttl <= 0.0:
 			_toast_text = ""
+	else:
+		_toast_vis_t = move_toward(_toast_vis_t, 0.0, delta / 0.13)
+	if _catch_card_ttl > 0.0:
+		_catch_card_ttl = maxf(0.0, _catch_card_ttl - delta)
+		_catch_vis_t = move_toward(_catch_vis_t, 1.0, delta / 0.19)
+		if _catch_card_ttl <= 0.0:
+			_catch_card.clear()
+	else:
+		_catch_vis_t = move_toward(_catch_vis_t, 0.0, delta / 0.14)
 	var mp := get_viewport().get_mouse_position()
 	if mp.distance_to(_last_mouse_pos) > 8.0 or modal_blocking or dialogue_open or player_moving:
 		_idle_sec = 0.0
@@ -237,10 +363,19 @@ func _process(delta: float) -> void:
 	_pockets_btn.modulate.a = _chrome_alpha
 	_tools_btn.modulate.a = _chrome_alpha
 	_ctx_btn.modulate.a = _chrome_alpha
+	_decor_btn.modulate.a = _chrome_alpha
+	_storage_btn.modulate.a = _chrome_alpha
+	_exit_in_btn.modulate.a = _chrome_alpha
+	_recenter_btn.modulate.a = _chrome_alpha
 	_ctx_btn.visible = (not context_prompt_label.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	_phone_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
+	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	_pockets_btn.visible = not modal_blocking and not dialogue_open
 	_tools_btn.visible = not modal_blocking and not dialogue_open
+	var show_in := in_interior and not modal_blocking and not dialogue_open
+	_decor_btn.visible = show_in and interior_editable
+	_storage_btn.visible = show_in and interior_editable and home_stage >= 1
+	_exit_in_btn.visible = show_in
 	queue_redraw()
 
 
@@ -256,7 +391,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _should_draw_minimap() -> bool:
-	if _is_compact or modal_blocking or dialogue_open or _minimap_tex == null:
+	if in_interior or _is_compact or modal_blocking or dialogue_open or _minimap_tex == null:
 		return false
 	if minimap_mode == 2:
 		return false
@@ -287,7 +422,7 @@ func _draw() -> void:
 			draw_texture(ic, Vector2(roundf(r.position.x + 8.0), roundf(r.position.y + (sh - 12.0) * 0.5)))
 		var stxt := "%d/10" % stamina.current
 		var ty := roundf(r.position.y + (sh + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-		draw_string(f, Vector2(roundf(r.position.x + 24.0), ty), stxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(roundf(r.position.x + 24.0), ty), stxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		if not _is_compact:
 			M.draw_segmented_meter(self, Rect2(roundf(r.position.x + 68.0), roundf(r.position.y + 13.0), 78.0, 14.0), float(stamina.current) / 10.0, 10, M.COL_METER)
 
@@ -303,9 +438,9 @@ func _draw() -> void:
 			var lcd_h := Rect2(hr.position.x + 20.0, hr.position.y + 4.0, hw - 26.0, 20.0)
 			M.draw_lcd_screen(self, lcd_h, false, false)
 			var hy := roundf(lcd_h.position.y + (20.0 + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			draw_string(f, Vector2(roundf(lcd_h.position.x + 7.0), hy), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+			M.draw_text(self, f, Vector2(roundf(lcd_h.position.x + 7.0), hy), hint, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 
-	# 3. Bottom-left Millennium Dark Oscilloscope Clock / Date / Weather Console!
+	# 3. Bottom-left Warm Light Millennium Clock / Date / Weather Console (cozy daylight/snow harmony!)
 	if not dialogue_open and clock != null:
 		var dt := clock.get_datetime()
 		var hm := clock.get_time_hm_string()
@@ -314,32 +449,31 @@ func _draw() -> void:
 		var wd := db.get_weekday_zh(int(dt.get("weekday", 0))) if db != null else ""
 		var band := clock.get_time_band()
 		var w_icon := "moon" if band == "night" else ("snow" if clock.get_season_id() == "winter" else "sun")
-		var w_col := Color("#8FB8E6") if band == "night" else M.COL_GOLD
 		if _is_compact:
-			var clk_a := maxf(0.58, _chrome_alpha)
+			var clk_a := maxf(0.66, _chrome_alpha)
 			var label := "%s · %d/%d %s" % [hm, mon, day_n, wd.substr(1) if wd.length() > 1 else wd]
-			var cw := roundf(maxf(138.0, f.get_string_size(label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 36.0))
+			var cw := roundf(maxf(140.0, M.measure_text_px(label, 12) + 38.0))
 			var cr := Rect2(m, roundf(vs.y - m - 30.0), cw, 30.0)
-			if clk_a >= 0.9:
+			if clk_a >= 0.85:
 				M.draw_chassis(self, cr, false, M.COL_PANEL)
 			var sc := Rect2(cr.position.x + 4.0, cr.position.y + 4.0, cr.size.x - 8.0, cr.size.y - 8.0)
-			M.draw_lcd_screen(self, sc, true, false)
+			M.draw_lcd_screen(self, sc, false, false)
 			var ic := M.get_duotone_icon(w_icon, 12, false)
 			if ic != null:
 				draw_texture(ic, Vector2(roundf(sc.position.x + 6.0), roundf(sc.position.y + 5.0)), Color(1, 1, 1, clk_a))
 			var ty := roundf(sc.position.y + (sc.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			draw_string(f, Vector2(roundf(sc.position.x + 22.0), ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(M.COL_SCOPE_INK.r, M.COL_SCOPE_INK.g, M.COL_SCOPE_INK.b, clk_a))
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 22.0), ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, clk_a))
 		else:
-			var cr := Rect2(m, roundf(vs.y - m - 62.0), 208.0, 58.0)
+			var cr := Rect2(m, roundf(vs.y - m - 62.0), 204.0, 58.0)
 			M.draw_chassis(self, cr, false, M.COL_PANEL)
 			var sc := Rect2(cr.position.x + 6.0, cr.position.y + 6.0, cr.size.x - 12.0, cr.size.y - 12.0)
-			M.draw_lcd_screen(self, sc, true, true)
-			draw_string(f, Vector2(roundf(sc.position.x + 10.0), roundf(sc.position.y + 25.0)), hm, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, M.COL_SCOPE_INK)
+			M.draw_lcd_screen(self, sc, false, true)
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 10.0), roundf(sc.position.y + 25.0)), hm, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, M.COL_INK_DEEP)
 			var ic := M.get_duotone_icon(w_icon, 12, false)
 			if ic != null:
 				draw_texture(ic, Vector2(roundf(sc.end.x - 20.0), roundf(sc.position.y + 8.0)))
 			var date_s := "%d月%d日 %s" % [mon, day_n, wd]
-			draw_string(f, Vector2(roundf(sc.position.x + 10.0), roundf(sc.position.y + 40.0)), date_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 10.0), roundf(sc.position.y + 40.0)), date_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 			M.draw_led(self, Vector2(roundf(sc.end.x - 16.0), roundf(sc.end.y - 14.0)), true)
 
 	# 4. Bottom-right Live Clickable Pixel Minimap in Millennium Hardware Bezel (1320 only!)
@@ -354,12 +488,49 @@ func _draw() -> void:
 		draw_rect(Rect2(px - 3.0, py - 3.0, 6.0, 6.0), M.COL_LINE, true)
 		draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_HOT, true)
 
-	# 5. Top-center Millennium LCD Toast Notification
-	if _toast_ttl > 0.0 and not _toast_text.is_empty():
+	# 5. Top-center ACNH Catch Showcase Card OR Millennium LCD Toast Notification ($animate smooth ease-out glide!)
+	if _catch_card_ttl > 0.0 and not _catch_card.is_empty():
+		var c_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _catch_vis_t))
+		var c_slide := roundf((1.0 - c_ease) * -14.0)
+		var cw_c := 316.0 if _is_compact else 412.0
+		var ch_c := 62.0 if _is_compact else 74.0
+		var cr_c := Rect2(roundf((vs.x - cw_c) * 0.5), m + 2.0 + c_slide, cw_c, ch_c)
+		M.draw_chassis(self, cr_c, true, M.COL_PANEL)
+		var lcd_c := Rect2(cr_c.position.x + 6.0, cr_c.position.y + 6.0, cr_c.size.x - 12.0, cr_c.size.y - 12.0)
+		M.draw_lcd_screen(self, lcd_c, false, true)
+		var tsz_c := 42.0 if _is_compact else 50.0
+		var tx_c := lcd_c.position.x + 6.0
+		var ty_c := roundf(lcd_c.position.y + (lcd_c.size.y - tsz_c) * 0.5)
+		M._draw_chamfer_rect(self, tx_c, ty_c, tsz_c, tsz_c, 2.0, M.COL_RULE)
+		draw_rect(Rect2(tx_c + 1.0, ty_c + 1.0, tsz_c - 2.0, tsz_c - 2.0), Color("#F3EFE2"), true)
+		var c_iid := String(_catch_card.get("item_id", ""))
+		var c_var := String(_catch_card.get("variant", ""))
+		var c_th: Texture2D = _thumb_baker_ref.get_thumb(c_iid, c_var) if (_thumb_baker_ref != null and _thumb_baker_ref.has_method("get_thumb")) else null
+		if c_th != null:
+			draw_texture_rect(c_th, Rect2(tx_c + 3.0, ty_c + 3.0, tsz_c - 6.0, tsz_c - 6.0), false)
+		var ix_c := tx_c + tsz_c + 10.0
+		var avail_c := lcd_c.end.x - ix_c - 8.0
+		var title_c := "%s · %.1fcm" % [String(_catch_card.get("name", "")), float(_catch_card.get("cm", 0.0))]
+		var v_badge := String(_catch_card.get("variant_badge", ""))
+		var badge_w := 98.0 if not v_badge.is_empty() else (68.0 if (bool(_catch_card.get("is_new", false)) or int(_catch_card.get("streak", 0)) >= 2) else 0.0)
+		M.draw_text(self, f, Vector2(ix_c, lcd_c.position.y + (18.0 if _is_compact else 22.0)), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+		if not v_badge.is_empty():
+			M.draw_badge_pill(self, Rect2(lcd_c.end.x - 100.0, lcd_c.position.y + 6.0, 94.0, 18.0), "sparkle", v_badge, Color("#FDF4DF"), Color("#DFB553"), Color("#845E18"))
+		elif bool(_catch_card.get("is_new", false)):
+			M.draw_badge_pill(self, Rect2(lcd_c.end.x - 66.0, lcd_c.position.y + 6.0, 60.0, 18.0), "sparkle", "新图鉴", Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+		elif int(_catch_card.get("streak", 0)) >= 2:
+			M.draw_badge_pill(self, Rect2(lcd_c.end.x - 68.0, lcd_c.position.y + 6.0, 62.0, 18.0), "fish", "连钓 %d" % int(_catch_card.get("streak", 0)), Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+		var sub_c := String(_catch_card.get("quip", ""))
+		if bool(_catch_card.get("full_pocket", false)):
+			sub_c = "口袋已满！已收录图鉴并暂先放生～"
+		M.draw_text(self, f, Vector2(ix_c, lcd_c.end.y - (8.0 if _is_compact else 12.0)), M.fit_text_px(sub_c, avail_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	elif _toast_ttl > 0.0 and not _toast_text.is_empty():
+		var t_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _toast_vis_t))
+		var t_slide := roundf((1.0 - t_ease) * -10.0)
 		var tw := roundf(f.get_string_size(_toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 36.0)
-		var ty_top := m + (34.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0)
+		var ty_top := m + (34.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0) + t_slide
 		var tr := Rect2(roundf((vs.x - tw) * 0.5), ty_top, tw, 30.0)
 		M.draw_chassis(self, tr, true, M.COL_PANEL)
 		M.draw_led(self, Vector2(tr.position.x + 8.0, tr.position.y + 11.0), true)
 		var base_y := roundf(tr.position.y + (30.0 + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-		draw_string(f, Vector2(roundf(tr.position.x + 22.0), base_y), _toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(roundf(tr.position.x + 22.0), base_y), _toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)

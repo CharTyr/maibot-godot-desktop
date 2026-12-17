@@ -169,8 +169,8 @@ static func get_equipped_tool_info(pockets: IslePocketsScript, db: IsleContentDB
 	}
 
 
-static func consume_equipped_durability(pockets: IslePocketsScript, db: IsleContentDBScript, nook_miles: IsleNookMilesScript = null) -> Dictionary:
-	## Decrements durability by 1 ONLY on effective ACNH actions; unbreakable tools (durability_max == 0) never break!
+static func consume_equipped_durability(pockets: IslePocketsScript, db: IsleContentDBScript, _nook_miles: IsleNookMilesScript = null) -> Dictionary:
+	## MaiValley Cozy Policy: ALL tools have NO durability and NEVER break!
 	if pockets == null or db == null:
 		return {"ok": false, "broke": false}
 	var idx := pockets.equipped_slot
@@ -180,19 +180,7 @@ static func consume_equipped_durability(pockets: IslePocketsScript, db: IsleCont
 	if sd.is_empty():
 		return {"ok": false, "broke": false}
 	var iid := String(sd.get("id", ""))
-	var dmax := db.get_durability_max(iid)
-	if dmax <= 0:
-		return {"ok": true, "broke": false, "item_id": iid, "remaining": 0, "unbreakable": true}
-	var cur := int(sd.get("durability", dmax))
-	cur -= 1
-	if cur <= 0:
-		pockets.remove_slot(idx, 1)
-		if nook_miles != null:
-			nook_miles.record_stat("tools_broken", 1)
-		return {"ok": true, "broke": true, "item_id": iid, "remaining": 0}
-	sd["durability"] = cur
-	pockets.slots[idx] = sd
-	return {"ok": true, "broke": false, "item_id": iid, "remaining": cur}
+	return {"ok": true, "broke": false, "item_id": iid, "remaining": 0, "unbreakable": true}
 
 
 func to_dict() -> Dictionary:

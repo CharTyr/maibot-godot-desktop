@@ -217,7 +217,7 @@ func _draw() -> void:
 		draw_rect(Rect2(np_r.position.x + 2.0, np_r.end.y - 5.0, np_w - 4.0, 3.0), _nameplate_bg.darkened(0.24), true)
 		M.draw_led(self, Vector2(np_r.position.x + 8.0, roundf(np_r.position.y + (np_h - 11.0) * 0.5)), true)
 		var ny := roundf(np_r.position.y + (np_h - 3.0 + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-		draw_string(f, Vector2(roundf(np_r.position.x + 22.0), ny), _speaker_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, _nameplate_fg)
+		M.draw_text(self, f, Vector2(roundf(np_r.position.x + 22.0), ny), _speaker_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, _nameplate_fg)
 
 	# Dialogue text inside recessed LCD
 	var fsz := 12 if _is_compact else 24
@@ -229,7 +229,7 @@ func _draw() -> void:
 	var lines := _wrap_text(f, shown_str, fsz, max_w)
 	for i in range(mini(lines.size(), 3)):
 		var ty := roundf(lcd_r.position.y + pad_top + float(i) * line_h + f.get_ascent(fsz))
-		draw_string(f, Vector2(roundf(lcd_r.position.x + pad_x), ty), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_SCREEN_INK)
+		M.draw_text(self, f, Vector2(roundf(lcd_r.position.x + pad_x), ty), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_SCREEN_INK)
 
 	# Bouncing Coral continuation pixel triangle
 	if _text_done and _choices.is_empty():
@@ -264,7 +264,7 @@ func _draw() -> void:
 				draw_rect(Rect2(ax + 4.0, ay + 3.0, 2.0, 2.0), M.COL_HOT, true)
 			var lbl := String(cd.get("label", ""))
 			var ly := roundf(face.position.y + (face.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			draw_string(f, Vector2(roundf(face.position.x + 18.0), ly), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(roundf(face.position.x + 18.0), ly), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
 
 
 func _wrap_text(f: Font, txt: String, fsz: int, max_w: float) -> Array[String]:

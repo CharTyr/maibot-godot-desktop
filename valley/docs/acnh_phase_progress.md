@@ -1,38 +1,24 @@
-# MaiValley × ACNH 100% 完整玩法基线 · 总进度账本
+# MaiValley ACNH 全量玩法推进日志（防压缩持久索引）
 
-> **旧自创玩法归档锚点**：branch `archive/custom-gameplay-stage8` / tag `archive-pre-acnh-stage8` @ `306f9b1`
-> **当前开发分支**：`valley`（本地按阶段提交，未推送）
-> **总体设计文档**：[acnh_master_design.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_master_design.md)
-> **顾问规范留档**：
-> - Opus 5.5 架构：[maivalley_acnh_architecture.md](file:///Users/char/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/15a9d078-83e3-4cd3-96f3-d1a136f9a5d6/maivalley_acnh_architecture.md)
-> - Carbon 美学与 UI：[carbon_aesthetic_ui_spec.md](file:///Users/char/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/354be2b0-aceb-4f36-9ee8-334c1e08a34d/scratch/advisor_specs/carbon_aesthetic_ui_spec.md)
-> - Astra 后端契约：[astra_backend_spec.md](file:///Users/char/.t3/userdata/providers/antigravity/ac0a3dfd6dddb20962cecff6ee5fe65e19d3923be20e52c5ab52ff877f7e4c32/antigravity-acp/brain/354be2b0-aceb-4f36-9ee8-334c1e08a34d/scratch/advisor_specs/astra_backend_spec.md)
+> **铁律**：每推进完一个阶段或关键重构节点，立即更新本文件与对应 `valley/docs/acnh_phases/M*.md` 及 Artifact 镜像，确保上下文压缩后零偏航、零降级、零返工。
 
----
+## 当前进度总览
 
-## 阶段总览（M0 → M8）
+| 阶段 | 范围 | 本地 Commit | 自动化门禁 | 顾问审查状态 |
+|---|---|---|---|---|
+| Pre-ACNH 归档 | 原自定义玩法 Stage 8 封存 | `306f9b1` (`archive/custom-gameplay-stage8`) | — | 已归档 |
+| **M0** | Strangler 底座、递归 lint、TileMap、Chunk、Save v1 | `2cf784a` | `lint 7/7`, `M0 32/32` | ✅ PASS |
+| **M1** | 登岛引导、圆润千禧 UI、48×48 缩略图、DS 双屏掌机 | `40c4cf5` | `lint 7/7`, `M1 100/100` | ✅ Astra v6 PASS |
+| **M2** | 工具、DIY、6 岩石、化石、钓鱼、程序化 3D 虫、博物馆帐篷 | `3d010d9` | `lint 7/7`, `M2 63/63` | ✅ PASS |
+| **M3** | 经济核心、真 3D 室内（帐篷+6 房间+真实家具互动）、实时 3D 软装、144 `.glb` 接回、6 手持工具零耐久、类 RimWorld 自由镜头+点击弹跳气泡、真实动森钓鱼（复用 `valley_fish_generator` + Amanatides-Woo DDA）/捕虫（潜行+黄蜂群+吃药+狼蛛红绿灯）/岩石后坐力/摇钱树直点埋钱/整树移栽/气球昼夜风向、`$animate` 动效与动态视频自检（大头菜/博物馆按指示暂缓） | 已本地提交（见 `git log`） | `lint 7/7`, `M0 32/32`, `M1 100/100`, `M2 79/79`, `M3 79/79` | ✅ **Astra v6 PASS**（24 图 `pure_black=0` + 237 帧 `.mp4` 审看通过） |
+| **M4（进行中）** | **AI-Native 外部 Agent 网关 (`IsleResidentGateway` + AI 程序化创造 3D 物品/家具 `IsleUgcValidator/IsleUgcRegistry`) + 离线自主生活 (`IsleVillagerAutonomy`)** + 10 位原创岛民（8 性格×解包版好感/包装+1/≥750 相框 RNG+10 栋可步入 3D 村民屋）+ 露营地 + 市政厅/小葵/16 拍岛歌/16×16 岛旗/4 条例 + 5 桥 4 坡道真实可走 3D 建设 + NMT 素材离岛 + 8 槽表情轮盘 + 温润 AI 伙伴名录/丝带赠礼卡 | 推进中 | — | ✅ Opus 架构 + Carbon 美术蓝图双定稿 |
+| **M5** | 裁缝店/衣橱换装（复用 `valley_character_wardrobe`）+ 16×16 我的设计画板 + 潜水海洋生物（30+ 深海生物）+ 5 位周常访客（虫师/钓手/地毯商/观星者流星/遇难船长）+ 杂货铺 T2（博物馆按指示暂缓） | 待执行 | — | Carbon M5 复用护栏已定稿 |
+| **M6** | 1–5 星岛屿评价、周六音乐家广场演出、周日 HHA 室内评分与风水奖杯 | 待执行 | — | 待启动 |
+| **M7** | 工程帽 3D 地形改造（7 路/3 层悬崖倒角/挖河瀑布）、8 品种孟德尔花卉遗传、2.0 烹饪+6 农作物、雨日陶俑、博物馆咖啡馆 | 待执行 | — | 待启动 |
+| **M8** | 全年季节活动日历、全模态 `540×360` 终验、365 日长跑 + 故障注入持久化压测、终版实机展示 | 待执行 | — | 待 Astra Final QA |
 
-| 阶段 | 状态 | 阶段文档 | 本地 Commit | 自动化门禁 | 实机 Metal & 顾问验收 |
-|---|---|---|---|---|---|
-| **Archive** | ✅ 完成 | — | `306f9b1` | 全部旧套件全绿 | 旧玩法完整归档 |
-| **M0 绞杀者底座** | ✅ 完成 | [M0.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M0.md) | `2cf784a` | `m0_check 32/32`, `lint 7/7` | 4 张 Metal 原图 `pure_black_px=0`，45° 倒角 SDF 河岸实机验证通过 |
-| **M1 登岛头几天 & 正式切换** | ✅ 完成 | [M1.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M1.md) | `40c4cf5` | `m1_check 100/100`, `lint 7/7` | **GPT-6.3 Astra 终验 PASS**：16 张 Metal 原图 `pure_black_px=0`，圆润千禧 UI + 3D 模型缩略图 + 对称双屏翻盖掌机（280ms 动效） |
-| **M2 工具、DIY、岩石化石与生物图鉴** | ✅ 完成 | [M2.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M2.md) | 提交中 | `m2_check 63/63`, `m1 100/100`, `m0 32/32`, `lint 7/7` | 8 张 Metal 原图 `pure_black_px=0`（157 件 3D 模型缩略图），全套圆润千禧 UI 实机目视核验通过 |
-| **M3 经济、房贷、商店与大头菜** | 🔄 进行中 | [M3.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M3.md) | — | 开发中 | 计划含 10 万次大头菜统计回归 + Metal 双分辨率 + **GPT-6.3 Astra M3 审查** |
-| **M4 村民生态、服务处升级与水上航空** | ⬜ 待开始 | `M4.md` | — | — | 待拍片 |
-| **M5 每周访客、完整博物馆、裁缝店、设计画板与潜水** | ⬜ 待开始 | `M5.md` | — | — | 计划含 Astra 审查 |
-| **M6 1–5 星评价、广场演唱会与快乐家协会** | ⬜ 待开始 | `M6.md` | — | — | 待拍片 |
-| **M7 岛屿创作家 & 2.0 烹饪/作物/陶俑/咖啡馆** | ⬜ 待开始 | `M7.md` | — | — | 待拍片 |
-| **M8 季节活动、540×360 全适配与终验加固** | ⬜ 待开始 | `M8.md` | — | — | 计划含 Astra 终极总审 |
-
----
-
-## 已完成里程碑速览
-
-- **M0 (`2cf784a`)**：绞杀者底座、`IsleSave`/`IsleSession` 原子事务与安全存档、42-acre 45° 倒角地形与 2.5D A* 寻路、直控玩家与像素锁镜头。
-- **M1 (`40c4cf5`, Astra PASS)**：原创角色/物品/里程碑目录、05:00 换日与 30 日补跑、20→40 栈式口袋、露营登岛 7 阶段、圆润千禧硬件 UI + 双色像素图标 + 真实 3D 模型缩略图 + 对称 NDS Lite 翻盖双屏掌机（280ms 动效）。
-- **M2 (本次提交)**：36 DIY 配方 + 32 季节鱼 + 30 程序化 3D 昆虫 + 24 化石 + 157 件实机 3D 缩略图；8 格工具轮盘与精确有效耐久；原子满包 DIY 手作台与批量 `×1..×5`；每日漂流瓶与 5 分钟气球；6 岩石（精确 16,100 铃钱石 8 连击 + 水果碎石次日再生）、发光坑摇钱树、4 星星化石、砍树/树桩、撑杆跳河与梯子爬崖；多栖息地钓鱼与程序化振翅昆虫；博物馆帐篷与馆长墨羽批量鉴定/捐赠（15 件主馆前置）；`IsleSave` v1→v2 迁移链。
-
-## 当前活跃阶段摘要：M3（经济、房贷与 6 房间住宅、5000 格仓库、商店 T1、千禧终端机、大头菜股市与 DIY 改造）
-
-- **正在做**：编写 `M3.md` 并实现 `IsleHome`（5,000 里数移居贷→6 阶段 98k..2,498k 铃钱房贷→6 间可进入 3D 房间与 80→5,000 格仓库+室内网格装修）、`IsleShop`（栗子&松果商店 T1、每日轮换陈列、当日高价热卖 200%、24h 收购箱 80% 次日入 ABD）、`IsleNookStop`（千禧终端机：连续 7 日登录里数、里数兑换含 30/40 口袋与工具轮盘/工具进阶、Nook 网购每日 5 件次日邮寄信箱、ABD 存取款与月息+还贷）、`IsleTurnipMarket`（周日菜芽购入 + 精确 4 种模式波形与马尔可夫转移 + 周日/回拨腐烂 + 10 万次统计测试）、`IsleCustomization`（改色包改造家具/工具刷新耐久），配套全套圆润千禧 UI、实机 Metal 抓拍及 **GPT-6.3 Astra M3 审查**。
+## M3 三方顾问评审核心归档（2026-12-17）
+- **Astra M3 首审（FAIL）**：10×P1（钱包溢丢、同日回拨/丢地/周日抢买绕过大头菜腐烂、网购重放、v2→v3 同日迁移空店、建店/3D 布置/改造缺入口、5 大弹窗无分页、缩窗误售隐藏格、夜箱绕营业时间）+ 13×P2 + 4 像素排版 + 13 测试缺口。
+- **Opus 室内接缝方案**：`IsleOutdoorRoot / IsleInteriorRoot / IslePlayerAvatar` 三分树；`IsleRoomLayout` + `IsleInteriorSpecs` + `IsleInteriorWalk` + `IsleInteriorStage`；`IsleHome` `_v=2` 含 `x2/z2/meta` 保持 `IsleSave` v3 兼容；UTC 高水位时钟；`wallet.credit_bells`/`spend_any`。
+- **Carbon 60KB 工艺复用总纲**：完整核查 144 件 `.glb`/UGC 与 18 张实机截图；明确要求 100% 接回 `RoomShellBuilder`、`valley_owned_decor.gd`、`OutdoorBuildingBuilder`、`block_catalog.json` 27 项家具映射、`ValleyCharacterMaker.from_seed()`、`ValleyPropForge` 6 工具与 13 表情气泡、`ValleyWorldVisuals` 鱼线/红旗/落果，修复信箱吞字「下」、冬日小地图、大头菜坐标图与拍立得滤镜。
+- 详细执行清单见 [M3.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M3.md)。

@@ -35,7 +35,7 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
 
-	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(72, 32), false, "关闭")
+	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(32, 30), true, "")
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
@@ -108,9 +108,9 @@ func _compute_layout() -> void:
 		_pref_btn.position = Vector2(roundf(px + 146.0), roundf(py + ph - pad - 30.0))
 		_suff_btn.position = Vector2(roundf(px + 250.0), roundf(py + ph - pad - 30.0))
 	else:
-		_close_btn.icon_only = false
-		_close_btn.set_key_size(Vector2(72.0, 32.0))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 72.0), roundf(py + 10.0))
+		_close_btn.icon_only = true
+		_close_btn.set_key_size(Vector2(32.0, 30.0))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), roundf(py + 10.0))
 		_pref_btn.set_key_size(Vector2(114.0, 34.0))
 		_suff_btn.set_key_size(Vector2(114.0, 34.0))
 		_pref_btn.position = Vector2(roundf(px + 208.0), roundf(py + ph - pad - 36.0))
@@ -162,7 +162,7 @@ func _draw() -> void:
 			disp_in = disp_in.substr(0, disp_in.length() - 1)
 		disp_in += "…"
 	var itw := f.get_string_size(disp_in, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-	draw_string(f, Vector2(roundf(tag_r.position.x + 22.0 + maxf(0.0, (max_tag_w - itw) * 0.5)), roundf(tag_r.position.y + (tag_r.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), disp_in, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
+	M.draw_text(self, f, Vector2(roundf(tag_r.position.x + 22.0 + maxf(0.0, (max_tag_w - itw) * 0.5)), roundf(tag_r.position.y + (tag_r.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), disp_in, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
 
 	# Right Recessed Dot-Matrix LCD Info Sheet
 	var ix := roundf(pr.end.x + (14.0 if _is_compact else 20.0))
@@ -190,6 +190,6 @@ func _draw() -> void:
 	for i in range(rows.size()):
 		var ty := roundf(iy + 24.0 + float(i) * rh)
 		if ty < iy + ih - 4.0:
-			draw_string(f, Vector2(roundf(ix + 14.0), ty), rows[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if i <= 1 else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(roundf(ix + 14.0), ty), rows[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if i <= 1 else M.COL_SCREEN_DIM)
 			if i < rows.size() - 1:
 				draw_rect(Rect2(ix + 10.0, ty + 8.0, iw - 20.0, 1.0), M.COL_RULE, true)

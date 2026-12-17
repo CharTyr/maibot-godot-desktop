@@ -9,10 +9,11 @@ const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_mod
 
 signal thumbnails_ready()
 
-const TILE_PX: int = 32
+const RENDER_PX: int = 64
+const TILE_PX: int = 48
 const COLS: int = 12
-const CELL_SPAN: float = 3.2
-const FIT_HALF: float = 1.18
+const CELL_SPAN: float = 5.2
+const FIT_HALF: float = 1.44
 const OUTLINE_INK: Color = Color("#422A2D")
 
 var db: IsleContentDBScript
@@ -25,6 +26,7 @@ var _stage: Node3D
 var _cam: Camera3D
 var _cam_basis: Basis
 var _baking: bool = false
+var _bake_queue: Array[Dictionary] = [] # FIFO queue [{id, variant}] drained safely after any active bake!
 
 
 func setup(p_db: IsleContentDBScript, p_catalog: ValleyCatalog) -> void:
@@ -33,10 +35,94 @@ func setup(p_db: IsleContentDBScript, p_catalog: ValleyCatalog) -> void:
 	_cam_basis = Basis.from_euler(Vector3(deg_to_rad(-30.0), deg_to_rad(32.0), 0.0))
 
 
-func get_thumb(item_id: String) -> Texture2D:
+func get_thumb(item_id: String, variant: String = "") -> Texture2D:
+	if not variant.is_empty():
+		var vk := "%s|%s" % [item_id, variant]
+		if textures.has(vk):
+			return textures[vk] as Texture2D
 	if textures.has(item_id):
 		return textures[item_id] as Texture2D
 	return null
+
+
+func queue_bake_item(item_id: String, variant: String = "") -> void:
+	## Safe FIFO queue for runtime UGC items & customized/rare variants (never dropped if _baking is busy!).
+	if db == null or item_id.is_empty():
+		return
+	var clean_v := variant.strip_edges()
+	var key := ("%s|%s" % [item_id, clean_v]) if not clean_v.is_empty() else item_id
+	if textures.has(key):
+		return
+	for q in _bake_queue:
+		if String(q.get("id", "")) == item_id and String(q.get("variant", "")) == clean_v:
+			return
+	_bake_queue.append({"id": item_id, "variant": clean_v})
+	if not _baking and is_ready:
+		_drain_bake_queue_async()
+
+
+func _drain_bake_queue_async() -> void:
+	if _baking or _bake_queue.is_empty():
+		return
+	if DisplayServer.get_name() == "headless":
+		_bake_queue.clear()
+		return
+	var next_req := _bake_queue.pop_front() as Dictionary
+	var iid := String(next_req.get("id", ""))
+	var var_s := String(next_req.get("variant", ""))
+	await _bake_single_async(iid, var_s)
+	if not _bake_queue.is_empty():
+		_drain_bake_queue_async()
+
+
+func bake_variant_async(item_id: String, variant: String) -> void:
+	if db == null or variant.is_empty() or DisplayServer.get_name() == "headless":
+		return
+	var vk := "%s|%s" % [item_id, variant]
+	if textures.has(vk):
+		return
+	if _baking:
+		queue_bake_item(item_id, variant)
+		return
+	await _bake_single_async(item_id, variant)
+	if not _bake_queue.is_empty():
+		_drain_bake_queue_async()
+
+
+func _bake_single_async(item_id: String, variant: String = "") -> void:
+	if db == null or item_id.is_empty() or DisplayServer.get_name() == "headless":
+		return
+	var key := ("%s|%s" % [item_id, variant]) if not variant.is_empty() else item_id
+	if textures.has(key):
+		return
+	_baking = true
+	_ensure_studio()
+	_vp.size = Vector2i(RENDER_PX, RENDER_PX)
+	_cam.size = CELL_SPAN
+	_cam.global_transform = Transform3D(_cam_basis, _cam_basis.z * 42.0)
+	for ch in _stage.get_children():
+		ch.free()
+	var model := IsleItemModelForgeScript.build_item_model(item_id, db, catalog, variant)
+	_apply_thumb_showcase_pose(model, item_id)
+	var aabb := _compute_aabb(model)
+	var center := aabb.position + aabb.size * 0.5
+	var half_m := maxf(0.18, maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) * 0.56)
+	var holder := Node3D.new()
+	holder.scale = Vector3.ONE * (FIT_HALF / half_m)
+	model.position = -center
+	holder.add_child(model)
+	_stage.add_child(holder)
+	_vp.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	await RenderingServer.frame_post_draw
+	await RenderingServer.frame_post_draw
+	var img: Image = _vp.get_texture().get_image() if (_vp != null and _vp.get_texture() != null) else null
+	if img != null and not img.is_empty():
+		textures[key] = ImageTexture.create_from_image(_finalize_pixel_outline(img))
+	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	for ch in _stage.get_children():
+		ch.free()
+	_baking = false
+	thumbnails_ready.emit()
 
 
 func bake_all_async() -> void:
@@ -60,7 +146,7 @@ func bake_all_async() -> void:
 
 	_ensure_studio()
 	var rows := maxi(1, int(ceil(float(ids.size()) / float(COLS))))
-	_vp.size = Vector2i(COLS * TILE_PX, rows * TILE_PX)
+	_vp.size = Vector2i(COLS * RENDER_PX, rows * RENDER_PX)
 	_cam.size = float(rows) * CELL_SPAN
 	_cam.global_transform = Transform3D(_cam_basis, _cam_basis.z * 42.0)
 
@@ -76,6 +162,7 @@ func bake_all_async() -> void:
 		var anchor := _cam_basis.x * cx + _cam_basis.y * cy
 
 		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog)
+		_apply_thumb_showcase_pose(model, iid)
 		var aabb := _compute_aabb(model)
 		var center := aabb.position + aabb.size * 0.5
 		var half_m := maxf(0.18, maxf(aabb.size.x, maxf(aabb.size.y, aabb.size.z)) * 0.56)
@@ -97,7 +184,7 @@ func bake_all_async() -> void:
 			var iid := ids[idx]
 			var col := idx % COLS
 			var row := idx / COLS
-			var tile := atlas.get_region(Rect2i(col * TILE_PX, row * TILE_PX, TILE_PX, TILE_PX))
+			var tile := atlas.get_region(Rect2i(col * RENDER_PX, row * RENDER_PX, RENDER_PX, RENDER_PX))
 			var outlined := _finalize_pixel_outline(tile)
 			textures[iid] = ImageTexture.create_from_image(outlined)
 	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -106,6 +193,8 @@ func bake_all_async() -> void:
 	_baking = false
 	is_ready = true
 	thumbnails_ready.emit()
+	if not _bake_queue.is_empty():
+		_drain_bake_queue_async()
 
 
 func _ensure_studio() -> void:
@@ -126,17 +215,17 @@ func _ensure_studio() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color(0.2, 0.2, 0.2, 0.0)
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#EDE6D8")
-	env.ambient_light_energy = 0.85
+	env.ambient_light_color = Color("#E5DDD0")
+	env.ambient_light_energy = 0.66
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
 	var we := WorldEnvironment.new()
 	we.environment = env
 	_vp.add_child(we)
 
 	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-42.0, -28.0, 0.0)
-	sun.light_color = Color("#FFF8EC")
-	sun.light_energy = 1.15
+	sun.rotation_degrees = Vector3(-38.0, -34.0, 0.0)
+	sun.light_color = Color("#FFF4E2")
+	sun.light_energy = 0.94
 	sun.shadow_enabled = false
 	_vp.add_child(sun)
 
@@ -157,6 +246,13 @@ func ensure_baked() -> void:
 		bake_all_async()
 	while not is_ready:
 		await thumbnails_ready
+
+
+static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
+	## Fishing rods point along +Z in hand for water aiming; turn broadside in the 48x48 thumb studio
+	## so the arched bamboo rod, spinning reel, taut fishing line & coral/cream bobber read unmistakably!
+	if item_id in ["tool_flimsy_rod", "tool_rod", "tool_golden_rod"]:
+		model.rotation_degrees = Vector3(0.0, -76.0, 0.0)
 
 
 func _compute_aabb(node: Node3D) -> AABB:
@@ -188,33 +284,64 @@ func _accumulate_aabb(cur: Node, parent_xf: Transform3D, state: Dictionary) -> v
 
 
 static func _finalize_pixel_outline(src: Image) -> Image:
-	var w := src.get_width()
-	var h := src.get_height()
-	var out := Image.create(w, h, false, Image.FORMAT_RGBA8)
+	## Tight-crops the 3D render silhouette and aspect-fits it into 44x44 centered inside 48x48,
+	## then adds a crisp 1px #422A2D pixel-art outline (zero wasted margin, zero pure black!).
+	var sw := src.get_width()
+	var sh := src.get_height()
+	var min_x := sw
+	var min_y := sh
+	var max_x := -1
+	var max_y := -1
+	for y in range(sh):
+		for x in range(sw):
+			if src.get_pixel(x, y).a >= 0.45:
+				if x < min_x: min_x = x
+				if x > max_x: max_x = x
+				if y < min_y: min_y = y
+				if y > max_y: max_y = y
+
+	var out := Image.create(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8)
 	out.fill(Color(0.2, 0.2, 0.2, 0.0))
+	if max_x < min_x or max_y < min_y:
+		return out
+
+	var crop_w := max_x - min_x + 1
+	var crop_h := max_y - min_y + 1
+	var cropped := src.get_region(Rect2i(min_x, min_y, crop_w, crop_h))
+	var max_inner := TILE_PX - 4 # 44px inside 48px -> 2px clean margin for 1px outline!
+	var sc := float(max_inner) / float(maxi(crop_w, crop_h))
+	var dw := maxi(4, int(roundf(float(crop_w) * sc)))
+	var dh := maxi(4, int(roundf(float(crop_h) * sc)))
+	cropped.resize(dw, dh, Image.INTERPOLATE_NEAREST)
+
+	var ox := (TILE_PX - dw) / 2
+	var oy := (TILE_PX - dh) / 2
 	var solid := PackedByteArray()
-	solid.resize(w * h)
+	solid.resize(TILE_PX * TILE_PX)
 	solid.fill(0)
-	for y in range(h):
-		for x in range(w):
-			var c := src.get_pixel(x, y)
+	for y in range(dh):
+		for x in range(dw):
+			var c := cropped.get_pixel(x, y)
 			if c.a >= 0.45:
-				solid[y * w + x] = 1
-				# Strictly floor pure black -> warm ink
-				var r := maxf(c.r, 0.16)
-				var g := maxf(c.g, 0.12)
-				var b := maxf(c.b, 0.12)
-				out.set_pixel(x, y, Color(r, g, b, 1.0))
-	# Crisp 4-neighbor 1px #422A2D pixel-art outline around the 3D model silhouette!
-	for y in range(h):
-		for x in range(w):
-			if solid[y * w + x] == 1:
+				var tx := ox + x
+				var ty := oy + y
+				if tx >= 1 and tx < TILE_PX - 1 and ty >= 1 and ty < TILE_PX - 1:
+					solid[ty * TILE_PX + tx] = 1
+					var r := maxf(c.r, 0.16)
+					var g := maxf(c.g, 0.12)
+					var b := maxf(c.b, 0.12)
+					out.set_pixel(tx, ty, Color(r, g, b, 1.0))
+
+	# Crisp 4-neighbor 1px #422A2D pixel-art outline around the tight-fitted 3D silhouette!
+	for y in range(TILE_PX):
+		for x in range(TILE_PX):
+			if solid[y * TILE_PX + x] == 1:
 				continue
 			var adj := false
-			if x > 0 and solid[y * w + x - 1] == 1: adj = true
-			elif x < w - 1 and solid[y * w + x + 1] == 1: adj = true
-			elif y > 0 and solid[(y - 1) * w + x] == 1: adj = true
-			elif y < h - 1 and solid[(y + 1) * w + x] == 1: adj = true
+			if x > 0 and solid[y * TILE_PX + x - 1] == 1: adj = true
+			elif x < TILE_PX - 1 and solid[y * TILE_PX + x + 1] == 1: adj = true
+			elif y > 0 and solid[(y - 1) * TILE_PX + x] == 1: adj = true
+			elif y < TILE_PX - 1 and solid[(y + 1) * TILE_PX + x] == 1: adj = true
 			if adj:
 				out.set_pixel(x, y, OUTLINE_INK)
 	return out

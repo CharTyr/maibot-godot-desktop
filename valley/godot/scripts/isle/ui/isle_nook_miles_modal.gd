@@ -42,7 +42,7 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
 
-	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(72, 32), false, "关闭")
+	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(32, 30), true, "")
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
@@ -106,11 +106,11 @@ func _compute_layout() -> void:
 		_claim_all_btn.set_key_size(Vector2(62.0, 26.0))
 		_claim_all_btn.position = Vector2(roundf(_close_btn.position.x - 68.0), roundf(py + 6.0))
 	else:
-		_close_btn.icon_only = false
-		_close_btn.set_key_size(Vector2(72.0, 32.0))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 72.0), roundf(py + 10.0))
+		_close_btn.icon_only = true
+		_close_btn.set_key_size(Vector2(32.0, 30.0))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), roundf(py + 10.0))
 		_claim_all_btn.display_label = "全部领取"
-		_claim_all_btn.set_key_size(Vector2(96.0, 32.0))
+		_claim_all_btn.set_key_size(Vector2(96.0, 30.0))
 		_claim_all_btn.position = Vector2(roundf(_close_btn.position.x - 104.0), roundf(py + 10.0))
 
 	_plus_rects.clear()
@@ -191,7 +191,7 @@ func _draw() -> void:
 	var ic_st := M.get_duotone_icon("nook_stamp", 12, false)
 	if ic_st != null:
 		draw_texture(ic_st, Vector2(roundf(m_pill.position.x + 7.0), roundf(m_pill.position.y + (m_pill.size.y - 12.0) * 0.5)))
-	draw_string(f, Vector2(roundf(m_pill.position.x + 23.0), roundf(m_pill.position.y + (m_pill.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), ms, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
+	M.draw_text(self, f, Vector2(roundf(m_pill.position.x + 23.0), roundf(m_pill.position.y + (m_pill.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), ms, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
 
 	# Upper: 5 daily Miles+ Mechanical Keycap Cards (Gold normally, Mint pressed when ready!)
 	var cards := nook_miles.active_plus_cards if nook_miles != null else []
@@ -210,7 +210,7 @@ func _draw() -> void:
 				var tw := f.get_string_size(m_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 6.0
 				var tag_r := Rect2(roundf(face.end.x - tw - 3.0), roundf(face.position.y + 3.0), tw, 14.0)
 				draw_rect(tag_r, Color("#A86B22"), true)
-				draw_string(f, Vector2(roundf(tag_r.position.x + 3.0), roundf(tag_r.position.y + 11.0)), m_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#FFFDF8"))
+				M.draw_text(self, f, Vector2(roundf(tag_r.position.x + 3.0), roundf(tag_r.position.y + 11.0)), m_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#FFFDF8"))
 
 			var ic_px := 12 if _is_compact else 24
 			var ic := M.get_duotone_icon(String(cd.get("icon", "nook_stamp")), ic_px, false)
@@ -222,14 +222,14 @@ func _draw() -> void:
 			while title_s.length() > 3 and f.get_string_size(title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x > max_tw:
 				title_s = title_s.substr(0, title_s.length() - 1)
 			var lw := f.get_string_size(title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-			draw_string(f, Vector2(roundf(face.position.x + maxf(4.0, (face.size.x - lw) * 0.5)), roundf(face.position.y + (34.0 if _is_compact else 52.0))), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if ready else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(roundf(face.position.x + maxf(4.0, (face.size.x - lw) * 0.5)), roundf(face.position.y + (34.0 if _is_compact else 52.0))), title_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if ready else M.COL_INK_DEEP)
 
 			var prog := nook_miles.get_plus_card_progress(i) if nook_miles != null else 0
 			var tgt := int(cd.get("target", 1))
 			var rew := int(cd.get("reward", 100)) * mult
 			var sub_s := ("领取 +%d" % rew if _is_compact else "点此领 +%d" % rew) if ready else ("%d/%d +%d" % [mini(prog, tgt), tgt, rew] if _is_compact else "%d/%d · +%d" % [mini(prog, tgt), tgt, rew])
 			var sw := f.get_string_size(sub_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-			draw_string(f, Vector2(roundf(face.position.x + maxf(4.0, (face.size.x - sw) * 0.5)), roundf(face.end.y - (7.0 if _is_compact else 10.0))), sub_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if ready else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(roundf(face.position.x + maxf(4.0, (face.size.x - sw) * 0.5)), roundf(face.end.y - (7.0 if _is_compact else 10.0))), sub_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if ready else M.COL_SCREEN_DIM)
 
 	# Lower: Deeply Recessed Dot-Matrix LCD Bay holding Stamp Milestone Cards
 	M.draw_lcd_screen(self, _list_rect, false, true)
@@ -259,7 +259,7 @@ func _draw() -> void:
 			continue
 		# Sub-chassis plate inside the LCD well
 		M.draw_chassis(self, cr, false, M.COL_PANEL)
-		draw_string(f, Vector2(roundf(cr.position.x + 10.0), roundf(cr.position.y + 18.0)), String(md.get("name", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(roundf(cr.position.x + 10.0), roundf(cr.position.y + 18.0)), String(md.get("name", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		var cur_stat := nook_miles.get_stat(String(md.get("stat", "")))
 		var tiers: Array = md.get("tiers", []) as Array
 		var stamp_sz := 36.0 if _is_compact else 56.0
@@ -275,7 +275,7 @@ func _draw() -> void:
 				var sf := M.draw_keycap(self, sr, "mint", false, false)
 				var cl_s := "领取"
 				var clw := f.get_string_size(cl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-				draw_string(f, Vector2(roundf(sf.position.x + (sf.size.x - clw) * 0.5), roundf(sf.position.y + (sf.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), cl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK)
+				M.draw_text(self, f, Vector2(roundf(sf.position.x + (sf.size.x - clw) * 0.5), roundf(sf.position.y + (sf.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), cl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK)
 				_tier_hit_boxes.append({"rect": sr, "mid": mid, "tier": ti})
 			elif claimed:
 				M.draw_lcd_screen(self, sr, false, false)
@@ -285,11 +285,11 @@ func _draw() -> void:
 				var d_s := nook_miles.get_tier_claim_date(mid, ti)
 				if not _is_compact and not d_s.is_empty():
 					var dw := f.get_string_size(d_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-					draw_string(f, Vector2(roundf(sr.position.x + (stamp_sz - dw) * 0.5), roundf(sr.end.y - 7.0)), d_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+					M.draw_text(self, f, Vector2(roundf(sr.position.x + (stamp_sz - dw) * 0.5), roundf(sr.end.y - 7.0)), d_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 			else:
 				draw_rect(sr, M.COL_RULE, true)
 				draw_rect(Rect2(sr.position.x + 1.0, sr.position.y + 1.0, sr.size.x - 2.0, sr.size.y - 2.0), Color("#E5DFD0"), true)
 				var tgt := int(td.get("target", 1))
 				var ps := "%d" % tgt if _is_compact else "%d/%d" % [mini(cur_stat, tgt), tgt]
 				var pw2 := f.get_string_size(ps, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-				draw_string(f, Vector2(roundf(sr.position.x + maxf(2.0, (stamp_sz - pw2) * 0.5)), roundf(sr.position.y + (stamp_sz + f.get_ascent(12) - f.get_descent(12)) * 0.5)), ps, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(roundf(sr.position.x + maxf(2.0, (stamp_sz - pw2) * 0.5)), roundf(sr.position.y + (stamp_sz + f.get_ascent(12) - f.get_descent(12)) * 0.5)), ps, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)

@@ -1,0 +1,673 @@
+extends RefCounted
+class_name IsleHome
+## Complete ACNH Player Home Progression & Real 3D Room Layout Authority (_v=2):
+##   - Stage 0 (Canvas Tent) -> Relocation Fee (5,000 Miles or 49,800 Bells)
+##   - Stages 1..7 (House Loans: 98k -> 198k -> 348k -> 548k -> 758k -> 1,248k -> 2,498k Bells)
+##   - 6 Enterable 3D Rooms: main, back, left, right, upstairs, basement (0.5m cell placement via IsleRoomLayout!)
+##   - Storage Ladder: 80 -> 120 -> 240 -> 320 -> 400 -> 800 -> 1,600 -> 2,400 -> 3,200 -> 4,000 -> 5,000!
+##   - Atomic storage/pocket <-> 3D room ops preserving full variant & meta (zero duplication or loss!).
+
+const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
+const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
+
+const HOUSE_STAGES: Array[Dictionary] = [
+	{"stage": 0, "name": "露营帐篷", "loan": 0, "storage": 0, "rooms": ["main"]},
+	{"stage": 1, "name": "温馨初建小屋", "loan": 98000, "storage": 80, "rooms": ["main"]},
+	{"stage": 2, "name": "宽敞主厅小屋", "loan": 198000, "storage": 120, "rooms": ["main"]},
+	{"stage": 3, "name": "二居室住宅（+后室）", "loan": 348000, "storage": 240, "rooms": ["main", "back"]},
+	{"stage": 4, "name": "三居室住宅（+左室）", "loan": 548000, "storage": 320, "rooms": ["main", "back", "left"]},
+	{"stage": 5, "name": "四居室住宅（+右室）", "loan": 758000, "storage": 400, "rooms": ["main", "back", "left", "right"]},
+	{"stage": 6, "name": "双层海岛洋房（+二楼）", "loan": 1248000, "storage": 800, "rooms": ["main", "back", "left", "right", "upstairs"]},
+	{"stage": 7, "name": "满级海岛豪宅（+地下室）", "loan": 2498000, "storage": 1600, "rooms": ["main", "back", "left", "right", "upstairs", "basement"]},
+]
+
+const STORAGE_UPGRADES: Array[Dictionary] = [
+	{"tier": 1, "cost": 500000, "capacity": 2400},
+	{"tier": 2, "cost": 700000, "capacity": 3200},
+	{"tier": 3, "cost": 900000, "capacity": 4000},
+	{"tier": 4, "cost": 1200000, "capacity": 5000},
+]
+
+const ROOM_NAMES_ZH := {
+	"main": "主厅",
+	"back": "后室",
+	"left": "左室",
+	"right": "右室",
+	"upstairs": "二楼",
+	"basement": "地下室",
+}
+
+const VALID_ROOF_COLORS: Array[String] = [
+	"terracotta", "moss_green", "slate_blue", "berry_red", "honey_ochre", "lavender",
+]
+
+var stage: int = 0 # 0 = Tent, 1..7 = House stages
+var loan_balance: int = 0
+var storage_upgrade_tier: int = 0 # 0..4 (post-Stage-7 storage expansions up to 5000!)
+var pending_upgrade_stage: int = -1 # Scheduled next-day construction!
+var roof_color: String = "terracotta"
+var siding_style: String = "cream_wood"
+var door_style: String = "arched_oak"
+
+var storage_items: Array[Dictionary] = [] # [{id, qty, durability, variant, meta}]
+var migration_overflow: Array[Dictionary] = [] # Evacuated v1 room items when tent or storage is full (zero loss!)
+var rooms: Dictionary = {} # room_id -> {theme, floor_pattern, wallpaper, flooring, items: Array[{uid, id, x2, z2, rot, variant, meta}]}
+var _furn_seq: int = 0
+
+
+func _init() -> void:
+	reset_fresh(0)
+
+
+func reset_fresh(_seed: int = 0) -> void:
+	stage = 0
+	loan_balance = 0
+	storage_upgrade_tier = 0
+	pending_upgrade_stage = -1
+	roof_color = "terracotta"
+	siding_style = "cream_wood"
+	door_style = "arched_oak"
+	storage_items.clear()
+	migration_overflow.clear()
+	_furn_seq = 0
+	rooms = {
+		"main": _default_room_dict("main"),
+	}
+
+
+func _default_room_dict(room_id: String) -> Dictionary:
+	return {
+		"theme": String(IsleInteriorSpecsScript.DEFAULT_THEME_BY_ROOM.get(room_id, "oak_warm")),
+		"floor_pattern": -1,
+		"wallpaper": "warm_plaster",
+		"flooring": "oak_plank",
+		"items": [],
+	}
+
+
+func get_storage_capacity() -> int:
+	if stage <= 0:
+		return 0
+	var base := int(HOUSE_STAGES[clampi(stage, 0, 7)]["storage"])
+	if storage_upgrade_tier > 0 and storage_upgrade_tier <= STORAGE_UPGRADES.size():
+		return int(STORAGE_UPGRADES[storage_upgrade_tier - 1]["capacity"])
+	return base
+
+
+func get_storage_used_count() -> int:
+	var total := 0
+	for s in storage_items:
+		total += maxi(1, int(s.get("qty", 1)))
+	return total
+
+
+func get_unlocked_rooms() -> Array[String]:
+	var raw: Array = HOUSE_STAGES[clampi(stage, 0, 7)]["rooms"] as Array
+	var out: Array[String] = []
+	for r in raw:
+		out.append(String(r))
+	return out
+
+
+func get_room_spec(room_id: String) -> Dictionary:
+	var unlocked: Array[String] = get_unlocked_rooms()
+	var rid := room_id if unlocked.has(room_id) else "main"
+	return IsleInteriorSpecsScript.site_room_spec("home:player", rid, {
+		"home_stage": stage,
+		"rooms": rooms,
+		"unlocked_rooms": unlocked,
+		"title_zh": "我的露营帐篷" if stage <= 0 else ("我的家 · " + String(ROOM_NAMES_ZH.get(rid, rid))),
+	})
+
+
+func get_room_mask_info(room_id: String) -> Dictionary:
+	return IsleInteriorSpecsScript.build_mask_info(get_room_spec(room_id))
+
+
+func pay_relocation_fee(onboarding: IsleOnboardingScript, wallet: IsleWalletScript, use_miles: bool, nook_miles: IsleNookMilesScript = null) -> Dictionary:
+	if onboarding == null or wallet == null:
+		return {"ok": false, "reason": "missing_dep"}
+	if onboarding.relocation_paid or stage >= 1:
+		return {"ok": false, "reason": "already_paid"}
+	if use_miles:
+		var cost_m := onboarding.relocation_debt_miles
+		if not wallet.spend_miles(cost_m):
+			return {"ok": false, "reason": "insufficient_miles"}
+	else:
+		var cost_b := onboarding.relocation_debt_bells
+		if not wallet.spend_any(cost_b):
+			return {"ok": false, "reason": "insufficient_bells"}
+	onboarding.relocation_paid = true
+	onboarding.relocation_debt_miles = 0
+	onboarding.relocation_debt_bells = 0
+	if nook_miles != null:
+		nook_miles.record_stat("relocation_paid", 1)
+	return {"ok": true, "relocation_paid": true}
+
+
+func request_house_upgrade(onboarding: IsleOnboardingScript, immediate: bool = false, tile_map: IsleTileMapScript = null) -> Dictionary:
+	if onboarding == null or not onboarding.relocation_paid:
+		return {"ok": false, "reason": "relocation_unpaid"}
+	if loan_balance > 0:
+		return {"ok": false, "reason": "loan_unpaid", "remaining": loan_balance}
+	if stage >= 7:
+		return {"ok": false, "reason": "max_house_stage"}
+	if pending_upgrade_stage > stage:
+		return {"ok": false, "reason": "upgrade_already_pending"}
+	var next_st := stage + 1
+	pending_upgrade_stage = next_st
+	if immediate:
+		return complete_pending_upgrade(tile_map)
+	return {"ok": true, "scheduled_stage": next_st, "next_loan": int(HOUSE_STAGES[next_st]["loan"])}
+
+
+func complete_pending_upgrade(tile_map: IsleTileMapScript = null) -> Dictionary:
+	if pending_upgrade_stage <= stage or pending_upgrade_stage > 7:
+		return {"ok": false, "reason": "no_pending_upgrade"}
+	stage = pending_upgrade_stage
+	pending_upgrade_stage = -1
+	loan_balance = int(HOUSE_STAGES[stage]["loan"])
+	for rid in get_unlocked_rooms():
+		if not rooms.has(rid):
+			rooms[rid] = _default_room_dict(rid)
+	if tile_map != null:
+		for pk in tile_map.placements.keys():
+			var p := tile_map.placements[pk] as Dictionary
+			var k := String(p.get("kind", ""))
+			if k == "player_tent" or k == "player_house":
+				p["kind"] = "player_house"
+				p["house_stage"] = stage
+				p["roof_color"] = roof_color
+				tile_map.placements[pk] = p
+				break
+	return {"ok": true, "stage": stage, "loan_balance": loan_balance, "storage_capacity": get_storage_capacity()}
+
+
+func pay_loan(amount: int, wallet: IsleWalletScript, from_abd: bool = true, nook_miles: IsleNookMilesScript = null) -> Dictionary:
+	if wallet == null or amount <= 0:
+		return {"ok": false, "reason": "invalid_amount"}
+	if loan_balance <= 0:
+		return {"ok": false, "reason": "no_loan"}
+	var pay := mini(amount, loan_balance)
+	if from_abd:
+		if wallet.abd_bells < pay:
+			return {"ok": false, "reason": "insufficient_abd"}
+		wallet.abd_bells -= pay
+	else:
+		if not wallet.spend_pocket_bells(pay):
+			return {"ok": false, "reason": "insufficient_pocket"}
+	loan_balance -= pay
+	var paid_off := (loan_balance == 0)
+	if paid_off and nook_miles != null:
+		nook_miles.record_stat("loans_paid", 1)
+	return {"ok": true, "paid": pay, "remaining": loan_balance, "paid_off": paid_off}
+
+
+func buy_storage_upgrade(wallet: IsleWalletScript) -> Dictionary:
+	if stage < 7 or loan_balance > 0:
+		return {"ok": false, "reason": "need_paid_max_house"}
+	if storage_upgrade_tier >= STORAGE_UPGRADES.size():
+		return {"ok": false, "reason": "max_storage"}
+	var upg := STORAGE_UPGRADES[storage_upgrade_tier]
+	var cost := int(upg["cost"])
+	if not wallet.spend_any(cost):
+		return {"ok": false, "reason": "insufficient_bells"}
+	storage_upgrade_tier += 1
+	return {"ok": true, "tier": storage_upgrade_tier, "capacity": get_storage_capacity(), "cost": cost}
+
+
+func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> void:
+	var lim := db.get_stack_limit(iid) if db != null else 1
+	if lim > 1:
+		for i in range(storage_items.size()):
+			var st := storage_items[i]
+			if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant and (st.get("meta", {}) as Dictionary) == meta:
+				st["qty"] = int(st.get("qty", 1)) + qty
+				storage_items[i] = st
+				return
+	storage_items.append({
+		"id": iid,
+		"qty": qty,
+		"durability": durability,
+		"variant": variant,
+		"meta": meta.duplicate(true),
+	})
+
+
+func deposit_from_pocket(slot_idx: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
+	if stage <= 0:
+		return {"ok": false, "reason": "need_house_for_storage"}
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	var iid := String(sd.get("id", ""))
+	if db != null and db.item_has_tag(iid, "unsellable"):
+		return {"ok": false, "reason": "cannot_store_key_item"}
+	var qty := maxi(1, int(sd.get("qty", 1)))
+	if get_storage_used_count() + qty > get_storage_capacity():
+		return {"ok": false, "reason": "storage_full"}
+	pockets.remove_slot(slot_idx, qty)
+	var variant := String(sd.get("variant", ""))
+	var meta := sd.get("meta", {}) as Dictionary
+	_append_or_merge_storage(iid, qty, int(sd.get("durability", 0)), variant, meta, db)
+	return {"ok": true, "item_id": iid, "qty": qty}
+
+
+func withdraw_to_pocket(storage_idx: int, qty: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
+	if storage_idx < 0 or storage_idx >= storage_items.size() or qty <= 0:
+		return {"ok": false, "reason": "invalid_index"}
+	var st := storage_items[storage_idx]
+	var iid := String(st.get("id", ""))
+	var have := int(st.get("qty", 1))
+	var take := mini(qty, have)
+	var lim := db.get_stack_limit(iid) if db != null else 1
+	take = mini(take, lim)
+	var variant := String(st.get("variant", ""))
+	var meta := st.get("meta", {}) as Dictionary
+	if not pockets.can_add(iid, take, variant, meta):
+		return {"ok": false, "reason": "pocket_full"}
+	pockets.add_item(iid, take, int(st.get("durability", -1)), variant, meta)
+	if have == take:
+		storage_items.remove_at(storage_idx)
+	else:
+		st["qty"] = have - take
+		storage_items[storage_idx] = st
+	return {"ok": true, "item_id": iid, "qty": take}
+
+
+func apply_interior_op(
+	op: Dictionary,
+	pockets: IslePocketsScript,
+	db: IsleContentDBScript,
+	player_cell2: Vector2i = Vector2i(99999, 99999),
+	tile_map: IsleTileMapScript = null
+) -> Dictionary:
+	## Unified atomic 3D room mutation engine (place / move / stow / set_theme / set_floor_pattern / set_roof_color).
+	## Validates every spatial invariant through IsleRoomLayout.can_place BEFORE mutating storage/pockets!
+	var kind := String(op.get("kind", "")).strip_edges().to_lower()
+	var room_id := String(op.get("room_id", "main"))
+
+	if kind == "set_roof_color":
+		var col := String(op.get("roof_color", "")).strip_edges().to_lower()
+		if not VALID_ROOF_COLORS.has(col):
+			return {"ok": false, "reason": "invalid_roof_color"}
+		roof_color = col
+		if tile_map != null:
+			for pk in tile_map.placements.keys():
+				var p := tile_map.placements[pk] as Dictionary
+				if String(p.get("kind", "")) == "player_house":
+					p["roof_color"] = roof_color
+					tile_map.placements[pk] = p
+					break
+		return {"ok": true, "roof_color": roof_color}
+
+	if not get_unlocked_rooms().has(room_id):
+		return {"ok": false, "reason": "room_locked"}
+	if not rooms.has(room_id):
+		rooms[room_id] = _default_room_dict(room_id)
+	var room_d := rooms[room_id] as Dictionary
+	var r_items: Array = room_d.get("items", []) as Array
+
+	if kind == "set_theme":
+		if stage <= 0:
+			return {"ok": false, "reason": "tent_fixed_shell"}
+		var th_id := String(op.get("theme", ""))
+		if not RoomShellBuilder.has_theme_id(th_id):
+			return {"ok": false, "reason": "invalid_theme"}
+		room_d["theme"] = th_id
+		rooms[room_id] = room_d
+		return {"ok": true, "room_id": room_id, "theme": th_id}
+
+	if kind == "set_floor_pattern":
+		if stage <= 0:
+			return {"ok": false, "reason": "tent_fixed_shell"}
+		var pat := int(op.get("floor_pattern", -1))
+		if pat < -1 or pat > 3:
+			return {"ok": false, "reason": "invalid_floor_pattern"}
+		room_d["floor_pattern"] = pat
+		rooms[room_id] = room_d
+		return {"ok": true, "room_id": room_id, "floor_pattern": pat}
+
+	var mask_info := get_room_mask_info(room_id)
+
+	if kind == "place":
+		var src := String(op.get("source", "pocket")) # "storage" | "pocket"
+		var sidx := int(op.get("source_idx", -1))
+		var x2 := int(op.get("x2", 0))
+		var z2 := int(op.get("z2", 0))
+		var rot := posmod(int(op.get("rot", 0)), 360)
+		var entry: Dictionary = {}
+		if src == "storage":
+			if stage <= 0 or sidx < 0 or sidx >= storage_items.size():
+				return {"ok": false, "reason": "invalid_storage_index"}
+			entry = storage_items[sidx]
+		elif src == "pocket":
+			if pockets == null:
+				return {"ok": false, "reason": "missing_pockets"}
+			entry = pockets.get_slot(sidx)
+			if entry.is_empty():
+				return {"ok": false, "reason": "empty_slot"}
+		else:
+			return {"ok": false, "reason": "invalid_source"}
+
+		var iid := String(entry.get("id", ""))
+		if not _is_decoratable_item(iid, db):
+			return {"ok": false, "reason": "not_decoratable"}
+
+		var check := IsleRoomLayoutScript.can_place(r_items, mask_info, iid, x2, z2, rot, db, "", player_cell2)
+		if not bool(check.get("ok", false)):
+			return check
+
+		var var_s := String(entry.get("variant", ""))
+		var meta_d := (entry.get("meta", {}) as Dictionary).duplicate(true)
+		var dur := int(entry.get("durability", 0))
+		# Deduct 1 from source AFTER full validation
+		if src == "storage":
+			var have := maxi(1, int(entry.get("qty", 1)))
+			if have <= 1:
+				storage_items.remove_at(sidx)
+			else:
+				entry["qty"] = have - 1
+				storage_items[sidx] = entry
+		else:
+			pockets.remove_slot(sidx, 1)
+
+		_furn_seq += 1
+		var rec := {
+			"uid": "rf_%04d" % _furn_seq,
+			"id": iid,
+			"x2": x2,
+			"z2": z2,
+			"rot": rot,
+			"variant": var_s,
+			"durability": dur,
+			"meta": meta_d,
+		}
+		r_items.append(rec)
+		room_d["items"] = r_items
+		rooms[room_id] = room_d
+		return {"ok": true, "placed": rec, "layer": check.get("layer", "floor"), "host_uid": check.get("host_uid", "")}
+
+	if kind == "move":
+		var uid := String(op.get("uid", ""))
+		var idx := _find_room_item_index(r_items, uid)
+		if idx < 0:
+			return {"ok": false, "reason": "not_found"}
+		var cur := r_items[idx] as Dictionary
+		var iid := String(cur.get("id", ""))
+		var nx2 := int(op.get("x2", int(cur.get("x2", 0))))
+		var nz2 := int(op.get("z2", int(cur.get("z2", 0))))
+		var nrot := posmod(int(op.get("rot", int(cur.get("rot", 0)))), 360)
+		var check := IsleRoomLayoutScript.can_place(r_items, mask_info, iid, nx2, nz2, nrot, db, uid, player_cell2)
+		if not bool(check.get("ok", false)):
+			return check
+		cur["x2"] = nx2
+		cur["z2"] = nz2
+		cur["rot"] = nrot
+		r_items[idx] = cur
+		room_d["items"] = r_items
+		rooms[room_id] = room_d
+		return {"ok": true, "moved": cur, "rot": nrot}
+
+	if kind == "stow":
+		var uid := String(op.get("uid", ""))
+		var idx := _find_room_item_index(r_items, uid)
+		if idx < 0:
+			return {"ok": false, "reason": "not_found"}
+		var cur := r_items[idx] as Dictionary
+		var iid := String(cur.get("id", ""))
+		var var_s := String(cur.get("variant", ""))
+		var meta_d := (cur.get("meta", {}) as Dictionary).duplicate(true)
+		var dur := int(cur.get("durability", 0))
+		var prefer_pocket := bool(op.get("prefer_pocket", false))
+		var dest := ""
+		if not prefer_pocket and stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
+			_append_or_merge_storage(iid, 1, dur, var_s, meta_d, db)
+			dest = "storage"
+		elif pockets != null and pockets.can_add(iid, 1, var_s, meta_d):
+			pockets.add_item(iid, 1, dur if dur > 0 else -1, var_s, meta_d)
+			dest = "pocket"
+		elif prefer_pocket and stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
+			_append_or_merge_storage(iid, 1, dur, var_s, meta_d, db)
+			dest = "storage"
+		else:
+			return {"ok": false, "reason": "storage_and_pocket_full"}
+		r_items.remove_at(idx)
+		room_d["items"] = r_items
+		rooms[room_id] = room_d
+		return {"ok": true, "item_id": iid, "dest": dest, "variant": var_s}
+
+	return {"ok": false, "reason": "unknown_interior_op"}
+
+
+func _is_decoratable_item(iid: String, db: IsleContentDBScript) -> bool:
+	if iid.is_empty():
+		return false
+	if db == null or not db.has_item(iid):
+		return false
+	if db.item_has_tag(iid, "unsellable"):
+		return false
+	var cat := db.get_item_category(iid)
+	return cat in ["furniture", "fish", "bug", "fossil", "turnip"]
+
+
+func _find_room_item_index(r_items: Array, uid: String) -> int:
+	for i in range(r_items.size()):
+		if String((r_items[i] as Dictionary).get("uid", "")) == uid:
+			return i
+	return -1
+
+
+# Backwards-compatible convenience wrappers delegating to unified apply_interior_op
+func place_furniture_in_room(room_id: String, slot_idx: int, gx: int, gz: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
+	var x2 := (gx - 4) * 2
+	var z2 := (gz - 4) * 2
+	return apply_interior_op({"kind": "place", "room_id": room_id, "source": "pocket", "source_idx": slot_idx, "x2": x2, "z2": z2, "rot": 0}, pockets, db)
+
+
+func rotate_room_furniture(room_id: String, furn_uid: String, db: IsleContentDBScript = null) -> Dictionary:
+	if not rooms.has(room_id):
+		return {"ok": false, "reason": "room_locked"}
+	var room_d := rooms[room_id] as Dictionary
+	var r_items: Array = room_d.get("items", []) as Array
+	var idx := _find_room_item_index(r_items, furn_uid)
+	if idx < 0:
+		return {"ok": false, "reason": "not_found"}
+	var cur := r_items[idx] as Dictionary
+	var next_rot := posmod(int(cur.get("rot", 0)) + 90, 360)
+	return apply_interior_op({"kind": "move", "room_id": room_id, "uid": furn_uid, "x2": int(cur.get("x2", 0)), "z2": int(cur.get("z2", 0)), "rot": next_rot}, null, db)
+
+
+func stow_room_furniture(room_id: String, furn_uid: String, pockets: IslePocketsScript, db: IsleContentDBScript = null) -> Dictionary:
+	return apply_interior_op({"kind": "stow", "room_id": room_id, "uid": furn_uid}, pockets, db)
+
+
+func spoil_turnips_matching(cur_week_id: int, cur_rollback_id: int, fallback_week_id: int = -1, fallback_rollback_id: int = 0) -> int:
+	## Spoils matching turnip batches in BOTH Home Storage AND Indoor Rooms!
+	var spoiled := 0
+	for i in range(storage_items.size()):
+		var st := storage_items[i]
+		if String(st.get("id", "")) == "turnip":
+			if _is_turnip_meta_spoiled(st.get("meta", {}) as Dictionary, cur_week_id, cur_rollback_id, fallback_week_id, fallback_rollback_id):
+				spoiled += maxi(1, int(st.get("qty", 1)))
+				st["id"] = "turnip_spoiled"
+				st["qty"] = 1
+				st["meta"] = {}
+				storage_items[i] = st
+	for rid in rooms.keys():
+		var rd := rooms[rid] as Dictionary
+		var r_items: Array = rd.get("items", []) as Array
+		var changed := false
+		for j in range(r_items.size()):
+			var it := r_items[j] as Dictionary
+			if String(it.get("id", "")) == "turnip":
+				if _is_turnip_meta_spoiled(it.get("meta", {}) as Dictionary, cur_week_id, cur_rollback_id, fallback_week_id, fallback_rollback_id):
+					spoiled += 1
+					it["id"] = "turnip_spoiled"
+					it["meta"] = {}
+					r_items[j] = it
+					changed = true
+		if changed:
+			rd["items"] = r_items
+			rooms[rid] = rd
+	return spoiled
+
+
+func _is_turnip_meta_spoiled(meta: Dictionary, cur_week_id: int, cur_rollback_id: int, fallback_week_id: int, fallback_rollback_id: int) -> bool:
+	var b_wk := int(meta.get("turnip_week_id", fallback_week_id))
+	var b_rb := int(meta.get("turnip_rollback_id", fallback_rollback_id))
+	if cur_rollback_id > b_rb:
+		return true
+	if b_wk >= 0 and cur_week_id > b_wk:
+		return true
+	return false
+
+
+func spoil_stored_turnips() -> int:
+	return spoil_turnips_matching(999999999, 999999999, 0, 0)
+
+
+func to_dict() -> Dictionary:
+	return {
+		"_v": 2,
+		"stage": stage,
+		"loan_balance": loan_balance,
+		"storage_upgrade_tier": storage_upgrade_tier,
+		"pending_upgrade_stage": pending_upgrade_stage,
+		"roof_color": roof_color,
+		"siding_style": siding_style,
+		"door_style": door_style,
+		"furn_seq": _furn_seq,
+		"storage_items": storage_items.duplicate(true),
+		"migration_overflow": migration_overflow.duplicate(true),
+		"rooms": rooms.duplicate(true),
+	}
+
+
+func from_dict(d: Dictionary) -> void:
+	reset_fresh(0)
+	stage = int(d.get("stage", 0))
+	loan_balance = int(d.get("loan_balance", 0))
+	storage_upgrade_tier = int(d.get("storage_upgrade_tier", 0))
+	pending_upgrade_stage = int(d.get("pending_upgrade_stage", -1))
+	roof_color = String(d.get("roof_color", "terracotta"))
+	siding_style = String(d.get("siding_style", "cream_wood"))
+	door_style = String(d.get("door_style", "arched_oak"))
+	_furn_seq = maxi(0, int(d.get("furn_seq", 0)))
+	storage_items.clear()
+	for sv in (d.get("storage_items", []) as Array):
+		if sv is Dictionary:
+			storage_items.append((sv as Dictionary).duplicate(true))
+	migration_overflow.clear()
+	for mv in (d.get("migration_overflow", []) as Array):
+		if mv is Dictionary and not String((mv as Dictionary).get("id", "")).is_empty():
+			migration_overflow.append((mv as Dictionary).duplicate(true))
+	var rraw := d.get("rooms", {}) as Dictionary
+	var ver := int(d.get("_v", 1))
+	if not rraw.is_empty():
+		rooms = {}
+		for rid_k in rraw.keys():
+			var rid := String(rid_k)
+			var rd_in := rraw[rid_k] as Dictionary
+			var rd_out := _default_room_dict(rid)
+			var th_in := String(rd_in.get("theme", rd_out["theme"]))
+			if RoomShellBuilder.has_theme_id(th_in):
+				rd_out["theme"] = th_in
+			rd_out["floor_pattern"] = clampi(int(rd_in.get("floor_pattern", -1)), -1, 3)
+			rd_out["wallpaper"] = String(rd_in.get("wallpaper", "warm_plaster"))
+			rd_out["flooring"] = String(rd_in.get("flooring", "oak_plank"))
+			var out_items: Array = []
+			var in_items: Array = rd_in.get("items", []) as Array
+			var mask_info: Dictionary = IsleInteriorSpecsScript.build_mask_info(get_room_spec(rid)) if ver < 2 else {}
+			var mig_db: IsleContentDBScript = null
+			if ver < 2 and not in_items.is_empty():
+				mig_db = IsleContentDBScript.new()
+				mig_db.load_all()
+			for it_v in in_items:
+				if not (it_v is Dictionary):
+					continue
+				var it := (it_v as Dictionary).duplicate(true)
+				if not it.has("x2") or not it.has("z2"):
+					var gx := int(it.get("gx", 4))
+					var gz := int(it.get("gz", 4))
+					var pref_x2 := (gx - 4) * 2
+					var pref_z2 := (gz - 4) * 2
+					var rot_m := posmod(int(it.get("rot", 0)), 360)
+					if not mask_info.is_empty():
+						var sp := IsleRoomLayoutScript.find_spiral_free_spot(out_items, mask_info, String(it.get("id", "")), pref_x2, pref_z2, rot_m, mig_db)
+						if not bool(sp.get("ok", false)):
+							var sp_rot := IsleRoomLayoutScript.find_spiral_free_spot(out_items, mask_info, String(it.get("id", "")), pref_x2, pref_z2, (rot_m + 90) % 360, mig_db)
+							if bool(sp_rot.get("ok", false)):
+								sp = sp_rot
+								it["rot"] = (rot_m + 90) % 360
+							else:
+								# Never drop items AND never overflow storage capacity: store if space remains, else migration_overflow!
+								var evac := {"id": String(it.get("id", "")), "qty": 1, "durability": 0, "variant": String(it.get("variant", "")), "meta": it.get("meta", {}) if it.get("meta") is Dictionary else {}}
+								if stage >= 1 and get_storage_used_count() < get_storage_capacity():
+									storage_items.append(evac)
+								else:
+									migration_overflow.append(evac)
+								continue
+						pref_x2 = int(sp["x2"])
+						pref_z2 = int(sp["z2"])
+					it["x2"] = pref_x2
+					it["z2"] = pref_z2
+					it.erase("gx")
+					it.erase("gz")
+				if not it.has("meta") or not (it["meta"] is Dictionary):
+					it["meta"] = {}
+				if not it.has("variant"):
+					it["variant"] = ""
+				out_items.append(it)
+			rd_out["items"] = out_items
+			rooms[rid] = rd_out
+	for rid in get_unlocked_rooms():
+		if not rooms.has(rid):
+			rooms[rid] = _default_room_dict(rid)
+
+
+func validate_state() -> Array[String]:
+	var errs: Array[String] = []
+	if stage < 0 or stage > 7:
+		errs.append("invalid_home_stage")
+	if loan_balance < 0:
+		errs.append("negative_loan_balance")
+	if storage_upgrade_tier < 0 or storage_upgrade_tier > STORAGE_UPGRADES.size():
+		errs.append("invalid_storage_upgrade_tier")
+	if storage_upgrade_tier > 0 and stage < 7:
+		errs.append("storage_upgrade_requires_max_stage")
+	if pending_upgrade_stage != -1 and (pending_upgrade_stage != stage + 1 or pending_upgrade_stage > 7):
+		errs.append("invalid_pending_upgrade_stage")
+	if stage == 0 and not storage_items.is_empty():
+		errs.append("storage_items_in_tent_stage")
+	for sv in storage_items:
+		if String(sv.get("id", "")).is_empty() or int(sv.get("qty", 0)) < 1:
+			errs.append("invalid_storage_item")
+			break
+	if stage > 0 and get_storage_used_count() > get_storage_capacity():
+		errs.append("storage_exceeds_capacity")
+	for rid in get_unlocked_rooms():
+		if not rooms.has(rid):
+			errs.append("missing_unlocked_room:" + rid)
+	for rid_k in rooms.keys():
+		var rd := rooms[rid_k] as Dictionary
+		var r_items: Array = rd.get("items", []) as Array
+		var seen_uids: Dictionary = {}
+		for it_v in r_items:
+			if not (it_v is Dictionary):
+				errs.append("invalid_room_item_entry")
+				continue
+			var it := it_v as Dictionary
+			var uid := String(it.get("uid", ""))
+			if uid.is_empty() or seen_uids.has(uid) or String(it.get("id", "")).is_empty():
+				errs.append("invalid_room_item_uid_or_id")
+			seen_uids[uid] = true
+			if not (int(it.get("rot", 0)) in [0, 90, 180, 270]):
+				errs.append("invalid_room_item_rot")
+	return errs

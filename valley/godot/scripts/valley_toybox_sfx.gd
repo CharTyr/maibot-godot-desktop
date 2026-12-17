@@ -267,6 +267,10 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.056
 		"reel_splash":
 			dur = 0.240
+		"fish_nibble":
+			dur = 0.085
+		"fish_bite":
+			dur = 0.285
 		"campfire_crackle":
 			dur = 0.095
 		"door_step":
@@ -383,6 +387,22 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 				var f_rs: float = 340.0 + 460.0 * sin(u_rs * PI * 0.65)
 				ph += TAU * f_rs * inv_sr
 				s = (lp2 * 2.8 + sin(ph) * 0.18) * sin(u_rs * PI) * exp(-t * 7.5) * 0.40
+			"fish_nibble":
+				# Soft, unmistakable ACNH gentle "bloop / don" bobber tap
+				var u_fn: float = clampf(t / dur, 0.0, 1.0)
+				var f_fn: float = lerpf(270.0, 440.0, u_fn * u_fn)
+				ph += TAU * f_fn * inv_sr
+				s = sin(ph) * sin(u_fn * PI) * exp(-t * 24.0) * 0.34
+			"fish_bite":
+				# Distinct heavy submerged "KER-PLUNK!" splash so players can fish purely by ear!
+				lp = lp + 0.24 * (wn - lp)
+				lp2 = lp2 + 0.24 * (lp - lp2)
+				var u_fb: float = clampf(t / dur, 0.0, 1.0)
+				var f_drop: float = lerpf(520.0, 155.0, minf(1.0, t / 0.095))
+				ph += TAU * f_drop * inv_sr
+				var plunk: float = sin(ph) * exp(-t * 16.0) * 0.46
+				var splash_env: float = exp(-pow((t - 0.055) / 0.068, 2.0))
+				s = plunk + lp2 * splash_env * 2.15 * 0.38
 			"campfire_crackle":
 				lp = lp + 0.26 * (wn - lp)
 				var pop_env: float = exp(-pow((t - 0.018) / 0.012, 2.0)) + 0.55 * exp(-pow((t - 0.058) / 0.010, 2.0))

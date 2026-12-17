@@ -1,13 +1,16 @@
 extends Node3D
 class_name IsleWorldProps
 ## Procedural HD-2D 3D renderer for MaiValley ACNH landmarks, active-acre trees/rocks/weeds/items,
-## tents, airport seaplane, plaza campfire, tent placement ghost, and original MaiValley NPCs.
+## OutdoorBuildingBuilder multi-stage houses & shops (with stone plinths & 1.0x GLB doors/windows),
+## prop_camp_tent pavilions, unique ValleyCharacterMaker NPCs, 3D fishing line & ripples,
+## animated mailbox red flag, and parabolic fruit drop arcs.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
+const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 
 var tile_map: IsleTileMapScript
 var catalog: ValleyCatalog
@@ -15,24 +18,40 @@ var db: IsleContentDBScript
 
 var _landmarks_root: Node3D
 var _props_root: Node3D
+var _flora_root: Node3D
 var _npcs_root: Node3D
 var _critters_root: Node3D
+var _fx_root: Node3D
 var _ghost_node: Node3D
 var _seaplane_node: Node3D
+var _seaplane_propeller: Node3D
 var _campfire_flame: Node3D
 var _campfire_light: OmniLight3D
 var _bobber_node: Node3D
+var _fishing_line_mi: MeshInstance3D
+var _splash_ring_a: MeshInstance3D
+var _splash_ring_b: MeshInstance3D
 var _balloon_node: Node3D
 var _balloon_shadow: Node3D
+var _mailbox_flag_pivot: Node3D = null
+var _mailbox_flag_raised: bool = false
 
 var _prop_nodes: Dictionary = {} # placement_id -> Node3D
+var _acre_flora_nodes: Dictionary = {} # Vector2i acre -> Node3D
 var _npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _fish_nodes: Dictionary = {} # shadow_uid -> Node3D
 var _bug_nodes: Dictionary = {} # bug_uid -> Node3D
 var _shake_anims: Dictionary = {} # placement_id -> float remaining_sec
+var _drop_arcs: Array[Dictionary] = [] # [{node, start, end, t, dur}]
+var _craft_puffs: Array[Dictionary] = [] # [{node, vel, t, dur}]
+var _building_footprints: Array[Vector4] = [] # [cx, cz, hx, hz] for meadow_grass bldg_rects/shelter_rects!
 var _mat_palette: ShaderMaterial
+var _mat_line: StandardMaterial3D
+var _mat_splash: StandardMaterial3D
 var _time_acc: float = 0.0
 var _last_center_acre: Vector2i = Vector2i(-99, -99)
+var _last_cam_pitch: float = -28.5
+var _last_cam_yaw: float = 0.0
 
 
 func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleContentDBScript) -> void:
@@ -41,30 +60,152 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleCo
 	db = p_db
 	if catalog != null:
 		_mat_palette = catalog.get_surface_material("palette", "warm", {}, false)
+	_mat_line = StandardMaterial3D.new()
+	_mat_line.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_mat_line.albedo_color = Color("#FAF8F0")
+	_mat_splash = StandardMaterial3D.new()
+	_mat_splash.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_mat_splash.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_mat_splash.albedo_color = Color(0.98, 0.97, 0.94, 0.72)
+
 	_landmarks_root = Node3D.new()
 	_landmarks_root.name = "IsleLandmarks"
 	add_child(_landmarks_root)
 	_props_root = Node3D.new()
 	_props_root.name = "IsleDynamicProps"
 	add_child(_props_root)
+	_flora_root = Node3D.new()
+	_flora_root.name = "IsleAmbientFlora"
+	add_child(_flora_root)
 	_npcs_root = Node3D.new()
 	_npcs_root.name = "IsleNpcs"
 	add_child(_npcs_root)
 	_critters_root = Node3D.new()
 	_critters_root.name = "IsleLivingCritters"
 	add_child(_critters_root)
+	_fx_root = Node3D.new()
+	_fx_root.name = "IsleWorldFx"
+	add_child(_fx_root)
+
+
+func sync_npcs_to_camera(pitch_deg: float, yaw_deg: float) -> void:
+	_last_cam_pitch = pitch_deg
+	_last_cam_yaw = yaw_deg
+	for nid in _npc_actors.keys():
+		var a: ValleyResidentActor = _npc_actors[nid] as ValleyResidentActor
+		if a != null and is_instance_valid(a):
+			a.sync_to_camera(pitch_deg, yaw_deg)
+
+
+func get_npc_actor(npc_id: String) -> ValleyResidentActor:
+	if _npc_actors.has(npc_id) and is_instance_valid(_npc_actors[npc_id]):
+		return _npc_actors[npc_id] as ValleyResidentActor
+	return null
+
+
+func set_mailbox_flag_raised(raised: bool) -> void:
+	_mailbox_flag_raised = raised
+	if _mailbox_flag_pivot != null and is_instance_valid(_mailbox_flag_pivot):
+		_mailbox_flag_pivot.rotation_degrees.z = -4.0 if raised else 82.0
+
+
+func spawn_drop_arc(start_world: Vector3, end_world: Vector3, item_id: String) -> void:
+	if _fx_root == null or DisplayServer.get_name() == "headless":
+		return
+	var node := IsleItemModelForgeScript.build_item_model(item_id, db, catalog)
+	node.scale = Vector3.ONE * 0.78
+	node.position = start_world
+	_fx_root.add_child(node)
+	_drop_arcs.append({"node": node, "start": start_world, "end": end_world, "t": 0.0, "dur": 0.48})
+
+
+func spawn_craft_puffs(world_pos: Vector3) -> void:
+	if _fx_root == null or DisplayServer.get_name() == "headless":
+		return
+	for i in range(4):
+		var ang := float(i) * TAU / 4.0 + 0.4
+		var pf := _make_box_mesh(Vector3(0.28, 0.28, 0.28), Color("#FAF4E6", 0.86), true)
+		pf.position = world_pos + Vector3(cos(ang) * 0.22, 0.75, sin(ang) * 0.22)
+		_fx_root.add_child(pf)
+		_craft_puffs.append({
+			"node": pf,
+			"vel": Vector3(cos(ang) * 0.55, 1.35 + float(i % 2) * 0.35, sin(ang) * 0.55),
+			"t": 0.0,
+			"dur": 0.62,
+		})
+
+
+func sync_ground_building_rects(mat_ground: ShaderMaterial, player_pos: Vector3) -> void:
+	## Uploads up to 8 nearby buildings into meadow_grass.gdshader's bldg_rects & shelter_rects
+	## so wall-root moss/contact transition & roof eaves snow shelter render naturally!
+	if mat_ground == null:
+		return
+	var sorted := _building_footprints.duplicate()
+	sorted.sort_custom(func(a: Vector4, b: Vector4) -> bool:
+		var da := Vector2(a.x - player_pos.x, a.y - player_pos.z).length_squared()
+		var db_sq := Vector2(b.x - player_pos.x, b.y - player_pos.z).length_squared()
+		return da < db_sq
+	)
+	var b_arr: Array[Vector4] = []
+	var b_axes: Array[Vector2] = []
+	var s_arr: Array[Vector4] = []
+	var s_axes: Array[Vector2] = []
+	var lim := mini(8, sorted.size())
+	for i in range(lim):
+		var v: Vector4 = sorted[i] as Vector4
+		b_arr.append(v)
+		b_axes.append(Vector2(1.0, 0.0))
+		s_arr.append(Vector4(v.x, v.y, v.z + 0.55, v.w + 0.55))
+		s_axes.append(Vector2(1.0, 0.0))
+	while b_arr.size() < 8:
+		b_arr.append(Vector4(9999.0, 9999.0, 0.1, 0.1))
+		b_axes.append(Vector2(1.0, 0.0))
+	while s_arr.size() < 20:
+		s_arr.append(Vector4(9999.0, 9999.0, 0.1, 0.1))
+		s_axes.append(Vector2(1.0, 0.0))
+	mat_ground.set_shader_parameter("bldg_count", lim)
+	mat_ground.set_shader_parameter("bldg_rects", b_arr)
+	mat_ground.set_shader_parameter("footprint_axis", b_axes)
+	mat_ground.set_shader_parameter("shelter_count", lim)
+	mat_ground.set_shader_parameter("shelter_rects", s_arr)
+	mat_ground.set_shader_parameter("shelter_axes", s_axes)
 
 
 func rebuild_landmarks(onboarding: IsleOnboardingScript) -> void:
 	for ch in _landmarks_root.get_children():
 		ch.free()
 	_seaplane_node = null
+	_seaplane_propeller = null
 	_campfire_flame = null
 	_campfire_light = null
 	if tile_map == null:
 		return
 	_build_resident_services_tent(onboarding)
 	_build_airport_dock_and_seaplane()
+	_rebuild_building_footprint_cache()
+
+
+func _add_catalog_piece(parent: Node3D, bid: String, pos: Vector3, rot_y_deg: float = 0.0, scale_v: Vector3 = Vector3.ONE, variant: String = "default") -> Node3D:
+	var inst := _instantiate_catalog_block(bid, variant)
+	if inst == null:
+		return null
+	inst.position = pos
+	inst.rotation_degrees.y = rot_y_deg
+	inst.scale = scale_v
+	parent.add_child(inst)
+	return inst
+
+
+func _build_tent_pavilion(parent: Node3D, scale_f: float, variant: String = "default") -> void:
+	## Reuses handcrafted palette-ramped `prop_camp_tent` GLB at >= 1.24x scale (doorway >= 2.45m tall!)
+	if _add_catalog_piece(parent, "prop_camp_tent", Vector3.ZERO, 0.0, Vector3.ONE * scale_f, variant) != null:
+		return
+	# Headless-safe fallback A-frame matching the real doorway proportions (>= 2.5m tall)
+	var hw := 2.2 * scale_f
+	var hd := 1.8 * scale_f
+	var body := _make_box_mesh(Vector3(hw * 2.0, 2.8 * scale_f, hd * 2.0), Color("#F2E8D6"))
+	body.position = Vector3(0.0, 1.4 * scale_f, 0.0)
+	parent.add_child(body)
 
 
 func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
@@ -78,64 +219,84 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 	root.position = Vector3(center_x, base_y, north_z)
 	_landmarks_root.add_child(root)
 
-	# Spacious canvas canopy tent (4.4m wide x 3.2m deep)
-	_add_tent_mesh(root, Vector3(0.0, 0.0, 0.0), Vector2(4.4, 3.1), 2.55, Color(0.95, 0.91, 0.82), Color(0.54, 0.76, 0.60), Color(0.72, 0.52, 0.34))
+	# Spacious palette-ramped Resident Services Pavilion (1.36x so doorway clears 2.875m residents!)
+	_build_tent_pavilion(root, 1.36, "default")
 
-	# Outdoor DIY workbench tree stump on right side of tent
-	var stump := _make_box_mesh(Vector3(0.75, 0.62, 0.75), Color(0.62, 0.43, 0.28))
-	stump.position = Vector3(2.85, 0.31, 0.45)
-	root.add_child(stump)
-	var stump_top := _make_box_mesh(Vector3(0.68, 0.08, 0.68), Color(0.84, 0.71, 0.50))
-	stump_top.position = Vector3(2.85, 0.64, 0.45)
-	root.add_child(stump_top)
+	# Stone perimeter curbing edging the brick Plaza so brick never slices sharply into winter snow!
+	for kx in [-4.0, 0.0, 4.0]:
+		_add_catalog_piece(root, "stone_curb_4m", Vector3(kx, -0.35, -3.45), 0.0, Vector3(0.95, 0.55, 0.16), "default")
+	for kz in [-1.0, 3.0]:
+		_add_catalog_piece(root, "stone_curb_4m", Vector3(-6.15, -0.35, kz), 90.0, Vector3(0.95, 0.55, 0.16), "default")
+		_add_catalog_piece(root, "stone_curb_4m", Vector3(6.15, -0.35, kz), 90.0, Vector3(0.95, 0.55, 0.16), "default")
 
-	# Wooden island bulletin board on left edge of plaza
-	var post_l := _make_box_mesh(Vector3(0.14, 1.35, 0.14), Color(0.56, 0.39, 0.25))
-	post_l.position = Vector3(-3.35, 0.675, 0.65)
-	root.add_child(post_l)
-	var post_r := _make_box_mesh(Vector3(0.14, 1.35, 0.14), Color(0.56, 0.39, 0.25))
-	post_r.position = Vector3(-2.35, 0.675, 0.65)
-	root.add_child(post_r)
-	var board := _make_box_mesh(Vector3(1.18, 0.76, 0.10), Color(0.86, 0.76, 0.60))
-	board.position = Vector3(-2.85, 1.15, 0.65)
-	root.add_child(board)
+	# Crafted MaiValley Plaza Props: wooden lamp posts, hydrangea bushes, sage garden bench, flowerpots!
+	_add_catalog_piece(root, "lantern_pole_wood", Vector3(-4.85, 0.0, 2.35), 18.0, Vector3.ONE * 1.0)
+	_add_catalog_piece(root, "lantern_pole_wood", Vector3(4.85, 0.0, 2.35), -162.0, Vector3.ONE * 1.0)
+	_add_catalog_piece(root, "prop_garden_bench", Vector3(3.65, 0.0, 2.85), -14.0, Vector3.ONE * 0.94, "sage_bench")
+	_add_catalog_piece(root, "env_bush_hydrangea", Vector3(-4.55, 0.0, -0.65), 14.0, Vector3.ONE * 1.0, "pink_hydrangea")
+	_add_catalog_piece(root, "env_bush_hydrangea", Vector3(4.55, 0.0, -0.65), -20.0, Vector3.ONE * 1.0, "lavender_hydrangea")
+	_add_catalog_piece(root, "prop_flowerpots", Vector3(2.95, 0.0, 1.85), -12.0, Vector3.ONE * 0.96)
 
-	# Warm Plaza Campfire south of the tent (lit during onboarding/evening!)
+	# Outdoor DIY workbench potting bench on right side of Resident Services pavilion!
+	if _add_catalog_piece(root, "in_potting_bench", Vector3(3.35, 0.0, 0.55), -18.0, Vector3.ONE * 0.84) == null:
+		var stump := _make_box_mesh(Vector3(0.76, 0.62, 0.76), Color(0.56, 0.39, 0.25))
+		stump.position = Vector3(3.25, 0.31, 0.45); root.add_child(stump)
+
+	# Crafted wooden island bulletin board w/ pitched shingle roof & pinned colorful notes
+	for px_b in [-3.92, -2.88]:
+		var post := _make_box_mesh(Vector3(0.14, 1.56, 0.14), Color(0.54, 0.38, 0.24))
+		post.position = Vector3(px_b, 0.78, 0.72); root.add_child(post)
+	var board_frame := _make_box_mesh(Vector3(1.26, 0.84, 0.12), Color(0.58, 0.40, 0.26))
+	board_frame.position = Vector3(-3.40, 1.20, 0.72); root.add_child(board_frame)
+	var board_cork := _make_box_mesh(Vector3(1.10, 0.68, 0.14), Color(0.86, 0.76, 0.58))
+	board_cork.position = Vector3(-3.40, 1.20, 0.72); root.add_child(board_cork)
+	var board_roof := _make_box_mesh(Vector3(1.42, 0.16, 0.48), Color(0.44, 0.64, 0.52))
+	board_roof.position = Vector3(-3.40, 1.68, 0.72); root.add_child(board_roof)
+	for note_d in [[Vector3(-3.66, 1.26, 0.80), Color(0.96, 0.88, 0.54)], [Vector3(-3.24, 1.16, 0.80), Color(0.94, 0.64, 0.52)]]:
+		var note := _make_box_mesh(Vector3(0.28, 0.24, 0.03), note_d[1] as Color)
+		note.position = note_d[0] as Vector3; root.add_child(note)
+
+	# Sculpted Millennium Nook Stop Terminal ATM kiosk
+	var atm_base := _make_box_mesh(Vector3(0.92, 0.16, 0.78), Color(0.54, 0.50, 0.44))
+	atm_base.position = Vector3(-3.25, 0.08, -0.58); root.add_child(atm_base)
+	var atm_body := _make_box_mesh(Vector3(0.82, 1.54, 0.66), Color(0.89, 0.85, 0.76))
+	atm_body.position = Vector3(-3.25, 0.92, -0.58); root.add_child(atm_body)
+	var atm_bezel := _make_box_mesh(Vector3(0.66, 0.54, 0.10), Color(0.35, 0.33, 0.29))
+	atm_bezel.position = Vector3(-3.25, 1.28, -0.26); root.add_child(atm_bezel)
+	var atm_scr := _make_box_mesh(Vector3(0.56, 0.42, 0.12), Color(0.42, 0.82, 0.62), true)
+	atm_scr.position = Vector3(-3.25, 1.28, -0.24); root.add_child(atm_scr)
+	var atm_key := _make_box_mesh(Vector3(0.58, 0.14, 0.22), Color(0.94, 0.91, 0.84))
+	atm_key.position = Vector3(-3.25, 0.86, -0.22); atm_key.rotation.x = 0.35; root.add_child(atm_key)
+	var atm_canopy := _make_box_mesh(Vector3(0.90, 0.16, 0.78), Color(0.38, 0.66, 0.50))
+	atm_canopy.position = Vector3(-3.25, 1.74, -0.56); root.add_child(atm_canopy)
+
+	# Warm Plaza Campfire south of the pavilion using handcrafted prop_campfire_warm!
 	var fire_root := Node3D.new()
 	fire_root.name = "PlazaCampfire"
-	fire_root.position = Vector3(0.0, 0.0, 3.6)
+	fire_root.position = Vector3(0.0, 0.0, 4.1)
 	root.add_child(fire_root)
-	for i in range(6):
-		var ang := float(i) * TAU / 6.0
-		var stone := _make_box_mesh(Vector3(0.28, 0.20, 0.24), Color(0.58, 0.56, 0.54))
-		stone.position = Vector3(cos(ang) * 0.56, 0.10, sin(ang) * 0.56)
-		stone.rotation.y = ang
-		fire_root.add_child(stone)
-	var log_a := _make_box_mesh(Vector3(0.78, 0.16, 0.16), Color(0.49, 0.32, 0.20))
-	log_a.position = Vector3(0.0, 0.14, 0.0)
-	log_a.rotation.y = 0.55
-	fire_root.add_child(log_a)
-	var log_b := _make_box_mesh(Vector3(0.78, 0.16, 0.16), Color(0.45, 0.29, 0.18))
-	log_b.position = Vector3(0.0, 0.16, 0.0)
-	log_b.rotation.y = -0.65
-	fire_root.add_child(log_b)
+	if _add_catalog_piece(fire_root, "prop_campfire_warm", Vector3.ZERO, 0.0, Vector3.ONE * 0.96) == null:
+		for i in range(8):
+			var ang := float(i) * TAU / 8.0
+			var stone := _make_box_mesh(Vector3(0.28, 0.20, 0.24), Color(0.58, 0.56, 0.52))
+			stone.position = Vector3(cos(ang) * 0.58, 0.10, sin(ang) * 0.58)
+			fire_root.add_child(stone)
 
 	var lit := (onboarding == null or onboarding.phase in [IsleOnboardingScript.PHASE_NAMING_CEREMONY, IsleOnboardingScript.PHASE_DAY1_SLEEP, IsleOnboardingScript.PHASE_ACTIVE])
 	_campfire_flame = Node3D.new()
 	_campfire_flame.visible = lit
 	fire_root.add_child(_campfire_flame)
-	var fl_outer := _make_box_mesh(Vector3(0.36, 0.52, 0.36), Color(0.95, 0.52, 0.24), true)
-	fl_outer.position = Vector3(0.0, 0.42, 0.0)
-	_campfire_flame.add_child(fl_outer)
-	var fl_inner := _make_box_mesh(Vector3(0.22, 0.38, 0.22), Color(0.98, 0.84, 0.42), true)
-	fl_inner.position = Vector3(0.0, 0.46, 0.0)
-	_campfire_flame.add_child(fl_inner)
+	var fl_outer := _make_box_mesh(Vector3(0.32, 0.46, 0.32), Color(0.95, 0.52, 0.24), true)
+	fl_outer.position = Vector3(0.0, 0.42, 0.0); _campfire_flame.add_child(fl_outer)
+	var fl_inner := _make_box_mesh(Vector3(0.18, 0.32, 0.18), Color(0.98, 0.84, 0.42), true)
+	fl_inner.position = Vector3(0.0, 0.46, 0.0); _campfire_flame.add_child(fl_inner)
 
 	_campfire_light = OmniLight3D.new()
-	_campfire_light.position = Vector3(0.0, 1.0, 0.0)
-	_campfire_light.light_color = Color(1.0, 0.72, 0.40)
-	_campfire_light.light_energy = 1.4 if lit else 0.0
-	_campfire_light.omni_range = 7.5
+	_campfire_light.position = Vector3(0.0, 0.95, 0.0)
+	_campfire_light.light_color = Color("#FFAA4A")
+	_campfire_light.light_energy = 0.72 if lit else 0.0
+	_campfire_light.omni_range = 5.2
+	_campfire_light.omni_attenuation = 1.65
 	fire_root.add_child(_campfire_light)
 
 
@@ -147,40 +308,130 @@ func _build_airport_dock_and_seaplane() -> void:
 	root.position = Vector3(wp.x, wp.y, wp.z)
 	_landmarks_root.add_child(root)
 
-	# Teal & warm-cream Airport Welcome Gatehouse right at the northern end of the dock
-	var body := _make_box_mesh(Vector3(4.6, 2.2, 2.6), Color(0.94, 0.90, 0.82))
-	body.position = Vector3(0.0, 1.1, -3.2)
-	root.add_child(body)
-	var roof := _make_box_mesh(Vector3(5.0, 0.45, 3.0), Color(0.33, 0.56, 0.72))
-	roof.position = Vector3(0.0, 2.38, -3.2)
-	root.add_child(roof)
-	var door := _make_box_mesh(Vector3(1.1, 1.5, 0.12), Color(0.42, 0.65, 0.74))
-	door.position = Vector3(0.0, 0.75, -1.88)
-	root.add_child(door)
+	# Genuine MaiValley OutdoorBuildingBuilder Harbor Gatehouse (0.58m stone plinth + 1.0x French glass door!)
+	var gh := Node3D.new()
+	gh.position = Vector3(0.0, 0.0, -3.6)
+	root.add_child(gh)
+	if catalog != null:
+		var gh_spec := {
+			"id": "airport_gatehouse",
+			"pos": [0.0, 0.0, 0.0],
+			"width_m": 5.2,
+			"depth_m": 3.4,
+			"floors": 1,
+			"floor_height_m": 3.50,
+			"plinth_height_m": 0.58,
+			"roof_type": "shed",
+			"roof_height_m": 1.45,
+			"theme": "harbor_navy_inn",
+		}
+		gh.add_child(OutdoorBuildingBuilder.build_building_node(gh_spec, catalog))
+		var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(gh_spec, 0)
+		_add_catalog_piece(gh, "door_double_glass_french", Vector3(0.0, 0.58, fz), 0.0, Vector3.ONE, "navy_guild")
+		_add_catalog_piece(gh, "porch_awning_2m", Vector3(0.0, 0.58, fz + 0.02), 0.0, Vector3(1.10, 1.0, 1.0), "slate_blue")
+		_add_catalog_piece(gh, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.72), 0.0, Vector3(0.95, 0.65, 0.68))
+		_add_catalog_piece(gh, "window_round_rose", Vector3(-1.72, 2.25, fz), 0.0, Vector3.ONE * 0.74, "slate_ring")
+		_add_catalog_piece(gh, "window_round_rose", Vector3(1.72, 2.25, fz), 0.0, Vector3.ONE * 0.74, "slate_ring")
+		_add_catalog_piece(gh, "lantern_pole_wood", Vector3(-2.85, 0.0, fz + 0.85), 0.0, Vector3.ONE)
+		_add_catalog_piece(gh, "prop_flowerpots", Vector3(2.45, 0.0, fz + 0.78), -15.0, Vector3.ONE * 0.94)
 
-	# Floating procedural pixel seaplane docked beside the pier!
+	# Wooden mooring bollards flanking pier edges
+	for bx in [-1.75, 1.75]:
+		for bz in [0.2, 2.4]:
+			var bol := _make_box_mesh(Vector3(0.24, 0.56, 0.24), Color(0.56, 0.40, 0.26))
+			bol.position = Vector3(bx, 0.28, bz); root.add_child(bol)
+			var cap := _make_box_mesh(Vector3(0.28, 0.08, 0.28), Color(0.84, 0.74, 0.54))
+			cap.position = Vector3(bx, 0.58, bz); root.add_child(cap)
+
+	# Procedural Twin-Pontoon Seaplane
 	var plane := Node3D.new()
 	plane.name = "MaiSeaplane"
-	plane.position = Vector3(3.4, -0.15, 2.4)
-	plane.rotation.y = -0.35
+	plane.position = Vector3(3.6, -0.14, 2.4)
+	plane.rotation.y = -0.38
 	root.add_child(plane)
 	_seaplane_node = plane
-	var fuse := _make_box_mesh(Vector3(1.3, 1.1, 3.4), Color(0.35, 0.64, 0.76))
-	fuse.position = Vector3(0.0, 0.85, 0.0)
-	plane.add_child(fuse)
-	var stripe := _make_box_mesh(Vector3(1.36, 0.24, 3.44), Color(0.94, 0.89, 0.78))
-	stripe.position = Vector3(0.0, 0.78, 0.0)
-	plane.add_child(stripe)
-	var wing := _make_box_mesh(Vector3(4.4, 0.18, 1.2), Color(0.94, 0.56, 0.38))
-	wing.position = Vector3(0.0, 1.48, -0.1)
-	plane.add_child(wing)
-	var tail := _make_box_mesh(Vector3(0.22, 0.95, 0.75), Color(0.94, 0.56, 0.38))
-	tail.position = Vector3(0.0, 1.52, -1.45)
-	plane.add_child(tail)
-	for sx in [-0.85, 0.85]:
-		var flt := _make_box_mesh(Vector3(0.36, 0.28, 2.8), Color(0.92, 0.88, 0.80))
-		flt.position = Vector3(sx, 0.14, 0.1)
-		plane.add_child(flt)
+	var fuse := _make_box_mesh(Vector3(1.24, 1.06, 3.10), Color(0.34, 0.62, 0.76))
+	fuse.position = Vector3(0.0, 0.88, -0.10); plane.add_child(fuse)
+	var nose := _make_box_mesh(Vector3(0.96, 0.82, 0.72), Color(0.94, 0.56, 0.38))
+	nose.position = Vector3(0.0, 0.84, 1.72); plane.add_child(nose)
+	var cabin_glass := _make_box_mesh(Vector3(1.12, 0.44, 0.86), Color(0.76, 0.90, 0.96), true)
+	cabin_glass.position = Vector3(0.0, 1.24, 0.98); plane.add_child(cabin_glass)
+	var stripe := _make_box_mesh(Vector3(1.30, 0.22, 3.16), Color(0.95, 0.91, 0.80))
+	stripe.position = Vector3(0.0, 0.78, -0.10); plane.add_child(stripe)
+	var wing := _make_box_mesh(Vector3(4.80, 0.16, 1.18), Color(0.94, 0.56, 0.38))
+	wing.position = Vector3(0.0, 1.54, 0.12); plane.add_child(wing)
+	var wing_tip_l := _make_box_mesh(Vector3(0.38, 0.22, 1.22), Color(0.95, 0.91, 0.80))
+	wing_tip_l.position = Vector3(-2.35, 1.54, 0.12); plane.add_child(wing_tip_l)
+	var wing_tip_r := _make_box_mesh(Vector3(0.38, 0.22, 1.22), Color(0.95, 0.91, 0.80))
+	wing_tip_r.position = Vector3(2.35, 1.54, 0.12); plane.add_child(wing_tip_r)
+	var tail_v := _make_box_mesh(Vector3(0.18, 0.98, 0.82), Color(0.94, 0.56, 0.38))
+	tail_v.position = Vector3(0.0, 1.54, -1.52); plane.add_child(tail_v)
+	var tail_h := _make_box_mesh(Vector3(1.85, 0.12, 0.56), Color(0.95, 0.91, 0.80))
+	tail_h.position = Vector3(0.0, 1.22, -1.55); plane.add_child(tail_h)
+	for sx in [-0.88, 0.88]:
+		var flt := _make_box_mesh(Vector3(0.38, 0.28, 3.05), Color(0.93, 0.89, 0.80))
+		flt.position = Vector3(sx, 0.16, 0.18); plane.add_child(flt)
+		var flt_stripe := _make_box_mesh(Vector3(0.40, 0.08, 3.08), Color(0.34, 0.62, 0.76))
+		flt_stripe.position = Vector3(sx, 0.26, 0.18); plane.add_child(flt_stripe)
+		for sz_s in [-0.55, 0.65]:
+			var strut := _make_box_mesh(Vector3(0.10, 0.68, 0.10), Color(0.44, 0.42, 0.38))
+			strut.position = Vector3(sx * 0.78, 0.54, sz_s); strut.rotation.z = -0.35 * signf(sx)
+			plane.add_child(strut)
+	_seaplane_propeller = Node3D.new()
+	_seaplane_propeller.position = Vector3(0.0, 0.84, 2.16)
+	plane.add_child(_seaplane_propeller)
+	var prop_hub := _make_box_mesh(Vector3(0.22, 0.22, 0.18), Color(0.42, 0.38, 0.34))
+	_seaplane_propeller.add_child(prop_hub)
+	var blade := _make_box_mesh(Vector3(1.18, 0.12, 0.06), Color(0.86, 0.78, 0.58))
+	_seaplane_propeller.add_child(blade)
+
+
+func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, display_name: String) -> Dictionary:
+	## Synthesizes a 100% distinct original MaiValley OC via ValleyCharacterMaker so NO NPC
+	## EVER clones the player's "clover" sprite! Registered in-memory (persist_to_user=false).
+	if reg == null:
+		return {}
+	var cid := "isle_npc_%s" % npc_id
+	var existing: Dictionary = reg.get_character_record(cid, false)
+	if not existing.is_empty():
+		return existing
+	# Curated distinct look recipes for each original MaiValley island character!
+	var recipe: Dictionary = CharacterMakerScript.new_recipe()
+	match npc_id:
+		"steward_mai": # 麦叔：温暖栗棕短发 + 圆框眼镜 + 学院毛衣 + 垂耳萌感
+			recipe["hair"] = 0; recipe["bangs"] = 4; recipe["hair_color"] = 2; recipe["eyes"] = 2
+			recipe["outfit"] = 2; recipe["fabric"] = 7; recipe["trim"] = 3; recipe["glasses"] = 1
+			recipe["mouth"] = 1; recipe["skin"] = 3
+		"twin_lizi": # 栗子：暖杏糖内扣短发 + 雏菊发夹 + 格纹围巾
+			recipe["hair"] = 1; recipe["bangs"] = 1; recipe["hair_color"] = 3; recipe["eyes"] = 2
+			recipe["outfit"] = 1; recipe["fabric"] = 3; recipe["trim"] = 4; recipe["clip"] = 1; recipe["clip_color"] = 3
+			recipe["mouth"] = 1; recipe["skin"] = 2
+		"twin_songguo": # 松果：雪松精灵短发 + 嫩芽发夹 + 海盐格纹围巾
+			recipe["hair"] = 6; recipe["bangs"] = 7; recipe["hair_color"] = 1; recipe["eyes"] = 6
+			recipe["outfit"] = 1; recipe["fabric"] = 6; recipe["trim"] = 7; recipe["clip"] = 3; recipe["clip_color"] = 7
+			recipe["mouth"] = 4; recipe["skin"] = 2
+		"starter_uchi": # 初始大姐头岛民：莓果双丸子蓬松卷发 + 猫耳 + 鲸尾暖裙（绝不再撞脸四叶！）
+			recipe["hair"] = 2; recipe["bangs"] = 8; recipe["hair_color"] = 4; recipe["eyes"] = 5
+			recipe["ears"] = 1; recipe["ear_color"] = 4; recipe["outfit"] = 3; recipe["fabric"] = 4; recipe["trim"] = 8
+			recipe["mouth"] = 4; recipe["face"] = 2; recipe["skin"] = 1
+		"starter_jock": # 初始元气岛民：薄荷层次狼尾 + 星星发夹 + 户外旅行外套
+			recipe["hair"] = 9; recipe["bangs"] = 0; recipe["hair_color"] = 7; recipe["eyes"] = 3
+			recipe["outfit"] = 0; recipe["fabric"] = 6; recipe["trim"] = 3; recipe["clip"] = 4; recipe["clip_color"] = 3
+			recipe["mouth"] = 1; recipe["face"] = 1; recipe["skin"] = 4
+		"curator_moyu": # 馆长墨羽：藤紫优雅齐肩直发 + 圆框学者镜 + 学院套装
+			recipe["hair"] = 7; recipe["bangs"] = 4; recipe["hair_color"] = 5; recipe["eyes"] = 5
+			recipe["glasses"] = 1; recipe["outfit"] = 2; recipe["fabric"] = 1; recipe["trim"] = 2
+			recipe["mouth"] = 2; recipe["skin"] = 1
+		_:
+			recipe = CharacterMakerScript.from_seed(absi(npc_id.hash()) + 104729)
+			recipe["hat"] = 0 # Keep player's beret signature silhouette unique!
+	var maker := CharacterMakerScript.new()
+	var gen := maker.generate(recipe, cid, display_name)
+	if not gen.is_empty():
+		var reg_res := reg.register_custom_from_images(gen["spec"] as Dictionary, gen["images"] as Dictionary, false, true, true)
+		if bool(reg_res.get("ok", false)):
+			return reg.get_character_record(cid, false)
+	return reg.get_character_record("marina", true)
 
 
 func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null) -> void:
@@ -198,29 +449,20 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null) -> void
 		for sid in ["starter_uchi", "starter_jock"]:
 			if onboarding.villager_tent_cells.has(sid):
 				var tc: Vector2i = onboarding.villager_tent_cells[sid] as Vector2i
-				layout_spots[sid] = Vector2i(tc.x + 1, tc.y + 4)
+				var stand_c := Vector2i(tc.x + 1, tc.y + 4)
+				# Keep starter villager's standing spot clear of overlapping trees/rocks!
+				if not tile_map.get_placement_at(stand_c.x, stand_c.y).is_empty():
+					for alt_dx in [0, 2, -1, 3]:
+						var ac := Vector2i(tc.x + alt_dx, tc.y + 4)
+						if tile_map.in_bounds(ac.x, ac.y) and tile_map.get_walkable_land(ac.x, ac.y):
+							stand_c = ac
+							break
+				layout_spots[sid] = stand_c
 	if museum != null and String(museum.get("stage")) != "none":
 		var mc: Vector2i = museum.get("tent_cell") as Vector2i
 		if mc.x >= 0:
 			layout_spots["curator_moyu"] = Vector2i(mc.x + 2, mc.y + 3)
 
-	# Give each plaza NPC a visually distinct outfit & palette tint so no two look identical!
-	var preset_map := {
-		"steward_mai": "marina",
-		"twin_lizi": "asya",
-		"twin_songguo": "whale",
-		"starter_uchi": "clover",
-		"starter_jock": "marina",
-		"curator_moyu": "whale",
-	}
-	var tint_map := {
-		"steward_mai": Color(1.0, 0.92, 0.78),
-		"twin_lizi": Color(1.0, 0.90, 0.80),
-		"twin_songguo": Color(0.88, 0.96, 1.0),
-		"starter_uchi": Color(1.0, 0.86, 0.92),
-		"starter_jock": Color(0.84, 0.98, 0.86),
-		"curator_moyu": Color(0.92, 0.84, 0.74),
-	}
 	var reg: ValleyCharacterRegistry = ValleyCharacterRegistry.get_shared(catalog)
 
 	for nid in layout_spots.keys():
@@ -234,18 +476,12 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null) -> void
 		var actor := ValleyResidentActor.new()
 		actor.name = "Npc_%s" % nid
 		_npcs_root.add_child(actor)
-		var preset := String(preset_map.get(nid, "marina"))
-		var disp := db.get_npc_name(nid)
-		var rec: Dictionary = reg.get_character_record(preset, true) if reg != null else {}
+		var disp := db.get_npc_name(String(nid))
+		var rec: Dictionary = _ensure_unique_npc_record(reg, String(nid), disp)
 		if not rec.is_empty():
-			var nrec := rec.duplicate(true)
-			nrec["id"] = String(nid)
-			nrec["name"] = disp
-			actor.setup_resident_from_record(nrec, wp, {}, -31.0, 0.0, false)
+			actor.setup_resident_from_record(rec, wp, {}, _last_cam_pitch, _last_cam_yaw, false)
 		else:
-			actor.setup_resident("res://assets/characters/%s_front.png" % preset, wp, {}, -31.0, 0.0, reg)
-		if actor.sprite_mat != null and tint_map.has(nid):
-			actor.sprite_mat.set_shader_parameter("albedo_tint", tint_map[nid] as Color)
+			actor.setup_resident("res://assets/characters/marina_front.png", wp, {}, _last_cam_pitch, _last_cam_yaw, reg)
 		_npc_actors[nid] = actor
 
 
@@ -273,8 +509,35 @@ func clear_dynamic_props() -> void:
 		if n != null and is_instance_valid(n):
 			n.queue_free()
 	_prop_nodes.clear()
+	_mailbox_flag_pivot = null
+	for ak in _acre_flora_nodes.keys():
+		var fn: Node3D = _acre_flora_nodes[ak] as Node3D
+		if fn != null and is_instance_valid(fn):
+			fn.queue_free()
+	_acre_flora_nodes.clear()
 	_shake_anims.clear()
 	_last_center_acre = Vector2i(-99, -99)
+
+
+func _rebuild_building_footprint_cache() -> void:
+	_building_footprints.clear()
+	if tile_map == null:
+		return
+	var po := tile_map.get_plaza_origin()
+	var pcx := (float(po.x) + 3.0) * IsleTileMapScript.TILE_SIZE_M + IsleTileMapScript.ORIGIN_X
+	var pcz := (float(po.y) + 1.0) * IsleTileMapScript.TILE_SIZE_M + IsleTileMapScript.ORIGIN_Z
+	_building_footprints.append(Vector4(pcx, pcz, 2.8, 2.4))
+	for pv in tile_map.placements.values():
+		var p := pv as Dictionary
+		var k := String(p.get("kind", ""))
+		if k in ["player_tent", "villager_tent", "player_house", "shop_t1", "museum_tent"]:
+			var cx := int(p.get("cx", 0))
+			var cz := int(p.get("cz", 0))
+			var w := maxi(1, int(p.get("w", 3)))
+			var h := maxi(1, int(p.get("h", 3)))
+			var wx := IsleTileMapScript.ORIGIN_X + (float(cx) + float(w) * 0.5) * IsleTileMapScript.TILE_SIZE_M
+			var wz := IsleTileMapScript.ORIGIN_Z + (float(cz) + float(h) * 0.5) * IsleTileMapScript.TILE_SIZE_M
+			_building_footprints.append(Vector4(wx, wz, float(w) * 0.95, float(h) * 0.85))
 
 
 func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = false) -> void:
@@ -296,16 +559,27 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		if cx < min_x or cx > max_x or cz < min_z or cz > max_z:
 			continue
 		var pid := String(pid_k)
+		var pk_now := String(p.get("kind", ""))
+		var hs_now := int(p.get("house_stage", 0))
+		var rc_now := String(p.get("roof_color", ""))
 		wanted[pid] = true
-		if not _prop_nodes.has(pid) or not is_instance_valid(_prop_nodes[pid]):
+		var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
+		if not need_spawn:
+			var cur_n: Node3D = _prop_nodes[pid] as Node3D
+			if String(cur_n.get_meta("prop_kind", "")) != pk_now or int(cur_n.get_meta("house_stage", 0)) != hs_now or String(cur_n.get_meta("roof_color", "")) != rc_now:
+				cur_n.queue_free()
+				_prop_nodes.erase(pid)
+				need_spawn = true
+		if need_spawn:
 			var node := _spawn_prop_node(p)
 			if node != null:
+				node.set_meta("prop_kind", pk_now)
+				node.set_meta("house_stage", hs_now)
+				node.set_meta("roof_color", rc_now)
 				_props_root.add_child(node)
 				_prop_nodes[pid] = node
 		else:
-			# Update fruit visibility if tree fruit count changed
-			var pk_s := String(p.get("kind", ""))
-			if pk_s == "fruit_tree" or (pk_s == "tree" and String(p.get("subtype", "")) == "fruit"):
+			if pk_now == "fruit_tree" or (pk_now == "tree" and String(p.get("subtype", "")) == "fruit"):
 				var tn: Node3D = _prop_nodes[pid] as Node3D
 				var fc_node := tn.get_node_or_null("FruitCluster")
 				if fc_node != null:
@@ -320,6 +594,63 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		if n != null and is_instance_valid(n):
 			n.queue_free()
 		_prop_nodes.erase(pid_old)
+	_sync_acre_ambient_flora(center_acre, radius)
+	_rebuild_building_footprint_cache()
+
+
+func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
+	## Deterministically scatters subtle MaiValley waterside reeds & wildflowers (NEVER on paths!).
+	if tile_map == null or _flora_root == null or catalog == null:
+		return
+	var want_acres: Dictionary = {}
+	for az in range(maxi(0, center_acre.y - radius), mini(IsleTileMapScript.ACRES_Z, center_acre.y + radius + 1)):
+		for ax in range(maxi(0, center_acre.x - radius), mini(IsleTileMapScript.ACRES_X, center_acre.x + radius + 1)):
+			var key := Vector2i(ax, az)
+			want_acres[key] = true
+			if _acre_flora_nodes.has(key) and is_instance_valid(_acre_flora_nodes[key]):
+				continue
+			var holder := Node3D.new()
+			holder.name = "FloraAcre_%d_%d" % [ax, az]
+			_flora_root.add_child(holder)
+			var x0 := ax * IsleTileMapScript.ACRE_SIZE
+			var z0 := az * IsleTileMapScript.ACRE_SIZE
+			var placed := 0
+			for cz in range(z0, mini(IsleTileMapScript.HEIGHT, z0 + IsleTileMapScript.ACRE_SIZE)):
+				for cx in range(x0, mini(IsleTileMapScript.WIDTH, x0 + IsleTileMapScript.ACRE_SIZE)):
+					if placed >= 14:
+						break
+					var h := absi((cx * 92821) ^ (cz * 68917) ^ 1337)
+					if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
+						continue
+					if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
+						continue
+					if tile_map.is_cell_blocked_by_placement(cx, cz):
+						continue
+					var near_water := false
+					for d4 in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+						var ng := tile_map.get_ground(cx + d4.x, cz + d4.y)
+						if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
+							near_water = true
+							break
+					if near_water and (h % 5 == 0):
+						var wp := tile_map.cell_center_world(cx, cz)
+						_add_catalog_piece(holder, "env_waterside_reeds", wp + Vector3(float((h % 7) - 3) * 0.14, 0.0, float(((h / 7) % 7) - 3) * 0.14), float(h % 360), Vector3.ONE * 0.96)
+						placed += 1
+					elif (h % 47 == 0):
+						var wp2 := tile_map.cell_center_world(cx, cz)
+						var fv := "default" if (h % 3 == 0) else ("lavender_field" if (h % 3 == 1) else "coral_poppies")
+						_add_catalog_piece(holder, "env_wildflower_patch", wp2 + Vector3(float((h % 5) - 2) * 0.16, 0.0, float(((h / 5) % 5) - 2) * 0.16), float(h % 360), Vector3.ONE * 0.94, fv)
+						placed += 1
+			_acre_flora_nodes[key] = holder
+	var stale: Array = []
+	for ak in _acre_flora_nodes.keys():
+		if not want_acres.has(ak):
+			stale.append(ak)
+	for ak in stale:
+		var fn: Node3D = _acre_flora_nodes[ak] as Node3D
+		if fn != null and is_instance_valid(fn):
+			fn.queue_free()
+		_acre_flora_nodes.erase(ak)
 
 
 func play_tree_shake(pid: String) -> void:
@@ -337,9 +668,9 @@ func show_tent_ghost(cell: Vector2i, is_valid: bool) -> void:
 		footprint.name = "Footprint"
 		footprint.position = Vector3(0.0, 0.06, 0.0)
 		_ghost_node.add_child(footprint)
-		var body := _make_box_mesh(Vector3(3.8, 2.2, 3.2), Color(0.95, 0.90, 0.72, 0.55), true)
+		var body := _make_box_mesh(Vector3(4.2, 2.8, 3.6), Color(0.95, 0.90, 0.72, 0.50), true)
 		body.name = "Body"
-		body.position = Vector3(0.0, 1.1, 0.0)
+		body.position = Vector3(0.0, 1.4, 0.0)
 		_ghost_node.add_child(body)
 	_ghost_node.visible = true
 	var cx_w := IsleTileMapScript.ORIGIN_X + (float(cell.x) + 1.5) * IsleTileMapScript.TILE_SIZE_M
@@ -359,13 +690,17 @@ func hide_tent_ghost() -> void:
 func _process(delta: float) -> void:
 	_time_acc += delta
 	if _seaplane_node != null and is_instance_valid(_seaplane_node):
-		_seaplane_node.position.y = -0.16 + sin(_time_acc * 1.9) * 0.055
+		_seaplane_node.position.y = -0.14 + sin(_time_acc * 1.9) * 0.055
 		_seaplane_node.rotation.z = sin(_time_acc * 1.3) * 0.025
+		if _seaplane_propeller != null and is_instance_valid(_seaplane_propeller):
+			_seaplane_propeller.rotation.z += delta * 4.2
 	if _campfire_flame != null and is_instance_valid(_campfire_flame) and _campfire_flame.visible:
 		var s := 0.92 + sin(_time_acc * 9.5) * 0.12
 		_campfire_flame.scale = Vector3(1.0, s, 1.0)
 		if _campfire_light != null:
-			_campfire_light.light_energy = 1.35 + sin(_time_acc * 7.2) * 0.18
+			_campfire_light.light_energy = 0.72 + sin(_time_acc * 7.2) * 0.10
+	if _mailbox_flag_pivot != null and is_instance_valid(_mailbox_flag_pivot) and _mailbox_flag_raised:
+		_mailbox_flag_pivot.rotation_degrees.z = -4.0 + sin(_time_acc * 3.8) * 5.0
 	if not _shake_anims.is_empty():
 		var done: Array = []
 		for pid in _shake_anims.keys():
@@ -380,6 +715,64 @@ func _process(delta: float) -> void:
 					(_prop_nodes[pid] as Node3D).rotation.z = sin(rem * 42.0) * 0.12 * (rem / 0.42)
 		for d_pid in done:
 			_shake_anims.erase(d_pid)
+	if not _drop_arcs.is_empty():
+		var keep_a: Array[Dictionary] = []
+		for arc in _drop_arcs:
+			var nd: Node3D = arc["node"] as Node3D
+			var t := float(arc["t"]) + delta
+			var dur := float(arc["dur"])
+			if t >= dur or nd == null or not is_instance_valid(nd):
+				if nd != null and is_instance_valid(nd):
+					nd.queue_free()
+			else:
+				var f := t / dur
+				var p0 := arc["start"] as Vector3
+				var p1 := arc["end"] as Vector3
+				var pos := p0.lerp(p1, f)
+				pos.y += sin(f * PI) * 1.15
+				nd.position = pos
+				nd.rotation.y += delta * 5.2
+				arc["t"] = t
+				keep_a.append(arc)
+		_drop_arcs = keep_a
+	if not _craft_puffs.is_empty():
+		var keep_p: Array[Dictionary] = []
+		for pf in _craft_puffs:
+			var nd: Node3D = pf["node"] as Node3D
+			var t := float(pf["t"]) + delta
+			var dur := float(pf["dur"])
+			if t >= dur or nd == null or not is_instance_valid(nd):
+				if nd != null and is_instance_valid(nd):
+					nd.queue_free()
+			else:
+				var f := t / dur
+				nd.position += (pf["vel"] as Vector3) * delta
+				nd.scale = Vector3.ONE * (1.0 + f * 0.75) * (1.0 - f * 0.65)
+				pf["t"] = t
+				keep_p.append(pf)
+		_craft_puffs = keep_p
+
+
+func _mount_mailbox_with_flag(parent: Node3D, pos: Vector3, rot_y: float) -> void:
+	var mb_holder := Node3D.new()
+	mb_holder.name = "PlayerMailboxRig"
+	mb_holder.position = pos
+	mb_holder.rotation_degrees.y = rot_y
+	parent.add_child(mb_holder)
+	if _add_catalog_piece(mb_holder, "prop_mailbox", Vector3.ZERO, 0.0, Vector3.ONE * 0.78) == null:
+		var mp := _make_box_mesh(Vector3(0.14, 0.92, 0.14), Color(0.58, 0.40, 0.26))
+		mp.position = Vector3(0.0, 0.46, 0.0); mb_holder.add_child(mp)
+	# Animated Coral Red Flag mounted on right cheek of prop_mailbox (raises when unread/unclaimed mail arrives!)
+	var piv := Node3D.new()
+	piv.name = "MailboxFlagPivot"
+	piv.position = Vector3(0.28, 1.24, 0.06)
+	piv.rotation_degrees.z = -4.0 if _mailbox_flag_raised else 82.0
+	mb_holder.add_child(piv)
+	var stem := _make_box_mesh(Vector3(0.05, 0.34, 0.05), Color("#F4EDE0"))
+	stem.position = Vector3(0.0, 0.17, 0.0); piv.add_child(stem)
+	var pennant := _make_box_mesh(Vector3(0.22, 0.14, 0.04), Color("#E25A4E"), true)
+	pennant.position = Vector3(0.11, 0.28, 0.0); piv.add_child(pennant)
+	_mailbox_flag_pivot = piv
 
 
 func _spawn_prop_node(p: Dictionary) -> Node3D:
@@ -396,20 +789,111 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 	root.position = Vector3(wx, wy, wz)
 
 	if kind == "player_tent" or kind == "villager_tent":
-		var roof_c := Color(0.95, 0.85, 0.48) if kind == "player_tent" else (Color(0.92, 0.66, 0.54) if String(p.get("npc_id", "")) == "starter_uchi" else Color(0.62, 0.82, 0.64))
-		_add_tent_mesh(root, Vector3.ZERO, Vector2(3.8, 3.2), 2.35, Color(0.96, 0.92, 0.84), roof_c, Color(0.68, 0.48, 0.30))
+		var tvar := "coral_stripe" if (kind == "villager_tent" and String(p.get("npc_id", "")) == "starter_uchi") else "default"
+		_build_tent_pavilion(root, 1.24, tvar)
+		_add_catalog_piece(root, "prop_flowerpots", Vector3(2.25, 0.0, 1.85), -18.0, Vector3.ONE * 0.92)
+		if kind == "player_tent":
+			_mount_mailbox_with_flag(root, Vector3(-2.45, 0.0, 1.95), 14.0)
+		return root
+
+	if kind == "player_house":
+		# Genuine MaiValley OutdoorBuildingBuilder Cottage/Mansion (0.64m stone plinth + 1.0x GLB doors/windows!)
+		var hs := clampi(int(p.get("house_stage", 1)), 1, 7)
+		var rc := String(p.get("roof_color", "terracotta"))
+		var roof_ramp := "roof_terracotta"
+		match rc:
+			"moss", "moss_green": roof_ramp = "roof_moss_green"
+			"slate", "slate_blue": roof_ramp = "roof_slate_blue"
+			"lavender": roof_ramp = "roof_lavender"
+		var b_theme := "timber_cream" if hs <= 2 else ("butter_bakery" if hs <= 4 else ("sage_clapboard" if hs == 5 else "blush_townhouse"))
+		var b_w := 5.2 if hs <= 2 else (5.8 if hs <= 5 else 6.2)
+		var b_d := 3.8 if hs <= 2 else 4.0
+		var b_floors := 2 if hs >= 6 else 1
+		var b_wing := "none" if hs <= 2 else ("left_l" if hs <= 4 else "right_l")
+		var b_roof := "mansard" if hs >= 6 else "gable"
+		if catalog != null:
+			var h_spec := {
+				"id": "player_house_s%d" % hs,
+				"pos": [0.0, 0.0, 0.0],
+				"width_m": b_w,
+				"depth_m": b_d,
+				"floors": b_floors,
+				"floor_height_m": 3.45,
+				"plinth_height_m": 0.64,
+				"roof_type": b_roof,
+				"roof_height_m": 1.95,
+				"wing_mode": b_wing,
+				"theme": b_theme,
+				"roof_ramp": roof_ramp,
+			}
+			root.add_child(OutdoorBuildingBuilder.build_building_node(h_spec, catalog))
+			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(h_spec, 0)
+			# Strictly 1.0x scale door so lintel stands well above 2.875m residents!
+			_add_catalog_piece(root, "door_oak_entry", Vector3(0.0, 0.64, fz), 0.0, Vector3.ONE, "teal_door" if hs >= 4 else "default")
+			_add_catalog_piece(root, "porch_awning_2m", Vector3(0.0, 0.64, fz + 0.02), 0.0, Vector3.ONE, "moss_green" if hs >= 3 else "default")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.78), 0.0, Vector3(0.86, 0.68, 0.68))
+			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-1.68, 2.28, fz), 0.0, Vector3.ONE * 0.94, "blue_shutter")
+			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(1.68, 2.28, fz), 0.0, Vector3.ONE * 0.94, "blue_shutter")
+			_add_catalog_piece(root, "chimney_stone", Vector3(-1.55, 0.64 + float(b_floors) * 3.45 + 0.95, -0.55), 0.0, Vector3.ONE, "warm_brick")
+			_add_catalog_piece(root, "lantern_wall_iron", Vector3(1.06, 2.48, fz + 0.04), 0.0, Vector3.ONE)
+			_add_catalog_piece(root, "prop_flowerpots", Vector3(2.15, 0.0, fz + 0.62), -16.0, Vector3.ONE * 0.94)
+			_add_catalog_piece(root, "env_bush_hydrangea", Vector3(-2.55, 0.0, fz - 0.15), 12.0, Vector3.ONE * 0.92, "pink_hydrangea")
+			_mount_mailbox_with_flag(root, Vector3(-2.68, 0.0, fz + 0.85), 16.0)
+			# Soft warm amber porch glow (never bleaches winter snowdrifts!)
+			var hl := OmniLight3D.new()
+			hl.position = Vector3(1.06, 2.42, fz + 0.45)
+			hl.light_color = Color("#FFAD4E"); hl.light_energy = 0.42; hl.omni_range = 3.2; hl.omni_attenuation = 1.85
+			root.add_child(hl)
+		return root
+
+	if kind == "shop_t1":
+		# Genuine OutdoorBuildingBuilder General Store T1 (0.64m plinth + 1.0x French glass door + cafe awning!)
+		if catalog != null:
+			var s_spec := {
+				"id": "shop_t1_bldg",
+				"pos": [0.0, 0.0, 0.0],
+				"width_m": 6.4,
+				"depth_m": 4.2,
+				"floors": 1,
+				"floor_height_m": 3.55,
+				"plinth_height_m": 0.64,
+				"roof_type": "gable_wide",
+				"roof_height_m": 2.05,
+				"theme": "butter_bakery",
+				"roof_ramp": "roof_moss_green",
+			}
+			root.add_child(OutdoorBuildingBuilder.build_building_node(s_spec, catalog))
+			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(s_spec, 0)
+			_add_catalog_piece(root, "roof_weathervane_spire", Vector3(0.0, 6.18, 0.0), 0.0, Vector3.ONE, "verdigris_teal")
+			_add_catalog_piece(root, "door_double_glass_french", Vector3(-0.45, 0.64, fz), 0.0, Vector3.ONE, "sage_conservatory")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(-0.45, 0.0, fz + 0.78), 0.0, Vector3(0.95, 0.68, 0.68))
+			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 2.95, fz + 0.04), 0.0, Vector3(1.62, 1.0, 1.0), "teal_stripe")
+			_add_catalog_piece(root, "window_bay_oriel", Vector3(1.98, 1.98, fz), 0.0, Vector3.ONE * 0.90, "moss_roof")
+			_add_catalog_piece(root, "wall_shop_signboard", Vector3(3.26, 2.75, 0.95), 90.0, Vector3.ONE * 1.08, "tea_house")
+			_add_catalog_piece(root, "lantern_pole_wood", Vector3(3.45, 0.0, fz + 0.85), -145.0, Vector3.ONE)
+			_add_catalog_piece(root, "prop_bread_basket", Vector3(1.88, 0.0, fz + 0.95), -12.0, Vector3.ONE * 1.05)
+			_add_catalog_piece(root, "prop_flowerpots", Vector3(-1.95, 0.0, fz + 0.85), 14.0, Vector3.ONE * 0.94)
+			var sl := OmniLight3D.new()
+			sl.position = Vector3(-0.35, 2.65, fz + 0.55)
+			sl.light_color = Color("#FFB454"); sl.light_energy = 0.46; sl.omni_range = 3.5; sl.omni_attenuation = 1.80
+			root.add_child(sl)
+		# Sculpted teal timber 24h Drop-Off Box flanking left side of store
+		var db_body := _make_box_mesh(Vector3(0.84, 0.96, 0.66), Color(0.36, 0.58, 0.68))
+		db_body.position = Vector3(-2.95, 0.48, 2.65); root.add_child(db_body)
+		var db_lid := _make_box_mesh(Vector3(0.92, 0.14, 0.74), Color(0.54, 0.40, 0.26))
+		db_lid.position = Vector3(-2.95, 1.00, 2.65); db_lid.rotation.x = 0.12; root.add_child(db_lid)
+		var db_slot := _make_box_mesh(Vector3(0.54, 0.10, 0.08), Color(0.92, 0.78, 0.44))
+		db_slot.position = Vector3(-2.95, 0.76, 2.98); root.add_child(db_slot)
 		return root
 
 	if kind == "museum_tent":
-		# Expedition Canvas Museum Tent (5.4m x 3.8m) w/ Curator Moyu golden owl plaque!
-		_add_tent_mesh(root, Vector3.ZERO, Vector2(5.4, 3.8), 2.75, Color(0.90, 0.84, 0.72), Color(0.56, 0.44, 0.34), Color(0.46, 0.34, 0.24))
-		var plaque := _make_box_mesh(Vector3(0.95, 0.62, 0.12), Color(0.84, 0.68, 0.34))
-		plaque.position = Vector3(0.0, 1.88, 1.98)
-		root.add_child(plaque)
+		_build_tent_pavilion(root, 1.38, "default")
+		_add_catalog_piece(root, "wall_banner_tapestry", Vector3(0.0, 2.45, 2.38), 0.0, Vector3.ONE * 0.86, "coral_gold")
+		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-3.25, 0.0, 2.35), 25.0, Vector3.ONE)
+		_add_catalog_piece(root, "prop_flowerpots", Vector3(2.85, 0.0, 2.25), -20.0, Vector3.ONE * 0.94)
 		return root
 
 	if kind == "fossil_spot":
-		# Iconic ACNH 4-point dark-earth star crack X-mark!
 		var bar1 := _make_box_mesh(Vector3(0.82, 0.05, 0.14), Color(0.32, 0.24, 0.18))
 		bar1.position = Vector3(0.0, 0.03, 0.0); bar1.rotation.y = 0.785
 		root.add_child(bar1)
@@ -424,249 +908,156 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		root.add_child(glow)
 		var gl := OmniLight3D.new()
 		gl.position = Vector3(0.0, 0.55, 0.0)
-		gl.light_color = Color(1.0, 0.88, 0.44)
-		gl.light_energy = 1.25
-		gl.omni_range = 3.2
+		gl.light_color = Color(1.0, 0.88, 0.44); gl.light_energy = 0.68; gl.omni_range = 2.8; gl.omni_attenuation = 1.7
 		root.add_child(gl)
 		return root
 
 	if kind == "hole":
 		var rim := _make_box_mesh(Vector3(0.92, 0.07, 0.92), Color(0.56, 0.44, 0.32))
-		rim.position = Vector3(0.0, 0.03, 0.0)
-		root.add_child(rim)
+		rim.position = Vector3(0.0, 0.03, 0.0); root.add_child(rim)
 		var pit := _make_box_mesh(Vector3(0.66, 0.08, 0.66), Color(0.24, 0.18, 0.15))
-		pit.position = Vector3(0.0, 0.04, 0.0)
-		root.add_child(pit)
+		pit.position = Vector3(0.0, 0.04, 0.0); root.add_child(pit)
 		return root
 
 	if kind == "stump":
 		var tr := _make_box_mesh(Vector3(0.76, 0.44, 0.76), Color(0.58, 0.40, 0.26))
-		tr.position = Vector3(0.0, 0.22, 0.0)
-		root.add_child(tr)
+		tr.position = Vector3(0.0, 0.22, 0.0); root.add_child(tr)
 		var ring := _make_box_mesh(Vector3(0.64, 0.06, 0.64), Color(0.88, 0.76, 0.56))
-		ring.position = Vector3(0.0, 0.45, 0.0)
-		root.add_child(ring)
+		ring.position = Vector3(0.0, 0.45, 0.0); root.add_child(ring)
 		return root
 
 	if kind == "money_tree_sapling":
 		var st := _make_box_mesh(Vector3(0.18, 0.85, 0.18), Color(0.64, 0.46, 0.28))
-		st.position = Vector3(0.0, 0.42, 0.0)
-		root.add_child(st)
+		st.position = Vector3(0.0, 0.42, 0.0); root.add_child(st)
 		var lf := _make_box_mesh(Vector3(0.72, 0.52, 0.72), Color(0.54, 0.78, 0.44))
-		lf.position = Vector3(0.0, 0.95, 0.0)
-		root.add_child(lf)
+		lf.position = Vector3(0.0, 0.95, 0.0); root.add_child(lf)
 		return root
 
 	if kind == "money_tree":
 		var inst_m := _instantiate_catalog_block("tree_oak_lowpoly")
 		if inst_m != null:
+			inst_m.scale = Vector3.ONE * 1.14
 			root.add_child(inst_m)
-		for off in [Vector3(-0.46, 2.25, 0.40), Vector3(0.46, 2.36, 0.36), Vector3(0.0, 2.70, 0.48)]:
-			var bag := _make_box_mesh(Vector3(0.32, 0.34, 0.32), Color(0.95, 0.78, 0.30))
-			bag.position = off
-			root.add_child(bag)
+		for off in [Vector3(-0.52, 2.55, 0.44), Vector3(0.52, 2.68, 0.40), Vector3(0.0, 3.05, 0.54)]:
+			var bag := _make_box_mesh(Vector3(0.34, 0.36, 0.34), Color(0.95, 0.78, 0.30))
+			bag.position = off; root.add_child(bag)
 		return root
 
 	if kind == "clam_spurt":
 		var pin := _make_box_mesh(Vector3(0.24, 0.05, 0.24), Color(0.42, 0.36, 0.30))
-		pin.position = Vector3(0.0, 0.025, 0.0)
-		root.add_child(pin)
+		pin.position = Vector3(0.0, 0.025, 0.0); root.add_child(pin)
 		var jet := _make_box_mesh(Vector3(0.12, 0.55, 0.12), Color(0.86, 0.94, 0.98, 0.82), true)
-		jet.position = Vector3(0.0, 0.30, 0.0)
-		root.add_child(jet)
+		jet.position = Vector3(0.0, 0.30, 0.0); root.add_child(jet)
 		return root
 
 	if kind == "message_bottle":
 		var btl := _make_box_mesh(Vector3(0.26, 0.26, 0.62), Color(0.68, 0.86, 0.82, 0.85))
-		btl.position = Vector3(0.0, 0.14, 0.0); btl.rotation.y = 0.5
-		root.add_child(btl)
+		btl.position = Vector3(0.0, 0.14, 0.0); btl.rotation.y = 0.5; root.add_child(btl)
 		var scr := _make_box_mesh(Vector3(0.16, 0.16, 0.38), Color(0.94, 0.86, 0.66))
-		scr.position = Vector3(0.0, 0.14, 0.0); scr.rotation.y = 0.5
-		root.add_child(scr)
+		scr.position = Vector3(0.0, 0.14, 0.0); scr.rotation.y = 0.5; root.add_child(scr)
 		return root
 
 	if kind == "fence":
 		var model_f := IsleItemModelForgeScript.build_item_model(String(p.get("item_id", "fence_simple_wood")), db, catalog)
-		model_f.scale = Vector3.ONE * 1.9
 		root.add_child(model_f)
 		return root
 
 	if kind == "tree" or kind == "fruit_tree" or kind == "hardwood_tree" or kind == "cedar_tree":
 		var is_f := (kind == "fruit_tree") or (String(p.get("subtype", "")) == "fruit")
 		var is_c := (kind == "cedar_tree") or (String(p.get("subtype", "")) == "cedar")
-		var bid := "tree_apple_lowpoly" if is_f else ("tree_pine_lowpoly" if is_c else "tree_oak_lowpoly")
-		var inst := _instantiate_catalog_block(bid)
+		var seed_h := absi(cx * 73856093 ^ cz * 19349663)
+		var bid := "tree_apple_lowpoly" if is_f else ("tree_pine_lowpoly" if is_c else ("tree_birch_lowpoly" if (seed_h % 3 == 0) else "tree_oak_lowpoly"))
+		var tvar := "golden_pear" if (is_f and String(p.get("fruit_id", "")) == "fruit_pear") else "default"
+		var inst := _instantiate_catalog_block(bid, tvar)
+		var t_sc := 1.10 + float(seed_h % 12) * 0.01 # Cozy sheltering height (4.8m..6.0m) — never bonsai!
 		if inst != null:
+			inst.rotation_degrees.y = float(seed_h % 40) - 20.0
+			inst.scale = Vector3.ONE * t_sc
 			root.add_child(inst)
 		if is_f:
 			var fc := Node3D.new()
 			fc.name = "FruitCluster"
 			fc.visible = int(p.get("fruit_count", 3)) > 0
 			var fcol := Color.html(String(db.get_item(String(p.get("fruit_id", "fruit_apple"))).get("color", "#D4645C"))) if db != null else Color(0.84, 0.39, 0.36)
-			for off in [Vector3(-0.48, 2.25, 0.42), Vector3(0.45, 2.40, 0.36), Vector3(0.02, 2.72, 0.52)]:
+			for off in [Vector3(-0.54, 2.58, 0.48), Vector3(0.52, 2.75, 0.42), Vector3(0.02, 3.12, 0.58)]:
 				var fr := _make_box_mesh(Vector3(0.28, 0.28, 0.28), fcol)
-				fr.position = off
-				fc.add_child(fr)
+				fr.position = off; fc.add_child(fr)
 			root.add_child(fc)
 		return root
 
 	if kind == "rock":
-		var inst := _instantiate_catalog_block("env_mossy_boulders")
+		var rh := absi(cx * 31337 ^ cz * 179424673)
+		var inst := _instantiate_catalog_block("env_mossy_boulders", "slate_rocks" if (rh % 3 == 0) else "default")
 		if inst != null:
+			inst.rotation_degrees.y = float(rh % 360)
+			inst.scale = Vector3.ONE * 1.42
 			root.add_child(inst)
 		return root
 
 	if kind == "flower":
-		var inst := _instantiate_catalog_block("env_wildflower_patch")
+		var fh := absi(cx * 919 ^ cz * 4211)
+		var fvars := ["default", "lavender_field", "coral_poppies"]
+		var inst := _instantiate_catalog_block("env_wildflower_patch", fvars[fh % fvars.size()])
 		if inst != null:
+			inst.rotation_degrees.y = float(fh % 360)
+			inst.scale = Vector3.ONE * 1.25
 			root.add_child(inst)
 		return root
 
 	if kind == "weed":
-		for off in [Vector3(-0.22, 0.14, 0.10), Vector3(0.18, 0.18, -0.08), Vector3(0.0, 0.15, 0.16)]:
-			var tuft := _make_box_mesh(Vector3(0.20, 0.30, 0.14), Color(0.42, 0.62, 0.32))
-			tuft.position = off
-			tuft.rotation.y = off.x * 2.5
-			root.add_child(tuft)
+		var wh := absi(cx * 1619 ^ cz * 3571)
+		var inst := _instantiate_catalog_block("env_tall_grass_tuft", "golden_wheat" if (wh % 4 == 0) else "default")
+		if inst != null:
+			inst.rotation_degrees.y = float(wh % 360)
+			inst.scale = Vector3.ONE * 1.15
+			root.add_child(inst)
+		else:
+			for off in [Vector3(-0.22, 0.14, 0.10), Vector3(0.18, 0.18, -0.08), Vector3(0.0, 0.15, 0.16)]:
+				var tuft := _make_box_mesh(Vector3(0.20, 0.30, 0.14), Color(0.42, 0.62, 0.32))
+				tuft.position = off; tuft.rotation.y = off.x * 2.5; root.add_child(tuft)
 		return root
 
 	if kind == "ground_item" or kind == "shell":
 		var iid := String(p.get("item_id", ""))
-		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog)
+		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, String(p.get("variant", "")))
 		model.scale = Vector3.ONE * (0.95 if kind == "shell" else 0.85)
 		root.add_child(model)
 		return root
 
 	if kind == "furniture":
 		var iid := String(p.get("item_id", ""))
-		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog)
+		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, String(p.get("variant", "")))
 		root.add_child(model)
 		return root
 
 	return root
 
 
-func _instantiate_catalog_block(bid: String) -> Node3D:
+func _instantiate_catalog_block(bid: String, variant: String = "default") -> Node3D:
 	if catalog == null or bid.is_empty():
 		return null
 	var blk := catalog.get_block(bid)
 	if blk.is_empty():
 		return null
+	var remap := catalog.resolve_variant_remap(bid, variant) if not variant.is_empty() else {}
+	var glass_mode := String(blk.get("glass_mode", "warm"))
 	var inst: Node3D = null
 	if catalog.is_ugc_procedural(bid):
-		var ugc_pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, {}, false)
+		var ugc_pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, false)
 		inst = ugc_pkg.get("node", null) as Node3D
-	elif catalog.is_palette_mesh(bid):
-		var packed_p := catalog.get_cached_glb_scene(bid)
-		if packed_p != null:
-			inst = packed_p.instantiate() as Node3D
 	else:
 		var packed := catalog.get_cached_glb_scene(bid)
 		if packed != null:
 			inst = packed.instantiate() as Node3D
 	if inst != null and not catalog.is_ugc_procedural(bid):
-		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, "clear", {}, false, false)
+		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, glass_mode, remap, false, false)
 	return inst
 
 
-func _add_tent_mesh(parent: Node3D, offset: Vector3, footprint: Vector2, height: float, canvas_col: Color, trim_col: Color, pole_col: Color) -> void:
-	var hw := footprint.x * 0.5
-	var hd := footprint.y * 0.5
-	var skirt_h := height * 0.24
-	# Ground woven rush mat
-	var mat := _make_box_mesh(Vector3(footprint.x + 0.36, 0.08, footprint.y + 0.36), Color(0.82, 0.74, 0.54))
-	mat.position = offset + Vector3(0.0, 0.04, 0.0)
-	parent.add_child(mat)
-	# Crisp triangular A-frame pitched tent prism (strictly CW front-facing!)
-	var st := SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var add_tri := func(a: Vector3, b: Vector3, c: Vector3, n: Vector3) -> void:
-		st.set_normal(n)
-		st.add_vertex(a); st.add_vertex(b); st.add_vertex(c)
-	var add_quad := func(a: Vector3, b: Vector3, c: Vector3, d: Vector3, n: Vector3) -> void:
-		add_tri.call(a, b, c, n)
-		add_tri.call(a, c, d, n)
-	var p_blf := Vector3(-hw, 0.06, hd); var p_brf := Vector3(hw, 0.06, hd)
-	var p_blb := Vector3(-hw, 0.06, -hd); var p_brb := Vector3(hw, 0.06, -hd)
-	var p_slf := Vector3(-hw, skirt_h, hd); var p_srf := Vector3(hw, skirt_h, hd)
-	var p_slb := Vector3(-hw, skirt_h, -hd); var p_srb := Vector3(hw, skirt_h, -hd)
-	var p_rf := Vector3(0.0, height, hd + 0.14); var p_rb := Vector3(0.0, height, -hd - 0.14)
-	# Side vertical canvas skirts
-	add_quad.call(p_slb, p_slf, p_blf, p_blb, Vector3(-1, 0, 0))
-	add_quad.call(p_srf, p_srb, p_brb, p_brf, Vector3(1, 0, 0))
-	# Front & back gable walls (canvas)
-	add_quad.call(p_slf, p_srf, p_brf, p_blf, Vector3(0, 0, 1))
-	add_tri.call(Vector3(0.0, height, hd), p_srf, p_slf, Vector3(0, 0, 1))
-	add_quad.call(p_srb, p_slb, p_blb, p_brb, Vector3(0, 0, -1))
-	add_tri.call(Vector3(0.0, height, -hd), p_slb, p_srb, Vector3(0, 0, -1))
-	var body_mi := MeshInstance3D.new()
-	body_mi.mesh = st.commit()
-	var body_m := StandardMaterial3D.new()
-	body_m.albedo_color = Color(maxf(canvas_col.r, 0.16), maxf(canvas_col.g, 0.12), maxf(canvas_col.b, 0.12))
-	body_m.roughness = 0.90
-	body_mi.material_override = body_m
-	body_mi.position = offset
-	parent.add_child(body_mi)
-
-	# Colored overhanging pitched canvas roof fly (distinct warm trim color!)
-	var st_r := SurfaceTool.new()
-	st_r.begin(Mesh.PRIMITIVE_TRIANGLES)
-	var ov := 0.18
-	var r_lf := Vector3(-hw - ov, skirt_h - 0.06, hd + ov)
-	var r_lb := Vector3(-hw - ov, skirt_h - 0.06, -hd - ov)
-	var r_rf := Vector3(hw + ov, skirt_h - 0.06, hd + ov)
-	var r_rb := Vector3(hw + ov, skirt_h - 0.06, -hd - ov)
-	var r_tf := Vector3(0.0, height + 0.06, hd + ov)
-	var r_tb := Vector3(0.0, height + 0.06, -hd - ov)
-	var n_l := Vector3(-(height - skirt_h), hw, 0.0).normalized()
-	var n_r := Vector3(height - skirt_h, hw, 0.0).normalized()
-	# Left roof slope (CW looking from -X/+Y)
-	st_r.set_normal(n_l)
-	st_r.add_vertex(r_tb); st_r.add_vertex(r_tf); st_r.add_vertex(r_lf)
-	st_r.add_vertex(r_tb); st_r.add_vertex(r_lf); st_r.add_vertex(r_lb)
-	# Right roof slope (CW looking from +X/+Y)
-	st_r.set_normal(n_r)
-	st_r.add_vertex(r_tf); st_r.add_vertex(r_tb); st_r.add_vertex(r_rb)
-	st_r.add_vertex(r_tf); st_r.add_vertex(r_rb); st_r.add_vertex(r_rf)
-	var roof_mi := MeshInstance3D.new()
-	roof_mi.mesh = st_r.commit()
-	var roof_m := StandardMaterial3D.new()
-	roof_m.albedo_color = Color(maxf(trim_col.r, 0.16), maxf(trim_col.g, 0.12), maxf(trim_col.b, 0.12))
-	roof_m.roughness = 0.88
-	roof_m.cull_mode = BaseMaterial3D.CULL_DISABLED
-	roof_mi.material_override = roof_m
-	roof_mi.position = offset
-	parent.add_child(roof_mi)
-
-	# Pine ridge pole + front crossed A-frame poles
-	var ridge := _make_box_mesh(Vector3(0.18, 0.18, footprint.y + 0.56), pole_col)
-	ridge.position = offset + Vector3(0.0, height + 0.08, 0.0)
-	parent.add_child(ridge)
-	# Warm cozy tent entrance flap + doorway shadow (never pure black!)
-	var door := _make_box_mesh(Vector3(1.06, 1.24, 0.10), Color(0.28, 0.19, 0.18))
-	door.position = offset + Vector3(0.0, 0.68, hd + 0.02)
-	parent.add_child(door)
-	# Tied-back warm entrance flaps flanking the doorway
-	for sx in [-0.66, 0.66]:
-		var flap := _make_box_mesh(Vector3(0.28, 1.18, 0.14), trim_col)
-		flap.position = offset + Vector3(sx, 0.66, hd + 0.06)
-		parent.add_child(flap)
-	# Hanging warm glowing camp lantern + soft cozy pool light
-	var lant := _make_box_mesh(Vector3(0.24, 0.30, 0.24), Color(1.0, 0.90, 0.58), true)
-	lant.position = offset + Vector3(0.86, 1.16, hd + 0.26)
-	parent.add_child(lant)
-	var lamp_l := OmniLight3D.new()
-	lamp_l.position = offset + Vector3(0.86, 1.25, hd + 0.45)
-	lamp_l.light_color = Color(1.0, 0.80, 0.48)
-	lamp_l.light_energy = 0.85
-	lamp_l.omni_range = 4.2
-	parent.add_child(lamp_l)
-
-
-func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Variant) -> void:
+func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Variant, player_actor: ValleyResidentActor = null) -> void:
 	if _critters_root == null or tile_map == null:
 		return
-	# 1. Underwater Fish Shadows + Bobber + Bite (!) Indicator
+	# 1. Underwater Fish Shadows + Real 3D Fishing Line from RodTipAnchor + Splash Ripples!
 	var want_fish: Dictionary = {}
 	if fishing != null:
 		var shadows: Dictionary = fishing.get("active_shadows") as Dictionary
@@ -674,67 +1065,144 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			var s := shadows[uid] as Dictionary
 			want_fish[uid] = true
 			if not _fish_nodes.has(uid) or not is_instance_valid(_fish_nodes[uid]):
-				var fn := Node3D.new()
-				var sh_sz := clampi(int(s.get("shadow", 2)), 1, 7)
-				var len_m := 0.38 + float(sh_sz) * 0.16
-				var wid_m := 0.18 + float(sh_sz) * 0.05
-				var body := _make_box_mesh(Vector3(wid_m, 0.08, len_m), Color(0.22, 0.28, 0.34, 0.78))
-				fn.add_child(body)
-				if sh_sz == 7:
-					var fin := _make_box_mesh(Vector3(0.08, 0.32, 0.24), Color(0.26, 0.32, 0.38))
-					fin.position = Vector3(0.0, 0.16, 0.0)
-					fn.add_child(fin)
+				var fn := _build_articulated_fish_shadow(clampi(int(s.get("shadow", 2)), 1, 7))
 				_critters_root.add_child(fn)
 				_fish_nodes[uid] = fn
 			var node_f := _fish_nodes[uid] as Node3D
 			var wp: Vector3 = s["world_pos"] as Vector3
-			node_f.position = wp + Vector3(sin(_time_acc * 1.4 + float(sh_sz_hash(uid))) * 0.18, 0.0, cos(_time_acc * 1.1) * 0.14)
-			node_f.rotation.y = float(s.get("facing", 0.0)) + sin(_time_acc * 2.2) * 0.18
-		# Bobber & Bite (!)
+			var ai_s := String(s.get("ai_state", "idle"))
+			var f_ang := float(s.get("facing", 0.0))
+			var lunge := float(s.get("nibble_lunge", 0.0))
+			var idle_drift := Vector3(sin(_time_acc * 1.3 + float(sh_sz_hash(uid))) * 0.12, 0.0, cos(_time_acc * 1.0 + float(sh_sz_hash(uid))) * 0.10) if ai_s == "idle" else Vector3.ZERO
+			var lunge_off := Vector3(sin(f_ang) * lunge, 0.0, cos(f_ang) * lunge)
+			node_f.position = Vector3(wp.x + idle_drift.x + lunge_off.x, wp.y + 0.09, wp.z + idle_drift.z + lunge_off.z)
+			node_f.rotation.y = f_ang
+			# Articulated swishing tail fin (faster when approaching/nibbling/biting!)
+			var tail_piv := node_f.get_node_or_null("TailPivot") as Node3D
+			if tail_piv != null:
+				var swish_spd := 18.0 if ai_s in ["approaching", "nibbling", "biting"] else 6.8
+				var swish_amp := 0.42 if ai_s in ["approaching", "nibbling", "biting"] else 0.24
+				tail_piv.rotation.y = sin(_time_acc * swish_spd + float(sh_sz_hash(uid))) * swish_amp
+
 		var cstate := String(fishing.get("cast_state"))
+		if player_actor != null and is_instance_valid(player_actor) and player_actor.has_method("set_fishing_motion_phase"):
+			var actor_phase := ""
+			if cstate in ["floating", "noticing", "approaching", "waiting"]:
+				actor_phase = "waiting"
+			elif cstate == "nibbling":
+				actor_phase = "nibbling"
+			elif cstate == "biting":
+				actor_phase = "biting"
+			var bpos_sync: Vector3 = fishing.get("cast_bobber_pos") as Vector3
+			player_actor.call("set_fishing_motion_phase", actor_phase, bpos_sync)
 		if cstate != "idle":
 			if _bobber_node == null or not is_instance_valid(_bobber_node):
 				_bobber_node = Node3D.new()
-				var top_b := _make_box_mesh(Vector3(0.20, 0.14, 0.20), Color(0.92, 0.36, 0.30))
-				top_b.position = Vector3(0.0, 0.10, 0.0)
+				var top_b := _make_box_mesh(Vector3(0.22, 0.14, 0.22), Color("#EE895C"), true)
+				top_b.position = Vector3(0.0, 0.11, 0.0)
 				_bobber_node.add_child(top_b)
-				var bot_b := _make_box_mesh(Vector3(0.20, 0.12, 0.20), Color(0.96, 0.94, 0.88))
+				var bot_b := _make_box_mesh(Vector3(0.22, 0.11, 0.22), Color("#FAF4E6"))
 				_bobber_node.add_child(bot_b)
-				var excl := _make_box_mesh(Vector3(0.16, 0.56, 0.16), Color(0.95, 0.48, 0.34), true)
-				excl.name = "BiteExcl"
-				excl.position = Vector3(0.0, 0.85, 0.0)
-				_bobber_node.add_child(excl)
 				_critters_root.add_child(_bobber_node)
+
+				_splash_ring_a = _make_ring_mesh(0.32, 0.05)
+				_splash_ring_a.material_override = _mat_splash
+				_critters_root.add_child(_splash_ring_a)
+				_splash_ring_b = _make_ring_mesh(0.52, 0.05)
+				_splash_ring_b.material_override = _mat_splash
+				_critters_root.add_child(_splash_ring_b)
+
+				_fishing_line_mi = MeshInstance3D.new()
+				var lm := BoxMesh.new()
+				lm.size = Vector3(0.025, 0.025, 1.0)
+				_fishing_line_mi.mesh = lm
+				_fishing_line_mi.material_override = _mat_line
+				_critters_root.add_child(_fishing_line_mi)
+
 			_bobber_node.visible = true
 			var bpos: Vector3 = fishing.get("cast_bobber_pos") as Vector3
-			var dip := -0.18 if cstate == "biting" else (-0.07 if cstate == "nibbling" else sin(_time_acc * 4.0) * 0.03)
-			_bobber_node.position = bpos + Vector3(0.0, dip, 0.0)
-			var ex := _bobber_node.get_node_or_null("BiteExcl")
-			if ex != null:
-				ex.visible = (cstate == "biting")
-		elif _bobber_node != null and is_instance_valid(_bobber_node):
-			_bobber_node.visible = false
+			var dip := 0.15 if cstate == "biting" else (0.19 if cstate == "nibbling" else (0.24 + sin(_time_acc * 3.8) * 0.025))
+			var b_live := Vector3(bpos.x, bpos.y + dip, bpos.z)
+			_bobber_node.position = b_live
+
+			# Authentic ACNH water ripples: subtle ring on notice/nibble, big twin splash on plunge bite!
+			var ripple_active := (cstate in ["noticing", "nibbling", "biting"])
+			_splash_ring_a.visible = ripple_active
+			_splash_ring_b.visible = (cstate == "biting")
+			if ripple_active:
+				var spd_r := 3.4 if cstate == "biting" else 2.2
+				var p1 := fmod(_time_acc * spd_r, 1.0)
+				_splash_ring_a.position = Vector3(bpos.x, bpos.y + 0.11, bpos.z)
+				_splash_ring_a.scale = Vector3.ONE * (0.55 + p1 * (1.85 if cstate == "biting" else 1.15))
+				var p2 := fmod(_time_acc * spd_r + 0.5, 1.0)
+				_splash_ring_b.position = Vector3(bpos.x, bpos.y + 0.11, bpos.z)
+				_splash_ring_b.scale = Vector3.ONE * (0.75 + p2 * 2.35)
+
+			# Crisp 3D fishing line from player's RodTipAnchor to bobber
+			var tip_pos := b_live + Vector3(0.0, 1.8, 1.2)
+			if player_actor != null and is_instance_valid(player_actor):
+				var tip_node := player_actor.find_child("RodTipAnchor", true, false) as Node3D
+				if tip_node != null and tip_node.is_inside_tree():
+					tip_pos = tip_node.global_position
+				else:
+					tip_pos = player_actor.current_anchor_pos + Vector3(0.0, 1.85, 0.0)
+			var delta_v := b_live - tip_pos
+			var dist := delta_v.length()
+			if dist > 0.05:
+				_fishing_line_mi.visible = true
+				_fishing_line_mi.position = (tip_pos + b_live) * 0.5
+				var up_ref := Vector3.UP if absf(delta_v.normalized().dot(Vector3.UP)) < 0.96 else Vector3.RIGHT
+				_fishing_line_mi.look_at(b_live, up_ref)
+				_fishing_line_mi.scale = Vector3(1.0, 1.0, dist)
+			else:
+				_fishing_line_mi.visible = false
+		else:
+			if _bobber_node != null and is_instance_valid(_bobber_node): _bobber_node.visible = false
+			if _fishing_line_mi != null and is_instance_valid(_fishing_line_mi): _fishing_line_mi.visible = false
+			if _splash_ring_a != null and is_instance_valid(_splash_ring_a): _splash_ring_a.visible = false
+			if _splash_ring_b != null and is_instance_valid(_splash_ring_b): _splash_ring_b.visible = false
 
 	for old_f in _fish_nodes.keys():
 		if not want_fish.has(old_f):
 			if is_instance_valid(_fish_nodes[old_f]): (_fish_nodes[old_f] as Node3D).queue_free()
 			_fish_nodes.erase(old_f)
 
-	# 2. Procedural Animated 3D Bugs
+	# 2. Procedural Animated 3D Bugs (incl. multi-wasp buzzing swarms & tarantula rear-up threat stance!)
 	var want_bugs: Dictionary = {}
 	if bugs != null and db != null:
 		var abugs: Dictionary = bugs.get("active_bugs") as Dictionary
 		for uid in abugs.keys():
 			var b := abugs[uid] as Dictionary
 			want_bugs[uid] = true
+			var is_sw := bool(b.get("is_swarm", false))
 			if not _bug_nodes.has(uid) or not is_instance_valid(_bug_nodes[uid]):
 				var bdef := db.get_bug(String(b.get("bug_id", "")))
-				var bn := IsleBugGeneratorScript.build_bug_node(bdef, false)
+				var bn: Node3D
+				if is_sw:
+					bn = Node3D.new()
+					bn.name = "WaspSwarm_" + String(uid)
+					for wi in range(3):
+						var wsub := IsleBugGeneratorScript.build_bug_node(bdef, false)
+						wsub.name = "Wasp_%d" % wi
+						wsub.scale = Vector3.ONE * 1.15
+						bn.add_child(wsub)
+				else:
+					bn = IsleBugGeneratorScript.build_bug_node(bdef, false)
 				_critters_root.add_child(bn)
 				_bug_nodes[uid] = bn
 			var node_b := _bug_nodes[uid] as Node3D
 			node_b.position = b["world_pos"] as Vector3
-			IsleBugGeneratorScript.animate_bug(node_b, _time_acc, float(b.get("phase", 0.0)))
+			if is_sw:
+				for wi in range(node_b.get_child_count()):
+					var wc := node_b.get_child(wi) as Node3D
+					var ang := _time_acc * 14.0 + float(wi) * TAU / 3.0
+					wc.position = Vector3(cos(ang) * 0.34, sin(_time_acc * 19.0 + float(wi)) * 0.16, sin(ang) * 0.34)
+					wc.rotation.y = -ang
+					IsleBugGeneratorScript.animate_bug(wc, _time_acc * 1.8, float(wi))
+			else:
+				var ai_b := String(b.get("ai_state", "idle"))
+				node_b.rotation.x = -0.38 if ai_b == "threat" else 0.0
+				IsleBugGeneratorScript.animate_bug(node_b, _time_acc, float(b.get("phase", 0.0)))
 	for old_b in _bug_nodes.keys():
 		if not want_bugs.has(old_b):
 			if is_instance_valid(_bug_nodes[old_b]): (_bug_nodes[old_b] as Node3D).queue_free()
@@ -775,6 +1243,127 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 		if _balloon_shadow != null and is_instance_valid(_balloon_shadow): _balloon_shadow.visible = false
 
 
+func _build_articulated_fish_shadow(sh_sz: int) -> Node3D:
+	## Authentic ACNH underwater fish shadow: unmistakable rounded head (+Z), tapered torso,
+	## pectoral side fins (sizes 4..7), articulated swishing caudal tail fin (-Z), and shark dorsal fin (size 7)!
+	var fn := Node3D.new()
+	var sc := 1.12 + float(sh_sz - 1) * 0.24
+	var col_sh := Color(0.14, 0.24, 0.34, 1.0)
+	var col_fin := Color(0.18, 0.30, 0.40, 1.0)
+
+	# Rounded head (+Z nose so players can read heading at a glance!)
+	var head := _make_box_mesh(Vector3(0.32 * sc, 0.08, 0.34 * sc), col_sh, true)
+	head.position = Vector3(0.0, 0.0, 0.28 * sc)
+	fn.add_child(head)
+	var snout := _make_box_mesh(Vector3(0.20 * sc, 0.07, 0.18 * sc), col_sh, true)
+	snout.position = Vector3(0.0, 0.0, 0.48 * sc)
+	fn.add_child(snout)
+
+	# Streamlined torso
+	var torso := _make_box_mesh(Vector3(0.28 * sc, 0.08, 0.48 * sc), col_sh, true)
+	torso.position = Vector3(0.0, 0.0, -0.06 * sc)
+	fn.add_child(torso)
+
+	# Subtle pectoral fins for medium/large shadows (4..7)
+	if sh_sz >= 4:
+		for sx in [-1.0, 1.0]:
+			var pfin := _make_box_mesh(Vector3(0.18 * sc, 0.04, 0.14 * sc), col_fin, true)
+			pfin.position = Vector3(sx * 0.21 * sc, 0.0, 0.10 * sc)
+			pfin.rotation_degrees.y = sx * -28.0
+			fn.add_child(pfin)
+
+	# Articulated TailPivot + flared caudal fin (-Z)
+	var tpiv := Node3D.new()
+	tpiv.name = "TailPivot"
+	tpiv.position = Vector3(0.0, 0.0, -0.30 * sc)
+	fn.add_child(tpiv)
+	var ped := _make_box_mesh(Vector3(0.14 * sc, 0.07, 0.22 * sc), col_sh, true)
+	ped.position = Vector3(0.0, 0.0, -0.10 * sc)
+	tpiv.add_child(ped)
+	var fluke_l := _make_box_mesh(Vector3(0.14 * sc, 0.05, 0.24 * sc), col_fin, true)
+	fluke_l.position = Vector3(-0.07 * sc, 0.0, -0.26 * sc)
+	fluke_l.rotation_degrees.y = 22.0
+	tpiv.add_child(fluke_l)
+	var fluke_r := _make_box_mesh(Vector3(0.14 * sc, 0.05, 0.24 * sc), col_fin, true)
+	fluke_r.position = Vector3(0.07 * sc, 0.0, -0.26 * sc)
+	fluke_r.rotation_degrees.y = -22.0
+	tpiv.add_child(fluke_r)
+
+	# Protruding Shark Dorsal Fin breaking the water surface for Shadow Size 7!
+	if sh_sz == 7:
+		var fin := _make_box_mesh(Vector3(0.08, 0.42, 0.30), Color(0.24, 0.30, 0.36))
+		fin.position = Vector3(0.0, 0.20, 0.04 * sc)
+		fin.rotation_degrees.x = -18.0
+		fn.add_child(fin)
+	return fn
+
+
+func play_fish_catch_arc(fish_id: String, start_pos: Vector3, player_pos: Vector3, variant_override: String = "", fish_meta: Dictionary = {}) -> void:
+	## Launches the real sculpted procedural 3D fish in a joyful parabolic leap out of the water straight into Clover's hands!
+	if _critters_root == null:
+		return
+	var node := IsleItemModelForgeScript.build_item_model(fish_id, db, catalog, variant_override, fish_meta)
+	node.position = start_pos
+	node.scale = Vector3.ONE * 1.15
+	_critters_root.add_child(node)
+	_drop_arcs.append({
+		"node": node,
+		"start": start_pos,
+		"end": player_pos + Vector3(0.0, 1.35, 0.15),
+		"t": 0.0,
+		"dur": 0.56,
+	})
+	# Sparkling water droplets bursting at the catch point
+	for i in range(6):
+		var a := float(i) * TAU / 6.0
+		var dr := _make_box_mesh(Vector3(0.12, 0.12, 0.12), Color("#EBF7FA"), true)
+		dr.position = start_pos + Vector3(0.0, 0.12, 0.0)
+		_critters_root.add_child(dr)
+		_craft_puffs.append({
+			"node": dr,
+			"vel": Vector3(cos(a) * 1.6, 2.2 + float(i % 2) * 0.5, sin(a) * 1.6),
+			"t": 0.0,
+			"dur": 0.42,
+		})
+
+
+func play_bug_catch_arc(bug_id: String, start_pos: Vector3, player_pos: Vector3) -> void:
+	if _critters_root == null:
+		return
+	var node := IsleItemModelForgeScript.build_item_model(bug_id, db, catalog)
+	node.position = start_pos
+	node.scale = Vector3.ONE * 1.1
+	_critters_root.add_child(node)
+	_drop_arcs.append({
+		"node": node,
+		"start": start_pos,
+		"end": player_pos + Vector3(0.0, 1.35, 0.15),
+		"t": 0.0,
+		"dur": 0.46,
+	})
+
+
+func _make_ring_mesh(radius: float, thickness: float) -> MeshInstance3D:
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var segs := 16
+	var r0 := maxf(0.05, radius - thickness)
+	var r1 := radius
+	for i in range(segs):
+		var a0 := float(i) * TAU / float(segs)
+		var a1 := float(i + 1) * TAU / float(segs)
+		var p0 := Vector3(cos(a0) * r0, 0.0, sin(a0) * r0)
+		var p1 := Vector3(cos(a0) * r1, 0.0, sin(a0) * r1)
+		var p2 := Vector3(cos(a1) * r1, 0.0, sin(a1) * r1)
+		var p3 := Vector3(cos(a1) * r0, 0.0, sin(a1) * r0)
+		st.set_normal(Vector3.UP)
+		st.add_vertex(p0); st.add_vertex(p2); st.add_vertex(p1)
+		st.add_vertex(p0); st.add_vertex(p3); st.add_vertex(p2)
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	return mi
+
+
 func sh_sz_hash(s: String) -> int:
 	return s.hash() & 255
 
@@ -785,7 +1374,6 @@ func _make_box_mesh(sz: Vector3, col: Color, emissive: bool = false) -> MeshInst
 	bm.size = sz
 	mi.mesh = bm
 	var m := StandardMaterial3D.new()
-	# Strictly floor RGB >= 35/25/24 (zero pure black!)
 	var safe_c := Color(maxf(col.r, 0.14), maxf(col.g, 0.10), maxf(col.b, 0.10), col.a)
 	m.albedo_color = safe_c
 	m.roughness = 0.92

@@ -1,7 +1,10 @@
 extends Node
 class_name IslePlayerController
-## Unified direct-control (WASD/Arrows + Sprint) & accurate click-to-walk (Layer 4|64 raycast)
-## player controller running at process_priority = -10.
+## RimWorld-Style Direct Click-to-Move, Click-to-Interact & Free-Camera Input Controller (process_priority = -10).
+## - WASD / Arrow keys / Middle-Mouse drag PAN THE FREE CAMERA (never steer the avatar directly!)
+## - Left-Click world ground -> exact A* pathfinding via screen_to_sub_vp raycast + 3D destination ring -> stops cleanly!
+## - Left-Click any world object/NPC/tree/rock/water/door/furniture -> auto-paths to adjacent tile & executes action!
+## - Right-Click quick click (<280ms, <6px) -> opens RimWorld floating action menu; Right-Drag (>6px) -> ±18° oblique peek!
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
@@ -11,6 +14,13 @@ const IsleEventBusScript = preload("res://scripts/isle/core/isle_event_bus.gd")
 const IsleMotorScript = preload("res://scripts/isle/player/isle_motor.gd")
 
 signal interact_requested(target_cell: Vector2i, facing_xz: Vector2)
+signal world_left_clicked(screen_pos: Vector2, hit: Dictionary)
+signal world_right_clicked(screen_pos: Vector2, hit: Dictionary)
+signal world_hovered(screen_pos: Vector2, hit: Dictionary)
+signal pending_action_arrived(action: Dictionary)
+
+const RMB_DRAG_THRESHOLD_PX: float = 6.0
+const RMB_CLICK_MAX_MS: int = 280
 
 var game: Node = null
 var actor: ValleyResidentActor = null
@@ -25,11 +35,32 @@ var input_blocked: bool = false
 var current_acre: Vector2i = Vector2i(-1, -1)
 var allow_vault_nav: bool = false
 var allow_ladder_nav: bool = false
+var interior_walk: Variant = null # Non-null IsleInteriorWalk when inside any 3D interior!
 
 var _nav_waypoints: Array[Vector3] = []
 var _nav_wp_idx: int = 0
+var _nav_running: bool = false
+var _nav_sneaking: bool = false
+var _stuck_timer_s: float = 0.0
+var _last_step_pos: Vector3 = Vector3.ZERO
 var _forced_input_xz: Vector2 = Vector2.ZERO
 var _forced_running: bool = false
+
+# RimWorld Walk-Then-Interact pending action queue
+var _pending_action: Dictionary = {}
+var _pending_face_pos: Vector3 = Vector3.ZERO
+var _has_pending_face: bool = false
+
+# RMB quick-click vs oblique-peek drag disambiguation
+var _rmb_pressed: bool = false
+var _rmb_down_pos: Vector2 = Vector2.ZERO
+var _rmb_down_ms: int = 0
+var _rmb_is_dragging: bool = false
+var _hover_accum_s: float = 0.0
+
+# Subtle 3D ground destination ring showing where Clover is walking
+var _dest_ring_node: MeshInstance3D = null
+var _dest_ring_pulse: float = 0.0
 
 
 func _ready() -> void:
@@ -47,9 +78,55 @@ func setup(p_game: Node, p_actor: ValleyResidentActor, p_map: IsleTileMapScript,
 	if actor != null:
 		actor.begin_driven_control()
 		_update_current_acre(actor.current_anchor_pos)
+		_ensure_dest_ring()
+
+
+func _ensure_dest_ring() -> void:
+	if _dest_ring_node != null and is_instance_valid(_dest_ring_node):
+		return
+	if actor == null or actor.get_parent() == null:
+		return
+	var ring := MeshInstance3D.new()
+	ring.name = "IsleClickDestRing"
+	var tm := TorusMesh.new()
+	tm.inner_radius = 0.34
+	tm.outer_radius = 0.48
+	tm.rings = 16
+	tm.ring_segments = 6
+	ring.mesh = tm
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = Color("#8FD6A0")
+	mat.emission_enabled = true
+	mat.emission = Color("#FAF5E6")
+	mat.emission_energy_multiplier = 0.45
+	mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	mat.roughness = 1.0
+	ring.material_override = mat
+	ring.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	ring.visible = false
+	actor.get_parent().add_child(ring)
+	_dest_ring_node = ring
+
+
+func _show_dest_ring(wp: Vector3, is_action: bool = false) -> void:
+	_ensure_dest_ring()
+	if _dest_ring_node == null or not is_instance_valid(_dest_ring_node):
+		return
+	_dest_ring_node.position = Vector3(wp.x, wp.y + 0.06, wp.z)
+	var mat := _dest_ring_node.material_override as StandardMaterial3D
+	if mat != null:
+		mat.albedo_color = Color("#F08A5D") if is_action else Color("#8FD6A0")
+	_dest_ring_node.visible = true
+	_dest_ring_pulse = 0.0
+
+
+func _hide_dest_ring() -> void:
+	if _dest_ring_node != null and is_instance_valid(_dest_ring_node):
+		_dest_ring_node.visible = false
 
 
 func set_scripted_input(dir_xz: Vector2, running: bool = false) -> void:
+	## Reserved strictly for headless automated motion tests.
 	_forced_input_xz = dir_xz
 	_forced_running = running
 
@@ -74,21 +151,66 @@ func get_facing_tile() -> Vector2i:
 	)
 
 
-func cancel_click_walk() -> void:
+func face_world_point(world_pt: Vector3) -> void:
+	if actor == null:
+		return
+	var d := Vector2(world_pt.x - actor.current_anchor_pos.x, world_pt.z - actor.current_anchor_pos.z)
+	if d.length_squared() > 0.0025:
+		motor.facing_xz = d.normalized()
+		actor.apply_driven_motion(actor.current_anchor_pos, motor.facing_xz, 0.0, 0.0)
+
+
+func cancel_click_walk(clear_pending: bool = true) -> void:
 	_nav_waypoints.clear()
 	_nav_wp_idx = 0
+	_nav_running = false
+	_nav_sneaking = false
+	_stuck_timer_s = 0.0
+	if clear_pending:
+		_pending_action.clear()
+		_has_pending_face = false
+	_hide_dest_ring()
 
 
 func is_moving() -> bool:
-	return not _nav_waypoints.is_empty() or _forced_input_xz.length_squared() > 0.001 \
-		or Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_A) \
-		or Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_D) \
-		or Input.is_key_pressed(KEY_UP) or Input.is_key_pressed(KEY_DOWN) \
-		or Input.is_key_pressed(KEY_LEFT) or Input.is_key_pressed(KEY_RIGHT)
+	return not _nav_waypoints.is_empty() or _forced_input_xz.length_squared() > 0.001
 
 
-func walk_to_world_point(world_pt: Vector3) -> bool:
-	if actor == null or tile_nav == null:
+func is_running() -> bool:
+	return is_moving() and (_nav_running or _forced_running) and not _nav_sneaking
+
+
+func is_sneaking() -> bool:
+	return is_moving() and _nav_sneaking
+
+
+func set_interior_walk(p_walk: Variant) -> void:
+	interior_walk = p_walk
+	cancel_click_walk(true)
+	motor.reset()
+
+
+func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pending: bool = true) -> bool:
+	if actor == null:
+		return false
+	if clear_pending:
+		_pending_action.clear()
+		_has_pending_face = false
+	if interior_walk != null:
+		var res_i: Dictionary = interior_walk.call("find_path_world", actor.current_anchor_pos, world_pt) as Dictionary
+		if not bool(res_i.get("ok", false)):
+			return false
+		_nav_waypoints.clear()
+		for wp in (res_i.get("waypoints", []) as Array):
+			_nav_waypoints.append(wp as Vector3)
+		_nav_wp_idx = 1 if _nav_waypoints.size() > 1 else 0
+		_nav_running = run_fast
+		_stuck_timer_s = 0.0
+		_last_step_pos = actor.current_anchor_pos
+		if not _nav_waypoints.is_empty():
+			_show_dest_ring(_nav_waypoints[_nav_waypoints.size() - 1], not clear_pending)
+		return not _nav_waypoints.is_empty()
+	if tile_nav == null:
 		return false
 	var res := tile_nav.find_path_world(actor.current_anchor_pos, world_pt, allow_vault_nav, allow_ladder_nav)
 	if not bool(res.get("ok", false)):
@@ -97,94 +219,248 @@ func walk_to_world_point(world_pt: Vector3) -> bool:
 	for wp in (res.get("waypoints", []) as Array):
 		_nav_waypoints.append(wp as Vector3)
 	_nav_wp_idx = 1 if _nav_waypoints.size() > 1 else 0
+	_nav_running = run_fast
+	_stuck_timer_s = 0.0
+	_last_step_pos = actor.current_anchor_pos
+	if not _nav_waypoints.is_empty():
+		_show_dest_ring(_nav_waypoints[_nav_waypoints.size() - 1], not clear_pending)
 	return not _nav_waypoints.is_empty()
 
 
+func walk_and_interact(stand_pos: Vector3, face_pos: Vector3, action: Dictionary, ring_pos: Vector3 = Vector3.ZERO, reach_m: float = 0.55) -> bool:
+	## RimWorld core verb: walk Clover cleanly to stand_pos, face face_pos, and auto-trigger action on arrival!
+	if actor == null:
+		return false
+	var dist_now := Vector2(stand_pos.x - actor.current_anchor_pos.x, stand_pos.z - actor.current_anchor_pos.z).length()
+	if dist_now <= reach_m:
+		cancel_click_walk(true)
+		face_world_point(face_pos)
+		pending_action_arrived.emit(action)
+		return true
+	_pending_action = action.duplicate(true)
+	_pending_face_pos = face_pos
+	_has_pending_face = true
+	var do_sneak := bool(action.get("sneak", false))
+	var run_fast := (not do_sneak) and dist_now >= 9.0
+	var ok := walk_to_world_point(stand_pos, run_fast, false)
+	if not ok:
+		_pending_action.clear()
+		_has_pending_face = false
+		return false
+	_nav_sneaking = do_sneak
+	_show_dest_ring(ring_pos if ring_pos != Vector3.ZERO else face_pos, true)
+	return true
+
+
+func _screen_to_subvp_exact(screen_pos: Vector2) -> Vector2:
+	## CRITICAL FIX: Uses main_valley_v3.screen_to_sub_vp() so 1320x828 / 540x360 clicks map 1:1 into pixel_cam!
+	if game != null:
+		if game.has_method("screen_to_sub_vp"):
+			return game.call("screen_to_sub_vp", screen_pos) as Vector2
+		var svp: SubViewport = game.get("sub_viewport") as SubViewport
+		if svp != null:
+			var win_sz: Vector2 = game.get_viewport_rect().size
+			if win_sz.x > 1.0 and win_sz.y > 1.0:
+				return Vector2(screen_pos.x / win_sz.x * float(svp.size.x), screen_pos.y / win_sz.y * float(svp.size.y))
+	return screen_pos
+
+
+func raycast_indoor_floor_from_screen(screen_pos: Vector2, plane_y: float = 0.0) -> Dictionary:
+	## Exact analytical plane raycast for 3D indoor floor & furniture picking under ±14° oblique peek!
+	if game == null:
+		return {"ok": false}
+	var cam: Camera3D = game.get("pixel_cam") as Camera3D
+	if cam == null:
+		return {"ok": false}
+	var vp_pos := _screen_to_subvp_exact(screen_pos)
+	var ro := cam.project_ray_origin(vp_pos)
+	var rd := cam.project_ray_normal(vp_pos)
+	var hit: Variant = Plane(Vector3.UP, plane_y).intersects_ray(ro, rd)
+	if hit == null:
+		return {"ok": false}
+	var hp := hit as Vector3
+	return {"ok": true, "indoor": true, "pos": hp}
+
+
 func raycast_terrain_from_screen(screen_pos: Vector2) -> Dictionary:
-	## Fixes legacy y=0 plane cliff distortion: raycasts directly against terrain colliders (Layer 4|64).
+	## Pixel-exact terrain + water raycast via screen_to_sub_vp()!
 	if game == null or actor == null or not actor.is_inside_tree():
 		return {"ok": false}
 	var cam: Camera3D = game.get("pixel_cam") as Camera3D
 	if cam == null:
 		return {"ok": false}
-	var vp_pos := screen_pos
-	if game.has_method("_window_to_subviewport_pos"):
-		vp_pos = game.call("_window_to_subviewport_pos", screen_pos)
+	var vp_pos := _screen_to_subvp_exact(screen_pos)
 	var ro := cam.project_ray_origin(vp_pos)
 	var rd := cam.project_ray_normal(vp_pos)
 	var space := actor.get_world_3d().direct_space_state
-	if space == null:
-		return {"ok": false}
-	var q := PhysicsRayQueryParameters3D.create(ro, ro + rd * 200.0, 4 | 64)
-	var hit := space.intersect_ray(q)
-	if hit.is_empty():
-		return {"ok": false}
-	var hp: Vector3 = hit["position"] as Vector3
-	var cell := IsleTileMapScript.world_to_cell(hp.x, hp.z)
-	return {"ok": true, "pos": hp, "cell": cell}
+	if space != null:
+		var q := PhysicsRayQueryParameters3D.create(ro, ro + rd * 240.0, 4 | 64)
+		var hit := space.intersect_ray(q)
+		if not hit.is_empty():
+			var hp: Vector3 = hit["position"] as Vector3
+			var cell := IsleTileMapScript.world_to_cell(hp.x, hp.z)
+			return {"ok": true, "indoor": false, "pos": hp, "cell": cell}
+	# Analytical water/ground fallback (so clicking sea/river/pond fish shadows ALWAYS registers!)
+	var plane_hit: Variant = Plane(Vector3.UP, 0.0).intersects_ray(ro, rd)
+	if plane_hit != null:
+		var hp2 := plane_hit as Vector3
+		var c2 := IsleTileMapScript.world_to_cell(hp2.x, hp2.z)
+		if tile_map != null and tile_map.in_bounds(c2.x, c2.y):
+			hp2.y = tile_map.world_surface_y(hp2.x, hp2.z)
+			return {"ok": true, "indoor": false, "pos": hp2, "cell": c2}
+	return {"ok": false}
 
 
 func _unhandled_input(event: InputEvent) -> void:
 	if input_blocked or actor == null:
+		if camera_rig != null:
+			if camera_rig.is_mouse_peeking:
+				camera_rig.end_mouse_peek(false)
+			if camera_rig.is_mouse_panning:
+				camera_rig.end_mouse_pan()
+		_rmb_pressed = false
+		_rmb_is_dragging = false
 		return
+
 	if event is InputEventKey and event.pressed and not event.echo:
 		var ke := event as InputEventKey
-		if ke.keycode == KEY_E or ke.keycode == KEY_SPACE or ke.keycode == KEY_ENTER:
+		if ke.keycode == KEY_SPACE or ke.keycode == KEY_ENTER or ke.keycode == KEY_F:
 			interact_requested.emit(get_facing_tile(), motor.facing_xz)
-		elif ke.keycode == KEY_Q and camera_rig != null:
-			camera_rig.toggle_sky_peek()
-	elif event is InputEventMouseButton and event.pressed and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
-		var hit := raycast_terrain_from_screen((event as InputEventMouseButton).position)
-		if bool(hit.get("ok", false)):
-			walk_to_world_point(hit["pos"] as Vector3)
+		elif camera_rig != null:
+			match ke.keycode:
+				KEY_Q:
+					camera_rig.step_peek_yaw(-1, true)
+				KEY_E:
+					camera_rig.step_peek_yaw(1, true)
+				KEY_COMMA:
+					camera_rig.step_peek_yaw(-1, false)
+				KEY_PERIOD:
+					camera_rig.step_peek_yaw(1, false)
+				KEY_HOME:
+					camera_rig.step_peek_yaw(0)
+					camera_rig.recenter_on_player(false)
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed and camera_rig != null:
+			camera_rig.step_zoom(-1)
+		elif mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed and camera_rig != null:
+			camera_rig.step_zoom(1)
+		elif mb.button_index == MOUSE_BUTTON_MIDDLE and camera_rig != null:
+			if mb.pressed:
+				camera_rig.begin_mouse_pan()
+			else:
+				camera_rig.end_mouse_pan()
+		elif mb.button_index == MOUSE_BUTTON_RIGHT and camera_rig != null:
+			if mb.pressed:
+				_rmb_pressed = true
+				_rmb_is_dragging = false
+				_rmb_down_pos = mb.position
+				_rmb_down_ms = Time.get_ticks_msec()
+			else:
+				var was_drag := _rmb_is_dragging
+				var elapsed_ms := Time.get_ticks_msec() - _rmb_down_ms
+				_rmb_pressed = false
+				_rmb_is_dragging = false
+				if camera_rig.is_mouse_peeking:
+					camera_rig.end_mouse_peek(mb.shift_pressed)
+				if not was_drag and elapsed_ms <= RMB_CLICK_MAX_MS:
+					var rhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
+					if bool(rhit.get("ok", false)):
+						world_right_clicked.emit(mb.position, rhit)
+		elif mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			var lhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
+			if bool(lhit.get("ok", false)):
+				world_left_clicked.emit(mb.position, lhit)
+	elif event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if camera_rig != null and camera_rig.is_mouse_panning:
+			camera_rig.update_mouse_pan(mm.relative)
+			return
+		if _rmb_pressed and camera_rig != null:
+			if not _rmb_is_dragging and mm.position.distance_to(_rmb_down_pos) >= RMB_DRAG_THRESHOLD_PX:
+				_rmb_is_dragging = true
+				camera_rig.begin_mouse_peek(MOUSE_BUTTON_RIGHT)
+			if _rmb_is_dragging:
+				camera_rig.update_mouse_peek_dx(mm.relative.x)
+			return
+		# Lightweight throttled hover picking for tactile RimWorld world hover pills
+		_hover_accum_s += 0.016
+		if _hover_accum_s >= 0.045:
+			_hover_accum_s = 0.0
+			var hhit := raycast_indoor_floor_from_screen(mm.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mm.position)
+			world_hovered.emit(mm.position, hhit)
 
 
 func _process(delta: float) -> void:
 	if actor == null or tile_map == null or not is_instance_valid(actor):
 		return
-	var dir_xz := Vector2.ZERO
-	var running := false
-	if not input_blocked:
-		if _forced_input_xz.length_squared() > 0.001:
-			dir_xz = _forced_input_xz
-			running = _forced_running
-		else:
-			if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): dir_xz.x -= 1.0
-			if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): dir_xz.x += 1.0
-			if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): dir_xz.y -= 1.0
-			if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): dir_xz.y += 1.0
-			running = Input.is_key_pressed(KEY_SHIFT)
 
-	if dir_xz.length_squared() > 0.001:
-		cancel_click_walk()
+	# 1. RimWorld Free-Camera Panning via WASD / Arrow keys (NEVER moves Clover!)
+	if not input_blocked and camera_rig != null:
+		var cam_pan := Vector2.ZERO
+		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): cam_pan.x -= 1.0
+		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): cam_pan.x += 1.0
+		if Input.is_key_pressed(KEY_W) or Input.is_key_pressed(KEY_UP): cam_pan.y -= 1.0
+		if Input.is_key_pressed(KEY_S) or Input.is_key_pressed(KEY_DOWN): cam_pan.y += 1.0
+		if cam_pan.length_squared() > 0.001:
+			camera_rig.pan_by_input(cam_pan, Input.is_key_pressed(KEY_SHIFT), delta)
+
+	# 2. Avatar locomotion: strictly click-to-walk waypoints (or scripted test input)
+	var world_dir := Vector2.ZERO
+	var running := false
+	if not input_blocked and _forced_input_xz.length_squared() > 0.001:
+		cancel_click_walk(true)
+		var yaw_rad := deg_to_rad(float(game.get("cam_yaw_deg"))) if game != null else 0.0
+		var n := _forced_input_xz.normalized()
+		var r_v := Vector2(cos(yaw_rad), -sin(yaw_rad))
+		var f_v := Vector2(sin(yaw_rad), cos(yaw_rad))
+		world_dir = (r_v * n.x + f_v * n.y).normalized()
+		running = _forced_running
 	elif not _nav_waypoints.is_empty():
 		while _nav_wp_idx < _nav_waypoints.size():
 			var wp := _nav_waypoints[_nav_wp_idx]
 			var to_xz := Vector2(wp.x - actor.current_anchor_pos.x, wp.z - actor.current_anchor_pos.z)
-			if to_xz.length() <= 0.24:
+			if to_xz.length() <= 0.22:
 				_nav_wp_idx += 1
 			else:
-				dir_xz = to_xz.normalized()
+				world_dir = to_xz.normalized()
+				running = _nav_running
 				break
 		if _nav_wp_idx >= _nav_waypoints.size():
-			cancel_click_walk()
+			var done_act := _pending_action.duplicate(true)
+			var do_face := _has_pending_face
+			var fp := _pending_face_pos
+			cancel_click_walk(true)
+			if do_face:
+				face_world_point(fp)
+			if not done_act.is_empty():
+				pending_action_arrived.emit(done_act)
 
-	# Project movement into camera yaw plane
-	var yaw_rad := deg_to_rad(float(game.get("cam_yaw_deg"))) if game != null else 0.0
-	var world_dir := Vector2.ZERO
-	if dir_xz.length_squared() > 0.001:
-		var n := dir_xz.normalized()
-		if _nav_waypoints.is_empty():
-			var r_v := Vector2(cos(yaw_rad), -sin(yaw_rad))
-			var f_v := Vector2(sin(yaw_rad), cos(yaw_rad))
-			world_dir = (r_v * n.x + f_v * n.y).normalized()
+	var step_dt := delta * (0.52 if _nav_sneaking else 1.0)
+	if interior_walk != null:
+		motor.step_interior(actor, interior_walk, world_dir, running and not _nav_sneaking, step_dt)
+	else:
+		motor.step(actor, tile_map, world_dir, running and not _nav_sneaking, step_dt)
+
+	# Stuck-path safeguard so Clover never walks in place indefinitely if blocked
+	if not _nav_waypoints.is_empty():
+		var progress := Vector2(actor.current_anchor_pos.x - _last_step_pos.x, actor.current_anchor_pos.z - _last_step_pos.z).length()
+		if progress < 0.015 * maxf(delta * 60.0, 0.5):
+			_stuck_timer_s += delta
+			if _stuck_timer_s >= 0.72:
+				cancel_click_walk(true)
 		else:
-			world_dir = n
+			_stuck_timer_s = 0.0
+		_last_step_pos = actor.current_anchor_pos
 
-	motor.step(actor, tile_map, world_dir, running, delta)
-	if camera_rig != null:
-		camera_rig.set_move_direction_xz(world_dir)
-	_update_current_acre(actor.current_anchor_pos)
+	# Animate subtle 3D destination ring pulse
+	if _dest_ring_node != null and is_instance_valid(_dest_ring_node) and _dest_ring_node.visible:
+		_dest_ring_pulse += delta * 4.5
+		var s := 1.0 + sin(_dest_ring_pulse) * 0.12
+		_dest_ring_node.scale = Vector3(s, 1.0, s)
+
+	if interior_walk == null:
+		_update_current_acre(actor.current_anchor_pos)
 
 
 func _update_current_acre(world_pos: Vector3) -> void:
@@ -192,7 +468,5 @@ func _update_current_acre(world_pos: Vector3) -> void:
 	var a := IsleTileMapScript.cell_to_acre(c.x, c.y)
 	if a != current_acre:
 		current_acre = a
-		if terrain_chunks != null:
-			terrain_chunks.set_active_window(a, 1)
 		if event_bus != null:
 			event_bus.player_moved_acre.emit(a)

@@ -6,8 +6,8 @@ class_name IsleMotor
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 
-const WALK_SPEED_MPS: float = 4.4
-const RUN_SPEED_MPS: float = 7.4
+const WALK_SPEED_MPS: float = 3.2
+const RUN_SPEED_MPS: float = 5.4
 const ACCEL_RATE: float = 28.0
 const DECEL_RATE: float = 34.0
 const ACTOR_RADIUS_M: float = 0.28
@@ -42,6 +42,38 @@ func step(actor: ValleyResidentActor, tile_map: IsleTileMapScript, input_xz: Vec
 	var next_pos := _resolve_tile_safe_move(actor, tile_map, cur_pos, step_xz)
 	var moved_m := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z).length()
 	var run_ratio := clampf(current_velocity_xz.length() / WALK_SPEED_MPS, 0.0, 1.0)
+	actor.apply_driven_motion(next_pos, facing_xz, moved_m, run_ratio)
+	return {"moved_m": moved_m, "pos": next_pos, "facing": facing_xz}
+
+
+func step_interior(actor: ValleyResidentActor, interior_walk: Variant, input_xz: Vector2, is_running: bool, delta: float) -> Dictionary:
+	## Deterministic indoor kinematic movement along IsleInteriorWalk (0.5m cell grid, smooth wall slide).
+	if actor == null or interior_walk == null or delta <= 0.0:
+		return {"moved_m": 0.0, "pos": Vector3.ZERO, "facing": facing_xz}
+	var max_spd := (RUN_SPEED_MPS * 0.78) if is_running else (WALK_SPEED_MPS * 0.85)
+	var target_vel := input_xz.normalized() * max_spd if input_xz.length_squared() > 0.001 else Vector2.ZERO
+	if target_vel.length_squared() > 0.001:
+		facing_xz = input_xz.normalized()
+		current_velocity_xz = current_velocity_xz.move_toward(target_vel, ACCEL_RATE * delta)
+	else:
+		current_velocity_xz = current_velocity_xz.move_toward(Vector2.ZERO, DECEL_RATE * delta)
+	var step_xz := current_velocity_xz * delta
+	if step_xz.length_squared() < 0.00000025:
+		actor.apply_driven_motion(actor.current_anchor_pos, facing_xz, 0.0, 0.0)
+		return {"moved_m": 0.0, "pos": actor.current_anchor_pos, "facing": facing_xz}
+	var cur_pos := actor.current_anchor_pos
+	var next_pos := cur_pos
+	for cand_v in [step_xz, Vector2(step_xz.x, 0.0), Vector2(0.0, step_xz.y)]:
+		var cand: Vector2 = cand_v as Vector2
+		if cand.length_squared() < 0.0000001:
+			continue
+		var tx := cur_pos.x + cand.x
+		var tz := cur_pos.z + cand.y
+		if bool(interior_walk.call("is_point_walkable", tx, tz, 0.24)):
+			next_pos = Vector3(tx, 0.0, tz)
+			break
+	var moved_m := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z).length()
+	var run_ratio := clampf(current_velocity_xz.length() / maxf(WALK_SPEED_MPS * 0.85, 0.1), 0.0, 1.0)
 	actor.apply_driven_motion(next_pos, facing_xz, moved_m, run_ratio)
 	return {"moved_m": moved_m, "pos": next_pos, "facing": facing_xz}
 

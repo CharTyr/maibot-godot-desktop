@@ -8,7 +8,7 @@ class_name IsleSave
 ##   - Atomic .tmp -> verify -> .bak -> rename -> readback with commit_unknown lock detection.
 
 const SCHEMA := "mai_valley_isle"
-const CURRENT_VERSION := 2
+const CURRENT_VERSION := 3
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
 const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
@@ -27,12 +27,23 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 		root_dir = p_root_dir.trim_suffix("/")
 	if not p_recovery_dir.is_empty():
 		recovery_dir = p_recovery_dir.trim_suffix("/")
-	# Built-in v1 (M1) -> v2 (M2) migration initializes new M2 modules cleanly while preserving M1 safety checks.
+	# Built-in v1 (M1) -> v2 (M2) migration
 	register_migration(1, func(w: Dictionary) -> Dictionary:
 		var out := w.duplicate(true)
 		if out.get("modules") is Dictionary:
 			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
 			for k in ["tool_ring", "diy", "sky_gifts", "rocks_dig", "critterpedia", "museum"]:
+				if not mods.has(k):
+					mods[k] = {}
+			out["modules"] = mods
+		return out
+	)
+	# Built-in v2 (M2) -> v3 (M3) migration
+	register_migration(2, func(w: Dictionary) -> Dictionary:
+		var out := w.duplicate(true)
+		if out.get("modules") is Dictionary:
+			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			for k in ["mailbox", "home", "shop", "nook_stop", "turnips"]:
 				if not mods.has(k):
 					mods[k] = {}
 			out["modules"] = mods

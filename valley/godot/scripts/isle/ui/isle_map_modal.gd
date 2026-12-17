@@ -34,7 +34,7 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
 
-	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(72, 32), false, "关闭")
+	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(32, 30), true, "")
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
@@ -54,6 +54,8 @@ func setup(p_map: IsleTileMapScript, p_onb: IsleOnboardingScript) -> void:
 
 
 func _sync_mode_label() -> void:
+	if _mode_btn == null:
+		return
 	var labels := ["小地图: 常驻", "小地图: 移动显", "小地图: 隐藏"]
 	_mode_btn.display_label = labels[clampi(minimap_mode, 0, 2)]
 	_mode_btn.queue_redraw()
@@ -147,9 +149,9 @@ func _compute_layout() -> void:
 		_mode_btn.set_key_size(Vector2(166.0, 30.0))
 		_mode_btn.position = Vector2(roundf(_map_rect.end.x + 10.0), roundf(py + ph - pad - 30.0))
 	else:
-		_close_btn.icon_only = false
-		_close_btn.set_key_size(Vector2(72.0, 32.0))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 72.0), roundf(py + 10.0))
+		_close_btn.icon_only = true
+		_close_btn.set_key_size(Vector2(32.0, 30.0))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), roundf(py + 10.0))
 		_map_rect = Rect2(roundf(px + pad), roundf(py + 60.0), 456.0, 392.0)
 		_mode_btn.set_key_size(Vector2(218.0, 36.0))
 		_mode_btn.position = Vector2(roundf(_map_rect.end.x + 16.0), roundf(py + ph - pad - 38.0))
@@ -212,4 +214,4 @@ func _draw() -> void:
 		var ed: Dictionary = entries[i] as Dictionary
 		draw_rect(Rect2(lx + 10.0, ey + 2.0, 10.0, 10.0), M.COL_LINE, true)
 		draw_rect(Rect2(lx + 11.0, ey + 3.0, 8.0, 8.0), ed["c"] as Color, true)
-		draw_string(f, Vector2(lx + 26.0, ey + 11.0), String(ed["t"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		M.draw_text(self, f, Vector2(lx + 26.0, ey + 11.0), String(ed["t"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)

@@ -239,10 +239,26 @@ func generate_fish(
 	ensure_loaded()
 	if not species_by_id.has(species_id):
 		return {}
-	var sp: Dictionary = species_by_id[species_id]
-	var min_mm: int = maxi(1, int(sp.get("min_mm", 100)))
-	var common_mm: int = clampi(int(sp.get("common_mm", 200)), min_mm, maxi(min_mm, int(sp.get("max_mm", 350))))
-	var max_mm: int = maxi(common_mm + 1, int(sp.get("max_mm", 350)))
+	return generate_specimen_from_spec(species_by_id[species_id] as Dictionary, fish_seed, player_controlled, variant_override)
+
+
+func generate_specimen_from_spec(
+	sp: Dictionary,
+	fish_seed: int,
+	player_controlled: bool = false,
+	variant_override: String = ""
+) -> Dictionary:
+	## Reusable procedural fish specimen generator for ANY species catalog (legacy OR ACNH Isle!).
+	## Deterministic 3-stream RNG: (1) bell-curve length_mm, (2) decoupled 5-variant pattern, (3) morph ratios & price.
+	ensure_loaded()
+	if sp.is_empty():
+		return {}
+	var species_id: String = String(sp.get("id", sp.get("species_id", "fish_unknown"))).strip_edges()
+	var min_mm: int = maxi(10, int(sp.get("min_mm", int(roundf(float(sp.get("cm_min", 15.0)) * 10.0)))))
+	var max_mm: int = maxi(min_mm + 20, int(sp.get("max_mm", int(roundf(float(sp.get("cm_max", 35.0)) * 10.0)))))
+	var default_common: int = clampi(int(roundf(lerpf(float(min_mm), float(max_mm), 0.42))), min_mm, max_mm)
+	var common_mm: int = clampi(int(sp.get("common_mm", default_common)), min_mm, max_mm)
+	var base_p: int = maxi(1, int(sp.get("base_price", int(sp.get("price", 200)))))
 
 	# 相互独立的随机流：流 1 体长，流 2 变异花纹，流 3 形态微调比例
 	var rng_len: RandomNumberGenerator = _make_rng(species_id + ":length", fish_seed, 11)
@@ -261,14 +277,22 @@ func generate_fish(
 	var pattern_density: float = snappedf(rng_morph.randf_range(0.25, 0.95), 0.001)
 	var color_shift: float = snappedf(rng_morph.randf_range(-0.08, 0.08), 0.001)
 
-	var sell_price: int = compute_sell_price(species_id, length_mm, variant)
+	# 售价以鱼种基准价为主，体长小幅浮动（-10% ~ +16%）再乘稀有纹色倍率
+	var size_ratio: float = 0.0
+	if length_mm >= common_mm:
+		size_ratio = clampf(float(length_mm - common_mm) / maxf(1.0, float(max_mm - common_mm)), 0.0, 1.0)
+	else:
+		size_ratio = -clampf(float(common_mm - length_mm) / maxf(1.0, float(common_mm - min_mm)), 0.0, 1.0)
+	var size_mult: float = 1.0 + (size_ratio * 0.16 if size_ratio >= 0.0 else size_ratio * 0.10)
 	var v_info: Dictionary = variant_defs.get(variant, {}) if variant_defs.get(variant, null) is Dictionary else {}
+	var var_mult: float = float(v_info.get("price_mult", 1.0))
+	var sell_price: int = maxi(1, int(roundf(float(base_p) * size_mult * var_mult)))
 	var variant_label: String = String(v_info.get("label_zh", "常见纹色"))
 	var is_rare_var: bool = (variant != "normal")
 
 	return {
 		"species_id": species_id,
-		"species_name": String(sp.get("name_zh", species_id)),
+		"species_name": String(sp.get("name_zh", sp.get("name", species_id))),
 		"seed": fish_seed,
 		"length_mm": length_mm,
 		"length_cm": snappedf(float(length_mm) / 10.0, 0.1),

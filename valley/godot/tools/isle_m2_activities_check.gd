@@ -77,13 +77,13 @@ func _run_all() -> void:
 			m.free()
 	_check(all_models_ok and db.items.size() >= 140, "m2_all_140plus_items_have_3d_models", str(db.items.size()))
 
-	# === 2. Tool Ring & Effective Durability ===
+	# === 2. Tool Ring & Unbreakable Tools (No Durability Policy) ===
 	var pockets := IslePocketsScript.new()
 	pockets.setup(db, 20)
 	var miles := IsleNookMilesScript.new()
 	miles.setup(db)
 	var ring := IsleToolRingScript.new()
-	pockets.add_item("tool_flimsy_rod", 1, 2)
+	pockets.add_item("tool_flimsy_rod", 1)
 	pockets.add_item("tool_vault_pole", 1)
 	pockets.add_item("tool_ladder", 1)
 	ring.auto_fill_from_pockets(pockets, db)
@@ -91,11 +91,10 @@ func _run_all() -> void:
 	var eq_r := ring.equip_from_ring(0, pockets)
 	_check(bool(eq_r.get("ok", false)) and String(pockets.get_equipped_item().get("id", "")) == "tool_flimsy_rod", "m2_tool_ring_equips_rod")
 	var d1 := IsleToolRingScript.consume_equipped_durability(pockets, db, miles)
-	_check(bool(d1.get("ok", false)) and not bool(d1.get("broke", true)) and int(d1.get("remaining", 0)) == 1, "m2_tool_durability_decrements_to_1")
+	_check(bool(d1.get("ok", false)) and not bool(d1.get("broke", true)) and bool(d1.get("unbreakable", false)), "m2_flimsy_tool_unbreakable_no_durability")
 	var d2 := IsleToolRingScript.consume_equipped_durability(pockets, db, miles)
-	_check(bool(d2.get("ok", false)) and bool(d2.get("broke", false)) and pockets.count_item("tool_flimsy_rod") == 0 and miles.get_stat("tools_broken") == 1, "m2_tool_breaks_at_0_and_logs_stat")
+	_check(bool(d2.get("ok", false)) and not bool(d2.get("broke", true)) and pockets.count_item("tool_flimsy_rod") == 1, "m2_tool_never_breaks_after_repeated_use")
 	# Unbreakable Vaulting Pole
-	pockets.equip_slot(0) # vault pole now at slot 0 or find it
 	for i in range(pockets.slots.size()):
 		if String(pockets.get_slot(i).get("id", "")) == "tool_vault_pole":
 			pockets.equip_slot(i); break
@@ -182,9 +181,21 @@ func _run_all() -> void:
 	for pk in tm.placements.keys():
 		if String((tm.placements[pk] as Dictionary).get("kind", "")) == "rock" and String(pk) != mrock_pid:
 			other_rock = String(pk); break
-	var r1 := rd.hit_rock(other_rock, tm, rp, stam, trees, wallet, db, miles, 2000, 20260501)
-	var r_late := rd.hit_rock(other_rock, tm, rp, stam, trees, wallet, db, miles, 15000, 20260501)
-	_check(bool(r1.get("ok", false)) and not bool(r_late.get("ok", true)) and String(r_late.get("reason", "")) == "combo_window_expired", "m2_rock_10s_combo_window_enforced")
+	var r1 := rd.hit_rock(other_rock, tm, rp, stam, trees, wallet, db, miles, 2000, 20260501, 10000)
+	var r_late := rd.hit_rock(other_rock, tm, rp, stam, trees, wallet, db, miles, 15000, 20260501, 10013)
+	var r_after := rd.hit_rock(other_rock, tm, rp, stam, trees, wallet, db, miles, 15100, 20260501, 10014)
+	_check(bool(r1.get("ok", false)) and bool(r_late.get("ok", false)) and bool(r_late.get("expired", false)) and String(r_late.get("reason", "")) == "combo_window_expired" and not bool(r_after.get("ok", true)) and String(r_after.get("reason", "")) == "rock_exhausted", "m2_rock_10s_combo_window_enforced")
+	# Also verify reload after 1st hit + >10s CANNOT reset timer!
+	var third_rock := ""
+	for pk in tm.placements.keys():
+		if String((tm.placements[pk] as Dictionary).get("kind", "")) == "rock" and String(pk) != mrock_pid and String(pk) != other_rock:
+			third_rock = String(pk); break
+	rd.hit_rock(third_rock, tm, rp, stam, trees, wallet, db, miles, 5000, 20260501, 20000)
+	var rd_snap := rd.to_dict()
+	var rd_reloaded := IsleRocksAndDigScript.new()
+	rd_reloaded.from_dict(rd_snap)
+	var r_reload_late := rd_reloaded.hit_rock(third_rock, tm, rp, stam, trees, wallet, db, miles, 100, 20260501, 20015)
+	_check(bool(r_reload_late.get("expired", false)) and int(rd_reloaded.rock_hits_today.get(third_rock, 0)) == 8, "m2_rock_10s_timeout_persists_across_reload")
 	stam.eat(1)
 	var smash_r := rd.hit_rock(other_rock, tm, rp, stam, trees, wallet, db, miles, 16000, 20260501)
 	_check(bool(smash_r.get("ok", false)) and bool(smash_r.get("smashed", false)) and stam.current == 0 and not tm.placements.has(other_rock), "m2_fruit_stamina_smashes_rock")
@@ -205,12 +216,14 @@ func _run_all() -> void:
 		if String(rp.get_slot(i).get("id", "")) == "bells_bag_10000":
 			bag10k_slot = i; break
 	var bury := rd.bury_bells_in_glow_hole(String(dg["hole_id"]), bag10k_slot, tm, rp, db, 20260501)
-	_check(bool(bury.get("ok", false)) and int(bury.get("bag_value", 0)) == 10000, "m2_money_tree_10k_guaranteed_100pct")
+	var sap_blk: Dictionary = tm.get_placement_at(glow_cell.x, glow_cell.y)
+	_check(bool(bury.get("ok", false)) and int(bury.get("bag_value", 0)) == 10000 and String(sap_blk.get("kind", "")) == "money_tree_sapling", "m2_money_tree_10k_guaranteed_100pct_and_blocking_indexed")
 	for d_grow in [102, 103, 104]:
 		rd.on_day_rollover(tm, 20260501, d_grow)
+	var mat_kind := String(tm.get_placement_at(glow_cell.x, glow_cell.y).get("kind", ""))
 	var w_pre_mt := wallet.pocket_bells
 	var sh_mt := rd.shake_money_tree(String(dg["hole_id"]), tm, wallet)
-	_check(bool(sh_mt.get("ok", false)) and int(sh_mt.get("total_bells", 0)) == 30000 and wallet.pocket_bells - w_pre_mt == 30000, "m2_money_tree_matures_in_3_days_yields_30k")
+	_check(mat_kind == "money_tree" and bool(sh_mt.get("ok", false)) and int(sh_mt.get("total_bells", 0)) == 30000 and wallet.pocket_bells - w_pre_mt == 30000, "m2_money_tree_matures_in_3_days_blocking_indexed_and_yields_30k", "kind=%s sh=%s dw=%d" % [mat_kind, str(sh_mt), wallet.pocket_bells - w_pre_mt])
 	# Statistical check of >10k Money Tree formula (30% full / 70% capped at 10k over 1000 seeds)
 	var big_hits := 0
 	for s_i in range(1000):
@@ -274,31 +287,45 @@ func _run_all() -> void:
 		if cliff_ok: break
 	_check(cliff_ok, "m2_ladder_climbs_cliff")
 
-	# === 5. Seasonal Fishing & Procedural 3D Bugs ===
+	# === 5. Authentic ACNH Fishing (Zero Phantom Fish, Vision Cone, Approach, Random Nibbles, Streak, Run Scare) ===
 	var cp := IsleCritterpediaScript.new()
 	var fish_eng := IsleFishingScript.new()
 	var fp := IslePocketsScript.new(); fp.setup(db, 20)
-	fp.add_item("tool_rod", 1, 30); fp.add_item("fish_bait", 2)
+	fp.add_item("tool_rod", 1); fp.add_item("fish_bait", 2)
 	fp.equip_slot(0)
+	# Empty water cast NEVER invents a phantom fish, and safe retrieval does NOT scare fish or fail!
+	var empty_cast := fish_eng.cast_rod(river_bank, river_dir, tm, fp, db, "north", 6, 10, false, 20260501)
+	var empty_ret := fish_eng.reel_in(fp, db, cp, miles, "2026-06-15", 20260501)
+	_check(bool(empty_cast.get("ok", false)) and not bool(empty_cast.get("noticed", true)) and String(empty_ret.get("reason", "")) == "retrieved_empty", "m2_fishing_empty_water_no_phantom_spawn_and_safe_retrieve")
+	# Bait spawns a fish facing shore -> cast enters vision cone -> fish turns, swims, nibbles -> bites!
 	var bait_res := fish_eng.scatter_bait(river_bank, river_dir, tm, fp, db, "north", 6, 10, false, 20260501)
 	_check(bool(bait_res.get("ok", false)) and fp.count_item("fish_bait") == 1, "m2_fish_bait_spawns_shadow_instantly")
 	var cast_r := fish_eng.cast_rod(river_bank, river_dir, tm, fp, db, "north", 6, 10, false, 20260501)
-	_check(bool(cast_r.get("ok", false)), "m2_fishing_cast_ok")
-	# Early pull costs 0 durability!
+	_check(bool(cast_r.get("ok", false)) and bool(cast_r.get("noticed", false)), "m2_fishing_cast_noticed_in_vision_cone")
+	# Early pull while fish is interested startles fish and keeps rod intact!
 	var early_r := fish_eng.reel_in(fp, db, cp, miles, "2026-06-15", 20260501)
-	_check(not bool(early_r.get("ok", true)) and int(fp.get_slot(0).get("durability", 0)) == 30, "m2_fishing_early_pull_zero_durability_loss")
-	# Advance to bite -> catch!
+	_check(not bool(early_r.get("ok", true)) and bool(early_r.get("escaped", false)) and fp.count_item("tool_rod") == 1, "m2_fishing_early_pull_startles_fish_keeps_rod")
+	# Re-bait & advance full ACNH noticing -> approaching -> nibbling -> biting -> catch w/ quip & streak!
+	fish_eng.scatter_bait(river_bank, river_dir, tm, fp, db, "north", 6, 10, false, 20260501)
 	fish_eng.cast_rod(river_bank, river_dir, tm, fp, db, "north", 6, 10, false, 20260501)
 	var saw_bite := false
-	for _t in range(40):
-		var evf := fish_eng.tick_cast(0.25)
+	for _t in range(80):
+		var evf := fish_eng.tick_cast(0.20, tm, 20260501)
 		if String(evf.get("event", "")) == "bite":
 			saw_bite = true; break
 	_check(saw_bite, "m2_fishing_reaches_bite_state")
 	var catch_r := fish_eng.reel_in(fp, db, cp, miles, "2026-06-15", 20260501)
-	_check(bool(catch_r.get("ok", false)) and cp.count_caught_in_category("fish") == 1 and int(fp.get_slot(0).get("durability", 0)) == 29, "m2_fishing_catches_logs_critterpedia_and_consumes_1_dur")
+	var fmeta: Dictionary = catch_r.get("fish_meta", {}) as Dictionary
+	_check(bool(catch_r.get("ok", false)) and cp.count_caught_in_category("fish") == 1 and int(catch_r.get("cast_streak", 0)) == 1 and not String(catch_r.get("catch_quip", "")).is_empty() and fp.count_item("tool_rod") == 1, "m2_fishing_catches_with_quip_and_cast_streak")
+	_check(int(fmeta.get("length_mm", 0)) > 0 and float(fmeta.get("body_scale_ratio", 0.0)) >= 0.84 and int(fmeta.get("sell_price", 0)) > 0 and String(fmeta.get("pattern_variant", "")) in ["normal", "albino", "melanistic", "gold", "spotted"], "m2_fishing_reuses_valley_fish_generator_specimen")
+	# Running near water scares nearby fish shadows, walking does NOT!
+	var sh_scare := fish_eng.spawn_shadow_at(fish_eng.find_water_cell_ahead(river_bank, river_dir, tm), tm, db, "north", 6, 10, false, 20260501)
+	var swp: Vector3 = sh_scare["world_pos"] as Vector3
+	var walk_sc := fish_eng.scare_fish_near(swp + Vector3(0.5, 0.0, 0.5), false)
+	var run_sc := fish_eng.scare_fish_near(swp + Vector3(0.5, 0.0, 0.5), true)
+	_check(walk_sc == 0 and run_sc == 1, "m2_fishing_running_scares_fish_walking_does_not")
 
-	# Procedural 3D Bugs + Net Catch
+	# Procedural 3D Bugs + Net Catch + Sneak/Scare + Wasp Swarm + Medicine + Tarantula Red-Light-Green-Light!
 	var bug_eng := IsleBugsScript.new()
 	var bug_arch_ok := true
 	for arch in ["butterfly", "bee", "mantis", "beetle", "dragonfly", "firefly", "cicada", "spider"]:
@@ -308,13 +335,81 @@ func _run_all() -> void:
 		if bn != null: bn.free()
 	_check(bug_arch_ok, "m2_bug_generator_all_8_3d_archetypes")
 	var np := IslePocketsScript.new(); np.setup(db, 20)
-	np.add_item("tool_net", 1, 30); np.equip_slot(0)
+	np.add_item("tool_net", 1); np.equip_slot(0)
 	var bspawn := bug_eng.spawn_bug_at("bug_emperor_butterfly", Vector2i(56, 62), tm, db)
 	var ppos: Vector3 = (bspawn["world_pos"] as Vector3) - Vector3(0.0, 0.0, 1.4)
 	var bcatch := bug_eng.swing_net(ppos, Vector2(0.0, 1.0), np, db, cp, miles, "2026-06-15", 20260501)
-	_check(bool(bcatch.get("ok", false)) and cp.has_caught("bug_emperor_butterfly") and int(np.get_slot(0).get("durability", 0)) == 29, "m2_net_catches_bug_logs_critterpedia")
+	_check(bool(bcatch.get("ok", false)) and cp.has_caught("bug_emperor_butterfly") and not String(bcatch.get("catch_quip", "")).is_empty() and not bool(bcatch.get("tool_broke", true)) and np.count_item("tool_net") == 1, "m2_net_catches_bug_logs_critterpedia")
 	var bwhiff := bug_eng.swing_net(ppos, Vector2(0.0, 1.0), np, db, cp, miles, "2026-06-15", 20260501)
-	_check(not bool(bwhiff.get("ok", true)) and int(np.get_slot(0).get("durability", 0)) == 29, "m2_net_whiff_zero_durability_loss")
+	_check(not bool(bwhiff.get("ok", true)) and np.count_item("tool_net") == 1, "m2_net_whiff_keeps_net")
+
+	# Skittish rare beetle: sneaking does NOT scare; normal walking close DOES scare!
+	var sk_bug := bug_eng.spawn_bug_at("bug_golden_stag", Vector2i(58, 62), tm, db)
+	var sk_pos: Vector3 = sk_bug["world_pos"] as Vector3
+	var sneak_tick := bug_eng.tick_bugs(1.0, 0.1, sk_pos + Vector3(0.0, 0.0, 1.8), true, false, true, true)
+	var walk_tick := bug_eng.tick_bugs(1.1, 0.1, sk_pos + Vector3(0.0, 0.0, 1.8), true, false, true, false)
+	_check((sneak_tick["events"] as Array).is_empty() and (walk_tick["events"] as Array).size() == 1 and String(((walk_tick["events"] as Array)[0] as Dictionary)["kind"]) == "bug_scared", "m2_skittish_bug_safe_sneak_scares_on_walk")
+
+	# Live Wasp Swarm -> Net Catch OR Sting -> Medicine Cure -> 2nd Sting Faint!
+	var ws1 := bug_eng.spawn_wasp_swarm(Vector3(10.0, 0.0, 10.0), Vector3(10.0, 0.0, 11.8))
+	var w_catch := bug_eng.swing_net(Vector3(10.0, 0.0, 11.8), Vector2(0.0, -1.0), np, db, cp, miles, "2026-06-15", 20260501)
+	_check(not ws1.is_empty() and bool(w_catch.get("ok", false)) and String(w_catch.get("bug_id", "")) == "bug_wasp" and bool(w_catch.get("was_wasp_swarm", false)), "m2_wasp_swarm_catchable_with_net")
+	bug_eng.spawn_wasp_swarm(Vector3(10.0, 0.0, 10.0), Vector3(10.0, 0.0, 11.2))
+	var stung_ev := false
+	for _wt in range(30):
+		var wt_r := bug_eng.tick_bugs(float(_wt) * 0.1, 0.12, Vector3(10.0, 0.0, 11.2), false, false, false, false)
+		for ev in (wt_r["events"] as Array):
+			if String((ev as Dictionary).get("kind", "")) == "wasp_sting" and not bool((ev as Dictionary).get("faint", true)):
+				stung_ev = true
+	_check(stung_ev and bug_eng.player_stung, "m2_wasp_swarm_stings_player_first_time")
+	np.add_item("medicine", 1)
+	var med_slot := -1
+	for si in range(np.slots.size()):
+		if String(np.get_slot(si).get("id", "")) == "medicine": med_slot = si; break
+	var cure_r := bug_eng.use_medicine(med_slot, np)
+	_check(bool(cure_r.get("ok", false)) and not bug_eng.player_stung and np.count_item("medicine") == 0, "m2_medicine_cures_wasp_sting")
+	# 2nd sting while already swollen faints!
+	bug_eng.player_stung = true
+	bug_eng.spawn_wasp_swarm(Vector3(10.0, 0.0, 10.0), Vector3(10.0, 0.0, 10.9))
+	var fainted_2nd := false
+	for _wt2 in range(30):
+		var wt_r2 := bug_eng.tick_bugs(float(_wt2) * 0.1, 0.12, Vector3(10.0, 0.0, 10.9), false, false, false, false)
+		for ev in (wt_r2["events"] as Array):
+			if String((ev as Dictionary).get("kind", "")) == "wasp_sting" and bool((ev as Dictionary).get("faint", false)):
+				fainted_2nd = true
+	_check(fainted_2nd and not bug_eng.player_stung, "m2_wasp_second_sting_faints_and_resets")
+
+	# Tarantula Red-Light-Green-Light: threat -> stop -> calm; moving while threat -> chase -> bite!
+	var tar := bug_eng.spawn_bug_at("bug_tarantula", Vector2i(60, 62), tm, db)
+	var tar_p: Vector3 = tar["world_pos"] as Vector3
+	var t_ev1 := bug_eng.tick_bugs(2.0, 0.1, tar_p + Vector3(0.0, 0.0, 4.0), false, false, true, false)
+	var saw_threat := (t_ev1["events"] as Array).size() > 0 and String(((t_ev1["events"] as Array)[0] as Dictionary)["kind"]) == "tarantula_threat"
+	var saw_calm := false
+	for _tc in range(20):
+		var cr_t := bug_eng.tick_bugs(2.1 + float(_tc) * 0.1, 0.1, tar_p + Vector3(0.0, 0.0, 4.0), false, false, true, false)
+		for ev in (cr_t["events"] as Array):
+			if String((ev as Dictionary).get("kind", "")) == "tarantula_calm":
+				saw_calm = true
+	_check(saw_threat and saw_calm, "m2_tarantula_red_light_green_light_calms_when_still")
+
+	# Tree Uprooting -> Replantable potted_tree in Pockets + Balloon Day/Night Wind Reversal!
+	var up_tree_cell := Vector2i(-1, -1)
+	for pv in tm.placements.values():
+		var pd := pv as Dictionary
+		if IsleTreesScript.is_tree_kind(String(pd.get("kind", ""))):
+			up_tree_cell = Vector2i(int(pd["cx"]), int(pd["cz"])); break
+	var up_p := IslePocketsScript.new(); up_p.setup(db, 20)
+	up_p.add_item("tool_shovel", 1); up_p.equip_slot(0)
+	stam.current = 2
+	var up_res := rd.shovel_interact(up_tree_cell, tm, up_p, stam, wallet, db, miles)
+	var pt_slot := -1
+	for si in range(up_p.slots.size()):
+		if String(up_p.get_slot(si).get("id", "")) == "potted_tree": pt_slot = si; break
+	var replant_res := rd.plant_from_pocket(pt_slot, up_tree_cell, tm, up_p, db, miles) if pt_slot >= 0 else {"ok": false}
+	_check(bool(up_res.get("ok", false)) and String(up_res.get("action", "")) == "uprooted_tree" and pt_slot >= 0 and bool(replant_res.get("ok", false)) and up_p.count_item("potted_tree") == 0, "m2_tree_uproot_stores_potted_tree_and_replants")
+	var b_day := sky.spawn_balloon_now(20260501, 5, tm, -1.0, 10)
+	var b_night := sky.spawn_balloon_now(20260501, 5, tm, -1.0, 21)
+	_check(float(b_day.get("dir_x", 0.0)) == -float(b_night.get("dir_x", 0.0)), "m2_balloon_reverses_coastal_wind_day_vs_night")
 
 	# === 6. Sky Gifts (Message Bottle + Slingshot Balloon) ===
 	var btl := sky.spawn_daily_bottle(tm, diy, db, 20260501, 105)
@@ -361,9 +456,79 @@ func _run_all() -> void:
 	var v1_world := {"world_id": "legacy_m1", "world_seed": 42, "modules": {"tile_map": {}, "clock": {}, "wallet": {}, "stamina": {}, "pockets": {}, "trees": {}, "nook_miles": {}, "onboarding": {}}}
 	var mig_out := mig_store.run_migrations(v1_world, 1)
 	var m_mods := (mig_out.get("world", {}) as Dictionary).get("modules", {}) as Dictionary
-	_check(bool(mig_out.get("ok", false)) and int(mig_out.get("version", 0)) == 2 and m_mods.has("diy") and m_mods.has("museum") and m_mods.has("critterpedia"), "m2_save_v1_to_v2_migration_populates_m2_modules")
+	_check(bool(mig_out.get("ok", false)) and int(mig_out.get("version", 0)) == IsleSaveScript.CURRENT_VERSION and m_mods.has("diy") and m_mods.has("museum") and m_mods.has("critterpedia"), "m2_save_v1_to_v2_migration_populates_m2_modules")
 
-	# === 9. Live Kernel Boot + Dual-Res M2 UI Zero-Overflow Checks (1320x828 & 540x360) ===
+	# === 9. Live Kernel Boot + Dual-Res M2 UI Zero-Overflow Checks + Astra P1/P2 Deep Regressions ===
+	# P1-C: Replanting a blocking tree on player's own tile is rejected; fruit_regrow_day preserved across uproot/replant!
+	var rp_tree := IslePocketsScript.new(); rp_tree.setup(db, 20)
+	rp_tree.add_item("potted_tree", 1, -1, "", {"tree_kind": "fruit_tree", "fruit_id": "fruit_apple", "fruit_count": 0, "fruit_regrow_day": 150})
+	var grass_c := Vector2i(50, 50)
+	for gz in range(36, 66):
+		for gx in range(36, 76):
+			if tm.get_ground(gx, gz) == IsleTileMapScript.Ground.GRASS and tm.get_path(gx, gz) == IsleTileMapScript.PathKind.NONE and tm.get_any_placement_at(gx, gz).is_empty():
+				grass_c = Vector2i(gx, gz); break
+		if tm.get_ground(grass_c.x, grass_c.y) == IsleTileMapScript.Ground.GRASS and tm.get_any_placement_at(grass_c.x, grass_c.y).is_empty(): break
+	var plant_self := rd.plant_from_pocket(0, grass_c, tm, rp_tree, db, miles, grass_c)
+	var plant_ahead := rd.plant_from_pocket(0, grass_c, tm, rp_tree, db, miles, grass_c + Vector2i(0, 1))
+	var repl_p: Dictionary = tm.get_placement_at(grass_c.x, grass_c.y)
+	_check(not bool(plant_self.get("ok", true)) and String(plant_self.get("reason", "")) == "cannot_plant_on_player" and bool(plant_ahead.get("ok", false)) and int(repl_p.get("fruit_regrow_day", 0)) == 150, "m2_tree_replant_never_traps_player_and_preserves_regrow_day")
+
+	# P2: Scatter bait replaces nearby shadow instead of stacking; balloon monotonic slot rejects rollback respawn!
+	var bait_p := IslePocketsScript.new(); bait_p.setup(db, 20); bait_p.add_item("fish_bait", 3)
+	var b_water := Vector2i(-1, -1)
+	for bz in range(30, 75):
+		for bx in range(25, 85):
+			if not IsleFishingScript.detect_water_habitat(tm, Vector2i(bx, bz)).is_empty():
+				b_water = Vector2i(bx, bz); break
+		if b_water.x >= 0: break
+	var fish_b := IsleFishingScript.new()
+	fish_b.scatter_bait(b_water + Vector2i(0, -1), Vector2i(0, 1), tm, bait_p, db, "north", 6, 10, false, 101, b_water)
+	fish_b.scatter_bait(b_water + Vector2i(0, -1), Vector2i(0, 1), tm, bait_p, db, "north", 6, 10, false, 101, b_water)
+	var sky_m := IsleSkyGiftsScript.new()
+	sky_m.tick_balloon(0.1, 3000, 101, tm, 10) # :50 (non :x4/:x9) -> baseline only, no spawn
+	var no_init_spawn := not sky_m.balloon_active
+	sky_m.tick_balloon(0.1, 3250, 101, tm, 10) # :54 -> spawns
+	var spawned_54 := sky_m.balloon_active
+	sky_m.balloon_active = false
+	sky_m.tick_balloon(0.1, 2950, 101, tm, 10) # rolled back -> MUST NOT respawn!
+	_check(fish_b.active_shadows.size() == 1 and no_init_spawn and spawned_54 and not sky_m.balloon_active, "m2_bait_replaces_shadow_and_balloon_monotonic_slot")
+
+	# P2: Tarantula Red-Light threat provokes chase EVEN when sneaking!
+	var bugs_t := IsleBugsScript.new()
+	bugs_t.active_bugs["tar_1"] = {"uid": "tar_1", "bug_id": "bug_tarantula", "habitat": "ground", "cell": Vector2i(50, 50), "flight_center": Vector3.ZERO, "world_pos": Vector3.ZERO, "phase": 0.0, "facing": 0.0, "ai_state": "threat", "state_timer": 1.4, "skittish": 2}
+	var tar_ev := bugs_t.tick_bugs(1.0, 0.1, Vector3(0.0, 0.0, 3.0), true, false, true, true)
+	var tar_state := String((bugs_t.active_bugs["tar_1"] as Dictionary).get("ai_state", ""))
+	_check(tar_state == "chasing" and not (tar_ev.get("events", []) as Array).is_empty(), "m2_tarantula_red_light_provokes_even_while_sneaking", "state=%s ev=%s" % [tar_state, str(tar_ev)])
+
+	# Astra v4 P2-3 + V01: Exact Amanatides-Woo DDA blocks exact vertex diagonal corner (-70.5,-53.5)->(-69.5,-54.5) AND concentric bait-cast has ZERO frame-0 overlap & ZERO teleport jump!
+	var tm_diag := IsleTileMapScript.new()
+	for dz_d in range(IsleTileMapScript.HEIGHT):
+		for dx_d in range(IsleTileMapScript.WIDTH):
+			tm_diag.set_ground(dx_d, dz_d, IsleTileMapScript.Ground.GRASS)
+			tm_diag.set_height(dx_d, dz_d, 1)
+	# (20,21) & (21,20) are POND, (21,21) is POND, (20,20) is GRASS! Exact vertex line (-70.5,-53.5)->(-69.5,-54.5) MUST be blocked!
+	tm_diag.set_ground(20, 21, IsleTileMapScript.Ground.POND)
+	tm_diag.set_ground(21, 20, IsleTileMapScript.Ground.POND)
+	tm_diag.set_ground(21, 21, IsleTileMapScript.Ground.POND)
+	var diag_blocked := not IsleFishingScript._water_path_clear(tm_diag, Vector3(-70.5, 0.0, -53.5), Vector3(-69.5, 0.0, -54.5))
+	# Positive vertex-endpoint case: make all 4 cells around vertex (-70,-54) water (surrounded by grass outside) -> MUST pass without overshooting!
+	tm_diag.set_ground(20, 20, IsleTileMapScript.Ground.POND)
+	var vertex_end_ok := IsleFishingScript._water_path_clear(tm_diag, Vector3(-70.0625, 0.0, -53.9375), Vector3(-70.0, 0.0, -54.0))
+	# Concentric bait-cast standoff in open pond (30..32, 30..32): ZERO overlap on frame 0 AND zero jump across noticing!
+	for pz_o in range(30, 33):
+		for px_o in range(30, 33):
+			tm_diag.set_ground(px_o, pz_o, IsleTileMapScript.Ground.POND)
+	var fish_con := IsleFishingScript.new()
+	var sh_con := fish_con.spawn_shadow_at(Vector2i(31, 31), tm_diag, db, "north", 6, 10, false, 101)
+	var rp_con := IslePocketsScript.new(); rp_con.setup(db, 20); rp_con.add_item("tool_rod", 1); rp_con.equip_slot(0)
+	fish_con.cast_rod(Vector2i(31, 29), Vector2i(0, 1), tm_diag, rp_con, db, "north", 6, 10, false, 101, Vector2i(31, 31))
+	var frame0_dist := Vector2((sh_con["world_pos"] as Vector3).x - fish_con.cast_bobber_pos.x, (sh_con["world_pos"] as Vector3).z - fish_con.cast_bobber_pos.z).length()
+	var pos_pre: Vector3 = sh_con["world_pos"] as Vector3
+	fish_con.tick_cast(0.5, tm_diag, 101) # noticing -> approaching
+	fish_con.tick_cast(0.1, tm_diag, 101)
+	var max_jump := (sh_con["world_pos"] as Vector3).distance_to(pos_pre)
+	_check(diag_blocked and vertex_end_ok and frame0_dist >= 0.86 and max_jump <= 0.25, "m2_fishing_exact_dda_vertex_and_zero_frame0_overlap", "diag_blk=%s vend=%s f0=%.2f jump=%.2f" % [str(diag_blocked), str(vertex_end_ok), frame0_dist, max_jump])
+
 	var k := IsleKernelScript.new()
 	root.add_child(k)
 	var boot_r := k.boot(null, PackedStringArray(["--volatile-world", "--isle-skip-onboarding"]))

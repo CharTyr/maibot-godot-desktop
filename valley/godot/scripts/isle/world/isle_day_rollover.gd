@@ -16,6 +16,62 @@ const MAX_DAILY_BRANCHES: int = 15
 const MAX_BEACH_SHELLS: int = 10
 
 
+static func ensure_m3_bootstrap(
+	clock: IsleClockScript,
+	db: IsleContentDBScript,
+	world_seed: int,
+	m3: Dictionary,
+	tile_map: IsleTileMapScript = null
+) -> bool:
+	## Idempotent same-day M3 bootstrap (e.g. after v2->v3 save migration when needs_commit==false).
+	## Populates empty Shop stock, Nook Shopping specials, and Turnip week WITHOUT re-granting daily rewards!
+	if clock == null or db == null or m3.is_empty():
+		return false
+	var changed := false
+	var cur_dk := clock.get_current_day_key()
+	var ym_s := IsleClockScript.get_game_day_ym(cur_dk)
+	var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
+
+	var m3_shop: Variant = m3.get("shop", null)
+	var m3_stop: Variant = m3.get("nook_stop", null)
+	var m3_turnips: Variant = m3.get("turnips", null)
+	var m3_wallet: Variant = m3.get("wallet", null)
+	var m3_mailbox: Variant = m3.get("mailbox", null)
+	var m3_pockets: Variant = m3.get("pockets", null)
+	var m3_home: Variant = m3.get("home", null)
+
+	if m3_shop != null and int(m3_shop.get("stock_day_key")) < 0:
+		m3_shop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, cur_dk)
+		changed = true
+	if m3_stop != null and int(m3_stop.get("daily_specials_day")) < 0:
+		var hw_stop := maxi(cur_dk, clock.high_water_day_key)
+		m3_stop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, hw_stop, ym_s)
+		if int(m3_stop.get("orders_high_water_day_key")) < hw_stop:
+			m3_stop.set("orders_high_water_day_key", hw_stop)
+		changed = true
+	if m3_turnips != null:
+		if int(m3_turnips.get("week_id")) < 0:
+			m3_turnips.call("ensure_week_generated", cur_wid, world_seed)
+			changed = true
+		if m3_turnips.has_method("check_and_spoil_turnips"):
+			var sp := int(m3_turnips.call("check_and_spoil_turnips", cur_wid, clock.clock_rollback_event_id, m3_pockets, m3_home, tile_map))
+			if sp > 0:
+				changed = true
+	if m3_home != null and m3_mailbox != null:
+		var ov_arr: Variant = m3_home.get("migration_overflow")
+		if ov_arr is Array and not (ov_arr as Array).is_empty():
+			for ev_v in (ov_arr as Array):
+				if ev_v is Dictionary:
+					var evd := ev_v as Dictionary
+					var ev_iid := String(evd.get("id", ""))
+					if not ev_iid.is_empty():
+						var ev_nm := db.get_item_name(ev_iid)
+						m3_mailbox.call("deliver_letter", "服务处搬家队", "暂存家具「%s」已寄达" % ev_nm, "旧室迁居时有家具暂无法摆下，已为您稳妥装盒寄回信箱。", cur_dk, {"item_id": ev_iid, "qty": maxi(1, int(evd.get("qty", 1))), "variant": String(evd.get("variant", "")), "meta": evd.get("meta", {})})
+			(ov_arr as Array).clear()
+			changed = true
+	return changed
+
+
 static func apply_rollover_days(
 	clock: IsleClockScript,
 	tile_map: IsleTileMapScript,
@@ -26,7 +82,8 @@ static func apply_rollover_days(
 	ev: Dictionary,
 	rocks_dig: Variant = null,
 	sky_gifts: Variant = null,
-	diy: Variant = null
+	diy: Variant = null,
+	m3: Dictionary = {}
 ) -> Dictionary:
 	var sim_days: Array = ev.get("sim_day_keys", []) as Array
 	var skipped_excess := int(ev.get("skipped_excess_days", 0))
@@ -41,12 +98,20 @@ static func apply_rollover_days(
 
 	var rolled_back := bool(ev.get("rolled_back", false))
 	var delta_days := int(ev.get("delta_days", 0))
-	# Apply clock watermark atomically inside the caller's commit_op
+	# Apply clock watermark atomically inside the caller's commit_op BEFORE turnip spoilage checks!
 	clock.apply_rollover_evaluation(ev)
 
 	if skipped_excess > 0 and tile_map != null:
 		# Capped long-absence weed catchup (strictly capped at MAX_WEEDS)
 		summary["weeds_added"] = int(summary["weeds_added"]) + _spawn_weeds(tile_map, world_seed, int(ev.get("current_day_key", 0)), mini(skipped_excess * 2, 40))
+
+	var m3_home: Variant = m3.get("home", null)
+	var m3_shop: Variant = m3.get("shop", null)
+	var m3_stop: Variant = m3.get("nook_stop", null)
+	var m3_turnips: Variant = m3.get("turnips", null)
+	var m3_mailbox: Variant = m3.get("mailbox", null)
+	var m3_wallet: Variant = m3.get("wallet", null)
+	var m3_pockets: Variant = m3.get("pockets", null)
 
 	for dk_v in sim_days:
 		var dk := int(dk_v)
@@ -64,9 +129,31 @@ static func apply_rollover_days(
 				summary["rocks_respawned"] = int(summary.get("rocks_respawned", 0)) + int(r_sum.get("rocks_respawned", 0))
 			if sky_gifts != null and sky_gifts.has_method("spawn_daily_bottle"):
 				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk)
+		if m3_home != null and m3_home.has_method("complete_pending_upgrade"):
+			m3_home.call("complete_pending_upgrade", tile_map)
+		if m3_shop != null and m3_shop.has_method("on_day_rollover"):
+			m3_shop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, dk)
+		if m3_stop != null and m3_stop.has_method("on_day_rollover"):
+			# Use the EXACT calendar year-month for simulated day `dk` (handles multi-month absence accurately!)
+			var ym_s := IsleClockScript.get_game_day_ym(dk)
+			m3_stop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, dk, ym_s)
+
+	# Turnip week generation + STRICT spoilage on new Sunday OR ANY backward clock rollback (using 05:00 game-day week_id!)
+	var cur_dk := clock.get_current_day_key()
+	if m3_turnips != null and clock != null:
+		var cur_wid := IsleClockScript.get_week_id_for_day_key(cur_dk)
+		if m3_turnips.has_method("ensure_week_generated"):
+			m3_turnips.call("ensure_week_generated", cur_wid, world_seed)
+		if m3_turnips.has_method("check_and_spoil_turnips"):
+			var spoiled_n: int = int(m3_turnips.call("check_and_spoil_turnips", cur_wid, clock.clock_rollback_event_id, m3_pockets, m3_home, tile_map))
+			summary["turnips_spoiled"] = spoiled_n
+	# Ensure shop & nook_stop initialized for Day 1 even if sim_days empty on first boot
+	if m3_shop != null and int(m3_shop.get("stock_day_key")) < 0:
+		m3_shop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, cur_dk)
+	if m3_stop != null and int(m3_stop.get("daily_specials_day")) < 0:
+		m3_stop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, cur_dk, IsleClockScript.get_game_day_ym(cur_dk))
 
 	# Only refresh daily Miles+ cards on forward rollover or initial Day-1 bootstrap (NEVER on rollback!)
-	var cur_dk := clock.get_current_day_key()
 	if nook_miles != null and not rolled_back and (delta_days > 0 or not sim_days.is_empty() or nook_miles.plus_day_key < 0):
 		nook_miles.refresh_daily_plus_cards(maxi(cur_dk, clock.high_water_day_key), world_seed)
 	if trees != null and trees.daily_secret_day < 0:

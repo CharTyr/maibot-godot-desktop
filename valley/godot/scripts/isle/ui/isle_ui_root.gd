@@ -17,8 +17,18 @@ const IsleToolRingUiScript = preload("res://scripts/isle/ui/isle_tool_ring_ui.gd
 const IsleDiyModalScript = preload("res://scripts/isle/ui/isle_diy_modal.gd")
 const IsleCritterpediaModalScript = preload("res://scripts/isle/ui/isle_critterpedia_modal.gd")
 const IsleMuseumModalScript = preload("res://scripts/isle/ui/isle_museum_modal.gd")
+const IsleShopModalScript = preload("res://scripts/isle/ui/isle_shop_modal.gd")
+const IsleNookStopModalScript = preload("res://scripts/isle/ui/isle_nook_stop_modal.gd")
+const IsleHomeModalScript = preload("res://scripts/isle/ui/isle_home_modal.gd")
+const IsleMailboxModalScript = preload("res://scripts/isle/ui/isle_mailbox_modal.gd")
+const IsleCameraModeScript = preload("res://scripts/isle/ui/isle_camera_mode.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const IsleInteriorDecorUiScript = preload("res://scripts/isle/ui/isle_interior_decor_ui.gd")
+const IsleContextMenuScript = preload("res://scripts/isle/ui/isle_context_menu.gd")
 
 signal interact_requested()
+signal world_context_action_selected(action: Dictionary)
+signal recenter_camera_requested()
 signal pocket_action_requested(action: String, slot_idx: int, extra: Dictionary)
 signal phone_app_requested(app_id: String)
 signal claim_plus_requested(slot_idx: int)
@@ -30,10 +40,37 @@ signal island_named(chosen_name: String)
 signal tool_ring_slot_chosen(ring_idx: int)
 signal tool_unequip_requested()
 signal diy_craft_requested(recipe_id: String, batch_qty: int)
+signal diy_customize_requested(pocket_slot: int, variant_id: String)
 signal museum_assess_requested()
 signal museum_donate_requested(slot_indices: Array)
+signal shop_buy_limited_requested(idx: int)
+signal shop_buy_cabinet_requested(item_id: String, qty: int)
+signal shop_sell_slots_requested(slot_indices: Array, use_dropoff: bool)
+signal turnip_buy_requested(qty: int)
+signal turnip_sell_requested()
+signal stop_checkin_requested()
+signal stop_deposit_requested(amount: int)
+signal stop_withdraw_requested(amount: int)
+signal stop_pay_loan_requested(amount: int)
+signal stop_pay_relocation_requested(use_miles: bool)
+signal stop_redeem_miles_requested(offer_id: String)
+signal stop_order_shopping_requested(item_id: String)
+signal home_upgrade_requested()
+signal home_storage_upgrade_requested()
+signal home_deposit_requested(pocket_slot: int)
+signal home_withdraw_requested(storage_idx: int)
+signal home_roof_color_requested(roof_color: String)
+signal enter_interior_decor_requested()
+signal exit_interior_requested()
+signal interior_op_requested(op: Dictionary)
+signal interior_room_switch_requested(room_id: String)
+signal mailbox_mark_read_requested(mail_id: String)
+signal mailbox_claim_requested(mail_id: String)
+signal camera_photo_saved(photo_path: String)
 
 var hud: IsleHudScript
+var context_menu: IsleContextMenuScript
+var decor_ui: IsleInteriorDecorUiScript
 var dialogue: IsleDialogueBoxScript
 var pocket_modal: IslePocketModalScript
 var nook_phone: IsleNookPhoneScript
@@ -45,6 +82,11 @@ var tool_ring_ui: IsleToolRingUiScript
 var diy_modal: IsleDiyModalScript
 var critterpedia_modal: IsleCritterpediaModalScript
 var museum_modal: IsleMuseumModalScript
+var shop_modal: IsleShopModalScript
+var nook_stop_modal: IsleNookStopModalScript
+var home_modal: IsleHomeModalScript
+var mailbox_modal: IsleMailboxModalScript
+var camera_mode: IsleCameraModeScript
 
 var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
@@ -64,7 +106,7 @@ func _sync_viewport_sizes() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_last_vp_size = vs
-	for c in [hud, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal]:
+	for c in [hud, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -76,11 +118,26 @@ func _sync_viewport_sizes() -> void:
 
 
 func _ready() -> void:
+	_ensure_built()
+
+
+func _ensure_built() -> void:
+	if hud != null:
+		return
 	layer = 20
 
 	hud = IsleHudScript.new()
 	hud.name = "IsleHud"
 	add_child(hud)
+
+	context_menu = IsleContextMenuScript.new()
+	context_menu.name = "IsleContextMenu"
+	context_menu.action_selected.connect(func(act: Dictionary) -> void: world_context_action_selected.emit(act))
+	add_child(context_menu)
+
+	decor_ui = IsleInteriorDecorUiScript.new()
+	decor_ui.name = "IsleInteriorDecorUi"
+	add_child(decor_ui)
 
 	dialogue = IsleDialogueBoxScript.new()
 	dialogue.name = "IsleDialogueBox"
@@ -126,6 +183,26 @@ func _ready() -> void:
 	museum_modal.name = "IsleMuseumModal"
 	add_child(museum_modal)
 
+	shop_modal = IsleShopModalScript.new()
+	shop_modal.name = "IsleShopModal"
+	add_child(shop_modal)
+
+	nook_stop_modal = IsleNookStopModalScript.new()
+	nook_stop_modal.name = "IsleNookStopModal"
+	add_child(nook_stop_modal)
+
+	home_modal = IsleHomeModalScript.new()
+	home_modal.name = "IsleHomeModal"
+	add_child(home_modal)
+
+	mailbox_modal = IsleMailboxModalScript.new()
+	mailbox_modal.name = "IsleMailboxModal"
+	add_child(mailbox_modal)
+
+	camera_mode = IsleCameraModeScript.new()
+	camera_mode.name = "IsleCameraMode"
+	add_child(camera_mode)
+
 	_sync_viewport_sizes()
 	if get_viewport() != null:
 		get_viewport().size_changed.connect(_sync_viewport_sizes)
@@ -135,12 +212,21 @@ func _ready() -> void:
 	hud.tools_pressed.connect(func() -> void: toggle_tool_ring())
 	hud.map_pressed.connect(func() -> void: open_map())
 	hud.context_action_pressed.connect(func() -> void: interact_requested.emit())
+	hud.decor_mode_pressed.connect(func() -> void: open_decor_mode())
+	hud.home_storage_pressed.connect(func() -> void: open_home("storage"))
+	hud.exit_interior_pressed.connect(func() -> void: exit_interior_requested.emit())
+	hud.recenter_camera_pressed.connect(func() -> void: recenter_camera_requested.emit())
+
+	decor_ui.interior_op_requested.connect(func(op: Dictionary) -> void: interior_op_requested.emit(op))
+	decor_ui.room_switch_requested.connect(func(rid: String) -> void: interior_room_switch_requested.emit(rid))
+	decor_ui.closed.connect(_sync_hud_modal_flags)
 
 	tool_ring_ui.ring_slot_chosen.connect(func(ri: int) -> void: tool_ring_slot_chosen.emit(ri))
 	tool_ring_ui.unequip_requested.connect(func() -> void: tool_unequip_requested.emit())
 	tool_ring_ui.closed.connect(_sync_hud_modal_flags)
 
 	diy_modal.craft_requested.connect(func(rid: String, bq: int) -> void: diy_craft_requested.emit(rid, bq))
+	diy_modal.customize_requested.connect(func(s: int, v: String) -> void: diy_customize_requested.emit(s, v))
 	diy_modal.closed.connect(_sync_hud_modal_flags)
 
 	critterpedia_modal.closed.connect(_sync_hud_modal_flags)
@@ -148,6 +234,37 @@ func _ready() -> void:
 	museum_modal.assess_requested.connect(func() -> void: museum_assess_requested.emit())
 	museum_modal.batch_donate_requested.connect(func(slots: Array) -> void: museum_donate_requested.emit(slots))
 	museum_modal.closed.connect(_sync_hud_modal_flags)
+
+	shop_modal.buy_limited_requested.connect(func(i: int) -> void: shop_buy_limited_requested.emit(i))
+	shop_modal.buy_cabinet_requested.connect(func(id: String, q: int) -> void: shop_buy_cabinet_requested.emit(id, q))
+	shop_modal.sell_slots_requested.connect(func(s: Array, d: bool) -> void: shop_sell_slots_requested.emit(s, d))
+	shop_modal.buy_turnips_requested.connect(func(q: int) -> void: turnip_buy_requested.emit(q))
+	shop_modal.sell_turnips_requested.connect(func() -> void: turnip_sell_requested.emit())
+	shop_modal.closed.connect(_sync_hud_modal_flags)
+
+	nook_stop_modal.daily_checkin_requested.connect(func() -> void: stop_checkin_requested.emit())
+	nook_stop_modal.abd_deposit_requested.connect(func(a: int) -> void: stop_deposit_requested.emit(a))
+	nook_stop_modal.abd_withdraw_requested.connect(func(a: int) -> void: stop_withdraw_requested.emit(a))
+	nook_stop_modal.pay_loan_requested.connect(func(a: int) -> void: stop_pay_loan_requested.emit(a))
+	nook_stop_modal.pay_relocation_requested.connect(func(m: bool) -> void: stop_pay_relocation_requested.emit(m))
+	nook_stop_modal.redeem_miles_requested.connect(func(o: String) -> void: stop_redeem_miles_requested.emit(o))
+	nook_stop_modal.order_shopping_requested.connect(func(id: String) -> void: stop_order_shopping_requested.emit(id))
+	nook_stop_modal.closed.connect(_sync_hud_modal_flags)
+
+	home_modal.upgrade_home_requested.connect(func() -> void: home_upgrade_requested.emit())
+	home_modal.upgrade_storage_requested.connect(func() -> void: home_storage_upgrade_requested.emit())
+	home_modal.deposit_slot_requested.connect(func(s: int) -> void: home_deposit_requested.emit(s))
+	home_modal.withdraw_storage_requested.connect(func(i: int) -> void: home_withdraw_requested.emit(i))
+	home_modal.enter_interior_decor_requested.connect(func() -> void: enter_interior_decor_requested.emit())
+	home_modal.set_roof_color_requested.connect(func(rc: String) -> void: home_roof_color_requested.emit(rc))
+	home_modal.closed.connect(_sync_hud_modal_flags)
+
+	mailbox_modal.mark_read_requested.connect(func(id: String) -> void: mailbox_mark_read_requested.emit(id))
+	mailbox_modal.claim_attachment_requested.connect(func(id: String) -> void: mailbox_claim_requested.emit(id))
+	mailbox_modal.closed.connect(_sync_hud_modal_flags)
+
+	camera_mode.photo_saved.connect(func(pp: String) -> void: camera_photo_saved.emit(pp))
+	camera_mode.mode_closed.connect(_sync_hud_modal_flags)
 
 	pocket_modal.action_requested.connect(func(a: String, s: int, e: Dictionary) -> void: pocket_action_requested.emit(a, s, e))
 	pocket_modal.closed.connect(_sync_hud_modal_flags)
@@ -184,6 +301,7 @@ func _ready() -> void:
 
 
 func setup_all(db: Variant, tile_map: Variant, clock: Variant, stamina: Variant, nook_miles: Variant, onboarding: Variant, pockets: Variant, wallet: Variant, world_seed: int, cell_getter: Callable, thumb_baker: Variant = null) -> void:
+	_ensure_built()
 	_player_cell_getter = cell_getter
 	hud.setup(db, tile_map, clock, stamina, nook_miles, onboarding, pockets)
 	dialogue.setup(db)
@@ -196,24 +314,60 @@ func setup_all(db: Variant, tile_map: Variant, clock: Variant, stamina: Variant,
 	_sync_hud_modal_flags()
 
 
-func setup_m2(db: Variant, pockets: Variant, clock: Variant, tool_ring: Variant, diy: Variant, critterpedia: Variant, museum: Variant, thumb_baker: Variant = null) -> void:
+func setup_m2(db: Variant, pockets: Variant, clock: Variant, tool_ring: Variant, diy: Variant, critterpedia: Variant, museum: Variant, thumb_baker: Variant = null, catalog: ValleyCatalog = null) -> void:
 	tool_ring_ui.setup(db, pockets, tool_ring, thumb_baker)
-	diy_modal.setup(db, pockets, diy, thumb_baker)
+	diy_modal.setup(db, pockets, diy, thumb_baker, catalog)
 	critterpedia_modal.setup(db, critterpedia, clock, thumb_baker)
 	museum_modal.setup(db, pockets, museum, thumb_baker)
+
+
+func setup_m3(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, onboarding: Variant, shop: Variant, nook_stop: Variant, home: Variant, turnips: Variant, mailbox: Variant, thumb_baker: Variant = null) -> void:
+	shop_modal.setup(db, pockets, wallet, shop, turnips, clock, thumb_baker)
+	nook_stop_modal.setup(db, wallet, nook_stop, home, onboarding, clock, thumb_baker)
+	home_modal.setup(db, pockets, wallet, home, onboarding, thumb_baker)
+	mailbox_modal.setup(db, mailbox, thumb_baker)
+
+
+func setup_interior(game: Node, catalog: ValleyCatalog, db: Variant, pockets: Variant, home: Variant, stage: Variant, ctrl: Node, actor: ValleyResidentActor, thumb_baker: Variant = null) -> void:
+	decor_ui.setup(game, catalog, db, pockets, home, stage, ctrl, actor, thumb_baker)
+
+
+func setup_camera_mode(cam_rig: Variant, onboarding: Variant, clock: Variant) -> void:
+	camera_mode.setup(cam_rig, onboarding, clock, hud)
 
 
 func is_any_modal_open() -> bool:
 	return pocket_modal.is_open or nook_phone.is_open or miles_modal.is_open \
 		or map_modal.is_open or passport_modal.is_open or onboarding_ui.visible \
-		or tool_ring_ui.is_open or diy_modal.is_open or critterpedia_modal.is_open or museum_modal.is_open
+		or tool_ring_ui.is_open or diy_modal.is_open or critterpedia_modal.is_open or museum_modal.is_open \
+		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or mailbox_modal.is_open \
+		or camera_mode.is_open or decor_ui.is_open
 
 
 func is_input_blocked() -> bool:
-	return is_any_modal_open() or dialogue.is_open
+	return is_any_modal_open() or dialogue.is_open or (context_menu != null and context_menu.is_open)
+
+
+func open_context_menu(screen_pos: Vector2, actions: Array[Dictionary]) -> void:
+	if context_menu != null:
+		context_menu.open_at(screen_pos, actions)
+
+
+func close_context_menu() -> void:
+	if context_menu != null:
+		context_menu.close_menu()
+
+
+func set_world_hover(screen_pos: Vector2, label: String, icon_name: String = "") -> void:
+	if context_menu != null:
+		if is_input_blocked():
+			context_menu.clear_hover_hint()
+		else:
+			context_menu.set_hover_hint(screen_pos, label, icon_name)
 
 
 func close_all_modals() -> void:
+	if context_menu != null: context_menu.close_menu(); context_menu.clear_hover_hint()
 	if pocket_modal.is_open: pocket_modal.close_modal()
 	if nook_phone.is_open: nook_phone.close_phone()
 	if miles_modal.is_open: miles_modal.close_modal()
@@ -223,6 +377,52 @@ func close_all_modals() -> void:
 	if diy_modal.is_open: diy_modal.close_modal()
 	if critterpedia_modal.is_open: critterpedia_modal.close_modal()
 	if museum_modal.is_open: museum_modal.close_modal()
+	if shop_modal.is_open: shop_modal.close_modal()
+	if nook_stop_modal.is_open: nook_stop_modal.close_modal()
+	if home_modal.is_open: home_modal.close_modal()
+	if mailbox_modal.is_open: mailbox_modal.close_modal()
+	if camera_mode.is_open: camera_mode.close_mode()
+	if decor_ui.is_open: decor_ui.close_mode()
+	_sync_hud_modal_flags()
+
+
+func open_decor_mode() -> void:
+	close_all_modals()
+	decor_ui.open_mode()
+	_sync_hud_modal_flags()
+
+
+func open_camera_mode() -> void:
+	close_all_modals()
+	camera_mode.open_mode()
+	_sync_hud_modal_flags()
+
+
+func open_shop(tab: String = "buy", dropoff: bool = false, nat_fruit: String = "fruit_apple") -> void:
+	close_all_modals()
+	shop_modal.open_modal(tab, dropoff, nat_fruit)
+	IsleMotionScript.animate_modal_open(shop_modal)
+	_sync_hud_modal_flags()
+
+
+func open_nook_stop(tab: String = "abd") -> void:
+	close_all_modals()
+	nook_stop_modal.open_modal(tab)
+	IsleMotionScript.animate_modal_open(nook_stop_modal)
+	_sync_hud_modal_flags()
+
+
+func open_home(tab: String = "storage") -> void:
+	close_all_modals()
+	home_modal.open_modal(tab)
+	IsleMotionScript.animate_modal_open(home_modal)
+	_sync_hud_modal_flags()
+
+
+func open_mailbox() -> void:
+	close_all_modals()
+	mailbox_modal.open_modal()
+	IsleMotionScript.animate_modal_open(mailbox_modal)
 	_sync_hud_modal_flags()
 
 
@@ -234,24 +434,28 @@ func toggle_tool_ring() -> void:
 	else:
 		close_all_modals()
 		tool_ring_ui.open_ring()
+		IsleMotionScript.animate_modal_open(tool_ring_ui, 0.15)
 	_sync_hud_modal_flags()
 
 
-func open_diy(at_workbench: bool = true) -> void:
+func open_diy(at_workbench: bool = true, initial_tab: String = "") -> void:
 	close_all_modals()
-	diy_modal.open_modal(at_workbench)
+	diy_modal.open_modal(at_workbench, initial_tab)
+	IsleMotionScript.animate_modal_open(diy_modal)
 	_sync_hud_modal_flags()
 
 
 func open_critterpedia(tab_id: String = "fish") -> void:
 	close_all_modals()
 	critterpedia_modal.open_modal(tab_id)
+	IsleMotionScript.animate_modal_open(critterpedia_modal)
 	_sync_hud_modal_flags()
 
 
 func open_museum(blurb: String = "") -> void:
 	close_all_modals()
 	museum_modal.open_modal(blurb)
+	IsleMotionScript.animate_modal_open(museum_modal)
 	_sync_hud_modal_flags()
 
 
@@ -263,6 +467,7 @@ func toggle_pockets() -> void:
 	else:
 		close_all_modals()
 		pocket_modal.open_modal()
+		IsleMotionScript.animate_modal_open(pocket_modal, 0.165)
 	_sync_hud_modal_flags()
 
 
@@ -280,6 +485,7 @@ func toggle_phone() -> void:
 func open_miles() -> void:
 	close_all_modals()
 	miles_modal.open_modal()
+	IsleMotionScript.animate_modal_open(miles_modal)
 	_sync_hud_modal_flags()
 
 
@@ -287,12 +493,14 @@ func open_map() -> void:
 	close_all_modals()
 	var pc: Vector2i = _player_cell_getter.call() if _player_cell_getter.is_valid() else Vector2i(56, 60)
 	map_modal.open_modal(pc)
+	IsleMotionScript.animate_modal_open(map_modal)
 	_sync_hud_modal_flags()
 
 
 func open_passport() -> void:
 	close_all_modals()
 	passport_modal.open_modal()
+	IsleMotionScript.animate_modal_open(passport_modal)
 	_sync_hud_modal_flags()
 
 
@@ -325,11 +533,22 @@ func refresh_all_views() -> void:
 		critterpedia_modal.queue_redraw()
 	if museum_modal.is_open:
 		museum_modal.queue_redraw()
+	if shop_modal.is_open:
+		shop_modal.queue_redraw()
+	if nook_stop_modal.is_open:
+		nook_stop_modal.queue_redraw()
+	if home_modal.is_open:
+		home_modal.queue_redraw()
+	if mailbox_modal.is_open:
+		mailbox_modal.queue_redraw()
+	if decor_ui.is_open:
+		decor_ui.refresh()
 
 
 func _sync_hud_modal_flags() -> void:
 	hud.modal_blocking = is_any_modal_open()
 	hud.dialogue_open = dialogue.is_open
+	hud.visible = (not camera_mode.is_open) and (not decor_ui.is_open)
 	hud.queue_redraw()
 
 
@@ -358,9 +577,14 @@ func _unhandled_input(event: InputEvent) -> void:
 				open_map()
 				get_viewport().set_input_as_handled()
 		KEY_T, KEY_R:
-			toggle_tool_ring()
-			get_viewport().set_input_as_handled()
-		KEY_E, KEY_SPACE:
+			if not decor_ui.is_open:
+				toggle_tool_ring()
+				get_viewport().set_input_as_handled()
+		KEY_H:
+			if hud.in_interior and hud.interior_editable and not is_any_modal_open():
+				open_decor_mode()
+				get_viewport().set_input_as_handled()
+		KEY_F, KEY_SPACE:
 			if not is_any_modal_open():
 				interact_requested.emit()
 				get_viewport().set_input_as_handled()

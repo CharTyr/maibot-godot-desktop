@@ -1,5 +1,6 @@
 extends Node3D
 class_name ValleyResidentActor
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 
 ## Mai Valley v3 (r32 Phase 1) · 二头身角色 1:1 像素微生命状态机、多航点 3D 寻路避让、单轨 UGC 角色规范驱动与手持挂点原语
 ## 核心能力:
@@ -152,6 +153,7 @@ var _travel_speed := 0.0
 var _heading := Vector2.ZERO
 var _walk_speed: float = 4.4
 var _walk_facing_back: bool = false
+var _footstep_dist_m: float = 0.0
 const ARRIVAL_HEIGHT_M := 0.14
 var _walk_stuck_accum: float = 0.0
 
@@ -1444,6 +1446,30 @@ func set_occlusion_hint(enabled: bool) -> void:
 	sprite_mi.material_overlay = wanted
 
 
+func _emit_soft_footstep() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var surf: String = "grass"
+	var root_vp := get_tree().root if get_tree() != null else null
+	if root_vp != null:
+		for ch in root_vp.get_children():
+			var sc_l: Variant = ch.get("scene_loader")
+			if sc_l != null:
+				if bool(sc_l.get("is_indoor_scene")):
+					surf = "wood"
+				elif String(sc_l.get("scene_weather")) == "soft_snow":
+					surf = "snow"
+				else:
+					var tg: Variant = ch.get("terrain_grid")
+					if tg != null and bool(tg.get("is_active")) and tg.has_method("world_to_cell") and tg.has_method("get_surface"):
+						var c2: Vector2i = tg.call("world_to_cell", current_anchor_pos.x, current_anchor_pos.z)
+						var sid: int = int(tg.call("get_surface", c2.x, c2.y))
+						if sid == 1 or sid == 3:
+							surf = "stone"
+				break
+	ToyboxSfx.play_footstep(surf, self)
+
+
 func _refresh_sprite_texture() -> void:
 	if sprite_mat == null:
 		return
@@ -1638,6 +1664,11 @@ func _process(delta: float) -> void:
 			_has_world_facing = true
 		_stride.advance(disp_xz, deg_to_rad(cam_yaw_deg))
 		_walk_facing_back = _stride._back
+		if disp_xz.length_squared() > 0.00001:
+			_footstep_dist_m += disp_xz.length()
+			if _footstep_dist_m >= 0.96:
+				_footstep_dist_m = fmod(_footstep_dist_m, 0.96)
+				_emit_soft_footstep()
 		var weight := _stride.weight_offset() * minf(1.0, _travel_speed / _walk_speed)
 		var yaw := deg_to_rad(cam_yaw_deg)
 		sprite_mi.position = Vector3(cos(yaw), 0, -sin(yaw)) * weight

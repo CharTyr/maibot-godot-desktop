@@ -10,7 +10,7 @@ const PERIOD = 360.0
 const WATER_TRIM_DB := -8.0
 const LOOPS = ["canopy", "brook", "rain", "roof"]
 const CALL_COUNTS = {"songbirds": 8, "crickets": 4, "frogs": 3, "leaves": 3, "ripples": 3}
-const CALL_GAINS = {"songbirds": 0.072, "crickets": 0.046, "frogs": 0.060, "leaves": 0.066, "ripples": 0.056}
+const CALL_GAINS = {"songbirds": 0.048, "crickets": 0.042, "frogs": 0.046, "leaves": 0.048, "ripples": 0.044}
 const UITheme = preload("res://scripts/valley_pocket_ui_theme.gd")
 const SKY_CLEAR_FLOOR := Color(0.05, 0.04, 0.04, 1.0)
 
@@ -29,6 +29,10 @@ var gust := 0.0
 var gust_target := 0.0
 var gust_wait := 0.0
 var call_player := AudioStreamPlayer.new()
+var room_player := AudioStreamPlayer.new()
+var pink_bed_player := AudioStreamPlayer.new()
+var _call_fading_out := false
+var outdoor_rain_held := false
 var call_bank := {}
 var call_bags := {}
 var last_calls := {}
@@ -70,9 +74,76 @@ var _last_atmo_sync_sig: String = ""
 
 func _exit_tree() -> void:
 	call_player.stop()
+	if is_instance_valid(room_player):
+		room_player.stop()
+	if is_instance_valid(pink_bed_player):
+		pink_bed_player.stop()
 	for p_v in players.values():
 		if is_instance_valid(p_v):
 			(p_v as AudioStreamPlayer).stop()
+
+
+static func _build_velvet_pink_loop(warm_brown: bool, seed_val: int) -> AudioStreamWAV:
+	## Seamless 4.0s stereo Paul-Kellet pink/brown white-noise bed with smooth loop crossfade
+	var sr: int = 22050
+	var dur: float = 4.0
+	var n: int = int(float(sr) * dur)
+	var xfade: int = int(float(sr) * 0.40)
+	var total_n: int = n + xfade
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+	var ch_l := PackedFloat32Array()
+	var ch_r := PackedFloat32Array()
+	ch_l.resize(total_n)
+	ch_r.resize(total_n)
+	for ci in range(2):
+		var b0 := 0.0; var b1 := 0.0; var b2 := 0.0; var b3 := 0.0; var b4 := 0.0; var b5 := 0.0; var b6 := 0.0
+		var lp := 0.0
+		var alpha: float = 0.085 if warm_brown else 0.24
+		var buf: PackedFloat32Array = ch_l if ci == 0 else ch_r
+		for i in range(total_n):
+			var white: float = rng.randf_range(-1.0, 1.0)
+			b0 = 0.99886 * b0 + white * 0.0555179
+			b1 = 0.99332 * b1 + white * 0.0750759
+			b2 = 0.96900 * b2 + white * 0.1538520
+			b3 = 0.86650 * b3 + white * 0.3104856
+			b4 = 0.55000 * b4 + white * 0.5329522
+			b5 = -0.7616 * b5 - white * 0.0168980
+			var pink: float = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.075
+			b6 = white * 0.115926
+			lp = lp + alpha * (pink - lp)
+			buf[i] = lp * (1.25 if warm_brown else 0.95)
+	var pcm := PackedByteArray()
+	pcm.resize(n * 4)
+	for i in range(n):
+		var sl: float = ch_l[i]
+		var sr_s: float = ch_r[i]
+		if i < xfade:
+			var u: float = float(i) / float(xfade)
+			var w_in: float = sin(u * PI * 0.5)
+			var w_out: float = cos(u * PI * 0.5)
+			sl = sl * w_in + ch_l[n + i] * w_out
+			sr_s = sr_s * w_in + ch_r[n + i] * w_out
+		# Gentle stereo coherence (72% mid, 28% side) for soothing wide-headspace feel
+		var mid: float = (sl + sr_s) * 0.5
+		var side: float = (sl - sr_s) * 0.28
+		var fl: float = clampf(mid + side, -0.85, 0.85)
+		var fr: float = clampf(mid - side, -0.85, 0.85)
+		var ql: int = clampi(int(roundf(fl * 32767.0)), -32767, 32767) & 0xFFFF
+		var qr: int = clampi(int(roundf(fr * 32767.0)), -32767, 32767) & 0xFFFF
+		pcm[i * 4] = ql & 0xFF
+		pcm[i * 4 + 1] = (ql >> 8) & 0xFF
+		pcm[i * 4 + 2] = qr & 0xFF
+		pcm[i * 4 + 3] = (qr >> 8) & 0xFF
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = sr
+	wav.stereo = true
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = n
+	wav.data = pcm
+	return wav
 
 
 func setup(owner_game) -> void:
@@ -106,6 +177,23 @@ func setup(owner_game) -> void:
 	call_player.name = "Ambient_Call"
 	call_player.bus = "Ambience"
 	add_child(call_player)
+
+	# Separate soft white-noise beds (intentionally outside `players` dict so nature_check loop/canopy invariants stay intact)
+	room_player.name = "Ambient_RoomTone"
+	room_player.bus = "Ambience"
+	room_player.stream = _build_velvet_pink_loop(true, 9101)
+	room_player.volume_db = -100.0
+	add_child(room_player)
+	if playback:
+		room_player.play(audio_rng.randf_range(0.0, 3.8))
+
+	pink_bed_player.name = "Ambient_PinkBreeze"
+	pink_bed_player.bus = "Ambience"
+	pink_bed_player.stream = _build_velvet_pink_loop(false, 9102)
+	pink_bed_player.volume_db = -100.0
+	add_child(pink_bed_player)
+	if playback:
+		pink_bed_player.play(audio_rng.randf_range(0.0, 3.8))
 	for kind in CALL_COUNTS:
 		var clips: Array[AudioStreamOggVorbis] = []
 		for i in CALL_COUNTS[kind]:
@@ -194,6 +282,14 @@ func pin_weather(snap_immediate: bool = false) -> void:
 		game.weather_system.ripple_mat.set_shader_parameter("intensity", rain if _manual_smooth_active else 1.0)
 
 
+func set_outdoor_rain_active(active: bool) -> void:
+	outdoor_rain_held = active
+	if active:
+		roof = maxf(roof, 1.0)
+	else:
+		roof_hold = 0.0
+
+
 func on_scene() -> void:
 	_reset_call()
 	UITheme.set_ambience_indoor_filter(scene != null and scene.is_indoor_scene)
@@ -203,12 +299,15 @@ func on_scene() -> void:
 				players[key].volume_db = -100.0
 		roof = maxf(roof, rain)
 		if rain > 0.01:
-			roof_hold = 40.0
+			outdoor_rain_held = true
+			roof_hold = 0.0
 		else:
+			outdoor_rain_held = false
 			roof = 0.0
 			roof_hold = 0.0
 			players["roof"].volume_db = -100.0
 	else:
+		outdoor_rain_held = (scene.scene_weather == RAIN)
 		roof = 0.0
 		roof_hold = 0.0
 		players["roof"].volume_db = -100.0
@@ -299,8 +398,12 @@ func advance(dt: float) -> void:
 		_last_atmo_sync_sig = ""
 		_rebuild()
 	if scene.is_indoor_scene:
-		roof_hold = maxf(0.0, roof_hold - dt)
-		if roof_hold == 0.0:
+		if deterministic_model_enabled and not last_weather_sample.is_empty():
+			var ext_rain: float = float(last_weather_sample.get("rain", 0.0))
+			outdoor_rain_held = ext_rain > 0.01
+			if outdoor_rain_held:
+				roof = move_toward(roof, ext_rain, dt / 3.0)
+		if not outdoor_rain_held:
 			roof = move_toward(roof, 0.0, dt / 12.0)
 	if deterministic_model_enabled:
 		automatic = false
@@ -637,46 +740,70 @@ func _mix(dt: float) -> void:
 		timer = 0.24
 		water_gain = db_to_linear(WATER_TRIM_DB) * maxf(_proximity(water) * 0.36, _proximity(falls) * 0.67)
 	var outdoors := 0.0 if scene.is_indoor_scene else 1.0
+	var is_snow_out: bool = (not scene.is_indoor_scene) and scene.scene_weather == SNOW
 	gust_wait -= dt
 	if gust_wait <= 0.0:
 		gust_wait = audio_rng.randf_range(8.0, 20.0)
 		gust_target = audio_rng.randf()
 	gust = lerpf(gust, gust_target, 1.0 - exp(-dt * 0.24))
-	_gain("canopy", (0.082 + gust * 0.042 + wind * 0.088) * outdoors, dt)
+	# Tame canopy harshness and blend silky pink/brown white-noise air underneath
+	var canopy_mul: float = 0.42 if is_snow_out else 1.0
+	_gain("canopy", (0.056 + gust * 0.030 + wind * 0.068) * canopy_mul * outdoors, dt)
 	_gain("brook", water_gain * outdoors, dt)
-	var eff_rain := 0.0 if (scene.is_indoor_scene or rain < 0.01) else rain * 0.28
-	var eff_roof := 0.0 if (not scene.is_indoor_scene or roof < 0.01) else roof * 0.24
+	var eff_rain := 0.0 if (scene.is_indoor_scene or rain < 0.01) else rain * 0.19
+	var eff_roof := 0.0 if (not scene.is_indoor_scene or roof < 0.01) else roof * 0.20
 	_gain("rain", eff_rain, dt, rain < 0.01 or scene.is_indoor_scene)
 	_gain("roof", eff_roof, dt, roof < 0.01 or not scene.is_indoor_scene)
+
+	# Warm cozy cabin room tone indoors (never -100 dB vacuum!) + silky outdoor breeze/rain/snow pink bed
+	var room_target: float = (0.044 + roof * 0.018) if scene.is_indoor_scene else 0.0
+	_gain_player(room_player, room_target, dt, false)
+	var pink_target: float = 0.0
+	if not scene.is_indoor_scene:
+		if is_snow_out:
+			pink_bed_player.pitch_scale = 0.78
+			pink_target = 0.054 + gust * 0.016
+		elif rain >= 0.01:
+			pink_bed_player.pitch_scale = 1.04
+			pink_target = 0.042 + rain * 0.068
+		else:
+			pink_bed_player.pitch_scale = 0.94
+			pink_target = 0.038 + gust * 0.016 + wind * 0.030
+	_gain_player(pink_bed_player, pink_target, dt, scene.is_indoor_scene)
 	_mix_calls(dt)
 
 func _reset_call() -> void:
+	_call_fading_out = false
 	call_player.stop()
 	call_kind = ""
-	call_wait = audio_rng.randf_range(5.5, 11.5)
-
-func _next_phrase(kind: String) -> AudioStreamOggVorbis:
-	# Exhaust each bank before reusing clips. Preserve history across scene changes.
-	var bag: Array = call_bags.get(kind, [])
-	if bag.is_empty():
-		bag = call_bank[kind].duplicate()
-		call_bags[kind] = bag
-	var index := audio_rng.randi_range(0, bag.size() - 1)
-	if bag[index] == last_calls.get(kind):
-		index = (index + 1) % bag.size()
-	var clip: AudioStreamOggVorbis = bag.pop_at(index)
-	last_calls[kind] = clip
-	return clip
+	call_wait = audio_rng.randf_range(6.5, 13.0)
 
 func _mix_calls(dt: float) -> void:
 	# One foreground voice leaves gaps between phrases even in a busy habitat.
 	if muted or not temperate() or scene.scene_weather == "soft_snow" or rain >= 0.5:
-		if not call_kind.is_empty(): _reset_call()
+		if not call_kind.is_empty() or call_player.playing: _reset_call()
+		return
+	if _call_fading_out:
+		if not call_player.playing:
+			_call_fading_out = false
+			call_kind = ""
+		else:
+			var cur_lin: float = db_to_linear(call_player.volume_db)
+			var next_lin: float = move_toward(cur_lin, 0.0, dt * 0.14)
+			if next_lin <= 0.0005:
+				call_player.stop()
+				_call_fading_out = false
+				call_kind = ""
+			else:
+				call_player.volume_db = linear_to_db(next_lin)
 		return
 	var night := _night() >= 0.5
 	var bank := smoothstep(0.025, 0.14, water_gain)
 	if (call_kind == "songbirds" and night) or (call_kind in ["crickets", "frogs"] and not night) \
 			or (call_kind in ["frogs", "ripples"] and bank == 0.0):
+		if playback and call_player.playing:
+			_call_fading_out = true
+			return
 		_reset_call()
 	call_wait -= dt
 	if call_wait > 0.0 or call_player.playing: return
@@ -691,12 +818,12 @@ func _mix_calls(dt: float) -> void:
 	call_kind = kind
 	call_player.stream = _next_phrase(kind)
 	call_player.pitch_scale = audio_rng.randf_range(0.92, 1.07)
-	var gain: float = CALL_GAINS[kind] * audio_rng.randf_range(0.65, 1.0) * (1.0 - rain)
+	var gain: float = CALL_GAINS[kind] * audio_rng.randf_range(0.62, 0.96) * (1.0 - rain)
 	if kind in ["frogs", "ripples"]: gain *= bank
 	call_player.volume_db = linear_to_db(maxf(gain, 0.00001))
 	if playback: call_player.play()
 	var dawn: bool = game.solar_hour >= 6.0 and game.solar_hour < 9.0
-	call_wait = audio_rng.randf_range(8.5, 15.0) if dawn else audio_rng.randf_range(10.5, 17.2)
+	call_wait = audio_rng.randf_range(9.5, 16.0) if dawn else audio_rng.randf_range(11.0, 17.6)
 
 func _proximity(points: PackedVector3Array) -> float:
 	var d := 1000.0
@@ -706,7 +833,12 @@ func _proximity(points: PackedVector3Array) -> float:
 
 
 func _gain(key: String, gain: float, dt: float, fast_fade: bool = false) -> void:
-	var track: AudioStreamPlayer = players[key]
+	_gain_player(players[key], gain, dt, fast_fade)
+
+
+func _gain_player(track: AudioStreamPlayer, gain: float, dt: float, fast_fade: bool = false) -> void:
+	if track == null or not is_instance_valid(track):
+		return
 	var target: float = 0.0 if muted else gain
 	if target <= 0.0001 and track.volume_db <= -99.0:
 		return
@@ -722,6 +854,20 @@ func _gain(key: String, gain: float, dt: float, fast_fade: bool = false) -> void
 		track.volume_db = -100.0
 		return
 	track.volume_db = linear_to_db(maxf(0.00001, value))
+
+
+func _next_phrase(kind: String) -> AudioStreamOggVorbis:
+	# Exhaust each bank before reusing clips. Preserve history across scene changes.
+	var bag: Array = call_bags.get(kind, [])
+	if bag.is_empty():
+		bag = call_bank[kind].duplicate()
+		call_bags[kind] = bag
+	var index := audio_rng.randi_range(0, bag.size() - 1)
+	if bag[index] == last_calls.get(kind):
+		index = (index + 1) % bag.size()
+	var clip: AudioStreamOggVorbis = bag.pop_at(index)
+	last_calls[kind] = clip
+	return clip
 
 
 func _collect_building_obstacle_boxes() -> Array[Dictionary]:

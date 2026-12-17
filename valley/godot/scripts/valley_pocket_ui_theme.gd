@@ -1303,17 +1303,17 @@ static func ensure_audio_buses() -> void:
 		AudioServer.set_bus_name(amb_idx, "Ambience")
 		AudioServer.set_bus_send(amb_idx, "Master")
 		var lpf := AudioEffectLowPassFilter.new()
-		lpf.cutoff_hz = 2500.0
-		lpf.resonance = 0.35
+		lpf.cutoff_hz = 7200.0
+		lpf.resonance = 0.28
 		lpf.db = AudioEffectFilter.FILTER_12DB
 		AudioServer.add_bus_effect(amb_idx, lpf)
 		_ambience_lpf_fx = lpf
 		var rev := AudioEffectReverb.new()
-		rev.room_size = 0.44
-		rev.damping = 0.78
-		rev.spread = 0.72
-		rev.dry = 0.86
-		rev.wet = 0.16
+		rev.room_size = 0.42
+		rev.damping = 0.82
+		rev.spread = 0.76
+		rev.dry = 0.88
+		rev.wet = 0.14
 		AudioServer.add_bus_effect(amb_idx, rev)
 	var sfx_idx: int = AudioServer.get_bus_index("SFX")
 	if sfx_idx < 0:
@@ -1322,8 +1322,8 @@ static func ensure_audio_buses() -> void:
 		AudioServer.set_bus_name(sfx_idx, "SFX")
 		AudioServer.set_bus_send(sfx_idx, "Master")
 		var s_lpf := AudioEffectLowPassFilter.new()
-		s_lpf.cutoff_hz = 3200.0
-		s_lpf.resonance = 0.30
+		s_lpf.cutoff_hz = 5800.0
+		s_lpf.resonance = 0.25
 		s_lpf.db = AudioEffectFilter.FILTER_12DB
 		AudioServer.add_bus_effect(sfx_idx, s_lpf)
 	apply_bus_volume_levels(ambience_volume_level, sfx_volume_level)
@@ -1332,7 +1332,7 @@ static func ensure_audio_buses() -> void:
 static func set_ambience_indoor_filter(is_indoor: bool) -> void:
 	ensure_audio_buses()
 	if _ambience_lpf_fx != null:
-		_ambience_lpf_fx.cutoff_hz = 1150.0 if is_indoor else 2500.0
+		_ambience_lpf_fx.cutoff_hz = 2400.0 if is_indoor else 7200.0
 
 
 static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> void:
@@ -1342,7 +1342,7 @@ static func apply_bus_volume_levels(amb_level: String, sfx_level: String) -> voi
 	if amb_idx >= 0:
 		var amb_off: bool = (ambience_volume_level == "off")
 		AudioServer.set_bus_mute(amb_idx, amb_off)
-		var amb_db: float = -9.5 if ambience_volume_level == "soft" else (-5.0 if ambience_volume_level == "medium" else -1.5)
+		var amb_db: float = -11.0 if ambience_volume_level == "soft" else (-6.5 if ambience_volume_level == "medium" else -2.5)
 		AudioServer.set_bus_volume_db(amb_idx, amb_db)
 	var sfx_idx: int = AudioServer.get_bus_index("SFX")
 	if sfx_idx >= 0:
@@ -1405,7 +1405,7 @@ static func _is_audio_enabled(ctx: Node = null) -> bool:
 
 
 static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
-	var sr := 22050
+	var sr := 44100
 	var dur := 0.042
 	match kind:
 		"hover":

@@ -5,6 +5,7 @@ class_name ValleyWorldVisuals
 ## and multi-stage 3D garden bed soil moisture, sprouts, blooms, and ripe crops.
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 
 var game: Control = null
 var scene_loader: ValleySceneLoader = null
@@ -31,6 +32,7 @@ var _apple_drops: Array[Dictionary] = []
 var _ceremony_puffs: Array[Dictionary] = []
 var _ripe_sparkles: Array[Node3D] = []
 var _sim_t: float = 0.0
+var _campfire_crackle_cd: float = 1.4
 
 var _mat_cache: Dictionary = {}
 var _mat_water_shadow: StandardMaterial3D = null
@@ -701,6 +703,7 @@ func _process(delta: float) -> void:
 		_tick_apple_drops(dt)
 	if not _ceremony_puffs.is_empty():
 		_tick_ceremony_puffs(dt)
+	_tick_campfire_crackle_sfx(dt)
 	if not _ripe_sparkles.is_empty():
 		for si in range(_ripe_sparkles.size()):
 			var sp_n: Node3D = _ripe_sparkles[si]
@@ -1219,6 +1222,30 @@ func _tick_ceremony_puffs(dt: float) -> void:
 		var sc: float = maxf(0.08, sin(u * PI) * float(p["base_scale"]))
 		n.scale = Vector3.ONE * sc
 		_ceremony_puffs[i] = p
+
+
+func _tick_campfire_crackle_sfx(dt: float) -> void:
+	if DisplayServer.get_name() == "headless" or scene_loader == null or game == null:
+		return
+	_campfire_crackle_cd -= dt
+	if _campfire_crackle_cd > 0.0:
+		return
+	_campfire_crackle_cd = 1.65 + fposmod(sin(_sim_t * 3.7) * 43.0, 1.55)
+	var cam_t: Vector3 = game.get("cam_target_pos") if game.get("cam_target_pos") is Vector3 else Vector3.ZERO
+	for rec in scene_loader.spawned_records:
+		if not (rec is Dictionary):
+			continue
+		var d: Dictionary = rec.get("data", {}) if rec.get("data", null) is Dictionary else {}
+		var bid: String = String(d.get("id", "")).to_lower()
+		if not ("campfire" in bid or "fireplace" in bid or "hearth" in bid):
+			continue
+		var n: Variant = rec.get("node", null)
+		if n is Node3D and is_instance_valid(n):
+			var dist: float = (n as Node3D).global_position.distance_to(cam_t)
+			if dist <= 12.0:
+				var atten_db: float = clampf(-4.0 - dist * 0.75, -13.0, -4.0)
+				ToyboxSfx.play("campfire_crackle", game, 0.10, atten_db)
+				return
 
 
 func _sample_ground_y(wx: float, wz: float, fallback_y: float = 0.0) -> float:

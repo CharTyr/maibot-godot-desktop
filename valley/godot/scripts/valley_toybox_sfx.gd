@@ -6,7 +6,7 @@ class_name ValleyToyboxSfx
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
 
-const SAMPLE_RATE: int = 22050
+const SAMPLE_RATE: int = 44100
 # Warm felt-kalimba C4–E5 pentatonic scale (1 octave lower than piercing C5–E6)
 const PENTATONIC_HZ: Array[float] = [
 	261.63, # C4
@@ -53,6 +53,21 @@ static func play(kind: String, ctx: Node, pitch_jitter: float = 0.03, vol_offset
 		pl.pitch_scale = 1.0
 	pl.volume_db = -22.0 + vol_offset_db
 	pl.play()
+
+
+static func play_footstep(surface: String, ctx: Node) -> void:
+	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+		return
+	var now_ms: int = Time.get_ticks_msec()
+	if now_ms - int(_last_play_ms.get("__step__", -999)) < 300:
+		return
+	_last_play_ms["__step__"] = now_ms
+	var kind: String = "step_grass"
+	match surface:
+		"wood": kind = "step_wood"
+		"stone": kind = "step_stone"
+		"snow": kind = "step_snow"
+	play(kind, ctx, 0.08, -7.5)
 
 
 static func play_instrument_note(block_id: String, ctx: Node) -> void:
@@ -243,6 +258,14 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.082
 		"cottage_fanfare":
 			dur = 0.780
+		"step_grass", "step_snow":
+			dur = 0.068
+		"step_wood", "step_stone":
+			dur = 0.056
+		"reel_splash":
+			dur = 0.240
+		"campfire_crackle":
+			dur = 0.095
 		"door_step":
 			dur = 0.088
 	var n: int = int(float(SAMPLE_RATE) * dur)
@@ -336,6 +359,31 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 						var n_env: float = minf(1.0, nt_l / 0.007) * exp(-nt_l * (4.2 if ni == 4 else 5.6))
 						acc += (sin(TAU * f_v * nt_l) * 0.72 + sin(TAU * f_v * 2.0 * nt_l) * 0.18 + sin(TAU * f_v * 3.0 * nt_l) * 0.05) * n_env
 				s = acc * 0.20
+			"step_grass":
+				lp = lp + 0.14 * (wn - lp)
+				lp2 = lp2 + 0.14 * (lp - lp2)
+				s = lp2 * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 28.0) * 0.34
+			"step_snow":
+				lp = lp + 0.22 * (wn - lp)
+				var crunch: float = lp * (0.72 + 0.28 * sin(TAU * 42.0 * t))
+				s = crunch * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 24.0) * 0.32
+			"step_wood":
+				lp = lp + 0.10 * (wn - lp)
+				s = (sin(TAU * 175.0 * t) * exp(-t * 78.0) * 0.34 + lp * exp(-t * 95.0) * 0.14)
+			"step_stone":
+				lp = lp + 0.18 * (wn - lp)
+				s = (sin(TAU * 310.0 * t) * exp(-t * 96.0) * 0.24 + lp * exp(-t * 115.0) * 0.18)
+			"reel_splash":
+				lp = lp + 0.19 * (wn - lp)
+				lp2 = lp2 + 0.19 * (lp - lp2)
+				var u_rs: float = clampf(t / dur, 0.0, 1.0)
+				var f_rs: float = 340.0 + 460.0 * sin(u_rs * PI * 0.65)
+				ph += TAU * f_rs * inv_sr
+				s = (lp2 * 0.72 + sin(ph) * 0.18) * sin(u_rs * PI) * exp(-t * 7.5) * 0.40
+			"campfire_crackle":
+				lp = lp + 0.26 * (wn - lp)
+				var pop_env: float = exp(-pow((t - 0.018) / 0.012, 2.0)) + 0.55 * exp(-pow((t - 0.058) / 0.010, 2.0))
+				s = (lp * 0.65 + sin(TAU * 620.0 * t) * exp(-t * 90.0) * 0.14) * pop_env * 0.32
 			"door_step":
 				lp = lp + 0.16 * (wn - lp)
 				s = (sin(TAU * 165.0 * t) * exp(-t * 62.0) * 0.36 + lp * exp(-t * 105.0) * 0.14)

@@ -688,6 +688,8 @@ func _handle_fishing_event(ev: Dictionary) -> void:
 	if autonomy_director != null and autonomy_director.has_method("on_fishing_activity_event"):
 		autonomy_director.on_fishing_activity_event(ev)
 	var kind: String = String(ev.get("event", ""))
+	if kind == "reeling" or kind == "landed" or kind == "caught":
+		ToyboxSfx.play("reel_splash", game if game != null else self, 0.05, -2.5)
 	if (kind == "landed" or kind == "caught") and world_session != null:
 		var actor_id: String = String(ev.get("actor_id", ""))
 		var catch_d: Dictionary = ev.get("catch", ev) as Dictionary if ev.get("catch", null) is Dictionary else ev

@@ -34,6 +34,7 @@ var hud: Control = null
 var game: Control = null
 
 var _backdrop: ColorRect = null
+var _sea_backdrop: Control = null
 var _ticket_card: UI.PocketShellPanel = null
 var _ticket_body: VBoxContainer = null
 var _ticket_step_lbl: Label = null
@@ -44,6 +45,8 @@ var _whisper_lbl: Label = null
 var _halo_pill: UI.PocketShellPanel = null
 var _halo_confirm_btn: UI.PocketKeyButton = null
 var _halo_retry_btn: UI.PocketKeyButton = null
+var _site_reason_pill: UI.PocketShellPanel = null
+var _site_reason_lbl: Label = null
 
 var _ticket_step: int = 0
 var _draft_name: String = "谷主"
@@ -61,8 +64,124 @@ var _bound_runtime: Variant = null
 var _tent_ghost_node: Node3D = null
 var _hover_tent_pos: Vector3 = Vector3.ZERO
 var _hover_tent_valid: bool = false
+var _hover_tent_reason_zh: String = ""
 var _locked_tent_pos: Vector3 = Vector3.ZERO
 var _tent_locked: bool = false
+
+
+class TicketSeaBackdrop extends Control:
+	var _t: float = 0.0
+
+	func _init() -> void:
+		name = "TicketSeaBackdrop"
+		set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+	func _process(delta: float) -> void:
+		if not visible:
+			return
+		_t = fmod(_t + minf(delta, 0.1), 1024.0)
+		queue_redraw()
+
+	func _q(v: float) -> float:
+		return floorf(v / 3.0) * 3.0
+
+	func _draw() -> void:
+		var sz: Vector2 = size
+		if sz.x < 32.0 or sz.y < 32.0:
+			return
+		var g: float = 3.0
+		var hy: float = _q(sz.y * 0.38)
+		var sand_y: float = _q(sz.y * 0.89)
+
+		# 1. Warm pastel sky bands (strictly opaque, pure_black_px == 0)
+		var s1: float = _q(hy * 0.42)
+		var s2: float = _q(hy * 0.74)
+		draw_rect(Rect2(0.0, 0.0, sz.x, s1), Color("#F6E9D2"), true)
+		draw_rect(Rect2(0.0, s1, sz.x, s2 - s1), Color("#F4D6B8"), true)
+		draw_rect(Rect2(0.0, s2, sz.x, hy - s2), Color("#F7DFB9"), true)
+
+		# Subtle morning sun glow disc on upper-left sky
+		var sun_x: float = _q(sz.x * 0.18)
+		var sun_y: float = _q(hy * 0.46)
+		draw_rect(Rect2(sun_x - g * 6.0, sun_y - g * 4.0, g * 12.0, g * 8.0), Color("#FBEAC6"), true)
+		draw_rect(Rect2(sun_x - g * 4.0, sun_y - g * 3.0, g * 8.0, g * 6.0), Color("#FFF5DD"), true)
+
+		# 2. Two drifting stepped pixel clouds
+		var c1x: float = _q(fposmod(sz.x * 0.14 + _t * 4.0, sz.x + 120.0) - 60.0)
+		var c1y: float = _q(hy * 0.24)
+		_draw_pixel_cloud(c1x, c1y, g * 24.0, g * 6.0)
+		var c2x: float = _q(fposmod(sz.x * 0.68 + _t * 2.8, sz.x + 140.0) - 70.0)
+		var c2y: float = _q(hy * 0.44)
+		_draw_pixel_cloud(c2x, c2y, g * 30.0, g * 7.0)
+
+		# 3. Distant hazy 2-tier island bluff silhouette on horizon (no cottage spoiler!)
+		var ix0: float = _q(sz.x * 0.56)
+		var iw: float = _q(sz.x * 0.26)
+		var bluff_h: float = _q(maxf(g * 5.0, hy * 0.17))
+		draw_rect(Rect2(ix0, hy - bluff_h, iw, bluff_h), Color("#6C8D8A"), true)
+		draw_rect(Rect2(ix0 + g * 4.0, hy - bluff_h - g * 3.0, iw * 0.52, g * 3.0), Color("#7B9C97"), true)
+		draw_rect(Rect2(ix0 + g * 2.0, hy - g * 2.0, iw - g * 4.0, g * 2.0), Color("#567573"), true)
+		# Tiny distant islet to the left
+		var ix2: float = _q(sz.x * 0.24)
+		draw_rect(Rect2(ix2, hy - g * 3.0, g * 12.0, g * 3.0), Color("#7C9D98"), true)
+
+		# 4. Stepped sea bands & animated pixel sun glints
+		var sea_h: float = maxf(g * 4.0, sand_y - hy)
+		var w1: float = _q(hy + sea_h * 0.34)
+		var w2: float = _q(hy + sea_h * 0.70)
+		draw_rect(Rect2(0.0, hy, sz.x, w1 - hy), Color("#8CC8C6"), true)
+		draw_rect(Rect2(0.0, w1, sz.x, w2 - w1), Color("#6CA9BE"), true)
+		draw_rect(Rect2(0.0, w2, sz.x, sand_y - w2), Color("#528BA3"), true)
+
+		var row_step: float = g * 5.0
+		var row_i: int = 0
+		var ry: float = hy + g * 3.0
+		while ry < sand_y - g * 3.0:
+			var count_bars: int = 5 if (row_i % 2 == 0) else 4
+			for bi in range(count_bars):
+				var frac: float = (float(bi) + 0.35 + 0.18 * sin(float(row_i) * 2.1 + float(bi) * 1.7)) / float(count_bars)
+				var drift: float = sin(_t * 1.5 + float(row_i) * 1.9 + float(bi) * 2.3) * g * 5.0
+				var bx: float = _q(frac * sz.x + drift)
+				var bw: float = g * (6.0 + float((row_i + bi) % 4) * 3.0)
+				var gc: Color = Color("#FFF6DF") if ((row_i + bi) % 3 == 0) else Color("#A8DCE0")
+				draw_rect(Rect2(bx, _q(ry), bw, g), gc, true)
+			ry += row_step
+			row_i += 1
+
+		# 5. Bottom warm sandy shore & gentle animated foam line
+		draw_rect(Rect2(0.0, sand_y, sz.x, sz.y - sand_y), Color("#E6D5B8"), true)
+		var wave_shift: float = _q(sin(_t * 1.8) * g)
+		draw_rect(Rect2(0.0, sand_y - g + wave_shift, sz.x, g * 2.0), Color("#FAF5E8"), true)
+		# Subtle pebbled sand dots
+		var sx: float = g * 4.0
+		var idx: int = 0
+		while sx < sz.x - g * 4.0:
+			var sy: float = sand_y + g * (3.0 + float((idx * 5) % 4))
+			if sy < sz.y - g:
+				draw_rect(Rect2(_q(sx), _q(sy), g * 2.0, g), Color("#D4C09F"), true)
+			sx += g * 14.0
+			idx += 1
+
+	func _draw_pixel_cloud(x: float, y: float, w: float, h: float) -> void:
+		var g: float = 3.0
+		draw_rect(Rect2(x, y + g, w, h - g), Color("#FFF9EE"), true)
+		draw_rect(Rect2(x + g * 3.0, y - g, w - g * 6.0, g * 3.0), Color("#FFF9EE"), true)
+		draw_rect(Rect2(x + g, y + h - g, w - g * 2.0, g), Color("#E6D3BC"), true)
+
+
+class DashedStubRule extends Control:
+	func _init() -> void:
+		custom_minimum_size = Vector2(0, 4)
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+	func _draw() -> void:
+		var x: float = 0.0
+		while x < size.x:
+			draw_rect(Rect2(x, 1.0, minf(6.0, size.x - x), 2.0), Color("#D6D0C0"), true)
+			x += 10.0
 
 
 class PixelMinimapPreview extends Control:
@@ -114,6 +233,10 @@ func setup(p_hud: Control, p_game: Control) -> void:
 	_backdrop.mouse_filter = Control.MOUSE_FILTER_STOP
 	_backdrop.visible = false
 	add_child(_backdrop)
+
+	_sea_backdrop = TicketSeaBackdrop.new()
+	_sea_backdrop.visible = false
+	_backdrop.add_child(_sea_backdrop)
 
 	_whisper_pill = UI.PocketShellPanel.new(false, 10, 12, 6)
 	_whisper_pill.name = "OnboardingWhisperPill"
@@ -195,6 +318,8 @@ func sync_to_state() -> void:
 	if ph == "settled":
 		visible = false
 		_backdrop.visible = false
+		if _sea_backdrop != null:
+			_sea_backdrop.visible = false
 		if _ticket_card != null:
 			_ticket_card.visible = false
 		if _name_card != null:
@@ -203,6 +328,8 @@ func sync_to_state() -> void:
 			_whisper_pill.visible = false
 		if _halo_pill != null:
 			_halo_pill.visible = false
+		if _site_reason_pill != null:
+			_site_reason_pill.visible = false
 		_cleanup_tent_ghost()
 		if hud != null and hud.has_method("sync_all_state"):
 			hud.call_deferred("sync_all_state")
@@ -211,18 +338,24 @@ func sync_to_state() -> void:
 	if _waiting_for_studio:
 		visible = false
 		_backdrop.visible = false
+		if _sea_backdrop != null:
+			_sea_backdrop.visible = false
 		return
 
 	visible = true
 	match ph:
 		"ticket":
 			mouse_filter = Control.MOUSE_FILTER_STOP
-			_backdrop.color = Color("#EDE5D6", 0.96)
+			_backdrop.color = Color("#F6E9D2", 1.0)
 			_backdrop.visible = true
+			if _sea_backdrop != null:
+				_sea_backdrop.visible = true
 			if _whisper_pill != null:
 				_whisper_pill.visible = false
 			if _halo_pill != null:
 				_halo_pill.visible = false
+			if _site_reason_pill != null:
+				_site_reason_pill.visible = false
 			if _name_card != null:
 				_name_card.visible = false
 			_cleanup_tent_ghost()
@@ -230,6 +363,8 @@ func sync_to_state() -> void:
 		"pitch_tent":
 			mouse_filter = Control.MOUSE_FILTER_IGNORE
 			_backdrop.visible = false
+			if _sea_backdrop != null:
+				_sea_backdrop.visible = false
 			if _ticket_card != null:
 				_ticket_card.visible = false
 			if _name_card != null:
@@ -243,12 +378,16 @@ func sync_to_state() -> void:
 		"gather_fruit":
 			mouse_filter = Control.MOUSE_FILTER_IGNORE
 			_backdrop.visible = false
+			if _sea_backdrop != null:
+				_sea_backdrop.visible = false
 			if _ticket_card != null:
 				_ticket_card.visible = false
 			if _name_card != null:
 				_name_card.visible = false
 			if _halo_pill != null:
 				_halo_pill.visible = false
+			if _site_reason_pill != null:
+				_site_reason_pill.visible = false
 			_cleanup_tent_ghost()
 			if _whisper_pill != null:
 				_whisper_pill.visible = true
@@ -261,12 +400,16 @@ func sync_to_state() -> void:
 			mouse_filter = Control.MOUSE_FILTER_STOP
 			_backdrop.color = UI.COL_BACKDROP
 			_backdrop.visible = true
+			if _sea_backdrop != null:
+				_sea_backdrop.visible = false
 			if _ticket_card != null:
 				_ticket_card.visible = false
 			if _whisper_pill != null:
 				_whisper_pill.visible = false
 			if _halo_pill != null:
 				_halo_pill.visible = false
+			if _site_reason_pill != null:
+				_site_reason_pill.visible = false
 			_cleanup_tent_ghost()
 			_show_naming_card()
 
@@ -313,10 +456,10 @@ func _layout_ticket_card(win_sz: Vector2) -> void:
 	if _ticket_card == null:
 		return
 	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
-	var cw: float = roundf(minf(468.0, maxf(320.0, win_sz.x - 24.0)))
-	var ch: float = roundf(minf(340.0 if _ticket_step == 2 else 306.0, maxf(240.0, win_sz.y - 22.0)))
-	if compact and _ticket_step == 2:
-		ch = roundf(minf(336.0, win_sz.y - 16.0))
+	var want_w: float = (448.0 if _ticket_step == 2 else 396.0) if not compact else (360.0 if _ticket_step == 2 else 344.0)
+	var want_h: float = (316.0 if _ticket_step == 2 else 238.0) if not compact else (304.0 if _ticket_step == 2 else 222.0)
+	var cw: float = roundf(minf(want_w, maxf(312.0, win_sz.x - 20.0)))
+	var ch: float = roundf(minf(want_h, maxf(212.0, win_sz.y - 20.0)))
 	var hw: float = roundf(cw * 0.5)
 	var hh: float = roundf(ch * 0.5)
 	_ticket_card.offset_left = -hw
@@ -338,7 +481,7 @@ func _layout_name_card(win_sz: Vector2) -> void:
 
 func _show_ticket_card() -> void:
 	if _ticket_card == null:
-		_ticket_card = UI.PocketShellPanel.new(false, 14, 14, 12)
+		_ticket_card = UI.PocketShellPanel.new(false, 10, 12, 10)
 		_ticket_card.name = "BoardingTicketCard"
 		_ticket_card.anchor_left = 0.5
 		_ticket_card.anchor_right = 0.5
@@ -347,11 +490,11 @@ func _show_ticket_card() -> void:
 		_backdrop.add_child(_ticket_card)
 
 		var root_v := VBoxContainer.new()
-		root_v.add_theme_constant_override("separation", 8)
+		root_v.add_theme_constant_override("separation", 6)
 		_ticket_card.add_child(root_v)
 
 		var head := HBoxContainer.new()
-		head.add_theme_constant_override("separation", 8)
+		head.add_theme_constant_override("separation", 6)
 		head.alignment = BoxContainer.ALIGNMENT_CENTER
 		root_v.add_child(head)
 
@@ -361,21 +504,34 @@ func _show_ticket_card() -> void:
 		h_ic.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 		head.add_child(h_ic)
 
-		var h_title := UI.make_label("登岛登记证", UI.COL_LIGHT_TEXT, 12)
+		var h_title := UI.make_label("登岛船票", UI.COL_LIGHT_TEXT, 12)
 		h_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		head.add_child(h_title)
+
+		var stamp := PanelContainer.new()
+		var stamp_sb: StyleBox = UI.make_pixel_tile_style(UI.COL_CORAL, UI.COL_INK, UI.COL_CORAL_HI, 2)
+		stamp_sb.content_margin_left = 5
+		stamp_sb.content_margin_right = 5
+		stamp_sb.content_margin_top = 1
+		stamp_sb.content_margin_bottom = 1
+		stamp.add_theme_stylebox_override("panel", stamp_sb)
+		var stamp_lbl := UI.make_label("N°01", UI.COL_CORAL_INK, 12)
+		stamp.add_child(stamp_lbl)
+		head.add_child(stamp)
 
 		_ticket_step_lbl = UI.make_label("1/4", UI.COL_LIGHT_DIM, 12)
 		head.add_child(_ticket_step_lbl)
 
-		var well := UI.PocketLcdPanel.new(false, 10, 10, 8)
+		root_v.add_child(DashedStubRule.new())
+
+		var well := UI.PocketLcdPanel.new(false, 8, 10, 8)
 		well.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		root_v.add_child(well)
 
 		_ticket_body = VBoxContainer.new()
 		_ticket_body.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_ticket_body.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		_ticket_body.add_theme_constant_override("separation", 8)
+		_ticket_body.add_theme_constant_override("separation", 6)
 		well.add_child(_ticket_body)
 
 	_ticket_card.visible = true
@@ -508,14 +664,29 @@ func _rebuild_ticket_step() -> void:
 			for hemi_id in ["north", "south"]:
 				var on: bool = (_draft_hemi == hemi_id)
 				var title_h: String = "北半球" if hemi_id == "north" else "南半球"
+				var h_season: String = WeatherModel.season_for_month(cur_m, hemi_id)
+				var h_icon: String = "sakura"
+				if h_season == "summer":
+					h_icon = "leaf"
+				elif h_season == "autumn":
+					h_icon = "maple"
+				elif h_season == "winter":
+					h_icon = "snowflake"
+				var h_tag: String = "春季"
+				if h_season == "summer":
+					h_tag = "夏季"
+				elif h_season == "autumn":
+					h_tag = "秋季"
+				elif h_season == "winter":
+					h_tag = "冬季"
 				var btn_h := UI.PocketKeyButton.new(
-					"sun" if hemi_id == "north" else "moon",
-					title_h,
+					h_icon,
+					"%s · %d月%s" % [title_h, cur_m, h_tag],
 					false,
 					"mint" if on else "normal",
-					Vector2(148 if not compact else 128, 36),
+					Vector2(150 if not compact else 132, 38),
 					false,
-					title_h
+					"%s · %s" % [title_h, h_tag]
 				)
 				var cap_h: String = hemi_id
 				btn_h.pressed.connect(func() -> void:
@@ -582,17 +753,20 @@ func _rebuild_ticket_step() -> void:
 				for st_k in ["normal", "hover", "pressed"]:
 					tile_btn.add_theme_stylebox_override(st_k, UI.make_pixel_tile_style(bg_c, UI.COL_INK if st_k != "normal" else bd_c, UI.COL_LIGHT_KEY_HI, 4))
 
+				var card_pad := MarginContainer.new()
+				card_pad.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+				card_pad.add_theme_constant_override("margin_left", 6)
+				card_pad.add_theme_constant_override("margin_right", 6)
+				card_pad.add_theme_constant_override("margin_top", 5)
+				card_pad.add_theme_constant_override("margin_bottom", 5)
+				card_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
+				tile_btn.add_child(card_pad)
+
 				var c_hbox := HBoxContainer.new()
-				c_hbox.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 				c_hbox.add_theme_constant_override("separation", 6)
 				c_hbox.alignment = BoxContainer.ALIGNMENT_CENTER
 				c_hbox.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				tile_btn.add_child(c_hbox)
-
-				var margin_pad := Control.new()
-				margin_pad.custom_minimum_size = Vector2(4, 0)
-				margin_pad.mouse_filter = Control.MOUSE_FILTER_IGNORE
-				c_hbox.add_child(margin_pad)
+				card_pad.add_child(c_hbox)
 
 				var mm := PixelMinimapPreview.new(card.get("minimap_grid", []) as Array, mm_sz)
 				c_hbox.add_child(mm)
@@ -792,6 +966,15 @@ func _build_halo_controls() -> void:
 	)
 	hbox.add_child(_halo_retry_btn)
 
+	_site_reason_pill = UI.PocketShellPanel.new(false, 6, 10, 4)
+	_site_reason_pill.name = "TentSiteReasonPill"
+	_site_reason_pill.visible = false
+	_site_reason_pill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_site_reason_pill)
+	_site_reason_lbl = UI.make_label("", UI.COL_DANGER, 12)
+	_site_reason_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_site_reason_pill.add_child(_site_reason_lbl)
+
 
 func _ensure_tent_ghost() -> void:
 	if _tent_ghost_node != null and is_instance_valid(_tent_ghost_node):
@@ -819,6 +1002,9 @@ func _cleanup_tent_ghost() -> void:
 		_tent_ghost_node.queue_free()
 	_tent_ghost_node = null
 	_tent_locked = false
+	_hover_tent_reason_zh = ""
+	if _site_reason_pill != null:
+		_site_reason_pill.visible = false
 	queue_redraw()
 
 
@@ -845,11 +1031,32 @@ func _update_tent_preview_world_pos(raw_pos: Vector3) -> void:
 	var site: Dictionary = IslandLayouts.validate_tent_site(raw_pos, tg, loader.spawned_records if loader != null else [])
 	_hover_tent_pos = site.get("snapped_pos", Vector3(snappedf(raw_pos.x, 0.25), 0.0, snappedf(raw_pos.z, 0.25))) as Vector3
 	_hover_tent_valid = bool(site.get("ok", false))
+	_hover_tent_reason_zh = String(site.get("reason_zh", "")) if not _hover_tent_valid else ""
 	if _tent_ghost_node != null and is_instance_valid(_tent_ghost_node):
 		_tent_ghost_node.position = _hover_tent_pos
 	if loader != null and loader.catalog != null:
 		loader.catalog.set_ghost_feedback_state("valid" if _hover_tent_valid else "overlap")
+	_sync_site_reason_pill()
 	queue_redraw()
+
+
+func _sync_site_reason_pill() -> void:
+	if _site_reason_pill == null or _site_reason_lbl == null:
+		return
+	if _tent_locked or _hover_tent_valid or _hover_tent_reason_zh.is_empty():
+		_site_reason_pill.visible = false
+		return
+	_site_reason_lbl.text = _hover_tent_reason_zh
+	_site_reason_pill.visible = true
+	_site_reason_pill.reset_size()
+	var win_sz: Vector2 = _active_win_size()
+	var sp: Vector2 = game.call("_world_to_screen", _hover_tent_pos + Vector3(0.0, 2.2, 0.0)) if (game != null and game.has_method("_world_to_screen")) else (win_sz * 0.5)
+	var pw: float = maxf(140.0, _site_reason_pill.size.x)
+	var ph: float = maxf(26.0, _site_reason_pill.size.y)
+	_site_reason_pill.position = Vector2(
+		roundf(clampf(sp.x - pw * 0.5, 8.0, maxf(8.0, win_sz.x - pw - 8.0))),
+		roundf(clampf(sp.y - ph - 10.0, 50.0, maxf(50.0, win_sz.y - ph - 12.0)))
+	)
 
 
 func _input(event: InputEvent) -> void:
@@ -919,20 +1126,34 @@ func _draw() -> void:
 	if game == null or not game.has_method("_world_to_screen"):
 		return
 	var target_pos: Vector3 = _locked_tent_pos if _tent_locked else _hover_tent_pos
-	var sp: Vector2 = game.call("_world_to_screen", target_pos)
-	var ring_c: Color = UI.COL_MINT if (_hover_tent_valid or _tent_locked) else UI.COL_DANGER
-	var cx: float = roundf(sp.x)
-	var cy: float = roundf(sp.y)
-	var rx: float = 34.0
-	var ry: float = 17.0
-	for i in range(28):
-		var a: float = TAU * float(i) / 28.0
-		var px: float = roundf(cx + cos(a) * rx)
-		var py: float = roundf(cy + sin(a) * ry)
-		draw_rect(Rect2(px, py, 2.0, 2.0), UI.COL_INK, true)
-		var ix: float = roundf(cx + cos(a) * (rx - 2.0))
-		var iy: float = roundf(cy + sin(a) * (ry - 1.0))
-		draw_rect(Rect2(ix, iy, 2.0, 2.0), ring_c, true)
+	var ok_col: Color = UI.COL_MINT if (_hover_tent_valid or _tent_locked) else UI.COL_DANGER
+	var fill_col: Color = Color(ok_col.r, ok_col.g, ok_col.b, 0.16)
+	# Project exact 3D tent footprint rectangle on ground (4.0m x 3.4m) + future cottage outer clearance dashed frame (4.8m x 3.6m)
+	var corners_tent: Array[Vector3] = [
+		target_pos + Vector3(-2.0, 0.04, -1.7),
+		target_pos + Vector3(2.0, 0.04, -1.7),
+		target_pos + Vector3(2.0, 0.04, 1.7),
+		target_pos + Vector3(-2.0, 0.04, 1.7),
+	]
+	var pts: PackedVector2Array = PackedVector2Array()
+	for c3 in corners_tent:
+		var p2: Vector2 = game.call("_world_to_screen", c3)
+		pts.append(Vector2(roundf(p2.x), roundf(p2.y)))
+	if pts.size() == 4:
+		draw_colored_polygon(pts, Color(ok_col.r, ok_col.g, ok_col.b, 0.14))
+		# Clean corner L-brackets + subtle dashed edges (never heavy dotted dark box over foreground props)
+		for ei in range(4):
+			var a: Vector2 = pts[ei]
+			var b: Vector2 = pts[(ei + 1) % 4]
+			var seg_len: float = a.distance_to(b)
+			var steps: int = maxi(6, int(roundf(seg_len / 6.0)))
+			for si in range(steps + 1):
+				var t: float = float(si) / float(steps)
+				var near_corner: bool = (t <= 0.18 or t >= 0.82)
+				if not near_corner and (si % 2 != 0):
+					continue
+				var p: Vector2 = Vector2(roundf(lerpf(a.x, b.x, t)), roundf(lerpf(a.y, b.y, t)))
+				draw_rect(Rect2(p.x, p.y, 2.0, 2.0), Color(ok_col.r, ok_col.g, ok_col.b, 0.92 if near_corner else 0.58), true)
 
 
 # =============================================================================

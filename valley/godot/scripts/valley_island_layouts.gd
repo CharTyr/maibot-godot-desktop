@@ -76,24 +76,26 @@ static func _build_grid_spec(layout_id: String) -> Dictionary:
 				"meadow_pond":
 					if cz <= 2:
 						h = 3 if (cx <= 5 or cx >= 14) else 2
-					elif cz <= 4 and (cx <= 6 or cx >= 11):
+					elif cz == 3 and (cx <= 3 or cx >= 13):
 						h = 2
 					if cx >= 2 and cx <= 5 and cz >= 8 and cz <= 12:
-						w = 1
+						if not (cx == 2 and cz == 12) and not (cx == 5 and cz == 8):
+							w = 1
 					elif cx >= 1 and cx <= 3 and cz >= 6 and cz <= 8:
-						w = 1
+						if not (cx == 1 and cz == 6):
+							w = 1
 				"east_cove":
-					if cz <= 3 and cx <= 11:
+					if cz <= 2:
 						h = 3 if (cz <= 1 and cx <= 6) else 2
-					elif cz <= 2 and cx >= 12:
+					elif cz == 3 and cx <= 4:
 						h = 2
 					if cx >= 12 and cx <= 16 and cz >= 7 and cz <= 12:
-						if not (cx == 16 and cz == 7):
+						if not (cx == 16 and cz == 7) and not (cx == 12 and cz == 12):
 							w = 1
 				"twin_bank":
 					if cz <= 2:
 						h = 3 if cx <= 3 else 2
-					elif cz == 3 and cx <= 5:
+					elif cz == 3 and cx <= 3:
 						h = 2
 					# Stream curving along east/south cells while keeping central meadow dry
 					if (cx == 13 and cz >= 4 and cz <= 11) or (cx >= 10 and cx <= 13 and cz >= 11 and cz <= 13):
@@ -101,12 +103,13 @@ static func _build_grid_spec(layout_id: String) -> Dictionary:
 					elif cx == 14 and cz >= 5 and cz <= 9:
 						w = 1
 				"forest_lake":
-					if cz <= 3:
+					if cz <= 2:
 						h = 3 if (cx <= 4 or cx >= 13) else 2
-					elif cz <= 5 and (cx <= 2 or cx >= 15):
+					elif cz == 3 and (cx <= 2 or cx >= 15):
 						h = 2
 					if cx >= 5 and cx <= 9 and cz >= 10 and cz <= 13:
-						w = 1
+						if not (cx == 5 and cz == 10) and not (cx == 5 and cz == 13):
+							w = 1
 					elif cx >= 10 and cx <= 11 and cz >= 11 and cz <= 12:
 						w = 1
 			heights[idx] = h
@@ -119,14 +122,14 @@ static func _build_grid_spec(layout_id: String) -> Dictionary:
 			ramps.append({"cx": 10, "cz": 3, "dir": "north", "style": "stone"})
 			ramps.append({"cx": 4, "cz": 3, "dir": "north", "style": "stone"})
 		"east_cove":
-			ramps.append({"cx": 10, "cz": 4, "dir": "north", "style": "stone"})
-			ramps.append({"cx": 4, "cz": 2, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 13, "cz": 3, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 4, "cz": 4, "dir": "north", "style": "stone"})
 		"twin_bank":
 			ramps.append({"cx": 7, "cz": 3, "dir": "north", "style": "stone"})
-			ramps.append({"cx": 3, "cz": 3, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 2, "cz": 4, "dir": "north", "style": "stone"})
 		"forest_lake":
-			ramps.append({"cx": 9, "cz": 4, "dir": "north", "style": "stone"})
-			ramps.append({"cx": 4, "cz": 4, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 9, "cz": 3, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 4, "cz": 3, "dir": "north", "style": "stone"})
 
 	return {
 		"cols": TERRAIN_COLS,
@@ -152,8 +155,8 @@ static func _layout_props(layout_id: String) -> Dictionary:
 				"clover_pos": [1.6, 0.0, 2.6],
 				"cam_target": [-0.4, 1.45, 1.2],
 				"apple_trees": [
-					[-8.8, 0.0, -0.4],
-					[-4.4, 0.0, 4.4],
+					[-12.4, 0.0, 1.6],
+					[-4.4, 0.0, 4.8],
 					[5.4, 0.0, -3.2],
 				],
 				"trees": [
@@ -178,37 +181,37 @@ static func _layout_props(layout_id: String) -> Dictionary:
 			}
 		"twin_bank":
 			return {
-				"stall_pos": [4.4, 0.0, -1.6],
+				"stall_pos": [4.6, 0.0, -0.8],
 				"lantern_pos": [1.8, 0.0, 0.8],
-				"clover_pos": [2.8, 0.0, 1.2],
+				"clover_pos": [2.7, 0.0, 1.6],
 				"cam_target": [-0.2, 1.45, 1.0],
 				"apple_trees": [
-					[-9.4, 0.0, 0.2],
-					[-5.2, 0.0, 5.6],
-					[3.6, 0.0, 4.8],
+					[-9.4, 0.0, 0.4],
+					[-5.4, 0.0, 5.6],
+					[-0.8, 0.0, 7.2],
 				],
 				"trees": [
 					{"id": "tree_pine_lowpoly", "pos": [-12.0, 2.64, -10.2], "rot_y": -8.0},
 					{"id": "tree_oak_lowpoly", "pos": [-2.2, 1.32, -9.6], "rot_y": 16.0},
 					{"id": "tree_birch_lowpoly", "pos": [10.4, 1.32, -9.2], "rot_y": -14.0},
-					{"id": "tree_birch_lowpoly", "pos": [-10.8, 0.0, -5.6], "rot_y": 26.0},
+					{"id": "tree_birch_lowpoly", "pos": [-15.2, 0.0, 2.2], "rot_y": 26.0},
 				],
 				"boulders": [
 					{"pos": [6.2, 0.0, 4.2], "rot_y": -16.0},
-					{"pos": [-5.4, 1.32, -8.2], "rot_y": 18.0},
+					{"pos": [-5.4, 1.32, -9.2], "rot_y": 18.0},
 				],
 				"reeds": [
 					{"pos": [7.2, 0.0, 2.4], "rot_y": 8.0},
 					{"pos": [6.6, 0.0, 6.2], "rot_y": -14.0},
 				],
 				"flowers": [
-					{"pos": [-2.6, 0.0, -3.6], "variant": "default"},
+					{"pos": [-2.6, 0.0, -4.6], "variant": "default"},
 					{"pos": [-0.8, 0.0, 5.4], "variant": "lavender_field"},
 				],
 			}
 		"forest_lake":
 			return {
-				"stall_pos": [5.2, 0.0, -1.2],
+				"stall_pos": [5.2, 0.0, -0.8],
 				"lantern_pos": [2.6, 0.0, 0.8],
 				"clover_pos": [3.4, 0.0, 1.6],
 				"cam_target": [-0.4, 1.45, 0.8],
@@ -219,52 +222,52 @@ static func _layout_props(layout_id: String) -> Dictionary:
 				],
 				"trees": [
 					{"id": "tree_pine_lowpoly", "pos": [-11.8, 2.64, -10.4], "rot_y": 10.0},
-					{"id": "tree_birch_lowpoly", "pos": [-3.6, 1.32, -9.4], "rot_y": -20.0},
+					{"id": "tree_birch_lowpoly", "pos": [-3.6, 1.32, -9.8], "rot_y": -20.0},
 					{"id": "tree_pine_lowpoly", "pos": [11.0, 2.64, -10.0], "rot_y": 12.0},
 					{"id": "tree_oak_lowpoly", "pos": [11.4, 0.0, 5.6], "rot_y": -16.0},
 				],
 				"boulders": [
 					{"pos": [-8.8, 0.0, 5.8], "rot_y": 20.0},
-					{"pos": [3.2, 1.32, -8.8], "rot_y": -12.0},
+					{"pos": [3.2, 1.32, -9.6], "rot_y": -12.0},
 				],
 				"reeds": [
 					{"pos": [-7.4, 0.0, 7.6], "rot_y": 14.0},
 					{"pos": [4.4, 0.0, 7.4], "rot_y": -22.0},
 				],
 				"flowers": [
-					{"pos": [-1.4, 0.0, -3.2], "variant": "coral_poppies"},
+					{"pos": [-1.4, 0.0, -4.4], "variant": "coral_poppies"},
 					{"pos": [2.4, 0.0, 4.4], "variant": "default"},
 				],
 			}
 		_:
 			# "meadow_pond"
 			return {
-				"stall_pos": [4.6, 0.0, -2.2],
-				"lantern_pos": [1.8, 0.0, -0.2],
-				"clover_pos": [2.4, 0.0, 1.2],
+				"stall_pos": [4.8, 0.0, -0.6],
+				"lantern_pos": [2.0, 0.0, 0.6],
+				"clover_pos": [2.6, 0.0, 1.6],
 				"cam_target": [-0.2, 1.45, 0.85],
 				"apple_trees": [
-					[-8.4, 0.0, -2.2],
-					[-6.2, 0.0, 5.2],
+					[-12.2, 0.0, -1.6],
+					[-0.2, 0.0, 6.4],
 					[8.6, 0.0, 2.6],
 				],
 				"trees": [
 					{"id": "tree_pine_lowpoly", "pos": [-9.2, 2.64, -10.8], "rot_y": 8.0},
-					{"id": "tree_birch_lowpoly", "pos": [-3.0, 1.32, -9.8], "rot_y": -15.0},
-					{"id": "tree_pine_lowpoly", "pos": [10.4, 1.32, -8.8], "rot_y": -10.0},
-					{"id": "tree_oak_lowpoly", "pos": [9.8, 0.0, -3.6], "rot_y": 14.0},
+					{"id": "tree_birch_lowpoly", "pos": [-3.0, 1.32, -10.0], "rot_y": -15.0},
+					{"id": "tree_pine_lowpoly", "pos": [10.4, 1.32, -9.6], "rot_y": -10.0},
+					{"id": "tree_oak_lowpoly", "pos": [9.8, 0.0, -3.2], "rot_y": 14.0},
 				],
 				"boulders": [
-					{"pos": [-5.6, 0.0, 4.2], "rot_y": 28.0},
-					{"pos": [2.95, 1.32, -8.85], "rot_y": -12.0},
+					{"pos": [-5.2, 0.0, 3.6], "rot_y": 28.0},
+					{"pos": [2.95, 1.32, -9.6], "rot_y": -12.0},
 				],
 				"reeds": [
-					{"pos": [-6.2, 0.0, 6.2], "rot_y": 14.0},
-					{"pos": [-5.8, 0.0, 8.8], "rot_y": -20.0},
+					{"pos": [-5.8, 0.0, 6.2], "rot_y": 14.0},
+					{"pos": [-5.6, 0.0, 8.8], "rot_y": -20.0},
 				],
 				"flowers": [
-					{"pos": [-2.0, 0.0, -3.8], "variant": "default"},
-					{"pos": [4.95, 0.0, 1.45], "variant": "lavender_field"},
+					{"pos": [-2.0, 0.0, -4.8], "variant": "default"},
+					{"pos": [4.95, 0.0, 2.1], "variant": "lavender_field"},
 				],
 			}
 
@@ -469,14 +472,15 @@ static func validate_tent_site(world_pos: Vector3, terrain_grid, spawned_records
 	var sz: float = snappedf(world_pos.z, 0.25)
 	var snapped := Vector3(sx, 0.0, sz)
 
-	# Future cottage (4.8 x 3.4) + doorway apron must fit cleanly on dry flat level-1 grass
+	# Future cottage (4.8 x 3.4) + roof overhang + doorway apron must fit cleanly with generous north cliff clearance
 	var sample_offsets: Array[Vector2] = [
 		Vector2(0.0, 0.0),
-		Vector2(-2.2, -1.6),
-		Vector2(2.2, -1.6),
-		Vector2(-2.2, 1.7),
-		Vector2(2.2, 1.7),
-		Vector2(0.0, 2.3),
+		Vector2(-2.35, -2.35),
+		Vector2(0.0, -2.35),
+		Vector2(2.35, -2.35),
+		Vector2(-2.35, 1.75),
+		Vector2(2.35, 1.75),
+		Vector2(0.0, 2.35),
 	]
 	for off in sample_offsets:
 		if not is_flat_dry_level1(Vector2(sx + off.x, sz + off.y), terrain_grid):

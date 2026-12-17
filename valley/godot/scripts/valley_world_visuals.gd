@@ -28,6 +28,7 @@ var _known_ground_fruits: Dictionary = {}
 var _fruits_bootstrapped: bool = false
 var _fruits_tracked_scene: String = ""
 var _apple_drops: Array[Dictionary] = []
+var _ceremony_puffs: Array[Dictionary] = []
 var _ripe_sparkles: Array[Node3D] = []
 var _sim_t: float = 0.0
 
@@ -168,6 +169,7 @@ func sync_all() -> void:
 	_fruits_bootstrapped = false
 	_known_ground_fruits.clear()
 	_apple_drops.clear()
+	_ceremony_puffs.clear()
 	_sync_fruits()
 	_sync_fish_shadows()
 	_sync_stocked_fish()
@@ -697,6 +699,8 @@ func _process(delta: float) -> void:
 	_tick_tabletop_dish_steam_fx(dt)
 	if not _apple_drops.is_empty():
 		_tick_apple_drops(dt)
+	if not _ceremony_puffs.is_empty():
+		_tick_ceremony_puffs(dt)
 	if not _ripe_sparkles.is_empty():
 		for si in range(_ripe_sparkles.size()):
 			var sp_n: Node3D = _ripe_sparkles[si]
@@ -1140,6 +1144,81 @@ func _tick_cooking_simmer_fx(dt: float) -> void:
 		if is_instance_valid(old_r.get("root", null)):
 			(old_r["root"] as Node3D).queue_free()
 		_cooking_rigs.erase(sk)
+
+
+func spawn_cottage_inauguration_fx(tent_origin: Vector3) -> void:
+	if _cooking_fx_root == null:
+		return
+	# 1. Warm timber sawdust & plinth dust puffs bursting around cottage base
+	var base_offsets: Array[Vector3] = [
+		Vector3(-2.1, 0.18, 1.6), Vector3(0.0, 0.16, 1.85), Vector3(2.1, 0.18, 1.6),
+		Vector3(-2.3, 0.22, -0.4), Vector3(2.3, 0.22, -0.4),
+		Vector3(-1.3, 0.20, 1.75), Vector3(1.3, 0.20, 1.75),
+	]
+	for i in range(base_offsets.size()):
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		var s: float = 0.24 if (i % 2 == 0) else 0.18
+		bm.size = Vector3(s, s * 0.85, s)
+		mi.mesh = bm
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mi.material_override = _get_palette_mat("wall_cream" if (i % 2 == 0) else "wall_butter", 0)
+		mi.position = tent_origin + base_offsets[i]
+		_cooking_fx_root.add_child(mi)
+		var out_dir: Vector3 = Vector3(base_offsets[i].x, 0.0, base_offsets[i].z).normalized()
+		_ceremony_puffs.append({
+			"node": mi,
+			"vel": Vector3(out_dir.x * 0.65, 0.55 + float(i % 3) * 0.14, out_dir.z * 0.65),
+			"t": 0.0,
+			"dur": 0.95 + float(i % 2) * 0.22,
+			"base_scale": 1.0,
+		})
+	# 2. 4 curling hearth chimney smoke puffs drifting gently upward
+	var chim_pos: Vector3 = tent_origin + Vector3(-1.45, 5.75, -0.45)
+	for ci in range(4):
+		var smi := MeshInstance3D.new()
+		var sbm := BoxMesh.new()
+		sbm.size = Vector3(0.32, 0.26, 0.32)
+		smi.mesh = sbm
+		smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		smi.material_override = _mat_splash
+		smi.position = chim_pos + Vector3(float(ci) * 0.08, float(ci) * 0.22, 0.0)
+		_cooking_fx_root.add_child(smi)
+		_ceremony_puffs.append({
+			"node": smi,
+			"vel": Vector3(0.24 + float(ci) * 0.04, 0.72, -0.10),
+			"t": -float(ci) * 0.28,
+			"dur": 2.25,
+			"base_scale": 1.15,
+		})
+
+
+func _tick_ceremony_puffs(dt: float) -> void:
+	for i in range(_ceremony_puffs.size() - 1, -1, -1):
+		var p: Dictionary = _ceremony_puffs[i]
+		var raw_n: Variant = p.get("node", null)
+		if raw_n == null or not is_instance_valid(raw_n):
+			_ceremony_puffs.remove_at(i)
+			continue
+		var n: Node3D = raw_n as Node3D
+		var nt: float = float(p["t"]) + dt
+		p["t"] = nt
+		var dur: float = maxf(0.1, float(p["dur"]))
+		if nt < 0.0:
+			n.visible = false
+			_ceremony_puffs[i] = p
+			continue
+		n.visible = true
+		if nt >= dur:
+			n.queue_free()
+			_ceremony_puffs.remove_at(i)
+			continue
+		var u: float = nt / dur
+		var vel: Vector3 = p["vel"] as Vector3
+		n.position += vel * dt * (1.0 - u * 0.45)
+		var sc: float = maxf(0.08, sin(u * PI) * float(p["base_scale"]))
+		n.scale = Vector3.ONE * sc
+		_ceremony_puffs[i] = p
 
 
 func _sample_ground_y(wx: float, wz: float, fallback_y: float = 0.0) -> float:

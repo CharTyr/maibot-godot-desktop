@@ -233,39 +233,38 @@ class PhenomenonOverlayControl extends Control:
 				_draw_first_snow(sz)
 
 	func _draw_rainbow(sz: Vector2) -> void:
-		var cx: float = roundf(sz.x * 0.52)
-		var base_r: float = minf(sz.x * 0.42, sz.y * 0.62)
-		var cy: float = roundf(sz.y * 0.48)
-		var step_px: float = 3.0 if sz.x >= 760.0 else 2.0
-		var segs: int = 38
-		var band_gap: float = step_px + 1.0
-		for bi in range(RAINBOW_BANDS.size()):
-			var col: Color = RAINBOW_BANDS[bi]
-			col.a = 0.34
-			var r: float = base_r - float(bi) * band_gap
-			for si in range(segs):
-				var t0: float = lerpf(PI * 1.12, PI * 1.88, float(si) / float(segs))
-				var px: float = roundf((cx + cos(t0) * r) / step_px) * step_px
-				var py: float = roundf((cy + sin(t0) * r * 0.54) / step_px) * step_px
-				if py >= 6.0 and py <= sz.y * 0.46:
-					draw_rect(Rect2(px, py, step_px * 2.0, step_px), col, true)
+		# Soft atmospheric iridescent prism motes & subtle corner mist glow
+		# (primary curved 7-band rainbow now lives in world-space water reflections in acnh_water.gdshader)
+		var px_sz: float = 3.0 if sz.x >= 760.0 else 2.0
+		for mi in range(10):
+			var col: Color = RAINBOW_BANDS[mi % RAINBOW_BANDS.size()]
+			var phase: float = float(mi) * 1.17
+			var pulse: float = 0.45 + 0.55 * sin(sim_time * 1.35 + phase)
+			var mx: float = roundf((fposmod(0.08 + float(mi) * 0.092 + sin(sim_time * 0.28 + phase) * 0.025, 0.92)) * sz.x / px_sz) * px_sz
+			var my: float = roundf((0.28 + float(mi % 5) * 0.12 + cos(sim_time * 0.36 + phase) * 0.02) * sz.y / px_sz) * px_sz
+			var halo: Color = col
+			halo.a = 0.22 * pulse
+			var core: Color = Color("#FFFDF4")
+			core.a = 0.52 * pulse
+			draw_rect(Rect2(mx - px_sz, my - px_sz, px_sz * 3.0, px_sz * 3.0), halo, true)
+			draw_rect(Rect2(mx, my, px_sz, px_sz), core, true)
 
 	func _draw_meteors(sz: Vector2) -> void:
+		# Subtle drifting warm stardust glints over the meadow (crisp diagonal shooting-star streaks
+		# now reflect in world-space pond water in acnh_water.gdshader)
 		var px_sz: float = 3.0 if sz.x >= 760.0 else 2.0
 		for m in _meteors:
 			var t: float = clampf(float(m["age"]) / maxf(0.01, float(m["life"])), 0.0, 1.0)
 			var alpha: float = sin(t * PI)
 			var hx: float = roundf(float(m["nx"]) * sz.x / px_sz) * px_sz
-			var hy: float = roundf(float(m["ny"]) * sz.y / px_sz) * px_sz
+			var hy: float = roundf((0.18 + float(m["ny"]) * 2.4) * sz.y / px_sz) * px_sz
 			var core: Color = METEOR_CORE
-			core.a = 0.92 * alpha
+			core.a = 0.82 * alpha
+			var tail_c: Color = METEOR_TAIL
+			tail_c.a = 0.42 * alpha
+			draw_rect(Rect2(hx - px_sz, hy, px_sz * 3.0, px_sz), tail_c, true)
+			draw_rect(Rect2(hx, hy - px_sz, px_sz, px_sz * 3.0), tail_c, true)
 			draw_rect(Rect2(hx, hy, px_sz, px_sz), core, true)
-			for k in range(1, 7):
-				var tail_c: Color = METEOR_TAIL
-				tail_c.a = (1.0 - float(k) / 7.0) * 0.68 * alpha
-				var tx: float = roundf((hx - float(m["vx"]) * float(k) * 14.0) / px_sz) * px_sz
-				var ty: float = roundf((hy - float(m["vy"]) * float(k) * 14.0) / px_sz) * px_sz
-				draw_rect(Rect2(tx, ty, px_sz, px_sz), tail_c, true)
 
 	func _draw_fireflies(sz: Vector2) -> void:
 		var px_sz: float = 3.0 if sz.x >= 760.0 else 2.0
@@ -602,6 +601,8 @@ func sync_deterministic_weather_and_phenomena() -> Dictionary:
 	var is_in: bool = scene_loader != null and scene_loader.is_indoor_scene
 	if phenomenon_overlay != null:
 		phenomenon_overlay.set_phenomenon_state(current_phenomenon, suppress, is_in)
+	if game != null and game.has_method("sync_atmosphere_uniforms"):
+		game.call("sync_atmosphere_uniforms")
 	weather_updated.emit(sample)
 	return sample
 
@@ -1369,20 +1370,24 @@ func upgrade_tent_to_cottage() -> Dictionary:
 
 		if scene_loader.find_record_by_uid("starter_yard_table_01").is_empty():
 			var nook_cands: Array[Vector2] = [
-				Vector2(tent_origin.x + 5.2, tent_origin.z + 4.1),
-				Vector2(garden_pos.x + 3.6, garden_pos.z + 0.6),
-				Vector2(tent_origin.x - 4.8, tent_origin.z + 3.4),
-				Vector2(tent_origin.x + 4.8, tent_origin.z - 0.8),
+				Vector2(tent_origin.x + 5.4, tent_origin.z + 5.8),
+				Vector2(garden_pos.x + 4.0, garden_pos.z + 0.8),
+				Vector2(tent_origin.x - 5.2, tent_origin.z + 4.4),
+				Vector2(tent_origin.x + 5.8, tent_origin.z + 3.8),
+				Vector2(tent_origin.x - 4.8, tent_origin.z + 1.8),
 			]
 			var nook_pos := Vector3.ZERO
 			var nook_ok := false
 			for nc in nook_cands:
 				var c_clear: bool = (
 					IslandLayoutsScript.is_flat_dry_level1(nc, tg)
-					and IslandLayoutsScript.is_flat_dry_level1(nc + Vector2(-1.55, 0.0), tg)
-					and IslandLayoutsScript.is_flat_dry_level1(nc + Vector2(1.55, 0.0), tg)
+					and IslandLayoutsScript.is_flat_dry_level1(nc + Vector2(-1.6, 0.0), tg)
+					and IslandLayoutsScript.is_flat_dry_level1(nc + Vector2(1.6, 0.0), tg)
+					and IslandLayoutsScript._is_clear_of_props(nc, scene_loader.spawned_records, 2.75)
+					and IslandLayoutsScript._is_clear_of_props(nc + Vector2(-1.55, 0.0), scene_loader.spawned_records, 1.55)
+					and IslandLayoutsScript._is_clear_of_props(nc + Vector2(1.55, 0.0), scene_loader.spawned_records, 1.55)
 				)
-				if c_clear and nc.distance_to(Vector2(garden_pos.x, garden_pos.z)) >= 2.2:
+				if c_clear and nc.distance_to(Vector2(garden_pos.x, garden_pos.z)) >= 2.5:
 					nook_pos = Vector3(snappedf(nc.x, 0.25), 0.0, snappedf(nc.y, 0.25))
 					nook_ok = true
 					break
@@ -1451,17 +1456,99 @@ func upgrade_tent_to_cottage() -> Dictionary:
 			world_visuals.call("sync_all")
 		if game.get("command_input") != null and game.get("command_input").has_method("clear_hover_hint"):
 			game.get("command_input").call("clear_hover_hint")
-		ToyboxSfx.play("cook_chime", game)
-		_trigger_nearby_bystander_celebration("happy", "新家真暖")
-		if game.get("pocket_hud") != null:
-			var hud = game.get("pocket_hud")
-			if hud.has_method("show_toast"):
-				hud.call("show_toast", "晴窗小屋落成了")
-			if hud.has_method("sync_top_bar"):
-				hud.call("sync_top_bar")
+		if DisplayServer.get_name() == "headless":
+			ToyboxSfx.play("cottage_fanfare", game)
+			_trigger_nearby_bystander_celebration("sparkle", "")
+			if game.get("pocket_hud") != null:
+				var hud_h = game.get("pocket_hud")
+				if hud_h.has_method("show_toast"):
+					hud_h.call("show_toast", "晴窗小屋落成了")
+				if hud_h.has_method("sync_top_bar"):
+					hud_h.call("sync_top_bar")
+		else:
+			_play_cottage_inauguration_ceremony(tent_origin)
 		onboarding_changed.emit(onboarding.phase, onboarding.export_state())
 		settlement_upgraded.emit("cottage")
 	return res
+
+
+func _play_cottage_inauguration_ceremony(tent_origin: Vector3) -> void:
+	## 2.2s warm carpentry curtain + bounce-in + chimney smoke + dedicated cottage fanfare.
+	## State has already committed atomically before this runs, so saving/reloading is always safe.
+	if game == null:
+		return
+	var hud = game.get("pocket_hud")
+	if hud != null:
+		if hud.has_method("open_modal"):
+			hud.call("open_modal", "")
+		if hud.has_method("sync_top_bar"):
+			hud.call("sync_top_bar")
+	var bldg_node: Node3D = null
+	if scene_loader != null and scene_loader.get("buildings_root") is Node3D:
+		var broot: Node3D = scene_loader.get("buildings_root") as Node3D
+		for ch in broot.get_children():
+			if ch is Node3D and String(ch.name).begins_with("Bldg_" + ValleyWorldTopology.FORMAL_STARTER_COTTAGE_KEY):
+				bldg_node = ch as Node3D
+				break
+			if ch is Node3D and ValleyWorldTopology.FORMAL_STARTER_COTTAGE_KEY in String(ch.name):
+				bldg_node = ch as Node3D
+				break
+	if bldg_node != null:
+		bldg_node.scale = Vector3(0.86, 0.72, 0.86)
+
+	# Focus camera gently onto the new cottage
+	game.set("cam_desired_target_pos", tent_origin + Vector3(0.0, 1.35, 0.45))
+
+	# Warm umber curtain (pure_black_px == 0: #2B1E1D)
+	var curtain := ColorRect.new()
+	curtain.name = "CottageInaugurationCurtain"
+	curtain.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	curtain.color = Color("#2B1E1D", 0.0)
+	curtain.mouse_filter = Control.MOUSE_FILTER_STOP
+	game.add_child(curtain)
+
+	var badge := ValleyPocketUiTheme.PocketShellPanel.new(false, 10, 14, 8)
+	badge.anchor_left = 0.5
+	badge.anchor_right = 0.5
+	badge.anchor_top = 0.5
+	badge.anchor_bottom = 0.5
+	badge.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	badge.grow_vertical = Control.GROW_DIRECTION_BOTH
+	badge.modulate.a = 0.0
+	var b_lbl := ValleyPocketUiTheme.make_label("正在落成晴窗小屋…", ValleyPocketUiTheme.COL_LIGHT_TEXT, 12)
+	badge.add_child(b_lbl)
+	curtain.add_child(badge)
+
+	var tw: Tween = game.create_tween()
+	tw.tween_property(curtain, "color:a", 0.92, 0.28).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tw.parallel().tween_property(badge, "modulate:a", 1.0, 0.22)
+	# 3 carpentry mallet taps behind warm curtain
+	tw.tween_callback(func() -> void: ToyboxSfx.play("wood_tap", game, 0.04, 1.0))
+	tw.tween_interval(0.20)
+	tw.tween_callback(func() -> void: ToyboxSfx.play("wood_tap", game, 0.04, 1.5))
+	tw.tween_interval(0.20)
+	tw.tween_callback(func() -> void: ToyboxSfx.play("wood_tap", game, 0.04, 2.0))
+	tw.tween_interval(0.16)
+	# Lift curtain, bounce-in cottage, play dedicated warm chord + spawn dust & chimney smoke
+	tw.tween_property(badge, "modulate:a", 0.0, 0.16)
+	tw.parallel().tween_property(curtain, "color:a", 0.0, 0.34).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	tw.tween_callback(func() -> void:
+		ToyboxSfx.play("cottage_fanfare", game, 0.0, 2.0)
+		if world_visuals != null and world_visuals.has_method("spawn_cottage_inauguration_fx"):
+			world_visuals.call("spawn_cottage_inauguration_fx", tent_origin)
+		if bldg_node != null and is_instance_valid(bldg_node):
+			var btw: Tween = game.create_tween()
+			btw.tween_property(bldg_node, "scale", Vector3(1.04, 1.06, 1.04), 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+			btw.tween_property(bldg_node, "scale", Vector3.ONE, 0.20).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+		_trigger_nearby_bystander_celebration("sparkle", "")
+		if hud != null and hud.has_method("show_toast"):
+			hud.call("show_toast", "晴窗小屋落成了")
+	)
+	tw.tween_interval(0.40)
+	tw.tween_callback(func() -> void:
+		if is_instance_valid(curtain):
+			curtain.queue_free()
+	)
 
 
 # =============================================================================

@@ -704,6 +704,8 @@ static func _emit_side_wall_solid_span(
 
 
 static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
+	if String(spec.get("style", "")).strip_edges().to_lower() == "camp_tent":
+		return build_camp_tent_node(spec, catalog)
 	var root: Node3D = Node3D.new()
 	root.name = "ParametricRoomShell"
 
@@ -1381,3 +1383,202 @@ static func _add_partition(st: SurfaceTool, root: Node3D, spec: Dictionary, cata
 		_st_add_box(st, Vector3(0.29, 1.72, 0.29), finish_p + Vector3.UP * 0.86, trim)
 		_st_add_box(st, Vector3(0.36, 0.10, 0.36), finish_p + Vector3.UP * 1.74, panel)
 		_add_collider(root, "Partition%d" % i, length + across * 0.28 + Vector3.UP * 1.6, mid + Vector3.UP * 0.8, 1, {"surface_kind": "partition"})
+
+
+static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
+	## True A-frame warm canvas camping tent interior shell (cutaway slopes, pine rafters,
+	## woven rush mat floor, rolled mesh back vent, overhead ridge lantern, tied-back entry flaps).
+	var root: Node3D = Node3D.new()
+	root.name = "ParametricRoomShell"
+
+	var width_x: float = clampf(float(spec.get("width_m", 5.4)), 4.2, 8.0)
+	var depth_z: float = clampf(float(spec.get("depth_m", 4.6)), 3.6, 7.0)
+	var wall_h: float = clampf(float(spec.get("wall_height_m", 3.0)), 2.5, 4.2)
+	var door_x: float = entrance_x(spec)
+	var hx: float = width_x * 0.5
+	var hz: float = depth_z * 0.5
+
+	# 1. Woven rush mat floor using indoor_floor shader (palette: warm straw & sage weave)
+	var floor_st: SurfaceTool = SurfaceTool.new()
+	floor_st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_st_add_box(floor_st, Vector3(width_x + 0.08, 0.08, depth_z + 0.08), Vector3(0.0, -0.04, 0.0), Vector2(0.5, 0.5))
+	_st_add_box(floor_st, Vector3(2.20, 0.08, 0.86), Vector3(door_x, -0.04, hz + 0.38), Vector2(0.5, 0.5))
+	var floor_mi: MeshInstance3D = MeshInstance3D.new()
+	floor_mi.name = "IndoorArtisanFloor"
+	floor_st.index()
+	floor_mi.mesh = floor_st.commit()
+	floor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var mat_style: Dictionary = {
+		"floor_pattern": 2,
+		"wood_primary": "#CBB98A",
+		"wood_secondary": "#B5AE7E",
+		"wood_border": "#7D5B42",
+		"wood_inlay": "#E6D8B4",
+		"wood_groove": "#8C7853",
+	}
+	var floor_mat: ShaderMaterial = catalog.get_indoor_floor_material(mat_style, hx, hz, door_x, [], Rect2())
+	floor_mat.set_shader_parameter("has_front_exit", true)
+	floor_mi.material_override = floor_mat
+	root.add_child(floor_mi)
+
+	# 2. Canvas tent shell, pine rafters, rolled vent, doorway flaps & coir exit mat
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	st.set_uv2(Vector2.ZERO)
+
+	var uv_canvas: Vector2 = catalog.get_ramp_uv("wall_cream")
+	var uv_canvas_warm: Vector2 = catalog.get_ramp_uv("wall_butter")
+	var uv_sage: Vector2 = catalog.get_ramp_uv("wall_sage")
+	var uv_pine: Vector2 = catalog.get_ramp_uv("wood_oak")
+	var uv_pole: Vector2 = catalog.get_ramp_uv("wood_cedar")
+	var uv_rope: Vector2 = catalog.get_ramp_uv("wood_dark")
+	var uv_coral: Vector2 = catalog.get_ramp_uv("fabric_coral")
+	var uv_vent_sky: Vector2 = catalog.get_ramp_uv("wall_sky")
+	var uv_brass: Vector2 = catalog.get_ramp_uv("brass_gold")
+	var uv_iron: Vector2 = catalog.get_ramp_uv("iron_dark")
+
+	# Timber groundsheet plinth base rim
+	_st_add_box(st, Vector3(width_x + 0.52, 0.28, depth_z + 0.52), Vector3(0.0, -0.22, 0.0), uv_rope)
+	_st_add_box(st, Vector3(width_x + 0.34, 0.10, depth_z + 0.34), Vector3(0.0, -0.05, 0.0), uv_pole)
+
+	var skirt_h: float = 1.22
+	var ridge_y: float = wall_h
+	var dx_slope: float = hx + 0.08
+	var dy_slope: float = ridge_y - skirt_h
+	var slope_len: float = sqrt(dx_slope * dx_slope + dy_slope * dy_slope)
+	var slope_ang: float = atan2(dy_slope, dx_slope) # radians from horizontal
+
+	# Back gable triangular canvas wall (lower sage band + warm oat canvas + stepped gable peak)
+	var bz: float = -hz - 0.10
+	_st_add_box(st, Vector3(width_x + 0.24, 0.56, 0.20), Vector3(0.0, 0.28, bz), uv_sage)
+	_st_add_box(st, Vector3(width_x + 0.24, skirt_h - 0.56, 0.20), Vector3(0.0, 0.56 + (skirt_h - 0.56) * 0.5, bz), uv_canvas)
+	var gable_bands: int = 10
+	var band_h: float = (ridge_y - skirt_h) / float(gable_bands)
+	for gi in range(gable_bands):
+		var y0: float = skirt_h + float(gi) * band_h
+		var frac: float = (float(gi) + 0.5) / float(gable_bands)
+		var bw: float = maxf(0.28, (width_x + 0.24) * (1.0 - frac))
+		var band_uv: Vector2 = uv_canvas if (gi % 2 == 0) else uv_canvas_warm
+		_st_add_box(st, Vector3(bw, band_h + 0.02, 0.18), Vector3(0.0, y0 + band_h * 0.5, bz), band_uv)
+
+	# Center back ridge pine mast + horizontal seam trim
+	_st_add_box(st, Vector3(0.14, ridge_y, 0.14), Vector3(0.0, ridge_y * 0.5, bz + 0.13), uv_pole)
+	_st_add_box(st, Vector3(width_x + 0.26, 0.09, 0.24), Vector3(0.0, skirt_h, bz + 0.02), uv_pine)
+
+	# Rolled-up mesh camping vent window centered on back gable (soft sky mesh, no house muntins)
+	var vent_y: float = 1.32
+	var vent_w: float = 0.96
+	var vent_h: float = 0.62
+	_st_add_box(st, Vector3(vent_w + 0.12, vent_h + 0.10, 0.08), Vector3(0.0, vent_y, bz + 0.10), uv_rope)
+	_st_add_box(st, Vector3(vent_w, vent_h, 0.09), Vector3(0.0, vent_y, bz + 0.11), uv_vent_sky)
+	# Rolled canvas bundle above vent + two dark leather straps
+	_st_add_box(st, Vector3(vent_w + 0.16, 0.16, 0.16), Vector3(0.0, vent_y + vent_h * 0.5 + 0.10, bz + 0.15), uv_canvas_warm)
+	for sx_strap in [-0.28, 0.28]:
+		_st_add_box(st, Vector3(0.07, 0.22, 0.19), Vector3(sx_strap, vent_y + vent_h * 0.5 + 0.10, bz + 0.15), uv_rope)
+
+	# Sloped A-frame left & right canvas walls:
+	# Short rear gable canopy hood (z = -hz .. -hz + 0.85) + cleanly stepped low cutaway side walls
+	# so -30 deg camera sees 100% of bed, crate table, lamp, book & trunk unobstructed.
+	var hood_z0: float = -hz - 0.10
+	var hood_z1: float = -hz + 0.56
+	var hood_d: float = hood_z1 - hood_z0
+	var hood_zc: float = (hood_z0 + hood_z1) * 0.5
+
+	var mid_z0: float = hood_z1
+	var mid_z1: float = 0.25
+	var mid_d: float = mid_z1 - mid_z0
+	var mid_zc: float = (mid_z0 + mid_z1) * 0.5
+
+	var front_z0: float = mid_z1
+	var front_z1: float = hz + 0.06
+	var front_d: float = front_z1 - front_z0
+	var front_zc: float = (front_z0 + front_z1) * 0.5
+
+	for side_s in [-1.0, 1.0]:
+		var wx_edge: float = side_s * (hx + 0.08)
+		var roll_a: float = -side_s * slope_ang
+		# Rear vertical sidewall (full skirt_h) + front stepped low skirt
+		_st_add_box(st, Vector3(0.14, 0.56, depth_z + 0.20), Vector3(wx_edge, 0.28, 0.0), uv_sage)
+		_st_add_box(st, Vector3(0.14, skirt_h - 0.56, hood_d + mid_d), Vector3(wx_edge, 0.56 + (skirt_h - 0.56) * 0.5, (hood_z0 + mid_z1) * 0.5), uv_canvas)
+		_st_add_box(st, Vector3(0.18, 0.09, hood_d + mid_d + 0.04), Vector3(wx_edge, skirt_h, (hood_z0 + mid_z1) * 0.5), uv_pine)
+		_st_add_box(st, Vector3(0.18, 0.09, front_d + 0.04), Vector3(wx_edge, 0.56, front_zc), uv_pine)
+
+		# Rear gable A-frame canvas hood rising smoothly to ridge (frames back gable + vent without blocking furniture)
+		var mid_x_back: float = side_s * (hx + 0.08) * 0.5
+		var mid_y_back: float = (skirt_h + ridge_y) * 0.5
+		_st_add_box(st, Vector3(slope_len, 0.14, hood_d), Vector3(mid_x_back, mid_y_back, hood_zc), uv_canvas, roll_a)
+		_st_add_box(st, Vector3(slope_len, 0.11, 0.11), Vector3(mid_x_back, mid_y_back - 0.07, hood_z1 - 0.04), uv_pole, roll_a)
+		_st_add_box(st, Vector3(slope_len, 0.10, 0.10), Vector3(mid_x_back, mid_y_back - 0.07, -hz + 0.10), uv_pole, roll_a)
+
+		# Mid cutaway wing (short 24% eave lip hinting the tent slope while leaving table/bed 100% open)
+		var cut_frac: float = 0.22
+		var cut_len: float = slope_len * cut_frac
+		var mid_x_cut: float = side_s * ((hx + 0.08) * (1.0 - cut_frac * 0.5))
+		var mid_y_cut: float = skirt_h + (ridge_y - skirt_h) * (cut_frac * 0.5)
+		_st_add_box(st, Vector3(cut_len, 0.12, mid_d), Vector3(mid_x_cut, mid_y_cut, mid_zc), uv_canvas_warm, roll_a)
+		var edge_x: float = side_s * ((hx + 0.08) * (1.0 - cut_frac))
+		var edge_y: float = skirt_h + (ridge_y - skirt_h) * cut_frac
+		_st_add_box(st, Vector3(0.10, 0.10, mid_d + 0.04), Vector3(edge_x, edge_y, mid_zc), uv_pine)
+
+		# Pine corner posts at front & middle canvas joints
+		_st_add_box(st, Vector3(0.13, skirt_h + 0.08, 0.13), Vector3(wx_edge, (skirt_h + 0.08) * 0.5, mid_z1), uv_pole)
+		_st_add_box(st, Vector3(0.13, 0.68, 0.13), Vector3(wx_edge, 0.34, hz + 0.04), uv_pole)
+
+	# Main overhead pine ridge beam spanning back gable canopy
+	_st_add_box(st, Vector3(0.16, 0.16, hood_d + 0.22), Vector3(0.0, ridge_y - 0.04, hood_zc + 0.05), uv_pole)
+
+	# Hanging enamel camp lantern suspended from rear ridge overhang (overhead, clear of vent & bed)
+	var lant_z: float = hood_z1 - 0.12
+	_st_add_box(st, Vector3(0.04, 0.36, 0.04), Vector3(0.0, ridge_y - 0.24, lant_z), uv_iron)
+	_st_add_box(st, Vector3(0.28, 0.06, 0.28), Vector3(0.0, ridge_y - 0.42, lant_z), uv_coral)
+	_st_add_box(st, Vector3(0.18, 0.20, 0.18), Vector3(0.0, ridge_y - 0.54, lant_z), uv_canvas_warm)
+	_st_add_box(st, Vector3(0.22, 0.05, 0.22), Vector3(0.0, ridge_y - 0.65, lant_z), uv_brass)
+
+	# Warm overhead lantern point light (gentle amber glow inside canvas tent)
+	var camp_light := OmniLight3D.new()
+	camp_light.name = "CampTentLanternLight"
+	camp_light.position = Vector3(0.0, ridge_y - 0.60, lant_z + 0.55)
+	camp_light.light_color = Color("#FFC67C")
+	camp_light.light_energy = 1.15
+	camp_light.omni_range = 5.8
+	camp_light.omni_attenuation = 1.25
+	camp_light.shadow_enabled = false
+	root.add_child(camp_light)
+
+	# Front low canvas threshold + tied-back diagonal doorway flaps with coral toggles
+	var fz: float = hz + 0.08
+	var gap_half: float = 0.98
+	var left_w: float = maxf(0.2, (door_x - gap_half) - (-hx - 0.10))
+	var right_w: float = maxf(0.2, (hx + 0.10) - (door_x + gap_half))
+	_st_add_box(st, Vector3(left_w, 0.24, 0.16), Vector3(-hx - 0.10 + left_w * 0.5, 0.12, fz), uv_sage)
+	_st_add_box(st, Vector3(right_w, 0.24, 0.16), Vector3(door_x + gap_half + right_w * 0.5, 0.12, fz), uv_sage)
+	# Swept-back canvas flaps flanking doorway
+	_st_add_box(st, Vector3(0.46, 1.05, 0.14), Vector3(door_x - gap_half - 0.28, 0.62, fz - 0.02), uv_canvas_warm, 0.20)
+	_st_add_box(st, Vector3(0.46, 1.05, 0.14), Vector3(door_x + gap_half + 0.28, 0.62, fz - 0.02), uv_canvas_warm, -0.20)
+	# Coral tie-back toggles
+	_st_add_box(st, Vector3(0.18, 0.10, 0.18), Vector3(door_x - gap_half - 0.34, 0.68, fz + 0.04), uv_coral)
+	_st_add_box(st, Vector3(0.18, 0.10, 0.18), Vector3(door_x + gap_half + 0.34, 0.68, fz + 0.04), uv_coral)
+
+	# Entrance step base & warm coir exit mat
+	_st_add_box(st, Vector3(2.40, 0.32, 0.96), Vector3(door_x, -0.20, hz + 0.36), uv_rope)
+	_st_add_box(st, Vector3(1.66, 0.04, 0.76), Vector3(door_x, 0.02, hz - 0.42), uv_pine)
+	_st_add_box(st, Vector3(1.38, 0.05, 0.56), Vector3(door_x, 0.025, hz - 0.42), uv_coral)
+
+	st.index()
+	var mi: MeshInstance3D = MeshInstance3D.new()
+	mi.name = "ParametricWallsAndTrim"
+	mi.mesh = st.commit()
+	mi.material_override = catalog.get_surface_material("palette", "warm", {}, false)
+	root.add_child(mi)
+
+	# Physics colliders matching indoor room contract
+	_add_collider(root, "FloorCollider", Vector3(width_x, 0.24, depth_z), Vector3(0.0, -0.12, 0.0), 4, {"surface_kind": "floor"})
+	_add_collider(root, "BackWallCollider", Vector3(width_x + 0.4, wall_h, 0.32), Vector3(0.0, wall_h * 0.5, -hz - 0.14), 1 | 2, {"surface_kind": "wall", "wall_face": "back"})
+	_add_collider(root, "LeftWallCollider", Vector3(0.32, wall_h, depth_z + 0.4), Vector3(-hx - 0.14, wall_h * 0.5, 0.0), 1 | 2, {"surface_kind": "wall", "wall_face": "left"})
+	_add_collider(root, "RightWallCollider", Vector3(0.32, wall_h, depth_z + 0.4), Vector3(hx + 0.14, wall_h * 0.5, 0.0), 1 | 2, {"surface_kind": "wall", "wall_face": "right"})
+	_add_collider(root, "FrontLeftWall", Vector3(left_w, 1.4, 0.28), Vector3(-hx - 0.10 + left_w * 0.5, 0.7, fz), 1, {"surface_kind": "wall", "wall_face": "front"})
+	_add_collider(root, "FrontRightWall", Vector3(right_w, 1.4, 0.28), Vector3(door_x + gap_half + right_w * 0.5, 0.7, fz), 1, {"surface_kind": "wall", "wall_face": "front"})
+
+	var exit_target: String = String(spec.get("exit_portal_to", "res://starter_world/01_starter_island.json"))
+	_add_collider(root, "ExitMatPortal", Vector3(2.45, 0.42, 1.55), Vector3(door_x, 0.16, hz - 0.10), 16, {"portal_to": exit_target})
+	return root

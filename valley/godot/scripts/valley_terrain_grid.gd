@@ -17,6 +17,8 @@ var layer_height_m: float = 1.32
 var origin_x: float = -18.0
 var origin_z: float = -14.0
 var current_biome_id: String = "meadow_summer"
+var current_season_id: String = "summer"
+var current_snow_cover: float = 0.0
 
 var heights: Array[int] = []
 var waters: Array[int] = []
@@ -41,6 +43,7 @@ var active_collider_body_count: int = 0
 var active_collider_shape_count: int = 0
 
 const CHAMFER_CUT: float = 0.68
+const WATER_CORNER_CUT: float = 0.62
 const LIP_OVERHANG: float = 0.11
 const LIP_THICK: float = 0.20
 const WATER_DROP: float = 0.20
@@ -95,7 +98,27 @@ func apply_time_of_day(time_shade_bias: float, night_tint: Color, rain_amt: floa
 		mat_water.set_shader_parameter("time_shade_bias", time_shade_bias)
 		mat_water.set_shader_parameter("night_tint", night_tint)
 		mat_water.set_shader_parameter("rain_amount", rain_amt)
-		mat_water.set_shader_parameter("autumn_pond", current_biome_id == "autumn_ochre")
+		mat_water.set_shader_parameter("autumn_pond", current_biome_id == "autumn_ochre" or current_season_id == "autumn")
+
+
+func apply_season_state(season_id: String, snow_cover: float) -> void:
+	var clean_s: String = season_id.strip_edges().to_lower()
+	if clean_s.is_empty():
+		clean_s = "summer"
+	var clamped_snow: float = clampf(snow_cover, 0.0, 1.0)
+	var changed_lip: bool = (clean_s != current_season_id) or (absf(clamped_snow - current_snow_cover) >= 0.35)
+	current_season_id = clean_s
+	current_snow_cover = clamped_snow
+	if mat_water != null:
+		mat_water.set_shader_parameter("autumn_pond", current_biome_id == "autumn_ochre" or current_season_id == "autumn")
+	if is_active and changed_lip:
+		rebuild_meshes()
+
+
+func apply_phenomenon_water(rainbow_mix: float, meteor_mix: float) -> void:
+	if mat_water != null:
+		mat_water.set_shader_parameter("rainbow_mix", clampf(rainbow_mix, 0.0, 1.0))
+		mat_water.set_shader_parameter("meteor_mix", clampf(meteor_mix, 0.0, 1.0))
 
 
 func apply_biome(biome_id: String) -> void:
@@ -608,16 +631,19 @@ func rebuild_meshes() -> void:
 	_build_merged_row_run_colliders()
 
 	var is_arid: bool = (current_biome_id == "arid_sandstone")
+	var is_winter_snow: bool = (not is_arid) and (current_snow_cover >= 0.45 or current_season_id == "winter")
 	var lip_ramp_name: String = "foliage_meadow"
-	if current_biome_id == "autumn_ochre":
+	if is_winter_snow:
+		lip_ramp_name = "wall_cream"
+	elif current_biome_id == "autumn_ochre" or (not is_arid and current_season_id == "autumn"):
 		lip_ramp_name = "fabric_ochre"
 	elif current_biome_id == "misty_coast":
 		lip_ramp_name = "fabric_teal"
 	elif is_arid:
 		lip_ramp_name = "wall_butter"
 	var uv_lip: Vector2 = catalog.get_ramp_uv(lip_ramp_name)
-	var uv_earth: Vector2 = catalog.get_ramp_uv("stone_warm" if is_arid else "wood_cedar")
-	var uv_earth_deep: Vector2 = catalog.get_ramp_uv("wood_cedar" if is_arid else "wood_dark")
+	var uv_earth: Vector2 = catalog.get_ramp_uv("stone_warm" if is_arid else ("stone_slate" if is_winter_snow else "wood_cedar"))
+	var uv_earth_deep: Vector2 = catalog.get_ramp_uv("wood_cedar" if is_arid else ("iron_dark" if is_winter_snow else "wood_dark"))
 	var uv_stone_a: Vector2 = catalog.get_ramp_uv("wall_butter" if is_arid else "stone_field")
 	var uv_stone_b: Vector2 = catalog.get_ramp_uv("stone_warm")
 	var uv_stone_slate: Vector2 = catalog.get_ramp_uv("terracotta_pot" if is_arid else "stone_slate")
@@ -642,7 +668,7 @@ func rebuild_meshes() -> void:
 				continue
 
 			if is_water(cx, cz):
-				_build_water_cell_and_waterfalls(st_cliff, st_water, cx, cz, lv, x0, x1, z0, z1, y_top, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b, uv_stone_slate, uv_moss)
+				_build_water_cell_and_waterfalls(st_grass, st_cliff, st_water, cx, cz, lv, x0, x1, z0, z1, y_top, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b, uv_stone_slate, uv_moss)
 				continue
 
 			var cmask: int = get_effective_chamfer_mask(cx, cz)
@@ -884,7 +910,7 @@ func _emit_water_bank_span(
 
 
 func _build_water_cell_and_waterfalls(
-	st_cliff: SurfaceTool, st_water: SurfaceTool,
+	st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: SurfaceTool,
 	cx: int, cz: int, lv: int,
 	x0: float, x1: float, z0: float, z1: float, y_top: float,
 	_uv_earth: Vector2, uv_earth_deep: Vector2,
@@ -899,11 +925,38 @@ func _build_water_cell_and_waterfalls(
 	var b3: Vector3 = Vector3(x0, y_bed, z1)
 	_emit_quad(st_cliff, b3, b0, b1, b2, Vector3.UP, uv_stone_b)
 
+	# Soft 45-degree grassy corner fillets where two orthogonal sides meet same-level dry land
+	var dry_n: bool = (get_level(cx, cz - 1) == lv and not is_water(cx, cz - 1) and get_ramp_at(cx, cz - 1).is_empty())
+	var dry_e: bool = (get_level(cx + 1, cz) == lv and not is_water(cx + 1, cz) and get_ramp_at(cx + 1, cz).is_empty())
+	var dry_s: bool = (get_level(cx, cz + 1) == lv and not is_water(cx, cz + 1) and get_ramp_at(cx, cz + 1).is_empty())
+	var dry_w: bool = (get_level(cx - 1, cz) == lv and not is_water(cx - 1, cz) and get_ramp_at(cx - 1, cz).is_empty())
+	var cut_nw: float = WATER_CORNER_CUT if (dry_n and dry_w) else 0.0
+	var cut_ne: float = WATER_CORNER_CUT if (dry_n and dry_e) else 0.0
+	var cut_se: float = WATER_CORNER_CUT if (dry_s and dry_e) else 0.0
+	var cut_sw: float = WATER_CORNER_CUT if (dry_s and dry_w) else 0.0
+
+	if cut_nw > 0.0:
+		var c_nw: Color = _surface_vertex_color(get_surface(cx, cz - 1), 0.92)
+		_emit_tri(st_grass, Vector3(x0, y_top, z0), Vector3(x0 + cut_nw, y_top, z0), Vector3(x0, y_top, z0 + cut_nw), Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_nw, c_nw, c_nw)
+		_emit_water_bank_span(st_cliff, Vector3(x0, 0.0, z0 + cut_nw), Vector3(x0 + cut_nw, 0.0, z0), y_top, y_bed, Vector3(0.7071, 0.0, 0.7071), uv_earth_deep, uv_stone_a, uv_moss, _hash_i(cx * 31 + cz * 17 + 1), true)
+	if cut_ne > 0.0:
+		var c_ne: Color = _surface_vertex_color(get_surface(cx, cz - 1), 0.92)
+		_emit_tri(st_grass, Vector3(x1, y_top, z0), Vector3(x1, y_top, z0 + cut_ne), Vector3(x1 - cut_ne, y_top, z0), Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_ne, c_ne, c_ne)
+		_emit_water_bank_span(st_cliff, Vector3(x1 - cut_ne, 0.0, z0), Vector3(x1, 0.0, z0 + cut_ne), y_top, y_bed, Vector3(-0.7071, 0.0, 0.7071), uv_earth_deep, uv_stone_a, uv_moss, _hash_i(cx * 37 + cz * 23 + 2), true)
+	if cut_se > 0.0:
+		var c_se: Color = _surface_vertex_color(get_surface(cx, cz + 1), 0.92)
+		_emit_tri(st_grass, Vector3(x1, y_top, z1), Vector3(x1 - cut_se, y_top, z1), Vector3(x1, y_top, z1 - cut_se), Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_se, c_se, c_se)
+		_emit_water_bank_span(st_cliff, Vector3(x1, 0.0, z1 - cut_se), Vector3(x1 - cut_se, 0.0, z1), y_top, y_bed, Vector3(-0.7071, 0.0, -0.7071), uv_earth_deep, uv_stone_a, uv_moss, _hash_i(cx * 41 + cz * 29 + 3), true)
+	if cut_sw > 0.0:
+		var c_sw: Color = _surface_vertex_color(get_surface(cx, cz + 1), 0.92)
+		_emit_tri(st_grass, Vector3(x0, y_top, z1), Vector3(x0, y_top, z1 - cut_sw), Vector3(x0 + cut_sw, y_top, z1), Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, c_sw, c_sw, c_sw)
+		_emit_water_bank_span(st_cliff, Vector3(x0 + cut_sw, 0.0, z1), Vector3(x0, 0.0, z1 - cut_sw), y_top, y_bed, Vector3(0.7071, 0.0, -0.7071), uv_earth_deep, uv_stone_a, uv_moss, _hash_i(cx * 43 + cz * 31 + 4), true)
+
 	var dirs: Array = [
-		["N", cx, cz - 1, Vector3(x0, 0, z0), Vector3(x1, 0, z0), Vector3(0, 0, -1), Vector3(0, 0, 1),  8, Vector2i(cx - 1, cz - 1), 4, Vector2i(cx + 1, cz - 1)],
-		["E", cx + 1, cz, Vector3(x1, 0, z0), Vector3(x1, 0, z1), Vector3(1, 0, 0),  Vector3(-1, 0, 0), 1, Vector2i(cx + 1, cz - 1), 8, Vector2i(cx + 1, cz + 1)],
-		["S", cx, cz + 1, Vector3(x1, 0, z1), Vector3(x0, 0, z1), Vector3(0, 0, 1),  Vector3(0, 0, -1), 2, Vector2i(cx + 1, cz + 1), 1, Vector2i(cx - 1, cz + 1)],
-		["W", cx - 1, cz, Vector3(x0, 0, z1), Vector3(x0, 0, z0), Vector3(-1, 0, 0), Vector3(1, 0, 0),  4, Vector2i(cx - 1, cz + 1), 2, Vector2i(cx - 1, cz - 1)]
+		["N", cx, cz - 1, Vector3(x0 + cut_nw, 0, z0), Vector3(x1 - cut_ne, 0, z0), Vector3(0, 0, -1), Vector3(0, 0, 1),  8, Vector2i(cx - 1, cz - 1), 4, Vector2i(cx + 1, cz - 1)],
+		["E", cx + 1, cz, Vector3(x1, 0, z0 + cut_ne), Vector3(x1, 0, z1 - cut_se), Vector3(1, 0, 0),  Vector3(-1, 0, 0), 1, Vector2i(cx + 1, cz - 1), 8, Vector2i(cx + 1, cz + 1)],
+		["S", cx, cz + 1, Vector3(x1 - cut_se, 0, z1), Vector3(x0 + cut_sw, 0, z1), Vector3(0, 0, 1),  Vector3(0, 0, -1), 2, Vector2i(cx + 1, cz + 1), 1, Vector2i(cx - 1, cz + 1)],
+		["W", cx - 1, cz, Vector3(x0, 0, z1 - cut_sw), Vector3(x0, 0, z0 + cut_nw), Vector3(-1, 0, 0), Vector3(1, 0, 0),  4, Vector2i(cx - 1, cz + 1), 2, Vector2i(cx - 1, cz - 1)]
 	]
 
 	var shore_n: float = 0.0

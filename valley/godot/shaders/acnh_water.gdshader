@@ -14,6 +14,8 @@ uniform vec3 water_deep : source_color = vec3(0.145, 0.475, 0.645);
 uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
 uniform float time_shade_bias = 0.0;
 uniform float rain_amount : hint_range(0.0, 1.0) = 0.0;
+uniform float rainbow_mix : hint_range(0.0, 1.0) = 0.0;
+uniform float meteor_mix : hint_range(0.0, 1.0) = 0.0;
 
 // Interactive toybox water ripples (xy = world_xz, z = progress 0..1, w = max_radius_m)
 uniform int player_ripple_count = 0;
@@ -374,6 +376,65 @@ void fragment() {
 			}
 			water *= (1.0 - p_tr * 0.26);
 			water = mix(water, water_foam, clamp(p_hi * 0.88, 0.0, 0.92));
+		}
+
+		// World-space water-reflected rainbow prism & meteor-shower star streaks
+		if (v_world_nrm.y > 0.72 && !on_float_flora && shorePx > 1.2) {
+			float openGate = smoothstep(1.2, 4.8, shorePx);
+			if (rainbow_mix > 0.01) {
+				// Anchor curved 7-band pastel rainbow reflection cleanly across west, center, or east island ponds
+				float pondCenterX = (v_world_pos.x >= 3.0) ? 10.2 : ((v_world_pos.x <= -3.0) ? -9.5 : 0.0);
+				vec2 rbCenter = vec2(pondCenterX, 11.2);
+				float rippleShift = sin(wp.y * 0.28 - TIME * 1.8) * 0.20 + h0 * 0.16;
+				float rbR = length((v_world_pos.xz - rbCenter) * vec2(0.84, 1.12)) + rippleShift;
+				float bandPos = (rbR - 4.4) / 0.36;
+				if (bandPos >= 0.0 && bandPos < 7.0) {
+					int bi = int(floor(bandPos));
+					vec3 rbCol = vec3(0.953, 0.690, 0.690);
+					if (bi == 1) rbCol = vec3(0.965, 0.785, 0.635);
+					else if (bi == 2) rbCol = vec3(0.965, 0.910, 0.640);
+					else if (bi == 3) rbCol = vec3(0.755, 0.898, 0.715);
+					else if (bi == 4) rbCol = vec3(0.675, 0.865, 0.920);
+					else if (bi == 5) rbCol = vec3(0.730, 0.765, 0.930);
+					else if (bi == 6) rbCol = vec3(0.855, 0.725, 0.935);
+					float arcFade = smoothstep(0.0, 0.75, bandPos) * (1.0 - smoothstep(6.2, 7.0, bandPos));
+					water = mix(water, rbCol, 0.52 * rainbow_mix * openGate * arcFade);
+				}
+			}
+			if (meteor_mix > 0.01) {
+				// Reflected night stars twinkling in pond + always-visible staggered diagonal shooting-star reflections anchored per pond
+				vec2 starCell = floor(wp / vec2(4.0, 3.0));
+				float starH = hash21(starCell + vec2(41.7, 19.3));
+				if (starH > 0.945) {
+					float tw = 0.55 + 0.45 * sin(TIME * 3.1 + starH * 43.0);
+					water = mix(water, vec3(0.98, 0.95, 0.84), tw * 0.74 * meteor_mix * openGate);
+				}
+				float pondCX = (v_world_pos.x >= 3.0) ? 10.6 : ((v_world_pos.x <= -3.0) ? -9.5 : 0.0);
+				float pondCZ = (v_world_pos.z >= 7.5) ? 9.5 : 4.2;
+				for (int mi = 0; mi < 2; mi++) {
+					float period = 2.8;
+					float tShift = TIME + float(mi) * 1.4;
+					float tCycle = fract(tShift / period);
+					float epoch = floor(tShift / period);
+					if (tCycle < 0.74) {
+						float u = tCycle / 0.74;
+						vec2 seedP = hash22(vec2(epoch * 7.3 + float(mi) * 19.1, 13.7));
+						vec2 baseXZ = vec2(pondCX + mix(-1.4, 2.2, seedP.x), pondCZ + mix(-1.8, 1.4, seedP.y));
+						vec2 dir = normalize(vec2(-2.6, 1.25));
+						vec2 headXZ = baseXZ + dir * (u * 3.4 - 1.1);
+						vec2 rel = v_world_pos.xz - headXZ;
+						float along = dot(rel, -dir);
+						float perp = abs(rel.x * dir.y - rel.y * dir.x);
+						if (along >= -0.18 && along <= 3.1 && perp < 0.22) {
+							float tailFade = (1.0 - clamp(along / 3.1, 0.0, 1.0));
+							float coreFade = 1.0 - smoothstep(0.03, 0.16, perp);
+							float env = (0.35 + 0.65 * sin(u * PI)) * coreFade;
+							vec3 stCol = mix(vec3(0.62, 0.86, 0.95), vec3(1.00, 0.976, 0.894), pow(tailFade, 1.35));
+							water = mix(water, stCol, clamp(env * tailFade * 0.96 * meteor_mix * openGate, 0.0, 0.96));
+						}
+					}
+				}
+			}
 		}
 
 		vec2 sparkCell = floor(wp / vec2(3.0, 2.0));

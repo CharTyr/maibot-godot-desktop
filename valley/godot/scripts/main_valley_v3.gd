@@ -545,7 +545,7 @@ func _apply_camera_header_from_scene_dict(pre_d: Dictionary) -> void:
 		cam_home_target_pos = Vector3(0.0, 1.5, 0.0)
 	cam_target_pos = cam_home_target_pos
 	cam_desired_target_pos = cam_home_target_pos
-	base_ortho_size = ValleyHomePackage._finite_f(cam_cfg.get("ortho_height_m", 17.375), 17.375, 8.0, 28.0)
+	base_ortho_size = ValleyHomePackage._finite_f(cam_cfg.get("ortho_height_m", 17.375), 17.375, 6.5, 28.0)
 	cam_pitch_deg = ValleyHomePackage._finite_f(cam_cfg.get("pitch", -30.0 if is_in_pre else -28.0), -28.5, -62.0, -12.0)
 	cam_base_yaw_deg = ValleyHomePackage._finite_f(cam_cfg.get("yaw", 0.0), 0.0, -180.0, 180.0)
 	cam_max_peek_yaw_deg = clampf(float(cam_cfg.get("max_peek_yaw_deg", 14.0 if is_in_pre else 18.0)), 6.0, 24.0)
@@ -1414,8 +1414,9 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 	var night_w: float = clampf(maxf(night_evening, night_morning), 0.0, 1.0)
 
 	var dusk_afternoon: float = smoothstep(15.35, 17.45, render_h) * (1.0 - smoothstep(18.45, 19.75, render_h))
-	var dawn_morning: float = smoothstep(5.35, 6.35, render_h) * (1.0 - smoothstep(6.75, 8.10, render_h)) * 0.78
-	var dusk_w: float = clampf(maxf(dusk_afternoon, dawn_morning) * (1.0 - night_w * 0.88), 0.0, 1.0)
+	var dawn_morning: float = smoothstep(5.15, 6.25, render_h) * (1.0 - smoothstep(7.05, 8.55, render_h))
+	var dawn_w: float = clampf(dawn_morning * (1.0 - night_w * 0.80), 0.0, 1.0)
+	var dusk_w: float = clampf(maxf(dusk_afternoon, dawn_morning * 0.62) * (1.0 - night_w * 0.88), 0.0, 1.0)
 
 	var moon_q: Quaternion = Quaternion.from_euler(Vector3(deg_to_rad(-50.0), deg_to_rad(-28.0), 0.0))
 	var day_u: float = clampf((render_h - 5.8) / (19.0 - 5.8), 0.0, 1.0)
@@ -1469,18 +1470,21 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 		catalog.outline_post_mat.set_shader_parameter("night_mix", night_w)
 
 	var day_sun_c: Color = Color("#C9DCF0") if is_rain_out else (Color("#FFF0DC") if is_arid else Color("#FFF4EA"))
+	var dawn_sun_c: Color = Color("#FFD2B3")
 	var dusk_sun_c: Color = Color("#FFB457")
 	var night_sun_c: Color = Color("#86A4D4")
-	sun_light.light_color = day_sun_c.lerp(dusk_sun_c, dusk_w).lerp(night_sun_c, night_w)
+	var eve_w: float = clampf(dusk_afternoon * (1.0 - night_w * 0.88), 0.0, 1.0)
+	sun_light.light_color = day_sun_c.lerp(dawn_sun_c, dawn_w).lerp(dusk_sun_c, eve_w).lerp(night_sun_c, night_w)
 
 	var day_sun_e: float = 0.74 if is_rain_out else (1.02 if is_in else (1.08 if is_arid else 1.04))
 	var twilight_dip: float = _eval_twilight_energy_dip(render_h)
-	sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.42 if is_in else 0.40, night_w) * twilight_dip
+	sun_light.light_energy = lerpf(lerpf(lerpf(day_sun_e, 0.94, dawn_w), 0.92, eve_w), 0.42 if is_in else 0.40, night_w) * twilight_dip
 
 	var day_amb_c: Color = Color("#657A92") if is_rain_out else (Color("#7E889E") if is_in else (Color("#7D768E") if is_arid else Color("#6C7A91")))
+	var dawn_amb_c: Color = Color("#7D7896")
 	var dusk_amb_c: Color = Color("#65587E") if is_arid else Color("#5F5980")
 	var night_amb_c: Color = Color("#41456A") if is_in else Color("#373B60")
-	world_env.environment.ambient_light_color = day_amb_c.lerp(dusk_amb_c, dusk_w).lerp(night_amb_c, night_w)
+	world_env.environment.ambient_light_color = day_amb_c.lerp(dawn_amb_c, dawn_w).lerp(dusk_amb_c, eve_w).lerp(night_amb_c, night_w)
 
 	var day_amb_e: float = 0.60 if is_rain_out else (0.58 if is_in else (0.54 if is_arid else 0.50))
 	world_env.environment.ambient_light_energy = lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w)
@@ -1531,8 +1535,31 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 	}
 
 
+func _resolve_visual_season_state(is_in: bool, w_id: String, b_id: String) -> Dictionary:
+	if is_in or b_id == "arid_sandstone":
+		return {"season": "summer", "season_id": 1, "snow_cover": 0.0}
+	if w_id == "soft_snow":
+		return {"season": "winter", "season_id": 3, "snow_cover": 0.94}
+	if b_id == "autumn_ochre":
+		return {"season": "autumn", "season_id": 2, "snow_cover": 0.0}
+	var s_str: String = ""
+	if gameplay_runtime != null and gameplay_runtime.last_weather_sample is Dictionary:
+		s_str = String(gameplay_runtime.last_weather_sample.get("season", "")).strip_edges().to_lower()
+	if s_str.is_empty() and nature != null and bool(nature.deterministic_model_enabled):
+		s_str = String(nature.current_season).strip_edges().to_lower()
+	match s_str:
+		"spring":
+			return {"season": "spring", "season_id": 0, "snow_cover": 0.0}
+		"autumn":
+			return {"season": "autumn", "season_id": 2, "snow_cover": 0.0}
+		"winter":
+			return {"season": "winter", "season_id": 3, "snow_cover": 0.88}
+		_:
+			return {"season": "summer", "season_id": 1, "snow_cover": 0.0}
+
+
 func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
-	## r31 · 统一同步云量日照衰减、地表湿度/降水分离、雨后日照碎返光、风势联动及 Forward+ 三维晨雾/雨后薄霭
+	## r31 · 统一同步云量日照衰减、地表湿度/降水分离、雨后日照碎返光、四季地表与水面奇观、风势联动及 Forward+ 三维晨雾/雨后薄霭
 	var is_in: bool = scene_loader != null and scene_loader.is_indoor_scene
 	var b_id: String = scene_loader.outdoor_biome if scene_loader != null else "meadow_summer"
 	var w_id: String = scene_loader.scene_weather if scene_loader != null else "clear_pollen"
@@ -1544,8 +1571,10 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 	var night_w: float = clampf(maxf(night_evening, night_morning), 0.0, 1.0)
 
 	var dusk_afternoon: float = smoothstep(15.35, 17.45, eff_h) * (1.0 - smoothstep(18.45, 19.75, eff_h))
-	var dawn_morning: float = smoothstep(5.35, 6.35, eff_h) * (1.0 - smoothstep(6.75, 8.10, eff_h)) * 0.78
-	var dusk_w: float = clampf(maxf(dusk_afternoon, dawn_morning) * (1.0 - night_w * 0.88), 0.0, 1.0)
+	var dawn_morning: float = smoothstep(5.15, 6.25, eff_h) * (1.0 - smoothstep(7.05, 8.55, eff_h))
+	var dawn_w: float = clampf(dawn_morning * (1.0 - night_w * 0.80), 0.0, 1.0)
+	var eve_w: float = clampf(dusk_afternoon * (1.0 - night_w * 0.88), 0.0, 1.0)
+	var dusk_w: float = clampf(maxf(dusk_afternoon, dawn_morning * 0.62) * (1.0 - night_w * 0.88), 0.0, 1.0)
 	var morning_w: float = smoothstep(5.05, 6.45, eff_h) * (1.0 - smoothstep(7.85, 9.85, eff_h)) * (1.0 - night_w)
 
 	var live_rain: float = 0.0
@@ -1573,37 +1602,47 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 	if not is_in and sun_light != null and world_env != null and world_env.environment != null:
 		var clear_sun_c: Color = Color("#FFF0DC") if is_arid else Color("#FFF4EA")
 		var day_sun_c: Color = clear_sun_c.lerp(Color("#C9DCF0"), cloud_dim)
-		sun_light.light_color = day_sun_c.lerp(Color("#FFB457"), dusk_w).lerp(Color("#86A4D4"), night_w)
+		sun_light.light_color = day_sun_c.lerp(Color("#FFD2B3"), dawn_w).lerp(Color("#FFB457"), eve_w).lerp(Color("#86A4D4"), night_w)
 		var base_day_e: float = 1.08 if is_arid else 1.04
 		var day_sun_e: float = lerpf(base_day_e, 0.74, cloud_dim)
-		sun_light.light_energy = lerpf(lerpf(day_sun_e, 0.92, dusk_w), 0.40, night_w) * _eval_twilight_energy_dip(eff_h)
+		sun_light.light_energy = lerpf(lerpf(lerpf(day_sun_e, 0.94, dawn_w), 0.92, eve_w), 0.40, night_w) * _eval_twilight_energy_dip(eff_h)
 
 		var clear_amb_c: Color = Color("#7D768E") if is_arid else Color("#6C7A91")
 		var day_amb_c: Color = clear_amb_c.lerp(Color("#657A92"), cloud_dim)
 		var dusk_amb_c: Color = Color("#65587E") if is_arid else Color("#5F5980")
-		world_env.environment.ambient_light_color = day_amb_c.lerp(dusk_amb_c, dusk_w).lerp(Color("#373B60"), night_w)
+		world_env.environment.ambient_light_color = day_amb_c.lerp(Color("#7D7896"), dawn_w).lerp(dusk_amb_c, eve_w).lerp(Color("#373B60"), night_w)
 		var day_amb_e: float = lerpf(0.54 if is_arid else 0.50, 0.60, cloud_dim)
 		world_env.environment.ambient_light_energy = lerpf(lerpf(day_amb_e, 0.52, dusk_w), 0.55, night_w)
 
 	var g_bias: float = lerpf(lerpf(0.30 * cloud_dim if not is_in else 0.0, 0.40, dusk_w), 1.02, night_w)
 	var g_day_tint: Color = Color(1.0, 1.0, 1.0).lerp(Color(0.85, 0.92, 0.99), cloud_dim if not is_in else 0.0)
 	var g_night_tint: Color = Color(0.68, 0.73, 0.88) if is_in else Color(0.54, 0.65, 0.88)
-	var g_tint: Color = g_day_tint.lerp(Color(1.03, 0.89, 0.80), dusk_w).lerp(g_night_tint, night_w)
+	var g_tint: Color = g_day_tint.lerp(Color(1.03, 0.94, 0.91), dawn_w).lerp(Color(1.03, 0.89, 0.80), eve_w).lerp(g_night_tint, night_w)
 
 	var sun_up: float = clampf(1.0 - night_w * 1.18, 0.0, 1.0)
 	var sun_break: float = clampf(1.0 - live_cover * 0.76 - live_rain * 0.38, 0.06, 1.0)
 	var sun_glint: float = 0.0 if is_in else (sun_up * sun_break)
+	var s_state: Dictionary = _resolve_visual_season_state(is_in, w_id, b_id)
+	var phen_str: String = String(gameplay_runtime.current_phenomenon) if gameplay_runtime != null else ""
+	var phen_sup: bool = gameplay_runtime != null and gameplay_runtime.lighting_preview != null and gameplay_runtime.lighting_preview.should_suppress_phenomena()
+	var rb_mix: float = 1.0 if ((not is_in) and (not phen_sup) and phen_str == "rainbow") else 0.0
+	var met_mix: float = 1.0 if ((not is_in) and (not phen_sup) and phen_str == "meteor_shower") else 0.0
 
 	if mat_ground_shared != null:
 		mat_ground_shared.set_shader_parameter("rain_amount", 0.0 if is_in else live_wet)
 		mat_ground_shared.set_shader_parameter("precip_amount", 0.0 if is_in else live_rain)
 		mat_ground_shared.set_shader_parameter("sun_glint_strength", sun_glint)
 		mat_ground_shared.set_shader_parameter("dusk_mix", dusk_w)
+		mat_ground_shared.set_shader_parameter("dawn_mix", 0.0 if is_in else dawn_w)
+		mat_ground_shared.set_shader_parameter("season_id", int(s_state["season_id"]))
+		mat_ground_shared.set_shader_parameter("snow_cover", float(s_state["snow_cover"]))
 		mat_ground_shared.set_shader_parameter("time_shade_bias", g_bias)
 		mat_ground_shared.set_shader_parameter("night_tint", g_tint)
 
 	if terrain_grid != null:
 		terrain_grid.apply_time_of_day(g_bias, g_tint, 0.0 if is_in else live_rain)
+		terrain_grid.apply_season_state(String(s_state["season"]), float(s_state["snow_cover"]))
+		terrain_grid.apply_phenomenon_water(rb_mix, met_mix)
 
 	if flora_scatter != null:
 		var w_mult: float = 1.0

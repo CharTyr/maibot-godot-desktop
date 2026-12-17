@@ -34,6 +34,9 @@ uniform float rain_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float precip_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float sun_glint_strength : hint_range(0.0, 1.0) = 0.0;
 uniform float dusk_mix : hint_range(0.0, 1.0) = 0.0;
+uniform float dawn_mix : hint_range(0.0, 1.0) = 0.0;
+uniform int season_id = 1; // 0=spring, 1=summer, 2=autumn, 3=winter
+uniform float snow_cover : hint_range(0.0, 1.0) = 0.0;
 
 uniform float wind_strength : hint_range(0.0, 1.2) = 0.58;
 uniform float wind_period = 5.0;
@@ -448,7 +451,7 @@ void fragment() {
 	vec2 bldg_chem = sampleBuildingChemistry(v_world_pos.xz);
 	float chemNear = bldg_chem.x;
 	bool insideBldg = (bldg_chem.y > 0.5);
-	float eaveShelter = (rain_amount > 0.001) ? sampleRainShelter(v_world_pos.xz, wp, chemNear) : 0.0;
+	float eaveShelter = (rain_amount > 0.001 || snow_cover > 0.01) ? sampleRainShelter(v_world_pos.xz, wp, chemNear) : 0.0;
 	float localWet = rain_amount * (1.0 - eaveShelter);
 
 	float sunnyDayLift = clamp((1.0 - clamp(time_shade_bias * 0.85, 0.0, 1.0)) * (1.0 - mv_climate.x * 0.72 - precip_amount * 0.45), 0.0, 1.0);
@@ -460,9 +463,34 @@ void fragment() {
 	float microGrain = hash21(wp);
 	float breezeSwell = (mv_fast_sin(v_world_pos.x * 0.36 + v_world_pos.z * 0.24 - TIME * 1.15) * 0.5 + 0.5) * clamp(wind_strength * 1.75, 0.0, 1.0);
 
-	vec3 turfDeep = mix(grass_shade, grass_base, 0.24);
-	vec3 turfMid  = mix(grass_base, grass_mid, 0.18);
-	vec3 turfWarm = mix(grass_base, grass_mid, 0.72 + 0.18 * sunnyDayLift);
+	// Seasonal palette ramp adaptation (0=spring, 1=summer, 2=autumn, 3=winter frosted sage)
+	vec3 sLit = grass_lit;
+	vec3 sMid = grass_mid;
+	vec3 sBase = grass_base;
+	vec3 sShade = grass_shade;
+	vec3 sDeep = grass_deep;
+	if (season_id == 0) {
+		sLit = mix(sLit, vec3(0.60, 0.78, 0.38), 0.22);
+		sMid = mix(sMid, vec3(0.47, 0.67, 0.32), 0.18);
+	} else if (season_id == 2) {
+		float olivePocket = (1.0 - smoothstep(0.24, 0.58, macroPatch)) * 0.26;
+		sLit = mix(vec3(0.847, 0.706, 0.361), vec3(0.56, 0.64, 0.31), olivePocket);
+		sMid = mix(vec3(0.761, 0.584, 0.282), vec3(0.49, 0.55, 0.28), olivePocket);
+		sBase = mix(vec3(0.643, 0.482, 0.243), vec3(0.44, 0.49, 0.25), olivePocket);
+		sShade = mix(vec3(0.494, 0.365, 0.204), vec3(0.35, 0.40, 0.22), olivePocket);
+		sDeep = vec3(0.361, 0.263, 0.169);
+	} else if (season_id == 3 || snow_cover > 0.35) {
+		float wMix = max(snow_cover, season_id == 3 ? 0.75 : 0.0);
+		sLit = mix(sLit, vec3(0.863, 0.886, 0.847), wMix * 0.78);
+		sMid = mix(sMid, vec3(0.690, 0.735, 0.665), wMix * 0.76);
+		sBase = mix(sBase, vec3(0.639, 0.690, 0.608), wMix * 0.74);
+		sShade = mix(sShade, vec3(0.480, 0.535, 0.505), wMix * 0.72);
+		sDeep = mix(sDeep, vec3(0.375, 0.425, 0.445), wMix * 0.70);
+	}
+
+	vec3 turfDeep = mix(sShade, sBase, 0.24);
+	vec3 turfMid  = mix(sBase, sMid, 0.18);
+	vec3 turfWarm = mix(sBase, sMid, 0.72 + 0.18 * sunnyDayLift);
 
 	float turfMix = clamp(macroPatch * 0.62 + midPatch * 0.24 + breezeSwell * 0.16 - 0.04, 0.0, 1.0);
 	float qTurf = floor(turfMix * 4.0 + (microGrain - 0.5) * 0.24) / 4.0;
@@ -602,7 +630,31 @@ void fragment() {
 		}
 	}
 
+	// 2b. Winter stepped 4-tone snow blanket (leaves warm dry shelter rings under building eaves)
+	float snowMask = 0.0;
+	if (snow_cover > 0.01 && !(onConstructed && hereSurf == 4)) {
+		float driftVal = macroPatch * 0.62 + midPatch * 0.38;
+		float shelterCut = eaveShelter * 0.58 + (insideBldg ? 0.90 : 0.0);
+		float pathThin = onConstructed ? 0.34 : 0.0;
+		float rawSnow = smoothstep(0.18, 0.46, driftVal + snow_cover * 0.54 - shelterCut - pathThin);
+		snowMask = clamp(rawSnow * snow_cover, 0.0, 1.0);
+		if (snowMask > 0.01) {
+			float qSnow = floor(clamp(driftVal * 1.25 - 0.12 + tierLift * 1.0 + (microGrain - 0.5) * 0.22, 0.0, 1.0) * 4.0) / 4.0;
+			vec3 snowHollow = vec3(0.710, 0.762, 0.868); // Crisp lavender-blue hollow
+			vec3 snowPowder = vec3(0.798, 0.832, 0.896); // Cool powder mid-tone
+			vec3 snowCream  = vec3(0.868, 0.866, 0.858); // Soft winter cream drift
+			vec3 snowCrust  = vec3(0.912, 0.910, 0.896); // Sunlit crest with headroom below 1.0
+			vec3 snowCol = mix(snowHollow, snowPowder, smoothstep(0.0, 0.35, qSnow));
+			snowCol = mix(snowCol, snowCream, smoothstep(0.32, 0.68, qSnow));
+			snowCol = mix(snowCol, snowCrust, smoothstep(0.68, 1.0, qSnow));
+			baseTurf = mix(baseTurf, snowCol, snowMask * (onConstructed ? 0.54 : 0.90));
+		}
+	}
+
 	vec3 grassCol = baseTurf;
+
+	float effGrassDens = grass_density * mix(1.0, 0.26, snow_cover);
+	float effFlowerDens = flower_density * (1.0 - smoothstep(0.06, 0.36, snow_cover));
 
 	bool canGrowTufts = !turbo_mode
 		&& !far_apron
@@ -610,12 +662,12 @@ void fragment() {
 		&& !(onConstructed && hereSurf == 4)
 		&& !(onConstructed && insideDist > 8.8)
 		&& !insideBldg
-		&& (grass_density > 0.005 || flower_density > 0.005);
+		&& (effGrassDens > 0.005 || effFlowerDens > 0.005);
 
 	if (canGrowTufts) {
 		vec2 mouse_wp = mouse_world_xz * vec2(16.0, 8.0);
 		bool hasNearbyMouse = dot(wp - mouse_wp, wp - mouse_wp) < 260.0;
-		float spawnThresh = 0.82 - grass_density * 0.48;
+		float spawnThresh = 0.82 - effGrassDens * 0.48;
 		vec3 pixelBaseWind = evalPixelBaseWind(v_world_pos.xz);
 		vec2 cellFracPx = wp - vec2(baseCell) * CELL;
 		int dy_max = (cellFracPx.y >= 2.75) ? 2 : 1;
@@ -780,10 +832,10 @@ void fragment() {
 							float hFrac = clamp(quickRelY / max(1.0, effH), 0.0, 1.0);
 							float bx = floor(root.x + bf * (0.85 + 0.55 * hFrac) + totalBendX * (hFrac * hFrac)) + 0.5;
 							if (abs(wp.x - bx) < 0.5) {
-								vec3 softTip = mix(grass_mid, grass_lit, 0.52 + 0.28 * sunnyDayLift);
+								vec3 softTip = mix(sMid, sLit, 0.52 + 0.28 * sunnyDayLift);
 								vec3 bCol = mix(baseTurf * 0.96, softTip, smoothstep(0.08, 1.0, hFrac) * 0.78);
 								float glint = (windZ * 0.12 + m_env * 0.24 + actorGlint * 0.22) * hFrac;
-								bCol += grass_lit * 0.18 * glint;
+								bCol += sLit * 0.18 * glint;
 								hitTuft = true;
 								tuftCol = bCol;
 							}
@@ -791,12 +843,13 @@ void fragment() {
 					}
 				}
 
-				if (flower_density > 0.01 && pathBorderFactor > 0.85) {
+				if (effFlowerDens > 0.01 && pathBorderFactor > 0.85) {
 					float fSeed = hash21(cf + vec2(91.7, 37.2));
-					float flowerThresh = (0.985 - flower_density * 0.26) - smoothstep(0.42, 0.92, rootChem) * 0.06;
+					float flowerThresh = (0.985 - effFlowerDens * 0.26) - smoothstep(0.42, 0.92, rootChem) * 0.06;
 					if (fSeed > flowerThresh) {
-						float stemH = max(1.8, floor(3.0 + lushness * 2.2) - bendDrop * 0.75);
-						vec2 tipCenter = floor(vec2(root.x + totalBendX * 0.90, root.y - stemH)) + 0.5;
+						bool autumnLeaf = (season_id == 2 && fract(fSeed * 7.31) < 0.48);
+						float stemH = autumnLeaf ? 0.65 : max(1.8, floor(3.0 + lushness * 2.2) - bendDrop * 0.75);
+						vec2 tipCenter = floor(vec2(root.x + totalBendX * (autumnLeaf ? 0.25 : 0.90), root.y - stemH)) + 0.5;
 						vec2 fd = wp - tipCenter;
 						float manhattan = abs(fd.x) + abs(fd.y);
 						if (manhattan < 1.5) {
@@ -813,17 +866,24 @@ void fragment() {
 									onPetal = true;
 								}
 								if (onStamen || onPetal) {
-									float flowerSpeciesNoise = vnoise(root * 0.018 - vec2(23.4, 61.2));
-									vec3 petalCol = flower_cream;
-									vec3 stamenCol = flower_yellow * 0.88;
-									if (flowerSpeciesNoise < 0.48) {
-										petalCol = (fract(fSeed * 13.37) < 0.52) ? flower_yellow : flower_cream;
+									vec3 rawFCol;
+									if (autumnLeaf) {
+										rawFCol = (fract(fSeed * 17.3) < 0.55) ? vec3(0.788, 0.357, 0.235) : vec3(0.878, 0.624, 0.243);
 									} else {
-										petalCol = (fract(fSeed * 19.73) < 0.55) ? flower_pink : vec3(0.73, 0.62, 0.88);
+										float flowerSpeciesNoise = vnoise(root * 0.018 - vec2(23.4, 61.2));
+										vec3 petalCol = flower_cream;
+										vec3 stamenCol = flower_yellow * 0.88;
+										if (season_id == 0 && fract(fSeed * 11.7) < 0.45) {
+											petalCol = vec3(0.945, 0.720, 0.785);
+										} else if (flowerSpeciesNoise < 0.48) {
+											petalCol = (fract(fSeed * 13.37) < 0.52) ? flower_yellow : flower_cream;
+										} else {
+											petalCol = (fract(fSeed * 19.73) < 0.55) ? flower_pink : vec3(0.73, 0.62, 0.88);
+										}
+										rawFCol = onStamen ? stamenCol : mix(petalCol, baseTurf, 0.18);
 									}
-									vec3 rawFCol = onStamen ? stamenCol : mix(petalCol, baseTurf, 0.18);
 									float nightCalm = clamp((time_shade_bias - 0.42) * 1.4, 0.0, 1.0);
-									tuftCol = mix(rawFCol, mix(rawFCol * 0.52, grass_base, 0.38), nightCalm);
+									tuftCol = mix(rawFCol, mix(rawFCol * 0.52, sBase, 0.38), nightCalm);
 									hitTuft = true;
 								}
 							}
@@ -884,6 +944,18 @@ void fragment() {
 		wet_gloss = localWet * (film * 0.73 + (onConstructed ? 0.14 : 0.06)) * (0.40 + sliver);
 	}
 
+	// 4c. Height-gated rose-violet dawn mist & morning dew sparkle
+	if (dawn_mix > 0.01) {
+		float lowMist = (1.0 - smoothstep(0.0, 2.2, v_world_pos.y)) * dawn_mix * 0.24;
+		grassCol = mix(grassCol, vec3(0.90, 0.88, 0.94), lowMist);
+		if (!onConstructed && snow_cover < 0.25) {
+			float dewSeed = hash21(floor(wp * 0.5));
+			if (dewSeed > 0.93) {
+				wet_sun_spark = max(wet_sun_spark, 0.28 * dawn_mix);
+			}
+		}
+	}
+
 	// 5. Build grid overlay
 	if (grid_mode && show_build_grid) {
 		vec2 fine_cell = floor(v_world_pos.xz * 16.0);
@@ -916,9 +988,11 @@ void light() {
 		float warm_surf = clamp((ALBEDO.r - ALBEDO.g + 0.05) * 4.0, 0.0, 1.0);
 		float shadow_floor_eff = mix(0.60, 0.68, warm_surf);
 		vec3 cool_shadow_tint = mix(vec3(0.85, 0.91, 1.04), vec3(0.90, 0.93, 1.01), warm_surf);
+		cool_shadow_tint = mix(cool_shadow_tint, vec3(0.76, 0.82, 0.98), snow_cover * 0.78);
+		cool_shadow_tint = mix(cool_shadow_tint, vec3(0.84, 0.80, 0.96), dawn_mix * 0.55);
 		vec3 shadow_col = cool_shadow_tint * shadow_floor_eff;
 		float clean_sh = smoothstep(0.24, 0.82, sh);
-		vec3 lit_mul = mix(shadow_col, vec3(1.00, 0.995, 0.98), clean_sh);
+		vec3 lit_mul = mix(shadow_col, mix(vec3(1.00, 0.995, 0.98), vec3(1.05, 1.02, 0.95), snow_cover * 0.65), clean_sh);
 		lit_mul *= max(1.0 - time_shade_bias * 0.21, 0.45);
 		DIFFUSE_LIGHT += lit_mul * night_tint;
 		if (wet_sun_spark > 0.001) {

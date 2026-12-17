@@ -239,6 +239,10 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.190
 		"cook_chime":
 			dur = 0.340
+		"wood_tap":
+			dur = 0.082
+		"cottage_fanfare":
+			dur = 0.780
 		"door_step":
 			dur = 0.088
 	var n: int = int(float(SAMPLE_RATE) * dur)
@@ -315,6 +319,23 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 				var lt: float = t if t < 0.095 else ((t - 0.095) if t < 0.190 else (t - 0.190))
 				var env_ch: float = minf(1.0, lt / 0.004) * exp(-lt * 19.0)
 				s = (sin(TAU * fn * lt) * 0.82 + sin(TAU * fn * 2.0 * lt) * 0.14) * env_ch * 0.28
+			"wood_tap":
+				lp = lp + 0.22 * (wn - lp)
+				var knock: float = sin(TAU * 245.0 * t) * exp(-t * 68.0) * 0.42
+				var body: float = sin(TAU * 430.0 * t) * exp(-t * 95.0) * 0.22
+				s = knock + body + lp * exp(-t * 110.0) * 0.16
+			"cottage_fanfare":
+				# Warm acoustic guitar + wind-chime Cmaj9 arpeggio (C4 -> E4 -> G4 -> B4 -> D5)
+				var freqs: Array[float] = [261.63, 329.63, 392.00, 493.88, 587.33]
+				var starts: Array[float] = [0.00, 0.095, 0.190, 0.285, 0.390]
+				var acc: float = 0.0
+				for ni in range(freqs.size()):
+					var nt_l: float = t - starts[ni]
+					if nt_l >= 0.0:
+						var f_v: float = freqs[ni]
+						var n_env: float = minf(1.0, nt_l / 0.007) * exp(-nt_l * (4.2 if ni == 4 else 5.6))
+						acc += (sin(TAU * f_v * nt_l) * 0.72 + sin(TAU * f_v * 2.0 * nt_l) * 0.18 + sin(TAU * f_v * 3.0 * nt_l) * 0.05) * n_env
+				s = acc * 0.20
 			"door_step":
 				lp = lp + 0.16 * (wn - lp)
 				s = (sin(TAU * 165.0 * t) * exp(-t * 62.0) * 0.36 + lp * exp(-t * 105.0) * 0.14)

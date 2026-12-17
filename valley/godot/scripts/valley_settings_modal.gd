@@ -17,6 +17,8 @@ var _offset_lbl: Label = null
 var _offset_hours: int = 0
 var _btn_amb_mute: Button = null
 var _btn_sfx_mute: Button = null
+var _btn_tier_quality: Button = null
+var _btn_tier_turbo: Button = null
 var _tokens_vbox: VBoxContainer = null
 var _feedback_lbl: Label = null
 
@@ -135,6 +137,17 @@ func _init() -> void:
 	audio_row.add_child(_btn_amb_mute)
 	audio_row.add_child(_btn_sfx_mute)
 
+	# 4b. Graphics & power efficiency tier
+	var perf_row := HBoxContainer.new()
+	perf_row.add_theme_constant_override("separation", 8)
+	perf_row.alignment = BoxContainer.ALIGNMENT_CENTER
+	body.add_child(perf_row)
+	perf_row.add_child(UI.make_label("画面模式", UI.COL_LIGHT_TEXT, 12))
+	_btn_tier_quality = _make_toggle_btn("细腻画质", func() -> void: _set_perf_tier("quality"))
+	_btn_tier_turbo = _make_toggle_btn("轻快省电", func() -> void: _set_perf_tier("turbo"))
+	perf_row.add_child(_btn_tier_quality)
+	perf_row.add_child(_btn_tier_turbo)
+
 	# 5. Resident Agent Credentials
 	body.add_child(UI.make_label("伙伴接入令牌", UI.COL_LIGHT_DIM, 12))
 	_tokens_vbox = VBoxContainer.new()
@@ -207,6 +220,9 @@ func refresh() -> void:
 	_btn_sfx_mute.text = "音效：关" if sfx_m else "音效：开"
 	_style_toggle(_btn_amb_mute, not amb_m)
 	_style_toggle(_btn_sfx_mute, not sfx_m)
+	var cur_tier: String = String(game.get("performance_tier")) if game.get("performance_tier") != null else String(ws.settings.get("performance_tier", "quality"))
+	_style_toggle(_btn_tier_quality, cur_tier != "turbo")
+	_style_toggle(_btn_tier_turbo, cur_tier == "turbo")
 
 	for ch in _tokens_vbox.get_children():
 		_tokens_vbox.remove_child(ch)
@@ -283,6 +299,22 @@ func _set_hemisphere(hemi: String) -> void:
 	_feedback_lbl.text = "已切换为%s" % ("北半球" if hemi == "north" else "南半球")
 	UI.play_sfx("tab", self)
 	if game.has_method("save_world") and ws.store != null:
+		game.call("save_world")
+	refresh()
+	settings_changed.emit()
+
+
+func _set_perf_tier(tier: String) -> void:
+	if game == null:
+		return
+	var ws = game.get("world_session")
+	if ws != null:
+		ws.set_setting("performance_tier", tier)
+	if game.has_method("set_performance_tier"):
+		game.call("set_performance_tier", tier)
+	_feedback_lbl.text = "已切换为轻快省电模式" if tier == "turbo" else "已切换为细腻画质模式"
+	UI.play_sfx("tab", self)
+	if ws != null and game.has_method("save_world") and ws.store != null:
 		game.call("save_world")
 	refresh()
 	settings_changed.emit()

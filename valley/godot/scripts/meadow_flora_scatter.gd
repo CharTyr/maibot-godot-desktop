@@ -211,7 +211,16 @@ func clear_resident_contacts() -> void:
 	_push_contact_uniforms(0)
 
 
+var _last_pushed_contact_sig: int = -999999
+
 func _push_contact_uniforms(active_count: int) -> void:
+	var sig: int = active_count * 1000003
+	for ci in range(active_count):
+		var v: Vector4 = _packed_contacts[ci]
+		sig = (sig * 16777619) ^ int(round(v.x * 200.0)) ^ (int(round(v.y * 200.0)) << 10) ^ (int(round(v.z * 200.0)) << 20) ^ (int(round(v.w * 200.0)) << 5)
+	if sig == _last_pushed_contact_sig:
+		return
+	_last_pushed_contact_sig = sig
 	if ground_mat != null:
 		ground_mat.set_shader_parameter("actor_contact_count", active_count)
 		ground_mat.set_shader_parameter("actor_contacts", _packed_contacts)
@@ -548,6 +557,7 @@ static func _build_3d_tuft_mesh() -> ArrayMesh:
 		st.set_normal(up_n); st.set_uv(Vector2(0.0, 1.0)); st.add_vertex(p_bl)
 		st.set_normal(up_n); st.set_uv(Vector2(1.0, 1.0)); st.add_vertex(p_br)
 		st.set_normal(up_n); st.set_uv(Vector2(0.5, 0.0)); st.add_vertex(tip_p)
+	st.index()
 	return st.commit()
 
 

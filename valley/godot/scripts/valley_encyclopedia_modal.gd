@@ -193,18 +193,32 @@ func refresh() -> void:
 
 		if known:
 			var max_cm: float = float(rec.get("max_length_mm", 0)) / 10.0
-			var first_id: String = String(rec.get("first_catcher", ""))
-			var catcher_zh: String = String(hud.call("_char_display_name", first_id)) if (hud != null and hud.has_method("_char_display_name") and not first_id.is_empty()) else first_id
-			var sub_s: String = "最大 %.1f cm · 首钓 %s" % [max_cm, catcher_zh]
+			var first_id: String = String(rec.get("first_actor_id", rec.get("first_catcher", "")))
+			var catcher_zh: String = first_id
+			if first_id == "player":
+				catcher_zh = String(rt.onboarding.player_name) if (rt.onboarding != null and not String(rt.onboarding.player_name).is_empty()) else "我"
+			elif hud != null and hud.has_method("_char_display_name") and not first_id.is_empty():
+				catcher_zh = String(hud.call("_char_display_name", first_id))
+			var sub_s: String = "最大 %.1f cm" % max_cm if catcher_zh.is_empty() else ("最大 %.1f cm · 首钓 %s" % [max_cm, catcher_zh])
 			col.add_child(UI.make_label(sub_s, UI.COL_LIGHT_DIM, 12))
 		else:
-			var water_zh: String = _water_label(sp.get("waters", []))
+			var w_dict: Dictionary = (sp.get("weights", {}) as Dictionary).get("terrain", {}) if sp.get("weights", null) is Dictionary else {}
+			var water_zh: String = _water_label(w_dict if not w_dict.is_empty() else sp.get("waters", []))
 			col.add_child(UI.make_label("出没于%s" % water_zh, UI.COL_LIGHT_DIM, 12))
 
 		_grid.add_child(card)
 
 
 static func _water_label(waters: Variant) -> String:
+	if waters is Dictionary and not (waters as Dictionary).is_empty():
+		var best_k: String = ""
+		var best_w: float = -1.0
+		for wk in (waters as Dictionary).keys():
+			var wv: float = float((waters as Dictionary)[wk])
+			if wv > best_w:
+				best_w = wv
+				best_k = String(wk).to_lower()
+		return _water_label([best_k])
 	if waters is Array and not (waters as Array).is_empty():
 		var w0: String = String((waters as Array)[0]).to_lower()
 		match w0:

@@ -2049,7 +2049,7 @@ func _score_affordance_for_actor(
 	var actor_floor_y: float = _actor_floor_y(act)
 	var app_p: Vector3 = aff.get("approach_pos", act.current_anchor_pos)
 
-	# 夏雨天户外自动优先选择同高程实心遮阳篷/市集摊檐下避雨 (镂空花廊已剔除)
+	# 夏雨天户外自动优先选择同高程实心遮阳篷/市集摊檐下避雨，拒绝淋雨坐露天木椅
 	if rainy_out:
 		if role == "window_nature" and bool(aff.get("is_rain_shelter", false)):
 			score += 1.25
@@ -2057,10 +2057,31 @@ func _score_affordance_for_actor(
 				score += 0.35
 			else:
 				score -= 0.85
+		elif role == "rest_seat" and scene_loader != null and not scene_loader.is_indoor_scene:
+			if scene_loader.is_world_point_rain_sheltered(app_p, -0.04):
+				score += 0.45
+			else:
+				score -= 1.15
 		elif role == "window_nature":
 			score -= 0.55
 		elif role == "culinary_tea":
 			score += 0.35
+
+	# 黄昏/夜晚围炉夜话与音乐沙龙聆听磁吸: 篝火/壁炉旁座位与正在奏乐同伴附近的空座显著升温!
+	if scene_loader != null and role in ["rest_seat", "culinary_tea"]:
+		for rec_h in scene_loader.spawned_records:
+			var rn_h: Node3D = rec_h.get("node", null)
+			if not is_instance_valid(rn_h):
+				continue
+			var cap_h: Dictionary = rec_h.get("capabilities", {})
+			var tags_h: Array = cap_h.get("tags", [])
+			var st_h: Dictionary = cap_h.get("state", {})
+			if is_evening_or_night and tags_h.has("thermal") and bool(st_h.get("active_heat", st_h.get("heated", st_h.get("powered", false)))):
+				if rn_h.global_position.distance_to(app_p) < 3.8:
+					score += 0.68
+			elif tags_h.has("musical") and bool(st_h.get("playing", false)) and role == "rest_seat":
+				if rn_h.global_position.distance_to(app_p) < 4.8:
+					score += 0.55
 
 	# 防重复疲劳惩罚
 	if uid == String(st.get("last_uid", "")):
@@ -2801,7 +2822,7 @@ func _build_env_info_for(act: ValleyResidentActor) -> Dictionary:
 			var cap: Dictionary = rec.get("capabilities", {})
 			var tags: Array = cap.get("tags", [])
 			var st_c: Dictionary = cap.get("state", {})
-			if tags.has("thermal") and bool(st_c.get("heated", st_c.get("powered", false))):
+			if tags.has("thermal") and bool(st_c.get("active_heat", st_c.get("heated", st_c.get("powered", false)))):
 				near_hearth = true
 			elif tags.has("lighting") and bool(st_c.get("powered", false)):
 				near_lamp = true

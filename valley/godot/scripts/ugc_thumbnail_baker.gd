@@ -93,8 +93,8 @@ func setup(p_catalog: ValleyCatalog) -> void:
 	catalog = p_catalog
 	_studio_mats.clear()
 	_studio_proto_mat = ShaderMaterial.new()
-	var base_sh: Shader = catalog.toon_shader if (catalog != null and catalog.toon_shader != null) else (load("res://shaders/toon_palette.gdshader") as Shader)
-	_studio_proto_mat.shader = (base_sh.duplicate() as Shader) if base_sh != null else null
+	var base_sh: Shader = catalog.toon_opaque_shader if (catalog != null and catalog.toon_opaque_shader != null) else (catalog.toon_shader if (catalog != null and catalog.toon_shader != null) else (load("res://shaders/toon_palette_opaque.gdshader") as Shader))
+	_studio_proto_mat.shader = base_sh
 	if catalog != null and catalog.palette_tex != null:
 		_studio_proto_mat.set_shader_parameter("palette_tex", catalog.palette_tex)
 	_studio_proto_mat.set_shader_parameter("wind_sway", false)
@@ -112,7 +112,6 @@ func setup(p_catalog: ValleyCatalog) -> void:
 	_studio_proto_mat.set_shader_parameter("remap_dst", Vector4(-1.0, -1.0, -1.0, -1.0))
 	_cam_basis = Basis.from_euler(Vector3(deg_to_rad(-30.0), deg_to_rad(32.0), 0.0))
 	_build_fallback_placeholder()
-	_build_offscreen_studio()
 
 
 func _build_fallback_placeholder() -> void:
@@ -377,7 +376,8 @@ func ensure_all_baked_async(force_rebake: bool = false) -> Dictionary:
 			await _bake_atlas_chunk(chunk)
 			offset = slice_end
 
-	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if _vp != null:
+		_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	last_bake_ms = Time.get_ticks_msec() - t0
 	is_baking = false
 	is_ready = true
@@ -406,7 +406,8 @@ func bake_items_batch_async(raw_keys: Array) -> Dictionary:
 			chunk.append(ks)
 	if not chunk.is_empty():
 		await _bake_atlas_chunk(chunk)
-	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if _vp != null:
+		_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	is_baking = false
 	var st: Dictionary = get_stats()
 	emit_signal("thumbnails_ready", st)
@@ -422,13 +423,16 @@ func bake_single_item_async(item_key: String) -> Texture2D:
 	DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(CACHE_DIR))
 	var chunk: Array[String] = [item_key]
 	await _bake_atlas_chunk(chunk)
-	_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
+	if _vp != null:
+		_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	is_baking = false
 	emit_signal("thumbnails_ready", get_stats())
 	return get_icon_texture(item_key)
 
 
 func _bake_atlas_chunk(chunk_keys: Array[String]) -> void:
+	if _vp == null:
+		_build_offscreen_studio()
 	for c in _stage_root.get_children():
 		c.free()
 
@@ -587,7 +591,7 @@ func _get_studio_material(slot_kind: String, glass_mode: String, remap_src: Vect
 		mat = _studio_proto_mat.duplicate() as ShaderMaterial
 	else:
 		mat = ShaderMaterial.new()
-		mat.shader = (catalog.toon_shader.duplicate() as Shader) if (catalog != null and catalog.toon_shader != null) else (load("res://shaders/toon_palette.gdshader") as Shader)
+		mat.shader = catalog.toon_opaque_shader if (catalog != null and catalog.toon_opaque_shader != null) else catalog.toon_shader
 	mat.set_shader_parameter("palette_tex", catalog.palette_tex)
 	mat.set_shader_parameter("wind_sway", false)
 	mat.set_shader_parameter("wind_amp", 0.0)

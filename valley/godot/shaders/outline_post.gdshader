@@ -2,11 +2,12 @@ shader_type spatial;
 render_mode unshaded, depth_draw_never, depth_test_disabled, cull_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
-// Mai Valley v3 (r31) · 1px #422A2D 自适应手绘墨线外轮廓 + 正交缩放深度阈值 + 多居民 X-Ray 与 Bayer 抖动孔洞过滤 + 三维晨雾
+// Mai Valley Nintendo Edition · Zero-Prepass Depth-Reconstructed 1px Ink Outline + Cavity AO + Fused 442x278 HD-2D Pass
+// Eliminates Godot Forward+ PASS_MODE_DEPTH_NORMAL_ROUGHNESS (0 normal_tex fetches!) and executes HD-2D halation,
+// horizon air, velvet shadow floor, split-toning, and vignette at native 442x278 (9x fewer pixels than 1320x828).
 
 uniform sampler2D screen_tex : hint_screen_texture, filter_nearest;
 uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
-uniform sampler2D normal_tex : hint_normal_roughness_texture, filter_nearest;
 
 uniform vec3 outline_color : source_color = vec3(0.2588, 0.1647, 0.1765);
 uniform float depth_threshold = 0.42;
@@ -14,14 +15,19 @@ uniform float normal_threshold = 0.56;
 uniform float relief_highlight = 0.082;
 uniform float cavity_ao_strength : hint_range(0.0, 1.5) = 1.0;
 
-// r31 · Forward+ 3D 深度与世界坐标低处/远景轻雾参数 (室内严格为 0，近景角色与 1px 描边保持锐利清晰)
 uniform float mist_far_strength : hint_range(0.0, 1.0) = 0.0;
 uniform float mist_basin_strength : hint_range(0.0, 1.0) = 0.0;
 uniform vec3 mist_color : source_color = vec3(0.93, 0.94, 0.92);
 uniform float mist_focus_depth = 34.0;
 uniform float mist_base_y = 0.0;
 
-// 与 toon_palette.gdshader 1:1 同步的世界空间多居民 X-Ray 遮罩参数
+uniform float dusk_mix : hint_range(0.0, 1.0) = 0.0;
+uniform float night_mix : hint_range(0.0, 1.0) = 0.0;
+uniform float rain_mix : hint_range(0.0, 1.0) = 0.0;
+uniform float indoor_mix : hint_range(0.0, 1.0) = 0.0;
+uniform bool hd2d_enabled = true;
+uniform bool turbo_mode = false;
+
 uniform bool xray_active = false;
 uniform vec3 xray_focus_world = vec3(0.0, 0.0, 0.0);
 uniform int xray_extra_count = 0;
@@ -33,6 +39,28 @@ uniform float xray_radius_m = 2.15;
 uniform float xray_floor_y = 0.0;
 uniform bool xray_front_cutaway = false;
 uniform float xray_front_z = 999.0;
+
+const vec2 HALO_RING_8[8] = {
+	vec2( 2.2173,  0.9184),
+	vec2( 1.9900,  4.8042),
+	vec2(-0.9184,  2.2173),
+	vec2(-4.8042,  1.9900),
+	vec2(-2.2173, -0.9184),
+	vec2(-1.9900, -4.8042),
+	vec2( 0.9184, -2.2173),
+	vec2( 4.8042, -1.9900)
+};
+
+const float HALO_WEIGHT_8[8] = {
+	1.0, 0.52, 1.0, 0.52, 1.0, 0.52, 1.0, 0.52
+};
+
+const vec2 HALO_DAY_4[4] = {
+	vec2( 2.30,  0.95),
+	vec2(-0.95,  2.30),
+	vec2(-2.30, -0.95),
+	vec2( 0.95, -2.30)
+};
 
 float hash21_mist(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -55,19 +83,25 @@ void vertex() {
 	POSITION = vec4(VERTEX.xy, 1.0, 1.0);
 }
 
-vec3 get_view_pos(vec2 uv, mat4 inv_proj) {
+vec3 get_view_pos_fast(vec2 uv, bool is_ortho, vec3 p_scale, vec3 p_bias, mat4 inv_proj) {
 	float raw_d = textureLod(depth_tex, uv, 0.0).r;
+	if (is_ortho) {
+		vec2 ndc_xy = uv * 2.0 - 1.0;
+		return vec3(ndc_xy * p_scale.xy + p_bias.xy, raw_d * p_scale.z + p_bias.z);
+	}
 	vec3 ndc = vec3(uv * 2.0 - 1.0, raw_d);
 	vec4 view_p = inv_proj * vec4(ndc, 1.0);
 	return view_p.xyz / max(view_p.w, 0.0001);
 }
 
-vec3 get_view_normal(vec2 uv) {
-	return normalize(textureLod(normal_tex, uv, 0.0).xyz * 2.0 - 1.0);
+vec3 reconstruct_view_normal(vec3 p0, vec3 pl, vec3 pr, vec3 pu, vec3 pd) {
+	vec3 dx = (abs(pr.z - p0.z) < abs(p0.z - pl.z)) ? (pr - p0) : (p0 - pl);
+	vec3 dy = (abs(pd.z - p0.z) < abs(p0.z - pu.z)) ? (pd - p0) : (p0 - pu);
+	vec3 n = cross(dy, dx);
+	float len2 = dot(n, n);
+	return (len2 > 1e-12) ? (n * inversesqrt(len2)) : vec3(0.0, 0.0, 1.0);
 }
 
-// At grazing angles, a single pixel can span metres along the same wall.
-// Reject tangential steps, allowing for quantisation of the view-space normal.
 bool is_depth_edge(vec3 normal, vec3 delta, float eff_thresh) {
 	return -delta.z > eff_thresh && abs(dot(normal, delta)) > 0.015 + 0.01 * abs(delta.z);
 }
@@ -110,31 +144,68 @@ bool is_world_pos_in_xray_occluder_zone(vec3 world_p) {
 	return false;
 }
 
-float eval_cavity_pair(vec3 p_c, vec3 n_c, vec2 suv, mat4 inv_proj, mat4 inv_view, float max_dz) {
-	vec3 p_s = get_view_pos(suv, inv_proj);
-	if (abs((-p_s.z) - (-p_c.z)) > max_dz) {
-		return 0.0;
-	}
-	vec3 w_s = (inv_view * vec4(p_s, 1.0)).xyz;
-	if (is_world_pos_in_xray_occluder_zone(w_s)) {
+float eval_cavity_analytic(vec3 p_c, vec3 n_c, vec3 p_s, vec3 n_s, mat4 inv_view, float max_dz, bool has_xray) {
+	if (abs(p_s.z - p_c.z) > max_dz) {
 		return 0.0;
 	}
 	vec3 diff = p_s - p_c;
-	float dist = length(diff);
-	if (dist < 0.025 || dist > 0.72) {
+	float d2 = dot(diff, diff);
+	if (d2 < 0.000625 || d2 > 0.5184) {
 		return 0.0;
 	}
-	vec3 n_s = get_view_normal(suv);
+	float raw_conc = dot(n_c, diff);
+	if (raw_conc <= 0.0 || raw_conc * raw_conc <= 0.0324 * d2) {
+		return 0.0;
+	}
 	float plane_angle = 1.0 - clamp(dot(n_c, n_s), -1.0, 1.0);
 	if (plane_angle < 0.14) {
 		return 0.0;
 	}
-	float concave = dot(n_c, diff / dist);
-	if (concave <= 0.18) {
-		return 0.0;
+	if (has_xray) {
+		vec3 w_s = (inv_view * vec4(p_s, 1.0)).xyz;
+		if (is_world_pos_in_xray_occluder_zone(w_s)) {
+			return 0.0;
+		}
 	}
+	float dist = sqrt(d2);
+	float concave = raw_conc / dist;
 	float prox = 1.0 - smoothstep(0.10, 0.72, dist);
 	return clamp((concave - 0.18) * 1.85, 0.0, 1.0) * smoothstep(0.14, 0.55, plane_angle) * prox;
+}
+
+vec3 sampleWarmHalation442(vec2 center_uv, vec2 texel) {
+	float darkFactor = max(night_mix, max(dusk_mix * 0.65, rain_mix * 0.45));
+	float envMix = max(darkFactor, indoor_mix * 0.48);
+	float thresh = mix(0.88, 0.68, envMix);
+	float invRange = 1.0 / max(1.0 - thresh, 0.10);
+	vec3 acc = vec3(0.0);
+
+	if (envMix < 0.04) {
+		for (int i = 0; i < 4; i++) {
+			vec2 suv = clamp(center_uv + HALO_DAY_4[i] * texel, vec2(0.0), vec2(1.0));
+			vec3 c = textureLod(screen_tex, suv, 0.0).rgb;
+			float maxC = max(c.r, max(c.g, c.b));
+			if (maxC > thresh) {
+				float warmth = clamp((c.r - c.b) * 1.38 + (c.g - c.b) * 0.42, 0.0, 1.0);
+				float e = (maxC - thresh) * invRange;
+				acc += mix(vec3(1.0, 0.82, 0.50), c, 0.48) * (e * smoothstep(0.24, 0.54, warmth));
+			}
+		}
+		return (acc * 0.25) * 0.20;
+	}
+
+	for (int i = 0; i < 8; i++) {
+		vec2 suv = clamp(center_uv + HALO_RING_8[i] * texel, vec2(0.0), vec2(1.0));
+		vec3 c = textureLod(screen_tex, suv, 0.0).rgb;
+		float maxC = max(c.r, max(c.g, c.b));
+		if (maxC > thresh) {
+			float warmth = clamp((c.r - c.b) * 1.38 + (c.g - c.b) * 0.42, 0.0, 1.0);
+			float e = (maxC - thresh) * invRange;
+			acc += mix(vec3(1.0, 0.82, 0.50), c, 0.48) * (e * smoothstep(0.24, 0.54, warmth) * HALO_WEIGHT_8[i]);
+		}
+	}
+	float gain = mix(0.20, 1.25, envMix);
+	return (acc * 0.16447368) * gain;
 }
 
 void fragment() {
@@ -144,39 +215,67 @@ void fragment() {
 	float ortho_scale = clamp((2.0 / max(1e-4, abs(PROJECTION_MATRIX[1][1]))) / 17.375, 0.5, 2.5);
 	float eff_depth_threshold = depth_threshold * ortho_scale;
 
-	vec3 p_c = get_view_pos(SCREEN_UV, INV_PROJECTION_MATRIX);
-	vec3 p_l = get_view_pos(SCREEN_UV + vec2(-texel.x, 0.0), INV_PROJECTION_MATRIX);
-	vec3 p_r = get_view_pos(SCREEN_UV + vec2( texel.x, 0.0), INV_PROJECTION_MATRIX);
-	vec3 p_u = get_view_pos(SCREEN_UV + vec2(0.0, -texel.y), INV_PROJECTION_MATRIX);
-	vec3 p_d = get_view_pos(SCREEN_UV + vec2(0.0,  texel.y), INV_PROJECTION_MATRIX);
+	bool is_ortho = abs(PROJECTION_MATRIX[3][3] - 1.0) < 0.001;
+	vec3 p_scale = vec3(INV_PROJECTION_MATRIX[0][0], INV_PROJECTION_MATRIX[1][1], INV_PROJECTION_MATRIX[2][2]);
+	vec3 p_bias = vec3(INV_PROJECTION_MATRIX[3][0], INV_PROJECTION_MATRIX[3][1], INV_PROJECTION_MATRIX[3][2]);
+	bool has_xray = xray_active || xray_front_cutaway;
 
-	vec3 p_ul = get_view_pos(SCREEN_UV + vec2(-texel.x, -texel.y), INV_PROJECTION_MATRIX);
-	vec3 p_ur = get_view_pos(SCREEN_UV + vec2( texel.x, -texel.y), INV_PROJECTION_MATRIX);
-	vec3 p_dl = get_view_pos(SCREEN_UV + vec2(-texel.x,  texel.y), INV_PROJECTION_MATRIX);
-	vec3 p_dr = get_view_pos(SCREEN_UV + vec2( texel.x,  texel.y), INV_PROJECTION_MATRIX);
+	vec3 final_col = base_col;
+	if (turbo_mode) {
+		float dc = -get_view_pos_fast(SCREEN_UV, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX).z;
+		float dl = -get_view_pos_fast(SCREEN_UV + vec2(-texel.x, 0.0), is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX).z;
+		float dr = -get_view_pos_fast(SCREEN_UV + vec2( texel.x, 0.0), is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX).z;
+		float du = -get_view_pos_fast(SCREEN_UV + vec2(0.0, -texel.y), is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX).z;
+		float dd = -get_view_pos_fast(SCREEN_UV + vec2(0.0,  texel.y), is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX).z;
+		float max_jump = max(max(dl - dc, dr - dc), max(du - dc, dd - dc));
+		if (dc < 180.0 && max_jump > eff_depth_threshold * 1.18) {
+			final_col = mix(base_col * 0.45, outline_color, 0.88);
+		}
+	} else {
+	vec2 uv_l  = SCREEN_UV + vec2(-texel.x, 0.0);
+	vec2 uv_r  = SCREEN_UV + vec2( texel.x, 0.0);
+	vec2 uv_u  = SCREEN_UV + vec2(0.0, -texel.y);
+	vec2 uv_d  = SCREEN_UV + vec2(0.0,  texel.y);
+	vec2 uv_ul = SCREEN_UV + vec2(-texel.x, -texel.y);
+	vec2 uv_ur = SCREEN_UV + vec2( texel.x, -texel.y);
+	vec2 uv_dl = SCREEN_UV + vec2(-texel.x,  texel.y);
+	vec2 uv_dr = SCREEN_UV + vec2( texel.x,  texel.y);
+	vec2 uv_l2 = SCREEN_UV + vec2(-texel.x * 2.0, 0.0);
+	vec2 uv_r2 = SCREEN_UV + vec2( texel.x * 2.0, 0.0);
+	vec2 uv_u2 = SCREEN_UV + vec2(0.0, -texel.y * 2.0);
+	vec2 uv_d2 = SCREEN_UV + vec2(0.0,  texel.y * 2.0);
 
-	vec3 p_l2 = get_view_pos(SCREEN_UV + vec2(-texel.x * 2.0, 0.0), INV_PROJECTION_MATRIX);
-	vec3 p_r2 = get_view_pos(SCREEN_UV + vec2( texel.x * 2.0, 0.0), INV_PROJECTION_MATRIX);
-	vec3 p_u2 = get_view_pos(SCREEN_UV + vec2(0.0, -texel.y * 2.0), INV_PROJECTION_MATRIX);
-	vec3 p_d2 = get_view_pos(SCREEN_UV + vec2(0.0,  texel.y * 2.0), INV_PROJECTION_MATRIX);
+	vec3 p_c  = get_view_pos_fast(SCREEN_UV, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_l  = get_view_pos_fast(uv_l,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_r  = get_view_pos_fast(uv_r,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_u  = get_view_pos_fast(uv_u,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_d  = get_view_pos_fast(uv_d,  is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_ul = get_view_pos_fast(uv_ul, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_ur = get_view_pos_fast(uv_ur, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_dl = get_view_pos_fast(uv_dl, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_dr = get_view_pos_fast(uv_dr, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_l2 = get_view_pos_fast(uv_l2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_r2 = get_view_pos_fast(uv_r2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_u2 = get_view_pos_fast(uv_u2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
+	vec3 p_d2 = get_view_pos_fast(uv_d2, is_ortho, p_scale, p_bias, INV_PROJECTION_MATRIX);
 
 	float z_c = -p_c.z;
 	float z_l = -p_l.z;
 	float z_r = -p_r.z;
 	float z_u = -p_u.z;
 	float z_d = -p_d.z;
-
 	float z_ul = -p_ul.z;
 	float z_ur = -p_ur.z;
 	float z_dl = -p_dl.z;
 	float z_dr = -p_dr.z;
-
 	float z_l2 = -p_l2.z;
 	float z_r2 = -p_r2.z;
 	float z_u2 = -p_u2.z;
 	float z_d2 = -p_d2.z;
 
-	vec3 world_c = (INV_VIEW_MATRIX * vec4(p_c, 1.0)).xyz;
+	bool need_world_c = has_xray || ((mist_far_strength > 0.002 || mist_basin_strength > 0.002) && z_c < 175.0);
+	vec3 world_c = need_world_c ? (INV_VIEW_MATRIX * vec4(p_c, 1.0)).xyz : vec3(0.0);
+
 	int near_bg_cardinals = int(z_l - z_c > eff_depth_threshold)
 		+ int(z_r - z_c > eff_depth_threshold)
 		+ int(z_u - z_c > eff_depth_threshold)
@@ -190,43 +289,41 @@ void fragment() {
 		+ int(abs(z_u2 - z_c) < eff_depth_threshold)
 		+ int(abs(z_d2 - z_c) < eff_depth_threshold);
 	bool is_dither_checker = (near_bg_cardinals >= 3) && (same_fg_diags >= 2) && (same_fg_step2 >= 2);
-	bool is_xray_dither_dot = (((xray_active || xray_front_cutaway) && (near_bg_cardinals >= 3)) || is_dither_checker || is_world_pos_in_xray_occluder_zone(world_c));
+	bool is_xray_dither_dot = ((has_xray && (near_bg_cardinals >= 3)) || is_dither_checker || (has_xray && is_world_pos_in_xray_occluder_zone(world_c)));
 
 	bool pinhole_l = (abs(z_l2 - z_c) < eff_depth_threshold) && (abs(z_ul - z_c) < eff_depth_threshold) && (abs(z_dl - z_c) < eff_depth_threshold);
 	bool pinhole_r = (abs(z_r2 - z_c) < eff_depth_threshold) && (abs(z_ur - z_c) < eff_depth_threshold) && (abs(z_dr - z_c) < eff_depth_threshold);
 	bool pinhole_u = (abs(z_u2 - z_c) < eff_depth_threshold) && (abs(z_ul - z_c) < eff_depth_threshold) && (abs(z_ur - z_c) < eff_depth_threshold);
 	bool pinhole_d = (abs(z_d2 - z_c) < eff_depth_threshold) && (abs(z_dl - z_c) < eff_depth_threshold) && (abs(z_dr - z_c) < eff_depth_threshold);
 
-	vec3 n_c = get_view_normal(SCREEN_UV);
+	vec3 n_c = reconstruct_view_normal(p_c, p_l, p_r, p_u, p_d);
 	bool is_silhouette = !is_xray_dither_dot && z_c < 180.0 && (
 		(!pinhole_l && is_depth_edge(n_c, p_l - p_c, eff_depth_threshold)) ||
 		(!pinhole_r && is_depth_edge(n_c, p_r - p_c, eff_depth_threshold)) ||
 		(!pinhole_u && is_depth_edge(n_c, p_u - p_c, eff_depth_threshold)) ||
 		(!pinhole_d && is_depth_edge(n_c, p_d - p_c, eff_depth_threshold))
 	);
-	vec3 n_u = get_view_normal(SCREEN_UV + vec2(0.0, -texel.y));
-	vec3 n_l = get_view_normal(SCREEN_UV + vec2(-texel.x, 0.0));
-	float dn = distance(n_c, n_u) * 0.65 + distance(n_c, n_l) * 0.55;
-	float convex_check = min(dot(n_c, p_u - p_c), dot(n_c, p_l - p_c));
-	bool is_inner_crease = (!is_silhouette) && (!is_xray_dither_dot) && (dn > normal_threshold) && (convex_check < 0.04) && (abs(z_c - z_u) < eff_depth_threshold * 0.65) && (abs(z_c - z_l) < eff_depth_threshold * 0.65) && (z_c < 180.0);
 
-	vec3 final_col = base_col;
 	if (is_silhouette) {
 		float base_luma = dot(base_col, vec3(0.299, 0.587, 0.114));
 		vec3 tinted_ink = mix(outline_color, base_col * 0.36 + outline_color * 0.52, 0.28);
 		final_col = mix(base_col * 0.45, tinted_ink, mix(0.86, 0.94, smoothstep(0.15, 0.65, base_luma)));
-	} else if (!is_xray_dither_dot) {
+	} else if (!is_xray_dither_dot && z_c < 180.0) {
+		vec3 n_u = reconstruct_view_normal(p_u, p_ul, p_ur, p_u2, p_c);
+		vec3 n_l = reconstruct_view_normal(p_l, p_l2, p_c, p_ul, p_dl);
+		float dn = distance(n_c, n_u) * 0.65 + distance(n_c, n_l) * 0.55;
+		float convex_check = min(dot(n_c, p_u - p_c), dot(n_c, p_l - p_c));
+		bool is_inner_crease = (dn > normal_threshold) && (convex_check < 0.04) && (abs(z_c - z_u) < eff_depth_threshold * 0.65) && (abs(z_c - z_l) < eff_depth_threshold * 0.65);
+
 		float cav = 0.0;
 		if (cavity_ao_strength > 0.01 && z_c < 160.0) {
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(-texel.x, 0.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold);
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2( texel.x, 0.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold);
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(0.0, -texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold);
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(0.0,  texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold);
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(-texel.x, -texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold) * 0.75;
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2( texel.x, -texel.y), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold) * 0.75;
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(-texel.x * 2.0, 0.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold) * 0.55;
-			cav += eval_cavity_pair(p_c, n_c, SCREEN_UV + vec2(0.0,  texel.y * 2.0), INV_PROJECTION_MATRIX, INV_VIEW_MATRIX, eff_depth_threshold) * 0.55;
-			cav *= cavity_ao_strength;
+			vec3 n_r = reconstruct_view_normal(p_r, p_c, p_r2, p_ur, p_dr);
+			vec3 n_d = reconstruct_view_normal(p_d, p_dl, p_dr, p_c, p_d2);
+			cav += eval_cavity_analytic(p_c, n_c, p_l, n_l, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
+			cav += eval_cavity_analytic(p_c, n_c, p_r, n_r, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
+			cav += eval_cavity_analytic(p_c, n_c, p_u, n_u, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
+			cav += eval_cavity_analytic(p_c, n_c, p_d, n_d, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
+			cav *= cavity_ao_strength * 1.42;
 		}
 
 		if (cav > 0.58) {
@@ -242,27 +339,67 @@ void fragment() {
 		}
 	}
 
-	// r31 · Forward+ 深度 + 世界坐标重构低洼与远景薄雾 (使用 mv_climate.w 时钟确保暂停帧 100% 确定性，近景人物与描边保持锐利)
 	if ((mist_far_strength > 0.002 || mist_basin_strength > 0.002) && z_c < 175.0) {
 		float rel_depth = z_c - mist_focus_depth;
-		float rel_y = world_c.y - mist_base_y;
-		vec2 w_drift = floor(world_c.xz * 8.0) / 8.0 + vec2(mv_climate.w * 0.08, mv_climate.w * 0.025);
-		float wisp = 0.74 + 0.26 * (vnoise_mist(w_drift * 0.22) * 0.68 + vnoise_mist(w_drift * 0.52 + 11.3) * 0.32);
-
-		// 远景大气薄雾：仅在相机焦点平面后方 >3.8m 渐入，高屋顶/树梢雾气较山谷底更清透
-		float far_env = smoothstep(3.8, 22.5, rel_depth) * mix(1.0, 0.44, smoothstep(0.65, 5.80, rel_y));
-		// 低洼溪谷/池塘轻雾：贴近水洼与低地 (-0.35m .. 1.35m)，且避开最前景人物立足区 (rel_depth > 1.6m 渐入)
-		float basin_env = smoothstep(1.6, 8.8, rel_depth) * (1.0 - smoothstep(-0.32, 1.42, rel_y)) * wisp;
-
-		float mist_amt = clamp(far_env * mist_far_strength + basin_env * mist_basin_strength, 0.0, 0.54);
-		// 保护近中景 #422A2D 1px 描边清晰度，仅对极远景轮廓轻微柔化融入天际
-		if (is_silhouette) {
-			mist_amt *= smoothstep(9.5, 22.0, rel_depth) * 0.46;
+		if (rel_depth > 1.6) {
+			float rel_y = world_c.y - mist_base_y;
+			vec2 w_drift = floor(world_c.xz * 8.0) / 8.0 + vec2(mv_climate.w * 0.08, mv_climate.w * 0.025);
+			float wisp = 0.74 + 0.26 * (vnoise_mist(w_drift * 0.22) * 0.68 + vnoise_mist(w_drift * 0.52 + 11.3) * 0.32);
+			float far_env = smoothstep(3.8, 22.5, rel_depth) * mix(1.0, 0.44, smoothstep(0.65, 5.80, rel_y));
+			float basin_env = smoothstep(1.6, 8.8, rel_depth) * (1.0 - smoothstep(-0.32, 1.42, rel_y)) * wisp;
+			float mist_amt = clamp(far_env * mist_far_strength + basin_env * mist_basin_strength, 0.0, 0.54);
+			if (is_silhouette) {
+				mist_amt *= smoothstep(9.5, 22.0, rel_depth) * 0.46;
+			}
+			float bright_keep = 1.0 - smoothstep(0.76, 0.98, max(final_col.r, max(final_col.g, final_col.b))) * 0.45;
+			final_col = mix(final_col, mist_color, mist_amt * bright_keep);
 		}
-		// 保护夜间暖窗/灯笼高亮核心不被薄雾发灰遮暗
-		float bright_keep = 1.0 - smoothstep(0.76, 0.98, max(final_col.r, max(final_col.g, final_col.b))) * 0.45;
-		final_col = mix(final_col, mist_color, mist_amt * bright_keep);
 	}
 
+	// Fused 442x278 HD-2D Halation, Horizon Air, Velvet Shadow Floor, Split Toning & Vignette
+	if (hd2d_enabled) {
+		vec3 col = final_col;
+		float indoorRoomMask = (indoor_mix > 0.5)
+			? smoothstep(0.014, 0.046, length(col - vec3(0.0902, 0.0706, 0.0627)))
+			: 1.0;
+
+		vec3 bloom = sampleWarmHalation442(SCREEN_UV, texel);
+		vec3 softBloom = (bloom * 0.34) / (vec3(1.0) + bloom * 1.35);
+		col += softBloom * (vec3(1.0) - col * 0.48) * (indoor_mix > 0.5 ? (0.30 + 0.70 * indoorRoomMask) : 1.0);
+
+		if (indoor_mix < 0.5) {
+			float horizonDepth = smoothstep(0.11, 0.0, SCREEN_UV.y);
+			if (horizonDepth > 0.001) {
+				vec3 airDay = mix(vec3(1.00, 0.96, 0.85), vec3(0.86, 0.91, 0.96), rain_mix);
+				vec3 airCol = mix(mix(airDay, vec3(0.98, 0.80, 0.58), dusk_mix), vec3(0.18, 0.27, 0.48), night_mix);
+				col = mix(col, airCol, horizonDepth * mix(0.022, 0.048, max(dusk_mix, rain_mix * 0.5)));
+			}
+		}
+
+		float dayWeight = clamp((1.0 - dusk_mix) * (1.0 - night_mix) * (1.0 - indoor_mix), 0.0, 1.0);
+		float luma = dot(col, vec3(0.299, 0.587, 0.114));
+		float deepShadowMask = (1.0 - smoothstep(0.04, 0.28, luma)) * indoorRoomMask;
+		vec3 shadowFloor = (indoor_mix > 0.5)
+			? vec3(0.018, 0.014, 0.022)
+			: mix(mix(vec3(0.016, 0.022, 0.042), vec3(0.028, 0.018, 0.042), dusk_mix), vec3(0.020, 0.030, 0.056), night_mix);
+		col += shadowFloor * deepShadowMask;
+
+		if (dayWeight > 0.01) {
+			vec3 sCurve = col * col * (3.0 - 2.0 * col);
+			vec3 sunny = mix(col, sCurve, 0.09 * dayWeight);
+			vec3 splitTint = mix(vec3(0.945, 0.985, 1.055), vec3(1.048, 1.024, 0.955), smoothstep(0.20, 0.66, luma));
+			col = sunny * mix(vec3(1.0), splitTint, dayWeight * (1.0 - rain_mix * 0.55));
+		} else if (indoor_mix > 0.5) {
+			vec3 indoorTint = mix(vec3(0.965, 0.955, 1.028), vec3(1.035, 1.010, 0.965), smoothstep(0.24, 0.72, luma));
+			col = mix(col, col * indoorTint, indoorRoomMask);
+		}
+
+		vec2 vd = (SCREEN_UV - vec2(0.5)) * vec2(1.02, 1.12);
+		float vig = smoothstep(1.12, 0.08, dot(vd, vd));
+		float vigFactor = mix(indoor_mix > 0.5 ? 0.90 : 0.92, 1.012, vig);
+		final_col = clamp(mix(col, col * vigFactor, indoor_mix > 0.5 ? indoorRoomMask : 1.0), vec3(0.0), vec3(1.0));
+	}
+
+	}
 	ALBEDO = max(final_col, vec3(0.045, 0.035, 0.032));
 }

@@ -87,6 +87,13 @@ func find_species_by_seed_def(seed_def_id: String) -> String:
 		var pd: Dictionary = plant_defs[k]
 		if String(pd.get("seed_def_id", "")) == want:
 			return String(k)
+	if "tulip" in want and plant_defs.has("tulip"):
+		return "tulip"
+	if "mint" in want and plant_defs.has("herb_mint"):
+		return "herb_mint"
+	var trimmed: String = want.trim_prefix("seed_")
+	if plant_defs.has(trimmed):
+		return trimmed
 	return ""
 
 
@@ -283,9 +290,17 @@ func plant_seed(params: Dictionary) -> Dictionary:
 	if not get_plant_at(puid, slot_idx).is_empty():
 		return {"ok": false, "reason": "slot_occupied"}
 
+	var seed_item_id: String = String(params.get("seed_item_id", "")).strip_edges()
+	var item_ledger_ref: Variant = params.get("item_ledger", null)
+	var owner_id_resolved: String = String(params.get("owner_id", params.get("actor_id", "")))
+	if not seed_item_id.is_empty() and item_ledger_ref != null and item_ledger_ref.has_method("consume_item"):
+		var cons_res: Dictionary = item_ledger_ref.call("consume_item", seed_item_id, owner_id_resolved if not owner_id_resolved.is_empty() else "player")
+		if not bool(cons_res.get("ok", false)):
+			return cons_res
+
 	_plant_seq += 1
 	var plant_id: String = String(params.get("plant_id", "plant_%s_%03d" % [sid, _plant_seq]))
-	var planted_day: int = int(params.get("planted_day", 1))
+	var planted_day: int = int(params.get("planted_day", params.get("day_serial", 1)))
 	var plant_seed_val: int = int(params.get("seed", _stable_hash(plant_id, planted_day * 37 + slot_idx)))
 	var pdef: Dictionary = plant_defs[sid]
 	var traits: Dictionary = {}
@@ -313,7 +328,7 @@ func plant_seed(params: Dictionary) -> Dictionary:
 		"lushness": 1.0,
 		"flower_traits": traits,
 		"seed": plant_seed_val,
-		"owner_id": String(params.get("owner_id", "")),
+		"owner_id": owner_id_resolved,
 	}
 	plants[plant_id] = plant_d
 	return {"ok": true, "plant_id": plant_id, "plant": plant_d.duplicate(true)}

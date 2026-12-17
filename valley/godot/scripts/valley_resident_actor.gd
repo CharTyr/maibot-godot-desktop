@@ -70,6 +70,7 @@ var tex_diag_right_blink: Texture2D
 var tex_diag_left: Texture2D
 var tex_diag_left_blink: Texture2D
 var walk_strips: Dictionary = {}
+var _last_applied_sprite_tex: Texture2D = null
 
 var anchor_hand_front_m: Vector3 = Vector3(0.52, 0.78, 0.28)
 var anchor_hand_side_m: Vector3 = Vector3(0.34, 0.78, 0.22)
@@ -1183,12 +1184,13 @@ func set_occlusion_hint(enabled: bool) -> void:
 		_occlusion_mat = ShaderMaterial.new()
 		_occlusion_mat.shader = preload("res://shaders/resident_occlusion.gdshader")
 		_occlusion_mat.render_priority = 2
-	if enabled and sprite_mat != null:
-		var cur_tex: Texture2D = sprite_mat.get_shader_parameter("sprite_tex") as Texture2D
-		_sync_occlusion_material(cur_tex)
 	var wanted: ShaderMaterial = _occlusion_mat if enabled else null
-	if sprite_mi.material_overlay != wanted:
-		sprite_mi.material_overlay = wanted
+	if sprite_mi.material_overlay == wanted:
+		return
+	if enabled:
+		var cur_tex: Texture2D = _last_applied_sprite_tex if _last_applied_sprite_tex != null else (sprite_mat.get_shader_parameter("sprite_tex") as Texture2D if sprite_mat != null else null)
+		_sync_occlusion_material(cur_tex)
+	sprite_mi.material_overlay = wanted
 
 
 func _refresh_sprite_texture() -> void:
@@ -1262,8 +1264,10 @@ func _refresh_sprite_texture() -> void:
 		if sprite_mi.mesh != _stand_mesh:
 			sprite_mi.mesh = _stand_mesh
 
-	sprite_mat.set_shader_parameter("sprite_tex", chosen)
-	_sync_occlusion_material(chosen)
+	if chosen != _last_applied_sprite_tex:
+		_last_applied_sprite_tex = chosen
+		sprite_mat.set_shader_parameter("sprite_tex", chosen)
+		_sync_occlusion_material(chosen)
 
 
 func _finish_active_navigation(arrived_ok: bool, failure_reason: String = "") -> void:

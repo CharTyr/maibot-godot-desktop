@@ -203,12 +203,35 @@ static func query_walkable_height(
 	return {"valid": allow_flat_fallback, "y": 0.0, "is_water": false, "surface": "flat_ground"}
 
 
-static func _is_capsule_free_at(space: PhysicsDirectSpaceState3D, foot_pos: Vector3, radius: float, height: float) -> bool:
-	var cap: CylinderShape3D = CylinderShape3D.new()
-	var body_h: float = maxf(height - 0.44, 0.65)
+static var _pooled_capsules: Dictionary = {}
+static var _main_shape_qp: PhysicsShapeQueryParameters3D = null
+
+static func _get_pooled_capsule(radius: float, body_h: float) -> CylinderShape3D:
+	var key := Vector2i(int(round(radius * 1000.0)), int(round(body_h * 1000.0)))
+	if _pooled_capsules.has(key):
+		return _pooled_capsules[key]
+	var cap := CylinderShape3D.new()
 	cap.radius = radius
 	cap.height = body_h
-	var qp: PhysicsShapeQueryParameters3D = PhysicsShapeQueryParameters3D.new()
+	_pooled_capsules[key] = cap
+	return cap
+
+static func _is_capsule_free_at(space: PhysicsDirectSpaceState3D, foot_pos: Vector3, radius: float, height: float) -> bool:
+	var body_h: float = maxf(height - 0.44, 0.65)
+	var on_main: bool = (OS.get_thread_caller_id() == OS.get_main_thread_id())
+	var cap: CylinderShape3D
+	var qp: PhysicsShapeQueryParameters3D
+	if on_main:
+		cap = _get_pooled_capsule(radius, body_h)
+		if _main_shape_qp == null:
+			_main_shape_qp = PhysicsShapeQueryParameters3D.new()
+		qp = _main_shape_qp
+		qp.exclude = []
+	else:
+		cap = CylinderShape3D.new()
+		cap.radius = radius
+		cap.height = body_h
+		qp = PhysicsShapeQueryParameters3D.new()
 	qp.shape = cap
 	qp.transform = Transform3D(Basis.IDENTITY, foot_pos + Vector3(0.0, 0.38 + body_h * 0.5, 0.0))
 	qp.collision_mask = MASK_MOVEMENT_OBSTACLES

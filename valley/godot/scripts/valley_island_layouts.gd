@@ -117,12 +117,16 @@ static func _build_grid_spec(layout_id: String) -> Dictionary:
 	match clean_id:
 		"meadow_pond":
 			ramps.append({"cx": 8, "cz": 3, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 4, "cz": 3, "dir": "north", "style": "stone"})
 		"east_cove":
 			ramps.append({"cx": 8, "cz": 4, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 4, "cz": 2, "dir": "north", "style": "stone"})
 		"twin_bank":
 			ramps.append({"cx": 7, "cz": 3, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 3, "cz": 3, "dir": "north", "style": "stone"})
 		"forest_lake":
 			ramps.append({"cx": 9, "cz": 4, "dir": "north", "style": "stone"})
+			ramps.append({"cx": 4, "cz": 4, "dir": "north", "style": "stone"})
 
 	return {
 		"cols": TERRAIN_COLS,
@@ -251,12 +255,12 @@ static func _layout_props(layout_id: String) -> Dictionary:
 					{"id": "tree_oak_lowpoly", "pos": [9.8, 0.0, -3.6], "rot_y": 14.0},
 				],
 				"boulders": [
-					{"pos": [-7.6, 0.0, 4.2], "rot_y": 28.0},
+					{"pos": [-5.6, 0.0, 4.2], "rot_y": 28.0},
 					{"pos": [2.95, 1.32, -8.85], "rot_y": -12.0},
 				],
 				"reeds": [
-					{"pos": [-8.2, 0.0, 6.2], "rot_y": 14.0},
-					{"pos": [-6.4, 0.0, 6.8], "rot_y": -20.0},
+					{"pos": [-6.2, 0.0, 6.2], "rot_y": 14.0},
+					{"pos": [-5.8, 0.0, 8.8], "rot_y": -20.0},
 				],
 				"flowers": [
 					{"pos": [-2.0, 0.0, -3.8], "variant": "default"},

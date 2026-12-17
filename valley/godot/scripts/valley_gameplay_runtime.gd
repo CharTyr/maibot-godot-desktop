@@ -1,5 +1,6 @@
 extends Node
 class_name ValleyGameplayRuntime
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 ## Mai Valley Stage 2 · Unified Gameplay Runtime Assembly
 ## Wires all Stage 1 modules into world_session, drives 1:1 real-time clock,
 ## deterministic weather & 4 pixel world phenomena, visual lighting preview isolation,
@@ -688,7 +689,7 @@ func _handle_fishing_event(ev: Dictionary) -> void:
 		var catch_d: Dictionary = ev.get("catch", ev) as Dictionary if ev.get("catch", null) is Dictionary else ev
 		var spec: Dictionary = catch_d.get("specimen", {}) as Dictionary
 		var enc_d: Dictionary = catch_d.get("encyclopedia", {}) as Dictionary
-		var fish_name: String = String(spec.get("name_zh", "小鱼"))
+		var fish_name: String = String(spec.get("species_name", spec.get("name_zh", "小鱼")))
 		var len_cm: float = float(spec.get("length_mm", 200)) / 10.0
 		var is_rec: bool = bool(enc_d.get("is_new_record", catch_d.get("is_new_record", false)))
 		world_session.record_journal_fact({
@@ -706,6 +707,8 @@ func _handle_fishing_event(ev: Dictionary) -> void:
 				game.get("pocket_hud").call("sync_top_bar")
 		if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("sync_top_bar"):
 			game.get("pocket_hud").call("sync_top_bar")
+		if len_cm >= 26.0 or is_rec:
+			_trigger_nearby_bystander_celebration("happy", "好大一条")
 	fishing_event_emitted.emit(ev)
 
 
@@ -860,7 +863,13 @@ func _tick_active_cooking(dt: float) -> void:
 			var fin_res: Dictionary = world_session.commit_gameplay_op(scene_loader, float(world_session.solar_hour), func() -> Dictionary:
 				return cooking.advance_cooking(did, dt, world_session.item_ledger, world_session.journal_ledger, now_u)
 			)
-			if bool(fin_res.get("completed", false)):
+			if not bool(fin_res.get("ok", false)):
+				var pause_d: Dictionary = cooking.active_dishes.get(did, {})
+				if not pause_d.is_empty():
+					pause_d["status"] = "paused"
+				if game != null and game.get("pocket_hud") != null and game.get("pocket_hud").has_method("show_toast"):
+					game.get("pocket_hud").call("show_toast", "口袋已满，腾出一格就能盛出料理啦")
+			elif bool(fin_res.get("completed", false)):
 				if milestones != null and milestones.has_method("mark_completed"):
 					milestones.call("mark_completed", "first_cook")
 				var dish_name: String = String((fin_res.get("item", {}) as Dictionary).get("title", d.get("recipe_name", "料理")))
@@ -870,6 +879,8 @@ func _tick_active_cooking(dt: float) -> void:
 						hud.call("show_toast", "做好了%s" % dish_name)
 					if hud.has_method("sync_top_bar"):
 						hud.call("sync_top_bar")
+				ToyboxSfx.play("cook_chime", game if game != null else self)
+				_trigger_nearby_bystander_celebration("heart", "好香呀")
 				cooking_completed.emit(fin_res)
 		else:
 			cooking.advance_cooking(did, dt, world_session.item_ledger, world_session.journal_ledger, now_u)
@@ -1170,6 +1181,25 @@ func pitch_camp_tent(world_pos: Vector3) -> Dictionary:
 		if fire_node == null:
 			scene_loader.remove_block_node(tent_node)
 			return {"ok": false, "reason": "campfire_spawn_failed"}
+		var planter_pos: Vector3 = snapped_pos + Vector3(-1.85, 0.0, 1.95)
+		if tg != null and not IslandLayoutsScript.is_flat_dry_level1(Vector2(planter_pos.x, planter_pos.z), tg):
+			planter_pos = camp_pos + Vector3(-1.35, 0.0, 0.0)
+		scene_loader.spawn_block_from_entry({
+			"id": "prop_flowerpots",
+			"inst_uid": "starter_camp_planter_01",
+			"pos": [snappedf(planter_pos.x, 0.01), 0.0, snappedf(planter_pos.z, 0.01)],
+			"rot_y": 12.0,
+			"variant": "default",
+		}, true)
+		if garden != null and garden.get_plot("starter_camp_planter_01").is_empty():
+			garden.register_plot({
+				"plot_uid": "starter_camp_planter_01",
+				"scene_path": ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH,
+				"kind": "planter",
+				"max_slots": 2,
+				"indoor": false,
+				"covered": false,
+			})
 		onboarding.mark_tent_pitched(snapped_pos, camp_pos)
 		if milestones != null and milestones.has_method("mark_completed"):
 			milestones.call("mark_completed", "pitch_tent")
@@ -1299,6 +1329,25 @@ func upgrade_tent_to_cottage() -> Dictionary:
 				"covered": false,
 			})
 
+		if scene_loader.find_record_by_uid("cottage_yard_campfire_01").is_empty():
+			var yard_fire_p: Vector3 = garden_pos + Vector3(2.4, 0.0, -0.8)
+			if tg != null and not IslandLayoutsScript.is_flat_dry_level1(Vector2(yard_fire_p.x, yard_fire_p.z), tg):
+				yard_fire_p = tent_origin + Vector3(3.1, 0.0, 2.4)
+			scene_loader.spawn_block_from_entry({
+				"id": "prop_campfire_warm",
+				"inst_uid": "cottage_yard_campfire_01",
+				"pos": [snappedf(yard_fire_p.x, 0.01), 0.0, snappedf(yard_fire_p.z, 0.01)],
+				"rot_y": 0.0,
+				"variant": "default",
+				"state": {"active_heat": true},
+			}, true)
+
+		if world_session.residents is Dictionary:
+			for r_cid_k in world_session.residents.keys():
+				var r_info_v: Variant = world_session.residents[r_cid_k]
+				if r_info_v is Dictionary and String((r_info_v as Dictionary).get("scene_path", "")) == ValleyWorldTopology.FORMAL_STARTER_TENT_PATH:
+					(r_info_v as Dictionary)["scene_path"] = ValleyWorldTopology.FORMAL_STARTER_COTTAGE_PATH
+
 		var migrated: int = 0
 		if world_session.item_ledger != null:
 			migrated = world_session.item_ledger.migrate_scene_items(
@@ -1334,6 +1383,8 @@ func upgrade_tent_to_cottage() -> Dictionary:
 		if world_visuals != null and world_visuals.has_method("sync_all"):
 			world_visuals.call("sync_all")
 		ThemeUI.play_sfx("success", game)
+		ToyboxSfx.play("cook_chime", game)
+		_trigger_nearby_bystander_celebration("happy", "新家真暖")
 		if game.get("pocket_hud") != null:
 			var hud = game.get("pocket_hud")
 			if hud.has_method("show_toast"):
@@ -1348,6 +1399,15 @@ func upgrade_tent_to_cottage() -> Dictionary:
 # =============================================================================
 # Stage 5C · Forage/Plant Milestone Hooks & Camp Naming Ceremony
 # =============================================================================
+func _trigger_nearby_bystander_celebration(emote_id: String, phrase: String) -> void:
+	if scene_loader == null:
+		return
+	for act in scene_loader.resident_actors:
+		if is_instance_valid(act) and act.active_bubble_info.is_empty():
+			act.show_pixel_bubble(emote_id, phrase, 2.8)
+			break
+
+
 func notify_fruit_picked_up() -> void:
 	if onboarding != null and onboarding.phase == "gather_fruit":
 		onboarding.record_foraged_fruit(1)

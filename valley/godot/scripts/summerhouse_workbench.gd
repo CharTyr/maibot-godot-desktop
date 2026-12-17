@@ -2346,6 +2346,12 @@ func _handle_indoor_decor_click(screen_pos: Vector2, button_idx: int) -> void:
 		mount_dynamic_indoor_window(face2, off_val, hp2.y, indoor_window_style_id, 2.20, "default", true)
 
 
+var _last_extra_xray_cnt: int = 0
+var _last_extra_xray_p1: Vector3 = Vector3.ZERO
+var _last_extra_xray_p2: Vector3 = Vector3.ZERO
+var _last_extra_xray_p3: Vector3 = Vector3.ZERO
+var _last_indoor_xray_probe_sig: int = 0
+
 func _sync_extra_xray_focus_points(extra_pts: Array[Vector3]) -> void:
 	if catalog == null:
 		return
@@ -2353,33 +2359,47 @@ func _sync_extra_xray_focus_points(extra_pts: Array[Vector3]) -> void:
 	var p1: Vector3 = extra_pts[0] if extra_cnt >= 1 else Vector3.ZERO
 	var p2: Vector3 = extra_pts[1] if extra_cnt >= 2 else Vector3.ZERO
 	var p3: Vector3 = extra_pts[2] if extra_cnt >= 3 else Vector3.ZERO
+	if extra_cnt == _last_extra_xray_cnt:
+		if extra_cnt == 0:
+			return
+		if p1.distance_squared_to(_last_extra_xray_p1) < 0.0001 and p2.distance_squared_to(_last_extra_xray_p2) < 0.0001 and p3.distance_squared_to(_last_extra_xray_p3) < 0.0001:
+			return
+	_last_extra_xray_cnt = extra_cnt
+	_last_extra_xray_p1 = p1
+	_last_extra_xray_p2 = p2
+	_last_extra_xray_p3 = p3
 	if catalog.outline_post_mat != null:
 		catalog.outline_post_mat.set_shader_parameter("xray_extra_count", extra_cnt)
 		catalog.outline_post_mat.set_shader_parameter("xray_focus_world_1", p1)
 		catalog.outline_post_mat.set_shader_parameter("xray_focus_world_2", p2)
 		catalog.outline_post_mat.set_shader_parameter("xray_focus_world_3", p3)
-	for key in catalog._mat_pool.keys():
-		var key_s: String = String(key)
-		var parts: PackedStringArray = key_s.split("|")
-		var slot_kind: String = parts[0] if parts.size() > 0 else "palette"
-		var is_ghost_m: bool = ("|ghost" in key_s)
-		var allow_xr: bool = (not is_ghost_m) and (slot_kind != "shadow_gobo")
-		var mat: ShaderMaterial = catalog._mat_pool[key]
+	for info in catalog._mat_entries:
+		var allow_xr: bool = bool(info["allow_xray"])
+		var mat: ShaderMaterial = info["mat"]
 		if mat != null:
 			mat.set_shader_parameter("xray_extra_count", extra_cnt if allow_xr else 0)
-			mat.set_shader_parameter("xray_focus_world_1", p1)
-			mat.set_shader_parameter("xray_focus_world_2", p2)
-			mat.set_shader_parameter("xray_focus_world_3", p3)
+			if extra_cnt > 0:
+				mat.set_shader_parameter("xray_focus_world_1", p1)
+				mat.set_shader_parameter("xray_focus_world_2", p2)
+				mat.set_shader_parameter("xray_focus_world_3", p3)
 
 
 func update_default_view_occluded_resident_xray() -> void:
 	if is_open or catalog == null or pixel_cam == null or scene_loader == null or sub_viewport == null:
 		return
 	if xray_mode == "off" or not scene_loader.is_indoor_scene or scene_loader.resident_actors.is_empty():
+		_last_indoor_xray_probe_sig = 0
 		if catalog._xray_active or catalog._xray_front_cutaway:
 			catalog.update_xray_cutaway(false, Vector3.ZERO, Vector3(0.0, -0.47, -0.88), xray_radius_m, 0.0, false, 999.0)
 		_sync_extra_xray_focus_points([] as Array[Vector3])
 		return
+	var probe_h: int = hash(pixel_cam.global_position.snapped(Vector3(0.03, 0.03, 0.03))) ^ hash(pixel_cam.global_rotation.snapped(Vector3(0.01, 0.01, 0.01)))
+	for act_h in scene_loader.resident_actors:
+		if is_instance_valid(act_h):
+			probe_h = (probe_h * 16777619) ^ hash(act_h.global_position.snapped(Vector3(0.03, 0.03, 0.03)))
+	if probe_h == _last_indoor_xray_probe_sig:
+		return
+	_last_indoor_xray_probe_sig = probe_h
 
 	var w3d: World3D = sub_viewport.find_world_3d()
 	if w3d == null:

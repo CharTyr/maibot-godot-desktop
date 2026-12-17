@@ -14,6 +14,8 @@ var _fruits_root: Node3D = null
 var _fish_shadows_root: Node3D = null
 var _garden_root: Node3D = null
 var _bobbers_root: Node3D = null
+var _cooking_fx_root: Node3D = null
+var _cooking_rigs: Dictionary = {} # station_uid -> { "root": Node3D, "puffs": Array[MeshInstance3D], "t": float }
 
 var _fish_swim_agents: Array[Dictionary] = []
 var _tree_shakes: Dictionary = {} # uid -> { "node": Node3D, "t": float, "dur": float, "orig_rot_z": float }
@@ -49,6 +51,10 @@ func setup(p_game: Control, p_loader: ValleySceneLoader, p_runtime) -> void:
 	_bobbers_root = Node3D.new()
 	_bobbers_root.name = "WorldFishingBobbersRoot"
 	add_child(_bobbers_root)
+
+	_cooking_fx_root = Node3D.new()
+	_cooking_fx_root.name = "WorldCookingFxRoot"
+	add_child(_cooking_fx_root)
 
 	_init_shared_materials()
 
@@ -134,6 +140,8 @@ func _clear_children(n: Node3D) -> void:
 
 func sync_all() -> void:
 	_clear_bobbers()
+	_clear_children(_cooking_fx_root)
+	_cooking_rigs.clear()
 	_sync_fruits()
 	_sync_fish_shadows()
 	_sync_garden_plants()
@@ -200,6 +208,7 @@ func _build_apple_mesh_node(scale_m: float, pickable_ground: bool, fruit_uid: St
 	var bm := BoxMesh.new()
 	bm.size = Vector3(scale_m, scale_m * 0.92, scale_m)
 	body.mesh = bm
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.material_override = _get_palette_mat("roof_berry_red", 1)
 	body.position = Vector3(0.0, scale_m * 0.46, 0.0)
 	root.add_child(body)
@@ -208,6 +217,7 @@ func _build_apple_mesh_node(scale_m: float, pickable_ground: bool, fruit_uid: St
 	var sm := BoxMesh.new()
 	sm.size = Vector3(scale_m * 0.22, scale_m * 0.34, scale_m * 0.22)
 	stem.mesh = sm
+	stem.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	stem.material_override = _get_palette_mat("wood_dark", 1)
 	stem.position = Vector3(0.0, scale_m * 1.0, 0.0)
 	root.add_child(stem)
@@ -216,6 +226,7 @@ func _build_apple_mesh_node(scale_m: float, pickable_ground: bool, fruit_uid: St
 	var lm := BoxMesh.new()
 	lm.size = Vector3(scale_m * 0.42, scale_m * 0.14, scale_m * 0.26)
 	leaf.mesh = lm
+	leaf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	leaf.material_override = _get_palette_mat("foliage_meadow", 0)
 	leaf.position = Vector3(scale_m * 0.22, scale_m * 0.98, 0.0)
 	leaf.rotation_degrees = Vector3(0.0, 18.0, -16.0)
@@ -245,6 +256,8 @@ func play_tree_shake_fx(tree_uid: String) -> void:
 	if rec.is_empty() or not is_instance_valid(rec.get("node", null)):
 		return
 	var tnode: Node3D = rec["node"] as Node3D
+	if scene_loader.has_method("checkout_node_from_batch"):
+		scene_loader.checkout_node_from_batch(tnode)
 	if not _tree_shakes.has(tree_uid):
 		_tree_shakes[tree_uid] = {
 			"node": tnode,
@@ -310,20 +323,26 @@ func _build_fish_shadow_node(cell: Vector2i, length_m: float, idx: int) -> Node3
 	var root := Node3D.new()
 	root.name = "FishShadow_%d_%d" % [cell.x, cell.y]
 
+	var vis := Node3D.new()
+	vis.name = "FishVisual"
+	root.add_child(vis)
+
 	var body := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = Vector3(length_m * 0.42, 0.06, length_m)
 	body.mesh = bm
+	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.material_override = _mat_water_shadow
-	root.add_child(body)
+	vis.add_child(body)
 
 	var tail := MeshInstance3D.new()
 	var tm := BoxMesh.new()
 	tm.size = Vector3(length_m * 0.52, 0.05, length_m * 0.34)
 	tail.mesh = tm
+	tail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	tail.material_override = _mat_water_shadow
 	tail.position = Vector3(0.0, 0.0, -length_m * 0.62)
-	root.add_child(tail)
+	vis.add_child(tail)
 
 	var sb := StaticBody3D.new()
 	sb.collision_layer = ValleyPhysicsContract.LAYER_INTERACTIVE_DEVICE
@@ -332,7 +351,7 @@ func _build_fish_shadow_node(cell: Vector2i, length_m: float, idx: int) -> Node3
 	sb.set_meta("fish_shadow_id", "fish_shadow_%d_%d_%d" % [cell.x, cell.y, idx])
 	var cs := CollisionShape3D.new()
 	var cbox := BoxShape3D.new()
-	cbox.size = Vector3(maxf(0.85, length_m * 2.2), 0.45, maxf(0.85, length_m * 2.2))
+	cbox.size = Vector3(1.75, 0.45, 1.75)
 	cs.shape = cbox
 	cs.position = Vector3(0.0, 0.12, 0.0)
 	sb.add_child(cs)
@@ -504,24 +523,38 @@ func _process(delta: float) -> void:
 	if dt <= 0.0:
 		return
 
-	# 1. Swim pond fish shadows cleanly inside water cells
+	_tick_cooking_simmer_fx(dt)
+
+	# 1. Swim pond fish visuals inside stationary cell colliders (zero physics broadphase BVH churn!)
 	for fa in _fish_swim_agents:
 		var fn: Node3D = fa.get("node", null) as Node3D
 		if fn == null or not is_instance_valid(fn):
 			continue
+		var vis_n: Node3D = fn.get_node_or_null("FishVisual") as Node3D
+		var target_n: Node3D = vis_n if vis_n != null else fn
 		var ph: float = float(fa["phase"]) + dt * float(fa["speed"])
 		fa["phase"] = ph
 		var r: float = float(fa["radius"])
-		var ctr: Vector3 = fa["center"]
-		var nx: float = ctr.x + cos(ph) * r
-		var nz: float = ctr.z + sin(ph * 1.4) * r * 0.72
+		var lx: float = cos(ph) * r
+		var lz: float = sin(ph * 1.4) * r * 0.72
 		var dx: float = -sin(ph) * r
 		var dz: float = cos(ph * 1.4) * r * 0.72 * 1.4
-		fn.position = Vector3(nx, ctr.y, nz)
+		if vis_n != null:
+			vis_n.position = Vector3(lx, 0.0, lz)
+		else:
+			var ctr: Vector3 = fa["center"]
+			fn.position = Vector3(ctr.x + lx, ctr.y, ctr.z + lz)
 		if absf(dx) + absf(dz) > 0.001:
-			fn.rotation.y = atan2(dx, dz)
+			target_n.rotation.y = atan2(dx, dz)
 
-	# 2. Tree shake wobble
+	# 2. Tree shake wobble (fast skip when idle)
+	if not _tree_shakes.is_empty():
+		_tick_tree_shakes(dt)
+	if (runtime != null and runtime.fishing != null and not runtime.fishing.casts.is_empty()) or not _bobber_rigs.is_empty():
+		_sync_fishing_bobbers(dt)
+
+
+func _tick_tree_shakes(dt: float) -> void:
 	var done_shakes: Array[String] = []
 	for uid in _tree_shakes.keys():
 		var rec: Dictionary = _tree_shakes[uid]
@@ -540,9 +573,6 @@ func _process(delta: float) -> void:
 			tnode.rotation.z = float(rec["orig_rot_z"]) + sin(t * 42.0) * 0.065 * decay
 	for dk in done_shakes:
 		_tree_shakes.erase(dk)
-
-	# 3. Active fishing 3D line + bobber sync
-	_sync_fishing_bobbers(dt)
 
 
 func _sync_fishing_bobbers(dt: float) -> void:
@@ -689,6 +719,71 @@ func _resolve_actor_rod_tip(actor_id: String, fallback_wp: Vector3) -> Vector3:
 				var fwd: Vector3 = dir_to_w.normalized() if dir_to_w.length_squared() > 0.01 else Vector3.FORWARD
 				return act.global_position + fwd * 0.95 + Vector3(0.0, 1.52, 0.0)
 	return fallback_wp + Vector3(1.2, 1.6, -0.8)
+
+
+func _tick_cooking_simmer_fx(dt: float) -> void:
+	if _cooking_fx_root == null or scene_loader == null or runtime == null or runtime.cooking == null:
+		return
+	var active_stations: Dictionary = {}
+	var cur_sc: String = scene_loader.current_scene_path
+	for did_k in runtime.cooking.active_dishes.keys():
+		var d: Dictionary = runtime.cooking.active_dishes[did_k]
+		if String(d.get("status", "")) == "cooking" and String(d.get("scene_path", "")) == cur_sc:
+			var suid: String = String(d.get("station_uid", ""))
+			if not suid.is_empty():
+				active_stations[suid] = d
+	for suid_k in active_stations.keys():
+		var s_uid: String = String(suid_k)
+		var st_rec: Dictionary = scene_loader.find_record_by_uid(s_uid)
+		if st_rec.is_empty() or not is_instance_valid(st_rec.get("node", null)):
+			continue
+		var st_node: Node3D = st_rec["node"] as Node3D
+		if not _cooking_rigs.has(s_uid):
+			var rig_root := Node3D.new()
+			rig_root.name = "CookSimmer_" + s_uid
+			var pot_mi := MeshInstance3D.new()
+			var pot_m := BoxMesh.new()
+			pot_m.size = Vector3(0.42, 0.26, 0.42)
+			pot_mi.mesh = pot_m
+			pot_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			pot_mi.material_override = _get_palette_mat("roof_terracotta", 1)
+			pot_mi.position = Vector3(0.0, 0.52, 0.0)
+			rig_root.add_child(pot_mi)
+			var puffs: Array[MeshInstance3D] = []
+			for pi in range(3):
+				var p_mi := MeshInstance3D.new()
+				var pm := BoxMesh.new()
+				pm.size = Vector3(0.16, 0.14, 0.16)
+				p_mi.mesh = pm
+				p_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				p_mi.material_override = _mat_splash
+				rig_root.add_child(p_mi)
+				puffs.append(p_mi)
+			_cooking_fx_root.add_child(rig_root)
+			_cooking_rigs[s_uid] = {"root": rig_root, "puffs": puffs, "t": 0.0}
+		var rig: Dictionary = _cooking_rigs[s_uid]
+		var r_node: Node3D = rig["root"] as Node3D
+		var bid_s: String = String((st_rec.get("data", {}) as Dictionary).get("id", "")).to_lower()
+		var base_y_off: float = 0.08 if "campfire" in bid_s else 0.56
+		r_node.global_position = st_node.global_position + Vector3(0.0, base_y_off, 0.0)
+		var next_t: float = float(rig["t"]) + dt
+		rig["t"] = next_t
+		var puff_arr: Array = rig["puffs"] as Array
+		for pi2 in range(puff_arr.size()):
+			var puff_mi: MeshInstance3D = puff_arr[pi2] as MeshInstance3D
+			var cyc: float = fposmod(next_t * 0.85 + float(pi2) * 0.333, 1.0)
+			puff_mi.position = Vector3(sin(next_t * 2.4 + float(pi2) * 2.1) * 0.12, 0.72 + cyc * 0.85, cos(next_t * 2.0 + float(pi2)) * 0.08)
+			var sc_f: float = sin(cyc * PI)
+			puff_mi.scale = Vector3.ONE * maxf(0.15, sc_f)
+	var stale_st: Array[String] = []
+	for ex_k in _cooking_rigs.keys():
+		if not active_stations.has(ex_k):
+			stale_st.append(String(ex_k))
+	for sk in stale_st:
+		var old_r: Dictionary = _cooking_rigs[sk]
+		if is_instance_valid(old_r.get("root", null)):
+			(old_r["root"] as Node3D).queue_free()
+		_cooking_rigs.erase(sk)
 
 
 func _sample_ground_y(wx: float, wz: float, fallback_y: float = 0.0) -> float:

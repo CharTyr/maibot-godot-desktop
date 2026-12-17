@@ -305,9 +305,11 @@ func blocks_step(start: Vector3, end: Vector3) -> bool:
 	var step := _xz(end - start)
 	if step.is_zero_approx():
 		return false
+	var eff_gap: float = minf(GAP, maxf(0.36, _width - 0.04)) if _side_peer != 0 else GAP
+	var eff_g2: float = eff_gap * eff_gap
 	for q in _nearby:
 		var r := _xz(q - start)
 		var t := clampf(r.dot(step) / step.length_squared(), 0.0, 1.0)
-		if t > 0.0 and (r - step * t).length_squared() < GAP * GAP:
+		if t > 0.0 and (r - step * t).length_squared() < eff_g2:
 			return true
 	return false

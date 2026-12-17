@@ -1625,7 +1625,7 @@
       "mount": "ground",
       "glass_mode": "warm",
       "is_wall_host": false,
-      "is_surface_host": false,
+      "is_surface_host": true,
       "is_flat_floor": false,
       "brushable": false,
       "hidden_in_drawer": false,
@@ -12611,13 +12611,13 @@
           "kind": "chamfer_box",
           "size": [
             0.26,
-            0.20,
+            0.2,
             0.26
           ],
           "pos": [
-            0.40,
-            0.10,
-            0.40
+            0.4,
+            0.1,
+            0.4
           ],
           "rot_deg": [
             0.0,
@@ -12631,13 +12631,13 @@
           "kind": "chamfer_box",
           "size": [
             0.26,
-            0.20,
+            0.2,
             0.26
           ],
           "pos": [
-            -0.40,
-            0.10,
-            0.40
+            -0.4,
+            0.1,
+            0.4
           ],
           "rot_deg": [
             0.0,
@@ -12651,13 +12651,13 @@
           "kind": "chamfer_box",
           "size": [
             0.26,
-            0.20,
+            0.2,
             0.26
           ],
           "pos": [
-            0.40,
-            0.10,
-            -0.40
+            0.4,
+            0.1,
+            -0.4
           ],
           "rot_deg": [
             0.0,
@@ -12671,13 +12671,13 @@
           "kind": "chamfer_box",
           "size": [
             0.26,
-            0.20,
+            0.2,
             0.26
           ],
           "pos": [
-            -0.40,
-            0.10,
-            -0.40
+            -0.4,
+            0.1,
+            -0.4
           ],
           "rot_deg": [
             0.0,
@@ -12749,7 +12749,7 @@
           ],
           "pos": [
             0.0,
-            0.40,
+            0.4,
             0.0
           ],
           "rot_deg": [

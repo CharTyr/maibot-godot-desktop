@@ -189,13 +189,15 @@ void vertex() {
 
 	if (wind_sway) {
 		float clk = mv_climate.w;
-		float gust_env = 0.74 + 0.26 * sin(clk * 0.82 - (world_pos.x * 0.14 + world_pos.z * 0.09));
+		float gust_env = 0.74 + 0.26 * mv_fast_sin(clk * 0.82 - (world_pos.x * 0.14 + world_pos.z * 0.09));
 		float phase = clk * wind_speed + world_pos.x * 1.45 + world_pos.z * 1.15;
 		float mask = smoothstep(0.0, 0.75, VERTEX.y) + smoothstep(1.0, 4.2, VERTEX.y);
 		vec3 push = vec3(1.0, -0.06, 0.39) * valley_gust(world_pos.xz) * wind_amp * 1.32;
-		VERTEX += inverse(mat3(MODEL_MATRIX)) * push * mask;
-		VERTEX.x += (sin(phase) + 0.32 * sin(phase * 2.1 - 0.6)) * wind_amp * gust_env * mask;
-		VERTEX.z += cos(phase * 0.83) * wind_amp * 0.56 * gust_env * mask;
+		mat3 m3 = mat3(MODEL_MATRIX);
+		float inv_s2 = 1.0 / max(dot(m3[0], m3[0]), 0.0001);
+		VERTEX += (transpose(m3) * push) * (inv_s2 * mask);
+		VERTEX.x += (mv_fast_sin(phase) + 0.32 * mv_fast_sin(phase * 2.1 - 0.6)) * wind_amp * gust_env * mask;
+		VERTEX.z += mv_fast_cos(phase * 0.83) * wind_amp * 0.56 * gust_env * mask;
 	}
 }
 

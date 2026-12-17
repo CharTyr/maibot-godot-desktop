@@ -147,6 +147,8 @@ var backpack_grid_canvas: Control
 var bag_portrait_rect: TextureRect
 var bag_title_lbl: Label
 var bag_capacity_lbl: Label
+var btn_bag_holder_toggle: UI.PocketKeyButton = null
+var bag_holder_mode: String = "player"
 var btn_bag_sort: UI.PocketKeyButton
 var bag_hand_panel: UI.PocketLcdPanel
 var bag_hand_vbox: VBoxContainer
@@ -600,6 +602,12 @@ func _time_icon_for_hour(hour_val: float) -> String:
 
 func _char_display_name(cid: String) -> String:
 	var clean := cid.strip_edges().to_lower()
+	if clean == "player":
+		if game != null and game.get("gameplay_runtime") != null and game.gameplay_runtime.onboarding != null:
+			var raw_pn: String = String(game.gameplay_runtime.onboarding.player_name).strip_edges()
+			if not raw_pn.is_empty():
+				return raw_pn
+		return "我"
 	if BUILTIN_CHAR_NAMES_ZH.has(clean):
 		return String(BUILTIN_CHAR_NAMES_ZH[clean])
 	if scene_loader != null and scene_loader.character_registry != null:
@@ -2400,6 +2408,14 @@ func _build_modals() -> void:
 	bag_capacity_lbl = UI.make_label("已放 0 / 20 格", UI.COL_LIGHT_DIM, 12)
 	bag_title_col.add_child(bag_capacity_lbl)
 
+	btn_bag_holder_toggle = UI.PocketKeyButton.new("user", "切换我的口袋与伙伴口袋", false, "mint", Vector2(96, 32), false, "伙伴口袋")
+	btn_bag_holder_toggle.pressed.connect(func() -> void:
+		bag_holder_mode = "resident" if bag_holder_mode == "player" else "player"
+		selected_bag_item_id = ""
+		_rebuild_backpack_modal()
+	)
+	bag_head.add_child(btn_bag_holder_toggle)
+
 	btn_bag_sort = UI.PocketKeyButton.new("sparkle", "整理口袋物品", false, "normal", Vector2(78, 32), false, "整理")
 	btn_bag_sort.pressed.connect(_on_backpack_sort_pressed)
 	bag_head.add_child(btn_bag_sort)
@@ -3445,6 +3461,8 @@ func _set_polaroid_card_visible(vis: bool) -> void:
 
 
 func set_camera_mode(enable: bool) -> void:
+	if game != null and game.has_method("reset_free_cam_zoom"):
+		game.call("reset_free_cam_zoom")
 	if is_camera_mode == enable:
 		if not enable:
 			_restore_camera_ortho_zoom_immediate()
@@ -3742,6 +3760,9 @@ func handle_escape_shortcut() -> bool:
 	if not active_modal.is_empty():
 		open_modal("")
 		return true
+	if milestones_popover != null and milestones_popover.visible:
+		milestones_popover.visible = false
+		return true
 	if is_resident_card_open:
 		set_resident_card_open(false)
 		return true
@@ -3766,13 +3787,19 @@ func _on_thumbnails_ready_refresh(_stats: Dictionary) -> void:
 		_rebuild_backpack_modal()
 
 
-func _active_backpack_holder_id() -> String:
+func _resolve_companion_holder_id() -> String:
 	var act := _resolve_active_resident()
 	if act != null:
 		return act.char_id
 	if not selected_resident_id.is_empty():
 		return selected_resident_id
 	return _default_world_resident_id()
+
+
+func _active_backpack_holder_id() -> String:
+	if _is_formal_world() and bag_holder_mode == "player":
+		return "player"
+	return _resolve_companion_holder_id()
 
 
 func _format_owner_scope_zh(it: Dictionary) -> String:
@@ -3782,6 +3809,8 @@ func _format_owner_scope_zh(it: Dictionary) -> String:
 	if scope == "household":
 		return "家庭共有"
 	var oid := String(it.get("owner_id", "")).strip_edges()
+	if oid.to_lower() == "player":
+		return "我的物品"
 	return ("%s的物品" % _char_display_name(oid)) if not oid.is_empty() else "个人物品"
 
 
@@ -3793,10 +3822,27 @@ func _rebuild_backpack_modal() -> void:
 	var act := _find_live_resident_by_cid(holder_cid)
 	var reg: ValleyCharacterRegistry = scene_loader.character_registry if scene_loader != null else null
 
+	var comp_cid: String = _resolve_companion_holder_id()
+	if btn_bag_holder_toggle != null:
+		btn_bag_holder_toggle.visible = _is_formal_world()
+		var next_lbl_b: String = "伙伴口袋" if holder_cid == "player" else "我的口袋"
+		btn_bag_holder_toggle.display_label = next_lbl_b
+		btn_bag_holder_toggle.text = "   " + next_lbl_b
+		btn_bag_holder_toggle.set_active_mint(holder_cid != "player")
+		btn_bag_holder_toggle.queue_redraw()
 	if bag_portrait_rect != null:
-		bag_portrait_rect.texture = UI.get_character_face_icon(reg, holder_cid)
+		var face_cid: String = comp_cid if holder_cid == "player" else holder_cid
+		bag_portrait_rect.texture = UI.get_character_face_icon(reg, face_cid)
 	if bag_title_lbl != null:
-		bag_title_lbl.text = "%s的随身口袋" % _char_display_name(holder_cid)
+		if holder_cid == "player":
+			var p_name: String = "我"
+			if game != null and game.get("gameplay_runtime") != null and game.gameplay_runtime.onboarding != null:
+				var raw_pn: String = String(game.gameplay_runtime.onboarding.player_name).strip_edges()
+				if not raw_pn.is_empty():
+					p_name = raw_pn
+			bag_title_lbl.text = "%s的随身包" % p_name
+		else:
+			bag_title_lbl.text = "%s的随身口袋" % _char_display_name(holder_cid)
 
 	if ledger == null or scene_loader == null or _is_guest_scene_active():
 		if bag_capacity_lbl != null:
@@ -3993,6 +4039,15 @@ func _rebuild_backpack_inspector(ledger, holder_cid: String, act: ValleyResident
 
 	var cap_id := String(sel_item.get("item_id", ""))
 	var cap_blk := String(sel_item.get("block_id", "prop_book_stack"))
+	var sel_kind_s: String = String(sel_item.get("kind", "")).to_lower()
+	var sel_st_d: Dictionary = sel_item.get("state", {}) if sel_item.get("state", null) is Dictionary else {}
+	var dish_servings: int = int(sel_st_d.get("servings_remaining", 0))
+	if dish_servings > 0:
+		bag_info_vbox.add_child(UI.make_label("余量 %d 份 · 趁热享用" % dish_servings, UI.COL_LIGHT_DIM, 12))
+	if sel_kind_s in ["dish", "drink", "fruit"] or dish_servings > 0:
+		act_row.add_child(_make_bag_action_btn("品尝", func() -> void:
+			_taste_selected_bag_item(cap_id)
+		))
 	if lkind == "backpack":
 		act_row.add_child(_make_bag_action_btn("拿在手上", func() -> void:
 			var r: Dictionary = _commit_hud_item_op(func() -> Dictionary:
@@ -4113,6 +4168,41 @@ func _rebuild_backpack_room_list(ledger, holder_cid: String, act: ValleyResident
 					_refresh_resident_card_contents()
 			))
 		bag_room_vbox.add_child(row)
+
+
+func _taste_selected_bag_item(item_id: String) -> void:
+	var ledger = _get_item_ledger()
+	if ledger == null or game == null or item_id.is_empty():
+		return
+	var it: Dictionary = ledger.get_item(item_id)
+	if it.is_empty():
+		return
+	var rt = game.get("gameplay_runtime")
+	var eater_cid: String = _resolve_companion_holder_id()
+	var eater_act: ValleyResidentActor = _find_live_resident_by_cid(eater_cid)
+	var title_s: String = String(it.get("title", "美食"))
+	var st_d: Dictionary = it.get("state", {}) if it.get("state", null) is Dictionary else {}
+	var did_ok: bool = false
+	if rt != null and rt.cooking != null and (String(it.get("kind", "")) in ["dish", "drink"] or st_d.has("servings_remaining")):
+		var s_res: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+			return rt.cooking.take_serving(it, eater_cid if not eater_cid.is_empty() else "player", ledger)
+		)
+		did_ok = bool(s_res.get("ok", false))
+	elif String(it.get("kind", "")) == "fruit":
+		var f_res: Dictionary = _commit_hud_item_op(func() -> Dictionary:
+			return ledger.consume_item(item_id, "player")
+		)
+		did_ok = bool(f_res.get("ok", false))
+	if did_ok:
+		UI.play_sfx("success", self)
+		if rt != null and rt.resident_needs != null and not eater_cid.is_empty():
+			rt.resident_needs.satisfy_meal(eater_cid, 0.35, 0.25)
+		if eater_act != null and is_instance_valid(eater_act):
+			eater_act.show_pixel_bubble("heart", "真香", 2.4)
+		show_toast("品尝了%s" % title_s)
+		_rebuild_backpack_modal()
+		if is_resident_card_open:
+			_refresh_resident_card_contents()
 
 
 func _on_backpack_item_selected(item_id: String) -> void:

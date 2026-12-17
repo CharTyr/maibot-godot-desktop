@@ -1015,16 +1015,31 @@ func refresh_functional_collider_for_record(rec: Dictionary) -> void:
 		return
 	var d: Dictionary = rec.get("data", {})
 	var uid: String = String(d.get("inst_uid", ""))
+	var bid_low: String = String(d.get("id", "")).to_lower()
 	var cap: Dictionary = rec.get("capabilities", {})
 	var tags: Array = cap.get("tags", [])
 	var actions: Array = cap.get("actions", [])
+	var is_gameplay_target: bool = (
+		"tree_" in bid_low
+		or "bush" in bid_low
+		or "reeds" in bid_low
+		or "market_stall" in bid_low
+		or "shop_stall" in bid_low
+		or "garden_bed" in bid_low
+		or "flowerpot" in bid_low
+		or "potted_herb" in bid_low
+		or "campfire" in bid_low
+		or "cook_counter" in bid_low
+		or "stove" in bid_low
+	)
 	var has_active_affordance: bool = (
-		d.has("custom_capabilities")
+		is_gameplay_target
+		or d.has("custom_capabilities")
 		or tags.has("musical")
 		or tags.has("lighting")
 		or tags.has("thermal")
 		or tags.has("workstation")
-		or (not actions.is_empty() and String((actions[0] as Dictionary).get("id", "")) != "inspect_pulse")
+		or not actions.is_empty()
 	)
 	for sb in bodies:
 		sb.set_meta("inst_uid", uid)
@@ -1850,8 +1865,26 @@ static func collider_layout(block_id: String, b_meta: Dictionary, portal_to: Str
 		]
 	elif block_id == "wood_bridge_3m":
 		layer_bits = 4
+		var deck_z: float = sz.z * 0.78
+		var crown_w: float = sz.x * 0.34
+		var ramp_run: float = (sz.x - crown_w) * 0.5
+		var rise_h: float = 0.526
+		var ramp_hyp: float = sqrt(ramp_run * ramp_run + rise_h * rise_h)
+		var ramp_deg: float = rad_to_deg(atan2(rise_h, ramp_run))
+		var slab_t: float = 0.24
+		var mid_x: float = crown_w * 0.5 + ramp_run * 0.5
+		var mid_y: float = 0.08 + rise_h * 0.5 - cos(deg_to_rad(ramp_deg)) * (slab_t * 0.5)
 		compound_boxes = [
-			{"size": Vector3(sz.x, 0.36, sz.z * 0.78), "center": Vector3(center.x, 0.22, center.z), "rot_deg": Vector3.ZERO, "layers": 4}
+			{"size": Vector3(crown_w + 0.08, slab_t, deck_z), "center": Vector3(center.x, 0.606 - slab_t * 0.5, center.z), "rot_deg": Vector3.ZERO, "layers": 4},
+			{"size": Vector3(ramp_hyp + 0.06, slab_t, deck_z), "center": Vector3(center.x - mid_x, mid_y, center.z), "rot_deg": Vector3(0.0, 0.0, ramp_deg), "layers": 4},
+			{"size": Vector3(ramp_hyp + 0.06, slab_t, deck_z), "center": Vector3(center.x + mid_x, mid_y, center.z), "rot_deg": Vector3(0.0, 0.0, -ramp_deg), "layers": 4},
+		]
+	elif block_id in ["door_oak_entry", "door_double_glass_french"]:
+		var panel_d: float = 0.28
+		var step_d: float = maxf(0.35, max_v.z - 0.22)
+		compound_boxes = [
+			{"size": Vector3(sz.x, maxf(2.2, max_v.y), panel_d), "center": Vector3(center.x, maxf(1.1, max_v.y * 0.5), min_v.z + panel_d * 0.5), "rot_deg": Vector3.ZERO, "layers": 1},
+			{"size": Vector3(sz.x * 0.92, 0.24, step_d), "center": Vector3(center.x, -0.10, 0.22 + step_d * 0.5), "rot_deg": Vector3.ZERO, "layers": 4},
 		]
 
 	var compound := not compound_boxes.is_empty()

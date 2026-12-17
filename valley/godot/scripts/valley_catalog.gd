@@ -4,7 +4,9 @@ class_name ValleyCatalog
 
 var palette_tex: Texture2D
 var toon_shader: Shader
+var toon_opaque_shader: Shader
 var indoor_floor_shader: Shader
+static var _block_id_regex: RegEx = null
 var indoor_floor_mat: ShaderMaterial = null
 var _floor_zone_img: Image = null
 var _floor_zone_tex: ImageTexture = null
@@ -41,6 +43,7 @@ func get_cached_glb_scene(block_id: String) -> PackedScene:
 	return ps
 
 var _mat_pool: Dictionary = {}
+var _mat_entries: Array[Dictionary] = []
 var _mat_base_remaps: Dictionary = {}
 var _cur_is_indoor: bool = false
 var _cur_time_preset: int = 0
@@ -72,6 +75,7 @@ var _xray_front_z: float = 999.0
 func load_all() -> void:
 	palette_tex = load("res://assets/palette/mai_valley_ramps_8x64.png")
 	toon_shader = load("res://shaders/toon_palette.gdshader")
+	toon_opaque_shader = load("res://shaders/toon_palette_opaque.gdshader")
 	indoor_floor_shader = load("res://shaders/indoor_floor.gdshader")
 
 	var pal_txt: String = FileAccess.get_file_as_string("res://assets/palette/palette_lookup.json")
@@ -309,11 +313,9 @@ func update_indoor_daylight_field(
 	_indoor_win_size = padded_sz
 
 	_apply_indoor_daylight_to_floor_mat()
-	for key in _mat_pool.keys():
-		var key_s: String = String(key)
-		var is_ghost: bool = ("|ghost" in key_s)
-		var mat: ShaderMaterial = _mat_pool[key]
-		_apply_indoor_daylight_to_toon_mat(mat, is_ghost)
+	for info in _mat_entries:
+		var mat: ShaderMaterial = info["mat"]
+		_apply_indoor_daylight_to_toon_mat(mat, bool(info["is_ghost"]))
 
 
 func _load_all_ugc_blueprints() -> void:
@@ -362,9 +364,10 @@ static func sanitize_block_id(raw_id: String) -> String:
 	var s: String = raw_id.strip_edges()
 	if s.is_empty() or s.length() > 64 or "/" in s or "\\" in s or ".." in s:
 		return ""
-	var rx: RegEx = RegEx.new()
-	rx.compile("^[a-z0-9_]+$")
-	if rx.search(s) == null:
+	if _block_id_regex == null:
+		_block_id_regex = RegEx.new()
+		_block_id_regex.compile("^[a-z0-9_]+$")
+	if _block_id_regex.search(s) == null:
 		return ""
 	return s
 
@@ -805,16 +808,26 @@ func set_ghost_feedback_state(state_kind: String) -> void:
 		return
 	_cur_ghost_state = state_kind
 	var gp: Array = _ghost_params_for_state(state_kind)
-	for key in _mat_pool.keys():
-		var key_s: String = String(key)
-		if "|ghost" in key_s:
-			var mat: ShaderMaterial = _mat_pool[key]
+	for info in _mat_entries:
+		if bool(info["is_ghost"]):
+			var mat: ShaderMaterial = info["mat"]
 			mat.set_shader_parameter("ghost_tint", gp[0])
 			mat.set_shader_parameter("ghost_mix", float(gp[1]))
 
 
-func _apply_xray_to_mat(mat: ShaderMaterial, slot_kind: String, is_ghost: bool) -> void:
+func _resolve_target_toon_shader(uses_dither: bool, allow_xray: bool) -> Shader:
+	if uses_dither or ((_xray_active or _xray_front_cutaway) and allow_xray) or toon_opaque_shader == null:
+		return toon_shader
+	return toon_opaque_shader
+
+
+func _apply_xray_to_mat(mat: ShaderMaterial, slot_kind: String, is_ghost: bool, uses_dither: bool = false) -> void:
 	var allow_xray: bool = (not is_ghost) and (slot_kind != "shadow_gobo")
+	var wanted_sh: Shader = _resolve_target_toon_shader(uses_dither or is_ghost, allow_xray)
+	if mat.shader != wanted_sh and wanted_sh != null:
+		mat.shader = wanted_sh
+	if not (_xray_active or _xray_front_cutaway) and wanted_sh == toon_opaque_shader:
+		return
 	mat.set_shader_parameter("xray_active", _xray_active and allow_xray)
 	mat.set_shader_parameter("xray_focus_world", _xray_focus_world)
 	mat.set_shader_parameter("xray_cam_fwd", _xray_cam_fwd)
@@ -833,23 +846,26 @@ func update_xray_cutaway(
 	front_cutaway: bool = false,
 	front_z: float = 999.0
 ) -> void:
+	var norm_fwd: Vector3 = cam_fwd.normalized() if cam_fwd.length_squared() > 0.0001 else Vector3(0.0, -0.47, -0.88)
+	var clamped_r: float = clampf(radius_m, 0.85, 7.5)
+	if _xray_active == active and _xray_front_cutaway == front_cutaway:
+		if not active and not front_cutaway:
+			return
+		if _xray_focus_world.distance_squared_to(focus_world) < 0.0001 and _xray_cam_fwd.distance_squared_to(norm_fwd) < 0.0001 and is_equal_approx(_xray_radius_m, clamped_r) and is_equal_approx(_xray_floor_y, floor_y) and is_equal_approx(_xray_front_z, front_z):
+			return
 	_xray_active = active
 	_xray_focus_world = focus_world
-	_xray_cam_fwd = cam_fwd.normalized() if cam_fwd.length_squared() > 0.0001 else Vector3(0.0, -0.47, -0.88)
-	_xray_radius_m = clampf(radius_m, 0.85, 7.5)
+	_xray_cam_fwd = norm_fwd
+	_xray_radius_m = clamped_r
 	_xray_floor_y = floor_y
 	_xray_front_cutaway = front_cutaway
 	_xray_front_z = front_z
 
 	_sync_outline_post_xray()
 
-	for key in _mat_pool.keys():
-		var key_s: String = String(key)
-		var parts: PackedStringArray = key_s.split("|")
-		var slot_kind: String = parts[0] if parts.size() > 0 else "palette"
-		var is_ghost: bool = ("|ghost" in key_s)
-		var mat: ShaderMaterial = _mat_pool[key]
-		_apply_xray_to_mat(mat, slot_kind, is_ghost)
+	for info in _mat_entries:
+		var mat: ShaderMaterial = info["mat"]
+		_apply_xray_to_mat(mat, String(info["slot_kind"]), bool(info["is_ghost"]), bool(info["uses_dither"]))
 
 
 func get_xray_state() -> Dictionary:
@@ -875,8 +891,10 @@ func get_surface_material(slot_kind: String, glass_mode: String, remap_dict: Dic
 		var cached: ShaderMaterial = _mat_pool[cache_key]
 		return cached
 
+	var uses_dither: bool = is_ghost or (slot_kind == "glass" and glass_mode in ["greenhouse", "sky"])
+	var allow_xr: bool = (not is_ghost) and (slot_kind != "shadow_gobo")
 	var mat: ShaderMaterial = ShaderMaterial.new()
-	mat.shader = toon_shader
+	mat.shader = _resolve_target_toon_shader(uses_dither, allow_xr)
 	mat.set_shader_parameter("palette_tex", palette_tex)
 	if is_ghost:
 		var gp: Array = _ghost_params_for_state(_cur_ghost_state)
@@ -885,7 +903,7 @@ func get_surface_material(slot_kind: String, glass_mode: String, remap_dict: Dic
 		mat.set_shader_parameter("alpha_dither", 0.55)
 	else:
 		mat.set_shader_parameter("ghost_mix", 0.0)
-		if slot_kind == "glass" and glass_mode in ["greenhouse", "sky"]:
+		if uses_dither:
 			mat.set_shader_parameter("alpha_dither", 0.78)
 		else:
 			mat.set_shader_parameter("alpha_dither", 1.0)
@@ -894,9 +912,18 @@ func get_surface_material(slot_kind: String, glass_mode: String, remap_dict: Dic
 	_mat_base_remaps[cache_key] = base_copy
 	_apply_effective_remap(mat, slot_kind, base_copy, _cur_is_indoor, _cur_biome_id)
 	_apply_continuous_lighting_to_mat(mat, slot_kind, glass_mode, _cur_dusk_w, _cur_night_w, _cur_is_indoor, _cur_weather_id)
-	_apply_xray_to_mat(mat, slot_kind, is_ghost)
+	_apply_xray_to_mat(mat, slot_kind, is_ghost, uses_dither)
 	_apply_indoor_daylight_to_toon_mat(mat, is_ghost)
 	_mat_pool[cache_key] = mat
+	_mat_entries.append({
+		"key": cache_key,
+		"mat": mat,
+		"slot_kind": slot_kind,
+		"glass_mode": glass_mode,
+		"is_ghost": is_ghost,
+		"uses_dither": uses_dither,
+		"allow_xray": allow_xr,
+	})
 	return mat
 
 
@@ -924,15 +951,13 @@ func apply_continuous_lighting_state(dusk_w: float, night_w: float, is_indoor: b
 
 	_apply_indoor_floor_lighting_params()
 
-	for key in _mat_pool.keys():
-		var key_s: String = String(key)
-		var parts: PackedStringArray = key_s.split("|")
-		var slot_kind: String = parts[0]
-		var glass_mode: String = parts[1]
-		var is_ghost: bool = ("|ghost" in key_s)
-		var mat: ShaderMaterial = _mat_pool[key]
-		var base_remap: Dictionary = _mat_base_remaps.get(key_s, {})
+	for info in _mat_entries:
+		var slot_kind: String = info["slot_kind"]
+		var glass_mode: String = info["glass_mode"]
+		var is_ghost: bool = bool(info["is_ghost"])
+		var mat: ShaderMaterial = info["mat"]
 		if slot_kind == "foliage":
+			var base_remap: Dictionary = _mat_base_remaps.get(String(info["key"]), {})
 			_apply_effective_remap(mat, slot_kind, base_remap, is_indoor, biome_id)
 		_apply_continuous_lighting_to_mat(mat, slot_kind, glass_mode, _cur_dusk_w, _cur_night_w, is_indoor, weather_id)
 		_apply_indoor_daylight_to_toon_mat(mat, is_ghost)

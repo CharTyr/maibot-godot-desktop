@@ -2,7 +2,9 @@ shader_type spatial;
 render_mode diffuse_toon, specular_disabled, cull_disabled;
 #include "res://shaders/nature.gdshaderinc"
 
-// Mai Valley v3 (r31) · 折光卵石焦散清溪、Voronoi 蕾丝岸沫、瀑底飞溅水雾珠、丝滑暖灯倒影与世界锚定雨滴同心水纹着色器
+// Mai Valley Nintendo Edition · Optimized Water Shader + Interactive Player Stone/Bobber 3D Ripples
+// Skips deep-water Voronoi foamBubbleWalls() and deep-water rain-ripple bank_distance() texelFetches,
+// and renders live concentric 3D pixel water ripples when clicking water or casting a fishing line!
 
 uniform vec3 water_foam : source_color = vec3(0.955, 0.980, 0.965);
 uniform vec3 water_shallow : source_color = vec3(0.545, 0.825, 0.925);
@@ -12,6 +14,10 @@ uniform vec3 water_deep : source_color = vec3(0.145, 0.475, 0.645);
 uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
 uniform float time_shade_bias = 0.0;
 uniform float rain_amount : hint_range(0.0, 1.0) = 0.0;
+
+// Interactive toybox water ripples (xy = world_xz, z = progress 0..1, w = max_radius_m)
+uniform int player_ripple_count = 0;
+uniform vec4 player_ripples[4];
 
 varying vec3 v_world_pos;
 varying vec3 v_world_nrm;
@@ -75,13 +81,12 @@ uniform sampler2D land_cells : filter_nearest, repeat_disable;
 uniform vec2 land_origin;
 uniform float land_step = 2.0;
 
-// Read the same editable grid as the meadow. Treat out-of-bounds map borders
-// as solid bank so edge water cells render proper bank foam instead of open seams.
 bool solid_bank(ivec2 cell) {
 	ivec2 extent = textureSize(land_cells, 0);
 	if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, extent))) return true;
 	return texelFetch(land_cells, cell, 0).g < 0.5;
 }
+
 float bank_distance(vec2 xz) {
 	vec2 grid = (xz - land_origin) / land_step;
 	ivec2 c = ivec2(floor(grid));
@@ -100,7 +105,6 @@ float bank_distance(vec2 xz) {
 	return dist;
 }
 
-// r31 · 世界坐标锚定、随雨势密度平滑变化的双层交错同心扩散水纹 (避开垂直跌水与岸边泥地)
 vec2 evalWaterRainRipples(vec2 world_xz, float rain_amt, float shore_px, float t_sec) {
 	if (rain_amt <= 0.004 || shore_px <= 0.85) {
 		return vec2(0.0);
@@ -110,6 +114,7 @@ vec2 evalWaterRainRipples(vec2 world_xz, float rain_amt, float shore_px, float t
 	float master_fade = smoothstep(0.0, 0.11, rain_amt) * shore_gate;
 	float hi = 0.0;
 	float tr = 0.0;
+	bool deep_open_water = (shore_px > 29.0);
 
 	for (int layer = 0; layer < 2; layer++) {
 		float cell_m = (layer == 0) ? 1.12 : 1.56;
@@ -132,16 +137,18 @@ vec2 evalWaterRainRipples(vec2 world_xz, float rain_amt, float shore_px, float t
 				}
 				vec2 jitter = 0.18 + 0.64 * hash22(cid + vec2(epoch * 5.9, float(layer) * 11.3));
 				vec2 drop_xz = (cid + jitter) * cell_m - layer_off;
-				// 确保落点本身也在水体内部而非岸上，避免从陆地往水里冒半圈涟漪
-				if (bank_distance(drop_xz) < 3.4) {
-					continue;
-				}
-				float r = length(q_xz - drop_xz);
 				float max_r = mix(0.38, 0.62, fract(spawn_p * 7.13)) * mix(0.78, 1.05, rain_amt);
 				float cur_r = mix(0.045, max_r, pow(ph, 0.76));
-				if (r > cur_r + 0.095) {
+				vec2 dv = q_xz - drop_xz;
+				float r2 = dot(dv, dv);
+				float lim = cur_r + 0.095;
+				if (r2 > lim * lim) {
 					continue;
 				}
+				if (!deep_open_water && bank_distance(drop_xz) < 3.4) {
+					continue;
+				}
+				float r = sqrt(r2);
 				float env = (1.0 - ph);
 				env *= env;
 				float outer_ring = (1.0 - smoothstep(0.022, 0.068, abs(r - cur_r))) * env;
@@ -190,7 +197,6 @@ void fragment() {
 			float pool_t = (v_uv.y - 0.78) / 0.22;
 			float cells = foamBubbleWalls(vec2(puv.x * 8.0, pool_t * 3.8 - TIME * 2.2));
 			float froth = (1.0 - pool_t * 0.58) * (1.0 - smoothstep(0.10, 0.35, cells));
-			// 瀑底跳动像素水珠微粒 (Splash Droplets)
 			vec2 dropCell = floor(v_uv * grid_res);
 			float dropH = hash21(dropCell + floor(TIME * 7.0) * 13.7);
 			float droplet = (dropH > 0.88 && pool_t < 0.65) ? 0.55 : 0.0;
@@ -242,107 +248,132 @@ void fragment() {
 		water = mix(water, skyRefl, clamp(0.18 + 0.24 * smoothstep(-0.3, 0.6, h0), 0.0, 0.55) * 0.45);
 		water += vec3(0.05, 0.10, 0.12) * smoothstep(0.32, 0.78, h0 * 0.5 + 0.5) * (1.0 - night_approx * 0.5);
 
-		// Cooler depth, broken flecks of autumn canopy and a shaded lip.
-		vec3 basin = autumn_pond ? vec3(0.056,0.205,0.197) : vec3(0.046,0.263,0.345);
+		vec3 basin = autumn_pond ? vec3(0.056, 0.205, 0.197) : vec3(0.046, 0.263, 0.345);
 		water = mix(water, basin, 0.28 + 0.52 * depthNorm);
 		water *= mix(1.0, 0.77, rain_amount);
 		if (autumn_pond) {
-			vec2 ref_uv = wp * vec2(0.048,0.085) + vec2(h0 * 0.23, 0.0);
+			vec2 ref_uv = wp * vec2(0.048, 0.085) + vec2(h0 * 0.23, 0.0);
 			float canopy = vnoise(ref_uv) * 0.72 + vnoise(ref_uv * 2.7) * 0.28;
 			float ochre = smoothstep(0.47, 0.67, canopy) * (1.0 - smoothstep(5.0, 28.0, shorePx));
-			water = mix(water, vec3(0.74,0.41,0.085), ochre * 0.76);
-			vec2 id = floor(wp / vec2(6.0,4.0));
-			if (hash21(id) > 0.78 && shorePx < 16.0 && length(mod(wp,vec2(6,4))-vec2(3,2)) < 1.28) {
-				water = mix(vec3(0.70,0.16,0.025),vec3(1.0,0.63,0.12),hash21(id+2.4));
+			water = mix(water, vec3(0.74, 0.41, 0.085), ochre * 0.76);
+			vec2 id = floor(wp / vec2(6.0, 4.0));
+			if (hash21(id) > 0.78 && shorePx < 16.0 && length(mod(wp, vec2(6, 4)) - vec2(3, 2)) < 1.28) {
+				water = mix(vec3(0.70, 0.16, 0.025), vec3(1.0, 0.63, 0.12), hash21(id + 2.4));
 			}
 		}
-		// Small, submerged stones at the shoreline. Top facets catch the sky.
 		if (shorePx > 0.0 && shorePx < 8.0) {
-			vec2 rock = floor(wp/vec2(7.0,5.0));
+			vec2 rock = floor(wp / vec2(7.0, 5.0));
 			float seed = hash21(rock);
-			vec2 local = mod(wp,vec2(7.0,5.0)) - vec2(3.5,2.5);
-			if (seed > 0.57 && length(local * vec2(0.8,1.3)) < 1.6 + seed*0.8) {
-				vec3 pebble = mix(vec3(0.10,0.16,0.18), vec3(0.57,0.51,0.35),seed);
+			vec2 local = mod(wp, vec2(7.0, 5.0)) - vec2(3.5, 2.5);
+			if (seed > 0.57 && length(local * vec2(0.8, 1.3)) < 1.6 + seed * 0.8) {
+				vec3 pebble = mix(vec3(0.10, 0.16, 0.18), vec3(0.57, 0.51, 0.35), seed);
 				water = mix(water, pebble * (local.y < -0.4 ? 1.3 : 0.60), 0.64);
 			}
 		}
-		vec2 surface = wp / vec2(16.0,10.0);
-		vec2 view_axis = normalize(vec2(INV_VIEW_MATRIX[2].xz) + vec2(0.00001));
-		vec2 across = vec2(view_axis.y,-view_axis.x);
-		float shimmer = h0 * 0.33 + sin(wp.y*5.1 + TIME*3.0)*0.14;
-		for (int i=0; i<crown_count; i++) {
-			vec4 tree = crowns[i];
-			vec2 d = surface-tree.xy;
-			vec2 mirror = vec2(dot(d,across)+shimmer, dot(d,view_axis)-tree.z+h0*0.28);
-			float shade = 1.0-smoothstep(0.76,1.04,length(mirror * vec2(1.0,0.58))/tree.w);
-			vec3 reflection = autumn_pond ? vec3(0.39,0.151,0.04) : vec3(0.019,0.112,0.095);
-			water = mix(water, reflection, shade * (0.44-h0*0.25) * (1.0-0.5*rain_amount));
+		vec2 surface = wp / vec2(16.0, 10.0);
+		if (crown_count > 0) {
+			vec2 view_axis = normalize(vec2(INV_VIEW_MATRIX[2].xz) + vec2(0.00001));
+			vec2 across = vec2(view_axis.y, -view_axis.x);
+			float shimmer = h0 * 0.33 + sin(wp.y * 5.1 + TIME * 3.0) * 0.14;
+			for (int i = 0; i < crown_count; i++) {
+				vec4 tree = crowns[i];
+				vec2 d = surface - tree.xy;
+				if (dot(d, d) > 36.0) continue;
+				vec2 mirror = vec2(dot(d, across) + shimmer, dot(d, view_axis) - tree.z + h0 * 0.28);
+				float shade = 1.0 - smoothstep(0.76, 1.04, length(mirror * vec2(1.0, 0.58)) / tree.w);
+				vec3 reflection = autumn_pond ? vec3(0.39, 0.151, 0.04) : vec3(0.019, 0.112, 0.095);
+				water = mix(water, reflection, shade * (0.44 - h0 * 0.25) * (1.0 - 0.5 * rain_amount));
+			}
 		}
-		water *= mix(vec3(1.0),vec3(0.72,0.84,0.94),valley_cloud(surface));
-		for (int i=0; i<lane_count; i++) {
+		water *= mix(vec3(1.0), vec3(0.72, 0.84, 0.94), valley_cloud(surface));
+		for (int i = 0; i < lane_count; i++) {
 			vec4 lane = fish_lanes[i];
-			vec2 axis = normalize(lane.zw-lane.xy);
-			vec2 side = vec2(axis.y,-axis.x);
-			float a = TIME * (0.66 + float(i)*0.069) + float(i)*2.31;
-			vec2 fish = mix(lane.xy,lane.zw,0.5-0.51*cos(a)) + side * 0.30 * sin(a);
-			vec2 d = surface-fish;
-			if (dot(d,d) < 0.41) {
-				vec2 heading = normalize(axis*sin(a) + side*0.29*cos(a));
-				vec2 q = vec2(dot(d,heading),dot(d,vec2(heading.y,-heading.x)));
-				q.y += 0.06*sin(a*12.0+q.x*6.0)*smoothstep(0.0,0.4,-q.x);
-				float body = 1.0-smoothstep(0.76,1.1,length((q-vec2(0.046,0.0))*vec2(2.92,7.7)));
-				float tail = float(q.x < -0.18 && q.x > -0.47 && abs(q.y) < -0.042-q.x*0.39);
-				water *= 1.0-max(body,tail)*(0.51 + 0.14*cos(a*2.0)) * (1.0-0.5*rain_amount);
+			vec2 axis = normalize(lane.zw - lane.xy);
+			vec2 side = vec2(axis.y, -axis.x);
+			float a = TIME * (0.66 + float(i) * 0.069) + float(i) * 2.31;
+			vec2 fish = mix(lane.xy, lane.zw, 0.5 - 0.51 * cos(a)) + side * 0.30 * sin(a);
+			vec2 d = surface - fish;
+			if (dot(d, d) < 0.41) {
+				vec2 heading = normalize(axis * sin(a) + side * 0.29 * cos(a));
+				vec2 q = vec2(dot(d, heading), dot(d, vec2(heading.y, -heading.x)));
+				q.y += 0.06 * sin(a * 12.0 + q.x * 6.0) * smoothstep(0.0, 0.4, -q.x);
+				float body = 1.0 - smoothstep(0.76, 1.1, length((q - vec2(0.046, 0.0)) * vec2(2.92, 7.7)));
+				float tail = float(q.x < -0.18 && q.x > -0.47 && abs(q.y) < -0.042 - q.x * 0.39);
+				water *= 1.0 - max(body, tail) * (0.51 + 0.14 * cos(a * 2.0)) * (1.0 - 0.5 * rain_amount);
 			}
 		}
 		bool on_float_flora = false;
 		if (autumn_pond && shorePx > 1.0) {
-			vec2 drift = wp - vec2(TIME*1.65, TIME*0.79 + sin(TIME*0.77 + wp.x*0.06)*1.7);
-			float leaf = hash21(floor(drift/vec2(43.0,27.0)));
-			vec2 q = mod(drift,vec2(43.0,27.0)) - vec2(21.0,13.0);
+			vec2 drift = wp - vec2(TIME * 1.65, TIME * 0.79 + sin(TIME * 0.77 + wp.x * 0.06) * 1.7);
+			float leaf = hash21(floor(drift / vec2(43.0, 27.0)));
+			vec2 q = mod(drift, vec2(43.0, 27.0)) - vec2(21.0, 13.0);
 			q.y += q.x * (leaf - 0.52);
-			if (leaf > 0.31 && abs(q.x)*0.46+abs(q.y) < 1.86) {
-				water = mix(vec3(0.73,0.15,0.025),vec3(1.0,0.67,0.11),leaf);
+			if (leaf > 0.31 && abs(q.x) * 0.46 + abs(q.y) < 1.86) {
+				water = mix(vec3(0.73, 0.15, 0.025), vec3(1.0, 0.67, 0.11), leaf);
 				if (q.y > 0.6) water *= 0.6;
 				on_float_flora = true;
 			}
-		}
-		// The autumn garden uses sparse, world-locked pixel lily pads.
-		if (autumn_pond && shorePx > 1.5) {
-			vec2 span = vec2(17.0,12.0);
-			vec2 pad_id = floor(wp/span);
-			vec2 centre = floor((pad_id + 0.40 + hash22(pad_id) * 0.20)*span);
-			float seed = hash21(pad_id + vec2(1.0,7.4));
-			if (seed > 0.72 && bank_distance(centre / vec2(16.0,10.0)) > 10.0) {
-				vec2 local = wp - centre;
-				vec2 uv = local * vec2(1.0,1.55);
-				float r = length(uv);
-				float size = 4.4 + 1.8 * hash21(pad_id);
-				if (r < size + 0.7 && uv.y > 0.0) water *= 0.55;
-				if (r < size && !(uv.x > 0.0 && abs(uv.y) < uv.x*0.36)) {
-					water = uv.y < -size+1.6 ? vec3(0.55,0.65,0.24) : vec3(0.135,0.30,0.105);
-					on_float_flora = true;
-				}
-				if (seed > 0.88) {
-					vec2 petal = abs(local+vec2(1.0,2.0));
-					if (petal.x+petal.y < 4.0) {
-						water = vec3(0.94,0.56,0.57);
+			if (shorePx > 1.5) {
+				vec2 span = vec2(17.0, 12.0);
+				vec2 pad_id = floor(wp / span);
+				vec2 centre = floor((pad_id + 0.40 + hash22(pad_id) * 0.20) * span);
+				float seed = hash21(pad_id + vec2(1.0, 7.4));
+				if (seed > 0.72 && bank_distance(centre / vec2(16.0, 10.0)) > 10.0) {
+					vec2 local = wp - centre;
+					vec2 uv = local * vec2(1.0, 1.55);
+					float r = length(uv);
+					float size = 4.4 + 1.8 * hash21(pad_id);
+					if (r < size + 0.7 && uv.y > 0.0) water *= 0.55;
+					if (r < size && !(uv.x > 0.0 && abs(uv.y) < uv.x * 0.36)) {
+						water = uv.y < -size + 1.6 ? vec3(0.55, 0.65, 0.24) : vec3(0.135, 0.30, 0.105);
 						on_float_flora = true;
 					}
-					if (max(petal.x,petal.y) < 2.0) {
-						water = vec3(1.0,0.92,0.68);
-						on_float_flora = true;
+					if (seed > 0.88) {
+						vec2 petal = abs(local + vec2(1.0, 2.0));
+						if (petal.x + petal.y < 4.0) {
+							water = vec3(0.94, 0.56, 0.57);
+							on_float_flora = true;
+						}
+						if (max(petal.x, petal.y) < 2.0) {
+							water = vec3(1.0, 0.92, 0.68);
+							on_float_flora = true;
+						}
 					}
 				}
 			}
 		}
 
-		// r31 · 水平水面雨滴同心扩散涟漪 (严格避开垂直瀑布面、岸上泥边与睡莲叶片主体)
+		// Rain ripples
 		if (v_world_nrm.y > 0.72 && !on_float_flora && rain_amount > 0.004) {
 			vec2 rip = evalWaterRainRipples(v_world_pos.xz, rain_amount, shorePx, TIME);
 			water *= (1.0 - rip.y * 0.25);
 			vec3 ring_col = mix(mix(water_shallow, water_foam, 0.72), vec3(0.68, 0.82, 0.96), night_approx * 0.45);
 			water = mix(water, ring_col, clamp(rip.x * 0.78, 0.0, 0.84));
+		}
+
+		// Interactive player click / bobber concentric 3D water ripples
+		if (player_ripple_count > 0 && v_world_nrm.y > 0.72 && !on_float_flora && shorePx > 0.4) {
+			vec2 q_xz = (floor(v_world_pos.xz * 16.0) + 0.5) / 16.0;
+			float p_hi = 0.0;
+			float p_tr = 0.0;
+			for (int ri = 0; ri < 4; ri++) {
+				if (ri >= player_ripple_count) break;
+				vec4 pr = player_ripples[ri];
+				float ph = clamp(pr.z, 0.0, 1.0);
+				if (ph >= 0.999) continue;
+				float max_r = max(0.45, pr.w);
+				float cur_r = mix(0.06, max_r, pow(ph, 0.72));
+				float d_r = length(q_xz - pr.xy);
+				if (d_r > cur_r + 0.14) continue;
+				float env = (1.0 - ph) * (1.0 - ph);
+				float r1 = (1.0 - smoothstep(0.025, 0.085, abs(d_r - cur_r))) * env;
+				float r2 = (ph > 0.16) ? ((1.0 - smoothstep(0.025, 0.075, abs(d_r - cur_r * 0.56))) * env * 0.65) : 0.0;
+				float splash_c = (ph < 0.12) ? ((1.0 - smoothstep(0.02, 0.09, d_r)) * (1.0 - ph * 8.0)) : 0.0;
+				p_hi = max(p_hi, max(r1 + r2, splash_c));
+				p_tr = max(p_tr, (1.0 - smoothstep(0.025, 0.085, abs(d_r - max(0.0, cur_r - 0.08)))) * env * 0.55);
+			}
+			water *= (1.0 - p_tr * 0.26);
+			water = mix(water, water_foam, clamp(p_hi * 0.88, 0.0, 0.92));
 		}
 
 		vec2 sparkCell = floor(wp / vec2(3.0, 2.0));
@@ -357,13 +388,15 @@ void fragment() {
 		float excursion = (-0.34 * cos(swashPhase) - 0.08 * cos(2.0 * swashPhase + 0.35)) * 2.2;
 		float swashD = shorePx + excursion + (vnoise(wp * 0.15) - 0.5) * 1.8;
 		float lip = exp(-abs(swashD - 1.6) / 1.35);
-		float foamBand = exp(-abs(swashD - 3.8) / 2.2) * smoothstep(0.38, 0.72, vnoise(wp * 0.18 + vec2(TIME * 0.25, 0.0)));
-		float cells = foamBubbleWalls(wp * 0.24 + vec2(0.0, excursion * 0.32));
+		float foamBand = (abs(swashD - 3.8) < 9.5)
+			? (exp(-abs(swashD - 3.8) / 2.2) * smoothstep(0.38, 0.72, vnoise(wp * 0.18 + vec2(TIME * 0.25, 0.0))))
+			: 0.0;
+		float cells = (foamBand > 0.005) ? foamBubbleWalls(wp * 0.24 + vec2(0.0, excursion * 0.32)) : 1.0;
 		float foamAmt = clamp(lip * 0.92 + foamBand * (1.0 - smoothstep(0.08, 0.26, cells)) * 0.75, 0.0, 1.0);
-		vec3 wet_clay = mix(vec3(0.16,0.11,0.064), vec3(0.44,0.32,0.165), gravel);
+		vec3 wet_clay = mix(vec3(0.16, 0.11, 0.064), vec3(0.44, 0.32, 0.165), gravel);
 		if (hash21(floor(wp * 0.5)) > 0.79) wet_clay *= 1.38;
 		float rim = smoothstep(0.35, 0.68, foamAmt) * (autumn_pond ? 0.18 : 0.42);
-		col = mix(wet_clay, mix(water, water_foam, rim), smoothstep(-0.55,0.55,shorePx));
+		col = mix(wet_clay, mix(water, water_foam, rim), smoothstep(-0.55, 0.55, shorePx));
 	}
 
 	ALBEDO = col;

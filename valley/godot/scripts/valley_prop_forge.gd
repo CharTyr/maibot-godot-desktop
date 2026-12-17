@@ -182,6 +182,32 @@ const EMOTE_ICONS_11X11: Dictionary = {
 		".OOEEOEEOO.",
 		"....ORO....",
 		"..........."
+	],
+	"leaf": [
+		"......OOOO.",
+		"....OOAAAMO",
+		"...OAAMMMMO",
+		"..OAAMAMMMO",
+		"..OAMAMMMO.",
+		"..OAMMMMO..",
+		"..OMMMOO...",
+		".OOMO......",
+		".OO........",
+		"...........",
+		"..........."
+	],
+	"chat": [
+		"..OOOOOOO..",
+		".OWWWWWWWWO",
+		"OWWOOOWWWWO",
+		"OWWWWWWWWWO",
+		"OWWOOOOOWWO",
+		"OWWWWWWWWWO",
+		".OWWWWWWWWO",
+		"..OOOWOOOO.",
+		"..OWWO.....",
+		"..OO.......",
+		"..........."
 	]
 }
 

@@ -57,6 +57,7 @@ func setup(p_catalog: ValleyCatalog, p_mat_ground: ShaderMaterial) -> void:
 
 	grass_mesh_inst = MeshInstance3D.new()
 	grass_mesh_inst.name = "GridGrassCaps"
+	grass_mesh_inst.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	grass_mesh_inst.material_override = mat_ground
 	add_child(grass_mesh_inst)
 
@@ -673,12 +674,20 @@ func rebuild_meshes() -> void:
 				Vector3(x0 - oh_w,        y_top, z1 + oh_s - c_sw),
 				Vector3(x0 - oh_w,        y_top, z0 - oh_n + c_nw)
 			]
-			var center_top: Vector3 = Vector3((x0 + x1) * 0.5, y_top, (z0 + z1) * 0.5)
-			for pi in range(top_pts.size()):
-				var p_cur: Vector3 = top_pts[pi]
-				var p_nxt: Vector3 = top_pts[(pi + 1) % top_pts.size()]
-				if p_cur.distance_squared_to(p_nxt) > 0.0001:
-					_emit_tri(st_grass, center_top, p_cur, p_nxt, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, surf_col, surf_col, surf_col)
+			if cmask == 0:
+				var q0 := Vector3(x0 - oh_w, y_top, z0 - oh_n)
+				var q1 := Vector3(x1 + oh_e, y_top, z0 - oh_n)
+				var q2 := Vector3(x1 + oh_e, y_top, z1 + oh_s)
+				var q3 := Vector3(x0 - oh_w, y_top, z1 + oh_s)
+				_emit_tri(st_grass, q0, q1, q2, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, surf_col, surf_col, surf_col)
+				_emit_tri(st_grass, q0, q2, q3, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, surf_col, surf_col, surf_col)
+			else:
+				var center_top: Vector3 = Vector3((x0 + x1) * 0.5, y_top, (z0 + z1) * 0.5)
+				for pi in range(top_pts.size()):
+					var p_cur: Vector3 = top_pts[pi]
+					var p_nxt: Vector3 = top_pts[(pi + 1) % top_pts.size()]
+					if p_cur.distance_squared_to(p_nxt) > 0.0001:
+						_emit_tri(st_grass, center_top, p_cur, p_nxt, Vector3.UP, Vector2.ZERO, Vector2.ZERO, Vector2.ZERO, surf_col, surf_col, surf_col)
 
 			if c_nw > 0.0:
 				_fill_chamfer_floor_patch(st_grass, st_water, st_cliff, uv_stone_b, cx, cz - 1, cx - 1, cz, Vector3(x0, 0, z0), Vector3(x0 + c_nw, 0, z0), Vector3(x0, 0, z0 + c_nw))
@@ -724,6 +733,9 @@ func rebuild_meshes() -> void:
 	# 外围远景按边界高差自然无缝延展 (消除北侧/南侧/东西两侧人工断层框线与旋转视角裂缝)
 	_build_outer_horizon_apron(st_grass, st_cliff, uv_lip, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b, uv_moss)
 
+	st_grass.index()
+	st_cliff.index()
+	st_water.index()
 	grass_mesh_inst.mesh = st_grass.commit()
 	cliff_mesh_inst.mesh = st_cliff.commit()
 	water_mesh_inst.mesh = st_water.commit()

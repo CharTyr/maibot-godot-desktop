@@ -12,12 +12,17 @@
       "initial_temp_c": 64.0,
       "warmth_boost": 0.28,
       "fullness_boost": 0.36,
-      "sell_price": 30,
+      "sell_price": 34,
       "flavor_zh": "篝火边慢烤出的蜜甜果香，外皮微皱、果肉绵软温热。",
       "block_id": "prop_dish_apple_tart",
       "handheld_prop": "croissant",
       "ingredients": [
-        { "kind": "fruit", "species_id": "apple", "count": 1, "label_zh": "晴风苹果" }
+        {
+          "kind": "fruit",
+          "species_id": "apple",
+          "count": 1,
+          "label_zh": "晴风苹果"
+        }
       ]
     },
     {
@@ -30,13 +35,23 @@
       "initial_temp_c": 62.0,
       "warmth_boost": 0.22,
       "fullness_boost": 0.42,
-      "sell_price": 46,
+      "sell_price": 58,
       "flavor_zh": "酥松塔皮裹着温热焦糖苹果，酸甜柔和。",
       "block_id": "prop_espresso_cake_stand",
       "handheld_prop": "croissant",
       "ingredients": [
-        { "kind": "fruit", "species_id": "apple", "count": 1, "label_zh": "晴风苹果" },
-        { "category": "pantry", "def_id": "flour", "count": 1, "label_zh": "小麦面粉" }
+        {
+          "kind": "fruit",
+          "species_id": "apple",
+          "count": 1,
+          "label_zh": "晴风苹果"
+        },
+        {
+          "category": "pantry",
+          "def_id": "flour",
+          "count": 1,
+          "label_zh": "小麦面粉"
+        }
       ]
     },
     {
@@ -50,12 +65,16 @@
       "initial_temp_c": 78.0,
       "warmth_boost": 0.35,
       "fullness_boost": 0.1,
-      "sell_price": 28,
+      "sell_price": 38,
       "flavor_zh": "入口清润回甘，热气里飘着新鲜薄荷叶的草本清香。",
       "block_id": "prop_teapot_cups",
       "handheld_prop": "tea_cup",
       "ingredients": [
-        { "kind": "herb", "count": 1, "label_zh": "香草叶" }
+        {
+          "kind": "herb",
+          "count": 1,
+          "label_zh": "香草叶"
+        }
       ]
     },
     {
@@ -69,13 +88,22 @@
       "initial_temp_c": 68.0,
       "warmth_boost": 0.3,
       "fullness_boost": 0.56,
-      "sell_price": 68,
+      "sell_price": 76,
       "flavor_zh": "外皮烤得微酥焦香，鱼肉鲜嫩多汁，渗入清淡草本风味。",
       "block_id": "prop_bread_basket",
       "handheld_prop": "croissant",
       "ingredients": [
-        { "kind": "fish", "edible_only": true, "count": 1, "label_zh": "可食用鲜鱼" },
-        { "kind": "herb", "count": 1, "label_zh": "香草叶" }
+        {
+          "kind": "fish",
+          "edible_only": true,
+          "count": 1,
+          "label_zh": "可食用鲜鱼"
+        },
+        {
+          "kind": "herb",
+          "count": 1,
+          "label_zh": "香草叶"
+        }
       ]
     },
     {
@@ -88,13 +116,23 @@
       "initial_temp_c": 46.0,
       "warmth_boost": 0.12,
       "fullness_boost": 0.36,
-      "sell_price": 38,
+      "sell_price": 56,
       "flavor_zh": "烤得微脆的吐司抹上轻盈奶霜，缀满鲜甜多汁的草莓片。",
       "block_id": "prop_espresso_cake_stand",
       "handheld_prop": "croissant",
       "ingredients": [
-        { "kind": "fruit", "species_id": "strawberry", "count": 1, "label_zh": "奶油草莓" },
-        { "category": "pantry", "def_id": "bread", "count": 1, "label_zh": "松软吐司" }
+        {
+          "kind": "fruit",
+          "species_id": "strawberry",
+          "count": 1,
+          "label_zh": "奶油草莓"
+        },
+        {
+          "category": "pantry",
+          "def_id": "bread",
+          "count": 1,
+          "label_zh": "松软吐司"
+        }
       ]
     },
     {
@@ -108,12 +146,17 @@
       "initial_temp_c": 74.0,
       "warmth_boost": 0.4,
       "fullness_boost": 0.46,
-      "sell_price": 44,
+      "sell_price": 48,
       "flavor_zh": "绵密柔滑带着自然清甜，捧在手里暖意顺着指尖散开。",
       "block_id": "prop_teapot_cups",
       "handheld_prop": "tea_cup",
       "ingredients": [
-        { "kind": "ingredient", "species_id": "carrot", "count": 1, "label_zh": "蜜甜胡萝卜" }
+        {
+          "kind": "ingredient",
+          "species_id": "carrot",
+          "count": 1,
+          "label_zh": "蜜甜胡萝卜"
+        }
       ]
     },
     {
@@ -126,13 +169,21 @@
       "initial_temp_c": 24.0,
       "warmth_boost": 0.05,
       "fullness_boost": 0.28,
-      "sell_price": 36,
+      "sell_price": 48,
       "flavor_zh": "脆嫩爽口，鲜花花瓣衬出清冽微甜的田园风味。",
       "block_id": "prop_bread_basket",
       "handheld_prop": "croissant",
       "ingredients": [
-        { "kind": "flower", "count": 1, "label_zh": "可赏鲜花" },
-        { "kind": "ingredient", "count": 1, "label_zh": "新鲜时蔬" }
+        {
+          "kind": "flower",
+          "count": 1,
+          "label_zh": "可赏鲜花"
+        },
+        {
+          "kind": "ingredient",
+          "count": 1,
+          "label_zh": "新鲜时蔬"
+        }
       ]
     },
     {
@@ -145,13 +196,22 @@
       "initial_temp_c": 76.0,
       "warmth_boost": 0.46,
       "fullness_boost": 0.62,
-      "sell_price": 92,
+      "sell_price": 108,
       "flavor_zh": "时蔬与鲜鱼慢火炖煮成奶白浓汤，适合四位同住者围坐分享。",
       "block_id": "prop_teapot_cups",
       "handheld_prop": "tea_cup",
       "ingredients": [
-        { "kind": "ingredient", "count": 2, "label_zh": "新鲜时蔬" },
-        { "kind": "fish", "edible_only": true, "count": 1, "label_zh": "可食用鲜鱼" }
+        {
+          "kind": "ingredient",
+          "count": 2,
+          "label_zh": "新鲜时蔬"
+        },
+        {
+          "kind": "fish",
+          "edible_only": true,
+          "count": 1,
+          "label_zh": "可食用鲜鱼"
+        }
       ]
     }
   ]

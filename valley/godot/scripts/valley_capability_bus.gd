@@ -1,5 +1,6 @@
 extends Node3D
 class_name ValleyCapabilityBus
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 ## Mai Valley v3 (r20) · 100% 玩法解耦的声明式资产功能接口契约、跨资产事件联动总线与 Agent 可编程交互内核
 ## 核心职责:
 ##   1. 功能接口装配 (Capability Contract): 为场上每一件资产 O(1) 分配稳定 inst_uid，合并默认功能族与自定义功能覆写。
@@ -668,6 +669,17 @@ func invoke_asset_action(scene_loader: ValleySceneLoader, target_uid: String, ac
 
 func interact_with_asset_uid(scene_loader: ValleySceneLoader, inst_uid: String) -> String:
 	var res: Dictionary = _execute_asset_action(scene_loader, inst_uid, "interact", {}, 0)
+	if bool(res.get("ok", false)) and scene_loader != null:
+		var rec: Dictionary = scene_loader.find_record_by_uid(inst_uid)
+		if not rec.is_empty():
+			var d: Dictionary = rec.get("data", {})
+			var cap: Dictionary = rec.get("capabilities", {})
+			ToyboxSfx.play_asset_interaction_sfx(
+				String(d.get("id", "")),
+				cap.get("tags", []) as Array,
+				cap.get("state", {}) as Dictionary,
+				scene_loader
+			)
 	return String(res.get("label", "")) if bool(res.get("ok", false)) else ""
 
 

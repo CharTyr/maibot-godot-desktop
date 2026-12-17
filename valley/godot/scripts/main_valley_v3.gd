@@ -1,4 +1,5 @@
 extends Control
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 ## Mai Valley v3 (r20) · 2x2 Bayer 像素棋盘格镂空透视 + 离屏烘焙 32x32 缩略图抽屉/浮动胶囊 + 跨玩家家园 100% 兼容协议 + 100x 性能主引擎
 ## 核心支柱 (r20):
 ##   1. 编辑器视觉与透视收口:
@@ -84,8 +85,21 @@ var time_preset: int = 0
 var solar_hour: float = 10.5
 
 
+var _last_outdoor_occ_hint: int = -1
+var _last_outdoor_occ_actor_cnt: int = -1
+var _free_cam_zoom_factor: float = 1.0
+var _last_hover_probe_pos: Vector2 = Vector2(-999.0, -999.0)
+var performance_tier: String = "quality" # "quality" | "turbo"
+var _turbo_last_sig: int = -1
+var _turbo_ambient_accum: float = 0.0
+var _turbo_force_frames: int = 2
+
 func _exit_tree() -> void:
 	if scene_loader != null:
+		if scene_loader.has_method("_cancel_and_drain_hydration_tasks"):
+			scene_loader._cancel_and_drain_hydration_tasks()
+		if RenderingServer.frame_pre_draw.is_connected(scene_loader._layout_bubbles):
+			RenderingServer.frame_pre_draw.disconnect(scene_loader._layout_bubbles)
 		scene_loader.clear_multimesh_batches(false)
 		scene_loader._mm_styled_mesh_cache.clear()
 	UgcProceduralAssetBuilder.clear_package_cache()
@@ -315,6 +329,7 @@ func _build_viewport_pipeline() -> void:
 	sub_viewport.msaa_3d = Viewport.MSAA_DISABLED
 	sub_viewport.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
 	sub_viewport.use_taa = false
+	sub_viewport.use_debanding = false
 	add_child(sub_viewport)
 
 	upscaler_rect = TextureRect.new()
@@ -370,14 +385,12 @@ func _build_environment_and_lights() -> void:
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color("#171210")
 	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_sky_contribution = 0.0
+	env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
 	env.ambient_light_color = Color("#6E7B90")
 	env.ambient_light_energy = 0.52
 	env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
-	env.glow_enabled = true
-	env.glow_intensity = 0.22
-	env.glow_strength = 0.65
-	env.glow_bloom = 0.03
-	env.glow_hdr_threshold = 1.25
+	env.glow_enabled = false
 
 	world_env = WorldEnvironment.new()
 	world_env.environment = env
@@ -391,8 +404,60 @@ func _build_environment_and_lights() -> void:
 	sun_light.shadow_bias = 0.024
 	sun_light.shadow_normal_bias = 0.92
 	sun_light.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
-	sun_light.directional_shadow_max_distance = 68.0
+	sun_light.directional_shadow_max_distance = 44.0
 	sub_viewport.add_child(sun_light)
+
+
+static var _cached_meadow_noise_lut: ImageTexture = null
+
+static func _lut_hash(ix: int, iy: int, seed_off: int) -> float:
+	var x: int = (ix & 255) + seed_off * 131
+	var y: int = (iy & 255) + seed_off * 977
+	var n: int = (x * 374761393 + y * 668265263) & 0x7FFFFFFF
+	n = ((n ^ (n >> 13)) * 1274126177) & 0x7FFFFFFF
+	return float((n ^ (n >> 16)) & 0xFFFF) / 65535.0
+
+static func _lut_tile_vnoise(px: float, py: float, period: int, seed_off: int) -> float:
+	var ix: int = int(floorf(px))
+	var iy: int = int(floorf(py))
+	var fx: float = px - float(ix)
+	var fy: float = py - float(iy)
+	fx = fx * fx * (3.0 - 2.0 * fx)
+	fy = fy * fy * (3.0 - 2.0 * fy)
+	var x0: int = posmod(ix, period)
+	var y0: int = posmod(iy, period)
+	var x1: int = (x0 + 1) % period
+	var y1: int = (y0 + 1) % period
+	var a: float = _lut_hash(x0, y0, seed_off)
+	var b: float = _lut_hash(x1, y0, seed_off)
+	var c: float = _lut_hash(x0, y1, seed_off)
+	var d: float = _lut_hash(x1, y1, seed_off)
+	return lerpf(lerpf(a, b, fx), lerpf(c, d, fx), fy)
+
+static func _build_meadow_noise_lut() -> ImageTexture:
+	if _cached_meadow_noise_lut != null:
+		return _cached_meadow_noise_lut
+	var sz: int = 128
+	var bytes := PackedByteArray()
+	bytes.resize(sz * sz * 4)
+	var idx: int = 0
+	for y in range(sz):
+		var fy: float = float(y)
+		for x in range(sz):
+			var fx: float = float(x)
+			# Tileable multi-octave turf & clump noise (period 128 texels)
+			var macro_n: float = 0.67 * _lut_tile_vnoise(fx * 0.0625, fy * 0.0625, 8, 1) + 0.33 * _lut_tile_vnoise(fx * 0.125, fy * 0.125, 16, 2)
+			var mid_n: float = _lut_tile_vnoise(fx * 0.25, fy * 0.25, 32, 3)
+			var clump_n: float = 0.67 * _lut_tile_vnoise(fx * 0.125, fy * 0.125, 16, 4) + 0.33 * _lut_tile_vnoise(fx * 0.25, fy * 0.25, 32, 5)
+			var grain_n: float = _lut_hash(x, y, 7)
+			bytes[idx] = clampi(int(roundf(macro_n * 255.0)), 0, 255)
+			bytes[idx + 1] = clampi(int(roundf(mid_n * 255.0)), 0, 255)
+			bytes[idx + 2] = clampi(int(roundf(clump_n * 255.0)), 0, 255)
+			bytes[idx + 3] = clampi(int(roundf(grain_n * 255.0)), 0, 255)
+			idx += 4
+	var img: Image = Image.create_from_data(sz, sz, false, Image.FORMAT_RGBA8, bytes)
+	_cached_meadow_noise_lut = ImageTexture.create_from_image(img)
+	return _cached_meadow_noise_lut
 
 
 func _build_outdoor_terrain() -> void:
@@ -401,6 +466,8 @@ func _build_outdoor_terrain() -> void:
 
 	mat_ground_shared = ShaderMaterial.new()
 	mat_ground_shared.shader = load("res://shaders/meadow_grass.gdshader")
+	mat_ground_shared.set_shader_parameter("meadow_noise_lut", _build_meadow_noise_lut())
+	mat_ground_shared.set_shader_parameter("has_noise_lut", true)
 
 	flat_ground_root = Node3D.new()
 	outdoor_terrain_root.add_child(flat_ground_root)
@@ -409,6 +476,7 @@ func _build_outdoor_terrain() -> void:
 	var pm: PlaneMesh = PlaneMesh.new()
 	pm.size = Vector2(160.0, 160.0)
 	ground.mesh = pm
+	ground.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	ground.material_override = mat_ground_shared
 	flat_ground_root.add_child(ground)
 
@@ -416,6 +484,7 @@ func _build_outdoor_terrain() -> void:
 	var upm: PlaneMesh = PlaneMesh.new()
 	upm.size = Vector2(160.0, 60.0)
 	upper_lawn.mesh = upm
+	upper_lawn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	upper_lawn.position = Vector3(0.0, 0.80, -33.85)
 	upper_lawn.material_override = mat_ground_shared
 	flat_ground_root.add_child(upper_lawn)
@@ -567,9 +636,12 @@ func _apply_saved_audio_settings() -> void:
 		return
 	var amb_muted: bool = bool(world_session.settings.get("ambience_muted", false))
 	var sfx_m: bool = bool(world_session.settings.get("sfx_muted", false))
+	var saved_tier: String = String(world_session.settings.get("performance_tier", "quality"))
 	if nature != null:
 		nature.muted = amb_muted
 	ValleyPocketUiTheme.sfx_muted = sfx_m
+	if saved_tier in ["quality", "turbo"] and saved_tier != performance_tier:
+		set_performance_tier(saved_tier)
 
 
 func _post_scene_loaded_sync() -> void:
@@ -628,6 +700,7 @@ func _post_scene_loaded_sync() -> void:
 	_apply_camera_yaw_immediately(0.0)
 	if workbench != null and workbench.is_open:
 		workbench._refresh_status_text()
+	request_3d_frame(3)
 	if pocket_hud != null:
 		pocket_hud.sync_all_state()
 
@@ -1046,6 +1119,54 @@ func _get_active_window_size() -> Vector2:
 	return get_viewport_rect().size
 
 
+func request_3d_frame(count: int = 2) -> void:
+	_turbo_force_frames = maxi(_turbo_force_frames, count)
+	if sub_viewport != null and performance_tier == "turbo":
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+func set_performance_tier(tier: String) -> void:
+	var clean_t: String = "turbo" if tier.strip_edges().to_lower() == "turbo" else "quality"
+	performance_tier = clean_t
+	var is_turbo: bool = (clean_t == "turbo")
+	if mat_ground_shared != null:
+		mat_ground_shared.set_shader_parameter("turbo_mode", is_turbo)
+	if catalog != null and catalog.outline_post_mat != null:
+		catalog.outline_post_mat.set_shader_parameter("turbo_mode", is_turbo)
+	if upscaler_mat != null:
+		upscaler_mat.set_shader_parameter("hd2d_enabled", not is_turbo)
+	if sun_light != null:
+		sun_light.shadow_enabled = not is_turbo
+	if flora_scatter != null:
+		flora_scatter.visible = not is_turbo
+	if sub_viewport != null:
+		sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE if is_turbo else SubViewport.UPDATE_ALWAYS
+	_turbo_force_frames = 3
+	_turbo_last_sig = -1
+
+
+func _compute_turbo_scene_sig() -> int:
+	var h: int = int(roundf(cam_target_pos.x * 32.0)) ^ (int(roundf(cam_target_pos.z * 32.0)) * 31)
+	h = h ^ (int(roundf(cam_yaw_deg * 20.0)) * 131) ^ (int(roundf(cam_zoom_scale * 200.0)) * 997)
+	h = h ^ (int(roundf(get_effective_render_hour() * 60.0)) * 8191)
+	if scene_loader != null:
+		for act in scene_loader.resident_actors:
+			if is_instance_valid(act):
+				var ap: Vector3 = act.global_position
+				h = (h * 33) ^ int(roundf(ap.x * 16.0)) ^ (int(roundf(ap.y * 16.0)) * 7) ^ (int(roundf(ap.z * 16.0)) * 19)
+				if act.sprite_mi != null and act.sprite_mi.material_override is ShaderMaterial:
+					h = h ^ int(act.state)
+	return h
+
+
+func reset_free_cam_zoom() -> void:
+	_free_cam_zoom_factor = 1.0
+	cam_zoom_scale = 1.0
+	if pixel_cam != null:
+		pixel_cam.size = effective_ortho_size()
+		_snap_camera_to_texel_grid()
+
+
 func effective_ortho_size(zoom_factor: float = cam_zoom_scale) -> float:
 	var vp_h: float = float(sub_viewport.size.y) if (sub_viewport != null and pixelation_enabled) else float(VP_H)
 	var win_sz: Vector2 = _get_active_window_size()
@@ -1294,7 +1415,7 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 	var sun_eul: Vector3 = sun_basis.get_euler()
 	var sun_pitch: float = rad_to_deg(sun_eul.x)
 	var sun_yaw: float = rad_to_deg(sun_eul.y)
-	sun_light.directional_shadow_max_distance = 56.0 if is_in else 68.0
+	sun_light.directional_shadow_max_distance = 36.0 if is_in else 44.0
 
 	var dir_to_sun: Vector3 = sun_basis.z.normalized()
 
@@ -1313,6 +1434,11 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 		upscaler_mat.set_shader_parameter("night_mix", night_w)
 		var out_beam_s: float = lerpf(0.25, 0.38, dusk_w) * (1.0 - night_w) * (0.0 if is_rain_out else 1.0)
 		upscaler_mat.set_shader_parameter("sunbeam_strength", out_beam_s)
+	if catalog != null and catalog.outline_post_mat != null:
+		catalog.outline_post_mat.set_shader_parameter("indoor_mix", 1.0 if is_in else 0.0)
+		catalog.outline_post_mat.set_shader_parameter("rain_mix", rain_amt)
+		catalog.outline_post_mat.set_shader_parameter("dusk_mix", dusk_w)
+		catalog.outline_post_mat.set_shader_parameter("night_mix", night_w)
 
 	var day_sun_c: Color = Color("#C9DCF0") if is_rain_out else (Color("#FFF0DC") if is_arid else Color("#FFF4EA"))
 	var dusk_sun_c: Color = Color("#FFB457")
@@ -1465,6 +1591,11 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 		upscaler_mat.set_shader_parameter("night_mix", night_w)
 		var out_beam_s: float = lerpf(0.25, 0.38, dusk_w) * (1.0 - night_w) * (1.0 - clampf(maxf(live_cover, live_rain), 0.0, 1.0))
 		upscaler_mat.set_shader_parameter("sunbeam_strength", 0.0 if is_in else out_beam_s)
+	if catalog != null and catalog.outline_post_mat != null:
+		catalog.outline_post_mat.set_shader_parameter("indoor_mix", 1.0 if is_in else 0.0)
+		catalog.outline_post_mat.set_shader_parameter("rain_mix", 0.0 if is_in else live_rain)
+		catalog.outline_post_mat.set_shader_parameter("dusk_mix", dusk_w)
+		catalog.outline_post_mat.set_shader_parameter("night_mix", night_w)
 
 	# Forward+ 3D 低处与远景轻雾 (室内严格关闭；无头模式同样维护遥测值供自然状态快照与测试读取)
 	var out_mat: ShaderMaterial = outline_quad.material_override as ShaderMaterial if outline_quad != null else null
@@ -1595,6 +1726,7 @@ func replace_command_resident_id(old_cid: String, new_cid: String) -> void:
 func _light_touch_resident(actor: ValleyResidentActor) -> Dictionary:
 	if actor == null or not is_instance_valid(actor):
 		return {}
+	ToyboxSfx.play_resident_chirp(actor.char_id, self)
 	var perception: Dictionary = actor.react_to_light_touch()
 	if autonomy_director != null and autonomy_director.has_method("record_player_touch_perception"):
 		autonomy_director.record_player_touch_perception(actor, String(perception.get("feedback", "")))
@@ -1664,11 +1796,32 @@ func _raycast_functional_asset(screen_pos: Vector2) -> String:
 
 
 func _process(delta: float) -> void:
+	if performance_tier == "turbo" and sub_viewport != null:
+		_turbo_ambient_accum += delta
+		var cur_sig: int = _compute_turbo_scene_sig()
+		var has_live_fx: bool = (workbench != null and workbench.is_open) or is_mouse_peeking
+		if not has_live_fx and gameplay_runtime != null and gameplay_runtime.world_visuals != null:
+			var wv = gameplay_runtime.world_visuals
+			has_live_fx = (not wv._tree_shakes.is_empty()) or (not wv._bobber_rigs.is_empty()) or (not wv._cooking_rigs.is_empty())
+		var awaiting_draw: bool = not RenderingServer.frame_post_draw.get_connections().is_empty()
+		if awaiting_draw or _turbo_force_frames > 0 or has_live_fx or cur_sig != _turbo_last_sig or _turbo_ambient_accum >= 0.16:
+			if _turbo_force_frames > 0:
+				_turbo_force_frames -= 1
+			_turbo_last_sig = cur_sig
+			_turbo_ambient_accum = 0.0
+			sub_viewport.render_target_update_mode = SubViewport.UPDATE_ONCE
+		else:
+			sub_viewport.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	if workbench != null and scene_loader != null and not scene_loader.is_indoor_scene:
 		var hint := outline_quad.visible and workbench.xray_mode != "off" and not workbench.is_open
-		for actor in scene_loader.resident_actors:
-			if is_instance_valid(actor):
-				actor.set_occlusion_hint(hint)
+		var hint_i: int = 1 if hint else 0
+		var ac_cnt: int = scene_loader.resident_actors.size()
+		if hint_i != _last_outdoor_occ_hint or ac_cnt != _last_outdoor_occ_actor_cnt:
+			_last_outdoor_occ_hint = hint_i
+			_last_outdoor_occ_actor_cnt = ac_cnt
+			for actor in scene_loader.resident_actors:
+				if is_instance_valid(actor):
+					actor.set_occlusion_hint(hint)
 	if _nav_rebake_countdown > 0 and _nav_physics_sync_ticks <= 0:
 		_nav_rebake_countdown -= 1
 		if _nav_rebake_countdown == 0:
@@ -1828,11 +1981,23 @@ func _unhandled_input(event: InputEvent) -> void:
 		_update_mouse_meadow_breeze(mm_breeze.position)
 		_show_passage_hint(mm_breeze.position)
 		if command_input != null and (workbench == null or not workbench.is_open) and (pocket_hud == null or not pocket_hud.is_camera_mode):
+			if mm_breeze.position.distance_squared_to(_last_hover_probe_pos) >= 9.0:
+				_last_hover_probe_pos = mm_breeze.position
+				command_input._update_world_hover_hint(mm_breeze.position)
 			if command_input.handle_mouse_motion_for_rmb(mm_breeze):
 				return
 
 	if event is InputEventMouseButton:
 		var mb_ev: InputEventMouseButton = event as InputEventMouseButton
+		if mb_ev.pressed and (workbench == null or not workbench.is_open) and (pocket_hud == null or not pocket_hud.is_camera_mode):
+			if mb_ev.button_index == MOUSE_BUTTON_WHEEL_UP or mb_ev.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				var step_z: float = -0.09 if mb_ev.button_index == MOUSE_BUTTON_WHEEL_UP else 0.09
+				_free_cam_zoom_factor = clampf(_free_cam_zoom_factor + step_z, 0.72, 1.38)
+				cam_zoom_scale = _free_cam_zoom_factor
+				if pixel_cam != null:
+					pixel_cam.size = effective_ortho_size()
+					_snap_camera_to_texel_grid()
+				return
 		var allow_rmb_peek: bool = (mb_ev.button_index == MOUSE_BUTTON_RIGHT) and (workbench == null or not workbench.is_open)
 		var allow_mmb_peek: bool = (mb_ev.button_index == MOUSE_BUTTON_MIDDLE)
 		if allow_rmb_peek and command_input != null and (pocket_hud == null or not pocket_hud.is_camera_mode):
@@ -1875,6 +2040,14 @@ func _unhandled_input(event: InputEvent) -> void:
 		match kev.keycode:
 			KEY_F7:
 				nature.shortcut(kev.keycode)
+				return
+			KEY_F8:
+				var next_tier: String = "quality" if performance_tier == "turbo" else "turbo"
+				set_performance_tier(next_tier)
+				if world_session != null:
+					world_session.set_setting("performance_tier", next_tier)
+				if pocket_hud != null and pocket_hud.has_method("show_toast"):
+					pocket_hud.call("show_toast", "已开启轻快省电模式" if next_tier == "turbo" else "已恢复细腻画质模式")
 				return
 			KEY_Q, KEY_E:
 				if not workbench.is_open:

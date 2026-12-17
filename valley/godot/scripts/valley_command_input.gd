@@ -1,5 +1,6 @@
 extends Control
 class_name ValleyCommandInput
+const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 ## Mai Valley · Consumer World Command Input, Static Selection Ring, Fishing 4-Beat & Gift Micro-Feedback
 ## Handles left-click world interactions, RMB peek vs quick-click context menu, Shift+RMB queue append,
 ## fishing cast/nibble/bite/CatchCard, resident gift bubbles, and backpack-to-resident item drag.
@@ -10,8 +11,8 @@ const BackpackGridView = preload("res://scripts/valley_backpack_grid_view.gd")
 
 const RMB_DRAG_THRESHOLD_PX: float = 6.0
 const RMB_CLICK_MAX_MS: int = 300
-const FISHING_REEL_WINDOW_SEC: float = 1.15
-const FISHING_AUTO_FALLBACK_SEC: float = 0.85
+const FISHING_REEL_WINDOW_SEC: float = 1.48
+const FISHING_AUTO_FALLBACK_SEC: float = 1.18
 const CATCH_CARD_AUTO_BAG_SEC: float = 6.0
 const DRAG_LONG_HOLD_MS: int = 350
 
@@ -45,6 +46,10 @@ var _bite_auto_reeled: bool = false
 var _water_fx_world_pos: Vector3 = Vector3.ZERO
 var _water_fx_kind: String = "" # "" | "ripple" | "nibble"
 var _water_fx_timer: float = 0.0
+var _last_overlay_draw_sig: int = -1
+var _water_ripples_ring: Array[Vector4] = [Vector4.ZERO, Vector4.ZERO, Vector4.ZERO, Vector4.ZERO]
+var _water_ripple_slot: int = 0
+var _daily_rustle_rewards: Dictionary = {} # "day:uid" -> true
 
 var catch_card: UI.PocketShellPanel = null
 var _catch_art: Control = null
@@ -240,7 +245,13 @@ func _process(delta: float) -> void:
 			_confirm_catch_to_bag()
 
 	_sync_gift_bubble_position()
-	queue_redraw()
+	var sel_act: ValleyResidentActor = game.call("get_command_resident") as ValleyResidentActor if (game != null and game.has_method("get_command_resident")) else null
+	var sel_sp: Vector2 = _world_to_screen(sel_act.global_position).round() if (sel_act != null and is_instance_valid(sel_act)) else Vector2(-9999.0, -9999.0)
+	var drag_sp: Vector2 = _world_to_screen(_drag_hover_actor.global_position).round() if (_drag_hover_actor != null and is_instance_valid(_drag_hover_actor)) else Vector2(-9999.0, -9999.0)
+	var overlay_sig: int = hash(sel_sp) ^ (hash(drag_sp) * 31) ^ (hash(_hover_hint_label) * 131) ^ (hash(_hover_cursor_pos.round()) * 997) ^ int(round(_water_fx_timer * 120.0))
+	if overlay_sig != _last_overlay_draw_sig or _water_fx_timer > 0.0:
+		_last_overlay_draw_sig = overlay_sig
+		queue_redraw()
 
 
 func _draw() -> void:
@@ -387,10 +398,16 @@ func handle_left_click(screen_pos: Vector2) -> bool:
 				scene_loader.capability_bus.interact_with_asset_uid(scene_loader, fn_uid)
 				return true
 
-	# 4. Fallen fruit direct pickup on outdoor ground
+	# 4. Fallen fruit direct pickup or interactive water stone-plop ripple on outdoor ground
 	var hit_ground: Dictionary = _raycast_ground_point(screen_pos)
-	if bool(hit_ground.get("ok", false)) and _try_pickup_nearby_fallen_fruit(hit_ground["pos"]):
-		return true
+	if bool(hit_ground.get("ok", false)):
+		var g_pos: Vector3 = hit_ground["pos"]
+		if _try_pickup_nearby_fallen_fruit(g_pos):
+			return true
+		var w_cell: Vector2i = _find_water_cell_at(g_pos)
+		if w_cell.x >= 0:
+			_trigger_interactive_water_plop(g_pos)
+			return true
 
 	# 5. Empty ground deselect
 	if game.has_method("clear_command_resident"):
@@ -422,12 +439,34 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 				return runtime.foraging.drop_fruit_to_ground(dropped_uid, _ground_y_at_tree(uid))
 			)
 			if bool(d_res.get("ok", false)):
-				UI.play_sfx("press", self)
+				ToyboxSfx.play("apple_drop", self)
 				if runtime.world_visuals != null:
 					runtime.world_visuals.sync_fruits()
 				return true
+		ToyboxSfx.play("tree_rustle", self)
 		if hud != null and hud.has_method("show_toast"):
 			hud.call("show_toast", "果子已经摇落啦")
+		return true
+
+	# Wild scenic trees, bushes & waterside reeds -> tactile rustle + daily hidden Windbell Coin surprise!
+	if ("tree_" in bid or "bush" in bid or "reeds" in bid) and not ("tree_apple" in bid):
+		ToyboxSfx.play("tree_rustle", self)
+		if runtime != null and runtime.world_visuals != null:
+			runtime.world_visuals.play_tree_shake_fx(uid)
+		var r_key: String = "%d:%s" % [day_s, uid]
+		if runtime != null and runtime.economy != null and not _daily_rustle_rewards.has(r_key):
+			_daily_rustle_rewards[r_key] = true
+			if absi(r_key.hash()) % 3 == 0:
+				var bonus_c: int = 5 + (absi(uid.hash()) % 6)
+				runtime.world_session.commit_gameplay_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
+					return runtime.economy.credit("player", bonus_c, "wild_rustle")
+				)
+				UI.play_sfx("coin", self)
+				if hud != null:
+					if hud.has_method("show_toast"):
+						hud.call("show_toast", "草叶间掉出了 %d 枚风铃币" % bonus_c)
+					if hud.has_method("sync_top_bar"):
+						hud.call("sync_top_bar")
 		return true
 
 	# Market stall -> open Shop modal
@@ -455,7 +494,7 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 					return runtime.garden.harvest_plant(pid_h, "player", false, runtime.world_session.item_ledger, day_s)
 				)
 				if bool(h_res.get("ok", false)):
-					UI.play_sfx("success", self)
+					ToyboxSfx.play("crop_pluck", self)
 					if runtime.world_visuals != null:
 						runtime.world_visuals.sync_garden_plants()
 					if hud != null and hud.has_method("show_toast"):
@@ -484,7 +523,7 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 				return last_w
 			)
 			if bool(w_res.get("ok", false)):
-				UI.play_sfx("success", self)
+				ToyboxSfx.play("water_pour", self)
 				if runtime.world_visuals != null:
 					runtime.world_visuals.sync_garden_plants()
 				if hud != null and hud.has_method("show_toast"):
@@ -496,7 +535,10 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 		if empty_slot >= 0:
 			var seed_item: Dictionary = _find_player_seed_item()
 			if not seed_item.is_empty():
-				var sp_id: String = runtime.garden.find_species_by_seed_def(String(seed_item.get("definition_id", "")))
+				var seed_st: Dictionary = seed_item.get("state", {}) if seed_item.get("state", null) is Dictionary else {}
+				var sp_id: String = String(seed_st.get("plant_species_id", "")).strip_edges()
+				if sp_id.is_empty():
+					sp_id = runtime.garden.find_species_by_seed_def(String(seed_item.get("definition_id", "")))
 				if not sp_id.is_empty():
 					var p_res: Dictionary = runtime.world_session.commit_gameplay_op(scene_loader, float(runtime.world_session.solar_hour), func() -> Dictionary:
 						return runtime.garden.plant_seed({
@@ -516,7 +558,7 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 						if runtime.has_method("notify_garden_planted"):
 							runtime.call("notify_garden_planted")
 						if hud != null and hud.has_method("show_toast"):
-							hud.call("show_toast", "已种下")
+							hud.call("show_toast", "种下了%s" % String(seed_item.get("title", "种子")).replace("种子包", "").replace("球根", ""))
 						return true
 			else:
 				UI.play_sfx("tab", self)
@@ -539,7 +581,8 @@ func _find_player_seed_item() -> Dictionary:
 			continue
 		for it in runtime.world_session.item_ledger.get_backpack_items_for(holder_id):
 			var def_id: String = String(it.get("definition_id", ""))
-			if def_id.begins_with("seed_"):
+			var ikind: String = String(it.get("kind", "")).to_lower()
+			if ikind == "seed" or def_id.begins_with("seed_"):
 				return it
 	return {}
 
@@ -1063,6 +1106,23 @@ func _raycast_ground_point(screen_pos: Vector2, plane_y: float = 0.0) -> Diction
 	return {"ok": true, "pos": ro + rd * t_val}
 
 
+func _trigger_interactive_water_plop(world_pos: Vector3) -> void:
+	ToyboxSfx.play("water_plop", self, 0.08)
+	_water_fx_world_pos = Vector3(world_pos.x, -0.18, world_pos.z)
+	_water_fx_kind = "ripple"
+	_water_fx_timer = 0.90
+	var tg = game.get("terrain_grid") if game != null else null
+	if tg != null and tg.get("mat_water") != null:
+		var now_t: float = float(Time.get_ticks_msec()) / 1000.0
+		_water_ripples_ring[_water_ripple_slot % 4] = Vector4(world_pos.x, world_pos.z, now_t, 1.0)
+		_water_ripple_slot += 1
+		var packed := PackedVector4Array()
+		for rv in _water_ripples_ring:
+			packed.append(rv)
+		(tg.mat_water as ShaderMaterial).set_shader_parameter("player_ripples", packed)
+	queue_redraw()
+
+
 func _find_water_cell_at(world_pos: Vector3) -> Vector2i:
 	if game == null or scene_loader == null or scene_loader.is_indoor_scene:
 		return Vector2i(-999, -999)
@@ -1175,7 +1235,7 @@ func show_catch_card(ev: Dictionary) -> void:
 	_active_catch_data = catch_d.duplicate(true)
 	var spec: Dictionary = catch_d.get("specimen", {}) as Dictionary
 	var enc_d: Dictionary = catch_d.get("encyclopedia", {}) as Dictionary
-	var fish_name: String = String(spec.get("name_zh", "溪鱼"))
+	var fish_name: String = String(spec.get("species_name", spec.get("name_zh", "溪鱼")))
 	var sp_id: String = String(spec.get("species_id", ""))
 	var p_var: String = String(spec.get("pattern_variant", "default"))
 	var len_cm: float = float(spec.get("length_mm", 220)) / 10.0

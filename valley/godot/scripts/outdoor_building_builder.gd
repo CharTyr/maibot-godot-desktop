@@ -463,6 +463,7 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 			uv_trim, uv_accent, uv_plinth_a, uv_plinth_b, clampf(float(spec.get("stair_width_m", 0.94)), 0.94, 2.60)
 		)
 
+	st.index()
 	var mesh: ArrayMesh = st.commit()
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.mesh = mesh
@@ -474,27 +475,31 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 	# 4. 真实 3D 物理碰撞体积挂载 (幽灵预览态跳过全部 StaticBody3D 碰撞体，防止放置射线自遮挡!)
 	if not ghost_mode:
 		_add_bldg_collider(root, "RoofSurface", Vector3(top_w * 0.90, 0.24, top_d * 0.90), Vector3(0.0, roof_walk_y - 0.10, 0.0), 4, bldg_id, "roof", "")
-		var solid_mask: int = 1 | 32 | (16 if not portal_to.is_empty() else 0)
+		var solid_mask: int = 1 | 32
+		if not portal_to.is_empty():
+			var door_w: float = clampf(width_x * 0.42, 1.75, 2.45)
+			var door_h: float = minf(floor_h * 0.82, 2.65)
+			_add_bldg_collider(root, "DoorPortalTrigger", Vector3(door_w, door_h, 0.86), Vector3(0.0, plinth_h + door_h * 0.5, depth_z * 0.5 + 0.12), 16, bldg_id, "doorway", portal_to)
 		if pass_through_arch:
 			var wing_cw: float = (top_w - arch_w) * 0.5
 			var wing_cx2: float = arch_w * 0.5 + wing_cw * 0.5
 			var over_h: float = maxf(cur_y - arch_h, 0.5)
-			_add_bldg_collider(root, "BuildingWingL", Vector3(wing_cw, cur_y, top_d), Vector3(-wing_cx2, cur_y * 0.5, 0.0), solid_mask, bldg_id, "body", portal_to)
-			_add_bldg_collider(root, "BuildingWingR", Vector3(wing_cw, cur_y, top_d), Vector3(wing_cx2, cur_y * 0.5, 0.0), solid_mask, bldg_id, "body", portal_to)
-			_add_bldg_collider(root, "BuildingArchTop", Vector3(arch_w, over_h, top_d), Vector3(0.0, arch_h + over_h * 0.5, 0.0), solid_mask, bldg_id, "body", portal_to)
+			_add_bldg_collider(root, "BuildingWingL", Vector3(wing_cw, cur_y, top_d), Vector3(-wing_cx2, cur_y * 0.5, 0.0), solid_mask, bldg_id, "body", "")
+			_add_bldg_collider(root, "BuildingWingR", Vector3(wing_cw, cur_y, top_d), Vector3(wing_cx2, cur_y * 0.5, 0.0), solid_mask, bldg_id, "body", "")
+			_add_bldg_collider(root, "BuildingArchTop", Vector3(arch_w, over_h, top_d), Vector3(0.0, arch_h + over_h * 0.5, 0.0), solid_mask, bldg_id, "body", "")
 		elif recessed_porch:
 			var f1_top: float = plinth_h + floor_h
 			var rear_dc: float = maxf(depth_z - porch_d, 1.2)
 			var sb_wc: float = (width_x - porch_w) * 0.5
 			var sb_xc: float = porch_w * 0.5 + sb_wc * 0.5
-			_add_bldg_collider(root, "BuildingRearCore", Vector3(width_x, f1_top, rear_dc), Vector3(0.0, f1_top * 0.5, -depth_z * 0.5 + rear_dc * 0.5), solid_mask, bldg_id, "body", portal_to)
-			_add_bldg_collider(root, "BuildingPorchBayL", Vector3(sb_wc, f1_top, porch_d), Vector3(-sb_xc, f1_top * 0.5, depth_z * 0.5 - porch_d * 0.5), solid_mask, bldg_id, "body", portal_to)
-			_add_bldg_collider(root, "BuildingPorchBayR", Vector3(sb_wc, f1_top, porch_d), Vector3( sb_xc, f1_top * 0.5, depth_z * 0.5 - porch_d * 0.5), solid_mask, bldg_id, "body", portal_to)
-			_add_bldg_collider(root, "PorchWalkFloor", Vector3(porch_w, plinth_h, porch_d + 0.36), Vector3(0.0, plinth_h * 0.5, depth_z * 0.5 - porch_d * 0.5 + 0.16), 4, bldg_id, "porch", portal_to)
+			_add_bldg_collider(root, "BuildingRearCore", Vector3(width_x, f1_top, rear_dc), Vector3(0.0, f1_top * 0.5, -depth_z * 0.5 + rear_dc * 0.5), solid_mask, bldg_id, "body", "")
+			_add_bldg_collider(root, "BuildingPorchBayL", Vector3(sb_wc, f1_top, porch_d), Vector3(-sb_xc, f1_top * 0.5, depth_z * 0.5 - porch_d * 0.5), solid_mask, bldg_id, "body", "")
+			_add_bldg_collider(root, "BuildingPorchBayR", Vector3(sb_wc, f1_top, porch_d), Vector3( sb_xc, f1_top * 0.5, depth_z * 0.5 - porch_d * 0.5), solid_mask, bldg_id, "body", "")
+			_add_bldg_collider(root, "PorchWalkFloor", Vector3(porch_w, plinth_h, porch_d + 0.36), Vector3(0.0, plinth_h * 0.5, depth_z * 0.5 - porch_d * 0.5 + 0.16), 4 | (16 if not portal_to.is_empty() else 0), bldg_id, "porch", portal_to)
 			if cur_y > f1_top + 0.2:
-				_add_bldg_collider(root, "BuildingUpperBody", Vector3(top_w, cur_y - f1_top, top_d), Vector3(0.0, f1_top + (cur_y - f1_top) * 0.5, 0.0), solid_mask, bldg_id, "body", portal_to)
+				_add_bldg_collider(root, "BuildingUpperBody", Vector3(top_w, cur_y - f1_top, top_d), Vector3(0.0, f1_top + (cur_y - f1_top) * 0.5, 0.0), solid_mask, bldg_id, "body", "")
 		else:
-			_add_bldg_collider(root, "BuildingSolidBody", Vector3(top_w, cur_y, top_d), Vector3(0.0, cur_y * 0.5, 0.0), solid_mask, bldg_id, "body", portal_to)
+			_add_bldg_collider(root, "BuildingSolidBody", Vector3(top_w, cur_y, top_d), Vector3(0.0, cur_y * 0.5, 0.0), solid_mask, bldg_id, "body", "")
 
 		if bool(wing_info.get("active", false)):
 			var w_mode_c: String = String(wing_info.get("mode", "none"))
@@ -503,7 +508,7 @@ static func build_building_node(spec: Dictionary, catalog: ValleyCatalog, is_sel
 			var w_cx: float = float(wing_info["cx"])
 			var w_cz: float = float(wing_info["cz"])
 			var w_h: float = plinth_h + float(int(wing_info["floors"])) * floor_h
-			_add_bldg_collider(root, "WingSolidBody", Vector3(w_w, w_h, w_d), Vector3(w_cx, w_h * 0.5, w_cz), solid_mask, bldg_id, "body", portal_to)
+			_add_bldg_collider(root, "WingSolidBody", Vector3(w_w, w_h, w_d), Vector3(w_cx, w_h * 0.5, w_cz), solid_mask, bldg_id, "body", "")
 			# 副翼双坡屋顶为装饰性坡顶 (非可行走露台)，不挂 Layer 4，仅保留实体阻挡与建筑点选!
 			_add_bldg_collider(root, "WingRoofSurface", Vector3(w_w * 0.88, 0.22, w_d * 0.88), Vector3(w_cx, w_h + roof_h * 0.38, w_cz), 1 | 32, bldg_id, "roof", "")
 			if w_mode_c == "rear_t":

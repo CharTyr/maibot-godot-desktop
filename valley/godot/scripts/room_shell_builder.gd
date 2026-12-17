@@ -778,6 +778,7 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 		_st_add_box(floor_st, Vector3(2.54, 0.08, 0.96), Vector3(door_x, -0.04, hz + 0.44), Vector2(0.5, 0.5))
 	var floor_mi: MeshInstance3D = MeshInstance3D.new()
 	floor_mi.name = "IndoorArtisanFloor"
+	floor_st.index()
 	floor_mi.mesh = floor_st.commit()
 	floor_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	var floor_mat: ShaderMaterial = catalog.get_indoor_floor_material(floor_style, hx, hz, door_x, floor_zones, fw)
@@ -1036,6 +1037,7 @@ static func build_room_node(spec: Dictionary, catalog: ValleyCatalog) -> Node3D:
 	_add_room_doors(st, root, spec, catalog, eff_th)
 	_add_stairs(st, root, spec, catalog, eff_th)
 	_add_partition(st, root, spec, catalog, eff_th, hx, hz)
+	st.index()
 	var arr_mesh: ArrayMesh = st.commit()
 	var mi: MeshInstance3D = MeshInstance3D.new()
 	mi.name = "ParametricWallsAndTrim"
@@ -1244,6 +1246,7 @@ static func build_indoor_window_lighting_rig(
 	if has_shafts and shaft_mat != null:
 		var shaft_mi: MeshInstance3D = MeshInstance3D.new()
 		shaft_mi.name = "VolumetricWindowLightShafts"
+		shaft_st.index()
 		shaft_mi.mesh = shaft_st.commit()
 		shaft_mi.material_override = shaft_mat
 		shaft_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF

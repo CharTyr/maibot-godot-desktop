@@ -124,6 +124,23 @@
       }
     },
     {
+      "definition_id": "seed_herb_mint",
+      "title": "清凉薄荷种子包",
+      "kind": "seed",
+      "block_id": "prop_seed_packet",
+      "variant": "herb_mint",
+      "handheld_prop": "flower_bouquet",
+      "stock_group": "essential",
+      "price": 22,
+      "sell_price": 9,
+      "reorderable": true,
+      "deposit_target": "backpack",
+      "default_state": {
+        "plant_species_id": "herb_mint",
+        "consumable": true
+      }
+    },
+    {
       "definition_id": "tea_leaves_starter",
       "title": "清香绿茶罐",
       "kind": "ingredient",
@@ -137,8 +154,11 @@
       "deposit_target": "backpack",
       "default_state": {
         "ingredient_category": "tea",
-        "consumable": true
-      }
+        "consumable": true,
+        "category": "pantry",
+        "species_id": "tea"
+      },
+      "category": "pantry"
     },
     {
       "definition_id": "wheat_flour_starter",
@@ -154,6 +174,29 @@
       "deposit_target": "backpack",
       "default_state": {
         "ingredient_category": "flour",
+        "consumable": true,
+        "category": "pantry",
+        "species_id": "flour"
+      },
+      "category": "pantry"
+    },
+    {
+      "definition_id": "bread_loaf_starter",
+      "title": "松软鲜奶吐司",
+      "kind": "ingredient",
+      "category": "pantry",
+      "block_id": "prop_bread_basket",
+      "variant": "default",
+      "handheld_prop": "croissant",
+      "stock_group": "essential",
+      "price": 24,
+      "sell_price": 10,
+      "reorderable": true,
+      "deposit_target": "backpack",
+      "default_state": {
+        "category": "pantry",
+        "ingredient_category": "bread",
+        "species_id": "bread",
         "consumable": true
       }
     },

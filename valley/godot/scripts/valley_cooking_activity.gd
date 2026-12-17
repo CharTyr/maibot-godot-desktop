@@ -93,16 +93,24 @@ static func _matches_ingredient_rule(item: Dictionary, rule: Dictionary) -> Dict
 	var st: Dictionary = item.get("state", {}) if item.get("state", null) is Dictionary else {}
 	var it_kind: String = String(item.get("kind", "")).strip_edges().to_lower()
 	var it_cat: String = String(item.get("category", st.get("category", ""))).strip_edges().to_lower()
+	var it_ing_cat: String = String(st.get("ingredient_category", "")).strip_edges().to_lower()
 	var it_def: String = String(item.get("definition_id", "")).strip_edges().to_lower()
-	var it_species: String = String(st.get("species_id", "")).strip_edges().to_lower()
+	var it_species: String = String(st.get("species_id", it_ing_cat)).strip_edges().to_lower()
+	var is_pantry_staple: bool = (it_cat == "pantry" or it_ing_cat in ["flour", "tea", "bread"])
 
-	if rule.has("kind") and it_kind != String(rule["kind"]).to_lower():
-		return {"ok": false, "reason": "kind_mismatch"}
-	if rule.has("category") and it_cat != String(rule["category"]).to_lower() and it_kind != String(rule["category"]).to_lower():
-		return {"ok": false, "reason": "category_mismatch"}
+	if rule.has("kind"):
+		var want_k: String = String(rule["kind"]).to_lower()
+		if it_kind != want_k:
+			return {"ok": false, "reason": "kind_mismatch"}
+		if want_k == "ingredient" and not rule.has("category") and not rule.has("def_id") and is_pantry_staple:
+			return {"ok": false, "reason": "pantry_not_fresh_produce"}
+	if rule.has("category"):
+		var want_c: String = String(rule["category"]).to_lower()
+		if it_cat != want_c and it_kind != want_c and not (want_c == "pantry" and is_pantry_staple):
+			return {"ok": false, "reason": "category_mismatch"}
 	if rule.has("def_id"):
 		var want_def: String = String(rule["def_id"]).to_lower()
-		if it_def != want_def and it_def != ("pantry_" + want_def) and it_species != want_def:
+		if it_def != want_def and it_def != ("pantry_" + want_def) and not it_def.begins_with(want_def + "_") and it_species != want_def and it_ing_cat != want_def:
 			return {"ok": false, "reason": "def_mismatch"}
 	if rule.has("species_id") and it_species != String(rule["species_id"]).to_lower():
 		return {"ok": false, "reason": "species_mismatch"}

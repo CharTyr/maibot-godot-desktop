@@ -2,10 +2,10 @@ shader_type spatial;
 render_mode unshaded, depth_draw_never, depth_test_disabled, cull_disabled;
 
 // Outdoor depth cue synchronized 1:1 with resident_sprite3d.gdshader's continuous ortho zoom pixel grid
-// and upright 3D plane, closing the counter/stall blind zone while rejecting self props and peer billboards.
+// and upright 3D plane, closing the counter/stall blind zone while rejecting self props and peer billboards
+// WITHOUT triggering Forward+ PASS_MODE_DEPTH_NORMAL_ROUGHNESS.
 uniform sampler2D sprite_tex : filter_nearest, repeat_disable;
 uniform sampler2D scene_depth : hint_depth_texture, filter_nearest;
-uniform sampler2D scene_normal_roughness : hint_normal_roughness_texture, filter_nearest;
 uniform vec3 ivory : source_color = vec3(1.0, 0.92, 0.68);
 uniform vec3 ink : source_color = vec3(0.24, 0.16, 0.20);
 uniform float actor_floor_y = 0.0;
@@ -46,6 +46,15 @@ void vertex() {
 	v_upright_y = VERTEX.y;
 }
 
+float sample_view_z(vec2 uv, mat4 inv_proj) {
+	float d = textureLod(scene_depth, uv, 0.0).r;
+	if (abs(inv_proj[3][3] - 1.0) < 0.001) {
+		return d * inv_proj[2][2] + inv_proj[3][2];
+	}
+	vec4 vp = inv_proj * vec4(uv * 2.0 - 1.0, d, 1.0);
+	return vp.z / max(vp.w, 0.0001);
+}
+
 void fragment() {
 	if (texture(sprite_tex, UV).a < 0.5) { discard; }
 	float depth = textureLod(scene_depth, SCREEN_UV, 0.0).r;
@@ -56,9 +65,18 @@ void fragment() {
 	float upright_vz = VERTEX.z + clamp(v_upright_y, 0.0, 2.05) * tan_pitch;
 	float gap = front_vs.z - upright_vz;
 	if (gap < 0.32) { discard; }
-	vec4 occ_nr = textureLod(scene_normal_roughness, SCREEN_UV, 0.0);
-	vec3 occ_n_vs = occ_nr.xyz * 2.0 - 1.0;
-	if (occ_nr.w < 0.75 && occ_n_vs.z > 0.94) { discard; }
+
+	// Reject peer camera-aligned resident billboards (exact constant view-space Z across adjacent texels)
+	vec2 vp_texel = 1.0 / VIEWPORT_SIZE;
+	float vz_l = sample_view_z(SCREEN_UV - vec2(vp_texel.x, 0.0), INV_PROJECTION_MATRIX);
+	float vz_r = sample_view_z(SCREEN_UV + vec2(vp_texel.x, 0.0), INV_PROJECTION_MATRIX);
+	float vz_u = sample_view_z(SCREEN_UV - vec2(0.0, vp_texel.y), INV_PROJECTION_MATRIX);
+	float vz_d = sample_view_z(SCREEN_UV + vec2(0.0, vp_texel.y), INV_PROJECTION_MATRIX);
+	if (min(abs(vz_r - front_vs.z), abs(vz_l - front_vs.z)) < 0.0009
+		&& min(abs(vz_u - front_vs.z), abs(vz_d - front_vs.z)) < 0.0009) {
+		discard;
+	}
+
 	float base_y = use_actor_floor_y ? actor_floor_y : MODEL_MATRIX[3].y;
 	vec3 front_ws = (INV_VIEW_MATRIX * vec4(front_vs, 1.0)).xyz;
 	if (front_ws.y - base_y < 0.52) { discard; }

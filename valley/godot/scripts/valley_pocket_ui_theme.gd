@@ -1213,6 +1213,20 @@ const PIXEL_ICONS_12: Dictionary = {
 		"....####....",
 		"............",
 		"............"
+	],
+	"flag": [
+		"..##........",
+		"..########..",
+		"..##++++###.",
+		"..##++++++##",
+		"..##++++###.",
+		"..########..",
+		"..##........",
+		"..##........",
+		"..##........",
+		".####.......",
+		"............",
+		"............"
 	]
 }
 
@@ -1236,19 +1250,19 @@ static func get_pixel_font() -> Font:
 			_cached_base_font.antialiasing = TextServer.FONT_ANTIALIASING_NONE
 			_cached_base_font.subpixel_positioning = TextServer.SUBPIXEL_POSITIONING_DISABLED
 			_cached_base_font.hinting = TextServer.HINTING_NONE
-			_cached_base_font.oversampling = 2.0
-			var bold_var := FontVariation.new()
-			bold_var.base_font = _cached_base_font
-			bold_var.variation_embolden = 0.28
-			bold_var.spacing_glyph = 1
-			_cached_font = bold_var
+			_cached_base_font.oversampling = 1.0
+			var crisp_var := FontVariation.new()
+			crisp_var.base_font = _cached_base_font
+			crisp_var.variation_embolden = 0.0
+			crisp_var.spacing_glyph = 1
+			_cached_font = crisp_var
 	return _cached_font
 
 
 static func make_label(txt: String, col: Color = COL_LIGHT_TEXT, fsize: int = 12) -> Label:
 	var lb := Label.new()
 	lb.text = txt
-	lb.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	lb.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	var f := get_pixel_font()
 	if f != null:
 		lb.add_theme_font_override("font", f)
@@ -1301,6 +1315,8 @@ static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.165
 		"coin":
 			dur = 0.120
+		"close":
+			dur = 0.055
 	var n_samples := int(float(sr) * dur)
 	var pcm := PackedByteArray()
 	pcm.resize(n_samples * 2)
@@ -1347,6 +1363,11 @@ static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 				var lt_c := t if t < 0.045 else (t - 0.045)
 				var e_co := exp(-lt_c * 44.0)
 				s = (sin(TAU * f_co * t) + 0.25 * sin(TAU * f_co * 2.0 * t)) * e_co * 0.32
+			"close":
+				var f_cl := 523.25 if t < 0.025 else 392.00
+				var lt_cl := t if t < 0.025 else (t - 0.025)
+				var e_cl := exp(-lt_cl * 92.0)
+				s = sin(TAU * f_cl * t) * e_cl * 0.28
 
 		var q := clampi(int(roundf(s * 32767.0)), -32767, 32767)
 		var u := q & 0xFFFF

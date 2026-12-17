@@ -109,22 +109,18 @@ func _keep_patrol_waypoint_clear(anchor: Vector3, offset: Vector3) -> Vector3:
 
 func _shape(parent: Node3D, pos: Vector3, size: Vector3, tint: String) -> MeshInstance3D:
 	if not meshes.has(tint):
-		var mesh := SphereMesh.new()
-		mesh.radial_segments = 8
-		mesh.rings = 4
-		mesh.height = 1.0
-		mesh.radius = 0.5
+		var mesh := BoxMesh.new()
+		mesh.size = Vector3.ONE * 0.88
 		var mat := StandardMaterial3D.new()
-		mat.albedo_color = Color(tint)
-		mat.roughness = 1.0
-		mat.emission_enabled = true
-		mat.emission = Color(tint)
-		mat.emission_energy_multiplier = 0.55
+		var raw_c := Color(tint)
+		mat.albedo_color = Color(maxf(raw_c.r, 0.06), maxf(raw_c.g, 0.05), maxf(raw_c.b, 0.05), 1.0)
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		mesh.material = mat
 		meshes[tint] = mesh
 	var part := MeshInstance3D.new()
 	part.mesh = meshes[tint]
 	part.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	part.visibility_range_end = 44.0
 	parent.add_child(part)
 	part.position = pos
 	part.scale = size

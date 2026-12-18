@@ -294,14 +294,12 @@ func _draw() -> void:
 	var ai_live := _is_ai_online(_selected_vid)
 	var st_pill := Rect2(ix, ry + (36.0 if _is_compact else 48.0), rx + rw - ix, 20.0 if _is_compact else 24.0)
 	if is_camper_sel:
-		M.draw_badge_pill(self, st_pill, "tent", "露营访客 · 欢迎邀约移居", Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
+		M.draw_badge_pill(self, st_pill, "tent", "露营访客", Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
 	elif ai_live:
-		var ai_s := "灵犀在线漫步中" if _is_compact else "灵犀在线 · AI 伙伴正亲自游览海岛"
-		M.draw_badge_pill(self, st_pill, "sparkle", ai_s, Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
+		M.draw_badge_pill(self, st_pill, "sparkle", "灵犀在线", Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
 	else:
-		var act_s := String(autonomy.call("get_activity_label", _selected_vid, _is_compact)) if (autonomy != null and autonomy.has_method("get_activity_label")) else "正在海岛悠闲漫步"
-		var auto_s := ("自主 · " + act_s) if _is_compact else ("自主日常 · " + act_s)
-		M.draw_badge_pill(self, st_pill, "sun", auto_s, Color("#FAF3DF"), M.COL_GOLD, Color("#5F4820"))
+		var act_s := String(autonomy.call("get_activity_label", _selected_vid, _is_compact)) if (autonomy != null and autonomy.has_method("get_activity_label")) else "海岛漫步"
+		M.draw_badge_pill(self, st_pill, "sun", act_s, Color("#FAF3DF"), M.COL_GOLD, Color("#5F4820"))
 
 	# Section 2: 6 Duotone Hearts + Today Stamps
 	var y2 := ry + p_sz + (14.0 if _is_compact else 22.0)
@@ -332,7 +330,7 @@ func _draw() -> void:
 	M.draw_hairline(self, rx, y3 - 6.0, rw)
 	var ugc_ids: Array = vrec.get("ugc_crafted", []) as Array
 	var show_ids: Array = ugc_ids if not ugc_ids.is_empty() else (vdef.get("house_items", []) as Array)
-	var ws_lbl := (("手作工坊 · %d 件" % ugc_ids.size()) if _is_compact else ("手作工坊 · %d 件自制家具" % ugc_ids.size())) if not ugc_ids.is_empty() else ("钟爱陈设 · 精选" if _is_compact else "钟爱陈设 · 居家精选")
+	var ws_lbl := ("手作 %d 件" % ugc_ids.size()) if not ugc_ids.is_empty() else "钟爱陈设"
 	M.draw_badge_pill(self, Rect2(rx, y3, 186.0 if _is_compact else 230.0, 20.0 if _is_compact else 24.0), "cube_plus", ws_lbl, Color("#FAF0CE"), M.COL_GOLD, Color("#5F4820"))
 
 	var slot_sz := 38.0 if _is_compact else 58.0

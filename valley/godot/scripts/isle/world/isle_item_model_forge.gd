@@ -8,6 +8,7 @@ class_name IsleItemModelForge
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
 const ValleyPropForgeScript = preload("res://scripts/valley_prop_forge.gd")
+const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 
 
 static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = null) -> String:
@@ -37,6 +38,11 @@ static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = 
 		"tool_vault_pole": return "vault_pole"
 		"tool_ladder": return "ladder"
 		"tool_star_wand": return "star_wand"
+		"item_spring_lantern_hand": return "spring_lantern_hand"
+		"item_glow_lightstick": return "glow_lightstick"
+		"toy_pinwheel": return "pinwheel"
+		"toy_uchiwa_fan": return "uchiwa_fan"
+		"item_magic_gift_sack": return "gift_sack"
 	return ""
 
 
@@ -114,7 +120,25 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	root.name = "Model_%s" % item_id
 	var idef: Dictionary = db.get_item(item_id) if db != null else {}
 
-	# 1. ALL ACNH tools route through ValleyPropForge FIRST so 48x48 icons == exact 3D handheld tools!
+	# 0. Character-adjacent assets (ALL critters: fish/bugs/sea, ALL handheld tools & festival hand props,
+	#    and ALL character wearables/hats/clothing/wetsuits) render as crisp 2D always-camera-facing pixel art!
+	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
+		var hpid := resolve_handheld_prop_id(item_id, db)
+		if not hpid.is_empty() and IsleCritterSpriteForgeScript.is_2d_handheld_prop(hpid):
+			var paint_r := tool_paint_ramp_for_variant(variant_override)
+			var p2d := IsleCritterSpriteForgeScript.build_2d_handheld_node(hpid, paint_r, 1)
+			if p2d != null:
+				root.add_child(p2d)
+				root.set_meta("critter_2d_billboard", true)
+				if p2d.has_meta("emissive_glow"):
+					root.set_meta("emissive_glow", true)
+				return root
+		var bn2d := IsleCritterSpriteForgeScript.build_world_billboard_node(item_id, db, variant_override, item_meta, 1.12)
+		root.add_child(bn2d)
+		root.set_meta("critter_2d_billboard", true)
+		return root
+
+	# 1. Legacy non-2D handheld props (if any) route through ValleyPropForge.
 	if item_id.begins_with("tool_") and item_id != "tool_star_wand" and catalog != null:
 		var hpid := resolve_handheld_prop_id(item_id, db)
 		if not hpid.is_empty():
@@ -332,6 +356,8 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		return root
 	if item_id.begins_with("food_"):
 		_build_food_prep_bag(root, item_id)
+		return root
+	if _try_build_m8_seasonal_item(root, item_id, idef):
 		return root
 	if item_id.begins_with("dish_"):
 		_build_cooked_dish(root, item_id)
@@ -1529,7 +1555,7 @@ static func _add_m7_petal_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Co
 	return mi
 
 
-static func _add_m7_cyl(parent: Node3D, pos: Vector3, r_top: float, r_bot: float, h: float, col: Color, rot_deg: Vector3 = Vector3.ZERO, segs: int = 10, metallic: float = 0.0) -> MeshInstance3D:
+static func _add_m7_cyl(parent: Node3D, pos: Vector3, r_top: float, r_bot: float, h: float, col: Color, rot_deg: Vector3 = Vector3.ZERO, segs: int = 10, metallic: float = 0.0, emissive_col: Color = Color(0, 0, 0, 0), emissive_e: float = 0.0) -> MeshInstance3D:
 	var mi := MeshInstance3D.new()
 	var cm := CylinderMesh.new()
 	cm.top_radius = r_top; cm.bottom_radius = r_bot; cm.height = h; cm.radial_segments = segs
@@ -1540,6 +1566,10 @@ static func _add_m7_cyl(parent: Node3D, pos: Vector3, r_top: float, r_bot: float
 	mat.albedo_color = _m7_safe_col(col)
 	mat.roughness = 0.38 if metallic > 0.1 else 0.80
 	mat.metallic = metallic
+	if emissive_e > 0.01:
+		mat.emission_enabled = true
+		mat.emission = _m7_safe_col(emissive_col if emissive_col.a > 0.01 else col)
+		mat.emission_energy_multiplier = emissive_e
 	mi.material_override = mat
 	parent.add_child(mi)
 	return mi
@@ -2114,3 +2144,281 @@ static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: Val
 				pl.position = Vector3(px, 2.95, -0.10)
 				pl.light_color = Color("#FFB454"); pl.light_energy = 0.52; pl.omni_range = 4.2; pl.omni_attenuation = 1.7
 				root.add_child(pl)
+
+
+static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dictionary) -> bool:
+	## Procedural 3D sculpted models for all M8 Seasonal Festival items (zero pure black, warm pixel palette!).
+	var col_hex := String(idef.get("color", "#E5816E"))
+	var main_c := Color(col_hex) if Color.html_is_valid(col_hex) else Color("#E5816E")
+	if item_id == "cherry_blossom_petal":
+		_add_m7_petal_box(root, Vector3(0.0, 0.06, 0.0), Vector3(0.28, 0.04, 0.20), Color("#F9BFD0"), Vector3(0.0, 18.0, 0.0))
+		_add_m7_petal_box(root, Vector3(0.06, 0.09, -0.04), Vector3(0.18, 0.04, 0.14), Color("#FCE4EC"), Vector3(0.0, -24.0, 0.0))
+		return true
+	if item_id in ["item_candy", "item_lollipop"]:
+		if item_id == "item_lollipop":
+			_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.025, 0.025, 0.28, Color("#FAF4E6"))
+			_add_m7_cyl(root, Vector3(0.0, 0.34, 0.0), 0.14, 0.14, 0.07, Color("#F2C44E"), Vector3(90.0, 0.0, 0.0))
+			_add_m7_cyl(root, Vector3(0.0, 0.34, 0.0), 0.08, 0.08, 0.08, Color("#F08A5D"), Vector3(90.0, 0.0, 0.0))
+		else:
+			_add_m7_petal_box(root, Vector3(0.0, 0.11, 0.0), Vector3(0.24, 0.16, 0.16), Color("#F08A5D"))
+			_add_m7_petal_box(root, Vector3(-0.17, 0.11, 0.0), Vector3(0.10, 0.12, 0.08), Color("#F8D466"))
+			_add_m7_petal_box(root, Vector3(0.17, 0.11, 0.0), Vector3(0.10, 0.12, 0.08), Color("#F8D466"))
+		return true
+	if item_id == "item_magic_gift_sack":
+		_add_m7_cyl(root, Vector3(0.0, 0.22, 0.0), 0.20, 0.26, 0.42, Color("#D85858"))
+		_add_m7_cyl(root, Vector3(0.0, 0.42, 0.0), 0.14, 0.14, 0.06, Color("#F8D466"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.50, 0.0), Vector3(0.26, 0.12, 0.22), Color("#FAF4E6"))
+		return true
+	if item_id in ["item_glow_lightstick", "toy_red_sparkler", "toy_blue_sparkler", "toy_fountain_firework", "toy_bubble_blower", "toy_pinwheel", "toy_uchiwa_fan"]:
+		if item_id == "toy_fountain_firework":
+			# Striped cylindrical firework mortar fountain + golden fuse spark
+			_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.14, 0.17, 0.28, Color("#E55A4E"))
+			_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.16, 0.16, 0.08, Color("#F8D466"))
+			_add_m7_cyl(root, Vector3(0.0, 0.34, 0.0), 0.04, 0.12, 0.14, Color("#FAF4E6"))
+			_add_m7_petal_box(root, Vector3(0.0, 0.46, 0.0), Vector3(0.10, 0.10, 0.10), Color("#FFD24C"), Vector3(0.0, 45.0, 0.0))
+			return true
+		if item_id == "toy_bubble_blower":
+			# Aqua bubble bottle + circular gold bubble-wand ring on top!
+			_add_m7_cyl(root, Vector3(0.0, 0.13, 0.0), 0.11, 0.12, 0.24, Color("#7ECFE8"))
+			_add_m7_cyl(root, Vector3(0.0, 0.27, 0.0), 0.06, 0.06, 0.06, Color("#F8D466"))
+			_add_m7_cyl(root, Vector3(0.0, 0.35, 0.0), 0.02, 0.02, 0.12, Color("#FAF4E6"))
+			# Bubble wand hollow ring made of 4 crisp segments around a clear hole
+			_add_m7_petal_box(root, Vector3(0.0, 0.50, 0.0), Vector3(0.16, 0.035, 0.035), Color("#F08A5D"))
+			_add_m7_petal_box(root, Vector3(0.0, 0.38, 0.0), Vector3(0.16, 0.035, 0.035), Color("#F08A5D"))
+			_add_m7_petal_box(root, Vector3(-0.075, 0.44, 0.0), Vector3(0.035, 0.14, 0.035), Color("#F08A5D"))
+			_add_m7_petal_box(root, Vector3(0.075, 0.44, 0.0), Vector3(0.035, 0.14, 0.035), Color("#F08A5D"))
+			return true
+		_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.035, 0.035, 0.30, Color("#5E4438"))
+		if item_id == "toy_pinwheel":
+			_add_m7_petal_box(root, Vector3(0.0, 0.36, 0.04), Vector3(0.32, 0.09, 0.04), Color("#F08A5D"), Vector3(0.0, 0.0, 35.0))
+			_add_m7_petal_box(root, Vector3(0.0, 0.36, 0.04), Vector3(0.09, 0.32, 0.04), Color("#8FD6A0"), Vector3(0.0, 0.0, 35.0))
+		elif item_id == "toy_uchiwa_fan":
+			_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.19, 0.19, 0.04, Color("#8FD6A0"), Vector3(90.0, 0.0, 0.0))
+			_add_m7_cyl(root, Vector3(0.0, 0.36, 0.01), 0.11, 0.11, 0.05, Color("#FAF4E6"), Vector3(90.0, 0.0, 0.0))
+		elif item_id == "item_glow_lightstick":
+			# Sleek glowing concert/NYE neon baton with distinct guard ring & emissive glow!
+			_add_m7_cyl(root, Vector3(0.0, 0.28, 0.0), 0.065, 0.065, 0.04, Color("#F8D466"), Vector3.ZERO, 10, 0.45)
+			_add_m7_cyl(root, Vector3(0.0, 0.44, 0.0), 0.055, 0.055, 0.28, Color("#8FD6A0"), Vector3.ZERO, 10, 0.0, Color("#98F0B4"), 0.88)
+			_add_m7_cyl(root, Vector3(0.0, 0.59, 0.0), 0.050, 0.030, 0.05, Color("#FAF4E6"), Vector3.ZERO, 10, 0.0, Color("#F8F4D8"), 0.55)
+		else:
+			# Handheld sparkler wand with glowing star burst tip
+			_add_m7_cyl(root, Vector3(0.0, 0.34, 0.0), 0.022, 0.022, 0.22, Color("#A8A39A"))
+			_add_m7_petal_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.24, 0.06, 0.06), main_c, Vector3(0.0, 0.0, 25.0))
+			_add_m7_petal_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.06, 0.24, 0.06), Color("#FFE278"), Vector3(0.0, 0.0, 25.0))
+		return true
+	if item_id == "item_sparkling_cider":
+		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.10, 0.10, 0.04, Color("#DFB553"))
+		_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.03, 0.03, 0.18, Color("#DFB553"))
+		_add_m7_cyl(root, Vector3(0.0, 0.30, 0.0), 0.11, 0.08, 0.22, Color("#F8D466"))
+		return true
+	if item_id.begins_with("trophy_fish_") or item_id.begins_with("trophy_bug_"):
+		var metal_c := Color("#F2C44E") if item_id.ends_with("_gold") else (Color("#D4D8DF") if item_id.ends_with("_silver") else Color("#B87A4E"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.32, 0.16, 0.32), Color("#5E4438"))
+		_add_m7_cyl(root, Vector3(0.0, 0.24, 0.0), 0.06, 0.08, 0.16, metal_c)
+		_add_m7_cyl(root, Vector3(0.0, 0.42, 0.0), 0.16, 0.10, 0.22, metal_c)
+		_add_m7_petal_box(root, Vector3(0.0, 0.56, 0.0), Vector3(0.24, 0.14, 0.08), Color("#FAF4E6"))
+		return true
+	if item_id == "item_red_envelope":
+		# Sculpted crimson silk Spring Festival red packet w/ embossed gold medallion & triangular gold flap!
+		_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.30, 0.42, 0.05), Color("#D9473E"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.36, 0.03), Vector3(0.28, 0.14, 0.02), Color("#C23A32"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.28, 0.045), Vector3(0.11, 0.11, 0.025), Color("#F8D466"), Vector3(0.0, 0.0, 45.0))
+		_add_m7_petal_box(root, Vector3(0.0, 0.06, 0.035), Vector3(0.24, 0.03, 0.02), Color("#F2C44E"))
+		return true
+	if item_id == "item_spring_lantern_hand":
+		# Wooden carrying handle + hanging emissive crimson palace lantern + gold endcaps & golden tassel!
+		_add_m7_cyl(root, Vector3(-0.14, 0.34, 0.0), 0.022, 0.022, 0.48, Color("#7A5236"), Vector3(0.0, 0.0, -35.0))
+		_add_m7_cyl(root, Vector3(0.08, 0.32, 0.0), 0.14, 0.14, 0.22, Color("#E54D42"), Vector3.ZERO, 12, 0.0, Color("#FF7448"), 0.85)
+		_add_m7_cyl(root, Vector3(0.08, 0.44, 0.0), 0.09, 0.09, 0.04, Color("#F8D466"), Vector3.ZERO, 10, 0.55)
+		_add_m7_cyl(root, Vector3(0.08, 0.20, 0.0), 0.09, 0.09, 0.04, Color("#F8D466"), Vector3.ZERO, 10, 0.55)
+		_add_m7_cyl(root, Vector3(0.08, 0.10, 0.0), 0.025, 0.045, 0.14, Color("#F2C44E"))
+		return true
+	if item_id == "furn_spring_kumquat_tree":
+		# Lucky New Year kumquat bonsai in crimson glazed pot dotted with golden kumquats!
+		_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.22, 0.16, 0.26, Color("#C9423B"))
+		_add_m7_cyl(root, Vector3(0.0, 0.26, 0.0), 0.24, 0.24, 0.04, Color("#F2C44E"))
+		_add_m7_cyl(root, Vector3(0.0, 0.40, 0.0), 0.06, 0.08, 0.28, Color("#7A5438"))
+		_add_m7_cyl(root, Vector3(0.0, 0.64, 0.0), 0.30, 0.34, 0.34, Color("#48824E"))
+		_add_m7_cyl(root, Vector3(0.0, 0.84, 0.0), 0.18, 0.26, 0.20, Color("#56965C"))
+		for kp in [Vector3(0.24, 0.66, 0.14), Vector3(-0.22, 0.70, 0.16), Vector3(0.14, 0.82, 0.18), Vector3(-0.16, 0.56, -0.18), Vector3(0.20, 0.58, -0.16), Vector3(0.0, 0.90, 0.08)]:
+			_add_m7_cyl(root, kp, 0.06, 0.06, 0.07, Color("#F8A832"))
+		return true
+	if item_id == "furn_spring_dumpling_platter":
+		# Celadon round porcelain plate + 5 plump crescent dumplings + tiny dipping sauce dish!
+		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.32, 0.26, 0.06, Color("#CBE0D4"))
+		_add_m7_cyl(root, Vector3(0.0, 0.06, 0.0), 0.25, 0.25, 0.03, Color("#FAF6EB"))
+		for di in range(5):
+			var ang := float(di) * TAU / 5.0
+			var dp := Vector3(cos(ang) * 0.13, 0.11, sin(ang) * 0.13)
+			_add_m7_petal_box(root, dp, Vector3(0.12, 0.07, 0.07), Color("#F6EAD2"), Vector3(0.0, rad_to_deg(-ang), 0.0))
+		_add_m7_cyl(root, Vector3(0.0, 0.09, 0.0), 0.06, 0.05, 0.04, Color("#6E3E2E"))
+		return true
+	if item_id == "furn_spring_couplet_screen":
+		# Dark walnut 3-panel folding screen w/ crimson couplet scrolls & diamond golden Fu plaque!
+		for sx in [-0.36, 0.0, 0.36]:
+			_add_m7_petal_box(root, Vector3(sx, 0.48, 0.0 if sx == 0.0 else 0.05), Vector3(0.32, 0.92, 0.05), Color("#5E3E2E"))
+			_add_m7_petal_box(root, Vector3(sx, 0.48, 0.035 if sx == 0.0 else 0.085), Vector3(0.24, 0.78, 0.02), Color("#FAF0DC"))
+		_add_m7_petal_box(root, Vector3(-0.36, 0.48, 0.10), Vector3(0.11, 0.62, 0.02), Color("#D6443C"))
+		_add_m7_petal_box(root, Vector3(0.36, 0.48, 0.10), Vector3(0.11, 0.62, 0.02), Color("#D6443C"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.54, 0.055), Vector3(0.18, 0.18, 0.02), Color("#D6443C"), Vector3(0.0, 0.0, 45.0))
+		_add_m7_petal_box(root, Vector3(0.0, 0.54, 0.070), Vector3(0.09, 0.09, 0.02), Color("#F8D466"), Vector3(0.0, 0.0, 45.0))
+		return true
+	if item_id == "hat_lion_dance_hood":
+		# Sculpted auspicious lion-dance hood: crimson crown, fluffy cream mane, big gold eyes, horn & pom-pom!
+		_add_m7_petal_box(root, Vector3(0.0, 0.22, 0.0), Vector3(0.42, 0.36, 0.38), Color("#DE4B40"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.06, 0.0), Vector3(0.46, 0.10, 0.42), Color("#FAF4E6"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.39, 0.04), Vector3(0.24, 0.10, 0.22), Color("#F8D466"))
+		for sx in [-0.12, 0.12]:
+			_add_m7_cyl(root, Vector3(sx, 0.26, 0.19), 0.065, 0.065, 0.05, Color("#FAF4E6"), Vector3(90.0, 0.0, 0.0))
+			_add_m7_cyl(root, Vector3(sx, 0.26, 0.215), 0.035, 0.035, 0.04, Color("#2F2B25"), Vector3(90.0, 0.0, 0.0))
+			_add_m7_petal_box(root, Vector3(sx * 1.5, 0.42, -0.02), Vector3(0.10, 0.10, 0.06), Color("#F2C44E"))
+		_add_m7_cyl(root, Vector3(0.0, 0.16, 0.21), 0.06, 0.06, 0.06, Color("#8FD6A0"))
+		return true
+	if item_id == "furn_spring_lion_arch":
+		# Grand crimson & gold Chinese ceremonial archway with upturned eaves, Fu medallion & twin lanterns!
+		for sx in [-0.78, 0.78]:
+			_add_m7_cyl(root, Vector3(sx, 0.76, 0.0), 0.13, 0.15, 1.52, Color("#CC3E36"))
+			_add_m7_petal_box(root, Vector3(sx, 0.10, 0.0), Vector3(0.38, 0.20, 0.38), Color("#D8CFC2"))
+			_add_m7_cyl(root, Vector3(sx * 0.74, 1.18, 0.14), 0.10, 0.10, 0.18, Color("#F25C48"))
+		_add_m7_petal_box(root, Vector3(0.0, 1.44, 0.0), Vector3(2.05, 0.22, 0.34), Color("#B83630"))
+		_add_m7_petal_box(root, Vector3(0.0, 1.66, 0.0), Vector3(2.36, 0.16, 0.48), Color("#F2C44E"))
+		_add_m7_petal_box(root, Vector3(0.0, 1.84, 0.0), Vector3(1.56, 0.14, 0.40), Color("#D9473E"))
+		_add_m7_petal_box(root, Vector3(0.0, 1.44, 0.19), Vector3(0.28, 0.28, 0.05), Color("#F8D466"), Vector3(0.0, 0.0, 45.0))
+		return true
+	if item_id == "furn_spring_rice_cake_box":
+		# Octagonal red-lacquer New Year sweet & rice cake tray filled with gold/jade/cream treats!
+		_add_m7_cyl(root, Vector3(0.0, 0.10, 0.0), 0.30, 0.28, 0.18, Color("#C93E36"))
+		_add_m7_cyl(root, Vector3(0.0, 0.19, 0.0), 0.27, 0.27, 0.04, Color("#F2C44E"))
+		_add_m7_petal_box(root, Vector3(-0.09, 0.23, 0.05), Vector3(0.11, 0.07, 0.11), Color("#FAF0D4"))
+		_add_m7_petal_box(root, Vector3(0.09, 0.23, 0.05), Vector3(0.11, 0.07, 0.11), Color("#F4B852"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.23, -0.09), Vector3(0.12, 0.07, 0.10), Color("#E66E5A"))
+		return true
+	if item_id in ["furn_spooky_arch", "furn_new_year_arch"]:
+		var pillar_c := Color("#F8D466") if item_id == "furn_new_year_arch" else Color("#E88A3E")
+		var trim_c := Color("#F08A5D") if item_id == "furn_new_year_arch" else Color("#5E4438")
+		_add_m7_petal_box(root, Vector3(-0.78, 0.72, 0.0), Vector3(0.28, 1.44, 0.28), pillar_c)
+		_add_m7_petal_box(root, Vector3(0.78, 0.72, 0.0), Vector3(0.28, 1.44, 0.28), pillar_c)
+		_add_m7_petal_box(root, Vector3(0.0, 1.48, 0.0), Vector3(1.94, 0.30, 0.32), pillar_c)
+		_add_m7_petal_box(root, Vector3(0.0, 1.68, 0.0), Vector3(0.56, 0.22, 0.36), trim_c)
+		return true
+	if item_id in ["furn_outdoor_picnic_set", "furn_sakura_petal_pile", "rug_fish_medallion", "rug_ladybug_meadow", "rug_harvest_hearth"]:
+		_add_m7_petal_box(root, Vector3(0.0, 0.025, 0.0), Vector3(1.36, 0.05, 1.36), main_c)
+		_add_m7_petal_box(root, Vector3(0.0, 0.045, 0.0), Vector3(1.06, 0.03, 1.06), Color("#FAF4E6"))
+		if item_id == "furn_outdoor_picnic_set":
+			_add_m7_petal_box(root, Vector3(-0.28, 0.18, -0.18), Vector3(0.36, 0.24, 0.28), Color("#C4976B"))
+			_add_m7_cyl(root, Vector3(0.24, 0.14, 0.16), 0.12, 0.12, 0.14, Color("#F9BFD0"))
+		return true
+	if item_id in ["furn_blossom_viewing_lantern", "furn_cherry_blossom_bonsai", "furn_cherry_blossom_branches", "furn_cherry_blossom_pond_stone"]:
+		_add_m7_petal_box(root, Vector3(0.0, 0.12, 0.0), Vector3(0.46, 0.24, 0.46), Color("#A8A39A"))
+		_add_m7_cyl(root, Vector3(0.0, 0.42, 0.0), 0.10, 0.14, 0.38, Color("#7A5944"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.68, 0.0), Vector3(0.52, 0.30, 0.52), Color("#F7C4D4"))
+		_add_m7_petal_box(root, Vector3(0.14, 0.78, -0.08), Vector3(0.32, 0.22, 0.32), Color("#FCE4EC"))
+		return true
+	if item_id in ["furn_spooky_carriage", "furn_festive_sleigh"]:
+		_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(1.26, 0.34, 0.76), main_c)
+		_add_m7_petal_box(root, Vector3(-0.36, 0.52, 0.0), Vector3(0.44, 0.38, 0.68), Color("#F8D466"))
+		_add_m7_petal_box(root, Vector3(0.26, 0.48, 0.0), Vector3(0.40, 0.30, 0.44), Color("#FAF4E6"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.06, -0.34), Vector3(1.38, 0.08, 0.08), Color("#5E4438"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.06, 0.34), Vector3(1.38, 0.08, 0.08), Color("#5E4438"))
+		return true
+	if item_id == "hat_nye_silk_top":
+		# Classic tall NYE Silk Top Hat: wide flat brim + tall royal navy silk crown + gold band!
+		_add_m7_cyl(root, Vector3(0.0, 0.05, 0.0), 0.30, 0.30, 0.05, Color("#3E497A"))
+		_add_m7_cyl(root, Vector3(0.0, 0.11, 0.0), 0.19, 0.19, 0.07, Color("#F8D466"))
+		_add_m7_cyl(root, Vector3(0.0, 0.28, 0.0), 0.18, 0.17, 0.30, Color("#526099"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.11, 0.19), Vector3(0.09, 0.07, 0.04), Color("#FAF4E6"))
+		return true
+	if item_id in ["hat_bopper_star", "hat_bopper_heart"]:
+		# Curved headband arch + dual spring antennae + glowing Star or Heart bobbers!
+		var bob_c := Color("#F8D466") if item_id == "hat_bopper_star" else Color("#F48AA8")
+		_add_m7_petal_box(root, Vector3(-0.18, 0.10, 0.0), Vector3(0.06, 0.20, 0.06), Color("#4E3C32"), Vector3(0.0, 0.0, -16.0))
+		_add_m7_petal_box(root, Vector3(0.18, 0.10, 0.0), Vector3(0.06, 0.20, 0.06), Color("#4E3C32"), Vector3(0.0, 0.0, 16.0))
+		_add_m7_petal_box(root, Vector3(0.0, 0.22, 0.0), Vector3(0.32, 0.06, 0.06), Color("#4E3C32"))
+		for sx in [-0.12, 0.12]:
+			_add_m7_cyl(root, Vector3(sx, 0.33, 0.0), 0.018, 0.018, 0.20, Color("#D8CFC2"))
+			if item_id == "hat_bopper_star":
+				_add_m7_petal_box(root, Vector3(sx, 0.46, 0.0), Vector3(0.14, 0.05, 0.05), bob_c)
+				_add_m7_petal_box(root, Vector3(sx, 0.46, 0.0), Vector3(0.05, 0.14, 0.05), bob_c)
+			else:
+				_add_m7_petal_box(root, Vector3(sx - 0.03, 0.48, 0.0), Vector3(0.07, 0.07, 0.05), bob_c)
+				_add_m7_petal_box(root, Vector3(sx + 0.03, 0.48, 0.0), Vector3(0.07, 0.07, 0.05), bob_c)
+				_add_m7_petal_box(root, Vector3(sx, 0.43, 0.0), Vector3(0.07, 0.07, 0.05), bob_c, Vector3(0.0, 0.0, 45.0))
+		return true
+	if item_id == "furn_harvest_casserole":
+		# Copper round Dutch oven cauldron + domed lid + brass handles + golden knob!
+		_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.26, 0.22, 0.28, Color("#C96F44"))
+		_add_m7_cyl(root, Vector3(0.0, 0.32, 0.0), 0.27, 0.27, 0.06, Color("#E89B62"))
+		_add_m7_cyl(root, Vector3(0.0, 0.38, 0.0), 0.16, 0.24, 0.08, Color("#D87F4E"))
+		_add_m7_cyl(root, Vector3(0.0, 0.44, 0.0), 0.05, 0.05, 0.06, Color("#F8D466"))
+		_add_m7_petal_box(root, Vector3(-0.30, 0.24, 0.0), Vector3(0.09, 0.05, 0.09), Color("#DFB553"))
+		_add_m7_petal_box(root, Vector3(0.30, 0.24, 0.0), Vector3(0.09, 0.05, 0.09), Color("#DFB553"))
+		return true
+	if item_id == "furn_harvest_wheat_decor":
+		# Tall golden cinched wheat sheaf + crimson bow ribbon!
+		_add_m7_cyl(root, Vector3(0.0, 0.15, 0.0), 0.11, 0.22, 0.28, Color("#DFB553"))
+		_add_m7_cyl(root, Vector3(0.0, 0.44, 0.0), 0.26, 0.10, 0.34, Color("#F2C964"))
+		_add_m7_cyl(root, Vector3(0.0, 0.28, 0.0), 0.13, 0.13, 0.07, Color("#D85858"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.28, 0.13), Vector3(0.18, 0.09, 0.05), Color("#E56B5E"))
+		return true
+	if item_id == "furn_harvest_cornucopia":
+		# Curved woven horn basket overflowing with colorful pumpkin, apple & squash!
+		_add_m7_cyl(root, Vector3(-0.14, 0.22, 0.0), 0.22, 0.06, 0.50, Color("#B8824A"), Vector3(0.0, 0.0, 62.0))
+		_add_m7_cyl(root, Vector3(-0.36, 0.34, 0.0), 0.07, 0.03, 0.20, Color("#9B6B3B"), Vector3(0.0, 0.0, 110.0))
+		_add_m7_cyl(root, Vector3(0.14, 0.16, 0.04), 0.13, 0.13, 0.14, Color("#E88A3E"))
+		_add_m7_cyl(root, Vector3(0.24, 0.12, -0.08), 0.09, 0.09, 0.10, Color("#8FD6A0"))
+		_add_m7_cyl(root, Vector3(0.18, 0.26, -0.02), 0.08, 0.08, 0.09, Color("#E25A4E"))
+		return true
+	if item_id == "furn_harvest_feast_table":
+		# Long oak autumn feast banquet table with cream runner & golden centerpiece roast!
+		_add_m7_petal_box(root, Vector3(0.0, 0.30, 0.0), Vector3(0.68, 0.07, 0.42), Color("#9E663C"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.345, 0.0), Vector3(0.64, 0.02, 0.18), Color("#FAF0DC"))
+		for lx_t in [-0.26, 0.26]:
+			for lz_t in [-0.14, 0.14]:
+				_add_m7_petal_box(root, Vector3(lx_t, 0.14, lz_t), Vector3(0.07, 0.28, 0.07), Color("#7D4E2E"))
+		_add_m7_cyl(root, Vector3(0.0, 0.39, 0.0), 0.12, 0.10, 0.06, Color("#E6B04E"))
+		_add_m7_cyl(root, Vector3(-0.18, 0.38, 0.0), 0.05, 0.05, 0.06, Color("#E88A3E"))
+		_add_m7_cyl(root, Vector3(0.18, 0.38, 0.0), 0.04, 0.05, 0.08, Color("#DFB553"))
+		return true
+	if item_id == "furn_harvest_chair":
+		# Warm oak harvest dining chair with slatted backrest & terracotta seat cushion!
+		_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.36, 0.06, 0.34), Color("#A66D42"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.285, 0.0), Vector3(0.30, 0.04, 0.28), Color("#D8724A"))
+		for lx_c in [-0.13, 0.13]:
+			for lz_c in [-0.12, 0.12]:
+				_add_m7_petal_box(root, Vector3(lx_c, 0.12, lz_c), Vector3(0.055, 0.24, 0.055), Color("#7E4E2E"))
+		_add_m7_petal_box(root, Vector3(-0.13, 0.44, -0.13), Vector3(0.055, 0.38, 0.055), Color("#7E4E2E"))
+		_add_m7_petal_box(root, Vector3(0.13, 0.44, -0.13), Vector3(0.055, 0.38, 0.055), Color("#7E4E2E"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.56, -0.13), Vector3(0.32, 0.08, 0.05), Color("#A66D42"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.42, -0.13), Vector3(0.28, 0.06, 0.04), Color("#C28754"))
+		return true
+	if item_id == "furn_harvest_table_setting":
+		# Autumn ceramic dinner plate + folded coral napkin + tall golden goblet!
+		_add_m7_petal_box(root, Vector3(0.0, 0.02, 0.0), Vector3(0.46, 0.025, 0.34), Color("#D48A4C"))
+		_add_m7_cyl(root, Vector3(-0.04, 0.05, 0.0), 0.14, 0.11, 0.04, Color("#FAF4E6"))
+		_add_m7_cyl(root, Vector3(-0.04, 0.065, 0.0), 0.09, 0.09, 0.025, Color("#E6B856"))
+		_add_m7_petal_box(root, Vector3(-0.19, 0.05, 0.02), Vector3(0.06, 0.03, 0.18), Color("#D85858"))
+		_add_m7_cyl(root, Vector3(0.15, 0.12, -0.04), 0.05, 0.035, 0.16, Color("#F2C44E"), Vector3.ZERO, 10, 0.5)
+		return true
+	if item_id == "furn_harvest_hearth":
+		# Brick autumn hearth fireplace w/ oak mantel & warm emissive glowing fire!
+		_add_m7_petal_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.60, 0.52, 0.34), Color("#B45E46"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.56, 0.02), Vector3(0.68, 0.08, 0.40), Color("#7D4E2E"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.18, 0.12), Vector3(0.32, 0.28, 0.14), Color("#3D2A24"))
+		_add_m7_cyl(root, Vector3(0.0, 0.15, 0.15), 0.09, 0.11, 0.16, Color("#FF9442"), Vector3.ZERO, 8, 0.0, Color("#FF7A28"), 0.90)
+		_add_m7_cyl(root, Vector3(0.0, 0.68, -0.02), 0.14, 0.16, 0.20, Color("#A45440"))
+		return true
+	if item_id == "furn_harvest_platter":
+		# Carved wooden harvest fruit & veggie platter piled with pumpkin, tomato & wheat!
+		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.28, 0.22, 0.06, Color("#9B643A"))
+		_add_m7_cyl(root, Vector3(0.0, 0.06, 0.0), 0.23, 0.23, 0.03, Color("#C88E56"))
+		_add_m7_cyl(root, Vector3(-0.08, 0.14, 0.02), 0.10, 0.10, 0.11, Color("#E88A3E"))
+		_add_m7_cyl(root, Vector3(0.09, 0.13, 0.06), 0.07, 0.07, 0.08, Color("#D8524A"))
+		_add_m7_cyl(root, Vector3(0.06, 0.13, -0.08), 0.065, 0.065, 0.09, Color("#74B264"))
+		_add_m7_petal_box(root, Vector3(-0.02, 0.17, -0.09), Vector3(0.18, 0.06, 0.06), Color("#F2C44E"), Vector3(0.0, 18.0, 0.0))
+		return true
+	if item_id.begins_with("furn_spooky_") or item_id == "furn_pumpkin_throne" or item_id.begins_with("furn_fish_") or item_id.begins_with("furn_fishing_") or item_id.begins_with("furn_anchor_") or item_id.begins_with("furn_marine_") or item_id.begins_with("furn_artisanal_") or item_id.begins_with("furn_termite_") or item_id.begins_with("furn_spider_") or item_id.begins_with("furn_butterfly_") or item_id.begins_with("furn_toy_") or item_id.begins_with("furn_ladybug_") or item_id.begins_with("furn_festive_") or item_id in ["furn_gift_pile", "photo_xueling", "toy_winter_music_box", "furn_nye_noodles"]:
+		_add_m7_petal_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.46, 0.28, 0.46), main_c)
+		_add_m7_petal_box(root, Vector3(0.0, 0.36, 0.0), Vector3(0.32, 0.22, 0.32), Color("#FAF4E6"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.50, 0.0), Vector3(0.16, 0.10, 0.16), Color("#F8D466"))
+		return true
+	return false

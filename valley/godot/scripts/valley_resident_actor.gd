@@ -1091,8 +1091,11 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 	if _fishing_trophy_node != null and is_instance_valid(_fishing_trophy_node):
 		var trophy_side: float = float(prop_hand_side)
 		# Hold caught fish proudly at upper-front-side completely clear of beret & face
-		_fishing_trophy_node.position = sprite_mi.position + cam_right * (0.48 * trophy_side) + Vector3(0.0, 2.34, 0.0) + cam_fwd * 0.44
-		_fishing_trophy_node.rotation_degrees = Vector3(cam_pitch_deg * 0.25, cam_yaw_deg + sin(_anim_time * 12.0) * 9.0, 10.0 * trophy_side + sin(_anim_time * 15.0) * 5.0)
+		_fishing_trophy_node.position = sprite_mi.position + cam_right * (0.56 * trophy_side) + Vector3(0.0, 2.28, 0.0) + cam_fwd * 0.44
+		if _fishing_trophy_node.has_meta("prop_2d_billboard"):
+			_fishing_trophy_node.rotation_degrees = Vector3(cam_pitch_deg, cam_yaw_deg, sin(_anim_time * 12.0) * 6.0)
+		else:
+			_fishing_trophy_node.rotation_degrees = Vector3(cam_pitch_deg * 0.25, cam_yaw_deg + sin(_anim_time * 12.0) * 9.0, 10.0 * trophy_side + sin(_anim_time * 15.0) * 5.0)
 		for si in range(3):
 			var sp_n: Node3D = _fishing_trophy_node.get_node_or_null("TrophySparkle_%d" % si) as Node3D
 			if sp_n != null:
@@ -1111,6 +1114,34 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			if state == State.SITTING:
 				offset.y = -0.45
 			prop_socket.transform = Transform3D(umbrella_basis, umbrella_basis * offset + sprite_mi.position)
+		elif equipped_prop_node.has_meta("prop_2d_billboard"):
+			# Always-2D, always-camera-facing pixel-art handheld tool / festival lantern / lightstick!
+			var p2d_walk: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
+			var p2d_stand: bool = (state == State.STANDING) or (state == State.DRIVEN and not _driven_moving)
+			var p2d_side: float = side_f
+			if has_dedicated_side and ((p2d_walk and _stride.side_dir() != 0) or (p2d_stand and _standing_facing_mode == "side" and _standing_facing_dir != 0)):
+				p2d_side = float(_stride.side_dir() if p2d_walk else _standing_facing_dir)
+			elif has_dedicated_diag and ((p2d_walk and _stride.diag_dir() != 0 and not _walk_facing_back) or (p2d_stand and _standing_facing_mode == "diag" and _standing_facing_dir != 0)):
+				p2d_side = float(_stride.diag_dir() if p2d_walk else _standing_facing_dir)
+			var is_back_p2d: bool = (p2d_walk and _walk_facing_back) or (p2d_stand and _standing_facing_mode == "back")
+			var swing_2d: float = stride_bob * 0.48
+			var roll_2d: float = sprite_mi.rotation_degrees.z * 0.35
+			if equipped_prop_id.begins_with("fishing_rod") and not _fishing_phase.is_empty():
+				match _fishing_phase:
+					"casting": roll_2d = lerpf(-28.0, 22.0, clampf(_fishing_phase_t / 0.60, 0.0, 1.0)) * p2d_side
+					"waiting": roll_2d = (6.0 + sin(_anim_time * 2.0) * 3.0) * p2d_side
+					"nibbling": roll_2d = (12.0 + sin(_anim_time * 16.0) * 5.0) * p2d_side
+					"biting": roll_2d = (22.0 + sin(_fishing_phase_t * 32.0) * 6.0) * p2d_side
+					"reeling": roll_2d = (-18.0 + sin(_fishing_phase_t * 20.0) * 10.0) * p2d_side
+					"landed": roll_2d = -26.0 * p2d_side
+			elif equipped_prop_id in ["spring_lantern_hand", "glow_lightstick"]:
+				roll_2d += sin(_anim_time * 2.6) * 3.5
+			var lat_m: float = 0.78 if equipped_prop_id in ["spring_lantern_hand", "glow_lightstick"] else (0.72 if equipped_prop_id.begins_with("fishing_rod") else 0.64)
+			var y_m: float = (anchor_hand_sit_m.y + 0.14) if state == State.SITTING else (anchor_hand_front_m.y + (0.04 if equipped_prop_id in ["spring_lantern_hand", "glow_lightstick"] else -0.10) + swing_2d)
+			var fwd_m: float = 0.18 if is_back_p2d else 0.36
+			prop_socket.position = sprite_mi.position + cam_right * (lat_m * p2d_side) + Vector3(0.0, y_m, 0.0) + cam_fwd * fwd_m
+			prop_socket.rotation_degrees = Vector3(cam_pitch_deg, cam_yaw_deg, roll_2d)
+			prop_socket.scale = Vector3(1.0 if p2d_side >= 0.0 else -1.0, 1.0, 1.0)
 		elif equipped_prop_id.begins_with("fishing_rod"):
 			var swing_fr: float = stride_bob * 0.42
 			var hand_off_fr: Vector3 = cam_right * (anchor_hand_front_m.x * side_f) + Vector3(0.0, anchor_hand_front_m.y + swing_fr, 0.0) + cam_fwd * anchor_hand_front_m.z

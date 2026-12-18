@@ -621,7 +621,8 @@ func reel_in(
 	critterpedia: IsleCritterpediaScript,
 	nook_miles: IsleNookMilesScript,
 	date_str: String,
-	world_seed: int
+	world_seed: int,
+	skip_pocket_add: bool = false
 ) -> Dictionary:
 	if cast_state == "idle":
 		return {"ok": false, "reason": "not_cast"}
@@ -676,7 +677,7 @@ func reel_in(
 		nook_miles.record_stat("cast_streak_best", best_cast_streak)
 
 	var kept_in_pocket := false
-	if pockets.can_add(fid, 1, variant, fish_meta):
+	if not skip_pocket_add and pockets.can_add(fid, 1, variant, fish_meta):
 		pockets.add_item(fid, 1, -1, variant, fish_meta)
 		kept_in_pocket = true
 

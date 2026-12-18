@@ -10,6 +10,7 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
+const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 
@@ -80,6 +81,15 @@ var _terraform_cursor_target: Vector3 = Vector3.ZERO
 var _terraform_cursor_shake_t: float = 0.0
 var _terraform_cursor_state: String = ""
 var _terraform_cursor_cmask: int = -1
+var _m8_festival_root: Node3D = null
+var _m8_festival_sig: String = ""
+var _m8_led_tex: ImageTexture = null
+var _m8_led_last_txt: String = ""
+var _m8_petal_nodes: Dictionary = {}
+var _m8_firework_nodes: Dictionary = {}
+var _m8_sakura_tinted: bool = false
+var _current_season_id: String = "summer"
+var _m8_fw_shader: Shader = null
 
 
 func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleContentDBScript) -> void:
@@ -126,6 +136,18 @@ func sync_npcs_to_camera(pitch_deg: float, yaw_deg: float) -> void:
 		var a: ValleyResidentActor = _npc_actors[nid] as ValleyResidentActor
 		if a != null and is_instance_valid(a):
 			a.sync_to_camera(pitch_deg, yaw_deg)
+	for bid_k in _bug_nodes.keys():
+		var bn: Node3D = _bug_nodes[bid_k] as Node3D
+		if bn != null and is_instance_valid(bn):
+			IsleCritterSpriteForgeScript.sync_billboard_to_camera(bn, pitch_deg, yaw_deg)
+	for pid_k in _prop_nodes.keys():
+		var pn: Node3D = _prop_nodes[pid_k] as Node3D
+		if pn != null and is_instance_valid(pn) and pn.has_meta("critter_2d_billboard"):
+			IsleCritterSpriteForgeScript.sync_billboard_to_camera(pn, pitch_deg, yaw_deg)
+	for arc in _drop_arcs:
+		var an := arc.get("node", null) as Node3D
+		if an != null and is_instance_valid(an) and an.has_meta("critter_2d_billboard"):
+			IsleCritterSpriteForgeScript.sync_billboard_to_camera(an, pitch_deg, yaw_deg)
 
 
 func get_npc_actor(npc_id: String) -> ValleyResidentActor:
@@ -147,6 +169,8 @@ func spawn_drop_arc(start_world: Vector3, end_world: Vector3, item_id: String) -
 	node.scale = Vector3.ONE * 0.78
 	node.position = start_world
 	_fx_root.add_child(node)
+	if node.has_meta("critter_2d_billboard"):
+		IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
 	_drop_arcs.append({"node": node, "start": start_world, "end": end_world, "t": 0.0, "dur": 0.48})
 
 
@@ -215,6 +239,10 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 	_campfire_light = null
 	_island_flag_pivot = null
 	_island_flag_mi = null
+	_m8_festival_root = null
+	_m8_festival_sig = ""
+	_m8_led_tex = null
+	_m8_led_last_txt = ""
 	if tile_map == null:
 		return
 	if is_tour_island:
@@ -775,6 +803,46 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 			recipe["outfit"] = 2; recipe["fabric"] = 7; recipe["trim"] = 2; recipe["boots"] = 2
 			recipe["bottom"] = 1; recipe["bottom_color"] = 7; recipe["hat"] = 1; recipe["hat_color"] = 2
 			recipe["glasses"] = 1; recipe["clip"] = 0; recipe["clip_color"] = 0
+		"host_yanhuo": # 阿灿（仲夏花火匠人）：靛蓝祭典羽织 + 珊瑚发饰 + 栗棕蓬松短发 + 灿烂笑容
+			recipe["skin"] = 2; recipe["face"] = 0; recipe["eye_shape"] = 1; recipe["eyes"] = 4; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 2; recipe["mouth"] = 4
+			recipe["hair"] = 9; recipe["bangs"] = 5; recipe["locks"] = 0; recipe["hair_color"] = 2; recipe["tips"] = 4; recipe["dye"] = 0
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 0; recipe["fabric"] = 6; recipe["trim"] = 4; recipe["boots"] = 1
+			recipe["bottom"] = 2; recipe["bottom_color"] = 6; recipe["hat"] = 2; recipe["hat_color"] = 4
+			recipe["glasses"] = 0; recipe["clip"] = 1; recipe["clip_color"] = 4
+		"host_nanguajue": # 南瓜爵（秋夜巡游主理人）：皇家紫斗篷马甲 + 金瞳猫眼 + 橙栗波波短发 + 调皮微笑
+			recipe["skin"] = 1; recipe["face"] = 0; recipe["eye_shape"] = 4; recipe["eyes"] = 3; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 3; recipe["mouth"] = 4
+			recipe["hair"] = 3; recipe["bangs"] = 6; recipe["locks"] = 0; recipe["hair_color"] = 3; recipe["tips"] = 5; recipe["dye"] = 2
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 2; recipe["fabric"] = 5; recipe["trim"] = 3; recipe["boots"] = 2
+			recipe["bottom"] = 3; recipe["bottom_color"] = 5; recipe["hat"] = 1; recipe["hat_color"] = 3
+			recipe["glasses"] = 0; recipe["clip"] = 0; recipe["clip_color"] = 0
+		"chef_maixiang": # 麦香（丰收宴主厨）：奶油双排扣主厨服 + 番红花领巾 + 蜂蜜色短发 + 红润笑颊
+			recipe["skin"] = 2; recipe["face"] = 2; recipe["eye_shape"] = 2; recipe["eyes"] = 2; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 1; recipe["mouth"] = 1
+			recipe["hair"] = 1; recipe["bangs"] = 2; recipe["locks"] = 0; recipe["hair_color"] = 3; recipe["tips"] = 8; recipe["dye"] = 0
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 2; recipe["fabric"] = 8; recipe["trim"] = 3; recipe["boots"] = 1
+			recipe["bottom"] = 1; recipe["bottom_color"] = 2; recipe["hat"] = 1; recipe["hat_color"] = 8
+			recipe["glasses"] = 0; recipe["clip"] = 0; recipe["clip_color"] = 0
+		"host_xueling": # 雪铃（冬夜星铃信使）：霜白莓尖双辫 + 小鹿耳 + 绯红镶毛冬装大衣
+			recipe["skin"] = 0; recipe["face"] = 2; recipe["eye_shape"] = 1; recipe["eyes"] = 6; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 1; recipe["mouth"] = 1
+			recipe["hair"] = 4; recipe["bangs"] = 2; recipe["locks"] = 0; recipe["hair_color"] = 0; recipe["tips"] = 4; recipe["dye"] = 2
+			recipe["ears"] = 2; recipe["ear_color"] = 2
+			recipe["outfit"] = 3; recipe["fabric"] = 4; recipe["trim"] = 8; recipe["boots"] = 2
+			recipe["bottom"] = 3; recipe["bottom_color"] = 4; recipe["hat"] = 0; recipe["hat_color"] = 0
+			recipe["glasses"] = 0; recipe["clip"] = 2; recipe["clip_color"] = 3
+		"host_fuyuan": # 福圆（晴风新春灯会主理人）：乌黑双团子发髻 + 金饰发夹 + 朱红鎏金拜年新衣 + 喜庆笑颜
+			recipe["skin"] = 2; recipe["face"] = 2; recipe["eye_shape"] = 2; recipe["eyes"] = 3; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 1; recipe["mouth"] = 4
+			recipe["hair"] = 5; recipe["bangs"] = 2; recipe["locks"] = 0; recipe["hair_color"] = 1; recipe["tips"] = 4; recipe["dye"] = 0
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 3; recipe["fabric"] = 4; recipe["trim"] = 3; recipe["boots"] = 2
+			recipe["bottom"] = 3; recipe["bottom_color"] = 4; recipe["hat"] = 0; recipe["hat_color"] = 0
+			recipe["glasses"] = 0; recipe["clip"] = 3; recipe["clip_color"] = 3
 		_:
 			recipe = CharacterMakerScript.from_seed(absi(npc_id.hash()) + 104729)
 			recipe["hat"] = 0 # Keep player's beret signature silhouette unique!
@@ -823,6 +891,8 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 				layout_spots[vis_id] = Vector2i(po.x + 1, po.y + 5)
 			elif vis_id == "musician_xian":
 				layout_spots[vis_id] = Vector2i(po.x + 3, po.y + 4)
+			elif vis_id in ["host_yanhuo", "host_nanguajue", "chef_maixiang", "host_xueling", "host_fuyuan"]:
+				layout_spots[vis_id] = Vector2i(po.x + 5, po.y + 5)
 			elif vis_id == "visitor_ouming":
 				# Place Captain 鸥鸣 cleanly on the sunny south beach west of the airport
 				var b_cell := Vector2i(clampi(at.x - 10, 12, IsleTileMapScript.WIDTH - 12), clampi(at.y - 2, 12, IsleTileMapScript.HEIGHT - 8))
@@ -2094,6 +2164,11 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var seed_h := absi(cx * 73856093 ^ cz * 19349663)
 		var bid := "tree_apple_lowpoly" if is_f else ("tree_pine_lowpoly" if is_c else ("tree_birch_lowpoly" if (seed_h % 3 == 0) else "tree_oak_lowpoly"))
 		var tvar := "golden_pear" if (is_f and String(p.get("fruit_id", "")) == "fruit_pear") else "default"
+		if not is_f and not is_c:
+			if _m8_sakura_tinted:
+				tvar = "blush_birch" if bid == "tree_birch_lowpoly" else "spring_blossom"
+			elif _current_season_id == "autumn":
+				tvar = "autumn_birch" if bid == "tree_birch_lowpoly" else "autumn_gold"
 		var inst := _instantiate_catalog_block(bid, tvar)
 		var t_sc := 1.10 + float(seed_h % 12) * 0.01 # Cozy sheltering height (4.8m..6.0m) — never bonsai!
 		if inst != null:
@@ -2182,12 +2257,18 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, String(p.get("variant", "")))
 		model.scale = Vector3.ONE * (0.95 if kind == "shell" else 0.85)
 		root.add_child(model)
+		if model.has_meta("critter_2d_billboard"):
+			root.set_meta("critter_2d_billboard", true)
+			IsleCritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
 		return root
 
 	if kind == "furniture":
 		var iid := String(p.get("item_id", ""))
 		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, String(p.get("variant", "")))
 		root.add_child(model)
+		if model.has_meta("critter_2d_billboard"):
+			root.set_meta("critter_2d_billboard", true)
+			IsleCritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)
 		return root
 
 	return root
@@ -2327,7 +2408,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			if is_instance_valid(_fish_nodes[old_f]): (_fish_nodes[old_f] as Node3D).queue_free()
 			_fish_nodes.erase(old_f)
 
-	# 2. Procedural Animated 3D Bugs (incl. multi-wasp buzzing swarms & tarantula rear-up threat stance!)
+	# 2. Always-2D, Always-Camera-Facing Procedural Pixel Bugs (incl. multi-wasp buzzing swarms!)
 	var want_bugs: Dictionary = {}
 	if bugs != null and db != null:
 		var abugs: Dictionary = bugs.get("active_bugs") as Dictionary
@@ -2335,19 +2416,19 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			var b := abugs[uid] as Dictionary
 			want_bugs[uid] = true
 			var is_sw := bool(b.get("is_swarm", false))
+			var bug_id_s := String(b.get("bug_id", "bug_wasp" if is_sw else "bug_common_butterfly"))
 			if not _bug_nodes.has(uid) or not is_instance_valid(_bug_nodes[uid]):
-				var bdef := db.get_bug(String(b.get("bug_id", "")))
 				var bn: Node3D
 				if is_sw:
 					bn = Node3D.new()
 					bn.name = "WaspSwarm_" + String(uid)
+					bn.set_meta("critter_2d_billboard", true)
 					for wi in range(3):
-						var wsub := IsleBugGeneratorScript.build_bug_node(bdef, false)
+						var wsub := IsleCritterSpriteForgeScript.build_world_billboard_node(bug_id_s, db, "", {}, 1.04, _last_cam_pitch, _last_cam_yaw)
 						wsub.name = "Wasp_%d" % wi
-						wsub.scale = Vector3.ONE * 1.15
 						bn.add_child(wsub)
 				else:
-					bn = IsleBugGeneratorScript.build_bug_node(bdef, false)
+					bn = IsleCritterSpriteForgeScript.build_world_billboard_node(bug_id_s, db, "", {}, 1.04, _last_cam_pitch, _last_cam_yaw)
 				_critters_root.add_child(bn)
 				_bug_nodes[uid] = bn
 			var node_b := _bug_nodes[uid] as Node3D
@@ -2357,12 +2438,12 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 					var wc := node_b.get_child(wi) as Node3D
 					var ang := _time_acc * 14.0 + float(wi) * TAU / 3.0
 					wc.position = Vector3(cos(ang) * 0.34, sin(_time_acc * 19.0 + float(wi)) * 0.16, sin(ang) * 0.34)
-					wc.rotation.y = -ang
-					IsleBugGeneratorScript.animate_bug(wc, _time_acc * 1.8, float(wi))
+					IsleCritterSpriteForgeScript.animate_world_bug_2d(wc, _time_acc * 1.8, float(wi), _last_cam_pitch, _last_cam_yaw)
 			else:
 				var ai_b := String(b.get("ai_state", "idle"))
-				node_b.rotation.x = -0.38 if ai_b == "threat" else 0.0
-				IsleBugGeneratorScript.animate_bug(node_b, _time_acc, float(b.get("phase", 0.0)))
+				if ai_b == "threat":
+					node_b.position.y += absf(sin(_time_acc * 12.0)) * 0.14
+				IsleCritterSpriteForgeScript.animate_world_bug_2d(node_b, _time_acc, float(b.get("phase", 0.0)), _last_cam_pitch, _last_cam_yaw)
 	for old_b in _bug_nodes.keys():
 		if not want_bugs.has(old_b):
 			if is_instance_valid(_bug_nodes[old_b]): (_bug_nodes[old_b] as Node3D).queue_free()
@@ -2466,6 +2547,8 @@ func play_fish_catch_arc(fish_id: String, start_pos: Vector3, player_pos: Vector
 	node.position = start_pos
 	node.scale = Vector3.ONE * 1.15
 	_critters_root.add_child(node)
+	if node.has_meta("critter_2d_billboard"):
+		IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
 	_drop_arcs.append({
 		"node": node,
 		"start": start_pos,
@@ -2494,6 +2577,8 @@ func play_bug_catch_arc(bug_id: String, start_pos: Vector3, player_pos: Vector3)
 	node.position = start_pos
 	node.scale = Vector3.ONE * 1.1
 	_critters_root.add_child(node)
+	if node.has_meta("critter_2d_billboard"):
+		IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, _last_cam_pitch, _last_cam_yaw)
 	_drop_arcs.append({
 		"node": node,
 		"start": start_pos,
@@ -2985,3 +3070,391 @@ static func pulse_gyroid_node(node: Node3D, beat_idx: int) -> void:
 		tw_a.chain().set_parallel(true)
 		tw_a.tween_property(la, "rotation_degrees:x", 0.0, 0.11)
 		tw_a.tween_property(ra, "rotation_degrees:x", 0.0, 0.11)
+
+
+func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant = null, season_id: String = "") -> void:
+	## Synchronizes M8 Plaza Festival Stage (Tourney Tent, Raffle Stall, Feast Kitchen, Pumpkin Arch,
+	## Winter Sleigh, Glowing LED Countdown Board) and Cherry Blossom pink canopy accents!
+	if _landmarks_root == null or tile_map == null:
+		return
+	var booth := String(ev_info.get("plaza_booth", "none"))
+	var courses_done := (sev.get("harvest_courses_done") as Array).size() if (sev != null and sev.get("harvest_courses_done") is Array) else 0
+	var cd_txt := String(ev_info.get("countdown_text", "00:00:12"))
+	var is_celeb := (String(ev_info.get("phase", "")) == "celebration")
+	var sig := "%s|%d" % [booth, courses_done]
+	if sig != _m8_festival_sig:
+		_m8_festival_sig = sig
+		if _m8_festival_root != null and is_instance_valid(_m8_festival_root):
+			_m8_festival_root.queue_free()
+			_m8_festival_root = null
+		_m8_led_tex = null
+		_m8_led_last_txt = ""
+		if booth != "none":
+			var po := tile_map.get_plaza_origin()
+			var pcw := tile_map.cell_center_world(po.x + 3, po.y + 2)
+			_m8_festival_root = Node3D.new()
+			_m8_festival_root.name = "M8FestivalStage_%s" % booth
+			_m8_festival_root.position = Vector3(pcw.x, IsleTileMapScript.tier_y(1), pcw.z)
+			_landmarks_root.add_child(_m8_festival_root)
+			_build_m8_plaza_booth(_m8_festival_root, booth, courses_done)
+	if booth == "countdown_board" and _m8_led_tex != null and cd_txt != _m8_led_last_txt:
+		_m8_led_last_txt = cd_txt
+		_paint_led_countdown_texture(_m8_led_tex, cd_txt, is_celeb)
+
+	# Sakura pink canopy & autumn gold tint reusing native catalog variants (strictly hemisphere-aware via IsleClock.get_season_id()!)
+	var want_sakura := bool(ev_info.get("cherry_blossom_visual", ev_info.get("cherry_blossom_active", false)))
+	var want_s := season_id.strip_edges().to_lower()
+	if want_s.is_empty():
+		var ev_m := int(ev_info.get("month", 0))
+		want_s = "autumn" if ev_m in [9, 10, 11] else ("spring" if ev_m in [3, 4, 5] else ("summer" if ev_m in [6, 7, 8] else "winter"))
+	if want_sakura != _m8_sakura_tinted or want_s != _current_season_id:
+		_m8_sakura_tinted = want_sakura
+		_current_season_id = want_s
+		_refresh_seasonal_hardwood_trees()
+
+
+func _refresh_seasonal_hardwood_trees() -> void:
+	var to_respawn: Array[String] = []
+	for pid_k in _prop_nodes.keys():
+		var pd: Dictionary = tile_map.placements.get(pid_k, {}) as Dictionary
+		var pk := String(pd.get("kind", ""))
+		var st := String(pd.get("subtype", ""))
+		if pk == "hardwood_tree" or (pk == "tree" and st != "fruit" and st != "cedar"):
+			to_respawn.append(String(pid_k))
+	for pid_s in to_respawn:
+		var old_n: Node3D = _prop_nodes.get(pid_s, null) as Node3D
+		if old_n != null and is_instance_valid(old_n):
+			old_n.queue_free()
+		_prop_nodes.erase(pid_s)
+		var pd2: Dictionary = tile_map.placements.get(pid_s, {}) as Dictionary
+		if not pd2.is_empty() and _props_root != null:
+			var fresh_n := _spawn_prop_node(pd2)
+			if fresh_n != null:
+				fresh_n.set_meta("prop_kind", String(pd2.get("kind", "")))
+				_props_root.add_child(fresh_n)
+				_prop_nodes[pid_s] = fresh_n
+
+
+func _build_m8_plaza_booth(root: Node3D, booth: String, courses_done: int) -> void:
+	match booth:
+		"fishing_tent", "bug_tent":
+			# Placed cleanly on right-front Plaza so resident NPCs at (-6,+2) & (-2,+2) remain 100% unobstructed at -18/0/+18 deg!
+			var bpos := Vector3(2.25, 0.0, 3.35)
+			var stripe_c := Color("#6CA6CD") if booth == "fishing_tent" else Color("#E2AE54")
+			var base := _make_box_mesh(Vector3(2.8, 0.14, 2.0), Color("#A69A86"))
+			base.position = bpos + Vector3(0.0, 0.07, 0.0); root.add_child(base)
+			for px in [-1.2, 1.2]:
+				for pz in [-0.8, 0.8]:
+					var post := _make_box_mesh(Vector3(0.14, 2.1, 0.14), Color("#9B724E"))
+					post.position = bpos + Vector3(px, 1.05, pz); root.add_child(post)
+			var roof := _make_box_mesh(Vector3(3.0, 0.24, 2.2), stripe_c)
+			roof.position = bpos + Vector3(0.0, 2.15, 0.0); root.add_child(roof)
+			var roof_t := _make_box_mesh(Vector3(2.6, 0.16, 1.8), Color("#FAF4E6"))
+			roof_t.position = bpos + Vector3(0.0, 2.32, 0.0); root.add_child(roof_t)
+			var cooler := _make_box_mesh(Vector3(0.95, 0.62, 0.58), Color("#5892BC") if booth == "fishing_tent" else Color("#C79C64"))
+			cooler.position = bpos + Vector3(0.75, 0.42, 0.35); root.add_child(cooler)
+			var shelf := _make_box_mesh(Vector3(0.90, 0.72, 0.42), Color("#8B6444"))
+			shelf.position = bpos + Vector3(-0.68, 0.48, 0.12); root.add_child(shelf)
+			for ti in range(3):
+				var tc: Color = [Color("#B87A4E"), Color("#D4D8DF"), Color("#F2C44E")][ti] as Color
+				var cup := _make_box_mesh(Vector3(0.18, 0.26, 0.18), tc, true)
+				cup.position = bpos + Vector3(-0.96 + float(ti) * 0.28, 0.96, 0.12); root.add_child(cup)
+		"raffle_stall":
+			var rpos := Vector3(2.25, 0.0, 3.35)
+			var plinth := _make_box_mesh(Vector3(2.8, 0.14, 1.8), Color("#9C8F7C"))
+			plinth.position = rpos + Vector3(0.0, 0.07, 0.0); root.add_child(plinth)
+			var counter := _make_box_mesh(Vector3(2.5, 0.88, 0.90), Color("#B87A4E"))
+			counter.position = rpos + Vector3(0.0, 0.56, 0.18); root.add_child(counter)
+			for px in [-1.15, 1.15]:
+				var post := _make_box_mesh(Vector3(0.14, 2.2, 0.14), Color("#7D563B"))
+				post.position = rpos + Vector3(px, 1.10, -0.35); root.add_child(post)
+			var awn := _make_box_mesh(Vector3(2.9, 0.22, 1.9), Color("#E5816E"))
+			awn.position = rpos + Vector3(0.0, 2.22, 0.0); root.add_child(awn)
+			for li in range(4):
+				var lx := -1.0 + float(li) * 0.66
+				var lan := _make_box_mesh(Vector3(0.24, 0.30, 0.24), Color("#F8D466") if li % 2 == 0 else Color("#F08A5D"), true)
+				lan.position = rpos + Vector3(lx, 1.92, 0.72); root.add_child(lan)
+			var drum := _make_box_mesh(Vector3(0.42, 0.42, 0.34), Color("#DFB553"))
+			drum.position = rpos + Vector3(-0.48, 1.24, 0.22); drum.rotation_degrees.z = 22.0; root.add_child(drum)
+			var ol := OmniLight3D.new()
+			ol.position = rpos + Vector3(0.0, 1.75, 0.85)
+			ol.light_color = Color("#FFB45A"); ol.light_energy = 0.62; ol.omni_range = 6.2; root.add_child(ol)
+		"feast_kitchen":
+			# Placed cleanly across upper-right/center-front Plaza so stove, steaming cauldron & 4 dishes stay fully visible!
+			var fpos := Vector3(1.65, 0.0, 3.45)
+			var plinth := _make_box_mesh(Vector3(4.2, 0.16, 2.2), Color("#A69A86"))
+			plinth.position = fpos + Vector3(0.0, 0.08, 0.0); root.add_child(plinth)
+			var stove := _make_box_mesh(Vector3(1.15, 0.92, 0.92), Color("#B86E4E"))
+			stove.position = fpos + Vector3(-1.35, 0.60, 0.0); root.add_child(stove)
+			var pot := _make_box_mesh(Vector3(0.64, 0.42, 0.64), Color("#D88E54"))
+			pot.position = fpos + Vector3(-1.35, 1.24, 0.0); root.add_child(pot)
+			IsleItemModelForgeScript._attach_coffee_steam_quads(root, fpos + Vector3(-1.35, 1.72, 0.0), 1.8)
+			var tbl := _make_box_mesh(Vector3(2.4, 0.78, 1.18), Color("#B87846"))
+			tbl.position = fpos + Vector3(0.65, 0.54, 0.0); root.add_child(tbl)
+			var cloth := _make_box_mesh(Vector3(2.46, 0.08, 1.24), Color("#FAF4E6"))
+			cloth.position = fpos + Vector3(0.65, 0.95, 0.0); root.add_child(cloth)
+			var dish_cols := [Color("#F0C878"), Color("#E88A3E"), Color("#8FD6A0"), Color("#E57862")]
+			for di in range(mini(4, maxi(1, courses_done))):
+				var pl := _make_box_mesh(Vector3(0.42, 0.16, 0.36), dish_cols[di], true)
+				pl.position = fpos + Vector3(-0.18 + float(di) * 0.54, 1.07, 0.0); root.add_child(pl)
+			var ol := OmniLight3D.new()
+			ol.position = fpos + Vector3(0.0, 2.1, 0.4)
+			ol.light_color = Color("#FFBE68"); ol.light_energy = 0.58; ol.omni_range = 6.0; root.add_child(ol)
+		"pumpkin_arch":
+			var ppos := Vector3(2.0, 0.0, 3.45)
+			for sx in [-1.55, 1.55]:
+				var pil := _make_box_mesh(Vector3(0.56, 2.1, 0.56), Color("#DF7A32"))
+				pil.position = ppos + Vector3(sx, 1.05, 0.0); root.add_child(pil)
+				var glow_p := _make_box_mesh(Vector3(0.32, 0.34, 0.58), Color("#FFD066"), true)
+				glow_p.position = ppos + Vector3(sx, 1.25, 0.02); root.add_child(glow_p)
+			var lintel := _make_box_mesh(Vector3(3.75, 0.48, 0.62), Color("#E88A3E"))
+			lintel.position = ppos + Vector3(0.0, 2.25, 0.0); root.add_child(lintel)
+			var crown := _make_box_mesh(Vector3(0.92, 0.68, 0.72), Color("#F29C42"))
+			crown.position = ppos + Vector3(0.0, 2.74, 0.0); root.add_child(crown)
+			var face := _make_box_mesh(Vector3(0.56, 0.28, 0.74), Color("#FFE27A"), true)
+			face.position = ppos + Vector3(0.0, 2.72, 0.02); root.add_child(face)
+			var ol := OmniLight3D.new()
+			ol.position = ppos + Vector3(0.0, 2.2, 0.8)
+			ol.light_color = Color("#FF9E44"); ol.light_energy = 0.75; ol.omni_range = 7.0; root.add_child(ol)
+		"winter_sleigh":
+			var wpos := Vector3(-2.1, 0.0, 3.7)
+			var body := _make_box_mesh(Vector3(2.2, 0.68, 1.24), Color("#C94E4C"))
+			body.position = wpos + Vector3(0.0, 0.52, 0.0); root.add_child(body)
+			for rz in [-0.56, 0.56]:
+				var run := _make_box_mesh(Vector3(2.55, 0.14, 0.14), Color("#DFB553"))
+				run.position = wpos + Vector3(0.0, 0.12, rz); root.add_child(run)
+			var g_cols := [Color("#F8D466"), Color("#8FD6A0"), Color("#9CCEE8"), Color("#F08A5D")]
+			for gi in range(4):
+				var gb := _make_box_mesh(Vector3(0.46, 0.44, 0.46), g_cols[gi])
+				gb.position = wpos + Vector3(-0.62 + float(gi) * 0.42, 1.06, -0.10 if gi % 2 == 0 else 0.14); root.add_child(gb)
+			var tree_p := Vector3(1.9, 0.0, 3.6)
+			for ti in range(3):
+				var tw := 1.45 - float(ti) * 0.34
+				var tr := _make_box_mesh(Vector3(tw, 0.72, tw), Color("#4A7D56"))
+				tr.position = tree_p + Vector3(0.0, 0.56 + float(ti) * 0.62, 0.0); root.add_child(tr)
+			var star := _make_box_mesh(Vector3(0.32, 0.32, 0.18), Color("#F8D466"), true)
+			star.position = tree_p + Vector3(0.0, 2.38, 0.0); root.add_child(star)
+			var ol := OmniLight3D.new()
+			ol.position = tree_p + Vector3(0.0, 1.8, 0.6)
+			ol.light_color = Color("#FFE08A"); ol.light_energy = 0.65; ol.omni_range = 6.8; root.add_child(ol)
+		"countdown_board":
+			var cpos := Vector3(1.85, 0.0, 3.05)
+			var plinth := _make_box_mesh(Vector3(3.3, 0.34, 0.96), Color("#8B847C"))
+			plinth.position = cpos + Vector3(0.0, 0.17, 0.0); root.add_child(plinth)
+			for px_s in [-1.25, 1.25]:
+				var leg := _make_box_mesh(Vector3(0.24, 1.35, 0.24), Color("#634A3C"))
+				leg.position = cpos + Vector3(px_s, 0.85, -0.05); root.add_child(leg)
+			var board_piv := Node3D.new()
+			board_piv.position = cpos + Vector3(0.0, 1.85, 0.0)
+			board_piv.rotation_degrees.x = -26.0
+			root.add_child(board_piv)
+			var frame := _make_box_mesh(Vector3(3.26, 1.56, 0.26), Color("#4E3C32"))
+			board_piv.add_child(frame)
+			var top_trim := _make_box_mesh(Vector3(3.38, 0.18, 0.32), Color("#F8D466"), true)
+			top_trim.position = Vector3(0.0, 0.86, 0.0); board_piv.add_child(top_trim)
+			var img := Image.create(96, 32, false, Image.FORMAT_RGBA8)
+			_m8_led_tex = ImageTexture.create_from_image(img)
+			_paint_led_countdown_texture(_m8_led_tex, "00:00:12", false)
+			var screen := MeshInstance3D.new()
+			var qm := QuadMesh.new()
+			qm.size = Vector2(2.96, 1.24)
+			screen.mesh = qm
+			screen.position = Vector3(0.0, 0.0, 0.155)
+			var smat := StandardMaterial3D.new()
+			smat.albedo_texture = _m8_led_tex
+			smat.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+			smat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			screen.material_override = smat
+			board_piv.add_child(screen)
+			var ol := OmniLight3D.new()
+			ol.position = cpos + Vector3(0.0, 2.0, 1.05)
+			ol.light_color = Color("#FFE288"); ol.light_energy = 0.78; ol.omni_range = 7.4; root.add_child(ol)
+		"spring_pavilion":
+			# Grand Lunar New Year Plaza Stage: vermilion & gold ceremonial archway, hanging glowing palace lanterns,
+			# twin lucky kumquat trees & festive red-lacquer reunion table (100% unobstructed from -18/0/+18 deg!).
+			var spos := Vector3(1.85, 0.0, 3.15)
+			var plinth := _make_box_mesh(Vector3(4.1, 0.16, 2.0), Color("#D6CBB8"))
+			plinth.position = spos + Vector3(0.0, 0.08, 0.0); root.add_child(plinth)
+			# Twin vermilion columns + carved stone bases
+			for sx in [-1.55, 1.55]:
+				var sbase := _make_box_mesh(Vector3(0.56, 0.34, 0.56), Color("#D8CFC0"))
+				sbase.position = spos + Vector3(sx, 0.25, -0.35); root.add_child(sbase)
+				var col_p := _make_box_mesh(Vector3(0.32, 2.35, 0.32), Color("#CC3A34"))
+				col_p.position = spos + Vector3(sx, 1.48, -0.35); root.add_child(col_p)
+				var gold_ring := _make_box_mesh(Vector3(0.38, 0.12, 0.38), Color("#F2C44E"))
+				gold_ring.position = spos + Vector3(sx, 2.48, -0.35); root.add_child(gold_ring)
+				# Hanging glowing crimson palace lantern
+				var lan_b := _make_box_mesh(Vector3(0.36, 0.42, 0.36), Color("#F25242"), true)
+				lan_b.position = spos + Vector3(sx * 0.68, 2.15, 0.06); root.add_child(lan_b)
+				var lan_cap := _make_box_mesh(Vector3(0.24, 0.08, 0.24), Color("#F8D466"), true)
+				lan_cap.position = spos + Vector3(sx * 0.68, 2.39, 0.06); root.add_child(lan_cap)
+				var lan_tas := _make_box_mesh(Vector3(0.10, 0.26, 0.10), Color("#F8D466"), true)
+				lan_tas.position = spos + Vector3(sx * 0.68, 1.80, 0.06); root.add_child(lan_tas)
+			# Ceremonial lintel + golden diamond Fu plaque + tiered double eaves
+			var beam := _make_box_mesh(Vector3(3.65, 0.38, 0.46), Color("#BA342E"))
+			beam.position = spos + Vector3(0.0, 2.66, -0.35); root.add_child(beam)
+			var eave1 := _make_box_mesh(Vector3(4.25, 0.22, 0.88), Color("#F2C44E"))
+			eave1.position = spos + Vector3(0.0, 2.94, -0.35); root.add_child(eave1)
+			var eave2 := _make_box_mesh(Vector3(2.85, 0.24, 0.72), Color("#D6443B"))
+			eave2.position = spos + Vector3(0.0, 3.18, -0.35); root.add_child(eave2)
+			var crest := _make_box_mesh(Vector3(0.44, 0.22, 0.30), Color("#F8D466"), true)
+			crest.position = spos + Vector3(0.0, 3.40, -0.35); root.add_child(crest)
+			var fu_plaque := _make_box_mesh(Vector3(0.56, 0.56, 0.12), Color("#F8D466"), true)
+			fu_plaque.position = spos + Vector3(0.0, 2.66, -0.06); fu_plaque.rotation_degrees.z = 45.0; root.add_child(fu_plaque)
+			var fu_core := _make_box_mesh(Vector3(0.36, 0.36, 0.14), Color("#C93832"))
+			fu_core.position = spos + Vector3(0.0, 2.66, -0.04); fu_core.rotation_degrees.z = 45.0; root.add_child(fu_core)
+			# Flanking lucky kumquat potted trees on both sides
+			for kx in [-2.18, 2.18]:
+				var kpot := _make_box_mesh(Vector3(0.48, 0.42, 0.48), Color("#C9423B"))
+				kpot.position = spos + Vector3(kx, 0.28, 0.35); root.add_child(kpot)
+				var kcan := _make_box_mesh(Vector3(0.72, 0.78, 0.72), Color("#48824E"))
+				kcan.position = spos + Vector3(kx, 0.92, 0.35); root.add_child(kcan)
+				for ko in [Vector3(0.28, 1.05, 0.22), Vector3(-0.26, 0.92, 0.26), Vector3(0.05, 1.24, 0.18)]:
+					var kum := _make_box_mesh(Vector3(0.14, 0.14, 0.14), Color("#F8A832"), true)
+					kum.position = spos + Vector3(kx, 0.0, 0.35) + ko; root.add_child(kum)
+			# Festive red-lacquer tea & dumpling reunion table in front center
+			var rtbl := _make_box_mesh(Vector3(1.85, 0.66, 0.88), Color("#9E342D"))
+			rtbl.position = spos + Vector3(0.0, 0.46, 0.48); root.add_child(rtbl)
+			var rcloth := _make_box_mesh(Vector3(1.92, 0.08, 0.94), Color("#F2C44E"))
+			rcloth.position = spos + Vector3(0.0, 0.82, 0.48); root.add_child(rcloth)
+			var dish_d := _make_box_mesh(Vector3(0.54, 0.14, 0.44), Color("#FAF4E6"), true)
+			dish_d.position = spos + Vector3(-0.38, 0.93, 0.48); root.add_child(dish_d)
+			var sweet_b := _make_box_mesh(Vector3(0.46, 0.18, 0.46), Color("#E24B40"), true)
+			sweet_b.position = spos + Vector3(0.38, 0.95, 0.48); root.add_child(sweet_b)
+			IsleItemModelForgeScript._attach_coffee_steam_quads(root, spos + Vector3(-0.38, 1.32, 0.48), 1.4)
+			var ol := OmniLight3D.new()
+			ol.position = spos + Vector3(0.0, 2.35, 0.95)
+			ol.light_color = Color("#FFAE5C"); ol.light_energy = 0.88; ol.omni_range = 8.2; root.add_child(ol)
+
+
+static func _paint_led_countdown_texture(tex: ImageTexture, txt: String, is_celeb: bool) -> void:
+	## Renders crisp 96x32 pixel-matrix LED digits onto Countdown Board (strictly zero pure black, bg #2B2623!).
+	var img := Image.create(96, 32, false, Image.FORMAT_RGBA8)
+	var bg := Color("#2B2623")
+	var border := Color("#F8D466") if is_celeb else Color("#6C9D78")
+	var fg := Color("#F8D466") if is_celeb else Color("#8FD6A0")
+	img.fill(bg)
+	for x in range(96):
+		img.set_pixel(x, 0, border); img.set_pixel(x, 31, border)
+	for y in range(32):
+		img.set_pixel(0, y, border); img.set_pixel(95, y, border)
+	const GLYPHS := {
+		"0": ["111", "101", "101", "101", "111"],
+		"1": ["010", "110", "010", "010", "111"],
+		"2": ["111", "001", "111", "100", "111"],
+		"3": ["111", "001", "111", "001", "111"],
+		"4": ["101", "101", "111", "001", "001"],
+		"5": ["111", "100", "111", "001", "111"],
+		"6": ["111", "100", "111", "101", "111"],
+		"7": ["111", "001", "001", "010", "010"],
+		"8": ["111", "101", "111", "101", "111"],
+		"9": ["111", "101", "111", "001", "111"],
+		":": ["000", "010", "000", "010", "000"],
+	}
+	var scale_px := 5 if txt.length() <= 4 else 3
+	var adv := 4 * scale_px
+	var total_w := txt.length() * adv - scale_px
+	var start_x := int((96 - total_w) / 2)
+	var start_y := int((32 - 5 * scale_px) / 2)
+	for ci in range(txt.length()):
+		var ch := txt.substr(ci, 1)
+		var rows: Array = GLYPHS.get(ch, GLYPHS["0"]) as Array
+		var gx := start_x + ci * adv
+		for ry in range(5):
+			var row_s := String(rows[ry])
+			for rx in range(3):
+				if row_s.substr(rx, 1) == "1":
+					for sy in range(scale_px):
+						for sx in range(scale_px):
+							var px := gx + rx * scale_px + sx
+							var py := start_y + ry * scale_px + sy
+							if px >= 1 and px < 95 and py >= 1 and py < 31:
+								img.set_pixel(px, py, fg)
+	tex.update(img)
+
+
+func tick_m8_festival_fx(_delta: float, sev: Variant, designs: Variant = null) -> void:
+	## Synchronizes swirling 3D sakura petals & live pixel-shader fireworks in the night sky!
+	if _fx_root == null or sev == null:
+		return
+	# 1. Swirling net-catchable sakura petals
+	var petals: Array = sev.get("active_petals") as Array if (sev.get("active_petals") is Array) else []
+	var wanted_p: Dictionary = {}
+	for pv in petals:
+		var pd := pv as Dictionary
+		var uid := String(pd.get("uid", ""))
+		if uid.is_empty():
+			continue
+		wanted_p[uid] = true
+		var pn: Node3D = _m8_petal_nodes.get(uid, null) as Node3D
+		if pn == null or not is_instance_valid(pn):
+			pn = Node3D.new()
+			var b1 := _make_box_mesh(Vector3(0.30, 0.06, 0.22), Color("#F9BFD0"), true)
+			var b2 := _make_box_mesh(Vector3(0.18, 0.06, 0.14), Color("#FCE4EC"), true)
+			b2.position = Vector3(0.08, 0.05, -0.05)
+			pn.add_child(b1); pn.add_child(b2)
+			_fx_root.add_child(pn)
+			_m8_petal_nodes[uid] = pn
+		pn.position = pd.get("world_pos", Vector3.ZERO) as Vector3
+		pn.rotation_degrees.y = float(pd.get("phase", 0.0)) * 65.0
+	for old_p in _m8_petal_nodes.keys():
+		if not wanted_p.has(old_p):
+			if is_instance_valid(_m8_petal_nodes[old_p]):
+				(_m8_petal_nodes[old_p] as Node3D).queue_free()
+			_m8_petal_nodes.erase(old_p)
+
+	# 2. Live Sky Fireworks (fireworks_sky.gdshader — procedural starburst + custom IsleDesigns 16x16/32x32!)
+	var bursts: Array = sev.get("live_bursts") as Array if (sev.get("live_bursts") is Array) else []
+	if _m8_fw_shader == null and ResourceLoader.exists("res://shaders/fireworks_sky.gdshader"):
+		_m8_fw_shader = load("res://shaders/fireworks_sky.gdshader") as Shader
+	var wanted_b: Dictionary = {}
+	var pal_pairs := [
+		[Color("#FF6848"), Color("#FFD24C")],
+		[Color("#4CE09B"), Color("#FFE066")],
+		[Color("#5CB8FF"), Color("#FFD85C")],
+		[Color("#FF6FA8"), Color("#FFE678")],
+	]
+	for bv in bursts:
+		var bd := bv as Dictionary
+		var buid := String(bd.get("uid", ""))
+		if buid.is_empty():
+			continue
+		wanted_b[buid] = true
+		var bn: MeshInstance3D = _m8_firework_nodes.get(buid, null) as MeshInstance3D
+		if bn == null or not is_instance_valid(bn):
+			bn = MeshInstance3D.new()
+			var qm := QuadMesh.new()
+			qm.size = Vector2(7.0, 7.0)
+			bn.mesh = qm
+			bn.rotation_degrees.x = -38.0
+			bn.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			if _m8_fw_shader != null:
+				var sm := ShaderMaterial.new()
+				sm.shader = _m8_fw_shader
+				sm.render_priority = 4
+				var bmode := int(bd.get("mode", 0))
+				var sidx := int(bd.get("slot_idx", 0))
+				if bmode == 1 and designs != null and designs.get("slots") is Array and sidx < (designs.get("slots") as Array).size():
+					var sd := (designs.get("slots") as Array)[sidx] as Dictionary
+					var did := String(sd.get("id", ""))
+					if designs.has_method("build_texture_image"):
+						var dimg: Image = designs.call("build_texture_image", did) as Image
+						if dimg != null:
+							sm.set_shader_parameter("design_tex", ImageTexture.create_from_image(dimg))
+							sm.set_shader_parameter("design_dim", float(dimg.get_width()))
+							sm.set_shader_parameter("burst_mode", 1)
+				var pair: Array = pal_pairs[int(bd.get("color_idx", 0)) % pal_pairs.size()]
+				sm.set_shader_parameter("col_primary", pair[0])
+				sm.set_shader_parameter("col_accent", pair[1])
+				sm.set_shader_parameter("burst_seed", float(absi(buid.hash()) % 97) + 1.0)
+				bn.material_override = sm
+			_fx_root.add_child(bn)
+			_m8_firework_nodes[buid] = bn
+		bn.position = bd.get("pos", Vector3.ZERO) as Vector3
+		if bn.material_override is ShaderMaterial:
+			(bn.material_override as ShaderMaterial).set_shader_parameter("progress", clampf(float(bd.get("progress", 0.3)), 0.0, 1.0))
+	for old_b in _m8_firework_nodes.keys():
+		if not wanted_b.has(old_b):
+			if is_instance_valid(_m8_firework_nodes[old_b]):
+				(_m8_firework_nodes[old_b] as Node3D).queue_free()
+			_m8_firework_nodes.erase(old_b)

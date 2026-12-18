@@ -440,7 +440,9 @@ func _run_all() -> void:
 	_check(bool(ent_tent.get("ok", false)) and k.interior_stage.is_active and String(k.interior_stage.current_spec.get("style", "")) == "camp_tent" and not k._outdoor_root.visible and k._outdoor_root.process_mode == Node.PROCESS_MODE_DISABLED and k.player_controller.interior_walk != null, "m3_3d_interior_enter_tent_isolates_outdoor")
 	var tent_pl := k.home.apply_interior_op({"kind": "place", "room_id": "main", "source": "pocket", "source_idx": lamp_slot, "x2": -3, "z2": -2, "rot": 0}, k.pockets, k.db)
 	var tent_uid := String((tent_pl.get("placed", {}) as Dictionary).get("uid", ""))
-	var tent_door_blk := k.home.apply_interior_op({"kind": "move", "room_id": "main", "uid": tent_uid, "x2": 0, "z2": 3, "rot": 0}, k.pockets, k.db)
+	var tent_ex_r: Rect2 = k.interior_stage.current_mask_info.get("exit_rect", Rect2(0, 3, 2, 1)) as Rect2
+	var tent_ex_c := Vector2i(int(floor(tent_ex_r.get_center().x / 0.5)), int(floor(tent_ex_r.get_center().y / 0.5)))
+	var tent_door_blk := k.home.apply_interior_op({"kind": "move", "room_id": "main", "uid": tent_uid, "x2": tent_ex_c.x, "z2": tent_ex_c.y, "rot": 0}, k.pockets, k.db)
 	var tent_rot := k.home.apply_interior_op({"kind": "move", "room_id": "main", "uid": tent_uid, "x2": -3, "z2": -2, "rot": 90}, k.pockets, k.db)
 	var tent_stow := k.home.apply_interior_op({"kind": "stow", "room_id": "main", "uid": tent_uid}, k.pockets, k.db)
 	var stowed_ok := false

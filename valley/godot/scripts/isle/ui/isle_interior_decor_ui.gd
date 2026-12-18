@@ -781,7 +781,7 @@ func _draw() -> void:
 	_shelf_pag_rects = M.draw_pagination_bar(self, pag_r, _shelf_page, total_pages, _is_compact)
 
 	if _shelf_card_rects.is_empty():
-		M.draw_text(self, f, Vector2(_shelf_rect.position.x + 12.0, _shelf_rect.position.y + _shelf_rect.size.y * 0.68), "暂无可摆家具（直接点击屋内家具也可移动）", HORIZONTAL_ALIGNMENT_CENTER, _shelf_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(_shelf_rect.position.x + 12.0, _shelf_rect.position.y + _shelf_rect.size.y * 0.68), "暂无家具", HORIZONTAL_ALIGNMENT_CENTER, _shelf_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 	else:
 		for cd in _shelf_card_rects:
 			var r := cd["rect"] as Rect2

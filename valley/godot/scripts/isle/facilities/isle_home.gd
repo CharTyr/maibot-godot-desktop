@@ -167,6 +167,42 @@ func request_house_upgrade(onboarding: IsleOnboardingScript, immediate: bool = f
 	return {"ok": true, "scheduled_stage": next_st, "next_loan": int(HOUSE_STAGES[next_st]["loan"])}
 
 
+static var _shared_layout_db: IsleContentDBScript = null
+
+
+static func _get_shared_layout_db() -> IsleContentDBScript:
+	if _shared_layout_db == null:
+		_shared_layout_db = IsleContentDBScript.new()
+		_shared_layout_db.load_all()
+	return _shared_layout_db
+
+
+func _reanchor_room_wall_items(rid: String, out_items: Array, db_ref: IsleContentDBScript = null) -> Array:
+	if out_items.is_empty():
+		return out_items
+	var spec := get_room_spec(rid)
+	var mask_info := IsleInteriorSpecsScript.build_mask_info(spec)
+	var use_db := db_ref if db_ref != null else _get_shared_layout_db()
+	var fixed: Array = []
+	for it_v in out_items:
+		var it := (it_v as Dictionary).duplicate(true)
+		var iid := String(it.get("id", ""))
+		if IsleRoomLayoutScript.get_item_place_layer(iid, use_db) == "wall":
+			var re := IsleRoomLayoutScript.reanchor_detached_wall_item(it, fixed, mask_info, spec, use_db)
+			if bool(re.get("ok", false)):
+				it["x2"] = int(re["x2"])
+				it["z2"] = int(re["z2"])
+			else:
+				var evac := {"id": iid, "qty": 1, "durability": 0, "variant": String(it.get("variant", "")), "meta": it.get("meta", {}) if it.get("meta") is Dictionary else {}}
+				if stage >= 1 and get_storage_used_count() < get_storage_capacity():
+					storage_items.append(evac)
+				else:
+					migration_overflow.append(evac)
+				continue
+		fixed.append(it)
+	return fixed
+
+
 func complete_pending_upgrade(tile_map: IsleTileMapScript = null) -> Dictionary:
 	if pending_upgrade_stage <= stage or pending_upgrade_stage > 7:
 		return {"ok": false, "reason": "no_pending_upgrade"}
@@ -176,6 +212,13 @@ func complete_pending_upgrade(tile_map: IsleTileMapScript = null) -> Dictionary:
 	for rid in get_unlocked_rooms():
 		if not rooms.has(rid):
 			rooms[rid] = _default_room_dict(rid)
+	# Re-anchor any wall decor onto the newly expanded main room walls (e.g. Tent -> S1 or S1 -> S2)!
+	if rooms.has("main"):
+		var main_d := rooms["main"] as Dictionary
+		var main_items: Array = main_d.get("items", []) as Array
+		if not main_items.is_empty():
+			main_d["items"] = _reanchor_room_wall_items("main", main_items)
+			rooms["main"] = main_d
 	if tile_map != null:
 		for pk in tile_map.placements.keys():
 			var p := tile_map.placements[pk] as Dictionary
@@ -585,10 +628,7 @@ func from_dict(d: Dictionary) -> void:
 			var out_items: Array = []
 			var in_items: Array = rd_in.get("items", []) as Array
 			var mask_info: Dictionary = IsleInteriorSpecsScript.build_mask_info(get_room_spec(rid)) if ver < 2 else {}
-			var mig_db: IsleContentDBScript = null
-			if ver < 2 and not in_items.is_empty():
-				mig_db = IsleContentDBScript.new()
-				mig_db.load_all()
+			var mig_db: IsleContentDBScript = _get_shared_layout_db() if not in_items.is_empty() else null
 			for it_v in in_items:
 				if not (it_v is Dictionary):
 					continue
@@ -625,6 +665,8 @@ func from_dict(d: Dictionary) -> void:
 				if not it.has("variant"):
 					it["variant"] = ""
 				out_items.append(it)
+			if not out_items.is_empty():
+				out_items = _reanchor_room_wall_items(rid, out_items, mig_db)
 			rd_out["items"] = out_items
 			rooms[rid] = rd_out
 	for rid in get_unlocked_rooms():

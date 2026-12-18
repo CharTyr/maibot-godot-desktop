@@ -35,6 +35,8 @@ var campsite: Dictionary = {"built": false, "cx": -1, "cz": -1, "visitor_id": ""
 var unlocked_reactions: Array[String] = []
 var equipped_reactions: Array[String] = []
 var last_rollover_day: int = -1
+var next_join_seq: int = 1
+var _import_errors: Array[String] = []
 
 
 func _init() -> void:
@@ -48,6 +50,8 @@ func reset_fresh(_seed: int = 0) -> void:
 	unlocked_reactions = ["wave", "joy", "clap", "love", "shock", "curious", "shy", "sleepy"]
 	equipped_reactions = ["wave", "joy", "clap", "love", "shock", "curious", "shy", "sleepy"]
 	last_rollover_day = -1
+	next_join_seq = 1
+	_import_errors.clear()
 
 
 func ensure_m4_bootstrap(db: IsleContentDBScript, tile_map: IsleTileMapScript) -> bool:
@@ -90,7 +94,7 @@ func ensure_m4_bootstrap(db: IsleContentDBScript, tile_map: IsleTileMapScript) -
 	return changed
 
 
-func _make_villager_record(vid: String, def: Dictionary, plot_id: String, cell: Vector2i) -> Dictionary:
+func _make_villager_record(vid: String, def: Dictionary, plot_id: String, cell: Vector2i, joined_day: int = 0, joined_seq: int = 0) -> Dictionary:
 	return {
 		"id": vid,
 		"personality": String(def.get("personality", "normal")),
@@ -101,6 +105,8 @@ func _make_villager_record(vid: String, def: Dictionary, plot_id: String, cell: 
 		"friendship": FRIENDSHIP_START,
 		"last_talk_day": -1,
 		"last_gift_day": -1,
+		"joined_day": joined_day,
+		"joined_seq": joined_seq,
 		"photo_given": false,
 		"favor": {},
 		"inventory": [],
@@ -211,13 +217,16 @@ func recruit_villager(vid: String, db: IsleContentDBScript, tile_map: IsleTileMa
 		pd["state"] = "occupied"
 		pd["vid"] = vid
 		plots[pid] = pd
-		roster[vid] = _make_villager_record(vid, def, pid, cell)
+		var assigned_seq := next_join_seq
+		next_join_seq += 1
+		roster[vid] = _make_villager_record(vid, def, pid, cell, maxi(0, day_key), assigned_seq)
 		if String(campsite.get("visitor_id", "")) == vid:
 			campsite["visitor_id"] = ""
 			campsite["recruited_day"] = day_key
 		return {"ok": true, "vid": vid, "plot_id": pid, "cell": cell, "moved_in": true}
 	pd["state"] = "sold"
 	pd["vid"] = vid
+	pd["sold_day"] = maxi(0, day_key)
 	plots[pid] = pd
 	if String(campsite.get("visitor_id", "")) == vid:
 		campsite["visitor_id"] = ""
@@ -225,7 +234,7 @@ func recruit_villager(vid: String, db: IsleContentDBScript, tile_map: IsleTileMa
 	return {"ok": true, "vid": vid, "plot_id": pid, "cell": cell, "moved_in": false}
 
 
-func settle_pending_sold_plots(tile_map: IsleTileMapScript, db: IsleContentDBScript) -> Array[String]:
+func settle_pending_sold_plots(tile_map: IsleTileMapScript, db: IsleContentDBScript, day_key: int = -1) -> Array[String]:
 	## Atomically builds houses & moves in villagers reserved on "sold" plots (e.g. after returning from Mystery Island!).
 	var moved: Array[String] = []
 	if tile_map == null or db == null or tile_map.write_fence:
@@ -246,7 +255,10 @@ func settle_pending_sold_plots(tile_map: IsleTileMapScript, db: IsleContentDBScr
 			continue
 		pd["state"] = "occupied"
 		plots[pk] = pd
-		roster[vid] = _make_villager_record(vid, def, String(pk), cell)
+		var assigned_seq := next_join_seq
+		next_join_seq += 1
+		var j_day := maxi(0, maxi(int(pd.get("sold_day", 0)), day_key))
+		roster[vid] = _make_villager_record(vid, def, String(pk), cell, j_day, assigned_seq)
 		moved.append(vid)
 	return moved
 
@@ -298,11 +310,13 @@ func talk_to_villager(vid: String, day_key: int, db: IsleContentDBScript, world_
 		if nook_miles != null:
 			nook_miles.record_stat("villagers_talked", 1)
 
-	# Unlock an extra reaction when villager reaches >= 35 friendship!
+	# Unlock an extra non-seasonal reaction when villager reaches >= 35 friendship!
 	var new_reaction := ""
 	if int(v.get("friendship", 0)) >= 35 and not bool(v.get("unlocked_reaction_given", false)) and db != null:
 		for r_it in db.reactions:
 			var rcd := r_it as Dictionary
+			if bool(rcd.get("seasonal_locked", false)):
+				continue
 			var rcid := String(rcd.get("id", ""))
 			if not rcid.is_empty() and not unlocked_reactions.has(rcid):
 				unlocked_reactions.append(rcid)
@@ -334,6 +348,16 @@ func talk_to_villager(vid: String, day_key: int, db: IsleContentDBScript, world_
 		"favor": fav,
 		"greeting": line,
 	}
+
+
+func unlock_reaction(rid: String) -> bool:
+	var clean := rid.strip_edges()
+	if clean.is_empty():
+		return false
+	if unlocked_reactions.has(clean):
+		return false
+	unlocked_reactions.append(clean)
+	return true
 
 
 static func compute_gift_friendship_points(item_id: String, wrapped: bool, db: IsleContentDBScript, villager_def: Dictionary = {}) -> int:
@@ -549,7 +573,7 @@ func on_day_rollover(db: IsleContentDBScript, tile_map: IsleTileMapScript, world
 		return summary
 	last_rollover_day = day_key
 	# 1. Finalize any "sold" housing plots into full moved-in villager houses (shared atomic path w/ rollback on failure)!
-	var moved_in := settle_pending_sold_plots(tile_map, db)
+	var moved_in := settle_pending_sold_plots(tile_map, db, day_key)
 	for mvid in moved_in:
 		(summary["moved_in"] as Array).append(mvid)
 
@@ -648,6 +672,19 @@ static func _find_clear_footprint(tile_map: IsleTileMapScript, w: int, h: int, s
 	return Vector2i(-1, -1)
 
 
+func _read_strict_int_val(raw: Variant, field_name: String, default_val: int) -> int:
+	if raw is int:
+		return int(raw)
+	if raw is float:
+		var fv := float(raw)
+		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+			_import_errors.append("non_integer_%s" % field_name)
+			return default_val
+		return int(fv)
+	_import_errors.append("invalid_type_%s" % field_name)
+	return default_val
+
+
 func to_dict() -> Dictionary:
 	return {
 		"_v": 1,
@@ -657,17 +694,28 @@ func to_dict() -> Dictionary:
 		"unlocked_reactions": unlocked_reactions.duplicate(),
 		"equipped_reactions": equipped_reactions.duplicate(),
 		"last_rollover_day": last_rollover_day,
+		"next_join_seq": next_join_seq,
 	}
 
 
 func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
+	var max_seq := 0
 	var r_in: Variant = d.get("roster", {})
 	if r_in is Dictionary:
 		for k in (r_in as Dictionary).keys():
 			if (r_in as Dictionary)[k] is Dictionary:
 				var vr := ((r_in as Dictionary)[k] as Dictionary).duplicate(true)
 				vr["friendship"] = clampi(int(vr.get("friendship", FRIENDSHIP_START)), 0, FRIENDSHIP_MAX)
+				if vr.has("joined_day"):
+					vr["joined_day"] = _read_strict_int_val(vr["joined_day"], "joined_day", -1)
+				else:
+					vr["joined_day"] = 0
+				if vr.has("joined_seq"):
+					vr["joined_seq"] = _read_strict_int_val(vr["joined_seq"], "joined_seq", -1)
+				else:
+					vr["joined_seq"] = 0
+				max_seq = maxi(max_seq, int(vr["joined_seq"]))
 				roster[String(k)] = vr
 	var p_in: Variant = d.get("plots", {})
 	if p_in is Dictionary:
@@ -687,16 +735,179 @@ func from_dict(d: Dictionary) -> void:
 		for rv in (er as Array):
 			equipped_reactions.append(String(rv))
 	last_rollover_day = int(d.get("last_rollover_day", -1))
+	if d.has("next_join_seq"):
+		next_join_seq = _read_strict_int_val(d["next_join_seq"], "next_join_seq", 0)
+	else:
+		next_join_seq = maxi(1, max_seq + 1)
 
 
-func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+static func _parse_strict_grid_coord(d: Dictionary, key: String, max_excl: int) -> Dictionary:
+	if not d.has(key):
+		return {"ok": false, "val": -1}
+	var raw: Variant = d[key]
+	var iv := -1
+	if raw is int:
+		iv = int(raw)
+	elif raw is float:
+		var fv := float(raw)
+		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+			return {"ok": false, "val": -1}
+		iv = int(fv)
+	else:
+		return {"ok": false, "val": -1}
+	if iv < 0 or iv >= max_excl:
+		return {"ok": false, "val": -1}
+	return {"ok": true, "val": iv}
+
+
+static func _parse_strict_house_cell(raw_arr: Variant) -> Dictionary:
+	if not (raw_arr is Array) or (raw_arr as Array).size() != 2:
+		return {"ok": false, "cell": Vector2i(-1, -1)}
+	var arr := raw_arr as Array
+	var xs := _parse_strict_grid_coord({"v": arr[0]}, "v", IsleTileMapScript.WIDTH)
+	var zs := _parse_strict_grid_coord({"v": arr[1]}, "v", IsleTileMapScript.HEIGHT)
+	if not bool(xs["ok"]) or not bool(zs["ok"]):
+		return {"ok": false, "cell": Vector2i(-1, -1)}
+	return {"ok": true, "cell": Vector2i(int(xs["val"]), int(zs["val"]))}
+
+
+func validate_state(clock_ref: Variant = null, tile_map_ref: Variant = null) -> Array[String]:
+	var errs: Array[String] = _import_errors.duplicate()
 	if roster.size() > MAX_VILLAGERS:
 		errs.append("villagers_exceed_max_10")
+	if next_join_seq < 1:
+		errs.append("invalid_next_join_seq")
+	var hw_dk := int(clock_ref.get("high_water_day_key")) if (clock_ref != null and clock_ref.get("high_water_day_key") != null) else -1
+	var tm_houses_by_vid: Dictionary = {}
+	var tm_plots_by_pid: Dictionary = {}
+	if tile_map_ref != null and tile_map_ref.get("placements") is Dictionary:
+		for pv in (tile_map_ref.get("placements") as Dictionary).values():
+			var pd := pv as Dictionary
+			var pkind := String(pd.get("kind", ""))
+			if pkind == "villager_house":
+				var hvid := String(pd.get("npc_id", ""))
+				var hcx := _parse_strict_grid_coord(pd, "cx", IsleTileMapScript.WIDTH)
+				var hcz := _parse_strict_grid_coord(pd, "cz", IsleTileMapScript.HEIGHT)
+				if hvid.is_empty() or tm_houses_by_vid.has(hvid):
+					errs.append("invalid_or_duplicate_villager_house_%s" % hvid)
+				elif not bool(hcx["ok"]) or not bool(hcz["ok"]):
+					errs.append("invalid_villager_house_coords_%s" % hvid)
+				else:
+					tm_houses_by_vid[hvid] = Vector2i(int(hcx["val"]), int(hcz["val"]))
+			elif pkind == "housing_plot":
+				var ppid := String(pd.get("plot_id", ""))
+				var pcx_m := _parse_strict_grid_coord(pd, "cx", IsleTileMapScript.WIDTH)
+				var pcz_m := _parse_strict_grid_coord(pd, "cz", IsleTileMapScript.HEIGHT)
+				if ppid.is_empty() or tm_plots_by_pid.has(ppid):
+					errs.append("invalid_or_duplicate_housing_plot_%s" % ppid)
+				elif not bool(pcx_m["ok"]) or not bool(pcz_m["ok"]):
+					errs.append("invalid_housing_plot_coords_%s" % ppid)
+				else:
+					tm_plots_by_pid[ppid] = Vector2i(int(pcx_m["val"]), int(pcz_m["val"]))
+	var villagers_active := bool(campsite.get("built", false)) or not roster.is_empty() or not plots.is_empty() or not tm_houses_by_vid.is_empty() or not tm_plots_by_pid.is_empty()
+	if villagers_active:
+		for req_starter in ["starter_uchi", "starter_jock"]:
+			if not roster.has(req_starter):
+				errs.append("missing_starter_villager_%s" % req_starter)
+	var seen_plot_vids: Dictionary = {}
+	var valid_plot_cells: Dictionary = {}
+	for pk in plots.keys():
+		var pks := String(pk)
+		var pd := plots[pk] as Dictionary
+		var pst := String(pd.get("state", ""))
+		var pvid := String(pd.get("vid", ""))
+		var pcx_d := _parse_strict_grid_coord(pd, "cx", IsleTileMapScript.WIDTH)
+		var pcz_d := _parse_strict_grid_coord(pd, "cz", IsleTileMapScript.HEIGHT)
+		var p_coords_ok := bool(pcx_d["ok"]) and bool(pcz_d["ok"])
+		if not p_coords_ok:
+			errs.append("invalid_plot_coords_%s" % pks)
+		var pcell := Vector2i(int(pcx_d["val"]), int(pcz_d["val"]))
+		if p_coords_ok:
+			valid_plot_cells[pks] = pcell
+		if pst == "occupied":
+			if pvid.is_empty() or seen_plot_vids.has(pvid) or not roster.has(pvid):
+				errs.append("orphan_occupied_plot_%s" % pks)
+			else:
+				seen_plot_vids[pvid] = pks
+				var rv_p := roster[pvid] as Dictionary
+				var hc_parsed := _parse_strict_house_cell(rv_p.get("house_cell", null))
+				if String(rv_p.get("plot_id", "")) != pks or not p_coords_ok or not bool(hc_parsed["ok"]) or (hc_parsed["cell"] as Vector2i) != pcell:
+					errs.append("plot_roster_mismatch_%s" % pks)
+			if tile_map_ref != null and tm_plots_by_pid.has(pks):
+				errs.append("occupied_plot_still_has_housing_plot_%s" % pks)
+		elif pst == "sold":
+			if pvid.is_empty() or seen_plot_vids.has(pvid) or roster.has(pvid):
+				errs.append("invalid_sold_plot_%s" % pks)
+			else:
+				seen_plot_vids[pvid] = pks
+			if tile_map_ref != null:
+				if not p_coords_ok or not tm_plots_by_pid.has(pks) or (tm_plots_by_pid[pks] as Vector2i) != pcell:
+					errs.append("housing_plot_mismatch_%s" % pks)
+		elif pst == "empty":
+			if not pvid.is_empty():
+				errs.append("empty_plot_has_vid_%s" % pks)
+			if tile_map_ref != null:
+				if not p_coords_ok or not tm_plots_by_pid.has(pks) or (tm_plots_by_pid[pks] as Vector2i) != pcell:
+					errs.append("housing_plot_mismatch_%s" % pks)
+		else:
+			errs.append("invalid_plot_state_%s" % pks)
+	if tile_map_ref != null and villagers_active:
+		for ppid in tm_plots_by_pid.keys():
+			var pps := String(ppid)
+			if not plots.has(pps):
+				errs.append("orphan_housing_plot_%s" % pps)
+			else:
+				var prd := plots[pps] as Dictionary
+				var pst_r := String(prd.get("state", ""))
+				if not (pst_r in ["empty", "sold"]) or not valid_plot_cells.has(pps) or (valid_plot_cells[pps] as Vector2i) != (tm_plots_by_pid[pps] as Vector2i):
+					errs.append("housing_plot_mismatch_%s" % pps)
+	var seen_pos_seqs: Dictionary = {}
+	var seq_pairs: Array[Array] = []
 	for k in roster.keys():
+		var sk := String(k)
 		var v := roster[k] as Dictionary
 		var f := int(v.get("friendship", 0))
 		if f < 0 or f > FRIENDSHIP_MAX:
 			errs.append("invalid_villager_friendship")
+		var jd := int(v.get("joined_day", 0))
+		var js := int(v.get("joined_seq", 0))
+		if jd < 0 or jd > 55000:
+			errs.append("invalid_joined_day_%s" % sk)
+		if js < 0 or js >= next_join_seq:
+			errs.append("invalid_joined_seq_%s" % sk)
+		if sk in ["starter_uchi", "starter_jock"]:
+			if jd != 0 or js != 0:
+				errs.append("forged_starter_join_meta_%s" % sk)
+		else:
+			if js > 0:
+				if seen_pos_seqs.has(js):
+					errs.append("duplicate_joined_seq")
+				seen_pos_seqs[js] = true
+				seq_pairs.append([js, jd])
+		if hw_dk >= 18260 and jd > hw_dk:
+			errs.append("future_joined_day_%s" % sk)
+		var hc_v_parsed := _parse_strict_house_cell(v.get("house_cell", null))
+		if not bool(hc_v_parsed["ok"]):
+			errs.append("invalid_villager_house_cell_%s" % sk)
+		var v_pid := String(v.get("plot_id", ""))
+		if v_pid.is_empty() or not plots.has(v_pid):
+			errs.append("missing_plot_for_villager_%s" % sk)
+		else:
+			var p_ref := plots[v_pid] as Dictionary
+			if String(p_ref.get("state", "")) != "occupied" or String(p_ref.get("vid", "")) != sk:
+				errs.append("roster_plot_mismatch_%s" % sk)
+		if tile_map_ref != null and villagers_active:
+			if not tm_houses_by_vid.has(sk):
+				errs.append("missing_villager_house_%s" % sk)
+			elif not bool(hc_v_parsed["ok"]) or (hc_v_parsed["cell"] as Vector2i) != (tm_houses_by_vid[sk] as Vector2i):
+				errs.append("villager_house_coord_mismatch_%s" % sk)
+	if tile_map_ref != null and villagers_active:
+		for hvid in tm_houses_by_vid.keys():
+			if not roster.has(String(hvid)):
+				errs.append("orphan_villager_house_%s" % String(hvid))
+	seq_pairs.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
+	for si in range(1, seq_pairs.size()):
+		if int(seq_pairs[si][1]) < int(seq_pairs[si - 1][1]):
+			errs.append("non_monotonic_joined_day_seq")
 			break
 	return errs

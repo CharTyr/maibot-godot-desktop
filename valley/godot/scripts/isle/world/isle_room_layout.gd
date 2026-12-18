@@ -6,6 +6,164 @@ class_name IsleRoomLayout
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 
 const CELL_M: float = 0.5
+const WALL_BAND_M: float = 1.0
+const WALL_INSET_M: float = 0.14
+const WALL_MOUNT_Y: float = 1.65
+
+
+static func is_in_wall_band(wx: float, wz: float, hx: float, hz: float) -> bool:
+	return wz <= -hz + WALL_BAND_M or wx <= -hx + WALL_BAND_M or wx >= hx - WALL_BAND_M
+
+
+static func resolve_footprint_wall(x2: int, z2: int, fp_rot: Vector2i, spec: Dictionary, rot_deg: int = 0) -> String:
+	## Unified full-footprint wall resolver shared by placement validation, legacy migration, and 3D rendering!
+	## Matches wall_mask exactly: ANY cell of (x2, z2, fp_rot) inside the 1.0m back/left/right wall band qualifies.
+	var hx := float(spec.get("width_m", 9.6)) * 0.5
+	var hz := float(spec.get("depth_m", 7.2)) * 0.5
+	var min_cx_w := (float(x2) + 0.5) * CELL_M
+	var max_cx_w := (float(x2 + maxi(1, fp_rot.x) - 1) + 0.5) * CELL_M
+	var min_cz_w := (float(z2) + 0.5) * CELL_M
+	var d_back := min_cz_w - (-hz)
+	var d_left := min_cx_w - (-hx)
+	var d_right := hx - max_cx_w
+	var ok_back := d_back <= WALL_BAND_M + 0.001
+	var ok_left := d_left <= WALL_BAND_M + 0.001
+	var ok_right := d_right <= WALL_BAND_M + 0.001
+	if not ok_back and not ok_left and not ok_right:
+		return ""
+	var norm_rot := posmod(rot_deg, 360)
+	if norm_rot == 90 and ok_left:
+		return "left"
+	if norm_rot == 270 and ok_right:
+		return "right"
+	if norm_rot == 0 and ok_back:
+		return "back"
+	var best_d := INF
+	var best_wall := ""
+	if ok_back and d_back < best_d:
+		best_d = d_back; best_wall = "back"
+	if ok_left and d_left < best_d:
+		best_d = d_left; best_wall = "left"
+	if ok_right and d_right < best_d:
+		best_d = d_right; best_wall = "right"
+	return best_wall
+
+
+static func compute_wall_world_pos(x2: int, z2: int, fp_rot: Vector2i, spec: Dictionary, rot_deg: int = 0) -> Vector3:
+	## Single source of truth for indoor wall-decor world placement (guaranteed flush for ANY footprint accepted by wall_mask!).
+	var pos := cell_to_world_center(x2, z2, fp_rot)
+	pos.y = WALL_MOUNT_Y
+	var hx := float(spec.get("width_m", 9.6)) * 0.5
+	var hz := float(spec.get("depth_m", 7.2)) * 0.5
+	var wall_side := resolve_footprint_wall(x2, z2, fp_rot, spec, rot_deg)
+	if wall_side == "back":
+		pos.z = -hz + WALL_INSET_M
+	elif wall_side == "left":
+		pos.x = -hx + WALL_INSET_M
+	elif wall_side == "right":
+		pos.x = hx - WALL_INSET_M
+	return pos
+
+
+static func is_wall_item_anchored(x2: int, z2: int, fp_rot: Vector2i, mask_info: Dictionary) -> bool:
+	var mw: int = int(mask_info.get("w", 0))
+	var mh: int = int(mask_info.get("h", 0))
+	var ox: int = int(mask_info.get("ox", 0))
+	var oz: int = int(mask_info.get("oz", 0))
+	var wall_mask: PackedByteArray = mask_info.get("wall_mask", PackedByteArray()) as PackedByteArray
+	if mw <= 0 or mh <= 0 or wall_mask.size() != mw * mh:
+		return false
+	for dz in range(fp_rot.y):
+		for dx in range(fp_rot.x):
+			if _mask_at(wall_mask, mw, mh, ox, oz, x2 + dx, z2 + dz) == 1:
+				return true
+	return false
+
+
+static func reanchor_detached_wall_item(
+	it: Dictionary,
+	existing_items: Array,
+	mask_info: Dictionary,
+	spec: Dictionary,
+	db: IsleContentDBScript
+) -> Dictionary:
+	## Re-anchors legacy or pre-expansion floating wall decor onto the expanded room's matching wall while preserving along-wall position.
+	var iid := String(it.get("id", ""))
+	if get_item_place_layer(iid, db) != "wall":
+		return {"ok": true, "changed": false, "x2": int(it.get("x2", 0)), "z2": int(it.get("z2", 0))}
+	var x2 := int(it.get("x2", 0))
+	var z2 := int(it.get("z2", 0))
+	var rot := posmod(int(it.get("rot", 0)), 360)
+	var fp := get_item_footprint(iid, db, rot)
+	var uid := String(it.get("uid", ""))
+	if is_wall_item_anchored(x2, z2, fp, mask_info):
+		var cur_chk := can_place(existing_items, mask_info, iid, x2, z2, rot, db, uid)
+		if bool(cur_chk.get("ok", false)):
+			return {"ok": true, "changed": false, "x2": x2, "z2": z2}
+
+	var mw: int = int(mask_info.get("w", 0))
+	var mh: int = int(mask_info.get("h", 0))
+	var ox: int = int(mask_info.get("ox", 0))
+	var oz: int = int(mask_info.get("oz", 0))
+	var wall_mask: PackedByteArray = mask_info.get("wall_mask", PackedByteArray()) as PackedByteArray
+	var min_wx := 99999; var max_wx := -99999
+	var min_wz := 99999; var max_wz := -99999
+	for iz in range(mh):
+		for ix in range(mw):
+			if int(wall_mask[iz * mw + ix]) == 1:
+				min_wx = mini(min_wx, ox + ix)
+				max_wx = maxi(max_wx, ox + ix)
+				min_wz = mini(min_wz, oz + iz)
+				max_wz = maxi(max_wz, oz + iz)
+	if min_wx > max_wx or min_wz > max_wz:
+		return {"ok": false}
+
+	# Infer original wall from rotation (0 -> back, 90 -> left, 270 -> right), falling back to nearest wall
+	var wall_side := "back"
+	if rot == 90:
+		wall_side = "left"
+	elif rot == 270:
+		wall_side = "right"
+	elif rot != 0:
+		var old_p := cell_to_world_center(x2, z2, fp)
+		var hx := float(spec.get("width_m", 9.6)) * 0.5
+		var hz := float(spec.get("depth_m", 7.2)) * 0.5
+		var d_b := absf(old_p.z - (-hz))
+		var d_l := absf(old_p.x - (-hx))
+		var d_r := absf(hx - old_p.x)
+		if d_l < d_b and d_l <= d_r:
+			wall_side = "left"
+		elif d_r < d_b and d_r < d_l:
+			wall_side = "right"
+
+	var base_x2 := clampi(x2, min_wx, max_wx - fp.x + 1)
+	var base_z2 := clampi(z2, min_wz, max_wz - fp.y + 1)
+	if wall_side == "back":
+		base_z2 = min_wz
+		for off in range(maxi(mw, mh) + 2):
+			for sgn in ([0] if off == 0 else [off, -off]):
+				var cx := base_x2 + int(sgn)
+				if bool(can_place(existing_items, mask_info, iid, cx, base_z2, rot, db, uid).get("ok", false)):
+					return {"ok": true, "changed": true, "x2": cx, "z2": base_z2}
+	elif wall_side == "left":
+		base_x2 = min_wx
+		for off in range(maxi(mw, mh) + 2):
+			for sgn in ([0] if off == 0 else [off, -off]):
+				var cz := base_z2 + int(sgn)
+				if bool(can_place(existing_items, mask_info, iid, base_x2, cz, rot, db, uid).get("ok", false)):
+					return {"ok": true, "changed": true, "x2": base_x2, "z2": cz}
+	else:
+		base_x2 = max_wx - fp.x + 1
+		for off in range(maxi(mw, mh) + 2):
+			for sgn in ([0] if off == 0 else [off, -off]):
+				var cz := base_z2 + int(sgn)
+				if bool(can_place(existing_items, mask_info, iid, base_x2, cz, rot, db, uid).get("ok", false)):
+					return {"ok": true, "changed": true, "x2": base_x2, "z2": cz}
+
+	var sp := find_spiral_free_spot(existing_items, mask_info, iid, base_x2, base_z2, rot, db)
+	if bool(sp.get("ok", false)):
+		return {"ok": true, "changed": true, "x2": int(sp["x2"]), "z2": int(sp["z2"])}
+	return {"ok": false}
 
 
 static func get_item_footprint(item_id: String, db: IsleContentDBScript, rot_deg: int = 0) -> Vector2i:

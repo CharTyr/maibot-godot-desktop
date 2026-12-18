@@ -430,14 +430,14 @@ func _draw() -> void:
 				M.draw_icon_keycap(self, lb["rect"] as Rect2, String(lb["icon"]), lbl_b, tone_b)
 		elif needs_reloc:
 			var msg_r := Rect2(ix, sec_y + 2.0, iw, 28.0 if _is_compact else 34.0)
-			M.draw_badge_pill(self, msg_r, "home", "结清移居套餐后即可申请建房扩建（可用 5,000 里或 49,800 铃钱）" if not _is_compact else "结清移居费即可申请建房")
+			M.draw_badge_pill(self, msg_r, "home", "移居费 · 5,000 里 / 49,800 铃钱")
 			var can_bells := (wallet.pocket_bells + wallet.abd_bells) >= onboarding.relocation_debt_bells
 			M.draw_icon_keycap(self, _alt_reloc_rect, "coin", "%s 铃钱" % IsleWalletScript.format_number(onboarding.relocation_debt_bells), "mint" if can_bells else "locked")
 			var can_mi := wallet.miles >= onboarding.relocation_debt_miles
 			M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "5,000 里结清", "coral" if can_mi else "locked")
 		else:
 			var ok_r := Rect2(ix, sec_y + 4.0, iw, 30.0 if _is_compact else 36.0)
-			M.draw_badge_pill(self, ok_r, "check", "贷款已结清 · 可在「我的家」随时申请下一阶扩建或扩容仓库", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+			M.draw_badge_pill(self, ok_r, "check", "贷款已结清", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 
 	elif _tab == "miles":
 		var vis_offers_d := _visible_miles_offers()
@@ -483,7 +483,7 @@ func _draw() -> void:
 		var per_s := (4 if _is_compact else 5) * (2 if _is_compact else 3)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _shop_page, maxi(1, int(ceil(float(pool.size()) / float(per_s)))), _is_compact)
 		var pill_r := Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0)
-		M.draw_badge_pill(self, pill_r, "mail", "今日可订 %d/5 · 次日送达信箱" % rem_ord)
+		M.draw_badge_pill(self, pill_r, "mail", "今日可订 %d/5" % rem_ord)
 		var sel_p := int(db.get_item(_selected_shop_id).get("buy_price", 0)) if not _selected_shop_id.is_empty() else 0
 		var can_ord := rem_ord > 0 and sel_p > 0 and wallet.pocket_bells >= sel_p
 		M.draw_icon_keycap(self, _cta_rect, "package", "下单邮寄" if rem_ord > 0 else "已达上限", "coral" if can_ord else "locked")

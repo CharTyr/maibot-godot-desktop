@@ -273,12 +273,12 @@ func _gui_input(event: InputEvent) -> void:
 
 func _banner_meta() -> Dictionary:
 	match visitor_id:
-		"visitor_chanming": return {"bg": Color("#EBF3E6"), "bd": Color("#7EA88E"), "fg": Color("#395244"), "icon": "butterfly", "title": "蝉鸣 · 昆虫 1.5 倍收购与标本手作"}
-		"visitor_langhua": return {"bg": Color("#E4F1F8"), "bd": Color("#78B4D8"), "fg": Color("#385A82"), "icon": "fish", "title": "浪花 · 鲜鱼 1.5 倍收购与标本委托"}
-		"visitor_rongsha": return {"bg": Color("#F8EFE0"), "bd": Color("#D4A876"), "fg": Color("#7D513B"), "icon": "gift", "title": "绒砂 · 远方织毯行商"}
-		"visitor_xingyu": return {"bg": Color("#E8E6F4"), "bd": Color("#9A92C4"), "fg": Color("#33446D"), "icon": "meteor", "title": "星语 · 夜空星象与星辰手作"}
-		"visitor_ouming": return {"bg": Color("#E6F0F6"), "bd": Color("#78A8C8"), "fg": Color("#385E88"), "icon": "flag", "title": "鸥鸣 · 沙滩通讯器零件搜寻"}
-		_: return {"bg": Color("#FBECE8"), "bd": Color("#D47E78"), "fg": Color("#7C3B54"), "icon": "scissors", "title": "纺纱 · 广场成衣小摊"}
+		"visitor_chanming": return {"bg": Color("#EBF3E6"), "bd": Color("#7EA88E"), "fg": Color("#395244"), "icon": "butterfly", "title": "蝉鸣 · 1.5× 昆虫"}
+		"visitor_langhua": return {"bg": Color("#E4F1F8"), "bd": Color("#78B4D8"), "fg": Color("#385A82"), "icon": "fish", "title": "浪花 · 1.5× 鲜鱼"}
+		"visitor_rongsha": return {"bg": Color("#F8EFE0"), "bd": Color("#D4A876"), "fg": Color("#7D513B"), "icon": "gift", "title": "绒砂 · 织毯商"}
+		"visitor_xingyu": return {"bg": Color("#E8E6F4"), "bd": Color("#9A92C4"), "fg": Color("#33446D"), "icon": "meteor", "title": "星语 · 星象夜"}
+		"visitor_ouming": return {"bg": Color("#E6F0F6"), "bd": Color("#78A8C8"), "fg": Color("#385E88"), "icon": "flag", "title": "鸥鸣 · 通讯零件"}
+		_: return {"bg": Color("#FBECE8"), "bd": Color("#D47E78"), "fg": Color("#7C3B54"), "icon": "scissors", "title": "纺纱 · 成衣摊"}
 
 
 func _draw() -> void:
@@ -329,7 +329,7 @@ func _draw() -> void:
 			if k == "REDEEM":
 				var can_red := visitors != null and visitors.rug_tickets >= 5
 				var rf := M.draw_keycap(self, r, "mint" if (_selected_rug_key == "REDEEM" and can_red) else "neutral", false, false)
-				M.draw_text(self, f, Vector2(rf.position.x + 8.0, rf.position.y + rf.size.y * 0.68), "集满 5 礼券兑换不可思议壁纸/地板（当前 %d 券）" % (visitors.rug_tickets if visitors != null else 0), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x - 16.0, 12, M.COL_ON_INK if (_selected_rug_key == "REDEEM" and can_red) else M.COL_INK)
+				M.draw_text(self, f, Vector2(rf.position.x + 8.0, rf.position.y + rf.size.y * 0.68), "5 券换限定壁纸/地板 (%d/5)" % (visitors.rug_tickets if visitors != null else 0), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x - 16.0, 12, M.COL_ON_INK if (_selected_rug_key == "REDEEM" and can_red) else M.COL_INK)
 			else:
 				var sel := _selected_rug_key == k
 				var cf := M.draw_keycap(self, r, "mint" if sel else "neutral", false, false)
@@ -347,7 +347,7 @@ func _draw() -> void:
 	elif visitor_id in ["visitor_chanming", "visitor_langhua"]:
 		if _sub_tab == 0:
 			if _item_rects.is_empty():
-				M.draw_text(self, f, Vector2(_body_rect.position.x + 12.0, _body_rect.position.y + 60.0), "口袋中暂无可高价收购的对应生物", HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(_body_rect.position.x + 12.0, _body_rect.position.y + 60.0), "暂无对应生物", HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 			var tot_p := 0
 			for ent in _item_rects:
 				var cr := ent["rect"] as Rect2
@@ -364,7 +364,7 @@ func _draw() -> void:
 			cta_icon = "coin"
 			cta_lbl = "卖出 +%s" % IsleWalletScript.format_number(tot_p) if tot_p > 0 else "高价卖出"
 		else:
-			M.draw_text(self, f, Vector2(_body_rect.position.x + 10.0, _body_rect.position.y + 26.0), "提交 3 只同名生物，次日信箱寄达精致 3D 底座标本", HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 20.0, 12, M.COL_SCREEN_INK)
+			M.draw_text(self, f, Vector2(_body_rect.position.x + 10.0, _body_rect.position.y + 26.0), "3 只同款 · 定制标本", HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 20.0, 12, M.COL_SCREEN_INK)
 			for ent in _item_rects:
 				var cr := ent["rect"] as Rect2
 				var d := ent["data"] as Dictionary
@@ -398,8 +398,8 @@ func _draw() -> void:
 		var n_std := pockets.count_item("star_fragment") if pockets != null else 0
 		var n_lrg := pockets.count_item("large_star_fragment") if pockets != null else 0
 		var n_zod := pockets.count_item("zodiac_star_fragment") if pockets != null else 0
-		M.draw_text(self, f, Vector2(rx, _body_rect.position.y + 28.0), "晴夜空手向流星许愿，次日沙滩拾取星辰碎片", HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_SCREEN_INK)
-		M.draw_text(self, f, Vector2(rx, _body_rect.position.y + 56.0), "星星碎片：%d   大星星：%d   星座碎片：%d" % [n_std, n_lrg, n_zod], HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(rx, _body_rect.position.y + 28.0), "星辰碎片", HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_SCREEN_INK)
+		M.draw_text(self, f, Vector2(rx, _body_rect.position.y + 54.0), "普通 %d  ·  大星 %d  ·  星座 %d" % [n_std, n_lrg, n_zod], HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_ACCENT_TEXT)
 		cta_icon = "meteor"
 		cta_lbl = "领受星辰配方"
 	elif visitor_id == "visitor_ouming":
@@ -420,7 +420,7 @@ func _draw() -> void:
 					draw_texture_rect(th_g, Rect2(sf.position.x + 8.0, sf.position.y + 8.0, sf.size.x - 16.0, sf.size.y - 16.0), false)
 			else:
 				M.draw_text(self, f, Vector2(sf.position.x, sf.position.y + sf.size.y * 0.62), "?", HORIZONTAL_ALIGNMENT_CENTER, sf.size.x, 12, M.COL_VENT)
-		M.draw_text(self, f, Vector2(_body_rect.position.x + 12.0, sy0 + s_sz + 24.0), "留意沙滩喷水小孔，用铲子挖出零件（已找齐 %d/5）" % have_n, HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(_body_rect.position.x + 12.0, sy0 + s_sz + 24.0), "通讯零件 %d / 5" % have_n, HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 		cta_icon = "check"
 		cta_lbl = "交付零件" if have_n >= 5 else "还差 %d 枚零件" % (5 - have_n)
 		cta_tone = "coral" if have_n >= 5 else "neutral"

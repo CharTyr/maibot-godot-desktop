@@ -33,6 +33,7 @@ var wallet: IsleWalletScript
 var shop: IsleShopScript
 var turnips: IsleTurnipMarketScript
 var clock: IsleClockScript
+var seasonal_events: Variant = null
 var thumb_baker: Variant = null
 var world_seed: int = 20260501
 var native_flower: String = "rose"
@@ -118,6 +119,13 @@ func _all_buy_entries() -> Array[Dictionary]:
 		var pr := int(db.get_item(cid).get("buy_price", 0)) if db != null else 0
 		entries.append({"kind": "cabinet", "idx": -1, "id": cid, "price": shop.effective_buy_price(pr), "sold": false, "badge": ""})
 	var cur_dk := clock.get_current_day_key() if clock != null else 0
+	# M8 October Daily Seasonal Candy (120 Bells adjusted, strictly 1/day during October!)
+	if seasonal_events != null and clock != null and not clock.is_clock_rolled_back() and cur_dk >= clock.high_water_day_key:
+		var gdt_c := IsleClockScript.get_game_day_datetime(cur_dk)
+		if int(gdt_c["month"]) == 10:
+			var can_candy: bool = bool(seasonal_events.call("can_buy_october_candy_today", clock))
+			seen_cab["item_candy"] = true
+			entries.append({"kind": "cabinet", "idx": -1, "id": "item_candy", "price": shop.effective_buy_price(120), "sold": not can_candy, "badge": "十月限定"})
 	for gcid in shop.get_m7_garden_cabinet(world_seed, cur_dk, native_flower, db):
 		if seen_cab.has(gcid):
 			continue

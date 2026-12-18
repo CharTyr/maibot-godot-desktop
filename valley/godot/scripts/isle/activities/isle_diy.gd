@@ -108,7 +108,7 @@ func get_unlearned_recipe_ids(include_progression_locked: bool = false, include_
 		var rd := r as Dictionary
 		var rid := String(rd.get("id", ""))
 		if not rid.is_empty() and not learned_recipes.has(rid):
-			if not include_progression_locked and (PROGRESSION_LOCKED_RECIPES.has(rid) or bool(rd.get("cafe_exclusive", false))):
+			if not include_progression_locked and (PROGRESSION_LOCKED_RECIPES.has(rid) or bool(rd.get("cafe_exclusive", false)) or bool(rd.get("seasonal_locked", false))):
 				continue
 			if String(rd.get("workbench_kind", "craft")) == "cooking" and not (include_cooking and cooking_unlocked):
 				continue
@@ -123,7 +123,7 @@ func get_all_droppable_recipe_ids(include_cooking: bool = false) -> Array[String
 	for r in db.recipes:
 		var rd := r as Dictionary
 		var rid := String(rd.get("id", ""))
-		if not rid.is_empty() and not PROGRESSION_LOCKED_RECIPES.has(rid) and not bool(rd.get("cafe_exclusive", false)):
+		if not rid.is_empty() and not PROGRESSION_LOCKED_RECIPES.has(rid) and not bool(rd.get("cafe_exclusive", false)) and not bool(rd.get("seasonal_locked", false)):
 			if String(rd.get("workbench_kind", "craft")) == "cooking" and not (include_cooking and cooking_unlocked):
 				continue
 			out.append(rid)

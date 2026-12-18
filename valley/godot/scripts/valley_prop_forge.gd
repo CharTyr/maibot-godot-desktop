@@ -7,6 +7,7 @@ class_name ValleyPropForge
 ##   2. 运行时按 Godot 4 CW 正面绕序动态生成 11 款手持 3D 像素道具 (含右手系左手伞镜像与内衬伞面)，无缝接入 ValleyCatalog 调色板材质与昼夜光影。
 
 const INK_OUTLINE: Color = Color("#422A2D")
+const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 
 const BUBBLE_STYLES: Dictionary = {
 	"cream":    {"bg": Color("#FAF4E6"), "bevel": Color("#EFE4CE"), "accent": Color("#C99862")},
@@ -455,6 +456,10 @@ static func build_handheld_prop_node(
 	var clean_id: String = prop_id.strip_edges().to_lower()
 	if clean_id.is_empty() or clean_id == "none":
 		return null
+	# Character-adjacent handheld tools, glowing festival props & caught fish trophies render as crisp
+	# always-2D always-camera-facing pixel sprites matching ValleyResidentActor!
+	if IsleCritterSpriteForgeScript.is_2d_handheld_prop(clean_id):
+		return IsleCritterSpriteForgeScript.build_2d_handheld_node(clean_id, paint_ramp, hand_side)
 	if catalog == null:
 		return null
 	var p_ramp: String = paint_ramp.strip_edges()
@@ -729,6 +734,46 @@ static func build_handheld_prop_node(
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.13, 0.07, 0.04), Vector3(0.53, 0.52, 0.08), "wood_cedar", 0.01, Vector3(0.0, 0.0, -22.0))
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.09, 0.02, 0.05), Vector3(0.53, 0.56, 0.08), "brass_gold", 0.004, Vector3(0.0, 0.0, -22.0))
 			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.012, 0.010, Vector3(-0.12, 0.14, 0.14), Vector3(0.49, 0.50, 0.11), "wall_cream", 4)
+
+		"spring_lantern_hand":
+			# 春节红金宫灯提灯（长胡桃提杆向外探出 + 饱满绯红雕花宫灯 + 暖金窗光内芯 + 黄铜上下盖 + 流苏 + 实时暖光源）
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.036, 0.030, Vector3(0.0, 0.02, 0.0), Vector3(0.24, 0.56, 0.44), "wood_dark", 8)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.026, 0.026, Vector3(0.24, 0.56, 0.44), Vector3(0.24, 0.44, 0.44), "brass_gold", 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.06, 0.22), Vector3(0.24, 0.42, 0.44), "brass_gold", 0.015)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.32, 0.30, 0.32), Vector3(0.24, 0.25, 0.44), "roof_berry_red", 0.07)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.34, 0.19, 0.19), Vector3(0.24, 0.25, 0.44), "window_night", 0.03)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.19, 0.19, 0.34), Vector3(0.24, 0.25, 0.44), "window_night", 0.03)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.22, 0.06, 0.22), Vector3(0.24, 0.08, 0.44), "brass_gold", 0.015)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.030, 0.056, Vector3(0.24, 0.06, 0.44), Vector3(0.24, -0.14, 0.44), "brass_gold", 6)
+			attach_light = {"color": Color("#FF9458"), "energy": 1.45, "range": 5.8}
+
+		"glow_lightstick":
+			# 跨年荧光应援棒（胡桃握柄 + 黄铜护环 + 莹绿发光棒体 + 奶油顶珠 + 实时荧光光源）
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.040, 0.036, Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.22, 0.06), "wood_dark", 8)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.12, 0.05, 0.12), Vector3(0.0, 0.23, 0.06), "brass_gold", 0.015)
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.058, 0.054, Vector3(0.0, 0.25, 0.06), Vector3(0.0, 0.62, 0.16), "fabric_teal", 10)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.18, 0.10), Vector3(0.0, 0.44, 0.11), "window_night", 0.03)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.07, 0.08), Vector3(0.0, 0.64, 0.17), "wall_cream", 0.02)
+			attach_light = {"color": Color("#9CF2C4"), "energy": 1.15, "range": 4.5}
+
+		"pinwheel":
+			# 仲夏彩绘小风车
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.024, 0.020, Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.46, 0.12), "wood_oak", 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.36, 0.10, 0.045), Vector3(0.0, 0.48, 0.16), "fabric_coral", 0.015, Vector3(0.0, 0.0, 35.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.10, 0.36, 0.045), Vector3(0.0, 0.48, 0.16), "fabric_teal", 0.015, Vector3(0.0, 0.0, 35.0))
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.08, 0.07), Vector3(0.0, 0.48, 0.18), "brass_gold", 0.02)
+
+		"uchiwa_fan":
+			# 仲夏竹柄团扇
+			UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.028, 0.024, Vector3(0.0, 0.0, 0.0), Vector3(0.0, 0.24, 0.06), "wood_oak", 6)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.34, 0.32, 0.045), Vector3(0.0, 0.42, 0.10), "fabric_teal", 0.08)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.20, 0.18, 0.055), Vector3(0.0, 0.42, 0.10), "wall_cream", 0.04)
+
+		"gift_sack":
+			# 雪铃星夜礼物袋
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.36, 0.34, 0.30), Vector3(0.0, 0.18, 0.12), "roof_berry_red", 0.08)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.24, 0.07, 0.22), Vector3(0.0, 0.34, 0.12), "brass_gold", 0.02)
+			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.28, 0.10, 0.24), Vector3(0.0, 0.41, 0.12), "wall_cream", 0.03)
 
 		_:
 			# 通用精致木礼盒回退，保证任意自定义 prop_id 永不报错

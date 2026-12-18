@@ -322,7 +322,7 @@ func raycast_indoor_floor_from_screen(screen_pos: Vector2, plane_y: float = 0.0)
 	if hit == null:
 		return {"ok": false}
 	var hp := hit as Vector3
-	return {"ok": true, "indoor": true, "pos": hp}
+	return {"ok": true, "indoor": true, "pos": hp, "ray_origin": ro, "ray_dir": rd}
 
 
 func raycast_terrain_from_screen(screen_pos: Vector2) -> Dictionary:
@@ -342,7 +342,7 @@ func raycast_terrain_from_screen(screen_pos: Vector2) -> Dictionary:
 		if not hit.is_empty():
 			var hp: Vector3 = hit["position"] as Vector3
 			var cell := IsleTileMapScript.world_to_cell(hp.x, hp.z)
-			return {"ok": true, "indoor": false, "pos": hp, "cell": cell}
+			return {"ok": true, "indoor": false, "pos": hp, "cell": cell, "ray_origin": ro, "ray_dir": rd}
 	# Analytical water/ground fallback (so clicking sea/river/pond fish shadows ALWAYS registers!)
 	var plane_hit: Variant = Plane(Vector3.UP, 0.0).intersects_ray(ro, rd)
 	if plane_hit != null:
@@ -350,7 +350,7 @@ func raycast_terrain_from_screen(screen_pos: Vector2) -> Dictionary:
 		var c2 := IsleTileMapScript.world_to_cell(hp2.x, hp2.z)
 		if tile_map != null and tile_map.in_bounds(c2.x, c2.y):
 			hp2.y = tile_map.world_surface_y(hp2.x, hp2.z)
-			return {"ok": true, "indoor": false, "pos": hp2, "cell": c2}
+			return {"ok": true, "indoor": false, "pos": hp2, "cell": c2, "ray_origin": ro, "ray_dir": rd}
 	return {"ok": false}
 
 

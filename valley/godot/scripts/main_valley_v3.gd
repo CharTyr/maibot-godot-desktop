@@ -1296,9 +1296,14 @@ func sync_viewport_aspect() -> void:
 
 
 func screen_to_sub_vp(screen_pos: Vector2) -> Vector2:
-	var win_sz: Vector2 = _get_active_window_size()
 	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
-	var uv := Vector2(screen_pos.x / maxf(win_sz.x, 1.0), screen_pos.y / maxf(win_sz.y, 1.0))
+	var uv: Vector2
+	if upscaler_rect != null and upscaler_rect.size.x > 1.0 and upscaler_rect.size.y > 1.0:
+		var gr: Rect2 = upscaler_rect.get_global_rect()
+		uv = Vector2((screen_pos.x - gr.position.x) / maxf(gr.size.x, 1.0), (screen_pos.y - gr.position.y) / maxf(gr.size.y, 1.0))
+	else:
+		var win_sz: Vector2 = _get_active_window_size()
+		uv = Vector2(screen_pos.x / maxf(win_sz.x, 1.0), screen_pos.y / maxf(win_sz.y, 1.0))
 	if pixelation_enabled:
 		return (active_trim_uv + uv * active_span_uv) * vp_sz + _subpixel_px_offset
 	return uv * vp_sz

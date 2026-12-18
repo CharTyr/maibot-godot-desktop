@@ -462,28 +462,28 @@ func _draw() -> void:
 	var cta_lbl := "保存岛歌"
 	match active_tab:
 		"tune":
-			if foot_txt.is_empty(): foot_txt = "整点钟声与伙伴哼唱同步此旋律" if not _is_compact else "整点钟声同步此旋律"
+			if foot_txt.is_empty(): foot_txt = "整点岛歌"
 			cta_lbl = "保存岛歌"
 		"flag":
 			foot_icon = "flag"
-			if foot_txt.is_empty(): foot_txt = "广场与航空港旗杆即时换新" if not _is_compact else "广场旗杆即时换新"
-			cta_lbl = "升起新岛旗" if not _is_compact else "升起岛旗"
+			if foot_txt.is_empty(): foot_txt = "广场旗帜"
+			cta_lbl = "升起岛旗"
 		"ordinance":
 			foot_icon = "coin"
-			if foot_txt.is_empty(): foot_txt = "切换费 20,000 铃钱 · 次日 05:00 生效" if not _is_compact else "20,000 铃钱 · 次日生效"
-			cta_lbl = "颁布此条例" if not _is_compact else "颁布条例"
+			if foot_txt.is_empty(): foot_txt = "20,000 铃钱 · 次日生效"
+			cta_lbl = "颁布条例"
 		"infra":
 			foot_icon = "hardhat"
 			if construction != null and not construction.active_project.is_empty():
 				var rem := maxi(0, int(construction.active_project.get("cost", 0)) - int(construction.active_project.get("donated", 0)))
-				if foot_txt.is_empty(): foot_txt = "在建工程还差 %s 铃钱" % IsleWalletScript.format_number(rem)
+				if foot_txt.is_empty(): foot_txt = "还差 %s 铃钱" % IsleWalletScript.format_number(rem)
 				cta_icon = "coin"
 				cta_lbl = "捐助 10,000" if rem > 0 else "已满额"
 			elif _infra_sub == "plot":
-				if foot_txt.is_empty(): foot_txt = "增设新邻居宅地需 10,000 铃钱"
+				if foot_txt.is_empty(): foot_txt = "10,000 铃钱"
 				cta_lbl = "购买宅地"
 			else:
-				if foot_txt.is_empty(): foot_txt = "自动勘选河岸或崖边并立起募捐桩" if not _is_compact else "勘选岸边立募捐桩"
+				if foot_txt.is_empty(): foot_txt = "立起募捐桩"
 				cta_lbl = "启动工程"
 		"rating":
 			foot_icon = "star_rating"
@@ -492,13 +492,13 @@ func _draw() -> void:
 			var can_claim_gold := _is_golden_can_claimable_live()
 			if foot_txt.is_empty():
 				if can_claim_gold:
-					foot_txt = "恭喜达成五星！可领取金色浇水壶 DIY 配方" if not _is_compact else "达成五星！可领金水壶配方"
+					foot_txt = "五星 · 金水壶配方"
 				elif live_stars >= 3:
-					foot_txt = "每周六晚弦音将在广场举办木吉他音乐会" if not _is_compact else "周六晚弦音广场音乐会已开启"
+					foot_txt = "周六音乐会已开启"
 				else:
-					foot_txt = "提升建设与自然度迈向三星海岛吧" if not _is_compact else "提升星级开启广场音乐会"
+					foot_txt = "当前 %d 星" % live_stars
 			cta_icon = "gift" if can_claim_gold else "sparkle"
-			cta_lbl = ("领金水壶" if _is_compact else "领取金水壶配方") if can_claim_gold else ("重测星级" if _is_compact else "刷新星级评估")
+			cta_lbl = ("领金水壶" if _is_compact else "领取金水壶配方") if can_claim_gold else "刷新评级"
 	M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	M.draw_icon_keycap(self, _cta_rect, cta_icon, cta_lbl, "coral")
 
@@ -712,9 +712,8 @@ func _draw_infra_tab(f: Font) -> void:
 		draw_rect(info_r.grow(-1.0), Color("#F3EFE2"), true)
 		var v_now := villagers.get_villager_count() if villagers != null else 0
 		var e_now := villagers.get_empty_plot_ids().size() if villagers != null else 0
-		M.draw_text(self, f, Vector2(info_r.position.x + 14.0, info_r.position.y + 28.0), "晴风岛住宅规划 · 最多可居住 10 位岛民伙伴", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 15, M.COL_INK_DEEP)
-		M.draw_text(self, f, Vector2(info_r.position.x + 14.0, info_r.position.y + 54.0), "当前常驻伙伴：%d 位  ·  待入住空宅地：%d 处  ·  划地费：10,000 铃钱" % [v_now, e_now], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(info_r.position.x + 14.0, info_r.position.y + 78.0), "拥有空宅地后，可在露营地或素材离岛邀请新伙伴移居本岛。", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(info_r.position.x + 14.0, info_r.position.y + 28.0), "住宅规划", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 15, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(info_r.position.x + 14.0, info_r.position.y + 54.0), "居民 %d / 10  ·  空宅地 %d 处" % [v_now, e_now], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 		return
 
 	# 3 columns x 2 rows (5 Bridges or 4 Inclines fit on 1 screen, ZERO scrollbars!)

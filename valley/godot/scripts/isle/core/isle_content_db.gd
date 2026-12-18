@@ -21,6 +21,7 @@ const PATH_CLOTHING_M5 := "res://assets/isle_data/clothing_m5.json"
 const PATH_VISITORS := "res://assets/isle_data/visitors.json"
 const PATH_M6 := "res://assets/isle_data/m6_eval_concert.json"
 const PATH_M7 := "res://assets/isle_data/m7_flora_farm_cafe.json"
+const PATH_M8 := "res://assets/isle_data/m8_seasonal_events.json"
 
 var l10n: Dictionary = {}
 var npcs: Dictionary = {}
@@ -64,6 +65,8 @@ var crops_by_id: Dictionary = {}
 var gyroids_by_id: Dictionary = {}
 var cafe_brews: Array = []
 var cafe_milestones: Array = []
+var m8_data: Dictionary = {}
+var seasonal_events_by_id: Dictionary = {}
 var loaded: bool = false
 
 
@@ -86,6 +89,7 @@ func load_all() -> bool:
 	var vis_doc := _load_json(PATH_VISITORS)
 	var m6_doc := _load_json(PATH_M6)
 	var m7_doc := _load_json(PATH_M7)
+	var m8_doc := _load_json(PATH_M8)
 
 	npcs = (l10n.get("npcs", {}) as Dictionary).duplicate(true)
 	items = (items_doc.get("items", {}) as Dictionary).duplicate(true)
@@ -376,6 +380,40 @@ func load_all() -> bool:
 		if not items.has(k_s) and m7_items[m7k] is Dictionary:
 			items[k_s] = (m7_items[m7k] as Dictionary).duplicate(true)
 
+	# M8: Year-Round 8 Seasonal Events, 4 Festival Hosts, 3 Reactions, 11 Seasonal DIYs & ~62 Items!
+	m8_data = m8_doc.duplicate(true)
+	seasonal_events_by_id.clear()
+	for ev_v in (m8_doc.get("events", []) as Array):
+		if ev_v is Dictionary:
+			var evd := (ev_v as Dictionary).duplicate(true)
+			var evid := String(evd.get("id", ""))
+			if not evid.is_empty():
+				seasonal_events_by_id[evid] = evd
+	var m8_npcs: Dictionary = m8_doc.get("npcs", {}) as Dictionary
+	for nk in m8_npcs.keys():
+		var nks := String(nk)
+		if not npcs.has(nks) and m8_npcs[nk] is Dictionary:
+			npcs[nks] = (m8_npcs[nk] as Dictionary).duplicate(true)
+	for rx_v in (m8_doc.get("reactions", []) as Array):
+		if rx_v is Dictionary:
+			var rxd := (rx_v as Dictionary).duplicate(true)
+			var rxid := String(rxd.get("id", ""))
+			if not rxid.is_empty() and not reactions_by_id.has(rxid):
+				reactions.append(rxd)
+				reactions_by_id[rxid] = rxd
+	for m8r_v in (m8_doc.get("diy_recipes", []) as Array):
+		if m8r_v is Dictionary:
+			var m8rd := (m8r_v as Dictionary).duplicate(true)
+			var m8rid := String(m8rd.get("id", ""))
+			if not m8rid.is_empty() and not recipes_by_id.has(m8rid):
+				recipes.append(m8rd)
+				recipes_by_id[m8rid] = m8rd
+	var m8_items: Dictionary = m8_doc.get("items", {}) as Dictionary
+	for m8k in m8_items.keys():
+		var m8ks := String(m8k)
+		if not items.has(m8ks) and m8_items[m8k] is Dictionary:
+			items[m8ks] = (m8_items[m8k] as Dictionary).duplicate(true)
+
 	# Snapshot immutable static IDs so runtime AI UGC can NEVER overwrite a static item!
 	_static_item_ids.clear()
 	for sk in items.keys():
@@ -618,8 +656,8 @@ func get_furniture_drop_pool() -> Array[String]:
 		var d: Dictionary = items[k] as Dictionary
 		if String(d.get("category", "")) == "furniture":
 			var tags: Array = d.get("tags", []) as Array
-			# Opus G5: exclude AI UGC, Villager Photos, M5/M6 exclusives & M7 dishes/gyroids/cafe rewards so M1-M6 drop pools stay bit-exact!
-			if tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward"):
+			# Opus G5: exclude AI UGC, Villager Photos, M5/M6 exclusives, M7 dishes/gyroids/cafe rewards & M8 seasonal events so M1-M7 drop pools stay bit-exact!
+			if tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward") or tags.has("seasonal_event"):
 				continue
 			out.append(String(k))
 	out.sort()
@@ -628,6 +666,10 @@ func get_furniture_drop_pool() -> Array[String]:
 
 func get_all_songs() -> Array:
 	return songs_m6
+
+
+func get_seasonal_event(ev_id: String) -> Dictionary:
+	return seasonal_events_by_id.get(ev_id, {}) as Dictionary
 
 
 func get_song_def(song_id: String) -> Dictionary:

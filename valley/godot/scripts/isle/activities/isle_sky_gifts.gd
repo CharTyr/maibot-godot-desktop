@@ -42,7 +42,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	balloons_popped = 0
 
 
-func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: IsleContentDBScript, world_seed: int, day_key: int) -> Dictionary:
+func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: IsleContentDBScript, world_seed: int, day_key: int, seasonal_events: Variant = null, clock: Variant = null) -> Dictionary:
 	if tile_map == null or db == null:
 		return {"ok": false}
 	if bottle_day == day_key:
@@ -75,6 +75,10 @@ func spawn_daily_bottle(tile_map: IsleTileMapScript, diy: IsleDiyScript, db: Isl
 				if not cand_r.is_empty() and not IsleDiyScript.PROGRESSION_LOCKED_RECIPES.has(cand_r):
 					pool.append(cand_r)
 	var rid := pool[rng.randi_range(0, pool.size() - 1)] if not pool.is_empty() else "diy_wooden_chair"
+	if seasonal_events != null and clock != null and seasonal_events.has_method("is_cherry_blossom_active") and bool(seasonal_events.call("is_cherry_blossom_active", clock)):
+		var cb_pool: Array = seasonal_events.call("get_unlearned_cherry_blossom_diys", diy, db) as Array
+		if not cb_pool.is_empty() and rng.randf() < 0.35:
+			rid = String(cb_pool[rng.randi_range(0, cb_pool.size() - 1)])
 	var pid := "bottle_d%d" % day_key
 	tile_map.add_placement({
 		"id": pid,
@@ -208,7 +212,7 @@ func shoot_balloon(player_cell: Vector2i, pockets: IslePocketsScript, tile_map: 
 	return {"ok": true, "popped": true, "splashed": false, "color": col, "drop_cell": dc, "placement_id": pid, "tool_broke": bool(dur.get("broke", false))}
 
 
-func open_present(slot_idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript, diy: IsleDiyScript, db: IsleContentDBScript, world_seed: int) -> Dictionary:
+func open_present(slot_idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript, diy: IsleDiyScript, db: IsleContentDBScript, world_seed: int, seasonal_events: Variant = null, clock: Variant = null) -> Dictionary:
 	if pockets == null or db == null:
 		return {"ok": false, "reason": "missing_dep"}
 	var sd := pockets.get_slot(slot_idx)
@@ -231,10 +235,22 @@ func open_present(slot_idx: int, pockets: IslePocketsScript, wallet: IsleWalletS
 		var mats := ["clay", "iron_nugget", "stone", "gold_nugget"]
 		reward_id = mats[3] if rng.randf() < 0.08 else mats[rng.randi_range(0, 2)]
 		reward_qty = 1 if reward_id == "gold_nugget" else 5
-	elif roll < 0.78 and diy != null and not diy.get_unlearned_recipe_ids(false, bool(diy.get("cooking_unlocked"))).is_empty():
-		var pool := diy.get_unlearned_recipe_ids(false, bool(diy.get("cooking_unlocked")))
-		reward_id = "diy_recipe_card"
-		reward_meta = {"recipe_id": pool[rng.randi_range(0, pool.size() - 1)]}
+	elif roll < 0.78 and diy != null:
+		var cb_un: Array = []
+		if seasonal_events != null and clock != null and not bool(clock.call("is_clock_rolled_back")) and int(clock.call("get_current_day_key")) >= int(clock.get("high_water_day_key")):
+			if seasonal_events.has_method("is_cherry_blossom_active") and bool(seasonal_events.call("is_cherry_blossom_active", clock)):
+				cb_un = seasonal_events.call("get_unlearned_cherry_blossom_diys", diy, db) as Array
+		if not cb_un.is_empty() and rng.randf() < 0.35:
+			reward_id = "diy_recipe_card"
+			reward_meta = {"recipe_id": String(cb_un[rng.randi_range(0, cb_un.size() - 1)])}
+		else:
+			var pool := diy.get_unlearned_recipe_ids(false, bool(diy.get("cooking_unlocked")))
+			if not pool.is_empty():
+				reward_id = "diy_recipe_card"
+				reward_meta = {"recipe_id": pool[rng.randi_range(0, pool.size() - 1)]}
+			else:
+				var furns_fb := db.get_furniture_drop_pool()
+				reward_id = furns_fb[rng.randi_range(0, furns_fb.size() - 1)] if not furns_fb.is_empty() else "furn_wooden_chair"
 	else:
 		var furns := db.get_furniture_drop_pool()
 		reward_id = furns[rng.randi_range(0, furns.size() - 1)] if not furns.is_empty() else "furn_wooden_chair"

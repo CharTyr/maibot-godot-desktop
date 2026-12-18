@@ -248,9 +248,9 @@ func _draw() -> void:
 	# Top-left 4-stripe retro emblem + Title + Cooling vents + Engraved groove
 	var eh := 10.0 if _is_compact else 12.0
 	var ew: float = M.draw_rainbow_emblem(self, Vector2(cx + pad, cy + (11.0 if _is_compact else 16.0)), eh)
-	var title := "为你的海岛定下名字"
+	var title := "海岛命名"
 	if mode == "checkin":
-		var titles := ["无人岛登机登记 · 形象与姓名", "选择海岛所在半球", "挑选你的海岛地形（4 选 1）", "核对海风航空登机牌"]
+		var titles := ["登机登记", "选择半球", "挑选海岛", "登机确认"]
 		title = titles[clampi(step, 0, 3)]
 	M.draw_text(self, f, Vector2(roundf(cx + pad + ew + 8.0), roundf(cy + (22.0 if _is_compact else 28.0))), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	if not _is_compact:
@@ -259,7 +259,7 @@ func _draw() -> void:
 
 	_item_rects.clear()
 	if mode == "naming":
-		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(cy + 72.0)), "大家正围坐在篝火旁期待着这座新岛的名字：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(cy + 72.0)), "新海岛名称：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		return
 
 	if step == 0:
@@ -291,7 +291,7 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(roundf(face.position.x + (face.size.x - nw) * 0.5), roundf(face.end.y - 7.0)), nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
 
 	elif step == 1:
-		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(cy + (60.0 if _is_compact else 72.0))), "季节与昆虫鱼类会随所在半球真实变化：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(cy + (60.0 if _is_compact else 72.0))), "选择海岛半球", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		var gap := 14.0
 		var bw := floorf((cw - pad * 2.0 - gap) * 0.5)
 		var bh := 124.0 if _is_compact else 156.0
@@ -319,7 +319,7 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(roundf(face.position.x + (face.size.x - sw) * 0.5), roundf(face.position.y + 94.0)), ss, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
 
 	elif step == 2:
-		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(cy + (58.0 if _is_compact else 68.0))), "航站整理出四座天然海岛，选一座作为你的新家：", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(cy + (58.0 if _is_compact else 68.0))), "候选海岛", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		var layouts := db.get_island_layouts() if db != null else []
 		var gap := 8.0
 		var bw := floorf((cw - pad * 2.0 - gap) * 0.5)
@@ -349,11 +349,10 @@ func _draw() -> void:
 		var layouts := db.get_island_layouts() if db != null else []
 		var lnm := String((layouts[chosen_layout] as Dictionary).get("name", "晴风海岛")) if chosen_layout < layouts.size() else "晴风海岛"
 		var rows := [
-			"登机旅客：%s" % chosen_name,
-			"所选半球：%s" % ("南半球（盛夏草坪）" if chosen_hemisphere == "south" else "北半球（暖冬雪原）"),
-			"目的地形：%s" % lnm,
-			"随行装备：露营帐篷包（抵岛后由麦叔发放）",
-			"航程说明：水上飞机直抵海风航空港木栈道",
+			"旅客 · %s" % chosen_name,
+			"半球 · %s" % ("南半球" if chosen_hemisphere == "south" else "北半球"),
+			"海岛 · %s" % lnm,
+			"行装 · 露营帐篷包",
 		]
 		var rh := 28.0 if _is_compact else 34.0
 		for i in range(rows.size()):

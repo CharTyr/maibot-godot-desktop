@@ -36,6 +36,7 @@ const IsleVisitorModalScript = preload("res://scripts/isle/ui/isle_visitor_modal
 const IsleConcertModalScript = preload("res://scripts/isle/ui/isle_concert_modal.gd")
 const IsleTerraformingBarScript = preload("res://scripts/isle/ui/isle_terraforming_bar.gd")
 const IsleCafeModalScript = preload("res://scripts/isle/ui/isle_cafe_modal.gd")
+const IsleEventModalScript = preload("res://scripts/isle/ui/isle_event_modal.gd")
 
 signal interact_requested()
 signal world_context_action_selected(action: Dictionary)
@@ -93,6 +94,23 @@ signal gift_picker_closed(vid: String)
 signal villager_visit_house_requested(vid: String)
 signal villager_recruit_requested(vid: String)
 signal airport_depart_tour_requested()
+signal event_start_derby_requested(kind: String)
+signal event_redeem_swag_requested(kind: String)
+signal event_empty_box_requested(kind: String, mode: String)
+signal event_draw_raffle_requested()
+signal event_set_firework_queue_requested(slots: Array)
+signal event_trade_pumpkin_requested(target_id: String, give_item_id: String)
+signal event_submit_harvest_requested(course_id: String)
+signal event_barter_feast_requested(villager_id: String)
+signal event_claim_winter_sack_requested()
+signal event_deliver_winter_gift_requested(villager_id: String)
+signal event_claim_dec25_stocking_requested()
+signal event_claim_nye_pack_requested()
+signal event_buy_nye_hat_requested()
+signal event_claim_nye_toast_requested()
+signal event_claim_spring_envelope_requested()
+signal event_greet_spring_villager_requested(villager_id: String)
+signal event_draw_spring_fair_requested()
 signal airport_return_home_requested()
 signal tailor_shop_checkout_requested(cart: Array)
 signal wardrobe_apply_requested(equipped: Dictionary, equipped_variant: Dictionary)
@@ -151,6 +169,7 @@ var visitor_modal: IsleVisitorModalScript
 var concert_modal: IsleConcertModalScript
 var terraforming_bar: IsleTerraformingBarScript
 var cafe_modal: IsleCafeModalScript
+var event_modal: IsleEventModalScript
 
 var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
@@ -170,7 +189,7 @@ func _sync_viewport_sizes() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_last_vp_size = vs
-	for c in [hud, terraforming_bar, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal]:
+	for c in [hud, terraforming_bar, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal, event_modal]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -311,6 +330,10 @@ func _ensure_built() -> void:
 	cafe_modal.name = "IsleCafeModal"
 	add_child(cafe_modal)
 
+	event_modal = IsleEventModalScript.new()
+	event_modal.name = "IsleEventModal"
+	add_child(event_modal)
+
 	_sync_viewport_sizes()
 	if get_viewport() != null:
 		get_viewport().size_changed.connect(_sync_viewport_sizes)
@@ -442,6 +465,25 @@ func _ensure_built() -> void:
 	cafe_modal.order_takeout_requested.connect(func(bid: String) -> void: cafe_order_takeout_requested.emit(bid))
 	cafe_modal.closed.connect(_sync_hud_modal_flags)
 
+	event_modal.start_derby_requested.connect(func(k: String) -> void: event_start_derby_requested.emit(k))
+	event_modal.redeem_swag_requested.connect(func(k: String) -> void: event_redeem_swag_requested.emit(k))
+	event_modal.empty_derby_box_requested.connect(func(k: String, md: String) -> void: event_empty_box_requested.emit(k, md))
+	event_modal.draw_raffle_requested.connect(func() -> void: event_draw_raffle_requested.emit())
+	event_modal.set_firework_queue_requested.connect(func(sl: Array) -> void: event_set_firework_queue_requested.emit(sl))
+	event_modal.trade_pumpkin_requested.connect(func(t: String, gi: String) -> void: event_trade_pumpkin_requested.emit(t, gi))
+	event_modal.submit_harvest_course_requested.connect(func(cid: String) -> void: event_submit_harvest_requested.emit(cid))
+	event_modal.barter_feast_requested.connect(func(vid: String) -> void: event_barter_feast_requested.emit(vid))
+	event_modal.claim_winter_sack_requested.connect(func() -> void: event_claim_winter_sack_requested.emit())
+	event_modal.deliver_winter_gift_requested.connect(func(vid: String) -> void: event_deliver_winter_gift_requested.emit(vid))
+	event_modal.claim_dec25_stocking_requested.connect(func() -> void: event_claim_dec25_stocking_requested.emit())
+	event_modal.claim_nye_pack_requested.connect(func() -> void: event_claim_nye_pack_requested.emit())
+	event_modal.buy_nye_hat_requested.connect(func() -> void: event_buy_nye_hat_requested.emit())
+	event_modal.claim_nye_toast_requested.connect(func() -> void: event_claim_nye_toast_requested.emit())
+	event_modal.claim_spring_envelope_requested.connect(func() -> void: event_claim_spring_envelope_requested.emit())
+	event_modal.greet_spring_villager_requested.connect(func(vid: String) -> void: event_greet_spring_villager_requested.emit(vid))
+	event_modal.draw_spring_fair_requested.connect(func() -> void: event_draw_spring_fair_requested.emit())
+	event_modal.closed.connect(_sync_hud_modal_flags)
+
 	pocket_modal.action_requested.connect(func(a: String, s: int, e: Dictionary) -> void: pocket_action_requested.emit(a, s, e))
 	pocket_modal.closed.connect(_sync_hud_modal_flags)
 
@@ -535,6 +577,22 @@ func setup_m7(db: Variant, terraforming: Variant, cafe: Variant, wallet: Variant
 		shop_modal.native_flower = native_flower
 
 
+func setup_m8(db: Variant, seasonal_events: Variant, clock: Variant, wallet: Variant, pockets: Variant, designs: Variant, villagers: Variant, thumb_baker: Variant = null) -> void:
+	if hud != null:
+		hud.seasonal_events = seasonal_events
+	if shop_modal != null:
+		shop_modal.seasonal_events = seasonal_events
+	if event_modal != null:
+		event_modal.setup(db, seasonal_events, clock, wallet, pockets, designs, villagers, thumb_baker)
+
+
+func set_event_feedback(ok: bool, text: String, item_id: String = "", delivered_to: String = "") -> void:
+	if event_modal != null and event_modal.is_open and event_modal.has_method("set_feedback"):
+		event_modal.call("set_feedback", ok, text, item_id, delivered_to)
+	else:
+		show_toast(text)
+
+
 func setup_interior(game: Node, catalog: ValleyCatalog, db: Variant, pockets: Variant, home: Variant, stage: Variant, ctrl: Node, actor: ValleyResidentActor, thumb_baker: Variant = null) -> void:
 	decor_ui.setup(game, catalog, db, pockets, home, stage, ctrl, actor, thumb_baker)
 
@@ -550,7 +608,7 @@ func is_any_modal_open() -> bool:
 		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or mailbox_modal.is_open \
 		or camera_mode.is_open or decor_ui.is_open \
 		or town_hall_modal.is_open or reactions_ui.is_open or villager_modal.is_open or gift_picker_modal.is_open or airport_modal.is_open \
-		or tailor_modal.is_open or design_modal.is_open or visitor_modal.is_open or concert_modal.is_open or cafe_modal.is_open
+		or tailor_modal.is_open or design_modal.is_open or visitor_modal.is_open or concert_modal.is_open or cafe_modal.is_open or (event_modal != null and event_modal.is_open)
 
 
 func is_input_blocked() -> bool:
@@ -602,6 +660,13 @@ func close_all_modals() -> void:
 	if visitor_modal.is_open: visitor_modal.close_modal()
 	if concert_modal.is_open: concert_modal.close_modal()
 	if cafe_modal.is_open: cafe_modal.close_modal()
+	if event_modal != null and event_modal.is_open: event_modal.close_modal()
+	_sync_hud_modal_flags()
+
+
+func open_event_modal(p_event_id: String = "", p_subtab: int = 0) -> void:
+	close_all_modals()
+	event_modal.open_modal(p_event_id, p_subtab)
 	_sync_hud_modal_flags()
 
 
@@ -861,6 +926,8 @@ func refresh_all_views() -> void:
 		concert_modal.queue_redraw()
 	if cafe_modal.is_open:
 		cafe_modal.queue_redraw()
+	if event_modal != null and event_modal.is_open:
+		event_modal.queue_redraw()
 	if terraforming_bar != null and terraforming_bar.is_active:
 		terraforming_bar.queue_redraw()
 

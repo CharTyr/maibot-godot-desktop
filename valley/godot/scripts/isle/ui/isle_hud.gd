@@ -36,6 +36,9 @@ var stamina: IsleStaminaScript
 var nook_miles: IsleNookMilesScript
 var onboarding: IsleOnboardingScript
 var pockets: IslePocketsScript
+var seasonal_events: Variant = null
+var _derby_pill_rect: Rect2 = Rect2()
+var _last_catch_card_rect: Rect2 = Rect2()
 
 var minimap_mode: int = 0 # 0=always, 1=while_moving, 2=hidden
 var player_cell: Vector2i = Vector2i(56, 60)
@@ -79,6 +82,22 @@ func _compute_stamina_rect() -> Rect2:
 	var sw := 96.0 if _is_compact else 156.0
 	var sh := 30.0 if _is_compact else 40.0
 	return Rect2(roundf(sx), roundf(m), sw, sh)
+
+
+func get_derby_pill_rect() -> Rect2:
+	return _derby_pill_rect
+
+
+func get_catch_card_rect() -> Rect2:
+	return _last_catch_card_rect
+
+
+func compute_derby_pill_rect_for_size(vp_sz: Vector2) -> Rect2:
+	var compact := (vp_sz.x <= 760.0 or vp_sz.y <= 480.0)
+	var m := 8.0 if compact else 16.0
+	var dp_w := 148.0 if compact else 196.0
+	var dp_h := 26.0 if compact else 30.0
+	return Rect2(roundf((vp_sz.x - dp_w) * 0.5), m + 2.0, dp_w, dp_h)
 
 
 func get_top_left_layout_audit() -> Dictionary:
@@ -362,6 +381,25 @@ func _layout_controls() -> void:
 		var cy := (_pockets_btn.position.y - ch - 8.0) if _is_compact else (_minimap_rect.position.y - ch - 10.0)
 		_ctx_btn.set_key_size(Vector2(cw, ch))
 		_ctx_btn.position = Vector2(roundf(vs.x - m - cw), roundf(cy))
+	_compute_top_banners()
+
+
+func _compute_top_banners() -> void:
+	var vs := size
+	var m := 8.0 if _is_compact else 16.0
+	_derby_pill_rect = Rect2()
+	if seasonal_events != null and bool(seasonal_events.get("derby_active")) and not modal_blocking:
+		var dp_w := 148.0 if _is_compact else 196.0
+		var dp_h := 26.0 if _is_compact else 30.0
+		_derby_pill_rect = Rect2(roundf((vs.x - dp_w) * 0.5), m + 2.0, dp_w, dp_h)
+	var top_banner_base := (_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)
+	_last_catch_card_rect = Rect2()
+	if _catch_card_ttl > 0.0 and not _catch_card.is_empty():
+		var c_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _catch_vis_t))
+		var c_slide := roundf((1.0 - c_ease) * (8.0 if _derby_pill_rect.size.y > 0.0 else -14.0))
+		var cw_c := 316.0 if _is_compact else 412.0
+		var ch_c := 62.0 if _is_compact else 74.0
+		_last_catch_card_rect = Rect2(roundf((vs.x - cw_c) * 0.5), top_banner_base + c_slide, cw_c, ch_c)
 
 
 func _process(delta: float) -> void:
@@ -518,13 +556,28 @@ func _draw() -> void:
 		draw_rect(Rect2(px - 3.0, py - 3.0, 6.0, 6.0), M.COL_LINE, true)
 		draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_HOT, true)
 
-	# 5. Top-center ACNH Catch Showcase Card OR Millennium LCD Toast Notification ($animate smooth ease-out glide!)
-	if _catch_card_ttl > 0.0 and not _catch_card.is_empty():
-		var c_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _catch_vis_t))
-		var c_slide := roundf((1.0 - c_ease) * -14.0)
-		var cw_c := 316.0 if _is_compact else 412.0
-		var ch_c := 62.0 if _is_compact else 74.0
-		var cr_c := Rect2(roundf((vs.x - cw_c) * 0.5), m + 2.0 + c_slide, cw_c, ch_c)
+	# 5. M8 Compact Top-Center Dark Oscilloscope Derby Timer Pill (ONLY while Fishing Tourney / Bug-Off derby runs!)
+	_compute_top_banners()
+	if _derby_pill_rect.size.y > 0.0:
+		var d_kind := String(seasonal_events.get("derby_kind"))
+		var d_tl := maxf(0.0, float(seasonal_events.get("derby_time_left_s")))
+		var d_cat := int(seasonal_events.get("derby_catches_round"))
+		var dp_h := _derby_pill_rect.size.y
+		M.draw_lcd_screen(self, _derby_pill_rect, true, false)
+		var d_ic := M.get_duotone_icon("fish" if d_kind == "fish" else "butterfly", 12, false)
+		if d_ic != null:
+			draw_texture(d_ic, Vector2(_derby_pill_rect.position.x + 7.0, roundf(_derby_pill_rect.position.y + (dp_h - 12.0) * 0.5)))
+		var mm_d := int(d_tl) / 60
+		var ss_d := int(d_tl) % 60
+		var bonus_s := " +2" if d_cat >= 3 else ""
+		var d_txt := "%02d:%02d · %d%s" % [mm_d, ss_d, d_cat, bonus_s]
+		var d_col := Color("#F08A5D") if d_tl <= 20.0 else Color("#8FD6A0")
+		M.draw_text(self, f, Vector2(_derby_pill_rect.position.x + 24.0, roundf(_derby_pill_rect.position.y + dp_h * 0.5 + 4.5)), d_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, d_col)
+
+	# 6. Top-center ACNH Catch Showcase Card OR Millennium LCD Toast Notification ($animate smooth ease-out glide!)
+	var top_banner_base := (_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)
+	if _last_catch_card_rect.size.y > 0.0:
+		var cr_c := _last_catch_card_rect
 		M.draw_chassis(self, cr_c, true, M.COL_PANEL)
 		var lcd_c := Rect2(cr_c.position.x + 6.0, cr_c.position.y + 6.0, cr_c.size.x - 12.0, cr_c.size.y - 12.0)
 		M.draw_lcd_screen(self, lcd_c, false, true)
@@ -558,7 +611,7 @@ func _draw() -> void:
 		var t_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _toast_vis_t))
 		var t_slide := roundf((1.0 - t_ease) * -10.0)
 		var tw := roundf(f.get_string_size(_toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 36.0)
-		var ty_top := m + (34.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0) + t_slide
+		var ty_top := maxf(top_banner_base, m + (34.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0)) + t_slide
 		var tr := Rect2(roundf((vs.x - tw) * 0.5), ty_top, tw, 30.0)
 		M.draw_chassis(self, tr, true, M.COL_PANEL)
 		M.draw_led(self, Vector2(tr.position.x + 8.0, tr.position.y + 11.0), true)

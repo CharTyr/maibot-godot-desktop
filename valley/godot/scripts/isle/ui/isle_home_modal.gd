@@ -521,8 +521,8 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(bx, lo_y), "免息房贷", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 			M.draw_text(self, f, Vector2(bx + bw - 150.0, lo_y), "%s 铃钱" % IsleWalletScript.format_number(int(next_d["loan"])), HORIZONTAL_ALIGNMENT_RIGHT, 150.0, diff_sz, M.COL_INK_DEEP)
 		else:
-			M.draw_text(self, f, Vector2(bx, by0 + 20.0), "全 6 房间满级海岛豪宅已落成！", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_ACCENT_TEXT)
-			M.draw_text(self, f, Vector2(bx, by0 + 48.0), "满级后可继续扩容仓库，最高可达 5,000 格。", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(bx, by0 + 20.0), "6 室住宅已满级", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(bx, by0 + 48.0), "仓库上限最高 5,000 格", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 		# HORIZONTAL HAIRLINE w/ 28px+ guaranteed clearance above Roof Swatches!
 		M.draw_hairline(self, ix, hl_y, iw)
@@ -636,10 +636,10 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 			M.draw_colored_led(self, Vector2(roundf(fr.position.x + (cw_f - 8.0) * 0.5), fr.position.y + 6.0), is_lit, fd[2] as Color, fd[3] as Color)
 			M.draw_text(self, f, Vector2(fr.position.x, fr.position.y + 28.0), String(fd[0]), HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_INK_DEEP)
 			M.draw_text(self, f, Vector2(fr.position.x, fr.position.y + 43.0), "+500" if is_lit else "待摆", HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_ACCENT_TEXT if is_lit else M.COL_SCREEN_DIM)
-		M.draw_badge_pill(self, Rect2(ix, fs_y + 56.0, left_w, 22.0), "sparkle", "风水 +%d · 地下室不计" % fs_tot, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+		M.draw_badge_pill(self, Rect2(ix, fs_y + 56.0, left_w, 22.0), "sparkle", "风水 +%d" % fs_tot, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	else:
 		# Desktop miniature room compass diagram (88x68px) + 3 colored LED rows
-		M.draw_text(self, f, Vector2(ix, fs_y + 10.0), "三墙风水方位罗盘（每房最高 +1,500）", HORIZONTAL_ALIGNMENT_LEFT, left_w, 12, M.COL_INK_DEEP, true)
+		M.draw_text(self, f, Vector2(ix, fs_y + 10.0), "方位风水", HORIZONTAL_ALIGNMENT_LEFT, left_w, 12, M.COL_INK_DEEP, true)
 		var comp_r := Rect2(ix, fs_y + 22.0, 88.0, 68.0)
 		draw_rect(comp_r, M.COL_LINE, true)
 		draw_rect(comp_r.grow(-1.0), Color("#F4EFE0"), true)
@@ -665,7 +665,7 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 			M.draw_colored_led(self, Vector2(row_x, ry_f + 4.0), is_lit2, rd_f[2] as Color, rd_f[3] as Color)
 			M.draw_text(self, f, Vector2(row_x + 14.0, ry_f + 13.0), String(rd_f[0]), HORIZONTAL_ALIGNMENT_LEFT, 86.0, 12, M.COL_INK_DEEP)
 			M.draw_text(self, f, Vector2(row_x + row_w - 64.0, ry_f + 13.0), "+500/房" if is_lit2 else "待布置", HORIZONTAL_ALIGNMENT_RIGHT, 64.0, 12, M.COL_ACCENT_TEXT if is_lit2 else M.COL_SCREEN_DIM)
-		M.draw_badge_pill(self, Rect2(ix, fs_y + 104.0, left_w, 26.0), "sparkle", "风水总加成 +%d 分（地下室不计风水）" % fs_tot, Color("#EDF6EE") if fs_tot > 0 else Color("#F3EFE2"), M.COL_METER if fs_tot > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if fs_tot > 0 else M.COL_SCREEN_DIM)
+		M.draw_badge_pill(self, Rect2(ix, fs_y + 104.0, left_w, 26.0), "sparkle", "风水 +%d" % fs_tot, Color("#EDF6EE") if fs_tot > 0 else Color("#F3EFE2"), M.COL_METER if fs_tot > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if fs_tot > 0 else M.COL_SCREEN_DIM)
 
 	# Vertical Hairline
 	M.draw_hairline(self, mid_x, top_y, upper_h - (8.0 if _is_compact else 12.0), true)
@@ -697,7 +697,7 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 			M.draw_text(self, f, Vector2(rr.position.x + 12.0, rr.position.y + 42.0), sub_r, HORIZONTAL_ALIGNMENT_LEFT, rcw - 24.0, 12, M.COL_SCREEN_DIM)
 
 	var hbar_y := top_y + 3.0 * rch + 2.0 * rgap + (8.0 if _is_compact else 14.0)
-	var hbar_txt := ("四件套 +%d · 协调 +%d" % [dn_pts, harm_pts]) if _is_compact else ("生活四件套 +%d  ·  同系协调 +%d  ·  幸运 +%d" % [dn_pts, harm_pts, int(rep.get("lucky_pts", 0))])
+	var hbar_txt := ("四件套 +%d · 协调 +%d" % [dn_pts, harm_pts]) if _is_compact else ("四件套 +%d · 协调 +%d · 幸运 +%d" % [dn_pts, harm_pts, int(rep.get("lucky_pts", 0))])
 	M.draw_badge_pill(self, Rect2(right_x, hbar_y, right_w, 22.0 if _is_compact else 28.0), "sparkle", hbar_txt, Color("#EDF6EE") if dn_pts > 0 else Color("#F3EFE2"), M.COL_METER if dn_pts > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if dn_pts > 0 else M.COL_SCREEN_INK)
 
 	# Horizontal Hairline separating Upper Breakdown & 7-Trophy Milestone Ladder

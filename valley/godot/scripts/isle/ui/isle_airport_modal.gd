@@ -123,7 +123,7 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
-	var hdr := "返航登机 · 海燕机长" if on_tour else "晴风航空港 · 水上飞机离岛游"
+	var hdr := "返航登机" if on_tour else "晴风航空港"
 	M.draw_module_header(self, _panel_rect, hdr, f, _is_compact, _close_rect.position.x - 10.0, true, not _is_compact)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
 
@@ -138,23 +138,18 @@ func _draw() -> void:
 
 	if on_tour:
 		var iname := String(mystery_tour.tour_info.get("name", "素材离岛"))
-		M.draw_text(self, f, Vector2(px0, py0 + 16.0), "当前停泊：%s" % iname, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 15, M.COL_INK_DEEP)
-		M.draw_text(self, f, Vector2(px0, py0 + 44.0), "随时可以搭乘水上飞机满载而归，本岛的一切完好无损。", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		M.draw_badge_pill(self, Rect2(px0, py0 + 72.0, rw, 26.0), "plane", "机长海燕待命 · 口袋收获将全部带回本岛", Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
-		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, _cta_rect.position.x - _lcd_rect.position.x - 8.0, _cta_rect.size.y), "home", "平安返航", Color("#F3EFE2"), M.COL_RULE, M.COL_INK_DEEP)
-		M.draw_icon_keycap(self, _cta_rect, "home", "乘机返回本岛", "coral")
+		M.draw_text(self, f, Vector2(px0, py0 + 20.0), iname, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+		M.draw_badge_pill(self, Rect2(px0, py0 + 48.0, rw, 26.0), "plane", "海燕机长待命", Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
+		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, _cta_rect.position.x - _lcd_rect.position.x - 8.0, _cta_rect.size.y), "home", "返航", Color("#F3EFE2"), M.COL_RULE, M.COL_INK_DEEP)
+		M.draw_icon_keycap(self, _cta_rect, "home", "返回本岛", "coral")
 	else:
-		M.draw_text(self, f, Vector2(px0, py0 + 16.0), "凭「晴风旅行券」飞往未知无人素材离岛！", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 15, M.COL_INK_DEEP)
-		var lines := M.wrap_text_px("每次航行都会随机发现异乡果树岛、竹林岛、铃钱岩岛或狼蛛环礁。若本岛有空宅地，还有机会邂逅并邀请新伙伴移居！", rw, 12)
-		for li in range(mini(3, lines.size())):
-			M.draw_text(self, f, Vector2(px0, py0 + 42.0 + float(li) * 19.0), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-
+		M.draw_text(self, f, Vector2(px0, py0 + 18.0), "素材离岛航线", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
 		var stat_y := _lcd_rect.end.y - (52.0 if _is_compact else 64.0)
 		var sw := floorf((rw - 10.0) * 0.5)
 		var sh := 42.0 if _is_compact else 50.0
-		M.draw_stat_tile(self, Rect2(px0, stat_y, sw, sh), "ticket", "持有旅行券", "%d 张" % t_cnt, M.COL_ACCENT_TEXT if t_cnt > 0 else M.COL_HOT_SIDE, _is_compact)
-		M.draw_stat_tile(self, Rect2(px0 + sw + 10.0, stat_y, sw, sh), "plane", "已航行离岛", "%d 次 · %s" % [tours_n, "可邂逅新伙伴" if has_plot else "宅地已满"], M.COL_INK_DEEP, _is_compact)
+		M.draw_stat_tile(self, Rect2(px0, stat_y, sw, sh), "ticket", "旅行券", "%d 张" % t_cnt, M.COL_ACCENT_TEXT if t_cnt > 0 else M.COL_HOT_SIDE, _is_compact)
+		M.draw_stat_tile(self, Rect2(px0 + sw + 10.0, stat_y, sw, sh), "plane", "离岛航次", "%d 次 · %s" % [tours_n, "空宅地" if has_plot else "已满"], M.COL_INK_DEEP, _is_compact)
 
-		var foot_txt := "服务处终端可用 2,000 里数兑换旅行券" if t_cnt == 0 else "水上飞机已加满燃料，随时起飞"
+		var foot_txt := "需旅行券（2,000 里）" if t_cnt == 0 else "随时起飞"
 		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, _cta_rect.position.x - _lcd_rect.position.x - 8.0, _cta_rect.size.y), "ticket", foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
-		M.draw_icon_keycap(self, _cta_rect, "plane", "凭券出发离岛", "coral" if t_cnt > 0 else "locked")
+		M.draw_icon_keycap(self, _cta_rect, "plane", "凭券起飞", "coral" if t_cnt > 0 else "locked")

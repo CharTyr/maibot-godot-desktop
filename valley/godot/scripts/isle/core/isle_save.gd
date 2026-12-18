@@ -8,7 +8,7 @@ class_name IsleSave
 ##   - Atomic .tmp -> verify -> .bak -> rename -> readback with commit_unknown lock detection.
 
 const SCHEMA := "mai_valley_isle"
-const CURRENT_VERSION := 7
+const CURRENT_VERSION := 8
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
 const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
@@ -113,6 +113,17 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 		if out.get("modules") is Dictionary:
 			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
 			for k in ["terraforming", "flora_genetics", "farming", "gyroids", "cafe"]:
+				if not mods.has(k):
+					mods[k] = {}
+			out["modules"] = mods
+		return out
+	)
+	# Built-in v7 (M7) -> v8 (M8) migration: Year-Round 8 Seasonal Events Calendar, Derbies, Fireworks, Feasts & Countdown!
+	register_migration(7, func(w: Dictionary) -> Dictionary:
+		var out := w.duplicate(true)
+		if out.get("modules") is Dictionary:
+			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			for k in ["seasonal_events"]:
 				if not mods.has(k):
 					mods[k] = {}
 			out["modules"] = mods

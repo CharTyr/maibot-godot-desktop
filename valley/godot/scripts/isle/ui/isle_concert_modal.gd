@@ -246,9 +246,9 @@ func _draw() -> void:
 
 	var title_s := ""
 	if mode == "live_concert":
-		title_s = "弦音点歌台" if _is_compact else "晴风广场音乐会 · 弦音木吉他点歌台"
+		title_s = "弦音点歌台"
 	else:
-		title_s = "居家黑胶唱机" if _is_compact else "居家黑胶唱机 · 已藏原声唱片播放"
+		title_s = "黑胶唱机"
 
 	var owned_cnt := concert.collected_songs.size() if (concert != null and mode == "live_concert") else (concert.jukebox_tracks.size() if concert != null else 0)
 	var badge_w := 86.0 if _is_compact else 112.0
@@ -320,7 +320,7 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(info_x, by + 32.0), M.fit_text_px("%s · %d BPM" % [s_genre, int(song_bpm)], info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, info_w, 12, M.COL_SCREEN_DIM)
 	else:
 		M.draw_text(self, f, Vector2(info_x, by + 28.0), M.fit_text_px("%02d · %s" % [s_num, s_title], info_w, 16), HORIZONTAL_ALIGNMENT_LEFT, info_w, 16, M.COL_INK_DEEP, true)
-		var sub_hint := "本周首场点歌赠送实体黑胶唱片" if mode == "live_concert" else ("正在室内循环播放" if (concert != null and concert.active_indoor_song_id == _selected_song_id) else "点击下方按钮在屋内播放已登记唱片")
+		var sub_hint := "首场赠黑胶" if mode == "live_concert" else ("播放中" if (concert != null and concert.active_indoor_song_id == _selected_song_id) else "已登记")
 		M.draw_text(self, f, Vector2(info_x, by + 50.0), M.fit_text_px("%s · %d BPM · %s" % [s_genre, int(song_bpm), sub_hint], info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, info_w, 12, M.COL_SCREEN_DIM)
 
 	var hl_y := by + top_h + (4.0 if _is_compact else 8.0)
@@ -389,9 +389,9 @@ func _draw() -> void:
 	var foot_txt := _status_msg
 	if foot_txt.is_empty():
 		if mode == "live_concert":
-			foot_txt = "周六首场完听赠黑胶" if _is_compact else "已藏黑胶 %d / 12 · 周六首场点歌获赠实体黑胶唱片" % owned_cnt
+			foot_txt = "已藏 %d / 12" % owned_cnt
 		else:
-			foot_txt = "已登记 %d / 12 首" % owned_cnt if _is_compact else "已登记 %d / 12 首唱片 · 可将口袋里的黑胶登记至唱机" % owned_cnt
+			foot_txt = "已登记 %d / 12" % owned_cnt
 	M.draw_badge_pill(self, pill_r, "vinyl", foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 
 	if mode == "live_concert":

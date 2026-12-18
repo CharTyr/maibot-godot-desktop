@@ -173,14 +173,17 @@ func _run() -> void:
 	_assert(int(rep0["stars"]) < 3, "Fresh starter island with 2 residents is below 3 stars (got %d)" % int(rep0["stars"]))
 	_assert("常驻居民" in String(rep0["advice"]), "Kui advice identifies missing villagers as bottleneck")
 
-	# 5. Build up to 5★ cleanly across distinct 8x8 blocks (using 100% REAL canonical furniture IDs!)
+	# 5. Build up to 5★ cleanly across distinct 8x8 blocks (using 100% REAL villager plots/houses & canonical furniture IDs!)
+	kernel.wallet.add_pocket_bells(120000, false)
 	var v_pool := kernel.db.villagers_pool
 	for vd_v in v_pool:
 		if kernel.villagers.get_villager_count() >= 8:
 			break
 		var vid := String((vd_v as Dictionary).get("id", ""))
 		if not vid.is_empty() and not kernel.villagers.roster.has(vid):
-			kernel.villagers.roster[vid] = {"id": vid, "friendship": 30, "house_cell": [20, 20], "moved_in_day": 1}
+			var bp := kernel.villagers.buy_housing_plot(kernel.tile_map, kernel.wallet)
+			if bool(bp.get("ok", false)):
+				kernel.villagers.recruit_villager(vid, kernel.db, kernel.tile_map, kernel.clock.get_current_day_key(), true)
 	_assert(kernel.villagers.get_villager_count() >= 8, "Island populated with 8 residents for 5-star check")
 
 	kernel.town_hall.stage = 1

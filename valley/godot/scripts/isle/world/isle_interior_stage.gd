@@ -11,6 +11,7 @@ const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
 const IsleInteriorWalkScript = preload("res://scripts/isle/world/isle_interior_walk.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
+const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 
 signal exit_requested()
 signal room_switch_requested(target_room: String, entry: String)
@@ -340,6 +341,104 @@ func toggle_furniture_light(uid: String) -> Dictionary:
 	return {"ok": true, "is_on": next_on}
 
 
+func pick_indoor_npc_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
+	## Exact 3D upright-volume ray picking for indoor NPCs (zero vertical offset at -28.5 deg pitch!).
+	var best_id := ""
+	var best_t := INF
+	var best_pos := Vector3.ZERO
+	for nid_v in _indoor_npc_actors.keys():
+		var act := _indoor_npc_actors[nid_v] as ValleyResidentActor
+		if act == null or not is_instance_valid(act):
+			continue
+		var p := act.current_anchor_pos
+		var aabb := AABB(Vector3(p.x - 0.80, p.y, p.z - 0.50), Vector3(1.60, 2.85, 1.00))
+		var pt: Variant = aabb.intersects_ray(ro, rd)
+		if pt != null:
+			var t := ((pt as Vector3) - ro).dot(rd)
+			if t >= 0.0 and t < best_t:
+				best_t = t
+				best_id = String(nid_v)
+				best_pos = p
+	if best_id.is_empty():
+		return {}
+	return {"npc_id": best_id, "pos": best_pos, "t": best_t}
+
+
+static func _merge_mesh_bounds_recursive(node: Node, rel_xform: Transform3D, out_state: Dictionary) -> void:
+	var cur_xf := rel_xform
+	if node is Node3D:
+		cur_xf = rel_xform * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.visible and mi.mesh != null:
+			var ma := mi.mesh.get_aabb()
+			if ma.size.length_squared() > 0.0001:
+				var wa := cur_xf * ma
+				if not bool(out_state["has"]):
+					out_state["aabb"] = wa
+					out_state["has"] = true
+				else:
+					out_state["aabb"] = (out_state["aabb"] as AABB).merge(wa)
+	for ch in node.get_children():
+		_merge_mesh_bounds_recursive(ch, cur_xf, out_state)
+
+
+func pick_placed_item_hit_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
+	## Exact 3D ray-vs-AABB picking for indoor furniture using actual rendered MeshInstance3D bounds
+	## merged with footprint fallback AABB, returning {"uid", "t"} for cross-category depth sorting!
+	var items := get_room_items()
+	var best_uid := ""
+	var best_score := INF
+	var best_raw_t := INF
+	for it_v in items:
+		var it := it_v as Dictionary
+		var uid := String(it.get("uid", ""))
+		var iid := String(it.get("id", ""))
+		var rot := int(it.get("rot", 0))
+		var fp := IsleRoomLayoutScript.get_item_footprint(iid, db, rot)
+		var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
+		var n := get_furniture_node(uid)
+		var pos := n.position if (n != null and is_instance_valid(n)) else IsleRoomLayoutScript.cell_to_world_center(int(it.get("x2", 0)), int(it.get("z2", 0)), fp)
+		var hw := maxf(0.45, float(fp.x) * IsleRoomLayoutScript.CELL_M * 0.5)
+		var hd := maxf(0.45, float(fp.y) * IsleRoomLayoutScript.CELL_M * 0.5)
+		var y0 := pos.y
+		var h_est := 1.25
+		if layer == "rug":
+			y0 = 0.0
+			h_est = 0.16
+		elif layer == "wall":
+			y0 = maxf(0.95, pos.y - 0.55)
+			h_est = 1.25
+		elif layer == "surface":
+			h_est = 0.92
+		elif db != null and (db.item_has_tag(iid, "wardrobe") or db.item_has_tag(iid, "light") or iid.find("shelf") >= 0 or iid.find("wardrobe") >= 0 or iid.find("tree") >= 0 or iid.find("arch") >= 0 or iid.find("screen") >= 0):
+			h_est = 2.05
+		var aabb := AABB(Vector3(pos.x - hw, y0, pos.z - hd), Vector3(hw * 2.0, h_est, hd * 2.0))
+		if n != null and is_instance_valid(n):
+			var st := {"has": false, "aabb": AABB()}
+			_merge_mesh_bounds_recursive(n, Transform3D.IDENTITY, st)
+			if bool(st["has"]):
+				var mesh_aabb: AABB = (st["aabb"] as AABB).grow(0.06)
+				aabb = aabb.merge(mesh_aabb)
+		var pt: Variant = aabb.intersects_ray(ro, rd)
+		if pt != null:
+			var t := ((pt as Vector3) - ro).dot(rd)
+			# Slight layer tie-break so surface props beat table hosts & furniture beats rugs underneath
+			var bias := -0.35 if layer == "surface" else (0.35 if layer == "rug" else 0.0)
+			if t >= 0.0 and (t + bias) < best_score:
+				best_score = t + bias
+				best_raw_t = t
+				best_uid = uid
+	if best_uid.is_empty():
+		return {}
+	return {"uid": best_uid, "t": best_raw_t}
+
+
+func pick_placed_item_uid_by_ray(ro: Vector3, rd: Vector3) -> String:
+	var h := pick_placed_item_hit_by_ray(ro, rd)
+	return String(h.get("uid", ""))
+
+
 func pick_placed_item_uid_at_world(wx: float, wz: float) -> String:
 	## Picks the placed item under world (wx, wz): prefers surface > floor > wall > rug.
 	var items := get_room_items()
@@ -361,9 +460,23 @@ func pick_placed_item_uid_at_world(wx: float, wz: float) -> String:
 	return best_uid
 
 
+func _sync_indoor_2d_billboards() -> void:
+	var pitch_d := player_actor.cam_pitch_deg if player_actor != null else (float(game.get("cam_pitch_deg")) if game != null else -28.5)
+	var yaw_d := player_actor.cam_yaw_deg if player_actor != null else (float(game.get("cam_yaw_deg")) if game != null else 0.0)
+	for nid_v in _indoor_npc_actors.keys():
+		var act := _indoor_npc_actors[nid_v] as ValleyResidentActor
+		if act != null and is_instance_valid(act):
+			act.sync_to_camera(pitch_d, yaw_d)
+	for uid_v in _furniture_nodes.keys():
+		var fn := _furniture_nodes[uid_v] as Node3D
+		if fn != null and is_instance_valid(fn) and fn.has_meta("critter_2d_billboard"):
+			IsleCritterSpriteForgeScript.sync_billboard_to_camera(fn, pitch_d, yaw_d)
+
+
 func tick(delta: float) -> void:
 	if not is_active or player_actor == null:
 		return
+	_sync_indoor_2d_billboards()
 	if _entry_cooldown_s > 0.0:
 		_entry_cooldown_s = maxf(0.0, _entry_cooldown_s - delta)
 		return
@@ -404,18 +517,19 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 	var items := get_room_items()
 	walk.rebuild(current_mask_info, items, db)
 
-	if catalog == null or not is_inside_tree():
+	if not is_inside_tree():
 		return
 
 	if rebuild_shell:
 		_teardown_interior_nodes()
-		_shell_node = RoomShellBuilder.build_room_node(current_spec, catalog)
-		add_child(_shell_node)
+		if catalog != null:
+			_shell_node = RoomShellBuilder.build_room_node(current_spec, catalog)
+			add_child(_shell_node)
 
-		_windows_holder = Node3D.new()
-		_windows_holder.name = "InteriorWindows"
-		add_child(_windows_holder)
-		_spawn_room_windows()
+			_windows_holder = Node3D.new()
+			_windows_holder.name = "InteriorWindows"
+			add_child(_windows_holder)
+			_spawn_room_windows()
 
 		_ambient_light = OmniLight3D.new()
 		_ambient_light.name = "InteriorCozyBounce"
@@ -435,7 +549,8 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 			String(current_spec.get("theme", "")),
 			JSON.stringify(current_spec.get("finishes", {})),
 		]
-		_rebuild_window_lighting_rig()
+		if catalog != null:
+			_rebuild_window_lighting_rig()
 
 	_rebuild_furniture_nodes()
 
@@ -507,8 +622,6 @@ func _rebuild_furniture_nodes() -> void:
 	_furniture_nodes.clear()
 
 	var items := get_room_items()
-	var hz := float(current_spec.get("depth_m", 7.2)) * 0.5
-	var hx := float(current_spec.get("width_m", 9.6)) * 0.5
 	for it_v in items:
 		var it := it_v as Dictionary
 		var uid := String(it.get("uid", ""))
@@ -524,13 +637,7 @@ func _rebuild_furniture_nodes() -> void:
 		if layer == "rug":
 			pos.y = 0.015
 		elif layer == "wall":
-			pos.y = 1.65
-			if pos.z <= -hz + 0.9:
-				pos.z = -hz + 0.14
-			elif pos.x <= -hx + 0.9:
-				pos.x = -hx + 0.14
-			elif pos.x >= hx - 0.9:
-				pos.x = hx - 0.14
+			pos = IsleRoomLayoutScript.compute_wall_world_pos(x2, z2, fp, current_spec, rot)
 		elif layer == "surface":
 			# Check if mounted on a table host in same layout
 			var surf_y := 0.0
@@ -551,6 +658,10 @@ func _rebuild_furniture_nodes() -> void:
 		node.name = "Furn_" + uid
 		node.position = pos
 		node.rotation_degrees.y = float(rot)
+		if node.has_meta("critter_2d_billboard"):
+			var pitch_d := player_actor.cam_pitch_deg if player_actor != null else -28.5
+			var yaw_d := player_actor.cam_yaw_deg if player_actor != null else 0.0
+			IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, pitch_d, yaw_d)
 		# Add / bind cozy toggleable warm lamp glow on indoor light fixtures (including AI-crafted UGC lights!)
 		var idef_l: Dictionary = db.get_item(iid) if db != null else {}
 		var tags_l: Array = idef_l.get("tags", []) as Array

@@ -1,0 +1,414 @@
+{
+  "schema": "mai_valley_isle_m8_v1",
+  "npcs": {
+    "host_yanhuo": {
+      "id": "host_yanhuo",
+      "name": "阿灿",
+      "role": "仲夏烟火匠人",
+      "nameplate_bg": "#E5816E",
+      "nameplate_fg": "#231918",
+      "voice_pitch": 0.96
+    },
+    "host_nanguajue": {
+      "id": "host_nanguajue",
+      "name": "南瓜爵",
+      "role": "秋夜奇装巡游主理人",
+      "nameplate_bg": "#E88A3E",
+      "nameplate_fg": "#231918",
+      "voice_pitch": 0.88
+    },
+    "chef_maixiang": {
+      "id": "chef_maixiang",
+      "name": "麦香",
+      "role": "晴风丰收宴主厨",
+      "nameplate_bg": "#DFB553",
+      "nameplate_fg": "#231918",
+      "voice_pitch": 1.04
+    },
+    "host_xueling": {
+      "id": "host_xueling",
+      "name": "雪铃",
+      "role": "冬夜星铃信使",
+      "nameplate_bg": "#9CCEE8",
+      "nameplate_fg": "#231918",
+      "voice_pitch": 1.14
+    },
+    "host_fuyuan": {
+      "id": "host_fuyuan",
+      "name": "福圆",
+      "role": "晴风新春灯会主理人",
+      "nameplate_bg": "#D9564E",
+      "nameplate_fg": "#FFF8EC",
+      "voice_pitch": 1.06
+    }
+  },
+  "reactions": [
+    {"id": "haunt", "name": "吓一跳", "icon": "sparkle", "bubble": "alert", "seasonal_locked": true},
+    {"id": "scare", "name": "鬼脸惊吓", "icon": "fire", "bubble": "fire", "seasonal_locked": true},
+    {"id": "cheers", "name": "举杯欢庆", "icon": "cup", "bubble": "heart", "seasonal_locked": true},
+    {"id": "bow_new_year", "name": "拱手作揖", "icon": "gift", "bubble": "heart", "seasonal_locked": true}
+  ],
+  "events": [
+    {
+      "id": "cherry_blossom",
+      "name": "樱花祭",
+      "rule": "fixed_range",
+      "month_north": 4,
+      "month_south": 10,
+      "day_start": 1,
+      "day_end": 10,
+      "start_hour_29": 5,
+      "end_hour_29": 28,
+      "host_id": "secretary_kui",
+      "plaza_booth": "none",
+      "petal_item_id": "cherry_blossom_petal",
+      "diy_pool": [
+        "diy_outdoor_picnic_set",
+        "diy_blossom_viewing_lantern",
+        "diy_cherry_blossom_bonsai",
+        "diy_cherry_blossom_branches",
+        "diy_cherry_blossom_pond_stone",
+        "diy_sakura_petal_pile"
+      ]
+    },
+    {
+      "id": "fishing_tourney",
+      "name": "季候钓鱼大会",
+      "rule": "nth_weekday",
+      "months_north": [1, 4, 7, 10],
+      "months_south": [1, 4, 7, 10],
+      "weekday": 6,
+      "nth": 2,
+      "start_hour_29": 9,
+      "end_hour_29": 17,
+      "redeem_until_hour_29": 19,
+      "host_id": "visitor_langhua",
+      "plaza_booth": "fishing_tent",
+      "derby_duration_sec": 180,
+      "retry_fee_bells": 500,
+      "bonus_min_catches": 3,
+      "bonus_points": 2,
+      "swag_cost_pts": 10,
+      "swag_pool": [
+        "furn_fish_drying_rack",
+        "furn_fishing_rod_stand",
+        "furn_anchor_statue",
+        "furn_fish_cooler",
+        "furn_marine_pop_lamp",
+        "furn_fish_print",
+        "furn_fish_doorplate",
+        "rug_fish_medallion"
+      ],
+      "trophies": [
+        {"tier": "bronze", "pts": 100, "item_id": "trophy_fish_bronze"},
+        {"tier": "silver", "pts": 200, "item_id": "trophy_fish_silver"},
+        {"tier": "gold", "pts": 300, "item_id": "trophy_fish_gold"}
+      ]
+    },
+    {
+      "id": "bug_off",
+      "name": "盛夏捕虫大会",
+      "rule": "nth_weekday",
+      "months_north": [6, 7, 8, 9],
+      "months_south": [11, 12, 1, 2],
+      "weekday": 6,
+      "nth_north": 4,
+      "nth_south": 3,
+      "start_hour_29": 9,
+      "end_hour_29": 17,
+      "redeem_until_hour_29": 19,
+      "host_id": "visitor_chanming",
+      "plaza_booth": "bug_tent",
+      "derby_duration_sec": 180,
+      "retry_fee_bells": 500,
+      "bonus_min_catches": 3,
+      "bonus_points": 2,
+      "swag_cost_pts": 10,
+      "swag_pool": [
+        "furn_artisanal_bug_cage",
+        "furn_termite_mound",
+        "furn_spider_doorplate",
+        "furn_butterfly_wall_art",
+        "furn_toy_centipede",
+        "furn_toy_cockroach",
+        "furn_ladybug_umbrella_stand",
+        "rug_ladybug_meadow"
+      ],
+      "trophies": [
+        {"tier": "bronze", "pts": 100, "item_id": "trophy_bug_bronze"},
+        {"tier": "silver", "pts": 200, "item_id": "trophy_bug_silver"},
+        {"tier": "gold", "pts": 300, "item_id": "trophy_bug_gold"}
+      ]
+    },
+    {
+      "id": "fireworks_show",
+      "name": "八月仲夏花火大会",
+      "rule": "all_weekdays_in_month",
+      "months": [8],
+      "weekday": 0,
+      "start_hour_29": 19,
+      "end_hour_29": 23,
+      "host_id": "host_yanhuo",
+      "plaza_booth": "raffle_stall",
+      "raffle_fee_bells": 500,
+      "max_custom_queue": 10,
+      "raffle_pool": [
+        "toy_red_sparkler",
+        "toy_blue_sparkler",
+        "toy_fountain_firework",
+        "toy_bubble_blower",
+        "toy_pinwheel",
+        "toy_uchiwa_fan",
+        "hat_bopper_star",
+        "hat_bopper_heart"
+      ]
+    },
+    {
+      "id": "pumpkin_night",
+      "name": "秋夜南瓜节",
+      "rule": "fixed_day",
+      "month": 10,
+      "day": 31,
+      "prep_day_start": 1,
+      "prep_day_end": 31,
+      "start_hour_29": 17,
+      "end_hour_29": 23,
+      "host_id": "host_nanguajue",
+      "plaza_booth": "pumpkin_arch",
+      "shop_candy_id": "item_candy",
+      "lollipop_id": "item_lollipop",
+      "villager_rewards": [
+        "furn_spooky_lantern_set",
+        "furn_spooky_arch",
+        "furn_spooky_tower",
+        "furn_spooky_scarecrow",
+        "furn_spooky_table",
+        "furn_spooky_candy_set"
+      ],
+      "host_lollipop_tiers": [
+        {"tier": 1, "item_id": "furn_spooky_carriage", "reaction_id": "haunt"},
+        {"tier": 2, "item_id": "furn_pumpkin_throne", "reaction_id": "scare"}
+      ]
+    },
+    {
+      "id": "harvest_feast",
+      "name": "丰收感恩宴",
+      "rule": "nth_weekday",
+      "months_north": [11],
+      "months_south": [11],
+      "weekday": 4,
+      "nth": 4,
+      "start_hour_29": 9,
+      "end_hour_29": 21,
+      "host_id": "chef_maixiang",
+      "plaza_booth": "feast_kitchen",
+      "courses": [
+        {
+          "id": "course_clam_chowder",
+          "name": "海风奶油浓汤",
+          "ingredients": {"manila_clam": 2, "crop_potato": 1},
+          "secret_item": "sea_scallop",
+          "reward_item": "rug_harvest_hearth"
+        },
+        {
+          "id": "course_pumpkin_pie",
+          "name": "金秋双色南瓜派",
+          "ingredients": {"crop_wheat": 1, "crop_pumpkin_orange": 1},
+          "any_of": ["crop_pumpkin_yellow", "crop_pumpkin_green", "crop_pumpkin_white"],
+          "secret_item": "crop_pumpkin_white",
+          "reward_item": "furn_harvest_casserole"
+        },
+        {
+          "id": "course_herb_gratin",
+          "name": "田园根茎焗鲜蔬",
+          "ingredients": {"crop_potato": 1, "crop_carrot": 1},
+          "any_category": "fish",
+          "secret_item": "fish_red_snapper",
+          "reward_item": "furn_harvest_wheat_decor"
+        },
+        {
+          "id": "course_grand_meuniere",
+          "name": "晴风香煎海陆主菜",
+          "ingredients": {"crop_tomato": 1, "crop_wheat": 1},
+          "any_fish_min_price": 400,
+          "secret_item": "fish_olive_flounder",
+          "reward_item": "furn_harvest_cornucopia",
+          "grand_bonus_item": "furn_harvest_feast_table",
+          "unlock_recipes": [
+            "diy_harvest_chair",
+            "diy_harvest_table_setting",
+            "diy_harvest_hearth",
+            "diy_harvest_platter"
+          ]
+        }
+      ]
+    },
+    {
+      "id": "winter_gift_eve",
+      "name": "冬夜赠礼节",
+      "rule": "fixed_day",
+      "month": 12,
+      "day": 24,
+      "start_hour_29": 5,
+      "end_hour_29": 23,
+      "host_id": "host_xueling",
+      "plaza_booth": "winter_sleigh",
+      "gift_sack_id": "item_magic_gift_sack",
+      "rewards": {
+        "first_delivery": "furn_festive_wreath",
+        "half_roster": "furn_festive_stocking",
+        "all_roster": "furn_festive_sleigh",
+        "all_roster_recipe": "diy_gift_pile",
+        "stocking_dec25_photo": "photo_xueling",
+        "stocking_dec25_toy": "toy_winter_music_box"
+      }
+    },
+    {
+      "id": "nye_countdown",
+      "name": "跨年倒计时",
+      "rule": "fixed_day",
+      "month": 12,
+      "day": 31,
+      "start_hour_29": 5,
+      "end_hour_29": 24,
+      "host_id": "steward_mai",
+      "co_host_id": "secretary_kui",
+      "plaza_booth": "countdown_board",
+      "free_lightstick_id": "item_glow_lightstick",
+      "cider_id": "item_sparkling_cider",
+      "party_hat_id": "hat_nye_silk_top",
+      "party_hat_price": 500,
+      "midnight_miles_bonus": 1000,
+      "midnight_arch_id": "furn_new_year_arch"
+    },
+    {
+      "id": "spring_festival",
+      "name": "晴风迎春灯会",
+      "rule": "lunar_new_year",
+      "eve_start_hour_29": 17,
+      "eve_end_hour_29": 24,
+      "new_year_days": 3,
+      "host_id": "host_fuyuan",
+      "plaza_booth": "spring_pavilion",
+      "lucky_bells_bonus": 1688,
+      "fair_fee_bells": 500,
+      "completion_miles_bonus": 1000,
+      "completion_arch_id": "furn_spring_lion_arch",
+      "completion_reaction_id": "bow_new_year",
+      "villager_gifts": [
+        "furn_spring_dumpling_platter",
+        "furn_spring_kumquat_tree",
+        "furn_spring_couplet_screen",
+        "furn_spring_rice_cake_box"
+      ],
+      "fair_pool": [
+        "item_spring_lantern_hand",
+        "furn_spring_kumquat_tree",
+        "furn_spring_dumpling_platter",
+        "furn_spring_couplet_screen",
+        "hat_lion_dance_hood",
+        "furn_spring_rice_cake_box"
+      ]
+    }
+  ],
+  "diy_recipes": [
+    {"id": "diy_outdoor_picnic_set", "name": "樱花野餐布套组", "output": "furn_outdoor_picnic_set", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 10}},
+    {"id": "diy_blossom_viewing_lantern", "name": "赏樱石灯笼", "output": "furn_blossom_viewing_lantern", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 6, "wood_hard": 4}},
+    {"id": "diy_cherry_blossom_bonsai", "name": "晴风樱花盆景", "output": "furn_cherry_blossom_bonsai", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 6, "wood_hard": 2, "clay": 3}},
+    {"id": "diy_cherry_blossom_branches", "name": "陶瓶樱枝花艺", "output": "furn_cherry_blossom_branches", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 8, "tree_branch": 4, "clay": 5}},
+    {"id": "diy_cherry_blossom_pond_stone", "name": "落樱庭院石池", "output": "furn_cherry_blossom_pond_stone", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 3, "stone": 10}},
+    {"id": "diy_sakura_petal_pile", "name": "纷飞樱瓣花毯", "output": "furn_sakura_petal_pile", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 5}},
+    {"id": "diy_harvest_chair", "name": "丰收橡木餐椅", "output": "furn_harvest_chair", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"wood_regular": 4, "crop_wheat": 2}},
+    {"id": "diy_harvest_table_setting", "name": "丰收餐桌摆饰", "output": "furn_harvest_table_setting", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"clay": 3, "crop_pumpkin_orange": 1}},
+    {"id": "diy_harvest_hearth", "name": "秋韵砖石壁炉", "output": "furn_harvest_hearth", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"stone": 8, "clay": 6, "wood_hard": 4}},
+    {"id": "diy_harvest_platter", "name": "丰收满载果盘", "output": "furn_harvest_platter", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"wood_soft": 3, "crop_tomato": 1, "crop_carrot": 1}},
+    {"id": "diy_gift_pile", "name": "冬夜叠叠礼盒堆", "output": "furn_gift_pile", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"wood_soft": 4, "tree_branch": 3, "clay": 2}}
+  ],
+  "items": {
+    "cherry_blossom_petal": {"id": "cherry_blossom_petal", "name": "樱花花瓣", "category": "material", "stack_limit": 10, "buy_price": 0, "sell_price": 200, "durability_max": 0, "icon": "leaf", "color": "#F9BFD0", "tags": ["material", "seasonal_event"]},
+    "item_candy": {"id": "item_candy", "name": "秋夜水果硬糖", "category": "consumable", "stack_limit": 30, "buy_price": 120, "sell_price": 30, "durability_max": 0, "edible_stamina": 1, "icon": "gift", "color": "#F08A5D", "tags": ["consumable", "seasonal_event"]},
+    "item_lollipop": {"id": "item_lollipop", "name": "秋夜琥珀棒棒糖", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 600, "durability_max": 0, "edible_stamina": 2, "icon": "star", "color": "#F2C44E", "tags": ["consumable", "seasonal_event"]},
+    "item_magic_gift_sack": {"id": "item_magic_gift_sack", "name": "雪铃星夜礼物袋", "category": "tool", "tool_kind": "gift_sack", "prop_id": "gift_sack", "stack_limit": 1, "buy_price": 0, "sell_price": 0, "durability_max": 0, "icon": "bag", "color": "#D85858", "tags": ["tool", "seasonal_event"]},
+    "item_glow_lightstick": {"id": "item_glow_lightstick", "name": "跨年荧光应援棒", "category": "tool", "tool_kind": "lightstick", "prop_id": "glow_lightstick", "stack_limit": 1, "buy_price": 0, "sell_price": 200, "durability_max": 0, "icon": "sparkle", "color": "#8FD6A0", "tags": ["tool", "seasonal_event"]},
+    "item_sparkling_cider": {"id": "item_sparkling_cider", "name": "跨年气泡苹果饮", "category": "consumable", "stack_limit": 1, "buy_price": 0, "sell_price": 300, "durability_max": 0, "edible_stamina": 2, "icon": "cup", "color": "#F8D466", "tags": ["consumable", "seasonal_event"]},
+
+    "toy_red_sparkler": {"id": "toy_red_sparkler", "name": "暖红手持仙女棒", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 30, "durability_max": 0, "icon": "sparkle", "color": "#F08A5D", "tags": ["consumable", "seasonal_event", "fireworks"]},
+    "toy_blue_sparkler": {"id": "toy_blue_sparkler", "name": "晴蓝手持仙女棒", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 30, "durability_max": 0, "icon": "sparkle", "color": "#9CCEE8", "tags": ["consumable", "seasonal_event", "fireworks"]},
+    "toy_fountain_firework": {"id": "toy_fountain_firework", "name": "庭院喷泉烟花筒", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 100, "durability_max": 0, "icon": "sparkle", "color": "#F8D466", "tags": ["consumable", "seasonal_event", "fireworks"]},
+    "toy_bubble_blower": {"id": "toy_bubble_blower", "name": "晴风吹泡泡水", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 80, "durability_max": 0, "icon": "sparkle", "color": "#A6E1EC", "tags": ["consumable", "seasonal_event", "fireworks"]},
+    "toy_pinwheel": {"id": "toy_pinwheel", "name": "彩绘小风车", "category": "tool", "tool_kind": "pinwheel", "prop_id": "pinwheel", "stack_limit": 1, "buy_price": 0, "sell_price": 200, "durability_max": 0, "icon": "sparkle", "color": "#E5816E", "tags": ["tool", "seasonal_event", "fireworks"]},
+    "toy_uchiwa_fan": {"id": "toy_uchiwa_fan", "name": "仲夏团扇", "category": "tool", "tool_kind": "fan", "prop_id": "uchiwa_fan", "stack_limit": 1, "buy_price": 0, "sell_price": 200, "durability_max": 0, "icon": "leaf", "color": "#8FD6A0", "tags": ["tool", "seasonal_event", "fireworks"]},
+    "hat_bopper_star": {"id": "hat_bopper_star", "name": "星芒发光发箍", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 125, "durability_max": 0, "icon": "star", "color": "#F8D466", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "light", "fireworks"]},
+    "hat_bopper_heart": {"id": "hat_bopper_heart", "name": "暖心发光发箍", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 125, "durability_max": 0, "icon": "heart", "color": "#F499B2", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "light", "fireworks"]},
+
+    "furn_outdoor_picnic_set": {"id": "furn_outdoor_picnic_set", "name": "樱花野餐布套组", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 4000, "durability_max": 0, "icon": "leaf", "color": "#F9BFD0", "place": "floor", "fp": [2, 2], "tags": ["furniture", "seasonal_event", "diy", "sakura"]},
+    "furn_blossom_viewing_lantern": {"id": "furn_blossom_viewing_lantern", "name": "赏樱石灯笼", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 3200, "durability_max": 0, "icon": "sparkle", "color": "#EED9B8", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "light", "sakura"]},
+    "furn_cherry_blossom_bonsai": {"id": "furn_cherry_blossom_bonsai", "name": "晴风樱花盆景", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 3400, "durability_max": 0, "icon": "leaf", "color": "#F5A8C0", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "plant", "sakura"]},
+    "furn_cherry_blossom_branches": {"id": "furn_cherry_blossom_branches", "name": "陶瓶樱枝花艺", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 4200, "durability_max": 0, "icon": "leaf", "color": "#F7C4D4", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "plant", "sakura"]},
+    "furn_cherry_blossom_pond_stone": {"id": "furn_cherry_blossom_pond_stone", "name": "落樱庭院石池", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2700, "durability_max": 0, "icon": "leaf", "color": "#B9B5AE", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "diy", "sakura"]},
+    "furn_sakura_petal_pile": {"id": "furn_sakura_petal_pile", "name": "纷飞樱瓣花毯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2000, "durability_max": 0, "icon": "leaf", "color": "#FCE4EC", "place": "rug", "fp": [2, 2], "tags": ["furniture", "seasonal_event", "diy", "sakura"]},
+
+    "furn_fish_drying_rack": {"id": "furn_fish_drying_rack", "name": "海风晒鱼架", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1200, "durability_max": 0, "icon": "fish", "color": "#C4976B", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "nautical"]},
+    "furn_fishing_rod_stand": {"id": "furn_fishing_rod_stand", "name": "手作钓竿陈列架", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1200, "durability_max": 0, "icon": "fish", "color": "#9B7454", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nautical"]},
+    "furn_anchor_statue": {"id": "furn_anchor_statue", "name": "港湾铸铁船锚", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1500, "durability_max": 0, "icon": "fish", "color": "#5C6F82", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nautical"]},
+    "furn_fish_cooler": {"id": "furn_fish_cooler", "name": "晴蓝海钓保温箱", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1000, "durability_max": 0, "icon": "fish", "color": "#6CA6CD", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "nautical"]},
+    "furn_marine_pop_lamp": {"id": "furn_marine_pop_lamp", "name": "珊瑚波普台灯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 900, "durability_max": 0, "icon": "sparkle", "color": "#88C8D8", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "light", "nautical"]},
+    "furn_fish_print": {"id": "furn_fish_print", "name": "和纸海鱼拓画", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1100, "durability_max": 0, "icon": "fish", "color": "#EAE1CE", "place": "wall", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nautical"]},
+    "furn_fish_doorplate": {"id": "furn_fish_doorplate", "name": "木雕小鱼门牌", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 750, "durability_max": 0, "icon": "fish", "color": "#6E98B4", "place": "wall", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nautical"]},
+    "rug_fish_medallion": {"id": "rug_fish_medallion", "name": "潮汐游鱼圆地毯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 800, "durability_max": 0, "icon": "fish", "color": "#7CAEC8", "place": "rug", "fp": [2, 2], "tags": ["furniture", "seasonal_event", "nautical"]},
+    "trophy_fish_bronze": {"id": "trophy_fish_bronze", "name": "钓鱼大会青铜奖杯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2000, "durability_max": 0, "icon": "star", "color": "#B87A4E", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "lucky", "hha_trophy"]},
+    "trophy_fish_silver": {"id": "trophy_fish_silver", "name": "钓鱼大会白银奖杯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 3500, "durability_max": 0, "icon": "star", "color": "#D4D8DF", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "lucky", "hha_trophy"]},
+    "trophy_fish_gold": {"id": "trophy_fish_gold", "name": "钓鱼大会黄金奖杯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 5000, "durability_max": 0, "icon": "star", "color": "#F2C44E", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "lucky", "hha_trophy"]},
+
+    "furn_artisanal_bug_cage": {"id": "furn_artisanal_bug_cage", "name": "竹编手作虫笼", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1200, "durability_max": 0, "icon": "butterfly", "color": "#C79C64", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nature"]},
+    "furn_termite_mound": {"id": "furn_termite_mound", "name": "原野土丘模型", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1000, "durability_max": 0, "icon": "butterfly", "color": "#B67D56", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nature"]},
+    "furn_spider_doorplate": {"id": "furn_spider_doorplate", "name": "林间蛛网挂饰", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 750, "durability_max": 0, "icon": "butterfly", "color": "#DFD6C7", "place": "wall", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nature"]},
+    "furn_butterfly_wall_art": {"id": "furn_butterfly_wall_art", "name": "彩蝶标本画框", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1100, "durability_max": 0, "icon": "butterfly", "color": "#E6B85C", "place": "wall", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nature"]},
+    "furn_toy_centipede": {"id": "furn_toy_centipede", "name": "手作木雕蜈蚣", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 500, "durability_max": 0, "icon": "butterfly", "color": "#9B5842", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nature"]},
+    "furn_toy_cockroach": {"id": "furn_toy_cockroach", "name": "手作甲壳小摆件", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 500, "durability_max": 0, "icon": "butterfly", "color": "#7C523E", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nature"]},
+    "furn_ladybug_umbrella_stand": {"id": "furn_ladybug_umbrella_stand", "name": "瓢虫陶彩伞架", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 900, "durability_max": 0, "icon": "butterfly", "color": "#D95D53", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nature"]},
+    "rug_ladybug_meadow": {"id": "rug_ladybug_meadow", "name": "瓢虫草坪圆毯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 800, "durability_max": 0, "icon": "butterfly", "color": "#D95D53", "place": "rug", "fp": [2, 2], "tags": ["furniture", "seasonal_event", "nature"]},
+    "trophy_bug_bronze": {"id": "trophy_bug_bronze", "name": "捕虫大会青铜奖杯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2000, "durability_max": 0, "icon": "star", "color": "#B87A4E", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "lucky", "hha_trophy"]},
+    "trophy_bug_silver": {"id": "trophy_bug_silver", "name": "捕虫大会白银奖杯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 3500, "durability_max": 0, "icon": "star", "color": "#D4D8DF", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "lucky", "hha_trophy"]},
+    "trophy_bug_gold": {"id": "trophy_bug_gold", "name": "捕虫大会黄金奖杯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 5000, "durability_max": 0, "icon": "star", "color": "#F2C44E", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "lucky", "hha_trophy"]},
+
+    "furn_spooky_lantern_set": {"id": "furn_spooky_lantern_set", "name": "秋夜雕纹南瓜灯组", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1800, "durability_max": 0, "icon": "sparkle", "color": "#E88A3E", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "light", "pumpkin"]},
+    "furn_spooky_arch": {"id": "furn_spooky_arch", "name": "秋夜南瓜庆典拱门", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 4500, "durability_max": 0, "icon": "sparkle", "color": "#DF7A32", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "light", "pumpkin"]},
+    "furn_spooky_tower": {"id": "furn_spooky_tower", "name": "三层雕花南瓜灯塔", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2400, "durability_max": 0, "icon": "sparkle", "color": "#E58B3C", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "light", "pumpkin"]},
+    "furn_spooky_scarecrow": {"id": "furn_spooky_scarecrow", "name": "南瓜头稻草人", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1600, "durability_max": 0, "icon": "sparkle", "color": "#C98544", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "pumpkin"]},
+    "furn_spooky_table": {"id": "furn_spooky_table", "name": "秋夜南瓜圆桌", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2800, "durability_max": 0, "icon": "sparkle", "color": "#D47B38", "place": "floor", "fp": [2, 2], "tags": ["furniture", "seasonal_event", "table", "pumpkin"]},
+    "furn_spooky_candy_set": {"id": "furn_spooky_candy_set", "name": "秋夜糖果点心架", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1200, "durability_max": 0, "icon": "gift", "color": "#EFA04E", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "pumpkin"]},
+    "furn_spooky_carriage": {"id": "furn_spooky_carriage", "name": "星夜南瓜礼宾马车", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 8000, "durability_max": 0, "icon": "star", "color": "#F29C42", "place": "floor", "fp": [2, 2], "tags": ["furniture", "seasonal_event", "light", "lucky", "pumpkin"]},
+    "furn_pumpkin_throne": {"id": "furn_pumpkin_throne", "name": "南瓜爵王座礼椅", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 6500, "durability_max": 0, "icon": "star", "color": "#8E5CA6", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "seat", "chair", "lucky", "pumpkin"]},
+
+    "rug_harvest_hearth": {"id": "rug_harvest_hearth", "name": "丰收织格暖炉毯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1500, "durability_max": 0, "icon": "leaf", "color": "#C86F46", "place": "rug", "fp": [2, 2], "tags": ["furniture", "seasonal_event", "harvest"]},
+    "furn_harvest_casserole": {"id": "furn_harvest_casserole", "name": "丰收铜锅暖汤", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2200, "durability_max": 0, "icon": "cup", "color": "#D4884E", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "harvest"]},
+    "furn_harvest_wheat_decor": {"id": "furn_harvest_wheat_decor", "name": "金秋麦穗花环", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1800, "durability_max": 0, "icon": "leaf", "color": "#E6BC56", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "plant", "harvest"]},
+    "furn_harvest_cornucopia": {"id": "furn_harvest_cornucopia", "name": "丰饶聚宝蔬果角", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 5000, "durability_max": 0, "icon": "star", "color": "#E09A48", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "lucky", "harvest"]},
+    "furn_harvest_feast_table": {"id": "furn_harvest_feast_table", "name": "丰收感恩长宴桌", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 6000, "durability_max": 0, "icon": "star", "color": "#B87846", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "table", "harvest"]},
+    "furn_harvest_chair": {"id": "furn_harvest_chair", "name": "丰收橡木餐椅", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1400, "durability_max": 0, "icon": "leaf", "color": "#B87E4E", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "seat", "chair", "harvest"]},
+    "furn_harvest_table_setting": {"id": "furn_harvest_table_setting", "name": "丰收餐桌摆饰", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1200, "durability_max": 0, "icon": "cup", "color": "#E2AC5E", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "harvest"]},
+    "furn_harvest_hearth": {"id": "furn_harvest_hearth", "name": "秋韵砖石壁炉", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 3800, "durability_max": 0, "icon": "sparkle", "color": "#B6644B", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "diy", "light", "harvest"]},
+    "furn_harvest_platter": {"id": "furn_harvest_platter", "name": "丰收满载果盘", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1600, "durability_max": 0, "icon": "cup", "color": "#DC8648", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "harvest"]},
+
+    "furn_festive_wreath": {"id": "furn_festive_wreath", "name": "冬夜松果彩铃花环", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2200, "durability_max": 0, "icon": "gift", "color": "#589464", "place": "wall", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "winter"]},
+    "furn_festive_stocking": {"id": "furn_festive_stocking", "name": "冬夜星铃壁挂长袜", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2000, "durability_max": 0, "icon": "gift", "color": "#D65A58", "place": "wall", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "winter"]},
+    "furn_festive_sleigh": {"id": "furn_festive_sleigh", "name": "雪铃雕木礼盒雪橇", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 6800, "durability_max": 0, "icon": "star", "color": "#C94E4C", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "lucky", "winter"]},
+    "furn_gift_pile": {"id": "furn_gift_pile", "name": "冬夜叠叠礼盒堆", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2400, "durability_max": 0, "icon": "gift", "color": "#E57862", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "winter"]},
+    "photo_xueling": {"id": "photo_xueling", "name": "雪铃的冬夜纪念相框", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1000, "durability_max": 0, "icon": "star", "color": "#9CCEE8", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "lucky", "photo", "winter"]},
+    "toy_winter_music_box": {"id": "toy_winter_music_box", "name": "星铃八音雪花球", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2800, "durability_max": 0, "icon": "music", "color": "#A4D4EE", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "music", "winter"]},
+
+    "hat_nye_silk_top": {"id": "hat_nye_silk_top", "name": "跨年星辰丝绸礼帽", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 250, "durability_max": 0, "icon": "star", "color": "#5C68A4", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nye"]},
+    "furn_nye_noodles": {"id": "furn_nye_noodles", "name": "跨年暖汤年越面", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1300, "durability_max": 0, "icon": "cup", "color": "#E8BA66", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nye"]},
+    "furn_new_year_arch": {"id": "furn_new_year_arch", "name": "晴风新年金色拱门", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 6000, "durability_max": 0, "icon": "star", "color": "#F8D466", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "light", "lucky", "nye"]},
+
+    "item_red_envelope": {"id": "item_red_envelope", "name": "新春压岁红封", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 388, "durability_max": 0, "icon": "gift", "color": "#D94C44", "tags": ["consumable", "seasonal_event", "spring_festival"]},
+    "item_spring_lantern_hand": {"id": "item_spring_lantern_hand", "name": "红金宫灯提灯", "category": "tool", "tool_kind": "lightstick", "prop_id": "spring_lantern_hand", "stack_limit": 1, "buy_price": 0, "sell_price": 250, "durability_max": 0, "icon": "sparkle", "color": "#E05246", "tags": ["tool", "seasonal_event", "light", "spring_festival"]},
+    "furn_spring_kumquat_tree": {"id": "furn_spring_kumquat_tree", "name": "招财金桔盆栽", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 380, "durability_max": 0, "icon": "leaf", "color": "#F2A83B", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "plant", "lucky", "spring_festival"]},
+    "furn_spring_dumpling_platter": {"id": "furn_spring_dumpling_platter", "name": "团圆水饺拼盘", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 320, "durability_max": 0, "icon": "cup", "color": "#FAF0D8", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "spring_festival"]},
+    "furn_spring_couplet_screen": {"id": "furn_spring_couplet_screen", "name": "祥瑞春联屏风", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 400, "durability_max": 0, "icon": "star", "color": "#C9443C", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "lucky", "spring_festival"]},
+    "hat_lion_dance_hood": {"id": "hat_lion_dance_hood", "name": "祥瑞醒狮头饰", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 350, "durability_max": 0, "icon": "star", "color": "#E25648", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "lucky", "spring_festival"]},
+    "furn_spring_lion_arch": {"id": "furn_spring_lion_arch", "name": "新春迎福大牌楼", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 8888, "durability_max": 0, "icon": "star", "color": "#D6453D", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "light", "lucky", "spring_festival"]},
+    "furn_spring_rice_cake_box": {"id": "furn_spring_rice_cake_box", "name": "鸿运年糕攒盒", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 300, "durability_max": 0, "icon": "gift", "color": "#D44D42", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "spring_festival"]}
+  }
+}

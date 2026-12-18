@@ -6,6 +6,7 @@ class_name IsleItemThumbBaker
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
+const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 
 signal thumbnails_ready()
 
@@ -40,8 +41,16 @@ func get_thumb(item_id: String, variant: String = "") -> Texture2D:
 		var vk := "%s|%s" % [item_id, variant]
 		if textures.has(vk):
 			return textures[vk] as Texture2D
+		if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
+			var t2v: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, variant)
+			textures[vk] = t2v
+			return t2v
 	if textures.has(item_id):
 		return textures[item_id] as Texture2D
+	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
+		var t2d: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, variant)
+		textures[item_id] = t2d
+		return t2d
 	return null
 
 
@@ -52,6 +61,10 @@ func queue_bake_item(item_id: String, variant: String = "") -> void:
 	var clean_v := variant.strip_edges()
 	var key := ("%s|%s" % [item_id, clean_v]) if not clean_v.is_empty() else item_id
 	if textures.has(key):
+		return
+	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
+		textures[key] = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, clean_v)
+		thumbnails_ready.emit()
 		return
 	for q in _bake_queue:
 		if String(q.get("id", "")) == item_id and String(q.get("variant", "")) == clean_v:
@@ -90,10 +103,16 @@ func bake_variant_async(item_id: String, variant: String) -> void:
 
 
 func _bake_single_async(item_id: String, variant: String = "") -> void:
-	if db == null or item_id.is_empty() or DisplayServer.get_name() == "headless":
+	if db == null or item_id.is_empty():
 		return
 	var key := ("%s|%s" % [item_id, variant]) if not variant.is_empty() else item_id
 	if textures.has(key):
+		return
+	if IsleCritterSpriteForgeScript.is_2d_character_asset(item_id, db):
+		textures[key] = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, variant)
+		thumbnails_ready.emit()
+		return
+	if DisplayServer.get_name() == "headless":
 		return
 	_baking = true
 	_ensure_studio()
@@ -128,15 +147,22 @@ func _bake_single_async(item_id: String, variant: String = "") -> void:
 func bake_all_async() -> void:
 	if db == null or _baking:
 		return
+	# All 2D character assets (fish, bugs, sea creatures, handheld tools & festival props, wearables)
+	# synthesize instantly via IsleCritterSpriteForge with crisp 32x32 pixel art & zero pure black!
+	var ids: Array[String] = []
+	for k in db.items.keys():
+		var ks := String(k)
+		if textures.has(ks):
+			continue
+		if IsleCritterSpriteForgeScript.is_2d_character_asset(ks, db):
+			textures[ks] = IsleCritterSpriteForgeScript.build_critter_texture(ks, db, "")
+		else:
+			ids.append(ks)
 	if DisplayServer.get_name() == "headless":
 		is_ready = true
 		thumbnails_ready.emit()
 		return
 	_baking = true
-	var ids: Array[String] = []
-	for k in db.items.keys():
-		if not textures.has(String(k)):
-			ids.append(String(k))
 	ids.sort()
 	if ids.is_empty():
 		_baking = false

@@ -169,8 +169,47 @@ const ICON_DUOTONE := {
 static var _speck_tex: ImageTexture = null
 static var _lcd_grid_tex: ImageTexture = null
 static var _duotone_cache: Dictionary = {}
+static var _sb_cache: Dictionary = {}
 static var _body_font: Font = null
 static var _bold_font: Font = null
+
+
+static func _draw_round_box(
+	ci: CanvasItem,
+	r: Rect2,
+	bg_col: Color,
+	border_col: Color = Color(0, 0, 0, 0),
+	border_w: int = 0,
+	radius: int = 10,
+	shadow_col: Color = Color(0, 0, 0, 0),
+	shadow_off: Vector2 = Vector2.ZERO,
+	shadow_sz: int = 0
+) -> void:
+	if ci == null or r.size.x < 4.0 or r.size.y < 4.0:
+		return
+	var rad := clampi(radius, 0, int(floorf(minf(r.size.x, r.size.y) * 0.48)))
+	var key := "%s|%s|%d|%d|%s|%d,%d|%d" % [
+		bg_col.to_html(true), border_col.to_html(true), border_w, rad,
+		shadow_col.to_html(true), int(shadow_off.x), int(shadow_off.y), shadow_sz,
+	]
+	var sb: StyleBoxFlat = _sb_cache.get(key, null) as StyleBoxFlat
+	if sb == null:
+		if _sb_cache.size() > 320:
+			_sb_cache.clear()
+		sb = StyleBoxFlat.new()
+		sb.bg_color = bg_col
+		sb.border_color = border_col
+		sb.set_border_width_all(border_w)
+		sb.set_corner_radius_all(rad)
+		sb.corner_detail = 8
+		sb.anti_aliasing = true
+		sb.anti_aliasing_size = 0.9
+		if shadow_col.a > 0.01 and (shadow_sz > 0 or shadow_off != Vector2.ZERO):
+			sb.shadow_color = shadow_col
+			sb.shadow_offset = shadow_off
+			sb.shadow_size = shadow_sz
+		_sb_cache[key] = sb
+	ci.draw_style_box(sb, Rect2(roundf(r.position.x), roundf(r.position.y), roundf(r.size.x), roundf(r.size.y)))
 
 
 static func get_body_font() -> Font:
@@ -352,109 +391,97 @@ static func _draw_chamfer_rect(ci: CanvasItem, x: float, y: float, w: float, h: 
 
 
 static func draw_chassis(ci: CanvasItem, r: Rect2, floating: bool = true, bg_col: Color = COL_PANEL) -> void:
-	## Material 1: Cozy rounded molded beige plastic chassis w/ 4px pixel-stepped corners, 3D bevels & drop thickness.
+	## Material 1: Cozy plump rounded game-panel shell w/ smooth 16px pillow corners, warm cream inner highlight & soft ambient shadow.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
 	if w < 14.0 or h < 14.0:
 		return
-	# Cozy stepped shadow or extruded lower plastic thickness
+	var shell_col := Color("#F3ECDC") if bg_col == COL_PANEL else bg_col
+	var rim_col := Color("#6E6050")
+	var rad := 16 if minf(w, h) >= 80.0 else 10
 	if floating:
-		_draw_chamfer_rect(ci, x + 5.0, y + 6.0, w, h, 4.0, COL_FLOAT_SHADOW)
+		_draw_round_box(ci, Rect2(x, y + 3.0, w, h), Color("#C7BCA5"), Color(0, 0, 0, 0), 0, rad, Color(0.24, 0.20, 0.16, 0.24), Vector2(0.0, 5.0), 8)
 	else:
-		_draw_chamfer_rect(ci, x, y + 4.0, w, h, 4.0, COL_DROP)
-	# Outer 2px warm charcoal hardware outline (rounded 4px stepped corners)
-	_draw_chamfer_rect(ci, x, y, w, h, 4.0, COL_LINE)
-	# Inner molded beige fill
-	_draw_chamfer_rect(ci, x + 2.0, y + 2.0, w - 4.0, h - 4.0, 2.0, bg_col)
-	# Subtle molded plastic 5px speckle grain inside safe interior
-	var inner_speck := Rect2(x + 4.0, y + 4.0, w - 8.0, h - 8.0)
-	if inner_speck.size.x > 4.0 and inner_speck.size.y > 4.0:
-		ci.draw_texture_rect(get_speck_texture(), inner_speck, true)
-	# Cozy 2px top + left highlight bevel & bottom + right shade bevel respecting rounded corners
-	ci.draw_rect(Rect2(x + 4.0, y + 2.0, w - 8.0, 2.0), COL_HI, true)
-	ci.draw_rect(Rect2(x + 2.0, y + 4.0, 2.0, h - 8.0), COL_HI, true)
-	ci.draw_rect(Rect2(x + 4.0, y + h - 4.0, w - 8.0, 2.0), COL_LO, true)
-	ci.draw_rect(Rect2(x + w - 4.0, y + 4.0, 2.0, h - 8.0), COL_LO, true)
+		_draw_round_box(ci, Rect2(x, y + 3.0, w, h), Color("#C7BCA5"), Color(0, 0, 0, 0), 0, rad)
+	_draw_round_box(ci, Rect2(x, y, w, h), shell_col, rim_col, 2, rad)
+	_draw_round_box(ci, Rect2(x + 3.0, y + 3.0, w - 6.0, h - 6.0), Color(0, 0, 0, 0), Color(1.0, 0.99, 0.96, 0.72), 1, maxi(4, rad - 3))
 
 
 static func draw_lcd_screen(ci: CanvasItem, r: Rect2, dark_scope: bool = false, show_grid: bool = true) -> void:
-	## Material 2: Deeply recessed LCD / dark oscilloscope screen w/ cozy 2px chamfered corners & 3px inner shadow.
+	## Material 2: Cozy smooth rounded inner viewport / night-sky scope w/ soft warm inset border.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
 	if w < 10.0 or h < 10.0:
 		return
-	_draw_chamfer_rect(ci, x, y, w, h, 2.0, COL_LINE)
-	var inner := Rect2(x + 2.0, y + 2.0, w - 4.0, h - 4.0)
-	ci.draw_rect(inner, COL_SCOPE if dark_scope else COL_SCREEN, true)
+	var rad := 11 if minf(w, h) >= 48.0 else 7
+	var fill := COL_SCOPE if dark_scope else COL_SCREEN
+	var bd := Color("#5D574F") if dark_scope else Color("#CFC5B0")
+	_draw_round_box(ci, Rect2(x, y, w, h), fill, bd, 2, rad)
 	if dark_scope and show_grid:
-		var gx := x + 14.0
-		while gx < x + w - 4.0:
-			ci.draw_rect(Rect2(gx, y + 4.0, 1.0, h - 8.0), Color(COL_SCOPE_GRID.r, COL_SCOPE_GRID.g, COL_SCOPE_GRID.b, 0.55), true)
-			gx += 16.0
-		var gy := y + 14.0
-		while gy < y + h - 4.0:
-			ci.draw_rect(Rect2(x + 4.0, gy, w - 8.0, 1.0), Color(COL_SCOPE_GRID.r, COL_SCOPE_GRID.g, COL_SCOPE_GRID.b, 0.55), true)
-			gy += 16.0
-	elif show_grid:
-		ci.draw_texture_rect(get_lcd_grid_texture(), inner, true)
-	var sh := Color(0.14, 0.13, 0.11, 0.38) if dark_scope else COL_SCREEN_SHADE
-	ci.draw_rect(Rect2(x + 2.0, y + 2.0, w - 4.0, 3.0), sh, true)
-	ci.draw_rect(Rect2(x + 2.0, y + 2.0, 3.0, h - 4.0), sh, true)
-	if not dark_scope:
-		ci.draw_rect(Rect2(x + 4.0, y + h - 4.0, w - 6.0, 2.0), COL_HI, true)
-		ci.draw_rect(Rect2(x + w - 4.0, y + 4.0, 2.0, h - 6.0), COL_HI, true)
+		var gx := x + 16.0
+		while gx < x + w - 8.0:
+			ci.draw_rect(Rect2(gx, y + 8.0, 1.0, h - 16.0), Color(COL_SCOPE_GRID.r, COL_SCOPE_GRID.g, COL_SCOPE_GRID.b, 0.42), true)
+			gx += 18.0
+		var gy := y + 16.0
+		while gy < y + h - 8.0:
+			ci.draw_rect(Rect2(x + 8.0, gy, w - 16.0, 1.0), Color(COL_SCOPE_GRID.r, COL_SCOPE_GRID.g, COL_SCOPE_GRID.b, 0.42), true)
+			gy += 18.0
 
 
 static func draw_keycap(ci: CanvasItem, r: Rect2, tone: String = "normal", pressed: bool = false, hovered: bool = false) -> Rect2:
-	## Material 3: Chunky cozy-rounded 3D mechanical keycap (returns inner face Rect2).
+	## Material 3: Tactile rounded pill-cushion game button with juicy 3D lower lip, soft highlight & smooth press sink.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
 	if w < 10.0 or h < 10.0:
 		return r
-	var face := COL_KEY_HOVER if hovered else COL_KEY
-	var side := COL_KEY_SIDE
-	var hi := COL_KEY_HI
+	var face := Color("#FFFBF2") if hovered else Color("#F8F3E6")
+	var side := Color("#CEC3AC")
+	var rim := Color("#8B7D6A")
+	var hi := Color(1.0, 0.99, 0.96, 0.85)
 	match tone:
 		"mint", "on":
-			face = COL_ON
+			face = Color("#9BE0AC") if hovered else COL_ON
 			side = COL_ON_SIDE
-			hi = Color("#B8ECC4")
+			rim = Color("#4D8C5E")
+			hi = Color(0.86, 0.98, 0.89, 0.72)
 		"coral", "hot":
-			face = Color("#F5996F") if hovered else COL_HOT
+			face = Color("#F69C72") if hovered else COL_HOT
 			side = COL_HOT_SIDE
-			hi = COL_HOT_HI
+			rim = Color("#A85432")
+			hi = Color(1.0, 0.86, 0.78, 0.68)
 		"danger":
-			face = COL_DANGER
+			face = Color("#D65943") if hovered else COL_DANGER
 			side = COL_DANGER_SIDE
-			hi = Color("#E0745F")
+			rim = Color("#7E2B1E")
+			hi = Color(0.95, 0.66, 0.58, 0.55)
 		"gold":
-			face = Color("#FFF4D4") if hovered else Color("#FAF0CE")
-			side = Color("#C9A248")
-			hi = Color("#FFFDF2")
+			face = Color("#FFF7DC") if hovered else Color("#FBF1CF")
+			side = Color("#CFA94E")
+			rim = Color("#9C7B32")
+			hi = Color(1.0, 0.99, 0.93, 0.82)
 		"locked":
-			face = Color("#DDD6C4")
-			side = Color("#B5AE9C")
-			hi = Color("#EAE4D6")
+			face = Color("#E5DFD0")
+			side = Color("#C4BCAA")
+			rim = Color("#ABA290")
+			hi = Color(0.96, 0.94, 0.90, 0.55)
 
-	var depth := 2.0 if pressed else 4.0
+	var depth := 1.0 if pressed else 3.0
 	var y_off := 2.0 if pressed else 0.0
-	var bh := maxf(10.0, h - y_off)
-	# Cozy 2px chamfered outline & interior fill
-	_draw_chamfer_rect(ci, x, y + y_off, w, bh, 2.0, COL_LINE)
-	ci.draw_rect(Rect2(x + 2.0, y + y_off + 2.0, w - 4.0, bh - 4.0), face, true)
-	# Bottom extruded mechanical keycap skirt
-	ci.draw_rect(Rect2(x + 2.0, y + y_off + bh - 2.0 - depth, w - 4.0, depth), side, true)
-	# Glossy top + left keycap bevel
-	if not pressed:
-		ci.draw_rect(Rect2(x + 2.0, y + y_off + 2.0, w - 4.0, 2.0), hi, true)
-		ci.draw_rect(Rect2(x + 2.0, y + y_off + 2.0, 2.0, maxf(2.0, bh - 4.0 - depth)), hi, true)
-	return Rect2(x + 2.0, y + y_off + 2.0, w - 4.0, maxf(8.0, bh - 4.0 - depth))
+	var bh := maxf(10.0, h - y_off - depth)
+	var rad := clampi(int(roundf(minf(w, bh) * 0.42)), 6, 12)
+	# Rounded 3D extruded lower cushion lip
+	_draw_round_box(ci, Rect2(x, y + y_off + depth, w, bh), side, rim, 1, rad)
+	# Main tactile rounded button face
+	_draw_round_box(ci, Rect2(x, y + y_off, w, bh), face, rim, 1, rad)
+	if not pressed and w > float(rad * 2 + 4):
+		ci.draw_line(Vector2(x + float(rad), y + y_off + 2.0), Vector2(x + w - float(rad), y + y_off + 2.0), hi, 1.5)
+	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(8.0, bh - 2.0))
 
 
 static func draw_engraved_groove(ci: CanvasItem, x0: float, y: float, width: float) -> void:
@@ -722,25 +749,82 @@ static func draw_stat_tile(
 	value_col: Color = COL_INK_DEEP,
 	compact: bool = false
 ) -> void:
-	## Flat 1px-bordered big-number KPI tile (max 2 boxes deep, zero nested drop shadow!)
+	## Cozy rounded soft parchment KPI cushion card (zero sharp admin grid feel!).
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	_draw_chamfer_rect(ci, x, y, w, h, 2.0, COL_RULE)
-	ci.draw_rect(Rect2(x + 1.0, y + 1.0, w - 2.0, h - 2.0), Color("#F3EFE2"), true)
+	_draw_round_box(ci, Rect2(x, y, w, h), Color("#F6F1E4"), Color("#DFD5BE"), 1, 10)
 	var pad_x := 8.0 if compact else 12.0
 	var lx := x + pad_x
+	var tight := compact or h < 48.0
 	if not icon_name.is_empty():
 		var ic := get_duotone_icon(icon_name, 12, false)
 		if ic != null:
-			ci.draw_texture(ic, Vector2(lx, y + (5.0 if compact else 8.0)))
+			ci.draw_texture(ic, Vector2(lx, y + (4.0 if tight else 8.0)))
 			lx += 16.0
 	var f := get_body_font()
-	draw_text(ci, f, Vector2(lx, y + (15.0 if compact else 18.0)), fit_text_px(label, w - (lx - x) - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, COL_SCREEN_DIM)
-	var val_sz := 16 if (compact or h < 56.0) else 20
+	var lbl_sz := 12
+	draw_text(ci, f, Vector2(lx, y + (14.0 if tight else 18.0)), fit_text_px(label, w - (lx - x) - 6.0, lbl_sz), HORIZONTAL_ALIGNMENT_LEFT, -1.0, lbl_sz, COL_SCREEN_DIM)
+	var val_sz := 13 if tight else (16 if h < 58.0 else 20)
 	var bf := get_bold_font()
-	draw_text(ci, bf, Vector2(x + pad_x, y + h - (6.0 if compact else 9.0)), fit_text_px(value_text, w - pad_x * 2.0, val_sz), HORIZONTAL_ALIGNMENT_LEFT, -1.0, val_sz, value_col)
+	draw_text(ci, bf, Vector2(x + pad_x, y + h - (5.0 if tight else 8.0)), fit_text_px(value_text, w - pad_x * 2.0, val_sz), HORIZONTAL_ALIGNMENT_LEFT, -1.0, val_sz, value_col)
+
+
+static func draw_cozy_card(
+	ci: CanvasItem,
+	r: Rect2,
+	fill_col: Color = Color("#FAF5E8"),
+	border_col: Color = COL_RULE,
+	shadow_col: Color = Color("#DDD5C4"),
+	corner: float = 4.0
+) -> void:
+	## Cozy game-style plump rounded pillow card with smooth StyleBoxFlat corners & gentle lower cushion shadow.
+	var x := roundf(r.position.x)
+	var y := roundf(r.position.y)
+	var w := roundf(r.size.x)
+	var h := roundf(r.size.y)
+	if w < 8.0 or h < 8.0:
+		ci.draw_rect(r, fill_col, true)
+		return
+	var rad := 12 if corner >= 3.5 else 7
+	if minf(w, h) < 34.0:
+		rad = mini(rad, 7)
+	if shadow_col.a > 0.01:
+		_draw_round_box(ci, Rect2(x, y + 2.0, w, h), shadow_col, Color(0, 0, 0, 0), 0, rad)
+	_draw_round_box(ci, Rect2(x, y, w, h), fill_col, border_col, 2 if rad >= 10 else 1, rad)
+	if w > float(rad * 2 + 8):
+		ci.draw_line(Vector2(x + float(rad), y + 2.5), Vector2(x + w - float(rad), y + 2.5), Color(1.0, 0.99, 0.96, 0.65), 1.0)
+
+
+static func draw_festival_bunting(ci: CanvasItem, x: float, y: float, w: float, colors: Array) -> void:
+	## Cozy scalloped festival pennant garland curving gently across the top of festival cards!
+	if colors.is_empty() or w < 36.0:
+		return
+	var step := 22.0
+	var cnt := int(floorf((w - 16.0) / step))
+	var start_x := x + (w - float(cnt) * step) * 0.5
+	var cord_pts := PackedVector2Array()
+	for si in range(cnt + 1):
+		var t := float(si) / float(maxi(1, cnt))
+		var sag := sin(t * PI) * 3.5
+		cord_pts.append(Vector2(start_x + float(si) * step, y + sag))
+	if cord_pts.size() >= 2:
+		ci.draw_polyline(cord_pts, Color("#968672", 0.55), 1.5, true)
+	for i in range(cnt):
+		var t_mid := (float(i) + 0.5) / float(maxi(1, cnt))
+		var sag_m := sin(t_mid * PI) * 3.5
+		var fx := roundf(start_x + float(i) * step + 3.0)
+		var fy := roundf(y + sag_m)
+		var col: Color = colors[i % colors.size()] as Color
+		var pts := PackedVector2Array([
+			Vector2(fx, fy + 1.0),
+			Vector2(fx + 14.0, fy + 1.0),
+			Vector2(fx + 10.5, fy + 8.5),
+			Vector2(fx + 7.0, fy + 10.5),
+			Vector2(fx + 3.5, fy + 8.5),
+		])
+		ci.draw_colored_polygon(pts, col)
 
 
 static func draw_badge_pill(
@@ -752,14 +836,13 @@ static func draw_badge_pill(
 	border_col: Color = COL_RULE,
 	text_col: Color = COL_SCREEN_INK
 ) -> void:
-	## Lightweight 1px-bordered status/ticker/schedule pill w/ optically centered duotone icon + text.
+	## Cozy full-capsule pill badge w/ optically centered duotone icon + text.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	_draw_chamfer_rect(ci, x, y, w, h, 2.0, border_col)
-	ci.draw_rect(Rect2(x + 1.0, y + 1.0, w - 2.0, h - 2.0), bg_col, true)
-	var tx := x + 7.0
+	_draw_round_box(ci, Rect2(x, y, w, h), bg_col, border_col, 1, int(roundf(h * 0.48)))
+	var tx := x + 9.0
 	if not icon_name.is_empty():
 		var ic := get_duotone_icon(icon_name, 12, false)
 		if ic != null:
@@ -768,7 +851,7 @@ static func draw_badge_pill(
 	var f := get_body_font()
 	var asc := (f.get_ascent(12) - f.get_descent(12)) if f != null else 9.0
 	var ty := roundf(y + (h + asc) * 0.5)
-	draw_text(ci, f, Vector2(tx, ty), fit_text_px(text, x + w - tx - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, text_col)
+	draw_text(ci, f, Vector2(tx, ty), fit_text_px(text, x + w - tx - 8.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, text_col)
 
 
 static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages: int, compact: bool = false) -> Dictionary:

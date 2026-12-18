@@ -1625,7 +1625,7 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
 
     # 4. Opus M5 Gate B: Zero-Nintendo-Naming scan on M5+ new scripts & data JSONs (token-boundary aware across underscores)!
     nintendo_ban_re = re.compile(
-        r"(?<![a-z0-9])(mabel|sable|labelle|saharah|flick|gulliver|celeste|pascal|able_sisters|kicks|leif|redd|brewster|blathers|isabelle|timmy|tommy|orville|wilbur|tom_nook|kk_slider)(?![a-z0-9])",
+        r"(?<![a-z0-9])(mabel|sable|labelle|saharah|flick|gulliver|celeste|pascal|able_sisters|kicks|leif|redd|brewster|blathers|isabelle|timmy|tommy|orville|wilbur|tom_nook|kk_slider|jack|franklin|jingle|zipper|pave)(?![a-z0-9])",
         re.I,
     )
     m5_plus_paths = [
@@ -1660,6 +1660,13 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         "scripts/isle/ui/isle_terraforming_bar.gd",
         "scripts/isle/ui/isle_cafe_modal.gd",
         "assets/isle_data/m7_flora_farm_cafe.json",
+        "scripts/isle/facilities/isle_seasonal_events.gd",
+        "scripts/isle/ui/isle_event_modal.gd",
+        "scripts/isle/world/isle_critter_sprite_forge.gd",
+        "assets/isle_data/m8_seasonal_events.json",
+        "shaders/fireworks_sky.gdshader",
+        "tools/isle_m8_soak_events_check.gd",
+        "tools/isle_m8_render_showcase.gd",
     ]
     for rel_m5 in m5_plus_paths:
         fp_m5 = godot_dir / rel_m5

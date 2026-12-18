@@ -1391,9 +1391,9 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 	var root: Node3D = Node3D.new()
 	root.name = "ParametricRoomShell"
 
-	var width_x: float = clampf(float(spec.get("width_m", 5.4)), 4.2, 8.0)
-	var depth_z: float = clampf(float(spec.get("depth_m", 4.6)), 3.6, 7.0)
-	var wall_h: float = clampf(float(spec.get("wall_height_m", 3.0)), 2.5, 4.2)
+	var width_x: float = clampf(float(spec.get("width_m", 9.6)), 4.2, 12.0)
+	var depth_z: float = clampf(float(spec.get("depth_m", 7.4)), 3.6, 10.0)
+	var wall_h: float = clampf(float(spec.get("wall_height_m", 4.4)), 2.5, 5.4)
 	var door_x: float = entrance_x(spec)
 	var hx: float = width_x * 0.5
 	var hz: float = depth_z * 0.5
@@ -1540,24 +1540,20 @@ static func build_camp_tent_node(spec: Dictionary, catalog: ValleyCatalog) -> No
 	camp_light.position = Vector3(0.0, ridge_y - 0.60, lant_z + 0.55)
 	camp_light.light_color = Color("#FFC67C")
 	camp_light.light_energy = 1.15
-	camp_light.omni_range = 5.8
-	camp_light.omni_attenuation = 1.25
+	camp_light.omni_range = maxf(6.8, width_x * 0.96)
+	camp_light.omni_attenuation = 1.20
 	camp_light.shadow_enabled = false
 	root.add_child(camp_light)
 
-	# Front low canvas threshold + tied-back diagonal doorway flaps with coral toggles
+	# Clean low canvas threshold + grounded pine doorway posts (zero protruding mid-air flap strips!)
 	var fz: float = hz + 0.08
-	var gap_half: float = 0.98
+	var gap_half: float = 1.08
 	var left_w: float = maxf(0.2, (door_x - gap_half) - (-hx - 0.10))
 	var right_w: float = maxf(0.2, (hx + 0.10) - (door_x + gap_half))
 	_st_add_box(st, Vector3(left_w, 0.24, 0.16), Vector3(-hx - 0.10 + left_w * 0.5, 0.12, fz), uv_sage)
 	_st_add_box(st, Vector3(right_w, 0.24, 0.16), Vector3(door_x + gap_half + right_w * 0.5, 0.12, fz), uv_sage)
-	# Swept-back canvas flaps flanking doorway
-	_st_add_box(st, Vector3(0.46, 1.05, 0.14), Vector3(door_x - gap_half - 0.28, 0.62, fz - 0.02), uv_canvas_warm, 0.20)
-	_st_add_box(st, Vector3(0.46, 1.05, 0.14), Vector3(door_x + gap_half + 0.28, 0.62, fz - 0.02), uv_canvas_warm, -0.20)
-	# Coral tie-back toggles
-	_st_add_box(st, Vector3(0.18, 0.10, 0.18), Vector3(door_x - gap_half - 0.34, 0.68, fz + 0.04), uv_coral)
-	_st_add_box(st, Vector3(0.18, 0.10, 0.18), Vector3(door_x + gap_half + 0.34, 0.68, fz + 0.04), uv_coral)
+	_st_add_box(st, Vector3(0.14, 0.30, 0.18), Vector3(door_x - gap_half - 0.06, 0.15, fz), uv_pole)
+	_st_add_box(st, Vector3(0.14, 0.30, 0.18), Vector3(door_x + gap_half + 0.06, 0.15, fz), uv_pole)
 
 	# Entrance step base & warm coir exit mat
 	_st_add_box(st, Vector3(2.40, 0.32, 0.96), Vector3(door_x, -0.20, hz + 0.36), uv_rope)

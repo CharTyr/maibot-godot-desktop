@@ -19,6 +19,7 @@ const ISLE_VERBS: PackedStringArray = [
 	"react",
 	"donate_project",
 	"gift_player",
+	"celebrate_event",
 ]
 
 var isle_kernel: Node = null
@@ -181,6 +182,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var fg_o: Variant = isle_kernel.get("flora_genetics")
 	var fm_o: Variant = isle_kernel.get("farming")
 	var cf_o: Variant = isle_kernel.get("cafe")
+	var sev_o: Variant = isle_kernel.get("seasonal_events")
 	var aut_o: Variant = isle_kernel.get("autonomy")
 	var tm_o: Variant = isle_kernel.get("tile_map")
 	var sess_o: Variant = isle_kernel.get("session")
@@ -196,6 +198,10 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	if con != null and con.has_method("is_xian_on_plaza") and bool(con.call("is_xian_on_plaza", dk, hw_dk, hr_o, rb_o, perf_o)):
 		if not vis_today.has("musician_xian"):
 			vis_today.append("musician_xian")
+	var active_ev_o: Dictionary = sev_o.call("build_public_observation", clk, isle_kernel.get("db")) as Dictionary if (sev_o != null and sev_o.has_method("build_public_observation")) else {"active": false, "id": ""}
+	var ev_host_o := String(active_ev_o.get("host_id", ""))
+	if bool(active_ev_o.get("active", false)) and not bool(active_ev_o.get("rolled_back", false)) and not ev_host_o.is_empty() and not (ev_host_o in ["steward_mai", "secretary_kui"]) and not vis_today.has(ev_host_o):
+		vis_today.append(ev_host_o)
 	var winfo_o := IsleWeatherScript.day(wseed_o, dk, hemi_o)
 	var t_open := (tlr != null and int(tlr.get("stage")) >= IsleTailorScript.STAGE_OPEN and IsleTailorScript.is_open_at_hour(hr_o, th))
 	var actor_cell_o := Vector2i(56, 48)
@@ -224,6 +230,7 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"unwatered_flowers_count": int(fg_o.call("count_unwatered_for_resident", tm_o, cid)) if (fg_o != null and fg_o.has_method("count_unwatered_for_resident")) else 0,
 		"unwatered_crops_count": int(fm_o.call("count_unwatered_for_resident", tm_o, cid)) if (fm_o != null and fm_o.has_method("count_unwatered_for_resident")) else 0,
 		"nearest_unwatered_flora": fg_o.call("peek_nearest_garden_target", tm_o, actor_cell_o, cid, 24) if (fg_o != null and fg_o.has_method("peek_nearest_garden_target")) else {},
+		"active_event": active_ev_o,
 	}
 	if vil != null:
 		var ros: Dictionary = vil.get("roster") as Dictionary
@@ -525,6 +532,39 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			return c_res
 		"place_item":
 			return _exec_place_item(cid, args)
+		"celebrate_event":
+			var sev_c: Variant = isle_kernel.get("seasonal_events")
+			var clk_c: Variant = isle_kernel.get("clock")
+			var sess_c: Variant = isle_kernel.get("session")
+			if sess_c == null:
+				return {"ok": false, "reason": "session_unavailable"}
+			var style_c := String(args.get("style", "cheer")).strip_edges().to_lower()
+			if not (style_c in ["cheer", "sparkler", "toast", "clap", "dance"]):
+				style_c = "cheer"
+			var ctx_ce := _extract_req_ctx(args)
+			# Receipt hash uses strictly client-supplied inputs so post-event idempotent replay never false-conflicts!
+			var req_ce := {"verb": "celebrate_event", "style": style_c}
+			var hit_ce := _precheck_persisted_receipt(sess_c, cid, "agent_celebrate_event", ctx_ce, req_ce)
+			if bool(hit_ce.get("found", false)):
+				if bool(hit_ce.get("conflict", false)):
+					return {"ok": false, "reason": "request_id_conflict"}
+				return hit_ce["result"] as Dictionary
+			var ev_c: Dictionary = sev_c.call("build_public_observation", clk_c, isle_kernel.get("db")) as Dictionary if (sev_c != null and sev_c.has_method("build_public_observation")) else {"active": false, "id": "", "rolled_back": false}
+			if bool(ev_c.get("rolled_back", false)):
+				return {"ok": false, "reason": "clock_rolled_back"}
+			var ev_id_c := String(ev_c.get("id", ""))
+			if not bool(ev_c.get("active", false)) or ev_id_c.is_empty():
+				return {"ok": false, "reason": "no_active_event"}
+			var ce_res: Dictionary = sess_c.call("commit_op", cid, "agent_celebrate_event", func() -> Dictionary:
+				return {"ok": true, "activity": "celebrate_event", "event_id": ev_id_c, "event_active": true, "style": style_c}
+			, _commit_req_id_for(cid, ctx_ce), req_ce) as Dictionary
+			if bool(ce_res.get("ok", false)) and not bool(ce_res.get("replayed", false)):
+				var act_ce := _find_actor(cid)
+				if act_ce != null:
+					var bub := "sparkle" if style_c in ["sparkler", "toast"] else ("music" if style_c == "dance" else "heart")
+					act_ce.show_pixel_bubble(bub, "", 2.6)
+					act_ce.trigger_greet_hop()
+			return ce_res
 		"offer_item":
 			if player_away:
 				return {"ok": false, "reason": "player_away"}

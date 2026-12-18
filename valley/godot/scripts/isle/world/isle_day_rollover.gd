@@ -231,6 +231,7 @@ static func apply_rollover_days(
 	var m7_farming: Variant = m3.get("farming", null)
 	var m7_gyroids: Variant = m3.get("gyroids", null)
 	var m7_cafe: Variant = m3.get("cafe", null)
+	var m8_seasonal: Variant = m3.get("seasonal_events", null)
 	var touched_acres: Array[Vector2i] = []
 
 	for dk_v in sim_days:
@@ -303,7 +304,7 @@ static func apply_rollover_days(
 				summary["fossils_added"] = int(summary.get("fossils_added", 0)) + int(r_sum.get("fossils_added", 0))
 				summary["rocks_respawned"] = int(summary.get("rocks_respawned", 0)) + int(r_sum.get("rocks_respawned", 0))
 			if sky_gifts != null and sky_gifts.has_method("spawn_daily_bottle"):
-				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk)
+				sky_gifts.call("spawn_daily_bottle", tile_map, diy, db, world_seed, dk, m8_seasonal, clock)
 		if m3_home != null and m3_home.has_method("complete_pending_upgrade"):
 			m3_home.call("complete_pending_upgrade", tile_map)
 		if m4_construction != null and m4_construction.has_method("complete_funded_project"):
@@ -356,7 +357,7 @@ static func apply_rollover_days(
 
 	# Turnip week generation + STRICT spoilage on new Sunday OR ANY backward clock rollback (using 05:00 game-day week_id!)
 	var cur_dk := clock.get_current_day_key()
-	# Opus §1.4 & §5 #5: Open visitor & bury Gulliver parts ONLY for today (`cur_dk == hw`), NEVER 30x across skipped days!
+	# Opus §1.4 & §5 #5: Open visitor & bury castaway parts ONLY for today (`cur_dk == hw`), NEVER 30x across skipped days!
 	if m5_visitors != null and cur_dk == clock.high_water_day_key:
 		if m5_visitors.has_method("ensure_week_plan"):
 			var s_now := int(m3_shop.get("stage")) if m3_shop != null else 0
@@ -430,6 +431,12 @@ static func apply_rollover_days(
 		m3_shop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, cur_dk)
 	if m3_stop != null and int(m3_stop.get("daily_specials_day")) < 0:
 		m3_stop.call("on_day_rollover", db, m3_wallet, m3_mailbox, world_seed, cur_dk, IsleClockScript.get_game_day_ym(cur_dk))
+
+	# M8: Seasonal Events day rollover (Cherry Blossom picnic DIY gift & stale derby reset!)
+	if m8_seasonal != null and m8_seasonal.has_method("on_day_rollover"):
+		var s8_res: Dictionary = m8_seasonal.call("on_day_rollover", cur_dk, clock.high_water_day_key, clock.hemisphere, rolled_back, diy, m3_mailbox, nook_miles) as Dictionary
+		if bool(s8_res.get("sakura_picnic_granted", false)):
+			summary["sakura_picnic_granted"] = true
 
 	# Only refresh daily Miles+ cards on forward rollover or initial Day-1 bootstrap (NEVER on rollback!)
 	if nook_miles != null and not rolled_back and (delta_days > 0 or not sim_days.is_empty() or nook_miles.plus_day_key < 0):

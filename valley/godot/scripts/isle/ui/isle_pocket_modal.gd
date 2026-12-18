@@ -384,9 +384,7 @@ func _draw() -> void:
 		var fsz := 12 if _is_compact else 16
 		var ty_h := roundf(hy + (bub_h + f.get_ascent(fsz) - f.get_descent(fsz)) * 0.5)
 		M.draw_text(self, f, Vector2(hx, ty_h), "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_INK_DEEP, true)
-		if not _is_compact:
-			M.draw_text(self, f, Vector2(hx + 84.0, ty_h - 1.0), "点击物品可装备、摆放或放置地面", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		if not _is_compact and _sort_btn.position.x - (hx + 278.0) >= 34.0:
+		if not _is_compact and _sort_btn.position.x - (hx + 110.0) >= 34.0:
 			M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + 11.0), 6, 12.0)
 	else:
 		var bub_w := minf(maxf(132.0, right_lim - hx), 340.0 if not _is_compact else (right_lim - hx))

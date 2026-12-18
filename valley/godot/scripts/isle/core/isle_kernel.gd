@@ -69,6 +69,7 @@ const IsleFlowerGeneticsScript = preload("res://scripts/isle/activities/isle_flo
 const IsleFarmingScript = preload("res://scripts/isle/activities/isle_farming.gd")
 const IsleGyroidsScript = preload("res://scripts/isle/activities/isle_gyroids.gd")
 const IsleCafeScript = preload("res://scripts/isle/facilities/isle_cafe.gd")
+const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_seasonal_events.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 
 const MUSEUM_ENABLED: bool = false # Deferred per user scope ("大头菜和博物馆可以先不做")
@@ -122,6 +123,7 @@ var flora_genetics: IsleFlowerGeneticsScript
 var farming: IsleFarmingScript
 var gyroids: IsleGyroidsScript
 var cafe: IsleCafeScript
+var seasonal_events: IsleSeasonalEventsScript
 var sea_field: IsleSeaFieldScript
 var swim_state: IsleSwimStateScript
 var swim_motor: IsleSwimMotorScript
@@ -189,6 +191,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	var skip_onboarding := false
 	var resident_port := -1
 	var disable_gateway_tcp := false
+	var sim_utc_arg := -1
 	for a in args:
 		if a == "--volatile-world":
 			volatile = true
@@ -207,6 +210,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 			has_explicit_layout = true
 		elif a.begins_with("--isle-hemi="):
 			hemi = a.substr("--isle-hemi=".length())
+		elif a.begins_with("--isle-sim-utc="):
+			sim_utc_arg = int(a.substr("--isle-sim-utc=".length()))
 	session.volatile_mode = volatile
 	if has_explicit_layout:
 		skip_onboarding = true
@@ -216,7 +221,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	ugc_registry.setup(db, cat_boot, save_store, slot, volatile)
 
 	clock = IsleClockScript.new()
-	clock.initialize_fresh(hemi)
+	clock.initialize_fresh(hemi, sim_utc_arg)
 	tile_map = IsleTileMapScript.new()
 	wallet = IsleWalletScript.new()
 	stamina = IsleStaminaScript.new()
@@ -260,6 +265,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	farming = IsleFarmingScript.new()
 	gyroids = IsleGyroidsScript.new()
 	cafe = IsleCafeScript.new()
+	seasonal_events = IsleSeasonalEventsScript.new()
 	sea_field = IsleSeaFieldScript.new()
 	swim_state = IsleSwimStateScript.new()
 	swim_motor = IsleSwimMotorScript.new()
@@ -305,7 +311,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	session.register_module("shop", _wrap_module(shop))
 	session.register_module("nook_stop", _wrap_module(nook_stop))
 	session.register_module("turnips", _wrap_module(turnips))
-	session.register_module("villagers", _wrap_module(villagers))
+	session.register_module("villagers", _wrap_module(villagers, clock))
 	session.register_module("town_hall", _wrap_module(town_hall))
 	session.register_module("construction", _wrap_module(construction))
 	session.register_module("mystery_tour", _wrap_module(mystery_tour))
@@ -323,10 +329,12 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	session.register_module("farming", _wrap_module(farming, tile_map))
 	session.register_module("gyroids", _wrap_module(gyroids, tile_map))
 	session.register_module("cafe", _wrap_module(cafe, tile_map))
+	session.register_module("seasonal_events", _wrap_module(seasonal_events, designs, db, villagers, clock))
 	session.register_module("resident_gateway", resident_gateway)
-	# P0-New: Register Mystery Island tour_map & Diving runtime as in-memory transactional rollback participants (NEVER persisted to isle.json!)
+	# P0-New: Register Mystery Island tour_map, Diving runtime & Seasonal Events runtime as in-memory transactional rollback participants (NEVER persisted to isle.json!)
 	session.register_ephemeral_module("mystery_tour_map", mystery_tour.export_tour_ephemeral, mystery_tour.import_tour_ephemeral)
 	session.register_ephemeral_module("diving_runtime", diving.export_runtime_ephemeral, diving.import_runtime_ephemeral)
+	session.register_ephemeral_module("seasonal_events_rt", seasonal_events.export_ephemeral, seasonal_events.import_ephemeral)
 	session.world_imported.connect(_on_session_world_imported)
 
 	var open_res := session.open_or_create(slot, seed_v)
@@ -334,6 +342,8 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		return open_res
 
 	var is_new := bool(open_res.get("is_new", false))
+	if sim_utc_arg > 0:
+		clock.sim_now_utc_override = sim_utc_arg
 	if not is_new:
 		var cross_err := _validate_cross_module_consistency()
 		if not cross_err.is_empty():
@@ -431,7 +441,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 	elif onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK:
 		_trigger_arrival_greeting()
 
-	return {"ok": true, "slot": slot, "seed": session.world_seed, "layout_id": tile_map.layout_id, "phase": onboarding.phase}
+	return {"ok": true, "slot": slot, "seed": session.world_seed, "layout_id": tile_map.layout_id, "phase": onboarding.phase, "migrated_from": int(open_res.get("migrated_from", 0))}
 
 
 func _validate_cross_module_consistency() -> String:
@@ -521,6 +531,14 @@ func _validate_cross_module_consistency() -> String:
 		var cf_errs := cafe.validate_state(tile_map)
 		if not cf_errs.is_empty():
 			return "corrupt_m7_cafe_%s" % cf_errs[0]
+	if villagers != null:
+		var v_errs := villagers.validate_state(clock, tile_map)
+		if not v_errs.is_empty():
+			return "corrupt_villagers_%s" % v_errs[0]
+	if seasonal_events != null:
+		var se_errs := seasonal_events.validate_state(designs, db, villagers, clock)
+		if not se_errs.is_empty():
+			return "corrupt_m8_seasonal_%s" % se_errs[0]
 	return ""
 
 
@@ -541,11 +559,13 @@ func _tag_fruit_trees(fruit_id: String) -> void:
 			tile_map.placements[pid_k] = p
 
 
-func _wrap_module(obj: RefCounted, p_map: Variant = null, p_db: Variant = null) -> RefCounted:
+func _wrap_module(obj: RefCounted, p_map: Variant = null, p_db: Variant = null, p_extra: Variant = null, p_extra2: Variant = null) -> RefCounted:
 	var w := _ModuleAdapter.new()
 	w.target = obj
 	w.map_ref = p_map
 	w.db_ref = p_db
+	w.extra_ref = p_extra
+	w.extra2_ref = p_extra2
 	return w
 
 
@@ -553,12 +573,18 @@ class _ModuleAdapter extends RefCounted:
 	var target: RefCounted
 	var map_ref: Variant = null
 	var db_ref: Variant = null
+	var extra_ref: Variant = null
+	var extra2_ref: Variant = null
 	func export_state() -> Dictionary:
 		return target.call("to_dict") as Dictionary
 	func import_state(d: Dictionary) -> void:
 		target.call("from_dict", d)
 	func validate_state() -> Array[String]:
 		if target.has_method("validate_state"):
+			if map_ref != null and db_ref != null and extra_ref != null and extra2_ref != null:
+				return target.call("validate_state", map_ref, db_ref, extra_ref, extra2_ref) as Array[String]
+			if map_ref != null and db_ref != null and extra_ref != null:
+				return target.call("validate_state", map_ref, db_ref, extra_ref) as Array[String]
 			if map_ref != null and db_ref != null:
 				return target.call("validate_state", map_ref, db_ref) as Array[String]
 			if map_ref != null:
@@ -840,6 +866,7 @@ func _mount_ui() -> void:
 	ui_root.setup_m5(db, closet, tailor, designs, visitors, pockets, wallet, clock, thumb_baker, town_hall)
 	ui_root.setup_m6(db, island_eval, concert, home_eval, pockets, diy)
 	ui_root.setup_m7(db, terraforming, cafe, wallet, pockets, thumb_baker, island_eval, session.world_seed, _get_native_flower_species(), designs)
+	ui_root.setup_m8(db, seasonal_events, clock, wallet, pockets, designs, villagers, thumb_baker)
 	ui_root.setup_interior(game, cat, db, pockets, home, interior_stage, player_controller, player_actor, thumb_baker)
 	ui_root.setup_camera_mode(camera_rig, onboarding, clock)
 	thumb_baker.thumbnails_ready.connect(func() -> void:
@@ -934,6 +961,23 @@ func _mount_ui() -> void:
 	ui_root.terraform_exit_requested.connect(func() -> void: toggle_terraforming_helmet_op(0))
 	ui_root.cafe_order_dine_in_requested.connect(func(bid: String, cc: String) -> void: cafe_order_dine_in_op(bid, cc))
 	ui_root.cafe_order_takeout_requested.connect(func(bid: String) -> void: cafe_order_takeout_op(bid))
+	ui_root.event_start_derby_requested.connect(func(k: String) -> void: start_seasonal_derby_op(k))
+	ui_root.event_redeem_swag_requested.connect(func(k: String) -> void: redeem_seasonal_swag_op(k))
+	ui_root.event_empty_box_requested.connect(func(k: String, md: String) -> void: empty_seasonal_derby_box_op(k, md))
+	ui_root.event_draw_raffle_requested.connect(func() -> void: draw_firework_raffle_op())
+	ui_root.event_set_firework_queue_requested.connect(func(sl: Array) -> void: set_firework_queue_op(sl))
+	ui_root.event_trade_pumpkin_requested.connect(func(t: String, gi: String) -> void: trade_pumpkin_candy_op(t, gi))
+	ui_root.event_submit_harvest_requested.connect(func(cid: String) -> void: submit_harvest_course_op(cid))
+	ui_root.event_barter_feast_requested.connect(func(vid: String) -> void: barter_feast_ingredient_op(vid))
+	ui_root.event_claim_winter_sack_requested.connect(func() -> void: claim_winter_gift_sack_op())
+	ui_root.event_deliver_winter_gift_requested.connect(func(vid: String) -> void: deliver_winter_gift_op(vid))
+	ui_root.event_claim_dec25_stocking_requested.connect(func() -> void: claim_dec25_stocking_op())
+	ui_root.event_claim_nye_pack_requested.connect(func() -> void: claim_nye_party_pack_op())
+	ui_root.event_buy_nye_hat_requested.connect(func() -> void: buy_nye_silk_hat_op())
+	ui_root.event_claim_nye_toast_requested.connect(func() -> void: claim_nye_midnight_toast_op())
+	ui_root.event_claim_spring_envelope_requested.connect(func() -> void: claim_spring_red_envelope_op())
+	ui_root.event_greet_spring_villager_requested.connect(func(vid: String) -> void: greet_spring_villager_op(vid))
+	ui_root.event_draw_spring_fair_requested.connect(func() -> void: draw_spring_fair_op())
 
 
 func _sync_ground_actor_contacts(delta: float) -> void:
@@ -1044,13 +1088,190 @@ func _auto_equip_tool_kind(kind: String) -> bool:
 	return false
 
 
+func _find_building_front_door_pos(amap: IsleTileMapScript, bx: int, bz: int, bw: int, bh: int) -> Vector3:
+	## Strictly resolves the SOUTH front doorway stand position (z = bz + bh or bz + bh + 1),
+	## NEVER routing the player around to the back wall or sides of a building!
+	var mid_x := bx + int(bw / 2)
+	var cand_xs: Array[int] = [mid_x]
+	for off in range(1, maxi(2, bw) + 1):
+		if mid_x - off >= bx - 1:
+			cand_xs.append(mid_x - off)
+		if mid_x + off <= bx + bw:
+			cand_xs.append(mid_x + off)
+	for dz_v in [0, 1]:
+		var tz: int = bz + bh + int(dz_v)
+		for tx in cand_xs:
+			if amap.in_bounds(tx, tz) and amap.get_walkable_land(tx, tz):
+				return amap.cell_center_world(tx, tz)
+	return amap.cell_center_world(mid_x, mini(IsleTileMapScript.HEIGHT - 2, bz + bh))
+
+
+func _ray_aabb_t(ro: Vector3, rd: Vector3, aabb: AABB) -> float:
+	var pt: Variant = aabb.intersects_ray(ro, rd)
+	if pt == null:
+		return -1.0
+	var t := ((pt as Vector3) - ro).dot(rd)
+	return t if t >= 0.0 else -1.0
+
+
+func _building_world_aabb(amap: IsleTileMapScript, bx: int, bz: int, bw: int, bh: int, h_m: float, pad_m: float = 0.25) -> AABB:
+	var cs := IsleTileMapScript.TILE_SIZE_M
+	var min_x := IsleTileMapScript.ORIGIN_X + float(bx) * cs - pad_m
+	var min_z := IsleTileMapScript.ORIGIN_Z + float(bz) * cs - pad_m
+	var cx_w := min_x + float(bw) * cs * 0.5
+	var cz_w := min_z + float(bh) * cs * 0.5
+	var wy := amap.world_surface_y(cx_w, cz_w)
+	return AABB(Vector3(min_x, wy, min_z), Vector3(float(bw) * cs + pad_m * 2.0, h_m, float(bh) * cs + pad_m * 2.0))
+
+
+func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScript, on_tour: bool, ground_cell: Vector2i) -> Dictionary:
+	## Exact 3D ray-vs-AABB closest-hit volume picker across ALL elevated outdoor interactables
+	## (NPCs, floating balloons, bugs, buildings, trees, rocks, furniture & ground props),
+	## eliminating the -28.5 deg ground-projection offset!
+	var best: Dictionary = {}
+	var best_t := INF
+
+	# 1. Sky Balloon (actual floating orb in midair!)
+	if not on_tour and sky_gifts != null and sky_gifts.balloon_active:
+		var b_wx := IsleTileMapScript.ORIGIN_X + (sky_gifts.balloon_cell_f.x + 0.5) * IsleTileMapScript.TILE_SIZE_M
+		var b_wz := IsleTileMapScript.ORIGIN_Z + (sky_gifts.balloon_cell_f.y + 0.5) * IsleTileMapScript.TILE_SIZE_M
+		var b_wy := amap.world_surface_y(b_wx, b_wz)
+		var tb := _ray_aabb_t(ro, rd, AABB(Vector3(b_wx - 1.25, b_wy + 3.8, b_wz - 1.25), Vector3(2.5, 2.8, 2.5)))
+		if tb >= 0.0 and tb < best_t:
+			best_t = tb
+			best = {"type": "balloon"}
+
+	# 2. All Outdoor NPCs (full 2.82m upright chibi volume)
+	if world_props != null:
+		for nid_k in world_props._npc_actors.keys():
+			var act := world_props._npc_actors[nid_k] as ValleyResidentActor
+			if act == null or not is_instance_valid(act):
+				continue
+			var np := act.current_anchor_pos
+			var tn := _ray_aabb_t(ro, rd, AABB(Vector3(np.x - 0.78, np.y, np.z - 0.50), Vector3(1.56, 2.82, 1.00)))
+			if tn >= 0.0 and tn < best_t:
+				best_t = tn
+				best = {"type": "npc", "npc_id": String(nid_k), "pos": np}
+
+	# 3. Live Bugs & Wasp Swarms
+	if bugs != null:
+		for buid in bugs.active_bugs.keys():
+			var bd := bugs.active_bugs[buid] as Dictionary
+			var bp3: Vector3 = bd.get("world_pos", Vector3.ZERO) as Vector3
+			var tbug := _ray_aabb_t(ro, rd, AABB(Vector3(bp3.x - 0.85, bp3.y - 0.10, bp3.z - 0.85), Vector3(1.70, 1.50, 1.70)))
+			if tbug >= 0.0 and tbug < best_t:
+				best_t = tbug
+				best = {"type": "bug", "bd": bd}
+
+	# 4. Home-Island Facilities & Buildings (exact visual 3D boxes!)
+	if not on_tour:
+		var po := amap.get_plaza_origin()
+		var atm_w := amap.cell_center_world(po.x + 1, po.y + 1)
+		var tatm := _ray_aabb_t(ro, rd, AABB(Vector3(atm_w.x - 1.05, atm_w.y, atm_w.z - 1.05), Vector3(2.10, 2.55, 2.10)))
+		if tatm >= 0.0 and tatm < best_t:
+			best_t = tatm
+			best = {"type": "atm"}
+		var diy_w := amap.cell_center_world(po.x + 4, po.y + 1)
+		var tdiy := _ray_aabb_t(ro, rd, AABB(Vector3(diy_w.x - 1.05, diy_w.y, diy_w.z - 1.05), Vector3(2.10, 1.55, 2.10)))
+		if tdiy >= 0.0 and tdiy < best_t:
+			best_t = tdiy
+			best = {"type": "plaza_diy"}
+
+		if onboarding.player_tent_cell.x >= 0:
+			var tc := onboarding.player_tent_cell
+			var pt_p := amap.get_placement_at(tc.x, tc.y)
+			var bw := maxi(3, int(pt_p.get("w", 4 if home.stage >= 1 else 3)))
+			var bh := maxi(3, int(pt_p.get("h", 3)))
+			# Mailbox front-left of tent/house
+			var mb_w := amap.cell_center_world(tc.x, tc.y + bh)
+			var tmb := _ray_aabb_t(ro, rd, AABB(Vector3(mb_w.x - 0.85, mb_w.y, mb_w.z - 0.85), Vector3(1.70, 1.95, 1.70)))
+			if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and tmb >= 0.0 and tmb < best_t:
+				best_t = tmb
+				best = {"type": "mailbox"}
+			var ph_h := 3.9 if home.stage <= 0 else (9.75 if home.stage >= 6 else 6.45)
+			var th := _ray_aabb_t(ro, rd, _building_world_aabb(amap, tc.x, tc.y, bw, bh, ph_h, 0.35))
+			if th >= 0.0 and th < best_t:
+				best_t = th
+				best = {"type": "player_home", "bw": bw, "bh": bh}
+
+		if shop != null and shop.stage >= IsleShopScript.STAGE_T1 and shop.building_cell.x >= 0:
+			var sc := shop.building_cell
+			var sh_h := 8.55 if shop.stage >= IsleShopScript.STAGE_T2 else 6.55
+			var ts := _ray_aabb_t(ro, rd, _building_world_aabb(amap, sc.x, sc.y, 4, 3, sh_h, 0.35))
+			if ts >= 0.0 and ts < best_t:
+				best_t = ts
+				best = {"type": "shop"}
+
+		if tailor != null and tailor.stage >= IsleTailorScript.STAGE_OPEN and tailor.site_cell.x >= 0:
+			var tc_s := tailor.site_cell
+			var tt := _ray_aabb_t(ro, rd, _building_world_aabb(amap, tc_s.x, tc_s.y, 4, 3, 6.65, 0.35))
+			if tt >= 0.0 and tt < best_t:
+				best_t = tt
+				best = {"type": "tailor"}
+
+		if cafe != null and cafe.is_open and cafe.building_cell.x >= 0:
+			var cf_c := cafe.building_cell
+			var tcf := _ray_aabb_t(ro, rd, _building_world_aabb(amap, cf_c.x, cf_c.y, 4, 3, 6.55, 0.35))
+			if tcf >= 0.0 and tcf < best_t:
+				best_t = tcf
+				best = {"type": "cafe"}
+
+	# 5. Nearby Blocking & Ground Placements (scan [-4..+4, -2..+7] around ground_cell to catch foreground canopies/roofs!)
+	var seen_pids: Dictionary = {}
+	var cx0 := maxi(0, ground_cell.x - 4)
+	var cx1 := mini(IsleTileMapScript.WIDTH - 1, ground_cell.x + 4)
+	var cz0 := maxi(0, ground_cell.y - 2)
+	var cz1 := mini(IsleTileMapScript.HEIGHT - 1, ground_cell.y + 7)
+	for gz in range(cz0, cz1 + 1):
+		for gx in range(cx0, cx1 + 1):
+			for layer_i in range(2):
+				var p: Dictionary = amap.get_placement_at(gx, gz) if layer_i == 0 else amap.get_ground_placement_at(gx, gz)
+				if p.is_empty():
+					continue
+				var pid := String(p.get("id", "%d_%d_%d" % [gx, gz, layer_i]))
+				if seen_pids.has(pid):
+					continue
+				seen_pids[pid] = true
+				var pk := String(p.get("kind", ""))
+				if pk in ["player_tent", "player_house", "shop_t1", "shop_t2", "tailor_shop", "cafe_cabin"]:
+					continue
+				var px := int(p.get("cx", gx))
+				var pz := int(p.get("cz", gz))
+				var pw := maxi(1, int(p.get("w", 1)))
+				var ph := maxi(1, int(p.get("h", 1)))
+				var p_aabb: AABB
+				if pk == "villager_house":
+					p_aabb = _building_world_aabb(amap, px, pz, pw, ph, 6.05, 0.30)
+				elif IsleTreesScript.is_tree_kind(pk) or pk == "money_tree":
+					var tw := amap.cell_center_world(px, pz)
+					p_aabb = AABB(Vector3(tw.x - 1.35, tw.y, tw.z - 1.35), Vector3(2.70, 4.45, 2.70))
+				elif pk == "rock":
+					var rw := amap.cell_center_world(px, pz)
+					p_aabb = AABB(Vector3(rw.x - 0.95, rw.y, rw.z - 0.95), Vector3(1.90, 1.35, 1.90))
+				elif pk in ["furniture", "construction_site"]:
+					p_aabb = _building_world_aabb(amap, px, pz, pw, ph, 1.85, 0.10)
+				elif pk in ["ground_item", "shell", "star_shard", "weed", "flower", "crop", "gyroid_spot", "gyroid_buried_fragment", "message_bottle", "comm_part", "glow_hole", "fossil_spot", "glow_spot", "clam_spurt", "hole", "stump"]:
+					var gw := amap.cell_center_world(px, pz)
+					p_aabb = AABB(Vector3(gw.x - 0.85, gw.y, gw.z - 0.85), Vector3(1.70, 0.95, 1.70))
+				else:
+					continue
+				var tp := _ray_aabb_t(ro, rd, p_aabb)
+				if tp >= 0.0 and tp < best_t:
+					best_t = tp
+					best = {"type": "placement", "cell": Vector2i(px, pz), "is_ground": layer_i == 1}
+	return best
+
+
 func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
-	## RimWorld target resolver: inspects clicked 3D tile/NPC/building/resource/water/furniture
-	## and returns prioritized actionable commands with duotone icons and stand positions.
+	## RimWorld target resolver: uses exact 3D ray-vs-AABB volume picking when ray_origin/ray_dir are present,
+	## falling back cleanly to ground-cell resolution, and returning prioritized actionable commands.
 	var actions: Array[Dictionary] = []
 	if not bool(hit.get("ok", false)) or player_actor == null:
 		return actions
 	var wp: Vector3 = hit["pos"] as Vector3
+	var has_ray: bool = hit.has("ray_origin") and hit.has("ray_dir")
+	var ro: Vector3 = hit.get("ray_origin", Vector3.ZERO) as Vector3
+	var rd: Vector3 = hit.get("ray_dir", Vector3.DOWN) as Vector3
 
 	# === A. 3D Interior Click Resolution ===
 	if bool(hit.get("indoor", false)) or (interior_stage != null and interior_stage.is_active):
@@ -1069,63 +1290,77 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				var lc := lr.get_center()
 				actions.append({"kind": "switch_room", "target_room": String(lk.get("target_room", "main")), "entry": String(lk.get("entry", "front")), "label": String(lk.get("label", "前往房间")), "icon": "home", "stand_pos": Vector3(lc.x, 0.0, lc.y), "face_pos": Vector3(lc.x, 0.0, lc.y)})
 				return actions
+		# Cross-category closest-ray-depth comparison between indoor NPCs & placed furniture!
+		var in_npc: Dictionary = {}
 		if interior_stage.site_id == "cafe_shop":
-			var in_npc := interior_stage.get_nearest_indoor_npc(wp, 1.45)
-			if not in_npc.is_empty():
-				var in_nid := String(in_npc.get("npc_id", ""))
-				var in_npos: Vector3 = in_npc.get("pos", wp) as Vector3
-				var in_stand := interior_stage.walk.clamp_to_nearest_walkable(in_npos + Vector3(0.0, 0.0, 1.35))
-				if in_nid == "barista_beidou":
-					actions.append({"kind": "open_cafe", "mode": "dine_in", "label": "吧台点咖啡", "icon": "coffee_cup", "stand_pos": in_stand, "face_pos": in_npos})
-					if cafe != null and cafe.takeout_unlocked:
-						actions.append({"kind": "open_cafe", "mode": "takeout", "label": "打包外带杯", "icon": "coffee_to_go", "stand_pos": in_stand, "face_pos": in_npos})
-					return actions
-				else:
-					actions.append({"kind": "cafe_cameo_chat", "npc_id": in_nid, "label": "和%s闲聊" % db.get_npc_name(in_nid).substr(0, 2), "icon": "chat", "stand_pos": in_stand, "face_pos": in_npos})
-					return actions
-		var f_uid := interior_stage.pick_placed_item_uid_at_world(wp.x, wp.z)
+			in_npc = interior_stage.pick_indoor_npc_by_ray(ro, rd) if has_ray else interior_stage.get_nearest_indoor_npc(wp, 1.45)
+		var furn_hit: Dictionary = interior_stage.pick_placed_item_hit_by_ray(ro, rd) if has_ray else {}
+		var f_uid := String(furn_hit.get("uid", ""))
+		if f_uid.is_empty():
+			f_uid = interior_stage.pick_placed_item_uid_at_world(wp.x, wp.z)
+		var npc_wins := false
+		if not in_npc.is_empty():
+			if f_uid.is_empty():
+				npc_wins = true
+			elif has_ray and furn_hit.has("t") and in_npc.has("t"):
+				npc_wins = float(in_npc["t"]) <= float(furn_hit["t"])
+			else:
+				npc_wins = true
+		if npc_wins:
+			var in_nid := String(in_npc.get("npc_id", ""))
+			var in_npos: Vector3 = in_npc.get("pos", wp) as Vector3
+			var in_stand := interior_stage.walk.clamp_to_nearest_walkable(in_npos + Vector3(0.0, 0.0, 1.35))
+			if in_nid == "barista_beidou":
+				actions.append({"kind": "open_cafe", "mode": "dine_in", "label": "吧台点咖啡", "icon": "coffee_cup", "stand_pos": in_stand, "face_pos": in_npos})
+				if cafe != null and cafe.takeout_unlocked:
+					actions.append({"kind": "open_cafe", "mode": "takeout", "label": "打包外带杯", "icon": "coffee_to_go", "stand_pos": in_stand, "face_pos": in_npos})
+				return actions
+			else:
+				actions.append({"kind": "cafe_cameo_chat", "npc_id": in_nid, "label": "和%s闲聊" % db.get_npc_name(in_nid).substr(0, 2), "icon": "chat", "stand_pos": in_stand, "face_pos": in_npos})
+				return actions
 		if not f_uid.is_empty():
 			var fent := interior_stage.get_furniture_entry(f_uid)
 			var fiid := String(fent.get("id", ""))
 			var fname := db.get_item_name(fiid)
-			var stand_i := interior_stage.walk.clamp_to_nearest_walkable(wp + Vector3(0.0, 0.0, 0.85))
+			var fpos: Vector3 = fent.get("world_pos", wp) as Vector3
+			var stand_i := interior_stage.walk.clamp_to_nearest_walkable(fpos + Vector3(0.0, 0.0, 0.95))
 			if interior_stage.site_id == "cafe_shop":
-				actions.append({"kind": "open_cafe", "mode": "dine_in", "label": "吧台点咖啡", "icon": "coffee_cup", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "open_cafe", "mode": "dine_in", "label": "吧台点咖啡", "icon": "coffee_cup", "stand_pos": stand_i, "face_pos": fpos})
 				if cafe != null and cafe.takeout_unlocked:
-					actions.append({"kind": "open_cafe", "mode": "takeout", "label": "外带现磨杯", "icon": "coffee_to_go", "stand_pos": stand_i, "face_pos": wp})
+					actions.append({"kind": "open_cafe", "mode": "takeout", "label": "外带现磨杯", "icon": "coffee_to_go", "stand_pos": stand_i, "face_pos": fpos})
 				return actions
 			if interior_stage.site_id == "tailor_shop":
 				if fiid == "furn_tailor_sewing":
-					actions.append({"kind": "talk_weaver", "label": "和织锦聊织布", "icon": "scissors", "stand_pos": stand_i, "face_pos": wp})
+					actions.append({"kind": "talk_weaver", "label": "和织锦聊织布", "icon": "scissors", "stand_pos": stand_i, "face_pos": fpos})
 				else:
-					actions.append({"kind": "open_tailor_fitting", "label": "进试衣间选购", "icon": "shirt", "stand_pos": stand_i, "face_pos": wp})
+					actions.append({"kind": "open_tailor_fitting", "label": "进试衣间选购", "icon": "shirt", "stand_pos": stand_i, "face_pos": fpos})
 				return actions
 			if interior_stage.site_id == "shop_t2":
-				actions.append({"kind": "shop", "dropoff": false, "label": "挑选商品", "icon": "shop", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "shop", "dropoff": false, "label": "挑选商品", "icon": "shop", "stand_pos": stand_i, "face_pos": fpos})
 				return actions
 			if db.gyroids_by_id.has(fiid):
 				var g_md: Dictionary = fent.get("meta", {}) as Dictionary if (fent.get("meta") is Dictionary) else {}
 				var g_muted := bool(g_md.get("muted", false))
-				actions.append({"kind": "toggle_gyroid_mute", "uid": f_uid, "label": "唤醒音俑" if g_muted else "静音音俑", "icon": "gyroid", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "toggle_gyroid_mute", "uid": f_uid, "label": "唤醒音俑" if g_muted else "静音音俑", "icon": "gyroid", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "light"):
 				var is_on := interior_stage.is_furniture_light_on(f_uid)
-				actions.append({"kind": "indoor_furniture", "sub": "toggle_light", "uid": f_uid, "item_id": fiid, "label": "关灯" if is_on else "开灯", "icon": "sun", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "indoor_furniture", "sub": "toggle_light", "uid": f_uid, "item_id": fiid, "label": "关灯" if is_on else "开灯", "icon": "sun", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "wardrobe") or fiid.find("wardrobe") >= 0 or fiid.find("dresser") >= 0:
-				actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "seat"):
-				actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "bed"):
 				var b_lbl := "入睡" if onboarding.phase == IsleOnboardingScript.PHASE_DAY1_SLEEP else "小憩"
-				actions.append({"kind": "indoor_furniture", "sub": "rest", "uid": f_uid, "item_id": fiid, "label": b_lbl, "icon": "sleep", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "indoor_furniture", "sub": "rest", "uid": f_uid, "item_id": fiid, "label": b_lbl, "icon": "sleep", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "music"):
-				actions.append({"kind": "indoor_furniture", "sub": "music", "uid": f_uid, "item_id": fiid, "label": "播放旋律", "icon": "music", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "indoor_furniture", "sub": "music", "uid": f_uid, "item_id": fiid, "label": "播放旋律", "icon": "music", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "workbench"):
-				actions.append({"kind": "diy_workbench", "label": "DIY 手作", "icon": "hammer", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "diy_workbench", "label": "DIY 手作", "icon": "hammer", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "cooking"):
-				actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": wp})
-				actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "暖炉", "icon": "fire", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
+				actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "暖炉", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
 			else:
-				actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname.substr(0, 3), "icon": "sparkle", "stand_pos": stand_i, "face_pos": wp})
+				actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname.substr(0, 3), "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 			if bool(interior_stage.current_spec.get("editable", false)):
 				actions.append({"kind": "open_decor_mode", "label": "3D 布置", "icon": "house_edit", "immediate": true})
 				actions.append({"kind": "indoor_stow_uid", "uid": f_uid, "label": "收回", "icon": "package", "immediate": true})
@@ -1144,7 +1379,11 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 	# 0. Active swimming mode takes priority for ocean navigation, diving, otter trade & beach exit!
 	if swim_state != null and swim_state.is_in_water():
 		if diving != null and diving.otter_visible and Vector2(diving.otter_active_pos.x - wp.x, diving.otter_active_pos.z - wp.z).length() <= 2.4:
-			actions.append({"kind": "trade_otter", "label": "送扇贝给浪哲", "icon": "snorkel", "immediate": true})
+			actions.append({"kind": "trade_otter", "label": "送扇贝给浪哲", "icon": "snorkel", "immediate": true, "confirm_menu": true})
+			if sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
+				var o_sw := amap.cell_center_world(cell.x, cell.y)
+				o_sw.y = IsleTileMapScript.WATER_SURFACE_Y
+				actions.append({"kind": "swim_to", "label": "游到这里", "icon": "snorkel", "stand_pos": o_sw, "face_pos": o_sw})
 			return actions
 		if sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
 			var sea_w := amap.cell_center_world(cell.x, cell.y)
@@ -1173,9 +1412,16 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			actions.append({"kind": "walk", "label": "走到这里", "icon": "pin", "stand_pos": amap.cell_center_world(cell.x, cell.y), "face_pos": wp})
 		return actions
 
-	# 2. NPC hit check (generous 1.45m world radius around clicked position!)
-	if world_props != null:
-		var npc := world_props.get_nearest_npc(wp, 1.45)
+	# 1b. Exact 3D Ray-vs-AABB Volume Picking (zero vertical projection drift on NPCs, roofs, trees & balloons!)
+	var vol_hit: Dictionary = _pick_outdoor_volume_target(ro, rd, amap, on_tour, cell) if has_ray else {}
+	var vol_type := String(vol_hit.get("type", ""))
+	if vol_type == "placement":
+		cell = vol_hit["cell"] as Vector2i
+		wp = amap.cell_center_world(cell.x, cell.y)
+
+	# 2. NPC hit check (exact 3D upright volume FIRST, fallback to 1.45m world radius!)
+	if world_props != null and (vol_type.is_empty() or vol_type == "npc"):
+		var npc: Dictionary = {"npc_id": String(vol_hit["npc_id"]), "pos": vol_hit["pos"]} if vol_type == "npc" else world_props.get_nearest_npc(wp, 1.45)
 		if not npc.is_empty():
 			var npos: Vector3 = npc["pos"] as Vector3
 			var stand_n := npos + Vector3(0.0, 0.0, 1.55)
@@ -1226,86 +1472,90 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 		# 3. Plaza Facilities (Nook Stop Terminal, DIY Stump)
 		var po := amap.get_plaza_origin()
 		var atm_c := Vector2i(po.x + 1, po.y + 1)
-		if cell.distance_to(atm_c) <= 1.5:
+		if vol_type == "atm" or (vol_type.is_empty() and cell.distance_to(atm_c) <= 1.5):
 			actions.append({"kind": "nook_stop", "label": "终端机", "icon": "terminal", "stand_pos": amap.cell_center_world(po.x + 1, po.y + 2), "face_pos": amap.cell_center_world(atm_c.x, atm_c.y)})
 			return actions
 		var diy_c := Vector2i(po.x + 4, po.y + 1)
-		if cell.distance_to(diy_c) <= 1.5:
+		if vol_type == "plaza_diy" or (vol_type.is_empty() and cell.distance_to(diy_c) <= 1.5):
 			actions.append({"kind": "diy_workbench", "label": "DIY 手作", "icon": "hammer", "stand_pos": amap.cell_center_world(po.x + 4, po.y + 2), "face_pos": amap.cell_center_world(diy_c.x, diy_c.y)})
 			return actions
 
-		# 4. Player Tent / House & Mailbox
+		# 4. Player Tent / House & Mailbox (ALWAYS approaches SOUTH front doorway!)
 		if onboarding.player_tent_cell.x >= 0:
 			var tc := onboarding.player_tent_cell
-			var mb_c := Vector2i(tc.x, tc.y + 3)
-			var door_c := Vector2i(tc.x + 1, tc.y + 3)
-			var door_w := amap.cell_center_world(door_c.x, door_c.y)
-			if cell == mb_c and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-				actions.append({"kind": "mailbox", "label": "看信箱", "icon": "mail", "stand_pos": amap.cell_center_world(mb_c.x, mb_c.y + 1), "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
+			var pt_pl := amap.get_placement_at(tc.x, tc.y)
+			var h_bw := maxi(3, int(pt_pl.get("w", 4 if home.stage >= 1 else 3)))
+			var h_bh := maxi(3, int(pt_pl.get("h", 3)))
+			var mb_c := Vector2i(tc.x, tc.y + h_bh)
+			var door_c := Vector2i(tc.x + int(h_bw / 2), tc.y + h_bh)
+			var door_w := _find_building_front_door_pos(amap, tc.x, tc.y, h_bw, h_bh)
+			var mb_stand := _find_building_front_door_pos(amap, tc.x, tc.y, 1, h_bh)
+			if (vol_type == "mailbox" or (vol_type.is_empty() and cell == mb_c)) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
+				actions.append({"kind": "mailbox", "label": "看信箱", "icon": "mail", "stand_pos": mb_stand, "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
 				return actions
-			var house_r := Rect2i(tc.x, tc.y, 4 if home.stage >= 1 else 3, 3)
-			if house_r.has_point(cell) or cell == door_c:
-				var stand_h := amap.cell_center_world(door_c.x, door_c.y)
+			var house_r := Rect2i(tc.x, tc.y, h_bw, h_bh)
+			if vol_type == "player_home" or (vol_type.is_empty() and (house_r.has_point(cell) or cell == door_c)):
+				var face_h := amap.cell_center_world(tc.x + int(h_bw / 2), tc.y + h_bh - 1)
 				if onboarding.phase == IsleOnboardingScript.PHASE_DAY1_SLEEP:
-					actions.append({"kind": "sleep_tent", "label": "回帐篷睡", "icon": "sleep", "stand_pos": stand_h, "face_pos": amap.cell_center_world(tc.x + 1, tc.y + 1)})
+					actions.append({"kind": "sleep_tent", "label": "回帐篷睡", "icon": "sleep", "stand_pos": door_w, "face_pos": face_h})
 				elif onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-					actions.append({"kind": "home_hub", "label": "进帐篷" if home.stage <= 0 else "进屋", "icon": "home", "stand_pos": stand_h, "face_pos": amap.cell_center_world(tc.x + 1, tc.y + 1)})
+					actions.append({"kind": "home_hub", "label": "进帐篷" if home.stage <= 0 else "进屋", "icon": "home", "stand_pos": door_w, "face_pos": face_h})
 					if home.stage >= 1:
-						actions.append({"kind": "open_home_storage", "label": "仓库", "icon": "package", "stand_pos": stand_h, "face_pos": door_w})
-						actions.append({"kind": "open_home_hha", "label": "家装评鉴", "icon": "trophy", "stand_pos": stand_h, "face_pos": door_w})
-						actions.append({"kind": "open_home_upgrade", "label": "扩建", "icon": "roof", "stand_pos": stand_h, "face_pos": door_w})
-					actions.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": amap.cell_center_world(mb_c.x, mb_c.y + 1), "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
+						actions.append({"kind": "open_home_storage", "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h})
+						actions.append({"kind": "open_home_hha", "label": "家装评鉴", "icon": "trophy", "stand_pos": door_w, "face_pos": face_h})
+						actions.append({"kind": "open_home_upgrade", "label": "扩建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
+					actions.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": mb_stand, "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
 				return actions
 
-		# 5. General Store T1 / T2
+		# 5. General Store T1 / T2 (ALWAYS approaches SOUTH front doorway!)
 		if shop != null and shop.stage >= IsleShopScript.STAGE_T1 and shop.building_cell.x >= 0:
 			var sc := shop.building_cell
 			var sr := Rect2i(sc.x, sc.y, 4, 3)
 			var sdoor := Vector2i(sc.x + 2, sc.y + 3)
-			if sr.has_point(cell) or cell == sdoor or cell == Vector2i(sc.x + 1, sc.y + 3):
+			if vol_type == "shop" or (vol_type.is_empty() and (sr.has_point(cell) or cell == sdoor or cell == Vector2i(sc.x + 1, sc.y + 3))):
 				var hr_now := int(clock.get_datetime().get("hour", 10))
 				var renov_now := shop.is_renovating_on_day(clock.get_current_day_key())
 				var open_now := (not renov_now) and IsleShopScript.is_store_open(hr_now, town_hall)
-				var stand_s := amap.cell_center_world(sdoor.x, sdoor.y)
-				var face_s := amap.cell_center_world(sc.x + 2, sc.y + 1)
+				var stand_s := _find_building_front_door_pos(amap, sc.x, sc.y, 4, 3)
+				var face_s := amap.cell_center_world(sc.x + 2, sc.y + 2)
 				if open_now:
 					if shop.stage >= IsleShopScript.STAGE_T2:
-						actions.append({"kind": "enter_shop_t2", "label": "进二代店", "icon": "shop", "stand_pos": stand_s, "face_pos": face_s})
+						actions.append({"kind": "enter_shop_t2", "label": "进店", "icon": "shop", "stand_pos": stand_s, "face_pos": face_s})
 					actions.append({"kind": "shop", "dropoff": false, "label": "柜台选购", "icon": "shop", "stand_pos": stand_s, "face_pos": face_s})
 				actions.append({"kind": "shop", "dropoff": true, "label": "收购箱", "icon": "package", "stand_pos": stand_s, "face_pos": face_s})
 				return actions
 
-		# 5a. Cloud-Brocade Tailor Shop (云锦衣坊)
+		# 5a. Cloud-Brocade Tailor Shop (云锦衣坊 — ALWAYS approaches SOUTH front doorway!)
 		if tailor != null and tailor.stage >= IsleTailorScript.STAGE_OPEN and tailor.site_cell.x >= 0:
 			var tc_s := tailor.site_cell
 			var tr := Rect2i(tc_s.x, tc_s.y, 4, 3)
 			var tdoor := Vector2i(tc_s.x + 2, tc_s.y + 3)
-			if tr.has_point(cell) or cell == tdoor or cell == Vector2i(tc_s.x + 1, tc_s.y + 3):
+			if vol_type == "tailor" or (vol_type.is_empty() and (tr.has_point(cell) or cell == tdoor or cell == Vector2i(tc_s.x + 1, tc_s.y + 3))):
 				var hr_t := int(clock.get_datetime().get("hour", 10))
 				var open_t := IsleTailorScript.is_open_at_hour(hr_t, town_hall)
-				var stand_t := amap.cell_center_world(tdoor.x, tdoor.y)
-				var face_t := amap.cell_center_world(tc_s.x + 2, tc_s.y + 1)
+				var stand_t := _find_building_front_door_pos(amap, tc_s.x, tc_s.y, 4, 3)
+				var face_t := amap.cell_center_world(tc_s.x + 2, tc_s.y + 2)
 				actions.append({"kind": "enter_tailor_shop", "label": "进云锦衣坊" if open_t else "衣坊已打烊", "icon": "scissors", "disabled": not open_t, "stand_pos": stand_t, "face_pos": face_t})
 				if open_t:
-					actions.append({"kind": "open_tailor_fitting", "label": "进试衣间", "icon": "shirt", "stand_pos": stand_t, "face_pos": face_t})
+					actions.append({"kind": "open_tailor_fitting", "label": "试衣间", "icon": "shirt", "stand_pos": stand_t, "face_pos": face_t})
 				return actions
 
-		# 5a2. 3★ Seaside Café Cabin (潮音咖啡角 · 24h open!)
+		# 5a2. 3★ Seaside Café Cabin (潮音咖啡角 — ALWAYS approaches SOUTH front doorway!)
 		if cafe != null and cafe.is_open and cafe.building_cell.x >= 0:
 			var cf_c := cafe.building_cell
 			var cf_r := Rect2i(cf_c.x, cf_c.y, 4, 3)
 			var cf_door := Vector2i(cf_c.x + 2, cf_c.y + 3)
-			if cf_r.has_point(cell) or cell == cf_door or cell == Vector2i(cf_c.x + 1, cf_c.y + 3):
-				var stand_cf := amap.cell_center_world(cf_door.x, cf_door.y)
-				var face_cf := amap.cell_center_world(cf_c.x + 2, cf_c.y + 1)
-				actions.append({"kind": "enter_cafe_shop", "label": "进潮音咖啡角", "icon": "coffee_cup", "stand_pos": stand_cf, "face_pos": face_cf})
+			if vol_type == "cafe" or (vol_type.is_empty() and (cf_r.has_point(cell) or cell == cf_door or cell == Vector2i(cf_c.x + 1, cf_c.y + 3))):
+				var stand_cf := _find_building_front_door_pos(amap, cf_c.x, cf_c.y, 4, 3)
+				var face_cf := amap.cell_center_world(cf_c.x + 2, cf_c.y + 2)
+				actions.append({"kind": "enter_cafe_shop", "label": "进咖啡角", "icon": "coffee_cup", "stand_pos": stand_cf, "face_pos": face_cf})
 				return actions
 
-		# 5b. Active Sky Balloon (clicking balloon or its ground shadow walks under & shoots w/ Slingshot!)
+		# 5b. Active Sky Balloon (clicking balloon orb in midair OR its ground shadow!)
 		if sky_gifts != null and sky_gifts.balloon_active:
 			var b_wx := IsleTileMapScript.ORIGIN_X + (sky_gifts.balloon_cell_f.x + 0.5) * IsleTileMapScript.TILE_SIZE_M
 			var b_wz := IsleTileMapScript.ORIGIN_Z + (sky_gifts.balloon_cell_f.y + 0.5) * IsleTileMapScript.TILE_SIZE_M
-			if Vector2(b_wx - wp.x, b_wz - wp.z).length() <= 2.6:
+			if vol_type == "balloon" or (vol_type.is_empty() and Vector2(b_wx - wp.x, b_wz - wp.z).length() <= 2.6):
 				var has_sl := _find_tool_slot_by_kind("slingshot") >= 0
 				var b_cell := Vector2i(int(round(sky_gifts.balloon_cell_f.x)), int(round(sky_gifts.balloon_cell_f.y)))
 				var stand_bl := amap.cell_center_world(b_cell.x, b_cell.y) if amap.get_walkable_land(b_cell.x, b_cell.y) else player_actor.current_anchor_pos
@@ -1322,12 +1572,13 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				})
 				return actions
 
-	# 6. Live Bugs & Buzzing Wasp Swarms near clicked world point (with ACNH sneak creep option!)
-	if bugs != null:
-		for bv in bugs.active_bugs.values():
+	# 6. Live Bugs & Buzzing Wasp Swarms (exact 3D hit FIRST, fallback to 2.1m ground radius!)
+	if bugs != null and (vol_type.is_empty() or vol_type == "bug"):
+		var bug_list: Array = [vol_hit["bd"]] if vol_type == "bug" else bugs.active_bugs.values()
+		for bv in bug_list:
 			var bd := bv as Dictionary
 			var bpos: Vector3 = bd.get("world_pos", Vector3.ZERO) as Vector3
-			if Vector2(bpos.x - wp.x, bpos.z - wp.z).length() <= 2.1:
+			if vol_type == "bug" or Vector2(bpos.x - wp.x, bpos.z - wp.z).length() <= 2.1:
 				var has_net := _find_tool_slot_by_kind("net") >= 0
 				var is_sw := bool(bd.get("is_swarm", false))
 				var sk := int(bd.get("skittish", 0))
@@ -1443,18 +1694,25 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 		if not actions.is_empty():
 			return actions
 
-	# 9. Blocking world props (trees, rocks, stumps, money trees, outdoor DIY workbench)
+	# 9. Blocking world props (villager houses ALWAYS approach SOUTH front door; trees, rocks, stumps, money trees, outdoor workbench)
 	var bp := amap.get_placement_at(cell.x, cell.y)
 	if not bp.is_empty():
 		var bk := String(bp.get("kind", ""))
 		var bpos := amap.cell_center_world(cell.x, cell.y)
+		if not on_tour and bk == "villager_house":
+			var h_vid := String(bp.get("npc_id", ""))
+			var vhx := int(bp.get("cx", cell.x))
+			var vhz := int(bp.get("cz", cell.y))
+			var vhw := maxi(3, int(bp.get("w", 3)))
+			var vhh := maxi(3, int(bp.get("h", 3)))
+			var v_door := _find_building_front_door_pos(amap, vhx, vhz, vhw, vhh)
+			var v_face := amap.cell_center_world(vhx + int(vhw / 2), vhz + vhh - 1)
+			actions.append({"kind": "visit_villager_house", "npc_id": h_vid, "label": "进%s家" % db.get_npc_name(h_vid).substr(0, 2), "icon": "home", "stand_pos": v_door, "face_pos": v_face})
+			return actions
 		var adj_b2 := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 		if adj_b2.x >= 0:
 			var sp_b := amap.cell_center_world(adj_b2.x, adj_b2.y)
-			if not on_tour and bk == "villager_house":
-				var h_vid := String(bp.get("npc_id", ""))
-				actions.append({"kind": "visit_villager_house", "npc_id": h_vid, "label": "参观%s家" % db.get_npc_name(h_vid).substr(0, 2), "icon": "home", "stand_pos": sp_b, "face_pos": bpos})
-			elif not on_tour and bk == "construction_site":
+			if not on_tour and bk == "construction_site":
 				actions.append({"kind": "donate_construction", "amount": 10000, "label": "捐助1万", "icon": "coin", "stand_pos": sp_b, "face_pos": bpos})
 				actions.append({"kind": "donate_construction", "amount": 999999, "label": "一次捐满", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
 				actions.append({"kind": "cancel_construction", "label": "撤回工程", "icon": "close", "stand_pos": sp_b, "face_pos": bpos})
@@ -1537,11 +1795,12 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 	if acts.is_empty():
 		return
 	var k0 := String(acts[0].get("kind", ""))
-	# Clicking open walkable ground walks immediately; swimming / biting fish executes immediately!
-	if k0 == "walk" or k0 == "swim_to" or k0 == "reel_fish":
+	# Single-option non-consumable interactions execute directly on left-click without popping a 1-item menu!
+	# Multi-option interactables (acts.size() >= 2) & explicit-confirmation trades spring open bouncy icon-led action pills.
+	var require_menu := bool(acts[0].get("confirm_menu", false)) or k0 == "trade_otter"
+	if (acts.size() == 1 and not require_menu) or k0 == "reel_fish":
 		_dispatch_rimworld_action(acts[0])
 		return
-	# Clicking ANY interactable object springs open bouncy icon-led action pills right at screen_pos!
 	if ui_root != null:
 		ui_root.open_context_menu(screen_pos, acts)
 	else:
@@ -1833,6 +2092,7 @@ func _process(delta: float) -> void:
 			_tick_m5_outdoor_runtime(delta, pc, dt_live, on_tour_live)
 			_tick_m6_outdoor_runtime(delta, pc, on_tour_live)
 			_tick_m7_outdoor_runtime(pc, on_tour_live)
+			_tick_m8_seasonal_runtime(delta, on_tour_live)
 			if not on_tour_live and sky_gifts != null and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
 				sky_gifts.tick_balloon(delta, clock.get_local_unix_sec(), session.world_seed, tile_map, int(dt_live.get("hour", 10)))
 				if sky_gifts.balloon_active:
@@ -2198,7 +2458,25 @@ func _on_world_interact() -> void:
 			ui_root.show_toast("请面向河岸、池塘或海面再抛竿哦")
 	elif k == "reel_fish":
 		var r_res := session.commit_op("player", "reel_fish", func() -> Dictionary:
-			return fishing.reel_in(pockets, db, critterpedia, nook_miles, clock.get_date_key_string(), session.world_seed)
+			var main_outdoor := _is_main_island_outdoor()
+			var can_box := main_outdoor and seasonal_events != null and seasonal_events.can_box_derby_catch("fish")
+			var f_out := fishing.reel_in(pockets, db, critterpedia, nook_miles, clock.get_date_key_string(), session.world_seed, can_box)
+			if main_outdoor and bool(f_out.get("ok", false)) and seasonal_events != null and seasonal_events.is_derby_running_for("fish"):
+				var f_iid := String(f_out.get("fish_id", ""))
+				var f_var := String(f_out.get("variant", "normal"))
+				var f_meta: Dictionary = f_out.get("fish_meta", {}) as Dictionary
+				var f_price := int(f_out.get("sell_price", db.get_sell_price(f_iid, trees.native_fruit)))
+				if can_box:
+					var d_rec := seasonal_events.record_derby_catch("fish", f_iid, f_price, f_meta, f_var, db)
+					if bool(d_rec.get("ok", false)):
+						f_out["derby_boxed"] = true
+						f_out["full_pocket"] = false
+						f_out["kept_in_pocket"] = false
+				else:
+					# Derby box is already 40/40: catch stayed safely in pockets (or full_pocket=true), still count round points!
+					seasonal_events.record_derby_overflow_catch("fish")
+					f_out["derby_box_full_overflow"] = true
+			return f_out
 		)
 		if bool(r_res.get("ok", false)):
 			_play_world_foley("reel_splash")
@@ -2235,9 +2513,38 @@ func _on_world_interact() -> void:
 	elif k == "swing_net":
 		var fxz := Vector2(float(fdir.x), float(fdir.y))
 		var b_res := session.commit_op("player", "catch_bug", func() -> Dictionary:
-			return bugs.swing_net(player_actor.current_anchor_pos, fxz, pockets, db, critterpedia, nook_miles, clock.get_date_key_string(), session.world_seed)
+			var main_outdoor_b := _is_main_island_outdoor()
+			var can_box_b := main_outdoor_b and seasonal_events != null and seasonal_events.can_box_derby_catch("bug")
+			var b_out := bugs.swing_net(player_actor.current_anchor_pos, fxz, pockets, db, critterpedia, nook_miles, clock.get_date_key_string(), session.world_seed, can_box_b)
+			if main_outdoor_b and bool(b_out.get("ok", false)) and seasonal_events != null and seasonal_events.is_derby_running_for("bug"):
+				var b_iid := String(b_out.get("bug_id", ""))
+				var b_var := String(b_out.get("variant", "classic"))
+				var b_meta: Dictionary = b_out.get("bug_meta", {"cm": float(b_out.get("cm", 5.0))}) as Dictionary
+				var b_price := int(b_out.get("sell_price", db.get_sell_price(b_iid, trees.native_fruit)))
+				if can_box_b:
+					var d_rec := seasonal_events.record_derby_catch("bug", b_iid, b_price, b_meta, b_var, db)
+					if bool(d_rec.get("ok", false)):
+						b_out["derby_boxed"] = true
+						b_out["full_pocket"] = false
+						b_out["kept_in_pocket"] = false
+				else:
+					seasonal_events.record_derby_overflow_catch("bug")
+					b_out["derby_box_full_overflow"] = true
+				return b_out
+			if main_outdoor_b and not bool(b_out.get("ok", false)) and seasonal_events != null and seasonal_events.is_cherry_blossom_active(clock):
+				var p_out := seasonal_events.try_catch_petal_with_net(player_actor.current_anchor_pos, fxz, clock, pockets, nook_miles)
+				if bool(p_out.get("ok", false)):
+					p_out["caught_petal"] = true
+					return p_out
+			return b_out
 		)
-		if bool(b_res.get("ok", false)):
+		if bool(b_res.get("caught_petal", false)):
+			ValleyPocketUiTheme.play_sfx("success", self)
+			player_actor.show_pixel_bubble("sparkle", "", 2.0)
+			player_actor.trigger_greet_hop()
+			ui_root.show_toast("轻轻一网，捕到了飘舞的樱花花瓣！")
+			ui_root.refresh_all_views()
+		elif bool(b_res.get("ok", false)):
 			ValleyPocketUiTheme.play_sfx("success", self)
 			player_actor.show_pixel_bubble("sparkle", "", 2.0)
 			player_actor.trigger_greet_hop()
@@ -2529,7 +2836,7 @@ func _talk_to_npc(npc_id: String) -> void:
 		if nact != null and is_instance_valid(nact):
 			var to_p := Vector2(player_actor.current_anchor_pos.x - nact.current_anchor_pos.x, player_actor.current_anchor_pos.z - nact.current_anchor_pos.z)
 			if to_p.length_squared() > 0.01:
-				nact.set_facing_vec(to_p.normalized())
+				nact.face_towards_world_pos(player_actor.current_anchor_pos)
 			nact.trigger_greet_hop()
 			nact.show_pixel_bubble("chat", "", 1.8)
 	var gr := session.commit_op("player", "greet_npc", func() -> Dictionary:
@@ -2539,9 +2846,46 @@ func _talk_to_npc(npc_id: String) -> void:
 	if not bool(gr.get("ok", false)):
 		ui_root.show_toast("当前处于只读恢复模式，互动进度未写入存档" if session.read_only else "互动记录保存失败，请检查存档状态")
 	if npc_id == "steward_mai":
+		var ev_m := seasonal_events.evaluate_active_event(clock, db) if seasonal_events != null else {}
+		if not bool(ev_m.get("rolled_back", false)) and (String(ev_m.get("id", "")) in ["nye_countdown", "spring_festival", "cherry_blossom"] or bool(ev_m.get("dec25_stocking_window", false))):
+			var ev_eid := "winter_gift_eve" if bool(ev_m.get("dec25_stocking_window", false)) else String(ev_m.get("id", ""))
+			var ev_lbl := "开启 12/25 冬夜壁挂长袜" if ev_eid == "winter_gift_eve" else ("进入晴风迎春灯会" if ev_eid == "spring_festival" else ("进入跨年倒计时活动" if ev_eid == "nye_countdown" else "打开樱花祭手账"))
+			ui_root.open_dialogue([{
+				"speaker_id": "steward_mai",
+				"text": "欢迎来到晴风广场，%s！今天岛上正逢特别节庆呢，要一起参与吗？" % onboarding.player_name,
+				"choices": [
+					{"id": "open_event", "label": ev_lbl},
+					{"id": "normal_steward", "label": "办理日常岛务 / 建房"},
+				],
+			}], func(cid: String) -> void:
+				if cid == "open_event":
+					ui_root.open_event_modal(ev_eid)
+				else:
+					_talk_to_steward()
+			)
+			return
 		_talk_to_steward()
 		return
 	if npc_id == "secretary_kui":
+		var ev_k := seasonal_events.evaluate_active_event(clock, db) if seasonal_events != null else {}
+		if not bool(ev_k.get("rolled_back", false)) and (String(ev_k.get("id", "")) in ["nye_countdown", "spring_festival", "cherry_blossom"] or bool(ev_k.get("dec25_stocking_window", false))):
+			var ev_keid := "winter_gift_eve" if bool(ev_k.get("dec25_stocking_window", false)) else String(ev_k.get("id", ""))
+			var ev_klbl := "开启 12/25 冬夜壁挂长袜" if ev_keid == "winter_gift_eve" else ("进入晴风迎春灯会" if ev_keid == "spring_festival" else ("进入跨年倒计时活动" if ev_keid == "nye_countdown" else "打开樱花祭手账"))
+			ui_root.open_dialogue([{
+				"speaker_id": "secretary_kui",
+				"text": "岛主你好呀！今天正好是岛上的节庆时光，需要我为你打开活动面板还是服务处评定呢？",
+				"choices": [
+					{"id": "open_event", "label": ev_klbl},
+					{"id": "normal_kui", "label": "查看岛屿星级与条例"},
+				],
+			}], func(cid: String) -> void:
+				if cid == "open_event":
+					ui_root.open_event_modal(ev_keid)
+				else:
+					evaluate_island_op(true)
+					ui_root.open_town_hall("rating")
+			)
+			return
 		evaluate_island_op(true)
 		ui_root.open_town_hall("rating")
 		return
@@ -2555,7 +2899,18 @@ func _talk_to_npc(npc_id: String) -> void:
 		ui_root.open_museum()
 		return
 	if npc_id in ["visitor_chanming", "visitor_langhua", "visitor_rongsha", "visitor_xingyu", "visitor_ouming", "tailor_fangsha", "tailor_zhijin"]:
+		var ev_npc := seasonal_events.evaluate_active_event(clock, db) if seasonal_events != null else {}
+		if bool(ev_npc.get("active", false)) and not bool(ev_npc.get("rolled_back", false)) and String(ev_npc.get("host_id", "")) == npc_id:
+			ui_root.open_event_modal(String(ev_npc.get("id", "")))
+			return
 		_open_m5_visitor(npc_id)
+		return
+	if npc_id in ["host_yanhuo", "host_nanguajue", "chef_maixiang", "host_xueling", "host_fuyuan"]:
+		var ev_h := seasonal_events.evaluate_active_event(clock, db) if seasonal_events != null else {}
+		var ev_hid := String(ev_h.get("id", ""))
+		if ev_hid.is_empty():
+			ev_hid = "spring_festival" if npc_id == "host_fuyuan" else ("fireworks_show" if npc_id == "host_yanhuo" else ("pumpkin_night" if npc_id == "host_nanguajue" else ("harvest_feast" if npc_id == "chef_maixiang" else "winter_gift_eve")))
+		ui_root.open_event_modal(ev_hid)
 		return
 	if villagers != null and villagers.roster.has(npc_id):
 		var player_gen := claim_villager_for_player(npc_id)
@@ -2569,11 +2924,20 @@ func _talk_to_npc(npc_id: String) -> void:
 		if not String(t_res.get("new_reaction", "")).is_empty():
 			var rdef := db.get_reaction_def(String(t_res["new_reaction"]))
 			line += " 对了，教你一个新表情「%s」！" % String(rdef.get("name", ""))
-		var v_choices: Array = [
-			{"id": "gift", "label": "送你一份礼物"},
-			{"id": "house", "label": "去参观你家"},
-			{"id": "roster", "label": "查看伙伴名录"},
-		]
+		var v_choices: Array = []
+		var ev_v := seasonal_events.evaluate_active_event(clock, db) if seasonal_events != null else {}
+		var ev_vid := String(ev_v.get("id", "")) if not bool(ev_v.get("rolled_back", false)) else ""
+		if ev_vid == "pumpkin_night" and pockets.count_item("item_candy") > 0:
+			v_choices.append({"id": "m8_pumpkin_candy", "label": "赠送水果糖换南瓜节回礼"})
+		elif ev_vid == "harvest_feast":
+			v_choices.append({"id": "m8_harvest_barter", "label": "交换丰收盛宴食材"})
+		elif ev_vid == "winter_gift_eve" and pockets.count_item("item_magic_gift_sack") > 0 and not seasonal_events.get_effective_winter_delivered_vids(int(ev_v.get("year", 2026))).has(npc_id):
+			v_choices.append({"id": "m8_winter_deliver", "label": "派送冬夜星夜礼物"})
+		elif ev_vid == "spring_festival" and not seasonal_events.get_effective_spring_greeted_vids(int(ev_v.get("lunar_year", int(ev_v.get("year", 2026))))).has(npc_id):
+			v_choices.append({"id": "m8_spring_greet", "label": "新春拜年送吉祥祝福"})
+		v_choices.append({"id": "gift", "label": "送你一份礼物"})
+		v_choices.append({"id": "house", "label": "去参观你家"})
+		v_choices.append({"id": "roster", "label": "查看伙伴名录"})
 		ui_root.open_dialogue([{"speaker_id": npc_id, "text": line, "choices": v_choices}], func(cid: String) -> void:
 			if cid == "gift":
 				# Open gift picker BEFORE releasing dialogue claim so player priority stays unbroken across transition!
@@ -2581,7 +2945,11 @@ func _talk_to_npc(npc_id: String) -> void:
 				release_villager_for_player(npc_id, player_gen)
 			else:
 				release_villager_for_player(npc_id, player_gen)
-				if cid == "house": _on_visit_villager_house(npc_id)
+				if cid == "m8_pumpkin_candy": trade_pumpkin_candy_op(npc_id, "item_candy")
+				elif cid == "m8_harvest_barter": barter_feast_ingredient_op(npc_id)
+				elif cid == "m8_winter_deliver": deliver_winter_gift_op(npc_id)
+				elif cid == "m8_spring_greet": greet_spring_villager_op(npc_id)
+				elif cid == "house": _on_visit_villager_house(npc_id)
 				elif cid == "roster": ui_root.open_villagers(npc_id)
 		)
 		return
@@ -2806,7 +3174,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			"learn_recipe":
 				return diy.learn_card_from_pocket(pockets, slot_idx, nook_miles)
 			"open_present":
-				return sky_gifts.open_present(slot_idx, pockets, wallet, diy, db, session.world_seed)
+				return sky_gifts.open_present(slot_idx, pockets, wallet, diy, db, session.world_seed, seasonal_events, clock)
 			"scatter_bait":
 				var dt_b := clock.get_datetime()
 				return fishing.scatter_bait(pc, fdir, _active_outdoor_map(), pockets, db, clock.hemisphere, int(dt_b.get("month", 6)), int(dt_b.get("hour", 10)), is_currently_raining(), session.world_seed)
@@ -3238,6 +3606,7 @@ func _m3_bundle() -> Dictionary:
 		"farming": farming,
 		"gyroids": gyroids,
 		"cafe": cafe,
+		"seasonal_events": seasonal_events,
 		"player_cell": get_player_cell(),
 		"npc_cells": _collect_active_npc_cells(),
 	}
@@ -3450,6 +3819,9 @@ func _on_shop_buy_limited(idx: int) -> void:
 
 
 func _on_shop_buy_cabinet(item_id: String, qty: int) -> void:
+	if item_id == "item_candy" and seasonal_events != null:
+		buy_october_candy_op()
+		return
 	_guard_clock_before_economic_op()
 	var hr := int(clock.get_datetime().get("hour", 10))
 	var cur_dk := clock.get_current_day_key()
@@ -4181,12 +4553,15 @@ func _on_recruit_villager(vid: String) -> void:
 
 
 func _clear_outdoor_critter_runtime() -> void:
-	## Clears transient outdoor fish shadows, active bobber cast, bugs & hostile pursuits when switching islands!
+	## Clears transient outdoor fish shadows, active bobber cast, bugs, petals, fireworks & hostile pursuits when switching islands!
 	if fishing != null:
 		fishing.reset_runtime()
 	if bugs != null:
 		bugs.active_bugs.clear()
 		bugs.clear_hostile_pursuits()
+	if seasonal_events != null:
+		seasonal_events.active_petals.clear()
+		seasonal_events.live_bursts.clear()
 
 
 func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
@@ -4259,7 +4634,7 @@ func return_from_mystery_tour() -> Dictionary:
 	# P1-01: Atomically build houses for any villagers recruited on Mystery Island now that main tile_map is unfenced!
 	if villagers != null and not session.read_only:
 		var s_res := session.commit_op("system", "settle_tour_recruits", func() -> Dictionary:
-			var moved_vids := villagers.settle_pending_sold_plots(tile_map, db)
+			var moved_vids := villagers.settle_pending_sold_plots(tile_map, db, clock.get_current_day_key() if clock != null else -1)
 			return {"ok": true, "moved_in": moved_vids}
 		)
 		var moved_out: Array = s_res.get("moved_in", []) as Array if bool(s_res.get("ok", false)) else []
@@ -4283,6 +4658,8 @@ func return_from_mystery_tour() -> Dictionary:
 		_sync_m6_concert_stage(true)
 		world_props.sync_active_props(acre, 1, true)
 		world_props.sync_m5_world_effects(diving, designs)
+		if seasonal_events != null and clock != null:
+			world_props.sync_m8_festival_props(seasonal_events.evaluate_active_event(clock, db), seasonal_events, designs, clock.get_season_id())
 	if ui_root != null and ui_root.hud != null:
 		ui_root.hud.tile_map = tile_map
 		ui_root.hud.rebuild_minimap_texture()
@@ -4366,6 +4743,11 @@ func _get_visitors_today_ids() -> Array[String]:
 			out.append(vid)
 	if concert != null and concert.is_xian_on_plaza(cur_dk, hw_dk, hr, clock.is_clock_rolled_back(), _live_song_steps_left > 0) and not out.has("musician_xian"):
 		out.append("musician_xian")
+	if seasonal_events != null:
+		var sev_ev := seasonal_events.evaluate_active_event(clock, db)
+		var sh_id := String(sev_ev.get("host_id", ""))
+		if bool(sev_ev.get("active", false)) and not bool(sev_ev.get("rolled_back", false)) and not sh_id.is_empty() and not (sh_id in ["steward_mai", "secretary_kui"]) and not out.has(sh_id):
+			out.append(sh_id)
 	return out
 
 
@@ -5392,6 +5774,7 @@ func finish_live_concert_op() -> Dictionary:
 	return res
 
 
+
 func register_jukebox_record_op(pocket_slot: int) -> Dictionary:
 	var res := session.commit_op("player", "register_jukebox_record", func() -> Dictionary:
 		return concert.register_record_from_pocket(pocket_slot, pockets, db)
@@ -5830,6 +6213,7 @@ func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: Str
 	return res
 
 
+
 func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
 	if mystery_tour != null and mystery_tour.is_active:
 		return {"ok": false, "reason": "not_in_cafe"}
@@ -5858,4 +6242,450 @@ func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
 		if ui_root.cafe_modal != null:
 			ui_root.cafe_modal.set_status(emsg)
 		ui_root.show_toast(emsg)
+	return res
+
+
+# ==============================================================================
+# Milestone M8: Year-Round 8 Seasonal Events Transactional Operations & Runtime
+# ==============================================================================
+
+func _tick_m8_seasonal_runtime(delta: float, on_tour_live: bool) -> void:
+	if seasonal_events == null or clock == null or on_tour_live:
+		return
+	var ev := seasonal_events.evaluate_active_event(clock, db)
+	var po := tile_map.get_plaza_origin() if tile_map != null else Vector2i(52, 42)
+	var pcw := tile_map.cell_center_world(po.x + 3, po.y + 2) if tile_map != null else Vector3.ZERO
+	var ppos := player_actor.current_anchor_pos if player_actor != null else pcw
+	var tr := seasonal_events.tick_runtime(delta, clock, ppos, pcw, designs)
+	if bool(tr.get("derby_expired", false)):
+		settle_seasonal_derby_op()
+	if world_props != null:
+		world_props.sync_m8_festival_props(ev, seasonal_events, designs, clock.get_season_id())
+		world_props.tick_m8_festival_fx(delta, seasonal_events, designs)
+	if ui_root != null and ui_root.hud != null and seasonal_events.derby_active:
+		ui_root.hud.queue_redraw()
+
+
+func _is_main_island_outdoor() -> bool:
+	var on_tour := (mystery_tour != null and mystery_tour.is_active)
+	var indoor := (interior_stage != null and interior_stage.is_active)
+	return (not on_tour) and (not indoor)
+
+
+func _m8_feedback(ok: bool, text: String, item_id: String = "", delivered_to: String = "") -> void:
+	if ui_root != null:
+		ui_root.set_event_feedback(ok, text, item_id, delivered_to)
+
+
+func start_seasonal_derby_op(kind: String) -> Dictionary:
+	if not _is_main_island_outdoor():
+		var r_blk := {"ok": false, "reason": "must_be_main_island_outdoor"}
+		_m8_feedback(false, "请回到主岛广场再开启计时赛哦")
+		return r_blk
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_start_derby", func() -> Dictionary:
+		return seasonal_events.start_derby(kind, clock, wallet)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			ui_root.close_all_modals()
+			ui_root.show_toast("3 分钟计时赛正式开始！钓起 3 次以上额外 +2 分！" if kind == "fish" else "3 分钟捕虫赛正式开始！捕捉 3 次以上额外 +2 分！")
+			ui_root.refresh_all_views()
+		else:
+			var rr := String(res.get("reason", ""))
+			var msg := "赛会箱已满 40 件，请先出售或取回" if rr == "derby_box_full" else ("当前时钟异常，无法开启赛会" if rr == "clock_rolled_back" else "赛会未开放或铃钱不足 500")
+			_m8_feedback(false, msg)
+	return res
+
+
+func settle_seasonal_derby_op() -> Dictionary:
+	if mystery_tour != null and mystery_tour.is_active:
+		return {"ok": false, "reason": "must_be_main_island"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_settle_derby", func() -> Dictionary:
+		return seasonal_events.settle_derby_round(clock, pockets, mailbox, db)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("success", self)
+		_m8_feedback(true, "赛会结算：本轮 +%d 分（累计 %d 分）！" % [int(res.get("points_earned", 0)), int(res.get("lifetime", 0))])
+		ui_root.refresh_all_views()
+	return res
+
+
+func redeem_seasonal_swag_op(kind: String) -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场再兑换赛会限定礼")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_redeem_swag", func() -> Dictionary:
+		return seasonal_events.redeem_derby_swag(kind, clock, session.world_seed, pockets, mailbox, db)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var iid := String(res.get("item_id", ""))
+			var del := String(res.get("delivered_to", "pockets"))
+			var nm := db.get_item_name(iid)
+			_m8_feedback(true, "兑换成功：「%s」已送达%s！" % [nm, "信箱" if del == "mailbox" else "口袋"], iid, del)
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "积分不足 10 分或活动已结束")
+	return res
+
+
+func empty_seasonal_derby_box_op(kind: String, mode: String = "sell_premium") -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场再处理赛会箱")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_empty_derby_box", func() -> Dictionary:
+		return seasonal_events.empty_derby_box(kind, mode, pockets, wallet, db, trees.native_fruit, clock)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			if mode == "sell_premium":
+				_m8_feedback(true, "1.5 倍高价售出 %d 件，入账 %d 铃钱！" % [int(res.get("count", 0)), int(res.get("bells", 0))])
+			else:
+				_m8_feedback(true, "已取回 %d 件收获至口袋（箱内余 %d 件）！" % [int(res.get("moved", 0)), int(res.get("remaining", 0))])
+			ui_root.refresh_all_views()
+		else:
+			var rr := String(res.get("reason", ""))
+			var msg := "钱包与存款已达上限，物品已安全保留在赛会箱" if rr == "wallet_and_abd_full" else ("口袋已满，腾出空位后再取回哦" if rr == "pocket_full" else ("时钟回拨期间暂不支持高价售出" if rr == "clock_rolled_back" else "赛会箱里暂无收获"))
+			_m8_feedback(false, msg)
+	return res
+
+
+func draw_firework_raffle_op() -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场参加花火抽签")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_draw_raffle", func() -> Dictionary:
+		return seasonal_events.draw_firework_raffle(clock, session.world_seed, wallet, pockets, mailbox, db)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var iid := String(res.get("item_id", ""))
+			var del := String(res.get("delivered_to", "pockets"))
+			_m8_feedback(true, "抽中仲夏好礼：「%s」已入%s！" % [db.get_item_name(iid), "信箱" if del == "mailbox" else "口袋"], iid, del)
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "抽签需 500 铃钱且仅在花火大会期间开放")
+	return res
+
+
+func set_firework_queue_op(slot_indices: Array) -> Dictionary:
+	if mystery_tour != null and mystery_tour.is_active:
+		_m8_feedback(false, "请回到主岛后再调整烟花队列")
+		return {"ok": false, "reason": "must_be_main_island"}
+	var res := session.commit_op("player", "m8_set_firework_queue", func() -> Dictionary:
+		return seasonal_events.set_firework_queue(slot_indices, designs)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			_m8_feedback(true, "已装填 %d 发自制图案礼花入夜空队列！" % (res.get("firework_queue", []) as Array).size())
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "装填失败：请先选择有效自制图案")
+	return res
+
+
+func buy_october_candy_op() -> Dictionary:
+	if mystery_tour != null and mystery_tour.is_active:
+		return {"ok": false, "reason": "must_be_main_island"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_buy_candy", func() -> Dictionary:
+		return seasonal_events.buy_october_candy(clock, wallet, pockets, town_hall)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			ui_root.show_toast("购得今日限定「秋夜水果硬糖」（每日限 1 颗）！")
+			ui_root.refresh_all_views()
+		else:
+			ui_root.show_toast("今日水果硬糖已购完、铃钱不足或不在十月")
+	return res
+
+
+func trade_pumpkin_candy_op(target_id: String, give_item_id: String = "item_candy") -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场参加秋夜南瓜节")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_trade_pumpkin", func() -> Dictionary:
+		return seasonal_events.trade_pumpkin_candy(target_id, give_item_id, clock, session.world_seed, pockets, mailbox, db, villagers)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var iid := String(res.get("reward_item", ""))
+			var del := String(res.get("delivered_to", "pockets"))
+			var extra := "，并习得新表情！" if not String(res.get("reaction_unlocked", "")).is_empty() else ""
+			_m8_feedback(true, "收获回礼：「%s」已入%s%s" % [db.get_item_name(iid), "信箱" if del == "mailbox" else "口袋", extra], iid, del)
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "口袋缺少对应糖果或不在秋夜南瓜节时段")
+	return res
+
+
+func submit_harvest_course_op(course_id: String) -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场丰收厨房呈交食材")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_harvest_course", func() -> Dictionary:
+		return seasonal_events.submit_harvest_course(course_id, clock, pockets, diy, mailbox, db, nook_miles)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var riid := String(res.get("reward_item", ""))
+			var del := String(res.get("delivered_to", "pockets"))
+			var del_zh := "信箱" if del == "mailbox" else "口袋"
+			var msg_h := "佳肴呈上（%d/4）！回礼「%s」已入%s" % [int(res.get("courses_done", 0)), db.get_item_name(riid), del_zh]
+			if bool(res.get("grand_complete", false)):
+				var g_iid := String(res.get("grand_bonus_item", "furn_harvest_feast_table"))
+				var g_del := String(res.get("grand_bonus_delivered_to", "pockets"))
+				var g_del_zh := "信箱" if g_del == "mailbox" else "口袋"
+				if del == g_del:
+					msg_h = "四道全席圆满！「%s」与「%s」均已入%s，解锁 4 款丰收配方！" % [db.get_item_name(riid), db.get_item_name(g_iid), del_zh]
+				else:
+					msg_h = "四道全席圆满！「%s」已入%s，「%s」已入%s，解锁 4 款丰收配方！" % [db.get_item_name(riid), del_zh, db.get_item_name(g_iid), g_del_zh]
+			_m8_feedback(true, msg_h, riid, del)
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "还缺少部分丰收食材，可点「向伙伴换食材」或去田海收集")
+	return res
+
+
+func barter_feast_ingredient_op(vid: String = "") -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛再与伙伴交换食材")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var target_v := vid
+	if target_v.is_empty() and villagers != null and not villagers.roster.is_empty():
+		target_v = String(villagers.roster.keys()[0])
+	if target_v.is_empty():
+		target_v = "starter_uchi"
+	var offer_slot := -1
+	var fallback_slot := -1
+	for si in range(pockets.slots.size()):
+		var sd := pockets.get_slot(si)
+		if not sd.is_empty() and db.get_item_category(String(sd.get("id", ""))) in ["fish", "sea", "fruit", "crop"]:
+			if int(sd.get("qty", 1)) == 1:
+				offer_slot = si
+				break
+			if fallback_slot < 0:
+				fallback_slot = si
+	if offer_slot < 0:
+		offer_slot = fallback_slot
+	if offer_slot < 0:
+		_m8_feedback(false, "口袋里需要 1 份鱼类、水果或农作物才能换取食材")
+		return {"ok": false, "reason": "need_ingredient_offer"}
+	var res := session.commit_op("player", "m8_barter_feast", func() -> Dictionary:
+		return seasonal_events.barter_feast_ingredient(target_v, offer_slot, clock, session.world_seed, pockets, db)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var got := String(res.get("received_item", ""))
+			_m8_feedback(true, "交换成功！换得「%s」（%s）" % [db.get_item_name(got), String(res.get("tip", ""))], got, "pockets")
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "口袋已满或当前不在丰收感恩宴时段")
+	return res
+
+
+func claim_winter_gift_sack_op() -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场向雪铃领取礼物袋")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_claim_winter_sack", func() -> Dictionary:
+		return seasonal_events.claim_winter_gift_sack(clock, pockets, mailbox)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var del := String(res.get("delivered_to", "pockets"))
+			_m8_feedback(true, "已领到「雪铃星夜礼物袋」（入%s），点击下方伙伴即可派礼！" % ("信箱" if del == "mailbox" else "口袋"), "item_magic_gift_sack", del)
+			ui_root.refresh_all_views()
+		else:
+			var rr := String(res.get("reason", ""))
+			_m8_feedback(false, "今年礼物袋已领取，请检查口袋或信箱" if rr == "sack_already_claimed" else "当前不在冬夜赠礼节时段")
+	return res
+
+
+func deliver_winter_gift_op(vid: String) -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛再派送冬夜礼物")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_deliver_winter_gift", func() -> Dictionary:
+		return seasonal_events.deliver_winter_gift_to_villager(vid, maxi(1, villagers.roster.size()), clock, pockets, diy, mailbox, db, nook_miles, villagers.roster)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var rew_arr: Array = res.get("rewards", []) as Array
+			var first_rew := String(rew_arr[rew_arr.size() - 1]) if not rew_arr.is_empty() else ""
+			var extra := " 获赠「%s」！" % db.get_item_name(first_rew) if not first_rew.is_empty() else ""
+			_m8_feedback(true, "已送达给 %s（%d/%d）！%s" % [db.get_npc_name(vid), int(res.get("delivered_count", 0)), int(res.get("target_count", 1)), extra], first_rew)
+			ui_root.refresh_all_views()
+		else:
+			var rr := String(res.get("reason", ""))
+			var msg := "请先领取「雪铃星夜礼物袋」再派礼哦" if rr == "missing_gift_sack" else ("这位伙伴已经收到过礼物啦" if rr == "already_delivered_to_villager" else "无法派送礼物")
+			_m8_feedback(false, msg)
+	return res
+
+
+func claim_dec25_stocking_op() -> Dictionary:
+	if mystery_tour != null and mystery_tour.is_active:
+		_m8_feedback(false, "请回到主岛再开启壁挂长袜")
+		return {"ok": false, "reason": "must_be_main_island"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_claim_dec25_stocking", func() -> Dictionary:
+		return seasonal_events.claim_dec25_stocking(clock, pockets, mailbox)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			_m8_feedback(true, "开启壁挂长袜：获得「雪铃纪念相框」与「星铃八音雪花球」！", "toy_winter_music_box")
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "请于 12 月 25 日完成前日派礼后再开启壁挂长袜")
+	return res
+
+
+func claim_nye_party_pack_op() -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场领取跨年应援包")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_claim_nye_pack", func() -> Dictionary:
+		return seasonal_events.claim_nye_party_pack(clock, pockets, mailbox)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			_m8_feedback(true, "已领到「跨年荧光应援棒」与「气泡苹果饮」！", "item_glow_lightstick")
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "今年跨年应援包已领取")
+	return res
+
+
+func buy_nye_silk_hat_op() -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场购买丝绸礼帽")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_buy_nye_hat", func() -> Dictionary:
+		return seasonal_events.buy_nye_silk_hat(clock, wallet, pockets, mailbox)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var del := String(res.get("delivered_to", "pockets"))
+			_m8_feedback(true, "购得「跨年星辰丝绸礼帽」已入%s！" % ("信箱" if del == "mailbox" else "口袋"), "hat_nye_silk_top", del)
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "铃钱不足 500 或不在跨年时段")
+	return res
+
+
+func claim_nye_midnight_toast_op() -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场共迎新年零点")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_claim_nye_toast", func() -> Dictionary:
+		return seasonal_events.claim_midnight_new_year_toast(clock, wallet, pockets, mailbox, villagers)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var del := String(res.get("delivered_to", "pockets"))
+			_m8_feedback(true, "%d 新年快乐！+1,000 里数、干杯表情与金色拱门已入%s！" % [int(res.get("celebration_year", 2027)), "信箱" if del == "mailbox" else "口袋"], "furn_new_year_arch", del)
+			ui_root.refresh_all_views()
+		else:
+			var rr := String(res.get("reason", ""))
+			var msg := "今年新年举杯礼已领取" if rr == "toast_already_claimed" else ("里数已达上限，请先消费部分里数" if rr == "miles_cap_reached" else "请待零点钟声敲响后再点击举杯哦")
+			_m8_feedback(false, msg)
+	return res
+
+
+func claim_spring_red_envelope_op() -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛晴风广场领取压岁红封")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_claim_spring_envelope", func() -> Dictionary:
+		return seasonal_events.claim_spring_red_envelope(clock, wallet, pockets, mailbox)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			_m8_feedback(true, "%s大吉！已领 1,688 吉利铃钱、压岁红封与红金宫灯！" % String(res.get("lunar_label", "新春")), "item_red_envelope")
+			ui_root.refresh_all_views()
+		else:
+			var rr := String(res.get("reason", ""))
+			var msg := "今年新春压岁红封已领取" if rr == "red_envelope_already_claimed" else ("钱包与存款已满，请先整理再领压岁钱" if rr == "wallet_and_abd_full" else "请于农历除夕至正月初三来领压岁红封")
+			_m8_feedback(false, msg)
+	return res
+
+
+func greet_spring_villager_op(vid: String) -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛向伙伴拜年送福")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_greet_spring_villager", func() -> Dictionary:
+		return seasonal_events.greet_spring_villager(vid, maxi(1, villagers.roster.size()), clock, session.world_seed, wallet, pockets, mailbox, db, villagers, villagers.roster)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var riid := String(res.get("reward_item", ""))
+			var del := String(res.get("delivered_to", "pockets"))
+			var extra := " 全岛拜年圆满！解锁「新春迎福大牌楼」+1,000 里数与「拱手作揖」！" if not String(res.get("reaction_unlocked", "")).is_empty() else ""
+			_m8_feedback(true, "向 %s 拜年成功（%d/%d），获回礼「%s」（入%s）！%s" % [db.get_npc_name(vid), int(res.get("greeted_count", 0)), int(res.get("target_count", 1)), db.get_item_name(riid), "信箱" if del == "mailbox" else "口袋", extra], riid, del)
+			ui_root.refresh_all_views()
+		else:
+			var rr := String(res.get("reason", ""))
+			var msg := "今年已向这位伙伴拜过年啦" if rr == "already_greeted_villager" else ("里数已达上限，请先消费部分里数" if rr == "miles_cap_reached" else "当前不在迎春灯会拜年时段")
+			_m8_feedback(false, msg)
+	return res
+
+
+func draw_spring_fair_op() -> Dictionary:
+	if not _is_main_island_outdoor():
+		_m8_feedback(false, "请回到主岛广场逛新春年货亭")
+		return {"ok": false, "reason": "must_be_main_island_outdoor"}
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "m8_draw_spring_fair", func() -> Dictionary:
+		return seasonal_events.draw_spring_fair(clock, session.world_seed, wallet, pockets, mailbox, db)
+	)
+	if ui_root != null:
+		if bool(res.get("ok", false)):
+			var iid := String(res.get("item_id", ""))
+			var del := String(res.get("delivered_to", "pockets"))
+			_m8_feedback(true, "喜抽新春年货：「%s」已入%s！" % [db.get_item_name(iid), "信箱" if del == "mailbox" else "口袋"], iid, del)
+			ui_root.refresh_all_views()
+		else:
+			_m8_feedback(false, "新春年货抽签需 500 铃钱且仅在春节期间开放")
+	return res
+
+
+func delete_design_slot_op(design_id: String) -> Dictionary:
+	var res := session.commit_op("player", "delete_design_slot", func() -> Dictionary:
+		var idx := -1
+		for i in range(designs.slots.size()):
+			if String((designs.slots[i] as Dictionary).get("id", "")) == design_id:
+				idx = i
+				break
+		var dr := designs.delete_slot(design_id, closet, tile_map)
+		if bool(dr.get("ok", false)) and seasonal_events != null and idx >= 0:
+			seasonal_events.on_design_slot_deleted(idx, designs.slots.size())
+		return dr
+	)
+	if bool(res.get("ok", false)):
+		if terrain_chunks != null:
+			terrain_chunks.sync_grid_data_texture()
+			var pc_d := get_player_cell()
+			terrain_chunks.set_active_window(IsleTileMapScript.cell_to_acre(pc_d.x, pc_d.y), 1, true)
+		if world_props != null:
+			world_props.sync_m5_world_effects(diving, designs)
+		if ui_root != null:
+			ui_root.refresh_all_views()
 	return res

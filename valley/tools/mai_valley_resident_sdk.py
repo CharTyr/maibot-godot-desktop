@@ -557,6 +557,44 @@ class MaiValleyResidentClient:
             args["note"] = str(note)
         return self.action_submit("gift_player", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
 
+    def place_item(
+        self,
+        item_id: str,
+        cx: int,
+        cz: int,
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        if isinstance(cx, bool) or isinstance(cz, bool) or not isinstance(cx, int) or not isinstance(cz, int):
+            raise ValueError("cx and cz must be strict integers")
+        return self.action_submit(
+            "place_item",
+            {"item_id": str(item_id), "cx": cx, "cz": cz},
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
+            queue_mode="replace",
+        )
+
+    def celebrate_event(
+        self,
+        style: str = "cheer",
+        *,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        return self.action_submit(
+            "celebrate_event",
+            {"style": str(style)},
+            request_id=request_id,
+            epoch=epoch,
+            lease_id=lease_id,
+            queue_mode="replace",
+        )
+
 
 if __name__ == "__main__":
     import argparse

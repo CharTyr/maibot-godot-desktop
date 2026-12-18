@@ -369,7 +369,8 @@ func swing_net(
 	critterpedia: IsleCritterpediaScript,
 	nook_miles: IsleNookMilesScript,
 	date_str: String,
-	world_seed: int
+	world_seed: int,
+	skip_pocket_add: bool = false
 ) -> Dictionary:
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	if String(eq.get("tool_kind", "")) != "net":
@@ -431,9 +432,10 @@ func swing_net(
 	elif vr > 0.72:
 		variant = "amber_sheen"
 
+	var bug_meta := {"cm": cm_val}
 	var kept := false
-	if pockets.can_add(bid, 1, variant, {"cm": cm_val}):
-		pockets.add_item(bid, 1, -1, variant, {"cm": cm_val})
+	if not skip_pocket_add and pockets.can_add(bid, 1, variant, bug_meta):
+		pockets.add_item(bid, 1, -1, variant, bug_meta)
 		kept = true
 	var log_res := critterpedia.record_catch(bid, "bug", cm_val, date_str, variant, nook_miles) if critterpedia != null else {}
 	var dur := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
@@ -445,6 +447,8 @@ func swing_net(
 		"name": bname,
 		"cm": cm_val,
 		"variant": variant,
+		"bug_meta": bug_meta,
+		"sell_price": db.get_sell_price(bid) if db != null else int(bdef.get("price", 160)),
 		"catch_quip": quip,
 		"catch_pos": catch_pos,
 		"was_wasp_swarm": was_swarm,

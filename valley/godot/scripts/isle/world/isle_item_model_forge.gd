@@ -10,8 +10,10 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
 const ValleyPropForgeScript = preload("res://scripts/valley_prop_forge.gd")
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const IsleCritter3DSculptScript = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
 const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
+const IslePlant3DScript = preload("res://scripts/isle/world/isle_plant_3d.gd")
 
 
 static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = null) -> String:
@@ -374,6 +376,8 @@ static func _try_build_curated_catalog_upgrade(
 static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: ValleyCatalog = null, variant_override: String = "", item_meta: Dictionary = {}) -> Node3D:
 	var root := Node3D.new()
 	root.name = "Model_%s" % item_id
+	if catalog != null:
+		IsleCritter3DSculptScript.register_catalog(catalog)
 	var idef: Dictionary = db.get_item(item_id) if db != null else {}
 
 	# 0. Character-adjacent assets (ALL critters: fish/bugs/sea, ALL handheld tools & festival hand props,
@@ -443,13 +447,13 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	# 3. Sculpted procedural 3D models ONLY for items without a dedicated block_catalog .glb!
 	match item_id:
 		"fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry", "fruit_orange", "fruit_coconut":
-			_build_fruit(root, item_id)
+			_build_fruit(root, item_id, catalog)
 			return root
 		"tree_branch":
-			_build_branch(root)
+			_build_branch(root, catalog)
 			return root
 		"weed_clump":
-			_build_weed(root)
+			_build_weed(root, catalog)
 			return root
 		"wood_soft", "wood_normal", "wood_hard":
 			_build_wood_bundle(root, item_id)
@@ -467,7 +471,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			_build_shell(root, item_id)
 			return root
 		"forage_pine_mushroom", "forage_chanterelle", "forage_moss_cap", "forage_pinecone", "forage_acorn", "forage_river_pebble", "forage_driftwood", "forage_wild_berry":
-			_build_lake_forage(root, item_id)
+			_build_lake_forage(root, item_id, catalog)
 			return root
 		"bells_bag_1000", "bells_bag_10000", "bells_bag_99000":
 			_build_bells_bag(root, item_id)
@@ -524,7 +528,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			_build_fence(root, true)
 			return root
 		"turnip", "turnip_spoiled":
-			_build_turnip(root, item_id == "turnip_spoiled")
+			_build_turnip(root, item_id == "turnip_spoiled", catalog)
 			return root
 		"customization_kit":
 			_build_custom_kit(root, catalog)
@@ -554,7 +558,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			_build_star_fragment(root, "zodiac")
 			return root
 		"flower_lily_of_valley":
-			_build_lily_of_valley(root, false)
+			_build_lily_of_valley(root, false, catalog)
 			return root
 		"hha_pennant", "hha_plaque_bronze", "hha_plaque_silver", "hha_plaque_gold", "hha_trophy_bronze", "hha_trophy_silver", "hha_trophy_gold":
 			_build_hha_award(root, item_id)
@@ -575,7 +579,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			_build_nautical_furniture(root, item_id)
 			return root
 		"furn_mushroom_lamp", "furn_pinecone_lantern", "furn_moss_stepping_stones", "furn_driftwood_bench", "furn_lakeside_creel", "furn_firewood_rack":
-			_build_lake_furniture(root, item_id)
+			_build_lake_furniture(root, item_id, catalog)
 			return root
 		"ing_fresh_fish_fillet", "ing_fresh_seafood_meat", "spoiled_food", "compost_mulch", "furn_retro_fridge", "furn_garden_planter_box", "furn_terracotta_flowerpot":
 			_build_ecology_item(root, item_id, catalog)
@@ -584,7 +588,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			_build_tailor_prop(root, item_id)
 			return root
 		"seed_rose_red", "seed_tulip_yellow", "seed_cosmos_white", "sapling_hardwood", "sapling_cedar", "potted_tree":
-			_build_seed_or_sapling(root, item_id, item_meta)
+			_build_seed_or_sapling(root, item_id, item_meta, catalog)
 			return root
 		"furn_kitchen_stove":
 			_build_kitchen_stove(root)
@@ -634,13 +638,13 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		_build_specimen_trophy(root, item_id, idef, db, catalog)
 		return root
 	if item_id.begins_with("flower_"):
-		_build_mendelian_flower(root, item_id, item_meta, false)
+		_build_mendelian_flower(root, item_id, item_meta, false, catalog)
 		return root
 	if item_id.begins_with("seed_") or item_id.begins_with("start_"):
-		_build_m7_seed_or_start(root, item_id, idef)
+		_build_m7_seed_or_start(root, item_id, idef, catalog)
 		return root
 	if item_id.begins_with("crop_"):
-		_build_harvested_crop(root, item_id)
+		_build_harvested_crop(root, item_id, catalog)
 		return root
 	if item_id.begins_with("food_"):
 		_build_food_prep_bag(root, item_id)
@@ -648,7 +652,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	if item_id.begins_with("rug_"):
 		_build_rug(root)
 		return root
-	if _try_build_m8_seasonal_item(root, item_id, idef):
+	if _try_build_m8_seasonal_item(root, item_id, idef, catalog):
 		return root
 	if item_id.begins_with("dish_"):
 		_build_cooked_dish(root, item_id)
@@ -672,7 +676,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"furn_desk_lamp":
 			_build_camp_lantern(root)
 		"furn_potted_plant":
-			_build_potted_plant(root)
+			_build_potted_plant(root, catalog)
 		"furn_tea_set":
 			_build_tea_set(root)
 		"furn_bookshelf":
@@ -683,49 +687,16 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	return root
 
 
-static func _build_fruit(root: Node3D, item_id: String) -> void:
-	match item_id:
-		"fruit_apple":
-			_add_sphere(root, Vector3(0.0, 0.26, 0.0), 0.26, Color("#D9534B"))
-			_add_box(root, Vector3(0.0, 0.54, 0.0), Vector3(0.07, 0.16, 0.07), Color("#6E4B32"))
-			_add_box(root, Vector3(0.14, 0.54, 0.04), Vector3(0.20, 0.07, 0.12), Color("#6AAE4F"), Vector3(0.0, 0.2, 0.35))
-		"fruit_pear":
-			_add_sphere(root, Vector3(0.0, 0.22, 0.0), 0.24, Color("#B4CF5E"))
-			_add_sphere(root, Vector3(0.0, 0.42, 0.0), 0.16, Color("#C6DC72"))
-			_add_box(root, Vector3(0.0, 0.60, 0.0), Vector3(0.06, 0.14, 0.06), Color("#6E4B32"))
-			_add_box(root, Vector3(0.12, 0.58, 0.0), Vector3(0.16, 0.06, 0.10), Color("#62A448"), Vector3(0.0, 0.0, 0.3))
-		"fruit_peach":
-			_add_sphere(root, Vector3(-0.06, 0.26, 0.0), 0.22, Color("#F49AA4"))
-			_add_sphere(root, Vector3(0.06, 0.26, 0.0), 0.22, Color("#F9B4BC"))
-			_add_box(root, Vector3(0.0, 0.50, 0.0), Vector3(0.18, 0.07, 0.12), Color("#6AB052"), Vector3(0.0, 0.3, 0.25))
-		"fruit_cherry":
-			_add_sphere(root, Vector3(-0.15, 0.18, 0.04), 0.16, Color("#CC3E4E"))
-			_add_sphere(root, Vector3(0.15, 0.16, -0.04), 0.16, Color("#DF4E5E"))
-			_add_box(root, Vector3(-0.08, 0.40, 0.02), Vector3(0.05, 0.34, 0.05), Color("#5E8C44"), Vector3(0.0, 0.0, -0.35))
-			_add_box(root, Vector3(0.08, 0.38, -0.02), Vector3(0.05, 0.34, 0.05), Color("#5E8C44"), Vector3(0.0, 0.0, 0.35))
-			_add_box(root, Vector3(0.14, 0.56, 0.0), Vector3(0.18, 0.07, 0.10), Color("#74B858"), Vector3(0.0, 0.0, 0.2))
-		"fruit_orange":
-			_add_sphere(root, Vector3(0.0, 0.26, 0.0), 0.26, Color("#EE9638"))
-			_add_box(root, Vector3(0.0, 0.52, 0.0), Vector3(0.12, 0.06, 0.12), Color("#589242"))
-			_add_box(root, Vector3(0.14, 0.54, 0.0), Vector3(0.18, 0.06, 0.10), Color("#6EB252"), Vector3(0.0, 0.2, 0.3))
-		"fruit_coconut":
-			_add_sphere(root, Vector3(0.0, 0.28, 0.0), 0.28, Color("#7A5236"))
-			_add_sphere(root, Vector3(0.08, 0.36, 0.20), 0.05, Color("#3E2820"))
-			_add_sphere(root, Vector3(-0.08, 0.36, 0.20), 0.05, Color("#3E2820"))
-			_add_sphere(root, Vector3(0.0, 0.24, 0.22), 0.05, Color("#3E2820"))
+static func _build_fruit(root: Node3D, item_id: String, catalog: ValleyCatalog = null) -> void:
+	IslePlant3DScript.build_fruit(root, item_id, catalog, false)
 
 
-static func _build_branch(root: Node3D) -> void:
-	_add_box(root, Vector3(0.0, 0.16, 0.0), Vector3(0.84, 0.12, 0.12), Color("#94643E"), Vector3(0.0, 0.35, 0.18))
-	_add_box(root, Vector3(0.16, 0.26, 0.12), Vector3(0.38, 0.09, 0.09), Color("#A8764C"), Vector3(0.0, -0.55, 0.42))
-	_add_box(root, Vector3(-0.22, 0.22, -0.10), Vector3(0.28, 0.08, 0.08), Color("#805332"), Vector3(0.0, 0.9, 0.30))
+static func _build_branch(root: Node3D, catalog: ValleyCatalog = null) -> void:
+	IslePlant3DScript.build_branch(root, catalog)
 
 
-static func _build_weed(root: Node3D) -> void:
-	_add_box(root, Vector3(-0.14, 0.24, 0.06), Vector3(0.14, 0.46, 0.08), Color("#5B9848"), Vector3(0.0, 0.4, 0.28))
-	_add_box(root, Vector3(0.14, 0.28, -0.04), Vector3(0.14, 0.54, 0.08), Color("#78B458"), Vector3(0.0, -0.3, -0.24))
-	_add_box(root, Vector3(0.0, 0.22, 0.12), Vector3(0.15, 0.40, 0.08), Color("#4E863E"), Vector3(-0.22, 0.1, 0.0))
-	_add_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.36, 0.12, 0.30), Color("#6AA24E"))
+static func _build_weed(root: Node3D, catalog: ValleyCatalog = null) -> void:
+	IslePlant3DScript.build_weed(root, catalog)
 
 
 static func _build_wood_bundle(root: Node3D, item_id: String) -> void:
@@ -797,73 +768,15 @@ static func _build_shell(root: Node3D, item_id: String) -> void:
 			_add_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.46, 0.10, 0.14), Color("#B88B72"))
 
 
-static func _build_lake_forage(root: Node3D, item_id: String) -> void:
-	## Sculpted, unmistakable low-poly 3D models for all 8 Lake District exclusive forageables
-	## (shared by live 3D ground spawns & 3D-baked pocket thumbnails; strictly zero pure black).
-	match item_id:
-		"forage_pine_mushroom":
-			# Plump creamy stalk + rich chestnut-brown domed pine mushroom cap + side bud
-			_add_box(root, Vector3(0.0, 0.22, 0.0), Vector3(0.24, 0.44, 0.24), Color("#EFE4CE"))
-			_add_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.56, 0.24, 0.56), Color("#8B5A3C"))
-			_add_box(root, Vector3(0.0, 0.62, 0.0), Vector3(0.38, 0.12, 0.38), Color("#A46E4B"))
-			_add_box(root, Vector3(0.26, 0.14, 0.14), Vector3(0.14, 0.24, 0.14), Color("#EAE0C8"))
-			_add_box(root, Vector3(0.26, 0.28, 0.14), Vector3(0.26, 0.12, 0.26), Color("#946142"))
-		"forage_chanterelle":
-			# Golden-amber ruffled funnel cluster of 3 chanterelles
-			var specs := [
-				[Vector3(0.0, 0.20, 0.0), 1.0],
-				[Vector3(-0.22, 0.16, 0.12), 0.78],
-				[Vector3(0.22, 0.15, -0.08), 0.72],
-			]
-			for sp in specs:
-				var p: Vector3 = sp[0]
-				var sc: float = sp[1]
-				_add_box(root, p, Vector3(0.14 * sc, 0.34 * sc, 0.14 * sc), Color("#D99434"))
-				_add_box(root, p + Vector3(0.0, 0.22 * sc, 0.0), Vector3(0.38 * sc, 0.12 * sc, 0.38 * sc), Color("#F0B84C"))
-				_add_box(root, p + Vector3(0.0, 0.27 * sc, 0.0), Vector3(0.22 * sc, 0.06 * sc, 0.22 * sc), Color("#D28C2C"))
-		"forage_moss_cap":
-			# Twin terracotta-red woodland parasol mushrooms nestled on a mossy pad
-			_add_box(root, Vector3(0.0, 0.06, 0.0), Vector3(0.62, 0.10, 0.56), Color("#5E8856"))
-			_add_box(root, Vector3(-0.10, 0.22, 0.0), Vector3(0.12, 0.30, 0.12), Color("#F2EAE0"))
-			_add_box(root, Vector3(-0.10, 0.40, 0.0), Vector3(0.42, 0.16, 0.42), Color("#CC6E58"))
-			_add_box(root, Vector3(-0.16, 0.49, 0.08), Vector3(0.09, 0.05, 0.09), Color("#FAF4E6"))
-			_add_box(root, Vector3(0.20, 0.18, 0.10), Vector3(0.10, 0.22, 0.10), Color("#F2EAE0"))
-			_add_box(root, Vector3(0.20, 0.32, 0.10), Vector3(0.28, 0.12, 0.28), Color("#D87D64"))
-		"forage_pinecone":
-			# Tiered cedar pinecone with scaly brown tiers and pine-needle sprig
-			_add_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.42, 0.18, 0.42), Color("#734A30"))
-			_add_box(root, Vector3(0.0, 0.30, 0.0), Vector3(0.36, 0.18, 0.36), Color("#8D5D3D"), Vector3(0.0, 0.45, 0.0))
-			_add_box(root, Vector3(0.0, 0.46, 0.0), Vector3(0.26, 0.16, 0.26), Color("#A6724D"))
-			_add_box(root, Vector3(0.0, 0.57, 0.0), Vector3(0.14, 0.10, 0.14), Color("#7D5236"))
-			_add_box(root, Vector3(-0.24, 0.16, 0.16), Vector3(0.28, 0.06, 0.08), Color("#4E7B54"), Vector3(0.0, 0.4, 0.22))
-		"forage_acorn":
-			# Glossy warm nut + textured dark-brown cap & short oak twig
-			_add_sphere(root, Vector3(0.0, 0.22, 0.0), 0.24, Color("#B47A46"))
-			_add_box(root, Vector3(0.0, 0.42, 0.0), Vector3(0.46, 0.18, 0.46), Color("#6C4932"))
-			_add_box(root, Vector3(0.0, 0.54, 0.0), Vector3(0.10, 0.14, 0.10), Color("#5A3B28"), Vector3(0.0, 0.0, 0.18))
-			_add_box(root, Vector3(0.22, 0.12, 0.16), Vector3(0.24, 0.06, 0.16), Color("#729E56"), Vector3(0.0, -0.35, 0.0))
-		"forage_river_pebble":
-			# Smooth stacked jade-and-slate lakeside river pebbles
-			_add_box(root, Vector3(-0.04, 0.10, 0.0), Vector3(0.62, 0.18, 0.48), Color("#6B8F86"), Vector3(0.0, 0.25, 0.0))
-			_add_box(root, Vector3(0.04, 0.24, -0.02), Vector3(0.44, 0.14, 0.36), Color("#8BB0A6"), Vector3(0.0, -0.35, 0.0))
-			_add_box(root, Vector3(0.02, 0.35, 0.02), Vector3(0.26, 0.10, 0.22), Color("#B8CFC6"), Vector3(0.0, 0.15, 0.0))
-		"forage_driftwood":
-			# Sun-bleached forked lakeside driftwood limb with moss tuft
-			_add_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.84, 0.16, 0.20), Color("#A68E76"), Vector3(0.0, 0.28, 0.04))
-			_add_box(root, Vector3(0.18, 0.20, 0.16), Vector3(0.36, 0.12, 0.14), Color("#B8A088"), Vector3(0.0, -0.52, 0.10))
-			_add_box(root, Vector3(-0.18, 0.22, -0.04), Vector3(0.22, 0.09, 0.18), Color("#5D8758"))
-		"forage_wild_berry":
-			# Deep berry-plum fruit cluster nestled on green alpine leaves
-			_add_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.56, 0.08, 0.52), Color("#548252"), Vector3(0.0, 0.3, 0.0))
-			for bp in [Vector3(-0.12, 0.22, 0.06), Vector3(0.12, 0.22, 0.08), Vector3(0.0, 0.26, -0.10), Vector3(0.02, 0.34, 0.02)]:
-				_add_sphere(root, bp, 0.13, Color("#98456A"))
-			_add_sphere(root, Vector3(-0.08, 0.30, 0.14), 0.11, Color("#B8587E"))
-		_:
-			_add_sphere(root, Vector3(0.0, 0.22, 0.0), 0.22, Color("#8C6A4E"))
+static func _build_lake_forage(root: Node3D, item_id: String, catalog: ValleyCatalog = null) -> void:
+	IslePlant3DScript.build_lake_forage(root, item_id, catalog)
 
 
-static func _build_lake_furniture(root: Node3D, item_id: String) -> void:
+static func _build_lake_furniture(root: Node3D, item_id: String, catalog: ValleyCatalog = null) -> void:
 	## Sculpted bespoke 3D models for all 6 Lake District forest/lakeside DIY furniture items.
+	if item_id in ["furn_mushroom_lamp", "furn_moss_stepping_stones"]:
+		if IslePlant3DScript.build_botanical_furniture(root, item_id, catalog):
+			return
 	match item_id:
 		"furn_mushroom_lamp":
 			# Mossy timber coaster + glowing twin fluted woodland mushrooms
@@ -1188,10 +1101,8 @@ static func _build_table_or_basket(root: Node3D, is_basket: bool) -> void:
 				_add_box(root, Vector3(sx, 0.22, sz), Vector3(0.09, 0.44, 0.09), Color("#98683C"))
 
 
-static func _build_potted_plant(root: Node3D) -> void:
-	_add_box(root, Vector3(0.0, 0.16, 0.0), Vector3(0.34, 0.32, 0.34), Color("#C67252"))
-	_add_sphere(root, Vector3(0.0, 0.46, 0.0), 0.26, Color("#5AA05C"))
-	_add_sphere(root, Vector3(0.14, 0.56, 0.08), 0.16, Color("#76BE6C"))
+static func _build_potted_plant(root: Node3D, catalog: ValleyCatalog = null) -> void:
+	IslePlant3DScript.build_botanical_furniture(root, "furn_potted_plant", catalog)
 
 
 static func _build_tea_set(root: Node3D) -> void:
@@ -1405,12 +1316,8 @@ static func _build_assessed_fossil(root: Node3D, item_id: String, fdef: Dictiona
 	var _unused := fdef
 
 
-static func _build_turnip(root: Node3D, spoiled: bool) -> void:
-	var body_c := Color("#6E5A46") if spoiled else Color("#F6F1E6")
-	var leaf_c := Color("#544A3C") if spoiled else Color("#66B054")
-	_add_sphere(root, Vector3(0.0, 0.24, 0.0), 0.26, body_c)
-	_add_box(root, Vector3(-0.10, 0.52, 0.0), Vector3(0.14, 0.26, 0.10), leaf_c, Vector3(0.0, 0.2, 0.35))
-	_add_box(root, Vector3(0.10, 0.52, 0.0), Vector3(0.14, 0.26, 0.10), leaf_c, Vector3(0.0, -0.2, -0.35))
+static func _build_turnip(root: Node3D, spoiled: bool, catalog: ValleyCatalog = null) -> void:
+	IslePlant3DScript.build_turnip(root, spoiled, catalog)
 
 
 static func _build_custom_kit(root: Node3D, catalog: ValleyCatalog = null) -> void:
@@ -1456,30 +1363,8 @@ static func _build_wrapping_paper(root: Node3D) -> void:
 	_add_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.26, 0.12, 0.26), Color("#F6E098"), Vector3(0.0, 0.3, -0.35))
 
 
-static func _build_seed_or_sapling(root: Node3D, item_id: String, item_meta: Dictionary = {}) -> void:
-	var tk := String(item_meta.get("tree_kind", ""))
-	if item_id == "sapling_cedar" or (item_id == "potted_tree" and tk == "cedar_tree"):
-		# Distinct 3-tier conical cedar pine sapling / uprooted tree in nursery burlap wrap!
-		var sc := 1.18 if item_id == "potted_tree" else 1.0
-		_add_box(root, Vector3(0.0, 0.13, 0.0), Vector3(0.36, 0.24, 0.36) * sc, Color("#8D6744"))
-		_add_cyl(root, Vector3(0.0, 0.30, 0.0), 0.06 * sc, 0.05 * sc, 0.18 * sc, Color("#6D4A32"))
-		_add_cyl(root, Vector3(0.0, 0.44, 0.0), 0.27 * sc, 0.09 * sc, 0.22 * sc, Color("#3B6E4A"))
-		_add_cyl(root, Vector3(0.0, 0.60, 0.0), 0.20 * sc, 0.06 * sc, 0.20 * sc, Color("#467F54"))
-		_add_cyl(root, Vector3(0.0, 0.74, 0.0), 0.13 * sc, 0.015, 0.18 * sc, Color("#569160"))
-	elif item_id.begins_with("sapling_") or item_id == "potted_tree":
-		# Round broadleaf sapling / uprooted whole tree in tied burlap rootball!
-		var sc := 1.18 if item_id == "potted_tree" else 1.0
-		_add_box(root, Vector3(0.0, 0.13, 0.0), Vector3(0.36, 0.24, 0.36) * sc, Color("#8D6744"))
-		_add_cyl(root, Vector3(0.0, 0.32, 0.0), 0.06 * sc, 0.05 * sc, 0.20 * sc, Color("#7A5438"))
-		_add_sphere(root, Vector3(0.0, 0.54, 0.0), 0.26 * sc, Color("#6EA854"))
-		_add_sphere(root, Vector3(0.11, 0.62, 0.08), 0.14 * sc, Color("#88BE62"))
-		if item_id == "potted_tree" and tk == "fruit_tree":
-			_add_sphere(root, Vector3(-0.14, 0.56, 0.16), 0.075, Color("#D86058"))
-			_add_sphere(root, Vector3(0.14, 0.52, 0.15), 0.075, Color("#D86058"))
-	else:
-		_add_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.46, 0.54, 0.14), Color("#F2E6CE"))
-		var fc := Color("#D85858") if "rose" in item_id else (Color("#ECC44C") if "tulip" in item_id else Color("#FAF6EC"))
-		_add_sphere(root, Vector3(0.0, 0.32, 0.09), 0.13, fc)
+static func _build_seed_or_sapling(root: Node3D, item_id: String, item_meta: Dictionary = {}, catalog: ValleyCatalog = null) -> void:
+	IslePlant3DScript.build_sapling_or_seed(root, item_id, item_meta, {}, catalog)
 
 
 static func _build_kitchen_stove(root: Node3D) -> void:
@@ -1891,37 +1776,9 @@ static func _build_specimen_trophy(root: Node3D, item_id: String, idef: Dictiona
 		_add_sphere(root, Vector3(0.0, 0.34, 0.0), 0.20, Color(String(idef.get("color", "#EAC465"))))
 
 
-static func _build_lily_of_valley(root: Node3D, is_planted_outdoor: bool = false) -> void:
-	## Carbon M6 §2.1: Sculpted 5-Star cliff-edge Lily of the Valley with twin emerald clasping leaves,
-	## 3-segment arched stem pivot (sways in breeze!), and 5 drooping ivory bell blooms (#FAF4E6).
-	if not is_planted_outdoor:
-		_add_cyl(root, Vector3(0.0, 0.09, 0.0), 0.16, 0.20, 0.18, Color("#C47254"))
-		_add_cyl(root, Vector3(0.0, 0.19, 0.0), 0.21, 0.21, 0.04, Color("#D48566"))
-		_add_cyl(root, Vector3(0.0, 0.195, 0.0), 0.17, 0.17, 0.02, Color("#567A4A"))
-	var base_y := 0.0 if is_planted_outdoor else 0.19
-	_add_box(root, Vector3(-0.14, base_y + 0.22, 0.04), Vector3(0.16, 0.42, 0.08), Color("#3E7A4E"), Vector3(0.12, 0.25, 0.38))
-	_add_box(root, Vector3(0.04, base_y + 0.20, -0.05), Vector3(0.15, 0.38, 0.08), Color("#52945E"), Vector3(-0.10, -0.20, -0.22))
-	var piv := Node3D.new()
-	piv.name = "StemArchPivot"
-	piv.position = Vector3(0.0, base_y, 0.0)
-	root.add_child(piv)
-	_add_cyl(piv, Vector3(-0.02, 0.18, 0.0), 0.026, 0.022, 0.34, Color("#4C8E58"))
-	_add_box(piv, Vector3(0.08, 0.44, 0.0), Vector3(0.036, 0.28, 0.036), Color("#589E62"), Vector3(0.0, 0.0, -0.62))
-	_add_box(piv, Vector3(0.27, 0.56, 0.0), Vector3(0.030, 0.24, 0.030), Color("#68AE6E"), Vector3(0.0, 0.0, -1.28))
-	var bell_offs := [
-		Vector3(0.06, 0.36, 0.02), Vector3(0.15, 0.45, -0.02),
-		Vector3(0.24, 0.51, 0.02), Vector3(0.33, 0.52, -0.01), Vector3(0.41, 0.47, 0.01),
-	]
-	var bell_sc := [1.05, 1.00, 0.94, 0.88, 0.80]
-	for bi in range(bell_offs.size()):
-		var bo: Vector3 = bell_offs[bi]
-		var s: float = bell_sc[bi]
-		_add_box(piv, bo + Vector3(0.0, 0.055 * s, 0.0), Vector3(0.018, 0.06 * s, 0.018), Color("#68AE6E"))
-		_add_sphere(piv, bo + Vector3(0.0, 0.028 * s, 0.0), 0.042 * s, Color("#E4DFCF"))
-		_add_cyl(piv, bo - Vector3(0.0, 0.015 * s, 0.0), 0.068 * s, 0.044 * s, 0.085 * s, Color("#FAF4E6"))
-		_add_box(piv, bo - Vector3(0.0, 0.052 * s, 0.0), Vector3(0.11 * s, 0.022 * s, 0.045 * s), Color("#FAF4E6"))
-		_add_box(piv, bo - Vector3(0.0, 0.052 * s, 0.0), Vector3(0.045 * s, 0.022 * s, 0.11 * s), Color("#FAF4E6"))
-		_add_sphere(piv, bo - Vector3(0.0, 0.055 * s, 0.0), 0.022 * s, Color("#EAD07A"))
+static func _build_lily_of_valley(root: Node3D, is_planted_outdoor: bool = false, catalog: ValleyCatalog = null) -> void:
+	## Sculpted 5-Star cliff-edge Lily of the Valley via unified IslePlant3D toon_palette wind-sway pipeline!
+	IslePlant3DScript.build_lily_of_valley(root, is_planted_outdoor, catalog)
 
 
 static func _build_hha_award(root: Node3D, item_id: String) -> void:
@@ -2194,297 +2051,18 @@ static func _add_m7_sphere_scaled(parent: Node3D, pos: Vector3, r: float, sc: Ve
 	return mi
 
 
-static func _build_mendelian_flower(root: Node3D, item_id: String, item_meta: Dictionary = {}, is_planted_outdoor: bool = false) -> void:
-	## Carbon §2.1: 8 unmistakable Mendelian flower silhouettes + 10 zero-black colors + 4 growth stages!
-	var sp := String(item_meta.get("species", "")).strip_edges().to_lower()
-	var col_k := String(item_meta.get("color", "")).strip_edges().to_lower()
-	if sp.is_empty():
-		for cand in ["windflower", "hyacinth", "cosmos", "tulip", "pansy", "lily", "rose", "mum"]:
-			if cand in item_id:
-				sp = cand
-				break
-	if sp.is_empty():
-		sp = "rose"
-	if col_k.is_empty():
-		for ck in ["gold", "blue", "purple", "black", "orange", "pink", "white", "yellow", "green", "red"]:
-			if item_id.ends_with("_" + ck):
-				col_k = ck
-				break
-	if col_k.is_empty():
-		col_k = "red"
-
-	var stage := clampi(int(item_meta.get("stage", 3)), 0, 3)
-	var is_wilted := bool(item_meta.get("wilted", false))
-	var is_lush := bool(item_meta.get("lush", false)) and (not is_wilted)
-	var pal := _m7_flower_palette(col_k)
-	var c_main := pal[0]
-	var c_hi := pal[1]
-	var c_sh := pal[2]
-	var is_gold := (sp == "rose" and col_k == "gold")
-	var is_blue_rose := (sp == "rose" and col_k == "blue")
-	var stem_c := Color("#C79642") if is_gold else Color("#4A8452")
-	var leaf_c := Color("#D8AA54") if is_gold else Color("#5CA258")
-	if is_wilted and not is_gold:
-		c_main = c_main.lerp(Color("#A89882"), 0.36)
-		c_hi = c_hi.lerp(Color("#BEB29E"), 0.34)
-		c_sh = c_sh.lerp(Color("#867A68"), 0.34)
-		stem_c = stem_c.lerp(Color("#888856"), 0.42)
-		leaf_c = leaf_c.lerp(Color("#9A9860"), 0.46)
-	elif is_lush and not is_gold:
-		leaf_c = leaf_c.lightened(0.08)
-	var metal := 0.42 if is_gold else 0.0
-	var em_c := Color("#FFD972") if is_gold else (Color("#FFE69C") if is_blue_rose else Color(0, 0, 0, 0))
-	var em_e := 0.34 if is_gold else (0.22 if is_blue_rose else 0.0)
-
-	var base_y := 0.0
-	if not is_planted_outdoor:
-		# Terracotta mini pot for pocket icons & indoor tabletop display
-		_add_m7_cyl(root, Vector3(0.0, 0.085, 0.0), 0.18, 0.14, 0.17, Color("#C47254"), Vector3.ZERO, 12)
-		_add_m7_cyl(root, Vector3(0.0, 0.165, 0.0), 0.195, 0.185, 0.04, Color("#D48566"), Vector3.ZERO, 12)
-		_add_m7_cyl(root, Vector3(0.0, 0.168, 0.0), 0.165, 0.165, 0.02, Color("#5A4234"), Vector3.ZERO, 10)
-		base_y = 0.16
-
-	var piv := Node3D.new()
-	piv.name = "StemPivot"
-	piv.position = Vector3(0.0, base_y, 0.0)
-	if is_wilted:
-		piv.rotation_degrees.x = 20.0
-		piv.scale = Vector3(0.96, 0.88, 0.96)
-	elif is_lush:
-		piv.scale = Vector3(1.08, 1.09, 1.08)
-	root.add_child(piv)
-
-	if stage <= 0:
-		_add_m7_cyl(piv, Vector3(0.0, 0.06, 0.0), 0.018, 0.022, 0.12, stem_c)
-		_add_m7_petal_box(piv, Vector3(-0.06, 0.13, 0.0), Vector3(0.10, 0.025, 0.06), leaf_c, Vector3(0, 0, 26))
-		_add_m7_petal_box(piv, Vector3(0.06, 0.13, 0.0), Vector3(0.10, 0.025, 0.06), leaf_c, Vector3(0, 0, -26))
-		return
-	if stage == 1:
-		_add_m7_cyl(piv, Vector3(0.0, 0.14, 0.0), 0.022, 0.026, 0.28, stem_c)
-		_add_m7_petal_box(piv, Vector3(-0.10, 0.16, 0.02), Vector3(0.16, 0.03, 0.09), leaf_c, Vector3(0, 15, 30))
-		_add_m7_petal_box(piv, Vector3(0.10, 0.22, -0.02), Vector3(0.16, 0.03, 0.09), leaf_c, Vector3(0, -15, -28))
-		return
-	if stage == 2:
-		_add_m7_cyl(piv, Vector3(0.0, 0.18, 0.0), 0.024, 0.028, 0.36, stem_c)
-		_add_m7_petal_box(piv, Vector3(-0.11, 0.17, 0.02), Vector3(0.17, 0.03, 0.09), leaf_c, Vector3(0, 10, 28))
-		_add_m7_petal_box(piv, Vector3(0.11, 0.22, -0.02), Vector3(0.17, 0.03, 0.09), leaf_c, Vector3(0, -10, -28))
-		_add_m7_sphere_scaled(piv, Vector3(0.0, 0.39, 0.0), 0.075, Vector3(0.85, 1.35, 0.85), c_main, Vector3.ZERO, em_c, em_e, metal)
-		return
-
-	# Full Stage 3 Bloom — 8 Distinct Species Silhouettes!
-	var stem_h := 0.38
-	if sp == "pansy": stem_h = 0.28
-	elif sp == "lily" or sp == "cosmos": stem_h = 0.42
-	_add_m7_cyl(piv, Vector3(0.0, stem_h * 0.5, 0.0), 0.024, 0.028, stem_h, stem_c, Vector3.ZERO, 8, metal)
-	_add_m7_petal_box(piv, Vector3(-0.11, stem_h * 0.42, 0.03), Vector3(0.17, 0.028, 0.095), leaf_c, Vector3(0, 18, 28), Color(0, 0, 0, 0), 0.0, metal)
-	_add_m7_petal_box(piv, Vector3(0.11, stem_h * 0.56, -0.03), Vector3(0.17, 0.028, 0.095), leaf_c, Vector3(0, -18, -26), Color(0, 0, 0, 0), 0.0, metal)
-
-	var head := Node3D.new()
-	head.position = Vector3(0.0, stem_h + 0.02, 0.0)
-	piv.add_child(head)
-
-	match sp:
-		"rose":
-			_add_m7_sphere_scaled(head, Vector3(0.0, 0.05, 0.0), 0.058, Vector3(1.0, 1.15, 1.0), c_hi, Vector3.ZERO, em_c, em_e, metal)
-			for i in range(5):
-				var a := float(i) * TAU / 5.0
-				_add_m7_petal_box(head, Vector3(cos(a) * 0.072, 0.048, sin(a) * 0.072), Vector3(0.092, 0.11, 0.036), c_main, Vector3(24.0, -rad_to_deg(a) + 90.0, 0.0), em_c, em_e, metal)
-			for j in range(6):
-				var a2 := float(j) * TAU / 6.0 + 0.28
-				_add_m7_petal_box(head, Vector3(cos(a2) * 0.112, 0.032, sin(a2) * 0.112), Vector3(0.118, 0.105, 0.034), c_sh, Vector3(46.0, -rad_to_deg(a2) + 90.0, 0.0), em_c, em_e, metal)
-		"tulip":
-			for i in range(6):
-				var a := float(i) * TAU / 6.0
-				var p_col := c_hi if i % 2 == 0 else c_main
-				_add_m7_sphere_scaled(head, Vector3(cos(a) * 0.072, 0.095, sin(a) * 0.072), 0.10, Vector3(0.82, 1.45, 0.44), p_col, Vector3(-12.0, -rad_to_deg(a) + 90.0, 0.0))
-			_add_m7_petal_box(piv, Vector3(-0.08, 0.15, 0.04), Vector3(0.08, 0.28, 0.03), Color("#5C9668"), Vector3(0, 20, 14))
-			_add_m7_petal_box(piv, Vector3(0.08, 0.15, -0.04), Vector3(0.08, 0.28, 0.03), Color("#5C9668"), Vector3(0, -20, -14))
-		"hyacinth":
-			var tiers := [[6, 0.00, 0.088], [5, 0.095, 0.070], [4, 0.185, 0.050]]
-			for td in tiers:
-				var cnt := int(td[0]); var ty := float(td[1]); var tr := float(td[2])
-				for i in range(cnt):
-					var a := float(i) * TAU / float(cnt) + ty * 4.0
-					_add_m7_petal_box(head, Vector3(cos(a) * tr, ty, sin(a) * tr), Vector3(0.072, 0.072, 0.078), c_main if i % 2 == 0 else c_hi, Vector3(32.0, -rad_to_deg(a) + 90.0, 0.0))
-			_add_m7_sphere_scaled(head, Vector3(0.0, 0.24, 0.0), 0.052, Vector3.ONE, c_hi)
-		"cosmos":
-			_add_m7_sphere_scaled(head, Vector3(0.0, 0.04, 0.0), 0.062, Vector3(1.0, 0.72, 1.0), Color("#E6B84C"))
-			for i in range(8):
-				var a := float(i) * TAU / 8.0
-				_add_m7_petal_box(head, Vector3(cos(a) * 0.115, 0.045, sin(a) * 0.115), Vector3(0.145, 0.024, 0.064), c_main if i % 2 == 0 else c_hi, Vector3(0.0, -rad_to_deg(a), 8.0))
-		"lily":
-			head.rotation_degrees.x = 18.0
-			_add_m7_cyl(head, Vector3(0.0, 0.05, 0.0), 0.095, 0.032, 0.12, c_sh)
-			for i in range(6):
-				var a := float(i) * TAU / 6.0
-				_add_m7_petal_box(head, Vector3(cos(a) * 0.115, 0.09, sin(a) * 0.115), Vector3(0.145, 0.024, 0.072), c_main if i % 2 == 0 else c_hi, Vector3(0.0, -rad_to_deg(a), -30.0))
-			for s_i in range(3):
-				var sa := float(s_i) * TAU / 3.0
-				_add_m7_petal_box(head, Vector3(cos(sa) * 0.035, 0.15, sin(sa) * 0.035), Vector3(0.028, 0.055, 0.028), Color("#C45C54"))
-		"windflower":
-			_add_m7_cyl(head, Vector3(0.0, 0.045, 0.0), 0.058, 0.058, 0.036, Color("#3A262A")) # Zero pure black plum-charcoal stamen ring
-			_add_m7_sphere_scaled(head, Vector3(0.0, 0.065, 0.0), 0.032, Vector3.ONE, Color("#98CE7C"))
-			for i in range(5):
-				var a := float(i) * TAU / 5.0
-				_add_m7_sphere_scaled(head, Vector3(cos(a) * 0.105, 0.042, sin(a) * 0.105), 0.095, Vector3(1.15, 0.28, 1.20), c_main if i % 2 == 0 else c_hi, Vector3(0.0, -rad_to_deg(a), 14.0))
-		"pansy":
-			head.rotation_degrees.x = 26.0
-			_add_m7_sphere_scaled(head, Vector3(-0.065, 0.105, -0.02), 0.092, Vector3(1.0, 1.0, 0.26), c_main)
-			_add_m7_sphere_scaled(head, Vector3(0.065, 0.105, -0.02), 0.092, Vector3(1.0, 1.0, 0.26), c_main)
-			_add_m7_sphere_scaled(head, Vector3(-0.088, 0.035, 0.015), 0.082, Vector3(1.0, 0.92, 0.26), c_sh)
-			_add_m7_sphere_scaled(head, Vector3(0.088, 0.035, 0.015), 0.082, Vector3(1.0, 0.92, 0.26), c_sh)
-			_add_m7_sphere_scaled(head, Vector3(0.0, -0.028, 0.028), 0.105, Vector3(1.22, 0.95, 0.26), c_hi)
-			_add_m7_sphere_scaled(head, Vector3(0.0, 0.032, 0.046), 0.036, Vector3.ONE, Color("#F8D466"))
-		"mum":
-			_add_m7_sphere_scaled(head, Vector3(0.0, 0.065, 0.0), 0.105, Vector3(1.05, 0.92, 1.05), c_sh)
-			var rings := [[8, 0.03, 0.105, 52.0], [7, 0.085, 0.088, 30.0], [5, 0.135, 0.052, 12.0]]
-			for r_d in rings:
-				var cnt := int(r_d[0]); var ry := float(r_d[1]); var rr := float(r_d[2]); var tilt := float(r_d[3])
-				for i in range(cnt):
-					var a := float(i) * TAU / float(cnt) + ry * 9.0
-					_add_m7_petal_box(head, Vector3(cos(a) * rr, ry, sin(a) * rr), Vector3(0.048, 0.085, 0.038), c_main if i % 2 == 0 else c_hi, Vector3(tilt, -rad_to_deg(a) + 90.0, 0.0))
+static func _build_mendelian_flower(root: Node3D, item_id: String, item_meta: Dictionary = {}, is_planted_outdoor: bool = false, catalog: ValleyCatalog = null) -> void:
+	## 8 organic sculpted Mendelian flower silhouettes + 10 palette-authentic colors + 4 growth stages + wind_sway!
+	IslePlant3DScript.build_mendelian_flower(root, item_id, item_meta, is_planted_outdoor, catalog)
 
 
-static func _build_m7_seed_or_start(root: Node3D, item_id: String, idef: Dictionary) -> void:
-	if item_id.begins_with("start_"):
-		# Potted nursery crop seedling with unmistakable produce badge!
-		_add_m7_cyl(root, Vector3(0.0, 0.09, 0.0), 0.18, 0.14, 0.18, Color("#8E5E3E"), Vector3.ZERO, 10)
-		_add_m7_cyl(root, Vector3(0.0, 0.175, 0.0), 0.16, 0.16, 0.02, Color("#4E3729"), Vector3.ZERO, 10)
-		_add_m7_cyl(root, Vector3(0.0, 0.28, 0.0), 0.025, 0.03, 0.20, Color("#56964E"))
-		_add_m7_petal_box(root, Vector3(-0.10, 0.34, 0.0), Vector3(0.16, 0.035, 0.09), Color("#6CB45A"), Vector3(0, 0, 24))
-		_add_m7_petal_box(root, Vector3(0.10, 0.34, 0.0), Vector3(0.16, 0.035, 0.09), Color("#6CB45A"), Vector3(0, 0, -24))
-		var accent := Color.html(String(idef.get("color", "#DF5248")))
-		_add_m7_sphere_scaled(root, Vector3(0.0, 0.42, 0.0), 0.068, Vector3.ONE, accent)
-		return
-	# Flower seed paper packet with species color emblem
-	var col_s := String(idef.get("flower_color", "red"))
-	var pal := _m7_flower_palette(col_s)
-	_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.36, 0.46, 0.08), Color("#F5ECD8"))
-	_add_m7_petal_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.37, 0.06, 0.09), pal[0])
-	_add_m7_sphere_scaled(root, Vector3(0.0, 0.24, 0.045), 0.10, Vector3(1.0, 1.0, 0.35), pal[0])
-	_add_m7_sphere_scaled(root, Vector3(0.0, 0.24, 0.058), 0.042, Vector3.ONE, Color("#F6D458"))
+static func _build_m7_seed_or_start(root: Node3D, item_id: String, idef: Dictionary, catalog: ValleyCatalog = null) -> void:
+	IslePlant3DScript.build_sapling_or_seed(root, item_id, {}, idef, catalog)
 
 
-static func build_planted_crop_node(crop_type: String, stage: int, yield_count: int, is_watered: bool, produce_id: String = "", is_wilted: bool = false, is_lush: bool = false) -> Node3D:
-	## Carbon §2.2: 6 crops across 4 growth stages + dry/wet/wilted/lush soil & foliage + EXACT 1/2/3 visible yields!
-	var root := Node3D.new()
-	root.name = "PlantedCrop_%s" % crop_type
-	var soil_bot := Color("#463124") if (is_watered or is_lush) else (Color("#9A7E62") if is_wilted else Color("#7E5E46"))
-	var soil_top := Color("#543B2C") if (is_watered or is_lush) else (Color("#AE9274") if is_wilted else Color("#8E6C52"))
-	var m_bot := _add_m7_petal_box(root, Vector3(0.0, 0.03, 0.0), Vector3(0.86, 0.06, 0.86), soil_bot)
-	var m_top := _add_m7_petal_box(root, Vector3(0.0, 0.075, 0.0), Vector3(0.72, 0.05, 0.72), soil_top)
-	if is_watered:
-		(m_bot.material_override as StandardMaterial3D).roughness = 0.44
-		(m_top.material_override as StandardMaterial3D).roughness = 0.44
-	var plant_holder := Node3D.new()
-	plant_holder.name = "CropFoliage"
-	if is_wilted:
-		plant_holder.scale = Vector3(0.94, 0.82, 0.94)
-		plant_holder.rotation_degrees.x = 12.0
-	elif is_lush:
-		plant_holder.scale = Vector3(1.08, 1.10, 1.08)
-	root.add_child(plant_holder)
-
-	var stg := clampi(stage, 0, 3)
-	var yld := clampi(yield_count, 1, 3)
-	var leaf_h := 0.22 if stg == 0 else (0.48 if stg == 1 else (0.64 if stg == 2 else 0.78))
-
-	if stg == 0:
-		_add_m7_petal_box(root, Vector3(-0.08, 0.15, 0.0), Vector3(0.14, 0.035, 0.08), Color("#80C46C"), Vector3(0, 12, 26))
-		_add_m7_petal_box(root, Vector3(0.08, 0.15, 0.0), Vector3(0.14, 0.035, 0.08), Color("#80C46C"), Vector3(0, -12, -26))
-	else:
-		match crop_type:
-			"wheat":
-				var cnt := 4 if stg == 1 else (5 if stg == 2 else (3 if yld == 1 else (5 if yld == 2 else 8)))
-				var stalk_c := Color("#66A854") if stg == 1 else (Color("#B8CC68") if stg == 2 else Color("#D8B258"))
-				for i in range(cnt):
-					var ang := float(i) * TAU / float(cnt)
-					var rad := 0.0 if (i == 0 and cnt <= 3) else 0.18
-					var px := cos(ang) * rad; var pz := sin(ang) * rad
-					var h_w := 0.46 if stg == 1 else (0.62 if stg == 2 else 0.76)
-					_add_m7_cyl(root, Vector3(px, 0.10 + h_w * 0.5, pz), 0.022, 0.026, h_w, stalk_c)
-					if stg >= 2:
-						_add_m7_sphere_scaled(root, Vector3(px + cos(ang) * 0.04, 0.12 + h_w, pz + sin(ang) * 0.04), 0.068, Vector3(0.65, 1.85, 0.65), Color("#EAC465") if stg == 3 else Color("#C8D872"), Vector3(18.0, -rad_to_deg(ang), 0.0))
-			"tomato":
-				# Wooden trellis + climbing vines
-				_add_m7_cyl(root, Vector3(-0.18, 0.50, -0.06), 0.025, 0.028, 0.86, Color("#8E623E"), Vector3(0, 0, -10))
-				_add_m7_cyl(root, Vector3(0.18, 0.50, -0.06), 0.025, 0.028, 0.86, Color("#8E623E"), Vector3(0, 0, 10))
-				_add_m7_sphere_scaled(root, Vector3(0.0, 0.48, 0.0), 0.24, Vector3(1.15, 1.45, 0.92), Color("#4E8C48"))
-				if stg == 2:
-					for fp in [Vector3(-0.14, 0.46, 0.16), Vector3(0.14, 0.58, 0.14), Vector3(0.0, 0.68, 0.12)]:
-						_add_m7_sphere_scaled(root, fp, 0.048, Vector3.ONE, Color("#FCE068"))
-				elif stg == 3:
-					var t_pts := [Vector3(0.02, 0.46, 0.17), Vector3(-0.15, 0.40, 0.16), Vector3(0.15, 0.58, 0.15)]
-					for ti in range(yld):
-						var tp: Vector3 = t_pts[ti]
-						_add_m7_sphere_scaled(root, tp, 0.105, Vector3.ONE, Color("#DF5248"))
-						_add_m7_petal_box(root, tp + Vector3(0, 0.10, 0), Vector3(0.07, 0.025, 0.07), Color("#4C8E46"))
-			"potato":
-				_add_m7_sphere_scaled(root, Vector3(0.0, 0.30, 0.0), 0.24, Vector3(1.25, 0.88, 1.18), Color("#4E8A48"))
-				if stg == 2:
-					_add_m7_sphere_scaled(root, Vector3(-0.08, 0.48, 0.06), 0.052, Vector3.ONE, Color("#F0EAF6"))
-					_add_m7_sphere_scaled(root, Vector3(0.10, 0.46, -0.04), 0.052, Vector3.ONE, Color("#F0EAF6"))
-				elif stg == 3:
-					var p_pts := [Vector3(0.0, 0.13, 0.22), Vector3(-0.20, 0.13, 0.14), Vector3(0.20, 0.13, 0.12)]
-					for pi in range(yld):
-						_add_m7_sphere_scaled(root, p_pts[pi], 0.12, Vector3(1.18, 0.78, 0.92), Color("#CFA05E"))
-			"carrot":
-				var c_pts := [Vector3(0.0, 0.11, 0.04), Vector3(-0.16, 0.11, 0.08), Vector3(0.16, 0.11, -0.06)]
-				var cnt_c := 1 if stg < 3 else yld
-				for ci in range(cnt_c):
-					var cp: Vector3 = c_pts[ci]
-					_add_m7_sphere_scaled(root, cp + Vector3(0, 0.22, 0), 0.14, Vector3(1.0, 1.15, 1.0), Color("#58A44E"))
-					if stg == 3:
-						_add_m7_cyl(root, cp + Vector3(0, 0.04, 0), 0.070, 0.042, 0.14, Color("#EE8438"))
-			"sugarcane":
-				var s_pts := [Vector3(0.0, 0.0, 0.0), Vector3(-0.16, 0.0, 0.08), Vector3(0.16, 0.0, -0.06)]
-				var cnt_s := 1 if stg < 3 else yld
-				var cane_h := 0.58 if stg == 1 else (0.82 if stg == 2 else 1.04)
-				for si in range(cnt_s):
-					var sp_p: Vector3 = s_pts[si]
-					var ch := cane_h - float(si) * 0.10
-					_add_m7_cyl(root, sp_p + Vector3(0, 0.08 + ch * 0.5, 0), 0.042, 0.048, ch, Color("#78AE56"))
-					for nj in range(3):
-						_add_m7_cyl(root, sp_p + Vector3(0, 0.26 + float(nj) * 0.24, 0), 0.048, 0.048, 0.024, Color("#E4ECC8"))
-					_add_m7_petal_box(root, sp_p + Vector3(-0.12, 0.08 + ch, 0.0), Vector3(0.24, 0.03, 0.07), Color("#62A84C"), Vector3(0, 0, 28))
-					_add_m7_petal_box(root, sp_p + Vector3(0.12, 0.08 + ch, 0.0), Vector3(0.24, 0.03, 0.07), Color("#62A84C"), Vector3(0, 0, -28))
-			"pumpkin":
-				_add_m7_sphere_scaled(root, Vector3(0.0, 0.18, 0.0), 0.28, Vector3(1.35, 0.42, 1.30), Color("#488444"))
-				if stg == 2:
-					_add_m7_sphere_scaled(root, Vector3(-0.14, 0.24, 0.12), 0.075, Vector3(1.0, 0.7, 1.0), Color("#F6C844"))
-					_add_m7_sphere_scaled(root, Vector3(0.14, 0.24, -0.08), 0.075, Vector3(1.0, 0.7, 1.0), Color("#F6C844"))
-				elif stg == 3:
-					var pk_col := Color("#EB8434")
-					if produce_id == "crop_pumpkin_yellow": pk_col = Color("#ECC248")
-					elif produce_id == "crop_pumpkin_white": pk_col = Color("#F4EFE2")
-					elif produce_id == "crop_pumpkin_green": pk_col = Color("#4D8854")
-					var pk_pts := [[Vector3(0.0, 0.22, 0.04), 0.19], [Vector3(-0.20, 0.19, 0.14), 0.145], [Vector3(0.20, 0.18, -0.08), 0.135]]
-					for pki in range(yld):
-						var pp: Vector3 = pk_pts[pki][0]
-						var pr: float = float(pk_pts[pki][1])
-						_build_ribbed_pumpkin(root, pp, pr, pk_col)
-
-	if is_watered:
-		# 3 sparkling water droplets signaling watered status cleanly!
-		var drops := [Vector3(-0.16, leaf_h * 0.56, 0.15), Vector3(0.18, leaf_h * 0.68, -0.08), Vector3(0.03, leaf_h * 0.42, 0.20)]
-		for dp: Vector3 in drops:
-			_add_m7_sphere_scaled(root, dp, 0.032, Vector3.ONE, Color("#DCF4FC"), Vector3.ZERO, Color("#B8E8FA"), 0.34)
-	if is_wilted:
-		# Subtle dried-leaf bend & pale dust motes on wilted crop foliage
-		for ch in root.get_children():
-			if ch != m_bot and ch != m_top and ch != plant_holder and ch is Node3D:
-				var n3 := ch as Node3D
-				n3.scale *= Vector3(0.94, 0.84, 0.94)
-				n3.rotation_degrees.x += 11.0
-				if n3 is MeshInstance3D and (n3 as MeshInstance3D).material_override is StandardMaterial3D:
-					var sm := ((n3 as MeshInstance3D).material_override as StandardMaterial3D).duplicate() as StandardMaterial3D
-					sm.albedo_color = sm.albedo_color.lerp(Color("#A89E68"), 0.38)
-					(n3 as MeshInstance3D).material_override = sm
-	elif is_lush:
-		for ch in root.get_children():
-			if ch != m_bot and ch != m_top and ch != plant_holder and ch is Node3D:
-				(ch as Node3D).scale *= Vector3(1.07, 1.09, 1.07)
-	return root
+static func build_planted_crop_node(crop_type: String, stage: int, yield_count: int, is_watered: bool, produce_id: String = "", is_wilted: bool = false, is_lush: bool = false, catalog: ValleyCatalog = null) -> Node3D:
+	## 6 sculpted crops across 4 growth stages + dry/wet/wilted/lush soil & wind-sway foliage + exact 1/2/3 yields!
+	return IslePlant3DScript.build_planted_crop(crop_type, stage, yield_count, is_watered, produce_id, is_wilted, is_lush, catalog)
 
 
 static func _build_ribbed_pumpkin(root: Node3D, pos: Vector3, rad: float, col: Color) -> void:
@@ -2493,38 +2071,8 @@ static func _build_ribbed_pumpkin(root: Node3D, pos: Vector3, rad: float, col: C
 	_add_m7_cyl(root, pos + Vector3(0.0, rad * 0.85, 0.0), 0.025, 0.042, rad * 0.45, Color("#6E5238"), Vector3(12.0, 0.0, 8.0))
 
 
-static func _build_harvested_crop(root: Node3D, item_id: String) -> void:
-	match item_id:
-		"crop_wheat":
-			for i in range(5):
-				var ox := (float(i) - 2.0) * 0.065
-				_add_m7_cyl(root, Vector3(ox, 0.26, 0.0), 0.025, 0.028, 0.48, Color("#D8B258"), Vector3(0, 0, ox * 48.0))
-				_add_m7_sphere_scaled(root, Vector3(ox * 1.25, 0.52, 0.0), 0.055, Vector3(0.7, 1.8, 0.7), Color("#EAC465"))
-			_add_m7_cyl(root, Vector3(0.0, 0.22, 0.0), 0.14, 0.14, 0.06, Color("#C47254"))
-		"crop_tomato":
-			_add_m7_sphere_scaled(root, Vector3(-0.12, 0.20, 0.0), 0.17, Vector3.ONE, Color("#DF5248"))
-			_add_m7_sphere_scaled(root, Vector3(0.14, 0.18, 0.06), 0.15, Vector3.ONE, Color("#E86054"))
-			_add_m7_petal_box(root, Vector3(-0.12, 0.37, 0.0), Vector3(0.10, 0.03, 0.10), Color("#4C8E46"))
-			_add_m7_petal_box(root, Vector3(0.14, 0.33, 0.06), Vector3(0.09, 0.03, 0.09), Color("#4C8E46"))
-		"crop_potato":
-			_add_m7_sphere_scaled(root, Vector3(-0.10, 0.16, 0.0), 0.16, Vector3(1.25, 0.82, 0.92), Color("#CFA05E"))
-			_add_m7_sphere_scaled(root, Vector3(0.14, 0.14, 0.08), 0.14, Vector3(1.18, 0.80, 0.90), Color("#C29252"))
-		"crop_carrot":
-			for ci in range(2):
-				var ox := -0.10 if ci == 0 else 0.10
-				_add_m7_cyl(root, Vector3(ox, 0.22, 0.0), 0.09, 0.025, 0.36, Color("#EE8438"), Vector3(0, 0, -14 if ci == 0 else 14))
-				_add_m7_sphere_scaled(root, Vector3(ox, 0.44, 0.0), 0.095, Vector3(1.1, 0.85, 1.0), Color("#58A44E"))
-		"crop_sugarcane":
-			for si in range(3):
-				var ox := (float(si) - 1.0) * 0.11
-				_add_m7_cyl(root, Vector3(ox, 0.28, 0.0), 0.048, 0.052, 0.54, Color("#78AE56"))
-				_add_m7_cyl(root, Vector3(ox, 0.28, 0.0), 0.054, 0.054, 0.03, Color("#E4ECC8"))
-		_:
-			var pk_col := Color("#EB8434")
-			if item_id == "crop_pumpkin_yellow": pk_col = Color("#ECC248")
-			elif item_id == "crop_pumpkin_white": pk_col = Color("#F4EFE2")
-			elif item_id == "crop_pumpkin_green": pk_col = Color("#4D8854")
-			_build_ribbed_pumpkin(root, Vector3(0.0, 0.22, 0.0), 0.24, pk_col)
+static func _build_harvested_crop(root: Node3D, item_id: String, catalog: ValleyCatalog = null) -> void:
+	IslePlant3DScript.build_harvested_crop(root, item_id, catalog)
 
 
 static func _build_food_prep_bag(root: Node3D, item_id: String) -> void:
@@ -2799,12 +2347,7 @@ static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: Val
 			_add_m7_cyl(root, Vector3(0.0, 0.37, 0.0), 0.155, 0.155, 0.05, Color("#C48A54"), Vector3.ZERO, 12)
 			_add_m7_petal_box(root, Vector3(0.0, 0.19, 0.152), Vector3(0.16, 0.12, 0.02), Color("#FAF4E6"))
 		"furn_coffee_plant":
-			_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.22, 0.17, 0.32, Color("#C47254"), Vector3.ZERO, 12)
-			_add_m7_cyl(root, Vector3(0.0, 0.48, 0.0), 0.045, 0.055, 0.48, Color("#6E4A34"))
-			_add_m7_sphere_scaled(root, Vector3(0.0, 0.78, 0.0), 0.30, Vector3(1.1, 0.95, 1.1), Color("#3D7648"))
-			for bi in range(4):
-				var ba := float(bi) * TAU / 4.0
-				_add_m7_sphere_scaled(root, Vector3(cos(ba) * 0.22, 0.76, sin(ba) * 0.22), 0.045, Vector3.ONE, Color("#D84A42"))
+			IslePlant3DScript.build_botanical_furniture(root, "furn_coffee_plant", catalog)
 		"furn_siphon_brewer", "furn_cafe_siphon_rig":
 			_add_m7_petal_box(root, Vector3(0.0, 0.04, 0.0), Vector3(0.46, 0.08, 0.26), Color("#5A3B2C"))
 			for sx in [-0.14, 0.14]:
@@ -2855,7 +2398,7 @@ static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: Val
 				root.add_child(pl)
 
 
-static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dictionary) -> bool:
+static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dictionary, catalog: ValleyCatalog = null) -> bool:
 	## Procedural 3D sculpted models for all M8 Seasonal Festival items (zero pure black, warm pixel palette!).
 	var col_hex := String(idef.get("color", "#E5816E"))
 	var main_c := Color(col_hex) if Color.html_is_valid(col_hex) else Color("#E5816E")
@@ -3017,7 +2560,10 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 			_add_m7_petal_box(root, Vector3(-0.28, 0.18, -0.18), Vector3(0.36, 0.24, 0.28), Color("#C4976B"))
 			_add_m7_cyl(root, Vector3(0.24, 0.14, 0.16), 0.12, 0.12, 0.14, Color("#F9BFD0"))
 		return true
-	if item_id in ["furn_blossom_viewing_lantern", "furn_cherry_blossom_bonsai", "furn_cherry_blossom_branches", "furn_cherry_blossom_pond_stone"]:
+	if item_id in ["furn_cherry_blossom_bonsai", "furn_cherry_blossom_branches", "furn_cherry_blossom_pond_stone"]:
+		if IslePlant3DScript.build_botanical_furniture(root, item_id, catalog):
+			return true
+	if item_id == "furn_blossom_viewing_lantern":
 		_add_m7_petal_box(root, Vector3(0.0, 0.12, 0.0), Vector3(0.46, 0.24, 0.46), Color("#A8A39A"))
 		_add_m7_cyl(root, Vector3(0.0, 0.42, 0.0), 0.10, 0.14, 0.38, Color("#7A5944"))
 		_add_m7_petal_box(root, Vector3(0.0, 0.68, 0.0), Vector3(0.52, 0.30, 0.52), Color("#F7C4D4"))
@@ -3063,12 +2609,8 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_petal_box(root, Vector3(0.30, 0.24, 0.0), Vector3(0.09, 0.05, 0.09), Color("#DFB553"))
 		return true
 	if item_id == "furn_harvest_wheat_decor":
-		# Tall golden cinched wheat sheaf + crimson bow ribbon!
-		_add_m7_cyl(root, Vector3(0.0, 0.15, 0.0), 0.11, 0.22, 0.28, Color("#DFB553"))
-		_add_m7_cyl(root, Vector3(0.0, 0.44, 0.0), 0.26, 0.10, 0.34, Color("#F2C964"))
-		_add_m7_cyl(root, Vector3(0.0, 0.28, 0.0), 0.13, 0.13, 0.07, Color("#D85858"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.28, 0.13), Vector3(0.18, 0.09, 0.05), Color("#E56B5E"))
-		return true
+		if IslePlant3DScript.build_botanical_furniture(root, item_id, catalog):
+			return true
 	if item_id == "furn_harvest_cornucopia":
 		# Curved woven horn basket overflowing with colorful pumpkin, apple & squash!
 		_add_m7_cyl(root, Vector3(-0.14, 0.22, 0.0), 0.22, 0.06, 0.50, Color("#B8824A"), Vector3(0.0, 0.0, 62.0))
@@ -3231,18 +2773,5 @@ static func _build_ecology_item(root: Node3D, item_id: String, catalog: ValleyCa
 			_add_m7_petal_box(root, Vector3(-0.26, 0.94, 0.438), Vector3(0.032, 0.34, 0.02), Color("#C6D0D4"))
 			_add_m7_petal_box(root, Vector3(0.02, 1.54, 0.398), Vector3(0.26, 0.055, 0.025), Color("#5E9E8A"))
 			_add_m7_sphere_scaled(root, Vector3(0.28, 1.54, 0.402), 0.032, Vector3.ONE, Color("#92E8FA"), Vector3.ZERO, Color("#74D8EE"), 0.65)
-		"furn_garden_planter_box":
-			# Warm cedar raised planter box with corner posts, plank seams & dark open potting soil ready for living flowers
-			_add_m7_petal_box(root, Vector3(0.0, 0.04, 0.0), Vector3(1.14, 0.08, 0.72), Color("#6D4A2E"))
-			_add_m7_petal_box(root, Vector3(0.0, 0.22, 0.0), Vector3(1.10, 0.32, 0.68), Color("#9C6E46"))
-			_add_m7_petal_box(root, Vector3(0.0, 0.39, 0.0), Vector3(1.18, 0.07, 0.76), Color("#B48256"))
-			for cx_p: float in [-0.54, 0.54]:
-				for cz_p: float in [-0.33, 0.33]:
-					_add_m7_petal_box(root, Vector3(cx_p, 0.22, cz_p), Vector3(0.11, 0.40, 0.11), Color("#7D5434"))
-			_add_m7_petal_box(root, Vector3(0.0, 0.415, 0.0), Vector3(0.98, 0.055, 0.56), Color("#503929"))
-		"furn_terracotta_flowerpot":
-			# Cozy glazed terracotta round pot with saucer base, rolled rim & open rich potting soil
-			_add_m7_cyl(root, Vector3(0.0, 0.035, 0.0), 0.30, 0.32, 0.07, Color("#965238"), Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.21, 0.0), 0.32, 0.22, 0.30, Color("#C46E4A"), Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.365, 0.0), 0.36, 0.34, 0.08, Color("#D47E56"), Vector3.ZERO, 14)
-			_add_m7_cyl(root, Vector3(0.0, 0.39, 0.0), 0.29, 0.29, 0.045, Color("#503929"), Vector3.ZERO, 12)
+		"furn_garden_planter_box", "furn_terracotta_flowerpot":
+			IslePlant3DScript.build_botanical_furniture(root, item_id, catalog)

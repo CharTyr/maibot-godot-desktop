@@ -14,6 +14,7 @@ const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_crit
 const IsleCritter3DSculpt = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
 const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
+const IslePlant3D = preload("res://scripts/isle/world/isle_plant_3d.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
@@ -2030,19 +2031,36 @@ func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
 					if tile_map.is_cell_blocked_by_placement(cx, cz) or tile_map.is_gatehouse_cell(cx, cz):
 						continue
 					var near_water := false
-					for d4 in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-						var ng := tile_map.get_ground(cx + d4.x, cz + d4.y)
-						if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or (is_lk_flora and ng == IsleTileMapScript.Ground.SEA):
+					var near_cliff := false
+					var cur_h := tile_map.get_height(cx, cz)
+					for d4: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+						var nx_w: int = cx + d4.x
+						var nz_w: int = cz + d4.y
+						if not tile_map.in_bounds(nx_w, nz_w):
+							continue
+						var ng := tile_map.get_ground(nx_w, nz_w)
+						if cur_h <= 1 and (ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or (is_lk_flora and ng == IsleTileMapScript.Ground.SEA)):
 							near_water = true
-							break
+						if tile_map.get_height(nx_w, nz_w) > cur_h:
+							near_cliff = true
 					if near_water and (h % (3 if is_lk_flora else 5) == 0):
 						var wp := tile_map.cell_center_world(cx, cz)
 						_add_catalog_piece(holder, "env_waterside_reeds", wp + Vector3(float((h % 7) - 3) * 0.14, 0.0, float(((h / 7) % 7) - 3) * 0.14), float(h % 360), Vector3.ONE * (1.14 if is_lk_flora else 1.06))
+						placed += 1
+					elif cg == IsleTileMapScript.Ground.GRASS and near_cliff and (h % 9 == 0):
+						var wpc := tile_map.cell_center_world(cx, cz)
+						var h_vars := ["default", "pink_hydrangea", "lavender_hydrangea", "cream_hydrangea"]
+						var hv := String(h_vars[h % h_vars.size()])
+						_add_catalog_piece(holder, "env_bush_hydrangea", wpc + Vector3(float((h % 5) - 2) * 0.10, 0.0, float(((h / 5) % 5) - 2) * 0.10), float(h % 360), Vector3.ONE * 0.72, hv)
 						placed += 1
 					elif cg == IsleTileMapScript.Ground.GRASS and (h % (39 if is_lk_flora else 47) == 0):
 						var wp2 := tile_map.cell_center_world(cx, cz)
 						var fv := "default" if (h % 3 == 0) else ("lavender_field" if (h % 3 == 1) else "coral_poppies")
 						_add_catalog_piece(holder, "env_wildflower_patch", wp2 + Vector3(float((h % 5) - 2) * 0.16, 0.0, float(((h / 5) % 5) - 2) * 0.16), float(h % 360), Vector3.ONE * 1.04, fv)
+						placed += 1
+					elif cg == IsleTileMapScript.Ground.GRASS and (h % (53 if is_lk_flora else 67) == 0):
+						var wp3 := tile_map.cell_center_world(cx, cz)
+						_add_catalog_piece(holder, "env_tall_grass_tuft", wp3 + Vector3(float((h % 5) - 2) * 0.14, 0.0, float(((h / 5) % 5) - 2) * 0.14), float(h % 360), Vector3.ONE * 0.96, "golden_wheat" if (_current_season_id == "autumn" and (h % 3 == 0)) else "default")
 						placed += 1
 			_acre_flora_nodes[key] = holder
 	var stale: Array = []
@@ -2956,13 +2974,14 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			bool(cmd.get("watered_today", false)),
 			String(cmd.get("produce_id", "")),
 			bool(cmd.get("wilted", false)),
-			bool(cmd.get("lush", false))
+			bool(cmd.get("lush", false)),
+			catalog
 		)
 		cnode.scale = Vector3.ONE * 1.48
 		root.add_child(cnode)
 		if bool(cmd.get("mulched", false)):
-			var m_sp := _make_box_mesh(Vector3(0.08, 0.08, 0.08), Color("#F4D47A"), true)
-			m_sp.position = Vector3(0.24, 0.72, 0.14); m_sp.rotation_degrees = Vector3(45, 45, 0); root.add_child(m_sp)
+			var m_sp := _make_dew_orb(0.052, "window_night")
+			m_sp.position = Vector3(0.24, 0.72, 0.14); root.add_child(m_sp)
 		return root
 
 	if kind == "glow_spot" or kind == "glow_hole":
@@ -2983,22 +3002,12 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "stump":
-		var tr := _make_palette_box(Vector3(1.06, 0.56, 1.06), "wood_cedar")
-		tr.position = Vector3(0.0, 0.28, 0.0); root.add_child(tr)
-		var ring := _make_palette_box(Vector3(0.88, 0.08, 0.88), "wood_oak")
-		ring.position = Vector3(0.0, 0.57, 0.0); root.add_child(ring)
-		if bool(p.get("mossy", false)) or (tile_map != null and tile_map.is_lake()):
-			var moss_a := _make_palette_box(Vector3(0.42, 0.14, 0.34), "roof_moss_green")
-			moss_a.position = Vector3(-0.34, 0.46, 0.36); root.add_child(moss_a)
-			var moss_b := _make_palette_box(Vector3(0.32, 0.10, 0.28), "roof_moss_green")
-			moss_b.position = Vector3(0.38, 0.22, 0.38); root.add_child(moss_b)
+		var is_mossy := bool(p.get("mossy", false)) or (tile_map != null and tile_map.is_lake())
+		IslePlant3D.build_tree_stump(root, is_mossy, catalog)
 		return root
 
 	if kind == "money_tree_sapling":
-		var st := _make_box_mesh(Vector3(0.22, 1.02, 0.22), Color(0.64, 0.46, 0.28))
-		st.position = Vector3(0.0, 0.51, 0.0); root.add_child(st)
-		var lf := _make_box_mesh(Vector3(0.86, 0.62, 0.86), Color(0.54, 0.78, 0.44))
-		lf.position = Vector3(0.0, 1.14, 0.0); root.add_child(lf)
+		IslePlant3D.build_money_tree_sapling(root, catalog)
 		return root
 
 	if kind == "money_tree":
@@ -3007,8 +3016,10 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			inst_m.scale = Vector3.ONE * (WORLD_TREE_SCALE_BASE + 0.04)
 			root.add_child(inst_m)
 		for off in [Vector3(-0.66, 3.24, 0.56), Vector3(0.66, 3.40, 0.52), Vector3(0.0, 3.88, 0.68)]:
-			var bag := _make_box_mesh(Vector3(0.40, 0.42, 0.40), Color(0.95, 0.78, 0.30))
-			bag.position = off; root.add_child(bag)
+			var bag_w := Node3D.new()
+			bag_w.position = off
+			IslePlant3D.build_money_bag(bag_w, catalog)
+			root.add_child(bag_w)
 		return root
 
 	if kind == "clam_spurt":
@@ -3076,11 +3087,17 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			var fc := Node3D.new()
 			fc.name = "FruitCluster"
 			fc.visible = int(p.get("fruit_count", 3)) > 0
-			var fcol := Color.html(String(db.get_item(String(p.get("fruit_id", "fruit_apple"))).get("color", "#D4645C"))) if db != null else Color(0.84, 0.39, 0.36)
+			var fruit_id := String(p.get("fruit_id", "fruit_apple"))
 			var f_ratio := t_sc / 1.15
+			var fr_idx := 0
 			for off in [Vector3(-0.54, 2.58, 0.48), Vector3(0.52, 2.75, 0.42), Vector3(0.02, 3.12, 0.58)]:
-				var fr := _make_box_mesh(Vector3(0.32, 0.32, 0.32), fcol)
-				fr.position = off * f_ratio; fc.add_child(fr)
+				var fr_w := Node3D.new()
+				fr_w.position = off * f_ratio
+				fr_w.scale = Vector3.ONE * 0.78
+				fr_w.rotation_degrees.y = float((seed_h + fr_idx * 97) % 360)
+				IslePlant3D.build_fruit(fr_w, fruit_id, catalog, true)
+				fc.add_child(fr_w)
+				fr_idx += 1
 			root.add_child(fc)
 		return root
 
@@ -3098,13 +3115,13 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		if fiid == "flower_lily_of_valley":
 			var l_wrap := Node3D.new()
 			l_wrap.scale = Vector3.ONE * 1.65
-			IsleItemModelForgeScript._build_lily_of_valley(l_wrap, true)
+			IsleItemModelForgeScript._build_lily_of_valley(l_wrap, true, catalog)
 			root.add_child(l_wrap)
 			var lpiv := l_wrap.get_node_or_null("StemArchPivot") as Node3D
 			if lpiv != null:
 				_lily_pivots.append({"node": lpiv, "phase": float((cx * 17 + cz * 31) % 62) * 0.1})
 			return root
-		# M7 3-Stem Asymmetric Mendelian Flower Cluster (Carbon §2.1) + Blue/Gold Shimmer + Watered Sparkle!
+		# M7 3-Stem Asymmetric Mendelian Flower Cluster (toon_palette wind_sway!) + Blue/Gold Shimmer + Watered Dew!
 		var fmd: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 		var fh := absi(cx * 919 ^ cz * 4211)
 		var offsets_f := [Vector3(-0.36, 0.0, -0.22), Vector3(0.38, 0.0, -0.10), Vector3(0.02, 0.0, 0.34)]
@@ -3114,7 +3131,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			stem_w.position = offsets_f[si]
 			stem_w.rotation_degrees.y = float(((fh + si * 37) % 50) - 25)
 			stem_w.scale = Vector3.ONE * float(scales_f[si])
-			IsleItemModelForgeScript._build_mendelian_flower(stem_w, fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red")), fmd, true)
+			IsleItemModelForgeScript._build_mendelian_flower(stem_w, fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red")), fmd, true, catalog)
 			root.add_child(stem_w)
 			var spiv := stem_w.get_node_or_null("StemPivot") as Node3D
 			if spiv != null:
@@ -3129,22 +3146,22 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			rl.omni_range = 2.1 if f_col == "gold" else 1.85
 			rl.omni_attenuation = 1.8
 			root.add_child(rl)
-			var spk := _make_box_mesh(Vector3(0.07, 0.07, 0.07), Color("#FFF3B8"), true)
-			spk.position = Vector3(0.18, 0.66, 0.12); spk.rotation_degrees = Vector3(45, 45, 0); root.add_child(spk)
+			var spk := _make_dew_orb(0.048, "window_night" if f_col == "gold" else "sky_water")
+			spk.position = Vector3(0.18, 0.66, 0.12); root.add_child(spk)
 		if bool(fmd.get("lush", false)) and not bool(fmd.get("wilted", false)):
 			var lush_w := Node3D.new()
 			lush_w.position = Vector3(-0.08, 0.0, -0.34)
 			lush_w.rotation_degrees.y = float((fh % 70) - 35)
 			lush_w.scale = Vector3.ONE * 1.38
-			IsleItemModelForgeScript._build_mendelian_flower(lush_w, fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red")), fmd, true)
+			IsleItemModelForgeScript._build_mendelian_flower(lush_w, fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red")), fmd, true, catalog)
 			root.add_child(lush_w)
 		if bool(fmd.get("watered_today", false)):
 			for di in range(2):
-				var dr := _make_box_mesh(Vector3(0.075, 0.075, 0.075), Color("#DCF4FC"), true)
-				dr.position = Vector3(-0.22 + float(di) * 0.44, 0.52, 0.14); dr.rotation_degrees = Vector3(45, 45, 0); root.add_child(dr)
+				var dr := _make_dew_orb(0.044, "sky_water")
+				dr.position = Vector3(-0.22 + float(di) * 0.44, 0.52, 0.14); root.add_child(dr)
 		if bool(fmd.get("mulched", false)):
-			var mulch_spk := _make_box_mesh(Vector3(0.075, 0.075, 0.075), Color("#F6D87A"), true)
-			mulch_spk.position = Vector3(0.0, 0.64, -0.14); mulch_spk.rotation_degrees = Vector3(45, 45, 0); root.add_child(mulch_spk)
+			var mulch_spk := _make_dew_orb(0.048, "window_night")
+			mulch_spk.position = Vector3(0.0, 0.64, -0.14); root.add_child(mulch_spk)
 		return root
 
 	if kind == "weed":
@@ -3155,9 +3172,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			inst.scale = Vector3.ONE * 1.32
 			root.add_child(inst)
 		else:
-			for off in [Vector3(-0.22, 0.14, 0.10), Vector3(0.18, 0.18, -0.08), Vector3(0.0, 0.15, 0.16)]:
-				var tuft := _make_box_mesh(Vector3(0.20, 0.30, 0.14), Color(0.42, 0.62, 0.32))
-				tuft.position = off; tuft.rotation.y = off.x * 2.5; root.add_child(tuft)
+			IslePlant3D.build_weed(root, catalog)
 		return root
 
 	if kind == "ground_item" or kind == "shell" or kind == "lake_forage":
@@ -3197,7 +3212,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 					pw.position = slots_off[so_i]
 					pw.rotation_degrees.y = float(so_i * 47 - 30)
 					pw.scale = Vector3.ONE * (1.38 if iid == "furn_garden_planter_box" else 1.28)
-					IsleItemModelForgeScript._build_mendelian_flower(pw, pl_iid, pl_meta, true)
+					IsleItemModelForgeScript._build_mendelian_flower(pw, pl_iid, pl_meta, true, catalog)
 					root.add_child(pw)
 		if model.has_meta("critter_2d_billboard"):
 			root.set_meta("critter_2d_billboard", true)
@@ -3738,6 +3753,13 @@ func _make_box_mesh(sz: Vector3, col: Color, emissive: bool = false) -> MeshInst
 		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	mi.material_override = m
 	return mi
+
+
+func _make_dew_orb(radius: float, ramp_name: String = "sky_water") -> MeshInstance3D:
+	## Sculpted shimmering dewdrop / mulch motes using ValleyCatalog glass shader slot (ZERO BoxMesh!).
+	return IslePlant3D._get_or_build("dew|%.3f|%s" % [radius, ramp_name], catalog, func(sctx: IsleCritter3DSculpt.SculptCtx) -> void:
+		IsleCritter3DSculpt.add_ellipsoid(sctx, Vector3.ZERO, Vector3(radius, radius * 1.22, radius), ramp_name, Vector3.ZERO, 4, 6, 1.0, "glass")
+	, "DewOrbMesh", "warm", false)
 
 
 func sync_m5_world_effects(diving: Variant, designs: Variant) -> void:

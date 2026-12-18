@@ -519,7 +519,7 @@ func sync_isle_spatial_anchors(anchors: Dictionary) -> void:
 	fauna.set_environment_obstacles(nav_grid, bldg_boxes)
 	if game != null and game.get("catalog") != null:
 		fauna.set_catalog(game.get("catalog") as ValleyCatalog)
-	fauna.populate(blossoms, perches, bank, water)
+	fauna.populate(blossoms, perches, bank, water, _isle_is_lake)
 
 
 func set_deterministic_model_enabled(enabled: bool) -> void:
@@ -724,7 +724,8 @@ func advance(dt: float) -> void:
 		var wb_open_i: bool = game != null and game.get("workbench") != null and bool(game.workbench.is_open)
 		fauna.visible = (not _isle_is_indoor) and _isle_weather_id != SNOW and not wb_open_i
 		if fauna.visible:
-			fauna.animate(clock, night_i, rain, wind, _isle_season_id == "winter")
+			var p_st := _resolve_fauna_player_state()
+			fauna.animate(clock, night_i, rain, wind, _isle_season_id == "winter", p_st["pos"] as Vector3, bool(p_st["running"]))
 		return
 	if dirty or ((scene.scene_weather == SNOW) != (_last_rebuilt_weather == SNOW)) or (scene.outdoor_biome != _last_rebuilt_biome):
 		_last_atmo_sync_sig = ""
@@ -838,7 +839,23 @@ func advance(dt: float) -> void:
 	fauna.visible = temperate() and scene.scene_weather != SNOW and not game.workbench.is_open
 	if fauna.visible:
 		var winter_now: bool = deterministic_model_enabled and current_season == "winter"
-		fauna.animate(clock, night, rain, wind, winter_now)
+		var p_st := _resolve_fauna_player_state()
+		fauna.animate(clock, night, rain, wind, winter_now, p_st["pos"] as Vector3, bool(p_st["running"]))
+
+
+func _resolve_fauna_player_state() -> Dictionary:
+	var pos := Vector3.INF
+	var running := false
+	if game != null:
+		var k: Variant = game.get("isle_kernel")
+		if k != null and is_instance_valid(k):
+			var pa: Variant = k.get("player_actor")
+			if pa != null and is_instance_valid(pa):
+				pos = pa.get("current_anchor_pos") as Vector3
+			var pc: Variant = k.get("player_controller")
+			if pc != null and is_instance_valid(pc) and pc.has_method("is_running"):
+				running = bool(pc.call("is_running"))
+	return {"pos": pos, "running": running}
 
 
 func _render_hour() -> float:
@@ -1350,7 +1367,7 @@ func _rebuild() -> void:
 		grid.mat_water.set_shader_parameter("crowns", trees)
 	if game != null and game.get("catalog") != null:
 		fauna.set_catalog(game.get("catalog") as ValleyCatalog)
-	fauna.populate(blossoms, perches, bank, water)
+	fauna.populate(blossoms, perches, bank, water, _isle_is_lake)
 
 
 func get_status_snapshot() -> Dictionary:

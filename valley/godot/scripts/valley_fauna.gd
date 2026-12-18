@@ -26,6 +26,24 @@ const SONGBIRD_IDS: PackedStringArray = [
 	"ambient_songbird_bluebird",
 	"ambient_songbird_sparrow",
 ]
+const LAKE_SONGBIRD_IDS: PackedStringArray = [
+	"ambient_songbird_robin",
+	"ambient_songbird_sparrow",
+	"ambient_songbird_robin",
+]
+const ISLAND_SONGBIRD_IDS: PackedStringArray = [
+	"ambient_songbird_bluebird",
+	"ambient_songbird_robin",
+	"ambient_songbird_bluebird",
+]
+var _is_lake_biome: bool = false
+var _active_bfly_cap: int = 2
+var _active_skim_cap: int = 1
+var _active_bird_cap: int = 2
+var _active_spark_cap: int = 18
+var _bird_flush_rem: Dictionary = {} # bird_idx -> remaining seconds in flushed flight
+var _bird_flush_dir: Dictionary = {} # bird_idx -> Vector2 escape horizontal direction
+var _last_anim_t: float = -1.0
 
 
 func _ready() -> void:
@@ -145,7 +163,8 @@ func _animal(type: String, i: int) -> Array:
 	add_child(root)
 	var item_id := "bug_ambient_butterfly_%d" % (i % 3)
 	if type == "Bird":
-		item_id = SONGBIRD_IDS[i % SONGBIRD_IDS.size()]
+		var b_ids: PackedStringArray = LAKE_SONGBIRD_IDS if _is_lake_biome else ISLAND_SONGBIRD_IDS
+		item_id = b_ids[i % b_ids.size()]
 	elif type == "Skimmer":
 		item_id = "bug_ambient_skimmer_%d" % (i % 2)
 	var m3d := Bug3D.build_songbird_node(item_id, catalog, false) if type == "Bird" else Bug3D.build_bug_node(item_id, {}, catalog, false)
@@ -162,7 +181,14 @@ func _pool(group: Array, count: int, type: String) -> void:
 		parts[0].visible = false
 
 
-func populate(flowers: PackedVector3Array, trees: PackedVector3Array, reeds: PackedVector3Array, river: PackedVector3Array) -> void:
+func populate(flowers: PackedVector3Array, trees: PackedVector3Array, reeds: PackedVector3Array, river: PackedVector3Array, is_lake: bool = false) -> void:
+	if is_lake != _is_lake_biome:
+		_is_lake_biome = is_lake
+		# Rebuild birds when switching between lake woodland & sunny island biome so species match!
+		for parts in birds:
+			if parts.size() > 0 and is_instance_valid(parts[0]):
+				(parts[0] as Node).queue_free()
+		birds.clear()
 	petals = flowers
 	var safe_crowns := PackedVector3Array()
 	for pt in trees:
@@ -172,11 +198,23 @@ func populate(flowers: PackedVector3Array, trees: PackedVector3Array, reeds: Pac
 	pools = river
 	lights = reeds.duplicate()
 	lights.append_array(flowers)
-	# Restrained ACNH-style decorative ambient wildlife caps
-	_pool(butterflies, mini(2, petals.size()), "Butterfly")
-	_pool(skimmers, mini(1, pools.size()), "Skimmer")
-	_pool(birds, mini(2, crowns.size()), "Bird")
-	while sparks.size() < mini(18, lights.size() * 2):
+	# Restrained ACNH-style decorative ambient wildlife caps tuned by biome:
+	# Lake favors waterside skimmers, woodland songbirds & evening reed fireflies;
+	# Island favors sunny flower butterflies & coastal bluebirds/robins!
+	var bfly_cap := 1 if is_lake else 2
+	var skim_cap := 2 if is_lake else 1
+	var bird_cap := 3 if is_lake else 2
+	var spark_cap := 22 if is_lake else 14
+	_active_bfly_cap = bfly_cap
+	_active_skim_cap = skim_cap
+	_active_bird_cap = bird_cap
+	_active_spark_cap = spark_cap
+	_bird_flush_rem.clear()
+	_bird_flush_dir.clear()
+	_pool(butterflies, mini(bfly_cap, petals.size()), "Butterfly")
+	_pool(skimmers, mini(skim_cap, pools.size()), "Skimmer")
+	_pool(birds, mini(bird_cap, crowns.size()), "Bird")
+	while sparks.size() < mini(spark_cap, lights.size() * 2):
 		var point := MeshInstance3D.new()
 		point.mesh = glow
 		point.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
@@ -186,7 +224,10 @@ func populate(flowers: PackedVector3Array, trees: PackedVector3Array, reeds: Pac
 		point.visible = false
 
 
-func animate(t: float, night: float, rain: float, wind: float, hide_insects: bool = false) -> void:
+func animate(t: float, night: float, rain: float, wind: float, hide_insects: bool = false, player_pos: Vector3 = Vector3.INF, player_running: bool = false) -> void:
+	var dt := clampf(t - _last_anim_t, 0.0, 0.25) if _last_anim_t >= 0.0 else 0.016
+	_last_anim_t = t
+	var has_p := player_pos.is_finite()
 	var day := night < 0.47 and rain < 0.14 and wind < 0.85
 	var insect_day := day and (not hide_insects)
 	var cam_ang := _resolve_camera_angles()
@@ -194,30 +235,41 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 	var c_yaw := cam_ang.y
 	for i in butterflies.size():
 		var parts: Array = butterflies[i]
-		if not insect_day or i >= petals.size():
+		if not insect_day or i >= _active_bfly_cap or i >= petals.size():
 			parts[0].visible = false
 			continue
 		var a := t * (0.86 + 0.083 * i) + i * 4.21
 		var bloom := petals[int(float(i) * petals.size() / mini(petals.size(), 3))]
-		var float_up := smoothstep(-0.78, 0.66, sin(a * 0.64))
-		var r := 0.10 + float_up * 0.76
-		var off_b := Vector3(r * sin(a), 0.14 + float_up * (0.69 + 0.23 * sin(a * 3.45)), r * cos(a) * 0.65)
+		var float_up := smoothstep(-0.42, 0.55, sin(a * 0.56))
+		var r := 0.06 + float_up * 0.86
+		var dodge_y := 0.0
+		if has_p and Vector2(bloom.x - player_pos.x, bloom.z - player_pos.z).length() < (3.2 if player_running else 2.0):
+			float_up = maxf(float_up, 0.85)
+			dodge_y = 0.72
+		var off_b := Vector3(r * sin(a) + float_up * 0.22 * cos(a * 2.1), 0.12 + dodge_y + float_up * (0.68 + 0.22 * sin(a * 3.45)), r * cos(a) * 0.68)
 		var p := _keep_patrol_waypoint_clear(bloom, off_b)
 		var prev_p: Vector3 = parts[0].position
 		parts[0].visible = true
 		parts[0].position = p
 		var mv := Vector2(p.x - prev_p.x, p.z - prev_p.z)
 		var h_yaw := atan2(mv.x, mv.y) if mv.length_squared() > 0.00001 else a
-		Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 1.37, h_yaw, true)
+		Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 1.37, h_yaw, float_up > 0.12)
 	for i in skimmers.size():
 		var parts: Array = skimmers[i]
-		if not insect_day or i >= pools.size():
+		if not insect_day or i >= _active_skim_cap or i >= pools.size():
 			parts[0].visible = false
 			continue
-		var a := t * (1.37 + i * 0.34) + i * 2.3
-		var glide := a + 0.79 * sin(a)
+		# Authentic dragonfly stop-hover-and-dart cadence over river/lake surface!
+		var cyc := t * (0.58 + i * 0.14) + i * 1.7
+		var step_i: float = floorf(cyc)
+		var frac := fposmod(cyc, 1.0)
+		# Crisp 0.32s dart followed by 0.68s crisp hover!
+		var dart_u := smoothstep(0.0, 0.34, frac)
+		var ang0: float = step_i * 2.15 + float(i) * 2.3
+		var ang1: float = (step_i + 1.0) * 2.15 + float(i) * 2.3
+		var glide := lerpf(ang0, ang1, dart_u)
 		var pool_anchor := pools[int(pools.size() * (0.36 + 0.44 * i))]
-		var off_sk := Vector3(0.86 * sin(glide), 0.56 + 0.21 * sin(2.8 * a), 0.75 * cos(glide))
+		var off_sk := Vector3(1.12 * sin(glide), 0.54 + 0.09 * sin(t * 7.5 + float(i)), 0.92 * cos(glide))
 		var p := _keep_patrol_waypoint_clear(pool_anchor, off_sk)
 		var prev_p: Vector3 = parts[0].position
 		parts[0].visible = true
@@ -227,14 +279,44 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 		Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 2.13, h_yaw, true)
 	for i in birds.size():
 		var parts: Array = birds[i]
-		if not day or i >= crowns.size():
+		if not day or i >= _active_bird_cap or i >= crowns.size():
 			parts[0].visible = false
 			continue
-		var a := fposmod(t * 0.073 + 0.29 * i, 1.0)
 		var perch_p := crowns[mini(crowns.size() - 1, int(crowns.size() * (0.28 + 0.31 * i)))]
+		var rem_f := maxf(0.0, float(_bird_flush_rem.get(i, 0.0)) - dt)
+		if rem_f > 0.0:
+			_bird_flush_rem[i] = rem_f
+		else:
+			_bird_flush_rem.erase(i)
+		# Player-aware startled bird flushing: approaching or running past a perched bird sends it soaring skyward!
+		if rem_f <= 0.0 and has_p:
+			var cur_bp: Vector3 = parts[0].position if parts[0].visible else perch_p
+			var to_b := Vector2(cur_bp.x - player_pos.x, cur_bp.z - player_pos.z)
+			var flush_r := 6.2 if player_running else 3.5
+			if to_b.length() < flush_r:
+				rem_f = 4.6
+				_bird_flush_rem[i] = rem_f
+				_bird_flush_dir[i] = to_b.normalized() if to_b.length_squared() > 0.01 else Vector2(1.0, 0.3).normalized()
+		parts[0].visible = true
+		if rem_f > 0.0:
+			# Flushed escape arc: rapid startled climb away -> wide high circle -> gentle glide back to perch!
+			var u_f := clampf(1.0 - (rem_f / 4.6), 0.0, 1.0)
+			var fdir: Vector2 = _bird_flush_dir.get(i, Vector2(1.0, 0.0)) as Vector2
+			var fperp := Vector2(-fdir.y, fdir.x)
+			var out_d := sin(u_f * PI) * 4.4
+			var arc_s := sin(u_f * TAU) * 1.8
+			var alt_f := sin(u_f * PI) * 3.4
+			var p_fl := perch_p + Vector3(fdir.x * out_d + fperp.x * arc_s, alt_f, fdir.y * out_d + fperp.y * arc_s)
+			p_fl = _push_clear_of_buildings(p_fl, MIN_BIRD_ROOF_CLEAR_M, true)
+			var prev_p: Vector3 = parts[0].position
+			parts[0].position = p_fl
+			var mv := Vector2(p_fl.x - prev_p.x, p_fl.z - prev_p.z)
+			var h_yaw := atan2(mv.x, mv.y) if mv.length_squared() > 0.00001 else atan2(fdir.x, fdir.y)
+			Bug3D.animate_bug_3d(parts[1] as Node3D, t * 1.35, float(i) * 0.71, h_yaw, true)
+			continue
+		var a := fposmod(t * 0.073 + 0.29 * i, 1.0)
 		var p := perch_p
 		var u := clampf((a - 0.46) / 0.54, 0.0, 1.0)
-		parts[0].visible = true
 		if u > 0.0:
 			var turn := u * TAU
 			p += Vector3(sin(turn) * 2.18, sin(PI * u) * 1.15, 1.87 * (1.0 - cos(turn)))
@@ -255,7 +337,7 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 			Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 0.71, 0.35 + sin(t * 1.1 + float(i)) * 0.45, false)
 	for i in sparks.size():
 		var point: MeshInstance3D = sparks[i]
-		if hide_insects or night < 0.10 or rain > 0.24 or i >= lights.size() * 2:
+		if hide_insects or i >= _active_spark_cap or night < 0.10 or rain > 0.24 or i >= lights.size() * 2:
 			point.visible = false
 			continue
 		var a := t * (0.64 + 0.06 * (i % 6)) + 2.4 * i

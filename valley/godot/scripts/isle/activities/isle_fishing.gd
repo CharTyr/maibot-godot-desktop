@@ -66,7 +66,8 @@ const FISH_QUIPS_ZH := {
 	"fish_lake_eel": "钓到了静湖青鳗！夜色湖底的神秘长客到手！",
 }
 
-var active_shadows: Dictionary = {} # uid -> {uid, fish_id, habitat, cell, shadow, price, world_pos, home_pos, facing, target_facing, turn_timer, ai_state, nibble_lunge}
+var active_shadows: Dictionary = {} # uid -> {uid, fish_id, habitat, cell, shadow, price, world_pos, home_pos, facing, target_facing, turn_timer, ai_state, nibble_lunge, cruise_target, cruise_timer}
+var fleeing_shadows: Array[Dictionary] = [] # Visual-only startled/escaped fish shadows dashing away before fade!
 var cast_state: String = "idle" # idle, floating, noticing, approaching, waiting, nibbling, biting
 var cast_habitat: String = ""
 var cast_bobber_cell: Vector2i = Vector2i(-1, -1)
@@ -88,8 +89,31 @@ func _ensure_fish_gen() -> ValleyFishGenScript:
 	return _fish_gen
 
 
+func _push_fleeing_shadow(sh: Dictionary, away_from: Vector3 = Vector3.INF) -> void:
+	if sh.is_empty():
+		return
+	var wp: Vector3 = sh.get("world_pos", Vector3.ZERO) as Vector3
+	var f_ang := float(sh.get("facing", 0.0))
+	var away := Vector2(wp.x - away_from.x, wp.z - away_from.z) if away_from.is_finite() else Vector2(sin(f_ang), cos(f_ang))
+	if away.length_squared() < 0.01:
+		away = Vector2(sin(f_ang), cos(f_ang))
+	else:
+		away = away.normalized()
+	var esc_yaw := atan2(away.x, away.y)
+	fleeing_shadows.append({
+		"uid": String(sh.get("uid", "")),
+		"shadow": int(sh.get("shadow", 2)),
+		"world_pos": wp,
+		"facing": esc_yaw,
+		"vel_xz": away * 4.4,
+		"ttl": 0.95,
+		"max_ttl": 0.95,
+	})
+
+
 func reset_runtime() -> void:
 	active_shadows.clear()
+	fleeing_shadows.clear()
 	cancel_cast()
 
 
@@ -230,13 +254,25 @@ func spawn_shadow_at(
 		return {}
 	_spawn_seq += 1
 	var rng := IsleRngScript.for_stream(world_seed, "fish_pick", _spawn_seq * 31 + cell.x * 7 + cell.y)
+	var is_lake := tile_map.is_lake()
 	var total_w := 0.0
 	var weights: Array[float] = []
 	for fd in pool:
 		var price := maxf(100.0, float(fd.get("price", 200)))
 		var w := clampf(1800.0 / price, 0.16, 6.0)
+		var f_biome := String(fd.get("biome", "both"))
 		if deep_lake and bool(fd.get("lake_deep", false)):
-			w *= 2.4
+			w *= 2.8
+		elif is_lake:
+			if f_biome == "lake":
+				w *= 1.75
+			elif f_biome == "island":
+				w *= 0.32
+		else:
+			if f_biome == "island":
+				w *= 1.85
+			elif f_biome == "lake" and hab == "river":
+				w *= 0.65
 		weights.append(w)
 		total_w += w
 	var r := rng.randf() * total_w
@@ -268,6 +304,9 @@ func spawn_shadow_at(
 		"facing": init_facing,
 		"target_facing": init_facing,
 		"turn_timer": rng.randf_range(2.2, 4.4),
+		"cruise_target": wp,
+		"cruise_timer": rng.randf_range(1.6, 3.6),
+		"is_cruising": false,
 		"ai_state": "idle", # idle, noticing, approaching, nibbling, biting
 		"nibble_lunge": 0.0,
 	}
@@ -324,6 +363,8 @@ func scare_fish_near(world_pos: Vector3, is_running: bool) -> int:
 		if Vector2(sp.x - world_pos.x, sp.z - world_pos.z).length() <= RUN_SCARE_RADIUS_M:
 			scared.append(String(uid))
 	for uid in scared:
+		if active_shadows.has(uid):
+			_push_fleeing_shadow(active_shadows[uid] as Dictionary, world_pos)
 		if uid == hooked_shadow_uid:
 			cancel_cast()
 		active_shadows.erase(uid)
@@ -506,17 +547,96 @@ static func bite_window_for_fish(price: int, shadow_sz: int, golden_rod: bool) -
 	return base + (0.22 if golden_rod else 0.0)
 
 
-func tick_shadows(delta: float, world_seed: int = 101) -> void:
-	## Drives ambient pond fish turning & smooth heading interpolation for all active shadows!
+func tick_shadows(delta: float, world_seed: int = 101, tile_map: IsleTileMapScript = null) -> void:
+	## Drives habitat-authentic ambient fish cruising (DDA-verified water paths!),
+	## pond turning, river current station-keeping, shark/sea patrolling, and fleeing dashes!
+	if delta > 0.0 and not fleeing_shadows.is_empty():
+		var keep_fs: Array[Dictionary] = []
+		for fs in fleeing_shadows:
+			var ttl_f := float(fs.get("ttl", 0.0)) - delta
+			if ttl_f <= 0.0:
+				continue
+			fs["ttl"] = ttl_f
+			var wp_f: Vector3 = fs.get("world_pos", Vector3.ZERO) as Vector3
+			var v_f: Vector2 = fs.get("vel_xz", Vector2.ZERO) as Vector2
+			var nxt := Vector3(wp_f.x + v_f.x * delta, wp_f.y, wp_f.z + v_f.y * delta)
+			if tile_map == null or _water_path_clear(tile_map, wp_f, nxt):
+				wp_f = nxt
+			else:
+				# Near shoreline: dive deeper smoothly instead of clipping dry land!
+				wp_f.y -= 0.35 * delta
+			fs["world_pos"] = wp_f
+			keep_fs.append(fs)
+		fleeing_shadows = keep_fs
+
 	for uid in active_shadows.keys():
 		var sh := active_shadows[uid] as Dictionary
 		var ai := String(sh.get("ai_state", "idle"))
 		var cur_f := float(sh.get("facing", 0.0))
 		var tgt_f := float(sh.get("target_facing", cur_f))
-		var turn_spd := 7.5 if ai != "idle" else 1.8
+		var turn_spd := 7.5 if ai != "idle" else 2.2
 		sh["facing"] = lerp_angle(cur_f, tgt_f, clampf(delta * turn_spd, 0.0, 1.0))
 		sh["nibble_lunge"] = move_toward(float(sh.get("nibble_lunge", 0.0)), 0.0, delta * 1.4)
-		if ai == "idle" and String(sh.get("habitat", "")) == "pond":
+		if ai != "idle":
+			continue
+		var hab := String(sh.get("habitat", "river"))
+		var wp: Vector3 = sh.get("world_pos", Vector3.ZERO) as Vector3
+		var hp: Vector3 = sh.get("home_pos", wp) as Vector3
+		var sh_sz := int(sh.get("shadow", 2))
+		var is_cr := bool(sh.get("is_cruising", false))
+		var ct := float(sh.get("cruise_timer", 2.4)) - delta
+
+		if tile_map != null:
+			if is_cr:
+				var ctgt: Vector3 = sh.get("cruise_target", hp) as Vector3
+				var to_t := Vector2(ctgt.x - wp.x, ctgt.z - wp.z)
+				var d_t := to_t.length()
+				if d_t <= 0.08 or ct <= 0.0:
+					sh["is_cruising"] = false
+					_tick_seq += 1
+					var rng_p := IsleRngScript.for_stream(world_seed, "fish_rest", _tick_seq * 19 + uid.hash())
+					sh["cruise_timer"] = rng_p.randf_range(1.4, 3.2) if sh_sz < 6 else rng_p.randf_range(0.6, 1.4)
+				else:
+					var cr_spd := 0.78 if sh_sz >= 6 else (0.52 if hab in ["sea", "pier"] else 0.38)
+					var dir2 := to_t / d_t
+					var nxt := Vector3(wp.x + dir2.x * minf(d_t, cr_spd * delta), wp.y, wp.z + dir2.y * minf(d_t, cr_spd * delta))
+					if _water_path_clear(tile_map, wp, nxt):
+						wp = nxt
+						sh["world_pos"] = wp
+						sh["cell"] = IsleTileMapScript.world_to_cell(wp.x, wp.z)
+						sh["target_facing"] = atan2(dir2.x, dir2.y)
+						sh["cruise_timer"] = ct
+					else:
+						sh["is_cruising"] = false
+						sh["cruise_timer"] = 1.2
+			else:
+				if hab in ["river", "clifftop", "river_mouth"]:
+					# River fish hold gently upstream with subtle current sway!
+					sh["target_facing"] = PI + sin(float(_tick_seq) * 0.15 + float(uid.hash() % 17)) * 0.18
+				if ct <= 0.0:
+					_tick_seq += 1
+					var rng_w := IsleRngScript.for_stream(world_seed, "fish_cruise", _tick_seq * 29 + uid.hash())
+					var pat_r := 3.0 if hab in ["sea", "pier"] else (1.8 if hab == "pond" else 1.4)
+					var picked := false
+					for _try in range(6):
+						var ang := rng_w.randf() * TAU
+						var rad := rng_w.randf_range(0.45, pat_r)
+						if hab in ["river", "clifftop", "river_mouth"]:
+							# Gentle upstream/cross-current micro-patrol keeping within river channel!
+							ang = PI + rng_w.randf_range(-0.9, 0.9) if wp.z >= hp.z else rng_w.randf_range(-0.9, 0.9)
+						var cand := Vector3(hp.x + cos(ang) * rad, wp.y, hp.z + sin(ang) * rad)
+						if _water_path_clear(tile_map, wp, cand):
+							sh["cruise_target"] = cand
+							sh["is_cruising"] = true
+							sh["cruise_timer"] = rng_w.randf_range(2.2, 4.4)
+							picked = true
+							break
+					if not picked:
+						sh["cruise_timer"] = rng_w.randf_range(1.6, 3.0)
+						sh["target_facing"] = cur_f + rng_w.randf_range(0.8, 2.0) * (1.0 if rng_w.randf() > 0.5 else -1.0)
+				else:
+					sh["cruise_timer"] = ct
+		elif hab == "pond":
 			var tt := float(sh.get("turn_timer", 3.0)) - delta
 			if tt <= 0.0:
 				_tick_seq += 1
@@ -530,7 +650,7 @@ func tick_shadows(delta: float, world_seed: int = 101) -> void:
 func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int = 101) -> Dictionary:
 	## Advances authentic ACNH fishing state machine:
 	## floating -> noticing -> approaching -> nibbling (1..4 taps w/ variable cadence) -> biting (rarity window) -> escaped!
-	tick_shadows(delta, world_seed)
+	tick_shadows(delta, world_seed, tile_map)
 	if cast_state == "idle":
 		return {"event": "none"}
 
@@ -636,6 +756,8 @@ func tick_cast(delta: float, tile_map: IsleTileMapScript = null, world_seed: int
 
 	if cast_state == "biting":
 		var escaped_uid := hooked_shadow_uid
+		if active_shadows.has(escaped_uid):
+			_push_fleeing_shadow(active_shadows[escaped_uid] as Dictionary, cast_bobber_pos)
 		active_shadows.erase(escaped_uid)
 		cast_streak = 0
 		cancel_cast()
@@ -661,6 +783,8 @@ func reel_in(
 		return {"ok": false, "reason": "retrieved_empty", "escaped": false}
 	if cast_state != "biting":
 		# Early pull startles the interested fish & resets Cast Master streak!
+		if active_shadows.has(hooked_shadow_uid):
+			_push_fleeing_shadow(active_shadows[hooked_shadow_uid] as Dictionary, cast_bobber_pos)
 		active_shadows.erase(hooked_shadow_uid)
 		cast_streak = 0
 		cancel_cast()

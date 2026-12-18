@@ -3196,12 +3196,37 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			var lunge_off := Vector3(sin(f_ang) * lunge, 0.0, cos(f_ang) * lunge)
 			node_f.position = Vector3(wp.x + idle_drift.x + lunge_off.x, wp.y + 0.09, wp.z + idle_drift.z + lunge_off.z)
 			node_f.rotation.y = f_ang
-			# Articulated swishing tail fin (faster when approaching/nibbling/biting!)
+			node_f.scale = Vector3.ONE
+			# Articulated swishing tail fin (faster when cruising/approaching/nibbling/biting!)
 			var tail_piv := node_f.get_node_or_null("TailPivot") as Node3D
 			if tail_piv != null:
-				var swish_spd := 18.0 if ai_s in ["approaching", "nibbling", "biting"] else 6.8
-				var swish_amp := 0.42 if ai_s in ["approaching", "nibbling", "biting"] else 0.24
+				var is_cr_f := bool(s.get("is_cruising", false))
+				var swish_spd := 18.0 if ai_s in ["approaching", "nibbling", "biting"] else (11.5 if is_cr_f else 6.2)
+				var swish_amp := 0.42 if ai_s in ["approaching", "nibbling", "biting"] else (0.32 if is_cr_f else 0.20)
 				tail_piv.rotation.y = sin(_time_acc * swish_spd + float(sh_sz_hash(uid))) * swish_amp
+
+		# Smooth panicked tail-whip escape for startled / escaped fish shadows!
+		var f_flee_v: Variant = fishing.get("fleeing_shadows")
+		if f_flee_v is Array:
+			for fs_v in (f_flee_v as Array):
+				var fs := fs_v as Dictionary
+				var fuid := String(fs.get("uid", ""))
+				if fuid.is_empty():
+					continue
+				want_fish[fuid] = true
+				if not _fish_nodes.has(fuid) or not is_instance_valid(_fish_nodes[fuid]):
+					var fn_f := _build_articulated_fish_shadow(clampi(int(fs.get("shadow", 2)), 1, 7))
+					_critters_root.add_child(fn_f)
+					_fish_nodes[fuid] = fn_f
+				var node_ff := _fish_nodes[fuid] as Node3D
+				var wp_ff: Vector3 = fs.get("world_pos", Vector3.ZERO) as Vector3
+				node_ff.position = Vector3(wp_ff.x, wp_ff.y + 0.09, wp_ff.z)
+				node_ff.rotation.y = float(fs.get("facing", 0.0))
+				var fade_s := clampf(float(fs.get("ttl", 0.0)) / 0.35, 0.08, 1.0)
+				node_ff.scale = Vector3.ONE * fade_s
+				var tp_ff := node_ff.get_node_or_null("TailPivot") as Node3D
+				if tp_ff != null:
+					tp_ff.rotation.y = sin(_time_acc * 26.0 + float(sh_sz_hash(fuid))) * 0.56
 
 		var cstate := String(fishing.get("cast_state"))
 		if player_actor != null and is_instance_valid(player_actor) and player_actor.has_method("set_fishing_motion_phase"):
@@ -3345,14 +3370,15 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				if ai_b == "threat":
 					node_b.position.y += absf(sin(_time_acc * 12.0)) * 0.08
 				var mv := Vector2(b_pos.x - prev_p.x, b_pos.z - prev_p.z)
-				var is_mv := (mv.length_squared() > 0.00008 or ai_b == "chase")
+				var is_mv := (mv.length_squared() > 0.00004 or ai_b in ["chase", "chasing", "crawl", "hop", "dart"])
 				var h_yaw := float(node_b.get_meta("heading_yaw", 0.45))
-				if mv.length_squared() > 0.00008:
-					h_yaw = lerp_angle(h_yaw, atan2(mv.x, mv.y), 0.22)
+				if mv.length_squared() > 0.00004:
+					h_yaw = lerp_angle(h_yaw, atan2(mv.x, mv.y), 0.26)
 					node_b.set_meta("heading_yaw", h_yaw)
 				var hab_b := String(b.get("habitat", "flying"))
 				var kind_b := String(node_b.get_meta("critter_kind", "beetle"))
-				var is_fly := (hab_b in ["flying", "water_surface"]) or (kind_b in ["butterfly", "dragonfly", "bee", "firefly"])
+				var is_fly := ((hab_b in ["flying", "water_surface"]) or (kind_b in ["butterfly", "dragonfly", "bee", "firefly"])) and (ai_b != "perch_flower")
+				node_b.scale = Vector3.ONE
 				IsleCritterBug3D.animate_bug_3d(node_b, _time_acc, float(b.get("phase", 0.0)), h_yaw, is_fly, is_mv, ai_b)
 			var b_shadow := node_b.get_node_or_null("BugShadowDisc") as MeshInstance3D
 			if b_shadow != null:
@@ -3361,6 +3387,37 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				b_shadow.position = Vector3(0.0, (gy_bug + 0.022) - node_b.position.y, 0.02)
 				if b_shadow.material_override is ShaderMaterial:
 					(b_shadow.material_override as ShaderMaterial).set_shader_parameter("opacity_scale", clampf(0.74 - h_above * 0.15, 0.28, 0.74))
+
+		# Smooth skyward/hopping/scurrying escape animation for spooked bugs (zero 1-frame pop-out!)
+		var b_flee_v: Variant = bugs.get("fleeing_bugs")
+		if b_flee_v is Array:
+			for fb_v in (b_flee_v as Array):
+				var fb := fb_v as Dictionary
+				var fuid := String(fb.get("uid", ""))
+				if fuid.is_empty():
+					continue
+				want_bugs[fuid] = true
+				var fbid := String(fb.get("bug_id", "bug_common_butterfly"))
+				if not _bug_nodes.has(fuid) or not is_instance_valid(_bug_nodes[fuid]):
+					var fbn := IsleCritterBug3D.build_bug_node(fbid, db.get_bug(fbid), catalog, false)
+					_critters_root.add_child(fbn)
+					_bug_nodes[fuid] = fbn
+				var node_fb := _bug_nodes[fuid] as Node3D
+				var fpos: Vector3 = fb.get("world_pos", Vector3.ZERO) as Vector3
+				node_fb.position = fpos
+				var vxz_f: Vector2 = fb.get("vel_xz", Vector2.ZERO) as Vector2
+				var hy_f := atan2(vxz_f.x, vxz_f.y) if vxz_f.length_squared() > 0.01 else float(node_fb.get_meta("heading_yaw", 0.45))
+				var fmode := String(fb.get("flee_mode", "fly_up"))
+				var f_fly := fmode in ["fly_up", "dart_away"]
+				var fade_b := clampf(float(fb.get("ttl", 0.0)) / 0.35, 0.08, 1.0)
+				node_fb.scale = Vector3.ONE * fade_b
+				IsleCritterBug3D.animate_bug_3d(node_fb, _time_acc, float(fb.get("phase", 0.0)), hy_f, f_fly, true, "fleeing")
+				var f_sh := node_fb.get_node_or_null("BugShadowDisc") as MeshInstance3D
+				if f_sh != null:
+					var gy_fb := tile_map.world_surface_y(fpos.x, fpos.z)
+					f_sh.position = Vector3(0.0, (gy_fb + 0.022) - fpos.y, 0.02)
+					if f_sh.material_override is ShaderMaterial:
+						(f_sh.material_override as ShaderMaterial).set_shader_parameter("opacity_scale", clampf((0.68 - maxf(0.0, fpos.y - gy_fb) * 0.16) * fade_b, 0.0, 0.68))
 	for old_b in _bug_nodes.keys():
 		if not want_bugs.has(old_b):
 			if is_instance_valid(_bug_nodes[old_b]): (_bug_nodes[old_b] as Node3D).queue_free()

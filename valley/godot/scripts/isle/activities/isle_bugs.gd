@@ -51,14 +51,89 @@ const BUG_QUIPS_ZH := {
 	"bug_tarantula": "抓到了狼蛛！！心跳加速，幸好一二三木头人稳住了！！",
 }
 
-var active_bugs: Dictionary = {} # uid -> {uid, bug_id, habitat, cell, world_pos, flight_center, phase, ai_state, state_timer, chase_ttl, skittish, threat_cooldown, is_swarm}
+var active_bugs: Dictionary = {} # uid -> {uid, bug_id, habitat, cell, world_pos, flight_center, phase, ai_state, state_timer, chase_ttl, skittish, threat_cooldown, is_swarm, ethology, ...}
+var fleeing_bugs: Array[Dictionary] = [] # Visual-only fleeing bugs (non-catchable, smooth flight/hop escape before despawn!)
 var player_stung: bool = false
 var _spawn_seq: int = 0
+var _eth_seq: int = 0
 
 
 func reset_runtime() -> void:
 	active_bugs.clear()
+	fleeing_bugs.clear()
 	player_stung = false
+
+
+static func _classify_ethology(bug_id: String, bdef: Dictionary) -> String:
+	var hab := String(bdef.get("habitat", "flying"))
+	var mk := String(bdef.get("mesh_kind", ""))
+	if bug_id == "bug_tarantula":
+		return "tarantula"
+	if bug_id == "bug_wasp":
+		return "wasp"
+	if bug_id == "bug_firefly":
+		return "firefly_drift"
+	if bug_id == "bug_honeybee":
+		return "bee_forage"
+	if mk == "dragonfly" or "dragonfly" in bug_id:
+		return "dragonfly_dart"
+	if bug_id in ["bug_cricket", "bug_bell_cricket"]:
+		return "cricket_hop"
+	if bug_id in ["bug_snail", "bug_pill_bug", "bug_ladybug"]:
+		return "crawler_slow"
+	if mk == "mantis" or "mantis" in bug_id:
+		return "mantis_ambush"
+	if hab in ["trees", "stumps"]:
+		return "tree_perch"
+	if mk == "butterfly" or hab == "flying":
+		return "butterfly_flutter"
+	return "crawler_slow"
+
+
+static func _flee_mode_for(eth: String, bug_id: String) -> String:
+	if bug_id == "bug_snail":
+		return "retract_fade"
+	if bug_id == "bug_pill_bug":
+		return "scurry_away"
+	if eth in ["cricket_hop", "mantis_ambush"]:
+		return "hop_away"
+	if eth == "dragonfly_dart":
+		return "dart_away"
+	return "fly_up"
+
+
+func _push_fleeing_bug(rec: Dictionary, away_from: Vector3) -> void:
+	var wp: Vector3 = rec.get("world_pos", Vector3.ZERO) as Vector3
+	var bid := String(rec.get("bug_id", "bug_common_butterfly"))
+	var eth := String(rec.get("ethology", "butterfly_flutter"))
+	var fmode := _flee_mode_for(eth, bid)
+	var away := Vector2(wp.x - away_from.x, wp.z - away_from.z) if away_from.is_finite() else Vector2(1.0, 0.4)
+	if away.length_squared() < 0.01:
+		var ph := float(rec.get("phase", 0.0))
+		away = Vector2(cos(ph), sin(ph))
+	else:
+		away = away.normalized()
+	var spd_h := 6.2 if fmode == "dart_away" else (3.6 if fmode == "hop_away" else (2.4 if fmode == "scurry_away" else (0.0 if fmode == "retract_fade" else 4.2)))
+	var spd_y := 1.9 if fmode == "dart_away" else (2.7 if fmode == "fly_up" else 0.0)
+	var max_ttl := 0.95 if fmode == "retract_fade" else (1.25 if fmode == "dart_away" else 1.40)
+	fleeing_bugs.append({
+		"uid": String(rec.get("uid", "")),
+		"bug_id": bid,
+		"habitat": String(rec.get("habitat", "flying")),
+		"ethology": eth,
+		"flee_mode": fmode,
+		"world_pos": wp,
+		"base_y": wp.y,
+		"vel_xz": away * spd_h,
+		"vel_y": spd_y,
+		"phase": float(rec.get("phase", 0.0)),
+		"ttl": max_ttl,
+		"max_ttl": max_ttl,
+	})
+
+
+static func _eth_hash(seed_i: int) -> float:
+	return fposmod(sin(float(seed_i) * 12.9898 + 78.233) * 43758.5453, 1.0)
 
 
 static func _classify_skittish(bug_id: String, bdef: Dictionary) -> int:
@@ -71,7 +146,34 @@ static func _classify_skittish(bug_id: String, bdef: Dictionary) -> int:
 	return 0
 
 
-static func get_eligible_bugs(db: IsleContentDBScript, habitat: String, hemisphere: String, month: int, hour: int, is_raining: bool) -> Array[Dictionary]:
+static func biome_weight_for_bug(bdef: Dictionary, is_lake: bool) -> float:
+	var bid := String(bdef.get("id", ""))
+	var biome := String(bdef.get("biome", "both"))
+	var price := maxf(120.0, float(bdef.get("price", 200)))
+	var rarity_w := clampf(1600.0 / price, 0.24, 5.2)
+	var biome_mult := 1.0
+	if is_lake:
+		if bid == "bug_firefly":
+			biome_mult = 3.2
+		elif bid == "bug_tarantula":
+			biome_mult = 0.28
+		elif biome == "lake":
+			biome_mult = 2.6
+		elif biome == "island":
+			biome_mult = 0.42
+		else:
+			biome_mult = 1.1
+	else:
+		if biome == "island":
+			biome_mult = 2.35
+		elif biome == "lake":
+			biome_mult = 0.48
+		else:
+			biome_mult = 1.15
+	return rarity_w * biome_mult
+
+
+static func get_eligible_bugs(db: IsleContentDBScript, habitat: String, hemisphere: String, month: int, hour: int, is_raining: bool, is_lake: bool = false) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if db == null:
 		return out
@@ -82,7 +184,11 @@ static func get_eligible_bugs(db: IsleContentDBScript, habitat: String, hemisphe
 			continue
 		if not habitat.is_empty() and String(bd.get("habitat", "")) != habitat:
 			continue
-		if IsleContentDBScript.is_critter_active(bd, hemisphere, month, hour, is_raining):
+		var check_bd := bd
+		if is_lake and bd.has("lake_months_n") and (bd["lake_months_n"] is Array):
+			check_bd = bd.duplicate()
+			check_bd["months_n"] = bd["lake_months_n"]
+		if IsleContentDBScript.is_critter_active(check_bd, hemisphere, month, hour, is_raining):
 			out.append(bd)
 	return out
 
@@ -114,18 +220,34 @@ func refresh_nearby_bugs(
 		return
 
 	var rng := IsleRngScript.for_stream(world_seed, "bug_spawn", _spawn_seq + month * 100 + hour)
-	var all_active := get_eligible_bugs(db, "", hemisphere, month, hour, is_raining)
+	var is_lake := tile_map.is_lake()
+	var all_active := get_eligible_bugs(db, "", hemisphere, month, hour, is_raining, is_lake)
 	if all_active.is_empty():
 		return
 
+	var weights: Array[float] = []
+	var total_w := 0.0
+	for bd_w in all_active:
+		var w := biome_weight_for_bug(bd_w, is_lake)
+		weights.append(w)
+		total_w += w
+
 	var added := 0
 	var max_add := 2 if active_bugs.is_empty() else 1
-	for _a in range(28):
+	for _a in range(32):
 		if active_bugs.size() >= MAX_ACTIVE_BUGS or added >= max_add:
 			break
-		var pick := all_active[rng.randi_range(0, all_active.size() - 1)]
+		var r_pick := rng.randf() * maxf(0.001, total_w)
+		var pick: Dictionary = all_active[0]
+		var acc := 0.0
+		for wi in range(all_active.size()):
+			acc += weights[wi]
+			if r_pick <= acc:
+				pick = all_active[wi]
+				break
 		var hab := String(pick.get("habitat", "flying"))
-		var spot := _find_habitat_cell(player_cell, hab, tile_map, rng)
+		var mk := String(pick.get("mesh_kind", ""))
+		var spot := _find_habitat_cell(player_cell, hab, tile_map, rng, mk)
 		if spot.x < 0:
 			continue
 		if Vector2(float(spot.x - player_cell.x), float(spot.y - player_cell.y)).length() < 4.5:
@@ -154,15 +276,39 @@ func spawn_bug_at(bug_id: String, cell: Vector2i, tile_map: IsleTileMapScript, d
 		wp.y += 0.45
 	else:
 		wp.y += 0.12
+	var eth := _classify_ethology(bug_id, bdef)
+	# For fluttering butterflies, locate a nearby flower blossom so they periodically land & sip nectar!
+	var perch_pos := Vector3.INF
+	if eth == "butterfly_flutter":
+		if hab == "flowers":
+			perch_pos = Vector3(wp.x, tile_map.world_surface_y(wp.x, wp.z) + 0.38, wp.z)
+		else:
+			var best_fd := 4.8
+			for pv in tile_map.placements.values():
+				var pd := pv as Dictionary
+				if String(pd.get("kind", "")) != "flower":
+					continue
+				var fwp := tile_map.cell_center_world(int(pd.get("cx", 0)), int(pd.get("cz", 0)))
+				var fd := Vector2(fwp.x - wp.x, fwp.z - wp.z).length()
+				if fd < best_fd:
+					best_fd = fd
+					perch_pos = Vector3(fwp.x, tile_map.world_surface_y(fwp.x, fwp.z) + 0.38, fwp.z)
 	var rec := {
 		"uid": uid,
 		"bug_id": bug_id,
 		"habitat": hab,
+		"ethology": eth,
 		"cell": cell,
 		"world_pos": wp,
 		"flight_center": wp,
+		"perch_pos": perch_pos,
+		"wp_target": wp,
+		"hop_start": wp,
+		"hop_t": 0.0,
+		"hop_dur": 0.36,
 		"phase": phase,
-		"ai_state": "idle", # idle, threat, chasing, wasp_alert, wasp_chasing
+		"ai_state": "idle", # idle, perch_flower, hover, dart, crawl, hop, alert, threat, chasing, wasp_alert, wasp_chasing
+		"behavior_timer": 2.0 + _eth_hash(_spawn_seq * 19 + 3) * 3.0,
 		"state_timer": 0.0,
 		"chase_ttl": 0.0,
 		"threat_cooldown": 0.0,
@@ -233,9 +379,41 @@ func tick_bugs(
 	var remove_uids: Array[String] = []
 	var has_live_player := (delta > 0.0 and player_world_pos.is_finite())
 
+	# Advance visual-only fleeing bugs (smooth upward flight, rapid dragonfly dart, frantic cricket hops, or snail retract!)
+	if delta > 0.0 and not fleeing_bugs.is_empty():
+		var keep_flee: Array[Dictionary] = []
+		for fb in fleeing_bugs:
+			var ttl_f := float(fb.get("ttl", 0.0)) - delta
+			if ttl_f <= 0.0:
+				continue
+			fb["ttl"] = ttl_f
+			var fwp: Vector3 = fb.get("world_pos", Vector3.ZERO) as Vector3
+			var vxz: Vector2 = fb.get("vel_xz", Vector2.ZERO) as Vector2
+			var fmode := String(fb.get("flee_mode", "fly_up"))
+			var elapsed := float(fb.get("max_ttl", 1.35)) - ttl_f
+			if fmode == "fly_up" or fmode == "dart_away":
+				fwp.x += vxz.x * delta
+				fwp.z += vxz.y * delta
+				fwp.y += float(fb.get("vel_y", 2.4)) * delta + sin(elapsed * 22.0) * 0.03
+			elif fmode == "hop_away":
+				fwp.x += vxz.x * delta
+				fwp.z += vxz.y * delta
+				var hop_u := fposmod(elapsed * 3.1, 1.0)
+				fwp.y = float(fb.get("base_y", fwp.y)) + sin(hop_u * PI) * 0.62
+			elif fmode == "scurry_away":
+				fwp.x += vxz.x * delta
+				fwp.z += vxz.y * delta
+			fb["world_pos"] = fwp
+			keep_flee.append(fb)
+		fleeing_bugs = keep_flee
+
 	for uid in active_bugs.keys():
 		var rec := active_bugs[uid] as Dictionary
 		var hab := String(rec.get("habitat", "flying"))
+		var eth := String(rec.get("ethology", ""))
+		if eth.is_empty():
+			eth = "tarantula" if String(rec.get("bug_id", "")) == "bug_tarantula" else ("butterfly_flutter" if hab in ["flying", "water_surface"] else "crawler_slow")
+			rec["ethology"] = eth
 		var fc: Vector3 = rec["flight_center"] as Vector3
 		var wp: Vector3 = rec["world_pos"] as Vector3
 		var ph := float(rec.get("phase", 0.0))
@@ -294,7 +472,34 @@ func tick_bugs(
 					rec["state_timer"] = 1.40
 					events.append({"kind": "tarantula_threat", "uid": uid})
 				else:
-					wp = fc + Vector3(cos(time_sec * 0.85 + ph) * 0.75, 0.0, sin(time_sec * 0.7 + ph) * 0.65)
+					# Authentic start-stop tarantula prowling: short brisk prowls alternating with tense crouches!
+					var b_tm := float(rec.get("behavior_timer", 1.5)) - maxf(delta, 0.016)
+					if b_tm <= 0.0:
+						_eth_seq += 1
+						var h1 := _eth_hash(_eth_seq * 37 + int(ph * 100.0))
+						var h2 := _eth_hash(_eth_seq * 53 + int(ph * 100.0) + 7)
+						if bool(rec.get("is_prowling", false)):
+							rec["is_prowling"] = false
+							rec["behavior_timer"] = 1.0 + h1 * 1.4
+						else:
+							rec["is_prowling"] = true
+							var ang_t := h1 * TAU
+							var rad_t := 0.55 + h2 * 0.95
+							rec["wp_target"] = fc + Vector3(cos(ang_t) * rad_t, 0.0, sin(ang_t) * rad_t)
+							rec["behavior_timer"] = 1.1 + h2 * 0.9
+					else:
+						rec["behavior_timer"] = b_tm
+					if bool(rec.get("is_prowling", false)):
+						var tgt_t: Vector3 = rec.get("wp_target", fc) as Vector3
+						var d_t := Vector2(tgt_t.x - wp.x, tgt_t.z - wp.z)
+						if d_t.length() > 0.06:
+							var stp := minf(d_t.length(), 1.05 * maxf(delta, 0.016))
+							var dn := d_t.normalized()
+							wp.x += dn.x * stp
+							wp.z += dn.y * stp
+							wp.y = fc.y
+						else:
+							rec["is_prowling"] = false
 					rec["world_pos"] = wp
 			elif ai == "threat":
 				# Authentic ACNH Red-Light: ANY movement (even sneaking!) provokes a chase — you MUST freeze still!
@@ -328,10 +533,180 @@ func tick_bugs(
 			active_bugs[uid] = rec
 			continue
 
-		# 3. Normal & Skittish Bugs: Ambient Flight + Sneak vs Walk vs Run Scare Radii
-		if hab == "flying" or hab == "water_surface":
-			wp = fc + Vector3(cos(time_sec * 1.2 + ph) * 1.15, sin(time_sec * 3.2 + ph) * 0.22, sin(time_sec * 0.95 + ph) * 0.95)
+		# 3. Species-Authentic Bug Ethology + 2-Stage Stealth Alert + Smooth Escape Fleeing!
+		var dt_eff := maxf(delta, 0.016)
+		var bt := float(rec.get("behavior_timer", 2.0)) - dt_eff
+
+		if eth == "butterfly_flutter":
+			var ppos: Vector3 = rec.get("perch_pos", Vector3.INF) as Vector3
+			var is_glider := bid in ["bug_paper_kite", "bug_queen_alexandra"]
+			var is_brisk := bid in ["bug_emperor_butterfly", "bug_tiger_butterfly"]
+			var spd_m := 0.68 if is_glider else (1.24 if is_brisk else 1.0)
+			if ai == "perch_flower" and ppos.is_finite():
+				wp = wp.lerp(ppos, clampf(dt_eff * 3.8, 0.0, 1.0))
+				if bt <= 0.0:
+					rec["ai_state"] = "idle"
+					ai = "idle"
+					_eth_seq += 1
+					rec["behavior_timer"] = 4.8 + _eth_hash(_eth_seq * 29 + int(ph * 50.0)) * 4.5
+				else:
+					rec["behavior_timer"] = bt
+			else:
+				# Organic dual-frequency meandering butterfly drift (never a robotic circle!)
+				var u_f := time_sec * spd_m + ph
+				var rx := 1.45 if is_glider else 1.25
+				var rz := 1.15 if is_glider else 1.05
+				var alt_off := 0.25 if is_glider else 0.0
+				var target_p := fc + Vector3(
+					sin(u_f * 0.92) * rx + cos(u_f * 2.15) * 0.32,
+					alt_off + sin(u_f * 2.9) * 0.24 + cos(u_f * 1.4) * 0.12,
+					cos(u_f * 0.78) * rz + sin(u_f * 1.85) * 0.28
+				)
+				wp = wp.lerp(target_p, clampf(dt_eff * (2.6 * spd_m), 0.0, 1.0))
+				if bt <= 0.0 and ppos.is_finite():
+					rec["ai_state"] = "perch_flower"
+					ai = "perch_flower"
+					_eth_seq += 1
+					rec["behavior_timer"] = 2.4 + _eth_hash(_eth_seq * 41 + int(ph * 50.0)) * 2.0
+				else:
+					rec["behavior_timer"] = bt
 			rec["world_pos"] = wp
+
+		elif eth == "dragonfly_dart":
+			# Authentic ACNH Dragonfly stop-hover-and-dart ethology!
+			var is_banded := (bid == "bug_banded_dragonfly")
+			if ai == "dart":
+				var tgt_d: Vector3 = rec.get("wp_target", fc) as Vector3
+				var dv_d := tgt_d - wp
+				var dart_spd := 4.8 if is_banded else 3.3
+				var dist_d := dv_d.length()
+				if dist_d <= 0.12 or bt <= 0.0:
+					rec["ai_state"] = "hover"
+					ai = "hover"
+					_eth_seq += 1
+					rec["behavior_timer"] = (0.95 if is_banded else 1.45) + _eth_hash(_eth_seq * 43 + int(ph * 70.0)) * (1.15 if is_banded else 1.65)
+				else:
+					wp += dv_d.normalized() * minf(dist_d, dart_spd * dt_eff)
+					rec["behavior_timer"] = bt
+			else:
+				# Crisp hovering scan with micro-vibration
+				ai = "hover"
+				rec["ai_state"] = "hover"
+				wp.y = fc.y + 0.12 + sin(time_sec * 9.5 + ph) * 0.045
+				if bt <= 0.0:
+					_eth_seq += 1
+					var h1 := _eth_hash(_eth_seq * 61 + int(ph * 90.0))
+					var h2 := _eth_hash(_eth_seq * 73 + int(ph * 90.0) + 11)
+					var ang_d := h1 * TAU
+					var rad_d := (1.6 + h2 * 2.2) if is_banded else (1.1 + h2 * 1.5)
+					var cand_d := fc + Vector3(cos(ang_d) * rad_d, 0.12 + (h2 - 0.5) * 0.35, sin(ang_d) * rad_d)
+					# Banded dragonflies instinctively dart tangentially away if player gets close!
+					if is_banded and has_live_player and Vector2(cand_d.x - player_world_pos.x, cand_d.z - player_world_pos.z).length() < 2.2:
+						cand_d = fc - Vector3(cos(ang_d) * rad_d, 0.0, sin(ang_d) * rad_d)
+					rec["wp_target"] = cand_d
+					rec["ai_state"] = "dart"
+					ai = "dart"
+					rec["behavior_timer"] = 0.85 if is_banded else 0.95
+				else:
+					rec["behavior_timer"] = bt
+			rec["world_pos"] = wp
+
+		elif eth == "bee_forage":
+			# Tight figure-8 lemniscate foraging over flowers with periodic brief nectar dips!
+			var u_b := time_sec * 1.85 + ph
+			var dip := pow(maxf(0.0, sin(u_b * 0.42)), 6.0)
+			var target_b := fc + Vector3(
+				sin(u_b) * 0.62 * (1.0 - dip * 0.72),
+				0.24 - dip * 0.26 + sin(u_b * 3.4) * 0.07,
+				sin(u_b * 2.0) * 0.34 * (1.0 - dip * 0.72)
+			)
+			wp = wp.lerp(target_b, clampf(dt_eff * 5.2, 0.0, 1.0))
+			rec["world_pos"] = wp
+
+		elif eth == "firefly_drift":
+			# Dreamy, slow low-water lantern drift
+			var u_ff := time_sec * 0.52 + ph
+			wp = fc + Vector3(
+				sin(u_ff) * 1.10 + cos(u_ff * 1.7) * 0.25,
+				-0.18 + sin(u_ff * 2.1) * 0.18,
+				cos(u_ff * 0.85) * 0.95
+			)
+			rec["world_pos"] = wp
+
+		elif eth == "cricket_hop":
+			# Authentic ground cricket: stationary chirping interspersed with snappy parabolic micro-hops!
+			if ai == "hop":
+				var ht := float(rec.get("hop_t", 0.0)) + dt_eff
+				var hdur := maxf(0.18, float(rec.get("hop_dur", 0.36)))
+				var u_h := clampf(ht / hdur, 0.0, 1.0)
+				var hs: Vector3 = rec.get("hop_start", fc) as Vector3
+				var he: Vector3 = rec.get("wp_target", fc) as Vector3
+				wp = hs.lerp(he, u_h)
+				wp.y = fc.y + sin(u_h * PI) * 0.34
+				rec["hop_t"] = ht
+				if u_h >= 1.0:
+					wp.y = fc.y
+					rec["ai_state"] = "idle"
+					ai = "idle"
+					_eth_seq += 1
+					rec["behavior_timer"] = 2.2 + _eth_hash(_eth_seq * 47 + int(ph * 60.0)) * 2.6
+			else:
+				if bt <= 0.0:
+					_eth_seq += 1
+					var h1 := _eth_hash(_eth_seq * 59 + int(ph * 60.0))
+					var h2 := _eth_hash(_eth_seq * 67 + int(ph * 60.0) + 5)
+					var ang_h := h1 * TAU
+					var rad_h := 0.35 + h2 * 0.65
+					rec["hop_start"] = wp
+					rec["wp_target"] = fc + Vector3(cos(ang_h) * rad_h, 0.0, sin(ang_h) * rad_h)
+					rec["hop_t"] = 0.0
+					rec["hop_dur"] = 0.34 + h2 * 0.10
+					rec["ai_state"] = "hop"
+					ai = "hop"
+				else:
+					rec["behavior_timer"] = bt
+			rec["world_pos"] = wp
+
+		elif eth == "crawler_slow" or eth == "mantis_ambush":
+			# Snails, pill bugs, ladybugs & mantises alternate natural rests with gentle bounded crawls/stalks!
+			var max_rad := 0.24 if eth == "mantis_ambush" else (0.36 if bid == "bug_snail" else 0.52)
+			var cr_spd := 0.16 if bid == "bug_snail" else (0.22 if eth == "mantis_ambush" else (0.34 if bid == "bug_pill_bug" else 0.42))
+			if ai == "crawl":
+				var tgt_c: Vector3 = rec.get("wp_target", fc) as Vector3
+				var dv_c := Vector2(tgt_c.x - wp.x, tgt_c.z - wp.z)
+				if dv_c.length() <= 0.03 or bt <= 0.0:
+					rec["ai_state"] = "idle"
+					ai = "idle"
+					_eth_seq += 1
+					rec["behavior_timer"] = (3.8 if eth == "mantis_ambush" else 2.2) + _eth_hash(_eth_seq * 71 + int(ph * 40.0)) * 2.6
+				else:
+					var step_c := minf(dv_c.length(), cr_spd * dt_eff)
+					var dn_c := dv_c.normalized()
+					wp.x += dn_c.x * step_c
+					wp.z += dn_c.y * step_c
+					rec["behavior_timer"] = bt
+			else:
+				if bt <= 0.0:
+					_eth_seq += 1
+					var h1 := _eth_hash(_eth_seq * 79 + int(ph * 40.0))
+					var h2 := _eth_hash(_eth_seq * 83 + int(ph * 40.0) + 9)
+					var ang_c := h1 * TAU
+					var rad_c := max_rad * (0.35 + h2 * 0.65)
+					rec["wp_target"] = fc + Vector3(cos(ang_c) * rad_c, 0.0, sin(ang_c) * rad_c)
+					rec["ai_state"] = "crawl"
+					ai = "crawl"
+					rec["behavior_timer"] = 2.0 + h2 * 1.8
+				else:
+					rec["behavior_timer"] = bt
+			rec["world_pos"] = wp
+
+		elif eth == "tree_perch":
+			# Beetles/cicadas/atlas moths cling patiently to bark/stumps with tiny occasional vertical shifts;
+			# freeze in tense "alert" pose when player walks nearby!
+			if ai != "alert":
+				wp = fc + Vector3(sin(time_sec * 0.35 + ph) * 0.04, sin(time_sec * 0.28 + ph) * 0.06, 0.0)
+				rec["world_pos"] = wp
+
 		if has_live_player:
 			var dist_p := Vector2(wp.x - player_world_pos.x, wp.z - player_world_pos.z).length()
 			var spooked := false
@@ -340,10 +715,15 @@ func tick_bugs(
 					spooked = true
 				elif player_moving and not player_sneaking and dist_p <= 2.25:
 					spooked = true
+				elif eth == "tree_perch":
+					# 2-stage ACNH stealth warning: rare tree beetles freeze & tense up in outer caution zone!
+					var warn_now := (player_running and dist_p <= 6.8) or (player_moving and not player_sneaking and dist_p <= 4.1)
+					rec["ai_state"] = "alert" if warn_now else "idle"
 			else:
 				if player_running and dist_p <= 3.1:
 					spooked = true
 			if spooked:
+				_push_fleeing_bug(rec, player_world_pos)
 				remove_uids.append(String(uid))
 				events.append({"kind": "bug_scared", "uid": uid, "bug_id": bid})
 				continue
@@ -416,6 +796,7 @@ func swing_net(
 					active_bugs[uid] = rec
 					provoked_tarantula = true
 				else:
+					_push_fleeing_bug(rec, player_world_pos)
 					scared.append(String(uid))
 		for su in scared:
 			active_bugs.erase(su)
@@ -466,7 +847,7 @@ func swing_net(
 	}
 
 
-func _find_habitat_cell(player_cell: Vector2i, hab: String, tile_map: IsleTileMapScript, rng: Variant) -> Vector2i:
+func _find_habitat_cell(player_cell: Vector2i, hab: String, tile_map: IsleTileMapScript, rng: Variant, mesh_kind: String = "") -> Vector2i:
 	if hab in ["flowers", "trees", "stumps", "rocks"]:
 		var candidates: Array[Vector2i] = []
 		for pv in tile_map.placements.values():
@@ -482,9 +863,34 @@ func _find_habitat_cell(player_cell: Vector2i, hab: String, tile_map: IsleTileMa
 			var dist := Vector2(float(cc.x - player_cell.x), float(cc.y - player_cell.y)).length()
 			if dist >= 3.0 and dist <= 16.0:
 				candidates.append(cc)
+		# On Lake District, snails & pill bugs can also perch on mossy lakeside rocky shore cells
+		if hab == "rocks" and tile_map.is_lake() and candidates.size() < 3:
+			for _rs in range(18):
+				var rx := clampi(player_cell.x + rng.randi_range(-13, 13), 8, IsleTileMapScript.WIDTH - 9)
+				var rz := clampi(player_cell.y + rng.randi_range(-13, 13), 8, IsleTileMapScript.HEIGHT - 9)
+				if tile_map.get_ground(rx, rz) == IsleTileMapScript.Ground.ROCK_SHORE and tile_map.get_any_placement_at(rx, rz).is_empty():
+					if Vector2(float(rx - player_cell.x), float(rz - player_cell.y)).length() >= 3.5:
+						candidates.append(Vector2i(rx, rz))
 		if not candidates.is_empty():
 			return candidates[rng.randi_range(0, candidates.size() - 1)]
 		return Vector2i(-1, -1)
+
+	# Dragonflies prefer hovering along calm lakefront, riverbanks & ponds!
+	if hab == "flying" and mesh_kind == "dragonfly":
+		for _df in range(22):
+			var dx_c := clampi(player_cell.x + rng.randi_range(-14, 14), 8, IsleTileMapScript.WIDTH - 9)
+			var dz_c := clampi(player_cell.y + rng.randi_range(-14, 14), 8, IsleTileMapScript.HEIGHT - 9)
+			if Vector2(float(dx_c - player_cell.x), float(dz_c - player_cell.y)).length() < 3.5:
+				continue
+			var gd := tile_map.get_ground(dx_c, dz_c)
+			if gd in [IsleTileMapScript.Ground.GRASS, IsleTileMapScript.Ground.ROCK_SHORE, IsleTileMapScript.Ground.BEACH]:
+				for d_w: Vector2i in [Vector2i(0, 1), Vector2i(0, -1), Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 2), Vector2i(2, 0), Vector2i(-2, 0)]:
+					var nx: int = dx_c + d_w.x
+					var nz: int = dz_c + d_w.y
+					if tile_map.in_bounds(nx, nz):
+						var ng := tile_map.get_ground(nx, nz)
+						if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or (tile_map.is_lake() and ng == IsleTileMapScript.Ground.SEA):
+							return Vector2i(dx_c, dz_c)
 
 	for _i in range(20):
 		var cx := clampi(player_cell.x + rng.randi_range(-13, 13), 8, IsleTileMapScript.WIDTH - 9)

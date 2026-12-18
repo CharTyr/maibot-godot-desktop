@@ -265,17 +265,44 @@ func refresh_nearby_spawns(
 		added += 1
 
 
+static func _classify_sea_gait(item_id: String, spd_tier: int) -> String:
+	if spd_tier <= 0:
+		return "sessile"
+	if item_id == "sea_moon_jellyfish":
+		return "float_drift"
+	if item_id in [
+		"sea_octopus", "sea_umbrella_octopus", "sea_firefly_squid", "sea_vampire_squid",
+		"sea_scallop", "sea_gigantic_clam", "sea_giant_isopod", "sea_chambered_nautilus",
+	]:
+		return "jet_burst"
+	return "scuttle_zig"
+
+
+static func _pick_swimmable_dir(base_dir: Vector2, wp: Vector3, step_m: float, sea_field: IsleSeaFieldScript) -> Vector2:
+	if base_dir.length_squared() < 0.001:
+		return Vector2.ZERO
+	var d0 := base_dir.normalized()
+	for deg_off in [0.0, 35.0, -35.0, 72.0, -72.0, 108.0, -108.0, 145.0, -145.0]:
+		var cand := d0.rotated(deg_to_rad(float(deg_off)))
+		if sea_field.is_swimmable_world(wp.x + cand.x * step_m, wp.z + cand.y * step_m):
+			return cand
+	return Vector2.ZERO
+
+
 func tick_shadows(delta: float, player_pos: Vector3, player_fast: bool, player_diving: bool, sea_field: IsleSeaFieldScript) -> void:
-	## Authentic ACNH shadow flee radii per Opus §2 table:
-	##   speed 0: never flees
+	## Authentic ACNH shadow ethology & flee radii per Opus §2 table:
+	##   speed 0: sessile (never flees)
 	##   speed 1: flees at 1.5m when fast, never when slow
 	##   speed 2: flees at 3.0m fast / 1.5m slow
 	##   speed 3: flees at 4.5m fast / 2.5m slow — EXCEPT when player dives directly overhead (<=0.9m) so ACNH creep-dive works!
+	## Species-distinct locomotion: jet_burst (octopus/squid/scallop/clam), scuttle_zig (crabs/shrimp/lobster), float_drift (jellyfish)
+	## plus smooth tangent boundary steering so fleeing shadows skirt the ocean fence instead of pinning against shore!
 	if sea_field == null:
 		return
 	for sid in active_spawns.keys():
 		var sd := active_spawns[sid] as Dictionary
-		sd["phase"] = float(sd.get("phase", 0.0)) + delta
+		var ph := float(sd.get("phase", 0.0)) + delta
+		sd["phase"] = ph
 		var spd_tier := int(sd.get("speed", 0))
 		if spd_tier <= 0:
 			continue
@@ -287,25 +314,77 @@ func tick_shadows(delta: float, player_pos: Vector3, player_fast: bool, player_d
 			1: flee_r = 1.5 if player_fast else 0.0
 			2: flee_r = 3.0 if player_fast else 1.5
 			3: flee_r = 4.5 if player_fast else 2.5
-		# ACNH fast-shadow creep-dive rule: diving overhead within 0.9m suppresses sudden flee!
+		# ACNH fast-shadow creep-dive rule: diving overhead within 0.92m suppresses sudden flee!
 		var suppress_flee := player_diving and dist <= 0.92
+		var iid := String(sd.get("item_id", ""))
+		var gait := String(sd.get("gait", ""))
+		if gait.is_empty():
+			gait = _classify_sea_gait(iid, spd_tier)
+			sd["gait"] = gait
+
 		var move_spd := 0.0
 		var dir := Vector2.ZERO
-		if not suppress_flee and flee_r > 0.0 and dist < flee_r and dist > 0.05:
-			dir = away.normalized()
-			move_spd = [0.0, 1.15, 2.05, 3.15][clampi(spd_tier, 0, 3)]
-		elif spd_tier >= 1:
-			var ang := float(sd["phase"]) * (0.45 + 0.15 * float(spd_tier))
-			dir = Vector2(cos(ang), sin(ang))
-			move_spd = 0.25 * float(spd_tier)
-		var nx := wp.x + dir.x * move_spd * delta
-		var nz := wp.z + dir.y * move_spd * delta
-		if sea_field.is_swimmable_world(nx, nz):
-			wp.x = nx
-			wp.z = nz
-			sd["world_pos"] = wp
-			sd["cell"] = IsleTileMapScript.world_to_cell(nx, nz)
-			sd["vel_xz"] = dir * move_spd
+		if suppress_flee:
+			move_spd = 0.0
+		elif flee_r > 0.0 and dist < flee_r and dist > 0.05:
+			var base_spd: float = [0.0, 1.15, 2.05, 3.15][clampi(spd_tier, 0, 3)]
+			if gait == "jet_burst":
+				# Rhythmic octopus/clam/scallop propulsion surges!
+				base_spd *= 0.72 + 0.52 * maxf(0.0, sin(ph * 5.2))
+			move_spd = base_spd
+			dir = _pick_swimmable_dir(away.normalized(), wp, maxf(0.35, move_spd * delta * 2.0), sea_field)
+			if dir.length_squared() > 0.01:
+				sd["cruise_dir"] = dir
+		else:
+			# Peaceful habitat locomotion by species gait!
+			var cdir: Vector2 = sd.get("cruise_dir", Vector2(cos(ph), sin(ph))) as Vector2
+			if cdir.length_squared() < 0.01:
+				cdir = Vector2(cos(ph), sin(ph))
+			if gait == "float_drift":
+				var pulse := maxf(0.0, sin(ph * 2.4))
+				move_spd = (0.12 + 0.24 * pulse) * float(spd_tier)
+				dir = _pick_swimmable_dir(cdir.rotated(sin(ph * 0.7) * 0.45 * delta), wp, 0.45, sea_field)
+			elif gait == "jet_burst":
+				# Discrete underwater propulsion strokes: 1.3s slow glide -> 0.55s crisp burst!
+				var cyc := fposmod(ph * 0.54, 1.0)
+				if cyc < 0.30:
+					move_spd = (0.56 * float(spd_tier)) * sin((cyc / 0.30) * PI)
+					dir = _pick_swimmable_dir(cdir, wp, 0.55, sea_field)
+				else:
+					move_spd = 0.08 * float(spd_tier)
+					if cyc > 0.92:
+						var turn_a := 1.15 if (int(floor(ph)) % 2 == 0) else -1.15
+						cdir = cdir.rotated(turn_a * delta * 3.0).normalized()
+					dir = _pick_swimmable_dir(cdir, wp, 0.40, sea_field)
+			else:
+				# scuttle_zig (crabs, lobsters, shrimps): crisp sideways dart -> brief pause -> sharp angle change!
+				var cyc := fposmod(ph * 0.52, 1.0)
+				if cyc < 0.55:
+					move_spd = 0.34 * float(spd_tier)
+					dir = _pick_swimmable_dir(cdir, wp, 0.50, sea_field)
+				else:
+					move_spd = 0.0
+					if cyc > 0.90:
+						var zig := 1.35 if (int(floor(ph * 2.0)) % 2 == 0) else -1.35
+						cdir = cdir.rotated(zig * delta * 4.0).normalized()
+			if dir.length_squared() > 0.01:
+				sd["cruise_dir"] = dir
+			else:
+				sd["cruise_dir"] = (-cdir).rotated(0.6).normalized()
+
+		if move_spd > 0.001 and dir.length_squared() > 0.01:
+			var nx := wp.x + dir.x * move_spd * delta
+			var nz := wp.z + dir.y * move_spd * delta
+			if sea_field.is_swimmable_world(nx, nz):
+				wp.x = nx
+				wp.z = nz
+				sd["world_pos"] = wp
+				sd["cell"] = IsleTileMapScript.world_to_cell(nx, nz)
+				sd["vel_xz"] = dir * move_spd
+			else:
+				sd["vel_xz"] = Vector2.ZERO
+		else:
+			sd["vel_xz"] = Vector2.ZERO
 
 
 func find_catchable_spawn(player_pos: Vector3, max_radius_m: float = 1.35) -> String:

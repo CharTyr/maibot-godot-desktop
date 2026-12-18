@@ -198,7 +198,8 @@ func refresh_nearby_spawns(
 	gate_dk: int,
 	hemisphere: String,
 	month: int,
-	hour: int
+	hour: int,
+	keep_cell: Vector2i = Vector2i(-1, -1)
 ) -> void:
 	if sea_field == null or sea_field.tile_map == null or db == null:
 		return
@@ -206,12 +207,14 @@ func refresh_nearby_spawns(
 	if hr_key != _last_spawn_hour_key:
 		_last_spawn_hour_key = hr_key
 		_next_serial = 0
-	# Prune spawns far away (>18 cells) or from another hour/day
+	# Prune spawns far away (>18 cells from BOTH player & camera) or from another hour/day
 	var prefix := "%s:" % hr_key
 	for sid in active_spawns.keys():
 		var sd := active_spawns[sid] as Dictionary
 		var sc: Vector2i = sd.get("cell", Vector2i(-99, -99)) as Vector2i
-		if not String(sid).begins_with(prefix) or caught.has(String(sid)) or Vector2(sc - player_cell).length() > 18.0:
+		var far_p := Vector2(sc - player_cell).length() > 18.0
+		var far_c := (keep_cell.x < 0) or (Vector2(sc - keep_cell).length() > 18.0)
+		if not String(sid).begins_with(prefix) or caught.has(String(sid)) or (far_p and far_c):
 			active_spawns.erase(sid)
 	if active_spawns.size() >= MAX_ACTIVE_SHADOWS:
 		return

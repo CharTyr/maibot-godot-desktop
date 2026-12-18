@@ -201,7 +201,8 @@ func refresh_nearby_bugs(
 	month: int,
 	hour: int,
 	is_raining: bool,
-	world_seed: int
+	world_seed: int,
+	keep_cell: Vector2i = Vector2i(-1, -1)
 ) -> void:
 	if tile_map == null or db == null:
 		return
@@ -211,7 +212,9 @@ func refresh_nearby_bugs(
 		if bool(bd.get("is_swarm", false)) or String(bd.get("ai_state", "idle")) in ["chasing", "wasp_alert", "wasp_chasing"]:
 			continue
 		var bc: Vector2i = bd["cell"] as Vector2i
-		if Vector2(float(bc.x - player_cell.x), float(bc.y - player_cell.y)).length() > 22.0:
+		var far_player := Vector2(float(bc.x - player_cell.x), float(bc.y - player_cell.y)).length() > 22.0
+		var far_cam := (keep_cell.x < 0) or (Vector2(float(bc.x - keep_cell.x), float(bc.y - keep_cell.y)).length() > 22.0)
+		if far_player and far_cam:
 			drop_uids.append(String(uid))
 	for d in drop_uids:
 		active_bugs.erase(d)
@@ -221,6 +224,9 @@ func refresh_nearby_bugs(
 
 	var rng := IsleRngScript.for_stream(world_seed, "bug_spawn", _spawn_seq + month * 100 + hour)
 	var is_lake := tile_map.is_lake()
+	var spawn_anchor := player_cell
+	if keep_cell.x >= 0 and Vector2(float(keep_cell.x - player_cell.x), float(keep_cell.y - player_cell.y)).length() > 14.0 and (_spawn_seq % 2 == 0):
+		spawn_anchor = keep_cell
 	var all_active := get_eligible_bugs(db, "", hemisphere, month, hour, is_raining, is_lake)
 	if all_active.is_empty():
 		return
@@ -247,10 +253,10 @@ func refresh_nearby_bugs(
 				break
 		var hab := String(pick.get("habitat", "flying"))
 		var mk := String(pick.get("mesh_kind", ""))
-		var spot := _find_habitat_cell(player_cell, hab, tile_map, rng, mk)
+		var spot := _find_habitat_cell(spawn_anchor, hab, tile_map, rng, mk)
 		if spot.x < 0:
 			continue
-		if Vector2(float(spot.x - player_cell.x), float(spot.y - player_cell.y)).length() < 4.5:
+		if Vector2(float(spot.x - spawn_anchor.x), float(spot.y - spawn_anchor.y)).length() < 4.5:
 			continue
 		if _has_bug_near(spot, MIN_BUG_SPACING_CELLS):
 			continue

@@ -800,7 +800,7 @@ func _mount_scene_objects() -> void:
 	var spawn_c := _get_initial_spawn_cell()
 	var spawn_acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	terrain_chunks.set_active_window(spawn_acre, 1)
-	world_props.sync_active_props(spawn_acre, 1, true)
+	world_props.set_camera_view_acre(spawn_acre, 1, true)
 
 	var spawn_w := tile_map.cell_center_world(spawn_c.x, spawn_c.y)
 	player_actor = _spawn_player_avatar(spawn_w, cat, loader, onboarding.player_preset)
@@ -813,6 +813,7 @@ func _mount_scene_objects() -> void:
 	add_child(camera_rig)
 	camera_rig.setup(game, player_actor, world_props)
 	camera_rig.camera_moved_acre.connect(_on_camera_moved_acre)
+	camera_rig.camera_zoom_changed.connect(_on_camera_zoom_changed)
 
 	player_controller = IslePlayerControllerScript.new()
 	player_controller.name = "IslePlayerController"
@@ -866,8 +867,9 @@ func _mount_scene_objects() -> void:
 func _sync_world_visual_hooks() -> void:
 	if world_props == null:
 		return
-	if terrain_chunks != null and terrain_chunks.mat_ground != null and player_actor != null:
-		world_props.sync_ground_building_rects(terrain_chunks.mat_ground, player_actor.current_anchor_pos)
+	if terrain_chunks != null and terrain_chunks.mat_ground != null:
+		var focus_w := camera_rig.locked_target_pos if (camera_rig != null and not camera_rig.indoor_mode) else (player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO)
+		world_props.sync_ground_building_rects(terrain_chunks.mat_ground, focus_w)
 	if mailbox != null:
 		world_props.set_mailbox_flag_raised(mailbox.badge_count() > 0)
 
@@ -1202,23 +1204,55 @@ func _sync_ground_actor_contacts(delta: float) -> void:
 	terrain_chunks.mat_ground.set_shader_parameter("actor_contacts", contacts)
 
 
+func _get_stream_radius() -> int:
+	if camera_rig != null and not camera_rig.indoor_mode and camera_rig.zoom_scale >= 1.45:
+		return 2
+	return 1
+
+
+func _get_visual_view_cell(fallback_cell: Vector2i) -> Vector2i:
+	if camera_rig != null and not camera_rig.indoor_mode:
+		return IsleTileMapScript.world_to_cell(camera_rig.locked_target_pos.x, camera_rig.locked_target_pos.z)
+	return fallback_cell
+
+
+func _get_visual_view_acre(fallback_acre: Vector2i) -> Vector2i:
+	if camera_rig != null and not camera_rig.indoor_mode:
+		if camera_rig.current_cam_acre.x >= 0:
+			return camera_rig.current_cam_acre
+		var c := IsleTileMapScript.world_to_cell(camera_rig.locked_target_pos.x, camera_rig.locked_target_pos.z)
+		return IsleTileMapScript.cell_to_acre(c.x, c.y)
+	return fallback_acre
+
+
+func _on_camera_zoom_changed(_pixel_scale_step: int, _zoom_scale: float) -> void:
+	if interior_stage != null and interior_stage.is_active:
+		return
+	var cam_acre := _get_visual_view_acre(IsleTileMapScript.cell_to_acre(56, 48))
+	var rad := _get_stream_radius()
+	if terrain_chunks != null:
+		terrain_chunks.set_active_window(cam_acre, rad)
+	if world_props != null:
+		world_props.set_camera_view_acre(cam_acre, rad, false)
+
+
 func _on_camera_moved_acre(acre: Vector2i) -> void:
 	if interior_stage != null and interior_stage.is_active:
 		return
+	var rad := _get_stream_radius()
 	if terrain_chunks != null:
-		terrain_chunks.set_active_window(acre, 1)
+		terrain_chunks.set_active_window(acre, rad)
 	if world_props != null:
-		world_props.sync_active_props(acre, 1, false)
+		world_props.set_camera_view_acre(acre, rad, false)
 		if terrain_chunks != null and terrain_chunks.mat_ground != null and camera_rig != null:
 			world_props.sync_ground_building_rects(terrain_chunks.mat_ground, camera_rig.locked_target_pos)
 	_refresh_fauna_and_water_anchors(acre)
 
 
-func _on_player_moved_acre(acre: Vector2i) -> void:
-	if world_props != null:
-		world_props.sync_active_props(acre, 1, false)
-		_sync_world_visual_hooks()
-	_refresh_fauna_and_water_anchors(acre)
+func _on_player_moved_acre(_acre: Vector2i) -> void:
+	# Free-roaming camera owns visual chunk/prop/fauna streaming so walking far away NEVER unloads
+	# trees, buildings, flora, or ambience on the stationary camera's side!
+	_sync_world_visual_hooks()
 
 
 func _active_outdoor_map() -> IsleTileMapScript:
@@ -2517,10 +2551,11 @@ func _process(delta: float) -> void:
 				_critter_refresh_acc = 0.0
 				var m_now := int(dt_live.get("month", 6))
 				var h_now := int(dt_live.get("hour", 10))
+				var cam_c_live := _get_visual_view_cell(pc)
 				if fishing != null:
-					fishing.refresh_nearby_shadows(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed)
+					fishing.refresh_nearby_shadows(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
 				if bugs != null:
-					bugs.refresh_nearby_bugs(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed)
+					bugs.refresh_nearby_bugs(pc, amap_live, db, clock.hemisphere, m_now, h_now, raining_now, session.world_seed, cam_c_live)
 			if world_props != null:
 				world_props.sync_living_critters_and_sky(fishing, bugs, null if on_tour_live else sky_gifts, player_actor)
 			if autonomy != null and (mystery_tour == null or not mystery_tour.is_active) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
@@ -3255,11 +3290,12 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	var spawn_c := _get_initial_spawn_cell()
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
 	terrain_chunks.clear_all_chunks()
-	terrain_chunks.set_active_window(acre, 1, true)
+	var rad_r := _get_stream_radius()
+	terrain_chunks.set_active_window(acre, rad_r, true)
 	world_props.clear_dynamic_props()
 	world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 	_sync_main_island_npcs()
-	world_props.sync_active_props(acre, 1, true)
+	world_props.set_camera_view_acre(acre, rad_r, true)
 	world_props.sync_m5_world_effects(diving, designs)
 	# Apply the player's newly selected appearance preset immediately!
 	_apply_player_preset(onboarding.player_preset, tile_map.cell_center_world(spawn_c.x, spawn_c.y))
@@ -3268,6 +3304,8 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	if camera_rig != null:
 		camera_rig.set_zoom_target(1.0, true)
 		camera_rig.set_peek_yaw_immediate(0.0)
+	if camera_rig != null:
+		camera_rig.clear_outdoor_bounds()
 	teleport_player_to_cell(spawn_c)
 	camera_rig.set_follow_actor(true)
 	ui_root.refresh_all_views()
@@ -5117,10 +5155,11 @@ func teleport_player_to_cell(cell: Vector2i) -> void:
 	player_actor.current_anchor_pos = wp
 	player_actor.position = wp
 	var acre := IsleTileMapScript.cell_to_acre(cell.x, cell.y)
+	var rad_t := _get_stream_radius()
 	if terrain_chunks != null:
-		terrain_chunks.set_active_window(acre, 1)
+		terrain_chunks.set_active_window(acre, rad_t)
 	if world_props != null:
-		world_props.sync_active_props(acre, 1, true)
+		world_props.set_camera_view_acre(acre, rad_t, true)
 	if camera_rig != null:
 		camera_rig.snap_immediate(wp)
 	if player_controller != null:
@@ -5753,18 +5792,19 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 	var tnav: IsleTileNavScript = mystery_tour.tour_nav
 	var spawn_c: Vector2i = res.get("spawn_cell", Vector2i(56, 66)) as Vector2i
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
+	var rad_tr := _get_stream_radius()
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tmap
 		terrain_chunks.sync_grid_data_texture()
 		terrain_chunks.clear_all_chunks()
-		terrain_chunks.set_active_window(acre, 1, true)
+		terrain_chunks.set_active_window(acre, rad_tr, true)
 	if world_props != null:
 		world_props.tile_map = tmap
 		world_props.clear_dynamic_props()
 		world_props.sync_m6_concert_stage(false, false, null)
 		world_props.rebuild_landmarks(onboarding, null, null, true)
 		world_props.sync_npcs(onboarding, null, null, null, String(res.get("recruit_vid", "")), true)
-		world_props.sync_active_props(acre, 1, true)
+		world_props.set_camera_view_acre(acre, rad_tr, true)
 	if ui_root != null and ui_root.hud != null:
 		ui_root.hud.tile_map = tmap
 		ui_root.hud.rebuild_minimap_texture()
@@ -5781,6 +5821,7 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 		player_actor.current_anchor_pos = wp
 		player_actor.position = wp
 		if camera_rig != null:
+			camera_rig.set_outdoor_bounds(Rect2(-52.0, -44.0, 104.0, 92.0))
 			camera_rig.snap_immediate(wp)
 	if ui_root != null:
 		ui_root.show_toast("已抵达素材离岛「%s」！快探索收集异乡素材吧" % String(res.get("island_name", "素材离岛")))
@@ -5808,11 +5849,12 @@ func return_from_mystery_tour() -> Dictionary:
 	var at := tile_map.get_airport_tile()
 	var spawn_c := Vector2i(at.x, at.y - 3)
 	var acre := IsleTileMapScript.cell_to_acre(spawn_c.x, spawn_c.y)
+	var rad_rt := _get_stream_radius()
 	if terrain_chunks != null:
 		terrain_chunks.tile_map = tile_map
 		terrain_chunks.sync_grid_data_texture()
 		terrain_chunks.clear_all_chunks()
-		terrain_chunks.set_active_window(acre, 1, true)
+		terrain_chunks.set_active_window(acre, rad_rt, true)
 	if world_props != null:
 		world_props.tile_map = tile_map
 		world_props.clear_dynamic_props()
@@ -5820,7 +5862,7 @@ func return_from_mystery_tour() -> Dictionary:
 		_last_concert_stage_sig = ""
 		_sync_main_island_npcs()
 		_sync_m6_concert_stage(true)
-		world_props.sync_active_props(acre, 1, true)
+		world_props.set_camera_view_acre(acre, rad_rt, true)
 		world_props.sync_m5_world_effects(diving, designs)
 		if seasonal_events != null and clock != null:
 			world_props.sync_m8_festival_props(seasonal_events.evaluate_active_event(clock, db), seasonal_events, designs, clock.get_season_id())
@@ -5837,6 +5879,8 @@ func return_from_mystery_tour() -> Dictionary:
 	_sync_isle_atmosphere(true)
 	if sea_field != null:
 		sea_field.rebuild(tile_map, tile_nav)
+	if camera_rig != null:
+		camera_rig.clear_outdoor_bounds()
 	teleport_player_to_cell(spawn_c)
 	_sync_world_visual_hooks()
 	check_and_apply_day_rollover()
@@ -6005,7 +6049,7 @@ func _tick_m5_outdoor_runtime(delta: float, pc: Vector2i, dt_live: Dictionary, o
 		if _m5_effect_acc >= 1.6:
 			_m5_effect_acc = 0.0
 			if cur_dk == hw_dk:
-				diving.refresh_nearby_spawns(pc, sea_field, db, session.world_seed, gate_dk, clock.hemisphere, int(dt_live.get("month", 6)), hr_now)
+				diving.refresh_nearby_spawns(pc, sea_field, db, session.world_seed, gate_dk, clock.hemisphere, int(dt_live.get("month", 6)), hr_now, _get_visual_view_cell(pc))
 			if world_props != null:
 				world_props.sync_m5_world_effects(diving, designs)
 		if swim_state != null and swim_state.is_in_water():
@@ -7927,8 +7971,8 @@ func delete_design_slot_op(design_id: String) -> Dictionary:
 	if bool(res.get("ok", false)):
 		if terrain_chunks != null:
 			terrain_chunks.sync_grid_data_texture()
-			var pc_d := get_player_cell()
-			terrain_chunks.set_active_window(IsleTileMapScript.cell_to_acre(pc_d.x, pc_d.y), 1, true)
+			var view_ac := _get_visual_view_acre(IsleTileMapScript.cell_to_acre(get_player_cell().x, get_player_cell().y))
+			terrain_chunks.set_active_window(view_ac, _get_stream_radius(), true)
 		if world_props != null:
 			world_props.sync_m5_world_effects(diving, designs)
 		if ui_root != null:
@@ -7991,7 +8035,7 @@ func frame_checkin_harbor_vista(immediate: bool = true) -> void:
 	if terrain_chunks != null:
 		terrain_chunks.set_active_window(vista_acre, 1)
 	if world_props != null:
-		world_props.sync_active_props(vista_acre, 1, false)
+		world_props.set_camera_view_acre(vista_acre, 1, false)
 		if terrain_chunks != null and terrain_chunks.mat_ground != null:
 			world_props.sync_ground_building_rects(terrain_chunks.mat_ground, vista_anchor)
 	_refresh_fauna_and_water_anchors(vista_acre)

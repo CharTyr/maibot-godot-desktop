@@ -1188,6 +1188,25 @@ void fragment() {
 		}
 	}
 
+	// 5b. Soft aerial-perspective haze strictly outside playable grid bounds (0.0 everywhere inside playable map!)
+	if (grid_mode) {
+		vec2 ext_min = grid_origin;
+		vec2 ext_max = grid_origin + grid_dims * grid_cell_size;
+		vec2 out_v = max(max(ext_min - v_world_pos.xz, v_world_pos.xz - ext_max), vec2(0.0));
+		float out_d = length(out_v);
+		if (out_d > 0.01) {
+			float horz_m = smoothstep(2.0, 44.0, out_d);
+			vec3 day_haze = (season_id == 2) ? vec3(0.55, 0.55, 0.50) : vec3(0.42, 0.56, 0.54);
+			day_haze = mix(day_haze, vec3(0.68, 0.75, 0.84), clamp(snow_cover, 0.0, 1.0));
+			vec3 dusk_haze = vec3(0.68, 0.54, 0.58);
+			vec3 night_haze = vec3(0.20, 0.27, 0.38);
+			float night_h = smoothstep(0.45, 0.95, time_shade_bias);
+			vec3 m_haze = mix(mix(day_haze, dusk_haze, clamp(dusk_mix + dawn_mix * 0.7, 0.0, 1.0) * 0.55), night_haze, night_h * 0.82);
+			m_haze = mix(m_haze, vec3(0.54, 0.60, 0.65), rain_amount * 0.40);
+			grassCol = mix(grassCol, m_haze, horz_m * 0.55);
+		}
+	}
+
 	ALBEDO = grassCol;
 	ROUGHNESS = 1.0;
 	SPECULAR = 0.0;

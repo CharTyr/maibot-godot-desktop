@@ -11,6 +11,7 @@ class_name IsleCameraRig
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 
 signal camera_moved_acre(acre: Vector2i)
+signal camera_zoom_changed(pixel_scale_step: int, zoom_scale: float)
 
 const TEXEL_STEP_M: float = 1.0 / 16.0
 const BASE_PITCH_DEG: float = -28.5
@@ -41,6 +42,7 @@ var is_mouse_peeking: bool = false
 var mouse_peek_button: int = 0
 var max_peek_limit_deg: float = MAX_PEEK_YAW_DEG
 var follow_bounds_rect: Rect2 = Rect2()
+var outdoor_bounds_rect: Rect2 = Rect2()
 var pitch_override_deg: float = BASE_PITCH_DEG
 var indoor_mode: bool = false
 var shop_framing := false
@@ -257,17 +259,25 @@ func end_mouse_peek(latch_shift: bool = false) -> void:
 
 func step_zoom(dir_step: int) -> void:
 	# dir_step = -1 (wheel up / zoom in) increments integer pixel_scale_step; +1 (wheel down / zoom out) decrements it.
+	var prev_step := pixel_scale_step
 	pixel_scale_step = clampi(pixel_scale_step - dir_step, _min_pixel_scale(), _max_pixel_scale())
 	_sync_zoom_scale_from_step()
 	_desired_zoom_ref = zoom_scale
+	desired_target_pos = _clamp_camera_target(desired_target_pos)
 	_push_to_game(true, 0.016)
+	if pixel_scale_step != prev_step:
+		camera_zoom_changed.emit(pixel_scale_step, zoom_scale)
 
 
 func set_zoom_target(z: float, _immediate: bool = false) -> void:
+	var prev_step := pixel_scale_step
 	_desired_zoom_ref = clampf(z, 0.36 if indoor_mode else 0.50, 2.0)
 	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
 	_sync_zoom_scale_from_step()
+	desired_target_pos = _clamp_camera_target(desired_target_pos)
 	_push_to_game(true, 0.016)
+	if pixel_scale_step != prev_step:
+		camera_zoom_changed.emit(pixel_scale_step, zoom_scale)
 
 
 func get_current_yaw_deg() -> float:
@@ -299,6 +309,20 @@ func _target_for_actor() -> Vector3:
 	return _clamp_camera_target(target_actor.current_anchor_pos + follow_offset)
 
 
+func set_outdoor_bounds(bounds_rect: Rect2) -> void:
+	## Optional compact outdoor framing rect (e.g. Mystery Tour islet) keeping the camera naturally
+	## framed around the scenic island while the seamless horizon skirt covers everything beyond!
+	outdoor_bounds_rect = bounds_rect
+	if not indoor_mode:
+		desired_target_pos = _clamp_camera_target(desired_target_pos)
+
+
+func clear_outdoor_bounds() -> void:
+	outdoor_bounds_rect = Rect2()
+	if not indoor_mode:
+		desired_target_pos = _clamp_camera_target(desired_target_pos)
+
+
 func _clamp_camera_target(p: Vector3) -> Vector3:
 	var out := p
 	if indoor_mode and follow_bounds_rect.has_area():
@@ -307,11 +331,21 @@ func _clamp_camera_target(p: Vector3) -> Vector3:
 		out.x = clampf(out.x, follow_bounds_rect.position.x + margin_x, follow_bounds_rect.end.x - margin_x)
 		out.z = clampf(out.z, follow_bounds_rect.position.y + margin_z, follow_bounds_rect.end.y - margin_z)
 		out.y = indoor_target_y
+	elif outdoor_bounds_rect.has_area():
+		out.x = clampf(out.x, outdoor_bounds_rect.position.x, outdoor_bounds_rect.end.x)
+		out.z = clampf(out.z, outdoor_bounds_rect.position.y, outdoor_bounds_rect.end.y)
+		out.y = follow_offset.y
 	else:
-		var min_x := IsleTileMapScript.ORIGIN_X + 6.0
-		var max_x := IsleTileMapScript.ORIGIN_X + float(IsleTileMapScript.WIDTH) * IsleTileMapScript.TILE_SIZE_M - 6.0
-		var min_z := IsleTileMapScript.ORIGIN_Z + 6.0
-		var max_z := IsleTileMapScript.ORIGIN_Z + float(IsleTileMapScript.HEIGHT) * IsleTileMapScript.TILE_SIZE_M - 6.0
+		# Soft viewport-aware inset: keeps every playable beach, dock, secret cove & forest rim comfortably
+		# inspectable while gently discouraging free-panning off into deep horizon margin.
+		var zoom_pad := clampf((zoom_scale - 1.0) * 6.0, 0.0, 8.0)
+		var pad_x := 11.0 + zoom_pad
+		var pad_n := 11.0 + zoom_pad
+		var pad_s := 9.0 + zoom_pad * 0.75
+		var min_x := IsleTileMapScript.ORIGIN_X + pad_x
+		var max_x := IsleTileMapScript.ORIGIN_X + float(IsleTileMapScript.WIDTH) * IsleTileMapScript.TILE_SIZE_M - pad_x
+		var min_z := IsleTileMapScript.ORIGIN_Z + pad_n
+		var max_z := IsleTileMapScript.ORIGIN_Z + float(IsleTileMapScript.HEIGHT) * IsleTileMapScript.TILE_SIZE_M - pad_s
 		out.x = clampf(out.x, min_x, max_x)
 		out.z = clampf(out.z, min_z, max_z)
 		out.y = follow_offset.y

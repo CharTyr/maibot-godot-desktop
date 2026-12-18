@@ -169,7 +169,7 @@ func _animal(type: String, i: int) -> Array:
 		item_id = "bug_ambient_skimmer_%d" % (i % 2)
 	var m3d := Bug3D.build_songbird_node(item_id, catalog, false) if type == "Bird" else Bug3D.build_bug_node(item_id, {}, catalog, false)
 	for ch in m3d.find_children("*", "MeshInstance3D", true, false):
-		(ch as MeshInstance3D).visibility_range_end = 44.0
+		(ch as MeshInstance3D).visibility_range_end = 95.0
 	root.add_child(m3d)
 	return [root, m3d]
 

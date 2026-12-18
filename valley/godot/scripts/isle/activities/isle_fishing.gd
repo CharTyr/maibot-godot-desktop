@@ -197,7 +197,8 @@ func refresh_nearby_shadows(
 	month: int,
 	hour: int,
 	is_raining: bool,
-	world_seed: int
+	world_seed: int,
+	keep_cell: Vector2i = Vector2i(-1, -1)
 ) -> void:
 	if tile_map == null or db == null:
 		return
@@ -207,7 +208,9 @@ func refresh_nearby_shadows(
 			continue
 		var sd := active_shadows[uid] as Dictionary
 		var sc: Vector2i = sd["cell"] as Vector2i
-		if Vector2(float(sc.x - player_cell.x), float(sc.y - player_cell.y)).length() > 22.0:
+		var far_player := Vector2(float(sc.x - player_cell.x), float(sc.y - player_cell.y)).length() > 22.0
+		var far_cam := (keep_cell.x < 0) or (Vector2(float(sc.x - keep_cell.x), float(sc.y - keep_cell.y)).length() > 22.0)
+		if far_player and far_cam:
 			drop_uids.append(String(uid))
 	for d in drop_uids:
 		active_shadows.erase(d)
@@ -216,14 +219,17 @@ func refresh_nearby_shadows(
 		return
 
 	var rng := IsleRngScript.for_stream(world_seed, "fish_spawn", _spawn_seq + month * 100 + hour)
+	var spawn_origin := player_cell
+	if keep_cell.x >= 0 and Vector2(float(keep_cell.x - player_cell.x), float(keep_cell.y - player_cell.y)).length() > 14.0 and (_spawn_seq % 2 == 0):
+		spawn_origin = keep_cell
 	var added := 0
 	var max_add := 2 if active_shadows.is_empty() else 1
 	for _attempt in range(44):
 		if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add:
 			break
-		var cx := clampi(player_cell.x + rng.randi_range(-16, 16), 2, IsleTileMapScript.WIDTH - 3)
-		var cz := clampi(player_cell.y + rng.randi_range(-16, 16), 2, IsleTileMapScript.HEIGHT - 3)
-		if Vector2(float(cx - player_cell.x), float(cz - player_cell.y)).length() < 4.0:
+		var cx := clampi(spawn_origin.x + rng.randi_range(-16, 16), 2, IsleTileMapScript.WIDTH - 3)
+		var cz := clampi(spawn_origin.y + rng.randi_range(-16, 16), 2, IsleTileMapScript.HEIGHT - 3)
+		if Vector2(float(cx - spawn_origin.x), float(cz - spawn_origin.y)).length() < 4.0:
 			continue
 		var hab := detect_water_habitat(tile_map, Vector2i(cx, cz))
 		if hab.is_empty():

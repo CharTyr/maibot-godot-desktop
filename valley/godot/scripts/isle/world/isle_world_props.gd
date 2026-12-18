@@ -93,6 +93,9 @@ var _mat_line: StandardMaterial3D
 var _mat_splash: StandardMaterial3D
 var _time_acc: float = 0.0
 var _last_center_acre: Vector2i = Vector2i(-99, -99)
+var _last_center_radius: int = -1
+var _camera_view_acre: Vector2i = Vector2i(-99, -99)
+var _camera_view_radius: int = 1
 var _last_cam_pitch: float = -28.5
 var _last_cam_yaw: float = 0.0
 var _concert_stage_root: Node3D = null
@@ -476,7 +479,168 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 			_build_resident_services_tent(onboarding)
 		_build_airport_dock_and_seaplane()
 	sync_bridges()
+	_build_boundary_horizon_framing(is_tour_island)
 	_rebuild_building_footprint_cache()
+
+
+func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
+	## Organic natural framing at and beyond map boundaries so boundaries feel enveloping & handcrafted:
+	## - Lake District: dense layered conifer/birch forest curtain crowning the unwalkable L3 boundary
+	##   ridge & outer alpine skirt, plus distant southern far-shore pines & timber lake channel markers.
+	## - Ocean Island: cozy ACNH swim-zone cork buoys along the outer sea line + distant misty sea-stack pines.
+	if tile_map == null or _landmarks_root == null:
+		return
+	var root := Node3D.new()
+	root.name = "BoundaryHorizonFraming"
+	_landmarks_root.add_child(root)
+
+	var cs := IsleTileMapScript.TILE_SIZE_M
+	var map_x0 := IsleTileMapScript.ORIGIN_X
+	var map_x1 := map_x0 + float(IsleTileMapScript.WIDTH) * cs
+	var map_z0 := IsleTileMapScript.ORIGIN_Z
+	var map_z1 := map_z0 + float(IsleTileMapScript.HEIGHT) * cs
+	var has_north_ridge := tile_map.is_lake() and not tile_map.is_water_cell(IsleTileMapScript.WIDTH / 2, 0)
+	var is_winter := (_current_season_id == "winter")
+
+	var spawn_horizon_tree := func(pos: Vector3, bid: String, sc: float, yaw_deg: float, variant_s: String = "default") -> void:
+		var inst := _instantiate_catalog_block(bid, variant_s)
+		if inst != null:
+			inst.position = pos
+			inst.rotation_degrees.y = yaw_deg
+			inst.scale = Vector3.ONE * sc
+			for ch in inst.find_children("*", "MeshInstance3D", true, false):
+				var mi := ch as MeshInstance3D
+				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+			root.add_child(inst)
+
+	if has_north_ridge:
+		var y3 := IsleTileMapScript.tier_y(3)
+		var y4 := y3 + IsleTileMapScript.LAYER_HEIGHT_M
+		# 1. Dense staggered pine/birch curtain across the unwalkable L3 boundary ridge (eliminates bald border!)
+		for cz in range(1, IsleTileMapScript.HEIGHT - 12, 2):
+			for cx in range(1, IsleTileMapScript.WIDTH - 1, 2):
+				var edge_d := mini(cz, mini(cx, IsleTileMapScript.WIDTH - 1 - cx))
+				if edge_d >= 9:
+					continue
+				if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS or tile_map.get_height(cx, cz) != 3:
+					continue
+				if not tile_map.get_any_placement_at(cx, cz).is_empty():
+					continue
+				# Keep inner edge (6..8) sparser & natural, outer edge (1..5) lush & enveloping
+				var h := absi(((cx * 374761393) + (cz * 668265263)) ^ ((cx * 17 + cz * 31) * 2654435761))
+				var keep_mod := 2 if edge_d <= 5 else 4
+				if ((h >> 3) % keep_mod) != 0:
+					continue
+				var wp := tile_map.cell_center_world(cx, cz)
+				var jx := (float((h >> 6) % 11) - 5.0) * 0.16
+				var jz := (float((h >> 10) % 11) - 5.0) * 0.16
+				var bid := "tree_pine_lowpoly" if (((h >> 5) % 4) != 0) else "tree_birch_lowpoly"
+				var sc := (1.44 + float((h >> 14) % 7) * 0.052) if bid == "tree_pine_lowpoly" else (1.30 + float((h >> 14) % 5) * 0.048)
+				spawn_horizon_tree.call(Vector3(wp.x + jx, y3, wp.z + jz), bid, sc, float((h >> 2) % 360))
+				if edge_d >= 4 and (((h >> 8) % 7) == 0):
+					_add_catalog_piece(root, "env_mossy_boulders", Vector3(wp.x + jx * 0.6 + 1.1, y3, wp.z + jz * 0.6 + 0.9), float((h * 13) % 360), Vector3.ONE * 1.18)
+
+		# 2. Outer alpine skirt conifer backdrop (North, West, East) so panning past the ridge sees endless pines!
+		for ix in range(-18, 130, 5):
+			var wx := map_x0 + float(ix) * cs
+			for row_i in range(3):
+				var h_n := absi((ix * 83492791) ^ (row_i * 2971215073))
+				var wz := map_z0 - 3.6 - float(row_i) * 6.8 + (float((h_n >> 4) % 9) - 4.0) * 0.35
+				var wy := y4 if wz <= map_z0 - 14.0 else y3
+				var sc_n := 1.48 + float(row_i) * 0.12 + float(h_n % 5) * 0.04
+				spawn_horizon_tree.call(Vector3(wx, wy, wz), "tree_pine_lowpoly" if (h_n % 5 != 0) else "tree_birch_lowpoly", sc_n, float(h_n % 360))
+
+		var wz_row := IsleTileMapScript.HEIGHT - 14
+		for cz_s in range(40, IsleTileMapScript.HEIGHT):
+			if tile_map.is_water_cell(0, cz_s):
+				wz_row = cz_s - 4
+				break
+		for iz in range(0, wz_row, 4):
+			var wz_w := map_z0 + float(iz) * cs
+			for col_i in range(3):
+				var h_w := absi((iz * 49979687) ^ (col_i * 15485863))
+				var wx_w := map_x0 - 3.8 - float(col_i) * 6.4 + (float((h_w >> 3) % 7) - 3.0) * 0.32
+				var sc_w := 1.45 + float(col_i) * 0.10 + float(h_w % 5) * 0.04
+				spawn_horizon_tree.call(Vector3(wx_w, y3, wz_w), "tree_pine_lowpoly", sc_w, float(h_w % 360))
+				var wx_e := map_x1 + 3.8 + float(col_i) * 6.4 + (float((h_w >> 5) % 7) - 3.0) * 0.32
+				spawn_horizon_tree.call(Vector3(wx_e, y3, wz_w), "tree_pine_lowpoly", sc_w, float((h_w * 7) % 360))
+
+		# 3. Distant far-shore pine crowns across the wide southern lake (z = map_z1 + 26..36)
+		var far_islets: Array[Array] = [
+			[-76.0, map_z1 + 28.0, 22.0, 1.35],
+			[-18.0, map_z1 + 36.0, 18.0, 1.05],
+			[44.0, map_z1 + 32.0, 26.0, 1.50],
+			[98.0, map_z1 + 26.0, 20.0, 1.25],
+		]
+		for fi in range(far_islets.size()):
+			var ispec: Array = far_islets[fi]
+			var icx: float = float(ispec[0])
+			var icz: float = float(ispec[1])
+			var span_x: float = float(ispec[2])
+			var ih: float = float(ispec[3])
+			for ti in range(-3, 4):
+				var tx := icx + float(ti) * (span_x * 0.28)
+				var tz := icz + sin(float(ti + fi) * 1.4) * 3.2
+				spawn_horizon_tree.call(Vector3(tx, ih, tz), "tree_pine_lowpoly", 1.55 + absf(sin(float(ti * 3 + fi))) * 0.35, float((ti * 53 + fi * 91) % 360))
+
+		# 4. Subtle timber channel markers floating gently near the southern lake horizon (keeps boathouse lane open!)
+		var wy_lk := IsleTileMapScript.tier_y(0) - 0.22
+		for bx in range(10, IsleTileMapScript.WIDTH - 8, 16):
+			if absi(bx - 55) <= 10:
+				continue
+			if tile_map.is_water_cell(bx, IsleTileMapScript.HEIGHT - 4):
+				var bp := tile_map.cell_center_world(bx, IsleTileMapScript.HEIGHT - 4)
+				var post := _make_palette_box(Vector3(0.32, 0.78, 0.32), "wood_cedar")
+				post.position = Vector3(bp.x, wy_lk + 0.24, bp.z); root.add_child(post)
+				var cap := _make_palette_box(Vector3(0.38, 0.14, 0.38), "wall_cream" if is_winter else "roof_moss_green")
+				cap.position = Vector3(bp.x, wy_lk + 0.66, bp.z); root.add_child(cap)
+	else:
+		# Ocean Island & Mystery Tour Islets: ACNH-style floating perimeter cork buoys + distant misty sea stacks!
+		var wy_sea := IsleTileMapScript.tier_y(0) - 0.22
+		if not is_tour_island:
+			var dock_c := tile_map.get_airport_tile()
+			var add_buoy := func(cx_b: int, cz_b: int, mini_float: bool = false) -> void:
+				if not tile_map.in_bounds(cx_b, cz_b) or tile_map.get_ground(cx_b, cz_b) != IsleTileMapScript.Ground.SEA:
+					return
+				var wp_b := tile_map.cell_center_world(cx_b, cz_b)
+				if mini_float:
+					var mf := _make_palette_box(Vector3(0.32, 0.22, 0.32), "wood_oak")
+					mf.position = Vector3(wp_b.x, wy_sea + 0.09, wp_b.z); root.add_child(mf)
+					var mc := _make_palette_box(Vector3(0.24, 0.10, 0.24), "wall_cream")
+					mc.position = Vector3(wp_b.x, wy_sea + 0.22, wp_b.z); root.add_child(mc)
+					return
+				var b_base := _make_palette_box(Vector3(0.46, 0.22, 0.46), "roof_terracotta")
+				b_base.position = Vector3(wp_b.x, wy_sea + 0.08, wp_b.z); root.add_child(b_base)
+				var b_top := _make_palette_box(Vector3(0.30, 0.20, 0.30), "wall_cream")
+				b_top.position = Vector3(wp_b.x, wy_sea + 0.26, wp_b.z); root.add_child(b_top)
+			for cx_b in range(4, IsleTileMapScript.WIDTH - 3, 5):
+				var is_mid := ((cx_b - 4) % 10 != 0)
+				add_buoy.call(cx_b, 2, is_mid)
+				if absi(cx_b - dock_c.x) > 8:
+					add_buoy.call(cx_b, IsleTileMapScript.HEIGHT - 3, is_mid)
+			for cz_b in range(8, IsleTileMapScript.HEIGHT - 6, 5):
+				var is_mid_z := ((cz_b - 8) % 10 != 0)
+				add_buoy.call(2, cz_b, is_mid_z)
+				add_buoy.call(IsleTileMapScript.WIDTH - 3, cz_b, is_mid_z)
+
+		var sea_stacks: Array[Array] = [
+			[map_x0 - 28.0, -44.0, 1.05],
+			[map_x0 - 34.0, 38.0, 1.25],
+			[map_x1 + 30.0, -32.0, 1.15],
+			[map_x1 + 26.0, 52.0, 0.95],
+			[-48.0, map_z0 - 26.0, 1.35],
+			[56.0, map_z0 - 30.0, 1.20],
+			[-62.0, map_z1 + 30.0, 1.10],
+			[68.0, map_z1 + 32.0, 1.15],
+		]
+		for si in range(sea_stacks.size()):
+			var stk: Array = sea_stacks[si]
+			var sx: float = float(stk[0])
+			var sz: float = float(stk[1])
+			var sh: float = float(stk[2])
+			spawn_horizon_tree.call(Vector3(sx - 2.2, sh, sz - 0.8), "tree_pine_lowpoly", 1.32, float((si * 67) % 360))
+			spawn_horizon_tree.call(Vector3(sx + 2.4, sh, sz + 1.0), "tree_oak_lowpoly" if (si % 2 == 0) else "tree_pine_lowpoly", 1.18, float((si * 113 + 35) % 360))
+			_add_catalog_piece(root, "env_mossy_boulders", Vector3(sx, sh, sz + 2.2), float((si * 41) % 360), Vector3.ONE * 1.25)
 
 
 func _build_tour_island_dock_and_camp() -> void:
@@ -1681,6 +1845,7 @@ func clear_dynamic_props() -> void:
 	_bridge_nodes.clear()
 	_shake_anims.clear()
 	_last_center_acre = Vector2i(-99, -99)
+	_last_center_radius = -1
 
 
 func sync_bridges() -> void:
@@ -1915,16 +2080,37 @@ func _rebuild_building_footprint_cache() -> void:
 			_building_footprints.append(Vector4(wx, wz, float(w) * 0.95, float(h) * 0.85))
 
 
+func set_camera_view_acre(acre: Vector2i, radius: int = 1, force: bool = false) -> void:
+	## Pins outdoor visual prop/flora streaming strictly to the live camera acre so walking the
+	## character across the map (or autonomous agent actions) NEVER unloads elements in front of the camera!
+	var clamped_a := Vector2i(
+		clampi(acre.x, 0, IsleTileMapScript.ACRES_X - 1),
+		clampi(acre.y, 0, IsleTileMapScript.ACRES_Z - 1)
+	)
+	var clean_r := maxi(1, radius)
+	_camera_view_acre = clamped_a
+	_camera_view_radius = clean_r
+	sync_active_props(clamped_a, clean_r, force)
+
+
+func clear_camera_view_anchor() -> void:
+	_camera_view_acre = Vector2i(-99, -99)
+	_camera_view_radius = 1
+
+
 func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = false) -> void:
 	if tile_map == null:
 		return
-	if not force and center_acre == _last_center_acre:
+	var eff_acre := _camera_view_acre if _camera_view_acre.x >= 0 else center_acre
+	var eff_radius := maxi(radius, _camera_view_radius) if _camera_view_acre.x >= 0 else maxi(1, radius)
+	if not force and eff_acre == _last_center_acre and eff_radius == _last_center_radius:
 		return
-	_last_center_acre = center_acre
-	var min_x := maxi(0, (center_acre.x - radius) * IsleTileMapScript.ACRE_SIZE)
-	var max_x := mini(IsleTileMapScript.WIDTH - 1, (center_acre.x + radius + 1) * IsleTileMapScript.ACRE_SIZE - 1)
-	var min_z := maxi(0, (center_acre.y - radius) * IsleTileMapScript.ACRE_SIZE)
-	var max_z := mini(IsleTileMapScript.HEIGHT - 1, (center_acre.y + radius + 1) * IsleTileMapScript.ACRE_SIZE - 1)
+	_last_center_acre = eff_acre
+	_last_center_radius = eff_radius
+	var min_x := maxi(0, (eff_acre.x - eff_radius) * IsleTileMapScript.ACRE_SIZE)
+	var max_x := mini(IsleTileMapScript.WIDTH - 1, (eff_acre.x + eff_radius + 1) * IsleTileMapScript.ACRE_SIZE - 1)
+	var min_z := maxi(0, (eff_acre.y - eff_radius) * IsleTileMapScript.ACRE_SIZE)
+	var max_z := mini(IsleTileMapScript.HEIGHT - 1, (eff_acre.y + eff_radius + 1) * IsleTileMapScript.ACRE_SIZE - 1)
 
 	var wanted: Dictionary = {}
 	for pid_k in tile_map.placements.keys():
@@ -1994,10 +2180,10 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		if n != null and is_instance_valid(n):
 			n.queue_free()
 		_prop_nodes.erase(pid_old)
-	_sync_acre_ambient_flora(center_acre, radius)
+	_sync_acre_ambient_flora(eff_acre, eff_radius)
 	_rebuild_building_footprint_cache()
 	if _context_chemistry != null and is_instance_valid(_context_chemistry):
-		_context_chemistry.rebuild_for_isle_outdoor(tile_map, _building_footprints, catalog, db, center_acre, radius, false)
+		_context_chemistry.rebuild_for_isle_outdoor(tile_map, _building_footprints, catalog, db, eff_acre, eff_radius, false)
 
 
 func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
@@ -4605,11 +4791,14 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 						falls.append((here + f_other) * 0.5)
 			elif g == IsleTileMapScript.Ground.GRASS:
 				var h_cell := absi((cx * 92821) ^ (cz * 68917) ^ 1337)
-				if bank.size() < 48 and (h_cell % 3 == 0):
+				if bank.size() < 48 and (h_cell % 3 == 0) and tile_map.get_height(cx, cz) <= 1:
 					var near_w := false
-					for d4b_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
-						var d4b: Vector2i = d4b_v as Vector2i
-						var bg := tile_map.get_ground(cx + d4b.x, cz + d4b.y)
+					for d4b: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+						var bx_w: int = cx + d4b.x
+						var bz_w: int = cz + d4b.y
+						if not tile_map.in_bounds(bx_w, bz_w):
+							continue
+						var bg := tile_map.get_ground(bx_w, bz_w)
 						if bg == IsleTileMapScript.Ground.RIVER or bg == IsleTileMapScript.Ground.POND or (tile_map.is_lake() and bg == IsleTileMapScript.Ground.SEA):
 							near_w = true
 							break

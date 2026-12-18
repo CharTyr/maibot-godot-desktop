@@ -25,6 +25,7 @@ var current_season_id: String = "summer"
 var current_snow_cover: float = 0.0
 
 var _chunks: Dictionary = {} # Vector2i(ax, az) -> Dictionary {root, grass_mi, cliff_mi, water_mi, land_body, water_body, cliff_body}
+var _horizon_skirt_root: Node3D = null
 var _active_center_acre: Vector2i = Vector2i(-99, -99)
 var _active_radius: int = 1
 var last_acre_rebuild_ms: float = 0.0
@@ -126,6 +127,7 @@ func sync_grid_data_texture() -> void:
 		mat_ground.set_shader_parameter("grid_dims", Vector2(float(w), float(h)))
 		mat_ground.set_shader_parameter("grid_cell_size", IsleTileMapScript.TILE_SIZE_M)
 		mat_ground.set_shader_parameter("lake_forest_tint", 1.0 if is_lake_map else 0.0)
+	rebuild_horizon_skirt()
 
 
 func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:
@@ -275,6 +277,205 @@ func apply_season_state(season_id: String, snow_cover: float) -> void:
 			var a := ak as Vector2i
 			if bool((_chunks[a] as Dictionary).get("visible", false)):
 				rebuild_acre(a.x, a.y)
+		rebuild_horizon_skirt()
+
+
+func _neighbor_height_for_mesh(nx: int, nz: int, self_lv: int) -> int:
+	if tile_map == null:
+		return self_lv
+	if not tile_map.in_bounds(nx, nz):
+		return self_lv
+	return tile_map.get_height(nx, nz)
+
+
+func _neighbor_is_water_for_mesh(nx: int, nz: int) -> bool:
+	if tile_map == null:
+		return false
+	var ccx := clampi(nx, 0, IsleTileMapScript.WIDTH - 1)
+	var ccz := clampi(nz, 0, IsleTileMapScript.HEIGHT - 1)
+	return tile_map.is_water_cell(ccx, ccz)
+
+
+func rebuild_horizon_skirt() -> void:
+	## Builds a seamless 120m outer ocean / deep-lake / alpine mountain skirt surrounding the 112x96
+	## playable tile grid so NO skybox void, NO abrupt rectangular cliff drop-off, and NO seabed slab
+	## bar is ever visible at any camera pan, zoom, or ±18° oblique peek!
+	if _horizon_skirt_root != null and is_instance_valid(_horizon_skirt_root):
+		_horizon_skirt_root.queue_free()
+		_horizon_skirt_root = null
+	if tile_map == null:
+		return
+	_horizon_skirt_root = Node3D.new()
+	_horizon_skirt_root.name = "HorizonSkirt"
+	add_child(_horizon_skirt_root)
+
+	var is_winter := (current_snow_cover >= 0.45 or current_season_id == "winter")
+	var uv_lip := _ramp_uv("wall_cream" if is_winter else ("fabric_ochre" if current_season_id == "autumn" else "foliage_meadow"))
+	var uv_earth := _ramp_uv("stone_slate" if is_winter else "wood_cedar")
+	var uv_earth_deep := _ramp_uv("iron_dark" if is_winter else "wood_dark")
+	var uv_stone_b := _ramp_uv("stone_warm")
+	var uv_stone_a := _ramp_uv("stone_field")
+
+	var cs := IsleTileMapScript.TILE_SIZE_M
+	var map_x0 := IsleTileMapScript.ORIGIN_X
+	var map_x1 := map_x0 + float(IsleTileMapScript.WIDTH) * cs
+	var map_z0 := IsleTileMapScript.ORIGIN_Z
+	var map_z1 := map_z0 + float(IsleTileMapScript.HEIGHT) * cs
+	var ext := 124.0
+	var wy0 := IsleTileMapScript.tier_y(0) - WATER_DROP
+	var by0 := IsleTileMapScript.tier_y(0) - RIVERBED_DROP
+
+	var st_water := SurfaceTool.new()
+	st_water.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var st_grass := SurfaceTool.new()
+	st_grass.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var st_cliff := SurfaceTool.new()
+	st_cliff.begin(Mesh.PRIMITIVE_TRIANGLES)
+
+	var emit_water_rect := func(xa: float, xb: float, za: float, zb: float) -> void:
+		if xb <= xa + 0.01 or zb <= za + 0.01:
+			return
+		var col_w := Color(0.0, 0.25, 0.0, 1.0)
+		st_water.set_color(col_w)
+		st_water.set_normal(Vector3.UP)
+		st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(xa, wy0, za))
+		st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(xb, wy0, za))
+		st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(xb, wy0, zb))
+		st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(xa, wy0, za))
+		st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(xb, wy0, zb))
+		st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(xa, wy0, zb))
+		_q(st_cliff, Vector3(xa, by0, za), Vector3(xb, by0, za), Vector3(xb, by0, zb), Vector3(xa, by0, zb), Vector3.UP, uv_stone_b)
+
+	var has_north_ridge := tile_map.is_lake() and not tile_map.is_water_cell(IsleTileMapScript.WIDTH / 2, 0)
+	if has_north_ridge:
+		# Find exact west & east shore rows where the border transitions from mountain ridge into southern lake
+		var wz_row := IsleTileMapScript.HEIGHT - 12
+		for cz in range(40, IsleTileMapScript.HEIGHT):
+			if tile_map.is_water_cell(0, cz):
+				wz_row = cz
+				break
+		var ez_row := IsleTileMapScript.HEIGHT - 12
+		for cz in range(40, IsleTileMapScript.HEIGHT):
+			if tile_map.is_water_cell(IsleTileMapScript.WIDTH - 1, cz):
+				ez_row = cz
+				break
+		var z_w_water := map_z0 + float(wz_row) * cs
+		var z_e_water := map_z0 + float(ez_row) * cs
+
+		# Seamless deep southern & flank lake water apron
+		emit_water_rect.call(map_x0 - ext, map_x1 + ext, map_z1, map_z1 + ext)
+		emit_water_rect.call(map_x0 - ext, map_x0, z_w_water, map_z1)
+		emit_water_rect.call(map_x1, map_x1 + ext, z_e_water, map_z1)
+
+		# Seamless L3 alpine mountain skirts matching border elevation (ZERO void drop-off!)
+		var y3 := IsleTileMapScript.tier_y(3)
+		var g_col := Color(1.0, 1.0, 1.0, 1.0)
+		var rock_col := _tile_surface_color(IsleTileMapScript.Ground.ROCK_SHORE, IsleTileMapScript.PathKind.NONE)
+		_emit_grass_quad(st_grass, map_x0 - ext, map_x1 + ext, map_z0 - ext, map_z0, y3, g_col)
+
+		# Match each outer row on W (cx=0) and E (cx=WIDTH-1) from cz=0 down to the lake shore so L3/L2/L1/ROCK_SHORE weld 100% seamlessly!
+		for cz_w in range(0, wz_row):
+			var r_za := map_z0 + float(cz_w) * cs
+			var r_zb := r_za + cs
+			var r_lv := tile_map.get_height(0, cz_w)
+			var r_y := IsleTileMapScript.tier_y(r_lv)
+			var r_col := rock_col if tile_map.get_ground(0, cz_w) == IsleTileMapScript.Ground.ROCK_SHORE else g_col
+			_emit_grass_quad(st_grass, map_x0 - ext, map_x0, r_za, r_zb, r_y, r_col)
+			var next_lv := tile_map.get_height(0, cz_w + 1)
+			if next_lv < r_lv:
+				var ny_w := IsleTileMapScript.tier_y(next_lv) if not tile_map.is_water_cell(0, cz_w + 1) else by0
+				_emit_cliff_span(st_cliff, Vector3(map_x0, 0.0, r_zb), Vector3(map_x0 - 46.0, 0.0, r_zb), r_y, ny_w, Vector3(0, 0, 1), uv_lip, uv_earth, uv_earth_deep)
+			elif tile_map.is_water_cell(0, cz_w + 1):
+				_emit_bank_span(st_cliff, Vector3(map_x0, 0.0, r_zb), Vector3(map_x0 - 46.0, 0.0, r_zb), r_y, by0, Vector3(0, 0, 1), uv_stone_a)
+
+		for cz_e in range(0, ez_row):
+			var e_za := map_z0 + float(cz_e) * cs
+			var e_zb := e_za + cs
+			var e_lv := tile_map.get_height(IsleTileMapScript.WIDTH - 1, cz_e)
+			var e_y := IsleTileMapScript.tier_y(e_lv)
+			var e_col := rock_col if tile_map.get_ground(IsleTileMapScript.WIDTH - 1, cz_e) == IsleTileMapScript.Ground.ROCK_SHORE else g_col
+			_emit_grass_quad(st_grass, map_x1, map_x1 + ext, e_za, e_zb, e_y, e_col)
+			var next_lv_e := tile_map.get_height(IsleTileMapScript.WIDTH - 1, cz_e + 1)
+			if next_lv_e < e_lv:
+				var ny_e := IsleTileMapScript.tier_y(next_lv_e) if not tile_map.is_water_cell(IsleTileMapScript.WIDTH - 1, cz_e + 1) else by0
+				_emit_cliff_span(st_cliff, Vector3(map_x1 + 46.0, 0.0, e_zb), Vector3(map_x1, 0.0, e_zb), e_y, ny_e, Vector3(0, 0, 1), uv_lip, uv_earth, uv_earth_deep)
+			elif tile_map.is_water_cell(IsleTileMapScript.WIDTH - 1, cz_e + 1):
+				_emit_bank_span(st_cliff, Vector3(map_x1 + 46.0, 0.0, e_zb), Vector3(map_x1, 0.0, e_zb), e_y, by0, Vector3(0, 0, 1), uv_stone_a)
+
+		# Gently stepped L4 distant mountain backdrop hills beyond N/W/E borders for layered alpine depth!
+		var y4 := y3 + IsleTileMapScript.LAYER_HEIGHT_M
+		_emit_grass_quad(st_grass, map_x0 - ext, map_x1 + ext, map_z0 - ext, map_z0 - 14.0, y4, g_col)
+		_emit_cliff_span(st_cliff, Vector3(map_x1 + 44.0, 0.0, map_z0 - 14.0), Vector3(map_x0 - 44.0, 0.0, map_z0 - 14.0), y4, y3, Vector3(0, 0, 1), uv_lip, uv_earth, uv_earth_deep)
+
+		# Distant far-shore pine ridge islets across the wide southern lake (z = map_z1 + 26..48)
+		var far_islets: Array[Array] = [
+			[-76.0, map_z1 + 28.0, 26.0, 11.0, 1.35],
+			[-18.0, map_z1 + 36.0, 22.0, 9.0, 1.05],
+			[44.0, map_z1 + 32.0, 30.0, 12.0, 1.50],
+			[98.0, map_z1 + 26.0, 24.0, 10.0, 1.25],
+		]
+		for isl_spec in far_islets:
+			var icx: float = float(isl_spec[0])
+			var icz: float = float(isl_spec[1])
+			var irx: float = float(isl_spec[2])
+			var irz: float = float(isl_spec[3])
+			var ih: float = float(isl_spec[4])
+			_emit_grass_quad(st_grass, icx - irx, icx + irx, icz - irz, icz + irz, ih, g_col)
+			_emit_cliff_span(st_cliff, Vector3(icx - irx, 0.0, icz - irz), Vector3(icx + irx, 0.0, icz - irz), ih, by0, Vector3(0, 0, -1), uv_lip, uv_stone_a, uv_earth_deep)
+			_emit_cliff_span(st_cliff, Vector3(icx + irx, 0.0, icz + irz), Vector3(icx - irx, 0.0, icz + irz), ih, by0, Vector3(0, 0, 1), uv_lip, uv_stone_a, uv_earth_deep)
+			_emit_cliff_span(st_cliff, Vector3(icx - irx, 0.0, icz + irz), Vector3(icx - irx, 0.0, icz - irz), ih, by0, Vector3(-1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
+			_emit_cliff_span(st_cliff, Vector3(icx + irx, 0.0, icz - irz), Vector3(icx + irx, 0.0, icz + irz), ih, by0, Vector3(1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
+	else:
+		# Ocean Island & Mystery Tour Islets: seamless infinite water on all 4 sides!
+		emit_water_rect.call(map_x0 - ext, map_x1 + ext, map_z0 - ext, map_z0)
+		emit_water_rect.call(map_x0 - ext, map_x1 + ext, map_z1, map_z1 + ext)
+		emit_water_rect.call(map_x0 - ext, map_x0, map_z0, map_z1)
+		emit_water_rect.call(map_x1, map_x1 + ext, map_z0, map_z1)
+
+		# Distant scenic reef sea-stack islets far out on the horizon (26..44m outside playable ocean!)
+		var g_col_i := Color(1.0, 1.0, 1.0, 1.0)
+		var sea_stacks: Array[Array] = [
+			[map_x0 - 28.0, -44.0, 9.0, 7.0, 1.05],
+			[map_x0 - 34.0, 38.0, 11.0, 8.0, 1.25],
+			[map_x1 + 30.0, -32.0, 10.0, 7.5, 1.15],
+			[map_x1 + 26.0, 52.0, 8.5, 6.5, 0.95],
+			[-48.0, map_z0 - 26.0, 14.0, 8.0, 1.35],
+			[56.0, map_z0 - 30.0, 12.0, 7.5, 1.20],
+			[-62.0, map_z1 + 30.0, 12.0, 7.0, 1.10],
+			[68.0, map_z1 + 32.0, 13.0, 7.5, 1.15],
+		]
+		for stk in sea_stacks:
+			var sx: float = float(stk[0])
+			var sz: float = float(stk[1])
+			var srx: float = float(stk[2])
+			var srz: float = float(stk[3])
+			var sh: float = float(stk[4])
+			_emit_grass_quad(st_grass, sx - srx, sx + srx, sz - srz, sz + srz, sh, g_col_i)
+			_emit_cliff_span(st_cliff, Vector3(sx - srx, 0.0, sz - srz), Vector3(sx + srx, 0.0, sz - srz), sh, by0, Vector3(0, 0, -1), uv_lip, uv_stone_a, uv_earth_deep)
+			_emit_cliff_span(st_cliff, Vector3(sx + srx, 0.0, sz + srz), Vector3(sx - srx, 0.0, sz + srz), sh, by0, Vector3(0, 0, 1), uv_lip, uv_stone_a, uv_earth_deep)
+			_emit_cliff_span(st_cliff, Vector3(sx - srx, 0.0, sz + srz), Vector3(sx - srx, 0.0, sz - srz), sh, by0, Vector3(-1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
+			_emit_cliff_span(st_cliff, Vector3(sx + srx, 0.0, sz - srz), Vector3(sx + srx, 0.0, sz + srz), sh, by0, Vector3(1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
+
+	var w_mi := MeshInstance3D.new()
+	w_mi.name = "HorizonWater"
+	w_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	w_mi.material_override = mat_water
+	w_mi.mesh = st_water.commit()
+	_horizon_skirt_root.add_child(w_mi)
+
+	var g_mi := MeshInstance3D.new()
+	g_mi.name = "HorizonGround"
+	g_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	g_mi.material_override = mat_ground
+	g_mi.mesh = st_grass.commit()
+	_horizon_skirt_root.add_child(g_mi)
+
+	var c_mi := MeshInstance3D.new()
+	c_mi.name = "HorizonCliffs"
+	c_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	c_mi.material_override = mat_cliff
+	c_mi.mesh = st_cliff.commit()
+	_horizon_skirt_root.add_child(c_mi)
 
 
 func clear_all_chunks() -> void:
@@ -502,19 +703,19 @@ func rebuild_acre(ax: int, az: int) -> float:
 					_emit_sloped_beach_foreshore(st_grass, x0, x1, z0, z1, y_top, w00, w10, w01, w11, surf_col)
 					continue
 
-			var drop_n := tile_map.get_height(cx, cz - 1) < lv
-			var drop_s := tile_map.get_height(cx, cz + 1) < lv
-			var drop_w := tile_map.get_height(cx - 1, cz) < lv
-			var drop_e := tile_map.get_height(cx + 1, cz) < lv
+			var drop_n := _neighbor_height_for_mesh(cx, cz - 1, lv) < lv
+			var drop_s := _neighbor_height_for_mesh(cx, cz + 1, lv) < lv
+			var drop_w := _neighbor_height_for_mesh(cx - 1, cz, lv) < lv
+			var drop_e := _neighbor_height_for_mesh(cx + 1, cz, lv) < lv
 
 			# Natural ACNH 45-degree outer corner chamfers: ONLY auto-chamfer when raw_c == 255!
 			# Explicit player square corners (raw_c == 0) or manual masks (1..15) are strictly preserved!
 			var raw_c := tile_map.get_chamfer(cx, cz)
 			var cmask := tile_map.get_effective_chamfer_mask(cx, cz)
-			var w_n := tile_map.is_water_cell(cx, cz - 1)
-			var w_s := tile_map.is_water_cell(cx, cz + 1)
-			var w_w := tile_map.is_water_cell(cx - 1, cz)
-			var w_e := tile_map.is_water_cell(cx + 1, cz)
+			var w_n := _neighbor_is_water_for_mesh(cx, cz - 1)
+			var w_s := _neighbor_is_water_for_mesh(cx, cz + 1)
+			var w_w := _neighbor_is_water_for_mesh(cx - 1, cz)
+			var w_e := _neighbor_is_water_for_mesh(cx + 1, cz)
 			if raw_c == 255 and not tile_map.is_bridge_cell(cx, cz) and g != IsleTileMapScript.Ground.PLAZA and g != IsleTileMapScript.Ground.AIRPORT_DOCK:
 				if (drop_n or w_n) and (drop_w or w_w): cmask |= 1
 				if (drop_n or w_n) and (drop_e or w_e): cmask |= 2
@@ -972,8 +1173,8 @@ func _emit_grass_quad(st: SurfaceTool, x0: float, x1: float, z0: float, z1: floa
 func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: SurfaceTool, st_mist: SurfaceTool, cx: int, cz: int, lv: int, g: int, x0: float, x1: float, z0: float, z1: float, y_top: float, uv_earth: Vector2, uv_earth_deep: Vector2, uv_stone_a: Vector2, uv_bed: Vector2) -> void:
 	var wy := y_top - WATER_DROP
 	var by := y_top - RIVERBED_DROP
-	# Riverbed / seabed base
-	_emit_box(st_cliff, Vector3((x0 + x1) * 0.5, by - 0.05, (z0 + z1) * 0.5), Vector3(x1 - x0, 0.10, z1 - z0), uv_bed)
+	# Flush seabed/riverbed top quad (avoids outer box side-wall concrete bar along map borders!)
+	_q(st_cliff, Vector3(x0, by, z0), Vector3(x1, by, z0), Vector3(x1, by, z1), Vector3(x0, by, z1), Vector3.UP, uv_bed)
 
 	# Soft 45-degree grassy inner fillets where 2 orthogonal neighbors are same-level non-beach dry land
 	var sand_n := _is_coastal_sand_cell(cx, cz - 1)

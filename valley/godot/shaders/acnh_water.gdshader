@@ -131,8 +131,8 @@ uniform float land_step = 2.0;
 
 bool solid_bank(ivec2 cell) {
 	ivec2 extent = textureSize(land_cells, 0);
-	if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, extent))) return true;
-	return texelFetch(land_cells, cell, 0).g < 0.5;
+	ivec2 clamped = clamp(cell, ivec2(0), max(extent - ivec2(1), ivec2(0)));
+	return texelFetch(land_cells, clamped, 0).g < 0.5;
 }
 
 bool is_beach_cell(ivec2 cell) {
@@ -720,6 +720,23 @@ void fragment() {
 			float rim = smoothstep(0.34, 0.66, foamAmt) * (autumn_pond ? 0.24 : (lake_mode ? 0.32 : 0.52));
 			col = mix(mix(bankShoal, eff_shallow, 0.45), mix(water, eff_foam, rim), smoothstep(-0.9, 1.1, shorePx));
 		}
+	}
+
+	// Soft far-horizon atmospheric blend strictly outside playable map bounds (0.0 everywhere inside map!)
+	vec2 ext_min = land_origin;
+	vec2 ext_max = land_origin + vec2(textureSize(land_cells, 0)) * land_step;
+	vec2 out_v = max(max(ext_min - v_world_pos.xz, v_world_pos.xz - ext_max), vec2(0.0));
+	float out_d = length(out_v);
+	if (out_d > 0.01) {
+		float horz_w = smoothstep(3.0, 48.0, out_d);
+		float dusk_h = clamp(time_shade_bias * 1.45, 0.0, 1.0) * (1.0 - smoothstep(0.55, 0.90, time_shade_bias));
+		float night_h = smoothstep(0.45, 0.95, time_shade_bias);
+		vec3 day_horz = lake_mode ? vec3(0.46, 0.62, 0.62) : vec3(0.42, 0.66, 0.78);
+		vec3 dusk_horz = vec3(0.68, 0.56, 0.58);
+		vec3 night_horz = vec3(0.18, 0.27, 0.39);
+		vec3 horz_col = mix(mix(day_horz, dusk_horz, dusk_h * 0.65), night_horz, night_h * 0.85);
+		horz_col = mix(horz_col, vec3(0.52, 0.60, 0.66), rain_amount * 0.45);
+		col = mix(col, horz_col, horz_w * 0.58);
 	}
 
 	ALBEDO = col;

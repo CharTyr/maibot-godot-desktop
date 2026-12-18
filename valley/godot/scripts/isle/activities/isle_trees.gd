@@ -363,6 +363,19 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 	return {"ok": true, "entry": entry, "cell": drop_cell}
 
 
+const VALID_FURN_ROTS: Array[int] = [0, 45, 90, 135, 180, 225, 270, 315]
+
+
+static func get_tile_footprint_for_rot(raw_w: int, raw_h: int, norm_rot: int) -> Vector2i:
+	var r := posmod(norm_rot, 360)
+	if r == 90 or r == 270:
+		return Vector2i(raw_h, raw_w)
+	if r == 45 or r == 135 or r == 225 or r == 315:
+		var diag := maxi(raw_w, raw_h)
+		return Vector2i(diag, diag)
+	return Vector2i(raw_w, raw_h)
+
+
 func place_furniture_from_pocket(
 	slot_idx: int,
 	player_cell: Vector2i,
@@ -384,14 +397,15 @@ func place_furniture_from_pocket(
 			return {"ok": false, "reason": "not_furniture"}
 		return drop_from_pocket(slot_idx, player_cell, facing_dir)
 	var norm_rot := posmod(rot_deg, 360)
-	if not (norm_rot in [0, 90, 180, 270]):
+	if not (norm_rot in VALID_FURN_ROTS):
 		norm_rot = 0
 	var idef := db.get_item(iid)
 	var fp_a: Array = idef.get("fp", [2, 2]) as Array
 	var raw_w := maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
 	var raw_h := maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
-	var w_t := raw_h if (norm_rot == 90 or norm_rot == 270) else raw_w
-	var h_t := raw_w if (norm_rot == 90 or norm_rot == 270) else raw_h
+	var fp_rot := get_tile_footprint_for_rot(raw_w, raw_h, norm_rot)
+	var w_t := fp_rot.x
+	var h_t := fp_rot.y
 	var tags_a: Array = idef.get("tags", []) as Array
 	var is_blocking := not (String(idef.get("place", "floor")) == "rug" or tags_a.has("rug") or tags_a.has("mat"))
 	var target := target_cell if use_explicit_target else (player_cell + facing_dir)
@@ -506,7 +520,7 @@ func move_placed_furniture(
 		return {"ok": false, "reason": "not_furniture"}
 	var iid := String(old_entry.get("item_id", ""))
 	var norm_rot := posmod(new_rot, 360)
-	if not (norm_rot in [0, 90, 180, 270]):
+	if not (norm_rot in VALID_FURN_ROTS):
 		norm_rot = posmod(int(old_entry.get("rot", 0)), 360)
 	var old_cx := int(old_entry.get("cx", 0))
 	var old_cz := int(old_entry.get("cz", 0))
@@ -519,8 +533,9 @@ func move_placed_furniture(
 		var fp_a: Array = idef.get("fp", [2, 2]) as Array
 		var raw_w := maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
 		var raw_h := maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
-		w_t = raw_h if (norm_rot == 90 or norm_rot == 270) else raw_w
-		h_t = raw_w if (norm_rot == 90 or norm_rot == 270) else raw_h
+		var fp_rot := get_tile_footprint_for_rot(raw_w, raw_h, norm_rot)
+		w_t = fp_rot.x
+		h_t = fp_rot.y
 	var is_blocking := bool(old_entry.get("blocking", true))
 	if is_blocking and player_cell.x > -900 and Rect2i(new_cell.x, new_cell.y, w_t, h_t).has_point(player_cell):
 		return {"ok": false, "reason": "overlaps_player", "label": "不能压在角色位置"}

@@ -173,6 +173,10 @@ static func reanchor_detached_wall_item(
 	return {"ok": false}
 
 
+const VALID_ROTS: Array[int] = [0, 45, 90, 135, 180, 225, 270, 315]
+const CARDINAL_ROTS: Array[int] = [0, 90, 180, 270]
+
+
 static func get_item_footprint(item_id: String, db: IsleContentDBScript, rot_deg: int = 0) -> Vector2i:
 	var w2 := 2
 	var d2 := 2
@@ -189,6 +193,9 @@ static func get_item_footprint(item_id: String, db: IsleContentDBScript, rot_deg
 	var norm_rot := posmod(rot_deg, 360)
 	if norm_rot == 90 or norm_rot == 270:
 		return Vector2i(d2, w2)
+	if norm_rot == 45 or norm_rot == 135 or norm_rot == 225 or norm_rot == 315:
+		var diag := maxi(w2, d2)
+		return Vector2i(diag, diag)
 	return Vector2i(w2, d2)
 
 
@@ -314,7 +321,9 @@ static func can_place(
 ) -> Dictionary:
 	## Unified single-source-of-truth placement validator (used by BOTH 3D ghost preview AND atomic commit!).
 	var norm_rot := posmod(rot_deg, 360)
-	if not (norm_rot in [0, 90, 180, 270]):
+	var layer := get_item_place_layer(item_id, db)
+	var allowed_rots: Array[int] = CARDINAL_ROTS if layer == "wall" else VALID_ROTS
+	if not (norm_rot in allowed_rots):
 		return {"ok": false, "reason": "invalid_rot", "label": "旋转角度无效"}
 
 	var mw: int = int(mask_info.get("w", 0))
@@ -328,7 +337,6 @@ static func can_place(
 		return {"ok": false, "reason": "invalid_room_mask", "label": "房间范围无效"}
 
 	var fp := get_item_footprint(item_id, db, norm_rot)
-	var layer := get_item_place_layer(item_id, db)
 
 	# 1. Room bounds & door-corridor mask check
 	var on_wall := false

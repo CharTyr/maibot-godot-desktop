@@ -5,7 +5,7 @@ class_name IsleOutdoorDecorUi
 ##     1. begin_place_from_pocket(slot_idx, item_id, variant) — immediate 3D placement with shelf ready
 ##     2. begin_edit_existing(pid) — move/rotate/stow placed outdoor furniture (hiding original node cleanly)
 ##     3. open_workbench() — browse shelf + directly click/drag any placed outdoor furniture in 3D
-## - Mouse tracking across terrain, center-preserving 90° rotation (zero diagonal jump or cumulative drift!),
+## - Mouse tracking across terrain, center-preserving 45°/90° 8-direction rotation (zero jump/drift!),
 ##   exact WORLD_OUTDOOR_FURN_SCALE (1.18) ghost parity + front-facing direction chevron
 ## - Press-hold-drag (0.14s / 8px) direct repositioning of placed furniture with 0.24s conflict auto-revert shake
 ## - Top-right 4-time visual light preview [晨/昼/暮/夜] (non-mutating) + multi-step [撤销] + [完成]
@@ -488,6 +488,9 @@ func _get_tile_footprint(rot_deg: int) -> Vector2i:
 	var nr := posmod(rot_deg, 360)
 	if nr == 90 or nr == 270:
 		return Vector2i(raw_h, raw_w)
+	if nr == 45 or nr == 135 or nr == 225 or nr == 315:
+		var diag := maxi(raw_w, raw_h)
+		return Vector2i(diag, diag)
 	return Vector2i(raw_w, raw_h)
 
 
@@ -1035,7 +1038,7 @@ func _gui_input(event: InputEvent) -> void:
 			if crig != null and bool(crig.get("is_mouse_peeking")):
 				crig.call("end_mouse_peek", mb_up.shift_pressed)
 			if not was_rmb_drag and _mode != "none":
-				_rotate_candidate(90)
+				_rotate_candidate(90 if mb_up.shift_pressed else 45)
 			accept_event()
 			return
 		if mb_up.button_index == MOUSE_BUTTON_LEFT and _drag_pending:
@@ -1076,14 +1079,14 @@ func _gui_input(event: InputEvent) -> void:
 			if _shelf_rect.has_point(mp):
 				_shelf_page = maxi(0, _shelf_page - 1); queue_redraw(); accept_event(); return
 			if _mode != "none":
-				_rotate_candidate(90); accept_event(); return
+				_rotate_candidate(90 if (mb.shift_pressed or mb.ctrl_pressed) else 45); accept_event(); return
 			if crig != null:
 				crig.call("step_zoom", -1); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if _shelf_rect.has_point(mp):
 				_shelf_page += 1; queue_redraw(); accept_event(); return
 			if _mode != "none":
-				_rotate_candidate(-90); accept_event(); return
+				_rotate_candidate(-90 if (mb.shift_pressed or mb.ctrl_pressed) else -45); accept_event(); return
 			if crig != null:
 				crig.call("step_zoom", 1); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -1110,7 +1113,7 @@ func _gui_input(event: InputEvent) -> void:
 			if _cap_place_r.has_point(mp):
 				_try_commit()
 			elif _cap_rot_r.has_point(mp):
-				_rotate_candidate(90)
+				_rotate_candidate(90 if mb.shift_pressed else 45)
 			elif _cap_stow_r.has_point(mp):
 				_try_stow_or_cancel()
 			accept_event()
@@ -1179,7 +1182,7 @@ func _unhandled_input(event: InputEvent) -> void:
 					get_viewport().set_input_as_handled()
 			KEY_R:
 				if _mode != "none":
-					_rotate_candidate(90)
+					_rotate_candidate(90 if ke.shift_pressed else 45)
 					get_viewport().set_input_as_handled()
 			KEY_Q:
 				if player_controller != null and player_controller.get("camera_rig") != null:
@@ -1285,10 +1288,9 @@ func _draw() -> void:
 		var z1 := oz + float(_cand_cell.y + fp.y) * ts
 		var y_fp := wy + 0.06
 		var r_rad := deg_to_rad(float(_rot_deg))
-		var fwd := Vector3(sin(r_rad), 0.0, cos(r_rad))
-		var rgt := Vector3(cos(r_rad), 0.0, -sin(r_rad))
-		var base_hx := (float(fp.x) * ts * 0.5) if (_rot_deg % 180 == 0) else (float(fp.y) * ts * 0.5)
-		var base_hz := (float(fp.y) * ts * 0.5) if (_rot_deg % 180 == 0) else (float(fp.x) * ts * 0.5)
+		var fp_base := _get_tile_footprint(0)
+		var base_hx := float(fp_base.x) * ts * 0.5
+		var base_hz := float(fp_base.y) * ts * 0.5
 		var loc_min_x := -base_hx
 		var loc_max_x := base_hx
 		var loc_min_z := -base_hz
@@ -1326,7 +1328,8 @@ func _draw() -> void:
 		# Cozy rounded item name / conflict reason pill above ghost
 		var top_pt := _project_world(Vector3(wc.x, y_fp + 1.35, wc.z)) + shake_v
 		var item_nm := db.get_item_name(_item_id) if db != null else _item_id
-		var pill_txt := item_nm if _cand_ok else (_cand_label if not _cand_label.is_empty() else "此处不可摆放")
+		var ok_pill_txt := ("%s · %d°" % [item_nm, _rot_deg]) if _rot_deg != 0 else item_nm
+		var pill_txt := ok_pill_txt if _cand_ok else (_cand_label if not _cand_label.is_empty() else "此处不可摆放")
 		var pill_h := 24.0
 		var pw := clampf(roundf(M.measure_text_px(pill_txt, 12) + 28.0), 48.0, size.x - 20.0)
 		var clean_pill := M.fit_text_px(pill_txt, pw - 28.0, 12)
@@ -1357,7 +1360,7 @@ func _draw() -> void:
 	if _capsule_rect.has_area():
 		M.draw_chassis(self, _capsule_rect, true, M.COL_PANEL)
 		M.draw_icon_keycap(self, _cap_place_r, "check", "放这", "coral" if _cand_ok else "locked", _cand_ok and _kstate.is_pressed("place"), _cand_ok and _kstate.is_hovered("place"))
-		M.draw_icon_keycap(self, _cap_rot_r, "rotate_90", "旋转", "normal", _kstate.is_pressed("rot"), _kstate.is_hovered("rot"))
+		M.draw_icon_keycap(self, _cap_rot_r, "rotate_45", "旋转", "normal", _kstate.is_pressed("rot"), _kstate.is_hovered("rot"))
 		M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "edit" else "close", "收回" if _mode == "edit" else "取消", "normal", _kstate.is_pressed("stow"), _kstate.is_hovered("stow"))
 
 	# 6. Centered Bottom Owned Pocket Furniture Shelf (valley_owned_decor.gd craft!)

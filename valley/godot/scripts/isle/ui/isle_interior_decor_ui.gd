@@ -958,17 +958,17 @@ func _gui_input(event: InputEvent) -> void:
 			if _shelf_rect.has_point(mp):
 				_shelf_page = maxi(0, _shelf_page - 1); queue_redraw(); accept_event(); return
 			if _mode != "none":
-				_rotate_candidate(90)
+				_rotate_candidate(90 if (mb.shift_pressed or mb.ctrl_pressed) else 45)
 				accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if _shelf_rect.has_point(mp):
 				_shelf_page += 1; queue_redraw(); accept_event(); return
 			if _mode != "none":
-				_rotate_candidate(-90)
+				_rotate_candidate(-90 if (mb.shift_pressed or mb.ctrl_pressed) else -45)
 				accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _mode != "none":
-				_rotate_candidate(90)
+				_rotate_candidate(90 if mb.shift_pressed else 45)
 				accept_event()
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
@@ -1015,7 +1015,7 @@ func _gui_input(event: InputEvent) -> void:
 			if _cap_place_r.has_point(mp):
 				_commit_place_or_move()
 			elif _cap_rot_r.has_point(mp):
-				_rotate_candidate(90)
+				_rotate_candidate(90 if mb.shift_pressed else 45)
 			elif _cap_stow_r.has_point(mp):
 				_commit_stow()
 			accept_event(); return
@@ -1081,7 +1081,7 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			KEY_R:
 				if _mode != "none":
-					_rotate_candidate(90)
+					_rotate_candidate(90 if (event as InputEventKey).shift_pressed else 45)
 					get_viewport().set_input_as_handled()
 			KEY_Z:
 				if (event as InputEventKey).ctrl_pressed or (event as InputEventKey).meta_pressed:
@@ -1162,7 +1162,7 @@ func _draw() -> void:
 		M.draw_chassis(self, _capsule_rect, true, M.COL_PANEL)
 		var valid_ok := bool(_cand_check.get("ok", false))
 		M.draw_icon_keycap(self, _cap_place_r, "check", "放这", "coral" if valid_ok else "locked", valid_ok and _kstate.is_pressed("cap_place"), valid_ok and _kstate.is_hovered("cap_place"))
-		M.draw_icon_keycap(self, _cap_rot_r, "rotate_90", "旋转", "normal", _kstate.is_pressed("cap_rot"), _kstate.is_hovered("cap_rot"))
+		M.draw_icon_keycap(self, _cap_rot_r, "rotate_45", "旋转", "normal", _kstate.is_pressed("cap_rot"), _kstate.is_hovered("cap_rot"))
 		M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "move" else "close", "收回" if _mode == "move" else "取消", "normal", _kstate.is_pressed("cap_stow"), _kstate.is_hovered("cap_stow"))
 
 	# 5. Centered Bottom Merged Storage + Pocket 3D-Thumb Drawer (Icon-First Tabs + Clean Cards!)
@@ -1241,8 +1241,9 @@ func _draw_3d_placement_overlay(f: Font) -> void:
 		sy_raw *= IsleInteriorStageScript.INDOOR_FURN_SCALE
 	var y_fp := sy_raw + 0.03
 	var r_rad := deg_to_rad(float(_cand_rot))
-	var base_hx := (float(fp.x) * 0.25) if (_cand_rot % 180 == 0) else (float(fp.y) * 0.25)
-	var base_hz := (float(fp.y) * 0.25) if (_cand_rot % 180 == 0) else (float(fp.x) * 0.25)
+	var fp_base := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, 0)
+	var base_hx := float(fp_base.x) * 0.25
+	var base_hz := float(fp_base.y) * 0.25
 	var loc_min_x := -base_hx
 	var loc_max_x := base_hx
 	var loc_min_z := -base_hz
@@ -1280,7 +1281,8 @@ func _draw_3d_placement_overlay(f: Font) -> void:
 
 	# 3. Cozy rounded item name + footprint pill OR red conflict pill above ghost (24px tall, 14px side pad)
 	var top_pt := _project_world(Vector3(wc.x, y_fp + 1.15, wc.z)) + shake_v
-	var pill_txt := "%s（%.1f×%.1fm）" % [db.get_item_name(_active_item_id), float(fp.x) * 0.5, float(fp.y) * 0.5]
+	var dim_fp := fp_base if (_cand_rot % 90 != 0) else fp
+	var pill_txt := "%s（%.1f×%.1fm · %d°）" % [db.get_item_name(_active_item_id), float(dim_fp.x) * 0.5, float(dim_fp.y) * 0.5, _cand_rot] if _cand_rot != 0 else "%s（%.1f×%.1fm）" % [db.get_item_name(_active_item_id), float(dim_fp.x) * 0.5, float(dim_fp.y) * 0.5]
 	if not ok and not String(_cand_check.get("label", "")).is_empty():
 		pill_txt = String(_cand_check["label"])
 	var pill_h := 24.0

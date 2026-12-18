@@ -227,7 +227,7 @@ static func decorate(k: Node, args: Dictionary) -> Dictionary:
 			if not k.resident_gateway._is_int_like(value) or absf(value) > 512:
 				return {"ok": false, "reason": "invalid_params"}
 			op[key] = int(value)
-		if op.rot not in [0, 90, 180, 270]:
+		if op.rot not in [0, 45, 90, 135, 180, 225, 270, 315]:
 			return {"ok": false, "reason": "invalid_rot"}
 	var id: String
 	if kind == "place":

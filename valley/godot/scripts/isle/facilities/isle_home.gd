@@ -726,14 +726,11 @@ func apply_interior_op(
 					if delta_rot != 0:
 						var rx := (float(sx2) + float(sfp_old.x) * 0.5) - old_cx
 						var rz := (float(sz2) + float(sfp_old.y) * 0.5) - old_cz
-						var rrx := rx
-						var rrz := rz
-						if delta_rot == 90:
-							rrx = rz; rrz = -rx
-						elif delta_rot == 180:
-							rrx = -rx; rrz = -rz
-						elif delta_rot == 270:
-							rrx = -rz; rrz = rx
+						var rad := deg_to_rad(float(delta_rot))
+						var cs := cos(rad)
+						var sn := sin(rad)
+						var rrx := rx * cs + rz * sn
+						var rrz := -rx * sn + rz * cs
 						snx2 = clampi(int(roundf(new_cx + rrx - float(sfp_new.x) * 0.5)), nx2, nx2 + maxi(0, new_fp.x - sfp_new.x))
 						snz2 = clampi(int(roundf(new_cz + rrz - float(sfp_new.y) * 0.5)), nz2, nz2 + maxi(0, new_fp.y - sfp_new.y))
 					var s_chk := IsleRoomLayoutScript.can_place(sim_items, mask_info, siid, snx2, snz2, snrot, db, suid, player_cell2)
@@ -1102,6 +1099,6 @@ func validate_state() -> Array[String]:
 			if uid.is_empty() or seen_uids.has(uid) or String(it.get("id", "")).is_empty():
 				errs.append("invalid_room_item_uid_or_id")
 			seen_uids[uid] = true
-			if not (int(it.get("rot", 0)) in [0, 90, 180, 270]):
+			if not (int(it.get("rot", 0)) in IsleRoomLayoutScript.VALID_ROTS):
 				errs.append("invalid_room_item_rot")
 	return errs

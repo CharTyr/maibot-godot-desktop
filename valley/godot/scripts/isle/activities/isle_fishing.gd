@@ -261,8 +261,13 @@ func spawn_shadow_at(
 		var price := maxf(100.0, float(fd.get("price", 200)))
 		var w := clampf(1800.0 / price, 0.16, 6.0)
 		var f_biome := String(fd.get("biome", "both"))
-		if deep_lake and bool(fd.get("lake_deep", false)):
-			w *= 2.8
+		if deep_lake:
+			if bool(fd.get("lake_deep", false)):
+				w = maxf(w, 2.2) * 3.8
+			elif String(fd.get("habitat", "")) == "pond":
+				w *= 0.45
+			else:
+				w *= 0.72
 		elif is_lake:
 			if f_biome == "lake":
 				w *= 1.75

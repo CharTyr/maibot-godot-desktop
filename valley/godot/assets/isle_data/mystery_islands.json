@@ -56,6 +56,18 @@
       "bamboo": false,
       "coastal_reef": true,
       "fossils": 1
+    },
+    {
+      "id": "pine_mist_lake_isle",
+      "name": "松岚秘湖洲",
+      "weight": 16,
+      "desc": "群松环抱的翡翠淡水深湖小洲！林下散落松茸、野莓与苔藓树桩，可垂钓淡水深湖特产鱼。",
+      "rocks": 3,
+      "all_money_rocks": false,
+      "night_tarantula": false,
+      "bamboo": false,
+      "pine_mist_lake": true,
+      "fossils": 1
     }
   ]
 }

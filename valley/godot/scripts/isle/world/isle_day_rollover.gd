@@ -258,10 +258,12 @@ static func apply_rollover_days(
 		var raining_today := IsleWeatherScript.is_precipitating(world_seed, dk, clock.hemisphere)
 		if tile_map != null:
 			# M7-A: Mendelian Flower Genetics & breeding MUST run BEFORE resetting watered_today!
+			var day_season := clock.get_season_id()
 			if m7_flora != null and m7_flora.has_method("on_day_rollover"):
-				var fg_sum: Dictionary = m7_flora.call("on_day_rollover", tile_map, db, world_seed, dk, is_fwd_hw, rained_yesterday, raining_today, is_beautiful) as Dictionary
+				var fg_sum: Dictionary = m7_flora.call("on_day_rollover", tile_map, db, world_seed, dk, is_fwd_hw, rained_yesterday, raining_today, is_beautiful, day_season) as Dictionary
 				summary["flowers_bred"] = int(summary.get("flowers_bred", 0)) + int(fg_sum.get("bred", 0))
 				summary["flowers_grown"] = int(summary.get("flowers_grown", 0)) + int(fg_sum.get("grown", 0))
+				summary["wildflowers_clumped"] = int(summary.get("wildflowers_clumped", 0)) + int(fg_sum.get("wild_clumped", 0))
 				for ac_f in (fg_sum.get("touched_acres", []) as Array):
 					var acv := ac_f as Vector2i
 					if not touched_acres.has(acv):
@@ -283,7 +285,7 @@ static func apply_rollover_days(
 					summary["flowers_auto_watered"] = watered_auto
 			# M7-B: 2.0 Farming crops growth & yield settlement
 			if m7_farming != null and m7_farming.has_method("on_day_rollover"):
-				var fm_sum: Dictionary = m7_farming.call("on_day_rollover", tile_map, is_fwd_hw, rained_yesterday, raining_today, is_beautiful) as Dictionary
+				var fm_sum: Dictionary = m7_farming.call("on_day_rollover", tile_map, is_fwd_hw, rained_yesterday, raining_today, is_beautiful, day_season) as Dictionary
 				summary["crops_matured"] = int(summary.get("crops_matured", 0)) + int(fm_sum.get("matured", 0))
 				for ac_c in (fm_sum.get("touched_acres", []) as Array):
 					var acvc := ac_c as Vector2i

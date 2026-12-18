@@ -15,6 +15,9 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+
+const FRIDGE_CAPACITY: int = 40
 
 const HOUSE_STAGES: Array[Dictionary] = [
 	{"stage": 0, "name": "露营帐篷", "loan": 0, "storage": 0, "rooms": ["main"]},
@@ -56,6 +59,7 @@ var siding_style: String = "cream_wood"
 var door_style: String = "arched_oak"
 
 var storage_items: Array[Dictionary] = [] # [{id, qty, durability, variant, meta}]
+var fridge_items: Array[Dictionary] = [] # [{id, qty, durability, variant, meta}] chilled food & fresh ingredients
 var migration_overflow: Array[Dictionary] = [] # Evacuated v1 room items when tent or storage is full (zero loss!)
 var rooms: Dictionary = {} # room_id -> {theme, floor_pattern, wallpaper, flooring, items: Array[{uid, id, x2, z2, rot, variant, meta}]}
 var _furn_seq: int = 0
@@ -74,6 +78,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	siding_style = "cream_wood"
 	door_style = "arched_oak"
 	storage_items.clear()
+	fridge_items.clear()
 	migration_overflow.clear()
 	_furn_seq = 0
 	rooms = {
@@ -335,7 +340,9 @@ func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: S
 	if lim > 1:
 		for i in range(storage_items.size()):
 			var st := storage_items[i]
-			if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant and (st.get("meta", {}) as Dictionary) == meta:
+			var st_m: Dictionary = st.get("meta", {}) as Dictionary if (st.get("meta") is Dictionary) else {}
+			if String(st.get("id", "")) == iid and String(st.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, st_m, meta, db):
+				st["meta"] = IsleFoodEcologyScript.merge_fresh_meta(iid, st_m, int(st.get("qty", 1)), meta, qty, db)
 				st["qty"] = int(st.get("qty", 1)) + qty
 				storage_items[i] = st
 				return
@@ -346,6 +353,127 @@ func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: S
 		"variant": variant,
 		"meta": meta.duplicate(true),
 	})
+
+
+func get_fridge_used_count() -> int:
+	var n := 0
+	for ft in fridge_items:
+		n += maxi(1, int(ft.get("qty", 1)))
+	return n
+
+
+func has_placed_fridge(db: IsleContentDBScript, tile_map: IsleTileMapScript = null) -> bool:
+	if db == null:
+		return false
+	for rd_v in rooms.values():
+		if not (rd_v is Dictionary):
+			continue
+		var r_items: Array = (rd_v as Dictionary).get("items", []) as Array
+		for it_v in r_items:
+			if it_v is Dictionary:
+				var iid := String((it_v as Dictionary).get("id", ""))
+				if db.item_has_tag(iid, "fridge"):
+					return true
+	if tile_map != null:
+		for pv in tile_map.placements.values():
+			if pv is Dictionary and String((pv as Dictionary).get("kind", "")) == "furniture":
+				var piid := String((pv as Dictionary).get("item_id", (pv as Dictionary).get("def_id", "")))
+				if db.item_has_tag(piid, "fridge"):
+					return true
+	return false
+
+
+static func is_fridge_eligible_item(iid: String, db: IsleContentDBScript) -> bool:
+	if iid.is_empty() or db == null:
+		return false
+	if iid == "spoiled_food":
+		return true
+	if IsleFoodEcologyScript.is_perishable(iid, db):
+		return true
+	if db.get_edible_stamina(iid) > 0:
+		return true
+	return db.item_has_tag(iid, "food_prep") or db.item_has_tag(iid, "fresh_raw") or db.item_has_tag(iid, "dish")
+
+
+func _append_or_merge_fridge(iid: String, qty: int, durability: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> void:
+	var lim := db.get_stack_limit(iid) if db != null else 1
+	var rem := qty
+	var cur_meta := meta.duplicate(true)
+	if lim > 1:
+		for i in range(fridge_items.size()):
+			if rem <= 0:
+				break
+			var ft := fridge_items[i]
+			var ft_m: Dictionary = ft.get("meta", {}) as Dictionary if (ft.get("meta") is Dictionary) else {}
+			if String(ft.get("id", "")) == iid and String(ft.get("variant", "")) == variant and IsleFoodEcologyScript.can_merge_fresh_meta(iid, ft_m, cur_meta, db):
+				var cur_q := int(ft.get("qty", 1))
+				var room := maxi(0, lim - cur_q)
+				var add_n := mini(rem, room)
+				if add_n > 0:
+					var sp_f := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, cur_meta, rem, add_n, db)
+					ft["meta"] = IsleFoodEcologyScript.merge_fresh_meta(iid, ft_m, cur_q, sp_f["taken_meta"] as Dictionary, add_n, db)
+					cur_meta = (sp_f["remain_meta"] as Dictionary).duplicate(true)
+					ft["qty"] = cur_q + add_n
+					fridge_items[i] = ft
+					rem -= add_n
+	while rem > 0:
+		var chunk := mini(rem, lim)
+		var sp_e := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, cur_meta, rem, chunk, db)
+		cur_meta = (sp_e["remain_meta"] as Dictionary).duplicate(true)
+		fridge_items.append({
+			"id": iid,
+			"qty": chunk,
+			"durability": durability,
+			"variant": variant,
+			"meta": (sp_e["taken_meta"] as Dictionary).duplicate(true),
+		})
+		rem -= chunk
+
+
+func deposit_to_fridge(slot_idx: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
+	if pockets == null or db == null:
+		return {"ok": false, "reason": "missing_dep"}
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty():
+		return {"ok": false, "reason": "empty_slot"}
+	var iid := String(sd.get("id", ""))
+	if not is_fridge_eligible_item(iid, db):
+		return {"ok": false, "reason": "not_food_for_fridge"}
+	var qty := maxi(1, int(sd.get("qty", 1)))
+	if get_fridge_used_count() + qty > FRIDGE_CAPACITY:
+		return {"ok": false, "reason": "fridge_full"}
+	pockets.remove_slot(slot_idx, qty)
+	var variant := String(sd.get("variant", ""))
+	var meta: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+	if IsleFoodEcologyScript.is_perishable(iid, db) and not meta.has("fresh_u"):
+		meta = IsleFoodEcologyScript.make_fresh_meta(iid, qty, db, meta)
+	_append_or_merge_fridge(iid, qty, int(sd.get("durability", 0)), variant, meta, db)
+	return {"ok": true, "item_id": iid, "qty": qty}
+
+
+func withdraw_from_fridge(fridge_idx: int, qty: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
+	if pockets == null or fridge_idx < 0 or fridge_idx >= fridge_items.size() or qty <= 0:
+		return {"ok": false, "reason": "invalid_index"}
+	var ft := fridge_items[fridge_idx]
+	var iid := String(ft.get("id", ""))
+	var have := int(ft.get("qty", 1))
+	var take := mini(qty, have)
+	var lim := db.get_stack_limit(iid) if db != null else 1
+	take = mini(take, lim)
+	var variant := String(ft.get("variant", ""))
+	var f_meta: Dictionary = ft.get("meta", {}) as Dictionary if (ft.get("meta") is Dictionary) else {}
+	var sp := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, f_meta, have, take, db)
+	var taken_m: Dictionary = (sp["taken_meta"] as Dictionary).duplicate(true)
+	if not pockets.can_add(iid, take, variant, taken_m):
+		return {"ok": false, "reason": "pocket_full"}
+	pockets.add_item(iid, take, int(ft.get("durability", -1)), variant, taken_m)
+	if have == take:
+		fridge_items.remove_at(fridge_idx)
+	else:
+		ft["qty"] = have - take
+		ft["meta"] = (sp["remain_meta"] as Dictionary).duplicate(true)
+		fridge_items[fridge_idx] = ft
+	return {"ok": true, "item_id": iid, "qty": take}
 
 
 func deposit_from_pocket(slot_idx: int, pockets: IslePocketsScript, db: IsleContentDBScript) -> Dictionary:
@@ -815,6 +943,7 @@ func to_dict() -> Dictionary:
 		"door_style": door_style,
 		"furn_seq": _furn_seq,
 		"storage_items": storage_items.duplicate(true),
+		"fridge_items": fridge_items.duplicate(true),
 		"migration_overflow": migration_overflow.duplicate(true),
 		"rooms": rooms.duplicate(true),
 	}
@@ -834,6 +963,10 @@ func from_dict(d: Dictionary) -> void:
 	for sv in (d.get("storage_items", []) as Array):
 		if sv is Dictionary:
 			storage_items.append((sv as Dictionary).duplicate(true))
+	fridge_items.clear()
+	for fv in (d.get("fridge_items", []) as Array):
+		if fv is Dictionary:
+			fridge_items.append((fv as Dictionary).duplicate(true))
 	migration_overflow.clear()
 	for mv in (d.get("migration_overflow", []) as Array):
 		if mv is Dictionary and not String((mv as Dictionary).get("id", "")).is_empty():
@@ -947,6 +1080,12 @@ func validate_state() -> Array[String]:
 			break
 	if stage > 0 and get_storage_used_count() > get_storage_capacity():
 		errs.append("storage_exceeds_capacity")
+	for fv in fridge_items:
+		if String(fv.get("id", "")).is_empty() or int(fv.get("qty", 0)) < 1:
+			errs.append("invalid_fridge_item")
+			break
+	if get_fridge_used_count() > FRIDGE_CAPACITY:
+		errs.append("fridge_exceeds_capacity")
 	for rid in get_unlocked_rooms():
 		if not rooms.has(rid):
 			errs.append("missing_unlocked_room:" + rid)

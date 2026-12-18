@@ -14,6 +14,7 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 
 signal action_requested(action: String, slot_idx: int, extra: Dictionary)
 signal closed()
@@ -143,6 +144,11 @@ static func _action_icon_for(aid: String) -> String:
 		"learn_recipe": return "diy_card"
 		"open_present": return "gift"
 		"scatter_bait": return "fish"
+		"prep_fresh": return "cooking_pot"
+		"spoiled_to_compost": return "leaf"
+		"spoiled_to_bait": return "fish"
+		"discard_spoiled": return "close"
+		"apply_compost": return "leaf"
 		"use_medicine": return "heart"
 		"plant": return "leaf"
 		"equip", "unequip": return "tool_ring"
@@ -245,6 +251,12 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "open_present", "label": "拆开", "primary": true})
 	elif iid == "fish_bait":
 		_popover_actions.append({"id": "scatter_bait", "label": "撒鱼饵", "primary": true})
+	elif iid == "compost_mulch":
+		_popover_actions.append({"id": "apply_compost", "label": "撒到花菜地", "primary": true})
+	elif iid == "spoiled_food":
+		_popover_actions.append({"id": "spoiled_to_compost", "label": "制成堆肥", "primary": true})
+		_popover_actions.append({"id": "spoiled_to_bait", "label": "做成鱼饵"})
+		_popover_actions.append({"id": "discard_spoiled", "label": "丢弃"})
 	elif iid == "medicine":
 		_popover_actions.append({"id": "use_medicine", "label": "服药", "primary": true})
 	elif iid == "gyroid_fragment":
@@ -269,6 +281,8 @@ func _open_slot_popover(slot_idx: int) -> void:
 	if cat == "furniture" or cat == "fence":
 		_popover_actions.append({"id": "place_3d", "label": "选位摆放", "primary": true})
 		_popover_actions.append({"id": "place", "label": "摆放"})
+	elif bool(IsleFoodEcologyScript.can_prep_live_critter(iid, db).get("ok", false)):
+		_popover_actions.append({"id": "prep_fresh", "label": "处理成生鲜"})
 	if qty > 1:
 		_popover_actions.append({"id": "split_one", "label": "分出 1"})
 	if iid != "camp_tent_kit":
@@ -455,11 +469,17 @@ func _draw() -> void:
 			var q := int(sd.get("qty", 1))
 			var nat_f := onboarding.native_fruit if onboarding != null else "fruit_apple"
 			var sp := db.get_sell_price(focus_iid, nat_f) if db != null else 0
+			var fi_b := IsleFoodEcologyScript.get_slot_freshness_info(sd, db)
+			var fresh_s := ""
+			if bool(fi_b.get("perishable", false)):
+				fresh_s = " · %s%d%%" % [String(fi_b.get("state_zh", "新鲜")), int(fi_b.get("min_pct", 100))]
+			elif bool(fi_b.get("is_live", false)):
+				fresh_s = " · 活体"
 			if _is_compact:
-				item_banner = "%s ×%d" % [nm, q] if q > 1 else nm
+				item_banner = ("%s ×%d%s" % [nm, q, fresh_s]) if q > 1 else ("%s%s" % [nm, fresh_s])
 			else:
 				var price_s := (" · %s G" % IsleWalletScript.format_number(sp)) if sp > 0 else ""
-				item_banner = ("%s ×%d%s" % [nm, q, price_s]) if q > 1 else ("%s%s" % [nm, price_s])
+				item_banner = ("%s ×%d%s%s" % [nm, q, fresh_s, price_s]) if q > 1 else ("%s%s%s" % [nm, fresh_s, price_s])
 
 	var bub_h := 26.0 if _is_compact else 34.0
 	var right_lim := _sort_btn.position.x - (8.0 if _is_compact else 46.0)
@@ -537,6 +557,16 @@ func _draw() -> void:
 			# Glowing green hardware LED on equipped tool slot
 			if is_eq:
 				M.draw_led(self, Vector2(roundf(face.position.x + 2.0), roundf(face.position.y + 2.0)), true)
+			else:
+				var fi_s := IsleFoodEcologyScript.get_slot_freshness_info(sd, db)
+				if bool(fi_s.get("perishable", false)):
+					var st_s := String(fi_s.get("state", "fresh"))
+					var show_dot := (st_s != "fresh") or (sd.get("meta", {}) is Dictionary and (sd.get("meta", {}) as Dictionary).has("fresh_u")) or String(fi_s.get("tier", "")) == "raw"
+					if show_dot:
+						var dot_c := Color("#58A452") if st_s == "fresh" else (Color("#E0A43E") if st_s == "aging" else Color("#D95C50"))
+						var dr := Rect2(roundf(face.end.x - 8.0), roundf(face.position.y + 3.0), 5.0, 5.0)
+						draw_rect(Rect2(dr.position.x - 1.0, dr.position.y - 1.0, dr.size.x + 2.0, dr.size.y + 2.0), M.COL_LINE, true)
+						draw_rect(dr, dot_c, true)
 
 	# Bottom-Left Warm Recessed Bells Purse Module (balanced visual weight w/ right meter!)
 	M.draw_lcd_screen(self, _bells_bar_rect, false, false)

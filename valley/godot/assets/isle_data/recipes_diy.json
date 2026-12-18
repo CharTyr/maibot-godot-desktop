@@ -56,6 +56,12 @@
     {"id": "diy_moss_stepping_stones", "output": "furn_moss_stepping_stones", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"forage_river_pebble": 4, "weed_clump": 2}},
     {"id": "diy_driftwood_bench", "output": "furn_driftwood_bench", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"forage_driftwood": 3, "wood_normal": 4}},
     {"id": "diy_lakeside_creel", "output": "furn_lakeside_creel", "qty": 1, "category": "misc", "starter": false, "ingredients": {"forage_driftwood": 2, "tree_branch": 4}},
-    {"id": "diy_firewood_rack", "output": "furn_firewood_rack", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"forage_pinecone": 2, "wood_hard": 6}}
+    {"id": "diy_firewood_rack", "output": "furn_firewood_rack", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"forage_pinecone": 2, "wood_hard": 6}},
+
+    {"id": "diy_spoiled_fish_bait", "output": "fish_bait", "qty": 1, "category": "misc", "starter": true, "ingredients": {"spoiled_food": 1}},
+    {"id": "diy_compost_mulch", "output": "compost_mulch", "qty": 2, "category": "misc", "starter": true, "ingredients": {"spoiled_food": 1, "weed_clump": 2}},
+    {"id": "diy_retro_fridge", "output": "furn_retro_fridge", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"iron_nugget": 4, "clay": 4, "wood_normal": 4}},
+    {"id": "diy_garden_planter_box", "output": "furn_garden_planter_box", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"wood_soft": 6, "clay": 2}},
+    {"id": "diy_terracotta_flowerpot", "output": "furn_terracotta_flowerpot", "qty": 1, "category": "misc", "starter": true, "ingredients": {"clay": 5}}
   ]
 }

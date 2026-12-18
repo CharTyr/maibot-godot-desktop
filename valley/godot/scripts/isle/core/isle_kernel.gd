@@ -68,6 +68,7 @@ const IsleHomeEvalScript = preload("res://scripts/isle/meta/isle_home_eval.gd")
 const IsleTerraformingScript = preload("res://scripts/isle/activities/isle_terraforming.gd")
 const IsleFlowerGeneticsScript = preload("res://scripts/isle/activities/isle_flower_genetics.gd")
 const IsleFarmingScript = preload("res://scripts/isle/activities/isle_farming.gd")
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 const IsleGyroidsScript = preload("res://scripts/isle/activities/isle_gyroids.gd")
 const IsleCafeScript = preload("res://scripts/isle/facilities/isle_cafe.gd")
 const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_seasonal_events.gd")
@@ -126,6 +127,7 @@ var home_eval: IsleHomeEvalScript
 var terraforming: IsleTerraformingScript
 var flora_genetics: IsleFlowerGeneticsScript
 var farming: IsleFarmingScript
+var food_ecology: IsleFoodEcologyScript = IsleFoodEcologyScript.new()
 var gyroids: IsleGyroidsScript
 var cafe: IsleCafeScript
 var seasonal_events: IsleSeasonalEventsScript
@@ -146,6 +148,7 @@ var _outdoor_root: Node3D = null
 var _is_booted: bool = false
 var _last_rollover_check_s: float = 0.0
 var _critter_refresh_acc: float = 0.0
+var _freshness_tick_acc: float = 0.0
 var _live_time_s: float = 0.0
 var _cabin_retry_at := 0.0
 var _last_context_target: Dictionary = {}
@@ -1074,6 +1077,8 @@ func _mount_ui() -> void:
 	ui_root.home_storage_upgrade_requested.connect(_on_home_storage_upgrade)
 	ui_root.home_deposit_requested.connect(_on_home_deposit)
 	ui_root.home_withdraw_requested.connect(_on_home_withdraw)
+	ui_root.home_fridge_deposit_requested.connect(_on_home_fridge_deposit)
+	ui_root.home_fridge_withdraw_requested.connect(_on_home_fridge_withdraw)
 	ui_root.home_roof_color_requested.connect(_on_home_roof_color)
 	ui_root.enter_interior_decor_requested.connect(_on_enter_interior_decor)
 	ui_root.exit_interior_requested.connect(func() -> void:
@@ -1570,7 +1575,9 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			elif db.item_has_tag(fiid, "cooking"):
 				actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
 				actions.append({"kind": "indoor_furniture", "sub": "hearth", "uid": f_uid, "item_id": fiid, "label": "暖炉", "icon": "fire", "stand_pos": stand_i, "face_pos": fpos})
-			else:
+			elif db.item_has_tag(fiid, "fridge"):
+				actions.append({"kind": "open_fridge", "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": stand_i, "face_pos": fpos})
+			elif not db.item_has_tag(fiid, "seat"):
 				actions.append({"kind": "indoor_furniture", "sub": "admire", "uid": f_uid, "item_id": fiid, "label": "查看·%s" % fname.substr(0, 3), "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 			if bool(interior_stage.current_spec.get("editable", false)):
 				actions.append({"kind": "open_decor_mode", "label": "3D 布置", "icon": "house_edit", "immediate": true})
@@ -1862,18 +1869,25 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			var sp_fl := amap.cell_center_world(adj_fl.x, adj_fl.y) if adj_fl.x >= 0 else gpos
 			var fl_iid := IsleRocksAndDigScript.resolve_flower_dig_item_id(gp, db)
 			var fl_nm := db.get_item_name(fl_iid) if (not fl_iid.is_empty() and db.has_item(fl_iid)) else "花朵"
+			var fl_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
+			var fl_orn := bool(fl_md.get("ornamental", false))
 			if has_wc_fl:
-				actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": "浇水育花", "icon": "sparkle", "stand_pos": sp_fl, "face_pos": gpos})
+				var w_lbl := "浇水舒叶" if bool(fl_md.get("wilted", false)) else "浇水育花"
+				actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": w_lbl, "icon": "sparkle", "stand_pos": sp_fl, "face_pos": gpos})
+			actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if fl_orn else "设为观赏", "icon": "star", "stand_pos": sp_fl, "face_pos": gpos})
 			actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": ("挖·%s" % fl_nm.substr(0, 3)) if has_sh_fl else "需铲子", "icon": "flower_bell" if fl_iid == "flower_lily_of_valley" else "leaf", "disabled": not has_sh_fl, "stand_pos": sp_fl, "face_pos": gpos})
 		elif gk == "crop":
 			var c_md: Dictionary = gp.get("meta", {}) as Dictionary if (gp.get("meta") is Dictionary) else {}
 			var c_stg := int(c_md.get("stage", 0))
+			var c_orn := bool(c_md.get("ornamental", false))
 			var adj_cr := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
 			var sp_cr := amap.cell_center_world(adj_cr.x, adj_cr.y) if adj_cr.x >= 0 else gpos
-			if c_stg >= 3:
+			if c_stg >= 3 and not c_orn:
 				actions.append({"kind": "harvest_crop", "cell": cell, "label": "采收农作物", "icon": "crop_wheat", "stand_pos": gpos, "face_pos": gpos})
 			if _find_tool_slot_by_kind("watering_can") >= 0:
-				actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": "浇灌提产", "icon": "sparkle", "stand_pos": sp_cr, "face_pos": gpos})
+				var cw_lbl := "浇水舒叶" if bool(c_md.get("wilted", false)) else "浇灌提产"
+				actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": cw_lbl, "icon": "sparkle", "stand_pos": sp_cr, "face_pos": gpos})
+			actions.append({"kind": "toggle_ornamental", "cell": cell, "label": "取消观赏" if c_orn else "设为观赏", "icon": "star", "stand_pos": sp_cr, "face_pos": gpos})
 			if _find_tool_slot_by_kind("shovel") >= 0:
 				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖起幼苗", "icon": "shovel_build", "stand_pos": sp_cr, "face_pos": gpos})
 		elif gk == "gyroid_spot":
@@ -1948,6 +1962,16 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 					actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
 				elif db != null and db.item_has_tag(biid, "cooking"):
 					actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": sp_b, "face_pos": bpos})
+				elif db != null and db.item_has_tag(biid, "fridge"):
+					actions.append({"kind": "open_fridge", "label": "打开冰箱", "icon": "cooking_pot", "stand_pos": sp_b, "face_pos": bpos})
+				elif db != null and db.item_has_tag(biid, "planter"):
+					var bp_m: Dictionary = bp.get("meta", {}) as Dictionary if (bp.get("meta") is Dictionary) else {}
+					var has_pl: bool = (bp_m.get("planted") is Dictionary) and not (bp_m["planted"] as Dictionary).is_empty()
+					if has_pl:
+						actions.append({"kind": "planter_water", "pid": bpid, "label": "浇盆花", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
+						actions.append({"kind": "planter_retrieve", "pid": bpid, "label": "取出花株", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
+					elif _find_first_planter_flower_slot() >= 0:
+						actions.append({"kind": "planter_plant", "pid": bpid, "label": "移栽入箱", "icon": "leaf", "stand_pos": sp_b, "face_pos": bpos})
 				elif db != null and (db.item_has_tag(biid, "wardrobe") or biid.find("wardrobe") >= 0 or biid.find("dresser") >= 0):
 					actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": sp_b, "face_pos": bpos})
 				elif db != null and (db.item_has_tag(biid, "vanity") or db.item_has_tag(biid, "mirror") or biid.find("vanity") >= 0 or biid.find("mirror") >= 0):
@@ -2022,12 +2046,11 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 
 func _on_world_hovered(screen_pos: Vector2, hit: Dictionary) -> void:
 	if game != null and game.has_method("set_meadow_mouse_world_pos"):
-		var is_in_h := interior_stage != null and interior_stage.is_active
-		if not is_in_h and bool(hit.get("ok", false)) and hit.has("world_pos"):
-			var wp_h: Vector3 = hit["world_pos"] as Vector3
-			game.call("set_meadow_mouse_world_pos", Vector2(wp_h.x, wp_h.z))
+		if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and hit.has("pos"):
+			var hp := hit["pos"] as Vector3
+			game.call("set_meadow_mouse_world_pos", Vector2(hp.x, hp.z))
 		else:
-			game.call("set_meadow_mouse_world_pos", Vector2(99999.0, 99999.0))
+			game.call("set_meadow_mouse_world_pos", Vector2(9999.0, 9999.0))
 	if ui_root == null:
 		return
 	var acts := resolve_world_actions(hit)
@@ -2149,6 +2172,22 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 		return
 	if k == "open_cooking_station":
 		_open_cooking_station()
+		return
+	if k == "open_fridge":
+		if ui_root != null:
+			ui_root.open_home("fridge")
+		return
+	if k == "toggle_ornamental":
+		toggle_plant_ornamental_op(act.get("cell", get_player_cell()) as Vector2i)
+		return
+	if k == "planter_plant":
+		planter_plant_op(String(act.get("pid", "")))
+		return
+	if k == "planter_water":
+		planter_water_op(String(act.get("pid", "")))
+		return
+	if k == "planter_retrieve":
+		planter_retrieve_op(String(act.get("pid", "")))
 		return
 	if k == "toggle_gyroid_mute":
 		toggle_indoor_gyroid_mute_op(String(act.get("uid", "")))
@@ -2379,6 +2418,7 @@ func _process(delta: float) -> void:
 	if not _is_booted:
 		return
 	_live_time_s += delta
+	_tick_running_food_freshness(delta)
 	ui_root.hud.book_enabled = villagers.manager_only and onboarding.phase == "active"
 	_manage_cabin()
 	hero_life.tick(self, delta)
@@ -2773,6 +2813,22 @@ func _on_world_interact() -> void:
 		return
 	if k == "open_cooking_station":
 		_open_cooking_station()
+		return
+	if k == "open_fridge":
+		if ui_root != null:
+			ui_root.open_home("fridge")
+		return
+	if k == "toggle_ornamental":
+		toggle_plant_ornamental_op(_last_context_target.get("cell", get_player_cell()) as Vector2i)
+		return
+	if k == "planter_plant":
+		planter_plant_op(String(_last_context_target.get("pid", "")))
+		return
+	if k == "planter_water":
+		planter_water_op(String(_last_context_target.get("pid", "")))
+		return
+	if k == "planter_retrieve":
+		planter_retrieve_op(String(_last_context_target.get("pid", "")))
 		return
 	if k == "toggle_gyroid_mute":
 		toggle_indoor_gyroid_mute_op(String(_last_context_target.get("uid", "")))
@@ -3704,7 +3760,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		elif ui_root != null:
 			ui_root.show_toast("这里不能摆放家具哦")
 		return
-	if is_indoor and action in ["drop", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit"]:
+	if is_indoor and action in ["drop", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit", "apply_compost"]:
 		ui_root.show_toast("室内布置请点击「布置」，户外操作需先走出家门哦")
 		return
 	if action == "pitch_tent" and onboarding.tent_pending:
@@ -3738,10 +3794,11 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		return
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
+	var pre_eat_slot := pockets.get_slot(slot_idx) if action == "eat" else {}
 	var res := session.commit_op("player", "pocket_%s" % action, func() -> Dictionary:
-		if is_swim and action in ["equip", "unequip", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "wear_garment", "place_tailor_kit"]:
+		if is_swim and action in ["equip", "unequip", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "wear_garment", "place_tailor_kit", "apply_compost"]:
 			return {"ok": false, "reason": "player_swimming"}
-		if is_indoor and action in ["drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit"]:
+		if is_indoor and action in ["drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit", "apply_compost"]:
 			return {"ok": false, "reason": "outdoor_only_action"}
 		match action:
 			"toggle_lock":
@@ -3785,6 +3842,16 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			"scatter_bait":
 				var dt_b := clock.get_datetime()
 				return fishing.scatter_bait(pc, fdir, _active_outdoor_map(), pockets, db, clock.hemisphere, int(dt_b.get("month", 6)), int(dt_b.get("hour", 10)), is_currently_raining(), session.world_seed)
+			"prep_fresh":
+				return IsleFoodEcologyScript.prep_live_critter_from_pocket(slot_idx, pockets, db)
+			"spoiled_to_compost":
+				return IsleFoodEcologyScript.convert_spoiled_to_compost(slot_idx, pockets)
+			"spoiled_to_bait":
+				return IsleFoodEcologyScript.convert_spoiled_to_bait(slot_idx, pockets)
+			"discard_spoiled":
+				return IsleFoodEcologyScript.discard_spoiled_slot(slot_idx, pockets)
+			"apply_compost":
+				return _apply_compost_from_pocket_tx(slot_idx, pc, fdir)
 			"use_medicine":
 				return bugs.use_medicine(slot_idx, pockets)
 			"plant":
@@ -3838,10 +3905,29 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		return
 	if bool(res.get("ok", false)):
 		if action == "eat":
+			var eat_iid := String(res.get("item_id", pre_eat_slot.get("id", "")))
+			var buff_r := food_ecology.apply_eat_buff(eat_iid, pre_eat_slot, db)
+			var buff_s := (" · %s" % String((buff_r.get("buff", {}) as Dictionary).get("label", ""))) if bool(buff_r.get("granted", false)) else ""
 			if villagers.manager_only:
-				ui_root.show_toast("饱腹 %d · 精力 %d" % [villagers.life.fullness, villagers.life.energy])
+				ui_root.show_toast("饱腹 %d · 精力 %d%s" % [villagers.life.fullness, villagers.life.energy, buff_s])
 			else:
-				ui_root.show_toast("元气满满！体力 %d / 10%s" % [stamina.current])
+				ui_root.show_toast("元气满满！体力 %d / 10%s" % [stamina.current, buff_s])
+		elif action == "prep_fresh":
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			ui_root.show_toast("已处理为 %s ×%d（开始保鲜计时）" % [db.get_item_name(String(res.get("output_id", ""))), int(res.get("qty", 1))])
+		elif action == "spoiled_to_compost":
+			ValleyPocketUiTheme.play_sfx("success", self)
+			ui_root.show_toast("制成有机堆肥 ×%d！" % int(res.get("qty", 1)))
+		elif action == "spoiled_to_bait":
+			ValleyPocketUiTheme.play_sfx("success", self)
+			ui_root.show_toast("加工成鱼饲料 ×1！")
+		elif action == "discard_spoiled":
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			ui_root.show_toast("已清理变质食材")
+		elif action == "apply_compost":
+			ValleyPocketUiTheme.play_sfx("success", self)
+			_play_world_foley("wood_tap")
+			ui_root.show_toast("施撒有机堆肥！周边 %d 株花菜焕发生机" % int(res.get("boosted_count", 1)))
 		elif action == "split_bells":
 			ui_root.show_toast("已分出 %s G 钱袋" % IsleWalletScript.format_number(int(extra.get("amount", 1000))))
 		elif action == "open_bag":
@@ -4704,6 +4790,243 @@ func _on_home_withdraw(storage_idx: int) -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		ui_root.refresh_all_views()
+
+
+func _on_home_fridge_deposit(pocket_slot: int) -> void:
+	var res := session.commit_op("player", "home_fridge_deposit", func() -> Dictionary:
+		return home.deposit_to_fridge(pocket_slot, pockets, db)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	else:
+		var rr := String(res.get("reason", ""))
+		if rr == "fridge_full": ui_root.show_toast("冰箱已满（最多 40 份）")
+		elif rr == "not_food_for_fridge": ui_root.show_toast("冰箱只能存放食材与料理")
+
+
+func _on_home_fridge_withdraw(fridge_idx: int) -> void:
+	var res := session.commit_op("player", "home_fridge_withdraw", func() -> Dictionary:
+		return home.withdraw_from_fridge(fridge_idx, 1, pockets, db)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	elif String(res.get("reason", "")) == "pocket_full":
+		ui_root.show_toast("口袋已满")
+
+
+func _tick_running_food_freshness(delta: float) -> void:
+	if food_ecology == null or db == null or onboarding == null:
+		return
+	food_ecology.tick_buff(delta)
+	if onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		return
+	_freshness_tick_acc += delta
+	if _freshness_tick_acc < 15.0:
+		return
+	var step_s := _freshness_tick_acc
+	_freshness_tick_acc = 0.0
+	var chilled := home != null and home.has_placed_fridge(db, tile_map)
+	var fr := food_ecology.advance_running_freshness(step_s, pockets, home, db, chilled)
+	if int(fr.get("spoiled_count", 0)) > 0:
+		if ui_root != null:
+			ui_root.show_toast("有 %d 份食材变质了，可制成堆肥或鱼饵" % int(fr["spoiled_count"]))
+			ui_root.refresh_all_views()
+	elif bool(fr.get("state_changed", false)) and ui_root != null:
+		ui_root.refresh_all_views()
+
+
+func _apply_compost_from_pocket_tx(slot_idx: int, pc: Vector2i, fdir: Vector2i) -> Dictionary:
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty() or String(sd.get("id", "")) != "compost_mulch":
+		return {"ok": false, "reason": "not_compost"}
+	var amap := _active_outdoor_map()
+	if amap == null or amap.write_fence:
+		return {"ok": false, "reason": "map_unavailable"}
+	var center := pc + fdir
+	var boosted := 0
+	for dz in range(-1, 2):
+		for dx in range(-1, 2):
+			var tx := center.x + dx
+			var tz := center.y + dz
+			if not amap.in_bounds(tx, tz):
+				continue
+			var gp := amap.get_ground_placement_at(tx, tz)
+			if gp.is_empty():
+				continue
+			var gk := String(gp.get("kind", ""))
+			if gk != "flower" and gk != "crop":
+				continue
+			var pid := String(gp.get("id", ""))
+			var upd := gp.duplicate(true)
+			var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
+			md["watered_today"] = true
+			md["dry_days"] = 0
+			md["wilted"] = false
+			md["mulched"] = true
+			upd["meta"] = md
+			if amap.update_placement(pid, upd):
+				boosted += 1
+	if boosted <= 0:
+		return {"ok": false, "reason": "no_plant_target"}
+	pockets.remove_slot(slot_idx, 1)
+	return {"ok": true, "boosted_count": boosted}
+
+
+func _find_first_planter_flower_slot() -> int:
+	if pockets == null or db == null:
+		return -1
+	for i in range(pockets.slots.size()):
+		var sd := pockets.get_slot(i)
+		if sd.is_empty():
+			continue
+		var iid := String(sd.get("id", ""))
+		var cat := db.get_item_category(iid)
+		if cat == "flower" or (cat == "seed" and iid.begins_with("seed_")):
+			return i
+	return -1
+
+
+func toggle_plant_ornamental_op(cell: Vector2i) -> Dictionary:
+	var amap := _active_outdoor_map()
+	if amap == null:
+		return {"ok": false, "reason": "map_unavailable"}
+	var res := session.commit_op("player", "toggle_ornamental", func() -> Dictionary:
+		var gp := amap.get_ground_placement_at(cell.x, cell.y)
+		if gp.is_empty() or not (String(gp.get("kind", "")) in ["flower", "crop"]):
+			return {"ok": false, "reason": "no_plant"}
+		var pid := String(gp.get("id", ""))
+		var upd := gp.duplicate(true)
+		var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
+		var next_orn := not bool(md.get("ornamental", false))
+		md["ornamental"] = next_orn
+		upd["meta"] = md
+		if not amap.update_placement(pid, upd):
+			return {"ok": false, "reason": "update_failed"}
+		return {"ok": true, "ornamental": next_orn}
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if world_props != null:
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
+		if ui_root != null:
+			ui_root.show_toast("已设为仅供观赏（保留花果，仍可照料浇水）" if bool(res.get("ornamental", false)) else "已取消观赏保护")
+	return res
+
+
+func planter_plant_op(pid: String, pocket_slot: int = -1) -> Dictionary:
+	var amap := _active_outdoor_map()
+	if amap == null or pid.is_empty():
+		return {"ok": false, "reason": "invalid_target"}
+	var use_slot := pocket_slot if pocket_slot >= 0 else _find_first_planter_flower_slot()
+	if use_slot < 0:
+		return {"ok": false, "reason": "no_flower_in_pocket"}
+	var res := session.commit_op("player", "planter_plant", func() -> Dictionary:
+		if not amap.placements.has(pid):
+			return {"ok": false, "reason": "planter_missing"}
+		var p: Dictionary = (amap.placements[pid] as Dictionary).duplicate(true)
+		var md: Dictionary = (p.get("meta", {}) as Dictionary).duplicate(true) if (p.get("meta") is Dictionary) else {}
+		if md.get("planted") is Dictionary and not (md["planted"] as Dictionary).is_empty():
+			return {"ok": false, "reason": "planter_occupied"}
+		var sd := pockets.get_slot(use_slot)
+		if sd.is_empty():
+			return {"ok": false, "reason": "empty_slot"}
+		var src_id := String(sd.get("id", ""))
+		var src_cat := db.get_item_category(src_id)
+		if src_cat != "flower" and not (src_cat == "seed" and src_id.begins_with("seed_")):
+			return {"ok": false, "reason": "not_flower_or_seed"}
+		var fl_id := src_id.replace("seed_", "flower_") if src_cat == "seed" else src_id
+		var fl_meta: Dictionary = (sd.get("meta", {}) as Dictionary).duplicate(true) if (sd.get("meta") is Dictionary) else {}
+		fl_meta["contained"] = true
+		fl_meta["stage"] = 3
+		fl_meta["watered_today"] = true
+		fl_meta["dry_days"] = 0
+		fl_meta["wilted"] = false
+		fl_meta["lush"] = true
+		pockets.remove_slot(use_slot, 1)
+		md["planted"] = {"item_id": fl_id, "meta": fl_meta}
+		p["meta"] = md
+		if not amap.update_placement(pid, p):
+			return {"ok": false, "reason": "update_failed"}
+		return {"ok": true, "item_id": fl_id, "cell": Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0)))}
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		var c_p: Vector2i = res.get("cell", get_player_cell()) as Vector2i
+		if world_props != null:
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(c_p.x, c_p.y), 1, true)
+		if ui_root != null:
+			ui_root.show_toast("已将 %s 栽入容器（容器内花株不会向外蔓延）" % db.get_item_name(String(res.get("item_id", ""))))
+			ui_root.refresh_all_views()
+	return res
+
+
+func planter_water_op(pid: String) -> Dictionary:
+	var amap := _active_outdoor_map()
+	if amap == null or pid.is_empty():
+		return {"ok": false, "reason": "invalid_target"}
+	var res := session.commit_op("player", "planter_water", func() -> Dictionary:
+		if not amap.placements.has(pid):
+			return {"ok": false, "reason": "planter_missing"}
+		var p: Dictionary = (amap.placements[pid] as Dictionary).duplicate(true)
+		var md: Dictionary = (p.get("meta", {}) as Dictionary).duplicate(true) if (p.get("meta") is Dictionary) else {}
+		if not (md.get("planted") is Dictionary) or (md["planted"] as Dictionary).is_empty():
+			return {"ok": false, "reason": "planter_empty"}
+		var pl: Dictionary = (md["planted"] as Dictionary).duplicate(true)
+		var p_meta: Dictionary = (pl.get("meta", {}) as Dictionary).duplicate(true) if (pl.get("meta") is Dictionary) else {}
+		p_meta["watered_today"] = true
+		p_meta["dry_days"] = 0
+		p_meta["wilted"] = false
+		p_meta["lush"] = true
+		pl["meta"] = p_meta
+		md["planted"] = pl
+		p["meta"] = md
+		amap.update_placement(pid, p)
+		return {"ok": true, "cell": Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0)))}
+	)
+	if bool(res.get("ok", false)):
+		_play_world_foley("water_plop")
+		var c_p: Vector2i = res.get("cell", get_player_cell()) as Vector2i
+		if world_props != null:
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(c_p.x, c_p.y), 1, true)
+		if ui_root != null:
+			ui_root.show_toast("给容器里的花株浇了水，叶片更水润啦")
+	return res
+
+
+func planter_retrieve_op(pid: String) -> Dictionary:
+	var amap := _active_outdoor_map()
+	if amap == null or pid.is_empty():
+		return {"ok": false, "reason": "invalid_target"}
+	var res := session.commit_op("player", "planter_retrieve", func() -> Dictionary:
+		if not amap.placements.has(pid):
+			return {"ok": false, "reason": "planter_missing"}
+		var p: Dictionary = (amap.placements[pid] as Dictionary).duplicate(true)
+		var md: Dictionary = (p.get("meta", {}) as Dictionary).duplicate(true) if (p.get("meta") is Dictionary) else {}
+		if not (md.get("planted") is Dictionary) or (md["planted"] as Dictionary).is_empty():
+			return {"ok": false, "reason": "planter_empty"}
+		var pl: Dictionary = md["planted"] as Dictionary
+		var fl_id := String(pl.get("item_id", ""))
+		var fl_meta: Dictionary = (pl.get("meta", {}) as Dictionary).duplicate(true) if (pl.get("meta") is Dictionary) else {}
+		fl_meta.erase("contained")
+		if not pockets.can_add(fl_id, 1, "", fl_meta):
+			return {"ok": false, "reason": "pocket_full"}
+		pockets.add_item(fl_id, 1, -1, "", fl_meta)
+		md.erase("planted")
+		p["meta"] = md
+		amap.update_placement(pid, p)
+		return {"ok": true, "item_id": fl_id, "cell": Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0)))}
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		var c_p: Vector2i = res.get("cell", get_player_cell()) as Vector2i
+		if world_props != null:
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(c_p.x, c_p.y), 1, true)
+		if ui_root != null:
+			ui_root.show_toast("已将 %s 取回口袋" % db.get_item_name(String(res.get("item_id", ""))))
+			ui_root.refresh_all_views()
+	return res
 
 
 func _on_mailbox_mark_read(mail_id: String) -> void:
@@ -8314,25 +8637,6 @@ func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
 		player_actor.show_pixel_bubble("music", "", 1.8)
 
 
-func _on_settings_quality_changed(mode_id: String) -> void:
-	if game != null and game.has_method("set_performance_tier"):
-		game.call("set_performance_tier", mode_id)
-	if ui_root != null:
-		ui_root.show_toast("已切换为「%s」画质模式" % ("轻快" if mode_id == "turbo" else "精致"))
-
-
-func _is_near_coastal_beach(center_c: Vector2i, radius: int = 2) -> bool:
-	if tile_map == null:
-		return false
-	for zz in range(center_c.y - radius, center_c.y + radius + 1):
-		for xx in range(center_c.x - radius, center_c.x + radius + 1):
-			if tile_map.in_bounds(xx, zz):
-				var g := tile_map.get_ground(xx, zz)
-				if g == IsleTileMapScript.Ground.BEACH or g == IsleTileMapScript.Ground.SEA:
-					return true
-	return false
-
-
 var _saved_capture_bubble_vis: Dictionary = {}
 
 
@@ -8363,3 +8667,22 @@ func _set_world_bubbles_suppressed(suppressed: bool) -> void:
 			if va != null and is_instance_valid(va) and va.bubble_mi != null:
 				va.bubble_mi.visible = true
 		_saved_capture_bubble_vis.clear()
+
+
+func _on_settings_quality_changed(mode_id: String) -> void:
+	if game != null and game.has_method("set_performance_tier"):
+		game.call("set_performance_tier", mode_id)
+	if ui_root != null:
+		ui_root.show_toast("已切换为「%s」画质模式" % ("轻快" if mode_id == "turbo" else "精致"))
+
+
+func _is_near_coastal_beach(center_c: Vector2i, radius: int = 2) -> bool:
+	if tile_map == null:
+		return false
+	for zz in range(center_c.y - radius, center_c.y + radius + 1):
+		for xx in range(center_c.x - radius, center_c.x + radius + 1):
+			if tile_map.in_bounds(xx, zz):
+				var g := tile_map.get_ground(xx, zz)
+				if g == IsleTileMapScript.Ground.BEACH or g == IsleTileMapScript.Ground.SEA:
+					return true
+	return false

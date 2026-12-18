@@ -409,7 +409,18 @@ func _draw() -> void:
 	var name_sz := 12 if _is_compact else 16
 	var nm_h := 16.0 if _is_compact else 24.0
 	var sub_h := 16.0 if _is_compact else 20.0
-	var hab_s := String(HABITAT_ZH.get(String(def.get("habitat", "deep_sea" if _tab_id == "sea" else "")), "外海" if _tab_id == "sea" else "海岛"))
+	var raw_hab := String(def.get("habitat", "deep_sea" if _tab_id == "sea" else ""))
+	var hab_s := String(HABITAT_ZH.get(raw_hab, "外海" if _tab_id == "sea" else "海岛"))
+	if bool(def.get("lake_deep", false)):
+		hab_s = "深湖 · 湖区"
+	else:
+		var b_pref := String(def.get("biome", ""))
+		if b_pref == "lake":
+			hab_s = "%s · 湖区" % hab_s if _is_compact else "%s · 湖区偏爱" % hab_s
+		elif b_pref == "island":
+			hab_s = "%s · 海岛" % hab_s if _is_compact else "%s · 海岛偏爱" % hab_s
+		elif b_pref == "island_only" or _tab_id == "sea":
+			hab_s = "%s · 海域" % hab_s
 	if caught_sel:
 		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(ry + (1.0 if _is_compact else 2.0), nm_h, name_sz)), M.fit_text_px(disp_nm, info_w, name_sz), HORIZONTAL_ALIGNMENT_LEFT, -1, name_sz, M.COL_INK_DEEP)
 		var price_s := "%d G" % int(def.get("price", 0))

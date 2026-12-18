@@ -14,11 +14,14 @@ const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleHomeEvalScript = preload("res://scripts/isle/meta/isle_home_eval.gd")
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 
 signal upgrade_home_requested()
 signal upgrade_storage_requested()
 signal deposit_slot_requested(pocket_slot: int)
 signal withdraw_storage_requested(storage_idx: int)
+signal deposit_fridge_requested(pocket_slot: int)
+signal withdraw_fridge_requested(fridge_idx: int)
 signal enter_interior_decor_requested()
 signal set_roof_color_requested(roof_color: String)
 signal simulate_hha_requested()
@@ -26,6 +29,7 @@ signal closed()
 
 const TABS: Array[Dictionary] = [
 	{"id": "storage", "label": "仓库", "short": "仓库", "icon": "package"},
+	{"id": "fridge", "label": "冰箱", "short": "冰箱", "icon": "cooking_pot"},
 	{"id": "upgrade", "label": "扩建", "short": "扩建", "icon": "house_edit"},
 	{"id": "hha", "label": "评鉴", "short": "评鉴", "icon": "trophy"},
 ]
@@ -120,7 +124,7 @@ func _process(delta: float) -> void:
 
 
 func open_modal(initial_tab: String = "storage") -> void:
-	_tab = initial_tab if initial_tab in ["storage", "upgrade", "hha"] else "storage"
+	_tab = initial_tab if initial_tab in ["storage", "fridge", "upgrade", "hha"] else "storage"
 	is_open = true
 	visible = true
 	_selected_storage_idx = -1
@@ -177,19 +181,19 @@ func _compute_layout() -> void:
 	_tab_rects.clear()
 	var tx := px + pad
 	var ty := py + pad + hdr_h + 6.0
-	var tw := 72.0 if _is_compact else 88.0
+	var tw := 58.0 if _is_compact else 74.0
 	var th := 22.0 if _is_compact else 26.0
 	for _i in range(TABS.size()):
 		_tab_rects.append(Rect2(tx, ty, tw, th))
-		tx += tw + (6.0 if _is_compact else 8.0)
+		tx += tw + (4.0 if _is_compact else 6.0)
 
 	_filter_rects.clear()
 	if _tab == "storage" and not _tab_rects.is_empty():
-		var fx := _tab_rects[_tab_rects.size() - 1].end.x + (10.0 if _is_compact else 16.0)
-		var fw := 28.0 if _is_compact else 64.0
+		var fx := _tab_rects[_tab_rects.size() - 1].end.x + (8.0 if _is_compact else 12.0)
+		var fw := 26.0 if _is_compact else 58.0
 		for _fi in range(STORAGE_FILTERS.size()):
 			_filter_rects.append(Rect2(fx, ty + 1.0, fw, th - 2.0))
-			fx += fw + (4.0 if _is_compact else 6.0)
+			fx += fw + (3.0 if _is_compact else 5.0)
 
 	var foot_h := 30.0 if _is_compact else 36.0
 	var foot_y := py + ph - pad - foot_h
@@ -202,7 +206,8 @@ func _compute_layout() -> void:
 	_pocket_cards.clear()
 	_roof_rects.clear()
 
-	if _tab == "storage" and home != null and pockets != null:
+	if (_tab == "storage" or _tab == "fridge") and home != null and pockets != null:
+		var is_fridge_tab := (_tab == "fridge")
 		var half_w := floorf((pw - pad * 2.0 - (10.0 if _is_compact else 14.0)) * 0.5)
 		var cols := 4 if _is_compact else 5
 		var gap := 4.0 if _is_compact else 6.0
@@ -213,10 +218,12 @@ func _compute_layout() -> void:
 		var per_page := cols * max_r
 
 		var s_list: Array[Dictionary] = []
-		for i in range(home.storage_items.size()):
-			var st := home.storage_items[i]
-			if _item_matches_filter(String(st.get("id", ""))):
-				s_list.append({"idx": i, "id": String(st["id"]), "qty": int(st.get("qty", 1)), "variant": String(st.get("variant", ""))})
+		var src_arr: Array[Dictionary] = home.fridge_items if is_fridge_tab else home.storage_items
+		for i in range(src_arr.size()):
+			var st := src_arr[i]
+			var st_iid := String(st.get("id", ""))
+			if is_fridge_tab or _item_matches_filter(st_iid):
+				s_list.append({"idx": i, "id": st_iid, "qty": int(st.get("qty", 1)), "variant": String(st.get("variant", "")), "slot": st})
 		var s_pages := maxi(1, int(ceil(float(s_list.size()) / float(per_page))))
 		_storage_page = clampi(_storage_page, 0, s_pages - 1)
 		var s0 := _storage_page * per_page
@@ -230,8 +237,14 @@ func _compute_layout() -> void:
 		var p_list: Array[Dictionary] = []
 		for si in range(pockets.slots.size()):
 			var sd := pockets.get_slot(si)
-			if not sd.is_empty() and _item_matches_filter(String(sd.get("id", ""))):
-				p_list.append({"slot_idx": si, "id": String(sd["id"]), "qty": int(sd.get("qty", 1)), "variant": String(sd.get("variant", ""))})
+			if sd.is_empty():
+				continue
+			var p_iid := String(sd.get("id", ""))
+			if is_fridge_tab:
+				if p_iid != "spoiled_food" and IsleHomeScript.is_fridge_eligible_item(p_iid, db):
+					p_list.append({"slot_idx": si, "id": p_iid, "qty": int(sd.get("qty", 1)), "variant": String(sd.get("variant", "")), "slot": sd})
+			elif _item_matches_filter(p_iid):
+				p_list.append({"slot_idx": si, "id": p_iid, "qty": int(sd.get("qty", 1)), "variant": String(sd.get("variant", "")), "slot": sd})
 		var p_pages := maxi(1, int(ceil(float(p_list.size()) / float(per_page))))
 		_pocket_page = clampi(_pocket_page, 0, p_pages - 1)
 		var p0 := _pocket_page * per_page
@@ -258,13 +271,13 @@ func _gui_input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			close_modal(); accept_event(); return
-		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and _tab == "storage":
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and (_tab == "storage" or _tab == "fridge"):
 			if mb.position.x < _panel_rect.position.x + _panel_rect.size.x * 0.5:
 				_storage_page = maxi(0, _storage_page - 1)
 			else:
 				_pocket_page = maxi(0, _pocket_page - 1)
 			queue_redraw(); accept_event(); return
-		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and _tab == "storage":
+		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and (_tab == "storage" or _tab == "fridge"):
 			if mb.position.x < _panel_rect.position.x + _panel_rect.size.x * 0.5:
 				_storage_page += 1
 			else:
@@ -278,6 +291,10 @@ func _gui_input(event: InputEvent) -> void:
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
 				_tab = String(TABS[ti]["id"])
+				_selected_storage_idx = -1
+				_selected_pocket_idx = -1
+				_storage_page = 0
+				_pocket_page = 0
 				if _tab == "hha":
 					trigger_feng_shui_ignite()
 				ValleyPocketUiTheme.play_sfx("tab", self)
@@ -286,13 +303,15 @@ func _gui_input(event: InputEvent) -> void:
 			close_modal()
 			enter_interior_decor_requested.emit()
 			accept_event(); return
-		if _tab == "storage":
-			for fi in range(_filter_rects.size()):
-				if _filter_rects[fi].has_point(mp):
-					_storage_filter = String(STORAGE_FILTERS[fi]["id"])
-					_storage_page = 0; _pocket_page = 0
-					_selected_storage_idx = -1; _selected_pocket_idx = -1
-					queue_redraw(); accept_event(); return
+		if _tab == "storage" or _tab == "fridge":
+			var is_fr := (_tab == "fridge")
+			if not is_fr:
+				for fi in range(_filter_rects.size()):
+					if _filter_rects[fi].has_point(mp):
+						_storage_filter = String(STORAGE_FILTERS[fi]["id"])
+						_storage_page = 0; _pocket_page = 0
+						_selected_storage_idx = -1; _selected_pocket_idx = -1
+						queue_redraw(); accept_event(); return
 			var spr: Rect2 = _storage_pag.get("prev_rect", Rect2()) as Rect2
 			var snr: Rect2 = _storage_pag.get("next_rect", Rect2()) as Rect2
 			if spr.has_area() and spr.has_point(mp): _storage_page = maxi(0, _storage_page - 1); queue_redraw(); accept_event(); return
@@ -305,7 +324,10 @@ func _gui_input(event: InputEvent) -> void:
 				if (sc["rect"] as Rect2).has_point(mp):
 					var idx := int(sc["idx"])
 					if mb.double_click or _selected_storage_idx == idx:
-						withdraw_storage_requested.emit(idx)
+						if is_fr:
+							withdraw_fridge_requested.emit(idx)
+						else:
+							withdraw_storage_requested.emit(idx)
 						_selected_storage_idx = -1
 					else:
 						_selected_storage_idx = idx
@@ -315,7 +337,10 @@ func _gui_input(event: InputEvent) -> void:
 				if (pc["rect"] as Rect2).has_point(mp):
 					var sidx := int(pc["slot_idx"])
 					if mb.double_click or _selected_pocket_idx == sidx:
-						deposit_slot_requested.emit(sidx)
+						if is_fr:
+							deposit_fridge_requested.emit(sidx)
+						else:
+							deposit_slot_requested.emit(sidx)
 						_selected_pocket_idx = -1
 					else:
 						_selected_pocket_idx = sidx
@@ -323,10 +348,16 @@ func _gui_input(event: InputEvent) -> void:
 					queue_redraw(); accept_event(); return
 			if _cta_rect.has_point(mp):
 				if _selected_storage_idx >= 0:
-					withdraw_storage_requested.emit(_selected_storage_idx)
+					if is_fr:
+						withdraw_fridge_requested.emit(_selected_storage_idx)
+					else:
+						withdraw_storage_requested.emit(_selected_storage_idx)
 					_selected_storage_idx = -1
 				elif _selected_pocket_idx >= 0:
-					deposit_slot_requested.emit(_selected_pocket_idx)
+					if is_fr:
+						deposit_fridge_requested.emit(_selected_pocket_idx)
+					else:
+						deposit_slot_requested.emit(_selected_pocket_idx)
 					_selected_pocket_idx = -1
 				accept_event(); return
 		elif _tab == "upgrade":
@@ -368,9 +399,9 @@ func _draw() -> void:
 	var st_name := String(IsleHomeScript.HOUSE_STAGES[clampi(home.stage, 0, 7)]["name"])
 	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 4.0), 10.0)
 	M.draw_text(self, f, Vector2(px + pad + 30.0, py + pad + (16.0 if _is_compact else 19.0)), "我的家 · %s" % st_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
-	var cap_s := "%d/%d" % [home.get_storage_used_count(), home.get_storage_capacity()]
+	var cap_s := ("%d/%d" % [home.get_fridge_used_count(), IsleHomeScript.FRIDGE_CAPACITY]) if _tab == "fridge" else ("%d/%d" % [home.get_storage_used_count(), home.get_storage_capacity()])
 	var cap_w := clampf(M.measure_text_px(cap_s, 12) + 40.0, 76.0, 124.0)
-	M.draw_badge_pill(self, Rect2(_close_rect.position.x - cap_w - 8.0, py + pad + 1.0, cap_w, _close_rect.size.y - 2.0), "package", cap_s)
+	M.draw_badge_pill(self, Rect2(_close_rect.position.x - cap_w - 8.0, py + pad + 1.0, cap_w, _close_rect.size.y - 2.0), "cooking_pot" if _tab == "fridge" else "package", cap_s)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
 
 	for ti in range(TABS.size()):
@@ -391,15 +422,18 @@ func _draw() -> void:
 	_storage_pag = {}
 	_pocket_pag = {}
 
-	if _tab == "storage":
+	if _tab == "storage" or _tab == "fridge":
+		var is_fr_draw := (_tab == "fridge")
 		var split_gap := 10.0 if _is_compact else 14.0
 		var half_w := floorf((pw - pad * 2.0 - split_gap) * 0.5)
 		var lr := Rect2(px + pad, body_y, half_w, body_h)
 		var rr := Rect2(px + pad + half_w + split_gap, body_y, pw - pad * 2.0 - half_w - split_gap, body_h)
 		M.draw_lcd_screen(self, lr, false, true)
 		M.draw_lcd_screen(self, rr, false, true)
-		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 17.0), "仓库", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 17.0), "口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		var fridge_on := is_fr_draw and home.has_placed_fridge(db)
+		var left_hdr := ("冰箱 · 保鲜中" if fridge_on else "冰箱 · 常温(摆冰箱保鲜)") if is_fr_draw else "仓库"
+		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 17.0), M.fit_text_px(left_hdr, lr.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if fridge_on else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 17.0), "口袋食材" if is_fr_draw else "口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 		for sc in _storage_cards:
 			var r := sc["rect"] as Rect2
@@ -409,6 +443,7 @@ func _draw() -> void:
 			if th != null:
 				var tsz := floorf(minf(cf.size.x - 4.0, cf.size.y - 4.0))
 				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (cf.size.y - tsz) * 0.5), tsz, tsz), false)
+			_draw_freshness_dot(cf, sc.get("slot", {}) as Dictionary)
 			if int(sc["qty"]) > 1:
 				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(sc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_INK_DEEP)
 		for pc in _pocket_cards:
@@ -419,6 +454,7 @@ func _draw() -> void:
 			if th != null:
 				var tsz := floorf(minf(cf.size.x - 4.0, cf.size.y - 4.0))
 				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (cf.size.y - tsz) * 0.5), tsz, tsz), false)
+			_draw_freshness_dot(cf, pc.get("slot", {}) as Dictionary)
 			if int(pc["qty"]) > 1:
 				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(pc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_INK_DEEP)
 
@@ -429,28 +465,39 @@ func _draw() -> void:
 		var max_r := maxi(1, int(floor((body_h - 26.0 - (pag_h + 6.0)) / (ch + gap))))
 		var per_page := cols * max_r
 		var s_total := 0
-		for st in home.storage_items:
-			if _item_matches_filter(String(st.get("id", ""))): s_total += 1
+		var src_cnt_arr: Array[Dictionary] = home.fridge_items if is_fr_draw else home.storage_items
+		for st in src_cnt_arr:
+			if is_fr_draw or _item_matches_filter(String(st.get("id", ""))): s_total += 1
 		var p_total := 0
 		if pockets != null:
 			for si in range(pockets.slots.size()):
 				var sd := pockets.get_slot(si)
-				if not sd.is_empty() and _item_matches_filter(String(sd.get("id", ""))): p_total += 1
+				if sd.is_empty(): continue
+				var p_id_c := String(sd.get("id", ""))
+				if (is_fr_draw and p_id_c != "spoiled_food" and IsleHomeScript.is_fridge_eligible_item(p_id_c, db)) or ((not is_fr_draw) and _item_matches_filter(p_id_c)):
+					p_total += 1
 		_storage_pag = M.draw_pagination_bar(self, Rect2(lr.position.x + 8.0, lr.end.y - pag_h - 4.0, lr.size.x - 16.0, pag_h), _storage_page, maxi(1, int(ceil(float(s_total) / float(per_page)))), _is_compact)
 		_pocket_pag = M.draw_pagination_bar(self, Rect2(rr.position.x + 8.0, rr.end.y - pag_h - 4.0, rr.size.x - 16.0, pag_h), _pocket_page, maxi(1, int(ceil(float(p_total) / float(per_page)))), _is_compact)
 
 		var sel_desc := ""
-		if _selected_storage_idx >= 0 and _selected_storage_idx < home.storage_items.size():
-			sel_desc = db.get_item_name(String(home.storage_items[_selected_storage_idx]["id"]))
+		var sel_slot_d: Dictionary = {}
+		if _selected_storage_idx >= 0 and _selected_storage_idx < src_cnt_arr.size():
+			sel_slot_d = src_cnt_arr[_selected_storage_idx]
 		elif _selected_pocket_idx >= 0 and pockets != null and not pockets.get_slot(_selected_pocket_idx).is_empty():
-			sel_desc = db.get_item_name(String(pockets.get_slot(_selected_pocket_idx)["id"]))
-		if not sel_desc.is_empty() and not _is_compact:
-			var mid_w := _cta_rect.position.x - _enter_3d_rect.end.x - 16.0
-			M.draw_text(self, f, Vector2(_enter_3d_rect.end.x + 8.0, _cta_rect.position.y + 21.0), M.fit_text_px(sel_desc, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_INK)
+			sel_slot_d = pockets.get_slot(_selected_pocket_idx)
+		if not sel_slot_d.is_empty():
+			sel_desc = db.get_item_name(String(sel_slot_d.get("id", "")))
+			var fi := IsleFoodEcologyScript.get_slot_freshness_info(sel_slot_d, db)
+			if bool(fi.get("perishable", false)):
+				sel_desc += " · %s %d%%" % [String(fi.get("state_zh", "新鲜")), int(fi.get("min_pct", 100))]
+		if not sel_desc.is_empty():
+			var mid_w := _cta_rect.position.x - _enter_3d_rect.end.x - 12.0
+			if mid_w >= 68.0:
+				M.draw_text(self, f, Vector2(_enter_3d_rect.end.x + 6.0, M.text_baseline_y(_cta_rect.position.y, _cta_rect.size.y, 12)), M.fit_text_px(sel_desc, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_INK_DEEP)
 
-		var can_act := _selected_storage_idx >= 0 or (_selected_pocket_idx >= 0 and home.stage > 0)
+		var can_act := _selected_storage_idx >= 0 or (_selected_pocket_idx >= 0 and (is_fr_draw or home.stage > 0))
 		var b_ic := "withdraw" if _selected_storage_idx >= 0 else ("deposit" if _selected_pocket_idx >= 0 else "package")
-		var blbl := "取出" if _selected_storage_idx >= 0 else ("存入" if _selected_pocket_idx >= 0 else "存取")
+		var blbl := ("取出" if _selected_storage_idx >= 0 else ("冷藏" if is_fr_draw else "存入")) if can_act else "存取"
 		M.draw_icon_keycap(self, _cta_rect, b_ic, blbl, "coral" if can_act else "locked")
 
 	elif _tab == "upgrade":
@@ -748,3 +795,16 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 
 	# Footer Single Coral CTA
 	M.draw_icon_keycap(self, _cta_rect, "trophy", "模拟评鉴", "coral" if eligible else "locked")
+
+
+func _draw_freshness_dot(cf: Rect2, slot_d: Dictionary) -> void:
+	if slot_d.is_empty() or db == null:
+		return
+	var fi := IsleFoodEcologyScript.get_slot_freshness_info(slot_d, db)
+	if not bool(fi.get("perishable", false)):
+		return
+	var st_s := String(fi.get("state", "fresh"))
+	var dot_c := Color("#58A452") if st_s == "fresh" else (Color("#E0A43E") if st_s == "aging" else Color("#D95C50"))
+	var dr := Rect2(roundf(cf.end.x - 8.0), roundf(cf.position.y + 3.0), 5.0, 5.0)
+	draw_rect(Rect2(dr.position.x - 1.0, dr.position.y - 1.0, dr.size.x + 2.0, dr.size.y + 2.0), M.COL_LINE, true)
+	draw_rect(dr, dot_c, true)

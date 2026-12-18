@@ -16,6 +16,26 @@ const VALID_SPECIES: Array[String] = ["rose", "tulip", "cosmos", "lily", "pansy"
 const VISITOR_BONUS_PCT: Array[int] = [0, 15, 25, 35, 50, 75]
 const MAX_ISLAND_FLOWERS: int = 300
 const MAX_DAILY_NEW_FLOWERS: int = 15
+const FLOWER_PEAK_SEASONS := {
+	"tulip": ["spring"],
+	"hyacinth": ["spring"],
+	"rose": ["spring", "summer"],
+	"lily": ["summer"],
+	"cosmos": ["autumn"],
+	"mum": ["autumn"],
+	"pansy": ["winter", "spring"],
+	"windflower": ["winter", "spring"],
+}
+
+
+static func is_flower_in_season(species: String, season_id: String) -> bool:
+	if season_id.is_empty() or not FLOWER_PEAK_SEASONS.has(species):
+		return false
+	return (FLOWER_PEAK_SEASONS[species] as Array).has(season_id)
+
+
+static func is_contained_flower(md: Dictionary) -> bool:
+	return bool(md.get("contained", false))
 
 var bootstrapped: bool = false
 var hybrids_bred_count: int = 0
@@ -336,6 +356,8 @@ func water_flower_area(
 			var upd := gp.duplicate(true)
 			var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
 			md["watered_today"] = true
+			md["dry_days"] = 0
+			md["wilted"] = false
 			if is_golden_can and String(md.get("species", "")) == "rose" and String(md.get("color", "")) == "black":
 				md["gold_primed"] = true
 				gold_primed_cells.append(Vector2i(tx, tz))
@@ -450,16 +472,20 @@ func on_day_rollover(
 	is_forward_hw: bool,
 	rained_yesterday: bool,
 	raining_today: bool,
-	is_beautiful: bool
+	is_beautiful: bool,
+	season_id: String = ""
 ) -> Dictionary:
 	if tile_map == null or db == null or tile_map.write_fence:
-		return {"bred": 0, "grown": 0, "touched_acres": []}
+		return {"bred": 0, "grown": 0, "wild_clumped": 0, "wilted": 0, "lush": 0, "touched_acres": []}
 	if not bootstrapped:
 		backfill_legacy_flowers(tile_map, db)
 
 	var touched: Dictionary = {}
 	var grown := 0
 	var bred := 0
+	var wild_clumped := 0
+	var wilted_n := 0
+	var lush_n := 0
 
 	# Collect all flower placements deterministically ordered by (cz, cx, id)
 	var all_flowers: Array[Dictionary] = []
@@ -504,8 +530,11 @@ func on_day_rollover(
 		# Gold roses are STRICTLY sterile (Gold x Gold NEVER breeds Gold!)
 		if bool(md.get("gold_rose", false)) or bool(md.get("sterile_gold", false)) or String(md.get("color", "")) == "gold":
 			continue
+		# Planter/pot contained flowers NEVER spread outside their container!
+		if is_contained_flower(md):
+			continue
 		var was_watered := bool(md.get("watered_today", false)) or rained_yesterday or is_beautiful
-		if is_forward_hw and was_watered:
+		if is_forward_hw and was_watered and not bool(md.get("wilted", false)):
 			eligible_pids.append(pid)
 
 	# 2. Deterministic Fisher-Yates breeding pass (strictly capped at MAX_ISLAND_FLOWERS=300 & MAX_DAILY_NEW_FLOWERS=15)
@@ -549,7 +578,7 @@ func on_day_rollover(
 					if String(pb.get("item_id", "")) == "flower_lily_of_valley":
 						continue
 					var mdb: Dictionary = (pb.get("meta", {}) as Dictionary) if (pb.get("meta") is Dictionary) else {}
-					if bool(mdb.get("sterile", false)) or bool(mdb.get("gold_rose", false)) or String(mdb.get("color", "")) == "gold":
+					if bool(mdb.get("sterile", false)) or bool(mdb.get("gold_rose", false)) or String(mdb.get("color", "")) == "gold" or is_contained_flower(mdb):
 						continue
 					if int(mdb.get("stage", 0)) < 3 or String(mdb.get("species", "")) != sp:
 						continue
@@ -564,7 +593,8 @@ func on_day_rollover(
 				pid_b_sel = partner_pool[rng.randi_range(0, partner_pool.size() - 1)]
 
 			var p_a := compute_breed_chance_pct(int(mda.get("pity_days", 0)), int(mda.get("visitor_water_count", 0)))
-			var chance := p_a
+			var eco_bonus := (10 if is_flower_in_season(sp, season_id) else 0) + (15 if bool(mda.get("mulched", false)) else 0)
+			var chance := mini(95, p_a + eco_bonus)
 			var mdb_sel: Dictionary = {}
 			var cb := Vector2i(-1, -1)
 			if not pid_b_sel.is_empty():
@@ -574,7 +604,8 @@ func on_day_rollover(
 				mdb_sel = (pb_d.get("meta", {}) as Dictionary).duplicate(true) if (pb_d.get("meta") is Dictionary) else {}
 				cb = Vector2i(int(pb_d.get("cx", 0)), int(pb_d.get("cz", 0)))
 				var p_b := compute_breed_chance_pct(int(mdb_sel.get("pity_days", 0)), int(mdb_sel.get("visitor_water_count", 0)))
-				chance = maxi(p_a, p_b)
+				var eco_b := (10 if is_flower_in_season(sp, season_id) else 0) + (15 if bool(mdb_sel.get("mulched", false)) else 0)
+				chance = mini(95, maxi(p_a + eco_bonus, p_b + eco_b))
 			else:
 				paired[pid_a] = true
 
@@ -662,7 +693,62 @@ func on_day_rollover(
 					pb_u2["meta"] = mdb_sel
 					tile_map.update_placement(pid_b_sel, pb_u2)
 
-	# 3. Reset new-day watering flags AFTER breeding!
+	# 2.5 Gentle natural wildflower clumping (only during real seasonal rollovers, NEVER breaks sterile Gold Roses or contained planters!)
+	if is_forward_hw and not season_id.is_empty() and (rained_yesterday or season_id in ["spring", "summer"]) and total_flowers < MAX_ISLAND_FLOWERS and bred < MAX_DAILY_NEW_FLOWERS:
+		var rng_cl := IsleRngScript.for_stream(world_seed, "wildflower_clump", dk)
+		var clump_cap := 2 if rained_yesterday else 1
+		var clump_cands: Array[Dictionary] = []
+		for fp_c in all_flowers:
+			if String(fp_c.get("item_id", "")) == "flower_lily_of_valley":
+				continue
+			var md_c: Dictionary = fp_c.get("meta", {}) as Dictionary if (fp_c.get("meta") is Dictionary) else {}
+			if bool(md_c.get("sterile", false)) or bool(md_c.get("gold_rose", false)) or String(md_c.get("color", "")) == "gold" or is_contained_flower(md_c):
+				continue
+			if int(md_c.get("stage", 0)) >= 3 and not bool(md_c.get("wilted", false)):
+				clump_cands.append(fp_c)
+		if not clump_cands.is_empty():
+			for _ci in range(mini(clump_cap, clump_cands.size())):
+				if bred >= MAX_DAILY_NEW_FLOWERS or total_flowers >= MAX_ISLAND_FLOWERS:
+					break
+				var pick_c := clump_cands[rng_cl.randi_range(0, clump_cands.size() - 1)]
+				var mc_d := pick_c.get("meta", {}) as Dictionary
+				var sp_c := String(mc_d.get("species", ""))
+				if not VALID_SPECIES.has(sp_c) or not mc_d.has("genes"):
+					continue
+				if not is_flower_in_season(sp_c, season_id) and not rained_yesterday:
+					continue
+				var base_x := int(pick_c.get("cx", 0))
+				var base_z := int(pick_c.get("cz", 0))
+				var c_spots: Array[Vector2i] = []
+				for d_cl: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+					var nx_c := base_x + d_cl.x
+					var nz_c := base_z + d_cl.y
+					if _can_spawn_offspring_at(tile_map, nx_c, nz_c):
+						c_spots.append(Vector2i(nx_c, nz_c))
+				if c_spots.is_empty() or rng_cl.randi_range(1, 100) > (35 if rained_yesterday else 20):
+					continue
+				var sc_c := c_spots[rng_cl.randi_range(0, c_spots.size() - 1)]
+				var cg_c := int(mc_d.get("genes", 0))
+				var col_c := resolve_phenotype(sp_c, cg_c, db)
+				var iid_c := "flower_%s_%s" % [sp_c, col_c]
+				var pid_c := "flw_w%d_%d_%d" % [dk, sc_c.x, sc_c.y]
+				if tile_map.add_placement({
+					"id": pid_c, "kind": "flower", "item_id": iid_c,
+					"cx": sc_c.x, "cz": sc_c.y, "w": 1, "h": 1, "blocking": false,
+					"meta": {
+						"species": sp_c, "color": col_c, "genes": cg_c,
+						"stage": 1, "watered_today": false, "waterers": [],
+						"visitor_water_count": 0, "pity_days": 0, "dry_days": 0,
+						"wilted": false, "lush": is_flower_in_season(sp_c, season_id),
+					},
+				}):
+					bred += 1
+					wild_clumped += 1
+					total_flowers += 1
+					discovered_flowers[iid_c] = true
+					touched[IsleTileMapScript.cell_to_acre(sc_c.x, sc_c.y)] = true
+
+	# 3. Reset new-day watering flags, gentle wilting (never dies!) & seasonal lushness AFTER breeding!
 	var auto_wet := is_beautiful or raining_today
 	for pid_r_v in tile_map.placements.keys():
 		var pid_r := String(pid_r_v)
@@ -674,6 +760,29 @@ func on_day_rollover(
 		var mdr: Dictionary = (pr.get("meta", {}) as Dictionary).duplicate(true) if (pr.get("meta") is Dictionary) else {}
 		if bool(mdr.get("sterile", false)):
 			continue
+		var was_w := bool(mdr.get("watered_today", false)) or rained_yesterday or is_beautiful
+		var was_m := bool(mdr.get("mulched", false))
+		var dry_f := clampi(int(mdr.get("dry_days", 0)), 0, 7)
+		if is_forward_hw:
+			if was_w or auto_wet:
+				dry_f = 0
+			else:
+				dry_f = mini(7, dry_f + 1)
+		elif auto_wet:
+			dry_f = 0
+		var is_wilt_f := (dry_f >= 2) and (not auto_wet)
+		var sp_r := String(mdr.get("species", ""))
+		var is_lush_f := (not is_wilt_f) and (is_flower_in_season(sp_r, season_id) or was_m)
+		if bool(mdr.get("wilted", false)) != is_wilt_f or bool(mdr.get("lush", false)) != is_lush_f:
+			touched[IsleTileMapScript.cell_to_acre(int(pr.get("cx", 0)), int(pr.get("cz", 0)))] = true
+		mdr["dry_days"] = dry_f
+		mdr["wilted"] = is_wilt_f
+		mdr["lush"] = is_lush_f
+		mdr["mulched"] = false
+		if is_wilt_f:
+			wilted_n += 1
+		if is_lush_f:
+			lush_n += 1
 		mdr["watered_today"] = auto_wet
 		mdr["waterers"] = []
 		mdr["visitor_water_count"] = 0
@@ -684,7 +793,7 @@ func on_day_rollover(
 	var out_ac: Array[Vector2i] = []
 	for ak in touched.keys():
 		out_ac.append(ak as Vector2i)
-	return {"bred": bred, "grown": grown, "touched_acres": out_ac}
+	return {"bred": bred, "grown": grown, "wild_clumped": wild_clumped, "wilted": wilted_n, "lush": lush_n, "touched_acres": out_ac}
 
 
 func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:

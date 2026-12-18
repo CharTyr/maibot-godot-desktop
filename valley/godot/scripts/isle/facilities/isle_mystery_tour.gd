@@ -87,21 +87,31 @@ func depart_with_ticket(
 		var total_w := 0
 		for a_v in pool:
 			var ad_w := a_v as Dictionary
+			var aid_w := String(ad_w.get("id", ""))
 			var w_i := maxi(1, int(ad_w.get("weight", 10)))
-			if from_lake and String(ad_w.get("id", "")) == "coastal_reef_isle":
+			if from_lake and aid_w == "coastal_reef_isle":
 				w_i = 42
+			elif from_lake and aid_w == "pine_mist_lake_isle":
+				w_i = 6
+			elif (not from_lake) and aid_w == "pine_mist_lake_isle":
+				w_i = 38
 			total_w += w_i
 		var roll := rng.randi_range(0, maxi(0, total_w - 1))
 		var acc := 0
 		aid = "sister_fruit"
 		for a_v in pool:
 			var ad := a_v as Dictionary
+			var aid_j := String(ad.get("id", ""))
 			var w_j := maxi(1, int(ad.get("weight", 10)))
-			if from_lake and String(ad.get("id", "")) == "coastal_reef_isle":
+			if from_lake and aid_j == "coastal_reef_isle":
 				w_j = 42
+			elif from_lake and aid_j == "pine_mist_lake_isle":
+				w_j = 6
+			elif (not from_lake) and aid_j == "pine_mist_lake_isle":
+				w_j = 38
 			acc += w_j
 			if roll < acc:
-				aid = String(ad.get("id", "sister_fruit"))
+				aid = aid_j if not aid_j.is_empty() else "sister_fruit"
 				break
 	last_archetype = aid
 

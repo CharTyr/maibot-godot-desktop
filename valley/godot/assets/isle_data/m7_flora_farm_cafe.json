@@ -934,6 +934,35 @@
         "weed_clump": 2
       },
       "chef_pack": true
+    },
+    {
+      "id": "diy_cook_pan_seared_fillet",
+      "name": "香煎鲜鱼排",
+      "output": "dish_pan_seared_fillet",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "ing_fresh_fish_fillet": 1,
+        "crop_wheat": 1
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_seafood_chowder",
+      "name": "海味奶油浓汤",
+      "output": "dish_seafood_chowder",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "ing_fresh_seafood_meat": 1,
+        "crop_potato": 1,
+        "food_flour": 1
+      },
+      "chef_pack": true
     }
   ],
   "gyroids": {
@@ -3328,6 +3357,48 @@
         "dish",
         "edible",
         "lake"
+      ]
+    },
+    "dish_pan_seared_fillet": {
+      "id": "dish_pan_seared_fillet",
+      "name": "香煎鲜鱼排",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 1340,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#DF9A68",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_seafood_chowder": {
+      "id": "dish_seafood_chowder",
+      "name": "海味奶油浓汤",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 3060,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#EFE2C4",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
       ]
     },
     "gyroid_fragment": {

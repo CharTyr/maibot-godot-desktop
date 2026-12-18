@@ -1938,7 +1938,8 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		var rc_now := String(p.get("roof_color", ""))
 		var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
 		var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
-		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s" % [
+		var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
+		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%s" % [
 			String(p.get("item_id", "")),
 			int(m_d.get("stage", 3)),
 			1 if bool(m_d.get("watered_today", false)) else 0,
@@ -1952,6 +1953,11 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 			int(p.get("w", 1)),
 			int(p.get("h", 1)),
 			String(p.get("variant", "")),
+			1 if bool(m_d.get("wilted", false)) else 0,
+			1 if bool(m_d.get("lush", false)) else 0,
+			1 if bool(m_d.get("mulched", false)) else 0,
+			1 if bool(m_d.get("ornamental", false)) else 0,
+			String(pl_d.get("item_id", "")),
 		]
 		wanted[pid] = true
 		var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
@@ -2948,10 +2954,15 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			int(cmd.get("stage", 0)),
 			int(cmd.get("yield_count", 1)),
 			bool(cmd.get("watered_today", false)),
-			String(cmd.get("produce_id", ""))
+			String(cmd.get("produce_id", "")),
+			bool(cmd.get("wilted", false)),
+			bool(cmd.get("lush", false))
 		)
 		cnode.scale = Vector3.ONE * 1.48
 		root.add_child(cnode)
+		if bool(cmd.get("mulched", false)):
+			var m_sp := _make_box_mesh(Vector3(0.08, 0.08, 0.08), Color("#F4D47A"), true)
+			m_sp.position = Vector3(0.24, 0.72, 0.14); m_sp.rotation_degrees = Vector3(45, 45, 0); root.add_child(m_sp)
 		return root
 
 	if kind == "glow_spot" or kind == "glow_hole":
@@ -3120,10 +3131,20 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			root.add_child(rl)
 			var spk := _make_box_mesh(Vector3(0.07, 0.07, 0.07), Color("#FFF3B8"), true)
 			spk.position = Vector3(0.18, 0.66, 0.12); spk.rotation_degrees = Vector3(45, 45, 0); root.add_child(spk)
+		if bool(fmd.get("lush", false)) and not bool(fmd.get("wilted", false)):
+			var lush_w := Node3D.new()
+			lush_w.position = Vector3(-0.08, 0.0, -0.34)
+			lush_w.rotation_degrees.y = float((fh % 70) - 35)
+			lush_w.scale = Vector3.ONE * 1.38
+			IsleItemModelForgeScript._build_mendelian_flower(lush_w, fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red")), fmd, true)
+			root.add_child(lush_w)
 		if bool(fmd.get("watered_today", false)):
 			for di in range(2):
 				var dr := _make_box_mesh(Vector3(0.075, 0.075, 0.075), Color("#DCF4FC"), true)
 				dr.position = Vector3(-0.22 + float(di) * 0.44, 0.52, 0.14); dr.rotation_degrees = Vector3(45, 45, 0); root.add_child(dr)
+		if bool(fmd.get("mulched", false)):
+			var mulch_spk := _make_box_mesh(Vector3(0.075, 0.075, 0.075), Color("#F6D87A"), true)
+			mulch_spk.position = Vector3(0.0, 0.64, -0.14); mulch_spk.rotation_degrees = Vector3(45, 45, 0); root.add_child(mulch_spk)
 		return root
 
 	if kind == "weed":
@@ -3157,6 +3178,27 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		if not model.has_meta("critter_2d_billboard"):
 			model.scale = Vector3.ONE * WORLD_OUTDOOR_FURN_SCALE
 		root.add_child(model)
+		# Living contained flowers inside Cedar Planter Box or Terracotta Flowerpots (NEVER spreads outside!)
+		if db != null and db.item_has_tag(iid, "planter"):
+			var pmd: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+			var pl_rec: Variant = pmd.get("planted", {})
+			if pl_rec is Dictionary and not (pl_rec as Dictionary).is_empty():
+				var pl_d := pl_rec as Dictionary
+				var pl_iid := String(pl_d.get("item_id", ""))
+				var pl_meta: Dictionary = pl_d.get("meta", {}) as Dictionary if (pl_d.get("meta") is Dictionary) else {}
+				var soil_y := (0.44 if iid == "furn_garden_planter_box" else 0.41) * WORLD_OUTDOOR_FURN_SCALE
+				var slots_off: Array[Vector3] = []
+				if iid == "furn_garden_planter_box":
+					slots_off = [Vector3(-0.34, soil_y, -0.04), Vector3(0.0, soil_y, 0.06), Vector3(0.34, soil_y, -0.02)]
+				else:
+					slots_off = [Vector3(-0.10, soil_y, -0.06), Vector3(0.11, soil_y, -0.03), Vector3(0.0, soil_y, 0.10)]
+				for so_i in range(slots_off.size()):
+					var pw := Node3D.new()
+					pw.position = slots_off[so_i]
+					pw.rotation_degrees.y = float(so_i * 47 - 30)
+					pw.scale = Vector3.ONE * (1.38 if iid == "furn_garden_planter_box" else 1.28)
+					IsleItemModelForgeScript._build_mendelian_flower(pw, pl_iid, pl_meta, true)
+					root.add_child(pw)
 		if model.has_meta("critter_2d_billboard"):
 			root.set_meta("critter_2d_billboard", true)
 			IsleCritterSpriteForgeScript.sync_billboard_to_camera(model, _last_cam_pitch, _last_cam_yaw)

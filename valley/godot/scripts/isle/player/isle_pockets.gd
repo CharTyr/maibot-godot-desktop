@@ -5,6 +5,7 @@ class_name IslePockets
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
 
 const VALID_CAPACITIES := [20, 30, 40]
 
@@ -44,9 +45,10 @@ func _stack_compatible(slot: Dictionary, item_id: String, variant: String, meta:
 		return false
 	if String(slot.get("variant", "")) != variant:
 		return false
-	if (slot.get("meta", {}) as Dictionary) != meta:
-		return false
-	return true
+	var sm: Dictionary = slot.get("meta", {}) as Dictionary if (slot.get("meta") is Dictionary) else {}
+	if sm == meta:
+		return true
+	return IsleFoodEcologyScript.can_merge_fresh_meta(item_id, sm, meta, db)
 
 
 func count_used_slots() -> int:
@@ -163,6 +165,10 @@ func add_item(item_id: String, qty: int = 1, durability: int = -1, variant: Stri
 				var cur := int(sd.get("qty", 0))
 				var add_here := mini(rem, lim - cur)
 				if add_here > 0:
+					var sp_m := IsleFoodEcologyScript.pop_fifo_fresh_meta(item_id, meta, rem, add_here, db)
+					var dst_m: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+					sd["meta"] = IsleFoodEcologyScript.merge_fresh_meta(item_id, dst_m, cur, sp_m["taken_meta"] as Dictionary, add_here, db)
+					meta = sp_m["remain_meta"] as Dictionary
 					sd["qty"] = cur + add_here
 					slots[i] = sd
 					touched.append(i)
@@ -179,12 +185,14 @@ func add_item(item_id: String, qty: int = 1, durability: int = -1, variant: Stri
 		if empty_idx < 0:
 			break
 		var add_here := mini(rem, lim)
+		var sp_e := IsleFoodEcologyScript.pop_fifo_fresh_meta(item_id, meta, rem, add_here, db)
+		meta = sp_e["remain_meta"] as Dictionary
 		slots[empty_idx] = {
 			"id": item_id,
 			"qty": add_here,
 			"durability": dur,
 			"variant": variant,
-			"meta": meta.duplicate(true),
+			"meta": (sp_e["taken_meta"] as Dictionary).duplicate(true),
 		}
 		touched.append(empty_idx)
 		rem -= add_here
@@ -203,11 +211,16 @@ func remove_slot(idx: int, qty: int = 1) -> Dictionary:
 		return {"ok": false, "reason": "insufficient_qty"}
 	var removed := sd.duplicate(true)
 	removed["qty"] = qty
+	var rm_iid := String(sd.get("id", ""))
+	var rm_meta: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
 	if cur == qty:
 		slots[idx] = {}
 		if equipped_slot == idx:
 			equipped_slot = -1
 	else:
+		var sp_r := IsleFoodEcologyScript.pop_fifo_fresh_meta(rm_iid, rm_meta, cur, qty, db)
+		removed["meta"] = (sp_r["taken_meta"] as Dictionary).duplicate(true)
+		sd["meta"] = (sp_r["remain_meta"] as Dictionary).duplicate(true)
 		sd["qty"] = cur - qty
 		slots[idx] = sd
 	return {"ok": true, "removed": removed}
@@ -267,6 +280,9 @@ func consume_items(req_map: Dictionary, excluded := {}) -> Dictionary:
 					if equipped_slot == i:
 						equipped_slot = -1
 				else:
+					var c_meta: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+					var sp_c := IsleFoodEcologyScript.pop_fifo_fresh_meta(item_id, c_meta, cur, take, db)
+					sd["meta"] = (sp_c["remain_meta"] as Dictionary).duplicate(true)
 					sd["qty"] = cur - take
 					slots[i] = sd
 				rem -= take
@@ -288,6 +304,10 @@ func swap_or_merge_slots(a: int, b: int) -> bool:
 			var qb := int(sb.get("qty", 0))
 			var move := mini(qa, lim - qb)
 			if move > 0:
+				var ma: Dictionary = sa.get("meta", {}) as Dictionary if (sa.get("meta") is Dictionary) else {}
+				var mb: Dictionary = sb.get("meta", {}) as Dictionary if (sb.get("meta") is Dictionary) else {}
+				var sp_sw := IsleFoodEcologyScript.pop_fifo_fresh_meta(aid, ma, qa, move, db)
+				sb["meta"] = IsleFoodEcologyScript.merge_fresh_meta(aid, mb, qb, sp_sw["taken_meta"] as Dictionary, move, db)
 				sb["qty"] = qb + move
 				slots[b] = sb
 				if qa == move:
@@ -295,6 +315,7 @@ func swap_or_merge_slots(a: int, b: int) -> bool:
 					if equipped_slot == a:
 						equipped_slot = b
 				else:
+					sa["meta"] = (sp_sw["remain_meta"] as Dictionary).duplicate(true)
 					sa["qty"] = qa - move
 					slots[a] = sa
 				return true
@@ -320,10 +341,16 @@ func split_one(idx: int) -> Dictionary:
 			break
 	if empty_idx < 0:
 		return {"ok": false, "reason": "pocket_full"}
-	sd["qty"] = int(sd.get("qty", 0)) - 1
+	var sp_cur := int(sd.get("qty", 0))
+	var sp_iid := String(sd.get("id", ""))
+	var sp_meta: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+	var sp_res := IsleFoodEcologyScript.pop_fifo_fresh_meta(sp_iid, sp_meta, sp_cur, 1, db)
+	sd["qty"] = sp_cur - 1
+	sd["meta"] = (sp_res["remain_meta"] as Dictionary).duplicate(true)
 	slots[idx] = sd
 	var single := sd.duplicate(true)
 	single["qty"] = 1
+	single["meta"] = (sp_res["taken_meta"] as Dictionary).duplicate(true)
 	slots[empty_idx] = single
 	return {"ok": true, "new_slot": empty_idx}
 
@@ -347,6 +374,11 @@ func sort_pockets() -> void:
 					var room := maxi(0, lim - int(md.get("qty", 0)))
 					var add_here := mini(rem, room)
 					if add_here > 0:
+						var src_m: Dictionary = sd.get("meta", {}) as Dictionary if (sd.get("meta") is Dictionary) else {}
+						var dst_m: Dictionary = md.get("meta", {}) as Dictionary if (md.get("meta") is Dictionary) else {}
+						var sp_srt := IsleFoodEcologyScript.pop_fifo_fresh_meta(iid, src_m, rem, add_here, db)
+						md["meta"] = IsleFoodEcologyScript.merge_fresh_meta(iid, dst_m, int(md.get("qty", 0)), sp_srt["taken_meta"] as Dictionary, add_here, db)
+						sd["meta"] = (sp_srt["remain_meta"] as Dictionary).duplicate(true)
 						md["qty"] = int(md.get("qty", 0)) + add_here
 						if bool(sd.get("__eq_mark", false)):
 							md["__eq_mark"] = true

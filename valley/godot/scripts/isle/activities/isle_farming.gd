@@ -14,6 +14,20 @@ const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const VALID_CROPS: Array[String] = ["wheat", "tomato", "potato", "carrot", "sugarcane", "pumpkin"]
 const PUMPKIN_PRODUCE: Array[String] = ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]
 const MAX_ISLAND_CROPS: int = 200
+const CROP_PEAK_SEASONS := {
+	"wheat": ["spring", "autumn"],
+	"carrot": ["spring", "winter"],
+	"tomato": ["summer"],
+	"sugarcane": ["summer"],
+	"pumpkin": ["autumn"],
+	"potato": ["spring", "autumn"],
+}
+
+
+static func is_crop_in_season(crop_type: String, season_id: String) -> bool:
+	if season_id.is_empty() or not CROP_PEAK_SEASONS.has(crop_type):
+		return false
+	return (CROP_PEAK_SEASONS[crop_type] as Array).has(season_id)
 
 var total_harvested: int = 0
 var harvested_by_crop: Dictionary = {} # crop_type -> int
@@ -150,6 +164,8 @@ func water_crop_area(
 			var upd := gp.duplicate(true)
 			var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
 			md["watered_today"] = true
+			md["dry_days"] = 0
+			md["wilted"] = false
 			if not clean_actor.is_empty() and clean_actor != "player":
 				var ws: Array = (md.get("waterers", []) as Array).duplicate() if (md.get("waterers") is Array) else []
 				if not ws.has(clean_actor):
@@ -165,7 +181,8 @@ func harvest_crop_at(
 	cell: Vector2i,
 	tile_map: IsleTileMapScript,
 	pockets: IslePocketsScript,
-	nook_miles: Variant = null
+	nook_miles: Variant = null,
+	respect_ornamental: bool = false
 ) -> Dictionary:
 	if tile_map == null or pockets == null or tile_map.write_fence:
 		return {"ok": false, "reason": "missing_dep"}
@@ -174,13 +191,17 @@ func harvest_crop_at(
 		return {"ok": false, "reason": "no_crop"}
 	var pid := String(gp.get("id", ""))
 	var md: Dictionary = (gp.get("meta", {}) as Dictionary).duplicate(true) if (gp.get("meta") is Dictionary) else {}
+	if respect_ornamental and bool(md.get("ornamental", false)):
+		return {"ok": false, "reason": "ornamental_protected"}
 	if int(md.get("stage", 0)) < 3:
 		return {"ok": false, "reason": "not_mature"}
 	var ct := String(md.get("crop_type", ""))
 	var prod_id := derive_valid_produce_id(ct, String(md.get("produce_id", "")))
 	if prod_id.is_empty():
 		return {"ok": false, "reason": "invalid_crop_produce"}
-	var qty := clampi(int(md.get("yield_count", 1)), 1, 3)
+	var base_qty := clampi(int(md.get("yield_count", 1)), 1, 3)
+	var lush_bonus := clampi(int(md.get("lush_bonus", 0)), 0, 1)
+	var qty := base_qty + lush_bonus
 	if not pockets.can_add(prod_id, qty):
 		return {"ok": false, "reason": "pocket_full"}
 	var ar := pockets.add_item(prod_id, qty)
@@ -192,6 +213,8 @@ func harvest_crop_at(
 	md["watered_days"] = 0
 	md["grow_span"] = 2
 	md["yield_count"] = 1
+	md["lush_bonus"] = 0
+	md["mulched"] = false
 	var upd := gp.duplicate(true)
 	upd["meta"] = md
 	if not tile_map.update_placement(pid, upd):
@@ -200,7 +223,7 @@ func harvest_crop_at(
 	harvested_by_crop[ct] = int(harvested_by_crop.get(ct, 0)) + qty
 	if nook_miles != null and nook_miles.has_method("record_stat"):
 		nook_miles.call("record_stat", "crops_harvested", qty)
-	return {"ok": true, "produce_id": prod_id, "crop_type": ct, "qty": qty, "cell": cell}
+	return {"ok": true, "produce_id": prod_id, "crop_type": ct, "qty": qty, "lush_bonus": lush_bonus, "cell": cell}
 
 
 func count_unwatered_for_resident(tile_map: IsleTileMapScript, _cid: String = "") -> int:
@@ -220,13 +243,16 @@ func on_day_rollover(
 	is_forward_hw: bool,
 	rained_yesterday: bool,
 	raining_today: bool,
-	is_beautiful: bool
+	is_beautiful: bool,
+	season_id: String = ""
 ) -> Dictionary:
 	if tile_map == null or tile_map.write_fence:
-		return {"grown": 0, "matured": 0, "touched_acres": []}
+		return {"grown": 0, "matured": 0, "wilted": 0, "lush": 0, "touched_acres": []}
 	var touched: Dictionary = {}
 	var grown := 0
 	var matured := 0
+	var wilted_n := 0
+	var lush_n := 0
 	var auto_wet := is_beautiful or raining_today
 
 	for pid_v in tile_map.placements.keys():
@@ -236,10 +262,23 @@ func on_day_rollover(
 			continue
 		var upd := p.duplicate(true)
 		var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
+		var ct_c := String(md.get("crop_type", ""))
 		var stg := clampi(int(md.get("stage", 0)), 0, 3)
 		var gspan := maxi(1, int(md.get("grow_span", 3)))
+		var was_wet := bool(md.get("watered_today", false)) or rained_yesterday or is_beautiful
+		var was_mulched := bool(md.get("mulched", false))
+		var in_season := is_crop_in_season(ct_c, season_id)
+		var dry_d := clampi(int(md.get("dry_days", 0)), 0, 7)
+		if is_forward_hw:
+			if was_wet or auto_wet:
+				dry_d = 0
+			else:
+				dry_d = mini(7, dry_d + 1)
+		elif auto_wet:
+			dry_d = 0
+		var is_wilted := (dry_d >= 2) and (not auto_wet)
+		var is_lush := (not is_wilted) and (in_season or was_mulched)
 		if is_forward_hw and stg < 3:
-			var was_wet := bool(md.get("watered_today", false)) or rained_yesterday or is_beautiful
 			var wdays := maxi(0, int(md.get("watered_days", 0))) + (1 if was_wet else 0)
 			md["watered_days"] = wdays
 			stg = mini(3, stg + 1)
@@ -252,8 +291,18 @@ func on_day_rollover(
 					md["yield_count"] = 2
 				else:
 					md["yield_count"] = 3
+				md["lush_bonus"] = 1 if (was_mulched or (in_season and wdays >= gspan)) else 0
 				matured += 1
 			touched[IsleTileMapScript.cell_to_acre(int(p.get("cx", 0)), int(p.get("cz", 0)))] = true
+		if bool(md.get("wilted", false)) != is_wilted or bool(md.get("lush", false)) != is_lush:
+			touched[IsleTileMapScript.cell_to_acre(int(p.get("cx", 0)), int(p.get("cz", 0)))] = true
+		md["dry_days"] = dry_d
+		md["wilted"] = is_wilted
+		md["lush"] = is_lush
+		if is_wilted:
+			wilted_n += 1
+		if is_lush:
+			lush_n += 1
 		md["watered_today"] = auto_wet
 		md["waterers"] = []
 		upd["meta"] = md
@@ -262,7 +311,7 @@ func on_day_rollover(
 	var out_ac: Array[Vector2i] = []
 	for ak in touched.keys():
 		out_ac.append(ak as Vector2i)
-	return {"grown": grown, "matured": matured, "touched_acres": out_ac}
+	return {"grown": grown, "matured": matured, "wilted": wilted_n, "lush": lush_n, "touched_acres": out_ac}
 
 
 func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
@@ -324,6 +373,14 @@ func validate_state(tile_map: IsleTileMapScript = null) -> Array[String]:
 				wd = int(raw_wd)
 			if wd < 0 or wd > 10:
 				errs.append("invalid_crop_watered_days_%s" % str(raw_wd))
+			if md.has("dry_days"):
+				var dd := int(md.get("dry_days", 0))
+				if dd < 0 or dd > 7:
+					errs.append("invalid_crop_dry_days_%d" % dd)
+			if md.has("lush_bonus"):
+				var lb := int(md.get("lush_bonus", 0))
+				if lb < 0 or lb > 1:
+					errs.append("invalid_crop_lush_bonus_%d" % lb)
 	return errs
 
 

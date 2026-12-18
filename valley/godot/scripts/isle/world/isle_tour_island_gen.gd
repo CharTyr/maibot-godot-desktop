@@ -38,7 +38,32 @@ static func generate_tour_island(archetype_id: String, tour_seed: int, native_fr
 			tm.set_height(dock_c.x + dx, dock_c.y + dz, 0)
 
 	# Archetype-specific terrain sculpting!
-	if archetype_id == "coastal_reef_isle":
+	var is_lake_tour := (archetype_id == "pine_mist_lake_isle")
+	if is_lake_tour:
+		# Temperate pine-ringed freshwater lake islet with mossy rock shore & deep emerald south bay!
+		for cz in range(cz0, cz1 + 1):
+			for cx in range(cx0, cx1 + 1):
+				var edge_d_lk := mini(mini(cx - cx0, cx1 - cx), mini(cz - cz0, cz1 - cz))
+				if edge_d_lk <= 2:
+					tm.set_ground(cx, cz, IsleTileMapScript.Ground.ROCK_SHORE)
+					tm.set_height(cx, cz, 0)
+				else:
+					tm.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
+					tm.set_height(cx, cz, 1)
+		# Northern pine ridge terrace (L2) + mountain stream into freshwater tarn
+		for cz in range(cz0 + 3, cz0 + 11):
+			for cx in range(cx0 + 5, cx1 - 5):
+				tm.set_height(cx, cz, 2)
+		for cz in range(cz0 + 7, 56):
+			var rx_lk := 56 + int(round(sin(float(cz) * 0.22) * 2.0))
+			tm.set_ground(rx_lk, cz, IsleTileMapScript.Ground.RIVER)
+			tm.set_ground(rx_lk + 1, cz, IsleTileMapScript.Ground.RIVER)
+		for cz in range(47, 56):
+			for cx in range(47, 55):
+				if Vector2(float(cx - 51) / 3.8, float(cz - 51) / 3.5).length() < 1.0:
+					tm.set_ground(cx, cz, IsleTileMapScript.Ground.POND)
+					tm.set_height(cx, cz, 1)
+	elif archetype_id == "coastal_reef_isle":
 		# Wide golden tropical beach horseshoe embracing a calm swimmable turquoise reef lagoon!
 		for cz in range(cz0, cz1 + 1):
 			for cx in range(cx0, cx1 + 1):
@@ -107,6 +132,8 @@ static func generate_tour_island(archetype_id: String, tour_seed: int, native_fr
 		elif archetype_id == "bamboo_grove":
 			t_rec["kind"] = "cedar_tree"
 			t_rec["subtype"] = "bamboo"
+		elif is_lake_tour:
+			t_rec["kind"] = "cedar_tree" if ti % 3 != 0 else "hardwood_tree"
 		else:
 			t_rec["kind"] = "fruit_tree" if ti % 3 == 0 else "hardwood_tree"
 			if t_rec["kind"] == "fruit_tree":
@@ -114,13 +141,36 @@ static func generate_tour_island(archetype_id: String, tour_seed: int, native_fr
 				t_rec["fruit_count"] = 3
 		tm.add_placement(t_rec)
 
-	# Beach coconut palms (coastal_reef_isle gets extra lush tropical palms + seashells + clams!)
-	var palm_cnt := 6 if archetype_id == "coastal_reef_isle" else 4
+	# Beach coconut palms (skipped on temperate pine_mist_lake_isle; coastal_reef_isle gets extra lush tropical palms!)
+	var palm_cnt := 0 if is_lake_tour else (6 if archetype_id == "coastal_reef_isle" else 4)
 	for pi in range(palm_cnt):
 		var px := cx0 + 2 if (pi % 2 == 0) else cx1 - 2
 		var pz := cz0 + 6 + int(pi / 2) * 11
 		if tm.get_ground(px, pz) == IsleTileMapScript.Ground.BEACH and tm.get_any_placement_at(px, pz).is_empty():
 			tm.add_placement({"id": "tpalm_%d_%d" % [tour_seq, pi], "kind": "palm_tree", "fruit_id": "fruit_coconut", "fruit_count": 3 if archetype_id == "coastal_reef_isle" else 2, "cx": px, "cz": pz, "w": 1, "h": 1, "blocking": true})
+
+	if is_lake_tour:
+		# Spawn mossy forest stumps + 6 lake-exclusive forageables (pine mushrooms, chanterelles, berries, cones, driftwood, jade pebbles)!
+		var stump_placed := 0
+		for st_try in range(36):
+			if stump_placed >= 3:
+				break
+			var stx := rng.randi_range(cx0 + 5, cx1 - 5)
+			var stz := rng.randi_range(cz0 + 5, cz1 - 7)
+			if tm.get_ground(stx, stz) == IsleTileMapScript.Ground.GRASS and tm.get_any_placement_at(stx, stz).is_empty():
+				tm.add_placement({"id": "t_lake_stump_%d_%d" % [tour_seq, stump_placed], "kind": "stump", "mossy": true, "cx": stx, "cz": stz, "w": 1, "h": 1, "blocking": true})
+				stump_placed += 1
+		var lake_forage_pool := ["forage_pine_mushroom", "forage_chanterelle", "forage_wild_berry", "forage_pinecone", "forage_driftwood", "forage_river_pebble"]
+		var lf_placed := 0
+		for lf_try in range(48):
+			if lf_placed >= 6:
+				break
+			var lfx := rng.randi_range(cx0 + 2, cx1 - 2)
+			var lfz := rng.randi_range(cz0 + 4, cz1 - 3)
+			var lfg := tm.get_ground(lfx, lfz)
+			if (lfg == IsleTileMapScript.Ground.GRASS or lfg == IsleTileMapScript.Ground.ROCK_SHORE) and tm.get_any_placement_at(lfx, lfz).is_empty():
+				tm.add_placement({"id": "t_lake_forage_%d_%d" % [tour_seq, lf_placed], "kind": "lake_forage", "item_id": lake_forage_pool[lf_placed % lake_forage_pool.size()], "qty": 1, "cx": lfx, "cz": lfz, "w": 1, "h": 1, "blocking": false})
+				lf_placed += 1
 
 	if archetype_id == "coastal_reef_isle":
 		var reef_shells := ["shell_conch", "shell_coral", "shell_sand_dollar", "shell_cowrie", "shell_venus_comb", "shell_giant_clam"]
@@ -171,7 +221,7 @@ static func generate_tour_island(archetype_id: String, tour_seed: int, native_fr
 	if archetype_id == "money_rock_isle":
 		recruit_cell = Vector2i(56, cz1 - 6)
 	tm.landmarks = {
-		"region": "island",
+		"region": "lake" if is_lake_tour else "island",
 		"airport_tile": [dock_c.x, dock_c.y],
 		"spawn_tile": [56, cz1 - 2],
 		"plaza_origin": [54, cz1 - 6],
@@ -196,4 +246,5 @@ static func _archetype_name(aid: String) -> String:
 		"money_rock_isle": return "金矿环湖岛"
 		"tarantula_atoll": return "星夜狼蛛岛"
 		"coastal_reef_isle": return "晴海珊瑚湾"
+		"pine_mist_lake_isle": return "松岚秘湖洲"
 		_: return "姊妹果林岛"

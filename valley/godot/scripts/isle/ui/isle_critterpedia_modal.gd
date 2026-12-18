@@ -531,7 +531,11 @@ func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool) -
 
 		var swim_y := sin(_anim_t * 2.6) * 2.5
 		var swim_x := cos(_anim_t * 1.4) * 1.4
-		var spr := IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
+		var spr: Texture2D = null
+		if _tab_id == "sea" and thumb_baker != null and thumb_baker.has_method("get_thumb"):
+			spr = thumb_baker.get_thumb(cid)
+		if spr == null:
+			spr = IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
 		if spr != null:
 			draw_texture_rect(
 				spr,
@@ -539,10 +543,12 @@ func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool) -
 				false
 			)
 	else:
-		# Caught Bug: 4.5Hz alternating 2-frame pixel wing-flap + gentle hover bob!
-		var flap_frame := int(floor(_anim_t * 4.5)) % 2
-		var hover_y := sin(_anim_t * 3.8) * 1.8
-		var b_spr := IsleCritterSpriteForgeScript.build_critter_texture(cid, db, "", {}, flap_frame)
+		# Caught 3D Bug specimen thumbnail with lively gentle hover bob!
+		var hover_y := sin(_anim_t * 4.2) * 2.2
+		var b_spr: Texture2D = thumb_baker.get_thumb(cid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+		if b_spr == null:
+			var flap_frame := int(floor(_anim_t * 4.5)) % 2
+			b_spr = IsleCritterSpriteForgeScript.build_critter_texture(cid, db, "", {}, flap_frame)
 		if b_spr != null:
 			draw_texture_rect(
 				b_spr,

@@ -291,8 +291,15 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 	## so the arched bamboo rod, spinning reel, taut fishing line & coral/cream bobber read unmistakably!
 	if item_id in ["tool_flimsy_rod", "tool_rod", "tool_golden_rod"]:
 		model.rotation_degrees = Vector3(0.0, -76.0, 0.0)
-	elif item_id in ["sea_starfish", "sea_sand_dollar_live", "sea_sea_urchin", "sea_slate_pencil_urchin", "sea_moon_jellyfish", "zodiac_star_fragment"]:
-		model.rotation_degrees = Vector3(24.0, -28.0, 0.0)
+	elif item_id.begins_with("bug_"):
+		if "butterfly" in item_id or "moth" in item_id or "alexandra" in item_id or "kite" in item_id:
+			model.rotation_degrees = Vector3(14.0, 14.0, 0.0)
+		else:
+			model.rotation_degrees = Vector3(4.0, 12.0, 0.0)
+	elif item_id in ["sea_starfish", "sea_sand_dollar_live", "sea_abalone", "sea_scallop", "sea_venus_clam", "sea_horseshoe_crab", "zodiac_star_fragment"]:
+		model.rotation_degrees = Vector3(24.0, -14.0, 0.0)
+	elif item_id.begins_with("sea_"):
+		model.rotation_degrees = Vector3(6.0, 10.0, 0.0)
 	elif item_id.begins_with("music_song_"):
 		model.rotation_degrees = Vector3(-18.0, 24.0, 0.0)
 	elif item_id.begins_with("dish_") or item_id.begins_with("food_"):

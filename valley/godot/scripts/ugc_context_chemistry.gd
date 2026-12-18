@@ -8,15 +8,33 @@ class_name UgcContextChemistry
 ##     3. 路灯或报时钟塔与花园长椅相邻 (< 3.65m) —— 长椅侧畔青苔扁石上自动涌现遗落的摊开书册与热茶杯
 ##     4. 室外正门前存在草坪空隙 —— 自动生长错落青苔迎宾汀步石与墙根细碎野花簇
 
+const Bug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
+
 var enabled: bool = true
 var active_summary: String = "0处"
 var active_count: int = 0
+var cam_pitch_deg: float = -28.5
+var cam_yaw_deg: float = 0.0
 
 var _anim_birds: Array[Node3D] = []
 var _anim_cats: Array[Node3D] = []
 var _time: float = 0.0
 
 static var _chem_mesh_cache: Dictionary = {}
+
+
+func sync_to_camera(pitch_deg: float, yaw_deg: float) -> void:
+	cam_pitch_deg = pitch_deg
+	cam_yaw_deg = yaw_deg
+
+
+func _resolve_cam_angles() -> Vector2:
+	if is_inside_tree() and get_viewport() != null:
+		var cam := get_viewport().get_camera_3d()
+		if cam != null:
+			var rot := cam.global_rotation_degrees
+			return Vector2(rot.x, rot.y)
+	return Vector2(cam_pitch_deg, cam_yaw_deg)
 
 
 func _process(delta: float) -> void:
@@ -29,8 +47,8 @@ func _process(delta: float) -> void:
 			var ph: float = _time * 3.4 + float(i) * 1.9
 			var hop: float = maxf(0.0, sin(ph * 0.85) - 0.72) * 0.16
 			bn.position.y = float(bn.get_meta("base_y", bn.position.y)) + hop
-			bn.rotation_degrees.z = sin(ph * 1.3) * 5.5
-			bn.rotation_degrees.y = float(bn.get_meta("base_yaw", 0.0)) + sin(ph * 0.6) * 14.0
+			var base_yaw_r := deg_to_rad(float(bn.get_meta("base_yaw", 0.0)))
+			Bug3D.animate_bug_3d(bn, _time, float(i) * 1.9, base_yaw_r + sin(ph * 0.55) * 0.22, hop > 0.035)
 
 	for j in range(_anim_cats.size()):
 		var cn: Node3D = _anim_cats[j]
@@ -121,20 +139,14 @@ func rebuild_for_scene(scene_loader: ValleySceneLoader, catalog: ValleyCatalog, 
 				elif bid == "in_window_daybed_bench":
 					cat_spots.append({"pos": lxf * Vector3(1.02, 0.72, 0.08), "yaw": -20.0})
 
-	for pi in range(mini(perch_spots.size(), 3)):
+	for pi in range(mini(perch_spots.size(), 1)):
 		var ps: Dictionary = perch_spots[pi]
 		var b_node: Node3D = _spawn_pixel_songbird(catalog, ps["pos"], float(ps["yaw"]), pi % 2 == 1, play_pop)
 		_anim_birds.append(b_node)
 		n_birds += 1
 
-	for ci in range(mini(cat_spots.size(), 2)):
-		var cs: Dictionary = cat_spots[ci]
-		var cp: Vector3 = cs["pos"]
-		if not scene_loader.is_indoor_scene:
-			cp = _snap_to_ground(scene_loader, cp)
-		var c_node: Node3D = _spawn_sleeping_calico_cat(catalog, cp, float(cs["yaw"]), play_pop)
-		_anim_cats.append(c_node)
-		n_cats += 1
+	# Sleeping calico cat spawning deferred from world scenes for now.
+	var _unused_cat_spots := cat_spots
 
 	for br in bench_records:
 		if n_books >= 2:
@@ -251,24 +263,15 @@ func rebuild_for_isle_outdoor(tile_map: Variant, building_footprints: Array[Vect
 			lantern_positions.append(pw + Vector3(-3.8, 0.0, 2.8))
 			lantern_positions.append(pw + Vector3(3.8, 0.0, 2.8))
 
-	for pi in range(mini(perch_spots.size(), 2)):
+	for pi in range(mini(perch_spots.size(), 1)):
 		var ps := perch_spots[pi]
 		var bn := _spawn_pixel_songbird(catalog, ps["pos"] as Vector3, float(ps["yaw"]), pi % 2 == 1, false)
 		_anim_birds.append(bn)
 		n_birds += 1
 
-	for ci in range(mini(cat_spots.size(), 1)):
-		var cs := cat_spots[ci]
-		var cp := cs["pos"] as Vector3
-		var blocked := false
-		for fp in building_footprints:
-			if absf(cp.x - fp.x) < fp.z and absf(cp.z - fp.y) < fp.w:
-				blocked = true
-				break
-		if not blocked:
-			var cn := _spawn_sleeping_calico_cat(catalog, cp, float(cs["yaw"]), false)
-			_anim_cats.append(cn)
-			n_cats += 1
+	# Sleeping calico cat spawning deferred from outdoor world scenes for now.
+	var _unused_outdoor_cats := cat_spots
+	var _unused_outdoor_fps := building_footprints
 
 	for br in bench_spots:
 		if n_books >= 2:
@@ -343,10 +346,8 @@ func rebuild_for_isle_indoor(room_items: Array, catalog: ValleyCatalog, db: Vari
 		if is_seat:
 			seat_pts.append({"pos": wp, "yaw": float(rot)})
 
-	if has_cat_spot:
-		var cn := _spawn_sleeping_calico_cat(catalog, cat_pos, cat_yaw, false)
-		_anim_cats.append(cn)
-		n_cats += 1
+	# Sleeping calico cat spawning deferred from indoor scenes for now.
+	has_cat_spot = false
 
 	for srec in seat_pts:
 		if n_books >= 1:
@@ -400,20 +401,18 @@ func _instantiate_cached_chem_node(catalog: ValleyCatalog, mesh: ArrayMesh, pos:
 
 
 func _spawn_pixel_songbird(catalog: ValleyCatalog, pos: Vector3, yaw_deg: float, robin_variant: bool, play_pop: bool) -> Node3D:
-	var key: String = "bird_robin" if robin_variant else "bird_teal"
-	var mesh: ArrayMesh = _chem_mesh_cache.get(key, null)
-	if mesh == null:
-		var ctx: UgcProceduralAssetBuilder.BuildCtx = UgcProceduralAssetBuilder.BuildCtx.new(catalog)
-		var wing_r: String = "fabric_teal" if not robin_variant else "wood_cedar"
-		var breast_r: String = "fabric_cream" if not robin_variant else "fabric_coral"
-		UgcProceduralAssetBuilder.add_foliage_puff(ctx, Vector3(0.14, 0.12, 0.17), Vector3(0.0, 0.14, 0.0), wing_r, "palette", 1, 0.3)
-		UgcProceduralAssetBuilder.add_foliage_puff(ctx, Vector3(0.11, 0.09, 0.12), Vector3(0.0, 0.11, 0.05), breast_r, "palette", 0, 0.7)
-		UgcProceduralAssetBuilder.add_foliage_puff(ctx, Vector3(0.10, 0.10, 0.10), Vector3(0.0, 0.24, 0.10), wing_r, "palette", 1, 1.1)
-		UgcProceduralAssetBuilder.add_tapered_limb(ctx, 0.035, 0.008, Vector3(0.0, 0.23, 0.18), Vector3(0.0, 0.22, 0.28), "fabric_ochre", 5)
-		UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.04, 0.18), Vector3(0.0, 0.18, -0.18), wing_r, 0.01, Vector3(22.0, 0.0, 0.0))
-		mesh = _commit_ctx_to_mesh(ctx)
-		_chem_mesh_cache[key] = mesh
-	return _instantiate_cached_chem_node(catalog, mesh, pos, yaw_deg, play_pop)
+	var aid: String = "ambient_songbird_robin" if robin_variant else "ambient_songbird_bluebird"
+	var root := Bug3D.build_songbird_node(aid, catalog, false)
+	root.position = pos
+	root.rotation_degrees.y = yaw_deg
+	root.set_meta("base_y", pos.y)
+	root.set_meta("base_yaw", yaw_deg)
+	add_child(root)
+	if play_pop:
+		root.scale = Vector3.ONE * 0.05
+		var tw: Tween = create_tween()
+		tw.tween_property(root, "scale", Vector3.ONE, 0.24).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
+	return root
 
 
 func _spawn_sleeping_calico_cat(catalog: ValleyCatalog, pos: Vector3, yaw_deg: float, play_pop: bool) -> Node3D:

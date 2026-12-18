@@ -12,6 +12,8 @@ const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_
 const IsleInteriorWalkScript = preload("res://scripts/isle/world/isle_interior_walk.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
+const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const ValleyCurtainsScript = preload("res://scripts/valley_curtains.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 const UgcContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
@@ -31,6 +33,7 @@ var home: IsleHomeScript = null
 var outdoor_root: Node3D = null
 var player_actor: ValleyResidentActor = null
 var player_controller: Node = null
+var _critter_anim_time: float = 0.0
 var camera_rig: Node = null
 
 var is_active: bool = false
@@ -590,6 +593,22 @@ func _sync_indoor_2d_billboards() -> void:
 			IsleCritterSpriteForgeScript.sync_billboard_to_camera(fn, pitch_d, yaw_d)
 
 
+func _tick_indoor_3d_critters() -> void:
+	var c_idx := 0
+	for uid_v in _furniture_nodes.keys():
+		var fn := _furniture_nodes[uid_v] as Node3D
+		if fn == null or not is_instance_valid(fn):
+			continue
+		if fn.has_meta("live_sea_3d"):
+			IsleCritterSea3D.animate_sea_3d(fn.get_meta("live_sea_3d") as Node3D, _critter_anim_time, float(c_idx) * 1.41)
+		elif fn.has_meta("live_bug_3d"):
+			var lb := fn.get_meta("live_bug_3d") as Node3D
+			var b_kind := String(lb.get_meta("critter_kind", "beetle")) if (lb != null and is_instance_valid(lb)) else "beetle"
+			var b_fly := (b_kind in ["butterfly", "dragonfly", "bee", "firefly"])
+			IsleCritterBug3D.animate_bug_3d(lb, _critter_anim_time, float(c_idx) * 1.41, NAN, b_fly, false, "idle")
+		c_idx += 1
+
+
 func pick_window_hit_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
 	## 3D ray picking against mounted interior windows (back / left / right walls) for interactive curtains.
 	var wins: Array = current_spec.get("windows", []) as Array
@@ -676,7 +695,9 @@ func refresh_indoor_motes() -> void:
 func tick(delta: float) -> void:
 	if not is_active or player_actor == null:
 		return
+	_critter_anim_time += delta
 	_sync_indoor_2d_billboards()
+	_tick_indoor_3d_critters()
 	tick_lighting(_effective_render_hour())
 	_tick_indoor_hearths(delta)
 	if _entry_cooldown_s > 0.0:

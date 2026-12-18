@@ -11,6 +11,9 @@ const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboard
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const IsleCritter3DSculpt = preload("res://scripts/isle/world/isle_critter_3d_sculpt.gd")
+const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
+const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
@@ -122,6 +125,7 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleCo
 	catalog = p_catalog
 	db = p_db
 	if catalog != null:
+		IsleCritter3DSculpt.register_catalog(catalog)
 		_mat_palette = catalog.get_surface_material("palette", "warm", {}, false)
 	_mat_line = StandardMaterial3D.new()
 	_mat_line.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
@@ -176,6 +180,8 @@ func sync_npcs_to_camera(pitch_deg: float, yaw_deg: float) -> void:
 		var an := arc.get("node", null) as Node3D
 		if an != null and is_instance_valid(an) and an.has_meta("critter_2d_billboard"):
 			IsleCritterSpriteForgeScript.sync_billboard_to_camera(an, pitch_deg, yaw_deg)
+	if _context_chemistry != null and is_instance_valid(_context_chemistry) and _context_chemistry.has_method("sync_to_camera"):
+		_context_chemistry.sync_to_camera(pitch_deg, yaw_deg)
 
 
 func get_npc_actor(npc_id: String) -> ValleyResidentActor:
@@ -2179,12 +2185,9 @@ func _process(delta: float) -> void:
 			var u_s := 1.0 - (_terraform_cursor_shake_t / 0.22)
 			cur_p.x += sin(u_s * 44.0) * 0.085 * (1.0 - u_s)
 		_terraform_cursor.position = cur_p
-	if _otter_node != null and is_instance_valid(_otter_node) and _otter_node.visible:
-		_otter_node.position.y = IsleTileMapScript.WATER_SURFACE_Y - 0.04 + sin(_time_acc * 2.1) * 0.042
-		_otter_node.rotation.z = sin(_time_acc * 1.35) * 0.05
-		var tp := _otter_node.get_node_or_null("TailPivot") as Node3D
-		if tp != null:
-			tp.rotation.x = sin(_time_acc * 3.1) * 0.12
+	# Sea otter world visual deferred per creature direction; keep diving gameplay state intact.
+	if _otter_node != null and is_instance_valid(_otter_node):
+		_otter_node.visible = false
 	# M6: Gentle breeze sway on planted cliff-edge Lily of the Valley stems!
 	if not _lily_pivots.is_empty():
 		var keep_l: Array[Dictionary] = []
@@ -2267,6 +2270,20 @@ func _process(delta: float) -> void:
 				ws["t"] = wt
 				keep_w.append(ws)
 		_wish_stars = keep_w
+	if not _prop_nodes.is_empty():
+		var p_idx := 0
+		for pid_k in _prop_nodes.keys():
+			var pn := _prop_nodes[pid_k] as Node3D
+			if pn == null or not is_instance_valid(pn):
+				continue
+			if pn.has_meta("live_sea_3d"):
+				IsleCritterSea3D.animate_sea_3d(pn.get_meta("live_sea_3d") as Node3D, _time_acc, float(p_idx) * 1.37)
+			elif pn.has_meta("live_bug_3d"):
+				var lb := pn.get_meta("live_bug_3d") as Node3D
+				var b_kind := String(lb.get_meta("critter_kind", "beetle")) if (lb != null and is_instance_valid(lb)) else "beetle"
+				var b_fly := (b_kind in ["butterfly", "dragonfly", "bee", "firefly"])
+				IsleCritterBug3D.animate_bug_3d(lb, _time_acc, float(p_idx) * 1.37, NAN, b_fly, false, "idle")
+			p_idx += 1
 	if not _shake_anims.is_empty():
 		var done: Array = []
 		for pid in _shake_anims.keys():
@@ -3284,13 +3301,13 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				if is_sw:
 					bn = Node3D.new()
 					bn.name = "WaspSwarm_" + String(uid)
-					bn.set_meta("critter_2d_billboard", true)
+					bn.set_meta("critter_3d", true)
 					for wi in range(3):
-						var wsub := IsleCritterSpriteForgeScript.build_world_billboard_node(bug_id_s, db, "", {}, 1.04, _last_cam_pitch, _last_cam_yaw)
+						var wsub := IsleCritterBug3D.build_bug_node(bug_id_s, bdef, catalog, true)
 						wsub.name = "Wasp_%d" % wi
 						bn.add_child(wsub)
 				else:
-					bn = IsleCritterSpriteForgeScript.build_world_billboard_node(bug_id_s, db, "", {}, 1.04, _last_cam_pitch, _last_cam_yaw)
+					bn = IsleCritterBug3D.build_bug_node(bug_id_s, bdef, catalog, true)
 				# Soft ground-projected contact shadow disc beneath airborne bugs (matching resident_shadow_disc.gdshader!)
 				if _bug_shadow_shader == null and ResourceLoader.exists("res://shaders/resident_shadow_disc.gdshader"):
 					_bug_shadow_shader = load("res://shaders/resident_shadow_disc.gdshader") as Shader
@@ -3321,13 +3338,22 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 						continue
 					var ang := _time_acc * 14.0 + float(sw_idx) * TAU / 3.0
 					wc.position = Vector3(cos(ang) * 0.34, sin(_time_acc * 19.0 + float(sw_idx)) * 0.16, sin(ang) * 0.34)
-					IsleCritterSpriteForgeScript.animate_world_bug_2d(wc, _time_acc * 1.8, float(sw_idx), _last_cam_pitch, _last_cam_yaw)
+					IsleCritterBug3D.animate_bug_3d(wc, _time_acc * 1.4, float(sw_idx), -ang, true)
 					sw_idx += 1
 			else:
 				var ai_b := String(b.get("ai_state", "idle"))
 				if ai_b == "threat":
-					node_b.position.y += absf(sin(_time_acc * 12.0)) * 0.14
-				IsleCritterSpriteForgeScript.animate_world_bug_2d(node_b, _time_acc, float(b.get("phase", 0.0)), _last_cam_pitch, _last_cam_yaw)
+					node_b.position.y += absf(sin(_time_acc * 12.0)) * 0.08
+				var mv := Vector2(b_pos.x - prev_p.x, b_pos.z - prev_p.z)
+				var is_mv := (mv.length_squared() > 0.00008 or ai_b == "chase")
+				var h_yaw := float(node_b.get_meta("heading_yaw", 0.45))
+				if mv.length_squared() > 0.00008:
+					h_yaw = lerp_angle(h_yaw, atan2(mv.x, mv.y), 0.22)
+					node_b.set_meta("heading_yaw", h_yaw)
+				var hab_b := String(b.get("habitat", "flying"))
+				var kind_b := String(node_b.get_meta("critter_kind", "beetle"))
+				var is_fly := (hab_b in ["flying", "water_surface"]) or (kind_b in ["butterfly", "dragonfly", "bee", "firefly"])
+				IsleCritterBug3D.animate_bug_3d(node_b, _time_acc, float(b.get("phase", 0.0)), h_yaw, is_fly, is_mv, ai_b)
 			var b_shadow := node_b.get_node_or_null("BugShadowDisc") as MeshInstance3D
 			if b_shadow != null:
 				var gy_bug := tile_map.world_surface_y(node_b.position.x, node_b.position.z)
@@ -3375,58 +3401,108 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 		if _balloon_shadow != null and is_instance_valid(_balloon_shadow): _balloon_shadow.visible = false
 
 
+func _make_flat_shadow_poly_mesh(pts_xz: Array, col: Color, y_thick: float = 0.04) -> MeshInstance3D:
+	## Smooth organic horizontal silhouette mesh for underwater fish shadows (zero boxy rectangles!).
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n := pts_xz.size()
+	if n >= 3:
+		var ctr := Vector2.ZERO
+		for v in pts_xz:
+			ctr += v as Vector2
+		ctr /= float(n)
+		for i in range(n):
+			var a: Vector2 = pts_xz[i] as Vector2
+			var b: Vector2 = pts_xz[(i + 1) % n] as Vector2
+			st.set_normal(Vector3.UP)
+			st.add_vertex(Vector3(ctr.x, y_thick, ctr.y))
+			st.add_vertex(Vector3(b.x, y_thick, b.y))
+			st.add_vertex(Vector3(a.x, y_thick, a.y))
+	var mi := MeshInstance3D.new()
+	mi.mesh = st.commit()
+	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var m := StandardMaterial3D.new()
+	m.albedo_color = Color(maxf(col.r, 0.14), maxf(col.g, 0.12), maxf(col.b, 0.14), col.a)
+	m.roughness = 0.95
+	m.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	m.cull_mode = BaseMaterial3D.CULL_DISABLED
+	if col.a < 0.99:
+		m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	mi.material_override = m
+	return mi
+
+
 func _build_articulated_fish_shadow(sh_sz: int) -> Node3D:
-	## Authentic ACNH underwater fish shadow: unmistakable rounded head (+Z), tapered torso,
-	## pectoral side fins (sizes 4..7), articulated swishing caudal tail fin (-Z), and shark dorsal fin (size 7)!
+	## Authentic smooth streamline underwater fish shadow: organic teardrop body (+Z nose),
+	## graceful swept pectoral fins (sizes 4..7), articulated crescent caudal tail on TailPivot (-Z),
+	## and curved protruding dorsal fin breaking the water surface for Shadow Size 7 (Sharks)!
 	var fn := Node3D.new()
-	var sc := 1.12 + float(sh_sz - 1) * 0.24
-	var col_sh := Color(0.14, 0.24, 0.34, 1.0)
-	var col_fin := Color(0.18, 0.30, 0.40, 1.0)
+	var sc := 1.08 + float(sh_sz - 1) * 0.24
+	var col_sh := Color(0.14, 0.24, 0.34, 0.88)
+	var col_fin := Color(0.18, 0.30, 0.40, 0.80)
 
-	# Rounded head (+Z nose so players can read heading at a glance!)
-	var head := _make_box_mesh(Vector3(0.32 * sc, 0.08, 0.34 * sc), col_sh, true)
-	head.position = Vector3(0.0, 0.0, 0.28 * sc)
-	fn.add_child(head)
-	var snout := _make_box_mesh(Vector3(0.20 * sc, 0.07, 0.18 * sc), col_sh, true)
-	snout.position = Vector3(0.0, 0.0, 0.48 * sc)
-	fn.add_child(snout)
+	# Smooth organic tapered teardrop fish body (+Z = rounded snout, -Z = narrow tail stalk)
+	var body_pts := [
+		Vector2(0.0, 0.56 * sc),
+		Vector2(0.13 * sc, 0.46 * sc),
+		Vector2(0.20 * sc, 0.24 * sc),
+		Vector2(0.17 * sc, -0.04 * sc),
+		Vector2(0.08 * sc, -0.32 * sc),
+		Vector2(0.0, -0.36 * sc),
+		Vector2(-0.08 * sc, -0.32 * sc),
+		Vector2(-0.17 * sc, -0.04 * sc),
+		Vector2(-0.20 * sc, 0.24 * sc),
+		Vector2(-0.13 * sc, 0.46 * sc),
+	]
+	fn.add_child(_make_flat_shadow_poly_mesh(body_pts, col_sh, 0.03))
 
-	# Streamlined torso
-	var torso := _make_box_mesh(Vector3(0.28 * sc, 0.08, 0.48 * sc), col_sh, true)
-	torso.position = Vector3(0.0, 0.0, -0.06 * sc)
-	fn.add_child(torso)
-
-	# Subtle pectoral fins for medium/large shadows (4..7)
+	# Swept curved pectoral side fins for medium/large shadows (4..7)
 	if sh_sz >= 4:
 		for sx in [-1.0, 1.0]:
-			var pfin := _make_box_mesh(Vector3(0.18 * sc, 0.04, 0.14 * sc), col_fin, true)
-			pfin.position = Vector3(sx * 0.21 * sc, 0.0, 0.10 * sc)
-			pfin.rotation_degrees.y = sx * -28.0
-			fn.add_child(pfin)
+			var pfin_pts := [
+				Vector2(sx * 0.14 * sc, 0.20 * sc),
+				Vector2(sx * 0.36 * sc, 0.04 * sc),
+				Vector2(sx * 0.30 * sc, -0.06 * sc),
+				Vector2(sx * 0.14 * sc, 0.06 * sc),
+			]
+			fn.add_child(_make_flat_shadow_poly_mesh(pfin_pts, col_fin, 0.025))
 
-	# Articulated TailPivot + flared caudal fin (-Z)
+	# Articulated TailPivot + graceful crescent forked caudal fin (-Z)
 	var tpiv := Node3D.new()
 	tpiv.name = "TailPivot"
 	tpiv.position = Vector3(0.0, 0.0, -0.30 * sc)
 	fn.add_child(tpiv)
-	var ped := _make_box_mesh(Vector3(0.14 * sc, 0.07, 0.22 * sc), col_sh, true)
-	ped.position = Vector3(0.0, 0.0, -0.10 * sc)
-	tpiv.add_child(ped)
-	var fluke_l := _make_box_mesh(Vector3(0.14 * sc, 0.05, 0.24 * sc), col_fin, true)
-	fluke_l.position = Vector3(-0.07 * sc, 0.0, -0.26 * sc)
-	fluke_l.rotation_degrees.y = 22.0
-	tpiv.add_child(fluke_l)
-	var fluke_r := _make_box_mesh(Vector3(0.14 * sc, 0.05, 0.24 * sc), col_fin, true)
-	fluke_r.position = Vector3(0.07 * sc, 0.0, -0.26 * sc)
-	fluke_r.rotation_degrees.y = -22.0
-	tpiv.add_child(fluke_r)
+	var tail_pts := [
+		Vector2(0.0, 0.02 * sc),
+		Vector2(0.07 * sc, -0.06 * sc),
+		Vector2(0.22 * sc, -0.34 * sc),
+		Vector2(0.0, -0.20 * sc),
+		Vector2(-0.22 * sc, -0.34 * sc),
+		Vector2(-0.07 * sc, -0.06 * sc),
+	]
+	tpiv.add_child(_make_flat_shadow_poly_mesh(tail_pts, col_fin, 0.028))
 
-	# Protruding Shark Dorsal Fin breaking the water surface for Shadow Size 7!
+	# Swept triangular shark dorsal fin breaking the water surface for Shadow Size 7!
 	if sh_sz == 7:
-		var fin := _make_box_mesh(Vector3(0.08, 0.42, 0.30), Color(0.24, 0.30, 0.36))
-		fin.position = Vector3(0.0, 0.20, 0.04 * sc)
-		fin.rotation_degrees.x = -18.0
-		fn.add_child(fin)
+		var st_d := SurfaceTool.new()
+		st_d.begin(Mesh.PRIMITIVE_TRIANGLES)
+		var v0 := Vector3(0.0, 0.02, 0.24 * sc)
+		var v1 := Vector3(0.0, 0.44, -0.04 * sc)
+		var v2 := Vector3(0.0, 0.02, -0.14 * sc)
+		var v3 := Vector3(0.0, 0.22, -0.06 * sc)
+		for side_x in [-0.028, 0.028]:
+			var off := Vector3(side_x, 0.0, 0.0)
+			st_d.set_normal(Vector3(signf(side_x), 0.1, 0.0).normalized())
+			st_d.add_vertex(v0 + off); st_d.add_vertex(v1 + off); st_d.add_vertex(v3 + off)
+			st_d.add_vertex(v0 + off); st_d.add_vertex(v3 + off); st_d.add_vertex(v2 + off)
+		var fin_mi := MeshInstance3D.new()
+		fin_mi.mesh = st_d.commit()
+		var fm := StandardMaterial3D.new()
+		fm.albedo_color = Color(0.24, 0.30, 0.38)
+		fm.roughness = 0.85
+		fm.cull_mode = BaseMaterial3D.CULL_DISABLED
+		fin_mi.material_override = fm
+		fn.add_child(fin_mi)
 	return fn
 
 
@@ -3556,14 +3632,8 @@ func sync_m5_world_effects(diving: Variant, designs: Variant) -> void:
 	## Syncs floating 3D sea otter `otter_langzhe` & custom design 1.92x1.92m ground mats!
 	if _critters_root == null or tile_map == null:
 		return
-	if diving != null and bool(diving.get("otter_visible")):
-		if _otter_node == null or not is_instance_valid(_otter_node):
-			_otter_node = _build_sea_otter_node()
-			_critters_root.add_child(_otter_node)
-		var opos: Vector3 = diving.get("otter_active_pos") as Vector3
-		_otter_node.position = Vector3(opos.x, IsleTileMapScript.WATER_SURFACE_Y - 0.04, opos.z)
-		_otter_node.visible = true
-	elif _otter_node != null and is_instance_valid(_otter_node):
+	# Sea otter visual spawning deferred; keep custom ground design mats active.
+	if _otter_node != null and is_instance_valid(_otter_node):
 		_otter_node.visible = false
 
 	# Custom design ground mats (nearest-filtered 1.92x1.92m decals lying cleanly on grass/beach)
@@ -3612,39 +3682,10 @@ func sync_m5_world_effects(diving: Variant, designs: Variant) -> void:
 
 
 func _build_sea_otter_node() -> Node3D:
-	## Carbon §1.5: Sculpted 3D back-floating sea otter `otter_langzhe` holding a coral scallop!
+	## Deferred: sea otter visual is intentionally omitted from world rendering for now.
 	var root := Node3D.new()
 	root.name = "SeaOtterLangzhe"
-	var body := _make_palette_box(Vector3(0.60, 0.34, 1.04), "wood_cedar")
-	body.position = Vector3(0.0, 0.06, 0.0); root.add_child(body)
-	var belly := _make_palette_box(Vector3(0.44, 0.10, 0.72), "wall_cream")
-	belly.position = Vector3(0.0, 0.21, 0.04); root.add_child(belly)
-	var scarf := _make_palette_box(Vector3(0.54, 0.11, 0.46), "fabric_ochre")
-	scarf.position = Vector3(0.0, 0.16, -0.36); root.add_child(scarf)
-	var head := _make_palette_box(Vector3(0.48, 0.38, 0.44), "wood_cedar")
-	head.position = Vector3(0.0, 0.22, -0.56); head.rotation_degrees.x = 16.0; root.add_child(head)
-	for ex in [-0.23, 0.23]:
-		var ear := _make_palette_box(Vector3(0.10, 0.10, 0.08), "wood_dark")
-		ear.position = Vector3(ex, 0.35, -0.54); root.add_child(ear)
-	for wx in [-0.10, 0.10]:
-		var pad := _make_palette_box(Vector3(0.17, 0.12, 0.14), "fabric_cream")
-		pad.position = Vector3(wx, 0.27, -0.74); root.add_child(pad)
-	var nose := _make_palette_box(Vector3(0.10, 0.08, 0.08), "wood_dark")
-	nose.position = Vector3(0.0, 0.33, -0.78); root.add_child(nose)
-	for sx in [-0.14, 0.14]:
-		var eye := _make_box_mesh(Vector3(0.06, 0.06, 0.06), Color("#422A2D"))
-		eye.position = Vector3(sx, 0.35, -0.72); root.add_child(eye)
-	for px in [-0.17, 0.17]:
-		var paw := _make_palette_box(Vector3(0.13, 0.11, 0.22), "wood_dark")
-		paw.position = Vector3(px, 0.28, -0.05); paw.rotation_degrees.y = -22.0 if px < 0.0 else 22.0; root.add_child(paw)
-	var scal := _make_palette_box(Vector3(0.24, 0.08, 0.22), "fabric_coral")
-	scal.position = Vector3(0.0, 0.30, -0.05); root.add_child(scal)
-	var tail := _make_palette_box(Vector3(0.24, 0.10, 0.42), "wood_dark")
-	tail.name = "TailPivot"
-	tail.position = Vector3(0.0, 0.04, 0.66); root.add_child(tail)
-	for fx in [-0.21, 0.21]:
-		var foot := _make_palette_box(Vector3(0.16, 0.22, 0.09), "wood_dark")
-		foot.position = Vector3(fx, 0.15, 0.46); root.add_child(foot)
+	root.visible = false
 	return root
 
 

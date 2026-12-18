@@ -872,22 +872,36 @@ func _build_fish_shadow_node(cell: Vector2i, length_m: float, idx: int) -> Node3
 	vis.name = "FishVisual"
 	root.add_child(vis)
 
+	# Smooth organic tapered streamline fish shadow (zero sharp BoxMesh rectangles!)
+	var pts := [
+		Vector2(0.0, length_m * 0.56),
+		Vector2(length_m * 0.16, length_m * 0.40),
+		Vector2(length_m * 0.22, length_m * 0.14),
+		Vector2(length_m * 0.14, -length_m * 0.16),
+		Vector2(length_m * 0.06, -length_m * 0.42),
+		Vector2(length_m * 0.22, -length_m * 0.68),
+		Vector2(0.0, -length_m * 0.54),
+		Vector2(-length_m * 0.22, -length_m * 0.68),
+		Vector2(-length_m * 0.06, -length_m * 0.42),
+		Vector2(-length_m * 0.14, -length_m * 0.16),
+		Vector2(-length_m * 0.22, length_m * 0.14),
+		Vector2(-length_m * 0.16, length_m * 0.40),
+	]
+	var st := SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var n := pts.size()
+	for i in range(n):
+		var a: Vector2 = pts[i] as Vector2
+		var b: Vector2 = pts[(i + 1) % n] as Vector2
+		st.set_normal(Vector3.UP)
+		st.add_vertex(Vector3(0.0, 0.03, 0.0))
+		st.add_vertex(Vector3(b.x, 0.03, b.y))
+		st.add_vertex(Vector3(a.x, 0.03, a.y))
 	var body := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(length_m * 0.42, 0.06, length_m)
-	body.mesh = bm
+	body.mesh = st.commit()
 	body.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	body.material_override = _mat_water_shadow
 	vis.add_child(body)
-
-	var tail := MeshInstance3D.new()
-	var tm := BoxMesh.new()
-	tm.size = Vector3(length_m * 0.52, 0.05, length_m * 0.34)
-	tail.mesh = tm
-	tail.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-	tail.material_override = _mat_water_shadow
-	tail.position = Vector3(0.0, 0.0, -length_m * 0.62)
-	vis.add_child(tail)
 
 	var sb := StaticBody3D.new()
 	sb.collision_layer = ValleyPhysicsContract.LAYER_INTERACTIVE_DEVICE

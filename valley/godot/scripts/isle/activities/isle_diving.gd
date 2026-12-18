@@ -17,7 +17,8 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleDiyScript = preload("res://scripts/isle/activities/isle_diy.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
-const MAX_ACTIVE_SHADOWS: int = 10
+const MAX_ACTIVE_SHADOWS: int = 5
+const MIN_SEA_SPACING_CELLS: float = 4.5
 const MAX_CAUGHT_PER_DAY: int = 256
 const MAX_SERIAL_PER_HOUR: int = 64
 const PEARL_CHANCE_PCT: int = 8 # 8% spawn chance for a rare Natural Pearl!
@@ -226,7 +227,19 @@ func refresh_nearby_spawns(
 	var rng := IsleRngScript.for_stream(world_seed, "sea_place", gate_dk, "%d_%d" % [hour, _next_serial])
 	rng.shuffle(candidates)
 	var ci := 0
-	while active_spawns.size() < MAX_ACTIVE_SHADOWS and _next_serial < MAX_SERIAL_PER_HOUR and ci < candidates.size():
+	var added := 0
+	var max_add := 3 if active_spawns.is_empty() else 1
+	while active_spawns.size() < MAX_ACTIVE_SHADOWS and added < max_add and _next_serial < MAX_SERIAL_PER_HOUR and ci < candidates.size():
+		var cell := candidates[ci]
+		ci += 1
+		var too_close := false
+		for ex_v in active_spawns.values():
+			var ec: Vector2i = (ex_v as Dictionary).get("cell", Vector2i(-99, -99)) as Vector2i
+			if Vector2(cell - ec).length() < MIN_SEA_SPACING_CELLS:
+				too_close = true
+				break
+		if too_close:
+			continue
 		var ser := _next_serial
 		_next_serial += 1
 		var sid := "%d:%d:%d" % [gate_dk, hour, ser]
@@ -235,8 +248,6 @@ func refresh_nearby_spawns(
 		var spec := derive_spawn_spec(world_seed, gate_dk, hour, ser, db, hemisphere, month)
 		if spec.is_empty():
 			continue
-		var cell := candidates[ci]
-		ci += 1
 		var wp := sea_field.tile_map.cell_center_world(cell.x, cell.y)
 		wp.y = IsleTileMapScript.WATER_SURFACE_Y
 		active_spawns[sid] = {
@@ -251,6 +262,7 @@ func refresh_nearby_spawns(
 			"vel_xz": Vector2.ZERO,
 			"phase": rng.randf_range(0.0, TAU),
 		}
+		added += 1
 
 
 func tick_shadows(delta: float, player_pos: Vector3, player_fast: bool, player_diving: bool, sea_field: IsleSeaFieldScript) -> void:

@@ -10,6 +10,11 @@ class_name IsleCritterSpriteForge
 ##      100% consistent with ValleyResidentActor!).
 
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const Px = preload("res://scripts/isle/world/isle_critter_pixel_canvas.gd")
+const FishArt = preload("res://scripts/isle/world/isle_critter_fish_art.gd")
+const BugArt = preload("res://scripts/isle/world/isle_critter_bug_art.gd")
+const SeaArt = preload("res://scripts/isle/world/isle_critter_sea_art.gd")
+const FaunaArt = preload("res://scripts/isle/world/isle_critter_fauna_art.gd")
 const RESIDENT_SPRITE_SHADER_PATH := "res://shaders/resident_sprite3d.gdshader"
 
 const SPRITE_PX: int = 32
@@ -103,484 +108,52 @@ static func _apply_warm_outline(img: Image) -> Image:
 	return out
 
 
-static func _fish_profile_for_id(fish_id: String, fdef: Dictionary) -> Dictionary:
-	var prof := String(fdef.get("body_profile", "")).strip_edges().to_lower()
-	var fin := String(fdef.get("fin_style", "")).strip_edges().to_lower()
-	var pat := String(fdef.get("pattern_type", "")).strip_edges().to_lower()
-	if prof.is_empty():
-		match fish_id:
-			"fish_koi":
-				prof = "koi"; fin = "flowing"; pat = "koi_calico"
-			"fish_goldfish":
-				prof = "goldfish"; fin = "veil"; pat = "shimmer"
-			"fish_clownfish":
-				prof = "plump"; fin = "rounded"; pat = "clown_bands"
-			"fish_red_snapper", "fish_carp", "fish_crucian_carp":
-				prof = "broad"; fin = "fan"; pat = "scales"
-			"fish_killifish":
-				prof = "tiny"; fin = "delicate"; pat = "shimmer"
-			"fish_great_white_shark":
-				prof = "shark"; fin = "shark"; pat = "countershade"
-			"fish_blue_marlin":
-				prof = "billfish"; fin = "sail"; pat = "striped"
-			"fish_oarfish":
-				prof = "oarfish"; fin = "ribbon"; pat = "crest"
-			"fish_loach":
-				prof = "eel"; fin = "rounded"; pat = "mottled"
-			"fish_olive_flounder":
-				prof = "flatfish"; fin = "fringe"; pat = "mottled"
-			"fish_squid":
-				prof = "squid"; fin = "mantle"; pat = "shimmer"
-			"fish_sea_butterfly":
-				prof = "sea_butterfly"; fin = "wings"; pat = "glow"
-			"fish_frog":
-				prof = "frog"; fin = "none"; pat = "spotted"
-			"fish_crawfish":
-				prof = "crawfish"; fin = "pincer"; pat = "banded"
-			"fish_yellow_perch":
-				prof = "sleek"; fin = "forked"; pat = "tiger_bars"
-			"fish_golden_trout", "fish_char", "fish_cherry_salmon":
-				prof = "streamlined"; fin = "forked"; pat = "trout_dots"
-			"fish_sturgeon", "fish_coelacanth":
-				prof = "sturgeon"; fin = "lobed"; pat = "scutes"
-			"fish_tuna", "fish_dorado", "fish_arapaima", "fish_stringfish", "fish_salmon":
-				prof = "torpedo"; fin = "forked"; pat = "lateral_stripe"
-			_:
-				prof = "sleek"; fin = "forked"; pat = "shimmer"
-	return {"profile": prof, "fin": fin, "pattern": pat}
+static func get_preferred_canvas_px(item_id: String, db: IsleContentDBScript = null, for_world: bool = false) -> int:
+	## Dynamic species-tier pixel canvas sizing:
+	##   - Giant fish (Oarfish 56px, Shark 52px, Marlin/Arapaima/Sturgeon 48px, Tuna/Coelacanth 44px, Large 40px)
+	##   - Giant sea creatures (Spider Crab 46px, King Crab/Giant Clam 44px, Large 36..38px)
+	##   - Giant bugs (Atlas Moth/Birdwing 42px, Banded Dragonfly 40px, Stags/Tarantula 36px)
+	##   - Compact chibi world proportions for flying bugs (20..30px) & songbirds (22px), while keeping
+	##     standard UI sprites crisp 32x32 and ambient fauna at 32x32 UI / natural world scale.
+	var cat := db.get_item_category(item_id) if db != null else ""
+	if cat == "fish" or item_id.begins_with("fish_"):
+		var fdef := db.get_fish(item_id) if db != null else {}
+		var base_px := FishArt.preferred_canvas_px(item_id, fdef)
+		if for_world and base_px == 32:
+			var sh := int(fdef.get("shadow", 2))
+			if sh <= 1:
+				return 24
+			if sh == 2:
+				return 28
+		return base_px
+	if cat == "bug" or item_id.begins_with("bug_"):
+		return BugArt.preferred_canvas_px(item_id, for_world)
+	if cat == "sea" or item_id.begins_with("sea_"):
+		var sdef := db.get_sea_creature(item_id) if db != null else {}
+		return SeaArt.preferred_canvas_px(item_id, sdef)
+	if item_id.begins_with("ambient_songbird"):
+		return 22 if for_world else 32
+	return SPRITE_PX
 
 
-static func render_fish_image(fish_id: String, fdef: Dictionary, variant_override: String = "", item_meta: Dictionary = {}) -> Image:
-	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0.0, 0.0, 0.0, 0.0))
-
-	var base_c := _safe_col(Color.html(String(fdef.get("color", "#7CA4B4"))))
-	var v_key := variant_override.strip_edges().to_lower()
-	if v_key.is_empty() or v_key == "default":
-		v_key = String(item_meta.get("pattern_variant", "normal")).strip_edges().to_lower()
-	var color_shift := float(item_meta.get("color_shift", 0.0))
-	if absf(color_shift) > 0.001:
-		base_c = _safe_col(Color.from_hsv(fposmod(base_c.h + color_shift, 1.0), clampf(base_c.s, 0.16, 0.86), clampf(base_c.v, 0.28, 0.94)))
-
-	# Authentic ValleyFishGenerator 5-variant palette remaps!
-	match v_key:
-		"albino":
-			base_c = Color("#F4ECE0")
-		"melanistic":
-			base_c = Color("#42495A")
-		"gold":
-			base_c = Color("#F0C44A")
-
-	var hi_c := _safe_col(base_c.lightened(0.24))
-	var dark_c := _safe_col(base_c.darkened(0.24))
-	var belly_c := Color("#FAF0E4") if v_key == "albino" else (Color("#6C768C") if v_key == "melanistic" else (Color("#FFF4CA") if v_key == "gold" else _safe_col(base_c.lightened(0.42))))
-	var fin_c := Color("#F4B6BE") if v_key == "albino" else (Color("#586278") if v_key == "melanistic" else (Color("#E69C38") if v_key == "gold" else _safe_col(base_c.lerp(Color("#FAF0D4"), 0.25))))
-
-	var spec := _fish_profile_for_id(fish_id, fdef)
-	var prof := String(spec["profile"])
-	var pat := String(spec["pattern"])
-	var body_sc := clampf(float(item_meta.get("body_scale_ratio", 1.0)), 0.86, 1.14)
-	var fin_sc := clampf(float(item_meta.get("fin_scale_ratio", 1.0)), 0.86, 1.18)
-
-	# Fish face RIGHT (+x = nose, -x = tail) for crisp iconic game-atlas readability!
-	match prof:
-		"frog":
-			_fill_ellipse(img, 16.0, 19.0, 8.5, 6.5, base_c, hi_c, Color("#EAE4B8"))
-			_fill_ellipse(img, 12.0, 12.0, 3.0, 2.8, base_c, hi_c, base_c)
-			_fill_ellipse(img, 20.0, 12.0, 3.0, 2.8, base_c, hi_c, base_c)
-			_fill_rect_px(img, 8, 22, 4, 4, dark_c)
-			_fill_rect_px(img, 20, 22, 4, 4, dark_c)
-			_fill_rect_px(img, 11, 11, 2, 2, EYE_DARK); _put_px(img, 11, 11, EYE_SHINE)
-			_fill_rect_px(img, 19, 11, 2, 2, EYE_DARK); _put_px(img, 19, 11, EYE_SHINE)
-			_draw_line_px(img, 13, 18, 19, 18, dark_c)
-		"crawfish":
-			_fill_ellipse(img, 17.0, 16.5, 7.5, 4.2, base_c, hi_c, belly_c)
-			_fill_rect_px(img, 7, 14, 5, 5, dark_c)
-			_fill_rect_px(img, 4, 12, 4, 3, fin_c); _fill_rect_px(img, 4, 18, 4, 3, fin_c)
-			# Twin raised pincers
-			_draw_line_px(img, 22, 14, 27, 10, base_c); _fill_rect_px(img, 26, 8, 3, 3, hi_c)
-			_draw_line_px(img, 22, 18, 27, 22, base_c); _fill_rect_px(img, 26, 21, 3, 3, hi_c)
-			_draw_line_px(img, 23, 13, 28, 7, dark_c)
-			_put_px(img, 22, 15, EYE_DARK); _put_px(img, 22, 14, EYE_SHINE)
-		"squid":
-			# Pointed mantle on left/top + trailing tentacles to bottom-right
-			_fill_ellipse(img, 12.5, 13.5, 7.8, 5.2, base_c, hi_c, belly_c)
-			for i_f in range(4):
-				_draw_line_px(img, 5 + i_f, 10 - i_f / 2, 8 + i_f, 13, fin_c)
-				_draw_line_px(img, 5 + i_f, 17 + i_f / 2, 8 + i_f, 14, fin_c)
-			for ti in range(5):
-				var ty := 11 + ti * 2
-				_draw_line_px(img, 19, ty, 27 - (ti % 2) * 2, ty + (ti - 2), fin_c)
-			_fill_rect_px(img, 17, 12, 2, 2, EYE_DARK); _put_px(img, 17, 12, EYE_SHINE)
-		"sea_butterfly":
-			_fill_ellipse(img, 16.0, 17.0, 4.2, 8.2, base_c, hi_c, belly_c)
-			_fill_ellipse(img, 16.0, 15.0, 2.0, 3.0, Color("#F28894"), Color("#FFAAB4"), Color("#D86878"))
-			_fill_ellipse(img, 9.0, 14.0, 5.2, 3.2, hi_c, Color("#E4F6FF"), base_c)
-			_fill_ellipse(img, 23.0, 14.0, 5.2, 3.2, hi_c, Color("#E4F6FF"), base_c)
-			_put_px(img, 14, 9, hi_c); _put_px(img, 18, 9, hi_c)
-		"oarfish":
-			# Sinuous silver ribbon + blazing vermilion dorsal crest!
-			for x_o in range(4, 27):
-				var wy := 16.5 + sin(float(x_o) * 0.42) * 3.4
-				var yi := int(round(wy))
-				_fill_rect_px(img, x_o, yi - 2, 1, 5, Color("#E4ECF2") if v_key == "normal" else base_c)
-				_put_px(img, x_o, yi - 3, Color("#E65448") if v_key == "normal" else fin_c)
-				if x_o % 4 == 0:
-					_put_px(img, x_o, yi - 4, Color("#F06858") if v_key == "normal" else fin_c)
-			# Crown plumes at head
-			_draw_line_px(img, 24, 13, 27, 8, Color("#E65448"))
-			_draw_line_px(img, 25, 14, 28, 10, Color("#F27864"))
-			_fill_rect_px(img, 24, 15, 2, 2, EYE_DARK); _put_px(img, 24, 15, EYE_SHINE)
-		"flatfish":
-			_fill_ellipse(img, 16.5, 16.0, 10.0, 7.8, base_c, hi_c, dark_c)
-			_fill_rect_px(img, 4, 13, 4, 6, fin_c)
-			for sp in [[12, 13], [16, 12], [19, 17], [14, 19], [10, 17], [21, 14]]:
-				_fill_rect_px(img, int(sp[0]), int(sp[1]), 2, 2, dark_c)
-			_fill_rect_px(img, 22, 13, 2, 2, EYE_DARK); _put_px(img, 22, 13, EYE_SHINE)
-			_put_px(img, 21, 16, EYE_DARK)
-		"shark":
-			# Iconic Great White Shark: tall dorsal fin, asymmetric crescent tail, gill slits, pale belly!
-			_fill_ellipse(img, 17.5, 16.5, 9.5, 4.8, base_c, hi_c, Color("#EDF2F5"))
-			# Tall triangular dorsal fin
-			for dy_s in range(6):
-				_fill_rect_px(img, 14 + dy_s / 2, 7 + dy_s, 5 - dy_s / 2, 1, dark_c if dy_s < 2 else base_c)
-			# Asymmetric shark caudal tail
-			_draw_line_px(img, 8, 16, 3, 9, dark_c); _draw_line_px(img, 9, 16, 4, 10, base_c)
-			_draw_line_px(img, 8, 16, 4, 21, base_c); _draw_line_px(img, 9, 16, 5, 20, belly_c)
-			# Pectoral fin + gills
-			_draw_line_px(img, 17, 20, 13, 24, dark_c); _draw_line_px(img, 18, 20, 14, 24, base_c)
-			for gx in [19, 20, 21]:
-				_draw_line_px(img, gx, 15, gx, 18, dark_c)
-			_fill_rect_px(img, 23, 14, 2, 2, EYE_DARK); _put_px(img, 23, 14, EYE_SHINE)
-			_draw_line_px(img, 23, 19, 26, 18, dark_c)
-		"billfish":
-			# Blue Marlin: sleek torpedo + tall sweeping sail dorsal + long sharp sword bill!
-			_fill_ellipse(img, 15.0, 17.5, 8.2, 3.6, base_c, hi_c, belly_c)
-			_draw_line_px(img, 22, 16, 29, 15, dark_c); _draw_line_px(img, 22, 17, 28, 16, hi_c)
-			# Tall sailfin
-			for sx_b in range(9, 21):
-				var sh_b := 6 if sx_b > 13 else (sx_b - 7)
-				_draw_line_px(img, sx_b, 14, sx_b, maxi(7, 14 - sh_b), fin_c if sx_b % 2 == 0 else hi_c)
-			# Forked crescent tail
-			_draw_line_px(img, 7, 17, 3, 11, dark_c); _draw_line_px(img, 7, 17, 3, 23, dark_c)
-			_draw_line_px(img, 8, 17, 4, 12, fin_c); _draw_line_px(img, 8, 17, 4, 22, fin_c)
-			_fill_rect_px(img, 20, 15, 2, 2, EYE_DARK); _put_px(img, 20, 15, EYE_SHINE)
-		"goldfish":
-			# Chubby round goldfish + dramatic sweeping double veil tail!
-			var tail_r := int(round(6.0 * fin_sc))
-			_fill_ellipse(img, 7.5, 13.0, float(tail_r), 3.6, fin_c, Color("#FFF4E6"), base_c)
-			_fill_ellipse(img, 7.5, 19.5, float(tail_r), 3.6, fin_c, base_c, Color("#FFF4E6"))
-			_fill_ellipse(img, 18.0, 16.5, 7.5 * body_sc, 6.2 * body_sc, base_c, hi_c, belly_c)
-			# High crown dorsal fin
-			_fill_ellipse(img, 16.0, 9.5, 4.5, 2.5, fin_c, Color("#FFF4E6"), base_c)
-			_fill_ellipse(img, 17.0, 22.5, 3.2, 2.0, fin_c, base_c, Color("#FFF4E6"))
-			_fill_rect_px(img, 21, 14, 3, 3, EYE_DARK); _put_px(img, 21, 14, EYE_SHINE)
-		"koi":
-			# Regal Koi: creamy-white porcelain body with bold crimson-orange & warm ink calico patches!
-			var k_body := Color("#FAF2E4") if v_key == "normal" else base_c
-			var k_hi := Color("#FFFDF6") if v_key == "normal" else hi_c
-			var k_belly := Color("#EFE4D0") if v_key == "normal" else belly_c
-			var k_patch := Color("#EE623E") if v_key == "normal" else (Color("#E69C38") if v_key == "gold" else dark_c)
-			var k_ink := Color("#4C403E") if v_key == "normal" else hi_c
-			# Sweeping flowing tail & dorsal
-			_fill_ellipse(img, 6.5, 16.0, 4.5 * fin_sc, 5.8 * fin_sc, k_body, k_hi, k_patch)
-			_fill_ellipse(img, 15.5, 10.5, 5.5, 2.4, k_patch, k_hi, k_body)
-			_fill_ellipse(img, 17.5, 16.5, 9.0 * body_sc, 5.6 * body_sc, k_body, k_hi, k_belly)
-			# Calico koi markings
-			_fill_ellipse(img, 21.0, 14.0, 3.0, 2.4, k_patch, k_patch, k_patch)
-			_fill_ellipse(img, 14.5, 14.5, 3.4, 2.8, k_patch, k_patch, k_patch)
-			_fill_rect_px(img, 17, 16, 3, 2, k_ink)
-			_fill_rect_px(img, 12, 17, 2, 2, k_ink)
-			# Pectoral fin + cute barbels
-			_fill_ellipse(img, 18.0, 21.5, 3.2, 1.8, k_hi, k_hi, k_body)
-			_put_px(img, 26, 19, dark_c); _put_px(img, 27, 20, dark_c)
-			_fill_rect_px(img, 22, 14, 2, 2, EYE_DARK); _put_px(img, 22, 14, EYE_SHINE)
-		"eel":
-			for x_e in range(5, 26):
-				var wy := 16.5 + sin(float(x_e) * 0.45) * 2.2
-				_fill_rect_px(img, x_e, int(round(wy)) - 2, 2, 5, base_c)
-				_put_px(img, x_e, int(round(wy)) - 2, hi_c)
-				_put_px(img, x_e, int(round(wy)) + 2, belly_c)
-				if x_e % 3 == 0:
-					_put_px(img, x_e, int(round(wy)), dark_c)
-			_fill_rect_px(img, 23, 15, 2, 2, EYE_DARK); _put_px(img, 23, 15, EYE_SHINE)
-			_put_px(img, 26, 17, dark_c); _put_px(img, 26, 19, dark_c)
-		_:
-			# Broad / Plump / Sleek / Streamlined / Torpedo / Tiny / Sturgeon family!
-			var rx := 8.8 * body_sc
-			var ry := 5.6 * body_sc
-			if prof == "broad":
-				rx = 8.6 * body_sc; ry = 6.6 * body_sc
-			elif prof == "plump":
-				rx = 7.8 * body_sc; ry = 5.8 * body_sc
-			elif prof == "tiny":
-				rx = 6.2 * body_sc; ry = 3.8 * body_sc
-			elif prof == "torpedo" or prof == "sturgeon":
-				rx = 9.8 * body_sc; ry = 4.6 * body_sc
-			elif prof == "sleek" or prof == "streamlined":
-				rx = 9.2 * body_sc; ry = 4.8 * body_sc
-
-			# Tail fin (-x)
-			var tail_x := int(round(17.5 - rx))
-			var th := int(round(ry * 1.05 * fin_sc))
-			if String(spec["fin"]) == "forked":
-				for dt in range(th + 1):
-					_draw_line_px(img, tail_x + 1, 16, maxi(3, tail_x - 4), 16 - dt, fin_c if dt < th else dark_c)
-					_draw_line_px(img, tail_x + 1, 16, maxi(3, tail_x - 4), 16 + dt, fin_c if dt < th else dark_c)
-				# Carve crisp V notch in tail center
-				img.set_pixel(maxi(2, tail_x - 4), 16, Color(0, 0, 0, 0))
-				img.set_pixel(maxi(2, tail_x - 3), 16, Color(0, 0, 0, 0))
-			else:
-				_fill_ellipse(img, float(maxi(5, tail_x - 2)), 16.0, 3.6 * fin_sc, maxf(3.2, ry * 0.9), fin_c, hi_c, dark_c)
-
-			# Dorsal & ventral fins
-			var dor_y := int(round(16.0 - ry)) - 1
-			_fill_ellipse(img, 16.0, float(maxi(5, dor_y)), rx * 0.56, 2.4 * fin_sc, fin_c, hi_c, dark_c)
-			_fill_ellipse(img, 15.5, float(mini(26, int(round(16.0 + ry)) + 1)), rx * 0.34, 1.8 * fin_sc, fin_c, base_c, dark_c)
-
-			# Main sculpted body
-			_fill_ellipse(img, 17.5, 16.0, rx, ry, base_c, hi_c, belly_c)
-
-			# Species patterns!
-			if pat == "clown_bands":
-				for bx in [11, 16, 21]:
-					for by in range(int(16.0 - ry), int(16.0 + ry) + 1):
-						if img.get_pixel(bx, by).a >= 0.5:
-							_put_px(img, bx, by, Color("#FFF8EC"))
-							if bx + 1 < SPRITE_PX - 1 and img.get_pixel(bx + 1, by).a >= 0.5:
-								_put_px(img, bx + 1, by, Color("#FFF8EC"))
-			elif pat == "tiger_bars":
-				for bx in [11, 14, 17, 20]:
-					for by in range(int(16.0 - ry) + 1, 17):
-						if img.get_pixel(bx, by).a >= 0.5:
-							_put_px(img, bx, by, dark_c)
-			elif pat == "trout_dots":
-				for dp in [[12, 14], [15, 13], [18, 14], [14, 16], [17, 16], [20, 15]]:
-					_put_px(img, int(dp[0]), int(dp[1]), Color("#E85C54") if fish_id == "fish_char" else dark_c)
-			elif pat == "scales":
-				for sx_p in [13, 16, 19]:
-					_put_px(img, sx_p, 15, hi_c)
-					_put_px(img, sx_p - 1, 17, dark_c)
-			elif pat == "lateral_stripe":
-				_draw_line_px(img, 11, 16, 22, 16, hi_c)
-			elif pat == "scutes":
-				for sx_s in range(11, 22, 2):
-					_put_px(img, sx_s, int(round(16.0 - ry)) + 2, Color("#E4DDD0"))
-					_put_px(img, sx_s, 17, hi_c)
-
-			# Spotted rare variant overlay (works on ANY species!)
-			if v_key == "spotted":
-				for sp_v in [[12, 15], [15, 14], [18, 16], [14, 18], [19, 14]]:
-					_fill_rect_px(img, int(sp_v[0]), int(sp_v[1]), 2, 2, Color("#E86A54"))
-
-			# Gill arc + pectoral fin + expressive glossy eye!
-			var ex := mini(25, int(round(17.5 + rx * 0.54)))
-			var ey := int(round(16.0 - ry * 0.22))
-			_draw_line_px(img, ex - 3, ey, ex - 4, ey + 3, dark_c)
-			_fill_rect_px(img, ex - 6, ey + 2, 3, 2, fin_c)
-			_fill_rect_px(img, ex, ey, 2, 2, EYE_DARK)
-			_put_px(img, ex, ey, EYE_SHINE)
-
-	return _apply_warm_outline(img)
+static func render_fish_image(fish_id: String, fdef: Dictionary, variant_override: String = "", item_meta: Dictionary = {}, px_size: int = 0) -> Image:
+	return FishArt.render(fish_id, fdef, variant_override, item_meta, px_size)
 
 
-static func render_bug_image(bug_id: String, bdef: Dictionary, flap_frame: int = 0) -> Image:
-	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0.0, 0.0, 0.0, 0.0))
-	var default_col := "#EED264"
-	var default_acc := "#422A2D"
-	var default_kind := "butterfly"
-	if bdef.is_empty():
-		var lid := bug_id.strip_edges().to_lower()
-		if "skimmer" in lid or "dragonfly" in lid:
-			default_kind = "dragonfly"
-			default_col = "#46A8B8" if not lid.ends_with("_1") else "#58B89A"
-			default_acc = "#2C5E74"
-		elif "butterfly" in lid:
-			default_kind = "butterfly"
-			if lid.ends_with("_1"):
-				default_col = "#FCE89C"; default_acc = "#E29848"
-			elif lid.ends_with("_2"):
-				default_col = "#F4967E"; default_acc = "#D65872"
-			else:
-				default_col = "#F4BC42"; default_acc = "#D86434"
-	var main_c := _safe_col(Color.html(String(bdef.get("color", default_col))))
-	var acc_c := _safe_col(Color.html(String(bdef.get("accent", default_acc))))
-	var hi_c := _safe_col(main_c.lightened(0.24))
-	var kind := String(bdef.get("mesh_kind", default_kind))
-	var raised := (flap_frame % 2 == 1)
-
-	match kind:
-		"butterfly":
-			var wy_off := -3 if raised else 0
-			var wx_in := 3 if raised else 0
-			# Spread upper & lower pixel wings!
-			_fill_ellipse(img, 9.5 + float(wx_in), 13.0 + float(wy_off), 6.2 - float(wx_in) * 0.4, 5.6, main_c, hi_c, acc_c)
-			_fill_ellipse(img, 22.5 - float(wx_in), 13.0 + float(wy_off), 6.2 - float(wx_in) * 0.4, 5.6, main_c, hi_c, acc_c)
-			_fill_ellipse(img, 11.0 + float(wx_in), 20.5, 4.4 - float(wx_in) * 0.3, 4.0, main_c, main_c, acc_c)
-			_fill_ellipse(img, 21.0 - float(wx_in), 20.5, 4.4 - float(wx_in) * 0.3, 4.0, main_c, main_c, acc_c)
-			# Accent wing spots
-			_fill_rect_px(img, 8 + wx_in, 11 + wy_off, 2, 2, acc_c)
-			_fill_rect_px(img, 22 - wx_in, 11 + wy_off, 2, 2, acc_c)
-			# Central body & antennae
-			_fill_rect_px(img, 15, 10, 2, 13, acc_c)
-			_draw_line_px(img, 15, 10, 12, 6, acc_c); _draw_line_px(img, 16, 10, 19, 6, acc_c)
-		"bee":
-			var wing_y := 8 if raised else 10
-			_fill_ellipse(img, 12.0, float(wing_y), 4.0, 2.8, Color("#EFF4F2"), Color("#FFFFFF"), Color("#D0DCE0"))
-			_fill_ellipse(img, 20.0, float(wing_y), 4.0, 2.8, Color("#EFF4F2"), Color("#FFFFFF"), Color("#D0DCE0"))
-			_fill_ellipse(img, 16.0, 17.5, 7.6, 5.6, main_c, hi_c, main_c)
-			for sx in [12, 16, 20]:
-				for sy in range(13, 23):
-					if img.get_pixel(sx, sy).a >= 0.5:
-						_put_px(img, sx, sy, acc_c)
-						_put_px(img, sx + 1, sy, acc_c)
-			_fill_rect_px(img, 21, 15, 2, 2, EYE_DARK); _put_px(img, 21, 15, EYE_SHINE)
-		"dragonfly":
-			var wy_d := -2 if raised else 0
-			_fill_ellipse(img, 10.0, 11.0 + float(wy_d), 6.5, 2.2, Color("#E4F2F6"), Color("#FFFFFF"), acc_c)
-			_fill_ellipse(img, 22.0, 11.0 + float(wy_d), 6.5, 2.2, Color("#E4F2F6"), Color("#FFFFFF"), acc_c)
-			_fill_ellipse(img, 11.0, 16.0 + float(wy_d), 5.5, 2.0, Color("#DCECF0"), Color("#FFFFFF"), acc_c)
-			_fill_ellipse(img, 21.0, 16.0 + float(wy_d), 5.5, 2.0, Color("#DCECF0"), Color("#FFFFFF"), acc_c)
-			_fill_rect_px(img, 15, 7, 2, 20, main_c)
-			_fill_rect_px(img, 14, 9, 4, 4, acc_c)
-			_put_px(img, 14, 7, EYE_DARK); _put_px(img, 17, 7, EYE_DARK)
-		"firefly":
-			var wy_f := -2 if raised else 0
-			_fill_ellipse(img, 11.0, 13.0 + float(wy_f), 4.8, 2.4, Color("#6C7664"), Color("#8E9A84"), acc_c)
-			_fill_ellipse(img, 21.0, 13.0 + float(wy_f), 4.8, 2.4, Color("#6C7664"), Color("#8E9A84"), acc_c)
-			_fill_ellipse(img, 16.0, 13.0, 3.6, 4.6, acc_c, Color("#565E52"), acc_c)
-			_fill_ellipse(img, 16.0, 21.0, 4.6, 4.4, Color("#F2FA78"), Color("#FFFFC0"), main_c)
-		"mantis":
-			_fill_ellipse(img, 14.0, 20.0, 7.2, 3.8, main_c, hi_c, acc_c)
-			_draw_line_px(img, 19, 17, 22, 10, main_c); _draw_line_px(img, 20, 17, 23, 10, hi_c)
-			_fill_rect_px(img, 21, 8, 4, 3, hi_c)
-			_put_px(img, 24, 9, EYE_DARK)
-			_draw_line_px(img, 21, 13, 26, 15, acc_c); _draw_line_px(img, 26, 15, 24, 19, acc_c)
-			_draw_line_px(img, 12, 22, 8, 26, acc_c); _draw_line_px(img, 16, 22, 15, 26, acc_c)
-		"cicada":
-			_fill_ellipse(img, 16.0, 17.0, 6.2, 8.6, main_c, hi_c, acc_c)
-			_fill_ellipse(img, 12.0, 18.0, 3.4, 7.0, Color("#E4DEC8"), Color("#F8F4E6"), acc_c)
-			_fill_ellipse(img, 20.0, 18.0, 3.4, 7.0, Color("#E4DEC8"), Color("#F8F4E6"), acc_c)
-			_fill_rect_px(img, 12, 9, 2, 2, EYE_DARK); _fill_rect_px(img, 18, 9, 2, 2, EYE_DARK)
-		"spider":
-			_fill_ellipse(img, 16.0, 18.5, 5.8, 5.2, main_c, acc_c, main_c)
-			_fill_ellipse(img, 16.0, 12.5, 3.8, 3.2, main_c, acc_c, main_c)
-			for li in range(4):
-				var ly := 11 + li * 3
-				_draw_line_px(img, 12, ly, 5, ly - 2 + li, acc_c)
-				_draw_line_px(img, 20, ly, 27, ly - 2 + li, acc_c)
-			_put_px(img, 14, 11, Color("#E86854")); _put_px(img, 17, 11, Color("#E86854"))
-		_:
-			# Beetle / Ladybug / Stag / Snail / Cricket
-			if bug_id == "bug_snail":
-				_fill_ellipse(img, 14.0, 15.0, 6.6, 6.6, main_c, hi_c, acc_c)
-				_fill_ellipse(img, 14.0, 15.0, 3.2, 3.2, acc_c, main_c, acc_c)
-				_fill_ellipse(img, 18.0, 22.0, 8.8, 2.8, Color("#DFCEAE"), Color("#F2E6CC"), Color("#B8A482"))
-				_draw_line_px(img, 24, 19, 26, 14, Color("#B8A482"))
-				_draw_line_px(img, 22, 19, 24, 15, Color("#B8A482"))
-			else:
-				_fill_ellipse(img, 16.0, 18.0, 6.6, 7.8, main_c, hi_c, acc_c)
-				_draw_line_px(img, 16, 12, 16, 25, acc_c)
-				if bug_id == "bug_ladybug":
-					for sp in [[12, 15], [19, 15], [13, 20], [18, 20]]:
-						_fill_rect_px(img, int(sp[0]), int(sp[1]), 2, 2, acc_c)
-				if "stag" in bug_id or "dynastid" in bug_id:
-					_draw_line_px(img, 13, 11, 10, 5, acc_c); _draw_line_px(img, 10, 5, 13, 4, acc_c)
-					_draw_line_px(img, 19, 11, 22, 5, acc_c); _draw_line_px(img, 22, 5, 19, 4, acc_c)
-				for li in range(3):
-					var ly := 14 + li * 4
-					_draw_line_px(img, 10, ly, 6, ly + 1, acc_c)
-					_draw_line_px(img, 22, ly, 26, ly + 1, acc_c)
-	return _apply_warm_outline(img)
+static func render_bug_image(bug_id: String, bdef: Dictionary, flap_frame: int = 0, px_size: int = 0) -> Image:
+	return BugArt.render(bug_id, bdef, flap_frame, px_size)
 
 
-static func render_sea_image(sea_id: String, sdef: Dictionary) -> Image:
-	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0.0, 0.0, 0.0, 0.0))
-	var main_c := _safe_col(Color.html(String(sdef.get("color", "#6CA6CD"))))
-	var acc_c := _safe_col(Color.html(String(sdef.get("accent", "#FAF0E4"))))
-	var hi_c := _safe_col(main_c.lightened(0.24))
-	var kind := String(sdef.get("mesh_kind", "bivalve_fan"))
-
-	match kind:
-		"cephalopod":
-			_fill_ellipse(img, 16.0, 12.5, 7.2, 6.4, main_c, hi_c, acc_c)
-			for ti in range(5):
-				var tx := 9 + ti * 3
-				_draw_line_px(img, tx, 18, tx + (ti - 2), 26, main_c)
-				_put_px(img, tx, 23, acc_c)
-			_fill_rect_px(img, 12, 13, 2, 2, EYE_DARK); _put_px(img, 12, 13, EYE_SHINE)
-			_fill_rect_px(img, 18, 13, 2, 2, EYE_DARK); _put_px(img, 18, 13, EYE_SHINE)
-		"crustacean_crab":
-			_fill_ellipse(img, 16.0, 17.5, 7.8, 5.6, main_c, hi_c, acc_c)
-			for li in range(3):
-				var ly := 15 + li * 3
-				_draw_line_px(img, 9, ly, 4, ly + 3, main_c)
-				_draw_line_px(img, 23, ly, 28, ly + 3, main_c)
-			_draw_line_px(img, 11, 13, 7, 7, main_c); _fill_rect_px(img, 5, 6, 4, 3, hi_c)
-			_draw_line_px(img, 21, 13, 25, 7, main_c); _fill_rect_px(img, 23, 6, 4, 3, hi_c)
-			_put_px(img, 13, 14, EYE_DARK); _put_px(img, 18, 14, EYE_DARK)
-		"star_echino":
-			if "starfish" in sea_id:
-				for arm in range(5):
-					var ang := -PI * 0.5 + float(arm) * TAU / 5.0
-					for r_i in range(1, 10):
-						var px := int(round(16.0 + cos(ang) * float(r_i)))
-						var py := int(round(16.0 + sin(ang) * float(r_i)))
-						_fill_rect_px(img, px - 1, py - 1, 3 if r_i < 6 else 2, 3 if r_i < 6 else 2, main_c if r_i < 8 else hi_c)
-				_fill_rect_px(img, 15, 15, 2, 2, acc_c)
-			else:
-				_fill_ellipse(img, 16.0, 16.0, 7.6, 7.6, main_c, hi_c, acc_c)
-				for sp_a in range(12):
-					var ang := float(sp_a) * TAU / 12.0
-					_draw_line_px(img, 16, 16, int(round(16.0 + cos(ang) * 11.0)), int(round(16.0 + sin(ang) * 11.0)), acc_c)
-		"nautilus_spiral":
-			_fill_ellipse(img, 16.0, 16.0, 8.8, 8.2, main_c, hi_c, acc_c)
-			_fill_ellipse(img, 15.0, 16.5, 4.6, 4.4, acc_c, main_c, acc_c)
-			_fill_ellipse(img, 15.5, 16.5, 2.0, 2.0, main_c, hi_c, main_c)
-		"shrimp_isopod":
-			_fill_ellipse(img, 16.5, 16.5, 9.2, 4.8, main_c, hi_c, acc_c)
-			for bx in [11, 15, 19]:
-				_draw_line_px(img, bx, 13, bx, 20, acc_c)
-			_draw_line_px(img, 24, 14, 28, 9, hi_c); _draw_line_px(img, 24, 16, 28, 13, hi_c)
-			_fill_rect_px(img, 22, 14, 2, 2, EYE_DARK); _put_px(img, 22, 14, EYE_SHINE)
-		"gelatinous_eel":
-			if "eel" in sea_id:
-				for yi in range(10, 27):
-					var xi := 16 + int(round(sin(float(yi) * 0.45) * 2.0))
-					_fill_rect_px(img, xi - 2, yi, 4, 1, main_c)
-					if yi % 3 == 0:
-						_put_px(img, xi, yi, acc_c)
-				_put_px(img, 18, 11, EYE_DARK)
-			else:
-				_fill_ellipse(img, 16.0, 12.0, 8.0, 5.6, main_c, hi_c, acc_c)
-				for ti in range(5):
-					_draw_line_px(img, 10 + ti * 3, 17, 10 + ti * 3 + (ti % 2), 26, acc_c)
-		"flora_grape_kelp":
-			for fi in range(3):
-				var bx := 10 + fi * 6
-				_draw_line_px(img, bx, 26, bx + (fi - 1) * 2, 8, main_c)
-				_fill_ellipse(img, float(bx), 13.0 + float(fi) * 2.0, 3.0, 3.0, acc_c, hi_c, main_c)
-				_fill_ellipse(img, float(bx + 1), 19.0, 2.8, 2.8, main_c, acc_c, main_c)
-		_:
-			# Bivalve fan (Scallop, Pearl Oyster, Clam)
-			_fill_ellipse(img, 16.0, 17.5, 9.2, 7.6, main_c, hi_c, acc_c)
-			for rx_b in [10, 13, 16, 19, 22]:
-				_draw_line_px(img, 16, 24, rx_b, 11, acc_c)
-			_fill_rect_px(img, 13, 23, 6, 3, acc_c)
-	return _apply_warm_outline(img)
+static func render_sea_image(sea_id: String, sdef: Dictionary, px_size: int = 0) -> Image:
+	return SeaArt.render(sea_id, sdef, px_size)
 
 
-static func render_ambient_fauna_image(ambient_id: String, flap_frame: int = 0) -> Image:
-	## Procedural 2-frame 32x32 pixel sprites for ambient songbirds (robin/bluebird/sparrow)
-	## and sleeping/breathing calico porch cat. Warm #422A2D outline, strictly zero pure black!
-	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+static func render_ambient_fauna_image(ambient_id: String, flap_frame: int = 0, px_size: int = 32) -> Image:
 	var aid := ambient_id.strip_edges().to_lower()
-	var frame1 := (flap_frame % 2 == 1)
-
 	if aid == "ambient_calico_cat":
+		var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
+		img.fill(Color(0.0, 0.0, 0.0, 0.0))
+		var frame1 := (flap_frame % 2 == 1)
 		var by := -1 if frame1 else 0
 		var cream := Color("#FAF4E6")
 		var cream_hi := Color("#FFFDF8")
@@ -591,106 +164,22 @@ static func render_ambient_fauna_image(ambient_id: String, flap_frame: int = 0) 
 		var ink_hi := Color("#6E595C")
 		var ear_pink := Color("#F0A4AA")
 		var nose_pink := Color("#E68E96")
-
-		# Curled plump sleeping body
 		_fill_ellipse(img, 14.5, 19.0 + float(by), 8.2, 5.4, cream, cream_hi, cream_sh)
-		# Calico ginger saddle & warm charcoal flank patch
 		_fill_ellipse(img, 11.5, 16.5 + float(by), 4.0, 3.0, ginger, ginger_hi, ginger)
 		_fill_ellipse(img, 16.5, 16.0 + float(by), 3.2, 2.5, ink_fur, ink_hi, ink_fur)
-		# Curled cozy tail hugging front edge
 		_fill_ellipse(img, 13.0, 23.5, 6.2, 2.0, cream, cream_hi, cream_sh)
 		_fill_ellipse(img, 8.5 - (1.0 if frame1 else 0.0), 22.8, 2.6, 1.8, ginger, ginger_hi, ink_fur)
-		# Tucked round sleeping head resting toward right
 		_fill_ellipse(img, 20.8, 18.2, 4.6, 4.0, cream, cream_hi, cream_sh)
-		# Ginger & warm charcoal ear patches
 		_fill_rect_px(img, 17, 13, 3, 3, ginger); _put_px(img, 18, 14, ear_pink)
 		_fill_rect_px(img, 22, 13, 3, 3, ink_fur); _put_px(img, 23, 14, ear_pink)
 		_fill_rect_px(img, 21, 15, 3, 2, ink_fur)
-		# Front tucked paws
 		_fill_ellipse(img, 19.2, 22.2, 2.2, 1.4, cream_hi, cream_hi, cream_sh)
 		_fill_ellipse(img, 23.2, 22.2, 2.0, 1.4, cream_hi, cream_hi, cream_sh)
-		# Happy closed sleeping eyes & tiny rose nose
 		_draw_line_px(img, 19, 18, 20, 19, EYE_DARK)
 		_draw_line_px(img, 22, 18, 23, 19, EYE_DARK)
 		_put_px(img, 21, 20, nose_pink)
 		return _apply_warm_outline(img)
-
-	# Ambient Songbirds: robin / bluebird / sparrow
-	var back_c := Color("#7C4E38")
-	var wing_c := Color("#623E2E")
-	var breast_c := Color("#DE6E42")
-	var belly_c := Color("#F6E9CE")
-	var head_c := Color("#6E4432")
-	var beak_c := Color("#F4B648")
-	var foot_c := Color("#C68E48")
-
-	if aid == "ambient_songbird_bluebird":
-		back_c = Color("#5892C6")
-		wing_c = Color("#4272A4")
-		breast_c = Color("#E6966C")
-		belly_c = Color("#F6EFE0")
-		head_c = Color("#4C84BA")
-		beak_c = Color("#EAB44C")
-	elif aid == "ambient_songbird_sparrow":
-		back_c = Color("#8E6242")
-		wing_c = Color("#B88C5C")
-		breast_c = Color("#ECE0CA")
-		belly_c = Color("#F8F1E2")
-		head_c = Color("#7C5238")
-		beak_c = Color("#E6AC4A")
-
-	var back_hi := _safe_col(back_c.lightened(0.22))
-	var wing_hi := _safe_col(wing_c.lightened(0.22))
-	var breast_hi := _safe_col(breast_c.lightened(0.18))
-
-	if not frame1:
-		# Frame 0: Perched / closed-wing cozy songbird
-		_draw_line_px(img, 5, 22, 11, 18, wing_c)
-		_draw_line_px(img, 5, 23, 11, 19, back_c)
-		_draw_line_px(img, 6, 23, 12, 20, wing_c)
-		# Plump torso & warm breast
-		_fill_ellipse(img, 15.5, 17.5, 6.2, 4.8, back_c, back_hi, belly_c)
-		_fill_ellipse(img, 18.2, 18.2, 3.8, 3.6, breast_c, breast_hi, belly_c)
-		# Folded side wing with subtle feather highlight
-		_fill_ellipse(img, 13.5, 17.2, 4.2, 2.4, wing_c, wing_hi, wing_c)
-		_draw_line_px(img, 11, 17, 15, 17, wing_hi)
-		# Head, beak & glossy eye
-		_fill_ellipse(img, 20.5, 12.2, 4.0, 3.8, head_c, back_hi, breast_c)
-		_fill_rect_px(img, 24, 11, 3, 2, beak_c)
-		_put_px(img, 27, 12, beak_c)
-		_fill_rect_px(img, 21, 11, 2, 2, EYE_DARK)
-		_put_px(img, 21, 11, EYE_SHINE)
-		if aid == "ambient_songbird_sparrow":
-			_fill_rect_px(img, 19, 13, 2, 2, Color("#563E36"))
-		# Tiny perched twig legs
-		_draw_line_px(img, 14, 22, 14, 25, foot_c)
-		_draw_line_px(img, 17, 22, 17, 25, foot_c)
-		_draw_line_px(img, 13, 25, 16, 25, foot_c)
-		_draw_line_px(img, 16, 25, 19, 25, foot_c)
-	else:
-		# Frame 1: Spread-wing dynamic flight swoop
-		# Fanned tail feathers
-		_draw_line_px(img, 4, 17, 10, 17, wing_c)
-		_draw_line_px(img, 4, 19, 10, 18, back_c)
-		_draw_line_px(img, 5, 21, 10, 19, wing_c)
-		# Far wing arching behind
-		_fill_ellipse(img, 18.0, 11.2, 4.4, 2.6, wing_c, wing_hi, back_c)
-		# Streamlined swooping body
-		_fill_ellipse(img, 15.5, 17.5, 6.6, 3.8, back_c, back_hi, belly_c)
-		_fill_ellipse(img, 18.6, 18.2, 3.6, 2.8, breast_c, breast_hi, belly_c)
-		# Bold near spread wing sweeping upward
-		_fill_ellipse(img, 13.0, 10.0, 5.4, 3.2, back_c, wing_hi, wing_c)
-		_draw_line_px(img, 9, 8, 15, 10, wing_hi)
-		_draw_line_px(img, 10, 11, 16, 13, wing_c)
-		# Forward head, beak & bright eye
-		_fill_ellipse(img, 21.8, 14.0, 3.8, 3.4, head_c, back_hi, breast_c)
-		_fill_rect_px(img, 25, 13, 3, 2, beak_c)
-		_fill_rect_px(img, 22, 13, 2, 2, EYE_DARK)
-		_put_px(img, 22, 13, EYE_SHINE)
-		# Tucked legs in flight
-		_put_px(img, 13, 21, foot_c); _put_px(img, 15, 21, foot_c)
-
-	return _apply_warm_outline(img)
+	return FaunaArt.render(ambient_id, flap_frame, px_size)
 
 
 static func is_critter_item(item_id: String, db: IsleContentDBScript) -> bool:
@@ -717,13 +206,16 @@ static func is_2d_handheld_prop(prop_id: String) -> bool:
 
 
 static func is_2d_character_asset(item_id: String, db: IsleContentDBScript) -> bool:
-	## True for ALL character-adjacent assets that render as crisp 2D pixel art always facing the camera:
-	##   - Living critters (fish, bugs, sea creatures)
+	## True for 2D pixel-art character-adjacent assets always facing the camera:
+	##   - Fish (all 32 species + 5 ValleyFishGenerator variants)
 	##   - Handheld tools & festival hand props (rods, nets, axes, shovels, cans, lanterns, lightsticks...)
 	##   - Character clothing, hats, wetsuits & wearable accessories!
+	## Non-fish creatures (bugs, sea creatures, songbirds) are procedural 3D models via IsleCritterBug3D / IsleCritterSea3D.
 	if item_id.is_empty():
 		return false
-	if item_id.begins_with("fish_") or item_id.begins_with("bug_") or item_id.begins_with("sea_") or item_id.begins_with("ambient_"):
+	if item_id.begins_with("bug_") or item_id.begins_with("sea_") or item_id.begins_with("ambient_songbird"):
+		return false
+	if item_id.begins_with("fish_"):
 		return true
 	if item_id.begins_with("tool_") or item_id.begins_with("hat_") or item_id.begins_with("wetsuit_"):
 		return true
@@ -731,7 +223,7 @@ static func is_2d_character_asset(item_id: String, db: IsleContentDBScript) -> b
 		return true
 	if db != null and db.has_item(item_id):
 		var cat := db.get_item_category(item_id)
-		if cat in ["fish", "bug", "sea", "tool", "clothing"]:
+		if cat in ["fish", "tool", "clothing"]:
 			return true
 		var pid := String(db.get_item(item_id).get("prop_id", "")).strip_edges().to_lower()
 		if is_2d_handheld_prop(pid):
@@ -878,11 +370,11 @@ static func render_handheld_tool_image(prop_id: String, paint_ramp: String = "")
 		_fill_rect_px(img, 11, 11, 10, 3, Color("#F8D466"))
 		_fill_ellipse(img, 16.0, 9.0, 6.2, 3.2, Color("#FAF4E6"), Color("#FFFFFF"), Color("#E4DAC6"))
 	elif pid == "caught_fish_gold":
-		return render_fish_image("fish_koi", {"color": "#F2B644", "accent": "#E5563E"}, "gold")
+		return render_fish_image("fish_koi", {"color": "#F2B644", "accent": "#E5563E"}, "gold", {}, 32)
 	elif pid == "caught_fish_coral":
-		return render_fish_image("fish_red_snapper", {"color": "#E56B58", "accent": "#FAF0DC"}, "normal")
+		return render_fish_image("fish_red_snapper", {"color": "#E56B58", "accent": "#FAF0DC"}, "normal", {}, 32)
 	elif pid == "caught_fish_teal":
-		return render_fish_image("fish_bluegill", {"color": "#5EA6B6", "accent": "#9ED4DC"}, "normal")
+		return render_fish_image("fish_bluegill", {"color": "#5EA6B6", "accent": "#9ED4DC"}, "normal", {}, 32)
 	return _apply_warm_outline(img)
 
 
@@ -928,7 +420,28 @@ static func render_wearable_image(item_id: String, idef: Dictionary, variant_ove
 		else:
 			for sy in [10, 14, 18]:
 				_fill_rect_px(img, 10, sy, 12, 2, Color("#FAF4E6"))
-	elif item_id.begins_with("hat_") or String(idef.get("slot", "")) == "hat":
+	elif item_id.begins_with("shoes_") or String(idef.get("wearable_slot", idef.get("slot", ""))) == "shoes":
+		# 32x32 暖调双只鞋靴立绘（左后右前微错位陈列）
+		var sole_c := Color("#FAF4E6") if item_id == "shoes_canvas" else dark_c
+		_fill_rect_px(img, 6, 13, 8, 8, dark_c)
+		_fill_rect_px(img, 6, 18, 11, 4, v_col)
+		_fill_rect_px(img, 6, 22, 11, 2, sole_c)
+		_fill_rect_px(img, 14, 14, 8, 8, v_col)
+		_fill_rect_px(img, 15, 13, 6, 2, Color("#FAF4E6"))
+		_fill_rect_px(img, 14, 19, 12, 4, hi_c)
+		_fill_rect_px(img, 14, 23, 12, 2, sole_c)
+	elif String(idef.get("wearable_slot", idef.get("slot", ""))) == "bottom" or item_id.begins_with("skirt_") or item_id.begins_with("pants_"):
+		if item_id.begins_with("skirt_"):
+			_fill_rect_px(img, 10, 10, 12, 3, dark_c)
+			_fill_rect_px(img, 8, 13, 16, 8, v_col)
+			for px_s in [11, 15, 19]:
+				_fill_rect_px(img, px_s, 13, 2, 8, hi_c)
+		else:
+			var leg_h := 12 if "long" in item_id else 7
+			_fill_rect_px(img, 9, 10, 14, 4, dark_c)
+			_fill_rect_px(img, 9, 14, 6, leg_h, v_col)
+			_fill_rect_px(img, 17, 14, 6, leg_h, v_col)
+	elif item_id.begins_with("hat_") or String(idef.get("wearable_slot", idef.get("slot", ""))) == "hat":
 		_fill_ellipse(img, 16.0, 15.0, 7.5, 6.2, v_col, hi_c, dark_c)
 		_fill_rect_px(img, 6, 19, 20, 3, dark_c)
 		_fill_rect_px(img, 9, 17, 14, 2, Color("#FAF0DC"))
@@ -971,8 +484,8 @@ static func build_critter_texture(
 		img = render_bug_image(item_id, db.get_bug(item_id) if db != null else {}, flap_frame)
 	elif cat == "sea" or item_id.begins_with("sea_"):
 		img = render_sea_image(item_id, db.get_sea_creature(item_id) if db != null else {})
-	elif item_id.begins_with("ambient_songbird") or item_id == "ambient_calico_cat":
-		img = render_ambient_fauna_image(item_id, flap_frame)
+	elif item_id.begins_with("ambient_songbird") or item_id == "ambient_calico_cat" or item_id == "ambient_sea_otter":
+		img = render_ambient_fauna_image(item_id, flap_frame, 32)
 	elif cat == "tool" or item_id.begins_with("tool_") or item_id in ["item_spring_lantern_hand", "item_glow_lightstick", "toy_pinwheel", "toy_uchiwa_fan", "item_magic_gift_sack"]:
 		var pid := String(idef.get("prop_id", "")).strip_edges().to_lower()
 		if pid.is_empty():
@@ -1079,6 +592,37 @@ static func build_2d_handheld_node(prop_id: String, paint_ramp: String = "", han
 	return root
 
 
+static func _build_world_critter_images(
+	item_id: String,
+	db: IsleContentDBScript,
+	variant_override: String,
+	item_meta: Dictionary,
+	is_animated: bool
+) -> Array[Image]:
+	var cat := db.get_item_category(item_id) if db != null else ""
+	var px := get_preferred_canvas_px(item_id, db, true)
+	var v_norm := variant_override.strip_edges().to_lower()
+	if v_norm.is_empty() or v_norm == "default":
+		v_norm = String(item_meta.get("pattern_variant", "normal")).strip_edges().to_lower()
+
+	var gen_frame := func(fi: int) -> Image:
+		if cat == "fish" or item_id.begins_with("fish_"):
+			return render_fish_image(item_id, db.get_fish(item_id) if db != null else {}, v_norm, item_meta, px)
+		if cat == "bug" or item_id.begins_with("bug_"):
+			return render_bug_image(item_id, db.get_bug(item_id) if db != null else {}, fi, px)
+		if cat == "sea" or item_id.begins_with("sea_"):
+			return render_sea_image(item_id, db.get_sea_creature(item_id) if db != null else {}, px)
+		if item_id.begins_with("ambient_"):
+			return render_ambient_fauna_image(item_id, fi, px)
+		return build_critter_texture(item_id, db, variant_override, item_meta, fi).get_image()
+
+	var im0: Image = gen_frame.call(0) as Image
+	if is_animated:
+		var im1: Image = gen_frame.call(1) as Image
+		return Px.crop_pair_bottom_anchored(im0, im1, 1, 1, 0)
+	return [Px.crop_bottom_anchored(im0, 1, 1, 0)]
+
+
 static func build_world_billboard_node(
 	item_id: String,
 	db: IsleContentDBScript,
@@ -1089,20 +633,55 @@ static func build_world_billboard_node(
 	cam_yaw_deg: float = 0.0
 ) -> Node3D:
 	## Always-2D, always-camera-facing pixel-art critter billboard using exact ValleyResidentActor shader!
+	## Uses native species-proportioned resolution & bottom-anchored tight crop so:
+	##   - Small bugs & birds stay dainty (~20-24px) rather than giant 2m monsters;
+	##   - Giant fish (Shark 52px, Oarfish 56px) & Sea Otter (40px) showcase true physical scale;
+	##   - QuadMesh size strictly matches texture_px / 16.0 for ZERO mixels in resident_sprite3d.gdshader!
+	var _unused_h := height_m
 	var root := Node3D.new()
 	root.name = "Critter2D_%s" % item_id
 	root.set_meta("critter_2d_billboard", true)
 	root.set_meta("critter_id", item_id)
-	var tex0 := build_critter_texture(item_id, db, variant_override, item_meta, 0)
+
+	var is_anim_bug := (db != null and db.get_item_category(item_id) == "bug") or item_id.begins_with("bug_")
+	var is_songbird := item_id.begins_with("ambient_songbird")
+	var is_cat := (item_id == "ambient_calico_cat")
+	var is_anim := is_anim_bug or is_songbird or is_cat
+
+	var v_norm := variant_override.strip_edges().to_lower()
+	if v_norm.is_empty() or v_norm == "default":
+		v_norm = String(item_meta.get("pattern_variant", "normal")).strip_edges().to_lower()
+	var cs_i := int(round(float(item_meta.get("color_shift", 0.0)) * 10000.0))
+	var bs_i := int(round(clampf(float(item_meta.get("body_scale_ratio", 1.0)), 0.86, 1.14) * 10000.0))
+	var fs_i := int(round(clampf(float(item_meta.get("fin_scale_ratio", 1.0)), 0.86, 1.18) * 10000.0))
+	var wkey0 := "wbb0|%s|%s|%d|%d|%d" % [item_id, v_norm, cs_i, bs_i, fs_i]
+	var wkey1 := "wbb1|%s|%s|%d|%d|%d" % [item_id, v_norm, cs_i, bs_i, fs_i]
+
+	var tex0: ImageTexture
+	var tex1: ImageTexture = null
+	if _tex_cache.has(wkey0) and (not is_anim or _tex_cache.has(wkey1)):
+		tex0 = _tex_cache[wkey0] as ImageTexture
+		if is_anim:
+			tex1 = _tex_cache[wkey1] as ImageTexture
+	else:
+		var imgs := _build_world_critter_images(item_id, db, variant_override, item_meta, is_anim)
+		tex0 = ImageTexture.create_from_image(imgs[0])
+		_tex_cache[wkey0] = tex0
+		if is_anim and imgs.size() >= 2:
+			tex1 = ImageTexture.create_from_image(imgs[1])
+			_tex_cache[wkey1] = tex1
+
 	var sh := _get_sprite_shader()
 	var mat := ShaderMaterial.new()
 	if sh != null:
 		mat.shader = sh
 		mat.set_shader_parameter("sprite_tex", tex0)
 		mat.set_shader_parameter("night_ambient_floor", Color(0.96, 0.96, 0.98))
+	var tw := float(tex0.get_width())
+	var th := float(tex0.get_height())
 	var qm := QuadMesh.new()
-	qm.size = Vector2(float(SPRITE_PX) / PIXELS_PER_METER, float(SPRITE_PX) / PIXELS_PER_METER)
-	qm.center_offset = Vector3(0.0, float(SPRITE_PX) / (PIXELS_PER_METER * 2.0), 0.0)
+	qm.size = Vector2(tw / PIXELS_PER_METER, th / PIXELS_PER_METER)
+	qm.center_offset = Vector3(0.0, th / (PIXELS_PER_METER * 2.0), 0.0)
 	var mi := MeshInstance3D.new()
 	mi.name = "CritterSpriteMesh"
 	mi.mesh = qm
@@ -1113,13 +692,9 @@ static func build_world_billboard_node(
 	root.add_child(mi)
 	root.set_meta("sprite_mi", mi)
 	root.set_meta("sprite_mat", mat)
-	var is_anim_bug := (db != null and db.get_item_category(item_id) == "bug") or item_id.begins_with("bug_")
-	var is_songbird := item_id.begins_with("ambient_songbird")
-	var is_cat := (item_id == "ambient_calico_cat")
-	if is_anim_bug or is_songbird or is_cat:
-		var tex1 := build_critter_texture(item_id, db, variant_override, item_meta, 1)
+	if is_anim:
 		root.set_meta("tex_frame_0", tex0)
-		root.set_meta("tex_frame_1", tex1)
+		root.set_meta("tex_frame_1", tex1 if tex1 != null else tex0)
 		var mkind := "butterfly"
 		if is_songbird:
 			mkind = "songbird"
@@ -1165,7 +740,7 @@ static func animate_world_bug_2d(node: Node3D, t: float, phase: float, pitch_deg
 	if node == null or not is_instance_valid(node):
 		return
 	var kind := String(node.get_meta("mesh_kind", "butterfly"))
-	var rate := 6.0 if kind == "butterfly" else (12.0 if kind in ["bee", "dragonfly", "firefly"] else (8.5 if kind == "songbird" else (0.75 if kind == "calico_cat" else 2.5)))
+	var rate := 6.0 if kind == "butterfly" else (12.0 if kind in ["bee", "dragonfly", "firefly"] else (8.5 if kind == "songbird" else (0.85 if kind == "calico_cat" else 2.5)))
 	var frame := int(floor((t + phase) * rate)) % 2
 	var mat := node.get_meta("sprite_mat") as ShaderMaterial if node.has_meta("sprite_mat") else null
 	if mat != null:

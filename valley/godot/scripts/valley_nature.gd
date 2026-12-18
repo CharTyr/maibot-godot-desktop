@@ -517,6 +517,8 @@ func sync_isle_spatial_anchors(anchors: Dictionary) -> void:
 	if nav_grid == null and game != null:
 		nav_grid = game.get("terrain_grid")
 	fauna.set_environment_obstacles(nav_grid, bldg_boxes)
+	if game != null and game.get("catalog") != null:
+		fauna.set_catalog(game.get("catalog") as ValleyCatalog)
 	fauna.populate(blossoms, perches, bank, water)
 
 
@@ -1346,6 +1348,8 @@ func _rebuild() -> void:
 		trees.resize(8)
 		grid.mat_water.set_shader_parameter("fish_lanes", lanes)
 		grid.mat_water.set_shader_parameter("crowns", trees)
+	if game != null and game.get("catalog") != null:
+		fauna.set_catalog(game.get("catalog") as ValleyCatalog)
 	fauna.populate(blossoms, perches, bank, water)
 
 

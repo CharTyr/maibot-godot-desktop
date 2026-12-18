@@ -2308,7 +2308,8 @@ func _process(delta: float) -> void:
 						_balloon_whoosh_cd = 4.2
 						_play_world_foley("tree_rustle")
 			_critter_refresh_acc += delta
-			if _critter_refresh_acc >= 2.2:
+			# Restrained ACNH-style critter replenishment cadence (12s trickle instead of dense 2.2s waves)
+			if _critter_refresh_acc >= 12.0:
 				_critter_refresh_acc = 0.0
 				var m_now := int(dt_live.get("month", 6))
 				var h_now := int(dt_live.get("hour", 10))

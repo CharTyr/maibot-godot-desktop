@@ -9,6 +9,8 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
 const ValleyPropForgeScript = preload("res://scripts/valley_prop_forge.gd")
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
+const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 
 
 static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = null) -> String:
@@ -389,6 +391,23 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		var bn2d := IsleCritterSpriteForgeScript.build_world_billboard_node(item_id, db, variant_override, item_meta, 1.12)
 		root.add_child(bn2d)
 		root.set_meta("critter_2d_billboard", true)
+		return root
+
+	# 0.5 Non-fish creatures (all 30 bugs & all 32 sea creatures) -> Procedural 3D sculpted ArrayMesh models!
+	var cat_s := db.get_item_category(item_id) if db != null else ""
+	if cat_s == "bug" or item_id.begins_with("bug_"):
+		var bdef := db.get_bug(item_id) if db != null else {}
+		var b3d := IsleCritterBug3D.build_bug_node(item_id, bdef, catalog, true)
+		root.add_child(b3d)
+		root.set_meta("critter_3d", true)
+		root.set_meta("live_bug_3d", b3d)
+		return root
+	if cat_s == "sea" or item_id.begins_with("sea_"):
+		var sdef := db.get_sea_creature(item_id) if db != null else {}
+		var s3d := IsleCritterSea3D.build_sea_node(item_id, sdef, catalog, true)
+		root.add_child(s3d)
+		root.set_meta("critter_3d", true)
+		root.set_meta("live_sea_3d", s3d)
 		return root
 
 	# 1. Legacy non-2D handheld props (if any) route through ValleyPropForge.
@@ -1673,28 +1692,31 @@ static func _build_sea_creature(root: Node3D, item_id: String, idef: Dictionary)
 
 
 static func _build_specimen_trophy(root: Node3D, item_id: String, idef: Dictionary, db: IsleContentDBScript, catalog: ValleyCatalog = null) -> void:
-	# Stepped walnut trophy plinth + golden brass nameplate + display riser pin
+	# Stepped walnut trophy plinth + golden brass nameplate + species-exact specimen:
+	# Fish trophies mount crisp 2D pixel fish; Bug trophies mount real sculpted 3D procedural bugs!
 	_add_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.62, 0.10, 0.46), Color("#5E3E2E"))
 	_add_box(root, Vector3(0.0, 0.13, 0.0), Vector3(0.52, 0.08, 0.38), Color("#7D543D"))
 	_add_box(root, Vector3(0.0, 0.08, 0.235), Vector3(0.26, 0.065, 0.03), Color("#EAC465"))
+	_add_cyl(root, Vector3(0.0, 0.24, 0.0), 0.024, 0.030, 0.16, Color("#D8B058"))
 	var c_id := String(idef.get("specimen_critter_id", ""))
-	if catalog != null and (item_id.begins_with("model_fish_") or c_id.begins_with("fish_")):
-		var fish_key := c_id if not c_id.is_empty() else item_id
-		var fish_bid := _resolve_fish_trophy_glb(fish_key)
-		if catalog.has_block(fish_bid):
-			_add_cyl(root, Vector3(0.0, 0.24, 0.0), 0.025, 0.032, 0.20, Color("#D8B058"))
-			var f_inst := instantiate_catalog_block(catalog, fish_bid, "default")
-			if f_inst != null:
-				f_inst.position = Vector3(0.0, 0.36, 0.0)
-				f_inst.rotation_degrees = Vector3(0.0, 18.0, 8.0)
-				f_inst.scale = Vector3.ONE * 0.92
-				root.add_child(f_inst)
-				return
+	if c_id.is_empty():
+		if item_id.begins_with("model_fish_"):
+			c_id = item_id.substr("model_".length())
+		elif item_id.begins_with("model_bug_"):
+			c_id = item_id.substr("model_".length())
 	if not c_id.is_empty() and db != null and db.has_item(c_id):
-		var sub := build_item_model(c_id, db, null)
-		sub.position = Vector3(0.0, 0.18, 0.0)
-		sub.scale = Vector3.ONE * 1.18
-		root.add_child(sub)
+		if c_id.begins_with("bug_") or db.get_item_category(c_id) == "bug":
+			var sub3d := IsleCritterBug3D.build_bug_node(c_id, db.get_bug(c_id), catalog, true)
+			sub3d.position = Vector3(0.0, 0.28, 0.0)
+			sub3d.scale = Vector3.ONE * 1.15
+			root.add_child(sub3d)
+			root.set_meta("critter_3d", true)
+			root.set_meta("is_specimen_trophy", true)
+		else:
+			var sub := IsleCritterSpriteForgeScript.build_world_billboard_node(c_id, db)
+			sub.position = Vector3(0.0, 0.24, 0.0)
+			root.add_child(sub)
+			root.set_meta("critter_2d_billboard", true)
 	else:
 		_add_sphere(root, Vector3(0.0, 0.34, 0.0), 0.20, Color(String(idef.get("color", "#EAC465"))))
 

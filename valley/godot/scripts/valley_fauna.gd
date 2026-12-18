@@ -1,6 +1,7 @@
 extends Node3D
-## A small pool of 2D camera-facing pixel-art ambient fauna & night fireflies. Their positions never enter navigation or saves.
-const CritterForge = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+## A small pool of procedural 3D sculpted ambient fauna (butterflies, skimmers, songbirds — ZERO BoxMesh)
+## plus night fireflies. Their positions never enter navigation or saves.
+const Bug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 
 var butterflies := []
 var skimmers := []
@@ -13,6 +14,7 @@ var lights := PackedVector3Array()
 var glow := QuadMesh.new()
 var terrain_grid: Variant = null
 var building_boxes: Array[Dictionary] = []
+var catalog: ValleyCatalog = null
 @export var cam_pitch_deg: float = -28.5
 @export var cam_yaw_deg: float = 0.0
 
@@ -32,6 +34,10 @@ func _ready() -> void:
 	shader.shader = preload("res://shaders/firefly.gdshader")
 	shader.render_priority = 6 # after the screen-reading ink pass, still depth tested
 	glow.material = shader
+
+
+func set_catalog(p_cat: ValleyCatalog) -> void:
+	catalog = p_cat
 
 
 func set_camera_angles(pitch_deg: float, yaw_deg: float) -> void:
@@ -119,7 +125,6 @@ func _keep_patrol_waypoint_clear(anchor: Vector3, offset: Vector3) -> Vector3:
 		if has_h:
 			var anchor_gy := _sample_ground_y(anchor.x, anchor.z, anchor.y)
 			var gy := _sample_ground_y(p.x, p.z, anchor.y)
-			# If horizontal patrol swings into an adjacent elevated cliff wall, reflect/shrink away from the cliff face first
 			if gy > anchor_gy + 0.30 and p.y < gy + MIN_PATROL_GROUND_CLEAR_M:
 				var mirrored := anchor + Vector3(-offset.x, offset.y, -offset.z)
 				var m_gy := _sample_ground_y(mirrored.x, mirrored.z, anchor.y)
@@ -139,20 +144,15 @@ func _animal(type: String, i: int) -> Array:
 	root.name = type + str(i)
 	add_child(root)
 	var item_id := "bug_ambient_butterfly_%d" % (i % 3)
-	var h_m := 0.68
 	if type == "Bird":
 		item_id = SONGBIRD_IDS[i % SONGBIRD_IDS.size()]
-		h_m = 0.80
 	elif type == "Skimmer":
 		item_id = "bug_ambient_skimmer_%d" % (i % 2)
-		h_m = 0.74
-	var bb := CritterForge.build_world_billboard_node(item_id, null, "", {}, h_m, cam_pitch_deg, cam_yaw_deg)
-	var smi := bb.get_meta("sprite_mi") as MeshInstance3D if bb.has_meta("sprite_mi") else null
-	if smi != null:
-		smi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		smi.visibility_range_end = 44.0
-	root.add_child(bb)
-	return [root, bb]
+	var m3d := Bug3D.build_songbird_node(item_id, catalog, false) if type == "Bird" else Bug3D.build_bug_node(item_id, {}, catalog, false)
+	for ch in m3d.find_children("*", "MeshInstance3D", true, false):
+		(ch as MeshInstance3D).visibility_range_end = 44.0
+	root.add_child(m3d)
+	return [root, m3d]
 
 
 func _pool(group: Array, count: int, type: String) -> void:
@@ -172,9 +172,10 @@ func populate(flowers: PackedVector3Array, trees: PackedVector3Array, reeds: Pac
 	pools = river
 	lights = reeds.duplicate()
 	lights.append_array(flowers)
-	_pool(butterflies, mini(3, petals.size()), "Butterfly")
-	_pool(skimmers, mini(2, pools.size()), "Skimmer")
-	_pool(birds, mini(3, crowns.size()), "Bird")
+	# Restrained ACNH-style decorative ambient wildlife caps
+	_pool(butterflies, mini(2, petals.size()), "Butterfly")
+	_pool(skimmers, mini(1, pools.size()), "Skimmer")
+	_pool(birds, mini(2, crowns.size()), "Bird")
 	while sparks.size() < mini(18, lights.size() * 2):
 		var point := MeshInstance3D.new()
 		point.mesh = glow
@@ -202,9 +203,12 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 		var r := 0.10 + float_up * 0.76
 		var off_b := Vector3(r * sin(a), 0.14 + float_up * (0.69 + 0.23 * sin(a * 3.45)), r * cos(a) * 0.65)
 		var p := _keep_patrol_waypoint_clear(bloom, off_b)
+		var prev_p: Vector3 = parts[0].position
 		parts[0].visible = true
 		parts[0].position = p
-		CritterForge.animate_world_bug_2d(parts[1] as Node3D, t, float(i) * 1.37, c_pitch, c_yaw)
+		var mv := Vector2(p.x - prev_p.x, p.z - prev_p.z)
+		var h_yaw := atan2(mv.x, mv.y) if mv.length_squared() > 0.00001 else a
+		Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 1.37, h_yaw, true)
 	for i in skimmers.size():
 		var parts: Array = skimmers[i]
 		if not insect_day or i >= pools.size():
@@ -215,9 +219,12 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 		var pool_anchor := pools[int(pools.size() * (0.36 + 0.44 * i))]
 		var off_sk := Vector3(0.86 * sin(glide), 0.56 + 0.21 * sin(2.8 * a), 0.75 * cos(glide))
 		var p := _keep_patrol_waypoint_clear(pool_anchor, off_sk)
+		var prev_p: Vector3 = parts[0].position
 		parts[0].visible = true
 		parts[0].position = p
-		CritterForge.animate_world_bug_2d(parts[1] as Node3D, t, float(i) * 2.13, c_pitch, c_yaw)
+		var mv := Vector2(p.x - prev_p.x, p.z - prev_p.z)
+		var h_yaw := atan2(mv.x, mv.y) if mv.length_squared() > 0.00001 else glide
+		Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 2.13, h_yaw, true)
 	for i in birds.size():
 		var parts: Array = birds[i]
 		if not day or i >= crowns.size():
@@ -235,14 +242,17 @@ func animate(t: float, night: float, rain: float, wind: float, hide_insects: boo
 			var gy_b := _sample_ground_y(p.x, p.z, perch_p.y)
 			if p.y < gy_b + 0.35:
 				p.y = gy_b + 0.35
+			var prev_p: Vector3 = parts[0].position
 			parts[0].position = p
-			CritterForge.animate_world_bug_2d(parts[1] as Node3D, t, float(i) * 0.71, c_pitch, c_yaw)
+			var mv := Vector2(p.x - prev_p.x, p.z - prev_p.z)
+			var h_yaw := atan2(mv.x, mv.y) if mv.length_squared() > 0.00001 else turn
+			Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 0.71, h_yaw, true)
 		else:
 			p = _push_clear_of_buildings(p, MIN_BIRD_ROOF_CLEAR_M, true)
 			var hop := 0.17 * maxf(0.0, sin(t * 9.0)) * smoothstep(0.63, 0.95, sin(t * 2.4))
 			p.y += hop
 			parts[0].position = p
-			CritterForge.set_billboard_frame(parts[1] as Node3D, 0, c_pitch, c_yaw, sin(t * 2.4 + float(i)) * 3.2)
+			Bug3D.animate_bug_3d(parts[1] as Node3D, t, float(i) * 0.71, 0.35 + sin(t * 1.1 + float(i)) * 0.45, false)
 	for i in sparks.size():
 		var point: MeshInstance3D = sparks[i]
 		if hide_insects or night < 0.10 or rain > 0.24 or i >= lights.size() * 2:

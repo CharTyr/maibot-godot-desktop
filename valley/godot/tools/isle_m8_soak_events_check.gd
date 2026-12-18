@@ -1006,8 +1006,8 @@ func _run() -> void:
 	lantern_mod.free()
 	_assert(h_lantern_pid == "spring_lantern_hand" and h_stick_pid == "glow_lightstick" and h_sack_pid == "gift_sack" and lantern_is_2d and lantern_emissive, "P1-2: Spring lantern & NYE lightstick resolve real handheld prop_ids AND lantern is 2D camera-facing with emissive OmniLight3D")
 
-	# 2D Procedural Character-Asset Forge verification (ALL critters, handheld tools & wearables -> 32x32 crisp pixel art, ZERO pure black!)
-	var sample_2d_ids := ["fish_koi", "fish_red_snapper", "fish_great_white_shark", "bug_monarch_butterfly", "bug_wasp", "sea_scallop", "sea_pearl", "tool_rod", "tool_net", "tool_shovel", "item_spring_lantern_hand", "item_glow_lightstick", "hat_lion_dance_hood", "hat_nye_silk_top", "wetsuit_stripe"]
+	# 2D Procedural Character-Asset Forge verification (Fish, handheld tools & wearables -> crisp pixel art, ZERO pure black!)
+	var sample_2d_ids := ["fish_koi", "fish_red_snapper", "fish_great_white_shark", "tool_rod", "tool_net", "tool_shovel", "item_spring_lantern_hand", "item_glow_lightstick", "hat_lion_dance_hood", "hat_nye_silk_top", "wetsuit_stripe"]
 	var forge_2d_ok := true
 	for s2id in sample_2d_ids:
 		if not IsleCritterSpriteForgeScript.is_2d_character_asset(s2id, kernel.db):
@@ -1015,7 +1015,8 @@ func _run() -> void:
 			printerr("  [2D_FORGE_FAIL] not classified 2D: %s" % s2id)
 			continue
 		var tex2: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture(s2id, kernel.db)
-		if tex2 == null or tex2.get_width() != 32 or tex2.get_height() != 32:
+		var exp_px := IsleCritterSpriteForgeScript.get_preferred_canvas_px(s2id, kernel.db, false)
+		if tex2 == null or tex2.get_width() != exp_px or tex2.get_height() != exp_px:
 			forge_2d_ok = false
 			continue
 		var img2: Image = tex2.get_image()
@@ -1031,7 +1032,30 @@ func _run() -> void:
 		if non_empty < 30 or pure_black > 0:
 			forge_2d_ok = false
 			printerr("  [2D_FORGE_FAIL] %s non_empty=%d pure_black=%d" % [s2id, non_empty, pure_black])
-	_assert(forge_2d_ok, "IsleCritterSpriteForge builds crisp 32x32 2D sprites (ZERO pure black) across fish, bugs, sea, handheld tools & wearables")
+	_assert(forge_2d_ok, "IsleCritterSpriteForge builds crisp 2D pixel sprites (ZERO pure black) across fish (incl. dynamic giant canvases), handheld tools & wearables")
+	# Non-fish critters (all 30 bugs & 32 sea creatures) -> Procedural 3D sculpted ArrayMesh models (ZERO BoxMesh)!
+	var sample_3d_ids := ["bug_monarch_butterfly", "bug_wasp", "bug_horned_dynastid", "bug_tarantula", "sea_scallop", "sea_octopus", "sea_spider_crab", "sea_chambered_nautilus"]
+	var forge_3d_ok := true
+	for s3id in sample_3d_ids:
+		if IsleCritterSpriteForgeScript.is_2d_character_asset(s3id, kernel.db):
+			forge_3d_ok = false
+			printerr("  [3D_CRITTER_FAIL] wrongly classified 2D: %s" % s3id)
+			continue
+		var cat_m3: ValleyCatalog = kernel.world_props.catalog if (kernel.world_props != null) else null
+		var m3 := IsleItemModelForgeScript.build_item_model(s3id, kernel.db, cat_m3)
+		var mesh_cnt := 0
+		var bad_box := false
+		for ch in m3.find_children("*", "MeshInstance3D", true, false):
+			var mi := ch as MeshInstance3D
+			if mi.mesh is BoxMesh:
+				bad_box = true
+			if mi.mesh is ArrayMesh and (mi.mesh as ArrayMesh).get_surface_count() > 0:
+				mesh_cnt += 1
+		m3.free()
+		if mesh_cnt == 0 or bad_box:
+			forge_3d_ok = false
+			printerr("  [3D_CRITTER_FAIL] %s mesh_cnt=%d bad_box=%s" % [s3id, mesh_cnt, str(bad_box)])
+	_assert(forge_3d_ok, "Non-fish creatures (bugs & sea creatures) build sculpted procedural 3D ArrayMesh models with ZERO BoxMesh")
 	# P2-3: Distinct fish morphology (including 0.001-scale body_scale_ratio 1.041 vs 1.042!) MUST produce distinct cached textures & rendered pixels!
 	var tex_koi_sm: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture("fish_koi", kernel.db, "normal", {"pattern_variant": "normal", "color_shift": 0.0, "body_scale_ratio": 0.90, "fin_scale_ratio": 0.88})
 	var tex_koi_lg: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture("fish_koi", kernel.db, "normal", {"pattern_variant": "normal", "color_shift": 0.0, "body_scale_ratio": 1.12, "fin_scale_ratio": 1.16})

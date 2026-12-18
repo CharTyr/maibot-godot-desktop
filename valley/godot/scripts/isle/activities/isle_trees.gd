@@ -39,12 +39,12 @@ func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_pockets: IsleP
 
 
 static func is_tree_kind(k: String) -> bool:
-	return k == "tree" or k == "fruit_tree" or k == "hardwood_tree" or k == "cedar_tree"
+	return k == "tree" or k == "fruit_tree" or k == "hardwood_tree" or k == "cedar_tree" or k == "palm_tree"
 
 
 static func is_fruit_tree(p: Dictionary) -> bool:
 	var k := String(p.get("kind", ""))
-	return k == "fruit_tree" or (k == "tree" and String(p.get("subtype", "")) == "fruit")
+	return k == "fruit_tree" or k == "palm_tree" or (k == "tree" and String(p.get("subtype", "")) == "fruit")
 
 
 func roll_daily_tree_secrets(day_key: int, world_seed: int, force: bool = false) -> void:

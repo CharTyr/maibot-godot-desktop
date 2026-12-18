@@ -619,6 +619,59 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 				"blocking": true,
 				"mossy": true,
 			})
+	else:
+		# 2c. Ocean Island coastal beach coconut palms (defines unmistakable tropical beach silhouette vs Lake District!)
+		var dock_c := tile_map.get_airport_tile()
+		var palms_placed := 0
+		var palm_tries := 0
+		while palms_placed < 10 and palm_tries < 420:
+			palm_tries += 1
+			var px := rng.randi_range(10, 100)
+			var pz := rng.randi_range(14, 86)
+			if tile_map.get_ground(px, pz) != IsleTileMapScript.Ground.BEACH:
+				continue
+			if absi(px - dock_c.x) <= 7 and absi(pz - dock_c.y) <= 7:
+				continue
+			if tile_map.is_cell_blocked_by_placement(px, pz) or tile_map.is_gatehouse_cell(px, pz):
+				continue
+			# Keep palms nicely spaced (>= 5 tiles apart) and strictly on dry upper beach sand (not water edge)
+			var clear_beach := true
+			for d4: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
+				if tile_map.in_bounds(px + d4.x, pz + d4.y) and tile_map.is_water_cell(px + d4.x, pz + d4.y):
+					clear_beach = false
+					break
+			if not clear_beach:
+				continue
+			for pv_p in tile_map.placements.values():
+				if pv_p is Dictionary and String((pv_p as Dictionary).get("kind", "")) == "palm_tree":
+					var p_d := pv_p as Dictionary
+					if absi(int(p_d.get("cx", 0)) - px) + absi(int(p_d.get("cz", 0)) - pz) < 7:
+						clear_beach = false
+						break
+			if not clear_beach:
+				continue
+			palms_placed += 1
+			tile_map.add_placement({
+				"id": "island_palm_%02d" % palms_placed,
+				"def_id": "tree_coconut",
+				"kind": "palm_tree",
+				"fruit_id": "fruit_coconut",
+				"fruit_count": 3,
+				"cx": px,
+				"cz": pz,
+				"w": 1,
+				"h": 1,
+				"rot": 0,
+				"blocking": true,
+				"meta": {
+					"fruit_kind": "fruit_coconut",
+					"fruit_count": 3,
+					"chops_today": 0,
+					"shaken_today": false,
+					"growth_stage": 4,
+				},
+			})
+	if lake:
 		# Day-1 Lake District starter foraging scatter so lakeside woods feel alive from arrival!
 		var starter_forage_ids := [
 			"forage_pine_mushroom", "forage_chanterelle", "forage_moss_cap",

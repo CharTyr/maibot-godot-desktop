@@ -625,8 +625,12 @@ func _tag_fruit_trees(fruit_id: String) -> void:
 	for pid_k in tile_map.placements.keys():
 		var p: Dictionary = tile_map.placements[pid_k] as Dictionary
 		if IsleTreesScript.is_fruit_tree(p):
-			p["fruit_id"] = fruit_id
-			p["fruit_count"] = 3
+			if String(p.get("kind", "")) == "palm_tree":
+				p["fruit_id"] = "fruit_coconut"
+				p["fruit_count"] = int(p.get("fruit_count", 3))
+			else:
+				p["fruit_id"] = fruit_id
+				p["fruit_count"] = 3
 			tile_map.placements[pid_k] = p
 
 
@@ -915,6 +919,8 @@ func _apply_season_visuals() -> void:
 	var s_id := clock.get_season_id() if clock != null else "summer"
 	var snow := 0.85 if s_id == "winter" else 0.0
 	terrain_chunks.apply_season_state(s_id, snow)
+	if world_props != null:
+		world_props.set_season_id(s_id)
 	if terrain_chunks.mat_ground != null:
 		var sid_int := 0 if s_id == "spring" else (1 if s_id == "summer" else (2 if s_id == "autumn" else 3))
 		terrain_chunks.mat_ground.set_shader_parameter("season_id", sid_int)
@@ -1202,6 +1208,9 @@ func _sync_ground_actor_contacts(delta: float) -> void:
 		contacts.append(Vector4(9999.0, 0.0, 9999.0, 0.0))
 	terrain_chunks.mat_ground.set_shader_parameter("actor_contact_count", cnt)
 	terrain_chunks.mat_ground.set_shader_parameter("actor_contacts", contacts)
+	if world_props != null:
+		var focus_g := camera_rig.locked_target_pos if (camera_rig != null and not camera_rig.indoor_mode) else ppos
+		world_props.maybe_resync_ground_chemistry(terrain_chunks.mat_ground, focus_g)
 
 
 func _get_stream_radius() -> int:
@@ -8063,6 +8072,8 @@ func _apply_checkin_hemisphere_preview(_hemi: String) -> void:
 	var s_id := get_visual_season_id()
 	var snow := 0.85 if s_id == "winter" else 0.0
 	terrain_chunks.apply_season_state(s_id, snow)
+	if world_props != null:
+		world_props.set_season_id(s_id)
 	if terrain_chunks.mat_ground != null:
 		var sid_int := 0 if s_id == "spring" else (1 if s_id == "summer" else (2 if s_id == "autumn" else 3))
 		terrain_chunks.mat_ground.set_shader_parameter("season_id", sid_int)

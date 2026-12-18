@@ -15,6 +15,7 @@ const IsleCritter3DSculpt = preload("res://scripts/isle/world/isle_critter_3d_sc
 const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const IslePlant3D = preload("res://scripts/isle/world/isle_plant_3d.gd")
+const IsleTree3D = preload("res://scripts/isle/world/isle_tree_3d.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
@@ -88,6 +89,10 @@ var _shake_anims: Dictionary = {} # placement_id -> float remaining_sec
 var _drop_arcs: Array[Dictionary] = [] # [{node, start, end, t, dur}]
 var _craft_puffs: Array[Dictionary] = [] # [{node, vel, t, dur}]
 var _building_footprints: Array[Vector4] = [] # [cx, cz, hx, hz] for meadow_grass bldg_rects/shelter_rects!
+var _boundary_tree_spots: Array[Vector4] = [] # [wx, wz, wy, style+scale] for meadow_grass tree_bases!
+var _mat_ground_ref: ShaderMaterial = null
+var _last_ground_sync_pos: Vector3 = Vector3(9999.0, 0.0, 9999.0)
+var _last_is_tour_island: bool = false
 var _mat_palette: ShaderMaterial
 var _mat_line: StandardMaterial3D
 var _mat_splash: StandardMaterial3D
@@ -413,9 +418,12 @@ func spawn_craft_puffs(world_pos: Vector3) -> void:
 
 func sync_ground_building_rects(mat_ground: ShaderMaterial, player_pos: Vector3) -> void:
 	## Uploads up to 8 nearby buildings into meadow_grass.gdshader's bldg_rects & shelter_rects
-	## so wall-root moss/contact transition & roof eaves snow shelter render naturally!
+	## AND up to 48 nearby trees/stumps into tree_bases so root humus, dappled canopy shade,
+	## winter tree-wells, and wall-root moss/snow shelter all render naturally!
 	if mat_ground == null:
 		return
+	_mat_ground_ref = mat_ground
+	_last_ground_sync_pos = player_pos
 	var sorted := _building_footprints.duplicate()
 	sorted.sort_custom(func(a: Vector4, b: Vector4) -> bool:
 		var da := Vector2(a.x - player_pos.x, a.y - player_pos.z).length_squared()
@@ -445,9 +453,110 @@ func sync_ground_building_rects(mat_ground: ShaderMaterial, player_pos: Vector3)
 	mat_ground.set_shader_parameter("shelter_count", lim)
 	mat_ground.set_shader_parameter("shelter_rects", s_arr)
 	mat_ground.set_shader_parameter("shelter_axes", s_axes)
+	_sync_ground_tree_bases(mat_ground, player_pos)
+
+
+func maybe_resync_ground_chemistry(mat_ground: ShaderMaterial, focus_pos: Vector3) -> void:
+	## Lightweight per-frame guard: re-uploads nearby buildings & 48 closest trees whenever the
+	## camera glides >= 4.0m so smooth panning within an acre keeps every tree grounded!
+	if mat_ground == null:
+		return
+	var dx: float = focus_pos.x - _last_ground_sync_pos.x
+	var dz: float = focus_pos.z - _last_ground_sync_pos.z
+	if (dx * dx + dz * dz) >= 16.0 or _mat_ground_ref != mat_ground:
+		sync_ground_building_rects(mat_ground, focus_pos)
+
+
+func _is_cell_near_water(cx: int, cz: int) -> bool:
+	if tile_map == null:
+		return false
+	for dz in range(-3, 4):
+		for dx in range(-3, 4):
+			if dx == 0 and dz == 0:
+				continue
+			var nx: int = cx + dx
+			var nz: int = cz + dz
+			if tile_map.in_bounds(nx, nz) and tile_map.is_water_cell(nx, nz):
+				return true
+	return false
+
+
+func _tree_ground_bounce_color(is_beach: bool) -> Color:
+	if is_beach:
+		return Color(0.84, 0.74, 0.56, 0.62)
+	if _current_season_id == "winter":
+		return Color(0.76, 0.82, 0.92, 0.68)
+	if _current_season_id == "autumn":
+		return Color(0.76, 0.54, 0.25, 0.60)
+	if tile_map != null and tile_map.is_lake():
+		return Color(0.32, 0.50, 0.34, 0.66)
+	return Color(0.42, 0.58, 0.30, 0.62)
+
+
+func _apply_tree_ground_bounce(node: Node3D, bounce_col: Color) -> void:
+	if node == null:
+		return
+	for ch in node.find_children("*", "MeshInstance3D", true, false):
+		var mi := ch as MeshInstance3D
+		if mi != null:
+			mi.set_instance_shader_parameter("ground_bounce", bounce_col)
+
+
+func _sync_ground_tree_bases(mat_ground: ShaderMaterial, focus_pos: Vector3) -> void:
+	if mat_ground == null or tile_map == null:
+		return
+	var is_lake_m: bool = tile_map.is_lake()
+	var cands: Array[Dictionary] = []
+	var max_d2: float = 36.0 * 36.0
+
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary):
+			continue
+		var p: Dictionary = pv as Dictionary
+		var pk: String = String(p.get("kind", ""))
+		if not (pk in ["tree", "fruit_tree", "hardwood_tree", "cedar_tree", "money_tree", "palm_tree", "stump"]):
+			continue
+		var cx: int = int(p.get("cx", 0))
+		var cz: int = int(p.get("cz", 0))
+		var wp: Vector3 = tile_map.cell_center_world(cx, cz)
+		var dx: float = wp.x - focus_pos.x
+		var dz: float = wp.z - focus_pos.z
+		var d2: float = dx * dx + dz * dz
+		if d2 > max_d2:
+			continue
+		var style_i: int = 4
+		var sc_eq: float = 1.12
+		if pk != "stump":
+			var seed_h: int = absi(cx * 73856093 ^ cz * 19349663)
+			var arch: String = IsleTree3D.resolve_archetype(pk, String(p.get("subtype", "")), is_lake_m, _is_cell_near_water(cx, cz), seed_h)
+			style_i = IsleTree3D.get_ground_shader_style(arch)
+			var t_sc: float = 0.94 + float((seed_h >> 5) % 15) * 0.01
+			sc_eq = t_sc * WORLD_TREE_SCALE_BASE
+		var enc_w: float = float(style_i) + clampf(sc_eq * 0.5, 0.05, 0.95)
+		cands.append({"d2": d2, "v": Vector4(wp.x, wp.z, wp.y, enc_w)})
+
+	for bspot: Vector4 in _boundary_tree_spots:
+		var dx_b: float = bspot.x - focus_pos.x
+		var dz_b: float = bspot.y - focus_pos.z
+		var d2_b: float = dx_b * dx_b + dz_b * dz_b
+		if d2_b <= max_d2:
+			cands.append({"d2": d2_b, "v": bspot})
+
+	cands.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		return float(a["d2"]) < float(b["d2"])
+	)
+	var t_arr: Array[Vector4] = []
+	var lim_t: int = mini(48, cands.size())
+	for i in range(lim_t):
+		t_arr.append(cands[i]["v"] as Vector4)
+	while t_arr.size() < 48:
+		t_arr.append(Vector4(9999.0, 9999.0, -99.0, 0.5))
+	mat_ground.set_shader_parameter("tree_base_count", lim_t)
+	mat_ground.set_shader_parameter("tree_bases", t_arr)
 
 
 func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = null, villagers: Variant = null, is_tour_island: bool = false) -> void:
+	_last_is_tour_island = is_tour_island
 	if town_hall != null:
 		_town_hall_ref = town_hall
 	if villagers != null:
@@ -485,11 +594,15 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 
 func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	## Organic natural framing at and beyond map boundaries so boundaries feel enveloping & handcrafted:
-	## - Lake District: dense layered conifer/birch forest curtain crowning the unwalkable L3 boundary
-	##   ridge & outer alpine skirt, plus distant southern far-shore pines & timber lake channel markers.
-	## - Ocean Island: cozy ACNH swim-zone cork buoys along the outer sea line + distant misty sea-stack pines.
+	## - Lake District: dense layered biome-authentic alpine spruce/fir/scots-pine/birch/maple curtain
+	##   with real cast shadows, root collars & meadow_grass shader tree-wells on the visible L3 ridge!
+	## - Ocean Island: cozy ACNH swim-zone cork buoys along the outer sea line + misty coastal black-pine sea stacks.
 	if tile_map == null or _landmarks_root == null:
 		return
+	var existing_bh := _landmarks_root.get_node_or_null("BoundaryHorizonFraming")
+	if existing_bh != null:
+		existing_bh.free()
+	_boundary_tree_spots.clear()
 	var root := Node3D.new()
 	root.name = "BoundaryHorizonFraming"
 	_landmarks_root.add_child(root)
@@ -499,24 +612,32 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	var map_x1 := map_x0 + float(IsleTileMapScript.WIDTH) * cs
 	var map_z0 := IsleTileMapScript.ORIGIN_Z
 	var map_z1 := map_z0 + float(IsleTileMapScript.HEIGHT) * cs
-	var has_north_ridge := tile_map.is_lake() and not tile_map.is_water_cell(IsleTileMapScript.WIDTH / 2, 0)
+	var is_lake_b: bool = tile_map.is_lake()
+	var has_north_ridge := is_lake_b and not tile_map.is_water_cell(IsleTileMapScript.WIDTH / 2, 0)
 	var is_winter := (_current_season_id == "winter")
+	var bounce_col: Color = _tree_ground_bounce_color(false)
 
-	var spawn_horizon_tree := func(pos: Vector3, bid: String, sc: float, yaw_deg: float, variant_s: String = "default") -> void:
-		var inst := _instantiate_catalog_block(bid, variant_s)
-		if inst != null:
-			inst.position = pos
-			inst.rotation_degrees.y = yaw_deg
-			inst.scale = Vector3.ONE * sc
-			for ch in inst.find_children("*", "MeshInstance3D", true, false):
-				var mi := ch as MeshInstance3D
-				mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-			root.add_child(inst)
+	var spawn_horizon_tree := func(pos: Vector3, arch: String, sc: float, yaw_deg: float, var_i: int, grounded_near: bool) -> void:
+		var holder := Node3D.new()
+		holder.position = pos
+		var trunk_w := Node3D.new()
+		trunk_w.rotation_degrees.y = yaw_deg
+		trunk_w.scale = Vector3.ONE * sc
+		var t_mi := IsleTree3D.build_tree(trunk_w, arch, _current_season_id, _m8_sakura_tinted, var_i, catalog, grounded_near)
+		if t_mi != null and grounded_near:
+			t_mi.set_instance_shader_parameter("ground_bounce", bounce_col)
+		holder.add_child(trunk_w)
+		if grounded_near:
+			IslePlant3D.build_tree_grounding_embrace(holder, IsleTree3D.get_embrace_species(arch), _current_season_id, is_lake_b, var_i, catalog, true)
+			var st_code: int = IsleTree3D.get_ground_shader_style(arch)
+			var enc_w: float = float(st_code) + clampf((sc * WORLD_TREE_SCALE_BASE) * 0.5, 0.05, 0.95)
+			_boundary_tree_spots.append(Vector4(pos.x, pos.z, pos.y, enc_w))
+		root.add_child(holder)
 
 	if has_north_ridge:
 		var y3 := IsleTileMapScript.tier_y(3)
 		var y4 := y3 + IsleTileMapScript.LAYER_HEIGHT_M
-		# 1. Dense staggered pine/birch curtain across the unwalkable L3 boundary ridge (eliminates bald border!)
+		# 1. Dense staggered alpine spruce/fir/scots-pine/birch/maple curtain across the L3 boundary ridge!
 		for cz in range(1, IsleTileMapScript.HEIGHT - 12, 2):
 			for cx in range(1, IsleTileMapScript.WIDTH - 1, 2):
 				var edge_d := mini(cz, mini(cx, IsleTileMapScript.WIDTH - 1 - cx))
@@ -526,7 +647,6 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 					continue
 				if not tile_map.get_any_placement_at(cx, cz).is_empty():
 					continue
-				# Keep inner edge (6..8) sparser & natural, outer edge (1..5) lush & enveloping
 				var h := absi(((cx * 374761393) + (cz * 668265263)) ^ ((cx * 17 + cz * 31) * 2654435761))
 				var keep_mod := 2 if edge_d <= 5 else 4
 				if ((h >> 3) % keep_mod) != 0:
@@ -534,9 +654,20 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				var wp := tile_map.cell_center_world(cx, cz)
 				var jx := (float((h >> 6) % 11) - 5.0) * 0.16
 				var jz := (float((h >> 10) % 11) - 5.0) * 0.16
-				var bid := "tree_pine_lowpoly" if (((h >> 5) % 4) != 0) else "tree_birch_lowpoly"
-				var sc := (1.44 + float((h >> 14) % 7) * 0.052) if bid == "tree_pine_lowpoly" else (1.30 + float((h >> 14) % 5) * 0.048)
-				spawn_horizon_tree.call(Vector3(wp.x + jx, y3, wp.z + jz), bid, sc, float((h >> 2) % 360))
+				var sp_roll: int = (h >> 5) % 10
+				var arch_r: String = "lake_spruce"
+				if sp_roll < 4:
+					arch_r = "lake_spruce"
+				elif sp_roll < 6:
+					arch_r = "lake_fir"
+				elif sp_roll < 8:
+					arch_r = "lake_scots_pine"
+				elif sp_roll == 8:
+					arch_r = "lake_birch"
+				else:
+					arch_r = "lake_maple"
+				var sc := 0.96 + float((h >> 14) % 7) * 0.032
+				spawn_horizon_tree.call(Vector3(wp.x + jx, y3, wp.z + jz), arch_r, sc, float(((h >> 2) % 60) - 30), (h >> 1) % 3, true)
 				if edge_d >= 4 and (((h >> 8) % 7) == 0):
 					_add_catalog_piece(root, "env_mossy_boulders", Vector3(wp.x + jx * 0.6 + 1.1, y3, wp.z + jz * 0.6 + 0.9), float((h * 13) % 360), Vector3.ONE * 1.18)
 
@@ -547,8 +678,9 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				var h_n := absi((ix * 83492791) ^ (row_i * 2971215073))
 				var wz := map_z0 - 3.6 - float(row_i) * 6.8 + (float((h_n >> 4) % 9) - 4.0) * 0.35
 				var wy := y4 if wz <= map_z0 - 14.0 else y3
-				var sc_n := 1.48 + float(row_i) * 0.12 + float(h_n % 5) * 0.04
-				spawn_horizon_tree.call(Vector3(wx, wy, wz), "tree_pine_lowpoly" if (h_n % 5 != 0) else "tree_birch_lowpoly", sc_n, float(h_n % 360))
+				var sc_n := 1.02 + float(row_i) * 0.08 + float(h_n % 5) * 0.03
+				var arch_n: String = "lake_spruce" if (h_n % 5 < 3) else ("lake_fir" if (h_n % 5 == 3) else "lake_birch")
+				spawn_horizon_tree.call(Vector3(wx, wy, wz), arch_n, sc_n, float((h_n % 50) - 25), h_n % 2, false)
 
 		var wz_row := IsleTileMapScript.HEIGHT - 14
 		for cz_s in range(40, IsleTileMapScript.HEIGHT):
@@ -560,10 +692,11 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			for col_i in range(3):
 				var h_w := absi((iz * 49979687) ^ (col_i * 15485863))
 				var wx_w := map_x0 - 3.8 - float(col_i) * 6.4 + (float((h_w >> 3) % 7) - 3.0) * 0.32
-				var sc_w := 1.45 + float(col_i) * 0.10 + float(h_w % 5) * 0.04
-				spawn_horizon_tree.call(Vector3(wx_w, y3, wz_w), "tree_pine_lowpoly", sc_w, float(h_w % 360))
+				var sc_w := 1.00 + float(col_i) * 0.07 + float(h_w % 5) * 0.03
+				var arch_w: String = "lake_spruce" if (h_w % 3 != 0) else "lake_fir"
+				spawn_horizon_tree.call(Vector3(wx_w, y3, wz_w), arch_w, sc_w, float((h_w % 50) - 25), h_w % 2, false)
 				var wx_e := map_x1 + 3.8 + float(col_i) * 6.4 + (float((h_w >> 5) % 7) - 3.0) * 0.32
-				spawn_horizon_tree.call(Vector3(wx_e, y3, wz_w), "tree_pine_lowpoly", sc_w, float((h_w * 7) % 360))
+				spawn_horizon_tree.call(Vector3(wx_e, y3, wz_w), arch_w, sc_w, float(((h_w * 7) % 50) - 25), (h_w + 1) % 2, false)
 
 		# 3. Distant far-shore pine crowns across the wide southern lake (z = map_z1 + 26..36)
 		var far_islets: Array[Array] = [
@@ -581,7 +714,8 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			for ti in range(-3, 4):
 				var tx := icx + float(ti) * (span_x * 0.28)
 				var tz := icz + sin(float(ti + fi) * 1.4) * 3.2
-				spawn_horizon_tree.call(Vector3(tx, ih, tz), "tree_pine_lowpoly", 1.55 + absf(sin(float(ti * 3 + fi))) * 0.35, float((ti * 53 + fi * 91) % 360))
+				var arch_f: String = "lake_spruce" if ((ti + fi) % 2 == 0) else "lake_fir"
+				spawn_horizon_tree.call(Vector3(tx, ih, tz), arch_f, 1.06 + absf(sin(float(ti * 3 + fi))) * 0.24, float(((ti * 53 + fi * 91) % 50) - 25), absi(ti + fi) % 2, false)
 
 		# 4. Subtle timber channel markers floating gently near the southern lake horizon (keeps boathouse lane open!)
 		var wy_lk := IsleTileMapScript.tier_y(0) - 0.22
@@ -595,7 +729,7 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				var cap := _make_palette_box(Vector3(0.38, 0.14, 0.38), "wall_cream" if is_winter else "roof_moss_green")
 				cap.position = Vector3(bp.x, wy_lk + 0.66, bp.z); root.add_child(cap)
 	else:
-		# Ocean Island & Mystery Tour Islets: ACNH-style floating perimeter cork buoys + distant misty sea stacks!
+		# Ocean Island & Mystery Tour Islets: ACNH-style floating perimeter cork buoys + misty coastal black-pine sea stacks!
 		var wy_sea := IsleTileMapScript.tier_y(0) - 0.22
 		if not is_tour_island:
 			var dock_c := tile_map.get_airport_tile()
@@ -638,8 +772,8 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 			var sx: float = float(stk[0])
 			var sz: float = float(stk[1])
 			var sh: float = float(stk[2])
-			spawn_horizon_tree.call(Vector3(sx - 2.2, sh, sz - 0.8), "tree_pine_lowpoly", 1.32, float((si * 67) % 360))
-			spawn_horizon_tree.call(Vector3(sx + 2.4, sh, sz + 1.0), "tree_oak_lowpoly" if (si % 2 == 0) else "tree_pine_lowpoly", 1.18, float((si * 113 + 35) % 360))
+			spawn_horizon_tree.call(Vector3(sx - 2.2, sh, sz - 0.8), "island_black_pine", 0.98, float(((si * 67) % 50) - 25), si % 2, false)
+			spawn_horizon_tree.call(Vector3(sx + 2.4, sh, sz + 1.0), "island_oak" if (si % 2 == 0) else "island_cedar", 0.90, float(((si * 113 + 35) % 50) - 25), (si + 1) % 2, false)
 			_add_catalog_piece(root, "env_mossy_boulders", Vector3(sx, sh, sz + 2.2), float((si * 41) % 360), Vector3.ONE * 1.25)
 
 
@@ -2165,9 +2299,9 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 				_props_root.add_child(node)
 				_prop_nodes[pid] = node
 		else:
-			if pk_now == "fruit_tree" or (pk_now == "tree" and String(p.get("subtype", "")) == "fruit"):
+			if pk_now == "fruit_tree" or pk_now == "palm_tree" or (pk_now == "tree" and String(p.get("subtype", "")) == "fruit"):
 				var tn: Node3D = _prop_nodes[pid] as Node3D
-				var fc_node := tn.get_node_or_null("FruitCluster")
+				var fc_node := tn.find_child("FruitCluster", true, false)
 				if fc_node != null:
 					fc_node.visible = int(p.get("fruit_count", 3)) > 0
 
@@ -2182,6 +2316,8 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		_prop_nodes.erase(pid_old)
 	_sync_acre_ambient_flora(eff_acre, eff_radius)
 	_rebuild_building_footprint_cache()
+	if _mat_ground_ref != null:
+		_sync_ground_tree_bases(_mat_ground_ref, _last_ground_sync_pos)
 	if _context_chemistry != null and is_instance_valid(_context_chemistry):
 		_context_chemistry.rebuild_for_isle_outdoor(tile_map, _building_footprints, catalog, db, eff_acre, eff_radius, false)
 
@@ -3188,8 +3324,11 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "stump":
-		var is_mossy := bool(p.get("mossy", false)) or (tile_map != null and tile_map.is_lake())
+		var is_lk_st: bool = (tile_map != null and tile_map.is_lake())
+		var is_mossy := bool(p.get("mossy", false)) or is_lk_st
 		IslePlant3D.build_tree_stump(root, is_mossy, catalog)
+		IslePlant3D.build_tree_grounding_embrace(root, "stump", _current_season_id, is_lk_st, absi(cx * 31 + cz * 17) % 3, catalog, true)
+		_apply_tree_ground_bounce(root, _tree_ground_bounce_color(false))
 		return root
 
 	if kind == "money_tree_sapling":
@@ -3197,15 +3336,22 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "money_tree":
-		var inst_m := _instantiate_catalog_block("tree_oak_lowpoly")
-		if inst_m != null:
-			inst_m.scale = Vector3.ONE * (WORLD_TREE_SCALE_BASE + 0.04)
-			root.add_child(inst_m)
-		for off in [Vector3(-0.66, 3.24, 0.56), Vector3(0.66, 3.40, 0.52), Vector3(0.0, 3.88, 0.68)]:
+		var is_lk_mt: bool = (tile_map != null and tile_map.is_lake())
+		var seed_mt: int = absi(cx * 73856093 ^ cz * 19349663)
+		var arch_mt: String = IsleTree3D.resolve_archetype("money_tree", "", is_lk_mt, false, seed_mt)
+		var trunk_mt := Node3D.new()
+		trunk_mt.rotation_degrees.y = float(((seed_mt >> 4) % 32) - 16)
+		trunk_mt.scale = Vector3.ONE * 1.04
+		var var_mt: int = (seed_mt >> 2) % 2
+		IsleTree3D.build_tree(trunk_mt, arch_mt, _current_season_id, _m8_sakura_tinted, var_mt, catalog, true)
+		_apply_tree_ground_bounce(trunk_mt, _tree_ground_bounce_color(false))
+		root.add_child(trunk_mt)
+		IslePlant3D.build_tree_grounding_embrace(root, IsleTree3D.get_embrace_species(arch_mt), _current_season_id, is_lk_mt, (seed_mt >> 7) % 3, catalog, false)
+		for off: Vector3 in IsleTree3D.get_fruit_offsets(arch_mt, var_mt):
 			var bag_w := Node3D.new()
 			bag_w.position = off
 			IslePlant3D.build_money_bag(bag_w, catalog)
-			root.add_child(bag_w)
+			trunk_mt.add_child(bag_w)
 		return root
 
 	if kind == "clam_spurt":
@@ -3252,39 +3398,42 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		root.add_child(model_f)
 		return root
 
-	if kind == "tree" or kind == "fruit_tree" or kind == "hardwood_tree" or kind == "cedar_tree":
-		var is_f := (kind == "fruit_tree") or (String(p.get("subtype", "")) == "fruit")
-		var is_c := (kind == "cedar_tree") or (String(p.get("subtype", "")) == "cedar")
+	if kind == "tree" or kind == "fruit_tree" or kind == "hardwood_tree" or kind == "cedar_tree" or kind == "palm_tree":
+		var is_f := (kind == "fruit_tree") or (kind == "palm_tree") or (String(p.get("subtype", "")) == "fruit")
+		var is_palm := (kind == "palm_tree")
+		var is_lk_t: bool = (tile_map != null and tile_map.is_lake())
 		var seed_h := absi(cx * 73856093 ^ cz * 19349663)
-		var bid := "tree_apple_lowpoly" if is_f else ("tree_pine_lowpoly" if is_c else ("tree_birch_lowpoly" if (seed_h % 3 == 0) else "tree_oak_lowpoly"))
-		var tvar := "golden_pear" if (is_f and String(p.get("fruit_id", "")) == "fruit_pear") else "default"
-		if not is_f and not is_c:
-			if _m8_sakura_tinted:
-				tvar = "blush_birch" if bid == "tree_birch_lowpoly" else "spring_blossom"
-			elif _current_season_id == "autumn":
-				tvar = "autumn_birch" if bid == "tree_birch_lowpoly" else "autumn_gold"
-		var inst := _instantiate_catalog_block(bid, tvar)
-		var t_sc := WORLD_TREE_SCALE_BASE + float(seed_h % 16) * 0.01 # Sheltering height (6.2m..8.2m) — ~2.3x..2.8x above 2.875m residents!
-		if inst != null:
-			inst.rotation_degrees.y = float(seed_h % 40) - 20.0
-			inst.scale = Vector3.ONE * t_sc
-			root.add_child(inst)
+		var near_w: bool = _is_cell_near_water(cx, cz)
+		var arch: String = IsleTree3D.resolve_archetype(kind, String(p.get("subtype", "")), is_lk_t, near_w, seed_h)
+		var t_sc: float = 0.94 + float((seed_h >> 5) % 15) * 0.01 # Sheltering height (5.4m..7.2m) — balanced 1A world proportion!
+		var trunk_w := Node3D.new()
+		trunk_w.name = "TreeTrunkWrap"
+		trunk_w.rotation_degrees.y = float(((seed_h >> 4) % 36) - 18)
+		trunk_w.scale = Vector3.ONE * t_sc
+		var var_t: int = (seed_h >> 2) % 2
+		IsleTree3D.build_tree(trunk_w, arch, _current_season_id, _m8_sakura_tinted, var_t, catalog, true)
+		_apply_tree_ground_bounce(trunk_w, _tree_ground_bounce_color(is_palm))
+		root.add_child(trunk_w)
+		# Camera-facing (+Z) foreground grass/moss/fallen-leaf/snow embrace mounted on unrotated root!
+		IslePlant3D.build_tree_grounding_embrace(root, IsleTree3D.get_embrace_species(arch), _current_season_id, is_lk_t, (seed_h >> 7) % 3, catalog, false)
 		if is_f:
 			var fc := Node3D.new()
 			fc.name = "FruitCluster"
 			fc.visible = int(p.get("fruit_count", 3)) > 0
-			var fruit_id := String(p.get("fruit_id", "fruit_apple"))
-			var f_ratio := t_sc / 1.15
+			var def_fruit: String = "fruit_coconut" if is_palm else "fruit_apple"
+			var fruit_id := String(p.get("fruit_id", def_fruit))
+			if fruit_id.is_empty():
+				fruit_id = def_fruit
 			var fr_idx := 0
-			for off in [Vector3(-0.54, 2.58, 0.48), Vector3(0.52, 2.75, 0.42), Vector3(0.02, 3.12, 0.58)]:
+			for off: Vector3 in IsleTree3D.get_fruit_offsets(arch, var_t):
 				var fr_w := Node3D.new()
-				fr_w.position = off * f_ratio
-				fr_w.scale = Vector3.ONE * 0.78
+				fr_w.position = off
+				fr_w.scale = Vector3.ONE * (0.88 if is_palm else 0.82)
 				fr_w.rotation_degrees.y = float((seed_h + fr_idx * 97) % 360)
 				IslePlant3D.build_fruit(fr_w, fruit_id, catalog, true)
 				fc.add_child(fr_w)
 				fr_idx += 1
-			root.add_child(fc)
+			trunk_w.add_child(fc)
 		return root
 
 	if kind == "rock":
@@ -4367,13 +4516,23 @@ func sync_m8_festival_props(ev_info: Dictionary, sev: Variant, designs: Variant 
 		_refresh_seasonal_hardwood_trees()
 
 
+func set_season_id(season_id: String) -> void:
+	var want_s := season_id.strip_edges().to_lower()
+	if want_s.is_empty():
+		want_s = "summer"
+	if want_s != _current_season_id:
+		_current_season_id = want_s
+		_refresh_seasonal_hardwood_trees()
+
+
 func _refresh_seasonal_hardwood_trees() -> void:
+	## Refreshes ALL outdoor trees, stumps, and boundary horizon forest on season/sakura changes
+	## so winter snow-crowned boughs, autumn crimson maples/leaf-litter collars, and spring sakura stay synced!
 	var to_respawn: Array[String] = []
 	for pid_k in _prop_nodes.keys():
 		var pd: Dictionary = tile_map.placements.get(pid_k, {}) as Dictionary
 		var pk := String(pd.get("kind", ""))
-		var st := String(pd.get("subtype", ""))
-		if pk == "hardwood_tree" or (pk == "tree" and st != "fruit" and st != "cedar"):
+		if pk in ["hardwood_tree", "cedar_tree", "fruit_tree", "tree", "money_tree", "palm_tree", "stump"]:
 			to_respawn.append(String(pid_k))
 	for pid_s in to_respawn:
 		var old_n: Node3D = _prop_nodes.get(pid_s, null) as Node3D
@@ -4387,6 +4546,10 @@ func _refresh_seasonal_hardwood_trees() -> void:
 				fresh_n.set_meta("prop_kind", String(pd2.get("kind", "")))
 				_props_root.add_child(fresh_n)
 				_prop_nodes[pid_s] = fresh_n
+	if _landmarks_root != null and _landmarks_root.get_node_or_null("BoundaryHorizonFraming") != null:
+		_build_boundary_horizon_framing(_last_is_tour_island)
+	if _mat_ground_ref != null:
+		_sync_ground_tree_bases(_mat_ground_ref, _last_ground_sync_pos)
 
 
 func _build_m8_plaza_booth(root: Node3D, booth: String, courses_done: int) -> void:

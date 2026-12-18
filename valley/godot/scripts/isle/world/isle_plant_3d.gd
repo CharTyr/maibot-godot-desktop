@@ -1429,3 +1429,222 @@ static func build_botanical_furniture(root: Node3D, item_id: String, catalog: Va
 			return true
 
 	return false
+
+
+# ==============================================================================
+# 9. Tree-to-Tile Grounding System (Flared Root Buttresses + Seasonal Collar + Foreground Grass Embrace)
+# ==============================================================================
+
+static func build_tree_root_buttresses(
+	trunk_host: Node3D,
+	species: String,
+	variant_idx: int = 0,
+	catalog: ValleyCatalog = null
+) -> void:
+	## Attaches cached sculpted bark root buttresses directly to the tree GLB host (in unscaled
+	## tree-local coordinates) so blunt cylinder trunks (pine, apple, twin-trunk birch) grip organically
+	## below y=0 into the ground tile! (oak GLB already has native flared roots.)
+	if trunk_host == null or species == "oak":
+		return
+	var v_i: int = absi(variant_idx) % 3
+	var cache_k := "tree_roots|%s|%d" % [species, v_i]
+	var mi := _get_or_build(cache_k, catalog, func(sctx: Sculpt.SculptCtx) -> void:
+		var yaw_off: float = float(v_i) * 0.85
+		if species == "pine":
+			# Subtle tapered ribbed conifer collar flaring into ground (tree_pine_lowpoly base r=0.36)
+			add_lathe(sctx, Vector3.ZERO, [
+				Vector2(0.455, -0.06), Vector2(0.425, 0.02), Vector2(0.375, 0.13), Vector2(0.345, 0.25)
+			], "wood_dark", 10, Vector3(0.0, rad_to_deg(yaw_off), 0.0), 5, 0.09, "palette", false, false)
+			var angles_p: Array[float] = [0.35 + yaw_off, 2.38 + yaw_off, 4.42 + yaw_off]
+			for ri in range(angles_p.size()):
+				var ang: float = angles_p[ri]
+				var ca: float = cos(ang)
+				var sa: float = sin(ang)
+				var r_out: float = 0.56 + (0.04 if ri == 0 else 0.0)
+				var pts: Array[Vector3] = [
+					Vector3(ca * 0.22, 0.21, sa * 0.22),
+					Vector3(ca * 0.43, 0.065, sa * 0.43),
+					Vector3(ca * r_out, -0.065, sa * r_out),
+				]
+				var rads: Array[float] = [0.125, 0.095, 0.048]
+				Sculpt.add_tube_path(sctx, pts, rads, "wood_dark", 6, 2, false, false, Vector2(1.0, 0.84), "palette")
+		elif species == "apple":
+			# Warm cedar orchard root flare (tree_apple_lowpoly base r=0.38)
+			add_lathe(sctx, Vector3.ZERO, [
+				Vector2(0.470, -0.06), Vector2(0.438, 0.02), Vector2(0.390, 0.12), Vector2(0.362, 0.22)
+			], "wood_cedar", 10, Vector3(0.0, rad_to_deg(yaw_off), 0.0), 5, 0.08, "palette", false, false)
+			var angles_a: Array[float] = [0.55 + yaw_off, 2.65 + yaw_off, 4.75 + yaw_off]
+			for ri in range(angles_a.size()):
+				var ang: float = angles_a[ri]
+				var ca: float = cos(ang)
+				var sa: float = sin(ang)
+				var pts_a: Array[Vector3] = [
+					Vector3(ca * 0.24, 0.19, sa * 0.24),
+					Vector3(ca * 0.44, 0.06, sa * 0.44),
+					Vector3(ca * 0.57, -0.06, sa * 0.57),
+				]
+				var rads_a: Array[float] = [0.12, 0.09, 0.046]
+				Sculpt.add_tube_path(sctx, pts_a, rads_a, "wood_cedar", 6, 2, false, false, Vector2(1.0, 0.85), "palette")
+		elif species == "birch":
+			# Twin-trunk silver birch dark fissured/mossy basal bark collars (x in [-0.34, 0.32], z in [-0.23, 0.21])
+			# Transitions bright white paper-birch trunks naturally into dark soil-gripping roots!
+			add_lathe(sctx, Vector3(-0.17, 0.0, -0.01), [
+				Vector2(0.245, -0.06), Vector2(0.218, 0.02), Vector2(0.186, 0.12), Vector2(0.168, 0.23)
+			], "wood_drift", 9, Vector3.ZERO, 4, 0.07, "palette", false, false, "wood_dark", 0)
+			add_lathe(sctx, Vector3(0.16, 0.0, 0.01), [
+				Vector2(0.225, -0.06), Vector2(0.198, 0.02), Vector2(0.168, 0.11), Vector2(0.150, 0.20)
+			], "wood_drift", 9, Vector3.ZERO, 4, 0.07, "palette", false, false, "wood_dark", 0)
+			var birch_spurs: Array[Array] = [
+				[Vector3(-0.19, 0.14, 0.05), Vector3(-0.34, 0.045, 0.18), Vector3(-0.46, -0.055, 0.28)],
+				[Vector3( 0.17, 0.13, 0.06), Vector3( 0.32, 0.045, 0.17), Vector3( 0.44, -0.055, 0.26)],
+				[Vector3(-0.04, 0.12, -0.08), Vector3(-0.08, 0.04, -0.24), Vector3(-0.12, -0.055, -0.36)],
+			]
+			for sp_arr in birch_spurs:
+				var pts_b: Array[Vector3] = [sp_arr[0] as Vector3, sp_arr[1] as Vector3, sp_arr[2] as Vector3]
+				Sculpt.add_tube_path(sctx, pts_b, [0.082, 0.062, 0.032], "wood_dark", 6, 2, false, false, Vector2(1.0, 0.82), "palette")
+		elif species == "palm":
+			add_lathe(sctx, Vector3.ZERO, [
+				Vector2(0.42, -0.05), Vector2(0.36, 0.03), Vector2(0.27, 0.14), Vector2(0.22, 0.22)
+			], "wood_oak", 9, Vector3.ZERO, 4, 0.07, "palette", false, false)
+	, "TreeRootButtress", "warm", false)
+	trunk_host.add_child(mi)
+
+
+static func build_tree_grounding_embrace(
+	root: Node3D,
+	species: String,
+	season_id: String = "summer",
+	is_lake: bool = false,
+	variant_idx: int = 0,
+	catalog: ValleyCatalog = null,
+	compact: bool = false
+) -> void:
+	## Attaches cached world-scale (16 px/m calibrated) organic moss/fallen-leaf/snow cushions +
+	## camera-facing (+Z) wind-swaying 3D grass/fern blades directly onto the unrotated prop root so
+	## foreground grass physically overlaps the lower trunk seam and eliminates the "pasted sticker" look!
+	if root == null:
+		return
+	var s_clean: String = season_id.strip_edges().to_lower()
+	if s_clean.is_empty():
+		s_clean = "summer"
+	var v_i: int = absi(variant_idx) % 3
+	var cache_k := "tree_embrace|%s|%s|%d|%d|%d" % [species, s_clean, 1 if is_lake else 0, v_i, 1 if compact else 0]
+	var mi := _get_or_build(cache_k, catalog, func(sctx: Sculpt.SculptCtx) -> void:
+		var r_base: float = 0.56
+		if species == "pine":
+			r_base = 0.52
+		elif species == "apple":
+			r_base = 0.53
+		elif species == "birch":
+			r_base = 0.44
+		elif species == "stump":
+			r_base = 0.56
+		elif species == "palm":
+			r_base = 0.48
+		var is_winter: bool = (s_clean == "winter")
+		var is_autumn: bool = (s_clean == "autumn")
+		var is_spring: bool = (s_clean == "spring")
+
+		# Palette ramp choices matching season + biome + tree species (ZERO pure black!)
+		var moss_a: String = "foliage_pine" if (is_lake or species == "pine") else "roof_moss_green"
+		var moss_b: String = "roof_moss_green" if (is_lake or species == "pine") else "foliage_meadow"
+		var blade_a: String = "foliage_meadow"
+		var blade_b: String = "foliage_pine" if (is_lake or species == "pine") else "roof_moss_green"
+		if species == "palm":
+			moss_a = "stone_warm"
+			moss_b = "wall_butter"
+			blade_a = "roof_moss_green"
+			blade_b = "foliage_pine"
+		elif is_autumn:
+			if species == "pine":
+				moss_a = "roof_moss_green"
+				moss_b = "wood_oak"
+				blade_a = "roof_moss_green"
+				blade_b = "roof_honey_thatch"
+			else:
+				moss_a = "fabric_ochre"
+				moss_b = "roof_terracotta"
+				blade_a = "roof_honey_thatch"
+				blade_b = "roof_moss_green"
+		elif is_winter:
+			moss_a = "wall_cream"
+			moss_b = "wall_sky"
+			blade_a = "wall_sage"
+			blade_b = "foliage_pine"
+
+		var flip: float = -1.0 if (v_i == 1) else 1.0
+
+		# 1. Organic low moss / fallen-leaf / snow-drift cushions hugging the trunk root crevices
+		var puff_ry: float = 0.115 if is_winter else 0.088
+		var p_fl := Vector3(-r_base * 0.74 * flip, puff_ry * 0.26, r_base * 0.56)
+		var p_fr := Vector3( r_base * 0.72 * flip, puff_ry * 0.22, r_base * 0.52)
+		var p_fc := Vector3( 0.04 * flip, puff_ry * 0.20, r_base * 0.74)
+		var p_side := Vector3(-r_base * 0.94 * flip, puff_ry * 0.18, -r_base * 0.10)
+		add_foliage_puff(sctx, p_fl, Vector3(0.32, puff_ry, 0.25), moss_a, Vector3(0.0, 18.0 * flip, 0.0), 5, 8, 0.10, 0.6 + float(v_i), 0.52, "palette")
+		add_foliage_puff(sctx, p_fr, Vector3(0.30, puff_ry * 0.92, 0.24), moss_b if (is_autumn or not is_winter) else moss_a, Vector3(0.0, -24.0 * flip, 0.0), 5, 8, 0.10, 2.1 + float(v_i), 0.52, "palette")
+		add_foliage_puff(sctx, p_fc, Vector3(0.24, puff_ry * 0.78, 0.19), moss_b if (species == "palm" or not is_winter) else moss_a, Vector3(0.0, 6.0 * flip, 0.0), 4, 8, 0.09, 1.3 + float(v_i), 0.50, "palette")
+		if not compact:
+			add_foliage_puff(sctx, p_side, Vector3(0.22, puff_ry * 0.85, 0.18), moss_b, Vector3(0.0, 12.0, 0.0), 4, 8, 0.09, 3.7 + float(v_i), 0.52, "palette")
+			if is_winter:
+				# Soft snow drift shoulder along the sheltered rear-right side of roots
+				var p_bk := Vector3(r_base * 0.76 * flip, puff_ry * 0.24, -r_base * 0.42)
+				add_foliage_puff(sctx, p_bk, Vector3(0.27, puff_ry * 1.05, 0.21), moss_b, Vector3(0.0, -14.0, 0.0), 5, 8, 0.08, 4.9, 0.52, "palette")
+				if species == "pine":
+					# Tiny frosted moss peek in conifer winter tree-well
+					add_foliage_puff(sctx, Vector3(0.06 * flip, 0.025, r_base * 0.78), Vector3(0.16, 0.048, 0.13), "foliage_pine", Vector3.ZERO, 4, 7, 0.10, 1.2, 0.55, "palette")
+			elif v_i != 2 and species != "palm":
+				# Small nestled mossy woodland pebble tucked between root forks
+				var st_pos := Vector3(r_base * 0.88 * flip, 0.032, -r_base * 0.06)
+				add_foliage_puff(sctx, st_pos, Vector3(0.15, 0.068, 0.13), "stone_field" if is_lake else "stone_warm", Vector3(0.0, 28.0 * flip, 0.0), 4, 8, 0.07, 1.5, 0.55, "palette")
+				if is_spring and species in ["apple", "oak", "birch"] and v_i == 0:
+					# Subtle fallen spring blossom petal cluster near root foot
+					add_foliage_puff(sctx, Vector3(0.14 * flip, 0.024, r_base * 0.84), Vector3(0.11, 0.030, 0.09), "wall_blush", Vector3.ZERO, 4, 7, 0.08, 2.8, 0.55, "palette")
+			elif is_lake and not is_autumn and not is_winter and species in ["pine", "oak", "stump"] and v_i == 2:
+				# Tiny nestled woodland mushroom cap tucked right beside a Lake District pine/oak root
+				var mp := Vector3(r_base * 0.86 * flip, -0.01, r_base * 0.22)
+				add_lathe(sctx, mp, [Vector2(0.038, 0.0), Vector2(0.030, 0.095)], "wall_cream", 7, Vector3.ZERO, 0, 0.0, "palette", false, false)
+				add_lathe(sctx, mp + Vector3(0.0, 0.085, 0.0), [Vector2(0.095, 0.0), Vector2(0.102, 0.032), Vector2(0.055, 0.068), Vector2(0.002, 0.078)], "roof_terracotta", 8, Vector3(0.0, 0.0, 8.0 * flip), 0, 0.0, "palette", true, true)
+
+		# 2. Camera-facing (+Z) foreground embracing 3D grass/fern blades (wind-swaying "foliage" slot!)
+		# These physically overlap the bottom 3-6px of the trunk in 3/4 view, breaking the horizontal outline cut!
+		var blade_specs: Array[Array] = []
+		if is_winter:
+			# Sparse frosted grass/pine-reed tufts poking gently through the winter snow pillows
+			blade_specs = [
+				[-0.50 * flip, 0.92, 0.28, 0.095, 0.10, -0.03, -24.0 * flip, blade_a],
+				[ 0.18 * flip, 0.98, 0.26, 0.090, 0.09, -0.02,  14.0 * flip, blade_b],
+				[ 0.62 * flip, 0.80, 0.29, 0.095, 0.10, -0.03,  38.0 * flip, blade_a],
+			]
+		elif compact:
+			blade_specs = [
+				[-0.66 * flip, 0.84, 0.34, 0.105, 0.14, -0.04, -34.0 * flip, blade_a],
+				[-0.14 * flip, 0.98, 0.32, 0.102, 0.13, -0.03,  -8.0 * flip, blade_b],
+				[ 0.34 * flip, 0.94, 0.35, 0.105, 0.14, -0.04,  20.0 * flip, blade_a],
+				[ 0.78 * flip, 0.64, 0.31, 0.100, 0.12, -0.03,  54.0 * flip, blade_b],
+			]
+		else:
+			blade_specs = [
+				[-0.86 * flip, 0.46, 0.36, 0.108, 0.15, -0.04, -62.0 * flip, blade_b],
+				[-0.58 * flip, 0.86, 0.42, 0.116, 0.18, -0.05, -30.0 * flip, blade_a],
+				[-0.24 * flip, 1.00, 0.35, 0.108, 0.15, -0.04, -12.0 * flip, blade_b],
+				[ 0.06 * flip, 1.02, 0.40, 0.114, 0.17, -0.04,   6.0 * flip, blade_a],
+				[ 0.38 * flip, 0.92, 0.37, 0.110, 0.16, -0.04,  24.0 * flip, blade_b],
+				[ 0.72 * flip, 0.72, 0.40, 0.114, 0.17, -0.05,  46.0 * flip, blade_a],
+				[ 0.94 * flip, 0.30, 0.34, 0.104, 0.14, -0.03,  74.0 * flip, blade_b],
+			]
+		for bi in range(blade_specs.size()):
+			var sp: Array = blade_specs[bi]
+			var bx: float = float(sp[0]) * r_base
+			var bz: float = float(sp[1]) * r_base
+			var blen: float = float(sp[2]) * (0.94 + float((v_i + bi) % 3) * 0.08)
+			var bwid: float = float(sp[3])
+			var arch: float = float(sp[4])
+			var droop: float = float(sp[5])
+			var yaw_d: float = float(sp[6])
+			var b_ramp: String = String(sp[7])
+			# Pitch slightly upward (-32 deg around local X tilts +Z blade upward cleanly toward camera & sky!)
+			var pitch_d: float = -34.0 - float((bi + v_i) % 3) * 6.0
+			add_curved_leaf(sctx, Vector3(bx, -0.015, bz), blen, bwid, arch, droop, Vector3(pitch_d, yaw_d, 0.0), b_ramp, "foliage", 4, 0.014, 0.16)
+	, "TreeGroundEmbrace", "warm", false)
+	root.add_child(mi)
+

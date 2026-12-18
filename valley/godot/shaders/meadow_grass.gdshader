@@ -70,6 +70,9 @@ uniform vec2 shelter_axes[20];
 uniform int actor_contact_count = 0;
 uniform vec4 actor_contacts[16];
 
+uniform int tree_base_count = 0;
+uniform vec4 tree_bases[48]; // xy = world xz, z = ground y (tier isolation), w = floor(style) + clamp(scale * 0.5, 0.05, 0.95)
+
 varying vec3 v_world_pos;
 varying vec4 v_vert_col;
 varying float wet_gloss;
@@ -188,6 +191,81 @@ float sampleRainShelter(vec2 world_xz, vec2 wp, float fallback_chem) {
 		dry = smoothstep(0.42, 0.86, fallback_chem);
 	}
 	return clamp(dry, 0.0, 1.0);
+}
+
+// Evaluates organic pixel-snapped tree root-soil bed, tight bark contact crevice AO,
+// dappled under-canopy shade, winter conifer tree-well shelter, and root-rim lushness.
+// Returns vec4(root_soil, contact_ao, canopy_shade, snow_shelter).
+vec4 sampleTreeChemistry(vec2 world_xz, float world_y, vec2 wp, out int dom_style, out float rim_lush) {
+	dom_style = 0;
+	rim_lush = 0.0;
+	if (tree_base_count <= 0) {
+		return vec4(0.0);
+	}
+	float root_soil = 0.0;
+	float contact_ao = 0.0;
+	float canopy_shade = 0.0;
+	float snow_shelter = 0.0;
+	float best_soil = 0.0;
+
+	for (int i = 0; i < 48; i++) {
+		if (i >= tree_base_count) {
+			break;
+		}
+		vec4 tb = tree_bases[i];
+		vec2 dt = world_xz - tb.xy;
+		float d2 = dot(dt, dt);
+		if (d2 > 10.24) {
+			continue;
+		}
+		if (abs(tb.z - world_y) > 0.52) {
+			continue;
+		}
+		int style = int(floor(tb.w + 0.0001));
+		float sc = max(fract(tb.w) * 2.0, 0.55);
+		float r_sc = sc / 1.40;
+
+		// Pixel-snapped organic edge breakup (zero smooth geometric ovals!)
+		float org_r = (vnoise(wp * 0.16 + tb.xy * 0.73) - 0.5) * 0.34
+			+ (vnoise(wp * 0.34 - tb.yx * 0.51) - 0.5) * 0.16;
+
+		// 1. Tight contact crevice AO hugging the trunk base (biased slightly -Z to avoid front floating-shadow illusion)
+		vec2 dt_c = dt * vec2(1.0, 1.16) + vec2(0.0, 0.06 * r_sc);
+		float d_c = length(dt_c);
+		float c_rad = ((style == 2) ? 0.50 : ((style == 4) ? 0.56 : ((style == 5) ? 0.54 : 0.64))) * r_sc;
+		float c_ao = 1.0 - smoothstep(c_rad * 0.44, c_rad * 1.14, d_c + org_r * 0.24);
+		contact_ao = max(contact_ao, c_ao);
+
+		// 2. Organic root-zone humus / moss / pine-needle duff / autumn leaf-litter collar
+		float d_root = length(dt * vec2(0.95, 1.08));
+		float root_in = ((style == 2) ? 0.38 : ((style == 4) ? 0.44 : 0.52)) * r_sc;
+		float root_out = ((style == 0) ? 1.40 : ((style == 1) ? 1.36 : ((style == 4) ? 1.00 : 1.24))) * r_sc;
+		float r_s = 1.0 - smoothstep(root_in, root_out, d_root + org_r);
+		if (r_s > best_soil) {
+			best_soil = r_s;
+			dom_style = style;
+		}
+		root_soil = max(root_soil, r_s);
+
+		// 3. Lush root-rim grass band right where roots meet meadow turf
+		float rim_band = exp(-pow((d_root - 0.86 * r_sc) / max(0.32 * r_sc, 0.12), 2.0));
+		rim_lush = max(rim_lush, rim_band);
+
+		// 4. Dappled under-canopy shade & winter tree-well snow shelter (skipped for bare stumps)
+		if (style != 4) {
+			vec2 dt_can = dt - vec2(-0.16, -0.32) * r_sc;
+			float can_rad = ((style == 0) ? 2.45 : ((style == 1) ? 2.22 : ((style == 2) ? 1.95 : 2.18))) * r_sc;
+			float dapple = 0.66 + 0.34 * smoothstep(0.30, 0.72, vnoise(wp * 0.14 + vec2(4.7, -9.2)));
+			float c_sh = (1.0 - smoothstep(can_rad * 0.24, can_rad, length(dt_can) + org_r * 0.82)) * dapple;
+			canopy_shade = max(canopy_shade, c_sh);
+
+			float sw_rad = ((style == 1) ? 1.56 : 1.10) * r_sc;
+			float sw_w = (style == 1) ? 0.78 : 0.36;
+			float sw_f = (1.0 - smoothstep(0.38 * r_sc, sw_rad, d_root + org_r * 0.72)) * sw_w;
+			snow_shelter = max(snow_shelter, sw_f);
+		}
+	}
+	return vec4(clamp(root_soil, 0.0, 1.0), clamp(contact_ao, 0.0, 1.0), clamp(canopy_shade, 0.0, 1.0), clamp(snow_shelter, 0.0, 1.0));
 }
 
 ivec4 fetchGridCellFast(ivec2 cc, int gw, int gh) {
@@ -570,6 +648,13 @@ void fragment() {
 	vec2 bldg_chem = sampleBuildingChemistry(v_world_pos.xz);
 	float chemNear = bldg_chem.x;
 	bool insideBldg = (bldg_chem.y > 0.5);
+	int treeStyle = 0;
+	float treeRimLush = 0.0;
+	vec4 treeChem = sampleTreeChemistry(v_world_pos.xz, v_world_pos.y, wp, treeStyle, treeRimLush);
+	float treeRootSoil = treeChem.x;
+	float treeContactAO = treeChem.y;
+	float treeCanopyShade = treeChem.z;
+	float treeSnowShelter = treeChem.w;
 	float eaveShelter = (rain_amount > 0.001 || snow_cover > 0.01) ? sampleRainShelter(v_world_pos.xz, wp, chemNear) : 0.0;
 	float localWet = rain_amount * (1.0 - eaveShelter);
 
@@ -769,6 +854,57 @@ void fragment() {
 		}
 	}
 
+	// 2a. Tree-to-tile ground chemistry: organic root humus/moss/needle-duff/autumn-litter & dappled canopy shade!
+	if (treeRootSoil > 0.005 || treeCanopyShade > 0.005 || treeContactAO > 0.005) {
+		if (!onConstructed) {
+			// Soft dappled canopy undergrowth deepening (grounds groves cohesively into meadow turf)
+			if (treeCanopyShade > 0.005) {
+				vec3 canopyCol = mix(sDeep, sShade, 0.36) * mix(vec3(1.0), vec3(0.92, 0.98, 0.96), lake_forest_tint * 0.5);
+				baseTurf = mix(baseTurf, canopyCol, treeCanopyShade * 0.42);
+			}
+			// Organic pixel-stepped root bed (moss rim -> rich humus / pine-needle duff / autumn leaf litter)
+			if (treeRootSoil > 0.01) {
+				float qRoot = floor(clamp(treeRootSoil * 1.12 + (microGrain - 0.5) * 0.28, 0.0, 1.0) * 4.0) / 4.0;
+				float soilCore = smoothstep(0.28, 0.82, qRoot);
+				float rFleck = hash21(floor(wp * 0.5) + vec2(19.3, 7.1));
+				vec3 mossRim = mix(sDeep, sShade, 0.36);
+				vec3 humusCol = (treeStyle == 1)
+					? vec3(0.328, 0.236, 0.174)   // warm conifer pine-needle duff
+					: ((treeStyle == 2)
+						? vec3(0.320, 0.292, 0.204) // lighter birch moss-loam
+						: vec3(0.304, 0.238, 0.180)); // rich oak/orchard woodland humus
+				if (season_id == 2) {
+					if (treeStyle != 1) {
+						// Fallen golden/terracotta autumn leaf-litter carpet around deciduous roots
+						vec3 leafLit = (rFleck > 0.52) ? vec3(0.755, 0.425, 0.215) : vec3(0.835, 0.595, 0.245);
+						humusCol = mix(vec3(0.352, 0.242, 0.168), leafLit, smoothstep(0.32, 0.80, rFleck) * 0.64);
+						mossRim = mix(sDeep, vec3(0.54, 0.37, 0.20), 0.50);
+					} else {
+						humusCol = vec3(0.342, 0.242, 0.174);
+					}
+				} else if (season_id == 3 || snow_cover > 0.35) {
+					humusCol = mix(humusCol, vec3(0.295, 0.258, 0.224), clamp(snow_cover, 0.0, 1.0) * 0.65);
+				} else if (rFleck > 0.82 && qRoot > 0.22) {
+					// Subtle 1px fallen twig / pine-needle / clover pixel flecks inside root zone
+					humusCol = mix(humusCol, (treeStyle == 1) ? vec3(0.465, 0.355, 0.245) : sMid * 0.92, 0.52);
+				}
+				vec3 rootBedCol = mix(mossRim, humusCol, soilCore);
+				rootBedCol *= mix(1.0, 0.84, localWet * 0.55);
+				baseTurf = mix(baseTurf, rootBedCol, clamp(qRoot * 0.86, 0.0, 0.88));
+			}
+		} else if (hereSurf == 5) {
+			// Beach palm warm damp sand depression & coastal frond shade
+			vec3 dampPalmSand = vec3(0.685, 0.570, 0.425);
+			baseTurf = mix(baseTurf, dampPalmSand, clamp(treeRootSoil * 0.62 + treeCanopyShade * 0.22, 0.0, 0.68));
+		} else if (hereSurf == 2 || hereSurf == 4 || hereSurf == 8) {
+			// Earth/loam paths near trees receive soft canopy coolness & gentle edge moss only
+			baseTurf *= mix(vec3(1.0), vec3(0.86, 0.90, 0.88), clamp(treeCanopyShade * 0.38 + treeRootSoil * 0.22, 0.0, 0.44));
+		} else {
+			// Paved cobblestone/brick/plaza/boardwalk stays clean with subtle dappled canopy shade
+			baseTurf *= mix(vec3(1.0), vec3(0.90, 0.93, 0.97), clamp(treeCanopyShade * 0.30, 0.0, 0.30));
+		}
+	}
+
 	// 3. Multi-resident grass parting & fast procedural tufts
 	const float CELL = 4.5;
 	ivec2 baseCell = ivec2(floor(wp / CELL));
@@ -804,7 +940,7 @@ void fragment() {
 		float driftWave = sin(wp.x * 0.14 + wp.y * 0.28 + vnoise(wp * 0.055) * 4.2) * 0.5 + 0.5;
 		float moundVal = vnoise(wp * 0.095 + vec2(11.3, 4.7)) * 0.55 + vnoise(wp * 0.21 + vec2(3.1, 17.9)) * 0.45;
 		float driftVal = macroPatch * 0.38 + midPatch * 0.22 + moundVal * 0.26 + driftWave * 0.14;
-		float shelterCut = eaveShelter * 0.58 + (insideBldg ? 0.90 : 0.0);
+		float shelterCut = eaveShelter * 0.58 + treeSnowShelter * 0.50 + (insideBldg ? 0.90 : 0.0);
 		float pathThin = onConstructed ? 0.38 : 0.0;
 		// Natural ~12% frosted turf/clover peek patches in wind-scoured troughs so snow NEVER looks like a flat carpet!
 		float peekCut = smoothstep(0.68, 0.90, vnoise(wp * 0.045 + vec2(52.1, 19.4))) * 0.34;
@@ -823,6 +959,11 @@ void fragment() {
 			snowCol = mix(snowCol, snowPowder, smoothstep(0.22, 0.52, qSnow));
 			snowCol = mix(snowCol, snowCream, smoothstep(0.48, 0.78, qSnow));
 			snowCol = mix(snowCol, snowCrust, smoothstep(0.75, 1.0, qSnow));
+			// Soft periwinkle snow-well trough around tree roots & under winter canopies (eliminates stark flat white cutout!)
+			if (treeCanopyShade > 0.01 || treeRootSoil > 0.01) {
+				float wellShade = clamp(treeCanopyShade * 0.42 + treeRootSoil * 0.52, 0.0, 0.78);
+				snowCol = mix(snowCol, snowDeep * 0.92, wellShade);
+			}
 			// Crisp 1-texel pixel pebble/pine-needle speckles & sunlit frost glints
 			float frostGrain = hash21(floor(wp * 0.5));
 			if (frostGrain > 0.976 && qSnow > 0.55) {
@@ -848,6 +989,12 @@ void fragment() {
 			}
 			baseTurf = mix(baseTurf, snowCol, snowMask * (onConstructed ? 0.48 : 0.88));
 		}
+	}
+
+	// Tight bark-meets-earth contact crevice AO (applies cleanly on both summer turf & winter snow, never pure black!)
+	if (treeContactAO > 0.01 && (!onConstructed || hereSurf == 2 || hereSurf == 4 || hereSurf == 5 || hereSurf == 8)) {
+		vec3 crevTint = (snowMask > 0.35) ? vec3(0.70, 0.75, 0.86) : vec3(0.72, 0.76, 0.79);
+		baseTurf *= mix(vec3(1.0), crevTint, treeContactAO * 0.72);
 	}
 
 	vec3 grassCol = baseTurf;
@@ -879,7 +1026,7 @@ void fragment() {
 			if (cellFracPx.x > reachRight) dx_min = 0;
 			if ((CELL - cellFracPx.x) > reachLeft) dx_max = 0;
 		}
-		float densityMargin = (isPureInteriorGrass && chemNear <= 0.01) ? 0.002 : 0.38;
+		float densityMargin = (isPureInteriorGrass && chemNear <= 0.01 && treeRimLush <= 0.01) ? 0.002 : 0.38;
 
 		for (int dy = 0; dy <= dy_max; dy++) {
 			for (int dx = dx_min; dx <= dx_max; dx++) {
@@ -963,7 +1110,7 @@ void fragment() {
 					rootChem = rBldg.x;
 				}
 
-				float densityVal = approxDensity + smoothstep(0.20, 0.85, rootChem) * 0.20 + edgeAffinity;
+				float densityVal = approxDensity + smoothstep(0.20, 0.85, rootChem) * 0.20 + treeRimLush * 0.22 + edgeAffinity;
 				if (densityVal < spawnThresh) {
 					continue;
 				}
@@ -1032,6 +1179,7 @@ void fragment() {
 							float bx = floor(root.x + bf * (0.85 + 0.55 * hFrac) + totalBendX * (hFrac * hFrac)) + 0.5;
 							if (abs(wp.x - bx) < 0.5) {
 								vec3 softTip = mix(sMid, sLit, 0.52 + 0.28 * sunnyDayLift);
+								softTip = mix(softTip, mix(sShade, sBase, 0.55), clamp(treeCanopyShade * 0.52 + treeRootSoil * 0.35, 0.0, 0.65));
 								vec3 bCol = mix(baseTurf * 0.96, softTip, smoothstep(0.08, 1.0, hFrac) * 0.78);
 								float glint = (windZ * 0.12 + m_env * 0.24 + actorGlint * 0.22) * hFrac;
 								bCol += sLit * 0.18 * glint;
@@ -1042,7 +1190,7 @@ void fragment() {
 					}
 				}
 
-				if (effFlowerDens > 0.01 && pathBorderFactor > 0.85) {
+				if (effFlowerDens > 0.01 && pathBorderFactor > 0.85 && treeRootSoil < 0.58) {
 					float fSeed = hash21(cf + vec2(91.7, 37.2));
 					float flowerThresh = (0.985 - effFlowerDens * 0.26) - smoothstep(0.42, 0.92, rootChem) * 0.06;
 					if (fSeed > flowerThresh) {

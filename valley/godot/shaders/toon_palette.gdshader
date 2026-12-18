@@ -12,6 +12,8 @@ uniform float wind_amp = 0.032;
 uniform float time_of_day_shade_bias : hint_range(-1.0, 2.0) = 0.0;
 uniform float shadow_floor : hint_range(0.20, 0.85) = 0.35;
 uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
+// Per-instance lower-trunk ground-albedo bounce & tier-independent root crevice anchor (alpha=0 on non-trees -> zero side effects)
+instance uniform vec4 ground_bounce = vec4(0.0, 0.0, 0.0, 0.0);
 
 uniform vec4 remap_src = vec4(-1.0, -1.0, -1.0, -1.0);
 uniform vec4 remap_dst = vec4(-1.0, -1.0, -1.0, -1.0);
@@ -309,7 +311,13 @@ void light() {
 		}
 
 		vec3 ramp_col = texelFetch(palette_tex, ivec2(step_idx, v_ramp_row), 0).rgb;
-		if (ghost_mix < 0.01 && emissive_strength < 0.05 && v_world_y >= -0.02 && v_world_y < 0.16) {
+		if (ghost_mix < 0.01 && emissive_strength < 0.05 && ground_bounce.a > 0.001 && v_local_y < 0.68) {
+			float loc_h = max(v_local_y, 0.0);
+			float crevice = (1.0 - smoothstep(0.0, 0.20, loc_h)) * ground_bounce.a;
+			float bounce = (1.0 - smoothstep(0.02, 0.64, loc_h)) * ground_bounce.a;
+			ramp_col *= mix(vec3(1.0), vec3(0.76, 0.79, 0.84), crevice * 0.64);
+			ramp_col = mix(ramp_col, ramp_col * 0.62 + ground_bounce.rgb * 0.46, bounce * 0.50);
+		} else if (ghost_mix < 0.01 && emissive_strength < 0.05 && v_world_y >= -0.02 && v_world_y < 0.16) {
 			float ground_anchor = 1.0 - smoothstep(0.0, 0.16, v_world_y);
 			ramp_col *= mix(vec3(1.0), vec3(0.90, 0.91, 0.96), ground_anchor * 0.36);
 		}

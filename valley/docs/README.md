@@ -4,7 +4,7 @@
 
 ## 一、核心玩法地基总纲与阶段档案（主线真理源）
 
-- **[动森核心玩法地基 · 总体架构与设计总纲](acnh_master_design.md)**：战略定位、范围取舍（暂缓大头菜/博物馆、聚焦跨年与春节）、不可妥协工艺铁律、D1–D13 顶层决策与 `scripts/isle/` L0–L7 分层拓扑。
+- **[动森核心玩法地基 · 总体架构与设计总纲](acnh_master_design.md)**：战略定位、范围取舍（暂缓大头菜/博物馆、聚焦跨年与春节）、不可妥协工艺铁律、D1–D13 顶层决策、`scripts/isle/` L0–L7 分层拓扑，以及**向 MaiValley 原创玩法演进的架构接缝与去动森专有名词规范（货币统一为 `G`）**。
 - **[全阶段推进与验收账本](acnh_phase_progress.md)**：M0–M9 各阶段 Commit、自动化门禁数字、顾问终审记录与视觉验收摘要。
 - **分阶段设计与实施档案（`acnh_phases/`）**：
   - [M0.md](acnh_phases/M0.md)：绞杀者底座、`IsleSave`/`IsleSession` 原子事务、`112×96` 地图与 42-acre 分块、自由镜头与 A* 寻路。
@@ -16,7 +16,7 @@
   - [M6.md](acnh_phases/M6.md)：1–5 星双轴岛屿评价（5★ 悬崖铃兰与金水壶）、周六弦音木吉他广场夜演与黑胶唱机、周日美家风水评鉴。
   - [M7.md](acnh_phases/M7.md)：岛屿规划师地形改造（铺路/垒崖/开河瀑布/10 类安全守卫）、8 物种孟德尔花卉杂交、6 作物农耕与 16 道料理、9 族雨后音乐陶俑、3★ 潮音咖啡角。
   - [M8.md](acnh_phases/M8.md)：春节「晴风迎春灯会」与跨年倒计时双旗舰节庆（含夏夜图案礼花与四季赛会）、全量生物与角色随身资产 2D 面向摄像机管线、单选项直触与真 3D 体积拾取、365 日长稳与故障注入压测。
-  - [M9.md](acnh_phases/M9.md)：归档精品资产全量融合（28 键 `ValleyCharacterStudio`、实时穿搭/节庆帽/图案衫烘焙、自由构图拍立得+`F3` 光影预览+软木板相册、三面墙交互 `ValleyCurtains`、桌面原子搬运与室外 3D 软装工坊、镜头跟随天气 Shader/水面涟漪/2D 飞鸟三花猫/材质脚步声、晴风晨报、设置与 AI 网关台、海岸斜坡湿沙涌浪过渡与全游戏极简 UI 文案清零）。
+  - [M9.md](acnh_phases/M9.md)：归档精品资产全量融合（28 键「角色自定义」`ValleyCharacterStudio`、实时穿搭/节庆帽/图案衫烘焙、实时 3D 海港水上飞机登岛船票、自由构图拍立得+`F3` 光影预览+软木板相册、三面墙交互 `ValleyCurtains`、桌面原子搬运与室外 3D 软装工坊、镜头跟随天气 Shader/水面涟漪/2D 飞鸟三花猫/材质脚步声、晴风晨报、设置与 AI 网关台、海岸斜坡湿沙涌浪过渡、圆角按钮原生着色、咖啡角堂食/外带各 4 款独立 3D 杯具、全游戏极简 UI 文案清零与货币统一为 `G`）。
 - **[工程准则与门禁红线](../AGENTS.md)**：跨会话必须遵守的设计、交互、视觉、文案与验证规范。
 
 ## 二、历史归档参考（Pre-ACNH Stage 1–8）
@@ -29,8 +29,9 @@
 # 1. 全仓库机械契约门禁（M1–M7：零纯黑、像素字体、角色规范、RPC/SDK 对齐、编译/UID、极简 UI 文案与禁词、拓扑预算）
 GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/lint_valley_contracts.py --with-godot
 
-# 2. M0–M9 全部 16 套 Godot 无头回归套件（均加 -- --no-resident-gateway 或隔离临时存档）
-/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m0_foundation_check.gd -- --volatile-world --no-resident-gateway
+# 2. M0–M9 全部 16 套 Godot 无头回归套件（含 character_validator + M0..M9 共 1,667 项断言）
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/character_validator.gd
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m0_foundation_check.gd -- --no-resident-gateway
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m1_arrival_check.gd -- --no-resident-gateway
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m2_tools_check.gd -- --no-resident-gateway
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m3_economy_check.gd -- --no-resident-gateway

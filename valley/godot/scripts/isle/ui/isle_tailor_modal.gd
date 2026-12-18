@@ -340,7 +340,7 @@ func _compute_layout() -> void:
 	for di in range(Maker.DYES.size()):
 		_dye_rects.append(Rect2(dx0 + float(di) * (d_sz + d_gap), dy0, d_sz, d_sz))
 
-	# Compact "捏人换容" pill button cleanly seated below dye swatches
+	# Compact "角色自定义" pill button cleanly seated below dye swatches
 	var st_w := 112.0 if _is_compact else (136.0 if _is_mid else 148.0)
 	var st_h := 26.0 if _is_compact else (30.0 if _is_mid else 32.0)
 	var st_y := dy0 + d_sz + (10.0 if _is_compact else (14.0 if _is_mid else 16.0))

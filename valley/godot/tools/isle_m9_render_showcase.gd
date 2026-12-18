@@ -548,7 +548,7 @@ func _run() -> void:
 	await _wait_frames(4)
 
 	# =========================================================================
-	# SHOT 02 (1320x828): Restored 5-Tab ValleyCharacterStudio (捏人小屋)
+	# SHOT 02 (1320x828): Restored 5-Tab ValleyCharacterStudio (角色自定义)
 	# =========================================================================
 	k.ui_root.close_all_modals()
 	k._on_studio_open_requested("tailor")
@@ -1082,7 +1082,7 @@ func _run() -> void:
 	await _wait_frames(4)
 
 	# =========================================================================
-	# SHOT 18 (800x500): IsleTailorModal Wardrobe Mode w/ "摘下" Pill, "捏人换容" & Pagination
+	# SHOT 18 (800x500): IsleTailorModal Wardrobe Mode w/ "摘下" Pill, "角色自定义" & Pagination
 	# =========================================================================
 	await _set_res(800, 500)
 	k.open_home_wardrobe()

@@ -45,7 +45,7 @@
 | **D2** | 容器与物品账本 | 口袋 `20 → 30 → 40` 格、居家仓库 `80 → 5,000` 格、信箱与赛会保温箱；原子预留/回滚，单调递增序号防重放 |
 | **D3** | 零工具耐久 | 全系工具 `durability_max = 0`，永久耐用，支持工作台刷漆改色与工具轮盘快捷切换 |
 | **D4** | 现实时钟与 05:00 换日 | 1:1 本地时间同步 + `05:00` 幂等日结（`IsleDayRollover`）+ 单调 UTC 高水位防回拨校验 |
-| **D5** | 原创角色与通用名词体系 | 唯一默认初始角色**「麦麦」** + **「角色自定义」** 28 键捏人与手绘；100% 原创角色（零任天堂命名命中）；全游戏货币统一为 **`G`**（剥离动森专有名词，配套通用钱袋/金币兑换券/商业繁荣条例，写入机械门禁） |
+| **D5** | 原创角色与通用名词体系 | 唯一默认初始角色**「麦麦」** + **「角色自定义」** 28 键外观定制与像素手绘；100% 原创角色（零任天堂命名命中）；全游戏货币统一为 **`G`**（剥离动森专有名词，配套通用 `G 钱袋` / `金币兑换券` / `金币石` / `商业繁荣条例`，写入机械门禁） |
 | **D6** | 千禧圆润 UI 与独立 3D 缩略图 | `IsleMillenniumTheme` 圆角机壳 + `draw_tinted_keycap` 原生圆角着色（零直角色块溢出）+ `IsleItemThumbBaker` 实时烘焙全道具及 4 堂食/4 外带独立咖啡杯具 `48×48` 3D 缩略图 |
 | **D7** | 极简游戏化 UI 文案 | 全套弹窗与 HUD 零解释性副标题、零操作说明行、零注释胶囊，全部文字 `>=12px` Zpix 光学居中 |
 | **D8** | RimWorld 自由镜头与点击 | 自由漫游镜头 + 单选项左键直达 / 多选项图标胶囊 + 室内外真 3D 射线包围盒最近深度拾取 + 建筑强制南门寻路 |
@@ -113,14 +113,34 @@ L0–L1 Core & Engine (scripts/isle/core/ + scripts/valley_*.gd + shaders/)
 | **M6 星级、音乐会与评鉴** | 1–5 星双轴岛屿评价（5★ 悬崖铃兰与金水壶）、周六弦音木吉他广场夜演与 12 张黑胶唱机、周日美家风水评鉴与奖杯 | `isle_m6_rating/hha_concert_check.gd` (`215/215`) |
 | **M7 岛建、遗传、农耕与咖啡** | 岛屿规划师（铺路/垒崖/开河四向瀑布/10 类安全预检）、8 物种孟德尔花卉遗传（真蓝玫瑰 `2220` 与金玫瑰）、6 作物与 16 道厨房料理、9 族雨后音乐陶俑、3★ 潮音咖啡角（焙豆手冲与外带杯） | `isle_m7_terraforming/genetics_farm/gyroids_cafe_check.gd` (`223/223`) |
 | **M8 新春跨年、2D 资产与压测** | 春节「晴风迎春灯会」& 跨年倒计时双旗舰节庆（含夏夜图案焰火/钓虫大赛/秋收冬夜）、全量角色随身资产 2D 化、单选项直触与真 3D 体积拾取、南门寻路、365 日长稳与故障注入压测、实时 TCP AI 伙伴生活演示 | `isle_m8_soak_events_check.gd` (`169/169`) + `demo_ai_resident_life.py` (`8/8`) |
-| **M9 归档工艺融合与海岸/UI 精修** | 接回 28 键 `ValleyCharacterStudio`、实时穿搭/节庆帽/图案衫烘焙、相机自由构图+`F3` 光影预览+软木板相册、三面墙交互 `ValleyCurtains`（根治日光泄漏）、桌面原子搬运与室外 3D 软装工坊、跟随镜头雨雪落叶 Shader+水波纹+2D 飞鸟三花猫+材质脚步声、晴风晨报、设置与网关台、**海岸斜坡湿沙与双层涌浪过渡 + 全游戏 UI 解释/注释文案彻底清零** | `isle_m9_heritage_polish_check.gd` (`245+/245+`) + `lint_valley_contracts.py --with-godot` (`7/7`) + Metal 三分辨率截图与 `.mp4` `pure_black_px == 0` |
+| **M9 归档工艺融合与海岸/UI 精修** | 接回 28 键 `ValleyCharacterStudio`（「角色自定义」）、实时穿搭/节庆帽/图案衫烘焙、实时 3D 海港水上飞机登岛船票实景、相机自由构图+`F3` 光影预览+软木板相册、三面墙交互 `ValleyCurtains`（根治日光泄漏）、桌面原子搬运与室外 3D 软装工坊、跟随镜头雨雪落叶 Shader+水波纹+2D 飞鸟三花猫+材质脚步声、晴风晨报、设置与网关台、**海岸斜坡湿沙与双层涌浪过渡 + 圆角按钮原生着色 + 咖啡角堂食/外带各 4 款独立 3D 杯具 + 全游戏 UI 注释文案清零 + 全局货币统一为 `G`** | `isle_m9_heritage_polish_check.gd` (`245/245`) + `lint_valley_contracts.py --with-godot` (`7/7`) + Metal 三分辨率截图与 `.mp4` `pure_black_px == 0` |
 
 ---
 
-## 5. 文档维护与演进约定
+## 5. 从动森基线向 MaiValley 原创玩法演进的接缝与去专有名词规范
 
-- **全局总纲**：[valley/docs/acnh_master_design.md](acnh_master_design.md)
-- **阶段进度与提交账本**：[valley/docs/acnh_phase_progress.md](acnh_phase_progress.md)
-- **分阶段实施档案**：`valley/docs/acnh_phases/M0.md` ~ `M9.md`
-- **工程红线与门禁**：[valley/AGENTS.md](../AGENTS.md)
-- 后续在此动森核心地基之上新增或改造 MaiValley 原创玩法时，同步更新上述总纲与新增阶段档案，保持“代码实现 = 自动化门禁 = 文档真理源”三位一体。
+当前 M0–M9（基线提交 `e52ec8f`）已完成“把动森核心生活玩法回环吸收为 MaiValley 稳固地基”的阶段使命。后续在此地基之上改造与叠加 MaiValley 原创玩法时，遵循以下规范与模块接缝：
+
+1. **去动森专有名词进度与后续剥离索引**：
+   - **已完成剥离并由机械门禁锁定**：
+     - **货币体系**：全面剥离动森专有词，统一使用 **`G`**（钱袋：`1,000 / 10,000 / 99,000 G 钱袋`；礼券：`金币兑换券`；矿石：`金币石 / 金币巨岩`；市政条例：`商业繁荣条例`；里程碑称号：`海岛小金库 / 腰缠万贯的`），由 `lint_valley_contracts.py` M5/M6 永久拦截回退。
+     - **角色与设定**：100% 原创阵容（唯一初始角色**「麦麦」** + **「角色自定义」**，无任何任天堂角色/组织命名命中）。
+   - **后续改玩法时可继续剥离/替换的表层术语点位**（内部存档键名保持不变以确保旧档无损兼容，仅调整 UI/本地化展示层）：
+     - `ABD`（现位于 `isle_nook_stop_modal.gd` / `isle_nook_stop.gd` / `isle_shop.gd` 信件与提示文案）→ 可统一替换为通用词**「储蓄终端 / 银行账户」**；
+     - `里数 / 里程+`（`isle_nook_miles_modal.gd` / `nook_miles.json`）→ 可随原创目标系统演进为 MaiValley 专属生活点数或心愿印章；
+     - `摇钱树 / 陶俑 / 风水评鉴` 等机制名词 → 可按 MaiValley 世界观自由重塑表层包装与规则。
+2. **四大无损演进架构接缝**：
+   - **存档演进接缝（`IsleSave` + `IsleSession`）**：当前 `CURRENT_VERSION = 8`（含早期 `v1` 登岛前旧档自动归一化兼容）；新增原创模块只需在 `IsleSave._init()` 追加 `register_migration(8, ...)` 并在 `IsleKernel.boot()` 注册模块，`lint_valley_contracts.py` M5 Gate A 会自动校验迁移链完整性。
+   - **数据驱动配表接缝（`assets/isle_data/*.json` → `IsleContentDB`）**：物品、配方、生物、花卉基因、农耕料理、咖啡单品、岛民性格与节庆日历全部外置为纯 JSON 数据表，调整经济曲线或扩充新物种无需侵入底层状态机。
+   - **AI-Native 共居与程序化创造接缝（`IsleResidentGateway` + `IsleUgcValidator/Registry` + `IsleVillagerAutonomy`）**：外部 AI Agent 动作集由 `ISLE_VERBS`、`isle_resident_gateway.gd` 与 `mai_valley_resident_sdk.py` 三方对齐（M4b 门禁自动校验）；新增原创玩法动作可同步暴露给外部 Agent 与本地离线自治日程。
+   - **暂缓模块干净隔离**：`TURNIPS_ENABLED = false` 与 `MUSEUM_ENABLED = false` 已将期货与展馆入口彻底隔离，后续可直接移除或替换为 MaiValley 原创收藏、委托或邻里交换系统。
+
+---
+
+## 6. 文档真理源索引
+
+- **总体架构与设计总纲**：[valley/docs/acnh_master_design.md](acnh_master_design.md)
+- **全阶段推进与验收账本**：[valley/docs/acnh_phase_progress.md](acnh_phase_progress.md)
+- **分阶段设计与实施档案**：[M0.md](acnh_phases/M0.md) · [M1.md](acnh_phases/M1.md) · [M2.md](acnh_phases/M2.md) · [M3.md](acnh_phases/M3.md) · [M4.md](acnh_phases/M4.md) · [M5.md](acnh_phases/M5.md) · [M6.md](acnh_phases/M6.md) · [M7.md](acnh_phases/M7.md) · [M8.md](acnh_phases/M8.md) · [M9.md](acnh_phases/M9.md)
+- **工程准则与门禁红线**：[valley/AGENTS.md](../AGENTS.md)
+- 后续在此地基之上新增或改造 MaiValley 原创玩法时，同步更新本总纲与阶段账本，保持“代码实现 = 自动化门禁 = 文档真理源”三位一体。

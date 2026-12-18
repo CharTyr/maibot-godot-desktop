@@ -21,6 +21,7 @@ signal room_switch_requested(target_room: String, entry: String)
 signal interior_changed(is_active: bool, site_id: String, room_id: String)
 
 const VISUAL_PREVIEW_HOURS: Array[float] = [7.2, 11.5, 17.4, 21.5]
+const INDOOR_FURN_SCALE: float = 1.14
 const VISUAL_PREVIEW_LABELS: Array[String] = ["晨", "昼", "暮", "夜"]
 
 var game: Node = null
@@ -981,6 +982,7 @@ func _rebuild_furniture_nodes() -> void:
 		var fp := IsleRoomLayoutScript.get_item_footprint(iid, db, rot)
 		var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
 
+		var scale_indoor := (layer != "rug") and (layer != "wall")
 		var pos := IsleRoomLayoutScript.cell_to_world_center(x2, z2, fp)
 		if layer == "rug":
 			pos.y = 0.015
@@ -998,7 +1000,7 @@ func _rebuild_furniture_nodes() -> void:
 				if IsleRoomLayoutScript.item_is_table_host(hid, db):
 					var hfp := IsleRoomLayoutScript.get_item_footprint(hid, db, int(hd.get("rot", 0)))
 					if cand_r.intersects(Rect2i(int(hd.get("x2", 0)), int(hd.get("z2", 0)), hfp.x, hfp.y)):
-						surf_y = IsleRoomLayoutScript.get_table_surface_y(hid, db, catalog)
+						surf_y = IsleRoomLayoutScript.get_table_surface_y(hid, db, catalog) * INDOOR_FURN_SCALE
 						break
 			pos.y = surf_y
 
@@ -1006,6 +1008,8 @@ func _rebuild_furniture_nodes() -> void:
 		node.name = "Furn_" + uid
 		node.position = pos
 		node.rotation_degrees.y = float(rot)
+		if scale_indoor and not node.has_meta("critter_2d_billboard"):
+			node.scale = Vector3.ONE * INDOOR_FURN_SCALE
 		if node.has_meta("critter_2d_billboard"):
 			var pitch_d := player_actor.cam_pitch_deg if player_actor != null else -28.5
 			var yaw_d := player_actor.cam_yaw_deg if player_actor != null else 0.0

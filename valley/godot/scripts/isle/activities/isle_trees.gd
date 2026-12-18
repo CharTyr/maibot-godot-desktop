@@ -219,15 +219,22 @@ func shake_tree_at(cx: int, cz: int, day_key: int, world_seed: int) -> Dictionar
 			nook_miles.record_stat("bells_earned", 100)
 		return {"ok": true, "outcome": "bells", "tree_id": pid, "bells": 100, "spawned": []}
 
-	# 5. Infinite branch harvest on repeat shakes (ACNH classic!)
+	# 5. Infinite branch / lake tree-drop (pinecone & acorn) harvest on repeat shakes
 	var rng := IsleRngScript.for_stream(world_seed, "tree_branch_shake", day_key, "%s:%d" % [pid, shakes])
 	if shakes <= 3 or rng.randf() < 0.55:
 		var spots := find_free_drop_cells(cx, cz, 1)
 		if not spots.is_empty():
-			var g := spawn_ground_item(spots[0].x, spots[0].y, "tree_branch", 1)
+			var drop_iid := "tree_branch"
+			if tile_map.is_lake() and rng.randf() < 0.30:
+				var pk_sh := String(p.get("kind", ""))
+				if pk_sh == "cedar_tree" or String(p.get("subtype", "")) == "cedar":
+					drop_iid = "forage_pinecone"
+				elif pk_sh == "hardwood_tree" or pk_sh == "tree":
+					drop_iid = "forage_acorn"
+			var g := spawn_ground_item(spots[0].x, spots[0].y, drop_iid, 1)
 			if not g.is_empty():
 				spawned.append(g)
-			return {"ok": true, "outcome": "branch", "tree_id": pid, "spawned": spawned}
+			return {"ok": true, "outcome": "branch" if drop_iid == "tree_branch" else "forage", "tree_id": pid, "item_id": drop_iid, "spawned": spawned}
 
 	return {"ok": true, "outcome": "rustle", "tree_id": pid, "spawned": []}
 
@@ -244,7 +251,7 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 	var qty := 1
 	if kind == "weed":
 		item_id = "weed_clump"
-	elif kind == "ground_item" or kind == "shell" or kind == "star_shard":
+	elif kind == "ground_item" or kind == "shell" or kind == "lake_forage" or kind == "star_shard":
 		item_id = String(gp.get("item_id", ""))
 		qty = maxi(1, int(gp.get("qty", 1)))
 	else:
@@ -277,12 +284,12 @@ func pickup_at(cx: int, cz: int) -> Dictionary:
 			nook_miles.record_stat("branches_picked", qty)
 		elif db != null and db.get_item_category(item_id) == "fruit":
 			nook_miles.record_stat("fruit_picked", qty)
-		elif db != null and db.get_item_category(item_id) == "shell":
+		elif db != null and (db.get_item_category(item_id) == "shell" or db.get_item_category(item_id) == "forage"):
 			nook_miles.record_stat("shells_picked", qty)
 	return {"ok": true, "item_id": item_id, "qty": qty, "removed_pid": pid}
 
 
-func eat_from_pocket(slot_idx: int) -> Dictionary:
+func eat_from_pocket(slot_idx: int, hungry := false) -> Dictionary:
 	if pockets == null or stamina == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
 	var sd := pockets.get_slot(slot_idx)
@@ -292,7 +299,7 @@ func eat_from_pocket(slot_idx: int) -> Dictionary:
 	var pts := db.get_edible_stamina(iid)
 	if pts <= 0:
 		return {"ok": false, "reason": "not_edible"}
-	if stamina.current >= IsleStaminaScript.MAX_STAMINA:
+	if not hungry and stamina.current >= IsleStaminaScript.MAX_STAMINA:
 		return {"ok": false, "reason": "stamina_full"}
 
 	# M7 Takeout Coffee 3-sip mechanic: decrements meta.sips_left (3 -> 2 -> 1 -> remove cup)

@@ -16,6 +16,13 @@ const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 const UgcContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
 
+## Unified 1A world proportion constants (read by IsleWorldProps, placement ghosts & peer occlusion/camera queries).
+const WORLD_TREE_SCALE_BASE: float = 1.40
+const WORLD_TENT_SCALE: float = 1.48
+const WORLD_PAVILION_SCALE: float = 1.56
+const WORLD_OUTDOOR_FURN_SCALE: float = 1.18
+const WORLD_PROP_DECOR_SCALE: float = 1.14
+
 var tile_map: IsleTileMapScript
 var catalog: ValleyCatalog
 var db: IsleContentDBScript
@@ -31,6 +38,7 @@ var _context_chemistry: UgcContextChemistry = null
 var _ghost_node: Node3D
 var _seaplane_node: Node3D
 var _seaplane_propeller: Node3D
+var _lake_boat_node: Node3D = null
 var _harbor_windsock_pivot: Node3D = null
 var _harbor_buoy_node: Node3D = null
 var _campfire_flame: Node3D
@@ -158,7 +166,7 @@ func sync_npcs_to_camera(pitch_deg: float, yaw_deg: float) -> void:
 			a.sync_to_camera(pitch_deg, yaw_deg)
 	for bid_k in _bug_nodes.keys():
 		var bn: Node3D = _bug_nodes[bid_k] as Node3D
-		if bn != null and is_instance_valid(bn):
+		if bn != null and is_instance_valid(bn) and bn.has_meta("critter_2d_billboard"):
 			IsleCritterSpriteForgeScript.sync_billboard_to_camera(bn, pitch_deg, yaw_deg)
 	for pid_k in _prop_nodes.keys():
 		var pn: Node3D = _prop_nodes[pid_k] as Node3D
@@ -438,6 +446,9 @@ func rebuild_landmarks(onboarding: IsleOnboardingScript, town_hall: Variant = nu
 		ch.free()
 	_seaplane_node = null
 	_seaplane_propeller = null
+	_lake_boat_node = null
+	_harbor_windsock_pivot = null
+	_harbor_buoy_node = null
 	_campfire_flame = null
 	_campfire_light = null
 	_campfire_nodes.clear()
@@ -662,8 +673,8 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 	root.position = Vector3(center_x, base_y, north_z)
 	_landmarks_root.add_child(root)
 
-	# Spacious palette-ramped Resident Services Pavilion (1.36x so doorway clears 2.875m residents!)
-	_build_tent_pavilion(root, 1.36, "default")
+	# Spacious palette-ramped Resident Services Pavilion (1.56x so doorway & eaves shelter 2.875m residents!)
+	_build_tent_pavilion(root, WORLD_PAVILION_SCALE, "default")
 
 	# Stone perimeter curbing edging the brick Plaza so brick never slices sharply into winter snow!
 	for kx in [-4.0, 0.0, 4.0]:
@@ -673,41 +684,41 @@ func _build_resident_services_tent(onboarding: IsleOnboardingScript) -> void:
 		_add_catalog_piece(root, "stone_curb_4m", Vector3(6.15, -0.35, kz), 90.0, Vector3(0.95, 0.55, 0.16), "default")
 
 	# Crafted MaiValley Plaza Props: wooden lamp posts, hydrangea bushes, sage garden bench, flowerpots!
-	_add_catalog_piece(root, "lantern_pole_wood", Vector3(-4.85, 0.0, 2.35), 18.0, Vector3.ONE * 1.0)
-	_add_catalog_piece(root, "lantern_pole_wood", Vector3(4.85, 0.0, 2.35), -162.0, Vector3.ONE * 1.0)
-	_add_catalog_piece(root, "prop_garden_bench", Vector3(3.65, 0.0, 2.85), -14.0, Vector3.ONE * 0.94, "sage_bench")
-	_add_catalog_piece(root, "env_bush_hydrangea", Vector3(-4.55, 0.0, -0.65), 14.0, Vector3.ONE * 1.0, "pink_hydrangea")
-	_add_catalog_piece(root, "env_bush_hydrangea", Vector3(4.55, 0.0, -0.65), -20.0, Vector3.ONE * 1.0, "lavender_hydrangea")
-	_add_catalog_piece(root, "prop_flowerpots", Vector3(2.95, 0.0, 1.85), -12.0, Vector3.ONE * 0.96)
+	_add_catalog_piece(root, "lantern_pole_wood", Vector3(-5.25, 0.0, 2.55), 18.0, Vector3.ONE * 1.16)
+	_add_catalog_piece(root, "lantern_pole_wood", Vector3(5.25, 0.0, 2.55), -162.0, Vector3.ONE * 1.16)
+	_add_catalog_piece(root, "prop_garden_bench", Vector3(4.00, 0.0, 3.05), -14.0, Vector3.ONE * 1.14, "sage_bench")
+	_add_catalog_piece(root, "env_bush_hydrangea", Vector3(-4.90, 0.0, -0.65), 14.0, Vector3.ONE * 1.18, "pink_hydrangea")
+	_add_catalog_piece(root, "env_bush_hydrangea", Vector3(4.90, 0.0, -0.65), -20.0, Vector3.ONE * 1.18, "lavender_hydrangea")
+	_add_catalog_piece(root, "prop_flowerpots", Vector3(3.35, 0.0, 1.95), -12.0, Vector3.ONE * 1.12)
 
 	# Outdoor DIY workbench potting bench on right side of Resident Services pavilion!
-	if _add_catalog_piece(root, "in_potting_bench", Vector3(3.35, 0.0, 0.55), -18.0, Vector3.ONE * 0.84) == null:
+	if _add_catalog_piece(root, "in_potting_bench", Vector3(3.75, 0.0, 0.60), -18.0, Vector3.ONE * 1.02) == null:
 		var stump := _make_box_mesh(Vector3(0.76, 0.62, 0.76), Color(0.56, 0.39, 0.25))
-		stump.position = Vector3(3.25, 0.31, 0.45); root.add_child(stump)
+		stump.position = Vector3(3.65, 0.31, 0.45); root.add_child(stump)
 
 	# Crafted wooden island bulletin board w/ pitched shingle roof, notes & warm fairy-light bulbs
-	_build_dressed_bulletin_board(root, Vector3(-3.40, 0.0, 0.72))
+	_build_dressed_bulletin_board(root, Vector3(-3.80, 0.0, 0.85))
 
 	# Sculpted Millennium Nook Stop Terminal ATM kiosk
 	var atm_base := _make_box_mesh(Vector3(0.92, 0.16, 0.78), Color(0.54, 0.50, 0.44))
-	atm_base.position = Vector3(-3.25, 0.08, -0.58); root.add_child(atm_base)
+	atm_base.position = Vector3(-3.70, 0.08, -0.58); root.add_child(atm_base)
 	var atm_body := _make_box_mesh(Vector3(0.82, 1.54, 0.66), Color(0.89, 0.85, 0.76))
-	atm_body.position = Vector3(-3.25, 0.92, -0.58); root.add_child(atm_body)
+	atm_body.position = Vector3(-3.70, 0.92, -0.58); root.add_child(atm_body)
 	var atm_bezel := _make_box_mesh(Vector3(0.66, 0.54, 0.10), Color(0.35, 0.33, 0.29))
-	atm_bezel.position = Vector3(-3.25, 1.28, -0.26); root.add_child(atm_bezel)
+	atm_bezel.position = Vector3(-3.70, 1.28, -0.26); root.add_child(atm_bezel)
 	var atm_scr := _make_box_mesh(Vector3(0.56, 0.42, 0.12), Color(0.42, 0.82, 0.62), true)
-	atm_scr.position = Vector3(-3.25, 1.28, -0.24); root.add_child(atm_scr)
+	atm_scr.position = Vector3(-3.70, 1.28, -0.24); root.add_child(atm_scr)
 	var atm_key := _make_box_mesh(Vector3(0.58, 0.14, 0.22), Color(0.94, 0.91, 0.84))
-	atm_key.position = Vector3(-3.25, 0.86, -0.22); atm_key.rotation.x = 0.35; root.add_child(atm_key)
+	atm_key.position = Vector3(-3.70, 0.86, -0.22); atm_key.rotation.x = 0.35; root.add_child(atm_key)
 	var atm_canopy := _make_box_mesh(Vector3(0.90, 0.16, 0.78), Color(0.38, 0.66, 0.50))
-	atm_canopy.position = Vector3(-3.25, 1.74, -0.56); root.add_child(atm_canopy)
+	atm_canopy.position = Vector3(-3.70, 1.74, -0.56); root.add_child(atm_canopy)
 
 	# Warm Plaza Campfire south of the pavilion using handcrafted prop_campfire_warm!
 	var fire_root := Node3D.new()
 	fire_root.name = "PlazaCampfire"
-	fire_root.position = Vector3(0.0, 0.0, 4.1)
+	fire_root.position = Vector3(0.0, 0.0, 4.35)
 	root.add_child(fire_root)
-	if _add_catalog_piece(fire_root, "prop_campfire_warm", Vector3.ZERO, 0.0, Vector3.ONE * 0.96) == null:
+	if _add_catalog_piece(fire_root, "prop_campfire_warm", Vector3.ZERO, 0.0, Vector3.ONE * 1.18) == null:
 		for i in range(8):
 			var ang := float(i) * TAU / 8.0
 			var stone := _make_box_mesh(Vector3(0.28, 0.20, 0.24), Color(0.58, 0.56, 0.52))
@@ -749,13 +760,13 @@ func _build_resident_services_hall(onboarding: IsleOnboardingScript, town_hall: 
 		var hall_spec := {
 			"id": "resident_services_hall",
 			"pos": [0.0, 0.0, 0.0],
-			"width_m": 7.4,
-			"depth_m": 4.2,
+			"width_m": 8.0,
+			"depth_m": 4.4,
 			"floors": 1,
-			"floor_height_m": 3.75,
-			"plinth_height_m": 0.68,
+			"floor_height_m": 4.35,
+			"plinth_height_m": 0.76,
 			"roof_type": "gable_wide",
-			"roof_height_m": 2.15,
+			"roof_height_m": 2.55,
 			"wing_mode": "none",
 			"recessed_porch": false,
 			"theme": "red_brick_guild",
@@ -763,28 +774,28 @@ func _build_resident_services_hall(onboarding: IsleOnboardingScript, town_hall: 
 		}
 		root.add_child(OutdoorBuildingBuilder.build_building_node(hall_spec, catalog))
 		var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(hall_spec, 0)
-		_add_catalog_piece(root, "door_double_glass_french", Vector3(0.0, 0.68, fz), 0.0, Vector3.ONE, "sage_conservatory")
-		_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.78), 0.0, Vector3(1.12, 0.72, 0.70))
-		_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.22, fz + 0.04), 0.0, Vector3(1.06, 1.0, 1.0), "ochre_stripe")
+		_add_catalog_piece(root, "door_double_glass_french", Vector3(0.0, 0.76, fz), 0.0, Vector3.ONE * 1.12, "sage_conservatory")
+		_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.82), 0.0, Vector3(1.22, 0.78, 0.74))
+		_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.68, fz + 0.04), 0.0, Vector3(1.16, 1.06, 1.06), "ochre_stripe")
 
 		# Palette-material Civic Clock Tower Dormer + Pendulum Clock + Weathervane Spire
-		var clk_body := _make_palette_box(Vector3(1.36, 1.18, 0.85), "wall_cream")
-		clk_body.position = Vector3(0.0, 5.05, 0.62); root.add_child(clk_body)
-		var clk_trim := _make_palette_box(Vector3(1.48, 0.16, 0.96), "wood_dark")
-		clk_trim.position = Vector3(0.0, 5.66, 0.62); root.add_child(clk_trim)
-		_add_catalog_piece(root, "wall_clock_pendulum", Vector3(0.0, 5.08, 1.06), 0.0, Vector3.ONE * 1.05, "oak_light")
-		_add_catalog_piece(root, "roof_weathervane_spire", Vector3(0.0, 6.52, 0.0), 0.0, Vector3.ONE * 1.12, "verdigris_teal")
+		var clk_body := _make_palette_box(Vector3(1.48, 1.32, 0.92), "wall_cream")
+		clk_body.position = Vector3(0.0, 5.88, 0.66); root.add_child(clk_body)
+		var clk_trim := _make_palette_box(Vector3(1.62, 0.18, 1.04), "wood_dark")
+		clk_trim.position = Vector3(0.0, 6.56, 0.66); root.add_child(clk_trim)
+		_add_catalog_piece(root, "wall_clock_pendulum", Vector3(0.0, 5.92, 1.14), 0.0, Vector3.ONE * 1.14, "oak_light")
+		_add_catalog_piece(root, "roof_weathervane_spire", Vector3(0.0, 7.62, 0.0), 0.0, Vector3.ONE * 1.22, "verdigris_teal")
 
 		# Symmetric flowerbox windows, iron lanterns & gable tapestry banner
-		_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-2.35, 2.34, fz), 0.0, Vector3.ONE * 0.96, "coral_shutter")
-		_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(2.35, 2.34, fz), 0.0, Vector3.ONE * 0.96, "coral_shutter")
-		_add_catalog_piece(root, "lantern_wall_iron", Vector3(-1.58, 2.56, fz + 0.04), 0.0, Vector3.ONE)
-		_add_catalog_piece(root, "lantern_wall_iron", Vector3(1.58, 2.56, fz + 0.04), 0.0, Vector3.ONE)
-		_add_catalog_piece(root, "wall_banner_tapestry", Vector3(-3.74, 2.48, 0.0), -90.0, Vector3.ONE, "coral_gold")
-		for lx_l in [-1.58, 1.58]:
+		_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-2.55, 2.72, fz), 0.0, Vector3.ONE * 1.08, "coral_shutter")
+		_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(2.55, 2.72, fz), 0.0, Vector3.ONE * 1.08, "coral_shutter")
+		_add_catalog_piece(root, "lantern_wall_iron", Vector3(-1.72, 2.94, fz + 0.04), 0.0, Vector3.ONE * 1.10)
+		_add_catalog_piece(root, "lantern_wall_iron", Vector3(1.72, 2.94, fz + 0.04), 0.0, Vector3.ONE * 1.10)
+		_add_catalog_piece(root, "wall_banner_tapestry", Vector3(-4.04, 2.86, 0.0), -90.0, Vector3.ONE * 1.08, "coral_gold")
+		for lx_l in [-1.72, 1.72]:
 			var lnt := OmniLight3D.new()
-			lnt.position = Vector3(lx_l, 2.52, fz + 0.42)
-			lnt.light_color = Color("#FFB252"); lnt.light_energy = 0.44; lnt.omni_range = 3.6; lnt.omni_attenuation = 1.85
+			lnt.position = Vector3(lx_l, 2.90, fz + 0.44)
+			lnt.light_color = Color("#FFB252"); lnt.light_energy = 0.44; lnt.omni_range = 3.8; lnt.omni_attenuation = 1.85
 			root.add_child(lnt)
 
 	# Stone perimeter curbing edging the brick Plaza
@@ -848,7 +859,27 @@ func _build_resident_services_hall(onboarding: IsleOnboardingScript, town_hall: 
 	_campfire_nodes.append(fire_root)
 
 
+func get_dock_landmark_info() -> Dictionary:
+	## Unified dock/boathouse landmark geometry & region contract for camera, X-Ray occlusion & agent framing.
+	if tile_map == null:
+		return {}
+	var at := tile_map.get_airport_tile()
+	var wp := tile_map.cell_center_world(at.x, at.y)
+	var is_lk := tile_map.is_lake()
+	return {
+		"dock_tile": at,
+		"dock_world": wp,
+		"gatehouse_center": Vector3(wp.x, wp.y, wp.z - 3.6),
+		"gatehouse_half_extents": Vector3(3.15 if is_lk else 2.95, 3.4, 2.05),
+		"region": "lake" if is_lk else "island",
+		"landmark_name": "LakesideBoathouseDock" if is_lk else "AirportSeaplaneDock",
+	}
+
+
 func _build_airport_dock_and_seaplane() -> void:
+	if tile_map != null and tile_map.is_lake():
+		_build_lakeside_boathouse_and_ferry()
+		return
 	var at := tile_map.get_airport_tile()
 	var wp := tile_map.cell_center_world(at.x, at.y)
 	var root := Node3D.new()
@@ -856,7 +887,7 @@ func _build_airport_dock_and_seaplane() -> void:
 	root.position = Vector3(wp.x, wp.y, wp.z)
 	_landmarks_root.add_child(root)
 
-	# 1. Genuine MaiValley OutdoorBuildingBuilder Harbor Gatehouse (0.58m stone plinth + 1.0x GLB craft!)
+	# 1. Genuine MaiValley OutdoorBuildingBuilder Harbor Gatehouse (1A sheltering proportions!)
 	var gh := Node3D.new()
 	gh.position = Vector3(0.0, 0.0, -3.6)
 	root.add_child(gh)
@@ -864,35 +895,35 @@ func _build_airport_dock_and_seaplane() -> void:
 		var gh_spec := {
 			"id": "airport_gatehouse",
 			"pos": [0.0, 0.0, 0.0],
-			"width_m": 5.2,
-			"depth_m": 3.4,
+			"width_m": 5.6,
+			"depth_m": 3.6,
 			"floors": 1,
-			"floor_height_m": 3.50,
-			"plinth_height_m": 0.58,
+			"floor_height_m": 4.05,
+			"plinth_height_m": 0.66,
 			"roof_type": "shed",
-			"roof_height_m": 1.45,
+			"roof_height_m": 1.72,
 			"theme": "harbor_navy_inn",
 		}
 		gh.add_child(OutdoorBuildingBuilder.build_building_node(gh_spec, catalog))
 		var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(gh_spec, 0)
-		_add_catalog_piece(gh, "door_double_glass_french", Vector3(0.0, 0.58, fz), 0.0, Vector3.ONE, "navy_guild")
-		_add_catalog_piece(gh, "porch_awning_2m", Vector3(0.0, 0.58, fz + 0.02), 0.0, Vector3(1.10, 1.0, 1.0), "slate_blue")
-		_add_catalog_piece(gh, "wall_shop_signboard", Vector3(0.0, 3.34, fz + 0.04), 0.0, Vector3(0.92, 0.92, 0.92))
-		_add_catalog_piece(gh, "roof_weathervane_spire", Vector3(0.0, 5.48, -0.18), 0.0, Vector3.ONE * 0.98, "verdigris_teal")
-		_add_catalog_piece(gh, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.72), 0.0, Vector3(0.95, 0.65, 0.68))
-		_add_catalog_piece(gh, "window_round_rose", Vector3(-1.72, 2.25, fz), 0.0, Vector3.ONE * 0.74, "slate_ring")
-		_add_catalog_piece(gh, "window_round_rose", Vector3(1.72, 2.25, fz), 0.0, Vector3.ONE * 0.74, "slate_ring")
-		_add_catalog_piece(gh, "lantern_wall_iron", Vector3(-1.08, 2.38, fz + 0.04), 0.0, Vector3.ONE * 0.92)
-		_add_catalog_piece(gh, "lantern_wall_iron", Vector3(1.08, 2.38, fz + 0.04), 0.0, Vector3.ONE * 0.92)
-		_add_catalog_piece(gh, "lantern_pole_wood", Vector3(-2.95, 0.0, fz + 0.85), 10.0, Vector3.ONE)
-		_add_catalog_piece(gh, "prop_flowerpots", Vector3(2.45, 0.0, fz + 0.78), -15.0, Vector3.ONE * 0.96)
-		_add_catalog_piece(gh, "env_bush_hydrangea", Vector3(-3.25, 0.0, 0.15), 12.0, Vector3.ONE * 0.88)
-		_add_catalog_piece(gh, "env_bush_hydrangea", Vector3(3.18, 0.0, 0.10), -18.0, Vector3.ONE * 0.84)
-		_add_catalog_piece(gh, "prop_garden_bench", Vector3(-3.75, 0.0, fz + 1.55), 22.0, Vector3.ONE * 0.90, "sage_bench")
-		_add_catalog_piece(gh, "prop_picnic_basket", Vector3(-2.82, 0.0, fz + 1.62), -14.0, Vector3.ONE * 0.92)
+		_add_catalog_piece(gh, "door_double_glass_french", Vector3(0.0, 0.66, fz), 0.0, Vector3.ONE * 1.12, "navy_guild")
+		_add_catalog_piece(gh, "porch_awning_2m", Vector3(0.0, 0.66, fz + 0.02), 0.0, Vector3(1.18, 1.08, 1.08), "slate_blue")
+		_add_catalog_piece(gh, "wall_shop_signboard", Vector3(0.0, 3.84, fz + 0.04), 0.0, Vector3.ONE * 1.04)
+		_add_catalog_piece(gh, "roof_weathervane_spire", Vector3(0.0, 6.32, -0.18), 0.0, Vector3.ONE * 1.10, "verdigris_teal")
+		_add_catalog_piece(gh, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.76), 0.0, Vector3(1.04, 0.72, 0.72))
+		_add_catalog_piece(gh, "window_round_rose", Vector3(-1.88, 2.62, fz), 0.0, Vector3.ONE * 0.84, "slate_ring")
+		_add_catalog_piece(gh, "window_round_rose", Vector3(1.88, 2.62, fz), 0.0, Vector3.ONE * 0.84, "slate_ring")
+		_add_catalog_piece(gh, "lantern_wall_iron", Vector3(-1.18, 2.74, fz + 0.04), 0.0, Vector3.ONE * 1.06)
+		_add_catalog_piece(gh, "lantern_wall_iron", Vector3(1.18, 2.74, fz + 0.04), 0.0, Vector3.ONE * 1.06)
+		_add_catalog_piece(gh, "lantern_pole_wood", Vector3(-3.18, 0.0, fz + 0.88), 10.0, Vector3.ONE * 1.16)
+		_add_catalog_piece(gh, "prop_flowerpots", Vector3(2.65, 0.0, fz + 0.82), -15.0, Vector3.ONE * 1.10)
+		_add_catalog_piece(gh, "env_bush_hydrangea", Vector3(-3.48, 0.0, 0.15), 12.0, Vector3.ONE * 1.06)
+		_add_catalog_piece(gh, "env_bush_hydrangea", Vector3(3.42, 0.0, 0.10), -18.0, Vector3.ONE * 1.02)
+		_add_catalog_piece(gh, "prop_garden_bench", Vector3(-4.05, 0.0, fz + 1.62), 22.0, Vector3.ONE * 1.08, "sage_bench")
+		_add_catalog_piece(gh, "prop_picnic_basket", Vector3(-3.05, 0.0, fz + 1.68), -14.0, Vector3.ONE * 1.06)
 		var porch_lt := OmniLight3D.new()
-		porch_lt.position = Vector3(0.0, 2.42, fz + 0.65)
-		porch_lt.light_color = Color("#FFB65C"); porch_lt.light_energy = 0.48; porch_lt.omni_range = 4.2; porch_lt.omni_attenuation = 1.75
+		porch_lt.position = Vector3(0.0, 2.76, fz + 0.65)
+		porch_lt.light_color = Color("#FFB65C"); porch_lt.light_energy = 0.48; porch_lt.omni_range = 4.4; porch_lt.omni_attenuation = 1.75
 		gh.add_child(porch_lt)
 
 	# 2. Raised 3D Timber Boardwalk Pier, Side Curbs, Submerged Pilings & Seaplane Step-Dock
@@ -1077,6 +1108,201 @@ func _build_airport_dock_and_seaplane() -> void:
 		b_tower.position = Vector3(0.0, 0.80, 0.0); buoy.add_child(b_tower)
 		var b_lamp := _make_box_mesh(Vector3(0.22, 0.22, 0.22), Color("#FFE49C"), true)
 		b_lamp.position = Vector3(0.0, 1.24, 0.0); buoy.add_child(b_lamp)
+
+
+func _build_lakeside_boathouse_and_ferry() -> void:
+	## Lake District Signature Landmark: warm timber-and-slate Boathouse with curling hearth smoke,
+	## cedar ferry boardwalk, moored wooden Lake Ferry Boat, firewood stacks, trailhead signpost,
+	## scenic lakeside fishing jetty & lush reed/boulder shoreline vista.
+	var at := tile_map.get_airport_tile()
+	var wp := tile_map.cell_center_world(at.x, at.y)
+	var root := Node3D.new()
+	root.name = "LakesideBoathouseDock"
+	root.position = Vector3(wp.x, wp.y, wp.z)
+	_landmarks_root.add_child(root)
+
+	# 1. Warm Timber & Moss-Roof Lakeside Boathouse (same gatehouse footprint & nav contract!)
+	var bh := Node3D.new()
+	bh.name = "LakesideBoathouse"
+	bh.position = Vector3(0.0, 0.0, -3.6)
+	root.add_child(bh)
+	if catalog != null:
+		var bh_spec := {
+			"id": "lakeside_boathouse",
+			"pos": [0.0, 0.0, 0.0],
+			"width_m": 5.8,
+			"depth_m": 3.6,
+			"floors": 1,
+			"floor_height_m": 4.10,
+			"plinth_height_m": 0.68,
+			"roof_type": "gable_wide",
+			"roof_height_m": 2.25,
+			"theme": "sage_clapboard",
+			"wall_ramp": "wall_cream",
+			"trim_ramp": "wood_dark",
+			"roof_ramp": "roof_moss_green",
+		}
+		bh.add_child(OutdoorBuildingBuilder.build_building_node(bh_spec, catalog))
+		var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(bh_spec, 0)
+		_add_catalog_piece(bh, "door_oak_entry", Vector3(0.0, 0.68, fz), 0.0, Vector3.ONE * 1.12, "default")
+		_add_catalog_piece(bh, "porch_awning_2m", Vector3(0.0, 0.68, fz + 0.02), 0.0, Vector3(1.18, 1.08, 1.08), "moss_green")
+		_add_catalog_piece(bh, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.78), 0.0, Vector3(1.06, 0.74, 0.72))
+		_add_catalog_piece(bh, "window_shutters_flowerbox", Vector3(-1.88, 2.62, fz), 0.0, Vector3.ONE * 1.04, "default")
+		_add_catalog_piece(bh, "window_shutters_flowerbox", Vector3(1.88, 2.62, fz), 0.0, Vector3.ONE * 1.04, "default")
+		_add_catalog_piece(bh, "lantern_wall_iron", Vector3(-1.14, 2.82, fz + 0.04), 0.0, Vector3.ONE * 1.08)
+		_add_catalog_piece(bh, "lantern_wall_iron", Vector3(1.14, 2.82, fz + 0.04), 0.0, Vector3.ONE * 1.08)
+		var bh_chim_pos := Vector3(-1.55, 5.85, -0.45)
+		_add_catalog_piece(bh, "chimney_stone", bh_chim_pos, 0.0, Vector3.ONE * 1.12, "default")
+		_attach_chimney_smoke(bh, bh_chim_pos, 1.12)
+		_add_catalog_piece(bh, "lantern_pole_wood", Vector3(-3.35, 0.0, fz + 0.90), 12.0, Vector3.ONE * 1.16)
+		_add_catalog_piece(bh, "prop_low_lantern_wood", Vector3(2.85, 0.0, fz + 0.85), -14.0, Vector3.ONE * 1.15, "stone_garden")
+		_add_catalog_piece(bh, "prop_garden_bench", Vector3(-3.55, 0.0, fz + 0.90), 12.0, Vector3.ONE * 1.06, "sage_bench")
+		_add_catalog_piece(bh, "env_bush_hydrangea", Vector3(-3.65, 0.0, 0.15), 16.0, Vector3.ONE * 1.12)
+		_add_catalog_piece(bh, "env_bush_hydrangea", Vector3(3.60, 0.0, 0.12), -22.0, Vector3.ONE * 1.08)
+		var bh_lt := OmniLight3D.new()
+		bh_lt.position = Vector3(0.0, 2.84, fz + 0.65)
+		bh_lt.light_color = Color("#FFBA62"); bh_lt.light_energy = 0.52; bh_lt.omni_range = 4.6; bh_lt.omni_attenuation = 1.72
+		bh.add_child(bh_lt)
+
+	# Stacked seasoned firewood & alpine wooden trailhead signpost flanking boathouse
+	var fw_x := 2.45
+	var fw_z := -1.25
+	for row_f in range(3):
+		for col_f in range(3 - row_f):
+			var log_m := _make_palette_box(Vector3(0.24, 0.20, 0.72), "wood_cedar" if ((row_f + col_f) % 2 == 0) else "wood_oak")
+			log_m.position = Vector3(fw_x + (float(col_f) - float(2 - row_f) * 0.5) * 0.26, 0.12 + float(row_f) * 0.19, fw_z)
+			root.add_child(log_m)
+	var sign_post := _make_palette_box(Vector3(0.16, 2.15, 0.16), "wood_dark")
+	sign_post.position = Vector3(2.35, 1.08, 1.25); root.add_child(sign_post)
+	var sign_arm_a := _make_palette_box(Vector3(0.95, 0.24, 0.09), "wood_oak")
+	sign_arm_a.position = Vector3(2.74, 1.88, 1.25); sign_arm_a.rotation.y = 0.16; root.add_child(sign_arm_a)
+	var sign_arm_b := _make_palette_box(Vector3(0.86, 0.22, 0.09), "wood_cedar")
+	sign_arm_b.position = Vector3(1.98, 1.56, 1.25); sign_arm_b.rotation.y = -0.22; root.add_child(sign_arm_b)
+
+	# 2. Cedar Timber Lakeside Ferry Pier + Moss-Trimmed Pilings
+	var pier_z0 := -1.10
+	var pier_z1 := 6.65
+	var pz := pier_z0
+	var plank_idx := 0
+	while pz <= pier_z1:
+		var p_ramp := "wood_cedar" if (plank_idx % 3 != 1) else "wood_oak"
+		var plank := _make_palette_box(Vector3(4.36, 0.08, 0.46), p_ramp)
+		plank.position = Vector3(0.0, 0.04, pz)
+		root.add_child(plank)
+		pz += 0.54
+		plank_idx += 1
+	for side_x in [-2.22, 2.22]:
+		var curb := _make_palette_box(Vector3(0.20, 0.16, pier_z1 - pier_z0 + 0.44), "wood_dark")
+		curb.position = Vector3(side_x, 0.09, (pier_z0 + pier_z1) * 0.5)
+		root.add_child(curb)
+		for pile_z in [0.4, 2.5, 4.6, 6.55]:
+			var piling := _make_palette_box(Vector3(0.32, 1.14, 0.32), "wood_dark")
+			piling.position = Vector3(side_x * 0.98, -0.08, pile_z)
+			root.add_child(piling)
+			var moss_cap := _make_palette_box(Vector3(0.34, 0.09, 0.34), "roof_moss_green")
+			moss_cap.position = Vector3(side_x * 0.98, 0.48, pile_z)
+			root.add_child(moss_cap)
+
+	var step_dock := _make_palette_box(Vector3(1.95, 0.10, 1.05), "wood_cedar")
+	step_dock.position = Vector3(-0.65, -0.04, 7.05)
+	root.add_child(step_dock)
+	if catalog != null:
+		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-1.92, 0.06, 6.28), 6.0, Vector3.ONE * 1.12)
+		if catalog.has_block("prop_fish_creel"):
+			_add_catalog_piece(root, "prop_fish_creel", Vector3(1.62, 0.08, 5.15), -22.0, Vector3.ONE * 1.12)
+	var pier_lt := OmniLight3D.new()
+	pier_lt.position = Vector3(-1.92, 2.40, 6.28)
+	pier_lt.light_color = Color("#FFBA60"); pier_lt.light_energy = 0.56; pier_lt.omni_range = 5.2; pier_lt.omni_attenuation = 1.68
+	root.add_child(pier_lt)
+
+	# 3. Moored Wooden Canopy Lake Ferry Boat (`LakeFerryBoat` — floating cleanly on open emerald water beside the east quay!)
+	var gangplank := _make_palette_box(Vector3(1.45, 0.09, 1.08), "wood_cedar")
+	gangplank.position = Vector3(4.85, 0.05, 4.65)
+	root.add_child(gangplank)
+	var boat := Node3D.new()
+	boat.name = "LakeFerryBoat"
+	boat.position = Vector3(6.25, -0.14, 4.95)
+	boat.rotation.y = 0.14
+	root.add_child(boat)
+	_lake_boat_node = boat
+	var hull_b := _make_palette_box(Vector3(1.72, 0.46, 3.65), "wood_cedar")
+	hull_b.position = Vector3(0.0, 0.26, 0.0); boat.add_child(hull_b)
+	var hull_bow := _make_palette_box(Vector3(1.18, 0.44, 0.72), "wood_cedar")
+	hull_bow.position = Vector3(0.0, 0.28, 2.04); boat.add_child(hull_bow)
+	var hull_trim := _make_palette_box(Vector3(1.82, 0.11, 3.74), "wood_dark")
+	hull_trim.position = Vector3(0.0, 0.52, 0.0); boat.add_child(hull_trim)
+	var deck_in := _make_palette_box(Vector3(1.42, 0.08, 3.24), "wood_oak")
+	deck_in.position = Vector3(0.0, 0.24, 0.0); boat.add_child(deck_in)
+	for bz in [-0.92, 0.15, 1.12]:
+		var thwart := _make_palette_box(Vector3(1.48, 0.09, 0.36), "wood_oak")
+		thwart.position = Vector3(0.0, 0.42, bz); boat.add_child(thwart)
+	# Four slim timber awning posts + cozy mossy-green & cream canvas ferry canopy
+	for px_c in [-0.74, 0.74]:
+		for pz_c in [-1.18, 0.85]:
+			var post_c := _make_palette_box(Vector3(0.09, 1.48, 0.09), "wood_dark")
+			post_c.position = Vector3(px_c, 1.24, pz_c); boat.add_child(post_c)
+	var roof_a := _make_palette_box(Vector3(1.74, 0.14, 2.38), "roof_moss_green")
+	roof_a.position = Vector3(0.0, 1.98, -0.16); boat.add_child(roof_a)
+	var roof_stripe := _make_palette_box(Vector3(1.76, 0.07, 0.68), "fabric_cream")
+	roof_stripe.position = Vector3(0.0, 2.04, -0.16); boat.add_child(roof_stripe)
+	# Resting wooden oars & warm brass bow lantern
+	for side_o in [-0.88, 0.88]:
+		var oar := _make_palette_box(Vector3(0.07, 0.07, 2.15), "wood_oak")
+		oar.position = Vector3(side_o, 0.54, 0.12); oar.rotation.x = 0.06; boat.add_child(oar)
+	var bow_lamp := _make_box_mesh(Vector3(0.20, 0.24, 0.20), Color("#FFE49C"), true)
+	bow_lamp.position = Vector3(0.0, 0.74, 2.22); boat.add_child(bow_lamp)
+	var boat_lt := OmniLight3D.new()
+	boat_lt.position = Vector3(0.0, 0.95, 2.25)
+	boat_lt.light_color = Color("#FFBE68"); boat_lt.light_energy = 0.42; boat_lt.omni_range = 3.8; boat_lt.omni_attenuation = 1.75
+	boat.add_child(boat_lt)
+
+	# 4. Scenic Eastern & Western Lake Shoreline Framing (reeds, mossy boulders, pines, stone lanterns)
+	if catalog != null and tile_map != null:
+		var lake_vista_specs := [
+			{"dx": 5, "dz": -1, "id": "prop_low_lantern_wood", "sc": 1.12, "rot": -16.0, "var": "stone_garden"},
+			{"dx": 7, "dz": 0, "id": "env_waterside_reeds", "sc": 1.18, "rot": 18.0, "var": "default"},
+			{"dx": 8, "dz": -1, "id": "env_mossy_boulders", "sc": 1.24, "rot": 24.0, "var": "default"},
+			{"dx": 10, "dz": 0, "id": "env_waterside_reeds", "sc": 1.22, "rot": -12.0, "var": "default"},
+			{"dx": 11, "dz": -2, "id": "env_wildflower_patch", "sc": 1.12, "rot": 22.0, "var": "lavender_field"},
+			{"dx": -6, "dz": 0, "id": "env_waterside_reeds", "sc": 1.16, "rot": -28.0, "var": "default"},
+			{"dx": -8, "dz": -1, "id": "env_mossy_boulders", "sc": 1.18, "rot": -15.0, "var": "slate_rocks"},
+		]
+		for ls_v in lake_vista_specs:
+			var ls := ls_v as Dictionary
+			var tx := at.x + int(ls["dx"])
+			var tz := at.y + int(ls["dz"])
+			if tile_map.in_bounds(tx, tz) and not tile_map.is_water_cell(tx, tz) and tile_map.get_any_placement_at(tx, tz).is_empty():
+				var cw := tile_map.cell_center_world(tx, tz) - wp
+				_add_catalog_piece(root, String(ls["id"]), cw, float(ls["rot"]), Vector3.ONE * float(ls["sc"]), String(ls["var"]))
+		# Mossy shallow lake rocks peeking above calm water east of boathouse
+		for rk_off in [Vector3(16.8, -0.28, 7.6), Vector3(19.4, -0.34, 6.4)]:
+			var r_cell := IsleTileMapScript.world_to_cell(wp.x + rk_off.x, wp.z + rk_off.z)
+			if tile_map.in_bounds(r_cell.x, r_cell.y) and tile_map.get_ground(r_cell.x, r_cell.y) == IsleTileMapScript.Ground.SEA:
+				_add_catalog_piece(root, "env_mossy_boulders", rk_off, 28.0, Vector3(1.32, 0.96, 1.26))
+
+	# 5. Scenic Lakeside Cedar Fishing Jetty (from landmarks["lake_jetty_tile"])
+	var lj_v: Variant = tile_map.landmarks.get("lake_jetty_tile", null)
+	if lj_v is Array and (lj_v as Array).size() >= 2:
+		var jx := int((lj_v as Array)[0])
+		var jz := int((lj_v as Array)[1])
+		var jwp := tile_map.cell_center_world(jx, jz)
+		var jetty := Node3D.new()
+		jetty.name = "LakesideFishingJetty"
+		jetty.position = Vector3(jwp.x, jwp.y, jwp.z)
+		_landmarks_root.add_child(jetty)
+		for jp in range(11):
+			var jplank := _make_palette_box(Vector3(2.10, 0.08, 0.44), "wood_cedar" if jp % 2 == 0 else "wood_oak")
+			jplank.position = Vector3(0.0, 0.05, -0.4 + float(jp) * 0.52)
+			jetty.add_child(jplank)
+		for jsx in [-0.98, 0.98]:
+			for jsz in [0.4, 2.6, 4.6]:
+				var jpile := _make_palette_box(Vector3(0.24, 1.02, 0.24), "wood_dark")
+				jpile.position = Vector3(jsx, -0.08, jsz)
+				jetty.add_child(jpile)
+		if catalog != null:
+			_add_catalog_piece(jetty, "prop_low_lantern_wood", Vector3(-0.82, 0.10, 4.55), 14.0, Vector3.ONE * 1.05, "stone_garden")
+			if catalog.has_block("prop_fish_creel"):
+				_add_catalog_piece(jetty, "prop_fish_creel", Vector3(0.74, 0.10, 3.85), -18.0, Vector3.ONE * 1.02)
 
 
 func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, display_name: String) -> Dictionary:
@@ -1655,7 +1881,12 @@ func _rebuild_building_footprint_cache() -> void:
 	var pcx := (float(po.x) + 3.0) * IsleTileMapScript.TILE_SIZE_M + IsleTileMapScript.ORIGIN_X
 	var pcz := (float(po.y) + 1.0) * IsleTileMapScript.TILE_SIZE_M + IsleTileMapScript.ORIGIN_Z
 	var is_hall := (_town_hall_ref != null and int(_town_hall_ref.get("stage")) >= 1)
-	_building_footprints.append(Vector4(pcx, pcz, 3.7 if is_hall else 2.8, 2.3 if is_hall else 2.4))
+	_building_footprints.append(Vector4(pcx, pcz, 4.1 if is_hall else 3.2, 2.5 if is_hall else 2.6))
+	var dock_info := get_dock_landmark_info()
+	if not dock_info.is_empty():
+		var gc: Vector3 = dock_info["gatehouse_center"] as Vector3
+		var gh_e: Vector3 = dock_info["gatehouse_half_extents"] as Vector3
+		_building_footprints.append(Vector4(gc.x, gc.z, gh_e.x, gh_e.z))
 	for pv in tile_map.placements.values():
 		var p := pv as Dictionary
 		var k := String(p.get("kind", ""))
@@ -1765,26 +1996,28 @@ func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
 					if placed >= 14:
 						break
 					var h := absi((cx * 92821) ^ (cz * 68917) ^ 1337)
-					if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
+					var cg := tile_map.get_ground(cx, cz)
+					var is_lk_flora := tile_map.is_lake()
+					if cg != IsleTileMapScript.Ground.GRASS and not (is_lk_flora and cg == IsleTileMapScript.Ground.ROCK_SHORE):
 						continue
 					if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
 						continue
-					if tile_map.is_cell_blocked_by_placement(cx, cz):
+					if tile_map.is_cell_blocked_by_placement(cx, cz) or tile_map.is_gatehouse_cell(cx, cz):
 						continue
 					var near_water := false
 					for d4 in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 						var ng := tile_map.get_ground(cx + d4.x, cz + d4.y)
-						if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND:
+						if ng == IsleTileMapScript.Ground.RIVER or ng == IsleTileMapScript.Ground.POND or (is_lk_flora and ng == IsleTileMapScript.Ground.SEA):
 							near_water = true
 							break
-					if near_water and (h % 5 == 0):
+					if near_water and (h % (3 if is_lk_flora else 5) == 0):
 						var wp := tile_map.cell_center_world(cx, cz)
-						_add_catalog_piece(holder, "env_waterside_reeds", wp + Vector3(float((h % 7) - 3) * 0.14, 0.0, float(((h / 7) % 7) - 3) * 0.14), float(h % 360), Vector3.ONE * 0.96)
+						_add_catalog_piece(holder, "env_waterside_reeds", wp + Vector3(float((h % 7) - 3) * 0.14, 0.0, float(((h / 7) % 7) - 3) * 0.14), float(h % 360), Vector3.ONE * (1.14 if is_lk_flora else 1.06))
 						placed += 1
-					elif (h % 47 == 0):
+					elif cg == IsleTileMapScript.Ground.GRASS and (h % (39 if is_lk_flora else 47) == 0):
 						var wp2 := tile_map.cell_center_world(cx, cz)
 						var fv := "default" if (h % 3 == 0) else ("lavender_field" if (h % 3 == 1) else "coral_poppies")
-						_add_catalog_piece(holder, "env_wildflower_patch", wp2 + Vector3(float((h % 5) - 2) * 0.16, 0.0, float(((h / 5) % 5) - 2) * 0.16), float(h % 360), Vector3.ONE * 0.94, fv)
+						_add_catalog_piece(holder, "env_wildflower_patch", wp2 + Vector3(float((h % 5) - 2) * 0.16, 0.0, float(((h / 5) % 5) - 2) * 0.16), float(h % 360), Vector3.ONE * 1.04, fv)
 						placed += 1
 			_acre_flora_nodes[key] = holder
 	var stale: Array = []
@@ -1813,10 +2046,12 @@ func show_tent_ghost(cell: Vector2i, is_valid: bool) -> void:
 		footprint.name = "Footprint"
 		footprint.position = Vector3(0.0, 0.06, 0.0)
 		_ghost_node.add_child(footprint)
-		var body := _make_box_mesh(Vector3(4.2, 2.8, 3.6), Color(0.95, 0.90, 0.72, 0.50), true)
-		body.name = "Body"
-		body.position = Vector3(0.0, 1.4, 0.0)
-		_ghost_node.add_child(body)
+		var tent := _instantiate_catalog_block("prop_camp_tent", "default", true)
+		if tent != null:
+			tent.scale = Vector3.ONE * WORLD_TENT_SCALE
+			_ghost_node.add_child(tent)
+		else:
+			_build_tent_pavilion(_ghost_node, WORLD_TENT_SCALE)
 	_ghost_node.visible = true
 	var cx_w := IsleTileMapScript.ORIGIN_X + (float(cell.x) + 1.5) * IsleTileMapScript.TILE_SIZE_M
 	var cz_w := IsleTileMapScript.ORIGIN_Z + (float(cell.y) + 1.5) * IsleTileMapScript.TILE_SIZE_M
@@ -1839,6 +2074,9 @@ func _process(delta: float) -> void:
 		_seaplane_node.rotation.z = sin(_time_acc * 1.3) * 0.025
 		if _seaplane_propeller != null and is_instance_valid(_seaplane_propeller):
 			_seaplane_propeller.rotation.z += delta * 5.6
+	if _lake_boat_node != null and is_instance_valid(_lake_boat_node):
+		_lake_boat_node.position.y = -0.10 + sin(_time_acc * 1.15) * 0.024
+		_lake_boat_node.rotation.z = sin(_time_acc * 0.85) * 0.014
 	if _harbor_windsock_pivot != null and is_instance_valid(_harbor_windsock_pivot):
 		_harbor_windsock_pivot.rotation.y = -0.35 + sin(_time_acc * 1.45) * 0.20
 		_harbor_windsock_pivot.rotation.z = 0.06 + sin(_time_acc * 2.85) * 0.065
@@ -2159,27 +2397,27 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 
 	if kind == "player_tent" or kind == "villager_tent":
 		var tvar := "coral_stripe" if (kind == "villager_tent" and String(p.get("npc_id", "")) == "starter_uchi") else "default"
-		_build_tent_pavilion(root, 1.24, tvar)
-		_add_catalog_piece(root, "prop_flowerpots", Vector3(2.25, 0.0, 1.85), -18.0, Vector3.ONE * 0.92)
+		_build_tent_pavilion(root, WORLD_TENT_SCALE, tvar)
+		_add_catalog_piece(root, "prop_flowerpots", Vector3(2.55, 0.0, 2.05), -18.0, Vector3.ONE * 1.12)
 		if kind == "player_tent":
-			_mount_mailbox_with_flag(root, Vector3(-2.45, 0.0, 1.95), 14.0)
+			_mount_mailbox_with_flag(root, Vector3(-2.75, 0.0, 2.15), 14.0)
 		return root
 
 	if kind == "villager_house":
-		# Carbon's 10-Theme Zero-Clone OutdoorBuildingBuilder Villager House (1.0x door, recessed_porch=false!)
+		# Carbon's 10-Theme Zero-Clone OutdoorBuildingBuilder Villager House (sheltering proportions above 2.875m residents!)
 		var sidx := int(p.get("house_style_idx", p.get("style_idx", 0)))
 		var st := IsleVillagerHousesScript.get_exterior_style(sidx)
 		if catalog != null:
 			var v_spec := {
 				"id": "villager_house_%s" % str(p.get("npc_id", sidx)),
 				"pos": [0.0, 0.0, 0.0],
-				"width_m": 5.0,
-				"depth_m": 3.7,
+				"width_m": 5.5,
+				"depth_m": 4.0,
 				"floors": 1,
-				"floor_height_m": 3.40,
-				"plinth_height_m": 0.60,
+				"floor_height_m": 4.00,
+				"plinth_height_m": 0.68,
 				"roof_type": String(st.get("roof_type", "gable")),
-				"roof_height_m": 1.85,
+				"roof_height_m": 2.25,
 				"wing_mode": "none",
 				"recessed_porch": false,
 				"theme": String(st.get("theme", "timber_cream")),
@@ -2187,25 +2425,25 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			}
 			root.add_child(OutdoorBuildingBuilder.build_building_node(v_spec, catalog))
 			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(v_spec, 0)
-			_add_catalog_piece(root, String(st.get("door", "door_oak_entry")), Vector3(0.0, 0.60, fz), 0.0, Vector3.ONE, String(st.get("door_var", "default")))
-			_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.72), 0.0, Vector3(0.84, 0.64, 0.66))
+			_add_catalog_piece(root, String(st.get("door", "door_oak_entry")), Vector3(0.0, 0.68, fz), 0.0, Vector3.ONE * 1.12, String(st.get("door_var", "default")))
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.78), 0.0, Vector3(0.94, 0.72, 0.70))
 			var awn := String(st.get("awning", ""))
 			if not awn.is_empty():
-				var awn_y := 3.05 if awn == "awning_striped_cafe_3m" else 0.60
-				_add_catalog_piece(root, awn, Vector3(0.0, awn_y, fz + 0.03), 0.0, Vector3.ONE, String(st.get("awning_var", "default")))
+				var awn_y := 3.55 if awn == "awning_striped_cafe_3m" else 0.68
+				_add_catalog_piece(root, awn, Vector3(0.0, awn_y, fz + 0.03), 0.0, Vector3.ONE * 1.10, String(st.get("awning_var", "default")))
 			var win := String(st.get("window", "window_shutters_flowerbox"))
 			var win_v := String(st.get("window_var", "default"))
-			_add_catalog_piece(root, win, Vector3(-1.62, 2.20, fz), 0.0, Vector3.ONE * 0.88, win_v)
-			_add_catalog_piece(root, win, Vector3(1.62, 2.20, fz), 0.0, Vector3.ONE * 0.88, win_v)
+			_add_catalog_piece(root, win, Vector3(-1.82, 2.55, fz), 0.0, Vector3.ONE * 1.02, win_v)
+			_add_catalog_piece(root, win, Vector3(1.82, 2.55, fz), 0.0, Vector3.ONE * 1.02, win_v)
 			var crown := String(st.get("crown", "chimney_stone"))
 			if not crown.is_empty():
-				var crown_pos := Vector3(-1.15 if crown == "chimney_stone" else 0.0, 5.45 if crown == "roof_weathervane_spire" else 4.95, -0.35)
-				_add_catalog_piece(root, crown, crown_pos, 0.0, Vector3.ONE * 0.96, String(st.get("crown_var", "default")))
+				var crown_pos := Vector3(-1.28 if crown == "chimney_stone" else 0.0, 6.45 if crown == "roof_weathervane_spire" else 5.85, -0.35)
+				_add_catalog_piece(root, crown, crown_pos, 0.0, Vector3.ONE * 1.10, String(st.get("crown_var", "default")))
 				if crown == "chimney_stone":
-					_attach_chimney_smoke(root, crown_pos, 0.96)
+					_attach_chimney_smoke(root, crown_pos, 1.10)
 			var yp := String(st.get("yard_prop", "prop_flowerpots"))
 			if not yp.is_empty():
-				_add_catalog_piece(root, yp, Vector3(2.15, 0.0, fz + 0.72), -18.0, Vector3.ONE * 0.90)
+				_add_catalog_piece(root, yp, Vector3(2.38, 0.0, fz + 0.76), -18.0, Vector3.ONE * 1.08)
 		return root
 
 	if kind == "campsite":
@@ -2230,7 +2468,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		rail_b.position = Vector3(-1.55, 0.65, -2.14); root.add_child(rail_b)
 		var has_camper := (_villagers_ref != null and not String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")).is_empty())
 		if has_camper:
-			_build_tent_pavilion(root, 1.24, "coral_stripe")
+			_build_tent_pavilion(root, WORLD_TENT_SCALE, "coral_stripe")
 			var t_n := root.get_child(root.get_child_count() - 1) as Node3D
 			if t_n != null: t_n.position = Vector3(0.0, 0.38, -0.12)
 		else:
@@ -2296,8 +2534,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			"slate", "slate_blue": roof_ramp = "roof_slate_blue"
 			"lavender": roof_ramp = "roof_lavender"
 		var b_theme := "timber_cream" if hs <= 2 else ("butter_bakery" if hs <= 4 else ("sage_clapboard" if hs == 5 else "blush_townhouse"))
-		var b_w := 5.2 if hs <= 2 else (5.8 if hs <= 5 else 6.2)
-		var b_d := 3.8 if hs <= 2 else 4.0
+		var b_w := 5.7 if hs <= 2 else (6.3 if hs <= 5 else 6.7)
+		var b_d := 4.0 if hs <= 2 else 4.2
 		var b_floors := 2 if hs >= 6 else 1
 		var b_wing := "none" if hs <= 2 else ("left_l" if hs <= 4 else "right_l")
 		var b_roof := "mansard" if hs >= 6 else "gable"
@@ -2308,66 +2546,66 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				"width_m": b_w,
 				"depth_m": b_d,
 				"floors": b_floors,
-				"floor_height_m": 3.45,
-				"plinth_height_m": 0.64,
+				"floor_height_m": 4.05,
+				"plinth_height_m": 0.72,
 				"roof_type": b_roof,
-				"roof_height_m": 1.95,
+				"roof_height_m": 2.35,
 				"wing_mode": b_wing,
 				"theme": b_theme,
 				"roof_ramp": roof_ramp,
 			}
 			root.add_child(OutdoorBuildingBuilder.build_building_node(h_spec, catalog))
 			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(h_spec, 0)
-			# Strictly 1.0x scale door so lintel stands well above 2.875m residents!
-			_add_catalog_piece(root, "door_oak_entry", Vector3(0.0, 0.64, fz), 0.0, Vector3.ONE, "teal_door" if hs >= 4 else "default")
-			_add_catalog_piece(root, "porch_awning_2m", Vector3(0.0, 0.64, fz + 0.02), 0.0, Vector3.ONE, "moss_green" if hs >= 3 else "default")
-			_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.78), 0.0, Vector3(0.86, 0.68, 0.68))
-			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-1.68, 2.28, fz), 0.0, Vector3.ONE * 0.94, "blue_shutter")
-			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(1.68, 2.28, fz), 0.0, Vector3.ONE * 0.94, "blue_shutter")
-			var ph_chim_pos := Vector3(-1.55, 0.64 + float(b_floors) * 3.45 + 0.95, -0.55)
-			_add_catalog_piece(root, "chimney_stone", ph_chim_pos, 0.0, Vector3.ONE, "warm_brick")
-			_attach_chimney_smoke(root, ph_chim_pos, 1.0)
-			_add_catalog_piece(root, "lantern_wall_iron", Vector3(1.06, 2.48, fz + 0.04), 0.0, Vector3.ONE)
-			_add_catalog_piece(root, "prop_flowerpots", Vector3(2.15, 0.0, fz + 0.62), -16.0, Vector3.ONE * 0.94)
-			_add_catalog_piece(root, "env_bush_hydrangea", Vector3(-2.55, 0.0, fz - 0.15), 12.0, Vector3.ONE * 0.92, "pink_hydrangea")
-			_mount_mailbox_with_flag(root, Vector3(-2.68, 0.0, fz + 0.85), 16.0)
+			# Sheltering 1.12x scale door standing comfortably above 2.875m residents!
+			_add_catalog_piece(root, "door_oak_entry", Vector3(0.0, 0.72, fz), 0.0, Vector3.ONE * 1.12, "teal_door" if hs >= 4 else "default")
+			_add_catalog_piece(root, "porch_awning_2m", Vector3(0.0, 0.72, fz + 0.02), 0.0, Vector3.ONE * 1.10, "moss_green" if hs >= 3 else "default")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.82), 0.0, Vector3(0.96, 0.74, 0.72))
+			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-1.86, 2.66, fz), 0.0, Vector3.ONE * 1.06, "blue_shutter")
+			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(1.86, 2.66, fz), 0.0, Vector3.ONE * 1.06, "blue_shutter")
+			var ph_chim_pos := Vector3(-1.72, 0.72 + float(b_floors) * 4.05 + 1.15, -0.55)
+			_add_catalog_piece(root, "chimney_stone", ph_chim_pos, 0.0, Vector3.ONE * 1.12, "warm_brick")
+			_attach_chimney_smoke(root, ph_chim_pos, 1.12)
+			_add_catalog_piece(root, "lantern_wall_iron", Vector3(1.18, 2.88, fz + 0.04), 0.0, Vector3.ONE * 1.10)
+			_add_catalog_piece(root, "prop_flowerpots", Vector3(2.38, 0.0, fz + 0.66), -16.0, Vector3.ONE * 1.10)
+			_add_catalog_piece(root, "env_bush_hydrangea", Vector3(-2.78, 0.0, fz - 0.15), 12.0, Vector3.ONE * 1.12, "pink_hydrangea")
+			_mount_mailbox_with_flag(root, Vector3(-2.90, 0.0, fz + 0.88), 16.0)
 			# Soft warm amber porch glow (never bleaches winter snowdrifts!)
 			var hl := OmniLight3D.new()
-			hl.position = Vector3(1.06, 2.42, fz + 0.45)
-			hl.light_color = Color("#FFAD4E"); hl.light_energy = 0.42; hl.omni_range = 3.2; hl.omni_attenuation = 1.85
+			hl.position = Vector3(1.18, 2.82, fz + 0.45)
+			hl.light_color = Color("#FFAD4E"); hl.light_energy = 0.42; hl.omni_range = 3.4; hl.omni_attenuation = 1.85
 			root.add_child(hl)
 		return root
 
 	if kind == "shop_t1":
-		# Genuine OutdoorBuildingBuilder General Store T1 (0.64m plinth + 1.0x French glass door + cafe awning!)
+		# Genuine OutdoorBuildingBuilder General Store T1 (sheltering 4.15m eaves + 1.12x French glass door!)
 		if catalog != null:
 			var s_spec := {
 				"id": "shop_t1_bldg",
 				"pos": [0.0, 0.0, 0.0],
-				"width_m": 6.4,
-				"depth_m": 4.2,
+				"width_m": 6.9,
+				"depth_m": 4.4,
 				"floors": 1,
-				"floor_height_m": 3.55,
-				"plinth_height_m": 0.64,
+				"floor_height_m": 4.15,
+				"plinth_height_m": 0.72,
 				"roof_type": "gable_wide",
-				"roof_height_m": 2.05,
+				"roof_height_m": 2.45,
 				"theme": "butter_bakery",
 				"roof_ramp": "roof_moss_green",
 			}
 			root.add_child(OutdoorBuildingBuilder.build_building_node(s_spec, catalog))
 			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(s_spec, 0)
-			_add_catalog_piece(root, "roof_weathervane_spire", Vector3(0.0, 6.18, 0.0), 0.0, Vector3.ONE, "verdigris_teal")
-			_add_catalog_piece(root, "door_double_glass_french", Vector3(-0.45, 0.64, fz), 0.0, Vector3.ONE, "sage_conservatory")
-			_add_catalog_piece(root, "stone_steps_2m", Vector3(-0.45, 0.0, fz + 0.78), 0.0, Vector3(0.95, 0.68, 0.68))
-			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 2.95, fz + 0.04), 0.0, Vector3(1.62, 1.0, 1.0), "teal_stripe")
-			_add_catalog_piece(root, "window_bay_oriel", Vector3(1.98, 1.98, fz), 0.0, Vector3.ONE * 0.90, "moss_roof")
-			_add_catalog_piece(root, "wall_shop_signboard", Vector3(3.26, 2.75, 0.95), 90.0, Vector3.ONE * 1.08, "tea_house")
-			_add_catalog_piece(root, "lantern_pole_wood", Vector3(3.45, 0.0, fz + 0.85), -145.0, Vector3.ONE)
-			_add_catalog_piece(root, "prop_bread_basket", Vector3(1.88, 0.0, fz + 0.95), -12.0, Vector3.ONE * 1.05)
-			_add_catalog_piece(root, "prop_flowerpots", Vector3(-1.95, 0.0, fz + 0.85), 14.0, Vector3.ONE * 0.94)
+			_add_catalog_piece(root, "roof_weathervane_spire", Vector3(0.0, 7.22, 0.0), 0.0, Vector3.ONE * 1.14, "verdigris_teal")
+			_add_catalog_piece(root, "door_double_glass_french", Vector3(-0.48, 0.72, fz), 0.0, Vector3.ONE * 1.12, "sage_conservatory")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(-0.48, 0.0, fz + 0.82), 0.0, Vector3(1.04, 0.74, 0.72))
+			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.48, fz + 0.04), 0.0, Vector3(1.74, 1.06, 1.06), "teal_stripe")
+			_add_catalog_piece(root, "window_bay_oriel", Vector3(2.14, 2.32, fz), 0.0, Vector3.ONE * 1.04, "moss_roof")
+			_add_catalog_piece(root, "wall_shop_signboard", Vector3(3.52, 3.16, 0.95), 90.0, Vector3.ONE * 1.18, "tea_house")
+			_add_catalog_piece(root, "lantern_pole_wood", Vector3(3.72, 0.0, fz + 0.88), -145.0, Vector3.ONE * 1.16)
+			_add_catalog_piece(root, "prop_bread_basket", Vector3(2.05, 0.0, fz + 0.98), -12.0, Vector3.ONE * 1.18)
+			_add_catalog_piece(root, "prop_flowerpots", Vector3(-2.12, 0.0, fz + 0.88), 14.0, Vector3.ONE * 1.10)
 			var sl := OmniLight3D.new()
-			sl.position = Vector3(-0.35, 2.65, fz + 0.55)
-			sl.light_color = Color("#FFB454"); sl.light_energy = 0.46; sl.omni_range = 3.5; sl.omni_attenuation = 1.80
+			sl.position = Vector3(-0.38, 3.05, fz + 0.55)
+			sl.light_color = Color("#FFB454"); sl.light_energy = 0.46; sl.omni_range = 3.8; sl.omni_attenuation = 1.80
 			root.add_child(sl)
 		# Sculpted teal timber 24h Drop-Off Box flanking left side of store
 		var db_body := _make_box_mesh(Vector3(0.84, 0.96, 0.66), Color(0.36, 0.58, 0.68))
@@ -2379,19 +2617,19 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "shop_t2":
-		# Carbon §1.3: True 2-Floor General Store T2 (`floors:2`, `jetty_2f:true`, `mansard` slate-blue roof!)
+		# Carbon §1.3: True 2-Floor General Store T2 (scaled cleanly above 2.875m residents!)
 		if catalog != null:
 			var t2_spec := {
 				"id": "shop_t2_bldg",
 				"pos": [0.0, 0.0, 0.0],
-				"width_m": 6.8,
-				"depth_m": 4.4,
+				"width_m": 7.3,
+				"depth_m": 4.6,
 				"floors": 2,
-				"floor_height_m": 2.85,
-				"plinth_height_m": 0.66,
+				"floor_height_m": 3.25,
+				"plinth_height_m": 0.74,
 				"jetty_2f": true,
 				"roof_type": "mansard",
-				"roof_height_m": 1.95,
+				"roof_height_m": 2.30,
 				"wing_mode": "none",
 				"theme": "butter_bakery",
 				"wall_ramp": "wall_butter",
@@ -2401,34 +2639,34 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			root.add_child(OutdoorBuildingBuilder.build_building_node(t2_spec, catalog))
 			var fz0 := OutdoorBuildingBuilder.compute_front_wall_local_z(t2_spec, 0)
 			var fz1 := fz0 + 0.14
-			_add_catalog_piece(root, "door_double_glass_french", Vector3(-0.55, 0.66, fz0), 0.0, Vector3.ONE, "oak_classic")
-			_add_catalog_piece(root, "stone_steps_2m", Vector3(-0.55, 0.0, fz0 + 0.78), 0.0, Vector3(0.95, 0.68, 0.68))
-			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.12, fz0 + 0.05), 0.0, Vector3(1.88, 1.05, 1.10), "ochre_stripe")
+			_add_catalog_piece(root, "door_double_glass_french", Vector3(-0.58, 0.74, fz0), 0.0, Vector3.ONE * 1.12, "oak_classic")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(-0.58, 0.0, fz0 + 0.82), 0.0, Vector3(1.04, 0.74, 0.72))
+			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.55, fz0 + 0.05), 0.0, Vector3(2.02, 1.08, 1.14), "ochre_stripe")
 			# 2F Carved Relief Signboard + Bell Emblem
-			var sb_frm := _make_palette_box(Vector3(2.76, 0.76, 0.14), "wood_dark")
-			sb_frm.position = Vector3(0.0, 4.38, fz1 + 0.12); root.add_child(sb_frm)
-			var sb_in := _make_palette_box(Vector3(2.52, 0.54, 0.16), "wall_cream")
-			sb_in.position = Vector3(0.0, 4.38, fz1 + 0.12); root.add_child(sb_in)
-			var sb_emb := _make_palette_box(Vector3(0.38, 0.38, 0.20), "brass_gold")
-			sb_emb.position = Vector3(0.0, 4.38, fz1 + 0.14); root.add_child(sb_emb)
-			_add_catalog_piece(root, "wall_shop_signboard", Vector3(3.52, 3.85, 0.95), 90.0, Vector3.ONE * 1.24, "tea_house")
-			for sx_w in [-2.12, 2.12]:
-				_add_catalog_piece(root, "window_arched_2f", Vector3(sx_w, 4.46, fz1), 0.0, Vector3.ONE, "oak_light")
-				_add_catalog_piece(root, "wall_balcony_wood_2m", Vector3(sx_w, 3.62, fz1 + 0.06), 0.0, Vector3.ONE * 0.76, "sage_rail")
-			_add_catalog_piece(root, "roof_dormer_gable", Vector3(0.0, 6.32, 0.82), 0.0, Vector3.ONE * 0.88, "slate_blue")
-			_add_catalog_piece(root, "roof_weathervane_spire", Vector3(0.0, 8.12, 0.0), 0.0, Vector3.ONE, "verdigris_teal")
-			_add_catalog_piece(root, "window_bay_oriel", Vector3(1.96, 1.98, fz0), 0.0, Vector3.ONE * 0.94, "terracotta_roof")
-			var stand_b := _make_palette_box(Vector3(1.68, 0.56, 0.72), "wood_oak")
-			stand_b.position = Vector3(2.05, 0.28, fz0 + 0.92); root.add_child(stand_b)
-			_add_catalog_piece(root, "prop_bread_basket", Vector3(1.60, 0.56, fz0 + 0.92), -10.0, Vector3.ONE * 0.86)
-			_add_catalog_piece(root, "prop_flowerpots", Vector3(2.42, 0.56, fz0 + 0.92), 14.0, Vector3.ONE * 0.82)
-			_add_catalog_piece(root, "lantern_wall_iron", Vector3(-1.86, 2.50, fz0 + 0.05), 0.0, Vector3.ONE)
-			_add_catalog_piece(root, "lantern_wall_iron", Vector3(0.76, 2.50, fz0 + 0.05), 0.0, Vector3.ONE)
-			_add_catalog_piece(root, "lantern_pole_wood", Vector3(-3.55, 0.0, fz0 + 0.90), 25.0, Vector3.ONE)
-			_add_catalog_piece(root, "lantern_pole_wood", Vector3(3.55, 0.0, fz0 + 0.90), -145.0, Vector3.ONE)
+			var sb_frm := _make_palette_box(Vector3(2.96, 0.84, 0.14), "wood_dark")
+			sb_frm.position = Vector3(0.0, 4.98, fz1 + 0.12); root.add_child(sb_frm)
+			var sb_in := _make_palette_box(Vector3(2.70, 0.60, 0.16), "wall_cream")
+			sb_in.position = Vector3(0.0, 4.98, fz1 + 0.12); root.add_child(sb_in)
+			var sb_emb := _make_palette_box(Vector3(0.42, 0.42, 0.20), "brass_gold")
+			sb_emb.position = Vector3(0.0, 4.98, fz1 + 0.14); root.add_child(sb_emb)
+			_add_catalog_piece(root, "wall_shop_signboard", Vector3(3.78, 4.35, 0.95), 90.0, Vector3.ONE * 1.32, "tea_house")
+			for sx_w in [-2.28, 2.28]:
+				_add_catalog_piece(root, "window_arched_2f", Vector3(sx_w, 5.06, fz1), 0.0, Vector3.ONE * 1.10, "oak_light")
+				_add_catalog_piece(root, "wall_balcony_wood_2m", Vector3(sx_w, 4.12, fz1 + 0.06), 0.0, Vector3.ONE * 0.84, "sage_rail")
+			_add_catalog_piece(root, "roof_dormer_gable", Vector3(0.0, 7.22, 0.86), 0.0, Vector3.ONE * 0.98, "slate_blue")
+			_add_catalog_piece(root, "roof_weathervane_spire", Vector3(0.0, 9.35, 0.0), 0.0, Vector3.ONE * 1.14, "verdigris_teal")
+			_add_catalog_piece(root, "window_bay_oriel", Vector3(2.12, 2.30, fz0), 0.0, Vector3.ONE * 1.06, "terracotta_roof")
+			var stand_b := _make_palette_box(Vector3(1.82, 0.62, 0.78), "wood_oak")
+			stand_b.position = Vector3(2.20, 0.31, fz0 + 0.96); root.add_child(stand_b)
+			_add_catalog_piece(root, "prop_bread_basket", Vector3(1.72, 0.62, fz0 + 0.96), -10.0, Vector3.ONE * 0.98)
+			_add_catalog_piece(root, "prop_flowerpots", Vector3(2.60, 0.62, fz0 + 0.96), 14.0, Vector3.ONE * 0.94)
+			_add_catalog_piece(root, "lantern_wall_iron", Vector3(-1.98, 2.86, fz0 + 0.05), 0.0, Vector3.ONE * 1.10)
+			_add_catalog_piece(root, "lantern_wall_iron", Vector3(0.84, 2.86, fz0 + 0.05), 0.0, Vector3.ONE * 1.10)
+			_add_catalog_piece(root, "lantern_pole_wood", Vector3(-3.82, 0.0, fz0 + 0.94), 25.0, Vector3.ONE * 1.16)
+			_add_catalog_piece(root, "lantern_pole_wood", Vector3(3.82, 0.0, fz0 + 0.94), -145.0, Vector3.ONE * 1.16)
 			var l_t2 := OmniLight3D.new()
-			l_t2.position = Vector3(-0.55, 2.85, fz0 + 0.65)
-			l_t2.light_color = Color("#FFBA5E"); l_t2.light_energy = 0.52; l_t2.omni_range = 4.2; l_t2.omni_attenuation = 1.75
+			l_t2.position = Vector3(-0.58, 3.22, fz0 + 0.65)
+			l_t2.light_color = Color("#FFBA5E"); l_t2.light_energy = 0.52; l_t2.omni_range = 4.4; l_t2.omni_attenuation = 1.75
 			root.add_child(l_t2)
 		# Upgraded Brass-Trimmed Teal 24h Drop-Off Box
 		var db2 := _make_palette_box(Vector3(0.88, 1.02, 0.68), "fabric_teal")
@@ -2451,18 +2689,18 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "tailor_shop":
-		# Carbon §1.2: 云锦衣坊 (`gambrel` berry-red roof, blush timber walls, twin window mannequins, spinning wheel & fabric bolt rack!)
+		# Carbon §1.2: 云锦衣坊 (sheltering 4.20m eaves + gambrel berry-red roof + twin window mannequins!)
 		if catalog != null:
 			var t_spec := {
 				"id": "tailor_shop_bldg",
 				"pos": [0.0, 0.0, 0.0],
-				"width_m": 6.2,
-				"depth_m": 4.0,
+				"width_m": 6.7,
+				"depth_m": 4.2,
 				"floors": 1,
-				"floor_height_m": 3.60,
-				"plinth_height_m": 0.64,
+				"floor_height_m": 4.20,
+				"plinth_height_m": 0.72,
 				"roof_type": "gambrel",
-				"roof_height_m": 2.15,
+				"roof_height_m": 2.50,
 				"wing_mode": "none",
 				"recessed_porch": false,
 				"theme": "blush_townhouse",
@@ -2473,45 +2711,45 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			root.add_child(OutdoorBuildingBuilder.build_building_node(t_spec, catalog))
 			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(t_spec, 0)
 			# Lower Terracotta Brick Wainscot
-			for wx_b in [-1.98, 1.98]:
-				var wain := _make_palette_box(Vector3(2.15, 0.78, 0.14), "terracotta_pot")
-				wain.position = Vector3(wx_b, 1.03, fz + 0.02); root.add_child(wain)
-			_add_catalog_piece(root, "door_oak_entry", Vector3(0.0, 0.64, fz), 0.0, Vector3.ONE, "berry_door")
-			_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.76), 0.0, Vector3(0.92, 0.66, 0.68))
-			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.04, fz + 0.04), 0.0, Vector3(1.18, 1.0, 1.0), "default")
+			for wx_b in [-2.12, 2.12]:
+				var wain := _make_palette_box(Vector3(2.30, 0.86, 0.14), "terracotta_pot")
+				wain.position = Vector3(wx_b, 1.15, fz + 0.02); root.add_child(wain)
+			_add_catalog_piece(root, "door_oak_entry", Vector3(0.0, 0.72, fz), 0.0, Vector3.ONE * 1.12, "berry_door")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.80), 0.0, Vector3(1.02, 0.74, 0.72))
+			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(0.0, 3.55, fz + 0.04), 0.0, Vector3(1.28, 1.06, 1.06), "default")
 			# Twin Window Mannequins
 			for wi in range(2):
-				var xw := -1.96 if wi == 0 else 1.96
-				var w_frm := _make_palette_box(Vector3(1.52, 1.64, 0.32), "wood_cedar")
-				w_frm.position = Vector3(xw, 1.92, fz + 0.10); root.add_child(w_frm)
-				var w_bk := _make_palette_box(Vector3(1.32, 1.44, 0.06), "wall_cream")
-				w_bk.position = Vector3(xw, 1.92, fz + 0.02); root.add_child(w_bk)
-				var m_post := _make_palette_box(Vector3(0.10, 1.05, 0.10), "wood_oak")
-				m_post.position = Vector3(xw, 1.56, fz + 0.14); root.add_child(m_post)
+				var xw := -2.12 if wi == 0 else 2.12
+				var w_frm := _make_palette_box(Vector3(1.66, 1.84, 0.34), "wood_cedar")
+				w_frm.position = Vector3(xw, 2.24, fz + 0.10); root.add_child(w_frm)
+				var w_bk := _make_palette_box(Vector3(1.44, 1.62, 0.06), "wall_cream")
+				w_bk.position = Vector3(xw, 2.24, fz + 0.02); root.add_child(w_bk)
+				var m_post := _make_palette_box(Vector3(0.11, 1.16, 0.11), "wood_oak")
+				m_post.position = Vector3(xw, 1.84, fz + 0.14); root.add_child(m_post)
 				if wi == 0:
-					var bust := _make_palette_box(Vector3(0.38, 0.44, 0.22), "fabric_cream")
-					bust.position = Vector3(xw, 1.88, fz + 0.14); root.add_child(bust)
-					var dress := _make_palette_box(Vector3(0.46, 0.42, 0.28), "fabric_coral")
-					dress.position = Vector3(xw, 1.56, fz + 0.14); root.add_child(dress)
+					var bust := _make_palette_box(Vector3(0.42, 0.48, 0.24), "fabric_cream")
+					bust.position = Vector3(xw, 2.18, fz + 0.14); root.add_child(bust)
+					var dress := _make_palette_box(Vector3(0.50, 0.46, 0.30), "fabric_coral")
+					dress.position = Vector3(xw, 1.84, fz + 0.14); root.add_child(dress)
 				else:
-					var coat := _make_palette_box(Vector3(0.42, 0.56, 0.24), "fabric_teal")
-					coat.position = Vector3(xw, 1.80, fz + 0.14); root.add_child(coat)
-					var scarf := _make_palette_box(Vector3(0.24, 0.14, 0.26), "fabric_navy")
-					scarf.position = Vector3(xw, 2.04, fz + 0.14); root.add_child(scarf)
-				var glass := _make_box_mesh(Vector3(1.36, 1.48, 0.04), Color("#CBE8F6", 0.34), true)
-				glass.position = Vector3(xw, 1.92, fz + 0.25); root.add_child(glass)
+					var coat := _make_palette_box(Vector3(0.46, 0.62, 0.26), "fabric_teal")
+					coat.position = Vector3(xw, 2.10, fz + 0.14); root.add_child(coat)
+					var scarf := _make_palette_box(Vector3(0.26, 0.16, 0.28), "fabric_navy")
+					scarf.position = Vector3(xw, 2.36, fz + 0.14); root.add_child(scarf)
+				var glass := _make_box_mesh(Vector3(1.48, 1.66, 0.04), Color("#CBE8F6", 0.34), true)
+				glass.position = Vector3(xw, 2.24, fz + 0.25); root.add_child(glass)
 				var wl := OmniLight3D.new()
-				wl.position = Vector3(xw, 2.38, fz + 0.32)
-				wl.light_color = Color("#FFC978"); wl.light_energy = 0.36; wl.omni_range = 2.4; wl.omni_attenuation = 1.8
+				wl.position = Vector3(xw, 2.74, fz + 0.32)
+				wl.light_color = Color("#FFC978"); wl.light_energy = 0.36; wl.omni_range = 2.6; wl.omni_attenuation = 1.8
 				root.add_child(wl)
 			# Crossed Brass Scissors Gable Signboard
-			var g_pl := _make_palette_box(Vector3(1.44, 0.62, 0.10), "wood_dark")
-			g_pl.position = Vector3(0.0, 4.48, fz + 0.18); root.add_child(g_pl)
-			var sc1 := _make_palette_box(Vector3(0.58, 0.09, 0.06), "brass_gold")
-			sc1.position = Vector3(0.0, 4.48, fz + 0.24); sc1.rotation_degrees.z = 28.0; root.add_child(sc1)
-			var sc2 := _make_palette_box(Vector3(0.58, 0.09, 0.06), "brass_gold")
-			sc2.position = Vector3(0.0, 4.48, fz + 0.24); sc2.rotation_degrees.z = -28.0; root.add_child(sc2)
-			_add_catalog_piece(root, "wall_shop_signboard", Vector3(3.16, 2.78, 0.90), 90.0, Vector3.ONE, "berry_inn")
+			var g_pl := _make_palette_box(Vector3(1.58, 0.68, 0.10), "wood_dark")
+			g_pl.position = Vector3(0.0, 5.18, fz + 0.18); root.add_child(g_pl)
+			var sc1 := _make_palette_box(Vector3(0.64, 0.10, 0.06), "brass_gold")
+			sc1.position = Vector3(0.0, 5.18, fz + 0.24); sc1.rotation_degrees.z = 28.0; root.add_child(sc1)
+			var sc2 := _make_palette_box(Vector3(0.64, 0.10, 0.06), "brass_gold")
+			sc2.position = Vector3(0.0, 5.18, fz + 0.24); sc2.rotation_degrees.z = -28.0; root.add_child(sc2)
+			_add_catalog_piece(root, "wall_shop_signboard", Vector3(3.42, 3.22, 0.90), 90.0, Vector3.ONE * 1.12, "berry_inn")
 			# Outdoor Slow-Rotating Wooden Spinning Wheel (`SpinningWheelRig`)
 			var sw_rig := Node3D.new()
 			sw_rig.name = "SpinningWheelRig"
@@ -2557,18 +2795,18 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "cafe_cabin":
-		# Carbon M7 §3.1: Seaside Timber Cafe Cabin ("潮音咖啡角", 0.64m stone plinth + 1.0x French doors + swinging cup sign + patio bistro!)
+		# Carbon M7 §3.1: Timber Cafe Cabin (sheltering 4.20m eaves + 1.12x French doors + swinging cup sign!)
 		if catalog != null:
 			var cafe_spec := {
 				"id": "cafe_shop_bldg",
 				"pos": [0.0, 0.0, 0.0],
-				"width_m": 6.4,
-				"depth_m": 4.1,
+				"width_m": 6.9,
+				"depth_m": 4.3,
 				"floors": 1,
-				"floor_height_m": 3.60,
-				"plinth_height_m": 0.64,
+				"floor_height_m": 4.20,
+				"plinth_height_m": 0.72,
 				"roof_type": "gable_wide",
-				"roof_height_m": 2.05,
+				"roof_height_m": 2.45,
 				"wing_mode": "none",
 				"recessed_porch": false,
 				"theme": "butter_bakery",
@@ -2578,48 +2816,48 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			}
 			root.add_child(OutdoorBuildingBuilder.build_building_node(cafe_spec, catalog))
 			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(cafe_spec, 0)
-			for wx_c in [-2.02, 2.02]:
-				var w_c := _make_palette_box(Vector3(2.18, 0.82, 0.14), "wood_cedar")
-				w_c.position = Vector3(wx_c, 1.05, fz + 0.02); root.add_child(w_c)
-			_add_catalog_piece(root, "door_double_glass_french", Vector3(-0.42, 0.64, fz), 0.0, Vector3.ONE, "oak_classic")
-			_add_catalog_piece(root, "stone_steps_2m", Vector3(-0.42, 0.0, fz + 0.76), 0.0, Vector3(0.95, 0.66, 0.68))
-			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(-0.15, 3.04, fz + 0.05), 0.0, Vector3(1.56, 1.0, 1.06), "teal_stripe")
+			for wx_c in [-2.16, 2.16]:
+				var w_c := _make_palette_box(Vector3(2.34, 0.90, 0.14), "wood_cedar")
+				w_c.position = Vector3(wx_c, 1.17, fz + 0.02); root.add_child(w_c)
+			_add_catalog_piece(root, "door_double_glass_french", Vector3(-0.45, 0.72, fz), 0.0, Vector3.ONE * 1.12, "oak_classic")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(-0.45, 0.0, fz + 0.80), 0.0, Vector3(1.04, 0.74, 0.72))
+			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(-0.15, 3.55, fz + 0.05), 0.0, Vector3(1.68, 1.06, 1.10), "teal_stripe")
 			# Mahogany Signboard w/ Brass Coffee Bean Emblem
-			var sb_out := _make_palette_box(Vector3(2.58, 0.68, 0.14), "wood_dark")
-			sb_out.position = Vector3(-0.15, 4.18, fz + 0.14); root.add_child(sb_out)
-			var sb_in := _make_palette_box(Vector3(2.36, 0.48, 0.16), "wood_cedar")
-			sb_in.position = Vector3(-0.15, 4.18, fz + 0.14); root.add_child(sb_in)
-			var bean_l := _make_palette_box(Vector3(0.16, 0.28, 0.20), "brass_gold")
-			bean_l.position = Vector3(-0.24, 4.18, fz + 0.16); bean_l.rotation_degrees.z = 14.0; root.add_child(bean_l)
-			var bean_r := _make_palette_box(Vector3(0.16, 0.28, 0.20), "brass_gold")
-			bean_r.position = Vector3(-0.06, 4.18, fz + 0.16); bean_r.rotation_degrees.z = -14.0; root.add_child(bean_r)
+			var sb_out := _make_palette_box(Vector3(2.76, 0.74, 0.14), "wood_dark")
+			sb_out.position = Vector3(-0.15, 4.86, fz + 0.14); root.add_child(sb_out)
+			var sb_in := _make_palette_box(Vector3(2.52, 0.54, 0.16), "wood_cedar")
+			sb_in.position = Vector3(-0.15, 4.86, fz + 0.14); root.add_child(sb_in)
+			var bean_l := _make_palette_box(Vector3(0.18, 0.30, 0.20), "brass_gold")
+			bean_l.position = Vector3(-0.25, 4.86, fz + 0.16); bean_l.rotation_degrees.z = 14.0; root.add_child(bean_l)
+			var bean_r := _make_palette_box(Vector3(0.18, 0.30, 0.20), "brass_gold")
+			bean_r.position = Vector3(-0.05, 4.86, fz + 0.16); bean_r.rotation_degrees.z = -14.0; root.add_child(bean_r)
 			# Swinging Cast-Iron Hanging Cup Sign
-			var arm_c := _make_palette_box(Vector3(0.72, 0.08, 0.08), "iron_dark")
-			arm_c.position = Vector3(3.48, 3.08, 0.96); root.add_child(arm_c)
+			var arm_c := _make_palette_box(Vector3(0.78, 0.09, 0.09), "iron_dark")
+			arm_c.position = Vector3(3.74, 3.52, 0.96); root.add_child(arm_c)
 			var piv_c := Node3D.new()
 			piv_c.name = "CafeHangingCupPivot"
-			piv_c.position = Vector3(3.72, 3.04, 0.96)
-			var h_saucer := _make_palette_box(Vector3(0.42, 0.06, 0.42), "wall_cream")
-			h_saucer.position = Vector3(0.0, -0.34, 0.0); piv_c.add_child(h_saucer)
-			var h_cup := _make_palette_box(Vector3(0.30, 0.24, 0.30), "wall_cream")
-			h_cup.position = Vector3(0.0, -0.20, 0.0); piv_c.add_child(h_cup)
-			var h_st := _make_palette_box(Vector3(0.06, 0.14, 0.06), "brass_gold")
-			h_st.position = Vector3(0.0, -0.04, 0.0); piv_c.add_child(h_st)
+			piv_c.position = Vector3(4.00, 3.48, 0.96)
+			var h_saucer := _make_palette_box(Vector3(0.46, 0.07, 0.46), "wall_cream")
+			h_saucer.position = Vector3(0.0, -0.36, 0.0); piv_c.add_child(h_saucer)
+			var h_cup := _make_palette_box(Vector3(0.34, 0.26, 0.34), "wall_cream")
+			h_cup.position = Vector3(0.0, -0.22, 0.0); piv_c.add_child(h_cup)
+			var h_st := _make_palette_box(Vector3(0.07, 0.15, 0.07), "brass_gold")
+			h_st.position = Vector3(0.0, -0.05, 0.0); piv_c.add_child(h_st)
 			root.add_child(piv_c)
 			_cafe_sign_pivot = piv_c
-			_add_catalog_piece(root, "window_bay_oriel", Vector3(1.92, 2.02, fz), 0.0, Vector3.ONE * 0.92, "moss_roof")
-			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-2.12, 2.24, fz), 0.0, Vector3.ONE * 0.88, "default")
-			var cafe_chim_pos := Vector3(-1.75, 4.95, -0.55)
-			_add_catalog_piece(root, "chimney_stone", cafe_chim_pos, 0.0, Vector3.ONE, "warm_brick")
-			_attach_chimney_smoke(root, cafe_chim_pos, 1.0)
-			_add_catalog_piece(root, "lantern_wall_iron", Vector3(-1.72, 2.52, fz + 0.05), 0.0, Vector3.ONE)
+			_add_catalog_piece(root, "window_bay_oriel", Vector3(2.08, 2.36, fz), 0.0, Vector3.ONE * 1.06, "moss_roof")
+			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-2.28, 2.60, fz), 0.0, Vector3.ONE * 1.02, "default")
+			var cafe_chim_pos := Vector3(-1.88, 5.75, -0.55)
+			_add_catalog_piece(root, "chimney_stone", cafe_chim_pos, 0.0, Vector3.ONE * 1.12, "warm_brick")
+			_attach_chimney_smoke(root, cafe_chim_pos, 1.12)
+			_add_catalog_piece(root, "lantern_wall_iron", Vector3(-1.86, 2.90, fz + 0.05), 0.0, Vector3.ONE * 1.10)
 			var cl := OmniLight3D.new()
-			cl.position = Vector3(-1.45, 2.50, fz + 0.55)
-			cl.light_color = Color("#FFB85C"); cl.light_energy = 0.48; cl.omni_range = 3.8; cl.omni_attenuation = 1.8
+			cl.position = Vector3(-1.58, 2.88, fz + 0.55)
+			cl.light_color = Color("#FFB85C"); cl.light_energy = 0.48; cl.omni_range = 4.0; cl.omni_attenuation = 1.8
 			root.add_child(cl)
-			# Outdoor Patio Bistro Table + Parasol Set (uses catalog GLB when available!) + A-Frame Chalkboard!
+			# Outdoor Patio Bistro Table + Parasol Set
 			if catalog != null and catalog.has_block("outdoor_cafe_bistro_set"):
-				_add_catalog_piece(root, "outdoor_cafe_bistro_set", Vector3(2.35, 0.0, fz + 1.25), -14.0, Vector3.ONE * 0.72, "teal_parasol")
+				_add_catalog_piece(root, "outdoor_cafe_bistro_set", Vector3(2.55, 0.0, fz + 1.32), -14.0, Vector3.ONE * 0.86, "teal_parasol")
 			else:
 				var bt_post := _make_palette_box(Vector3(0.12, 0.66, 0.12), "iron_dark")
 				bt_post.position = Vector3(2.18, 0.33, fz + 1.06); root.add_child(bt_post)
@@ -2637,10 +2875,10 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "museum_tent":
-		_build_tent_pavilion(root, 1.38, "default")
-		_add_catalog_piece(root, "wall_banner_tapestry", Vector3(0.0, 2.45, 2.38), 0.0, Vector3.ONE * 0.86, "coral_gold")
-		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-3.25, 0.0, 2.35), 25.0, Vector3.ONE)
-		_add_catalog_piece(root, "prop_flowerpots", Vector3(2.85, 0.0, 2.25), -20.0, Vector3.ONE * 0.94)
+		_build_tent_pavilion(root, 1.58, "default")
+		_add_catalog_piece(root, "wall_banner_tapestry", Vector3(0.0, 2.78, 2.68), 0.0, Vector3.ONE * 0.98, "coral_gold")
+		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-3.55, 0.0, 2.55), 25.0, Vector3.ONE * 1.16)
+		_add_catalog_piece(root, "prop_flowerpots", Vector3(3.15, 0.0, 2.45), -20.0, Vector3.ONE * 1.12)
 		return root
 
 	if kind == "fossil_spot" or kind == "gyroid_spot":
@@ -2704,26 +2942,31 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "stump":
-		var tr := _make_box_mesh(Vector3(0.76, 0.44, 0.76), Color(0.58, 0.40, 0.26))
-		tr.position = Vector3(0.0, 0.22, 0.0); root.add_child(tr)
-		var ring := _make_box_mesh(Vector3(0.64, 0.06, 0.64), Color(0.88, 0.76, 0.56))
-		ring.position = Vector3(0.0, 0.45, 0.0); root.add_child(ring)
+		var tr := _make_palette_box(Vector3(1.06, 0.56, 1.06), "wood_cedar")
+		tr.position = Vector3(0.0, 0.28, 0.0); root.add_child(tr)
+		var ring := _make_palette_box(Vector3(0.88, 0.08, 0.88), "wood_oak")
+		ring.position = Vector3(0.0, 0.57, 0.0); root.add_child(ring)
+		if bool(p.get("mossy", false)) or (tile_map != null and tile_map.is_lake()):
+			var moss_a := _make_palette_box(Vector3(0.42, 0.14, 0.34), "roof_moss_green")
+			moss_a.position = Vector3(-0.34, 0.46, 0.36); root.add_child(moss_a)
+			var moss_b := _make_palette_box(Vector3(0.32, 0.10, 0.28), "roof_moss_green")
+			moss_b.position = Vector3(0.38, 0.22, 0.38); root.add_child(moss_b)
 		return root
 
 	if kind == "money_tree_sapling":
-		var st := _make_box_mesh(Vector3(0.18, 0.85, 0.18), Color(0.64, 0.46, 0.28))
-		st.position = Vector3(0.0, 0.42, 0.0); root.add_child(st)
-		var lf := _make_box_mesh(Vector3(0.72, 0.52, 0.72), Color(0.54, 0.78, 0.44))
-		lf.position = Vector3(0.0, 0.95, 0.0); root.add_child(lf)
+		var st := _make_box_mesh(Vector3(0.22, 1.02, 0.22), Color(0.64, 0.46, 0.28))
+		st.position = Vector3(0.0, 0.51, 0.0); root.add_child(st)
+		var lf := _make_box_mesh(Vector3(0.86, 0.62, 0.86), Color(0.54, 0.78, 0.44))
+		lf.position = Vector3(0.0, 1.14, 0.0); root.add_child(lf)
 		return root
 
 	if kind == "money_tree":
 		var inst_m := _instantiate_catalog_block("tree_oak_lowpoly")
 		if inst_m != null:
-			inst_m.scale = Vector3.ONE * 1.14
+			inst_m.scale = Vector3.ONE * (WORLD_TREE_SCALE_BASE + 0.04)
 			root.add_child(inst_m)
-		for off in [Vector3(-0.52, 2.55, 0.44), Vector3(0.52, 2.68, 0.40), Vector3(0.0, 3.05, 0.54)]:
-			var bag := _make_box_mesh(Vector3(0.34, 0.36, 0.34), Color(0.95, 0.78, 0.30))
+		for off in [Vector3(-0.66, 3.24, 0.56), Vector3(0.66, 3.40, 0.52), Vector3(0.0, 3.88, 0.68)]:
+			var bag := _make_box_mesh(Vector3(0.40, 0.42, 0.40), Color(0.95, 0.78, 0.30))
 			bag.position = off; root.add_child(bag)
 		return root
 
@@ -2783,7 +3026,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			elif _current_season_id == "autumn":
 				tvar = "autumn_birch" if bid == "tree_birch_lowpoly" else "autumn_gold"
 		var inst := _instantiate_catalog_block(bid, tvar)
-		var t_sc := 1.10 + float(seed_h % 12) * 0.01 # Cozy sheltering height (4.8m..6.0m) — never bonsai!
+		var t_sc := WORLD_TREE_SCALE_BASE + float(seed_h % 16) * 0.01 # Sheltering height (6.2m..8.2m) — ~2.3x..2.8x above 2.875m residents!
 		if inst != null:
 			inst.rotation_degrees.y = float(seed_h % 40) - 20.0
 			inst.scale = Vector3.ONE * t_sc
@@ -2793,9 +3036,10 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			fc.name = "FruitCluster"
 			fc.visible = int(p.get("fruit_count", 3)) > 0
 			var fcol := Color.html(String(db.get_item(String(p.get("fruit_id", "fruit_apple"))).get("color", "#D4645C"))) if db != null else Color(0.84, 0.39, 0.36)
+			var f_ratio := t_sc / 1.15
 			for off in [Vector3(-0.54, 2.58, 0.48), Vector3(0.52, 2.75, 0.42), Vector3(0.02, 3.12, 0.58)]:
-				var fr := _make_box_mesh(Vector3(0.28, 0.28, 0.28), fcol)
-				fr.position = off; fc.add_child(fr)
+				var fr := _make_box_mesh(Vector3(0.32, 0.32, 0.32), fcol)
+				fr.position = off * f_ratio; fc.add_child(fr)
 			root.add_child(fc)
 		return root
 
@@ -2804,7 +3048,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var inst := _instantiate_catalog_block("env_mossy_boulders", "slate_rocks" if (rh % 3 == 0) else "default")
 		if inst != null:
 			inst.rotation_degrees.y = float(rh % 360)
-			inst.scale = Vector3.ONE * 1.42
+			inst.scale = Vector3.ONE * 1.62
 			root.add_child(inst)
 		return root
 
@@ -2857,7 +3101,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var inst := _instantiate_catalog_block("env_tall_grass_tuft", "golden_wheat" if (wh % 4 == 0) else "default")
 		if inst != null:
 			inst.rotation_degrees.y = float(wh % 360)
-			inst.scale = Vector3.ONE * 1.15
+			inst.scale = Vector3.ONE * 1.32
 			root.add_child(inst)
 		else:
 			for off in [Vector3(-0.22, 0.14, 0.10), Vector3(0.18, 0.18, -0.08), Vector3(0.0, 0.15, 0.16)]:
@@ -2865,10 +3109,11 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 				tuft.position = off; tuft.rotation.y = off.x * 2.5; root.add_child(tuft)
 		return root
 
-	if kind == "ground_item" or kind == "shell":
+	if kind == "ground_item" or kind == "shell" or kind == "lake_forage":
 		var iid := String(p.get("item_id", ""))
 		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, String(p.get("variant", "")))
-		model.scale = Vector3.ONE * (0.95 if kind == "shell" else 0.85)
+		if not model.has_meta("critter_2d_billboard"):
+			model.scale = Vector3.ONE * (1.14 if (kind == "shell" or kind == "lake_forage") else 1.02)
 		root.add_child(model)
 		if model.has_meta("critter_2d_billboard"):
 			root.set_meta("critter_2d_billboard", true)
@@ -2879,6 +3124,8 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		var iid := String(p.get("item_id", ""))
 		var model := IsleItemModelForgeScript.build_item_model(iid, db, catalog, String(p.get("variant", "")))
 		root.rotation_degrees.y = float(p.get("rot", 0))
+		if not model.has_meta("critter_2d_billboard"):
+			model.scale = Vector3.ONE * WORLD_OUTDOOR_FURN_SCALE
 		root.add_child(model)
 		if model.has_meta("critter_2d_billboard"):
 			root.set_meta("critter_2d_billboard", true)
@@ -2888,7 +3135,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 	return root
 
 
-func _instantiate_catalog_block(bid: String, variant: String = "default") -> Node3D:
+func _instantiate_catalog_block(bid: String, variant: String = "default", is_ghost: bool = false) -> Node3D:
 	if catalog == null or bid.is_empty():
 		return null
 	var blk := catalog.get_block(bid)
@@ -2898,14 +3145,14 @@ func _instantiate_catalog_block(bid: String, variant: String = "default") -> Nod
 	var glass_mode := String(blk.get("glass_mode", "warm"))
 	var inst: Node3D = null
 	if catalog.is_ugc_procedural(bid):
-		var ugc_pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, false)
+		var ugc_pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, is_ghost)
 		inst = ugc_pkg.get("node", null) as Node3D
 	else:
 		var packed := catalog.get_cached_glb_scene(bid)
 		if packed != null:
 			inst = packed.instantiate() as Node3D
 	if inst != null and not catalog.is_ugc_procedural(bid):
-		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, glass_mode, remap, false, false)
+		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, glass_mode, remap, is_ghost, false)
 	return inst
 
 
@@ -3022,7 +3269,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			if is_instance_valid(_fish_nodes[old_f]): (_fish_nodes[old_f] as Node3D).queue_free()
 			_fish_nodes.erase(old_f)
 
-	# 2. Always-2D, Always-Camera-Facing Procedural Pixel Bugs (incl. multi-wasp buzzing swarms!)
+	# 2. Procedural 3D Sculpted Bugs bound to ValleyCatalog toon_palette.gdshader (incl. multi-wasp buzzing swarms!)
 	var want_bugs: Dictionary = {}
 	if bugs != null and db != null:
 		var abugs: Dictionary = bugs.get("active_bugs") as Dictionary
@@ -3031,6 +3278,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 			want_bugs[uid] = true
 			var is_sw := bool(b.get("is_swarm", false))
 			var bug_id_s := String(b.get("bug_id", "bug_wasp" if is_sw else "bug_common_butterfly"))
+			var bdef := db.get_bug(bug_id_s)
 			if not _bug_nodes.has(uid) or not is_instance_valid(_bug_nodes[uid]):
 				var bn: Node3D
 				if is_sw:
@@ -3062,6 +3310,7 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 				_critters_root.add_child(bn)
 				_bug_nodes[uid] = bn
 			var node_b := _bug_nodes[uid] as Node3D
+			var prev_p := node_b.position
 			var b_pos: Vector3 = b["world_pos"] as Vector3
 			node_b.position = b_pos
 			if is_sw:
@@ -4153,7 +4402,10 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 			var g := tile_map.get_ground(cx, cz)
 			var lv := tile_map.get_height(cx, cz)
 			if g == IsleTileMapScript.Ground.SEA:
-				if coast.size() < 48 and ((cx + cz) % 3 == 0):
+				if tile_map.is_lake():
+					if water.size() < 96 and ((cx + cz) % 3 == 0):
+						water.append(tile_map.cell_center_world(cx, cz))
+				elif coast.size() < 48 and ((cx + cz) % 3 == 0):
 					coast.append(tile_map.cell_center_world(cx, cz))
 			elif g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
 				var here := tile_map.cell_center_world(cx, cz)
@@ -4183,7 +4435,7 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 					for d4b_v in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 						var d4b: Vector2i = d4b_v as Vector2i
 						var bg := tile_map.get_ground(cx + d4b.x, cz + d4b.y)
-						if bg == IsleTileMapScript.Ground.RIVER or bg == IsleTileMapScript.Ground.POND:
+						if bg == IsleTileMapScript.Ground.RIVER or bg == IsleTileMapScript.Ground.POND or (tile_map.is_lake() and bg == IsleTileMapScript.Ground.SEA):
 							near_w = true
 							break
 					if near_w:
@@ -4264,6 +4516,7 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 		"water": water,
 		"falls": falls,
 		"coast": coast,
+		"is_lake": tile_map.is_lake(),
 		"buildings": buildings,
 		"crowns": crowns,
 		"fish_lanes": fish_lanes,

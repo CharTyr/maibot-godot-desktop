@@ -398,6 +398,29 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		if not bool(gen_res.get("ok", false)):
 			return gen_res
 	elif onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
+		if not session.read_only and tile_map.is_lake() and not bool(tile_map.landmarks.get("lake_gen_v2", false)):
+			var lake_upg_res := session.commit_op("system", "lake_v2_terrain_upgrade", func() -> Dictionary:
+				var upg := IsleIslandGenScript.migrate_legacy_lake_terrain(tile_map, session.world_seed, {
+					"onboarding": onboarding,
+					"villagers": villagers,
+					"shop": shop,
+					"museum": museum,
+					"tailor": tailor,
+					"cafe": cafe,
+				})
+				if not bool(upg.get("ok", false)):
+					return upg
+				if bool(upg.get("upgraded", false)):
+					_tag_fruit_trees(onboarding.native_fruit)
+					if flora_genetics != null and flora_genetics.bootstrapped:
+						flora_genetics.backfill_legacy_flowers(tile_map, db)
+					var x_err := _validate_cross_module_consistency()
+					if not x_err.is_empty():
+						return {"ok": false, "reason": x_err}
+				return upg
+			)
+			if not bool(lake_upg_res.get("ok", false)):
+				push_warning("Lake v2 legacy terrain upgrade rolled back: %s" % str(lake_upg_res))
 		var was_ro := session.read_only
 		var roll_res := check_and_apply_day_rollover()
 		if not was_ro and not bool(roll_res.get("ok", false)):
@@ -972,6 +995,7 @@ func _mount_ui() -> void:
 	ui_root.checkin_opened.connect(func() -> void: frame_checkin_harbor_vista(true))
 	ui_root.checkin_closed.connect(func() -> void: _restore_from_checkin_vista())
 	ui_root.checkin_hemisphere_changed.connect(func(hm: String) -> void: _apply_checkin_hemisphere_preview(hm))
+	ui_root.checkin_region_changed.connect(func(is_lk: bool, l_idx: int) -> void: _apply_checkin_region_preview(is_lk, l_idx))
 	ui_root.island_named.connect(_on_island_named)
 	ui_root.tool_ring_slot_chosen.connect(_on_tool_ring_chosen)
 	ui_root.tool_unequip_requested.connect(_on_tool_unequip)
@@ -1728,7 +1752,8 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 			return actions
 	if g in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND]:
 		var shore := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
-		if not on_tour and g == IsleTileMapScript.Ground.SEA and closet != null and closet.is_wearing_wetsuit() and sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
+		var allow_tour_swim := on_tour and mystery_tour != null and String(mystery_tour.tour_info.get("archetype_id", "")) == "coastal_reef_isle"
+		if (not on_tour or allow_tour_swim) and g == IsleTileMapScript.Ground.SEA and closet != null and closet.is_wearing_wetsuit() and sea_field != null and sea_field.is_swimmable(cell.x, cell.y):
 			var entry_c := sea_field.find_nearest_entry_cell(cell, 6)
 			if entry_c.x >= 0:
 				var adj_sea_c := sea_field.get_entry_sea_cell(entry_c)
@@ -1785,9 +1810,10 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				actions.append({"kind": "water_cell", "cell": cell, "require_tool": "watering_can", "label": "浇水催芽", "icon": "sparkle", "stand_pos": sp_gf, "face_pos": gpos})
 			if _find_tool_slot_by_kind("shovel") >= 0:
 				actions.append({"kind": "shovel_cell", "cell": cell, "require_tool": "shovel", "label": "挖出碎片", "icon": "gyroid", "stand_pos": sp_gf, "face_pos": gpos})
-		elif gk == "ground_item" or gk == "shell" or gk == "star_shard":
+		elif gk == "ground_item" or gk == "shell" or gk == "lake_forage" or gk == "star_shard":
 			var nm := db.get_item_name(String(gp.get("item_id", "")))
-			actions.append({"kind": "pickup", "cell": cell, "label": "拾·%s" % nm.substr(0, 3), "icon": "meteor" if gk == "star_shard" else "hand", "stand_pos": gpos, "face_pos": gpos})
+			var pick_pfx := "采" if gk == "lake_forage" else "拾"
+			actions.append({"kind": "pickup", "cell": cell, "label": "%s·%s" % [pick_pfx, nm.substr(0, 3)], "icon": "meteor" if gk == "star_shard" else ("leaf" if gk == "lake_forage" else "hand"), "stand_pos": gpos, "face_pos": gpos})
 		elif gk == "comm_part":
 			var has_sh_cp := _find_tool_slot_by_kind("shovel") >= 0
 			var adj_cp := _find_adjacent_walkable_cell(cell, player_actor.current_anchor_pos)
@@ -2955,14 +2981,16 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	if onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
 		ui_root.show_toast("当前阶段无法重复登记")
 		return
+	layout_idx = clampi(layout_idx, 0, 3)
 	var fruit_pool := db.get_native_fruit_candidates()
 	var rng := IsleRngScript.for_stream(session.world_seed, "native_fruit", layout_idx)
 	var nat_fruit := fruit_pool[rng.randi_range(0, fruit_pool.size() - 1)] if not fruit_pool.is_empty() else "fruit_apple"
 	var res := session.commit_op("player", "complete_checkin", func() -> Dictionary:
 		if onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN:
 			return {"ok": false, "reason": "not_in_checkin"}
-		clock.initialize_fresh(hemi)
-		IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, "晴风岛")
+		clock.initialize_fresh(hemi, clock.sim_now_utc_override)
+		var lake := ui_root != null and ui_root.onboarding_ui != null and ui_root.onboarding_ui.chosen_lake
+		IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, IsleIslandGenScript.LAKE_NAMES[layout_idx] if lake else "晴风岛", lake)
 		trees.native_fruit = nat_fruit
 		trees.daily_secret_day = -1
 		nook_miles.stats.clear()
@@ -4978,6 +5006,9 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 		player_controller.tile_nav = tnav
 	if trees != null:
 		trees.tile_map = tmap
+	if sea_field != null:
+		sea_field.rebuild(tmap, tnav)
+	_sync_isle_atmosphere(true)
 	if player_actor != null:
 		var wp := tmap.cell_center_world(spawn_c.x, spawn_c.y)
 		player_actor.current_anchor_pos = wp
@@ -4993,6 +5024,8 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 func return_from_mystery_tour() -> Dictionary:
 	if mystery_tour == null or not mystery_tour.is_active:
 		return {"ok": false, "reason": "not_on_tour"}
+	if swim_state != null and swim_state.is_in_water():
+		swim_state.reset_to_land()
 	_clear_outdoor_critter_runtime()
 	var ret := mystery_tour.return_to_main_island()
 	# P1-01: Atomically build houses for any villagers recruited on Mystery Island now that main tile_map is unfenced!
@@ -5032,6 +5065,9 @@ func return_from_mystery_tour() -> Dictionary:
 		player_controller.tile_nav = tile_nav
 	if trees != null:
 		trees.tile_map = tile_map
+	if sea_field != null:
+		sea_field.rebuild(tile_map, tile_nav)
+	_sync_isle_atmosphere(true)
 	if sea_field != null:
 		sea_field.rebuild(tile_map, tile_nav)
 	teleport_player_to_cell(spawn_c)
@@ -7198,6 +7234,22 @@ func _apply_checkin_hemisphere_preview(_hemi: String) -> void:
 	_sync_isle_atmosphere(true)
 
 
+func _apply_checkin_region_preview(is_lake: bool, layout_idx: int) -> void:
+	if not _is_checkin_vista_open() or tile_map == null:
+		return
+	var hm := ui_root.onboarding_ui.chosen_hemisphere if (ui_root != null and ui_root.onboarding_ui != null) else tile_map.hemisphere
+	var nm := String(IsleIslandGenScript.LAKE_NAMES[posmod(layout_idx, 4)]) if is_lake else String(tile_map.island_name)
+	IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hm, nm, is_lake)
+	if terrain_chunks != null:
+		terrain_chunks.sync_grid_data_texture()
+		# The same acre can have different terrain after a region or layout change.
+		terrain_chunks.clear_all_chunks()
+	if world_props != null:
+		world_props.clear_dynamic_props()
+		world_props.rebuild_landmarks(onboarding, town_hall, villagers)
+	frame_checkin_harbor_vista(true)
+
+
 func _restore_from_checkin_vista() -> void:
 	if not _checkin_vista_active:
 		return
@@ -7321,6 +7373,26 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 	var rainbow_amt := 0.55 if (not is_in and not rain_now and eff_h >= 15.2 and eff_h <= 17.2 and (session.world_seed + clock.get_current_day_key()) % 5 == 0) else 0.0
 	if terrain_chunks != null:
 		terrain_chunks.apply_time_of_day(shade_bias, night_tint, 1.0 if rain_now else 0.0, night_w * 0.72, rainbow_amt)
+	# Lakeside morning & post-rain valley mist (reuses outline_post mist_basin/mist_far at zero extra pass cost!)
+	var cat_m: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	if cat_m != null and cat_m.outline_post_mat != null:
+		var om := cat_m.outline_post_mat
+		var amap_m := _active_outdoor_map()
+		if not is_in and amap_m != null and amap_m.is_lake():
+			var dawn_mist := smoothstep(4.6, 6.2, eff_h) * (1.0 - smoothstep(7.4, 9.2, eff_h))
+			var nat_m: Variant = game.get("nature") if game != null else null
+			var post_rain_w := clampf(float(nat_m.get("wet")), 0.0, 1.0) if (nat_m != null and nat_m.get("wet") != null) else 0.0
+			var wet_mist := 0.30 if rain_now else (post_rain_w * 0.28)
+			var basin_s := clampf(maxf(dawn_mist * 0.36, wet_mist) + 0.06, 0.0, 0.42)
+			var far_s := clampf(0.11 + dawn_mist * 0.16 + (0.12 if rain_now else post_rain_w * 0.10), 0.0, 0.34)
+			var mist_col := Color(0.88, 0.94, 0.92).lerp(Color(0.95, 0.88, 0.84), dusk_w * 0.55).lerp(Color(0.42, 0.52, 0.64), night_w * 0.72)
+			om.set_shader_parameter("mist_basin_strength", basin_s)
+			om.set_shader_parameter("mist_far_strength", far_s)
+			om.set_shader_parameter("mist_color", mist_col)
+			om.set_shader_parameter("mist_base_y", IsleTileMapScript.WATER_SURFACE_Y)
+		elif not is_in:
+			om.set_shader_parameter("mist_basin_strength", 0.0)
+			om.set_shader_parameter("mist_far_strength", 0.0)
 	if world_props != null:
 		var actor_floor := Color(1.0, 1.0, 1.0).lerp(Color(0.98, 0.86, 0.76), dusk_w * 0.55).lerp(Color(0.70, 0.78, 0.94), night_w * 0.75)
 		var bub_tint := Color(1.0, 1.0, 1.0).lerp(Color(0.92, 0.94, 1.0), night_w * 0.35)

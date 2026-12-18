@@ -37,6 +37,7 @@ uniform float dusk_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float dawn_mix : hint_range(0.0, 1.0) = 0.0;
 uniform int season_id = 1; // 0=spring, 1=summer, 2=autumn, 3=winter
 uniform float snow_cover : hint_range(0.0, 1.0) = 0.0;
+uniform float lake_forest_tint : hint_range(0.0, 1.0) = 0.0;
 
 uniform float wind_strength : hint_range(0.0, 1.2) = 0.58;
 uniform float wind_period = 5.0;
@@ -667,10 +668,42 @@ void fragment() {
 			if (!isPureInteriorGrass) {
 				surfInfo = evalGridSurfaceSDFrom3x3(gp, tc, wp, gw, gh, g_LU, g_U, g_RU, g_L, g_C, g_R, g_LD, g_D, g_RD);
 				vec2 f = gp - vec2(tc);
-				if (g_L.y > 0 && g_L.z == lv0) sandyBank = max(sandyBank, 1.0 - smoothstep(0.0, 0.22, f.x));
-				if (g_R.y > 0 && g_R.z == lv0) sandyBank = max(sandyBank, 1.0 - smoothstep(0.0, 0.22, 1.0 - f.x));
-				if (g_U.y > 0 && g_U.z == lv0) sandyBank = max(sandyBank, 1.0 - smoothstep(0.0, 0.22, f.y));
-				if (g_D.y > 0 && g_D.z == lv0) sandyBank = max(sandyBank, 1.0 - smoothstep(0.0, 0.22, 1.0 - f.y));
+				float d_wat = 1.0;
+				if (g_C.y > 0) {
+					// Grass inner concave fillet sitting inside a water cell (matches _emit_water_cell WATER_CORNER_CUT = 0.72 / 2.0 = 0.36)
+					const float FU = 0.36;
+					if (g_U.y == 0 && g_L.y == 0) d_wat = min(d_wat, max(0.0, (FU - (f.x + f.y)) * 0.70710678));
+					if (g_U.y == 0 && g_R.y == 0) d_wat = min(d_wat, max(0.0, (FU - ((1.0 - f.x) + f.y)) * 0.70710678));
+					if (g_D.y == 0 && g_R.y == 0) d_wat = min(d_wat, max(0.0, (FU - ((1.0 - f.x) + (1.0 - f.y))) * 0.70710678));
+					if (g_D.y == 0 && g_L.y == 0) d_wat = min(d_wat, max(0.0, (FU - (f.x + (1.0 - f.y))) * 0.70710678));
+				} else {
+					if (g_L.y > 0 && g_L.z == lv0) d_wat = min(d_wat, f.x);
+					if (g_R.y > 0 && g_R.z == lv0) d_wat = min(d_wat, 1.0 - f.x);
+					if (g_U.y > 0 && g_U.z == lv0) d_wat = min(d_wat, f.y);
+					if (g_D.y > 0 && g_D.z == lv0) d_wat = min(d_wat, 1.0 - f.y);
+					if (g_LU.y > 0 && g_LU.z == lv0) d_wat = min(d_wat, length(f));
+					if (g_RU.y > 0 && g_RU.z == lv0) d_wat = min(d_wat, length(vec2(1.0 - f.x, f.y)));
+					if (g_LD.y > 0 && g_LD.z == lv0) d_wat = min(d_wat, length(vec2(f.x, 1.0 - f.y)));
+					if (g_RD.y > 0 && g_RD.z == lv0) d_wat = min(d_wat, length(vec2(1.0 - f.x, 1.0 - f.y)));
+					if (use_chamfer_vcol) {
+						int cm_w = int(round(v_vert_col.b * 15.0));
+						const float CU = 0.39;
+						if ((cm_w & 1) != 0 && ((g_L.y > 0 && g_L.z == lv0) || (g_U.y > 0 && g_U.z == lv0))) {
+							d_wat = min(d_wat, max(0.0, (f.x + f.y - CU) * 0.70710678));
+						}
+						if ((cm_w & 2) != 0 && ((g_R.y > 0 && g_R.z == lv0) || (g_U.y > 0 && g_U.z == lv0))) {
+							d_wat = min(d_wat, max(0.0, ((1.0 - f.x) + f.y - CU) * 0.70710678));
+						}
+						if ((cm_w & 4) != 0 && ((g_R.y > 0 && g_R.z == lv0) || (g_D.y > 0 && g_D.z == lv0))) {
+							d_wat = min(d_wat, max(0.0, ((1.0 - f.x) + (1.0 - f.y) - CU) * 0.70710678));
+						}
+						if ((cm_w & 8) != 0 && ((g_L.y > 0 && g_L.z == lv0) || (g_D.y > 0 && g_D.z == lv0))) {
+							d_wat = min(d_wat, max(0.0, (f.x + (1.0 - f.y) - CU) * 0.70710678));
+						}
+					}
+				}
+				float bankJitter = (vnoise(wp * 0.14 + vec2(7.3, 13.1)) - 0.5) * 0.045;
+				sandyBank = 1.0 - smoothstep(0.0, 0.22, max(0.0, d_wat + bankJitter));
 				if (v_vert_col.a < 0.88 || g_C.w == 1) {
 					cliffMoss = max(cliffMoss, clamp((0.92 - v_vert_col.a) * 1.2, 0.0, 0.55));
 				}
@@ -720,8 +753,12 @@ void fragment() {
 			baseTurf = mix(baseTurf, driftSand, pathRim * 0.64);
 		} else if (sandyBank > 0.02) {
 			vec3 drySand = mix(path_earth * 0.94, path_earth * 1.08, vnoise(wp * 0.28));
+			if (lake_forest_tint > 0.01) {
+				vec3 mossBank = mix(sShade * 1.02, path_stone * 0.86, 0.42);
+				drySand = mix(drySand, mossBank, clamp(lake_forest_tint * 0.68, 0.0, 0.72));
+			}
 			vec3 wetSand = drySand * vec3(0.78, 0.82, 0.85);
-			baseTurf = mix(baseTurf, mix(drySand, wetSand, smoothstep(0.35, 0.95, sandyBank)), sandyBank * 0.82);
+			baseTurf = mix(baseTurf, mix(drySand, wetSand, smoothstep(0.35, 0.95, sandyBank)), sandyBank * (lake_forest_tint > 0.01 ? 0.66 : 0.82));
 		} else if (pathRim > 0.02) {
 			vec3 rimCol = mix(grass_shade, path_earth * 0.62, vnoise(wp * 0.35));
 			baseTurf = mix(baseTurf, rimCol, pathRim * 0.36);
@@ -820,7 +857,7 @@ void fragment() {
 
 	bool canGrowTufts = !turbo_mode
 		&& !far_apron
-		&& abs(v_world_pos.x) < 52.0 && abs(v_world_pos.z) < 42.0
+		&& (grid_mode || (abs(v_world_pos.x) < 52.0 && abs(v_world_pos.z) < 42.0))
 		&& !(onConstructed && isLegacyStream)
 		&& !(onConstructed && insideDist > 8.8)
 		&& !insideBldg
@@ -1115,6 +1152,18 @@ void fragment() {
 			if (dewSeed > 0.93) {
 				wet_sun_spark = max(wet_sun_spark, 0.28 * dawn_mix);
 			}
+		}
+	}
+
+	// 4d. Subtle pine-forest moss-green tint for Lake District meadows & mossy pebble banks
+	if (lake_forest_tint > 0.01 && snow_cover < 0.45) {
+		float lf_w = lake_forest_tint * (1.0 - snow_cover * 1.8);
+		if (!onConstructed) {
+			vec3 pine_grass = grassCol * vec3(0.86, 0.98, 0.94) + vec3(0.0, 0.014, 0.012);
+			grassCol = mix(grassCol, pine_grass, clamp(lf_w * 0.56, 0.0, 0.62));
+		} else {
+			vec3 cool_stone = grassCol * vec3(0.92, 0.97, 0.96);
+			grassCol = mix(grassCol, cool_stone, clamp(lf_w * 0.28, 0.0, 0.32));
 		}
 	}
 

@@ -81,8 +81,8 @@ var mouse_peek_button: int = 0
 
 var base_ortho_size: float = 17.375
 var cam_zoom_scale: float = 1.0
-var pixel_scale: int = 3
-var pixel_scale_override: int = 0 # >0 locks explicit integer pixel_scale (1..6) for IsleCameraRig
+var pixel_scale: int = 4
+var pixel_scale_override: int = 0 # >0 locks explicit integer pixel_scale (1..8) for IsleCameraRig
 var pixelation_enabled: bool = true
 var _subpixel_px_offset: Vector2 = Vector2.ZERO
 var time_preset: int = 0
@@ -1190,13 +1190,23 @@ func _get_active_window_size() -> Vector2:
 
 
 func get_base_pixel_scale(win_sz: Vector2 = Vector2.ZERO) -> int:
+	## Anchors integer pixel_scale to logical window height so virtual pixel grain stays chunky and consistent
+	## across compact 540x360, desktop 1320x828 (4x), 1080p (5x), and QHD 2560x1440 (6x).
 	var ws: Vector2 = win_sz if (win_sz.x > 64.0 and win_sz.y > 64.0) else _get_active_window_size()
-	if ws.x > 64.0 and ws.y > 64.0 and ws.y <= 390.0:
-		return 2
-	return 3
+	if ws.x > 64.0 and ws.y > 64.0:
+		if ws.y <= 390.0:
+			return 2
+		if ws.y <= 620.0:
+			return 3
+		if ws.y <= 960.0:
+			return 4
+		if ws.y <= 1240.0:
+			return 5
+		return 6
+	return 4
 
 
-func resolve_pixel_scale_for_zoom(zoom_factor: float = cam_zoom_scale, win_sz: Vector2 = Vector2.ZERO, min_scale: int = 1, max_scale: int = 6) -> int:
+func resolve_pixel_scale_for_zoom(zoom_factor: float = cam_zoom_scale, win_sz: Vector2 = Vector2.ZERO, min_scale: int = 1, max_scale: int = 8) -> int:
 	var base_s: float = float(get_base_pixel_scale(win_sz))
 	var raw_s: int = int(roundf(base_s / maxf(zoom_factor, 0.25)))
 	return clampi(raw_s, maxi(1, min_scale), maxi(1, max_scale))
@@ -1206,7 +1216,7 @@ func set_pixel_scale(next_scale: int, clear_override: bool = false) -> void:
 	if clear_override:
 		pixel_scale_override = 0
 	else:
-		pixel_scale_override = clampi(next_scale, 1, 6)
+		pixel_scale_override = clampi(next_scale, 1, 8)
 	var target_s: int = pixel_scale_override if pixel_scale_override > 0 else resolve_pixel_scale_for_zoom(cam_zoom_scale)
 	var changed: bool = (target_s != pixel_scale)
 	pixel_scale = target_s
@@ -1308,8 +1318,8 @@ func sync_viewport_aspect() -> void:
 	if is_node_ready() and size != win_sz:
 		size = win_sz
 	if pixelation_enabled:
-		var s_i: int = pixel_scale_override if pixel_scale_override > 0 else resolve_pixel_scale_for_zoom(cam_zoom_scale, win_sz, 2, 6)
-		s_i = clampi(s_i, 1, 6)
+		var s_i: int = pixel_scale_override if pixel_scale_override > 0 else resolve_pixel_scale_for_zoom(cam_zoom_scale, win_sz, 2, 8)
+		s_i = clampi(s_i, 1, 8)
 		pixel_scale = s_i
 		var int_scale: int = _get_root_int_scale()
 		var phys_scale: int = maxi(1, s_i * int_scale)
@@ -1380,7 +1390,7 @@ func _snap_camera_to_texel_grid() -> void:
 	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
 	if upscaler_mat != null:
 		var view_tgt: Vector3 = inv_b * cam_target_pos
-		var zoom_scale_u: float = float(maxi(1, pixel_scale)) / 3.0 if pixelation_enabled else (base_ortho_size / maxf(0.1, pixel_cam.size))
+		var zoom_scale_u: float = float(maxi(1, pixel_scale)) / float(maxi(1, get_base_pixel_scale())) if pixelation_enabled else (base_ortho_size / maxf(0.1, pixel_cam.size))
 		var px_per_m: float = vp_sz.y / maxf(0.1, pixel_cam.size)
 		var pan_px: Vector2 = Vector2(view_tgt.x, -view_tgt.y) * px_per_m
 		upscaler_mat.set_shader_parameter("cam_pan_px", pan_px)
@@ -2316,7 +2326,7 @@ func _unhandled_input(event: InputEvent) -> void:
 			if mb_ev.button_index == MOUSE_BUTTON_WHEEL_UP or mb_ev.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 				if pixelation_enabled:
 					var step_s: int = 1 if mb_ev.button_index == MOUSE_BUTTON_WHEEL_UP else -1
-					var next_s: int = clampi(pixel_scale + step_s, 2, 6)
+					var next_s: int = clampi(pixel_scale + step_s, 2, 8)
 					var base_s: float = float(get_base_pixel_scale())
 					_free_cam_zoom_factor = base_s / float(next_s)
 					cam_zoom_scale = _free_cam_zoom_factor

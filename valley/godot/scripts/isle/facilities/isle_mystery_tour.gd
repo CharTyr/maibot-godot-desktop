@@ -82,16 +82,24 @@ func depart_with_ticket(
 	var aid := force_archetype
 	if aid.is_empty():
 		var pool := db.mystery_archetypes
+		var from_lake := main_tile_map.is_lake()
 		var rng := IsleRngScript.for_stream(world_seed, "mystery_tour_pick", tours_taken * 131 + day_key)
 		var total_w := 0
 		for a_v in pool:
-			total_w += maxi(1, int((a_v as Dictionary).get("weight", 10)))
+			var ad_w := a_v as Dictionary
+			var w_i := maxi(1, int(ad_w.get("weight", 10)))
+			if from_lake and String(ad_w.get("id", "")) == "coastal_reef_isle":
+				w_i = 42
+			total_w += w_i
 		var roll := rng.randi_range(0, maxi(0, total_w - 1))
 		var acc := 0
 		aid = "sister_fruit"
 		for a_v in pool:
 			var ad := a_v as Dictionary
-			acc += maxi(1, int(ad.get("weight", 10)))
+			var w_j := maxi(1, int(ad.get("weight", 10)))
+			if from_lake and String(ad.get("id", "")) == "coastal_reef_isle":
+				w_j = 42
+			acc += w_j
 			if roll < acc:
 				aid = String(ad.get("id", "sister_fruit"))
 				break

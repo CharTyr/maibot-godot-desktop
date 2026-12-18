@@ -110,10 +110,13 @@ func sync_grid_data_texture() -> void:
 		grid_data_tex = ImageTexture.create_from_image(img)
 	else:
 		grid_data_tex.update(img)
+	var is_lake_map := tile_map.is_lake()
 	if mat_water != null:
 		mat_water.set_shader_parameter("land_cells", grid_data_tex)
 		mat_water.set_shader_parameter("land_origin", Vector2(IsleTileMapScript.ORIGIN_X, IsleTileMapScript.ORIGIN_Z))
 		mat_water.set_shader_parameter("land_step", IsleTileMapScript.TILE_SIZE_M)
+		mat_water.set_shader_parameter("lake_mode", is_lake_map)
+		mat_water.set_shader_parameter("lake_lily_enabled", is_lake_map and current_season_id != "winter")
 	if mat_ground != null:
 		mat_ground.set_shader_parameter("grid_mode", true)
 		mat_ground.set_shader_parameter("grid_surf_step", 28.0)
@@ -122,6 +125,7 @@ func sync_grid_data_texture() -> void:
 		mat_ground.set_shader_parameter("grid_origin", Vector2(IsleTileMapScript.ORIGIN_X, IsleTileMapScript.ORIGIN_Z))
 		mat_ground.set_shader_parameter("grid_dims", Vector2(float(w), float(h)))
 		mat_ground.set_shader_parameter("grid_cell_size", IsleTileMapScript.TILE_SIZE_M)
+		mat_ground.set_shader_parameter("lake_forest_tint", 1.0 if is_lake_map else 0.0)
 
 
 func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:
@@ -149,12 +153,17 @@ func apply_time_of_day(
 	night_dim: float = 0.0,
 	rainbow_amt: float = 0.0
 ) -> void:
+	var is_lake_now := tile_map != null and tile_map.is_lake()
 	if mat_water != null:
 		mat_water.set_shader_parameter("time_shade_bias", time_shade_bias)
 		mat_water.set_shader_parameter("night_tint", night_tint)
 		mat_water.set_shader_parameter("rain_amount", clampf(rain_amt, 0.0, 1.0))
 		mat_water.set_shader_parameter("rainbow_mix", clampf(rainbow_amt, 0.0, 1.0))
 		mat_water.set_shader_parameter("autumn_pond", current_season_id == "autumn")
+		mat_water.set_shader_parameter("lake_mode", is_lake_now)
+		mat_water.set_shader_parameter("lake_lily_enabled", is_lake_now and current_season_id != "winter")
+	if mat_ground != null:
+		mat_ground.set_shader_parameter("lake_forest_tint", 1.0 if is_lake_now else 0.0)
 	if mat_mist != null:
 		var eff_dim := clampf(maxf(night_dim, (time_shade_bias - 0.45) * 1.6), 0.0, 1.0)
 		mat_mist.set_shader_parameter("night_dim", eff_dim)
@@ -313,6 +322,42 @@ func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = fal
 	return built_count
 
 
+func ensure_route_ground(waypoints: Array[Vector3]) -> void:
+	# Physics remains active off camera. Long walks must not stop at the last visible acre.
+	for point in waypoints:
+		var cell := IsleTileMapScript.world_to_cell(point.x, point.z)
+		var acre := IsleTileMapScript.cell_to_acre(cell.x, cell.y)
+		if not _chunks.has(acre) and tile_map.in_bounds(cell.x, cell.y):
+			rebuild_acre(acre.x, acre.y)
+			_chunks[acre].root.visible = false
+			_chunks[acre].visible = false
+
+
+func show_capture_ground(focus: Vector3) -> void:
+	# Physics on the route can be ready while the player's camera streams a different acre.
+	# Borrow only the tiles visible around the second camera, without moving the main window.
+	var first := IsleTileMapScript.world_to_cell(focus.x - 18, focus.z - 18)
+	var last := IsleTileMapScript.world_to_cell(focus.x + 18, focus.z + 18)
+	var restored := []
+	var low := IsleTileMapScript.cell_to_acre(maxi(0, first.x), maxi(0, first.y))
+	var high := IsleTileMapScript.cell_to_acre(mini(last.x, IsleTileMapScript.WIDTH - 1), mini(last.y, IsleTileMapScript.HEIGHT - 1))
+	for z in range(low.y, high.y + 1):
+		for x in range(low.x, high.x + 1):
+			var acre := Vector2i(x, z)
+			if not _chunks.has(acre):
+				rebuild_acre(x, z)
+			var chunk: Dictionary = _chunks[acre]
+			if not chunk.root.visible:
+				chunk.root.visible = true
+				restored.append(chunk)
+	if not restored.is_empty():
+		RenderingServer.frame_post_draw.connect(func():
+			for chunk in restored:
+				if is_instance_valid(chunk.root) and not chunk.visible:
+					chunk.root.visible = false
+		, CONNECT_ONE_SHOT)
+
+
 func get_active_acre_count() -> int:
 	var cnt := 0
 	for ak in _chunks.keys():
@@ -407,6 +452,7 @@ func rebuild_acre(ax: int, az: int) -> float:
 	var is_winter := (current_snow_cover >= 0.45 or current_season_id == "winter")
 	var uv_lip := _ramp_uv("wall_cream" if is_winter else ("fabric_ochre" if current_season_id == "autumn" else "foliage_meadow"))
 	var uv_earth := _ramp_uv("stone_slate" if is_winter else "wood_cedar")
+	var uv_bank := _ramp_uv("stone_slate" if is_winter else ("stone_field" if tile_map.is_lake() else "wood_cedar"))
 	var uv_earth_deep := _ramp_uv("iron_dark" if is_winter else "wood_dark")
 	var uv_stone_a := _ramp_uv("stone_field")
 	var uv_stone_b := _ramp_uv("stone_warm")
@@ -443,7 +489,7 @@ func rebuild_acre(ax: int, az: int) -> float:
 				continue
 
 			if tile_map.is_water_cell(cx, cz):
-				_emit_water_cell(st_grass, st_cliff, st_water, st_mist, cx, cz, lv, g, x0, x1, z0, z1, y_top, uv_earth, uv_earth_deep, uv_stone_a, uv_stone_b)
+				_emit_water_cell(st_grass, st_cliff, st_water, st_mist, cx, cz, lv, g, x0, x1, z0, z1, y_top, uv_bank, uv_earth_deep, uv_stone_a, uv_stone_b)
 				continue
 
 			var surf_col := _tile_surface_color(g, tile_map.get_path(cx, cz))
@@ -494,16 +540,16 @@ func rebuild_acre(ax: int, az: int) -> float:
 			# Fill chamfered corner under-triangles cleanly (water surface if corner borders water, else lower grass)
 			if c_nw > 0.0:
 				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx - 1, cz - 1, cx, cz - 1, cx - 1, cz,
-					Vector3(x0, 0, z0), Vector3(x0 + c_nw, 0, z0), Vector3(x0, 0, z0 + c_nw), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b)
+					Vector3(x0, 0, z0), Vector3(x0 + c_nw, 0, z0), Vector3(x0, 0, z0 + c_nw), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b, uv_bank)
 			if c_ne > 0.0:
 				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx + 1, cz - 1, cx, cz - 1, cx + 1, cz,
-					Vector3(x1, 0, z0), Vector3(x1, 0, z0 + c_ne), Vector3(x1 - c_ne, 0, z0), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b)
+					Vector3(x1, 0, z0), Vector3(x1, 0, z0 + c_ne), Vector3(x1 - c_ne, 0, z0), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b, uv_bank)
 			if c_se > 0.0:
 				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx + 1, cz + 1, cx, cz + 1, cx + 1, cz,
-					Vector3(x1, 0, z1), Vector3(x1 - c_se, 0, z1), Vector3(x1, 0, z1 - c_se), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b)
+					Vector3(x1, 0, z1), Vector3(x1 - c_se, 0, z1), Vector3(x1, 0, z1 - c_se), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b, uv_bank)
 			if c_sw > 0.0:
 				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx - 1, cz + 1, cx, cz + 1, cx - 1, cz,
-					Vector3(x0, 0, z1), Vector3(x0, 0, z1 - c_sw), Vector3(x0 + c_sw, 0, z1), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b)
+					Vector3(x0, 0, z1), Vector3(x0, 0, z1 - c_sw), Vector3(x0 + c_sw, 0, z1), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b, uv_bank)
 
 			# Straight cliff walls trimmed cleanly by corner chamfers
 			if drop_n:
@@ -641,7 +687,7 @@ func _emit_chamfered_grass_poly(st: SurfaceTool, x0: float, x1: float, z0: float
 			st.set_uv(Vector2(b.x, b.z)); st.add_vertex(b)
 
 
-func _emit_corner_under_fill(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: SurfaceTool, cx: int, cz: int, _dx: int, _dz: int, na_x: int, na_z: int, nb_x: int, nb_z: int, p_corner: Vector3, p_a: Vector3, p_b: Vector3, y_top: float, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2, uv_bed: Vector2) -> void:
+func _emit_corner_under_fill(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: SurfaceTool, cx: int, cz: int, _dx: int, _dz: int, na_x: int, na_z: int, nb_x: int, nb_z: int, p_corner: Vector3, p_a: Vector3, p_b: Vector3, y_top: float, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2, uv_bed: Vector2, uv_bank: Vector2 = Vector2(-1.0, -1.0)) -> void:
 	var lv := tile_map.get_height(cx, cz)
 	var is_wat := tile_map.is_water_cell(na_x, na_z) or tile_map.is_water_cell(nb_x, nb_z)
 	var low_lv := mini(tile_map.get_height(na_x, na_z), tile_map.get_height(nb_x, nb_z))
@@ -655,11 +701,11 @@ func _emit_corner_under_fill(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_wa
 		st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(p_corner.x, wy, p_corner.z))
 		st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(p_a.x, wy, p_a.z))
 		st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(p_b.x, wy, p_b.z))
-		# Diagonal bank wall: flush earthen rim for same-level water, full cliff wall only when higher tier drops into water
+		# Diagonal bank wall: flush earthen/stone rim for same-level water, full cliff wall only when higher tier drops into water
 		if low_lv < lv:
 			_emit_cliff_span(st_cliff, p_a, p_b, y_top, by, out_n, uv_lip, uv_earth, uv_deep)
 		else:
-			_emit_bank_span(st_cliff, p_a, p_b, y_top, by, out_n, uv_earth)
+			_emit_bank_span(st_cliff, p_a, p_b, y_top, by, out_n, uv_bank if uv_bank.x >= 0.0 else uv_earth)
 		# Bed triangle
 		st_cliff.set_color(Color.WHITE)
 		st_cliff.set_normal(Vector3.UP)

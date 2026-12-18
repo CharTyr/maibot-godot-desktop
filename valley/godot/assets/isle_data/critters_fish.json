@@ -32,6 +32,10 @@
     {"id": "fish_blue_marlin", "name": "旗鱼", "habitat": "pier", "shadow": 6, "price": 10000, "months_n": [1,2,3,4,7,8,9,11,12], "hours": [0,24], "rain_only": false, "cm_min": 180.0, "cm_max": 290.0, "color": "#4478A8"},
     {"id": "fish_great_white_shark", "name": "大白鲨", "habitat": "sea", "shadow": 7, "price": 15000, "months_n": [6,7,8,9], "hours": [16,9], "rain_only": false, "cm_min": 380.0, "cm_max": 580.0, "color": "#6C7E8C"},
     {"id": "fish_oarfish", "name": "皇带鱼", "habitat": "sea", "shadow": 6, "price": 9000, "months_n": [1,2,3,4,5,12], "hours": [0,24], "rain_only": false, "cm_min": 360.0, "cm_max": 560.0, "color": "#D66464"},
-    {"id": "fish_coelacanth", "name": "腔棘鱼", "habitat": "sea", "shadow": 6, "price": 15000, "months_n": [1,2,3,4,5,6,7,8,9,10,11,12], "hours": [0,24], "rain_only": true, "cm_min": 135.0, "cm_max": 195.0, "color": "#4B6274"}
+    {"id": "fish_coelacanth", "name": "腔棘鱼", "habitat": "sea", "shadow": 6, "price": 15000, "months_n": [1,2,3,4,5,6,7,8,9,10,11,12], "hours": [0,24], "rain_only": true, "cm_min": 135.0, "cm_max": 195.0, "color": "#4B6274"},
+    {"id": "fish_lake_trout", "name": "湖红点鲑", "habitat": "pond", "lake_deep": true, "shadow": 4, "price": 1800, "months_n": [1,2,3,4,5,9,10,11,12], "hours": [0,24], "rain_only": false, "cm_min": 44.0, "cm_max": 78.0, "color": "#789A8E"},
+    {"id": "fish_whitefish", "name": "银白鲑", "habitat": "pond", "lake_deep": true, "shadow": 3, "price": 950, "months_n": [1,2,3,4,11,12], "hours": [0,24], "rain_only": false, "cm_min": 28.0, "cm_max": 48.0, "color": "#BFD2D8"},
+    {"id": "fish_lotus_carp", "name": "青岚锦鲤", "habitat": "pond", "lake_deep": true, "shadow": 5, "price": 2600, "months_n": [4,5,6,7,8,9,10], "hours": [5,20], "rain_only": false, "cm_min": 54.0, "cm_max": 92.0, "color": "#5FA896"},
+    {"id": "fish_lake_eel", "name": "静湖青鳗", "habitat": "pond", "lake_deep": true, "shadow": 4, "price": 1400, "months_n": [5,6,7,8,9,10], "hours": [18,6], "rain_only": false, "cm_min": 58.0, "cm_max": 106.0, "color": "#4B6862"}
   ]
 }

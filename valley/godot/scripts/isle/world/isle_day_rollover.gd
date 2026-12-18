@@ -15,6 +15,8 @@ const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 const MAX_WEEDS: int = 150
 const MAX_DAILY_BRANCHES: int = 15
 const MAX_BEACH_SHELLS: int = 10
+const MAX_LAKE_FORAGE: int = 10
+const MAX_LAKE_FORAGE_RAIN: int = 13
 
 
 static func ensure_m3_bootstrap(
@@ -299,6 +301,7 @@ static func apply_rollover_days(
 			summary["weeds_added"] = int(summary["weeds_added"]) + _spawn_weeds(tile_map, world_seed, dk, weed_want)
 			summary["branches_added"] = int(summary["branches_added"]) + _replenish_branches(tile_map, trees, world_seed, dk)
 			summary["shells_added"] = int(summary["shells_added"]) + _replenish_shells(tile_map, trees, db, world_seed, dk)
+			summary["lake_forage_added"] = int(summary.get("lake_forage_added", 0)) + _replenish_lake_forage(tile_map, trees, db, world_seed, dk, rained_yesterday, clock.get_season_id())
 			if rocks_dig != null and rocks_dig.has_method("on_day_rollover"):
 				var r_sum: Dictionary = rocks_dig.call("on_day_rollover", tile_map, world_seed, dk)
 				summary["fossils_added"] = int(summary.get("fossils_added", 0)) + int(r_sum.get("fossils_added", 0))
@@ -511,6 +514,8 @@ static func _replenish_branches(tile_map: IsleTileMapScript, trees: IsleTreesScr
 static func _replenish_shells(tile_map: IsleTileMapScript, trees: IsleTreesScript, db: IsleContentDBScript, world_seed: int, dk: int) -> int:
 	if trees == null or db == null:
 		return 0
+	if tile_map.is_lake():
+		return 0
 	var cur := _count_kind(tile_map, "shell")
 	var want := maxi(0, MAX_BEACH_SHELLS - cur)
 	if want <= 0:
@@ -534,5 +539,136 @@ static func _replenish_shells(tile_map: IsleTileMapScript, trees: IsleTreesScrip
 		var sid := pool[rng.randi_range(0, pool.size() - 1)]
 		var g := trees.spawn_ground_item(bc.x, bc.y, sid, 1, "shell")
 		if not g.is_empty():
+			added += 1
+	return added
+
+
+static func _replenish_lake_forage(
+	tile_map: IsleTileMapScript,
+	trees: IsleTreesScript,
+	db: IsleContentDBScript,
+	world_seed: int,
+	dk: int,
+	rained_yesterday: bool = false,
+	season_id: String = "summer"
+) -> int:
+	## Deterministic Lake District daily foraging spawner (forest mushrooms, cedar/oak drops,
+	## lakeside jade pebbles/driftwood & wild berries). Post-rain mornings boost wild mushroom spawns!
+	if trees == null or db == null or tile_map == null or not tile_map.is_lake():
+		return 0
+	var cap := MAX_LAKE_FORAGE_RAIN if rained_yesterday else MAX_LAKE_FORAGE
+	var cur := _count_kind(tile_map, "lake_forage")
+	var want := maxi(0, cap - cur)
+	if want <= 0:
+		return 0
+
+	var pine_spots: Array[Vector2i] = []
+	var hardwood_stump_spots: Array[Vector2i] = []
+	var shore_spots: Array[Vector2i] = []
+	var glade_spots: Array[Vector2i] = []
+
+	for p_v in tile_map.placements.values():
+		var p := p_v as Dictionary
+		var pk := String(p.get("kind", ""))
+		if pk == "cedar_tree":
+			var sp := trees.find_free_drop_cells(int(p.get("cx", 0)), int(p.get("cz", 0)), 1)
+			if not sp.is_empty() and tile_map.get_path(sp[0].x, sp[0].y) == IsleTileMapScript.PathKind.NONE:
+				pine_spots.append(sp[0])
+		elif pk == "stump" or pk == "hardwood_tree":
+			var sp2 := trees.find_free_drop_cells(int(p.get("cx", 0)), int(p.get("cz", 0)), 1)
+			if not sp2.is_empty() and tile_map.get_path(sp2[0].x, sp2[0].y) == IsleTileMapScript.PathKind.NONE:
+				hardwood_stump_spots.append(sp2[0])
+
+	for cz in range(18, IsleTileMapScript.HEIGHT - 6):
+		for cx in range(12, IsleTileMapScript.WIDTH - 12):
+			if tile_map.is_gatehouse_cell(cx, cz) or tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
+				continue
+			if not tile_map.get_any_placement_at(cx, cz).is_empty():
+				continue
+			var g := tile_map.get_ground(cx, cz)
+			if g == IsleTileMapScript.Ground.ROCK_SHORE:
+				shore_spots.append(Vector2i(cx, cz))
+			elif g == IsleTileMapScript.Ground.GRASS and cz >= 68:
+				var adj_lake := false
+				for d4 in [Vector2i(0, 1), Vector2i(1, 0), Vector2i(-1, 0)]:
+					if tile_map.in_bounds(cx + d4.x, cz + d4.y) and tile_map.get_ground(cx + d4.x, cz + d4.y) == IsleTileMapScript.Ground.SEA:
+						adj_lake = true
+						break
+				if adj_lake:
+					shore_spots.append(Vector2i(cx, cz))
+			elif g == IsleTileMapScript.Ground.GRASS and ((cx * 37 + cz * 17) % 19 == 0):
+				glade_spots.append(Vector2i(cx, cz))
+
+	var rng := IsleRngScript.for_stream(world_seed, "daily_lake_forage", dk)
+	rng.shuffle(pine_spots)
+	rng.shuffle(hardwood_stump_spots)
+	rng.shuffle(shore_spots)
+	rng.shuffle(glade_spots)
+
+	var pine_i := 0
+	var hw_i := 0
+	var shore_i := 0
+	var glade_i := 0
+	var added := 0
+	var used: Dictionary = {}
+
+	for slot_idx in range(want):
+		var roll := rng.randf()
+		var mush_cut := 0.56 if rained_yesterday else 0.36
+		var chosen_id := ""
+		var chosen_cell := Vector2i(-1, -1)
+
+		if roll < mush_cut:
+			var pine_chance := 0.30 if rained_yesterday else 0.14
+			if season_id == "autumn":
+				pine_chance = minf(0.45, pine_chance * 1.5)
+			var m_roll := rng.randf()
+			if m_roll < pine_chance and pine_i < pine_spots.size():
+				chosen_id = "forage_pine_mushroom"
+				chosen_cell = pine_spots[pine_i]; pine_i += 1
+			elif m_roll < pine_chance + 0.38 and hw_i < hardwood_stump_spots.size():
+				chosen_id = "forage_chanterelle"
+				chosen_cell = hardwood_stump_spots[hw_i]; hw_i += 1
+			elif hw_i < hardwood_stump_spots.size():
+				chosen_id = "forage_moss_cap"
+				chosen_cell = hardwood_stump_spots[hw_i]; hw_i += 1
+			elif pine_i < pine_spots.size():
+				chosen_id = "forage_moss_cap"
+				chosen_cell = pine_spots[pine_i]; pine_i += 1
+		elif roll < mush_cut + 0.24:
+			if rng.randf() < 0.55 and pine_i < pine_spots.size():
+				chosen_id = "forage_pinecone"
+				chosen_cell = pine_spots[pine_i]; pine_i += 1
+			elif hw_i < hardwood_stump_spots.size():
+				chosen_id = "forage_acorn"
+				chosen_cell = hardwood_stump_spots[hw_i]; hw_i += 1
+		elif roll < mush_cut + 0.48 and shore_i < shore_spots.size():
+			chosen_id = "forage_driftwood" if (rng.randf() < (0.48 if rained_yesterday else 0.36)) else "forage_river_pebble"
+			chosen_cell = shore_spots[shore_i]; shore_i += 1
+		elif season_id != "winter" and glade_i < glade_spots.size():
+			chosen_id = "forage_wild_berry"
+			chosen_cell = glade_spots[glade_i]; glade_i += 1
+
+		# Fallback to any remaining bucket so budget is filled cleanly
+		if chosen_cell.x < 0:
+			if shore_i < shore_spots.size():
+				chosen_id = "forage_river_pebble"
+				chosen_cell = shore_spots[shore_i]; shore_i += 1
+			elif pine_i < pine_spots.size():
+				chosen_id = "forage_pinecone"
+				chosen_cell = pine_spots[pine_i]; pine_i += 1
+			elif hw_i < hardwood_stump_spots.size():
+				chosen_id = "forage_acorn"
+				chosen_cell = hardwood_stump_spots[hw_i]; hw_i += 1
+			elif glade_i < glade_spots.size():
+				chosen_id = "forage_wild_berry" if season_id != "winter" else "forage_pinecone"
+				chosen_cell = glade_spots[glade_i]; glade_i += 1
+			else:
+				break
+		if used.has(chosen_cell) or not db.has_item(chosen_id):
+			continue
+		used[chosen_cell] = true
+		var spawned := trees.spawn_ground_item(chosen_cell.x, chosen_cell.y, chosen_id, 1, "lake_forage")
+		if not spawned.is_empty():
 			added += 1
 	return added

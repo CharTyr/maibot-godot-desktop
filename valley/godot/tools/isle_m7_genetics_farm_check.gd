@@ -295,8 +295,8 @@ func _run() -> void:
 		var ratio := float(out_sum) / float(maxi(1, ing_sum))
 		if ratio < 1.80 - 0.001 or ratio > 2.20 + 0.001:
 			all_cook_econ_ok = false
-	_assert(all_cook_total == 16 and all_cook_reachable == 16 and not unl_cook.has("diy_cook_coffee_shortbread"), "P1-05: All 16/16 cooking recipes obtainable (8 starter + 7 drop pool + 1 cafe exclusive)")
-	_assert(all_cook_econ_ok, "Economic alignment: All 16/16 cooking recipes strictly within [1.80x, 2.20x] ingredient sell ratio")
+	_assert(all_cook_total >= 16 and all_cook_reachable == all_cook_total and not unl_cook.has("diy_cook_coffee_shortbread"), "P1-05: All %d/%d cooking recipes obtainable (chef_pack + drop pool + cafe exclusive)" % [all_cook_reachable, all_cook_total])
+	_assert(all_cook_econ_ok, "Economic alignment: All %d/%d cooking recipes strictly within [1.80x, 2.20x] ingredient sell ratio" % [all_cook_total, all_cook_total])
 
 	# P2-04: General Store buy_cabinet enforces today's exact get_m7_garden_cabinet stock (rejects non-stocked flower seed)!
 	var today_stock := kernel.shop.get_m7_garden_cabinet(kernel.session.world_seed, cur_dk, kernel._get_native_flower_species(), kernel.db)

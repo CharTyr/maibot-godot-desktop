@@ -56,7 +56,7 @@ static func validate_bridge_site(tile_map: IsleTileMapScript, cx: int, cz: int, 
 			var az := cz + dz * end_i + sz * side
 			if not tile_map.in_bounds(ax, az):
 				return {"ok": false, "reason": "anchor_oob"}
-			if not tile_map.get_walkable_land(ax, az) or tile_map.is_bridge_cell(ax, az) or not tile_map.get_ramp_at(ax, az).is_empty():
+			if not tile_map.get_walkable_land(ax, az) or tile_map.is_bridge_cell(ax, az) or not tile_map.get_ramp_at(ax, az).is_empty() or not tile_map.get_any_placement_at(ax, az).is_empty():
 				return {"ok": false, "reason": "anchor_not_walkable_land"}
 			var lv := tile_map.get_height(ax, az)
 			if lv < 1:

@@ -49,6 +49,13 @@
     {"id": "diy_mermaid_lamp", "output": "furn_mermaid_lamp", "qty": 1, "category": "misc", "starter": false, "ingredients": {"natural_pearl": 1, "shell_conch": 3, "iron_nugget": 2}},
     {"id": "diy_mermaid_vanity", "output": "furn_mermaid_vanity", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"natural_pearl": 1, "shell_giant_clam": 1, "shell_coral": 2}},
     {"id": "diy_mermaid_shelf", "output": "furn_mermaid_shelf", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"natural_pearl": 1, "shell_coral": 4}},
-    {"id": "diy_mermaid_bed", "output": "furn_mermaid_bed", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"natural_pearl": 2, "shell_giant_clam": 2, "shell_sand_dollar": 5}}
+    {"id": "diy_mermaid_bed", "output": "furn_mermaid_bed", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"natural_pearl": 2, "shell_giant_clam": 2, "shell_sand_dollar": 5}},
+
+    {"id": "diy_mushroom_lamp", "output": "furn_mushroom_lamp", "qty": 1, "category": "misc", "starter": true, "ingredients": {"forage_moss_cap": 3, "clay": 2}},
+    {"id": "diy_pinecone_lantern", "output": "furn_pinecone_lantern", "qty": 1, "category": "misc", "starter": true, "ingredients": {"forage_pinecone": 3, "wood_soft": 3}},
+    {"id": "diy_moss_stepping_stones", "output": "furn_moss_stepping_stones", "qty": 1, "category": "housewares", "starter": true, "ingredients": {"forage_river_pebble": 4, "weed_clump": 2}},
+    {"id": "diy_driftwood_bench", "output": "furn_driftwood_bench", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"forage_driftwood": 3, "wood_normal": 4}},
+    {"id": "diy_lakeside_creel", "output": "furn_lakeside_creel", "qty": 1, "category": "misc", "starter": false, "ingredients": {"forage_driftwood": 2, "tree_branch": 4}},
+    {"id": "diy_firewood_rack", "output": "furn_firewood_rack", "qty": 1, "category": "housewares", "starter": false, "ingredients": {"forage_pinecone": 2, "wood_hard": 6}}
   ]
 }

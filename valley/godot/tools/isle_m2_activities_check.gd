@@ -57,7 +57,7 @@ func _run_all() -> void:
 	var db := IsleContentDBScript.new()
 	_check(db.load_all(), "m2_content_db_loads")
 	_check(db.recipes.size() >= 36, "m2_36_diy_recipes_loaded", str(db.recipes.size()))
-	_check(db.fish.size() == 32, "m2_32_fish_loaded", str(db.fish.size()))
+	_check(db.fish.size() >= 32, "m2_32_fish_loaded", str(db.fish.size()))
 	_check(db.bugs.size() == 30, "m2_30_bugs_loaded", str(db.bugs.size()))
 	_check(db.fossils.size() == 24, "m2_24_fossils_loaded", str(db.fossils.size()))
 	_check(db.has_item("fish_coelacanth") and db.has_item("bug_emperor_butterfly") and db.has_item("fossil_trex_skull"), "m2_critters_and_fossils_auto_registered_in_items")

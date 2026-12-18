@@ -18,7 +18,8 @@ const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd"
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 const ValleyFishGenScript = preload("res://scripts/valley_fish_generator.gd")
 
-const MAX_ACTIVE_SHADOWS: int = 8
+const MAX_ACTIVE_SHADOWS: int = 5
+const MIN_SHADOW_SPACING_CELLS: float = 5.5
 const VISION_RADIUS_M: float = 4.6
 const VISION_COS_MIN: float = 0.22 # ~77 deg half-cone in front of fish nose
 const SPLASH_NOTICE_RADIUS_M: float = 1.35 # Bobber landing right next to a fish immediately gets attention
@@ -59,6 +60,10 @@ const FISH_QUIPS_ZH := {
 	"fish_great_white_shark": "钓到了大白鲨！居然靠一根鱼竿把它拉上来了！！",
 	"fish_oarfish": "钓到了皇带鱼！传说中的深海银缎现身啦！",
 	"fish_coelacanth": "钓到了腔棘鱼！雨幕中跨越亿年的活化石奇迹！！",
+	"fish_lake_trout": "钓到了湖红点鲑！冷冽深湖里最矫健的身影！",
+	"fish_whitefish": "钓到了银白鲑！鳞片映着松岚湖面的碎光呢～",
+	"fish_lotus_carp": "钓到了青岚锦鲤！像从荷叶影里游出的碧玉！",
+	"fish_lake_eel": "钓到了静湖青鳗！夜色湖底的神秘长客到手！",
 }
 
 var active_shadows: Dictionary = {} # uid -> {uid, fish_id, habitat, cell, shadow, price, world_pos, home_pos, facing, target_facing, turn_timer, ai_state, nibble_lunge}
@@ -105,6 +110,8 @@ static func detect_water_habitat(tile_map: IsleTileMapScript, cell: Vector2i) ->
 		return ""
 	var g := tile_map.get_ground(cell.x, cell.y)
 	if g == IsleTileMapScript.Ground.SEA:
+		if tile_map.is_lake():
+			return "pond"
 		var pier_v: Variant = tile_map.landmarks.get("pier_tile", null)
 		if pier_v is Array and (pier_v as Array).size() >= 2:
 			var pc := Vector2i(int((pier_v as Array)[0]), int((pier_v as Array)[1]))
@@ -119,19 +126,31 @@ static func detect_water_habitat(tile_map: IsleTileMapScript, cell: Vector2i) ->
 		for dz in range(-2, 3):
 			for dx in range(-2, 3):
 				if tile_map.in_bounds(cell.x + dx, cell.y + dz) and tile_map.get_ground(cell.x + dx, cell.y + dz) == IsleTileMapScript.Ground.SEA:
-					return "river_mouth"
+					return "river" if tile_map.is_lake() else "river_mouth"
 		return "river"
 	return ""
 
 
-static func get_eligible_fish(db: IsleContentDBScript, habitat: String, hemisphere: String, month: int, hour: int, is_raining: bool) -> Array[Dictionary]:
+static func is_deep_lake_cell(tile_map: IsleTileMapScript, cell: Vector2i) -> bool:
+	return tile_map != null and tile_map.is_lake() and tile_map.in_bounds(cell.x, cell.y) and tile_map.get_ground(cell.x, cell.y) == IsleTileMapScript.Ground.SEA
+
+
+static func get_eligible_fish(db: IsleContentDBScript, habitat: String, hemisphere: String, month: int, hour: int, is_raining: bool, deep_lake: bool = false) -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if db == null or habitat.is_empty():
 		return out
+	const DEEP_LAKE_CROSSOVER_IDS := ["fish_char", "fish_golden_trout", "fish_stringfish", "fish_sturgeon", "fish_black_bass"]
 	for f in db.fish:
 		var fd := f as Dictionary
+		var fid := String(fd.get("id", ""))
 		var fhab := String(fd.get("habitat", ""))
-		var hab_ok := (fhab == habitat) or (habitat == "pier" and fhab == "sea") or (habitat == "clifftop" and fhab == "river")
+		var is_lake_only := bool(fd.get("lake_deep", false))
+		if is_lake_only and not deep_lake:
+			continue
+		var hab_ok := (fhab == habitat) \
+			or (habitat == "pier" and fhab == "sea") \
+			or (habitat == "clifftop" and fhab == "river") \
+			or (deep_lake and (is_lake_only or fid in DEEP_LAKE_CROSSOVER_IDS))
 		if not hab_ok:
 			continue
 		if IsleContentDBScript.is_critter_active(fd, hemisphere, month, hour, is_raining):
@@ -139,6 +158,8 @@ static func get_eligible_fish(db: IsleContentDBScript, habitat: String, hemisphe
 	if out.is_empty():
 		for f in db.fish:
 			var fd := f as Dictionary
+			if bool(fd.get("lake_deep", false)) and not deep_lake:
+				continue
 			if String(fd.get("habitat", "")) == ("sea" if habitat == "pier" else ("river" if habitat in ["clifftop", "river_mouth"] else habitat)):
 				out.append(fd)
 	return out
@@ -171,17 +192,22 @@ func refresh_nearby_shadows(
 		return
 
 	var rng := IsleRngScript.for_stream(world_seed, "fish_spawn", _spawn_seq + month * 100 + hour)
+	var added := 0
+	var max_add := 2 if active_shadows.is_empty() else 1
 	for _attempt in range(44):
-		if active_shadows.size() >= MAX_ACTIVE_SHADOWS:
+		if active_shadows.size() >= MAX_ACTIVE_SHADOWS or added >= max_add:
 			break
-		var cx := clampi(player_cell.x + rng.randi_range(-14, 14), 2, IsleTileMapScript.WIDTH - 3)
-		var cz := clampi(player_cell.y + rng.randi_range(-14, 14), 2, IsleTileMapScript.HEIGHT - 3)
+		var cx := clampi(player_cell.x + rng.randi_range(-16, 16), 2, IsleTileMapScript.WIDTH - 3)
+		var cz := clampi(player_cell.y + rng.randi_range(-16, 16), 2, IsleTileMapScript.HEIGHT - 3)
+		if Vector2(float(cx - player_cell.x), float(cz - player_cell.y)).length() < 4.0:
+			continue
 		var hab := detect_water_habitat(tile_map, Vector2i(cx, cz))
 		if hab.is_empty():
 			continue
-		if _has_shadow_near(Vector2i(cx, cz), 3.0):
+		if _has_shadow_near(Vector2i(cx, cz), MIN_SHADOW_SPACING_CELLS):
 			continue
-		spawn_shadow_at(Vector2i(cx, cz), tile_map, db, hemisphere, month, hour, is_raining, world_seed)
+		if not spawn_shadow_at(Vector2i(cx, cz), tile_map, db, hemisphere, month, hour, is_raining, world_seed).is_empty():
+			added += 1
 
 
 func spawn_shadow_at(
@@ -198,7 +224,8 @@ func spawn_shadow_at(
 	var hab := detect_water_habitat(tile_map, cell)
 	if hab.is_empty():
 		return {}
-	var pool := get_eligible_fish(db, hab, hemisphere, month, hour, is_raining)
+	var deep_lake := is_deep_lake_cell(tile_map, cell)
+	var pool := get_eligible_fish(db, hab, hemisphere, month, hour, is_raining, deep_lake)
 	if pool.is_empty():
 		return {}
 	_spawn_seq += 1
@@ -208,6 +235,8 @@ func spawn_shadow_at(
 	for fd in pool:
 		var price := maxf(100.0, float(fd.get("price", 200)))
 		var w := clampf(1800.0 / price, 0.16, 6.0)
+		if deep_lake and bool(fd.get("lake_deep", false)):
+			w *= 2.4
 		weights.append(w)
 		total_w += w
 	var r := rng.randf() * total_w

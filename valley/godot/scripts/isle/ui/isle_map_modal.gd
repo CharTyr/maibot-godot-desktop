@@ -95,16 +95,17 @@ static func render_tile_map_texture(tm: IsleTileMapScript) -> ImageTexture:
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var col_sea := Color("#73B4C2")
-	var col_river := Color("#69ABC2")
-	var col_beach := Color("#EAD8A8")
-	var col_rock := Color("#8B8A8E")
-	var col_l1 := Color("#B8D29B")
-	var col_l2 := Color("#9FC07F")
-	var col_l3 := Color("#87AB6B")
-	var col_plaza := Color("#D8A886")
-	var col_dock := Color("#B89268")
-	var col_path := Color("#DFC9A0")
+	var is_lk := tm.is_lake()
+	var col_sea := Color("#54968E") if is_lk else Color("#6CA8C8")
+	var col_river := Color("#6CB4A8") if is_lk else Color("#7BBFD6")
+	var col_beach := Color("#B8B8A4") if is_lk else Color("#E8D8A8")
+	var col_rock := Color("#7E8E86") if is_lk else Color("#8E969C")
+	var col_l1 := Color("#72A670") if is_lk else Color("#86BA6E")
+	var col_l2 := Color("#5D9062") if is_lk else Color("#72A860")
+	var col_l3 := Color("#4A7856") if is_lk else Color("#5E9454")
+	var col_plaza := Color("#C9A688") if is_lk else Color("#D8A886")
+	var col_dock := Color("#9E7B56") if is_lk else Color("#B89268")
+	var col_path := Color("#D6C6A4") if is_lk else Color("#DFC9A0")
 	for z in range(h):
 		for x in range(w):
 			var g := tm.get_ground(x, z)
@@ -121,10 +122,14 @@ static func render_tile_map_texture(tm: IsleTileMapScript) -> ImageTexture:
 					c = col_l3 if lv >= 3 else (col_l2 if lv == 2 else col_l1)
 					if tm.get_path(x, z) != IsleTileMapScript.PathKind.NONE:
 						c = col_path
+			if tm.is_boundary_ridge(x, z):
+				c = Color("#567465") if lv >= 3 else Color("#6B8976")
 			img.set_pixel(x, z, c)
 	for p_v in tm.placements.values():
 		var p := p_v as Dictionary
 		var k := String(p.get("kind", ""))
+		if tm.is_lake() and k.ends_with("_tree"):
+			img.set_pixel(int(p.cx), int(p.cz), Color("#548865"))
 		if k == "player_tent" or k == "villager_tent":
 			var px := int(p.get("cx", 0))
 			var pz := int(p.get("cz", 0))

@@ -77,6 +77,9 @@ const HOT_STEAM_DISH_IDS: Array[String] = [
 	"dish_pumpkin_pie",
 	"dish_veggie_quiche",
 	"dish_sugarcane_pancakes",
+	"dish_pine_mushroom_potage",
+	"dish_grilled_lake_trout",
+	"dish_acorn_herb_tea",
 	"furn_harvest_casserole",
 	"furn_nye_noodles",
 	"furn_spring_dumpling_platter",
@@ -109,6 +112,10 @@ const CURATED_CATALOG_UPGRADES := {
 	"dish_coffee_shortbread": {"bid": "prop_espresso_cake_stand", "var": "default"},
 	"dish_apple_jam": {"bid": "prop_tea_tin", "var": "default", "remap": {"fabric_teal": "fabric_coral"}},
 	"dish_peach_jelly": {"bid": "prop_dish_herb_tea", "var": "default"},
+	"dish_pine_mushroom_potage": {"bid": "prop_dish_carrot_soup", "var": "default", "remap": {"fabric_coral": "wood_oak", "fabric_ochre": "wall_cream"}, "steam_y": 0.34},
+	"dish_wild_berry_tart": {"bid": "prop_dish_apple_tart", "var": "default", "remap": {"fabric_coral": "fabric_navy"}},
+	"dish_grilled_lake_trout": {"bid": "prop_dish_baked_carp", "var": "default", "remap": {"fabric_teal": "wood_cedar"}, "steam_y": 0.34},
+	"dish_acorn_herb_tea": {"bid": "prop_dish_herb_tea", "var": "default", "remap": {"wall_sage": "wood_oak"}, "steam_y": 0.32},
 	"food_flour": {"bid": "prop_flour_sack", "var": "default"},
 	"food_sugar": {"bid": "prop_flour_sack", "var": "default", "remap": {"fabric_ochre": "wall_cream", "wood_oak": "fabric_teal"}},
 	"food_brown_sugar": {"bid": "prop_flour_sack", "var": "default", "remap": {"wall_cream": "wood_oak", "fabric_cream": "wood_cedar"}},
@@ -439,6 +446,9 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"shell_sand_dollar", "shell_coral", "shell_venus_comb", "shell_conch", "shell_cowrie", "shell_giant_clam":
 			_build_shell(root, item_id)
 			return root
+		"forage_pine_mushroom", "forage_chanterelle", "forage_moss_cap", "forage_pinecone", "forage_acorn", "forage_river_pebble", "forage_driftwood", "forage_wild_berry":
+			_build_lake_forage(root, item_id)
+			return root
 		"bells_bag_1000", "bells_bag_10000", "bells_bag_99000":
 			_build_bells_bag(root, item_id)
 			return root
@@ -543,6 +553,9 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			return root
 		"furn_nautical_compass", "furn_harbor_lighthouse", "furn_ship_bottle":
 			_build_nautical_furniture(root, item_id)
+			return root
+		"furn_mushroom_lamp", "furn_pinecone_lantern", "furn_moss_stepping_stones", "furn_driftwood_bench", "furn_lakeside_creel", "furn_firewood_rack":
+			_build_lake_furniture(root, item_id)
 			return root
 		"furn_tailor_sewing_table", "furn_tailor_garment_rack", "furn_tailor_fitting_curtain", "furn_tailor_sewing", "furn_tailor_rack", "furn_tailor_mannequin", "furn_tailor_booth":
 			_build_tailor_prop(root, item_id)
@@ -759,6 +772,126 @@ static func _build_shell(root: Node3D, item_id: String) -> void:
 		_:
 			_add_sphere(root, Vector3(0.0, 0.22, 0.0), 0.26, Color("#E2C6AE"))
 			_add_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.46, 0.10, 0.14), Color("#B88B72"))
+
+
+static func _build_lake_forage(root: Node3D, item_id: String) -> void:
+	## Sculpted, unmistakable low-poly 3D models for all 8 Lake District exclusive forageables
+	## (shared by live 3D ground spawns & 3D-baked pocket thumbnails; strictly zero pure black).
+	match item_id:
+		"forage_pine_mushroom":
+			# Plump creamy stalk + rich chestnut-brown domed pine mushroom cap + side bud
+			_add_box(root, Vector3(0.0, 0.22, 0.0), Vector3(0.24, 0.44, 0.24), Color("#EFE4CE"))
+			_add_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.56, 0.24, 0.56), Color("#8B5A3C"))
+			_add_box(root, Vector3(0.0, 0.62, 0.0), Vector3(0.38, 0.12, 0.38), Color("#A46E4B"))
+			_add_box(root, Vector3(0.26, 0.14, 0.14), Vector3(0.14, 0.24, 0.14), Color("#EAE0C8"))
+			_add_box(root, Vector3(0.26, 0.28, 0.14), Vector3(0.26, 0.12, 0.26), Color("#946142"))
+		"forage_chanterelle":
+			# Golden-amber ruffled funnel cluster of 3 chanterelles
+			var specs := [
+				[Vector3(0.0, 0.20, 0.0), 1.0],
+				[Vector3(-0.22, 0.16, 0.12), 0.78],
+				[Vector3(0.22, 0.15, -0.08), 0.72],
+			]
+			for sp in specs:
+				var p: Vector3 = sp[0]
+				var sc: float = sp[1]
+				_add_box(root, p, Vector3(0.14 * sc, 0.34 * sc, 0.14 * sc), Color("#D99434"))
+				_add_box(root, p + Vector3(0.0, 0.22 * sc, 0.0), Vector3(0.38 * sc, 0.12 * sc, 0.38 * sc), Color("#F0B84C"))
+				_add_box(root, p + Vector3(0.0, 0.27 * sc, 0.0), Vector3(0.22 * sc, 0.06 * sc, 0.22 * sc), Color("#D28C2C"))
+		"forage_moss_cap":
+			# Twin terracotta-red woodland parasol mushrooms nestled on a mossy pad
+			_add_box(root, Vector3(0.0, 0.06, 0.0), Vector3(0.62, 0.10, 0.56), Color("#5E8856"))
+			_add_box(root, Vector3(-0.10, 0.22, 0.0), Vector3(0.12, 0.30, 0.12), Color("#F2EAE0"))
+			_add_box(root, Vector3(-0.10, 0.40, 0.0), Vector3(0.42, 0.16, 0.42), Color("#CC6E58"))
+			_add_box(root, Vector3(-0.16, 0.49, 0.08), Vector3(0.09, 0.05, 0.09), Color("#FAF4E6"))
+			_add_box(root, Vector3(0.20, 0.18, 0.10), Vector3(0.10, 0.22, 0.10), Color("#F2EAE0"))
+			_add_box(root, Vector3(0.20, 0.32, 0.10), Vector3(0.28, 0.12, 0.28), Color("#D87D64"))
+		"forage_pinecone":
+			# Tiered cedar pinecone with scaly brown tiers and pine-needle sprig
+			_add_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.42, 0.18, 0.42), Color("#734A30"))
+			_add_box(root, Vector3(0.0, 0.30, 0.0), Vector3(0.36, 0.18, 0.36), Color("#8D5D3D"), Vector3(0.0, 0.45, 0.0))
+			_add_box(root, Vector3(0.0, 0.46, 0.0), Vector3(0.26, 0.16, 0.26), Color("#A6724D"))
+			_add_box(root, Vector3(0.0, 0.57, 0.0), Vector3(0.14, 0.10, 0.14), Color("#7D5236"))
+			_add_box(root, Vector3(-0.24, 0.16, 0.16), Vector3(0.28, 0.06, 0.08), Color("#4E7B54"), Vector3(0.0, 0.4, 0.22))
+		"forage_acorn":
+			# Glossy warm nut + textured dark-brown cap & short oak twig
+			_add_sphere(root, Vector3(0.0, 0.22, 0.0), 0.24, Color("#B47A46"))
+			_add_box(root, Vector3(0.0, 0.42, 0.0), Vector3(0.46, 0.18, 0.46), Color("#6C4932"))
+			_add_box(root, Vector3(0.0, 0.54, 0.0), Vector3(0.10, 0.14, 0.10), Color("#5A3B28"), Vector3(0.0, 0.0, 0.18))
+			_add_box(root, Vector3(0.22, 0.12, 0.16), Vector3(0.24, 0.06, 0.16), Color("#729E56"), Vector3(0.0, -0.35, 0.0))
+		"forage_river_pebble":
+			# Smooth stacked jade-and-slate lakeside river pebbles
+			_add_box(root, Vector3(-0.04, 0.10, 0.0), Vector3(0.62, 0.18, 0.48), Color("#6B8F86"), Vector3(0.0, 0.25, 0.0))
+			_add_box(root, Vector3(0.04, 0.24, -0.02), Vector3(0.44, 0.14, 0.36), Color("#8BB0A6"), Vector3(0.0, -0.35, 0.0))
+			_add_box(root, Vector3(0.02, 0.35, 0.02), Vector3(0.26, 0.10, 0.22), Color("#B8CFC6"), Vector3(0.0, 0.15, 0.0))
+		"forage_driftwood":
+			# Sun-bleached forked lakeside driftwood limb with moss tuft
+			_add_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.84, 0.16, 0.20), Color("#A68E76"), Vector3(0.0, 0.28, 0.04))
+			_add_box(root, Vector3(0.18, 0.20, 0.16), Vector3(0.36, 0.12, 0.14), Color("#B8A088"), Vector3(0.0, -0.52, 0.10))
+			_add_box(root, Vector3(-0.18, 0.22, -0.04), Vector3(0.22, 0.09, 0.18), Color("#5D8758"))
+		"forage_wild_berry":
+			# Deep berry-plum fruit cluster nestled on green alpine leaves
+			_add_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.56, 0.08, 0.52), Color("#548252"), Vector3(0.0, 0.3, 0.0))
+			for bp in [Vector3(-0.12, 0.22, 0.06), Vector3(0.12, 0.22, 0.08), Vector3(0.0, 0.26, -0.10), Vector3(0.02, 0.34, 0.02)]:
+				_add_sphere(root, bp, 0.13, Color("#98456A"))
+			_add_sphere(root, Vector3(-0.08, 0.30, 0.14), 0.11, Color("#B8587E"))
+		_:
+			_add_sphere(root, Vector3(0.0, 0.22, 0.0), 0.22, Color("#8C6A4E"))
+
+
+static func _build_lake_furniture(root: Node3D, item_id: String) -> void:
+	## Sculpted bespoke 3D models for all 6 Lake District forest/lakeside DIY furniture items.
+	match item_id:
+		"furn_mushroom_lamp":
+			# Mossy timber coaster + glowing twin fluted woodland mushrooms
+			_add_box(root, Vector3(0.0, 0.06, 0.0), Vector3(0.46, 0.10, 0.44), Color("#5D8657"))
+			_add_m7_cyl(root, Vector3(-0.04, 0.24, 0.0), 0.075, 0.095, 0.30, Color("#F3EAD8"), Vector3.ZERO, 10)
+			_add_m7_cyl(root, Vector3(-0.04, 0.42, 0.0), 0.16, 0.26, 0.16, Color("#F5C87A"), Vector3.ZERO, 12, 0.0, Color("#FFB85C"), 0.72)
+			_add_m7_cyl(root, Vector3(0.14, 0.18, 0.08), 0.048, 0.060, 0.18, Color("#EFE4CE"), Vector3.ZERO, 10)
+			_add_m7_cyl(root, Vector3(0.14, 0.28, 0.08), 0.10, 0.16, 0.10, Color("#F2B86A"), Vector3.ZERO, 10, 0.0, Color("#FFA84C"), 0.65)
+			root.set_meta("emissive_glow", true)
+		"furn_pinecone_lantern":
+			# Warm cedar lantern cage + glowing amber hearth candle + pinecone charm
+			_add_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.40, 0.08, 0.40), Color("#7D5032"))
+			for lx in [-0.14, 0.14]:
+				for lz in [-0.14, 0.14]:
+					_add_box(root, Vector3(lx, 0.26, lz), Vector3(0.05, 0.36, 0.05), Color("#6C442B"))
+			_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.22, 0.26, 0.22), Color("#FFE294"), Vector3.ZERO, true)
+			_add_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.46, 0.10, 0.46), Color("#8B5A3A"))
+			_add_box(root, Vector3(0.0, 0.57, 0.0), Vector3(0.24, 0.08, 0.24), Color("#6C442B"))
+			_add_box(root, Vector3(0.18, 0.36, 0.16), Vector3(0.11, 0.14, 0.11), Color("#9E6842"))
+			root.set_meta("emissive_glow", true)
+		"furn_moss_stepping_stones":
+			# Trio of flat mossy alpine river stepping stones
+			_add_box(root, Vector3(-0.22, 0.06, 0.14), Vector3(0.46, 0.11, 0.38), Color("#7A928B"), Vector3(0.0, 0.24, 0.0))
+			_add_box(root, Vector3(0.22, 0.055, -0.10), Vector3(0.42, 0.10, 0.34), Color("#8DA49C"), Vector3(0.0, -0.32, 0.0))
+			_add_box(root, Vector3(-0.02, 0.05, -0.28), Vector3(0.32, 0.09, 0.28), Color("#6A847C"), Vector3(0.0, 0.14, 0.0))
+			_add_box(root, Vector3(-0.18, 0.12, 0.18), Vector3(0.20, 0.04, 0.16), Color("#5E8C58"))
+			_add_box(root, Vector3(0.26, 0.11, -0.14), Vector3(0.18, 0.04, 0.14), Color("#669660"))
+		"furn_driftwood_bench":
+			# Sun-bleached lakeside driftwood plank seat on sturdy twin log legs + moss accent
+			_add_m7_cyl(root, Vector3(-0.56, 0.20, 0.0), 0.11, 0.14, 0.40, Color("#7F644C"), Vector3.ZERO, 10)
+			_add_m7_cyl(root, Vector3(0.56, 0.20, 0.0), 0.11, 0.14, 0.40, Color("#7F644C"), Vector3.ZERO, 10)
+			_add_box(root, Vector3(0.0, 0.42, 0.0), Vector3(1.56, 0.12, 0.56), Color("#B49C82"))
+			_add_box(root, Vector3(0.0, 0.48, -0.08), Vector3(1.48, 0.04, 0.18), Color("#C6AF95"))
+			_add_box(root, Vector3(-0.62, 0.36, 0.20), Vector3(0.22, 0.09, 0.14), Color("#5B8754"))
+		"furn_lakeside_creel":
+			# Woven bamboo fishing creel basket (fallback when catalog is null)
+			_add_box(root, Vector3(0.0, 0.20, 0.0), Vector3(0.46, 0.36, 0.34), Color("#B8905E"))
+			_add_box(root, Vector3(0.0, 0.40, 0.0), Vector3(0.50, 0.08, 0.38), Color("#987042"))
+			_add_box(root, Vector3(0.0, 0.22, 0.18), Vector3(0.12, 0.14, 0.04), Color("#6C482E"))
+		"furn_firewood_rack":
+			# Timber firewood rack with pitched rain cap & neatly stacked birch/cedar split logs
+			_add_box(root, Vector3(-0.58, 0.46, 0.0), Vector3(0.10, 0.90, 0.52), Color("#6C452B"))
+			_add_box(root, Vector3(0.58, 0.46, 0.0), Vector3(0.10, 0.90, 0.52), Color("#6C452B"))
+			_add_box(root, Vector3(0.0, 0.06, 0.0), Vector3(1.24, 0.09, 0.50), Color("#7D5032"))
+			_add_box(root, Vector3(0.0, 0.94, 0.0), Vector3(1.36, 0.10, 0.64), Color("#5E7A56"))
+			for row_i in range(3):
+				for col_i in range(4):
+					var lx := -0.36 + float(col_i) * 0.24 + (0.06 if (row_i % 2 == 1) else 0.0)
+					var ly := 0.20 + float(row_i) * 0.22
+					var lc := Color("#A87246") if ((row_i + col_i) % 2 == 0) else Color("#C89B6C")
+					_add_m7_cyl(root, Vector3(lx, ly, 0.0), 0.10, 0.10, 0.46, lc, Vector3(90.0, 0.0, 0.0), 8)
 
 
 static func _build_bells_bag(root: Node3D, item_id: String) -> void:
@@ -1226,7 +1359,7 @@ static func _build_vase(root: Node3D, catalog: ValleyCatalog = null) -> void:
 	_add_sphere(root, Vector3(-0.10, 0.76, -0.02), 0.08, Color("#F9B7A2"))
 
 
-static func _add_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Color, rot: Vector3 = Vector3.ZERO) -> void:
+static func _add_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Color, rot: Vector3 = Vector3.ZERO, emissive: bool = false) -> void:
 	var mi := MeshInstance3D.new()
 	var bm := BoxMesh.new()
 	bm.size = sz
@@ -1236,6 +1369,10 @@ static func _add_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Color, rot:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = Color(maxf(col.r, 0.16), maxf(col.g, 0.12), maxf(col.b, 0.12))
 	m.roughness = 0.85
+	if emissive:
+		m.emission_enabled = true
+		m.emission = m.albedo_color
+		m.emission_energy_multiplier = 0.72
 	mi.material_override = m
 	parent.add_child(mi)
 
@@ -2172,10 +2309,10 @@ static func _build_food_prep_bag(root: Node3D, item_id: String) -> void:
 static func _build_cooked_dish(root: Node3D, item_id: String) -> void:
 	## Carbon §2.4: 13 sculptural plated dishes (zero flat decals, zero pure black!).
 	# Ceramic plate or cast-iron skillet base
-	var is_pot := item_id in ["dish_carrot_potage", "dish_seafood_ajillo", "dish_veggie_curry"]
-	var is_jar := item_id in ["dish_apple_jam", "dish_peach_jelly"]
+	var is_pot := item_id in ["dish_carrot_potage", "dish_seafood_ajillo", "dish_veggie_curry", "dish_pine_mushroom_potage"]
+	var is_jar := item_id in ["dish_apple_jam", "dish_peach_jelly", "dish_acorn_herb_tea"]
 	if is_jar:
-		var fill_c := Color("#C95244") if item_id == "dish_apple_jam" else Color("#F6A4B0")
+		var fill_c := Color("#C95244") if item_id == "dish_apple_jam" else (Color("#8C623E") if item_id == "dish_acorn_herb_tea" else Color("#F6A4B0"))
 		_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.16, 0.15, 0.32, fill_c, Vector3.ZERO, 12)
 		_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.17, 0.17, 0.06, Color("#EAC465"), Vector3.ZERO, 12)
 		_add_m7_petal_box(root, Vector3(0.0, 0.18, 0.155), Vector3(0.14, 0.10, 0.02), Color("#FAF4E6"))
@@ -2228,6 +2365,19 @@ static func _build_cooked_dish(root: Node3D, item_id: String) -> void:
 			_add_m7_sphere_scaled(root, Vector3(-0.07, 0.20, 0.04), 0.07, Vector3(1.1, 0.55, 0.8), Color("#8AB4C2"))
 			_add_m7_sphere_scaled(root, Vector3(0.08, 0.20, -0.04), 0.07, Vector3(1.1, 0.55, 0.8), Color("#8AB4C2"))
 			_add_m7_sphere_scaled(root, Vector3(0.02, 0.21, 0.08), 0.055, Vector3.ONE, Color("#DF5248"))
+		"dish_pine_mushroom_potage":
+			_add_m7_cyl(root, Vector3(0.0, 0.175, 0.0), 0.22, 0.22, 0.03, Color("#E4CDA0"), Vector3.ZERO, 12)
+			_add_m7_petal_box(root, Vector3(-0.04, 0.20, 0.02), Vector3(0.11, 0.04, 0.08), Color("#8B5A3C"))
+			_add_m7_petal_box(root, Vector3(0.06, 0.20, -0.03), Vector3(0.06, 0.02, 0.06), Color("#58A452"))
+		"dish_wild_berry_tart":
+			_add_m7_cyl(root, Vector3(0.0, 0.10, 0.0), 0.22, 0.19, 0.10, Color("#DCA55C"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.15, 0.0), 0.19, 0.19, 0.03, Color("#FAF2DF"), Vector3.ZERO, 12)
+			for bp in [Vector3(-0.07, 0.19, 0.05), Vector3(0.07, 0.19, 0.04), Vector3(0.0, 0.19, -0.07), Vector3(0.0, 0.21, 0.0)]:
+				_add_m7_sphere_scaled(root, bp, 0.052, Vector3.ONE, Color("#9C446C"))
+		"dish_grilled_lake_trout":
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.13, 0.0), 0.14, Vector3(1.65, 0.58, 0.72), Color("#B86E3E"))
+			_add_m7_petal_box(root, Vector3(0.15, 0.13, 0.04), Vector3(0.09, 0.04, 0.09), Color("#F0B84C"))
+			_add_m7_petal_box(root, Vector3(-0.12, 0.16, -0.06), Vector3(0.08, 0.03, 0.05), Color("#58A452"))
 		_:
 			# dish_coconut_cookies & dish_coffee_shortbread
 			var ck_c := Color("#E8C48C") if item_id == "dish_coconut_cookies" else Color("#C48A54")

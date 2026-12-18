@@ -315,7 +315,7 @@ func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = f
 		for dx in range(w):
 			var tx := cx + dx
 			var tz := cz + dz
-			if not in_bounds(tx, tz):
+			if not in_bounds(tx, tz) or is_boundary_ridge(tx, tz) or is_gatehouse_cell(tx, tz):
 				return false
 			var g := get_ground(tx, tz)
 			if g == Ground.SEA or g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL or g == Ground.PLAZA or g == Ground.AIRPORT_DOCK:
@@ -462,8 +462,24 @@ func is_cell_blocked_by_placement(cx: int, cz: int) -> bool:
 	return bool(p.get("blocking", true))
 
 
+func is_lake() -> bool:
+	return landmarks.get("region", "") == "lake"
+
+
+func is_boundary_ridge(cx: int, cz: int) -> bool:
+	return is_lake() and mini(cz, mini(cx, WIDTH - 1 - cx)) < 6
+
+
+func is_gatehouse_cell(cx: int, cz: int) -> bool:
+	if cz < HEIGHT - 13 or not landmarks.has("layout_name"):
+		return false
+	# The harbor building is a procedural landmark outside the placement grid.
+	var dock := get_airport_tile()
+	return absi(cx - dock.x) <= 1 and cz >= dock.y - 3 and cz < dock.y
+
+
 func get_walkable_land(cx: int, cz: int) -> bool:
-	if not in_bounds(cx, cz):
+	if not in_bounds(cx, cz) or is_boundary_ridge(cx, cz) or is_gatehouse_cell(cx, cz):
 		return false
 	if is_bridge_cell(cx, cz):
 		return true

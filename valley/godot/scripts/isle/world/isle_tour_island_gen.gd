@@ -38,7 +38,22 @@ static func generate_tour_island(archetype_id: String, tour_seed: int, native_fr
 			tm.set_height(dock_c.x + dx, dock_c.y + dz, 0)
 
 	# Archetype-specific terrain sculpting!
-	if archetype_id == "money_rock_isle":
+	if archetype_id == "coastal_reef_isle":
+		# Wide golden tropical beach horseshoe embracing a calm swimmable turquoise reef lagoon!
+		for cz in range(cz0, cz1 + 1):
+			for cx in range(cx0, cx1 + 1):
+				var edge_d2 := mini(mini(cx - cx0, cx1 - cx), mini(cz - cz0, cz1 - cz))
+				if edge_d2 <= 5:
+					tm.set_ground(cx, cz, IsleTileMapScript.Ground.BEACH)
+					tm.set_height(cx, cz, 0)
+		# Carve south-eastern coral reef cove opening directly into the ocean!
+		for cz in range(44, 58):
+			for cx in range(52, 66):
+				var d_cov := Vector2(float(cx - 59) / 6.5, float(cz - 51) / 6.0).length()
+				if d_cov < 1.0:
+					tm.set_ground(cx, cz, IsleTileMapScript.Ground.SEA)
+					tm.set_height(cx, cz, 0)
+	elif archetype_id == "money_rock_isle":
 		# Ring moat around central islet (50..62, 42..54) — vaulting pole jumps right across!
 		for cz in range(40, 57):
 			for cx in range(48, 65):
@@ -99,12 +114,34 @@ static func generate_tour_island(archetype_id: String, tour_seed: int, native_fr
 				t_rec["fruit_count"] = 3
 		tm.add_placement(t_rec)
 
-	# 4 Beach coconut palms
-	for pi in range(4):
-		var px := cx0 + 1 if pi < 2 else cx1 - 1
-		var pz := cz0 + 8 + (pi % 2) * 14
-		if tm.get_ground(px, pz) == IsleTileMapScript.Ground.BEACH:
-			tm.add_placement({"id": "tpalm_%d_%d" % [tour_seq, pi], "kind": "palm_tree", "fruit_id": "fruit_coconut", "fruit_count": 2, "cx": px, "cz": pz, "w": 1, "h": 1, "blocking": true})
+	# Beach coconut palms (coastal_reef_isle gets extra lush tropical palms + seashells + clams!)
+	var palm_cnt := 6 if archetype_id == "coastal_reef_isle" else 4
+	for pi in range(palm_cnt):
+		var px := cx0 + 2 if (pi % 2 == 0) else cx1 - 2
+		var pz := cz0 + 6 + int(pi / 2) * 11
+		if tm.get_ground(px, pz) == IsleTileMapScript.Ground.BEACH and tm.get_any_placement_at(px, pz).is_empty():
+			tm.add_placement({"id": "tpalm_%d_%d" % [tour_seq, pi], "kind": "palm_tree", "fruit_id": "fruit_coconut", "fruit_count": 3 if archetype_id == "coastal_reef_isle" else 2, "cx": px, "cz": pz, "w": 1, "h": 1, "blocking": true})
+
+	if archetype_id == "coastal_reef_isle":
+		var reef_shells := ["shell_conch", "shell_coral", "shell_sand_dollar", "shell_cowrie", "shell_venus_comb", "shell_giant_clam"]
+		var sh_placed := 0
+		for sh_try in range(48):
+			if sh_placed >= 6:
+				break
+			var sx := rng.randi_range(cx0 + 1, cx1 - 1)
+			var sz := rng.randi_range(cz0 + 1, cz1 - 2)
+			if tm.get_ground(sx, sz) == IsleTileMapScript.Ground.BEACH and tm.get_any_placement_at(sx, sz).is_empty():
+				tm.add_placement({"id": "t_reef_shell_%d_%d" % [tour_seq, sh_placed], "kind": "shell", "item_id": reef_shells[sh_placed % reef_shells.size()], "qty": 1, "cx": sx, "cz": sz, "w": 1, "h": 1, "blocking": false})
+				sh_placed += 1
+		var clam_placed := 0
+		for cl_try in range(36):
+			if clam_placed >= 3:
+				break
+			var clx := rng.randi_range(cx0 + 1, cx1 - 1)
+			var clz := rng.randi_range(cz0 + 1, cz1 - 2)
+			if tm.get_ground(clx, clz) == IsleTileMapScript.Ground.BEACH and tm.get_any_placement_at(clx, clz).is_empty():
+				tm.add_placement({"id": "t_reef_clam_%d_%d" % [tour_seq, clam_placed], "kind": "clam_spot", "cx": clx, "cz": clz, "w": 1, "h": 1, "blocking": false})
+				clam_placed += 1
 
 	# Rocks (Money Rock Isle places 5 money rocks right on the central islet!)
 	var rock_ids: Array[String] = []
@@ -134,6 +171,7 @@ static func generate_tour_island(archetype_id: String, tour_seed: int, native_fr
 	if archetype_id == "money_rock_isle":
 		recruit_cell = Vector2i(56, cz1 - 6)
 	tm.landmarks = {
+		"region": "island",
 		"airport_tile": [dock_c.x, dock_c.y],
 		"spawn_tile": [56, cz1 - 2],
 		"plaza_origin": [54, cz1 - 6],
@@ -157,4 +195,5 @@ static func _archetype_name(aid: String) -> String:
 		"bamboo_grove": return "青翠竹林岛"
 		"money_rock_isle": return "金矿环湖岛"
 		"tarantula_atoll": return "星夜狼蛛岛"
+		"coastal_reef_isle": return "晴海珊瑚湾"
 		_: return "姊妹果林岛"

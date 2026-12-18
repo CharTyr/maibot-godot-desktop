@@ -44,6 +44,18 @@
       "night_tarantula": true,
       "bamboo": false,
       "fossils": 2
+    },
+    {
+      "id": "coastal_reef_isle",
+      "name": "晴海珊瑚湾",
+      "weight": 16,
+      "desc": "环抱碧海珊瑚浅滩的阳光海湾！可拾取贝壳、椰子、挖蛤蜊并下海浮潜垂钓海鱼。",
+      "rocks": 3,
+      "all_money_rocks": false,
+      "night_tarantula": false,
+      "bamboo": false,
+      "coastal_reef": true,
+      "fossils": 1
     }
   ]
 }

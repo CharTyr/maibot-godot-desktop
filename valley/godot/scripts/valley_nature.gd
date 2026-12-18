@@ -60,6 +60,7 @@ var coast := PackedVector3Array()
 var timer := 0.0
 var water_gain := 0.0
 var coast_gain := 0.0
+var _isle_is_lake := false
 var notice: Label
 var remaining := 0.0
 
@@ -491,6 +492,7 @@ func sync_isle_spatial_anchors(anchors: Dictionary) -> void:
 	water = _coerce_vec3_array(anchors.get("water", PackedVector3Array()))
 	falls = _coerce_vec3_array(anchors.get("falls", PackedVector3Array()))
 	coast = _coerce_vec3_array(anchors.get("coast", PackedVector3Array()))
+	_isle_is_lake = bool(anchors.get("is_lake", false))
 	var blossoms := _coerce_vec3_array(anchors.get("blossoms", PackedVector3Array()))
 	var perches := _coerce_vec3_array(anchors.get("perches", PackedVector3Array()))
 	var bank := _coerce_vec3_array(anchors.get("bank", PackedVector3Array()))
@@ -1069,8 +1071,9 @@ func _mix(dt: float) -> void:
 	timer -= dt
 	if timer <= 0.0:
 		timer = 0.24
-		water_gain = db_to_linear(WATER_TRIM_DB) * maxf(_proximity(water) * 0.36, _proximity(falls) * 0.67)
-		coast_gain = db_to_linear(-7.0) * _proximity_range(coast, 4.0, 26.0)
+		var water_mult := 0.44 if _isle_is_lake else 0.36
+		water_gain = db_to_linear(WATER_TRIM_DB) * maxf(_proximity(water) * water_mult, _proximity(falls) * 0.67)
+		coast_gain = 0.0 if _isle_is_lake else (db_to_linear(-7.0) * _proximity_range(coast, 4.0, 26.0))
 	var is_in := _is_indoor_now()
 	var w_now := _weather_now()
 	var outdoors := 0.0 if is_in else 1.0

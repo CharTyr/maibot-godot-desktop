@@ -15,7 +15,8 @@ const IsleCritterpediaScript = preload("res://scripts/isle/meta/isle_critterpedi
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
-const MAX_ACTIVE_BUGS: int = 8
+const MAX_ACTIVE_BUGS: int = 4
+const MIN_BUG_SPACING_CELLS: float = 6.5
 
 const BUG_QUIPS_ZH := {
 	"bug_common_butterfly": "抓到了纹白蝶！春风里最轻盈的小白手帕～",
@@ -117,17 +118,22 @@ func refresh_nearby_bugs(
 	if all_active.is_empty():
 		return
 
-	for _a in range(30):
-		if active_bugs.size() >= MAX_ACTIVE_BUGS:
+	var added := 0
+	var max_add := 2 if active_bugs.is_empty() else 1
+	for _a in range(28):
+		if active_bugs.size() >= MAX_ACTIVE_BUGS or added >= max_add:
 			break
 		var pick := all_active[rng.randi_range(0, all_active.size() - 1)]
 		var hab := String(pick.get("habitat", "flying"))
 		var spot := _find_habitat_cell(player_cell, hab, tile_map, rng)
 		if spot.x < 0:
 			continue
-		if _has_bug_near(spot, 3.0):
+		if Vector2(float(spot.x - player_cell.x), float(spot.y - player_cell.y)).length() < 4.5:
+			continue
+		if _has_bug_near(spot, MIN_BUG_SPACING_CELLS):
 			continue
 		spawn_bug_at(String(pick["id"]), spot, tile_map, db, rng.randf() * TAU)
+		added += 1
 
 
 func spawn_bug_at(bug_id: String, cell: Vector2i, tile_map: IsleTileMapScript, db: IsleContentDBScript, phase: float = 0.0) -> Dictionary:
@@ -489,8 +495,13 @@ func _find_habitat_cell(player_cell: Vector2i, hab: String, tile_map: IsleTileMa
 		if hab == "water_surface":
 			if g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND:
 				return Vector2i(cx, cz)
+			if tile_map.is_lake() and g == IsleTileMapScript.Ground.SEA:
+				# Lakeside fireflies & water-surface critters hug the calm emerald shoreline!
+				for d_sh in [Vector2i(0, -1), Vector2i(0, -2), Vector2i(1, 0), Vector2i(-1, 0)]:
+					if tile_map.in_bounds(cx + d_sh.x, cz + d_sh.y) and not tile_map.is_water_cell(cx + d_sh.x, cz + d_sh.y):
+						return Vector2i(cx, cz)
 		else:
-			if g == IsleTileMapScript.Ground.GRASS or g == IsleTileMapScript.Ground.BEACH:
+			if g == IsleTileMapScript.Ground.GRASS or g == IsleTileMapScript.Ground.BEACH or (tile_map.is_lake() and g == IsleTileMapScript.Ground.ROCK_SHORE):
 				return Vector2i(cx, cz)
 	return Vector2i(-1, -1)
 

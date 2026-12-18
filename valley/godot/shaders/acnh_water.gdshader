@@ -16,6 +16,8 @@ uniform float time_shade_bias = 0.0;
 uniform float rain_amount : hint_range(0.0, 1.0) = 0.0;
 uniform float rainbow_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float meteor_mix : hint_range(0.0, 1.0) = 0.0;
+uniform bool lake_mode = false;
+uniform bool lake_lily_enabled = false;
 
 // Interactive toybox water ripples (xy = world_xz, z = progress 0..1, w = max_radius_m)
 uniform int player_ripple_count = 0;
@@ -133,20 +135,36 @@ bool solid_bank(ivec2 cell) {
 	return texelFetch(land_cells, cell, 0).g < 0.5;
 }
 
+bool is_beach_cell(ivec2 cell) {
+	ivec2 extent = textureSize(land_cells, 0);
+	if (any(lessThan(cell, ivec2(0))) || any(greaterThanEqual(cell, extent))) return false;
+	vec4 raw = texelFetch(land_cells, cell, 0);
+	if (raw.g >= 0.5) return false;
+	int surf = int(round(raw.r * 255.0 / 28.0));
+	return surf == 5;
+}
+
+float _dist_to_chamfered_quad(vec2 aq, float c_u) {
+	float cut = max(0.0, 0.5 - c_u);
+	float d_top = length(aq - vec2(clamp(aq.x, 0.0, cut), 0.5));
+	float d_right = length(aq - vec2(0.5, clamp(aq.y, 0.0, cut)));
+	float t = clamp(((aq.x - cut) - (aq.y - 0.5)) / max(2.0 * c_u, 0.001), 0.0, 1.0);
+	vec2 p_diag = mix(vec2(cut, 0.5), vec2(0.5, cut), t);
+	float d_diag = length(aq - p_diag);
+	return min(min(d_top, d_right), d_diag);
+}
+
 float bank_distance(vec2 xz) {
 	vec2 grid = (xz - land_origin) / land_step;
 	ivec2 c = ivec2(floor(grid));
 	vec2 f = fract(grid) - 0.5;
-	ivec2 near_dir = ivec2(sign(f));
-	if (near_dir.x == 0) near_dir.x = 1;
-	if (near_dir.y == 0) near_dir.y = 1;
-	vec2 d = (0.5 - abs(f)) * (land_step * 16.0);
-	if (chamfer_banks) {
-		float c_px = chamfer_cut_m * 16.0;
-		float f_px = fillet_cut_m * 16.0;
-		if (solid_bank(c)) {
-			// Water triangle inside a 45-degree chamfered corner OR ocean swash apron overlapping a sloped beach cell!
-			float step_px = land_step * 16.0;
+	float step_px = land_step * 16.0;
+	float c_u = clamp(chamfer_cut_m / max(land_step, 0.001), 0.0, 0.49);
+	float f_u = clamp(fillet_cut_m / max(land_step, 0.001), 0.0, 0.49);
+
+	if (solid_bank(c)) {
+		if (is_beach_cell(c)) {
+			// Ocean swash apron overlapping a sloped coastal beach cell -> continuous negative shore distance
 			bool w_w = !solid_bank(c + ivec2(-1, 0));
 			bool w_e = !solid_bank(c + ivec2(1, 0));
 			bool w_n = !solid_bank(c + ivec2(0, -1));
@@ -163,45 +181,77 @@ float bank_distance(vec2 xz) {
 			if (in_beach_d < 39.5) {
 				return -in_beach_d;
 			}
-			return max(0.0, (c_px - (d.x + d.y)) * 0.70710678);
 		}
-		bool side = solid_bank(c + ivec2(near_dir.x, 0));
-		bool end = solid_bank(c + ivec2(0, near_dir.y));
-		bool diag = solid_bank(c + near_dir);
-		if (side && end) {
-			// Inner concave corner with 45-degree grassy fillet.
-			float d_diag = max(0.0, (d.x + d.y - f_px) * 0.70710678);
-			return min(min(d.x, d.y), d_diag);
+		if (chamfer_banks) {
+			// Water triangle filling a 45-degree chamfered peninsula corner: matches exterior chamfer distance with 0 jump!
+			float d_ch = max(0.0, ((abs(f.x) + abs(f.y)) - (1.0 - c_u)) * 0.70710678);
+			return d_ch * step_px;
 		}
-		if (side && !end) {
-			if (!diag) {
-				// Adjacent land cell has its outer corner chamfered away.
-				return max(d.x, (d.x + max(0.0, c_px - d.y)) * 0.70710678);
-			}
-			return d.x;
-		}
-		if (!side && end) {
-			if (!diag) {
-				return max(d.y, (d.y + max(0.0, c_px - d.x)) * 0.70710678);
-			}
-			return d.y;
-		}
-		if (diag) {
-			// Water cell diagonally outside a 45-degree chamfered peninsula tip.
-			return (d.x + d.y + c_px) * 0.70710678;
-		}
-		return 40.0;
+		return 0.0;
 	}
-	bool side = solid_bank(c + ivec2(near_dir.x, 0));
-	bool end = solid_bank(c + ivec2(0, near_dir.y));
-	float dist = min(side ? d.x : 40.0, end ? d.y : 40.0);
-	if (side && end) {
-		float r = min(15.0, land_step * 7.8);
-		dist = min(dist, r - length(max(vec2(r) - d, vec2(0))));
-	} else if (solid_bank(c + near_dir)) {
-		dist = min(dist, length(d));
+
+	// Continuous 3x3 Euclidean bank distance (capped cleanly at 1.0 tile = step_px -> guaranteed C0 continuous across ALL cell edges & midlines!)
+	float min_d = 1.0;
+	for (int dy = -1; dy <= 1; dy++) {
+		for (int dx = -1; dx <= 1; dx++) {
+			if (dx == 0 && dy == 0) continue;
+			ivec2 nb = c + ivec2(dx, dy);
+			if (!solid_bank(nb)) continue;
+			vec2 q = grid - (vec2(nb) + 0.5);
+			vec2 aq = abs(q);
+			float bd = length(max(aq - vec2(0.5), vec2(0.0)));
+			if (chamfer_banks && !is_beach_cell(nb)) {
+				int sx = (q.x >= 0.0) ? 1 : -1;
+				int sz = (q.y >= 0.0) ? 1 : -1;
+				if (!solid_bank(nb + ivec2(sx, 0)) && !solid_bank(nb + ivec2(0, sz))) {
+					bd = _dist_to_chamfered_quad(aq, c_u);
+				}
+			}
+			min_d = min(min_d, bd);
+		}
 	}
-	return dist;
+
+	if (chamfer_banks) {
+		// Inner 45-degree concave grass fillets inside this water cell (matches _emit_water_cell)
+		bool s_w = solid_bank(c + ivec2(-1, 0)) && !is_beach_cell(c + ivec2(-1, 0));
+		bool s_e = solid_bank(c + ivec2( 1, 0)) && !is_beach_cell(c + ivec2( 1, 0));
+		bool s_n = solid_bank(c + ivec2( 0,-1)) && !is_beach_cell(c + ivec2( 0,-1));
+		bool s_s = solid_bank(c + ivec2( 0, 1)) && !is_beach_cell(c + ivec2( 0, 1));
+		float d_w = 0.5 + f.x;
+		float d_e = 0.5 - f.x;
+		float d_n = 0.5 + f.y;
+		float d_s = 0.5 - f.y;
+		if (s_n && s_w) {
+			if (d_w + d_n <= f_u) min_d = 0.0;
+			else {
+				float tf = clamp((d_w - d_n + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
+				min_d = min(min_d, length(vec2(d_w, d_n) - vec2(f_u * tf, f_u * (1.0 - tf))));
+			}
+		}
+		if (s_n && s_e) {
+			if (d_e + d_n <= f_u) min_d = 0.0;
+			else {
+				float tf = clamp((d_e - d_n + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
+				min_d = min(min_d, length(vec2(d_e, d_n) - vec2(f_u * tf, f_u * (1.0 - tf))));
+			}
+		}
+		if (s_s && s_e) {
+			if (d_e + d_s <= f_u) min_d = 0.0;
+			else {
+				float tf = clamp((d_e - d_s + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
+				min_d = min(min_d, length(vec2(d_e, d_s) - vec2(f_u * tf, f_u * (1.0 - tf))));
+			}
+		}
+		if (s_s && s_w) {
+			if (d_w + d_s <= f_u) min_d = 0.0;
+			else {
+				float tf = clamp((d_w - d_s + f_u) / max(2.0 * f_u, 0.001), 0.0, 1.0);
+				min_d = min(min_d, length(vec2(d_w, d_s) - vec2(f_u * tf, f_u * (1.0 - tf))));
+			}
+		}
+	}
+
+	return min_d * step_px;
 }
 
 vec2 evalWaterRainRipples(vec2 world_xz, float rain_amt, float shore_px, float t_sec) {
@@ -331,19 +381,23 @@ void fragment() {
 		}
 	} else {
 		bool is_ocean = (v_col.g < 0.40);
+		bool is_ocean_surf = is_ocean && !lake_mode;
+		vec3 eff_shallow = lake_mode ? vec3(0.365, 0.685, 0.635) : water_shallow;
+		vec3 eff_deep = lake_mode ? vec3(0.082, 0.345, 0.342) : water_deep;
+		vec3 eff_foam = lake_mode ? vec3(0.905, 0.962, 0.935) : water_foam;
 		vec2 wp = floor(v_world_pos.xz * vec2(16.0, 10.0)) + 0.5;
 		float gravel = vnoise(wp * vec2(0.14, 0.21));
-		float coastWavePx = is_ocean ? (sin(v_world_pos.x * 0.46 + v_world_pos.z * 0.34) * 6.8 + sin(v_world_pos.x * 1.16 - v_world_pos.z * 0.86 + 1.7) * 3.8) : 0.0;
+		float coastWavePx = is_ocean_surf ? (sin(v_world_pos.x * 0.46 + v_world_pos.z * 0.34) * 6.8 + sin(v_world_pos.x * 1.16 - v_world_pos.z * 0.86 + 1.7) * 3.8) : 0.0;
 		float rawBankPx = bank_distance(v_world_pos.xz) + coastWavePx;
-		float shorePx = rawBankPx - (is_ocean ? -7.0 : 1.15) - (is_ocean ? 2.2 : 3.6) * gravel;
-		float depthNorm = clamp(shorePx / (is_ocean ? 36.0 : 18.0), 0.0, 1.0);
+		float shorePx = rawBankPx - (is_ocean_surf ? -7.0 : 1.15) - (is_ocean_surf ? 2.2 : 3.6) * gravel;
+		float depthNorm = clamp(shorePx / (is_ocean_surf ? 28.0 : (lake_mode ? 24.0 : 18.0)), 0.0, 1.0);
 
 		vec2 pW = wp * 0.095;
-		float flowT = TIME * 1.05;
-		float h0 = sin(pW.y * 2.4 - flowT + 1.6 * vnoise(pW * 0.9 - vec2(0.0, flowT * 0.35))) * 0.55
+		float flowT = TIME * (lake_mode ? 0.62 : 1.05);
+		float h0 = (sin(pW.y * 2.4 - flowT + 1.6 * vnoise(pW * 0.9 - vec2(0.0, flowT * 0.35))) * 0.55
 			+ sin(pW.x * 1.9 - pW.y * 1.3 + flowT * 1.40) * 0.30
-			+ sin((pW.x + pW.y) * 3.1 - flowT * 1.85) * 0.15;
-		vec2 slope = vec2(cos(pW.x * 1.9 + flowT), cos(pW.y * 2.4 - flowT)) * 0.42;
+			+ sin((pW.x + pW.y) * 3.1 - flowT * 1.85) * 0.15) * (lake_mode ? 0.68 : 1.0);
+		vec2 slope = vec2(cos(pW.x * 1.9 + flowT), cos(pW.y * 2.4 - flowT)) * (lake_mode ? 0.28 : 0.42);
 
 		vec2 bedPos = wp - slope * (1.6 + 2.2 * depthNorm);
 		vec2 pebGrid = bedPos / 4.8;
@@ -351,46 +405,59 @@ void fragment() {
 		vec2 pebF = (pebGrid - pebId) - (0.22 + 0.56 * hash22(pebId + 4.3));
 		float pebSeed = hash21(pebId + 11.7);
 		float pebR = length(pebF * vec2(1.0, 1.30));
-		vec3 sandCol = mix(vec3(0.68, 0.62, 0.47), vec3(0.83, 0.76, 0.59), vnoise(bedPos * 0.25));
+		vec3 sandCol = lake_mode
+			? mix(vec3(0.42, 0.49, 0.43), vec3(0.58, 0.60, 0.49), vnoise(bedPos * 0.25))
+			: mix(vec3(0.68, 0.62, 0.47), vec3(0.83, 0.76, 0.59), vnoise(bedPos * 0.25));
 		vec3 cobbleCol = mix(vec3(0.45, 0.46, 0.42), vec3(0.66, 0.59, 0.49), pebSeed);
-		float pebMask = (1.0 - smoothstep(0.18, 0.34, pebR)) * smoothstep(0.32, 0.72, pebSeed);
+		float pebMask = (1.0 - smoothstep(0.18, 0.34, pebR)) * smoothstep(lake_mode ? 0.24 : 0.32, 0.72, pebSeed);
 		vec3 bedCol = mix(sandCol, cobbleCol, pebMask);
 
 		float voroCaustic = evalPixelVoronoiCaustics(bedPos, slope, TIME, dive_submerge_mix);
 		float caustic = voroCaustic * mix(1.0 - 0.46 * depthNorm, 0.92, dive_submerge_mix) * (1.0 - night_approx * 0.75) * (1.0 - rain_amount * 0.55);
-		bedCol += mix(vec3(0.24, 0.34, 0.30), vec3(0.32, 0.54, 0.56), dive_submerge_mix) * caustic * 0.68;
+		bedCol += mix(vec3(0.24, 0.34, 0.30), vec3(0.32, 0.54, 0.56), dive_submerge_mix) * caustic * (lake_mode ? 0.48 : 0.68);
 
-		vec3 transmit = exp(-depthNorm * 1.75 * vec3(0.76, 0.22, 0.15));
+		vec3 transmit = exp(-depthNorm * (lake_mode ? 1.55 : 1.75) * vec3(0.76, 0.22, 0.15));
 		if (dive_submerge_mix > 0.005) {
 			transmit = mix(transmit, vec3(0.56, 0.78, 0.90), dive_submerge_mix * 0.64);
 		}
-		vec3 shallowTint = bedCol * vec3(0.84, 0.96, 0.97);
-		vec3 water = mix(water_deep, shallowTint, transmit * 0.78);
+		vec3 shallowTint = bedCol * (lake_mode ? vec3(0.76, 0.95, 0.90) : vec3(0.84, 0.96, 0.97));
+		vec3 water = mix(eff_deep, shallowTint, transmit * 0.78);
 
-		vec3 skyRefl = mix(mix(vec3(0.58, 0.84, 0.97), vec3(0.96, 0.70, 0.50), dusk_approx), vec3(0.20, 0.32, 0.56), night_approx);
-		water = mix(water, skyRefl, clamp(0.18 + 0.24 * smoothstep(-0.3, 0.6, h0), 0.0, 0.55) * 0.45);
+		vec3 skyRefl = mix(mix(lake_mode ? vec3(0.50, 0.79, 0.80) : vec3(0.58, 0.84, 0.97), vec3(0.96, 0.70, 0.50), dusk_approx), vec3(0.20, 0.32, 0.56), night_approx);
+		water = mix(water, skyRefl, clamp(0.18 + 0.24 * smoothstep(-0.3, 0.6, h0), 0.0, 0.55) * (lake_mode ? 0.50 : 0.45));
 		water += vec3(0.05, 0.10, 0.12) * smoothstep(0.32, 0.78, h0 * 0.5 + 0.5) * (1.0 - night_approx * 0.5);
 
-		vec3 basin = autumn_pond ? vec3(0.056, 0.205, 0.197) : vec3(0.046, 0.263, 0.345);
+		vec3 basin = autumn_pond ? vec3(0.056, 0.205, 0.197) : (lake_mode ? vec3(0.042, 0.225, 0.212) : vec3(0.046, 0.263, 0.345));
 		water = mix(water, basin, 0.28 + 0.52 * depthNorm);
 		water *= mix(1.0, 0.77, rain_amount);
+		if (lake_mode && !autumn_pond && shorePx > 1.0 && shorePx < 25.0) {
+			// Calm evergreen shoreline canopy reflection band unique to Lake District waters (smoothly fades out before 32px cap)
+			vec2 lref_uv = wp * vec2(0.042, 0.080) + vec2(h0 * 0.20, 0.0);
+			float pine_canopy = vnoise(lref_uv) * 0.68 + vnoise(lref_uv * 2.5) * 0.32;
+			float pine_band = smoothstep(0.44, 0.68, pine_canopy) * smoothstep(1.0, 4.5, shorePx) * (1.0 - smoothstep(6.0, 23.0, shorePx));
+			water = mix(water, vec3(0.068, 0.242, 0.195), pine_band * 0.44 * (1.0 - 0.5 * rain_amount));
+		}
 		if (autumn_pond) {
 			vec2 ref_uv = wp * vec2(0.048, 0.085) + vec2(h0 * 0.23, 0.0);
 			float canopy = vnoise(ref_uv) * 0.72 + vnoise(ref_uv * 2.7) * 0.28;
-			float ochre = smoothstep(0.47, 0.67, canopy) * (1.0 - smoothstep(5.0, 28.0, shorePx));
+			float ochre = smoothstep(0.47, 0.67, canopy) * (1.0 - smoothstep(5.0, 24.0, shorePx));
 			water = mix(water, vec3(0.74, 0.41, 0.085), ochre * 0.76);
 			vec2 id = floor(wp / vec2(6.0, 4.0));
 			if (hash21(id) > 0.78 && shorePx < 16.0 && length(mod(wp, vec2(6, 4)) - vec2(3, 2)) < 1.28) {
 				water = mix(vec3(0.70, 0.16, 0.025), vec3(1.0, 0.63, 0.12), hash21(id + 2.4));
 			}
 		}
-		if (shorePx > 0.0 && shorePx < 8.0) {
+		float peb_max_d = lake_mode ? 15.0 : 9.5;
+		if (shorePx > 0.0 && shorePx < peb_max_d) {
+			float peb_fade = smoothstep(0.4, 2.8, shorePx) * (1.0 - smoothstep(lake_mode ? 6.5 : 4.5, peb_max_d, shorePx));
 			vec2 rock = floor(wp / vec2(7.0, 5.0));
 			float seed = hash21(rock);
 			vec2 local = mod(wp, vec2(7.0, 5.0)) - vec2(3.5, 2.5);
-			if (seed > 0.57 && length(local * vec2(0.8, 1.3)) < 1.6 + seed * 0.8) {
-				vec3 pebble = mix(vec3(0.10, 0.16, 0.18), vec3(0.57, 0.51, 0.35), seed);
-				water = mix(water, pebble * (local.y < -0.4 ? 1.3 : 0.60), 0.64);
+			if (peb_fade > 0.01 && seed > (lake_mode ? 0.52 : 0.57) && length(local * vec2(0.8, 1.3)) < 1.6 + seed * 0.8) {
+				vec3 pebble = lake_mode
+					? mix(vec3(0.14, 0.22, 0.20), vec3(0.48, 0.50, 0.42), seed)
+					: mix(vec3(0.10, 0.16, 0.18), vec3(0.57, 0.51, 0.35), seed);
+				water = mix(water, pebble * (local.y < -0.4 ? 1.3 : 0.60), (lake_mode ? 0.54 : 0.64) * peb_fade);
 			}
 		}
 		vec2 surface = wp / vec2(16.0, 10.0);
@@ -404,8 +471,8 @@ void fragment() {
 				if (dot(d, d) > 36.0) continue;
 				vec2 mirror = vec2(dot(d, across) + shimmer, dot(d, view_axis) - tree.z + h0 * 0.28);
 				float shade = 1.0 - smoothstep(0.76, 1.04, length(mirror * vec2(1.0, 0.58)) / tree.w);
-				vec3 reflection = autumn_pond ? vec3(0.39, 0.151, 0.04) : vec3(0.019, 0.112, 0.095);
-				water = mix(water, reflection, shade * (0.44 - h0 * 0.25) * (1.0 - 0.5 * rain_amount));
+				vec3 reflection = autumn_pond ? vec3(0.39, 0.151, 0.04) : (lake_mode ? vec3(0.032, 0.158, 0.125) : vec3(0.019, 0.112, 0.095));
+				water = mix(water, reflection, shade * ((lake_mode ? 0.54 : 0.44) - h0 * 0.22) * (1.0 - 0.5 * rain_amount));
 			}
 		}
 		water *= mix(vec3(1.0), vec3(0.72, 0.84, 0.94), valley_cloud(surface));
@@ -436,31 +503,35 @@ void fragment() {
 				if (q.y > 0.6) water *= 0.6;
 				on_float_flora = true;
 			}
-			if (shorePx > 1.5) {
-				vec2 span = vec2(17.0, 12.0);
-				vec2 pad_id = floor(wp / span);
-				vec2 centre = floor((pad_id + 0.40 + hash22(pad_id) * 0.20) * span);
-				float seed = hash21(pad_id + vec2(1.0, 7.4));
-				if (seed > 0.72 && bank_distance(centre / vec2(16.0, 10.0)) > 10.0) {
-					vec2 local = wp - centre;
-					vec2 uv = local * vec2(1.0, 1.55);
-					float r = length(uv);
-					float size = 4.4 + 1.8 * hash21(pad_id);
-					if (r < size + 0.7 && uv.y > 0.0) water *= 0.55;
-					if (r < size && !(uv.x > 0.0 && abs(uv.y) < uv.x * 0.36)) {
-						water = uv.y < -size + 1.6 ? vec3(0.55, 0.65, 0.24) : vec3(0.135, 0.30, 0.105);
+		}
+		if ((autumn_pond || lake_lily_enabled) && shorePx > 1.5) {
+			vec2 span = lake_mode ? vec2(21.0, 15.0) : vec2(17.0, 12.0);
+			vec2 pad_id = floor(wp / span);
+			vec2 centre = floor((pad_id + 0.40 + hash22(pad_id) * 0.20) * span);
+			float seed = hash21(pad_id + vec2(1.0, 7.4));
+			float pad_thresh = lake_mode ? 0.77 : 0.72;
+			float bank_min = lake_mode ? 7.0 : 10.0;
+			float c_bank = bank_distance(centre / vec2(16.0, 10.0));
+			bool pad_in_band = (c_bank > bank_min) && (!lake_mode || c_bank < 30.5 || seed > 0.93);
+			if (seed > pad_thresh && pad_in_band) {
+				vec2 local = wp - centre;
+				vec2 uv = local * vec2(1.0, 1.55);
+				float r = length(uv);
+				float size = 4.4 + 1.8 * hash21(pad_id);
+				if (r < size + 0.7 && uv.y > 0.0) water *= 0.55;
+				if (r < size && !(uv.x > 0.0 && abs(uv.y) < uv.x * 0.36)) {
+					water = uv.y < -size + 1.6 ? vec3(0.52, 0.68, 0.26) : vec3(0.145, 0.34, 0.145);
+					on_float_flora = true;
+				}
+				if (seed > 0.89) {
+					vec2 petal = abs(local + vec2(1.0, 2.0));
+					if (petal.x + petal.y < 4.0) {
+						water = vec3(0.95, 0.62, 0.64);
 						on_float_flora = true;
 					}
-					if (seed > 0.88) {
-						vec2 petal = abs(local + vec2(1.0, 2.0));
-						if (petal.x + petal.y < 4.0) {
-							water = vec3(0.94, 0.56, 0.57);
-							on_float_flora = true;
-						}
-						if (max(petal.x, petal.y) < 2.0) {
-							water = vec3(1.0, 0.92, 0.68);
-							on_float_flora = true;
-						}
+					if (max(petal.x, petal.y) < 2.0) {
+						water = vec3(1.0, 0.93, 0.70);
+						on_float_flora = true;
 					}
 				}
 			}
@@ -604,9 +675,9 @@ void fragment() {
 			water = mix(water, glintCol, 0.86);
 		}
 
-		if (is_ocean) {
+		if (is_ocean_surf) {
 			// Painterly Multi-Zone Ocean Beach Swash: warm wet golden sand -> frothy lacy surf -> crystal mint shallow shoal -> turquoise sea!
-			float shoalMix = 1.0 - smoothstep(0.0, 34.0, shorePx);
+			float shoalMix = 1.0 - smoothstep(0.0, 29.0, shorePx);
 			float veryShallow = 1.0 - smoothstep(-2.0, 12.0, shorePx);
 			vec3 wetBeachSand = mix(vec3(0.735, 0.628, 0.468), vec3(0.865, 0.778, 0.605), vnoise(wp * 0.16));
 			vec3 crystalAqua  = mix(vec3(0.615, 0.895, 0.885), water_shallow, 0.38);
@@ -643,9 +714,11 @@ void fragment() {
 				: 0.0;
 			float cells = (foamBand > 0.005) ? foamBubbleWalls(wp * 0.24 + vec2(0.0, excursion * 0.32)) : 1.0;
 			float foamAmt = clamp(lip * 0.88 + foamBand * (1.0 - smoothstep(0.08, 0.26, cells)) * 0.68, 0.0, 1.0);
-			vec3 bankShoal = mix(vec3(0.46, 0.56, 0.48), vec3(0.68, 0.64, 0.50), gravel);
-			float rim = smoothstep(0.34, 0.66, foamAmt) * (autumn_pond ? 0.24 : 0.52);
-			col = mix(mix(bankShoal, water_shallow, 0.45), mix(water, water_foam, rim), smoothstep(-0.9, 1.1, shorePx));
+			vec3 bankShoal = lake_mode
+				? mix(vec3(0.36, 0.48, 0.42), vec3(0.54, 0.56, 0.46), gravel)
+				: mix(vec3(0.46, 0.56, 0.48), vec3(0.68, 0.64, 0.50), gravel);
+			float rim = smoothstep(0.34, 0.66, foamAmt) * (autumn_pond ? 0.24 : (lake_mode ? 0.32 : 0.52));
+			col = mix(mix(bankShoal, eff_shallow, 0.45), mix(water, eff_foam, rim), smoothstep(-0.9, 1.1, shorePx));
 		}
 	}
 

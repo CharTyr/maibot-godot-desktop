@@ -36,14 +36,14 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"room_id": "main",
 			"style": "camp_tent",
 			"title_zh": "我的露营帐篷",
-			"width_m": 9.6,
-			"depth_m": 7.4,
-			"wall_height_m": 4.4,
+			"width_m": 10.4,
+			"depth_m": 8.0,
+			"wall_height_m": 5.0,
 			"door_x": 0.0,
 			"front_exit": true,
 			"theme": "oak_warm",
-			"camera_ortho_h": 11.4,
-			"camera_zoom": 0.75,
+			"camera_ortho_h": 12.2,
+			"camera_zoom": 0.85,
 			"camera_peek_limit": 12.0,
 			"editable": true,
 			"windows": [],
@@ -52,10 +52,10 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 
 	# Player House (Stages 1..7) — 6 Spacious Enterable Rooms!
 	if site_id == "home:player":
-		var w_m := 12.4
-		var d_m := 9.2
-		var wh_m := 5.2
-		var ortho_h := 14.0
+		var w_m := 13.0
+		var d_m := 9.6
+		var wh_m := 5.7
+		var ortho_h := 14.6
 		var cam_zoom := 1.0
 		var links: Array[Dictionary] = []
 		var front_exit := (room_id == "main")
@@ -65,11 +65,11 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 
 		if room_id == "main":
 			if home_stage >= 2:
-				w_m = 15.6; d_m = 11.2; wh_m = 5.5; ortho_h = 16.4; cam_zoom = 1.0
+				w_m = 16.0; d_m = 11.6; wh_m = 6.0; ortho_h = 16.8; cam_zoom = 1.0
 			front_wing = {"min_x": -2.2, "max_x": 2.2, "depth_m": 1.4}
 			windows = [
-				{"wall": "back", "offset": -w_m * 0.28, "y": 2.55},
-				{"wall": "back", "offset": w_m * 0.28, "y": 2.55},
+				{"wall": "back", "offset": -w_m * 0.28, "y": 2.82},
+				{"wall": "back", "offset": w_m * 0.28, "y": 2.82},
 			]
 			if unlocked.has("back"):
 				links.append({"target_room": "back", "label": "后室", "rect": Rect2(-1.1, -d_m * 0.5, 2.2, 1.0), "entry": "south"})
@@ -84,26 +84,26 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			if unlocked.has("basement"):
 				links.append({"target_room": "basement", "label": "地下室", "rect": Rect2(-w_m * 0.5 + 0.2, -d_m * 0.5, 1.8, 1.2), "entry": "stairs"})
 		elif room_id == "back":
-			w_m = 12.0; d_m = 9.0; wh_m = 5.1; ortho_h = 13.6; cam_zoom = 1.0
+			w_m = 12.6; d_m = 9.4; wh_m = 5.6; ortho_h = 14.2; cam_zoom = 1.0
 			front_exit = true
-			windows = [{"wall": "back", "offset": 0.0, "y": 2.55}]
+			windows = [{"wall": "back", "offset": 0.0, "y": 2.82}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-1.2, d_m * 0.5 - 1.1, 2.4, 1.1), "entry": "north"})
 		elif room_id == "left":
-			w_m = 12.0; d_m = 9.0; wh_m = 5.1; ortho_h = 13.6; cam_zoom = 1.0
+			w_m = 12.6; d_m = 9.4; wh_m = 5.6; ortho_h = 14.2; cam_zoom = 1.0
 			side_doors["right"] = {"target": "main"}
-			windows = [{"wall": "back", "offset": -2.4, "y": 2.55}, {"wall": "back", "offset": 2.4, "y": 2.55}]
+			windows = [{"wall": "back", "offset": -2.4, "y": 2.82}, {"wall": "back", "offset": 2.4, "y": 2.82}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(w_m * 0.5 - 1.0, -0.6, 1.0, 2.0), "entry": "west"})
 		elif room_id == "right":
-			w_m = 12.0; d_m = 9.0; wh_m = 5.1; ortho_h = 13.6; cam_zoom = 1.0
+			w_m = 12.6; d_m = 9.4; wh_m = 5.6; ortho_h = 14.2; cam_zoom = 1.0
 			side_doors["left"] = {"target": "main"}
-			windows = [{"wall": "back", "offset": -2.4, "y": 2.55}, {"wall": "back", "offset": 2.4, "y": 2.55}]
+			windows = [{"wall": "back", "offset": -2.4, "y": 2.82}, {"wall": "back", "offset": 2.4, "y": 2.82}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-w_m * 0.5, -0.6, 1.0, 2.0), "entry": "east"})
 		elif room_id == "upstairs":
-			w_m = 15.6; d_m = 10.4; wh_m = 5.4; ortho_h = 15.8; cam_zoom = 1.0
-			windows = [{"wall": "back", "offset": -3.8, "y": 2.65}, {"wall": "back", "offset": 3.8, "y": 2.65}]
+			w_m = 16.0; d_m = 10.8; wh_m = 5.9; ortho_h = 16.2; cam_zoom = 1.0
+			windows = [{"wall": "back", "offset": -3.8, "y": 2.90}, {"wall": "back", "offset": 3.8, "y": 2.90}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(w_m * 0.5 - 2.0, -d_m * 0.5, 1.8, 1.2), "entry": "upstairs"})
 		elif room_id == "basement":
-			w_m = 15.6; d_m = 10.4; wh_m = 5.2; ortho_h = 15.8; cam_zoom = 1.0
+			w_m = 16.0; d_m = 10.8; wh_m = 5.6; ortho_h = 16.2; cam_zoom = 1.0
 			windows = [] # Cozy candle-lit cellar!
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-w_m * 0.5 + 0.2, -d_m * 0.5, 1.8, 1.2), "entry": "basement"})
 
@@ -217,9 +217,9 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"links": [],
 		}
 
-	# Generic Villager / Facility room fallback (spacious 11.6m x 8.6m x 5.0m!)
-	var fw_m := maxf(11.6, float(ctx.get("width_m", 11.6)))
-	var fd_m := maxf(8.6, float(ctx.get("depth_m", 8.6)))
+	# Generic Villager / Facility room fallback (spacious 12.4m x 9.0m x 5.5m!)
+	var fw_m := maxf(12.4, float(ctx.get("width_m", 12.4)))
+	var fd_m := maxf(9.0, float(ctx.get("depth_m", 9.0)))
 	return {
 		"site_id": site_id,
 		"room_id": room_id,
@@ -227,15 +227,15 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		"title_zh": String(ctx.get("title_zh", "岛屿室内")),
 		"width_m": fw_m,
 		"depth_m": fd_m,
-		"wall_height_m": maxf(5.0, float(ctx.get("wall_height_m", 5.0))),
+		"wall_height_m": maxf(5.5, float(ctx.get("wall_height_m", 5.5))),
 		"door_x": 0.0,
 		"front_exit": true,
 		"theme": String(ctx.get("theme", "oak_warm")),
-		"camera_ortho_h": 13.2,
+		"camera_ortho_h": 13.8,
 		"camera_zoom": 1.0,
 		"camera_peek_limit": 14.0,
 		"editable": bool(ctx.get("editable", false)),
-		"windows": [{"wall": "back", "offset": 0.0, "y": 2.55}],
+		"windows": [{"wall": "back", "offset": 0.0, "y": 2.82}],
 		"links": [],
 	}
 

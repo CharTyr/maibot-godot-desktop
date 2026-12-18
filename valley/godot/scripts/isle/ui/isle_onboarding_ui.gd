@@ -22,6 +22,7 @@ signal checkin_opened()
 signal checkin_closed()
 signal naming_opened()
 signal hemisphere_preview_changed(hemisphere: String)
+signal region_preview_changed(is_lake: bool, layout_idx: int)
 
 const SEASON_META: Dictionary = {
 	"spring": {"tag": "春季", "icon": "sakura"},
@@ -38,6 +39,8 @@ var step: int = 0
 var chosen_name: String = "麦麦"
 var chosen_preset: String = "clover"
 var chosen_hemisphere: String = "north"
+var chosen_lake := false
+var _region_btn: MBtn
 var chosen_layout: int = 0
 var chosen_birth_month: int = 5
 var chosen_birth_day: int = 1
@@ -94,6 +97,16 @@ func _ready() -> void:
 	)
 	add_child(_name_edit)
 
+	_region_btn = MBtn.new("map", "海岛", "mint", Vector2(96, 34), false, "切换地貌")
+	_region_btn.pressed.connect(func() -> void:
+		chosen_lake = not chosen_lake
+		_region_btn.display_label = "湖区 ↔" if chosen_lake else "海岛 ↔"
+		_region_btn.queue_redraw()
+		_build_candidate_minimaps()
+		region_preview_changed.emit(chosen_lake, chosen_layout)
+		queue_redraw()
+	)
+	add_child(_region_btn)
 	_back_btn = MBtn.new("chevron_left", "上一步", "normal", Vector2(96, 34), false, "上一步")
 	_back_btn.pressed.connect(_on_back)
 	add_child(_back_btn)
@@ -114,7 +127,7 @@ func _build_candidate_minimaps() -> void:
 	_minimap_hemi = chosen_hemisphere
 	for i in range(4):
 		var tm := IsleTileMapScript.new()
-		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "晴风岛")
+		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "晴风岛", chosen_lake)
 		_candidate_texs.append(IsleMapModalScript.render_tile_map_texture(tm))
 
 
@@ -240,6 +253,10 @@ func get_layout_audit() -> Dictionary:
 	var vp := Rect2(Vector2.ZERO, size)
 	var rects: Array[Rect2] = [_card_rect, Rect2(_next_btn.position, _next_btn.size)]
 	var interactive: Array[Rect2] = [Rect2(_next_btn.position, _next_btn.size)]
+	if _region_btn.visible:
+		var region_rect := Rect2(_region_btn.position, _region_btn.size)
+		rects.append(region_rect)
+		interactive.append(region_rect)
 	if _back_btn.visible:
 		var br := Rect2(_back_btn.position, _back_btn.size)
 		rects.append(br)
@@ -385,11 +402,15 @@ func _sync_controls() -> void:
 
 	var back_w := 92.0 if _is_compact else 104.0
 	var next_w := 108.0 if _is_compact else 122.0
+	_region_btn.visible = mode == "checkin" and step == 2
+	_region_btn.display_label = "湖区 ↔" if chosen_lake else "海岛 ↔"
+	_region_btn.set_key_size(Vector2(92, btn_h))
+	_region_btn.position = Vector2(roundf(cx + (cw - 92) * 0.5), btn_y)
 	_back_btn.visible = (mode == "checkin" and step > 0)
 	_back_btn.set_key_size(Vector2(back_w, btn_h))
 	_back_btn.position = Vector2(roundf(cx + pad), btn_y)
 
-	_next_btn.display_label = "定下岛名" if mode == "naming" else ("启程登岛" if step == 3 else "下一步")
+	_next_btn.display_label = "定下岛名" if mode == "naming" else ("启程" if step == 3 else "下一步")
 	_next_btn.icon_name = "check" if (mode == "naming" or step == 3) else "chevron_right"
 	_next_btn.set_key_size(Vector2(next_w, btn_h))
 	_next_btn.position = Vector2(roundf(cx + cw - pad - next_w), btn_y)
@@ -484,7 +505,9 @@ func _gui_input(event: InputEvent) -> void:
 							chosen_hemisphere = next_hemi
 							hemisphere_preview_changed.emit(chosen_hemisphere)
 					elif mode == "checkin" and step == 2:
-						chosen_layout = i
+						if chosen_layout != i:
+							chosen_layout = i
+							region_preview_changed.emit(chosen_lake, chosen_layout)
 					queue_redraw()
 					accept_event()
 					return
@@ -532,7 +555,7 @@ func _draw() -> void:
 	var t_ic := M.get_duotone_icon("ticket" if mode == "checkin" else "fire", 12, false)
 	if t_ic != null:
 		draw_texture(t_ic, Vector2(roundf(cx + pad), roundf(cy + (hdr_band_h - 12.0) * 0.5)))
-	var title := "登岛船票" if mode == "checkin" else "海岛命名"
+	var title := "出发船票" if mode == "checkin" else "海岛命名"
 	var title_fsz := 12 if _is_compact else 15
 	M.draw_text(self, f, Vector2(roundf(cx + pad + 20.0), M.text_baseline_y(cy, hdr_band_h, title_fsz)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_fsz, M.COL_INK_DEEP, not _is_compact)
 
@@ -656,6 +679,8 @@ func _draw() -> void:
 				var tx := roundf(map_frame.end.x + 12.0)
 				var tw_avail := face.end.x - tx - 10.0
 				var lnm := String((layouts[i] as Dictionary).get("name", "海岛 %d" % (i + 1))) if i < layouts.size() else ("海岛 %d" % (i + 1))
+				if chosen_lake:
+					lnm = IsleIslandGenScript.LAKE_NAMES[i]
 				var stack_h := 36.0
 				var sy0 := roundf(face.position.y + (face.size.y - stack_h) * 0.5)
 				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0, 16.0, 12)), "#%d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
@@ -702,7 +727,7 @@ func _draw() -> void:
 			{"icon": "passport", "label": "旅客", "val": chosen_name},
 			{"icon": "gift", "label": "生日", "val": "%d月%d日" % [chosen_birth_month, chosen_birth_day]},
 			{"icon": String(sinfo["icon"]), "label": "季节", "val": "%s · %d月%s" % [hemi_zh, cur_m, String(sinfo["tag"])]},
-			{"icon": "map", "label": "海岛", "val": lnm},
+			{"icon": "map", "label": "湖区" if chosen_lake else "海岛", "val": IsleIslandGenScript.LAKE_NAMES[chosen_layout] if chosen_lake else lnm},
 			{"icon": "tent", "label": "行装", "val": "露营帐篷"},
 		]
 		var rh := floorf((sh - 16.0) / float(summary_rows.size()))

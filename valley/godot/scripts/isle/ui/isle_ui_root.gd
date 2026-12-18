@@ -56,6 +56,7 @@ signal checkin_completed(player_name: String, preset_id: String, hemisphere: Str
 signal checkin_opened()
 signal checkin_closed()
 signal checkin_hemisphere_changed(hemisphere: String)
+signal checkin_region_changed(is_lake: bool, layout_idx: int)
 signal island_named(chosen_name: String)
 signal tool_ring_slot_chosen(ring_idx: int)
 signal tool_unequip_requested()
@@ -596,6 +597,9 @@ func _ensure_built() -> void:
 	)
 	onboarding_ui.hemisphere_preview_changed.connect(func(hm: String) -> void:
 		checkin_hemisphere_changed.emit(hm)
+	)
+	onboarding_ui.region_preview_changed.connect(func(is_lk: bool, l_idx: int) -> void:
+		checkin_region_changed.emit(is_lk, l_idx)
 	)
 	onboarding_ui.island_named.connect(func(nm: String) -> void:
 		_sync_hud_modal_flags()

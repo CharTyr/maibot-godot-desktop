@@ -25,6 +25,8 @@ func rebuild(p_tile_map: IsleTileMapScript, p_tile_nav: IsleTileNavScript = null
 	if tile_map == null:
 		return
 	built_revision = tile_map.terrain_revision
+	if tile_map.is_lake():
+		return
 	var airport_c := tile_map.get_airport_tile()
 	var pier_r := Rect2i(-100, -100, 0, 0)
 	if tile_map.landmarks.has("pier_cell"):

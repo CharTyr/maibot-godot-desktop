@@ -877,6 +877,63 @@
       },
       "chef_pack": false,
       "cafe_exclusive": true
+    },
+    {
+      "id": "diy_cook_pine_mushroom_potage",
+      "name": "松茸奶油浓汤",
+      "output": "dish_pine_mushroom_potage",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "forage_pine_mushroom": 1,
+        "food_flour": 1
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_wild_berry_tart",
+      "name": "山林野莓派",
+      "output": "dish_wild_berry_tart",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "forage_wild_berry": 2,
+        "food_flour": 1,
+        "food_sugar": 1
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_grilled_lake_trout",
+      "name": "炭烤湖红点鲑",
+      "output": "dish_grilled_lake_trout",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "fish_lake_trout": 1,
+        "forage_chanterelle": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "diy_cook_acorn_herb_tea",
+      "name": "橡果暖茶",
+      "output": "dish_acorn_herb_tea",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "forage_acorn": 2,
+        "weed_clump": 2
+      },
+      "chef_pack": true
     }
   ],
   "gyroids": {
@@ -3183,6 +3240,94 @@
         "furniture",
         "dish",
         "edible"
+      ]
+    },
+    "dish_pine_mushroom_potage": {
+      "id": "dish_pine_mushroom_potage",
+      "name": "松茸奶油浓汤",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 2620,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#D8B074",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "lake"
+      ]
+    },
+    "dish_wild_berry_tart": {
+      "id": "dish_wild_berry_tart",
+      "name": "山林野莓派",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 3120,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#B84C72",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "lake"
+      ]
+    },
+    "dish_grilled_lake_trout": {
+      "id": "dish_grilled_lake_trout",
+      "name": "炭烤湖红点鲑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 4160,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#C87846",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "lake"
+      ]
+    },
+    "dish_acorn_herb_tea": {
+      "id": "dish_acorn_herb_tea",
+      "name": "橡果暖茶",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 560,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#8E6846",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible",
+        "lake"
       ]
     },
     "gyroid_fragment": {

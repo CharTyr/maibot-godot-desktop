@@ -11,9 +11,9 @@ uniform sampler2D depth_tex : hint_depth_texture, filter_nearest;
 
 uniform vec3 outline_color : source_color = vec3(0.2588, 0.1647, 0.1765);
 uniform float depth_threshold = 0.42;
-uniform float normal_threshold = 0.56;
-uniform float relief_highlight = 0.082;
-uniform float cavity_ao_strength : hint_range(0.0, 1.5) = 1.0;
+uniform float normal_threshold = 0.72;
+uniform float relief_highlight = 0.072;
+uniform float cavity_ao_strength : hint_range(0.0, 1.5) = 0.88;
 
 uniform float mist_far_strength : hint_range(0.0, 1.0) = 0.0;
 uniform float mist_basin_strength : hint_range(0.0, 1.0) = 0.0;
@@ -357,10 +357,10 @@ void fragment() {
 			cav *= cavity_ao_strength * 1.42;
 		}
 
-		if (cav > 0.58) {
-			final_col = base_col * vec3(0.79, 0.80, 0.88);
-		} else if (cav > 0.22) {
-			final_col = base_col * vec3(0.89, 0.90, 0.95);
+		if (cav > 0.68) {
+			final_col = base_col * vec3(0.84, 0.85, 0.91);
+		} else if (cav > 0.30) {
+			final_col = base_col * vec3(0.92, 0.93, 0.96);
 		} else if (is_inner_crease) {
 			float luma = dot(base_col, vec3(0.299, 0.587, 0.114));
 			float sun_facing = clamp(n_c.y * 0.65 - n_c.x * 0.35 + 0.32, 0.22, 1.12);

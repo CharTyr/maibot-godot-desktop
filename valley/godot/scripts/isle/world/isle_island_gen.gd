@@ -19,7 +19,10 @@ const FRUITS := ["apple", "orange", "peach", "pear", "cherry"]
 const FLOWERS := ["cosmos", "tulip", "rose", "lily", "hyacinth", "pansy", "mum", "windflower"]
 
 
-static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout_idx: int = 0, hemisphere: String = "north", island_name: String = "晴风岛") -> Dictionary:
+const LAKE_NAMES := ["松岚湖", "双溪湖", "枫林湖", "月湾湖"]
+
+
+static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout_idx: int = 0, hemisphere: String = "north", island_name: String = "晴风岛", lake: bool = false) -> Dictionary:
 	tile_map.clear()
 	var clean_layout: int = posmod(layout_idx, 4)
 	var rng: RandomNumberGenerator = IsleRngScript.stream(world_seed, "island_gen", clean_layout)
@@ -31,6 +34,9 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 
 	var W: int = IsleTileMapScript.WIDTH  # 112
 	var H: int = IsleTileMapScript.HEIGHT # 96
+
+	if lake:
+		return _generate_lake_district(tile_map, rng, clean_layout)
 
 	# 1. Base ocean -> sandy beach rim -> main L1 grass body (x: 10..101, z: 10..85)
 	for cz in range(H):
@@ -110,31 +116,15 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 	var pier_east: bool = (clean_layout % 2 == 0)
 	var pier_cz: int = 66
 	var pier_cx: int = (W - 10) if pier_east else 8
-	for dx in range(5):
+	for dx in range(0 if lake else 5):
 		var tx := (pier_cx + dx) if pier_east else (pier_cx - dx)
 		if IsleTileMapScript.in_bounds(tx, pier_cz):
 			tile_map.set_ground(tx, pier_cz, IsleTileMapScript.Ground.AIRPORT_DOCK)
 			tile_map.set_height(tx, pier_cz, 0)
 			tile_map.set_path(tx, pier_cz, IsleTileMapScript.PathKind.WOOD)
 
-	# 6. Place 1 natural initial stone incline connecting L1 -> L2 near the central cliff
-	var ramp_placed := false
-	for scan_x in range(44, 72):
-		for scan_z in range(28, 48):
-			if tile_map.get_height(scan_x, scan_z) == 1 and tile_map.get_height(scan_x, scan_z - 1) == 2:
-				if not tile_map.is_water_cell(scan_x, scan_z) and not tile_map.is_water_cell(scan_x, scan_z - 1):
-					if not tile_map.is_water_cell(scan_x, scan_z + 1) and tile_map.get_height(scan_x, scan_z + 1) == 1:
-						tile_map.set_ramp(scan_x, scan_z, "north", "natural_dirt_ramp")
-						ramp_placed = true
-						break
-		if ramp_placed:
-			break
-
-	# 7. Place 1 starter wooden log bridge over a river crossing near plaza so initial island is fun to explore
-	_place_starter_bridge(tile_map, plaza_cx, plaza_cz)
-
 	# 8. Populate 6 natural mineral rocks + starter trees (native fruit, hardwood, cedar) + wildflowers + weeds
-	_populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz)
+	_populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, lake)
 
 	var spawn_tile := Vector2i(plaza_cx + 2, plaza_cz + 5)
 	tile_map.landmarks = {
@@ -150,6 +140,264 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 	}
 	tile_map.terrain_revision += 1
 	return tile_map.landmarks
+
+
+static func _lake_shore_z(cx: int, clean_layout: int) -> int:
+	## Computes organic southern lake shoreline Z for each of the 4 distinct Lake District archetypes.
+	var fx := float(cx)
+	var base_z := 84.0
+	match clean_layout:
+		0: # 松岚湖: Twin rocky pine headlands (x~28, x~82) embracing a calm central bay
+			var headland_w := exp(-pow((fx - 29.0) / 8.5, 2.0)) * 3.4
+			var headland_e := exp(-pow((fx - 83.0) / 8.5, 2.0)) * 3.2
+			var mid_cove := -exp(-pow((fx - 56.0) / 14.0, 2.0)) * 1.4
+			base_z = 83.5 + headland_w + headland_e + mid_cove + sin(fx * 0.17) * 1.1
+		1: # 双溪湖: Broad serene delta lakefront with gentle creek-mouth indentations
+			var mouth_w := -exp(-pow((fx - 32.0) / 6.0, 2.0)) * 2.2
+			var mouth_e := -exp(-pow((fx - 80.0) / 6.0, 2.0)) * 2.2
+			base_z = 84.5 + mouth_w + mouth_e + cos(fx * 0.14 + 0.8) * 1.3
+		2: # 枫林湖: Undulating alpine valley bay with dramatic western bluff & eastern cove
+			var bluff_w := exp(-pow((fx - 34.0) / 11.0, 2.0)) * 2.8
+			var cove_e := -exp(-pow((fx - 76.0) / 10.5, 2.0)) * 2.8
+			base_z = 84.0 + bluff_w + cove_e + sin(fx * 0.19 + 1.5) * 1.2
+		_: # 月湾湖: Deep crescent inland bays wrapping northward on BOTH flanks of the boathouse peninsula!
+			var bay_w := -exp(-pow((fx - 33.0) / 10.5, 2.0)) * 9.5
+			var bay_e := -exp(-pow((fx - 79.0) / 10.5, 2.0)) * 8.8
+			var penin := exp(-pow((fx - 55.0) / 7.2, 2.0)) * 2.2
+			base_z = 83.0 + bay_w + bay_e + penin + sin(fx * 0.15) * 0.9
+	# Keep central boathouse landing zone (x=49..61) cleanly aligned with airport_cz=86
+	var dock_blend := exp(-pow((fx - 55.0) / 6.0, 2.0))
+	var z_out := lerpf(base_z, 85.0, dock_blend * 0.88)
+	return clampi(int(round(z_out)), 73, 87)
+
+
+static func _generate_lake_district(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, clean_layout: int) -> Dictionary:
+	## Dedicated Lake District generator (v2):
+	## - Three organic stepped pine-mountain ridges (W/N/E, strictly L3 on borders)
+	## - Four unmistakable southern lake bays (mossy ROCK_SHORE + grassy waterfronts, zero tropical sand strip)
+	## - Distinct alpine creeks, waterfalls, woodland tarns, scenic cedar fishing jetty & mossy forest stumps.
+	var W: int = IsleTileMapScript.WIDTH  # 112
+	var H: int = IsleTileMapScript.HEIGHT # 96
+
+	# 1. Base lake expanse + organic shoreline + stepped W/N/E mountain valley ridges
+	for cz in range(H):
+		for cx in range(W):
+			var sz := _lake_shore_z(cx, clean_layout)
+			# Ensure southern lake open water (and contract cells (50,93)/(50,94)) always stay calm Ground.SEA
+			if cz > sz or cz >= 89:
+				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.SEA)
+				tile_map.set_height(cx, cz, 0)
+				continue
+
+			var edge := mini(cz, mini(cx, W - 1 - cx))
+			var ridge_spur := int(round(sin(float(cx) * 0.15 + float(cz) * 0.17 + float(clean_layout) * 1.4) * 2.3 + cos(float(cx) * 0.08 - float(cz) * 0.11) * 1.4))
+			var l3_lim := maxi(7, 10 + ridge_spur)
+			var l2_lim := l3_lim + 5 + int(round(sin(float(cx) * 0.11 - float(cz) * 0.13 + float(clean_layout)) * 1.5))
+
+			if edge < l3_lim and cz < sz - 2:
+				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
+				tile_map.set_height(cx, cz, 3)
+			elif edge < l2_lim and cz < sz - 1:
+				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
+				tile_map.set_height(cx, cz, 2)
+			elif cz >= sz - 1:
+				# Mossy pebble/stone bank alternating naturally with grassy lakeside slopes (zero tropical beach!)
+				var bank_n := sin(float(cx) * 0.27 + float(clean_layout) * 1.9) + cos(float(cx) * 0.11) * 0.6
+				var near_boathouse := absi(cx - 55) <= 6
+				if near_boathouse or bank_n > -0.25 or cz == sz:
+					tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.ROCK_SHORE)
+					tile_map.set_height(cx, cz, 0)
+				else:
+					tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
+					tile_map.set_height(cx, cz, 1)
+			else:
+				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
+				tile_map.set_height(cx, cz, 1)
+
+	# Guarantee outer boundary shoulders cleanly meet the southern lake with mossy rocky cliffs
+	for cx in range(W):
+		var edge_x := mini(cx, W - 1 - cx)
+		if edge_x < 12:
+			var sz_e := _lake_shore_z(cx, clean_layout)
+			for cz in range(maxi(0, sz_e - 3), mini(H, sz_e + 1)):
+				if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.SEA:
+					tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.ROCK_SHORE if cz >= sz_e - 1 else IsleTileMapScript.Ground.GRASS)
+					tile_map.set_height(cx, cz, 0 if cz >= sz_e - 1 else (2 if edge_x < 9 else 1))
+
+	# 2. Layout-specific inner alpine plateaus & terraces
+	_carve_lake_terraces(tile_map, clean_layout)
+
+	# 3. Layout-specific mountain creeks, waterfalls & woodland tarns
+	var mouths: Array = _carve_lake_waters(tile_map, clean_layout)
+
+	# 4. Stamp central Lakeside Town Plaza (6x5 tiles on flat L1)
+	var plaza_cx: int = 53 if (clean_layout % 2 == 0) else 50
+	var plaza_cz: int = 56 if (clean_layout != 3) else 52
+	for dz in range(5):
+		for dx in range(6):
+			var tx := plaza_cx + dx
+			var tz := plaza_cz + dz
+			tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.PLAZA)
+			tile_map.set_height(tx, tz, 1)
+			tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.STONE)
+
+	# 5. Stamp Lakeside Boathouse Ferry Dock at (55, 86) — preserves airport_tile & is_gatehouse_cell contracts!
+	var airport_cx: int = 55
+	var airport_cz: int = H - 10 # 86
+	# Ensure walkable stone/grass landing apron flanking the boathouse gatehouse (x=50..60, z=80..85)
+	for tz in range(80, airport_cz):
+		for tx in range(airport_cx - 5, airport_cx + 6):
+			if IsleTileMapScript.in_bounds(tx, tz):
+				if tz >= 83:
+					tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.ROCK_SHORE)
+					tile_map.set_height(tx, tz, 0)
+				else:
+					tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.GRASS)
+					tile_map.set_height(tx, tz, 1)
+	for dz in range(4):
+		for dx in range(-2, 3):
+			var tx := airport_cx + dx
+			var tz := airport_cz + dz
+			if IsleTileMapScript.in_bounds(tx, tz):
+				tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.AIRPORT_DOCK)
+				tile_map.set_height(tx, tz, 0)
+				tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.WOOD)
+
+	# Welcoming forest gravel/dirt trail from boathouse up to plaza (routing cleanly around gatehouse!)
+	for tz in range(plaza_cz + 5, 83):
+		for dx in range(0, 2):
+			var tx := airport_cx + dx - 1
+			if tile_map.get_ground(tx, tz) == IsleTileMapScript.Ground.GRASS:
+				tile_map.set_path(tx, tz, IsleTileMapScript.PathKind.DIRT)
+
+	# Scenic Lakeside Cedar Fishing Jetty jutting into the calm bay
+	var jetty_cx: int = 75 if (clean_layout % 2 == 0) else 37
+	var jetty_sz := _lake_shore_z(jetty_cx, clean_layout)
+	var jetty_cz: int = jetty_sz + 1
+	for dz in range(3):
+		var tz := jetty_cz + dz
+		if IsleTileMapScript.in_bounds(jetty_cx, tz) and tz < 89:
+			tile_map.set_ground(jetty_cx, tz, IsleTileMapScript.Ground.AIRPORT_DOCK)
+			tile_map.set_height(jetty_cx, tz, 0)
+			tile_map.set_path(jetty_cx, tz, IsleTileMapScript.PathKind.WOOD)
+
+	# 6. Place 1 natural mountain trail ramp connecting L1 -> L2
+	var ramp_placed := false
+	for scan_x in range(42, 74):
+		for scan_z in range(24, 48):
+			if tile_map.get_height(scan_x, scan_z) == 1 and tile_map.get_height(scan_x, scan_z - 1) == 2:
+				if not tile_map.is_water_cell(scan_x, scan_z) and not tile_map.is_water_cell(scan_x, scan_z - 1):
+					if not tile_map.is_water_cell(scan_x, scan_z + 1) and tile_map.get_height(scan_x, scan_z + 1) == 1:
+						tile_map.set_ramp(scan_x, scan_z, "north", "natural_dirt_ramp")
+						ramp_placed = true
+						break
+		if ramp_placed:
+			break
+
+	# 7. Place starter log bridge over a lake inflow creek near plaza
+	_place_starter_bridge(tile_map, plaza_cx, plaza_cz)
+
+	# 8. Populate dense layered pine/birch/oak/fruit forest + mossy stumps + rocks + wildflowers
+	_populate_starter_nature(tile_map, rng, plaza_cx, plaza_cz, true)
+
+	var spawn_tile := Vector2i(plaza_cx + 2, plaza_cz + 5)
+	tile_map.landmarks = {
+		"region": "lake",
+		"lake_gen_v2": true,
+		"layout_name": LAKE_NAMES[clean_layout],
+		"plaza_origin": [plaza_cx, plaza_cz],
+		"plaza_size": [6, 5],
+		"airport_tile": [airport_cx, airport_cz],
+		"lake_jetty_tile": [jetty_cx, jetty_cz],
+		"river_mouths": mouths,
+		"spawn_tile": [spawn_tile.x, spawn_tile.y],
+	}
+	tile_map.terrain_revision += 1
+	return tile_map.landmarks
+
+
+static func _carve_lake_terraces(tile_map: IsleTileMapScript, layout_idx: int) -> void:
+	for cz in range(14, 48):
+		for cx in range(16, 96):
+			if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
+				continue
+			var cur_h := tile_map.get_height(cx, cz)
+			var raise_l2 := false
+			var raise_l3 := false
+			match layout_idx:
+				0: # 松岚湖: Broad NE & NW forested amphitheater hills overlooking the pine bay
+					if cz <= 36 - int(abs(cx - 56) * 0.12):
+						raise_l2 = true
+					if cz <= 22 and (cx <= 44 or cx >= 68):
+						raise_l3 = true
+				1: # 双溪湖: Twin flanking highland ridges framing a wide central valley
+					if cz <= 40 and (cx <= 40 or cx >= 72):
+						raise_l2 = true
+					elif cz <= 28:
+						raise_l2 = true
+					if cz <= 24 and (cx <= 34 or cx >= 78):
+						raise_l3 = true
+				2: # 枫林湖: Central terraced maple plateau (L2) for the alpine tarn + high L3 wings
+					if cz <= 38 and cx >= 24 and cx <= 88:
+						raise_l2 = true
+					if cz <= 23 and (cx <= 42 or cx >= 70):
+						raise_l3 = true
+				_: # 月湾湖: Steep northern lookout crescent cradling the inland crescent bay
+					var dist_c := Vector2(float(cx - 56) * 0.68, float(cz - 22)).length()
+					if dist_c < 22.0 or cz <= 27:
+						raise_l2 = true
+					if dist_c < 11.0 and cz <= 22:
+						raise_l3 = true
+			if raise_l3 and cur_h < 3:
+				tile_map.set_height(cx, cz, 3)
+			elif raise_l2 and cur_h < 2:
+				tile_map.set_height(cx, cz, 2)
+
+
+static func _carve_lake_waters(tile_map: IsleTileMapScript, layout_idx: int) -> Array:
+	var mouths: Array = []
+	match layout_idx:
+		0: # 松岚湖: Eastern alpine creek entering east cove + secluded woodland tarn in west glade
+			_carve_river_segment(tile_map, Vector2(78, 22), Vector2(76, 48), 1.15)
+			_carve_river_segment(tile_map, Vector2(76, 48), Vector2(82, 87), 1.25)
+			mouths = [[82, 86]]
+			for dz in range(-3, 4):
+				for dx in range(-4, 5):
+					if (float(dx * dx) / 14.0 + float(dz * dz) / 7.5) <= 1.0:
+						var tx := 29 + dx
+						var tz := 62 + dz
+						if tile_map.get_ground(tx, tz) == IsleTileMapScript.Ground.GRASS and tile_map.get_height(tx, tz) == 1:
+							tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.POND)
+		1: # 双溪湖: Twin winding mountain streams + central cross-brook framing a lush forest delta
+			_carve_river_segment(tile_map, Vector2(31, 20), Vector2(34, 48), 1.15)
+			_carve_river_segment(tile_map, Vector2(34, 48), Vector2(32, 86), 1.25)
+			_carve_river_segment(tile_map, Vector2(81, 20), Vector2(78, 48), 1.15)
+			_carve_river_segment(tile_map, Vector2(78, 48), Vector2(80, 86), 1.25)
+			_carve_river_segment(tile_map, Vector2(34, 45), Vector2(78, 45), 1.10)
+			mouths = [[32, 85], [80, 85]]
+		2: # 枫林湖: High L2 alpine tarn cascading via waterfall down the central cliff into east lake cove
+			for dz in range(-3, 4):
+				for dx in range(-5, 6):
+					if (float(dx * dx) / 22.0 + float(dz * dz) / 8.5) <= 1.0:
+						var tx := 56 + dx
+						var tz := 28 + dz
+						if tile_map.get_ground(tx, tz) == IsleTileMapScript.Ground.GRASS and tile_map.get_height(tx, tz) == 2:
+							tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.POND)
+			_carve_river_segment(tile_map, Vector2(56, 31), Vector2(68, 46), 1.15)
+			_carve_river_segment(tile_map, Vector2(68, 46), Vector2(74, 85), 1.25)
+			mouths = [[74, 84]]
+		_: # 月湾湖: Western mountain brook pouring into the deep western crescent bay + eastern woodland spring
+			_carve_river_segment(tile_map, Vector2(36, 22), Vector2(34, 48), 1.15)
+			_carve_river_segment(tile_map, Vector2(34, 48), Vector2(33, 76), 1.25)
+			mouths = [[33, 75]]
+			for dz in range(-2, 3):
+				for dx in range(-4, 5):
+					if (float(dx * dx) / 13.0 + float(dz * dz) / 5.5) <= 1.0:
+						var tx := 78 + dx
+						var tz := 54 + dz
+						if tile_map.get_ground(tx, tz) == IsleTileMapScript.Ground.GRASS and tile_map.get_height(tx, tz) == 1:
+							tile_map.set_ground(tx, tz, IsleTileMapScript.Ground.POND)
+	return mouths
 
 
 static func _carve_cliffs(tile_map: IsleTileMapScript, layout_idx: int) -> void:
@@ -272,7 +520,7 @@ static func _place_starter_bridge(tile_map: IsleTileMapScript, plaza_cx: int, pl
 					return
 
 
-static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, plaza_cx: int, plaza_cz: int) -> void:
+static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNumberGenerator, plaza_cx: int, plaza_cz: int, lake: bool) -> void:
 	# 1. Place 6 natural mineral rocks spread cleanly across L1/L2 grass
 	var rocks_placed := 0
 	var attempts := 0
@@ -299,21 +547,24 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 		})
 		rocks_placed += 1
 
-	# 2. Place lush ACNH starter trees (38 native fruit trees, 36 hardwood, 26 northern cedar)
+	# 2. Place lush starter trees (layered pine-heavy alpine woods in Lake District vs balanced orchard on Island)
 	var tree_seq := 0
 	var tree_specs := [
-		{"kind": "fruit_tree", "def_id": "tree_" + tile_map.native_fruit, "count": 38, "z_min": 42, "z_max": 80},
-		{"kind": "hardwood_tree", "def_id": "tree_hardwood", "count": 36, "z_min": 36, "z_max": 80},
-		{"kind": "cedar_tree", "def_id": "tree_cedar", "count": 26, "z_min": 14, "z_max": 42},
+		{"kind": "fruit_tree", "def_id": "tree_" + tile_map.native_fruit, "count": 34 if lake else 38, "z_min": 42, "z_max": 78},
+		{"kind": "hardwood_tree", "def_id": "tree_hardwood", "count": 56 if lake else 36, "z_min": 28 if lake else 36, "z_max": 79},
+		{"kind": "cedar_tree", "def_id": "tree_cedar", "count": 96 if lake else 26, "z_min": 10 if lake else 14, "z_max": 76 if lake else 42},
 	]
 	for spec in tree_specs:
 		var placed := 0
 		var tries := 0
-		while placed < int(spec["count"]) and tries < 900:
+		var want_cnt := int(spec["count"])
+		while placed < want_cnt and tries < (1200 if lake else 900):
 			tries += 1
-			var cx := rng.randi_range(14, 96)
+			var cx := rng.randi_range(10 if lake else 14, 100 if lake else 96)
 			var cz := rng.randi_range(int(spec["z_min"]), int(spec["z_max"]))
 			if abs(cx - (plaza_cx + 3)) < 5 and abs(cz - (plaza_cz + 2)) < 5:
+				continue
+			if lake and abs(cx - 55) <= 6 and cz >= 78:
 				continue
 			if not tile_map.can_place_footprint(cx - 1, cz - 1, 3, 3, false, false):
 				continue
@@ -338,6 +589,75 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 				},
 			})
 			placed += 1
+
+	# 2b. Lake District natural mossy tree stumps (anchor stump beetles & woodland mushroom foraging!)
+	if lake:
+		var stumps_placed := 0
+		var st_tries := 0
+		while stumps_placed < 7 and st_tries < 360:
+			st_tries += 1
+			var sx := rng.randi_range(16, 94)
+			var sz := rng.randi_range(24, 78)
+			if abs(sx - (plaza_cx + 3)) < 7 and abs(sz - (plaza_cz + 2)) < 6:
+				continue
+			if abs(sx - 55) <= 6 and sz >= 78:
+				continue
+			if tile_map.get_ground(sx, sz) != IsleTileMapScript.Ground.GRASS:
+				continue
+			if not tile_map.can_place_footprint(sx - 1, sz - 1, 3, 3, false, false):
+				continue
+			stumps_placed += 1
+			tile_map.add_placement({
+				"id": "lake_stump_%02d" % stumps_placed,
+				"def_id": "mossy_stump",
+				"kind": "stump",
+				"cx": sx,
+				"cz": sz,
+				"w": 1,
+				"h": 1,
+				"rot": 0,
+				"blocking": true,
+				"mossy": true,
+			})
+		# Day-1 Lake District starter foraging scatter so lakeside woods feel alive from arrival!
+		var starter_forage_ids := [
+			"forage_pine_mushroom", "forage_chanterelle", "forage_moss_cap",
+			"forage_pinecone", "forage_acorn", "forage_wild_berry",
+			"forage_river_pebble", "forage_driftwood",
+		]
+		var forage_placed := 0
+		var f_tries := 0
+		while forage_placed < starter_forage_ids.size() and f_tries < 360:
+			f_tries += 1
+			var iid_f: String = starter_forage_ids[forage_placed]
+			var is_shore_f := iid_f in ["forage_river_pebble", "forage_driftwood"]
+			var fx := rng.randi_range(16, 94)
+			var fz := rng.randi_range(76, 86) if is_shore_f else rng.randi_range(24, 78)
+			if abs(fx - (plaza_cx + 3)) < 5 and abs(fz - (plaza_cz + 2)) < 5:
+				continue
+			if tile_map.is_gatehouse_cell(fx, fz) or tile_map.get_path(fx, fz) != IsleTileMapScript.PathKind.NONE:
+				continue
+			var fg := tile_map.get_ground(fx, fz)
+			if is_shore_f:
+				if fg != IsleTileMapScript.Ground.ROCK_SHORE:
+					continue
+			else:
+				if fg != IsleTileMapScript.Ground.GRASS:
+					continue
+			if not tile_map.get_any_placement_at(fx, fz).is_empty():
+				continue
+			forage_placed += 1
+			tile_map.add_placement({
+				"id": "lake_forage_init_%02d" % forage_placed,
+				"kind": "lake_forage",
+				"item_id": iid_f,
+				"qty": 1,
+				"cx": fx,
+				"cz": fz,
+				"w": 1,
+				"h": 1,
+				"blocking": false,
+			})
 
 	# 3. Place 36 non-blocking starter weeds & 48 native wildflowers on open grass
 	for wi in range(36):
@@ -375,3 +695,284 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 				"blocking": false,
 				"meta": {"species": tile_map.native_flower, "color": col_s, "watered_today": false, "stage": 3},
 			})
+
+
+const _MIGRATE_BUILDING_KINDS := [
+	"player_tent",
+	"player_house",
+	"villager_house",
+	"villager_tent",
+	"housing_plot",
+	"campsite",
+	"shop_t1",
+	"shop_t2",
+	"museum_tent",
+	"museum_hall",
+	"tailor_site",
+	"tailor_shop",
+	"cafe_cabin",
+	"construction_site",
+]
+
+const _MIGRATE_USER_ITEM_KINDS := [
+	"furniture",
+	"fence",
+	"crop",
+	"money_tree",
+	"money_tree_sapling",
+	"star_shard",
+	"gyroid_spot",
+	"gyroid_buried_fragment",
+	"fossil_spot",
+	"message_bottle",
+]
+
+const _MIGRATE_WILD_CLEARABLE_KINDS := [
+	"hardwood_tree",
+	"cedar_tree",
+	"fruit_tree",
+	"palm_tree",
+	"weed",
+	"rock",
+	"stump",
+	"lake_forage",
+	"flower",
+	"shell",
+	"ground_item",
+]
+
+
+static func _can_place_migrated_rect(
+	tile_map: IsleTileMapScript,
+	x0: int,
+	z0: int,
+	w: int,
+	h: int,
+	need_entrance: bool,
+	protected_ids: Dictionary,
+	allow_level2: bool
+) -> bool:
+	var pad_n := 1 if need_entrance else 0
+	var pad_s := 2 if need_entrance else 0
+	if not tile_map.in_bounds(x0 - pad_n, z0 - pad_n) or not tile_map.in_bounds(x0 + w - 1 + pad_n, z0 + h - 1 + pad_s):
+		return false
+	var ref_lv := tile_map.get_height(x0, z0)
+	if ref_lv != 1 and (not allow_level2 or ref_lv != 2):
+		return false
+	for dz in range(h):
+		for dx in range(w):
+			var tx := x0 + dx
+			var tz := z0 + dz
+			if tile_map.get_ground(tx, tz) != IsleTileMapScript.Ground.GRASS:
+				return false
+			if tile_map.get_height(tx, tz) != ref_lv:
+				return false
+			if tile_map.is_bridge_cell(tx, tz) or not tile_map.get_ramp_at(tx, tz).is_empty() or tile_map.is_gatehouse_cell(tx, tz):
+				return false
+			var occ := tile_map.get_any_placement_at(tx, tz)
+			if not occ.is_empty():
+				var oid := String(occ.get("id", ""))
+				var okind := String(occ.get("kind", ""))
+				if protected_ids.has(oid) or not (okind in _MIGRATE_WILD_CLEARABLE_KINDS):
+					return false
+	if need_entrance:
+		for dx in range(-1, w + 1):
+			var ex := x0 + dx
+			var ez := z0 + h
+			if not tile_map.in_bounds(ex, ez):
+				return false
+			if dx >= 0 and dx < w:
+				if tile_map.get_ground(ex, ez) != IsleTileMapScript.Ground.GRASS or tile_map.get_height(ex, ez) != ref_lv:
+					return false
+				if tile_map.is_bridge_cell(ex, ez) or not tile_map.get_ramp_at(ex, ez).is_empty() or tile_map.is_gatehouse_cell(ex, ez):
+					return false
+				var eocc := tile_map.get_any_placement_at(ex, ez)
+				if not eocc.is_empty():
+					var eoid := String(eocc.get("id", ""))
+					var eok := String(eocc.get("kind", ""))
+					if protected_ids.has(eoid) or (bool(eocc.get("blocking", false)) and not (eok in _MIGRATE_WILD_CLEARABLE_KINDS)):
+						return false
+	return true
+
+
+static func _clear_wild_around_migrated(tile_map: IsleTileMapScript, x0: int, z0: int, w: int, h: int, need_entrance: bool, protected_ids: Dictionary) -> void:
+	var pad_x := 1 if need_entrance else 0
+	var pad_top := 1 if need_entrance else 0
+	var pad_bot := 2 if need_entrance else 0
+	var rm_ids: Dictionary = {}
+	for dz in range(-pad_top, h + pad_bot):
+		for dx in range(-pad_x, w + pad_x):
+			var tx := x0 + dx
+			var tz := z0 + dz
+			if not tile_map.in_bounds(tx, tz):
+				continue
+			for p_v in [tile_map.get_placement_at(tx, tz), tile_map.get_ground_placement_at(tx, tz)]:
+				if p_v is Dictionary and not (p_v as Dictionary).is_empty():
+					var pd := p_v as Dictionary
+					var pid := String(pd.get("id", ""))
+					var pk := String(pd.get("kind", ""))
+					if not pid.is_empty() and not protected_ids.has(pid) and (pk in _MIGRATE_WILD_CLEARABLE_KINDS):
+						rm_ids[pid] = true
+	for rpid in rm_ids.keys():
+		tile_map.remove_placement(String(rpid))
+
+
+static func _find_migration_site(
+	tile_map: IsleTileMapScript,
+	orig_cx: int,
+	orig_cz: int,
+	w: int,
+	h: int,
+	need_entrance: bool,
+	protected_ids: Dictionary
+) -> Vector2i:
+	var anchors: Array[Vector2i] = [Vector2i(orig_cx, orig_cz)]
+	var po := tile_map.get_plaza_origin()
+	anchors.append(Vector2i(po.x, po.y + 8))
+	anchors.append(Vector2i(po.x - 10, po.y))
+	anchors.append(Vector2i(po.x + 12, po.y))
+	for allow_l2 in [false, true]:
+		for ai in range(anchors.size()):
+			var base: Vector2i = anchors[ai]
+			var max_r := 32 if ai == 0 else 20
+			for rad in range(0, max_r + 1):
+				for dz in range(-rad, rad + 1):
+					for dx in range(-rad, rad + 1):
+						if rad > 0 and absi(dx) != rad and absi(dz) != rad:
+							continue
+						var cx := base.x + dx
+						var cz := base.y + dz
+						if _can_place_migrated_rect(tile_map, cx, cz, w, h, need_entrance, protected_ids, allow_l2):
+							return Vector2i(cx, cz)
+	return Vector2i(-1, -1)
+
+
+static func migrate_legacy_lake_terrain(tile_map: IsleTileMapScript, world_seed: int, refs: Dictionary = {}) -> Dictionary:
+	## Atomically upgrades a pre-v2 Lake District save (missing landmarks["lake_gen_v2"]) to the
+	## redesigned v2 alpine lake terrain while preserving all buildings, villager plots, facilities,
+	## and player-placed outdoor items with synced module coordinates.
+	if tile_map == null or not tile_map.is_lake():
+		return {"ok": true, "upgraded": false}
+	if bool(tile_map.landmarks.get("lake_gen_v2", false)):
+		return {"ok": true, "upgraded": false}
+
+	var saved_layout := tile_map.layout_id
+	var saved_hemi := tile_map.hemisphere
+	var saved_name := tile_map.island_name
+	var saved_fruit := tile_map.native_fruit
+	var saved_flower := tile_map.native_flower
+
+	var building_recs: Array[Dictionary] = []
+	var item_recs: Array[Dictionary] = []
+	var pkeys: Array[String] = []
+	for pk in tile_map.placements.keys():
+		pkeys.append(String(pk))
+	pkeys.sort()
+
+	for pk_s in pkeys:
+		var pv: Variant = tile_map.placements.get(pk_s, null)
+		if not (pv is Dictionary):
+			continue
+		var rec := (pv as Dictionary).duplicate(true)
+		var kind := String(rec.get("kind", ""))
+		if kind in _MIGRATE_BUILDING_KINDS:
+			building_recs.append(rec)
+		elif kind in _MIGRATE_USER_ITEM_KINDS:
+			item_recs.append(rec)
+		elif kind == "flower":
+			var f_iid := String(rec.get("item_id", ""))
+			var f_md: Dictionary = rec.get("meta", {}) as Dictionary if (rec.get("meta") is Dictionary) else {}
+			var f_col := String(f_md.get("color", ""))
+			if f_iid == "flower_lily_of_valley" or not pk_s.begins_with("flower_") or (f_col in ["blue", "gold", "purple", "black", "pink", "green"]):
+				item_recs.append(rec)
+		elif kind == "ground_item" and bool(rec.get("player_dropped", false)):
+			item_recs.append(rec)
+
+	generate_island(tile_map, world_seed, saved_layout, saved_hemi, saved_name, true)
+	tile_map.native_fruit = saved_fruit
+	tile_map.native_flower = saved_flower
+
+	var onboarding: Variant = refs.get("onboarding", null)
+	var villagers: Variant = refs.get("villagers", null)
+	var shop: Variant = refs.get("shop", null)
+	var museum: Variant = refs.get("museum", null)
+	var tailor: Variant = refs.get("tailor", null)
+	var cafe: Variant = refs.get("cafe", null)
+
+	var protected_ids: Dictionary = {}
+	var b_migrated := 0
+	var i_migrated := 0
+
+	for rec in building_recs:
+		var rid := String(rec.get("id", ""))
+		var kind := String(rec.get("kind", ""))
+		var old_cx := int(rec.get("cx", 50))
+		var old_cz := int(rec.get("cz", 54))
+		var w := maxi(1, int(rec.get("w", 3)))
+		var h := maxi(1, int(rec.get("h", 3)))
+		var site := _find_migration_site(tile_map, old_cx, old_cz, w, h, true, protected_ids)
+		if site.x < 0:
+			return {"ok": false, "reason": "lake_v2_no_site_for_%s" % rid}
+		_clear_wild_around_migrated(tile_map, site.x, site.y, w, h, true, protected_ids)
+		rec["cx"] = site.x
+		rec["cz"] = site.y
+		if not tile_map.add_placement(rec):
+			return {"ok": false, "reason": "lake_v2_place_failed_%s" % rid}
+		protected_ids[rid] = true
+		b_migrated += 1
+
+		# Sync mirrored module coordinates cleanly
+		if (kind == "player_tent" or kind == "player_house") and onboarding != null:
+			onboarding.player_tent_cell = site
+		elif (kind == "villager_house" or kind == "villager_tent") and villagers != null:
+			var vid := String(rec.get("npc_id", ""))
+			if not vid.is_empty() and villagers.roster.has(vid):
+				var rv: Dictionary = villagers.roster[vid] as Dictionary
+				rv["house_cell"] = [site.x, site.y]
+				var pid_v := String(rv.get("plot_id", ""))
+				if not pid_v.is_empty() and villagers.plots.has(pid_v):
+					var pd_v: Dictionary = villagers.plots[pid_v] as Dictionary
+					pd_v["cx"] = site.x
+					pd_v["cz"] = site.y
+		elif kind == "housing_plot" and villagers != null:
+			var plot_id := String(rec.get("plot_id", ""))
+			if not plot_id.is_empty() and villagers.plots.has(plot_id):
+				var pd_p: Dictionary = villagers.plots[plot_id] as Dictionary
+				pd_p["cx"] = site.x
+				pd_p["cz"] = site.y
+		elif kind == "campsite" and villagers != null:
+			villagers.campsite["cx"] = site.x
+			villagers.campsite["cz"] = site.y
+		elif (kind == "shop_t1" or kind == "shop_t2") and shop != null:
+			shop.building_cell = site
+			tile_map.landmarks["shop_cell"] = [site.x, site.y]
+		elif (kind == "museum_tent" or kind == "museum_hall") and museum != null:
+			museum.tent_cell = site
+			tile_map.landmarks["museum_cell"] = [site.x, site.y]
+		elif (kind == "tailor_site" or kind == "tailor_shop") and tailor != null:
+			tailor.site_cell = site
+			tile_map.landmarks["tailor_cell"] = [site.x, site.y]
+		elif kind == "cafe_cabin" and cafe != null:
+			cafe.building_cell = site
+			tile_map.landmarks["cafe_cell"] = [site.x, site.y]
+
+	for rec_i in item_recs:
+		var iid := String(rec_i.get("id", ""))
+		var old_x := int(rec_i.get("cx", 50))
+		var old_z := int(rec_i.get("cz", 54))
+		var iw := maxi(1, int(rec_i.get("w", 1)))
+		var ih := maxi(1, int(rec_i.get("h", 1)))
+		var isite := _find_migration_site(tile_map, old_x, old_z, iw, ih, false, protected_ids)
+		if isite.x < 0:
+			continue
+		_clear_wild_around_migrated(tile_map, isite.x, isite.y, iw, ih, false, protected_ids)
+		rec_i["cx"] = isite.x
+		rec_i["cz"] = isite.y
+		if tile_map.add_placement(rec_i):
+			protected_ids[iid] = true
+			i_migrated += 1
+
+	var tm_errs := tile_map.validate_state()
+	if not tm_errs.is_empty():
+		return {"ok": false, "reason": "lake_v2_invalid_state_%s" % tm_errs[0]}
+	return {"ok": true, "upgraded": true, "buildings_migrated": b_migrated, "items_migrated": i_migrated}

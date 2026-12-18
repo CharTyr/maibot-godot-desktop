@@ -283,6 +283,23 @@ func load_all() -> bool:
 			var gid := String(gd.get("id", ""))
 			if gid != "":
 				garments_by_id[gid] = gd
+				var colors := {
+					"canvas_tee": "#74ADA4", "canvas_dress": "#CE868C", "canvas_coat": "#D8C2AE", "canvas_cap": "#E8DEC8",
+					"dress_starcat": "#525694", "dress_scholar": "#D87A44", "dress_dragon": "#E4E0F4", "dress_lady": "#545A9A", "dress_maid": "#4E506A",
+					"hat_starcat": "#6C8CE0", "hat_sunflower_bow": "#EE9638", "hat_dragon_horns": "#D8CECE", "hat_lady_bonnet": "#585EA2", "hat_maid_mask": "#525470",
+					"coat_check": "#B78455", "dress_whale": "#708BCB",
+					"coat_post": "#B79050", "coat_school": "#CFAE84", "base_daily": "#FFF4DF",
+					"skirt_pleated": "#985469", "pants_short": "#59607A", "pants_long": "#59607A",
+					"shoes_boots": "#93572D", "shoes_canvas": "#5882B0", "shoes_maryjane": "#A23842",
+					"shoes_rain": "#F09B59", "shoes_sandals": "#C89B62",
+					"beret_clover": "#87574B", "band_lace": "#D6D2E5", "glasses_round": "#735541",
+					"pin_daisy": "#E4BC5C", "pin_bow": "#CA4A67", "pin_leaf": "#6DA44D", "pin_star": "#FFB846",
+				}
+				if colors.has(gid) and not items.has(gid):
+					var slot_s := String(gd.get("slot", "outfit"))
+					var ic_s := "shoes" if slot_s == "shoes" else ("hat" if slot_s == "hat" else ("pants" if slot_s == "bottom" else "shirt"))
+					items[gid] = {"name": gd.name, "category": "clothing", "stack_limit": 1, "buy_price": gd.price,
+						"sell_price": int(gd.price / 4), "wearable_slot": slot_s, "garment_id": gid, "icon": ic_s, "color": colors[gid]}
 	visitors_data = vis_doc.duplicate(true)
 
 	# M5 Auto-registered 3D Specimen Trophy Furniture for Visitor Bug/Fish Commissions!
@@ -729,6 +746,16 @@ func get_shell_pool() -> Array[String]:
 	for k in items.keys():
 		var d: Dictionary = items[k] as Dictionary
 		if String(d.get("category", "")) == "shell":
+			out.append(String(k))
+	out.sort()
+	return out
+
+
+func get_lake_forage_pool() -> Array[String]:
+	var out: Array[String] = []
+	for k in items.keys():
+		var d: Dictionary = items[k] as Dictionary
+		if String(d.get("category", "")) == "forage":
 			out.append(String(k))
 	out.sort()
 	return out

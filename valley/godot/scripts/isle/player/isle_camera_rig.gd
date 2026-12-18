@@ -48,7 +48,7 @@ var shop_framing_min_w_px: float = 496.0
 var indoor_target_y: float = 1.25
 
 # Strict integer pixel-scale zoom (zero mixels, zero zoom boiling)
-var pixel_scale_step: int = 3
+var pixel_scale_step: int = 4
 var zoom_scale: float = 1.0
 var target_zoom_scale: float = 1.0
 var _desired_zoom_ref: float = 1.0
@@ -82,7 +82,7 @@ func setup(p_game: Node, p_actor: ValleyResidentActor, p_world_props: Node = nul
 func _get_base_scale() -> int:
 	if game != null and game.has_method("get_base_pixel_scale"):
 		return int(game.call("get_base_pixel_scale"))
-	return 3
+	return 4
 
 
 func _min_pixel_scale() -> int:
@@ -90,7 +90,7 @@ func _min_pixel_scale() -> int:
 
 
 func _max_pixel_scale() -> int:
-	return 6
+	return 8
 
 
 func _resolve_step_for_zoom(z: float) -> int:

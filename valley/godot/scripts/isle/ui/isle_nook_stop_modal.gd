@@ -35,6 +35,7 @@ var nook_stop: IsleNookStopScript
 var home: IsleHomeScript
 var onboarding: IsleOnboardingScript
 var clock: IsleClockScript
+var island_eval: Variant = null
 var thumb_baker: Variant = null
 
 var is_open: bool = false
@@ -99,6 +100,16 @@ func close_modal() -> void:
 func get_panel_rect() -> Rect2:
 	_compute_layout()
 	return _panel_rect
+
+
+func _visible_miles_offers() -> Array[Dictionary]:
+	var designer_ok := (island_eval != null and bool(island_eval.get("island_designer_unlocked")))
+	var out: Array[Dictionary] = []
+	for o in IsleNookStopScript.MILES_CATALOG:
+		if bool(o.get("requires_designer", false)) and not designer_ok:
+			continue
+		out.append(o)
+	return out
 
 
 func _shopping_pool() -> Array[String]:
@@ -192,19 +203,20 @@ func _compute_layout() -> void:
 			for i in range(lops.size()):
 				_loan_btns.append({"id": lops[i]["id"], "icon": lops[i]["icon"], "label": lops[i]["label"], "amount": lops[i]["amount"], "rect": Rect2(ix + float(i) * (lbw + gap_b), lby, lbw, lbh)})
 	elif _tab == "miles":
+		var vis_offers := _visible_miles_offers()
 		var cols := 2
 		var rows_n := 3 if _is_compact else 4
 		var per_p := cols * rows_n
-		var total_p := maxi(1, int(ceil(float(IsleNookStopScript.MILES_CATALOG.size()) / float(per_p))))
+		var total_p := maxi(1, int(ceil(float(vis_offers.size()) / float(per_p))))
 		_miles_page = clampi(_miles_page, 0, total_p - 1)
 		var lpad := 10.0 if _is_compact else 14.0
 		var gap := 6.0 if _is_compact else 10.0
 		var cw := floorf((_body_rect.size.x - lpad * 2.0 - gap) / float(cols))
 		var ch := floorf((body_h - lpad * 2.0 - (pag_reserve if total_p > 1 else 0.0) - gap * float(rows_n - 1)) / float(rows_n))
 		var s0 := _miles_page * per_p
-		for k in range(mini(per_p, IsleNookStopScript.MILES_CATALOG.size() - s0)):
+		for k in range(mini(per_p, vis_offers.size() - s0)):
 			var r_i := k / cols; var c_i := k % cols
-			var o := IsleNookStopScript.MILES_CATALOG[s0 + k]
+			var o := vis_offers[s0 + k]
 			_card_rects.append({"id": String(o["id"]), "offer": o, "rect": Rect2(_body_rect.position.x + lpad + float(c_i) * (cw + gap), body_y + lpad + float(r_i) * (ch + gap), cw, ch)})
 	elif _tab == "shopping" and nook_stop != null:
 		var pool := _shopping_pool()
@@ -428,9 +440,10 @@ func _draw() -> void:
 			M.draw_badge_pill(self, ok_r, "check", "贷款已结清 · 可在「我的家」随时申请下一阶扩建或扩容仓库", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 
 	elif _tab == "miles":
+		var vis_offers_d := _visible_miles_offers()
 		var sel_cost := 0
 		var sel_done := false
-		for o in IsleNookStopScript.MILES_CATALOG:
+		for o in vis_offers_d:
 			if String(o["id"]) == _selected_offer_id:
 				sel_cost = int(o["cost"])
 				sel_done = nook_stop.redeemed_once.has(_selected_offer_id)
@@ -447,7 +460,7 @@ func _draw() -> void:
 			var cost_s := "已兑换" if done else ("%s 里" % IsleWalletScript.format_number(int(o["cost"])))
 			M.draw_text(self, f, Vector2(cf.end.x - 76.0, ty_c), cost_s, HORIZONTAL_ALIGNMENT_RIGHT, 68.0, 12, M.COL_SCREEN_DIM if done else M.COL_ACCENT_TEXT)
 		var per_m := 2 * (3 if _is_compact else 4)
-		_pag_rects = M.draw_pagination_bar(self, pag_r, _miles_page, maxi(1, int(ceil(float(IsleNookStopScript.MILES_CATALOG.size()) / float(per_m)))), _is_compact)
+		_pag_rects = M.draw_pagination_bar(self, pag_r, _miles_page, maxi(1, int(ceil(float(vis_offers_d.size()) / float(per_m)))), _is_compact)
 		var can_rd := not sel_done and sel_cost > 0 and wallet.miles >= sel_cost
 		M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "确认兑换" if not sel_done else "已完成兑换", "coral" if can_rd else "locked")
 

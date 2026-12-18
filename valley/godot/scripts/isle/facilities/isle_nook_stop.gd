@@ -28,6 +28,17 @@ const MILES_CATALOG: Array[Dictionary] = [
 	{"id": "diy_stone_fence", "name": "矮石围栏 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_stone_fence"},
 	{"id": "diy_brick_oven", "name": "红砖烤炉 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_brick_oven"},
 	{"id": "diy_bookshelf", "name": "橡木书架 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_bookshelf"},
+	{"id": "be_a_chef_recipes", "name": "料理达人配方+（厨房烹饪解锁）", "cost": 3000, "once": true, "kind": "cooking_unlock"},
+	{"id": "permit_path_dirt", "name": "土路铺设许可证", "cost": 1500, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_dirt", "requires_designer": true},
+	{"id": "permit_path_dark_dirt", "name": "深土路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_dark_dirt", "requires_designer": true},
+	{"id": "permit_path_sand", "name": "沙路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_sand", "requires_designer": true},
+	{"id": "permit_path_arched_tile", "name": "拱砖路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_arched_tile", "requires_designer": true},
+	{"id": "permit_path_brick", "name": "砖路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_brick", "requires_designer": true},
+	{"id": "permit_path_wood", "name": "木板路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_wood", "requires_designer": true},
+	{"id": "permit_path_terracotta", "name": "红陶路铺设许可证", "cost": 2000, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_terracotta", "requires_designer": true},
+	{"id": "permit_path_custom", "name": "自定义地砖铺设许可证", "cost": 2300, "once": true, "kind": "terraform_permit", "permit_id": "permit_path_custom", "requires_designer": true},
+	{"id": "permit_waterscaping", "name": "河川水域施工许可证", "cost": 6000, "once": true, "kind": "terraform_permit", "permit_id": "permit_waterscaping", "requires_designer": true},
+	{"id": "permit_cliff", "name": "悬崖建造施工许可证", "cost": 6000, "once": true, "kind": "terraform_permit", "permit_id": "permit_cliff", "requires_designer": true},
 ]
 
 var login_streak: int = 0
@@ -101,7 +112,16 @@ func abd_withdraw(amount: int, wallet: IsleWalletScript) -> Dictionary:
 	return {"ok": true, "withdrawn": amount, "pocket_bells": wallet.pocket_bells, "abd_bells": wallet.abd_bells}
 
 
-func redeem_miles_offer(offer_id: String, wallet: IsleWalletScript, pockets: IslePocketsScript, diy: IsleDiyScript, nook_miles: IsleNookMilesScript = null) -> Dictionary:
+func redeem_miles_offer(
+	offer_id: String,
+	wallet: IsleWalletScript,
+	pockets: IslePocketsScript,
+	diy: IsleDiyScript,
+	nook_miles: IsleNookMilesScript = null,
+	terraforming: Variant = null,
+	island_eval: Variant = null,
+	db: IsleContentDBScript = null
+) -> Dictionary:
 	var offer: Dictionary = {}
 	for o in MILES_CATALOG:
 		if String(o["id"]) == offer_id:
@@ -111,6 +131,9 @@ func redeem_miles_offer(offer_id: String, wallet: IsleWalletScript, pockets: Isl
 		return {"ok": false, "reason": "unknown_offer"}
 	if bool(offer.get("once", false)) and redeemed_once.has(offer_id):
 		return {"ok": false, "reason": "already_redeemed"}
+	if bool(offer.get("requires_designer", false)):
+		if island_eval == null or not bool(island_eval.get("island_designer_unlocked")):
+			return {"ok": false, "reason": "designer_not_unlocked"}
 	var req := String(offer.get("requires", ""))
 	if not req.is_empty() and not redeemed_once.has(req):
 		return {"ok": false, "reason": "prerequisite_missing"}
@@ -153,6 +176,25 @@ func redeem_miles_offer(offer_id: String, wallet: IsleWalletScript, pockets: Isl
 		wallet.spend_miles(cost)
 		for rv in rlist:
 			diy.learn_recipe(String(rv), nook_miles)
+		redeemed_once.append(offer_id)
+	elif kind == "cooking_unlock":
+		if diy == null:
+			return {"ok": false, "reason": "missing_diy"}
+		if bool(diy.get("cooking_unlocked")):
+			return {"ok": false, "reason": "already_redeemed"}
+		wallet.spend_miles(cost)
+		diy.unlock_chef_recipes(db, nook_miles)
+		redeemed_once.append(offer_id)
+	elif kind == "terraform_permit":
+		var pid := String(offer.get("permit_id", offer_id))
+		if terraforming == null or not terraforming.has_method("unlock_permit"):
+			return {"ok": false, "reason": "missing_terraforming"}
+		if bool(terraforming.call("has_permit", pid)):
+			return {"ok": false, "reason": "already_redeemed"}
+		var u_res: Dictionary = terraforming.call("unlock_permit", pid) as Dictionary
+		if not bool(u_res.get("ok", false)):
+			return u_res
+		wallet.spend_miles(cost)
 		redeemed_once.append(offer_id)
 	else:
 		return {"ok": false, "reason": "unsupported_kind"}

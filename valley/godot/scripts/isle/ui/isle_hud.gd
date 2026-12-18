@@ -70,6 +70,36 @@ var _chrome_alpha: float = 1.0
 var _last_mouse_pos: Vector2 = Vector2.ZERO
 var _is_compact: bool = false
 var _last_layout_size: Vector2 = Vector2.ZERO
+var _top_left_next_x: float = 16.0
+
+
+func _compute_stamina_rect() -> Rect2:
+	var m := 8.0 if _is_compact else 16.0
+	var sx := maxf(m, _top_left_next_x)
+	var sw := 96.0 if _is_compact else 156.0
+	var sh := 30.0 if _is_compact else 40.0
+	return Rect2(roundf(sx), roundf(m), sw, sh)
+
+
+func get_top_left_layout_audit() -> Dictionary:
+	_layout_controls()
+	var vp := Rect2(Vector2.ZERO, size)
+	var rects: Array[Rect2] = []
+	for b in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn]:
+		if b != null and b.visible:
+			rects.append(Rect2(b.position, b.size))
+	if not dialogue_open and stamina != null and stamina.current > 0:
+		rects.append(_compute_stamina_rect())
+	var overlaps := 0
+	var overflows := 0
+	for i in range(rects.size()):
+		var r := rects[i]
+		if r.position.x < -0.5 or r.position.y < -0.5 or r.end.x > vp.end.x + 0.5 or r.end.y > vp.end.y + 0.5:
+			overflows += 1
+		for j in range(i + 1, rects.size()):
+			if r.intersects(rects[j]):
+				overlaps += 1
+	return {"compact": _is_compact, "count": rects.size(), "overlaps": overlaps, "overflows": overflows, "stamina_rect": _compute_stamina_rect()}
 
 
 func _ready() -> void:
@@ -270,7 +300,7 @@ func _layout_controls() -> void:
 
 	# Icon-first indoor quick pills OR outdoor RimWorld free-camera recenter icon key!
 	var show_in := in_interior and not modal_blocking and not dialogue_open
-	var in_x := (_phone_btn.position.x + _phone_btn.size.x + 8.0) if _phone_btn.visible else m
+	var in_x := (_phone_btn.position.x + _phone_btn.size.x + (6.0 if _is_compact else 8.0)) if _phone_btn.visible else m
 	var in_h := 30.0 if _is_compact else 34.0
 	var in_y := roundf(m + (3.0 if not _is_compact else 0.0))
 	_recenter_btn.visible = (not in_interior) and phone_unlocked and not modal_blocking and not dialogue_open
@@ -278,6 +308,7 @@ func _layout_controls() -> void:
 		_recenter_btn.icon_only = true
 		_recenter_btn.set_key_size(Vector2(30.0 if _is_compact else 36.0, in_h))
 		_recenter_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _recenter_btn.position.x + _recenter_btn.size.x + (6.0 if _is_compact else 8.0)
 	_decor_btn.visible = show_in and interior_editable
 	if _decor_btn.visible:
 		_decor_btn.icon_only = _is_compact
@@ -298,6 +329,8 @@ func _layout_controls() -> void:
 		_exit_in_btn.display_label = ""
 		_exit_in_btn.set_key_size(Vector2(30.0 if _is_compact else 36.0, in_h))
 		_exit_in_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _exit_in_btn.position.x + _exit_in_btn.size.x + (6.0 if _is_compact else 8.0)
+	_top_left_next_x = roundf(in_x)
 
 	var hide_bottom := modal_blocking or dialogue_open
 	_pockets_btn.visible = not hide_bottom
@@ -409,13 +442,10 @@ func _draw() -> void:
 	var vs := size
 	var m := 8.0 if _is_compact else 16.0
 
-	# 1. Conditional Fruit Stamina Millennium Meter Module (STRICTLY hidden when stamina == 0!)
+	# 1. Conditional Fruit Stamina Millennium Meter Module (STRICTLY hidden when stamina == 0, NEVER overlaps quick buttons!)
 	if not dialogue_open and stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
-		var sx := (_phone_btn.position.x + _phone_btn.size.x + 8.0) if _phone_btn.visible else m
-		var sy := m
-		var sw := 104.0 if _is_compact else 156.0
-		var sh := 30.0 if _is_compact else 40.0
-		var r := Rect2(roundf(sx), roundf(sy), sw, sh)
+		var r := _compute_stamina_rect()
+		var sh := r.size.y
 		M.draw_chassis(self, r, false, M.COL_PANEL)
 		var ic := M.get_duotone_icon("apple", 12, false)
 		if ic != null:

@@ -118,6 +118,15 @@
       "voice_pitch": 0.91,
       "appearance_seed": "musician_xian_sage_folk"
     },
+    "barista_beidou": {
+      "id": "barista_beidou",
+      "name": "焙豆",
+      "role": "潮音咖啡角主理人",
+      "nameplate_bg": "#38645E",
+      "nameplate_fg": "#FAF4E6",
+      "voice_pitch": 0.86,
+      "appearance_seed": "barista_beidou_espresso"
+    },
     "starter_uchi": {
       "id": "starter_uchi",
       "name": "朝霞",

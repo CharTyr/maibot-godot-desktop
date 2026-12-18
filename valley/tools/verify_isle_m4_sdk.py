@@ -84,6 +84,26 @@ func _boot() -> void:
 \tvar br: Dictionary = k.call("boot", null, PackedStringArray(["--isle-slot=sdk_e2e", "--isle-seed=20260404", "--isle-skip-onboarding", "--resident-port=%d" % port]), save_root)
 \tk.ugc_registry.catalog = cat
 \tk.resident_gateway.issue_credential("starter_uchi", token)
+\t# Seed 1 flower & 2 crops on open grass in Phase 1 (before first reload) for real TCP M7 watering E2E!
+\tvar flora_cells: Array = []
+\tfor cz in range(24, 68):
+\t\tfor cx in range(24, 88):
+\t\t\tif flora_cells.size() >= 3: break
+\t\t\tif k.tile_map.get_ground(cx, cz) == 3 and k.tile_map.get_path(cx, cz) == 0 and k.tile_map.get_any_placement_at(cx, cz).is_empty():
+\t\t\t\tflora_cells.append([cx, cz])
+\t\tif flora_cells.size() >= 3: break
+\tvar planted_info := {"flower": [], "crop1": [], "crop2": []}
+\tif flora_cells.size() >= 3 and k.farming.count_crops(k.tile_map) == 0:
+\t\tk.session.commit_op("qa", "seed_m7_sdk_flora", func() -> Dictionary:
+\t\t\tvar fc: Array = flora_cells[0]
+\t\t\tvar c1: Array = flora_cells[1]
+\t\t\tvar c2: Array = flora_cells[2]
+\t\t\tk.flora_genetics.plant_flower_from_item("seed_rose_red", Vector2i(int(fc[0]), int(fc[1])), k.tile_map, k.db, k.clock.get_current_day_key())
+\t\t\tk.farming.plant_crop_at("start_wheat", Vector2i(int(c1[0]), int(c1[1])), k.tile_map, k.db, 777, k.clock.get_current_day_key())
+\t\t\tk.farming.plant_crop_at("start_tomato", Vector2i(int(c2[0]), int(c2[1])), k.tile_map, k.db, 777, k.clock.get_current_day_key())
+\t\t\treturn {"ok": true}
+\t\t)
+\t\tplanted_info = {"flower": flora_cells[0], "crop1": flora_cells[1], "crop2": flora_cells[2]}
 \tvar pockets_ids: Array = []
 \tfor sl in k.pockets.slots:
 \t\tif sl is Dictionary and not (sl as Dictionary).is_empty():
@@ -95,6 +115,7 @@ func _boot() -> void:
 \t\t"ugc_defs": k.ugc_registry.defs.keys(),
 \t\t"pocket_ids": pockets_ids,
 \t\t"read_only": bool(k.session.read_only),
+\t\t"flora": planted_info,
 \t}
 \tvar f := FileAccess.open(ready_path, FileAccess.WRITE)
 \tf.store_string(JSON.stringify(info))
@@ -132,7 +153,7 @@ func _process(_delta: float) -> bool:
 
         client = MaiValleyResidentClient(host="127.0.0.1", port=live_port, timeout=10.0)
         client.connect()
-        auth_r = client.authenticate(token, char_id="starter_uchi", lease_ttl_ms=30000)
+        auth_r = client.authenticate(token, char_id="starter_uchi", lease_ttl_ms=60000)
         assert auth_r.get("ok"), f"authenticate failed: {auth_r}"
         lease_id = str(auth_r["lease_id"])
         passed_checks += 1
@@ -201,7 +222,52 @@ func _process(_delta: float) -> bool:
         passed_checks += 1
         print(f"[PASS] sdk_quota_exhausted_at_3 item_id_3={item_id_3}")
 
+        # M7 Real TCP SDK E2E: water_flower + water_crop (valid, replay, conflict, stale target_changed, single-coord rejection, stale epoch, unleased!)
+        flora = info1.get("flora", {})
+        fc = flora.get("flower", [])
+        c1 = flora.get("crop1", [])
+        c2 = flora.get("crop2", [])
+        assert len(fc) == 2 and len(c1) == 2 and len(c2) == 2, f"Expected seeded flora cells: {flora}"
+        wf_ok = client.water_flower(cx=fc[0], cz=fc[1], request_id="sdk_wf_1", lease_id=lease_id)
+        assert wf_ok.get("ok") and wf_ok.get("activity") == "water_flower", f"water_flower failed: {wf_ok}"
+        wf_rep = client.water_flower(cx=fc[0], cz=fc[1], request_id="sdk_wf_1", lease_id=lease_id)
+        assert wf_rep.get("ok") and wf_rep.get("replayed") is True, f"water_flower idempotent replay failed: {wf_rep}"
+        wf_conf = client.water_flower(cx=c1[0], cz=c1[1], request_id="sdk_wf_1", lease_id=lease_id)
+        assert (not wf_conf.get("ok")) and wf_conf.get("reason") == "request_id_conflict", f"Expected conflict on tampered water_flower, got: {wf_conf}"
+        wc_ok = client.water_crop(cx=c1[0], cz=c1[1], request_id="sdk_wc_1", lease_id=lease_id)
+        assert wc_ok.get("ok") and wc_ok.get("activity") == "water_crop", f"water_crop failed: {wc_ok}"
+        # Explicit invalid cell (where no crop exists) MUST return target_changed and NOT silently water c2!
+        wc_miss = client.water_crop(cx=fc[0], cz=fc[1], request_id="sdk_wc_miss", lease_id=lease_id)
+        assert (not wc_miss.get("ok")) and wc_miss.get("reason") == "target_changed", f"Expected target_changed on missing crop cell, got: {wc_miss}"
+        # Verify single-coord SDK validation raises ValueError & raw single-coord server RPC rejects with invalid_params!
+        single_coord_rejected = False
+        try:
+            client.water_crop(cx=c2[0], request_id="sdk_wc_bad_client", lease_id=lease_id)
+        except ValueError:
+            single_coord_rejected = True
+        assert single_coord_rejected, "SDK water_crop must reject single coordinate cx without cz"
+        raw_single = client.action_submit("water_crop", {"cx": c2[0]}, request_id="sdk_wc_bad_srv", lease_id=lease_id)
+        assert (not raw_single.get("ok")) and raw_single.get("reason") == "invalid_params", f"Server must reject single coord with invalid_params, got: {raw_single}"
+        # P1-07: Even in queue_mode='append', invalid coordinates MUST be rejected BEFORE receipt lookup / queue append!
+        raw_append_bad = client.action_submit("water_crop", {"cx": 999, "cz": 999}, queue_mode="append", request_id="sdk_wc_bad_append", lease_id=lease_id)
+        assert (not raw_append_bad.get("ok")) and raw_append_bad.get("reason") == "out_of_bounds" and not raw_append_bad.get("queued"), f"append-mode OOB water_crop must reject immediately without queueing: {raw_append_bad}"
+        # Stale epoch & invalid lease rejection on water_crop!
+        stale_ep = client.water_crop(cx=c2[0], cz=c2[1], request_id="sdk_wc_stale_ep", epoch=9999, lease_id=lease_id)
+        assert not stale_ep.get("ok"), f"Stale epoch must be rejected, got: {stale_ep}"
+        bad_lease = client.water_crop(cx=c2[0], cz=c2[1], request_id="sdk_wc_bad_lease", lease_id="lease_nonexistent")
+        assert not bad_lease.get("ok"), f"Invalid lease must be rejected, got: {bad_lease}"
+        # Confirm c2 remained unwatered throughout ALL failed attempts!
+        obs_mid = client.observe().get("isle", {})
+        assert int(obs_mid.get("unwatered_crops_count", 0)) >= 1, f"c2 should still be unwatered after failed attempts: {obs_mid}"
+        # Confirm rejected request_id was NOT stored as a polluting receipt: reusing same request_id with valid coords succeeds!
+        retry_after_bad = client.water_crop(cx=c2[0], cz=c2[1], request_id="sdk_wc_bad_append", lease_id=lease_id)
+        assert retry_after_bad.get("ok") and retry_after_bad.get("activity") == "water_crop", f"Valid retry after rejected OOB must not hit polluted receipt: {retry_after_bad}"
         client.release(lease_id=lease_id)
+        unleased_wc = client.water_crop(cx=c2[0], cz=c2[1], request_id="sdk_wc_unleased", lease_id=lease_id)
+        assert not unleased_wc.get("ok"), f"Released lease must be rejected, got: {unleased_wc}"
+        passed_checks += 1
+        print("[PASS] sdk_phase1_m7_water_flower_and_crop_strict_guards")
+
         client.close()
         stop1.write_text("stop", encoding="utf-8")
         p1.wait(timeout=15)

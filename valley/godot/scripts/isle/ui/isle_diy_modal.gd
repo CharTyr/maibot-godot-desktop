@@ -23,6 +23,7 @@ const CAT_TABS: Array[Dictionary] = [
 	{"id": "housewares", "label": "家具", "icon": "sofa"},
 	{"id": "misc", "label": "小物", "icon": "cup"},
 	{"id": "fences", "label": "栅栏", "icon": "fence_yard"},
+	{"id": "cooking", "label": "料理", "icon": "cooking_pot"},
 	{"id": "customize", "label": "改色", "icon": "roller"},
 ]
 
@@ -34,6 +35,7 @@ var thumb_baker: Variant = null
 
 var is_open: bool = false
 var at_workbench: bool = true
+var station_mode: String = "workbench" # "workbench" | "stove" | "book"
 var _cat_filter: String = "all"
 var _only_craftable: bool = false
 var _selected_recipe_id: String = ""
@@ -74,10 +76,16 @@ func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_diy: IsleD
 	catalog = p_catalog
 
 
-func open_modal(p_at_workbench: bool = true, initial_tab: String = "") -> void:
+func open_modal(p_at_workbench: bool = true, initial_tab: String = "", p_station_mode: String = "") -> void:
 	at_workbench = p_at_workbench
+	if not p_station_mode.is_empty():
+		station_mode = p_station_mode
+	else:
+		station_mode = "workbench" if p_at_workbench else "book"
 	if not initial_tab.is_empty():
 		_cat_filter = initial_tab
+	elif station_mode == "stove":
+		_cat_filter = "cooking"
 	elif not at_workbench and _cat_filter == "customize":
 		_cat_filter = "all"
 	is_open = true
@@ -136,13 +144,19 @@ func _filtered_recipes() -> Array[Dictionary]:
 	var out: Array[Dictionary] = []
 	if db == null or diy == null:
 		return out
+	var st_filter := "cooking" if station_mode == "stove" else "craft"
 	for rid in diy.learned_recipes:
 		var r := db.get_recipe(rid)
 		if r.is_empty():
 			continue
-		if _cat_filter != "all" and String(r.get("category", "")) != _cat_filter:
-			continue
-		if _only_craftable and not bool(diy.can_craft(rid, pockets, 1).get("ok", false)):
+		var is_cook := (String(r.get("workbench_kind", "craft")) == "cooking")
+		if _cat_filter == "cooking":
+			if not is_cook:
+				continue
+		elif _cat_filter != "all":
+			if is_cook or String(r.get("category", "")) != _cat_filter:
+				continue
+		if _only_craftable and not bool(diy.can_craft_on(rid, pockets, "cooking" if is_cook else st_filter, 1).get("ok", false)):
 			continue
 		out.append(r)
 	return out
@@ -211,8 +225,9 @@ func _compute_layout() -> void:
 	var tx := px + pad
 	var th := 22.0 if _is_compact else 26.0
 	for ti in range(CAT_TABS.size()):
-		var is_cust := (String(CAT_TABS[ti]["id"]) == "customize")
-		var tw := (58.0 if is_cust else 32.0) if _is_compact else 70.0
+		var tid_l := String(CAT_TABS[ti]["id"])
+		var is_feat := (tid_l == "customize" or tid_l == "cooking")
+		var tw := (58.0 if is_feat else 32.0) if _is_compact else 72.0
 		_tab_rects.append(Rect2(tx, ty, tw, th))
 		tx += tw + (4.0 if _is_compact else 6.0)
 
@@ -303,7 +318,11 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw(); accept_event(); return
 		for ti in range(_tab_rects.size()):
 			if _tab_rects[ti].has_point(mp):
-				_cat_filter = String(CAT_TABS[ti]["id"])
+				var next_tab := String(CAT_TABS[ti]["id"])
+				if next_tab == "customize" and station_mode == "stove":
+					ValleyPocketUiTheme.play_sfx("cancel", self)
+					accept_event(); return
+				_cat_filter = next_tab
 				_page = 0; _ensure_valid_selection()
 				queue_redraw(); accept_event(); return
 		var pr: Rect2 = _pag_rects.get("prev_rect", Rect2()) as Rect2
@@ -325,7 +344,7 @@ func _gui_input(event: InputEvent) -> void:
 						thumb_baker.call("bake_variant_async", String(pockets.get_slot(_selected_cust_slot).get("id", "")), _selected_variant_id)
 					ValleyPocketUiTheme.play_sfx("hover", self)
 					queue_redraw(); accept_event(); return
-			if at_workbench and _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and _selected_cust_slot >= 0 and not _selected_variant_id.is_empty():
+			if at_workbench and station_mode != "stove" and _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and _selected_cust_slot >= 0 and not _selected_variant_id.is_empty():
 				if pockets != null and pockets.count_item("customization_kit") >= 1:
 					_pending_mode = "customize"
 					_pending_cust_slot = _selected_cust_slot
@@ -347,7 +366,8 @@ func _gui_input(event: InputEvent) -> void:
 				_batch_qty = bi + 1
 				queue_redraw(); accept_event(); return
 		if at_workbench and _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and not _selected_recipe_id.is_empty():
-			if bool(diy.can_craft(_selected_recipe_id, pockets, _batch_qty).get("ok", false)):
+			var st_k := "cooking" if station_mode == "stove" else "craft"
+			if bool(diy.can_craft_on(_selected_recipe_id, pockets, st_k, _batch_qty).get("ok", false)):
 				_pending_mode = "craft"
 				_pending_craft_id = _selected_recipe_id
 				_pending_craft_qty = _batch_qty
@@ -375,7 +395,7 @@ func _draw() -> void:
 	var ph := _panel_rect.size.y
 
 	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 4.0), 10.0)
-	var title := ("DIY 手作与改造" if at_workbench else "DIY 配方册")
+	var title := ("厨房灶台 · 料理烹饪" if station_mode == "stove" else ("DIY 手作与改造" if at_workbench else "DIY 配方册"))
 	M.draw_text(self, f, Vector2(px + pad + 30.0, py + pad + (16.0 if _is_compact else 19.0)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
 	var cnt_s := "%d/%d" % [diy.learned_recipes.size(), db.recipes.size()]
 	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 30.0, 58.0, 92.0)
@@ -389,8 +409,8 @@ func _draw() -> void:
 	for ti in range(CAT_TABS.size()):
 		var tid := String(CAT_TABS[ti]["id"])
 		var active := (tid == _cat_filter)
-		var tone := "mint" if active else ("gold" if tid == "customize" and at_workbench else "normal")
-		var tlbl := String(CAT_TABS[ti]["label"]) if (not _is_compact or tid == "customize") else ""
+		var tone := "mint" if active else ("gold" if (tid == "customize" and at_workbench) or (tid == "cooking" and station_mode == "stove") else "normal")
+		var tlbl := String(CAT_TABS[ti]["label"]) if (not _is_compact or tid == "customize" or tid == "cooking") else ""
 		M.draw_icon_keycap(self, _tab_rects[ti], String(CAT_TABS[ti]["icon"]), tlbl, tone, active)
 
 	var body_y := _tab_rects[0].end.y + 6.0
@@ -418,7 +438,9 @@ func _draw() -> void:
 		var rec := db.get_recipe(rid)
 		var out_id := String(rec.get("output", ""))
 		var is_sel := (rid == _selected_recipe_id)
-		var can_mk := bool(diy.can_craft(rid, pockets, 1).get("ok", false))
+		var rec_st := String(rec.get("workbench_kind", "craft"))
+		var cur_st := "cooking" if station_mode == "stove" else "craft"
+		var can_mk := bool(diy.can_craft_on(rid, pockets, cur_st if at_workbench else rec_st, 1).get("ok", false))
 		var cf := M.draw_keycap(self, cr, "mint" if is_sel else "neutral", false, false)
 		var thumb: Texture2D = thumb_baker.get_thumb(out_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		var avail_h := maxf(24.0, cf.size.y - 16.0)
@@ -455,9 +477,17 @@ func _draw() -> void:
 	var tw_info := rx + rw - ix0
 	M.draw_text(self, f, Vector2(ix0, ry + (15.0 if _is_compact else 20.0)), M.fit_text_px(db.get_item_name(sout), tw_info, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
 	M.draw_badge_pill(self, Rect2(ix0, ry + (22.0 if _is_compact else 30.0), minf(tw_info, 92.0), 20.0), "cube_plus", "产出 ×%d" % (out_qty * _batch_qty), Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
-	var sp_v := db.get_sell_price(sout)
-	if sp_v > 0 and not _is_compact:
-		M.draw_badge_pill(self, Rect2(ix0, ry + 54.0, minf(tw_info, 112.0), 20.0), "coin", "%d 铃钱" % sp_v)
+	var ed_pts := db.get_edible_stamina(sout)
+	if ed_pts > 0 and String(srec.get("workbench_kind", "craft")) == "cooking":
+		if _is_compact:
+			if ix0 + 96.0 + 70.0 <= rx + rw + 2.0:
+				M.draw_badge_pill(self, Rect2(ix0 + 96.0, ry + 22.0, 70.0, 20.0), "apple", "体力 +%d" % ed_pts, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+		else:
+			M.draw_badge_pill(self, Rect2(ix0, ry + 54.0, minf(tw_info, 96.0), 20.0), "apple", "体力 +%d" % ed_pts, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+	else:
+		var sp_v := db.get_sell_price(sout)
+		if sp_v > 0 and not _is_compact:
+			M.draw_badge_pill(self, Rect2(ix0, ry + 54.0, minf(tw_info, 112.0), 20.0), "coin", "%d 铃钱" % sp_v)
 
 	var hl_y := ry + pbox + (10.0 if _is_compact else 14.0)
 	M.draw_hairline(self, rx, hl_y, rw)
@@ -485,19 +515,29 @@ func _draw() -> void:
 		var active := (_batch_qty == bi + 1)
 		M.draw_icon_keycap(self, _batch_rects[bi], "", "×%d" % (bi + 1), "mint" if active else "normal", active)
 
+	var is_cook_rec := (String(srec.get("workbench_kind", "craft")) == "cooking")
 	if _craft_anim_t >= 0.0:
 		var frac := clampf(_craft_anim_t / 0.55, 0.0, 1.0)
 		M.draw_segmented_meter(self, _craft_btn_rect, frac, 10)
-		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "敲打制作中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "慢火烹调中..." if is_cook_rec else "敲打制作中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
 	else:
-		var chk := diy.can_craft(_selected_recipe_id, pockets, _batch_qty)
+		var cur_st2 := "cooking" if station_mode == "stove" else "craft"
+		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty)
 		var can_now := at_workbench and bool(chk.get("ok", false))
-		var blbl := "制作" if _is_compact else "开始制作"
+		var blbl := ("烹饪" if _is_compact else "开始烹饪") if is_cook_rec else ("制作" if _is_compact else "开始制作")
 		if not at_workbench:
-			blbl = "需在工作台"
+			blbl = "需在灶台" if is_cook_rec else "需在工作台"
 		elif not can_now:
-			blbl = "口袋已满" if String(chk.get("reason", "")) == "pocket_full" else "材料不足"
-		M.draw_icon_keycap(self, _craft_btn_rect, "hammer", blbl, "coral" if can_now else "locked")
+			var rsn := String(chk.get("reason", ""))
+			if rsn == "wrong_station":
+				blbl = "需在灶台烹饪" if is_cook_rec else "需在工作台制作"
+			elif rsn == "cooking_locked":
+				blbl = "需兑换料理配方"
+			elif rsn == "pocket_full":
+				blbl = "口袋已满"
+			else:
+				blbl = "材料不足"
+		M.draw_icon_keycap(self, _craft_btn_rect, "cooking_pot" if is_cook_rec else "hammer", blbl, "coral" if can_now else "locked")
 
 
 func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, per_page: int) -> void:

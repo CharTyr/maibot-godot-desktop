@@ -1,0 +1,827 @@
+extends RefCounted
+class_name IsleFlowerGenetics
+## MaiValley ACNH M7 8-Species Mendelian Flower Genetics Engine.
+## - Single-byte integer genotype packing: genes_u8 = (S << 6) | (W << 4) | (Y << 2) | R (each locus in {0, 1, 2}, NEVER 3!)
+## - Exact 81-state 4-locus Rose table (unique Blue Rose 2220 == 42) + 7 x 27-state 3-locus tables
+## - Golden Watering Can (durability_max == 0) 3x3 watering + Black Rose `gold_primed` -> `flower_rose_gold`
+## - Strict Gold Rose sterility (Gold x Gold NEVER breeds Gold!)
+## - Up to 5 distinct AI resident/visitor waterers (+75% bonus!), deterministic 05:00 partner-first breeding & island cap 300.
+
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
+
+const VALID_SPECIES: Array[String] = ["rose", "tulip", "cosmos", "lily", "pansy", "hyacinth", "windflower", "mum"]
+const VISITOR_BONUS_PCT: Array[int] = [0, 15, 25, 35, 50, 75]
+const MAX_ISLAND_FLOWERS: int = 300
+const MAX_DAILY_NEW_FLOWERS: int = 15
+
+var bootstrapped: bool = false
+var hybrids_bred_count: int = 0
+var discovered_flowers: Dictionary = {} # item_id -> true
+var _import_errors: Array[String] = []
+
+
+func reset_fresh() -> void:
+	bootstrapped = false
+	hybrids_bred_count = 0
+	discovered_flowers.clear()
+	_import_errors.clear()
+
+
+static func pack_genes(r: int, y: int, w: int, s: int = 0) -> int:
+	return (clampi(s, 0, 2) << 6) | (clampi(w, 0, 2) << 4) | (clampi(y, 0, 2) << 2) | clampi(r, 0, 2)
+
+
+static func unpack_genes(g: int) -> Vector4i:
+	return Vector4i(g & 3, (g >> 2) & 3, (g >> 4) & 3, (g >> 6) & 3)
+
+
+static func is_valid_genes_u8(g: int, loci_count: int) -> bool:
+	if g < 0 or g > 255:
+		return false
+	var v := unpack_genes(g)
+	if v.x > 2 or v.y > 2 or v.z > 2 or v.w > 2:
+		return false
+	if loci_count < 4 and v.w != 0:
+		return false
+	return true
+
+
+static func parse_gene_str(gene_str: String) -> int:
+	var s := gene_str.strip_edges()
+	var r := int(s.substr(0, 1)) if s.length() >= 1 else 0
+	var y := int(s.substr(1, 1)) if s.length() >= 2 else 0
+	var w := int(s.substr(2, 1)) if s.length() >= 3 else 0
+	var b := int(s.substr(3, 1)) if s.length() >= 4 else 0
+	return pack_genes(r, y, w, b)
+
+
+static func table_index_rose(g: int) -> int:
+	var v := unpack_genes(g)
+	return ((v.x * 3 + v.y) * 3 + v.z) * 3 + v.w
+
+
+static func table_index_3gene(g: int) -> int:
+	var v := unpack_genes(g)
+	return (v.x * 3 + v.y) * 3 + v.z
+
+
+static func resolve_phenotype(species: String, g: int, db: IsleContentDBScript) -> String:
+	if db == null or not db.flower_species.has(species):
+		return "red"
+	var sp := db.flower_species[species] as Dictionary
+	var loci := int(sp.get("loci", 3))
+	if not is_valid_genes_u8(g, loci):
+		return "red"
+	if loci == 4:
+		var t81: Array = sp.get("phenotype_table_81", []) as Array
+		var idx := table_index_rose(g)
+		if idx >= 0 and idx < t81.size():
+			return String(t81[idx])
+	else:
+		var t27: Array = sp.get("phenotype_table_27", []) as Array
+		var idx2 := table_index_3gene(g)
+		if idx2 >= 0 and idx2 < t27.size():
+			return String(t27[idx2])
+	return "red"
+
+
+static func get_seed_genes_u8(species: String, color: String, db: IsleContentDBScript) -> int:
+	if db != null and db.flower_species.has(species):
+		var sp := db.flower_species[species] as Dictionary
+		var sg: Dictionary = sp.get("seed_genes", {}) as Dictionary
+		if sg.has(color):
+			return parse_gene_str(String(sg[color]))
+		# Fallback: find first matching phenotype entry in table
+		var loci := int(sp.get("loci", 3))
+		var tbl: Array = (sp.get("phenotype_table_81", []) if loci == 4 else sp.get("phenotype_table_27", [])) as Array
+		for i in range(tbl.size()):
+			if String(tbl[i]) == color:
+				if loci == 4:
+					var sv := i % 3
+					var wv := (i / 3) % 3
+					var yv := (i / 9) % 3
+					var rv := (i / 27) % 3
+					return pack_genes(rv, yv, wv, sv)
+				else:
+					var wv3 := i % 3
+					var yv3 := (i / 3) % 3
+					var rv3 := (i / 9) % 3
+					return pack_genes(rv3, yv3, wv3, 0)
+	return pack_genes(2, 0, 0, 0)
+
+
+static func _sample_gamete(locus_val: int, rng: Variant) -> int:
+	if locus_val <= 0:
+		return 0
+	if locus_val >= 2:
+		return 1
+	return int(rng.call("randi_range", 0, 1))
+
+
+static func cross_genes(genes_a: int, genes_b: int, loci_count: int, rng: Variant) -> int:
+	var a := unpack_genes(genes_a)
+	var b := unpack_genes(genes_b)
+	var r := _sample_gamete(a.x, rng) + _sample_gamete(b.x, rng)
+	var y := _sample_gamete(a.y, rng) + _sample_gamete(b.y, rng)
+	var w := _sample_gamete(a.z, rng) + _sample_gamete(b.z, rng)
+	var s := 0
+	if loci_count == 4:
+		s = _sample_gamete(a.w, rng) + _sample_gamete(b.w, rng)
+	return pack_genes(r, y, w, s)
+
+
+func backfill_legacy_flowers(tile_map: IsleTileMapScript, db: IsleContentDBScript) -> int:
+	## Idempotent one-time v6 -> v7 migration backfill assigning exact 8-bit genes to legacy flowers.
+	if tile_map == null or db == null:
+		bootstrapped = true
+		return 0
+	var fixed := 0
+	var keys := tile_map.placements.keys()
+	for pid_v in keys:
+		var pid := String(pid_v)
+		var p: Dictionary = (tile_map.placements[pid] as Dictionary).duplicate(true)
+		if String(p.get("kind", "")) != "flower":
+			continue
+		var iid := String(p.get("item_id", ""))
+		var md: Dictionary = (p.get("meta", {}) as Dictionary).duplicate(true) if (p.get("meta") is Dictionary) else {}
+		if iid == "flower_lily_of_valley":
+			if not bool(md.get("sterile", false)):
+				md["sterile"] = true
+				md["trample_immune"] = true
+				p["meta"] = md
+				tile_map.placements[pid] = p
+				fixed += 1
+			continue
+		if md.has("genes") and md.has("species") and md.has("color"):
+			continue
+		var sp := String(md.get("species", "")).strip_edges().to_lower()
+		var col := String(md.get("color", "")).strip_edges().to_lower()
+		var src := iid if not iid.is_empty() else (String(p.get("def_id", "")) if not String(p.get("def_id", "")).is_empty() else String(p.get("seed_id", "")))
+		if sp.is_empty():
+			for cand in VALID_SPECIES:
+				if cand in src:
+					sp = cand
+					break
+		if sp.is_empty():
+			sp = "rose"
+		if col.is_empty():
+			for c_cand in ["gold", "blue", "purple", "black", "orange", "pink", "white", "yellow", "green", "red"]:
+				if src.ends_with("_" + c_cand):
+					col = c_cand
+					break
+		if col.is_empty():
+			col = "red"
+		if sp == "windflower" and col == "yellow":
+			col = "orange"
+		var is_gold := (sp == "rose" and col == "gold")
+		var g_u8 := pack_genes(2, 0, 0, 0) if is_gold else get_seed_genes_u8(sp, col, db)
+		var norm_col := "gold" if is_gold else resolve_phenotype(sp, g_u8, db)
+		md["species"] = sp
+		md["color"] = norm_col
+		md["genes"] = g_u8
+		md["stage"] = clampi(int(md.get("stage", 3)), 1, 3)
+		md["watered_today"] = bool(md.get("watered_today", false))
+		md["waterers"] = []
+		md["visitor_water_count"] = 0
+		md["pity_days"] = clampi(int(md.get("pity_days", 0)), 0, 20)
+		if is_gold:
+			md["gold_rose"] = true
+			md["sterile_gold"] = true
+		p["item_id"] = "flower_%s_%s" % [sp, norm_col]
+		if p.has("def_id"):
+			p["def_id"] = p["item_id"]
+		if p.has("seed_id"):
+			p.erase("seed_id")
+		p["meta"] = md
+		tile_map.placements[pid] = p
+		discovered_flowers[String(p["item_id"])] = true
+		fixed += 1
+	bootstrapped = true
+	return fixed
+
+
+static func count_flowers(tile_map: IsleTileMapScript) -> int:
+	if tile_map == null:
+		return 0
+	var n := 0
+	for pv in tile_map.placements.values():
+		if pv is Dictionary and String((pv as Dictionary).get("kind", "")) == "flower":
+			n += 1
+	return n
+
+
+func plant_flower_from_item(
+	item_id: String,
+	cell: Vector2i,
+	tile_map: IsleTileMapScript,
+	db: IsleContentDBScript,
+	day_key: int,
+	extra_meta: Dictionary = {}
+) -> Dictionary:
+	if tile_map == null or db == null or tile_map.write_fence:
+		return {"ok": false, "reason": "map_unavailable"}
+	if count_flowers(tile_map) >= MAX_ISLAND_FLOWERS:
+		return {"ok": false, "reason": "flower_cap_reached"}
+	if not tile_map.in_bounds(cell.x, cell.y) or tile_map.get_ground(cell.x, cell.y) != IsleTileMapScript.Ground.GRASS:
+		return {"ok": false, "reason": "must_be_grass"}
+	if tile_map.get_path(cell.x, cell.y) != IsleTileMapScript.PathKind.NONE:
+		return {"ok": false, "reason": "path_blocks_planting"}
+	if not tile_map.get_any_placement_at(cell.x, cell.y).is_empty():
+		return {"ok": false, "reason": "cell_occupied"}
+
+	if item_id == "flower_lily_of_valley":
+		var pid_l := "lily_p_%d_%d_%d" % [day_key, cell.x, cell.y]
+		var ok_l := tile_map.add_placement({
+			"id": pid_l, "kind": "flower", "item_id": "flower_lily_of_valley",
+			"cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": false,
+			"meta": {"stage": 3, "sterile": true, "trample_immune": true},
+		})
+		return {"ok": ok_l, "placement_id": pid_l, "item_id": "flower_lily_of_valley"}
+
+	var idef := db.get_item(item_id)
+	if idef.is_empty():
+		return {"ok": false, "reason": "unknown_item"}
+	var sp := String(idef.get("species", "")).strip_edges().to_lower()
+	var col := String(idef.get("flower_color", "")).strip_edges().to_lower()
+	if sp.is_empty():
+		for cand in VALID_SPECIES:
+			if cand in item_id:
+				sp = cand
+				break
+	if not VALID_SPECIES.has(sp):
+		return {"ok": false, "reason": "not_a_flower"}
+	if col.is_empty():
+		for c_cand in ["gold", "blue", "purple", "black", "orange", "pink", "white", "yellow", "green", "red"]:
+			if item_id.ends_with("_" + c_cand):
+				col = c_cand
+				break
+	if col.is_empty():
+		col = "red"
+
+	var sp_def := db.flower_species.get(sp, {}) as Dictionary
+	var loci := int(sp_def.get("loci", 3))
+	var is_seed := (String(idef.get("category", "")) == "seed")
+	var is_gold := (sp == "rose" and col == "gold")
+	var g_u8 := 0
+	if not is_seed and extra_meta.has("genes") and is_valid_genes_u8(int(extra_meta["genes"]), loci):
+		g_u8 = int(extra_meta["genes"])
+	else:
+		g_u8 = pack_genes(2, 0, 0, 0) if is_gold else get_seed_genes_u8(sp, col, db)
+	var final_col := "gold" if is_gold else resolve_phenotype(sp, g_u8, db)
+	var final_iid := "flower_%s_%s" % [sp, final_col]
+	var pid := "flw_%d_%d_%d" % [day_key, cell.x, cell.y]
+	var init_stg := 1 if is_seed else clampi(int(extra_meta.get("stage", 3)), 0, 3)
+	var md := {
+		"species": sp,
+		"color": final_col,
+		"genes": g_u8,
+		"stage": init_stg,
+		"watered_today": false,
+		"waterers": [],
+		"visitor_water_count": 0,
+		"pity_days": 0,
+	}
+	if is_gold:
+		md["gold_rose"] = true
+		md["sterile_gold"] = true
+	var added := tile_map.add_placement({
+		"id": pid,
+		"kind": "flower",
+		"item_id": final_iid,
+		"cx": cell.x,
+		"cz": cell.y,
+		"w": 1,
+		"h": 1,
+		"blocking": false,
+		"meta": md,
+	})
+	if not added:
+		return {"ok": false, "reason": "blocked"}
+	discovered_flowers[final_iid] = true
+	return {"ok": true, "placement_id": pid, "item_id": final_iid, "genes": g_u8, "color": final_col}
+
+
+func water_flower_area(
+	center_cell: Vector2i,
+	tile_map: IsleTileMapScript,
+	is_golden_can: bool = false,
+	actor_id: String = "player"
+) -> Dictionary:
+	## Ordinary can waters 1 cell; Golden Watering Can (durability_max == 0) waters 3x3 & primes Black Roses for Gold Rose!
+	if tile_map == null or tile_map.write_fence:
+		return {"ok": false, "reason": "map_unavailable"}
+	var rad := 1 if is_golden_can else 0
+	var watered_cells: Array[Vector2i] = []
+	var gold_primed_cells: Array[Vector2i] = []
+	var visitor_added := 0
+	var clean_actor := actor_id.strip_edges().to_lower()
+	var is_visitor := (not clean_actor.is_empty() and clean_actor != "player")
+
+	for dz in range(-rad, rad + 1):
+		for dx in range(-rad, rad + 1):
+			var tx := center_cell.x + dx
+			var tz := center_cell.y + dz
+			if not tile_map.in_bounds(tx, tz):
+				continue
+			var gp := tile_map.get_ground_placement_at(tx, tz)
+			if gp.is_empty() or String(gp.get("kind", "")) != "flower":
+				continue
+			var g_md_pre: Dictionary = (gp.get("meta", {}) as Dictionary) if (gp.get("meta") is Dictionary) else {}
+			if String(gp.get("item_id", "")) == "flower_lily_of_valley" or bool(g_md_pre.get("sterile", false)):
+				continue
+			var pid := String(gp.get("id", ""))
+			var upd := gp.duplicate(true)
+			var md: Dictionary = (upd.get("meta", {}) as Dictionary).duplicate(true) if (upd.get("meta") is Dictionary) else {}
+			md["watered_today"] = true
+			if is_golden_can and String(md.get("species", "")) == "rose" and String(md.get("color", "")) == "black":
+				md["gold_primed"] = true
+				gold_primed_cells.append(Vector2i(tx, tz))
+			if is_visitor:
+				var ws: Array = (md.get("waterers", []) as Array).duplicate() if (md.get("waterers") is Array) else []
+				if not ws.has(clean_actor) and ws.size() < 5:
+					ws.append(clean_actor)
+					visitor_added += 1
+				md["waterers"] = ws
+				md["visitor_water_count"] = mini(5, ws.size())
+			upd["meta"] = md
+			if tile_map.update_placement(pid, upd):
+				watered_cells.append(Vector2i(tx, tz))
+
+	return {
+		"ok": not watered_cells.is_empty(),
+		"watered_count": watered_cells.size(),
+		"watered_cells": watered_cells,
+		"gold_primed_count": gold_primed_cells.size(),
+		"visitor_added": visitor_added,
+	}
+
+
+func count_unwatered_for_resident(tile_map: IsleTileMapScript, cid: String) -> int:
+	if tile_map == null:
+		return 0
+	var clean := cid.strip_edges().to_lower()
+	var n := 0
+	for pv in tile_map.placements.values():
+		if pv is Dictionary and String((pv as Dictionary).get("kind", "")) == "flower":
+			if String((pv as Dictionary).get("item_id", "")) == "flower_lily_of_valley":
+				continue
+			var md: Dictionary = ((pv as Dictionary).get("meta", {}) as Dictionary) if ((pv as Dictionary).get("meta") is Dictionary) else {}
+			if bool(md.get("sterile", false)):
+				continue
+			var ws: Array = md.get("waterers", []) as Array if (md.get("waterers") is Array) else []
+			if not ws.has(clean) and ws.size() < 5:
+				n += 1
+	return n
+
+
+func peek_nearest_garden_target(tile_map: IsleTileMapScript, from_cell: Vector2i, cid: String, max_dist: int = 24) -> Dictionary:
+	if tile_map == null:
+		return {}
+	var clean := cid.strip_edges().to_lower()
+	var best := {}
+	var best_d := max_dist + 1
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary):
+			continue
+		var p := pv as Dictionary
+		var k := String(p.get("kind", ""))
+		if k != "flower" and k != "crop":
+			continue
+		var md: Dictionary = (p.get("meta", {}) as Dictionary) if (p.get("meta") is Dictionary) else {}
+		if k == "flower":
+			if String(p.get("item_id", "")) == "flower_lily_of_valley" or bool(md.get("sterile", false)):
+				continue
+			var ws: Array = md.get("waterers", []) as Array if (md.get("waterers") is Array) else []
+			if ws.has(clean) or ws.size() >= 5:
+				continue
+		else:
+			if bool(md.get("watered_today", false)) or int(md.get("stage", 0)) >= 3:
+				continue
+		var cx := int(p.get("cx", 0))
+		var cz := int(p.get("cz", 0))
+		var d: int = absi(cx - from_cell.x) + absi(cz - from_cell.y)
+		if d < best_d:
+			best_d = d
+			best = {
+				"kind": k,
+				"cx": cx,
+				"cz": cz,
+				"species_or_crop": String(md.get("species", md.get("crop_type", ""))),
+			}
+	return best
+
+
+static func _can_spawn_offspring_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
+	if not tile_map.in_bounds(cx, cz):
+		return false
+	if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
+		return false
+	if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:
+		return false
+	if not tile_map.get_any_placement_at(cx, cz).is_empty():
+		return false
+	if not tile_map.get_ramp_at(cx, cz).is_empty():
+		return false
+	var po := tile_map.get_plaza_origin()
+	if Rect2i(po.x - 1, po.y - 1, 10, 8).has_point(Vector2i(cx, cz)):
+		return false
+	for pv in tile_map.placements.values():
+		if pv is Dictionary and IsleBuildingSitesScript.BUILDING_KINDS.has(String((pv as Dictionary).get("kind", ""))):
+			var p := pv as Dictionary
+			if Rect2i(int(p.get("cx", 0)), int(p.get("cz", 0)), maxi(1, int(p.get("w", 1))), maxi(1, int(p.get("h", 1))) + 2).has_point(Vector2i(cx, cz)):
+				return false
+	return true
+
+
+static func compute_breed_chance_pct(pity_days: int, visitor_water_count: int) -> int:
+	var p_base := mini(90, 5 + 5 * clampi(pity_days, 0, 20))
+	var v_bonus := VISITOR_BONUS_PCT[clampi(visitor_water_count, 0, 5)]
+	return mini(95, p_base + v_bonus)
+
+
+func on_day_rollover(
+	tile_map: IsleTileMapScript,
+	db: IsleContentDBScript,
+	world_seed: int,
+	dk: int,
+	is_forward_hw: bool,
+	rained_yesterday: bool,
+	raining_today: bool,
+	is_beautiful: bool
+) -> Dictionary:
+	if tile_map == null or db == null or tile_map.write_fence:
+		return {"bred": 0, "grown": 0, "touched_acres": []}
+	if not bootstrapped:
+		backfill_legacy_flowers(tile_map, db)
+
+	var touched: Dictionary = {}
+	var grown := 0
+	var bred := 0
+
+	# Collect all flower placements deterministically ordered by (cz, cx, id)
+	var all_flowers: Array[Dictionary] = []
+	var flower_by_cell: Dictionary = {}
+	for pid_v in tile_map.placements.keys():
+		var pid := String(pid_v)
+		var p := tile_map.placements[pid] as Dictionary
+		if String(p.get("kind", "")) != "flower":
+			continue
+		all_flowers.append(p)
+		flower_by_cell[Vector2i(int(p.get("cx", 0)), int(p.get("cz", 0)))] = pid
+
+	all_flowers.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var az := int(a.get("cz", 0)); var bz := int(b.get("cz", 0))
+		if az != bz: return az < bz
+		var ax := int(a.get("cx", 0)); var bx := int(b.get("cx", 0))
+		if ax != bx: return ax < bx
+		return String(a.get("id", "")) < String(b.get("id", ""))
+	)
+
+	var total_flowers := all_flowers.size()
+
+	# 1. Advance immature flowers (stage 1 -> 2 -> 3) & collect eligible watered adults for breeding
+	var eligible_pids: Array[String] = []
+	for fp in all_flowers:
+		var pid := String(fp.get("id", ""))
+		if String(fp.get("item_id", "")) == "flower_lily_of_valley":
+			continue
+		var md: Dictionary = (fp.get("meta", {}) as Dictionary).duplicate(true) if (fp.get("meta") is Dictionary) else {}
+		if bool(md.get("sterile", false)):
+			continue
+		var stg := int(md.get("stage", 3))
+		if stg < 3:
+			if is_forward_hw:
+				var upd := fp.duplicate(true)
+				md["stage"] = mini(3, stg + 1)
+				upd["meta"] = md
+				tile_map.update_placement(pid, upd)
+				grown += 1
+				touched[IsleTileMapScript.cell_to_acre(int(fp.get("cx", 0)), int(fp.get("cz", 0)))] = true
+			continue
+		# Gold roses are STRICTLY sterile (Gold x Gold NEVER breeds Gold!)
+		if bool(md.get("gold_rose", false)) or bool(md.get("sterile_gold", false)) or String(md.get("color", "")) == "gold":
+			continue
+		var was_watered := bool(md.get("watered_today", false)) or rained_yesterday or is_beautiful
+		if is_forward_hw and was_watered:
+			eligible_pids.append(pid)
+
+	# 2. Deterministic Fisher-Yates breeding pass (strictly capped at MAX_ISLAND_FLOWERS=300 & MAX_DAILY_NEW_FLOWERS=15)
+	if is_forward_hw and not eligible_pids.is_empty() and total_flowers < MAX_ISLAND_FLOWERS:
+		var rng := IsleRngScript.for_stream(world_seed, "flower_breed", dk)
+		for i in range(eligible_pids.size() - 1, 0, -1):
+			var j := rng.randi_range(0, i)
+			var tmp := eligible_pids[i]
+			eligible_pids[i] = eligible_pids[j]
+			eligible_pids[j] = tmp
+
+		var paired: Dictionary = {}
+		for pid_a in eligible_pids:
+			if bred >= MAX_DAILY_NEW_FLOWERS or total_flowers >= MAX_ISLAND_FLOWERS:
+				break
+			if paired.has(pid_a) or not tile_map.placements.has(pid_a):
+				continue
+			var pa := (tile_map.placements[pid_a] as Dictionary).duplicate(true)
+			var mda: Dictionary = (pa.get("meta", {}) as Dictionary).duplicate(true) if (pa.get("meta") is Dictionary) else {}
+			var sp := String(mda.get("species", "rose"))
+			if not db.flower_species.has(sp):
+				continue
+			var sp_def := db.flower_species[sp] as Dictionary
+			var loci := int(sp_def.get("loci", 3))
+			var ca := Vector2i(int(pa.get("cx", 0)), int(pa.get("cz", 0)))
+
+			# Scan 8-neighborhood for unpaired same-species stage==3 non-gold partners (watered preferred!)
+			var watered_partners: Array[String] = []
+			var dry_partners: Array[String] = []
+			for dz in range(-1, 2):
+				for dx in range(-1, 2):
+					if dx == 0 and dz == 0:
+						continue
+					var nc := Vector2i(ca.x + dx, ca.y + dz)
+					if not flower_by_cell.has(nc):
+						continue
+					var pid_b := String(flower_by_cell[nc])
+					if pid_b == pid_a or paired.has(pid_b) or not tile_map.placements.has(pid_b):
+						continue
+					var pb := tile_map.placements[pid_b] as Dictionary
+					if String(pb.get("item_id", "")) == "flower_lily_of_valley":
+						continue
+					var mdb: Dictionary = (pb.get("meta", {}) as Dictionary) if (pb.get("meta") is Dictionary) else {}
+					if bool(mdb.get("sterile", false)) or bool(mdb.get("gold_rose", false)) or String(mdb.get("color", "")) == "gold":
+						continue
+					if int(mdb.get("stage", 0)) < 3 or String(mdb.get("species", "")) != sp:
+						continue
+					if bool(mdb.get("watered_today", false)) or rained_yesterday or is_beautiful:
+						watered_partners.append(pid_b)
+					else:
+						dry_partners.append(pid_b)
+
+			var partner_pool := watered_partners if not watered_partners.is_empty() else dry_partners
+			var pid_b_sel := ""
+			if not partner_pool.is_empty():
+				pid_b_sel = partner_pool[rng.randi_range(0, partner_pool.size() - 1)]
+
+			var p_a := compute_breed_chance_pct(int(mda.get("pity_days", 0)), int(mda.get("visitor_water_count", 0)))
+			var chance := p_a
+			var mdb_sel: Dictionary = {}
+			var cb := Vector2i(-1, -1)
+			if not pid_b_sel.is_empty():
+				paired[pid_a] = true
+				paired[pid_b_sel] = true
+				var pb_d := tile_map.placements[pid_b_sel] as Dictionary
+				mdb_sel = (pb_d.get("meta", {}) as Dictionary).duplicate(true) if (pb_d.get("meta") is Dictionary) else {}
+				cb = Vector2i(int(pb_d.get("cx", 0)), int(pb_d.get("cz", 0)))
+				var p_b := compute_breed_chance_pct(int(mdb_sel.get("pity_days", 0)), int(mdb_sel.get("visitor_water_count", 0)))
+				chance = maxi(p_a, p_b)
+			else:
+				paired[pid_a] = true
+
+			# Collect union of empty 8-neighborhood spawn tiles
+			var free_spots: Array[Vector2i] = []
+			var seen_spots: Dictionary = {}
+			var parents_c: Array[Vector2i] = [ca]
+			if cb.x >= 0:
+				parents_c.append(cb)
+			for pc in parents_c:
+				for dz2 in range(-1, 2):
+					for dx2 in range(-1, 2):
+						if dx2 == 0 and dz2 == 0:
+							continue
+						var sc := Vector2i(pc.x + dx2, pc.y + dz2)
+						if not seen_spots.has(sc) and _can_spawn_offspring_at(tile_map, sc.x, sc.y):
+							seen_spots[sc] = true
+							free_spots.append(sc)
+
+			var rolled_hit := (not free_spots.is_empty()) and (rng.randi_range(1, 100) <= chance)
+			if rolled_hit:
+				var spot := free_spots[rng.randi_range(0, free_spots.size() - 1)]
+				var gold_trigger := false
+				if sp == "rose" and String(mda.get("color", "")) == "black" and bool(mda.get("gold_primed", false)):
+					if rng.randi_range(0, 1) == 1:
+						gold_trigger = true
+					mda["gold_primed"] = false
+				elif not pid_b_sel.is_empty() and sp == "rose" and String(mdb_sel.get("color", "")) == "black" and bool(mdb_sel.get("gold_primed", false)):
+					if rng.randi_range(0, 1) == 1:
+						gold_trigger = true
+					mdb_sel["gold_primed"] = false
+
+				var child_g := 0
+				var child_col := ""
+				var child_md := {}
+				if gold_trigger:
+					child_g = pack_genes(2, 0, 0, 0)
+					child_col = "gold"
+					child_md = {
+						"species": "rose", "color": "gold", "genes": child_g,
+						"stage": 1, "watered_today": false, "waterers": [],
+						"visitor_water_count": 0, "pity_days": 0,
+						"gold_rose": true, "sterile_gold": true,
+					}
+				else:
+					var ga := int(mda.get("genes", 0))
+					if not pid_b_sel.is_empty():
+						child_g = cross_genes(ga, int(mdb_sel.get("genes", 0)), loci, rng)
+					else:
+						child_g = ga # Asexual clone!
+					child_col = resolve_phenotype(sp, child_g, db)
+					child_md = {
+						"species": sp, "color": child_col, "genes": child_g,
+						"stage": 1, "watered_today": false, "waterers": [],
+						"visitor_water_count": 0, "pity_days": 0,
+					}
+				var child_iid := "flower_%s_%s" % [sp, child_col]
+				var child_pid := "flw_b%d_%d_%d" % [dk, spot.x, spot.y]
+				if tile_map.add_placement({
+					"id": child_pid, "kind": "flower", "item_id": child_iid,
+					"cx": spot.x, "cz": spot.y, "w": 1, "h": 1, "blocking": false,
+					"meta": child_md,
+				}):
+					bred += 1
+					total_flowers += 1
+					hybrids_bred_count += 1
+					discovered_flowers[child_iid] = true
+					flower_by_cell[spot] = child_pid
+					touched[IsleTileMapScript.cell_to_acre(spot.x, spot.y)] = true
+					mda["pity_days"] = 0
+					pa["meta"] = mda
+					tile_map.update_placement(pid_a, pa)
+					if not pid_b_sel.is_empty():
+						var pb_u := (tile_map.placements[pid_b_sel] as Dictionary).duplicate(true)
+						mdb_sel["pity_days"] = 0
+						pb_u["meta"] = mdb_sel
+						tile_map.update_placement(pid_b_sel, pb_u)
+			else:
+				mda["pity_days"] = mini(20, int(mda.get("pity_days", 0)) + 1)
+				pa["meta"] = mda
+				tile_map.update_placement(pid_a, pa)
+				if not pid_b_sel.is_empty():
+					var pb_u2 := (tile_map.placements[pid_b_sel] as Dictionary).duplicate(true)
+					mdb_sel["pity_days"] = mini(20, int(mdb_sel.get("pity_days", 0)) + 1)
+					pb_u2["meta"] = mdb_sel
+					tile_map.update_placement(pid_b_sel, pb_u2)
+
+	# 3. Reset new-day watering flags AFTER breeding!
+	var auto_wet := is_beautiful or raining_today
+	for pid_r_v in tile_map.placements.keys():
+		var pid_r := String(pid_r_v)
+		var pr := tile_map.placements[pid_r] as Dictionary
+		if String(pr.get("kind", "")) != "flower":
+			continue
+		if String(pr.get("item_id", "")) == "flower_lily_of_valley":
+			continue
+		var mdr: Dictionary = (pr.get("meta", {}) as Dictionary).duplicate(true) if (pr.get("meta") is Dictionary) else {}
+		if bool(mdr.get("sterile", false)):
+			continue
+		mdr["watered_today"] = auto_wet
+		mdr["waterers"] = []
+		mdr["visitor_water_count"] = 0
+		var pr_u := pr.duplicate(true)
+		pr_u["meta"] = mdr
+		tile_map.placements[pid_r] = pr_u
+
+	var out_ac: Array[Vector2i] = []
+	for ak in touched.keys():
+		out_ac.append(ak as Vector2i)
+	return {"bred": bred, "grown": grown, "touched_acres": out_ac}
+
+
+func _read_strict_int(d: Dictionary, key: String, default_val: int) -> int:
+	if not d.has(key):
+		return default_val
+	var raw: Variant = d[key]
+	if raw is int:
+		return int(raw)
+	if raw is float:
+		var fv := float(raw)
+		if is_nan(fv) or is_inf(fv) or fv != floor(fv):
+			_import_errors.append("non_integer_%s" % key)
+			return default_val
+		return int(fv)
+	_import_errors.append("invalid_type_%s" % key)
+	return default_val
+
+
+func validate_state(tile_map: IsleTileMapScript = null, db: IsleContentDBScript = null) -> Array[String]:
+	var errs: Array[String] = _import_errors.duplicate()
+	if hybrids_bred_count < 0:
+		errs.append("negative_hybrids_bred")
+	if tile_map != null:
+		for pv in tile_map.placements.values():
+			if not (pv is Dictionary):
+				continue
+			var p := pv as Dictionary
+			if String(p.get("kind", "")) != "flower":
+				continue
+			var pid_s := String(p.get("id", ""))
+			var iid_s := String(p.get("item_id", ""))
+			var md: Dictionary = (p.get("meta", {}) as Dictionary) if (p.get("meta") is Dictionary) else {}
+			# Strict stage validation on ALL flowers (incl. Lily-of-the-Valley)
+			if md.has("stage"):
+				var raw_st: Variant = md["stage"]
+				var st_i := -1
+				if raw_st is int:
+					st_i = int(raw_st)
+				elif raw_st is float and not is_nan(float(raw_st)) and not is_inf(float(raw_st)) and float(raw_st) == floor(float(raw_st)):
+					st_i = int(raw_st)
+				if st_i < 0 or st_i > 3:
+					errs.append("invalid_flower_stage_%s" % pid_s)
+			if iid_s == "flower_lily_of_valley":
+				continue
+			if bool(md.get("sterile", false)):
+				errs.append("unexpected_sterile_flag_%s" % pid_s)
+				continue
+			var sp := String(md.get("species", ""))
+			if bootstrapped and not md.has("genes"):
+				errs.append("missing_flower_genes_%s" % pid_s)
+				continue
+			if not md.has("genes"):
+				continue
+			if not VALID_SPECIES.has(sp):
+				errs.append("invalid_flower_species_%s" % pid_s)
+				continue
+			var loci := 4 if sp == "rose" else 3
+			if db != null and db.flower_species.has(sp):
+				loci = int((db.flower_species[sp] as Dictionary).get("loci", loci))
+			var raw_g: Variant = md["genes"]
+			var gv := -1
+			if raw_g is int:
+				gv = int(raw_g)
+			elif raw_g is float and not is_nan(float(raw_g)) and not is_inf(float(raw_g)) and float(raw_g) == floor(float(raw_g)):
+				gv = int(raw_g)
+			if not is_valid_genes_u8(gv, loci):
+				errs.append("invalid_flower_genes_%s" % pid_s)
+				continue
+			var col_s := String(md.get("color", ""))
+			var is_gold_m := (col_s == "gold") or bool(md.get("gold_rose", false)) or bool(md.get("sterile_gold", false))
+			if is_gold_m:
+				if sp != "rose" or col_s != "gold" or not bool(md.get("gold_rose", false)) or not bool(md.get("sterile_gold", false)):
+					errs.append("invalid_gold_rose_meta_%s" % pid_s)
+			elif db != null:
+				var exp_col := resolve_phenotype(sp, gv, db)
+				if col_s != exp_col:
+					errs.append("flower_phenotype_mismatch_%s" % pid_s)
+			var exp_iid := "flower_%s_%s" % [sp, col_s]
+			var def_s := String(p.get("def_id", "")).strip_edges()
+			var seed_s := String(p.get("seed_id", "")).strip_edges()
+			var exp_seed := "seed_%s_%s" % [sp, col_s]
+			if not iid_s.is_empty() and iid_s != exp_iid:
+				errs.append("flower_item_id_mismatch_%s" % pid_s)
+			if not def_s.is_empty() and def_s != exp_iid:
+				errs.append("flower_def_id_mismatch_%s" % pid_s)
+			if not seed_s.is_empty() and seed_s != exp_seed:
+				errs.append("flower_seed_id_mismatch_%s" % pid_s)
+			if iid_s.is_empty() and def_s.is_empty() and seed_s.is_empty():
+				errs.append("missing_flower_item_id_%s" % pid_s)
+			var raw_vwc: Variant = md.get("visitor_water_count", 0)
+			var vwc := -1
+			if raw_vwc is int:
+				vwc = int(raw_vwc)
+			elif raw_vwc is float and not is_nan(float(raw_vwc)) and not is_inf(float(raw_vwc)) and float(raw_vwc) == floor(float(raw_vwc)):
+				vwc = int(raw_vwc)
+			if vwc < 0 or vwc > 5:
+				errs.append("invalid_visitor_water_count_%s" % pid_s)
+			if md.has("waterers"):
+				if not (md["waterers"] is Array):
+					errs.append("invalid_flower_waterers_type_%s" % pid_s)
+				else:
+					var w_arr := md["waterers"] as Array
+					if w_arr.size() > 5 or (vwc >= 0 and vwc != w_arr.size()):
+						errs.append("flower_waterers_count_mismatch_%s" % pid_s)
+					var seen_w: Dictionary = {}
+					for wv in w_arr:
+						if typeof(wv) != TYPE_STRING or String(wv).strip_edges().is_empty():
+							errs.append("invalid_flower_waterer_entry_%s" % pid_s)
+							break
+						var wk := String(wv).strip_edges().to_lower()
+						if seen_w.has(wk):
+							errs.append("duplicate_flower_waterer_%s" % pid_s)
+							break
+						seen_w[wk] = true
+			elif vwc > 0:
+				errs.append("missing_flower_waterers_%s" % pid_s)
+	return errs
+
+
+func to_dict() -> Dictionary:
+	return {
+		"bootstrapped": bootstrapped,
+		"hybrids_bred_count": hybrids_bred_count,
+		"discovered_flowers": discovered_flowers.duplicate(true),
+	}
+
+
+func from_dict(d: Dictionary) -> void:
+	reset_fresh()
+	if d.is_empty():
+		return
+	bootstrapped = bool(d.get("bootstrapped", false))
+	hybrids_bred_count = _read_strict_int(d, "hybrids_bred_count", 0)
+	var df_v: Variant = d.get("discovered_flowers", {})
+	if df_v is Dictionary:
+		for fk in (df_v as Dictionary).keys():
+			if bool((df_v as Dictionary)[fk]):
+				discovered_flowers[String(fk)] = true
+	else:
+		_import_errors.append("invalid_discovered_flowers_type")

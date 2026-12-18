@@ -110,12 +110,51 @@ func is_renovating_on_day(cur_dk: int) -> bool:
 	return t2_pending_day_key >= 0 and cur_dk >= 0 and cur_dk == t2_pending_day_key
 
 
+const M7_CROP_STARTS: Array[String] = [
+	"start_wheat",
+	"start_tomato",
+	"start_potato",
+	"start_carrot",
+	"start_sugarcane",
+	"start_pumpkin",
+]
+
 func get_cabinet_items() -> Array[String]:
 	var out := CABINET_ITEMS.duplicate()
 	if stage >= STAGE_T2:
 		for ex in T2_EXTRA_CABINET_ITEMS:
 			if not out.has(ex):
 				out.append(ex)
+	return out
+
+
+func get_m7_garden_cabinet(world_seed: int, day_key: int, native_flower: String = "rose", db: IsleContentDBScript = null) -> Array[String]:
+	## Deterministic daily rotating 3 flower species (9 base seed packets incl. native) + all 6 crop starts (280 Bells).
+	var species_all: Array[String] = ["rose", "tulip", "cosmos", "lily", "pansy", "hyacinth", "windflower", "mum"]
+	var chosen: Array[String] = []
+	var nf := native_flower.strip_edges().to_lower()
+	if species_all.has(nf):
+		chosen.append(nf)
+	var rest: Array[String] = []
+	for sp in species_all:
+		if sp != nf:
+			rest.append(sp)
+	var rng := IsleRngScript.for_stream(world_seed, "shop_flora_cabinet", day_key)
+	rng.shuffle(rest)
+	for sp in rest:
+		if chosen.size() >= 3:
+			break
+		chosen.append(sp)
+	var out: Array[String] = []
+	for sp in chosen:
+		var cols: Array = ["red", "orange", "white"] if sp == "windflower" else ["red", "yellow", "white"]
+		for col in cols:
+			var sid := "seed_%s_%s" % [sp, String(col)]
+			if (db == null or db.has_item(sid)) and not out.has(sid):
+				out.append(sid)
+	for st in M7_CROP_STARTS:
+		if (db == null or db.has_item(st)) and not out.has(st):
+			out.append(st)
 	return out
 
 
@@ -328,12 +367,15 @@ func buy_limited(idx: int, pockets: IslePocketsScript, wallet: IsleWalletScript,
 	return {"ok": true, "item_id": iid, "price": price}
 
 
-func buy_cabinet(item_id: String, qty: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript, nook_stop: Variant = null, nook_miles: IsleNookMilesScript = null, cur_hour: int = -1, cur_dk: int = -1) -> Dictionary:
+func buy_cabinet(item_id: String, qty: int, pockets: IslePocketsScript, wallet: IsleWalletScript, db: IsleContentDBScript, nook_stop: Variant = null, nook_miles: IsleNookMilesScript = null, cur_hour: int = -1, cur_dk: int = -1, extra_allowed: Array = [], world_seed: int = -1, native_flower: String = "rose") -> Dictionary:
 	if is_renovating_on_day(cur_dk):
 		return {"ok": false, "reason": "store_renovating"}
 	if cur_hour >= 0 and stage >= STAGE_T1 and not is_store_open_now(cur_hour):
 		return {"ok": false, "reason": "store_closed"}
-	if not get_cabinet_items().has(item_id) or qty < 1 or qty > 5:
+	var allowed := get_cabinet_items().has(item_id) or extra_allowed.has(item_id) or M7_CROP_STARTS.has(item_id)
+	if not allowed and world_seed >= 0 and cur_dk >= 0:
+		allowed = get_m7_garden_cabinet(world_seed, cur_dk, native_flower, db).has(item_id)
+	if not allowed or qty < 1 or qty > 5:
 		return {"ok": false, "reason": "invalid_item"}
 	var base_unit := int(db.get_item(item_id).get("buy_price", 0)) if db != null else 0
 	var unit_p := effective_buy_price(base_unit)

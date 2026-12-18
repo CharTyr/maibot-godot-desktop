@@ -265,32 +265,51 @@ void fragment() {
 	float night_approx = clamp((time_shade_bias - 0.55) * 1.8, 0.0, 1.0);
 
 	if (v_col.r >= 0.5) {
-		vec2 grid_res = vec2(32.0, 28.0);
-		vec2 puv = floor(v_uv * grid_res) / grid_res;
-		float col_seed = hash21(vec2(puv.x * 37.0, 3.1));
-		float col_seed2 = hash21(vec2(puv.x * 19.0, 8.7));
-		float scroll_y = fract(puv.y - TIME * (2.15 + col_seed * 0.80) + col_seed);
-		float scroll_y2 = fract(puv.y * 1.5 - TIME * (2.85 + col_seed2 * 0.55) + col_seed2);
+		// M7 glsl-studies pixel-quantized multi-speed waterfall curtain + Voronoi plunge pool apron
+		vec2 grid_res = (v_col.r > 0.88) ? vec2(32.0, 24.0) : vec2(32.0, 12.0);
+		vec2 puv = (floor(v_uv * grid_res) + 0.5) / grid_res;
+		bool join_l = (v_col.b >= 0.45);
+		bool join_r = (fract(v_col.b * 2.0) >= 0.45);
 
-		if (v_uv.y < 0.16) {
-			float crest = vnoise(vec2(puv.x * 14.0, TIME * 4.5));
-			col = mix(water_shallow, water_foam, smoothstep(0.34, 0.70, crest + (0.16 - v_uv.y) * 2.5));
-		} else if (v_uv.y > 0.78) {
-			float pool_t = (v_uv.y - 0.78) / 0.22;
-			float cells = foamBubbleWalls(vec2(puv.x * 8.0, pool_t * 3.8 - TIME * 2.2));
-			float froth = (1.0 - pool_t * 0.58) * (1.0 - smoothstep(0.10, 0.35, cells));
-			vec2 dropCell = floor(v_uv * grid_res);
-			float dropH = hash21(dropCell + floor(TIME * 7.0) * 13.7);
-			float droplet = (dropH > 0.88 && pool_t < 0.65) ? 0.55 : 0.0;
-			col = mix(water_shallow, water_foam, clamp(froth + (1.0 - pool_t) * 0.48 + droplet, 0.0, 1.0));
+		if (v_col.r <= 0.88) {
+			float apron_t = clamp((v_uv.y - 0.78) / 0.22, 0.0, 1.0);
+			float cells = foamBubbleWalls(vec2(puv.x * 7.5, apron_t * 3.2 - TIME * 2.4));
+			float bubble_wall = 1.0 - step(0.22, cells);
+			float pulse = step(0.46, fract(apron_t * 2.2 - TIME * 2.1 + vnoise(vec2(puv.x * 9.0, TIME)) * 0.35));
+			float mask = clamp(bubble_wall * (1.0 - apron_t * 0.65) + (1.0 - apron_t) * 0.62 + pulse * 0.28 * (1.0 - apron_t), 0.0, 1.0);
+			col = mix(water_shallow, water_foam, step(0.38, mask) * 0.55 + step(0.66, mask) * 0.45);
 		} else {
-			float edge_mist = smoothstep(0.14, 0.02, min(v_uv.x, 1.0 - v_uv.x));
-			if (scroll_y < 0.21 || scroll_y2 < 0.15 || edge_mist > 0.54) {
-				col = mix(water_shallow, water_foam, 0.84);
-			} else if (scroll_y < 0.60) {
-				col = water_shallow;
-			} else {
-				col = mix(water_mid, water_deep, 0.28);
+			float col_id = floor(v_uv.x * 32.0);
+			float h_col = hash21(vec2(col_id, 7.3));
+			float h_col2 = hash21(vec2(floor(v_uv.x * 16.0), 19.1));
+			float speed1 = 2.35 + h_col * 0.95;
+			float speed2 = 3.10 + h_col2 * 0.70;
+
+			float warp = (vnoise(vec2(puv.x * 10.0, puv.y * 5.0 - TIME * 2.2)) - 0.5) * 0.14;
+			float streak_a = fract(puv.y * 1.15 - TIME * speed1 + h_col + warp);
+			float streak_b = fract(puv.y * 1.85 - TIME * speed2 + h_col2 - warp * 0.7);
+
+			float crest_n = vnoise(vec2(puv.x * 12.0, TIME * 3.8));
+			float crest_band = (0.18 - puv.y) * 4.8 + crest_n * 0.55;
+
+			float dist_l = join_l ? 1.0 : puv.x;
+			float dist_r = join_r ? 1.0 : (1.0 - puv.x);
+			float side_froth = (1.0 - smoothstep(0.02, 0.13, min(dist_l, dist_r))) * (0.65 + 0.35 * crest_n);
+
+			float foot_t = clamp((puv.y - 0.76) / 0.24, 0.0, 1.0);
+			float foot_cells = foamBubbleWalls(vec2(puv.x * 8.5, foot_t * 3.4 - TIME * 2.6));
+			float foot_foam = foot_t * (0.62 + 0.38 * (1.0 - step(0.24, foot_cells)));
+
+			vec3 wf_core    = vec3(0.215, 0.555, 0.745); // #378DBE zero-black azure core
+			vec3 wf_sheet   = water_shallow;
+			vec3 wf_aerated = vec3(0.775, 0.935, 0.965); // #C6EEF6 aerated streak
+			vec3 wf_foam    = water_foam;
+
+			col = wf_core;
+			if (streak_a < 0.56) col = wf_sheet;
+			if (streak_a < 0.22 || streak_b < 0.16) col = wf_aerated;
+			if (crest_band > 0.62 || side_froth > 0.52 || foot_foam > 0.48) {
+				col = (crest_band > 0.84 || foot_foam > 0.72) ? wf_foam : mix(wf_aerated, wf_foam, 0.65);
 			}
 		}
 	} else {

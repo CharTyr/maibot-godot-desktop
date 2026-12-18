@@ -203,15 +203,21 @@ func _run() -> void:
 			if kernel.tile_map.get_any_placement_at(fx, fz).is_empty():
 				kernel.tile_map.add_placement({"id": "m6_f_%d_%d" % [blk_i, k], "kind": "furniture", "item_id": fid, "cx": fx, "cz": fz, "w": 1, "h": 1, "blocking": true})
 	var placed_fl := 0
+	var placed_tr := 0
 	for cz in range(16, 78):
-		if placed_fl >= 340:
+		if placed_fl >= 235 and placed_tr >= 25:
 			break
 		for cx in range(14, 96):
-			if placed_fl >= 340:
+			if placed_fl >= 235 and placed_tr >= 25:
 				break
 			if kernel.tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and kernel.tile_map.get_any_placement_at(cx, cz).is_empty():
-				kernel.tile_map.add_placement({"id": "m6_fl_%d" % placed_fl, "kind": "flower", "item_id": "flower_cosmos_red", "cx": cx, "cz": cz, "w": 1, "h": 1, "blocking": false, "meta": {"stage": 3}})
-				placed_fl += 1
+				if placed_fl < 235:
+					var red_cg := kernel.flora_genetics.get_seed_genes_u8("cosmos", "red", kernel.db)
+					kernel.tile_map.add_placement({"id": "m6_fl_%d" % placed_fl, "kind": "flower", "item_id": "flower_cosmos_red", "cx": cx, "cz": cz, "w": 1, "h": 1, "blocking": false, "meta": {"species": "cosmos", "color": "red", "genes": red_cg, "stage": 3, "waterers": [], "visitor_water_count": 0}})
+					placed_fl += 1
+				elif placed_tr < 25 and (cx % 2 == 0) and (cz % 2 == 0):
+					kernel.tile_map.add_placement({"id": "m6_tr_%d" % placed_tr, "kind": "hardwood_tree", "cx": cx, "cz": cz, "w": 1, "h": 1, "blocking": true, "player_planted": true})
+					placed_tr += 1
 	var to_rem: Array[String] = []
 	for pid_k in kernel.tile_map.placements.keys():
 		var pd := kernel.tile_map.placements[pid_k] as Dictionary
@@ -384,28 +390,31 @@ func _run() -> void:
 	var c_nat_fl := Vector2i(27, 26)
 	kernel.tile_map.remove_placement(String(kernel.tile_map.get_any_placement_at(c_seed_fl.x, c_seed_fl.y).get("id", "")))
 	kernel.tile_map.remove_placement(String(kernel.tile_map.get_any_placement_at(c_nat_fl.x, c_nat_fl.y).get("id", "")))
-	kernel.tile_map.add_placement({"id": "m6_seed_fl", "kind": "flower", "seed_id": "seed_tulip_yellow", "cx": c_seed_fl.x, "cz": c_seed_fl.y, "w": 1, "h": 1, "blocking": false})
-	kernel.tile_map.add_placement({"id": "m6_nat_fl", "kind": "flower", "def_id": "flower_rose_yellow", "cx": c_nat_fl.x, "cz": c_nat_fl.y, "w": 1, "h": 1, "blocking": false, "meta": {"species": "rose", "color": "yellow", "stage": 3}})
+	var yel_tg := kernel.flora_genetics.get_seed_genes_u8("tulip", "yellow", kernel.db)
+	var yel_rg := kernel.flora_genetics.get_seed_genes_u8("rose", "yellow", kernel.db)
+	kernel.tile_map.add_placement({"id": "m6_seed_fl", "kind": "flower", "seed_id": "seed_tulip_yellow", "cx": c_seed_fl.x, "cz": c_seed_fl.y, "w": 1, "h": 1, "blocking": false, "meta": {"species": "tulip", "color": "yellow", "genes": yel_tg, "stage": 3}})
+	kernel.tile_map.add_placement({"id": "m6_nat_fl", "kind": "flower", "def_id": "flower_rose_yellow", "cx": c_nat_fl.x, "cz": c_nat_fl.y, "w": 1, "h": 1, "blocking": false, "meta": {"species": "rose", "color": "yellow", "genes": yel_rg, "stage": 3}})
 	var sh_seed := kernel.rocks_dig.shovel_interact(c_seed_fl, kernel.tile_map, kernel.pockets, kernel.stamina, kernel.wallet, kernel.db, kernel.nook_miles)
 	var sh_nat := kernel.rocks_dig.shovel_interact(c_nat_fl, kernel.tile_map, kernel.pockets, kernel.stamina, kernel.wallet, kernel.db, kernel.nook_miles)
 	_assert(bool(sh_seed.get("ok", false)) and String(sh_seed.get("item_id", "")) == "seed_tulip_yellow", "P2-02: Shovel cleanly digs seeded flower using seed_id")
-	_assert(bool(sh_nat.get("ok", false)) and String(sh_nat.get("item_id", "")) == "seed_rose_red", "P2-02: Shovel cleanly digs native island flower using def_id")
+	_assert(bool(sh_nat.get("ok", false)) and String(sh_nat.get("item_id", "")) == "flower_rose_yellow", "P2-02: Shovel cleanly digs native island flower using def_id -> flower_rose_yellow")
 	var resolved_ord := kernel.rocks_dig.resolve_flower_dig_item_id({"kind": "flower", "def_id": "flower_cosmos_white", "meta": {"species": "cosmos"}}, kernel.db)
-	_assert(resolved_ord == "seed_cosmos_white" and not ("铃兰" in kernel.db.get_item_name(resolved_ord)), "P2-02: Ordinary flower never mislabeled as Lily-of-the-Valley")
-	# P2-02: Verify ALL 8 native flower species from IsleIslandGen map 1-to-1 to their own canonical species seed (zero rose fallback!)
+	_assert(resolved_ord == "flower_cosmos_white" and not ("铃兰" in kernel.db.get_item_name(resolved_ord)), "P2-02: Ordinary flower never mislabeled as Lily-of-the-Valley")
+	# P2-02: Verify ALL 8 native flower species from IsleIslandGen map 1-to-1 to their fixed canonical M7 flower/seed IDs!
 	var all_8_expected := {
-		"rose": "seed_rose_red",
-		"tulip": "seed_tulip_yellow",
-		"cosmos": "seed_cosmos_white",
-		"lily": "seed_lily_red",
-		"hyacinth": "seed_hyacinth_red",
-		"pansy": "seed_pansy_red",
-		"mum": "seed_mum_red",
+		"rose": "flower_rose_yellow",
+		"tulip": "flower_tulip_yellow",
+		"cosmos": "flower_cosmos_yellow",
+		"lily": "flower_lily_yellow",
+		"hyacinth": "flower_hyacinth_yellow",
+		"pansy": "flower_pansy_yellow",
+		"mum": "flower_mum_yellow",
 		"windflower": "seed_windflower_red",
 	}
 	for sp_k in all_8_expected.keys():
+		var cand_fl := "flower_%s_yellow" % sp_k
 		var sp_exp := String(all_8_expected[sp_k])
-		var sp_res := kernel.rocks_dig.resolve_flower_dig_item_id({"kind": "flower", "def_id": "flower_%s_yellow" % sp_k, "meta": {"species": sp_k, "color": "yellow", "stage": 3}}, kernel.db)
+		var sp_res := kernel.rocks_dig.resolve_flower_dig_item_id({"kind": "flower", "def_id": cand_fl, "meta": {"species": sp_k, "color": "yellow", "stage": 3}}, kernel.db)
 		_assert(sp_res == sp_exp and kernel.db.has_item(sp_res), "P2-02: Native flower species '%s' resolves strictly to '%s' (got '%s')" % [sp_k, sp_exp, sp_res])
 
 	# 11. P1-03: Transactional Flower Trample (revision increments, read_only blocked, failed commit rolls back!)

@@ -361,7 +361,7 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 		var cx := rng.randi_range(16, 94)
 		var cz := rng.randi_range(18, 78)
 		if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and tile_map.get_placement_at(cx, cz).is_empty():
-			var base_cols := ["red", "yellow", "white"]
+			var base_cols := ["red", "orange", "white"] if tile_map.native_flower == "windflower" else ["red", "yellow", "white"]
 			var col_s: String = base_cols[fi % 3]
 			tile_map.add_placement({
 				"id": "flower_%03d" % (fi + 1),

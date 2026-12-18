@@ -16,6 +16,9 @@ var db: IsleContentDBScript
 var learned_recipes: Array[String] = []
 var crafted_count: int = 0
 var crafted_by_recipe: Dictionary = {} # recipe_id -> int count
+var cooking_unlocked: bool = false
+var cooked_count: int = 0
+var _import_errors: Array[String] = []
 
 
 func setup(p_db: IsleContentDBScript) -> void:
@@ -27,7 +30,34 @@ func reset_fresh(_seed: int = 0) -> void:
 	learned_recipes.clear()
 	crafted_count = 0
 	crafted_by_recipe.clear()
+	cooking_unlocked = false
+	cooked_count = 0
+	_import_errors.clear()
 	ensure_starter_recipes()
+
+
+func unlock_chef_recipes(p_db: IsleContentDBScript = null, nook_miles: IsleNookMilesScript = null) -> Dictionary:
+	var use_db := p_db if p_db != null else db
+	var added: Array[String] = []
+	cooking_unlocked = true
+	if use_db != null:
+		for r in use_db.recipes:
+			var rd := r as Dictionary
+			if bool(rd.get("chef_pack", false)):
+				var rid := String(rd.get("id", ""))
+				if not rid.is_empty() and not learned_recipes.has(rid):
+					learned_recipes.append(rid)
+					added.append(rid)
+	if nook_miles != null:
+		nook_miles.set_stat_max("diy_recipes_learned", learned_recipes.size())
+	return {"ok": true, "unlocked": true, "added_recipes": added}
+
+
+func get_recipe_station_kind(recipe_id: String) -> String:
+	if db == null:
+		return "craft"
+	var recipe := db.get_recipe(recipe_id)
+	return String(recipe.get("workbench_kind", "craft"))
 
 
 func ensure_starter_recipes() -> void:
@@ -70,26 +100,32 @@ func learn_card_from_pocket(pockets: IslePocketsScript, slot_idx: int, nook_mile
 	return {"ok": true, "recipe_id": rid}
 
 
-func get_unlearned_recipe_ids(include_progression_locked: bool = false) -> Array[String]:
+func get_unlearned_recipe_ids(include_progression_locked: bool = false, include_cooking: bool = false) -> Array[String]:
 	var out: Array[String] = []
 	if db == null:
 		return out
 	for r in db.recipes:
-		var rid := String((r as Dictionary).get("id", ""))
+		var rd := r as Dictionary
+		var rid := String(rd.get("id", ""))
 		if not rid.is_empty() and not learned_recipes.has(rid):
-			if not include_progression_locked and PROGRESSION_LOCKED_RECIPES.has(rid):
+			if not include_progression_locked and (PROGRESSION_LOCKED_RECIPES.has(rid) or bool(rd.get("cafe_exclusive", false))):
+				continue
+			if String(rd.get("workbench_kind", "craft")) == "cooking" and not (include_cooking and cooking_unlocked):
 				continue
 			out.append(rid)
 	return out
 
 
-func get_all_droppable_recipe_ids() -> Array[String]:
+func get_all_droppable_recipe_ids(include_cooking: bool = false) -> Array[String]:
 	var out: Array[String] = []
 	if db == null:
 		return out
 	for r in db.recipes:
-		var rid := String((r as Dictionary).get("id", ""))
-		if not rid.is_empty() and not PROGRESSION_LOCKED_RECIPES.has(rid):
+		var rd := r as Dictionary
+		var rid := String(rd.get("id", ""))
+		if not rid.is_empty() and not PROGRESSION_LOCKED_RECIPES.has(rid) and not bool(rd.get("cafe_exclusive", false)):
+			if String(rd.get("workbench_kind", "craft")) == "cooking" and not (include_cooking and cooking_unlocked):
+				continue
 			out.append(rid)
 	return out
 
@@ -115,27 +151,38 @@ func _build_outputs(recipe: Dictionary, batch_qty: int) -> Array:
 	return list
 
 
-func can_craft(recipe_id: String, pockets: IslePocketsScript, batch_qty: int = 1) -> Dictionary:
+func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", batch_qty: int = 1) -> Dictionary:
 	if db == null or pockets == null:
 		return {"ok": false, "reason": "missing_dep"}
 	if batch_qty < 1 or batch_qty > 5:
 		return {"ok": false, "reason": "invalid_batch"}
-	if not learned_recipes.has(recipe_id):
-		return {"ok": false, "reason": "not_learned"}
 	var recipe := db.get_recipe(recipe_id)
 	if recipe.is_empty():
 		return {"ok": false, "reason": "unknown_recipe"}
+	if not (station_kind in ["craft", "cooking"]):
+		return {"ok": false, "reason": "invalid_station"}
+	var req_station := String(recipe.get("workbench_kind", "craft"))
+	if req_station == "cooking" and not cooking_unlocked:
+		return {"ok": false, "reason": "cooking_locked"}
+	if req_station != station_kind:
+		return {"ok": false, "reason": "wrong_station"}
+	if not learned_recipes.has(recipe_id):
+		return {"ok": false, "reason": "not_learned"}
 	var req := _scaled_ingredients(recipe, batch_qty)
 	if not pockets.has_items(req):
 		return {"ok": false, "reason": "insufficient_materials"}
 	var outs := _build_outputs(recipe, batch_qty)
 	if not pockets.can_replace_items(req, outs):
 		return {"ok": false, "reason": "pocket_full"}
-	return {"ok": true}
+	return {"ok": true, "station_kind": req_station}
 
 
-func craft(recipe_id: String, pockets: IslePocketsScript, nook_miles: IsleNookMilesScript = null, batch_qty: int = 1) -> Dictionary:
-	var chk := can_craft(recipe_id, pockets, batch_qty)
+func can_craft(recipe_id: String, pockets: IslePocketsScript, batch_qty: int = 1) -> Dictionary:
+	return can_craft_on(recipe_id, pockets, "craft", batch_qty)
+
+
+func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", nook_miles: IsleNookMilesScript = null, batch_qty: int = 1) -> Dictionary:
+	var chk := can_craft_on(recipe_id, pockets, station_kind, batch_qty)
 	if not bool(chk.get("ok", false)):
 		return chk
 	var recipe := db.get_recipe(recipe_id)
@@ -149,32 +196,52 @@ func craft(recipe_id: String, pockets: IslePocketsScript, nook_miles: IsleNookMi
 		var a_res := pockets.add_item(String(od["id"]), int(od["qty"]), int(od.get("durability", -1)))
 		if not bool(a_res.get("ok", false)):
 			return {"ok": false, "reason": "unexpected_add_failed"}
+	var is_cook := (String(recipe.get("workbench_kind", "craft")) == "cooking")
 	crafted_count += batch_qty
+	if is_cook:
+		cooked_count += batch_qty
 	crafted_by_recipe[recipe_id] = int(crafted_by_recipe.get(recipe_id, 0)) + batch_qty
 	var out_id := String(recipe.get("output", ""))
 	if nook_miles != null:
 		nook_miles.record_stat("diy_crafted", batch_qty)
+		if is_cook:
+			nook_miles.record_stat("dishes_cooked", batch_qty)
 		if db.get_item_category(out_id) == "tool":
 			nook_miles.record_stat("tools_crafted", batch_qty)
-	return {"ok": true, "recipe_id": recipe_id, "output": out_id, "qty": maxi(1, int(recipe.get("qty", 1))) * batch_qty}
+	return {"ok": true, "recipe_id": recipe_id, "output": out_id, "qty": maxi(1, int(recipe.get("qty", 1))) * batch_qty, "cooked": is_cook}
+
+
+func craft(recipe_id: String, pockets: IslePocketsScript, nook_miles: IsleNookMilesScript = null, batch_qty: int = 1) -> Dictionary:
+	return craft_on(recipe_id, pockets, "craft", nook_miles, batch_qty)
 
 
 func to_dict() -> Dictionary:
 	return {
-		"_v": 1,
+		"_v": 2,
 		"learned_recipes": learned_recipes.duplicate(),
 		"crafted_count": crafted_count,
 		"crafted_by_recipe": crafted_by_recipe.duplicate(true),
+		"cooking_unlocked": cooking_unlocked,
+		"cooked_count": cooked_count,
 	}
 
 
 func from_dict(d: Dictionary) -> void:
 	learned_recipes.clear()
+	_import_errors.clear()
 	for r in (d.get("learned_recipes", []) as Array):
 		var rs := String(r)
 		if not rs.is_empty() and not learned_recipes.has(rs):
 			learned_recipes.append(rs)
-	crafted_count = maxi(0, int(d.get("crafted_count", 0)))
+	var raw_cc: Variant = d.get("crafted_count", 0)
+	if (raw_cc is float and raw_cc != floor(raw_cc)) or int(raw_cc) < 0:
+		_import_errors.append("invalid_crafted_count")
+	crafted_count = maxi(0, int(raw_cc))
+	var raw_cook: Variant = d.get("cooked_count", 0)
+	if (raw_cook is float and raw_cook != floor(raw_cook)) or int(raw_cook) < 0:
+		_import_errors.append("invalid_cooked_count")
+	cooked_count = maxi(0, int(raw_cook))
+	cooking_unlocked = bool(d.get("cooking_unlocked", false))
 	crafted_by_recipe = {}
 	var cbr := d.get("crafted_by_recipe", {}) as Dictionary
 	for k in cbr.keys():
@@ -183,7 +250,9 @@ func from_dict(d: Dictionary) -> void:
 
 
 func validate_state() -> Array[String]:
-	var errs: Array[String] = []
+	var errs: Array[String] = _import_errors.duplicate()
 	if crafted_count < 0:
 		errs.append("negative_crafted_count")
+	if cooked_count < 0:
+		errs.append("negative_cooked_count")
 	return errs

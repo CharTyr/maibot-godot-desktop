@@ -257,7 +257,13 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 		model.rotation_degrees = Vector3(24.0, -28.0, 0.0)
 	elif item_id.begins_with("music_song_"):
 		model.rotation_degrees = Vector3(-18.0, 24.0, 0.0)
-	elif item_id.begins_with("hha_") or item_id == "flower_lily_of_valley":
+	elif item_id.begins_with("dish_") or item_id.begins_with("food_"):
+		model.rotation_degrees = Vector3(16.0, -24.0, 0.0)
+	elif item_id.begins_with("cafe_"):
+		model.rotation_degrees = Vector3(12.0, -22.0, 0.0)
+	elif item_id.begins_with("gyroid_"):
+		model.rotation_degrees = Vector3(-4.0, -16.0, 0.0)
+	elif item_id.begins_with("hha_") or item_id.begins_with("flower_"):
 		model.rotation_degrees = Vector3(-6.0, -14.0, 0.0)
 
 

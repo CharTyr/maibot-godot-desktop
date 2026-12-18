@@ -8,7 +8,7 @@ class_name IsleSave
 ##   - Atomic .tmp -> verify -> .bak -> rename -> readback with commit_unknown lock detection.
 
 const SCHEMA := "mai_valley_isle"
-const CURRENT_VERSION := 6
+const CURRENT_VERSION := 7
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
 const DEFAULT_RECOVERY_DIR := "user://recovered_isles"
@@ -102,6 +102,17 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 		if out.get("modules") is Dictionary:
 			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
 			for k in ["island_eval", "concert", "home_eval"]:
+				if not mods.has(k):
+					mods[k] = {}
+			out["modules"] = mods
+		return out
+	)
+	# Built-in v6 (M6) -> v7 (M7) migration: Terraforming, Mendelian Flora, 2.0 Farming, Musical Gyroids & Seaside Cafe!
+	register_migration(6, func(w: Dictionary) -> Dictionary:
+		var out := w.duplicate(true)
+		if out.get("modules") is Dictionary:
+			var mods: Dictionary = (out["modules"] as Dictionary).duplicate(true)
+			for k in ["terraforming", "flora_genetics", "farming", "gyroids", "cafe"]:
 				if not mods.has(k):
 					mods[k] = {}
 			out["modules"] = mods

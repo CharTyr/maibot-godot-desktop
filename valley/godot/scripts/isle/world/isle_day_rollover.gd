@@ -10,6 +10,7 @@ const IsleTreesScript = preload("res://scripts/isle/activities/isle_trees.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 
 const MAX_WEEDS: int = 150
 const MAX_DAILY_BRANCHES: int = 15
@@ -141,6 +142,41 @@ static func ensure_m6_bootstrap(
 	return true
 
 
+static func ensure_m7_bootstrap(
+	clock: IsleClockScript,
+	db: IsleContentDBScript,
+	m7: Dictionary,
+	tile_map: IsleTileMapScript = null,
+	player_cell: Vector2i = Vector2i(-1, -1),
+	occupied_cells: Array[Vector2i] = []
+) -> Dictionary:
+	## Idempotent same-day M7 bootstrap (v1..v6 -> v7 save migration):
+	##   1. Backfills integer Mendelian genes on all legacy flowers losslessly.
+	##   2. Retries opening Seaside Cafe Cabin whenever island is >= 3 stars and not yet open!
+	if clock == null or db == null or m7.is_empty():
+		return {"ok": true, "changed": false}
+	var changed := false
+	var cur_dk := clock.get_current_day_key()
+	var fg: Variant = m7.get("flora_genetics", null)
+	var cf: Variant = m7.get("cafe", null)
+	var iev: Variant = m7.get("island_eval", null)
+	var mb: Variant = m7.get("mailbox", null)
+	var cafe_res: Dictionary = {}
+
+	if fg != null and not bool(fg.get("bootstrapped")) and tile_map != null and not tile_map.write_fence:
+		fg.call("backfill_legacy_flowers", tile_map, db)
+		changed = true
+	if cf != null and tile_map != null and not tile_map.write_fence:
+		var stars := int(iev.get("cached_stars")) if iev != null else 1
+		if not bool(cf.get("bootstrapped")) or (stars >= 3 and not bool(cf.get("is_open"))):
+			cafe_res = cf.call("try_open_seaside_cabin", tile_map, stars, cur_dk, mb, player_cell, occupied_cells) as Dictionary
+			if bool(cafe_res.get("opened_now", false)) or not bool(cf.get("bootstrapped")):
+				changed = true
+			if not bool(cafe_res.get("ok", true)) and String(cafe_res.get("reason", "")) != "no_4x3_site":
+				return {"ok": false, "reason": String(cafe_res.get("reason", "cafe_bootstrap_failed")), "cafe_result": cafe_res}
+	return {"ok": true, "changed": changed, "cafe_result": cafe_res}
+
+
 static func apply_rollover_days(
 	clock: IsleClockScript,
 	tile_map: IsleTileMapScript,
@@ -191,6 +227,10 @@ static func apply_rollover_days(
 	var m6_island_eval: Variant = m3.get("island_eval", null)
 	var m6_concert: Variant = m3.get("concert", null)
 	var m6_home_eval: Variant = m3.get("home_eval", null)
+	var m7_flora: Variant = m3.get("flora_genetics", null)
+	var m7_farming: Variant = m3.get("farming", null)
+	var m7_gyroids: Variant = m3.get("gyroids", null)
+	var m7_cafe: Variant = m3.get("cafe", null)
 	var touched_acres: Array[Vector2i] = []
 
 	for dk_v in sim_days:
@@ -210,21 +250,51 @@ static func apply_rollover_days(
 			trees.roll_daily_tree_secrets(dk, world_seed)
 		var is_beautiful: bool = (m4_town_hall != null and m4_town_hall.has_method("is_beautiful_island") and bool(m4_town_hall.call("is_beautiful_island")))
 		var weed_want := 1 if is_beautiful else 2
+		var is_fwd_hw := (not rolled_back and dk >= clock.high_water_day_key - sim_days.size())
+		var rained_yesterday := IsleWeatherScript.is_precipitating(world_seed, dk - 1, clock.hemisphere)
+		var raining_today := IsleWeatherScript.is_precipitating(world_seed, dk, clock.hemisphere)
 		if tile_map != null:
-			# Reset daily flower watering state; Beautiful Island ordinance automatically waters all flowers every morning!
-			var watered_auto := 0
-			for fpk in tile_map.placements.keys():
-				var fp_d := tile_map.placements[fpk] as Dictionary
-				if String(fp_d.get("kind", "")) == "flower":
-					var fp_copy := fp_d.duplicate(true)
-					var fm: Dictionary = (fp_copy.get("meta", {}) as Dictionary).duplicate(true)
-					fm["watered_today"] = is_beautiful
-					fp_copy["meta"] = fm
-					fp_copy.erase("watered")
-					if tile_map.update_placement(String(fpk), fp_copy) and is_beautiful:
-						watered_auto += 1
-			if watered_auto > 0:
-				summary["flowers_auto_watered"] = watered_auto
+			# M7-A: Mendelian Flower Genetics & breeding MUST run BEFORE resetting watered_today!
+			if m7_flora != null and m7_flora.has_method("on_day_rollover"):
+				var fg_sum: Dictionary = m7_flora.call("on_day_rollover", tile_map, db, world_seed, dk, is_fwd_hw, rained_yesterday, raining_today, is_beautiful) as Dictionary
+				summary["flowers_bred"] = int(summary.get("flowers_bred", 0)) + int(fg_sum.get("bred", 0))
+				summary["flowers_grown"] = int(summary.get("flowers_grown", 0)) + int(fg_sum.get("grown", 0))
+				for ac_f in (fg_sum.get("touched_acres", []) as Array):
+					var acv := ac_f as Vector2i
+					if not touched_acres.has(acv):
+						touched_acres.append(acv)
+			else:
+				# Legacy fallback when flora_genetics module is not attached
+				var watered_auto := 0
+				for fpk in tile_map.placements.keys():
+					var fp_d := tile_map.placements[fpk] as Dictionary
+					if String(fp_d.get("kind", "")) == "flower":
+						var fp_copy := fp_d.duplicate(true)
+						var fm: Dictionary = (fp_copy.get("meta", {}) as Dictionary).duplicate(true)
+						fm["watered_today"] = is_beautiful
+						fp_copy["meta"] = fm
+						fp_copy.erase("watered")
+						if tile_map.update_placement(String(fpk), fp_copy) and is_beautiful:
+							watered_auto += 1
+				if watered_auto > 0:
+					summary["flowers_auto_watered"] = watered_auto
+			# M7-B: 2.0 Farming crops growth & yield settlement
+			if m7_farming != null and m7_farming.has_method("on_day_rollover"):
+				var fm_sum: Dictionary = m7_farming.call("on_day_rollover", tile_map, is_fwd_hw, rained_yesterday, raining_today, is_beautiful) as Dictionary
+				summary["crops_matured"] = int(summary.get("crops_matured", 0)) + int(fm_sum.get("matured", 0))
+				for ac_c in (fm_sum.get("touched_acres", []) as Array):
+					var acvc := ac_c as Vector2i
+					if not touched_acres.has(acvc):
+						touched_acres.append(acvc)
+			# M7-C: Musical Gyroids maturation + post-rain wild spawns + beach fragment drift
+			if m7_gyroids != null and m7_gyroids.has_method("on_day_rollover"):
+				var gy_sum: Dictionary = m7_gyroids.call("on_day_rollover", tile_map, db, world_seed, dk, is_fwd_hw, rained_yesterday, raining_today) as Dictionary
+				summary["gyroids_matured"] = int(summary.get("gyroids_matured", 0)) + int(gy_sum.get("matured", 0))
+				summary["gyroids_wild_spawned"] = int(summary.get("gyroids_wild_spawned", 0)) + int(gy_sum.get("wild_spawned", 0))
+				for ac_g in (gy_sum.get("touched_acres", []) as Array):
+					var acvg := ac_g as Vector2i
+					if not touched_acres.has(acvg):
+						touched_acres.append(acvg)
 			summary["weeds_added"] = int(summary["weeds_added"]) + _spawn_weeds(tile_map, world_seed, dk, weed_want)
 			summary["branches_added"] = int(summary["branches_added"]) + _replenish_branches(tile_map, trees, world_seed, dk)
 			summary["shells_added"] = int(summary["shells_added"]) + _replenish_shells(tile_map, trees, db, world_seed, dk)
@@ -312,6 +382,27 @@ static func apply_rollover_days(
 				if l_ac.x >= 0 and not touched_acres.has(l_ac):
 					touched_acres.append(l_ac)
 					summary["touched_acres"] = touched_acres
+		# M7-D: 3-star Seaside Cafe Cabin auto-build & Beidou opening invitation letter (player & NPC safe!)
+		if m7_cafe != null and int(m6_island_eval.get("cached_stars")) >= 3 and not bool(m7_cafe.get("is_open")):
+			var pc_ro: Vector2i = m3.get("player_cell", Vector2i(-1, -1)) as Vector2i
+			var occ_ro: Array[Vector2i] = []
+			for ov in (m3.get("npc_cells", []) as Array):
+				if ov is Vector2i:
+					occ_ro.append(ov as Vector2i)
+			var cf_res: Dictionary = m7_cafe.call("try_open_seaside_cabin", tile_map, int(m6_island_eval.get("cached_stars")), cur_dk, m3_mailbox, pc_ro, occ_ro) as Dictionary
+			if bool(cf_res.get("opened_now", false)):
+				summary["cafe_opened"] = true
+				for ac_cf in (cf_res.get("touched_acres", []) as Array):
+					var acvcf := ac_cf as Vector2i
+					if not touched_acres.has(acvcf):
+						touched_acres.append(acvcf)
+				summary["touched_acres"] = touched_acres
+			elif not bool(cf_res.get("ok", true)):
+				var cf_reason := String(cf_res.get("reason", "cafe_open_failed"))
+				summary["cafe_open_reason"] = cf_reason
+				if cf_reason != "no_4x3_site":
+					summary["ok"] = false
+					summary["reason"] = cf_reason
 
 	# M6-3: Sunday 05:00 Home Aesthetics Association Settlement (at most latest Sunday in sim_days; rollback-immune!)
 	if m6_home_eval != null and not rolled_back and cur_dk == clock.high_water_day_key and not sim_days.is_empty():

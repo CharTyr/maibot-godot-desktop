@@ -34,6 +34,8 @@ var shop: IsleShopScript
 var turnips: IsleTurnipMarketScript
 var clock: IsleClockScript
 var thumb_baker: Variant = null
+var world_seed: int = 20260501
+var native_flower: String = "rose"
 var native_fruit: String = "fruit_apple"
 
 var is_open: bool = false
@@ -110,9 +112,18 @@ func _all_buy_entries() -> Array[Dictionary]:
 		var dl := shop.daily_limited[i]
 		var base_p := int(dl["price"])
 		entries.append({"kind": "limited", "idx": i, "id": String(dl["id"]), "price": shop.effective_buy_price(base_p), "sold": bool(dl.get("sold", false)), "badge": "今日限定"})
+	var seen_cab: Dictionary = {}
 	for cid in shop.get_cabinet_items():
+		seen_cab[cid] = true
 		var pr := int(db.get_item(cid).get("buy_price", 0)) if db != null else 0
 		entries.append({"kind": "cabinet", "idx": -1, "id": cid, "price": shop.effective_buy_price(pr), "sold": false, "badge": ""})
+	var cur_dk := clock.get_current_day_key() if clock != null else 0
+	for gcid in shop.get_m7_garden_cabinet(world_seed, cur_dk, native_flower, db):
+		if seen_cab.has(gcid):
+			continue
+		seen_cab[gcid] = true
+		var gpr := int(db.get_item(gcid).get("buy_price", 0)) if db != null else 0
+		entries.append({"kind": "cabinet", "idx": -1, "id": gcid, "price": shop.effective_buy_price(gpr), "sold": false, "badge": ""})
 	return entries
 
 

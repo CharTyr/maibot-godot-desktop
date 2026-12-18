@@ -189,7 +189,9 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "scatter_bait", "label": "撒下鱼饲料", "primary": true})
 	elif iid == "medicine":
 		_popover_actions.append({"id": "use_medicine", "label": "服药消肿", "primary": true})
-	elif iid == "potted_tree" or cat == "seed":
+	elif iid == "gyroid_fragment":
+		_popover_actions.append({"id": "plant", "label": "埋入地洞", "primary": true})
+	elif iid == "potted_tree" or cat == "seed" or cat == "flower":
 		_popover_actions.append({"id": "plant", "label": "原地栽种", "primary": true})
 	elif cat == "tool":
 		if pockets.equipped_slot == slot_idx:
@@ -199,8 +201,14 @@ func _open_slot_popover(slot_idx: int) -> void:
 	elif cat == "bells_bag":
 		_popover_actions.append({"id": "open_bag", "label": "收回钱包", "primary": true})
 		_popover_actions.append({"id": "bury_bells", "label": "埋入发光坑"})
+	elif iid == "cafe_takeout_coffee":
+		var sips := int((sd.get("meta", {}) as Dictionary).get("sips_left", 3)) if (sd.get("meta") is Dictionary) else 3
+		_popover_actions.append({"id": "eat", "label": "喝一口 (余%d口)" % clampi(sips, 1, 3), "primary": true})
 	elif db.get_edible_stamina(iid) > 0:
-		_popover_actions.append({"id": "eat", "label": "食用 (+1体力)", "primary": true})
+		var ed_v := db.get_edible_stamina(iid)
+		_popover_actions.append({"id": "eat", "label": "享用 (+%d体力)" % ed_v, "primary": true})
+		if iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
+			_popover_actions.append({"id": "plant", "label": "原地栽种"})
 	if cat == "furniture" or cat == "fence":
 		_popover_actions.append({"id": "place", "label": "摆放在岛上", "primary": true})
 	if qty > 1:

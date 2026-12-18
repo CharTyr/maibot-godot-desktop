@@ -1,0 +1,493 @@
+extends Control
+class_name IsleTerraformingBar
+## Cozy Rounded MaiBot Millennium Island Designer Floating Toolbar (M7).
+## Exact Carbon §1.3A dual-resolution geometry avoiding IsleHud clock & pocket keycaps:
+##   - 1320x828: centered bottom bar + 9-path swatch popover (incl. CUSTOM design tile slot picker!)
+##   -  540x360: compact icon bar + 9-path compact popover
+## Max 2 layers, single Coral CTA, pure [close] icon keycap, zero pure black.
+
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+
+signal mode_selected(mode_id: String)
+signal path_kind_selected(path_kind: int, design_slot: int)
+signal apply_requested()
+signal exit_requested()
+
+const PATH_SWATCHES: Array[Dictionary] = [
+	{"kind": 0, "short": "草地", "name": "草地复原", "c1": "#6F9C4C", "c2": "#90B858", "permit": ""},
+	{"kind": 1, "short": "土路", "name": "暖黄泥土路", "c1": "#B29B79", "c2": "#C8B08A", "permit": "permit_path_dirt"},
+	{"kind": 2, "short": "深土", "name": "深褐耕土路", "c1": "#74543E", "c2": "#8C684E", "permit": "permit_path_dark_dirt"},
+	{"kind": 3, "short": "沙路", "name": "细白海沙路", "c1": "#EAD8AE", "c2": "#F6E8C8", "permit": "permit_path_sand"},
+	{"kind": 4, "short": "石板", "name": "青灰石板路", "c1": "#9E9A90", "c2": "#B8B4AA", "permit": "permit_path_arched_tile"},
+	{"kind": 5, "short": "窑砖", "name": "暖红窑砖路", "c1": "#C17E64", "c2": "#D68C72", "permit": "permit_path_brick"},
+	{"kind": 6, "short": "木板", "name": "雪松木栈道", "c1": "#BC8654", "c2": "#D4A06E", "permit": "permit_path_wood"},
+	{"kind": 7, "short": "红陶", "name": "赤陶方砖路", "c1": "#CE865C", "c2": "#E4A076", "permit": "permit_path_terracotta"},
+	{"kind": 8, "short": "自制", "name": "自制图案砖", "c1": "#8FD6A0", "c2": "#F08A5D", "permit": "permit_path_custom"},
+]
+
+var terraforming: Variant = null
+var designs: Variant = null
+var target_valid: bool = true
+var is_active: bool = false
+
+var _swatch_open: bool = false
+var _is_compact: bool = false
+var _bar_rect: Rect2 = Rect2()
+var _btn_road: Rect2 = Rect2()
+var _btn_mat: Rect2 = Rect2()
+var _btn_water: Rect2 = Rect2()
+var _btn_cliff: Rect2 = Rect2()
+var _btn_chamfer: Rect2 = Rect2()
+var _btn_apply: Rect2 = Rect2()
+var _btn_exit: Rect2 = Rect2()
+var _swatch_pop_rect: Rect2 = Rect2()
+var _swatch_rects: Array[Dictionary] = []
+var _custom_slot_rects: Array[Dictionary] = []
+var _design_page: int = 0
+var _design_total_pages: int = 1
+var _btn_design_prev: Rect2 = Rect2()
+var _btn_design_next: Rect2 = Rect2()
+var _hover_swatch_name: String = ""
+
+
+func _ready() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+
+
+func setup(p_terraforming: Variant, p_designs: Variant = null) -> void:
+	terraforming = p_terraforming
+	if p_designs != null:
+		designs = p_designs
+
+
+func _is_blocked_by_modal() -> bool:
+	var par := get_parent()
+	if par != null:
+		if par.has_method("is_any_modal_open") and bool(par.call("is_any_modal_open")):
+			return true
+		var dlg: Variant = par.get("dialogue")
+		if dlg != null and bool(dlg.get("is_open")):
+			return true
+	return false
+
+
+func _input(event: InputEvent) -> void:
+	if not is_active or not visible or _is_blocked_by_modal():
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			if hit_test_point(mb.position):
+				if handle_click(mb.position):
+					var vp := get_viewport()
+					if vp != null:
+						vp.set_input_as_handled()
+			elif _swatch_open:
+				_swatch_open = false
+				queue_redraw()
+
+
+func set_bar_active(active: bool) -> void:
+	if active == is_active and visible == active:
+		queue_redraw()
+		return
+	is_active = active
+	_swatch_open = false
+	_hover_swatch_name = ""
+	if active:
+		visible = true
+		_compute_layout()
+		IsleMotionScript.animate_modal_open(self, IsleMotionScript.TERRAFORM_BAR_IN_DUR_S)
+		queue_redraw()
+	else:
+		IsleMotionScript.animate_modal_close(self, Callable(), IsleMotionScript.TERRAFORM_BAR_OUT_DUR_S)
+
+
+func get_panel_rect() -> Rect2:
+	_compute_layout()
+	return _bar_rect
+
+
+func get_button_rect(btn_id: String) -> Rect2:
+	_compute_layout()
+	match btn_id:
+		"road": return _btn_road
+		"mat": return _btn_mat
+		"water": return _btn_water
+		"cliff": return _btn_cliff
+		"chamfer": return _btn_chamfer
+		"apply": return _btn_apply
+		"exit": return _btn_exit
+		"design_prev": return _btn_design_prev
+		"design_next": return _btn_design_next
+	if btn_id.begins_with("swatch_"):
+		var k_i := int(btn_id.trim_prefix("swatch_"))
+		for sw in _swatch_rects:
+			if int(sw["kind"]) == k_i:
+				return sw["rect"] as Rect2
+	if btn_id.begins_with("design_slot_"):
+		var s_i := int(btn_id.trim_prefix("design_slot_"))
+		for ds in _custom_slot_rects:
+			if int(ds["slot_idx"]) == s_i:
+				return ds["rect"] as Rect2
+	return Rect2()
+
+
+func get_layout_audit() -> Dictionary:
+	_compute_layout()
+	var vp := Rect2(Vector2.ZERO, size)
+	var rects: Array[Rect2] = [_bar_rect, _btn_road, _btn_mat, _btn_water, _btn_cliff, _btn_chamfer, _btn_apply, _btn_exit]
+	if _swatch_open:
+		rects.append(_swatch_pop_rect)
+		for sw in _swatch_rects:
+			rects.append(sw["rect"] as Rect2)
+		for ds in _custom_slot_rects:
+			rects.append(ds["rect"] as Rect2)
+		if _btn_design_prev.size.x > 0.0:
+			rects.append(_btn_design_prev)
+		if _btn_design_next.size.x > 0.0:
+			rects.append(_btn_design_next)
+	var overflow := 0
+	for r in rects:
+		if r.position.x < -0.5 or r.position.y < -0.5 or r.end.x > vp.end.x + 0.5 or r.end.y > vp.end.y + 0.5:
+			overflow += 1
+	return {
+		"compact": _is_compact,
+		"overflow": overflow,
+		"bar_rect": _bar_rect,
+		"swatch_rect": _swatch_pop_rect,
+		"swatch_count": _swatch_rects.size(),
+		"design_slot_count": _custom_slot_rects.size(),
+	}
+
+
+func hit_test_point(pt: Vector2) -> bool:
+	if not is_active or not visible:
+		return false
+	_compute_layout()
+	if _bar_rect.has_point(pt):
+		return true
+	if _swatch_open and _swatch_pop_rect.has_point(pt):
+		return true
+	return false
+
+
+func handle_click(mp: Vector2) -> bool:
+	if not is_active or not visible:
+		return false
+	_compute_layout()
+	if _swatch_open:
+		if _btn_design_prev.size.x > 0.0 and _btn_design_prev.has_point(mp):
+			if _design_page > 0:
+				_design_page -= 1
+				ValleyPocketUiTheme.play_sfx("hover", self)
+				queue_redraw()
+			return true
+		if _btn_design_next.size.x > 0.0 and _btn_design_next.has_point(mp):
+			if _design_page + 1 < _design_total_pages:
+				_design_page += 1
+				ValleyPocketUiTheme.play_sfx("hover", self)
+				queue_redraw()
+			return true
+		for ds in _custom_slot_rects:
+			if (ds["rect"] as Rect2).has_point(mp):
+				if _has_permit("permit_path_custom"):
+					var slot_i := int(ds["slot_idx"])
+					path_kind_selected.emit(IsleTileMapScript.PathKind.CUSTOM, slot_i)
+					_swatch_open = false
+					ValleyPocketUiTheme.play_sfx("confirm", self)
+					queue_redraw()
+				else:
+					ValleyPocketUiTheme.play_sfx("cancel", self)
+				return true
+		for sw in _swatch_rects:
+			if (sw["rect"] as Rect2).has_point(mp):
+				var pk := int(sw["kind"])
+				var perm := String(sw["permit"])
+				if perm.is_empty() or _has_permit(perm):
+					var cur_slot := _selected_design_slot()
+					path_kind_selected.emit(pk, cur_slot)
+					# Keep popover open when switching to CUSTOM so player can pick design slot, otherwise close cleanly!
+					if pk != IsleTileMapScript.PathKind.CUSTOM or _get_design_slots().size() <= 1:
+						_swatch_open = false
+					ValleyPocketUiTheme.play_sfx("confirm", self)
+					queue_redraw()
+				else:
+					ValleyPocketUiTheme.play_sfx("cancel", self)
+				return true
+		if not _bar_rect.has_point(mp):
+			_swatch_open = false
+			queue_redraw()
+			return false
+
+	if not _bar_rect.has_point(mp):
+		return false
+	if _btn_exit.has_point(mp):
+		exit_requested.emit()
+		return true
+	if _btn_road.has_point(mp):
+		mode_selected.emit("path")
+		ValleyPocketUiTheme.play_sfx("hover", self)
+		queue_redraw()
+		return true
+	if _btn_mat.has_point(mp):
+		if _active_mode() == "path":
+			_swatch_open = not _swatch_open
+			ValleyPocketUiTheme.play_sfx("hover", self)
+			queue_redraw()
+		return true
+	if _btn_water.has_point(mp):
+		if _has_permit("permit_waterscaping"):
+			_swatch_open = false
+			mode_selected.emit("water")
+			ValleyPocketUiTheme.play_sfx("hover", self)
+			queue_redraw()
+		else:
+			ValleyPocketUiTheme.play_sfx("cancel", self)
+		return true
+	if _btn_cliff.has_point(mp):
+		if _has_permit("permit_cliff"):
+			_swatch_open = false
+			mode_selected.emit("cliff")
+			ValleyPocketUiTheme.play_sfx("hover", self)
+			queue_redraw()
+		else:
+			ValleyPocketUiTheme.play_sfx("cancel", self)
+		return true
+	if _btn_chamfer.has_point(mp):
+		if _has_permit("permit_cliff") or _has_permit("permit_waterscaping"):
+			_swatch_open = false
+			mode_selected.emit("chamfer")
+			ValleyPocketUiTheme.play_sfx("hover", self)
+			queue_redraw()
+		else:
+			ValleyPocketUiTheme.play_sfx("cancel", self)
+		return true
+	if _btn_apply.has_point(mp):
+		apply_requested.emit()
+		return true
+	return true
+
+
+func _active_mode() -> String:
+	return String(terraforming.get("active_mode")) if terraforming != null else "path"
+
+
+func _selected_path_kind() -> int:
+	return int(terraforming.get("selected_path_kind")) if terraforming != null else 1
+
+
+func _selected_design_slot() -> int:
+	return int(terraforming.get("selected_design_slot")) if terraforming != null else 0
+
+
+func _get_design_slots() -> Array:
+	if designs == null:
+		return []
+	var arr: Variant = designs.get("slots")
+	return arr as Array if (arr is Array) else []
+
+
+func _has_permit(pid: String) -> bool:
+	if pid.is_empty():
+		return true
+	if terraforming != null and terraforming.has_method("has_permit"):
+		return bool(terraforming.call("has_permit", pid))
+	return false
+
+
+func _swatch_for_kind(pk: int) -> Dictionary:
+	for sw in PATH_SWATCHES:
+		if int(sw["kind"]) == pk:
+			return sw
+	return PATH_SWATCHES[0]
+
+
+func _compute_layout() -> void:
+	var vs := size
+	if vs.x < 10.0 or vs.y < 10.0:
+		return
+	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
+	var slots_arr := _get_design_slots()
+	var show_custom_row := _has_permit("permit_path_custom") and (_selected_path_kind() == IsleTileMapScript.PathKind.CUSTOM) and not slots_arr.is_empty()
+	_custom_slot_rects.clear()
+	_btn_design_prev = Rect2()
+	_btn_design_next = Rect2()
+	_design_total_pages = 1
+
+	if _is_compact:
+		var bx := clampf(roundf((vs.x - 236.0) * 0.5), 162.0, maxf(162.0, vs.x - 244.0))
+		var by := vs.y - 40.0
+		_bar_rect = Rect2(bx, by, 236.0, 32.0)
+		_btn_road = Rect2(bx + 5.0, by + 3.0, 28.0, 26.0)
+		_btn_mat = Rect2(bx + 36.0, by + 3.0, 28.0, 26.0)
+		_btn_water = Rect2(bx + 67.0, by + 3.0, 28.0, 26.0)
+		_btn_cliff = Rect2(bx + 98.0, by + 3.0, 28.0, 26.0)
+		_btn_chamfer = Rect2(bx + 129.0, by + 3.0, 28.0, 26.0)
+		_btn_apply = Rect2(bx + 164.0, by + 3.0, 36.0, 26.0)
+		_btn_exit = Rect2(bx + 203.0, by + 3.0, 28.0, 26.0)
+
+		var pop_w := 274.0
+		var row_h := 28.0 if show_custom_row else 0.0
+		var pop_h := 32.0 + row_h
+		var px := clampf(roundf(bx + (_bar_rect.size.x - pop_w) * 0.5), 8.0, vs.x - pop_w - 8.0)
+		var py := by - pop_h - 6.0
+		_swatch_pop_rect = Rect2(px, py, pop_w, pop_h)
+		_swatch_rects.clear()
+		var sw_y := py + pop_h - 28.0
+		for i in range(PATH_SWATCHES.size()):
+			var swd := PATH_SWATCHES[i].duplicate()
+			swd["rect"] = Rect2(px + 6.0 + float(i) * 29.5, sw_y, 26.0, 24.0)
+			_swatch_rects.append(swd)
+		if show_custom_row:
+			var need_paging := slots_arr.size() > 5
+			var per_page := 4 if need_paging else 5
+			_design_total_pages = maxi(1, int(ceil(float(slots_arr.size()) / float(per_page))))
+			_design_page = clampi(_design_page, 0, _design_total_pages - 1)
+			var start_i := _design_page * per_page
+			var end_i := mini(slots_arr.size(), start_i + per_page)
+			if need_paging:
+				_btn_design_prev = Rect2(px + 6.0, py + 4.0, 22.0, 22.0)
+				_btn_design_next = Rect2(px + pop_w - 28.0, py + 4.0, 22.0, 22.0)
+				for di in range(start_i, end_i):
+					var local_i := di - start_i
+					_custom_slot_rects.append({
+						"slot_idx": di,
+						"slot": slots_arr[di],
+						"rect": Rect2(px + 32.0 + float(local_i) * 53.0, py + 4.0, 50.0, 22.0),
+					})
+			else:
+				for di in range(start_i, end_i):
+					_custom_slot_rects.append({
+						"slot_idx": di,
+						"slot": slots_arr[di],
+						"rect": Rect2(px + 6.0 + float(di) * 53.0, py + 4.0, 50.0, 22.0),
+					})
+	else:
+		var bx := roundf((vs.x - 552.0) * 0.5)
+		var by := vs.y - 62.0
+		_bar_rect = Rect2(bx, by, 552.0, 46.0)
+		_btn_road = Rect2(bx + 8.0, by + 6.0, 74.0, 34.0)
+		_btn_mat = Rect2(bx + 88.0, by + 6.0, 88.0, 34.0)
+		_btn_water = Rect2(bx + 182.0, by + 6.0, 74.0, 34.0)
+		_btn_cliff = Rect2(bx + 262.0, by + 6.0, 74.0, 34.0)
+		_btn_chamfer = Rect2(bx + 342.0, by + 6.0, 74.0, 34.0)
+		_btn_apply = Rect2(bx + 430.0, by + 6.0, 74.0, 34.0)
+		_btn_exit = Rect2(bx + 510.0, by + 6.0, 34.0, 34.0)
+
+		var pop_w := 388.0
+		var row_h := 36.0 if show_custom_row else 0.0
+		var pop_h := 42.0 + row_h
+		var px := clampf(bx + 8.0, 12.0, vs.x - pop_w - 12.0)
+		var py := by - pop_h - 8.0
+		_swatch_pop_rect = Rect2(px, py, pop_w, pop_h)
+		_swatch_rects.clear()
+		var sw_y := py + pop_h - 36.0
+		for i in range(PATH_SWATCHES.size()):
+			var swd := PATH_SWATCHES[i].duplicate()
+			swd["rect"] = Rect2(px + 8.0 + float(i) * 42.0, sw_y, 36.0, 30.0)
+			_swatch_rects.append(swd)
+		if show_custom_row:
+			var need_paging := slots_arr.size() > 6
+			var per_page := 5 if need_paging else 6
+			_design_total_pages = maxi(1, int(ceil(float(slots_arr.size()) / float(per_page))))
+			_design_page = clampi(_design_page, 0, _design_total_pages - 1)
+			var start_i := _design_page * per_page
+			var end_i := mini(slots_arr.size(), start_i + per_page)
+			if need_paging:
+				_btn_design_prev = Rect2(px + 8.0, py + 6.0, 26.0, 28.0)
+				_btn_design_next = Rect2(px + pop_w - 34.0, py + 6.0, 26.0, 28.0)
+				for di in range(start_i, end_i):
+					var local_i := di - start_i
+					_custom_slot_rects.append({
+						"slot_idx": di,
+						"slot": slots_arr[di],
+						"rect": Rect2(px + 38.0 + float(local_i) * 63.0, py + 6.0, 60.0, 28.0),
+					})
+			else:
+				for di in range(start_i, end_i):
+					_custom_slot_rects.append({
+						"slot_idx": di,
+						"slot": slots_arr[di],
+						"rect": Rect2(px + 8.0 + float(di) * 62.0, py + 6.0, 56.0, 28.0),
+					})
+
+
+func _draw() -> void:
+	if not is_active or not visible:
+		return
+	_compute_layout()
+	var f := M.get_body_font()
+	if f == null:
+		return
+
+	var mode := _active_mode()
+	var sel_pk := _selected_path_kind()
+	var cur_sw := _swatch_for_kind(sel_pk)
+
+	# Layer 1: Floating bottom-center rounded Millennium chassis
+	M.draw_chassis(self, _bar_rect, true, M.COL_PANEL)
+
+	# Layer 2: Tool mode keycaps + single Coral Apply CTA + pure [close] icon keycap
+	M.draw_icon_keycap(self, _btn_road, "shovel_build", "" if _is_compact else "道路", "mint" if mode == "path" else "normal", mode == "path")
+
+	var mat_tone := "normal" if mode == "path" else "locked"
+	var mf := M.draw_keycap(self, _btn_mat, mat_tone, _swatch_open, false)
+	var sw_sz := 14.0 if not _is_compact else 12.0
+	var sw_x := roundf(mf.position.x + ((mf.size.x - sw_sz) * 0.5 if _is_compact else 8.0))
+	var sw_y := roundf(mf.position.y + (mf.size.y - sw_sz) * 0.5)
+	draw_rect(Rect2(sw_x, sw_y, sw_sz, sw_sz), Color(String(cur_sw["c1"])), true)
+	draw_rect(Rect2(sw_x, sw_y, sw_sz * 0.5, sw_sz * 0.5), Color(String(cur_sw["c2"])), true)
+	draw_rect(Rect2(sw_x, sw_y, sw_sz, sw_sz), M.COL_LINE, false, 1.0)
+	if not _is_compact:
+		M.draw_text(self, f, Vector2(sw_x + sw_sz + 7.0, mf.position.y + mf.size.y * 0.5 + 5.0), String(cur_sw["short"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if mode == "path" else M.COL_SCREEN_DIM)
+
+	var has_w := _has_permit("permit_waterscaping")
+	var has_c := _has_permit("permit_cliff")
+	M.draw_icon_keycap(self, _btn_water, "waterfall", "" if _is_compact else "水域", "mint" if mode == "water" else ("normal" if has_w else "locked"), mode == "water")
+	M.draw_icon_keycap(self, _btn_cliff, "hardhat", "" if _is_compact else "悬崖", "mint" if mode == "cliff" else ("normal" if has_c else "locked"), mode == "cliff")
+	M.draw_icon_keycap(self, _btn_chamfer, "chamfer_corner", "" if _is_compact else "圆角", "mint" if mode == "chamfer" else ("normal" if (has_w or has_c) else "locked"), mode == "chamfer")
+
+	var hl_x := roundf((_btn_chamfer.end.x + _btn_apply.position.x) * 0.5)
+	M.draw_hairline(self, hl_x, _bar_rect.position.y + (5.0 if _is_compact else 9.0), _bar_rect.size.y - (10.0 if _is_compact else 18.0), true)
+
+	M.draw_icon_keycap(self, _btn_apply, "hammer", "" if _is_compact else "动工", "coral" if target_valid else "locked")
+	M.draw_icon_keycap(self, _btn_exit, "close", "", "normal")
+
+	# Conditional 9-path (Grass Eraser + 7 Standard + CUSTOM Design) swatch popover anchored cleanly above!
+	if _swatch_open:
+		M.draw_chassis(self, _swatch_pop_rect, true, M.COL_PANEL)
+		var sel_ds := _selected_design_slot()
+		if _btn_design_prev.size.x > 0.0:
+			var pf := M.draw_keycap(self, _btn_design_prev, "normal" if _design_page > 0 else "locked", false, false)
+			M.draw_text(self, f, Vector2(pf.position.x, pf.position.y + pf.size.y * 0.5 + 4.5), "‹", HORIZONTAL_ALIGNMENT_CENTER, pf.size.x, 12, M.COL_INK_DEEP if _design_page > 0 else M.COL_SCREEN_DIM)
+		if _btn_design_next.size.x > 0.0:
+			var nf := M.draw_keycap(self, _btn_design_next, "normal" if (_design_page + 1 < _design_total_pages) else "locked", false, false)
+			M.draw_text(self, f, Vector2(nf.position.x, nf.position.y + nf.size.y * 0.5 + 4.5), "›", HORIZONTAL_ALIGNMENT_CENTER, nf.size.x, 12, M.COL_INK_DEEP if (_design_page + 1 < _design_total_pages) else M.COL_SCREEN_DIM)
+		for ds in _custom_slot_rects:
+			var dr := ds["rect"] as Rect2
+			var si := int(ds["slot_idx"])
+			var is_ds_sel := (si == sel_ds)
+			var df := M.draw_keycap(self, dr, "mint" if is_ds_sel else "normal", is_ds_sel, false)
+			var sd := ds["slot"] as Dictionary
+			var lbl := M.fit_text_px(String(sd.get("name", "图案%d" % (si + 1))), df.size.x - 4.0, 12)
+			M.draw_text(self, f, Vector2(df.position.x + 2.0, df.position.y + df.size.y * 0.5 + 4.5), lbl, HORIZONTAL_ALIGNMENT_CENTER, df.size.x - 4.0, 12, M.COL_INK_DEEP)
+		for sw in _swatch_rects:
+			var r := sw["rect"] as Rect2
+			var pk := int(sw["kind"])
+			var ok_p := _has_permit(String(sw["permit"]))
+			var is_sel := (pk == sel_pk)
+			var sf := M.draw_keycap(self, r, "mint" if is_sel else ("normal" if ok_p else "locked"), is_sel, false)
+			var c1 := Color(String(sw["c1"]))
+			var c2 := Color(String(sw["c2"]))
+			if not ok_p:
+				c1 = c1.lerp(M.COL_PANEL, 0.55)
+				c2 = c2.lerp(M.COL_PANEL, 0.55)
+			var half_w := floorf((sf.size.x - 4.0) * 0.5)
+			draw_rect(Rect2(sf.position.x + 2.0, sf.position.y + 2.0, half_w, sf.size.y - 4.0), c1, true)
+			draw_rect(Rect2(sf.position.x + 2.0 + half_w, sf.position.y + 2.0, sf.size.x - 4.0 - half_w, sf.size.y - 4.0), c2, true)
+			draw_rect(Rect2(sf.position.x + 2.0, sf.position.y + 2.0, sf.size.x - 4.0, sf.size.y - 4.0), M.COL_LINE, false, 1.0)

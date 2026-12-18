@@ -183,6 +183,40 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"links": [],
 		}
 
+	# M7 潮音咖啡角 3D Interior (`cafe_shop`, Carbon §3.2A: 11.6m x 8.2m x 4.9m, oak_warm chevron + butter_moss walls + terracotta_bakery bar floor)
+	if site_id == "cafe_shop":
+		return {
+			"site_id": "cafe_shop",
+			"room_id": "main",
+			"style": "house_room",
+			"title_zh": "潮音咖啡角",
+			"width_m": 11.6,
+			"depth_m": 8.2,
+			"wall_height_m": 4.9,
+			"door_x": 0.0,
+			"front_exit": true,
+			"theme": "oak_warm",
+			"wall_zones": {
+				"back_left": "butter_moss",
+				"back_center": "butter_moss",
+				"back_right": "butter_moss",
+				"left": "butter_moss",
+			},
+			"floor_zones": [
+				{"theme": "terracotta_bakery", "rect": [-4.4, -3.7, 8.8, 2.9]},
+			],
+			"finishes": {"laying": "chevron"},
+			"camera_ortho_h": 11.8,
+			"camera_zoom": 0.78,
+			"camera_peek_limit": 14.0,
+			"editable": false,
+			"windows": [
+				{"wall": "back", "offset": -3.6, "y": 2.55},
+				{"wall": "back", "offset": 3.6, "y": 2.55},
+			],
+			"links": [],
+		}
+
 	# Generic Villager / Facility room fallback (ready for M4 Villager Houses & M5 Museum/Tailor!)
 	return {
 		"site_id": site_id,

@@ -74,6 +74,12 @@ var _concert_playing: bool = false
 var _concert_active: bool = false
 var _lily_pivots: Array[Dictionary] = []
 var _concert_spectator_ids: Array[String] = []
+var _cafe_sign_pivot: Node3D = null
+var _terraform_cursor: Node3D = null
+var _terraform_cursor_target: Vector3 = Vector3.ZERO
+var _terraform_cursor_shake_t: float = 0.0
+var _terraform_cursor_state: String = ""
+var _terraform_cursor_cmask: int = -1
 
 
 func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleContentDBScript) -> void:
@@ -761,6 +767,14 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 			recipe["outfit"] = 1; recipe["fabric"] = 7; recipe["trim"] = 8; recipe["boots"] = 2
 			recipe["bottom"] = 3; recipe["bottom_color"] = 2; recipe["hat"] = 0; recipe["hat_color"] = 0
 			recipe["glasses"] = 0; recipe["clip"] = 0; recipe["clip_color"] = 0
+		"barista_beidou": # 焙豆（潮音咖啡角主理人）：烘焙栗棕贝雷帽 + 复古圆镜 + 深松绿长围裙白衬衫 + 温润垂眼微笑
+			recipe["skin"] = 3; recipe["face"] = 0; recipe["eye_shape"] = 2; recipe["eyes"] = 2; recipe["left_eye"] = 0
+			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 1; recipe["mouth"] = 2
+			recipe["hair"] = 7; recipe["bangs"] = 4; recipe["locks"] = 0; recipe["hair_color"] = 1; recipe["tips"] = 2; recipe["dye"] = 2
+			recipe["ears"] = 0; recipe["ear_color"] = 0
+			recipe["outfit"] = 2; recipe["fabric"] = 7; recipe["trim"] = 2; recipe["boots"] = 2
+			recipe["bottom"] = 1; recipe["bottom_color"] = 7; recipe["hat"] = 1; recipe["hat_color"] = 2
+			recipe["glasses"] = 1; recipe["clip"] = 0; recipe["clip_color"] = 0
 		_:
 			recipe = CharacterMakerScript.from_seed(absi(npc_id.hash()) + 104729)
 			recipe["hat"] = 0 # Keep player's beret signature silhouette unique!
@@ -1103,7 +1117,7 @@ func _rebuild_building_footprint_cache() -> void:
 	for pv in tile_map.placements.values():
 		var p := pv as Dictionary
 		var k := String(p.get("kind", ""))
-		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "shop_t2", "tailor_site", "tailor_shop", "museum_tent", "campsite"]:
+		if k in ["player_tent", "villager_tent", "villager_house", "player_house", "shop_t1", "shop_t2", "tailor_site", "tailor_shop", "cafe_cabin", "museum_tent", "campsite"]:
 			var cx := int(p.get("cx", 0))
 			var cz := int(p.get("cz", 0))
 			var w := maxi(1, int(p.get("w", 3)))
@@ -1136,11 +1150,21 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		var hs_now := int(p.get("house_stage", 0))
 		var rc_now := String(p.get("roof_color", ""))
 		var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
+		var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+		var m7_sig := "%s|%d|%d|%d|%d|%d|%s" % [
+			String(p.get("item_id", "")),
+			int(m_d.get("stage", 3)),
+			1 if bool(m_d.get("watered_today", false)) else 0,
+			1 if bool(m_d.get("watered", false)) else 0,
+			int(m_d.get("yield_count", 1)),
+			1 if bool(m_d.get("gold_primed", false)) else 0,
+			String(m_d.get("produce_id", "")),
+		]
 		wanted[pid] = true
 		var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
 		if not need_spawn:
 			var cur_n: Node3D = _prop_nodes[pid] as Node3D
-			if String(cur_n.get_meta("prop_kind", "")) != pk_now or int(cur_n.get_meta("house_stage", 0)) != hs_now or String(cur_n.get_meta("roof_color", "")) != rc_now or String(cur_n.get_meta("cs_vis", "")) != cs_vis:
+			if String(cur_n.get_meta("prop_kind", "")) != pk_now or int(cur_n.get_meta("house_stage", 0)) != hs_now or String(cur_n.get_meta("roof_color", "")) != rc_now or String(cur_n.get_meta("cs_vis", "")) != cs_vis or String(cur_n.get_meta("m7_visual_sig", "")) != m7_sig:
 				cur_n.queue_free()
 				_prop_nodes.erase(pid)
 				need_spawn = true
@@ -1151,6 +1175,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 				node.set_meta("house_stage", hs_now)
 				node.set_meta("roof_color", rc_now)
 				node.set_meta("cs_vis", cs_vis)
+				node.set_meta("m7_visual_sig", m7_sig)
 				_props_root.add_child(node)
 				_prop_nodes[pid] = node
 		else:
@@ -1280,6 +1305,16 @@ func _process(delta: float) -> void:
 		_island_flag_pivot.rotation_degrees.y = sin(_time_acc * 2.6) * 6.5
 	if _spinning_wheel_pivot != null and is_instance_valid(_spinning_wheel_pivot):
 		_spinning_wheel_pivot.rotation.z += delta * 0.65
+	if _cafe_sign_pivot != null and is_instance_valid(_cafe_sign_pivot):
+		_cafe_sign_pivot.rotation_degrees.z = sin(_time_acc * 1.85) * 3.4
+	if _terraform_cursor != null and is_instance_valid(_terraform_cursor) and _terraform_cursor.visible:
+		var k_lerp := 1.0 - exp(-26.0 * delta)
+		var cur_p := _terraform_cursor.position.lerp(_terraform_cursor_target, k_lerp)
+		if _terraform_cursor_shake_t > 0.0:
+			_terraform_cursor_shake_t = maxf(0.0, _terraform_cursor_shake_t - delta)
+			var u_s := 1.0 - (_terraform_cursor_shake_t / 0.22)
+			cur_p.x += sin(u_s * 44.0) * 0.085 * (1.0 - u_s)
+		_terraform_cursor.position = cur_p
 	if _otter_node != null and is_instance_valid(_otter_node) and _otter_node.visible:
 		_otter_node.position.y = IsleTileMapScript.WATER_SURFACE_Y - 0.04 + sin(_time_acc * 2.1) * 0.042
 		_otter_node.rotation.z = sin(_time_acc * 1.35) * 0.05
@@ -1844,6 +1879,81 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			root.add_child(fb_rig)
 		return root
 
+	if kind == "cafe_cabin":
+		# Carbon M7 §3.1: Seaside Timber Cafe Cabin ("潮音咖啡角", 0.64m stone plinth + 1.0x French doors + swinging cup sign + patio bistro!)
+		if catalog != null:
+			var cafe_spec := {
+				"id": "cafe_shop_bldg",
+				"pos": [0.0, 0.0, 0.0],
+				"width_m": 6.4,
+				"depth_m": 4.1,
+				"floors": 1,
+				"floor_height_m": 3.60,
+				"plinth_height_m": 0.64,
+				"roof_type": "gable_wide",
+				"roof_height_m": 2.05,
+				"wing_mode": "none",
+				"recessed_porch": false,
+				"theme": "butter_bakery",
+				"wall_ramp": "wall_cream",
+				"trim_ramp": "wood_dark",
+				"roof_ramp": "roof_moss_green",
+			}
+			root.add_child(OutdoorBuildingBuilder.build_building_node(cafe_spec, catalog))
+			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(cafe_spec, 0)
+			for wx_c in [-2.02, 2.02]:
+				var w_c := _make_palette_box(Vector3(2.18, 0.82, 0.14), "wood_cedar")
+				w_c.position = Vector3(wx_c, 1.05, fz + 0.02); root.add_child(w_c)
+			_add_catalog_piece(root, "door_double_glass_french", Vector3(-0.42, 0.64, fz), 0.0, Vector3.ONE, "oak_classic")
+			_add_catalog_piece(root, "stone_steps_2m", Vector3(-0.42, 0.0, fz + 0.76), 0.0, Vector3(0.95, 0.66, 0.68))
+			_add_catalog_piece(root, "awning_striped_cafe_3m", Vector3(-0.15, 3.04, fz + 0.05), 0.0, Vector3(1.56, 1.0, 1.06), "teal_stripe")
+			# Mahogany Signboard w/ Brass Coffee Bean Emblem
+			var sb_out := _make_palette_box(Vector3(2.58, 0.68, 0.14), "wood_dark")
+			sb_out.position = Vector3(-0.15, 4.18, fz + 0.14); root.add_child(sb_out)
+			var sb_in := _make_palette_box(Vector3(2.36, 0.48, 0.16), "wood_cedar")
+			sb_in.position = Vector3(-0.15, 4.18, fz + 0.14); root.add_child(sb_in)
+			var bean_l := _make_palette_box(Vector3(0.16, 0.28, 0.20), "brass_gold")
+			bean_l.position = Vector3(-0.24, 4.18, fz + 0.16); bean_l.rotation_degrees.z = 14.0; root.add_child(bean_l)
+			var bean_r := _make_palette_box(Vector3(0.16, 0.28, 0.20), "brass_gold")
+			bean_r.position = Vector3(-0.06, 4.18, fz + 0.16); bean_r.rotation_degrees.z = -14.0; root.add_child(bean_r)
+			# Swinging Cast-Iron Hanging Cup Sign
+			var arm_c := _make_palette_box(Vector3(0.72, 0.08, 0.08), "iron_dark")
+			arm_c.position = Vector3(3.48, 3.08, 0.96); root.add_child(arm_c)
+			var piv_c := Node3D.new()
+			piv_c.name = "CafeHangingCupPivot"
+			piv_c.position = Vector3(3.72, 3.04, 0.96)
+			var h_saucer := _make_palette_box(Vector3(0.42, 0.06, 0.42), "wall_cream")
+			h_saucer.position = Vector3(0.0, -0.34, 0.0); piv_c.add_child(h_saucer)
+			var h_cup := _make_palette_box(Vector3(0.30, 0.24, 0.30), "wall_cream")
+			h_cup.position = Vector3(0.0, -0.20, 0.0); piv_c.add_child(h_cup)
+			var h_st := _make_palette_box(Vector3(0.06, 0.14, 0.06), "brass_gold")
+			h_st.position = Vector3(0.0, -0.04, 0.0); piv_c.add_child(h_st)
+			root.add_child(piv_c)
+			_cafe_sign_pivot = piv_c
+			_add_catalog_piece(root, "window_bay_oriel", Vector3(1.92, 2.02, fz), 0.0, Vector3.ONE * 0.92, "moss_roof")
+			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-2.12, 2.24, fz), 0.0, Vector3.ONE * 0.88, "default")
+			_add_catalog_piece(root, "chimney_stone", Vector3(-1.75, 4.95, -0.55), 0.0, Vector3.ONE, "warm_brick")
+			_add_catalog_piece(root, "lantern_wall_iron", Vector3(-1.72, 2.52, fz + 0.05), 0.0, Vector3.ONE)
+			var cl := OmniLight3D.new()
+			cl.position = Vector3(-1.45, 2.50, fz + 0.55)
+			cl.light_color = Color("#FFB85C"); cl.light_energy = 0.48; cl.omni_range = 3.8; cl.omni_attenuation = 1.8
+			root.add_child(cl)
+			# Outdoor Patio Bistro Table + 2 Chairs + A-Frame Chalkboard!
+			var bt_post := _make_palette_box(Vector3(0.12, 0.66, 0.12), "iron_dark")
+			bt_post.position = Vector3(2.18, 0.33, fz + 1.06); root.add_child(bt_post)
+			var bt_top := _make_palette_box(Vector3(0.86, 0.07, 0.86), "wood_cedar")
+			bt_top.position = Vector3(2.18, 0.68, fz + 1.06); root.add_child(bt_top)
+			for ch_x in [1.54, 2.82]:
+				var ch_s := _make_palette_box(Vector3(0.42, 0.06, 0.42), "wood_oak")
+				ch_s.position = Vector3(ch_x, 0.40, fz + 1.06); root.add_child(ch_s)
+				var ch_l := _make_palette_box(Vector3(0.10, 0.40, 0.10), "wood_dark")
+				ch_l.position = Vector3(ch_x, 0.20, fz + 1.06); root.add_child(ch_l)
+			var ab_f := _make_palette_box(Vector3(0.54, 0.72, 0.08), "wood_dark")
+			ab_f.position = Vector3(-1.72, 0.36, fz + 0.92); ab_f.rotation_degrees = Vector3(-12.0, 16.0, 0.0); root.add_child(ab_f)
+			var ab_b := _make_palette_box(Vector3(0.44, 0.58, 0.10), "roof_moss_green")
+			ab_b.position = Vector3(-1.72, 0.36, fz + 0.92); ab_b.rotation_degrees = Vector3(-12.0, 16.0, 0.0); root.add_child(ab_b)
+		return root
+
 	if kind == "museum_tent":
 		_build_tent_pavilion(root, 1.38, "default")
 		_add_catalog_piece(root, "wall_banner_tapestry", Vector3(0.0, 2.45, 2.38), 0.0, Vector3.ONE * 0.86, "coral_gold")
@@ -1851,13 +1961,47 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		_add_catalog_piece(root, "prop_flowerpots", Vector3(2.85, 0.0, 2.25), -20.0, Vector3.ONE * 0.94)
 		return root
 
-	if kind == "fossil_spot":
+	if kind == "fossil_spot" or kind == "gyroid_spot":
 		var bar1 := _make_box_mesh(Vector3(0.82, 0.05, 0.14), Color(0.32, 0.24, 0.18))
 		bar1.position = Vector3(0.0, 0.03, 0.0); bar1.rotation.y = 0.785
 		root.add_child(bar1)
 		var bar2 := _make_box_mesh(Vector3(0.82, 0.05, 0.14), Color(0.32, 0.24, 0.18))
 		bar2.position = Vector3(0.0, 0.03, 0.0); bar2.rotation.y = -0.785
 		root.add_child(bar2)
+		if kind == "gyroid_spot":
+			var clay_n := _make_box_mesh(Vector3(0.24, 0.07, 0.24), Color("#C88462"))
+			clay_n.position = Vector3(0.0, 0.045, 0.0); root.add_child(clay_n)
+		return root
+
+	if kind == "gyroid_buried_fragment":
+		var mound := _make_box_mesh(Vector3(0.86, 0.10, 0.86), Color("#6E523E"))
+		mound.position = Vector3(0.0, 0.05, 0.0); root.add_child(mound)
+		var gmd: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+		if bool(gmd.get("watered", false)):
+			var wet_m := _make_box_mesh(Vector3(0.68, 0.12, 0.68), Color("#4E3729"))
+			wet_m.position = Vector3(0.0, 0.06, 0.0); root.add_child(wet_m)
+			IsleItemModelForgeScript._attach_coffee_steam_quads(root, Vector3(0.0, 0.56, 0.0), 2.15)
+			# Crisp opaque pixel-art steam puffs rising unmistakably above watered buried gyroid!
+			var puff_cols := [Color("#F6F1E4"), Color("#EDE6D6"), Color("#FAF6EC")]
+			for pi in range(3):
+				var s_sz := 0.24 - float(pi) * 0.03
+				var pf := _make_box_mesh(Vector3(s_sz, s_sz * 0.85, s_sz), puff_cols[pi], true)
+				pf.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+				pf.position = Vector3((-0.14 if pi == 0 else (0.14 if pi == 1 else -0.02)), 0.34 + float(pi) * 0.28, (-0.06 if pi == 1 else 0.06))
+				root.add_child(pf)
+		return root
+
+	if kind == "crop":
+		var cmd: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
+		var cnode := IsleItemModelForgeScript.build_planted_crop_node(
+			String(cmd.get("crop_type", "wheat")),
+			int(cmd.get("stage", 0)),
+			int(cmd.get("yield_count", 1)),
+			bool(cmd.get("watered_today", false)),
+			String(cmd.get("produce_id", ""))
+		)
+		cnode.scale = Vector3.ONE * 1.48
+		root.add_child(cnode)
 		return root
 
 	if kind == "glow_spot" or kind == "glow_hole":
@@ -1987,13 +2131,37 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 			if lpiv != null:
 				_lily_pivots.append({"node": lpiv, "phase": float((cx * 17 + cz * 31) % 62) * 0.1})
 			return root
+		# M7 3-Stem Asymmetric Mendelian Flower Cluster (Carbon §2.1) + Blue/Gold Shimmer + Watered Sparkle!
+		var fmd: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 		var fh := absi(cx * 919 ^ cz * 4211)
-		var fvars := ["default", "lavender_field", "coral_poppies"]
-		var inst := _instantiate_catalog_block("env_wildflower_patch", fvars[fh % fvars.size()])
-		if inst != null:
-			inst.rotation_degrees.y = float(fh % 360)
-			inst.scale = Vector3.ONE * 1.25
-			root.add_child(inst)
+		var offsets_f := [Vector3(-0.36, 0.0, -0.22), Vector3(0.38, 0.0, -0.10), Vector3(0.02, 0.0, 0.34)]
+		var scales_f := [1.56, 1.44, 1.50]
+		for si in range(3):
+			var stem_w := Node3D.new()
+			stem_w.position = offsets_f[si]
+			stem_w.rotation_degrees.y = float(((fh + si * 37) % 50) - 25)
+			stem_w.scale = Vector3.ONE * float(scales_f[si])
+			IsleItemModelForgeScript._build_mendelian_flower(stem_w, fiid if not fiid.is_empty() else String(p.get("seed_id", "flower_rose_red")), fmd, true)
+			root.add_child(stem_w)
+			var spiv := stem_w.get_node_or_null("StemPivot") as Node3D
+			if spiv != null:
+				_lily_pivots.append({"node": spiv, "phase": float((cx * 13 + cz * 29 + si * 7) % 62) * 0.1})
+		var f_col := String(fmd.get("color", ""))
+		var f_sp := String(fmd.get("species", ""))
+		if f_sp == "rose" and (f_col == "gold" or f_col == "blue"):
+			var rl := OmniLight3D.new()
+			rl.position = Vector3(0.0, 0.45, 0.0)
+			rl.light_color = Color("#FFCF68") if f_col == "gold" else Color("#B8DCFF")
+			rl.light_energy = 0.36 if f_col == "gold" else 0.26
+			rl.omni_range = 2.1 if f_col == "gold" else 1.85
+			rl.omni_attenuation = 1.8
+			root.add_child(rl)
+			var spk := _make_box_mesh(Vector3(0.07, 0.07, 0.07), Color("#FFF3B8"), true)
+			spk.position = Vector3(0.18, 0.66, 0.12); spk.rotation_degrees = Vector3(45, 45, 0); root.add_child(spk)
+		if bool(fmd.get("watered_today", false)):
+			for di in range(2):
+				var dr := _make_box_mesh(Vector3(0.075, 0.075, 0.075), Color("#DCF4FC"), true)
+				dr.position = Vector3(-0.22 + float(di) * 0.44, 0.52, 0.14); dr.rotation_degrees = Vector3(45, 45, 0); root.add_child(dr)
 		return root
 
 	if kind == "weed":
@@ -2715,3 +2883,105 @@ func _spawn_concert_music_note(origin_w: Vector3) -> void:
 	note.position = bpos
 	_fx_root.add_child(note)
 	_concert_notes.append({"node": note, "base": bpos, "t": 0.0, "dur": 2.20, "phase": randf_range(0.0, TAU)})
+
+
+func update_terraform_cursor(vis: bool, cell: Vector2i, state_kind: String, cmask: int = 0) -> void:
+	## Carbon M7 §1.3B: 12-segment 3D dashed ground frame for Island Designer Terraforming!
+	if _fx_root == null or tile_map == null:
+		return
+	if not vis or not tile_map.in_bounds(cell.x, cell.y):
+		if _terraform_cursor != null and is_instance_valid(_terraform_cursor):
+			_terraform_cursor.visible = false
+		return
+	var need_rebuild := (_terraform_cursor == null or not is_instance_valid(_terraform_cursor) or state_kind != _terraform_cursor_state or cmask != _terraform_cursor_cmask)
+	if need_rebuild:
+		if _terraform_cursor != null and is_instance_valid(_terraform_cursor):
+			_terraform_cursor.queue_free()
+		_terraform_cursor = Node3D.new()
+		_terraform_cursor.name = "TerraformCursor3D"
+		var line_c := Color("#98E4AE")
+		var corner_c := Color("#CFF8DA")
+		var fill_c := Color("#8FD6A0", 0.13)
+		if state_kind == "carve":
+			line_c = Color("#F49D72"); corner_c = Color("#FFE0C8"); fill_c = Color("#F08A5D", 0.14)
+		elif state_kind == "blocked":
+			line_c = Color("#D96552"); corner_c = Color("#F4A496"); fill_c = Color("#C2452F", 0.16)
+		var fill_q := _make_box_mesh(Vector3(1.84, 0.014, 1.84), fill_c, true)
+		fill_q.position = Vector3(0.0, 0.01, 0.0)
+		_terraform_cursor.add_child(fill_q)
+		var h_off := 0.94
+		for cx_s in [-1.0, 1.0]:
+			for cz_s in [-1.0, 1.0]:
+				var w1 := _make_box_mesh(Vector3(0.28, 0.042, 0.078), corner_c, true)
+				w1.position = Vector3(cx_s * (h_off - 0.14), 0.025, cz_s * h_off)
+				_terraform_cursor.add_child(w1)
+				var w2 := _make_box_mesh(Vector3(0.078, 0.042, 0.28), corner_c, true)
+				w2.position = Vector3(cx_s * h_off, 0.025, cz_s * (h_off - 0.14))
+				_terraform_cursor.add_child(w2)
+		for side_s in [-1.0, 1.0]:
+			for d_off in [-0.28, 0.28]:
+				var dh := _make_box_mesh(Vector3(0.36, 0.038, 0.068), line_c, true)
+				dh.position = Vector3(d_off, 0.025, side_s * h_off)
+				_terraform_cursor.add_child(dh)
+				var dv := _make_box_mesh(Vector3(0.068, 0.038, 0.36), line_c, true)
+				dv.position = Vector3(side_s * h_off, 0.025, d_off)
+				_terraform_cursor.add_child(dv)
+		_fx_root.add_child(_terraform_cursor)
+		_terraform_cursor_state = state_kind
+		_terraform_cursor_cmask = cmask
+		var init_w := tile_map.cell_center_world(cell.x, cell.y)
+		var iy := (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) - 0.19) if tile_map.is_water_cell(cell.x, cell.y) else (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) + 0.036)
+		_terraform_cursor.position = Vector3(init_w.x, iy, init_w.z)
+	_terraform_cursor.visible = true
+	var tgt_w := tile_map.cell_center_world(cell.x, cell.y)
+	var ty := (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) - 0.19) if tile_map.is_water_cell(cell.x, cell.y) else (IsleTileMapScript.tier_y(tile_map.get_height(cell.x, cell.y)) + 0.036)
+	_terraform_cursor_target = Vector3(tgt_w.x, ty, tgt_w.z)
+
+
+func trigger_terraform_blocked_shake() -> void:
+	_terraform_cursor_shake_t = 0.22
+
+
+func spawn_terraform_puff(world_pos: Vector3, is_water: bool = false) -> void:
+	if _fx_root == null or DisplayServer.get_name() == "headless":
+		return
+	var col := Color("#DCF4FC", 0.88) if is_water else Color("#FAF4E6", 0.88)
+	for i in range(4):
+		var ang := float(i) * TAU / 4.0 + 0.3
+		var pf := _make_box_mesh(Vector3(0.24, 0.24, 0.24), col, true)
+		pf.position = world_pos + Vector3(cos(ang) * 0.24, 0.28, sin(ang) * 0.24)
+		_fx_root.add_child(pf)
+		_craft_puffs.append({
+			"node": pf,
+			"vel": Vector3(cos(ang) * 0.55, 1.15 + float(i % 2) * 0.25, sin(ang) * 0.55),
+			"t": 0.0,
+			"dur": 0.38,
+		})
+
+
+static func pulse_gyroid_node(node: Node3D, beat_idx: int) -> void:
+	## Carbon M7 §2.3C: Volume-preserving squash & stretch + alternating arm percussion beat!
+	if node == null or not is_instance_valid(node):
+		return
+	var body := node.get_node_or_null("BodyPivot") as Node3D
+	if body == null:
+		return
+	var tw := body.create_tween()
+	tw.set_parallel(true)
+	tw.tween_property(body, "scale", Vector3(0.92, 1.14, 0.92), 0.075).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	tw.tween_property(body, "position:y", 0.115, 0.075).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	tw.tween_property(body, "rotation:z", 0.085 if (beat_idx % 2 == 0) else -0.085, 0.075)
+	tw.chain().set_parallel(true)
+	tw.tween_property(body, "scale", Vector3.ONE, 0.11).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	tw.tween_property(body, "position:y", 0.04, 0.11).set_trans(Tween.TRANS_QUINT).set_ease(Tween.EASE_OUT)
+	tw.tween_property(body, "rotation:z", 0.0, 0.11)
+	var la := body.get_node_or_null("LeftArmPivot") as Node3D
+	var ra := body.get_node_or_null("RightArmPivot") as Node3D
+	if la != null and ra != null:
+		var tw_a := body.create_tween()
+		tw_a.set_parallel(true)
+		tw_a.tween_property(la, "rotation_degrees:x", -34.0 if (beat_idx % 2 == 0) else 20.0, 0.07)
+		tw_a.tween_property(ra, "rotation_degrees:x", 20.0 if (beat_idx % 2 == 0) else -34.0, 0.07)
+		tw_a.chain().set_parallel(true)
+		tw_a.tween_property(la, "rotation_degrees:x", 0.0, 0.11)
+		tw_a.tween_property(ra, "rotation_degrees:x", 0.0, 0.11)

@@ -11,6 +11,10 @@ const MODAL_OPEN_DUR_S: float = 0.185
 const POPOVER_DUR_S: float = 0.16
 const EXIT_DUR_S: float = 0.135
 const PRESS_DUR_S: float = 0.11
+const TERRAFORM_BAR_IN_DUR_S: float = 0.175
+const TERRAFORM_BAR_OUT_DUR_S: float = 0.130
+const SWATCH_POPOVER_DUR_S: float = 0.145
+const CAFE_STAMP_POP_DUR_S: float = 0.210
 
 
 static func ease_out_ui(t: float) -> float:

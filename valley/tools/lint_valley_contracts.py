@@ -1597,7 +1597,7 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
                     if res_err:
                         errors.append(res_err)
 
-    # 3. Opus M5 Gate A: Every IsleKernel registered module MUST be covered by v1 baseline or IsleSave migrations!
+    # 3. Opus M5 Gate A: Every IsleKernel registered module MUST be covered by v1 baseline or registered IsleSave migrations!
     kernel_p = godot_dir / "scripts/isle/core/isle_kernel.gd"
     save_p = godot_dir / "scripts/isle/core/isle_save.gd"
     if kernel_p.is_file() and save_p.is_file():
@@ -1606,18 +1606,26 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         reg_mods = set(re.findall(r'session\.register_module\s*\(\s*"([a-z0-9_]+)"', k_txt))
         v1_mods = {"tile_map", "clock", "wallet", "stamina", "pockets", "trees", "nook_miles", "onboarding"}
         mig_mods: Set[str] = set()
-        for m_arr in re.finditer(r"for\s+k\s+in\s+\[([^\]]+)\]", s_txt):
-            for lit in re.findall(r'"([a-z0-9_]+)"', m_arr.group(1)):
-                mig_mods.add(lit)
+        # Strictly scope module discovery inside actual `register_migration(N, func(...) -> Dictionary: ...)` blocks!
+        for m_blk in re.finditer(r"register_migration\s*\(\s*\d+\s*,\s*func\b.*?(?=\n\tregister_migration\s*\(|\nfunc\s+|\Z)", s_txt, re.S):
+            blk_lines = [ln for ln in m_blk.group(0).splitlines() if not ln.lstrip().startswith("#")]
+            blk_code = "\n".join(blk_lines)
+            if "mods[" not in blk_code and "out[\"modules\"]" not in blk_code:
+                continue
+            for m_arr in re.finditer(r"for\s+k\s+in\s+\[([^\]]+)\]", blk_code):
+                for lit in re.findall(r'"([a-z0-9_]+)"', m_arr.group(1)):
+                    mig_mods.add(lit)
+            for m_dir in re.finditer(r'mods\s*\[\s*"([a-z0-9_]+)"\s*\]\s*=', blk_code):
+                mig_mods.add(m_dir.group(1))
         uncovered = sorted(reg_mods - (v1_mods | mig_mods))
         if uncovered:
             errors.append(
                 f"isle_save.gd: IsleKernel registers module(s) {uncovered} missing from v1 baseline & register_migration() chain (would lock legacy saves read-only!)"
             )
 
-    # 4. Opus M5 Gate B: Zero-Nintendo-Naming scan on M5+ new scripts & data JSONs!
+    # 4. Opus M5 Gate B: Zero-Nintendo-Naming scan on M5+ new scripts & data JSONs (token-boundary aware across underscores)!
     nintendo_ban_re = re.compile(
-        r"\b(mabel|sable|labelle|saharah|flick|gulliver|celeste|pascal|able_sisters|kicks|leif|redd|brewster|blathers|isabelle|timmy|tommy|orville|wilbur|tom_nook|kk_slider)\b",
+        r"(?<![a-z0-9])(mabel|sable|labelle|saharah|flick|gulliver|celeste|pascal|able_sisters|kicks|leif|redd|brewster|blathers|isabelle|timmy|tommy|orville|wilbur|tom_nook|kk_slider)(?![a-z0-9])",
         re.I,
     )
     m5_plus_paths = [
@@ -1644,14 +1652,24 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         "scripts/isle/meta/isle_home_eval.gd",
         "scripts/isle/ui/isle_concert_modal.gd",
         "assets/isle_data/m6_eval_concert.json",
+        "scripts/isle/activities/isle_terraforming.gd",
+        "scripts/isle/activities/isle_flower_genetics.gd",
+        "scripts/isle/activities/isle_farming.gd",
+        "scripts/isle/activities/isle_gyroids.gd",
+        "scripts/isle/facilities/isle_cafe.gd",
+        "scripts/isle/ui/isle_terraforming_bar.gd",
+        "scripts/isle/ui/isle_cafe_modal.gd",
+        "assets/isle_data/m7_flora_farm_cafe.json",
     ]
     for rel_m5 in m5_plus_paths:
         fp_m5 = godot_dir / rel_m5
-        if fp_m5.is_file():
-            for lno, raw_ln in enumerate(fp_m5.read_text(encoding="utf-8").splitlines(), 1):
-                m_nin = nintendo_ban_re.search(raw_ln)
-                if m_nin:
-                    errors.append(f"godot/{rel_m5}:{lno}: forbidden Nintendo name '{m_nin.group(0)}' in M5+ original asset/code")
+        if not fp_m5.is_file():
+            errors.append(f"godot/{rel_m5}: M5+ Gate B managed file is missing!")
+            continue
+        for lno, raw_ln in enumerate(fp_m5.read_text(encoding="utf-8").splitlines(), 1):
+            m_nin = nintendo_ban_re.search(raw_ln)
+            if m_nin:
+                errors.append(f"godot/{rel_m5}:{lno}: forbidden Nintendo name '{m_nin.group(0)}' in M5+ original asset/code")
 
     return errors
 

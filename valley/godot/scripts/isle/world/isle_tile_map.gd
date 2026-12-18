@@ -174,7 +174,11 @@ func get_chamfer(cx: int, cz: int) -> int:
 func set_chamfer(cx: int, cz: int, mask_val: int) -> void:
 	if write_fence or not in_bounds(cx, cz):
 		return
-	chamfer_arr[idx(cx, cz)] = clampi(mask_val, 0, 255)
+	var i := idx(cx, cz)
+	var v := clampi(mask_val, 0, 255)
+	if chamfer_arr[i] != v:
+		chamfer_arr[i] = v
+		terrain_revision += 1
 
 
 func is_water_cell(cx: int, cz: int) -> bool:

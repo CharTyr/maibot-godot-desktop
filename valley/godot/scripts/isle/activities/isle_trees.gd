@@ -294,6 +294,28 @@ func eat_from_pocket(slot_idx: int) -> Dictionary:
 		return {"ok": false, "reason": "not_edible"}
 	if stamina.current >= IsleStaminaScript.MAX_STAMINA:
 		return {"ok": false, "reason": "stamina_full"}
+
+	# M7 Takeout Coffee 3-sip mechanic: decrements meta.sips_left (3 -> 2 -> 1 -> remove cup)
+	var idef := db.get_item(iid)
+	var max_sips := int(idef.get("max_sips", 0))
+	if max_sips > 1:
+		var md: Dictionary = (sd.get("meta", {}) as Dictionary).duplicate(true) if (sd.get("meta") is Dictionary) else {}
+		var left := clampi(int(md.get("sips_left", max_sips)), 1, max_sips)
+		var gained_sip := stamina.eat(pts)
+		if left > 1:
+			md["sips_left"] = left - 1
+			sd["meta"] = md
+			pockets.slots[slot_idx] = sd
+			if nook_miles != null:
+				nook_miles.record_stat("coffee_sipped", 1)
+			return {"ok": true, "item_id": iid, "gained": gained_sip, "stamina": stamina.current, "sips_left": left - 1}
+		var rm_c := pockets.remove_slot(slot_idx, 1)
+		if not bool(rm_c.get("ok", false)):
+			return rm_c
+		if nook_miles != null:
+			nook_miles.record_stat("coffee_sipped", 1)
+		return {"ok": true, "item_id": iid, "gained": gained_sip, "stamina": stamina.current, "sips_left": 0}
+
 	var rm := pockets.remove_slot(slot_idx, 1)
 	if not bool(rm.get("ok", false)):
 		return rm

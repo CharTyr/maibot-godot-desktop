@@ -1,0 +1,3489 @@
+{
+  "schema": "mai_valley_isle_m7_v1",
+  "terraforming_permits": [
+    {
+      "id": "permit_path_dirt",
+      "name": "土路铺设许可证",
+      "miles_cost": 1500,
+      "mode": "path",
+      "path_kind": 1
+    },
+    {
+      "id": "permit_path_dark_dirt",
+      "name": "深土路铺设许可证",
+      "miles_cost": 2000,
+      "mode": "path",
+      "path_kind": 2
+    },
+    {
+      "id": "permit_path_sand",
+      "name": "沙路铺设许可证",
+      "miles_cost": 2000,
+      "mode": "path",
+      "path_kind": 3
+    },
+    {
+      "id": "permit_path_arched_tile",
+      "name": "石板路铺设许可证",
+      "miles_cost": 2000,
+      "mode": "path",
+      "path_kind": 4
+    },
+    {
+      "id": "permit_path_brick",
+      "name": "窑砖路铺设许可证",
+      "miles_cost": 2000,
+      "mode": "path",
+      "path_kind": 5
+    },
+    {
+      "id": "permit_path_wood",
+      "name": "木栈道铺设许可证",
+      "miles_cost": 2000,
+      "mode": "path",
+      "path_kind": 6
+    },
+    {
+      "id": "permit_path_terracotta",
+      "name": "赤陶路铺设许可证",
+      "miles_cost": 2000,
+      "mode": "path",
+      "path_kind": 7
+    },
+    {
+      "id": "permit_path_custom",
+      "name": "自制地砖铺设许可证",
+      "miles_cost": 2300,
+      "mode": "custom_path",
+      "path_kind": 8
+    },
+    {
+      "id": "permit_waterscaping",
+      "name": "河川水域施工许可证",
+      "miles_cost": 6000,
+      "mode": "water"
+    },
+    {
+      "id": "permit_cliff",
+      "name": "悬崖建造施工许可证",
+      "miles_cost": 6000,
+      "mode": "cliff"
+    }
+  ],
+  "flower_species": {
+    "rose": {
+      "name": "玫瑰",
+      "loci": 4,
+      "seed_genes": {
+        "red": "2001",
+        "yellow": "0200",
+        "white": "0010"
+      },
+      "colors": [
+        "red",
+        "yellow",
+        "white",
+        "pink",
+        "orange",
+        "black",
+        "purple",
+        "blue",
+        "gold"
+      ],
+      "sell_prices": {
+        "red": 40,
+        "yellow": 40,
+        "white": 40,
+        "pink": 80,
+        "orange": 80,
+        "black": 240,
+        "purple": 240,
+        "blue": 1000,
+        "gold": 1000
+      },
+      "phenotype_table_81": [
+        "white",
+        "white",
+        "white",
+        "white",
+        "white",
+        "white",
+        "purple",
+        "purple",
+        "purple",
+        "yellow",
+        "yellow",
+        "white",
+        "white",
+        "white",
+        "white",
+        "purple",
+        "purple",
+        "white",
+        "yellow",
+        "yellow",
+        "yellow",
+        "yellow",
+        "yellow",
+        "yellow",
+        "white",
+        "white",
+        "white",
+        "red",
+        "pink",
+        "white",
+        "red",
+        "pink",
+        "white",
+        "red",
+        "pink",
+        "purple",
+        "orange",
+        "yellow",
+        "yellow",
+        "red",
+        "pink",
+        "white",
+        "orange",
+        "yellow",
+        "purple",
+        "orange",
+        "yellow",
+        "yellow",
+        "orange",
+        "yellow",
+        "yellow",
+        "red",
+        "pink",
+        "white",
+        "black",
+        "red",
+        "pink",
+        "black",
+        "red",
+        "pink",
+        "red",
+        "red",
+        "pink",
+        "orange",
+        "orange",
+        "red",
+        "orange",
+        "orange",
+        "red",
+        "red",
+        "red",
+        "white",
+        "orange",
+        "orange",
+        "yellow",
+        "orange",
+        "orange",
+        "yellow",
+        "blue",
+        "red",
+        "white"
+      ]
+    },
+    "tulip": {
+      "name": "郁金香",
+      "loci": 3,
+      "seed_genes": {
+        "red": "201",
+        "yellow": "020",
+        "white": "001"
+      },
+      "colors": [
+        "red",
+        "yellow",
+        "white",
+        "pink",
+        "orange",
+        "black",
+        "purple"
+      ],
+      "sell_prices": {
+        "red": 40,
+        "yellow": 40,
+        "white": 40,
+        "pink": 80,
+        "orange": 80,
+        "black": 240,
+        "purple": 240
+      },
+      "phenotype_table_27": [
+        "white",
+        "white",
+        "white",
+        "yellow",
+        "yellow",
+        "white",
+        "yellow",
+        "yellow",
+        "yellow",
+        "red",
+        "pink",
+        "white",
+        "orange",
+        "yellow",
+        "yellow",
+        "orange",
+        "yellow",
+        "yellow",
+        "black",
+        "red",
+        "red",
+        "black",
+        "red",
+        "red",
+        "purple",
+        "purple",
+        "purple"
+      ]
+    },
+    "cosmos": {
+      "name": "波斯菊",
+      "loci": 3,
+      "seed_genes": {
+        "red": "200",
+        "yellow": "020",
+        "white": "002"
+      },
+      "colors": [
+        "red",
+        "yellow",
+        "white",
+        "pink",
+        "orange",
+        "black"
+      ],
+      "sell_prices": {
+        "red": 40,
+        "yellow": 40,
+        "white": 40,
+        "pink": 80,
+        "orange": 80,
+        "black": 240
+      },
+      "phenotype_table_27": [
+        "white",
+        "white",
+        "white",
+        "yellow",
+        "yellow",
+        "white",
+        "yellow",
+        "yellow",
+        "yellow",
+        "pink",
+        "pink",
+        "pink",
+        "orange",
+        "orange",
+        "pink",
+        "orange",
+        "orange",
+        "yellow",
+        "red",
+        "red",
+        "red",
+        "orange",
+        "orange",
+        "red",
+        "black",
+        "black",
+        "red"
+      ]
+    },
+    "lily": {
+      "name": "百合",
+      "loci": 3,
+      "seed_genes": {
+        "red": "201",
+        "yellow": "020",
+        "white": "002"
+      },
+      "colors": [
+        "red",
+        "yellow",
+        "white",
+        "pink",
+        "orange",
+        "black"
+      ],
+      "sell_prices": {
+        "red": 40,
+        "yellow": 40,
+        "white": 40,
+        "pink": 80,
+        "orange": 80,
+        "black": 240
+      },
+      "phenotype_table_27": [
+        "white",
+        "white",
+        "white",
+        "yellow",
+        "yellow",
+        "white",
+        "yellow",
+        "yellow",
+        "white",
+        "red",
+        "pink",
+        "pink",
+        "orange",
+        "yellow",
+        "yellow",
+        "orange",
+        "yellow",
+        "yellow",
+        "black",
+        "red",
+        "pink",
+        "black",
+        "red",
+        "pink",
+        "orange",
+        "orange",
+        "white"
+      ]
+    },
+    "pansy": {
+      "name": "三色堇",
+      "loci": 3,
+      "seed_genes": {
+        "red": "200",
+        "yellow": "020",
+        "white": "001"
+      },
+      "colors": [
+        "red",
+        "yellow",
+        "white",
+        "orange",
+        "blue",
+        "purple"
+      ],
+      "sell_prices": {
+        "red": 40,
+        "yellow": 40,
+        "white": 40,
+        "orange": 80,
+        "blue": 240,
+        "purple": 240
+      },
+      "phenotype_table_27": [
+        "white",
+        "white",
+        "blue",
+        "yellow",
+        "yellow",
+        "blue",
+        "yellow",
+        "yellow",
+        "yellow",
+        "red",
+        "red",
+        "blue",
+        "orange",
+        "orange",
+        "orange",
+        "yellow",
+        "yellow",
+        "yellow",
+        "red",
+        "red",
+        "purple",
+        "red",
+        "red",
+        "purple",
+        "orange",
+        "orange",
+        "purple"
+      ]
+    },
+    "hyacinth": {
+      "name": "风信子",
+      "loci": 3,
+      "seed_genes": {
+        "red": "201",
+        "yellow": "020",
+        "white": "001"
+      },
+      "colors": [
+        "red",
+        "yellow",
+        "white",
+        "pink",
+        "orange",
+        "blue",
+        "purple"
+      ],
+      "sell_prices": {
+        "red": 40,
+        "yellow": 40,
+        "white": 40,
+        "pink": 80,
+        "orange": 80,
+        "blue": 240,
+        "purple": 240
+      },
+      "phenotype_table_27": [
+        "white",
+        "white",
+        "blue",
+        "yellow",
+        "yellow",
+        "white",
+        "yellow",
+        "yellow",
+        "yellow",
+        "red",
+        "pink",
+        "white",
+        "orange",
+        "yellow",
+        "yellow",
+        "orange",
+        "yellow",
+        "yellow",
+        "red",
+        "red",
+        "red",
+        "blue",
+        "red",
+        "red",
+        "purple",
+        "purple",
+        "purple"
+      ]
+    },
+    "windflower": {
+      "name": "银莲花",
+      "loci": 3,
+      "seed_genes": {
+        "red": "200",
+        "orange": "020",
+        "white": "001"
+      },
+      "colors": [
+        "red",
+        "orange",
+        "white",
+        "pink",
+        "blue",
+        "purple"
+      ],
+      "sell_prices": {
+        "red": 40,
+        "orange": 40,
+        "white": 40,
+        "pink": 80,
+        "blue": 240,
+        "purple": 240
+      },
+      "phenotype_table_27": [
+        "white",
+        "white",
+        "blue",
+        "orange",
+        "orange",
+        "blue",
+        "orange",
+        "orange",
+        "white",
+        "red",
+        "red",
+        "blue",
+        "pink",
+        "pink",
+        "pink",
+        "orange",
+        "orange",
+        "pink",
+        "red",
+        "red",
+        "purple",
+        "red",
+        "red",
+        "purple",
+        "pink",
+        "pink",
+        "purple"
+      ]
+    },
+    "mum": {
+      "name": "菊花",
+      "loci": 3,
+      "seed_genes": {
+        "red": "200",
+        "yellow": "020",
+        "white": "001"
+      },
+      "colors": [
+        "red",
+        "yellow",
+        "white",
+        "pink",
+        "purple",
+        "green"
+      ],
+      "sell_prices": {
+        "red": 40,
+        "yellow": 40,
+        "white": 40,
+        "pink": 80,
+        "purple": 240,
+        "green": 240
+      },
+      "phenotype_table_27": [
+        "white",
+        "white",
+        "purple",
+        "yellow",
+        "yellow",
+        "white",
+        "yellow",
+        "yellow",
+        "yellow",
+        "pink",
+        "pink",
+        "pink",
+        "yellow",
+        "red",
+        "pink",
+        "purple",
+        "purple",
+        "purple",
+        "red",
+        "red",
+        "red",
+        "purple",
+        "purple",
+        "red",
+        "green",
+        "green",
+        "red"
+      ]
+    }
+  },
+  "crops": {
+    "wheat": {
+      "name": "小麦",
+      "start_id": "start_wheat",
+      "produce_ids": [
+        "crop_wheat"
+      ],
+      "weights": [
+        100
+      ],
+      "mature_days": 4,
+      "regrow_stage": 1
+    },
+    "tomato": {
+      "name": "番茄",
+      "start_id": "start_tomato",
+      "produce_ids": [
+        "crop_tomato"
+      ],
+      "weights": [
+        100
+      ],
+      "mature_days": 4,
+      "regrow_stage": 1
+    },
+    "potato": {
+      "name": "土豆",
+      "start_id": "start_potato",
+      "produce_ids": [
+        "crop_potato"
+      ],
+      "weights": [
+        100
+      ],
+      "mature_days": 4,
+      "regrow_stage": 1
+    },
+    "carrot": {
+      "name": "胡萝卜",
+      "start_id": "start_carrot",
+      "produce_ids": [
+        "crop_carrot"
+      ],
+      "weights": [
+        100
+      ],
+      "mature_days": 4,
+      "regrow_stage": 1
+    },
+    "sugarcane": {
+      "name": "甘蔗",
+      "start_id": "start_sugarcane",
+      "produce_ids": [
+        "crop_sugarcane"
+      ],
+      "weights": [
+        100
+      ],
+      "mature_days": 4,
+      "regrow_stage": 1
+    },
+    "pumpkin": {
+      "name": "南瓜",
+      "start_id": "start_pumpkin",
+      "produce_ids": [
+        "crop_pumpkin_orange",
+        "crop_pumpkin_yellow",
+        "crop_pumpkin_white",
+        "crop_pumpkin_green"
+      ],
+      "weights": [
+        70,
+        10,
+        10,
+        10
+      ],
+      "mature_days": 4,
+      "regrow_stage": 1
+    }
+  },
+  "cooking_recipes": [
+    {
+      "id": "diy_cook_flour",
+      "name": "全麦面粉",
+      "output": "food_flour",
+      "qty": 5,
+      "category": "cooking",
+      "cook_sub": "prep",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "crop_wheat": 5
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_sugar",
+      "name": "精制白糖",
+      "output": "food_sugar",
+      "qty": 5,
+      "category": "cooking",
+      "cook_sub": "prep",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "crop_sugarcane": 5
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_brown_sugar",
+      "name": "古法红糖",
+      "output": "food_brown_sugar",
+      "qty": 5,
+      "category": "cooking",
+      "cook_sub": "prep",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "crop_sugarcane": 5
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_tomato_pasta",
+      "name": "罗勒番茄意面",
+      "output": "dish_tomato_pasta",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 3,
+        "crop_tomato": 3
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_carrot_potage",
+      "name": "奶油胡萝卜浓汤",
+      "output": "dish_carrot_potage",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 1,
+        "crop_carrot": 2
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_baked_potato",
+      "name": "黄油烤土豆",
+      "output": "dish_baked_potato",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "crop_potato": 2
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_pumpkin_pie",
+      "name": "肉桂南瓜派",
+      "output": "dish_pumpkin_pie",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 3,
+        "food_sugar": 2,
+        "crop_pumpkin_orange": 2
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_sugarcane_pancakes",
+      "name": "焦糖松饼叠",
+      "output": "dish_sugarcane_pancakes",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 2,
+        "food_brown_sugar": 2
+      },
+      "chef_pack": true
+    },
+    {
+      "id": "diy_cook_fruit_tart",
+      "name": "缤纷鲜果挞",
+      "output": "dish_fruit_tart",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 2,
+        "food_sugar": 1,
+        "fruit_apple": 1,
+        "fruit_peach": 1,
+        "fruit_orange": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "diy_cook_veggie_quiche",
+      "name": "田园鲜蔬咸派",
+      "output": "dish_veggie_quiche",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 2,
+        "crop_tomato": 1,
+        "crop_potato": 1,
+        "crop_carrot": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "diy_cook_veggie_curry",
+      "name": "金秋南瓜蔬菜咖喱",
+      "output": "dish_veggie_curry",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 3,
+        "crop_carrot": 1,
+        "crop_potato": 1,
+        "crop_pumpkin_yellow": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "diy_cook_seafood_ajillo",
+      "name": "蒜香橄榄油蛤蜊锅",
+      "output": "dish_seafood_ajillo",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "savory",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "manila_clam": 2,
+        "crop_tomato": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "diy_cook_coconut_cookies",
+      "name": "海风椰香曲奇",
+      "output": "dish_coconut_cookies",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 1,
+        "food_sugar": 1,
+        "fruit_coconut": 2
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "diy_cook_apple_jam",
+      "name": "琥珀苹果果酱",
+      "output": "dish_apple_jam",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "fruit_apple": 3
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "diy_cook_peach_jelly",
+      "name": "蜜桃晶冻杯",
+      "output": "dish_peach_jelly",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "fruit_peach": 3,
+        "food_sugar": 1
+      },
+      "chef_pack": false
+    },
+    {
+      "id": "diy_cook_coffee_shortbread",
+      "name": "潮音焙豆黄油酥饼",
+      "output": "dish_coffee_shortbread",
+      "qty": 1,
+      "category": "cooking",
+      "cook_sub": "sweet",
+      "workbench_kind": "cooking",
+      "ingredients": {
+        "food_flour": 1,
+        "food_sugar": 2
+      },
+      "chef_pack": false,
+      "cafe_exclusive": true
+    }
+  ],
+  "gyroids": {
+    "fragment_id": "gyroid_fragment",
+    "families": [
+      {
+        "id": "gyroid_bubbloid",
+        "name": "啵啵泡陶俑",
+        "timbre": "bubble_pop",
+        "base_hz": 523.25,
+        "step_mask": 21845,
+        "color": "#7EB8D4",
+        "variants": [
+          "sky",
+          "mint",
+          "cream",
+          "terracotta"
+        ]
+      },
+      {
+        "id": "gyroid_woodtok",
+        "name": "呱呱叶陶俑",
+        "timbre": "woodblock",
+        "base_hz": 392.0,
+        "step_mask": 17476,
+        "color": "#689862",
+        "variants": [
+          "moss",
+          "oak",
+          "walnut",
+          "ochre"
+        ]
+      },
+      {
+        "id": "gyroid_marimba",
+        "name": "琴琴弦陶俑",
+        "timbre": "marimba",
+        "base_hz": 659.25,
+        "step_mask": 26214,
+        "color": "#C89EB8",
+        "variants": [
+          "rose",
+          "amber",
+          "ivory",
+          "sage"
+        ]
+      },
+      {
+        "id": "gyroid_shaker",
+        "name": "沙沙果陶俑",
+        "timbre": "shaker",
+        "base_hz": 880.0,
+        "step_mask": 43690,
+        "color": "#E6BE5A",
+        "variants": [
+          "ochre",
+          "olive",
+          "rose",
+          "slate"
+        ]
+      },
+      {
+        "id": "gyroid_bassboom",
+        "name": "嘭嘭鼓陶俑",
+        "timbre": "bass_drum",
+        "base_hz": 130.81,
+        "step_mask": 4369,
+        "color": "#C87454",
+        "variants": [
+          "terracotta",
+          "clay",
+          "rust",
+          "bronze"
+        ]
+      },
+      {
+        "id": "gyroid_ocarina",
+        "name": "嘟嘟笛陶俑",
+        "timbre": "ocarina_hoot",
+        "base_hz": 587.33,
+        "step_mask": 12336,
+        "color": "#8EB89A",
+        "variants": [
+          "celadon",
+          "cobalt",
+          "pearl",
+          "apricot"
+        ]
+      },
+      {
+        "id": "gyroid_chimebell",
+        "name": "叮咚铃陶俑",
+        "timbre": "brass_bell",
+        "base_hz": 1046.5,
+        "step_mask": 8456,
+        "color": "#DFB48C",
+        "variants": [
+          "brass",
+          "copper",
+          "verdigris",
+          "gold"
+        ]
+      },
+      {
+        "id": "gyroid_springboing",
+        "name": "弹簧跃陶俑",
+        "timbre": "spring_boing",
+        "base_hz": 293.66,
+        "step_mask": 20560,
+        "color": "#F0A858",
+        "variants": [
+          "lemon",
+          "teal",
+          "berry",
+          "cream"
+        ]
+      },
+      {
+        "id": "gyroid_beidou",
+        "name": "豆香焙陶俑",
+        "timbre": "siphon_coo",
+        "base_hz": 440.0,
+        "step_mask": 17992,
+        "color": "#78503C",
+        "variants": [
+          "espresso"
+        ],
+        "wild_spawn": false
+      }
+    ]
+  },
+  "cafe_brews": [
+    {
+      "id": "cafe_blend_tide",
+      "name": "潮音深烘拼配",
+      "dine_price": 200,
+      "takeout_price": 300,
+      "stamina": 1,
+      "note": "海风慢烘单品，尾韵带一丝黑可可与坚果甘甜。"
+    },
+    {
+      "id": "cafe_oat_latte",
+      "name": "海盐燕麦拿铁",
+      "dine_price": 200,
+      "takeout_price": 300,
+      "stamina": 1,
+      "note": "丝滑绵密燕麦奶泡缀一撮海盐，暖胃又解乏。"
+    },
+    {
+      "id": "cafe_citrus_brew",
+      "name": "晴风蜜柑手冲",
+      "dine_price": 200,
+      "takeout_price": 300,
+      "stamina": 1,
+      "note": "柑橘果酸明亮清爽，最适合午后散步前浅尝。"
+    },
+    {
+      "id": "cafe_cane_mocha",
+      "name": "蔗香琥珀摩卡",
+      "dine_price": 200,
+      "takeout_price": 300,
+      "stamina": 1,
+      "note": "融入本岛古法红糖的深沉焦香，深夜尤为疗愈。"
+    }
+  ],
+  "cafe_milestones": [
+    {
+      "days": 3,
+      "tier_id": "takeout_unlock",
+      "kind": "feature",
+      "feature": "takeout_coffee",
+      "title": "外带现磨咖啡服务解锁"
+    },
+    {
+      "days": 5,
+      "tier_id": "shortbread_recipe",
+      "kind": "recipe",
+      "recipe_id": "diy_cook_coffee_shortbread",
+      "title": "潮音焙豆黄油酥饼食谱"
+    },
+    {
+      "days": 10,
+      "tier_id": "coffee_beans",
+      "kind": "item",
+      "item_id": "furn_coffee_beans",
+      "title": "烘焙咖啡豆密封罐"
+    },
+    {
+      "days": 15,
+      "tier_id": "bone_china_cup",
+      "kind": "item",
+      "item_id": "furn_bone_china_cup",
+      "title": "骨瓷手冲咖啡杯组"
+    },
+    {
+      "days": 20,
+      "tier_id": "coffee_plant",
+      "kind": "item",
+      "item_id": "furn_coffee_plant",
+      "title": "阿拉比卡咖啡树盆栽"
+    },
+    {
+      "days": 30,
+      "tier_id": "siphon_brewer",
+      "kind": "item",
+      "item_id": "furn_siphon_brewer",
+      "title": "黄铜虹吸咖啡壶"
+    },
+    {
+      "days": 51,
+      "tier_id": "beidou_gyroid",
+      "kind": "item",
+      "item_id": "gyroid_beidou",
+      "title": "特制豆香焙陶俑"
+    }
+  ],
+  "items": {
+    "seed_rose_red": {
+      "id": "seed_rose_red",
+      "name": "红玫瑰种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "rose",
+      "flower_color": "red",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_rose_yellow": {
+      "id": "seed_rose_yellow",
+      "name": "黄玫瑰种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "rose",
+      "flower_color": "yellow",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_rose_white": {
+      "id": "seed_rose_white",
+      "name": "白玫瑰种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "rose",
+      "flower_color": "white",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_tulip_red": {
+      "id": "seed_tulip_red",
+      "name": "红郁金香种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "tulip",
+      "flower_color": "red",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_tulip_yellow": {
+      "id": "seed_tulip_yellow",
+      "name": "黄郁金香种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "tulip",
+      "flower_color": "yellow",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_tulip_white": {
+      "id": "seed_tulip_white",
+      "name": "白郁金香种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "tulip",
+      "flower_color": "white",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_cosmos_red": {
+      "id": "seed_cosmos_red",
+      "name": "红波斯菊种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "cosmos",
+      "flower_color": "red",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_cosmos_yellow": {
+      "id": "seed_cosmos_yellow",
+      "name": "黄波斯菊种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "cosmos",
+      "flower_color": "yellow",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_cosmos_white": {
+      "id": "seed_cosmos_white",
+      "name": "白波斯菊种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "cosmos",
+      "flower_color": "white",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_lily_red": {
+      "id": "seed_lily_red",
+      "name": "红百合种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "lily",
+      "flower_color": "red",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_lily_yellow": {
+      "id": "seed_lily_yellow",
+      "name": "黄百合种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "lily",
+      "flower_color": "yellow",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_lily_white": {
+      "id": "seed_lily_white",
+      "name": "白百合种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "lily",
+      "flower_color": "white",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_pansy_red": {
+      "id": "seed_pansy_red",
+      "name": "红三色堇种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "pansy",
+      "flower_color": "red",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_pansy_yellow": {
+      "id": "seed_pansy_yellow",
+      "name": "黄三色堇种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "pansy",
+      "flower_color": "yellow",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_pansy_white": {
+      "id": "seed_pansy_white",
+      "name": "白三色堇种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "pansy",
+      "flower_color": "white",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_hyacinth_red": {
+      "id": "seed_hyacinth_red",
+      "name": "红风信子种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "hyacinth",
+      "flower_color": "red",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_hyacinth_yellow": {
+      "id": "seed_hyacinth_yellow",
+      "name": "黄风信子种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "hyacinth",
+      "flower_color": "yellow",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_hyacinth_white": {
+      "id": "seed_hyacinth_white",
+      "name": "白风信子种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "hyacinth",
+      "flower_color": "white",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_windflower_red": {
+      "id": "seed_windflower_red",
+      "name": "红银莲花种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "windflower",
+      "flower_color": "red",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_windflower_orange": {
+      "id": "seed_windflower_orange",
+      "name": "橙银莲花种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#EE8A3A",
+      "species": "windflower",
+      "flower_color": "orange",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_windflower_white": {
+      "id": "seed_windflower_white",
+      "name": "白银莲花种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "windflower",
+      "flower_color": "white",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_mum_red": {
+      "id": "seed_mum_red",
+      "name": "红菊花种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "mum",
+      "flower_color": "red",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_mum_yellow": {
+      "id": "seed_mum_yellow",
+      "name": "黄菊花种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "mum",
+      "flower_color": "yellow",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "seed_mum_white": {
+      "id": "seed_mum_white",
+      "name": "白菊花种子",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 60,
+      "buy_price": 240,
+      "block_id": "prop_seed_packet",
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "mum",
+      "flower_color": "white",
+      "tags": [
+        "seed",
+        "flower_seed"
+      ]
+    },
+    "flower_rose_red": {
+      "id": "flower_rose_red",
+      "name": "红玫瑰",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "rose",
+      "flower_color": "red",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_rose_yellow": {
+      "id": "flower_rose_yellow",
+      "name": "黄玫瑰",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "rose",
+      "flower_color": "yellow",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_rose_white": {
+      "id": "flower_rose_white",
+      "name": "白玫瑰",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "rose",
+      "flower_color": "white",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_rose_pink": {
+      "id": "flower_rose_pink",
+      "name": "粉玫瑰",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#F094A8",
+      "species": "rose",
+      "flower_color": "pink",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_rose_orange": {
+      "id": "flower_rose_orange",
+      "name": "橙玫瑰",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#EE8A3A",
+      "species": "rose",
+      "flower_color": "orange",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_rose_black": {
+      "id": "flower_rose_black",
+      "name": "黑玫瑰",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#46282E",
+      "species": "rose",
+      "flower_color": "black",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_rose_purple": {
+      "id": "flower_rose_purple",
+      "name": "紫玫瑰",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#9674B8",
+      "species": "rose",
+      "flower_color": "purple",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_rose_blue": {
+      "id": "flower_rose_blue",
+      "name": "蓝玫瑰",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 1000,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#4C82C8",
+      "species": "rose",
+      "flower_color": "blue",
+      "tags": [
+        "flower",
+        "plant",
+        "rare_flower"
+      ]
+    },
+    "flower_rose_gold": {
+      "id": "flower_rose_gold",
+      "name": "金玫瑰",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 1000,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#EAC465",
+      "species": "rose",
+      "flower_color": "gold",
+      "tags": [
+        "flower",
+        "plant",
+        "rare_flower",
+        "lucky"
+      ]
+    },
+    "flower_tulip_red": {
+      "id": "flower_tulip_red",
+      "name": "红郁金香",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "tulip",
+      "flower_color": "red",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_tulip_yellow": {
+      "id": "flower_tulip_yellow",
+      "name": "黄郁金香",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "tulip",
+      "flower_color": "yellow",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_tulip_white": {
+      "id": "flower_tulip_white",
+      "name": "白郁金香",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "tulip",
+      "flower_color": "white",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_tulip_pink": {
+      "id": "flower_tulip_pink",
+      "name": "粉郁金香",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#F094A8",
+      "species": "tulip",
+      "flower_color": "pink",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_tulip_orange": {
+      "id": "flower_tulip_orange",
+      "name": "橙郁金香",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#EE8A3A",
+      "species": "tulip",
+      "flower_color": "orange",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_tulip_black": {
+      "id": "flower_tulip_black",
+      "name": "黑郁金香",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#46282E",
+      "species": "tulip",
+      "flower_color": "black",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_tulip_purple": {
+      "id": "flower_tulip_purple",
+      "name": "紫郁金香",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#9674B8",
+      "species": "tulip",
+      "flower_color": "purple",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_cosmos_red": {
+      "id": "flower_cosmos_red",
+      "name": "红波斯菊",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "cosmos",
+      "flower_color": "red",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_cosmos_yellow": {
+      "id": "flower_cosmos_yellow",
+      "name": "黄波斯菊",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "cosmos",
+      "flower_color": "yellow",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_cosmos_white": {
+      "id": "flower_cosmos_white",
+      "name": "白波斯菊",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "cosmos",
+      "flower_color": "white",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_cosmos_pink": {
+      "id": "flower_cosmos_pink",
+      "name": "粉波斯菊",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#F094A8",
+      "species": "cosmos",
+      "flower_color": "pink",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_cosmos_orange": {
+      "id": "flower_cosmos_orange",
+      "name": "橙波斯菊",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#EE8A3A",
+      "species": "cosmos",
+      "flower_color": "orange",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_cosmos_black": {
+      "id": "flower_cosmos_black",
+      "name": "黑波斯菊",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#46282E",
+      "species": "cosmos",
+      "flower_color": "black",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_lily_red": {
+      "id": "flower_lily_red",
+      "name": "红百合",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "lily",
+      "flower_color": "red",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_lily_yellow": {
+      "id": "flower_lily_yellow",
+      "name": "黄百合",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "lily",
+      "flower_color": "yellow",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_lily_white": {
+      "id": "flower_lily_white",
+      "name": "白百合",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "lily",
+      "flower_color": "white",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_lily_pink": {
+      "id": "flower_lily_pink",
+      "name": "粉百合",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#F094A8",
+      "species": "lily",
+      "flower_color": "pink",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_lily_orange": {
+      "id": "flower_lily_orange",
+      "name": "橙百合",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#EE8A3A",
+      "species": "lily",
+      "flower_color": "orange",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_lily_black": {
+      "id": "flower_lily_black",
+      "name": "黑百合",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#46282E",
+      "species": "lily",
+      "flower_color": "black",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_pansy_red": {
+      "id": "flower_pansy_red",
+      "name": "红三色堇",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "pansy",
+      "flower_color": "red",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_pansy_yellow": {
+      "id": "flower_pansy_yellow",
+      "name": "黄三色堇",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "pansy",
+      "flower_color": "yellow",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_pansy_white": {
+      "id": "flower_pansy_white",
+      "name": "白三色堇",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "pansy",
+      "flower_color": "white",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_pansy_orange": {
+      "id": "flower_pansy_orange",
+      "name": "橙三色堇",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#EE8A3A",
+      "species": "pansy",
+      "flower_color": "orange",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_pansy_blue": {
+      "id": "flower_pansy_blue",
+      "name": "蓝三色堇",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#4C82C8",
+      "species": "pansy",
+      "flower_color": "blue",
+      "tags": [
+        "flower",
+        "plant",
+        "rare_flower"
+      ]
+    },
+    "flower_pansy_purple": {
+      "id": "flower_pansy_purple",
+      "name": "紫三色堇",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#9674B8",
+      "species": "pansy",
+      "flower_color": "purple",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_hyacinth_red": {
+      "id": "flower_hyacinth_red",
+      "name": "红风信子",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "hyacinth",
+      "flower_color": "red",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_hyacinth_yellow": {
+      "id": "flower_hyacinth_yellow",
+      "name": "黄风信子",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "hyacinth",
+      "flower_color": "yellow",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_hyacinth_white": {
+      "id": "flower_hyacinth_white",
+      "name": "白风信子",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "hyacinth",
+      "flower_color": "white",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_hyacinth_pink": {
+      "id": "flower_hyacinth_pink",
+      "name": "粉风信子",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#F094A8",
+      "species": "hyacinth",
+      "flower_color": "pink",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_hyacinth_orange": {
+      "id": "flower_hyacinth_orange",
+      "name": "橙风信子",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#EE8A3A",
+      "species": "hyacinth",
+      "flower_color": "orange",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_hyacinth_blue": {
+      "id": "flower_hyacinth_blue",
+      "name": "蓝风信子",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#4C82C8",
+      "species": "hyacinth",
+      "flower_color": "blue",
+      "tags": [
+        "flower",
+        "plant",
+        "rare_flower"
+      ]
+    },
+    "flower_hyacinth_purple": {
+      "id": "flower_hyacinth_purple",
+      "name": "紫风信子",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#9674B8",
+      "species": "hyacinth",
+      "flower_color": "purple",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_windflower_red": {
+      "id": "flower_windflower_red",
+      "name": "红银莲花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "windflower",
+      "flower_color": "red",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_windflower_orange": {
+      "id": "flower_windflower_orange",
+      "name": "橙银莲花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#EE8A3A",
+      "species": "windflower",
+      "flower_color": "orange",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_windflower_white": {
+      "id": "flower_windflower_white",
+      "name": "白银莲花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "windflower",
+      "flower_color": "white",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_windflower_pink": {
+      "id": "flower_windflower_pink",
+      "name": "粉银莲花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#F094A8",
+      "species": "windflower",
+      "flower_color": "pink",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_windflower_blue": {
+      "id": "flower_windflower_blue",
+      "name": "蓝银莲花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#4C82C8",
+      "species": "windflower",
+      "flower_color": "blue",
+      "tags": [
+        "flower",
+        "plant",
+        "rare_flower"
+      ]
+    },
+    "flower_windflower_purple": {
+      "id": "flower_windflower_purple",
+      "name": "紫银莲花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#9674B8",
+      "species": "windflower",
+      "flower_color": "purple",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_mum_red": {
+      "id": "flower_mum_red",
+      "name": "红菊花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#D8524B",
+      "species": "mum",
+      "flower_color": "red",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_mum_yellow": {
+      "id": "flower_mum_yellow",
+      "name": "黄菊花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#ECC448",
+      "species": "mum",
+      "flower_color": "yellow",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_mum_white": {
+      "id": "flower_mum_white",
+      "name": "白菊花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 40,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#FAF4E6",
+      "species": "mum",
+      "flower_color": "white",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_mum_pink": {
+      "id": "flower_mum_pink",
+      "name": "粉菊花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 80,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#F094A8",
+      "species": "mum",
+      "flower_color": "pink",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_mum_purple": {
+      "id": "flower_mum_purple",
+      "name": "紫菊花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#9674B8",
+      "species": "mum",
+      "flower_color": "purple",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "flower_mum_green": {
+      "id": "flower_mum_green",
+      "name": "绿菊花",
+      "category": "flower",
+      "stack_limit": 10,
+      "sell_price": 240,
+      "buy_price": 0,
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "icon": "leaf",
+      "color": "#7EC26E",
+      "species": "mum",
+      "flower_color": "green",
+      "tags": [
+        "flower",
+        "plant"
+      ]
+    },
+    "start_wheat": {
+      "id": "start_wheat",
+      "name": "小麦幼苗",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 70,
+      "buy_price": 280,
+      "icon": "crop_wheat",
+      "color": "#EAC465",
+      "crop_type": "wheat",
+      "tags": [
+        "seed",
+        "crop_start"
+      ]
+    },
+    "start_tomato": {
+      "id": "start_tomato",
+      "name": "番茄幼苗",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 70,
+      "buy_price": 280,
+      "icon": "crop_wheat",
+      "color": "#DF5248",
+      "crop_type": "tomato",
+      "tags": [
+        "seed",
+        "crop_start"
+      ]
+    },
+    "start_potato": {
+      "id": "start_potato",
+      "name": "土豆幼苗",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 70,
+      "buy_price": 280,
+      "icon": "crop_wheat",
+      "color": "#CFA05E",
+      "crop_type": "potato",
+      "tags": [
+        "seed",
+        "crop_start"
+      ]
+    },
+    "start_carrot": {
+      "id": "start_carrot",
+      "name": "胡萝卜幼苗",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 70,
+      "buy_price": 280,
+      "icon": "crop_wheat",
+      "color": "#EE8438",
+      "crop_type": "carrot",
+      "tags": [
+        "seed",
+        "crop_start"
+      ]
+    },
+    "start_sugarcane": {
+      "id": "start_sugarcane",
+      "name": "甘蔗幼苗",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 70,
+      "buy_price": 280,
+      "icon": "crop_wheat",
+      "color": "#78AE56",
+      "crop_type": "sugarcane",
+      "tags": [
+        "seed",
+        "crop_start"
+      ]
+    },
+    "start_pumpkin": {
+      "id": "start_pumpkin",
+      "name": "南瓜幼苗",
+      "category": "seed",
+      "stack_limit": 10,
+      "sell_price": 70,
+      "buy_price": 280,
+      "icon": "crop_wheat",
+      "color": "#EB8434",
+      "crop_type": "pumpkin",
+      "tags": [
+        "seed",
+        "crop_start"
+      ]
+    },
+    "crop_wheat": {
+      "id": "crop_wheat",
+      "name": "金麦穗",
+      "category": "crop",
+      "stack_limit": 10,
+      "sell_price": 350,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "crop_wheat",
+      "color": "#EAC465",
+      "crop_type": "wheat",
+      "tags": [
+        "crop",
+        "edible",
+        "craft"
+      ]
+    },
+    "crop_tomato": {
+      "id": "crop_tomato",
+      "name": "红熟番茄",
+      "category": "crop",
+      "stack_limit": 10,
+      "sell_price": 350,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "crop_wheat",
+      "color": "#DF5248",
+      "crop_type": "tomato",
+      "tags": [
+        "crop",
+        "edible",
+        "craft"
+      ]
+    },
+    "crop_potato": {
+      "id": "crop_potato",
+      "name": "暖黄土豆",
+      "category": "crop",
+      "stack_limit": 10,
+      "sell_price": 350,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "crop_wheat",
+      "color": "#CFA05E",
+      "crop_type": "potato",
+      "tags": [
+        "crop",
+        "edible",
+        "craft"
+      ]
+    },
+    "crop_carrot": {
+      "id": "crop_carrot",
+      "name": "蜜脆胡萝卜",
+      "category": "crop",
+      "stack_limit": 10,
+      "sell_price": 350,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "crop_wheat",
+      "color": "#EE8438",
+      "crop_type": "carrot",
+      "tags": [
+        "crop",
+        "edible",
+        "craft"
+      ]
+    },
+    "crop_sugarcane": {
+      "id": "crop_sugarcane",
+      "name": "青节甘蔗",
+      "category": "crop",
+      "stack_limit": 10,
+      "sell_price": 350,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "crop_wheat",
+      "color": "#78AE56",
+      "crop_type": "sugarcane",
+      "tags": [
+        "crop",
+        "edible",
+        "craft"
+      ]
+    },
+    "crop_pumpkin_orange": {
+      "id": "crop_pumpkin_orange",
+      "name": "蜜橘南瓜",
+      "category": "crop",
+      "stack_limit": 10,
+      "sell_price": 350,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "crop_wheat",
+      "color": "#EB8434",
+      "crop_type": "pumpkin",
+      "tags": [
+        "crop",
+        "edible",
+        "craft"
+      ]
+    },
+    "crop_pumpkin_yellow": {
+      "id": "crop_pumpkin_yellow",
+      "name": "金黄南瓜",
+      "category": "crop",
+      "stack_limit": 10,
+      "sell_price": 350,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "crop_wheat",
+      "color": "#ECC248",
+      "crop_type": "pumpkin",
+      "tags": [
+        "crop",
+        "edible",
+        "craft"
+      ]
+    },
+    "crop_pumpkin_white": {
+      "id": "crop_pumpkin_white",
+      "name": "奶油白南瓜",
+      "category": "crop",
+      "stack_limit": 10,
+      "sell_price": 350,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "crop_wheat",
+      "color": "#F4EFE2",
+      "crop_type": "pumpkin",
+      "tags": [
+        "crop",
+        "edible",
+        "craft"
+      ]
+    },
+    "crop_pumpkin_green": {
+      "id": "crop_pumpkin_green",
+      "name": "墨绿南瓜",
+      "category": "crop",
+      "stack_limit": 10,
+      "sell_price": 350,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "crop_wheat",
+      "color": "#4D8854",
+      "crop_type": "pumpkin",
+      "tags": [
+        "crop",
+        "edible",
+        "craft"
+      ]
+    },
+    "food_flour": {
+      "id": "food_flour",
+      "name": "全麦面粉",
+      "category": "material",
+      "stack_limit": 10,
+      "sell_price": 630,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "cooking_pot",
+      "color": "#F5EEDB",
+      "tags": [
+        "food_prep",
+        "edible",
+        "craft"
+      ]
+    },
+    "food_sugar": {
+      "id": "food_sugar",
+      "name": "精制白糖",
+      "category": "material",
+      "stack_limit": 10,
+      "sell_price": 630,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "cooking_pot",
+      "color": "#FAF6EE",
+      "tags": [
+        "food_prep",
+        "edible",
+        "craft"
+      ]
+    },
+    "food_brown_sugar": {
+      "id": "food_brown_sugar",
+      "name": "古法红糖",
+      "category": "material",
+      "stack_limit": 10,
+      "sell_price": 630,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "icon": "cooking_pot",
+      "color": "#9E6642",
+      "tags": [
+        "food_prep",
+        "edible",
+        "craft"
+      ]
+    },
+    "dish_tomato_pasta": {
+      "id": "dish_tomato_pasta",
+      "name": "罗勒番茄意面",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 5880,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#D44E42",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_carrot_potage": {
+      "id": "dish_carrot_potage",
+      "name": "奶油胡萝卜浓汤",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 2660,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#EE8438",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_baked_potato": {
+      "id": "dish_baked_potato",
+      "name": "黄油烤土豆",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 1400,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#CFA05E",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_pumpkin_pie": {
+      "id": "dish_pumpkin_pie",
+      "name": "肉桂南瓜派",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 7700,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#E29444",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_sugarcane_pancakes": {
+      "id": "dish_sugarcane_pancakes",
+      "name": "焦糖松饼叠",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 5040,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#E8AC5E",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_fruit_tart": {
+      "id": "dish_fruit_tart",
+      "name": "缤纷鲜果挞",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 4380,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#EC7A6E",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_veggie_quiche": {
+      "id": "dish_veggie_quiche",
+      "name": "田园鲜蔬咸派",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 4620,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#E2B658",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_veggie_curry": {
+      "id": "dish_veggie_curry",
+      "name": "金秋南瓜蔬菜咖喱",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 5880,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#C97E32",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_seafood_ajillo": {
+      "id": "dish_seafood_ajillo",
+      "name": "蒜香橄榄油蛤蜊锅",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 1100,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#C85A3E",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_coconut_cookies": {
+      "id": "dish_coconut_cookies",
+      "name": "海风椰香曲奇",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 3520,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#DFB47C",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_apple_jam": {
+      "id": "dish_apple_jam",
+      "name": "琥珀苹果果酱",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 600,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#C94E44",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_peach_jelly": {
+      "id": "dish_peach_jelly",
+      "name": "蜜桃晶冻杯",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 1860,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#F69EA8",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "dish_coffee_shortbread": {
+      "id": "dish_coffee_shortbread",
+      "name": "潮音焙豆黄油酥饼",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 3780,
+      "buy_price": 0,
+      "edible_stamina": 5,
+      "icon": "cooking_pot",
+      "color": "#A87448",
+      "tags": [
+        "furniture",
+        "dish",
+        "edible"
+      ]
+    },
+    "gyroid_fragment": {
+      "id": "gyroid_fragment",
+      "name": "陶俑碎片",
+      "category": "material",
+      "stack_limit": 1,
+      "sell_price": 100,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#C4845E",
+      "tags": [
+        "material",
+        "gyroid_fragment"
+      ]
+    },
+    "gyroid_bubbloid": {
+      "id": "gyroid_bubbloid",
+      "name": "啵啵泡陶俑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 828,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#7EB8D4",
+      "timbre": "bubble_pop",
+      "tags": [
+        "furniture",
+        "gyroid",
+        "music"
+      ]
+    },
+    "gyroid_woodtok": {
+      "id": "gyroid_woodtok",
+      "name": "呱呱叶陶俑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 828,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#689862",
+      "timbre": "woodblock",
+      "tags": [
+        "furniture",
+        "gyroid",
+        "music"
+      ]
+    },
+    "gyroid_marimba": {
+      "id": "gyroid_marimba",
+      "name": "琴琴弦陶俑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 828,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#C89EB8",
+      "timbre": "marimba",
+      "tags": [
+        "furniture",
+        "gyroid",
+        "music"
+      ]
+    },
+    "gyroid_shaker": {
+      "id": "gyroid_shaker",
+      "name": "沙沙果陶俑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 828,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#E6BE5A",
+      "timbre": "shaker",
+      "tags": [
+        "furniture",
+        "gyroid",
+        "music"
+      ]
+    },
+    "gyroid_bassboom": {
+      "id": "gyroid_bassboom",
+      "name": "嘭嘭鼓陶俑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 828,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#C87454",
+      "timbre": "bass_drum",
+      "tags": [
+        "furniture",
+        "gyroid",
+        "music"
+      ]
+    },
+    "gyroid_ocarina": {
+      "id": "gyroid_ocarina",
+      "name": "嘟嘟笛陶俑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 828,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#8EB89A",
+      "timbre": "ocarina_hoot",
+      "tags": [
+        "furniture",
+        "gyroid",
+        "music"
+      ]
+    },
+    "gyroid_chimebell": {
+      "id": "gyroid_chimebell",
+      "name": "叮咚铃陶俑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 828,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#DFB48C",
+      "timbre": "brass_bell",
+      "tags": [
+        "furniture",
+        "gyroid",
+        "music"
+      ]
+    },
+    "gyroid_springboing": {
+      "id": "gyroid_springboing",
+      "name": "弹簧跃陶俑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 828,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#F0A858",
+      "timbre": "spring_boing",
+      "tags": [
+        "furniture",
+        "gyroid",
+        "music"
+      ]
+    },
+    "gyroid_beidou": {
+      "id": "gyroid_beidou",
+      "name": "豆香焙陶俑",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        1,
+        1
+      ],
+      "stack_limit": 1,
+      "sell_price": 828,
+      "buy_price": 0,
+      "icon": "gyroid",
+      "color": "#78503C",
+      "timbre": "siphon_coo",
+      "tags": [
+        "furniture",
+        "gyroid",
+        "music"
+      ]
+    },
+    "cafe_takeout_coffee": {
+      "id": "cafe_takeout_coffee",
+      "name": "潮音外带现磨咖啡",
+      "category": "consumable",
+      "stack_limit": 1,
+      "sell_price": 100,
+      "buy_price": 0,
+      "edible_stamina": 1,
+      "max_sips": 3,
+      "icon": "coffee_to_go",
+      "color": "#6A4638",
+      "tags": [
+        "consumable",
+        "edible",
+        "coffee_cup"
+      ]
+    },
+    "furn_coffee_beans": {
+      "id": "furn_coffee_beans",
+      "name": "烘焙咖啡豆密封罐",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 1200,
+      "buy_price": 0,
+      "icon": "coffee_cup",
+      "color": "#6A4638",
+      "tags": [
+        "furniture",
+        "cafe_reward",
+        "lucky"
+      ]
+    },
+    "furn_bone_china_cup": {
+      "id": "furn_bone_china_cup",
+      "name": "骨瓷手冲咖啡杯组",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 1200,
+      "buy_price": 0,
+      "icon": "coffee_cup",
+      "color": "#FAF4E6",
+      "tags": [
+        "furniture",
+        "cafe_reward",
+        "lucky"
+      ]
+    },
+    "furn_coffee_plant": {
+      "id": "furn_coffee_plant",
+      "name": "阿拉比卡咖啡树盆栽",
+      "category": "furniture",
+      "place": "floor",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 1200,
+      "buy_price": 0,
+      "icon": "coffee_cup",
+      "color": "#4D8A56",
+      "tags": [
+        "furniture",
+        "cafe_reward",
+        "lucky"
+      ]
+    },
+    "furn_siphon_brewer": {
+      "id": "furn_siphon_brewer",
+      "name": "黄铜虹吸咖啡壶",
+      "category": "furniture",
+      "place": "surface",
+      "fp": [
+        2,
+        2
+      ],
+      "stack_limit": 1,
+      "sell_price": 1200,
+      "buy_price": 0,
+      "icon": "coffee_cup",
+      "color": "#EAC465",
+      "tags": [
+        "furniture",
+        "cafe_reward",
+        "lucky"
+      ]
+    }
+  }
+}

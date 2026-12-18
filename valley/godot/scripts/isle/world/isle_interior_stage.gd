@@ -41,8 +41,10 @@ var _shell_node: Node3D = null
 var _window_rig: Node3D = null
 var _windows_holder: Node3D = null
 var _furniture_holder: Node3D = null
+var _indoor_npcs_holder: Node3D = null
 var _ambient_light: OmniLight3D = null
 var _furniture_nodes: Dictionary = {} # uid -> Node3D
+var _indoor_npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _lamp_states: Dictionary = {} # uid -> bool (light on/off toggle state!)
 var _last_shell_signature: String = ""
 
@@ -246,6 +248,64 @@ func get_room_items() -> Array:
 
 func get_furniture_node(uid: String) -> Node3D:
 	return _furniture_nodes.get(uid, null) as Node3D
+
+
+func spawn_indoor_npc(npc_id: String, pos: Vector3, facing: Vector2, char_rec: Dictionary, disp_name: String) -> ValleyResidentActor:
+	if not is_active or not is_inside_tree():
+		return null
+	if _indoor_npcs_holder == null or not is_instance_valid(_indoor_npcs_holder):
+		_indoor_npcs_holder = Node3D.new()
+		_indoor_npcs_holder.name = "InteriorNpcs"
+		add_child(_indoor_npcs_holder)
+	if _indoor_npc_actors.has(npc_id) and is_instance_valid(_indoor_npc_actors[npc_id]):
+		(_indoor_npc_actors[npc_id] as Node).queue_free()
+		_indoor_npc_actors.erase(npc_id)
+	var act := ValleyResidentActor.new()
+	act.name = "IndoorNpc_" + npc_id
+	_indoor_npcs_holder.add_child(act)
+	var pitch_d := float(game.get("cam_pitch_deg")) if game != null else -28.5
+	var yaw_d := float(game.get("cam_yaw_deg")) if game != null else 0.0
+	var rec := char_rec.duplicate(true)
+	if not rec.has("id"):
+		rec["id"] = npc_id
+	if not rec.has("name"):
+		rec["name"] = disp_name
+	act.setup_resident_from_record(rec, pos, {}, pitch_d, yaw_d, false)
+	act.begin_driven_control()
+	act.apply_driven_motion(pos, facing.normalized() if facing.length_squared() > 0.01 else Vector2(0.0, 1.0), 0.0, 0.0)
+	_indoor_npc_actors[npc_id] = act
+	return act
+
+
+func remove_indoor_npcs_except(keep_ids: Array) -> void:
+	var to_rm: Array[String] = []
+	for nid_v in _indoor_npc_actors.keys():
+		var nid := String(nid_v)
+		if not keep_ids.has(nid):
+			to_rm.append(nid)
+	for nid in to_rm:
+		var n := _indoor_npc_actors[nid] as Node
+		if n != null and is_instance_valid(n):
+			n.queue_free()
+		_indoor_npc_actors.erase(nid)
+
+
+func get_nearest_indoor_npc(world_pos: Vector3, max_radius: float = 1.45) -> Dictionary:
+	var best_id := ""
+	var best_d := max_radius * max_radius
+	var best_pos := Vector3.ZERO
+	for nid_v in _indoor_npc_actors.keys():
+		var act := _indoor_npc_actors[nid_v] as ValleyResidentActor
+		if act == null or not is_instance_valid(act):
+			continue
+		var d2 := Vector2(act.current_anchor_pos.x - world_pos.x, act.current_anchor_pos.z - world_pos.z).length_squared()
+		if d2 <= best_d:
+			best_d = d2
+			best_id = String(nid_v)
+			best_pos = act.current_anchor_pos
+	if best_id.is_empty():
+		return {}
+	return {"npc_id": best_id, "pos": best_pos}
 
 
 func get_furniture_entry(uid: String) -> Dictionary:
@@ -517,10 +577,12 @@ func _rebuild_furniture_nodes() -> void:
 
 func _teardown_interior_nodes() -> void:
 	_furniture_nodes.clear()
+	_indoor_npc_actors.clear()
 	_shell_node = null
 	_window_rig = null
 	_windows_holder = null
 	_furniture_holder = null
+	_indoor_npcs_holder = null
 	_ambient_light = null
 	# Opus's strict ordering rule: remove_child BEFORE queue_free so colliders detach same frame!
 	for c in get_children():

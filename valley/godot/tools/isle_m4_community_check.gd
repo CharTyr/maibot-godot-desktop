@@ -552,7 +552,8 @@ func _run_all() -> void:
 	for fx_i in range(40, 52):
 		if k3.tile_map.get_any_placement_at(fx_i, 43).is_empty() and k3.tile_map.get_ground(fx_i, 43) == IsleTileMapScript.Ground.GRASS:
 			fl_cell = Vector2i(fx_i, 43); break
-	k3.tile_map.add_placement({"id": "test_fl_01", "kind": "flower", "item_id": "flower_cosmos_red", "cx": fl_cell.x, "cz": fl_cell.y, "w": 1, "h": 1, "blocking": false, "meta": {"watered_today": false}})
+	var red_cos_g := k3.flora_genetics.get_seed_genes_u8("cosmos", "red", k3.db)
+	k3.tile_map.add_placement({"id": "test_fl_01", "kind": "flower", "item_id": "flower_cosmos_red", "cx": fl_cell.x, "cz": fl_cell.y, "w": 1, "h": 1, "blocking": false, "meta": {"species": "cosmos", "color": "red", "genes": red_cos_g, "stage": 3, "watered_today": false, "waterers": [], "visitor_water_count": 0}})
 	var wf_r := k3.resident_gateway._execute_resident_verb("starter_uchi", "water_flower", {"__req_ctx": {"request_id": "wf_req_1", "epoch": 1}})
 	var wf_pid := String(wf_r.get("flower_pid", ""))
 	var wf_set := bool(((k3.tile_map.placements.get(wf_pid, {}) as Dictionary).get("meta", {}) as Dictionary).get("watered_today", false))

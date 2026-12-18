@@ -270,28 +270,47 @@ func hit_rock(
 	}
 
 
+static func _is_valid_flower_or_seed_item(cand: String, db: IsleContentDBScript) -> bool:
+	if cand.is_empty():
+		return false
+	if cand != "flower_lily_of_valley" and not cand.begins_with("flower_") and not cand.begins_with("seed_"):
+		return false
+	if db != null:
+		if not db.has_item(cand):
+			return false
+		var cat := String(db.get_item(cand).get("category", ""))
+		if cat != "flower" and cat != "seed":
+			return false
+	return true
+
+
 static func resolve_flower_dig_item_id(p: Dictionary, db: IsleContentDBScript) -> String:
-	## Resolves canonical pocket item ID for ANY planted flower:
+	## Resolves canonical pocket item ID for ANY planted flower (strictly flower/seed items only — NEVER non-flower items like gyroids!):
 	##   1. Explicit `item_id` (e.g. `flower_lily_of_valley` or M7 `flower_*` items)
 	##   2. Native island `def_id` (direct item if present, else matching `seed_*` packet)
 	##   3. Seeded `seed_id` (e.g. `seed_rose_red`, `seed_tulip_yellow`, `seed_cosmos_white`)
 	##   4. Species fallback for native flowers before M7 full flower catalog
 	var iid := String(p.get("item_id", "")).strip_edges()
-	if not iid.is_empty() and (db == null or db.has_item(iid)):
+	if _is_valid_flower_or_seed_item(iid, db):
 		return iid
 	var did := String(p.get("def_id", "")).strip_edges()
 	if not did.is_empty():
-		if db == null or db.has_item(did):
+		if _is_valid_flower_or_seed_item(did, db):
 			return did
 		if did.begins_with("flower_"):
 			var cand_s := "seed_" + did.trim_prefix("flower_")
-			if db.has_item(cand_s):
+			if _is_valid_flower_or_seed_item(cand_s, db):
 				return cand_s
 	var sid := String(p.get("seed_id", "")).strip_edges()
-	if not sid.is_empty() and (db == null or db.has_item(sid)):
+	if _is_valid_flower_or_seed_item(sid, db):
 		return sid
 	var meta_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 	var sp := String(meta_d.get("species", "")).strip_edges().to_lower()
+	var col := String(meta_d.get("color", "")).strip_edges().to_lower()
+	if not sp.is_empty() and not col.is_empty():
+		var cand_mc := "flower_%s_%s" % [sp, col]
+		if _is_valid_flower_or_seed_item(cand_mc, db):
+			return cand_mc
 	if sp.is_empty():
 		var src_s := did if not did.is_empty() else iid
 		for cand_sp in ["windflower", "hyacinth", "cosmos", "tulip", "pansy", "lily", "rose", "mum"]:
@@ -310,9 +329,9 @@ static func resolve_flower_dig_item_id(p: Dictionary, db: IsleContentDBScript) -
 			"windflower": "seed_windflower_red",
 		}
 		var mapped := String(SPECIES_DEFAULT_SEED.get(sp, ""))
-		if not mapped.is_empty() and db.has_item(mapped):
+		if _is_valid_flower_or_seed_item(mapped, db):
 			return mapped
-	return iid if not iid.is_empty() else (sid if not sid.is_empty() else did)
+	return ""
 
 
 func shovel_interact(
@@ -322,7 +341,8 @@ func shovel_interact(
 	stamina: IsleStaminaScript,
 	wallet: IsleWalletScript,
 	db: IsleContentDBScript,
-	nook_miles: IsleNookMilesScript
+	nook_miles: IsleNookMilesScript,
+	gyroids: Variant = null
 ) -> Dictionary:
 	if tile_map == null or not tile_map.in_bounds(cell.x, cell.y):
 		return {"ok": false, "reason": "oob"}
@@ -374,19 +394,70 @@ func shovel_interact(
 				nook_miles.record_stat("clams_dug", 1)
 			return {"ok": true, "action": "dug_clam", "item_id": "manila_clam", "tool_broke": bool(dur_c.get("broke", false))}
 
-		# 3b. Dig planted flower (Lily-of-the-Valley, seeded flowers via seed_id, & native island flowers via def_id!) into pockets
+		# 3a. M7 Dig Gyroid Spot -> full musical gyroid!
+		if kind == "gyroid_spot":
+			if gyroids != null and gyroids.has_method("dig_gyroid_spot"):
+				var gr: Dictionary = gyroids.call("dig_gyroid_spot", cell, tile_map, pockets, db, nook_miles) as Dictionary
+				if bool(gr.get("ok", false)):
+					var dur_gy := IsleToolRingScript.consume_equipped_durability(pockets, db, nook_miles)
+					gr["tool_broke"] = bool(dur_gy.get("broke", false))
+				return gr
+			var g_md: Dictionary = ex_copy.get("meta", {}) as Dictionary if (ex_copy.get("meta") is Dictionary) else {}
+			var g_fam := String(g_md.get("family_id", "gyroid_bubbloid"))
+			var g_var := String(g_md.get("variant", ""))
+			if not pockets.can_add(g_fam, 1, g_var):
+				return {"ok": false, "reason": "pocket_full"}
+			if not tile_map.remove_placement(pid):
+				return {"ok": false, "reason": "map_write_fenced"}
+			pockets.add_item(g_fam, 1, -1, g_var)
+			return {"ok": true, "action": "dug_gyroid", "item_id": g_fam, "variant": g_var}
+
+		# 3a2. M7 Dig back up buried gyroid fragment
+		if kind == "gyroid_buried_fragment":
+			if not pockets.can_add("gyroid_fragment", 1):
+				return {"ok": false, "reason": "pocket_full"}
+			if not tile_map.remove_placement(pid):
+				return {"ok": false, "reason": "map_write_fenced"}
+			pockets.add_item("gyroid_fragment", 1)
+			return {"ok": true, "action": "dug_gyroid_fragment", "item_id": "gyroid_fragment"}
+
+		# 3a3. M7 Uproot crop -> returns start_<crop_type>
+		if kind == "crop":
+			var c_md: Dictionary = ex_copy.get("meta", {}) as Dictionary if (ex_copy.get("meta") is Dictionary) else {}
+			var ct := String(c_md.get("crop_type", "wheat"))
+			var start_iid := "start_%s" % ct
+			if not pockets.can_add(start_iid, 1):
+				return {"ok": false, "reason": "pocket_full"}
+			if not tile_map.remove_placement(pid):
+				return {"ok": false, "reason": "map_write_fenced"}
+			pockets.add_item(start_iid, 1)
+			return {"ok": true, "action": "uprooted_crop", "item_id": start_iid}
+
+		# 3b. Dig planted flower (Lily-of-the-Valley, M7 Mendelian flowers preserving integer genes, & native flowers) into pockets
 		if kind == "flower":
 			var fiid := resolve_flower_dig_item_id(ex_copy, db)
 			if fiid.is_empty() or (db != null and not db.has_item(fiid)):
 				return {"ok": false, "reason": "not_diggable_flower"}
-			if not pockets.can_add(fiid, 1):
+			var f_meta_out := {}
+			var src_fm: Dictionary = ex_copy.get("meta", {}) as Dictionary if (ex_copy.get("meta") is Dictionary) else {}
+			if src_fm.has("stage"):
+				f_meta_out["stage"] = clampi(int(src_fm["stage"]), 0, 3)
+			if src_fm.has("genes"):
+				f_meta_out["genes"] = int(src_fm["genes"])
+				if src_fm.has("species"):
+					f_meta_out["species"] = String(src_fm["species"])
+				if src_fm.has("color"):
+					f_meta_out["color"] = String(src_fm["color"])
+				if bool(src_fm.get("gold_rose", false)):
+					f_meta_out["gold_rose"] = true
+			if not pockets.can_add(fiid, 1, "", f_meta_out):
 				return {"ok": false, "reason": "pocket_full"}
 			if not tile_map.remove_placement(pid):
 				return {"ok": false, "reason": "map_write_fenced"}
-			var ar_f := pockets.add_item(fiid, 1)
+			var ar_f := pockets.add_item(fiid, 1, -1, "", f_meta_out)
 			if not bool(ar_f.get("ok", false)):
 				return ar_f
-			return {"ok": true, "action": "dug_flower", "item_id": fiid}
+			return {"ok": true, "action": "dug_flower", "item_id": fiid, "meta": f_meta_out}
 
 		# 4. Fill an existing hole (no durability cost!)
 		if kind == "hole" or kind == "glow_hole":
@@ -438,15 +509,27 @@ func plant_from_pocket(
 	pockets: IslePocketsScript,
 	db: IsleContentDBScript,
 	nook_miles: IsleNookMilesScript = null,
-	player_cell: Vector2i = Vector2i(-1, -1)
+	player_cell: Vector2i = Vector2i(-1, -1),
+	flora_genetics: Variant = null,
+	farming: Variant = null,
+	gyroids: Variant = null,
+	world_seed: int = 101,
+	cur_dk: int = -1,
+	raining_now: bool = false
 ) -> Dictionary:
-	## Replants uprooted whole trees (potted_tree), nursery saplings, or flower seeds cleanly onto grass!
+	## Replants uprooted trees, saplings, M7 Mendelian flower seeds/flowers, 2.0 crop starts/pumpkins, or buries gyroid fragments!
 	if tile_map == null or pockets == null or not tile_map.in_bounds(cell.x, cell.y):
 		return {"ok": false, "reason": "oob"}
 	var sd := pockets.get_slot(slot_idx)
 	if sd.is_empty():
 		return {"ok": false, "reason": "empty_slot"}
 	var iid := String(sd.get("id", ""))
+	var dk_use := cur_dk if cur_dk >= 0 else daily_day_key
+
+	# M7: Bury gyroid_fragment directly inside an existing dug hole!
+	if iid == "gyroid_fragment" and gyroids != null and gyroids.has_method("bury_fragment_in_hole"):
+		return gyroids.call("bury_fragment_in_hole", cell, slot_idx, tile_map, pockets, raining_now) as Dictionary
+
 	var is_blocking_plant := iid in ["potted_tree", "sapling_hardwood", "sapling_cedar"]
 	if is_blocking_plant and player_cell.x >= 0 and cell == player_cell:
 		return {"ok": false, "reason": "cannot_plant_on_player"}
@@ -463,13 +546,14 @@ func plant_from_pocket(
 		var meta := sd.get("meta", {}) as Dictionary
 		var tk := String(meta.get("tree_kind", "hardwood_tree"))
 		var rec := {
-			"id": "tree_replant_%d_%d_%d" % [daily_day_key, cell.x, cell.y],
+			"id": "tree_replant_%d_%d_%d" % [dk_use, cell.x, cell.y],
 			"kind": tk,
 			"cx": cell.x,
 			"cz": cell.y,
 			"w": 1,
 			"h": 1,
 			"blocking": true,
+			"player_planted": true,
 		}
 		if not String(meta.get("subtype", "")).is_empty():
 			rec["subtype"] = String(meta["subtype"])
@@ -485,7 +569,7 @@ func plant_from_pocket(
 
 	if iid == "sapling_hardwood" or iid == "sapling_cedar":
 		var tk := "cedar_tree" if iid == "sapling_cedar" else "hardwood_tree"
-		var rec := {"id": "sap_%d_%d_%d" % [daily_day_key, cell.x, cell.y], "kind": tk, "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": true}
+		var rec := {"id": "sap_%d_%d_%d" % [dk_use, cell.x, cell.y], "kind": tk, "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": true, "player_planted": true}
 		if not tile_map.add_placement(rec):
 			return {"ok": false, "reason": "blocked"}
 		pockets.remove_slot(slot_idx, 1)
@@ -493,8 +577,32 @@ func plant_from_pocket(
 			nook_miles.record_stat("trees_planted", 1)
 		return {"ok": true, "planted": tk, "cell": cell}
 
-	if db != null and db.get_item_category(iid) == "seed":
-		var frec := {"id": "flw_%d_%d_%d" % [daily_day_key, cell.x, cell.y], "kind": "flower", "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": false, "seed_id": iid}
+	# M7: Crop starts & replantable colored pumpkins!
+	if farming != null and (iid.begins_with("start_") or iid.begins_with("crop_pumpkin_")):
+		var c_res: Dictionary = farming.call("plant_crop_at", iid, cell, tile_map, db, world_seed, dk_use) as Dictionary
+		if not bool(c_res.get("ok", false)):
+			return c_res
+		pockets.remove_slot(slot_idx, 1)
+		if nook_miles != null:
+			nook_miles.record_stat("crops_planted", 1)
+		c_res["planted"] = "crop"
+		return c_res
+
+	# M7: Flower seeds & dug flowers preserving Mendelian integer genes!
+	var item_cat := db.get_item_category(iid) if db != null else ""
+	if db != null and (item_cat == "seed" or item_cat == "flower" or iid == "flower_lily_of_valley"):
+		if flora_genetics != null and flora_genetics.has_method("plant_flower_from_item"):
+			var f_meta: Dictionary = (sd.get("meta", {}) as Dictionary) if (sd.get("meta") is Dictionary) else {}
+			var f_res: Dictionary = flora_genetics.call("plant_flower_from_item", iid, cell, tile_map, db, dk_use, f_meta) as Dictionary
+			if not bool(f_res.get("ok", false)):
+				return f_res
+			pockets.remove_slot(slot_idx, 1)
+			if nook_miles != null:
+				nook_miles.record_stat("flowers_planted", 1)
+			f_res["planted"] = "flower"
+			f_res["cell"] = cell
+			return f_res
+		var frec := {"id": "flw_%d_%d_%d" % [dk_use, cell.x, cell.y], "kind": "flower", "cx": cell.x, "cz": cell.y, "w": 1, "h": 1, "blocking": false, "seed_id": iid}
 		if not tile_map.add_placement(frec):
 			return {"ok": false, "reason": "blocked"}
 		pockets.remove_slot(slot_idx, 1)

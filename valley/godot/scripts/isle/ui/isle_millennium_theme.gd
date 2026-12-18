@@ -156,6 +156,14 @@ const ICON_DUOTONE := {
 	"sweat": [Color("#4A80A4"), Color("#A6DAF2")],
 	"tea": [Color("#6E4B3A"), Color("#8FD6A0")],
 	"ticket": [Color("#36645B"), Color("#F2C44E")],
+	"shovel_build": [Color("#6E4B3A"), Color("#F08A5D")],
+	"waterfall": [Color("#386890"), Color("#A6E4F8")],
+	"chamfer_corner": [Color("#3F764E"), Color("#94D89E")],
+	"crop_wheat": [Color("#8C6232"), Color("#F8D464")],
+	"cooking_pot": [Color("#4E4644"), Color("#F08A5D")],
+	"coffee_cup": [Color("#6A4638"), Color("#F6DEC0")],
+	"coffee_to_go": [Color("#5E4438"), Color("#8FD6A0")],
+	"gyroid": [Color("#8E5A42"), Color("#F2C45A")],
 }
 
 static var _speck_tex: ImageTexture = null

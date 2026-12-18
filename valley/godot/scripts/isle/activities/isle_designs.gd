@@ -145,8 +145,8 @@ func save_slot(design_id: String, kind: String, design_name: String, pixels: Pac
 	return {"ok": true, "id": new_id, "kind": k, "rev": 1}
 
 
-func delete_slot(design_id: String, closet: IsleClosetScript = null) -> Dictionary:
-	## Deletes a design slot and cascades cleanup across `ground` tiles AND `closet.worn_design`!
+func delete_slot(design_id: String, closet: IsleClosetScript = null, tile_map: IsleTileMapScript = null) -> Dictionary:
+	## Deletes a design slot and cascades cleanup across `ground` tiles, CUSTOM path tiles AND `closet.worn_design`!
 	var idx := -1
 	for i in range(slots.size()):
 		if String(slots[i].get("id", "")) == design_id:
@@ -160,8 +160,15 @@ func delete_slot(design_id: String, closet: IsleClosetScript = null) -> Dictiona
 		if String(ground[gk]) == design_id:
 			ground.erase(gk)
 			cleared_ground += 1
+			if tile_map != null and not tile_map.write_fence:
+				var parts := String(gk).split(",")
+				if parts.size() == 2:
+					var gcx := int(parts[0])
+					var gcz := int(parts[1])
+					if tile_map.in_bounds(gcx, gcz) and tile_map.get_path(gcx, gcz) == IsleTileMapScript.PathKind.CUSTOM:
+						tile_map.set_path(gcx, gcz, IsleTileMapScript.PathKind.NONE)
 	var cleared_closet := closet.clear_design_references(design_id) if closet != null else 0
-	return {"ok": true, "id": design_id, "cleared_ground": cleared_ground, "cleared_closet": cleared_closet}
+	return {"ok": true, "id": design_id, "removed_idx": idx, "cleared_ground": cleared_ground, "cleared_closet": cleared_closet}
 
 
 func apply_to_ground(tile_map: IsleTileMapScript, cx: int, cz: int, design_id: String) -> Dictionary:

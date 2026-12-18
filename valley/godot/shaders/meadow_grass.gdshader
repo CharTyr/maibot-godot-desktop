@@ -50,6 +50,8 @@ uniform bool turbo_mode = false;
 
 uniform bool show_build_grid = false;
 uniform bool grid_mode = false;
+uniform float grid_surf_step = 64.0;
+uniform bool use_chamfer_vcol = false;
 uniform float grid_cell_size = 2.0;
 uniform vec2 grid_origin = vec2(-18.0, -14.0);
 uniform vec2 grid_dims = vec2(18.0, 12.0);
@@ -195,7 +197,7 @@ ivec4 fetchGridCellFast(ivec2 cc, int gw, int gh) {
 	if (out_bounds) {
 		return ivec4(0, 0, lv, 0);
 	}
-	int surf = int(round(raw.r * 255.0 / 64.0));
+	int surf = int(round(raw.r * 255.0 / max(grid_surf_step, 1.0)));
 	int wat = (raw.g > 0.5) ? 1 : 0;
 	int flg = (raw.a > 0.72) ? 2 : ((raw.a > 0.20) ? 1 : 0);
 	return ivec4(surf, wat, lv, flg);
@@ -208,7 +210,8 @@ bool tilesConnectFlush(int mySurf, int myLv, ivec4 nb) {
 	if (nb.x == mySurf) {
 		return true;
 	}
-	if (mySurf >= 1 && nb.x >= 1) {
+	// Legacy 4-step grid merges all non-zero paths; M7 9-step keeps differing path types separated by natural ~3px grass seam!
+	if (grid_surf_step > 40.0 && mySurf >= 1 && nb.x >= 1) {
 		return true;
 	}
 	return false;
@@ -258,16 +261,26 @@ vec2 evalGridSurfaceSDFrom3x3(vec2 gp, ivec2 tc, vec2 wp, int gw, int gh,
 		edgePerturbY = clamp(orgWave * 0.50 + stoneNibY, -2.1, 2.1);
 		inset = 2.0;
 		cornerR = 5.2;
-	} else if (mySurf == 2) {
+	} else if (mySurf == 2 || mySurf == 4) {
 		edgePerturbX = clamp(orgWave * 0.95, -2.4, 2.4);
 		edgePerturbY = clamp(orgWave * 0.90, -2.3, 2.3);
-		inset = 2.3;
-		cornerR = 6.0;
+		inset = (mySurf == 4) ? 2.2 : 2.3;
+		cornerR = (mySurf == 4) ? 5.8 : 6.0;
+	} else if (mySurf == 5) {
+		edgePerturbX = clamp(orgWave * 0.92, -2.3, 2.3);
+		edgePerturbY = clamp(orgWave * 0.88, -2.2, 2.2);
+		inset = 2.4;
+		cornerR = 6.2;
+	} else if (mySurf == 6) {
+		edgePerturbX = clamp(orgWave * 0.25, -0.8, 0.8);
+		edgePerturbY = clamp(orgWave * 0.25, -0.8, 0.8);
+		inset = 1.5;
+		cornerR = 3.2;
 	} else {
 		edgePerturbX = clamp(orgWave * 0.42, -1.3, 1.3);
 		edgePerturbY = clamp(orgWave * 0.42, -1.3, 1.3);
 		inset = 1.6;
-		cornerR = 3.8;
+		cornerR = (mySurf == 7) ? 3.6 : 3.8;
 	}
 
 	float limL = halfPx - inset + edgePerturbX;
@@ -327,6 +340,16 @@ vec2 evalGridSurfaceSDFrom3x3(vec2 gp, ivec2 tc, vec2 wp, int gw, int gh,
 	if (sameR && sameU && !tilesConnectFlush(mySurf, myLv, cRU)) sd = max(sd, innerR - length(u - vec2( halfPx, -halfPx)));
 	if (sameL && sameD && !tilesConnectFlush(mySurf, myLv, cLD)) sd = max(sd, innerR - length(u - vec2(-halfPx,  halfPx)));
 	if (sameR && sameD && !tilesConnectFlush(mySurf, myLv, cRD)) sd = max(sd, innerR - length(u - vec2( halfPx,  halfPx)));
+	if (use_chamfer_vcol) {
+		int cm = int(round(v_vert_col.b * 15.0));
+		if (cm > 0) {
+			float diagLim = (halfPx * 2.0 - 12.48) * 0.70710678 - inset;
+			if ((cm & 1) != 0) sd = max(sd, (-u.x - u.y) * 0.70710678 - diagLim);
+			if ((cm & 2) != 0) sd = max(sd, ( u.x - u.y) * 0.70710678 - diagLim);
+			if ((cm & 4) != 0) sd = max(sd, ( u.x + u.y) * 0.70710678 - diagLim);
+			if ((cm & 8) != 0) sd = max(sd, (-u.x + u.y) * 0.70710678 - diagLim);
+		}
+	}
 	return vec2(sd, float(mySurf));
 }
 
@@ -439,6 +462,76 @@ vec3 shadeV2TerracottaPlaza(vec2 wp, float insideDist, float chemNear, float loc
 	float smoothBrickWet = clamp(localWet * brickPorosity, 0.0, 1.0);
 	brick = mix(brick, brick * vec3(0.81, 0.84, 0.91), smoothBrickWet);
 	return brick;
+}
+
+vec3 shadeDarkLoamPath(vec2 wp, float insideDist, float chemNear, float localWet) {
+	vec2 p = floor(wp);
+	float furrow = sin(p.y * 1.05 + vnoise(p * 0.18) * 1.2) * 0.5 + 0.5;
+	float grain = hash21(p + vec2(11.3, 5.7));
+	float q = floor(clamp(furrow * 0.65 + vnoise(p * 0.12) * 0.35 + (grain - 0.5) * 0.25, 0.0, 1.0) * 4.0) / 4.0;
+	vec3 c0 = vec3(0.322, 0.227, 0.173); // #523A2C
+	vec3 c1 = vec3(0.392, 0.278, 0.208); // #644735
+	vec3 c2 = vec3(0.455, 0.329, 0.243); // #74543E
+	vec3 c3 = vec3(0.549, 0.408, 0.306); // #8C684E
+	vec3 col = mix(c0, c1, smoothstep(0.0, 0.33, q));
+	col = mix(col, c2, smoothstep(0.30, 0.68, q));
+	col = mix(col, c3, smoothstep(0.65, 1.0, q));
+	float rim = max(1.0 - smoothstep(0.0, 3.2, insideDist), chemNear * 0.32);
+	col = mix(col, vec3(0.302, 0.400, 0.294), rim * 0.42);
+	return mix(col, col * vec3(0.72, 0.75, 0.82), localWet * 0.65);
+}
+
+vec3 shadeSandPath(vec2 wp, float insideDist, float localWet) {
+	vec2 p = floor(wp);
+	float wave = sin(p.x * 0.28 + p.y * 0.52 + vnoise(p * 0.09) * 2.4) * 0.5 + 0.5;
+	float q = floor(clamp(wave * 0.72 + vnoise(p * 0.22) * 0.28, 0.0, 1.0) * 3.0) / 3.0;
+	vec3 s0 = vec3(0.831, 0.737, 0.580); // #D4BC94
+	vec3 s1 = vec3(0.918, 0.847, 0.682); // #EAD8AE
+	vec3 s2 = vec3(0.965, 0.910, 0.784); // #F6E8C8
+	vec3 col = mix(s0, s1, smoothstep(0.0, 0.52, q));
+	col = mix(col, s2, smoothstep(0.48, 1.0, q));
+	if (hash21(floor(p * 0.5)) > 0.982 && insideDist > 2.0) {
+		col = mix(col, vec3(0.910, 0.620, 0.518), 0.72); // warm coral shell fleck
+	}
+	return mix(col, col * vec3(0.82, 0.84, 0.88), localWet * 0.58);
+}
+
+vec3 shadeCedarBoardwalk(vec2 wp, float localWet) {
+	vec2 p = floor(wp);
+	float plankIdx = floor(p.y / 4.0);
+	float ly = mod(p.y, 4.0);
+	float stagger = mod(plankIdx, 2.0) * 8.0;
+	float lx = mod(p.x + stagger, 16.0);
+	if (ly < 0.9 || lx < 0.9) {
+		return mix(vec3(0.345, 0.216, 0.200), vec3(0.275, 0.184, 0.176), localWet * 0.55); // #583733 warm plank gap
+	}
+	if ((lx > 1.2 && lx < 2.6 || lx > 13.8 && lx < 15.2) && ly > 1.4 && ly < 2.8) {
+		return vec3(0.875, 0.710, 0.325); // #DFB553 brass plank rivet
+	}
+	float grain = vnoise(vec2(p.x * 0.08, plankIdx * 3.7));
+	vec3 w0 = vec3(0.659, 0.455, 0.282); // #A87448
+	vec3 w1 = vec3(0.737, 0.525, 0.329); // #BC8654
+	vec3 w2 = vec3(0.831, 0.627, 0.431); // #D4A06E
+	vec3 col = mix(w0, w1, smoothstep(0.18, 0.55, grain));
+	col = mix(col, w2, smoothstep(0.55, 0.88, grain));
+	if (ly < 1.8) col *= vec3(1.04, 1.02, 0.99);
+	return mix(col, col * vec3(0.78, 0.80, 0.86), localWet * 0.62);
+}
+
+vec3 shadeTerracottaSquareTile(vec2 wp, float insideDist, float chemNear, float localWet) {
+	vec2 p = floor(wp);
+	vec2 cell = floor(p / 8.0);
+	vec2 local = mod(p, 8.0);
+	float seed = hash21(cell + 43.1);
+	if (local.x < 1.0 || local.y < 1.0) {
+		vec3 joint = mix(vec3(0.518, 0.337, 0.267), grass_shade, clamp((1.0 - smoothstep(0.0, 4.0, insideDist)) * 0.4 + chemNear * 0.28, 0.0, 0.65));
+		return mix(joint, joint * vec3(0.76, 0.79, 0.85), localWet * 0.68);
+	}
+	vec3 tile = mix(vec3(0.769, 0.471, 0.322), vec3(0.847, 0.565, 0.408), seed);
+	if (local.x < 2.0 || local.y < 2.0) {
+		tile = mix(tile, vec3(0.906, 0.639, 0.482), 0.55); // warm top-left bevel highlight
+	}
+	return mix(tile, tile * vec3(0.80, 0.83, 0.90), localWet * 0.60);
 }
 
 void vertex() {
@@ -564,17 +657,18 @@ void fragment() {
 
 	float hereSD = surfInfo.x;
 	int hereSurf = int(round(surfInfo.y));
+	bool isLegacyStream = (!grid_mode && hereSurf == 4);
 	bool onConstructed = (hereSurf != 0 && hereSD <= 0.0);
 	float insideDist = max(0.0, -hereSD);
 
 	if (onConstructed) {
 		if (hereSurf == 1) {
 			baseTurf = shadeV2Cobblestone(wp, insideDist, chemNear, localWet);
-		} else if (hereSurf == 2) {
+		} else if (hereSurf == 2 || hereSurf == 8) {
 			baseTurf = shadeV2WarmEarthPath(wp, insideDist, chemNear, localWet);
 		} else if (hereSurf == 3) {
 			baseTurf = shadeV2TerracottaPlaza(wp, insideDist, chemNear, localWet);
-		} else if (hereSurf == 4) {
+		} else if (isLegacyStream) {
 			float shorePx = clamp(insideDist, 0.0, 20.0);
 			float depthN = clamp(shorePx / 16.0, 0.0, 1.0);
 			float flow = sin(wp.y * 0.22 - TIME * 1.9 + wp.x * 0.14) * 0.5 + 0.5;
@@ -583,6 +677,14 @@ void fragment() {
 			wcol = mix(wcol, water_shallow, flow * 0.34);
 			float swash = exp(-abs(shorePx - 1.6 + sin(TIME * 1.6 + wp.y * 0.08) * 1.1) / 1.3);
 			baseTurf = mix(wcol, water_foam, clamp(swash * 0.88, 0.0, 0.92));
+		} else if (hereSurf == 4) {
+			baseTurf = shadeDarkLoamPath(wp, insideDist, chemNear, localWet);
+		} else if (hereSurf == 5) {
+			baseTurf = shadeSandPath(wp, insideDist, localWet);
+		} else if (hereSurf == 6) {
+			baseTurf = shadeCedarBoardwalk(wp, localWet);
+		} else if (hereSurf == 7) {
+			baseTurf = shadeTerracottaSquareTile(wp, insideDist, chemNear, localWet);
 		}
 	} else {
 		float pathRim = (hereSurf != 0 && hereSD > 0.0) ? (1.0 - smoothstep(0.0, 3.2, hereSD)) : 0.0;
@@ -632,7 +734,7 @@ void fragment() {
 
 	// 2b. Winter sculpted 5-tone snowdrifts w/ wind ripples, frosted moss peeks, crisp footprints & ice-crystal glints
 	float snowMask = 0.0;
-	if (snow_cover > 0.01 && !(onConstructed && hereSurf == 4)) {
+	if (snow_cover > 0.01 && !(onConstructed && isLegacyStream)) {
 		float driftWave = sin(wp.x * 0.14 + wp.y * 0.28 + vnoise(wp * 0.055) * 4.2) * 0.5 + 0.5;
 		float moundVal = vnoise(wp * 0.095 + vec2(11.3, 4.7)) * 0.55 + vnoise(wp * 0.21 + vec2(3.1, 17.9)) * 0.45;
 		float driftVal = macroPatch * 0.38 + midPatch * 0.22 + moundVal * 0.26 + driftWave * 0.14;
@@ -690,7 +792,7 @@ void fragment() {
 	bool canGrowTufts = !turbo_mode
 		&& !far_apron
 		&& abs(v_world_pos.x) < 52.0 && abs(v_world_pos.z) < 42.0
-		&& !(onConstructed && hereSurf == 4)
+		&& !(onConstructed && isLegacyStream)
 		&& !(onConstructed && insideDist > 8.8)
 		&& !insideBldg
 		&& (effGrassDens > 0.005 || effFlowerDens > 0.005);
@@ -766,7 +868,7 @@ void fragment() {
 						if (rcell.w == 1) edgeAffinity = 0.16;
 
 						if (rcell.x != 0) {
-							if (hereSurf == 4 || hereSD < -2.4) {
+							if (isLegacyStream || hereSD < -2.4) {
 								continue;
 							}
 							pathBorderFactor = 0.58;
@@ -946,16 +1048,16 @@ void fragment() {
 	// 4b. Continuous ground moisture, evaporation & post-rain sun glint
 	wet_gloss = 0.0;
 	wet_sun_spark = 0.0;
-	if (onConstructed && hereSurf <= 3) {
+	if (onConstructed && !isLegacyStream && hereSurf <= 8) {
 		if (hereSurf == 2) {
 			float speck = hash21(floor(wp / vec2(3.0, 2.0)));
 			if (speck > 0.944) grassCol = mix(grassCol, path_stone * 1.26, 0.66);
 			else if (speck < 0.072) grassCol *= 0.80;
 		}
-		float crumbled = (1.0 - smoothstep(0.1, hereSurf == 2 ? 7.8 : 4.2, insideDist));
+		float crumbled = (1.0 - smoothstep(0.1, (hereSurf == 2 || hereSurf == 4 || hereSurf == 5) ? 7.8 : 4.2, insideDist));
 		grassCol = mix(grassCol, mix(turfMid, path_earth, midPatch), crumbled * (0.40 + 0.58 * microGrain));
 	}
-	if (localWet > 0.001 && hereSurf != 4) {
+	if (localWet > 0.001 && !isLegacyStream) {
 		float low = vnoise(wp * vec2(0.042, 0.087)) * 0.76 + vnoise(wp * 0.15) * 0.24;
 		float film = smoothstep(0.605, 0.688, low - (1.0 - localWet) * 0.21) * (onConstructed ? 1.0 : 0.055);
 		float sliver = vnoise(vec2(wp.x * 0.087, wp.y * 0.84) + TIME * vec2(0.05, 0.16));

@@ -454,6 +454,12 @@ func try_spawn_weekly_lily(tile_map: IsleTileMapScript, world_seed: int, cur_dk:
 		return {"ok": true, "spawned": false, "reason": "cooldown"}
 	if count_lilies_on_island(tile_map) >= MAX_LILY_OF_VALLEY_ON_ISLAND:
 		return {"ok": true, "spawned": false, "reason": "cap_reached"}
+	var total_fl := 0
+	for pv in tile_map.placements.values():
+		if pv is Dictionary and String((pv as Dictionary).get("kind", "")) == "flower":
+			total_fl += 1
+	if total_fl >= 300:
+		return {"ok": true, "spawned": false, "reason": "flower_cap_reached"}
 
 	var south_edge: Array[Vector2i] = []
 	var any_edge: Array[Vector2i] = []
@@ -481,7 +487,7 @@ func try_spawn_weekly_lily(tile_map: IsleTileMapScript, world_seed: int, cur_dk:
 		"w": 1,
 		"h": 1,
 		"blocking": false,
-		"meta": {"stage": 3, "trample_immune": true},
+		"meta": {"stage": 3, "sterile": true, "trample_immune": true},
 	})
 	if not added:
 		return {"ok": true, "spawned": false}

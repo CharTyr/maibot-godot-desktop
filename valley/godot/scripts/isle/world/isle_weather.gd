@@ -4,9 +4,18 @@ class_name IsleWeather
 ## Strictly decoupled from M2 IsleFishing.is_raining so M2 determinism NEVER drifts!
 
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+const IsleClockScript = preload("res://scripts/isle/world/isle_clock.gd")
 
 const NIGHT_WINDOW_SEC: float = 36000.0 # 19:00 -> 05:00 (10 hours = 36,000s in same 05:00 game day)
 const DEFAULT_WISH_WINDOW_SEC: float = 2.5
+
+
+static func _is_winter_for_dk(dk: int, hemisphere: String = "north") -> bool:
+	var dt := IsleClockScript.get_game_day_datetime(dk)
+	var m := int(dt.get("month", 6))
+	if hemisphere == "south":
+		return m in [6, 7, 8]
+	return m in [12, 1, 2]
 
 
 static func day(world_seed: int, dk: int, hemisphere: String = "north") -> Dictionary:
@@ -15,8 +24,10 @@ static func day(world_seed: int, dk: int, hemisphere: String = "north") -> Dicti
 	var rng := IsleRngScript.for_stream(world_seed, "weather_day", dk, hemisphere)
 	var roll := rng.randi_range(0, 99)
 	var sky := "clear"
+	var precip := ""
 	if roll < 18:
 		sky = "rain"
+		precip = "snow" if _is_winter_for_dk(dk, hemisphere) else "rain"
 	elif roll < 38:
 		sky = "cloudy"
 	elif roll < 64:
@@ -34,9 +45,16 @@ static func day(world_seed: int, dk: int, hemisphere: String = "north") -> Dicti
 			meteor = 1 # Light/sparse shooting stars
 	return {
 		"sky": sky,
+		"precipitation": precip,
+		"is_precipitating": not precip.is_empty(),
 		"night_clear": night_clear,
 		"meteor": meteor,
 	}
+
+
+static func is_precipitating(world_seed: int, dk: int, hemisphere: String = "north") -> bool:
+	var d := day(world_seed, dk, hemisphere)
+	return bool(d.get("is_precipitating", false)) or String(d.get("sky", "")) in ["rain", "snow"]
 
 
 static func meteors(world_seed: int, dk: int, hemisphere: String = "north") -> Array[float]:

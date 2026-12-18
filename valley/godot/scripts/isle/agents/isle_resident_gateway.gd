@@ -14,6 +14,7 @@ const ISLE_VERBS: PackedStringArray = [
 	"create_ugc_item",
 	"fish",
 	"water_flower",
+	"water_crop",
 	"shake_tree",
 	"react",
 	"donate_project",
@@ -59,6 +60,21 @@ func start_listening_from_kernel(p_port: int = DEFAULT_PORT) -> bool:
 
 
 func _handle_action_submit(cd: Dictionary, bound_cid: String, params: Dictionary, now_ms: int) -> Dictionary:
+	# P1-07: Validate explicit cell coordinates BEFORE parent receipt lookup or `append` queue entry!
+	if typeof(params.get("verb", null)) == TYPE_STRING and params.get("args", null) is Dictionary:
+		var pre_verb := String(params["verb"]).strip_edges().to_lower()
+		if pre_verb in ["water_flower", "water_crop"]:
+			var tm_pre: Variant = isle_kernel.get("tile_map") if isle_kernel != null else null
+			var pc_pre := _parse_optional_cell_coords(params["args"] as Dictionary, tm_pre)
+			if not bool(pc_pre.get("ok", false)):
+				return {
+					"ok": false,
+					"reason": String(pc_pre.get("reason", "invalid_params")),
+					"char_id": bound_cid,
+					"request_id": String(params.get("request_id", "")),
+					"epoch": int(params.get("epoch", get_world_epoch())),
+					"verb": pre_verb,
+				}
 	var prev_id := _active_req_id
 	var prev_ep := _active_req_epoch
 	var cur_id := String(params.get("request_id", ""))
@@ -82,6 +98,42 @@ func _extract_req_ctx(args: Dictionary) -> Dictionary:
 		var cd := ctx as Dictionary
 		return {"request_id": String(cd.get("request_id", _active_req_id)), "epoch": int(cd.get("epoch", _active_req_epoch))}
 	return {"request_id": _active_req_id, "epoch": _active_req_epoch}
+
+
+func _parse_optional_cell_coords(args: Dictionary, tm: Variant) -> Dictionary:
+	var has_x := args.has("cx") and args["cx"] != null
+	var has_z := args.has("cz") and args["cz"] != null
+	if not has_x and not has_z:
+		return {"ok": true, "mode": "auto"}
+	if has_x != has_z:
+		return {"ok": false, "reason": "invalid_params"}
+	var rx: Variant = args["cx"]
+	var rz: Variant = args["cz"]
+	var cx_i := -1
+	var cz_i := -1
+	if typeof(rx) == TYPE_INT:
+		cx_i = int(rx)
+	elif typeof(rx) == TYPE_FLOAT:
+		var fx := float(rx)
+		if is_nan(fx) or is_inf(fx) or fx != floor(fx):
+			return {"ok": false, "reason": "invalid_params"}
+		cx_i = int(fx)
+	else:
+		return {"ok": false, "reason": "invalid_params"}
+	if typeof(rz) == TYPE_INT:
+		cz_i = int(rz)
+	elif typeof(rz) == TYPE_FLOAT:
+		var fz := float(rz)
+		if is_nan(fz) or is_inf(fz) or fz != floor(fz):
+			return {"ok": false, "reason": "invalid_params"}
+		cz_i = int(fz)
+	else:
+		return {"ok": false, "reason": "invalid_params"}
+	if tm != null and tm.has_method("in_bounds") and not bool(tm.call("in_bounds", cx_i, cz_i)):
+		return {"ok": false, "reason": "out_of_bounds"}
+	if cx_i < 0 or cz_i < 0:
+		return {"ok": false, "reason": "out_of_bounds"}
+	return {"ok": true, "mode": "explicit", "cx": cx_i, "cz": cz_i}
 
 
 func _commit_req_id_for(cid: String, ctx: Dictionary) -> String:
@@ -125,6 +177,12 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 	var iev: Variant = isle_kernel.get("island_eval")
 	var con: Variant = isle_kernel.get("concert")
 	var hev: Variant = isle_kernel.get("home_eval")
+	var tf_o: Variant = isle_kernel.get("terraforming")
+	var fg_o: Variant = isle_kernel.get("flora_genetics")
+	var fm_o: Variant = isle_kernel.get("farming")
+	var cf_o: Variant = isle_kernel.get("cafe")
+	var aut_o: Variant = isle_kernel.get("autonomy")
+	var tm_o: Variant = isle_kernel.get("tile_map")
 	var sess_o: Variant = isle_kernel.get("session")
 	var dk := int(clk.call("get_current_day_key")) if clk != null else 0
 	var hw_dk := int(clk.get("high_water_day_key")) if clk != null else dk
@@ -140,6 +198,12 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			vis_today.append("musician_xian")
 	var winfo_o := IsleWeatherScript.day(wseed_o, dk, hemi_o)
 	var t_open := (tlr != null and int(tlr.get("stage")) >= IsleTailorScript.STAGE_OPEN and IsleTailorScript.is_open_at_hour(hr_o, th))
+	var actor_cell_o := Vector2i(56, 48)
+	var act_o := _find_actor(cid)
+	if act_o != null and tm_o != null and tm_o.has_method("world_to_cell"):
+		actor_cell_o = tm_o.call("world_to_cell", act_o.position.x, act_o.position.z) as Vector2i
+	var cafe_open_o := bool(cf_o != null and bool(cf_o.get("is_open")))
+	var cafe_bc: Vector2i = cf_o.get("building_cell") as Vector2i if cafe_open_o else Vector2i(-1, -1)
 	var isle_obs := {
 		"day_key": dk,
 		"player_away": bool(tour != null and bool(tour.get("is_active"))),
@@ -152,6 +216,14 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"concert_tonight": bool(con != null and con.has_method("is_concert_window_open") and bool(con.call("is_concert_window_open", dk, hw_dk, hr_o, rb_o))),
 		"island_designer_unlocked": bool(iev != null and bool(iev.get("island_designer_unlocked"))),
 		"hha_last_rank": String(hev.get("last_rank")) if hev != null else "",
+		"terraforming_unlocked": bool(iev != null and bool(iev.get("island_designer_unlocked"))),
+		"terraforming_active": bool(tf_o != null and bool(tf_o.get("helmet_on"))),
+		"cafe_open": cafe_open_o,
+		"cafe_cell": [cafe_bc.x, cafe_bc.y] if (cafe_open_o and cafe_bc.x >= 0) else [],
+		"cafe_cameo_resident_id": String(cf_o.call("get_cameo_villager_id", vil, aut_o, wseed_o, dk, hr_o)) if (cf_o != null and cf_o.has_method("get_cameo_villager_id")) else "",
+		"unwatered_flowers_count": int(fg_o.call("count_unwatered_for_resident", tm_o, cid)) if (fg_o != null and fg_o.has_method("count_unwatered_for_resident")) else 0,
+		"unwatered_crops_count": int(fm_o.call("count_unwatered_for_resident", tm_o, cid)) if (fm_o != null and fm_o.has_method("count_unwatered_for_resident")) else 0,
+		"nearest_unwatered_flora": fg_o.call("peek_nearest_garden_target", tm_o, actor_cell_o, cid, 24) if (fg_o != null and fg_o.has_method("peek_nearest_garden_target")) else {},
 	}
 	if vil != null:
 		var ros: Dictionary = vil.get("roster") as Dictionary
@@ -250,9 +322,19 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 		"water_flower":
 			var vil_w: Variant = isle_kernel.get("villagers")
 			var tm_w: Variant = isle_kernel.get("tile_map")
+			var fg_w: Variant = isle_kernel.get("flora_genetics")
 			var sess_w: Variant = isle_kernel.get("session")
 			var ctx_w := _extract_req_ctx(args)
+			var coord_w := _parse_optional_cell_coords(args, tm_w)
+			if not bool(coord_w.get("ok", false)):
+				return {"ok": false, "reason": String(coord_w.get("reason", "invalid_params"))}
 			var req_w := {"verb": "water_flower"}
+			var explicit_w := String(coord_w.get("mode", "auto")) == "explicit"
+			var opt_cx := int(coord_w.get("cx", -1))
+			var opt_cz := int(coord_w.get("cz", -1))
+			if explicit_w:
+				req_w["cx"] = opt_cx
+				req_w["cz"] = opt_cz
 			var hit_w := _precheck_persisted_receipt(sess_w, cid, "agent_water_flower", ctx_w, req_w)
 			if bool(hit_w.get("found", false)):
 				if bool(hit_w.get("conflict", false)):
@@ -260,19 +342,42 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				return hit_w["result"] as Dictionary
 			if vil_w == null or tm_w == null or sess_w == null or not (vil_w.get("roster") as Dictionary).has(cid):
 				return {"ok": false, "reason": "not_resident"}
+			if bool(tm_w.get("write_fence")):
+				return {"ok": false, "reason": "map_write_fenced"}
 			var target_fpid := ""
+			var target_fcell := Vector2i(-1, -1)
 			var pls_w: Dictionary = tm_w.get("placements") as Dictionary
-			var pkeys_w := pls_w.keys()
-			pkeys_w.sort()
-			for pk in pkeys_w:
-				var pd := pls_w[pk] as Dictionary
-				if String(pd.get("kind", "")) == "flower":
-					var fmeta: Dictionary = pd.get("meta", {}) as Dictionary
-					if not bool(fmeta.get("watered_today", false)):
-						target_fpid = String(pk); break
+			if explicit_w:
+				var gp_opt: Dictionary = tm_w.call("get_ground_placement_at", opt_cx, opt_cz) as Dictionary
+				if gp_opt.is_empty() or String(gp_opt.get("kind", "")) != "flower":
+					return {"ok": false, "reason": "target_changed"}
+				var gp_opt_md: Dictionary = (gp_opt.get("meta", {}) as Dictionary) if (gp_opt.get("meta") is Dictionary) else {}
+				if String(gp_opt.get("item_id", "")) == "flower_lily_of_valley" or bool(gp_opt_md.get("sterile", false)):
+					return {"ok": false, "reason": "target_changed"}
+				target_fpid = String(gp_opt.get("id", ""))
+				target_fcell = Vector2i(opt_cx, opt_cz)
+			else:
+				var pkeys_w := pls_w.keys()
+				pkeys_w.sort()
+				for pk in pkeys_w:
+					var pd := pls_w[pk] as Dictionary
+					if String(pd.get("kind", "")) == "flower":
+						var fmeta: Dictionary = pd.get("meta", {}) as Dictionary
+						if String(pd.get("item_id", "")) == "flower_lily_of_valley" or bool(fmeta.get("sterile", false)):
+							continue
+						var ws_arr: Array = fmeta.get("waterers", []) as Array if (fmeta.get("waterers") is Array) else []
+						if not bool(fmeta.get("watered_today", false)) or (not ws_arr.has(cid) and ws_arr.size() < 5):
+							target_fpid = String(pk)
+							target_fcell = Vector2i(int(pd.get("cx", -1)), int(pd.get("cz", -1)))
+							break
 			if target_fpid.is_empty():
 				return {"ok": false, "reason": "no_unwatered_flower"}
 			var w_res: Dictionary = sess_w.call("commit_op", cid, "agent_water_flower", func() -> Dictionary:
+				if fg_w != null and fg_w.has_method("water_flower_area") and target_fcell.x >= 0:
+					var fwr: Dictionary = fg_w.call("water_flower_area", target_fcell, tm_w, false, cid) as Dictionary
+					if not bool(fwr.get("ok", false)):
+						return fwr
+					return {"ok": true, "activity": "water_flower", "flower_pid": target_fpid, "cell": [target_fcell.x, target_fcell.y], "visitor_added": int(fwr.get("visitor_added", 0))}
 				var fcopy: Dictionary = (pls_w[target_fpid] as Dictionary).duplicate(true)
 				var fm: Dictionary = (fcopy.get("meta", {}) as Dictionary).duplicate(true)
 				fm["watered_today"] = true
@@ -286,6 +391,63 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 				var act := _find_actor(cid)
 				if act != null: act.show_pixel_bubble("water", "", 2.4)
 			return w_res
+		"water_crop":
+			var vil_wc: Variant = isle_kernel.get("villagers")
+			var tm_wc: Variant = isle_kernel.get("tile_map")
+			var fm_wc: Variant = isle_kernel.get("farming")
+			var sess_wc: Variant = isle_kernel.get("session")
+			var ctx_wc := _extract_req_ctx(args)
+			var coord_wc := _parse_optional_cell_coords(args, tm_wc)
+			if not bool(coord_wc.get("ok", false)):
+				return {"ok": false, "reason": String(coord_wc.get("reason", "invalid_params"))}
+			var req_wc := {"verb": "water_crop"}
+			var explicit_wc := String(coord_wc.get("mode", "auto")) == "explicit"
+			var opt_ccx := int(coord_wc.get("cx", -1))
+			var opt_ccz := int(coord_wc.get("cz", -1))
+			if explicit_wc:
+				req_wc["cx"] = opt_ccx
+				req_wc["cz"] = opt_ccz
+			var hit_wc := _precheck_persisted_receipt(sess_wc, cid, "agent_water_crop", ctx_wc, req_wc)
+			if bool(hit_wc.get("found", false)):
+				if bool(hit_wc.get("conflict", false)):
+					return {"ok": false, "reason": "request_id_conflict"}
+				return hit_wc["result"] as Dictionary
+			if vil_wc == null or tm_wc == null or sess_wc == null or fm_wc == null or not (vil_wc.get("roster") as Dictionary).has(cid):
+				return {"ok": false, "reason": "not_resident"}
+			if bool(tm_wc.get("write_fence")):
+				return {"ok": false, "reason": "map_write_fenced"}
+			var target_cpid := ""
+			var target_ccell := Vector2i(-1, -1)
+			var pls_wc: Dictionary = tm_wc.get("placements") as Dictionary
+			if explicit_wc:
+				var gp_c: Dictionary = tm_wc.call("get_ground_placement_at", opt_ccx, opt_ccz) as Dictionary
+				if gp_c.is_empty() or String(gp_c.get("kind", "")) != "crop":
+					return {"ok": false, "reason": "target_changed"}
+				target_cpid = String(gp_c.get("id", ""))
+				target_ccell = Vector2i(opt_ccx, opt_ccz)
+			else:
+				var pkeys_wc := pls_wc.keys()
+				pkeys_wc.sort()
+				for pk in pkeys_wc:
+					var pd := pls_wc[pk] as Dictionary
+					if String(pd.get("kind", "")) == "crop":
+						var cmeta: Dictionary = pd.get("meta", {}) as Dictionary
+						if int(cmeta.get("stage", 0)) < 3 and not bool(cmeta.get("watered_today", false)):
+							target_cpid = String(pk)
+							target_ccell = Vector2i(int(pd.get("cx", -1)), int(pd.get("cz", -1)))
+							break
+			if target_cpid.is_empty():
+				return {"ok": false, "reason": "no_unwatered_crop"}
+			var wc_res: Dictionary = sess_wc.call("commit_op", cid, "agent_water_crop", func() -> Dictionary:
+				var cwr: Dictionary = fm_wc.call("water_crop_area", target_ccell, tm_wc, false, cid) as Dictionary
+				if not bool(cwr.get("ok", false)):
+					return cwr
+				return {"ok": true, "activity": "water_crop", "crop_pid": target_cpid, "cell": [target_ccell.x, target_ccell.y]}
+			, _commit_req_id_for(cid, ctx_wc), req_wc) as Dictionary
+			if bool(wc_res.get("ok", false)) and not bool(wc_res.get("replayed", false)):
+				var act_c := _find_actor(cid)
+				if act_c != null: act_c.show_pixel_bubble("water", "", 2.4)
+			return wc_res
 		"shake_tree":
 			var vil_t: Variant = isle_kernel.get("villagers")
 			var tm_t: Variant = isle_kernel.get("tile_map")

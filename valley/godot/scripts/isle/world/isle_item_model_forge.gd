@@ -321,6 +321,30 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 	if item_id.begins_with("model_"):
 		_build_specimen_trophy(root, item_id, idef, db)
 		return root
+	if item_id.begins_with("flower_"):
+		_build_mendelian_flower(root, item_id, item_meta, false)
+		return root
+	if item_id.begins_with("seed_") or item_id.begins_with("start_"):
+		_build_m7_seed_or_start(root, item_id, idef)
+		return root
+	if item_id.begins_with("crop_"):
+		_build_harvested_crop(root, item_id)
+		return root
+	if item_id.begins_with("food_"):
+		_build_food_prep_bag(root, item_id)
+		return root
+	if item_id.begins_with("dish_"):
+		_build_cooked_dish(root, item_id)
+		return root
+	if item_id == "gyroid_fragment":
+		_build_gyroid_fragment(root)
+		return root
+	if item_id.begins_with("gyroid_"):
+		_build_gyroid_sculpture(root, item_id, variant_override)
+		return root
+	if item_id.begins_with("cafe_") or item_id in ["furn_coffee_beans", "furn_bone_china_cup", "furn_coffee_plant", "furn_siphon_brewer", "furn_cafe_curved_counter", "furn_cafe_siphon_rig", "furn_cafe_vintage_grinder", "furn_cafe_barstool", "furn_cafe_back_shelf", "furn_cafe_pendant_trio"]:
+		_build_cafe_item_or_prop(root, item_id, catalog)
+		return root
 
 	# 4. Headless-safe fallback for any remaining furniture IDs
 	match item_id:
@@ -1458,3 +1482,635 @@ static func _build_music_record(root: Node3D, item_id: String, db: IsleContentDB
 	lmat.roughness = 0.72
 	lbl.material_override = lmat
 	root.add_child(lbl)
+
+
+# ==============================================================================
+# M7 Procedural 3D Models: 8 Mendelian Flowers, 6 Crops (1-3 yields), 9 Gyroids,
+# 16 Cooking Prep/Dishes, & Seaside Cafe Drinks/Furniture (Zero Pure Black!)
+# ==============================================================================
+
+static func _m7_safe_col(c: Color) -> Color:
+	return Color(maxf(c.r, 0.16), maxf(c.g, 0.12), maxf(c.b, 0.12), c.a)
+
+
+static func _m7_flower_palette(color_key: String) -> Array[Color]:
+	## Returns [c_main, c_hi, c_shade] — ZERO pure black (velvet dark plum #46282E for black flowers!).
+	match color_key:
+		"red": return [Color("#D8524B"), Color("#EE786E"), Color("#9E3436")]
+		"yellow": return [Color("#ECC448"), Color("#FCE078"), Color("#C29232")]
+		"white": return [Color("#FAF4E6"), Color("#FFFDF8"), Color("#DDD4C2")]
+		"orange": return [Color("#EE8A3A"), Color("#F8B264"), Color("#B85A2A")]
+		"pink": return [Color("#F094A8"), Color("#FAC0CE"), Color("#C4647C")]
+		"purple": return [Color("#9674B8"), Color("#BC9EE0"), Color("#664A88")]
+		"blue": return [Color("#4C82C8"), Color("#7EB0EE"), Color("#34568C")]
+		"black": return [Color("#46282E"), Color("#683A42"), Color("#331E23")]
+		"green": return [Color("#7EC26E"), Color("#A6E08E"), Color("#528C4A")]
+		"gold": return [Color("#EAC465"), Color("#FFF3B8"), Color("#B88834")]
+	return [Color("#D8524B"), Color("#EE786E"), Color("#9E3436")]
+
+
+static func _add_m7_petal_box(parent: Node3D, pos: Vector3, sz: Vector3, col: Color, rot_deg: Vector3 = Vector3.ZERO, emissive_col: Color = Color(0, 0, 0, 0), emissive_e: float = 0.0, metallic: float = 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var bm := BoxMesh.new()
+	bm.size = sz
+	mi.mesh = bm
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = _m7_safe_col(col)
+	mat.roughness = 0.36 if metallic > 0.1 else 0.78
+	mat.metallic = metallic
+	if emissive_e > 0.01:
+		mat.emission_enabled = true
+		mat.emission = emissive_col
+		mat.emission_energy_multiplier = emissive_e
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+
+static func _add_m7_cyl(parent: Node3D, pos: Vector3, r_top: float, r_bot: float, h: float, col: Color, rot_deg: Vector3 = Vector3.ZERO, segs: int = 10, metallic: float = 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var cm := CylinderMesh.new()
+	cm.top_radius = r_top; cm.bottom_radius = r_bot; cm.height = h; cm.radial_segments = segs
+	mi.mesh = cm
+	mi.position = pos
+	mi.rotation_degrees = rot_deg
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = _m7_safe_col(col)
+	mat.roughness = 0.38 if metallic > 0.1 else 0.80
+	mat.metallic = metallic
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+
+static func _add_m7_sphere_scaled(parent: Node3D, pos: Vector3, r: float, sc: Vector3, col: Color, rot_deg: Vector3 = Vector3.ZERO, emissive_col: Color = Color(0, 0, 0, 0), emissive_e: float = 0.0, metallic: float = 0.0) -> MeshInstance3D:
+	var mi := MeshInstance3D.new()
+	var sm := SphereMesh.new()
+	sm.radius = r; sm.height = r * 2.0; sm.radial_segments = 10; sm.rings = 6
+	mi.mesh = sm
+	mi.position = pos
+	mi.scale = sc
+	mi.rotation_degrees = rot_deg
+	var mat := StandardMaterial3D.new()
+	mat.albedo_color = _m7_safe_col(col)
+	mat.roughness = 0.36 if metallic > 0.1 else 0.76
+	mat.metallic = metallic
+	if emissive_e > 0.01:
+		mat.emission_enabled = true
+		mat.emission = emissive_col
+		mat.emission_energy_multiplier = emissive_e
+	mi.material_override = mat
+	parent.add_child(mi)
+	return mi
+
+
+static func _build_mendelian_flower(root: Node3D, item_id: String, item_meta: Dictionary = {}, is_planted_outdoor: bool = false) -> void:
+	## Carbon §2.1: 8 unmistakable Mendelian flower silhouettes + 10 zero-black colors + 4 growth stages!
+	var sp := String(item_meta.get("species", "")).strip_edges().to_lower()
+	var col_k := String(item_meta.get("color", "")).strip_edges().to_lower()
+	if sp.is_empty():
+		for cand in ["windflower", "hyacinth", "cosmos", "tulip", "pansy", "lily", "rose", "mum"]:
+			if cand in item_id:
+				sp = cand
+				break
+	if sp.is_empty():
+		sp = "rose"
+	if col_k.is_empty():
+		for ck in ["gold", "blue", "purple", "black", "orange", "pink", "white", "yellow", "green", "red"]:
+			if item_id.ends_with("_" + ck):
+				col_k = ck
+				break
+	if col_k.is_empty():
+		col_k = "red"
+
+	var stage := clampi(int(item_meta.get("stage", 3)), 0, 3)
+	var pal := _m7_flower_palette(col_k)
+	var c_main := pal[0]
+	var c_hi := pal[1]
+	var c_sh := pal[2]
+	var is_gold := (sp == "rose" and col_k == "gold")
+	var is_blue_rose := (sp == "rose" and col_k == "blue")
+	var stem_c := Color("#C79642") if is_gold else Color("#4A8452")
+	var leaf_c := Color("#D8AA54") if is_gold else Color("#5CA258")
+	var metal := 0.42 if is_gold else 0.0
+	var em_c := Color("#FFD972") if is_gold else (Color("#FFE69C") if is_blue_rose else Color(0, 0, 0, 0))
+	var em_e := 0.34 if is_gold else (0.22 if is_blue_rose else 0.0)
+
+	var base_y := 0.0
+	if not is_planted_outdoor:
+		# Terracotta mini pot for pocket icons & indoor tabletop display
+		_add_m7_cyl(root, Vector3(0.0, 0.085, 0.0), 0.18, 0.14, 0.17, Color("#C47254"), Vector3.ZERO, 12)
+		_add_m7_cyl(root, Vector3(0.0, 0.165, 0.0), 0.195, 0.185, 0.04, Color("#D48566"), Vector3.ZERO, 12)
+		_add_m7_cyl(root, Vector3(0.0, 0.168, 0.0), 0.165, 0.165, 0.02, Color("#5A4234"), Vector3.ZERO, 10)
+		base_y = 0.16
+
+	var piv := Node3D.new()
+	piv.name = "StemPivot"
+	piv.position = Vector3(0.0, base_y, 0.0)
+	root.add_child(piv)
+
+	if stage <= 0:
+		_add_m7_cyl(piv, Vector3(0.0, 0.06, 0.0), 0.018, 0.022, 0.12, stem_c)
+		_add_m7_petal_box(piv, Vector3(-0.06, 0.13, 0.0), Vector3(0.10, 0.025, 0.06), leaf_c, Vector3(0, 0, 26))
+		_add_m7_petal_box(piv, Vector3(0.06, 0.13, 0.0), Vector3(0.10, 0.025, 0.06), leaf_c, Vector3(0, 0, -26))
+		return
+	if stage == 1:
+		_add_m7_cyl(piv, Vector3(0.0, 0.14, 0.0), 0.022, 0.026, 0.28, stem_c)
+		_add_m7_petal_box(piv, Vector3(-0.10, 0.16, 0.02), Vector3(0.16, 0.03, 0.09), leaf_c, Vector3(0, 15, 30))
+		_add_m7_petal_box(piv, Vector3(0.10, 0.22, -0.02), Vector3(0.16, 0.03, 0.09), leaf_c, Vector3(0, -15, -28))
+		return
+	if stage == 2:
+		_add_m7_cyl(piv, Vector3(0.0, 0.18, 0.0), 0.024, 0.028, 0.36, stem_c)
+		_add_m7_petal_box(piv, Vector3(-0.11, 0.17, 0.02), Vector3(0.17, 0.03, 0.09), leaf_c, Vector3(0, 10, 28))
+		_add_m7_petal_box(piv, Vector3(0.11, 0.22, -0.02), Vector3(0.17, 0.03, 0.09), leaf_c, Vector3(0, -10, -28))
+		_add_m7_sphere_scaled(piv, Vector3(0.0, 0.39, 0.0), 0.075, Vector3(0.85, 1.35, 0.85), c_main, Vector3.ZERO, em_c, em_e, metal)
+		return
+
+	# Full Stage 3 Bloom — 8 Distinct Species Silhouettes!
+	var stem_h := 0.38
+	if sp == "pansy": stem_h = 0.28
+	elif sp == "lily" or sp == "cosmos": stem_h = 0.42
+	_add_m7_cyl(piv, Vector3(0.0, stem_h * 0.5, 0.0), 0.024, 0.028, stem_h, stem_c, Vector3.ZERO, 8, metal)
+	_add_m7_petal_box(piv, Vector3(-0.11, stem_h * 0.42, 0.03), Vector3(0.17, 0.028, 0.095), leaf_c, Vector3(0, 18, 28), Color(0, 0, 0, 0), 0.0, metal)
+	_add_m7_petal_box(piv, Vector3(0.11, stem_h * 0.56, -0.03), Vector3(0.17, 0.028, 0.095), leaf_c, Vector3(0, -18, -26), Color(0, 0, 0, 0), 0.0, metal)
+
+	var head := Node3D.new()
+	head.position = Vector3(0.0, stem_h + 0.02, 0.0)
+	piv.add_child(head)
+
+	match sp:
+		"rose":
+			_add_m7_sphere_scaled(head, Vector3(0.0, 0.05, 0.0), 0.058, Vector3(1.0, 1.15, 1.0), c_hi, Vector3.ZERO, em_c, em_e, metal)
+			for i in range(5):
+				var a := float(i) * TAU / 5.0
+				_add_m7_petal_box(head, Vector3(cos(a) * 0.072, 0.048, sin(a) * 0.072), Vector3(0.092, 0.11, 0.036), c_main, Vector3(24.0, -rad_to_deg(a) + 90.0, 0.0), em_c, em_e, metal)
+			for j in range(6):
+				var a2 := float(j) * TAU / 6.0 + 0.28
+				_add_m7_petal_box(head, Vector3(cos(a2) * 0.112, 0.032, sin(a2) * 0.112), Vector3(0.118, 0.105, 0.034), c_sh, Vector3(46.0, -rad_to_deg(a2) + 90.0, 0.0), em_c, em_e, metal)
+		"tulip":
+			for i in range(6):
+				var a := float(i) * TAU / 6.0
+				var p_col := c_hi if i % 2 == 0 else c_main
+				_add_m7_sphere_scaled(head, Vector3(cos(a) * 0.072, 0.095, sin(a) * 0.072), 0.10, Vector3(0.82, 1.45, 0.44), p_col, Vector3(-12.0, -rad_to_deg(a) + 90.0, 0.0))
+			_add_m7_petal_box(piv, Vector3(-0.08, 0.15, 0.04), Vector3(0.08, 0.28, 0.03), Color("#5C9668"), Vector3(0, 20, 14))
+			_add_m7_petal_box(piv, Vector3(0.08, 0.15, -0.04), Vector3(0.08, 0.28, 0.03), Color("#5C9668"), Vector3(0, -20, -14))
+		"hyacinth":
+			var tiers := [[6, 0.00, 0.088], [5, 0.095, 0.070], [4, 0.185, 0.050]]
+			for td in tiers:
+				var cnt := int(td[0]); var ty := float(td[1]); var tr := float(td[2])
+				for i in range(cnt):
+					var a := float(i) * TAU / float(cnt) + ty * 4.0
+					_add_m7_petal_box(head, Vector3(cos(a) * tr, ty, sin(a) * tr), Vector3(0.072, 0.072, 0.078), c_main if i % 2 == 0 else c_hi, Vector3(32.0, -rad_to_deg(a) + 90.0, 0.0))
+			_add_m7_sphere_scaled(head, Vector3(0.0, 0.24, 0.0), 0.052, Vector3.ONE, c_hi)
+		"cosmos":
+			_add_m7_sphere_scaled(head, Vector3(0.0, 0.04, 0.0), 0.062, Vector3(1.0, 0.72, 1.0), Color("#E6B84C"))
+			for i in range(8):
+				var a := float(i) * TAU / 8.0
+				_add_m7_petal_box(head, Vector3(cos(a) * 0.115, 0.045, sin(a) * 0.115), Vector3(0.145, 0.024, 0.064), c_main if i % 2 == 0 else c_hi, Vector3(0.0, -rad_to_deg(a), 8.0))
+		"lily":
+			head.rotation_degrees.x = 18.0
+			_add_m7_cyl(head, Vector3(0.0, 0.05, 0.0), 0.095, 0.032, 0.12, c_sh)
+			for i in range(6):
+				var a := float(i) * TAU / 6.0
+				_add_m7_petal_box(head, Vector3(cos(a) * 0.115, 0.09, sin(a) * 0.115), Vector3(0.145, 0.024, 0.072), c_main if i % 2 == 0 else c_hi, Vector3(0.0, -rad_to_deg(a), -30.0))
+			for s_i in range(3):
+				var sa := float(s_i) * TAU / 3.0
+				_add_m7_petal_box(head, Vector3(cos(sa) * 0.035, 0.15, sin(sa) * 0.035), Vector3(0.028, 0.055, 0.028), Color("#C45C54"))
+		"windflower":
+			_add_m7_cyl(head, Vector3(0.0, 0.045, 0.0), 0.058, 0.058, 0.036, Color("#3A262A")) # Zero pure black plum-charcoal stamen ring
+			_add_m7_sphere_scaled(head, Vector3(0.0, 0.065, 0.0), 0.032, Vector3.ONE, Color("#98CE7C"))
+			for i in range(5):
+				var a := float(i) * TAU / 5.0
+				_add_m7_sphere_scaled(head, Vector3(cos(a) * 0.105, 0.042, sin(a) * 0.105), 0.095, Vector3(1.15, 0.28, 1.20), c_main if i % 2 == 0 else c_hi, Vector3(0.0, -rad_to_deg(a), 14.0))
+		"pansy":
+			head.rotation_degrees.x = 26.0
+			_add_m7_sphere_scaled(head, Vector3(-0.065, 0.105, -0.02), 0.092, Vector3(1.0, 1.0, 0.26), c_main)
+			_add_m7_sphere_scaled(head, Vector3(0.065, 0.105, -0.02), 0.092, Vector3(1.0, 1.0, 0.26), c_main)
+			_add_m7_sphere_scaled(head, Vector3(-0.088, 0.035, 0.015), 0.082, Vector3(1.0, 0.92, 0.26), c_sh)
+			_add_m7_sphere_scaled(head, Vector3(0.088, 0.035, 0.015), 0.082, Vector3(1.0, 0.92, 0.26), c_sh)
+			_add_m7_sphere_scaled(head, Vector3(0.0, -0.028, 0.028), 0.105, Vector3(1.22, 0.95, 0.26), c_hi)
+			_add_m7_sphere_scaled(head, Vector3(0.0, 0.032, 0.046), 0.036, Vector3.ONE, Color("#F8D466"))
+		"mum":
+			_add_m7_sphere_scaled(head, Vector3(0.0, 0.065, 0.0), 0.105, Vector3(1.05, 0.92, 1.05), c_sh)
+			var rings := [[8, 0.03, 0.105, 52.0], [7, 0.085, 0.088, 30.0], [5, 0.135, 0.052, 12.0]]
+			for r_d in rings:
+				var cnt := int(r_d[0]); var ry := float(r_d[1]); var rr := float(r_d[2]); var tilt := float(r_d[3])
+				for i in range(cnt):
+					var a := float(i) * TAU / float(cnt) + ry * 9.0
+					_add_m7_petal_box(head, Vector3(cos(a) * rr, ry, sin(a) * rr), Vector3(0.048, 0.085, 0.038), c_main if i % 2 == 0 else c_hi, Vector3(tilt, -rad_to_deg(a) + 90.0, 0.0))
+
+
+static func _build_m7_seed_or_start(root: Node3D, item_id: String, idef: Dictionary) -> void:
+	if item_id.begins_with("start_"):
+		# Potted nursery crop seedling with unmistakable produce badge!
+		_add_m7_cyl(root, Vector3(0.0, 0.09, 0.0), 0.18, 0.14, 0.18, Color("#8E5E3E"), Vector3.ZERO, 10)
+		_add_m7_cyl(root, Vector3(0.0, 0.175, 0.0), 0.16, 0.16, 0.02, Color("#4E3729"), Vector3.ZERO, 10)
+		_add_m7_cyl(root, Vector3(0.0, 0.28, 0.0), 0.025, 0.03, 0.20, Color("#56964E"))
+		_add_m7_petal_box(root, Vector3(-0.10, 0.34, 0.0), Vector3(0.16, 0.035, 0.09), Color("#6CB45A"), Vector3(0, 0, 24))
+		_add_m7_petal_box(root, Vector3(0.10, 0.34, 0.0), Vector3(0.16, 0.035, 0.09), Color("#6CB45A"), Vector3(0, 0, -24))
+		var accent := Color.html(String(idef.get("color", "#DF5248")))
+		_add_m7_sphere_scaled(root, Vector3(0.0, 0.42, 0.0), 0.068, Vector3.ONE, accent)
+		return
+	# Flower seed paper packet with species color emblem
+	var col_s := String(idef.get("flower_color", "red"))
+	var pal := _m7_flower_palette(col_s)
+	_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.36, 0.46, 0.08), Color("#F5ECD8"))
+	_add_m7_petal_box(root, Vector3(0.0, 0.44, 0.0), Vector3(0.37, 0.06, 0.09), pal[0])
+	_add_m7_sphere_scaled(root, Vector3(0.0, 0.24, 0.045), 0.10, Vector3(1.0, 1.0, 0.35), pal[0])
+	_add_m7_sphere_scaled(root, Vector3(0.0, 0.24, 0.058), 0.042, Vector3.ONE, Color("#F6D458"))
+
+
+static func build_planted_crop_node(crop_type: String, stage: int, yield_count: int, is_watered: bool, produce_id: String = "") -> Node3D:
+	## Carbon §2.2: 6 crops across 4 growth stages + dry/wet soil mound + sparkling water droplets + EXACT 1/2/3 visible yields!
+	var root := Node3D.new()
+	root.name = "PlantedCrop_%s" % crop_type
+	var soil_bot := Color("#4E3729") if is_watered else Color("#7E5E46")
+	var soil_top := Color("#5C4232") if is_watered else Color("#8E6C52")
+	var m_bot := _add_m7_petal_box(root, Vector3(0.0, 0.03, 0.0), Vector3(0.86, 0.06, 0.86), soil_bot)
+	var m_top := _add_m7_petal_box(root, Vector3(0.0, 0.075, 0.0), Vector3(0.72, 0.05, 0.72), soil_top)
+	if is_watered:
+		(m_bot.material_override as StandardMaterial3D).roughness = 0.44
+		(m_top.material_override as StandardMaterial3D).roughness = 0.44
+
+	var stg := clampi(stage, 0, 3)
+	var yld := clampi(yield_count, 1, 3)
+	var leaf_h := 0.22 if stg == 0 else (0.48 if stg == 1 else (0.64 if stg == 2 else 0.78))
+
+	if stg == 0:
+		_add_m7_petal_box(root, Vector3(-0.08, 0.15, 0.0), Vector3(0.14, 0.035, 0.08), Color("#80C46C"), Vector3(0, 12, 26))
+		_add_m7_petal_box(root, Vector3(0.08, 0.15, 0.0), Vector3(0.14, 0.035, 0.08), Color("#80C46C"), Vector3(0, -12, -26))
+	else:
+		match crop_type:
+			"wheat":
+				var cnt := 4 if stg == 1 else (5 if stg == 2 else (3 if yld == 1 else (5 if yld == 2 else 8)))
+				var stalk_c := Color("#66A854") if stg == 1 else (Color("#B8CC68") if stg == 2 else Color("#D8B258"))
+				for i in range(cnt):
+					var ang := float(i) * TAU / float(cnt)
+					var rad := 0.0 if (i == 0 and cnt <= 3) else 0.18
+					var px := cos(ang) * rad; var pz := sin(ang) * rad
+					var h_w := 0.46 if stg == 1 else (0.62 if stg == 2 else 0.76)
+					_add_m7_cyl(root, Vector3(px, 0.10 + h_w * 0.5, pz), 0.022, 0.026, h_w, stalk_c)
+					if stg >= 2:
+						_add_m7_sphere_scaled(root, Vector3(px + cos(ang) * 0.04, 0.12 + h_w, pz + sin(ang) * 0.04), 0.068, Vector3(0.65, 1.85, 0.65), Color("#EAC465") if stg == 3 else Color("#C8D872"), Vector3(18.0, -rad_to_deg(ang), 0.0))
+			"tomato":
+				# Wooden trellis + climbing vines
+				_add_m7_cyl(root, Vector3(-0.18, 0.50, -0.06), 0.025, 0.028, 0.86, Color("#8E623E"), Vector3(0, 0, -10))
+				_add_m7_cyl(root, Vector3(0.18, 0.50, -0.06), 0.025, 0.028, 0.86, Color("#8E623E"), Vector3(0, 0, 10))
+				_add_m7_sphere_scaled(root, Vector3(0.0, 0.48, 0.0), 0.24, Vector3(1.15, 1.45, 0.92), Color("#4E8C48"))
+				if stg == 2:
+					for fp in [Vector3(-0.14, 0.46, 0.16), Vector3(0.14, 0.58, 0.14), Vector3(0.0, 0.68, 0.12)]:
+						_add_m7_sphere_scaled(root, fp, 0.048, Vector3.ONE, Color("#FCE068"))
+				elif stg == 3:
+					var t_pts := [Vector3(0.02, 0.46, 0.17), Vector3(-0.15, 0.40, 0.16), Vector3(0.15, 0.58, 0.15)]
+					for ti in range(yld):
+						var tp: Vector3 = t_pts[ti]
+						_add_m7_sphere_scaled(root, tp, 0.105, Vector3.ONE, Color("#DF5248"))
+						_add_m7_petal_box(root, tp + Vector3(0, 0.10, 0), Vector3(0.07, 0.025, 0.07), Color("#4C8E46"))
+			"potato":
+				_add_m7_sphere_scaled(root, Vector3(0.0, 0.30, 0.0), 0.24, Vector3(1.25, 0.88, 1.18), Color("#4E8A48"))
+				if stg == 2:
+					_add_m7_sphere_scaled(root, Vector3(-0.08, 0.48, 0.06), 0.052, Vector3.ONE, Color("#F0EAF6"))
+					_add_m7_sphere_scaled(root, Vector3(0.10, 0.46, -0.04), 0.052, Vector3.ONE, Color("#F0EAF6"))
+				elif stg == 3:
+					var p_pts := [Vector3(0.0, 0.13, 0.22), Vector3(-0.20, 0.13, 0.14), Vector3(0.20, 0.13, 0.12)]
+					for pi in range(yld):
+						_add_m7_sphere_scaled(root, p_pts[pi], 0.12, Vector3(1.18, 0.78, 0.92), Color("#CFA05E"))
+			"carrot":
+				var c_pts := [Vector3(0.0, 0.11, 0.04), Vector3(-0.16, 0.11, 0.08), Vector3(0.16, 0.11, -0.06)]
+				var cnt_c := 1 if stg < 3 else yld
+				for ci in range(cnt_c):
+					var cp: Vector3 = c_pts[ci]
+					_add_m7_sphere_scaled(root, cp + Vector3(0, 0.22, 0), 0.14, Vector3(1.0, 1.15, 1.0), Color("#58A44E"))
+					if stg == 3:
+						_add_m7_cyl(root, cp + Vector3(0, 0.04, 0), 0.070, 0.042, 0.14, Color("#EE8438"))
+			"sugarcane":
+				var s_pts := [Vector3(0.0, 0.0, 0.0), Vector3(-0.16, 0.0, 0.08), Vector3(0.16, 0.0, -0.06)]
+				var cnt_s := 1 if stg < 3 else yld
+				var cane_h := 0.58 if stg == 1 else (0.82 if stg == 2 else 1.04)
+				for si in range(cnt_s):
+					var sp_p: Vector3 = s_pts[si]
+					var ch := cane_h - float(si) * 0.10
+					_add_m7_cyl(root, sp_p + Vector3(0, 0.08 + ch * 0.5, 0), 0.042, 0.048, ch, Color("#78AE56"))
+					for nj in range(3):
+						_add_m7_cyl(root, sp_p + Vector3(0, 0.26 + float(nj) * 0.24, 0), 0.048, 0.048, 0.024, Color("#E4ECC8"))
+					_add_m7_petal_box(root, sp_p + Vector3(-0.12, 0.08 + ch, 0.0), Vector3(0.24, 0.03, 0.07), Color("#62A84C"), Vector3(0, 0, 28))
+					_add_m7_petal_box(root, sp_p + Vector3(0.12, 0.08 + ch, 0.0), Vector3(0.24, 0.03, 0.07), Color("#62A84C"), Vector3(0, 0, -28))
+			"pumpkin":
+				_add_m7_sphere_scaled(root, Vector3(0.0, 0.18, 0.0), 0.28, Vector3(1.35, 0.42, 1.30), Color("#488444"))
+				if stg == 2:
+					_add_m7_sphere_scaled(root, Vector3(-0.14, 0.24, 0.12), 0.075, Vector3(1.0, 0.7, 1.0), Color("#F6C844"))
+					_add_m7_sphere_scaled(root, Vector3(0.14, 0.24, -0.08), 0.075, Vector3(1.0, 0.7, 1.0), Color("#F6C844"))
+				elif stg == 3:
+					var pk_col := Color("#EB8434")
+					if produce_id == "crop_pumpkin_yellow": pk_col = Color("#ECC248")
+					elif produce_id == "crop_pumpkin_white": pk_col = Color("#F4EFE2")
+					elif produce_id == "crop_pumpkin_green": pk_col = Color("#4D8854")
+					var pk_pts := [[Vector3(0.0, 0.22, 0.04), 0.19], [Vector3(-0.20, 0.19, 0.14), 0.145], [Vector3(0.20, 0.18, -0.08), 0.135]]
+					for pki in range(yld):
+						var pp: Vector3 = pk_pts[pki][0]
+						var pr: float = float(pk_pts[pki][1])
+						_build_ribbed_pumpkin(root, pp, pr, pk_col)
+
+	if is_watered:
+		# 3 sparkling water droplets signaling watered status cleanly!
+		var drops := [Vector3(-0.16, leaf_h * 0.56, 0.15), Vector3(0.18, leaf_h * 0.68, -0.08), Vector3(0.03, leaf_h * 0.42, 0.20)]
+		for dp in drops:
+			_add_m7_sphere_scaled(root, dp, 0.032, Vector3.ONE, Color("#DCF4FC"), Vector3.ZERO, Color("#B8E8FA"), 0.34)
+	return root
+
+
+static func _build_ribbed_pumpkin(root: Node3D, pos: Vector3, rad: float, col: Color) -> void:
+	for i in range(3):
+		_add_m7_sphere_scaled(root, pos, rad, Vector3(1.08, 0.82, 0.76), col, Vector3(0.0, float(i) * 60.0, 0.0))
+	_add_m7_cyl(root, pos + Vector3(0.0, rad * 0.85, 0.0), 0.025, 0.042, rad * 0.45, Color("#6E5238"), Vector3(12.0, 0.0, 8.0))
+
+
+static func _build_harvested_crop(root: Node3D, item_id: String) -> void:
+	match item_id:
+		"crop_wheat":
+			for i in range(5):
+				var ox := (float(i) - 2.0) * 0.065
+				_add_m7_cyl(root, Vector3(ox, 0.26, 0.0), 0.025, 0.028, 0.48, Color("#D8B258"), Vector3(0, 0, ox * 48.0))
+				_add_m7_sphere_scaled(root, Vector3(ox * 1.25, 0.52, 0.0), 0.055, Vector3(0.7, 1.8, 0.7), Color("#EAC465"))
+			_add_m7_cyl(root, Vector3(0.0, 0.22, 0.0), 0.14, 0.14, 0.06, Color("#C47254"))
+		"crop_tomato":
+			_add_m7_sphere_scaled(root, Vector3(-0.12, 0.20, 0.0), 0.17, Vector3.ONE, Color("#DF5248"))
+			_add_m7_sphere_scaled(root, Vector3(0.14, 0.18, 0.06), 0.15, Vector3.ONE, Color("#E86054"))
+			_add_m7_petal_box(root, Vector3(-0.12, 0.37, 0.0), Vector3(0.10, 0.03, 0.10), Color("#4C8E46"))
+			_add_m7_petal_box(root, Vector3(0.14, 0.33, 0.06), Vector3(0.09, 0.03, 0.09), Color("#4C8E46"))
+		"crop_potato":
+			_add_m7_sphere_scaled(root, Vector3(-0.10, 0.16, 0.0), 0.16, Vector3(1.25, 0.82, 0.92), Color("#CFA05E"))
+			_add_m7_sphere_scaled(root, Vector3(0.14, 0.14, 0.08), 0.14, Vector3(1.18, 0.80, 0.90), Color("#C29252"))
+		"crop_carrot":
+			for ci in range(2):
+				var ox := -0.10 if ci == 0 else 0.10
+				_add_m7_cyl(root, Vector3(ox, 0.22, 0.0), 0.09, 0.025, 0.36, Color("#EE8438"), Vector3(0, 0, -14 if ci == 0 else 14))
+				_add_m7_sphere_scaled(root, Vector3(ox, 0.44, 0.0), 0.095, Vector3(1.1, 0.85, 1.0), Color("#58A44E"))
+		"crop_sugarcane":
+			for si in range(3):
+				var ox := (float(si) - 1.0) * 0.11
+				_add_m7_cyl(root, Vector3(ox, 0.28, 0.0), 0.048, 0.052, 0.54, Color("#78AE56"))
+				_add_m7_cyl(root, Vector3(ox, 0.28, 0.0), 0.054, 0.054, 0.03, Color("#E4ECC8"))
+		_:
+			var pk_col := Color("#EB8434")
+			if item_id == "crop_pumpkin_yellow": pk_col = Color("#ECC248")
+			elif item_id == "crop_pumpkin_white": pk_col = Color("#F4EFE2")
+			elif item_id == "crop_pumpkin_green": pk_col = Color("#4D8854")
+			_build_ribbed_pumpkin(root, Vector3(0.0, 0.22, 0.0), 0.24, pk_col)
+
+
+static func _build_food_prep_bag(root: Node3D, item_id: String) -> void:
+	var bag_col := Color("#F5EFE2") if item_id == "food_flour" else (Color("#FAF8F2") if item_id == "food_sugar" else Color("#C8925C"))
+	var band_col := Color("#D8A854") if item_id == "food_flour" else (Color("#78B8DC") if item_id == "food_sugar" else Color("#8E4E2E"))
+	_add_m7_petal_box(root, Vector3(0.0, 0.20, 0.0), Vector3(0.36, 0.38, 0.24), bag_col)
+	_add_m7_petal_box(root, Vector3(0.0, 0.42, 0.0), Vector3(0.28, 0.08, 0.16), bag_col)
+	_add_m7_petal_box(root, Vector3(0.0, 0.37, 0.0), Vector3(0.30, 0.045, 0.18), band_col)
+	_add_m7_petal_box(root, Vector3(0.0, 0.20, 0.125), Vector3(0.20, 0.14, 0.02), band_col)
+
+
+static func _build_cooked_dish(root: Node3D, item_id: String) -> void:
+	## Carbon §2.4: 13 sculptural plated dishes (zero flat decals, zero pure black!).
+	# Ceramic plate or cast-iron skillet base
+	var is_pot := item_id in ["dish_carrot_potage", "dish_seafood_ajillo", "dish_veggie_curry"]
+	var is_jar := item_id in ["dish_apple_jam", "dish_peach_jelly"]
+	if is_jar:
+		var fill_c := Color("#C95244") if item_id == "dish_apple_jam" else Color("#F6A4B0")
+		_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.16, 0.15, 0.32, fill_c, Vector3.ZERO, 12)
+		_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.17, 0.17, 0.06, Color("#EAC465"), Vector3.ZERO, 12)
+		_add_m7_petal_box(root, Vector3(0.0, 0.18, 0.155), Vector3(0.14, 0.10, 0.02), Color("#FAF4E6"))
+		return
+	if is_pot:
+		var pot_c := Color("#3E424E") if item_id == "dish_seafood_ajillo" else (Color("#B8644A") if item_id == "dish_carrot_potage" else Color("#FAF6EE"))
+		_add_m7_cyl(root, Vector3(0.0, 0.10, 0.0), 0.25, 0.21, 0.18, pot_c, Vector3.ZERO, 14)
+		_add_m7_petal_box(root, Vector3(-0.27, 0.14, 0.0), Vector3(0.08, 0.04, 0.10), Color("#EAC465"))
+		_add_m7_petal_box(root, Vector3(0.27, 0.14, 0.0), Vector3(0.08, 0.04, 0.10), Color("#EAC465"))
+	else:
+		_add_m7_cyl(root, Vector3(0.0, 0.03, 0.0), 0.28, 0.22, 0.055, Color("#FAF6EE"), Vector3.ZERO, 14)
+		_add_m7_cyl(root, Vector3(0.0, 0.055, 0.0), 0.24, 0.24, 0.012, Color("#6888B8"), Vector3.ZERO, 14)
+
+	match item_id:
+		"dish_tomato_pasta":
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.12, 0.0), 0.19, Vector3(1.0, 0.65, 1.0), Color("#F2CC68"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.18, 0.0), 0.12, Vector3(1.0, 0.55, 1.0), Color("#D44E42"))
+			_add_m7_petal_box(root, Vector3(0.04, 0.25, 0.03), Vector3(0.09, 0.025, 0.06), Color("#58A452"), Vector3(0, 24, 15))
+		"dish_carrot_potage":
+			_add_m7_cyl(root, Vector3(0.0, 0.175, 0.0), 0.22, 0.22, 0.03, Color("#F29C38"), Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.0, 0.192, 0.0), 0.11, 0.11, 0.015, Color("#FFFBF0"), Vector3.ZERO, 12)
+			_add_m7_petal_box(root, Vector3(0.0, 0.205, 0.0), Vector3(0.05, 0.02, 0.05), Color("#58A452"))
+		"dish_baked_potato":
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.15, 0.0), 0.17, Vector3(1.25, 0.85, 0.92), Color("#B87E46"))
+			_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.11, 0.06, 0.11), Color("#FCE47C"))
+		"dish_pumpkin_pie", "dish_veggie_quiche":
+			var fill := Color("#E68A38") if item_id == "dish_pumpkin_pie" else Color("#F2D272")
+			_add_m7_cyl(root, Vector3(0.0, 0.10, 0.0), 0.23, 0.20, 0.11, Color("#E2AD64"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.15, 0.0), 0.20, 0.20, 0.03, fill, Vector3.ZERO, 12)
+			for gx in [-0.07, 0.07]:
+				_add_m7_petal_box(root, Vector3(gx, 0.175, 0.0), Vector3(0.03, 0.02, 0.34), Color("#ECA858"))
+				_add_m7_petal_box(root, Vector3(0.0, 0.175, gx), Vector3(0.34, 0.02, 0.03), Color("#ECA858"))
+		"dish_sugarcane_pancakes":
+			for li in range(3):
+				_add_m7_cyl(root, Vector3(0.0, 0.08 + float(li) * 0.065, 0.0), 0.17, 0.17, 0.055, Color("#E8AC5E"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.255, 0.0), 0.14, 0.14, 0.025, Color("#B4602C"), Vector3.ZERO, 12)
+			_add_m7_petal_box(root, Vector3(0.0, 0.285, 0.0), Vector3(0.08, 0.045, 0.08), Color("#FCE47C"))
+		"dish_fruit_tart":
+			_add_m7_cyl(root, Vector3(0.0, 0.10, 0.0), 0.22, 0.19, 0.10, Color("#E2AD64"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.15, 0.0), 0.19, 0.19, 0.03, Color("#FAF4E2"), Vector3.ZERO, 12)
+			_add_m7_sphere_scaled(root, Vector3(-0.08, 0.19, 0.04), 0.058, Vector3.ONE, Color("#D9534B"))
+			_add_m7_sphere_scaled(root, Vector3(0.08, 0.19, 0.04), 0.058, Vector3.ONE, Color("#F69EA8"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.19, -0.08), 0.058, Vector3.ONE, Color("#EE8A3A"))
+		"dish_veggie_curry":
+			_add_m7_sphere_scaled(root, Vector3(-0.08, 0.19, 0.0), 0.13, Vector3(0.95, 0.65, 1.15), Color("#FCF9F2"))
+			_add_m7_cyl(root, Vector3(0.06, 0.175, 0.0), 0.15, 0.15, 0.03, Color("#C97E32"), Vector3.ZERO, 12)
+			_add_m7_petal_box(root, Vector3(0.10, 0.205, 0.05), Vector3(0.06, 0.04, 0.06), Color("#EE8438"))
+		"dish_seafood_ajillo":
+			_add_m7_cyl(root, Vector3(0.0, 0.17, 0.0), 0.21, 0.21, 0.03, Color("#D8A648"), Vector3.ZERO, 12)
+			_add_m7_sphere_scaled(root, Vector3(-0.07, 0.20, 0.04), 0.07, Vector3(1.1, 0.55, 0.8), Color("#8AB4C2"))
+			_add_m7_sphere_scaled(root, Vector3(0.08, 0.20, -0.04), 0.07, Vector3(1.1, 0.55, 0.8), Color("#8AB4C2"))
+			_add_m7_sphere_scaled(root, Vector3(0.02, 0.21, 0.08), 0.055, Vector3.ONE, Color("#DF5248"))
+		_:
+			# dish_coconut_cookies & dish_coffee_shortbread
+			var ck_c := Color("#E8C48C") if item_id == "dish_coconut_cookies" else Color("#C48A54")
+			for ci in range(4):
+				var ca := float(ci) * TAU / 4.0
+				_add_m7_cyl(root, Vector3(cos(ca) * 0.09, 0.09 + float(ci % 2) * 0.04, sin(ca) * 0.09), 0.085, 0.085, 0.04, ck_c, Vector3.ZERO, 10)
+
+
+static func _build_gyroid_fragment(root: Node3D) -> void:
+	_add_m7_sphere_scaled(root, Vector3(0.0, 0.16, 0.0), 0.18, Vector3(1.15, 0.85, 0.75), Color("#C88A66"), Vector3(14, 18, 0))
+	_add_m7_petal_box(root, Vector3(-0.05, 0.18, 0.12), Vector3(0.045, 0.045, 0.04), Color("#332425"))
+	_add_m7_petal_box(root, Vector3(0.06, 0.17, 0.12), Vector3(0.045, 0.045, 0.04), Color("#332425"))
+
+
+static func _build_gyroid_sculpture(root: Node3D, item_id: String, variant_override: String = "") -> void:
+	## Carbon §2.3: 9 musical gyroids with standard 4-pivot rig (`BodyPivot`, `HeadCrownPivot`, `LeftArmPivot`, `RightArmPivot`) & #332425 face!
+	var main_c := Color("#DFB48C")
+	var hi_c := Color("#FAF0DC")
+	var crown_c := Color("#EAC465")
+	match item_id:
+		"gyroid_bubbloid": main_c = Color("#7EB8D4"); hi_c = Color("#CBE8F6"); crown_c = Color("#FAF6EE")
+		"gyroid_woodtok": main_c = Color("#689862"); hi_c = Color("#98C882"); crown_c = Color("#F29AB0")
+		"gyroid_marimba": main_c = Color("#E6BE5A"); hi_c = Color("#FCE494"); crown_c = Color("#C87454")
+		"gyroid_shaker": main_c = Color("#E6BE5A"); hi_c = Color("#FCE494"); crown_c = Color("#6EAE5A")
+		"gyroid_bassboom": main_c = Color("#C87454"); hi_c = Color("#E6A27C"); crown_c = Color("#F6EFE0")
+		"gyroid_ocarina": main_c = Color("#8EB89A"); hi_c = Color("#C4E0C8"); crown_c = Color("#5B886C")
+		"gyroid_chimebell": main_c = Color("#DFB48C"); hi_c = Color("#FAF0DC"); crown_c = Color("#EAC465")
+		"gyroid_springboing": main_c = Color("#C89EB8"); hi_c = Color("#EED8E6"); crown_c = Color("#FFF0B8")
+		"gyroid_beidou": main_c = Color("#78503C"); hi_c = Color("#38645E"); crown_c = Color("#EAC465")
+	if not variant_override.is_empty():
+		match variant_override.to_lower():
+			"mint", "sage", "celadon": main_c = Color("#88B89A")
+			"cream", "ivory", "pearl": main_c = Color("#EAE0CC")
+			"sky", "cobalt", "teal": main_c = Color("#6CA2C8")
+			"coral", "berry", "rose": main_c = Color("#D87872")
+			"walnut", "bronze", "rust": main_c = Color("#8C5840")
+
+	_add_m7_cyl(root, Vector3(0.0, 0.02, 0.0), 0.18, 0.19, 0.04, Color("#9E7458"), Vector3.ZERO, 12)
+	var body := Node3D.new()
+	body.name = "BodyPivot"
+	body.position = Vector3(0.0, 0.04, 0.0)
+	root.add_child(body)
+
+	var body_r := 0.165 if item_id == "gyroid_bassboom" else 0.135
+	_add_m7_cyl(body, Vector3(0.0, 0.22, 0.0), body_r * 0.92, body_r, 0.44, main_c, Vector3.ZERO, 12)
+	_add_m7_sphere_scaled(body, Vector3(0.0, 0.44, 0.0), body_r * 0.94, Vector3(1.0, 0.72, 1.0), hi_c)
+	# Warm plum-charcoal eyes & blowing mouth (#332425 — ZERO pure black!)
+	_add_m7_cyl(body, Vector3(-0.052, 0.34, body_r * 0.88), 0.025, 0.025, 0.04, Color("#332425"), Vector3(90, 0, 0), 8)
+	_add_m7_cyl(body, Vector3(0.052, 0.34, body_r * 0.88), 0.025, 0.025, 0.04, Color("#332425"), Vector3(90, 0, 0), 8)
+	_add_m7_cyl(body, Vector3(0.0, 0.25, body_r * 0.90), 0.032, 0.032, 0.05, Color("#332425"), Vector3(90, 0, 0), 8)
+
+	var crown := Node3D.new()
+	crown.name = "HeadCrownPivot"
+	crown.position = Vector3(0.0, 0.48, 0.0)
+	body.add_child(crown)
+	if item_id == "gyroid_beidou":
+		# Barista Beidou coffee-bean beret + round brass glasses + pine apron!
+		_add_m7_sphere_scaled(crown, Vector3(0.0, 0.05, 0.0), 0.14, Vector3(1.15, 0.55, 1.10), Color("#6E4432"))
+		_add_m7_petal_box(body, Vector3(0.0, 0.16, body_r * 0.86), Vector3(0.18, 0.22, 0.04), Color("#38645E"))
+		_add_m7_cyl(body, Vector3(-0.052, 0.34, body_r * 0.96), 0.042, 0.042, 0.016, crown_c, Vector3(90, 0, 0), 10, 0.4)
+		_add_m7_cyl(body, Vector3(0.052, 0.34, body_r * 0.96), 0.042, 0.042, 0.016, crown_c, Vector3(90, 0, 0), 10, 0.4)
+	elif item_id == "gyroid_bubbloid":
+		_add_m7_sphere_scaled(crown, Vector3(-0.04, 0.08, 0.0), 0.075, Vector3.ONE, crown_c)
+		_add_m7_sphere_scaled(crown, Vector3(0.06, 0.13, 0.0), 0.052, Vector3.ONE, hi_c)
+	elif item_id == "gyroid_chimebell":
+		_add_m7_cyl(crown, Vector3(0.0, 0.08, 0.0), 0.04, 0.13, 0.16, crown_c, Vector3.ZERO, 10, 0.4)
+	elif item_id == "gyroid_ocarina":
+		_add_m7_cyl(crown, Vector3(0.0, 0.09, 0.0), 0.06, 0.075, 0.18, crown_c, Vector3(0, 0, 14), 10)
+	else:
+		_add_m7_cyl(crown, Vector3(0.0, 0.06, 0.0), 0.11, 0.12, 0.10, crown_c, Vector3.ZERO, 10)
+
+	for side_i in [-1, 1]:
+		var arm := Node3D.new()
+		arm.name = "LeftArmPivot" if side_i < 0 else "RightArmPivot"
+		arm.position = Vector3(float(side_i) * (body_r + 0.03), 0.28, 0.02)
+		body.add_child(arm)
+		_add_m7_cyl(arm, Vector3(float(side_i) * 0.05, 0.0, 0.0), 0.035, 0.04, 0.14, main_c, Vector3(0, 0, float(side_i) * 52.0))
+
+
+static func _attach_coffee_steam_quads(parent: Node3D, pos: Vector3, sc: float = 1.0) -> void:
+	var sh := load("res://shaders/coffee_steam.gdshader") as Shader
+	if sh == null:
+		return
+	var mat := ShaderMaterial.new()
+	mat.shader = sh
+	var qm := QuadMesh.new()
+	qm.size = Vector2(0.24 * sc, 0.40 * sc)
+	for i in range(2):
+		var mi := MeshInstance3D.new()
+		mi.mesh = qm
+		mi.position = pos
+		mi.rotation_degrees.y = 45.0 if i == 0 else -45.0
+		mi.material_override = mat
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		parent.add_child(mi)
+
+
+static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: ValleyCatalog = null) -> void:
+	## Carbon §3.2 & §3.5: Cafe brews, takeout cup, 4 patron reward furniture, and 6 interior bar sculptures!
+	match item_id:
+		"cafe_takeout_coffee":
+			_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.12, 0.09, 0.32, Color("#FAF4E6"), Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.112, 0.102, 0.12, Color("#8FD6A0"), Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.0, 0.35, 0.0), 0.13, 0.13, 0.045, Color("#5E4438"), Vector3.ZERO, 12)
+		"cafe_blend_tide", "cafe_oat_latte", "cafe_citrus_brew", "cafe_cane_mocha", "furn_bone_china_cup":
+			var cup_c := Color("#FAF6EE")
+			var rim_c := Color("#EAC465")
+			var liq_c := Color("#4E2F2A")
+			if item_id == "cafe_blend_tide":
+				cup_c = Color("#EEF4F8"); rim_c = Color("#4C7A9C"); liq_c = Color("#462A26")
+			elif item_id == "cafe_oat_latte":
+				cup_c = Color("#F0E0C8"); rim_c = Color("#C49668"); liq_c = Color("#D8B894")
+			elif item_id == "cafe_citrus_brew":
+				cup_c = Color("#FFF4DA"); rim_c = Color("#E8963A"); liq_c = Color("#E49242")
+			elif item_id == "cafe_cane_mocha":
+				cup_c = Color("#D89E82"); rim_c = Color("#7A4A36"); liq_c = Color("#7C4834")
+			_add_m7_cyl(root, Vector3(0.0, 0.025, 0.0), 0.22, 0.16, 0.04, cup_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.13, 0.10, 0.20, cup_c, Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.22, 0.0), 0.115, 0.115, 0.02, liq_c, Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.0, 0.232, 0.0), 0.132, 0.132, 0.014, rim_c, Vector3.ZERO, 12, 0.4)
+			if item_id == "cafe_citrus_brew":
+				_add_m7_cyl(root, Vector3(-0.08, 0.245, 0.05), 0.055, 0.055, 0.018, Color("#F2A842"), Vector3(24, 0, -28), 10)
+			elif item_id == "cafe_cane_mocha":
+				_add_m7_sphere_scaled(root, Vector3(0.0, 0.245, 0.0), 0.068, Vector3(1.1, 0.55, 1.1), Color("#FAF4E6"))
+			_add_m7_petal_box(root, Vector3(0.14, 0.14, 0.0), Vector3(0.07, 0.11, 0.03), cup_c)
+			_attach_coffee_steam_quads(root, Vector3(0.0, 0.42, 0.0), 0.95)
+		"furn_coffee_beans":
+			_add_m7_cyl(root, Vector3(0.0, 0.19, 0.0), 0.15, 0.15, 0.34, Color("#6A4230"), Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.0, 0.37, 0.0), 0.155, 0.155, 0.05, Color("#C48A54"), Vector3.ZERO, 12)
+			_add_m7_petal_box(root, Vector3(0.0, 0.19, 0.152), Vector3(0.16, 0.12, 0.02), Color("#FAF4E6"))
+		"furn_coffee_plant":
+			_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.22, 0.17, 0.32, Color("#C47254"), Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.0, 0.48, 0.0), 0.045, 0.055, 0.48, Color("#6E4A34"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.78, 0.0), 0.30, Vector3(1.1, 0.95, 1.1), Color("#3D7648"))
+			for bi in range(4):
+				var ba := float(bi) * TAU / 4.0
+				_add_m7_sphere_scaled(root, Vector3(cos(ba) * 0.22, 0.76, sin(ba) * 0.22), 0.045, Vector3.ONE, Color("#D84A42"))
+		"furn_siphon_brewer", "furn_cafe_siphon_rig":
+			_add_m7_petal_box(root, Vector3(0.0, 0.04, 0.0), Vector3(0.46, 0.08, 0.26), Color("#5A3B2C"))
+			for sx in [-0.14, 0.14]:
+				_add_m7_cyl(root, Vector3(sx, 0.28, -0.06), 0.022, 0.022, 0.44, Color("#EAC465"), Vector3.ZERO, 8, 0.42)
+				_add_m7_sphere_scaled(root, Vector3(sx, 0.18, 0.02), 0.095, Vector3.ONE, Color("#5A322A"))
+				_add_m7_sphere_scaled(root, Vector3(sx, 0.39, 0.02), 0.088, Vector3.ONE, Color("#CBE8F6"))
+				_add_m7_sphere_scaled(root, Vector3(sx, 0.09, 0.02), 0.032, Vector3.ONE, Color("#FFAD4E"), Vector3.ZERO, Color("#FFAD4E"), 0.55)
+		"furn_cafe_curved_counter":
+			_add_m7_petal_box(root, Vector3(0.0, 0.50, 0.0), Vector3(4.6, 0.98, 0.88), Color("#6E4834"))
+			_add_m7_petal_box(root, Vector3(0.0, 1.02, 0.03), Vector3(4.76, 0.09, 1.02), Color("#4E3226"))
+			_add_m7_petal_box(root, Vector3(-2.15, 0.50, -0.58), Vector3(0.88, 0.98, 1.25), Color("#6E4834"))
+			_add_m7_petal_box(root, Vector3(-2.15, 1.02, -0.58), Vector3(1.02, 0.09, 1.35), Color("#4E3226"))
+			_add_m7_cyl(root, Vector3(0.0, 0.16, 0.50), 0.028, 0.028, 4.4, Color("#EAC465"), Vector3(0, 0, 90), 8, 0.42)
+			for si in range(14):
+				var sx := -2.0 + float(si) * 0.30
+				_add_m7_petal_box(root, Vector3(sx, 0.52, 0.45), Vector3(0.08, 0.86, 0.04), Color("#946244"))
+			# Freshly brewed steaming cup waiting on center counter!
+			var cup_n := Node3D.new()
+			cup_n.position = Vector3(0.12, 1.06, 0.10)
+			_build_cafe_item_or_prop(cup_n, "cafe_blend_tide", catalog)
+			root.add_child(cup_n)
+		"furn_cafe_vintage_grinder":
+			_add_m7_petal_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.24, 0.26, 0.24), Color("#A64446"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.31, 0.0), 0.11, Vector3(1.0, 0.75, 1.0), Color("#EAC465"), Vector3.ZERO, Color(0, 0, 0, 0), 0.0, 0.42)
+			_add_m7_cyl(root, Vector3(0.14, 0.16, 0.0), 0.14, 0.14, 0.03, Color("#3A3538"), Vector3(0, 0, 90), 12)
+		"furn_cafe_barstool":
+			_add_m7_cyl(root, Vector3(0.0, 0.68, 0.0), 0.21, 0.21, 0.09, Color("#38645E"), Vector3.ZERO, 12)
+			_add_m7_cyl(root, Vector3(0.0, 0.24, 0.0), 0.17, 0.17, 0.03, Color("#EAC465"), Vector3.ZERO, 12, 0.42)
+			for lx in [-0.14, 0.14]:
+				for lz in [-0.14, 0.14]:
+					_add_m7_cyl(root, Vector3(lx, 0.34, lz), 0.026, 0.032, 0.66, Color("#4E3226"))
+		"furn_cafe_back_shelf":
+			_add_m7_petal_box(root, Vector3(0.0, 1.18, 0.0), Vector3(3.10, 2.30, 0.36), Color("#4E3226"))
+			var mug_cols := [Color("#F08A5D"), Color("#8FD6A0"), Color("#F8D466"), Color("#7EB8D4")]
+			for row_i in range(3):
+				var sy := 0.56 + float(row_i) * 0.62
+				_add_m7_petal_box(root, Vector3(0.0, sy, 0.04), Vector3(2.90, 0.06, 0.34), Color("#78503C"))
+				for mi in range(5):
+					var mx := -1.10 + float(mi) * 0.55
+					_add_m7_cyl(root, Vector3(mx, sy + 0.13, 0.06), 0.09, 0.08, 0.18, mug_cols[(mi + row_i) % mug_cols.size()])
+		"furn_cafe_pendant_trio":
+			for px in [-1.52, 1.52]:
+				_add_m7_cyl(root, Vector3(px, 3.65, -0.18), 0.018, 0.018, 0.9, Color("#EAC465"), Vector3.ZERO, 8, 0.42)
+				_add_m7_cyl(root, Vector3(px, 3.22, -0.18), 0.08, 0.24, 0.18, Color("#FFCA68"), Vector3.ZERO, 12)
+				var pl := OmniLight3D.new()
+				pl.position = Vector3(px, 2.95, -0.10)
+				pl.light_color = Color("#FFB454"); pl.light_energy = 0.52; pl.omni_range = 4.2; pl.omni_attenuation = 1.7
+				root.add_child(pl)

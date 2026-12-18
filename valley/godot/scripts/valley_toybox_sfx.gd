@@ -482,3 +482,78 @@ static func play_acoustic_guitar_note(freq_hz: float, dur_sec: float, is_bass_th
 	pl.pitch_scale = 1.0
 	pl.volume_db = -17.5 if is_bass_thumb else -16.0
 	pl.play()
+
+
+static func play_gyroid_percussion(timbre: String, hz: float, ctx: Node) -> void:
+	## M7 Procedural Musical Gyroid Ensemble Synthesizer (9 distinct warm pixel timbres).
+	if ctx == null or not ctx.is_inside_tree() or not UI._is_audio_enabled(ctx):
+		return
+	var clean_t := timbre.strip_edges().to_lower()
+	var f0 := clampf(hz, 70.0, 1800.0)
+	var key := "gyr_%s_%d" % [clean_t, int(roundf(f0))]
+	UI.ensure_audio_buses()
+	if not _wav_cache.has(key):
+		var dur := 0.16
+		match clean_t:
+			"bass_drum": dur = 0.22
+			"brass_bell": dur = 0.34
+			"ocarina_hoot", "siphon_coo": dur = 0.26
+			"spring_boing": dur = 0.28
+			"shaker": dur = 0.09
+			"woodblock": dur = 0.11
+			"marimba": dur = 0.22
+		var n := int(float(SAMPLE_RATE) * dur)
+		var inv_sr := 1.0 / float(SAMPLE_RATE)
+		var buf := PackedFloat32Array()
+		buf.resize(n)
+		var ph := 0.0
+		var lp := 0.0
+		for i in range(n):
+			var t := float(i) * inv_sr
+			var wn := _noise_at(i + int(f0))
+			var atk := minf(1.0, t / 0.004)
+			var rel := clampf((dur - t) / 0.014, 0.0, 1.0)
+			var s := 0.0
+			match clean_t:
+				"bubble_pop":
+					var fb := lerpf(f0 * 0.72, f0 * 1.48, clampf(t / 0.095, 0.0, 1.0))
+					ph += TAU * fb * inv_sr
+					s = sin(ph) * exp(-t * 24.0) * 0.36
+				"woodblock":
+					s = (sin(TAU * f0 * t) * 0.70 + sin(TAU * f0 * 2.42 * t) * 0.28) * exp(-t * 48.0) * 0.38
+				"marimba":
+					s = (sin(TAU * f0 * t) * 0.80 + sin(TAU * f0 * 4.0 * t) * 0.16 * exp(-t * 16.0)) * exp(-t * 14.0) * 0.34
+				"shaker":
+					lp = lp + 0.32 * (wn - lp)
+					s = (wn - lp) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.32
+				"bass_drum":
+					var fd := lerpf(f0 * 1.55, f0 * 0.58, clampf(t / 0.12, 0.0, 1.0))
+					ph += TAU * fd * inv_sr
+					s = sin(ph) * exp(-t * 14.5) * 0.44
+				"ocarina_hoot":
+					var vib := 1.0 + sin(TAU * 5.8 * t) * 0.018
+					ph += TAU * f0 * vib * inv_sr
+					s = (sin(ph) * 0.82 + sin(ph * 2.0) * 0.10) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.30
+				"brass_bell":
+					s = (sin(TAU * f0 * t) * 0.65 + sin(TAU * f0 * 2.756 * t) * 0.25 + sin(TAU * f0 * 5.4 * t) * 0.10) * exp(-t * 8.5) * 0.26
+				"spring_boing":
+					var fs := f0 * (1.0 + 0.34 * sin(TAU * 18.0 * t) * exp(-t * 6.0))
+					ph += TAU * fs * inv_sr
+					s = (sin(ph) * 0.78 + sin(ph * 2.0) * 0.18) * exp(-t * 8.0) * 0.34
+				"siphon_coo":
+					var fc := lerpf(f0 * 0.92, f0 * 1.06, sin(clampf(t / dur, 0.0, 1.0) * PI))
+					ph += TAU * fc * inv_sr
+					lp = lp + 0.14 * (wn - lp)
+					s = (sin(ph) * 0.72 + lp * 0.30) * sin(clampf(t / dur, 0.0, 1.0) * PI) * 0.30
+				_:
+					s = sin(TAU * f0 * t) * exp(-t * 20.0) * 0.30
+			buf[i] = clampf(s * atk * rel, -0.88, 0.88)
+		_wav_cache[key] = _pack_pcm(buf)
+	var pl: AudioStreamPlayer = _acquire_player(ctx.get_tree().root)
+	if pl == null:
+		return
+	pl.bus = "SFX"
+	pl.stream = _wav_cache[key]
+	pl.pitch_scale = 1.0
+	pl.volume_db = -18.5
+	pl.play()

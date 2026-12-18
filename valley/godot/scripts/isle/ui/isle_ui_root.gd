@@ -34,6 +34,8 @@ const IsleTailorModalScript = preload("res://scripts/isle/ui/isle_tailor_modal.g
 const IsleDesignModalScript = preload("res://scripts/isle/ui/isle_design_modal.gd")
 const IsleVisitorModalScript = preload("res://scripts/isle/ui/isle_visitor_modal.gd")
 const IsleConcertModalScript = preload("res://scripts/isle/ui/isle_concert_modal.gd")
+const IsleTerraformingBarScript = preload("res://scripts/isle/ui/isle_terraforming_bar.gd")
+const IsleCafeModalScript = preload("res://scripts/isle/ui/isle_cafe_modal.gd")
 
 signal interact_requested()
 signal world_context_action_selected(action: Dictionary)
@@ -112,6 +114,12 @@ signal concert_request_live_requested(req_mode: String, arg: String)
 signal concert_finish_live_requested()
 signal concert_register_record_requested(pocket_slot: int)
 signal concert_play_jukebox_requested(song_id: String)
+signal terraform_mode_selected(mode_id: String)
+signal terraform_path_selected(path_kind: int, design_slot: int)
+signal terraform_apply_requested()
+signal terraform_exit_requested()
+signal cafe_order_dine_in_requested(brew_id: String, cool_choice: String)
+signal cafe_order_takeout_requested(brew_id: String)
 
 var hud: IsleHudScript
 var context_menu: IsleContextMenuScript
@@ -141,6 +149,8 @@ var tailor_modal: IsleTailorModalScript
 var design_modal: IsleDesignModalScript
 var visitor_modal: IsleVisitorModalScript
 var concert_modal: IsleConcertModalScript
+var terraforming_bar: IsleTerraformingBarScript
+var cafe_modal: IsleCafeModalScript
 
 var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
@@ -160,7 +170,7 @@ func _sync_viewport_sizes() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_last_vp_size = vs
-	for c in [hud, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal]:
+	for c in [hud, terraforming_bar, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -183,6 +193,10 @@ func _ensure_built() -> void:
 	hud = IsleHudScript.new()
 	hud.name = "IsleHud"
 	add_child(hud)
+
+	terraforming_bar = IsleTerraformingBarScript.new()
+	terraforming_bar.name = "IsleTerraformingBar"
+	add_child(terraforming_bar)
 
 	context_menu = IsleContextMenuScript.new()
 	context_menu.name = "IsleContextMenu"
@@ -292,6 +306,10 @@ func _ensure_built() -> void:
 	concert_modal = IsleConcertModalScript.new()
 	concert_modal.name = "IsleConcertModal"
 	add_child(concert_modal)
+
+	cafe_modal = IsleCafeModalScript.new()
+	cafe_modal.name = "IsleCafeModal"
+	add_child(cafe_modal)
 
 	_sync_viewport_sizes()
 	if get_viewport() != null:
@@ -415,6 +433,15 @@ func _ensure_built() -> void:
 	concert_modal.play_jukebox_song_requested.connect(func(sid: String) -> void: concert_play_jukebox_requested.emit(sid))
 	concert_modal.closed.connect(_sync_hud_modal_flags)
 
+	terraforming_bar.mode_selected.connect(func(m: String) -> void: terraform_mode_selected.emit(m))
+	terraforming_bar.path_kind_selected.connect(func(pk: int, ds: int) -> void: terraform_path_selected.emit(pk, ds))
+	terraforming_bar.apply_requested.connect(func() -> void: terraform_apply_requested.emit())
+	terraforming_bar.exit_requested.connect(func() -> void: terraform_exit_requested.emit())
+
+	cafe_modal.order_dine_in_requested.connect(func(bid: String, cc: String) -> void: cafe_order_dine_in_requested.emit(bid, cc))
+	cafe_modal.order_takeout_requested.connect(func(bid: String) -> void: cafe_order_takeout_requested.emit(bid))
+	cafe_modal.closed.connect(_sync_hud_modal_flags)
+
 	pocket_modal.action_requested.connect(func(a: String, s: int, e: Dictionary) -> void: pocket_action_requested.emit(a, s, e))
 	pocket_modal.closed.connect(_sync_hud_modal_flags)
 
@@ -498,6 +525,16 @@ func setup_m6(db: Variant, island_eval: Variant, concert: Variant, home_eval: Va
 	concert_modal.setup(db, concert, pockets)
 
 
+func setup_m7(db: Variant, terraforming: Variant, cafe: Variant, wallet: Variant, pockets: Variant, thumb_baker: Variant = null, island_eval: Variant = null, world_seed: int = 20260501, native_flower: String = "rose", designs: Variant = null) -> void:
+	terraforming_bar.setup(terraforming, designs)
+	cafe_modal.setup(db, cafe, wallet, pockets, thumb_baker)
+	if nook_stop_modal != null:
+		nook_stop_modal.island_eval = island_eval
+	if shop_modal != null:
+		shop_modal.world_seed = world_seed
+		shop_modal.native_flower = native_flower
+
+
 func setup_interior(game: Node, catalog: ValleyCatalog, db: Variant, pockets: Variant, home: Variant, stage: Variant, ctrl: Node, actor: ValleyResidentActor, thumb_baker: Variant = null) -> void:
 	decor_ui.setup(game, catalog, db, pockets, home, stage, ctrl, actor, thumb_baker)
 
@@ -513,7 +550,7 @@ func is_any_modal_open() -> bool:
 		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or mailbox_modal.is_open \
 		or camera_mode.is_open or decor_ui.is_open \
 		or town_hall_modal.is_open or reactions_ui.is_open or villager_modal.is_open or gift_picker_modal.is_open or airport_modal.is_open \
-		or tailor_modal.is_open or design_modal.is_open or visitor_modal.is_open or concert_modal.is_open
+		or tailor_modal.is_open or design_modal.is_open or visitor_modal.is_open or concert_modal.is_open or cafe_modal.is_open
 
 
 func is_input_blocked() -> bool:
@@ -564,7 +601,21 @@ func close_all_modals() -> void:
 	if design_modal.is_open: design_modal.close_modal()
 	if visitor_modal.is_open: visitor_modal.close_modal()
 	if concert_modal.is_open: concert_modal.close_modal()
+	if cafe_modal.is_open: cafe_modal.close_modal()
 	_sync_hud_modal_flags()
+
+
+func open_cafe(initial_mode: String = "dine_in") -> void:
+	close_all_modals()
+	cafe_modal.open_modal(initial_mode)
+	IsleMotionScript.animate_modal_open(cafe_modal, 0.185)
+	_sync_hud_modal_flags()
+
+
+func sync_terraforming_bar(active: bool, target_ok: bool = true) -> void:
+	if terraforming_bar != null:
+		terraforming_bar.target_valid = target_ok
+		terraforming_bar.set_bar_active(active and not is_any_modal_open() and not dialogue.is_open)
 
 
 func open_concert(p_mode: String = "live_concert") -> void:
@@ -685,9 +736,9 @@ func toggle_tool_ring() -> void:
 	_sync_hud_modal_flags()
 
 
-func open_diy(at_workbench: bool = true, initial_tab: String = "") -> void:
+func open_diy(at_workbench: bool = true, initial_tab: String = "", station_mode: String = "") -> void:
 	close_all_modals()
-	diy_modal.open_modal(at_workbench, initial_tab)
+	diy_modal.open_modal(at_workbench, initial_tab, station_mode)
 	IsleMotionScript.animate_modal_open(diy_modal)
 	_sync_hud_modal_flags()
 
@@ -808,6 +859,10 @@ func refresh_all_views() -> void:
 		visitor_modal.queue_redraw()
 	if concert_modal.is_open:
 		concert_modal.queue_redraw()
+	if cafe_modal.is_open:
+		cafe_modal.queue_redraw()
+	if terraforming_bar != null and terraforming_bar.is_active:
+		terraforming_bar.queue_redraw()
 
 
 func _sync_hud_modal_flags() -> void:

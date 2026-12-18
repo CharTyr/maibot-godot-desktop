@@ -20,6 +20,7 @@ const PATH_SEA := "res://assets/isle_data/critters_sea.json"
 const PATH_CLOTHING_M5 := "res://assets/isle_data/clothing_m5.json"
 const PATH_VISITORS := "res://assets/isle_data/visitors.json"
 const PATH_M6 := "res://assets/isle_data/m6_eval_concert.json"
+const PATH_M7 := "res://assets/isle_data/m7_flora_farm_cafe.json"
 
 var l10n: Dictionary = {}
 var npcs: Dictionary = {}
@@ -56,6 +57,13 @@ var m6_data: Dictionary = {}
 var songs_m6: Array = []
 var songs_by_id: Dictionary = {}
 var hha_overrides: Dictionary = {}
+var m7_data: Dictionary = {}
+var permits_by_id: Dictionary = {}
+var flower_species: Dictionary = {}
+var crops_by_id: Dictionary = {}
+var gyroids_by_id: Dictionary = {}
+var cafe_brews: Array = []
+var cafe_milestones: Array = []
 var loaded: bool = false
 
 
@@ -77,6 +85,7 @@ func load_all() -> bool:
 	var clo_doc := _load_json(PATH_CLOTHING_M5)
 	var vis_doc := _load_json(PATH_VISITORS)
 	var m6_doc := _load_json(PATH_M6)
+	var m7_doc := _load_json(PATH_M7)
 
 	npcs = (l10n.get("npcs", {}) as Dictionary).duplicate(true)
 	items = (items_doc.get("items", {}) as Dictionary).duplicate(true)
@@ -333,6 +342,40 @@ func load_all() -> bool:
 			if not mid_k.is_empty() and not items.has(mid_k):
 				items[mid_k] = mid_d
 
+	# M7: Terraforming Permits, 8-Species Mendelian Flowers, 6 Crops & 16 Cooking Recipes, 9 Musical Gyroids & Seaside Cafe!
+	m7_data = m7_doc.duplicate(true)
+	permits_by_id.clear()
+	for pm_v in (m7_doc.get("terraforming_permits", []) as Array):
+		if pm_v is Dictionary:
+			var pmd := pm_v as Dictionary
+			var pid_m7 := String(pmd.get("id", ""))
+			if not pid_m7.is_empty():
+				permits_by_id[pid_m7] = pmd
+	flower_species = (m7_doc.get("flower_species", {}) as Dictionary).duplicate(true)
+	crops_by_id = (m7_doc.get("crops", {}) as Dictionary).duplicate(true)
+	gyroids_by_id.clear()
+	var gyr_d: Dictionary = m7_doc.get("gyroids", {}) as Dictionary
+	for gf_v in (gyr_d.get("families", []) as Array):
+		if gf_v is Dictionary:
+			var gfd := gf_v as Dictionary
+			var gfid := String(gfd.get("id", ""))
+			if not gfid.is_empty():
+				gyroids_by_id[gfid] = gfd
+	cafe_brews = (m7_doc.get("cafe_brews", []) as Array).duplicate(true)
+	cafe_milestones = (m7_doc.get("cafe_milestones", []) as Array).duplicate(true)
+	for cr_v in (m7_doc.get("cooking_recipes", []) as Array):
+		if cr_v is Dictionary:
+			var crd := (cr_v as Dictionary).duplicate(true)
+			var crid := String(crd.get("id", ""))
+			if not crid.is_empty() and not recipes_by_id.has(crid):
+				recipes.append(crd)
+				recipes_by_id[crid] = crd
+	var m7_items: Dictionary = m7_doc.get("items", {}) as Dictionary
+	for m7k in m7_items.keys():
+		var k_s := String(m7k)
+		if not items.has(k_s) and m7_items[m7k] is Dictionary:
+			items[k_s] = (m7_items[m7k] as Dictionary).duplicate(true)
+
 	# Snapshot immutable static IDs so runtime AI UGC can NEVER overwrite a static item!
 	_static_item_ids.clear()
 	for sk in items.keys():
@@ -575,8 +618,8 @@ func get_furniture_drop_pool() -> Array[String]:
 		var d: Dictionary = items[k] as Dictionary
 		if String(d.get("category", "")) == "furniture":
 			var tags: Array = d.get("tags", []) as Array
-			# Opus G5: exclude AI UGC, Villager Photos, M5 Visitor/Starlight/Mermaid/Nautical/Specimen & M6 Vinyl/Trophy exclusives so M1-M4 drop pools stay bit-exact!
-			if tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy"):
+			# Opus G5: exclude AI UGC, Villager Photos, M5/M6 exclusives & M7 dishes/gyroids/cafe rewards so M1-M6 drop pools stay bit-exact!
+			if tags.has("ugc") or tags.has("villager_photo") or tags.has("visitor_rug") or tags.has("mystery_decor") or tags.has("starlight") or tags.has("mermaid") or tags.has("nautical") or tags.has("specimen_model") or tags.has("music_record") or tags.has("hha_trophy") or tags.has("dish") or tags.has("gyroid") or tags.has("cafe_reward"):
 				continue
 			out.append(String(k))
 	out.sort()

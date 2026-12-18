@@ -508,8 +508,39 @@ class MaiValleyResidentClient:
     def fish(self, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
         return self.action_submit("fish", {}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
 
-    def water_flower(self, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
-        return self.action_submit("water_flower", {}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+    @staticmethod
+    def _validate_optional_coords(cx: Optional[int], cz: Optional[int]) -> Dict[str, int]:
+        if cx is None and cz is None:
+            return {}
+        if cx is None or cz is None:
+            raise ValueError("cx and cz must both be provided or both omitted")
+        if isinstance(cx, bool) or isinstance(cz, bool) or not isinstance(cx, int) or not isinstance(cz, int):
+            raise ValueError("cx and cz must be strict integers")
+        return {"cx": cx, "cz": cz}
+
+    def water_flower(
+        self,
+        *,
+        cx: Optional[int] = None,
+        cz: Optional[int] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = self._validate_optional_coords(cx, cz)
+        return self.action_submit("water_flower", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+
+    def water_crop(
+        self,
+        *,
+        cx: Optional[int] = None,
+        cz: Optional[int] = None,
+        request_id: str,
+        epoch: Optional[int] = None,
+        lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = self._validate_optional_coords(cx, cz)
+        return self.action_submit("water_crop", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
 
     def shake_tree(self, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
         return self.action_submit("shake_tree", {}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")

@@ -81,6 +81,8 @@ var mouse_peek_button: int = 0
 
 var base_ortho_size: float = 17.375
 var cam_zoom_scale: float = 1.0
+var pixel_scale: int = 3
+var pixel_scale_override: int = 0 # >0 locks explicit integer pixel_scale (1..6) for IsleCameraRig
 var pixelation_enabled: bool = true
 var _subpixel_px_offset: Vector2 = Vector2.ZERO
 var time_preset: int = 0
@@ -1156,6 +1158,14 @@ func _sync_weather_and_lighting() -> void:
 	apply_visual_render_hour(get_effective_render_hour())
 
 
+func _get_root_int_scale() -> int:
+	if get_tree() != null and get_tree().root != null:
+		var rs: Vector2i = get_tree().root.size
+		if rs.x > 64 and rs.y > 64:
+			return maxi(1, mini(rs.x / 1320, rs.y / 828))
+	return 1
+
+
 func _sync_root_content_scale() -> void:
 	if get_tree() == null or get_tree().root == null:
 		return
@@ -1163,27 +1173,45 @@ func _sync_root_content_scale() -> void:
 	var rs: Vector2i = root_win.size
 	if rs.x <= 64 or rs.y <= 64:
 		return
-	var int_scale: int = maxi(1, mini(rs.x / 1320, rs.y / 828))
-	if int_scale <= 1:
-		if root_win.content_scale_mode != Window.CONTENT_SCALE_MODE_DISABLED:
-			root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
-	else:
-		var target_sz := Vector2i(maxi(320, rs.x / int_scale), maxi(200, rs.y / int_scale))
-		if root_win.content_scale_mode != Window.CONTENT_SCALE_MODE_CANVAS_ITEMS:
-			root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
-		if root_win.content_scale_aspect != Window.CONTENT_SCALE_ASPECT_EXPAND:
-			root_win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
-		if root_win.content_scale_size != target_sz:
-			root_win.content_scale_size = target_sz
+	var int_scale: int = _get_root_int_scale()
+	if root_win.content_scale_mode != Window.CONTENT_SCALE_MODE_DISABLED:
+		root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_DISABLED
+	if absf(root_win.content_scale_factor - float(int_scale)) > 0.001:
+		root_win.content_scale_factor = float(int_scale)
 
 
 func _get_active_window_size() -> Vector2:
 	if get_tree() != null and get_tree().root != null:
 		var rs: Vector2i = get_tree().root.size
 		if rs.x > 64 and rs.y > 64:
-			var int_scale: int = maxi(1, mini(rs.x / 1320, rs.y / 828))
-			return Vector2(floorf(float(rs.x) / float(int_scale)), floorf(float(rs.y) / float(int_scale)))
+			var int_scale: int = _get_root_int_scale()
+			return Vector2(float(rs.x) / float(int_scale), float(rs.y) / float(int_scale))
 	return get_viewport_rect().size
+
+
+func get_base_pixel_scale(win_sz: Vector2 = Vector2.ZERO) -> int:
+	var ws: Vector2 = win_sz if (win_sz.x > 64.0 and win_sz.y > 64.0) else _get_active_window_size()
+	if ws.x > 64.0 and ws.y > 64.0 and ws.y <= 390.0:
+		return 2
+	return 3
+
+
+func resolve_pixel_scale_for_zoom(zoom_factor: float = cam_zoom_scale, win_sz: Vector2 = Vector2.ZERO, min_scale: int = 1, max_scale: int = 6) -> int:
+	var base_s: float = float(get_base_pixel_scale(win_sz))
+	var raw_s: int = int(roundf(base_s / maxf(zoom_factor, 0.25)))
+	return clampi(raw_s, maxi(1, min_scale), maxi(1, max_scale))
+
+
+func set_pixel_scale(next_scale: int, clear_override: bool = false) -> void:
+	if clear_override:
+		pixel_scale_override = 0
+	else:
+		pixel_scale_override = clampi(next_scale, 1, 6)
+	var target_s: int = pixel_scale_override if pixel_scale_override > 0 else resolve_pixel_scale_for_zoom(cam_zoom_scale)
+	var changed: bool = (target_s != pixel_scale)
+	pixel_scale = target_s
+	if changed:
+		sync_viewport_aspect()
 
 
 func request_3d_frame(count: int = 2) -> void:
@@ -1244,21 +1272,16 @@ func _compute_turbo_scene_sig() -> int:
 func reset_free_cam_zoom() -> void:
 	_free_cam_zoom_factor = 1.0
 	cam_zoom_scale = 1.0
-	if pixel_cam != null:
-		pixel_cam.size = effective_ortho_size()
-		_snap_camera_to_texel_grid()
+	pixel_scale_override = 0
+	sync_viewport_aspect()
 
 
 func effective_ortho_size(zoom_factor: float = cam_zoom_scale) -> float:
-	var vp_h: float = float(sub_viewport.size.y) if (sub_viewport != null and pixelation_enabled) else float(VP_H)
-	var win_sz: Vector2 = _get_active_window_size()
-	var compact_mult: float = 1.0
-	if win_sz.x > 64.0 and win_sz.y > 64.0:
-		if win_sz.y <= 390.0:
-			compact_mult = 1.28
-		elif win_sz.x <= 760.0 or win_sz.y <= 480.0:
-			compact_mult = 1.14
-	return base_ortho_size * zoom_factor * compact_mult * (vp_h / float(VP_H))
+	if sub_viewport != null and pixelation_enabled:
+		# Strict integer pixel-perfect lock: zoom changes integer pixel_scale (SubViewport resolution),
+		# while world-space texel density remains locked at exact base_ortho_size / VP_H (16.0 px/m).
+		return base_ortho_size * (float(sub_viewport.size.y) / float(VP_H))
+	return base_ortho_size * zoom_factor
 
 
 func sync_viewport_aspect() -> void:
@@ -1274,13 +1297,26 @@ func sync_viewport_aspect() -> void:
 	if is_node_ready() and size != win_sz:
 		size = win_sz
 	if pixelation_enabled:
-		var target_w: int = maxi(160, int(ceilf(win_sz.x / 3.0)) + 2)
-		var target_h: int = maxi(120, int(ceilf(win_sz.y / 3.0)) + 2)
+		var s_i: int = pixel_scale_override if pixel_scale_override > 0 else resolve_pixel_scale_for_zoom(cam_zoom_scale, win_sz, 2, 6)
+		s_i = clampi(s_i, 1, 6)
+		pixel_scale = s_i
+		var int_scale: int = _get_root_int_scale()
+		var phys_scale: int = maxi(1, s_i * int_scale)
+		var phys_w: int = root_win.x if (root_win.x > 64 and root_win.y > 64) else maxi(1, int(roundf(win_sz.x)))
+		var phys_h: int = root_win.y if (root_win.x > 64 and root_win.y > 64) else maxi(1, int(roundf(win_sz.y)))
+		var target_w: int = maxi(96, int(ceilf(float(phys_w) / float(phys_scale))) + 2)
+		var target_h: int = maxi(72, int(ceilf(float(phys_h) / float(phys_scale))) + 2)
 		var next_sz := Vector2i(target_w, target_h)
 		if sub_viewport.size != next_sz:
 			sub_viewport.size = next_sz
-		active_span_uv = Vector2((win_sz.x / 3.0) / float(target_w), (win_sz.y / 3.0) / float(target_h))
-		active_trim_uv = (Vector2.ONE - active_span_uv) * 0.5
+		# Exact integer physical-pixel trim guarantees every virtual texel spans strictly phys_scale physical pixels
+		# across ALL window dimensions (including size % 3 == 2 and odd Retina sizes), eliminating 2px/4px tearing!
+		var spare_x: int = target_w * phys_scale - phys_w
+		var spare_y: int = target_h * phys_scale - phys_h
+		var trim_ppx_x: int = spare_x / 2
+		var trim_ppx_y: int = spare_y / 2
+		active_span_uv = Vector2(float(phys_w) / float(target_w * phys_scale), float(phys_h) / float(target_h * phys_scale))
+		active_trim_uv = Vector2(float(trim_ppx_x) / float(target_w * phys_scale), float(trim_ppx_y) / float(target_h * phys_scale))
 		if upscaler_mat != null:
 			upscaler_mat.set_shader_parameter("trim_margin_uv", active_trim_uv)
 			upscaler_mat.set_shader_parameter("active_span_uv", active_span_uv)
@@ -1330,13 +1366,14 @@ func _snap_camera_to_texel_grid() -> void:
 		scene_loader.update_light_budget_focus(cam_target_pos)
 
 	var inv_b: Basis = basis.inverse()
+	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
 	if upscaler_mat != null:
 		var view_tgt: Vector3 = inv_b * cam_target_pos
-		var zoom_scale: float = base_ortho_size / maxf(0.1, pixel_cam.size)
-		var px_per_m: float = (17.375 / maxf(0.1, pixel_cam.size)) * 16.0
+		var zoom_scale_u: float = float(maxi(1, pixel_scale)) / 3.0 if pixelation_enabled else (base_ortho_size / maxf(0.1, pixel_cam.size))
+		var px_per_m: float = vp_sz.y / maxf(0.1, pixel_cam.size)
 		var pan_px: Vector2 = Vector2(view_tgt.x, -view_tgt.y) * px_per_m
 		upscaler_mat.set_shader_parameter("cam_pan_px", pan_px)
-		upscaler_mat.set_shader_parameter("cam_zoom_scale", zoom_scale)
+		upscaler_mat.set_shader_parameter("cam_zoom_scale", zoom_scale_u)
 
 	if not pixelation_enabled:
 		pixel_cam.position = Vector3.ZERO
@@ -1345,18 +1382,22 @@ func _snap_camera_to_texel_grid() -> void:
 			upscaler_mat.set_shader_parameter("subpixel_offset_uv", Vector2.ZERO)
 		return
 
-	var vp_sz: Vector2 = Vector2(sub_viewport.size) if sub_viewport != null else Vector2(VP_W, VP_H)
 	var texel_world: float = pixel_cam.size / maxf(vp_sz.y, 1.0)
 	var cam_space_origin: Vector3 = inv_b * cam_rig.global_position
-	var snapped_x: float = floorf(cam_space_origin.x / texel_world) * texel_world
-	var snapped_y: float = floorf(cam_space_origin.y / texel_world) * texel_world
+	var snapped_x: float = roundf(cam_space_origin.x / texel_world) * texel_world
+	var snapped_y: float = roundf(cam_space_origin.y / texel_world) * texel_world
+	var snapped_z: float = roundf(cam_space_origin.z / texel_world) * texel_world
 	var rem_x: float = cam_space_origin.x - snapped_x
 	var rem_y: float = cam_space_origin.y - snapped_y
+	var rem_z: float = cam_space_origin.z - snapped_z
 
-	pixel_cam.position = Vector3(-rem_x, -rem_y, 0.0)
-	var scale_px: float = 3.0
-	var q_rem_x: float = roundf((rem_x / texel_world) * scale_px) / scale_px
-	var q_rem_y: float = roundf((rem_y / texel_world) * scale_px) / scale_px
+	# Lock X, Y, and orthographic depth Z to the texel grid so neither 3D geometry nor orthogonal shadow frustums shimmer.
+	pixel_cam.position = Vector3(-rem_x, -rem_y, -rem_z)
+	var scale_px: float = float(maxi(1, pixel_scale * _get_root_int_scale()))
+	var q_ppx_x: float = roundf((rem_x / texel_world) * scale_px)
+	var q_ppx_y: float = roundf((rem_y / texel_world) * scale_px)
+	var q_rem_x: float = q_ppx_x / scale_px
+	var q_rem_y: float = q_ppx_y / scale_px
 	_subpixel_px_offset = Vector2(q_rem_x, -q_rem_y)
 	var uv_off: Vector2 = Vector2(q_rem_x / maxf(vp_sz.x, 1.0), -q_rem_y / maxf(vp_sz.y, 1.0))
 	if upscaler_mat != null:
@@ -2225,12 +2266,20 @@ func _unhandled_input(event: InputEvent) -> void:
 		var mb_ev: InputEventMouseButton = event as InputEventMouseButton
 		if mb_ev.pressed and (workbench == null or not workbench.is_open) and (pocket_hud == null or not pocket_hud.is_camera_mode):
 			if mb_ev.button_index == MOUSE_BUTTON_WHEEL_UP or mb_ev.button_index == MOUSE_BUTTON_WHEEL_DOWN:
-				var step_z: float = -0.09 if mb_ev.button_index == MOUSE_BUTTON_WHEEL_UP else 0.09
-				_free_cam_zoom_factor = clampf(_free_cam_zoom_factor + step_z, 0.72, 1.38)
-				cam_zoom_scale = _free_cam_zoom_factor
-				if pixel_cam != null:
-					pixel_cam.size = effective_ortho_size()
-					_snap_camera_to_texel_grid()
+				if pixelation_enabled:
+					var step_s: int = 1 if mb_ev.button_index == MOUSE_BUTTON_WHEEL_UP else -1
+					var next_s: int = clampi(pixel_scale + step_s, 2, 6)
+					var base_s: float = float(get_base_pixel_scale())
+					_free_cam_zoom_factor = base_s / float(next_s)
+					cam_zoom_scale = _free_cam_zoom_factor
+					set_pixel_scale(next_s)
+				else:
+					var step_z: float = -0.09 if mb_ev.button_index == MOUSE_BUTTON_WHEEL_UP else 0.09
+					_free_cam_zoom_factor = clampf(_free_cam_zoom_factor + step_z, 0.72, 1.38)
+					cam_zoom_scale = _free_cam_zoom_factor
+					if pixel_cam != null:
+						pixel_cam.size = effective_ortho_size()
+						_snap_camera_to_texel_grid()
 				return
 		var allow_rmb_peek: bool = (mb_ev.button_index == MOUSE_BUTTON_RIGHT) and (workbench == null or not workbench.is_open)
 		var allow_mmb_peek: bool = (mb_ev.button_index == MOUSE_BUTTON_MIDDLE)

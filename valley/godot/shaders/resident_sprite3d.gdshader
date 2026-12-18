@@ -1,10 +1,10 @@
 shader_type spatial;
 render_mode diffuse_toon, specular_disabled, cull_disabled;
 
-// Mai Valley v3 (r32-p2) · 46px 2D 居民立绘连续正交缩放整数像素栅格吸附 + 3D 光影 + 竖直深度校正着色器
+// Mai Valley v3 · 46px 2D 居民立绘严格整数像素栅格吸附 + 3D 光影 + 竖直深度校正着色器
 // 核心保证:
-//   1. 连续正交缩放 k = max(0.5, abs(px_per_m_y) / 16.0) + 顶点级 SubViewport 整数像素边界吸附:
-//      1.0x 默认视野下 k == 1.0 (h_px == 46.0)，1.4x/1.9x 缩放时与 3D 手持道具 1:1 同步缩放且四角严格落于整数像素格点。
+//   1. 严格整数倍率 k = max(1.0, round(abs(px_per_m_y) / 16.0)) + 顶点级 SubViewport 整数像素边界吸附:
+//      全链路锁定 16.0 px/m (k == 1.0) 杜绝任何分数缩放与 mixel 像素撕裂，四角严格落于整数像素格点。
 //   2. 正交竖直深度重建: v_upright_y 在顶点重映射至 [0, h_m] 后赋值，片元深度与真实渲染高度严格一致。
 //   3. ROUGHNESS = 0.5 标记角色立绘法线粗糙度缓冲，供 resident_occlusion 排除同伴立绘假遮挡；晴昼冷紫蓝柔影与夜间防过曝双面暖光保持不变。
 
@@ -29,11 +29,9 @@ void vertex() {
 			vec2 bc_px = (clip_bc.xy / clip_bc.w * 0.5 + 0.5) * VIEWPORT_SIZE;
 			float px_per_m_x = ((clip_dx.x / clip_dx.w - clip_bc.x / clip_bc.w) * 0.5) * VIEWPORT_SIZE.x;
 			float px_per_m_y = ((clip_dy.y / clip_dy.w - clip_bc.y / clip_bc.w) * 0.5) * VIEWPORT_SIZE.y;
-			float k = max(0.5, abs(px_per_m_y) / 16.0);
-			float w_px = round(float(ts.x) * k);
-			float half_w_px = 0.5 * w_px;
-			float h_px = round(float(ts.y) * k);
-			vec2 quad_px_sz = vec2(w_px, h_px);
+			float k = max(1.0, round(abs(px_per_m_y) / 16.0));
+			vec2 quad_px_sz = tex_px * k;
+			float half_w_px = 0.5 * quad_px_sz.x;
 			float sx = sign(px_per_m_x);
 			float sy = sign(px_per_m_y);
 			float left_px = round(bc_px.x - sx * half_w_px);

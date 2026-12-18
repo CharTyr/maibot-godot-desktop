@@ -1666,12 +1666,9 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 		_stride.reset()
 		_update_standing_facing_from_world()
 		sprite_mi.position = Vector3.ZERO
-	# Snap visual render node to exact 1/16m texel grid while keeping current_anchor_pos smooth for physics/camera!
-	position = Vector3(
-		roundf(current_anchor_pos.x * PIXELS_PER_METER) / PIXELS_PER_METER,
-		roundf(current_anchor_pos.y * PIXELS_PER_METER) / PIXELS_PER_METER,
-		roundf(current_anchor_pos.z * PIXELS_PER_METER) / PIXELS_PER_METER
-	)
+	# Keep actor transform smooth; resident_sprite3d.gdshader snaps the billboard quad directly to integer SubViewport
+	# pixels so follow-camera walking never beats world-space 1/16m Z quantization against -28.5° camera subpixel compensation!
+	position = current_anchor_pos
 	shadow_mi.position.y = 0.022
 	if shadow_mat != null:
 		shadow_mat.set_shader_parameter("opacity_scale", 1.0)

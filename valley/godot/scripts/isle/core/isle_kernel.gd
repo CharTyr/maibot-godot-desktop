@@ -7066,7 +7066,7 @@ func frame_checkin_harbor_vista(immediate: bool = true) -> void:
 			world_props.sync_ground_building_rects(terrain_chunks.mat_ground, vista_anchor)
 	_refresh_fauna_and_water_anchors(vista_acre)
 	camera_rig.follow_actor = false
-	camera_rig.set_zoom_target(0.96, immediate)
+	camera_rig.set_zoom_target(1.0, immediate)
 	var yaw_off := -3.2 + sin(_live_time_s * 0.34) * 1.8
 	if immediate:
 		camera_rig.snap_immediate(vista_anchor)

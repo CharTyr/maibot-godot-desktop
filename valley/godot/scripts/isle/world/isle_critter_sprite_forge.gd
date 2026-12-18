@@ -1037,15 +1037,14 @@ static func build_2d_handheld_node(prop_id: String, paint_ramp: String = "", han
 		mat.set_shader_parameter("sprite_tex", tex)
 		var is_glow := clean_id in ["spring_lantern_hand", "glow_lightstick", "star_wand"]
 		mat.set_shader_parameter("night_ambient_floor", Color(1.25, 1.15, 1.0) if is_glow else Color(0.96, 0.96, 0.98))
-	var sc_m := 0.78 if (clean_id.begins_with("fishing_rod") or clean_id in ["vault_pole", "ladder"]) else (0.72 if clean_id in ["spring_lantern_hand", "glow_lightstick", "bug_net", "bug_net_flimsy", "bug_net_golden"] else 0.64)
-	# Exact 2.0m x 2.0m QuadMesh (32px / 16px_per_m) so resident_sprite3d.gdshader integer pixel snap has ZERO distortion!
+	# Exact 2.0m x 2.0m QuadMesh (32px / 16px_per_m) at 1:1 scale so resident_sprite3d.gdshader integer pixel snap has ZERO mixels!
 	var qm := QuadMesh.new()
 	qm.size = Vector2(float(SPRITE_PX) / PIXELS_PER_METER, float(SPRITE_PX) / PIXELS_PER_METER)
 	qm.center_offset = Vector3(0.0, float(SPRITE_PX) / (PIXELS_PER_METER * 2.0), 0.0)
 	var mi := MeshInstance3D.new()
 	mi.name = "PropSpriteMesh"
 	mi.mesh = qm
-	mi.scale = Vector3(sc_m, sc_m, 1.0)
+	mi.scale = Vector3.ONE
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	root.add_child(mi)
@@ -1055,7 +1054,7 @@ static func build_2d_handheld_node(prop_id: String, paint_ramp: String = "", han
 	if clean_id.begins_with("fishing_rod"):
 		var rod_tip := Node3D.new()
 		rod_tip.name = "RodTipAnchor"
-		rod_tip.position = Vector3(0.42 * sc_m, 1.56 * sc_m, 0.04)
+		rod_tip.position = Vector3(0.42, 1.56, 0.04)
 		root.add_child(rod_tip)
 	if clean_id == "spring_lantern_hand":
 		var omni := OmniLight3D.new()
@@ -1101,14 +1100,13 @@ static func build_world_billboard_node(
 		mat.shader = sh
 		mat.set_shader_parameter("sprite_tex", tex0)
 		mat.set_shader_parameter("night_ambient_floor", Color(0.96, 0.96, 0.98))
-	var sc_b := clampf(height_m / (float(SPRITE_PX) / PIXELS_PER_METER), 0.28, 1.25)
 	var qm := QuadMesh.new()
 	qm.size = Vector2(float(SPRITE_PX) / PIXELS_PER_METER, float(SPRITE_PX) / PIXELS_PER_METER)
 	qm.center_offset = Vector3(0.0, float(SPRITE_PX) / (PIXELS_PER_METER * 2.0), 0.0)
 	var mi := MeshInstance3D.new()
 	mi.name = "CritterSpriteMesh"
 	mi.mesh = qm
-	mi.scale = Vector3(sc_b, sc_b, 1.0)
+	mi.scale = Vector3.ONE
 	mi.material_override = mat
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	mi.rotation_degrees = Vector3(cam_pitch_deg, cam_yaw_deg, 0.0)
@@ -1174,5 +1172,5 @@ static func animate_world_bug_2d(node: Node3D, t: float, phase: float, pitch_deg
 		var t_key := "tex_frame_1" if frame == 1 else "tex_frame_0"
 		if node.has_meta(t_key):
 			mat.set_shader_parameter("sprite_tex", node.get_meta(t_key))
-	var roll := 0.0 if kind == "calico_cat" else (sin((t + phase) * 5.0) * (6.0 if kind in ["butterfly", "bee", "dragonfly", "firefly", "songbird"] else 2.5))
-	sync_billboard_to_camera(node, pitch_deg, yaw_deg, roll)
+	# Keep Z-roll at 0° so resident_sprite3d.gdshader's abs(quad_up_vs.x) < 0.001 integer pixel snap stays active!
+	sync_billboard_to_camera(node, pitch_deg, yaw_deg, 0.0)

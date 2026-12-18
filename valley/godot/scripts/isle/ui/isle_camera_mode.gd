@@ -2,7 +2,7 @@ extends Control
 class_name IsleCameraMode
 ## Upgraded MaiValley Polaroid Camera Studio (rounded Millennium craft):
 ##   - Rule-of-thirds composition grid, subtle center focus crosshair & crisp #FAF5E8 viewfinder brackets
-##   - Smooth 3-step Focal Zoom (远 1.0x / 中 0.78x / 近 0.60x) + Mouse Wheel
+##   - Strict Integer 3-step Focal Zoom (远 / 中 / 近 -> 3x / 4x / 5x) + Mouse Wheel
 ##   - Native MaiValley ±18° Left/Right Oblique Peek buttons + live Q/E & Right-Drag composition
 ##   - Real 3D Lighting Preview Pill (实景 / 晨 / 昼 / 昏 / 夜) emitting lighting_preview_requested(preset_idx)
 ##   - Curated Film Tone Filters (实景 / 暖金 / 晨雾 / 胶片)
@@ -17,7 +17,7 @@ signal lighting_preview_requested(preset_idx: int)
 signal pose_requested()
 signal open_album_requested()
 
-const ZOOM_FACTORS: Array[float] = [1.0, 0.78, 0.60]
+const ZOOM_FACTORS: Array[float] = [1.0, 0.75, 0.60]
 const ZOOM_LABELS: Array[String] = ["远", "中", "近"]
 const LIGHT_PRESETS: Array[Dictionary] = [
 	{"idx": -1, "label": "实景", "icon": "sun"},

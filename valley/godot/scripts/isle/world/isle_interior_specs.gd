@@ -43,7 +43,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"front_exit": true,
 			"theme": "oak_warm",
 			"camera_ortho_h": 11.4,
-			"camera_zoom": 0.88,
+			"camera_zoom": 0.75,
 			"camera_peek_limit": 12.0,
 			"editable": true,
 			"windows": [],
@@ -56,7 +56,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		var d_m := 9.2
 		var wh_m := 5.2
 		var ortho_h := 14.0
-		var cam_zoom := 0.96
+		var cam_zoom := 1.0
 		var links: Array[Dictionary] = []
 		var front_exit := (room_id == "main")
 		var front_wing: Dictionary = {}
@@ -65,7 +65,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 
 		if room_id == "main":
 			if home_stage >= 2:
-				w_m = 15.6; d_m = 11.2; wh_m = 5.5; ortho_h = 16.4; cam_zoom = 1.08
+				w_m = 15.6; d_m = 11.2; wh_m = 5.5; ortho_h = 16.4; cam_zoom = 1.0
 			front_wing = {"min_x": -2.2, "max_x": 2.2, "depth_m": 1.4}
 			windows = [
 				{"wall": "back", "offset": -w_m * 0.28, "y": 2.55},
@@ -84,26 +84,26 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			if unlocked.has("basement"):
 				links.append({"target_room": "basement", "label": "地下室", "rect": Rect2(-w_m * 0.5 + 0.2, -d_m * 0.5, 1.8, 1.2), "entry": "stairs"})
 		elif room_id == "back":
-			w_m = 12.0; d_m = 9.0; wh_m = 5.1; ortho_h = 13.6; cam_zoom = 0.94
+			w_m = 12.0; d_m = 9.0; wh_m = 5.1; ortho_h = 13.6; cam_zoom = 1.0
 			front_exit = true
 			windows = [{"wall": "back", "offset": 0.0, "y": 2.55}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-1.2, d_m * 0.5 - 1.1, 2.4, 1.1), "entry": "north"})
 		elif room_id == "left":
-			w_m = 12.0; d_m = 9.0; wh_m = 5.1; ortho_h = 13.6; cam_zoom = 0.94
+			w_m = 12.0; d_m = 9.0; wh_m = 5.1; ortho_h = 13.6; cam_zoom = 1.0
 			side_doors["right"] = {"target": "main"}
 			windows = [{"wall": "back", "offset": -2.4, "y": 2.55}, {"wall": "back", "offset": 2.4, "y": 2.55}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(w_m * 0.5 - 1.0, -0.6, 1.0, 2.0), "entry": "west"})
 		elif room_id == "right":
-			w_m = 12.0; d_m = 9.0; wh_m = 5.1; ortho_h = 13.6; cam_zoom = 0.94
+			w_m = 12.0; d_m = 9.0; wh_m = 5.1; ortho_h = 13.6; cam_zoom = 1.0
 			side_doors["left"] = {"target": "main"}
 			windows = [{"wall": "back", "offset": -2.4, "y": 2.55}, {"wall": "back", "offset": 2.4, "y": 2.55}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-w_m * 0.5, -0.6, 1.0, 2.0), "entry": "east"})
 		elif room_id == "upstairs":
-			w_m = 15.6; d_m = 10.4; wh_m = 5.4; ortho_h = 15.8; cam_zoom = 1.06
+			w_m = 15.6; d_m = 10.4; wh_m = 5.4; ortho_h = 15.8; cam_zoom = 1.0
 			windows = [{"wall": "back", "offset": -3.8, "y": 2.65}, {"wall": "back", "offset": 3.8, "y": 2.65}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(w_m * 0.5 - 2.0, -d_m * 0.5, 1.8, 1.2), "entry": "upstairs"})
 		elif room_id == "basement":
-			w_m = 15.6; d_m = 10.4; wh_m = 5.2; ortho_h = 15.8; cam_zoom = 1.06
+			w_m = 15.6; d_m = 10.4; wh_m = 5.2; ortho_h = 15.8; cam_zoom = 1.0
 			windows = [] # Cozy candle-lit cellar!
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-w_m * 0.5 + 0.2, -d_m * 0.5, 1.8, 1.2), "entry": "basement"})
 
@@ -148,7 +148,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"theme": "blush_walnut",
 			"floor_zones": [{"theme": "lavender_conservatory", "rect": [-3.0, -1.8, 6.0, 3.8]}],
 			"camera_ortho_h": 13.8,
-			"camera_zoom": 0.94,
+			"camera_zoom": 1.0,
 			"camera_peek_limit": 14.0,
 			"editable": false,
 			"windows": [
@@ -173,7 +173,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"theme": "terracotta_bakery",
 			"floor_zones": [{"theme": "oak_warm", "rect": [-5.2, -4.0, 10.4, 3.8]}],
 			"camera_ortho_h": 15.2,
-			"camera_zoom": 1.02,
+			"camera_zoom": 1.0,
 			"camera_peek_limit": 14.0,
 			"editable": false,
 			"windows": [
@@ -207,7 +207,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			],
 			"finishes": {"laying": "chevron"},
 			"camera_ortho_h": 13.8,
-			"camera_zoom": 0.94,
+			"camera_zoom": 1.0,
 			"camera_peek_limit": 14.0,
 			"editable": false,
 			"windows": [
@@ -232,7 +232,7 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		"front_exit": true,
 		"theme": String(ctx.get("theme", "oak_warm")),
 		"camera_ortho_h": 13.2,
-		"camera_zoom": 0.92,
+		"camera_zoom": 1.0,
 		"camera_peek_limit": 14.0,
 		"editable": bool(ctx.get("editable", false)),
 		"windows": [{"wall": "back", "offset": 0.0, "y": 2.55}],

@@ -961,9 +961,9 @@ func _apply_indoor_camera_constraints(in_decor: bool) -> void:
 		return
 	var is_tent := String(current_spec.get("style", "")) == "camp_tent"
 	var peek_lim := float(current_spec.get("camera_peek_limit", 14.0))
-	var zoom_t := float(current_spec.get("camera_zoom", 0.72))
+	var zoom_t := float(current_spec.get("camera_zoom", 1.0))
 	if in_decor:
-		zoom_t = minf(zoom_t * 1.06, 1.04)
+		zoom_t = 1.0
 	var brect: Rect2 = current_mask_info.get("bounds_rect", Rect2(-4.0, -3.0, 8.0, 6.0)) as Rect2
 	var pitch_d := -31.5 if in_decor else (-30.0 if is_tent else -28.5)
 	var target_y := 1.02 if is_tent else (1.52 if float(current_spec.get("wall_height_m", 4.8)) >= 5.0 else 1.38)

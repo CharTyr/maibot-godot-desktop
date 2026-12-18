@@ -1,8 +1,8 @@
 shader_type spatial;
 render_mode unshaded, cull_disabled, depth_draw_never, depth_test_disabled;
 
-// Mai Valley v3 (r32-p2) · 连续正交缩放整数像素吸附 3D 对话与情绪气泡着色器
-// 顶点级锁定 SubViewport 整数像素边界，1.0x 默认视野下 k == 1.0，缩放时平滑跟随角色身高并保持整数像素边缘。
+// Mai Valley v3 · 严格整数像素栅格吸附 3D 对话与情绪气泡着色器
+// 顶点级锁定 SubViewport 整数像素边界，全链路 k == 1.0 (16.0 px/m)，零 mixel 与零像素撕裂。
 
 uniform sampler2D bubble_tex : source_color, filter_nearest, repeat_disable;
 uniform vec3 ambient_tint : source_color = vec3(1.0, 1.0, 1.0);
@@ -22,10 +22,8 @@ void vertex() {
 			vec2 bc_px = (clip_bc.xy / clip_bc.w * 0.5 + 0.5) * VIEWPORT_SIZE;
 			float px_per_m_x = ((clip_dx.x / clip_dx.w - clip_bc.x / clip_bc.w) * 0.5) * VIEWPORT_SIZE.x;
 			float px_per_m_y = ((clip_dy.y / clip_dy.w - clip_bc.y / clip_bc.w) * 0.5) * VIEWPORT_SIZE.y;
-			float k = max(0.5, abs(px_per_m_y) / 16.0);
-			float w_px = round(float(ts.x) * k);
-			float h_px = round(float(ts.y) * k);
-			vec2 quad_px_sz = vec2(w_px, h_px);
+			float k = max(1.0, round(abs(px_per_m_y) / 16.0));
+			vec2 quad_px_sz = tex_px * k;
 			float sx = sign(px_per_m_x);
 			float sy = sign(px_per_m_y);
 			float left_px = round(bc_px.x - sx * quad_px_sz.x * 0.5);

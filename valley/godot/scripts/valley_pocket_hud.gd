@@ -3891,6 +3891,18 @@ func set_camera_zoom_index(new_idx: int, animate: bool = true) -> void:
 		return
 	var zoom_factor := CAM_ZOOM_FACTORS[cam_zoom_idx] if is_camera_mode else 1.0
 	game.set("cam_zoom_scale", zoom_factor)
+	if bool(game.get("pixelation_enabled")) and game.has_method("resolve_pixel_scale_for_zoom") and game.has_method("set_pixel_scale"):
+		if is_instance_valid(_cam_zoom_tw):
+			_cam_zoom_tw.kill()
+		_cam_zoom_tw = null
+		if is_camera_mode:
+			var next_s: int = int(game.call("resolve_pixel_scale_for_zoom", zoom_factor))
+			game.call("set_pixel_scale", next_s)
+		else:
+			game.call("set_pixel_scale", 0, true)
+		if world_bubble_overlay != null:
+			world_bubble_overlay.queue_redraw()
+		return
 	var target_s := float(game.call("effective_ortho_size", zoom_factor)) if game.has_method("effective_ortho_size") else (float(game.get("base_ortho_size")) * zoom_factor)
 	if is_instance_valid(_cam_zoom_tw):
 		_cam_zoom_tw.kill()

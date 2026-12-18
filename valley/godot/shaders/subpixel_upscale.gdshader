@@ -41,12 +41,13 @@ vec3 evalDiagonalSunbeamsFast(vec2 snapped_uv, float strength) {
 }
 
 void fragment() {
+	vec2 safe_vp = max(vp_res, vec2(1.0));
 	vec2 sample_uv = clamp(trim_margin_uv + UV * active_span_uv + subpixel_offset_uv, vec2(0.0), vec2(1.0));
-	vec3 col = texture(TEXTURE, sample_uv).rgb;
+	vec2 tex_idx = clamp(floor(sample_uv * safe_vp), vec2(0.0), safe_vp - vec2(1.0));
+	vec2 snapped_uv = (tex_idx + 0.5) / safe_vp;
+	vec3 col = texture(TEXTURE, snapped_uv).rgb;
 
 	if (hd2d_enabled && indoor_mix < 0.5 && sunbeam_strength > 0.005 && night_mix <= 0.92) {
-		vec2 safe_vp = max(vp_res, vec2(1.0));
-		vec2 snapped_uv = (floor(sample_uv * safe_vp) + 0.5) / safe_vp;
 		col = min(col + evalDiagonalSunbeamsFast(snapped_uv, sunbeam_strength), vec3(1.0));
 	}
 

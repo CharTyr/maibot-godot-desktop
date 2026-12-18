@@ -45,6 +45,7 @@ gdscript/warnings/narrowing_conversion=0
 window/size/viewport_width=1320
 window/size/viewport_height=828
 window/size/resizable=true
+window/vsync/vsync_mode=1
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
 

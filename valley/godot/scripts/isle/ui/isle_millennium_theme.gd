@@ -383,8 +383,18 @@ static func _draw_round_box(
 	ci.draw_style_box(sb, Rect2(roundf(r.position.x), roundf(r.position.y), roundf(r.size.x), roundf(r.size.y)))
 
 
+static func snap_font_size(font_size: int) -> int:
+	## fusion-pixel-12px-zh_hans.ttf is a strict 12px pixel font: enforce exact integer multiples
+	## (12 / 24 / 36) so every CJK stroke stays uniform and crisp without 1.25x/1.33x distortion.
+	if font_size >= 30:
+		return 36
+	if font_size >= 20:
+		return 24
+	return 12
+
+
 static func get_body_font() -> Font:
-	## Crisp pixel font w/ generous 2px glyph spacing so 12px horizontal SoftBold breathes cleanly.
+	## Crisp native 12px pixel font (embolden=0, nearest, zero AA/hinting/subpixel blur).
 	if _body_font != null:
 		return _body_font
 	var pf := ValleyPocketUiTheme.get_pixel_font()
@@ -400,14 +410,14 @@ static func get_body_font() -> Font:
 
 
 static func get_bold_font() -> Font:
-	## Chunky emboldened pixel headline font for 16px / 24px headers & key readouts.
+	## Crisp integer-scaled pixel headline font (embolden=0.0 avoids FreeType subpixel stroke bloating).
 	if _bold_font != null:
 		return _bold_font
 	var pf := ValleyPocketUiTheme.get_pixel_font()
 	if pf is FontVariation and (pf as FontVariation).base_font != null:
 		var fv := FontVariation.new()
 		fv.base_font = (pf as FontVariation).base_font
-		fv.variation_embolden = 0.42
+		fv.variation_embolden = 0.0
 		fv.spacing_glyph = 1
 		_bold_font = fv
 	else:
@@ -416,28 +426,17 @@ static func get_bold_font() -> Font:
 
 
 static func draw_text(ci: CanvasItem, _font: Font, pos: Vector2, text: String, align: HorizontalAlignment = HORIZONTAL_ALIGNMENT_LEFT, width: float = -1.0, font_size: int = 12, color: Color = COL_INK_DEEP, bevel: bool = false) -> void:
-	## Cozy chunky pixel typography renderer:
-	##   - >= 15px: true emboldened pixel headline font (variation_embolden=0.42)
-	##   - <= 13px (12px): horizontal 1px SoftBold (+1,0 @ 78% ink) keeping dense CJK counters 100% open!
+	## Crisp single-pass integer pixel typography renderer (strict 12/24/36px multiples, zero horizontal ghosting).
 	if ci == null or text.is_empty():
 		return
+	var sz := snap_font_size(font_size)
+	var f := get_bold_font() if sz >= 24 else get_body_font()
+	if f == null:
+		return
 	var p := Vector2(roundf(pos.x), roundf(pos.y))
-	if font_size >= 15:
-		var bf := get_bold_font()
-		if bf == null:
-			return
-		if bevel:
-			ci.draw_string(bf, p + Vector2(0.0, 1.0), text, align, width, font_size, Color(0.96, 0.94, 0.89, 0.72))
-		ci.draw_string(bf, p, text, align, width, font_size, color)
-	else:
-		var f := get_body_font()
-		if f == null:
-			return
-		if bevel:
-			ci.draw_string(f, p + Vector2(0.0, 1.0), text, align, width, font_size, Color(0.96, 0.94, 0.89, 0.65))
-		var bold_pass := Color(color.r, color.g, color.b, color.a * 0.78)
-		ci.draw_string(f, p + Vector2(1.0, 0.0), text, align, width, font_size, bold_pass)
-		ci.draw_string(f, p, text, align, width, font_size, color)
+	if bevel:
+		ci.draw_string(f, p + Vector2(0.0, 1.0), text, align, width, sz, Color(0.96, 0.94, 0.89, 0.65))
+	ci.draw_string(f, p, text, align, width, sz, color)
 
 
 static func get_speck_texture() -> ImageTexture:
@@ -776,11 +775,13 @@ static func draw_module_header(ci: CanvasItem, panel_r: Rect2, title: String, fo
 		var ew := draw_rainbow_emblem(ci, Vector2(x, roundf(y_mid - (eh + 4.0) * 0.5)), eh)
 		x += ew + (6.0 if is_compact else 10.0)
 	if font != null and not title.is_empty():
-		var fsz := 12 if is_compact else 16
-		var use_f := get_body_font() if is_compact else get_bold_font()
+		var avail_w := maxf(40.0, right_limit_x - x - 12.0)
+		var fsz := 24 if (not is_compact and measure_text_px(title, 24) <= avail_w) else 12
+		var use_f := get_bold_font() if fsz >= 24 else get_body_font()
+		var disp_title := fit_text_px(title, avail_w, fsz)
 		var ty := text_baseline_y(panel_r.position.y, header_h, fsz)
-		draw_text(ci, use_f, Vector2(x, ty), title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, COL_INK_DEEP, true)
-		x += use_f.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x + 12.0
+		draw_text(ci, use_f, Vector2(x, ty), disp_title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, COL_INK_DEEP, true)
+		x += measure_text_px(disp_title, fsz) + 12.0
 	if show_vents and not is_compact and right_limit_x - x >= 44.0:
 		draw_vent_louvers(ci, right_limit_x - 10.0, roundf(y_mid - 6.0), 6, 12.0)
 	var groove_y := roundf(panel_r.position.y + header_h)
@@ -813,17 +814,18 @@ static func draw_slot_keytile(ci: CanvasItem, r: Rect2, selected: bool = false, 
 
 static func text_baseline_y(rect_y: float, rect_h: float, font_size: int = 12) -> float:
 	## Exact optical pixel-ink vertical centering for fusion-pixel-12px-zh_hans.ttf (11px CJK ink at 12px sits at baseline-10..baseline).
-	return roundf(rect_y + rect_h * 0.5 + float(font_size) * 0.34)
+	var sz := snap_font_size(font_size)
+	return roundf(rect_y + rect_h * 0.5 + float(sz) * 0.34)
 
 
 static func measure_text_px(text: String, font_size: int = 12) -> float:
 	if text.is_empty():
 		return 0.0
-	var f := get_bold_font() if font_size >= 15 else get_body_font()
+	var sz := snap_font_size(font_size)
+	var f := get_bold_font() if sz >= 24 else get_body_font()
 	if f == null:
-		return float(text.length()) * float(font_size)
-	var extra := 1.0 if font_size <= 13 else 0.0
-	return f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x + extra
+		return float(text.length()) * float(sz)
+	return f.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, sz).x
 
 
 static func fit_text_px(text: String, max_px: float, font_size: int = 12) -> String:

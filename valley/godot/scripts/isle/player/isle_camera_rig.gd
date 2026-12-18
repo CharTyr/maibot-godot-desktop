@@ -4,7 +4,7 @@ class_name IsleCameraRig
 ## - Free camera by default (NOT glued to the player avatar!):
 ##     * WASD / Arrow keys / Middle-Mouse drag pan smoothly across the island (or room indoors)
 ##     * Q / E / , / . / Right-Mouse drag (>6px) preserve MaiValley's iconic ±18° horizontal oblique peek
-##     * Mouse wheel zooms smoothly (0.54..1.38 outdoors, 0.36..1.18 indoors)
+##     * Mouse wheel zooms in strict integer pixel scales (1x..6x) locking 16.0 px/m with zero mixels
 ##     * Home / HUD recenter smoothly flies back to the player avatar (optional follow toggle; any manual pan detaches!)
 ## - Emits camera_moved_acre(acre) so 3x3 chunk streaming follows wherever you freely explore!
 
@@ -43,11 +43,17 @@ var max_peek_limit_deg: float = MAX_PEEK_YAW_DEG
 var follow_bounds_rect: Rect2 = Rect2()
 var pitch_override_deg: float = BASE_PITCH_DEG
 var indoor_mode: bool = false
+var shop_framing := false
+var shop_framing_min_w_px: float = 496.0
 var indoor_target_y: float = 1.25
 
-# Smooth ortho zoom
+# Strict integer pixel-scale zoom (zero mixels, zero zoom boiling)
+var pixel_scale_step: int = 3
 var zoom_scale: float = 1.0
 var target_zoom_scale: float = 1.0
+var _desired_zoom_ref: float = 1.0
+var _last_base_pixel_scale: int = -1
+var _last_shop_win_w: int = -1
 
 var last_screen_drift_px: float = 0.0
 var _last_synced_yaw_deg: float = -999.0
@@ -66,10 +72,43 @@ func setup(p_game: Node, p_actor: ValleyResidentActor, p_world_props: Node = nul
 	latched_yaw_offset_deg = 0.0
 	drag_yaw_offset_deg = 0.0
 	current_yaw_offset_deg = 0.0
-	zoom_scale = 1.0
-	target_zoom_scale = 1.0
+	_desired_zoom_ref = 1.0
+	pixel_scale_step = _resolve_step_for_zoom(1.0)
+	_sync_zoom_scale_from_step()
 	if target_actor != null:
 		snap_immediate(target_actor.current_anchor_pos)
+
+
+func _get_base_scale() -> int:
+	if game != null and game.has_method("get_base_pixel_scale"):
+		return int(game.call("get_base_pixel_scale"))
+	return 3
+
+
+func _min_pixel_scale() -> int:
+	return 1 if shop_framing else 2
+
+
+func _max_pixel_scale() -> int:
+	return 6
+
+
+func _resolve_step_for_zoom(z: float) -> int:
+	var base_s := _get_base_scale()
+	var s := int(roundf(float(base_s) / maxf(z, 0.25)))
+	if shop_framing and game != null and game.has_method("_get_active_window_size"):
+		# Keep full Manager Cabin showroom (including overhanging side doorways & signs) framed with strict integer pixel_scale.
+		var win_sz: Vector2 = game.call("_get_active_window_size")
+		if win_sz.x > 64.0 and z >= 0.99:
+			while s > 1 and (win_sz.x / float(s)) < shop_framing_min_w_px:
+				s -= 1
+	return clampi(s, _min_pixel_scale(), _max_pixel_scale())
+
+
+func _sync_zoom_scale_from_step() -> void:
+	var base_s := float(_get_base_scale())
+	zoom_scale = base_s / float(maxi(1, pixel_scale_step))
+	target_zoom_scale = zoom_scale
 
 
 func set_move_direction_xz(_dir_xz: Vector2) -> void:
@@ -132,7 +171,9 @@ func end_mouse_pan() -> void:
 	is_mouse_panning = false
 
 
-func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_target: float = 0.72, pitch_deg: float = BASE_PITCH_DEG, target_y: float = 1.25) -> void:
+func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_target: float = 1.0, pitch_deg: float = BASE_PITCH_DEG, target_y: float = 1.25, p_shop_framing: bool = false, p_shop_min_w_px: float = 496.0) -> void:
+	shop_framing = p_shop_framing
+	shop_framing_min_w_px = maxf(240.0, p_shop_min_w_px)
 	indoor_mode = true
 	follow_actor = false
 	follow_bounds_rect = bounds_rect
@@ -141,11 +182,15 @@ func set_indoor_constraints(bounds_rect: Rect2, peek_limit: float = 14.0, zoom_t
 	indoor_target_y = target_y
 	latched_yaw_offset_deg = clampf(latched_yaw_offset_deg, -max_peek_limit_deg, max_peek_limit_deg)
 	drag_yaw_offset_deg = 0.0
-	target_zoom_scale = clampf(zoom_target, 0.36, 1.38)
-	zoom_scale = target_zoom_scale
+	_desired_zoom_ref = clampf(zoom_target, 0.36, 2.0)
+	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
+	_sync_zoom_scale_from_step()
+	_last_base_pixel_scale = _get_base_scale()
+	_last_shop_win_w = int(roundf((game.call("_get_active_window_size") as Vector2).x)) if (game != null and game.has_method("_get_active_window_size")) else -1
 
 
 func clear_indoor_constraints(restore_zoom: float = 1.0, restore_peek: float = 0.0) -> void:
+	shop_framing = false
 	indoor_mode = false
 	follow_actor = false
 	follow_bounds_rect = Rect2()
@@ -153,8 +198,11 @@ func clear_indoor_constraints(restore_zoom: float = 1.0, restore_peek: float = 0
 	pitch_override_deg = BASE_PITCH_DEG
 	latched_yaw_offset_deg = clampf(restore_peek, -MAX_PEEK_YAW_DEG, MAX_PEEK_YAW_DEG)
 	drag_yaw_offset_deg = 0.0
-	target_zoom_scale = clampf(restore_zoom, 0.54, 1.38)
-	zoom_scale = target_zoom_scale
+	_desired_zoom_ref = clampf(restore_zoom, 0.50, 2.0)
+	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
+	_sync_zoom_scale_from_step()
+	_last_base_pixel_scale = _get_base_scale()
+	_last_shop_win_w = -1
 
 
 func step_peek_yaw(dir_step: int, fine: bool = true) -> void:
@@ -208,16 +256,18 @@ func end_mouse_peek(latch_shift: bool = false) -> void:
 
 
 func step_zoom(dir_step: int) -> void:
-	var min_z := 0.36 if indoor_mode else 0.56
-	target_zoom_scale = clampf(target_zoom_scale + float(dir_step) * 0.09, min_z, 1.38)
+	# dir_step = -1 (wheel up / zoom in) increments integer pixel_scale_step; +1 (wheel down / zoom out) decrements it.
+	pixel_scale_step = clampi(pixel_scale_step - dir_step, _min_pixel_scale(), _max_pixel_scale())
+	_sync_zoom_scale_from_step()
+	_desired_zoom_ref = zoom_scale
+	_push_to_game(true, 0.016)
 
 
-func set_zoom_target(z: float, immediate: bool = false) -> void:
-	var min_z := 0.36 if indoor_mode else 0.54
-	target_zoom_scale = clampf(z, min_z, 1.38)
-	if immediate:
-		zoom_scale = target_zoom_scale
-		_push_to_game(true, 0.016)
+func set_zoom_target(z: float, _immediate: bool = false) -> void:
+	_desired_zoom_ref = clampf(z, 0.36 if indoor_mode else 0.50, 2.0)
+	pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
+	_sync_zoom_scale_from_step()
+	_push_to_game(true, 0.016)
 
 
 func get_current_yaw_deg() -> float:
@@ -238,7 +288,14 @@ func _target_for_actor() -> Vector3:
 	if target_actor == null:
 		return desired_target_pos
 	if indoor_mode:
-		return _clamp_camera_target(Vector3(target_actor.current_anchor_pos.x, indoor_target_y, target_actor.current_anchor_pos.z + 0.15))
+		var anchor := Vector3(target_actor.current_anchor_pos.x, indoor_target_y, target_actor.current_anchor_pos.z + 0.15)
+		if shop_framing:
+			# Keep both side doors in view at the default integer scale, track closely when zoomed in.
+			var default_s := _resolve_step_for_zoom(1.0)
+			var weight := clampf(float(pixel_scale_step - default_s), 0.0, 1.0)
+			anchor.x *= lerpf(0.05, 1.0, weight)
+			anchor.z *= lerpf(0.09, 1.0, weight)
+		return _clamp_camera_target(anchor)
 	return _clamp_camera_target(target_actor.current_anchor_pos + follow_offset)
 
 
@@ -270,7 +327,13 @@ func _process(delta: float) -> void:
 			drag_yaw_offset_deg = 0.0
 	var want_yaw_off := clampf(latched_yaw_offset_deg + drag_yaw_offset_deg, -max_peek_limit_deg, max_peek_limit_deg)
 	current_yaw_offset_deg = lerpf(current_yaw_offset_deg, want_yaw_off, 1.0 - exp(-12.0 * delta))
-	zoom_scale = lerpf(zoom_scale, target_zoom_scale, 1.0 - exp(-12.0 * delta))
+	var cur_base_s := _get_base_scale()
+	var cur_win_w := int(roundf((game.call("_get_active_window_size") as Vector2).x)) if game.has_method("_get_active_window_size") else -1
+	if cur_base_s != _last_base_pixel_scale or (shop_framing and cur_win_w != _last_shop_win_w):
+		_last_base_pixel_scale = cur_base_s
+		_last_shop_win_w = cur_win_w
+		pixel_scale_step = _resolve_step_for_zoom(_desired_zoom_ref)
+		_sync_zoom_scale_from_step()
 
 	if follow_actor and target_actor != null and is_instance_valid(target_actor):
 		desired_target_pos = _target_for_actor()
@@ -309,6 +372,9 @@ func _push_to_game(_immediate: bool, _delta: float = 0.016) -> void:
 	game.set("cam_target_pos", locked_target_pos)
 	game.set("cam_desired_target_pos", locked_target_pos)
 
+	if game.has_method("set_pixel_scale"):
+		game.call("set_pixel_scale", pixel_scale_step)
+
 	var pcam: Camera3D = game.get("pixel_cam") as Camera3D
 	if pcam != null:
 		var eff_s: float = float(game.call("effective_ortho_size", zoom_scale)) if game.has_method("effective_ortho_size") else (17.375 * zoom_scale)
@@ -321,6 +387,11 @@ func _push_to_game(_immediate: bool, _delta: float = 0.016) -> void:
 			target_actor.sync_to_camera(eff_pitch, eff_yaw)
 		if world_props != null and world_props.has_method("sync_npcs_to_camera"):
 			world_props.call("sync_npcs_to_camera", eff_pitch, eff_yaw)
+		if indoor_mode:
+			var ik: Variant = game.get("isle_kernel")
+			var istage: Variant = ik.get("interior_stage") if ik != null else null
+			if istage != null and istage.has_method("_sync_indoor_2d_billboards"):
+				istage.call("_sync_indoor_2d_billboards")
 		var ws: Variant = game.get("weather_system")
 		if ws != null and ws.has_method("set_camera_angles"):
 			ws.call("set_camera_angles", eff_pitch, eff_yaw)

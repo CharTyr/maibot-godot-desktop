@@ -2615,7 +2615,7 @@ class PocketKeyButton extends Button:
 		icon_only = p_icon_only
 		display_label = p_display_label
 		custom_minimum_size = p_size
-		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST if (p_icon_only or p_display_label.is_empty()) else CanvasItem.TEXTURE_FILTER_LINEAR
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		focus_mode = Control.FOCUS_NONE
 		mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 		flat = true
@@ -2812,13 +2812,15 @@ class PocketKeyButton extends Button:
 			if bottom_accent_color.a > 0.01:
 				draw_rect(Rect2(4.0, roundf(y_shift + cap_h - 4.0), maxf(4.0, size.x - 8.0), 2.0), bottom_accent_color, true)
 		elif show_txt and f != null:
-			# Use crisp 1x (12x12) or 2x (24x24) integer pixel icon beside label with generous 6px gap
+			# Use crisp 1x (12x12) or 2x (24x24) integer pixel icon beside label, tightening padding on compact keycaps
 			var ic_px := 12 if cap_h <= 32.0 else 24
 			var ic_tex := ValleyPocketUiTheme.get_icon(eff_icon, ink_c, ic_px) if not eff_icon.is_empty() else null
 			var txt_sz := f.get_string_size(display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
-			var gap := float(ic_px + 6) if ic_tex != null else 0.0
+			var gap_px := 6.0 if (size.x >= txt_sz.x + float(ic_px) + 18.0) else 3.0
+			var gap := (float(ic_px) + gap_px) if ic_tex != null else 0.0
 			var total_w := txt_sz.x + gap
-			var sx := roundf(maxf(7.0, (size.x - total_w) * 0.5))
+			var min_pad := 4.0 if size.x < total_w + 14.0 else 7.0
+			var sx := roundf(maxf(min_pad, (size.x - total_w) * 0.5))
 			if ic_tex != null:
 				draw_texture(ic_tex, Vector2(sx, roundf(y_shift + (cap_h - float(ic_px)) * 0.5)))
 				sx += gap

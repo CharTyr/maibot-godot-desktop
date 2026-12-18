@@ -281,19 +281,13 @@ func _draw() -> void:
 	var pages := get_page_count()
 
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.18, 0.16, 0.14, 0.30 * alpha_f), true)
-	var track_w := 20.0 if compact else 26.0
+	var track_w := 16.0 if compact else 22.0
 	var cur_rad := _ring_radius * lerpf(0.82, 1.0, ease_f)
-	draw_arc(_center_pos, cur_rad, 0.0, TAU, 64, Color(0.35, 0.33, 0.29, 0.65 * alpha_f), track_w + 4.0, false)
-	draw_arc(_center_pos, cur_rad, 0.0, TAU, 64, Color(0.92, 0.89, 0.82, 0.78 * alpha_f), track_w, false)
+	M.draw_pixel_ring(self, _center_pos, cur_rad, track_w, Color(0.92, 0.89, 0.82, 0.82 * alpha_f), Color(0.35, 0.33, 0.29, 0.70 * alpha_f))
 
 	if _hover_idx >= 0 and _hover_idx < mini(eq.size(), _slot_centers.size()):
 		var dir_p := (_slot_centers[_hover_idx] - _center_pos).normalized()
-		var perp := Vector2(-dir_p.y, dir_p.x)
-		var tip := _center_pos + dir_p * (_center_radius + 14.0)
-		var b1 := _center_pos + dir_p * (_center_radius + 3.0) + perp * 7.0
-		var b2 := _center_pos + dir_p * (_center_radius + 3.0) - perp * 7.0
-		draw_colored_polygon(PackedVector2Array([tip, b1, b2]), M.COL_HOT)
-		draw_polyline(PackedVector2Array([tip, b1, b2, tip]), M.COL_LINE, 1.5)
+		M.draw_pixel_pointer(self, _center_pos, dir_p, _center_radius + 7.0, M.COL_HOT, M.COL_LINE)
 
 	var hub_sc := lerpf(0.94, 1.0, ease_f)
 	var hw := roundf((114.0 if compact else 148.0) * hub_sc)

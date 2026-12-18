@@ -64,8 +64,17 @@ func setup(p_terraforming: Variant, p_designs: Variant = null) -> void:
 		designs = p_designs
 
 
-func _is_blocked_by_modal() -> bool:
+func _resolve_ui_root() -> Node:
 	var par := get_parent()
+	while par != null:
+		if par.has_method("is_any_modal_open"):
+			return par
+		par = par.get_parent()
+	return null
+
+
+func _is_blocked_by_modal() -> bool:
+	var par := _resolve_ui_root()
 	if par != null:
 		if par.has_method("is_any_modal_open") and bool(par.call("is_any_modal_open")):
 			return true
@@ -73,6 +82,14 @@ func _is_blocked_by_modal() -> bool:
 		if dlg != null and bool(dlg.get("is_open")):
 			return true
 	return false
+
+
+func _normalize_point(pt: Vector2) -> Vector2:
+	if size.x > 10.0 and size.y > 10.0 and (pt.x > size.x or pt.y > size.y):
+		var ur := _resolve_ui_root()
+		if ur != null and ur.has_method("screen_to_ui"):
+			return ur.call("screen_to_ui", pt) as Vector2
+	return pt
 
 
 func _input(event: InputEvent) -> void:
@@ -169,9 +186,10 @@ func hit_test_point(pt: Vector2) -> bool:
 	if not is_active or not visible:
 		return false
 	_compute_layout()
-	if _bar_rect.has_point(pt):
+	var p := _normalize_point(pt)
+	if _bar_rect.has_point(p):
 		return true
-	if _swatch_open and _swatch_pop_rect.has_point(pt):
+	if _swatch_open and _swatch_pop_rect.has_point(p):
 		return true
 	return false
 
@@ -180,6 +198,7 @@ func handle_click(mp: Vector2) -> bool:
 	if not is_active or not visible:
 		return false
 	_compute_layout()
+	mp = _normalize_point(mp)
 	if _swatch_open:
 		if _btn_design_prev.size.x > 0.0 and _btn_design_prev.has_point(mp):
 			if _design_page > 0:

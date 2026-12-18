@@ -62,6 +62,9 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 		var old_tw: Variant = ctrl.get_meta("_isle_motion_tw")
 		if old_tw is Tween and (old_tw as Tween).is_valid():
 			(old_tw as Tween).kill()
+	if ctrl.has_meta("_isle_motion_prev_mf"):
+		ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
+		ctrl.remove_meta("_isle_motion_prev_mf")
 	var sz := ctrl.size
 	if sz.x < 16.0 or sz.y < 16.0:
 		ctrl.scale = Vector2.ONE
@@ -100,8 +103,14 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		var old_tw: Variant = ctrl.get_meta("_isle_motion_tw")
 		if old_tw is Tween and (old_tw as Tween).is_valid():
 			(old_tw as Tween).kill()
+	if ctrl.has_meta("_isle_motion_prev_mf"):
+		ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
+		ctrl.remove_meta("_isle_motion_prev_mf")
 	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if ctrl.has_meta("_isle_motion_base_y") else ctrl.position.y
 	if DisplayServer.get_name() == "headless" or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
+		if ctrl.has_meta("_isle_motion_prev_mf"):
+			ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
+			ctrl.remove_meta("_isle_motion_prev_mf")
 		ctrl.visible = false
 		ctrl.scale = Vector2.ONE
 		ctrl.modulate.a = 1.0
@@ -109,6 +118,9 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		if on_done.is_valid():
 			on_done.call()
 		return
+	if not ctrl.has_meta("_isle_motion_prev_mf"):
+		ctrl.set_meta("_isle_motion_prev_mf", int(ctrl.mouse_filter))
+	ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	ctrl.pivot_offset = ctrl.size * 0.5
 	var tw := ctrl.create_tween()
 	tw.set_parallel(true)
@@ -118,6 +130,9 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 	tw.tween_property(ctrl, "modulate:a", 0.0, duration_s)
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
+			if ctrl.has_meta("_isle_motion_prev_mf"):
+				ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
+				ctrl.remove_meta("_isle_motion_prev_mf")
 			ctrl.visible = false
 			ctrl.scale = Vector2.ONE
 			ctrl.modulate.a = 1.0

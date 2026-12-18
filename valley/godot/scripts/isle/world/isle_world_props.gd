@@ -1930,7 +1930,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		var rc_now := String(p.get("roof_color", ""))
 		var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
 		var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
-		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d" % [
+		var m7_sig := "%s|%d|%d|%d|%d|%d|%s|%d|%d|%d|%d|%d|%s" % [
 			String(p.get("item_id", "")),
 			int(m_d.get("stage", 3)),
 			1 if bool(m_d.get("watered_today", false)) else 0,
@@ -1939,6 +1939,11 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 			1 if bool(m_d.get("gold_primed", false)) else 0,
 			String(m_d.get("produce_id", "")),
 			int(p.get("rot", 0)),
+			cx,
+			cz,
+			int(p.get("w", 1)),
+			int(p.get("h", 1)),
+			String(p.get("variant", "")),
 		]
 		wanted[pid] = true
 		var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))

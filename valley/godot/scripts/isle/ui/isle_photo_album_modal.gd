@@ -655,13 +655,12 @@ func _draw() -> void:
 		var card_chin_y := M.text_baseline_y(photo_r.end.y, lr.end.y - photo_r.end.y, 12)
 		M.draw_text(self, f, Vector2(lr.position.x + 6.0, card_chin_y), M.fit_text_px(String(p_meta["date_short"]), lr.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lr.size.x - 12.0, 12, M.COL_INK_DEEP)
 
-		# Cute colored thumbtack pin at top center
+		# Cute pixel-stepped colored thumbtack pin at top center
 		var pin_col: Color = ce["pin_col"] as Color
-		var pin_c := Vector2(0.0, lr.position.y + 2.0)
-		draw_circle(pin_c + Vector2(0.5, 1.5), 4.5, Color(0.24, 0.18, 0.14, 0.35))
-		draw_circle(pin_c, 4.5, pin_col)
-		draw_arc(pin_c, 4.5, 0.0, TAU, 12, Color("#4A3E36"), 1.0)
-		draw_circle(pin_c + Vector2(-1.2, -1.2), 1.3, Color("#FFFBF0", 0.85))
+		var pin_c := Vector2(0.0, roundf(lr.position.y + 2.0))
+		M._draw_round_box(self, Rect2(pin_c.x - 3.0, pin_c.y - 2.0, 7.0, 7.0), Color(0.24, 0.18, 0.14, 0.32), Color(0, 0, 0, 0), 0, 3)
+		M._draw_round_box(self, Rect2(pin_c.x - 3.0, pin_c.y - 3.0, 7.0, 7.0), pin_col, Color("#4A3E36"), 1, 3)
+		draw_rect(Rect2(pin_c.x - 1.0, pin_c.y - 1.0, 1.0, 1.0), Color("#FFFBF0", 0.90), true)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# Unified Millennium Pagination Bar

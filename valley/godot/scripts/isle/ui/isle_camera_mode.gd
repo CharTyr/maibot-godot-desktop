@@ -78,6 +78,21 @@ var _btn_album_rect: Rect2 = Rect2()
 var _btn_close_rect: Rect2 = Rect2()
 
 
+func _get_ui_pixel_scale() -> float:
+	var par := get_parent()
+	while par != null:
+		if par.get("ui_pixel_scale") != null:
+			return float(maxi(1, int(par.get("ui_pixel_scale"))))
+		par = par.get_parent()
+	return 1.0
+
+
+func _get_capture_viewport() -> Viewport:
+	if get_tree() != null and get_tree().root != null:
+		return get_tree().root
+	return get_viewport()
+
+
 func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_PASS
@@ -331,7 +346,8 @@ func _capture_polaroid_async() -> void:
 	visible = false
 
 	# Strict headless / forced-fail guard: NEVER fake photo capture or increment stats!
-	if force_fail_for_test or DisplayServer.get_name() == "headless" or get_viewport() == null or get_viewport().get_texture() == null:
+	var cap_vp := _get_capture_viewport()
+	if force_fail_for_test or DisplayServer.get_name() == "headless" or cap_vp == null or cap_vp.get_texture() == null:
 		capture_bubbles_suppressed.emit(false)
 		visible = true
 		if hud_ref != null:
@@ -349,7 +365,7 @@ func _capture_polaroid_async() -> void:
 		_is_capturing = false
 		return
 
-	var img := get_viewport().get_texture().get_image()
+	var img := cap_vp.get_texture().get_image()
 	var saved_ok := false
 	var photo_path := ""
 	var dt_local: Dictionary = clock.call("get_datetime") as Dictionary if (clock != null and clock.has_method("get_datetime")) else Time.get_datetime_dict_from_system(false)
@@ -511,7 +527,7 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var mm := event as InputEventMouseMotion
 		if camera_rig != null and bool(camera_rig.get("is_mouse_peeking")):
-			camera_rig.call("update_mouse_peek_dx", mm.relative.x)
+			camera_rig.call("update_mouse_peek_dx", mm.relative.x * _get_ui_pixel_scale())
 			queue_redraw()
 			accept_event()
 			return

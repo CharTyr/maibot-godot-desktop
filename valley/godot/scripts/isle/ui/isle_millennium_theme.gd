@@ -262,6 +262,20 @@ const EXTRA_PIXEL_ICONS_12 := {
 		"............",
 		"............",
 	],
+	"shoes": [
+		"..#####.....",
+		".##+++##....",
+		".##+++##....",
+		".##++###....",
+		".##++++###..",
+		".##++++++##.",
+		".##+++++++##",
+		".###########",
+		".##+++++++##",
+		"..#########.",
+		"............",
+		"............",
+	],
 }
 
 
@@ -340,9 +354,99 @@ static func update_pointer_state(ctrl: Control, event: InputEvent, hit_rects: Di
 static var _speck_tex: ImageTexture = null
 static var _lcd_grid_tex: ImageTexture = null
 static var _duotone_cache: Dictionary = {}
-static var _sb_cache: Dictionary = {}
+static var _input_style_cache: Dictionary = {}
 static var _body_font: Font = null
 static var _bold_font: Font = null
+
+
+static func _pixel_corner_insets(radius: int, w: int, h: int) -> PackedInt32Array:
+	## Deterministic stepped pixel-art rounded corner profiles (zero AA, zero smooth vector curves).
+	var max_r := mini(4, int(floorf(float(mini(w, h)) * 0.36)))
+	var r := clampi(radius, 0, max_r)
+	if r <= 0:
+		return PackedInt32Array()
+	if r == 1:
+		return PackedInt32Array([1])
+	if r == 2:
+		return PackedInt32Array([2, 1])
+	if r == 3:
+		return PackedInt32Array([3, 2, 1])
+	return PackedInt32Array([4, 2, 1, 1])
+
+
+static func _pixel_radius_from_legacy(radius: int, w: int, h: int) -> int:
+	## Maps legacy high-res StyleBoxFlat corner radii (0..26px) onto cozy 1..4 uipx pixel-stepped curves.
+	if radius <= 0:
+		return 0
+	var p_rad := 1
+	if radius >= 14:
+		p_rad = 4
+	elif radius >= 9:
+		p_rad = 3
+	elif radius >= 5:
+		p_rad = 2
+	else:
+		p_rad = 1
+	return mini(p_rad, int(floorf(float(mini(w, h)) * 0.36)))
+
+
+static func _draw_stepped_silhouette(ci: CanvasItem, x: int, y: int, w: int, h: int, insets: PackedInt32Array, col: Color) -> void:
+	if col.a <= 0.001 or w <= 0 or h <= 0:
+		return
+	var k := insets.size()
+	if k == 0 or h <= k * 2:
+		ci.draw_rect(Rect2(float(x), float(y), float(w), float(h)), col, true)
+		return
+	for i in range(k):
+		var ins := insets[i]
+		var rw := w - ins * 2
+		if rw > 0:
+			ci.draw_rect(Rect2(float(x + ins), float(y + i), float(rw), 1.0), col, true)
+			ci.draw_rect(Rect2(float(x + ins), float(y + h - 1 - i), float(rw), 1.0), col, true)
+	var mid_h := h - k * 2
+	if mid_h > 0:
+		ci.draw_rect(Rect2(float(x), float(y + k), float(w), float(mid_h)), col, true)
+
+
+static func _draw_stepped_ring(ci: CanvasItem, x: int, y: int, w: int, h: int, insets: PackedInt32Array, bw: int, col: Color) -> void:
+	## Draws a 100% crisp 8-connected pixel-stepped outline without double-corner jaggies or interior overdraw.
+	if col.a <= 0.001 or bw <= 0 or w <= 0 or h <= 0:
+		return
+	var b := mini(bw, mini(w / 2, h / 2))
+	var k := insets.size()
+	if k == 0 or h <= (k + b) * 2:
+		ci.draw_rect(Rect2(float(x), float(y), float(w), float(b)), col, true)
+		ci.draw_rect(Rect2(float(x), float(y + h - b), float(w), float(b)), col, true)
+		var mh0 := h - b * 2
+		if mh0 > 0:
+			ci.draw_rect(Rect2(float(x), float(y + b), float(b), float(mh0)), col, true)
+			ci.draw_rect(Rect2(float(x + w - b), float(y + b), float(b), float(mh0)), col, true)
+		return
+	for row in range(k + b):
+		var out_ins := insets[row] if row < k else 0
+		var y_top := y + row
+		var y_bot := y + h - 1 - row
+		if row < b:
+			var rw := w - out_ins * 2
+			if rw > 0:
+				ci.draw_rect(Rect2(float(x + out_ins), float(y_top), float(rw), 1.0), col, true)
+				if y_bot != y_top:
+					ci.draw_rect(Rect2(float(x + out_ins), float(y_bot), float(rw), 1.0), col, true)
+		else:
+			var prev_ins := insets[row - 1] if (row - 1) < k else 0
+			var in_ins := maxi(out_ins + b, prev_ins + b - 1)
+			var seg_w := mini(in_ins - out_ins, (w - out_ins * 2) / 2)
+			if seg_w > 0:
+				ci.draw_rect(Rect2(float(x + out_ins), float(y_top), float(seg_w), 1.0), col, true)
+				ci.draw_rect(Rect2(float(x + w - out_ins - seg_w), float(y_top), float(seg_w), 1.0), col, true)
+				if y_bot != y_top:
+					ci.draw_rect(Rect2(float(x + out_ins), float(y_bot), float(seg_w), 1.0), col, true)
+					ci.draw_rect(Rect2(float(x + w - out_ins - seg_w), float(y_bot), float(seg_w), 1.0), col, true)
+	var mid_y := y + k + b
+	var mid_h := h - (k + b) * 2
+	if mid_h > 0:
+		ci.draw_rect(Rect2(float(x), float(mid_y), float(b), float(mid_h)), col, true)
+		ci.draw_rect(Rect2(float(x + w - b), float(mid_y), float(b), float(mid_h)), col, true)
 
 
 static func _draw_round_box(
@@ -356,31 +460,80 @@ static func _draw_round_box(
 	shadow_off: Vector2 = Vector2.ZERO,
 	shadow_sz: int = 0
 ) -> void:
-	if ci == null or r.size.x < 4.0 or r.size.y < 4.0:
+	## Crisp integer pixel-stepped rounded box (ZERO StyleBoxFlat anti-aliasing, ZERO blurry shadows).
+	if ci == null or r.size.x < 2.0 or r.size.y < 2.0:
 		return
-	var rad := clampi(radius, 0, int(floorf(minf(r.size.x, r.size.y) * 0.48)))
-	var key := "%s|%s|%d|%d|%s|%d,%d|%d" % [
-		bg_col.to_html(true), border_col.to_html(true), border_w, rad,
-		shadow_col.to_html(true), int(shadow_off.x), int(shadow_off.y), shadow_sz,
-	]
-	var sb: StyleBoxFlat = _sb_cache.get(key, null) as StyleBoxFlat
-	if sb == null:
-		if _sb_cache.size() > 320:
-			_sb_cache.clear()
-		sb = StyleBoxFlat.new()
-		sb.bg_color = bg_col
-		sb.border_color = border_col
-		sb.set_border_width_all(border_w)
-		sb.set_corner_radius_all(rad)
-		sb.corner_detail = 8
-		sb.anti_aliasing = true
-		sb.anti_aliasing_size = 0.9
-		if shadow_col.a > 0.01 and (shadow_sz > 0 or shadow_off != Vector2.ZERO):
-			sb.shadow_color = shadow_col
-			sb.shadow_offset = shadow_off
-			sb.shadow_size = shadow_sz
-		_sb_cache[key] = sb
-	ci.draw_style_box(sb, Rect2(roundf(r.position.x), roundf(r.position.y), roundf(r.size.x), roundf(r.size.y)))
+	var x := int(roundf(r.position.x))
+	var y := int(roundf(r.position.y))
+	var w := int(roundf(r.size.x))
+	var h := int(roundf(r.size.y))
+	var p_rad := _pixel_radius_from_legacy(radius, w, h)
+	var insets := _pixel_corner_insets(p_rad, w, h)
+	var bw := clampi(border_w, 0, 2)
+	if border_col.a <= 0.001:
+		bw = 0
+
+	if shadow_col.a > 0.01 and (shadow_sz > 0 or shadow_off != Vector2.ZERO):
+		var sx := clampi(int(roundf(shadow_off.x)), -3, 3)
+		var sy := clampi(int(roundf(shadow_off.y)), -3, 3)
+		if sx == 0 and sy == 0:
+			sy = 2
+		else:
+			sy = clampi(int(roundf(float(sy) * 0.5)) if absi(sy) >= 4 else sy, -3, 3)
+		_draw_stepped_silhouette(ci, x + sx, y + sy, w, h, insets, shadow_col)
+
+	if bg_col.a > 0.001:
+		if bw > 0:
+			# Fill interior safely inside stepped outline, then stamp crisp 8-connected stepped border on top
+			_draw_stepped_silhouette(ci, x, y, w, h, insets, bg_col)
+			_draw_stepped_ring(ci, x, y, w, h, insets, bw, border_col)
+		else:
+			_draw_stepped_silhouette(ci, x, y, w, h, insets, bg_col)
+	elif bw > 0:
+		_draw_stepped_ring(ci, x, y, w, h, insets, bw, border_col)
+
+
+static func make_pixel_input_style(focused: bool = false, bg_col: Color = COL_SCREEN, pad_h: int = 8, pad_v: int = 4) -> StyleBoxTexture:
+	## Crisp 9-slice NEAREST pixel-stepped rounded frame for LineEdit / TextEdit (zero smooth StyleBoxFlat AA!).
+	var bd_col := COL_HOT if focused else Color("#8E8371")
+	var sh_col := COL_SCREEN_SHADE
+	var key := "%s|%s|%d|%d" % [bg_col.to_html(true), bd_col.to_html(true), pad_h, pad_v]
+	if _input_style_cache.has(key):
+		return _input_style_cache[key] as StyleBoxTexture
+	var dim := 12
+	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.2, 0.2, 0.2, 0.0))
+	var insets := PackedInt32Array([2, 1])
+	for py in range(dim):
+		var dy := mini(py, dim - 1 - py)
+		var ins := insets[dy] if dy < insets.size() else 0
+		for px in range(ins, dim - ins):
+			var is_bd := (dy == 0) or (px == ins) or (px == dim - 1 - ins)
+			if not is_bd and dy == 1:
+				var prev_ins := insets[0]
+				if px < prev_ins or px >= dim - prev_ins:
+					is_bd = true
+			if is_bd:
+				img.set_pixel(px, py, bd_col)
+			elif py == 1 or (py == 2 and (px == 1 or px == dim - 2)):
+				img.set_pixel(px, py, bg_col.lerp(sh_col, sh_col.a))
+			else:
+				img.set_pixel(px, py, bg_col)
+	var tex := ImageTexture.create_from_image(img)
+	var sb := StyleBoxTexture.new()
+	sb.texture = tex
+	sb.texture_margin_left = 4.0
+	sb.texture_margin_right = 4.0
+	sb.texture_margin_top = 4.0
+	sb.texture_margin_bottom = 4.0
+	sb.content_margin_left = float(pad_h)
+	sb.content_margin_right = float(pad_h)
+	sb.content_margin_top = float(pad_v)
+	sb.content_margin_bottom = float(pad_v)
+	sb.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
+	sb.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_STRETCH
+	_input_style_cache[key] = sb
+	return sb
 
 
 static func snap_font_size(font_size: int) -> int:
@@ -579,137 +732,159 @@ static func _draw_chamfer_rect(ci: CanvasItem, x: float, y: float, w: float, h: 
 
 
 static func draw_chassis(ci: CanvasItem, r: Rect2, floating: bool = true, bg_col: Color = COL_PANEL) -> void:
-	## Material 1: Cozy plump rounded game-panel shell w/ smooth 16px pillow corners, warm cream inner highlight & soft ambient shadow.
+	## Material 1: Cozy pixel-stepped molded hardware shell w/ 3-step pillow corners, crisp 1px rim, cream highlight & stepped shadow.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	if w < 14.0 or h < 14.0:
+	if w < 10.0 or h < 10.0:
 		return
 	var shell_col := Color("#F3ECDC") if bg_col == COL_PANEL else bg_col
-	var rim_col := Color("#6E6050")
-	var rad := 16 if minf(w, h) >= 80.0 else 10
+	var rim_col := COL_LINE
+	var rad := 14 if minf(w, h) >= 64.0 else 9
+	var lip_h := 2.0
 	if floating:
-		_draw_round_box(ci, Rect2(x, y + 3.0, w, h), Color("#C7BCA5"), Color(0, 0, 0, 0), 0, rad, Color(0.24, 0.20, 0.16, 0.24), Vector2(0.0, 5.0), 8)
-	else:
-		_draw_round_box(ci, Rect2(x, y + 3.0, w, h), Color("#C7BCA5"), Color(0, 0, 0, 0), 0, rad)
-	_draw_round_box(ci, Rect2(x, y, w, h), shell_col, rim_col, 2, rad)
-	_draw_round_box(ci, Rect2(x + 3.0, y + 3.0, w - 6.0, h - 6.0), Color(0, 0, 0, 0), Color(1.0, 0.99, 0.96, 0.72), 1, maxi(4, rad - 3))
+		_draw_round_box(ci, Rect2(x + 1.0, y + lip_h + 2.0, w, h), Color(0.24, 0.20, 0.16, 0.28), Color(0, 0, 0, 0), 0, rad)
+	# Molded lower plastic lip skirt
+	_draw_round_box(ci, Rect2(x, y + lip_h, w, h), Color("#C4B9A1"), rim_col, 1, rad)
+	# Main molded shell face with crisp 1px pixel-stepped warm umber outline
+	_draw_round_box(ci, Rect2(x, y, w, h), shell_col, rim_col, 1, rad)
+	# Crisp 1px top & bottom pixel bevels inside stepped contour
+	var p_rad := _pixel_radius_from_legacy(rad, int(w), int(h))
+	var top_ins := 4.0 if p_rad >= 4 else (3.0 if p_rad == 3 else 2.0)
+	if w > top_ins * 2.0 + 2.0:
+		ci.draw_rect(Rect2(x + top_ins, y + 1.0, w - top_ins * 2.0, 1.0), Color("#FFFDF6", 0.88), true)
+		ci.draw_rect(Rect2(x + top_ins, y + h - 2.0, w - top_ins * 2.0, 1.0), Color("#D8CEB9", 0.78), true)
+	if h > top_ins * 2.0 + 4.0:
+		ci.draw_rect(Rect2(x + 1.0, y + top_ins, 1.0, h - top_ins * 2.0), Color("#FFFDF6", 0.55), true)
 
 
 static func draw_lcd_screen(ci: CanvasItem, r: Rect2, dark_scope: bool = false, show_grid: bool = true) -> void:
-	## Material 2: Cozy smooth rounded inner viewport / night-sky scope w/ soft warm inset border.
+	## Material 2: Recessed pixel-stepped dot-matrix LCD / dark oscilloscope w/ crisp 1px inner top-left recessed shadow.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	if w < 10.0 or h < 10.0:
+	if w < 8.0 or h < 8.0:
 		return
-	var rad := 11 if minf(w, h) >= 48.0 else 7
+	var rad := 9 if minf(w, h) >= 36.0 else 5
 	var fill := COL_SCOPE if dark_scope else COL_SCREEN
-	var bd := Color("#5D574F") if dark_scope else Color("#CFC5B0")
-	_draw_round_box(ci, Rect2(x, y, w, h), fill, bd, 2, rad)
+	var bd := Color("#5D574F") if dark_scope else Color("#ABA08C")
+	_draw_round_box(ci, Rect2(x, y, w, h), fill, bd, 1, rad)
+	# Crisp 1px recessed inner top-left depth shadow
+	var p_rad := _pixel_radius_from_legacy(rad, int(w), int(h))
+	var ins := 3.0 if p_rad >= 3 else 2.0
+	var shade_c := Color(0.18, 0.16, 0.14, 0.34) if dark_scope else Color(0.32, 0.28, 0.22, 0.14)
+	if w > ins * 2.0 + 2.0:
+		ci.draw_rect(Rect2(x + ins, y + 1.0, w - ins * 2.0, 1.0), shade_c, true)
+	if h > ins * 2.0 + 2.0:
+		ci.draw_rect(Rect2(x + 1.0, y + ins, 1.0, h - ins * 2.0), shade_c, true)
 	if dark_scope and show_grid:
-		var gx := x + 16.0
-		while gx < x + w - 8.0:
-			ci.draw_rect(Rect2(gx, y + 8.0, 1.0, h - 16.0), Color(COL_SCOPE_GRID.r, COL_SCOPE_GRID.g, COL_SCOPE_GRID.b, 0.42), true)
-			gx += 18.0
-		var gy := y + 16.0
-		while gy < y + h - 8.0:
-			ci.draw_rect(Rect2(x + 8.0, gy, w - 16.0, 1.0), Color(COL_SCOPE_GRID.r, COL_SCOPE_GRID.g, COL_SCOPE_GRID.b, 0.42), true)
-			gy += 18.0
+		var gx := x + 12.0
+		while gx < x + w - 4.0:
+			ci.draw_rect(Rect2(gx, y + 4.0, 1.0, h - 8.0), Color(COL_SCOPE_GRID.r, COL_SCOPE_GRID.g, COL_SCOPE_GRID.b, 0.42), true)
+			gx += 12.0
+		var gy := y + 12.0
+		while gy < y + h - 4.0:
+			ci.draw_rect(Rect2(x + 4.0, gy, w - 8.0, 1.0), Color(COL_SCOPE_GRID.r, COL_SCOPE_GRID.g, COL_SCOPE_GRID.b, 0.42), true)
+			gy += 12.0
 
 
 static func draw_keycap(ci: CanvasItem, r: Rect2, tone: String = "normal", pressed: bool = false, hovered: bool = false) -> Rect2:
-	## Material 3: Tactile rounded pill-cushion game button with juicy 3D lower lip, soft highlight & smooth press sink.
+	## Material 3: Tactile pixel-stepped 3D mechanical keycap with crisp 2px lower skirt, 1px specular bar & press sink.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	if w < 10.0 or h < 10.0:
+	if w < 8.0 or h < 8.0:
 		return r
 	var face := Color("#FFFBF2") if hovered else Color("#F8F3E6")
-	var side := Color("#CEC3AC")
-	var rim := Color("#8B7D6A")
-	var hi := Color(1.0, 0.99, 0.96, 0.85)
+	var side := Color("#C5B9A0")
+	var rim := Color("#6E6252")
+	var hi := Color(1.0, 0.99, 0.96, 0.90)
 	match tone:
 		"mint", "on":
 			face = Color("#9BE0AC") if hovered else COL_ON
 			side = COL_ON_SIDE
-			rim = Color("#4D8C5E")
-			hi = Color(0.86, 0.98, 0.89, 0.72)
+			rim = Color("#467E56")
+			hi = Color(0.88, 0.99, 0.91, 0.80)
 		"coral", "hot":
 			face = Color("#F69C72") if hovered else COL_HOT
 			side = COL_HOT_SIDE
-			rim = Color("#A85432")
-			hi = Color(1.0, 0.86, 0.78, 0.68)
+			rim = Color("#9A4A2B")
+			hi = Color(1.0, 0.88, 0.80, 0.76)
 		"danger":
 			face = Color("#D65943") if hovered else COL_DANGER
 			side = COL_DANGER_SIDE
 			rim = Color("#7E2B1E")
-			hi = Color(0.95, 0.66, 0.58, 0.55)
+			hi = Color(0.95, 0.66, 0.58, 0.62)
 		"gold":
 			face = Color("#FFF7DC") if hovered else Color("#FBF1CF")
 			side = Color("#CFA94E")
-			rim = Color("#9C7B32")
-			hi = Color(1.0, 0.99, 0.93, 0.82)
+			rim = Color("#8E6E2A")
+			hi = Color(1.0, 0.99, 0.93, 0.88)
 		"locked":
 			face = Color("#E5DFD0")
 			side = Color("#C4BCAA")
-			rim = Color("#ABA290")
+			rim = Color("#9B9280")
 			hi = Color(0.96, 0.94, 0.90, 0.55)
 
-	var depth := 1.0 if pressed else 3.0
-	var y_off := 2.0 if pressed else 0.0
-	var bh := maxf(10.0, h - y_off - depth)
-	var rad := clampi(int(roundf(minf(w, bh) * 0.42)), 6, 12)
-	# Rounded 3D extruded lower cushion lip
+	var depth := 1.0 if pressed else 2.0
+	var y_off := 1.0 if pressed else 0.0
+	var bh := maxf(8.0, h - y_off - depth)
+	var rad := 9 if minf(w, bh) >= 24.0 else 5
+	# Pixel-stepped 3D extruded lower skirt
 	_draw_round_box(ci, Rect2(x, y + y_off + depth, w, bh), side, rim, 1, rad)
-	# Main tactile rounded button face
+	# Main tactile pixel-stepped button face
 	_draw_round_box(ci, Rect2(x, y + y_off, w, bh), face, rim, 1, rad)
-	if not pressed and w > float(rad * 2 + 4):
-		ci.draw_line(Vector2(x + float(rad), y + y_off + 2.0), Vector2(x + w - float(rad), y + y_off + 2.0), hi, 1.5)
-	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(8.0, bh - 2.0))
+	var p_rad := _pixel_radius_from_legacy(rad, int(w), int(bh))
+	var ins := 3.0 if p_rad >= 3 else 2.0
+	if not pressed and w > ins * 2.0 + 2.0:
+		ci.draw_rect(Rect2(x + ins, y + y_off + 1.0, w - ins * 2.0, 1.0), hi, true)
+	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(6.0, bh - 2.0))
 
 
 static func draw_tinted_keycap(ci: CanvasItem, r: Rect2, base_face: Color, pressed: bool = false, hovered: bool = false) -> Rect2:
-	## Rounded 3D cushion keycap tinted natively in pastel/custom surface color (zero sharp inner square overflow!).
+	## Pixel-stepped 3D keycap tinted natively in pastel/custom surface color.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	if w < 10.0 or h < 10.0:
+	if w < 8.0 or h < 8.0:
 		return r
 	var face := base_face.lightened(0.22) if hovered else base_face
-	var side := base_face.darkened(0.16).lerp(Color("#C9BEA8"), 0.35)
-	var rim := base_face.darkened(0.42).lerp(Color("#8B7D6A"), 0.58)
-	var hi := Color(1.0, 0.99, 0.97, 0.78)
-	var depth := 1.0 if pressed else 3.0
-	var y_off := 2.0 if pressed else 0.0
-	var bh := maxf(10.0, h - y_off - depth)
-	var rad := clampi(int(roundf(minf(w, bh) * 0.42)), 6, 12)
+	var side := base_face.darkened(0.18).lerp(Color("#C9BEA8"), 0.30)
+	var rim := base_face.darkened(0.45).lerp(Color("#6E6252"), 0.52)
+	var hi := Color(1.0, 0.99, 0.97, 0.82)
+	var depth := 1.0 if pressed else 2.0
+	var y_off := 1.0 if pressed else 0.0
+	var bh := maxf(8.0, h - y_off - depth)
+	var rad := 9 if minf(w, bh) >= 24.0 else 5
 	_draw_round_box(ci, Rect2(x, y + y_off + depth, w, bh), side, rim, 1, rad)
 	_draw_round_box(ci, Rect2(x, y + y_off, w, bh), face, rim, 1, rad)
-	if not pressed and w > float(rad * 2 + 4):
-		ci.draw_line(Vector2(x + float(rad), y + y_off + 2.0), Vector2(x + w - float(rad), y + y_off + 2.0), hi, 1.5)
-	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(8.0, bh - 2.0))
+	var p_rad := _pixel_radius_from_legacy(rad, int(w), int(bh))
+	var ins := 3.0 if p_rad >= 3 else 2.0
+	if not pressed and w > ins * 2.0 + 2.0:
+		ci.draw_rect(Rect2(x + ins, y + y_off + 1.0, w - ins * 2.0, 1.0), hi, true)
+	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(6.0, bh - 2.0))
 
 
 static func draw_engraved_groove(ci: CanvasItem, x0: float, y: float, width: float) -> void:
 	var rx := roundf(x0)
 	var ry := roundf(y)
 	var rw := roundf(width)
-	ci.draw_rect(Rect2(rx, ry, rw, 2.0), COL_LO, true)
-	ci.draw_rect(Rect2(rx, ry + 2.0, rw, 2.0), COL_HI, true)
+	ci.draw_rect(Rect2(rx, ry, rw, 1.0), COL_LO, true)
+	ci.draw_rect(Rect2(rx, ry + 1.0, rw, 1.0), COL_HI, true)
 
 
 static func draw_vent_louvers(ci: CanvasItem, right_x: float, y: float, count: int = 6, h: float = 12.0) -> void:
-	var start_x := roundf(right_x - float(count) * 4.0)
+	var start_x := roundf(right_x - float(count) * 3.0)
 	var ry := roundf(y)
+	var rh := roundf(h)
 	for i in range(count):
-		var vx := start_x + float(i) * 4.0
-		ci.draw_rect(Rect2(vx, ry, 2.0, h), COL_VENT, true)
-		ci.draw_rect(Rect2(vx + 2.0, ry, 1.0, h), COL_HI, true)
+		var vx := start_x + float(i) * 3.0
+		ci.draw_rect(Rect2(vx, ry, 1.0, rh), COL_VENT, true)
+		ci.draw_rect(Rect2(vx + 1.0, ry, 1.0, rh), COL_HI, true)
 
 
 static func draw_speaker_dots(ci: CanvasItem, pos: Vector2, cols: int = 3, rows: int = 2) -> void:
@@ -718,20 +893,21 @@ static func draw_speaker_dots(ci: CanvasItem, pos: Vector2, cols: int = 3, rows:
 	var y0 := roundf(pos.y)
 	for r in range(rows):
 		for c in range(cols):
-			var px := x0 + float(c) * 6.0
-			var py := y0 + float(r) * 6.0
-			ci.draw_rect(Rect2(px, py, 3.0, 3.0), COL_LINE, true)
-			ci.draw_rect(Rect2(px, py + 3.0, 3.0, 1.0), COL_HI, true)
+			var px := x0 + float(c) * 4.0
+			var py := y0 + float(r) * 4.0
+			ci.draw_rect(Rect2(px, py, 2.0, 2.0), COL_LINE, true)
+			ci.draw_rect(Rect2(px, py + 2.0, 2.0, 1.0), COL_HI, true)
 
 
 static func draw_rainbow_emblem(ci: CanvasItem, pos: Vector2, h: float = 14.0) -> float:
 	var x := roundf(pos.x)
 	var y := roundf(pos.y)
-	var total_w := 16.0
-	_draw_chamfer_rect(ci, x, y, total_w + 4.0, h + 4.0, 2.0, COL_LINE)
+	var sh := roundf(h)
+	var total_w := 12.0
+	_draw_round_box(ci, Rect2(x, y, total_w + 2.0, sh + 2.0), COL_LINE, Color(0, 0, 0, 0), 0, 2)
 	for i in range(RAINBOW_STRIPES.size()):
-		ci.draw_rect(Rect2(x + 2.0 + float(i) * 4.0, y + 2.0, 4.0, h), RAINBOW_STRIPES[i], true)
-	return total_w + 4.0
+		ci.draw_rect(Rect2(x + 1.0 + float(i) * 3.0, y + 1.0, 3.0, sh), RAINBOW_STRIPES[i], true)
+	return total_w + 2.0
 
 
 static func draw_led(ci: CanvasItem, pos: Vector2, active: bool = true) -> void:
@@ -741,10 +917,9 @@ static func draw_led(ci: CanvasItem, pos: Vector2, active: bool = true) -> void:
 static func draw_colored_led(ci: CanvasItem, pos: Vector2, active: bool, lit_col: Color, hi_col: Color) -> void:
 	var x := roundf(pos.x)
 	var y := roundf(pos.y)
-	_draw_chamfer_rect(ci, x, y, 8.0, 8.0, 2.0, COL_LINE)
-	ci.draw_rect(Rect2(x + 2.0, y + 2.0, 4.0, 4.0), lit_col if active else Color("#8A8578"), true)
+	_draw_round_box(ci, Rect2(x, y, 6.0, 6.0), lit_col if active else Color("#8A8578"), COL_LINE, 1, 2)
 	if active:
-		ci.draw_rect(Rect2(x + 2.0, y + 2.0, 2.0, 2.0), hi_col, true)
+		ci.draw_rect(Rect2(x + 1.0, y + 1.0, 1.0, 1.0), hi_col, true)
 
 
 static func draw_segmented_meter(ci: CanvasItem, r: Rect2, frac: float, segments: int = 10, fill_c: Color = COL_METER) -> void:
@@ -752,17 +927,16 @@ static func draw_segmented_meter(ci: CanvasItem, r: Rect2, frac: float, segments
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
-	_draw_chamfer_rect(ci, x, y, w, h, 2.0, COL_LINE)
-	ci.draw_rect(Rect2(x + 2.0, y + 2.0, w - 4.0, h - 4.0), COL_SCREEN, true)
-	var inner_w := w - 6.0
-	var gap := 2.0
+	_draw_round_box(ci, Rect2(x, y, w, h), COL_SCREEN, COL_LINE, 1, 2)
+	var inner_w := w - 4.0
+	var gap := 1.0
 	var seg_w := maxf(2.0, floorf((inner_w - float(segments - 1) * gap) / float(segments)))
 	var lit := int(roundf(clampf(frac, 0.0, 1.0) * float(segments)))
 	for i in range(segments):
-		var sx := x + 3.0 + float(i) * (seg_w + gap)
-		if sx + seg_w > x + w - 2.0:
+		var sx := x + 2.0 + float(i) * (seg_w + gap)
+		if sx + seg_w > x + w - 1.0:
 			break
-		ci.draw_rect(Rect2(sx, y + 3.0, seg_w, maxf(2.0, h - 6.0)), fill_c if i < lit else COL_METER_TRACK, true)
+		ci.draw_rect(Rect2(sx, y + 2.0, seg_w, maxf(2.0, h - 4.0)), fill_c if i < lit else COL_METER_TRACK, true)
 
 
 static func draw_module_header(ci: CanvasItem, panel_r: Rect2, title: String, font: Font, is_compact: bool, right_limit_x: float, show_rainbow: bool = true, show_vents: bool = true) -> float:
@@ -998,52 +1172,108 @@ static func draw_cozy_card(
 	shadow_col: Color = Color("#DDD5C4"),
 	corner: float = 4.0
 ) -> void:
-	## Cozy game-style plump rounded pillow card with smooth StyleBoxFlat corners & gentle lower cushion shadow.
+	## Cozy pixel-stepped pillow card with crisp stepped corners, 1px top highlight & stepped lower lip.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
 	if w < 8.0 or h < 8.0:
-		ci.draw_rect(r, fill_col, true)
+		ci.draw_rect(Rect2(x, y, w, h), fill_col, true)
 		return
-	var rad := 12 if corner >= 3.5 else 7
-	if minf(w, h) < 34.0:
-		rad = mini(rad, 7)
+	var rad := 9 if corner >= 3.5 else 5
+	if minf(w, h) < 28.0:
+		rad = mini(rad, 5)
 	if shadow_col.a > 0.01:
 		_draw_round_box(ci, Rect2(x, y + 2.0, w, h), shadow_col, Color(0, 0, 0, 0), 0, rad)
-	_draw_round_box(ci, Rect2(x, y, w, h), fill_col, border_col, 2 if rad >= 10 else 1, rad)
-	if w > float(rad * 2 + 8):
-		ci.draw_line(Vector2(x + float(rad), y + 2.5), Vector2(x + w - float(rad), y + 2.5), Color(1.0, 0.99, 0.96, 0.65), 1.0)
+	_draw_round_box(ci, Rect2(x, y, w, h), fill_col, border_col, 1, rad)
+	var p_rad := _pixel_radius_from_legacy(rad, int(w), int(h))
+	var ins := 3.0 if p_rad >= 3 else 2.0
+	if w > ins * 2.0 + 4.0:
+		ci.draw_rect(Rect2(x + ins, y + 1.0, w - ins * 2.0, 1.0), Color(1.0, 0.99, 0.96, 0.72), true)
+
+
+static func draw_pixel_ring(ci: CanvasItem, center: Vector2, radius: float, thickness: float, fill_col: Color, border_col: Color) -> void:
+	## Crisp integer pixel-stepped ring track (replaces smooth 64-segment vector draw_arc in tool/reaction wheels).
+	if ci == null or radius < 4.0 or thickness < 2.0:
+		return
+	var cx := int(roundf(center.x))
+	var cy := int(roundf(center.y))
+	var r_out := radius + thickness * 0.5
+	var r_in := maxf(1.0, radius - thickness * 0.5)
+	var r_out_b := r_out + 1.0
+	var r_in_b := maxf(0.0, r_in - 1.0)
+	var span := int(ceilf(r_out_b))
+	var r_out2 := r_out * r_out
+	var r_in2 := r_in * r_in
+	var r_out_b2 := r_out_b * r_out_b
+	var r_in_b2 := r_in_b * r_in_b
+	for dy in range(-span, span + 1):
+		var dy2 := float(dy * dy)
+		var outer_b_sq := r_out_b2 - dy2
+		if outer_b_sq < 0.0:
+			continue
+		var ob_x := int(floorf(sqrt(outer_b_sq)))
+		var ib_x := int(ceilf(sqrt(r_in_b2 - dy2))) if dy2 < r_in_b2 else 0
+		# Border horizontal slabs (left & right of hole, or full chord)
+		if ib_x <= 0:
+			ci.draw_rect(Rect2(float(cx - ob_x), float(cy + dy), float(ob_x * 2 + 1), 1.0), border_col, true)
+		else:
+			var lw := ob_x - ib_x + 1
+			if lw > 0:
+				ci.draw_rect(Rect2(float(cx - ob_x), float(cy + dy), float(lw), 1.0), border_col, true)
+				ci.draw_rect(Rect2(float(cx + ib_x), float(cy + dy), float(lw), 1.0), border_col, true)
+		# Inner fill horizontal slabs
+		var outer_f_sq := r_out2 - dy2
+		if outer_f_sq >= 0.0:
+			var of_x := int(floorf(sqrt(outer_f_sq)))
+			var if_x := int(ceilf(sqrt(r_in2 - dy2))) if dy2 < r_in2 else 0
+			if if_x <= 0:
+				ci.draw_rect(Rect2(float(cx - of_x), float(cy + dy), float(of_x * 2 + 1), 1.0), fill_col, true)
+			else:
+				var flw := of_x - if_x + 1
+				if flw > 0:
+					ci.draw_rect(Rect2(float(cx - of_x), float(cy + dy), float(flw), 1.0), fill_col, true)
+					ci.draw_rect(Rect2(float(cx + if_x), float(cy + dy), float(flw), 1.0), fill_col, true)
+
+
+static func draw_pixel_pointer(ci: CanvasItem, center: Vector2, dir: Vector2, dist: float, fill_col: Color, border_col: Color) -> void:
+	## Crisp pixel-stepped directional diamond beacon replacing smooth diagonal draw_colored_polygon/polyline.
+	if ci == null:
+		return
+	var p := (center + dir.normalized() * dist).round()
+	var px := p.x
+	var py := p.y
+	ci.draw_rect(Rect2(px - 3.0, py - 1.0, 7.0, 3.0), border_col, true)
+	ci.draw_rect(Rect2(px - 1.0, py - 3.0, 3.0, 7.0), border_col, true)
+	ci.draw_rect(Rect2(px - 2.0, py - 2.0, 5.0, 5.0), border_col, true)
+	ci.draw_rect(Rect2(px - 2.0, py - 1.0, 5.0, 3.0), fill_col, true)
+	ci.draw_rect(Rect2(px - 1.0, py - 2.0, 3.0, 5.0), fill_col, true)
 
 
 static func draw_festival_bunting(ci: CanvasItem, x: float, y: float, w: float, colors: Array) -> void:
-	## Cozy scalloped festival pennant garland curving gently across the top of festival cards!
-	if colors.is_empty() or w < 36.0:
+	## Crisp pixel-stepped festival pennant garland curving gently across festival cards!
+	if colors.is_empty() or w < 32.0:
 		return
-	var step := 22.0
-	var cnt := int(floorf((w - 16.0) / step))
-	var start_x := x + (w - float(cnt) * step) * 0.5
-	var cord_pts := PackedVector2Array()
-	for si in range(cnt + 1):
-		var t := float(si) / float(maxi(1, cnt))
-		var sag := sin(t * PI) * 3.5
-		cord_pts.append(Vector2(start_x + float(si) * step, y + sag))
-	if cord_pts.size() >= 2:
-		ci.draw_polyline(cord_pts, Color("#968672", 0.55), 1.5, true)
+	var step := 18.0
+	var cnt := int(floorf((w - 12.0) / step))
+	var start_x := roundf(x + (w - float(cnt) * step) * 0.5)
+	var total_w := int(roundf(float(cnt) * step))
+	for px in range(0, total_w, 2):
+		var t := float(px) / float(maxi(1, total_w))
+		var sag := roundf(sin(t * PI) * 3.0)
+		ci.draw_rect(Rect2(start_x + float(px), roundf(y + sag), 2.0, 1.0), Color("#8C7D6A", 0.65), true)
 	for i in range(cnt):
 		var t_mid := (float(i) + 0.5) / float(maxi(1, cnt))
-		var sag_m := sin(t_mid * PI) * 3.5
+		var sag_m := roundf(sin(t_mid * PI) * 3.0)
 		var fx := roundf(start_x + float(i) * step + 3.0)
-		var fy := roundf(y + sag_m)
+		var fy := roundf(y + sag_m + 1.0)
 		var col: Color = colors[i % colors.size()] as Color
-		var pts := PackedVector2Array([
-			Vector2(fx, fy + 1.0),
-			Vector2(fx + 14.0, fy + 1.0),
-			Vector2(fx + 10.5, fy + 8.5),
-			Vector2(fx + 7.0, fy + 10.5),
-			Vector2(fx + 3.5, fy + 8.5),
-		])
-		ci.draw_colored_polygon(pts, col)
+		# Stepped pixel pennant triangle (12 -> 10 -> 8 -> 6 -> 4 -> 2)
+		ci.draw_rect(Rect2(fx, fy, 12.0, 2.0), col, true)
+		ci.draw_rect(Rect2(fx + 1.0, fy + 2.0, 10.0, 2.0), col, true)
+		ci.draw_rect(Rect2(fx + 2.0, fy + 4.0, 8.0, 2.0), col, true)
+		ci.draw_rect(Rect2(fx + 4.0, fy + 6.0, 4.0, 2.0), col, true)
+		ci.draw_rect(Rect2(fx + 5.0, fy + 8.0, 2.0, 1.0), col, true)
 
 
 static func draw_badge_pill(

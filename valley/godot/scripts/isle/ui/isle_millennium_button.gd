@@ -70,7 +70,7 @@ func _draw() -> void:
 
 	var f := ValleyPocketUiTheme.get_pixel_font()
 	var show_txt := (not icon_only) and (not display_label.is_empty())
-	var led_space := 12.0 if show_led else 0.0
+	var led_space := 9.0 if show_led else 0.0
 	var use_custom_ink := (eff_tone == "coral" or eff_tone == "hot" or eff_tone == "danger")
 	if show_txt and f != null:
 		var ic_px := 12
@@ -81,12 +81,12 @@ func _draw() -> void:
 			else:
 				ic_tex = M.get_duotone_icon(icon_name, ic_px, disabled)
 		var tw := M.measure_text_px(display_label, 12)
-		var gap := float(ic_px + 6) if ic_tex != null else 0.0
+		var gap := float(ic_px + 4) if ic_tex != null else 0.0
 		var content_w := tw + gap + led_space
-		var sx := roundf(face_r.position.x + maxf(7.0, (face_r.size.x - content_w) * 0.5))
+		var sx := roundf(face_r.position.x + maxf(4.0, (face_r.size.x - content_w) * 0.5))
 		if show_led:
-			M.draw_led(self, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - 8.0) * 0.5)), led_active)
-			sx += 12.0
+			M.draw_led(self, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - 6.0) * 0.5)), led_active)
+			sx += 9.0
 		if ic_tex != null:
 			draw_texture(ic_tex, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - float(ic_px)) * 0.5)))
 			sx += gap
@@ -98,4 +98,4 @@ func _draw() -> void:
 		if ic_tex != null:
 			draw_texture(ic_tex, Vector2(roundf(face_r.position.x + (face_r.size.x - float(ic_sz)) * 0.5), roundf(face_r.position.y + (face_r.size.y - float(ic_sz)) * 0.5)))
 	if show_led and icon_only:
-		M.draw_led(self, Vector2(roundf(size.x - 10.0), 2.0), led_active)
+		M.draw_led(self, Vector2(roundf(size.x - 7.0), 1.0), led_active)

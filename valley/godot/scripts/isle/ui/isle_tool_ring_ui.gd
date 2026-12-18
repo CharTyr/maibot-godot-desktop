@@ -130,13 +130,11 @@ func _draw() -> void:
 
 	draw_rect(Rect2(Vector2.ZERO, size), Color(0.18, 0.16, 0.14, 0.34), true)
 
-	# 24px Translucent Molded Beige Ring Cartridge Track (replaces jagged thin white circle wire!)
-	var track_w := 20.0 if size.x <= 760.0 else 26.0
-	draw_arc(_center_pos, _ring_radius, 0.0, TAU, 64, Color(0.35, 0.33, 0.29, 0.65), track_w + 4.0, false)
-	draw_arc(_center_pos, _ring_radius, 0.0, TAU, 64, Color(0.92, 0.89, 0.82, 0.78), track_w, false)
-	draw_arc(_center_pos, _ring_radius - track_w * 0.5 + 1.0, 0.0, TAU, 64, Color(0.96, 0.94, 0.89, 0.72), 1.5, false)
+	# Pixel-stepped Molded Beige Ring Cartridge Track (zero smooth vector arcs!)
+	var track_w := 16.0 if size.x <= 760.0 else 22.0
+	M.draw_pixel_ring(self, _center_pos, _ring_radius, track_w, Color(0.92, 0.89, 0.82, 0.84), Color(0.35, 0.33, 0.29, 0.72))
 
-	# Coral directional pointer pointing from hub toward hovered/equipped slot
+	# Coral pixel directional indicator pointing from hub toward hovered/equipped slot
 	var ptr_idx := _hover_idx
 	if ptr_idx < 0:
 		for i in range(IsleToolRingScript.RING_SIZE):
@@ -146,12 +144,7 @@ func _draw() -> void:
 				break
 	if ptr_idx >= 0 and ptr_idx < _slot_centers.size():
 		var dir_p := (_slot_centers[ptr_idx] - _center_pos).normalized()
-		var perp := Vector2(-dir_p.y, dir_p.x)
-		var tip := _center_pos + dir_p * (_center_radius + 14.0)
-		var b1 := _center_pos + dir_p * (_center_radius + 3.0) + perp * 7.0
-		var b2 := _center_pos + dir_p * (_center_radius + 3.0) - perp * 7.0
-		draw_colored_polygon(PackedVector2Array([tip, b1, b2]), M.COL_HOT)
-		draw_polyline(PackedVector2Array([tip, b1, b2, tip]), M.COL_LINE, 1.5)
+		M.draw_pixel_pointer(self, _center_pos, dir_p, _center_radius + 7.0, M.COL_HOT, M.COL_LINE)
 
 	# Central Millennium recessed LCD hub
 	var hub_r := Rect2(

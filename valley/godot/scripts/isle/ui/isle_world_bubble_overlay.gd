@@ -116,10 +116,19 @@ func _resolve_icon_texture(icon_id: String, col: Color) -> Texture2D:
 	return M.get_duotone_icon(icon_id, 12, false)
 
 
+func _ui_scale_f() -> float:
+	if ui_root != null and ui_root.get("ui_pixel_scale") != null:
+		return float(maxi(1, int(ui_root.get("ui_pixel_scale"))))
+	return 1.0
+
+
 func _world_to_hud(game_c: Node, cam: Camera3D, world_p: Vector3, win_sz: Vector2) -> Vector2:
 	var vp_pt := cam.unproject_position(world_p)
 	if game_c != null and game_c.has_method("sub_vp_to_screen"):
-		return game_c.call("sub_vp_to_screen", vp_pt) as Vector2
+		var scr_pt := game_c.call("sub_vp_to_screen", vp_pt) as Vector2
+		if ui_root != null and ui_root.has_method("screen_to_ui"):
+			return ui_root.call("screen_to_ui", scr_pt) as Vector2
+		return scr_pt / _ui_scale_f()
 	var vp := cam.get_viewport()
 	var vp_sz := Vector2(vp.get_visible_rect().size) if vp != null else Vector2(VP_W, VP_H)
 	if vp_sz.x <= 450.0 and vp_sz.y <= 286.0:
@@ -306,7 +315,8 @@ func _draw() -> void:
 	var base_ortho: float = 17.375
 	if game_c.get("base_ortho_size") != null:
 		base_ortho = float(game_c.get("base_ortho_size"))
-	var zoom_scale: float = clampf(base_ortho / maxf(0.1, cam.size), 0.5, 3.0)
+	var ui_inv := 1.0 / _ui_scale_f()
+	var zoom_scale: float = clampf(base_ortho / maxf(0.1, cam.size), 0.5, 3.0) * ui_inv
 	var ui_obstacles: Array[Rect2] = _collect_open_ui_obstacles(win_sz)
 
 	var actors := _collect_live_actors()
@@ -595,43 +605,39 @@ func _draw() -> void:
 		var bev := Color(M.COL_LO.r, M.COL_LO.g, M.COL_LO.b, 0.55 * alpha)
 		var drop := Color(0.29, 0.27, 0.23, 0.20 * alpha)
 
-		# Rounded Millennium stepped-corner bubble frame + soft warm offset drop shadow
-		draw_rect(Rect2(rx + 4, ry + 3, rw - 8, rh), drop, true)
-		draw_rect(Rect2(rx + 2, ry + 2, rw - 4, rh), drop, true)
-		draw_rect(Rect2(rx + 4, ry, rw - 8, rh), ink, true)
-		draw_rect(Rect2(rx + 2, ry + 2, rw - 4, rh - 4), ink, true)
-		draw_rect(Rect2(rx, ry + 4, rw, rh - 8), ink, true)
-		draw_rect(Rect2(rx + 4, ry + 2, rw - 8, rh - 4), bg, true)
-		draw_rect(Rect2(rx + 2, ry + 4, rw - 4, rh - 8), bg, true)
-		draw_rect(Rect2(rx + 6, ry + 2, rw - 12, 2), hi, true)
-		draw_rect(Rect2(rx + 6, ry + rh - 4, rw - 12, 2), bev, true)
+		# Crisp 1-uipx stepped pixel speech bubble frame (becomes 2px crisp outline at 2x UI scale!)
+		M._draw_round_box(self, Rect2(rx + 1.0, ry + 2.0, rw, rh), drop, Color(0, 0, 0, 0), 0, 6)
+		M._draw_round_box(self, Rect2(rx, ry, rw, rh), bg, ink, 1, 6)
+		if rw > 8.0:
+			draw_rect(Rect2(rx + 3.0, ry + 1.0, rw - 6.0, 1.0), hi, true)
+			draw_rect(Rect2(rx + 3.0, ry + rh - 2.0, rw - 6.0, 1.0), bev, true)
 
-		# Stepped pixel pointer tail (bottom or side-mounted near top safe edge)
+		# Crisp 1-uipx stepped pixel pointer tail (bottom or side-mounted near top safe edge)
 		if side_tail_dir == -1:
 			var lx := rx
-			draw_rect(Rect2(lx, -5, 2, 10), bg, true)
-			draw_rect(Rect2(lx - 2, -5, 2, 10), ink, true)
-			draw_rect(Rect2(lx - 2, -3, 2, 6), bg, true)
-			draw_rect(Rect2(lx - 4, -3, 2, 6), ink, true)
-			draw_rect(Rect2(lx - 4, -1, 2, 2), bg, true)
-			draw_rect(Rect2(lx - 6, -1, 2, 2), ink, true)
+			draw_rect(Rect2(lx, -3, 1, 6), bg, true)
+			draw_rect(Rect2(lx - 1, -3, 1, 6), ink, true)
+			draw_rect(Rect2(lx - 1, -2, 1, 4), bg, true)
+			draw_rect(Rect2(lx - 2, -2, 1, 4), ink, true)
+			draw_rect(Rect2(lx - 2, -1, 1, 2), bg, true)
+			draw_rect(Rect2(lx - 3, -1, 1, 2), ink, true)
 		elif side_tail_dir == 1:
 			var r_edge := rx + rw
-			draw_rect(Rect2(r_edge - 2, -5, 2, 10), bg, true)
-			draw_rect(Rect2(r_edge, -5, 2, 10), ink, true)
-			draw_rect(Rect2(r_edge, -3, 2, 6), bg, true)
-			draw_rect(Rect2(r_edge + 2, -3, 2, 6), ink, true)
-			draw_rect(Rect2(r_edge + 2, -1, 2, 2), bg, true)
-			draw_rect(Rect2(r_edge + 4, -1, 2, 2), ink, true)
+			draw_rect(Rect2(r_edge - 1, -3, 1, 6), bg, true)
+			draw_rect(Rect2(r_edge, -3, 1, 6), ink, true)
+			draw_rect(Rect2(r_edge, -2, 1, 4), bg, true)
+			draw_rect(Rect2(r_edge + 1, -2, 1, 4), ink, true)
+			draw_rect(Rect2(r_edge + 1, -1, 1, 2), bg, true)
+			draw_rect(Rect2(r_edge + 2, -1, 1, 2), ink, true)
 		else:
 			var tx := 0.0
 			var ty := ry + rh
-			draw_rect(Rect2(tx - 5, ty - 2, 10, 2), bg, true)
-			draw_rect(Rect2(tx - 5, ty, 10, 2), ink, true)
-			draw_rect(Rect2(tx - 3, ty, 6, 2), bg, true)
-			draw_rect(Rect2(tx - 3, ty + 2, 6, 2), ink, true)
-			draw_rect(Rect2(tx - 1, ty + 2, 2, 2), bg, true)
-			draw_rect(Rect2(tx - 1, ty + 4, 2, 2), ink, true)
+			draw_rect(Rect2(tx - 3, ty - 1, 6, 1), bg, true)
+			draw_rect(Rect2(tx - 3, ty, 6, 1), ink, true)
+			draw_rect(Rect2(tx - 2, ty, 4, 1), bg, true)
+			draw_rect(Rect2(tx - 2, ty + 1, 4, 1), ink, true)
+			draw_rect(Rect2(tx - 1, ty + 1, 2, 1), bg, true)
+			draw_rect(Rect2(tx - 1, ty + 2, 2, 1), ink, true)
 
 		if is_bang_badge:
 			var bang_col := Color(Color("#C95B4B").r, Color("#C95B4B").g, Color("#C95B4B").b, alpha)

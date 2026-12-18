@@ -20,6 +20,7 @@ const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 
 signal phone_pressed()
+signal book_pressed()
 signal pockets_pressed()
 signal tools_pressed()
 signal map_pressed()
@@ -61,6 +62,8 @@ var _storage_btn: MBtn
 var _exit_in_btn: MBtn
 var _recenter_btn: MBtn
 var _settings_btn: MBtn
+var book_enabled := false
+var book_btn: MBtn
 
 var _minimap_tex: ImageTexture = null
 var _minimap_rect: Rect2 = Rect2()
@@ -76,15 +79,36 @@ var _mouse_outside_window: bool = false
 var _chrome_alpha: float = 1.0
 var _last_mouse_pos: Vector2 = Vector2.ZERO
 var _is_compact: bool = false
+var _is_tiny_window: bool = false
+var _host_window_size: Vector2 = Vector2(1320.0, 828.0)
+var _ui_pixel_scale: int = 1
 var _last_layout_size: Vector2 = Vector2.ZERO
 var _top_left_next_x: float = 16.0
+
+
+func set_host_window_size(win_sz: Vector2, px_scale: int) -> void:
+	_host_window_size = win_sz
+	_ui_pixel_scale = maxi(1, px_scale)
+	_is_tiny_window = (win_sz.x <= 760.0 or win_sz.y <= 480.0)
+
+
+func set_mouse_outside_window(outside: bool) -> void:
+	_mouse_outside_window = outside
+	if outside:
+		_idle_sec = maxf(_idle_sec, 0.0)
+	else:
+		_idle_sec = 0.0
+
+
+func _is_pixel_desktop() -> bool:
+	return _ui_pixel_scale >= 2 and size.x >= 580.0 and not _is_tiny_window
 
 
 func _compute_stamina_rect() -> Rect2:
 	var m := 8.0 if _is_compact else 16.0
 	var sx := maxf(m, _top_left_next_x)
-	var sw := 96.0 if _is_compact else 156.0
-	var sh := 30.0 if _is_compact else 40.0
+	var sw := (118.0 if _is_pixel_desktop() else 96.0) if _is_compact else 156.0
+	var sh := (24.0 if _is_pixel_desktop() else 30.0) if _is_compact else 40.0
 	return Rect2(roundf(sx), roundf(m), sw, sh)
 
 
@@ -102,7 +126,7 @@ func get_obstacle_rects() -> Array[Rect2]:
 	if modal_blocking:
 		return out
 	if _chrome_alpha > 0.15:
-		for b in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _pockets_btn, _tools_btn, _ctx_btn]:
+		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _pockets_btn, _tools_btn, _ctx_btn]:
 			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
 				out.append(Rect2(b.position, b.size))
 		if stamina != null and stamina.current > 0 and not dialogue_open:
@@ -111,7 +135,9 @@ func get_obstacle_rects() -> Array[Rect2]:
 			out.append(_minimap_rect)
 	if not dialogue_open and clock != null:
 		var m := 8.0 if _is_compact else 16.0
-		if _is_compact:
+		if _is_pixel_desktop():
+			out.append(Rect2(m, roundf(size.y - m - 38.0), 124.0, 38.0))
+		elif _is_compact:
 			out.append(Rect2(m, roundf(size.y - m - 30.0), 176.0, 30.0))
 		else:
 			out.append(Rect2(m, roundf(size.y - m - 66.0), 214.0, 66.0))
@@ -134,7 +160,7 @@ func get_top_left_layout_audit() -> Dictionary:
 	_layout_controls()
 	var vp := Rect2(Vector2.ZERO, size)
 	var rects: Array[Rect2] = []
-	for b in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn]:
+	for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn]:
 		if b != null and b.visible:
 			rects.append(Rect2(b.position, b.size))
 	if not dialogue_open and stamina != null and stamina.current > 0:
@@ -199,6 +225,10 @@ func _ready() -> void:
 	_settings_btn.visible = false
 	_settings_btn.pressed.connect(func() -> void: settings_pressed.emit())
 	add_child(_settings_btn)
+	book_btn = MBtn.new("book", "生活手帐", "normal", Vector2(36, 34), false, "手帐")
+	book_btn.hide()
+	book_btn.pressed.connect(func() -> void: book_pressed.emit())
+	add_child(book_btn)
 
 
 func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClockScript, p_stamina: IsleStaminaScript, p_miles: IsleNookMilesScript, p_onb: IsleOnboardingScript, p_pockets: IslePocketsScript) -> void:
@@ -341,11 +371,15 @@ func _layout_controls() -> void:
 		return
 	_last_layout_size = vs
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
+	var px_desk := _is_pixel_desktop()
 	var m := 8.0 if _is_compact else 16.0
 
 	var phone_unlocked := onboarding == null or onboarding.phone_unlocked
 	_phone_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
-	if _is_compact:
+	if px_desk:
+		_phone_btn.set_key_size(Vector2(24.0, 24.0))
+		_phone_btn.position = Vector2(m, m)
+	elif _is_compact:
 		_phone_btn.set_key_size(Vector2(30.0, 30.0))
 		_phone_btn.position = Vector2(m, m)
 	else:
@@ -354,49 +388,67 @@ func _layout_controls() -> void:
 
 	# Icon-first indoor quick pills OR outdoor RimWorld free-camera recenter icon key!
 	var show_in := in_interior and not modal_blocking and not dialogue_open
-	var in_x := (_phone_btn.position.x + _phone_btn.size.x + (6.0 if _is_compact else 8.0)) if _phone_btn.visible else m
-	var in_h := 30.0 if _is_compact else 34.0
+	var gap_tl := 4.0 if px_desk else (6.0 if _is_compact else 8.0)
+	var in_x := (_phone_btn.position.x + _phone_btn.size.x + gap_tl) if _phone_btn.visible else m
+	var in_h := 24.0 if px_desk else (30.0 if _is_compact else 34.0)
+	var sq_w := 24.0 if px_desk else (30.0 if _is_compact else 36.0)
 	var in_y := roundf(m + (3.0 if not _is_compact else 0.0))
 	_recenter_btn.visible = (not in_interior) and phone_unlocked and not modal_blocking and not dialogue_open
 	if _recenter_btn.visible:
 		_recenter_btn.icon_only = true
-		_recenter_btn.set_key_size(Vector2(30.0 if _is_compact else 36.0, in_h))
+		_recenter_btn.set_key_size(Vector2(sq_w, in_h))
 		_recenter_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _recenter_btn.position.x + _recenter_btn.size.x + (6.0 if _is_compact else 8.0)
+		in_x = _recenter_btn.position.x + _recenter_btn.size.x + gap_tl
 	_decor_btn.visible = show_in and interior_editable
 	if _decor_btn.visible:
-		_decor_btn.icon_only = _is_compact
-		_decor_btn.display_label = "" if _is_compact else "布置"
-		_decor_btn.set_key_size(Vector2(30.0 if _is_compact else 66.0, in_h))
+		_decor_btn.icon_only = _is_compact and not px_desk
+		_decor_btn.display_label = "" if (_is_compact and not px_desk) else "布置"
+		_decor_btn.set_key_size(Vector2(54.0 if px_desk else (30.0 if _is_compact else 66.0), in_h))
 		_decor_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _decor_btn.position.x + _decor_btn.size.x + 6.0
+		in_x = _decor_btn.position.x + _decor_btn.size.x + gap_tl
 	_storage_btn.visible = show_in and interior_editable and home_stage >= 1
 	if _storage_btn.visible:
-		_storage_btn.icon_only = _is_compact
-		_storage_btn.display_label = "" if _is_compact else "仓库"
-		_storage_btn.set_key_size(Vector2(30.0 if _is_compact else 66.0, in_h))
+		_storage_btn.icon_only = _is_compact and not px_desk
+		_storage_btn.display_label = "" if (_is_compact and not px_desk) else "仓库"
+		_storage_btn.set_key_size(Vector2(54.0 if px_desk else (30.0 if _is_compact else 66.0), in_h))
 		_storage_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _storage_btn.position.x + _storage_btn.size.x + 6.0
+		in_x = _storage_btn.position.x + _storage_btn.size.x + gap_tl
 	_exit_in_btn.visible = show_in
 	if _exit_in_btn.visible:
 		_exit_in_btn.icon_only = true
 		_exit_in_btn.display_label = ""
-		_exit_in_btn.set_key_size(Vector2(30.0 if _is_compact else 36.0, in_h))
+		_exit_in_btn.set_key_size(Vector2(sq_w, in_h))
 		_exit_in_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _exit_in_btn.position.x + _exit_in_btn.size.x + (6.0 if _is_compact else 8.0)
+		in_x = _exit_in_btn.position.x + _exit_in_btn.size.x + gap_tl
 	_settings_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
 	if _settings_btn.visible:
 		_settings_btn.icon_only = true
 		_settings_btn.display_label = ""
-		_settings_btn.set_key_size(Vector2(30.0 if _is_compact else 36.0, in_h))
+		_settings_btn.set_key_size(Vector2(sq_w, in_h))
 		_settings_btn.position = Vector2(roundf(in_x), in_y)
-		in_x = _settings_btn.position.x + _settings_btn.size.x + (6.0 if _is_compact else 8.0)
+		in_x = _settings_btn.position.x + _settings_btn.size.x + gap_tl
+	book_btn.visible = book_enabled and _settings_btn.visible
+	if book_btn.visible:
+		book_btn.icon_only = _is_compact and not px_desk
+		book_btn.set_key_size(Vector2(54.0 if px_desk else (30.0 if _is_compact else 74.0), in_h))
+		book_btn.position = Vector2(roundf(in_x), in_y)
+		in_x += book_btn.size.x + gap_tl
 	_top_left_next_x = roundf(in_x)
 
 	var hide_bottom := modal_blocking or dialogue_open
 	_pockets_btn.visible = not hide_bottom
 	_tools_btn.visible = not hide_bottom
-	if _is_compact:
+	if px_desk:
+		_pockets_btn.icon_only = false
+		_tools_btn.icon_only = false
+		var bw_d := 56.0
+		var bh_d := 24.0
+		_tools_btn.set_key_size(Vector2(bw_d, bh_d))
+		_pockets_btn.set_key_size(Vector2(bw_d, bh_d))
+		_tools_btn.position = Vector2(vs.x - m - bw_d, vs.y - m - bh_d)
+		_pockets_btn.position = Vector2(vs.x - m - bw_d * 2.0 - 4.0, vs.y - m - bh_d)
+		_minimap_rect = Rect2(vs.x - m - 84.0, vs.y - m - bh_d - 66.0, 84.0, 62.0)
+	elif _is_compact:
 		_pockets_btn.icon_only = true
 		_tools_btn.icon_only = true
 		_tools_btn.set_key_size(Vector2(30.0, 30.0))
@@ -417,9 +469,9 @@ func _layout_controls() -> void:
 
 	if _ctx_btn.visible and not context_prompt_label.is_empty():
 		var tw := M.measure_text_px(context_prompt_label, 12)
-		var cw := roundf(maxf(104.0, tw + 46.0))
-		var ch := 30.0 if _is_compact else 36.0
-		var cy := (_pockets_btn.position.y - ch - 8.0) if _is_compact else (_minimap_rect.position.y - ch - 10.0)
+		var cw := roundf(maxf(86.0 if px_desk else 104.0, tw + (34.0 if px_desk else 46.0)))
+		var ch := 24.0 if px_desk else (30.0 if _is_compact else 36.0)
+		var cy := (_minimap_rect.position.y - ch - 6.0) if _minimap_rect.has_area() else (_pockets_btn.position.y - ch - 8.0)
 		_ctx_btn.set_key_size(Vector2(cw, ch))
 		_ctx_btn.position = Vector2(roundf(vs.x - m - cw), roundf(cy))
 	_compute_top_banners()
@@ -453,7 +505,7 @@ func _notification(what: int) -> void:
 
 
 func _process(delta: float) -> void:
-	if size != _last_layout_size:
+	if size != _last_layout_size or book_btn.visible != (book_enabled and _settings_btn.visible):
 		_layout_controls()
 	if _toast_ttl > 0.0:
 		_toast_ttl = maxf(0.0, _toast_ttl - delta)
@@ -477,7 +529,7 @@ func _process(delta: float) -> void:
 		_idle_sec += delta
 	var quiet_threshold := 1.2 if _mouse_outside_window else 5.0
 	var target_a := 1.0
-	if _is_compact and _idle_sec >= quiet_threshold and not modal_blocking and not dialogue_open:
+	if _is_tiny_window and _is_compact and _idle_sec >= quiet_threshold and not modal_blocking and not dialogue_open:
 		target_a = 0.0
 	_chrome_alpha = move_toward(_chrome_alpha, target_a, delta * (4.0 if target_a > _chrome_alpha else 2.4))
 	_phone_btn.led_active = (nook_miles != null and nook_miles.count_claimable_total() > 0)
@@ -489,7 +541,10 @@ func _process(delta: float) -> void:
 	_storage_btn.modulate.a = _chrome_alpha
 	_exit_in_btn.modulate.a = _chrome_alpha
 	_recenter_btn.modulate.a = _chrome_alpha
-	_settings_btn.modulate.a = _chrome_alpha
+	if _settings_btn != null:
+		_settings_btn.modulate.a = _chrome_alpha
+	if book_btn != null:
+		book_btn.modulate.a = _chrome_alpha
 	_ctx_btn.visible = (not context_prompt_label.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	_phone_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
@@ -503,7 +558,7 @@ func _process(delta: float) -> void:
 
 
 func _input(event: InputEvent) -> void:
-	if modal_blocking or dialogue_open or _is_compact:
+	if modal_blocking or dialogue_open or (_is_compact and not _is_pixel_desktop()):
 		return
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -514,7 +569,7 @@ func _input(event: InputEvent) -> void:
 
 
 func _should_draw_minimap() -> bool:
-	if in_interior or _is_compact or modal_blocking or dialogue_open or _minimap_tex == null:
+	if in_interior or (_is_compact and not _is_pixel_desktop()) or modal_blocking or dialogue_open or _minimap_tex == null:
 		return false
 	if minimap_mode == 2:
 		return false
@@ -541,9 +596,11 @@ func _draw() -> void:
 		if ic != null:
 			draw_texture(ic, Vector2(roundf(r.position.x + 8.0), roundf(r.position.y + (sh - 12.0) * 0.5)))
 		var stxt := "%d/10" % stamina.current
-		var ty := roundf(r.position.y + (sh + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-		M.draw_text(self, f, Vector2(roundf(r.position.x + 24.0), ty), stxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		if not _is_compact:
+		var ty := M.text_baseline_y(r.position.y, sh, 12)
+		M.draw_text(self, f, Vector2(roundf(r.position.x + (23.0 if _is_pixel_desktop() else 24.0)), ty), stxt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		if _is_pixel_desktop():
+			M.draw_segmented_meter(self, Rect2(roundf(r.position.x + 60.0), roundf(r.position.y + 7.0), 52.0, 10.0), float(stamina.current) / 10.0, 10, M.COL_METER)
+		elif not _is_compact:
 			M.draw_segmented_meter(self, Rect2(roundf(r.position.x + 68.0), roundf(r.position.y + 13.0), 78.0, 14.0), float(stamina.current) / 10.0, 10, M.COL_METER)
 
 	# 2. Day-1 gentle onboarding objective whisper inside Millennium LCD bezel
@@ -570,7 +627,19 @@ func _draw() -> void:
 		var band := clock.get_time_band()
 		var is_winter := clock.get_season_id() == "winter"
 		var w_icon := "rain" if (is_raining and not is_winter) else ("snow" if is_winter else ("moon" if band == "night" else "sun"))
-		if _is_compact:
+		if _is_pixel_desktop():
+			var cr := Rect2(m, roundf(vs.y - m - 38.0), 124.0, 38.0)
+			M.draw_chassis(self, cr, false, M.COL_PANEL)
+			var sc := Rect2(cr.position.x + 4.0, cr.position.y + 4.0, cr.size.x - 8.0, cr.size.y - 8.0)
+			M.draw_lcd_screen(self, sc, false, false)
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 6.0), roundf(sc.position.y + 12.0)), hm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			var ic := M.get_duotone_icon(w_icon, 12, false)
+			if ic != null:
+				draw_texture(ic, Vector2(roundf(sc.end.x - 16.0), roundf(sc.position.y + 3.0)))
+			var date_s := "%d/%d %s" % [mon, day_n, wd]
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 6.0), roundf(sc.position.y + 25.0)), date_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+			M.draw_led(self, Vector2(roundf(sc.end.x - 10.0), roundf(sc.end.y - 9.0)), true)
+		elif _is_compact:
 			var clk_a := maxf(0.66, _chrome_alpha)
 			var label := "%s · %d/%d %s" % [hm, mon, day_n, wd.substr(1) if wd.length() > 1 else wd]
 			var cw := roundf(maxf(140.0, M.measure_text_px(label, 12) + 38.0))
@@ -597,17 +666,18 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(roundf(sc.position.x + 12.0), roundf(sc.position.y + 44.0)), date_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 			M.draw_led(self, Vector2(roundf(sc.end.x - 18.0), roundf(sc.end.y - 16.0)), true)
 
-	# 4. Bottom-right Live Clickable Pixel Minimap in Millennium Hardware Bezel (1320 only!)
+	# 4. Bottom-right Live Clickable Pixel Minimap in Millennium Hardware Bezel (desktop!)
 	if _should_draw_minimap() and _chrome_alpha > 0.05:
 		M.draw_chassis(self, _minimap_rect, false, M.COL_PANEL)
-		var screen_r := Rect2(_minimap_rect.position + Vector2(6.0, 6.0), _minimap_rect.size - Vector2(12.0, 12.0))
+		var inset_m := 4.0 if _is_pixel_desktop() else 6.0
+		var screen_r := Rect2(_minimap_rect.position + Vector2(inset_m, inset_m), _minimap_rect.size - Vector2(inset_m * 2.0, inset_m * 2.0))
 		M.draw_lcd_screen(self, screen_r, true, false)
 		var inner := Rect2(screen_r.position + Vector2(2.0, 2.0), screen_r.size - Vector2(4.0, 4.0))
 		draw_texture_rect(_minimap_tex, inner, false)
 		var px := roundf(inner.position.x + (float(player_cell.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
 		var py := roundf(inner.position.y + (float(player_cell.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
-		draw_rect(Rect2(px - 3.0, py - 3.0, 6.0, 6.0), M.COL_LINE, true)
-		draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_HOT, true)
+		draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_LINE, true)
+		draw_rect(Rect2(px - 1.0, py - 1.0, 2.0, 2.0), M.COL_HOT, true)
 
 	# 5. M8 Compact Top-Center Dark Oscilloscope Derby Timer Pill (ONLY while Fishing Tourney / Bug-Off derby runs!)
 	_compute_top_banners()
@@ -662,11 +732,16 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(ix_c, lcd_c.end.y - (8.0 if _is_compact else 12.0)), M.fit_text_px(sub_c, avail_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	elif _toast_ttl > 0.0 and not _toast_text.is_empty():
 		var t_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _toast_vis_t))
-		var t_slide := roundf((1.0 - t_ease) * -10.0)
-		var tw := roundf(f.get_string_size(_toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 36.0)
-		var ty_top := maxf(top_banner_base, m + (34.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0)) + t_slide
-		var tr := Rect2(roundf((vs.x - tw) * 0.5), ty_top, tw, 30.0)
+		var t_slide := roundf((1.0 - t_ease) * -8.0)
+		var tw := roundf(M.measure_text_px(_toast_text, 12) + 28.0)
+		var th := 24.0 if _is_pixel_desktop() else 30.0
+		var ty_top := maxf(top_banner_base, m + (30.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0)) + t_slide
+		var tr := Rect2(roundf((vs.x - tw) * 0.5), ty_top, tw, th)
+		if not dialogue_open and stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
+			var sr_st := _compute_stamina_rect()
+			if tr.intersects(sr_st.grow(4.0)):
+				tr.position.y = roundf(sr_st.end.y + 6.0) + t_slide
 		M.draw_chassis(self, tr, true, M.COL_PANEL)
-		M.draw_led(self, Vector2(tr.position.x + 8.0, tr.position.y + 11.0), true)
-		var base_y := roundf(tr.position.y + (30.0 + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-		M.draw_text(self, f, Vector2(roundf(tr.position.x + 22.0), base_y), _toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_led(self, Vector2(tr.position.x + 6.0, roundf(tr.position.y + (th - 6.0) * 0.5)), true)
+		var base_y := M.text_baseline_y(tr.position.y, th, 12)
+		M.draw_text(self, f, Vector2(roundf(tr.position.x + 17.0), base_y), _toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)

@@ -79,19 +79,9 @@ func _ready() -> void:
 	_name_edit.add_theme_font_override("font", ValleyPocketUiTheme.get_pixel_font())
 	_name_edit.add_theme_font_size_override("font_size", 12)
 	_name_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = M.COL_SCREEN
-	sb.border_color = Color("#B8AC96")
-	sb.set_border_width_all(2)
-	sb.set_corner_radius_all(8)
-	sb.content_margin_left = 12
-	sb.content_margin_right = 12
-	sb.content_margin_top = 4
-	sb.content_margin_bottom = 4
-	var sb_focus := sb.duplicate() as StyleBoxFlat
-	sb_focus.border_color = M.COL_HOT
-	_name_edit.add_theme_stylebox_override("normal", sb)
-	_name_edit.add_theme_stylebox_override("focus", sb_focus)
+	_name_edit.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	_name_edit.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 10, 4))
+	_name_edit.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 10, 4))
 	_name_edit.text_changed.connect(func(t: String) -> void:
 		chosen_name = t
 	)

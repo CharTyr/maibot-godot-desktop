@@ -5,6 +5,7 @@ class_name IsleItemModelForge
 ## minerals, 6 distinct seashells, Bell bags, camping gear, 8 distinct tools, furniture, critters).
 ## Shared identically by BOTH IsleWorldProps (live 3D world) AND IsleItemThumbBaker (real 3D pocket icons!).
 
+const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleBugGeneratorScript = preload("res://scripts/isle/world/isle_bug_generator.gd")
 const ValleyPropForgeScript = preload("res://scripts/valley_prop_forge.gd")
@@ -1007,6 +1008,169 @@ static func _build_chair(root: Node3D, col: Color) -> void:
 	for sx in [-0.17, 0.17]:
 		for sz in [-0.17, 0.17]:
 			_add_box(root, Vector3(sx, 0.14, sz), Vector3(0.08, 0.28, 0.08), col.darkened(0.14))
+
+
+static func add_retail_plinth(node: Node3D, fp: Vector2i, row: int) -> void:
+	var h := 0.31
+	for part in node.get_children():
+		if part is Node3D:
+			part.position.y += h
+	var width := fp.x * 0.5 + 0.42
+	var depth := fp.y * 0.5 + 0.44
+	var fabric := Color("#CB7954") if row < -8 else (Color("#508C85") if row < 0 else Color("#D59853"))
+	_add_box(node, Vector3(0, 0.12, 0), Vector3(width, 0.24, depth), Color("#875238"))
+	_add_box(node, Vector3(0, 0.245, 0), Vector3(width + 0.05, 0.07, depth + 0.05), Color("#F7D595"))
+	_add_box(node, Vector3(0, 0.29, 0), Vector3(width - 0.12, 0.04, depth - 0.12), fabric)
+	# Price ticket and brass clip belong to the picked item and leave with it.
+	var edge := depth * 0.5 + 0.08
+	_add_box(node, Vector3(0, 0.24, edge), Vector3(0.88, 0.42, 0.1), Color("#843E33"))
+	_add_box(node, Vector3(0, 0.24, edge + 0.06), Vector3(0.78, 0.32, 0.05), Color("#FFF1C6"))
+	_add_box(node, Vector3(-0.25, 0.24, edge + 0.1), Vector3(0.16, 0.18, 0.03), Color("#D44838"))
+	_add_box(node, Vector3(0.11, 0.24, edge + 0.1), Vector3(0.34, 0.07, 0.03), Color("#97654E"))
+
+
+static func dress_showroom(shell: Node3D, spec: Dictionary) -> void:
+	var width := float(spec.width_m)
+	var depth := float(spec.depth_m)
+	var wall_z := -depth * 0.5 + 0.24
+	var main: bool = spec.room_id == "main"
+	var tone: Color = {"main": Color("#418780"), "left": Color("#B65769"), "right": Color("#6D974B")}[spec.room_id]
+	var ivory := Color("#FFEDC8")
+	var wood := Color("#995F43")
+	# Shopfront canopy, ticket rail, and the carpet joining the two side entrances.
+	var rail_y := float(spec.wall_height_m) - 0.5
+	for i in int(width):
+		var x := i - (width - 1.0) * 0.5
+		var col := tone if i % 2 == 0 else ivory
+		_add_box(shell, Vector3(x, rail_y, wall_z + 0.38), Vector3(1.0, 0.14, 1.43), col, Vector3(0.34, 0, 0))
+		_add_box(shell, Vector3(x, rail_y - 0.43, wall_z + 1.02), Vector3(1.0, 0.46, 0.14), col)
+		_add_box(shell, Vector3(x, rail_y - 0.69, wall_z + 1.02), Vector3(0.77, 0.10, 0.14), col)
+	_add_box(shell, Vector3(0, rail_y + 0.26, wall_z), Vector3(width, 0.16, 0.42), wood)
+	var runner := Color("#AD5441") if main else tone
+	_add_box(shell, Vector3(0, 0.016, 1.11), Vector3(width, 0.03, 2.46), runner)
+	for z in [0.09, 2.13]:
+		var stripe := Color("#F7CB80")
+		_add_box(shell, Vector3(0, 0.04, z), Vector3(width, 0.02, 0.086), stripe)
+	if not main:
+		return
+	_add_box(shell, Vector3(0, 0.024, 6.51), Vector3(3.16, 0.034, 10.9), runner)
+	for x in [-1.38, 1.38]:
+		_add_box(shell, Vector3(x, 0.055, 7.0), Vector3(0.095, 0.02, 9.9), ivory)
+	for x in [-10, -5, 0, 5, 10]:
+		_add_cyl(shell, Vector3(x, 5.89, wall_z + 1.55), 0.04, 0.04, 1.14, wood)
+		_add_cyl(shell, Vector3(x, 5.32, wall_z + 1.55), 0.53, 0.25, 0.4, Color("#EAB054"))
+		_add_sphere(shell, Vector3(x, 5.12, wall_z + 1.55), 0.21, ivory)
+	for side in ["left", "right"]:
+		var sign_board := Node3D.new()
+		shell.add_child(sign_board)
+		sign_board.position = RoomShellBuilder.room_door_center(spec, side) + Vector3(0, 3.44, 0.54)
+		_add_box(sign_board, Vector3.ZERO, Vector3(1.22, 1.03, 0.16), Color("#80543E"))
+		_add_box(sign_board, Vector3(0, 0, 0.09), Vector3(1.07, 0.89, 0.06), Color("#FFF2C7"))
+		if side == "left":
+			_add_box(sign_board, Vector3(0, 0, 0.16), Vector3(0.47, 0.62, 0.07), Color("#BA5865"))
+			_add_box(sign_board, Vector3(0, 0.19, 0.16), Vector3(0.85, 0.29, 0.07), Color("#BA5865"))
+		else:
+			_add_box(sign_board, Vector3(0, -0.13, 0.16), Vector3(0.09, 0.4, 0.06), Color("#457458"))
+			for side_x in [-1, 1]:
+				_add_box(sign_board, Vector3(side_x * 0.17, 0.12, 0.16), Vector3(0.24, 0.44, 0.07), Color("#548C58"), Vector3(0, 0, -side_x * 0.8))
+
+
+static func build_shop_fixture(kind: String, id: String) -> Node3D:
+	var root := Node3D.new()
+	var oak := Color("#C78A57")
+	var trim := Color("#80513E")
+	var cream := Color("#FFF2C7")
+	var brass := Color("#F2BD58")
+	var sage := Color("#518977")
+	if kind == "mannequin":
+		# Use the same garment art as the character studio. The stand is a shop fixture.
+		var design := "" if id == "base_daily" else Closet.maker_id_for_garment(id)
+		var index: int = Closet.Wardrobe.SLOTS.outfit.find(design)
+		var garment := Closet.Maker.new().thumbnail("outfit", index) if index >= 0 else null
+		_add_cyl(root, Vector3(0, 0.06, 0), 0.52, 0.48, 0.12, trim)
+		_add_cyl(root, Vector3(0, 0.14, 0), 0.44, 0.44, 0.06, brass)
+		_add_cyl(root, Vector3(0, 0.7, 0), 0.055, 0.055, 1.1, oak)
+		_add_cyl(root, Vector3(0, 1.94, 0), 0.16, 0.13, 0.44, cream)
+		_add_sphere(root, Vector3(0, 2.55, 0), 0.48, Color("#EBC195"))
+		_add_cyl(root, Vector3(0, 2.1, 0), 0.21, 0.21, 0.08, brass)
+		if garment != null:
+			var cloth := StandardMaterial3D.new()
+			cloth.albedo_texture = garment
+			cloth.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+			cloth.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA_SCISSOR
+			cloth.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			cloth.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+			var panel := QuadMesh.new()
+			panel.size = garment.get_size() * (1.94 / maxf(garment.get_width(), garment.get_height()))
+			panel.material = cloth
+			var shirt := MeshInstance3D.new()
+			shirt.name = "Garment"
+			shirt.mesh = panel
+			shirt.position = Vector3(0, 2.07 - panel.size.y * 0.5, 0.42)
+			root.add_child(shirt)
+		return root
+	if kind in ["tools", "garden", "crops"]:
+		sage = {"tools": Color("#577888"), "garden": Color("#568854"), "crops": Color("#BE674A")}[kind]
+		_add_box(root, Vector3(0, 1.52, -0.36), Vector3(2.92, 2.96, 0.16), trim)
+		for side in [-1, 1]:
+			_add_box(root, Vector3(side * 1.43, 1.51, 0), Vector3(0.14, 3.0, 0.94), oak)
+			_add_box(root, Vector3(side * 0.69, 0.48, 0), Vector3(1.34, 0.8, 0.92), sage)
+			_add_sphere(root, Vector3(side * 0.19, 0.58, 0.51), 0.08, brass)
+		for h in [0.08, 0.94, 1.94, 2.96]:
+			_add_box(root, Vector3(0, h, 0), Vector3(3.1, 0.14, 1.04), oak)
+		for i in range(5):
+			var x := (i - 2) * 0.52
+			if kind == "tools":
+				_add_box(root, Vector3(x, 1.92, 0.12), Vector3(0.09, 1.66, 0.11), oak)
+				_add_box(root, Vector3(x, 2.53, 0.15), Vector3(0.4, 0.43, 0.17), Color("#94AAB4"))
+				continue
+			_add_box(root, Vector3(x, 1.31, 0.13), Vector3(0.43, 0.58, 0.38), cream)
+			_add_box(root, Vector3(x, 1.45, 0.34), Vector3(0.42, 0.17, 0.04), sage if i % 2 else brass)
+			_add_sphere(root, Vector3(x, 1.2, 0.34), 0.075, Color("#BD5746"))
+			_add_cyl(root, Vector3(x, 2.24, 0.04), 0.15, 0.22, 0.44, Color("#C26949"))
+			_add_sphere(root, Vector3(x, 2.52, 0.04), 0.22, Color("#8AB05A") if i % 2 else sage)
+		return root
+	var tailor := kind == "tailor"
+	_add_box(root, Vector3(0, 0.52, 0), Vector3(1.94, 1.04, 1.14), trim)
+	_add_box(root, Vector3(0, 0.55, 0.58), Vector3(1.75, 0.77, 0.08), Color("#BE706B") if tailor else sage)
+	_add_box(root, Vector3(0, 1.07, 0), Vector3(2.14, 0.16, 1.33), oak)
+	_add_box(root, Vector3(0, 0.55, 0.65), Vector3(0.66, 0.28, 0.06), cream)
+	if kind == "hats":
+		for i in range(3):
+			var x := (i - 1) * 0.67
+			var hue: Color = [sage, brass, Color("#B34C58")][i]
+			_add_cyl(root, Vector3(x, 1.2, 0), 0.34, 0.34, 0.08, hue)
+			_add_cyl(root, Vector3(x, 1.38, 0), 0.25, 0.22, 0.32, hue)
+	elif kind == "tools_table":
+		for i in range(3):
+			var x := (i - 1) * 0.63
+			_add_cyl(root, Vector3(x, 1.42, 0), 0.26, 0.3, 0.55, Color("#689AA7"))
+			_add_box(root, Vector3(x, 1.74, 0), Vector3(0.4, 0.11, 0.18), trim)
+	elif kind in ["seed_trays", "flowers"]:
+		for i in range(4):
+			for z in [-0.27, 0.27]:
+				var x := (i - 1.5) * 0.48
+				_add_cyl(root, Vector3(x, 1.32, z), 0.14, 0.2, 0.34, Color("#BB6444"))
+				if kind == "flowers":
+					_add_sphere(root, Vector3(x, 1.81, z), 0.16, brass if i % 2 else Color("#E3544E"))
+				for side in [-1, 1]:
+					_add_box(root, Vector3(x + side * 0.09, 1.58, z), Vector3(0.15, 0.28, 0.2), Color("#96BD61"), Vector3(0, 0, -side * 0.8))
+	elif tailor:
+		for i in range(3):
+			_add_box(root, Vector3(-0.4, 1.23 + 0.15 * i, 0), Vector3(0.76, 0.14, 0.64), [sage, cream, Color("#CA555D")][i])
+		for i in range(2):
+			_add_cyl(root, Vector3(0.34 + i * 0.33, 1.36, 0), 0.14, 0.14, 0.42, brass if i else cream)
+	else:
+		for side in [-1, 1]:
+			_add_box(root, Vector3(side * 1.52, 0.52, 0), Vector3(1.12, 1.04, 1.14), sage)
+			_add_box(root, Vector3(side * 1.58, 1.07, 0), Vector3(1.15, 0.16, 1.33), oak)
+			_add_box(root, Vector3(side * 1.64, 1.45, 0), Vector3(0.78, 0.6, 0.74), Color("#DC9764"))
+			_add_box(root, Vector3(side * 1.64, 1.45, 0), Vector3(0.16, 0.62, 0.76), cream)
+		_add_box(root, Vector3(-0.36, 1.31, 0), Vector3(0.89, 0.32, 0.71), cream)
+		_add_box(root, Vector3(-0.36, 1.58, -0.18), Vector3(0.73, 0.32, 0.31), trim)
+		_add_box(root, Vector3(-0.36, 1.58, 0), Vector3(0.55, 0.19, 0.07), sage)
+		_add_sphere(root, Vector3(0.56, 1.19, 0), 0.21, brass)
+	return root
 
 
 static func _build_table_or_basket(root: Node3D, is_basket: bool) -> void:

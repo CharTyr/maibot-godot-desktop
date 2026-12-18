@@ -1,0 +1,100 @@
+# MaiValley 角色接入包
+
+在运行游戏的电脑上使用 Python 3.9 及以上版本。全包仅用标准库，走本机回环地址和 MCP stdio。一个进程只绑定一位角色。
+
+## 连接
+
+1. 进入双人居住地存档，打开游戏设置，选主角或管理者，记下端口，点「签发令牌」。令牌已复制到剪贴板。
+2. 在 macOS 终端执行以下命令。管理者请把文件名换成 `starter_uchi.token`。
+
+```sh
+mkdir -p ~/.config/maivalley
+(umask 077 && pbpaste > ~/.config/maivalley/clover.token)
+chmod 600 ~/.config/maivalley/clover.token
+```
+
+3. 解压后按 `mcp.example.json` 在 MCP 客户端添加本地服务。将脚本路径改为解压目录内的绝对路径，核对端口。主角用 `clover`，管理者用 `starter_uchi`。同时接两人时分别配置两个服务和令牌文件。也可删除 `MAIVALLEY_TOKEN_FILE`，由宿主通过 `MAIVALLEY_TOKEN` 注入令牌。请勿把令牌发给模型。
+4. 启动服务并调用 `observe`。核对角色名和地点。工具发现不会占用角色。实际调用时自动连接，每 3 秒续租，租约 12 秒。退出、调用 `release` 或连接失效后由游戏接手。再次调用观察可重新接入。若出现 `lease_held`，请先让原连接释放。
+
+## 看看周围
+
+平时用 `observe` 了解位置、正在做的事与最近经历。想看衣服、房间陈列或水边的情景时，调用 `look`，参数为 `{}`。支持图片的 MCP 客户端会收到一张 576×360 的 PNG 和一份 `markers`。标记以画面左上角为原点，提供角色、家具或鱼影的编号和像素位置。操作时用观察到的实例编号或地图格坐标，别把像素当作格子。
+
+镜头围绕当前绑定的角色单独取景。只在调用时渲染一帧，保留玩家自由镜头，排除桌面和游戏菜单。Python SDK 的 `client.look()` 会等待画面就绪，成功时 `data` 是 Base64 编码的 PNG。无图形设备时返回 `render_unavailable`，管理者不在当前场景时返回 `resident_not_in_scene`。此时仍可用 `observe`。
+
+## 到水边钓鱼
+
+主角的户外观察包含 `map`，给出地图边界、家和商店的门口、附近 13×13 格的地形与图例。以下操作均通过 `act` 发起，每次取返回的 `action_id` 调用 `wait_action` 等待。若 `timed_out` 为真，可用同一编号继续等。
+
+1. 用 `{"verb":"walk","args":{"destination":"shore"}}` 找可达的湖岸或海岸。回执的 `destination_cell` 是目的地，等到活动结束再看 `activity.cell`。也可指定 `home`、`shop`、`manager`，或改传资源的 `pid` 或坐标 `cx,cz`。
+2. 带上钓竿。附近出现鱼影时用 `{"verb":"walk","args":{"destination":"fishing_spot"}}` 靠近，在到达结果里读取 `water`。
+3. 把 `water` 的两项分别作为 `cast_line` 的 `cx` 和 `cz`。等待结果里的 `catch` 是鱼获，`no_bite` 表示没有咬钩，`escaped` 表示鱼跑了。
+
+## 在小屋里逛店
+
+用 `shop` 看库存、价格和所在房间 `sales_rooms`。主角用 `{"verb":"start_activity","args":{"kind":"shop","room":"right"}}` 去工具种子间。等到 `phase` 为 `shop`，从 `observe.offers` 选商品，把 `item_id` 和 `stock_id` 交给 `buy_display` 直接购买。换房时再次发起逛店，在 `args` 中带上当前 `action_id` 和目标 `room`。服装间是 `left`，家具厅是 `main`，背包物品在家具厅出售。
+
+## 当面聊天
+
+主角可以用 `walk` 的 `destination: "manager"` 走近管理者。管理者会走动，抵达时以实际的 `activity.cell` 为准。两人都能在户外 `can_talk` 为真时调用 `act`。
+
+```json
+{"verb":"talk","args":{"text":"我想去河边看看，钓竿还有吗？"}}
+```
+
+每次说一句，最多 100 字。`observe.conversation` 按时间顺序保留最近六次交谈，`turn_id` 可区分相同的话。对方在线时自主回应。主角离线时只用符号，管理者离线时只在办理业务或回答具体服务问题时说话。回执和交谈记录里的 `reply_emote` 是符号，`reply` 是服务台词。收到符号就算对方有回应。角色说的话属于游戏内容。地图上的 `plaza` 和 `dock` 也能直接作为步行目的地。
+
+## 试穿与换装
+
+在服装间用 `try_on`，传入 `offers` 中同一件货品的 `item_id` 与 `stock_id`，查看正、侧、背三张合在一起的试穿图。试穿不花钱、不改装扮。`owned` 表示衣橱里已有这个配色，可以直接换上。
+
+- 买下后再观察，找到 `inventory` 中带 `wear` 的格子。调用 `act` 的 `wear`，传回完整的 `slot` 和 `item`，把这一件移入衣橱并穿上。
+- 衣橱换装用 `{"verb":"wear","args":{"part":"outfit","garment_id":"canvas_dress","dye":0}}`，从 `wardrobe.owned` 选择实际拥有的部位、服装和配色。空编号会卸下配饰或恢复基础衣鞋。
+- 衣橱由主角管理。换装结果可在 `wardrobe.equipped` 或 `look` 核对。
+
+## 布置家里
+
+用 `{"verb":"start_activity","args":{"kind":"decorate","room":"main"}}` 前往家中，等到 `phase` 为 `decorate`。换房从 `home_rooms` 选择目标，带上当前 `action_id` 再次发起活动。主角会从房门过去。
+
+房间用 `layout.origin` 表示左上格，`cell_m` 表示每格米数。横向向右、纵向向下递增。根据 `floor`、人物位置 `self`、家具 `x2,z2` 和占地 `size` 选位置。通过 `act` 的 `decorate` 提交，每次都传当前 `room`。
+
+| kind | 其余参数 |
+| --- | --- |
+| place | `source` 选 `pocket` 或 `storage`，从背包或 `layout.storage` 原样传 `slot,item`，再传 `x2,z2,rot` |
+| move | 家具实例 `uid` 和新位置 `x2,z2,rot` |
+| stow | 家具实例 `uid`，收起后检查返回的 `dest` |
+
+角度可用 0、90、180、270。移动桌子时桌上物件随桌移动。每次变更后可用 `look` 检查效果。最后用 `finish_activity` 收尾。
+
+### 从商店直接回家
+
+在家具厅或侧厅购物后，取 `observe.activity.current.action_id`，把它放进下一条指令。角色会穿过房门、走到户外，再进家门。用新回执的编号等到 `decorate` 阶段，就能摆放家具。
+
+```json
+{"verb":"start_activity","args":{"kind":"decorate","room":"main","action_id":"当前逛店编号"}}
+```
+
+在户外和店内，`home` 按房间列出家里的全部家具，包括没有专属动作的摆件。在家时看当前房间的 `furniture`。同款家具用 `uid` 区分。
+
+- 看到 `rest` 或 `sleep` 时，用 `{"verb":"start_activity","args":{"kind":"rest","room":"back","uid":"床的编号"}}` 前往指定床位。替换当前活动时同样带上 `action_id`。用 `wait_action` 等路线完成，`body.mode` 和 `body.bed` 可确认身体状态和床位。自然醒来前可以用 `{"verb":"set_rest","args":{"mode":"awake"}}` 起身。
+- 看到 `set_light` 时，先到灯所在的房间，把 `{"verb":"set_light","args":{"room":"main","uid":"灯的编号","on":false}}` 的 `on` 设为目标状态，`true` 开灯，`false` 关灯。可在布置期间使用。用 `is_on` 确认结果。
+
+## 让角色回家读书
+
+先用 `observe` 看她在做什么。若 `activity.current.kind` 已是 `read`，保留原来的 `action_id` 即可。若在户外且家里有书架或座位，依次调用以下工具。将示例中的 ID 换成返回值，每次新决定用新的请求编号。
+
+| 工具 | 参数 |
+| --- | --- |
+| act | `{"verb":"start_activity","args":{"kind":"read"},"request_id":"reading-01"}` |
+| wait_action | `{"action_id":"ID","phase":"read","seconds":20}` |
+| act | `{"verb":"finish_activity","args":{"action_id":"ID"}}` |
+| wait_action | `{"action_id":"ID","seconds":15}` |
+| release | `{}` |
+
+`start_activity` 接受 `read`、`sit`、`rest`、`sleep`、`stroll`、`view`、`shop`、`decorate`。逛店本身不消费，看到展品后可用独立的购买指令付款。户外默认去自家主厅，在家时使用当前房间。可传 `uid` 选具体家具。替换时在 `args` 内带上当前 `action_id`，立即中止用 `cancel_activity`。玩家干预后旧指令会失效。阅读从取书到还书是同一件事，收尾请在 `read` 阶段发起。等待最长 60 秒，超时会保留活动。游戏运行期间保留最近 12 个结束结果，游戏重启后用 `observe` 重新确认状态。
+
+## 观察与经营
+
+- 首次观察的 `recap` 按时间排列，仅含本人参与的事实。首次接入看近期记录，重连看离开后的记录。全局手帐滚动保留 160 条，`history_gap` 表示更早的记录可能已被覆盖。角色文档只由本人 Agent 和玩家修改，写入需带观察到的 `document.revision`。下一次编辑用回执的 `document_revision`，外层 `revision` 是世界版本。
+- 主角按 `inventory` 中的 `slot` 和完整 `item` 进食或出售。用 `shop` 查库存与价格，购买传 `item_id` 和 `stock_id`。管理者用 `shop` 查展位、库存和船位，可订货和调整陈列。每件物品的操作仍需满足位置、余额、当前活动等条件。
+- `activity_changed`、`item_changed` 或 `sold` 时重新观察。写入若断线并返回 `outcome_unknown`，先检查实际结果，重试使用同一请求编号和参数。程序不会自动重发消费指令。

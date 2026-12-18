@@ -219,7 +219,7 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 	var cnt := villagers.get_villager_count() if villagers != null else 0
-	var hdr := "伙伴 %d/10" % cnt
+	var hdr := "伙伴" if villagers != null and villagers.manager_only else "伙伴 %d/10" % cnt
 	M.draw_module_header(self, _panel_rect, hdr, f, _is_compact, _close_rect.position.x - 10.0, true, not _is_compact)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
 
@@ -243,7 +243,7 @@ func _draw() -> void:
 		var is_camper := (villagers != null and not villagers.roster.has(vid))
 		draw_rect(tr, M.COL_HOT if is_sel else M.COL_RULE, true)
 		draw_rect(tr.grow(-2.0 if is_sel else -1.0), Color("#FFF7E4") if is_sel else (Color("#F7EFE8") if is_camper else Color("#F3EFE2")), true)
-		var face := ValleyPocketUiTheme.get_character_face_icon(reg, "isle_npc_%s" % vid)
+		var face := ValleyPocketUiTheme.get_character_face_icon(reg, "isle_manager_live" if villagers.manager_only and not villagers.manager_recipe.is_empty() else "isle_npc_%s" % vid)
 		var fsz := 26.0 if _is_compact else 38.0
 		if face != null:
 			draw_texture_rect(face, Rect2(tr.position.x + 5.0, roundf(tr.position.y + (th - fsz) * 0.5), fsz, fsz), false)
@@ -271,7 +271,7 @@ func _draw() -> void:
 	var vdef := db.get_villager_def(_selected_vid) if db != null else {}
 	var is_camper_sel := (villagers != null and not villagers.roster.has(_selected_vid))
 	var vrec: Dictionary = villagers.roster.get(_selected_vid, {}) as Dictionary if villagers != null else {}
-	var disp_name := String(vdef.get("name", _selected_vid))
+	var disp_name := db.get_npc_name(_selected_vid) if villagers.manager_only else String(vdef.get("name", _selected_vid))
 	var p_zh := String(PERSONALITY_ZH.get(String(vdef.get("personality", "normal")), "友善"))
 	var h_zh := String(HOBBY_ZH.get(String(vdef.get("hobby", "nature")), "自然派"))
 	var bday := String(vdef.get("birthday", "5月12日"))
@@ -282,13 +282,15 @@ func _draw() -> void:
 	var p_bg := Color.html(String(vdef.get("nameplate_bg", "#EADAC6"))).lerp(Color("#F3EFE2"), 0.72)
 	draw_rect(Rect2(rx, ry, p_sz, p_sz), M.COL_RULE, true)
 	draw_rect(Rect2(rx + 1.0, ry + 1.0, p_sz - 2.0, p_sz - 2.0), p_bg, true)
-	var sel_face := ValleyPocketUiTheme.get_character_face_icon(reg, "isle_npc_%s" % _selected_vid)
+	var sel_face := ValleyPocketUiTheme.get_character_face_icon(reg, "isle_manager_live" if villagers.manager_only and not villagers.manager_recipe.is_empty() else "isle_npc_%s" % _selected_vid)
 	if sel_face != null:
 		draw_texture_rect(sel_face, Rect2(rx + 3.0, ry + 3.0, p_sz - 6.0, p_sz - 6.0), false)
 
 	var ix := rx + p_sz + (10.0 if _is_compact else 14.0)
 	M.draw_text(self, f, Vector2(ix, ry + (14.0 if _is_compact else 20.0)), disp_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
 	var meta_s := ("%s · %s · %s" % [p_zh, h_zh, bday]) if _is_compact else ("%s · %s · %s · 「%s」" % [p_zh, h_zh, bday, catchp])
+	if villagers.manager_only:
+		meta_s = "管理小屋"
 	M.draw_text(self, f, Vector2(ix, ry + (30.0 if _is_compact else 40.0)), M.fit_text_px(meta_s, rx + rw - ix, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	var ai_live := _is_ai_online(_selected_vid)
@@ -307,10 +309,12 @@ func _draw() -> void:
 	var f_pts := int(vrec.get("friendship", 25))
 	var tier := IsleVillagersScript.get_friendship_tier(f_pts) if not is_camper_sel else 0
 	var tier_lbl := IsleVillagersScript.get_friendship_label(f_pts) if not is_camper_sel else "访客"
+	if villagers.manager_only:
+		tier_lbl = "管理者"
 	M.draw_text(self, f, Vector2(rx, y2 + 12.0), tier_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var hx := rx
 	var hy := y2 + 18.0
-	for hi in range(6):
+	for hi in range(0 if villagers.manager_only else 6):
 		var lit := (hi < tier)
 		var hic := M.get_duotone_icon("heart", 12, not lit)
 		if hic != null:
@@ -330,7 +334,7 @@ func _draw() -> void:
 	M.draw_hairline(self, rx, y3 - 6.0, rw)
 	var ugc_ids: Array = vrec.get("ugc_crafted", []) as Array
 	var show_ids: Array = ugc_ids if not ugc_ids.is_empty() else (vdef.get("house_items", []) as Array)
-	var ws_lbl := ("手作 %d 件" % ugc_ids.size()) if not ugc_ids.is_empty() else "钟爱陈设"
+	var ws_lbl := ("手作 %d 件" % ugc_ids.size()) if not ugc_ids.is_empty() else ("家中陈设" if villagers.manager_only else "钟爱陈设")
 	M.draw_badge_pill(self, Rect2(rx, y3, 186.0 if _is_compact else 230.0, 20.0 if _is_compact else 24.0), "cube_plus", ws_lbl, Color("#FAF0CE"), M.COL_GOLD, Color("#5F4820"))
 
 	var slot_sz := 38.0 if _is_compact else 58.0

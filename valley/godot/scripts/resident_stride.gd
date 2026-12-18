@@ -1,19 +1,29 @@
 extends RefCounted
-## Pixel gait for 46-row residents (built-in & UGC custom OCs). All coordinates
-## below are in source texels. The actor anchor, shadow and collision body stay grounded.
-## (left boot x, right boot x, first movable row), front then back (optional 3rd/4th: side_right, side_left).
+## Pixel gait for 46-row residents (built-in & UGC custom OCs).
+## - When modular split-limb `_parts` are present (ValleyCharacterMaker / IslePlayerAvatar / custom OCs),
+##   composes true articulated 12-phase split-leg & counter-swinging split-arm frames (plus forward tool-holding arms)
+##   with zero rectangular skirt/coat cutouts and zero 34px-vs-48px rig collisions.
+## - For flat Tier-0/1 PNG residents, falls back to upgraded 2D leg-slice gait with 3/4 diagonal reach,
+##   smooth ±3px profile reach, and 1-phase secondary head bounce.
+
+const Limbs = preload("res://scripts/valley_character_limbs.gd")
+const CharacterMaker = preload("res://scripts/valley_character_maker.gd")
+
 const DEFAULT_RIG := {
 	"asya": [Vector3i(13, 20, 40), Vector3i(13, 20, 40)],
 	"clover": [Vector3i(11, 18, 41), Vector3i(10, 17, 42)],
 	"marina": [Vector3i(12, 19, 40), Vector3i(12, 19, 40)],
-	"whale": [Vector3i(15, 22, 42), Vector3i(12, 18, 42)]
+	"whale": [Vector3i(15, 22, 42), Vector3i(12, 18, 42)],
 }
 const STEP_M := 0.77
 const POSES := 12
-# Contact, weight transfer, passing leg, heel down. Half a cycle per side.
 const LIFT := [0, 1, 2, 3, 2, 1]
 const PRESS := [1, 1, 0, 0, 0, 1]
+const HEAD_PRESS := [1, 1, 0, 0, 0, 1]
 const REACH := [-5, -4, -2, 0, 2, 4, 5, 4, 2, 0, -2, -4]
+const PROFILE_REACH := [-3, -2, -1, 0, 1, 2, 3, 2, 1, 0, -1, -2]
+const DIAG_REACH := [-2, -2, -1, 0, 1, 2, 2, 2, 1, 0, -1, -2]
+const POSE_SLOTS := ["front", "diag", "side", "back", "side_left", "diag_left"]
 
 static var _shared_rigs: Dictionary = DEFAULT_RIG.duplicate(true)
 
@@ -21,7 +31,12 @@ var RIG: Dictionary = _shared_rigs
 var has_dedicated_side: bool = false
 var has_dedicated_diag: bool = false
 
+var _local_rig: Array[Vector3i] = []
+var _parts: Dictionary = {}
+var _part_recipe: Dictionary = {}
 var _frames: Dictionary = {}
+var _part_frames: Dictionary = {}
+var _hold_frames: Dictionary = {}
 var _strip_frames: Dictionary = {}
 var _sources: Dictionary = {}
 var _auto_rigs: Dictionary = {}
@@ -59,8 +74,53 @@ static func unregister_character_rig(id: String) -> void:
 		_shared_rigs.erase(clean_id)
 
 
+func set_local_rig(rig_vecs: Dictionary) -> void:
+	_local_rig.clear()
+	if rig_vecs.is_empty():
+		return
+	var rf: Vector3i = rig_vecs.get("front", Vector3i(-1, -1, -1))
+	if rf.z <= 0:
+		return
+	var rb: Vector3i = rig_vecs.get("back", rf)
+	var rsr: Vector3i = rig_vecs.get("side_right", rf)
+	var rsl: Vector3i = rig_vecs.get("side_left", rsr)
+	var rdr: Vector3i = rig_vecs.get("diag_right", rf)
+	var rdl: Vector3i = rig_vecs.get("diag_left", rdr)
+	_local_rig = [rf, rb, rsr, rsl, rdr, rdl]
+
+
+func set_parts(p_parts: Dictionary) -> void:
+	_parts = p_parts.duplicate()
+	_part_frames.clear()
+	_hold_frames.clear()
+
+
+func set_part_recipe(p_recipe: Dictionary) -> void:
+	_part_recipe = p_recipe.duplicate(true)
+	_part_frames.clear()
+	_hold_frames.clear()
+
+
+func has_parts() -> bool:
+	return not _parts.is_empty() or not _part_recipe.is_empty()
+
+
+func _ensure_pose_parts(pose_dir: int) -> Dictionary:
+	var p_dir := clampi(pose_dir, 0, POSE_SLOTS.size() - 1)
+	var slot_name: String = POSE_SLOTS[p_dir]
+	if _parts.has(slot_name):
+		return _parts[slot_name] as Dictionary
+	if not _part_recipe.is_empty():
+		var built := CharacterMaker.build_pose_parts(_part_recipe, p_dir)
+		_parts[slot_name] = built
+		return built
+	return {}
+
+
 func clear_cache() -> void:
 	_frames.clear()
+	_part_frames.clear()
+	_hold_frames.clear()
 	_strip_frames.clear()
 	_sources.clear()
 	_auto_rigs.clear()
@@ -80,14 +140,12 @@ func advance(delta_xz: Vector2, yaw: float) -> void:
 		return
 	var view := delta_xz.normalized().rotated(yaw)
 	_distance = fposmod(_distance + delta_xz.length(), 2.0 * STEP_M)
-	# Hysteresis prevents front/back flicker close to diagonal directions.
 	if view.y < -0.58:
 		_back = true
 	elif view.y > -0.35:
 		_back = false
 	var side_enter: float = 0.78 if has_dedicated_diag else 0.63
 	var side_exit: float = 0.62 if has_dedicated_diag else 0.42
-	# Horizontal direction reversal immediately clears opposite-sign hysteresis to eliminate moonwalking.
 	if (view.x > 0.08 and _side < 0) or (view.x < -0.08 and _side > 0):
 		_side = 0
 	if (view.x > 0.08 and _diag < 0) or (view.x < -0.08 and _diag > 0):
@@ -117,8 +175,6 @@ func is_active() -> bool:
 	return _active
 
 
-# Lead sideways by one texel only when front/back art is substituting for side view.
-# Dedicated side sprites already encode profile posture, so lateral offset turns off.
 func weight_offset() -> float:
 	if not _active:
 		return 0.0
@@ -131,6 +187,57 @@ func weight_offset() -> float:
 
 func pose_index() -> int:
 	return roundi(_distance * POSES / (2.0 * STEP_M)) % POSES
+
+
+func is_foot_strike_frame() -> bool:
+	if not _active:
+		return false
+	var p := pose_index()
+	return p == 0 or p == 6
+
+
+func active_support_foot() -> int:
+	## -1: 双脚站立接地；1: 右/近侧脚支撑 (左/远侧腿摆动)；0: 左/远侧脚支撑 (右/近侧腿摆动)。
+	if not _active:
+		return -1
+	return 1 if pose_index() < 6 else 0
+
+
+func foot_lift_px(foot_idx: int) -> int:
+	if not _active:
+		return 0
+	var p := pose_index()
+	var swing := 0 if p < 6 else 1
+	if foot_idx != swing:
+		return 0
+	var is_lat := (has_dedicated_side and _side != 0) or (has_dedicated_diag and _diag != 0 and not _back)
+	return int(Limbs.LIFT_PROFILE[p % 6]) if is_lat else int(LIFT[p % 6])
+
+
+func get_hand_px(pose_dir: int, hold_mode: int, hand_side: int) -> Vector2i:
+	var pd := _ensure_pose_parts(pose_dir)
+	if not pd.is_empty():
+		var high := (hold_mode == Limbs.ArmMode.HOLD_HIGH)
+		var is_r := (hand_side >= 0)
+		var k := ("hand_px_high_" if high else "hand_px_") + ("r" if is_r else "l")
+		if pd.has(k):
+			return pd[k] as Vector2i
+	return Vector2i(32 if hand_side >= 0 else 15, 34)
+
+
+func standing_hold_frame(pose_dir: int, blink: bool, hold_mode: int, hand_side: int = 1) -> Texture2D:
+	var p_dir := clampi(pose_dir, 0, POSE_SLOTS.size() - 1)
+	var pd := _ensure_pose_parts(p_dir)
+	if pd.is_empty():
+		return null
+	var hs := 1 if hand_side >= 0 else -1
+	var key := "%d:%d:%d:%d" % [p_dir, int(blink), hold_mode, hs]
+	if _hold_frames.has(key):
+		return _hold_frames[key] as Texture2D
+	var img := Limbs.compose_standing_hold(pd, p_dir, blink, hold_mode, hs)
+	var tex := ImageTexture.create_from_image(img)
+	_hold_frames[key] = tex
+	return tex
 
 
 func _extract_rgba_image(source: Texture2D) -> Image:
@@ -206,10 +313,43 @@ func frame_from_strip(strip_source: Texture2D, base_standing: Texture2D, frame_c
 	return tex
 
 
-func frame(id: String, source: Texture2D, using_dedicated_side: bool = false, using_dedicated_diag: bool = false) -> Texture2D:
+func _resolve_pose_dir(using_dedicated_side: bool, using_dedicated_diag: bool) -> int:
+	if using_dedicated_side and _side != 0:
+		return 2 if _side > 0 else 4
+	if using_dedicated_diag and _diag != 0 and not _back:
+		return 1 if _diag > 0 else 5
+	if _back:
+		return 3
+	return 0
+
+
+func frame(
+	id: String,
+	source: Texture2D,
+	using_dedicated_side: bool = false,
+	using_dedicated_diag: bool = false,
+	blink: bool = false,
+	hold_mode: int = 0,
+	hand_side: int = 1
+) -> Texture2D:
 	if not _active or source == null or source.get_height() != 46:
 		return source
 	var pose := pose_index()
+
+	# 优先走真分体四肢步态合成（反相摆臂、完整衣摆裙褶、持物举手、头部1帧弹性延迟!）
+	if has_parts():
+		var pose_dir := _resolve_pose_dir(using_dedicated_side, using_dedicated_diag)
+		var pd := _ensure_pose_parts(pose_dir)
+		if not pd.is_empty():
+			var hs := 1 if hand_side >= 0 else -1
+			var p_key := "%d:%d:%d:%d:%d" % [pose_dir, pose, int(blink), hold_mode, hs]
+			if _part_frames.has(p_key):
+				return _part_frames[p_key] as Texture2D
+			var art_img := Limbs.compose_articulated_walk(pd, pose_dir, pose, blink, hold_mode, hs)
+			var art_tex := ImageTexture.create_from_image(art_img)
+			_part_frames[p_key] = art_tex
+			return art_tex
+
 	var mode_tag: int = (_diag * 3) if using_dedicated_diag else ((_side * 2) if using_dedicated_side else _side)
 	var key := Vector3i(source.get_instance_id() & 0x7fffffff, mode_tag, pose)
 	if _frames.has(key):
@@ -218,8 +358,8 @@ func frame(id: String, source: Texture2D, using_dedicated_side: bool = false, us
 	if src == null:
 		return source
 	var rig: Vector3i
-	if RIG.has(id):
-		var arr: Array = RIG[id]
+	var arr: Array = _local_rig if _local_rig.size() >= 6 else (RIG[id] if RIG.has(id) else [])
+	if not arr.is_empty():
 		if using_dedicated_diag and _diag != 0 and arr.size() >= 6:
 			rig = arr[4] if _diag > 0 else arr[5]
 		elif using_dedicated_side and _side != 0 and arr.size() >= 4:
@@ -229,13 +369,14 @@ func frame(id: String, source: Texture2D, using_dedicated_side: bool = false, us
 	else:
 		rig = _auto_rig_from_image(src, using_dedicated_side and _side != 0)
 		RIG[id] = [rig, rig, rig, rig, rig, rig]
-	if maxi(rig.x, rig.y) + 5 > src.get_width():
+	# 防止 34px 旧角色全局 rig 误套在 48px 动态画布上产生错位鬼影脚
+	if maxi(rig.x, rig.y) + 5 > src.get_width() or absi((rig.x + rig.y + 5) - src.get_width()) > 9:
 		rig = _auto_rig_from_image(src, using_dedicated_side and _side != 0)
 		if maxi(rig.x, rig.y) + 5 > src.get_width():
 			return source
 	var result: Image
 	if using_dedicated_diag and _diag != 0:
-		result = _compose(src, rig, pose, 0)
+		result = _compose_diag(src, rig, pose, _diag)
 	elif using_dedicated_side and _side != 0:
 		result = _compose_profile(src, rig, pose, _side)
 	else:
@@ -246,7 +387,6 @@ func frame(id: String, source: Texture2D, using_dedicated_side: bool = false, us
 
 
 static func _erase_boot_overhangs(src: Image, out: Image, rig: Vector3i, hip: int) -> void:
-	## Clear 1px heel/toe overhang on 6px-wide boots without touching detached coat tails.
 	var w: int = src.get_width()
 	var lx_ext: int = rig.x - 1
 	if lx_ext >= 0 and (src.get_pixel(lx_ext, 45).a >= 0.5 or src.get_pixel(lx_ext, 44).a >= 0.5):
@@ -261,17 +401,26 @@ static func _erase_boot_overhangs(src: Image, out: Image, rig: Vector3i, hip: in
 			out.fill_rect(Rect2i(rx_ext, hip, 1, 46 - hip), Color.TRANSPARENT)
 
 
+static func _blit_split_head_torso(src: Image, out: Image, press: int, head_press: int) -> void:
+	var w: int = src.get_width()
+	var neck_y := 28
+	out.blit_rect(src, Rect2i(0, neck_y, w, 46 - neck_y - press), Vector2i(0, neck_y + press))
+	if press > head_press:
+		for ny in range(neck_y + head_press, neck_y + press):
+			out.blit_rect(src, Rect2i(0, neck_y, w, 1), Vector2i(0, ny))
+	out.blend_rect(src, Rect2i(0, 0, w, neck_y), Vector2i(0, head_press))
+
+
 static func _compose(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
 	var out := Image.create(src.get_width(), 46, false, Image.FORMAT_RGBA8)
 	var press: int = PRESS[pose % 6]
-	# Translate the body as a single rigid pixel layer, preserving eyes and hair.
-	out.blit_rect(src, Rect2i(0, 0, src.get_width(), 46 - press), Vector2i(0, press))
+	var h_press: int = HEAD_PRESS[pose % 6]
+	_blit_split_head_torso(src, out, press, h_press)
 	var hip := rig.z + press
 	var swing := 0 if pose < 6 else 1
 	for x0 in [rig.x, rig.y]:
 		out.fill_rect(Rect2i(x0, hip, 5, 46 - hip), Color.TRANSPARENT)
 	_erase_boot_overhangs(src, out, rig, hip)
-	# Render the raised boot first so the supporting foot always owns the ground.
 	for leg in [swing, 1 - swing]:
 		var x0: int = rig[leg]
 		var lift: int = LIFT[pose % 6] if leg == swing else 0
@@ -280,7 +429,6 @@ static func _compose(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
 		var dx := sign_x if lift >= 2 else 0
 		var origin := x0
 		if side != 0:
-			# A shared track avoids collapsing both boots at alternate contacts.
 			origin = roundi((rig.x + rig.y) * 0.5 + sign_x * 0.5) - side
 			dx = REACH[(pose + 6 * leg) % POSES] * side
 		var bottom := 45 - lift
@@ -304,13 +452,54 @@ static func _compose(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
 	return out
 
 
-static func _compose_profile(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
-	## Dedicated lateral sprite gait: clears both single-boot and 3/4 staggered two-boot spans,
-	## and darkens only opaque swing-boot texels without tinting coat hems or tails behind the leg.
+static func _compose_diag(src: Image, rig: Vector3i, pose: int, diag_sign: int) -> Image:
+	## 3/4 斜向步态回退切片：赋予 ±2px 斜向跨步位移（消除原先 side=0 原地踏步的僵硬感）。
 	var w: int = src.get_width()
 	var out := Image.create(w, 46, false, Image.FORMAT_RGBA8)
 	var press: int = PRESS[pose % 6]
-	out.blit_rect(src, Rect2i(0, 0, w, 46 - press), Vector2i(0, press))
+	var h_press: int = HEAD_PRESS[pose % 6]
+	_blit_split_head_torso(src, out, press, h_press)
+	var hip: int = clampi(rig.z + press, 38, 44)
+	for x0 in [rig.x, rig.y]:
+		var cx0: int = clampi(x0, 0, maxi(0, w - 1))
+		var cw: int = mini(5, w - cx0)
+		if cw > 0:
+			out.fill_rect(Rect2i(cx0, hip, cw, 46 - hip), Color.TRANSPARENT)
+	_erase_boot_overhangs(src, out, rig, hip)
+
+	var swing: int = 0 if pose < 6 else 1
+	for leg in [swing, 1 - swing]:
+		var src_x0: int = rig.x if leg == 0 else rig.y
+		var lift: int = int(Limbs.LIFT_PROFILE[pose % 6]) if leg == swing else 0
+		lift = mini(lift, 46 - hip - 2)
+		var dx: int = int(DIAG_REACH[(pose + 6 * leg) % POSES]) * diag_sign
+		var bottom: int = 45 - lift
+		for y in range(hip, bottom + 1):
+			var t: float = float(y - hip + 1) / float(bottom - hip + 1)
+			var sx: int = clampi(src_x0 + roundi(dx * (1.0 - (1.0 - t) * (1.0 - t))), 0, maxi(0, w - 5))
+			var sy: int = 45 - mini(bottom - y, 45 - rig.z)
+			if leg == swing:
+				for bx in range(5):
+					var dst_x: int = sx + bx
+					if dst_x < 0 or dst_x >= w:
+						continue
+					var sc: Color = src.get_pixel(src_x0 + bx, sy)
+					if sc.a >= 0.5:
+						var dc: Color = sc.darkened(0.16)
+						if dc.r8 == 0 and dc.g8 == 0 and dc.b8 == 0:
+							dc = Color(30.0 / 255.0, 20.0 / 255.0, 23.0 / 255.0, sc.a)
+						out.set_pixel(dst_x, y, dc)
+			else:
+				out.blend_rect(src, Rect2i(src_x0, sy, 5, 1), Vector2i(sx, y))
+	return out
+
+
+static func _compose_profile(src: Image, rig: Vector3i, pose: int, side: int) -> Image:
+	var w: int = src.get_width()
+	var out := Image.create(w, 46, false, Image.FORMAT_RGBA8)
+	var press: int = PRESS[pose % 6]
+	var h_press: int = HEAD_PRESS[pose % 6]
+	_blit_split_head_torso(src, out, press, h_press)
 	var hip: int = clampi(rig.z + press, 38, 44)
 	for x0 in [rig.x, rig.y]:
 		var cx0: int = clampi(x0, 0, maxi(0, w - 1))
@@ -323,9 +512,9 @@ static func _compose_profile(src: Image, rig: Vector3i, pose: int, side: int) ->
 	var track_center: int = clampi(roundi(float(rig.x + rig.y) * 0.5), 2, maxi(2, w - 7))
 	for leg in [swing, 1 - swing]:
 		var src_x0: int = rig.x if leg == 0 else rig.y
-		var lift: int = LIFT[pose % 6] if leg == swing else 0
+		var lift: int = int(Limbs.LIFT_PROFILE[pose % 6]) if leg == swing else 0
 		lift = mini(lift, 46 - hip - 2)
-		var dx: int = REACH[(pose + 6 * leg) % POSES] * side
+		var dx: int = int(PROFILE_REACH[(pose + 6 * leg) % POSES]) * side
 		var bottom: int = 45 - lift
 		for y in range(hip, bottom + 1):
 			var t: float = float(y - hip + 1) / float(bottom - hip + 1)
@@ -338,7 +527,7 @@ static func _compose_profile(src: Image, rig: Vector3i, pose: int, side: int) ->
 						continue
 					var sc: Color = src.get_pixel(src_x0 + bx, sy)
 					if sc.a >= 0.5:
-						var dc: Color = sc.darkened(0.20)
+						var dc: Color = sc.darkened(0.18)
 						if dc.r8 == 0 and dc.g8 == 0 and dc.b8 == 0:
 							dc = Color(30.0 / 255.0, 20.0 / 255.0, 23.0 / 255.0, sc.a)
 						out.set_pixel(dst_x, y, dc)

@@ -1,0 +1,519 @@
+extends RefCounted
+## A shelf holds one real unit. A unit is either on display, in storage, or with its buyer.
+const Rng = preload("res://scripts/isle/core/isle_rng.gd")
+const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
+const SITE := "manager_cabin"
+const TITLES := {"main": "家具厅", "left": "服装间", "right": "工具与种子"}
+const CABINETS := {"clothes": "服装柜台", "accessories": "帽子与配饰", "garden": "花种柜", "tools": "工具柜", "crops": "果蔬种苗"}
+# Back row, centre islands and the front row. Each entry is the upper-left half-metre cell.
+const SHOWROOM := {
+	"furn_wardrobe": Vector2i(-24, -19), "furn_bed_wide": Vector2i(-19, -20),
+	"furn_nightstand_wood": Vector2i(-10, -18), "furn_bookshelf": Vector2i(-5, -19),
+	"furn_writing_desk": Vector2i(2, -19), "furn_kitchen_stove": Vector2i(10, -19),
+	"furn_hutch_china_cabinet": Vector2i(17, -19),
+	"furn_piano_upright": Vector2i(-24, -6), "furn_armchair_coral": Vector2i(-17, -6),
+	"furn_record_player": Vector2i(-10, -6), "furn_plush_sofa": Vector2i(-6, -6),
+	"furn_floor_lamp": Vector2i(2, -6), "furn_potted_plant": Vector2i(6, -6),
+	"furn_dining_table": Vector2i(10, -6), "furn_kitchen_counter": Vector2i(16, -6),
+	"furn_window_daybed_bench": Vector2i(-24, 10), "furn_wooden_trunk": Vector2i(-15, 10),
+	"furn_artist_easel_canvas": Vector2i(-8, 10), "furn_wooden_table": Vector2i(4, 10),
+	"furn_wooden_chair": Vector2i(10, 10),
+}
+const MANNEQUINS := [Vector2i(-15, -5), Vector2i(-8, -5), Vector2i(-1, -5), Vector2i(6, -5),
+	Vector2i(-15, 7), Vector2i(-8, 7), Vector2i(-1, 7)]
+var rooms := {
+	"furniture": SHOWROOM.keys(),
+	"clothes": ["canvas_tee", "canvas_dress", "coat_check", "dress_whale", "coat_post", "coat_school", "base_daily"],
+	"accessories": ["beret_clover", "band_lace", "glasses_round", "pin_daisy", "pin_bow", "pin_leaf", "pin_star"],
+	"tools": ["tool_flimsy_rod", "tool_flimsy_net", "tool_flimsy_axe", "tool_flimsy_shovel", "tool_flimsy_watering_can", "tool_slingshot", "tool_rod", "tool_net"],
+	"garden": ["seed_rose_red", "seed_tulip_yellow", "seed_cosmos_white", "seed_lily_red", "seed_hyacinth_red", "seed_pansy_red", "seed_mum_red", "seed_windflower_red"],
+	"crops": ["start_tomato", "start_potato", "start_carrot", "start_sugarcane", "start_pumpkin", "start_wheat", "fruit_apple", "fruit_pear"],
+}
+const BOAT_CAPACITY := 24
+const STORAGE_CAPACITY := 32
+# Each group fits every anchor in that group. Other fixtures keep their original range.
+const FURNITURE_GROUPS := [
+	["furn_writing_desk", "furn_piano_upright", "furn_hutch_china_cabinet", "furn_plush_sofa", "furn_clawfoot_bathtub", "furn_folding_screen_3panel"],
+	["furn_wooden_trunk", "furn_coffee_table_set", "furn_vanity_mirror_desk", "furn_potting_bench", "camp_cot"],
+	["furn_window_daybed_bench", "furn_kitchen_counter", "furn_kitchen_island_bar", "furn_bakery_display_case"],
+	["furn_wooden_table", "furn_kitchen_stove", "furn_piano_bench_velvet"],
+	["furn_wooden_chair", "furn_floor_lamp", "furn_record_player", "furn_camp_stool"],
+]
+const EXTRA_ACCESSORIES := ["canvas_cap", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals"]
+const FRUITS := ["fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry", "fruit_orange"]
+const ROTATE := {"furniture": 3, "clothes": 1, "accessories": 2, "crops": 1}
+var initial: Dictionary
+var supply := {}
+var warehouse := {} # stock UID -> item id
+var quantities := {} # one shipment per SKU, each unit occupies one boat and storage slot
+var last_shown := {}
+var pending_sales: Array = [] # sold slots awaiting an available manager
+var last_rotation := 0
+var last_procurement := 0
+var stock: Dictionary = {}
+var inbound: Dictionary = {}
+var orders: Array = []
+var known: Array = []
+var serial := 0
+
+
+func _issue() -> String:
+	serial += 1
+	return "cabin_%d" % serial
+
+
+func _init() -> void:
+	initial = rooms.duplicate(true)
+	for department in initial:
+		for i in initial[department].size():
+			for id in choices(department, i):
+				supply[id] = department
+	for room in rooms:
+		for id in rooms[room]:
+			stock[id] = _issue()
+
+
+func choices(department: String, index: int) -> Array:
+	var base: String = initial[department][index]
+	match department:
+		"furniture":
+			for group in FURNITURE_GROUPS:
+				if base in group:
+					return group
+		"clothes":
+			return initial.clothes + ["wetsuit_stripe"]
+		"accessories":
+			return initial.accessories + EXTRA_ACCESSORIES
+		"crops":
+			if base in FRUITS:
+				return FRUITS
+	return [base]
+
+
+func open_for_business(day: int) -> void:
+	last_rotation = day
+	# Starter stock is issued only when founding a new settlement.
+	for id in ["furn_clawfoot_bathtub", "furn_potting_bench", "furn_kitchen_island_bar", "furn_piano_bench_velvet",
+			"furn_camp_stool", "wetsuit_stripe", "shoes_canvas", "canvas_cap", "fruit_peach"]:
+		warehouse[_issue()] = id
+
+
+func sales_room(id: String) -> String:
+	match supply.get(id, ""):
+		"furniture":
+			return "main"
+		"clothes", "accessories":
+			return "left"
+		"tools", "garden", "crops":
+			return "right"
+	return ""
+
+
+func room_items(room: String) -> Array:
+	var items := []
+	match room:
+		"main":
+			for i in rooms.furniture.size():
+				var id: String = rooms.furniture[i]
+				if stock.has(id):
+					var cell: Vector2i = SHOWROOM[initial.furniture[i]]
+					items.append({"id": id, "uid": stock[id], "display": true, "x2": cell.x, "z2": cell.y})
+			items.append({"id": "furn_kitchen_counter", "uid": "counter", "fixture": "counter", "x2": 15, "z2": 11})
+		"left":
+			for i in MANNEQUINS.size():
+				var id: String = rooms.clothes[i]
+				if stock.has(id):
+					var cell: Vector2i = MANNEQUINS[i]
+					items.append({"id": id, "uid": stock[id], "fixture": "mannequin", "x2": cell.x, "z2": cell.y})
+			items.append({"id": "furn_wooden_table", "uid": "tailor", "fixture": "tailor", "department": "clothes", "x2": 7, "z2": 7})
+			items.append({"id": "furn_tailor_booth", "uid": "booth", "department": "clothes", "x2": 14, "z2": -14})
+			items.append({"id": "furn_tailor_rack", "uid": "rack", "department": "clothes", "x2": -11, "z2": -14})
+			items.append({"id": "furn_vanity_mirror_desk", "uid": "accessories", "department": "accessories", "x2": 0, "z2": -14})
+			items.append({"id": "furn_wooden_table", "uid": "hats", "fixture": "hats", "department": "accessories", "x2": 13, "z2": 7})
+		"right":
+			for i in 3:
+				var department: String = ["tools", "garden", "crops"][i]
+				items.append({"id": "furn_bookshelf", "uid": "cabinet" if i == 1 else department, "fixture": department,
+					"department": department, "x2": -15 + 12 * i, "z2": -13})
+			items.append({"id": "furn_wooden_table", "uid": "seed_trays", "fixture": "seed_trays", "department": "crops", "x2": 8, "z2": 7})
+			items.append({"id": "furn_wooden_table", "uid": "flowers", "fixture": "flowers", "department": "garden", "x2": -2, "z2": 7})
+			items.append({"id": "furn_wooden_table", "uid": "workbench", "fixture": "tools_table", "department": "tools", "x2": -12, "z2": 7})
+	return items
+
+
+func incoming_units() -> int:
+	var total := 0
+	for qty in quantities.values():
+		total += int(qty)
+	return total
+
+
+func storage_free() -> int:
+	return STORAGE_CAPACITY - warehouse.size() - incoming_units()
+
+
+func boat_free() -> int:
+	return BOAT_CAPACITY - orders.size() - incoming_units()
+
+
+func catalog_uid(id: String) -> String:
+	if stock.has(id):
+		return stock[id]
+	var uid: Variant = warehouse.find_key(id)
+	return uid if uid != null else ""
+
+
+func request_stock(id: String, day: int, qty := 1) -> Dictionary:
+	if not supply.has(id) or qty < 1 or qty > BOAT_CAPACITY:
+		return {"ok": false, "reason": "invalid_supply"}
+	if inbound.has(id):
+		return {"ok": false, "reason": "already_ordered"}
+	if qty > boat_free():
+		return {"ok": false, "reason": "boat_full"}
+	if qty > storage_free():
+		return {"ok": false, "reason": "warehouse_full"}
+	inbound[id] = day + 1
+	quantities[id] = qty
+	return {"ok": true, "due": day + 1, "quantity": qty}
+
+
+func manager_view() -> Dictionary:
+	var fixtures := {}
+	for dept in rooms:
+		fixtures[dept] = []
+		for i in rooms[dept].size():
+			var id: String = rooms[dept][i]
+			fixtures[dept].append({"slot": i, "item_id": id, "stock_id": stock.get(id, ""),
+				"accepts": choices(dept, i).duplicate()})
+	return {"fixtures": fixtures, "warehouse": warehouse.duplicate(), "capacity": STORAGE_CAPACITY,
+		"storage_free": storage_free(), "boat_free": boat_free(), "quantities": quantities.duplicate()}
+
+
+# expected_uid protects a freshly changed display from commands based on stale observations.
+func arrange(dept: String, slot: int, expected_uid: String, uid: String, day: int) -> Dictionary:
+	if not rooms.has(dept) or slot < 0 or slot >= rooms[dept].size():
+		return {"ok": false, "reason": "invalid_slot"}
+	var row: Array = rooms[dept]
+	var old: String = row[slot]
+	if stock.get(old, "") != expected_uid:
+		return {"ok": false, "reason": "display_changed"}
+	if uid == expected_uid:
+		return {"ok": false, "reason": "unchanged"}
+	if uid.is_empty():
+		if storage_free() <= 0:
+			return {"ok": false, "reason": "warehouse_full"}
+		warehouse[expected_uid] = old
+		stock.erase(old)
+	else:
+		var id: Variant = warehouse.get(uid) if warehouse.has(uid) else stock.find_key(uid)
+		if id == null or id not in choices(dept, slot):
+			return {"ok": false, "reason": "incompatible_display"}
+		var source := row.find(id)
+		if source >= 0 and source != slot:
+			if old not in choices(dept, source):
+				return {"ok": false, "reason": "incompatible_display"}
+			if stock.has(id):
+				# Swapping the two slot labels also swaps the physical units.
+				if stock[id] != uid:
+					return {"ok": false, "reason": "already_displayed"}
+				row[source] = old
+				row[slot] = id
+				return {"ok": true, "stock_id": uid}
+			row[source] = old
+		warehouse.erase(uid)
+		if not expected_uid.is_empty():
+			warehouse[expected_uid] = old
+			stock.erase(old)
+		row[slot] = id
+		stock[id] = uid
+		last_shown[id] = day
+	last_shown[old] = day
+	return {"ok": true, "stock_id": uid}
+
+
+static func locally_managed(k: Node) -> bool:
+	return k.autonomy.get_owner("starter_uchi") == "autonomy" and not k.resident_gateway.is_resident_ai_online("starter_uchi")
+
+
+func _rotate(day: int, seed_value: int) -> void:
+	# Fill vacancies first. Only rotate goods that were already in storage this morning.
+	var ready := warehouse.duplicate()
+	var changed := {}
+	for dept in rooms:
+		for i in rooms[dept].size():
+			var id: String = rooms[dept][i]
+			if stock.has(id):
+				continue
+			var uid := catalog_uid(id)
+			if not uid.is_empty() and arrange(dept, i, "", uid, day).ok:
+				ready.erase(uid)
+				changed[id] = true
+	for dept in ROTATE:
+		var candidates := []
+		for uid in ready:
+			var id: String = ready[uid]
+			if supply[id] == dept and not stock.has(id):
+				candidates.append({"id": id, "uid": uid, "last": int(last_shown.get(id, 0)),
+					"tie": Rng.hash_seed(seed_value, "cabin_goods", day, uid)})
+		candidates.sort_custom(func(a, b): return a.last < b.last if a.last != b.last else a.tie < b.tie)
+		var remaining: int = ROTATE[dept]
+		for candidate in candidates:
+			if remaining == 0:
+				break
+			if stock.has(candidate.id):
+				continue
+			var best := -1
+			var priority := INF
+			for i in rooms[dept].size():
+				var old: String = rooms[dept][i]
+				if changed.has(old) or candidate.id not in choices(dept, i):
+					continue
+				var rank := -1.0 if not stock.has(old) else float(last_shown.get(old, 0))
+				rank += float(Rng.hash_seed(seed_value, "cabin_slot", day, old) % 10000) / 10000.0
+				if rank < priority:
+					priority = rank
+					best = i
+			if best >= 0:
+				var old: String = rooms[dept][best]
+				if arrange(dept, best, stock.get(old, ""), candidate.uid, day).ok:
+					changed[candidate.id] = true
+					remaining -= 1
+	last_rotation = day
+
+
+func _procure(day: int, seed_value: int) -> void:
+	# Restock necessities before featured lines. Leave room for the customer's own parcels.
+	for dept in ["tools", "garden", "crops", "clothes", "furniture", "accessories"]:
+		for id in rooms[dept]:
+			if catalog_uid(id).is_empty() and not inbound.has(id):
+				request_stock(id, day)
+	var missing := []
+	for id in supply:
+		if catalog_uid(id).is_empty() and not inbound.has(id):
+			missing.append({"id": id, "rank": Rng.hash_seed(seed_value, "cabin_buy", day, id)})
+	missing.sort_custom(func(a, b): return a.rank < b.rank)
+	for entry in missing.slice(0, 5):
+		if boat_free() <= 6 or storage_free() <= 6:
+			break
+		request_stock(entry.id, day)
+	last_procurement = day
+
+
+func manage(day: int, seed_value: int) -> Dictionary:
+	# A handoff can happen after the daily assortment was chosen. Service only sold slots.
+	if day == last_rotation:
+		for id in pending_sales:
+			var dept: String = supply[id]
+			var index: int = rooms[dept].find(id)
+			if index < 0 or stock.has(id):
+				continue
+			var uid := catalog_uid(id)
+			if uid.is_empty():
+				request_stock(id, day)
+			else:
+				arrange(dept, index, "", uid, day)
+	pending_sales.clear()
+	if day > last_rotation:
+		_rotate(day, seed_value)
+	if day > last_procurement:
+		_procure(day, seed_value)
+	return {"ok": true}
+
+
+func buy(k: Node, id: String, uid: String, customer_order: bool = false, from_catalog: bool = false) -> Dictionary:
+	var day := maxi(k.clock.high_water_day_key, k.clock.get_current_day_key())
+	var price := int(k.db.get_item(id).get("buy_price", 0))
+	if price <= 0:
+		return {"ok": false, "reason": "unknown_item"}
+	var stored: bool = from_catalog and known.has(id) and warehouse.get(uid) == id
+	if customer_order:
+		if not known.has(id) or not catalog_uid(id).is_empty():
+			return {"ok": false, "reason": "catalog_changed"}
+		if boat_free() <= 0:
+			return {"ok": false, "reason": "boat_full"}
+	else:
+		if uid.is_empty() or (stock.get(id) != uid and not stored):
+			return {"ok": false, "reason": "sold"}
+		if not k.pockets.can_add(id, 1, "", {"stock_id": uid}):
+			return {"ok": false, "reason": "pocket_full"}
+	if not k.wallet.spend_any(price):
+		return {"ok": false, "reason": "insufficient_funds"}
+	if customer_order:
+		uid = _issue()
+		orders.append({"id": id, "uid": uid, "due": day + 1})
+	else:
+		var added: Dictionary = k.pockets.add_item(id, 1, -1, "", {"stock_id": uid})
+		if not added.ok:
+			return added
+		if stored:
+			warehouse.erase(uid)
+		else:
+			stock.erase(id)
+		if not known.has(id):
+			known.append(id)
+		if locally_managed(k) and catalog_uid(id).is_empty():
+			request_stock(id, day)
+		elif not stored and not pending_sales.has(id):
+			pending_sales.append(id)
+	var verb := "订购" if customer_order else "买下"
+	k.villagers.life.record(k, "order" if customer_order else "buy", verb + k.db.get_item_name(id) + "  −%d G" % price,
+		{"item_id": id, "stock_id": uid, "cost": price})
+	return {"ok": true, "item_id": id, "stock_id": uid, "price": price, "ordered": customer_order}
+
+
+func deliver(day: int, mailbox, db) -> void:
+	var arrivals := inbound.keys()
+	arrivals.sort()
+	for id in arrivals:
+		if day >= int(inbound[id]):
+			for i in int(quantities[id]):
+				warehouse[_issue()] = id
+			inbound.erase(id)
+			quantities.erase(id)
+	for order in orders.duplicate():
+		if day >= int(order.due):
+			mailbox.deliver_letter("管理小屋", "订购到货", db.get_item_name(order.id), day,
+				{"item_id": order.id, "qty": 1, "meta": {"stock_id": order.uid}})
+			orders.erase(order)
+
+
+static func sell(k: Node, slot: int, expected: Dictionary, automatic: bool, harvest := false) -> Dictionary:
+	var item: Dictionary = k.pockets.get_slot(slot)
+	# JSON-RPC turns integer quantities into floats. Compare both snapshots in wire format.
+	if item.is_empty() or (item != expected and JSON.parse_string(JSON.stringify(item)) != expected):
+		return {"ok": false, "reason": "item_changed"}
+	var meta: Dictionary = item.get("meta", {})
+	if automatic and (slot == k.pockets.equipped_slot or meta.get("protected", false) or meta.has("gift_from") or meta.get("locked", false) or meta.get("keepsake", false)):
+		return {"ok": false, "reason": "protected"}
+	var price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
+	if price <= 0 or not k.wallet.can_credit_bells(price):
+		return {"ok": false, "reason": "cannot_sell"}
+	var removed: Dictionary = k.pockets.remove_slot(slot, 1)
+	if not removed.ok:
+		return removed
+	var payment: Dictionary = k.wallet.credit_bells(price)
+	if payment.ok and not harvest:
+		k.villagers.life.record(k, "sell", "卖出%s  +%d G" % [k.db.get_item_name(item.id), price],
+			{"item_id": item.id, "earned": price, "stock_id": meta.get("stock_id", "")})
+	payment["price"] = price
+	return payment
+
+
+func to_dict() -> Dictionary:
+	return {"layout_version": 3, "stock": stock, "inbound": inbound, "quantities": quantities,
+		"orders": orders, "known": known, "serial": serial, "rooms": rooms, "warehouse": warehouse,
+		"last_rotation": last_rotation, "last_procurement": last_procurement, "last_shown": last_shown,
+		"pending_sales": pending_sales}.duplicate(true)
+
+
+func from_dict(d: Dictionary) -> void:
+	serial = -1
+	if not (_positive_int(d.get("serial")) and _positive_int(d.get("layout_version", 1))
+			and d.get("stock") is Dictionary and d.get("orders") is Array
+			and d.get("known") is Array and d.get("inbound") is Dictionary):
+		return
+	stock = d.stock.duplicate()
+	inbound = d.inbound.duplicate()
+	orders = d.orders.duplicate(true)
+	known = d.known.duplicate()
+	pending_sales = []
+	serial = int(d.serial)
+	var version := int(d.get("layout_version", 1))
+	rooms = initial.duplicate(true)
+	warehouse = {}
+	quantities = {}
+	last_shown = {}
+	last_rotation = 0
+	last_procurement = 0
+	if version == 3:
+		if not (d.get("rooms") is Dictionary and d.get("warehouse") is Dictionary and d.get("quantities") is Dictionary and d.get("last_shown") is Dictionary
+				and d.get("pending_sales", []) is Array and _nonnegative_int(d.get("last_rotation")) and _nonnegative_int(d.get("last_procurement"))):
+			serial = -1
+			return
+		pending_sales = d.get("pending_sales", []).duplicate()
+		rooms = d.rooms.duplicate(true)
+		warehouse = d.warehouse.duplicate()
+		quantities = d.quantities.duplicate()
+		last_shown = d.last_shown.duplicate()
+		last_rotation = int(d.get("last_rotation", -1))
+		last_procurement = int(d.get("last_procurement", -1))
+	elif version in [1, 2]:
+		for id in inbound:
+			quantities[id] = 1
+	else:
+		serial = -1
+	# First release had 18 slots. Only issue ids for newly introduced product lines.
+	if version == 1 and serial >= 18:
+		var original := ["furn_bookshelf", "furn_plush_sofa", "furn_wooden_table", "furn_wooden_chair", "furn_potted_plant", "furn_record_player",
+			"canvas_tee", "canvas_dress", "coat_check", "dress_whale", "tool_flimsy_rod", "tool_flimsy_net", "tool_flimsy_axe",
+			"tool_flimsy_shovel", "tool_flimsy_watering_can", "seed_rose_red", "start_tomato", "fruit_apple"]
+		for products in rooms.values():
+			for id in products:
+				if id not in original and not stock.has(id) and not known.has(id):
+					stock[id] = _issue()
+
+	if version in [1, 2]:
+		for products in initial.values():
+			for id in products:
+				if not stock.has(id) and not known.has(id):
+					serial = -1
+					return
+
+
+func valid() -> bool:
+	if serial < 58 or rooms.size() != initial.size() or last_rotation < 0 or last_procurement < 0:
+		return false
+	var slots := {}
+	for dept in initial:
+		if not rooms.get(dept) is Array or rooms[dept].size() != initial[dept].size():
+			return false
+		for i in rooms[dept].size():
+			var id: Variant = rooms[dept][i]
+			if not id is String or slots.has(id) or id not in choices(dept, i):
+				return false
+			slots[id] = true
+	var seen := {}
+	for id in known:
+		if not id is String or not supply.has(id) or seen.has(id):
+			return false
+		seen[id] = true
+	for id in pending_sales:
+		if not seen.erase(id):
+			return false
+	var uids := {}
+	for id in stock:
+		if not slots.has(id) or not _valid_uid(stock[id], uids):
+			return false
+	for uid in warehouse:
+		if not supply.has(warehouse[uid]) or not _valid_uid(uid, uids):
+			return false
+	if quantities.size() != inbound.size():
+		return false
+	for id in inbound:
+		if not supply.has(id) or not _positive_int(inbound[id]) or not _positive_int(quantities.get(id)) or quantities[id] > BOAT_CAPACITY:
+			return false
+	if boat_free() < 0 or storage_free() < 0:
+		return false
+	for id in last_shown:
+		if not supply.has(id) or not _positive_int(last_shown[id]):
+			return false
+	for order in orders:
+		if not order is Dictionary or not known.has(order.get("id")) or not _positive_int(order.get("due")) or not _valid_uid(order.get("uid"), uids):
+			return false
+	return true
+
+
+static func _nonnegative_int(value: Variant) -> bool:
+	return (value is int or value is float) and value >= 0 and value == int(value)
+
+
+static func _positive_int(value: Variant) -> bool:
+	return _nonnegative_int(value) and value > 0
+
+
+func _valid_uid(uid: Variant, seen: Dictionary) -> bool:
+	if not uid is String or seen.has(uid):
+		return false
+	var n := int(uid.trim_prefix("cabin_"))
+	seen[uid] = true
+	return n > 0 and n <= serial and uid == "cabin_%d" % n

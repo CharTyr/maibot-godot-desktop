@@ -27,6 +27,17 @@ const TRASH_ITEMS: PackedStringArray = ["weed_clump", "tree_branch", "turnip_spo
 # roster: vid -> {id, personality, hobby, plot_id, house_cell:[cx,cz], house_style_idx, friendship:0..255,
 #   last_talk_day, last_gift_day, photo_given, favor:{day_key,kind,target_item,status},
 #   inventory:[{id,qty,variant,meta}], ugc_crafted:[item_id...], unlocked_reaction_given:bool}
+const MANAGER_ID := "starter_uchi"
+const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
+const EMPTY_DOCUMENT := "## 性格与喜好\n\n## 近况\n\n## 关系与打算\n"
+const DOCUMENT_LIMIT := 8192
+const DailyLife = preload("res://scripts/isle/social/isle_daily_life.gd")
+var life: DailyLife
+var cabin: Cabin
+var documents: Dictionary = {}
+var manager_recipe: Dictionary = {}
+var manager_name := ""
+var manager_only: bool = false
 var roster: Dictionary = {}
 # plots: plot_id -> {id, cx, cz, state:"empty"|"sold"|"occupied", vid:""}
 var plots: Dictionary = {}
@@ -44,6 +55,12 @@ func _init() -> void:
 
 
 func reset_fresh(_seed: int = 0) -> void:
+	manager_only = false
+	cabin = Cabin.new()
+	life = DailyLife.new()
+	documents.clear()
+	manager_recipe.clear()
+	manager_name = ""
 	roster.clear()
 	plots.clear()
 	campsite = {"built": false, "cx": -1, "cz": -1, "visitor_id": "", "visitor_day": -1, "recruited_day": -1}
@@ -55,27 +72,31 @@ func reset_fresh(_seed: int = 0) -> void:
 
 
 func ensure_m4_bootstrap(db: IsleContentDBScript, tile_map: IsleTileMapScript) -> bool:
-	## Idempotently populates starter villagers (朝霞 & 阿奔) + Campsite deck if missing!
+	## New homesteads retain only the manager. Older worlds keep their full roster.
 	if db == null or tile_map == null:
 		return false
 	var changed := false
 	# 1. Seed starter villagers from existing villager_tent placements OR find clean 3x3 grass spots!
-	for starter_id in ["starter_uchi", "starter_jock"]:
+	var starters := [MANAGER_ID] if manager_only else [MANAGER_ID, "starter_jock"]
+	for starter_id in starters:
 		if not roster.has(starter_id):
 			var def := db.get_villager_def(starter_id)
 			var cell := _find_existing_villager_placement(tile_map, starter_id)
 			if cell.x < 0:
-				cell = find_clear_house_spot(tile_map, starter_id.hash())
+				cell = find_clear_house_spot(tile_map, starter_id.hash(), manager_only)
 			var pid := "plot_%s" % starter_id
 			if cell.x >= 0:
 				plots[pid] = {"id": pid, "cx": cell.x, "cz": cell.y, "state": "occupied", "vid": starter_id}
 				# Upgrade/ensure villager_house placement on tile_map
 				_place_villager_building(tile_map, starter_id, cell, int(def.get("house_style_idx", 0)))
-			roster[starter_id] = _make_villager_record(starter_id, def, pid, cell)
+			var record := _make_villager_record(starter_id, def, pid, cell)
+			if manager_only:
+				record.erase("friendship")
+			roster[starter_id] = record
 			changed = true
 
 	# 2. Ensure Campsite timber deck exists on a scenic 4x4 coastal/grass spot!
-	if not bool(campsite.get("built", false)):
+	if not manager_only and not bool(campsite.get("built", false)):
 		var cs := _find_clear_footprint(tile_map, 4, 4, 40404)
 		if cs.x >= 0:
 			tile_map.add_placement({
@@ -165,6 +186,8 @@ func get_unrecruited_pool(db: IsleContentDBScript) -> Array[String]:
 
 
 func buy_housing_plot(tile_map: IsleTileMapScript, wallet: IsleWalletScript, preferred_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
+	if manager_only:
+		return {"ok": false, "reason": "resident_limit"}
 	## Buys an empty 3x3 housing plot (10,000 Bells, max 10 total plots + villagers).
 	if tile_map == null or wallet == null:
 		return {"ok": false, "reason": "missing_dep"}
@@ -188,6 +211,8 @@ func buy_housing_plot(tile_map: IsleTileMapScript, wallet: IsleWalletScript, pre
 
 
 func recruit_villager(vid: String, db: IsleContentDBScript, tile_map: IsleTileMapScript, day_key: int, immediate: bool = true) -> Dictionary:
+	if manager_only:
+		return {"ok": false, "reason": "resident_limit"}
 	## Recruits a villager from Campsite or Mystery Island into an available empty housing plot (or auto-plots if < 10 & immediate!).
 	if db == null or tile_map == null or not db.villagers_by_id.has(vid):
 		return {"ok": false, "reason": "unknown_villager"}
@@ -302,6 +327,12 @@ func talk_to_villager(vid: String, day_key: int, db: IsleContentDBScript, world_
 		return {"ok": false, "reason": "not_resident"}
 	var v := roster[vid] as Dictionary
 	var first_today := int(v.get("last_talk_day", -1)) != day_key
+	if manager_only:
+		if first_today:
+			v["last_talk_day"] = day_key
+			if nook_miles != null:
+				nook_miles.record_stat("villagers_talked", 1)
+		return {"ok": true, "vid": vid, "first_today": first_today, "can_gift": true}
 	var pts_added := 0
 	if first_today:
 		v["last_talk_day"] = day_key
@@ -407,11 +438,11 @@ func give_gift(
 		return {"ok": false, "reason": "missing_dep"}
 	var v := roster[vid] as Dictionary
 	var pts_now := int(v.get("friendship", FRIENDSHIP_START))
-	if pts_now < FRIENDSHIP_GIFT_UNLOCK:
+	if not manager_only and pts_now < FRIENDSHIP_GIFT_UNLOCK:
 		return {"ok": false, "reason": "friendship_too_low"}
 	var gift_min_d := int(v.get("gift_min_day", -1))
 	var gift_days: Dictionary = (v.get("gift_days", {}) as Dictionary).duplicate()
-	if (gift_min_d >= 0 and day_key < gift_min_d) or int(v.get("last_gift_day", -1)) == day_key or gift_days.has(str(day_key)):
+	if not manager_only and ((gift_min_d >= 0 and day_key < gift_min_d) or int(v.get("last_gift_day", -1)) == day_key or gift_days.has(str(day_key))):
 		return {"ok": false, "reason": "already_gifted_today"}
 	var sd := pockets.get_slot(slot_idx)
 	if sd.is_empty():
@@ -431,6 +462,28 @@ func give_gift(
 
 	# Authentic ACNH rule: wrapped stack gives whole stack value (e.g. 2 foreign fruits = 1000 Bells!), unwrapped gives 1!
 	var give_qty := int(sd.get("qty", 1)) if use_wrap else 1
+	if manager_only:
+		# The resident inventory stores one entry per item, including wrapped stacks.
+		var inv := v.get("inventory", []) as Array
+		if inv.size() + give_qty > MAX_VILLAGER_INVENTORY:
+			return {"ok": false, "reason": "villager_inventory_full"}
+		var gift := sd.duplicate(true)
+		gift["qty"] = 1
+		var meta := gift.get("meta", {}) as Dictionary
+		meta.erase("wrapped")
+		meta["gift_from"] = "clover"
+		meta["protected"] = true
+		gift["meta"] = meta
+		var removed := pockets.remove_slot(slot_idx, give_qty)
+		if not bool(removed.get("ok", false)):
+			return removed
+		if consume_paper:
+			pockets.consume_items({"wrapping_paper": 1})
+		for i in range(give_qty):
+			inv.append(gift.duplicate(true))
+		v["inventory"] = inv
+		v["last_gift_day"] = day_key
+		return {"ok": true, "vid": vid, "item_id": iid, "qty": give_qty}
 	var unit_sell := IsleShopScript.quote_single_unit_sell(sd, db, native_fruit)
 	var total_sell_val := unit_sell * give_qty
 
@@ -647,7 +700,10 @@ static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int) -
 	return true
 
 
-static func find_clear_house_spot(tile_map: IsleTileMapScript, salt: int) -> Vector2i:
+static func find_clear_house_spot(tile_map: IsleTileMapScript, salt: int, require_dock_access := false) -> Vector2i:
+	var nav := preload("res://scripts/isle/world/isle_tile_nav.gd").new()
+	if require_dock_access:
+		nav.setup(tile_map)
 	var po := tile_map.get_plaza_origin()
 	var rng := IsleRngScript.for_stream(202604, "vhouse_spot", salt)
 	for rad in [10, 16, 24, 34]:
@@ -655,6 +711,11 @@ static func find_clear_house_spot(tile_map: IsleTileMapScript, salt: int) -> Vec
 			var cx := clampi(po.x + rng.randi_range(-rad, rad), 12, IsleTileMapScript.WIDTH - 16)
 			var cz := clampi(po.y + rng.randi_range(-rad, rad), 14, IsleTileMapScript.HEIGHT - 18)
 			if _can_place_house_at(tile_map, cx, cz):
+				if require_dock_access:
+					var route := nav.find_path_cells(tile_map.get_airport_tile(), Vector2i(cx + 1, cz + 3))
+					var footprint := Rect2i(cx, cz, 3, 3)
+					if not route.ok or route.cells.any(func(c): return footprint.has_point(c)):
+						continue
 				return Vector2i(cx, cz)
 	return Vector2i(-1, -1)
 
@@ -685,9 +746,28 @@ func _read_strict_int_val(raw: Variant, field_name: String, default_val: int) ->
 	return default_val
 
 
+func document(cid: String) -> Dictionary:
+	return documents.get(cid, {"text": EMPTY_DOCUMENT, "revision": 0}).duplicate(true)
+
+
+func write_document(cid: String, text: String, expected: int) -> Dictionary:
+	if not manager_only or cid not in ["clover", MANAGER_ID] or text.length() > DOCUMENT_LIMIT:
+		return {"ok": false, "reason": "invalid_document"}
+	if int(document(cid).revision) != expected:
+		return {"ok": false, "reason": "document_changed"}
+	documents[cid] = {"text": text, "revision": expected + 1}
+	return {"ok": true, "revision": expected + 1}
+
+
 func to_dict() -> Dictionary:
 	return {
 		"_v": 1,
+		"manager_only": manager_only,
+		"documents": documents.duplicate(true),
+		"manager_recipe": manager_recipe.duplicate(true),
+		"manager_name": manager_name,
+		"cabin": cabin.to_dict() if manager_only else {},
+		"life": life.to_dict() if manager_only else {},
 		"roster": roster.duplicate(true),
 		"plots": plots.duplicate(true),
 		"campsite": campsite.duplicate(true),
@@ -700,13 +780,29 @@ func to_dict() -> Dictionary:
 
 func from_dict(d: Dictionary) -> void:
 	reset_fresh(0)
+	manager_only = bool(d.get("manager_only", false))
+	if manager_only:
+		manager_name = String(d.get("manager_name", ""))
+		if d.get("manager_recipe") is Dictionary:
+			manager_recipe = preload("res://scripts/valley_character_maker.gd").read_recipe(d.manager_recipe)
+			if not d.manager_recipe.is_empty() and manager_recipe.is_empty():
+				_import_errors.append("invalid_manager_recipe")
+		if d.get("documents") is Dictionary:
+			documents = d.documents.duplicate(true)
+		if d.has("life") and not life.restore(d.life):
+			_import_errors.append("invalid_daily_life")
+		if d.has("cabin"):
+			cabin.from_dict(d.cabin if d.cabin is Dictionary else {})
 	var max_seq := 0
 	var r_in: Variant = d.get("roster", {})
 	if r_in is Dictionary:
 		for k in (r_in as Dictionary).keys():
 			if (r_in as Dictionary)[k] is Dictionary:
 				var vr := ((r_in as Dictionary)[k] as Dictionary).duplicate(true)
-				vr["friendship"] = clampi(int(vr.get("friendship", FRIENDSHIP_START)), 0, FRIENDSHIP_MAX)
+				if manager_only:
+					vr.erase("friendship")
+				else:
+					vr["friendship"] = clampi(int(vr.get("friendship", FRIENDSHIP_START)), 0, FRIENDSHIP_MAX)
 				if vr.has("joined_day"):
 					vr["joined_day"] = _read_strict_int_val(vr["joined_day"], "joined_day", -1)
 				else:
@@ -805,7 +901,16 @@ func validate_state(clock_ref: Variant = null, tile_map_ref: Variant = null) -> 
 				else:
 					tm_plots_by_pid[ppid] = Vector2i(int(pcx_m["val"]), int(pcz_m["val"]))
 	var villagers_active := bool(campsite.get("built", false)) or not roster.is_empty() or not plots.is_empty() or not tm_houses_by_vid.is_empty() or not tm_plots_by_pid.is_empty()
-	if villagers_active:
+	if manager_only:
+		if not cabin.valid():
+			errs.append("invalid_cabin")
+		for cid in documents:
+			var doc: Variant = documents[cid]
+			if cid not in ["clover", MANAGER_ID] or not doc is Dictionary or not doc.get("text") is String or doc.text.length() > DOCUMENT_LIMIT or int(doc.get("revision", 0)) < 1:
+				errs.append("invalid_resident_document")
+		if not roster.has(MANAGER_ID) or roster.size() != 1 or plots.size() != 1 or bool(campsite.get("built", false)):
+			errs.append("invalid_manager_roster")
+	elif villagers_active:
 		for req_starter in ["starter_uchi", "starter_jock"]:
 			if not roster.has(req_starter):
 				errs.append("missing_starter_villager_%s" % req_starter)

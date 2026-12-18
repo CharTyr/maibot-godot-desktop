@@ -1,6 +1,7 @@
 extends Node3D
 class_name ValleyResidentActor
 const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
+const Limbs = preload("res://scripts/valley_character_limbs.gd")
 
 ## Mai Valley v3 (r32 Phase 1) · 二头身角色 1:1 像素微生命状态机、多航点 3D 寻路避让、单轨 UGC 角色规范驱动与手持挂点原语
 ## 核心能力:
@@ -115,6 +116,8 @@ static var _selection_ring_tex_cache: ImageTexture = null
 var bubble_mi: MeshInstance3D
 var bubble_mat: ShaderMaterial
 var active_bubble_info: Dictionary = {}
+# Isle residents express ambient reactions with icons. Dialogue has a separate entry point.
+var symbol_only_reactions := false
 var hud_bubble_delegate: bool = false
 var _bubble_ttl: float = 0.0
 var _bubble_permanent: bool = false
@@ -178,6 +181,7 @@ var _heading := Vector2.ZERO
 var _walk_speed: float = 4.4
 var _walk_facing_back: bool = false
 var _footstep_dist_m: float = 0.0
+var _last_foot_strike_half: int = -1
 const ARRIVAL_HEIGHT_M := 0.14
 var _walk_stuck_accum: float = 0.0
 
@@ -271,6 +275,9 @@ func apply_character_record(rec: Dictionary, refresh_visuals_now: bool = true) -
 	_stride.has_dedicated_side = has_dedicated_side
 	_stride.has_dedicated_diag = has_dedicated_diag
 	_stride.clear_cache()
+	_stride.set_local_rig(rec.get("rig_vecs", {}) as Dictionary if rec.get("rig_vecs") is Dictionary else {})
+	_stride.set_parts(rec.get("parts", {}) as Dictionary if rec.get("parts") is Dictionary else {})
+	_stride.set_part_recipe(rec.get("part_recipe", {}) as Dictionary if rec.get("part_recipe") is Dictionary else {})
 	_sit_meshes_cache.clear()
 
 	walk_strips = (rec.get("strips", {}) as Dictionary).duplicate(true)
@@ -444,6 +451,7 @@ func _get_or_build_sit_mesh_for(ref_tex: Texture2D, rel_yaw_deg: float) -> Array
 	var eff_leg_z: float = _sit_leg_adv
 	var eff_hip_m: float = anchor_sit_hip_m
 	var eff_x_off: float = 0.0
+	var leg_x := 0.0
 
 	if absf(rel_yaw_deg) > 25.0:
 		var rel_rad: float = deg_to_rad(rel_yaw_deg)
@@ -455,18 +463,19 @@ func _get_or_build_sit_mesh_for(ref_tex: Texture2D, rel_yaw_deg: float) -> Array
 		elif absf(rel_yaw_deg) < 135.0:
 			eff_torso_z = _sit_torso_bias * cos_r
 			eff_leg_z = (_sit_torso_bias + 0.14) * cos_r
-			eff_x_off = snappedf(_sit_torso_bias * 0.50 * sin_r, 0.0625)
+			eff_x_off = snappedf((_sit_torso_bias + 0.12) * sin_r, 0.0625)
+			leg_x = snappedf(_sit_leg_adv * sin_r - eff_x_off, 0.0625)
 		else:
 			eff_torso_z = _sit_torso_bias * cos_r
 			eff_leg_z = (_sit_torso_bias + 0.22) * cos_r
 
-	var cache_key: String = "%d_%d_%d_%d_%d_%d" % [
+	var cache_key: String = "%d_%d_%d_%d_%d_%d_%d" % [
 		w_px,
 		h_px,
 		roundi(eff_torso_z * 200.0),
 		roundi(eff_leg_z * 200.0),
 		roundi(eff_hip_m * 200.0),
-		roundi(eff_x_off * 64.0)
+		roundi(eff_x_off * 64.0), roundi(leg_x * 64.0)
 	]
 	if _sit_meshes_cache.has(cache_key):
 		return _sit_meshes_cache[cache_key]
@@ -476,7 +485,7 @@ func _get_or_build_sit_mesh_for(ref_tex: Texture2D, rel_yaw_deg: float) -> Array
 		eff_torso_z,
 		eff_leg_z,
 		eff_hip_m,
-		eff_x_off
+		eff_x_off, leg_x
 	)
 	_sit_meshes_cache[cache_key] = built
 	return built
@@ -488,7 +497,8 @@ static func build_sitting_resident_mesh(
 	torso_z_bias: float,
 	leg_z_advance: float,
 	hip_from_bottom_m: float = SIT_HIP_FROM_BOTTOM_M,
-	lateral_x_bias: float = 0.0
+	lateral_x_bias: float = 0.0,
+	leg_x_advance: float = 0.0
 ) -> ArrayMesh:
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
@@ -513,10 +523,13 @@ static func build_sitting_resident_mesh(
 		var z0: float = lerpf(torso_z_bias, leg_z_advance, t0)
 		var z1: float = lerpf(torso_z_bias, leg_z_advance, t1)
 
-		var p_tl: Vector3 = Vector3(lateral_x_bias - half_w, y0, z0)
-		var p_tr: Vector3 = Vector3(lateral_x_bias + half_w, y0, z0)
-		var p_bl: Vector3 = Vector3(lateral_x_bias - half_w, y1, z1)
-		var p_br: Vector3 = Vector3(lateral_x_bias + half_w, y1, z1)
+		# In profile the knees project across the screen, beyond the front of the cushion.
+		var x0 := lateral_x_bias + leg_x_advance * smoothstep(0.0, 0.32, -y0 + 0.12)
+		var x1 := lateral_x_bias + leg_x_advance * smoothstep(0.0, 0.32, -y1 + 0.12)
+		var p_tl: Vector3 = Vector3(x0 - half_w, y0, z0)
+		var p_tr: Vector3 = Vector3(x0 + half_w, y0, z0)
+		var p_bl: Vector3 = Vector3(x1 - half_w, y1, z1)
+		var p_br: Vector3 = Vector3(x1 + half_w, y1, z1)
 
 		st.set_normal(flat_n); st.set_uv(Vector2(0.0, v0)); st.add_vertex(p_tl)
 		st.set_normal(flat_n); st.set_uv(Vector2(1.0, v0)); st.add_vertex(p_tr)
@@ -527,6 +540,25 @@ static func build_sitting_resident_mesh(
 		st.set_normal(flat_n); st.set_uv(Vector2(0.0, v1)); st.add_vertex(p_bl)
 
 	return st.commit()
+
+
+func _uses_sitting_pose() -> bool:
+	return state == State.SITTING or (state == State.HOPPING_TO_SEAT and _hop_timer >= _hop_duration * 0.48) \
+		or (state == State.HOPPING_TO_STAND and _hop_timer < _hop_duration * 0.52)
+
+
+func _pose_during_hop(seated_weight: float) -> void:
+	_apply_camera_orientation(0.0)
+	# Sitting sprites are anchored at the hips. Offset the origin during the
+	# whole-frame pose swap so the head follows one smooth arc.
+	var shift := (float(_uses_sitting_pose()) - seated_weight) * anchor_sit_hip_m
+	sprite_mi.position = sprite_mi.basis.y * snappedf(shift, 1.0 / PIXELS_PER_METER)
+	_sync_attachments_transform(0.0)
+	_refresh_sprite_texture()
+
+
+func is_getting_up() -> bool:
+	return state == State.HOPPING_TO_STAND
 
 
 func is_seated_or_seating() -> bool:
@@ -943,6 +975,14 @@ func _apply_bubble_page(emote_id: String, page_text: String, full_text: String, 
 
 
 func show_pixel_bubble(emote_id: String, text_str: String = "", duration_s: float = 5.5, style_tone: String = "") -> Dictionary:
+	return _display_bubble(emote_id, "" if symbol_only_reactions else text_str, duration_s, style_tone)
+
+
+func show_dialogue_bubble(text: String, duration_s: float) -> Dictionary:
+	return _display_bubble("chat", text, duration_s, "")
+
+
+func _display_bubble(emote_id: String, text_str: String, duration_s: float, style_tone: String) -> Dictionary:
 	var clean_full := text_str.strip_edges()
 	_bubble_pages = _split_speech_pages(clean_full, 12)
 	_bubble_page_idx = 0
@@ -1114,6 +1154,11 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			if state == State.SITTING:
 				offset.y = -0.45
 			prop_socket.transform = Transform3D(umbrella_basis, umbrella_basis * offset + sprite_mi.position)
+		elif equipped_prop_id == "book" and _uses_sitting_pose() and (active_activity_posture == "reading" or is_getting_up()):
+			var lap := Basis.from_euler(Vector3(deg_to_rad(cam_pitch_deg), yaw_rad, 0))
+			var relative := deg_to_rad(seat_facing_deg - cam_yaw_deg)
+			var book_pos := Vector3(0.86 * sin(relative), 0.20, (_sit_leg_adv + 0.08) * cos(relative) + 0.32 * absf(sin(relative)))
+			prop_socket.transform = Transform3D(lap, sprite_mi.position + lap * book_pos)
 		elif equipped_prop_node.has_meta("prop_2d_billboard"):
 			# Always-2D, always-camera-facing pixel-art handheld tool / festival lantern / lightstick!
 			var p2d_walk: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
@@ -1139,6 +1184,13 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			var lat_m: float = 0.78 if equipped_prop_id in ["spring_lantern_hand", "glow_lightstick"] else (0.72 if equipped_prop_id.begins_with("fishing_rod") else 0.64)
 			var y_m: float = (anchor_hand_sit_m.y + 0.14) if state == State.SITTING else (anchor_hand_front_m.y + (0.04 if equipped_prop_id in ["spring_lantern_hand", "glow_lightstick"] else -0.10) + swing_2d)
 			var fwd_m: float = 0.18 if is_back_p2d else 0.36
+			if state != State.SITTING and _stride.has_parts():
+				var p_dir_2d := _current_pose_dir(p2d_walk)
+				var h_px := _stride.get_hand_px(p_dir_2d, _active_arm_hold_mode(), int(p2d_side))
+				var hand_x_m := absf((float(h_px.x) - 23.5) / PIXELS_PER_METER) + (0.14 if equipped_prop_id in ["spring_lantern_hand", "glow_lightstick"] else 0.08)
+				var hand_y_m := (46.0 - float(h_px.y)) / PIXELS_PER_METER - 0.04
+				lat_m = hand_x_m
+				y_m = hand_y_m + swing_2d
 			prop_socket.position = sprite_mi.position + cam_right * (lat_m * p2d_side) + Vector3(0.0, y_m, 0.0) + cam_fwd * fwd_m
 			prop_socket.rotation_degrees = Vector3(cam_pitch_deg, cam_yaw_deg, roll_2d)
 			prop_socket.scale = Vector3(1.0 if p2d_side >= 0.0 else -1.0, 1.0, 1.0)
@@ -1375,10 +1427,11 @@ func stand_up_to(target_floor_pos: Vector3, instant: bool = false) -> void:
 	_hop_duration = 0.24
 	_hop_from = position
 	_hop_to = target_floor_pos
-	_hop_show_back = (target_floor_pos.z < _hop_from.z - 0.32)
+	_hop_show_back = false
 	_world_facing_xz = stand_world_face
 	_has_world_facing = true
-	sprite_mi.mesh = _stand_mesh
+	_update_standing_facing_from_world()
+	_pose_during_hop(1.0)
 	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 	shadow_mi.visible = false
 
@@ -1518,7 +1571,7 @@ func _update_standing_facing_from_world() -> void:
 		_standing_facing_dir = 0
 	else:
 		var sgn: int = 1 if vx > 0.0 else -1
-		if (absf(vz) > 0.25 or not has_dedicated_side) and has_dedicated_diag:
+		if vz > 0.22 and has_dedicated_diag:
 			_standing_facing_mode = "diag"
 			_standing_facing_dir = sgn
 		elif has_dedicated_side:
@@ -1527,6 +1580,9 @@ func _update_standing_facing_from_world() -> void:
 		elif vz < -0.25:
 			_standing_facing_mode = "back"
 			_standing_facing_dir = 0
+		elif has_dedicated_diag:
+			_standing_facing_mode = "diag"
+			_standing_facing_dir = sgn
 		else:
 			_standing_facing_mode = "front"
 			_standing_facing_dir = 0
@@ -1636,8 +1692,52 @@ func end_driven_control() -> void:
 		sprite_mi.position = Vector3.ZERO
 		_travel_speed = 0.0
 		_driven_moving = false
+		_last_foot_strike_half = -1
 		_stride.reset()
 		_refresh_sprite_texture()
+
+
+func get_foot_contact_state() -> Dictionary:
+	## 模块化双脚踩地接触状态（供草地露珠/沙滩脚印/涉水涟漪/脚步声按单脚触地精确采样）。
+	var moving_now: bool = ((state == State.WALKING) or (state == State.DRIVEN and _driven_moving)) and _stride.is_active()
+	var sup: int = _stride.active_support_foot() if moving_now else -1
+	var l_lift: int = _stride.foot_lift_px(0) if moving_now else 0
+	var r_lift: int = _stride.foot_lift_px(1) if moving_now else 0
+	return {
+		"moving": moving_now,
+		"pose_index": _stride.pose_index() if moving_now else 0,
+		"support_foot": sup,
+		"left_grounded": l_lift == 0,
+		"right_grounded": r_lift == 0,
+		"left_lift_px": l_lift,
+		"right_lift_px": r_lift,
+	}
+
+
+func _active_arm_hold_mode() -> int:
+	if equipped_prop_id.is_empty() or state == State.SITTING:
+		return Limbs.ArmMode.IDLE
+	if equipped_prop_id in ["umbrella", "rain_umbrella", "spring_lantern_hand", "glow_lightstick", "star_wand", "bug_net", "bug_net_flimsy", "bug_net_golden"]:
+		return Limbs.ArmMode.HOLD_HIGH
+	return Limbs.ArmMode.HOLD
+
+
+func _current_pose_dir(is_walking_pose: bool) -> int:
+	if is_walking_pose:
+		var s_d: int = _stride.side_dir()
+		var d_d: int = _stride.diag_dir()
+		if has_dedicated_side and s_d != 0:
+			return 2 if s_d > 0 else 4
+		if has_dedicated_diag and d_d != 0 and not _walk_facing_back:
+			return 1 if d_d > 0 else 5
+		return 3 if _walk_facing_back else 0
+	if _standing_facing_mode == "side" and has_dedicated_side and _standing_facing_dir != 0:
+		return 2 if _standing_facing_dir > 0 else 4
+	if _standing_facing_mode == "diag" and has_dedicated_diag and _standing_facing_dir != 0:
+		return 1 if _standing_facing_dir > 0 else 5
+	if _standing_facing_mode == "back":
+		return 3
+	return 0
 
 
 func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float, run_ratio: float = 1.0) -> void:
@@ -1652,17 +1752,19 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 		_has_world_facing = true
 	if moved_m > 0.0008 and disp_xz.length_squared() > 0.000001:
 		_driven_moving = true
-		# Cozy grounded stride cadence (~2.6 steps/s walk, ~4.2 steps/s run) — zero frantic leg twitch!
-		_stride.advance(disp_xz * 0.62, deg_to_rad(cam_yaw_deg))
+		var cadence_scale := lerpf(0.76, 0.84, clampf(run_ratio, 0.0, 1.0))
+		_stride.advance(disp_xz * cadence_scale, deg_to_rad(cam_yaw_deg))
 		_walk_facing_back = _stride._back
-		_footstep_dist_m += disp_xz.length()
-		if _footstep_dist_m >= 0.96:
-			_footstep_dist_m = fmod(_footstep_dist_m, 0.96)
+		var cur_half: int = _stride.pose_index() / 6
+		if cur_half != _last_foot_strike_half:
+			_last_foot_strike_half = cur_half
+			_footstep_dist_m = 0.0
 			_emit_soft_footstep()
 		# Keep sprite centered on snapped texel grid so 46px pixel rows NEVER shimmer or blur while moving!
 		sprite_mi.position = Vector3.ZERO
 	else:
 		_driven_moving = false
+		_last_foot_strike_half = -1
 		_stride.reset()
 		_update_standing_facing_from_world()
 		sprite_mi.position = Vector3.ZERO
@@ -1737,7 +1839,11 @@ func _refresh_sprite_texture() -> void:
 	var strip_key: String = ""
 	var is_walking_pose: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
 
-	if state == State.SITTING:
+	var seated := _uses_sitting_pose()
+	if seated:
+		blink = blink or active_activity_posture == "napping"
+		if active_activity_posture == "sitting" and fposmod(_anim_time + blink_offset, 38.0) < 2.4:
+			blink = true
 		var rel_sit_yaw: float = wrapf(seat_facing_deg - cam_yaw_deg, -180.0, 180.0)
 		if absf(rel_sit_yaw) <= 50.0:
 			chosen = tex_sit_blink if blink else tex_sit
@@ -1787,14 +1893,29 @@ func _refresh_sprite_texture() -> void:
 		else:
 			chosen = tex_front_blink if blink else tex_front
 
+	var hold_m: int = _active_arm_hold_mode()
+	var pose_dir_now: int = _current_pose_dir(is_walking_pose)
+	var eff_hand_s: int = prop_hand_side
+	if pose_dir_now in [1, 2]:
+		eff_hand_s = 1
+	elif pose_dir_now in [4, 5]:
+		eff_hand_s = -1
+
 	if is_walking_pose and chosen != null:
 		if not strip_key.is_empty() and walk_strips.has(strip_key):
 			var sd: Dictionary = walk_strips[strip_key]
 			chosen = _stride.frame_from_strip(sd["texture"], chosen, int(sd["frames"]))
 		else:
-			chosen = _stride.frame(char_id, chosen, using_side_profile, using_diag_profile)
+			chosen = _stride.frame(char_id, chosen, using_side_profile, using_diag_profile, blink, hold_m, eff_hand_s)
+	elif not seated and not is_walking_pose and hold_m != Limbs.ArmMode.IDLE and _stride.has_parts():
+		var held_tex := _stride.standing_hold_frame(pose_dir_now, blink, hold_m, eff_hand_s)
+		if held_tex != null:
+			chosen = held_tex
 
-	if state != State.SITTING and chosen != null:
+	# A driven resident can rest on the ground without claiming a furniture socket.
+	if state == State.DRIVEN and not is_walking_pose and active_activity_posture == "napping" and tex_sit_blink != null:
+		chosen = tex_sit_blink
+	if not seated and chosen != null:
 		_rebuild_stand_mesh_for(chosen)
 		if sprite_mi.mesh != _stand_mesh:
 			sprite_mi.mesh = _stand_mesh
@@ -1960,9 +2081,7 @@ func _process(delta: float) -> void:
 		var t: float = clampf(_hop_timer / _hop_duration, 0.0, 1.0)
 		var st: float = t * t * (3.0 - 2.0 * t)
 		position = _hop_from.lerp(_hop_to, st) + Vector3(0.0, sin(t * PI) * 0.48, 0.0)
-		_apply_camera_orientation(0.0)
-		_sync_attachments_transform(0.0)
-		_refresh_sprite_texture()
+		_pose_during_hop(st)
 		if t >= 1.0:
 			_forced_blink_timer = 0.14
 			_enter_sitting_immediate(_hop_to)
@@ -1973,9 +2092,7 @@ func _process(delta: float) -> void:
 		var t2: float = clampf(_hop_timer / _hop_duration, 0.0, 1.0)
 		var st2: float = t2 * t2 * (3.0 - 2.0 * t2)
 		position = _hop_from.lerp(_hop_to, st2) + Vector3(0.0, sin(t2 * PI) * 0.44, 0.0)
-		_apply_camera_orientation(0.0)
-		_sync_attachments_transform(0.0)
-		_refresh_sprite_texture()
+		_pose_during_hop(1.0 - st2)
 		if t2 >= 1.0:
 			var stand_face := _world_facing_xz
 			var keep_stand_face := _has_world_facing and stand_face.length_squared() > 0.25

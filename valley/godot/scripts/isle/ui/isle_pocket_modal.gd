@@ -25,6 +25,7 @@ var onboarding: IsleOnboardingScript
 var thumb_baker: Variant = null
 
 var is_open: bool = false
+var allow_lock := false
 var _selected_slot: int = -1
 var _hover_slot: int = -1
 var _popover_open: bool = false
@@ -138,6 +139,7 @@ static func _action_icon_for(aid: String) -> String:
 		"pitch_tent": return "tent"
 		"place_tailor_kit": return "shirt_pen"
 		"wear_wetsuit": return "snorkel"
+		"wear_garment": return "shirt"
 		"learn_recipe": return "diy_card"
 		"open_present": return "gift"
 		"scatter_bait": return "fish"
@@ -235,7 +237,8 @@ func _open_slot_popover(slot_idx: int) -> void:
 	elif iid == "wetsuit_stripe" or iid == "wetsuit_leaf":
 		_popover_actions.append({"id": "wear_wetsuit", "label": "穿上", "primary": true})
 	elif not String(db.get_item(iid).get("wearable_slot", "")).is_empty():
-		_popover_actions.append({"id": "wear_garment", "label": "戴上", "primary": true})
+		var w_slot := String(db.get_item(iid).get("wearable_slot", ""))
+		_popover_actions.append({"id": "wear_garment", "label": "穿上" if w_slot in ["outfit", "bottom", "shoes"] else "戴上", "primary": true})
 	elif iid == "diy_recipe_card":
 		_popover_actions.append({"id": "learn_recipe", "label": "学习配方", "primary": true})
 	elif iid == "balloon_present":
@@ -269,6 +272,8 @@ func _open_slot_popover(slot_idx: int) -> void:
 	if qty > 1:
 		_popover_actions.append({"id": "split_one", "label": "分出 1"})
 	if iid != "camp_tent_kit":
+		if allow_lock:
+			_popover_actions.append({"id": "toggle_lock", "label": "解除锁定" if sd.get("meta", {}).get("locked", false) else "锁定"})
 		_popover_actions.append({"id": "drop", "label": "放下"})
 	_popover_actions.append({"id": "cancel", "label": "取消"})
 

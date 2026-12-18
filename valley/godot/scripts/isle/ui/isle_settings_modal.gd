@@ -229,6 +229,8 @@ func _resident_ids() -> Array[String]:
 				if not ks.is_empty():
 					out.append(ks)
 			out.sort()
+			if villagers.get("manager_only"):
+				out.push_front("clover")
 	if out.is_empty():
 		out = ["starter_uchi", "starter_jock"]
 	return out
@@ -243,6 +245,8 @@ func _selected_resident_id() -> String:
 
 
 func _resident_display_name(rid: String) -> String:
+	if rid == "clover":
+		return onboarding.player_name if onboarding != null else "主角"
 	if db != null and db.has_method("get_npc_name"):
 		var nm := String(db.call("get_npc_name", rid))
 		if not nm.is_empty():

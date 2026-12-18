@@ -40,6 +40,7 @@ var world_seed: int = 20260501
 var native_flower: String = "rose"
 var native_fruit: String = "fruit_apple"
 
+var cabinet: Dictionary = {}
 var is_open: bool = false
 var use_dropoff_mode: bool = false
 var _tab: String = "buy"
@@ -77,7 +78,8 @@ func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_wallet: Is
 	thumb_baker = p_baker
 
 
-func open_modal(initial_tab: String = "buy", dropoff: bool = false, nat_fruit: String = "fruit_apple") -> void:
+func open_modal(initial_tab: String = "buy", dropoff: bool = false, nat_fruit: String = "fruit_apple", display: Dictionary = {}) -> void:
+	cabinet = display
 	use_dropoff_mode = dropoff
 	if use_dropoff_mode:
 		_tab = "sell"
@@ -111,6 +113,8 @@ func get_panel_rect() -> Rect2:
 
 
 func _all_buy_entries() -> Array[Dictionary]:
+	if not cabinet.is_empty():
+		return cabinet.entries
 	var entries: Array[Dictionary] = []
 	if shop == null:
 		return entries
@@ -160,6 +164,8 @@ func _all_sellable_entries() -> Array[Dictionary]:
 
 
 func _active_tabs() -> Array[Dictionary]:
+	if not cabinet.is_empty():
+		return []
 	if use_dropoff_mode:
 		return [{"id": "sell", "label": "收购箱", "short": "收购箱", "icon": "package"}]
 	return TABS
@@ -172,6 +178,8 @@ func _compute_layout() -> void:
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
 	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else 828.0)
 	var ph := minf(vs.y - 16.0, 340.0 if _is_compact else 520.0)
+	if not cabinet.is_empty() and cabinet.entries.size() <= 4:
+		ph = minf(ph, 270.0 if _is_compact else 374.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -195,7 +203,7 @@ func _compute_layout() -> void:
 	var foot_y := py + ph - pad - foot_h
 	_cta_rect = Rect2(px + pw - pad - (152.0 if _is_compact else 198.0), foot_y, 152.0 if _is_compact else 198.0, foot_h)
 
-	var body_y := ty + th + 8.0
+	var body_y := ty + th + 8.0 if cabinet.is_empty() else ty + 4.0
 	var body_h := foot_y - body_y - 8.0
 	_item_cards.clear()
 	_turnip_buy_rects.clear()
@@ -203,8 +211,10 @@ func _compute_layout() -> void:
 	var pag_reserve := 26.0 if _is_compact else 32.0
 	if _tab == "buy" and shop != null:
 		var entries := _all_buy_entries()
-		var cols := 5
+		var cols := 5 if cabinet.is_empty() else 4
 		var rows_max := 2 if _is_compact else 3
+		if not cabinet.is_empty():
+			rows_max = 2 if entries.size() > cols else 1
 		var per_page := cols * rows_max
 		var total_p := maxi(1, int(ceil(float(entries.size()) / float(per_page))))
 		_buy_page = clampi(_buy_page, 0, total_p - 1)
@@ -328,7 +338,16 @@ func _gui_input(event: InputEvent) -> void:
 					ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return
 			if _cta_rect.has_point(mp):
-				if _selected_buy_kind == "limited":
+				if cabinet.get("ledger", false):
+					close_modal()
+					accept_event()
+					return
+				if not cabinet.is_empty():
+					for entry in _item_cards:
+						if entry.id == _selected_cabinet_id and not entry.sold:
+							buy_cabinet_requested.emit(entry.id, 1)
+							break
+				elif _selected_buy_kind == "limited":
 					buy_limited_requested.emit(_selected_buy_idx)
 				else:
 					buy_cabinet_requested.emit(_selected_cabinet_id, 1)
@@ -386,10 +405,14 @@ func _draw() -> void:
 	var hdr_fsz := 12 if _is_compact else 16
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
 	var title := "收购箱" if use_dropoff_mode else "晴风杂货铺"
+	if not cabinet.is_empty():
+		title = cabinet.title
 	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), M.fit_text_px(title, _close_rect.position.x - px - pad - 156.0, hdr_fsz), HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
-	var b_str := "%s G" % IsleWalletScript.format_number(wallet.pocket_bells)
+	var funds := wallet.pocket_bells + (wallet.abd_bells if not cabinet.is_empty() else 0)
+	var ledger: bool = cabinet.get("ledger", false)
+	var b_str: String = cabinet.summary if ledger else "%s G" % IsleWalletScript.format_number(funds)
 	var bp_w := clampf(M.measure_text_px(b_str, 12) + 42.0, 80.0, 138.0)
-	M.draw_badge_pill(self, Rect2(_close_rect.position.x - bp_w - 8.0, py + pad + 1.0, bp_w, _close_rect.size.y - 2.0), "coin", b_str, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+	M.draw_badge_pill(self, Rect2(_close_rect.position.x - bp_w - 8.0, py + pad + 1.0, bp_w, _close_rect.size.y - 2.0), "package" if ledger else "coin", b_str, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# Icon-First Tabs + Warm [fire] 2x Hot Item Badge Pill
@@ -399,7 +422,7 @@ func _draw() -> void:
 		var tlbl := String(atabs[ti]["short"]) if _is_compact else String(atabs[ti]["label"])
 		var tk := "tab_%d" % ti
 		M.draw_icon_keycap(self, _tab_rects[ti], String(atabs[ti]["icon"]), tlbl, "mint" if active else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
-	if not shop.hot_item_id.is_empty():
+	if cabinet.is_empty() and not shop.hot_item_id.is_empty():
 		var hot_x := _tab_rects[_tab_rects.size() - 1].end.x + 8.0
 		var hot_w := px + pw - pad - hot_x
 		if hot_w >= 88.0:
@@ -407,7 +430,7 @@ func _draw() -> void:
 			var h_lbl := ("2× %s" if _is_compact else "高价收购 · %s") % db.get_item_name(shop.hot_item_id)
 			M.draw_badge_pill(self, hr, "fire", h_lbl, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
 
-	var body_y := _tab_rects[0].end.y + 8.0
+	var body_y := _tab_rects[0].end.y + 8.0 if cabinet.is_empty() else py + pad + (26.0 if _is_compact else 30.0) + 10.0
 	var body_r := Rect2(px + pad, body_y, pw - pad * 2.0, _cta_rect.position.y - body_y - 8.0)
 	M.draw_lcd_screen(self, body_r, false, true)
 	var pag_h := 20.0 if _is_compact else 24.0
@@ -433,23 +456,38 @@ func _draw() -> void:
 			var sold := bool(cd.get("sold", false))
 			var ck := "card_%d" % ci
 			var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
-			var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-			var tsz := floorf(minf(cf.size.x - 6.0, cf.size.y - 26.0))
-			if th != null and tsz >= 14.0:
+			var th: Texture2D = cd.get("preview")
+			if th == null and thumb_baker != null and thumb_baker.has_method("get_thumb"):
+				th = thumb_baker.get_thumb(iid)
+			var tsz := floorf(minf(cf.size.x - 6.0, cf.size.y - (32.0 if ledger else 26.0)))
+			if cd.has("preview"):
+				var scale_px := floorf(minf((cf.size.x - 6.0) / th.get_width(), (cf.size.y - 32.0) / th.get_height()))
+				var dims := th.get_size() * maxf(1.0, scale_px)
+				draw_texture_rect(th, Rect2((cf.get_center() - dims * 0.5 - Vector2(0, 12)).round(), dims), false)
+			elif th != null and tsz >= 14.0:
 				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + 3.0), tsz, tsz), false)
 			if not String(cd.get("badge", "")).is_empty():
 				M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), not sold)
 			var nm := M.fit_text_px(db.get_item_name(iid), cf.size.x - 6.0, 12)
-			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 14.0), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_SCREEN_DIM if sold else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - (18.0 if ledger else 14.0)), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_SCREEN_DIM if sold else M.COL_INK_DEEP)
 			var ps := "已售罄" if sold else ("%d" % int(cd["price"]))
-			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 2.0), ps, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_DANGER if sold else M.COL_ACCENT_TEXT)
+			if ledger:
+				var counts := "库 %d · 途 %d" if _is_compact else "在库 %d · 在途 %d"
+				ps = counts % [cd.stored, cd.incoming]
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - (4.0 if ledger else 2.0)), ps, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_DANGER if sold else M.COL_ACCENT_TEXT)
 
-		var per_p := 5 * (2 if _is_compact else 3)
+		var per_p := 8 if not cabinet.is_empty() else 5 * (2 if _is_compact else 3)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _buy_page, maxi(1, int(ceil(float(all_buy.size()) / float(per_p)))), _is_compact, _kstate)
+		if ledger:
+			if all_buy.is_empty():
+				M.draw_text(self, f, Vector2(body_r.position.x, body_r.get_center().y), "暂无存货", HORIZONTAL_ALIGNMENT_CENTER, body_r.size.x, 12, M.COL_SCREEN_DIM)
+			M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0), "shop", cabinet.ship)
+			M.draw_icon_keycap(self, _cta_rect, "close", "合上", "mint", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
+			return
 		if not sel_name.is_empty():
 			var foot_txt := "%s · %s G" % [sel_name, IsleWalletScript.format_number(sel_price)]
 			M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0), "shop", foot_txt)
-		var can_buy := not sel_name.is_empty() and not sel_sold and wallet.pocket_bells >= sel_price
+		var can_buy := not sel_name.is_empty() and not sel_sold and funds >= sel_price
 		M.draw_icon_keycap(self, _cta_rect, "bag", "购买" if not sel_sold else "售罄", "coral" if can_buy else "locked", can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))
 
 	elif _tab == "sell":

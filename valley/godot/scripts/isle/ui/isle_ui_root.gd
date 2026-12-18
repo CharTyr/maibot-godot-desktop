@@ -195,10 +195,61 @@ var event_modal: IsleEventModalScript
 var outdoor_decor_ui: IsleOutdoorDecorUiScript
 var photo_album_modal: IslePhotoAlbumModalScript
 var settings_modal: IsleSettingsModalScript
+const ProfileEditor = preload("res://scripts/isle/ui/isle_profile_editor.gd")
+var profile_editor: ProfileEditor
+const DailyBook = preload("res://scripts/isle/ui/isle_daily_book.gd")
+var daily_book: DailyBook
 var character_studio: Control
+
+var ui_sub_viewport: SubViewport = null
+var ui_blit_rect: TextureRect = null
+var ui_pixel_scale: int = 1
+var root_viewport_size: Vector2 = Vector2(1320.0, 828.0)
+var ui_viewport_size: Vector2 = Vector2(1320.0, 828.0)
 
 var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
+var _forwarding_input: bool = false
+var _was_hovering_ui: bool = false
+var _vp_mouse_inside: bool = false
+
+
+static func compute_ui_pixel_scale(root_sz: Vector2) -> int:
+	## Strict integer pixel-grid UI scale locked to host viewport so every UI pixel matches the world's pixel craft:
+	##   - 540x360 -> 1x (540x360)   - 1320x828 -> 2x (660x414, exact 2:1 harmonic w/ 4x scene)
+	##   - 1920x1080 -> 3x (640x360) - 2560x1440 -> 4x (640x360)
+	if root_sz.x < 10.0 or root_sz.y < 10.0:
+		return 1
+	var sx := int(floorf(root_sz.x / 540.0))
+	var sy := int(floorf(root_sz.y / 360.0))
+	return clampi(mini(sx, sy), 1, 6)
+
+
+func screen_to_ui(screen_pos: Vector2) -> Vector2:
+	return screen_pos / float(maxi(1, ui_pixel_scale))
+
+
+func ui_to_screen(ui_pos: Vector2) -> Vector2:
+	return ui_pos * float(maxi(1, ui_pixel_scale))
+
+
+func get_ui_viewport() -> Viewport:
+	return ui_sub_viewport if ui_sub_viewport != null else get_viewport()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_MOUSE_EXIT:
+		_vp_mouse_inside = false
+		if ui_sub_viewport != null:
+			ui_sub_viewport.notification(Node.NOTIFICATION_VP_MOUSE_EXIT)
+		if hud != null and hud.has_method("set_mouse_outside_window"):
+			hud.call("set_mouse_outside_window", true)
+	elif what == NOTIFICATION_WM_MOUSE_ENTER:
+		_vp_mouse_inside = true
+		if ui_sub_viewport != null:
+			ui_sub_viewport.notification(Node.NOTIFICATION_VP_MOUSE_ENTER)
+		if hud != null and hud.has_method("set_mouse_outside_window"):
+			hud.call("set_mouse_outside_window", false)
 
 
 func _process(_delta: float) -> void:
@@ -211,21 +262,67 @@ func _process(_delta: float) -> void:
 func _sync_viewport_sizes() -> void:
 	if get_viewport() == null:
 		return
-	var vs := get_viewport().get_visible_rect().size
-	if vs.x < 10.0 or vs.y < 10.0:
+	var root_sz := get_viewport().get_visible_rect().size
+	if root_sz.x < 10.0 or root_sz.y < 10.0:
 		return
-	_last_vp_size = vs
-	for c in [world_bubble_overlay, hud, terraforming_bar, context_menu, decor_ui, outdoor_decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, photo_album_modal, settings_modal, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal, event_modal, room_wipe_rect]:
+	_last_vp_size = root_sz
+	root_viewport_size = root_sz
+	ui_pixel_scale = compute_ui_pixel_scale(root_sz)
+	var s_f := float(ui_pixel_scale)
+	var vp_w := maxi(1, int(ceilf(root_sz.x / s_f)))
+	var vp_h := maxi(1, int(ceilf(root_sz.y / s_f)))
+	var vis_sz := Vector2(maxf(1.0, floorf(root_sz.x / s_f)), maxf(1.0, floorf(root_sz.y / s_f)))
+	ui_viewport_size = vis_sz
+	if ui_sub_viewport != null:
+		var next_vp_sz := Vector2i(vp_w, vp_h)
+		if ui_sub_viewport.size != next_vp_sz:
+			ui_sub_viewport.size = next_vp_sz
+	if ui_blit_rect != null:
+		ui_blit_rect.position = Vector2.ZERO
+		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
+	for c in [world_bubble_overlay, hud, terraforming_bar, context_menu, decor_ui, outdoor_decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, photo_album_modal, settings_modal, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal, event_modal, daily_book, profile_editor, room_wipe_rect]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
 			ctrl.position = Vector2.ZERO
-			ctrl.size = vs
+			ctrl.size = vis_sz
 			ctrl.queue_redraw()
 	if character_studio != null and character_studio.has_method("adapt_to_viewport"):
-		character_studio.call("adapt_to_viewport", vs)
+		character_studio.call("adapt_to_viewport", vis_sz)
 	if hud != null:
+		if hud.has_method("set_host_window_size"):
+			hud.call("set_host_window_size", root_sz, ui_pixel_scale)
 		hud._layout_controls()
+
+
+func _input(event: InputEvent) -> void:
+	if _forwarding_input or ui_sub_viewport == null or event == null:
+		return
+	var ev_local: InputEvent = event
+	if event is InputEventMouse or event is InputEventScreenTouch or event is InputEventScreenDrag or event is InputEventGesture:
+		if not _vp_mouse_inside:
+			_vp_mouse_inside = true
+			ui_sub_viewport.notification(Node.NOTIFICATION_VP_MOUSE_ENTER)
+		var inv_s := 1.0 / float(maxi(1, ui_pixel_scale))
+		ev_local = event.xformed_by(Transform2D(0.0, Vector2(inv_s, inv_s), 0.0, Vector2.ZERO))
+	_forwarding_input = true
+	ui_sub_viewport.push_input(ev_local, true)
+	_forwarding_input = false
+	var handled := ui_sub_viewport.is_input_handled()
+	if event is InputEventMouseMotion:
+		var hov := ui_sub_viewport.gui_get_hovered_control()
+		if hov != null:
+			_was_hovering_ui = true
+			var cshape := hov.get_cursor_shape(hov.get_local_mouse_position())
+			DisplayServer.cursor_set_shape(cshape as DisplayServer.CursorShape)
+			if context_menu != null and not is_input_blocked() and hov.mouse_filter == Control.MOUSE_FILTER_STOP:
+				context_menu.clear_hover_hint()
+		elif _was_hovering_ui:
+			_was_hovering_ui = false
+			if context_menu == null or (not context_menu.is_open and String(context_menu.get("_hover_text")).is_empty()):
+				DisplayServer.cursor_set_shape(DisplayServer.CURSOR_ARROW)
+	if handled and get_viewport() != null:
+		get_viewport().set_input_as_handled()
 
 
 func _ready() -> void:
@@ -237,159 +334,191 @@ func _ensure_built() -> void:
 		return
 	layer = 20
 
+	ui_sub_viewport = SubViewport.new()
+	ui_sub_viewport.name = "IsleUiPixelViewport"
+	ui_sub_viewport.transparent_bg = true
+	ui_sub_viewport.handle_input_locally = true
+	ui_sub_viewport.gui_embed_subwindows = true
+	ui_sub_viewport.canvas_item_default_texture_filter = Viewport.DEFAULT_CANVAS_ITEM_TEXTURE_FILTER_NEAREST
+	ui_sub_viewport.msaa_2d = Viewport.MSAA_DISABLED
+	ui_sub_viewport.snap_2d_transforms_to_pixel = true
+	ui_sub_viewport.snap_2d_vertices_to_pixel = true
+	ui_sub_viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	ui_sub_viewport.size = Vector2i(660, 414)
+	add_child(ui_sub_viewport)
+	ui_sub_viewport.notification(Node.NOTIFICATION_VP_MOUSE_ENTER)
+	_vp_mouse_inside = true
+
+	ui_blit_rect = TextureRect.new()
+	ui_blit_rect.name = "IsleUiPixelBlit"
+	ui_blit_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	ui_blit_rect.texture = ui_sub_viewport.get_texture()
+	ui_blit_rect.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	ui_blit_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	ui_blit_rect.stretch_mode = TextureRect.STRETCH_SCALE
+	ui_blit_rect.position = Vector2.ZERO
+	ui_blit_rect.size = Vector2(1320.0, 828.0)
+	add_child(ui_blit_rect)
+
 	world_bubble_overlay = IsleWorldBubbleOverlayScript.new()
 	world_bubble_overlay.name = "IsleWorldBubbleOverlay"
-	add_child(world_bubble_overlay)
+	ui_sub_viewport.add_child(world_bubble_overlay)
 
 	hud = IsleHudScript.new()
 	hud.name = "IsleHud"
-	add_child(hud)
+	ui_sub_viewport.add_child(hud)
 
 	terraforming_bar = IsleTerraformingBarScript.new()
 	terraforming_bar.name = "IsleTerraformingBar"
-	add_child(terraforming_bar)
+	ui_sub_viewport.add_child(terraforming_bar)
 
 	context_menu = IsleContextMenuScript.new()
 	context_menu.name = "IsleContextMenu"
 	context_menu.action_selected.connect(func(act: Dictionary) -> void: world_context_action_selected.emit(act))
-	add_child(context_menu)
+	ui_sub_viewport.add_child(context_menu)
 
 	decor_ui = IsleInteriorDecorUiScript.new()
 	decor_ui.name = "IsleInteriorDecorUi"
-	add_child(decor_ui)
+	ui_sub_viewport.add_child(decor_ui)
 
 	outdoor_decor_ui = IsleOutdoorDecorUiScript.new()
 	outdoor_decor_ui.name = "IsleOutdoorDecorUi"
-	add_child(outdoor_decor_ui)
+	ui_sub_viewport.add_child(outdoor_decor_ui)
 
 	dialogue = IsleDialogueBoxScript.new()
 	dialogue.name = "IsleDialogueBox"
-	add_child(dialogue)
+	ui_sub_viewport.add_child(dialogue)
 
 	pocket_modal = IslePocketModalScript.new()
 	pocket_modal.name = "IslePocketModal"
-	add_child(pocket_modal)
+	ui_sub_viewport.add_child(pocket_modal)
 
 	nook_phone = IsleNookPhoneScript.new()
 	nook_phone.name = "IsleNookPhone"
-	add_child(nook_phone)
+	ui_sub_viewport.add_child(nook_phone)
 
 	miles_modal = IsleNookMilesModalScript.new()
 	miles_modal.name = "IsleNookMilesModal"
-	add_child(miles_modal)
+	ui_sub_viewport.add_child(miles_modal)
 
 	map_modal = IsleMapModalScript.new()
 	map_modal.name = "IsleMapModal"
-	add_child(map_modal)
+	ui_sub_viewport.add_child(map_modal)
 
 	passport_modal = IslePassportModalScript.new()
 	passport_modal.name = "IslePassportModal"
-	add_child(passport_modal)
+	ui_sub_viewport.add_child(passport_modal)
 
 	onboarding_ui = IsleOnboardingUiScript.new()
 	onboarding_ui.name = "IsleOnboardingUi"
 	onboarding_ui.use_live_3d_backdrop = true
-	add_child(onboarding_ui)
+	ui_sub_viewport.add_child(onboarding_ui)
 
 	tool_ring_ui = IsleToolRingUiScript.new()
 	tool_ring_ui.name = "IsleToolRingUi"
-	add_child(tool_ring_ui)
+	ui_sub_viewport.add_child(tool_ring_ui)
 
 	diy_modal = IsleDiyModalScript.new()
 	diy_modal.name = "IsleDiyModal"
-	add_child(diy_modal)
+	ui_sub_viewport.add_child(diy_modal)
 
 	critterpedia_modal = IsleCritterpediaModalScript.new()
 	critterpedia_modal.name = "IsleCritterpediaModal"
-	add_child(critterpedia_modal)
+	ui_sub_viewport.add_child(critterpedia_modal)
 
 	museum_modal = IsleMuseumModalScript.new()
 	museum_modal.name = "IsleMuseumModal"
-	add_child(museum_modal)
+	ui_sub_viewport.add_child(museum_modal)
 
 	shop_modal = IsleShopModalScript.new()
 	shop_modal.name = "IsleShopModal"
-	add_child(shop_modal)
+	ui_sub_viewport.add_child(shop_modal)
 
 	nook_stop_modal = IsleNookStopModalScript.new()
 	nook_stop_modal.name = "IsleNookStopModal"
-	add_child(nook_stop_modal)
+	ui_sub_viewport.add_child(nook_stop_modal)
 
 	home_modal = IsleHomeModalScript.new()
 	home_modal.name = "IsleHomeModal"
-	add_child(home_modal)
+	ui_sub_viewport.add_child(home_modal)
 
 	mailbox_modal = IsleMailboxModalScript.new()
 	mailbox_modal.name = "IsleMailboxModal"
-	add_child(mailbox_modal)
+	ui_sub_viewport.add_child(mailbox_modal)
 
 	camera_mode = IsleCameraModeScript.new()
 	camera_mode.name = "IsleCameraMode"
-	add_child(camera_mode)
+	ui_sub_viewport.add_child(camera_mode)
 
 	town_hall_modal = IsleTownHallModalScript.new()
 	town_hall_modal.name = "IsleTownHallModal"
-	add_child(town_hall_modal)
+	ui_sub_viewport.add_child(town_hall_modal)
 
 	reactions_ui = IsleReactionsUiScript.new()
 	reactions_ui.name = "IsleReactionsUi"
-	add_child(reactions_ui)
+	ui_sub_viewport.add_child(reactions_ui)
 
 	villager_modal = IsleVillagerModalScript.new()
 	villager_modal.name = "IsleVillagerModal"
-	add_child(villager_modal)
+	ui_sub_viewport.add_child(villager_modal)
 
 	gift_picker_modal = IsleGiftPickerModalScript.new()
 	gift_picker_modal.name = "IsleGiftPickerModal"
-	add_child(gift_picker_modal)
+	ui_sub_viewport.add_child(gift_picker_modal)
 
 	airport_modal = IsleAirportModalScript.new()
 	airport_modal.name = "IsleAirportModal"
-	add_child(airport_modal)
+	ui_sub_viewport.add_child(airport_modal)
 
 	tailor_modal = IsleTailorModalScript.new()
 	tailor_modal.name = "IsleTailorModal"
-	add_child(tailor_modal)
+	ui_sub_viewport.add_child(tailor_modal)
 
 	design_modal = IsleDesignModalScript.new()
 	design_modal.name = "IsleDesignModal"
-	add_child(design_modal)
+	ui_sub_viewport.add_child(design_modal)
 
 	visitor_modal = IsleVisitorModalScript.new()
 	visitor_modal.name = "IsleVisitorModal"
-	add_child(visitor_modal)
+	ui_sub_viewport.add_child(visitor_modal)
 
 	concert_modal = IsleConcertModalScript.new()
 	concert_modal.name = "IsleConcertModal"
-	add_child(concert_modal)
+	ui_sub_viewport.add_child(concert_modal)
 
 	cafe_modal = IsleCafeModalScript.new()
 	cafe_modal.name = "IsleCafeModal"
-	add_child(cafe_modal)
+	ui_sub_viewport.add_child(cafe_modal)
 
 	event_modal = IsleEventModalScript.new()
 	event_modal.name = "IsleEventModal"
-	add_child(event_modal)
+	ui_sub_viewport.add_child(event_modal)
 
 	photo_album_modal = IslePhotoAlbumModalScript.new()
 	photo_album_modal.name = "IslePhotoAlbumModal"
-	add_child(photo_album_modal)
+	ui_sub_viewport.add_child(photo_album_modal)
 
 	settings_modal = IsleSettingsModalScript.new()
 	settings_modal.name = "IsleSettingsModal"
-	add_child(settings_modal)
+	ui_sub_viewport.add_child(settings_modal)
 
 	character_studio = ValleyCharacterStudioScript.new()
 	character_studio.name = "IsleCharacterStudio"
-	add_child(character_studio)
+	ui_sub_viewport.add_child(character_studio)
+	daily_book = DailyBook.new()
+	ui_sub_viewport.add_child(daily_book)
+	daily_book.hidden.connect(_sync_hud_modal_flags)
+	profile_editor = ProfileEditor.new()
+	ui_sub_viewport.add_child(profile_editor)
+	profile_editor.hidden.connect(_sync_hud_modal_flags)
 
 	room_wipe_rect = ColorRect.new()
-	room_wipe_rect.name = "IsleRoomWipeRect"
-	room_wipe_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
-	room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.0)
+	room_wipe_rect.name = "WarmInkRoomWipe"
+	room_wipe_rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.0) # Warm dark ink (#2E241E), zero pure black
 	room_wipe_rect.visible = false
-	add_child(room_wipe_rect)
+	ui_sub_viewport.add_child(room_wipe_rect)
 
 	_sync_viewport_sizes()
 	if get_viewport() != null:
@@ -409,6 +538,7 @@ func _ensure_built() -> void:
 	outdoor_decor_ui.commit_place_requested.connect(func(sl: int, c: Vector2i, r: int) -> void: outdoor_place_requested.emit(sl, c, r))
 	outdoor_decor_ui.commit_move_requested.connect(func(pid: String, c: Vector2i, r: int) -> void: outdoor_move_requested.emit(pid, c, r))
 	outdoor_decor_ui.stow_existing_requested.connect(func(pid: String) -> void: outdoor_stow_requested.emit(pid))
+	outdoor_decor_ui.lighting_preview_requested.connect(func(pi: int) -> void: camera_lighting_preview_requested.emit(pi))
 	outdoor_decor_ui.mode_closed.connect(_sync_hud_modal_flags)
 
 	decor_ui.interior_op_requested.connect(func(op: Dictionary) -> void: interior_op_requested.emit(op))
@@ -654,7 +784,7 @@ func setup_m4(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, to
 
 func setup_m5(db: Variant, closet: Variant, tailor: Variant, designs: Variant, visitors: Variant, pockets: Variant, wallet: Variant, clock: Variant, thumb_baker: Variant = null, town_hall: Variant = null) -> void:
 	tailor_modal.setup(db, closet, tailor, wallet, town_hall)
-	design_modal.setup(designs)
+	design_modal.setup(designs, closet)
 	visitor_modal.setup(db, visitors, tailor, pockets, wallet, clock, thumb_baker, town_hall, closet)
 
 
@@ -694,9 +824,9 @@ func setup_interior(game: Node, catalog: ValleyCatalog, db: Variant, pockets: Va
 	decor_ui.setup(game, catalog, db, pockets, home, stage, ctrl, actor, thumb_baker)
 
 
-func setup_outdoor_decor(game: Node, catalog: ValleyCatalog, db: Variant, tile_map: Variant, outdoor_root: Node3D, ctrl: Node, actor: ValleyResidentActor, autonomy: Variant = null) -> void:
+func setup_outdoor_decor(game: Node, catalog: ValleyCatalog, db: Variant, tile_map: Variant, outdoor_root: Node3D, ctrl: Node, actor: ValleyResidentActor, autonomy: Variant = null, pockets: Variant = null, thumb_baker: Variant = null, world_props: Variant = null) -> void:
 	if outdoor_decor_ui != null:
-		outdoor_decor_ui.setup(game, catalog, db, tile_map, outdoor_root, ctrl, actor, autonomy)
+		outdoor_decor_ui.setup(game, catalog, db, tile_map, outdoor_root, ctrl, actor, autonomy, pockets, thumb_baker, world_props)
 
 
 func is_camera_framing_mode() -> bool:
@@ -712,7 +842,7 @@ func setup_camera_mode(cam_rig: Variant, onboarding: Variant, clock: Variant) ->
 
 
 func is_any_modal_open() -> bool:
-	return pocket_modal.is_open or nook_phone.is_open or miles_modal.is_open \
+	return daily_book.visible or profile_editor.visible or pocket_modal.is_open or nook_phone.is_open or miles_modal.is_open \
 		or map_modal.is_open or passport_modal.is_open or onboarding_ui.visible \
 		or tool_ring_ui.is_open or diy_modal.is_open or critterpedia_modal.is_open or museum_modal.is_open \
 		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or mailbox_modal.is_open \
@@ -727,9 +857,9 @@ func is_input_blocked() -> bool:
 	return is_any_modal_open() or dialogue.is_open or (context_menu != null and context_menu.is_open)
 
 
-func open_context_menu(screen_pos: Vector2, actions: Array[Dictionary]) -> void:
+func open_context_menu(screen_pos: Vector2, actions: Array[Dictionary], ticket: Dictionary = {}) -> void:
 	if context_menu != null:
-		context_menu.open_at(screen_pos, actions)
+		context_menu.open_at(screen_to_ui(screen_pos), actions, ticket)
 
 
 func close_context_menu() -> void:
@@ -742,10 +872,12 @@ func set_world_hover(screen_pos: Vector2, label: String, icon_name: String = "")
 		if is_input_blocked():
 			context_menu.clear_hover_hint()
 		else:
-			context_menu.set_hover_hint(screen_pos, label, icon_name)
+			context_menu.set_hover_hint(screen_to_ui(screen_pos), label, icon_name)
 
 
 func close_all_modals() -> void:
+	daily_book.hide()
+	profile_editor.hide()
 	if context_menu != null: context_menu.close_menu(); context_menu.clear_hover_hint()
 	if pocket_modal.is_open: pocket_modal.close_modal()
 	if nook_phone.is_open: nook_phone.close_phone()
@@ -821,7 +953,7 @@ func open_character_studio(maker: Variant, initial_recipe: Dictionary, display_n
 	if not keep_onboarding_open:
 		close_all_modals()
 	if character_studio != null and character_studio.has_method("begin_isle_player"):
-		var vs := get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1320.0, 828.0)
+		var vs := ui_viewport_size if (ui_viewport_size.x >= 10.0 and ui_viewport_size.y >= 10.0) else (get_ui_viewport().get_visible_rect().size if get_ui_viewport() != null else Vector2(660.0, 414.0))
 		if vs.x >= 10.0 and vs.y >= 10.0 and character_studio.has_method("adapt_to_viewport"):
 			character_studio.call("adapt_to_viewport", vs)
 		character_studio.call("begin_isle_player", maker, initial_recipe, display_name)
@@ -866,9 +998,9 @@ func open_tailor(p_mode: String = "shop", p_base_recipe: Dictionary = {}) -> voi
 	_sync_hud_modal_flags()
 
 
-func open_design_studio() -> void:
+func open_design_studio(p_base_recipe: Dictionary = {}) -> void:
 	close_all_modals()
-	design_modal.open_modal()
+	design_modal.open_modal(p_base_recipe)
 	_sync_hud_modal_flags()
 
 
@@ -931,9 +1063,9 @@ func open_camera_mode() -> void:
 	_sync_hud_modal_flags()
 
 
-func open_shop(tab: String = "buy", dropoff: bool = false, nat_fruit: String = "fruit_apple") -> void:
+func open_shop(tab: String = "buy", dropoff: bool = false, nat_fruit: String = "fruit_apple", cabinet: Dictionary = {}) -> void:
 	close_all_modals()
-	shop_modal.open_modal(tab, dropoff, nat_fruit)
+	shop_modal.open_modal(tab, dropoff, nat_fruit, cabinet)
 	IsleMotionScript.animate_modal_open(shop_modal)
 	_sync_hud_modal_flags()
 
@@ -1076,6 +1208,8 @@ func refresh_all_views() -> void:
 		mailbox_modal.queue_redraw()
 	if decor_ui.is_open:
 		decor_ui.refresh()
+	if outdoor_decor_ui != null and outdoor_decor_ui.is_open:
+		outdoor_decor_ui.refresh()
 	if town_hall_modal.is_open:
 		town_hall_modal.queue_redraw()
 	if reactions_ui.is_open:
@@ -1164,7 +1298,21 @@ func _unhandled_input(event: InputEvent) -> void:
 	var ke := event as InputEventKey
 	if not ke.pressed or ke.echo:
 		return
-	var focus_ctrl := get_viewport().gui_get_focus_owner() if get_viewport() != null else null
+	if daily_book.visible:
+		if ke.keycode == KEY_ESCAPE:
+			daily_book.hide()
+			get_viewport().set_input_as_handled()
+		return
+	if profile_editor.visible:
+		if ke.keycode == KEY_ESCAPE:
+			profile_editor.hide()
+			ValleyPocketUiTheme.play_sfx("close", self)
+			get_viewport().set_input_as_handled()
+		return
+	var ui_vp := get_ui_viewport()
+	var focus_ctrl := ui_vp.gui_get_focus_owner() if ui_vp != null else null
+	if focus_ctrl == null and get_viewport() != null:
+		focus_ctrl = get_viewport().gui_get_focus_owner()
 	if focus_ctrl is LineEdit or focus_ctrl is TextEdit:
 		return
 	if onboarding_ui.visible or dialogue.is_open or (character_studio != null and character_studio.visible):

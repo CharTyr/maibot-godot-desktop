@@ -1128,6 +1128,11 @@ func _execute_method(cd: Dictionary, method: String, params: Dictionary, now_ms:
 			return _handle_release(cd, bound_cid, params, t_ms)
 		"self.observe", "perceive":
 			return _handle_observe(bound_cid)
+		"self.look":
+			var lease := _validate_active_lease(cd, bound_cid, params, t_ms, true)
+			if not lease.ok:
+				return lease
+			return _handle_look(bound_cid, params.lease_id, params)
 		"self.activity":
 			return _handle_activity(bound_cid)
 		"action.submit":
@@ -1631,6 +1636,10 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 		"pending_offers": my_offers,
 		"agent_queue_paused": bool(_agent_queue_paused.get(bound_cid, false)),
 	}
+
+
+func _handle_look(_cid: String, _lease: String, _params: Dictionary) -> Dictionary:
+	return {"ok": false, "reason": "render_unavailable"}
 
 
 func _handle_activity(bound_cid: String) -> Dictionary:

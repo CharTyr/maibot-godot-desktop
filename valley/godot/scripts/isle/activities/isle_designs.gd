@@ -237,8 +237,10 @@ static func _make_preset_wheat() -> String:
 		for x in range(16):
 			if x == 0 or y == 0 or x == 15 or y == 15:
 				px[y * 16 + x] = 1
+			elif y == 14:
+				px[y * 16 + x] = 4
 	for i in range(4, 13):
-		px[i * 16 + (15 - i)] = 6
+		px[i * 16 + (15 - i)] = 5
 		if i % 2 == 0 and i > 4:
 			px[(i - 1) * 16 + (15 - i)] = 4
 			px[i * 16 + (14 - i)] = 4
@@ -246,12 +248,15 @@ static func _make_preset_wheat() -> String:
 
 
 static func _make_preset_wave() -> String:
-	var px := PackedInt32Array(); px.resize(256); px.fill(10)
+	# 7: 晴空浅蓝, 6: 碧海青绿, 8: 深海靛蓝, 0: 浪花暖白
+	var px := PackedInt32Array(); px.resize(256); px.fill(7)
 	for y in range(16):
 		for x in range(16):
-			if y >= 10:
-				px[y * 16 + x] = 11
-			elif y == 9 and (x % 4 == 0 or x % 4 == 1):
+			if y >= 11:
+				px[y * 16 + x] = 8
+			elif y >= 7:
+				px[y * 16 + x] = 6
+			if y == 10 and (x % 4 == 0 or x % 4 == 1):
 				px[y * 16 + x] = 0
 			elif y == 6 and (x % 4 == 2 or x % 4 == 3):
 				px[y * 16 + x] = 0
@@ -259,27 +264,36 @@ static func _make_preset_wave() -> String:
 
 
 static func _make_preset_apple() -> String:
+	# 1: 奶油麦底, 2/3: 珊瑚红果, 12: 栗木果梗, 5/6: 橄榄嫩绿叶片
 	var px := PackedInt32Array(); px.resize(256); px.fill(1)
+	for x in range(16):
+		px[14 * 16 + x] = 3
+		px[15 * 16 + x] = 11
 	for y in range(5, 13):
 		for x in range(4, 12):
 			var d2 := (x - 7.5) * (x - 7.5) + (y - 8.5) * (y - 8.5)
-			if d2 <= 14.0:
-				px[y * 16 + x] = 3 if (x < 7 and y < 8) else 2
-	px[3 * 16 + 7] = 14; px[4 * 16 + 7] = 14
-	px[3 * 16 + 8] = 8; px[3 * 16 + 9] = 7
+			if d2 <= 13.5:
+				px[y * 16 + x] = 0 if (x == 5 and y == 7) else (3 if (x >= 8 or y >= 10) else 2)
+	px[3 * 16 + 7] = 12; px[4 * 16 + 7] = 12
+	px[3 * 16 + 8] = 5; px[3 * 16 + 9] = 5; px[4 * 16 + 9] = 6
 	return _px_arr_to_hex(px, 16)
 
 
 static func _make_preset_star_moon() -> String:
-	var px := PackedInt32Array(); px.resize(256); px.fill(11)
-	for y in range(3, 13):
+	# 8: 夜空靛蓝, 9: 星雾藤紫底边, 4: 暖金弯月与滚边, 1: 奶油星光
+	var px := PackedInt32Array(); px.resize(256); px.fill(8)
+	for x in range(16):
+		px[13 * 16 + x] = 9
+		px[14 * 16 + x] = 4
+		px[15 * 16 + x] = 8
+	for y in range(3, 12):
 		for x in range(3, 12):
-			var d1 := (x - 7.0) * (x - 7.0) + (y - 8.0) * (y - 8.0)
-			var d2 := (x - 9.0) * (x - 9.0) + (y - 7.2) * (y - 7.2)
-			if d1 <= 18.0 and d2 >= 11.0:
+			var d1 := (x - 7.0) * (x - 7.0) + (y - 7.5) * (y - 7.5)
+			var d2 := (x - 9.0) * (x - 9.0) + (y - 6.7) * (y - 6.7)
+			if d1 <= 16.5 and d2 >= 10.5:
 				px[y * 16 + x] = 4
-	for pt in [Vector2i(11, 4), Vector2i(12, 9), Vector2i(4, 12)]:
-		px[pt.y * 16 + pt.x] = 0
+	for pt in [Vector2i(11, 4), Vector2i(12, 9), Vector2i(3, 5), Vector2i(4, 11)]:
+		px[pt.y * 16 + pt.x] = 1
 	return _px_arr_to_hex(px, 16)
 
 

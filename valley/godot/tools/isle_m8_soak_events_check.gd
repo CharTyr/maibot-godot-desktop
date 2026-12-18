@@ -1249,7 +1249,7 @@ func _run() -> void:
 	ux_k.home.stage = 2
 	var sp_h2 := ux_k.home.get_room_spec("main")
 	ux_k.home.stage = 0
-	_assert(float(sp_tent.get("width_m", 0.0)) >= 9.0 and float(sp_tent.get("depth_m", 0.0)) >= 7.0 and float(sp_h1.get("width_m", 0.0)) >= 12.0 and float(sp_h2.get("width_m", 0.0)) >= 15.0, "UX-3: Tent (9.6x7.4m) & House (12.4x9.2m / 15.6x11.2m) interiors are spaciously scaled")
+	_assert(float(sp_tent.get("width_m", 0.0)) >= 9.0 and float(sp_tent.get("depth_m", 0.0)) >= 7.0 and float(sp_h1.get("width_m", 0.0)) >= 12.0 and float(sp_h2.get("width_m", 0.0)) >= 15.0, "UX-3: Tent and both house sizes interiors are spaciously scaled")
 	const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 	const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 	var mig_home := IsleHomeScript.new()
@@ -1272,12 +1272,18 @@ func _run() -> void:
 	var mig_fp := IsleRoomLayoutScript.get_item_footprint("furn_wall_clock", ux_k.db, 0)
 	var mig_anchored := IsleRoomLayoutScript.is_wall_item_anchored(int(mig_wc.get("x2", 0)), int(mig_wc.get("z2", 0)), mig_fp, tent_mask_m)
 	var mig_wpos := IsleRoomLayoutScript.compute_wall_world_pos(int(mig_wc.get("x2", 0)), int(mig_wc.get("z2", 0)), mig_fp, tent_spec_m, 0)
-	var edge_pos := IsleRoomLayoutScript.compute_wall_world_pos(0, -6, Vector2i(1, 1), tent_spec_m, 0) # wz = -2.75 == -hz + 0.95 (inside 1.0m wall_mask!)
-	# Multi-cell rotated wall_clock (fp=1x2 at x2=-1, z2=-6, rot=90): top cell at -2.75 qualifies wall_mask, MUST snap flush to back wall z=-3.56 (NEVER float at -2.50)!
+	# Check the innermost cell of the 1 m wall band. The second rotated cell lies outside it.
+	var back_z := -float(tent_spec_m.depth_m) * 0.5
+	var edge_z2 := floori((back_z + 1.0) / 0.5 - 0.5)
+	var edge_pos := IsleRoomLayoutScript.compute_wall_world_pos(0, edge_z2, Vector2i.ONE, tent_spec_m, 0)
 	var rot90_fp := IsleRoomLayoutScript.get_item_footprint("furn_wall_clock", ux_k.db, 90)
-	var rot90_chk := IsleRoomLayoutScript.can_place([], tent_mask_m, "furn_wall_clock", -1, -6, 90, ux_k.db)
-	var rot90_pos := IsleRoomLayoutScript.compute_wall_world_pos(-1, -6, rot90_fp, tent_spec_m, 90)
-	_assert(mig_anchored and is_equal_approx(mig_wpos.z, -3.7 + 0.14) and is_equal_approx(edge_pos.z, -3.7 + 0.14) and bool(rot90_chk.get("ok", false)) and is_equal_approx(rot90_pos.z, -3.7 + 0.14), "P2-2: Legacy Tent wall_clock migrates onto back wall, 1.0m edge snaps, AND multi-cell rot=90 (x2=-1,z2=-6) snaps flush to z=%.2f (never floats)" % rot90_pos.z)
+	var rot90_chk := IsleRoomLayoutScript.can_place([], tent_mask_m, "furn_wall_clock", -1, edge_z2, 90, ux_k.db)
+	var rot90_pos := IsleRoomLayoutScript.compute_wall_world_pos(-1, edge_z2, rot90_fp, tent_spec_m, 90)
+	var detached := IsleRoomLayoutScript.can_place([], tent_mask_m, "furn_wall_clock", -1, edge_z2 + 1, 90, ux_k.db)
+	_assert(mig_anchored and is_equal_approx(mig_wpos.z, back_z + 0.14) and is_equal_approx(edge_pos.z, back_z + 0.14) and rot90_chk.ok and not detached.ok and is_equal_approx(rot90_pos.z, back_z + 0.14), "P2-2: Legacy tent clock and rotated wall-band edge snap to the back wall, one cell farther is rejected")
+	var old_spec := {"width_m": 9.6, "depth_m": 7.4}
+	var old_pos := IsleRoomLayoutScript.compute_wall_world_pos(-1, -6, rot90_fp, old_spec, 90)
+	_assert(is_equal_approx(old_pos.z, -3.56), "P2-2: Legacy 7.4 m tent keeps its original wall snap")
 
 	# 6b. Front-door pathing invariant: entering player house OR villager house ALWAYS targets SOUTH doorway (z >= bz + bh), NEVER behind!
 	var tc_u := ux_k.onboarding.player_tent_cell

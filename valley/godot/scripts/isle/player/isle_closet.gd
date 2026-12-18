@@ -11,7 +11,7 @@ const Ink = preload("res://scripts/valley_character_ink.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 
 const WETSUIT_IDS: Array[String] = ["wetsuit_stripe", "wetsuit_leaf"]
-const VALID_SLOTS: Array[String] = ["outfit", "bottom", "hat", "glasses", "clip"]
+const VALID_SLOTS: Array[String] = ["outfit", "bottom", "shoes", "hat", "glasses", "clip"]
 const GARMENT_TO_MAKER_ID: Dictionary = {
 	"hat_bopper_star": "bopper_star",
 	"hat_bopper_heart": "bopper_heart",
@@ -19,11 +19,13 @@ const GARMENT_TO_MAKER_ID: Dictionary = {
 	"hat_lion_dance_hood": "lion_dance_hood",
 }
 const STARTER_GARMENTS: Array[String] = [
-	"coat_post", "coat_check", "coat_school", "dress_whale", "base_daily",
+	"base_daily", "tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress",
+	"coat_post", "coat_school",
 	"skirt_pleated", "pants_short", "pants_long",
-	"beret_clover", "band_lace",
+	"shoes_boots", "shoes_canvas", "shoes_sandals", "shoes_barefoot",
+	"beret_clover", "band_lace", "cap_casual", "hat_straw",
 	"glasses_round",
-	"pin_daisy", "pin_bow", "pin_leaf", "pin_star",
+	"pin_daisy", "pin_bow", "pin_leaf",
 ]
 
 var owned: Dictionary = {} # garment_id -> Array[int] (sorted unique dye indices 0..8)
@@ -39,8 +41,8 @@ func _init() -> void:
 
 func reset_fresh() -> void:
 	owned.clear()
-	equipped = {"outfit": "base_daily", "bottom": "", "hat": "", "glasses": "", "clip": ""}
-	equipped_variant = {"outfit": 0, "bottom": 0, "hat": 0, "glasses": 0, "clip": 0}
+	equipped = {"outfit": "base_daily", "bottom": "", "shoes": "shoes_boots", "hat": "", "glasses": "", "clip": ""}
+	equipped_variant = {"outfit": 0, "bottom": 0, "shoes": 0, "hat": 0, "glasses": 0, "clip": 0}
 	worn_design.clear()
 	bootstrapped = false
 
@@ -49,7 +51,7 @@ func bootstrap_from_recipe(base_recipe: Dictionary) -> void:
 	## One-way bootstrap from player's studio preset into isolated island closet.
 	for slot_k in VALID_SLOTS:
 		if not equipped.has(slot_k):
-			equipped[slot_k] = "base_daily" if slot_k == "outfit" else ""
+			equipped[slot_k] = "base_daily" if slot_k == "outfit" else ("shoes_boots" if slot_k == "shoes" else "")
 		if not equipped_variant.has(slot_k):
 			equipped_variant[slot_k] = 0
 	for gid in STARTER_GARMENTS:
@@ -61,6 +63,8 @@ func bootstrap_from_recipe(base_recipe: Dictionary) -> void:
 			var gid := String(sl_arr[idx]) if not sl_arr.is_empty() else ""
 			if slot == "outfit" and gid.is_empty():
 				gid = "base_daily"
+			elif slot == "shoes" and gid.is_empty():
+				gid = "shoes_boots"
 			var dye_k := _primary_dye_key(slot)
 			var dv := clampi(int(base_recipe.get(dye_k, 0)), 0, Maker.DYES.size() - 1) if not dye_k.is_empty() else 0
 			equipped[slot] = gid
@@ -74,6 +78,7 @@ static func _primary_dye_key(slot: String) -> String:
 	match slot:
 		"outfit": return "fabric"
 		"bottom": return "bottom_color"
+		"shoes": return "boots"
 		"hat": return "hat_color"
 		"clip": return "clip_color"
 		_: return ""
@@ -86,6 +91,8 @@ static func maker_id_for_garment(garment_id: String) -> String:
 static func slot_for_garment(garment_id: String) -> String:
 	if garment_id == "base_daily":
 		return "outfit"
+	if garment_id == "shoes_boots":
+		return "shoes"
 	var mid := maker_id_for_garment(garment_id)
 	for slot in VALID_SLOTS:
 		var arr: Array = Wardrobe.SLOTS.get(slot, []) as Array
@@ -134,6 +141,9 @@ func equip_garment(slot: String, garment_id: String, dye_idx: int = 0) -> Dictio
 	if garment_id.is_empty():
 		if slot == "outfit":
 			garment_id = "base_daily"
+		elif slot == "shoes":
+			garment_id = "shoes_barefoot" if owns("shoes_barefoot", 0) else "shoes_boots"
+			dv = 0
 		else:
 			equipped[slot] = ""
 			equipped_variant[slot] = 0
@@ -145,21 +155,29 @@ func equip_garment(slot: String, garment_id: String, dye_idx: int = 0) -> Dictio
 		return {"ok": false, "reason": "not_owned"}
 	equipped[slot] = garment_id
 	equipped_variant[slot] = dv
-	if garment_id not in ["canvas_tee", "canvas_dress"]:
+	if garment_id in ["canvas_dress", "dress_sundress", "dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid", "coat_clover", "dress_whale_maid"]:
+		equipped["bottom"] = ""
+		equipped_variant["bottom"] = 0
+	if garment_id not in ["canvas_tee", "canvas_dress", "canvas_coat", "canvas_cap", "beret_clover"]:
 		worn_design.erase(slot)
 	return {"ok": true, "slot": slot, "garment_id": garment_id, "dye": dv}
 
 
 func set_worn_design(design_id: String, garment_id: String = "canvas_tee") -> Dictionary:
+	var target_slot := "hat" if garment_id in ["canvas_cap", "beret_clover"] else "outfit"
 	if design_id.is_empty():
-		worn_design.erase("outfit")
-		return {"ok": true, "cleared": true}
-	var g := garment_id if garment_id in ["canvas_tee", "canvas_dress"] else "canvas_tee"
+		worn_design.erase(target_slot)
+		return {"ok": true, "cleared": true, "slot": target_slot}
+	var g := garment_id if garment_id in ["canvas_tee", "canvas_dress", "canvas_coat", "canvas_cap", "beret_clover"] else "canvas_tee"
 	grant_garment(g, 0)
-	equipped["outfit"] = g
-	equipped_variant["outfit"] = 0
-	worn_design["outfit"] = design_id
-	return {"ok": true, "garment_id": g, "design_id": design_id}
+	equipped[target_slot] = g
+	equipped_variant[target_slot] = 0
+	if g == "canvas_dress":
+		# 一体式自制连衣裙自动卸下独立短裤/百褶裙覆盖层，确保整条定制裙摆完整呈现!
+		equipped["bottom"] = ""
+		equipped_variant["bottom"] = 0
+	worn_design[target_slot] = design_id
+	return {"ok": true, "slot": target_slot, "garment_id": g, "design_id": design_id}
 
 
 func clear_design_references(design_id: String) -> int:
@@ -183,24 +201,35 @@ func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Di
 		var gid := String(equipped.get(slot, ""))
 		var dv := clampi(int(equipped_variant.get(slot, 0)), 0, Maker.DYES.size() - 1)
 		var arr: Array = Wardrobe.SLOTS.get(slot, []) as Array
-		var lookup_id := "" if (slot == "outfit" and gid == "base_daily") else maker_id_for_garment(gid)
+		var lookup_id := "" if ((slot == "outfit" and gid == "base_daily") or (slot == "shoes" and gid == "shoes_boots")) else maker_id_for_garment(gid)
 		var idx := arr.find(lookup_id)
 		if idx >= 0:
 			r[slot] = idx
 		var dk := _primary_dye_key(slot)
 		if not dk.is_empty():
 			r[dk] = dv
-	# Layer custom pixel design directly onto outfit chest via native Ink `styles[id].pixels`!
-	var did := String(worn_design.get("outfit", ""))
-	if not did.is_empty() and designs_mod != null and designs_mod.has_method("get_slot_by_id"):
-		var dslot: Dictionary = designs_mod.call("get_slot_by_id", did) as Dictionary
-		if not dslot.is_empty():
-			var out_id := Wardrobe.item(r, "outfit")
-			var px_map := _build_chest_pixel_overlay(dslot, out_id == "canvas_dress")
-			if not px_map.is_empty():
-				var st: Dictionary = (styles.get(out_id, {}) as Dictionary).duplicate(true)
-				st["pixels"] = px_map
-				styles[out_id] = st
+	# Layer custom pixel design across ALL 7 poses + moving sleeves via 360° cylindrical UV surface projection!
+	if designs_mod != null and designs_mod.has_method("get_slot_by_id"):
+		for ugc_slot in ["outfit", "hat"]:
+			var did := String(worn_design.get(ugc_slot, ""))
+			if did.is_empty():
+				continue
+			var dslot: Dictionary = designs_mod.call("get_slot_by_id", did) as Dictionary
+			if dslot.is_empty():
+				continue
+			var item_id := Wardrobe.item(r, ugc_slot)
+			if item_id.is_empty():
+				continue
+			var kind_s := "p32" if String(dslot.get("kind", "s16")) == "p32" else "s16"
+			var px_s := String(dslot.get("px", "")).to_lower()
+			if px_s.length() == (1024 if kind_s == "p32" else 256):
+				var ugc_payload := {"kind": kind_s, "px": px_s}
+				var st: Dictionary = (styles.get(item_id, {}) as Dictionary).duplicate(true)
+				st["ugc"] = ugc_payload
+				var baked_px := Clothes.bake_ugc_pixel_map(r, ugc_slot, ugc_payload, Maker._palette(r))
+				if not baked_px.is_empty():
+					st["pixels"] = baked_px
+				styles[item_id] = st
 	return r
 
 
@@ -307,7 +336,7 @@ static func bake_live_player_record(
 				pack = {"spec": spec, "images": images}
 	if pack.is_empty():
 		return {}
-	var reg_res: Dictionary = reg.register_custom_from_images(pack["spec"], pack["images"], false, false, false)
+	var reg_res: Dictionary = reg.register_custom_from_images(pack["spec"], pack["images"], false, false, false, pack.get("parts", {}) as Dictionary if pack.get("parts") is Dictionary else {})
 	if not bool(reg_res.get("ok", false)):
 		return {}
 	return reg.get_character_record(char_id, true)
@@ -393,3 +422,11 @@ func from_dict(d: Dictionary) -> void:
 			if VALID_SLOTS.has(String(sk)) and not ds.is_empty():
 				worn_design[String(sk)] = ds
 	bootstrapped = bool(d.get("bootstrapped", not owned.is_empty()))
+	# Seamless forward migration for existing v5..v8 saves predating the independent "shoes" slot
+	if bootstrapped:
+		for sg in ["shoes_boots", "shoes_canvas", "shoes_barefoot"]:
+			if not owns_any_variant(sg):
+				grant_garment(sg, 0)
+		if String(equipped.get("shoes", "")).is_empty():
+			equipped["shoes"] = "shoes_boots"
+			equipped_variant["shoes"] = 0

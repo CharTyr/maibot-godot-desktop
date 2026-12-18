@@ -25,6 +25,8 @@ class Layer:
 	func target(p: Vector2i) -> String:
 		if base.get_pixelv(p).a == 0:
 			return ""
+		if part in ["eye", "front_hair", "back_hair"]:
+			return part
 		if not part.is_empty():
 			return "item"
 		if face == null or fringe.get_pixelv(p).a > 0 or face.get_pixelv(p).a == 0:
@@ -90,6 +92,34 @@ static func valid_targets(targets: Variant, pixels: Dictionary, body: bool) -> b
 				return false
 			if part not in (["hair", "face", "eye"] if body else ["item"]):
 				return false
+	return true
+
+
+static func valid_body_layers(layers: Variant, poses: Array) -> bool:
+	if not layers is Dictionary:
+		return false
+	for sub in layers:
+		if not sub is String or sub not in ["eye", "front_hair", "back_hair"] or not layers[sub] is Dictionary:
+			return false
+		var d: Dictionary = layers[sub]
+		for k in d:
+			if k not in ["pixels", "targets", "swaps"]:
+				return false
+		var px: Variant = d.get("pixels", {})
+		if not valid(px, poses):
+			return false
+		if d.has("targets"):
+			var tg: Variant = d["targets"]
+			if not tg is Dictionary:
+				return false
+			for slot in tg:
+				if not px.has(slot) or not tg[slot] is Dictionary:
+					return false
+				for key in tg[slot]:
+					if not px[slot].has(key) or not (tg[slot][key] is String) or tg[slot][key] != sub:
+						return false
+		if d.has("swaps") and not valid_swaps(d["swaps"]):
+			return false
 	return true
 
 

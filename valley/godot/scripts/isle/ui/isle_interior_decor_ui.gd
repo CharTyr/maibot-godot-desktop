@@ -57,6 +57,8 @@ var _active_move_uid: String = ""
 var _cand_x2: int = -1
 var _cand_z2: int = -1
 var _cand_rot: int = 0
+var _rot_pivot_xz: Vector2 = Vector2.ZERO
+var _has_rot_pivot: bool = false
 var _cand_check: Dictionary = {"ok": false, "reason": "", "label": ""}
 var _shake_t: float = 0.0
 var _undo_stack: Array[Dictionary] = []
@@ -75,6 +77,8 @@ var _hidden_drag_uid: String = ""
 var _ghost_node: Node3D = null
 var _ghost_sig: String = ""
 var _ghost_mats: Array[ShaderMaterial] = []
+var _ghost_local_aabb: AABB = AABB()
+var _has_ghost_aabb: bool = false
 
 # Layout hitboxes
 var _tl_rect: Rect2 = Rect2()
@@ -189,6 +193,31 @@ func refresh() -> void:
 	queue_redraw()
 
 
+func begin_place_from_pocket_slot(slot_idx: int) -> bool:
+	## Seamlessly starts indoor placement for a specific pocket furniture slot (called when clicking "选位摆放" indoors).
+	if not is_open or pockets == null or slot_idx < 0:
+		return false
+	var sd := pockets.get_slot(slot_idx)
+	if sd.is_empty():
+		return false
+	var target_iid := String(sd.get("id", ""))
+	var target_var := String(sd.get("variant", ""))
+	_shelf_cat = "all"
+	_shelf_page = 0
+	_rebuild_shelf_entries()
+	for e in _shelf_entries:
+		if String(e.get("source", "")) == "pocket" and int(e.get("source_idx", -1)) == slot_idx:
+			_begin_place_from_entry(e)
+			queue_redraw()
+			return true
+	for e in _shelf_entries:
+		if String(e.get("source", "")) == "pocket" and String(e.get("id", "")) == target_iid and String(e.get("variant", "")) == target_var:
+			_begin_place_from_entry(e)
+			queue_redraw()
+			return true
+	return false
+
+
 func select_shelf_item_for_test(item_id: String, x2: int, z2: int, rot_deg: int = 0) -> bool:
 	## Deterministic helper for live Metal visual verification of Decorate Mode!
 	_rebuild_shelf_entries()
@@ -198,6 +227,7 @@ func select_shelf_item_for_test(item_id: String, x2: int, z2: int, rot_deg: int 
 			_cand_x2 = x2
 			_cand_z2 = z2
 			_cand_rot = posmod(rot_deg, 360)
+			_sync_rot_pivot()
 			_revalidate_candidate()
 			_sync_ghost_transform()
 			queue_redraw()
@@ -354,6 +384,7 @@ func _begin_place_from_entry(entry: Dictionary) -> void:
 			_cand_x2 = 0
 			_cand_z2 = 0
 	_auto_align_wall_yaw()
+	_sync_rot_pivot()
 	_revalidate_candidate()
 	_sync_ghost_transform()
 	ValleyPocketUiTheme.play_sfx("press", self)
@@ -372,10 +403,38 @@ func _begin_move_existing(uid: String) -> void:
 			_cand_x2 = int(it.get("x2", 0))
 			_cand_z2 = int(it.get("z2", 0))
 			_cand_rot = int(it.get("rot", 0))
+			_sync_rot_pivot()
 			_revalidate_candidate()
 			_sync_ghost_transform()
 			ValleyPocketUiTheme.play_sfx("press", self)
 			return
+
+
+func _sync_rot_pivot() -> void:
+	if _active_item_id.is_empty():
+		_has_rot_pivot = false
+		return
+	var fp := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
+	_rot_pivot_xz = Vector2(float(_cand_x2) + float(fp.x) * 0.5, float(_cand_z2) + float(fp.y) * 0.5)
+	_has_rot_pivot = true
+
+
+func _rotate_candidate(delta_deg: int) -> void:
+	if _mode == "none" or _active_item_id.is_empty():
+		return
+	if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) == "wall":
+		ValleyPocketUiTheme.play_sfx("cancel", self)
+		return
+	if not _has_rot_pivot:
+		_sync_rot_pivot()
+	_cand_rot = posmod(_cand_rot + delta_deg, 360)
+	var new_fp := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
+	_cand_x2 = int(roundf(_rot_pivot_xz.x - float(new_fp.x) * 0.5))
+	_cand_z2 = int(roundf(_rot_pivot_xz.y - float(new_fp.y) * 0.5))
+	_revalidate_candidate()
+	_sync_ghost_transform()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
 
 
 func _cancel_selection() -> void:
@@ -383,6 +442,7 @@ func _cancel_selection() -> void:
 	_mode = "none"
 	_active_item_id = ""
 	_active_move_uid = ""
+	_has_rot_pivot = false
 	_clear_ghost()
 
 
@@ -410,18 +470,28 @@ func _sync_ghost_transform() -> void:
 		_apply_preview_alpha_088(_ghost_node)
 		stage.add_child(_ghost_node)
 		_ghost_sig = sig
+		_cache_ghost_local_aabb()
 	_sync_ghost_tint_state(bool(_cand_check.get("ok", false)))
 	var fp := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
 	var pos := IsleRoomLayoutScript.cell_to_world_center(_cand_x2, _cand_z2, fp)
 	var layer := IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db)
+	var is_cabin := (stage.site_id == IsleInteriorStageScript.Cabin.SITE)
+	var scale_indoor := (not is_cabin) and (layer != "rug") and (layer != "wall")
 	if layer == "wall":
 		pos = IsleRoomLayoutScript.compute_wall_world_pos(_cand_x2, _cand_z2, fp, stage.current_spec, _cand_rot)
 	elif layer == "rug":
 		pos.y = 0.025
 	else:
-		pos.y = float(_cand_check.get("surface_y", 0.0)) + 0.01
+		var sy := float(_cand_check.get("surface_y", 0.0))
+		if sy > 0.01 and not is_cabin:
+			sy *= IsleInteriorStageScript.INDOOR_FURN_SCALE
+		pos.y = sy + 0.01
 	_ghost_node.position = pos
 	_ghost_node.rotation_degrees.y = float(_cand_rot)
+	if scale_indoor and not _ghost_node.has_meta("critter_2d_billboard"):
+		_ghost_node.scale = Vector3.ONE * IsleInteriorStageScript.INDOOR_FURN_SCALE
+	else:
+		_ghost_node.scale = Vector3.ONE
 
 
 func _apply_preview_alpha_088(node: Node) -> void:
@@ -466,6 +536,40 @@ func _clear_ghost() -> void:
 		_ghost_node.queue_free()
 	_ghost_node = null
 	_ghost_sig = ""
+	_has_ghost_aabb = false
+	_ghost_local_aabb = AABB()
+
+
+static func _merge_local_mesh_aabb(node: Node, xf: Transform3D, st: Dictionary) -> void:
+	var cur := xf
+	if node is Node3D:
+		cur = xf * (node as Node3D).transform
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		if mi.visible and mi.mesh != null:
+			var ma := mi.mesh.get_aabb()
+			if ma.size.length_squared() > 0.0001:
+				var wa := cur * ma
+				if not bool(st["has"]):
+					st["aabb"] = wa
+					st["has"] = true
+				else:
+					st["aabb"] = (st["aabb"] as AABB).merge(wa)
+	for ch in node.get_children():
+		_merge_local_mesh_aabb(ch, cur, st)
+
+
+func _cache_ghost_local_aabb() -> void:
+	_has_ghost_aabb = false
+	_ghost_local_aabb = AABB()
+	if _ghost_node == null or not is_instance_valid(_ghost_node):
+		return
+	var st := {"has": false, "aabb": AABB()}
+	for ch in _ghost_node.get_children():
+		_merge_local_mesh_aabb(ch, Transform3D.IDENTITY, st)
+	if bool(st["has"]):
+		_ghost_local_aabb = st["aabb"] as AABB
+		_has_ghost_aabb = true
 
 
 func _commit_place_or_move() -> void:
@@ -736,15 +840,33 @@ func _compute_layout() -> void:
 		_cap_stow_r = Rect2(_cap_rot_r.end.x + btn_gap, by, w_stow, bh)
 
 
+func _screen_to_ui(pt: Vector2) -> Vector2:
+	var par := get_parent()
+	while par != null:
+		if par.has_method("screen_to_ui"):
+			return par.call("screen_to_ui", pt) as Vector2
+		par = par.get_parent()
+	return pt
+
+
+func _ui_to_screen(pt: Vector2) -> Vector2:
+	var par := get_parent()
+	while par != null:
+		if par.has_method("ui_to_screen"):
+			return par.call("ui_to_screen", pt) as Vector2
+		par = par.get_parent()
+	return pt
+
+
 func _project_world(wp: Vector3) -> Vector2:
 	if game != null:
 		if game.has_method("_world_to_screen"):
-			return game.call("_world_to_screen", wp) as Vector2
+			return _screen_to_ui(game.call("_world_to_screen", wp) as Vector2)
 		if game.has_method("project_world_to_screen"):
-			return game.call("project_world_to_screen", wp) as Vector2
+			return _screen_to_ui(game.call("project_world_to_screen", wp) as Vector2)
 		var pcam: Camera3D = game.get("pixel_cam") as Camera3D
 		if pcam != null and game.has_method("sub_vp_to_screen"):
-			return game.call("sub_vp_to_screen", pcam.unproject_position(wp)) as Vector2
+			return _screen_to_ui(game.call("sub_vp_to_screen", pcam.unproject_position(wp)) as Vector2)
 	return size * 0.5
 
 
@@ -787,7 +909,7 @@ func _gui_input(event: InputEvent) -> void:
 		if _drag_pending and not _drag_active and (mp - _drag_press_pos).length() >= 8.0:
 			_activate_furniture_drag()
 		if _mode != "none" and (not _point_hits_ui_chrome(mp) or _drag_active) and player_controller != null and player_controller.has_method("raycast_indoor_floor_from_screen"):
-			var hit: Dictionary = player_controller.call("raycast_indoor_floor_from_screen", mp, 0.0) as Dictionary
+			var hit: Dictionary = player_controller.call("raycast_indoor_floor_from_screen", _ui_to_screen(mp), 0.0) as Dictionary
 			if bool(hit.get("ok", false)):
 				var hp := hit["pos"] as Vector3
 				var fp := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
@@ -796,6 +918,7 @@ func _gui_input(event: InputEvent) -> void:
 					_cand_x2 = nc.x
 					_cand_z2 = nc.y
 					_auto_align_wall_yaw()
+					_sync_rot_pivot()
 					_revalidate_candidate()
 					_sync_ghost_transform()
 					queue_redraw()
@@ -835,34 +958,17 @@ func _gui_input(event: InputEvent) -> void:
 			if _shelf_rect.has_point(mp):
 				_shelf_page = maxi(0, _shelf_page - 1); queue_redraw(); accept_event(); return
 			if _mode != "none":
-				if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
-					_cand_rot = posmod(_cand_rot + 90, 360)
-					_revalidate_candidate(); _sync_ghost_transform()
-					ValleyPocketUiTheme.play_sfx("tab", self)
-				else:
-					ValleyPocketUiTheme.play_sfx("cancel", self)
-				queue_redraw(); accept_event(); return
+				_rotate_candidate(90)
+				accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if _shelf_rect.has_point(mp):
 				_shelf_page += 1; queue_redraw(); accept_event(); return
 			if _mode != "none":
-				if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
-					_cand_rot = posmod(_cand_rot - 90, 360)
-					_revalidate_candidate(); _sync_ghost_transform()
-					ValleyPocketUiTheme.play_sfx("tab", self)
-				else:
-					ValleyPocketUiTheme.play_sfx("cancel", self)
-				queue_redraw(); accept_event(); return
+				_rotate_candidate(-90)
+				accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _mode != "none":
-				if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
-					_cand_rot = posmod(_cand_rot + 90, 360)
-					_revalidate_candidate()
-					_sync_ghost_transform()
-					ValleyPocketUiTheme.play_sfx("tab", self)
-				else:
-					ValleyPocketUiTheme.play_sfx("cancel", self)
-				queue_redraw()
+				_rotate_candidate(90)
 				accept_event()
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
@@ -909,13 +1015,7 @@ func _gui_input(event: InputEvent) -> void:
 			if _cap_place_r.has_point(mp):
 				_commit_place_or_move()
 			elif _cap_rot_r.has_point(mp):
-				if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
-					_cand_rot = posmod(_cand_rot + 90, 360)
-					_revalidate_candidate(); _sync_ghost_transform()
-					ValleyPocketUiTheme.play_sfx("tab", self)
-				else:
-					ValleyPocketUiTheme.play_sfx("cancel", self)
-				queue_redraw()
+				_rotate_candidate(90)
 			elif _cap_stow_r.has_point(mp):
 				_commit_stow()
 			accept_event(); return
@@ -940,7 +1040,7 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event(); return
 		# 5. Click inside 3D Room Viewport: place if holding ghost, else pick 3D furniture via ray first!
 		if player_controller != null and player_controller.has_method("raycast_indoor_floor_from_screen"):
-			var hit: Dictionary = player_controller.call("raycast_indoor_floor_from_screen", mp, 0.0) as Dictionary
+			var hit: Dictionary = player_controller.call("raycast_indoor_floor_from_screen", _ui_to_screen(mp), 0.0) as Dictionary
 			if bool(hit.get("ok", false)):
 				var hp := hit["pos"] as Vector3
 				if _mode != "none":
@@ -981,13 +1081,19 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			KEY_R:
 				if _mode != "none":
-					if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
-						_cand_rot = posmod(_cand_rot + 90, 360)
-						_revalidate_candidate(); _sync_ghost_transform()
-						ValleyPocketUiTheme.play_sfx("tab", self)
-					else:
-						ValleyPocketUiTheme.play_sfx("cancel", self)
-					queue_redraw()
+					_rotate_candidate(90)
+					get_viewport().set_input_as_handled()
+			KEY_Z:
+				if (event as InputEventKey).ctrl_pressed or (event as InputEventKey).meta_pressed:
+					_trigger_undo()
+					get_viewport().set_input_as_handled()
+			KEY_Q:
+				if player_controller != null and player_controller.get("camera_rig") != null:
+					player_controller.get("camera_rig").call("step_peek_yaw", -1, true)
+					get_viewport().set_input_as_handled()
+			KEY_E:
+				if player_controller != null and player_controller.get("camera_rig") != null:
+					player_controller.get("camera_rig").call("step_peek_yaw", 1, true)
 					get_viewport().set_input_as_handled()
 			KEY_X, KEY_BACKSPACE:
 				if _mode != "none":
@@ -996,13 +1102,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				if _mode != "none":
 					_commit_place_or_move(); get_viewport().set_input_as_handled()
 			KEY_W, KEY_UP:
-				if _mode != "none": _cand_z2 -= 1; _auto_align_wall_yaw(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none": _cand_z2 -= 1; _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_S, KEY_DOWN:
-				if _mode != "none": _cand_z2 += 1; _auto_align_wall_yaw(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none": _cand_z2 += 1; _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_A, KEY_LEFT:
-				if _mode != "none": _cand_x2 -= 1; _auto_align_wall_yaw(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none": _cand_x2 -= 1; _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_D, KEY_RIGHT:
-				if _mode != "none": _cand_x2 += 1; _auto_align_wall_yaw(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none": _cand_x2 += 1; _auto_align_wall_yaw(); _sync_rot_pivot(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 
 
 func _draw() -> void:
@@ -1129,17 +1235,30 @@ func _draw_3d_placement_overlay(f: Font) -> void:
 		var p1 := _project_world(Vector3(clampf(wc.x + 2.4, -hx, hx), 0.02, wz))
 		draw_line(p0, p1, Color(0.79, 0.73, 0.62, a), 1.0)
 
-	# 2. 2px Mint / Crimson Trapezoidal Footprint Quad
-	var x0 := float(_cand_x2) * 0.5
-	var z0 := float(_cand_z2) * 0.5
-	var x1 := float(_cand_x2 + fp.x) * 0.5
-	var z1 := float(_cand_z2 + fp.y) * 0.5
-	var y_fp := float(_cand_check.get("surface_y", 0.0)) + 0.03
+	# 2. 2px Mint / Crimson Trapezoidal Footprint Quad (wrapping actual rotated 3D mesh bounds) + Front Facing Direction Chevron
+	var sy_raw := float(_cand_check.get("surface_y", 0.0))
+	if sy_raw > 0.01 and stage.site_id != IsleInteriorStageScript.Cabin.SITE:
+		sy_raw *= IsleInteriorStageScript.INDOOR_FURN_SCALE
+	var y_fp := sy_raw + 0.03
+	var r_rad := deg_to_rad(float(_cand_rot))
+	var base_hx := (float(fp.x) * 0.25) if (_cand_rot % 180 == 0) else (float(fp.y) * 0.25)
+	var base_hz := (float(fp.y) * 0.25) if (_cand_rot % 180 == 0) else (float(fp.x) * 0.25)
+	var loc_min_x := -base_hx
+	var loc_max_x := base_hx
+	var loc_min_z := -base_hz
+	var loc_max_z := base_hz
+	if _has_ghost_aabb and _ghost_node != null and is_instance_valid(_ghost_node) and IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
+		var sc_f := _ghost_node.scale.x
+		loc_min_x = minf(loc_min_x, _ghost_local_aabb.position.x * sc_f - 0.05)
+		loc_max_x = maxf(loc_max_x, _ghost_local_aabb.end.x * sc_f + 0.05)
+		loc_min_z = minf(loc_min_z, _ghost_local_aabb.position.z * sc_f - 0.05)
+		loc_max_z = maxf(loc_max_z, _ghost_local_aabb.end.z * sc_f + 0.05)
+	var xf_fp := Transform3D(Basis(Vector3.UP, r_rad), Vector3(wc.x, y_fp, wc.z))
 	var pts := PackedVector2Array([
-		_project_world(Vector3(x0, y_fp, z0)) + shake_v,
-		_project_world(Vector3(x1, y_fp, z0)) + shake_v,
-		_project_world(Vector3(x1, y_fp, z1)) + shake_v,
-		_project_world(Vector3(x0, y_fp, z1)) + shake_v,
+		(_project_world(xf_fp * Vector3(loc_min_x, 0.0, loc_min_z)) + shake_v).round(),
+		(_project_world(xf_fp * Vector3(loc_max_x, 0.0, loc_min_z)) + shake_v).round(),
+		(_project_world(xf_fp * Vector3(loc_max_x, 0.0, loc_max_z)) + shake_v).round(),
+		(_project_world(xf_fp * Vector3(loc_min_x, 0.0, loc_max_z)) + shake_v).round(),
 	])
 	var ok := bool(_cand_check.get("ok", false))
 	var edge_c := M.COL_ON if ok else M.COL_DANGER
@@ -1147,6 +1266,17 @@ func _draw_3d_placement_overlay(f: Font) -> void:
 	draw_colored_polygon(pts, fill_c)
 	for i in range(4):
 		draw_line(pts[i], pts[(i + 1) % 4], edge_c, 2.0)
+	if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
+		var mid_x := (loc_min_x + loc_max_x) * 0.5
+		var tip_w := xf_fp * Vector3(mid_x, 0.0, loc_max_z + 0.26)
+		var base_l := xf_fp * Vector3(mid_x - 0.18, 0.0, loc_max_z + 0.03)
+		var base_r := xf_fp * Vector3(mid_x + 0.18, 0.0, loc_max_z + 0.03)
+		var tri := PackedVector2Array([
+			(_project_world(tip_w) + shake_v).round(),
+			(_project_world(base_r) + shake_v).round(),
+			(_project_world(base_l) + shake_v).round(),
+		])
+		draw_colored_polygon(tri, edge_c)
 
 	# 3. Cozy rounded item name + footprint pill OR red conflict pill above ghost (24px tall, 14px side pad)
 	var top_pt := _project_world(Vector3(wc.x, y_fp + 1.15, wc.z)) + shake_v

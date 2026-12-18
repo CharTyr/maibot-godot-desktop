@@ -273,8 +273,7 @@ func _apply_indoor_daylight_to_toon_mat(mat: ShaderMaterial, is_ghost: bool) -> 
 func _apply_indoor_daylight_to_floor_mat() -> void:
 	if indoor_floor_mat == null:
 		return
-	indoor_floor_mat.set_shader_parameter("room_half_xz", Vector2(_indoor_room_extent.x, _indoor_room_extent.z))
-	indoor_floor_mat.set_shader_parameter("door_x", _indoor_door_x)
+	# The floor mesh owns room_half_xz and door_x. Daylight may still describe the previous room.
 	indoor_floor_mat.set_shader_parameter("indoor_sun_ray", _indoor_sun_ray)
 	indoor_floor_mat.set_shader_parameter("indoor_win_count", _indoor_win_count)
 	indoor_floor_mat.set_shader_parameter("indoor_win_pos_rot", _indoor_win_pos_rot)

@@ -51,7 +51,8 @@ func step_swim(actor: ValleyResidentActor, sea_field: IsleSeaFieldScript, swim_s
 	else:
 		vel_xz = vel_xz.move_toward(Vector2.ZERO, DECEL_RATE * delta)
 
-	var pos := actor.current_anchor_pos
+	var prev_pos := actor.current_anchor_pos
+	var pos := prev_pos
 	var nx := pos.x + vel_xz.x * delta
 	var nz := pos.z + vel_xz.y * delta
 
@@ -68,7 +69,8 @@ func step_swim(actor: ValleyResidentActor, sea_field: IsleSeaFieldScript, swim_s
 	# Only visual sprite Y offset dips gently underwater (Opus §2 invariant).
 	pos.y = IsleTileMapScript.WATER_SURFACE_Y
 	var speed := vel_xz.length()
-	actor.apply_driven_motion(pos, facing_xz, speed, delta)
+	var moved_xz := Vector2(pos.x - prev_pos.x, pos.z - prev_pos.z).length()
+	actor.apply_driven_motion(pos, facing_xz, moved_xz, clampf(speed / maxf(spd_max, 0.01), 0.0, 1.0))
 	var visual_dip := lerpf(-0.58 + sin(bob_phase) * 0.045, -1.08, swim_state.submerge_blend)
 	actor.position = Vector3(pos.x, pos.y + visual_dip, pos.z)
 

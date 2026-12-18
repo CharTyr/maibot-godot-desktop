@@ -3,6 +3,7 @@ class_name IsleInteriorSpecs
 ## Pure static RoomShellBuilder specification & 0.5m-mask generator for MaiValley ACNH 3D interiors.
 ## Scales cleanly across M3 (Tent + 6-Room House), M4 (10 Villager Houses), and M5 (Museum/Tailor/Store).
 
+const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 
 const FLOOR_LAYING_KEYS: Array[String] = ["planks", "chevron", "basket", "stone"]
@@ -51,7 +52,10 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		}
 
 	# Player House (Stages 1..7) — 6 Spacious Enterable Rooms!
-	if site_id == "home:player":
+	if site_id == "home:player" or site_id == Cabin.SITE:
+		if site_id == Cabin.SITE:
+			home_stage = 2
+			unlocked = Cabin.TITLES.keys()
 		var w_m := 13.0
 		var d_m := 9.6
 		var wh_m := 5.7
@@ -66,6 +70,11 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 		if room_id == "main":
 			if home_stage >= 2:
 				w_m = 16.0; d_m = 11.6; wh_m = 6.0; ortho_h = 16.8; cam_zoom = 1.0
+			if site_id == Cabin.SITE:
+				w_m = 26.0
+				d_m = 22.0
+				wh_m = 6.5
+				cam_zoom = 1.0
 			front_wing = {"min_x": -2.2, "max_x": 2.2, "depth_m": 1.4}
 			windows = [
 				{"wall": "back", "offset": -w_m * 0.28, "y": 2.82},
@@ -89,12 +98,20 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			windows = [{"wall": "back", "offset": 0.0, "y": 2.82}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-1.2, d_m * 0.5 - 1.1, 2.4, 1.1), "entry": "north"})
 		elif room_id == "left":
-			w_m = 12.6; d_m = 9.4; wh_m = 5.6; ortho_h = 14.2; cam_zoom = 1.0
+			w_m = 20.0 if site_id == Cabin.SITE else 12.6
+			d_m = 16.0 if site_id == Cabin.SITE else 9.4
+			wh_m = 5.6
+			ortho_h = 14.2
+			cam_zoom = 1.0
 			side_doors["right"] = {"target": "main"}
 			windows = [{"wall": "back", "offset": -2.4, "y": 2.82}, {"wall": "back", "offset": 2.4, "y": 2.82}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(w_m * 0.5 - 1.0, -0.6, 1.0, 2.0), "entry": "west"})
 		elif room_id == "right":
-			w_m = 12.6; d_m = 9.4; wh_m = 5.6; ortho_h = 14.2; cam_zoom = 1.0
+			w_m = 20.0 if site_id == Cabin.SITE else 12.6
+			d_m = 14.0 if site_id == Cabin.SITE else 9.4
+			wh_m = 5.6
+			ortho_h = 14.2
+			cam_zoom = 1.0
 			side_doors["left"] = {"target": "main"}
 			windows = [{"wall": "back", "offset": -2.4, "y": 2.82}, {"wall": "back", "offset": 2.4, "y": 2.82}]
 			links.append({"target_room": "main", "label": "主厅", "rect": Rect2(-w_m * 0.5, -0.6, 1.0, 2.0), "entry": "east"})
@@ -131,6 +148,23 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			spec["side_doors"] = side_doors
 		if floor_pat >= 0 and floor_pat < FLOOR_LAYING_KEYS.size():
 			spec["finishes"] = {"laying": FLOOR_LAYING_KEYS[floor_pat]}
+		if site_id == Cabin.SITE:
+			spec.editable = false
+			spec.title_zh = Cabin.TITLES[room_id]
+			spec.exit_side = "front" if front_exit else "none"
+			if room_id == "main":
+				windows.clear()
+			else:
+				windows[0].offset = -3.1
+				windows[1].offset = 3.1
+			spec.room_doors = []
+			for link in links:
+				var side := "left" if link.rect.get_center().x < 0 else "right"
+				spec.room_doors.append({"side": side, "target": link.target_room})
+				link.label = Cabin.TITLES[link.target_room]
+				var center := RoomShellBuilder.room_door_center(spec, side)
+				link.door_box = AABB(center + Vector3(-1.3, 0, -0.2), Vector3(2.6, 3.7, 2.2))
+				link.rect.position.y = RoomShellBuilder.room_door_foot(spec, side).z - 1.0
 		return spec
 
 	# M5 云锦衣坊 3D Interior (`tailor_shop`, spacious 13.2m x 9.2m x 5.1m)

@@ -1,11 +1,7 @@
 extends RefCounted
 class_name IsleOnboarding
-## Authentic MaiValley Day-1 Camping Arrival state machine using 100% original MaiValley characters.
-## Phases:
-##   checkin -> landed_dock -> pitch_tent -> gather_campfire -> naming_ceremony -> day1_sleep -> active
-## Zero waving animations; player chooses 1 of 4 112x96 islands, hemisphere & look, lands on dock,
-## pitches their own tent, gathers 10 branches + 6 native fruits, names the island around the campfire,
-## sleeps in their tent, and wakes on Day 2 with their Island Phone & relocation bill!
+## New arrivals can explore as soon as the manager hands over supplies.
+## Existing camping saves keep their original ceremony and day-two sequence.
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
@@ -39,6 +35,7 @@ var arrival_date: String = "2026-12-17"
 var native_fruit: String = "fruit_apple"
 var phone_unlocked: bool = false
 var unlocked_apps: Array[String] = []
+var tent_pending: bool = false
 var player_tent_cell: Vector2i = Vector2i(-1, -1)
 var villager_tent_cells: Dictionary = {} # npc_id -> Vector2i
 var relocation_debt_miles: int = RELOCATION_FEE_MILES
@@ -125,6 +122,24 @@ func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p
 	return {"ok": true, "phase": phase}
 
 
+func accept_arrival_supplies(pockets: IslePocketsScript) -> Dictionary:
+	if phase != PHASE_LANDED_DOCK:
+		return {"ok": false, "reason": "wrong_phase"}
+	var supplies := [{"id": "camp_tent_kit"}, {"id": "camp_cot"}, {"id": "camp_lantern"}]
+	if pockets == null or not pockets.can_replace_items({}, supplies):
+		return {"ok": false, "reason": "pocket_full"}
+	for item in supplies:
+		var added := pockets.add_item(String(item["id"]), 1)
+		if not bool(added.get("ok", false)):
+			return added
+	relocation_paid = true
+	relocation_debt_miles = 0
+	relocation_debt_bells = 0
+	tent_pending = true
+	_start_free_play()
+	return {"ok": true, "phase": phase}
+
+
 func finish_plaza_briefing(pockets: IslePocketsScript, tile_map: IsleTileMapScript) -> Dictionary:
 	if phase != PHASE_LANDED_DOCK:
 		return {"ok": false, "reason": "wrong_phase"}
@@ -190,23 +205,26 @@ static func can_pitch_tent_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> 
 
 
 func pitch_player_tent(tile_map: IsleTileMapScript, pockets: IslePocketsScript, nook_miles: IsleNookMilesScript, cx: int, cz: int) -> Dictionary:
-	if phase != PHASE_PITCH_TENT:
+	if not (phase == PHASE_PITCH_TENT or (phase == PHASE_ACTIVE and tent_pending)):
 		return {"ok": false, "reason": "wrong_phase"}
 	if not can_pitch_tent_at(tile_map, cx, cz):
 		return {"ok": false, "reason": "invalid_tent_spot"}
+	if tent_pending and pockets == null:
+		return {"ok": false, "reason": "missing_tent_kit"}
 	if pockets != null:
 		if pockets.count_item("camp_tent_kit") < 1:
 			return {"ok": false, "reason": "missing_tent_kit"}
-		if not pockets.can_replace_items({"camp_tent_kit": 1}, [{"id": "camp_cot", "qty": 1}, {"id": "camp_lantern", "qty": 1}]):
+		if not tent_pending and not pockets.can_replace_items({"camp_tent_kit": 1}, [{"id": "camp_cot", "qty": 1}, {"id": "camp_lantern", "qty": 1}]):
 			return {"ok": false, "reason": "pocket_full_for_gifts"}
 		var cr := pockets.consume_items({"camp_tent_kit": 1})
 		if not bool(cr.get("ok", false)):
 			return cr
-		var g1 := pockets.add_item("camp_cot", 1)
-		var g2 := pockets.add_item("camp_lantern", 1)
-		if not bool(g1.get("ok", false)) or not bool(g2.get("ok", false)):
-			return {"ok": false, "reason": "gift_add_failed"}
-	tile_map.add_placement({
+		if not tent_pending:
+			var g1 := pockets.add_item("camp_cot", 1)
+			var g2 := pockets.add_item("camp_lantern", 1)
+			if not bool(g1.get("ok", false)) or not bool(g2.get("ok", false)):
+				return {"ok": false, "reason": "gift_add_failed"}
+	if not tile_map.add_placement({
 		"id": "player_tent",
 		"kind": "player_tent",
 		"cx": cx,
@@ -214,11 +232,15 @@ func pitch_player_tent(tile_map: IsleTileMapScript, pockets: IslePocketsScript, 
 		"w": 3,
 		"h": 3,
 		"blocking": true,
-	})
+	}):
+		return {"ok": false, "reason": "tent_placement_failed"}
 	player_tent_cell = Vector2i(cx, cz)
 	if nook_miles != null:
 		nook_miles.record_stat("tent_pitched", 1)
-	phase = PHASE_GATHER_CAMPFIRE
+	if tent_pending:
+		tent_pending = false
+	else:
+		phase = PHASE_GATHER_CAMPFIRE
 	return {"ok": true, "phase": phase, "cell": player_tent_cell}
 
 
@@ -260,14 +282,18 @@ func complete_naming_ceremony(chosen_name: String, nook_miles: IsleNookMilesScri
 	return {"ok": true, "phase": phase, "island_name": island_name}
 
 
+func _start_free_play() -> void:
+	phone_unlocked = true
+	unlocked_apps = ["camera", "nook_miles", "critterpedia", "diy", "designs", "map", "passport", "neighbors", "rescue"]
+	phase = PHASE_ACTIVE
+
+
 func wake_up_day2(wallet: IsleWalletScript) -> Dictionary:
 	if phase != PHASE_DAY1_SLEEP:
 		return {"ok": false, "reason": "wrong_phase"}
-	phone_unlocked = true
-	unlocked_apps = ["camera", "nook_miles", "critterpedia", "diy", "designs", "map", "passport", "neighbors", "rescue"]
+	_start_free_play()
 	if wallet != null and wallet.miles == 0:
 		wallet.add_miles(500) # Welcome bonus miles so player immediately sees Island Miles balance
-	phase = PHASE_ACTIVE
 	return {
 		"ok": true,
 		"phase": phase,
@@ -293,7 +319,7 @@ func is_app_unlocked(app_id: String) -> bool:
 func get_current_objective_hint(pockets: IslePocketsScript) -> String:
 	match phase:
 		PHASE_CHECKIN: return "办理登岛登机手续"
-		PHASE_LANDED_DOCK: return "沿栈道前往广场与麦叔会合"
+		PHASE_LANDED_DOCK: return "领取露营物资"
 		PHASE_PITCH_TENT: return "挑选草坪空地搭起露营帐篷"
 		PHASE_GATHER_CAMPFIRE:
 			var p := get_campfire_gather_progress(pockets)
@@ -324,6 +350,7 @@ func to_dict() -> Dictionary:
 		"native_fruit": native_fruit,
 		"phone_unlocked": phone_unlocked,
 		"unlocked_apps": unlocked_apps.duplicate(),
+		"tent_pending": tent_pending,
 		"player_tent_cell": [player_tent_cell.x, player_tent_cell.y],
 		"villager_tent_cells": vt,
 		"relocation_debt_miles": relocation_debt_miles,
@@ -378,6 +405,7 @@ func from_dict(d: Dictionary) -> void:
 	unlocked_apps.clear()
 	for a in (d.get("unlocked_apps", []) as Array):
 		unlocked_apps.append(String(a))
+	tent_pending = bool(d.get("tent_pending", false))
 	var pt := d.get("player_tent_cell", [-1, -1]) as Array
 	if pt.size() >= 2:
 		player_tent_cell = Vector2i(int(pt[0]), int(pt[1]))
@@ -403,7 +431,10 @@ func validate_state() -> Array[String]:
 		errs.append("invalid_onboarding_hemisphere")
 	if phase != PHASE_CHECKIN and (player_name.strip_edges().is_empty() or island_name.strip_edges().is_empty()):
 		errs.append("empty_names_after_checkin")
-	if phase in [PHASE_GATHER_CAMPFIRE, PHASE_NAMING_CEREMONY, PHASE_DAY1_SLEEP, PHASE_ACTIVE]:
+	if tent_pending:
+		if phase != PHASE_ACTIVE or player_tent_cell != Vector2i(-1, -1):
+			errs.append("inconsistent_pending_tent")
+	elif phase in [PHASE_GATHER_CAMPFIRE, PHASE_NAMING_CEREMONY, PHASE_DAY1_SLEEP, PHASE_ACTIVE]:
 		if player_tent_cell.x < 0 or player_tent_cell.y < 0 or player_tent_cell.x > IsleTileMapScript.WIDTH - 3 or player_tent_cell.y > IsleTileMapScript.HEIGHT - 4:
 			errs.append("invalid_player_tent_cell_after_pitch")
 	if phase == PHASE_ACTIVE and not phone_unlocked:

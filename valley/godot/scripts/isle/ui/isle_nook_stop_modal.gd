@@ -85,7 +85,9 @@ func open_modal(initial_tab: String = "abd") -> void:
 	_miles_page = 0
 	_shop_page = 0
 	_kstate.reset(self)
-	if nook_stop != null and not nook_stop.daily_specials.is_empty() and _selected_shop_id.is_empty():
+	if residents != null and residents.manager_only:
+		_selected_shop_id = "" if residents.cabin.known.is_empty() else residents.cabin.known.front()
+	elif nook_stop != null and not nook_stop.daily_specials.is_empty() and _selected_shop_id.is_empty():
 		_selected_shop_id = nook_stop.daily_specials[0]
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
@@ -117,8 +119,14 @@ func _visible_miles_offers() -> Array[Dictionary]:
 	return out
 
 
+var residents: Variant
+
+
 func _shopping_pool() -> Array[String]:
 	var pool: Array[String] = []
+	if residents != null and residents.manager_only:
+		pool.assign(residents.cabin.known)
+		return pool
 	if nook_stop == null:
 		return pool
 	for sid in nook_stop.daily_specials:
@@ -540,7 +548,16 @@ func _draw() -> void:
 		var per_s := (4 if _is_compact else 5) * (2 if _is_compact else 3)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _shop_page, maxi(1, int(ceil(float(pool.size()) / float(per_s)))), _is_compact, _kstate)
 		var pill_r := Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0)
-		M.draw_badge_pill(self, pill_r, "mail", "%d / 5" % rem_ord)
+		var in_stock := false
+		var available := wallet.pocket_bells
+		if residents != null and residents.manager_only:
+			var cabin: Variant = residents.cabin
+			in_stock = not cabin.catalog_uid(_selected_shop_id).is_empty()
+			rem_ord = cabin.boat_free()
+			available += wallet.abd_bells
+			M.draw_badge_pill(self, pill_r, "mail", "暂无记录" if pool.is_empty() else ("现货" if in_stock else "明早送达"))
+		else:
+			M.draw_badge_pill(self, pill_r, "mail", "%d / 5" % rem_ord)
 		var sel_p := int(db.get_item(_selected_shop_id).get("buy_price", 0)) if not _selected_shop_id.is_empty() else 0
-		var can_ord := rem_ord > 0 and sel_p > 0 and wallet.pocket_bells >= sel_p
-		M.draw_icon_keycap(self, _cta_rect, "package", "订购" if rem_ord > 0 else "已满", "coral" if can_ord else "locked", can_ord and _kstate.is_pressed("cta"), can_ord and _kstate.is_hovered("cta"))
+		var can_ord := (in_stock or rem_ord > 0) and sel_p > 0 and available >= sel_p
+		M.draw_icon_keycap(self, _cta_rect, "package", "购买" if in_stock else ("订购" if rem_ord > 0 else "已满"), "coral" if can_ord else "locked", can_ord and _kstate.is_pressed("cta"), can_ord and _kstate.is_hovered("cta"))

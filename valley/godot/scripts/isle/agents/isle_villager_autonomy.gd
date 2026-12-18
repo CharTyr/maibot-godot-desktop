@@ -12,6 +12,7 @@ class_name IsleVillagerAutonomy
 ##       * Friendly Proximity Wave to Clover (2.8m, 45s CD) + Peer Social Encounters (2.6m, 35s pair CD)
 ##       * Periodic Contextual 3D Stepped Wish Cloud Daydreams (~30s idle cadence: wish:lamp/soup/seat/star/fish/flower/fire)
 
+const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleTileNavScript = preload("res://scripts/isle/world/isle_tile_nav.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
@@ -131,7 +132,7 @@ func _release_seat_booking_for(cid: String, stand_actor: bool = false, world_pro
 
 
 func is_furniture_occupied(pid: String) -> bool:
-	return _occupied_seats.has(pid)
+	return _occupied_seats.has(pid) or (is_instance_valid(_bound_player) and _bound_player.occupied_socket_uid.begins_with(pid + ":"))
 
 
 func evict_seat(pid: String, world_props: Variant = null, tile_map: IsleTileMapScript = null) -> bool:
@@ -369,7 +370,7 @@ func _find_nearby_outdoor_seat(
 	var cands: Array[Dictionary] = []
 	for pid_k in tile_map.placements.keys():
 		var pid := String(pid_k)
-		if _occupied_seats.has(pid):
+		if is_furniture_occupied(pid):
 			continue
 		var entry := tile_map.placements[pid] as Dictionary
 		if not _is_outdoor_seat_placement(entry, db_ref):
@@ -404,13 +405,12 @@ func _find_nearby_outdoor_seat(
 				break
 		if best_stand_c.x < 0:
 			continue
-		var sy := tile_map.cell_surface_y(cx, cz)
+		var seat := Seating.outdoor(db_ref, _bound_catalog, tile_map, entry, actor_pos)
 		cands.append({
 			"pid": pid,
 			"stand_cell": best_stand_c,
 			"stand_pos": tile_map.cell_center_world(best_stand_c.x, best_stand_c.y),
-			"seat_pos": Vector3(sx, sy + 0.56, sz),
-			"facing_deg": float(rot_d),
+			"seat": seat,
 			"dist": dist,
 		})
 	if cands.is_empty():
@@ -469,9 +469,8 @@ func _plan_for_hour(cid: String, day_key: int, clock_hour: int, world_seed: int,
 		"path_idx": 0,
 		"path_dirty": true,
 		"seat_pid": "",
-		"seat_pos": Vector3.ZERO,
+		"seat": {},
 		"seat_stand_pos": Vector3.ZERO,
-		"seat_facing_deg": 0.0,
 		"seat_timer": 0.0,
 		"seat_prop": "",
 		"social_timer": 0.0,
@@ -503,9 +502,8 @@ func _assign_next_goal(
 			_villager_seat[cid] = spid
 			p["mode"] = "walk_to_seat"
 			p["seat_pid"] = spid
-			p["seat_pos"] = seat_pick["seat_pos"]
+			p["seat"] = seat_pick["seat"]
 			p["seat_stand_pos"] = seat_pick["stand_pos"]
-			p["seat_facing_deg"] = float(seat_pick["facing_deg"])
 			p["target_cell"] = seat_pick["stand_cell"]
 			p["path_wps"] = seat_pick["path_wps"]
 			p["path_idx"] = 0
@@ -552,6 +550,20 @@ func _decrement_cooldowns(delta: float) -> void:
 			_pair_social_cds.erase(pk)
 		else:
 			_pair_social_cds[pk] = rem_p
+
+
+func pause_for_conversation(cid: String, actor: ValleyResidentActor, speaker: ValleyResidentActor) -> void:
+	if get_owner(cid) != "autonomy" or not plans.has(cid) or not is_instance_valid(actor):
+		return
+	var plan: Dictionary = plans[cid]
+	if plan.get("mode") not in ["walk", "idle", "social"]:
+		return
+	actor.end_driven_control()
+	actor.face_towards_world_pos(speaker.current_anchor_pos, 4.0)
+	plan.mode = "social"
+	plan.social_timer = 12.0
+	plan.wish_timer = maxf(14.0, plan.get("wish_timer", 0.0))
+	_greet_cds[cid] = 45.0
 
 
 func tick(
@@ -693,7 +705,7 @@ func tick(
 					var step := minf(dist, spd * delta)
 					var next_p := Vector3(actor.current_anchor_pos.x + dir.x * step, 0.0, actor.current_anchor_pos.z + dir.y * step)
 					next_p.y = tile_map.world_surface_y(next_p.x, next_p.z)
-					actor.apply_driven_motion(next_p, dir, step / maxf(delta, 0.001), delta)
+					actor.apply_driven_motion(next_p, dir, step, 0.0)
 					active_social_actors.append({"cid": cid, "actor": actor, "p": p})
 					plans[cid] = p
 					continue
@@ -704,20 +716,8 @@ func tick(
 			if pidx >= wps.size():
 				actor.end_driven_control()
 				if mode == "walk_to_seat":
-					var seat_pos := p.get("seat_pos", actor.current_anchor_pos) as Vector3
-					var stand_pos := p.get("seat_stand_pos", actor.current_anchor_pos) as Vector3
-					var f_deg := float(p.get("seat_facing_deg", 0.0))
-					var spid := String(p.get("seat_pid", ""))
 					actor.unequip_handheld_prop(false)
-					actor.sit_at_socket({
-						"anchor_pos": seat_pos,
-						"socket_uid": spid,
-						"seat_node": null,
-						"facing_deg": f_deg,
-						"torso_z_bias": 0.0,
-						"leg_z_advance": 0.12,
-						"stand_front_pos": stand_pos,
-					}, false)
+					actor.sit_at_socket(p.seat, false)
 					var srng := IsleRngScript.for_stream(world_seed, "seat_%s_%d" % [cid, int(p.get("replan_seq", 0))], day_key)
 					var cozy_p := COZY_SEAT_PROPS[srng.randi_range(0, COZY_SEAT_PROPS.size() - 1)]
 					if _bound_catalog != null:

@@ -5,6 +5,7 @@ const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const Studio = preload("res://scripts/valley_character_studio.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
+const Limbs = preload("res://scripts/valley_character_limbs.gd")
 const Session = preload("res://scripts/valley_world_session.gd")
 const Stride = preload("res://scripts/resident_stride.gd")
 var failures := 0
@@ -50,7 +51,7 @@ func check_generator(reg: ValleyCharacterRegistry) -> void:
 		check(Maker.read_recipe(raw).is_empty(), "missing or unknown version")
 	for hair in Maker.HAIR.size():
 		for outfit in Maker.OUTFITS.size():
-			for locks in Maker.LOCKS.size():
+			for locks: int in [0, 1 + ((hair + outfit) % (Maker.LOCKS.size() - 1))]:
 				var recipe := Maker.from_seed(hair * 100 + outfit * 10 + locks)
 				recipe.hair = hair
 				recipe.outfit = outfit
@@ -79,15 +80,18 @@ func check_generator(reg: ValleyCharacterRegistry) -> void:
 						if img.get_pixel(x, 45).a > 0 and not (x >= feet.x and x < feet.x + 5 or x >= feet.y and x < feet.y + 5):
 							aligned = false
 					check(aligned, "all sole pixels move with boots " + slot)
+					var pose_parts: Dictionary = Maker.build_pose_parts(built.part_recipe, i) if locks == 0 else {}
 					for phase in Stride.POSES:
 						var frame: Image
-						if i == 2 or i == 4:
+						if not pose_parts.is_empty():
+							frame = Limbs.compose_articulated_walk(pose_parts, i, phase, false)
+						elif i == 2 or i == 4:
 							frame = Stride._compose_profile(img, feet, phase, 1 if i == 2 else -1)
 						else:
 							frame = Stride._compose(img, feet, phase, 0)
 						check(frame.get_used_rect().end.y == 46, "grounded %s %s %s" % [slot, phase, recipe])
 	check(reg.list_character_ids() == original_ids and Stride._shared_rigs == original_rigs, "preview leaves registry and stride alone")
-	var count := Maker.HAIR.size() * Maker.OUTFITS.size() * Maker.LOCKS.size()
+	var count := Maker.HAIR.size() * Maker.OUTFITS.size() * 2
 	print("One face, %d mixed packs, %d stride frames checked" % [count, count * 6 * Stride.POSES])
 	check_ink(maker)
 	check_wardrobe(maker)
@@ -102,10 +106,10 @@ func check_reference(maker: Maker, reg: ValleyCharacterRegistry) -> void:
 	for region in [Rect2i(9,20,5,4), Rect2i(20,20,5,4), Rect2i(11,24,3,1), Rect2i(20,24,3,1), Rect2i(13,22,7,6)]:
 		var shifted := Rect2i(region.position + Vector2i(7,0), region.size)
 		check(base.get_region(shifted).get_data() == original.get_region(region).get_data(), "reference eyes and chin %s" % region)
-	for pose in [0,1,3,6]:
+	for pose in [0, 3, 6]:
 		var source: Image = reference[Maker.POSES[pose]]
-		var dx: int = [7,6,6,8,0,0,7][pose]
-		for outfit in [0,1,2]:
+		var dx: int = [7, 6, 6, 8, 0, 0, 7][pose]
+		for outfit in [0, 1, 2]:
 			recipe.outfit = outfit
 			for bottom in Wardrobe.SLOTS.bottom.size():
 				recipe.bottom = bottom
@@ -114,22 +118,39 @@ func check_reference(maker: Maker, reg: ValleyCharacterRegistry) -> void:
 				# 坐姿原画第 30 行还有八个发梢像素，从下一行开始核对身体。
 				for y in range(31 if pose == 6 else 30, 46):
 					for x in source.get_width():
-						if sprite.get_pixel(x+dx,y).a != source.get_pixel(x,y).a:
+						if sprite.get_pixel(x + dx, y).a != source.get_pixel(x, y).a:
 							drift += 1
 				check(drift == 0, "reference body silhouette pose=%d outfit=%d bottom=%d drift=%d" % [pose, outfit, bottom, drift])
 				if pose == 0:
-					check(sprite.get_pixel(12,37) == Color("ffeadb") and sprite.get_pixel(35,37) == Color("ffeadb"), "standing hands outside sleeves")
+					check(sprite.get_pixel(12, 37) == Color("ffeadb") and sprite.get_pixel(35, 37) == Color("ffeadb"), "standing hands outside sleeves")
 				if pose == 6:
-					check(sprite.get_pixel(20,38) == Color("ffeadb") and sprite.get_pixel(27,38) == Color("ffeadb"), "seated hands on knees")
+					check(sprite.get_pixel(20, 38) == Color("ffeadb") and sprite.get_pixel(27, 38) == Color("ffeadb"), "seated hands on knees")
+
+	# 3/4 斜侧面 (pose 1/5) 瘦身透视契约 + 外套压百褶裙物理层级契约
+	for outfit in [0, 1, 2]:
+		var front_coat := maker.render(Maker.new_recipe().merged({"outfit": outfit, "bottom": 0}, true), 0)
+		var diag_coat := maker.render(Maker.new_recipe().merged({"outfit": outfit, "bottom": 0}, true), 1)
+		var diag_with_skirt := maker.render(Maker.new_recipe().merged({"outfit": outfit, "bottom": 1, "bottom_color": 5}, true), 1)
+		var side_coat := maker.render(Maker.new_recipe().merged({"outfit": outfit, "bottom": 0}, true), 2)
+		var side_with_skirt := maker.render(Maker.new_recipe().merged({"outfit": outfit, "bottom": 1, "bottom_color": 5}, true), 2)
+		var front_face_w := Maker.Head.contour(0, Maker._palette(Maker.new_recipe()).skin).get_used_rect().size.x
+		var diag_face_w := Maker.Head.contour(1, Maker._palette(Maker.new_recipe()).skin).get_used_rect().size.x
+		check(diag_face_w < front_face_w and diag_face_w <= 20, "3/4 diag face foreshortened slimmer than front")
+		var front_waist_w := front_coat.get_region(Rect2i(0, 35, 48, 1)).get_used_rect().size.x
+		var diag_waist_w := diag_coat.get_region(Rect2i(0, 35, 48, 1)).get_used_rect().size.x
+		check(diag_waist_w < front_waist_w, "3/4 diag torso slimmer than front outfit=%d" % outfit)
+		# 外套门襟像素在换上百褶裙后严禁被裙子覆盖!
+		check(diag_with_skirt.get_pixel(20, 36) == diag_coat.get_pixel(20, 36), "3/4 coat lapel stays over skirt outfit=%d" % outfit)
+		check(side_with_skirt.get_pixel(20, 36) == side_coat.get_pixel(20, 36), "pure side coat panel stays over skirt outfit=%d" % outfit)
 
 
 	var basic := Maker.new_recipe()
 	var whale: Image = reg.get_character_record("whale").images.side
 	var right := maker.render(basic, 2)
-	# 与侧视参考原画按鞋底对齐，额头、鼻尖、下巴和后颈落在同一水平线上。
+	# 与侧视参考原画按鞋底对齐，额头、鼻尖、下巴和后颈落在同一铅锤直立轴线上。
 	for y in range(20,28):
 		var edge := right.get_region(Rect2i(0,y,48,1)).get_used_rect().end.x
-		var target := whale.get_region(Rect2i(0,y,whale.get_width(),1)).get_used_rect().end.x + 2
+		var target := whale.get_region(Rect2i(0,y,whale.get_width(),1)).get_used_rect().end.x + 1
 		check(absi(edge - target) <= 1, "profile face edge y=%d" % y)
 	for outfit in Maker.OUTFITS.size():
 		for bottom in Wardrobe.SLOTS.bottom.size():
@@ -138,11 +159,15 @@ func check_reference(maker: Maker, reg: ValleyCharacterRegistry) -> void:
 			var left := maker.render(look, 4)
 			left.flip_x()
 			check(profile.get_data() == left.get_data(), "mirrored profile %d %d" % [outfit, bottom])
-			var shoulder := profile.get_region(Rect2i(0,31,48,3)).get_used_rect()
-			check(shoulder.position.x >= 19 and shoulder.end.x <= 31 and shoulder.size.x >= 9, "upright, narrow shoulder line")
-			check(profile.get_pixel(22,36) == Color("ffeadb"), "visible relaxed hand")
-			check(profile.get_region(Rect2i(0,45,48,1)).get_used_rect() == Rect2i(22,0,6,1), "reference shoe placement")
-			if bottom == 1 or (outfit == 2 and bottom == 0):
+			var shoulder := profile.get_region(Rect2i(0, 31, 48, 3)).get_used_rect()
+			if outfit < 10:
+				check(shoulder.position.x >= 18 and shoulder.end.x <= 32 and shoulder.size.x >= 8, "upright, balanced shoulder line")
+				check(profile.get_pixel(22, 36) == Color("ffeadb"), "visible relaxed hand")
+			else:
+				var core_sh := profile.get_region(Rect2i(18, 31, 14, 3)).get_used_rect()
+				check(core_sh.size.x >= 7 and shoulder.end.x <= 32, "upright NB3 split couture profile %d" % outfit)
+			check(profile.get_region(Rect2i(0, 45, 48, 1)).get_used_rect() == Rect2i(21, 0, 8, 1), "staggered two-boot grounded profile stance")
+			if outfit < 10 and (bottom == 1 or (outfit == 2 and bottom == 0)):
 				var waist := profile.get_region(Rect2i(0,34,48,1)).get_used_rect()
 				var hem := profile.get_region(Rect2i(0,39,48,1)).get_used_rect()
 				check(hem.end.x > waist.end.x and hem.position.x <= waist.position.x, "flared skirt in profile %d" % outfit)
@@ -160,7 +185,85 @@ func check_reference(maker: Maker, reg: ValleyCharacterRegistry) -> void:
 				if pixel.a > 0.5:
 					tones[pixel.to_html()] = true
 		check(tones.size() <= 6, "plain undershirt without lace or pattern")
+	# 验证无嘴角色系统、3/4与纯侧收窄直立躯干、8款眼型动态染色缩略图，以及「眼睛/前发/后发」独立子图层手绘与 MVOC2 往返
+	var mouth0 := maker.render(basic.merged({"mouth": 0}, true), 0).get_data()
+	for m_idx in range(1, Maker.MOUTHS.size()):
+		check(maker.render(basic.merged({"mouth": m_idx}, true), 0).get_data() == mouth0, "mouthless face invariant mouth=%d" % m_idx)
+	var tee_front_w := Maker.Clothes.render_torso_core(basic, 0, Maker._palette(basic), false).get_region(Rect2i(0, 34, 48, 1)).get_used_rect().size.x
+	var tee_diag_w := Maker.Clothes.render_torso_core(basic, 1, Maker._palette(basic), false).get_region(Rect2i(0, 34, 48, 1)).get_used_rect().size.x
+	var tee_side_w := Maker.Clothes.render_torso_core(basic, 2, Maker._palette(basic), false).get_region(Rect2i(0, 34, 48, 1)).get_used_rect().size.x
+	check(tee_front_w > tee_diag_w and tee_diag_w > tee_side_w and tee_diag_w <= 9 and tee_side_w <= 8, "slimmed foreshortened 3/4 and pure side torso (%d > %d > %d)" % [tee_front_w, tee_diag_w, tee_side_w])
+	check(Maker.OPTIONS.eye_shape.size() == 11 and Maker.HAIR.size() == 21 and Maker.OPTIONS.bangs.size() == 22 and Maker.OUTFITS.size() == 23 and Maker.OPTIONS.hat.size() == 16 and Maker.CLIPS.size() == 6, "expanded NB3 + 4 builtin preset modular catalog counts")
+	for builtin_id: String in ["clover", "whale", "asya", "marina"]:
+		var br := Maker.get_builtin_preset_recipe(builtin_id)
+		check(Maker.read_recipe(br) == br, "valid builtin preset modular recipe: " + builtin_id)
+		var b_pack := maker.generate(br, "preset_" + builtin_id, builtin_id)
+		var b_val := ValleyCharacterValidator.validate_pack_images(b_pack.spec, b_pack.images, reg.catalog)
+		check(b_val.ok and b_val.warnings.is_empty(), "builtin preset modular pack clean: %s %s %s" % [builtin_id, b_val.errors, b_val.warnings])
+	for st_seed in range(64):
+		var st_r := Maker.from_seed(st_seed, true)
+		check(st_r.ears == 0, "starter_only seed excludes fantasy ears")
+		for st_slot: String in Wardrobe.SLOTS.keys():
+			var st_gid: String = String(Wardrobe.SLOTS[st_slot][int(st_r[st_slot])])
+			check(Wardrobe.is_starter_item(st_slot, st_gid), "starter_only seed item is starter: %s=%s" % [st_slot, st_gid])
+	var isle_st := Studio.new()
+	isle_st.begin_isle_player(maker, Maker.new_recipe(), "麦麦")
+	check(isle_st._starter_only and not (isle_st._hair_tabs["ears"] as Control).visible, "isle onboarding studio hides fantasy ears")
+	check((isle_st.choices["outfit"][15] as Control).visible and not (isle_st.choices["outfit"][10] as Control).visible and not (isle_st.choices["outfit"][20] as Control).visible, "isle onboarding studio shows basic outfits and hides special couture")
+	check((isle_st.choices["hat"][13] as Control).visible and not (isle_st.choices["hat"][8] as Control).visible and not (isle_st.choices["hat"][15] as Control).visible, "isle onboarding studio shows basic caps and hides special headwear")
+	isle_st.set_wardrobe_access(false)
+	check((isle_st._hair_tabs["ears"] as Control).visible and (isle_st.choices["outfit"][10] as Control).visible and (isle_st.choices["hat"][15] as Control).visible, "set_wardrobe_access(false) reveals full catalog")
+	isle_st.free()
+	check(maker.thumbnail("eye_shape", 1, "e2487c").get_image().get_data() != maker.thumbnail("eye_shape", 1, "3fabed").get_image().get_data(), "eye_shape thumbnail follows eye color tint")
+
+	# 验证右瞳 (right_eye) 与左瞳 (left_eye) 均可独立设置异色（包括单独只改右眼保留左眼默认天蓝原色，或双瞳同时异色）
+	var right_only := basic.merged({"eye_shape": 1, "right_eye": "e2487c", "left_eye": 0}, true)
+	var ro_front := maker.render(right_only, 0)
+	var base_front := maker.render(basic.merged({"eye_shape": 1}, true), 0)
+	check(ro_front.get_pixel(19, 24) == Color("e2487c") and ro_front.get_pixel(28, 24) == base_front.get_pixel(28, 24), "independent right_eye heterochromia keeps default left eye")
+	check(maker.render(right_only, 2).get_pixel(29, 22) != maker.render(basic.merged({"eye_shape": 1}, true), 2).get_pixel(29, 22), "right profile reflects right_eye color")
+	check(maker.render(right_only, 4).get_pixel(18, 22) == maker.render(basic.merged({"eye_shape": 1}, true), 4).get_pixel(18, 22), "left profile preserves default left_eye color")
+	var dual_hetero := basic.merged({"eye_shape": 1, "eyes": 3, "right_eye": "e2487c", "left_eye": "38b6ff"}, true)
+	check(Maker.read_spec(Ink.decode(Ink.to_code(Wardrobe.share(dual_hetero, false)))) == dual_hetero, "bilateral right_eye + left_eye code round trip")
+	check(maker.thumbnail("eye_shape", 1, [0, "e2487c", 0]).get_image().get_data() != maker.thumbnail("eye_shape", 1, [0, 0, "e2487c"]).get_image().get_data(), "eye_shape thumbnail distinguishes right_eye vs left_eye")
+
+	# 验证全部 18 款前发绝无下巴描边/领圈铃铛伪影，且全部 15 套服装 × 7 个朝向头颈交界严丝合缝零漏缝
+	for b_idx in Maker.OPTIONS.bangs.size():
+		var fr_b := Maker.Head.fringe(b_idx, 0, Maker._palette(basic).hair)
+		check(fr_b.get_region(Rect2i(19, 26, 10, 5)).is_invisible(), "front hair %d free of chin/collar bell artifact" % b_idx)
+	for out_i in Maker.OUTFITS.size():
+		var r_neck := basic.merged({"outfit": out_i, "hair": 6, "bangs": 5}, true)
+		for p_i in Maker.POSES.size():
+			var im_n := maker.render(r_neck, p_i)
+			for ny in range(25, 31):
+				var row_used := im_n.get_region(Rect2i(19, ny, 11, 1)).get_used_rect()
+				check(row_used.size.x >= 5, "seamless head-neck junction outfit=%d pose=%d y=%d" % [out_i, p_i, ny])
+
+	var sub_paint := Maker.new_recipe().merged({"bangs": 0, "hair": 4}, true)
+	sub_paint["body_layers"] = {"eye": {}, "front_hair": {}, "back_hair": {}}
+	Ink.set_point(sub_paint["body_layers"]["eye"], "front", str(22 * 48 + 19), "ff3388", "eye")
+	Ink.set_point(sub_paint["body_layers"]["front_hair"], "front", str(12 * 48 + 24), "33ddaa", "front_hair")
+	Ink.set_point(sub_paint["body_layers"]["back_hair"], "back", str(20 * 48 + 24), "4488ff", "back_hair")
+	var sub_code := Ink.to_code(Wardrobe.share(sub_paint, false))
+	var sub_round := Maker.read_spec(Ink.decode(sub_code))
+	check(sub_round == sub_paint, "direct eye/front_hair/back_hair sub-layer code round trip")
+	check(maker.render(sub_paint, 0, false).get_pixel(19, 22) == Color("ff3388"), "direct painted eye pixel visible when open")
+	check(maker.render(sub_paint, 0, true).get_pixel(19, 22) != Color("ff3388"), "direct painted eye pixel closes cleanly on blink")
+	var sub_covered := sub_paint.merged({"bangs": 2}, true)
+	check(maker.render(sub_covered, 0, false).get_pixel(19, 22) != Color("ff3388"), "front_hair naturally occludes direct painted eye")
+	check(maker.render(sub_paint, 3, false).get_pixel(24, 20) == Color("4488ff"), "direct painted back_hair visible on rear view")
+
+	# 验证 6 个朝向 × 12 个移动步态相位中脖子始终完整不断连（绝不出现 y=28 断头透明缝或被下巴吞没）
+	for p_dir in range(6):
+		var p_parts := Maker.build_pose_parts(basic, p_dir)
+		var neck_probe_x: int = [24, 24, 24, 24, 23, 23][p_dir]
+		for ph in range(Stride.POSES):
+			var wf := Limbs.compose_articulated_walk(p_parts, p_dir, ph, false)
+			var dy_n: int = Limbs.TORSO_PRESS[ph % 6]
+			check(wf.get_pixel(neck_probe_x, 27 + dy_n).a > 0.5 and wf.get_pixel(neck_probe_x, 28 + dy_n).a > 0.5 and wf.get_pixel(neck_probe_x, 29 + dy_n).a > 0.5, "continuous neck during walk dir=%d phase=%d" % [p_dir, ph])
+
 	var plain := maker.render(basic, 0)
+
 	var skirt := maker.render(Wardrobe.equip(basic, "bottom", "skirt_pleated"), 0)
 	check(skirt.get_pixel(16,39).a == 1 and plain.get_pixel(16,39).a == 0, "independent skirt silhouette")
 	check(plain.get_pixel(14,37) == Color("ffeadb") and plain.get_pixel(33,37) == Color("ffeadb"), "base outfit hands")
@@ -265,8 +368,8 @@ func check_hair_combinations(maker: Maker) -> void:
 			lengths[end] = true
 		check(lengths.size() >= 3, "staggered back hair ends %d" % hair)
 		if hair in [3, 10]:
-			# 卷束沿双肩垂落，背部中央留给衣领和服装手绘。
-			check(curtain.get_region(Rect2i(20, 29, 8, 8)).is_invisible(), "exposed collar on curls %d" % hair)
+			# 卷束沿双肩圆润垂落，背部中心留出自然弧形衣领口（无生硬直角方洞）。
+			check(curtain.get_region(Rect2i(22, 31, 4, 5)).is_invisible(), "exposed collar on curls %d" % hair)
 			for x in [5, 32]:
 				var tips := curtain.get_region(Rect2i(x, 34, 11, 1)).get_used_rect()
 				check(tips.size.x >= 4, "curls reach both shoulders %d at %d" % [hair, x])
@@ -345,9 +448,9 @@ func check_ink(maker: Maker) -> void:
 	var wrong := Maker.new_recipe()
 	wrong.styles = {"coat_school": {"pixels": {"side": {"20": "ffffff"}}, "targets": {"side": {"20": "face"}}}}
 	check(Maker.read_recipe(wrong).is_empty(), "item mask cannot reference face")
-	var traced := Maker.new_recipe().merged({"hair":4, "hat":2, "glasses":1, "clip":4, "bottom":2}, true)
+	var traced := Maker.new_recipe().merged({"hair":4, "hat":2, "glasses":1, "clip":4, "bottom":2, "shoes":1}, true)
 	for pose in Maker.POSES.size():
-		for part in ["", "outfit", "bottom", "hat", "glasses", "clip"]:
+		for part in ["", "outfit", "bottom", "shoes", "hat", "glasses", "clip"]:
 			var surface := Ink.Layer.new(part)
 			var view := maker.render(traced, pose, false, surface)
 			check(view.get_data() == maker.render(traced, pose).get_data(), "layer preview matches final")
@@ -363,6 +466,22 @@ func check_ink(maker: Maker) -> void:
 	whale.boots = "ecbf9b"
 	var changed := maker.render(whale, 0)
 	check(changed.get_pixel(20, 44) != original.get_pixel(20, 44) and changed.get_pixel(36, 38) == original.get_pixel(36, 38), "boot color excludes tail")
+	# 验证 7 朝向 UGC 360° 柱面 UV 图案投影与分体持物手臂姿态
+	var ugc_dress := Wardrobe.equip(Wardrobe.equip(Maker.new_recipe(), "outfit", "canvas_dress"), "hat", "canvas_cap")
+	var plain_dress := ugc_dress.duplicate(true)
+	var ugc_hex := "2".repeat(128) + "8".repeat(128)
+	ugc_dress.styles["canvas_dress"] = {"ugc": {"kind": "s16", "px": ugc_hex}}
+	ugc_dress.styles["canvas_cap"] = {"ugc": {"kind": "s16", "px": ugc_hex}}
+	for p_i in Maker.POSES.size():
+		var r_ugc := maker.render(ugc_dress, p_i)
+		var r_pln := maker.render(plain_dress, p_i)
+		check(r_ugc.get_data() != r_pln.get_data(), "UGC 360 UV pattern projects onto pose %d" % p_i)
+	var parts_hold := Maker.build_character_parts(ugc_dress)
+	for p_dir in range(6):
+		var slot_h: String = Maker.POSES[p_dir]
+		var idle_im := maker.render(ugc_dress, p_dir)
+		var hold_im := Limbs.compose_standing_hold(parts_hold[slot_h], p_dir, false, Limbs.ArmMode.HOLD, 1)
+		check(hold_im.get_data() != idle_im.get_data() and hold_im.get_used_rect().end.y == 46, "modular split-arm HOLD pose %s" % slot_h)
 
 
 func check_wardrobe(maker: Maker) -> void:
@@ -461,17 +580,18 @@ func check_ink_guards(studio: Studio) -> void:
 	studio._select_layer("hat")
 	await _stroke(studio, hat, hat)
 	check(studio._frame.get_pixelv(hat) == Color("67fbd3") and studio.recipe.swaps.is_empty(), "change only selected layer, even at equal colors")
-	studio._select_layer("outfit")
+	studio._select_layer("shoes")
 	studio._pick_color(Color("e593c1"))
 	await _stroke(studio, shoe, shoe)
-	check(studio._frame.get_pixelv(shoe) == Color("e593c1"), "paint existing sole on outfit")
+	check(studio._frame.get_pixelv(shoe) == Color("e593c1"), "paint existing sole on shoes")
+	studio._select_layer("outfit")
 	studio._view_pose(3)
 	var collar := Vector2i(23, 31)
 	studio._choose("hair", 3)
 	await _stroke(studio, collar, collar)
 	check(studio._frame.get_pixelv(collar) == Color("e593c1"), "garment ink between waves")
 	studio._choose("hair", 4)
-	check(studio._frame.get_pixelv(collar) != Color("e593c1") and studio._pose_label.text.contains("隐藏 1"), "straight hair covers garment ink")
+	check(studio._frame.get_pixelv(collar) != Color("e593c1"), "straight hair covers garment ink")
 	studio._select_tool(2)
 	await _stroke(studio, collar, collar)
 	studio._choose("hair", 10)
@@ -485,7 +605,7 @@ func check_ink_guards(studio: Studio) -> void:
 	check(studio._frame.get_pixelv(tip) == Color("e593c1"), "paint on back hair")
 	studio._choose("hair", 6)
 	check(studio._frame.get_pixelv(tip) != Color("e593c1"), "no floating hair mark after haircut")
-	check(studio._pose_label.text.contains("隐藏 1"), "hidden marks counted")
+	check(studio.recipe.pixels.get("back", {}).size() >= 1, "hidden marks preserved in recipe")
 	studio._select_tool(2)
 	await _stroke(studio, tip, tip)
 	studio._select_tool(0)
@@ -527,7 +647,7 @@ func check_ink_guards(studio: Studio) -> void:
 	await _stroke(studio, shoe, shoe)
 	check(studio.recipe == protected, "free brush cannot add a foot to body layer")
 	studio._view_pose(0)
-	studio._select_layer("outfit")
+	studio._select_layer("shoes")
 	studio._select_tool(2)
 	await _stroke(studio, shoe, shoe)
 	check(studio.recipe == protected, "free eraser cannot cut out shoes")

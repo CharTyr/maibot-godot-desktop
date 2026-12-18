@@ -1,32 +1,87 @@
 extends RefCounted
-## 衣物、帽饰和眼镜各自生成透明图层。所有套装共用脚位和领口。
+## 衣物、下装、帽饰和眼镜各自生成透明图层，并与分体四肢 (ValleyCharacterLimbs) 协同工作。
+## 物理层级：分体腿脚/鞋履 -> 下装(裙子/短裤/长裤) -> 上装内搭与开衫外套(外套门襟/背摆/围巾/挎包压住下装) -> 头部(帽饰颅顶自动收发) -> 前景手臂。
+## 同时内置动森式 PRO Design 全角度 360° 连续柱面 UV 图案与衣褶明暗投影器 (project_ugc_surface)。
+
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const Head = preload("res://scripts/valley_character_head.gd")
-const RIG := [Vector3i(18,25,41), Vector3i(20,27,41), Vector3i(22,23,41),
-	Vector3i(18,25,42), Vector3i(20,21,41), Vector3i(16,23,41)]
+const Limbs = preload("res://scripts/valley_character_limbs.gd")
+const NBGarments = preload("res://scripts/valley_character_nb_garments.gd")
+
+const RIG := [
+	Vector3i(18, 25, 41), # 0: front
+	Vector3i(20, 24, 41), # 1: diag (近腿 20..24, 远腿 25..28 紧凑对齐 [20..28] 骨盆!)
+	Vector3i(21, 24, 41), # 2: side (Nano Banana 双靴错位 8px 稳固基底 x=21..28)
+	Vector3i(18, 25, 42), # 3: back
+	Vector3i(19, 22, 41), # 4: side_left (镜像双靴基底 x=19..26)
+	Vector3i(19, 23, 41), # 5: diag_left (镜像斜侧双靴 x=19..27)
+]
+
 const FABRICS := [
-	[0x442b30,0x644327,0x8b6a3b,0xb79050], [0x4f303b,0x824865,0x9c668d,0xcb92af],
-	[0x513627,0x875d43,0xcfae84,0xe1bd90], [0x373755,0x494879,0x6873aa,0x96aadc],
-	[0x715653,0xc9b09c,0xfff4df,0xfffaec],
-	[0x2b3e58,0x3c5c82,0x5882b0,0x94c2e4], [0x2c4846,0x3c6c64,0x5e9d89,0xa8d6b8],
-	[0x6e5b52,0xc4b09c,0xf6ecdc,0xfffaf0], [0x6a4f58,0xb8969e,0xf4e4df,0xfff6f2],
+	[0x442b30, 0x644327, 0x8b6a3b, 0xb79050], [0x4f303b, 0x824865, 0x9c668d, 0xcb92af],
+	[0x513627, 0x875d43, 0xcfae84, 0xe1bd90], [0x373755, 0x494879, 0x6873aa, 0x96aadc],
+	[0x715653, 0xc9b09c, 0xfff4df, 0xfffaec],
+	[0x2b3e58, 0x3c5c82, 0x5882b0, 0x94c2e4], [0x2c4846, 0x3c6c64, 0x5e9d89, 0xa8d6b8],
+	[0x6e5b52, 0xc4b09c, 0xf6ecdc, 0xfffaf0], [0x6a4f58, 0xb8969e, 0xf4e4df, 0xfff6f2],
+	[0x584642, 0x9e8476, 0xe6d4c4, 0xfaf0e6], # 9: canvas_coat (织纹卫衣)
+	[0x2e2648, 0x3c3868, 0x525694, 0x7a84c8], # 10: dress_starcat (星夜猫偶裙 - 星夜靛蓝)
+	[0x4a2e28, 0x9e5030, 0xd87a44, 0xf4a86e], # 11: dress_scholar (暖杏束腰裙 - 暖橘琥珀)
+	[0x483e5c, 0xa8a0c4, 0xe4e0f4, 0xfaf8ff], # 12: dress_dragon (银翼白龙裙 - 霜月银白)
+	[0x2c2a4e, 0x3c3e72, 0x545a9a, 0x7c86cc], # 13: dress_lady (星盘千金裙 - 皇家午夜蓝)
+	[0x262434, 0x38384e, 0x4e506a, 0x6e7290], # 14: dress_maid (夜狐女仆裙 - 墨夜灰蓝)
+	[0x2b3550, 0x3d5582, 0x567ab4, 0x8bb4e6], # 15: tee_stripe (条纹短衫 - 海魂靛蓝)
+	[0x32423a, 0x4a6b5b, 0x6d967f, 0x9ec4ad], # 16: hoodie_casual (连帽卫衣 - 鼠尾草青)
+	[0x4a3228, 0x82563c, 0xb88258, 0xe0ad7e], # 17: vest_shirt (针织背心 - 焦糖驼棕)
+	[0x523032, 0x9c4e4a, 0xd4766a, 0xf4a696], # 18: dress_sundress (棉麻短裙 - 暖杏珊瑚)
+	[0x513627, 0x875d43, 0xcfae84, 0xe1bd90], # 19: coat_clover (四叶草开衫 - 暖米格纹)
+	[0x283054, 0x384a7c, 0x4f6ea8, 0x7ea6dc], # 20: dress_whale_maid (蓝鲸女仆裙 - 深海海军蓝)
+	[0x442b30, 0x644327, 0x8b6a3b, 0xb79050], # 21: coat_asya (旅人围巾衫 - 橄榄猎装)
+	[0x4f303b, 0x7e4e6c, 0x9c668d, 0xcb92af], # 22: coat_marina (紫巾格风衣 - 烟紫围巾)
 ]
 const TRIMS := [
-	[0x402932,0x6c3326,0x9d593a,0xd88f55], [0x41313b,0x70694e,0x96916d,0xb9b089],
-	[0x5a181b,0x81272a,0xa23842,0xa24848], [0x4f4368,0xa59cbc,0xe0daea,0xfff9f1],
-	[0x4b3840,0x756267,0x9c8681,0xc4aaa0],
-	[0x5e4a44,0x9e948c,0xe6e0d6,0xfaf6ee], [0x3d5537,0x688c52,0x9ec46a,0xd8e89e],
-	[0x564642,0x8e7c74,0xc2b0a4,0xe6d8cc], [0x584048,0x946a76,0xd09aa6,0xf2ccd4],
+	[0x402932, 0x6c3326, 0x9d593a, 0xd88f55], [0x41313b, 0x70694e, 0x96916d, 0xb9b089],
+	[0x5a181b, 0x81272a, 0xa23842, 0xa24848], [0x4f4368, 0xa59cbc, 0xe0daea, 0xfff9f1],
+	[0x4b3840, 0x756267, 0x9c8681, 0xc4aaa0],
+	[0x5e4a44, 0x9e948c, 0xe6e0d6, 0xfaf6ee], [0x3d5537, 0x688c52, 0x9ec46a, 0xd8e89e],
+	[0x564642, 0x8e7c74, 0xc2b0a4, 0xe6d8cc], [0x584048, 0x946a76, 0xd09aa6, 0xf2ccd4],
+	[0x4c3c38, 0x826c60, 0xbaa496, 0xe4d4c8], # 9: canvas_coat
+	[0x483c5e, 0xb0a6c8, 0xe8e4f6, 0xfcfaff], # 10: dress_starcat (珍珠荷叶白裙)
+	[0x4e3830, 0xc4aa90, 0xf0e0c8, 0xfff6e8], # 11: dress_scholar (奶油衬衣与裙褶)
+	[0x4e4468, 0x948ab8, 0xc8c0e8, 0xf0ecff], # 12: dress_dragon (冰晶淡紫龙翼/纱褶)
+	[0x524036, 0xc49c64, 0xead4aa, 0xfff6e2], # 13: dress_lady (香槟奶油金边内裙)
+	[0x3c384c, 0xb4b4c8, 0xe6e8f4, 0xfcfdff], # 14: dress_maid (纯白荷叶女仆围裙)
+	[0x5c4b46, 0xb8aca0, 0xf2ece0, 0xfffcf4], # 15: tee_stripe (海魂米白条纹)
+	[0x4e403c, 0x9c8c80, 0xdcd0c2, 0xf8f2e8], # 16: hoodie_casual (燕麦抽绳罗纹)
+	[0x4c4248, 0xa49ca6, 0xe8e6ec, 0xfcfcff], # 17: vest_shirt (牛津白衬衫内搭)
+	[0x524440, 0xa8988e, 0xeee4d8, 0xfffaf2], # 18: dress_sundress (棉麻米白内衬短袖)
+	[0x5a181b, 0x81272a, 0xa23842, 0xc65458], # 19: coat_clover (四叶草百褶红裙与领结)
+	[0x3c445c, 0xb4bed4, 0xe8eef8, 0xfcfdff], # 20: dress_whale_maid (纯白荷叶女仆围裙)
+	[0x4a2c24, 0x8e4c30, 0xc47244, 0xeba26c], # 21: coat_asya (赤陶围巾条纹与棕皮挎包)
+	[0x41313b, 0x6e7252, 0x969870, 0xbcbe94], # 22: coat_marina (鼠尾草绿格纹风衣)
 ]
-const BOTTOM_COLORS := [[], [0x432e3d,0x5e4152,0x985469,0xd08989], [0x392937,0x434059,0x59607a,0x8590ac], [0x392937,0x434059,0x59607a,0x8590ac]]
+const BOTTOM_COLORS := [
+	[],
+	[0x432e3d, 0x5e4152, 0x985469, 0xd08989],
+	[0x392937, 0x434059, 0x59607a, 0x8590ac],
+	[0x392937, 0x434059, 0x59607a, 0x8590ac],
+]
 const HAT_COLORS := [
 	[],
-	[0x422a2d,0x6f423c,0x87574b,0xb77566],
-	[0x36395d,0x9093b5,0xd6d2e5,0xfffaf4],
-	[0x5a3e28,0xc88a34,0xf8d466,0xfff8d4],
-	[0x5c2c3a,0xc85474,0xf48aa8,0xffe0ea],
-	[0x2e3454,0x424e82,0x5c68a4,0x8a98d0],
-	[0x542220,0xb83832,0xe25648,0xf88272],
+	[0x422a2d, 0x6f423c, 0x87574b, 0xb77566],
+	[0x36395d, 0x9093b5, 0xd6d2e5, 0xfffaf4],
+	[0x5a3e28, 0xc88a34, 0xf8d466, 0xfff8d4],
+	[0x5c2c3a, 0xc85474, 0xf48aa8, 0xffe0ea],
+	[0x2e3454, 0x424e82, 0x5c68a4, 0x8a98d0],
+	[0x542220, 0xb83832, 0xe25648, 0xf88272],
+	[0x564642, 0x9c8878, 0xe8dec8, 0xfffaf0], # 7: canvas_cap (织纹便帽)
+	[0x363464, 0x4c62a8, 0x6c8ce0, 0xa4c2ff], # 8: hat_starcat (星芒猫耳箍)
+	[0x4e2e26, 0xb86228, 0xee9638, 0xffcc68], # 9: hat_sunflower_bow (暖阳花结饰)
+	[0x524658, 0x9c8e9c, 0xd8cece, 0xf6f0ee], # 10: hat_dragon_horns (霜月龙角饰)
+	[0x2c2a4e, 0x3e4074, 0x585ea2, 0x8892d6], # 11: hat_lady_bonnet (星盘斜礼帽)
+	[0x262434, 0x3a3a52, 0x525470, 0x787c9c], # 12: hat_maid_mask (眠狐女仆箍)
+	[0x2a3048, 0x3e527e, 0x5c78ad, 0x8eaee0], # 13: cap_casual (日常鸭舌便帽)
+	[0x4e282c, 0x8e3c42, 0xc4585c, 0xec8886], # 14: hat_straw (草编遮阳圆帽缎带)
+	[0x2c3c68, 0x4672b8, 0x66a4ec, 0xa8dcff], # 15: hat_whale_maid (蓝鲸女仆蕾丝发箍)
 ]
 const MOTIFS := [
 	[],
@@ -34,123 +89,253 @@ const MOTIFS := [
 	[".00...00.", "011000110", "012111210", "022101220", ".0020200.", "..02.20.."],
 	[".....00.", "00..0110", "01100210", "0211020.", ".00120..", "...020..", "....0..."],
 	["...0...", "..010..", "0011100", "0112220", ".01220.", ".02020.", ".00.00."],
+	[".00.00.", "0110110", "0121210", ".02120.", "0121210", "0210120", ".00.00."],
 ]
-const MOTIF_COLORS := [[], [0xbe7953,0xfff9db,0xffb846], [0x772e49,0xff9390,0xd04459],
-	[0x3e5537,0xb6de61,0x6da44d], [0x9e5533,0xfff09e,0xffbb52]]
+const MOTIF_COLORS := [
+	[],
+	[0xbe7953, 0xfff9db, 0xffb846],
+	[0x772e49, 0xff9390, 0xd04459],
+	[0x3e5537, 0xb6de61, 0x6da44d],
+	[0x9e5533, 0xfff09e, 0xffbb52],
+	[0x2c562c, 0x8ee86c, 0x4eb848],
+]
 const FIN := ["....00.....", "...0220..00", "...02310020", "..012222210", ".012221110.", "012211000..", "0110.......", "00........."]
-# 以四叶草 46px 原稿对齐身体和脚位。图案从衣领 y=28 开始，不含头和头饰。
-# 0..3 外衫，4..7 下装，8..b 肤色，c..f 内衬。靴位以下 0..3 为鞋色。
-const FRONT := [
-	".......8b8baaaab8b8.......", "....008ab8bbbbbb8ba800....", "....01efdffddddfffde00....",
-	"...0220dffffffffffd0220...", "...01220efffddfffd02210...", "..0221220dddddddd0221220..",
-	".02221220abbbbbba02212220.", ".012212044444444440212210.", "81122120455455455402122118",
-	"8b1102247474774747422011b8", ".880022465545545564220088.", "....001447757757744110....",
-	".....008b44444444b800.....", ".......cfffc..cfffc.......", ".......01120..02120.......",
-	".......02120..02120.......", ".......02220..02220.......", "........000....000........",
+
+# ==============================================================================
+# 无臂无靴躯干模板（y=28 起；手臂与靴子由 ValleyCharacterLimbs 独立合成，不再烤死进躯干!）
+# 0..3 外套/外衫主布料，4..7 下装布料，8..b 肤色(锁骨/大腿)，c..f 内搭白衬衫领。
+# ==============================================================================
+const FRONT_CORE := [
+	".......8b8baaaab8b8.......",
+	"....008ab8bbbbbb8ba800....",
+	"....01efdffddddfffde00....",
+	".....020dffffffffffd020.....",
+	".....0220efffddfffd0220.....",
+	".....01220dddddddd02210.....",
+	".....01220abbbbbba02210.....",
+	".....012044444444440210.....",
+	".....012045545545540210.....",
+	".....022474747747474220.....",
+	".....022465545545564220.....",
+	"....001447757757744110....",
+	".....008b44444444b800.....",
 ]
-const DIAG := [
-	".........a98aaaf8a....", "...021111a99bbbf8b1...", "...13231feeffddfffe1..",
-	"..0222220affffffff11..", ".0323232311fffeff1121.", "02222211211ddeedd12120",
-	"02a23132311bbbbb913030", "1111212221144444412010", "8ba1123238155555613098",
-	"8bba12221876577574208.", ".7775032115545544510..", "..476466667657757754..",
-	"...4444444444444444...", ".....8bb99a8.8b998....", ".....8fffc8..8ff8.....",
-	".....011110..0112.....", ".....011220..01220....", "......00000..00000....",
+
+# 3/4 斜侧面挺拔收瘦躯干：胸腰与骨盆铅锤同轴 ([19..29], 中心 24.0)，绝不向前鼓胸，外搭开衫左/右门襟包裹内搭与下装!
+const DIAG_CORE := [
+	"......08aaaaa80.......",
+	".....01a9bb9d10.......",
+	".....020effdfe0.......",
+	".....030dffffd20......",
+	".....020dffffd20......",
+	".....020edddde10......",
+	".....02144444410......",
+	".....02156656510......",
+	".....01145767540......",
+	".....01046545640......",
+	"......004576754.......",
+	"........4454554.......",
+	"........444.444.......",
 ]
-# 侧身从脊背到胸口收窄，近侧袖子叠在腰上。保留侧向鞋尖和手掌的落点。
-const SIDE := [
-	".....088aa880....", "....032110df0....", "....0232210ff0...",
-	"....0223210ff0...", "...0322210dff0...", "...02212101e0....",
-	"...01111011d0....", "...08aa804444....", "...8bbb846664....",
-	"....888456664....", ".....45666664....", ".....45555554....",
-	"......444444.....", "......8aaa98.....", "......cfffc......",
-	"......02220......", "......022110.....", "......000000.....",
+
+# Nano Banana 纯侧面纤细挺拔躯干：背侧开衫外套 (x=20..28, 9px) 压在前摆下装之上，前胸收平于 x=28 绝不鼓肚!
+const SIDE_CORE := [
+	".....08aaaaa80...",
+	"....012210df0....",
+	"....023210dff0...",
+	"....023210dff0...",
+	"....022310dff0...",
+	"....0122101ef0...",
+	"....0121101df0...",
+	"....0122144440...",
+	"....0122156654...",
+	"....0111056654...",
+	"....0000456654...",
+	".....445566554...",
+	"......4444444....",
 ]
-# 鲸尾裙的侧面裙摆从腰线向外打开，尾鳍接在后腰。
-const SIDE_DRESS := [
-	".....088aa880....", "....0ff2211d0....", "....01221021d0...",
-	"...012221021d0...", "...01222100dff0..", "...01111011dff0..",
-	"...00fff011dff0..", "...08aa800121df0.", "..008bbb81221df0.",
-	".0010888012211df0", "01100001122221df0", "012222222222210d0",
-	".0447677677677440", "....008aaa98000..", "......cfffc......",
-	"......02220......", "......022110.....", "......000000.....",
+
+const SIDE_DRESS_CORE := [
+	".....088aa880....",
+	"....0ff2211d0....",
+	"....01221021d0...",
+	"...012221021d0...",
+	"...01222100dff0..",
+	"...01122101dff0..",
+	"...00fff101dff0..",
+	"...0122101221df0.",
+	"..00122212221df0.",
+	".0011222222211df0",
+	"01100011222221df0",
+	"012222222222210d0",
+	".0447677677677440",
 ]
-const BACK := [
-	"........07777770........", "....0321221111221230....", "...032323323323323230...",
-	"..03230122122122103230..", ".0323202332332332023230.", ".0032021221221221202300.",
-	".0302032332332332302030.", "8b02022122122122122020b8", "8ba003220000000003300ab8",
-	".88.0002332332323000.88.", "....4760000000000664....", "...476777677776777664...",
-	"....4444477777744444....", ".....4aaa444444aaa4.....", "......8bbb8..8bbb8......",
-	"......0fff0..0fff0......", "......02220..02220......", ".......000....000.......",
+
+const BACK_CORE := [
+	"........07777770........",
+	"....0321221111221230....",
+	"...032323323323323230...",
+	".....30122122122103.....",
+	".....20233233233202.....",
+	".....02122122122120.....",
+	".....03233233233230.....",
+	".....22122122122122.....",
+	".....32200000000033.....",
+	"....0002332332323000....",
+	"....4760000000000664....",
+	"...476777677776777664...",
+	"....4444477777744444....",
+	".....4aaa444444aaa4.....",
 ]
-const SIT := [
-	".......8aaaa8.......", "....121efaaef121....", "...1321cf66fc1231...",
-	"..13231f7777f13231..", "..13321ff77ff12331..", "..123131f77f1313231.",
-	".1332121ffff1212331.", ".1232311dddd1132321.", ".132323144441323231.",
-	"..1323116666113231..", ".12121bb966abb12121.", "12325144466444152321",
-	"131664baa44aab466131", "45564abbb88bbba46564", "4464acfffccfffca4744",
-	"..444c222cc222c444..", ".....0122002220.....", "......000..000......",
+
+# 坐姿保留膝上手臂，仅将 y=44..45 鞋底拆给 Limbs.render_shoes_layer(..., pose=6) 以支持 6 款鞋履换装!
+const SIT_CORE := [
+	".......8aaaa8.......",
+	"....121efaaef121....",
+	"...1321cf66fc1231...",
+	"..13231f7777f13231..",
+	"..13321ff77ff12331..",
+	"..123131f77f1313231.",
+	".1332121ffff1212331.",
+	".1232311dddd1132321.",
+	".132323144441323231.",
+	"..1323116666113231..",
+	".12121bb966abb12121.",
+	"12325144466444152321",
+	"131664baa44aab466131",
+	"45564abbb88bbba46564",
+	"4464acfffccfffca4744",
+	"..444c222cc222c444..",
 ]
-const BODY := [FRONT, DIAG, SIDE, BACK, SIDE, DIAG, SIT]
-# 空套装槽的单色内搭。躯干模板与外套分开，腿脚复用同朝向的靴位。
-const BASIC_FRONT := [
-	".......08bbaaaabb80.......", "......01221888812210......", ".....0222222222222220.....",
-	"....022222222222222220....", "...02222122222222122220...", "...01111022222222011110...",
-	"...8bba801222222108abb8...", "..8bbba801111111108abbb8..", "..8bba84444444444448abb8..",
-	"..8bb8.456666666654.8bb8..", "...88..456665566654..88...", ".......455554455554.......",
+
+const BODY := [FRONT_CORE, DIAG_CORE, SIDE_CORE, BACK_CORE, SIDE_CORE, DIAG_CORE, SIT_CORE]
+
+# 短袖打底衫 / 潜水服 / 自制织纹短衫 / 自制织纹连衣裙 无臂无靴核心躯干
+const BASIC_FRONT_CORE := [
+	".......08bbaaaabb80.......",
+	"......01221888812210......",
+	".....0222222222222220.....",
+	".......222222222222.......",
+	"........2222222222........",
+	"........0222222220........",
+	"........0122222210........",
+	"........0111111110........",
+	".......444444444444.......",
+	".......456666666654.......",
+	".......456665566654.......",
+	".......455554455554.......",
 	".......8bbb8..8bbb8.......",
 ]
-const BASIC_DIAG := [
-	".........08aaaa80.....", "......012218882210....", ".....02222222222210...",
-	"....022222222222220...", "...02222212222222210..", "...01111102222222210..",
-	"..08bbbb801222222108..", "..8bbbba80111111108b8.", "..8bba8444444444448ba8",
-	"..8bb845666656666548a8", "...88.4566655666654.8.", "......4555544555554...",
-	"......8bbb8..8bbb8....",
+
+const BASIC_DIAG_CORE := [
+	"......08aaaaa80.......",
+	"......012888210.......",
+	".....0122222220.......",
+	"......022222220.......",
+	"......022222220.......",
+	"......022222210.......",
+	"......012222110.......",
+	"......011111110.......",
+	"......444444444.......",
+	"......456656654.......",
+	"......456655654.......",
+	"......455544554.......",
+	"......8bbb88bb8.......",
 ]
-const BASIC_SIDE := [
-	".....08aaaa80....", ".....01221880....", "....0222222210...",
-	"....0222212220...", "...01222102220...", "...0111101220....",
-	"....8baa80220....", "....8bbb80110....", "...8bbb844444....",
-	"...8bb8456654....", "....884566654....", ".....45555554....",
+
+const BASIC_SIDE_CORE := [
+	".....08aaaaa80...",
+	".....01288210....",
+	".....02222220....",
+	".....02222220....",
+	".....02222220....",
+	".....01222220....",
+	".....01222210....",
+	".....01111110....",
+	".....44566654....",
+	".....45666654....",
+	".....45666654....",
+	".....44555544....",
 	"......8bbbb8.....",
 ]
-const BASIC_BACK := [
-	".......0888888880.......", ".....01222222222210.....", "....0222222222222220....",
-	"...022222222222222220...", "..02222122222222122220..", "..01111022222222011110..",
-	"..8bba801222222108abb8..", ".8bbba801111111108abbb8.", ".8bba84444444444448abb8.",
-	".8bb8.456666666654.8bb8.", "..88..456665566654..88..", "......455554455554......",
-	"......8bbb8..8bbb8......", "......8bbb8..8bbb8......",
+
+const BASIC_BACK_CORE := [
+	".......0888888880.......",
+	".....01222222222210.....",
+	"....0222222222222220....",
+	"......222222222222......",
+	".......2222222222.......",
+	".......0222222220.......",
+	".......0122222210.......",
+	".......0111111110.......",
+	"......444444444444......",
+	"......456666666654......",
+	"......456665566654......",
+	"......455554455554......",
+	"......8bbb8..8bbb8......",
+	"......8bbb8..8bbb8......",
 ]
-const BASIC_SIT := [
-	"......08baab80......", "....012218812210....", "...02222222222220...",
-	"..0222222222222220..", "..0222122222212220..", "..0111022222201110..",
-	"..8bbb81222218bbb8..", "..8bbb81111118bbb8..", "...8bb84444448bb8...",
-	"...48bb866668bb84...", "...458bb966abb854...", "...45655444465554...",
-	"....48baa44aab84....", ".....8bbb88bbb8.....", ".....cfffccfffc.....",
+
+const BASIC_SIT_CORE := [
+	"......08baab80......",
+	"....012218812210....",
+	"...02222222222220...",
+	"..0222222222222220..",
+	"..0222122222212220..",
+	"..0111022222201110..",
+	"..8bbb81222218bbb8..",
+	"..8bbb81111118bbb8..",
+	"...8bb84444448bb8...",
+	"...48bb866668bb84...",
+	"...458bb966abb854...",
+	"...45655444465554...",
+	"....48baa44aab84....",
+	".....8bbb88bbb8.....",
+	".....cfffccfffc.....",
 	".....c222cc222c.....",
 ]
-# 独立裙摆从腰线外扩。在短袖底装上替换短裤，前景的手臂保留。
+
 const SKIRT := [
 	["444444444444", "457767767764", "456657756654", "475675576574", "444444444444"],
-	["44444444444", "45776776764", "45665775654", "47567557654", "44444444444"],
-	["444444444", "457757674", "456657654", "475675674", "444444444"],
+	["444444444", "457767764", "456657754", "475675574", "444444444"],
+	["44444444", "45767764", "45657654", "47575674", "44444444"],
 	["444444444444", "457767767764", "456657756654", "475675576574", "444444444444"],
 ]
-const BASIC := [BASIC_FRONT, BASIC_DIAG, BASIC_SIDE, BASIC_BACK, BASIC_SIDE, BASIC_DIAG, BASIC_SIT]
+
+const BASIC := [BASIC_FRONT_CORE, BASIC_DIAG_CORE, BASIC_SIDE_CORE, BASIC_BACK_CORE, BASIC_SIDE_CORE, BASIC_DIAG_CORE, BASIC_SIT_CORE]
 const ORIGIN := [11, 14, 16, 12, 16, 14, 14]
 const LINING := [Color("a8a8a8"), Color("cccccc"), Color("e7e7e4"), Color("f6f6f3")]
+const DARK_LINING := [Color("26222c"), Color("34303e"), Color("444052"), Color("565266")]
 const SCARF := [".011111111110.", "01222222223220", "01233222222210", ".011122221110.", "...022110.....", "...032210.....", "...022210.....", "...012210.....", "...01010......"]
 const SATCHEL := [".00000.", "0223320", "0113310", "0122210", ".00000."]
 const SIDE_SATCHEL := [".000.", "02330", "01110", "02210", ".000."]
 
+const OUT_IDS := [
+	"coat_post", "coat_check", "coat_school", "dress_whale", "base_daily",
+	"wetsuit_stripe", "wetsuit_leaf", "canvas_tee", "canvas_dress", "canvas_coat",
+		"dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
+		"tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress",
+		"coat_clover", "dress_whale_maid", "coat_asya", "coat_marina",
+]
+const HAT_IDS := [
+	"", "beret_clover", "band_lace", "bopper_star", "bopper_heart",
+	"nye_silk_top", "lion_dance_hood", "canvas_cap",
+	"hat_starcat", "hat_sunflower_bow", "hat_dragon_horns", "hat_lady_bonnet", "hat_maid_mask",
+	"cap_casual", "hat_straw", "hat_whale_maid",
+]
 
-# 下装占用同一套姿态模板里的布料格，袖口、露出的手和膝盖始终在前景。
-static func _skirt_row(row: String, pose: int, y: int) -> String:
+
+static func _skirt_row(row: String, pose: int, y: int, preserve_outer_coat: bool) -> String:
+	## 独立 A 字百褶裙摆：
+	## 若上装为开衫外套 (preserve_outer_coat=true)，绝不覆盖外套门襟与背摆像素 ('0'..'3')，确保外套永远压在裙子之上!
 	var view: int = [0, 1, 2, 3, 2, 1][pose]
-	var start: int = [7, 7, 5, 6][view]
+	var start: int = [7, 6, 5, 6][view]
 	var hem: String = SKIRT[view][y - 36]
 	var flare := (y - 35) / 2
-	for x in range(start - flare, start + hem.length() + flare):
+	for x in range(maxi(0, start - flare), mini(row.length(), start + hem.length() + flare)):
 		if y < 39 and row[x] in "89ab":
+			continue
+		if preserve_outer_coat and row[x] in "0123":
 			continue
 		var k := x - start
 		if k == -flare or k == hem.length() + flare - 1 or y == 40:
@@ -160,33 +345,97 @@ static func _skirt_row(row: String, pose: int, y: int) -> String:
 	return row
 
 
-static func _body(image: Image, r: Dictionary, pose: int, c: Dictionary, bottom: bool) -> void:
+static func render_torso_core(r: Dictionary, pose: int, c: Dictionary, bottom: bool) -> Image:
+	## 仅渲染无臂无腿的躯干或下装图层（供静态合成与 12 相位分体步态共同复用）。
+	var image := Ink.canvas()
+	var outfit := int(r.get("outfit", 4))
+	var bot_idx := int(r.get("bottom", 0))
 	var pattern: Array = BODY[pose]
-	var base: Array = BASIC[pose] if r.outfit in [4, 5, 6, 7] else []
-	var fabric: Array = c.trim if r.outfit == 1 else c.fabric
-	var lower: Array = c.bottom if bottom else (c.fabric if r.outfit in [5, 6] else c.trim)
-	var pants: bool = r.bottom in [2, 3] if bottom else r.outfit in [0, 1, 4, 5, 6, 7]
+	# 10..12, 14 为一体式定制连衣裙基底，13 (星盘千金裙) 复用开衫斗篷 BODY 外披压在内衬长裙之上!
+	var is_basic_base := outfit in [4, 5, 6, 7, 8, 9, 10, 11, 12, 14, 15, 16, 17, 18]
+	var base: Array = BASIC[pose] if is_basic_base else []
+	var fabric: Array = c.trim if outfit in [1, 11, 22] else c.fabric
+	var lower_dark := [Color("24222c"), Color("322e3c"), Color("423e4e"), Color("585466")]
+	var lower: Array = c.bottom if bottom else (lower_dark if outfit in [21, 22] else (c.fabric if outfit in [5, 6, 8, 11, 12, 14, 18, 20] else c.trim))
+	var pants: bool = bot_idx in [2, 3] if bottom else outfit in [0, 1, 4, 5, 6, 7, 9, 15, 16, 17, 21, 22]
 	var boot_y := 42 if pose == 0 else 43
 	var turn := absi(Head.TURN[pose])
-	# 学院装与自制连衣裙自带裙摆。侧面用同一条腰线切换裤装和裙摆，袖口在裙褶前方。
-	var skirt: bool = r.bottom == 1 or (r.bottom == 0 and r.outfit in [2, 8])
+	var is_outer_coat := outfit in [0, 1, 2, 13, 19, 21, 22]
+	var is_onepiece_dress := (not bottom) and (outfit in [8, 10, 11, 12, 13, 14, 18, 19, 20])
+	var skirt: bool = is_onepiece_dress or bot_idx == 1 or (bot_idx == 0 and (outfit in [2, 8, 10, 11, 12, 13, 14, 18, 19, 20] or (outfit == 3 and turn == 1)))
 	var mid := 24 + turn * 2
-	if r.outfit == 3 and turn == 2 and not r.bottom:
-		pattern = SIDE_DRESS
+
+	# Nano Banana 3 原生拆分四视图像素服装层（先铺设 7 朝向完整颈部与锁骨底肤，彻底杜绝低领/露肩处头颈漏缝!）
+	if not bottom and NBGarments.NB_OUTFITS.has(outfit):
+		match pose:
+			0, 6:
+				Ink.stamp(image, [".02222220.", "0223333220", "0233333320"], c.skin, 19, 27)
+			1:
+				Ink.stamp(image, [".02222220", "022333320", "023333320"], c.skin, 20, 27)
+			5:
+				Ink.stamp(image, [".02222220", "022333320", "023333320"], c.skin, 27, 27, -1)
+			2:
+				Ink.stamp(image, [".0222220", "02233320", "02333320"], c.skin, 21, 27)
+			4:
+				Ink.stamp(image, [".0222220", "02233320", "02333320"], c.skin, 26, 27, -1)
+			3:
+				Ink.stamp(image, [".022220.", ".033330.", ".033330.", "02333320", "02333320"], c.skin, 20, 25)
+		NBGarments.stamp_outfit_core(image, outfit, r, pose, c)
+		return image
+
+	if outfit == 3 and turn == 2 and bot_idx == 0:
+		pattern = SIDE_DRESS_CORE
+
 	if not bottom and pose == 3:
-		# 短发露出后颈，长发在合成时自然盖住它。
 		Ink.stamp(image, ["022220", "033330", "033330", ".0000."], c.skin, 21, 25)
-	if not bottom and r.outfit == 3:
+	if not bottom and outfit == 3:
 		var right := turn == 0 and pose != 3
 		if turn == 2:
 			Ink.stamp(image, ["....00....00....", "...0220000220...", "...02322222110..", "..01232222222100", "0012222212222221", ".012221112222110", "..0011122211100.", "....000111000...", ".......000......"], c.fabric, 6, 35)
 		else:
 			Ink.stamp(image, FIN, c.fabric, 31 if right else 16, 35, 1 if right else -1)
+	elif not bottom and outfit == 10:
+		# 星夜猫偶裙：灵巧渐变猫尾从裙摆后方根部扎实伸出（全朝向与裙身无缝衔接，零悬空）
+		var cat_tail_pal := [c.fabric[0], c.fabric[2], Color("#C874C2"), Color("#F29AD8")]
+		if turn == 2:
+			Ink.stamp(image, ["..000.......", ".02320......", "02320..0000.", "0120..012210", ".0000012210.", "...000000..."], cat_tail_pal, 11, 36)
+		else:
+			var t_right := (pose != 3)
+			Ink.stamp(image, [".....000.", "....02330", "000.02320", "02101210.", "0122210..", ".00000..."], cat_tail_pal, 27 if t_right else 12, 36, 1 if t_right else -1)
+	elif not bottom and outfit == 12:
+		# 银翼白龙裙：背部双侧冰晶小龙翼 + 银白小龙尾（根部嵌入裙腰，干净二阶色块）
+		if turn == 2:
+			Ink.stamp(image, ["..0000...", ".0233200.", "023212210", "012001210", ".00..000."], c.trim, 13, 33)
+			Ink.stamp(image, ["..00.....", ".0320.000", "023100210", ".0122210.", "...0000.."], c.fabric, 11, 37)
+		else:
+			for w_side in [-1, 1]:
+				if turn == 1 and w_side == 1:
+					Ink.stamp(image, [".000.", "02320", "01210", ".000."], c.trim, 29, 31)
+				else:
+					var wx := 12 if w_side < 0 else 28
+					Ink.stamp(image, ["..0000.", ".023320", "0232220", "0110110", ".00..00"], c.trim, wx, 31, w_side)
+			var dt_right := (pose != 3)
+			Ink.stamp(image, ["....00..", "...0320.", "0002310.", "022210..", ".0000..."], c.fabric, 27 if dt_right else 14, 37, 1 if dt_right else -1)
+	elif not bottom and outfit == 14:
+		# 夜狐女仆裙：蓬松白尖夜狐尾（根部嵌入裙摆，零断连）
+		var fox_pal := [c.fabric[0], c.fabric[1], c.fabric[2], c.trim[3]]
+		if turn == 2:
+			Ink.stamp(image, ["..0000.....", ".0333200...", "0333221100.", "03322111210", ".001112210.", "...000000.."], fox_pal, 11, 36)
+		else:
+			var fx_right := (pose != 3)
+			Ink.stamp(image, ["....0000.", "...023330", "000122330", "01211230.", "0111110..", ".00000..."], fox_pal, 27 if fx_right else 13, 36, 1 if fx_right else -1)
+
+	# 记录可投影 UGC 图案的布料明暗网格 (-1 非目标布料, 0 暖描边保护, 1 暗褶, 2 中调, 3 亮面)
+	var shade_grid := PackedInt32Array()
+	shade_grid.resize(Ink.SIZE.x * Ink.SIZE.y)
+	shade_grid.fill(-1)
+
 	for i in pattern.size():
 		var y := 28 + i
 		var row: String = base[i] if i < base.size() else pattern[i]
-		if skirt and (turn == 2 or not base.is_empty()) and pose != 6 and y >= 36 and y <= 40:
-			row = _skirt_row(row, pose, y)
+		if skirt and (turn in [1, 2] or not base.is_empty()) and pose != 6 and y >= 36 and y <= 40:
+			# 渲染独立下装层 ("bottom") 时生成完整裙摆，随后上装层 ("outfit") 的开衫外套门襟直接盖在裙摆上方!
+			row = _skirt_row(row, pose, y, (not bottom) and is_outer_coat)
 		for j in row.length():
 			if row[j] == ".":
 				continue
@@ -195,62 +444,246 @@ static func _body(image: Image, r: Dictionary, pose: int, c: Dictionary, bottom:
 			var group := mark / 4
 			var shade := mark % 4
 			var hem := group == 1 and y >= 35
-			if r.bottom == 3 and pose != 6 and y >= 41 and y < boot_y:
+			if bot_idx == 3 and pose != 6 and y == 41:
 				hem = true
-				shade = 0 if j == 0 or row[j-1] == "." or j+1 == row.length() or row[j+1] == "." else 2
-			if bottom != (hem and r.bottom != 0):
-				continue
+				shade = 0 if j == 0 or row[j - 1] == "." or j + 1 == row.length() or row[j + 1] == "." else 2
+			if bottom:
+				if not (hem and bot_idx != 0):
+					continue
+			else:
+				if hem and bot_idx != 0 and not is_onepiece_dress:
+					continue
 			var color: Color
 			if hem:
 				if pants and shade != 0:
-					shade = 1 if (turn != 2 and x in [23,24]) or y == 39 else 2
+					shade = 1 if (turn != 2 and x in [23, 24]) or y == 39 else 2
 				color = lower[shade]
+				if not bottom and outfit == 8 and y <= 40:
+					shade_grid[y * Ink.SIZE.x + x] = shade
 			elif group == 0:
 				if y >= boot_y:
-					color = c.boots[shade]
+					continue
+				var eff_shade := shade
+				if outfit in [1, 2, 19, 22] and eff_shade == 2 and (x + y / 3) % 4 == 1:
+					eff_shade = 3
+				elif outfit == 9 and eff_shade >= 1:
+					# 织纹卫衣：圆领罗纹亮边 (y=29..30) 与腰部罗纹收口暗褶 (y=35)
+					if y == 29 and eff_shade == 2:
+						eff_shade = 3
+					elif y == 35 and eff_shade == 2:
+						eff_shade = 1
+				elif outfit in [16, 17] and eff_shade >= 1 and y == 35:
+					eff_shade = 1
+				if outfit == 5 and eff_shade >= 1 and (y % 3) == 0:
+					color = c.trim[3]
+				elif outfit == 6 and eff_shade >= 1 and ((x + y) % 5) == 0:
+					color = c.trim[3]
+				elif outfit == 15 and eff_shade >= 1 and y >= 30 and (y % 2) == 0:
+					# 海魂条纹短衫：清爽的米白/辅色横条纹与主色圆领交替
+					color = c.trim[mini(3, eff_shade + 1)]
+				elif outfit == 18 and eff_shade >= 1 and y <= 30:
+					# 棉麻背带短裙：上半肩领露出内搭米白短衫，双肩竖背带在下方 acc 叠画
+					color = c.trim[mini(3, eff_shade + 1)]
 				else:
-					if r.outfit in [1,2] and shade == 2 and (x + y / 3) % 4 == 1:
-						shade = 3
-					if r.outfit == 5 and shade >= 1 and (y % 3) == 0:
-						color = c.trim[3]
-					elif r.outfit == 6 and shade >= 1 and ((x + y) % 5) == 0:
-						color = c.trim[3]
-					else:
-						if r.outfit in [4, 7] and shade == 3:
-							shade = 2
-						color = fabric[shade]
+					if outfit in [4, 7] and eff_shade == 3:
+						eff_shade = 2
+					color = fabric[eff_shade]
+				shade_grid[y * Ink.SIZE.x + x] = eff_shade
 			elif group == 1:
 				color = c.trim[shade]
+				if outfit == 8:
+					shade_grid[y * Ink.SIZE.x + x] = shade
 			elif group == 2:
 				color = c.skin[shade]
 			else:
-				color = LINING[shade]
+				color = DARK_LINING[shade] if (outfit in [21, 22] and y <= 38) else LINING[shade]
 			image.set_pixel(x, y, color)
-	if not bottom:
-		match r.outfit:
-			0:
-				if turn == 2:
-					Ink.stamp(image, ["010...", ".020..", "..020.", "..020.", "...010"], c.trim, 24, 29)
-				else:
-					for n in 7:
-						Ink.stamp(image, ["0210"], c.trim, 18 + turn + n, 29 + n)
-			1:
-				if turn == 2:
-					Ink.stamp(image, ["..011111110.", ".01232222210", ".01222232210", "..011111110.", "........0210", "........0320", "........0220", "........0110"], c.fabric, 19, 28)
-				else:
-					Ink.stamp(image, SCARF.slice(0, 4) if pose == 3 else SCARF, c.fabric, 17 + turn, 28)
-			3:
-				if pose != 3 and turn != 2:
-					Ink.stamp(image, ["01..10", "122221", "21..12", "..12.."], c.fabric, mid - 3, 30)
-	if r.outfit == 0 and pose not in [3, 6]:
-		# 斜挎包属于外套，在下装图层为它留出相同的轮廓。
-		var tones: Array = [Color.TRANSPARENT, Color.TRANSPARENT, Color.TRANSPARENT, Color.TRANSPARENT] if bottom else c.fabric
-		Ink.stamp(image, SIDE_SATCHEL if turn == 2 else SATCHEL, tones, 26 if turn == 2 else 25, 34)
+
 	if Head.TURN[pose] < 0:
 		image.flip_x()
+		_flip_shade_grid_x(shade_grid)
+
+	# 动森式全角度 360° 柱面 UV 自制图案投影（支持短衫/连衣裙及任何绑定了 ugc 图案的上装，保留暖色描边与褶皱光影!）
+	if not bottom:
+		var ugc_d := _get_style_ugc(r, OUT_IDS[clampi(outfit, 0, OUT_IDS.size() - 1)])
+		if not ugc_d.is_empty():
+			var is_dress_uv := (outfit in [3, 8]) or (bot_idx == 0 and outfit == 2)
+			var y_end_uv := (41 if pose == 6 else 40) if is_dress_uv else (36 if pose == 6 else 35)
+			project_ugc_surface(image, shade_grid, ugc_d, pose, 29, y_end_uv)
+
+	# 外套专属胸带、围巾、蝴蝶结与斜挎包（全部压在下装与底衫之上；斜侧左/纯侧左自动对称镜像）
+	if not bottom:
+		var acc := Ink.canvas()
+		match outfit:
+			0:
+				if turn == 2:
+					Ink.stamp(acc, ["010...", ".020..", "..020.", "..020.", "...010"], c.trim, 23, 29)
+				else:
+					for n in 7:
+						Ink.stamp(acc, ["0210"], c.trim, 18 + turn + n, 29 + n)
+			1:
+				if turn == 2:
+					Ink.stamp(acc, [".01111110.", "0123222210", "0122232210", ".01111110.", "......0210", "......0320", "......0220", "......0110"], c.fabric, 20, 28)
+				else:
+					Ink.stamp(acc, SCARF.slice(0, 4) if pose == 3 else SCARF, c.fabric, 17 + turn, 28)
+			3:
+				if pose != 3 and turn != 2:
+					Ink.stamp(acc, ["01..10", "122221", "21..12", "..12.."], c.fabric, mid - 3, 30)
+			10: # 星夜猫偶裙：干净金色星扣领结 + 纯白小猫剪影胸饰（去除单像素杂色点，色块清爽可读）
+				var gold_acc := [c.fabric[0], Color("#C88E32"), Color("#F6D26B")]
+				var kitty_pal := [c.fabric[0], Color("#D8D4EC"), Color("#FCFBF8")]
+				if pose == 3:
+					Ink.stamp(acc, [".00.00.", "0221220", ".01.10."], c.trim, 20, 34)
+				elif turn == 2:
+					Ink.stamp(acc, ["020", ".1."], gold_acc, 24, 30)
+					Ink.stamp(acc, ["0.0.", "0220", "0210", ".00."], kitty_pal, 25, 32)
+				else:
+					Ink.stamp(acc, [".020.", "..1.."], gold_acc, mid - 2, 30)
+					Ink.stamp(acc, ["0..0", "0220", "0220", ".00."], kitty_pal, mid - 1, 32)
+			11: # 暖杏束腰裙：整洁深可可高腰封 + 琥珀领针（干净水平/垂直面块，零棋盘格噪点）
+				var corset_pal := [Color("#3A2422"), Color("#523834"), Color("#6E4E48"), Color("#F4B254")]
+				if pose == 3:
+					Ink.stamp(acc, ["0122210", "0111110"], corset_pal, 20, 34)
+				elif turn == 2:
+					Ink.stamp(acc, ["030"], corset_pal, 24, 30)
+					Ink.stamp(acc, ["02220", "01110"], corset_pal, 22, 33)
+				else:
+					Ink.stamp(acc, [".030."], corset_pal, mid - 2, 30)
+					Ink.stamp(acc, ["0222220", "0122210", "0111110"], corset_pal, mid - 3, 33)
+			12: # 银翼白龙裙：清爽领口冰晶扣 + 简洁斜腰带
+				if pose != 3:
+					if turn == 2:
+						Ink.stamp(acc, ["030"], c.trim, 25, 30)
+						Ink.stamp(acc, ["02210"], c.trim, 22, 35)
+					else:
+						Ink.stamp(acc, [".030."], c.trim, mid - 2, 30)
+						Ink.stamp(acc, ["0220...", "..02210"], c.trim, mid - 3, 34)
+			13: # 星盘千金裙：干净香槟白前襟领巾 + 金色星盘腰扣
+				var astro_gold := [c.fabric[0], Color("#B88434"), Color("#F2CA6E")]
+				if pose == 3:
+					Ink.stamp(acc, ["022222220"], astro_gold, 19, 38)
+				elif turn == 2:
+					Ink.stamp(acc, ["030", "030", "020"], c.trim, 25, 30)
+					Ink.stamp(acc, ["0220"], astro_gold, 23, 34)
+				else:
+					Ink.stamp(acc, ["0330", ".33.", ".22."], c.trim, mid - 2, 30)
+					Ink.stamp(acc, [".0220."], astro_gold, mid - 3, 34)
+			14: # 夜狐女仆裙：纯白整洁女仆围裙 + 领口小蝴蝶结（去除围裙内部杂乱暗格线）
+				if pose == 3:
+					Ink.stamp(acc, [".00.00.", "0332330", ".02.20."], c.trim, 20, 34)
+				elif turn == 2:
+					Ink.stamp(acc, ["0330", "0330", "0230", "0220"], c.trim, 24, 34)
+				else:
+					Ink.stamp(acc, ["03.30", ".030."], c.trim, mid - 2, 30)
+					Ink.stamp(acc, ["0333330", "0333330", "0233320", ".02220."], c.trim, mid - 3, 35)
+			16: # 连帽卫衣：背部柔软折领连帽 + 正面袋鼠口袋暗缝与燕麦抽绳
+				if pose == 3:
+					Ink.stamp(acc, [".01111110.", "0123333210", "0122112210", ".00111100."], c.fabric, 19, 29)
+				elif turn == 2:
+					Ink.stamp(acc, ["3", "2"], c.trim, 26, 30)
+					Ink.stamp(acc, ["1331", "1221"], c.fabric, 24, 33)
+				else:
+					var hx := 22 if turn == 0 else 23
+					Ink.stamp(acc, ["3..3", "2..2"], c.trim, hx, 30)
+					Ink.stamp(acc, [".133331.", "12222221"], c.fabric, hx - 2, 33)
+			17: # 针织背心衫：清爽 V 领牛津白衬衫翻领叠穿
+				if pose == 3:
+					Ink.stamp(acc, ["0333330"], c.trim, 20, 29)
+				elif turn == 2:
+					Ink.stamp(acc, ["0330", ".030", "..0."], c.trim, 24, 29)
+				elif turn == 1:
+					Ink.stamp(acc, ["03230", ".0330", "..00."], c.trim, 22, 29)
+				else:
+					Ink.stamp(acc, ["032230", ".0330.", "..00.."], c.trim, 21, 29)
+			18: # 棉麻日常背带裙：简约双肩背带与木扣 + 坐姿同色铺膝棉麻裙面
+				if pose == 3:
+					Ink.stamp(acc, ["2....2", "2....2"], c.fabric, 21, 29)
+				elif turn == 2:
+					Ink.stamp(acc, ["22", "23"], c.fabric, 24, 29)
+				elif turn == 1:
+					Ink.stamp(acc, ["2...2", "3...3"], c.fabric, 22, 29)
+				else:
+					Ink.stamp(acc, ["2....2", "3....3"], c.fabric, 21, 29)
+					if pose == 6:
+						for sy in range(36, 41):
+							for sx in range(19, 29):
+								if sx == 19 or sx == 28 or sy == 40:
+									acc.set_pixel(sx, sy, c.fabric[0])
+								else:
+									acc.set_pixel(sx, sy, c.fabric[2])
+						for hx2 in [19, 26]:
+							acc.set_pixel(hx2, 37, c.skin[0]); acc.set_pixel(hx2 + 1, 37, c.skin[3]); acc.set_pixel(hx2 + 2, 37, c.skin[0])
+							acc.set_pixel(hx2, 38, c.skin[0]); acc.set_pixel(hx2 + 1, 38, c.skin[3]); acc.set_pixel(hx2 + 2, 38, c.skin[2])
+			19: # 四叶草学院开衫 (coat_clover)：正统收瘦开衫版型 + 茜红领结 + 左胸四叶草徽章
+				var tie_pal := [Color("#5A181B"), Color("#A6323A"), Color("#DE545C")]
+				var clv_pal := [Color("#285228"), Color("#4EB848"), Color("#8EE86C")]
+				if pose != 3:
+					if turn == 2:
+						Ink.stamp(acc, ["12", ".1"], tie_pal, 26, 30)
+						Ink.stamp(acc, ["12", "21"], clv_pal, 24, 31)
+					elif turn == 1:
+						Ink.stamp(acc, ["121", ".1."], tie_pal, 24, 30)
+						Ink.stamp(acc, ["12", "21"], clv_pal, 26, 31)
+					else:
+						Ink.stamp(acc, ["121", ".1.", "1.1"], tie_pal, 23, 30)
+						Ink.stamp(acc, ["12", "21"], clv_pal, 26, 31)
+			21: # 旅人条纹围巾猎装 (coat_asya)：收瘦猎装版型 + 奶油赤陶横纹围脖（侧/背面带俏皮围巾小尾）+ 棕皮斜挎包
+				var sc_pal := [Color("#4A2C24"), c.trim[2], Color("#EFE4D2"), Color("#FFF9EE")]
+				if pose == 3:
+					Ink.stamp(acc, [".02333320.", "0111111110", ".02333320."], sc_pal, 19, 28)
+					for n in 6:
+						Ink.stamp(acc, ["0210"], c.trim, 19 + n, 31 + n)
+				elif turn == 2:
+					Ink.stamp(acc, ["..0233320.", ".021111110", "0310233320", "010.00000."], sc_pal, 18, 28)
+					Ink.stamp(acc, ["010..", ".020.", "..020"], c.trim, 23, 31)
+				else:
+					var sx_a := 19 if turn == 0 else 20
+					Ink.stamp(acc, [".023333320.", "02111111120", ".023333320.", "..0000000.."], sc_pal, sx_a, 28)
+					for n in 5:
+						Ink.stamp(acc, ["0210"], c.trim, 20 + turn + n, 31 + n)
+			22: # 紫巾格纹风衣 (coat_marina)：深炭高领暗搭 + 鼠尾草格纹收瘦风衣 + 双垂尾烟紫围巾
+				if turn == 2:
+					Ink.stamp(acc, [".01111110.", "0123222210", ".011111210", "......0320", "......0220", "......0110"], c.fabric, 20, 28)
+				elif pose == 3:
+					Ink.stamp(acc, SCARF.slice(0, 4), c.fabric, 17, 28)
+				else:
+					var mx_s := 18 if turn == 0 else 19
+					Ink.stamp(acc, [
+						".0111111110.",
+						"012332223210",
+						".0121111210.",
+						"..0210.0210.",
+						"..0320.0320.",
+						"..0220.0220.",
+						"..0110.0110.",
+					], c.fabric, mx_s, 28)
+		if outfit in [0, 21] and pose not in [3, 6]:
+			var bag_pal: Array = c.trim if outfit == 21 else c.fabric
+			Ink.stamp(acc, SIDE_SATCHEL if turn == 2 else SATCHEL, bag_pal, 25, 34)
+		if Head.TURN[pose] < 0:
+			acc.flip_x()
+		image.blend_rect(acc, Rect2i(Vector2i.ZERO, Ink.SIZE), Vector2i.ZERO)
+
+	return image
 
 
-# 帽檐沿发际线从左向右压低，侧面以朝向镜像。
+static func _body(image: Image, r: Dictionary, pose: int, c: Dictionary, bottom: bool) -> void:
+	if bottom:
+		var bot_core := render_torso_core(r, pose, c, true)
+		image.blend_rect(bot_core, Rect2i(Vector2i.ZERO, Ink.SIZE), Vector2i.ZERO)
+		return
+	var arms := Limbs.render_split_arms(r, pose, c, Limbs.ArmMode.IDLE, Limbs.ArmMode.IDLE, 1)
+	var far_arm: Image = arms["far"]
+	var near_arm: Image = arms["near"]
+	var core := render_torso_core(r, pose, c, false)
+	image.blend_rect(far_arm, Rect2i(Vector2i.ZERO, Ink.SIZE), Vector2i.ZERO)
+	image.blend_rect(core, Rect2i(Vector2i.ZERO, Ink.SIZE), Vector2i.ZERO)
+	image.blend_rect(near_arm, Rect2i(Vector2i.ZERO, Ink.SIZE), Vector2i.ZERO)
+
+
+# ==============================================================================
+# 多角度真 3D 透视转面帽饰模板 + 圆弧颅顶自动收发 (tuck_hair_under_hat)
+# ==============================================================================
 const BERET := [
 	".........0000000000...........", ".......00222222222200.........", ".....002222222222222200.......",
 	"....02222222222222222220......", "...0222222111111122222220.....", "..022221000000000012222220....",
@@ -258,105 +691,145 @@ const BERET := [
 	"0110..................0122210.", "010....................011110.", "00......................011110",
 	"........................011110", ".........................01110", ".........................01110", "..........................010.",
 ]
-
-
-# 节庆发箍星芒/暖心挂件、跨年星辰丝绸礼帽与祥瑞醒狮头饰 (严守零纯黑暖墨色板)
-const BOPPER_STAR := [
-	"..0..",
-	".020.",
-	"02320",
-	".010.",
-	"0.0.0",
+const BERET_DIAG := [
+	".......0000000000........",
+	".....00222333222200......",
+	"...002223322222222200....",
+	"..02223322222222222220...",
+	".0222222221111111122220..",
+	".02222211000000000012210.",
+	"012222100..........00110.",
+	"0122210..............010.",
+	"012210................00.",
+	"01110....................",
+	".0110....................",
+	"..00.....................",
 ]
-const BOPPER_HEART := [
-	".0.0.",
-	"02320",
-	"02210",
-	".010.",
-	"..0..",
+const BERET_SIDE := [
+	".......0000000000........",
+	".....00222333222200......",
+	"...002223322222222200....",
+	"..02223322222222222220...",
+	".0223222222222111122220..",
+	"022222222211000000012210.",
+	"01222221100........00110.",
+	"01222110.............00..",
+	"012210...................",
+	".0110....................",
+	"..00.....................",
 ]
+
+# 动森式可自绘图案「织纹便帽 / 鸭舌帽」(canvas_cap)：贴合全颅宽圆润帽冠 + 自动配色弧形鸭舌帽檐
+const CANVAS_CAP_FRONT := [
+	".......0000000000.......",
+	".....00222333222200.....",
+	"...002223322222222200...",
+	"..02222222222222222220..",
+	".0222222222222222222210.",
+	".0122222222222222222210.",
+	"011222222222222222222110",
+	"011111111111111111111110",
+	".0044455555555555544400.",
+	"..04444444444444444440..",
+	"...000000000000000000...",
+]
+const CANVAS_CAP_DIAG := [
+	"......0000000000..........",
+	"....00222333222200........",
+	"..002223322222222200......",
+	".02222222222222222220.....",
+	".022222222222222222210....",
+	"0122222222222222222210....",
+	"01122222222222222221100...",
+	"011111110004455555554400..",
+	".0111110...04444455554440.",
+	"..00000.....0004444444440.",
+	"...............000000000..",
+]
+const CANVAS_CAP_SIDE := [
+	"......0000000000............",
+	"....00222333222200..........",
+	"..002223322222222200........",
+	".02222222222222222220.......",
+	".022222222222222222210......",
+	"0122222222222222222210......",
+	"011222222222222222211000....",
+	"01111111111100044555554400..",
+	".01111111100...044444444440.",
+	"..00000000......0000000000..",
+]
+const CANVAS_CAP_BACK := [
+	".......0000000000.......",
+	".....00222222222200.....",
+	"...002222222222222200...",
+	"..02222222222222222220..",
+	".0222222222222222222220.",
+	".0122222222222222222210.",
+	"011222222100001222222110",
+	"011111111044440111111110",
+	".0000000000000000000000.",
+]
+
+const BOPPER_STAR := ["..0..", ".020.", "02320", ".010.", "0.0.0"]
+const BOPPER_STAR_FAR := [".0..", "020.", "0320", "010.", "0.0."]
+const BOPPER_HEART := [".0.0.", "02320", "02210", ".010.", "..0.."]
+const BOPPER_HEART_FAR := ["0.0.", "0320", "0210", ".00.", "..0."]
 const NYE_TOP_FRONT := [
-	"....000000000000....",
-	"...02233222222110...",
-	"...02232222222110...",
-	"...02222245222110...",
-	"...02222455422110...",
-	"...02222245222110...",
-	"...04444555544440...",
-	".000112222222211000.",
-	"01122222222222222110",
-	".000000000000000000.",
+	"....000000000000....", "...02233222222110...", "...02232222222110...", "...02222245222110...",
+	"...02222455422110...", "...02222245222110...", "...04444555544440...", ".000112222222211000.",
+	"01122222222222222110", ".000000000000000000.",
+]
+const NYE_TOP_DIAG := [
+	"...00000000000....", "..0233222222110...", "..0232222222110...", "..0222222245210...",
+	"..0222222455410...", "..0222222245210...", "..0444455554440...", "00011222222211000.",
+	"012222222222222110", ".0000000000000000.",
 ]
 const NYE_TOP_BACK := [
-	"....000000000000....",
-	"...02222222221110...",
-	"...02222222221110...",
-	"...02222222221110...",
-	"...02222222221110...",
-	"...02222222221110...",
-	"...04444555544440...",
-	".000112222222211000.",
-	"01122222222222222110",
-	".000000000000000000.",
+	"....000000000000....", "...02222222221110...", "...02222222221110...", "...02222222221110...",
+	"...02222222221110...", "...02222222221110...", "...04444555544440...", ".000112222222211000.",
+	"01122222222222222110", ".000000000000000000.",
 ]
 const NYE_TOP_SIDE := [
-	"....0000000000...",
-	"...022332222110..",
-	"...022322222110..",
-	"...022222245110..",
-	"...022222455410..",
-	"...022222245110..",
-	"...044445554440..",
-	".000112222211000.",
-	"01122222222222110",
-	".000000000000000.",
+	"....0000000000...", "...022332222110..", "...022322222110..", "...022222245110..",
+	"...022222455410..", "...022222245110..", "...044445554440..", ".000112222211000.",
+	"01122222222222110", ".000000000000000.",
 ]
 const LION_HOOD_FRONT := [
-	".........00000000.........",
-	".....00.0677777760.00.....",
-	"....045002333333200540....",
-	"...04554222222222245540...",
-	"...04522244422444222540...",
-	"..0222224585445854222220..",
-	"..0222224585225854222220..",
-	".022122224449944422221220.",
-	".045422222299992222224540.",
-	"04555444444444444444455540",
-	"04554000000000000000045540",
-	"04540................04540",
-	".0440................0440.",
-	"..00..................00..",
+	".........00000000.........", ".....00.0677777760.00.....", "....045002333333200540....",
+	"...04554222222222245540...", "...04522244422444222540...", "..0222224585445854222220..",
+	"..0222224585225854222220..", ".022122224449944422221220.", ".045422222299992222224540.",
+	"04555444444444444444455540", "04554000000000000000045540", "04540................04540",
+	".0440................0440.", "..00..................00..",
+]
+const LION_HOOD_DIAG := [
+	"........00000000.........",
+	"..00...0677777760..00....",
+	".045002223333332220540...",
+	"04554222222222222225540..",
+	"04522222224442244422540..",
+	"02222222245854458422220..",
+	"02212222245852258422220..",
+	"02211222224449944422120..",
+	"045412222222999922224540.",
+	"045554444444444444445540.",
+	"045540000000000000000440.",
+	"04540................00..",
+	".0440....................",
+	"..00.....................",
 ]
 const LION_HOOD_BACK := [
-	".........00000000.........",
-	".....00.0677777760.00.....",
-	"....045002333333200540....",
-	"...04554222222222245540...",
-	"...04522222267222222540...",
-	"..0222222226776222222220..",
-	"..0221222222662222221220..",
-	".022112222222222222211220.",
-	".045411222222222222114540.",
-	"04555444444444444444455540",
-	".045545545545545545545540.",
-	"..0044444444444444444400..",
+	".........00000000.........", ".....00.0677777760.00.....", "....045002333333200540....",
+	"...04554222222222245540...", "...04522222267222222540...", "..0222222226776222222220..",
+	"..0221222222662222221220..", ".022112222222222222211220.", ".045411222222222222114540.",
+	"04555444444444444444455540", ".045545545545545545545540.", "..0044444444444444444400..",
 	"....000000000000000000....",
 ]
 const LION_HOOD_SIDE := [
-	".......0000000........",
-	".....0067777760.......",
-	"...0450223333220......",
-	"..045542222222220.....",
-	"..0452222222444220....",
-	".02222222224585420....",
-	".022122222245854220...",
-	".022112222224449920...",
-	".045412222222229940...",
-	"04555444444444444540..",
-	"0455440000000000000...",
-	"04540.................",
-	".0440.................",
-	"..00..................",
+	".......0000000........", ".....0067777760.......", "...0450223333220......",
+	"..045542222222220.....", "..0452222222444220....", ".02222222224585420....",
+	".022122222245854220...", ".022112222224449920...", ".045412222222229940...",
+	"04555444444444444540..", "0455440000000000000...", "04540.................",
+	".0440.................", "..00..................",
 ]
 
 
@@ -364,92 +837,506 @@ static func _draw_bopper_hat(image: Image, star_mode: bool, pose: int, colors: A
 	var turn: int = Head.TURN[pose]
 	var band_cols := [Color("#422A2D"), Color("#6C5044"), Color("#A89886")]
 	var motif := BOPPER_STAR if star_mode else BOPPER_HEART
+	var motif_far := BOPPER_STAR_FAR if star_mode else BOPPER_HEART_FAR
 	if absi(turn) == 2:
-		# 侧面弧形发箍 + 双弹簧发光挂件
+		# 纯侧面：发箍沿耳前斜跨至头顶 (x=17..26)
 		Ink.stamp(image, [
-			"......000.",
-			".....0110.",
-			"....0110..",
-			"...0110...",
-			"..0110....",
-			".0110.....",
-			"0110......",
-			"010.......",
-			".0........",
-		], band_cols, 18, 4)
-		Ink.stamp(image, ["2.", ".2", ".2"], band_cols, 22, 3)
-		Ink.stamp(image, ["2", "2"], band_cols, 18, 4)
-		Ink.stamp(image, motif, colors, 20, 0)
-		Ink.stamp(image, motif, colors, 15, 1)
+			"......000.", ".....0110.", "....0110..", "...0110...", "..0110....",
+			".0110.....", "0110......", "010.......", ".0........",
+		], band_cols, 17, 6)
+		Ink.stamp(image, [".2", "2.", "2."], band_cols, 19, 4)
+		Ink.stamp(image, ["2.", ".2"], band_cols, 24, 4)
+		Ink.stamp(image, motif_far, colors, 24, 1)
+		Ink.stamp(image, motif, colors, 17, 1)
 		if turn < 0:
 			image.flip_x()
 		return
-	var shift := absi(turn)
-	for i in range(-11, 12):
-		var by := 4 + maxi(0, absi(i) - 5) * maxi(0, absi(i) - 5) / 7
-		Ink.stamp(image, ["0", "1", "0"], band_cols, 24 + shift + i, by)
-	# 双弹簧支架与发光头饰
-	Ink.stamp(image, ["2..", ".2.", "..2"], band_cols, 16 + shift, 3)
-	Ink.stamp(image, ["..2", ".2.", "2.."], band_cols, 29 + shift, 3)
-	Ink.stamp(image, motif, colors, 13 + shift, 0)
-	Ink.stamp(image, motif, colors, 30 + shift, 0)
-	if turn < 0:
-		image.flip_x()
-
-
-static func _hat(image: Image, style: int, pose: int, colors: Array) -> void:
-	var turn: int = Head.TURN[pose]
-	if style == 1:
-		Ink.stamp(image, BERET, colors, 10 - absi(turn), 0)
+	if absi(turn) == 1:
+		for x in range(12, 32):
+			var by := 6
+			if x < 19:
+				by = 6 + ((19 - x) * (20 - x)) / 9
+			elif x > 26:
+				by = 6 + ((x - 26) * (x - 25)) / 7
+			Ink.stamp(image, ["0", "1", "0"], band_cols, x, by)
+		Ink.stamp(image, ["2.", ".2", ".2"], band_cols, 15, 4)
+		Ink.stamp(image, [".2", "2.", "2."], band_cols, 27, 4)
+		Ink.stamp(image, motif, colors, 13, 1)
+		Ink.stamp(image, motif_far, colors, 27, 2)
 		if turn < 0:
 			image.flip_x()
-	elif style == 2:
+		return
+	for i in range(-11, 12):
+		var by := 6 + maxi(0, absi(i) - 5) * maxi(0, absi(i) - 5) / 8
+		Ink.stamp(image, ["0", "1", "0"], band_cols, 24 + i, by)
+	Ink.stamp(image, ["2..", ".2.", "..2"], band_cols, 16, 4)
+	Ink.stamp(image, ["..2", ".2.", "2.."], band_cols, 29, 4)
+	Ink.stamp(image, motif, colors, 13, 1)
+	Ink.stamp(image, motif, colors, 30, 1)
+
+
+static func _derive_ugc_visor_colors(base_colors: Array, ugc_d: Dictionary) -> Array:
+	## 从玩家自制帽饰图案的下沿主色自动推导协调暖色帽檐明暗阶（让任何自绘图案都有量身定制的同色系鸭舌帽檐!）。
+	var px_s := String(ugc_d.get("px", ""))
+	var dim := 32 if String(ugc_d.get("kind", "s16")) == "p32" else 16
+	if px_s.length() < dim * dim:
+		return [Limbs._darken_warm(base_colors[1] as Color, 0.14), base_colors[1] as Color]
+	var counts: Dictionary = {}
+	var best_ci := 0
+	var best_n := -1
+	var y0 := maxi(0, dim - maxi(3, dim / 5))
+	for sy in range(y0, dim):
+		for sx in range(dim):
+			var ch := px_s.substr(sy * dim + sx, 1)
+			var ci := clampi(("0x" + ch).hex_to_int(), 0, Limbs.UGC_PALETTE_HEX.size() - 1)
+			var n := int(counts.get(ci, 0)) + 1
+			counts[ci] = n
+			if n > best_n:
+				best_n = n
+				best_ci = ci
+	var base_c := Color(Limbs.UGC_PALETTE_HEX[best_ci])
+	var visor_mid := Limbs._darken_warm(base_c, 0.15)
+	var visor_dark := Limbs._darken_warm(base_c, 0.28)
+	return [visor_dark, visor_mid]
+
+
+static func _stamp_with_shades(image: Image, shade_grid: PackedInt32Array, pattern: Array, pal: Array, x0: int, y0: int, max_uv_mark: int = 3) -> void:
+	for py in range(pattern.size()):
+		var y := y0 + py
+		if y < 0 or y >= Ink.SIZE.y:
+			continue
+		var line: String = pattern[py]
+		for px in range(line.length()):
+			var ch := line[px]
+			if ch == ".":
+				continue
+			var x := x0 + px
+			if x < 0 or x >= Ink.SIZE.x:
+				continue
+			var mk := int(ch)
+			image.set_pixel(x, y, pal[mk])
+			if mk <= max_uv_mark:
+				shade_grid[y * Ink.SIZE.x + x] = mk
+
+
+static func _hat(image: Image, r: Dictionary, pose: int, colors: Array) -> void:
+	var style := int(r.get("hat", 0))
+	if style <= 0:
+		return
+	var turn: int = Head.TURN[pose]
+	var shade_grid := PackedInt32Array()
+	shade_grid.resize(Ink.SIZE.x * Ink.SIZE.y)
+	shade_grid.fill(-1)
+	var hat_id: String = HAT_IDS[clampi(style, 0, HAT_IDS.size() - 1)]
+	var ugc_h := _get_style_ugc(r, hat_id) if style in [1, 7] else {}
+
+	if style == 1: # 麦麦贝雷帽：正/背、3/4 斜侧、纯侧面三档专属透视贴合直立 Nano Banana 颅顶
 		if absi(turn) == 2:
-			# 侧面只看见近侧的发带，从发顶斜向耳后。
-			Ink.stamp(image, ["........00000", ".......033320", "......0323320", ".....0332210.", "....0332200..", "...032320....", "..032320.....", ".033220......", ".03210.......", "03210........", "03210........", "0210.........", ".00.........."], colors, 18, 2)
-			Ink.stamp(image, [".000.", "03230", "02320", "03230", ".000."], colors, 17, 12)
+			_stamp_with_shades(image, shade_grid, BERET_SIDE, colors, 11, 2, 3)
+		elif absi(turn) == 1:
+			_stamp_with_shades(image, shade_grid, BERET_DIAG, colors, 11, 2, 3)
+		else:
+			_stamp_with_shades(image, shade_grid, BERET, colors, 10, 2, 3)
+		if turn < 0:
+			image.flip_x()
+			_flip_shade_grid_x(shade_grid)
+	elif style == 2: # 蕾丝发箍：正/背、3/4 斜侧非对称透视花饰、纯侧面三档完整立体转面!
+		if absi(turn) == 2:
+			Ink.stamp(image, ["........00000", ".......033320", "......0323320", ".....0332210.", "....0332200..", "...032320....", "..032320.....", ".033220......", ".03210.......", "03210........", "03210........", "0210.........", ".00.........."], colors, 17, 4)
+			Ink.stamp(image, [".000.", "03230", "02320", "03230", ".000."], colors, 16, 13)
 			if turn < 0:
 				image.flip_x()
+		elif absi(turn) == 1:
+			for x in range(12, 32):
+				var y := 5
+				if x < 19:
+					y = 5 + ((19 - x) * (20 - x)) / 8
+				elif x > 27:
+					y = 5 + ((x - 27) * (x - 26)) / 5
+				Ink.stamp(image, ["0", "3", "2" if x % 3 == 0 else "3", "1", "0"], colors, x, y)
+			Ink.stamp(image, [".000.", "03230", "02320", "03230", ".000."], colors, 10, 11)
+			Ink.stamp(image, ["00.", "320", "230", "00."], colors, 31, 9)
+			if turn < 0:
+				image.flip_x()
+		elif pose == 3:
+			for i in range(-14, 15):
+				var y := 5 + maxi(0, absi(i) - 6) * maxi(0, absi(i) - 6) / 10
+				Ink.stamp(image, ["0", "2", "1", "0"], colors, 24 + i, y)
+			for x in [10, 38]:
+				Ink.stamp(image, [".00.", "0210", "0120", ".00."], colors, x - 2, 11)
 		else:
 			for i in range(-14, 15):
-				var y := 3 + maxi(0, absi(i) - 6) * maxi(0, absi(i) - 6) / 9
+				var y := 5 + maxi(0, absi(i) - 6) * maxi(0, absi(i) - 6) / 10
 				Ink.stamp(image, ["0", "3", "2" if i % 3 == 0 else "3", "1", "0"], colors, 24 + i, y)
 			for x in [10, 38]:
-				Ink.stamp(image, [".000.", "03230", "02320", "03230", ".000."], colors, x - 2, 10)
+				Ink.stamp(image, [".000.", "03230", "02320", "03230", ".000."], colors, x - 2, 11)
 	elif style == 3 or style == 4:
 		_draw_bopper_hat(image, style == 3, pose, colors)
-	elif style == 5:
+	elif style == 5: # 星辰丝绒礼帽
 		var top_pal: Array = colors + [Color("#C88E28"), Color("#FFF2B0")]
 		if absi(turn) == 2:
-			Ink.stamp(image, NYE_TOP_SIDE, top_pal, 16, 0)
+			Ink.stamp(image, NYE_TOP_SIDE, top_pal, 15, 2)
 		elif pose == 3:
-			Ink.stamp(image, NYE_TOP_BACK, top_pal, 14, 0)
+			Ink.stamp(image, NYE_TOP_BACK, top_pal, 14, 2)
+		elif absi(turn) == 1:
+			Ink.stamp(image, NYE_TOP_DIAG, top_pal, 14, 2)
 		else:
-			Ink.stamp(image, NYE_TOP_FRONT, top_pal, 14 + absi(turn), 0)
+			Ink.stamp(image, NYE_TOP_FRONT, top_pal, 14, 2)
 		if turn < 0:
 			image.flip_x()
-	elif style == 6:
-		# 0..3 主色阶(醒狮红或染色), 4 暖白毛边暗部, 5 暖白毛边亮部, 6 金色头冠暗部, 7 金色高光, 8 暖深墨眼瞳, 9 翠绿鼻球
+	elif style == 6: # 醒狮头饰
 		var lion_pal: Array = colors + [
 			Color("#D8C8AE"), Color("#FAF0DC"),
 			Color("#C88E28"), Color("#F8D466"),
 			Color("#3A2426"), Color("#60B276"),
 		]
 		if absi(turn) == 2:
-			Ink.stamp(image, LION_HOOD_SIDE, lion_pal, 13, 0)
+			Ink.stamp(image, LION_HOOD_SIDE, lion_pal, 12, 2)
 		elif pose == 3:
-			Ink.stamp(image, LION_HOOD_BACK, lion_pal, 11, 0)
+			Ink.stamp(image, LION_HOOD_BACK, lion_pal, 11, 2)
+		elif absi(turn) == 1:
+			Ink.stamp(image, LION_HOOD_DIAG, lion_pal, 11, 2)
 		else:
-			Ink.stamp(image, LION_HOOD_FRONT, lion_pal, 11 + absi(turn), 0)
+			Ink.stamp(image, LION_HOOD_FRONT, lion_pal, 11, 2)
 		if turn < 0:
 			image.flip_x()
+	elif style == 7: # canvas_cap
+		var visor_pair := _derive_ugc_visor_colors(colors, ugc_h) if not ugc_h.is_empty() else [Limbs._darken_warm(colors[1] as Color, 0.14), colors[1] as Color]
+		var cap_pal: Array = colors + visor_pair
+		if absi(turn) == 2:
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_SIDE, cap_pal, 11, 3, 3)
+		elif pose == 3:
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_BACK, cap_pal, 12, 3, 3)
+		elif absi(turn) == 1:
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_DIAG, cap_pal, 11, 3, 3)
+		else:
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_FRONT, cap_pal, 12, 3, 3)
+		if turn < 0:
+			image.flip_x()
+			_flip_shade_grid_x(shade_grid)
+	elif NBGarments.NB_HATS.has(style):
+		NBGarments.stamp_hat(image, style, r, pose, colors)
+	elif style == 13: # 日常鸭舌便帽：与 canvas_cap 完全同锚点贴合直立颅顶 (x=11/12)，杜绝侧视前移错位!
+		var visor_c := [Limbs._darken_warm(colors[1] as Color, 0.16), colors[1] as Color]
+		var cap_p: Array = colors + visor_c
+		if absi(turn) == 2:
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_SIDE, cap_p, 11, 3, 3)
+		elif pose == 3:
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_BACK, cap_p, 12, 3, 3)
+		elif absi(turn) == 1:
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_DIAG, cap_p, 11, 3, 3)
+		else:
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_FRONT, cap_p, 12, 3, 3)
+		if turn < 0:
+			image.flip_x()
+	elif style == 14: # 草编遮阳圆帽：加宽至 22px 贴颅编织帽冠 + 28px 宽遮阳圆檐 + 可染色丝带，配合颅顶收发严丝合缝!
+		var straw_p: Array = [
+			Color("#4A3426"), Color("#A87E46"), Color("#DEC98C"), Color("#FFF2BE"),
+			colors[1], colors[2],
+		]
+		const STRAW_FRONT := [
+			".......000000000000.......",
+			".....0022233333322200.....",
+			"....022233322222222210....",
+			"...02222222222222222210...",
+			"...01222222222222222210...",
+			"...04455555555555555440...",
+			".000112223333333322211000.",
+			"02222223333333333332222220",
+			".001111222222222222111100.",
+			"...00000000000000000000...",
+		]
+		const STRAW_DIAG := [
+			"......000000000000........",
+			"....0022233333222200......",
+			"...022233322222222210.....",
+			"..02222222222222222210....",
+			"..01222222222222222210....",
+			"..04455555555555555440....",
+			"000112223333333322211000..",
+			"0222223333333333322222220.",
+			".001112222222222222111100.",
+			"...00000000000000000000...",
+		]
+		const STRAW_SIDE := [
+			"......00000000000.........",
+			"....002223333322200.......",
+			"...02223332222222210......",
+			"..0222222222222222210.....",
+			"..0122222222222222210.....",
+			"..0445555555555555440.....",
+			"000112223333333222110000..",
+			"0222223333333333222222220.",
+			".001111222222222222111100.",
+			"...00000000000000000000...",
+		]
+		const STRAW_BACK := [
+			".......000000000000.......",
+			".....0022233332222200.....",
+			"....022222222222222210....",
+			"...02222222222222222210...",
+			"...01222222222222222210...",
+			"...04455555400455555440...",
+			".000112222245542222211000.",
+			"02222222222400422222222220",
+			".001111222222222222111100.",
+			"...00000000000000000000...",
+		]
+		if absi(turn) == 2:
+			Ink.stamp(image, STRAW_SIDE, straw_p, 11, 2)
+		elif pose == 3:
+			Ink.stamp(image, STRAW_BACK, straw_p, 11, 2)
+		elif absi(turn) == 1:
+			Ink.stamp(image, STRAW_DIAG, straw_p, 11, 2)
+		else:
+			Ink.stamp(image, STRAW_FRONT, straw_p, 11, 2)
+		if turn < 0:
+			image.flip_x()
+
+	if style in [1, 7] and not ugc_h.is_empty():
+		var y_top_uv := 2 if style == 1 else 3
+		var y_bot_uv := 13 if style == 1 else 11
+		project_ugc_surface(image, shade_grid, ugc_h, pose, y_top_uv, y_bot_uv)
+
+
+static func tuck_hair_under_hat(front_hair: Image, back_hair: Image, r: Dictionary, pose: int, colors: Dictionary) -> void:
+	## 包覆式帽饰颅顶圆弧自动收发：
+	## - 迷你星辰礼帽 (style==5) 轻巧戴在圆润发顶之上，仅收纳穿出礼帽顶部的呆毛，绝不挖空帽檐两侧造成尖角!
+	## - 包头帽款（贝雷帽 / 醒狮头饰 / 织纹便帽 / 星盘斜礼帽）在帽冠覆盖列仅收纳高于帽顶的发丝，在帽冠下沿外侧按抛物线圆弧顺滑向下过渡!
+	var style := int(r.get("hat", 0))
+	if style not in [1, 5, 6, 7, 11, 13, 14]:
+		return
+	var hat_img := Ink.canvas()
+	_hat(hat_img, r, pose, colors.hat)
+	var h_bounds := hat_img.get_used_rect()
+	if not h_bounds.has_area():
+		return
+
+	var hat_top_y := PackedInt32Array()
+	var hat_bot_y := PackedInt32Array()
+	hat_top_y.resize(Ink.SIZE.x)
+	hat_bot_y.resize(Ink.SIZE.x)
+	hat_top_y.fill(999)
+	hat_bot_y.fill(-1)
+	var hx_min := Ink.SIZE.x
+	var hx_max := -1
+	for x in range(Ink.SIZE.x):
+		for y in range(Ink.SIZE.y):
+			if hat_img.get_pixel(x, y).a >= 0.5:
+				if hat_top_y[x] == 999:
+					hat_top_y[x] = y
+				hat_bot_y[x] = y
+				if x < hx_min:
+					hx_min = x
+				if x > hx_max:
+					hx_max = x
+	if hx_max < hx_min:
+		return
+
+	if style in [5, 11]:
+		# 迷你礼帽与千金斜礼帽：仅收纳正上方穿出帽顶 (hat_top_y <= 4) 的高呆毛，完整保留两侧自然圆润发顶弧度!
+		for target_img: Image in [front_hair, back_hair]:
+			if target_img == null:
+				continue
+			for x in range(hx_min, hx_max + 1):
+				var ty := hat_top_y[x]
+				if ty <= 4:
+					for y in range(0, ty):
+						target_img.set_pixel(x, y, Color.TRANSPARENT)
+		return
+
+	# 包头帽左右两侧边缘从帽檐下沿 (+1px) 起按圆润抛物线平滑下弯，绝不在帽带旁留下水平 1px 方角台阶!
+	var left_anchor_y := clampi(hat_bot_y[hx_min] + 1, 7, 14)
+	var right_anchor_y := clampi(hat_bot_y[hx_max] + 1, 7, 14)
+	if style in [7, 13] and absi(Head.TURN[pose]) >= 1:
+		if Head.TURN[pose] > 0:
+			right_anchor_y = clampi(hat_top_y[maxi(hx_min, hx_max - 5)] + 3, 7, 12)
+		else:
+			left_anchor_y = clampi(hat_top_y[mini(hx_max, hx_min + 5)] + 3, 7, 12)
+
+	var max_tuck_y := 15
+	var hair_outline: Color = colors.hair[0]
+	for target_img: Image in [front_hair, back_hair]:
+		if target_img == null:
+			continue
+		var modified_cols := PackedByteArray()
+		modified_cols.resize(Ink.SIZE.x)
+		for x in range(Ink.SIZE.x):
+			var cut_until_y := -1
+			if hat_top_y[x] < 999:
+				cut_until_y = hat_top_y[x]
+			elif x < hx_min:
+				var dx := hx_min - x
+				cut_until_y = left_anchor_y + (dx * (dx + 1)) / 2
+			elif x > hx_max:
+				var dx := x - hx_max
+				cut_until_y = right_anchor_y + (dx * (dx + 1)) / 2
+			if cut_until_y <= 0:
+				continue
+			for y in range(0, mini(max_tuck_y, cut_until_y)):
+				if hat_img.get_pixel(x, y).a < 0.5 and target_img.get_pixel(x, y).a >= 0.5:
+					target_img.set_pixel(x, y, Color.TRANSPARENT)
+					modified_cols[x] = 1
+
+		# 对帽冠外侧新裁切出的圆弧边缘补齐干净的 1px 四邻域暖发色外描边
+		for x in range(1, Ink.SIZE.x - 1):
+			if modified_cols[x] == 0 and modified_cols[x - 1] == 0 and modified_cols[x + 1] == 0:
+				continue
+			for y in range(1, max_tuck_y + 1):
+				var cur := target_img.get_pixel(x, y)
+				if cur.a < 0.5 or cur == hair_outline or hat_img.get_pixel(x, y).a >= 0.5:
+					continue
+				if hat_top_y[x] < 999 and y >= hat_top_y[x]:
+					continue
+				var exposed_up := target_img.get_pixel(x, y - 1).a < 0.5 and hat_img.get_pixel(x, y - 1).a < 0.5
+				var exposed_l := (x < hx_min) and target_img.get_pixel(x - 1, y).a < 0.5 and hat_img.get_pixel(x - 1, y).a < 0.5
+				var exposed_r := (x > hx_max) and target_img.get_pixel(x + 1, y).a < 0.5 and hat_img.get_pixel(x + 1, y).a < 0.5
+				if exposed_up or exposed_l or exposed_r:
+					target_img.set_pixel(x, y, hair_outline)
+
+
+# ==============================================================================
+# 动森式 PRO Design 全角度 360° 连续柱面 UV 图案与褶皱光影投影器
+# ==============================================================================
+
+static func _get_style_ugc(r: Dictionary, item_id: String) -> Dictionary:
+	var styles_v: Variant = r.get("styles", {})
+	if not (styles_v is Dictionary):
+		return {}
+	var st_v: Variant = (styles_v as Dictionary).get(item_id, {})
+	if st_v is Dictionary and (st_v as Dictionary).has("ugc"):
+		var u_v: Variant = (st_v as Dictionary)["ugc"]
+		if u_v is Dictionary:
+			return u_v as Dictionary
+	return {}
+
+
+static func _flip_shade_grid_x(grid: PackedInt32Array) -> void:
+	var w := Ink.SIZE.x
+	for y in range(Ink.SIZE.y):
+		var row_off := y * w
+		for x in range(w / 2):
+			var mx := w - 1 - x
+			var tmp := grid[row_off + x]
+			grid[row_off + x] = grid[row_off + mx]
+			grid[row_off + mx] = tmp
+
+
+static func project_ugc_surface(
+	image: Image,
+	shade_grid: PackedInt32Array,
+	ugc_d: Dictionary,
+	pose: int,
+	y_top: int,
+	y_bot: int
+) -> void:
+	## 将玩家绘制的 16x16 或 32x32 像素图案按 3D 圆柱/圆锥曲面方位角 β = γ - α 投影到当前朝向：
+	## - 自动处理正面 (0°)、右前/左前 (±45° 透视压缩)、纯右侧/纯左侧 (±90° 侧胸包裹与背缝过渡)、背面 (180°) 与坐姿纵向透视!
+	## - 100% 保留 shade == 0 暖色轮廓描边，并将 shade 1/2/3 衣褶与立体阴影自然叠乘到自制图案色彩上!
+	var px_s := String(ugc_d.get("px", ""))
+	var dim := 32 if String(ugc_d.get("kind", "s16")) == "p32" else 16
+	if px_s.length() < dim * dim:
+		return
+
+	const POSE_YAW := [0.0, PI * 0.25, PI * 0.5, PI, -PI * 0.5, -PI * 0.25, 0.0]
+	var alpha: float = POSE_YAW[clampi(pose, 0, POSE_YAW.size() - 1)]
+	var v_span := maxf(1.0, float(y_bot - y_top + 1))
+
+	for y in range(maxi(0, y_top), mini(Ink.SIZE.y, y_bot + 1)):
+		var row_off := y * Ink.SIZE.x
+		var x_min := Ink.SIZE.x
+		var x_max := -1
+		for x in range(Ink.SIZE.x):
+			if shade_grid[row_off + x] >= 0:
+				if x < x_min:
+					x_min = x
+				if x > x_max:
+					x_max = x
+		if x_max < x_min:
+			continue
+		var width_f := maxf(2.0, float(x_max - x_min + 1))
+		var v_norm := clampf((float(y - y_top) + 0.5) / v_span, 0.0, 0.999)
+		var sy := clampi(int(v_norm * float(dim)), 0, dim - 1)
+
+		for x in range(x_min, x_max + 1):
+			var sh := shade_grid[row_off + x]
+			if sh <= 0:
+				# sh == 0 为暖色外描边/领口描边，严格保留；sh < 0 为皮肤或内衬
+				continue
+			var nx := clampf(((float(x - x_min) + 0.5) / width_f) * 2.0 - 1.0, -0.96, 0.96)
+			var gamma := asin(nx)
+			var beta := wrapf(gamma - alpha, -PI, PI)
+			var u_norm: float
+			if beta >= -PI * 0.5 and beta <= PI * 0.5:
+				u_norm = 0.5 + beta / PI
+			elif beta > PI * 0.5:
+				u_norm = 1.5 - beta / PI
+			else:
+				u_norm = -0.5 - beta / PI
+			u_norm = clampf(u_norm, 0.0, 0.999)
+			var sx := clampi(int(u_norm * float(dim)), 0, dim - 1)
+			var ch := px_s.substr(sy * dim + sx, 1)
+			var ci := clampi(("0x" + ch).hex_to_int(), 0, Limbs.UGC_PALETTE_HEX.size() - 1)
+			var col := Color(Limbs.UGC_PALETTE_HEX[ci])
+			if sh == 1:
+				col = Limbs._darken_warm(col, 0.17)
+			elif sh == 3:
+				col = col.lightened(0.09)
+			image.set_pixel(x, y, col)
+
+
+static func bake_ugc_pixel_map(r: Dictionary, part: String, ugc_d: Dictionary, colors: Dictionary) -> Dictionary:
+	## 将 7 个朝向的 360° 柱面 UV 投影结果同步导出为标准 Ink `styles[id].pixels` 字典 ({ pose: { str(x + y*48): rrggbb } })，
+	## 既兼容旧版静态造型码与手绘叠涂检视，又保留完整的衣褶光影与暖色轮廓保护!
+	var pose_names := ["front", "diag", "side", "back", "side_left", "diag_left", "sit"]
+	var item_id := ""
+	if part == "outfit":
+		item_id = OUT_IDS[clampi(int(r.get("outfit", 4)), 0, OUT_IDS.size() - 1)]
+	elif part == "hat":
+		item_id = HAT_IDS[clampi(int(r.get("hat", 0)), 0, HAT_IDS.size() - 1)]
+	if item_id.is_empty():
+		return {}
+	var r_plain := r.duplicate(true)
+	var st_plain: Dictionary = (r_plain.get("styles", {}) as Dictionary).duplicate(true)
+	var item_st_p: Dictionary = (st_plain.get(item_id, {}) as Dictionary).duplicate(true)
+	item_st_p.erase("ugc")
+	st_plain[item_id] = item_st_p
+	r_plain["styles"] = st_plain
+
+	var r_ugc := r.duplicate(true)
+	var st_ugc: Dictionary = (r_ugc.get("styles", {}) as Dictionary).duplicate(true)
+	var item_st_u: Dictionary = (st_ugc.get(item_id, {}) as Dictionary).duplicate(true)
+	item_st_u["ugc"] = ugc_d
+	st_ugc[item_id] = item_st_u
+	r_ugc["styles"] = st_ugc
+
+	var out_map: Dictionary = {}
+	for p_i in range(pose_names.size()):
+		var im_p := render(part, r_plain, p_i, colors)
+		var im_u := render(part, r_ugc, p_i, colors)
+		var p_dict: Dictionary = {}
+		for y in range(Ink.SIZE.y):
+			for x in range(Ink.SIZE.x):
+				var cu := im_u.get_pixel(x, y)
+				if cu.a >= 0.5 and cu != im_p.get_pixel(x, y):
+					var hx := cu.to_html(false).to_lower()
+					if cu.r8 == 0 and cu.g8 == 0 and cu.b8 == 0:
+						hx = "231918"
+					p_dict[str(x + y * Ink.SIZE.x)] = hx
+		if not p_dict.is_empty():
+			out_map[pose_names[p_i]] = p_dict
+	return out_map
 
 
 static func render(part: String, r: Dictionary, pose: int, c: Dictionary) -> Image:
 	var image := Ink.canvas()
 	match part:
-		"outfit", "bottom": _body(image, r, pose, c, part == "bottom")
-		"hat": _hat(image, r.hat, pose, c.hat)
+		"outfit", "bottom":
+			_body(image, r, pose, c, part == "bottom")
+		"shoes":
+			image = Limbs.render_shoes_layer(r, pose, c, false, false)
+		"hat":
+			_hat(image, r, pose, c.hat)
 		"clip":
 			if pose not in [4, 5]:
 				var tones := []
@@ -457,7 +1344,7 @@ static func render(part: String, r: Dictionary, pose: int, c: Dictionary) -> Ima
 					tones.append(Color.hex((hex << 8) | 255))
 				if r.clip_color:
 					tones = [c.clip[0], c.clip[3], c.clip[2]]
-				Ink.stamp(image, MOTIFS[r.clip], tones, [10,14,19,31,0,0,10][pose], 10)
+				Ink.stamp(image, MOTIFS[r.clip], tones, [10, 11, 18, 31, 0, 0, 10][pose], 10)
 		"glasses":
 			if pose != 3:
 				var pins := Head.eye_pins(r, pose)
@@ -465,8 +1352,8 @@ static func render(part: String, r: Dictionary, pose: int, c: Dictionary) -> Ima
 				for p in pins:
 					Ink.stamp(image, ["..000..", ".2...0.", "1.....0", "0.....0", "0.....1", ".1...1.", "..111.."], frames, p.x - 3, p.y - 3)
 				if pins.size() == 2:
-					image.fill_rect(Rect2i(pins[0].x+3, pins[0].y, pins[1].x-pins[0].x-5, 1), frames[0])
+					image.fill_rect(Rect2i(pins[0].x + 3, pins[0].y, pins[1].x - pins[0].x - 5, 1), frames[0])
 				else:
 					var direction := -1 if pose == 2 else 1
-					Ink.stamp(image, ["0001"], frames, pins[0].x + 3 * direction, pins[0].y-1, direction)
+					Ink.stamp(image, ["0001"], frames, pins[0].x + 3 * direction, pins[0].y - 1, direction)
 	return image

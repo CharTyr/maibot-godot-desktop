@@ -438,8 +438,8 @@ func _test_section_1_live_outfit_hats_designs(kernel: Node) -> void:
 	# Equip a different wardrobe outfit via _on_wardrobe_apply
 	var h_before_wardrobe := _img_hash(kernel.player_actor.tex_front)
 	var cur_outfit := String(kernel.closet.equipped.get("outfit", ""))
-	var next_outfit := "dress_whale" if cur_outfit != "dress_whale" else "coat_post"
-	kernel._on_wardrobe_apply({"outfit": next_outfit, "hat": "beret_clover"}, {"outfit": 0, "hat": 0})
+	var next_outfit := "coat_post" if cur_outfit != "coat_post" else "tee_stripe"
+	kernel._on_wardrobe_apply({"outfit": next_outfit, "hat": "cap_casual"}, {"outfit": 0, "hat": 0})
 	var h_after_wardrobe := _img_hash(kernel.player_actor.tex_front)
 	_assert(not h_before_wardrobe.is_empty() and not h_after_wardrobe.is_empty() and h_before_wardrobe != h_after_wardrobe, "1.5 _on_wardrobe_apply measurably changed player_actor.tex_front pixel bytes")
 	_assert(kernel.ui_root.passport_modal.live_portrait_tex == kernel.player_actor.tex_front, "1.6 After wardrobe apply: passport_modal.live_portrait_tex == player_actor.tex_front")

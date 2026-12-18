@@ -1,0 +1,172 @@
+extends RefCounted
+## Project only the bound resident's facts. Observing must not advance time or consume RNG.
+const Living = preload("res://scripts/isle/agents/isle_agent_living.gd")
+const Layout = preload("res://scripts/isle/world/isle_room_layout.gd")
+const Navigation = preload("res://scripts/isle/agents/isle_agent_navigation.gd")
+const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
+const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
+
+
+const VIEW_HEIGHT := 7.5 * Navigation.Map.TILE_SIZE_M
+const FIXTURES := {"counter":"收银台", "tailor":"服装柜台", "hats":"帽子展台", "tools":"工具柜",
+	"garden":"花种柜", "crops":"种子柜", "seed_trays":"育苗台", "flowers":"花苗台", "tools_table":"工具展台"}
+
+
+static func label(k: Node, item: Dictionary) -> String:
+	return FIXTURES.get(item.get("fixture", ""), k.db.get_item_name(item.id))
+
+
+static func _footprint(k: Node, item: Dictionary) -> Array:
+	var fp := Layout.get_item_footprint(item.id, k.db, int(item.get("rot", 0)))
+	return [fp.x, fp.y]
+
+
+static func _layout(k: Node, stage) -> Dictionary:
+	var pos: Vector3 = k.player_actor.current_anchor_pos
+	var pc := Layout.world_to_cell2(pos.x, pos.z)
+	var mask: Dictionary = stage.current_mask_info
+	var rows := []
+	for z in mask.h:
+		var line := ""
+		for x in mask.w:
+			line += "." if mask.placeable_mask[z * mask.w + x] else "#"
+		rows.append(line)
+	var storage := []
+	for slot in k.home.storage_items.size():
+		var item: Dictionary = k.home.storage_items[slot]
+		if not Life.protected(item) and k.home._is_decoratable_item(item.id, k.db):
+			storage.append({"slot": slot, "item": item.duplicate(true), "name": k.db.get_item_name(item.id), "size": _footprint(k, item)})
+	return {"cell_m": Layout.CELL_M, "origin": [mask.ox, mask.oz], "floor": rows, "self": [pc.x, pc.y], "storage": storage,
+		"legend": "右为正 x2，下为正 z2。家具坐标取左上角。点是地面，# 留空，另避开人物和现有家具。"}
+
+
+static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) -> Dictionary:
+	var life = k.villagers.life
+	var scene := {
+		"time": "%02d/%02d %02d:%02d" % [dt.month, dt.day, dt.hour, dt.minute],
+		"weather": weather.precipitation if weather.is_precipitating else weather.sky,
+		"people": [], "furniture": [],
+	}
+	scene.can_talk = Living.can_talk(k)
+	scene.conversation = []
+	for entry in life.recent(cid):
+		if entry.kind == "talk":
+			scene.conversation.push_front({"turn_id": entry.id, "stamp": entry.stamp}.merged(entry.details))
+			if scene.conversation.size() >= 6:
+				break
+	var stage = k.interior_stage
+	var inside: bool = stage != null and stage.is_active
+	var hero: bool = cid == "clover"
+	var manager = k.world_props.get_npc_actor("starter_uchi") if k.world_props != null else null
+	var self_actor = k.player_actor if hero else manager
+	scene.site = "outdoors" if self_actor != null else "unknown"
+	if hero and inside:
+		scene.site = stage.site_id
+		scene.room = stage.room_id
+		if stage.site_id == "home:player":
+			scene.layout = _layout(k, stage)
+		if stage.site_id == k.Cabin.SITE:
+			scene.rooms = k.Cabin.TITLES
+			scene.offers = []
+			for id in k.villagers.cabin.stock:
+				if k.villagers.cabin.sales_room(id) == stage.room_id:
+					scene.offers.append({"item_id": id, "stock_id": k.villagers.cabin.stock[id], "name": k.db.get_item_name(id),
+						"price": k.db.get_item(id).buy_price, "department": k.villagers.cabin.supply[id]})
+		for other in stage._indoor_npc_actors:
+			var actor = stage._indoor_npc_actors[other]
+			if is_instance_valid(actor) and actor.is_visible_in_tree():
+				var distance: float = actor.position.distance_to(self_actor.position)
+				scene.people.append({"char_id": other, "name": k.db.get_npc_name(other), "distance_m": snappedf(distance, 0.1)})
+		for item in stage.get_room_items():
+			var entry: Dictionary = stage.get_furniture_entry(item.uid)
+			if not entry.has("world_pos"):
+				continue
+			var distance: float = entry.world_pos.distance_to(self_actor.current_anchor_pos)
+			var obj := _furniture(k, item, stage.room_id if stage.site_id == "home:player" else "")
+			if stage.site_id == k.Cabin.SITE:
+				if k.villagers.cabin.stock.get(item.id) == item.uid:
+					obj.actions.append("buy_display")
+					obj.stock_id = item.uid
+					obj.price = k.db.get_item(item.id).buy_price
+				elif item.has("department"):
+					obj.department = item.department
+					obj.actions.append("shop")
+				elif item.uid == "counter":
+					obj.actions.append("sell_pocket")
+			obj["distance_m"] = snappedf(distance, 0.1)
+			scene.furniture.append(obj)
+		scene.furniture.sort_custom(func(a, b): return a.distance_m < b.distance_m)
+	elif self_actor != null:
+		var cell: Vector2i = k.tile_map.world_to_cell(self_actor.position.x, self_actor.position.z)
+		scene.cell = [cell.x, cell.y]
+		if hero and not k.mystery_tour.is_active:
+			scene.map = Navigation.describe(k, cell)
+		if not inside and k.world_props != null:
+			for other in k.world_props._npc_actors.keys() + ["clover"]:
+				var actor = k.player_actor if other == "clover" else k.world_props.get_npc_actor(other)
+				if other == cid or actor == null or not actor.is_visible_in_tree():
+					continue
+				var distance: float = actor.position.distance_to(self_actor.position)
+				if distance <= VIEW_HEIGHT * 1.6:
+					scene.people.append({"char_id": other, "name": k.onboarding.player_name if other == "clover" else k.db.get_npc_name(other), "distance_m": snappedf(distance, 0.1)})
+	if not hero:
+		scene.activity = k.autonomy.get_activity_label(cid) if k.autonomy.plans.has(cid) else ""
+		return scene
+	scene.wardrobe = {"equipped": k.closet.equipped.duplicate(), "dyes": k.closet.equipped_variant.duplicate(), "owned": []}
+	for id in k.closet.owned:
+		scene.wardrobe.owned.append({"garment_id": id, "part": Living.Closet.slot_for_garment(id), "dyes": k.closet.owned[id].duplicate(),
+			"name": k.db.get_item_name(id) if k.db.has_item(id) else id})
+	scene.home_rooms = k.home.get_unlocked_rooms()
+	scene.body = {
+		"hunger": "很饿" if life.fullness <= 15 else ("饿了" if life.fullness <= Life.HUNGRY else ("很饱" if life.fullness >= 90 else "不饿")),
+		"energy": "累了" if life.energy <= Life.TIRED else ("有些疲惫" if life.energy < 55 else "精力充足"),
+		"mode": life.mode,
+	}
+	if not life.bed.is_empty():
+		scene.body.bed = life.bed.duplicate()
+	scene.activity = k.hero_life.status()
+	scene.moving = k.player_controller.is_moving()
+	scene.seated = k.player_actor.is_seated_or_seating()
+	scene.inventory = []
+	for slot in k.pockets.capacity:
+		var item: Dictionary = k.pockets.get_slot(slot)
+		if item.is_empty():
+			continue
+		var actions := []
+		if not Life.protected(item) and slot != k.pockets.equipped_slot:
+			if item.id in Living.Closet.WETSUIT_IDS or not String(k.db.get_item(item.id).get("wearable_slot", "")).is_empty():
+				actions.append("wear")
+			if k.home._is_decoratable_item(item.id, k.db):
+				actions.append("place")
+			if inside and stage.site_id == k.Cabin.SITE and stage.room_id == "main" and Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit) > 0:
+				actions.append("sell_pocket")
+			if k.db.get_edible_stamina(item.id) > 0 and k.db.get_item(item.id).get("max_sips", 0) <= 1 and life.fullness < 100:
+				actions.append("eat_meal")
+		scene.inventory.append({"slot": slot, "item": item.duplicate(true), "name": k.db.get_item_name(item.id), "actions": actions})
+		if "place" in actions:
+			scene.inventory.back().size = _footprint(k, item)
+	if k.onboarding.player_tent_cell.x >= 0 and (not inside or stage.site_id == k.Cabin.SITE):
+		scene.home = []
+		for room in scene.home_rooms:
+			for item in k.home.rooms[room].items:
+				scene.home.append(_furniture(k, item, room))
+	return scene
+
+
+static func _furniture(k: Node, item: Dictionary, room: String) -> Dictionary:
+	var actions := []
+	if not room.is_empty():
+		if k.db.item_has_tag(item.id, "seat"):
+			actions.append("sit")
+		if item.id == "furn_bookshelf" or k.db.item_has_tag(item.id, "seat"):
+			actions.append("read")
+	var data := {"uid": item.uid, "id": item.id, "name": label(k, item), "actions": actions}
+	if not room.is_empty():
+		data.room = room
+		if k.db.item_has_tag(item.id, "bed"):
+			actions.append_array(["rest", "sleep"])
+		if Living.is_lamp(k, item.id):
+			actions.append("set_light")
+			data.is_on = k.home.get_lamp_state(room, item.uid)
+		data.merge({"x2": item.x2, "z2": item.z2, "rot": item.get("rot", 0), "size": _footprint(k, item)})
+	return data

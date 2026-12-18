@@ -167,13 +167,15 @@ func _run() -> void:
 	_assert(not bool(closed_gate.get("ok", false)) and String(closed_gate.get("reason", "")) == "store_closed", "Fitting room enforces 09:00-21:00 operating hours")
 
 	var bells_pre := kernel.wallet.pocket_bells
-	var cart := [{"id": "coat_check", "dye": 7}, {"id": "beret_clover", "dye": 6}]
+	var cart := [{"id": "coat_check", "dye": 7}, {"id": "beret_clover", "dye": 6}, {"id": "shoes_maryjane", "dye": 5}]
 	var chk_r := kernel.session.commit_op("player", "fit_checkout", func() -> Dictionary:
 		return kernel.tailor.buy_fitting_room_batch(cart, kernel.closet, kernel.wallet, kernel.db, 12, kernel.town_hall, true)
 	)
 	var spent := int(chk_r.get("total_cost", 0))
 	_assert(bool(chk_r.get("ok", false)) and kernel.wallet.pocket_bells == bells_pre - spent, "Fitting room batch checkout deducts exact integer total once")
-	_assert(kernel.closet.owns("coat_check", 7) and kernel.closet.owns("beret_clover", 6), "Purchased garments go directly into closet")
+	_assert(kernel.closet.owns("coat_check", 7) and kernel.closet.owns("beret_clover", 6) and kernel.closet.owns("shoes_maryjane", 5), "Purchased garments & shoes go directly into closet")
+	var eq_sh := kernel.closet.equip_garment("shoes", "shoes_maryjane", 5)
+	_assert(bool(eq_sh.get("ok", false)) and String(kernel.closet.equipped.get("shoes", "")) == "shoes_maryjane", "Closet equips independent shoes slot cleanly")
 	# Duplicate-click / already-owned checkout strictly rejected with zero charge!
 	var bells_dup := kernel.wallet.pocket_bells
 	var dup_chk := kernel.session.commit_op("player", "fit_checkout_dup", func() -> Dictionary:
@@ -216,6 +218,8 @@ func _run() -> void:
 	)
 	_assert(bool(ds_r.get("ok", false)) and not ds_r.has("px") and not ds_r.has("pixels"), "Design save_slot succeeds and strips raw pixel payloads from op return")
 	kernel.closet.set_worn_design("des_test_16", "canvas_tee")
+	kernel.closet.set_worn_design("des_test_16", "canvas_cap")
+	_assert(String(kernel.closet.worn_design.get("outfit", "")) == "des_test_16" and String(kernel.closet.worn_design.get("hat", "")) == "des_test_16", "Custom design applies to both UGC clothing (canvas_tee) and UGC headwear (canvas_cap)")
 	# Find a bare grass cell (no path!)
 	var po := kernel.tile_map.get_plaza_origin()
 	var grass_c := Vector2i(po.x - 4, po.y + 6)
@@ -223,9 +227,9 @@ func _run() -> void:
 	_assert(bool(gd_r.get("ok", false)) and kernel.tile_map.get_path(grass_c.x, grass_c.y) == IsleTileMapScript.PathKind.NONE, "Design ground overlay applies cleanly WITHOUT mutating tile_map.path_arr")
 	var fl_r := kernel.designs.copy_to_island_flag(kernel.town_hall, "des_test_16")
 	_assert(bool(fl_r.get("ok", false)) and kernel.town_hall.flag_pixels == px16, "16x16 design copied to island flag is bit-for-bit identical")
-	# Cascade delete clears BOTH ground & closet.worn_design!
+	# Cascade delete clears BOTH ground & closet.worn_design (outfit + hat)!
 	var del_r := kernel.designs.delete_slot("des_test_16", kernel.closet)
-	_assert(bool(del_r.get("ok", false)) and int(del_r.get("cleared_ground", 0)) >= 1 and String(kernel.closet.worn_design.get("outfit", "")) == "", "Deleting design cascades cleanly to ground AND closet.worn_design")
+	_assert(bool(del_r.get("ok", false)) and int(del_r.get("cleared_ground", 0)) >= 1 and String(kernel.closet.worn_design.get("outfit", "")) == "" and String(kernel.closet.worn_design.get("hat", "")) == "", "Deleting design cascades cleanly to ground AND all closet.worn_design slots")
 	_assert(kernel.designs.validate_state().is_empty(), "No dangling design references after cascade delete")
 	# Closet strong validation & cross-module dangling worn_design check + swimming guard on save_design!
 	var bad_cl := IsleClosetScript.new()
@@ -279,8 +283,8 @@ func _run() -> void:
 	_assert(found_leaf_ws, "IsleShopModal T2 cabinet exposes wetsuit_leaf via shop.get_cabinet_items()")
 	sm_t2.queue_free()
 
-	# 6. Dual-res UI zero-overflow check (1320x828 & 540x360) for IsleTailorModal & IsleDesignModal!
-	for vp_sz in [Vector2(1320.0, 828.0), Vector2(540.0, 360.0)]:
+	# 6. Tri-res UI zero-overflow & zero-overlap check (1320x828, 800x500 & 540x360) for IsleTailorModal & IsleDesignModal!
+	for vp_sz in [Vector2(1320.0, 828.0), Vector2(800.0, 500.0), Vector2(540.0, 360.0)]:
 		var tm := IsleTailorModalScript.new()
 		root.add_child(tm)
 		tm.setup(kernel.db, kernel.closet, kernel.tailor, kernel.wallet, kernel.town_hall)
@@ -288,7 +292,8 @@ func _run() -> void:
 		for md_s in ["shop", "wardrobe"]:
 			tm.open_modal(md_s, {})
 			var pr := tm.get_panel_rect()
-			_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= vp_sz.x + 0.5 and pr.end.y <= vp_sz.y + 0.5, "IsleTailorModal(%s) zero overflow at %dx%d" % [md_s, int(vp_sz.x), int(vp_sz.y)])
+			var ta := tm.get_layout_audit()
+			_assert(pr.position.x >= 0.0 and pr.position.y >= 0.0 and pr.end.x <= vp_sz.x + 0.5 and pr.end.y <= vp_sz.y + 0.5 and int(ta.get("overflow", 1)) == 0 and int(ta.get("internal_overlaps", 1)) == 0, "IsleTailorModal(%s) zero overflow/overlap at %dx%d" % [md_s, int(vp_sz.x), int(vp_sz.y)])
 		tm.queue_free()
 
 		var dm := IsleDesignModalScript.new()
@@ -297,7 +302,8 @@ func _run() -> void:
 		dm.size = vp_sz
 		dm.open_modal()
 		var dpr := dm.get_panel_rect()
-		_assert(dpr.position.x >= 0.0 and dpr.position.y >= 0.0 and dpr.end.x <= vp_sz.x + 0.5 and dpr.end.y <= vp_sz.y + 0.5, "IsleDesignModal zero overflow at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
+		var da := dm.get_layout_audit()
+		_assert(dpr.position.x >= 0.0 and dpr.position.y >= 0.0 and dpr.end.x <= vp_sz.x + 0.5 and dpr.end.y <= vp_sz.y + 0.5 and int(da.get("overflow", 1)) == 0 and int(da.get("internal_overlaps", 1)) == 0, "IsleDesignModal zero overflow/overlap at %dx%d" % [int(vp_sz.x), int(vp_sz.y)])
 		dm.queue_free()
 
 	_finish(kernel)

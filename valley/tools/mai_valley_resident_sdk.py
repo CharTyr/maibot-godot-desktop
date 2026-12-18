@@ -246,6 +246,25 @@ class MaiValleyResidentClient:
             params["char_id"] = str(char_id)
         return self.call("self.observe", params)
 
+    def look(self) -> Dict[str, Any]:
+        """Render the bound resident's view, returned as a base64 PNG with projected markers."""
+        params = {"lease_id": self.lease_id}
+        deadline = time.monotonic() + 3.5
+        while True:
+            result = self.call("self.look", params)
+            if result.get("reason") not in ("frame_pending", "camera_cooling"):
+                return result
+            if time.monotonic() >= deadline:
+                return {"ok": False, "reason": "render_timeout"}
+            if "ticket" in result:
+                params["ticket"] = result["ticket"]
+            time.sleep(min(0.7, max(0.04, result.get("retry_ms", 40) / 1000)))
+
+    def try_on(self, item_id: str, stock_id: str) -> Dict[str, Any]:
+        """Render the current stock on the resident without moving or buying it."""
+        return self.call("self.look", {"lease_id": self.lease_id,
+                                       "try_on": {"item_id": item_id, "stock_id": stock_id}})
+
     def activity(self, *, char_id: Optional[str] = None) -> Dict[str, Any]:
         params: Dict[str, Any] = {}
         if char_id is not None:
@@ -541,6 +560,149 @@ class MaiValleyResidentClient:
     ) -> Dict[str, Any]:
         args: Dict[str, Any] = self._validate_optional_coords(cx, cz)
         return self.action_submit("water_crop", args, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")
+
+    def start_activity(
+        self, kind: str, *, request_id: str, uid: str = "", action_id: str = "", room: str = "main",
+    ) -> Dict[str, Any]:
+        """Start leisure or replace the observed action_id. A receipt acknowledges the route."""
+        return self.action_submit(
+            "start_activity", {"kind": kind, "uid": uid, "action_id": action_id, "room": room},
+            request_id=request_id,
+        )
+
+    def finish_activity(self, action_id: str, *, request_id: str) -> Dict[str, Any]:
+        """End a pause naturally, including returning any borrowed book."""
+        return self.action_submit("finish_activity", {"action_id": action_id}, request_id=request_id)
+
+    def cancel_activity(self, action_id: str, *, request_id: str) -> Dict[str, Any]:
+        return self.action_submit("cancel_activity", {"action_id": action_id}, request_id=request_id)
+
+    def talk(self, text: str, *, request_id: str) -> Dict[str, Any]:
+        """Speak to the other resident in earshot. Observe scene.conversation for answers."""
+        return self.action_submit("talk", {"text": text}, request_id=request_id)
+
+    def wear(self, slot: int, item: Dict[str, Any], *, request_id: str) -> Dict[str, Any]:
+        return self.action_submit("wear", {"slot": slot, "item": item}, request_id=request_id)
+
+    def change_outfit(self, part: str, garment_id: str, *, request_id: str, dye: int = 0) -> Dict[str, Any]:
+        return self.action_submit("wear", {"part": part, "garment_id": garment_id, "dye": dye}, request_id=request_id)
+
+    def set_light(self, room: str, uid: str, on: bool, *, request_id: str) -> Dict[str, Any]:
+        """Set a lamp in the current home room to an explicit state."""
+        return self.action_submit("set_light", {"room": room, "uid": uid, "on": on}, request_id=request_id)
+
+    def decorate(self, room: str, kind: str, *, request_id: str, **fields: Any) -> Dict[str, Any]:
+        """Place a verified pocket/storage item, move or stow a specific furniture UID."""
+        return self.action_submit("decorate", {"room": room, "kind": kind, **fields}, request_id=request_id)
+
+    def edit_document(
+        self, text: str, revision: int, *, request_id: str,
+        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Replace only the authenticated resident’s Markdown at the observed revision."""
+        return self.action_submit(
+            "edit_document", {"text": text, "revision": revision},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def buy_display(
+        self, item_id: str, stock_id: str, *, request_id: str,
+        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Buy a specific physical display for the hero. Use isle.displays for its stock ID."""
+        return self.action_submit(
+            "buy_display", {"item_id": item_id, "stock_id": stock_id},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def sell_pocket(
+        self, slot: int, item: Dict[str, Any], *, request_id: str,
+        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Sell one unit from the observed slot if its contents have not changed."""
+        return self.action_submit(
+            "sell_pocket", {"slot": slot, "item": item},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def order_display(
+        self, item_id: str, *, request_id: str, quantity: int = 1,
+        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Reserve warehouse and morning boat space as the manager."""
+        return self.action_submit(
+            "order_display", {"item_id": item_id, "quantity": quantity},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def arrange_display(
+        self, department: str, slot: int, expected_uid: str, stock_id: str, *,
+        request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Use isle.shop.fixtures and warehouse. Empty stock_id puts the old unit away."""
+        return self.action_submit(
+            "arrange_display", {"department": department, "slot": slot,
+                                "expected_uid": expected_uid, "stock_id": stock_id},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def walk_to(self, destination: str, *, request_id: str) -> Dict[str, Any]:
+        """Walk to shore, fishing_spot, manager, home or shop. Wait on the returned action_id."""
+        return self.action_submit("walk", {"destination": destination}, request_id=request_id)
+
+    def walk_to_cell(
+        self, cx: int, cz: int, *, request_id: str,
+        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Start walking to a reachable cell. For work, use stand_x and stand_z.
+
+        Before calling tend, check observe()["isle"] for moving=False and
+        cell == [cx, cz]. Player input can interrupt a walk.
+        """
+        return self.action_submit(
+            "walk", {"cx": cx, "cz": cz},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def eat_meal(
+        self, slot: int, item: Dict[str, Any], *, request_id: str,
+        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Consume one unprotected food from the observed inventory slot."""
+        return self.action_submit(
+            "eat_meal", {"slot": slot, "item": item},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def set_rest(
+        self, mode: str, *, request_id: str,
+        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Change the hero's mode to rest, sleep or awake. See isle.body."""
+        return self.action_submit(
+            "set_rest", {"mode": mode},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def cast_line(
+        self, cx: int, cz: int, *, request_id: str,
+        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Start fishing near a spot in isle.fishing_spots. Check isle.journal for a catch."""
+        return self.action_submit(
+            "cast_line", {"cx": cx, "cz": cz},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
+
+    def tend(
+        self, pid: str, *, request_id: str,
+        epoch: Optional[int] = None, lease_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Harvest a nearby tree or crop, water a crop, or collect a branch or shell."""
+        return self.action_submit(
+            "tend", {"pid": pid},
+            request_id=request_id, epoch=epoch, lease_id=lease_id,
+        )
 
     def shake_tree(self, *, request_id: str, epoch: Optional[int] = None, lease_id: Optional[str] = None) -> Dict[str, Any]:
         return self.action_submit("shake_tree", {}, request_id=request_id, epoch=epoch, lease_id=lease_id, queue_mode="replace")

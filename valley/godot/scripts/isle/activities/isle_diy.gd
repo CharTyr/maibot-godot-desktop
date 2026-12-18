@@ -151,7 +151,7 @@ func _build_outputs(recipe: Dictionary, batch_qty: int) -> Array:
 	return list
 
 
-func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", batch_qty: int = 1) -> Dictionary:
+func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", batch_qty: int = 1, excluded := {}) -> Dictionary:
 	if db == null or pockets == null:
 		return {"ok": false, "reason": "missing_dep"}
 	if batch_qty < 1 or batch_qty > 5:
@@ -172,7 +172,7 @@ func can_craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: S
 	if not pockets.has_items(req):
 		return {"ok": false, "reason": "insufficient_materials"}
 	var outs := _build_outputs(recipe, batch_qty)
-	if not pockets.can_replace_items(req, outs):
+	if not pockets.can_replace_items(req, outs, excluded):
 		return {"ok": false, "reason": "pocket_full"}
 	return {"ok": true, "station_kind": req_station}
 
@@ -181,14 +181,14 @@ func can_craft(recipe_id: String, pockets: IslePocketsScript, batch_qty: int = 1
 	return can_craft_on(recipe_id, pockets, "craft", batch_qty)
 
 
-func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", nook_miles: IsleNookMilesScript = null, batch_qty: int = 1) -> Dictionary:
-	var chk := can_craft_on(recipe_id, pockets, station_kind, batch_qty)
+func craft_on(recipe_id: String, pockets: IslePocketsScript, station_kind: String = "craft", nook_miles: IsleNookMilesScript = null, batch_qty: int = 1, excluded := {}) -> Dictionary:
+	var chk := can_craft_on(recipe_id, pockets, station_kind, batch_qty, excluded)
 	if not bool(chk.get("ok", false)):
 		return chk
 	var recipe := db.get_recipe(recipe_id)
 	var req := _scaled_ingredients(recipe, batch_qty)
 	var outs := _build_outputs(recipe, batch_qty)
-	var c_res := pockets.consume_items(req)
+	var c_res := pockets.consume_items(req, excluded)
 	if not bool(c_res.get("ok", false)):
 		return c_res
 	for o in outs:

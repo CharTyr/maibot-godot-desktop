@@ -1,8 +1,20 @@
 # Mai Valley 文档总索引
 
-> **当前主线（`valley` 分支）**：以《集合啦！动物森友会》完整核心生活玩法回环作为 **MaiValley 的玩法地基**（M0–M9 全量闭环），100% 保留 MaiValley 原生 HD-2D 暖色像素美学、类 RimWorld 自由镜头与纯点击交互、程序化 2D/3D 生成管线以及 **AI-Native 外部 Agent + 离线自治双模系统**。早期自创原型已封存于 `archive/custom-gameplay-stage8`（`306f9b1`）。
+> **当前玩法设计**见 [MaiValley 原创玩法决定](maivalley-gameplay.md)。玩家和 Agent 共同维护[角色档案](maivalley-gameplay.md#7-角色档案与成长)，[家园随生活需要发展](maivalley-gameplay.md#家园随生活需要发展)，对外交流拓展世界。下方 M0–M9 记录现有实现，早期原型单独归档。
 
-## 一、核心玩法地基总纲与阶段档案（主线真理源）
+[待讨论的玩法](maivalley-open-questions.md) · 两人日常与对外出行。
+
+[新开局实现进度](acnh_phase_progress.md#双人居住地的第一天) · 码头领取物资、自由选址、管理者和建设入口。
+
+[双人居住地的日常](acnh_phase_progress.md#双人居住地的日常) · 湖区、角色自定义、管理小屋实物买卖、主角自主生活与 Agent 接管。
+
+> **M0–M9 实现基线**：以《集合啦！动物森友会》完整核心生活玩法回环作为 **MaiValley 的玩法地基**（M0–M9 全量闭环），100% 保留 MaiValley 原生 HD-2D 暖色像素美学、类 RimWorld 自由镜头与纯点击交互、程序化 2D/3D 生成管线以及 **AI-Native 外部 Agent + 离线自治双模系统**。早期自创原型已封存于 `archive/custom-gameplay-stage8`（`306f9b1`）。
+
+[角色成长与现有实现对照](maivalley-baseline-review.md) · 两套运行路径、钓鱼与赠礼实测、旧规则冲突、设计建议。
+
+[早期原型复用实验](maivalley-prototype-reuse.md) · 管理小屋实物交易、角色经历、存档迁移和已知冲突。
+
+## 一、核心玩法地基总纲与阶段档案（M0–M9）
 
 - **[动森核心玩法地基 · 总体架构与设计总纲](acnh_master_design.md)**：战略定位、范围取舍（暂缓大头菜/博物馆、聚焦跨年与春节）、不可妥协工艺铁律、D1–D13 顶层决策、`scripts/isle/` L0–L7 分层拓扑，以及**向 MaiValley 原创玩法演进的架构接缝与去动森专有名词规范（货币统一为 `G`）**。
 - **[全阶段推进与验收账本](acnh_phase_progress.md)**：M0–M9 各阶段 Commit、自动化门禁数字、顾问终审记录与视觉验收摘要。
@@ -33,7 +45,7 @@ GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/lint
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/character_validator.gd
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m0_foundation_check.gd -- --no-resident-gateway
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m1_arrival_check.gd -- --no-resident-gateway
-/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m2_tools_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m2_activities_check.gd -- --no-resident-gateway
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m3_economy_check.gd -- --no-resident-gateway
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m4_community_check.gd -- --no-resident-gateway
 /Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m5_couture_check.gd -- --no-resident-gateway

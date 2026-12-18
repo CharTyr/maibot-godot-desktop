@@ -41,6 +41,19 @@ const ICON_PALETTE: Dictionary = {
 }
 
 const EMOTE_ICONS_11X11: Dictionary = {
+	"sleep": [
+		"....OOO....",
+		"..OOYSO....",
+		".OYYBO.....",
+		".OYBBO...Y.",
+		"OYBBBO.....",
+		"OYBBBSO....",
+		"OYBBBBSOOO.",
+		".OYBBBBBBO.",
+		".OSYBBBBO..",
+		"..OOSSOO...",
+		"....OO....."
+	],
 	"music": [
 		".......Y...",
 		"....OOOO...",

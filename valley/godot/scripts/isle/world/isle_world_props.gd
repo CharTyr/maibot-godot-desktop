@@ -1532,7 +1532,9 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 			"twin_songguo": Vector2i(po.x + 6, po.y + 3),
 			"pilot_haiyan": Vector2i(at.x + 1, at.y - 1),
 		}
-		if _town_hall_ref != null and int(_town_hall_ref.get("stage")) >= 1:
+		if _villagers_ref != null and _villagers_ref.manager_only:
+			layout_spots.clear()
+		elif _town_hall_ref != null and int(_town_hall_ref.get("stage")) >= 1:
 			layout_spots["secretary_kui"] = Vector2i(po.x + 4, po.y + 3)
 		# M5 Weekly Rotating Visitors + Night Starlight Scholar!
 		for vis_id in _visitors_today_cache:
@@ -1567,6 +1569,8 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 							if tile_map.in_bounds(ac.x, ac.y) and tile_map.get_walkable_land(ac.x, ac.y):
 								stand_c = ac
 								break
+				if _villagers_ref.manager_only and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK:
+					stand_c = at + Vector2i(1, 0)
 				layout_spots[vid] = stand_c
 			# Campsite visitor standing warmly outside the campsite tent!
 			var cs_d: Dictionary = _villagers_ref.get("campsite") as Dictionary
@@ -1611,7 +1615,11 @@ func sync_npcs(onboarding: IsleOnboardingScript, museum: Variant = null, village
 		actor.name = "Npc_%s" % nid
 		_npcs_root.add_child(actor)
 		var disp := db.get_npc_name(String(nid))
-		var rec: Dictionary = _ensure_unique_npc_record(reg, String(nid), disp)
+		var rec: Dictionary
+		if nid == "starter_uchi" and _villagers_ref != null and _villagers_ref.manager_only and not _villagers_ref.manager_recipe.is_empty():
+			rec = preload("res://scripts/isle/player/isle_closet.gd").bake_live_player_record(_villagers_ref.manager_recipe, null, null, reg, disp, "isle_manager_live")
+		else:
+			rec = _ensure_unique_npc_record(reg, String(nid), disp)
 		if not rec.is_empty():
 			actor.setup_resident_from_record(rec, wp, {}, _last_cam_pitch, _last_cam_yaw, false)
 		else:

@@ -11,20 +11,22 @@ const Stride = preload("res://scripts/resident_stride.gd")
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const Palette = preload("res://scripts/valley_character_palette.gd")
+const Limbs = preload("res://scripts/valley_character_limbs.gd")
 const ZOOM := 7
 const HAIR_PARTS := ["hair", "bangs", "locks", "ears"]
+const BODY_INK_SLOTS := ["", "eye", "front_hair", "back_hair"]
 const SECTIONS := ["发型", "面容", "衣橱", "配饰", "手绘"]
 const PAGES := [
 	["hair_color", "tips", "dye", "ear_color"],
-	["skin", "brows", "eye_shape", "eye_gap", "eye_level", "eyes", "left_eye", "mouth", "face"],
-	["outfit", "fabric", "trim", "bottom", "bottom_color", "boots"],
+	["skin", "eye_shape", "eyes", "right_eye", "left_eye", "brows", "eye_gap", "eye_level", "face"],
+	["outfit", "fabric", "trim", "bottom", "bottom_color", "shoes", "boots"],
 	["hat", "hat_color", "glasses", "clip", "clip_color"],
 	[],
 ]
-const FIELDS := {"hat": "帽子", "hat_color": "帽色", "glasses": "眼镜", "hair": "后发", "brows": "眉形", "eye_gap": "眼距", "eye_level": "眼位", "bangs": "刘海", "bottom": "下装", "bottom_color": "下装色", "locks": "发束", "hair_color": "发色", "clip": "发饰", "skin": "肤色",
+const FIELDS := {"hat": "帽子", "hat_color": "帽色", "glasses": "眼镜", "hair": "后发", "brows": "眉形", "eye_gap": "眼距", "eye_level": "眼位", "bangs": "前发", "bottom": "下装", "bottom_color": "下装色", "locks": "发束", "hair_color": "发色", "clip": "发饰", "skin": "肤色",
 	"eyes": "瞳色", "mouth": "嘴型", "face": "脸颊", "outfit": "套装", "fabric": "主色",
-	"tips": "副发色", "dye": "染法", "eye_shape": "眼型", "left_eye": "左瞳", "trim": "辅色",
-	"boots": "鞋色", "ears": "耳角", "ear_color": "耳色", "clip_color": "饰色"}
+	"tips": "副发色", "dye": "染法", "eye_shape": "眼型", "right_eye": "右瞳", "left_eye": "左瞳", "trim": "辅色",
+	"shoes": "鞋款", "boots": "鞋色", "ears": "耳角", "ear_color": "耳色", "clip_color": "饰色"}
 const ANGLES := ["正面", "右前", "右侧", "背面", "左侧", "左前"]
 const SUGGESTIONS := ["小满", "知夏", "阿栗", "薄荷", "小麦", "青禾", "南星", "柚子", "小桔", "云朵"]
 
@@ -61,6 +63,7 @@ var _hair_part := "hair"
 var _hair_grids := {}
 var _hair_tabs := {}
 var _hair_rows := {}
+var _field_grids := {}
 var _icon_tints := {}
 var _tools: Array[Button] = []
 var _tool := 0
@@ -117,6 +120,11 @@ var _footer_row: HBoxContainer
 var _name_lbl: Label
 var _btn_undress: UI.PocketKeyButton
 var _btn_body_code: UI.PocketKeyButton
+var _starter_only := false
+var _unlocked_ids: Dictionary = {}
+var _btn_ink_grid: UI.PocketKeyButton
+var _btn_ink_mirror: UI.PocketKeyButton
+var _ink_swatches: Array[Button] = []
 
 
 func _ready() -> void:
@@ -127,8 +135,8 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 	var compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
 	var max_hw: float = maxf(240.0, floorf((win_sz.x - 16.0) * 0.5))
 	var max_hh: float = maxf(160.0, floorf((win_sz.y - 16.0) * 0.5))
-	var half_w: float = minf(340.0 if compact else 504.0, max_hw)
-	var half_h: float = minf(218.0 if compact else 340.0, max_hh)
+	var half_w: float = minf(318.0 if compact else 504.0, max_hw)
+	var half_h: float = minf(196.0 if compact else 340.0, max_hh)
 	offset_left = -half_w
 	offset_right = half_w
 	offset_top = -half_h
@@ -157,11 +165,11 @@ func _apply_layout_density(compact: bool) -> void:
 	if _btn_restore != null:
 		_btn_restore.visible = not compact
 	if undo != null:
-		undo.custom_minimum_size = Vector2(46, 24) if compact else Vector2(74, 32)
+		undo.custom_minimum_size = Vector2(56, 24) if compact else Vector2(74, 32)
 	if redo != null:
-		redo.custom_minimum_size = Vector2(46, 24) if compact else Vector2(74, 32)
+		redo.custom_minimum_size = Vector2(56, 24) if compact else Vector2(74, 32)
 	if _btn_rand != null:
-		_btn_rand.custom_minimum_size = Vector2(52, 24) if compact else Vector2(82, 32)
+		_btn_rand.custom_minimum_size = Vector2(56, 24) if compact else Vector2(82, 32)
 	if _btn_close != null:
 		_btn_close.custom_minimum_size = Vector2(26, 24) if compact else Vector2(34, 32)
 	if _body_row != null:
@@ -185,7 +193,8 @@ func _apply_layout_density(compact: bool) -> void:
 		walk.display_label = ("停" if walking else "走") if compact else ("停下" if walking else "走走")
 		walk.queue_redraw()
 	if sit != null:
-		sit.custom_minimum_size = Vector2(34, 26) if compact else Vector2(88, 40)
+		sit.icon_name = "" if compact else "seat"
+		sit.custom_minimum_size = Vector2(32, 26) if compact else Vector2(88, 40)
 		sit.display_label = ("起" if pose == 6 else "坐") if compact else ("站起" if pose == 6 else "坐下")
 		sit.queue_redraw()
 	if _wardrobe_col != null:
@@ -199,20 +208,25 @@ func _apply_layout_density(compact: bool) -> void:
 			(pg as PanelContainer).add_theme_stylebox_override("panel", UI.make_lcd_style(false, 8 if compact else 10, 8 if compact else 16, 8 if compact else 16))
 	for si_p in range(_page_scrolls.size()):
 		var sc_p: ScrollContainer = _page_scrolls[si_p]
-		sc_p.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		sc_p.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	for pi_r in range(_page_rows.size()):
-		_page_rows[pi_r].add_theme_constant_override("separation", 4 if compact else (10 if pi_r == 1 else 14))
+		_page_rows[pi_r].add_theme_constant_override("separation", (3 if pi_r == 4 else 4) if compact else (6 if pi_r in [0, 1] else (8 if pi_r == 2 else 12)))
+	for fg_key in _field_grids:
+		var fg: GridContainer = _field_grids[fg_key]
+		fg.columns = 3 if compact else (4 if fg_key == "eye_shape" else 5)
+		fg.add_theme_constant_override("h_separation", 4 if compact else 5)
+		fg.add_theme_constant_override("v_separation", 4 if compact else 5)
 	for field in HAIR_PARTS:
 		if _hair_grids.has(field):
 			var g: GridContainer = _hair_grids[field]
-			g.columns = 2 if field == "ears" else (3 if compact else 6)
-			g.add_theme_constant_override("h_separation", 4 if compact else 8)
-			g.add_theme_constant_override("v_separation", 4 if compact else 10)
+			g.columns = 2 if field == "ears" else (4 if compact else 6)
+			g.add_theme_constant_override("h_separation", 4 if compact else 6)
+			g.add_theme_constant_override("v_separation", 4 if compact else 5)
 		if _hair_tabs.has(field):
-			(_hair_tabs[field] as Button).custom_minimum_size = Vector2(54, 24) if compact else Vector2(27, 36)
+			(_hair_tabs[field] as Button).custom_minimum_size = Vector2(54, 24) if compact else Vector2(27, 32)
 		if choices.has(field):
 			for tile in choices[field]:
-				(tile as Button).custom_minimum_size = Vector2(62, 86) if compact else Vector2(82, 106)
+				(tile as Button).custom_minimum_size = Vector2(68, 66) if compact else Vector2(78, 82)
 	for fl in _field_labels:
 		fl.custom_minimum_size.x = 34 if compact else 50
 	for field in choices:
@@ -221,31 +235,66 @@ func _apply_layout_density(compact: bool) -> void:
 		for b_raw in choices[field]:
 			var b: Button = b_raw
 			if field in Maker.COLOR_FIELDS:
-				b.custom_minimum_size = Vector2(18, 22) if compact else Vector2(34, 38)
+				b.custom_minimum_size = Vector2(18, 22) if compact else Vector2(32, 34)
 				b.queue_redraw()
-			elif field in ["outfit", "hat", "clip", "glasses"]:
-				b.custom_minimum_size = Vector2(42, 52 if field != "glasses" else 42) if compact else Vector2(27, 78 if field != "glasses" else 56)
+			elif field in ["outfit", "shoes", "hat", "clip", "glasses", "eye_shape"]:
+				var tall_h := 66 if field in ["outfit", "hat"] else (74 if field not in ["glasses", "shoes", "eye_shape"] else 52)
+				b.custom_minimum_size = Vector2(64, 52 if field not in ["glasses", "shoes", "eye_shape"] else 44) if compact else Vector2(76, tall_h)
 			else:
-				b.custom_minimum_size = Vector2(22, 26) if compact else Vector2(27, 38)
+				b.custom_minimum_size = Vector2(22, 26) if compact else Vector2(27, 34)
 	for field in pickers:
 		var pk: Button = pickers[field]
-		pk.custom_minimum_size = Vector2(52, 26) if compact else Vector2(84, 38)
+		pk.custom_minimum_size = Vector2(54, 24) if compact else Vector2(82, 34)
+		for st_pk in ["normal", "pressed", "hover", "hover_pressed"]:
+			pk.get_theme_stylebox(st_pk).content_margin_left = 6 if compact else 10
+			pk.get_theme_stylebox(st_pk).content_margin_right = 6 if compact else 8
+		pk.add_theme_constant_override("h_separation", 4 if compact else 8)
+		if not recipe.is_empty() and recipe.get(field) is String:
+			_set_picker_sample(pk, Maker.swatch(recipe, field))
+		else:
+			pk.icon = UI.get_icon("palette", UI.COL_INK, 12 if compact else 24)
+	if _brush != null:
+		_brush.custom_minimum_size = Vector2(54, 24) if compact else Vector2(84, 38)
+		for st_b in ["normal", "pressed", "hover", "hover_pressed"]:
+			_brush.get_theme_stylebox(st_b).content_margin_left = 6 if compact else 10
+			_brush.get_theme_stylebox(st_b).content_margin_right = 6 if compact else 8
+		_brush.add_theme_constant_override("h_separation", 4 if compact else 8)
+		_set_picker_sample(_brush, _brush_color)
+	for sw_btn in _ink_swatches:
+		sw_btn.custom_minimum_size = Vector2(18, 22) if compact else Vector2(30, 32)
+		sw_btn.queue_redraw()
+	if _lock_shape != null:
+		_lock_shape.custom_minimum_size = Vector2(66, 22) if compact else Vector2(98, 32)
+	if _btn_ink_grid != null:
+		_btn_ink_grid.custom_minimum_size = Vector2(46, 22) if compact else Vector2(72, 32)
+	if _btn_ink_mirror != null:
+		_btn_ink_mirror.custom_minimum_size = Vector2(54, 22) if compact else Vector2(82, 32)
+	for t_btn in _tools:
+		(t_btn as Control).custom_minimum_size = Vector2(40, 22) if compact else Vector2(64, 32)
+	for ik in _ink_tabs:
+		(_ink_tabs[ik] as Control).custom_minimum_size = Vector2(34, 22) if compact else Vector2(54 if ik in BODY_INK_SLOTS else 46, 32)
+	for vw in _views:
+		(vw as Control).custom_minimum_size = Vector2(34, 40) if compact else Vector2(55, 64)
+	if _copy_pose != null:
+		_copy_pose.custom_minimum_size = Vector2(76, 24) if compact else Vector2(142, 32)
+	if _clear != null:
+		_clear.custom_minimum_size = Vector2(64, 24) if compact else Vector2(142, 32)
 	if _btn_undress != null:
-		_btn_undress.custom_minimum_size = Vector2(110, 26) if compact else Vector2(196, 32)
+		_btn_undress.custom_minimum_size = Vector2(96, 26) if compact else Vector2(196, 32)
 	if _btn_body_code != null:
-		_btn_body_code.custom_minimum_size = Vector2(82, 26) if compact else Vector2(134, 32)
+		_btn_body_code.custom_minimum_size = Vector2(78, 26) if compact else Vector2(134, 32)
 	if _footer_row != null:
 		_footer_row.add_theme_constant_override("separation", 6 if compact else 10)
 	if _name_lbl != null:
 		_name_lbl.visible = not compact
 	if name_input != null:
-		name_input.custom_minimum_size = Vector2(116, 28) if compact else Vector2(252, 36)
+		name_input.custom_minimum_size = Vector2(104, 28) if compact else Vector2(252, 36)
 	if copy_button != null:
 		copy_button.custom_minimum_size = Vector2(78, 28) if compact else Vector2(120, 32)
 	if cohab_button != null:
-		cohab_button.custom_minimum_size = Vector2(98, 28) if compact else Vector2(124, 32)
+		cohab_button.custom_minimum_size = Vector2(92, 28) if compact else Vector2(124, 32)
 	if confirm != null:
-		confirm.custom_minimum_size = Vector2(96, 28) if compact else Vector2(168, 40)
+		confirm.custom_minimum_size = Vector2(90, 28) if compact else Vector2(168, 40)
 	_place_portrait()
 	if _pixel_view != null:
 		_pixel_view.queue_redraw()
@@ -257,6 +306,7 @@ func _init() -> void:
 	clip_contents = true
 	set_process(false)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	theme = UI.get_root_theme()
 	add_theme_stylebox_override("panel", UI.make_shell_style(false, 14, 22, 18))
 	set_anchors_preset(Control.PRESET_CENTER)
 	offset_left = -516
@@ -320,14 +370,14 @@ func _init() -> void:
 		var scroll := ScrollContainer.new()
 		scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
+		scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 		scroll.vertical_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 		panel.add_child(scroll)
 		_page_scrolls.append(scroll)
 		var rows := VBoxContainer.new()
 		rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		rows.size_flags_vertical = Control.SIZE_EXPAND_FILL
-		rows.add_theme_constant_override("separation", 9 if i == 1 else 12)
+		rows.add_theme_constant_override("separation", 6 if i in [0, 1] else (8 if i == 2 else 12))
 		scroll.add_child(rows)
 		_page_rows.append(rows)
 		if i == 0:
@@ -351,6 +401,7 @@ func _init() -> void:
 	var pal_scroll := ScrollContainer.new()
 	pal_scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	pal_scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	pal_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
 	_palette_panel.add_child(pal_scroll)
 	palette = Palette.new()
 	palette.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -464,10 +515,12 @@ func _place_portrait() -> void:
 func _option_button() -> Button:
 	var button := Button.new()
 	button.focus_mode = Control.FOCUS_NONE
-	button.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	button.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	button.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	button.custom_minimum_size = Vector2(27, 34)
 	button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	button.clip_text = true
+	button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	button.toggle_mode = true
 	button.add_theme_stylebox_override("normal", UI.make_pixel_tile_style(UI.COL_LIGHT_KEY, UI.COL_LIGHT_LCD_RULE, UI.COL_LIGHT_KEY_HI, 2))
 	button.add_theme_stylebox_override("hover", UI.make_pixel_tile_style(UI.COL_LIGHT_KEY_HOVER, UI.COL_LIGHT_DIM, UI.COL_LIGHT_KEY_HI, 2))
@@ -480,19 +533,25 @@ func _option_button() -> Button:
 
 
 func _set_tile_label(button: Button, caption: String) -> void:
-	# 缩略图高度不同，统一预留文字基线，图标在剩余空间居中。
+	# 缩略图高度不同，统一预留文字基线并加左右 3px 安全边距与裁剪保护，防止文字穿出卡片边框。
 	button.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	button.clip_contents = true
 	button.text = ""
 	button.icon_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	for state in ["normal", "pressed", "hover", "hover_pressed"]:
-		button.get_theme_stylebox(state).content_margin_bottom = 23
-	var label := UI.make_label(caption)
+		button.get_theme_stylebox(state).content_margin_bottom = 18
+	var label := UI.make_label(caption, UI.COL_LIGHT_TEXT, 12)
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.clip_text = true
+	label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	button.add_child(label)
 	label.set_anchors_and_offsets_preset(Control.PRESET_BOTTOM_WIDE)
-	label.offset_top = -25
-	label.offset_bottom = -6
+	label.offset_left = 3
+	label.offset_right = -3
+	label.offset_top = -18
+	label.offset_bottom = -3
 
 
 func _build_hair(rows: VBoxContainer) -> void:
@@ -500,21 +559,21 @@ func _build_hair(rows: VBoxContainer) -> void:
 	for field in HAIR_PARTS:
 		var button := _option_button()
 		button.text = FIELDS[field]
-		button.custom_minimum_size.y = 36
+		button.custom_minimum_size.y = 32
 		button.pressed.connect(_select_hair.bind(field))
 		_hair_tabs[field] = button
 		nav.add_child(button)
 		var grid := GridContainer.new()
 		grid.columns = 2 if field == "ears" else 6
 		grid.add_theme_constant_override("h_separation", 6)
-		grid.add_theme_constant_override("v_separation", 8)
+		grid.add_theme_constant_override("v_separation", 5)
 		grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
 		rows.add_child(grid)
 		_hair_grids[field] = grid
 		choices[field] = []
 		for i in Maker.OPTIONS[field].size():
 			var tile := _option_button()
-			tile.custom_minimum_size = Vector2(82, 106)
+			tile.custom_minimum_size = Vector2(78, 82)
 			tile.size_flags_vertical = Control.SIZE_EXPAND_FILL
 			_set_tile_label(tile, Maker.OPTIONS[field][i])
 			tile.pressed.connect(_choose.bind(field, i))
@@ -538,8 +597,8 @@ func _select_hair(field: String) -> void:
 
 
 func _refresh_icons() -> void:
-	for field in [_hair_part, "outfit", "hat", "clip", "glasses"]:
-		var tint: Variant = recipe.hair_color if field in HAIR_PARTS else 0
+	for field in [_hair_part, "eye_shape", "outfit", "shoes", "hat", "clip", "glasses"]:
+		var tint: Variant = [recipe.eyes, recipe.get("right_eye", 0), recipe.left_eye] if field == "eye_shape" else (recipe.hair_color if field in HAIR_PARTS else 0)
 		if field == "ears" and recipe.ear_color:
 			tint = recipe.ear_color
 		var rear: bool = field == "hair" and pose == 3
@@ -568,27 +627,38 @@ func _build_field(rows: VBoxContainer, field: String) -> HBoxContainer:
 	_field_labels.append(label)
 	var options: Array = Maker.OPTIONS[field]
 	choices[field] = []
+	var slot_host: Control = row
+	if field not in Maker.COLOR_FIELDS and (options.size() > 8 or (field in ["outfit", "shoes", "hat", "clip", "glasses", "eye_shape"] and options.size() > 3)):
+		var grid := GridContainer.new()
+		grid.columns = 3 if _is_compact else (4 if field == "eye_shape" else 5)
+		grid.add_theme_constant_override("h_separation", 5)
+		grid.add_theme_constant_override("v_separation", 5)
+		grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		grid.size_flags_vertical = Control.SIZE_EXPAND_FILL
+		row.add_child(grid)
+		_field_grids[field] = grid
+		slot_host = grid
 	for i in options.size():
 		var button := _option_button()
 		button.name = "%s_%d" % [field, i]
 		button.tooltip_text = options[i]
 		if field in Maker.COLOR_FIELDS:
-			button.custom_minimum_size = Vector2(34, 38)
+			button.custom_minimum_size = Vector2(32, 34)
 			button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 			for state in ["normal", "pressed", "hover", "hover_pressed"]:
 				button.add_theme_stylebox_override(state, StyleBoxEmpty.new())
 			if i == 0:
-				button.tooltip_text = {"left_eye": "跟随瞳色", "tips": "单色", "ear_color": "跟随发色"}.get(field, "原色")
+				button.tooltip_text = {"right_eye": "跟随瞳色", "left_eye": "跟随瞳色", "tips": "单色", "ear_color": "跟随发色"}.get(field, "原色")
 			button.draw.connect(_draw_field_color.bind(button, field, i))
 		else:
 			button.text = options[i]
-			button.custom_minimum_size.y = 38
-			if field in ["outfit", "hat", "clip", "glasses"]:
-				button.custom_minimum_size.y = 78 if field != "glasses" else 56
+			button.custom_minimum_size.y = 34
+			if field in ["outfit", "shoes", "hat", "clip", "glasses", "eye_shape"]:
+				button.custom_minimum_size.y = 66 if field in ["outfit", "hat"] else (74 if field not in ["glasses", "shoes", "eye_shape"] else 52)
 				_set_tile_label(button, options[i])
 		button.pressed.connect(_choose.bind(field, i))
 		choices[field].append(button)
-		row.add_child(button)
+		slot_host.add_child(button)
 	if field in Maker.COLOR_FIELDS:
 		pickers[field] = _make_picker(row, field)
 	return row
@@ -637,7 +707,8 @@ func _preview_color(color: Color) -> void:
 		_brush_color = color
 	else:
 		recipe = _change_field(_color_field, color.to_html(false))
-		_refresh_preview()
+		_sync_wardrobe_visibility()
+	_refresh_preview()
 
 
 func _finish_color(keep: bool) -> void:
@@ -669,7 +740,8 @@ func _select_page(i: int) -> void:
 	_pixel_view.visible = i == 4
 	if i == 4:
 		walking = false
-	if maker != null:
+	if maker != null and not recipe.is_empty():
+		_sync_wardrobe_visibility()
 		_refresh_preview()
 
 
@@ -703,7 +775,7 @@ func _import_code(text: String) -> void:
 func _draw_field_color(key: Button, field: String, i: int) -> void:
 	if recipe.is_empty():
 		return
-	if i == 0 and field in ["left_eye", "tips", "ear_color"]:
+	if i == 0 and field in ["right_eye", "left_eye", "tips", "ear_color"]:
 		_draw_swatch(key, UI.COL_LIGHT_KEY, "undo")
 	else:
 		var draft := recipe.duplicate()
@@ -753,19 +825,8 @@ func _build_footer(parent: Control) -> void:
 	name_input.custom_minimum_size = Vector2(252, 36)
 	name_input.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	name_input.placeholder_text = "名字"
-	var sb_nm := StyleBoxFlat.new()
-	sb_nm.bg_color = UI.COL_LIGHT_LCD
-	sb_nm.border_color = Color("#B8AC96")
-	sb_nm.set_border_width_all(2)
-	sb_nm.set_corner_radius_all(8)
-	sb_nm.content_margin_left = 12
-	sb_nm.content_margin_right = 12
-	sb_nm.content_margin_top = 4
-	sb_nm.content_margin_bottom = 4
-	var sb_nm_f := sb_nm.duplicate() as StyleBoxFlat
-	sb_nm_f.border_color = Color("#4e7859")
-	name_input.add_theme_stylebox_override("normal", sb_nm)
-	name_input.add_theme_stylebox_override("focus", sb_nm_f)
+	name_input.add_theme_stylebox_override("normal", UI.make_pixel_tile_style(UI.COL_LIGHT_LCD, Color("#8E8371"), UI.COL_LIGHT_LCD_SHADOW, 4))
+	name_input.add_theme_stylebox_override("focus", UI.make_pixel_tile_style(UI.COL_LIGHT_LCD, Color("#4E7859"), UI.COL_LIGHT_LCD_SHADOW, 4))
 	name_input.add_theme_color_override("font_color", UI.COL_LIGHT_TEXT)
 	name_input.add_theme_color_override("font_placeholder_color", UI.COL_LIGHT_DIM)
 	name_input.add_theme_color_override("caret_color", UI.COL_INK)
@@ -776,13 +837,37 @@ func _build_footer(parent: Control) -> void:
 	footer.add_child(name_input)
 	message = UI.make_label("", Color("#984031"))
 	message.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	message.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	message.clip_text = true
+	message.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	footer.add_child(message)
 	cohab_button = _key(footer, "users", "创建并同住", 124, _submit_cohab)
 	copy_button = _key(footer, "copy", "另存并切换", 120, _submit.bind(true))
 	confirm = _key(footer, "check", "创建并切换", 168, _submit.bind(false))
 	confirm.tone = "coral"
 	confirm.custom_minimum_size.y = 40
+
+
+func set_wardrobe_access(starter_only: bool, unlocked_ids: Dictionary = {}) -> void:
+	_starter_only = starter_only
+	_unlocked_ids = unlocked_ids.duplicate(true)
+	_sync_wardrobe_visibility()
+
+
+func _sync_wardrobe_visibility() -> void:
+	if _hair_tabs.has("ears"):
+		(_hair_tabs["ears"] as Control).visible = not _starter_only or (not recipe.is_empty() and int(recipe.get("ears", 0)) != 0)
+		if _starter_only and _hair_part == "ears" and (recipe.is_empty() or int(recipe.get("ears", 0)) == 0):
+			_select_hair("hair")
+	for slot in Wardrobe.SLOTS:
+		if not choices.has(slot):
+			continue
+		var ids: Array = Wardrobe.SLOTS[slot]
+		var cur_idx: int = int(recipe.get(slot, 0)) if not recipe.is_empty() else 0
+		for i in range(mini(ids.size(), (choices[slot] as Array).size())):
+			var id_s: String = String(ids[i])
+			var norm_id := Wardrobe.BASE if (slot == "outfit" and id_s.is_empty()) else (Wardrobe.BASE_SHOES if (slot == "shoes" and id_s.is_empty()) else id_s)
+			var allow := (not _starter_only) or Wardrobe.is_starter_item(slot, id_s) or _unlocked_ids.has(id_s) or _unlocked_ids.has(norm_id) or (i == cur_idx)
+			((choices[slot] as Array)[i] as Control).visible = allow
 
 
 func begin(reg: ValleyCharacterRegistry, cid: String, scene_path: String) -> void:
@@ -795,6 +880,7 @@ func begin(reg: ValleyCharacterRegistry, cid: String, scene_path: String) -> voi
 	editing = record.get("source") == "user" and cid.begins_with("oc_") and not original.is_empty()
 	if not editing:
 		original = Maker.new_recipe()
+	set_wardrobe_access(false)
 	original_name = spec.name if editing else SUGGESTIONS.pick_random()
 	copy_button.visible = editing
 	cohab_button.visible = not editing
@@ -813,7 +899,7 @@ func begin(reg: ValleyCharacterRegistry, cid: String, scene_path: String) -> voi
 	_select_page(0)
 
 
-func begin_isle_player(p_maker: Maker, initial_recipe: Dictionary, p_display_name: String) -> void:
+func begin_isle_player(p_maker: Maker, initial_recipe: Dictionary, p_display_name: String, p_starter_only: bool = true, p_unlocked_ids: Dictionary = {}) -> void:
 	maker = p_maker if p_maker != null else Maker.new()
 	source_id = "isle_player_live"
 	source_scene = "isle"
@@ -833,7 +919,10 @@ func begin_isle_player(p_maker: Maker, initial_recipe: Dictionary, p_display_nam
 	_ink_slot = ""
 	_shape_locked = true
 	_lock_shape.set_active_mint(true)
+	_starter_only = p_starter_only
+	_unlocked_ids = p_unlocked_ids.duplicate(true)
 	_reset()
+	_sync_wardrobe_visibility()
 	_select_hair("hair")
 	_select_tool(0)
 	_select_page(0)
@@ -885,11 +974,19 @@ func _set_recipe(next: Dictionary, remember: bool = true) -> void:
 			if recipe[field] is String:
 				_set_picker_sample(picker, Maker.swatch(recipe, field))
 			else:
-				picker.icon = UI.get_icon("palette", UI.COL_INK, 24)
+				picker.icon = UI.get_icon("palette", UI.COL_INK, 12 if _is_compact else 24)
+	_sync_wardrobe_visibility()
 	_refresh_preview()
 
 
 func _set_picker_sample(button: Button, tint: Color) -> void:
+	if _is_compact:
+		var image_s := Image.create(12, 12, false, Image.FORMAT_RGBA8)
+		image_s.fill_rect(Rect2i(1, 0, 10, 12), tint)
+		image_s.fill_rect(Rect2i(0, 1, 12, 10), tint)
+		image_s.fill_rect(Rect2i(1, 10, 10, 2), tint.darkened(0.18))
+		button.icon = ImageTexture.create_from_image(image_s)
+		return
 	var image := Image.create(24, 24, false, Image.FORMAT_RGBA8)
 	image.fill_rect(Rect2i(2,0,20,24), tint)
 	image.fill_rect(Rect2i(0,2,24,20), tint)
@@ -904,7 +1001,10 @@ func _choose(field: String, i: int) -> void:
 
 func _change_field(field: String, value: Variant) -> Dictionary:
 	if Wardrobe.SLOTS.has(field):
-		return Wardrobe.equip(recipe, field, Wardrobe.SLOTS[field][value])
+		var eq := Wardrobe.equip(recipe, field, Wardrobe.SLOTS[field][value])
+		if field == "hat" and int(value) in [6, 7, 13, 14] and int(eq.get("clip", 0)) != 0:
+			eq = Wardrobe.equip(eq, "clip", "")
+		return eq
 	var next := recipe.duplicate()
 	if value:
 		if field == "bottom_color" and not next.bottom:
@@ -946,12 +1046,12 @@ func _redo() -> void:
 
 func _randomize() -> void:
 	dismiss_picker()
-	var next := Maker.from_seed(randi())
+	var next := Maker.from_seed(randi(), _starter_only)
 	# 随机只搭配部件和配色，不抹掉本体或衣橱中同一件物品的手绘。
 	var current := recipe
 	for slot in Wardrobe.SLOTS:
 		current = Wardrobe.equip(current, slot, Wardrobe.SLOTS[slot][next[slot]])
-	for field in ["styles", "pixels", "targets", "swaps"]:
+	for field in ["styles", "pixels", "targets", "swaps", "body_layers"]:
 		if current.has(field):
 			next[field] = current[field]
 	_set_recipe(next)
@@ -961,6 +1061,7 @@ func _turn(step: int) -> void:
 	_finish_stroke()
 	_direction = posmod(_direction + step, ANGLES.size())
 	pose = _direction
+	_sync_wardrobe_visibility()
 	_refresh_preview()
 
 
@@ -968,12 +1069,14 @@ func _sit() -> void:
 	_finish_stroke()
 	walking = false
 	pose = _direction if pose == 6 else 6
+	_sync_wardrobe_visibility()
 	_refresh_preview()
 
 
 func _walk() -> void:
 	pose = _direction
 	walking = not walking
+	_sync_wardrobe_visibility()
 	_refresh_preview()
 
 
@@ -982,12 +1085,16 @@ func angle_for_pose() -> String:
 
 
 func _refresh_preview() -> void:
+	if maker == null or recipe.is_empty():
+		return
 	_time = 0.0
 	var in_ink := _section == 4
 	if not in_ink and not _palette_panel.visible:
 		_refresh_icons()
-	if not _ink_slot.is_empty() and Wardrobe.item(recipe, _ink_slot).is_empty():
+	if not _ink_slot.is_empty() and _ink_slot not in BODY_INK_SLOTS and Wardrobe.item(recipe, _ink_slot).is_empty():
 		_ink_slot = ""
+	if pose == 3 and _ink_slot in ["eye", "front_hair"]:
+		_ink_slot = "back_hair"
 	_ink_layer = Ink.Layer.new(_ink_slot) if in_ink else null
 	var img := maker.render(recipe, pose, false, _ink_layer)
 	_frame = img
@@ -1009,13 +1116,10 @@ func _refresh_preview() -> void:
 	walk.queue_redraw()
 	_steps.clear()
 	if walking:
-		var rig: Vector3i = Maker.Clothes.RIG[pose]
+		var walk_parts := Maker.build_character_parts(recipe)
+		var p_slot: String = Maker.POSES[clampi(pose, 0, 5)]
 		for step in Stride.POSES:
-			var frame: Image
-			if pose == 2 or pose == 4:
-				frame = Stride._compose_profile(img, rig, step, 1 if pose == 2 else -1)
-			else:
-				frame = Stride._compose(img, rig, step, 0)
+			var frame := Limbs.compose_articulated_walk(walk_parts[p_slot], clampi(pose, 0, 5), step, false)
 			_steps.append(ImageTexture.create_from_image(frame))
 
 
@@ -1060,8 +1164,10 @@ func _build_ink_tools(rows: VBoxContainer) -> void:
 	var grid := _key(header, "", "网格", 72, _toggle_grid)
 	grid.set_active_mint(true)
 	grid.pressed.connect(func() -> void: grid.set_active_mint(_check_grid))
+	_btn_ink_grid = grid
 	var mirror := _key(header, "mirror", "对称", 82, _toggle_mirror)
 	mirror.pressed.connect(func() -> void: mirror.set_active_mint(_mirror))
+	_btn_ink_mirror = mirror
 	var tools := _row(rows, 6)
 	for item in ["画笔", "取色", "橡皮", "还原笔", "换色"]:
 		var tool := _key(tools, "", item, 64, _select_tool.bind(_tools.size()))
@@ -1083,10 +1189,18 @@ func _build_ink_tools(rows: VBoxContainer) -> void:
 		swatch.draw.connect(_draw_swatch.bind(swatch, color))
 		swatch.pressed.connect(_pick_color.bind(color))
 		paints.add_child(swatch)
-	var targets := _row(rows, 5)
-	for slot in ["", "outfit", "bottom", "hat", "clip", "glasses"]:
-		var text: String = "本体" if slot.is_empty() else FIELDS[slot]
-		var button := _key(targets, "", text, 56, _select_layer.bind(slot))
+		_ink_swatches.append(swatch)
+	var body_targets := _row(rows, 4)
+	var body_labels := {"": "整体", "eye": "眼睛", "front_hair": "前发", "back_hair": "后发"}
+	for slot in BODY_INK_SLOTS:
+		var button := _key(body_targets, "", body_labels[slot], 54, _select_layer.bind(slot))
+		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		button.tooltip_text = ""
+		_ink_tabs[slot] = button
+	var targets := _row(rows, 4)
+	for slot in ["outfit", "bottom", "shoes", "hat", "clip", "glasses"]:
+		var text: String = "鞋" if slot == "shoes" else FIELDS[slot]
+		var button := _key(targets, "", text, 46, _select_layer.bind(slot))
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		button.tooltip_text = ""
 		_ink_tabs[slot] = button
@@ -1129,18 +1243,28 @@ func _view_pose(i: int) -> void:
 	pose = i
 	if pose != 6:
 		_direction = pose
+	_sync_wardrobe_visibility()
 	_refresh_preview()
 
 
 func _select_layer(slot: String) -> void:
 	_finish_stroke()
 	_ink_slot = slot
+	_sync_wardrobe_visibility()
 	_refresh_preview()
 
 
 func _ink_data(draft: Dictionary, create: bool = false) -> Dictionary:
 	if _ink_slot.is_empty():
 		return draft
+	if _ink_slot in BODY_INK_SLOTS:
+		var bl: Dictionary = draft.get("body_layers", {})
+		var sub_d: Dictionary = bl.get(_ink_slot, {})
+		if create:
+			if not draft.has("body_layers"):
+				draft["body_layers"] = bl
+			bl[_ink_slot] = sub_d
+		return sub_d
 	var id := Wardrobe.item(draft, _ink_slot)
 	var data: Dictionary = draft.styles.get(id, {})
 	if create:
@@ -1151,7 +1275,10 @@ func _ink_data(draft: Dictionary, create: bool = false) -> Dictionary:
 func _refresh_views() -> void:
 	for slot in _ink_tabs:
 		var key: UI.PocketKeyButton = _ink_tabs[slot]
-		key.disabled = not slot.is_empty() and Wardrobe.item(recipe, slot).is_empty()
+		if slot in BODY_INK_SLOTS:
+			key.disabled = (pose == 3 and slot in ["eye", "front_hair"])
+		else:
+			key.disabled = Wardrobe.item(recipe, slot).is_empty()
 		key.set_active_mint(slot == _ink_slot)
 	var data := _ink_data(recipe)
 	var pixels: Dictionary = data.get("pixels", {})
@@ -1219,7 +1346,12 @@ func _pick_color(color: Color) -> void:
 # 一笔只复制当前朝向的两个字典，其他朝向和衣橱中未修改的部件共用历史快照。
 func _editable_copy(slot: String) -> Dictionary:
 	var next := recipe.duplicate()
-	if not _ink_slot.is_empty():
+	if _ink_slot in BODY_INK_SLOTS and not _ink_slot.is_empty():
+		if recipe.has("body_layers"):
+			next["body_layers"] = recipe["body_layers"].duplicate()
+			if next["body_layers"].has(_ink_slot):
+				next["body_layers"][_ink_slot] = next["body_layers"][_ink_slot].duplicate()
+	elif not _ink_slot.is_empty():
 		next.styles = recipe.styles.duplicate()
 		var id := Wardrobe.item(recipe, _ink_slot)
 		if next.styles.has(id):
@@ -1264,6 +1396,12 @@ func _paint_input(event: InputEvent) -> void:
 				message.text = "换色已满"
 			elif _ink_slot.is_empty():
 				_set_recipe(next)
+			elif _ink_slot in BODY_INK_SLOTS:
+				var draft := recipe.duplicate()
+				var bl: Dictionary = recipe.get("body_layers", {}).duplicate()
+				bl[_ink_slot] = next
+				draft["body_layers"] = bl
+				_set_recipe(draft)
 			else:
 				var draft := recipe.duplicate()
 				draft.styles = recipe.styles.duplicate()
@@ -1301,7 +1439,8 @@ func _extend_stroke(pos: Vector2i) -> void:
 	_last_point = pos
 	if changed:
 		message.text = ""
-		_refresh_preview()
+		_sync_wardrobe_visibility()
+	_refresh_preview()
 
 
 func _point(p: Vector2i) -> bool:
@@ -1350,6 +1489,12 @@ func _prune_empty_ink(draft: Dictionary) -> void:
 	var data := _ink_data(draft)
 	if data.get("pixels", {}).is_empty():
 		data.erase("pixels")
+	if _ink_slot in BODY_INK_SLOTS:
+		if data.is_empty() and draft.has("body_layers"):
+			draft["body_layers"].erase(_ink_slot)
+			if (draft["body_layers"] as Dictionary).is_empty():
+				draft.erase("body_layers")
+		return
 	if data.is_empty():
 		draft.styles.erase(Wardrobe.item(draft, _ink_slot))
 

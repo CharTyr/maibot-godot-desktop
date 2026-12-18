@@ -2,11 +2,21 @@
 
 Run `python3 valley/tools/lint_valley_contracts.py --with-godot` before finishing changes.
 
+- **Resident interactions**. Use the same closet, room mask and furniture operations as the player. Keep fitting previews read-only. Let each connected resident speak for themselves. Offline, the hero uses symbols only. Reserve manager dialogue for concrete services and use symbols for greetings and moods. Run `godot/tools/isle_resident_edges_check.gd` for speech, protected items, switch state and sleep handoff. Run `godot/tools/isle_agent_handoff_check.gd` to check room transitions and storage.
+
+- **Resident camera**. Keep `look` on demand and scoped to the leased resident. Render only the game world, preserve the player camera and test detached views with `python3 valley/tools/verify_isle_agent.py --rendered` on a graphics device.
+
+- **Resident handoff**. Keep the MCP adapter on the authenticated loopback gateway. Preserve an in-flight leisure route across lease changes and give player input priority. Keep local scheduling restrained and subjective profile changes explicit. Verify packaged stdio → TCP → Godot with `python3 valley/tools/verify_isle_agent.py`.
+
 - **Co-living world, not a tracker**: Prioritize OC co-living, micro-life, and visiting friends, never productivity dashboards or debug HUDs.
 - **Consumer handheld UI**: >=90% warm-neutral surfaces, <=2 nesting levels, one accent CTA per view, verb/noun labels, zero tutorial narration or engine jargon.
 - **46px pixel restraint**: Express turns/motion via whole-body sprite swaps (`front/back/side/diag`), distance stride, and light hops—never 1-2px eye-tracking or float rotation/scale.
 - **Agency & safety**: Player/ACP commands preempt autonomy; reject destructive edits on occupied seats/surfaces; `guest://` never mutates local saves.
 - **Formal vs dev & gentle audio**: Formal launches isolate dev/demo scenes (`--dev-mode` / `--dev-scene=N` only); keep nature loops on `Ambience` bus and UI/world foley on `SFX` bus (soft white-noise default, zero hover audio spam).
+
+For new-game behavior, see [the current design](docs/maivalley-gameplay.md) and [arrival](docs/acnh_phase_progress.md#双人居住地的第一天) and [daily life](docs/acnh_phase_progress.md#双人居住地的日常). Run `godot/tools/isle_household_check.gd` for lake, cabin, profiles and Agent handoff. Run `godot/tools/isle_daily_life_check.gd` for [hero routines](docs/acnh_phase_progress.md#主角的自主生活), sleep recovery and journal visibility. Keep local decisions sparse. Run `godot/tools/isle_full_day_check.gd` with and without `--tent` for 24-hour pacing, money and inventory checks. Save facts with the action they describe. Only the player and the corresponding Agent may change subjective profiles. In the manager cabin, use room doors for navigation, goods and cabinets for purchases, and the character maker for garment displays and try-ons. Keep display and warehouse unit IDs unique. Settle shipments on load and change the assortment only during active play with the shop unoccupied. Check the default camera framing and price tickets at 540×360 as well as desktop size. Test normal check-in with a fresh slot. The layout and skip-onboarding shortcuts load legacy fixtures.
+
+Run `godot/tools/isle_seating_check.gd` and `godot/tools/isle_home_routine_check.gd` when changing seats, beds, seated sprites or player movement. Test the complete hop, book return, interruptions and restoring a specific bed in another room.
 
 ## Non-Negotiable Craft & Gameplay Rules (Never Forget Across Sessions)
 - **Zero superficial stubs — research exact mechanics first**: Never implement ACNH or gameplay systems from vague memory or as check-passing shells. Before coding or signing off any system, verify real mechanics, pacing, foley/VFX feedback, and edge cases, AND inspect existing `valley/godot/scripts/valley_*.gd` modules first to reuse existing procedural generators and crafted pipelines (`valley_fish_generator.gd`, `valley_toybox_sfx.gd`, `room_shell_builder.gd`, `outdoor_building_builder.gd`, `valley_prop_forge.gd`, `valley_resident_gateway.gd`, etc.).

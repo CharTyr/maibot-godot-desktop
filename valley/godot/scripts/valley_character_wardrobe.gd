@@ -3,22 +3,56 @@ extends RefCounted
 ## 存档中 appearance 只有角色本体，wardrobe 保存装备栏与每件物品的定制内容。
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const SLOTS := {
-	"outfit": ["coat_post", "coat_check", "coat_school", "dress_whale", "", "wetsuit_stripe", "wetsuit_leaf", "canvas_tee", "canvas_dress"],
+	"outfit": [
+		"coat_post", "coat_check", "coat_school", "dress_whale", "",
+		"wetsuit_stripe", "wetsuit_leaf", "canvas_tee", "canvas_dress", "canvas_coat",
+		"dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
+		"tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress",
+		"coat_clover", "dress_whale_maid", "coat_asya", "coat_marina",
+	],
 	"bottom": ["", "skirt_pleated", "pants_short", "pants_long"],
-	"hat": ["", "beret_clover", "band_lace", "bopper_star", "bopper_heart", "nye_silk_top", "lion_dance_hood"],
+	"shoes": ["", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals", "shoes_barefoot"],
+	"hat": [
+		"", "beret_clover", "band_lace", "bopper_star", "bopper_heart",
+		"nye_silk_top", "lion_dance_hood", "canvas_cap",
+		"hat_starcat", "hat_sunflower_bow", "hat_dragon_horns", "hat_lady_bonnet", "hat_maid_mask",
+		"cap_casual", "hat_straw", "hat_whale_maid",
+	],
 	"glasses": ["", "glasses_round"],
-	"clip": ["", "pin_daisy", "pin_bow", "pin_leaf", "pin_star"],
+	"clip": ["", "pin_daisy", "pin_bow", "pin_leaf", "pin_star", "pin_clover"],
+}
+const STARTER_IDS := {
+	"outfit": ["", "tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress", "coat_post", "coat_school"],
+	"bottom": ["", "skirt_pleated", "pants_short", "pants_long"],
+	"shoes": ["", "shoes_canvas", "shoes_sandals", "shoes_barefoot"],
+	"hat": ["", "beret_clover", "band_lace", "cap_casual", "hat_straw"],
+	"glasses": ["", "glasses_round"],
+	"clip": ["", "pin_daisy", "pin_bow", "pin_leaf"],
 }
 const DYES := {
-	"outfit": ["fabric", "trim", "boots"], "bottom": ["bottom_color"],
+	"outfit": ["fabric", "trim"], "bottom": ["bottom_color"], "shoes": ["boots"],
 	"hat": ["hat_color"], "glasses": [], "clip": ["clip_color"],
 }
 const BASE := "base_daily"
+const BASE_SHOES := "shoes_boots"
+
+
+static func is_starter_item(slot: String, id: String) -> bool:
+	if not STARTER_IDS.has(slot):
+		return true
+	var norm_id := "" if ((slot == "outfit" and id == BASE) or (slot == "shoes" and id == BASE_SHOES)) else id
+	return (STARTER_IDS[slot] as Array).has(norm_id)
 
 
 static func item(recipe: Dictionary, slot: String) -> String:
-	var id: String = SLOTS[slot][recipe[slot]]
-	return BASE if slot == "outfit" and id.is_empty() else id
+	var idx: int = clampi(int(recipe.get(slot, 0)), 0, SLOTS[slot].size() - 1)
+	var id: String = SLOTS[slot][idx]
+	if id.is_empty():
+		if slot == "outfit":
+			return BASE
+		if slot == "shoes":
+			return BASE_SHOES
+	return id
 
 
 static func _store_colors(draft: Dictionary, slot: String, styles: Dictionary) -> void:
@@ -100,13 +134,14 @@ static func normalize_styles(styles: Variant, poses: Array, dye_count: int) -> b
 	for id in styles:
 		if not id is String or id.is_empty() or not styles[id] is Dictionary:
 			return false
-		var owner := "outfit" if id == BASE else ""
+		var owner := "outfit" if id == BASE else ("shoes" if id == BASE_SHOES else "")
 		for slot in SLOTS:
 			if id in SLOTS[slot]:
 				owner = slot
 		if owner.is_empty():
 			return false
-		for key in styles[id]:
+		var legacy_boots: Variant = null
+		for key in styles[id].keys():
 			var value: Variant = styles[id][key]
 			if key == "pixels":
 				if not Ink.valid(value, poses):
@@ -122,6 +157,22 @@ static func normalize_styles(styles: Variant, poses: Array, dye_count: int) -> b
 				for color in value:
 					swaps[color.to_lower()] = value[color].to_lower()
 				styles[id][key] = swaps
+			elif key == "ugc":
+				if not _valid_ugc_payload(value):
+					return false
+				styles[id][key] = {
+					"kind": String((value as Dictionary)["kind"]),
+					"px": String((value as Dictionary)["px"]).to_lower(),
+				}
+			elif key == "boots" and owner == "outfit":
+				# 兼容旧版将鞋色存在上衣样式里的造型码，自动无损迁移到默认短靴样式
+				if Ink.is_rgb(value):
+					legacy_boots = value.to_lower()
+				elif (value is int or value is float) and is_finite(value) and value >= 0 and value < dye_count and int(value) == value:
+					legacy_boots = int(value)
+				else:
+					return false
+				styles[id].erase(key)
 			elif key not in DYES[owner]:
 				return false
 			elif Ink.is_rgb(value):
@@ -130,6 +181,11 @@ static func normalize_styles(styles: Variant, poses: Array, dye_count: int) -> b
 				styles[id][key] = int(value)
 			else:
 				return false
+		if legacy_boots != null:
+			var sh_st: Dictionary = styles.get(BASE_SHOES, {})
+			if not sh_st.has("boots"):
+				sh_st["boots"] = legacy_boots
+				styles[BASE_SHOES] = sh_st
 	return true
 
 
@@ -164,3 +220,26 @@ static func try_on(current: Dictionary, imported: Dictionary, body_only: bool) -
 			if id not in worn:
 				look.wardrobe.styles[id] = local.wardrobe.styles[id]
 	return join(look)
+
+
+static func _valid_ugc_payload(value: Variant) -> bool:
+	if not (value is Dictionary):
+		return false
+	var d := value as Dictionary
+	var kind := String(d.get("kind", ""))
+	if kind != "s16" and kind != "p32":
+		return false
+	var px_raw: Variant = d.get("px", "")
+	if not (px_raw is String):
+		return false
+	var px := String(px_raw).to_lower()
+	var need := 1024 if kind == "p32" else 256
+	if px.length() != need:
+		return false
+	for i in range(need):
+		var code := px.unicode_at(i)
+		var is_digit := code >= 48 and code <= 57
+		var is_hex := code >= 97 and code <= 102
+		if not is_digit and not is_hex:
+			return false
+	return true

@@ -42,6 +42,7 @@ func _run_all() -> void:
 	_test_onboarding_day1_to_day2()
 	_test_astra_security_and_forge_regressions()
 	await _test_live_kernel_and_ui()
+	await _test_manager_arrival()
 
 	print("[SUMMARY] isle_m1_arrival_check: passed=%d failed=%d" % [_pass, _fail])
 	quit(0 if _fail == 0 else 1)
@@ -651,3 +652,128 @@ func _test_astra_security_and_forge_regressions() -> void:
 		if m_node != null:
 			m_node.free()
 	_check(built_ok == db.items.size() and built_ok >= 30, "item_model_forge_builds_all_items", "built=%d/%d" % [built_ok, db.items.size()])
+
+
+func _test_manager_arrival() -> void:
+	var tmp_dir := OS.get_user_data_dir().path_join("arrival_%d" % Time.get_ticks_usec())
+	var args := PackedStringArray(["--isle-slot=first_day", "--isle-seed=20260404", "--isle-sim-utc=1781488800", "--no-resident-gateway"])
+	var k := IsleKernelScript.new()
+	root.add_child(k)
+	var boot := k.boot(null, args, tmp_dir)
+	_check(bool(boot.get("ok", false)), "manager_fresh_boot", str(boot))
+	k._on_checkin_completed("小满", "clover", "north", 1)
+	_check(k.onboarding.phase == "landed_dock" and k.ui_root.dialogue.is_open, "manager_at_dock")
+	_check(k.ui_root.dialogue._pages.size() == 1 and k.ui_root.dialogue._full_text == k.ManagerLines.ARRIVAL, "only_supply_handoff_at_dock")
+	_check(k.villagers.manager_only and k.villagers.roster.keys() == ["starter_uchi"] and not k.villagers.campsite.built, "manager_is_only_resident")
+	var actors := k.world_props._npc_actors
+	_check(actors.has("starter_uchi") and not actors.has("starter_jock") and not actors.has("steward_mai") and not actors.has("twin_lizi") and not actors.has("pilot_haiyan"), "manager_replaces_service_cast")
+	var day := k.clock.get_current_day_key()
+	k.save_store._test_fail_before_rename = true
+	k.ui_root.dialogue.close_dialogue()
+	_check(k.onboarding.phase == "landed_dock" and k.pockets.count_item("camp_tent_kit") == 0 and not k.onboarding.phone_unlocked, "manager_handoff_failure_rolls_back")
+	k.save_store._test_fail_before_rename = false
+	k.queue_free()
+	await process_frame
+	k = IsleKernelScript.new()
+	root.add_child(k)
+	boot = k.boot(null, args, tmp_dir)
+	_check(bool(boot.get("ok", false)) and k.ui_root.dialogue.is_open, "manager_dock_retry_after_reload", str(boot))
+	k.ui_root.dialogue.close_dialogue()
+	_check(k.onboarding.phase == "active" and k.onboarding.is_app_unlocked("map") and k.onboarding.tent_pending and k.clock.get_current_day_key() == day, "manager_same_day_free_play")
+	var plaza_path := k.tile_nav.find_path_cells(k.get_player_cell(), k.tile_map.get_plaza_origin() + Vector2i(2, 4))
+	_check(plaza_path.get("ok", false), "manager_dock_to_plaza_on_foot")
+	_check(k.onboarding.relocation_paid and k.onboarding.relocation_debt_miles == 0 and k.onboarding.relocation_debt_bells == 0, "manager_no_arrival_debt")
+	_check(k.onboarding.is_app_unlocked("designer") and k.island_eval.island_designer_unlocked and not k.concert.debut_played and not k.terraforming.has_permit("permit_cliff"), "manager_editor_without_concert_or_free_permits")
+	k._finish_manager_arrival("")
+	_check(k.pockets.count_item("camp_tent_kit") == 1 and k.pockets.count_item("camp_cot") == 1 and k.pockets.count_item("camp_lantern") == 1, "manager_supplies_once")
+	_check(not k.home.request_house_upgrade(k.onboarding).ok and k.home.pending_upgrade_stage == -1, "manager_house_needs_site")
+	_check(not k.villagers.buy_housing_plot(k.tile_map, k.wallet).ok and not k.villagers.recruit_villager("starter_jock", k.db, k.tile_map, day).ok, "manager_no_recruitment")
+	k.queue_free()
+	await process_frame
+	k = IsleKernelScript.new()
+	root.add_child(k)
+	boot = k.boot(null, args, tmp_dir)
+	_check(bool(boot.get("ok", false)) and k.onboarding.tent_pending and not k.ui_root.dialogue.is_open and k.villagers.roster.size() == 1, "manager_reload_before_pitch", str(boot))
+	if not bool(boot.get("ok", false)):
+		k.queue_free()
+		return
+	k.clock.sim_now_utc_override = 1781488800 + 86400
+	var rolled := k.check_and_apply_day_rollover()
+	_check(bool(rolled.get("ok", false)) and k.onboarding.tent_pending and k.villagers.roster.size() == 1 and k.clock.get_current_day_key() > day, "manager_explore_overnight", str(rolled))
+	var manager := k.world_props.get_npc_actor("starter_uchi")
+	var acts := k.resolve_world_actions({"ok": true, "pos": manager.current_anchor_pos})
+	var kinds: Array = acts.map(func(a: Dictionary) -> String: return String(a["kind"]))
+	_check(kinds.has("npc") and kinds.has("manager_services") and kinds.has("shop"), "manager_talk_trade_and_services", str(kinds))
+	var house: Array = k.villagers.roster["starter_uchi"]["house_cell"]
+	var door_actions := k.resolve_world_actions({"ok": true, "pos": k.tile_map.cell_center_world(int(house[0]), int(house[1]))})
+	var door_kinds: Array = door_actions.map(func(a: Dictionary) -> String: return String(a["kind"]))
+	_check(door_kinds.has("manager_services") and door_kinds.has("shop"), "manager_cabin_services", str(door_kinds))
+	k._on_pending_action_arrived({"kind": "manager_services"})
+	k.ui_root.dialogue.close_dialogue("infra")
+	_check(k.ui_root.town_hall_modal.is_open and k.ui_root.town_hall_modal.active_tab == "infra", "manager_opens_construction_before_tent")
+	_check(k.hero_life.Living._answer(k, "帐篷怎么搭？") == k.ManagerLines.PITCH, "manager_answers_pending_tent_question")
+	k._on_town_hall_start_bridge("log_bridge")
+	_check(not k.construction.active_project.is_empty() and k.onboarding.tent_pending, "manager_can_start_bridge_before_home")
+	k.ui_root.close_all_modals()
+	k._on_pending_action_arrived({"kind": "shop"})
+	_check(not k.ui_root.dialogue.is_open and (k.player_controller.is_moving() or k.interior_stage.is_active), "manager_walk_to_shop_without_dialogue")
+	k.player_controller.cancel_click_walk()
+	if k.interior_stage.is_active:
+		k.exit_interior()
+	k.ui_root.close_all_modals()
+	k._talk_to_npc("starter_uchi")
+	k.ui_root.dialogue.close_dialogue()
+	var sent := k.pockets.add_item("fruit_apple", 1, -1, "", {"origin": "orchard"})
+	var gift_idx := int(sent["touched_slots"][0])
+	k._on_villager_gift("starter_uchi", gift_idx, false)
+	var manager_record: Dictionary = k.villagers.roster["starter_uchi"]
+	var inv: Array = manager_record["inventory"]
+	_check(not manager_record.has("friendship") and k.pockets.get_slot(gift_idx).is_empty() and inv.size() == 1 and inv[0]["meta"]["origin"] == "orchard" and inv[0]["meta"]["gift_from"] == "clover", "manager_receives_original_gift_without_score")
+	var site := Vector2i(-1, -1)
+	var po := k.tile_map.get_plaza_origin()
+	for dx in range(-12, 12):
+		for dz in range(-12, 12):
+			if IsleOnboardingScript.can_pitch_tent_at(k.tile_map, po.x + dx, po.y + dz):
+				site = po + Vector2i(dx, dz)
+				break
+		if site.x >= 0:
+			break
+	var kit := -1
+	for i in range(k.pockets.capacity):
+		if k.pockets.get_slot(i).get("id", "") == "camp_tent_kit":
+			kit = i
+	_check(kit >= 0 and site.x >= 0, "manager_has_pitch_site_and_kit")
+	if kit < 0 or site.x < 0:
+		k.queue_free()
+		return
+	var saved_pockets := k.pockets.to_dict()
+	k.pockets.remove_slot(kit)
+	_check(k._validate_cross_module_consistency() == "corrupt_pitch_tent_missing_kit", "manager_pending_tent_requires_kit")
+	k.pockets.from_dict(saved_pockets)
+	k.teleport_player_to_cell(site + Vector2i(1, 3))
+	k._on_pocket_action("pitch_tent", kit, {})
+	_check(k.ui_root.dialogue.is_open, "manager_tent_confirm")
+	k.ui_root.dialogue.close_dialogue("cancel")
+	_check(k.onboarding.tent_pending and k.pockets.count_item("camp_tent_kit") == 1, "manager_cancel_keeps_kit")
+	k._on_pocket_action("pitch_tent", kit, {})
+	k.save_store._test_fail_before_rename = true
+	k.ui_root.dialogue.close_dialogue("pitch")
+	k.save_store._test_fail_before_rename = false
+	_check(k.onboarding.tent_pending and k.pockets.count_item("camp_tent_kit") == 1 and k._validate_cross_module_consistency().is_empty(), "manager_pitch_failure_rolls_back")
+	k._on_pocket_action("pitch_tent", kit, {})
+	k.ui_root.dialogue.close_dialogue("pitch")
+	_check(k.onboarding.phase == "active" and not k.onboarding.tent_pending and k.onboarding.player_tent_cell == site and not k.ui_root.dialogue.is_open, "manager_pitch_without_ceremony")
+	_check(k.pockets.count_item("camp_tent_kit") == 0 and k.pockets.count_item("camp_cot") == 1 and k.pockets.count_item("camp_lantern") == 1, "manager_no_duplicate_gifts")
+	k.queue_free()
+	await process_frame
+	k = IsleKernelScript.new()
+	root.add_child(k)
+	boot = k.boot(null, args, tmp_dir)
+	_check(bool(boot.get("ok", false)) and k.onboarding.player_tent_cell == site and k.villagers.roster.size() == 1 and k.onboarding.phase == "active", "manager_reload_after_pitch", str(boot))
+	if bool(boot.get("ok", false)):
+		var restored: Dictionary = k.villagers.roster["starter_uchi"]
+		_check(not restored.has("friendship") and restored.inventory.size() == 1 and restored.inventory[0].meta.get("protected", false), "manager_gift_persists_without_score")
+		var expanded := k.home.request_house_upgrade(k.onboarding, true, k.tile_map)
+		_check(expanded.get("ok", false) and k.home.stage == 1, "manager_first_home_no_relocation_payment", str(expanded))
+	k.queue_free()
+	await process_frame

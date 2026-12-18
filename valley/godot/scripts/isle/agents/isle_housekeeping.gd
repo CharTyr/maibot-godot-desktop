@@ -1,0 +1,210 @@
+extends RefCounted
+## Local choices only. All mutations run inside the caller's world transaction.
+const Life = preload("res://scripts/isle/social/isle_daily_life.gd")
+const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
+const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
+const CASH_BUFFER := 2400
+const FREE_SLOTS := 5
+
+
+static func funds(k: Node) -> int:
+	return k.wallet.pocket_bells + k.wallet.abd_bells
+
+
+static func excluded(k: Node) -> Dictionary:
+	var result := {}
+	for i in k.pockets.capacity:
+		var item: Dictionary = k.pockets.slots[i]
+		if i == k.pockets.equipped_slot or Life.protected(item) or item.get("meta", {}).get("is_rare_variant", false):
+			result[i] = true
+	return result
+
+
+static func reserve(k: Node, id: String) -> int:
+	if id == "tree_branch":
+		return 5
+	if k.db.get_item_category(id) == "crop":
+		if not k.diy.cooking_unlocked:
+			return 2
+		return 5 if id in ["crop_wheat", "crop_sugarcane"] else 3
+	if k.db.get_item_category(id) == "fruit" and funds(k) >= CASH_BUFFER:
+		return 3
+	return 1
+
+
+static func food_count(k: Node) -> int:
+	var total := 0
+	for item in k.pockets.slots:
+		if not item.is_empty() and not Life.protected(item) and k.db.get_edible_stamina(item.id) > 0 and k.db.get_item(item.id).get("max_sips", 0) <= 1:
+			total += int(item.qty)
+	return total
+
+
+# Sell repeat catches first. A tent has no storage, so common fish may also
+# be sold individually under pressure. Never dispose of unrelated possessions.
+static func sorting_plan(k: Node) -> Dictionary:
+	var space: int = k.pockets.count_free_slots()
+	var capacity: int = k.home.get_storage_capacity() - k.home.get_storage_used_count()
+	if k.onboarding.player_tent_cell.x < 0:
+		capacity = 0
+	var skip := excluded(k)
+	var fish := {}
+	for item in k.home.storage_items:
+		if k.db.get_item_category(item.id) == "fish":
+			fish[item.id] = true
+	var sell := []
+	var store := []
+	var common := []
+	var materials := []
+	for i in k.pockets.capacity:
+		var item: Dictionary = k.pockets.slots[i]
+		if item.is_empty() or skip.has(i):
+			continue
+		var category: String = k.db.get_item_category(item.id)
+		if category == "fish":
+			if fish.has(item.id):
+				sell.append(i)
+			else:
+				common.append(i)
+			fish[item.id] = true
+		elif (category == "material" or category == "shell") and item.get("meta", {}).is_empty() and not k.db.item_has_tag(item.id, "unsellable"):
+			materials.append(i)
+	if space > 3 and funds(k) >= CASH_BUFFER and sell.size() < 3:
+		return {}
+	if space > 3:
+		if sell.is_empty() and funds(k) < 400 and common.size() >= 2:
+			sell.append(common.back())
+		return {"sell": sell, "store": []} if not sell.is_empty() else {}
+	for i in common + materials:
+		if space + sell.size() + store.size() >= FREE_SLOTS:
+			break
+		var qty: int = k.pockets.slots[i].qty
+		if capacity >= qty:
+			store.append(i)
+			capacity -= qty
+		elif i in common:
+			sell.append(i)
+	if sell.is_empty() and store.is_empty():
+		return {}
+	return {"sell": sell, "store": store}
+
+
+static func tidy(k: Node) -> Dictionary:
+	var plan := sorting_plan(k)
+	if plan.is_empty():
+		return {"ok": false, "reason": "nothing_to_sort"}
+	var earned := 0
+	var stored := 0
+	var contents := []
+	if not plan.store.is_empty() and (not k.interior_stage.is_active or k.interior_stage.site_id != "home:player"):
+		return {"ok": false, "reason": "not_home"}
+	for i in plan.store:
+		var moved: Dictionary = k.home.deposit_from_pocket(i, k.pockets, k.db)
+		if not moved.ok:
+			return moved
+		stored += int(moved.qty)
+		contents.append({"item_id": moved.item_id, "qty": moved.qty})
+	if stored > 0:
+		k.villagers.life.record(k, "store", "收进家里 ×%d" % stored, {"items": contents, "qty": stored})
+	for i in plan.sell:
+		var sold := Cabin.sell(k, i, k.pockets.get_slot(i), true, true)
+		if not sold.ok:
+			return sold
+		earned += int(sold.price)
+	if earned > 0:
+		k.villagers.life.record(k, "sell", "卖出渔获 ×%d  +%d G" % [plan.sell.size(), earned], {"earned": earned, "qty": plan.sell.size()})
+	return {"ok": true, "earned": earned, "stored": stored}
+
+
+static func recipe(k: Node) -> String:
+	if not k.diy.cooking_unlocked:
+		return ""
+	var skip := excluded(k)
+	var prep := ""
+	for rid in k.diy.learned_recipes:
+		if k.diy.get_recipe_station_kind(rid) != "cooking":
+			continue
+		var data: Dictionary = k.db.get_recipe(rid)
+		if not k.diy.can_craft_on(rid, k.pockets, "cooking", 1, skip).ok:
+			continue
+		if k.db.get_edible_stamina(data.output) > 0:
+			return rid
+		if data.get("cook_sub") == "prep" and k.pockets.count_item(data.output) == 0:
+			prep = rid
+	return prep
+
+
+static func cook(k: Node, rid: String) -> Dictionary:
+	var result: Dictionary = k.diy.craft_on(rid, k.pockets, "cooking", k.nook_miles, 1, excluded(k))
+	if result.ok:
+		k.villagers.life.record(k, "cooking", "做了%s ×%d" % [k.db.get_item_name(result.output), result.qty], {"item_id": result.output, "qty": result.qty})
+		k.villagers.life.effort(2)
+	return result
+
+
+static func choose_seed(k: Node) -> Dictionary:
+	for i in k.pockets.capacity:
+		var item: Dictionary = k.pockets.slots[i]
+		if str(item.get("id", "")).begins_with("start_") and not Life.protected(item):
+			return {"slot": i, "id": item.id, "item": item.duplicate(true)}
+	if k.pockets.count_free_slots() < 2:
+		return {}
+	var shop: Cabin = k.villagers.cabin
+	for id in ["start_potato", "start_tomato", "start_carrot", "start_wheat", "start_sugarcane", "start_pumpkin"]:
+		if shop.stock.has(id) and funds(k) >= CASH_BUFFER + k.db.get_item(id).buy_price:
+			return {"slot": -1, "id": id, "stock": shop.stock[id]}
+	return {}
+
+
+static func plot(k: Node) -> Dictionary:
+	var home: Vector2i = k.onboarding.player_tent_cell
+	if home.x < 0:
+		return {}
+	var supply := choose_seed(k)
+	if supply.is_empty():
+		return {}
+	# A small patch beside the house, clear of the entrance and existing paths.
+	for offset in [Vector2i(5, 1), Vector2i(6, 1), Vector2i(5, 2), Vector2i(6, 2)]:
+		var cell: Vector2i = home + offset
+		if not free_plot(k, cell):
+			continue
+		for step in [Vector2i.DOWN, Vector2i.RIGHT, Vector2i.LEFT, Vector2i.UP]:
+			var stand: Vector2i = cell + step
+			if k.tile_nav.is_walkable(stand.x, stand.y) and k.tile_map.get_height(stand.x, stand.y) == k.tile_map.get_height(cell.x, cell.y):
+				return {"cell": cell, "stand": stand, "seed": supply}
+	return {}
+
+
+static func free_plot(k: Node, cell: Vector2i) -> bool:
+	return Map.in_bounds(cell.x, cell.y) and k.tile_map.get_ground(cell.x, cell.y) == Map.Ground.GRASS \
+		and k.tile_map.get_path(cell.x, cell.y) == Map.PathKind.NONE and k.tile_map.get_any_placement_at(cell.x, cell.y).is_empty()
+
+
+static func plant(k: Node, plan: Dictionary) -> Dictionary:
+	var here: Vector2i = k.get_player_cell()
+	var cell: Vector2i = plan.cell
+	if here.distance_squared_to(cell) > 2 or not free_plot(k, cell) or k.tile_map.get_height(here.x, here.y) != k.tile_map.get_height(cell.x, cell.y):
+		return {"ok": false, "reason": "plot_unavailable"}
+	var supply: Dictionary = plan.seed
+	var slot: int = supply.slot
+	if slot < 0:
+		if funds(k) < CASH_BUFFER + k.db.get_item(supply.id).buy_price:
+			return {"ok": false, "reason": "low_funds"}
+		var bought: Dictionary = k.villagers.cabin.buy(k, supply.id, supply.stock)
+		if not bought.ok:
+			return bought
+		for i in k.pockets.capacity:
+			if k.pockets.slots[i].get("meta", {}).get("stock_id") == supply.stock:
+				slot = i
+				break
+	elif k.pockets.get_slot(slot) != supply.item:
+		return {"ok": false, "reason": "seed_changed"}
+	var item: Dictionary = k.pockets.get_slot(slot)
+	if item.get("id") != supply.id or Life.protected(item):
+		return {"ok": false, "reason": "seed_unavailable"}
+	var result: Dictionary = k.rocks_dig.plant_from_pocket(slot, cell, k.tile_map, k.pockets, k.db, k.nook_miles, here,
+		k.flora_genetics, k.farming, k.gyroids, k.session.world_seed, k.clock.get_current_day_key(), k.is_currently_raining())
+	if result.ok:
+		k.villagers.life.record(k, "plant", "种下" + k.db.get_item_name(item.id), {"item_id": item.id, "x": cell.x, "z": cell.y})
+		k.villagers.life.effort(2)
+	return result

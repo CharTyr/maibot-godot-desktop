@@ -4,15 +4,21 @@ const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const Head = preload("res://scripts/valley_character_head.gd")
 const Clothes = preload("res://scripts/valley_character_clothes.gd")
+const Limbs = preload("res://scripts/valley_character_limbs.gd")
 const POSES := ["front", "diag", "side", "back", "side_left", "diag_left", "sit"]
 const HAIR := ["碎短发", "内扣短发", "蓬松卷发", "波浪长发", "及腰直发", "外翘中发",
-	"精灵短发", "齐肩直发", "水母头", "层次狼尾", "螺旋卷", "公主切"]
+	"精灵短发", "齐肩直发", "水母头", "层次狼尾", "螺旋卷", "缎面长发",
+	"双团波浪", "柔波披肩", "呆毛羽长发", "半束编发卷", "挑染层次直",
+	"麦麦蓬短卷", "海浪长卷", "碎羽乱短发", "燕尾外翘卷"]
 const LOCKS := ["无", "双丸子", "麻花辫", "双马尾", "高马尾", "低双髻",
 	"侧麻花", "短双尾", "折耳髻", "侧马尾", "双环辫", "冲天翘"]
-const OUTFITS := ["旅行外套", "格纹围巾", "学院套装", "鲸尾裙", "打底装", "条纹潜水服", "树叶潜水服", "自制短衫", "自制连衣裙"]
+const OUTFITS := ["旅行外套", "格纹围巾", "学院套装", "鲸尾裙", "打底装", "条纹潜水服", "树叶潜水服", "自制短衫", "自制连衣裙", "自制卫衣",
+	"星夜猫偶裙", "暖杏束腰裙", "银翼白龙裙", "星盘千金裙", "夜狐女仆裙",
+	"条纹短衫", "连帽卫衣", "针织背心", "棉麻短裙",
+	"四叶草开衫", "蓝鲸女仆裙", "旅人围巾衫", "紫巾格风衣"]
 const FACES := ["自然", "雀斑", "红晕"]
 const MOUTHS := ["无", "微笑", "抿嘴", "惊讶", "猫嘴"]
-const CLIPS := ["无", "雏菊", "樱结", "嫩芽", "星星"]
+const CLIPS := ["无", "雏菊", "樱结", "嫩芽", "星星", "四叶草"]
 const DYES := ["原色", "雪松", "栗棕", "杏糖", "莓果", "藤紫", "海盐", "薄荷", "月白"]
 const SKINS := ["原色", "瓷白", "蜜桃", "杏仁", "蜂蜜", "焦糖", "栗子", "可可", "深棕"]
 # 每条色阶分别给轮廓、暗面、中间色、高光。第一格使用部件的默认色。
@@ -41,19 +47,22 @@ const SKIN_RAMPS := [
 ]
 const OPTIONS := {
 	"skin": SKINS, "face": FACES,
-	"eye_shape": ["杏眼", "圆眼", "垂眼", "细长", "猫瞳"], "eyes": DYES, "left_eye": DYES,
+	"eye_shape": ["杏眼", "圆眼", "垂眼", "丹凤", "猫瞳", "星瞳", "半眯", "月牙", "水灵瞳", "琥珀瞳", "金竖瞳"], "eyes": DYES, "right_eye": DYES, "left_eye": DYES,
 	"eye_gap": ["标准", "靠近", "分开"], "eye_level": ["标准", "偏高", "偏低"],
 	"brows": ["自然", "平眉", "挑眉", "八字眉", "无"], "mouth": MOUTHS,
 	"hair": HAIR, "bangs": ["碎刘海", "齐刘海", "遮右眼", "遮左眼", "中分", "露额",
-		"眉上短刘海", "空气刘海", "桃心刘海", "斜分", "海浪卷", "一绺长刘海"],
+		"眉上短发", "空气刘海", "桃心刘海", "斜分", "海浪卷", "单绺长发",
+		"公主切", "翘卷呆毛", "轻柔分绺", "羽感呆毛", "单侧编发", "齐刘海姬发",
+		"蓬松碎卷", "喷泉呆毛", "蓬乱碎刘海", "斜波露眉"],
 	"locks": LOCKS, "hair_color": DYES, "tips": DYES, "dye": ["发尾", "半染", "挑染"],
 	"ears": ["无", "猫耳", "垂耳", "弯角"], "ear_color": DYES,
-	"outfit": OUTFITS, "fabric": DYES, "trim": DYES, "boots": DYES,
+	"outfit": OUTFITS, "fabric": DYES, "trim": DYES, "shoes": Limbs.SHOES_NAMES, "boots": DYES,
 	"bottom": ["原样", "百褶裙", "短裤", "长裤"], "bottom_color": DYES,
-	"hat": ["无", "贝雷帽", "蕾丝发带", "星芒发箍", "暖心发箍", "星辰礼帽", "醒狮头饰"], "hat_color": DYES, "glasses": ["无", "圆镜"],
+	"hat": ["无", "贝雷帽", "蕾丝发带", "星芒发箍", "暖心发箍", "星辰礼帽", "醒狮头饰", "织纹便帽",
+		"星芒猫耳箍", "暖阳花结饰", "霜月龙角饰", "星盘斜礼帽", "眠狐女仆箍", "鸭舌便帽", "草编圆帽", "蓝鲸女仆箍"], "hat_color": DYES, "glasses": ["无", "圆镜"],
 	"clip": CLIPS, "clip_color": DYES,
 }
-const COLOR_FIELDS := ["hair_color", "eyes", "left_eye", "tips", "skin", "fabric", "trim", "boots", "clip_color", "ear_color", "bottom_color", "hat_color"]
+const COLOR_FIELDS := ["hair_color", "eyes", "right_eye", "left_eye", "tips", "skin", "fabric", "trim", "boots", "clip_color", "ear_color", "bottom_color", "hat_color"]
 
 
 static func new_recipe() -> Dictionary:
@@ -78,23 +87,36 @@ const COLOR_PAIRS := [
 ]
 
 
-static func from_seed(value: int) -> Dictionary:
+static func from_seed(value: int, starter_only: bool = false) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = value
 	var recipe := new_recipe()
 	for field in OPTIONS:
-		var lim: int = 5 if field == "outfit" else (3 if field == "hat" else OPTIONS[field].size())
+		if field in ["shoes", "right_eye"]:
+			recipe[field] = 0
+			continue
+		var lim: int = 12 if field in ["hair", "bangs"] else (5 if field == "outfit" else (5 if field == "eye_shape" else (3 if field == "hat" else OPTIONS[field].size())))
 		recipe[field] = rng.randi_range(0, lim - 1)
 	# 保留参考脸的大眼和低眼位作为主要落点。发色决定随机配色的选择范围。
 	for field in ["eyes", "eye_shape", "left_eye", "tips", "ears", "locks", "clip", "face", "mouth", "bottom", "hat", "glasses", "eye_gap", "eye_level", "brows"]:
 		if rng.randf() < 0.68:
 			recipe[field] = 0
+	if starter_only:
+		var st_out := [0, 2, 4, 15, 16, 17, 18]
+		recipe["outfit"] = st_out[rng.randi_range(0, st_out.size() - 1)]
+		var st_hat := [0, 0, 0, 1, 2, 13, 14]
+		recipe["hat"] = st_hat[rng.randi_range(0, st_hat.size() - 1)]
+		var st_sh := [0, 1, 4, 5]
+		recipe["shoes"] = st_sh[rng.randi_range(0, st_sh.size() - 1)]
+		if int(recipe.get("clip", 0)) in [4, 5]:
+			recipe["clip"] = 1
+		recipe["ears"] = 0
 	if recipe.hat:
 		recipe.ears = 0
 		recipe.locks = 0
 	if recipe.ears:
 		recipe.locks = 0
-	if recipe.hair in [3, 4, 8, 10, 11] and recipe.locks in [2, 3, 5, 6, 7, 9, 10]:
+	if recipe.hair in [3, 4, 8, 10, 11, 12, 13, 14, 15, 16, 18] and recipe.locks in [2, 3, 5, 6, 7, 9, 10]:
 		recipe.locks = 0
 	if recipe.glasses:
 		recipe.bangs = 4
@@ -122,6 +144,33 @@ static func from_seed(value: int) -> Dictionary:
 	return recipe
 
 
+const BUILTIN_PRESET_RECIPES := {
+	"clover": {
+		"hair": 17, "bangs": 18, "hair_color": 0, "eye_shape": 0, "eyes": 0,
+		"face": 2, "hat": 1, "clip": 5, "outfit": 19, "shoes": 0,
+	},
+	"whale": {
+		"hair": 18, "bangs": 19, "hair_color": "547ec2", "tips": "8ce0f2", "dye": 0,
+		"eye_shape": 8, "eyes": "3b9df2", "face": 2, "hat": 15, "outfit": 20, "shoes": 2, "boots": "384676",
+	},
+	"asya": {
+		"hair": 19, "bangs": 20, "hair_color": "8c4e36", "eye_shape": 9, "eyes": "da9a2e",
+		"eye_level": 1, "brows": 1, "outfit": 21, "shoes": 0, "boots": "3c2e30",
+	},
+	"marina": {
+		"hair": 20, "bangs": 21, "hair_color": "6d7848", "eye_shape": 10, "eyes": "7c5896",
+		"brows": 2, "outfit": 22, "shoes": 0, "boots": "3e3438",
+	},
+}
+
+
+static func get_builtin_preset_recipe(char_id: String) -> Dictionary:
+	var r := new_recipe()
+	if BUILTIN_PRESET_RECIPES.has(char_id):
+		r.merge((BUILTIN_PRESET_RECIPES[char_id] as Dictionary).duplicate(true), true)
+	return r
+
+
 static func read_spec(spec: Dictionary) -> Dictionary:
 	return read_recipe(Wardrobe.join(spec))
 
@@ -135,17 +184,33 @@ static func read_recipe(raw: Variant) -> Dictionary:
 		return {}
 	var swaps: Variant = raw.get("swaps", {})
 	var styles: Variant = raw.get("styles", {})
-	if not Ink.valid_swaps(swaps) or not styles is Dictionary:
+	var body_layers_raw: Variant = raw.get("body_layers", {})
+	if not Ink.valid_swaps(swaps) or not styles is Dictionary or not Ink.valid_body_layers(body_layers_raw, POSES):
 		return {}
 	var recipe := {"version": 2, "pixels": pixels.duplicate(true), "swaps": {}, "styles": styles.duplicate(true)}
 	if raw.has("targets"):
 		recipe["targets"] = raw.targets.duplicate(true)
+	if not (body_layers_raw as Dictionary).is_empty():
+		var clean_bl := {}
+		for sub in body_layers_raw:
+			var sd: Dictionary = (body_layers_raw[sub] as Dictionary).duplicate(true)
+			if sd.has("swaps"):
+				var norm_sw := {}
+				for ck in sd["swaps"]:
+					norm_sw[ck.to_lower()] = sd["swaps"][ck].to_lower()
+				sd["swaps"] = norm_sw
+			if not sd.is_empty():
+				clean_bl[sub] = sd
+		if not clean_bl.is_empty():
+			recipe["body_layers"] = clean_bl
 	if not Wardrobe.normalize_styles(recipe.styles, POSES, DYES.size()):
 		return {}
 	for key in swaps:
 		recipe.swaps[key.to_lower()] = swaps[key].to_lower()
 	for field in OPTIONS:
 		var value: Variant = raw.get(field)
+		if field in ["shoes", "right_eye"] and not raw.has(field):
+			value = 0
 		if raw.version == 1 and field in ["eye_gap", "eye_level", "brows"]:
 			value = 0
 		if field in COLOR_FIELDS and Ink.is_rgb(value):
@@ -188,7 +253,9 @@ static func _palette(r: Dictionary) -> Dictionary:
 	var eyes := _colors(r.eyes, [0x60333c, 0x3363b7, 0x3fabed, 0xabe4fc])
 	return {
 		"skin": _colors(r.skin, [0x964e51, 0xffccbd, 0xf9bdab, 0xffeadb], true),
-		"eyes": eyes, "left_eye": _colors(r.left_eye, []) if r.left_eye else eyes,
+		"eyes": eyes,
+		"right_eye": _colors(r.get("right_eye", 0), []) if r.get("right_eye", 0) else eyes,
+		"left_eye": _colors(r.left_eye, []) if r.left_eye else eyes,
 		"hair": hair, "tips": _colors(r.tips, []), "ears": _colors(r.ear_color, []) if r.ear_color else hair,
 		"fabric": _colors(r.fabric, Clothes.FABRICS[r.outfit]), "trim": _colors(r.trim, Clothes.TRIMS[r.outfit]),
 		"boots": _colors(r.boots, [0x422a2d, 0x673725, 0x93572d, 0xbe7953]),
@@ -222,31 +289,56 @@ static func _compose(frame: Image, part: String, image: Image, style: Dictionary
 static func _frame(r: Dictionary, pose: int, blink: bool, colors: Dictionary, selection: Ink.Layer = null) -> Image:
 	var slot: String = POSES[pose]
 	var frame := Ink.canvas()
-	for part in ["outfit", "bottom"]:
+	# 1. 分体腿脚与独立鞋履槽 ("shoes") -> 2. 下装 ("bottom") -> 3. 上装与外套 ("outfit" 压在下装之上!)
+	for part in ["shoes", "bottom", "outfit"]:
 		var id := Wardrobe.item(r, part)
 		if id.is_empty():
 			continue
 		var garment := Clothes.render(part, r, pose, colors)
 		_compose(frame, part, garment, r.styles.get(id, {}), slot, selection)
 	var layers := Head.hair(r, pose, colors)
-	var head: Image = layers.back
+	if int(r.get("hat", 0)) in [1, 5, 6, 7, 11, 13, 14]:
+		Clothes.tuck_hair_under_hat(layers.front, layers.back, r, pose, colors)
+	var body_layers: Dictionary = r.get("body_layers", {})
+	var back_img: Image = layers.back
+	Head.add_ears(layers.front, r, pose, colors)
+	# 背面长发落在衣服上（银龙礼裙背翼与龙尾从长发两侧及下摆自然舒展而出），其余朝向让肩膀、背翼和手臂挡住后发。
+	if pose != 3:
+		var occ_y0 := 23 if int(r.get("outfit", 0)) == 12 else 26
+		for y in range(occ_y0, Ink.BOOT_ROW):
+			for x in Ink.SIZE.x:
+				if frame.get_pixel(x, y).a > 0:
+					back_img.set_pixel(x, y, Color.TRANSPARENT)
+	elif int(r.get("outfit", 0)) == 12:
+		for y in range(23, Ink.BOOT_ROW):
+			for x in Ink.SIZE.x:
+				if ((x <= 17 or x >= 30) and y <= 34) or (y >= 34 and x >= 23):
+					if frame.get_pixel(x, y).a > 0:
+						back_img.set_pixel(x, y, Color.TRANSPARENT)
+	var head := Ink.canvas()
+	_compose(head, "back_hair", back_img, body_layers.get("back_hair", {}), slot, selection)
 	var body: Ink.Layer = selection if selection != null and selection.part.is_empty() else null
 	if body == null and r.get("targets", {}).has(slot):
 		body = Ink.Layer.new("")
-	Head.add_ears(layers.front, r, pose, colors)
-	# 背面长发落在衣服上，其余朝向让肩膀和手臂挡住后发。
 	if pose != 3:
-		for y in range(26, Ink.BOOT_ROW):
-			for x in Ink.SIZE.x:
-				if frame.get_pixel(x, y).a > 0:
-					head.set_pixel(x, y, Color.TRANSPARENT)
-		var face := Head.face(r, pose, colors, blink)
+		var f_base := Head.face_base(r, pose, colors)
+		_overlay(head, f_base)
+		if selection != null and selection.painted != null:
+			_overlay(selection.cover, f_base)
+		if blink:
+			var e_bl := Head.eyes_layer(r, pose, colors, true)
+			_overlay(head, e_bl)
+			if selection != null and selection.painted != null:
+				_overlay(selection.cover, e_bl)
+		else:
+			var e_op := Head.eyes_layer(r, pose, colors, false)
+			_compose(head, "eye", e_op, body_layers.get("eye", {}), slot, selection, null, false)
 		if body != null:
-			body.face = face
+			body.face = Head.face(r, pose, colors, blink)
 			body.fringe = layers.front
 			body.other_eye_state = Head.face(r, pose, colors, not blink)
-		_overlay(head, face)
-	_overlay(head, layers.front)
+	var front_hair_img: Image = layers.front
+	_compose(head, "front_hair", front_hair_img, body_layers.get("front_hair", {}), slot, selection)
 	_compose(frame, "", head, r, slot, selection, body, blink)
 	for part in ["glasses", "hat", "clip"]:
 		if not r[part]:
@@ -254,6 +346,151 @@ static func _frame(r: Dictionary, pose: int, blink: bool, colors: Dictionary, se
 		var layer := Clothes.render(part, r, pose, colors)
 		_compose(frame, part, layer, r.styles.get(Wardrobe.item(r, part), {}), slot, selection)
 	return frame
+
+
+static func build_pose_parts(r: Dictionary, pose: int, p_colors: Dictionary = {}) -> Dictionary:
+	## 按需为单个站立/行走朝向 (pose 0..5) 构建分体关节部件表（惰性缓存，零启动开销）。
+	var colors := p_colors if not p_colors.is_empty() else _palette(r)
+	var slot: String = POSES[pose]
+	var torso := Ink.canvas()
+	var bot_id := Wardrobe.item(r, "bottom")
+	if not bot_id.is_empty():
+		var bot_img := Clothes.render_torso_core(r, pose, colors, true)
+		Ink.apply(bot_img, r.styles.get(bot_id, {}), slot, null, false)
+		_overlay(torso, bot_img)
+	var out_id := Wardrobe.item(r, "outfit")
+	var out_style: Dictionary = r.styles.get(out_id, {})
+	if not out_id.is_empty():
+		var out_img := Clothes.render_torso_core(r, pose, colors, false)
+		Ink.apply(out_img, out_style, slot, null, false)
+		_overlay(torso, out_img)
+
+	var shoes_id := Wardrobe.item(r, "shoes")
+	var shoes_style_d: Dictionary = r.styles.get(shoes_id, {})
+	var split_legs := Limbs.build_split_legs(r, pose, colors)
+	var leg_l: Image = split_legs["left"]
+	var leg_r: Image = split_legs["right"]
+	var legs_static := Limbs.render_shoes_layer(r, pose, colors, false, false)
+	if not shoes_style_d.is_empty():
+		Ink.apply(leg_l, shoes_style_d, slot, null, false)
+		Ink.apply(leg_r, shoes_style_d, slot, null, false)
+		Ink.apply(legs_static, shoes_style_d, slot, null, false)
+
+	var arm_swaps: Dictionary = {"swaps": out_style.get("swaps", {})} if out_style.has("swaps") else {}
+	var arms_idle := Limbs.render_split_arms(r, pose, colors, Limbs.ArmMode.IDLE, Limbs.ArmMode.IDLE, 1)
+	var arms_fwd := Limbs.render_split_arms(r, pose, colors, Limbs.ArmMode.SWING_FWD, Limbs.ArmMode.SWING_BACK, 1)
+	var arms_back := Limbs.render_split_arms(r, pose, colors, Limbs.ArmMode.SWING_BACK, Limbs.ArmMode.SWING_FWD, 1)
+	var arms_hold_r := Limbs.render_split_arms(r, pose, colors, Limbs.ArmMode.HOLD, Limbs.ArmMode.IDLE, 1)
+	var arms_hold_l := Limbs.render_split_arms(r, pose, colors, Limbs.ArmMode.HOLD, Limbs.ArmMode.IDLE, -1)
+	var arms_high_r := Limbs.render_split_arms(r, pose, colors, Limbs.ArmMode.HOLD_HIGH, Limbs.ArmMode.IDLE, 1)
+	var arms_high_l := Limbs.render_split_arms(r, pose, colors, Limbs.ArmMode.HOLD_HIGH, Limbs.ArmMode.IDLE, -1)
+	for ad: Dictionary in [arms_idle, arms_fwd, arms_back, arms_hold_r, arms_hold_l, arms_high_r, arms_high_l]:
+		if not arm_swaps.is_empty():
+			Ink.apply(ad["far"], arm_swaps, slot, null, false)
+			Ink.apply(ad["near"], arm_swaps, slot, null, false)
+
+	var hair_layers := Head.hair(r, pose, colors)
+	if int(r.get("hat", 0)) in [1, 5, 6, 7, 11, 13, 14]:
+		Clothes.tuck_hair_under_hat(hair_layers.front, hair_layers.back, r, pose, colors)
+	var body_layers_p: Dictionary = r.get("body_layers", {})
+	var back_hair: Image = hair_layers.back.duplicate()
+	if pose == 3 and int(r.get("outfit", 0)) == 12:
+		for y in range(23, Ink.BOOT_ROW):
+			for x in Ink.SIZE.x:
+				if ((x <= 17 or x >= 30) and y <= 34) or (y >= 34 and x >= 23):
+					if torso.get_pixel(x, y).a > 0:
+						back_hair.set_pixel(x, y, Color.TRANSPARENT)
+	if body_layers_p.has("back_hair"):
+		var bh_st: Dictionary = body_layers_p["back_hair"]
+		var bh_src: Ink.Layer = null
+		if bh_st.get("targets", {}).has(slot):
+			bh_src = Ink.Layer.new("back_hair")
+			bh_src.base = back_hair.duplicate()
+		Ink.apply(back_hair, bh_st, slot, bh_src, false)
+	Ink.apply(back_hair, {"swaps": r.get("swaps", {})} if r.has("swaps") else {}, slot, null, false)
+	Head.add_ears(hair_layers.front, r, pose, colors)
+	var front_hair_p: Image = hair_layers.front.duplicate()
+	if body_layers_p.has("front_hair"):
+		var fh_st: Dictionary = body_layers_p["front_hair"]
+		var fh_src: Ink.Layer = null
+		if fh_st.get("targets", {}).has(slot):
+			fh_src = Ink.Layer.new("front_hair")
+			fh_src.base = front_hair_p.duplicate()
+		Ink.apply(front_hair_p, fh_st, slot, fh_src, false)
+
+	var head_open := Ink.canvas()
+	var head_blink := Ink.canvas()
+	for is_bl in [false, true]:
+		var h_img := head_blink if is_bl else head_open
+		if pose != 3:
+			_overlay(h_img, Head.face_base(r, pose, colors))
+			if is_bl:
+				_overlay(h_img, Head.eyes_layer(r, pose, colors, true))
+			else:
+				var e_img := Head.eyes_layer(r, pose, colors, false)
+				if body_layers_p.has("eye"):
+					var ey_st: Dictionary = body_layers_p["eye"]
+					var ey_src: Ink.Layer = null
+					if ey_st.get("targets", {}).has(slot):
+						ey_src = Ink.Layer.new("eye")
+						ey_src.base = e_img.duplicate()
+					Ink.apply(e_img, ey_st, slot, ey_src, false)
+				_overlay(h_img, e_img)
+		_overlay(h_img, front_hair_p)
+		var b_src: Ink.Layer = null
+		if r.get("targets", {}).has(slot):
+			b_src = Ink.Layer.new("")
+			b_src.base = h_img.duplicate()
+			if pose != 3:
+				b_src.face = Head.face(r, pose, colors, is_bl)
+				b_src.fringe = hair_layers.front
+				b_src.other_eye_state = Head.face(r, pose, colors, not is_bl)
+		Ink.apply(h_img, r, slot, b_src, is_bl)
+		for acc_part in ["glasses", "hat", "clip"]:
+			if not r[acc_part]:
+				continue
+			var acc_img := Clothes.render(acc_part, r, pose, colors)
+			Ink.apply(acc_img, r.styles.get(Wardrobe.item(r, acc_part), {}), slot, null, is_bl)
+			_overlay(h_img, acc_img)
+
+	var turn_abs: int = [0, 1, 2, 0, 2, 1][pose]
+	var p_dict := {
+		"back_hair": back_hair,
+		"torso": torso,
+		"leg_left": leg_l,
+		"leg_right": leg_r,
+		"legs_static": legs_static,
+		"head": head_open,
+		"head_blink": head_blink,
+		"far_idle": arms_idle["far"],
+		"near_idle": arms_idle["near"],
+		"far_fwd": arms_back["far"],
+		"near_back": arms_back["near"],
+		"far_back": arms_fwd["far"],
+		"near_fwd": arms_fwd["near"],
+		"near_hold": arms_hold_r["near"],
+		"near_hold_high": arms_high_r["near"],
+		"near_hold_r": arms_hold_r["near"],
+		"near_hold_l": arms_hold_l["near"],
+		"near_hold_high_r": arms_high_r["near"],
+		"near_hold_high_l": arms_high_l["near"],
+		"hand_px_r": arms_hold_r["hand_px"],
+		"hand_px_l": arms_hold_l["hand_px"],
+		"hand_px_high_r": arms_high_r["hand_px"],
+		"hand_px_high_l": arms_high_l["hand_px"],
+	}
+	if turn_abs == 0:
+		p_dict["near_swing_a"] = arms_fwd["near"]
+		p_dict["near_swing_b"] = arms_back["near"]
+	return p_dict
+
+
+static func build_character_parts(r: Dictionary) -> Dictionary:
+	var colors := _palette(r)
+	var by_pose := {}
+	for pose in range(6):
+		by_pose[POSES[pose]] = build_pose_parts(r, pose, colors)
+	return by_pose
 
 
 func render(recipe: Dictionary, pose: int, blink: bool = false, selection: Ink.Layer = null) -> Image:
@@ -285,13 +522,21 @@ func back_hair_thumbnail(index: int, look: Dictionary) -> Texture2D:
 
 func thumbnail(field: String, index: int, tint: Variant = 0) -> Texture2D:
 	var r := new_recipe()
-	r.hair_color = tint
+	if field == "eye_shape":
+		if tint is Array and (tint as Array).size() >= 3:
+			r.eyes = tint[0]
+			r.right_eye = tint[1]
+			r.left_eye = tint[2]
+		else:
+			r.eyes = tint
+	else:
+		r.hair_color = tint
 	r[field] = index
 	var colors := _palette(r)
 	var image := Ink.canvas()
 	match field:
 		"hair":
-			var layers := Head.hair(r, 0, colors)
+			var layers := Head.hair(r, 0, colors, false)
 			image = layers.back
 			var face := Head.contour(0, colors.skin)
 			for y in 30:
@@ -302,6 +547,8 @@ func thumbnail(field: String, index: int, tint: Variant = 0) -> Texture2D:
 		"bangs": image = Head.fringe(index, 0, colors.hair)
 		"locks": Head._locks(image, index, 0, colors.hair)
 		"ears": Head.add_ears(image, r, 0, colors)
+		"eye_shape": image = Head.eye_icon(index, colors)
+		"shoes": image = Limbs.render_shoes_layer(r, 0, colors, false, true)
 		_: image = Clothes.render(field, r, 0, colors)
 	return _thumbnail_texture(field, image)
 
@@ -312,7 +559,7 @@ static func _thumbnail_texture(field: String, image: Image) -> Texture2D:
 		return null
 	var icon := image.get_region(bounds)
 	var zoom := 2
-	if field in ["clip", "glasses", "bangs", "ears"]:
+	if field in ["clip", "glasses", "bangs", "ears", "shoes", "eye_shape"]:
 		zoom = 3
 	elif field == "locks" and bounds.size.x > 40:
 		# 双侧发束缩略图省略中间的空白，保留两边的像素边缘。
@@ -341,7 +588,7 @@ func generate(recipe: Dictionary, char_id: String, display_name: String) -> Dict
 			rig[slot] = [feet.x, feet.y, feet.z]
 	var spec := Wardrobe.split(clean)
 	spec.merge({"id": char_id, "name": display_name, "shortLabel": display_name.left(6),
-		"rig": rig, "hasTail": clean.outfit == 3, "hand_side": 1, "umbrella_ramp": "fabric_teal",
-		"anchors": {"hand_front_m": [0.52, 0.78, 0.28], "hand_side_m": [0.34, 0.78, 0.22],
+		"rig": rig, "hasTail": clean.outfit in [3, 10, 12, 14, 20], "hand_side": 1, "umbrella_ramp": "fabric_teal",
+		"anchors": {"hand_front_m": [0.52, 0.78, 0.28], "hand_side_m": [0.46, 0.78, 0.22],
 			"hand_sit_m": [0.48, 0.24, 0.56], "head_top_row": 0, "sit_hip_from_bottom_px": 7.0}})
-	return {"spec": spec, "images": images}
+	return {"spec": spec, "images": images, "part_recipe": clean}

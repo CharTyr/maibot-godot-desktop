@@ -215,6 +215,8 @@ func pay_relocation_fee(onboarding: IsleOnboardingScript, wallet: IsleWalletScri
 
 
 func request_house_upgrade(onboarding: IsleOnboardingScript, immediate: bool = false, tile_map: IsleTileMapScript = null) -> Dictionary:
+	if onboarding != null and onboarding.tent_pending:
+		return {"ok": false, "reason": "home_site_missing"}
 	if onboarding == null or not onboarding.relocation_paid:
 		return {"ok": false, "reason": "relocation_unpaid"}
 	if loan_balance > 0:
@@ -387,6 +389,35 @@ func withdraw_to_pocket(storage_idx: int, qty: int, pockets: IslePocketsScript, 
 	return {"ok": true, "item_id": iid, "qty": take}
 
 
+# A placed fixture has a room UID. Carry its non-default switches with the
+# stored item until the next placement assigns a new UID.
+const SWITCHES := {"lamp_states": "lamp_on", "hearth_states": "hearth_lit"}
+
+
+static func _packed_meta(room: Dictionary, item: Dictionary) -> Dictionary:
+	var meta: Dictionary = item.get("meta", {}).duplicate(true)
+	for key in SWITCHES:
+		if not room.get(key, {}).get(item.uid, true):
+			meta[SWITCHES[key]] = false
+	return meta
+
+
+static func surface_indices(items: Array, index: int, db: IsleContentDBScript) -> Array[int]:
+	var indices: Array[int] = []
+	var host: Dictionary = items[index]
+	if not IsleRoomLayoutScript.item_is_table_host(host.id, db):
+		return indices
+	var bounds := Rect2i(Vector2i(host.x2, host.z2), IsleRoomLayoutScript.get_item_footprint(host.id, db, host.get("rot", 0)))
+	for j in items.size():
+		var item: Dictionary = items[j]
+		if j == index or IsleRoomLayoutScript.get_item_place_layer(item.id, db) != "surface":
+			continue
+		var size := IsleRoomLayoutScript.get_item_footprint(item.id, db, item.get("rot", 0))
+		if bounds.intersects(Rect2i(Vector2i(item.x2, item.z2), size)):
+			indices.append(j)
+	return indices
+
+
 func apply_interior_op(
 	op: Dictionary,
 	pockets: IslePocketsScript,
@@ -495,6 +526,13 @@ func apply_interior_op(
 			"durability": dur,
 			"meta": meta_d,
 		}
+		for key in SWITCHES:
+			var field: String = SWITCHES[key]
+			if meta_d.get(field) == false:
+				if not room_d.has(key):
+					room_d[key] = {}
+				room_d[key][rec.uid] = false
+			meta_d.erase(field)
 		r_items.append(rec)
 		room_d["items"] = r_items
 		rooms[room_id] = room_d
@@ -521,26 +559,14 @@ func apply_interior_op(
 		var carried_plan: Array[Dictionary] = []
 		if IsleRoomLayoutScript.item_is_table_host(iid, db):
 			var old_fp := IsleRoomLayoutScript.get_item_footprint(iid, db, old_rot)
-			var old_rect := Rect2i(old_x2, old_z2, old_fp.x, old_fp.y)
 			var new_fp := IsleRoomLayoutScript.get_item_footprint(iid, db, nrot)
 			var delta_rot := posmod(nrot - old_rot, 360)
 			var dx := nx2 - old_x2
 			var dz := nz2 - old_z2
-			var carried_indices: Array[int] = []
-			var carried_uid_set: Dictionary = {}
-			for j in range(r_items.size()):
-				if j == idx:
-					continue
-				var sj := r_items[j] as Dictionary
-				var siid := String(sj.get("id", ""))
-				if IsleRoomLayoutScript.get_item_place_layer(siid, db) != "surface":
-					continue
-				var srot := posmod(int(sj.get("rot", 0)), 360)
-				var sfp := IsleRoomLayoutScript.get_item_footprint(siid, db, srot)
-				var srect := Rect2i(int(sj.get("x2", 0)), int(sj.get("z2", 0)), sfp.x, sfp.y)
-				if srect.intersects(old_rect):
-					carried_indices.append(j)
-					carried_uid_set[String(sj.get("uid", ""))] = true
+			var carried_indices := surface_indices(r_items, idx, db)
+			var carried_uid_set := {}
+			for j in carried_indices:
+				carried_uid_set[r_items[j].uid] = true
 
 			if not carried_indices.is_empty():
 				var sim_items: Array = []
@@ -617,27 +643,12 @@ func apply_interior_op(
 		var cur := r_items[idx] as Dictionary
 		var iid := String(cur.get("id", ""))
 		var var_s := String(cur.get("variant", ""))
-		var meta_d := (cur.get("meta", {}) as Dictionary).duplicate(true)
+		var meta_d := _packed_meta(room_d, cur)
 		var dur := int(cur.get("durability", 0))
 		var prefer_pocket := bool(op.get("prefer_pocket", false))
 
 		# Check stacked surface items on a table host: auto-stow cleanly if capacity allows, else guard cleanly!
-		var stacked_indices: Array[int] = []
-		if IsleRoomLayoutScript.item_is_table_host(iid, db):
-			var tfp := IsleRoomLayoutScript.get_item_footprint(iid, db, int(cur.get("rot", 0)))
-			var trect := Rect2i(int(cur.get("x2", 0)), int(cur.get("z2", 0)), tfp.x, tfp.y)
-			for j in range(r_items.size()):
-				if j == idx:
-					continue
-				var sj := r_items[j] as Dictionary
-				var siid := String(sj.get("id", ""))
-				if IsleRoomLayoutScript.get_item_place_layer(siid, db) != "surface":
-					continue
-				var sfp := IsleRoomLayoutScript.get_item_footprint(siid, db, int(sj.get("rot", 0)))
-				var srect := Rect2i(int(sj.get("x2", 0)), int(sj.get("z2", 0)), sfp.x, sfp.y)
-				if srect.intersects(trect):
-					stacked_indices.append(j)
-
+		var stacked_indices := surface_indices(r_items, idx, db)
 		var need_count := 1 + stacked_indices.size()
 		var storage_free := maxi(0, get_storage_capacity() - get_storage_used_count()) if stage > 0 else 0
 		var pocket_free := 0
@@ -667,7 +678,7 @@ func apply_interior_op(
 			var sj := r_items[sj_idx] as Dictionary
 			var siid := String(sj.get("id", ""))
 			var svar := String(sj.get("variant", ""))
-			var smeta := (sj.get("meta", {}) as Dictionary).duplicate(true)
+			var smeta := _packed_meta(room_d, sj)
 			var sdur := int(sj.get("durability", 0))
 			var sdest := ""
 			if not prefer_pocket and stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
@@ -694,6 +705,9 @@ func apply_interior_op(
 			return {"ok": false, "reason": "table_has_surface_items", "label": "请先收起桌面摆件"}
 		remove_indices.sort()
 		for ri in range(remove_indices.size() - 1, -1, -1):
+			var removed: Dictionary = r_items[remove_indices[ri]]
+			for key in SWITCHES:
+				room_d.get(key, {}).erase(removed.uid)
 			r_items.remove_at(remove_indices[ri])
 		room_d["items"] = r_items
 		rooms[room_id] = room_d
@@ -898,6 +912,14 @@ func from_dict(d: Dictionary) -> void:
 				out_items.append(it)
 			if not out_items.is_empty():
 				out_items = _reanchor_room_wall_items(rid, out_items, mig_db)
+			# Older saves can retain switch entries for furniture already put away.
+			var present := {}
+			for item in out_items:
+				present[item.get("uid", "")] = true
+			for key in SWITCHES:
+				for uid in rd_out[key].keys():
+					if not present.has(uid):
+						rd_out[key].erase(uid)
 			rd_out["items"] = out_items
 			rooms[rid] = rd_out
 	for rid in get_unlocked_rooms():

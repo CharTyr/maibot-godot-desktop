@@ -426,7 +426,7 @@ func _set_tune_at(col: int, my: float) -> void:
 		_edit_tune = IsleTownHallScript.DEFAULT_TUNE.duplicate()
 	if _edit_tune[col] != nv:
 		_edit_tune[col] = nv
-		ValleyPocketUiTheme.play_sfx("tab", self)
+		ValleyPocketUiTheme.play_sfx("press", self)
 		queue_redraw()
 
 
@@ -699,8 +699,9 @@ func _draw_infra_tab(f: Font) -> void:
 	var subs := [
 		["bridge", "bridge", "桥梁 %d/10" % b_cnt],
 		["incline", "hardhat", "坡道 %d/10" % i_cnt],
-		["plot", "home", "宅地 %d/10" % p_cnt],
 	]
+	if villagers == null or not villagers.manager_only:
+		subs.append(["plot", "home", "宅地 %d/10" % p_cnt])
 	var sx := _body_rect.position.x + pad
 	var sw := 88.0 if _is_compact else 118.0
 	for sdi in range(subs.size()):

@@ -229,7 +229,8 @@ func _assemble_validated_record(
 	raw_images: Dictionary,
 	source_layer: String,
 	origin_path: String,
-	auto_sanitize_black: bool
+	auto_sanitize_black: bool,
+	raw_parts: Dictionary = {}
 ) -> Dictionary:
 	var val: Dictionary = ValleyCharacterValidator.validate_pack_images(
 		raw_spec,
@@ -491,6 +492,8 @@ func _assemble_validated_record(
 		"pure_black_sanitized": black_fixed_total,
 		"spec": clean_spec,
 		"images": clean_images,
+		"parts": raw_parts,
+		"part_recipe": appearance,
 		"textures": {
 			"front": tex_front,
 			"front_blink": tex_front_blink,
@@ -668,12 +671,13 @@ func register_custom_from_images(
 	images: Dictionary,
 	persist_to_user: bool = false,
 	is_guest: bool = false,
-	auto_sanitize_black: bool = true
+	auto_sanitize_black: bool = true,
+	raw_parts: Dictionary = {}
 ) -> Dictionary:
 	var source_layer: String = "guest" if is_guest else "user"
 	var cid: String = ValleyCharacterValidator.sanitize_char_id(String(raw_spec.get("id", "")))
 	var dest_dir: String = (USER_CHARS_DIR + "/" + cid) if (persist_to_user and not is_guest and not cid.is_empty()) else ""
-	var rec: Dictionary = _assemble_validated_record(raw_spec, images, source_layer, dest_dir, auto_sanitize_black)
+	var rec: Dictionary = _assemble_validated_record(raw_spec, images, source_layer, dest_dir, auto_sanitize_black, raw_parts)
 	if not bool(rec.get("ok", false)):
 		return rec
 

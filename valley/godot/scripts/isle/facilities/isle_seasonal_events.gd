@@ -1716,8 +1716,9 @@ func greet_spring_villager(
 		var ros_m: Dictionary = villagers_ref.get("roster") as Dictionary
 		if ros_m.has(vid) and ros_m[vid] is Dictionary:
 			var vr := ros_m[vid] as Dictionary
-			vr["friendship"] = mini(255, int(vr.get("friendship", 25)) + 4)
-			ros_m[vid] = vr
+			if vr.has("friendship"):
+				vr["friendship"] = mini(255, int(vr["friendship"]) + 4)
+				ros_m[vid] = vr
 
 	var ev_def := db.get_seasonal_event("spring_festival") if db != null else {}
 	var gift_pool: Array = ev_def.get("villager_gifts", ["furn_spring_dumpling_platter", "furn_spring_kumquat_tree", "furn_spring_couplet_screen", "furn_spring_rice_cake_box"]) as Array

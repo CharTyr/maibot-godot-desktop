@@ -221,12 +221,12 @@ func has_items(req_map: Dictionary) -> bool:
 	return true
 
 
-func can_replace_items(consume_map: Dictionary, produce_list: Array) -> bool:
+func can_replace_items(consume_map: Dictionary, produce_list: Array, excluded := {}) -> bool:
 	## Astra P1-2 atomic simulation: simulates ingredient consumption BEFORE placing outputs.
 	var sim = get_script().new()
 	sim.setup(db, capacity)
 	sim.from_dict(to_dict())
-	if not sim.consume_items(consume_map).get("ok", false):
+	if not sim.consume_items(consume_map, excluded).get("ok", false):
 		return false
 	for p in produce_list:
 		var pd := p as Dictionary
@@ -242,8 +242,13 @@ func can_replace_items(consume_map: Dictionary, produce_list: Array) -> bool:
 	return true
 
 
-func consume_items(req_map: Dictionary) -> Dictionary:
-	if not has_items(req_map):
+func consume_items(req_map: Dictionary, excluded := {}) -> Dictionary:
+	var available := req_map.duplicate()
+	for i in excluded:
+		var item := get_slot(i)
+		if not item.is_empty() and available.has(item.id):
+			available[item.id] += item.qty
+	if not has_items(available):
 		return {"ok": false, "reason": "insufficient_materials"}
 	for k in req_map.keys():
 		var item_id := String(k)
@@ -251,6 +256,8 @@ func consume_items(req_map: Dictionary) -> Dictionary:
 		if rem <= 0:
 			continue
 		for i in range(slots.size() - 1, -1, -1):
+			if excluded.has(i):
+				continue
 			var sd := slots[i] as Dictionary
 			if String(sd.get("id", "")) == item_id:
 				var cur := int(sd.get("qty", 0))

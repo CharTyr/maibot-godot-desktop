@@ -1,15 +1,19 @@
 extends Control
 class_name IsleDesignModal
-## Cozy Rounded MaiBot Millennium Custom Pixel Pattern Studio (Carbon M5 §4.2).
+## Cozy Rounded MaiBot Millennium Custom Pixel Pattern Studio (Carbon M5 §4.2 + ACNH PRO Design).
 ## Dual precision 16x16 & 32x32 integer pixel canvas (320x320 desktop / 192x192 compact),
 ## 16-color zero-black warm palette (IsleTownHall.FLAG_PALETTE_HEX), click-drag paint + RMB eyedropper,
-## flood fill, mirror symmetry, 8-slot quick deck, 3 apply keycaps (Wear / Ground / Flag) + 1 Coral Save CTA.
-## Strictly zero-overflow at both 1320x828 (848x528) and 540x360 (516x342).
+## flood fill, mirror symmetry, 8-slot quick deck, live rotatable 6-angle 3D-UV mannequin preview,
+## 3 wearable templates (短衫 / 长裙 / 便帽) + 3 apply keycaps (Wear / Ground / Flag) + 1 Coral Save CTA.
+## Strictly zero-overflow at 1320x828 (848x528), 800x500, and 540x360 (516x342).
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleDesignsScript = preload("res://scripts/isle/activities/isle_designs.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
+const Maker = preload("res://scripts/valley_character_maker.gd")
+const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
+const Limbs = preload("res://scripts/valley_character_limbs.gd")
 
 signal design_saved(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array)
 signal design_wear_requested(design_id: String)
@@ -17,7 +21,18 @@ signal design_ground_requested(design_id: String)
 signal design_flag_requested(design_id: String)
 signal closed()
 
+const WEAR_TEMPLATES: Array[Dictionary] = [
+	{"id": "canvas_tee", "slot": "outfit", "label": "短衫", "icon": "shirt"},
+	{"id": "canvas_coat", "slot": "outfit", "label": "卫衣", "icon": "shirt"},
+	{"id": "canvas_dress", "slot": "outfit", "label": "长裙", "icon": "shirt"},
+	{"id": "canvas_cap", "slot": "hat", "label": "便帽", "icon": "hat"},
+	{"id": "beret_clover", "slot": "hat", "label": "贝雷", "icon": "hat"},
+]
+const PREVIEW_ANGLE_LABELS: Array[String] = ["正面", "右前", "右侧", "背面", "左侧", "左前"]
+
 var designs: IsleDesignsScript
+var closet: Variant = null
+var _base_recipe: Dictionary = {}
 var is_open: bool = false
 var _is_compact: bool = false
 var _selected_slot_idx: int = 0
@@ -30,6 +45,15 @@ var _mirror_x: bool = false
 var _painting: bool = false
 var _undo_stack: Array[Dictionary] = []
 var _status_msg: String = ""
+var _wear_tpl_idx: int = 0
+var _preview_pose: int = 0
+var _preview_walking: bool = true
+var _walk_phase: int = 0
+var _walk_accum: float = 0.0
+var _mannequin_dirty: bool = true
+var _mannequin_tex: ImageTexture = null
+var _mannequin_parts: Dictionary = {}
+var _maker: Maker = Maker.new()
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
@@ -38,6 +62,8 @@ var _canvas_rect: Rect2 = Rect2()
 var _pal_rects: Array[Rect2] = []
 var _tool_rects: Dictionary = {}
 var _slot_rects: Array[Rect2] = []
+var _mannequin_rect: Rect2 = Rect2()
+var _tpl_rect: Rect2 = Rect2()
 var _wear_rect: Rect2 = Rect2()
 var _ground_rect: Rect2 = Rect2()
 var _flag_rect: Rect2 = Rect2()
@@ -48,20 +74,43 @@ func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 
 
-func setup(p_designs: IsleDesignsScript) -> void:
+func setup(p_designs: IsleDesignsScript, p_closet: Variant = null) -> void:
 	designs = p_designs
+	closet = p_closet
 
 
-func open_modal() -> void:
+func get_wear_garment_id() -> String:
+	var idx := clampi(_wear_tpl_idx, 0, WEAR_TEMPLATES.size() - 1)
+	return String(WEAR_TEMPLATES[idx]["id"])
+
+
+func open_modal(p_base_recipe: Dictionary = {}) -> void:
+	if not p_base_recipe.is_empty():
+		_base_recipe = p_base_recipe.duplicate(true)
 	if designs != null:
 		designs.ensure_presets()
+	if closet != null and closet.get("equipped") is Dictionary:
+		var eq: Dictionary = closet.get("equipped")
+		var cur_out := String(eq.get("outfit", ""))
+		var cur_hat := String(eq.get("hat", ""))
+		for ti in WEAR_TEMPLATES.size():
+			var tid := String(WEAR_TEMPLATES[ti]["id"])
+			if tid == cur_out or tid == cur_hat:
+				_wear_tpl_idx = ti
+				break
 	_load_slot(0)
 	_status_msg = ""
+	_walk_phase = 0
+	_walk_accum = 0.0
+	_mannequin_dirty = true
 	is_open = true
 	visible = true
+	set_process(true)
 	_compute_layout()
+	_rebuild_mannequin_if_needed()
 	IsleMotionScript.animate_modal_open(self)
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
@@ -73,7 +122,19 @@ func close_modal() -> void:
 	is_open = false
 	visible = false
 	_painting = false
+	set_process(false)
 	closed.emit()
+
+
+func _process(delta: float) -> void:
+	if not is_open or not _preview_walking or not _mannequin_rect.has_area():
+		return
+	_walk_accum += delta
+	if _walk_accum >= 0.095:
+		_walk_accum = fmod(_walk_accum, 0.095)
+		_walk_phase = (_walk_phase + 1) % Limbs.POSES
+		_update_mannequin_frame()
+		queue_redraw()
 
 
 func set_status(msg: String) -> void:
@@ -84,6 +145,43 @@ func set_status(msg: String) -> void:
 func get_panel_rect() -> Rect2:
 	_compute_layout()
 	return _panel_rect
+
+
+func get_layout_audit() -> Dictionary:
+	_compute_layout()
+	var vp := Rect2(Vector2.ZERO, size)
+	var rects: Array[Rect2] = [_panel_rect, _close_rect, _body_rect, _canvas_rect, _tpl_rect, _wear_rect, _ground_rect, _flag_rect, _save_rect]
+	var interactive: Array[Rect2] = [_close_rect, _canvas_rect, _tpl_rect, _wear_rect, _ground_rect, _flag_rect, _save_rect]
+	if _mannequin_rect.has_area():
+		rects.append(_mannequin_rect)
+		interactive.append(_mannequin_rect)
+	for pr in _pal_rects:
+		rects.append(pr)
+		interactive.append(pr)
+	for tr_v in _tool_rects.values():
+		var tr := tr_v as Rect2
+		rects.append(tr)
+		interactive.append(tr)
+	for sr in _slot_rects:
+		rects.append(sr)
+		interactive.append(sr)
+	var overflow := 0
+	for r in rects:
+		if r.size.x <= 0.0 or r.size.y <= 0.0:
+			continue
+		if r.position.x < -0.5 or r.position.y < -0.5 or r.end.x > vp.end.x + 0.5 or r.end.y > vp.end.y + 0.5:
+			overflow += 1
+	var internal_overlaps := 0
+	for i in range(interactive.size()):
+		for j in range(i + 1, interactive.size()):
+			if interactive[i].grow(-0.5).intersects(interactive[j].grow(-0.5)):
+				internal_overlaps += 1
+	return {
+		"compact": _is_compact,
+		"overflow": overflow,
+		"internal_overlaps": internal_overlaps,
+		"panel_rect": _panel_rect,
+	}
 
 
 func _current_slot_id() -> String:
@@ -107,6 +205,7 @@ func _load_slot(idx: int) -> void:
 		_active_pixels = PackedInt32Array()
 		_active_pixels.resize(256)
 		_active_pixels.fill(0)
+	_mannequin_dirty = true
 
 
 func _push_undo() -> void:
@@ -115,13 +214,66 @@ func _push_undo() -> void:
 		_undo_stack.pop_front()
 
 
+func _rebuild_mannequin_if_needed() -> void:
+	if not _mannequin_dirty and _mannequin_tex != null:
+		return
+	_mannequin_dirty = false
+	var dim := 32 if _active_kind == "p32" else 16
+	if _active_pixels.size() < dim * dim:
+		return
+	var hex_s := IsleDesignsScript._px_arr_to_hex(_active_pixels, dim)
+	var tpl := WEAR_TEMPLATES[clampi(_wear_tpl_idx, 0, WEAR_TEMPLATES.size() - 1)]
+	var gid := String(tpl["id"])
+	var slot_k := String(tpl["slot"])
+	var r: Dictionary
+	if closet != null and closet.has_method("apply_to_recipe"):
+		r = closet.call("apply_to_recipe", _base_recipe, designs) as Dictionary
+	else:
+		r = _base_recipe.duplicate(true) if not _base_recipe.is_empty() else Maker.new_recipe()
+	r = Maker.read_recipe(r)
+	if r.is_empty():
+		r = Maker.new_recipe()
+	if slot_k == "hat":
+		var eq_h := Wardrobe.equip(r, "hat", gid)
+		if not eq_h.is_empty():
+			r = eq_h
+	else:
+		var eq_o := Wardrobe.equip(r, "outfit", gid)
+		if not eq_o.is_empty():
+			r = eq_o
+		if gid == "canvas_dress":
+			r["bottom"] = 0
+	var styles: Dictionary = (r.get("styles", {}) as Dictionary).duplicate(true)
+	var cur_st: Dictionary = (styles.get(gid, {}) as Dictionary).duplicate(true)
+	cur_st["ugc"] = {"kind": _active_kind, "px": hex_s}
+	cur_st.erase("pixels")
+	styles[gid] = cur_st
+	r["styles"] = styles
+	var pose_idx := clampi(_preview_pose, 0, 5)
+	_mannequin_parts = Maker.build_pose_parts(r, pose_idx)
+	_update_mannequin_frame(r, pose_idx)
+
+
+func _update_mannequin_frame(fallback_recipe: Dictionary = {}, p_pose: int = -1) -> void:
+	var pose_idx := clampi(p_pose if p_pose >= 0 else _preview_pose, 0, 5)
+	var im: Image = null
+	if _preview_walking and not _mannequin_parts.is_empty():
+		im = Limbs.compose_articulated_walk(_mannequin_parts, pose_idx, _walk_phase, false)
+	elif not _mannequin_parts.is_empty():
+		im = Limbs.compose_articulated_walk(_mannequin_parts, pose_idx, 3, false)
+	elif not fallback_recipe.is_empty():
+		im = _maker.render(fallback_recipe, pose_idx)
+	if im != null and not im.is_empty():
+		_mannequin_tex = ImageTexture.create_from_image(im)
+
+
 func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := 516.0 if _is_compact else 848.0
-	var ph := 342.0 if _is_compact else 528.0
+	var pw := minf(516.0 if _is_compact else 848.0, vs.x - 12.0)
+	var ph := minf(342.0 if _is_compact else 528.0, vs.y - 12.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -136,12 +288,12 @@ func _compute_layout() -> void:
 	var body_h := (py + ph - pad - foot_h - (6.0 if _is_compact else 8.0)) - body_y
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
 
-	var left_w := 212.0 if _is_compact else 352.0
+	var left_w := 212.0 if _is_compact else 344.0
 	var c_sz := 192.0 if _is_compact else 320.0
 	_canvas_rect = Rect2(_body_rect.position.x + floorf((left_w - c_sz) * 0.5), body_y + floorf((body_h - c_sz) * 0.5), c_sz, c_sz)
 
 	var right_x := _body_rect.position.x + left_w + (10.0 if _is_compact else 16.0)
-	var right_w := _body_rect.end.x - right_x - (8.0 if _is_compact else 12.0)
+	var right_end := _body_rect.end.x - (8.0 if _is_compact else 12.0)
 
 	# 8x2 Warm Zero-Black Palette
 	_pal_rects.clear()
@@ -157,32 +309,41 @@ func _compute_layout() -> void:
 	# 5 Drawing Tool Keycaps
 	_tool_rects.clear()
 	var ty := pal_y0 + (pal_h + pal_g) * 2.0 + (8.0 if _is_compact else 14.0)
-	var tw := 48.0 if _is_compact else 78.0
+	var tw := 48.0 if _is_compact else 76.0
 	var th := 22.0 if _is_compact else 30.0
 	var tg := 4.0 if _is_compact else 6.0
 	var tools := ["brush", "fill", "mirror", "precision", "undo"]
 	for ti in range(tools.size()):
 		_tool_rects[tools[ti]] = Rect2(right_x + float(ti) * (tw + tg), ty, tw, th)
 
-	# 4x2 Pattern Slot Deck
+	# 4x2 Pattern Slot Deck + Live 6-Angle UV Mannequin Preview Card (Desktop)
 	_slot_rects.clear()
 	var sy := ty + th + (10.0 if _is_compact else 18.0)
-	var sw := 54.0 if _is_compact else 86.0
+	var sw := 54.0 if _is_compact else 72.0
 	var sh := 44.0 if _is_compact else 74.0
-	var sg := 6.0 if _is_compact else 8.0
+	var sg := 6.0
 	for si in range(8):
 		var sc := si % 4
 		var sr := si / 4
 		_slot_rects.append(Rect2(right_x + float(sc) * (sw + sg), sy + float(sr) * (sh + sg), sw, sh))
 
-	# Bottom Footer: 3 Neutral Apply Keycaps + Single Coral Save CTA
+	var deck_end_x := right_x + 4.0 * sw + 3.0 * sg
+	var rem_w := right_end - (deck_end_x + 10.0)
+	if not _is_compact and rem_w >= 96.0:
+		_mannequin_rect = Rect2(deck_end_x + 10.0, sy, rem_w, sh * 2.0 + sg)
+	else:
+		_mannequin_rect = Rect2()
+
+	# Bottom Footer: Wearable Template Keycap + 3 Neutral Apply Keycaps + Single Coral Save CTA
 	var fy := py + ph - pad - foot_h
-	var aw := 82.0 if _is_compact else 116.0
-	var ag := 6.0 if _is_compact else 8.0
-	_wear_rect = Rect2(px + pad, fy, aw, foot_h)
+	var ag := 5.0 if _is_compact else 8.0
+	var tpl_w := 60.0 if _is_compact else 92.0
+	var aw := 70.0 if _is_compact else 108.0
+	_tpl_rect = Rect2(px + pad, fy, tpl_w, foot_h)
+	_wear_rect = Rect2(_tpl_rect.end.x + ag, fy, aw, foot_h)
 	_ground_rect = Rect2(_wear_rect.end.x + ag, fy, aw, foot_h)
 	_flag_rect = Rect2(_ground_rect.end.x + ag, fy, aw, foot_h)
-	var save_w := 118.0 if _is_compact else 156.0
+	var save_w := 108.0 if _is_compact else 152.0
 	_save_rect = Rect2(px + pw - pad - save_w, fy, save_w, foot_h)
 
 
@@ -221,6 +382,7 @@ func _paint_at(mp: Vector2, is_eyedrop: bool = false) -> void:
 		_active_pixels[idx] = _active_color_idx
 		if _mirror_x:
 			_active_pixels[cy * dim + (dim - 1 - cx)] = _active_color_idx
+	_mannequin_dirty = true
 	queue_redraw()
 
 
@@ -252,10 +414,26 @@ func _gui_input(event: InputEvent) -> void:
 			_painting = true
 			_paint_at(mp, false)
 			accept_event(); return
+		if _mannequin_rect.has_area() and _mannequin_rect.has_point(mp):
+			var footer_split_y := _mannequin_rect.end.y - 28.0
+			if mp.y >= footer_split_y:
+				var dir_step := -1 if mp.x < _mannequin_rect.get_center().x else 1
+				_preview_pose = posmod(_preview_pose + dir_step, PREVIEW_ANGLE_LABELS.size())
+				_mannequin_dirty = true
+			else:
+				_preview_walking = not _preview_walking
+				_update_mannequin_frame()
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw(); accept_event(); return
+		if _tpl_rect.has_point(mp):
+			_wear_tpl_idx = (_wear_tpl_idx + 1) % WEAR_TEMPLATES.size()
+			_mannequin_dirty = true
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			queue_redraw(); accept_event(); return
 		for pi in range(_pal_rects.size()):
 			if _pal_rects[pi].has_point(mp):
 				_active_color_idx = pi
-				ValleyPocketUiTheme.play_sfx("tab", self)
+				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw(); accept_event(); return
 		if (_tool_rects.get("brush", Rect2()) as Rect2).has_point(mp):
 			_tool_mode = "brush"; queue_redraw(); accept_event(); return
@@ -271,6 +449,7 @@ func _gui_input(event: InputEvent) -> void:
 			else:
 				_active_kind = "s16"
 				_active_pixels = IsleDesignsScript.downsample_32_to_16(_active_pixels)
+			_mannequin_dirty = true
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw(); accept_event(); return
 		if (_tool_rects.get("undo", Rect2()) as Rect2).has_point(mp):
@@ -278,6 +457,7 @@ func _gui_input(event: InputEvent) -> void:
 				var prev := _undo_stack.pop_back() as Dictionary
 				_active_kind = String(prev["kind"])
 				_active_pixels = prev["pixels"] as PackedInt32Array
+				_mannequin_dirty = true
 				queue_redraw()
 			accept_event(); return
 		for si in range(_slot_rects.size()):
@@ -306,6 +486,7 @@ func _draw() -> void:
 	if not is_open:
 		return
 	_compute_layout()
+	_rebuild_mannequin_if_needed()
 	var f := ValleyPocketUiTheme.get_pixel_font()
 	if f == null:
 		return
@@ -323,7 +504,7 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _close_rect, "close", "", "neutral")
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
-	var left_w := 212.0 if _is_compact else 352.0
+	var left_w := 212.0 if _is_compact else 344.0
 	draw_line(Vector2(_body_rect.position.x + left_w, _body_rect.position.y + 8.0), Vector2(_body_rect.position.x + left_w, _body_rect.end.y - 8.0), M.COL_RULE, 1.0)
 
 	# Pixel Canvas (100% integer cells!)
@@ -341,6 +522,7 @@ func _draw() -> void:
 		var gy := _canvas_rect.position.y + float(g) * cell_px
 		draw_line(Vector2(gx, _canvas_rect.position.y), Vector2(gx, _canvas_rect.end.y), gc, 1.0)
 		draw_line(Vector2(_canvas_rect.position.x, gy), Vector2(_canvas_rect.end.x, gy), gc, 1.0)
+	_draw_template_uv_guides()
 	draw_rect(_canvas_rect, M.COL_LINE, false, 2.0)
 
 	# 16 Warm Colors Palette
@@ -366,7 +548,7 @@ func _draw() -> void:
 			var sl := designs.slots[si]
 			var s_dim := 32 if String(sl.get("kind", "s16")) == "p32" else 16
 			var s_px := IsleDesignsScript.hex_to_px_arr(String(sl.get("px", "")), s_dim)
-			var p_sz := 24.0 if _is_compact else 44.0
+			var p_sz := 24.0 if _is_compact else 40.0
 			var step_px := p_sz / 8.0
 			var ox := floorf(sf.position.x + (sf.size.x - p_sz) * 0.5)
 			var oy := sf.position.y + 4.0
@@ -380,13 +562,90 @@ func _draw() -> void:
 		else:
 			M.draw_text(self, f, Vector2(sf.position.x, sf.position.y + sf.size.y * 0.62), "+", HORIZONTAL_ALIGNMENT_CENTER, sf.size.x, 12, M.COL_VENT)
 
-	# Bottom Bar: 3 Apply Keycaps + Status + Single Coral Save CTA
-	M.draw_icon_keycap(self, _wear_rect, "shirt", "穿上身", "neutral")
-	M.draw_icon_keycap(self, _ground_rect, "roller", "铺地面", "neutral")
-	M.draw_icon_keycap(self, _flag_rect, "flag", "设岛旗", "neutral")
+	# Live 6-Angle UV Mannequin Preview Card (Desktop: upper click toggles walk/idle, lower click rotates angle)
+	if _mannequin_rect.has_area():
+		M._draw_round_box(self, _mannequin_rect, M.COL_SHELL, M.COL_RULE, 1, 10)
+		if _mannequin_tex != null:
+			var m_w := 96.0
+			var m_h := 92.0
+			var mx := roundf(_mannequin_rect.position.x + (_mannequin_rect.size.x - m_w) * 0.5)
+			var my := roundf(_mannequin_rect.position.y + 8.0)
+			draw_texture_rect(_mannequin_tex, Rect2(mx, my, m_w, m_h), false)
+		var motion_badge := "步态" if _preview_walking else "站姿"
+		M.draw_text(self, f, Vector2(_mannequin_rect.position.x + 6.0, _mannequin_rect.position.y + 15.0), motion_badge, HORIZONTAL_ALIGNMENT_RIGHT, _mannequin_rect.size.x - 12.0, 12, M.COL_ACCENT_TEXT if _preview_walking else M.COL_VENT)
+		var ang_txt := "‹ %s ›" % PREVIEW_ANGLE_LABELS[clampi(_preview_pose, 0, PREVIEW_ANGLE_LABELS.size() - 1)]
+		M.draw_text(self, f, Vector2(_mannequin_rect.position.x + 4.0, _mannequin_rect.end.y - 10.0), ang_txt, HORIZONTAL_ALIGNMENT_CENTER, _mannequin_rect.size.x - 8.0, 12, M.COL_SCREEN_DIM)
+
+	# Bottom Bar: Template Selector + 3 Apply Keycaps + Status + Single Coral Save CTA
+	var tpl_def := WEAR_TEMPLATES[clampi(_wear_tpl_idx, 0, WEAR_TEMPLATES.size() - 1)]
+	var tpl_lbl := String(tpl_def["label"])
+	M.draw_icon_keycap(self, _tpl_rect, String(tpl_def["icon"]), tpl_lbl, "mint")
+	M.draw_icon_keycap(self, _wear_rect, "shirt", "穿上" if _is_compact else "穿上身", "neutral")
+	M.draw_icon_keycap(self, _ground_rect, "roller", "铺地" if _is_compact else "铺地面", "neutral")
+	M.draw_icon_keycap(self, _flag_rect, "flag", "岛旗" if _is_compact else "设岛旗", "neutral")
 	if not _status_msg.is_empty():
 		var sx := _flag_rect.end.x + 8.0
-		var sw := _save_rect.position.x - sx - 8.0
-		if sw > 30.0:
-			M.draw_text(self, f, Vector2(sx, _save_rect.position.y + _save_rect.size.y * 0.68), M.fit_text_px(_status_msg, sw, 12), HORIZONTAL_ALIGNMENT_CENTER, sw, 12, M.COL_ACCENT_TEXT)
+		var sw_s := _save_rect.position.x - sx - 8.0
+		if sw_s > 30.0:
+			M.draw_text(self, f, Vector2(sx, _save_rect.position.y + _save_rect.size.y * 0.68), M.fit_text_px(_status_msg, sw_s, 12), HORIZONTAL_ALIGNMENT_CENTER, sw_s, 12, M.COL_ACCENT_TEXT)
 	M.draw_icon_keycap(self, _save_rect, "check", "保存", "coral")
+
+
+func _draw_template_uv_guides() -> void:
+	## 在画布上绘制极轻柔的裁缝制版虚线，直观提示领口、肩袖区、收腰线与帽檐配色带。
+	var tpl := WEAR_TEMPLATES[clampi(_wear_tpl_idx, 0, WEAR_TEMPLATES.size() - 1)]
+	var gid := String(tpl["id"])
+	var c0 := _canvas_rect.position
+	var cw := _canvas_rect.size.x
+	var ch := _canvas_rect.size.y
+	var guide_col := Color(0.26, 0.16, 0.18, 0.24)
+	var hi_col := Color(0.98, 0.96, 0.90, 0.28)
+	if gid in ["canvas_tee", "canvas_coat"]:
+		# 领口弧线 + 左右肩袖采样线 (u=0.24 / 0.76) + 罗纹下摆线 (v=0.84)
+		var neck_l := c0.x + cw * 0.34
+		var neck_r := c0.x + cw * 0.66
+		var neck_b := c0.y + ch * 0.14
+		_draw_dashed_seg(Vector2(neck_l, c0.y + 2.0), Vector2(neck_l, neck_b), guide_col, hi_col)
+		_draw_dashed_seg(Vector2(neck_l, neck_b), Vector2(neck_r, neck_b), guide_col, hi_col)
+		_draw_dashed_seg(Vector2(neck_r, neck_b), Vector2(neck_r, c0.y + 2.0), guide_col, hi_col)
+		var slv_y := c0.y + ch * 0.44
+		_draw_dashed_seg(Vector2(c0.x + cw * 0.24, c0.y + 2.0), Vector2(c0.x + cw * 0.24, slv_y), guide_col, hi_col)
+		_draw_dashed_seg(Vector2(c0.x + cw * 0.76, c0.y + 2.0), Vector2(c0.x + cw * 0.76, slv_y), guide_col, hi_col)
+		if gid == "canvas_coat":
+			var hem_y := c0.y + ch * 0.84
+			_draw_dashed_seg(Vector2(c0.x + 2.0, hem_y), Vector2(c0.x + cw - 2.0, hem_y), guide_col, hi_col)
+	elif gid == "canvas_dress":
+		# 领口 + 收腰线 (v=0.52) + 裙摆滚边线 (v=0.84)
+		var neck_l := c0.x + cw * 0.34
+		var neck_r := c0.x + cw * 0.66
+		var neck_b := c0.y + ch * 0.12
+		_draw_dashed_seg(Vector2(neck_l, c0.y + 2.0), Vector2(neck_l, neck_b), guide_col, hi_col)
+		_draw_dashed_seg(Vector2(neck_l, neck_b), Vector2(neck_r, neck_b), guide_col, hi_col)
+		_draw_dashed_seg(Vector2(neck_r, neck_b), Vector2(neck_r, c0.y + 2.0), guide_col, hi_col)
+		var waist_y := c0.y + ch * 0.52
+		_draw_dashed_seg(Vector2(c0.x + 2.0, waist_y), Vector2(c0.x + cw - 2.0, waist_y), guide_col, hi_col)
+	elif gid == "canvas_cap":
+		# 帽冠弧顶区 + 下沿帽檐取色带 (v=0.80)
+		var brim_y := c0.y + ch * 0.80
+		_draw_dashed_seg(Vector2(c0.x + 2.0, brim_y), Vector2(c0.x + cw - 2.0, brim_y), guide_col, hi_col)
+	elif gid == "beret_clover":
+		# 贝雷帽中心徽章安全区
+		var top_y := c0.y + ch * 0.16
+		var bot_y := c0.y + ch * 0.84
+		_draw_dashed_seg(Vector2(c0.x + 2.0, top_y), Vector2(c0.x + cw - 2.0, top_y), guide_col, hi_col)
+		_draw_dashed_seg(Vector2(c0.x + 2.0, bot_y), Vector2(c0.x + cw - 2.0, bot_y), guide_col, hi_col)
+
+
+func _draw_dashed_seg(a: Vector2, b: Vector2, c_dark: Color, c_light: Color) -> void:
+	var dir := b - a
+	var dist := dir.length()
+	if dist < 2.0:
+		return
+	var u := dir / dist
+	var t := 0.0
+	var step := 6.0
+	while t < dist:
+		var t1 := minf(t + 3.0, dist)
+		draw_line(a + u * t + Vector2(1.0, 1.0), a + u * t1 + Vector2(1.0, 1.0), c_light, 1.0)
+		draw_line(a + u * t, a + u * t1, c_dark, 1.0)
+		t += step

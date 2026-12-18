@@ -1,0 +1,530 @@
+extends SceneTree
+const Onboarding = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const Kernel = preload("res://scripts/isle/core/isle_kernel.gd")
+const Map = preload("res://scripts/isle/world/isle_tile_map.gd")
+const Generator = preload("res://scripts/isle/world/isle_island_gen.gd")
+const Fishing = preload("res://scripts/isle/activities/isle_fishing.gd")
+const Nav = preload("res://scripts/isle/world/isle_tile_nav.gd")
+const CabinUi = preload("res://scripts/isle/ui/isle_cabin_ui.gd")
+var passed := 0
+var failed := 0
+var k: Kernel
+
+
+func _initialize() -> void:
+	call_deferred("_run")
+
+
+func check(ok: bool, label: String, detail: Variant = "") -> void:
+	if ok:
+		passed += 1
+		print("[PASS] ", label)
+	else:
+		failed += 1
+		push_error("[FAIL] %s %s" % [label, detail])
+
+
+func _pitch_near_spawn() -> Vector2i:
+	var base := k.get_player_cell()
+	var site := Vector2i(-1, -1)
+	for r in range(1, 32):
+		for x in range(-r, r + 1):
+			var c := base + Vector2i(x, -r)
+			if Onboarding.can_pitch_tent_at(k.tile_map, c.x, c.y):
+				site = c
+				break
+		if site.x >= 0:
+			break
+	k._do_pitch_tent(site)
+	check(k.onboarding.player_tent_cell == site and site.x >= 0, "pitch nearby")
+	return site
+
+
+func submit(cd: Dictionary, verb: String, args: Dictionary, rid: String) -> Dictionary:
+	var gw := k.resident_gateway
+	return gw._handle_action_submit(cd, cd.char_id, {"request_id": rid, "verb": verb, "args": args, "epoch": gw.get_world_epoch(), "lease_id": cd.lease_id}, Time.get_ticks_msec())
+
+
+func login(cid: String, index: int) -> Dictionary:
+	var cd := {"id": index}
+	var gw := k.resident_gateway
+	var creds := gw.issue_credential(cid)
+	var auth := gw._handle_authenticate(cd, {"char_id": cid, "token": creds.token, "lease_ttl_ms": 60000}, Time.get_ticks_msec())
+	check(auth.ok and k.autonomy.get_owner(cid) == "agent", "lease " + cid)
+	return cd
+
+
+func confirm_ticket(at: Variant = null) -> void:
+	var menu := k.ui_root.context_menu
+	var click := InputEventMouseButton.new()
+	click.button_index = MOUSE_BUTTON_LEFT
+	click.position = menu._row_rects[0].get_center() if at == null else at
+	click.pressed = true
+	menu._input(click)
+
+
+func interact_at(pos: Vector3) -> void:
+	var actions := k.resolve_world_actions({"ok": true, "indoor": true, "pos": pos})
+	if actions.is_empty():
+		check(false, "missing action", pos)
+		return
+	k._dispatch_rimworld_action(actions[0])
+	for i in 900:
+		if not k.player_controller.is_moving():
+			break
+		k.player_controller._process(1.0 / 60.0)
+		k.interior_stage.tick(1.0 / 60.0)
+
+
+func through(target: String) -> void:
+	var stage := k.interior_stage
+	for link in stage.current_mask_info.links:
+		if link.target_room == target:
+			var box: AABB = link.door_box
+			var hit := k.resolve_world_actions({"ok": true, "indoor": true, "pos": box.get_center(), "ray_origin": box.get_center() + Vector3.UP * 5, "ray_dir": Vector3.DOWN})
+			check(not hit.is_empty() and hit[0].kind == "switch_room" and hit[0].target_room == target, "door mesh hit " + target)
+			var c: Vector2 = link.rect.get_center()
+			interact_at(Vector3(c.x, 0, c.y))
+			check(stage.is_active and stage.room_id == target and not k.ui_root.dialogue.is_open, "walk through door to " + target, stage.room_id)
+			check_cabin_floor()
+			return
+	check(false, "missing room link", target)
+
+
+func check_cabin_floor() -> void:
+	var stage := k.interior_stage
+	var spec := stage.current_spec
+	var mat := stage.catalog.indoor_floor_mat
+	var half_size := Vector2(spec.width_m, spec.depth_m) * 0.5
+	check(mat.get_shader_parameter("room_half_xz") == half_size, "floor covers " + stage.room_id)
+	if stage.room_id == "main":
+		var lights: Array = mat.get_shader_parameter("indoor_win_size")
+		check(mat.get_shader_parameter("indoor_win_count") == 1 and lights[0].y == 0.0, "hall uses ambient light without side-room windows")
+
+
+func check_displays(expected: int) -> void:
+	var stage := k.interior_stage
+	var reachable := 0
+	for item in stage.get_room_items():
+		var entry := stage.get_furniture_entry(item.uid)
+		var acts := k.resolve_world_actions({"ok": true, "indoor": true, "pos": entry.world_pos})
+		if acts.is_empty() or not stage.walk.find_path_world(k.player_actor.current_anchor_pos, acts[0].stand_pos).ok:
+			check(false, "blocked display", item)
+			continue
+		if item.get("fixture") == "mannequin":
+			var shirt := stage.get_furniture_node(item.uid).get_node_or_null("Garment") as MeshInstance3D
+			check(shirt != null and shirt.mesh is QuadMesh and shirt.mesh.material.albedo_texture != null, "garment on display", item.id)
+		if item.uid.begins_with("cabin_"):
+			if acts[0].kind == "cabin_buy" and acts[0].uid == item.uid:
+				reachable += 1
+			else:
+				check(false, "wrong product", item)
+	check(reachable == expected, "reachable merchandise in " + stage.room_id, reachable)
+
+
+func _maps() -> void:
+	for i in 4:
+		var lake := Map.new()
+		var island := Map.new()
+		Generator.generate_island(lake, 20260404, i, "north", "湖畔", true)
+		Generator.generate_island(island, 20260404, i)
+		var trees := func(p): return p.kind.ends_with("_tree")
+		var nav := Nav.new()
+		nav.setup(lake)
+		var path := nav.find_path_cells(lake.get_airport_tile(), lake.get_plaza_origin() + Vector2i(2, 4))
+		check(path.ok and not path.cells.any(func(c): return lake.is_gatehouse_cell(c.x, c.y)) and not lake.get_walkable_land(55, 84), "lake %d avoids gatehouse" % i)
+		check(path.ok and lake.validate_state().is_empty(), "lake %d dock to plaza" % i, path)
+		check(lake.placements.values().filter(trees).size() > island.placements.values().filter(trees).size(), "lake %d forest" % i)
+		check(lake.get_height(0, 46) == 3 and lake.get_height(54, 0) == 3 and lake.get_height(111, 46) == 3, "lake %d ridges" % i)
+		check(Fishing.detect_water_habitat(lake, Vector2i(50, 94)) == "pond" and Fishing.detect_water_habitat(island, Vector2i(50, 94)) == "sea", "lake %d fresh water" % i)
+
+
+func _run() -> void:
+	_maps()
+	var path := OS.get_user_data_dir().path_join("household_%d" % Time.get_ticks_usec())
+	var args := PackedStringArray(["--isle-slot=household", "--isle-seed=20260404", "--isle-sim-utc=1781488800", "--no-resident-gateway"])
+	k = Kernel.new()
+	root.add_child(k)
+	check(k.boot(null, args, path).ok, "fresh")
+	_check_shop_days()
+	var shop := k.villagers.cabin
+	check(shop.valid() and shop.stock.size() == 58 and shop.stock.keys().all(func(id): return k.db.get_item(id).get("buy_price", 0) > 0), "all 58 products priced")
+	var old := {"serial": 18, "stock": {}, "inbound": {"furn_wooden_chair": 44}, "orders": [], "known": ["furn_wooden_chair"]}
+	var initial := ["furn_bookshelf", "furn_plush_sofa", "furn_wooden_table", "furn_potted_plant", "furn_record_player",
+		"canvas_tee", "canvas_dress", "coat_check", "dress_whale", "tool_flimsy_rod", "tool_flimsy_net", "tool_flimsy_axe", "tool_flimsy_shovel",
+		"tool_flimsy_watering_can", "seed_rose_red", "start_tomato", "fruit_apple"]
+	for i in initial.size():
+		old.stock[initial[i]] = "cabin_%d" % (i + 1)
+	var migrated := CabinUi.Cabin.new()
+	migrated.from_dict(old)
+	check(migrated.valid() and migrated.serial == 58 and migrated.stock.size() == 57 and migrated.inbound.furn_wooden_chair == 44 and not migrated.stock.has("furn_wooden_chair") and migrated.stock.furn_bookshelf == "cabin_1", "existing stock, empty slots and orders preserved")
+	var ui := k.ui_root.onboarding_ui
+	ui._on_next()
+	ui._on_next()
+	var previous_ground := k.terrain_chunks.get_child(0)
+	ui._region_btn.pressed.emit()
+	check(k.tile_map.is_lake() and previous_ground.is_queued_for_deletion() and k.terrain_chunks.get_active_acre_count() > 0, "lake preview replaces visible terrain before check-in")
+	for size in [Vector2(540, 360), Vector2(800, 500), Vector2(1320, 828)]:
+		ui.size = size
+		var audit := ui.get_layout_audit()
+		check(ui._region_btn.visible and audit.overflow == 0 and audit.internal_overlaps == 0, "map controls " + str(size), audit)
+	k._on_checkin_completed("小满", "clover", "north", 1)
+	k.ui_root.dialogue.close_dialogue()
+	check(k.tile_map.is_lake() and not k.sea_field.is_swimmable(50, 93) and k.onboarding.island_name == "双溪湖", "lake checkin")
+	check(k.ui_root.settings_modal._resident_ids() == ["clover", "starter_uchi"], "settings both identities")
+	k._open_profiles()
+	k.ui_root.dialogue.close_dialogue("starter_uchi")
+	k.ui_root.profile_editor.editor.text = "## 性格\n喜欢安静"
+	k.ui_root.profile_editor.apply.pressed.emit()
+	k._on_studio_open_requested("manager")
+	k.ui_root.close_character_studio()
+	var recipe := preload("res://scripts/valley_character_maker.gd").new_recipe()
+	recipe.hair = 3
+	k._on_studio_applied(recipe, "青禾")
+	check(k.db.get_npc_name("starter_uchi") == "青禾" and k.world_props.get_npc_actor("starter_uchi").character_spec.name == "青禾" and k.villagers.manager_recipe.hair == 3 and k.onboarding.player_name == "小满", "independent appearance")
+	check(k.villagers.document("starter_uchi").revision == 1 and k.villagers.document("clover").revision == 0, "independent documents")
+	var tree_count := k.tile_map.placements.values().filter(func(p): return p.kind == "fruit_tree" and int(p.get("fruit_count", 3)) > 0).size()
+	k.hero_life.tick(k, 46.0)
+	check(not k.hero_life.walking, "initial quiet time")
+	k.hero_life.tick(k, 255.0)
+	check(k.hero_life.walking and k.player_controller.is_moving(), "starts real walk")
+	k._on_world_left_clicked(Vector2.ZERO, {})
+	check(not k.hero_life.walking and not k.player_controller.is_moving(), "player interrupts local walk")
+	k.hero_life.tick(k, 46.0)
+	check(not k.hero_life.walking, "interruption does not cause immediate replan")
+	k.hero_life.tick(k, k.hero_life.routine.quiet + 1)
+	check(k.hero_life.walking, "next opportunity after quiet time")
+	var hero := login("clover", 1)
+	check(not k.hero_life.walking and not k.player_controller.is_moving(), "agent interrupts local walk")
+	k.hero_life.tick(k, 46.0)
+	check(not k.hero_life.walking and k.wallet.pocket_bells == 0, "no double control")
+	var gw := k.resident_gateway
+	var obs := gw._handle_observe("clover")
+	check(not obs.isle.moving and obs.isle.cell == [k.get_player_cell().x, k.get_player_cell().y], "agent can verify arrival")
+	check(obs.ok and obs.isle.role == "hero" and not obs.isle.targets.is_empty() and obs.isle.document.revision == 0, "bound observation")
+	var manager := login("starter_uchi", 2)
+	var shop_view: Dictionary = gw._handle_observe("starter_uchi").isle.shop
+	check(not obs.isle.has("shop") and shop_view.fixtures.furniture.size() == 20 and shop_view.warehouse.size() == 9, "manager sees fixtures and reserve")
+	var piano: String = k.villagers.cabin.stock.furn_piano_upright
+	var tub: String = shop_view.warehouse.find_key("furn_clawfoot_bathtub")
+	var swap := {"department": "furniture", "slot": 7, "expected_uid": piano, "stock_id": tub}
+	check(submit(hero, "arrange_display", swap, "refuse").get("reason") == "wrong_role", "only manager can display")
+	k.save_store._test_fail_before_rename = true
+	var rollback := submit(manager, "arrange_display", swap, "failure")
+	k.save_store._test_fail_before_rename = false
+	check(not rollback.ok and k.villagers.cabin.stock.get("furn_piano_upright") == piano and k.villagers.cabin.warehouse.has(tub), "failed move restores both locations")
+	var move := submit(manager, "arrange_display", swap, "swap")
+	check(move.ok and submit(manager, "arrange_display", swap, "swap").get("replayed", false) and k.villagers.cabin.warehouse.get(piano) == "furn_piano_upright" and k.villagers.cabin.stock.get("furn_clawfoot_bathtub") == tub, "agent move and replay", move)
+	check(submit(manager, "arrange_display", swap, "stale_display").get("reason") == "display_changed", "reject stale display")
+	check(k.villagers.cabin.valid(), "valid after agent changes")
+	var edit := submit(hero, "edit_document", {"text": "喜欢果树", "revision": 0, "char_id": "starter_uchi"}, "write")
+	check(edit.ok and k.villagers.document("starter_uchi").text == "## 性格\n喜欢安静" and k.villagers.document("clover").text == "喜欢果树", "identity bound document", edit)
+	check(not submit(hero, "edit_document", {"text": "覆盖", "revision": 0}, "stale").ok, "reject stale edits")
+	gw.revoke_resident("clover")
+	await physics_frame
+	await physics_frame
+	check(k.autonomy.get_owner("clover") == "autonomy", "lease release")
+	k.hero_life.tick(k, k.hero_life.routine.quiet + 46.0)
+	for i in 1200:
+		if not k.player_controller.is_moving():
+			break
+		k.player_controller._process(1.0 / 60.0)
+	var remaining := k.tile_map.placements.values().filter(func(p): return p.kind == "fruit_tree" and int(p.get("fruit_count", 3)) > 0).size()
+	check(remaining == tree_count - 1 and k.wallet.pocket_bells == 200 and k.pockets.count_item(k.trees.native_fruit) == 1, "real harvest, keep one and sell surplus", [remaining, tree_count, k.wallet.pocket_bells, k.get_player_cell()])
+	var chair := "furn_wooden_chair"
+	var uid: String = k.villagers.cabin.stock[chair]
+	check(not k.villagers.cabin.buy(k, chair, uid).ok and k.villagers.cabin.stock[chair] == uid, "unaffordable purchase preserves display")
+	k.wallet.credit_bells(20000)
+	# Headless boot has no scene loader. Mount the real room shell and its shared floor material.
+	var catalog := ValleyCatalog.new()
+	catalog.load_all()
+	k.interior_stage.catalog = catalog
+	var floor_mat := catalog.get_indoor_floor_material({}, 13.0, 11.0, 1.5)
+	catalog.clear_indoor_daylight_field()
+	check(floor_mat.get_shader_parameter("room_half_xz") == Vector2(13, 11) and floor_mat.get_shader_parameter("door_x") == 1.5, "lighting preserves floor geometry and entry offset")
+	k._on_pending_action_arrived({"kind": "shop"})
+	check(not k.ui_root.dialogue.is_open, "no room menu")
+	await physics_frame
+	await physics_frame
+	for i in 2400:
+		if not k.player_controller.is_moving():
+			break
+		k.player_controller._process(1.0 / 60.0)
+	check(k.interior_stage.site_id == "manager_cabin" and k.interior_stage.room_id == "main", "walk from orchard to south door", k.get_player_cell())
+	if not k.interior_stage.is_active:
+		CabinUi.enter(k)
+	check_cabin_floor()
+	check_displays(20)
+	check(submit(manager, "arrange_display", swap, "occupied").get("reason") == "shop_occupied", "no moving displays under visitor")
+	k._on_pending_action_arrived({"kind": "cabin_ledger"})
+	var ledger := k.ui_root.shop_modal
+	check(ledger.is_open and ledger.cabinet.get("ledger", false) and ledger._all_buy_entries().size() >= 9, "counter shows stored and incoming units")
+	ledger.buy_cabinet_requested.emit(ledger._all_buy_entries()[0].id, 1)
+	check(k.wallet.pocket_bells == 20200 and k.villagers.cabin.warehouse.size() == 9, "ledger is read only")
+	ledger.close_modal()
+	var entry := k.interior_stage.get_furniture_entry(uid)
+	var acts := k.resolve_world_actions({"ok": true, "indoor": true, "pos": entry.world_pos})
+	check(acts.size() == 1 and acts[0].kind == "cabin_buy" and acts[0].uid == uid, "click real display")
+	var origin := k.player_actor.current_anchor_pos
+	var chair_hit := {"ok": true, "indoor": true, "pos": entry.world_pos}
+	k._on_world_left_clicked(Vector2(30, 120), chair_hit)
+	var menu := k.ui_root.context_menu
+	check(menu.is_open and not k.player_controller.is_moving() and k.wallet.pocket_bells == 20200, "show price at chair without moving")
+	check(menu._ticket.footprint == CabinUi.Layout.get_item_footprint(chair, k.db) and menu._ticket.balance == "买后余 18,760 G", "price and floor footprint")
+	confirm_ticket(menu.get_popup_bounds().get_center())
+	check(menu.is_open and k.pockets.count_item(chair) == 0, "clicking the preview never pays")
+	var balance := k.wallet.pocket_bells
+	k.wallet.pocket_bells = 1000
+	CabinUi.refresh(k)
+	confirm_ticket()
+	check(menu.is_open and menu._ticket.balance == "还差 440 G" and k.wallet.pocket_bells == 1000, "unaffordable ticket")
+	k.wallet.abd_bells = 440
+	CabinUi.refresh(k)
+	check(menu._ticket.status.is_empty() and menu._ticket.balance == "买后余 0 G", "bank funds cover exact price")
+	k.wallet.abd_bells = 0
+	k.wallet.pocket_bells = balance
+	var saved_slots := k.pockets.slots.duplicate(true)
+	k.pockets.slots.fill({"id": chair, "qty": 1})
+	CabinUi.refresh(k)
+	confirm_ticket()
+	check(menu.is_open and menu._ticket.status == "口袋满了" and k.wallet.pocket_bells == balance, "full pocket blocks payment")
+	k.pockets.slots = saved_slots
+	CabinUi.refresh(k)
+	k.save_store._test_fail_before_rename = true
+	confirm_ticket()
+	k.save_store._test_fail_before_rename = false
+	check(k.wallet.pocket_bells == balance and k.pockets.count_item(chair) == 0 and k.villagers.cabin.stock[chair] == uid, "transaction rollback")
+	k._on_world_left_clicked(Vector2(30, 120), chair_hit)
+	confirm_ticket()
+	check(k.player_actor.current_anchor_pos == origin and not k.player_controller.is_moving(), "buy from entrance")
+	check(k.interior_stage.get_furniture_node(uid) == null and not k.villagers.cabin.stock.has(chair) and k.pockets.count_item(chair) == 1, "sale clears display")
+	check(not k.villagers.cabin.buy(k, chair, uid).ok and k.wallet.pocket_bells == balance - 1440, "no double sale")
+	var stage := k.interior_stage
+	check(stage.current_spec.room_doors.size() == 2 and not stage.current_spec.editable, "public showroom with two passages")
+	through("left")
+	check_displays(7)
+	check(not k.switch_interior_room("right").ok, "no shortcut through wall")
+	var dress: String = k.villagers.cabin.stock.dress_whale
+	check(stage.get_furniture_entry(dress).get("fixture") == "mannequin", "dress on mannequin")
+	var fitting_origin := k.player_actor.current_anchor_pos
+	var dress_hit := {"ok": true, "indoor": true, "pos": stage.get_furniture_entry(dress).world_pos}
+	k._on_world_left_clicked(Vector2(440, 210), dress_hit)
+	check(menu.is_open and not k.player_controller.is_moving(), "mannequin price ticket")
+	menu._layout_ticket(Vector2(1320, 828))
+	check(not menu.get_popup_bounds().has_point(Vector2(440, 210)), "preview leaves the selected mannequin visible")
+	var fitting: Array = menu._ticket.views
+	check(fitting.size() == 3 and fitting[0].get_image().get_data() != fitting[1].get_image().get_data(), "mannequin shows multiple angles")
+	confirm_ticket(Vector2(1, 1))
+	check(not menu.is_open and k.villagers.cabin.stock.dress_whale == dress, "cancel keeps dress")
+	k._on_world_right_clicked(Vector2(535, 358), dress_hit)
+	menu._layout_ticket(Vector2(540, 360))
+	check(Rect2(0, 0, 540, 360).encloses(menu.get_popup_bounds()) and menu.ticket_action().uid == dress, "right-click fitting stays on compact screen")
+	menu.close_menu()
+	k._on_world_left_clicked(Vector2(440, 210), dress_hit)
+	confirm_ticket()
+	check(k.player_actor.current_anchor_pos == fitting_origin and not k.player_controller.is_moving() and k.pockets.count_item("dress_whale") == 1, "buy on mannequin without visiting counter")
+	var before_preview := k.closet.to_dict().duplicate(true)
+	interact_at(stage.get_furniture_entry("tailor").world_pos)
+	var modal := k.ui_root.shop_modal
+	check(modal.is_open and modal._all_buy_entries().size() == 7 and modal._all_buy_entries()[0].has("preview"), "clothing counter")
+	check(modal._all_buy_entries()[3].sold and not k.villagers.cabin.stock.has("dress_whale") and stage.get_furniture_node(dress) == null and k.pockets.count_item("dress_whale") == 1, "shared mannequin stock")
+	modal.buy_cabinet_requested.emit("dress_whale", 1)
+	check(k.pockets.count_item("dress_whale") == 1, "sold out in cabinet")
+	var dress_preview: Texture2D = modal._all_buy_entries()[3].preview
+	modal.close_modal()
+	var hat_ticket := CabinUi.ticket(k, {"id": "beret_clover", "uid": k.villagers.cabin.stock.beret_clover})
+	check(hat_ticket.get("views", []).size() == 3 and not hat_ticket.has("footprint"), "accessory ticket uses three fitting views")
+	interact_at(stage.get_furniture_entry("hats").world_pos)
+	check(modal.is_open and modal._all_buy_entries().size() == 7 and modal._all_buy_entries()[0].id == "beret_clover", "accessories display")
+	modal.close_modal()
+	check(k.closet.to_dict() == before_preview, "trying outfits and accessories leaves the wardrobe unchanged")
+	for i in k.pockets.capacity:
+		if k.pockets.get_slot(i).get("id") == "dress_whale":
+			k._on_pocket_action("wear_garment", i, {})
+			break
+	var worn := k.closet.apply_to_recipe(k._get_player_base_recipe(), k.designs)
+	var front := CabinUi.Closet.Maker.new().render(worn, 0)
+	check(k.closet.equipped.outfit == "dress_whale" and k.pockets.count_item("dress_whale") == 0, "wear the mannequin purchase")
+	check(dress_preview.get_image().get_data() == front.get_data(), "try-on matches the purchased outfit")
+	for i in 3:
+		var actual := CabinUi.Closet.Maker.new().render(worn, [0, 2, 3][i])
+		check(fitting[i].get_image().get_data() == actual.get_data(), "mannequin preview matches worn pose " + str(i))
+	var tee_uid: String = k.villagers.cabin.stock.canvas_tee
+	k._on_world_left_clicked(Vector2(350, 316), {"ok": true, "indoor": true, "pos": stage.get_furniture_entry(tee_uid).world_pos})
+	k.hero_life.tick(k, 1.1)
+	hero = login("clover", 3)
+	var tee := {"item_id": "canvas_tee", "stock_id": tee_uid}
+	var blocked := submit(hero, "buy_display", tee, "preview_priority")
+	check(blocked.get("reason") == "player_priority_active" and menu.is_open and not k.pockets.count_item("canvas_tee"), "agent respects player preview", blocked)
+	k.villagers.cabin.stock.erase("canvas_tee")
+	CabinUi.refresh(k)
+	confirm_ticket()
+	check(menu.is_open and menu._ticket.status == "已售罄" and k.pockets.count_item("canvas_tee") == 0, "stock update invalidates an open ticket")
+	menu.close_menu()
+	k.villagers.cabin.stock.canvas_tee = tee_uid
+	CabinUi.refresh(k)
+	through("main")
+	through("right")
+	check_displays(0)
+	check(stage.get_room_items().size() == 6 and stage.get_furniture_node(k.villagers.cabin.stock.seed_rose_red) == null, "no loose accessories")
+	for department in ["tools", "crops"]:
+		interact_at(stage.get_furniture_entry(department).world_pos)
+		check(modal.is_open and modal._all_buy_entries().size() == 8 and modal._all_buy_entries()[0].id == k.villagers.cabin.rooms[department][0], "separate cabinet " + department)
+		modal.close_modal()
+	interact_at(stage.get_furniture_entry("cabinet").world_pos)
+	check(modal.is_open and modal._all_buy_entries().size() == 8, "garden cabinet")
+	modal.buy_cabinet_requested.emit("seed_rose_red", 1)
+	check(k.pockets.count_item("seed_rose_red") == 1 and not k.villagers.cabin.stock.has("seed_rose_red"), "seed purchased from cabinet")
+	modal.close_modal()
+	through("main")
+	var exit_pos: Vector2 = stage.current_mask_info.exit_rect.get_center()
+	interact_at(Vector3(exit_pos.x, 0, exit_pos.y))
+	check(not stage.is_active, "leave by front door")
+	balance = k.wallet.pocket_bells
+	var procurement := submit(manager, "order_display", {"item_id": chair, "quantity": 2}, "replace")
+	check(procurement.ok, "manager orders replacement", procurement)
+	CabinUi.list_items(k, false)
+	k.ui_root.dialogue.close_dialogue("0")
+	k.ui_root.dialogue.close_dialogue("yes")
+	check(k.villagers.cabin.orders.size() == 1 and k.wallet.pocket_bells == balance - 1440, "catalog uses empty display and charges once")
+	k.hero_life.tick(k, 1.1) # End the player priority interval after the last display click.
+	check(not submit(manager, "buy_display", tee, "wrong").ok, "manager cannot spend hero funds")
+	check(submit(hero, "buy_display", tee, "remote").get("reason") == "wrong_shop_room", "cannot shop from outside")
+	CabinUi.enter(k)
+	check(submit(hero, "buy_display", tee, "wrong_room").get("required_room") == "left", "clothes belong in the fitting room")
+	check(k.switch_interior_room("left").ok, "enter clothing room")
+	var bought := submit(hero, "buy_display", tee, "shirt")
+	check(bought.ok and submit(hero, "buy_display", tee, "shirt").get("replayed", false) and k.pockets.count_item("canvas_tee") == 1, "agent can buy clothing once", bought)
+	check(k.switch_interior_room("main").ok, "return to counter")
+	for i in k.pockets.capacity:
+		var item := k.pockets.get_slot(i)
+		if item.get("id") == "canvas_tee":
+			k._on_pocket_action("wear_garment", i, {})
+			check(k.closet.equipped.outfit == "canvas_tee", "wear purchased clothing", k.closet.equipped)
+		if item.get("id") == chair:
+			check(item.meta.stock_id == uid, "display provenance")
+			k._on_pocket_action("toggle_lock", i, {})
+			var sale := submit(hero, "sell_pocket", {"slot": i, "item": k.pockets.get_slot(i)}, "protected")
+			check(sale.get("reason") == "protected" and k.pockets.count_item(chair) == 1, "protect locked item", sale)
+	balance = k.wallet.pocket_bells
+	k.queue_free()
+	await process_frame
+	k = Kernel.new()
+	root.add_child(k)
+	args[2] = "--isle-sim-utc=1781748000"
+	var loaded := k.boot(null, args, path)
+	check(loaded.ok and k.tile_map.is_lake() and k.db.get_npc_name("starter_uchi") == "青禾" and k.villagers.document("clover").text == "喜欢果树" and k.world_props.get_npc_actor("starter_uchi").character_spec.name == "青禾", "lake and profiles reload", loaded)
+	var reloaded := k.villagers.cabin
+	check(k.wallet.pocket_bells == balance and reloaded.orders.is_empty() and reloaded.inbound.is_empty() and reloaded.warehouse.values().count(chair) == 2 and not reloaded.stock.has(chair) and not reloaded.stock.has("canvas_tee"), "reopen only settles pending orders")
+	var parcels := k.mailbox.letters.filter(func(l): return l.attachment.get("item_id") == chair)
+	check(parcels.size() == 1 and parcels[0].attachment.meta.stock_id != uid, "exactly one customer parcel")
+	if not parcels.is_empty():
+		var parcel: Dictionary = parcels.front()
+		var claimed := k.mailbox.claim_attachment(parcel.id, k.pockets, k.wallet)
+		check(claimed.ok and k.pockets.count_item(chair) == 2 and not k.mailbox.claim_attachment(parcel.id, k.pockets, k.wallet).ok, "parcel only claimed once")
+	var stored := reloaded.catalog_uid(chair)
+	check(not stored.is_empty() and not reloaded.buy(k, chair, stored).ok, "stored unit requires catalog")
+	CabinUi.trade(k, {"id": chair, "uid": stored, "catalog": true})
+	var backfill := reloaded.catalog_uid(chair)
+	check(k.pockets.count_item(chair) == 3 and k.wallet.pocket_bells == balance - 1440 and backfill != stored and not backfill.is_empty(), "catalog consumes exactly one stored unit")
+	k._manage_cabin()
+	check(reloaded.stock.get(chair) == backfill and not reloaded.warehouse.has(backfill) and reloaded.inbound.has("canvas_tee"), "active manager fills vacancies then orders")
+	var current_rooms := reloaded.rooms.duplicate(true)
+	var shipping := reloaded.boat_free()
+	login("starter_uchi", 4)
+	var sale_id := "seed_mum_red"
+	CabinUi.trade(k, {"id": sale_id, "uid": reloaded.stock[sale_id]})
+	k._manage_cabin()
+	check(not reloaded.stock.has(sale_id) and not reloaded.inbound.has(sale_id), "manager agent owns procurement")
+	k.resident_gateway.revoke_resident("starter_uchi")
+	k._manage_cabin()
+	check(reloaded.rooms == current_rooms and reloaded.inbound.has(sale_id) and reloaded.boat_free() == shipping - 1, "same-day handoff orders missing unit without rerolling")
+	await _check_watering()
+	k.queue_free()
+	await process_frame
+	print("[SUMMARY] household passed=%d failed=%d" % [passed, failed])
+	quit(0 if failed == 0 else 1)
+
+
+func _check_watering() -> void:
+	for i in 10:
+		if not k.is_currently_raining():
+			break
+		k.clock.sim_now_utc_override += 86400
+		k.check_and_apply_day_rollover()
+	var cell := k.get_player_cell()
+	var planted := {}
+	for delta in [Vector2i.DOWN, Vector2i.RIGHT, Vector2i.UP, Vector2i.LEFT]:
+		planted = k.farming.plant_crop_at("start_tomato", cell + delta, k.tile_map, k.db, k.session.world_seed, k.clock.get_current_day_key())
+		if planted.ok:
+			break
+	check(planted.get("ok", false), "dry crop near home", planted)
+	if not planted.ok:
+		return
+	var before := k.wallet.pocket_bells
+	var supply := k.session.commit_op("clover", "local_work", func() -> Dictionary:
+		return k.hero_life.work(k, planted.placement_id, true)
+	)
+	check(supply.ok and k.wallet.pocket_bells == before - 800 and k.pockets.count_item("tool_flimsy_watering_can") == 1, "buy missing can for dry crop", supply)
+	check(not k.hero_life.work(k, planted.placement_id, true).ok and k.wallet.pocket_bells == before - 800, "no second watering purchase")
+
+
+func _check_shop_days() -> void:
+	var shop := CabinUi.Cabin.new()
+	shop.open_for_business(100)
+	check(shop.supply.size() == 77 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all suppliers have purchase prices", shop.supply.size())
+	shop.manage(100, 42)
+	var first := shop.to_dict()
+	shop.manage(100, 777)
+	check(first == shop.to_dict() and shop.rooms == shop.initial and shop.incoming_units() == 5, "stable opening day")
+	var clone := CabinUi.Cabin.new()
+	clone.from_dict(JSON.parse_string(JSON.stringify(first)))
+	var reached := {}
+	var stable := true
+	var clear := true
+	for day in range(101, 132):
+		for c in [shop, clone]:
+			c.deliver(day, k.mailbox, k.db)
+			c.manage(day, 42)
+		var today := shop.to_dict()
+		shop.manage(day - 1, 99)
+		stable = (stable and shop.valid() and shop.stock.size() == 58
+			and shop.serial == shop.stock.size() + shop.warehouse.size() and today == shop.to_dict()
+			and shop.rooms == clone.rooms and shop.stock == clone.stock
+			and shop.rooms.tools == shop.initial.tools and shop.rooms.garden == shop.initial.garden)
+		for id in shop.stock:
+			reached[id] = true
+		var occupied: Array[Rect2i] = []
+		for item in shop.room_items("main"):
+			var rect := Rect2i(Vector2i(item.x2, item.z2), CabinUi.Layout.get_item_footprint(item.id, k.db))
+			for other in occupied:
+				clear = clear and not rect.intersects(other)
+			occupied.append(rect)
+	check(stable and reached.size() == shop.supply.size(), "31 days deterministic, all products seen, fixed essentials, no duplication", reached.size())
+	check(clear, "rotating furniture clears other displays and checkout")
+	var cap := CabinUi.Cabin.new()
+	var legacy := {"layout_version": 2, "serial": cap.serial, "stock": cap.stock, "orders": [], "known": [], "inbound": {}}
+	cap.from_dict(legacy)
+	check(cap.valid() and cap.warehouse.is_empty() and cap.stock == legacy.stock, "migrate v2 without extra goods")
+	check(cap.request_stock("canvas_tee", 1, 24).ok and cap.request_stock("coat_post", 1).get("reason") == "boat_full" and cap.warehouse.is_empty(), "24 boat slots by unit")
+	cap.deliver(2, k.mailbox, k.db)
+	check(cap.request_stock("coat_post", 2, 8).ok and cap.storage_free() == 0 and cap.request_stock("canvas_tee", 2).get("reason") == "warehouse_full" and cap.valid(), "reserve space before dispatch")
+	var shirts := cap.stock.duplicate()
+	check(cap.arrange("clothes", 0, shirts.canvas_tee, "", 2).get("reason") == "warehouse_full", "no putting away a shirt in reserved space")
+	check(cap.arrange("clothes", 0, shirts.canvas_tee, shirts.canvas_dress, 2).ok and cap.rooms.clothes[1] == "canvas_tee" and cap.stock == shirts and cap.valid(), "swap two displays at full capacity")
+	var mixed := CabinUi.Cabin.new()
+	mixed.known.append("canvas_tee")
+	mixed.orders.append({"id": "canvas_tee", "uid": mixed._issue(), "due": 2})
+	check(mixed.request_stock("canvas_tee", 1, 24).get("reason") == "boat_full" and mixed.request_stock("canvas_tee", 1, 23).ok and mixed.boat_free() == 0 and mixed.valid(), "one paid parcel leaves 23 procurement slots")
+	var bad: Dictionary = first.duplicate(true)
+	bad.warehouse[first.stock.canvas_tee] = "canvas_tee"
+	clone.from_dict(bad)
+	check(not clone.valid(), "reject duplicated inventory identity")
+	bad = first.duplicate(true)
+	bad.rooms.furniture[0] = "canvas_tee"
+	clone.from_dict(bad)
+	check(not clone.valid(), "reject incompatible fixtures")
+	bad = first.duplicate(true)
+	bad.quantities[bad.inbound.keys()[0]] = 0.5
+	clone.from_dict(bad)
+	check(not clone.valid(), "reject partial shipment units")

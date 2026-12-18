@@ -159,7 +159,7 @@ func get_facing_tile() -> Vector2i:
 
 
 func face_world_point(world_pt: Vector3) -> void:
-	if actor == null:
+	if actor == null or actor.is_seated_or_seating() or actor.is_getting_up():
 		return
 	var d := Vector2(world_pt.x - actor.current_anchor_pos.x, world_pt.z - actor.current_anchor_pos.z)
 	if d.length_squared() > 0.0025:
@@ -262,6 +262,8 @@ func walk_to_world_point(world_pt: Vector3, run_fast: bool = false, clear_pendin
 	_nav_waypoints.clear()
 	for wp in (res.get("waypoints", []) as Array):
 		_nav_waypoints.append(wp as Vector3)
+	if terrain_chunks != null and terrain_chunks.tile_map == tile_map:
+		terrain_chunks.ensure_route_ground(_nav_waypoints)
 	_nav_wp_idx = 1 if _nav_waypoints.size() > 1 else 0
 	_nav_running = run_fast
 	_stuck_timer_s = 0.0
@@ -278,6 +280,13 @@ func walk_and_interact(stand_pos: Vector3, face_pos: Vector3, action: Dictionary
 	var dist_now := Vector2(stand_pos.x - actor.current_anchor_pos.x, stand_pos.z - actor.current_anchor_pos.z).length()
 	if dist_now <= reach_m:
 		cancel_click_walk(true)
+		if actor.is_getting_up():
+			# Deliver even a zero-distance follow-up only after both feet are down.
+			_nav_waypoints.append(actor.current_anchor_pos)
+			_pending_action = action.duplicate(true)
+			_pending_face_pos = face_pos
+			_has_pending_face = true
+			return true
 		face_world_point(face_pos)
 		pending_action_arrived.emit(action)
 		return true
@@ -451,6 +460,9 @@ func _process(delta: float) -> void:
 		if cam_pan.length_squared() > 0.001:
 			camera_rig.pan_by_input(cam_pan, Input.is_key_pressed(KEY_SHIFT), delta)
 
+	if actor.is_getting_up():
+		return
+
 	# 2. Avatar locomotion: strictly click-to-walk waypoints (or scripted test input)
 	var world_dir := Vector2.ZERO
 	var running := false
@@ -482,6 +494,10 @@ func _process(delta: float) -> void:
 			if not done_act.is_empty():
 				pending_action_arrived.emit(done_act)
 
+	# Arrival can take a seat synchronously. An idle motor step would undo it.
+	if actor.is_seated_or_seating() or actor.is_getting_up():
+		motor.reset()
+		return
 	var step_dt := delta * (0.52 if _nav_sneaking else 1.0)
 	if interior_walk != null:
 		motor.step_interior(actor, interior_walk, world_dir, running and not _nav_sneaking, step_dt)

@@ -5,6 +5,7 @@ class_name IsleInteriorStage
 ## spawns real 1:1 .glb furniture from IsleItemModelForge, isolates outdoor physics cleanly,
 ## supports 4-time visual light preview (never mutates IsleClock!), and manages exit/room-link transitions.
 
+const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
@@ -23,9 +24,10 @@ signal room_switch_requested(target_room: String, entry: String)
 signal interior_changed(is_active: bool, site_id: String, room_id: String)
 
 const VISUAL_PREVIEW_HOURS: Array[float] = [7.2, 11.5, 17.4, 21.5]
-const INDOOR_FURN_SCALE: float = 1.14
 const VISUAL_PREVIEW_LABELS: Array[String] = ["晨", "昼", "暮", "夜"]
+const INDOOR_FURN_SCALE: float = 1.14
 
+var cabin_items: Callable
 var game: Node = null
 var catalog: ValleyCatalog = null
 var db: IsleContentDBScript = null
@@ -67,6 +69,7 @@ var _motes_active: bool = false
 
 var _outdoor_return_pos: Vector3 = Vector3.ZERO
 var _outdoor_return_facing: Vector2 = Vector2(0.0, 1.0)
+var _outdoor_follow := false
 var _outdoor_return_zoom: float = 1.0
 var _outdoor_return_peek: float = 0.0
 var _entry_cooldown_s: float = 0.0
@@ -114,6 +117,7 @@ func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front
 		if player_controller != null and player_controller.get("motor") != null:
 			_outdoor_return_facing = player_controller.get("motor").get("facing_xz") as Vector2
 		if camera_rig != null:
+			_outdoor_follow = bool(camera_rig.get("follow_actor"))
 			_outdoor_return_zoom = float(camera_rig.get("target_zoom_scale"))
 			_outdoor_return_peek = float(camera_rig.get("latched_yaw_offset_deg"))
 		_disable_outdoor_world()
@@ -149,6 +153,15 @@ func switch_room(new_room_id: String, entry: String = "front") -> Dictionary:
 		return {"ok": false, "reason": "not_in_interior"}
 	if site_id == "home:player" and (home == null or not home.get_unlocked_rooms().has(new_room_id)):
 		return {"ok": false, "reason": "room_locked"}
+	if site_id == Cabin.SITE:
+		var connected := false
+		for link in current_mask_info.links:
+			if link.target_room == new_room_id:
+				connected = true
+				entry = link.entry
+				break
+		if not connected:
+			return {"ok": false, "reason": "not_connected"}
 	room_id = new_room_id
 	_entry_cooldown_s = 0.68
 	_lamp_states.clear()
@@ -201,6 +214,8 @@ func exit() -> Dictionary:
 	if camera_rig != null:
 		if camera_rig.has_method("clear_indoor_constraints"):
 			camera_rig.call("clear_indoor_constraints", _outdoor_return_zoom, _outdoor_return_peek)
+		if camera_rig.has_method("set_follow_actor"):
+			camera_rig.call("set_follow_actor", _outdoor_follow)
 		if player_actor != null and camera_rig.has_method("snap_immediate"):
 			camera_rig.call("snap_immediate", player_actor.current_anchor_pos)
 
@@ -267,6 +282,8 @@ func set_visual_light_preview(preset_idx: int) -> void:
 
 
 func get_room_items() -> Array:
+	if site_id == Cabin.SITE:
+		return cabin_items.call(room_id)
 	if site_id == "home:player" and home != null and home.rooms.has(room_id):
 		return (home.rooms[room_id] as Dictionary).get("items", []) as Array
 	return _custom_room_items
@@ -429,17 +446,14 @@ func _apply_hearth_visual_state(node: Node3D, is_lit: bool) -> void:
 	_apply_lamp_visual_state(node, is_lit)
 
 
-func toggle_furniture_light(uid: String) -> Dictionary:
+func apply_furniture_light(uid: String, next_on: bool) -> Dictionary:
 	var n := get_furniture_node(uid)
 	if n == null or not is_instance_valid(n):
 		return {"ok": false, "reason": "not_found"}
 	var lights := n.find_children("*", "OmniLight3D", true, false)
 	if lights.is_empty():
 		return {"ok": false, "reason": "not_light"}
-	var next_on := not is_furniture_light_on(uid)
 	_lamp_states[uid] = next_on
-	if site_id == "home:player" and home != null:
-		home.set_lamp_state(room_id, uid, next_on)
 	for lv in lights:
 		var ol := lv as OmniLight3D
 		if ol != null:
@@ -448,17 +462,13 @@ func toggle_furniture_light(uid: String) -> Dictionary:
 	return {"ok": true, "is_on": next_on}
 
 
-func toggle_furniture_hearth(uid: String) -> Dictionary:
+func apply_furniture_hearth(uid: String, next_lit: bool) -> Dictionary:
 	var n := get_furniture_node(uid)
 	if n == null or not is_instance_valid(n):
 		return {"ok": false, "reason": "not_found"}
-	var next_lit := not is_furniture_hearth_lit(uid)
 	_hearth_states[uid] = next_lit
-	if site_id == "home:player" and home != null:
-		home.set_hearth_state(room_id, uid, next_lit)
 	_apply_hearth_visual_state(n, next_lit)
 	return {"ok": true, "is_lit": next_lit}
-
 
 
 func pick_indoor_npc_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
@@ -748,6 +758,8 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 		if catalog != null:
 			_shell_node = RoomShellBuilder.build_room_node(current_spec, catalog)
 			add_child(_shell_node)
+			if site_id == Cabin.SITE:
+				IsleItemModelForgeScript.dress_showroom(_shell_node, current_spec)
 
 			_windows_holder = Node3D.new()
 			_windows_holder.name = "InteriorWindows"
@@ -951,14 +963,11 @@ func _rebuild_window_lighting_rig() -> void:
 		_window_rig.queue_free()
 		_window_rig = null
 	if String(current_spec.get("style", "")) == "camp_tent":
+		catalog.clear_indoor_daylight_field()
 		return
 	var wins: Array = current_spec.get("windows", []) as Array
-	if wins.is_empty():
-		return
 	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
 	var shaft_mat: ShaderMaterial = loader.get("window_shaft_mat") as ShaderMaterial if loader != null else null
-	if shaft_mat == null:
-		return
 	var win_recs: Array = []
 	for i in range(wins.size()):
 		var wd := wins[i] as Dictionary
@@ -974,8 +983,7 @@ func _rebuild_window_lighting_rig() -> void:
 			"aperture_w": 2.35,
 			"aperture_h": 2.02,
 		})
-	if win_recs.is_empty():
-		return
+	# The builder also refreshes ambient light for windowless rooms, even without a shaft material.
 	var sun_light: DirectionalLight3D = game.get("sun_light") as DirectionalLight3D if game != null else null
 	var dir_to_sun := sun_light.basis.z.normalized() if sun_light != null else Vector3(0.32, 0.78, 0.54).normalized()
 	_window_rig = RoomShellBuilder.build_indoor_window_lighting_rig(current_spec, win_recs, dir_to_sun, catalog, shaft_mat)
@@ -989,6 +997,9 @@ func _rebuild_furniture_nodes() -> void:
 		_furniture_holder.remove_child(c)
 		c.queue_free()
 	_furniture_nodes.clear()
+	if site_id == "home:player":
+		_lamp_states.clear()
+		_hearth_states.clear()
 	_hearth_flames.clear()
 
 	var items := get_room_items()
@@ -1003,7 +1014,7 @@ func _rebuild_furniture_nodes() -> void:
 		var fp := IsleRoomLayoutScript.get_item_footprint(iid, db, rot)
 		var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
 
-		var scale_indoor := (layer != "rug") and (layer != "wall")
+		var scale_indoor := (site_id != Cabin.SITE) and (layer != "rug") and (layer != "wall")
 		var pos := IsleRoomLayoutScript.cell_to_world_center(x2, z2, fp)
 		if layer == "rug":
 			pos.y = 0.015
@@ -1021,11 +1032,19 @@ func _rebuild_furniture_nodes() -> void:
 				if IsleRoomLayoutScript.item_is_table_host(hid, db):
 					var hfp := IsleRoomLayoutScript.get_item_footprint(hid, db, int(hd.get("rot", 0)))
 					if cand_r.intersects(Rect2i(int(hd.get("x2", 0)), int(hd.get("z2", 0)), hfp.x, hfp.y)):
-						surf_y = IsleRoomLayoutScript.get_table_surface_y(hid, db, catalog) * INDOOR_FURN_SCALE
+						surf_y = IsleRoomLayoutScript.get_table_surface_y(hid, db, catalog)
+						if site_id != Cabin.SITE:
+							surf_y *= INDOOR_FURN_SCALE
 						break
 			pos.y = surf_y
 
-		var node: Node3D = IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, it.get("meta", {}) as Dictionary)
+		var node: Node3D
+		if site_id == Cabin.SITE and it.has("fixture"):
+			node = IsleItemModelForgeScript.build_shop_fixture(it.fixture, iid)
+		else:
+			node = IsleItemModelForgeScript.build_item_model(iid, db, catalog, var_s, it.get("meta", {}) as Dictionary)
+		if site_id == Cabin.SITE and it.get("display", false):
+			IsleItemModelForgeScript.add_retail_plinth(node, fp, z2)
 		node.name = "Furn_" + uid
 		node.position = pos
 		node.rotation_degrees.y = float(rot)
@@ -1039,7 +1058,7 @@ func _rebuild_furniture_nodes() -> void:
 		var idef_l: Dictionary = db.get_item(iid) if db != null else {}
 		var tags_l: Array = idef_l.get("tags", []) as Array
 		var existing_flame := node.find_child("HearthFlame", true, false) as Node3D
-		var is_hearth_item := (iid.find("hearth") >= 0 or iid.find("fireplace") >= 0 or tags_l.has("hearth") or existing_flame != null)
+		var is_hearth_item := tags_l.has("hearth") or existing_flame != null
 		var is_light_item := (not is_hearth_item) and ((iid in ["furn_desk_lamp", "camp_lantern", "furn_campfire"]) or tags_l.has("light"))
 		if is_hearth_item:
 			var lit_h := is_furniture_hearth_lit(uid)
@@ -1101,7 +1120,6 @@ func _rebuild_furniture_nodes() -> void:
 		_context_chemistry.rebuild_for_isle_indoor(items, catalog, db, current_spec)
 
 
-
 func _build_fallback_hearth_flame() -> Node3D:
 	var fl := Node3D.new()
 	fl.name = "HearthFlame"
@@ -1151,7 +1169,6 @@ func _tick_indoor_hearths(delta: float) -> void:
 		if _hearth_crackle_cd <= 0.0:
 			_hearth_crackle_cd = randf_range(2.6, 4.4)
 			ValleyToyboxSfxScript.play("campfire_crackle", game, -9.5)
-
 
 
 func _teardown_interior_nodes() -> void:
@@ -1209,9 +1226,13 @@ func _apply_indoor_camera_constraints(in_decor: bool) -> void:
 	var pitch_d := -31.5 if in_decor else (-30.0 if is_tent else -28.5)
 	var target_y := 1.02 if is_tent else (1.52 if float(current_spec.get("wall_height_m", 4.8)) >= 5.0 else 1.38)
 	if camera_rig.has_method("set_indoor_constraints"):
-		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y)
+		var shop_span_m := float(current_spec.get("width_m", 26.0)) + (5.0 if room_id == "main" else 3.0)
+		camera_rig.call("set_indoor_constraints", brect, peek_lim, zoom_t, pitch_d, target_y, site_id == Cabin.SITE, shop_span_m * 16.0)
 	if player_actor != null and camera_rig.has_method("snap_immediate"):
 		var focus_p := Vector3(0.0, 0.0, 0.25) if (in_decor or is_tent) else Vector3(player_actor.current_anchor_pos.x * 0.45, 0.0, 0.15)
+		if site_id == Cabin.SITE:
+			focus_p = Vector3.ZERO
+			camera_rig.set_follow_actor(true)
 		camera_rig.call("snap_immediate", focus_p)
 
 

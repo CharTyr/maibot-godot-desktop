@@ -14,6 +14,7 @@ const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_crit
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
+const UgcContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
 
 var tile_map: IsleTileMapScript
 var catalog: ValleyCatalog
@@ -26,6 +27,7 @@ var _flora_root: Node3D
 var _npcs_root: Node3D
 var _critters_root: Node3D
 var _fx_root: Node3D
+var _context_chemistry: UgcContextChemistry = null
 var _ghost_node: Node3D
 var _seaplane_node: Node3D
 var _seaplane_propeller: Node3D
@@ -142,6 +144,9 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleCo
 	_fx_root = Node3D.new()
 	_fx_root.name = "IsleWorldFx"
 	add_child(_fx_root)
+	_context_chemistry = UgcContextChemistryScript.new()
+	_context_chemistry.name = "IsleContextChemistry"
+	add_child(_context_chemistry)
 
 
 func sync_npcs_to_camera(pitch_deg: float, yaw_deg: float) -> void:
@@ -1734,6 +1739,8 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		_prop_nodes.erase(pid_old)
 	_sync_acre_ambient_flora(center_acre, radius)
 	_rebuild_building_footprint_cache()
+	if _context_chemistry != null and is_instance_valid(_context_chemistry):
+		_context_chemistry.rebuild_for_isle_outdoor(tile_map, _building_footprints, catalog, db, center_acre, radius, false)
 
 
 func _sync_acre_ambient_flora(center_acre: Vector2i, radius: int) -> void:
@@ -4118,6 +4125,7 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 	var bank := PackedVector3Array()
 	var water := PackedVector3Array()
 	var falls := PackedVector3Array()
+	var coast := PackedVector3Array()
 	var buildings: Array[Dictionary] = []
 	var crowns: Array = []
 	var fish_lanes: Array = []
@@ -4125,7 +4133,7 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 	if tile_map == null:
 		return {
 			"blossoms": blossoms, "perches": perches, "bank": bank,
-			"water": water, "falls": falls, "buildings": buildings,
+			"water": water, "falls": falls, "coast": coast, "buildings": buildings,
 			"crowns": crowns, "fish_lanes": fish_lanes, "tile_map": null,
 		}
 
@@ -4144,7 +4152,10 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 		for cx in range(min_x, max_x + 1):
 			var g := tile_map.get_ground(cx, cz)
 			var lv := tile_map.get_height(cx, cz)
-			if g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
+			if g == IsleTileMapScript.Ground.SEA:
+				if coast.size() < 48 and ((cx + cz) % 3 == 0):
+					coast.append(tile_map.cell_center_world(cx, cz))
+			elif g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
 				var here := tile_map.cell_center_world(cx, cz)
 				water.append(here)
 				for d_step_v in [Vector2i(1, 0), Vector2i(0, 1)]:
@@ -4252,8 +4263,67 @@ func collect_fauna_and_water_anchors(center_acre: Vector2i, radius: int = 1) -> 
 		"bank": bank,
 		"water": water,
 		"falls": falls,
+		"coast": coast,
 		"buildings": buildings,
 		"crowns": crowns,
 		"fish_lanes": fish_lanes,
 		"tile_map": tile_map,
 	}
+
+
+const MAX_OUTDOOR_CLUSTER_LIGHTS: int = 28
+
+
+func sync_outdoor_light_budget(focus_pos: Vector3, dusk_w: float, night_w: float, is_rain: bool, manual_off_pids: Dictionary = {}) -> void:
+	## Daytime lamp sleep + distance-prioritized 28-OmniLight3D Forward+ cluster budget (preserving live campfires).
+	var glow_fac := clampf(maxf(night_w, maxf(dusk_w * 0.72, 0.34 if is_rain else 0.0)), 0.0, 1.0)
+	var roots: Array[Node] = []
+	if _landmarks_root != null and is_instance_valid(_landmarks_root):
+		roots.append(_landmarks_root)
+	if _props_root != null and is_instance_valid(_props_root):
+		roots.append(_props_root)
+	if _m8_festival_root != null and is_instance_valid(_m8_festival_root):
+		roots.append(_m8_festival_root)
+
+	var candidates: Array[Dictionary] = []
+	for rt in roots:
+		for lv in rt.find_children("*", "OmniLight3D", true, false):
+			var ol := lv as OmniLight3D
+			if ol == null or not is_instance_valid(ol):
+				continue
+			if ol == _campfire_light or ol.has_meta("always_on_fire") or ol.has_meta("meteor_light"):
+				continue
+			var pname: String = ol.get_parent().name if ol.get_parent() != null else ""
+			if "Campfire" in pname or "campfire" in pname or "Meteor" in pname:
+				continue
+			if not ol.has_meta("_mv_base_energy"):
+				ol.set_meta("_mv_base_energy", maxf(ol.light_energy, 0.1))
+			var base_e := float(ol.get_meta("_mv_base_energy", ol.light_energy))
+			# Respect player manually toggled-off outdoor placed lamps
+			var manually_off := false
+			var cur_n: Node = ol
+			while cur_n != null and cur_n != rt:
+				if cur_n.has_meta("placement_id") and manual_off_pids.has(String(cur_n.get_meta("placement_id"))):
+					manually_off = true
+					break
+				cur_n = cur_n.get_parent()
+			if manually_off or glow_fac <= 0.02:
+				ol.visible = false
+				ol.light_energy = 0.0
+				continue
+			var d2 := ol.global_position.distance_squared_to(focus_pos)
+			candidates.append({"lt": ol, "d2": d2, "base_e": base_e})
+
+	if candidates.size() > MAX_OUTDOOR_CLUSTER_LIGHTS:
+		candidates.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+			return float(a["d2"]) < float(b["d2"])
+		)
+	for i in range(candidates.size()):
+		var entry := candidates[i]
+		var ol := entry["lt"] as OmniLight3D
+		if i < MAX_OUTDOOR_CLUSTER_LIGHTS:
+			ol.light_energy = float(entry["base_e"]) * glow_fac
+			ol.visible = true
+		else:
+			ol.light_energy = 0.0
+			ol.visible = false

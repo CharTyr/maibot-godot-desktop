@@ -14,6 +14,7 @@ const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_mod
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
 const ValleyCurtainsScript = preload("res://scripts/valley_curtains.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
+const UgcContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
 
 signal exit_requested()
 signal room_switch_requested(target_room: String, entry: String)
@@ -51,6 +52,11 @@ var _window_records: Array[Dictionary] = []
 var _furniture_nodes: Dictionary = {} # uid -> Node3D
 var _indoor_npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _lamp_states: Dictionary = {} # uid -> bool (light on/off toggle state!)
+var _hearth_states: Dictionary = {} # uid -> bool (hearth lit/unlit state!)
+var _hearth_flames: Array[Dictionary] = [] # [{uid, flame, light, base_y, base_e, phase}]
+var _hearth_crackle_cd: float = 1.4
+var _hearth_time: float = 0.0
+var _context_chemistry: UgcContextChemistry = null
 var _last_shell_signature: String = ""
 var _last_lighting_hour: float = -99.0
 var _motes_active: bool = false
@@ -114,6 +120,8 @@ func enter(p_site_id: String, p_room_id: String = "main", entry: String = "front
 	decor_mode = false
 	visual_light_preview_idx = -1
 	_entry_cooldown_s = 0.72
+	_lamp_states.clear()
+	_hearth_states.clear()
 
 	_rebuild_room_scene(true)
 
@@ -139,6 +147,8 @@ func switch_room(new_room_id: String, entry: String = "front") -> Dictionary:
 		return {"ok": false, "reason": "room_locked"}
 	room_id = new_room_id
 	_entry_cooldown_s = 0.68
+	_lamp_states.clear()
+	_hearth_states.clear()
 	_rebuild_room_scene(true)
 	var sp := walk.clamp_to_nearest_walkable(IsleInteriorSpecsScript.get_spawn_pos(current_spec, current_mask_info, entry))
 	if player_actor != null:
@@ -173,6 +183,8 @@ func exit() -> Dictionary:
 	visual_light_preview_idx = -1
 	_custom_site_ctx = {}
 	_custom_room_items = []
+	_lamp_states.clear()
+	_hearth_states.clear()
 
 	_teardown_interior_nodes()
 	_restore_outdoor_world()
@@ -331,7 +343,86 @@ func get_furniture_entry(uid: String) -> Dictionary:
 
 
 func is_furniture_light_on(uid: String) -> bool:
-	return bool(_lamp_states.get(uid, true))
+	if _lamp_states.has(uid):
+		return bool(_lamp_states[uid])
+	if site_id == "home:player" and home != null:
+		return home.get_lamp_state(room_id, uid, true)
+	return true
+
+
+func is_furniture_hearth_lit(uid: String) -> bool:
+	if _hearth_states.has(uid):
+		return bool(_hearth_states[uid])
+	if site_id == "home:player" and home != null:
+		return home.get_hearth_state(room_id, uid, true)
+	return true
+
+
+func _apply_lamp_visual_state(node: Node3D, is_on: bool) -> void:
+	## Synchronizes emissive lamp glass surfaces (via ValleySceneLoader lamp_off) and procedural unshaded shades.
+	if node == null or not is_instance_valid(node):
+		return
+	var rebind_targets: Array[Node3D] = []
+	if node.has_meta("_mv_glass_mode"):
+		rebind_targets.append(node)
+	for ch in node.find_children("*", "Node3D", true, false):
+		var c3 := ch as Node3D
+		if c3 != null and c3.has_meta("_mv_glass_mode"):
+			rebind_targets.append(c3)
+	if catalog != null and not rebind_targets.is_empty():
+		for tgt in rebind_targets:
+			var gmode := String(tgt.get_meta("_mv_glass_mode", "warm"))
+			var rmp: Dictionary = tgt.get_meta("_mv_remap", {}) as Dictionary
+			ValleySceneLoader.bind_block_materials_with_catalog(catalog, tgt, gmode, rmp, false, not is_on)
+		return
+	# Fallback for procedural StandardMaterial3D lamps (e.g. desk lamps / lanterns without catalog GLB glass)
+	for m_v in node.find_children("*", "MeshInstance3D", true, false):
+		var mi := m_v as MeshInstance3D
+		if mi == null or mi.mesh == null:
+			continue
+		var mat := mi.material_override as StandardMaterial3D
+		if mat == null and mi.mesh.get_surface_count() > 0:
+			mat = mi.mesh.surface_get_material(0) as StandardMaterial3D
+		if mat == null:
+			continue
+		var looks_emissive := (mat.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED) or mat.emission_enabled or mi.has_meta("_mv_lamp_orig_col")
+		if not looks_emissive:
+			continue
+		if not mi.has_meta("_mv_lamp_orig_col"):
+			var dup := mat.duplicate() as StandardMaterial3D
+			mi.material_override = dup
+			mi.set_meta("_mv_lamp_orig_col", dup.albedo_color)
+			mi.set_meta("_mv_lamp_orig_unshaded", dup.shading_mode == BaseMaterial3D.SHADING_MODE_UNSHADED)
+			mi.set_meta("_mv_lamp_orig_em", dup.emission_enabled)
+			mat = dup
+		var orig_c: Color = mi.get_meta("_mv_lamp_orig_col", mat.albedo_color) as Color
+		var orig_unsh := bool(mi.get_meta("_mv_lamp_orig_unshaded", false))
+		var orig_em := bool(mi.get_meta("_mv_lamp_orig_em", false))
+		if is_on:
+			mat.albedo_color = orig_c
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED if orig_unsh else BaseMaterial3D.SHADING_MODE_PER_PIXEL
+			mat.emission_enabled = orig_em
+		else:
+			mat.albedo_color = Color(maxf(orig_c.r * 0.62, 0.22), maxf(orig_c.g * 0.60, 0.20), maxf(orig_c.b * 0.64, 0.22), orig_c.a)
+			mat.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+			mat.emission_enabled = false
+
+
+func _apply_hearth_visual_state(node: Node3D, is_lit: bool) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	for ch in node.find_children("*", "Node3D", true, false):
+		var c3 := ch as Node3D
+		if c3 == null:
+			continue
+		var cname := c3.name.to_lower()
+		if cname == "hearthflame" or cname.find("flame") >= 0 or cname.find("ember") >= 0:
+			c3.visible = is_lit
+	for lv in node.find_children("*", "OmniLight3D", true, false):
+		var ol := lv as OmniLight3D
+		if ol != null:
+			ol.visible = is_lit
+	_apply_lamp_visual_state(node, is_lit)
 
 
 func toggle_furniture_light(uid: String) -> Dictionary:
@@ -343,11 +434,27 @@ func toggle_furniture_light(uid: String) -> Dictionary:
 		return {"ok": false, "reason": "not_light"}
 	var next_on := not is_furniture_light_on(uid)
 	_lamp_states[uid] = next_on
+	if site_id == "home:player" and home != null:
+		home.set_lamp_state(room_id, uid, next_on)
 	for lv in lights:
 		var ol := lv as OmniLight3D
 		if ol != null:
 			ol.visible = next_on
+	_apply_lamp_visual_state(n, next_on)
 	return {"ok": true, "is_on": next_on}
+
+
+func toggle_furniture_hearth(uid: String) -> Dictionary:
+	var n := get_furniture_node(uid)
+	if n == null or not is_instance_valid(n):
+		return {"ok": false, "reason": "not_found"}
+	var next_lit := not is_furniture_hearth_lit(uid)
+	_hearth_states[uid] = next_lit
+	if site_id == "home:player" and home != null:
+		home.set_hearth_state(room_id, uid, next_lit)
+	_apply_hearth_visual_state(n, next_lit)
+	return {"ok": true, "is_lit": next_lit}
+
 
 
 func pick_indoor_npc_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
@@ -558,11 +665,19 @@ func tick_lighting(hour_val: float) -> void:
 	_sync_indoor_motes(eff_h)
 
 
+func refresh_indoor_motes() -> void:
+	if not is_active:
+		return
+	_motes_active = false
+	_sync_indoor_motes(_effective_render_hour())
+
+
 func tick(delta: float) -> void:
 	if not is_active or player_actor == null:
 		return
 	_sync_indoor_2d_billboards()
 	tick_lighting(_effective_render_hour())
+	_tick_indoor_hearths(delta)
 	if _entry_cooldown_s > 0.0:
 		_entry_cooldown_s = maxf(0.0, _entry_cooldown_s - delta)
 		return
@@ -636,6 +751,9 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 		_furniture_holder = Node3D.new()
 		_furniture_holder.name = "InteriorFurniture"
 		add_child(_furniture_holder)
+		_context_chemistry = UgcContextChemistryScript.new()
+		_context_chemistry.name = "InteriorContextChemistry"
+		add_child(_context_chemistry)
 		_last_shell_signature = "%s|%s|%s|%s|%s" % [
 			String(current_spec.get("style", "")),
 			str(current_spec.get("width_m", 0)),
@@ -849,6 +967,7 @@ func _rebuild_furniture_nodes() -> void:
 		_furniture_holder.remove_child(c)
 		c.queue_free()
 	_furniture_nodes.clear()
+	_hearth_flames.clear()
 
 	var items := get_room_items()
 	for it_v in items:
@@ -891,32 +1010,128 @@ func _rebuild_furniture_nodes() -> void:
 			var pitch_d := player_actor.cam_pitch_deg if player_actor != null else -28.5
 			var yaw_d := player_actor.cam_yaw_deg if player_actor != null else 0.0
 			IsleCritterSpriteForgeScript.sync_billboard_to_camera(node, pitch_d, yaw_d)
-		# Add / bind cozy toggleable warm lamp glow on indoor light fixtures (including AI-crafted UGC lights!)
+		# Add / bind cozy toggleable warm lamp glow & hearth flame on indoor fixtures (with persisted state!)
 		var idef_l: Dictionary = db.get_item(iid) if db != null else {}
 		var tags_l: Array = idef_l.get("tags", []) as Array
-		var is_light_item := (iid in ["furn_desk_lamp", "camp_lantern", "furn_campfire"]) or tags_l.has("light")
-		var found_light := false
-		for ol_n in node.find_children("*", "OmniLight3D", true, false):
-			var ol := ol_n as OmniLight3D
-			if ol != null:
-				ol.visible = is_furniture_light_on(uid)
+		var existing_flame := node.find_child("HearthFlame", true, false) as Node3D
+		var is_hearth_item := (iid.find("hearth") >= 0 or iid.find("fireplace") >= 0 or tags_l.has("hearth") or existing_flame != null)
+		var is_light_item := (not is_hearth_item) and ((iid in ["furn_desk_lamp", "camp_lantern", "furn_campfire"]) or tags_l.has("light"))
+		if is_hearth_item:
+			var lit_h := is_furniture_hearth_lit(uid)
+			_hearth_states[uid] = lit_h
+			if existing_flame == null:
+				existing_flame = _build_fallback_hearth_flame()
+				node.add_child(existing_flame)
+			var h_light: OmniLight3D = null
+			for ol_h in node.find_children("*", "OmniLight3D", true, false):
+				if ol_h is OmniLight3D:
+					h_light = ol_h as OmniLight3D
+					break
+			if h_light == null:
+				h_light = OmniLight3D.new()
+				h_light.name = "HearthGlow"
+				h_light.light_color = Color("#FFA854")
+				h_light.light_energy = 0.78
+				h_light.omni_range = 5.4
+				h_light.omni_attenuation = 1.55
+				h_light.position = Vector3(0.0, 0.72, 0.52)
+				h_light.shadow_enabled = false
+				node.add_child(h_light)
+			_apply_hearth_visual_state(node, lit_h)
+			_hearth_flames.append({
+				"uid": uid,
+				"flame": existing_flame,
+				"light": h_light,
+				"base_y": existing_flame.position.y,
+				"base_e": maxf(h_light.light_energy, 0.45),
+				"phase": float(absi(uid.hash()) % 628) * 0.01,
+			})
+		else:
+			var on_l := is_furniture_light_on(uid)
+			var found_light := false
+			for ol_n in node.find_children("*", "OmniLight3D", true, false):
+				var ol := ol_n as OmniLight3D
+				if ol != null:
+					ol.visible = on_l
+					found_light = true
+			if is_light_item and not found_light:
+				var glow := OmniLight3D.new()
+				glow.name = "FixtureGlow"
+				glow.light_color = Color("#FFBF78")
+				glow.light_energy = 0.55 if iid != "furn_campfire" else 0.72
+				glow.omni_range = 4.6
+				glow.position = Vector3(0.0, 0.55, 0.0)
+				glow.shadow_enabled = false
+				glow.visible = on_l
+				node.add_child(glow)
 				found_light = true
-		if is_light_item and not found_light:
-			var glow := OmniLight3D.new()
-			glow.name = "FixtureGlow"
-			glow.light_color = Color("#FFBF78")
-			glow.light_energy = 0.55 if iid != "furn_campfire" else 0.72
-			glow.omni_range = 4.6
-			glow.position = Vector3(0.0, 0.55, 0.0)
-			glow.shadow_enabled = false
-			glow.visible = is_furniture_light_on(uid)
-			node.add_child(glow)
+			if found_light:
+				_lamp_states[uid] = on_l
+				if not on_l:
+					_apply_lamp_visual_state(node, false)
 		_furniture_holder.add_child(node)
 		_furniture_nodes[uid] = node
+
+	if _context_chemistry != null and is_instance_valid(_context_chemistry):
+		_context_chemistry.rebuild_for_isle_indoor(items, catalog, db, current_spec)
+
+
+
+func _build_fallback_hearth_flame() -> Node3D:
+	var fl := Node3D.new()
+	fl.name = "HearthFlame"
+	fl.position = Vector3(0.0, 0.42, 0.16)
+	var specs := [
+		{"sz": Vector3(0.28, 0.34, 0.18), "pos": Vector3(0.0, 0.17, 0.0), "col": Color("#F07834")},
+		{"sz": Vector3(0.16, 0.24, 0.14), "pos": Vector3(0.02, 0.14, 0.04), "col": Color("#FFD064")},
+	]
+	for sp in specs:
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		bm.size = sp["sz"] as Vector3
+		mi.mesh = bm
+		var mat := StandardMaterial3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.albedo_color = sp["col"] as Color
+		mi.material_override = mat
+		mi.position = sp["pos"] as Vector3
+		mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		fl.add_child(mi)
+	return fl
+
+
+func _tick_indoor_hearths(delta: float) -> void:
+	if _hearth_flames.is_empty():
+		return
+	_hearth_time += delta
+	var any_lit := false
+	for rec in _hearth_flames:
+		var uid := String(rec.get("uid", ""))
+		var lit := is_furniture_hearth_lit(uid)
+		if not lit:
+			continue
+		any_lit = true
+		var ph := float(rec.get("phase", 0.0))
+		var t := _hearth_time * 7.2 + ph
+		var w := 0.5 + 0.5 * sin(t) * 0.65 + 0.35 * sin(t * 1.93 + 1.1)
+		var fl := rec.get("flame", null) as Node3D
+		if fl != null and is_instance_valid(fl) and fl.visible:
+			fl.scale = Vector3(1.0 + (w - 0.5) * 0.10, 0.88 + w * 0.24, 1.0)
+			fl.position.y = float(rec.get("base_y", fl.position.y)) + (w - 0.5) * 0.015
+		var hl := rec.get("light", null) as OmniLight3D
+		if hl != null and is_instance_valid(hl) and hl.visible:
+			hl.light_energy = float(rec.get("base_e", 0.78)) * (0.86 + w * 0.26)
+	if any_lit and game != null and DisplayServer.get_name() != "headless":
+		_hearth_crackle_cd -= delta
+		if _hearth_crackle_cd <= 0.0:
+			_hearth_crackle_cd = randf_range(2.6, 4.4)
+			ValleyToyboxSfxScript.play("campfire_crackle", game, -9.5)
+
 
 
 func _teardown_interior_nodes() -> void:
 	_furniture_nodes.clear()
+	_hearth_flames.clear()
 	_indoor_npc_actors.clear()
 	_window_records.clear()
 	_shell_node = null
@@ -925,6 +1140,7 @@ func _teardown_interior_nodes() -> void:
 	_stairs_holder = null
 	_furniture_holder = null
 	_indoor_npcs_holder = null
+	_context_chemistry = null
 	_ambient_light = null
 	_last_lighting_hour = -99.0
 	_motes_active = false
@@ -989,7 +1205,7 @@ func _apply_indoor_environment(entering: bool) -> void:
 			loader.room_spec = current_spec
 		if ws != null and ws.has_method("configure_weather"):
 			ws.call("configure_weather", _saved_outdoor_weather, true, _saved_outdoor_biome)
-		if nature != null and nature.has_method("on_scene"):
+		if nature != null and nature.has_method("on_scene") and not bool(nature.get("_isle_climate_active")):
 			nature.call("on_scene")
 		var h := _effective_render_hour()
 		if game.has_method("apply_visual_render_hour"):
@@ -1011,7 +1227,7 @@ func _apply_indoor_environment(entering: bool) -> void:
 			loader.outdoor_biome = _saved_outdoor_biome
 		if ws != null and ws.has_method("configure_weather"):
 			ws.call("configure_weather", _saved_outdoor_weather, false, _saved_outdoor_biome)
-		if nature != null and nature.has_method("on_scene"):
+		if nature != null and nature.has_method("on_scene") and not bool(nature.get("_isle_climate_active")):
 			nature.call("on_scene")
 		if game.has_method("apply_visual_render_hour"):
 			game.call("apply_visual_render_hour", _effective_render_hour())
@@ -1092,6 +1308,7 @@ func _sync_indoor_motes(hour_val: float) -> void:
 		Color("#FFFBF0"),
 	]
 	air_mat.set_shader_parameter("weather_mode", 0)
+	air_mat.set_shader_parameter("intensity", 1.0)
 	air_mat.set_shader_parameter("focus_origin", Vector3.ZERO)
 	air_mat.set_shader_parameter("cam_angles", Vector2(float(ws.get("cam_pitch_rad")), float(ws.get("cam_yaw_rad"))))
 	air_mat.set_shader_parameter("pal_count", pal.size())

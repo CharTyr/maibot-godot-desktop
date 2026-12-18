@@ -72,6 +72,7 @@ var _catch_card_ttl: float = 0.0
 var _catch_vis_t: float = 0.0
 var _thumb_baker_ref: Variant = null
 var _idle_sec: float = 0.0
+var _mouse_outside_window: bool = false
 var _chrome_alpha: float = 1.0
 var _last_mouse_pos: Vector2 = Vector2.ZERO
 var _is_compact: bool = false
@@ -93,6 +94,32 @@ func get_derby_pill_rect() -> Rect2:
 
 func get_catch_card_rect() -> Rect2:
 	return _last_catch_card_rect
+
+
+func get_obstacle_rects() -> Array[Rect2]:
+	## Returns currently visible HUD button/module rectangles so IsleWorldBubbleOverlay avoids overlapping UI chrome.
+	var out: Array[Rect2] = []
+	if modal_blocking:
+		return out
+	if _chrome_alpha > 0.15:
+		for b in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _pockets_btn, _tools_btn, _ctx_btn]:
+			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
+				out.append(Rect2(b.position, b.size))
+		if stamina != null and stamina.current > 0 and not dialogue_open:
+			out.append(_compute_stamina_rect())
+		if _should_draw_minimap() and _minimap_rect.has_area():
+			out.append(_minimap_rect)
+	if not dialogue_open and clock != null:
+		var m := 8.0 if _is_compact else 16.0
+		if _is_compact:
+			out.append(Rect2(m, roundf(size.y - m - 30.0), 176.0, 30.0))
+		else:
+			out.append(Rect2(m, roundf(size.y - m - 66.0), 214.0, 66.0))
+	if _derby_pill_rect.has_area():
+		out.append(_derby_pill_rect)
+	if _last_catch_card_rect.has_area():
+		out.append(_last_catch_card_rect)
+	return out
 
 
 func compute_derby_pill_rect_for_size(vp_sz: Vector2) -> Rect2:
@@ -416,6 +443,15 @@ func _compute_top_banners() -> void:
 		_last_catch_card_rect = Rect2(roundf((vs.x - cw_c) * 0.5), top_banner_base + c_slide, cw_c, ch_c)
 
 
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_MOUSE_EXIT:
+		_mouse_outside_window = true
+		_idle_sec = maxf(_idle_sec, 0.0)
+	elif what == NOTIFICATION_WM_MOUSE_ENTER:
+		_mouse_outside_window = false
+		_idle_sec = 0.0
+
+
 func _process(delta: float) -> void:
 	if size != _last_layout_size:
 		_layout_controls()
@@ -434,13 +470,14 @@ func _process(delta: float) -> void:
 	else:
 		_catch_vis_t = move_toward(_catch_vis_t, 0.0, delta / 0.14)
 	var mp := get_viewport().get_mouse_position()
-	if mp.distance_to(_last_mouse_pos) > 8.0 or modal_blocking or dialogue_open or player_moving:
+	if (not _mouse_outside_window and mp.distance_to(_last_mouse_pos) > 8.0) or modal_blocking or dialogue_open or player_moving:
 		_idle_sec = 0.0
 		_last_mouse_pos = mp
 	else:
 		_idle_sec += delta
+	var quiet_threshold := 1.2 if _mouse_outside_window else 5.0
 	var target_a := 1.0
-	if _is_compact and _idle_sec >= 5.0 and not modal_blocking and not dialogue_open:
+	if _is_compact and _idle_sec >= quiet_threshold and not modal_blocking and not dialogue_open:
 		target_a = 0.0
 	_chrome_alpha = move_toward(_chrome_alpha, target_a, delta * (4.0 if target_a > _chrome_alpha else 2.4))
 	_phone_btn.led_active = (nook_miles != null and nook_miles.count_claimable_total() > 0)
@@ -452,6 +489,7 @@ func _process(delta: float) -> void:
 	_storage_btn.modulate.a = _chrome_alpha
 	_exit_in_btn.modulate.a = _chrome_alpha
 	_recenter_btn.modulate.a = _chrome_alpha
+	_settings_btn.modulate.a = _chrome_alpha
 	_ctx_btn.visible = (not context_prompt_label.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	_phone_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)

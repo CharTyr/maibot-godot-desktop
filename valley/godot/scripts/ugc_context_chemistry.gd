@@ -168,6 +168,205 @@ func rebuild_for_scene(scene_loader: ValleySceneLoader, catalog: ValleyCatalog, 
 	active_summary = ("%d处 (%s)" % [active_count, "·".join(parts)]) if active_count > 0 else "0处 (尝试把长椅放路灯旁或装飘窗花箱!)"
 
 
+func rebuild_for_isle_outdoor(tile_map: Variant, building_footprints: Array[Vector4], catalog: ValleyCatalog, db: Variant, center_acre: Vector2i, radius: int = 1, is_rain: bool = false) -> void:
+	## Isle ACNH native micro-ecology: book & tea beside bench+lamp pairs, welcome moss stones at doorways,
+	## perched hopping songbirds near porches/wells, and a napping calico cat on dry sunny/dusk porches.
+	clear_all()
+	if not enabled or tile_map == null or catalog == null:
+		return
+
+	var n_birds: int = 0
+	var n_cats: int = 0
+	var n_books: int = 0
+	var n_steps: int = 0
+
+	var acre_sz := 16
+	var min_x := maxi(0, (center_acre.x - radius) * acre_sz)
+	var max_x := mini(95, (center_acre.x + radius + 1) * acre_sz - 1)
+	var min_z := maxi(0, (center_acre.y - radius) * acre_sz)
+	var max_z := mini(79, (center_acre.y + radius + 1) * acre_sz - 1)
+
+	var lantern_positions: Array[Vector3] = []
+	var bench_spots: Array[Dictionary] = []
+	var door_spots: Array[Dictionary] = []
+	var perch_spots: Array[Dictionary] = []
+	var cat_spots: Array[Dictionary] = []
+
+	var placements: Dictionary = tile_map.get("placements") as Dictionary
+	if placements != null:
+		for pv in placements.values():
+			if not (pv is Dictionary):
+				continue
+			var p := pv as Dictionary
+			var cx := int(p.get("cx", -1))
+			var cz := int(p.get("cz", -1))
+			if cx < min_x or cx > max_x or cz < min_z or cz > max_z:
+				continue
+			var pk := String(p.get("kind", ""))
+			var iid := String(p.get("item_id", ""))
+			var rot_deg := float(int(p.get("rot", 0)))
+			var wp: Vector3 = tile_map.call("cell_center_world", cx, cz) as Vector3
+
+			if pk in ["player_house", "villager_house", "shop", "tailor", "cafe", "museum"]:
+				var fw := int(p.get("w", 3))
+				var fd := int(p.get("d", 3))
+				var front_cx := cx + fw / 2
+				var front_cz := cz + fd
+				var door_w: Vector3 = tile_map.call("cell_center_world", front_cx, front_cz) as Vector3
+				if door_spots.size() < 4:
+					var g_front := int(tile_map.call("get_ground", front_cx, front_cz))
+					var p_front := int(tile_map.call("get_path", front_cx, front_cz))
+					if g_front == 1 and p_front == 0: # Ground.GRASS & PathKind.NONE
+						door_spots.append({"pos": door_w + Vector3(0.55, 0.0, 0.15), "yaw": 0.0})
+				if perch_spots.size() < 3:
+					var side_p: Vector3 = tile_map.call("cell_center_world", cx, cz + maxi(0, fd - 1)) as Vector3
+					perch_spots.append({"pos": side_p + Vector3(-0.62, 2.35, 0.35), "yaw": 22.0})
+				if not is_rain and cat_spots.size() < 2 and pk in ["player_house", "cafe", "villager_house"]:
+					var cat_cx := cx + fw
+					var cat_cz := cz + maxi(0, fd - 1)
+					if bool(tile_map.call("in_bounds", cat_cx, cat_cz)) and int(tile_map.call("get_ground", cat_cx, cat_cz)) in [1, 2]:
+						var cp: Vector3 = tile_map.call("cell_center_world", cat_cx, cat_cz) as Vector3
+						cat_spots.append({"pos": cp + Vector3(-0.35, 0.0, 0.25), "yaw": -24.0})
+			elif pk == "outdoor_item" or pk == "furniture":
+				var is_light := (iid.find("lamp") >= 0 or iid.find("lantern") >= 0 or iid.find("light") >= 0)
+				var is_seat := (iid.find("bench") >= 0 or iid.find("chair") >= 0 or iid.find("sofa") >= 0)
+				var is_well_or_arch := (iid.find("well") >= 0 or iid.find("arch") >= 0 or iid.find("fountain") >= 0 or iid.find("gazebo") >= 0)
+				if db != null:
+					if db.call("item_has_tag", iid, "light"):
+						is_light = true
+					if db.call("item_has_tag", iid, "seat"):
+						is_seat = true
+				if is_light and lantern_positions.size() < 48:
+					lantern_positions.append(wp)
+				if is_seat and bench_spots.size() < 20:
+					bench_spots.append({"pos": wp, "yaw": rot_deg})
+				if is_well_or_arch and perch_spots.size() < 4:
+					perch_spots.append({"pos": wp + Vector3(0.32, 2.15, 0.28), "yaw": rot_deg + 18.0})
+
+	# Include plaza lantern neighborhood so benches near Plaza lamps also trigger the book & tea nook!
+	if tile_map.has_method("get_plaza_origin"):
+		var po: Vector2i = tile_map.call("get_plaza_origin") as Vector2i
+		if po.x >= min_x - 4 and po.x <= max_x + 4 and po.y >= min_z - 4 and po.y <= max_z + 4:
+			var pw: Vector3 = tile_map.call("cell_center_world", po.x + 2, po.y + 2) as Vector3
+			lantern_positions.append(pw + Vector3(-3.8, 0.0, 2.8))
+			lantern_positions.append(pw + Vector3(3.8, 0.0, 2.8))
+
+	for pi in range(mini(perch_spots.size(), 2)):
+		var ps := perch_spots[pi]
+		var bn := _spawn_pixel_songbird(catalog, ps["pos"] as Vector3, float(ps["yaw"]), pi % 2 == 1, false)
+		_anim_birds.append(bn)
+		n_birds += 1
+
+	for ci in range(mini(cat_spots.size(), 1)):
+		var cs := cat_spots[ci]
+		var cp := cs["pos"] as Vector3
+		var blocked := false
+		for fp in building_footprints:
+			if absf(cp.x - fp.x) < fp.z and absf(cp.z - fp.y) < fp.w:
+				blocked = true
+				break
+		if not blocked:
+			var cn := _spawn_sleeping_calico_cat(catalog, cp, float(cs["yaw"]), false)
+			_anim_cats.append(cn)
+			n_cats += 1
+
+	for br in bench_spots:
+		if n_books >= 2:
+			break
+		var bp := br["pos"] as Vector3
+		var byaw := float(br["yaw"])
+		for lp in lantern_positions:
+			if bp.distance_squared_to(lp) <= 17.64: # <= 4.2m
+				var rad := deg_to_rad(byaw)
+				var side_off := Vector3(-cos(rad) * 1.15, 0.0, sin(rad) * 1.15)
+				var sp := Vector3(bp.x + side_off.x, float(tile_map.call("world_surface_y", bp.x + side_off.x, bp.z + side_off.z)), bp.z + side_off.z)
+				_spawn_bench_book_tea_nook(catalog, sp, byaw, false)
+				n_books += 1
+				break
+
+	for di in range(mini(door_spots.size(), 3)):
+		var ds := door_spots[di]
+		_spawn_welcome_moss_stones(catalog, ds["pos"] as Vector3, float(ds["yaw"]), false)
+		n_steps += 1
+
+	active_count = n_birds + n_cats + n_books + n_steps
+	var parts: Array[String] = []
+	if n_birds > 0: parts.append("青鸟×%d" % n_birds)
+	if n_cats > 0: parts.append("睡猫×%d" % n_cats)
+	if n_books > 0: parts.append("灯下书茶×%d" % n_books)
+	if n_steps > 0: parts.append("迎宾苔石×%d" % n_steps)
+	active_summary = ("%d处 (%s)" % [active_count, "·".join(parts)]) if active_count > 0 else "0处"
+
+
+func rebuild_for_isle_indoor(room_items: Array, catalog: ValleyCatalog, db: Variant, current_spec: Dictionary) -> void:
+	## Indoor Isle micro-ecology: a cozy breathing calico cat curled on a rug/hearthside
+	## and a miniature book & tea nook beside an indoor reading chair + lamp.
+	clear_all()
+	if not enabled or catalog == null or room_items.is_empty():
+		return
+	var style_s := String(current_spec.get("style", ""))
+	if style_s == "camp_tent":
+		return
+	var half_x := float(current_spec.get("width_m", 9.6)) * 0.5 - 0.85
+	var half_z := float(current_spec.get("depth_m", 7.2)) * 0.5 - 0.85
+	var n_cats := 0
+	var n_books := 0
+	var cat_pos := Vector3.ZERO
+	var has_cat_spot := false
+	var cat_yaw := 24.0
+	var lamp_pts: Array[Vector3] = []
+	var seat_pts: Array[Dictionary] = []
+
+	for it_v in room_items:
+		if not (it_v is Dictionary):
+			continue
+		var it := it_v as Dictionary
+		var iid := String(it.get("id", ""))
+		var x2 := int(it.get("x2", 0))
+		var z2 := int(it.get("z2", 0))
+		var rot := int(it.get("rot", 0))
+		var wp := Vector3(float(x2) * 0.5 + 0.5, 0.0, float(z2) * 0.5 + 0.5)
+		var is_rug := iid.begins_with("rug_") or iid.find("rug") >= 0
+		var is_hearth := iid.find("hearth") >= 0 or iid.find("fireplace") >= 0
+		var is_light := iid.find("lamp") >= 0 or iid.find("lantern") >= 0 or (db != null and bool(db.call("item_has_tag", iid, "light")))
+		var is_seat := iid.find("sofa") >= 0 or iid.find("chair") >= 0 or iid.find("bench") >= 0 or (db != null and bool(db.call("item_has_tag", iid, "seat")))
+		if not has_cat_spot and is_rug:
+			cat_pos = Vector3(clampf(wp.x + 0.65, -half_x, half_x), 0.025, clampf(wp.z + 0.45, -half_z, half_z))
+			cat_yaw = 26.0
+			has_cat_spot = true
+		elif not has_cat_spot and is_hearth:
+			cat_pos = Vector3(clampf(wp.x + 0.55, -half_x, half_x), 0.01, clampf(wp.z + 0.95, -half_z, half_z))
+			cat_yaw = -18.0
+			has_cat_spot = true
+		if is_light:
+			lamp_pts.append(wp)
+		if is_seat:
+			seat_pts.append({"pos": wp, "yaw": float(rot)})
+
+	if has_cat_spot:
+		var cn := _spawn_sleeping_calico_cat(catalog, cat_pos, cat_yaw, false)
+		_anim_cats.append(cn)
+		n_cats += 1
+
+	for srec in seat_pts:
+		if n_books >= 1:
+			break
+		var sp := srec["pos"] as Vector3
+		for lp in lamp_pts:
+			if sp.distance_squared_to(lp) <= 10.24: # <= 3.2m
+				var nook_p := Vector3(clampf(sp.x - 0.82, -half_x, half_x), 0.0, clampf(sp.z + 0.32, -half_z, half_z))
+				if not has_cat_spot or nook_p.distance_to(cat_pos) > 0.85:
+					_spawn_bench_book_tea_nook(catalog, nook_p, float(srec["yaw"]), false)
+					n_books += 1
+					break
+
+	active_count = n_cats + n_books
+	var parts: Array[String] = []
+	if n_cats > 0: parts.append("睡猫×%d" % n_cats)
+	if n_books > 0: parts.append("灯下书茶×%d" % n_books)
+	active_summary = ("%d处 (%s)" % [active_count, "·".join(parts)]) if active_count > 0 else "0处"
+
+
 static func _commit_ctx_to_mesh(ctx: UgcProceduralAssetBuilder.BuildCtx) -> ArrayMesh:
 	var mesh: ArrayMesh = ArrayMesh.new()
 	var names: Dictionary = {"palette": "mat_palette", "glass": "mat_glass_emissive", "foliage": "mat_foliage_wind"}

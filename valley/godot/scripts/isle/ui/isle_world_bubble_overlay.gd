@@ -1,0 +1,657 @@
+extends Control
+class_name IsleWorldBubbleOverlay
+## Crisp HUD-resolution anti-occlusion World Speech & Wish Bubble Overlay for MaiValley Isle.
+## Delegates active ValleyResidentActor bubbles (hud_bubble_delegate = true) to native screen resolution:
+##   - Rounded Millennium pixel-stepped warm hardware palette (COL_LINE #5A544A, LCD cream #FBF9F0, zero pure black)
+##   - Strict 12px integer pixel typography (IsleMillenniumTheme.get_body_font(), TEXTURE_FILTER_NEAREST, zero ghosting)
+##   - Chinese Kinsoku line-wrapping (head/tail punctuation rules, max 2 lines)
+##   - Multi-pass anti-occlusion solver: avoids actor faces/umbrellas, open Isle HUD/menus, and sibling bubbles
+##   - Automatic top-edge left/right side-tail flip, 140ms ease-out-back pop-in, smooth exp(-18*dt) shift lerp
+##   - Stage 8 stepped cloud silhouette + 2 thought dots for wish bubbles (`wish:*`)
+##   - Automatically suppressed during Polaroid camera shutter captures (`suppressed_for_capture`).
+
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
+
+const KINSOKU_HEAD_FORBIDDEN: String = "。，！？、：；》）」』】”’…—～·.,!?;:)]}"
+const KINSOKU_TAIL_FORBIDDEN: String = "「『（【《“‘([{"
+const OFFSCREEN_CULL_MARGIN_PX: float = 80.0
+const VP_W: float = 448.0
+const VP_H: float = 284.0
+
+var ui_root: CanvasLayer = null
+var kernel: Node = null
+var suppressed_for_capture: bool = false
+
+var _anim_states: Dictionary = {} # char_id -> {pop: float, shift: Vector2, has_shift: bool, sig: String}
+var _bound_actor_ids: Dictionary = {}
+var _had_active_last_frame: bool = false
+var _last_delta: float = 0.016
+
+var last_placed_rects: Array[Rect2] = []
+var last_placed_by_char: Dictionary = {}
+
+
+func _init() -> void:
+	set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+
+func setup(p_ui_root: CanvasLayer, p_kernel: Node) -> void:
+	ui_root = p_ui_root
+	kernel = p_kernel
+
+
+func _collect_live_actors() -> Array[ValleyResidentActor]:
+	var out: Array[ValleyResidentActor] = []
+	if kernel == null or not is_instance_valid(kernel):
+		return out
+	var pa: ValleyResidentActor = kernel.get("player_actor") as ValleyResidentActor
+	if pa != null and is_instance_valid(pa):
+		out.append(pa)
+	var istage: Node = kernel.get("interior_stage") as Node
+	var is_in: bool = (istage != null and (istage.get("is_active") == true))
+	if is_in:
+		var in_map: Variant = istage.get("_indoor_npc_actors")
+		if in_map is Dictionary:
+			for act_v in (in_map as Dictionary).values():
+				var act := act_v as ValleyResidentActor
+				if act != null and is_instance_valid(act):
+					out.append(act)
+	else:
+		var wp: Node = kernel.get("world_props") as Node
+		if wp != null:
+			var out_map: Variant = wp.get("_npc_actors")
+			if out_map is Dictionary:
+				for act_v in (out_map as Dictionary).values():
+					var act := act_v as ValleyResidentActor
+					if act != null and is_instance_valid(act):
+						out.append(act)
+	return out
+
+
+func _emote_icon_and_color(emote_id: String) -> Array:
+	var e := emote_id.strip_edges().to_lower()
+	match e:
+		"heart", "love", "like":
+			return ["heart", Color("#D85858"), Color("#FFF7F3")]
+		"music", "note", "sing":
+			return ["music", Color("#4D8C8A"), Color("#F5FBFA")]
+		"tea", "cup", "coffee", "food":
+			return ["tea", Color("#B66E38"), Color("#FFFBF2")]
+		"book", "read", "study":
+			return ["book", Color("#4A6A80"), Color("#F7FAFC")]
+		"leaf", "flower", "nature":
+			return ["leaf", Color("#4C8A5B"), Color("#F6FBF5")]
+		"check", "ok":
+			return ["check", Color("#4C8A5B"), Color("#F6FBF5")]
+		"question", "think":
+			return ["question", Color("#4A6A80"), Color("#F6FAFD")]
+		"alert", "exclamation", "tactical":
+			return ["alert", Color("#C95B4B"), Color("#FFF7F4")]
+		"sweat":
+			return ["sweat", Color("#4E88A8"), Color("#F5FAFD")]
+		"sleep", "zzz", "nap":
+			return ["moon", Color("#4C72A8"), Color("#F6F8FC")]
+		"sparkle", "star", "idea", "happy":
+			return ["sparkle", Color("#C98A2E"), Color("#FFFDF4")]
+		"chat", "greet", "wave":
+			return ["chat", Color("#5B785A"), Color("#FBF9F0")]
+	if e.is_empty() or e == "none":
+		return ["", M.COL_INK_DEEP, M.COL_SCREEN]
+	return ["sparkle", Color("#C98A2E"), M.COL_SCREEN]
+
+
+func _resolve_icon_texture(icon_id: String, col: Color) -> Texture2D:
+	if icon_id.is_empty():
+		return null
+	if icon_id == "moon":
+		var dt := M.get_duotone_icon("moon", 12, false)
+		if dt != null:
+			return dt
+	var tex := UI.get_icon(icon_id, col, 12)
+	if tex != null:
+		return tex
+	return M.get_duotone_icon(icon_id, 12, false)
+
+
+func _world_to_hud(game_c: Node, cam: Camera3D, world_p: Vector3, win_sz: Vector2) -> Vector2:
+	var vp_pt := cam.unproject_position(world_p)
+	if game_c != null and game_c.has_method("sub_vp_to_screen"):
+		return game_c.call("sub_vp_to_screen", vp_pt) as Vector2
+	var vp := cam.get_viewport()
+	var vp_sz := Vector2(vp.get_visible_rect().size) if vp != null else Vector2(VP_W, VP_H)
+	if vp_sz.x <= 450.0 and vp_sz.y <= 286.0:
+		return Vector2(
+			((vp_pt.x - 1.0) / maxf(vp_sz.x - 2.0, 1.0)) * win_sz.x,
+			((vp_pt.y - 1.0) / maxf(vp_sz.y - 2.0, 1.0)) * win_sz.y
+		)
+	return Vector2(
+		(vp_pt.x / maxf(vp_sz.x, 1.0)) * win_sz.x,
+		(vp_pt.y / maxf(vp_sz.y, 1.0)) * win_sz.y
+	)
+
+
+func _wrap_pixel_lines(font: Font, text_s: String, fsize: int, max_w: float) -> PackedStringArray:
+	var clean := text_s.replace("\r\n", " ").replace("\n", " ").replace("\r", " ").strip_edges()
+	if clean.is_empty():
+		return PackedStringArray()
+	if font.get_string_size(clean, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x <= max_w:
+		return PackedStringArray([clean])
+	var lines := PackedStringArray()
+	var cur := ""
+	var consumed := 0
+	var squeeze_limit := max_w + 14.0
+	for i in range(clean.length()):
+		var ch := clean.substr(i, 1)
+		var cand := cur + ch
+		if not cur.is_empty() and font.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w:
+			# Kinsoku: closing punctuation never wraps alone onto the start of a new line.
+			if ch in KINSOKU_HEAD_FORBIDDEN:
+				if font.get_string_size(cand, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x <= squeeze_limit:
+					cur = cand
+					continue
+				if cur.length() >= 2:
+					var split_h := cur.length() - 1
+					while split_h > 1 and cur.substr(split_h, 1) in KINSOKU_HEAD_FORBIDDEN:
+						split_h -= 1
+					var head_keep := cur.substr(0, split_h)
+					var carry_h := cur.substr(split_h)
+					lines.append(head_keep)
+					consumed += head_keep.length()
+					cur = carry_h + ch
+					if lines.size() >= 2:
+						break
+					continue
+			# Kinsoku: opening quotes never hang orphaned at the end of a line.
+			var split_t := cur.length()
+			while split_t > 1 and cur.substr(split_t - 1, 1) in KINSOKU_TAIL_FORBIDDEN:
+				split_t -= 1
+			if split_t < cur.length():
+				var head_t := cur.substr(0, split_t)
+				var carry_t := cur.substr(split_t)
+				lines.append(head_t)
+				consumed += head_t.length()
+				cur = carry_t + ch
+			else:
+				lines.append(cur)
+				consumed += cur.length()
+				cur = ch
+			if lines.size() >= 2:
+				break
+		else:
+			cur = cand
+	if not cur.is_empty() and lines.size() < 2:
+		lines.append(cur)
+		consumed += cur.length()
+	if lines.size() == 2 and consumed < clean.length():
+		var l1 := lines[1]
+		while l1.length() > 0 and (
+			font.get_string_size(l1 + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x > max_w
+			or l1.substr(l1.length() - 1, 1) in KINSOKU_TAIL_FORBIDDEN
+		):
+			l1 = l1.substr(0, l1.length() - 1)
+		lines[1] = (l1 + "…") if not l1.is_empty() else "…"
+	return lines
+
+
+func _collect_open_ui_obstacles(win_sz: Vector2) -> Array[Rect2]:
+	var obstacles: Array[Rect2] = []
+	if ui_root == null:
+		return obstacles
+	var hud_n: Variant = ui_root.get("hud")
+	if hud_n != null and is_instance_valid(hud_n) and hud_n.has_method("get_obstacle_rects"):
+		var h_rects: Array = hud_n.call("get_obstacle_rects") as Array
+		for rv in h_rects:
+			if rv is Rect2 and (rv as Rect2).has_area():
+				obstacles.append((rv as Rect2).grow(4.0))
+	var ctx_m: Control = ui_root.get("context_menu") as Control
+	if ctx_m != null and is_instance_valid(ctx_m) and ctx_m.visible:
+		var menu_r: Variant = ctx_m.get("_panel_rect")
+		if menu_r is Rect2 and (menu_r as Rect2).has_area():
+			obstacles.append((menu_r as Rect2).grow(6.0))
+	var dlg: Control = ui_root.get("dialogue") as Control
+	if dlg != null and is_instance_valid(dlg) and (dlg.get("is_open") == true):
+		var dh := clampf(win_sz.y * 0.28, 108.0, 196.0)
+		obstacles.append(Rect2(Vector2(win_sz.x * 0.14, win_sz.y - dh - 14.0), Vector2(win_sz.x * 0.72, dh + 14.0)))
+	var dec: Control = ui_root.get("decor_ui") as Control
+	if dec != null and is_instance_valid(dec) and (dec.get("is_open") == true):
+		obstacles.append(Rect2(Vector2(0.0, win_sz.y - 118.0), Vector2(win_sz.x, 118.0)))
+	var odec: Control = ui_root.get("outdoor_decor_ui") as Control
+	if odec != null and is_instance_valid(odec) and (odec.get("is_open") == true):
+		obstacles.append(Rect2(Vector2(0.0, win_sz.y - 118.0), Vector2(win_sz.x, 118.0)))
+	var tbar: Control = ui_root.get("terraforming_bar") as Control
+	if tbar != null and is_instance_valid(tbar) and (tbar.visible or tbar.get("is_open") == true):
+		obstacles.append(Rect2(Vector2(0.0, win_sz.y - 84.0), Vector2(win_sz.x, 84.0)))
+	return obstacles
+
+
+func _on_actor_bubble_changed(cid: String, emote_s: String, text_s: String, is_shown: bool) -> void:
+	if is_shown:
+		_anim_states[cid] = {
+			"pop": 0.01,
+			"shift": Vector2.ZERO,
+			"has_shift": false,
+			"sig": emote_s + "|" + text_s,
+		}
+	else:
+		_anim_states.erase(cid)
+	queue_redraw()
+
+
+func _process(delta: float) -> void:
+	_last_delta = clampf(delta, 0.001, 0.1)
+	if kernel == null or not is_instance_valid(kernel):
+		return
+	var actors := _collect_live_actors()
+	var has_active := false
+	var needs_redraw := false
+	var live_cids: Dictionary = {}
+	var live_iids: Dictionary = {}
+	for act in actors:
+		live_cids[act.char_id] = true
+		if not act.hud_bubble_delegate:
+			act.set_hud_bubble_delegate(true)
+		var iid := act.get_instance_id()
+		live_iids[iid] = true
+		if not _bound_actor_ids.has(iid):
+			_bound_actor_ids[iid] = true
+			if not act.bubble_changed.is_connected(_on_actor_bubble_changed):
+				act.bubble_changed.connect(_on_actor_bubble_changed)
+		if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
+			has_active = true
+			var cid := act.char_id
+			var full_t := String(act.active_bubble_info.get("full_text", act.active_bubble_info.get("text", "")))
+			var sig := String(act.active_bubble_info.get("emote", "")) + "|" + full_t
+			var st: Dictionary = _anim_states.get(cid, {"pop": 0.01, "shift": Vector2.ZERO, "has_shift": false, "sig": sig})
+			if String(st.get("sig", "")) != sig:
+				st["pop"] = 0.01
+				st["has_shift"] = false
+				st["sig"] = sig
+			var cur_p := float(st.get("pop", 1.0))
+			if cur_p < 1.0:
+				cur_p = minf(1.0, cur_p + delta / 0.14)
+				st["pop"] = cur_p
+			_anim_states[cid] = st
+			needs_redraw = true
+	if _bound_actor_ids.size() > live_iids.size():
+		_bound_actor_ids = live_iids
+	if _anim_states.size() > live_cids.size():
+		for k_cid in _anim_states.keys():
+			if not live_cids.has(k_cid):
+				_anim_states.erase(k_cid)
+	if has_active or needs_redraw or _had_active_last_frame:
+		queue_redraw()
+	_had_active_last_frame = has_active
+
+
+func _draw() -> void:
+	last_placed_rects.clear()
+	last_placed_by_char.clear()
+	if suppressed_for_capture or kernel == null or not is_instance_valid(kernel):
+		return
+	var game_c: Node = kernel.get("game") as Node
+	if game_c == null:
+		return
+	var cam: Camera3D = game_c.get("pixel_cam") as Camera3D
+	var font: Font = M.get_body_font()
+	if cam == null or font == null:
+		return
+
+	var win_sz := size
+	if win_sz.x < 64.0 or win_sz.y < 64.0:
+		return
+
+	var base_ortho: float = 17.375
+	if game_c.get("base_ortho_size") != null:
+		base_ortho = float(game_c.get("base_ortho_size"))
+	var zoom_scale: float = clampf(base_ortho / maxf(0.1, cam.size), 0.5, 3.0)
+	var ui_obstacles: Array[Rect2] = _collect_open_ui_obstacles(win_sz)
+
+	var actors := _collect_live_actors()
+	var face_guards: Array[Dictionary] = []
+	var speakers: Array[ValleyResidentActor] = []
+	for act in actors:
+		var head_y := 2.15 if act.is_seated_or_seating() else 2.75
+		var head_sp := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, head_y, 0.0), win_sz)
+		var torso_sp := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, 0.95, 0.0), win_sz)
+		var min_vis_y := minf(head_sp.y, torso_sp.y)
+		var max_vis_y := maxf(head_sp.y, torso_sp.y)
+		if (
+			head_sp.x < -OFFSCREEN_CULL_MARGIN_PX
+			or head_sp.x > win_sz.x + OFFSCREEN_CULL_MARGIN_PX
+			or max_vis_y < -OFFSCREEN_CULL_MARGIN_PX
+			or min_vis_y > win_sz.y + OFFSCREEN_CULL_MARGIN_PX
+		):
+			continue
+		var face_half_w := 25.0 * zoom_scale
+		var face_top_pad := 6.0 * zoom_scale
+		var fh := clampf(absf(torso_sp.y - head_sp.y) + 18.0 * zoom_scale, 44.0 * zoom_scale, 96.0 * zoom_scale)
+		face_guards.append({
+			"cid": act.char_id,
+			"rect": Rect2(Vector2(head_sp.x - face_half_w, head_sp.y - face_top_pad), Vector2(face_half_w * 2.0, fh)),
+		})
+		if act.equipped_prop_id in ["umbrella", "rain_umbrella"]:
+			var umb_y_off := -0.45 if act.is_seated_or_seating() else 0.0
+			var umb_top := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, 4.48 + umb_y_off, 0.0), win_sz)
+			var umb_rim := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, 3.10 + umb_y_off, 0.0), win_sz)
+			var umb_half_w := 72.0 * zoom_scale
+			var umb_top_pad := 4.0 * zoom_scale
+			var umb_h := clampf(absf(umb_rim.y - umb_top.y) + 12.0 * zoom_scale, 34.0 * zoom_scale, 84.0 * zoom_scale)
+			face_guards.append({
+				"cid": act.char_id,
+				"rect": Rect2(Vector2(umb_top.x - umb_half_w, umb_top.y - umb_top_pad), Vector2(umb_half_w * 2.0, umb_h)),
+			})
+		if not act.active_bubble_info.is_empty() and act.bubble_mi != null and act.bubble_mi.visible:
+			speakers.append(act)
+
+	if speakers.is_empty():
+		return
+
+	# Left-to-right screen sort prevents sibling bubbles crossing over each other
+	speakers.sort_custom(func(a: ValleyResidentActor, b: ValleyResidentActor) -> bool:
+		var ax := _world_to_hud(game_c, cam, a.global_position, win_sz).x
+		var bx := _world_to_hud(game_c, cam, b.global_position, win_sz).x
+		if absf(ax - bx) > 2.0:
+			return ax < bx
+		return a.char_id < b.char_id
+	)
+
+	var placed_bubbles: Array[Rect2] = []
+	var is_compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
+	var is_cam_m: bool = (ui_root != null and ui_root.get("camera_mode") != null and (ui_root.get("camera_mode").get("is_open") == true))
+	var top_safe_y := 22.0 if is_cam_m else (40.0 if is_compact else 58.0)
+	var bot_safe_y := (win_sz.y - 42.0) if is_compact else (win_sz.y - 78.0)
+	var wrap_max_w := 124.0 if is_compact else 160.0
+	var side_margin := 10.0 if is_compact else 14.0
+
+	for act in speakers:
+		var info: Dictionary = act.active_bubble_info
+		var emote_s := String(info.get("emote", ""))
+		var emote_l := emote_s.strip_edges().to_lower()
+		var is_wish_bubble: bool = (String(info.get("kind", "")) == "wish") or emote_l.begins_with("wish:")
+		var wish_icon_id: String = emote_l.substr(5) if emote_l.begins_with("wish:") else emote_l
+		var text_s := "" if is_wish_bubble else String(info.get("full_text", info.get("text", ""))).strip_edges()
+		var em_meta := _emote_icon_and_color(wish_icon_id if is_wish_bubble else emote_s)
+		var em_icon := wish_icon_id if is_wish_bubble else String(em_meta[0])
+		var em_col: Color = em_meta[1]
+		var fill_col: Color = em_meta[2]
+		if is_wish_bubble:
+			match wish_icon_id:
+				"lamp": em_col = Color("#C8842E")
+				"soup": em_col = Color("#C46843")
+				"fire": em_col = Color("#D96B43")
+				"seat": em_col = Color("#5E8266")
+				"fish": em_col = Color("#4D8A8C")
+				_: em_col = Color("#C68B34")
+
+		var fsize := 12
+		var is_bang_badge: bool = (not is_wish_bubble) and ((text_s == "!") or (emote_l == "alert" and text_s.is_empty()))
+		var lines := PackedStringArray()
+		var has_icon := not em_icon.is_empty()
+		var pad_x := 10.0
+		var pad_y := 6.0
+		var icon_span := 0.0
+		var line_h := 16.0
+		var box_w := 32.0
+		var box_h := 26.0
+		if is_wish_bubble:
+			has_icon = true
+			box_w = 28.0 if is_compact else 34.0
+			box_h = 24.0 if is_compact else 28.0
+		elif is_bang_badge:
+			has_icon = false
+			box_w = 30.0
+			box_h = 26.0
+		else:
+			lines = _wrap_pixel_lines(font, text_s, fsize, wrap_max_w)
+			var text_w := 0.0
+			for ln in lines:
+				text_w = maxf(text_w, font.get_string_size(ln, HORIZONTAL_ALIGNMENT_LEFT, -1, fsize).x)
+			icon_span = (16.0 if lines.size() > 0 else 12.0) if has_icon else 0.0
+			var max_box_w := 156.0 if is_compact else 212.0
+			box_w = roundf(clampf(pad_x * 2.0 + icon_span + text_w, 34.0, max_box_w))
+			if int(box_w) % 2 == 1:
+				box_w += 1.0
+			var content_h := maxf(14.0, float(maxi(1, lines.size())) * line_h)
+			box_h = roundf(pad_y * 2.0 + content_h)
+			if int(box_h) % 2 == 1:
+				box_h += 1.0
+
+		var crown_y := maxf(2.05, act._bubble_base_y - 0.14)
+		var anchor_sp := _world_to_hud(game_c, cam, act.global_position + Vector3(0.0, crown_y, 0.0), win_sz)
+		var wish_side_sign: float = 1.0 if (anchor_sp.x < win_sz.x * 0.72) else -1.0
+		var base_pos := Vector2(anchor_sp.x - box_w * 0.5, anchor_sp.y - box_h - 9.0 * zoom_scale)
+		if is_wish_bubble:
+			var tx_off := (14.0 if is_compact else 18.0) * wish_side_sign
+			var ty_off := (11.0 if is_compact else 13.0) * zoom_scale
+			base_pos = Vector2(roundf(anchor_sp.x - box_w * 0.5 + tx_off), roundf(anchor_sp.y - box_h - ty_off))
+		var tail_pad_h := 10.0 if is_wish_bubble else 7.0
+		var near_top_edge: bool = base_pos.y < top_safe_y + 4.0
+		var side_tail_dir: int = 0 # 0 = bottom tail, -1 = bubble on right (tail left), 1 = bubble on left (tail right)
+
+		var x_offsets: Array[float] = [0.0, -42.0, 42.0, -84.0, 84.0, -128.0, 128.0, -176.0, 176.0, 224.0, -224.0]
+		var y_offsets: Array[float] = [0.0, -22.0, -44.0, -68.0, -96.0, -128.0, -162.0, -198.0, 16.0, 38.0]
+		if near_top_edge:
+			var face_clear_x := 28.0 * zoom_scale
+			x_offsets.insert(0, (anchor_sp.x + face_clear_x) - base_pos.x)
+			x_offsets.insert(1, (anchor_sp.x - face_clear_x - box_w) - base_pos.x)
+			y_offsets.insert(0, maxf(top_safe_y, anchor_sp.y - box_h * 0.5) - base_pos.y)
+		for pb_prev in placed_bubbles:
+			y_offsets.append((pb_prev.position.y - box_h - 14.0) - base_pos.y)
+			x_offsets.append((pb_prev.end.x + 8.0) - base_pos.x)
+			x_offsets.append((pb_prev.position.x - box_w - 8.0) - base_pos.x)
+		for fg_prev in face_guards:
+			var fg_r0: Rect2 = fg_prev["rect"]
+			if absf(fg_r0.get_center().x - anchor_sp.x) <= box_w + 48.0 * zoom_scale:
+				y_offsets.append((fg_r0.position.y - box_h - 10.0) - base_pos.y)
+				x_offsets.append((fg_r0.position.x - box_w - 8.0) - base_pos.x)
+				x_offsets.append((fg_r0.end.x + 8.0) - base_pos.x)
+		for obs_r0 in ui_obstacles:
+			x_offsets.append((obs_r0.position.x - box_w - 8.0) - base_pos.x)
+			x_offsets.append((obs_r0.end.x + 8.0) - base_pos.x)
+			y_offsets.append((obs_r0.position.y - box_h - 10.0) - base_pos.y)
+			y_offsets.append((obs_r0.end.y + 8.0) - base_pos.y)
+
+		var best_shift := Vector2.ZERO
+		var best_pen := 1e12
+		for dy in y_offsets:
+			for dx in x_offsets:
+				var cand_x := roundf(clampf(base_pos.x + dx, side_margin, maxf(side_margin, win_sz.x - box_w - side_margin)))
+				var cand_y := roundf(clampf(base_pos.y + dy, top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - 7.0)))
+				var cand_r := Rect2(Vector2(cand_x, cand_y), Vector2(box_w, box_h + 7.0))
+				var eff_dx := cand_x - base_pos.x
+				var eff_dy := cand_y - base_pos.y
+				var pen := absf(eff_dx) * 0.45 + absf(eff_dy) * 0.75
+
+				for fg in face_guards:
+					var fg_r: Rect2 = fg["rect"]
+					if cand_r.intersects(fg_r):
+						var inter := cand_r.intersection(fg_r)
+						var w_mult := 1.4 if String(fg["cid"]) == act.char_id else 4.5
+						pen += (4000.0 + inter.size.x * inter.size.y * 2.0) * w_mult
+
+				for obs_r in ui_obstacles:
+					if cand_r.intersects(obs_r):
+						var o_inter := cand_r.intersection(obs_r)
+						pen += 12000.0 + o_inter.size.x * o_inter.size.y * 6.0
+
+				for pb in placed_bubbles:
+					var grow_pb := pb.grow(4.0)
+					if cand_r.intersects(grow_pb):
+						var b_inter := cand_r.intersection(grow_pb)
+						pen += 1000000.0 + b_inter.size.x * b_inter.size.y * 50.0
+
+				if pen < best_pen:
+					best_pen = pen
+					best_shift = Vector2(eff_dx, eff_dy)
+
+		var st_d: Dictionary = _anim_states.get(act.char_id, {"pop": 1.0, "shift": best_shift, "has_shift": false})
+		var smooth_shift := best_shift
+		if bool(st_d.get("has_shift", false)):
+			var prev_shift: Vector2 = st_d.get("shift", best_shift)
+			smooth_shift = prev_shift.lerp(best_shift, 1.0 - exp(-18.0 * _last_delta))
+			if smooth_shift.distance_to(best_shift) < 1.25:
+				smooth_shift = best_shift
+		st_d["shift"] = smooth_shift
+		st_d["has_shift"] = true
+		_anim_states[act.char_id] = st_d
+
+		var final_pos := Vector2(
+			clampf(roundf(base_pos.x + smooth_shift.x), side_margin, maxf(side_margin, win_sz.x - box_w - side_margin)),
+			clampf(roundf(base_pos.y + smooth_shift.y), top_safe_y, maxf(top_safe_y, bot_safe_y - box_h - tail_pad_h))
+		)
+		var final_rect := Rect2(final_pos, Vector2(box_w, box_h))
+		var full_bubble_rect := Rect2(final_pos, Vector2(box_w, box_h + tail_pad_h))
+		placed_bubbles.append(full_bubble_rect)
+		last_placed_rects.append(full_bubble_rect)
+		last_placed_by_char[act.char_id] = full_bubble_rect
+
+		if final_rect.end.y > anchor_sp.y - 4.0:
+			if final_rect.position.x >= anchor_sp.x + 8.0:
+				side_tail_dir = -1
+			elif final_rect.end.x <= anchor_sp.x - 8.0:
+				side_tail_dir = 1
+
+		if is_wish_bubble:
+			# Stage 8 soft stepped cloud thought-bubble with 2 detached thought dots & integer +-1px bob
+			var w_alpha := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)
+			var bob_y := roundf(sin(float(Time.get_ticks_msec()) * 0.0026 + float(absi(act.char_id.hash()) % 17)) * 1.0)
+			var wrx := roundf(final_rect.position.x)
+			var wry := roundf(final_rect.position.y + bob_y)
+			var wrw := final_rect.size.x
+			var wrh := final_rect.size.y
+			var is_warm_wish: bool = (wish_icon_id in ["lamp", "soup", "fire"])
+			var bc_raw: Color = Color("#7A5A43") if is_warm_wish else Color("#5A6858")
+			var cu_raw: Color = Color("#F4E7D4") if is_warm_wish else Color("#E4EFE2")
+			var border_c := Color(bc_raw.r, bc_raw.g, bc_raw.b, w_alpha)
+			var cushion_c := Color(cu_raw.r, cu_raw.g, cu_raw.b, w_alpha)
+			var fill_c := Color(M.COL_SCREEN.r, M.COL_SCREEN.g, M.COL_SCREEN.b, w_alpha)
+			var drop_c := Color(0.29, 0.27, 0.23, 0.16 * w_alpha)
+
+			draw_rect(Rect2(wrx + 4, wry + 3, wrw - 8, wrh), drop_c, true)
+			draw_rect(Rect2(wrx + 6, wry - 2, wrw - 12, wrh + 4), border_c, true)
+			draw_rect(Rect2(wrx + 2, wry, wrw - 4, wrh), border_c, true)
+			draw_rect(Rect2(wrx, wry + 4, wrw, wrh - 8), border_c, true)
+			draw_rect(Rect2(wrx - 2, wry + 7, wrw + 4, wrh - 14), border_c, true)
+
+			draw_rect(Rect2(wrx + 6, wry, wrw - 12, wrh), fill_c, true)
+			draw_rect(Rect2(wrx + 2, wry + 2, wrw - 4, wrh - 4), fill_c, true)
+			draw_rect(Rect2(wrx, wry + 7, wrw, wrh - 14), fill_c, true)
+			draw_rect(Rect2(wrx + 4, wry + wrh - 4, wrw - 8, 2), cushion_c, true)
+
+			if side_tail_dir == -1:
+				var mid_y := roundf(wry + wrh * 0.5)
+				draw_rect(Rect2(wrx - 7, mid_y, 4, 4), border_c, true)
+				draw_rect(Rect2(wrx - 6, mid_y + 1, 2, 2), fill_c, true)
+				draw_rect(Rect2(wrx - 11, mid_y + 3, 2, 2), border_c, true)
+			elif side_tail_dir == 1:
+				var r_ex := wrx + wrw
+				var mid_y2 := roundf(wry + wrh * 0.5)
+				draw_rect(Rect2(r_ex + 3, mid_y2, 4, 4), border_c, true)
+				draw_rect(Rect2(r_ex + 4, mid_y2 + 1, 2, 2), fill_c, true)
+				draw_rect(Rect2(r_ex + 9, mid_y2 + 3, 2, 2), border_c, true)
+			else:
+				var d_tx := roundf(clampf(anchor_sp.x, wrx + 8.0, wrx + wrw - 8.0))
+				var d_sign := 1.0 if (d_tx > anchor_sp.x) else -1.0
+				draw_rect(Rect2(d_tx - 2, wry + wrh + 3, 4, 4), border_c, true)
+				draw_rect(Rect2(d_tx - 1, wry + wrh + 4, 2, 2), fill_c, true)
+				draw_rect(Rect2(d_tx - 1 - 4 * d_sign, wry + wrh + 8, 2, 2), border_c, true)
+
+			var w_ic_tex := _resolve_icon_texture(em_icon, Color(em_col.r, em_col.g, em_col.b, w_alpha))
+			if w_ic_tex != null:
+				draw_texture(w_ic_tex, Vector2(roundf(wrx + (wrw - 12.0) * 0.5), roundf(wry + (wrh - 12.0) * 0.5)))
+			continue
+
+		# 140ms ease-out-back pop-in (settles to exact integer 1.0x pixels!)
+		var raw_t := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)
+		var alpha := clampf(raw_t * 1.35, 0.0, 1.0)
+		var s_back := 1.0
+		if raw_t < 1.0:
+			var c1 := 1.55
+			var c3 := c1 + 1.0
+			var tm1 := raw_t - 1.0
+			s_back = clampf(1.0 + c3 * tm1 * tm1 * tm1 + c1 * tm1 * tm1, 0.72, 1.05)
+
+		var tail_tip_x := clampf(roundf(anchor_sp.x), final_rect.position.x + 11.0, final_rect.end.x - 11.0)
+		var pivot := Vector2(tail_tip_x, final_rect.end.y + 6.0)
+		if side_tail_dir == -1:
+			pivot = Vector2(final_rect.position.x - 5.0, clampf(roundf(anchor_sp.y), final_rect.position.y + 8.0, final_rect.end.y - 8.0))
+		elif side_tail_dir == 1:
+			pivot = Vector2(final_rect.end.x + 5.0, clampf(roundf(anchor_sp.y), final_rect.position.y + 8.0, final_rect.end.y - 8.0))
+		if raw_t < 1.0:
+			draw_set_transform(pivot, 0.0, Vector2(s_back, s_back))
+		else:
+			draw_set_transform(pivot, 0.0, Vector2.ONE)
+
+		var rx := roundf(final_rect.position.x - pivot.x)
+		var ry := roundf(final_rect.position.y - pivot.y)
+		var rw := final_rect.size.x
+		var rh := final_rect.size.y
+		var ink := Color(M.COL_LINE.r, M.COL_LINE.g, M.COL_LINE.b, alpha)
+		var bg := Color(fill_col.r, fill_col.g, fill_col.b, alpha)
+		var hi := Color(M.COL_KEY_HI.r, M.COL_KEY_HI.g, M.COL_KEY_HI.b, 0.92 * alpha)
+		var bev := Color(M.COL_LO.r, M.COL_LO.g, M.COL_LO.b, 0.55 * alpha)
+		var drop := Color(0.29, 0.27, 0.23, 0.20 * alpha)
+
+		# Rounded Millennium stepped-corner bubble frame + soft warm offset drop shadow
+		draw_rect(Rect2(rx + 4, ry + 3, rw - 8, rh), drop, true)
+		draw_rect(Rect2(rx + 2, ry + 2, rw - 4, rh), drop, true)
+		draw_rect(Rect2(rx + 4, ry, rw - 8, rh), ink, true)
+		draw_rect(Rect2(rx + 2, ry + 2, rw - 4, rh - 4), ink, true)
+		draw_rect(Rect2(rx, ry + 4, rw, rh - 8), ink, true)
+		draw_rect(Rect2(rx + 4, ry + 2, rw - 8, rh - 4), bg, true)
+		draw_rect(Rect2(rx + 2, ry + 4, rw - 4, rh - 8), bg, true)
+		draw_rect(Rect2(rx + 6, ry + 2, rw - 12, 2), hi, true)
+		draw_rect(Rect2(rx + 6, ry + rh - 4, rw - 12, 2), bev, true)
+
+		# Stepped pixel pointer tail (bottom or side-mounted near top safe edge)
+		if side_tail_dir == -1:
+			var lx := rx
+			draw_rect(Rect2(lx, -5, 2, 10), bg, true)
+			draw_rect(Rect2(lx - 2, -5, 2, 10), ink, true)
+			draw_rect(Rect2(lx - 2, -3, 2, 6), bg, true)
+			draw_rect(Rect2(lx - 4, -3, 2, 6), ink, true)
+			draw_rect(Rect2(lx - 4, -1, 2, 2), bg, true)
+			draw_rect(Rect2(lx - 6, -1, 2, 2), ink, true)
+		elif side_tail_dir == 1:
+			var r_edge := rx + rw
+			draw_rect(Rect2(r_edge - 2, -5, 2, 10), bg, true)
+			draw_rect(Rect2(r_edge, -5, 2, 10), ink, true)
+			draw_rect(Rect2(r_edge, -3, 2, 6), bg, true)
+			draw_rect(Rect2(r_edge + 2, -3, 2, 6), ink, true)
+			draw_rect(Rect2(r_edge + 2, -1, 2, 2), bg, true)
+			draw_rect(Rect2(r_edge + 4, -1, 2, 2), ink, true)
+		else:
+			var tx := 0.0
+			var ty := ry + rh
+			draw_rect(Rect2(tx - 5, ty - 2, 10, 2), bg, true)
+			draw_rect(Rect2(tx - 5, ty, 10, 2), ink, true)
+			draw_rect(Rect2(tx - 3, ty, 6, 2), bg, true)
+			draw_rect(Rect2(tx - 3, ty + 2, 6, 2), ink, true)
+			draw_rect(Rect2(tx - 1, ty + 2, 2, 2), bg, true)
+			draw_rect(Rect2(tx - 1, ty + 4, 2, 2), ink, true)
+
+		if is_bang_badge:
+			var bang_col := Color(Color("#C95B4B").r, Color("#C95B4B").g, Color("#C95B4B").b, alpha)
+			var bx0 := roundf(rx + rw * 0.5 - 2.0)
+			var by0 := roundf(ry + 5.0)
+			draw_rect(Rect2(bx0, by0, 4.0, 9.0), bang_col, true)
+			draw_rect(Rect2(bx0, by0 + 11.0, 4.0, 4.0), bang_col, true)
+		else:
+			var content_x := rx + pad_x
+			if has_icon:
+				var ic_tex := _resolve_icon_texture(em_icon, Color(em_col.r, em_col.g, em_col.b, alpha))
+				if ic_tex != null:
+					var ic_x := roundf(rx + (rw - 12.0) * 0.5) if lines.is_empty() else roundf(content_x)
+					draw_texture(ic_tex, Vector2(ic_x, roundf(ry + (rh - 12.0) * 0.5)))
+				content_x += icon_span
+
+			var text_col := Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, alpha)
+			var asc := font.get_ascent(fsize)
+			for li in range(lines.size()):
+				var ly := roundf(ry + pad_y + float(li) * line_h + asc - 1.0)
+				draw_string(font, Vector2(roundf(content_x), ly), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, text_col)
+
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

@@ -276,7 +276,7 @@ func _gui_input(event: InputEvent) -> void:
 		for c in _cell_rects:
 			if (c["rect"] as Rect2).has_point(mp):
 				_selected_id = String(c["id"])
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw()
 				accept_event()
 				return

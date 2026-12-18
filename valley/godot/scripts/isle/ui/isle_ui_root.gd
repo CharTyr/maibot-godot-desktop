@@ -6,6 +6,7 @@ class_name IsleUiRoot
 ## and silent keyboard shortcuts (zero on-screen keycap clutter).
 
 const IsleHudScript = preload("res://scripts/isle/ui/isle_hud.gd")
+const IsleWorldBubbleOverlayScript = preload("res://scripts/isle/ui/isle_world_bubble_overlay.gd")
 const IsleDialogueBoxScript = preload("res://scripts/isle/ui/isle_dialogue_box.gd")
 const IslePocketModalScript = preload("res://scripts/isle/ui/isle_pocket_modal.gd")
 const IsleNookPhoneScript = preload("res://scripts/isle/ui/isle_nook_phone.gd")
@@ -156,6 +157,7 @@ signal outdoor_stow_requested(pid: String)
 signal settings_quality_changed(mode_id: String)
 
 var hud: IsleHudScript
+var world_bubble_overlay: IsleWorldBubbleOverlayScript
 var context_menu: IsleContextMenuScript
 var decor_ui: IsleInteriorDecorUiScript
 var dialogue: IsleDialogueBoxScript
@@ -183,6 +185,9 @@ var tailor_modal: IsleTailorModalScript
 var design_modal: IsleDesignModalScript
 var visitor_modal: IsleVisitorModalScript
 var concert_modal: IsleConcertModalScript
+var room_wipe_rect: ColorRect
+var _room_wipe_tw: Tween = null
+var _room_wipe_active: bool = false
 var terraforming_bar: IsleTerraformingBarScript
 var cafe_modal: IsleCafeModalScript
 var event_modal: IsleEventModalScript
@@ -209,7 +214,7 @@ func _sync_viewport_sizes() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_last_vp_size = vs
-	for c in [hud, terraforming_bar, context_menu, decor_ui, outdoor_decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, photo_album_modal, settings_modal, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal, event_modal]:
+	for c in [world_bubble_overlay, hud, terraforming_bar, context_menu, decor_ui, outdoor_decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, photo_album_modal, settings_modal, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal, event_modal, room_wipe_rect]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -230,6 +235,10 @@ func _ensure_built() -> void:
 	if hud != null:
 		return
 	layer = 20
+
+	world_bubble_overlay = IsleWorldBubbleOverlayScript.new()
+	world_bubble_overlay.name = "IsleWorldBubbleOverlay"
+	add_child(world_bubble_overlay)
 
 	hud = IsleHudScript.new()
 	hud.name = "IsleHud"
@@ -372,6 +381,14 @@ func _ensure_built() -> void:
 	character_studio = ValleyCharacterStudioScript.new()
 	character_studio.name = "IsleCharacterStudio"
 	add_child(character_studio)
+
+	room_wipe_rect = ColorRect.new()
+	room_wipe_rect.name = "IsleRoomWipeRect"
+	room_wipe_rect.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.0)
+	room_wipe_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	room_wipe_rect.visible = false
+	add_child(room_wipe_rect)
 
 	_sync_viewport_sizes()
 	if get_viewport() != null:
@@ -1086,6 +1103,49 @@ func refresh_all_views() -> void:
 		terraforming_bar.queue_redraw()
 
 
+func run_room_transition(swap_cb: Callable) -> void:
+	## Authentic 90ms warm-ink fade-in -> swap -> 150ms fade-out (synchronous & zero-frame in headless/tests).
+	if not swap_cb.is_valid():
+		return
+	if room_wipe_rect == null or DisplayServer.get_name() == "headless" or not is_inside_tree():
+		swap_cb.call()
+		return
+	if _room_wipe_active:
+		swap_cb.call()
+		return
+	_room_wipe_active = true
+	if is_instance_valid(_room_wipe_tw):
+		_room_wipe_tw.kill()
+	room_wipe_rect.visible = true
+	room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.0)
+	_room_wipe_tw = create_tween()
+	_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.90, 0.09).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_room_wipe_tw.tween_callback(func() -> void:
+		if swap_cb.is_valid():
+			swap_cb.call()
+	)
+	_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.0, 0.15).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN)
+	_room_wipe_tw.tween_callback(func() -> void:
+		room_wipe_rect.visible = false
+		_room_wipe_active = false
+	)
+
+
+func pulse_room_reveal() -> void:
+	## Soft warm-ink reveal veil for direct synchronous interior entries/exits in live GUI mode.
+	if room_wipe_rect == null or DisplayServer.get_name() == "headless" or not is_inside_tree() or _room_wipe_active:
+		return
+	if is_instance_valid(_room_wipe_tw):
+		_room_wipe_tw.kill()
+	room_wipe_rect.visible = true
+	room_wipe_rect.color = Color(0.18, 0.14, 0.12, 0.88)
+	_room_wipe_tw = create_tween()
+	_room_wipe_tw.tween_property(room_wipe_rect, "color:a", 0.0, 0.17).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
+	_room_wipe_tw.tween_callback(func() -> void:
+		room_wipe_rect.visible = false
+	)
+
+
 func _sync_hud_modal_flags() -> void:
 	hud.modal_blocking = is_any_modal_open()
 	hud.dialogue_open = dialogue.is_open
@@ -1100,41 +1160,52 @@ func _unhandled_input(event: InputEvent) -> void:
 	var ke := event as InputEventKey
 	if not ke.pressed or ke.echo:
 		return
+	var focus_ctrl := get_viewport().gui_get_focus_owner() if get_viewport() != null else null
+	if focus_ctrl is LineEdit or focus_ctrl is TextEdit:
+		return
 	if onboarding_ui.visible or dialogue.is_open or (character_studio != null and character_studio.visible):
 		if ke.keycode == KEY_ESCAPE and character_studio != null and character_studio.visible:
 			close_character_studio()
 			get_viewport().set_input_as_handled()
 		return
+	var decor_blocking := decor_ui.is_open or (outdoor_decor_ui != null and outdoor_decor_ui.is_open) or camera_mode.is_open
+	if decor_blocking:
+		return
+	var any_modal := is_any_modal_open()
 	match ke.keycode:
 		KEY_ESCAPE:
-			if is_any_modal_open():
+			if any_modal:
 				close_all_modals()
+				ValleyPocketUiTheme.play_sfx("close", self)
 				get_viewport().set_input_as_handled()
 		KEY_TAB, KEY_I:
-			if outdoor_decor_ui == null or not outdoor_decor_ui.is_open:
+			if not any_modal or pocket_modal.is_open:
 				toggle_pockets()
 				get_viewport().set_input_as_handled()
 		KEY_P:
-			if (outdoor_decor_ui == null or not outdoor_decor_ui.is_open) and (hud.onboarding == null or hud.onboarding.phone_unlocked):
+			if (not any_modal or nook_phone.is_open) and (hud.onboarding == null or hud.onboarding.phone_unlocked):
 				toggle_phone()
 				get_viewport().set_input_as_handled()
 		KEY_M:
-			if (outdoor_decor_ui == null or not outdoor_decor_ui.is_open) and (hud.onboarding == null or hud.onboarding.phone_unlocked):
-				open_map()
+			if (not any_modal or map_modal.is_open) and (hud.onboarding == null or hud.onboarding.phone_unlocked):
+				if map_modal.is_open:
+					map_modal.close_modal()
+				else:
+					open_map()
 				get_viewport().set_input_as_handled()
 		KEY_T, KEY_R:
-			if not decor_ui.is_open and (outdoor_decor_ui == null or not outdoor_decor_ui.is_open):
+			if not any_modal or tool_ring_ui.is_open:
 				toggle_tool_ring()
 				get_viewport().set_input_as_handled()
 		KEY_Z:
-			if not decor_ui.is_open and (outdoor_decor_ui == null or not outdoor_decor_ui.is_open):
+			if not any_modal or reactions_ui.is_open:
 				toggle_reactions()
 				get_viewport().set_input_as_handled()
 		KEY_H:
-			if hud.in_interior and hud.interior_editable and not is_any_modal_open():
+			if hud.in_interior and hud.interior_editable and not any_modal:
 				open_decor_mode()
 				get_viewport().set_input_as_handled()
 		KEY_F, KEY_SPACE:
-			if not is_any_modal_open():
+			if not any_modal:
 				interact_requested.emit()
 				get_viewport().set_input_as_handled()

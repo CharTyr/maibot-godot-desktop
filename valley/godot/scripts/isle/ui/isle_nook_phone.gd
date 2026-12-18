@@ -174,7 +174,7 @@ func _move_cursor(dx: int, dy: int) -> void:
 		cand = APPS.size() - 1
 	_focus_idx = clampi(cand, 0, APPS.size() - 1)
 	_hover_idx = -1
-	ValleyPocketUiTheme.play_sfx("hover", self)
+	ValleyPocketUiTheme.play_sfx("press", self)
 	queue_redraw()
 
 
@@ -284,7 +284,10 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if _pill_mute_rect.has_point(mb.position):
 			ValleyPocketUiTheme.sfx_muted = not ValleyPocketUiTheme.sfx_muted
-			ValleyPocketUiTheme.apply_bus_volume_levels(ValleyPocketUiTheme.ambience_volume_level, "off" if ValleyPocketUiTheme.sfx_muted else "soft")
+			var restore_sfx := ValleyPocketUiTheme.sfx_volume_level if (not ValleyPocketUiTheme.sfx_volume_level.is_empty() and ValleyPocketUiTheme.sfx_volume_level != "off") else "soft"
+			ValleyPocketUiTheme.apply_bus_volume_levels(ValleyPocketUiTheme.ambience_volume_level, "off" if ValleyPocketUiTheme.sfx_muted else restore_sfx)
+			if not ValleyPocketUiTheme.sfx_muted:
+				ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 			accept_event()
 			return

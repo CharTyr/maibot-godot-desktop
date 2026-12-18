@@ -356,7 +356,7 @@ func _begin_place_from_entry(entry: Dictionary) -> void:
 	_auto_align_wall_yaw()
 	_revalidate_candidate()
 	_sync_ghost_transform()
-	ValleyPocketUiTheme.play_sfx("hover", self)
+	ValleyPocketUiTheme.play_sfx("press", self)
 
 
 func _begin_move_existing(uid: String) -> void:
@@ -374,7 +374,7 @@ func _begin_move_existing(uid: String) -> void:
 			_cand_rot = int(it.get("rot", 0))
 			_revalidate_candidate()
 			_sync_ghost_transform()
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("press", self)
 			return
 
 
@@ -835,24 +835,33 @@ func _gui_input(event: InputEvent) -> void:
 			if _shelf_rect.has_point(mp):
 				_shelf_page = maxi(0, _shelf_page - 1); queue_redraw(); accept_event(); return
 			if _mode != "none":
-				_cand_rot = posmod(_cand_rot + 90, 360)
-				_revalidate_candidate(); _sync_ghost_transform()
-				ValleyPocketUiTheme.play_sfx("tab", self)
+				if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
+					_cand_rot = posmod(_cand_rot + 90, 360)
+					_revalidate_candidate(); _sync_ghost_transform()
+					ValleyPocketUiTheme.play_sfx("tab", self)
+				else:
+					ValleyPocketUiTheme.play_sfx("cancel", self)
 				queue_redraw(); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			if _shelf_rect.has_point(mp):
 				_shelf_page += 1; queue_redraw(); accept_event(); return
 			if _mode != "none":
-				_cand_rot = posmod(_cand_rot - 90, 360)
-				_revalidate_candidate(); _sync_ghost_transform()
-				ValleyPocketUiTheme.play_sfx("tab", self)
+				if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
+					_cand_rot = posmod(_cand_rot - 90, 360)
+					_revalidate_candidate(); _sync_ghost_transform()
+					ValleyPocketUiTheme.play_sfx("tab", self)
+				else:
+					ValleyPocketUiTheme.play_sfx("cancel", self)
 				queue_redraw(); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _mode != "none":
-				_cand_rot = posmod(_cand_rot + 90, 360)
-				_revalidate_candidate()
-				_sync_ghost_transform()
-				ValleyPocketUiTheme.play_sfx("tab", self)
+				if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
+					_cand_rot = posmod(_cand_rot + 90, 360)
+					_revalidate_candidate()
+					_sync_ghost_transform()
+					ValleyPocketUiTheme.play_sfx("tab", self)
+				else:
+					ValleyPocketUiTheme.play_sfx("cancel", self)
 				queue_redraw()
 				accept_event()
 			return
@@ -900,9 +909,13 @@ func _gui_input(event: InputEvent) -> void:
 			if _cap_place_r.has_point(mp):
 				_commit_place_or_move()
 			elif _cap_rot_r.has_point(mp):
-				_cand_rot = posmod(_cand_rot + 90, 360)
-				_revalidate_candidate(); _sync_ghost_transform()
-				ValleyPocketUiTheme.play_sfx("tab", self); queue_redraw()
+				if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
+					_cand_rot = posmod(_cand_rot + 90, 360)
+					_revalidate_candidate(); _sync_ghost_transform()
+					ValleyPocketUiTheme.play_sfx("tab", self)
+				else:
+					ValleyPocketUiTheme.play_sfx("cancel", self)
+				queue_redraw()
 			elif _cap_stow_r.has_point(mp):
 				_commit_stow()
 			accept_event(); return
@@ -968,9 +981,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 			KEY_R:
 				if _mode != "none":
-					_cand_rot = posmod(_cand_rot + 90, 360)
-					_revalidate_candidate(); _sync_ghost_transform()
-					ValleyPocketUiTheme.play_sfx("tab", self); queue_redraw()
+					if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
+						_cand_rot = posmod(_cand_rot + 90, 360)
+						_revalidate_candidate(); _sync_ghost_transform()
+						ValleyPocketUiTheme.play_sfx("tab", self)
+					else:
+						ValleyPocketUiTheme.play_sfx("cancel", self)
+					queue_redraw()
 					get_viewport().set_input_as_handled()
 			KEY_X, KEY_BACKSPACE:
 				if _mode != "none":

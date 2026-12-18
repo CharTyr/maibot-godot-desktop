@@ -226,6 +226,8 @@ static func instantiate_catalog_block(
 			inst = packed.instantiate() as Node3D
 	if inst != null and not is_ugc:
 		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, glass_mode, remap, false, false)
+		inst.set_meta("_mv_glass_mode", glass_mode)
+		inst.set_meta("_mv_remap", remap.duplicate(true))
 	return inst
 
 

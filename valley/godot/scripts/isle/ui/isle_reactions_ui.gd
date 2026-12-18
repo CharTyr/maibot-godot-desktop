@@ -216,12 +216,12 @@ func _gui_input(event: InputEvent) -> void:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			prev_page()
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			next_page()
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event()
 			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -238,12 +238,12 @@ func _gui_input(event: InputEvent) -> void:
 			return
 		if _prev_rect.size.x > 0.0 and _prev_rect.has_point(mp):
 			prev_page()
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event()
 			return
 		if _next_rect.size.x > 0.0 and _next_rect.has_point(mp):
 			next_page()
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event()
 			return
 		if _cta_rect.has_point(mp) and not eq.is_empty():

@@ -88,6 +88,8 @@ func _default_room_dict(room_id: String) -> Dictionary:
 		"wallpaper": "warm_plaster",
 		"flooring": "oak_plank",
 		"window_curtains": {},
+		"lamp_states": {},
+		"hearth_states": {},
 		"items": [],
 	}
 
@@ -110,6 +112,46 @@ func is_window_curtain_closed(room_id: String, win_idx: int) -> bool:
 	if wc is Dictionary:
 		return bool((wc as Dictionary).get(str(win_idx), false))
 	return false
+
+
+func set_lamp_state(room_id: String, uid: String, is_on: bool) -> void:
+	if not rooms.has(room_id) or uid.is_empty():
+		return
+	var rd := rooms[room_id] as Dictionary
+	var ls: Dictionary = (rd.get("lamp_states", {}) as Dictionary).duplicate(true)
+	ls[uid] = is_on
+	rd["lamp_states"] = ls
+	rooms[room_id] = rd
+
+
+func get_lamp_state(room_id: String, uid: String, default_on: bool = true) -> bool:
+	if not rooms.has(room_id) or uid.is_empty():
+		return default_on
+	var rd := rooms[room_id] as Dictionary
+	var ls: Variant = rd.get("lamp_states", {})
+	if ls is Dictionary and (ls as Dictionary).has(uid):
+		return bool((ls as Dictionary)[uid])
+	return default_on
+
+
+func set_hearth_state(room_id: String, uid: String, is_lit: bool) -> void:
+	if not rooms.has(room_id) or uid.is_empty():
+		return
+	var rd := rooms[room_id] as Dictionary
+	var hs: Dictionary = (rd.get("hearth_states", {}) as Dictionary).duplicate(true)
+	hs[uid] = is_lit
+	rd["hearth_states"] = hs
+	rooms[room_id] = rd
+
+
+func get_hearth_state(room_id: String, uid: String, default_lit: bool = true) -> bool:
+	if not rooms.has(room_id) or uid.is_empty():
+		return default_lit
+	var rd := rooms[room_id] as Dictionary
+	var hs: Variant = rd.get("hearth_states", {})
+	if hs is Dictionary and (hs as Dictionary).has(uid):
+		return bool((hs as Dictionary)[uid])
+	return default_lit
 
 
 func get_storage_capacity() -> int:
@@ -802,6 +844,18 @@ func from_dict(d: Dictionary) -> void:
 				for wk in (wc_in as Dictionary).keys():
 					wc_out[String(wk)] = bool((wc_in as Dictionary)[wk])
 			rd_out["window_curtains"] = wc_out
+			var ls_in: Variant = rd_in.get("lamp_states", {})
+			var ls_out: Dictionary = {}
+			if ls_in is Dictionary:
+				for lk in (ls_in as Dictionary).keys():
+					ls_out[String(lk)] = bool((ls_in as Dictionary)[lk])
+			rd_out["lamp_states"] = ls_out
+			var hs_in: Variant = rd_in.get("hearth_states", {})
+			var hs_out: Dictionary = {}
+			if hs_in is Dictionary:
+				for hk in (hs_in as Dictionary).keys():
+					hs_out[String(hk)] = bool((hs_in as Dictionary)[hk])
+			rd_out["hearth_states"] = hs_out
 			var out_items: Array = []
 			var in_items: Array = rd_in.get("items", []) as Array
 			var mask_info: Dictionary = IsleInteriorSpecsScript.build_mask_info(get_room_spec(rid)) if ver < 2 else {}

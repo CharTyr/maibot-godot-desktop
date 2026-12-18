@@ -31,6 +31,8 @@ var gust_wait := 0.0
 var call_player := AudioStreamPlayer.new()
 var room_player := AudioStreamPlayer.new()
 var pink_bed_player := AudioStreamPlayer.new()
+var ocean_player := AudioStreamPlayer.new()
+var cicada_player := AudioStreamPlayer.new()
 var _call_fading_out := false
 var outdoor_rain_held := false
 var call_bank := {}
@@ -54,8 +56,10 @@ var roof_hold := 0.0
 var clock := 0.0
 var water := PackedVector3Array()
 var falls := PackedVector3Array()
+var coast := PackedVector3Array()
 var timer := 0.0
 var water_gain := 0.0
+var coast_gain := 0.0
 var notice: Label
 var remaining := 0.0
 
@@ -83,6 +87,10 @@ func _exit_tree() -> void:
 		room_player.stop()
 	if is_instance_valid(pink_bed_player):
 		pink_bed_player.stop()
+	if is_instance_valid(ocean_player):
+		ocean_player.stop()
+	if is_instance_valid(cicada_player):
+		cicada_player.stop()
 	for p_v in players.values():
 		if is_instance_valid(p_v):
 			(p_v as AudioStreamPlayer).stop()
@@ -151,6 +159,113 @@ static func _build_velvet_pink_loop(warm_brown: bool, seed_val: int) -> AudioStr
 	return wav
 
 
+static func _build_ocean_surf_loop(seed_val: int) -> AudioStreamWAV:
+	## Seamless 6.0s stereo ocean surf wash: gentle low-passed breaking swell + silky receding foam.
+	var sr: int = 22050
+	var dur: float = 6.0
+	var n: int = int(float(sr) * dur)
+	var xfade: int = int(float(sr) * 0.50)
+	var total_n: int = n + xfade
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+	var ch_l := PackedFloat32Array()
+	var ch_r := PackedFloat32Array()
+	ch_l.resize(total_n)
+	ch_r.resize(total_n)
+	for ci in range(2):
+		var b0 := 0.0; var b1 := 0.0; var b2 := 0.0
+		var lp_deep := 0.0
+		var lp_foam := 0.0
+		var buf: PackedFloat32Array = ch_l if ci == 0 else ch_r
+		var ph_off := 0.35 * float(ci)
+		for i in range(total_n):
+			var t := float(i) / float(sr)
+			var w := rng.randf_range(-1.0, 1.0)
+			b0 = 0.997 * b0 + w * 0.06
+			b1 = 0.985 * b1 + w * 0.10
+			b2 = 0.945 * b2 + w * 0.18
+			var pink := (b0 + b1 + b2 + w * 0.22) * 0.24
+			# Two overlapping wave swells per 6s cycle (loop-aligned integer frequencies 1/6 & 2/6 Hz)
+			var swell := 0.52 + 0.48 * sin(TAU * (t / dur) + ph_off)
+			var crest := pow(maxf(0.0, sin(TAU * (t / dur) - 0.55 + ph_off)), 2.2)
+			lp_deep = lp_deep + 0.045 * (pink - lp_deep)
+			lp_foam = lp_foam + (0.14 + 0.16 * crest) * (pink - lp_foam)
+			buf[i] = (lp_deep * (0.68 + 0.55 * swell) + lp_foam * (0.20 + 0.65 * crest)) * 0.95
+	var pcm := PackedByteArray()
+	pcm.resize(n * 4)
+	for i in range(n):
+		var sl: float = ch_l[i]
+		var sr_s: float = ch_r[i]
+		if i < xfade:
+			var u: float = float(i) / float(xfade)
+			var w_in: float = sin(u * PI * 0.5)
+			var w_out: float = cos(u * PI * 0.5)
+			sl = sl * w_in + ch_l[n + i] * w_out
+			sr_s = sr_s * w_in + ch_r[n + i] * w_out
+		var mid: float = (sl + sr_s) * 0.5
+		var side: float = (sl - sr_s) * 0.36
+		var fl: float = clampf(mid + side, -0.85, 0.85)
+		var fr: float = clampf(mid - side, -0.85, 0.85)
+		var ql: int = clampi(int(roundf(fl * 32767.0)), -32767, 32767) & 0xFFFF
+		var qr: int = clampi(int(roundf(fr * 32767.0)), -32767, 32767) & 0xFFFF
+		pcm[i * 4] = ql & 0xFF
+		pcm[i * 4 + 1] = (ql >> 8) & 0xFF
+		pcm[i * 4 + 2] = qr & 0xFF
+		pcm[i * 4 + 3] = (qr >> 8) & 0xFF
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = sr
+	wav.stereo = true
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = n
+	wav.data = pcm
+	return wav
+
+
+static func _build_summer_cicada_loop(seed_val: int) -> AudioStreamWAV:
+	## Seamless 4.0s gentle summer cicada shimmer (soft warm band-limited chorus, zero harsh buzz).
+	var sr: int = 22050
+	var dur: float = 4.0
+	var n: int = int(float(sr) * dur)
+	var rng := RandomNumberGenerator.new()
+	rng.seed = seed_val
+	var pcm := PackedByteArray()
+	pcm.resize(n * 4)
+	var lp_l := 0.0
+	var hp_l := 0.0
+	var lp_r := 0.0
+	var hp_r := 0.0
+	for i in range(n):
+		var t := float(i) / float(sr)
+		# Gentle breathing chorus wave aligned to 4s loop (0.25 Hz & 0.5 Hz) + rapid insect wing pulse (~16 Hz)
+		var env_l := (0.55 + 0.45 * sin(TAU * (t / dur))) * (0.76 + 0.24 * sin(TAU * 16.0 * t))
+		var env_r := (0.55 + 0.45 * sin(TAU * (t / dur) + 1.4)) * (0.76 + 0.24 * sin(TAU * 15.5 * t + 0.6))
+		var carrier_l := sin(TAU * 3650.0 * t) * 0.35 + sin(TAU * 4280.0 * t) * 0.28 + rng.randf_range(-0.35, 0.35)
+		var carrier_r := sin(TAU * 3820.0 * t) * 0.35 + sin(TAU * 4410.0 * t) * 0.26 + rng.randf_range(-0.35, 0.35)
+		lp_l += 0.42 * (carrier_l - lp_l)
+		hp_l += 0.18 * (lp_l - hp_l)
+		var bp_l := (lp_l - hp_l) * env_l * 0.42
+		lp_r += 0.42 * (carrier_r - lp_r)
+		hp_r += 0.18 * (lp_r - hp_r)
+		var bp_r := (lp_r - hp_r) * env_r * 0.42
+		var ql: int = clampi(int(roundf(clampf(bp_l, -0.75, 0.75) * 32767.0)), -32767, 32767) & 0xFFFF
+		var qr: int = clampi(int(roundf(clampf(bp_r, -0.75, 0.75) * 32767.0)), -32767, 32767) & 0xFFFF
+		pcm[i * 4] = ql & 0xFF
+		pcm[i * 4 + 1] = (ql >> 8) & 0xFF
+		pcm[i * 4 + 2] = qr & 0xFF
+		pcm[i * 4 + 3] = (qr >> 8) & 0xFF
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = sr
+	wav.stereo = true
+	wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	wav.loop_begin = 0
+	wav.loop_end = n
+	wav.data = pcm
+	return wav
+
+
 func setup(owner_game) -> void:
 	game = owner_game
 	scene = game.scene_loader
@@ -199,6 +314,22 @@ func setup(owner_game) -> void:
 	add_child(pink_bed_player)
 	if playback:
 		pink_bed_player.play(audio_rng.randf_range(0.0, 3.8))
+
+	ocean_player.name = "Ambient_OceanSurf"
+	ocean_player.bus = "Ambience"
+	ocean_player.stream = _build_ocean_surf_loop(9103)
+	ocean_player.volume_db = -100.0
+	add_child(ocean_player)
+	if playback:
+		ocean_player.play(audio_rng.randf_range(0.0, 5.5))
+
+	cicada_player.name = "Ambient_SummerCicadas"
+	cicada_player.bus = "Ambience"
+	cicada_player.stream = _build_summer_cicada_loop(9104)
+	cicada_player.volume_db = -100.0
+	add_child(cicada_player)
+	if playback:
+		cicada_player.play(audio_rng.randf_range(0.0, 3.5))
 	for kind in CALL_COUNTS:
 		var clips: Array[AudioStreamOggVorbis] = []
 		for i in CALL_COUNTS[kind]:
@@ -301,7 +432,6 @@ func apply_isle_climate(weather_id: String, season_id: String, is_indoor: bool, 
 
 	if is_indoor:
 		rain = 0.0
-		wet = 0.0
 		cover = 0.0
 		wind = 0.0
 	elif clean_w == RAIN:
@@ -311,7 +441,6 @@ func apply_isle_climate(weather_id: String, season_id: String, is_indoor: bool, 
 		wind = 0.68
 	elif clean_w == AUTUMN:
 		rain = 0.0
-		wet = 0.0
 		cover = 0.14
 		wind = 0.36
 	elif clean_w == SNOW:
@@ -321,20 +450,26 @@ func apply_isle_climate(weather_id: String, season_id: String, is_indoor: bool, 
 		wind = 0.22
 	else:
 		rain = 0.0
-		wet = 0.0
 		cover = 0.0
 		wind = 0.14
+		# Preserve gradual post-rain wetness decay & gentle early-morning dew sparkle
+		var dew_floor := 0.26 if (clean_s != "winter" and _isle_solar_h >= 5.5 and _isle_solar_h <= 8.25) else 0.0
+		wet = maxf(wet, dew_floor)
 
 	var night := _night()
+	var dusk := _dusk(night)
 	var daylight := 0.0 if is_indoor else (1.0 - night)
 	RenderingServer.global_shader_parameter_set("mv_climate", Vector4(roof if is_indoor else cover, wind, daylight, clock))
 	if game != null and game.get("weather_system") != null:
 		var ws = game.get("weather_system")
-		var air := 0.0 if is_indoor else (1.0 - 0.84 * night if clean_w == CLEAR else (rain if clean_w == RAIN else 1.0))
-		if ws.air_mat != null:
-			ws.air_mat.set_shader_parameter("intensity", air)
+		if not is_indoor:
+			var air := 1.0 - 0.84 * night if clean_w == CLEAR else (rain if clean_w == RAIN else 1.0)
+			if ws.air_mat != null:
+				ws.air_mat.set_shader_parameter("intensity", air)
+			if ws.has_method("apply_time_of_day_tint"):
+				ws.call("apply_time_of_day_tint", night, dusk)
 		if ws.ripple_mat != null:
-			ws.ripple_mat.set_shader_parameter("intensity", rain)
+			ws.ripple_mat.set_shader_parameter("intensity", 0.0 if is_indoor else rain)
 
 
 static func _coerce_vec3_array(raw: Variant) -> PackedVector3Array:
@@ -355,6 +490,7 @@ func sync_isle_spatial_anchors(anchors: Dictionary) -> void:
 	timer = 0.0
 	water = _coerce_vec3_array(anchors.get("water", PackedVector3Array()))
 	falls = _coerce_vec3_array(anchors.get("falls", PackedVector3Array()))
+	coast = _coerce_vec3_array(anchors.get("coast", PackedVector3Array()))
 	var blossoms := _coerce_vec3_array(anchors.get("blossoms", PackedVector3Array()))
 	var perches := _coerce_vec3_array(anchors.get("perches", PackedVector3Array()))
 	var bank := _coerce_vec3_array(anchors.get("bank", PackedVector3Array()))
@@ -561,16 +697,26 @@ func advance(dt: float) -> void:
 				roof = move_toward(roof, 1.0, dt / 3.0)
 			else:
 				roof = move_toward(roof, 0.0, dt / 12.0)
+		else:
+			if _isle_weather_id == RAIN:
+				wet = move_toward(wet, 1.0, dt / 8.0)
+			elif _isle_weather_id == SNOW:
+				wet = move_toward(wet, 0.0, dt / 12.0)
+			else:
+				# Gradual ~45s post-rain drying curve + morning dew unlocks wet ground sheen, sun glint & post-rain frog chorus!
+				var dew_floor := 0.26 if (_isle_season_id != "winter" and _isle_solar_h >= 5.5 and _isle_solar_h <= 8.25) else 0.0
+				wet = move_toward(wet, dew_floor, dt / 45.0)
 		var night_i := _night()
 		var daylight_i := 0.0 if _isle_is_indoor else (1.0 - night_i)
 		RenderingServer.global_shader_parameter_set("mv_climate", Vector4(roof if _isle_is_indoor else cover, wind, daylight_i, clock))
 		if game != null and game.get("weather_system") != null:
 			var ws_i = game.get("weather_system")
-			var air_i := 0.0 if _isle_is_indoor else (1.0 - 0.84 * night_i if _isle_weather_id == CLEAR else (rain if _isle_weather_id == RAIN else 1.0))
-			if ws_i.air_mat != null:
-				ws_i.air_mat.set_shader_parameter("intensity", air_i)
+			if not _isle_is_indoor:
+				var air_i := 1.0 - 0.84 * night_i if _isle_weather_id == CLEAR else (rain if _isle_weather_id == RAIN else 1.0)
+				if ws_i.air_mat != null:
+					ws_i.air_mat.set_shader_parameter("intensity", air_i)
 			if ws_i.ripple_mat != null:
-				ws_i.ripple_mat.set_shader_parameter("intensity", rain)
+				ws_i.ripple_mat.set_shader_parameter("intensity", 0.0 if _isle_is_indoor else rain)
 		var wb_open_i: bool = game != null and game.get("workbench") != null and bool(game.workbench.is_open)
 		fauna.visible = (not _isle_is_indoor) and _isle_weather_id != SNOW and not wb_open_i
 		if fauna.visible:
@@ -924,6 +1070,7 @@ func _mix(dt: float) -> void:
 	if timer <= 0.0:
 		timer = 0.24
 		water_gain = db_to_linear(WATER_TRIM_DB) * maxf(_proximity(water) * 0.36, _proximity(falls) * 0.67)
+		coast_gain = db_to_linear(-7.0) * _proximity_range(coast, 4.0, 26.0)
 	var is_in := _is_indoor_now()
 	var w_now := _weather_now()
 	var outdoors := 0.0 if is_in else 1.0
@@ -957,6 +1104,14 @@ func _mix(dt: float) -> void:
 			pink_bed_player.pitch_scale = 0.94
 			pink_target = 0.038 + gust * 0.016 + wind * 0.030
 	_gain_player(pink_bed_player, pink_target, dt, is_in)
+	# Coastal surf wash (silent inland and on lake maps with zero Ground.SEA tiles!)
+	var ocean_target: float = coast_gain * (0.32 + 0.10 * sin(clock * 0.72) + wind * 0.16) * outdoors
+	_gain_player(ocean_player, ocean_target, dt, is_in)
+	# Gentle summer daytime cicada shimmer (dry warm hours 09:30–17:45 only)
+	var cicada_h := _render_hour()
+	var cicada_w := smoothstep(9.5, 11.0, cicada_h) * (1.0 - smoothstep(16.0, 17.8, cicada_h))
+	var cicada_target: float = (0.022 * cicada_w * (1.0 - rain)) if ((not is_in) and current_season == "summer" and w_now != SNOW and rain < 0.25) else 0.0
+	_gain_player(cicada_player, cicada_target, dt, is_in or rain >= 0.25)
 	_mix_calls(dt)
 
 func _reset_call() -> void:
@@ -1026,13 +1181,17 @@ func _listener_world_pos() -> Vector3:
 	return Vector3.ZERO
 
 func _proximity(points: PackedVector3Array) -> float:
+	return _proximity_range(points, 2.5, 15.0)
+
+
+func _proximity_range(points: PackedVector3Array, near_m: float, far_m: float) -> float:
 	if points.is_empty():
 		return 0.0
 	var listener := _listener_world_pos()
-	var d := 1000.0
+	var d := 1000000.0
 	for pos in points:
 		d = minf(d, pos.distance_squared_to(listener))
-	return 1.0 - smoothstep(2.5, 15.0, sqrt(d))
+	return 1.0 - smoothstep(near_m, far_m, sqrt(d))
 
 
 func _gain(key: String, gain: float, dt: float, fast_fade: bool = false) -> void:
@@ -1207,7 +1366,8 @@ func get_status_snapshot() -> Dictionary:
 				vis_fireflies += 1
 	var fish_lanes := 0
 	if game != null and game.terrain_grid != null and game.terrain_grid.mat_water != null:
-		fish_lanes = int(game.terrain_grid.mat_water.get_shader_parameter("lane_count"))
+		var raw_lanes: Variant = game.terrain_grid.mat_water.get_shader_parameter("lane_count")
+		fish_lanes = int(raw_lanes) if raw_lanes != null else 0
 	return {
 		"ok": true,
 		"temperate": temperate() if scene != null else false,
@@ -1230,7 +1390,9 @@ func get_status_snapshot() -> Dictionary:
 		"roof_hold_s": snappedf(roof_hold, 0.01),
 		"ambience_muted": muted,
 		"water_gain": snappedf(water_gain, 0.001),
+		"coast_gain": snappedf(coast_gain, 0.001),
 		"water_cells": water.size(),
+		"coast_cells": coast.size(),
 		"waterfall_cells": falls.size(),
 		"fish_lanes": fish_lanes,
 		"fauna_visible": fauna.visible if fauna != null else false,

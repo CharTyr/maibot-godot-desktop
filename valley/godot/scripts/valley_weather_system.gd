@@ -16,6 +16,8 @@ var current_weather_id: String = "clear_pollen"
 var is_indoor: bool = false
 var current_biome_id: String = "meadow_summer"
 var terrain_grid_ref: ValleyTerrainGrid = null
+var isle_tile_map_ref: Variant = null
+var _last_isle_ripple_origin: Vector3 = Vector3(99999.0, 0.0, 99999.0)
 var cam_pitch_rad: float = -0.49
 var cam_yaw_rad: float = 0.0
 var focus_origin: Vector3 = Vector3.ZERO
@@ -74,6 +76,9 @@ func set_focus_origin(pos: Vector3) -> void:
 		ripple_mm_inst.custom_aabb = rip_box
 		if ripple_mm_inst.multimesh != null:
 			ripple_mm_inst.multimesh.custom_aabb = rip_box
+	if isle_tile_map_ref != null and not is_indoor and current_weather_id == "summer_rain":
+		if focus_origin.distance_squared_to(_last_isle_ripple_origin) >= 64.0:
+			_rebuild_ripples()
 
 
 func setup() -> void:
@@ -174,6 +179,13 @@ func _under_eaves(point: Vector2) -> bool:
 
 
 func _on_water(point: Vector2) -> bool:
+	if isle_tile_map_ref != null:
+		var ic: Vector2i = isle_tile_map_ref.world_to_cell(point.x, point.y)
+		if not bool(isle_tile_map_ref.in_bounds(ic.x, ic.y)):
+			return true
+		var g: int = int(isle_tile_map_ref.get_ground(ic.x, ic.y))
+		# IsleTileMap.Ground: SEA=0, RIVER=3, POND=4
+		return g == 0 or g == 3 or g == 4
 	if terrain_grid_ref != null and terrain_grid_ref.is_active:
 		var cell: Vector2i = terrain_grid_ref.world_to_cell(point.x, point.y)
 		return terrain_grid_ref.is_water(cell.x, cell.y)
@@ -191,10 +203,17 @@ func _rebuild_ripples() -> void:
 	if mm.instance_count != BUDGET:
 		mm.instance_count = BUDGET
 	ripple_positions.resize(BUDGET)
+	var use_isle := (isle_tile_map_ref != null)
+	if use_isle:
+		_last_isle_ripple_origin = focus_origin
 	var used := 0
 	for ri in range(BUDGET):
 		var fr := float(ri)
-		var point := Vector2(-13.2 + _hash(fr * 3.17 + 1.2) * 26.4, -6.2 + _hash(fr * 5.41 + 6.8) * 16.8)
+		var point: Vector2
+		if use_isle:
+			point = Vector2(focus_origin.x - 16.0 + _hash(fr * 3.17 + 1.2) * 32.0, focus_origin.z - 12.0 + _hash(fr * 5.41 + 6.8) * 24.0)
+		else:
+			point = Vector2(-13.2 + _hash(fr * 3.17 + 1.2) * 26.4, -6.2 + _hash(fr * 5.41 + 6.8) * 16.8)
 		var runoff := ri < mini(_roof_count, 16) * 2
 		if runoff:
 			var i := ri >> 1
@@ -204,7 +223,10 @@ func _rebuild_ripples() -> void:
 		if _under_eaves(point) or _on_water(point):
 			continue
 		var y := 1.32 if point.y < -4.05 else 0.0
-		if terrain_grid_ref != null and terrain_grid_ref.is_active:
+		if use_isle:
+			var ic: Vector2i = isle_tile_map_ref.world_to_cell(point.x, point.y)
+			y = float(isle_tile_map_ref.cell_surface_y(ic.x, ic.y))
+		elif terrain_grid_ref != null and terrain_grid_ref.is_active:
 			y = terrain_grid_ref.get_surface_height_at(point.x, point.y)
 		var phase := _hash(fr * 7.13 + 2.4)
 		var speed := 1.15 + _hash(fr * 2.07) * 0.65
@@ -214,7 +236,7 @@ func _rebuild_ripples() -> void:
 		used += 1
 	ripple_positions.resize(used)
 	mm.visible_instance_count = used
-	ripple_mm_inst.visible = true
+	ripple_mm_inst.visible = used > 0
 
 
 func configure_weather(weather_id: String, indoor_flag: bool, biome_id: String) -> void:

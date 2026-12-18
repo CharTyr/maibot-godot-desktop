@@ -232,17 +232,17 @@ func _gui_input(event: InputEvent) -> void:
 		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
 			close_modal(); accept_event(); return
 		if _tab_dine_in.has_point(mp):
-			_mode = "dine_in"; ValleyPocketUiTheme.play_sfx("hover", self); queue_redraw(); accept_event(); return
+			_mode = "dine_in"; ValleyPocketUiTheme.play_sfx("tab", self); queue_redraw(); accept_event(); return
 		if _tab_takeout.has_point(mp):
 			if _is_takeout_unlocked():
-				_mode = "takeout"; ValleyPocketUiTheme.play_sfx("hover", self); queue_redraw()
+				_mode = "takeout"; ValleyPocketUiTheme.play_sfx("tab", self); queue_redraw()
 			else:
 				ValleyPocketUiTheme.play_sfx("cancel", self)
 			accept_event(); return
 		for bc in _brew_cards:
 			if (bc["rect"] as Rect2).has_point(mp):
 				_selected_brew_id = String((bc["brew"] as Dictionary).get("id", "cafe_blend_tide"))
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw(); accept_event(); return
 		if _order_btn_r.has_point(mp):
 			if _can_order_selected():

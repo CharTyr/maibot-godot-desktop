@@ -16,6 +16,7 @@ signal mode_closed()
 signal lighting_preview_requested(preset_idx: int)
 signal pose_requested()
 signal open_album_requested()
+signal capture_bubbles_suppressed(suppressed: bool)
 
 const ZOOM_FACTORS: Array[float] = [1.0, 0.75, 0.60]
 const ZOOM_LABELS: Array[String] = ["远", "中", "近"]
@@ -326,10 +327,12 @@ func _capture_polaroid_async() -> void:
 	var prev_hud_vis := hud_ref.visible if hud_ref != null else true
 	if hud_ref != null:
 		hud_ref.visible = false
+	capture_bubbles_suppressed.emit(true)
 	visible = false
 
 	# Strict headless / forced-fail guard: NEVER fake photo capture or increment stats!
 	if force_fail_for_test or DisplayServer.get_name() == "headless" or get_viewport() == null or get_viewport().get_texture() == null:
+		capture_bubbles_suppressed.emit(false)
 		visible = true
 		if hud_ref != null:
 			hud_ref.visible = prev_hud_vis
@@ -340,6 +343,7 @@ func _capture_polaroid_async() -> void:
 	await get_tree().process_frame
 	await RenderingServer.frame_post_draw
 	if not is_open:
+		capture_bubbles_suppressed.emit(false)
 		if hud_ref != null:
 			hud_ref.visible = prev_hud_vis
 		_is_capturing = false
@@ -408,6 +412,7 @@ func _capture_polaroid_async() -> void:
 					sidecar_f.store_string(JSON.stringify(sidecar_meta, "\t"))
 					sidecar_f.close()
 
+	capture_bubbles_suppressed.emit(false)
 	visible = true
 	if hud_ref != null:
 		hud_ref.visible = prev_hud_vis

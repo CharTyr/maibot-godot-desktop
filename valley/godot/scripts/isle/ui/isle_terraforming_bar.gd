@@ -184,13 +184,13 @@ func handle_click(mp: Vector2) -> bool:
 		if _btn_design_prev.size.x > 0.0 and _btn_design_prev.has_point(mp):
 			if _design_page > 0:
 				_design_page -= 1
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 			return true
 		if _btn_design_next.size.x > 0.0 and _btn_design_next.has_point(mp):
 			if _design_page + 1 < _design_total_pages:
 				_design_page += 1
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw()
 			return true
 		for ds in _custom_slot_rects:
@@ -231,20 +231,20 @@ func handle_click(mp: Vector2) -> bool:
 		return true
 	if _btn_road.has_point(mp):
 		mode_selected.emit("path")
-		ValleyPocketUiTheme.play_sfx("hover", self)
+		ValleyPocketUiTheme.play_sfx("tab", self)
 		queue_redraw()
 		return true
 	if _btn_mat.has_point(mp):
 		if _active_mode() == "path":
 			_swatch_open = not _swatch_open
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 		return true
 	if _btn_water.has_point(mp):
 		if _has_permit("permit_waterscaping"):
 			_swatch_open = false
 			mode_selected.emit("water")
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
@@ -253,7 +253,7 @@ func handle_click(mp: Vector2) -> bool:
 		if _has_permit("permit_cliff"):
 			_swatch_open = false
 			mode_selected.emit("cliff")
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)
@@ -262,7 +262,7 @@ func handle_click(mp: Vector2) -> bool:
 		if _has_permit("permit_cliff") or _has_permit("permit_waterscaping"):
 			_swatch_open = false
 			mode_selected.emit("chamfer")
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("cancel", self)

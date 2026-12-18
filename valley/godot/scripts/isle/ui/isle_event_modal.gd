@@ -646,7 +646,7 @@ func handle_click(mp: Vector2) -> bool:
 	for ti in range(_tab_rects.size()):
 		if _tab_rects[ti].has_point(mp):
 			active_subtab = ti
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("press", self)
 			queue_redraw()
 			return true
 	for ir in _item_rects:
@@ -662,14 +662,14 @@ func handle_click(mp: Vector2) -> bool:
 					_fw_design_page = posmod(_fw_design_page + delta_p, pcnt)
 				elif pid == "roster":
 					_roster_page = posmod(_roster_page + delta_p, pcnt)
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw()
 				return true
 			if k == "fw_design":
 				var si := int(ir.get("slot_idx", 0))
 				if _draft_fw_queue.size() < 10:
 					_draft_fw_queue.append(si)
-					ValleyPocketUiTheme.play_sfx("hover", self)
+					ValleyPocketUiTheme.play_sfx("press", self)
 				else:
 					set_feedback(false, "队列已满 10/10")
 					ValleyPocketUiTheme.play_sfx("cancel", self)
@@ -677,7 +677,7 @@ func handle_click(mp: Vector2) -> bool:
 				return true
 			elif k == "harvest_course":
 				selected_course_idx = clampi(int(ir.get("idx", 0)), 0, 3)
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw()
 				return true
 			elif k == "pumpkin_villager":
@@ -722,7 +722,7 @@ func handle_click(mp: Vector2) -> bool:
 			empty_derby_box_requested.emit("fish" if active_event_id == "fishing_tourney" else "bug", "claim")
 		elif active_event_id == "fireworks_show" and active_subtab == 1:
 			_draft_fw_queue.clear()
-			ValleyPocketUiTheme.play_sfx("hover", self)
+			ValleyPocketUiTheme.play_sfx("press", self)
 			queue_redraw()
 		elif active_event_id == "pumpkin_night":
 			ValleyPocketUiTheme.play_sfx("confirm", self)

@@ -325,7 +325,7 @@ func _gui_input(event: InputEvent) -> void:
 					_selected_buy_kind = String(cd["kind"])
 					_selected_buy_idx = int(cd["idx"])
 					_selected_cabinet_id = String(cd["id"])
-					ValleyPocketUiTheme.play_sfx("hover", self)
+					ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return
 			if _cta_rect.has_point(mp):
 				if _selected_buy_kind == "limited":
@@ -338,7 +338,7 @@ func _gui_input(event: InputEvent) -> void:
 				if (cd["rect"] as Rect2).has_point(mp):
 					var si := int(cd["slot_idx"])
 					_selected_sell_slots[si] = not bool(_selected_sell_slots.get(si, false))
-					ValleyPocketUiTheme.play_sfx("hover", self)
+					ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return
 			if _cta_rect.has_point(mp):
 				var valid_map: Dictionary = {}

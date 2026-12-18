@@ -255,7 +255,7 @@ func _gui_input(event: InputEvent) -> void:
 		for pi in range(_pal_rects.size()):
 			if _pal_rects[pi].has_point(mp):
 				_active_color_idx = pi
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw(); accept_event(); return
 		if (_tool_rects.get("brush", Rect2()) as Rect2).has_point(mp):
 			_tool_mode = "brush"; queue_redraw(); accept_event(); return

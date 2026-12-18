@@ -86,6 +86,18 @@ static func play_instrument_note(block_id: String, ctx: Node) -> void:
 	var note_idx: int = MELODY_PHRASES[_melody_step % MELODY_PHRASES.size()]
 	_melody_step += 1
 	var bid: String = block_id.to_lower()
+	if "guitar" in bid or "ukulele" in bid or "harp" in bid or "lute" in bid or "banjo" in bid:
+		play_acoustic_guitar_note(PENTATONIC_HZ[note_idx], 0.48, note_idx <= 1, ctx)
+		return
+	if "marimba" in bid or "xylophone" in bid or "kalimba" in bid:
+		play_gyroid_percussion("marimba", PENTATONIC_HZ[note_idx], ctx)
+		return
+	if "drum" in bid or "bongo" in bid or "taiko" in bid:
+		play_gyroid_percussion("bass_drum" if (note_idx % 2 == 0) else "woodblock", PENTATONIC_HZ[note_idx] * 0.55, ctx)
+		return
+	if "flute" in bid or "ocarina" in bid or "panpipe" in bid:
+		play_gyroid_percussion("ocarina_hoot", PENTATONIC_HZ[note_idx], ctx)
+		return
 	var timbre: String = "piano"
 	if "gramophone" in bid:
 		timbre = "gramophone"
@@ -268,6 +280,8 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.082
 		"cottage_fanfare":
 			dur = 0.780
+		"inauguration_chord":
+			dur = 0.920
 		"step_grass", "step_snow":
 			dur = 0.068
 		"step_sand":
@@ -377,6 +391,18 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 						var n_env: float = minf(1.0, nt_l / 0.007) * exp(-nt_l * (4.2 if ni == 4 else 5.6))
 						acc += (sin(TAU * f_v * nt_l) * 0.72 + sin(TAU * f_v * 2.0 * nt_l) * 0.18 + sin(TAU * f_v * 3.0 * nt_l) * 0.05) * n_env
 				s = acc * 0.20
+			"inauguration_chord":
+				# Warm celebratory Fmaj9 -> Cmaj9 strummed chime chord for island naming & public works inauguration!
+				var i_freqs: Array[float] = [261.63, 329.63, 392.00, 493.88, 523.25, 659.25]
+				var i_starts: Array[float] = [0.00, 0.045, 0.090, 0.135, 0.220, 0.265]
+				var i_acc: float = 0.0
+				for ii in range(i_freqs.size()):
+					var it_l: float = t - i_starts[ii]
+					if it_l >= 0.0:
+						var fi: float = i_freqs[ii]
+						var ie: float = minf(1.0, it_l / 0.008) * exp(-it_l * (3.2 if ii >= 4 else 4.6))
+						i_acc += (sin(TAU * fi * it_l) * 0.70 + sin(TAU * fi * 2.0 * it_l) * 0.20 + sin(TAU * fi * 3.0 * it_l) * 0.06) * ie
+				s = i_acc * 0.18
 			"step_grass":
 				lp = lp + 0.14 * (wn - lp)
 				lp2 = lp2 + 0.14 * (lp - lp2)

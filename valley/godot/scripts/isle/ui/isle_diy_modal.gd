@@ -373,14 +373,14 @@ func _gui_input(event: InputEvent) -> void:
 				if (cd["rect"] as Rect2).has_point(mp):
 					_selected_cust_slot = int(cd["slot_idx"])
 					_ensure_valid_selection()
-					ValleyPocketUiTheme.play_sfx("hover", self)
+					ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return
 			for sw in _swatch_rects:
 				if (sw["rect"] as Rect2).has_point(mp):
 					_selected_variant_id = String((sw["variant"] as Dictionary)["id"])
 					if thumb_baker != null and _selected_cust_slot >= 0 and pockets != null and thumb_baker.has_method("bake_variant_async"):
 						thumb_baker.call("bake_variant_async", String(pockets.get_slot(_selected_cust_slot).get("id", "")), _selected_variant_id)
-					ValleyPocketUiTheme.play_sfx("hover", self)
+					ValleyPocketUiTheme.play_sfx("press", self)
 					queue_redraw(); accept_event(); return
 			if at_workbench and station_mode != "stove" and _craft_btn_rect.has_point(mp) and _craft_anim_t < 0.0 and _selected_cust_slot >= 0 and not _selected_variant_id.is_empty():
 				if pockets != null and pockets.count_item("customization_kit") >= 1:
@@ -397,7 +397,7 @@ func _gui_input(event: InputEvent) -> void:
 			if (cd["rect"] as Rect2).has_point(mp):
 				_selected_recipe_id = String(cd["recipe_id"])
 				_batch_qty = 1
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw(); accept_event(); return
 		for bi in range(_batch_rects.size()):
 			if _batch_rects[bi].has_point(mp):

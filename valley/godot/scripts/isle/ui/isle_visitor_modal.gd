@@ -245,7 +245,7 @@ func _gui_input(event: InputEvent) -> void:
 						_selected_comm_id = String((ent["data"] as Dictionary)["id"])
 				elif visitor_id == "tailor_fangsha":
 					_selected_stall_idx = int(ent["idx"])
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw(); accept_event(); return
 		if _cta_rect.has_point(mp):
 			if visitor_id in ["visitor_chanming", "visitor_langhua"]:

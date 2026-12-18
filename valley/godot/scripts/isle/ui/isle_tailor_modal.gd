@@ -503,7 +503,7 @@ func _gui_input(event: InputEvent) -> void:
 							_cart_by_slot[sl] = {"id": cur_g, "slot": sl, "dye": di, "base_price": bp_d, "price": _display_price(bp_d), "name": String(gdef_d.get("name", cur_g))}
 							_status_msg = ""
 				_rebuild_preview()
-				ValleyPocketUiTheme.play_sfx("hover", self)
+				ValleyPocketUiTheme.play_sfx("press", self)
 				queue_redraw(); accept_event(); return
 		if _total_pages > 1 and _page_prev_rect.has_point(mp):
 			if _page > 0:

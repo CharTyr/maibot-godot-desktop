@@ -426,7 +426,7 @@ func _set_tune_at(col: int, my: float) -> void:
 		_edit_tune = IsleTownHallScript.DEFAULT_TUNE.duplicate()
 	if _edit_tune[col] != nv:
 		_edit_tune[col] = nv
-		ValleyPocketUiTheme.play_sfx("hover", self)
+		ValleyPocketUiTheme.play_sfx("tab", self)
 		queue_redraw()
 
 

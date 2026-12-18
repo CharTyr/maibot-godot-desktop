@@ -1246,6 +1246,17 @@ func _compute_turbo_scene_sig() -> int:
 	var h: int = int(roundf(cam_target_pos.x * 32.0)) ^ (int(roundf(cam_target_pos.z * 32.0)) * 31)
 	h = h ^ (int(roundf((cam_yaw_deg + cam_current_yaw_offset_deg) * 20.0)) * 131) ^ (int(roundf(cam_zoom_scale * 200.0)) * 997)
 	h = h ^ (int(roundf(get_effective_render_hour() * 60.0)) * 8191)
+	if isle_mode_active and isle_kernel != null:
+		var p_act: Variant = isle_kernel.get("player_actor")
+		if p_act != null and is_instance_valid(p_act):
+			var pap: Vector3 = p_act.global_position
+			h = (h * 33) ^ int(roundf(pap.x * 16.0)) ^ (int(roundf(pap.y * 16.0)) * 7) ^ (int(roundf(pap.z * 16.0)) * 19)
+		var wp_i: Variant = isle_kernel.get("world_props")
+		if wp_i != null and wp_i.get("_npc_actors") is Dictionary:
+			for n_act in (wp_i.get("_npc_actors") as Dictionary).values():
+				if n_act != null and is_instance_valid(n_act):
+					var nap: Vector3 = n_act.global_position
+					h = (h * 33) ^ int(roundf(nap.x * 16.0)) ^ (int(roundf(nap.z * 16.0)) * 19)
 	if scene_loader != null:
 		for act in scene_loader.resident_actors:
 			if is_instance_valid(act):
@@ -1696,7 +1707,7 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 	var live_cover: float = 0.0
 	var live_wind: float = 0.0
 	if not is_in:
-		if nature != null and (bool(nature.automatic) or bool(nature.deterministic_model_enabled)):
+		if nature != null and (bool(nature.automatic) or bool(nature.deterministic_model_enabled) or bool(nature.get("_isle_climate_active"))):
 			live_rain = clampf(float(nature.rain), 0.0, 1.0)
 			live_wet = clampf(float(nature.wet), 0.0, 1.0)
 			live_cover = clampf(float(nature.cover), 0.0, 1.0)
@@ -1741,6 +1752,22 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 	var phen_sup: bool = gameplay_runtime != null and gameplay_runtime.lighting_preview != null and gameplay_runtime.lighting_preview.should_suppress_phenomena()
 	var rb_mix: float = 1.0 if ((not is_in) and (not phen_sup) and phen_str == "rainbow") else 0.0
 	var met_mix: float = 1.0 if ((not is_in) and (not phen_sup) and phen_str == "meteor_shower") else 0.0
+
+	if weather_system != null and weather_system.has_method("apply_time_of_day_tint"):
+		weather_system.call("apply_time_of_day_tint", night_w, dusk_w)
+	if world_env != null and world_env.environment != null:
+		var bg_col: Color
+		if is_in:
+			bg_col = Color("#1B1513").lerp(Color("#191312"), dusk_w).lerp(Color("#120F12"), night_w)
+		else:
+			var bp_d: Dictionary = MeadowFloraScatter.get_biome_by_id(b_id)
+			var day_bg := Color(String(bp_d.get("bg", "#88B06A")))
+			var rain_bg := day_bg.darkened(0.18).lerp(Color("#4E6878"), 0.32)
+			var cur_bg := day_bg.lerp(rain_bg, cloud_dim)
+			var dusk_bg := cur_bg.darkened(0.16).lerp(Color("#5C475E"), 0.34)
+			var night_bg := cur_bg.darkened(0.62).lerp(Color("#1C2238"), 0.58)
+			bg_col = cur_bg.lerp(dusk_bg, dusk_w).lerp(night_bg, night_w)
+		world_env.environment.background_color = Color(maxf(bg_col.r, 0.055), maxf(bg_col.g, 0.045), maxf(bg_col.b, 0.042), 1.0)
 
 	if mat_ground_shared != null:
 		mat_ground_shared.set_shader_parameter("rain_amount", 0.0 if is_in else live_wet)
@@ -1854,6 +1881,11 @@ func _update_mouse_meadow_breeze(screen_pos: Vector2) -> void:
 		if t_plane > 0.0 and t_plane < 140.0:
 			var hit_p: Vector3 = ro + rd * t_plane
 			flora_scatter.update_mouse_breeze(Vector2(hit_p.x, hit_p.z))
+
+
+func set_meadow_mouse_world_pos(world_xz: Vector2) -> void:
+	if mat_ground_shared != null:
+		mat_ground_shared.set_shader_parameter("mouse_world_xz", world_xz)
 
 
 func get_command_resident() -> ValleyResidentActor:
@@ -2052,6 +2084,22 @@ func _process(delta: float) -> void:
 		_turbo_ambient_accum += delta
 		var cur_sig: int = _compute_turbo_scene_sig()
 		var has_live_fx: bool = (workbench != null and workbench.is_open) or is_mouse_peeking
+		if not has_live_fx and isle_mode_active and isle_kernel != null:
+			var iu: Variant = isle_kernel.get("ui_root")
+			if iu != null:
+				var du: Variant = iu.get("decor_ui")
+				var odu: Variant = iu.get("outdoor_decor_ui")
+				if (du != null and bool(du.get("is_open"))) or (odu != null and bool(odu.get("is_open"))):
+					has_live_fx = true
+			var pc_i: Variant = isle_kernel.get("player_controller")
+			if not has_live_fx and pc_i != null and pc_i.has_method("is_moving") and bool(pc_i.call("is_moving")):
+				has_live_fx = true
+			var wp_fx: Variant = isle_kernel.get("world_props")
+			if not has_live_fx and wp_fx != null:
+				if (wp_fx.get("_drop_arcs") is Array and not (wp_fx.get("_drop_arcs") as Array).is_empty()) or (wp_fx.get("_action_puffs") is Array and not (wp_fx.get("_action_puffs") as Array).is_empty()):
+					has_live_fx = true
+				elif wp_fx.get("_m8_fireworks_root") != null:
+					has_live_fx = true
 		if not has_live_fx and gameplay_runtime != null and gameplay_runtime.world_visuals != null:
 			var wv = gameplay_runtime.world_visuals
 			has_live_fx = (not wv._tree_shakes.is_empty()) or (not wv._bobber_rigs.is_empty()) or (not wv._cooking_rigs.is_empty())

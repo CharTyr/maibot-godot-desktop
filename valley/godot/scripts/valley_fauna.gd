@@ -204,7 +204,7 @@ func populate(flowers: PackedVector3Array, trees: PackedVector3Array, reeds: Pac
 	var bfly_cap := 1 if is_lake else 2
 	var skim_cap := 2 if is_lake else 1
 	var bird_cap := 3 if is_lake else 2
-	var spark_cap := 22 if is_lake else 14
+	var spark_cap := 26 if is_lake else 18
 	_active_bfly_cap = bfly_cap
 	_active_skim_cap = skim_cap
 	_active_bird_cap = bird_cap

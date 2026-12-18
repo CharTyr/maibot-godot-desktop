@@ -47,11 +47,11 @@ func _ready() -> void:
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
-	_pref_btn = MBtn.new("sparkle", "切换称号前缀", "normal", Vector2(104, 32), false, "换前缀")
+	_pref_btn = MBtn.new("sparkle", "换前缀", "normal", Vector2(104, 32), false, "换前缀")
 	_pref_btn.pressed.connect(_cycle_prefix)
 	add_child(_pref_btn)
 
-	_suff_btn = MBtn.new("sparkle", "切换称号后缀", "normal", Vector2(104, 32), false, "换后缀")
+	_suff_btn = MBtn.new("sparkle", "换后缀", "normal", Vector2(104, 32), false, "换后缀")
 	_suff_btn.pressed.connect(_cycle_suffix)
 	add_child(_suff_btn)
 
@@ -180,8 +180,8 @@ func _compute_layout() -> void:
 		_close_btn.icon_only = true
 		_close_btn.set_key_size(Vector2(32.0, 30.0))
 		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), roundf(py + 10.0))
-		_pref_btn.display_label = "更换前缀"
-		_suff_btn.display_label = "更换后缀"
+		_pref_btn.display_label = "换前缀"
+		_suff_btn.display_label = "换后缀"
 		_pref_btn.set_key_size(Vector2(116.0, 34.0))
 		_suff_btn.set_key_size(Vector2(116.0, 34.0))
 		_pref_btn.position = Vector2(roundf(px + 208.0), roundf(py + ph - pad - 34.0))
@@ -326,10 +326,10 @@ func _draw() -> void:
 
 	# 3. 2x2 Rounded Icon-Led Info Cards with shared horizontal typographic grid
 	var cards_data: Array[Dictionary] = [
-		{"icon": "map", "label": "所在半球", "val": hemi_s, "sub": i_name, "col": M.COL_ACCENT_TEXT},
-		{"icon": "apple", "label": "岛屿特产", "val": fruit_s, "sub": "", "col": M.COL_INK_DEEP},
-		{"icon": "gift", "label": "居民生日", "val": bday_s, "sub": "", "col": Color("#B85842")},
-		{"icon": "bell_bag", "label": "岛民资产", "val": "%s 铃" % bells_s, "sub": "%s 里" % miles_s, "col": M.COL_INK_DEEP},
+		{"icon": "map", "label": "半球", "val": hemi_s, "sub": "", "col": M.COL_ACCENT_TEXT},
+		{"icon": "apple", "label": "特产", "val": fruit_s, "sub": "", "col": M.COL_INK_DEEP},
+		{"icon": "gift", "label": "生日", "val": bday_s, "sub": "", "col": Color("#B85842")},
+		{"icon": "bell_bag", "label": "资产", "val": "%s 铃" % bells_s, "sub": "%s 里" % miles_s, "col": M.COL_INK_DEEP},
 	]
 	for i in range(mini(_info_card_rects.size(), cards_data.size())):
 		var cr := _info_card_rects[i]
@@ -359,22 +359,33 @@ func _draw() -> void:
 		var vsz := 12 if _is_compact else 15
 		var body_top := hdr_y + hdr_h
 		var bot_pad := 8.0 if _is_compact else 12.0
-		var avail_h := maxf(34.0, cr.end.y - bot_pad - body_top)
-		var r1_h := minf(20.0 if _is_compact else 24.0, avail_h * 0.50)
-		var r2_h := minf(18.0 if _is_compact else 20.0, avail_h * 0.44)
-		var r1_y := body_top + (2.0 if _is_compact else 4.0)
-		var r2_y := minf(cr.end.y - bot_pad - r2_h, r1_y + r1_h + (2.0 if _is_compact else 4.0))
-		M.draw_text(
-			self,
-			f,
-			Vector2(cr.position.x + cp, M.text_baseline_y(r1_y, r1_h, vsz)),
-			M.fit_text_px(val_s, cr.size.x - cp * 2.0, vsz),
-			HORIZONTAL_ALIGNMENT_LEFT,
-			-1,
-			vsz,
-			val_col
-		)
-		if not sub_s.is_empty():
+		var avail_h := maxf(24.0, cr.end.y - bot_pad - body_top)
+		if sub_s.is_empty():
+			M.draw_text(
+				self,
+				f,
+				Vector2(cr.position.x + cp, M.text_baseline_y(body_top, avail_h, vsz)),
+				M.fit_text_px(val_s, cr.size.x - cp * 2.0, vsz),
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				vsz,
+				val_col
+			)
+		else:
+			var r1_h := minf(20.0 if _is_compact else 24.0, avail_h * 0.50)
+			var r2_h := minf(18.0 if _is_compact else 20.0, avail_h * 0.44)
+			var r1_y := body_top + (2.0 if _is_compact else 4.0)
+			var r2_y := minf(cr.end.y - bot_pad - r2_h, r1_y + r1_h + (2.0 if _is_compact else 4.0))
+			M.draw_text(
+				self,
+				f,
+				Vector2(cr.position.x + cp, M.text_baseline_y(r1_y, r1_h, vsz)),
+				M.fit_text_px(val_s, cr.size.x - cp * 2.0, vsz),
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				vsz,
+				val_col
+			)
 			M.draw_text(
 				self,
 				f,

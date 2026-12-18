@@ -268,9 +268,9 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 		if payout > 0 and wallet.add_abd_bells(payout, true):
 			pending_dropoff_bells -= payout
 			if mailbox != null:
-				var note := "昨晚投入收购箱的物品已按八折结算，共 %s 铃钱已自动汇入你的 ABD 账户啦！" % IsleWalletScript.format_number(payout)
+				var note := "昨晚投入收购箱的物品已按八折结算，共 %s G 已自动汇入你的 ABD 账户啦！" % IsleWalletScript.format_number(payout)
 				if pending_dropoff_bells > 0:
-					note += "（ABD 已满，余款 %s 铃钱暂存于收购箱待结算）" % IsleWalletScript.format_number(pending_dropoff_bells)
+					note += "（ABD 已满，余款 %s G 暂存于收购箱待结算）" % IsleWalletScript.format_number(pending_dropoff_bells)
 				mailbox.deliver_letter("栗子 & 松果", "收购箱结款通知", note, day_key)
 			summary["dropoff_paid"] = payout
 

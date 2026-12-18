@@ -1607,7 +1607,9 @@ func _resolve_visual_season_state(is_in: bool, w_id: String, b_id: String) -> Di
 	if b_id == "autumn_ochre":
 		return {"season": "autumn", "season_id": 2, "snow_cover": 0.0}
 	var s_str: String = ""
-	if isle_mode_active and isle_kernel != null and isle_kernel.get("clock") != null:
+	if isle_mode_active and isle_kernel != null and isle_kernel.has_method("get_visual_season_id"):
+		s_str = String(isle_kernel.call("get_visual_season_id")).strip_edges().to_lower()
+	elif isle_mode_active and isle_kernel != null and isle_kernel.get("clock") != null:
 		s_str = String(isle_kernel.get("clock").call("get_season_id")).strip_edges().to_lower()
 	elif isle_mode_active and isle_kernel != null and isle_kernel.get("tile_map") != null:
 		var hemi_i: String = String(isle_kernel.get("tile_map").get("hemisphere"))

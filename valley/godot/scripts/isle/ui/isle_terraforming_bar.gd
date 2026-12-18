@@ -487,7 +487,9 @@ func _draw() -> void:
 			if not ok_p:
 				c1 = c1.lerp(M.COL_PANEL, 0.55)
 				c2 = c2.lerp(M.COL_PANEL, 0.55)
-			var half_w := floorf((sf.size.x - 4.0) * 0.5)
-			draw_rect(Rect2(sf.position.x + 2.0, sf.position.y + 2.0, half_w, sf.size.y - 4.0), c1, true)
-			draw_rect(Rect2(sf.position.x + 2.0 + half_w, sf.position.y + 2.0, sf.size.x - 4.0 - half_w, sf.size.y - 4.0), c2, true)
-			draw_rect(Rect2(sf.position.x + 2.0, sf.position.y + 2.0, sf.size.x - 4.0, sf.size.y - 4.0), M.COL_LINE, false, 1.0)
+			var sw_in := 4.0
+			var sw_r := Rect2(sf.position.x + sw_in, sf.position.y + sw_in, maxf(8.0, sf.size.x - sw_in * 2.0), maxf(8.0, sf.size.y - sw_in * 2.0))
+			var half_w := floorf(sw_r.size.x * 0.5)
+			draw_rect(Rect2(sw_r.position.x, sw_r.position.y, half_w, sw_r.size.y), c1, true)
+			draw_rect(Rect2(sw_r.position.x + half_w, sw_r.position.y, sw_r.size.x - half_w, sw_r.size.y), c2, true)
+			M._draw_round_box(self, sw_r, Color(0, 0, 0, 0), M.COL_LINE, 1, 4)

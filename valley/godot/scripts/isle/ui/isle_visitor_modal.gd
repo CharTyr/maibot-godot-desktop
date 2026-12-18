@@ -156,16 +156,14 @@ func _compute_layout() -> void:
 	var close_w := 26.0 if _is_compact else 32.0
 	_close_rect = Rect2(px + pw - pad - close_w, py + pad, close_w, hdr_h)
 
-	var banner_h := 22.0 if _is_compact else 28.0
-	var banner_y := py + pad + hdr_h + 4.0
 	var foot_h := 28.0 if _is_compact else 36.0
-	var body_y := banner_y + banner_h + (6.0 if _is_compact else 8.0)
+	var body_y := py + pad + hdr_h + (8.0 if _is_compact else 10.0)
 
 	_tab0_rect = Rect2()
 	_tab1_rect = Rect2()
 	if visitor_id in ["visitor_chanming", "visitor_langhua"]:
 		var th := 22.0 if _is_compact else 26.0
-		var tw := 118.0 if _is_compact else 156.0
+		var tw := 96.0 if _is_compact else 120.0
 		_tab0_rect = Rect2(px + pad, body_y, tw, th)
 		_tab1_rect = Rect2(px + pad + tw + 6.0, body_y, tw, th)
 		body_y += th + 6.0
@@ -173,21 +171,21 @@ func _compute_layout() -> void:
 	var body_h := (py + ph - pad - foot_h - (6.0 if _is_compact else 8.0)) - body_y
 	_body_rect = Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
 
-	var cta_w := 148.0 if _is_compact else 196.0
+	var cta_w := 124.0 if _is_compact else 156.0
 	_cta_rect = Rect2(px + pw - pad - cta_w, py + ph - pad - foot_h, cta_w, foot_h)
 
 	_item_rects.clear()
 	if visitor_id == "visitor_rongsha":
 		var gap := 8.0 if _is_compact else 12.0
 		var cw := floorf((_body_rect.size.x - 16.0 - gap * 2.0) / 3.0)
-		var ch := 102.0 if _is_compact else 172.0
+		var red_h := 32.0 if _is_compact else 44.0
+		var led_band := 28.0 if _is_compact else 38.0
+		var ch := maxf(88.0, _body_rect.size.y - 16.0 - red_h - led_band)
 		var keys := ["S", "M", "L"]
 		for i in range(3):
 			_item_rects.append({"rect": Rect2(_body_rect.position.x + 8.0 + float(i) * (cw + gap), _body_rect.position.y + 8.0, cw, ch), "key": keys[i]})
-		var red_y := _body_rect.position.y + ch + (32.0 if _is_compact else 56.0)
-		var red_h := _body_rect.end.y - red_y - 8.0
-		if red_h >= 24.0:
-			_item_rects.append({"rect": Rect2(_body_rect.position.x + 8.0, red_y, _body_rect.size.x - 16.0, red_h), "key": "REDEEM"})
+		var red_y := _body_rect.end.y - 8.0 - red_h
+		_item_rects.append({"rect": Rect2(_body_rect.position.x + 8.0, red_y, _body_rect.size.x - 16.0, red_h), "key": "REDEEM"})
 	elif visitor_id in ["visitor_chanming", "visitor_langhua"]:
 		if _sub_tab == 0:
 			var list := _eligible_sell_slots()
@@ -202,7 +200,7 @@ func _compute_layout() -> void:
 			var cands := _commission_candidates()
 			var cols := 4 if _is_compact else 5
 			var gap := 6.0 if _is_compact else 8.0
-			var top_h := 56.0 if _is_compact else 88.0
+			var top_h := 28.0 if _is_compact else 36.0
 			var cw := floorf((_body_rect.size.x - 16.0 - gap * float(cols - 1)) / float(cols))
 			var ch := _body_rect.size.y - top_h - 16.0
 			for i in range(mini(cols, cands.size())):
@@ -273,12 +271,12 @@ func _gui_input(event: InputEvent) -> void:
 
 func _banner_meta() -> Dictionary:
 	match visitor_id:
-		"visitor_chanming": return {"bg": Color("#EBF3E6"), "bd": Color("#7EA88E"), "fg": Color("#395244"), "icon": "butterfly", "title": "蝉鸣 · 1.5× 昆虫"}
-		"visitor_langhua": return {"bg": Color("#E4F1F8"), "bd": Color("#78B4D8"), "fg": Color("#385A82"), "icon": "fish", "title": "浪花 · 1.5× 鲜鱼"}
-		"visitor_rongsha": return {"bg": Color("#F8EFE0"), "bd": Color("#D4A876"), "fg": Color("#7D513B"), "icon": "gift", "title": "绒砂 · 织毯商"}
-		"visitor_xingyu": return {"bg": Color("#E8E6F4"), "bd": Color("#9A92C4"), "fg": Color("#33446D"), "icon": "meteor", "title": "星语 · 星象夜"}
-		"visitor_ouming": return {"bg": Color("#E6F0F6"), "bd": Color("#78A8C8"), "fg": Color("#385E88"), "icon": "flag", "title": "鸥鸣 · 通讯零件"}
-		_: return {"bg": Color("#FBECE8"), "bd": Color("#D47E78"), "fg": Color("#7C3B54"), "icon": "scissors", "title": "纺纱 · 成衣摊"}
+		"visitor_chanming": return {"bg": Color("#EBF3E6"), "bd": Color("#7EA88E"), "fg": Color("#395244"), "icon": "butterfly", "title": "蝉鸣"}
+		"visitor_langhua": return {"bg": Color("#E4F1F8"), "bd": Color("#78B4D8"), "fg": Color("#385A82"), "icon": "fish", "title": "浪花"}
+		"visitor_rongsha": return {"bg": Color("#F8EFE0"), "bd": Color("#D4A876"), "fg": Color("#7D513B"), "icon": "gift", "title": "绒砂"}
+		"visitor_xingyu": return {"bg": Color("#E8E6F4"), "bd": Color("#9A92C4"), "fg": Color("#33446D"), "icon": "meteor", "title": "星语"}
+		"visitor_ouming": return {"bg": Color("#E6F0F6"), "bd": Color("#78A8C8"), "fg": Color("#385E88"), "icon": "flag", "title": "鸥鸣"}
+		_: return {"bg": Color("#FBECE8"), "bd": Color("#D47E78"), "fg": Color("#7C3B54"), "icon": "scissors", "title": "纺纱"}
 
 
 func _draw() -> void:
@@ -294,26 +292,20 @@ func _draw() -> void:
 	var pad := 10.0 if _is_compact else 16.0
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
-	var pw := _panel_rect.size.x
-	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 4.0), 10.0)
-	var npc_nm := db.get_npc_name(visitor_id) if db != null else visitor_id
-	M.draw_text(self, f, Vector2(px + pad + 32.0, py + pad + (15.0 if _is_compact else 19.0)), "%s来访" % npc_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
+	var hdr_h := 24.0 if _is_compact else 30.0
+	var bm := _banner_meta()
+	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 14.0) * 0.5)), 10.0)
+	var v_ic := M.get_duotone_icon(String(bm["icon"]), 12)
+	if v_ic != null:
+		draw_texture_rect(v_ic, Rect2(px + pad + 28.0, roundf(py + pad + (hdr_h - 12.0) * 0.5), 12.0, 12.0), false)
+	M.draw_text(self, f, Vector2(px + pad + 44.0, M.text_baseline_y(py + pad, hdr_h, 12 if _is_compact else 16)), String(bm["title"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
 	if wallet != null:
-		M.draw_text(self, f, Vector2(_close_rect.position.x - 140.0, py + pad + (15.0 if _is_compact else 19.0)), "%s 铃钱" % IsleWalletScript.format_number(wallet.pocket_bells), HORIZONTAL_ALIGNMENT_RIGHT, 130.0, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(_close_rect.position.x - 140.0, M.text_baseline_y(py + pad, hdr_h, 12)), "%s G" % IsleWalletScript.format_number(wallet.pocket_bells), HORIZONTAL_ALIGNMENT_RIGHT, 130.0, 12, M.COL_ACCENT_TEXT)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "neutral")
 
-	# Themed Visitor Banner
-	var bm := _banner_meta()
-	var banner_h := 22.0 if _is_compact else 28.0
-	var banner_r := Rect2(px + pad, py + pad + (24.0 if _is_compact else 30.0) + 4.0, pw - pad * 2.0, banner_h)
-	draw_rect(banner_r, bm["bg"] as Color, true)
-	draw_rect(banner_r, bm["bd"] as Color, false, 1.0)
-	draw_texture_rect(M.get_duotone_icon(String(bm["icon"]), 12), Rect2(banner_r.position.x + 6.0, banner_r.position.y + (banner_h - 12.0) * 0.5, 12.0, 12.0), false)
-	M.draw_text(self, f, Vector2(banner_r.position.x + 22.0, banner_r.position.y + banner_h * 0.70), M.fit_text_px(String(bm["title"]), banner_r.size.x - 28.0, 12), HORIZONTAL_ALIGNMENT_LEFT, banner_r.size.x - 28.0, 12, bm["fg"] as Color)
-
 	if visitor_id in ["visitor_chanming", "visitor_langhua"]:
-		M.draw_icon_keycap(self, _tab0_rect, "coin", "高价收购", "mint" if _sub_tab == 0 else "neutral")
-		M.draw_icon_keycap(self, _tab1_rect, "star", "标本委托", "mint" if _sub_tab == 1 else "neutral")
+		M.draw_icon_keycap(self, _tab0_rect, "coin", "出售", "mint" if _sub_tab == 0 else "neutral")
+		M.draw_icon_keycap(self, _tab1_rect, "star", "标本", "mint" if _sub_tab == 1 else "neutral")
 
 	M.draw_lcd_screen(self, _body_rect, false, true)
 
@@ -322,32 +314,38 @@ func _draw() -> void:
 	var cta_tone := "coral"
 
 	if visitor_id == "visitor_rongsha":
-		var titles := {"S": ["小巧迎宾毯", "1,000 · +1券"], "M": ["温馨起居毯", "1,500 · +2券"], "L": ["华丽大厅毯", "2,000 · +3券"]}
+		var titles := {"S": ["小巧迎宾毯", "1,000 · 1券"], "M": ["温馨起居毯", "1,500 · 2券"], "L": ["华丽大厅毯", "2,000 · 3券"]}
+		var cards_bot := _body_rect.position.y + 100.0
+		var red_top := _body_rect.end.y - 40.0
 		for ent in _item_rects:
 			var r := ent["rect"] as Rect2
 			var k := String(ent["key"])
 			if k == "REDEEM":
+				red_top = r.position.y
 				var can_red := visitors != null and visitors.rug_tickets >= 5
 				var rf := M.draw_keycap(self, r, "mint" if (_selected_rug_key == "REDEEM" and can_red) else "neutral", false, false)
-				M.draw_text(self, f, Vector2(rf.position.x + 8.0, rf.position.y + rf.size.y * 0.68), "5 券换限定壁纸/地板 (%d/5)" % (visitors.rug_tickets if visitors != null else 0), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x - 16.0, 12, M.COL_ON_INK if (_selected_rug_key == "REDEEM" and can_red) else M.COL_INK)
+				M.draw_text(self, f, Vector2(rf.position.x + 8.0, M.text_baseline_y(rf.position.y, rf.size.y, 12)), "兑换券 %d/5" % (visitors.rug_tickets if visitors != null else 0), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x - 16.0, 12, M.COL_ON_INK if (_selected_rug_key == "REDEEM" and can_red) else M.COL_INK)
 			else:
+				cards_bot = maxf(cards_bot, r.end.y)
 				var sel := _selected_rug_key == k
 				var cf := M.draw_keycap(self, r, "mint" if sel else "neutral", false, false)
-				M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.position.y + (24.0 if _is_compact else 44.0)), k, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 16, M.COL_ACCENT_TEXT)
+				var blk_h := 56.0 if _is_compact else 84.0
+				var y0_c := roundf(cf.position.y + (cf.size.y - blk_h) * 0.5)
+				M.draw_text(self, f, Vector2(cf.position.x + 4.0, y0_c + 16.0), k, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 16, M.COL_ACCENT_TEXT)
 				var info: Array = titles[k]
-				M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.position.y + (50.0 if _is_compact else 82.0)), M.fit_text_px(String(info[0]), cf.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if sel else M.COL_INK)
-				M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.end.y - 10.0), String(info[1]), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(cf.position.x + 4.0, y0_c + (36.0 if _is_compact else 50.0)), M.fit_text_px(String(info[0]), cf.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if sel else M.COL_INK)
+				M.draw_text(self, f, Vector2(cf.position.x + 4.0, y0_c + (54.0 if _is_compact else 78.0)), String(info[1]), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_SCREEN_DIM)
 		# 5 Hardware Ticket Progress LEDs
 		var tix_n := mini(5, visitors.rug_tickets) if visitors != null else 0
-		var led_y := _body_rect.position.y + (124.0 if _is_compact else 206.0)
+		var led_y := roundf((cards_bot + red_top) * 0.5 - 4.0)
 		for li in range(5):
 			M.draw_led(self, Vector2(_body_rect.position.x + _body_rect.size.x * 0.5 - 48.0 + float(li) * 24.0, led_y), li < tix_n)
 		cta_icon = "gift" if _selected_rug_key == "REDEEM" else "bag"
-		cta_lbl = "五券兑换" if _selected_rug_key == "REDEEM" else "购买选中织毯"
+		cta_lbl = "兑换" if _selected_rug_key == "REDEEM" else "购买"
 	elif visitor_id in ["visitor_chanming", "visitor_langhua"]:
 		if _sub_tab == 0:
 			if _item_rects.is_empty():
-				M.draw_text(self, f, Vector2(_body_rect.position.x + 12.0, _body_rect.position.y + 60.0), "暂无对应生物", HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(_body_rect.position.x + 12.0, M.text_baseline_y(_body_rect.position.y, _body_rect.size.y, 12)), "暂无可售", HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 			var tot_p := 0
 			for ent in _item_rects:
 				var cr := ent["rect"] as Rect2
@@ -362,9 +360,9 @@ func _draw() -> void:
 					draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), cf.position.y + 4.0, tsz, tsz), false)
 				M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 6.0), "%d" % int(d["price"]), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ACCENT_TEXT)
 			cta_icon = "coin"
-			cta_lbl = "卖出 +%s" % IsleWalletScript.format_number(tot_p) if tot_p > 0 else "高价卖出"
+			cta_lbl = "卖出 +%s" % IsleWalletScript.format_number(tot_p) if tot_p > 0 else "卖出"
 		else:
-			M.draw_text(self, f, Vector2(_body_rect.position.x + 10.0, _body_rect.position.y + 26.0), "3 只同款 · 定制标本", HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 20.0, 12, M.COL_SCREEN_INK)
+			M.draw_text(self, f, Vector2(_body_rect.position.x + 10.0, _body_rect.position.y + (22.0 if _is_compact else 26.0)), "同款 ×3", HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 20.0, 12, M.COL_SCREEN_INK)
 			for ent in _item_rects:
 				var cr := ent["rect"] as Rect2
 				var d := ent["data"] as Dictionary
@@ -372,9 +370,9 @@ func _draw() -> void:
 				var sel := _selected_comm_id == cid
 				var cf := M.draw_keycap(self, cr, "mint" if sel else "neutral", false, false)
 				var nm := db.get_item_name(cid) if db != null else cid
-				M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.position.y + cf.size.y * 0.55), M.fit_text_px(nm, cf.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if sel else M.COL_INK)
+				M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(cf.position.y, cf.size.y, 12)), M.fit_text_px(nm, cf.size.x - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if sel else M.COL_INK)
 			cta_icon = "hammer"
-			cta_lbl = "委托制作标本"
+			cta_lbl = "委托"
 	elif visitor_id == "visitor_xingyu":
 		var left_w := 168.0 if _is_compact else 260.0
 		var scope_r := Rect2(_body_rect.position.x + 8.0, _body_rect.position.y + 8.0, left_w, _body_rect.size.y - 16.0)
@@ -392,23 +390,24 @@ func _draw() -> void:
 		for st in stars:
 			var sa := st as Array
 			draw_rect(Rect2(scope_r.position.x + float(sa[0]) * scope_r.size.x - 3.0, scope_r.position.y + float(sa[1]) * scope_r.size.y - 3.0, 6.0, 6.0), Color("#F8D466"), true)
-		M.draw_text(self, f, Vector2(scope_r.position.x, scope_r.end.y - 10.0), "本月星座 · %s" % String(zod.get("name", "星辰")), HORIZONTAL_ALIGNMENT_CENTER, scope_r.size.x, 12, Color("#FFF1B5"))
+		M.draw_text(self, f, Vector2(scope_r.position.x, scope_r.end.y - 10.0), String(zod.get("name", "星辰")), HORIZONTAL_ALIGNMENT_CENTER, scope_r.size.x, 12, Color("#FFF1B5"))
 		var rx := scope_r.end.x + 12.0
 		var rw := _body_rect.end.x - rx - 8.0
 		var n_std := pockets.count_item("star_fragment") if pockets != null else 0
 		var n_lrg := pockets.count_item("large_star_fragment") if pockets != null else 0
 		var n_zod := pockets.count_item("zodiac_star_fragment") if pockets != null else 0
-		M.draw_text(self, f, Vector2(rx, _body_rect.position.y + 28.0), "星辰碎片", HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_SCREEN_INK)
-		M.draw_text(self, f, Vector2(rx, _body_rect.position.y + 54.0), "普通 %d  ·  大星 %d  ·  星座 %d" % [n_std, n_lrg, n_zod], HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_ACCENT_TEXT)
+		var star_cy := roundf(_body_rect.position.y + (_body_rect.size.y - 42.0) * 0.5)
+		M.draw_text(self, f, Vector2(rx, star_cy + 14.0), "星辰碎片", HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_SCREEN_INK)
+		M.draw_text(self, f, Vector2(rx, star_cy + 38.0), "普通 %d  ·  大星 %d  ·  星座 %d" % [n_std, n_lrg, n_zod], HORIZONTAL_ALIGNMENT_LEFT, rw, 12, M.COL_ACCENT_TEXT)
 		cta_icon = "meteor"
-		cta_lbl = "领受星辰配方"
+		cta_lbl = "领取配方"
 	elif visitor_id == "visitor_ouming":
 		var have_n := visitors.count_valid_gull_parts(pockets) if visitors != null else 0
 		var s_sz := 66.0 if _is_compact else 96.0
 		var s_gap := 8.0 if _is_compact else 14.0
 		var tot_w := 5.0 * s_sz + 4.0 * s_gap
 		var sx0 := _body_rect.position.x + floorf((_body_rect.size.x - tot_w) * 0.5)
-		var sy0 := _body_rect.position.y + (24.0 if _is_compact else 52.0)
+		var sy0 := roundf(_body_rect.position.y + (_body_rect.size.y - (s_sz + 28.0)) * 0.5)
 		for i in range(5):
 			var sr := Rect2(sx0 + float(i) * (s_sz + s_gap), sy0, s_sz, s_sz)
 			var lit := i < have_n
@@ -420,9 +419,9 @@ func _draw() -> void:
 					draw_texture_rect(th_g, Rect2(sf.position.x + 8.0, sf.position.y + 8.0, sf.size.x - 16.0, sf.size.y - 16.0), false)
 			else:
 				M.draw_text(self, f, Vector2(sf.position.x, sf.position.y + sf.size.y * 0.62), "?", HORIZONTAL_ALIGNMENT_CENTER, sf.size.x, 12, M.COL_VENT)
-		M.draw_text(self, f, Vector2(_body_rect.position.x + 12.0, sy0 + s_sz + 24.0), "通讯零件 %d / 5" % have_n, HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(_body_rect.position.x + 12.0, sy0 + s_sz + 22.0), "通讯零件 %d / 5" % have_n, HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 		cta_icon = "check"
-		cta_lbl = "交付零件" if have_n >= 5 else "还差 %d 枚零件" % (5 - have_n)
+		cta_lbl = "交付零件" if have_n >= 5 else "还差 %d 枚" % (5 - have_n)
 		cta_tone = "coral" if have_n >= 5 else "neutral"
 	elif visitor_id == "tailor_fangsha":
 		for ent in _item_rects:
@@ -436,9 +435,9 @@ func _draw() -> void:
 			var st_dye := int(st.get("dye", 0))
 			var st_owned := closet != null and bool(closet.call("owns", st_gid, st_dye))
 			var st_eff_p := tailor.effective_price(int(st.get("price", 1200)), town_hall)
-			M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.end.y - 8.0), "已拥有" if st_owned else "%d 铃钱" % st_eff_p, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_SCREEN_DIM if st_owned else M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.end.y - 8.0), "已拥有" if st_owned else "%d G" % st_eff_p, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_SCREEN_DIM if st_owned else M.COL_ACCENT_TEXT)
 		cta_icon = "bag"
-		cta_lbl = "买下并收入衣柜"
+		cta_lbl = "购买"
 
 	if not _status_msg.is_empty():
 		var sw := _cta_rect.position.x - (px + pad) - 8.0

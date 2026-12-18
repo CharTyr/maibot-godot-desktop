@@ -204,7 +204,15 @@ ivec4 fetchGridCellFast(ivec2 cc, int gw, int gh) {
 }
 
 bool tilesConnectFlush(int mySurf, int myLv, ivec4 nb) {
-	if (nb.z != myLv || nb.y > 0) {
+	if (nb.y > 0) {
+		// Sandy beaches (5), rocky shores (1), and wooden piers/docks (6) extend flush into water without a green grass border!
+		return (mySurf == 5 || mySurf == 1 || mySurf == 6 || nb.w == 2);
+	}
+	// Beach sand (5), wooden piers/docks (6), and rocky shores (1) connect flush without exposing a green meadow-grass strip between pier and sand!
+	if ((mySurf == 5 && (nb.x == 6 || nb.x == 1)) || (mySurf == 6 && nb.x == 5) || (mySurf == 1 && nb.x == 5)) {
+		return true;
+	}
+	if (nb.z != myLv) {
 		return (nb.w == 2);
 	}
 	if (nb.x == mySurf) {
@@ -267,10 +275,10 @@ vec2 evalGridSurfaceSDFrom3x3(vec2 gp, ivec2 tc, vec2 wp, int gw, int gh,
 		inset = (mySurf == 4) ? 2.2 : 2.3;
 		cornerR = (mySurf == 4) ? 5.8 : 6.0;
 	} else if (mySurf == 5) {
-		edgePerturbX = clamp(orgWave * 0.92, -2.3, 2.3);
-		edgePerturbY = clamp(orgWave * 0.88, -2.2, 2.2);
-		inset = 2.4;
-		cornerR = 6.2;
+		edgePerturbX = clamp(orgWave * 1.38, -3.8, 3.8);
+		edgePerturbY = clamp(orgWave * 1.32, -3.6, 3.6);
+		inset = 1.6;
+		cornerR = 7.4;
 	} else if (mySurf == 6) {
 		edgePerturbX = clamp(orgWave * 0.25, -0.8, 0.8);
 		edgePerturbY = clamp(orgWave * 0.25, -0.8, 0.8);
@@ -481,7 +489,7 @@ vec3 shadeDarkLoamPath(vec2 wp, float insideDist, float chemNear, float localWet
 	return mix(col, col * vec3(0.72, 0.75, 0.82), localWet * 0.65);
 }
 
-vec3 shadeSandPath(vec2 wp, float insideDist, float localWet) {
+vec3 shadeSandPath(vec2 wp, float insideDist, float localWet, float worldY) {
 	vec2 p = floor(wp);
 	float wave = sin(p.x * 0.28 + p.y * 0.52 + vnoise(p * 0.09) * 2.4) * 0.5 + 0.5;
 	float q = floor(clamp(wave * 0.72 + vnoise(p * 0.22) * 0.28, 0.0, 1.0) * 3.0) / 3.0;
@@ -490,8 +498,25 @@ vec3 shadeSandPath(vec2 wp, float insideDist, float localWet) {
 	vec3 s2 = vec3(0.965, 0.910, 0.784); // #F6E8C8
 	vec3 col = mix(s0, s1, smoothstep(0.0, 0.52, q));
 	col = mix(col, s2, smoothstep(0.48, 1.0, q));
-	if (hash21(floor(p * 0.5)) > 0.982 && insideDist > 2.0) {
+	if (hash21(floor(p * 0.5)) > 0.982 && insideDist > 2.0 && worldY > -0.04) {
 		col = mix(col, vec3(0.910, 0.620, 0.518), 0.72); // warm coral shell fleck
+	}
+	// Natural sloped beach tidal gradient: dry sun-gold sand -> damp honey wrack line -> glossy wet swash sand + lacy receding foam!
+	float tideJitter = (vnoise(p * 0.11 + vec2(3.7, 9.1)) - 0.5) * 0.042;
+	float swashPulse = sin(TIME * 1.45 + sin(p.x * 0.05 + p.y * 0.04) * 1.1) * 0.018;
+	float effY = worldY + tideJitter + swashPulse;
+	float dampSand = smoothstep(-0.015, -0.105, effY);
+	float wetSwash = smoothstep(-0.105, -0.205, effY);
+	if (dampSand > 0.005) {
+		vec3 dampCol = vec3(0.785, 0.655, 0.478); // warm honey-amber damp tidal sand
+		vec3 wetCol  = vec3(0.665, 0.558, 0.418); // glossy saturated shoreline sand
+		col = mix(col, dampCol, dampSand * 0.78);
+		col = mix(col, wetCol, wetSwash * 0.86);
+		// Subtle sky-aqua sheen & crisp receding white sea-foam flecks right above the surf line
+		float skySheen = wetSwash * (0.22 + 0.16 * sin(p.x * 0.19 - TIME * 1.45));
+		col = mix(col, vec3(0.675, 0.855, 0.895), clamp(skySheen, 0.0, 0.34));
+		float wrackLine = exp(-abs(effY + 0.155) / 0.022) * smoothstep(0.46, 0.76, vnoise(p * 0.24 + vec2(TIME * 0.18, 0.0)));
+		col = mix(col, vec3(0.955, 0.978, 0.968), clamp(wrackLine * 0.72, 0.0, 0.76));
 	}
 	return mix(col, col * vec3(0.82, 0.84, 0.88), localWet * 0.58);
 }
@@ -680,16 +705,20 @@ void fragment() {
 		} else if (hereSurf == 4) {
 			baseTurf = shadeDarkLoamPath(wp, insideDist, chemNear, localWet);
 		} else if (hereSurf == 5) {
-			baseTurf = shadeSandPath(wp, insideDist, localWet);
+			baseTurf = shadeSandPath(wp, insideDist, localWet, v_world_pos.y);
 		} else if (hereSurf == 6) {
 			baseTurf = shadeCedarBoardwalk(wp, localWet);
 		} else if (hereSurf == 7) {
 			baseTurf = shadeTerracottaSquareTile(wp, insideDist, chemNear, localWet);
 		}
 	} else {
-		float pathRim = (hereSurf != 0 && hereSD > 0.0) ? (1.0 - smoothstep(0.0, 3.2, hereSD)) : 0.0;
+		float pathRim = (hereSurf != 0 && hereSD > 0.0) ? (1.0 - smoothstep(0.0, 3.8, hereSD)) : 0.0;
 		sandyBank = clamp(sandyBank * (0.68 + midPatch) + min(0.0, microGrain - 0.4) * 0.26, 0.0, 1.0);
-		if (sandyBank > 0.02) {
+		if (hereSurf == 5 && pathRim > 0.02) {
+			// Feathered golden sand drift where beach/sand meets meadow grass (zero harsh cut line!)
+			vec3 driftSand = mix(vec3(0.835, 0.745, 0.580), vec3(0.915, 0.845, 0.680), vnoise(wp * 0.26));
+			baseTurf = mix(baseTurf, driftSand, pathRim * 0.64);
+		} else if (sandyBank > 0.02) {
 			vec3 drySand = mix(path_earth * 0.94, path_earth * 1.08, vnoise(wp * 0.28));
 			vec3 wetSand = drySand * vec3(0.78, 0.82, 0.85);
 			baseTurf = mix(baseTurf, mix(drySand, wetSand, smoothstep(0.35, 0.95, sandyBank)), sandyBank * 0.82);

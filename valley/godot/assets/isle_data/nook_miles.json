@@ -136,15 +136,15 @@
     },
     {
       "id": "ms_bells_earned",
-      "name": "铃钱小金库",
+      "name": "海岛小金库",
       "stat": "bells_earned",
-      "desc": "靠自己的双手在海岛上积累第一桶铃钱。",
+      "desc": "靠自己的双手在海岛上积累第一桶金。",
       "tiers": [
         {"target": 1000, "reward": 300, "prefix": "节俭的", "suffix": "存钱罐"},
         {"target": 10000, "reward": 500, "prefix": "精明的", "suffix": "掌柜"},
         {"target": 100000, "reward": 1000, "prefix": "殷实的", "suffix": "商贾"},
         {"target": 500000, "reward": 2000, "prefix": "富裕的", "suffix": "银行家"},
-        {"target": 2000000, "reward": 3000, "prefix": "铃钱叮当的", "suffix": "大富翁"}
+        {"target": 2000000, "reward": 3000, "prefix": "腰缠万贯的", "suffix": "大富翁"}
       ]
     },
     {

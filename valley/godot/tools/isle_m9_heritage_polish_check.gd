@@ -162,7 +162,7 @@ class HeritageGameHost extends Control:
 	func _sync_weather_and_lighting() -> void:
 		pass
 
-	func sync_atmosphere_uniforms() -> void:
+	func sync_atmosphere_uniforms(_override_hour: float = -1.0) -> void:
 		pass
 
 	func cleanup_host() -> void:

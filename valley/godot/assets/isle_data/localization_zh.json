@@ -243,7 +243,7 @@
   "title_suffixes_default": ["岛民", "露营客", "拾荒者", "漫步者"],
   "ui": {
     "phone_name": "晴风手机",
-    "currency_bells": "铃钱",
+    "currency_bells": "G",
     "currency_miles": "里数",
     "service_tent": "服务处帐篷",
     "service_hall": "岛屿服务处",

@@ -2328,30 +2328,78 @@ static func _attach_coffee_steam_quads(parent: Node3D, pos: Vector3, sc: float =
 static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: ValleyCatalog = null) -> void:
 	## Carbon §3.2 & §3.5: Cafe brews, takeout cup, 4 patron reward furniture, and 6 interior bar sculptures!
 	match item_id:
-		"cafe_takeout_coffee":
-			_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.12, 0.09, 0.32, Color("#FAF4E6"), Vector3.ZERO, 12)
-			_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.112, 0.102, 0.12, Color("#8FD6A0"), Vector3.ZERO, 12)
-			_add_m7_cyl(root, Vector3(0.0, 0.35, 0.0), 0.13, 0.13, 0.045, Color("#5E4438"), Vector3.ZERO, 12)
-		"cafe_blend_tide", "cafe_oat_latte", "cafe_citrus_brew", "cafe_cane_mocha", "furn_bone_china_cup":
+		"cafe_takeout_coffee", "cafe_takeout_tide":
+			# Classic hot espresso takeout cup w/ deep ocean-cobalt thermal sleeve & dark sipper lid
+			_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.122, 0.088, 0.32, Color("#FAF4E6"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.114, 0.102, 0.13, Color("#4A7498"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.35, 0.0), 0.132, 0.128, 0.045, Color("#4A342C"), Vector3.ZERO, 14)
+			_add_m7_petal_box(root, Vector3(0.045, 0.376, 0.04), Vector3(0.036, 0.018, 0.024), Color("#EAC465"))
+		"cafe_takeout_oat":
+			# Tall iced sea-salt oat latte clear dome cup w/ 3-layer gradient & paper straw
+			_add_m7_cyl(root, Vector3(0.0, 0.08, 0.0), 0.098, 0.088, 0.12, Color("#7A4E34"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.19, 0.0), 0.114, 0.098, 0.13, Color("#E8D6BC"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.285, 0.0), 0.124, 0.114, 0.065, Color("#FFF9EE"), Vector3.ZERO, 14)
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.32, 0.0), 0.122, Vector3(1.0, 0.72, 1.0), Color("#E4F2F6"))
+			_add_m7_cyl(root, Vector3(0.035, 0.39, -0.02), 0.014, 0.014, 0.24, Color("#D99B58"), Vector3(10, 0, -14), 8)
+		"cafe_takeout_citrus":
+			# Iced honey-citrus cold brew tumbler w/ orange wheel garnish & mint straw
+			_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.118, 0.092, 0.28, Color("#E89638"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.122, 0.108, 0.09, Color("#FFF6DF"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.315, 0.0), 0.128, 0.124, 0.032, Color("#FAF4E6"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(-0.075, 0.34, 0.045), 0.058, 0.058, 0.02, Color("#F49E32"), Vector3(22, 0, -28), 10)
+			_add_m7_cyl(root, Vector3(0.04, 0.38, -0.02), 0.014, 0.014, 0.22, Color("#6EB87E"), Vector3(8, 0, -12), 8)
+		"cafe_takeout_mocha":
+			# Terracotta-sleeved mocha cup topped w/ tall whipped cream swirl & cinnamon stick
+			_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.12, 0.088, 0.28, Color("#FAF2E4"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.16, 0.0), 0.115, 0.102, 0.12, Color("#C46D52"), Vector3.ZERO, 14)
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.32, 0.0), 0.112, Vector3(1.02, 0.78, 1.02), Color("#FFF9EE"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.39, 0.0), 0.068, Vector3(0.95, 0.85, 0.95), Color("#FFFDF6"))
+			_add_m7_cyl(root, Vector3(0.055, 0.40, 0.02), 0.015, 0.015, 0.16, Color("#7A452E"), Vector3(16, 0, -24), 8)
+		"cafe_blend_tide":
+			# 1. 潮音深烘拼配: Deep ocean-cobalt porcelain espresso cup on wide saucer + brass spoon
+			_add_m7_cyl(root, Vector3(0.0, 0.024, 0.0), 0.24, 0.17, 0.036, Color("#EBF2F7"), Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.044, 0.0), 0.242, 0.236, 0.010, Color("#467498"), Vector3.ZERO, 16)
+			_add_m7_cyl(root, Vector3(0.0, 0.128, 0.0), 0.132, 0.092, 0.165, Color("#3E698C"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.202, 0.0), 0.118, 0.118, 0.020, Color("#3D2420"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.213, 0.0), 0.134, 0.134, 0.013, Color("#EAC465"), Vector3.ZERO, 14, 0.42)
+			_add_m7_petal_box(root, Vector3(0.145, 0.132, 0.0), Vector3(0.068, 0.096, 0.028), Color("#EAC465"))
+			_add_m7_petal_box(root, Vector3(0.03, 0.052, 0.145), Vector3(0.19, 0.014, 0.028), Color("#EAC465"))
+			_attach_coffee_steam_quads(root, Vector3(0.0, 0.38, 0.0), 0.90)
+		"cafe_oat_latte":
+			# 2. 海盐燕麦拿铁: Tall layered cafe latte glass tumbler on round cork coaster + biscuit stick
+			_add_m7_cyl(root, Vector3(0.0, 0.018, 0.0), 0.148, 0.145, 0.028, Color("#B88456"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.082, 0.0), 0.104, 0.094, 0.105, Color("#6E4430"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.192, 0.0), 0.118, 0.104, 0.125, Color("#E6D2B5"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.282, 0.0), 0.126, 0.118, 0.062, Color("#FAF5EA"), Vector3.ZERO, 14)
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.318, 0.0), 0.116, Vector3(1.0, 0.42, 1.0), Color("#FFFDF6"))
+			_add_m7_petal_box(root, Vector3(0.0, 0.348, 0.0), Vector3(0.14, 0.012, 0.024), Color("#D48C46"))
+			_add_m7_cyl(root, Vector3(0.065, 0.355, -0.02), 0.016, 0.016, 0.15, Color("#D69E5C"), Vector3(14, 0, -24), 8)
+		"cafe_citrus_brew":
+			# 3. 晴风蜜柑手冲: Flared honey-amber pour-over glass server on square oak trivet + bright orange wheel & mint leaf
+			_add_m7_petal_box(root, Vector3(0.0, 0.020, 0.0), Vector3(0.30, 0.032, 0.30), Color("#9C6B43"))
+			_add_m7_cyl(root, Vector3(0.0, 0.115, 0.0), 0.112, 0.148, 0.165, Color("#E89238"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.215, 0.0), 0.132, 0.106, 0.055, Color("#FCEAC8"), Vector3.ZERO, 14)
+			_add_m7_petal_box(root, Vector3(0.145, 0.135, 0.0), Vector3(0.062, 0.115, 0.026), Color("#5E3E2C"))
+			_add_m7_cyl(root, Vector3(-0.095, 0.255, 0.04), 0.072, 0.072, 0.022, Color("#F59B2E"), Vector3(18, 0, -32), 12)
+			_add_m7_cyl(root, Vector3(-0.095, 0.257, 0.04), 0.052, 0.052, 0.025, Color("#FFD26A"), Vector3(18, 0, -32), 10)
+			_add_m7_sphere_scaled(root, Vector3(0.04, 0.248, -0.04), 0.042, Vector3(1.3, 0.35, 0.75), Color("#5CA868"))
+		"cafe_cane_mocha":
+			# 4. 蔗香琥珀摩卡: Plump terracotta bistro mug w/ tall whipped-cream peak, cocoa wafer & cinnamon stick
+			_add_m7_cyl(root, Vector3(0.0, 0.138, 0.0), 0.142, 0.118, 0.235, Color("#C66E52"), Vector3.ZERO, 14)
+			_add_m7_cyl(root, Vector3(0.0, 0.036, 0.0), 0.124, 0.115, 0.038, Color("#8E4C38"), Vector3.ZERO, 14)
+			_add_m7_petal_box(root, Vector3(0.162, 0.142, 0.0), Vector3(0.075, 0.125, 0.034), Color("#C66E52"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.268, 0.0), 0.128, Vector3(1.02, 0.62, 1.02), Color("#FAF3E6"))
+			_add_m7_sphere_scaled(root, Vector3(0.0, 0.334, 0.0), 0.082, Vector3(0.96, 0.78, 0.96), Color("#FFFDF7"))
+			_add_m7_petal_box(root, Vector3(-0.048, 0.355, 0.03), Vector3(0.056, 0.064, 0.016), Color("#4A2B24"))
+			_add_m7_cyl(root, Vector3(0.058, 0.358, -0.02), 0.017, 0.017, 0.16, Color("#7D472D"), Vector3(18, 0, -26), 8)
+		"furn_bone_china_cup":
 			var cup_c := Color("#FAF6EE")
 			var rim_c := Color("#EAC465")
 			var liq_c := Color("#4E2F2A")
-			if item_id == "cafe_blend_tide":
-				cup_c = Color("#EEF4F8"); rim_c = Color("#4C7A9C"); liq_c = Color("#462A26")
-			elif item_id == "cafe_oat_latte":
-				cup_c = Color("#F0E0C8"); rim_c = Color("#C49668"); liq_c = Color("#D8B894")
-			elif item_id == "cafe_citrus_brew":
-				cup_c = Color("#FFF4DA"); rim_c = Color("#E8963A"); liq_c = Color("#E49242")
-			elif item_id == "cafe_cane_mocha":
-				cup_c = Color("#D89E82"); rim_c = Color("#7A4A36"); liq_c = Color("#7C4834")
 			_add_m7_cyl(root, Vector3(0.0, 0.025, 0.0), 0.22, 0.16, 0.04, cup_c, Vector3.ZERO, 14)
 			_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.13, 0.10, 0.20, cup_c, Vector3.ZERO, 14)
 			_add_m7_cyl(root, Vector3(0.0, 0.22, 0.0), 0.115, 0.115, 0.02, liq_c, Vector3.ZERO, 12)
 			_add_m7_cyl(root, Vector3(0.0, 0.232, 0.0), 0.132, 0.132, 0.014, rim_c, Vector3.ZERO, 12, 0.4)
-			if item_id == "cafe_citrus_brew":
-				_add_m7_cyl(root, Vector3(-0.08, 0.245, 0.05), 0.055, 0.055, 0.018, Color("#F2A842"), Vector3(24, 0, -28), 10)
-			elif item_id == "cafe_cane_mocha":
-				_add_m7_sphere_scaled(root, Vector3(0.0, 0.245, 0.0), 0.068, Vector3(1.1, 0.55, 1.1), Color("#FAF4E6"))
 			_add_m7_petal_box(root, Vector3(0.14, 0.14, 0.0), Vector3(0.07, 0.11, 0.03), cup_c)
 			_attach_coffee_steam_quads(root, Vector3(0.0, 0.42, 0.0), 0.95)
 		"furn_coffee_beans":

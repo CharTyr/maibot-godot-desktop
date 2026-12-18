@@ -378,6 +378,8 @@ func from_dict(d: Dictionary) -> void:
 	for sk2 in valid_suffixes.keys():
 		unlocked_suffixes.append(String(sk2))
 	var req_pref := String(d.get("equipped_prefix", ""))
+	if req_pref.ends_with("叮当的"):
+		req_pref = "腰缠万贯的"
 	var req_suff := String(d.get("equipped_suffix", ""))
 	equipped_prefix = req_pref if unlocked_prefixes.has(req_pref) else unlocked_prefixes[0]
 	equipped_suffix = req_suff if unlocked_suffixes.has(req_suff) else unlocked_suffixes[0]

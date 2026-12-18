@@ -33,14 +33,14 @@ const HABITAT_ZH := {
 	"river_mouth": "河口",
 	"sea": "大海",
 	"pier": "栈桥",
-	"deep_sea": "全岛外海",
-	"flying": "空中飞行",
+	"deep_sea": "外海",
+	"flying": "空中",
 	"flowers": "花丛",
 	"trees": "树干",
 	"stumps": "树桩",
 	"rocks": "岩石",
 	"water_surface": "水面",
-	"ground": "草地地面",
+	"ground": "草地",
 }
 
 const FISH_MORPH_PILLS: Array[Dictionary] = [
@@ -392,14 +392,14 @@ func _draw() -> void:
 	var caught_sel := critterpedia.has_caught(_selected_id)
 	var entry := critterpedia.get_entry(_selected_id)
 	var rpad := 10.0 if _is_compact else 16.0
-	var sec_gap := 9.0 if _is_compact else 14.0
-	var lbl_gap := 6.0
+	var sec_gap := 12.0 if _is_compact else 20.0
+	var lbl_gap := 6.0 if _is_compact else 8.0
 	var lbl_h := 12.0 if _is_compact else 14.0
 	var rx := right_r.position.x + rpad
 	var ry := right_r.position.y + rpad
 	var rw := right_r.size.x - rpad * 2.0
 
-	var pbox := 50.0 if _is_compact else 76.0
+	var pbox := 52.0 if _is_compact else 80.0
 	var win_r := Rect2(rx, ry, pbox, pbox)
 	_draw_living_specimen_window(win_r, _selected_id, caught_sel)
 
@@ -409,28 +409,25 @@ func _draw() -> void:
 	var name_sz := 12 if _is_compact else 16
 	var nm_h := 16.0 if _is_compact else 24.0
 	var sub_h := 16.0 if _is_compact else 20.0
-	M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(ry + (1.0 if _is_compact else 2.0), nm_h, name_sz)), M.fit_text_px(disp_nm, info_w, name_sz), HORIZONTAL_ALIGNMENT_LEFT, -1, name_sz, M.COL_INK_DEEP)
-	var hab_s := String(HABITAT_ZH.get(String(def.get("habitat", "deep_sea" if _tab_id == "sea" else "")), "全岛外海" if _tab_id == "sea" else "海岛"))
-	var price_s := "%d 铃钱" % int(def.get("price", 0)) if caught_sel else ("栖息：%s" % hab_s)
-	if _tab_id == "sea" and not caught_sel:
-		var spd_arr: Array[String] = ["静止", "慢速", "中速", "快速"]
-		var spd_zh: String = spd_arr[clampi(int(def.get("speed", 1)), 0, 3)]
-		var bub_zh := "单泡" if String(def.get("bubble", "pulse")) == "trickle" else ("连泡" if String(def.get("bubble", "pulse")) == "pulse" else "急泡")
-		price_s = "线索：%s · %s" % [spd_zh, bub_zh]
-	var l2_y := ry + (17.0 if _is_compact else 30.0)
-	M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(l2_y, sub_h, 12)), M.fit_text_px(price_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var hab_s := String(HABITAT_ZH.get(String(def.get("habitat", "deep_sea" if _tab_id == "sea" else "")), "外海" if _tab_id == "sea" else "海岛"))
 	if caught_sel:
-		var don_txt := "已捐赠博物馆" if bool(entry.get("donated", false)) else ("最大 %.1f cm · %s" % [float(entry.get("max_cm", 0.0)), hab_s])
-		if _tab_id == "sea":
-			var spd_arr2: Array[String] = ["静止", "慢速", "中速", "快速"]
-			var spd_zh2: String = spd_arr2[clampi(int(def.get("speed", 1)), 0, 3)]
-			don_txt = "最大 %.1f cm · %s" % [float(entry.get("max_cm", 0.0)), spd_zh2]
-		var l3_y := ry + (34.0 if _is_compact else 52.0)
-		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(l3_y, sub_h, 12)), M.fit_text_px(don_txt, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if bool(entry.get("donated", false)) else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(ry + (1.0 if _is_compact else 2.0), nm_h, name_sz)), M.fit_text_px(disp_nm, info_w, name_sz), HORIZONTAL_ALIGNMENT_LEFT, -1, name_sz, M.COL_INK_DEEP)
+		var price_s := "%d G" % int(def.get("price", 0))
+		var l2_y := ry + (18.0 if _is_compact else 30.0)
+		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(l2_y, sub_h, 12)), M.fit_text_px(price_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		var max_cm := float(entry.get("max_cm", 0.0))
+		var meta_s := ("%.1f cm · %s" % [max_cm, hab_s]) if max_cm > 0.0 else hab_s
+		var l3_y := ry + (35.0 if _is_compact else 54.0)
+		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(l3_y, sub_h, 12)), M.fit_text_px(meta_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	else:
+		var u_blk := nm_h + 4.0 + sub_h
+		var u_y0 := roundf(ry + (pbox - u_blk) * 0.5)
+		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(u_y0, nm_h, name_sz)), M.fit_text_px(disp_nm, info_w, name_sz), HORIZONTAL_ALIGNMENT_LEFT, -1, name_sz, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(info_x, M.text_baseline_y(u_y0 + nm_h + 4.0, sub_h, 12)), M.fit_text_px(hab_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	# 12-Month Seasonal Matrix (6x2)
 	var m_lbl_y := ry + pbox + sec_gap
-	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(m_lbl_y, lbl_h, 12)), "出现月份", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(m_lbl_y, lbl_h, 12)), "月份", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	var my := m_lbl_y + lbl_h + lbl_gap
 	var hemi := clock.hemisphere if clock != null else "north"
 	var cur_month := int(clock.get_datetime().get("month", 6)) if clock != null else 6
@@ -438,7 +435,7 @@ func _draw() -> void:
 	var active_ms := IsleContentDBScript.effective_months(def, hemi)
 	var m_gap := 3.0 if _is_compact else 4.0
 	var mcw := floorf((rw - m_gap * 5.0) / 6.0)
-	var mch := 16.0 if _is_compact else 22.0
+	var mch := 18.0 if _is_compact else 26.0
 	for mi in range(12):
 		var m_num := mi + 1
 		var col_i := mi % 6
@@ -452,10 +449,12 @@ func _draw() -> void:
 	# 24-Hour Active Band + Live Coral Hour Needle
 	var h_lbl_y := my + mch * 2.0 + m_gap + sec_gap
 	var hrs := def.get("hours", [0, 24]) as Array
-	var hr_lbl := "出现时段 · 全天" if (hrs.size() >= 2 and int(hrs[0]) == 0 and int(hrs[1]) >= 24) else ("出现时段 · %02d:00–%02d:00" % [int(hrs[0]), int(hrs[1])])
-	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(h_lbl_y, lbl_h, 12)), M.fit_text_px(hr_lbl, rw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var hr_val := "全天" if (hrs.size() >= 2 and int(hrs[0]) == 0 and int(hrs[1]) >= 24) else ("%02d:00–%02d:00" % [int(hrs[0]), int(hrs[1])])
+	var h_base := M.text_baseline_y(h_lbl_y, lbl_h, 12)
+	M.draw_text(self, f, Vector2(rx, h_base), "时段", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx, h_base), M.fit_text_px(hr_val, rw - 36.0, 12), HORIZONTAL_ALIGNMENT_RIGHT, rw, 12, M.COL_INK_DEEP)
 	var hy := h_lbl_y + lbl_h + lbl_gap
-	var band_h := 13.0 if _is_compact else 18.0
+	var band_h := 14.0 if _is_compact else 20.0
 	var seg_w := rw / 24.0
 	for h in range(24):
 		var on_h := IsleContentDBScript.is_hour_in_window(h, hrs)
@@ -463,10 +462,10 @@ func _draw() -> void:
 	var needle_x := roundf(rx + (float(cur_hour) + 0.5) * seg_w)
 	draw_rect(Rect2(needle_x - 1.0, hy - 2.0, 2.0, band_h + 4.0), M.COL_HOT, true)
 
-	# Labeled Fish Morph Pills (`常规 / 月白 / 墨影 / 流金`) + First-Caught / Museum Stamp Note
+	# Labeled Fish Morph Pills (`常规 / 月白 / 墨影 / 流金`)
 	var next_y := hy + band_h + sec_gap
 	if caught_sel and _tab_id == "fish":
-		var pill_h := 20.0 if _is_compact else 24.0
+		var pill_h := 20.0 if _is_compact else 26.0
 		if next_y + pill_h <= right_r.end.y - rpad + 2.0:
 			var vars: Array = entry.get("variants", []) as Array
 			var pgap := 4.0 if _is_compact else 6.0
@@ -497,29 +496,6 @@ func _draw() -> void:
 					12,
 					M.COL_INK_DEEP if has_v else M.COL_SCREEN_DIM
 				)
-			next_y += pill_h + sec_gap
-
-	if caught_sel:
-		var note_h := 20.0 if _is_compact else 24.0
-		if next_y + note_h <= right_r.end.y - rpad + 2.0:
-			var is_don := bool(entry.get("donated", false))
-			var first_d := String(entry.get("first_caught_date", entry.get("first_caught", "")))
-			var note_ic := "owl" if is_don else "stamp"
-			var note_txt := "博物馆已收藏" if is_don else "首次遇见已收录"
-			if not first_d.is_empty():
-				note_txt = "%s · %s" % [note_txt, first_d]
-			elif is_don and float(entry.get("max_cm", 0.0)) > 0.0:
-				note_txt = "博物馆已收藏 · 最大 %.1f cm" % float(entry.get("max_cm", 0.0))
-			M.draw_badge_pill(
-				self,
-				Rect2(rx, next_y, rw, note_h),
-				note_ic,
-				note_txt,
-				Color("#EDF6EE") if is_don else Color("#F6F1E4"),
-				Color("#A9D2B2") if is_don else Color("#D6CEBA"),
-				M.COL_ACCENT_TEXT if is_don else M.COL_SCREEN_DIM,
-				false
-			)
 
 
 func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool) -> void:

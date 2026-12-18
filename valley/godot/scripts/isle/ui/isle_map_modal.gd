@@ -40,7 +40,7 @@ func _ready() -> void:
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
-	_mode_btn = MBtn.new("map", "切换小地图显示", "mint", Vector2(180, 34), false, "小地图: 常驻")
+	_mode_btn = MBtn.new("map", "小地图", "mint", Vector2(180, 34), false, "常驻")
 	_mode_btn.pressed.connect(func() -> void:
 		minimap_mode = (minimap_mode + 1) % 3
 		ValleyPocketUiTheme.play_sfx("tab", self)
@@ -59,7 +59,7 @@ func setup(p_map: IsleTileMapScript, p_onb: IsleOnboardingScript) -> void:
 func _sync_mode_label() -> void:
 	if _mode_btn == null:
 		return
-	var labels := ["小地图: 常驻", "小地图: 移动显", "小地图: 隐藏"]
+	var labels := ["常驻", "移动", "隐藏"]
 	_mode_btn.display_label = labels[clampi(minimap_mode, 0, 2)]
 	_mode_btn.queue_redraw()
 
@@ -152,16 +152,16 @@ func _compute_layout() -> void:
 		_close_btn.icon_only = true
 		_close_btn.set_key_size(Vector2(28.0, 26.0))
 		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), roundf(py + 6.0))
-		_map_rect = Rect2(roundf(px + pad), roundf(py + 42.0), 312.0, minf(268.0, ph - 52.0))
+		_map_rect = Rect2(roundf(px + pad), roundf(py + 45.0), 312.0, minf(265.0, ph - 55.0))
 		_mode_btn.set_key_size(Vector2(166.0, 30.0))
 		_mode_btn.position = Vector2(roundf(_map_rect.end.x + 10.0), roundf(py + ph - pad - 30.0))
 	else:
 		_close_btn.icon_only = true
 		_close_btn.set_key_size(Vector2(32.0, 30.0))
 		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), roundf(py + 10.0))
-		var mh := minf(392.0, ph - 82.0)
+		var mh := minf(390.0, ph - 84.0)
 		var mw := minf(456.0, roundf(mh * 112.0 / 96.0))
-		_map_rect = Rect2(roundf(px + pad), roundf(py + 60.0), mw, mh)
+		_map_rect = Rect2(roundf(px + pad), roundf(py + 62.0), mw, mh)
 		var mode_w := minf(218.0, px + pw - pad - (_map_rect.end.x + 16.0))
 		_mode_btn.set_key_size(Vector2(maxf(120.0, mode_w), 36.0))
 		_mode_btn.position = Vector2(roundf(_map_rect.end.x + 16.0), roundf(py + ph - pad - 38.0))
@@ -191,7 +191,7 @@ func _draw() -> void:
 
 	var pad := 10.0 if _is_compact else 16.0
 	var iname := onboarding.island_name if onboarding != null else "晴风岛"
-	M.draw_module_header(self, _panel_rect, "%s 地形图" % iname, f, _is_compact, _close_btn.position.x, true, true)
+	M.draw_module_header(self, _panel_rect, iname, f, _is_compact, _close_btn.position.x, true, true)
 
 	# Dark Oscilloscope Radar Bezel around Live Terrain Map
 	M.draw_lcd_screen(self, _map_rect, true, false)
@@ -210,12 +210,12 @@ func _draw() -> void:
 	var lh := roundf(_mode_btn.position.y - ly - 10.0)
 	M.draw_lcd_screen(self, Rect2(lx, ly, lw, lh), false, true)
 	var entries := [
-		{"c": M.COL_HOT, "t": "当前位置"},
-		{"c": Color("#D8A886"), "t": "服务处广场"},
-		{"c": Color("#B89268"), "t": "海风航空港"},
+		{"c": M.COL_HOT, "t": "位置"},
+		{"c": Color("#D8A886"), "t": "广场"},
+		{"c": Color("#B89268"), "t": "航空港"},
 		{"c": Color("#F08A5D"), "t": "我的帐篷"},
 		{"c": Color("#E4A876"), "t": "伙伴帐篷"},
-		{"c": Color("#87AB6B"), "t": "二/三层高崖"},
+		{"c": Color("#87AB6B"), "t": "高崖"},
 	]
 	var row_h := 24.0 if _is_compact else 30.0
 	for i in range(entries.size()):

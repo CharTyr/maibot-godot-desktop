@@ -447,6 +447,15 @@ func rebuild_acre(ax: int, az: int) -> float:
 				continue
 
 			var surf_col := _tile_surface_color(g, tile_map.get_path(cx, cz))
+			if _is_coastal_sand_cell(cx, cz):
+				var w00 := _corner_sea_weight(cx, cz)
+				var w10 := _corner_sea_weight(cx + 1, cz)
+				var w01 := _corner_sea_weight(cx, cz + 1)
+				var w11 := _corner_sea_weight(cx + 1, cz + 1)
+				if w00 > 0.001 or w10 > 0.001 or w01 > 0.001 or w11 > 0.001:
+					_emit_sloped_beach_foreshore(st_grass, x0, x1, z0, z1, y_top, w00, w10, w01, w11, surf_col)
+					continue
+
 			var drop_n := tile_map.get_height(cx, cz - 1) < lv
 			var drop_s := tile_map.get_height(cx, cz + 1) < lv
 			var drop_w := tile_map.get_height(cx - 1, cz) < lv
@@ -473,6 +482,14 @@ func rebuild_acre(ax: int, az: int) -> float:
 
 			var encoded_col := Color(surf_col.r, surf_col.g, float(cmask) / 15.0, surf_col.a)
 			_emit_chamfered_grass_poly(st_grass, x0, x1, z0, z1, y_top, c_nw, c_ne, c_se, c_sw, encoded_col)
+			if drop_n:
+				_emit_cliff_crest_grass_skirt(st_grass, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, Vector3(0, 0, -1), encoded_col)
+			if drop_s:
+				_emit_cliff_crest_grass_skirt(st_grass, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, Vector3(0, 0, 1), encoded_col)
+			if drop_w:
+				_emit_cliff_crest_grass_skirt(st_grass, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, Vector3(-1, 0, 0), encoded_col)
+			if drop_e:
+				_emit_cliff_crest_grass_skirt(st_grass, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, Vector3(1, 0, 0), encoded_col)
 
 			# Fill chamfered corner under-triangles cleanly (water surface if corner borders water, else lower grass)
 			if c_nw > 0.0:
@@ -660,15 +677,183 @@ func _emit_corner_under_fill(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_wa
 		_emit_cliff_span(st_cliff, p_a, p_b, y_top, ly, out_n, uv_lip, uv_earth, uv_deep)
 
 
+func _is_coastal_sand_cell(cx: int, cz: int) -> bool:
+	if not tile_map.in_bounds(cx, cz):
+		return false
+	if tile_map.get_height(cx, cz) != 0:
+		return false
+	if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.BEACH:
+		return false
+	if not tile_map.get_ramp_at(cx, cz).is_empty() or tile_map.is_bridge_cell(cx, cz):
+		return false
+	return true
+
+
+func _corner_sea_weight(gx: int, gz: int) -> float:
+	var sea_cnt := 0
+	for dz in [-1, 0]:
+		for dx in [-1, 0]:
+			var tx: int = gx + int(dx)
+			var tz: int = gz + int(dz)
+			if not tile_map.in_bounds(tx, tz):
+				sea_cnt += 1
+				continue
+			if tile_map.get_height(tx, tz) >= 1:
+				return 0.0
+			var tg := tile_map.get_ground(tx, tz)
+			if tg == IsleTileMapScript.Ground.PLAZA:
+				return 0.0
+			if not tile_map.get_ramp_at(tx, tz).is_empty() or tile_map.is_bridge_cell(tx, tz):
+				return 0.0
+			if tile_map.is_water_cell(tx, tz):
+				sea_cnt += 1
+	if sea_cnt > 0:
+		return 0.54 + 0.46 * (float(sea_cnt) / 4.0)
+	for dz2 in range(-2, 2):
+		for dx2 in range(-2, 2):
+			var tx2: int = gx + int(dx2)
+			var tz2: int = gz + int(dz2)
+			if not tile_map.in_bounds(tx2, tz2) or (tile_map.get_height(tx2, tz2) == 0 and tile_map.is_water_cell(tx2, tz2)):
+				return 0.18
+	return 0.0
+
+
+func _beach_foreshore_y(wx: float, wz: float, y_top: float, sea_w: float) -> float:
+	if sea_w <= 0.001:
+		return y_top
+	var wave := sin(wx * 0.46 + wz * 0.34) * 0.088 + sin(wx * 1.16 - wz * 0.86 + 1.7) * 0.048
+	var drop := pow(clampf(sea_w / 0.77, 0.0, 1.55), 1.36) * 0.242
+	return y_top - drop + wave * clampf(sea_w * 1.65, 0.0, 1.0)
+
+
+func _emit_sloped_beach_foreshore(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_top: float, w00: float, w10: float, w01: float, w11: float, col: Color) -> void:
+	const SUB: int = 4
+	st.set_color(col)
+	for iz in range(SUB):
+		var v0 := float(iz) / float(SUB)
+		var v1 := float(iz + 1) / float(SUB)
+		var za := lerpf(z0, z1, v0)
+		var zb := lerpf(z0, z1, v1)
+		for ix in range(SUB):
+			var u0 := float(ix) / float(SUB)
+			var u1 := float(ix + 1) / float(SUB)
+			var xa := lerpf(x0, x1, u0)
+			var xb := lerpf(x0, x1, u1)
+			var sw00 := lerpf(lerpf(w00, w10, u0), lerpf(w01, w11, u0), v0)
+			var sw10 := lerpf(lerpf(w00, w10, u1), lerpf(w01, w11, u1), v0)
+			var sw11 := lerpf(lerpf(w00, w10, u1), lerpf(w01, w11, u1), v1)
+			var sw01 := lerpf(lerpf(w00, w10, u0), lerpf(w01, w11, u0), v1)
+			var p00 := Vector3(xa, _beach_foreshore_y(xa, za, y_top, sw00), za)
+			var p10 := Vector3(xb, _beach_foreshore_y(xb, za, y_top, sw10), za)
+			var p11 := Vector3(xb, _beach_foreshore_y(xb, zb, y_top, sw11), zb)
+			var p01 := Vector3(xa, _beach_foreshore_y(xa, zb, y_top, sw01), zb)
+			var n_a := (p11 - p00).cross(p10 - p00).normalized()
+			if n_a.y < 0.0:
+				n_a = -n_a
+			if n_a.length_squared() < 0.1:
+				n_a = Vector3.UP
+			st.set_normal(n_a)
+			st.set_uv(Vector2(p00.x, p00.z)); st.add_vertex(p00)
+			st.set_uv(Vector2(p10.x, p10.z)); st.add_vertex(p10)
+			st.set_uv(Vector2(p11.x, p11.z)); st.add_vertex(p11)
+			st.set_uv(Vector2(p00.x, p00.z)); st.add_vertex(p00)
+			st.set_uv(Vector2(p11.x, p11.z)); st.add_vertex(p11)
+			st.set_uv(Vector2(p01.x, p01.z)); st.add_vertex(p01)
+
+
+func _emit_submerged_sand_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3, into_water_dir: Vector3, y_top: float, by: float, wa: float, wb: float) -> void:
+	const SUB: int = 4
+	var beach_col := _tile_surface_color(IsleTileMapScript.Ground.BEACH, IsleTileMapScript.PathKind.NONE)
+	st_grass.set_color(beach_col)
+	var reach := 1.35
+	for i in range(SUB):
+		var t0 := float(i) / float(SUB)
+		var t1 := float(i + 1) / float(SUB)
+		var ea := pa.lerp(pb, t0)
+		var eb := pa.lerp(pb, t1)
+		var sw_a := lerpf(wa, wb, t0)
+		var sw_b := lerpf(wa, wb, t1)
+		var top_a := Vector3(ea.x, _beach_foreshore_y(ea.x, ea.z, y_top, sw_a), ea.z)
+		var top_b := Vector3(eb.x, _beach_foreshore_y(eb.x, eb.z, y_top, sw_b), eb.z)
+		var bot_a := Vector3(ea.x + into_water_dir.x * reach, by + 0.01, ea.z + into_water_dir.z * reach)
+		var bot_b := Vector3(eb.x + into_water_dir.x * reach, by + 0.01, eb.z + into_water_dir.z * reach)
+		var nrm := (Vector3.UP * 0.88 + into_water_dir * 0.25).normalized()
+		st_grass.set_normal(nrm)
+		# Winding checked for both directions: emit double-sided or check cross product so UP-facing!
+		var tri_n := (top_b - top_a).cross(bot_b - top_a)
+		if tri_n.y >= 0.0:
+			st_grass.set_uv(Vector2(top_a.x, top_a.z)); st_grass.add_vertex(top_a)
+			st_grass.set_uv(Vector2(top_b.x, top_b.z)); st_grass.add_vertex(top_b)
+			st_grass.set_uv(Vector2(bot_b.x, bot_b.z)); st_grass.add_vertex(bot_b)
+			st_grass.set_uv(Vector2(top_a.x, top_a.z)); st_grass.add_vertex(top_a)
+			st_grass.set_uv(Vector2(bot_b.x, bot_b.z)); st_grass.add_vertex(bot_b)
+			st_grass.set_uv(Vector2(bot_a.x, bot_a.z)); st_grass.add_vertex(bot_a)
+		else:
+			st_grass.set_uv(Vector2(top_a.x, top_a.z)); st_grass.add_vertex(top_a)
+			st_grass.set_uv(Vector2(bot_b.x, bot_b.z)); st_grass.add_vertex(bot_b)
+			st_grass.set_uv(Vector2(top_b.x, top_b.z)); st_grass.add_vertex(top_b)
+			st_grass.set_uv(Vector2(top_a.x, top_a.z)); st_grass.add_vertex(top_a)
+			st_grass.set_uv(Vector2(bot_a.x, bot_a.z)); st_grass.add_vertex(bot_a)
+			st_grass.set_uv(Vector2(bot_b.x, bot_b.z)); st_grass.add_vertex(bot_b)
+
+
+func _cliff_contour_offset(wx: float, wz: float) -> float:
+	var w := 0.5 + 0.34 * sin(wx * 0.62 + wz * 0.54) + 0.16 * sin(wx * 1.65 - wz * 1.28 + 1.3)
+	return 0.04 + 0.36 * clampf(w, 0.0, 1.0)
+
+
+func _emit_cliff_crest_grass_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, out_n: Vector3, col: Color) -> void:
+	## Extends meadow_grass.gdshader itself out onto the scalloped organic cliff contour so there is ZERO straight grid seam!
+	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
+	if span < 0.05:
+		return
+	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
+	var segs := maxi(1, mini(4, int(ceil(span / 0.52))))
+	st_grass.set_color(col)
+	st_grass.set_normal(Vector3.UP)
+	for si in range(segs):
+		var t0 := float(si) / float(segs)
+		var t1 := float(si + 1) / float(segs)
+		var a := pa.lerp(pb, t0)
+		var b := pa.lerp(pb, t1)
+		var o0 := _cliff_contour_offset(a.x, a.z) + LIP_OVERHANG * 0.42
+		var o1 := _cliff_contour_offset(b.x, b.z) + LIP_OVERHANG * 0.42
+		var ia := Vector3(a.x - fwd.x * 0.03, y_top + 0.002, a.z - fwd.z * 0.03)
+		var ib := Vector3(b.x - fwd.x * 0.03, y_top + 0.002, b.z - fwd.z * 0.03)
+		var oa := Vector3(a.x + fwd.x * o0, y_top + 0.002, a.z + fwd.z * o0)
+		var ob := Vector3(b.x + fwd.x * o1, y_top + 0.002, b.z + fwd.z * o1)
+		var tri_n := (ib - ia).cross(ob - ia)
+		if tri_n.y >= 0.0:
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(ib.x, ib.z)); st_grass.add_vertex(ib)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+			st_grass.set_uv(Vector2(oa.x, oa.z)); st_grass.add_vertex(oa)
+		else:
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+			st_grass.set_uv(Vector2(ib.x, ib.z)); st_grass.add_vertex(ib)
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(oa.x, oa.z)); st_grass.add_vertex(oa)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+
+
 func _emit_bank_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y_bot: float, out_n: Vector3, uv_earth: Vector2) -> void:
 	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
 	if span < 0.04:
 		return
 	var top_y := y_top - 0.015
 	var h := maxf(0.12, top_y - y_bot)
-	var mid := Vector3((pa.x + pb.x) * 0.5, 0.0, (pa.z + pb.z) * 0.5)
 	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
-	_emit_oriented_box(st, Vector3(mid.x, y_bot + h * 0.5, mid.z) - fwd * 0.04, fwd, Vector3(span + 0.02, h, 0.09), uv_earth)
+	var segs := maxi(1, mini(3, int(ceil(span / 0.70))))
+	for si in range(segs):
+		var a := pa.lerp(pb, float(si) / float(segs))
+		var b := pa.lerp(pb, float(si + 1) / float(segs))
+		var seg_len := Vector2(b.x - a.x, b.z - a.z).length()
+		var mid := (a + b) * 0.5
+		var off := (sin(mid.x * 1.15 + mid.z * 0.95) * 0.045)
+		_emit_oriented_box(st, Vector3(mid.x, y_bot + h * 0.5, mid.z) + fwd * (-0.03 + off), fwd, Vector3(seg_len + 0.04, h, 0.12), uv_earth)
 
 
 func _emit_cliff_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y_bot: float, out_n: Vector3, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2) -> void:
@@ -676,10 +861,30 @@ func _emit_cliff_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y
 	if span < 0.05:
 		return
 	var h := maxf(0.18, y_top - y_bot)
-	var mid := Vector3((pa.x + pb.x) * 0.5, 0.0, (pa.z + pb.z) * 0.5)
 	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
-	_emit_oriented_box(st, Vector3(mid.x, y_bot + h * 0.5, mid.z) - fwd * 0.06, fwd, Vector3(span, h, 0.14), uv_earth if h < 1.8 else uv_deep)
-	_emit_oriented_box(st, Vector3(mid.x, y_top - LIP_THICK * 0.45, mid.z) + fwd * (LIP_OVERHANG * 0.35), fwd, Vector3(span + 0.04, LIP_THICK, 0.18 + LIP_OVERHANG), uv_lip)
+	var uv_wall := uv_earth if h < 1.8 else uv_deep
+	var segs := maxi(1, mini(4, int(ceil(span / 0.52))))
+	for si in range(segs):
+		var t0 := float(si) / float(segs)
+		var t1 := float(si + 1) / float(segs)
+		var a := pa.lerp(pb, t0)
+		var b := pa.lerp(pb, t1)
+		var o0 := _cliff_contour_offset(a.x, a.z)
+		var o1 := _cliff_contour_offset(b.x, b.z)
+		var om := (o0 + o1) * 0.5
+		var seg_vec := Vector3(b.x - a.x, 0.0, b.z - a.z) + fwd * (o1 - o0)
+		var seg_len := seg_vec.length()
+		if seg_len < 0.02:
+			continue
+		var seg_fwd := seg_vec.normalized().cross(Vector3.UP).normalized()
+		if seg_fwd.dot(fwd) < 0.0:
+			seg_fwd = -seg_fwd
+		var mid := (a + b) * 0.5
+		var wall_d := 0.16 + om
+		_emit_oriented_box(st, Vector3(mid.x, y_bot + h * 0.5, mid.z) + fwd * (om * 0.5 - 0.06), seg_fwd, Vector3(seg_len + 0.05, h, wall_d), uv_wall)
+		var lip_d := 0.22 + LIP_OVERHANG + om
+		var lip_h := LIP_THICK * (0.94 + 0.12 * sin(mid.x * 1.4 + mid.z * 1.1))
+		_emit_oriented_box(st, Vector3(mid.x, y_top - lip_h * 0.52 - 0.008, mid.z) + fwd * ((om + LIP_OVERHANG * 0.45) * 0.5 - 0.05), seg_fwd, Vector3(seg_len + 0.07, lip_h, lip_d), uv_lip)
 
 
 func _emit_oriented_box(st: SurfaceTool, center: Vector3, fwd_ax: Vector3, sz: Vector3, uv: Vector2) -> void:
@@ -724,11 +929,15 @@ func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: Su
 	# Riverbed / seabed base
 	_emit_box(st_cliff, Vector3((x0 + x1) * 0.5, by - 0.05, (z0 + z1) * 0.5), Vector3(x1 - x0, 0.10, z1 - z0), uv_bed)
 
-	# Soft 45-degree grassy inner fillets where 2 orthogonal neighbors are same-level dry land
-	var dry_n := (tile_map.get_height(cx, cz - 1) == lv and not tile_map.is_water_cell(cx, cz - 1) and tile_map.get_ramp_at(cx, cz - 1).is_empty())
-	var dry_e := (tile_map.get_height(cx + 1, cz) == lv and not tile_map.is_water_cell(cx + 1, cz) and tile_map.get_ramp_at(cx + 1, cz).is_empty())
-	var dry_s := (tile_map.get_height(cx, cz + 1) == lv and not tile_map.is_water_cell(cx, cz + 1) and tile_map.get_ramp_at(cx, cz + 1).is_empty())
-	var dry_w := (tile_map.get_height(cx - 1, cz) == lv and not tile_map.is_water_cell(cx - 1, cz) and tile_map.get_ramp_at(cx - 1, cz).is_empty())
+	# Soft 45-degree grassy inner fillets where 2 orthogonal neighbors are same-level non-beach dry land
+	var sand_n := _is_coastal_sand_cell(cx, cz - 1)
+	var sand_e := _is_coastal_sand_cell(cx + 1, cz)
+	var sand_s := _is_coastal_sand_cell(cx, cz + 1)
+	var sand_w := _is_coastal_sand_cell(cx - 1, cz)
+	var dry_n := (not sand_n and tile_map.get_height(cx, cz - 1) == lv and not tile_map.is_water_cell(cx, cz - 1) and tile_map.get_ramp_at(cx, cz - 1).is_empty())
+	var dry_e := (not sand_e and tile_map.get_height(cx + 1, cz) == lv and not tile_map.is_water_cell(cx + 1, cz) and tile_map.get_ramp_at(cx + 1, cz).is_empty())
+	var dry_s := (not sand_s and tile_map.get_height(cx, cz + 1) == lv and not tile_map.is_water_cell(cx, cz + 1) and tile_map.get_ramp_at(cx, cz + 1).is_empty())
+	var dry_w := (not sand_w and tile_map.get_height(cx - 1, cz) == lv and not tile_map.is_water_cell(cx - 1, cz) and tile_map.get_ramp_at(cx - 1, cz).is_empty())
 	var cut_nw := WATER_CORNER_CUT if (dry_n and dry_w) else 0.0
 	var cut_ne := WATER_CORNER_CUT if (dry_n and dry_e) else 0.0
 	var cut_se := WATER_CORNER_CUT if (dry_s and dry_e) else 0.0
@@ -759,17 +968,33 @@ func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: Su
 		st_grass.set_uv(Vector2(x0 + cut_sw, z1)); st_grass.add_vertex(Vector3(x0 + cut_sw, y_top, z1))
 		_emit_bank_span(st_cliff, Vector3(x0 + cut_sw, 0, z1), Vector3(x0, 0, z1 - cut_sw), y_top, by, Vector3(0.7071, 0, -0.7071), uv_earth)
 
-	# Water surface quad (r=0 horizontal surface, g=shore foam factor)
+	# Submerged sloped sandy foreshore skirts (welded seamlessly to sloped BEACH tiles — ZERO vertical walls!)
+	if sand_n:
+		_emit_submerged_sand_skirt(st_grass, Vector3(x0, 0, z0), Vector3(x1, 0, z0), Vector3(0, 0, 1), y_top, by, _corner_sea_weight(cx, cz), _corner_sea_weight(cx + 1, cz))
+	if sand_s:
+		_emit_submerged_sand_skirt(st_grass, Vector3(x1, 0, z1), Vector3(x0, 0, z1), Vector3(0, 0, -1), y_top, by, _corner_sea_weight(cx + 1, cz + 1), _corner_sea_weight(cx, cz + 1))
+	if sand_w:
+		_emit_submerged_sand_skirt(st_grass, Vector3(x0, 0, z1), Vector3(x0, 0, z0), Vector3(1, 0, 0), y_top, by, _corner_sea_weight(cx, cz + 1), _corner_sea_weight(cx, cz))
+	if sand_e:
+		_emit_submerged_sand_skirt(st_grass, Vector3(x1, 0, z0), Vector3(x1, 0, z1), Vector3(-1, 0, 0), y_top, by, _corner_sea_weight(cx + 1, cz), _corner_sea_weight(cx + 1, cz + 1))
+
+	# Water surface quad (extends 1.05m inward across sloped sandy beaches so surf waves lap naturally up the curved wet sand!)
 	var shore_f := 0.25 if g == IsleTileMapScript.Ground.SEA else 0.55
 	var col_w := Color(0.0, shore_f, 0.0, 1.0)
+	var wx0 := x0 - (1.42 if sand_w else 0.0)
+	var wx1 := x1 + (1.42 if sand_e else 0.0)
+	var wz0 := z0 - (1.42 if sand_n else 0.0)
+	var wz1 := z1 + (1.42 if sand_s else 0.0)
+	if sand_n and sand_w and _is_coastal_sand_cell(cx - 1, cz - 1):
+		pass
 	st_water.set_color(col_w)
 	st_water.set_normal(Vector3.UP)
-	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy, z0))
-	st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(x1, wy, z0))
-	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, wy, z1))
-	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(x0, wy, z0))
-	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(x1, wy, z1))
-	st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(x0, wy, z1))
+	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(wx0, wy, wz0))
+	st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(wx1, wy, wz0))
+	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(wx1, wy, wz1))
+	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(wx0, wy, wz0))
+	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(wx1, wy, wz1))
+	st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(wx0, wy, wz1))
 
 	# M7 4-Direction Sculpted Waterfall Curtain + Plunge Foam Apron + Dual-Crossed Mist Quads!
 	for nb in [[0, 1, Vector3(0, 0, 1)], [1, 0, Vector3(1, 0, 0)], [-1, 0, Vector3(-1, 0, 0)], [0, -1, Vector3(0, 0, -1)]]:

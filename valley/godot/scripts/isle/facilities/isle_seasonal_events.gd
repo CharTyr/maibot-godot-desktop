@@ -1669,7 +1669,7 @@ func claim_spring_red_envelope(
 	spring_envelope_max_year = ly
 	var cur_dk := int(ev["day_key"])
 	var lbl := String(ev.get("lunar_label", "%d年" % ly))
-	var d1 := _deliver_reward_item("item_red_envelope", 1, "福圆", "%s新春压岁红封" % lbl, "岁岁平安，大吉大利！送上 1,688 吉利铃钱与新春压岁红封！", cur_dk, pockets, mailbox)
+	var d1 := _deliver_reward_item("item_red_envelope", 1, "福圆", "%s新春压岁红封" % lbl, "岁岁平安，大吉大利！送上 1,688 G 与新春压岁红封！", cur_dk, pockets, mailbox)
 	var d2 := _deliver_reward_item("item_spring_lantern_hand", 1, "福圆", "%s红金宫灯提灯" % lbl, "提上红金宫灯，一起在晴风广场赏灯看烟花吧！", cur_dk, pockets, mailbox)
 	return {
 		"ok": true,

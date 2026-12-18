@@ -150,20 +150,20 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := 516.0 if _is_compact else 828.0
-	var ph := 340.0 if _is_compact else 508.0
+	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else 828.0)
+	var ph := minf(vs.y - 16.0, 340.0 if _is_compact else 508.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
 	if _is_compact:
 		_close_rect = Rect2(px + pw - 10.0 - 26.0, py + 6.0, 26.0, 24.0)
-		_body_rect = Rect2(px + 10.0, py + 42.0, 496.0, 254.0)
+		_body_rect = Rect2(px + 10.0, py + 46.0, pw - 20.0, ph - 90.0)
 		_cta_rect = Rect2(px + pw - 10.0 - 124.0, py + ph - 34.0, 124.0, 28.0)
 		_sec_rect = Rect2(_cta_rect.position.x - 86.0 - 6.0, py + ph - 34.0, 86.0, 28.0)
 	else:
 		_close_rect = Rect2(px + pw - 16.0 - 32.0, py + 10.0, 32.0, 30.0)
-		_body_rect = Rect2(px + 16.0, py + 54.0, 796.0, 394.0)
+		_body_rect = Rect2(px + 16.0, py + 62.0, pw - 32.0, ph - 122.0)
 		_cta_rect = Rect2(px + pw - 16.0 - 156.0, py + ph - 48.0, 156.0, 36.0)
 		_sec_rect = Rect2(_cta_rect.position.x - 118.0 - 8.0, py + ph - 48.0, 118.0, 36.0)
 
@@ -320,8 +320,10 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(info_x, by + 32.0), M.fit_text_px("%s · %d BPM" % [s_genre, int(song_bpm)], info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, info_w, 12, M.COL_SCREEN_DIM)
 	else:
 		M.draw_text(self, f, Vector2(info_x, by + 28.0), M.fit_text_px("%02d · %s" % [s_num, s_title], info_w, 16), HORIZONTAL_ALIGNMENT_LEFT, info_w, 16, M.COL_INK_DEEP, true)
-		var sub_hint := "首场赠黑胶" if mode == "live_concert" else ("播放中" if (concert != null and concert.active_indoor_song_id == _selected_song_id) else "已登记")
-		M.draw_text(self, f, Vector2(info_x, by + 50.0), M.fit_text_px("%s · %d BPM · %s" % [s_genre, int(song_bpm), sub_hint], info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, info_w, 12, M.COL_SCREEN_DIM)
+		var sub_meta := "%s · %d BPM" % [s_genre, int(song_bpm)]
+		if mode == "jukebox" and concert != null and concert.active_indoor_song_id == _selected_song_id:
+			sub_meta += " · 播放中"
+		M.draw_text(self, f, Vector2(info_x, by + 50.0), M.fit_text_px(sub_meta, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, info_w, 12, M.COL_SCREEN_DIM)
 
 	var hl_y := by + top_h + (4.0 if _is_compact else 8.0)
 	M.draw_hairline(self, bx + pad, hl_y, bw - pad * 2.0)
@@ -330,10 +332,11 @@ func _draw() -> void:
 	var g_pad_x := 8.0 if _is_compact else 14.0
 	var col_gap := 6.0 if _is_compact else 10.0
 	var row_gap := 6.0 if _is_compact else 10.0
-	var cw := 115.0 if _is_compact else 184.0
-	var ch := 56.0 if _is_compact else 88.0
-	var gx0 := roundf(bx + (bw - (4.0 * cw + 3.0 * col_gap)) * 0.5)
 	var gy0 := hl_y + (6.0 if _is_compact else 10.0)
+	var avail_gh := _body_rect.end.y - (6.0 if _is_compact else 10.0) - gy0
+	var cw := minf(115.0 if _is_compact else 184.0, floorf((bw - g_pad_x * 2.0 - col_gap * 3.0) / 4.0))
+	var ch := minf(56.0 if _is_compact else 88.0, floorf((avail_gh - row_gap * 2.0) / 3.0))
+	var gx0 := roundf(bx + (bw - (4.0 * cw + 3.0 * col_gap)) * 0.5)
 
 	for idx in range(mini(12, songs.size())):
 		var sd := songs[idx] as Dictionary
@@ -396,14 +399,14 @@ func _draw() -> void:
 
 	if mode == "live_concert":
 		if is_playing_live:
-			M.draw_icon_keycap(self, _sec_rect, "sparkle", "跳过" if _is_compact else "跳至终曲", "normal")
-			M.draw_icon_keycap(self, _cta_rect, "guitar", "结束演奏" if _is_compact else "谢幕领黑胶", "coral")
+			M.draw_icon_keycap(self, _sec_rect, "sparkle", "跳过", "normal")
+			M.draw_icon_keycap(self, _cta_rect, "guitar", "结束", "coral")
 		else:
-			M.draw_icon_keycap(self, _sec_rect, "sparkle", "随心点" if _is_compact else "随心点歌", "normal")
-			M.draw_icon_keycap(self, _cta_rect, "guitar", "点播演奏", "coral")
+			M.draw_icon_keycap(self, _sec_rect, "sparkle", "随心点", "normal")
+			M.draw_icon_keycap(self, _cta_rect, "guitar", "点播", "coral")
 	else:
 		if pslot >= 0:
-			M.draw_icon_keycap(self, _sec_rect, "vinyl", "登记" if _is_compact else "登记唱片", "mint")
+			M.draw_icon_keycap(self, _sec_rect, "vinyl", "登记", "mint")
 		var can_play := concert != null and concert.jukebox_tracks.has(_selected_song_id)
 		var is_cur := concert != null and concert.active_indoor_song_id == _selected_song_id and not _selected_song_id.is_empty()
-		M.draw_icon_keycap(self, _cta_rect, "music", "停止播放" if is_cur else "播放唱片", "coral" if can_play else "locked")
+		M.draw_icon_keycap(self, _cta_rect, "music", "停止" if is_cur else "播放", "coral" if can_play else "locked")

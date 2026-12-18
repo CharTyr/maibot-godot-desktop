@@ -158,6 +158,18 @@ func bake_all_async() -> void:
 			textures[ks] = IsleCritterSpriteForgeScript.build_critter_texture(ks, db, "")
 		else:
 			ids.append(ks)
+	for extra_cafe_id in [
+		"cafe_blend_tide",
+		"cafe_oat_latte",
+		"cafe_citrus_brew",
+		"cafe_cane_mocha",
+		"cafe_takeout_tide",
+		"cafe_takeout_oat",
+		"cafe_takeout_citrus",
+		"cafe_takeout_mocha",
+	]:
+		if not textures.has(extra_cafe_id) and not ids.has(extra_cafe_id):
+			ids.append(extra_cafe_id)
 	if DisplayServer.get_name() == "headless":
 		is_ready = true
 		thumbnails_ready.emit()

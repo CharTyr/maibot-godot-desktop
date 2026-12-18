@@ -29,6 +29,8 @@ var _fx_root: Node3D
 var _ghost_node: Node3D
 var _seaplane_node: Node3D
 var _seaplane_propeller: Node3D
+var _harbor_windsock_pivot: Node3D = null
+var _harbor_buoy_node: Node3D = null
 var _campfire_flame: Node3D
 var _campfire_light: OmniLight3D
 var _island_flag_pivot: Node3D = null
@@ -849,7 +851,7 @@ func _build_airport_dock_and_seaplane() -> void:
 	root.position = Vector3(wp.x, wp.y, wp.z)
 	_landmarks_root.add_child(root)
 
-	# Genuine MaiValley OutdoorBuildingBuilder Harbor Gatehouse (0.58m stone plinth + 1.0x French glass door!)
+	# 1. Genuine MaiValley OutdoorBuildingBuilder Harbor Gatehouse (0.58m stone plinth + 1.0x GLB craft!)
 	var gh := Node3D.new()
 	gh.position = Vector3(0.0, 0.0, -3.6)
 	root.add_child(gh)
@@ -870,61 +872,206 @@ func _build_airport_dock_and_seaplane() -> void:
 		var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(gh_spec, 0)
 		_add_catalog_piece(gh, "door_double_glass_french", Vector3(0.0, 0.58, fz), 0.0, Vector3.ONE, "navy_guild")
 		_add_catalog_piece(gh, "porch_awning_2m", Vector3(0.0, 0.58, fz + 0.02), 0.0, Vector3(1.10, 1.0, 1.0), "slate_blue")
+		_add_catalog_piece(gh, "wall_shop_signboard", Vector3(0.0, 3.34, fz + 0.04), 0.0, Vector3(0.92, 0.92, 0.92))
+		_add_catalog_piece(gh, "roof_weathervane_spire", Vector3(0.0, 5.48, -0.18), 0.0, Vector3.ONE * 0.98, "verdigris_teal")
 		_add_catalog_piece(gh, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.72), 0.0, Vector3(0.95, 0.65, 0.68))
 		_add_catalog_piece(gh, "window_round_rose", Vector3(-1.72, 2.25, fz), 0.0, Vector3.ONE * 0.74, "slate_ring")
 		_add_catalog_piece(gh, "window_round_rose", Vector3(1.72, 2.25, fz), 0.0, Vector3.ONE * 0.74, "slate_ring")
-		_add_catalog_piece(gh, "lantern_pole_wood", Vector3(-2.85, 0.0, fz + 0.85), 0.0, Vector3.ONE)
-		_add_catalog_piece(gh, "prop_flowerpots", Vector3(2.45, 0.0, fz + 0.78), -15.0, Vector3.ONE * 0.94)
+		_add_catalog_piece(gh, "lantern_wall_iron", Vector3(-1.08, 2.38, fz + 0.04), 0.0, Vector3.ONE * 0.92)
+		_add_catalog_piece(gh, "lantern_wall_iron", Vector3(1.08, 2.38, fz + 0.04), 0.0, Vector3.ONE * 0.92)
+		_add_catalog_piece(gh, "lantern_pole_wood", Vector3(-2.95, 0.0, fz + 0.85), 10.0, Vector3.ONE)
+		_add_catalog_piece(gh, "prop_flowerpots", Vector3(2.45, 0.0, fz + 0.78), -15.0, Vector3.ONE * 0.96)
+		_add_catalog_piece(gh, "env_bush_hydrangea", Vector3(-3.25, 0.0, 0.15), 12.0, Vector3.ONE * 0.88)
+		_add_catalog_piece(gh, "env_bush_hydrangea", Vector3(3.18, 0.0, 0.10), -18.0, Vector3.ONE * 0.84)
+		_add_catalog_piece(gh, "prop_garden_bench", Vector3(-3.75, 0.0, fz + 1.55), 22.0, Vector3.ONE * 0.90, "sage_bench")
+		_add_catalog_piece(gh, "prop_picnic_basket", Vector3(-2.82, 0.0, fz + 1.62), -14.0, Vector3.ONE * 0.92)
+		var porch_lt := OmniLight3D.new()
+		porch_lt.position = Vector3(0.0, 2.42, fz + 0.65)
+		porch_lt.light_color = Color("#FFB65C"); porch_lt.light_energy = 0.48; porch_lt.omni_range = 4.2; porch_lt.omni_attenuation = 1.75
+		gh.add_child(porch_lt)
 
-	# Wooden mooring bollards flanking pier edges
-	for bx in [-1.75, 1.75]:
-		for bz in [0.2, 2.4]:
-			var bol := _make_box_mesh(Vector3(0.24, 0.56, 0.24), Color(0.56, 0.40, 0.26))
-			bol.position = Vector3(bx, 0.28, bz); root.add_child(bol)
-			var cap := _make_box_mesh(Vector3(0.28, 0.08, 0.28), Color(0.84, 0.74, 0.54))
-			cap.position = Vector3(bx, 0.58, bz); root.add_child(cap)
+	# 2. Raised 3D Timber Boardwalk Pier, Side Curbs, Submerged Pilings & Seaplane Step-Dock
+	var pier_z0 := -1.10
+	var pier_z1 := 6.85
+	var pz := pier_z0
+	var plank_idx := 0
+	while pz <= pier_z1:
+		var p_ramp := "wood_oak" if (plank_idx % 3 != 1) else "wood_warm"
+		var plank := _make_palette_box(Vector3(4.36, 0.08, 0.46), p_ramp)
+		plank.position = Vector3(0.0, 0.04, pz)
+		root.add_child(plank)
+		pz += 0.54
+		plank_idx += 1
+	for side_x in [-2.22, 2.22]:
+		var curb := _make_palette_box(Vector3(0.20, 0.16, pier_z1 - pier_z0 + 0.44), "wood_dark")
+		curb.position = Vector3(side_x, 0.09, (pier_z0 + pier_z1) * 0.5)
+		root.add_child(curb)
+		for pile_z in [0.4, 2.6, 4.8, 6.75]:
+			var piling := _make_palette_box(Vector3(0.30, 1.08, 0.30), "wood_dark")
+			piling.position = Vector3(side_x * 0.98, -0.10, pile_z)
+			root.add_child(piling)
+			var cap := _make_palette_box(Vector3(0.34, 0.08, 0.34), "brass_gold")
+			cap.position = Vector3(side_x * 0.98, 0.48, pile_z)
+			root.add_child(cap)
+	# Lower Seaplane Boarding Platform at southern pier tip
+	var step_dock := _make_palette_box(Vector3(1.85, 0.10, 1.05), "wood_oak")
+	step_dock.position = Vector3(-0.65, -0.04, 7.15)
+	root.add_child(step_dock)
+	var step_curb := _make_palette_box(Vector3(1.92, 0.14, 0.14), "wood_dark")
+	step_curb.position = Vector3(-0.65, 0.02, 7.66)
+	root.add_child(step_curb)
 
-	# Procedural Twin-Pontoon Seaplane
+	# Pier Beacon Lantern, Lifebuoy Post, Waiting Luggage Trunks & Animated Harbor Windsock
+	if catalog != null:
+		_add_catalog_piece(root, "lantern_pole_wood", Vector3(-1.92, 0.06, 6.48), 6.0, Vector3.ONE * 0.96)
+		_add_catalog_piece(root, "prop_flour_sack", Vector3(-1.56, 0.08, 2.95), 18.0, Vector3.ONE * 0.88)
+	var pier_lt := OmniLight3D.new()
+	pier_lt.position = Vector3(-1.92, 2.15, 6.48)
+	pier_lt.light_color = Color("#FFB85E"); pier_lt.light_energy = 0.52; pier_lt.omni_range = 4.6; pier_lt.omni_attenuation = 1.7
+	root.add_child(pier_lt)
+
+	# Traveler wooden trunk & parcel stack on left pier apron (central 2.4m pier walkway stays 100% clear)
+	var trunk := _make_palette_box(Vector3(0.76, 0.44, 0.50), "wood_dark")
+	trunk.position = Vector3(-1.52, 0.28, 3.62); trunk.rotation.y = 0.18; root.add_child(trunk)
+	var trunk_band := _make_palette_box(Vector3(0.78, 0.08, 0.52), "brass_gold")
+	trunk_band.position = Vector3(-1.52, 0.36, 3.62); trunk_band.rotation.y = 0.18; root.add_child(trunk_band)
+	var parcel := _make_palette_box(Vector3(0.52, 0.30, 0.40), "roof_terracotta")
+	parcel.position = Vector3(-1.48, 0.64, 3.58); parcel.rotation.y = -0.14; root.add_child(parcel)
+
+	# Coral-and-cream harbor lifebuoy post on right pier edge
+	var buoy_post := _make_palette_box(Vector3(0.18, 1.24, 0.18), "wood_oak")
+	buoy_post.position = Vector3(1.94, 0.66, 3.55); root.add_child(buoy_post)
+	var ring_root := Node3D.new()
+	ring_root.position = Vector3(2.06, 0.92, 3.55)
+	root.add_child(ring_root)
+	for ri in range(4):
+		var seg_ramp := "roof_terracotta" if (ri % 2 == 0) else "wall_cream"
+		var is_h := (ri % 2 == 0)
+		var seg := _make_palette_box(Vector3(0.10, 0.14 if is_h else 0.44, 0.44 if is_h else 0.14), seg_ramp)
+		var off_y := (0.22 if ri == 0 else (-0.22 if ri == 2 else 0.0))
+		var off_z := (0.22 if ri == 1 else (-0.22 if ri == 3 else 0.0))
+		seg.position = Vector3(0.0, off_y, off_z)
+		ring_root.add_child(seg)
+
+	# Fluttering striped harbor windsock mast on upper-left pier edge
+	var ws_mast := _make_palette_box(Vector3(0.12, 3.35, 0.12), "wood_oak")
+	ws_mast.position = Vector3(-2.12, 1.72, 0.85); root.add_child(ws_mast)
+	var ws_top := _make_palette_box(Vector3(0.20, 0.16, 0.20), "brass_gold")
+	ws_top.position = Vector3(-2.12, 3.44, 0.85); root.add_child(ws_top)
+	var ws_piv := Node3D.new()
+	ws_piv.name = "HarborWindsockPivot"
+	ws_piv.position = Vector3(-2.12, 3.26, 0.85)
+	ws_piv.rotation.y = -0.35
+	root.add_child(ws_piv)
+	_harbor_windsock_pivot = ws_piv
+	for wi in range(4):
+		var w_sz := lerpf(0.30, 0.16, float(wi) / 3.0)
+		var w_ramp := "roof_terracotta" if (wi % 2 == 0) else "wall_cream"
+		var w_seg := _make_palette_box(Vector3(0.30, w_sz, w_sz), w_ramp)
+		w_seg.position = Vector3(0.22 + float(wi) * 0.28, -float(wi) * 0.025, 0.0)
+		ws_piv.add_child(w_seg)
+
+	# 3. Palette-Shaded Twin-Pontoon Seaplane moored in real ocean water right off the southern pier tip!
 	var plane := Node3D.new()
 	plane.name = "MaiSeaplane"
-	plane.position = Vector3(3.6, -0.14, 2.4)
-	plane.rotation.y = -0.38
+	plane.position = Vector3(-0.85, -0.14, 8.95)
+	plane.rotation.y = 0.44
 	root.add_child(plane)
 	_seaplane_node = plane
-	var fuse := _make_box_mesh(Vector3(1.24, 1.06, 3.10), Color(0.34, 0.62, 0.76))
-	fuse.position = Vector3(0.0, 0.88, -0.10); plane.add_child(fuse)
-	var nose := _make_box_mesh(Vector3(0.96, 0.82, 0.72), Color(0.94, 0.56, 0.38))
-	nose.position = Vector3(0.0, 0.84, 1.72); plane.add_child(nose)
-	var cabin_glass := _make_box_mesh(Vector3(1.12, 0.44, 0.86), Color(0.76, 0.90, 0.96), true)
-	cabin_glass.position = Vector3(0.0, 1.24, 0.98); plane.add_child(cabin_glass)
-	var stripe := _make_box_mesh(Vector3(1.30, 0.22, 3.16), Color(0.95, 0.91, 0.80))
-	stripe.position = Vector3(0.0, 0.78, -0.10); plane.add_child(stripe)
-	var wing := _make_box_mesh(Vector3(4.80, 0.16, 1.18), Color(0.94, 0.56, 0.38))
-	wing.position = Vector3(0.0, 1.54, 0.12); plane.add_child(wing)
-	var wing_tip_l := _make_box_mesh(Vector3(0.38, 0.22, 1.22), Color(0.95, 0.91, 0.80))
-	wing_tip_l.position = Vector3(-2.35, 1.54, 0.12); plane.add_child(wing_tip_l)
-	var wing_tip_r := _make_box_mesh(Vector3(0.38, 0.22, 1.22), Color(0.95, 0.91, 0.80))
-	wing_tip_r.position = Vector3(2.35, 1.54, 0.12); plane.add_child(wing_tip_r)
-	var tail_v := _make_box_mesh(Vector3(0.18, 0.98, 0.82), Color(0.94, 0.56, 0.38))
-	tail_v.position = Vector3(0.0, 1.54, -1.52); plane.add_child(tail_v)
-	var tail_h := _make_box_mesh(Vector3(1.85, 0.12, 0.56), Color(0.95, 0.91, 0.80))
-	tail_h.position = Vector3(0.0, 1.22, -1.55); plane.add_child(tail_h)
-	for sx in [-0.88, 0.88]:
-		var flt := _make_box_mesh(Vector3(0.38, 0.28, 3.05), Color(0.93, 0.89, 0.80))
+	var fuse := _make_palette_box(Vector3(1.28, 1.08, 3.18), "slate_blue")
+	fuse.position = Vector3(0.0, 0.90, -0.10); plane.add_child(fuse)
+	var belly := _make_palette_box(Vector3(1.32, 0.28, 3.22), "wall_cream")
+	belly.position = Vector3(0.0, 0.72, -0.10); plane.add_child(belly)
+	var nose := _make_palette_box(Vector3(0.98, 0.84, 0.76), "roof_terracotta")
+	nose.position = Vector3(0.0, 0.86, 1.76); plane.add_child(nose)
+	var cowl_ring := _make_palette_box(Vector3(0.82, 0.70, 0.18), "brass_gold")
+	cowl_ring.position = Vector3(0.0, 0.86, 2.16); plane.add_child(cowl_ring)
+	var cabin_glass := _make_box_mesh(Vector3(1.16, 0.46, 0.92), Color(0.78, 0.92, 0.98), true)
+	cabin_glass.position = Vector3(0.0, 1.26, 0.98); plane.add_child(cabin_glass)
+	for px_w in [-0.66, 0.66]:
+		for pz_w in [-0.05, -0.78]:
+			var port_w := _make_box_mesh(Vector3(0.06, 0.28, 0.34), Color(0.82, 0.94, 0.98), true)
+			port_w.position = Vector3(px_w, 1.04, pz_w); plane.add_child(port_w)
+	var wing := _make_palette_box(Vector3(5.10, 0.16, 1.24), "roof_terracotta")
+	wing.position = Vector3(0.0, 1.58, 0.14); plane.add_child(wing)
+	var wing_spar := _make_palette_box(Vector3(4.30, 0.06, 0.28), "wall_cream")
+	wing_spar.position = Vector3(0.0, 1.64, 0.46); plane.add_child(wing_spar)
+	var wing_tip_l := _make_palette_box(Vector3(0.42, 0.22, 1.28), "wall_cream")
+	wing_tip_l.position = Vector3(-2.48, 1.58, 0.14); plane.add_child(wing_tip_l)
+	var wing_tip_r := _make_palette_box(Vector3(0.42, 0.22, 1.28), "wall_cream")
+	wing_tip_r.position = Vector3(2.48, 1.58, 0.14); plane.add_child(wing_tip_r)
+	var nav_l := _make_box_mesh(Vector3(0.12, 0.12, 0.16), Color("#F06449"), true)
+	nav_l.position = Vector3(-2.68, 1.60, 0.42); plane.add_child(nav_l)
+	var nav_r := _make_box_mesh(Vector3(0.12, 0.12, 0.16), Color("#58C496"), true)
+	nav_r.position = Vector3(2.68, 1.60, 0.42); plane.add_child(nav_r)
+	var tail_v := _make_palette_box(Vector3(0.18, 1.04, 0.88), "roof_terracotta")
+	tail_v.position = Vector3(0.0, 1.58, -1.56); plane.add_child(tail_v)
+	var tail_fin_stripe := _make_palette_box(Vector3(0.20, 0.22, 0.84), "wall_cream")
+	tail_fin_stripe.position = Vector3(0.0, 1.72, -1.56); plane.add_child(tail_fin_stripe)
+	var tail_h := _make_palette_box(Vector3(1.96, 0.12, 0.60), "wall_cream")
+	tail_h.position = Vector3(0.0, 1.24, -1.58); plane.add_child(tail_h)
+	for sx in [-0.92, 0.92]:
+		var flt := _make_palette_box(Vector3(0.42, 0.30, 3.24), "wall_cream")
 		flt.position = Vector3(sx, 0.16, 0.18); plane.add_child(flt)
-		var flt_stripe := _make_box_mesh(Vector3(0.40, 0.08, 3.08), Color(0.34, 0.62, 0.76))
+		var flt_stripe := _make_palette_box(Vector3(0.44, 0.08, 3.26), "slate_blue")
 		flt_stripe.position = Vector3(sx, 0.26, 0.18); plane.add_child(flt_stripe)
-		for sz_s in [-0.55, 0.65]:
-			var strut := _make_box_mesh(Vector3(0.10, 0.68, 0.10), Color(0.44, 0.42, 0.38))
+		var wing_strut := _make_palette_box(Vector3(0.08, 1.06, 0.10), "wood_oak")
+		wing_strut.position = Vector3(sx * 1.38, 1.12, 0.18); wing_strut.rotation.z = 0.56 * signf(sx)
+		plane.add_child(wing_strut)
+		for sz_s in [-0.58, 0.68]:
+			var strut := _make_palette_box(Vector3(0.10, 0.68, 0.10), "wood_dark")
 			strut.position = Vector3(sx * 0.78, 0.54, sz_s); strut.rotation.z = -0.35 * signf(sx)
 			plane.add_child(strut)
 	_seaplane_propeller = Node3D.new()
-	_seaplane_propeller.position = Vector3(0.0, 0.84, 2.16)
+	_seaplane_propeller.position = Vector3(0.0, 0.86, 2.30)
 	plane.add_child(_seaplane_propeller)
-	var prop_hub := _make_box_mesh(Vector3(0.22, 0.22, 0.18), Color(0.42, 0.38, 0.34))
+	var prop_hub := _make_palette_box(Vector3(0.24, 0.24, 0.20), "brass_gold")
 	_seaplane_propeller.add_child(prop_hub)
-	var blade := _make_box_mesh(Vector3(1.18, 0.12, 0.06), Color(0.86, 0.78, 0.58))
-	_seaplane_propeller.add_child(blade)
+	var blade_a := _make_palette_box(Vector3(1.36, 0.13, 0.06), "wood_oak")
+	_seaplane_propeller.add_child(blade_a)
+	var blade_b := _make_palette_box(Vector3(0.13, 1.36, 0.06), "wood_oak")
+	_seaplane_propeller.add_child(blade_b)
+
+	# 4. Scenic Eastern Harbor Coastline & Offshore Channel Buoy (non-blocking visual framing!)
+	if catalog != null and tile_map != null:
+		var coastal_specs := [
+			{"dx": 5, "dz": -1, "id": "prop_low_lantern_wood", "sc": 0.96, "rot": -16.0},
+			{"dx": 7, "dz": 0, "id": "env_waterside_reeds", "sc": 0.94, "rot": 18.0},
+			{"dx": 9, "dz": -1, "id": "env_wildflower_patch", "sc": 0.95, "rot": -24.0},
+			{"dx": 10, "dz": 1, "id": "env_waterside_reeds", "sc": 1.04, "rot": -12.0},
+			{"dx": 11, "dz": -2, "id": "env_tall_grass_tuft", "sc": 0.92, "rot": 32.0},
+			{"dx": 12, "dz": 0, "id": "env_wildflower_patch", "sc": 0.90, "rot": 15.0},
+		]
+		for cs_v in coastal_specs:
+			var cs := cs_v as Dictionary
+			var tx := at.x + int(cs["dx"])
+			var tz := at.y + int(cs["dz"])
+			if tile_map.in_bounds(tx, tz) and not tile_map.is_water_cell(tx, tz) and tile_map.get_any_placement_at(tx, tz).is_empty():
+				var cw := tile_map.cell_center_world(tx, tz) - wp
+				_add_catalog_piece(root, String(cs["id"]), cw, float(cs["rot"]), Vector3.ONE * float(cs["sc"]))
+		# Offshore mossy sea-stack reef boulders in open ocean east of pier
+		for reef_off in [Vector3(19.2, -0.34, 9.2), Vector3(21.4, -0.40, 8.0)]:
+			var r_cell := IsleTileMapScript.world_to_cell(wp.x + reef_off.x, wp.z + reef_off.z)
+			if tile_map.in_bounds(r_cell.x, r_cell.y) and tile_map.get_ground(r_cell.x, r_cell.y) == IsleTileMapScript.Ground.SEA:
+				_add_catalog_piece(root, "env_mossy_boulders", reef_off, 28.0, Vector3(1.18, 0.92, 1.12))
+
+	# Bobbing coral-and-cream Harbor Channel Bell Buoy out in the eastern ocean vista
+	var buoy_pos := Vector3(16.6, -0.14, 8.85)
+	var b_cell := IsleTileMapScript.world_to_cell(wp.x + buoy_pos.x, wp.z + buoy_pos.z)
+	if tile_map == null or (tile_map.in_bounds(b_cell.x, b_cell.y) and tile_map.get_ground(b_cell.x, b_cell.y) == IsleTileMapScript.Ground.SEA):
+		var buoy := Node3D.new()
+		buoy.name = "HarborChannelBuoy"
+		buoy.position = buoy_pos
+		root.add_child(buoy)
+		_harbor_buoy_node = buoy
+		var b_float := _make_palette_box(Vector3(0.76, 0.34, 0.76), "roof_terracotta")
+		b_float.position = Vector3(0.0, 0.14, 0.0); buoy.add_child(b_float)
+		var b_collar := _make_palette_box(Vector3(0.56, 0.16, 0.56), "wall_cream")
+		b_collar.position = Vector3(0.0, 0.38, 0.0); buoy.add_child(b_collar)
+		var b_tower := _make_palette_box(Vector3(0.24, 0.72, 0.24), "roof_terracotta")
+		b_tower.position = Vector3(0.0, 0.80, 0.0); buoy.add_child(b_tower)
+		var b_lamp := _make_box_mesh(Vector3(0.22, 0.22, 0.22), Color("#FFE49C"), true)
+		b_lamp.position = Vector3(0.0, 1.24, 0.0); buoy.add_child(b_lamp)
 
 
 func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, display_name: String) -> Dictionary:
@@ -1684,7 +1831,13 @@ func _process(delta: float) -> void:
 		_seaplane_node.position.y = -0.14 + sin(_time_acc * 1.9) * 0.055
 		_seaplane_node.rotation.z = sin(_time_acc * 1.3) * 0.025
 		if _seaplane_propeller != null and is_instance_valid(_seaplane_propeller):
-			_seaplane_propeller.rotation.z += delta * 4.2
+			_seaplane_propeller.rotation.z += delta * 5.6
+	if _harbor_windsock_pivot != null and is_instance_valid(_harbor_windsock_pivot):
+		_harbor_windsock_pivot.rotation.y = -0.35 + sin(_time_acc * 1.45) * 0.20
+		_harbor_windsock_pivot.rotation.z = 0.06 + sin(_time_acc * 2.85) * 0.065
+	if _harbor_buoy_node != null and is_instance_valid(_harbor_buoy_node):
+		_harbor_buoy_node.position.y = -0.14 + sin(_time_acc * 1.65 + 1.35) * 0.048
+		_harbor_buoy_node.rotation.z = sin(_time_acc * 1.15 + 0.85) * 0.045
 	if _campfire_flame != null and is_instance_valid(_campfire_flame) and _campfire_flame.visible:
 		var s := 0.92 + sin(_time_acc * 9.5) * 0.12
 		_campfire_flame.scale = Vector3(1.0, s, 1.0)

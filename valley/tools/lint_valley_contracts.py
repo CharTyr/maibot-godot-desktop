@@ -1683,6 +1683,17 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
             if m_nin:
                 errors.append(f"godot/{rel_m5}:{lno}: forbidden Nintendo name '{m_nin.group(0)}' in M5+ original asset/code")
 
+    # 5. Zero ACNH-exclusive currency term ("\u94c3\u94b1" -> "G") across ALL isle scripts & isle_data JSONs!
+    acnh_currency_term = "\u94c3\u94b1"
+    for scan_sub in ("scripts/isle", "assets/isle_data"):
+        scan_root = godot_dir / scan_sub
+        if scan_root.is_dir():
+            for p_cand in sorted(scan_root.rglob("*")):
+                if p_cand.is_file() and p_cand.suffix in (".gd", ".json"):
+                    for lno, raw_ln in enumerate(p_cand.read_text(encoding="utf-8").splitlines(), 1):
+                        if acnh_currency_term in raw_ln:
+                            errors.append(f"godot/{p_cand.relative_to(godot_dir)}:{lno}: forbidden ACNH currency term '{acnh_currency_term}' (must use 'G')")
+
     return errors
 
 
@@ -1698,6 +1709,7 @@ FORBIDDEN_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("pure black hex #000000", re.compile(r"#000000")),
     ("explicit bracketed keycap", re.compile(r"\[(?:Space|Y|\\|~|M|U)\]", re.I)),
     ("numeric camera zoom multiplier", re.compile(r"\b(?:1\.0x|1\.4x|1\.9x)\b")),
+    ("ACNH-exclusive currency term (use G)", re.compile("\\u94c3\\u94b1")),
 )
 FORBIDDEN_CONSUMER_ONLY_UI_PATTERNS: Tuple[Tuple[str, re.Pattern[str]], ...] = (
     ("keycap hint suffix (· Esc/Tab/空格/滚轮)", re.compile(r"·\s*(?:Esc|Tab|空格|滚轮)")),

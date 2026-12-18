@@ -161,7 +161,7 @@ func _all_sellable_entries() -> Array[Dictionary]:
 
 func _active_tabs() -> Array[Dictionary]:
 	if use_dropoff_mode:
-		return [{"id": "sell", "label": "24h 收购箱（八折）", "short": "24h 收购箱", "icon": "package"}]
+		return [{"id": "sell", "label": "收购箱", "short": "收购箱", "icon": "package"}]
 	return TABS
 
 
@@ -185,7 +185,7 @@ func _compute_layout() -> void:
 	var atabs := _active_tabs()
 	var tx := px + pad
 	var ty := py + pad + hdr_h + 6.0
-	var tw := (148.0 if use_dropoff_mode else (72.0 if _is_compact else 98.0))
+	var tw := (96.0 if use_dropoff_mode else (72.0 if _is_compact else 96.0))
 	var th := 22.0 if _is_compact else 26.0
 	for _i in range(atabs.size()):
 		_tab_rects.append(Rect2(tx, ty, tw, th))
@@ -385,10 +385,10 @@ func _draw() -> void:
 	# Header: Rainbow emblem + title + Bells badge pill + pure [close] icon!
 	var hdr_fsz := 12 if _is_compact else 16
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
-	var title := "24h 收购箱（八折）" if use_dropoff_mode else "晴风杂货铺 · 栗子 & 松果"
+	var title := "收购箱" if use_dropoff_mode else "晴风杂货铺"
 	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), M.fit_text_px(title, _close_rect.position.x - px - pad - 156.0, hdr_fsz), HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
-	var b_str := "%s" % IsleWalletScript.format_number(wallet.pocket_bells)
-	var bp_w := clampf(M.measure_text_px(b_str, 12) + 34.0, 76.0, 122.0)
+	var b_str := "%s G" % IsleWalletScript.format_number(wallet.pocket_bells)
+	var bp_w := clampf(M.measure_text_px(b_str, 12) + 42.0, 80.0, 138.0)
 	M.draw_badge_pill(self, Rect2(_close_rect.position.x - bp_w - 8.0, py + pad + 1.0, bp_w, _close_rect.size.y - 2.0), "coin", b_str, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
@@ -404,7 +404,7 @@ func _draw() -> void:
 		var hot_w := px + pw - pad - hot_x
 		if hot_w >= 88.0:
 			var hr := Rect2(hot_x, _tab_rects[0].position.y + 1.0, hot_w, _tab_rects[0].size.y - 2.0)
-			var h_lbl := ("2× %s" if _is_compact else "今日 2× 高价热卖 · %s") % db.get_item_name(shop.hot_item_id)
+			var h_lbl := ("2× %s" if _is_compact else "高价收购 · %s") % db.get_item_name(shop.hot_item_id)
 			M.draw_badge_pill(self, hr, "fire", h_lbl, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
 
 	var body_y := _tab_rects[0].end.y + 8.0
@@ -446,10 +446,11 @@ func _draw() -> void:
 
 		var per_p := 5 * (2 if _is_compact else 3)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _buy_page, maxi(1, int(ceil(float(all_buy.size()) / float(per_p)))), _is_compact, _kstate)
-		var foot_txt := "%s · %s 铃钱" % [sel_name, IsleWalletScript.format_number(sel_price)] if not sel_name.is_empty() else "点选要购买的商品"
-		M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0), "shop", foot_txt)
+		if not sel_name.is_empty():
+			var foot_txt := "%s · %s G" % [sel_name, IsleWalletScript.format_number(sel_price)]
+			M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0), "shop", foot_txt)
 		var can_buy := not sel_name.is_empty() and not sel_sold and wallet.pocket_bells >= sel_price
-		M.draw_icon_keycap(self, _cta_rect, "bag", "立即购买" if not sel_sold else "今日售罄", "coral" if can_buy else "locked", can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))
+		M.draw_icon_keycap(self, _cta_rect, "bag", "购买" if not sel_sold else "售罄", "coral" if can_buy else "locked", can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))
 
 	elif _tab == "sell":
 		var all_sell := _all_sellable_entries()
@@ -478,13 +479,13 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 13.0), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_INK_DEEP)
 			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 2.0), "%d" % int(cd["value"]), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ACCENT_TEXT)
 		if all_sell.is_empty():
-			M.draw_text(self, f, Vector2(body_r.position.x + 12.0, roundf(body_r.position.y + body_r.size.y * 0.52)), "口袋中没有可出售的物品", HORIZONTAL_ALIGNMENT_CENTER, body_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(body_r.position.x + 12.0, roundf(body_r.position.y + body_r.size.y * 0.52)), "暂无可售物品", HORIZONTAL_ALIGNMENT_CENTER, body_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 
 		var per_s := (5 if _is_compact else 6) * (2 if _is_compact else 3)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _sell_page, maxi(1, int(ceil(float(all_sell.size()) / float(per_s)))), _is_compact, _kstate)
-		var foot_s := "已选 %d/%d 格 · +%s 铃钱" % [sel_cnt, all_sell.size(), IsleWalletScript.format_number(sel_total)]
+		var foot_s := "%d/%d · +%s" % [sel_cnt, all_sell.size(), IsleWalletScript.format_number(sel_total)]
 		M.draw_badge_pill(self, Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0), "coin", foot_s)
-		var blbl := ("投入收购箱" if use_dropoff_mode else "确认出售") if sel_cnt > 0 else "点选要卖的物品"
+		var blbl := "投入" if use_dropoff_mode else "出售"
 		M.draw_icon_keycap(self, _cta_rect, "coin", blbl, "coral" if sel_cnt > 0 else "locked", sel_cnt > 0 and _kstate.is_pressed("cta"), sel_cnt > 0 and _kstate.is_hovered("cta"))
 
 	elif _tab == "turnip" and turnips != null:
@@ -503,10 +504,10 @@ func _draw() -> void:
 
 		# 3 Bold KPI Stat Tiles replacing 2 crowded text lines!
 		var p_lbl := "周日休市" if wd == 0 else ("今日上午" if hr < 12 else "今日下午")
-		var p_val := "—" if wd == 0 else ("%d 铃钱" % cur_p)
+		var p_val := "—" if wd == 0 else ("%d G" % cur_p)
 		var p_col := M.COL_SCREEN_DIM if wd == 0 else (M.COL_ACCENT_TEXT if cur_p >= turnips.sunday_buy_price else M.COL_HOT_SIDE)
 		M.draw_stat_tile(self, Rect2(ix, kpi_y, kw, kpi_h), "turnip", p_lbl, p_val, p_col, _is_compact)
-		M.draw_stat_tile(self, Rect2(ix + kw + kgap, kpi_y, kw, kpi_h), "coin", "周日进价", "%d 铃钱" % turnips.sunday_buy_price, M.COL_INK_DEEP, _is_compact)
+		M.draw_stat_tile(self, Rect2(ix + kw + kgap, kpi_y, kw, kpi_h), "coin", "周日进价", "%d G" % turnips.sunday_buy_price, M.COL_INK_DEEP, _is_compact)
 		M.draw_stat_tile(self, Rect2(ix + (kw + kgap) * 2.0, kpi_y, iw - (kw + kgap) * 2.0, kpi_h), "bag", "口袋持有", "%d 颗" % owned, M.COL_ACCENT_TEXT if owned > 0 else M.COL_SCREEN_DIM, _is_compact)
 
 		# Full-Height Dark Oscilloscope w/ Inline Pixel Swatch Legend (ZERO nested chassis below!)
@@ -561,17 +562,14 @@ func _draw() -> void:
 				var dlbl := day_lbls[bi / 2] if not _is_compact else day_lbls[bi / 2].substr(1)
 				M.draw_text(self, f, Vector2(bx, scope_r.end.y - 6.0), dlbl, HORIZONTAL_ALIGNMENT_CENTER, bw_bar * 2.0, 12, M.COL_SCOPE_INK)
 
-		# Footer Left: Sunday Buy Keys OR Quiet Sunday Schedule Pill (Zero nested chassis!)
+		# Footer Left: Sunday Buy Keys
 		var can_buy_sun := turnips.is_caiya_selling(wd, hr)
 		if can_buy_sun:
 			for bi in range(_turnip_buy_rects.size()):
 				var tb := _turnip_buy_rects[bi]
 				var tbk := "tbuy_%d" % bi
 				M.draw_icon_keycap(self, tb["rect"] as Rect2, "turnip", "+%d 颗" % int(tb["qty"]), "mint", _kstate.is_pressed(tbk), _kstate.is_hovered(tbk))
-		else:
-			var nr := Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0)
-			M.draw_badge_pill(self, nr, "sun", "周日 05:00–12:00 菜芽来岛售卖" if not _is_compact else "周日早间菜芽售卖")
 
 		var can_sell_t := cur_p > 0 and owned > 0
-		var slbl := ("卖出 +%s" % IsleWalletScript.format_number(owned * cur_p)) if can_sell_t else "暂无可售大头菜"
+		var slbl := ("卖出 +%s" % IsleWalletScript.format_number(owned * cur_p)) if can_sell_t else "出售"
 		M.draw_icon_keycap(self, _cta_rect, "turnip", slbl, "coral" if can_sell_t else "locked", can_sell_t and _kstate.is_pressed("cta"), can_sell_t and _kstate.is_hovered("cta"))

@@ -145,7 +145,24 @@ float bank_distance(vec2 xz) {
 		float c_px = chamfer_cut_m * 16.0;
 		float f_px = fillet_cut_m * 16.0;
 		if (solid_bank(c)) {
-			// Water triangle sitting inside a 45-degree chamfered outer land corner.
+			// Water triangle inside a 45-degree chamfered corner OR ocean swash apron overlapping a sloped beach cell!
+			float step_px = land_step * 16.0;
+			bool w_w = !solid_bank(c + ivec2(-1, 0));
+			bool w_e = !solid_bank(c + ivec2(1, 0));
+			bool w_n = !solid_bank(c + ivec2(0, -1));
+			bool w_s = !solid_bank(c + ivec2(0, 1));
+			float in_beach_d = 40.0;
+			if (w_w) in_beach_d = min(in_beach_d, (0.5 + f.x) * step_px);
+			if (w_e) in_beach_d = min(in_beach_d, (0.5 - f.x) * step_px);
+			if (w_n) in_beach_d = min(in_beach_d, (0.5 + f.y) * step_px);
+			if (w_s) in_beach_d = min(in_beach_d, (0.5 - f.y) * step_px);
+			if (!solid_bank(c + ivec2(-1, -1))) in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 + f.y)) * step_px);
+			if (!solid_bank(c + ivec2(1, -1)))  in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 + f.y)) * step_px);
+			if (!solid_bank(c + ivec2(-1, 1)))  in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 - f.y)) * step_px);
+			if (!solid_bank(c + ivec2(1, 1)))   in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 - f.y)) * step_px);
+			if (in_beach_d < 39.5) {
+				return -in_beach_d;
+			}
 			return max(0.0, (c_px - (d.x + d.y)) * 0.70710678);
 		}
 		bool side = solid_bank(c + ivec2(near_dir.x, 0));
@@ -313,10 +330,13 @@ void fragment() {
 			}
 		}
 	} else {
+		bool is_ocean = (v_col.g < 0.40);
 		vec2 wp = floor(v_world_pos.xz * vec2(16.0, 10.0)) + 0.5;
 		float gravel = vnoise(wp * vec2(0.14, 0.21));
-		float shorePx = bank_distance(v_world_pos.xz) - 1.25 - 3.9 * gravel;
-		float depthNorm = clamp(shorePx / 18.0, 0.0, 1.0);
+		float coastWavePx = is_ocean ? (sin(v_world_pos.x * 0.46 + v_world_pos.z * 0.34) * 6.8 + sin(v_world_pos.x * 1.16 - v_world_pos.z * 0.86 + 1.7) * 3.8) : 0.0;
+		float rawBankPx = bank_distance(v_world_pos.xz) + coastWavePx;
+		float shorePx = rawBankPx - (is_ocean ? -7.0 : 1.15) - (is_ocean ? 2.2 : 3.6) * gravel;
+		float depthNorm = clamp(shorePx / (is_ocean ? 36.0 : 18.0), 0.0, 1.0);
 
 		vec2 pW = wp * 0.095;
 		float flowT = TIME * 1.05;
@@ -584,19 +604,49 @@ void fragment() {
 			water = mix(water, glintCol, 0.86);
 		}
 
-		float swashPhase = TIME * 1.45 + sin(wp.x * 0.05 + wp.y * 0.04) * 1.1;
-		float excursion = (-0.34 * cos(swashPhase) - 0.08 * cos(2.0 * swashPhase + 0.35)) * 2.2;
-		float swashD = shorePx + excursion + (vnoise(wp * 0.15) - 0.5) * 1.8;
-		float lip = exp(-abs(swashD - 1.6) / 1.35);
-		float foamBand = (abs(swashD - 3.8) < 9.5)
-			? (exp(-abs(swashD - 3.8) / 2.2) * smoothstep(0.38, 0.72, vnoise(wp * 0.18 + vec2(TIME * 0.25, 0.0))))
-			: 0.0;
-		float cells = (foamBand > 0.005) ? foamBubbleWalls(wp * 0.24 + vec2(0.0, excursion * 0.32)) : 1.0;
-		float foamAmt = clamp(lip * 0.92 + foamBand * (1.0 - smoothstep(0.08, 0.26, cells)) * 0.75, 0.0, 1.0);
-		vec3 wet_clay = mix(vec3(0.16, 0.11, 0.064), vec3(0.44, 0.32, 0.165), gravel);
-		if (hash21(floor(wp * 0.5)) > 0.79) wet_clay *= 1.38;
-		float rim = smoothstep(0.35, 0.68, foamAmt) * (autumn_pond ? 0.18 : 0.42);
-		col = mix(wet_clay, mix(water, water_foam, rim), smoothstep(-0.55, 0.55, shorePx));
+		if (is_ocean) {
+			// Painterly Multi-Zone Ocean Beach Swash: warm wet golden sand -> frothy lacy surf -> crystal mint shallow shoal -> turquoise sea!
+			float shoalMix = 1.0 - smoothstep(0.0, 34.0, shorePx);
+			float veryShallow = 1.0 - smoothstep(-2.0, 12.0, shorePx);
+			vec3 wetBeachSand = mix(vec3(0.735, 0.628, 0.468), vec3(0.865, 0.778, 0.605), vnoise(wp * 0.16));
+			vec3 crystalAqua  = mix(vec3(0.615, 0.895, 0.885), water_shallow, 0.38);
+			water = mix(water, crystalAqua, shoalMix * 0.78);
+			water = mix(water, mix(wetBeachSand, crystalAqua, 0.48), veryShallow * 0.74);
+
+			float arcWarp = sin(wp.x * 0.042 + wp.y * 0.030) * 1.65 + (vnoise(wp * 0.075) - 0.5) * 1.35;
+			float tWave1 = fract(TIME * 0.26 + arcWarp * 0.11);
+			float tWave2 = fract(TIME * 0.26 + 0.50 + arcWarp * 0.11);
+			float d1 = mix(26.0, 1.4, pow(tWave1, 0.74));
+			float d2 = mix(26.0, 1.4, pow(tWave2, 0.74));
+			float env1 = sin(tWave1 * 3.14159265);
+			float env2 = sin(tWave2 * 3.14159265);
+			float jitterD = shorePx + (vnoise(wp * 0.16 + vec2(TIME * 0.20, 0.0)) - 0.5) * 2.8;
+
+			float crest1 = exp(-abs(jitterD - d1) / 2.15) * env1;
+			float crest2 = exp(-abs(jitterD - d2) / 2.15) * env2;
+			float shoreLip = exp(-abs(jitterD - 2.4 + sin(TIME * 1.45 + arcWarp) * 1.55) / 2.10);
+			float cells = (shorePx < 28.0) ? foamBubbleWalls(wp * 0.21 + vec2(sin(TIME * 0.65) * 0.4, TIME * 0.28)) : 1.0;
+			float lace = (1.0 - smoothstep(0.08, 0.28, cells)) * (1.0 - smoothstep(2.0, 22.0, jitterD)) * 0.58;
+
+			float totalFoam = clamp(max(shoreLip * 0.84, max(crest1, crest2) * 0.82) + lace * 0.48, 0.0, 1.0);
+			float qFoam = floor(clamp(totalFoam * 1.12, 0.0, 1.0) * 4.0) / 4.0;
+			vec3 surfCol = mix(water, water_foam, clamp(qFoam * 0.90, 0.0, 0.90));
+			col = mix(wetBeachSand, surfCol, smoothstep(-3.6, 4.2, shorePx));
+		} else {
+			// Calm Inland River & Pond Edge: clear pebble-tinted shallow margin + gentle water-lip shimmer (zero dark mud band!)
+			float swashPhase = TIME * 1.45 + sin(wp.x * 0.05 + wp.y * 0.04) * 1.1;
+			float excursion = (-0.34 * cos(swashPhase) - 0.08 * cos(2.0 * swashPhase + 0.35)) * 1.8;
+			float swashD = shorePx + excursion + (vnoise(wp * 0.15) - 0.5) * 1.6;
+			float lip = exp(-abs(swashD - 1.5) / 1.35);
+			float foamBand = (abs(swashD - 3.6) < 8.5)
+				? (exp(-abs(swashD - 3.6) / 2.1) * smoothstep(0.40, 0.72, vnoise(wp * 0.18 + vec2(TIME * 0.25, 0.0))))
+				: 0.0;
+			float cells = (foamBand > 0.005) ? foamBubbleWalls(wp * 0.24 + vec2(0.0, excursion * 0.32)) : 1.0;
+			float foamAmt = clamp(lip * 0.88 + foamBand * (1.0 - smoothstep(0.08, 0.26, cells)) * 0.68, 0.0, 1.0);
+			vec3 bankShoal = mix(vec3(0.46, 0.56, 0.48), vec3(0.68, 0.64, 0.50), gravel);
+			float rim = smoothstep(0.34, 0.66, foamAmt) * (autumn_pond ? 0.24 : 0.52);
+			col = mix(mix(bankShoal, water_shallow, 0.45), mix(water, water_foam, rim), smoothstep(-0.9, 1.1, shorePx));
+		}
 	}
 
 	ALBEDO = col;

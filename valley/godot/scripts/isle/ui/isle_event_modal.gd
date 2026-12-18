@@ -396,14 +396,13 @@ func _compute_layout() -> void:
 
 	var pad := 16.0 if _tier == 2 else (14.0 if _tier == 1 else 10.0)
 	var hdr_h := 30.0 if _tier == 2 else (28.0 if _tier == 1 else 24.0)
-	var strip_h := 28.0 if _tier == 2 else (24.0 if _tier == 1 else 22.0)
 	var gap := 12.0 if _tier == 2 else (10.0 if _tier == 1 else 8.0)
 
 	_close_rect = Rect2(px + pw - pad - hdr_h, py + pad, hdr_h, hdr_h)
-	_strip_rect = Rect2(px + pad, py + pad + hdr_h + 6.0, pw - pad * 2.0, strip_h)
+	_strip_rect = Rect2()
 
 	var fb_h := (28.0 if _tier >= 1 else 24.0) if not _fb_text.is_empty() else 0.0
-	var body_y := _strip_rect.end.y + 8.0
+	var body_y := py + pad + hdr_h + (10.0 if _tier >= 1 else 8.0)
 	var body_h := py + ph - pad - body_y - (fb_h + 6.0 if fb_h > 0.0 else 0.0)
 	if fb_h > 0.0:
 		_feedback_rect = Rect2(px + pad, py + ph - pad - fb_h, pw - pad * 2.0, fb_h)
@@ -672,7 +671,7 @@ func handle_click(mp: Vector2) -> bool:
 					_draft_fw_queue.append(si)
 					ValleyPocketUiTheme.play_sfx("hover", self)
 				else:
-					set_feedback(false, "夜空队列已满 10 发，点「清空待排队列」可重新编排")
+					set_feedback(false, "队列已满 10/10")
 					ValleyPocketUiTheme.play_sfx("cancel", self)
 				queue_redraw()
 				return true
@@ -687,7 +686,7 @@ func handle_click(mp: Vector2) -> bool:
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 					trade_pumpkin_requested.emit(vid_p, "item_candy")
 				else:
-					set_feedback(false, "请先在十月商店备好水果糖，于 10/31 17:00 后与伙伴交换哦")
+					set_feedback(false, "水果糖不足")
 					ValleyPocketUiTheme.play_sfx("cancel", self)
 				return true
 			elif k == "winter_villager":
@@ -699,7 +698,7 @@ func handle_click(mp: Vector2) -> bool:
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 					deliver_winter_gift_requested.emit(vid_w)
 				else:
-					set_feedback(false, "冬夜赠礼节已结束或时钟异常" if (String(ev_w_row.get("id", "")) != "winter_gift_eve" or bool(ev_w_row.get("rolled_back", false))) else ("这位伙伴已经收到礼物啦！" if deliv_arr.has(vid_w) else "请先点击右侧按钮领取「雪铃星夜礼物袋」再派礼"))
+					set_feedback(false, "活动未开放" if (String(ev_w_row.get("id", "")) != "winter_gift_eve" or bool(ev_w_row.get("rolled_back", false))) else ("已送达" if deliv_arr.has(vid_w) else "需先领礼物袋"))
 					ValleyPocketUiTheme.play_sfx("cancel", self)
 				return true
 			elif k == "spring_villager":
@@ -710,7 +709,7 @@ func handle_click(mp: Vector2) -> bool:
 					ValleyPocketUiTheme.play_sfx("confirm", self)
 					greet_spring_villager_requested.emit(vid_s)
 				else:
-					set_feedback(false, "今年已向这位伙伴拜过年啦！" if gr_arr.has(vid_s) else "请于农历除夕至正月初三来晴风迎春灯会拜年")
+					set_feedback(false, "已拜年" if gr_arr.has(vid_s) else "活动未开放")
 					ValleyPocketUiTheme.play_sfx("cancel", self)
 				return true
 
@@ -763,7 +762,7 @@ func handle_click(mp: Vector2) -> bool:
 				var is_f_lk := (active_event_id == "fishing_tourney")
 				var box_lk: Array = seasonal_events.get("fish_derby_box" if is_f_lk else "bug_derby_box") as Array
 				if box_lk.size() >= 40:
-					set_feedback(false, "赛会箱已满 40/40 件，请先 1.5× 售出或取回口袋再开赛")
+					set_feedback(false, "赛会箱已满 40/40")
 			ValleyPocketUiTheme.play_sfx("cancel", self)
 			return true
 		ValleyPocketUiTheme.play_sfx("confirm", self)
@@ -803,77 +802,57 @@ func handle_click(mp: Vector2) -> bool:
 
 
 func _event_meta() -> Dictionary:
-	var hemi := String(clock.get("hemisphere")) if clock != null else "north"
-	var sakura_mo := "十月" if hemi == "south" else "四月"
 	match active_event_id:
 		"cherry_blossom":
 			return {
-				"title": "晴风樱花祭", "icon": "leaf", "host": "小葵",
-				"hint": "%s樱瓣季" % sakura_mo,
-				"strip_bg": Color("#F9E1E9"), "strip_bd": Color("#E4A8BE"), "strip_ink": Color("#7A3950"),
+				"title": "晴风樱花祭", "icon": "leaf",
 				"bunting": [Color("#F49BB8"), Color("#FCE4EC"), Color("#8FD6A0"), Color("#F8D466")],
 			}
 		"fishing_tourney":
 			return {
-				"title": "季候钓鱼大会", "icon": "fish", "host": "浪花",
-				"hint": "3 分钟计时赛",
-				"strip_bg": Color("#DEF0F9"), "strip_bd": Color("#8EBEDB"), "strip_ink": Color("#2A5876"),
+				"title": "季候钓鱼大会", "icon": "fish",
 				"bunting": [Color("#6CA6CD"), Color("#FAF4E6"), Color("#F8D466"), Color("#8FD6A0")],
 			}
 		"bug_off":
 			return {
-				"title": "盛夏捕虫大会", "icon": "butterfly", "host": "蝉鸣",
-				"hint": "3 分钟计时赛",
-				"strip_bg": Color("#F8ECD0"), "strip_bd": Color("#DEC074"), "strip_ink": Color("#6B4E18"),
+				"title": "盛夏捕虫大会", "icon": "butterfly",
 				"bunting": [Color("#E2AE54"), Color("#8FD6A0"), Color("#F08A5D"), Color("#FAF4E6")],
 			}
 		"fireworks_show":
 			return {
-				"title": "仲夏花火大会", "icon": "sparkle", "host": "阿灿",
-				"hint": "夏夜焰火",
-				"strip_bg": Color("#ECE7F7"), "strip_bd": Color("#B6A9DA"), "strip_ink": Color("#46396E"),
+				"title": "仲夏花火大会", "icon": "sparkle",
 				"bunting": [Color("#F08A5D"), Color("#F8D466"), Color("#8FD6A0"), Color("#9CCEE8")],
 			}
 		"pumpkin_night":
 			return {
-				"title": "秋夜南瓜节", "icon": "gift", "host": "南瓜爵",
-				"hint": "糖果夜游",
-				"strip_bg": Color("#FAE4CF"), "strip_bd": Color("#E4A46B"), "strip_ink": Color("#7A4218"),
+				"title": "秋夜南瓜节", "icon": "gift",
 				"bunting": [Color("#E88A3E"), Color("#8E65AB"), Color("#F8D466"), Color("#6B4A3A")],
 			}
 		"harvest_feast":
 			return {
-				"title": "丰收感恩宴", "icon": "cup", "host": "主厨麦香",
-				"hint": "秋收佳肴",
-				"strip_bg": Color("#F9E7CE"), "strip_bd": Color("#DEB076"), "strip_ink": Color("#6E441A"),
+				"title": "丰收感恩宴", "icon": "cup",
 				"bunting": [Color("#E88A3E"), Color("#8FD6A0"), Color("#D85858"), Color("#F8D466")],
 			}
 		"winter_gift_eve":
 			return {
-				"title": "冬夜赠礼节", "icon": "gift", "host": "雪铃",
-				"hint": "星夜派礼",
-				"strip_bg": Color("#F8DFDD"), "strip_bd": Color("#DF9E99"), "strip_ink": Color("#7A3030"),
+				"title": "冬夜赠礼节", "icon": "gift",
 				"bunting": [Color("#D85858"), Color("#8FD6A0"), Color("#F8D466"), Color("#FAF4E6")],
 			}
 		"nye_countdown":
 			return {
-				"title": "晴风跨年倒计时", "icon": "star", "host": "麦叔与小葵",
-				"hint": "迎新盛典",
-				"strip_bg": Color("#E6EAF7"), "strip_bd": Color("#9BA8D6"), "strip_ink": Color("#354070"),
+				"title": "跨年倒计时", "icon": "star",
 				"bunting": [Color("#F8D466"), Color("#9CCEE8"), Color("#F08A5D"), Color("#8FD6A0")],
 			}
 		"spring_festival":
 			var ev_sp := _current_ev_info()
-			var ll := String(ev_sp.get("lunar_label", "新春佳节"))
+			var ll := String(ev_sp.get("lunar_label", ""))
+			var sp_title := ("迎春灯会 · %s" % ll) if not ll.is_empty() else "迎春灯会"
 			return {
-				"title": "晴风迎春灯会 · %s" % ll, "icon": "gift", "host": "福圆",
-				"hint": "新春年货 · 拜年",
-				"strip_bg": Color("#FDE4DF"), "strip_bd": Color("#E28E82"), "strip_ink": Color("#7A2622"),
+				"title": sp_title, "icon": "gift",
 				"bunting": [Color("#D9473E"), Color("#F8D466"), Color("#F08A5D"), Color("#8FD6A0")],
 			}
 	return {
-		"title": "晴风季节庆典", "icon": "star", "host": "小葵", "hint": "海岛庆典",
-		"strip_bg": Color("#F1EAD8"), "strip_bd": M.COL_RULE, "strip_ink": M.COL_ACCENT_TEXT,
+		"title": "晴风庆典", "icon": "star",
 		"bunting": [Color("#8FD6A0"), Color("#F8D466"), Color("#F08A5D")],
 	}
 
@@ -891,7 +870,6 @@ func _draw() -> void:
 	var compact := (_tier == 0)
 	var pad := 16.0 if _tier == 2 else (14.0 if _tier == 1 else 10.0)
 	var f_title := 16 if _tier >= 1 else 12
-	var f_body := 12
 
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 	M.draw_festival_bunting(self, _panel_rect.position.x + 12.0, _panel_rect.position.y + 3.0, _panel_rect.size.x - 24.0, em["bunting"] as Array)
@@ -902,17 +880,10 @@ func _draw() -> void:
 	M.draw_text(self, f, Vector2(hx + 22.0, hy + (20.0 if _tier >= 1 else 16.0)), String(em["title"]), HORIZONTAL_ALIGNMENT_LEFT, -1, f_title, M.COL_INK_DEEP)
 
 	if wallet != null:
-		var b_str := "%d 铃钱" % int(wallet.get("pocket_bells"))
+		var b_str := "%d G" % int(wallet.get("pocket_bells"))
 		var bw := maxf(104.0, M.measure_text_px(b_str, 12) + 40.0)
 		M.draw_badge_pill(self, Rect2(_close_rect.position.x - bw - 8.0, hy + 2.0, bw, _close_rect.size.y - 4.0), "bells", b_str, Color("#FDF4DF"), Color("#DFB553"), Color("#785216"))
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", false, _close_rect.has_point(_hover_pos))
-
-	M.draw_cozy_card(self, _strip_rect, em["strip_bg"] as Color, em["strip_bd"] as Color, Color(0, 0, 0, 0), 4.0)
-	var ic_s := M.get_duotone_icon(String(em["icon"]), 12, false)
-	if ic_s != null:
-		draw_texture(ic_s, Vector2(_strip_rect.position.x + 9.0, roundf(_strip_rect.position.y + (_strip_rect.size.y - 12.0) * 0.5)))
-	var strip_txt := "%s · %s" % [String(em["host"]), String(em["hint"])]
-	M.draw_text(self, f, Vector2(_strip_rect.position.x + 26.0, roundf(_strip_rect.position.y + _strip_rect.size.y * 0.5 + 4.5)), M.fit_text_px(strip_txt, _strip_rect.size.x - 36.0, f_body), HORIZONTAL_ALIGNMENT_LEFT, -1, f_body, em["strip_ink"] as Color)
 
 	var dark_left := (active_event_id == "nye_countdown")
 	if dark_left:
@@ -1014,20 +985,20 @@ func _draw_derby_view(f: Font, is_fish: bool, compact: bool) -> void:
 	var ev_now := _current_ev_info()
 	var is_redeem_only := (String(ev_now.get("phase", "")) == "redeem_only")
 
-	M.draw_text(self, f, Vector2(lx, ly + (13.0 if not compact else 11.0)), "赛会实时战报", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(lx, ly + (13.0 if not compact else 11.0)), "本轮战绩", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var tile_h := 48.0 if not compact else 36.0
 	var tile_y := ly + (22.0 if not compact else 18.0)
 	var tw2 := floorf((lw - 8.0) * 0.5)
-	var t_str := "%02d:%02d" % [int(d_tl) / 60, int(d_tl) % 60] if d_act else ("兑奖时段" if is_redeem_only else "待开赛")
-	M.draw_stat_tile(self, Rect2(lx, tile_y, tw2, tile_h), "clock", "计时状态", t_str, M.COL_ACCENT_TEXT if d_act else M.COL_INK_DEEP, compact)
-	var catch_val := ("%d (%s)" % [d_cat, "+2加分" if d_cat >= 3 else "满3加分"]) if d_act else ("箱内 %d/40" % box_arr.size())
-	M.draw_stat_tile(self, Rect2(lx + tw2 + 8.0, tile_y, lw - tw2 - 8.0, tile_h), "fish" if is_fish else "butterfly", "本轮收获" if d_act else "赛会保温箱", catch_val, M.COL_HOT_SIDE if (d_act and d_cat >= 3) else M.COL_INK_DEEP, compact)
+	var t_str := "%02d:%02d" % [int(d_tl) / 60, int(d_tl) % 60] if d_act else ("兑奖中" if is_redeem_only else "待开赛")
+	M.draw_stat_tile(self, Rect2(lx, tile_y, tw2, tile_h), "clock", "计时", t_str, M.COL_ACCENT_TEXT if d_act else M.COL_INK_DEEP, compact)
+	var catch_val := ("%d 只" % d_cat) if d_act else ("%d/40" % box_arr.size())
+	M.draw_stat_tile(self, Rect2(lx + tw2 + 8.0, tile_y, lw - tw2 - 8.0, tile_h), "fish" if is_fish else "butterfly", "收获" if d_act else ("保温箱" if is_fish else "捕虫笼"), catch_val, M.COL_HOT_SIDE if (d_act and d_cat >= 3) else M.COL_INK_DEEP, compact)
 
 	# Multi-Row Paginated 3D Catch Gallery (5x2 = 10/page when non-empty; 4x2 = 8 Swag items when empty!)
 	var box_card := _derby_box_card_r
 	if box_card.size.y >= 54.0:
 		M.draw_cozy_card(self, box_card, Color("#F3EDE0"), Color("#DDD3BE"), Color(0, 0, 0, 0), 4.0)
-		var hdr_s := ("%s (%d/40)" % ["保温箱" if is_fish else "捕虫笼", box_arr.size()]) if not box_arr.is_empty() else "限定礼单"
+		var hdr_s := ("%s %d/40" % ["保温箱" if is_fish else "捕虫笼", box_arr.size()]) if not box_arr.is_empty() else "限定礼单"
 		M.draw_text(self, f, Vector2(box_card.position.x + 10.0, box_card.position.y + 17.0), hdr_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 		_draw_pager_for(f, "derby")
 
@@ -1075,16 +1046,16 @@ func _draw_derby_view(f: Font, is_fish: bool, compact: bool) -> void:
 					var nm_d := String(db.call("get_item_name", show_ids[idx_s])) if db != null else show_ids[idx_s]
 					M.draw_text(self, f, Vector2(cr_d.position.x, th_r.end.y + 14.0), M.fit_text_px(nm_d, cell_w, 12), HORIZONTAL_ALIGNMENT_CENTER, cell_w, 12, M.COL_INK_DEEP)
 
-	M.draw_icon_keycap(self, _sec_btn1_rect, "bag", "取回" if compact else "取回口袋", "normal" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
-	M.draw_icon_keycap(self, _sec_btn2_rect, "bells", "1.5倍卖" if compact else "1.5倍售出", "normal" if _is_btn_enabled("sec2") else "locked", false, _sec_btn2_rect.has_point(_hover_pos))
-	M.draw_icon_keycap(self, _sec_btn3_rect, "gift", "10分兑" if compact else "10分换礼", "mint" if _is_btn_enabled("sec3") else "locked", false, _sec_btn3_rect.has_point(_hover_pos))
+	M.draw_icon_keycap(self, _sec_btn1_rect, "bag", "取回", "normal" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
+	M.draw_icon_keycap(self, _sec_btn2_rect, "bells", "售出", "normal" if _is_btn_enabled("sec2") else "locked", false, _sec_btn2_rect.has_point(_hover_pos))
+	M.draw_icon_keycap(self, _sec_btn3_rect, "gift", "兑礼 · 10" if compact else "10分兑礼", "mint" if _is_btn_enabled("sec3") else "locked", false, _sec_btn3_rect.has_point(_hover_pos))
 
 	# Right Card: Points + Segmented Trophy Progress Bar + 3D Trophy Cards + Coral CTA
 	var rx := _right_lcd_r.position.x + r_pad
 	var ry := _right_lcd_r.position.y + r_pad
 	var rw := _right_lcd_r.size.x - r_pad * 2.0
-	M.draw_text(self, f, Vector2(rx, ry + 13.0), "荣誉奖杯进度", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "star", "可用 / 累计积分", "%d / %d 分" % [bal, lt], M.COL_ACCENT_TEXT, compact)
+	M.draw_text(self, f, Vector2(rx, ry + 13.0), "奖杯", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "star", "积分", "%d / %d" % [bal, lt], M.COL_ACCENT_TEXT, compact)
 
 	var bar_y := ry + (76.0 if not compact else 62.0)
 	var bar_r := Rect2(rx, bar_y, rw, 8.0)
@@ -1106,12 +1077,12 @@ func _draw_derby_view(f: Font, is_fish: bool, compact: bool) -> void:
 			M.draw_cozy_card(self, Rect2(rx, ty, rw, row_h), Color("#EBF6EE") if got else Color("#F4EFE3"), Color("#78B68A") if got else Color("#DCD2BD"), Color(0, 0, 0, 0), 4.0)
 			var t_ic_sz := row_h - 6.0
 			_draw_thumb_box(Rect2(rx + 4.0, ty + 3.0, t_ic_sz, t_ic_sz), pfx_t + String(td[0]), Color("#FAF6EB"))
-			M.draw_text(self, f, Vector2(rx + t_ic_sz + 10.0, ty + row_h * 0.5 + 4.5), "%s (%d分)" % [String(td[1]), int(td[2])], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if got else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(rx + t_ic_sz + 10.0, ty + row_h * 0.5 + 4.5), "%s · %d" % [String(td[1]), int(td[2])], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if got else M.COL_SCREEN_DIM)
 			M.draw_text(self, f, Vector2(rx, ty + row_h * 0.5 + 4.5), "已获" if got else "未达", HORIZONTAL_ALIGNMENT_RIGHT, rw - 8.0, 12, M.COL_ACCENT_TEXT if got else M.COL_SCREEN_DIM)
 
 	var cur_dk := int(clock.call("get_current_day_key")) if clock != null else 0
 	var free_hw := int(seasonal_events.get("fish_free_entry_hw_dk" if is_fish else "bug_free_entry_hw_dk")) if seasonal_events != null else -1
-	var cta_lbl := "赛会进行中" if d_act else ("已结束 · 仅兑奖" if is_redeem_only else ("免费开启计时赛" if free_hw < cur_dk else "再战一局 · 500"))
+	var cta_lbl := "进行中" if d_act else ("仅兑奖" if is_redeem_only else ("免费开赛" if free_hw < cur_dk else "开赛 · 500"))
 	var cta_ok := _is_btn_enabled("cta")
 	M.draw_icon_keycap(self, _cta_rect, "fish" if is_fish else "butterfly", cta_lbl, "coral" if cta_ok else "locked", false, _cta_rect.has_point(_hover_pos))
 
@@ -1147,7 +1118,7 @@ func _draw_fireworks_view(f: Font, compact: bool) -> void:
 					var nm := String(db.call("get_item_name", iid)) if db != null else iid
 					M.draw_text(self, f, Vector2(r.position.x + 2.0, r.end.y - 5.0), M.fit_text_px(nm, cw - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 4.0, 12, M.COL_INK_DEEP)
 	else:
-		M.draw_text(self, f, Vector2(lx, content_y + 12.0), "夜空队列 %d/10" % _draft_fw_queue.size(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(lx, content_y + 12.0), "队列 %d/10" % _draft_fw_queue.size(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 		_draw_pager_for(f, "fw_design")
 		var q_y := _queue_strip_rect.position.y
 		var q_sz := _queue_strip_rect.size.y
@@ -1184,10 +1155,10 @@ func _draw_fireworks_view(f: Font, compact: bool) -> void:
 	var rx := _right_lcd_r.position.x + r_pad
 	var ry := _right_lcd_r.position.y + r_pad
 	var rw := _right_lcd_r.size.x - r_pad * 2.0
-	M.draw_text(self, f, Vector2(rx, ry + 13.0), "阿灿花火小摊", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(rx, ry + 13.0), "花火摊", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var draws_n := int(seasonal_events.get("raffle_draws_total")) if seasonal_events != null else 0
 	var q_cur := (seasonal_events.get("firework_queue") as Array).size() if (seasonal_events != null and seasonal_events.get("firework_queue") is Array) else 0
-	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 50.0 if not compact else 38.0), "sparkle", "已抽签 / 夜空队列", "%d 次 · %d 发" % [draws_n, q_cur], M.COL_HOT_SIDE, compact)
+	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 50.0 if not compact else 38.0), "sparkle", "抽签 / 队列", "%d 次 · %d 发" % [draws_n, q_cur], M.COL_HOT_SIDE, compact)
 	if designs != null and designs.get("slots") is Array and not _draft_fw_queue.is_empty():
 		var slots_r: Array = designs.get("slots") as Array
 		var preview_si := clampi(_draft_fw_queue[0], 0, maxi(0, slots_r.size() - 1))
@@ -1205,15 +1176,14 @@ func _draw_fireworks_view(f: Font, compact: bool) -> void:
 					_draw_design_swatch(sw_c, preview_si, true)
 					var cap_x := sw_c.end.x + 8.0
 					var cap_w := sky_r.end.x - cap_x - 6.0
-					M.draw_text(self, f, Vector2(cap_x, sky_r.position.y + sky_h * 0.5 - 3.0), M.fit_text_px("首发夜空", cap_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#9CCEE8"))
-					M.draw_text(self, f, Vector2(cap_x, sky_r.position.y + sky_h * 0.5 + 13.0), M.fit_text_px(pv_nm, cap_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#F8D466"))
+					M.draw_text(self, f, Vector2(cap_x, sky_r.position.y + sky_h * 0.5 + 4.5), M.fit_text_px(pv_nm, cap_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#F8D466"))
 				else:
 					var sq := minf(sky_h - 30.0, 96.0)
 					_draw_design_swatch(Rect2(roundf(sky_r.position.x + (rw - sq) * 0.5), sky_r.position.y + 8.0, sq, sq), preview_si, true)
-					M.draw_text(self, f, Vector2(sky_r.position.x, sky_r.end.y - 7.0), M.fit_text_px("首发夜空：%s" % pv_nm, rw - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, rw, 12, Color("#F8D466"))
+					M.draw_text(self, f, Vector2(sky_r.position.x, sky_r.end.y - 7.0), M.fit_text_px(pv_nm, rw - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, rw, 12, Color("#F8D466"))
 	if active_subtab == 1 and _sec_btn1_rect.size.x > 0.0:
-		M.draw_icon_keycap(self, _sec_btn1_rect, "close", "清空待排队列", "normal" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
-	M.draw_icon_keycap(self, _cta_rect, "sparkle", "抽签祈福 · 500" if active_subtab == 0 else "装填夜空礼花", "coral" if _is_btn_enabled("cta") else "locked", false, _cta_rect.has_point(_hover_pos))
+		M.draw_icon_keycap(self, _sec_btn1_rect, "close", "清空队列", "normal" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
+	M.draw_icon_keycap(self, _cta_rect, "sparkle", "抽签 · 500" if active_subtab == 0 else "装填礼花", "coral" if _is_btn_enabled("cta") else "locked", false, _cta_rect.has_point(_hover_pos))
 
 
 func _draw_pumpkin_view(f: Font, compact: bool) -> void:
@@ -1223,7 +1193,7 @@ func _draw_pumpkin_view(f: Font, compact: bool) -> void:
 	var lw := _left_lcd_r.size.x - r_pad * 2.0
 	var c_cnt := int(pockets.call("count_item", "item_candy")) if pockets != null else 0
 	var l_cnt := int(pockets.call("count_item", "item_lollipop")) if pockets != null else 0
-	M.draw_text(self, f, Vector2(lx, ly + 13.0), "秋夜糖果袋与珍藏", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(lx, ly + 13.0), "糖果袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var tw2 := floorf((lw - 8.0) * 0.5)
 	M.draw_stat_tile(self, Rect2(lx, ly + 22.0, tw2, 48.0 if not compact else 36.0), "gift", "水果硬糖", "%d 颗" % c_cnt, M.COL_HOT_SIDE, compact)
 	M.draw_stat_tile(self, Rect2(lx + tw2 + 8.0, ly + 22.0, lw - tw2 - 8.0, 48.0 if not compact else 36.0), "star", "琥珀棒棒糖", "%d 支" % l_cnt, M.COL_ACCENT_TEXT, compact)
@@ -1241,7 +1211,7 @@ func _draw_pumpkin_view(f: Font, compact: bool) -> void:
 			first_pv_y = (ir["rect"] as Rect2).position.y
 			break
 	if first_pv_y > 0.0:
-		M.draw_text(self, f, Vector2(lx, first_pv_y - 6.0), "赠糖伙伴", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(lx, first_pv_y - 6.0), "伙伴", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 		_draw_pager_for(f, "roster")
 		for ir in _item_rects:
 			if String(ir.get("kind", "")) != "pumpkin_villager":
@@ -1249,17 +1219,17 @@ func _draw_pumpkin_view(f: Font, compact: bool) -> void:
 			var vr := ir["rect"] as Rect2
 			var vid := String(ir.get("vid", ""))
 			var vnm := String(db.call("get_npc_name", vid)) if db != null else vid
-			M.draw_icon_keycap(self, vr, "gift", "赠糖给 %s" % vnm, "mint" if _is_btn_enabled("cta") else "locked", false, vr.has_point(_hover_pos))
+			M.draw_icon_keycap(self, vr, "gift", vnm, "mint" if _is_btn_enabled("cta") else "locked", false, vr.has_point(_hover_pos))
 
 	var rx := _right_lcd_r.position.x + r_pad
 	var ry := _right_lcd_r.position.y + r_pad
 	var rw := _right_lcd_r.size.x - r_pad * 2.0
 	var tier_c := int(seasonal_events.get("pumpkin_host_tier_claimed")) if seasonal_events != null else 0
-	M.draw_text(self, f, Vector2(rx, ry + 13.0), "南瓜爵巡游回礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "star", "马车 / 王座进度", "%d / 2 阶" % tier_c, M.COL_HOT_SIDE, compact)
+	M.draw_text(self, f, Vector2(rx, ry + 13.0), "南瓜爵", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "star", "回礼进度", "%d / 2" % tier_c, M.COL_HOT_SIDE, compact)
 	if _sec_btn1_rect.size.x > 0.0:
-		M.draw_icon_keycap(self, _sec_btn1_rect, "star", "献上棒棒糖换大奖", "mint" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
-	M.draw_icon_keycap(self, _cta_rect, "gift", "献给南瓜爵水果糖", "coral" if _is_btn_enabled("cta") else "locked", false, _cta_rect.has_point(_hover_pos))
+		M.draw_icon_keycap(self, _sec_btn1_rect, "star", "赠棒棒糖", "mint" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
+	M.draw_icon_keycap(self, _cta_rect, "gift", "赠水果糖", "coral" if _is_btn_enabled("cta") else "locked", false, _cta_rect.has_point(_hover_pos))
 
 
 func _draw_harvest_view(f: Font, compact: bool) -> void:
@@ -1269,7 +1239,7 @@ func _draw_harvest_view(f: Font, compact: bool) -> void:
 	var lw := _left_lcd_r.size.x - r_pad * 2.0
 	var ev_h := _current_ev_info()
 	var done_arr: Array = _effective_harvest_done(ev_h)
-	M.draw_text(self, f, Vector2(lx, ly + 12.0), "四道丰收主菜 (%d/4)" % done_arr.size(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(lx, ly + 12.0), "丰收主菜 %d/4" % done_arr.size(), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	var ev_def: Dictionary = db.call("get_seasonal_event", "harvest_feast") as Dictionary if db != null else {}
 	var courses: Array = ev_def.get("courses", []) as Array
@@ -1315,7 +1285,7 @@ func _draw_harvest_view(f: Font, compact: bool) -> void:
 	if grand_h >= 40.0:
 		var gr_h := Rect2(lx, grand_y, lw, grand_h)
 		M.draw_cozy_card(self, gr_h, Color("#FEF4E4"), Color("#DFB97E"), Color(0, 0, 0, 0), 4.0)
-		M.draw_text(self, f, Vector2(gr_h.position.x + 10.0, gr_h.position.y + 16.0), "全席圆满礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#7A4618"))
+		M.draw_text(self, f, Vector2(gr_h.position.x + 10.0, gr_h.position.y + 16.0), "全席礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#7A4618"))
 		var grand_ids := ["furn_harvest_feast_table", "furn_harvest_chair", "furn_harvest_table_setting", "furn_harvest_hearth", "furn_harvest_platter"]
 		var g_sz := clampf(grand_h - 24.0, 22.0, 48.0 if _tier == 2 else (42.0 if _tier == 1 else 26.0))
 		var g_gap := floorf((lw - 20.0 - g_sz * float(grand_ids.size())) / float(grand_ids.size() - 1))
@@ -1348,15 +1318,15 @@ func _draw_harvest_view(f: Font, compact: bool) -> void:
 	if sel_c.has("any_of"):
 		var opts: Array = sel_c["any_of"] as Array
 		var first_o := String(opts[0]) if not opts.is_empty() else "crop_pumpkin_yellow"
-		extra_lines.append([first_o, "另需 1 颗异色南瓜（黄/绿/白）", M.COL_INK_DEEP])
+		extra_lines.append([first_o, "异色南瓜 ×1", M.COL_INK_DEEP])
 	if sel_c.has("any_category"):
-		extra_lines.append(["fish_sea_bass", "另需 1 条任意海岛鱼类", M.COL_INK_DEEP])
+		extra_lines.append(["fish_sea_bass", "海岛鱼类 ×1", M.COL_INK_DEEP])
 	if sel_c.has("any_fish_min_price"):
-		extra_lines.append(["fish_red_snapper", "另需 1 条 ≥%d 铃钱珍鱼" % int(sel_c["any_fish_min_price"]), M.COL_INK_DEEP])
+		extra_lines.append(["fish_red_snapper", "珍鱼 ×1", M.COL_INK_DEEP])
 	if sel_c.has("secret_item"):
 		var s_iid := String(sel_c["secret_item"])
 		var s_nm := String(db.call("get_item_name", s_iid)) if db != null else s_iid
-		extra_lines.append([s_iid, "秘料升级：%s（可选）" % s_nm, M.COL_HOT_SIDE])
+		extra_lines.append([s_iid, "秘料 · %s" % s_nm, M.COL_HOT_SIDE])
 	for el in extra_lines:
 		if iy + th_i <= bot_lim:
 			_draw_thumb_box(Rect2(rx, iy, th_i, th_i), String(el[0]))
@@ -1364,9 +1334,9 @@ func _draw_harvest_view(f: Font, compact: bool) -> void:
 			iy += th_i + (4.0 if not compact else 3.0)
 
 	if _sec_btn1_rect.size.x > 0.0:
-		M.draw_icon_keycap(self, _sec_btn1_rect, "gift", "向伙伴换食材", "mint" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
+		M.draw_icon_keycap(self, _sec_btn1_rect, "gift", "换食材", "mint" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
 	var is_done := done_arr.has(String(sel_c.get("id", "")))
-	M.draw_icon_keycap(self, _cta_rect, "cup", "这道已大功告成" if is_done else "呈交食材入锅", "coral" if _is_btn_enabled("cta") else "locked", false, _cta_rect.has_point(_hover_pos))
+	M.draw_icon_keycap(self, _cta_rect, "cup", "已完成" if is_done else "呈交食材", "coral" if _is_btn_enabled("cta") else "locked", false, _cta_rect.has_point(_hover_pos))
 
 
 func _draw_winter_view(f: Font, compact: bool) -> void:
@@ -1377,7 +1347,7 @@ func _draw_winter_view(f: Font, compact: bool) -> void:
 	var ev_w := _current_ev_info()
 	var deliv_arr: Array = _effective_winter_delivered(ev_w)
 	var ros_ids := _ordered_roster_ids()
-	M.draw_text(self, f, Vector2(lx, ly + 13.0), "点击伙伴派送星夜礼物 (%d/%d)" % [deliv_arr.size(), maxi(1, ros_ids.size())], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(lx, ly + 13.0), "星夜派礼 %d/%d" % [deliv_arr.size(), maxi(1, ros_ids.size())], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	_draw_pager_for(f, "roster")
 	var has_sack := pockets != null and int(pockets.call("count_item", "item_magic_gift_sack")) > 0
 	var last_row_y := ly + 24.0
@@ -1419,9 +1389,9 @@ func _draw_winter_view(f: Font, compact: bool) -> void:
 	var rx := _right_lcd_r.position.x + r_pad
 	var ry := _right_lcd_r.position.y + r_pad
 	var rw := _right_lcd_r.size.x - r_pad * 2.0
-	M.draw_text(self, f, Vector2(rx, ry + 13.0), "雪铃星夜礼程", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(rx, ry + 13.0), "星夜回礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var is_d25 := bool(ev_w.get("dec25_stocking_window", false))
-	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "gift", "花环 / 长袜 / 雪橇", "1人 / 半数 / 全岛", M.COL_ACCENT_TEXT, compact)
+	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "gift", "已派礼", "%d / %d" % [deliv_arr.size(), maxi(1, ros_ids.size())], M.COL_ACCENT_TEXT, compact)
 	var w_items := ["photo_xueling", "toy_winter_music_box"] if is_d25 else ["furn_festive_wreath", "furn_festive_stocking", "furn_festive_sleigh"]
 	var wsz := 56.0 if _tier == 2 else (46.0 if _tier == 1 else 30.0)
 	var wy_i := ry + (80.0 if not compact else 64.0)
@@ -1430,7 +1400,7 @@ func _draw_winter_view(f: Font, compact: bool) -> void:
 			var r_wi := Rect2(rx + float(i_w) * (wsz + 8.0), wy_i, wsz, wsz)
 			if r_wi.end.x <= _right_lcd_r.end.x - r_pad + 1.0:
 				_draw_thumb_box(r_wi, w_items[i_w])
-	var cta_w := "开启壁挂长袜领回礼" if is_d25 else ("已领星夜礼物袋" if not _is_btn_enabled("cta") else "领取星夜礼物袋")
+	var cta_w := "开启长袜" if is_d25 else ("已领礼物袋" if not _is_btn_enabled("cta") else "领礼物袋")
 	M.draw_icon_keycap(self, _cta_rect, "gift", cta_w, "coral" if _is_btn_enabled("cta") else "locked", false, _cta_rect.has_point(_hover_pos))
 
 
@@ -1453,18 +1423,18 @@ func _draw_nye_view(f: Font, compact: bool) -> void:
 		draw_rect(Rect2(sx - 1.0, sy - 3.0, 2.0, 6.0), sc, true)
 		draw_rect(Rect2(sx - 3.0, sy - 1.0, 6.0, 2.0), sc, true)
 
-	M.draw_text(self, f, Vector2(lx, ly + 14.0), "跨年零点倒计时" if not is_celeb else "新年盛典已开启", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#9CCEE8"))
+	M.draw_text(self, f, Vector2(lx, ly + 14.0), "倒计时" if not is_celeb else "新年快乐", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#9CCEE8"))
 	var big_y := roundf(_left_lcd_r.position.y + _left_lcd_r.size.y * 0.54)
 	var big_col := Color("#F8D466") if is_celeb else Color("#8FD6A0")
 	M.draw_text(self, f, Vector2(lx, big_y), cd_txt, HORIZONTAL_ALIGNMENT_CENTER, lw, 24, big_col)
-	var sub_n := ("%d 新年快乐" % celeb_y if is_celeb else "零点启幕")
-	M.draw_text(self, f, Vector2(lx, _left_lcd_r.end.y - r_pad - 6.0), M.fit_text_px(sub_n, lw, 12), HORIZONTAL_ALIGNMENT_CENTER, lw, 12, Color("#FAF4E6"))
+	if is_celeb:
+		M.draw_text(self, f, Vector2(lx, _left_lcd_r.end.y - r_pad - 6.0), "%d" % celeb_y, HORIZONTAL_ALIGNMENT_CENTER, lw, 12, Color("#FAF4E6"))
 
 	var rx := _right_lcd_r.position.x + r_pad
 	var ry := _right_lcd_r.position.y + r_pad
 	var rw := _right_lcd_r.size.x - r_pad * 2.0
-	M.draw_text(self, f, Vector2(rx, ry + 13.0), "广场跨年补给", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "sparkle", "迎新好礼", "荧光棒 + 气泡饮", M.COL_HOT_SIDE, compact)
+	M.draw_text(self, f, Vector2(rx, ry + 13.0), "跨年好礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "sparkle", "应援包", "荧光棒 · 气泡饮", M.COL_HOT_SIDE, compact)
 	var nye_items := ["item_glow_lightstick", "item_sparkling_cider", "hat_nye_silk_top", "furn_new_year_arch"]
 	var n_sz := floorf((rw - 18.0) / 4.0)
 	n_sz = clampf(n_sz, 28.0, 58.0 if _tier == 2 else (50.0 if _tier == 1 else 32.0))
@@ -1480,11 +1450,11 @@ func _draw_nye_view(f: Font, compact: bool) -> void:
 	if nye_bot - guide_y >= (48.0 if not compact else 36.0):
 		var gr := Rect2(rx, guide_y, rw, nye_bot - guide_y)
 		M.draw_cozy_card(self, gr, Color("#F2F4FB"), Color("#C6CEE8"), Color(0, 0, 0, 0), 4.0)
-		M.draw_text(self, f, Vector2(gr.position.x + 10.0, gr.position.y + (22.0 if not compact else 16.0)), "跨年迎新礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#354070"))
-		M.draw_text(self, f, Vector2(gr.position.x + 10.0, gr.position.y + (44.0 if not compact else 34.0)), M.fit_text_px("金色拱门 · +1,000 里", rw - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(gr.position.x + 10.0, gr.position.y + (22.0 if not compact else 16.0)), "迎新礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#354070"))
+		M.draw_text(self, f, Vector2(gr.position.x + 10.0, gr.position.y + (44.0 if not compact else 34.0)), M.fit_text_px("金色拱门 · 1,000 里", rw - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 	if _sec_btn1_rect.size.x > 0.0:
-		M.draw_icon_keycap(self, _sec_btn1_rect, "star", "购丝绸礼帽 · 500", "normal" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
-	var cta_n := ("举杯迎新年 · +1000" if _is_btn_enabled("cta") else "已举杯迎 %d" % celeb_y) if is_celeb else ("领取免费应援包" if _is_btn_enabled("cta") else "今年应援包已领")
+		M.draw_icon_keycap(self, _sec_btn1_rect, "star", "礼帽 · 500", "normal" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
+	var cta_n := ("举杯迎新" if _is_btn_enabled("cta") else "已迎 %d" % celeb_y) if is_celeb else ("领应援包" if _is_btn_enabled("cta") else "已领取")
 	M.draw_icon_keycap(self, _cta_rect, "sparkle", cta_n, "coral" if _is_btn_enabled("cta") else "locked", false, _cta_rect.has_point(_hover_pos))
 
 
@@ -1498,7 +1468,7 @@ func _draw_spring_view(f: Font, compact: bool) -> void:
 	var ros_ids := _ordered_roster_ids()
 	var is_live := (String(ev_s.get("id", "")) == "spring_festival" and not bool(ev_s.get("rolled_back", false)))
 
-	M.draw_text(self, f, Vector2(lx, ly + 13.0), "给全岛伙伴拜年送福 (%d/%d)" % [gr_arr.size(), maxi(1, ros_ids.size())], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#7A2622"))
+	M.draw_text(self, f, Vector2(lx, ly + 13.0), "新春拜年 %d/%d" % [gr_arr.size(), maxi(1, ros_ids.size())], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#7A2622"))
 	_draw_pager_for(f, "roster")
 	var last_row_y := ly + 22.0
 	for ir in _item_rects:
@@ -1515,7 +1485,7 @@ func _draw_spring_view(f: Font, compact: bool) -> void:
 		M.draw_cozy_card(self, sr, fill_s, bd_s, Color(0, 0, 0, 0), 4.0)
 		M.draw_led(self, Vector2(sr.position.x + 6.0, roundf(sr.position.y + (sr.size.y - 8.0) * 0.5)), done)
 		M.draw_text(self, f, Vector2(sr.position.x + 18.0, sr.position.y + sr.size.y * 0.5 + 4.5), M.fit_text_px(vnm, sr.size.x * 0.52, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		var st_s := "已拜年" if done else ("拜年" if is_live else "佳节开放")
+		var st_s := "已拜年" if done else ("拜年" if is_live else "未开放")
 		M.draw_text(self, f, Vector2(sr.position.x, sr.position.y + sr.size.y * 0.5 + 4.5), st_s, HORIZONTAL_ALIGNMENT_RIGHT, sr.size.x - 7.0, 12, M.COL_ACCENT_TEXT if done else (Color("#C2423A") if is_live else M.COL_SCREEN_DIM))
 
 	# Directly below villager rows (ZERO dead gap for 2 villagers, snug fit even for all 10 villagers!)
@@ -1530,8 +1500,8 @@ func _draw_spring_view(f: Font, compact: bool) -> void:
 			_draw_thumb_box(Rect2(br.position.x + 6.0, br.position.y + 5.0, b_th, b_th), "furn_spring_lion_arch", Color("#FAF6EB"))
 			var bx_t := br.position.x + b_th + 14.0
 			var bw_t := br.end.x - bx_t - 8.0
-			M.draw_text(self, f, Vector2(bx_t, br.position.y + (22.0 if not compact else 18.0)), "全岛拜年圆满大礼" if not compact else "全岛拜年圆满礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#8A2A24"))
-			var ban_sub := "新春迎福大牌楼 + 1,000 里数 + 拱手作揖" if not compact else "牌楼 + 1000里数 + 作揖"
+			M.draw_text(self, f, Vector2(bx_t, br.position.y + (22.0 if not compact else 18.0)), "拜年全岛礼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#8A2A24"))
+			var ban_sub := "迎福牌楼 · 1,000 里"
 			M.draw_text(self, f, Vector2(bx_t, br.position.y + (43.0 if not compact else 35.0)), M.fit_text_px(ban_sub, bw_t, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 			cur_y = br.end.y + (8.0 if not compact else 5.0)
 			rem_h = _left_lcd_r.end.y - r_pad - cur_y
@@ -1546,7 +1516,7 @@ func _draw_spring_view(f: Font, compact: bool) -> void:
 			var rows_sp := 2 if use_2rows else 1
 			var top_off := 22.0 if (not compact and rem_h >= 72.0) else 5.0
 			if top_off >= 18.0:
-				M.draw_text(self, f, Vector2(gal_r.position.x + 10.0, gal_r.position.y + 16.0), "新春限定年货与拜年珍藏", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#8A2A24"))
+				M.draw_text(self, f, Vector2(gal_r.position.x + 10.0, gal_r.position.y + 16.0), "新春年货", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#8A2A24"))
 			var g_sp := 8.0 if not compact else 5.0
 			var avail_g_h := rem_h - top_off - 6.0
 			var cw_sp := floorf((lw - 16.0 - g_sp * float(cols_sp - 1)) / float(cols_sp))
@@ -1572,28 +1542,23 @@ func _draw_spring_view(f: Font, compact: bool) -> void:
 	var rx := _right_lcd_r.position.x + r_pad
 	var ry := _right_lcd_r.position.y + r_pad
 	var rw := _right_lcd_r.size.x - r_pad * 2.0
-	var day_lbl := "除夕守岁夜" if String(ev_s.get("phase", "")) == "eve" else ("正月初%d · 迎春" % clampi(int(ev_s.get("spring_day_index", 1)), 1, 3))
-	M.draw_text(self, f, Vector2(rx, ry + 13.0), "福圆新春年货亭", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#7A2622"))
-	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "gift", day_lbl, "红封 1,688 + 宫灯", Color("#C2423A"), compact)
+	var day_lbl := "除夕" if String(ev_s.get("phase", "")) == "eve" else ("正月初%d" % clampi(int(ev_s.get("spring_day_index", 1)), 1, 3))
+	M.draw_text(self, f, Vector2(rx, ry + 13.0), "年货亭", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#7A2622"))
+	M.draw_stat_tile(self, Rect2(rx, ry + 22.0, rw, 48.0 if not compact else 36.0), "gift", day_lbl, "红封 1,688 · 宫灯", Color("#C2423A"), compact)
 	var r_items := ["item_red_envelope", "item_spring_lantern_hand", "furn_spring_rice_cake_box"]
-	var r_sz := clampf(floorf((rw - 16.0) / 3.0), 30.0, 68.0 if _tier == 2 else (58.0 if _tier == 1 else 36.0))
-	var r_y := ry + (78.0 if not compact else 64.0)
+	var r_sz := clampf(floorf((rw - 16.0) / 3.0), 30.0, 74.0 if _tier == 2 else (62.0 if _tier == 1 else 40.0))
+	var sp_top := ry + (78.0 if not compact else 64.0)
 	var sp_bot := (_sec_btn1_rect.position.y if _sec_btn1_rect.size.x > 0.0 else _cta_rect.position.y) - 8.0
+	var r_y := roundf(sp_top + maxf(0.0, (sp_bot - sp_top - r_sz) * 0.5))
 	if r_y + r_sz <= sp_bot:
 		var rg_r := floorf((rw - r_sz * 3.0) / 2.0)
 		for ri in range(r_items.size()):
 			var rr := Rect2(rx + float(ri) * (r_sz + rg_r), r_y, r_sz, r_sz)
 			if rr.end.x <= _right_lcd_r.end.x - r_pad + 1.0:
 				_draw_thumb_box(rr, r_items[ri], Color("#FCEFE8"))
-	var sp_note_y := r_y + r_sz + (10.0 if not compact else 6.0)
-	if sp_bot - sp_note_y >= (48.0 if not compact else 36.0):
-		var nr_s := Rect2(rx, sp_note_y, rw, sp_bot - sp_note_y)
-		M.draw_cozy_card(self, nr_s, Color("#FEF5EA"), Color("#E6C49E"), Color(0, 0, 0, 0), 4.0)
-		M.draw_text(self, f, Vector2(nr_s.position.x + 10.0, nr_s.position.y + (22.0 if not compact else 16.0)), "新春年货 · 6 款", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#8A3A20"))
-		M.draw_text(self, f, Vector2(nr_s.position.x + 10.0, nr_s.position.y + (44.0 if not compact else 34.0)), M.fit_text_px("除夕初一 · 新春焰火", rw - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#C2423A"))
 	if _sec_btn1_rect.size.x > 0.0:
-		M.draw_icon_keycap(self, _sec_btn1_rect, "sparkle", "新春年货抽签 · 500", "gold" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
-	var cta_s := "领压岁红封 · +1688" if _is_btn_enabled("cta") else "今年压岁红封已领"
+		M.draw_icon_keycap(self, _sec_btn1_rect, "sparkle", "年货抽签 · 500", "gold" if _is_btn_enabled("sec1") else "locked", false, _sec_btn1_rect.has_point(_hover_pos))
+	var cta_s := "领红封 · 1688" if _is_btn_enabled("cta") else "已领红封"
 	M.draw_icon_keycap(self, _cta_rect, "gift", cta_s, "coral" if _is_btn_enabled("cta") else "locked", false, _cta_rect.has_point(_hover_pos))
 
 
@@ -1604,21 +1569,20 @@ func _draw_cherry_view(f: Font, compact: bool) -> void:
 	var lw := _left_lcd_r.size.x - r_pad * 2.0
 	var caught := int(seasonal_events.get("petals_caught_total")) if seasonal_events != null else 0
 	var p_cnt := int(pockets.call("count_item", "cherry_blossom_petal")) if pockets != null else 0
-	M.draw_text(self, f, Vector2(lx, ly + 13.0), "樱花风物手账", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	M.draw_stat_tile(self, Rect2(lx, ly + 22.0, lw, 48.0 if not compact else 36.0), "leaf", "口袋花瓣 / 累计捕获", "%d / %d 片" % [p_cnt, caught], M.COL_HOT_SIDE, compact)
+	M.draw_text(self, f, Vector2(lx, ly + 13.0), "樱花祭", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_stat_tile(self, Rect2(lx, ly + 22.0, lw, 48.0 if not compact else 36.0), "leaf", "花瓣 / 累计", "%d / %d" % [p_cnt, caught], M.COL_HOT_SIDE, compact)
 	var guide_r := Rect2(lx, ly + (80.0 if not compact else 64.0), lw, _left_lcd_r.end.y - r_pad - (ly + (80.0 if not compact else 64.0)))
 	if guide_r.size.y >= 60.0:
 		M.draw_cozy_card(self, guide_r, Color("#FDF2F6"), Color("#E6B8CA"), Color(0, 0, 0, 0), 4.0)
-		var p_sz := clampf(minf(guide_r.size.y - 24.0, 82.0 if not compact else 44.0), 32.0, 82.0)
-		_draw_thumb_box(Rect2(guide_r.position.x + 12.0, roundf(guide_r.position.y + (guide_r.size.y - p_sz) * 0.5), p_sz, p_sz), "cherry_blossom_petal", Color("#FAF6EB"))
-		var gx := guide_r.position.x + p_sz + 22.0
-		var gw := guide_r.end.x - gx - 10.0
-		M.draw_text(self, f, Vector2(gx, guide_r.position.y + (32.0 if not compact else 24.0)), "樱花花瓣", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#7A3950"))
-		M.draw_text(self, f, Vector2(gx, guide_r.position.y + (54.0 if not compact else 42.0)), M.fit_text_px("捕虫网接瓣 · 6 款限定", gw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		var p_sz := clampf(minf(guide_r.size.y - 36.0, 88.0 if not compact else 48.0), 32.0, 88.0)
+		var p_blk_h := p_sz + (22.0 if not compact else 18.0)
+		var p_y0 := roundf(guide_r.position.y + maxf(6.0, (guide_r.size.y - p_blk_h) * 0.5))
+		_draw_thumb_box(Rect2(roundf(guide_r.position.x + (guide_r.size.x - p_sz) * 0.5), p_y0, p_sz, p_sz), "cherry_blossom_petal", Color("#FAF6EB"))
+		M.draw_text(self, f, Vector2(guide_r.position.x, p_y0 + p_sz + (18.0 if not compact else 15.0)), "樱花花瓣", HORIZONTAL_ALIGNMENT_CENTER, guide_r.size.x, 12, Color("#7A3950"))
 	var rx := _right_lcd_r.position.x + r_pad
 	var ry := _right_lcd_r.position.y + r_pad
 	var rw := _right_lcd_r.size.x - r_pad * 2.0
-	M.draw_text(self, f, Vector2(rx, ry + 13.0), "6 款限定樱花手作", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(rx, ry + 13.0), "限定手作", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var cb_items := ["furn_outdoor_picnic_set", "furn_blossom_viewing_lantern", "furn_cherry_blossom_bonsai", "furn_cherry_blossom_branches", "furn_cherry_blossom_pond_stone", "furn_sakura_petal_pile"]
 	var avail_cb := _cta_rect.position.y - 8.0 - (ry + 24.0)
 	var cb_g := 8.0 if not compact else 5.0
@@ -1634,4 +1598,4 @@ func _draw_cherry_view(f: Font, compact: bool) -> void:
 			if not compact and cbr.end.y + 14.0 <= _cta_rect.position.y - 4.0:
 				var cnm: String = String(db.call("get_item_name", cb_items[cbi])) if db != null else String(cb_items[cbi])
 				M.draw_text(self, f, Vector2(cx_b, cbr.end.y + 13.0), M.fit_text_px(cnm, cb_w, 12), HORIZONTAL_ALIGNMENT_CENTER, cb_w, 12, M.COL_INK_DEEP)
-	M.draw_icon_keycap(self, _cta_rect, "leaf", "出发捕捉樱花花瓣", "coral", false, _cta_rect.has_point(_hover_pos))
+	M.draw_icon_keycap(self, _cta_rect, "leaf", "出发", "coral", false, _cta_rect.has_point(_hover_pos))

@@ -64,7 +64,7 @@ func _compute_layout() -> void:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
 	var pw := 492.0 if _is_compact else 560.0
-	var ph := 284.0 if _is_compact else 316.0
+	var ph := 290.0 if _is_compact else 324.0
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -72,7 +72,7 @@ func _compute_layout() -> void:
 	var cw := 26.0 if _is_compact else 32.0
 	var ch := 24.0 if _is_compact else 30.0
 	_close_rect = Rect2(px + pw - pad - cw, py + (6.0 if _is_compact else 10.0), cw, ch)
-	var top_y := py + (40.0 if _is_compact else 56.0)
+	var top_y := py + (45.0 if _is_compact else 62.0)
 	var foot_h := 28.0 if _is_compact else 36.0
 	var foot_y := py + ph - pad - foot_h
 	_lcd_rect = Rect2(px + pad, top_y, pw - pad * 2.0, foot_y - top_y - (8.0 if _is_compact else 12.0))
@@ -123,33 +123,46 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 	var on_tour := (mystery_tour != null and mystery_tour.is_active)
-	var hdr := "返航登机" if on_tour else "晴风航空港"
-	M.draw_module_header(self, _panel_rect, hdr, f, _is_compact, _close_rect.position.x - 10.0, true, not _is_compact)
+	M.draw_module_header(self, _panel_rect, "航空港", f, _is_compact, _close_rect.position.x - 10.0, true, not _is_compact)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
 
 	M.draw_lcd_screen(self, _lcd_rect, false, true)
-	var px0 := _lcd_rect.position.x + (12.0 if _is_compact else 18.0)
-	var py0 := _lcd_rect.position.y + (12.0 if _is_compact else 18.0)
-	var rw := _lcd_rect.size.x - (24.0 if _is_compact else 36.0)
+	var px0 := _lcd_rect.position.x + (14.0 if _is_compact else 20.0)
+	var rw := _lcd_rect.size.x - (28.0 if _is_compact else 40.0)
 
 	var t_cnt := pockets.count_item("nook_miles_ticket") if pockets != null else 0
-	var tours_n := mystery_tour.tours_taken if mystery_tour != null else 0
 	var has_plot := villagers != null and villagers.has_empty_plot()
 
 	if on_tour:
 		var iname := String(mystery_tour.tour_info.get("name", "素材离岛"))
-		M.draw_text(self, f, Vector2(px0, py0 + 20.0), iname, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
-		M.draw_badge_pill(self, Rect2(px0, py0 + 48.0, rw, 26.0), "plane", "海燕机长待命", Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
-		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, _cta_rect.position.x - _lcd_rect.position.x - 8.0, _cta_rect.size.y), "home", "返航", Color("#F3EFE2"), M.COL_RULE, M.COL_INK_DEEP)
-		M.draw_icon_keycap(self, _cta_rect, "home", "返回本岛", "coral")
+		var ic_p := M.get_duotone_icon("plane", 24, false)
+		var title_fsz := 12 if _is_compact else 16
+		var stack_h := 24.0 + 12.0 + 20.0
+		var sy0 := roundf(_lcd_rect.position.y + (_lcd_rect.size.y - stack_h) * 0.5)
+		if ic_p != null:
+			draw_texture(ic_p, Vector2(roundf(_lcd_rect.position.x + (_lcd_rect.size.x - 24.0) * 0.5), sy0))
+		M.draw_text(self, f, Vector2(px0, M.text_baseline_y(sy0 + 36.0, 20.0, title_fsz)), iname, HORIZONTAL_ALIGNMENT_CENTER, rw, title_fsz, M.COL_INK_DEEP)
+		M.draw_icon_keycap(self, _cta_rect, "home", "返航", "coral")
 	else:
-		M.draw_text(self, f, Vector2(px0, py0 + 18.0), "素材离岛航线", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
-		var stat_y := _lcd_rect.end.y - (52.0 if _is_compact else 64.0)
-		var sw := floorf((rw - 10.0) * 0.5)
-		var sh := 42.0 if _is_compact else 50.0
-		M.draw_stat_tile(self, Rect2(px0, stat_y, sw, sh), "ticket", "旅行券", "%d 张" % t_cnt, M.COL_ACCENT_TEXT if t_cnt > 0 else M.COL_HOT_SIDE, _is_compact)
-		M.draw_stat_tile(self, Rect2(px0 + sw + 10.0, stat_y, sw, sh), "plane", "离岛航次", "%d 次 · %s" % [tours_n, "空宅地" if has_plot else "已满"], M.COL_INK_DEEP, _is_compact)
+		var title_fsz := 12 if _is_compact else 16
+		var hdr_h := 24.0 if _is_compact else 30.0
+		var g1 := 10.0 if _is_compact else 14.0
+		var g2 := 14.0 if _is_compact else 18.0
+		var sh := 52.0 if _is_compact else 68.0
+		var total_h := hdr_h + g1 + 1.0 + g2 + sh
+		var sy0 := roundf(_lcd_rect.position.y + (_lcd_rect.size.y - total_h) * 0.5)
 
-		var foot_txt := "需旅行券（2,000 里）" if t_cnt == 0 else "随时起飞"
-		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, _cta_rect.position.x - _lcd_rect.position.x - 8.0, _cta_rect.size.y), "ticket", foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
-		M.draw_icon_keycap(self, _cta_rect, "plane", "凭券起飞", "coral" if t_cnt > 0 else "locked")
+		var ic_sz := 12 if _is_compact else 24
+		var ic_r := M.get_duotone_icon("plane", ic_sz, false)
+		if ic_r != null:
+			draw_texture(ic_r, Vector2(px0, roundf(sy0 + (hdr_h - float(ic_sz)) * 0.5)))
+		M.draw_text(self, f, Vector2(px0 + float(ic_sz) + 10.0, M.text_baseline_y(sy0, hdr_h, title_fsz)), "素材离岛", HORIZONTAL_ALIGNMENT_LEFT, -1, title_fsz, M.COL_INK_DEEP)
+		var hl_y := sy0 + hdr_h + g1
+		M.draw_hairline(self, px0, hl_y, rw)
+
+		var stat_y := hl_y + 1.0 + g2
+		var sw := floorf((rw - 12.0) * 0.5)
+		M.draw_stat_tile(self, Rect2(px0, stat_y, sw, sh), "ticket", "旅行券", "%d" % t_cnt, M.COL_ACCENT_TEXT if t_cnt > 0 else M.COL_HOT_SIDE, _is_compact)
+		M.draw_stat_tile(self, Rect2(px0 + sw + 12.0, stat_y, rw - sw - 12.0, sh), "home", "宅地", "空宅地" if has_plot else "住满", M.COL_ACCENT_TEXT if has_plot else M.COL_SCREEN_DIM, _is_compact)
+
+		M.draw_icon_keycap(self, _cta_rect, "plane", "出发", "coral" if t_cnt > 0 else "locked")

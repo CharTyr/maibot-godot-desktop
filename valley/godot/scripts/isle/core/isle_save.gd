@@ -35,6 +35,22 @@ func _init(p_root_dir: String = DEFAULT_ROOT_DIR, p_recovery_dir: String = DEFAU
 			for k in ["tool_ring", "diy", "sky_gifts", "rocks_dig", "critterpedia", "museum"]:
 				if not mods.has(k):
 					mods[k] = {}
+			# Normalize early-M1 v1 pre-checkin saves that recorded days_visited=1 / legacy default name before pre-checkin rollover pause.
+			var ob_v: Variant = mods.get("onboarding", null)
+			var wl_v: Variant = mods.get("wallet", null)
+			var nm_v: Variant = mods.get("nook_miles", null)
+			if ob_v is Dictionary and String((ob_v as Dictionary).get("phase", "")) == "checkin":
+				var ob_d := ob_v as Dictionary
+				var tc: Variant = ob_d.get("player_tent_cell", [-1, -1])
+				var tent_unset := (tc is Array and (tc as Array).size() == 2 and int((tc as Array)[0]) == -1 and int((tc as Array)[1]) == -1)
+				var miles_zero := (not (wl_v is Dictionary)) or int((wl_v as Dictionary).get("miles", 0)) == 0
+				if tent_unset and miles_zero:
+					if String(ob_d.get("player_name", "")) == "四叶":
+						ob_d["player_name"] = "麦麦"
+					if nm_v is Dictionary and (nm_v as Dictionary).get("stats", null) is Dictionary:
+						var st_d := (nm_v as Dictionary)["stats"] as Dictionary
+						if int(st_d.get("days_visited", 0)) == 1:
+							st_d["days_visited"] = 0
 			out["modules"] = mods
 		return out
 	)

@@ -288,7 +288,7 @@ func _resident_is_online(rid: String) -> bool:
 
 func _issue_token_for_selected() -> void:
 	if resident_gateway == null or not resident_gateway.has_method("issue_credential"):
-		_feedback_text = "伙伴网关未连接"
+		_feedback_text = "未连接"
 		queue_redraw()
 		return
 	var rid := _selected_resident_id()
@@ -302,11 +302,11 @@ func _issue_token_for_selected() -> void:
 		var tok := String(res.get("token", ""))
 		if not tok.is_empty() and DisplayServer.has_feature(DisplayServer.FEATURE_CLIPBOARD):
 			DisplayServer.clipboard_set(tok)
-		_feedback_text = "令牌已复制至剪贴板"
+		_feedback_text = "已复制"
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		gateway_token_issued.emit(rid)
 	else:
-		_feedback_text = "令牌签发未成功"
+		_feedback_text = "签发失败"
 		ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
 
@@ -318,7 +318,7 @@ func _revoke_token_for_selected() -> void:
 	if not _resident_has_cred(rid):
 		return
 	resident_gateway.call("revoke_resident", rid, "user_revoked")
-	_feedback_text = "已吊销当前伙伴令牌"
+	_feedback_text = "已吊销"
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	gateway_token_revoked.emit(rid)
 	queue_redraw()
@@ -366,7 +366,7 @@ func _compute_layout() -> void:
 	var lpad := 10.0 if _is_compact else 16.0
 	var ix := _body_rect.position.x + lpad
 	var iw := _body_rect.size.x - lpad * 2.0
-	var lbl_w := 64.0 if _is_compact else 78.0
+	var lbl_w := 48.0 if _is_compact else 58.0
 	var pill_x0 := ix + lbl_w
 	var pill_area_w := iw - lbl_w
 
@@ -413,7 +413,7 @@ func _compute_layout() -> void:
 	y_cur += 28.0 if _is_compact else 38.0
 	var sel_h := 26.0 if _is_compact else 32.0
 	var arr_w := 26.0 if _is_compact else 30.0
-	_res_prev_rect = Rect2(pill_x0, y_cur, arr_w, sel_h)
+	_res_prev_rect = Rect2(ix, y_cur, arr_w, sel_h)
 	_res_next_rect = Rect2(ix + iw - arr_w, y_cur, arr_w, sel_h)
 	y_cur += sel_h + row_gap
 
@@ -514,11 +514,11 @@ func _draw() -> void:
 	var sec1_y := _body_rect.position.y + (14.0 if _is_compact else 20.0)
 	var sec1_h := 14.0 if _is_compact else 18.0
 	M.draw_icon(self, Vector2(ix, roundf(sec1_y + (sec1_h - 12.0) * 0.5)), "music", 12)
-	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec1_y, sec1_h, 12)), "声音调节", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec1_y, sec1_h, 12)), "声音", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	if not _amb_rects.is_empty():
 		var ar0 := _amb_rects[0]["rect"] as Rect2
-		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ar0.position.y, ar0.size.y - 3.0, 12)), "自然环境", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ar0.position.y, ar0.size.y - 3.0, 12)), "环境", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		for a in _amb_rects:
 			var aid := String(a["id"])
 			var active := (aid == ambience_level)
@@ -527,7 +527,7 @@ func _draw() -> void:
 
 	if not _sfx_rects.is_empty():
 		var sr0 := _sfx_rects[0]["rect"] as Rect2
-		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(sr0.position.y, sr0.size.y - 3.0, 12)), "生活音效", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(ix, M.text_baseline_y(sr0.position.y, sr0.size.y - 3.0, 12)), "音效", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		for s in _sfx_rects:
 			var sid := String(s["id"])
 			var active := (sid == sfx_level)
@@ -554,12 +554,12 @@ func _draw() -> void:
 	var sec3_y := _res_prev_rect.position.y - (28.0 if _is_compact else 38.0)
 	var sec3_h := 20.0 if _is_compact else 24.0
 	M.draw_icon(self, Vector2(ix, roundf(sec3_y + (sec3_h - 12.0) * 0.5)), "key_token", 12)
-	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec3_y, sec3_h, 12)), "伙伴网关", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(ix + 18.0, M.text_baseline_y(sec3_y, sec3_h, 12)), "伙伴接入", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	var gw_on := _gateway_listening()
 	var gw_port := _gateway_port()
-	var gw_lbl := ("端口 %d · 运行中" % gw_port) if (gw_on and gw_port > 0) else (("端口 %d · 待机" % gw_port) if gw_port > 0 else "本地待机")
-	var gw_min_w := 136.0 if _is_compact else 148.0
+	var gw_lbl := ("端口 %d · 在线" % gw_port) if (gw_on and gw_port > 0) else (("端口 %d · 待机" % gw_port) if gw_port > 0 else "待机")
+	var gw_min_w := 120.0 if _is_compact else 136.0
 	var gw_w := clampf(maxf(gw_min_w, M.measure_text_px(gw_lbl, 12) + 8.0 + 6.0 + 22.0), gw_min_w, iw * 0.62)
 	var gw_r := Rect2(ix + iw - gw_w, sec3_y, gw_w, sec3_h)
 	M._draw_round_box(self, gw_r, Color("#EDF6EE") if gw_on else Color("#F2EDE0"), Color("#A9D2B2") if gw_on else M.COL_RULE, 1, int(roundf(sec3_h * 0.48)))
@@ -574,9 +574,8 @@ func _draw() -> void:
 	var sel_nm := _resident_display_name(sel_rid)
 	var is_online := _resident_is_online(sel_rid)
 	var has_cred := _resident_has_cred(sel_rid)
-	var st_zh := "在线" if is_online else ("已发令牌" if has_cred else "未接入")
+	var st_zh := "在线" if is_online else ("待机" if has_cred else "未接入")
 	var sel_face_h := _res_prev_rect.size.y - 3.0
-	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(_res_prev_rect.position.y, sel_face_h, 12)), "选择伙伴", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	M.draw_icon_keycap(self, _res_prev_rect, "chevron_left", "", "normal", _kstate.is_pressed("res_prev"), _kstate.is_hovered("res_prev"))
 	M.draw_icon_keycap(self, _res_next_rect, "chevron_right", "", "normal", _kstate.is_pressed("res_next"), _kstate.is_hovered("res_next"))
 	var mid_r := Rect2(_res_prev_rect.end.x + 6.0, _res_prev_rect.position.y, _res_next_rect.position.x - _res_prev_rect.end.x - 12.0, sel_face_h)
@@ -587,10 +586,10 @@ func _draw() -> void:
 	# Token Status (STRICTLY masked — never reveals raw token plaintext on screen!) + Issue / Revoke Keycaps
 	var mask_w := _issue_rect.position.x - ix - 8.0
 	var mask_r := Rect2(ix, _issue_rect.position.y, maxf(64.0, mask_w), _issue_rect.size.y - 3.0)
-	var status_s := _feedback_text if not _feedback_text.is_empty() else ("令牌 · ••••••••" if has_cred else "尚未签发令牌")
+	var status_s := _feedback_text if not _feedback_text.is_empty() else ("••••••••" if has_cred else "未签发")
 	M.draw_badge_pill(self, mask_r, "key_token" if has_cred else "terminal", status_s, Color("#EDF6EE") if (not _feedback_text.is_empty() or has_cred) else Color("#F3EFE2"), Color("#A9D2B2") if has_cred else M.COL_RULE, M.COL_ACCENT_TEXT if (not _feedback_text.is_empty() or has_cred) else M.COL_SCREEN_DIM, false)
 
 	var can_issue := resident_gateway != null
-	M.draw_icon_keycap(self, _issue_rect, "copy", "生成令牌", "coral" if can_issue else "locked", can_issue and _kstate.is_pressed("issue"), can_issue and _kstate.is_hovered("issue"))
+	M.draw_icon_keycap(self, _issue_rect, "copy", "签发令牌", "coral" if can_issue else "locked", can_issue and _kstate.is_pressed("issue"), can_issue and _kstate.is_hovered("issue"))
 	var can_rev := resident_gateway != null and has_cred
 	M.draw_icon_keycap(self, _revoke_rect, "close", "吊销", "normal" if can_rev else "locked", can_rev and _kstate.is_pressed("revoke"), can_rev and _kstate.is_hovered("revoke"))

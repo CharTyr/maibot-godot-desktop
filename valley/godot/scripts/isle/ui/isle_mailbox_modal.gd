@@ -488,7 +488,7 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 
 	var uncl_total := mailbox.unclaimed_count()
 	if sel_letter.is_empty():
-		M.draw_text(self, f, Vector2(rr.position.x + 12.0, M.text_baseline_y(rr.position.y, rr.size.y, 12)), "信箱暂时空空如也", HORIZONTAL_ALIGNMENT_CENTER, rr.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rr.position.x + 12.0, M.text_baseline_y(rr.position.y, rr.size.y, 12)), "暂无信件", HORIZONTAL_ALIGNMENT_CENTER, rr.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 		return
 
 	# Right Warm Parchment Stationery Sheet w/ Coral Wax Seal Emblem!
@@ -591,20 +591,17 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 				var b_ic := M.get_duotone_icon("bell_bag", 24)
 				if b_ic != null:
 					draw_texture_rect(b_ic, Rect2(rx + 2.0, roundf(footer_top + (foot_band_h - 24.0) * 0.5), 24.0, 24.0), false)
-				M.draw_text(self, f, Vector2(rx + 32.0, foot_ty), M.fit_text_px("%d 铃钱" % bells_a, max_att_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+				M.draw_text(self, f, Vector2(rx + 32.0, foot_ty), M.fit_text_px("%d G" % bells_a, max_att_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 
 			if can_claim:
-				M.draw_icon_keycap(self, _claim_rect, "gift", "收下" if _is_compact else "收下附件", "coral", _kstate.is_pressed("claim"), _kstate.is_hovered("claim"))
+				M.draw_icon_keycap(self, _claim_rect, "gift", "收下", "coral", _kstate.is_pressed("claim"), _kstate.is_hovered("claim"))
 			elif not show_claim_all:
-				M.draw_badge_pill(self, Rect2(_claim_rect.position.x, _claim_rect.position.y + 2.0, _claim_rect.size.x, _claim_rect.size.y - 4.0), "check", "已收妥", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
-		else:
-			M.draw_text(self, f, Vector2(rx, foot_ty), "共有 %d 封待领包裹" % uncl_total, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				M.draw_badge_pill(self, Rect2(_claim_rect.position.x, _claim_rect.position.y + 2.0, _claim_rect.size.x, _claim_rect.size.y - 4.0), "check", "已收", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 
 		if show_claim_all:
 			# Strictly ONE Coral primary CTA per view: neutral secondary when single claim is Coral, Coral when solo!
 			var all_tone := "normal" if can_claim else "coral"
-			var all_lbl := "全收" if _is_compact else "一键全收"
-			M.draw_icon_keycap(self, _claim_all_rect, "package", all_lbl, all_tone, _kstate.is_pressed("claim_all"), _kstate.is_hovered("claim_all"))
+			M.draw_icon_keycap(self, _claim_all_rect, "package", "全收", all_tone, _kstate.is_pressed("claim_all"), _kstate.is_hovered("claim_all"))
 
 
 func _season_meta(season_id: String) -> Dictionary:
@@ -623,14 +620,14 @@ func _weather_meta(w_info: Dictionary) -> Dictionary:
 	var precip := String(w_info.get("precipitation", ""))
 	var sky := String(w_info.get("sky", "clear"))
 	if precip == "snow" or sky == "snow":
-		return {"icon": "snow", "label": "飘雪", "tomorrow_tip": "明日飘雪，适合岛上赏雪", "wet": true}
+		return {"icon": "snow", "label": "飘雪", "wet": true}
 	if precip == "rain" or sky == "rain":
-		return {"icon": "rain", "label": "细雨", "tomorrow_tip": "明日有雨，花田作物可省心", "wet": true}
+		return {"icon": "rain", "label": "细雨", "wet": true}
 	if sky == "cloudy":
-		return {"icon": "dawn", "label": "多云", "tomorrow_tip": "明日微阴，适合垂钓漫步", "wet": false}
+		return {"icon": "dawn", "label": "多云", "wet": false}
 	if sky == "partly":
-		return {"icon": "sun", "label": "晴间多云", "tomorrow_tip": "明日晴间多云，记得给花浇水", "wet": false}
-	return {"icon": "sun", "label": "晴朗", "tomorrow_tip": "明日晴好，宜浇花出游", "wet": false}
+		return {"icon": "sun", "label": "晴间多云", "wet": false}
+	return {"icon": "sun", "label": "晴朗", "wet": false}
 
 
 func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
@@ -720,20 +717,29 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	M.draw_cozy_card(self, c1_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
 	var c1_hdr_y := c1_r.position.y + cp
 	M.draw_icon(self, Vector2(c1_r.position.x + cp, roundf(c1_hdr_y + (chdr_h - 12.0) * 0.5)), String(wt_meta["icon"]), 12)
-	M.draw_text(self, f, Vector2(c1_r.position.x + cp + 18.0, M.text_baseline_y(c1_hdr_y, chdr_h, 12)), "今明天象预报", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(c1_r.position.x + cp + 18.0, M.text_baseline_y(c1_hdr_y, chdr_h, 12)), "天气", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var c1_div_y := c1_hdr_y + chdr_h + div_above
 	M.draw_hairline(self, c1_r.position.x + cp, c1_div_y, c1_r.size.x - cp * 2.0)
 
 	var meteor_tier := int(w_today.get("meteor", 0))
-	var night_txt := "今晚有流星雨，抬头可许愿" if meteor_tier >= 2 else ("今夜清朗，偶见零星流星" if meteor_tier == 1 else "今日%s，海岛微风和煦" % String(wt_meta["label"]))
-	var r1_top := c1_div_y + 1.0 + div_below
-	M.draw_icon(self, Vector2(c1_r.position.x + cp, roundf(r1_top + (row_h - 12.0) * 0.5)), "meteor" if meteor_tier > 0 else "sparkle", 12)
-	M.draw_text(self, f, Vector2(c1_r.position.x + cp + 18.0, M.text_baseline_y(r1_top, row_h, 12)), M.fit_text_px(night_txt, c1_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+	var c1_avail := c1_r.end.y - cp - (c1_div_y + 1.0)
+	var r1_top := roundf(c1_div_y + 1.0 + maxf(div_below * 0.5, (c1_avail - (row_stride + row_h)) * 0.5))
+	var today_txt := "今日 · %s" % String(wt_meta["label"])
+	M.draw_icon(self, Vector2(c1_r.position.x + cp, roundf(r1_top + (row_h - 12.0) * 0.5)), String(wt_meta["icon"]), 12)
+	var r1_max_w := c1_r.size.x - cp * 2.0 - 18.0
+	if meteor_tier > 0:
+		var m_lbl := "流星雨"
+		var m_pw := maxf(76.0, M.measure_text_px(m_lbl, 12) + 40.0)
+		var m_ph := 18.0 if _is_compact else 20.0
+		M.draw_badge_pill(self, Rect2(c1_r.end.x - cp - m_pw, roundf(r1_top + (row_h - m_ph) * 0.5), m_pw, m_ph), "meteor", m_lbl, Color("#ECE7F7"), Color("#B6A9DA"), Color("#46396E"))
+		r1_max_w = maxf(40.0, r1_max_w - m_pw - 6.0)
+	M.draw_text(self, f, Vector2(c1_r.position.x + cp + 18.0, M.text_baseline_y(r1_top, row_h, 12)), M.fit_text_px(today_txt, r1_max_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 
 	var r2_top := r1_top + row_stride
 	var tm_wet := bool(wtm_meta.get("wet", false))
+	var tm_txt := "明日 · %s" % String(wtm_meta["label"])
 	M.draw_icon(self, Vector2(c1_r.position.x + cp, roundf(r2_top + (row_h - 12.0) * 0.5)), String(wtm_meta["icon"]), 12)
-	M.draw_text(self, f, Vector2(c1_r.position.x + cp + 18.0, M.text_baseline_y(r2_top, row_h, 12)), M.fit_text_px(String(wtm_meta["tomorrow_tip"]), c1_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if tm_wet else M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(c1_r.position.x + cp + 18.0, M.text_baseline_y(r2_top, row_h, 12)), M.fit_text_px(tm_txt, c1_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if tm_wet else M.COL_SCREEN_DIM)
 
 	# Left Card B: Active Visitor & Seasonal Festival Spotlight
 	var c2_y := c1_r.end.y + card_gap
@@ -741,7 +747,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	M.draw_cozy_card(self, c2_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
 	var c2_hdr_y := c2_r.position.y + cp
 	M.draw_icon(self, Vector2(c2_r.position.x + cp, roundf(c2_hdr_y + (chdr_h - 12.0) * 0.5)), "flag", 12)
-	M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(c2_hdr_y, chdr_h, 12)), "今日访客与节庆", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(c2_hdr_y, chdr_h, 12)), "访客", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var c2_div_y := c2_hdr_y + chdr_h + div_above
 	M.draw_hairline(self, c2_r.position.x + cp, c2_div_y, c2_r.size.x - cp * 2.0)
 
@@ -769,8 +775,8 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 		M.draw_icon(self, Vector2(c2_r.position.x + cp, roundf(v_row_top + (row_h - 12.0) * 0.5)), "users", 12)
 		M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(v_row_top, row_h, 12)), M.fit_text_px(v_txt, c2_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 	elif ev_name.is_empty():
-		M.draw_icon(self, Vector2(c2_r.position.x + cp, roundf(v_row_top + (row_h - 12.0) * 0.5)), "leaf", 12)
-		M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(v_row_top, row_h, 12)), M.fit_text_px("岛上安宁如常，适合漫步小憩", c2_r.size.x - cp * 2.0 - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_icon(self, Vector2(c2_r.position.x + cp, roundf(v_row_top + (row_h - 12.0) * 0.5)), "users", 12)
+		M.draw_text(self, f, Vector2(c2_r.position.x + cp + 18.0, M.text_baseline_y(v_row_top, row_h, 12)), "无访客", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	# Right Card C: Today's Featured Shop Item w/ Real Thumbnail
 	var foot_strip_h := 36.0 if _is_compact else 46.0
@@ -779,7 +785,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	M.draw_cozy_card(self, c3_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
 	var c3_hdr_y := c3_r.position.y + cp
 	M.draw_icon(self, Vector2(c3_r.position.x + cp, roundf(c3_hdr_y + (chdr_h - 12.0) * 0.5)), "shop", 12)
-	M.draw_text(self, f, Vector2(c3_r.position.x + cp + 18.0, M.text_baseline_y(c3_hdr_y, chdr_h, 12)), "今日小铺精选", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(c3_r.position.x + cp + 18.0, M.text_baseline_y(c3_hdr_y, chdr_h, 12)), "今日小铺", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var c3_div_y := c3_hdr_y + chdr_h + div_above
 	M.draw_hairline(self, c3_r.position.x + cp, c3_div_y, c3_r.size.x - cp * 2.0)
 
@@ -811,18 +817,21 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	var fx := tbox.end.x + (10.0 if _is_compact else 12.0)
 	var fw := c3_r.end.x - cp - fx
 	var feat_nm := db.get_item_name(feat_id) if db != null else "海岛小物"
-	var price_txt := "%s 铃钱" % IsleWalletScript.format_number(feat_price) if feat_price > 0 else "今日橱窗上新"
+	var price_txt := "%s G" % IsleWalletScript.format_number(feat_price) if feat_price > 0 else ""
 	var f_line_sp := 18.0 if _is_compact else 20.0
-	var f_top := roundf(box_y + (tsz - f_line_sp * 2.0) * 0.5)
-	M.draw_text(self, f, Vector2(fx, M.text_baseline_y(f_top, f_line_sp, 12)), M.fit_text_px(feat_nm, fw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-	M.draw_text(self, f, Vector2(fx, M.text_baseline_y(f_top + f_line_sp, f_line_sp, 12)), M.fit_text_px(price_txt, fw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+	if price_txt.is_empty():
+		M.draw_text(self, f, Vector2(fx, M.text_baseline_y(box_y, tsz, 12)), M.fit_text_px(feat_nm, fw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	else:
+		var f_top := roundf(box_y + (tsz - f_line_sp * 2.0) * 0.5)
+		M.draw_text(self, f, Vector2(fx, M.text_baseline_y(f_top, f_line_sp, 12)), M.fit_text_px(feat_nm, fw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(fx, M.text_baseline_y(f_top + f_line_sp, f_line_sp, 12)), M.fit_text_px(price_txt, fw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 
 	if not hot_id.is_empty():
 		var hot_h := 22.0 if _is_compact else 26.0
 		var hot_y := tbox.end.y + (8.0 if _is_compact else 12.0)
 		if hot_y + hot_h <= c3_r.end.y - (6.0 if _is_compact else 10.0):
 			var hot_nm := db.get_item_name(hot_id) if db != null else hot_id
-			M.draw_badge_pill(self, Rect2(c3_r.position.x + cp, hot_y, c3_r.size.x - cp * 2.0, hot_h), "fire", "2× 收购 · %s" % hot_nm, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE, false)
+			M.draw_badge_pill(self, Rect2(c3_r.position.x + cp, hot_y, c3_r.size.x - cp * 2.0, hot_h), "fire", "高价 · %s" % hot_nm, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE, false)
 
 	# Right Card D: Quick Inbox Summary + Switch Keycap
 	var c4_y := c3_r.end.y + card_gap
@@ -830,7 +839,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	M.draw_cozy_card(self, c4_r, Color("#F6EFE0"), Color("#DFD4BC"), Color(0, 0, 0, 0), 3.0)
 	var uncl_n := mailbox.unclaimed_count() if mailbox != null else 0
 	var unrd_n := mailbox.unread_count() if mailbox != null else 0
-	var sum_txt := "%d 待领 · %d 未读" % [uncl_n, unrd_n] if (uncl_n > 0 or unrd_n > 0) else "信箱已读完"
+	var sum_txt := "%d 待领 · %d 未读" % [uncl_n, unrd_n] if (uncl_n > 0 and unrd_n > 0) else (("%d 待领" % uncl_n) if uncl_n > 0 else (("%d 未读" % unrd_n) if unrd_n > 0 else "0 未读"))
 	var c4_pad_x := 8.0 if _is_compact else 12.0
 	var go_w := 80.0 if _is_compact else 86.0
 	var go_h := 24.0 if _is_compact else 28.0

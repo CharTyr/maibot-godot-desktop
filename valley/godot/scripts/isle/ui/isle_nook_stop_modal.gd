@@ -25,9 +25,9 @@ signal order_shopping_requested(item_id: String)
 signal closed()
 
 const TABS: Array[Dictionary] = [
-	{"id": "abd", "label": "储蓄还贷", "short": "储蓄", "icon": "bell_bag"},
-	{"id": "miles", "label": "里数兑换", "short": "里数", "icon": "nook_stamp"},
-	{"id": "shopping", "label": "晴风网购", "short": "网购", "icon": "package"},
+	{"id": "abd", "label": "储蓄", "short": "储蓄", "icon": "bell_bag"},
+	{"id": "miles", "label": "兑换", "short": "兑换", "icon": "nook_stamp"},
+	{"id": "shopping", "label": "网购", "short": "网购", "icon": "package"},
 ]
 
 var db: IsleContentDBScript
@@ -148,7 +148,7 @@ func _compute_layout() -> void:
 	_tab_rects.clear()
 	var tx := px + pad
 	var ty := py + pad + hdr_h + 6.0
-	var tw := 76.0 if _is_compact else 118.0
+	var tw := 72.0 if _is_compact else 92.0
 	var th := 22.0 if _is_compact else 26.0
 	for _i in range(TABS.size()):
 		_tab_rects.append(Rect2(tx, ty, tw, th))
@@ -188,10 +188,10 @@ func _compute_layout() -> void:
 		var bw := floorf((iw - gap_b * 3.0) / 4.0)
 		var bh := 26.0 if _is_compact else 34.0
 		var ops := [
-			{"id": "dep_10k", "icon": "deposit", "label": "1万" if _is_compact else "存入 1万"},
-			{"id": "dep_all", "icon": "deposit", "label": "全存" if _is_compact else "全部存入"},
-			{"id": "wd_10k", "icon": "withdraw", "label": "1万" if _is_compact else "取出 1万"},
-			{"id": "wd_50k", "icon": "withdraw", "label": "5万" if _is_compact else "取出 5万"},
+			{"id": "dep_10k", "icon": "deposit", "label": "存1万" if _is_compact else "存 1万"},
+			{"id": "dep_all", "icon": "deposit", "label": "全存"},
+			{"id": "wd_10k", "icon": "withdraw", "label": "取1万" if _is_compact else "取 1万"},
+			{"id": "wd_50k", "icon": "withdraw", "label": "取5万" if _is_compact else "取 5万"},
 		]
 		for i in range(ops.size()):
 			_action_btns.append({"id": ops[i]["id"], "icon": ops[i]["icon"], "label": ops[i]["label"], "rect": Rect2(ix + float(i) * (bw + gap_b), by, bw, bh)})
@@ -398,9 +398,9 @@ func _draw() -> void:
 	# Header: Rainbow mark + clean title + Miles pill + pure [close] icon!
 	var hdr_fsz := 12 if _is_compact else 16
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
-	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), "晴风终端机", HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), "晴风终端", HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
 	var m_str := "%s 里" % IsleWalletScript.format_number(wallet.miles)
-	var mp_w := clampf(M.measure_text_px(m_str, 12) + 32.0, 74.0, 124.0)
+	var mp_w := clampf(M.measure_text_px(m_str, 12) + 42.0, 80.0, 136.0)
 	M.draw_badge_pill(self, Rect2(_close_rect.position.x - mp_w - 8.0, py + pad + 1.0, mp_w, _close_rect.size.y - 2.0), "nook_stamp", m_str, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
@@ -428,14 +428,12 @@ func _draw() -> void:
 		var ic_st := M.get_duotone_icon("nook_stamp", 12, false)
 		if ic_st != null:
 			draw_texture(ic_st, Vector2(ix, z1_y + (5.0 if _is_compact else 8.0)))
-		var st_lbl := "连签 %d 天" % nook_stop.login_streak
+		var st_lbl := "%d 天" % nook_stop.login_streak
 		M.draw_text(self, f, Vector2(ix + 16.0, z1_y + (15.0 if _is_compact else 18.0)), st_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-		var led_x0 := ix + (84.0 if _is_compact else 98.0)
+		var led_x0 := ix + (64.0 if _is_compact else 76.0)
 		for di in range(7):
 			M.draw_led(self, Vector2(led_x0 + float(di) * (12.0 if _is_compact else 16.0), z1_y + (8.0 if _is_compact else 10.0)), di < mini(nook_stop.login_streak, 7))
-		if not _is_compact:
-			M.draw_text(self, f, Vector2(led_x0 + 120.0, z1_y + 18.0), "最高 +300 里/日", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		M.draw_icon_keycap(self, _checkin_rect, "check", ("签到" if _is_compact else "签到领里") if can_chk else "已签到", "mint" if can_chk else "locked", can_chk and _kstate.is_pressed("checkin"), can_chk and _kstate.is_hovered("checkin"))
+		M.draw_icon_keycap(self, _checkin_rect, "check", "签到" if can_chk else "已签", "mint" if can_chk else "locked", can_chk and _kstate.is_pressed("checkin"), can_chk and _kstate.is_hovered("checkin"))
 
 		var hl1_y := _checkin_rect.end.y + (8.0 if _is_compact else 12.0)
 		M.draw_hairline(self, ix, hl1_y, iw)
@@ -445,11 +443,11 @@ func _draw() -> void:
 		var kpi_h := 44.0 if _is_compact else 64.0
 		var kpi_gap := 6.0 if _is_compact else 12.0
 		var kpi_w := floorf((iw - kpi_gap * 2.0) / 3.0)
-		M.draw_stat_tile(self, Rect2(ix, kpi_y, kpi_w, kpi_h), "coin", "随身铃钱", IsleWalletScript.format_number(wallet.pocket_bells), M.COL_INK_DEEP, _is_compact)
-		M.draw_stat_tile(self, Rect2(ix + kpi_w + kpi_gap, kpi_y, kpi_w, kpi_h), "bell_bag", "ABD 储蓄", IsleWalletScript.format_number(wallet.abd_bells), M.COL_ACCENT_TEXT, _is_compact)
+		M.draw_stat_tile(self, Rect2(ix, kpi_y, kpi_w, kpi_h), "coin", "口袋", IsleWalletScript.format_number(wallet.pocket_bells), M.COL_INK_DEEP, _is_compact)
+		M.draw_stat_tile(self, Rect2(ix + kpi_w + kpi_gap, kpi_y, kpi_w, kpi_h), "bell_bag", "储蓄", IsleWalletScript.format_number(wallet.abd_bells), M.COL_ACCENT_TEXT, _is_compact)
 		var has_loan := home != null and home.loan_balance > 0
 		var needs_reloc := onboarding != null and not onboarding.relocation_paid
-		var c3_lbl := "移居套餐" if needs_reloc else ("剩余房贷" if has_loan else "月度利息")
+		var c3_lbl := "移居费" if needs_reloc else ("房贷" if has_loan else "利率")
 		var c3_val := ("%s 里" % IsleWalletScript.format_number(onboarding.relocation_debt_miles)) if needs_reloc else (IsleWalletScript.format_number(home.loan_balance) if has_loan else "0.05%")
 		var c3_col := M.COL_HOT_SIDE if (needs_reloc or has_loan) else M.COL_ACCENT_TEXT
 		M.draw_stat_tile(self, Rect2(ix + (kpi_w + kpi_gap) * 2.0, kpi_y, iw - (kpi_w + kpi_gap) * 2.0, kpi_h), "home", c3_lbl, c3_val, c3_col, _is_compact)
@@ -468,7 +466,7 @@ func _draw() -> void:
 			var orig_loan := maxi(1, int(IsleHomeScript.HOUSE_STAGES[clampi(home.stage, 1, 7)]["loan"]))
 			var paid_frac := clampf(1.0 - float(home.loan_balance) / float(orig_loan), 0.0, 1.0)
 			var st_nm := String(IsleHomeScript.HOUSE_STAGES[clampi(home.stage, 0, 7)]["name"])
-			M.draw_text(self, f, Vector2(ix, sec_y + 12.0), "房贷进度 · %s" % st_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(ix, sec_y + 12.0), "房贷 · %s" % st_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 			var pct_sz := 12 if _is_compact else 16
 			M.draw_text(self, f, Vector2(ix + iw - 72.0, sec_y + 12.0), "%d%%" % int(roundf(paid_frac * 100.0)), HORIZONTAL_ALIGNMENT_RIGHT, 72.0, pct_sz, M.COL_ACCENT_TEXT)
 			M.draw_segmented_meter(self, Rect2(ix, sec_y + (17.0 if _is_compact else 22.0), iw, 8.0 if _is_compact else 12.0), paid_frac, 14)
@@ -485,14 +483,14 @@ func _draw() -> void:
 				M.draw_icon_keycap(self, lb["rect"] as Rect2, String(lb["icon"]), lbl_b, tone_b, can_l and _kstate.is_pressed(lk), can_l and _kstate.is_hovered(lk))
 		elif needs_reloc:
 			var msg_r := Rect2(ix, sec_y + 2.0, iw, 28.0 if _is_compact else 34.0)
-			M.draw_badge_pill(self, msg_r, "home", "移居费 · 5,000 里 / 49,800 铃钱")
+			M.draw_badge_pill(self, msg_r, "home", "5,000 里 / 49,800 G")
 			var can_bells := (wallet.pocket_bells + wallet.abd_bells) >= onboarding.relocation_debt_bells
-			M.draw_icon_keycap(self, _alt_reloc_rect, "coin", "%s 铃钱" % IsleWalletScript.format_number(onboarding.relocation_debt_bells), "mint" if can_bells else "locked", can_bells and _kstate.is_pressed("alt_reloc"), can_bells and _kstate.is_hovered("alt_reloc"))
+			M.draw_icon_keycap(self, _alt_reloc_rect, "coin", "%s G" % IsleWalletScript.format_number(onboarding.relocation_debt_bells), "mint" if can_bells else "locked", can_bells and _kstate.is_pressed("alt_reloc"), can_bells and _kstate.is_hovered("alt_reloc"))
 			var can_mi := wallet.miles >= onboarding.relocation_debt_miles
-			M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "5,000 里结清", "coral" if can_mi else "locked", can_mi and _kstate.is_pressed("cta"), can_mi and _kstate.is_hovered("cta"))
+			M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "5,000 里", "coral" if can_mi else "locked", can_mi and _kstate.is_pressed("cta"), can_mi and _kstate.is_hovered("cta"))
 		else:
 			var ok_r := Rect2(ix, sec_y + 4.0, iw, 30.0 if _is_compact else 36.0)
-			M.draw_badge_pill(self, ok_r, "check", "贷款已结清", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+			M.draw_badge_pill(self, ok_r, "check", "已结清", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 
 	elif _tab == "miles":
 		var vis_offers_d := _visible_miles_offers()
@@ -519,7 +517,7 @@ func _draw() -> void:
 		var per_m := 2 * (3 if _is_compact else 4)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _miles_page, maxi(1, int(ceil(float(vis_offers_d.size()) / float(per_m)))), _is_compact, _kstate)
 		var can_rd := not sel_done and sel_cost > 0 and wallet.miles >= sel_cost
-		M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "确认兑换" if not sel_done else "已完成兑换", "coral" if can_rd else "locked", can_rd and _kstate.is_pressed("cta"), can_rd and _kstate.is_hovered("cta"))
+		M.draw_icon_keycap(self, _cta_rect, "nook_stamp", "兑换" if not sel_done else "已兑换", "coral" if can_rd else "locked", can_rd and _kstate.is_pressed("cta"), can_rd and _kstate.is_hovered("cta"))
 
 	elif _tab == "shopping":
 		var cur_dk := clock.get_current_day_key() if clock != null else 0
@@ -542,7 +540,7 @@ func _draw() -> void:
 		var per_s := (4 if _is_compact else 5) * (2 if _is_compact else 3)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _shop_page, maxi(1, int(ceil(float(pool.size()) / float(per_s)))), _is_compact, _kstate)
 		var pill_r := Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0)
-		M.draw_badge_pill(self, pill_r, "mail", "今日可订 %d/5" % rem_ord)
+		M.draw_badge_pill(self, pill_r, "mail", "%d / 5" % rem_ord)
 		var sel_p := int(db.get_item(_selected_shop_id).get("buy_price", 0)) if not _selected_shop_id.is_empty() else 0
 		var can_ord := rem_ord > 0 and sel_p > 0 and wallet.pocket_bells >= sel_p
-		M.draw_icon_keycap(self, _cta_rect, "package", "下单邮寄" if rem_ord > 0 else "已达上限", "coral" if can_ord else "locked", can_ord and _kstate.is_pressed("cta"), can_ord and _kstate.is_hovered("cta"))
+		M.draw_icon_keycap(self, _cta_rect, "package", "订购" if rem_ord > 0 else "已满", "coral" if can_ord else "locked", can_ord and _kstate.is_pressed("cta"), can_ord and _kstate.is_hovered("cta"))

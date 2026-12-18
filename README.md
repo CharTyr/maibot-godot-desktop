@@ -25,6 +25,6 @@ MaiBot 桌宠的 Godot 实现。
 
 ## Mai Valley (`valley/`)
 
-`valley/` 目录存放 **Mai Valley** —— 基于 Godot 4.7.2 Forward+ 打造的 HD-2D 像素轻休闲原创角色（OC）同居生活世界。包含 4 套荒岛露营登岛与建屋成长闭环、1:1 现实时钟与拟真天气奇观、垂钓/放养/图鉴、采集与园艺、烹饪与餐桌共餐、自主阅读与真实经历手帐、暖浅色自有物品装修台、桌面陪伴小窗、白噪音风自然声景、程序化捏人换装手绘工具链，以及隔离式居民 Agent 接入协议。
+`valley/` 目录存放 **Mai Valley** —— 基于 Godot 4.7.2 Forward+ 打造的 **AI-Native HD-2D 像素轻休闲原创角色（OC）海岛共居生活世界**。以《集合啦！动物森友会》完整核心生活玩法回环作为坚实玩法地基，融合 MaiValley 原生暖羊皮纸 HD-2D 美学、类 RimWorld 自由镜头与智能点击交互、唯一初始角色「麦麦」与 28 键「角色自定义」实时穿搭手绘管线、自然斜滩涌浪与四季庆典（跨年与春节迎春灯会），以及外部 AI Agent 接入（含 AI 程序化创造 3D 家具）+ 离线自治双模系统。
 
-详见 [valley/README.md](valley/README.md) 与 [valley/docs/README.md](valley/docs/README.md)。
+详见 [valley/README.md](valley/README.md)、[valley/docs/README.md](valley/docs/README.md) 与 [valley/docs/acnh_master_design.md](valley/docs/acnh_master_design.md)。

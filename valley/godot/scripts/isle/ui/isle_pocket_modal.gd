@@ -55,7 +55,7 @@ func _ready() -> void:
 	theme = ValleyPocketUiTheme.get_root_theme()
 	set_process(false)
 
-	_sort_btn = MBtn.new("sort", "整理口袋", "normal", Vector2(64, 30), false, "整理")
+	_sort_btn = MBtn.new("sort", "整理", "normal", Vector2(64, 30), false, "整理")
 	_sort_btn.pressed.connect(func() -> void:
 		_close_popovers()
 		action_requested.emit("sort", -1, {})
@@ -229,48 +229,47 @@ func _open_slot_popover(slot_idx: int) -> void:
 	var qty := int(sd.get("qty", 1))
 	_popover_actions.clear()
 	if iid == "camp_tent_kit":
-		_popover_actions.append({"id": "pitch_tent", "label": "在此搭帐篷", "primary": true})
+		_popover_actions.append({"id": "pitch_tent", "label": "搭帐篷", "primary": true})
 	elif iid == "tailor_kit":
-		_popover_actions.append({"id": "place_tailor_kit", "label": "选址建云锦衣坊", "primary": true})
+		_popover_actions.append({"id": "place_tailor_kit", "label": "建衣坊", "primary": true})
 	elif iid == "wetsuit_stripe" or iid == "wetsuit_leaf":
-		_popover_actions.append({"id": "wear_wetsuit", "label": "穿上潜水服", "primary": true})
+		_popover_actions.append({"id": "wear_wetsuit", "label": "穿上", "primary": true})
 	elif not String(db.get_item(iid).get("wearable_slot", "")).is_empty():
-		_popover_actions.append({"id": "wear_garment", "label": "戴在头上", "primary": true})
+		_popover_actions.append({"id": "wear_garment", "label": "戴上", "primary": true})
 	elif iid == "diy_recipe_card":
-		_popover_actions.append({"id": "learn_recipe", "label": "学习 DIY 配方", "primary": true})
+		_popover_actions.append({"id": "learn_recipe", "label": "学习配方", "primary": true})
 	elif iid == "balloon_present":
-		_popover_actions.append({"id": "open_present", "label": "拆开礼物盒", "primary": true})
+		_popover_actions.append({"id": "open_present", "label": "拆开", "primary": true})
 	elif iid == "fish_bait":
-		_popover_actions.append({"id": "scatter_bait", "label": "撒下鱼饲料", "primary": true})
+		_popover_actions.append({"id": "scatter_bait", "label": "撒鱼饵", "primary": true})
 	elif iid == "medicine":
-		_popover_actions.append({"id": "use_medicine", "label": "服药消肿", "primary": true})
+		_popover_actions.append({"id": "use_medicine", "label": "服药", "primary": true})
 	elif iid == "gyroid_fragment":
-		_popover_actions.append({"id": "plant", "label": "埋入地洞", "primary": true})
+		_popover_actions.append({"id": "plant", "label": "埋入", "primary": true})
 	elif iid == "potted_tree" or cat == "seed" or cat == "flower":
-		_popover_actions.append({"id": "plant", "label": "原地栽种", "primary": true})
+		_popover_actions.append({"id": "plant", "label": "栽种", "primary": true})
 	elif cat == "tool":
 		if pockets.equipped_slot == slot_idx:
-			_popover_actions.append({"id": "unequip", "label": "收起工具"})
+			_popover_actions.append({"id": "unequip", "label": "收起"})
 		else:
-			_popover_actions.append({"id": "equip", "label": "拿在手上", "primary": true})
+			_popover_actions.append({"id": "equip", "label": "装备", "primary": true})
 	elif cat == "bells_bag":
-		_popover_actions.append({"id": "open_bag", "label": "收回钱包", "primary": true})
-		_popover_actions.append({"id": "bury_bells", "label": "埋入发光坑"})
+		_popover_actions.append({"id": "open_bag", "label": "收入钱包", "primary": true})
+		_popover_actions.append({"id": "bury_bells", "label": "埋入"})
 	elif iid == "cafe_takeout_coffee":
 		var sips := int((sd.get("meta", {}) as Dictionary).get("sips_left", 3)) if (sd.get("meta") is Dictionary) else 3
-		_popover_actions.append({"id": "eat", "label": "喝一口 (余%d口)" % clampi(sips, 1, 3), "primary": true})
+		_popover_actions.append({"id": "eat", "label": "喝一口 (%d)" % clampi(sips, 1, 3), "primary": true})
 	elif db.get_edible_stamina(iid) > 0:
-		var ed_v := db.get_edible_stamina(iid)
-		_popover_actions.append({"id": "eat", "label": "享用 (+%d体力)" % ed_v, "primary": true})
+		_popover_actions.append({"id": "eat", "label": "享用", "primary": true})
 		if iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
-			_popover_actions.append({"id": "plant", "label": "原地栽种"})
+			_popover_actions.append({"id": "plant", "label": "栽种"})
 	if cat == "furniture" or cat == "fence":
-		_popover_actions.append({"id": "place_3d", "label": "3D 选位摆放", "primary": true})
-		_popover_actions.append({"id": "place", "label": "原地摆放"})
+		_popover_actions.append({"id": "place_3d", "label": "选位摆放", "primary": true})
+		_popover_actions.append({"id": "place", "label": "摆放"})
 	if qty > 1:
-		_popover_actions.append({"id": "split_one", "label": "分出 1 个"})
+		_popover_actions.append({"id": "split_one", "label": "分出 1"})
 	if iid != "camp_tent_kit":
-		_popover_actions.append({"id": "drop", "label": "放在地面"})
+		_popover_actions.append({"id": "drop", "label": "放下"})
 	_popover_actions.append({"id": "cancel", "label": "取消"})
 
 	var sr: Rect2 = _slot_rects[slot_idx]
@@ -294,13 +293,13 @@ func _open_slot_popover(slot_idx: int) -> void:
 func _open_bells_popover() -> void:
 	_popover_open = false
 	_bells_pop_open = true
-	var pop_w := 168.0
+	var pop_w := 136.0
 	var pill_h := 26.0 if _is_compact else 30.0
 	var pill_gap := 5.0 if _is_compact else 6.0
 	var opts := [
-		{"amount": 1000, "label": "分出 1,000 铃钱袋"},
-		{"amount": 10000, "label": "分出 10,000 铃钱袋"},
-		{"amount": 99000, "label": "分出 99,000 铃钱袋"},
+		{"amount": 1000, "label": "1,000 G"},
+		{"amount": 10000, "label": "10,000 G"},
+		{"amount": 99000, "label": "99,000 G"},
 	]
 	var pop_h := float(opts.size()) * pill_h + float(maxi(0, opts.size() - 1)) * pill_gap
 	var px := _bells_bar_rect.position.x
@@ -454,7 +453,7 @@ func _draw() -> void:
 			if _is_compact:
 				item_banner = "%s ×%d" % [nm, q] if q > 1 else nm
 			else:
-				var price_s := (" · 估价 %s 铃钱" % IsleWalletScript.format_number(sp)) if sp > 0 else ""
+				var price_s := (" · %s G" % IsleWalletScript.format_number(sp)) if sp > 0 else ""
 				item_banner = ("%s ×%d%s" % [nm, q, price_s]) if q > 1 else ("%s%s" % [nm, price_s])
 
 	var bub_h := 26.0 if _is_compact else 34.0
@@ -540,7 +539,7 @@ func _draw() -> void:
 	if b_ic != null:
 		draw_texture(b_ic, Vector2(roundf(_bells_bar_rect.position.x + 9.0), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 12.0) * 0.5)))
 	var bells_n := wallet.pocket_bells if wallet != null else 0
-	var bells_s := "%s 铃钱" % IsleWalletScript.format_number(bells_n)
+	var bells_s := "%s G" % IsleWalletScript.format_number(bells_n)
 	var bl_y := M.text_baseline_y(_bells_bar_rect.position.y, _bells_bar_rect.size.y, 12)
 	M.draw_text(self, f, Vector2(roundf(_bells_bar_rect.position.x + 26.0), bl_y), bells_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 

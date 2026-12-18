@@ -29,20 +29,20 @@ const GRID_COLS: int = 5
 const GRID_ROWS: int = 3
 
 const APPS := [
-	{"id": "camera", "short": "拍照", "full": "海岛相机 · 定格留影", "desc": "拍下海岛风景与伙伴瞬间", "icon": "camera", "bg": "#E1F0F8"},
-	{"id": "nook_miles", "short": "里程", "full": "晴风里程 & 每日里程+", "desc": "领取每日翻倍里数与印章", "icon": "nook_stamp", "bg": "#DEF2E4"},
-	{"id": "critterpedia", "short": "图鉴", "full": "三栖生物图鉴", "desc": "查看鱼虫海产出没时段", "icon": "butterfly", "bg": "#FAF0D0"},
-	{"id": "diy", "short": "配方", "full": "DIY 与料理手册", "desc": "查阅已学会的手作与料理", "icon": "diy_card", "bg": "#F8E5D4"},
-	{"id": "designs", "short": "设计", "full": "我的设计像素画板", "desc": "绘制专属地砖与像素服饰", "icon": "shirt_pen", "bg": "#F9E2E8"},
-	{"id": "map", "short": "地图", "full": "全岛地形与导航地图", "desc": "查看岛屿地貌与帐篷分布", "icon": "map", "bg": "#E6F3D8"},
-	{"id": "passport", "short": "护照", "full": "岛民护照与称号", "desc": "查看档案并自由搭配称号", "icon": "passport", "bg": "#E8EED8"},
-	{"id": "neighbors", "short": "伙伴", "full": "岛上伙伴名录", "desc": "认识每位伙伴的性格喜好", "icon": "users", "bg": "#EFE8F6"},
-	{"id": "designer", "short": "施工", "full": "岛屿创作家工程许可", "desc": "铺路、垒崖、开河塑岛屿", "icon": "hardhat", "bg": "#FCEAC0"},
-	{"id": "shopping", "short": "直购", "full": "终端直购 · 随身目录", "desc": "随时订购家具次日寄达", "icon": "shop", "bg": "#FAE8D2"},
-	{"id": "journal", "short": "晨报", "full": "晴风晨报 · 天象速览", "desc": "翻阅今明天气与岛屿动态", "icon": "newspaper", "bg": "#E6F2E8"},
-	{"id": "album", "short": "相册", "full": "拍立得集 · 海岛影集", "desc": "翻阅珍藏的海岛留影照片", "icon": "camera_album", "bg": "#F7EBD8"},
-	{"id": "settings", "short": "设置", "full": "系统设置 · 音频与接入", "desc": "调节声音画质与伙伴令牌", "icon": "sliders", "bg": "#EAE6DE"},
-	{"id": "rescue", "short": "救援", "full": "紧急救援 · 返回广场", "desc": "一键安全送回服务处广场", "icon": "flag", "bg": "#E2EFF8"},
+	{"id": "camera", "short": "拍照", "icon": "camera", "bg": "#E1F0F8"},
+	{"id": "nook_miles", "short": "里程", "icon": "nook_stamp", "bg": "#DEF2E4"},
+	{"id": "critterpedia", "short": "图鉴", "icon": "butterfly", "bg": "#FAF0D0"},
+	{"id": "diy", "short": "配方", "icon": "diy_card", "bg": "#F8E5D4"},
+	{"id": "designs", "short": "设计", "icon": "shirt_pen", "bg": "#F9E2E8"},
+	{"id": "map", "short": "地图", "icon": "map", "bg": "#E6F3D8"},
+	{"id": "passport", "short": "护照", "icon": "passport", "bg": "#E8EED8"},
+	{"id": "neighbors", "short": "伙伴", "icon": "users", "bg": "#EFE8F6"},
+	{"id": "designer", "short": "施工", "icon": "hardhat", "bg": "#FCEAC0"},
+	{"id": "shopping", "short": "网购", "icon": "shop", "bg": "#FAE8D2"},
+	{"id": "journal", "short": "晨报", "icon": "newspaper", "bg": "#E6F2E8"},
+	{"id": "album", "short": "相册", "icon": "camera_album", "bg": "#F7EBD8"},
+	{"id": "settings", "short": "设置", "icon": "sliders", "bg": "#EAE6DE"},
+	{"id": "rescue", "short": "救援", "icon": "flag", "bg": "#E2EFF8"},
 ]
 
 var clock: IsleClockScript
@@ -399,10 +399,13 @@ func _draw() -> void:
 		var is_down := _kstate.is_pressed(ak)
 		var card_sz := 36.0 if _is_compact else 48.0
 		var cr := Rect2(roundf(r.position.x + (r.size.x - card_sz) * 0.5), roundf(r.position.y + (2.0 if _is_compact else 4.0)), card_sz, card_sz)
-		var key_tone := "locked" if not unlocked else ("mint" if is_act else "normal")
-		var face := M.draw_keycap(self, cr, key_tone, unlocked and is_down, unlocked and (is_act or _kstate.is_hovered(ak)))
-		if unlocked and not is_act:
-			draw_rect(Rect2(face.position.x + 1.0, face.position.y + 1.0, face.size.x - 2.0, face.size.y - 2.0), Color.html(String(ad["bg"])), true)
+		var face: Rect2
+		if not unlocked:
+			face = M.draw_keycap(self, cr, "locked", false, false)
+		elif is_act:
+			face = M.draw_keycap(self, cr, "mint", is_down, true)
+		else:
+			face = M.draw_tinted_keycap(self, cr, Color.html(String(ad["bg"])), is_down, _kstate.is_hovered(ak))
 		var ic_px := 12 if _is_compact else 24
 		var ic := M.get_duotone_icon(String(ad["icon"]), ic_px, not unlocked)
 		if ic != null:
@@ -423,13 +426,13 @@ func _draw() -> void:
 	# === 5. SLEEK BOTTOM HARDWARE MICRO-BUTTONS (Quick Miles / Real SFX Toggle / Close Lid) ===
 	var has_claim := nook_miles != null and nook_miles.count_claimable_total() > 0
 	var f_m := M.draw_keycap(self, _pill_miles_rect, "coral" if has_claim else "normal", _kstate.is_pressed("pill_miles"), _kstate.is_hovered("pill_miles"))
-	var m_txt := "领里程" if _is_compact else ("里程 · 可领" if has_claim else "快捷里程")
+	var m_txt := "领里程" if has_claim else "里程"
 	var m_tw := M.measure_text_px(m_txt, 12)
 	M.draw_text(self, f, Vector2(roundf(f_m.position.x + (f_m.size.x - m_tw) * 0.5), M.text_baseline_y(f_m.position.y, f_m.size.y, 12)), m_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_INK if has_claim else M.COL_INK_DEEP)
 
 	var is_muted := ValleyPocketUiTheme.sfx_muted
 	var f_s := M.draw_keycap(self, _pill_mute_rect, "locked" if is_muted else "normal", _kstate.is_pressed("pill_mute"), _kstate.is_hovered("pill_mute"))
-	var s_txt := "音效: 关" if is_muted else "音效: 开"
+	var s_txt := "音效 关" if is_muted else "音效 开"
 	var s_led_sz := 8.0
 	var s_gap := 6.0
 	var s_unit_w := s_led_sz + s_gap + M.measure_text_px(s_txt, 12)
@@ -446,21 +449,24 @@ func _draw() -> void:
 func _draw_top_screen_content(f: Font) -> void:
 	var sb_h := 20.0 if _is_compact else 24.0
 	var sbar := Rect2(_top_lcd.position.x + 4.0, _top_lcd.position.y + 4.0, _top_lcd.size.x - 8.0, sb_h)
-	draw_rect(sbar, M.COL_SCOPE, true)
+	M._draw_round_box(self, sbar, M.COL_SCOPE, Color(0, 0, 0, 0), 0, 7)
 	var bar_top := roundf(sbar.position.y + (sb_h - 10.0) * 0.5)
 	for b in range(3):
 		var bh := 4.0 + float(b) * 3.0
 		draw_rect(Rect2(sbar.position.x + 7.0 + float(b) * 4.0, bar_top + (10.0 - bh), 2.0, bh), M.COL_ON, true)
 	var iname := onboarding.island_name if onboarding != null else "晴风岛"
 	var hm := clock.get_time_hm_string() if clock != null else "10:00"
-	var status_s := "%s · %s" % [iname, hm]
+	var status_s := "%s  %s" % [iname, hm]
+	if clock != null and not _is_compact:
+		var dt := clock.get_datetime()
+		status_s = "%s  %d/%d %s" % [iname, int(dt.get("month", 1)), int(dt.get("day", 1)), hm]
 	var sw := M.measure_text_px(status_s, 12)
 	M.draw_text(self, f, Vector2(roundf(sbar.position.x + (sbar.size.x - sw) * 0.5), M.text_baseline_y(sbar.position.y, sb_h, 12)), status_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)
 	if live_portrait_tex != null:
 		# Inset top-right player face badge with exact 3px margin from top, bottom, and right of dark bar!
 		var av_outer := maxf(10.0, sb_h - 6.0)
 		var av_outer_r := Rect2(roundf(sbar.end.x - av_outer - 3.0), roundf(sbar.position.y + 3.0), av_outer, av_outer)
-		draw_rect(av_outer_r, M.COL_ON, true)
+		M._draw_round_box(self, av_outer_r, M.COL_ON, Color(0, 0, 0, 0), 0, 4)
 		draw_texture_rect(live_portrait_tex, Rect2(av_outer_r.position + Vector2(1.0, 1.0), av_outer_r.size - Vector2(2.0, 2.0)), false)
 	else:
 		var leaf_ic := M.get_duotone_icon("leaf", 12, false)
@@ -473,7 +479,13 @@ func _draw_top_screen_content(f: Font) -> void:
 	var idx := clampi(_active_idx(), 0, APPS.size() - 1)
 	var ad: Dictionary = APPS[idx] as Dictionary
 	var aid := String(ad["id"])
+	var app_nm := String(ad["short"])
 	var unlocked := _is_app_unlocked(aid)
+	var bells_n := wallet.pocket_bells if wallet != null else 0
+	var miles_n := wallet.miles if wallet != null else 0
+	var claim_n := nook_miles.count_claimable_total() if nook_miles != null else 0
+	var coin_ic := M.get_duotone_icon("coin", 12, false)
+	var mile_ic := M.get_duotone_icon("nook_stamp", 12, false)
 
 	if _is_compact:
 		if aid == "passport" and live_portrait_tex != null:
@@ -484,18 +496,35 @@ func _draw_top_screen_content(f: Font) -> void:
 			var ic := M.get_duotone_icon(String(ad["icon"]), 24, not unlocked)
 			if ic != null:
 				draw_texture(ic, Vector2(roundf(body.position.x + 4.0), roundf(body.position.y + (body.size.y - 24.0) * 0.5)))
-		var title_s := String(ad["full"]) if unlocked else ("%s（随岛屿成长解锁）" % String(ad["short"]))
 		var half_bh := body.size.y * 0.5
-		M.draw_text(self, f, Vector2(roundf(body.position.x + 36.0), M.text_baseline_y(body.position.y, half_bh, 12)), M.fit_text_px(title_s, body.size.x - 40.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-		var sub_s := String(ad["desc"])
-		if aid == "nook_miles" and wallet != null:
-			sub_s = "余额 %s 里 · 可领 %d 项" % [IsleWalletScript.format_number(wallet.miles), nook_miles.count_claimable_total() if nook_miles != null else 0]
-		elif wallet != null:
-			sub_s = "铃钱 %s · 里数 %s" % [IsleWalletScript.format_number(wallet.pocket_bells), IsleWalletScript.format_number(wallet.miles)]
-		M.draw_text(self, f, Vector2(roundf(body.position.x + 36.0), M.text_baseline_y(body.position.y + half_bh, half_bh, 12)), M.fit_text_px(sub_s, body.size.x - 40.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if unlocked else M.COL_SCREEN_DIM)
+		var rx := roundf(body.position.x + 36.0)
+		var rw := body.end.x - rx - 2.0
+		M.draw_text(self, f, Vector2(rx, M.text_baseline_y(body.position.y, half_bh, 12)), app_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)
+		var badge_c := ""
+		var badge_col := M.COL_SCREEN_DIM
+		if not unlocked:
+			badge_c = "未解锁"
+		elif aid == "nook_miles" and claim_n > 0:
+			badge_c = "%d 项可领" % claim_n
+			badge_col = M.COL_HOT_SIDE
+		if not badge_c.is_empty():
+			M.draw_text(self, f, Vector2(rx, M.text_baseline_y(body.position.y, half_bh, 12)), badge_c, HORIZONTAL_ALIGNMENT_RIGHT, rw, 12, badge_col)
+		var r2_y := body.position.y + half_bh
+		var bx_c := rx
+		if coin_ic != null:
+			draw_texture(coin_ic, Vector2(bx_c, roundf(r2_y + (half_bh - 12.0) * 0.5)))
+			bx_c += 15.0
+		var b_s := IsleWalletScript.format_number(bells_n)
+		M.draw_text(self, f, Vector2(bx_c, M.text_baseline_y(r2_y, half_bh, 12)), b_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		var mx_c := bx_c + M.measure_text_px(b_s, 12) + 14.0
+		if mile_ic != null:
+			draw_texture(mile_ic, Vector2(mx_c, roundf(r2_y + (half_bh - 12.0) * 0.5)))
+			mx_c += 15.0
+		var m_s := IsleWalletScript.format_number(miles_n)
+		M.draw_text(self, f, Vector2(mx_c, M.text_baseline_y(r2_y, half_bh, 12)), m_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 		return
 
-	# Standard 1320x828 Balanced Dual-Column Upper Screen (124px Live Preview + Right Telemetry!)
+	# Standard 1320x828 Balanced Dual-Column Upper Screen (124px Live Preview + Right Clean Status)
 	var left_w := 124.0
 	var preview_box := Rect2(body.position.x, body.position.y + 2.0, left_w, body.size.y - 4.0)
 	var tx := roundf(preview_box.end.x + 12.0)
@@ -517,30 +546,36 @@ func _draw_top_screen_content(f: Font) -> void:
 	else:
 		M.draw_lcd_screen(self, preview_box, true, true)
 		var ic := M.get_duotone_icon(String(ad["icon"]), 24, not unlocked)
+		var stack_h := 50.0 if unlocked else 70.0
+		var y0 := roundf(preview_box.position.y + (preview_box.size.y - stack_h) * 0.5)
 		if ic != null:
-			draw_texture(ic, Vector2(roundf(preview_box.position.x + (left_w - 24.0) * 0.5), roundf(preview_box.position.y + 22.0)))
-		var badge_s := String(ad["short"])
-		var bw := M.measure_text_px(badge_s, 12)
-		M.draw_text(self, f, Vector2(roundf(preview_box.position.x + (left_w - bw) * 0.5), M.text_baseline_y(preview_box.position.y + 56.0, 20.0, 12)), badge_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)
-		var st_tag := "准备就绪" if unlocked else "待解锁"
-		var stw := M.measure_text_px(st_tag, 12)
-		M.draw_text(self, f, Vector2(roundf(preview_box.position.x + (left_w - stw) * 0.5), M.text_baseline_y(preview_box.end.y - 26.0, 18.0, 12)), st_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON if unlocked else M.COL_SCREEN_DIM)
+			draw_texture(ic, Vector2(roundf(preview_box.position.x + (left_w - 24.0) * 0.5), y0))
+		var bw := M.measure_text_px(app_nm, 12)
+		M.draw_text(self, f, Vector2(roundf(preview_box.position.x + (left_w - bw) * 0.5), M.text_baseline_y(y0 + 34.0, 16.0, 12)), app_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)
+		if not unlocked:
+			var lk_s := "未解锁"
+			var lkw := M.measure_text_px(lk_s, 12)
+			M.draw_text(self, f, Vector2(roundf(preview_box.position.x + (left_w - lkw) * 0.5), M.text_baseline_y(y0 + 54.0, 16.0, 12)), lk_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	var max_rw := body.end.x - tx - 2.0
-	var title_band_y := body.position.y + 2.0
-	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(title_band_y, 16.0, 12)), M.fit_text_px(String(ad["full"]), max_rw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-	var div_y := title_band_y + 16.0 + 8.0
+	var title_band_y := body.position.y + 4.0
+	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(title_band_y, 20.0, 15)), app_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)
+	if not unlocked:
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(title_band_y, 20.0, 12)), "未解锁", HORIZONTAL_ALIGNMENT_RIGHT, max_rw, 12, M.COL_SCREEN_DIM)
+	elif claim_n > 0:
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(title_band_y, 20.0, 12)), "%d 项可领" % claim_n, HORIZONTAL_ALIGNMENT_RIGHT, max_rw, 12, M.COL_HOT_SIDE)
+	var div_y := title_band_y + 20.0 + 8.0
 	M.draw_hairline(self, tx, div_y, max_rw)
 
-	var desc_y := div_y + 1.0 + 9.0
-	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(desc_y, 16.0, 12)), M.fit_text_px(String(ad["desc"]), max_rw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-
-	var bells_n := wallet.pocket_bells if wallet != null else 0
-	var miles_n := wallet.miles if wallet != null else 0
-	var claim_n := nook_miles.count_claimable_total() if nook_miles != null else 0
-	var read_y0 := desc_y + 26.0
-	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(read_y0, 16.0, 12)), M.fit_text_px("铃钱：%s" % IsleWalletScript.format_number(bells_n), max_rw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(read_y0 + 20.0, 16.0, 12)), M.fit_text_px("里数：%s 里" % IsleWalletScript.format_number(miles_n), max_rw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
-	var foot_s := ("待领：%d 项里程" % claim_n) if claim_n > 0 else "轻点下屏图标启动"
-	var foot_y := minf(body.end.y - 18.0, read_y0 + 44.0)
-	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(foot_y, 16.0, 12)), M.fit_text_px(foot_s, max_rw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#C45E34") if claim_n > 0 else M.COL_SCREEN_DIM)
+	var rem_y := div_y + 10.0
+	var rem_h := body.end.y - rem_y
+	var row_h := 24.0
+	var rows_tot := row_h * 2.0 + 8.0
+	var ry0 := roundf(rem_y + maxf(0.0, (rem_h - rows_tot) * 0.5))
+	if coin_ic != null:
+		draw_texture(coin_ic, Vector2(tx, roundf(ry0 + (row_h - 12.0) * 0.5)))
+	M.draw_text(self, f, Vector2(tx + 18.0, M.text_baseline_y(ry0, row_h, 12)), IsleWalletScript.format_number(bells_n), HORIZONTAL_ALIGNMENT_LEFT, max_rw - 18.0, 12, M.COL_SCREEN_INK)
+	var ry1 := ry0 + row_h + 8.0
+	if mile_ic != null:
+		draw_texture(mile_ic, Vector2(tx, roundf(ry1 + (row_h - 12.0) * 0.5)))
+	M.draw_text(self, f, Vector2(tx + 18.0, M.text_baseline_y(ry1, row_h, 12)), IsleWalletScript.format_number(miles_n), HORIZONTAL_ALIGNMENT_LEFT, max_rw - 18.0, 12, M.COL_ACCENT_TEXT)

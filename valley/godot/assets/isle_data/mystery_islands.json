@@ -27,7 +27,7 @@
       "id": "money_rock_isle",
       "name": "金矿环湖岛",
       "weight": 14,
-      "desc": "湖心小洲上立着 5 座沉甸甸的铃钱巨岩！带上撑杆跳跃过去吧。",
+      "desc": "湖心小洲上立着 5 座沉甸甸的金币巨岩！带上撑杆跳跃过去吧。",
       "rocks": 5,
       "all_money_rocks": true,
       "night_tarantula": false,

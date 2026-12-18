@@ -24,7 +24,7 @@ const MILES_CATALOG: Array[Dictionary] = [
 	{"id": "pretty_good_tools", "name": "好用工具配方集（全 5 套）", "cost": 3000, "once": true, "kind": "recipe_pack", "recipes": ["diy_rod", "diy_net", "diy_iron_axe", "diy_shovel", "diy_watering_can"]},
 	{"id": "nook_miles_ticket", "name": "晴风旅行券", "cost": 2000, "once": false, "kind": "item", "item_id": "nook_miles_ticket"},
 	{"id": "wetsuit_leaf", "name": "晴风树叶潜水服", "cost": 800, "once": false, "kind": "item", "item_id": "wetsuit_leaf"},
-	{"id": "bell_voucher", "name": "铃钱兑换券（值 3,000）", "cost": 500, "once": false, "kind": "item", "item_id": "bell_voucher"},
+	{"id": "bell_voucher", "name": "金币兑换券（值 3,000 G）", "cost": 500, "once": false, "kind": "item", "item_id": "bell_voucher"},
 	{"id": "diy_stone_fence", "name": "矮石围栏 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_stone_fence"},
 	{"id": "diy_brick_oven", "name": "红砖烤炉 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_brick_oven"},
 	{"id": "diy_bookshelf", "name": "橡木书架 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_bookshelf"},
@@ -299,7 +299,7 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 					mailbox.deliver_letter(
 						"晴风岛银行",
 						"月度存款利息通知",
-						"感谢您长期信赖晴风岛 ABD 储蓄！本月利息 %s 铃钱已自动存入您的账户。" % IsleWalletScript.format_number(actual_interest),
+						"感谢您长期信赖晴风岛 ABD 储蓄！本月利息 %s G 已自动存入您的账户。" % IsleWalletScript.format_number(actual_interest),
 						day_key
 					)
 		last_interest_ym = year_month

@@ -1,9 +1,8 @@
 extends Control
 class_name IsleOnboardingUi
-## Tactile Warm-Cream Sea-Ticket Boarding Pass (`登岛船票`) +
-## Spoiler-free opaque 3px-quantized Sea-Crossing Backdrop (morning sun disc, twin distant islets, gentle wave foam):
-##   Step 0: Player Name, Birthday Steppers (月/日), Avatar Presets & "自由捏人" Studio shortcut
-##   Step 1: Hemisphere & Real-Calendar Dynamic Season Preview (`ValleyWeatherModel.season_for_month`)
+## Tactile Warm-Cream Sea-Ticket Boarding Pass (`登岛船票`) over the Live 3D HD-2D Harbor & Seaplane Arrival Diorama:
+##   Step 0: Player Name, Birthday Steppers (月/日), Starter 麦麦 Portrait & "角色自定义" Studio shortcut
+##   Step 1: Hemisphere & Real-Calendar Dynamic Season Preview (`ValleyWeatherModel.season_for_month` + live 3D season shift)
 ##   Step 2: Choose 1 of 4 live-generated 112x96 Islands (recessed LCD minimap cards)
 ##   Step 3: Boarding Pass Confirmation Stub (live portrait + route summary) -> Sail to island!
 ## Tri-res verified at 1320x828, 800x500, and 540x360.
@@ -19,12 +18,16 @@ const WeatherModel = preload("res://scripts/valley_weather_model.gd")
 signal checkin_completed(player_name: String, preset_id: String, hemisphere: String, layout_idx: int)
 signal island_named(chosen_name: String)
 signal open_studio_requested()
+signal checkin_opened()
+signal checkin_closed()
+signal naming_opened()
+signal hemisphere_preview_changed(hemisphere: String)
 
 const SEASON_META: Dictionary = {
-	"spring": {"tag": "春季", "icon": "sakura", "desc": "春风拂芽，百花初绽"},
-	"summer": {"tag": "夏季", "icon": "leaf", "desc": "夏草茵茵，萤火微光"},
-	"autumn": {"tag": "秋季", "icon": "maple", "desc": "枫叶微染，果熟风轻"},
-	"winter": {"tag": "冬季", "icon": "snowflake", "desc": "初雪静落，暖炉生烟"},
+	"spring": {"tag": "春季", "icon": "sakura"},
+	"summer": {"tag": "夏季", "icon": "leaf"},
+	"autumn": {"tag": "秋季", "icon": "maple"},
+	"winter": {"tag": "冬季", "icon": "snowflake"},
 }
 
 var db: IsleContentDBScript
@@ -40,6 +43,7 @@ var chosen_birth_month: int = 5
 var chosen_birth_day: int = 1
 var custom_player_preview_tex: Texture2D = null
 var custom_player_recipe: Dictionary = {}
+var use_live_3d_backdrop: bool = false
 
 var _candidate_texs: Array[ImageTexture] = []
 var _minimap_hemi: String = ""
@@ -68,7 +72,7 @@ func _ready() -> void:
 
 	_name_edit = LineEdit.new()
 	_name_edit.max_length = 10
-	_name_edit.placeholder_text = "输入称呼"
+	_name_edit.placeholder_text = "称呼"
 	_name_edit.add_theme_font_override("font", ValleyPocketUiTheme.get_pixel_font())
 	_name_edit.add_theme_font_size_override("font_size", 12)
 	_name_edit.add_theme_color_override("font_color", M.COL_SCREEN_INK)
@@ -135,9 +139,12 @@ func open_checkin() -> void:
 	_hover_tag = ""
 	_pressed_tag = ""
 	if _name_edit != null:
+		_name_edit.placeholder_text = "称呼"
 		_name_edit.text = chosen_name
 	visible = true
 	_sync_controls()
+	checkin_opened.emit()
+	hemisphere_preview_changed.emit(chosen_hemisphere)
 	queue_redraw()
 
 
@@ -147,17 +154,22 @@ func open_naming(default_island: String = "晴风岛") -> void:
 	_hover_tag = ""
 	_pressed_tag = ""
 	if _name_edit != null:
+		_name_edit.placeholder_text = "岛名"
 		_name_edit.text = default_island
 	visible = true
 	_sync_controls()
+	naming_opened.emit()
 	queue_redraw()
 
 
 func close_ui() -> void:
+	var was_checkin := (mode == "checkin")
 	mode = "none"
 	visible = false
 	_hover_tag = ""
 	_pressed_tag = ""
+	if was_checkin:
+		checkin_closed.emit()
 
 
 static func _days_in_month(m: int) -> int:
@@ -180,7 +192,6 @@ static func _season_info_for(month: int, hemi: String) -> Dictionary:
 		"id": sid,
 		"tag": String(meta.get("tag", "夏季")),
 		"icon": String(meta.get("icon", "leaf")),
-		"desc": String(meta.get("desc", "夏草茵茵，萤火微光")),
 	}
 
 
@@ -280,7 +291,7 @@ func _sync_controls() -> void:
 	var ch := 334.0 if _is_compact else 412.0
 	if mode == "naming":
 		cw = 392.0 if _is_compact else 460.0
-		ch = 198.0 if _is_compact else 226.0
+		ch = 186.0 if _is_compact else 212.0
 	cw = minf(cw, vs.x - 16.0)
 	ch = minf(ch, vs.y - 16.0)
 	var cx := roundf((vs.x - cw) * 0.5)
@@ -300,8 +311,10 @@ func _sync_controls() -> void:
 	var btn_y := roundf(cy + ch - pad - btn_h)
 
 	if mode == "naming":
-		_name_edit.position = Vector2(roundf(cx + pad), roundf(stub_y + 44.0))
-		_name_edit.size = Vector2(roundf(cw - pad * 2.0), 34.0)
+		var edit_h := 34.0
+		var edit_y := roundf(stub_y + (btn_y - stub_y - edit_h) * 0.5)
+		_name_edit.position = Vector2(roundf(cx + pad), edit_y)
+		_name_edit.size = Vector2(roundf(cw - pad * 2.0), edit_h)
 	elif mode == "checkin":
 		if step == 0:
 			# Spacious 2-Column Traveler Card: Left Portrait Bay (麦麦 / Custom) + Right Form Fields
@@ -317,10 +330,12 @@ func _sync_controls() -> void:
 			var rx := roundf(_step0_port_rect.end.x + (14.0 if _is_compact else 24.0))
 			var rw := roundf(cx + cw - pad - rx)
 			var row_h := 28.0 if _is_compact else 34.0
-			var lbl_gap := 18.0 if _is_compact else 22.0
-			var sec_gap := 12.0 if _is_compact else 18.0
+			var lbl_gap := 18.0 if _is_compact else 20.0
+			var sec_gap := 14.0 if _is_compact else 20.0
+			var form_h := lbl_gap + row_h + sec_gap + lbl_gap + row_h
+			var form_y0 := roundf(_step0_port_rect.position.y + (_step0_port_rect.size.y - form_h) * 0.5)
 
-			var name_y := roundf(left_y0 + lbl_gap)
+			var name_y := roundf(form_y0 + lbl_gap)
 			_name_edit.position = Vector2(rx, name_y)
 			_name_edit.size = Vector2(rw, row_h)
 
@@ -335,32 +350,38 @@ func _sync_controls() -> void:
 			_bday_rects["d_plus"] = Rect2(dx + step_w + lbl_w, bday_y, step_w, row_h)
 
 			if not custom_player_recipe.is_empty() or custom_player_preview_tex != null:
-				var rst_y := roundf(bday_y + row_h + (12.0 if _is_compact else 18.0))
 				var rst_w := 104.0 if _is_compact else 118.0
-				if rst_y + row_h <= body_bot + 4.0:
-					_reset_avatar_rect = Rect2(rx, rst_y, rst_w, row_h - 2.0)
+				_reset_avatar_rect = Rect2(rx, _studio_rect.position.y, rst_w, st_h)
 		elif step == 1:
-			var cards_y := stub_y + (28.0 if _is_compact else 38.0)
-			var bh := 146.0 if _is_compact else 186.0
+			var avail_h := btn_y - stub_y
+			var bh := minf(176.0 if _is_compact else 216.0, avail_h - (24.0 if _is_compact else 36.0))
+			var cards_y := roundf(stub_y + (avail_h - bh) * 0.5)
 			var gap := 12.0 if _is_compact else 16.0
 			var bw := floorf((cw - pad * 2.0 - gap) * 0.5)
 			for i in range(2):
-				_item_rects.append(Rect2(roundf(cx + pad + float(i) * (bw + gap)), roundf(cards_y), bw, bh))
+				_item_rects.append(Rect2(roundf(cx + pad + float(i) * (bw + gap)), cards_y, bw, bh))
 		elif step == 2:
-			var cards_y := stub_y + (26.0 if _is_compact else 34.0)
-			var gap := 10.0 if _is_compact else 12.0
-			var avail_h := btn_y - cards_y - (10.0 if _is_compact else 14.0)
+			var v_pad := 14.0 if _is_compact else 18.0
+			var gap := 10.0 if _is_compact else 14.0
+			var avail_h := btn_y - stub_y - v_pad * 2.0
 			var bh := floorf((avail_h - gap) * 0.5)
+			var total_grid_h := bh * 2.0 + gap
+			var cards_y := roundf(stub_y + (btn_y - stub_y - total_grid_h) * 0.5)
 			var bw := floorf((cw - pad * 2.0 - gap) * 0.5)
 			for i in range(4):
 				var col_i := i % 2
 				var row_i := i / 2
 				_item_rects.append(Rect2(roundf(cx + pad + float(col_i) * (bw + gap)), roundf(cards_y + float(row_i) * (bh + gap)), bw, bh))
 		elif step == 3:
+			var body_top3 := roundf(stub_y + (12.0 if _is_compact else 18.0))
+			var body_bot3 := roundf(btn_y - (10.0 if _is_compact else 16.0))
 			var port_sz := 112.0 if _is_compact else 148.0
-			var py0 := stub_y + (12.0 if _is_compact else 18.0)
 			var st_h := 28.0 if _is_compact else 32.0
-			_studio_rect = Rect2(roundf(cx + pad), roundf(py0 + port_sz + 10.0), port_sz, st_h)
+			var st_gap := 8.0 if _is_compact else 10.0
+			var total_h3 := port_sz + st_gap + st_h
+			var py0 := roundf(body_top3 + maxf(0.0, (body_bot3 - body_top3 - total_h3) * 0.5))
+			_step0_port_rect = Rect2(roundf(cx + pad), py0, port_sz, port_sz)
+			_studio_rect = Rect2(roundf(cx + pad), roundf(py0 + port_sz + st_gap), port_sz, st_h)
 
 	var back_w := 92.0 if _is_compact else 104.0
 	var next_w := 108.0 if _is_compact else 122.0
@@ -458,7 +479,10 @@ func _gui_input(event: InputEvent) -> void:
 						if i < presets.size():
 							chosen_preset = String((presets[i] as Dictionary).get("id", "clover"))
 					elif mode == "checkin" and step == 1:
-						chosen_hemisphere = "north" if i == 0 else "south"
+						var next_hemi := "north" if i == 0 else "south"
+						if next_hemi != chosen_hemisphere:
+							chosen_hemisphere = next_hemi
+							hemisphere_preview_changed.emit(chosen_hemisphere)
 					elif mode == "checkin" and step == 2:
 						chosen_layout = i
 					queue_redraw()
@@ -474,7 +498,7 @@ func _draw_dashed_stub_rule(x0: float, y: float, w: float) -> void:
 		draw_rect(Rect2(x, ry, minf(6.0, x_end - x), 2.0), Color("#D6CEB8"), true)
 		x += 10.0
 	# Tactile semicircular boarding-pass punch notches at both sides of the stub line
-	var notch_col := Color("#8CC8C6") if mode == "checkin" else Color("#5A544A")
+	var notch_col := Color(0.24, 0.32, 0.35, 0.56) if (mode == "checkin" and use_live_3d_backdrop) else (Color("#7CB8BE") if mode == "checkin" else Color("#5A544A"))
 	M._draw_round_box(self, Rect2(_card_rect.position.x - 4.0, ry - 4.0, 10.0, 10.0), notch_col, Color("#6E6050"), 1, 5)
 	M._draw_round_box(self, Rect2(_card_rect.end.x - 6.0, ry - 4.0, 10.0, 10.0), notch_col, Color("#6E6050"), 1, 5)
 
@@ -488,7 +512,10 @@ func _draw() -> void:
 		return
 
 	if mode == "checkin":
-		_draw_sea_crossing_backdrop()
+		if use_live_3d_backdrop:
+			_draw_live_harbor_framing_veil()
+		else:
+			_draw_sea_crossing_backdrop()
 	else:
 		draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 
@@ -505,10 +532,7 @@ func _draw() -> void:
 	var t_ic := M.get_duotone_icon("ticket" if mode == "checkin" else "fire", 12, false)
 	if t_ic != null:
 		draw_texture(t_ic, Vector2(roundf(cx + pad), roundf(cy + (hdr_band_h - 12.0) * 0.5)))
-	var title := "海岛命名"
-	if mode == "checkin":
-		var titles := ["登岛船票 · 旅客", "登岛船票 · 半球", "登岛船票 · 航线", "登岛船票 · 启程"]
-		title = titles[clampi(step, 0, 3)]
+	var title := "登岛船票" if mode == "checkin" else "海岛命名"
 	var title_fsz := 12 if _is_compact else 15
 	M.draw_text(self, f, Vector2(roundf(cx + pad + 20.0), M.text_baseline_y(cy, hdr_band_h, title_fsz)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_fsz, M.COL_INK_DEEP, not _is_compact)
 
@@ -534,11 +558,10 @@ func _draw() -> void:
 	_draw_dashed_stub_rule(cx + 12.0, stub_y, cw - 24.0)
 
 	if mode == "naming":
-		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(stub_y + 28.0)), "为新海岛定下名字", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		return
 
 	if step == 0:
-		# Left Column: Recessed Portrait Frame showing starter 麦麦 (or custom sculpted avatar) + [捏自己的人] button
+		# Left Column: Recessed Portrait Frame showing starter 麦麦 (or custom sculpted avatar) + [角色自定义] button
 		M.draw_lcd_screen(self, _step0_port_rect, false, true)
 		var has_custom := (custom_player_preview_tex != null) or (not custom_player_recipe.is_empty())
 		var port_tex0: Texture2D = custom_player_preview_tex
@@ -566,15 +589,15 @@ func _draw() -> void:
 			_hover_tag == "studio"
 		)
 
-		# Right Column: Spacious Traveler Name + Birthday Steppers + Avatar Status
+		# Right Column: Clean Name + Birthday Steppers (optically centered against portrait)
 		var rx := _name_edit.position.x
-		M.draw_text(self, f, Vector2(rx, roundf(_name_edit.position.y - 7.0)), "旅客称呼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rx, roundf(_name_edit.position.y - 7.0)), "称呼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 		var m_min: Rect2 = _bday_rects["m_minus"] as Rect2
 		var m_pls: Rect2 = _bday_rects["m_plus"] as Rect2
 		var d_min: Rect2 = _bday_rects["d_minus"] as Rect2
 		var d_pls: Rect2 = _bday_rects["d_plus"] as Rect2
-		M.draw_text(self, f, Vector2(rx, roundf(m_min.position.y - 7.0)), "生辰月日", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rx, roundf(m_min.position.y - 7.0)), "生日", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		var bday_base_y := M.text_baseline_y(m_min.position.y, m_min.size.y, 12)
 		_draw_stepper_key(f, m_min, "-", "bday_m_minus")
 		M.draw_text(self, f, Vector2(m_min.end.x, bday_base_y), "%d月" % chosen_birth_month, HORIZONTAL_ALIGNMENT_CENTER, m_pls.position.x - m_min.end.x, 12, M.COL_INK_DEEP)
@@ -585,16 +608,9 @@ func _draw() -> void:
 
 		if _reset_avatar_rect.size.x > 0.0:
 			M.draw_icon_keycap(self, _reset_avatar_rect, "undo", "恢复默认", "normal", _pressed_tag == "reset_avatar", _hover_tag == "reset_avatar")
-		else:
-			var tag_y := roundf(m_min.end.y + (14.0 if _is_compact else 20.0))
-			var tag_h := 24.0 if _is_compact else 28.0
-			var tag_w := minf(_name_edit.size.x, 198.0 if _is_compact else 232.0)
-			if tag_y + tag_h <= _next_btn.position.y - 6.0:
-				M.draw_badge_pill(self, Rect2(rx, tag_y, tag_w, tag_h), "sparkle", "默认形象 · 麦麦", Color("#F3EFE2"), Color("#D6CEB8"), M.COL_SCREEN_DIM)
 
 	elif step == 1:
 		var cur_m := _current_real_month()
-		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(stub_y + (20.0 if _is_compact else 26.0))), "同步真实历法 · 选择海岛半球", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		var hemi_ids := ["north", "south"]
 		for i in range(mini(2, _item_rects.size())):
 			var hid: String = hemi_ids[i]
@@ -605,38 +621,32 @@ func _draw() -> void:
 			var face := M.draw_keycap(self, r, "mint" if sel else "normal", _pressed_tag == tag_i, _hover_tag == tag_i)
 			if sel:
 				M.draw_led(self, Vector2(face.position.x + 10.0, face.position.y + 10.0), true)
-			var ic := M.get_duotone_icon(String(sinfo["icon"]), 24, false)
-			if ic != null:
-				draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), roundf(face.position.y + (18.0 if _is_compact else 28.0))))
 			var nm := "北半球" if hid == "north" else "南半球"
 			var nm_fsz := 12 if _is_compact else 15
-			M.draw_text(self, f, Vector2(face.position.x, roundf(face.position.y + (64.0 if _is_compact else 82.0))), nm, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, nm_fsz, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+			var nm_h := 16.0 if _is_compact else 20.0
+			var g1 := 12.0 if _is_compact else 16.0
+			var g2 := 6.0 if _is_compact else 10.0
+			var tag_h := 16.0
+			var stack_h := 24.0 + g1 + nm_h + g2 + tag_h
+			var y0 := roundf(face.position.y + (face.size.y - stack_h) * 0.5)
+			var ic := M.get_duotone_icon(String(sinfo["icon"]), 24, false)
+			if ic != null:
+				draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), y0))
+			var nm_y := y0 + 24.0 + g1
+			M.draw_text(self, f, Vector2(face.position.x, M.text_baseline_y(nm_y, nm_h, nm_fsz)), nm, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, nm_fsz, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+			var tag_y := nm_y + nm_h + g2
 			var tag_str := "%d月 · %s" % [cur_m, String(sinfo["tag"])]
-			M.draw_text(self, f, Vector2(face.position.x, roundf(face.position.y + (88.0 if _is_compact else 110.0))), tag_str, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, M.COL_ON_INK if sel else M.COL_ACCENT_TEXT)
-			M.draw_text(self, f, Vector2(face.position.x + 12.0, roundf(face.position.y + (112.0 if _is_compact else 138.0))), M.fit_text_px(String(sinfo["desc"]), face.size.x - 24.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face.size.x - 24.0, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
-
-		# Live selected-hemisphere poetic preview pill
-		var active_s := _season_info_for(cur_m, chosen_hemisphere)
-		var pill_y := _item_rects[0].end.y + (10.0 if _is_compact else 14.0)
-		var pill_r := Rect2(roundf(cx + pad), roundf(pill_y), roundf(cw - pad * 2.0), 26.0 if _is_compact else 30.0)
-		M.draw_badge_pill(
-			self,
-			pill_r,
-			String(active_s["icon"]),
-			"%d月当下 · %s（%s）" % [cur_m, String(active_s["tag"]), String(active_s["desc"])],
-			Color("#F3EFE2"),
-			Color("#D6CEB8"),
-			M.COL_SCREEN_INK
-		)
+			M.draw_text(self, f, Vector2(face.position.x, M.text_baseline_y(tag_y, tag_h, 12)), tag_str, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, M.COL_ON_INK if sel else M.COL_ACCENT_TEXT)
 
 	elif step == 2:
-		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(stub_y + (18.0 if _is_compact else 24.0))), "挑选一座合眼缘的海岛地形", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		var layouts := db.get_island_layouts() if db != null else []
 		for i in range(mini(4, _item_rects.size())):
 			var r := _item_rects[i]
 			var sel := (i == chosen_layout)
 			var tag_i := "item_%d" % i
 			var face := M.draw_keycap(self, r, "mint" if sel else "normal", _pressed_tag == tag_i, _hover_tag == tag_i)
+			if sel:
+				M.draw_led(self, Vector2(face.end.x - 14.0, face.position.y + 8.0), true)
 			if i < _candidate_texs.size() and _candidate_texs[i] != null:
 				var msz_h := face.size.y - 16.0
 				var msz_w := roundf(msz_h * 112.0 / 96.0)
@@ -645,15 +655,16 @@ func _draw() -> void:
 				draw_texture_rect(_candidate_texs[i], Rect2(map_frame.position + Vector2(3.0, 3.0), map_frame.size - Vector2(6.0, 6.0)), false)
 				var tx := roundf(map_frame.end.x + 12.0)
 				var tw_avail := face.end.x - tx - 10.0
-				var lnm := String((layouts[i] as Dictionary).get("name", "候选海岛")) if i < layouts.size() else "候选海岛"
-				var mid_cy := face.position.y + face.size.y * 0.5
-				M.draw_text(self, f, Vector2(tx, roundf(mid_cy - 4.0)), M.fit_text_px(lnm, tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
-				M.draw_text(self, f, Vector2(tx, roundf(mid_cy + 16.0)), "航线 %d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
+				var lnm := String((layouts[i] as Dictionary).get("name", "海岛 %d" % (i + 1))) if i < layouts.size() else ("海岛 %d" % (i + 1))
+				var stack_h := 36.0
+				var sy0 := roundf(face.position.y + (face.size.y - stack_h) * 0.5)
+				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0, 16.0, 12)), "#%d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0 + 20.0, 16.0, 12)), M.fit_text_px(lnm, tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
 
 	elif step == 3:
-		var port_sz := 112.0 if _is_compact else 148.0
-		var py0 := stub_y + (12.0 if _is_compact else 18.0)
-		var port_r := Rect2(roundf(cx + pad), roundf(py0), port_sz, port_sz)
+		var port_r := _step0_port_rect
+		var port_sz := port_r.size.x
+		var py0 := port_r.position.y
 		M.draw_lcd_screen(self, port_r, false, true)
 		var port_tex: Texture2D = custom_player_preview_tex
 		if port_tex == null:
@@ -678,12 +689,12 @@ func _draw() -> void:
 
 		var sx := roundf(port_r.end.x + (12.0 if _is_compact else 16.0))
 		var sw := roundf(cx + cw - pad - sx)
-		var sh := roundf(_next_btn.position.y - py0 - (10.0 if _is_compact else 14.0))
+		var sh := roundf(_studio_rect.end.y - py0)
 		var stub_box := Rect2(sx, roundf(py0), sw, sh)
 		M.draw_cozy_card(self, stub_box, Color("#FBF9F0"), Color("#D2C7B0"), Color("#E2D9C6"), 4.0)
 
 		var layouts := db.get_island_layouts() if db != null else []
-		var lnm := String((layouts[chosen_layout] as Dictionary).get("name", "晴风海岛")) if chosen_layout < layouts.size() else "晴风海岛"
+		var lnm := String((layouts[chosen_layout] as Dictionary).get("name", "晴风岛")) if chosen_layout < layouts.size() else "晴风岛"
 		var cur_m := _current_real_month()
 		var sinfo := _season_info_for(cur_m, chosen_hemisphere)
 		var hemi_zh := "南半球" if chosen_hemisphere == "south" else "北半球"
@@ -692,7 +703,7 @@ func _draw() -> void:
 			{"icon": "gift", "label": "生日", "val": "%d月%d日" % [chosen_birth_month, chosen_birth_day]},
 			{"icon": String(sinfo["icon"]), "label": "季节", "val": "%s · %d月%s" % [hemi_zh, cur_m, String(sinfo["tag"])]},
 			{"icon": "map", "label": "海岛", "val": lnm},
-			{"icon": "tent", "label": "行装", "val": "露营帐篷包"},
+			{"icon": "tent", "label": "行装", "val": "露营帐篷"},
 		]
 		var rh := floorf((sh - 16.0) / float(summary_rows.size()))
 		for i in range(summary_rows.size()):
@@ -728,70 +739,117 @@ func _draw_pixel_cloud(x: float, y: float, w: float, h: float) -> void:
 	draw_rect(Rect2(x + g, y + h - g, w - g * 2.0, g), Color("#E6D3BC"), true)
 
 
+func _draw_live_harbor_framing_veil() -> void:
+	## Transparent atmospheric lens framing over the live 3D HD-2D Harbor, Seaplane, Ocean & Coastline:
+	## zero opaque backdrop bars and zero pure black — keeps the live 3D harbor vista crisp & vivid
+	## while giving the warm-cream Boarding Pass card tactile depth and contrast.
+	var vs := size
+	var top_band_h := roundf(clampf(vs.y * 0.11, 36.0, 84.0))
+	var bot_band_h := roundf(clampf(vs.y * 0.10, 32.0, 72.0))
+	var steps := 6
+	for i in range(steps):
+		var t0 := float(i) / float(steps)
+		var t1 := float(i + 1) / float(steps)
+		var fade := pow(1.0 - t0, 1.65)
+		var y0 := roundf(top_band_h * t0)
+		var y1 := roundf(top_band_h * t1)
+		if y1 > y0:
+			draw_rect(Rect2(0.0, y0, vs.x, y1 - y0), Color(0.99, 0.94, 0.83, 0.14 * fade), true)
+		var by0 := roundf(vs.y - bot_band_h * t1)
+		var by1 := roundf(vs.y - bot_band_h * t0)
+		if by1 > by0:
+			draw_rect(Rect2(0.0, by0, vs.x, by1 - by0), Color(0.14, 0.24, 0.30, 0.16 * fade), true)
+
+	# Soft 3-step warm ambient halo behind the Boarding Pass card so it floats cleanly above the 3D waves
+	M._draw_round_box(self, _card_rect.grow(24.0) if not _is_compact else _card_rect.grow(10.0), Color(0.16, 0.20, 0.22, 0.055), Color(0.16, 0.20, 0.22, 0.0), 0, 26)
+	M._draw_round_box(self, _card_rect.grow(13.0) if not _is_compact else _card_rect.grow(6.0), Color(0.17, 0.19, 0.20, 0.085), Color(0.17, 0.19, 0.20, 0.0), 0, 20)
+	M._draw_round_box(self, _card_rect.grow(5.0) if not _is_compact else _card_rect.grow(3.0), Color(0.18, 0.17, 0.16, 0.12), Color(0.18, 0.17, 0.16, 0.0), 0, 15)
+
+
 func _draw_sea_crossing_backdrop() -> void:
-	# Upgraded TicketSeaBackdrop (3px-quantized, strictly opaque, ZERO island spoilers, ZERO pure black!)
+	## Rich multi-layered 3px pixel harbor & sea-crossing fallback (used ONLY when mounted standalone without 3D viewport).
 	var vs := size
 	var g := 3.0
-	var hy := _q3(vs.y * 0.38)
-	var sand_y := _q3(vs.y * 0.89)
+	var hy := _q3(vs.y * 0.40)
+	var sand_y := _q3(vs.y * 0.88)
 
-	# 1. Warm pastel morning sky bands
-	var s1 := _q3(hy * 0.42)
-	var s2 := _q3(hy * 0.74)
-	draw_rect(Rect2(0.0, 0.0, vs.x, s1), Color("#F6E9D2"), true)
-	draw_rect(Rect2(0.0, s1, vs.x, s2 - s1), Color("#F4D6B8"), true)
-	draw_rect(Rect2(0.0, s2, vs.x, hy - s2), Color("#F7DFB9"), true)
+	# 1. Multi-stepped golden-morning sky gradient + glowing sun halo
+	var sky_cols := [Color("#CFE6EC"), Color("#DFECE4"), Color("#F3E6CC"), Color("#F7DAB6"), Color("#FAD0A6")]
+	var band_h := _q3(hy / float(sky_cols.size()))
+	for si in range(sky_cols.size()):
+		var y0 := float(si) * band_h
+		var y1 := hy if si == sky_cols.size() - 1 else float(si + 1) * band_h
+		draw_rect(Rect2(0.0, y0, vs.x, maxf(g, y1 - y0)), sky_cols[si], true)
 
-	# Warm morning sun disc on upper-left sky
-	var sun_x := _q3(vs.x * 0.16)
-	var sun_y := _q3(hy * 0.44)
-	draw_rect(Rect2(sun_x - g * 6.0, sun_y - g * 4.0, g * 12.0, g * 8.0), Color("#FBEAC6"), true)
-	draw_rect(Rect2(sun_x - g * 4.0, sun_y - g * 3.0, g * 8.0, g * 6.0), Color("#FFF5DD"), true)
+	var sun_x := _q3(vs.x * 0.17)
+	var sun_y := _q3(hy * 0.48)
+	draw_rect(Rect2(sun_x - g * 9.0, sun_y - g * 6.0, g * 18.0, g * 12.0), Color(1.0, 0.95, 0.82, 0.45), true)
+	draw_rect(Rect2(sun_x - g * 6.0, sun_y - g * 4.0, g * 12.0, g * 8.0), Color("#FDECC8"), true)
+	draw_rect(Rect2(sun_x - g * 4.0, sun_y - g * 3.0, g * 8.0, g * 6.0), Color("#FFF8E6"), true)
 
-	# 2. Two gentle drifting stepped pixel clouds
-	var c1x := _q3(fposmod(vs.x * 0.14 + _anim_t * 4.0, vs.x + 120.0) - 60.0)
-	_draw_pixel_cloud(c1x, _q3(hy * 0.24), g * 24.0, g * 6.0)
-	var c2x := _q3(fposmod(vs.x * 0.68 + _anim_t * 2.8, vs.x + 140.0) - 70.0)
-	_draw_pixel_cloud(c2x, _q3(hy * 0.46), g * 30.0, g * 7.0)
+	# 2. Layered pixel cumulus clouds + gliding sea birds
+	var c1x := _q3(fposmod(vs.x * 0.12 + _anim_t * 4.2, vs.x + 150.0) - 75.0)
+	_draw_pixel_cloud(c1x, _q3(hy * 0.20), g * 26.0, g * 7.0)
+	var c2x := _q3(fposmod(vs.x * 0.72 + _anim_t * 2.6, vs.x + 180.0) - 90.0)
+	_draw_pixel_cloud(c2x, _q3(hy * 0.42), g * 32.0, g * 8.0)
+	for bi in range(3):
+		var bx := _q3(vs.x * (0.24 + float(bi) * 0.045) + sin(_anim_t * 0.9 + float(bi)) * g * 3.0)
+		var by := _q3(hy * (0.28 + float(bi % 2) * 0.07))
+		var flap := g if int(floor(_anim_t * 3.2 + float(bi))) % 2 == 0 else 0.0
+		draw_rect(Rect2(bx - g * 2.0, by + flap, g * 2.0, g), Color("#6C7D84"), true)
+		draw_rect(Rect2(bx, by, g, g), Color("#55666E"), true)
+		draw_rect(Rect2(bx + g, by + flap, g * 2.0, g), Color("#6C7D84"), true)
 
-	# 3. Twin distant hazy islets on horizon (zero spoilers!)
-	var ix0 := _q3(vs.x * 0.56)
-	var iw := _q3(vs.x * 0.26)
-	var bluff_h := _q3(maxf(g * 5.0, hy * 0.17))
-	draw_rect(Rect2(ix0, hy - bluff_h, iw, bluff_h), Color("#6C8D8A"), true)
-	draw_rect(Rect2(ix0 + g * 4.0, hy - bluff_h - g * 3.0, iw * 0.52, g * 3.0), Color("#7B9C97"), true)
-	draw_rect(Rect2(ix0 + g * 2.0, hy - g * 2.0, iw - g * 4.0, g * 2.0), Color("#567573"), true)
-	# Twin smaller distant islet to the left
-	var ix2 := _q3(vs.x * 0.22)
-	draw_rect(Rect2(ix2, hy - g * 3.0, g * 14.0, g * 3.0), Color("#7C9D98"), true)
-	draw_rect(Rect2(ix2 + g * 3.0, hy - g * 5.0, g * 7.0, g * 2.0), Color("#8AA9A4"), true)
+	# 3. Layered headland cape with pixel lighthouse on left & terraced green hills on right
+	var lx := _q3(vs.x * 0.06)
+	draw_rect(Rect2(lx, hy - g * 4.0, g * 34.0, g * 4.0), Color("#6E948C"), true)
+	draw_rect(Rect2(lx + g * 4.0, hy - g * 7.0, g * 22.0, g * 3.0), Color("#7FA398"), true)
+	var tw_x := lx + g * 12.0
+	draw_rect(Rect2(tw_x, hy - g * 17.0, g * 4.0, g * 10.0), Color("#FAF3E3"), true)
+	draw_rect(Rect2(tw_x, hy - g * 14.0, g * 4.0, g * 3.0), Color("#DE6E4B"), true)
+	draw_rect(Rect2(tw_x - g, hy - g * 19.0, g * 6.0, g * 2.0), Color("#4A5D66"), true)
+	draw_rect(Rect2(tw_x + g, hy - g * 18.0, g * 2.0, g * 2.0), Color("#FFE89E"), true)
 
-	# 4. Stepped turquoise sea bands & gentle drifting sun glints
-	var sea_h := maxf(g * 4.0, sand_y - hy)
-	var w1 := _q3(hy + sea_h * 0.34)
-	var w2 := _q3(hy + sea_h * 0.70)
-	draw_rect(Rect2(0.0, hy, vs.x, w1 - hy), Color("#8CC8C6"), true)
-	draw_rect(Rect2(0.0, w1, vs.x, w2 - w1), Color("#6CA9BE"), true)
-	draw_rect(Rect2(0.0, w2, vs.x, sand_y - w2), Color("#528BA3"), true)
+	var rx0 := _q3(vs.x * 0.74)
+	draw_rect(Rect2(rx0, hy - g * 5.0, g * 38.0, g * 5.0), Color("#6A9088"), true)
+	draw_rect(Rect2(rx0 + g * 6.0, hy - g * 9.0, g * 24.0, g * 4.0), Color("#7CA296"), true)
+	draw_rect(Rect2(rx0 + g * 11.0, hy - g * 12.0, g * 13.0, g * 3.0), Color("#8EB1A2"), true)
 
-	var row_step := g * 5.0
+	# 4. Five-band turquoise ocean + sun reflection column + bobbing pixel sailboat
+	var sea_h := maxf(g * 6.0, sand_y - hy)
+	var sea_cols := [Color("#9AD4CE"), Color("#7EC2C8"), Color("#63ACC0"), Color("#4E96B2"), Color("#3F81A0")]
+	var sb_h := _q3(sea_h / float(sea_cols.size()))
+	for wi in range(sea_cols.size()):
+		var wy0 := hy + float(wi) * sb_h
+		var wy1 := sand_y if wi == sea_cols.size() - 1 else (hy + float(wi + 1) * sb_h)
+		draw_rect(Rect2(0.0, wy0, vs.x, maxf(g, wy1 - wy0)), sea_cols[wi], true)
+
+	var boat_x := _q3(vs.x * 0.83 + sin(_anim_t * 0.55) * g * 4.0)
+	var boat_y := _q3(hy + sea_h * 0.24 + sin(_anim_t * 1.7) * g)
+	draw_rect(Rect2(boat_x, boat_y, g * 9.0, g * 2.0), Color("#8C5A3C"), true)
+	draw_rect(Rect2(boat_x + g * 4.0, boat_y - g * 8.0, g, g * 8.0), Color("#6A4530"), true)
+	draw_rect(Rect2(boat_x + g * 5.0, boat_y - g * 7.0, g * 4.0, g * 6.0), Color("#FAF5E8"), true)
+	draw_rect(Rect2(boat_x + g * 2.0, boat_y - g * 5.0, g * 2.0, g * 4.0), Color("#F08A62"), true)
+
+	var row_step := g * 4.0
 	var row_i := 0
-	var ry := hy + g * 3.0
-	while ry < sand_y - g * 3.0:
-		var count_bars := 5 if (row_i % 2 == 0) else 4
+	var ry := hy + g * 2.0
+	while ry < sand_y - g * 2.0:
+		var count_bars := 6 if (row_i % 2 == 0) else 5
 		for bi in range(count_bars):
-			var frac := (float(bi) + 0.35 + 0.18 * sin(float(row_i) * 2.1 + float(bi) * 1.7)) / float(count_bars)
-			var drift := sin(_anim_t * 1.5 + float(row_i) * 1.9 + float(bi) * 2.3) * g * 5.0
+			var frac := (float(bi) + 0.35 + 0.16 * sin(float(row_i) * 2.1 + float(bi) * 1.7)) / float(count_bars)
+			var drift := sin(_anim_t * 1.5 + float(row_i) * 1.9 + float(bi) * 2.3) * g * 4.0
 			var bx := _q3(frac * vs.x + drift)
-			var bw := g * (6.0 + float((row_i + bi) % 4) * 3.0)
-			var gc := Color("#FFF6DF") if ((row_i + bi) % 3 == 0) else Color("#A8DCE0")
+			var bw := g * (5.0 + float((row_i + bi) % 4) * 3.0)
+			var gc := Color("#FFF6DF") if ((row_i + bi) % 3 == 0) else Color("#B4E5E6")
 			draw_rect(Rect2(bx, _q3(ry), bw, g), gc, true)
 		ry += row_step
 		row_i += 1
 
-	# 5. Warm sandy shore + gentle animated foam line & pebbled sand dots
-	draw_rect(Rect2(0.0, sand_y, vs.x, vs.y - sand_y), Color("#E6D5B8"), true)
+	# 5. Scalloped sandy shore + animated double surf foam
+	draw_rect(Rect2(0.0, sand_y, vs.x, vs.y - sand_y), Color("#E8D6B5"), true)
 	var wave_shift := _q3(sin(_anim_t * 1.8) * g)
+	draw_rect(Rect2(0.0, sand_y - g * 2.0 + wave_shift, vs.x, g), Color("#B8E6E6"), true)
 	draw_rect(Rect2(0.0, sand_y - g + wave_shift, vs.x, g * 2.0), Color("#FAF5E8"), true)
 	var sx := g * 4.0
 	var idx := 0

@@ -126,8 +126,8 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := 516.0 if _is_compact else 820.0
-	var ph := 340.0 if _is_compact else 496.0
+	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else 820.0)
+	var ph := minf(vs.y - 16.0, 340.0 if _is_compact else 496.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -136,11 +136,11 @@ func _compute_layout() -> void:
 	var ch := 24.0 if _is_compact else 30.0
 	_close_rect = Rect2(px + pw - pad - cw, py + (6.0 if _is_compact else 10.0), cw, ch)
 	if _is_compact:
-		_lcd_rect = Rect2(px + 10.0, py + 38.0, 496.0, 292.0)
-		_left_w = 168.0
+		_lcd_rect = Rect2(px + 10.0, py + 45.0, pw - 20.0, ph - 55.0)
+		_left_w = minf(168.0, roundf(_lcd_rect.size.x * 0.34))
 	else:
-		_lcd_rect = Rect2(px + 16.0, py + 52.0, 788.0, 428.0)
-		_left_w = 244.0
+		_lcd_rect = Rect2(px + 16.0, py + 62.0, pw - 32.0, ph - 78.0)
+		_left_w = minf(244.0, roundf(_lcd_rect.size.x * 0.31))
 
 	var rx0 := _lcd_rect.position.x + _left_w + (10.0 if _is_compact else 16.0)
 	var rw := _lcd_rect.end.x - rx0 - (10.0 if _is_compact else 16.0)
@@ -219,7 +219,7 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 	var cnt := villagers.get_villager_count() if villagers != null else 0
-	var hdr := "岛上伙伴 %d/10" % cnt if _is_compact else "晴风伙伴名录 · 共 %d/10 位居民" % cnt
+	var hdr := "伙伴 %d/10" % cnt
 	M.draw_module_header(self, _panel_rect, hdr, f, _is_compact, _close_rect.position.x - 10.0, true, not _is_compact)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
 
@@ -251,7 +251,7 @@ func _draw() -> void:
 		var tx_n := tr.position.x + fsz + 8.0
 		M.draw_text(self, f, Vector2(tx_n, roundf(tr.position.y + th * 0.54)), M.fit_text_px(disp, tr.end.x - tx_n - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		if is_camper and not _is_compact:
-			M.draw_text(self, f, Vector2(tx_n, tr.position.y + th - 10.0), "露营访客", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_SIDE)
+			M.draw_text(self, f, Vector2(tx_n, tr.position.y + th - 10.0), "访客", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_SIDE)
 		# Hardware LED: Green = External AI Live, Amber = Offline Autonomy
 		var ai_on := _is_ai_online(vid)
 		var led_pos := Vector2(tr.end.x - 12.0, tr.position.y + 5.0)
@@ -296,7 +296,7 @@ func _draw() -> void:
 	if is_camper_sel:
 		M.draw_badge_pill(self, st_pill, "tent", "露营访客", Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
 	elif ai_live:
-		M.draw_badge_pill(self, st_pill, "sparkle", "灵犀在线", Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
+		M.draw_badge_pill(self, st_pill, "sparkle", "在线", Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
 	else:
 		var act_s := String(autonomy.call("get_activity_label", _selected_vid, _is_compact)) if (autonomy != null and autonomy.has_method("get_activity_label")) else "海岛漫步"
 		M.draw_badge_pill(self, st_pill, "sun", act_s, Color("#FAF3DF"), M.COL_GOLD, Color("#5F4820"))
@@ -306,8 +306,8 @@ func _draw() -> void:
 	M.draw_hairline(self, rx, y2 - 6.0, rw)
 	var f_pts := int(vrec.get("friendship", 25))
 	var tier := IsleVillagersScript.get_friendship_tier(f_pts) if not is_camper_sel else 0
-	var tier_lbl := IsleVillagersScript.get_friendship_label(f_pts) if not is_camper_sel else "初逢访客"
-	M.draw_text(self, f, Vector2(rx, y2 + 12.0), "伙伴情谊 · %s" % tier_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	var tier_lbl := IsleVillagersScript.get_friendship_label(f_pts) if not is_camper_sel else "访客"
+	M.draw_text(self, f, Vector2(rx, y2 + 12.0), tier_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 	var hx := rx
 	var hy := y2 + 18.0
 	for hi in range(6):
@@ -316,7 +316,7 @@ func _draw() -> void:
 		if hic != null:
 			draw_texture(hic, Vector2(hx + float(hi) * 16.0, hy))
 	if bool(vrec.get("photo_given", false)):
-		M.draw_badge_pill(self, Rect2(hx + 100.0, hy - 4.0, 96.0, 20.0), "star", "相框纪念", Color("#FAF0CE"), M.COL_GOLD, Color("#5F4820"))
+		M.draw_badge_pill(self, Rect2(hx + 100.0, hy - 4.0, 68.0, 20.0), "star", "相框", Color("#FAF0CE"), M.COL_GOLD, Color("#5F4820"))
 
 	var cur_dk := clock.get_current_day_key() if clock != null else 0
 	var talked := (int(vrec.get("last_talk_day", -99)) == cur_dk)
@@ -362,7 +362,7 @@ func _draw() -> void:
 
 	# Section 4: Footer Actions (Visit House neutral + single Coral CTA!)
 	if is_camper_sel:
-		M.draw_icon_keycap(self, _cta_rect, "tent", "邀请移居本岛" if not _is_compact else "邀请移居", "coral")
+		M.draw_icon_keycap(self, _cta_rect, "tent", "邀请移居", "coral")
 	else:
-		M.draw_icon_keycap(self, _visit_rect, "home", "登门拜访" if not _is_compact else "拜访", "normal")
-		M.draw_icon_keycap(self, _cta_rect, "gift", "赠送心意" if not _is_compact else "赠礼", "coral")
+		M.draw_icon_keycap(self, _visit_rect, "home", "拜访", "normal")
+		M.draw_icon_keycap(self, _cta_rect, "gift", "赠礼", "coral")

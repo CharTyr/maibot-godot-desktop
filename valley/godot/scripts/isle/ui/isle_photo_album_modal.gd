@@ -384,7 +384,7 @@ func _compute_layout() -> void:
 	var lb_gap := 8.0 if is_c else 10.0
 	var w_nav := 34.0 if is_c else 42.0
 	var w_del := 76.0 if is_c else 88.0
-	var w_back := 96.0 if is_c else 108.0
+	var w_back := 76.0 if is_c else 88.0
 	var tot_lb_w := w_nav * 2.0 + w_del + w_back + lb_gap * 3.0
 	var lx := roundf(_cork_rect.position.x + (_cork_rect.size.x - tot_lb_w) * 0.5)
 	_lb_prev_rect = Rect2(lx, lb_btn_y, w_nav, lb_btn_h); lx += w_nav + lb_gap
@@ -587,15 +587,18 @@ func _draw() -> void:
 
 	# Empty State
 	if _photos.is_empty():
-		var ew := 240.0 if is_c else 300.0
-		var eh := 124.0 if is_c else 156.0
+		var ew := 180.0 if is_c else 220.0
+		var eh := 92.0 if is_c else 112.0
 		var er := Rect2(roundf(_cork_rect.position.x + (_cork_rect.size.x - ew) * 0.5), roundf(_cork_rect.position.y + (_cork_rect.size.y - eh) * 0.5), ew, eh)
 		M.draw_cozy_card(self, er, Color("#FAF5E8", 0.92), Color("#A4845E"), Color("#9C7850", 0.35), 4.0)
+		var fsz_e := 12 if is_c else 15
+		var blk_h := 24.0 + (10.0 if is_c else 12.0) + 18.0
+		var ic_y := roundf(er.position.y + (eh - blk_h) * 0.5)
 		var ic_c := M.get_duotone_icon("camera", 24, false)
 		if ic_c != null:
-			draw_texture(ic_c, Vector2(roundf(er.position.x + (ew - 24.0) * 0.5), roundf(er.position.y + (24.0 if is_c else 36.0))))
-		M.draw_text(self, f, Vector2(er.position.x + 12.0, roundf(er.position.y + (72.0 if is_c else 92.0))), "暂无海岛留影", HORIZONTAL_ALIGNMENT_CENTER, ew - 24.0, 12 if is_c else 15, M.COL_INK_DEEP)
-		M.draw_text(self, f, Vector2(er.position.x + 12.0, roundf(er.position.y + (98.0 if is_c else 120.0))), "打开相机按下快门即可珍藏", HORIZONTAL_ALIGNMENT_CENTER, ew - 24.0, 12, M.COL_SCREEN_DIM)
+			draw_texture(ic_c, Vector2(roundf(er.position.x + (ew - 24.0) * 0.5), ic_y))
+		var lbl_y := M.text_baseline_y(ic_y + 24.0 + (10.0 if is_c else 12.0), 18.0, fsz_e)
+		M.draw_text(self, f, Vector2(er.position.x + 12.0, lbl_y), "暂无留影", HORIZONTAL_ALIGNMENT_CENTER, ew - 24.0, fsz_e, M.COL_INK_DEEP)
 		return
 
 	# Full-Frame Polaroid Lightbox View
@@ -619,7 +622,7 @@ func _draw() -> void:
 
 		M.draw_icon_keycap(self, _lb_prev_rect, "chevron_left", "", "normal" if _selected_idx > 0 else "locked", _pressed_tag == "lb_prev", _hover_tag == "lb_prev")
 		M.draw_icon_keycap(self, _lb_del_rect, "trash", "删除", "danger", _pressed_tag == "lb_del", _hover_tag == "lb_del")
-		M.draw_icon_keycap(self, _lb_back_rect, "undo", "返回相册", "normal", _pressed_tag == "lb_back", _hover_tag == "lb_back")
+		M.draw_icon_keycap(self, _lb_back_rect, "undo", "返回", "normal", _pressed_tag == "lb_back", _hover_tag == "lb_back")
 		M.draw_icon_keycap(self, _lb_next_rect, "chevron_right", "", "normal" if _selected_idx + 1 < _photos.size() else "locked", _pressed_tag == "lb_next", _hover_tag == "lb_next")
 		return
 

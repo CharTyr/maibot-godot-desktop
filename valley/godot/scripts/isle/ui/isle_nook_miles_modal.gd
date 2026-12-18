@@ -48,7 +48,7 @@ func _ready() -> void:
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
-	_claim_all_btn = MBtn.new("nook_stamp", "一键领取全部可领里数", "coral", Vector2(96, 32), false, "全部领取")
+	_claim_all_btn = MBtn.new("nook_stamp", "全部领取", "coral", Vector2(96, 32), false, "全部领取")
 	_claim_all_btn.visible = false
 	_claim_all_btn.pressed.connect(func() -> void:
 		ValleyPocketUiTheme.play_sfx("success", self)
@@ -100,7 +100,7 @@ func _compute_layout() -> void:
 	_panel_rect = Rect2(px, py, pw, ph)
 
 	var pad := 10.0 if _is_compact else 16.0
-	var top_h := 38.0 if _is_compact else 54.0
+	var top_h := 40.0 if _is_compact else 54.0
 	var has_claimable := nook_miles != null and nook_miles.count_claimable_total() > 0
 	_claim_all_btn.visible = has_claimable
 	if _is_compact:
@@ -124,7 +124,7 @@ func _compute_layout() -> void:
 	var ch := 78.0 if _is_compact else 104.0
 	var total_w := 5.0 * cw + 4.0 * gap
 	var x0 := roundf(px + (pw - total_w) * 0.5)
-	var y0 := roundf(py + top_h + 6.0)
+	var y0 := roundf(py + top_h + (5.0 if _is_compact else 8.0))
 	for i in range(5):
 		_plus_rects.append(Rect2(x0 + float(i) * (cw + gap), y0, cw, ch))
 
@@ -244,7 +244,7 @@ func _draw() -> void:
 			var prog := nook_miles.get_plus_card_progress(i) if nook_miles != null else 0
 			var tgt := int(cd.get("target", 1))
 			var rew := int(cd.get("reward", 100)) * mult
-			var sub_s := ("领取 +%d" % rew if _is_compact else "点此领 +%d" % rew) if ready else ("%d/%d +%d" % [mini(prog, tgt), tgt, rew] if _is_compact else "%d/%d · +%d" % [mini(prog, tgt), tgt, rew])
+			var sub_s := ("+%d" % rew) if ready else ("%d/%d +%d" % [mini(prog, tgt), tgt, rew] if _is_compact else "%d/%d · +%d" % [mini(prog, tgt), tgt, rew])
 			var sw := f.get_string_size(sub_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 			M.draw_text(self, f, Vector2(roundf(face.position.x + maxf(4.0, (face.size.x - sw) * 0.5)), roundf(face.end.y - (7.0 if _is_compact else 10.0))), sub_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if ready else M.COL_SCREEN_DIM)
 

@@ -292,7 +292,7 @@ func _init() -> void:
 	_btn_restore = _key(top, "", "还原", 66, _restore)
 	_btn_rand = _key(top, "dice", "随机", 82, _randomize)
 	_btn_close = _key(top, "close", "", 34, canceled.emit)
-	_btn_close.tooltip_text = "取消"
+	_btn_close.tooltip_text = ""
 	var body := _row(column, 20)
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_body_row = body
@@ -340,10 +340,10 @@ func _init() -> void:
 			_build_ink_tools(rows)
 		if i == 2:
 			var actions := _row(rows, 8)
-			_btn_undress = _key(actions, "hanger", "换回打底装 · 摘下配饰", 196, _unequip_all)
+			_btn_undress = _key(actions, "hanger", "还原穿搭", 196, _unequip_all)
 			_btn_undress.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 			_btn_body_code = _key(actions, "copy", "复制本体码", 134, _copy_code.bind(true))
-			_btn_body_code.tooltip_text = "仅复制角色本体，导入时保留当前穿搭"
+			_btn_body_code.tooltip_text = ""
 	_palette_panel = UI.PocketLcdPanel.new(false, 10, 18, 18)
 	_palette_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	_palette_panel.clip_contents = true
@@ -406,14 +406,14 @@ func _build_preview(parent: Control) -> void:
 	var controls := _row(left, 8)
 	_preview_ctrl_row = controls
 	_btn_turn_l = _key(controls, "chevron_left", "", 36, _turn.bind(-1))
-	_btn_turn_l.tooltip_text = "向左转"
+	_btn_turn_l.tooltip_text = ""
 	angle = UI.make_label("正面", UI.COL_LIGHT_TEXT, 12)
 	angle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	angle.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	angle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	controls.add_child(angle)
 	_btn_turn_r = _key(controls, "chevron_right", "", 36, _turn.bind(1))
-	_btn_turn_r.tooltip_text = "向右转"
+	_btn_turn_r.tooltip_text = ""
 	walk = _key(controls, "", "走走", 82, _walk)
 	sit = _key(controls, "seat", "坐下", 88, _sit)
 	for button in controls.get_children():
@@ -681,7 +681,7 @@ func _copy_code(body_only: bool = false) -> void:
 	dismiss_picker()
 	var code := Ink.to_code(Wardrobe.share(recipe, body_only))
 	DisplayServer.clipboard_set(code)
-	message.text = "本体码已复制" if body_only else "造型码已复制"
+	message.text = "已复制"
 
 
 func _paste_code() -> void:
@@ -693,11 +693,11 @@ func _import_code(text: String) -> void:
 	var imported: Variant = Ink.decode(text.strip_edges())
 	var next := Maker.read_spec(imported) if imported is Dictionary else {}
 	if next.is_empty():
-		message.text = "剪贴板里没有有效的造型码"
+		message.text = "造型码无效"
 		return
 	var body_only: bool = not imported.has("wardrobe")
 	_set_recipe(Wardrobe.try_on(recipe, next, body_only))
-	message.text = "已导入本体，保留穿搭" if body_only else "已导入造型"
+	message.text = "已导入"
 
 
 func _draw_field_color(key: Button, field: String, i: int) -> void:
@@ -752,7 +752,7 @@ func _build_footer(parent: Control) -> void:
 	name_input.max_length = 10
 	name_input.custom_minimum_size = Vector2(252, 36)
 	name_input.size_flags_vertical = Control.SIZE_SHRINK_CENTER
-	name_input.placeholder_text = "输入称呼"
+	name_input.placeholder_text = "名字"
 	var sb_nm := StyleBoxFlat.new()
 	sb_nm.bg_color = UI.COL_LIGHT_LCD
 	sb_nm.border_color = Color("#B8AC96")
@@ -1056,23 +1056,23 @@ func _build_ink_tools(rows: VBoxContainer) -> void:
 	header.add_child(_pose_label)
 	_lock_shape = _key(header, "", "锁定轮廓", 98, _toggle_shape)
 	_lock_shape.set_active_mint(_shape_locked)
-	_lock_shape.tooltip_text = "只在当前部位内上色，橡皮只清除笔迹。关闭后可修改轮廓。"
+	_lock_shape.tooltip_text = ""
 	var grid := _key(header, "", "网格", 72, _toggle_grid)
 	grid.set_active_mint(true)
 	grid.pressed.connect(func() -> void: grid.set_active_mint(_check_grid))
 	var mirror := _key(header, "mirror", "对称", 82, _toggle_mirror)
 	mirror.pressed.connect(func() -> void: mirror.set_active_mint(_mirror))
 	var tools := _row(rows, 6)
-	for item in ["画笔", "取色", "橡皮", "还原笔", "整层换色"]:
+	for item in ["画笔", "取色", "橡皮", "还原笔", "换色"]:
 		var tool := _key(tools, "", item, 64, _select_tool.bind(_tools.size()))
-		tool.tooltip_text = ["绘制像素", "从角色取色", "锁定时清除笔迹，解锁后可擦掉原画", "恢复当前造型的原画", "在所选图层的所有朝向替换同色像素"][_tools.size()]
+		tool.tooltip_text = ""
 		tool.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 		_tools.append(tool)
 	_select_tool(0)
 	var paints := _row(rows, 6)
 	_brush = _make_picker(paints, "brush")
 	_set_picker_sample(_brush, _brush_color)
-	_brush.tooltip_text = "自定义画笔颜色"
+	_brush.tooltip_text = ""
 	for color in [UI.COL_INK, Color("#fff5db"), UI.COL_CORAL, Color("#ffd080"), Color("#cc6075"), Color("#5f927b"), Color("#59789f"), Color("#826599")]:
 		var swatch := Button.new()
 		swatch.custom_minimum_size = Vector2(30, 32)
@@ -1088,12 +1088,13 @@ func _build_ink_tools(rows: VBoxContainer) -> void:
 		var text: String = "本体" if slot.is_empty() else FIELDS[slot]
 		var button := _key(targets, "", text, 56, _select_layer.bind(slot))
 		button.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		button.tooltip_text = "画在" + text + "上"
+		button.tooltip_text = ""
 		_ink_tabs[slot] = button
 	var space := Control.new()
 	space.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rows.add_child(space)
 	_ink_status = UI.make_label("", UI.COL_LIGHT_DIM, 12)
+	_ink_status.visible = false
 	rows.add_child(_ink_status)
 	var views := _row(rows, 4)
 	for i in Maker.POSES.size():
@@ -1115,9 +1116,11 @@ func _build_ink_tools(rows: VBoxContainer) -> void:
 	gap.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rows.add_child(gap)
 	var actions := _row(rows, 10)
-	_copy_pose = _key(actions, "copy", "同步到坐姿", 142, _sync_layer)
+	_copy_pose = _key(actions, "copy", "同步坐姿", 142, _sync_layer)
+	_copy_pose.tooltip_text = ""
 	_copy_pose.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_clear = _key(actions, "", "清空本面笔迹", 142, _clear_ink)
+	_clear = _key(actions, "", "清空", 142, _clear_ink)
+	_clear.tooltip_text = ""
 	_clear.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 
 
@@ -1154,22 +1157,14 @@ func _refresh_views() -> void:
 	var pixels: Dictionary = data.get("pixels", {})
 	var current: Dictionary = pixels.get(Maker.POSES[pose], {})
 	var dots := current.size()
-	var hidden := 0
-	var targets: Dictionary = data.get("targets", {}).get(Maker.POSES[pose], {})
-	for key in current:
-		var p := Vector2i(int(key) % Ink.SIZE.x, int(key) / Ink.SIZE.x)
-		if _ink_layer.cover.get_pixelv(p).a > 0 or (targets.has(key) and _ink_layer.target(p) != targets[key]):
-			hidden += 1
-	_pose_label.text = angle_for_pose() + " · " + str(dots) + " 像素"
-	if hidden:
-		_pose_label.text += " · 隐藏 %d" % hidden
-	var layer_name: String = "本体" if _ink_slot.is_empty() else Maker.OPTIONS[_ink_slot][recipe[_ink_slot]]
-	_ink_status.text = "%s    各面手绘  %d / 7     整层换色  %d" % [layer_name, pixels.size(), data.get("swaps", {}).size()]
+	_pose_label.text = angle_for_pose()
+	_ink_status.text = ""
+	_ink_status.visible = false
 	_clear.disabled = dots == 0
-	_clear.tooltip_text = "清除当前图层在这一面的全部笔迹，包括隐藏的笔迹"
+	_clear.tooltip_text = ""
 	_copy_pose.disabled = pose == 3 or dots == 0
-	_copy_pose.tooltip_text = "保留目标面已有的笔迹，跳过不匹配的部位"
-	_copy_pose.display_label = "同步到坐姿" if pose == 0 else ("同步到正面" if pose == 6 else "镜像到另一侧")
+	_copy_pose.tooltip_text = ""
+	_copy_pose.display_label = "同步坐姿" if pose == 0 else ("同步正面" if pose == 6 else "镜像同步")
 	_copy_pose.queue_redraw()
 	for i in _views.size():
 		var view := _views[i]
@@ -1184,7 +1179,7 @@ func _toggle_shape() -> void:
 	_finish_stroke()
 	_shape_locked = not _shape_locked
 	_lock_shape.set_active_mint(_shape_locked)
-	message.text = "笔迹跟随部位" if _shape_locked else "可修改轮廓和原画"
+	message.text = ""
 
 
 func _toggle_grid() -> void:
@@ -1260,14 +1255,13 @@ func _paint_input(event: InputEvent) -> void:
 			return
 		if _tool == 4:
 			if not _ink_layer.visible_at(pos):
-				message.text = "请点选当前图层的颜色"
 				return
 			var data := _ink_data(recipe)
 			var next := Ink.swap_color(data, _ink_layer.painted.get_pixelv(pos), _brush_color)
 			if next == data:
 				return
 			if next.is_empty():
-				message.text = "已用满整层换色"
+				message.text = "换色已满"
 			elif _ink_slot.is_empty():
 				_set_recipe(next)
 			else:
@@ -1317,10 +1311,9 @@ func _point(p: Vector2i) -> bool:
 	var existing: Dictionary = data.get("pixels", {}).get(slot, {})
 	var base := _ink_layer.target(p)
 	if _ink_layer.cover.get_pixelv(p).a > 0:
-		message.text = "这里被其他图层遮住了"
+		message.text = "已被遮挡"
 		return false
 	if _shape_locked and data.get("targets", {}).get(slot, {}).get(key, base) != base:
-		message.text = "这里有已隐藏的笔迹"
 		return false
 	var restore := _tool == 3 or (_tool == 2 and (_shape_locked or base.is_empty()))
 	if restore:
@@ -1329,10 +1322,8 @@ func _point(p: Vector2i) -> bool:
 		Ink.set_point(data, slot, key, "", "")
 		return true
 	if p.y >= Ink.BOOT_ROW and (_tool == 2 or base.is_empty()):
-		message.text = "脚部轮廓已保留"
 		return false
 	if _shape_locked and base.is_empty():
-		message.text = "请在当前图层的轮廓内上色"
 		return false
 	var value := Ink.ERASE if _tool == 2 else _brush_color.to_html(false)
 	var target := base if _shape_locked else ""
@@ -1409,7 +1400,4 @@ func _sync_layer() -> void:
 		applied_count += 1
 	if applied_count:
 		_set_recipe(next)
-	var label: String = "坐姿" if target == 6 else ANGLES[target]
-	message.text = "%s已同步 %d 点" % [label, applied_count]
-	if skipped:
-		message.text += "，跳过 %d 点" % skipped
+		message.text = "已同步"

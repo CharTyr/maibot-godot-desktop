@@ -22,12 +22,13 @@ var thumb_baker: Variant = null
 
 var is_open: bool = false
 var _selected_slots: Dictionary = {} # pocket_slot_idx -> true
-var _status_blurb: String = "呼呼～化石鉴定或藏品捐赠都可以交给我。"
+var _status_blurb: String = ""
 var _is_compact: bool = false
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
+var _strip_rect: Rect2 = Rect2()
 var _assess_rect: Rect2 = Rect2()
 var _donate_rect: Rect2 = Rect2()
 var _item_cards: Array[Dictionary] = [] # [{rect, slot_idx, item_id}]
@@ -49,10 +50,7 @@ func setup(p_db: IsleContentDBScript, p_pockets: IslePocketsScript, p_museum: Is
 func open_modal(custom_blurb: String = "") -> void:
 	is_open = true
 	visible = true
-	if not custom_blurb.is_empty():
-		_status_blurb = custom_blurb
-	else:
-		_status_blurb = "呼呼～请交给我鉴定化石或捐赠新藏品吧。"
+	_status_blurb = custom_blurb
 	_kstate.reset(self)
 	_auto_select_donatables()
 	_compute_layout()
@@ -133,7 +131,12 @@ func _compute_layout() -> void:
 	_assess_rect = Rect2(px + pad, foot_y, btn_w, foot_h)
 	_donate_rect = Rect2(px + pad + btn_w + 12.0, foot_y, btn_w, foot_h)
 
-	var grid_y := py + pad + hdr_h + (54.0 if _is_compact else 72.0)
+	var strip_y := py + pad + (28.0 if _is_compact else 34.0)
+	var has_blurb := not _status_blurb.is_empty()
+	var strip_h := ((44.0 if _is_compact else 56.0) if has_blurb else (26.0 if _is_compact else 34.0))
+	_strip_rect = Rect2(px + pad, strip_y, pw - pad * 2.0, strip_h)
+
+	var grid_y := _strip_rect.end.y + 8.0
 	var grid_h := foot_y - grid_y - 8.0
 	_item_cards.clear()
 	var list := _donatable_slots()
@@ -242,18 +245,21 @@ func _draw() -> void:
 
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
-	# Curator Blurb & Upgrade Meter LCD Strip
-	var strip_y := py + pad + (28.0 if _is_compact else 34.0)
-	var strip_h := 44.0 if _is_compact else 58.0
-	var strip_r := Rect2(px + pad, strip_y, pw - pad * 2.0, strip_h)
+	# Upgrade Meter LCD Strip (single clean row; expands only for action result blurb)
+	var strip_r := _strip_rect
 	M.draw_lcd_screen(self, strip_r, false, true)
-	M.draw_text(self, f, Vector2(strip_r.position.x + 8.0, strip_r.position.y + 16.0), M.fit_text_px(_status_blurb, strip_r.size.x - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 	var prog := clampf(float(tot) / float(IsleMuseumScript.HALL_UPGRADE_TARGET), 0.0, 1.0)
-	var meter_lbl := "主馆进度 %d/%d" % [mini(tot, IsleMuseumScript.HALL_UPGRADE_TARGET), IsleMuseumScript.HALL_UPGRADE_TARGET]
+	var meter_lbl := "主馆 %d/%d" % [mini(tot, IsleMuseumScript.HALL_UPGRADE_TARGET), IsleMuseumScript.HALL_UPGRADE_TARGET]
 	if tot >= IsleMuseumScript.HALL_UPGRADE_TARGET:
-		meter_lbl = "馆藏已满 15 件 · 主馆就绪"
-	M.draw_text(self, f, Vector2(strip_r.position.x + 8.0, strip_r.end.y - 9.0), M.fit_text_px(meter_lbl, strip_r.size.x * 0.56, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
-	M.draw_segmented_meter(self, Rect2(strip_r.end.x - (140.0 if _is_compact else 210.0), strip_r.end.y - 18.0, 132.0 if _is_compact else 200.0, 11.0), prog, 10)
+		meter_lbl = "主馆就绪"
+	var meter_w := 132.0 if _is_compact else 200.0
+	if not _status_blurb.is_empty():
+		M.draw_text(self, f, Vector2(strip_r.position.x + 8.0, strip_r.position.y + 16.0), M.fit_text_px(_status_blurb, strip_r.size.x - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		M.draw_text(self, f, Vector2(strip_r.position.x + 8.0, strip_r.end.y - 9.0), M.fit_text_px(meter_lbl, strip_r.size.x * 0.56, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		M.draw_segmented_meter(self, Rect2(strip_r.end.x - meter_w - 8.0, strip_r.end.y - 18.0, meter_w, 11.0), prog, 10)
+	else:
+		M.draw_text(self, f, Vector2(strip_r.position.x + 8.0, M.text_baseline_y(strip_r.position.y, strip_r.size.y, 12)), M.fit_text_px(meter_lbl, strip_r.size.x - meter_w - 24.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		M.draw_segmented_meter(self, Rect2(strip_r.end.x - meter_w - 8.0, roundf(strip_r.position.y + (strip_r.size.y - 11.0) * 0.5), meter_w, 11.0), prog, 10)
 
 	# Donatable Grid LCD
 	var grid_y := strip_r.end.y + 8.0
@@ -261,7 +267,7 @@ func _draw() -> void:
 	M.draw_lcd_screen(self, grid_r, false, true)
 
 	if _item_cards.is_empty():
-		M.draw_text(self, f, Vector2(grid_r.position.x + 12.0, roundf(grid_r.position.y + grid_r.size.y * 0.52)), "暂无可捐赠藏品", HORIZONTAL_ALIGNMENT_CENTER, grid_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(grid_r.position.x + 12.0, M.text_baseline_y(grid_r.position.y, grid_r.size.y, 12)), "暂无藏品", HORIZONTAL_ALIGNMENT_CENTER, grid_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 	else:
 		for ci in range(_item_cards.size()):
 			var cd := _item_cards[ci]
@@ -281,12 +287,12 @@ func _draw() -> void:
 
 	# Bottom buttons: Icon-led Mint Assess + Single Coral Batch Donate CTA
 	var un_n := _unassessed_count()
-	var a_lbl := ("鉴定化石 (%d)" % un_n) if un_n > 0 else "无未鉴定化石"
+	var a_lbl := ("鉴定 (%d)" % un_n) if un_n > 0 else "无化石"
 	M.draw_icon_keycap(self, _assess_rect, "sparkle", a_lbl, "mint" if un_n > 0 else "locked", un_n > 0 and _kstate.is_pressed("assess"), un_n > 0 and _kstate.is_hovered("assess"))
 
 	var sel_n := 0
 	for k in _selected_slots.keys():
 		if bool(_selected_slots[k]):
 			sel_n += 1
-	var d_lbl := ("捐赠 (%d 件)" % sel_n) if sel_n > 0 else "请勾选藏品"
+	var d_lbl := ("捐赠 (%d)" % sel_n) if sel_n > 0 else "捐赠"
 	M.draw_icon_keycap(self, _donate_rect, "owl", d_lbl, "coral" if sel_n > 0 else "locked", sel_n > 0 and _kstate.is_pressed("donate"), sel_n > 0 and _kstate.is_hovered("donate"))

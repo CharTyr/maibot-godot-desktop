@@ -435,10 +435,10 @@ func _draw() -> void:
 
 	var hdr_fsz := 12 if _is_compact else 16
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
-	var title := ("厨房灶台 · 料理烹饪" if station_mode == "stove" else ("DIY 手作与改造" if at_workbench else "DIY 配方册"))
+	var title := "料理" if station_mode == "stove" else ("手作工坊" if at_workbench else "配方")
 	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
 	var cnt_s := "%d/%d" % [diy.learned_recipes.size(), db.recipes.size()]
-	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 30.0, 58.0, 92.0)
+	var cnt_w := clampf(M.measure_text_px(cnt_s, 12) + 40.0, 66.0, 108.0)
 	var cnt_right := (_filter_rect.position.x if _cat_filter != "customize" else _close_rect.position.x) - 8.0
 	M.draw_badge_pill(self, Rect2(cnt_right - cnt_w, py + pad + 1.0, cnt_w, _close_rect.size.y - 2.0), "diy_card", cnt_s)
 
@@ -499,7 +499,7 @@ func _draw() -> void:
 	_pag_rects = M.draw_pagination_bar(self, pag_r, _page, total_p, _is_compact, _kstate)
 
 	if _selected_recipe_id.is_empty():
-		M.draw_text(self, f, Vector2(right_r.position.x + 8.0, right_r.position.y + 40.0), "暂无符合条件的配方", HORIZONTAL_ALIGNMENT_CENTER, right_r.size.x - 16.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(right_r.position.x + 8.0, right_r.position.y + 40.0), "暂无配方", HORIZONTAL_ALIGNMENT_CENTER, right_r.size.x - 16.0, 12, M.COL_SCREEN_DIM)
 		return
 
 	var srec := db.get_recipe(_selected_recipe_id)
@@ -520,7 +520,7 @@ func _draw() -> void:
 	var ix0 := rx + pbox + 12.0
 	var tw_info := rx + rw - ix0
 	M.draw_text(self, f, Vector2(ix0, ry + (15.0 if _is_compact else 20.0)), M.fit_text_px(db.get_item_name(sout), tw_info, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
-	M.draw_badge_pill(self, Rect2(ix0, ry + (22.0 if _is_compact else 30.0), minf(tw_info, 92.0), 20.0), "cube_plus", "产出 ×%d" % (out_qty * _batch_qty), Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+	M.draw_badge_pill(self, Rect2(ix0, ry + (22.0 if _is_compact else 30.0), minf(tw_info, 92.0), 20.0), "cube_plus", "×%d" % (out_qty * _batch_qty), Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 	var ed_pts := db.get_edible_stamina(sout)
 	if ed_pts > 0 and String(srec.get("workbench_kind", "craft")) == "cooking":
 		if _is_compact:
@@ -531,12 +531,12 @@ func _draw() -> void:
 	else:
 		var sp_v := db.get_sell_price(sout)
 		if sp_v > 0 and not _is_compact:
-			M.draw_badge_pill(self, Rect2(ix0, ry + 54.0, minf(tw_info, 112.0), 20.0), "coin", "%d 铃钱" % sp_v)
+			M.draw_badge_pill(self, Rect2(ix0, ry + 54.0, minf(tw_info, 112.0), 20.0), "coin", "%d G" % sp_v)
 
 	var hl_y := ry + pbox + (10.0 if _is_compact else 14.0)
 	M.draw_hairline(self, rx, hl_y, rw)
 	var iy := hl_y + (18.0 if _is_compact else 22.0)
-	M.draw_text(self, f, Vector2(rx, iy), "所需材料", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx, iy), "材料", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	iy += 10.0
 	var ingr := srec.get("ingredients", {}) as Dictionary
 	var row_h := 24.0 if _is_compact else 34.0
@@ -564,20 +564,20 @@ func _draw() -> void:
 	if _craft_anim_t >= 0.0:
 		var frac := clampf(_craft_anim_t / 0.55, 0.0, 1.0)
 		M.draw_segmented_meter(self, _craft_btn_rect, frac, 10)
-		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "慢火烹调中..." if is_cook_rec else "敲打制作中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "烹饪中..." if is_cook_rec else "制作中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
 	else:
 		var cur_st2 := "cooking" if station_mode == "stove" else "craft"
 		var chk := diy.can_craft_on(_selected_recipe_id, pockets, cur_st2, _batch_qty)
 		var can_now := at_workbench and bool(chk.get("ok", false))
-		var blbl := ("烹饪" if _is_compact else "开始烹饪") if is_cook_rec else ("制作" if _is_compact else "开始制作")
+		var blbl := "烹饪" if is_cook_rec else "制作"
 		if not at_workbench:
 			blbl = "需在灶台" if is_cook_rec else "需在工作台"
 		elif not can_now:
 			var rsn := String(chk.get("reason", ""))
 			if rsn == "wrong_station":
-				blbl = "需在灶台烹饪" if is_cook_rec else "需在工作台制作"
+				blbl = "需在灶台" if is_cook_rec else "需在工作台"
 			elif rsn == "cooking_locked":
-				blbl = "需兑换料理配方"
+				blbl = "未解锁"
 			elif rsn == "pocket_full":
 				blbl = "口袋已满"
 			else:
@@ -588,7 +588,7 @@ func _draw() -> void:
 func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, per_page: int) -> void:
 	var clist := _customizable_pocket_slots()
 	if _card_rects.is_empty():
-		M.draw_text(self, f, Vector2(left_r.position.x + 12.0, left_r.position.y + left_r.size.y * 0.45), "口袋中没有可改色家具或标准工具", HORIZONTAL_ALIGNMENT_CENTER, left_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(left_r.position.x + 12.0, left_r.position.y + left_r.size.y * 0.45), "暂无可改色物品", HORIZONTAL_ALIGNMENT_CENTER, left_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
 	for ci in range(_card_rects.size()):
 		var cd := _card_rects[ci]
 		var cr := cd["rect"] as Rect2
@@ -608,7 +608,6 @@ func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, 
 	_pag_rects = M.draw_pagination_bar(self, pag_r, _page, maxi(1, int(ceil(float(clist.size()) / float(per_page)))), _is_compact, _kstate)
 
 	if _selected_cust_slot < 0 or pockets.get_slot(_selected_cust_slot).is_empty():
-		M.draw_text(self, f, Vector2(right_r.position.x + 10.0, right_r.position.y + 44.0), "请在左侧选择要刷漆改色的物品", HORIZONTAL_ALIGNMENT_CENTER, right_r.size.x - 20.0, 12, M.COL_SCREEN_DIM)
 		return
 
 	var sd := pockets.get_slot(_selected_cust_slot)
@@ -632,7 +631,7 @@ func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, 
 
 	var hl_y := ry + pbox + (10.0 if _is_compact else 14.0)
 	M.draw_hairline(self, rx, hl_y, rw)
-	M.draw_text(self, f, Vector2(rx, hl_y + (18.0 if _is_compact else 22.0)), "涂装方案", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx, hl_y + (18.0 if _is_compact else 22.0)), "配色", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 	for swi in range(_swatch_rects.size()):
 		var sw := _swatch_rects[swi]
 		var r := sw["rect"] as Rect2
@@ -643,10 +642,12 @@ func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, 
 		var sf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(swk), _kstate.is_hovered(swk))
 		var c1 := Color(String(vd.get("c1", "#C99862")))
 		var c2 := Color(String(vd.get("c2", "#8C5D47")))
-		var half := floorf((sf.size.x - 4.0) * 0.5)
-		draw_rect(Rect2(sf.position.x + 2.0, sf.position.y + 2.0, half, sf.size.y - 4.0), c1, true)
-		draw_rect(Rect2(sf.position.x + 2.0 + half, sf.position.y + 2.0, sf.size.x - 4.0 - half, sf.size.y - 4.0), c2, true)
-		draw_rect(Rect2(sf.position.x + 2.0, sf.position.y + 2.0, sf.size.x - 4.0, sf.size.y - 4.0), M.COL_LINE, false, 1.0)
+		var sw_in := 4.0
+		var sw_r := Rect2(sf.position.x + sw_in, sf.position.y + sw_in, maxf(8.0, sf.size.x - sw_in * 2.0), maxf(8.0, sf.size.y - sw_in * 2.0))
+		var half := floorf(sw_r.size.x * 0.5)
+		draw_rect(Rect2(sw_r.position.x, sw_r.position.y, half, sw_r.size.y), c1, true)
+		draw_rect(Rect2(sw_r.position.x + half, sw_r.position.y, sw_r.size.x - half, sw_r.size.y), c2, true)
+		M._draw_round_box(self, sw_r, Color(0, 0, 0, 0), M.COL_LINE, 1, 4)
 
 	# Kit Cost Line separated cleanly by hairline above primary CTA
 	var kits := pockets.count_item("customization_kit")
@@ -657,14 +658,14 @@ func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, 
 	if ic_rl != null:
 		draw_texture(ic_rl, Vector2(rx, roundf(khl_y + 1.0 + (kit_row_h - 12.0) * 0.5)))
 	var kit_ty := M.text_baseline_y(khl_y + 1.0, kit_row_h, 12)
-	M.draw_text(self, f, Vector2(rx + 16.0, kit_ty), "改造工具组 ×1", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-	M.draw_text(self, f, Vector2(rx + rw - 72.0, kit_ty), "持有 %d" % kits, HORIZONTAL_ALIGNMENT_RIGHT, 72.0, 12, M.COL_ACCENT_TEXT if kits >= 1 else M.COL_DANGER)
+	M.draw_text(self, f, Vector2(rx + 16.0, kit_ty), "工具组 ×1", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+	M.draw_text(self, f, Vector2(rx + rw - 72.0, kit_ty), "%d" % kits, HORIZONTAL_ALIGNMENT_RIGHT, 72.0, 12, M.COL_ACCENT_TEXT if kits >= 1 else M.COL_DANGER)
 
 	if _craft_anim_t >= 0.0:
 		M.draw_segmented_meter(self, _craft_btn_rect, clampf(_craft_anim_t / 0.55, 0.0, 1.0), 10)
-		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "上色翻新中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(_craft_btn_rect.position.x, _craft_btn_rect.position.y - 4.0), "改色中...", HORIZONTAL_ALIGNMENT_CENTER, _craft_btn_rect.size.x, 12, M.COL_ACCENT_TEXT)
 	else:
 		var same_v := String(sd.get("variant", "")) == _selected_variant_id
 		var can_go := at_workbench and kits >= 1 and not _selected_variant_id.is_empty() and not same_v
-		var lbl := ("改色" if _is_compact else "刷漆改造") if can_go else ("需在工作台" if not at_workbench else ("已是此配色" if same_v else "缺少工具组"))
+		var lbl := "改色" if can_go else ("需在工作台" if not at_workbench else ("当前配色" if same_v else "缺少工具组"))
 		M.draw_icon_keycap(self, _craft_btn_rect, "roller", lbl, "coral" if can_go else "locked", can_go and _kstate.is_pressed("cta"), can_go and _kstate.is_hovered("cta"))

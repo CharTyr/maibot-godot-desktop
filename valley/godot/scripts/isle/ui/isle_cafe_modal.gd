@@ -132,10 +132,10 @@ func _get_brews() -> Array[Dictionary]:
 				out.append(b as Dictionary)
 		return out
 	return [
-		{"id": "cafe_blend_tide", "name": "潮音深烘拼配", "dine_price": 200, "takeout_price": 300, "stamina": 1, "note": "海风慢烘，焦糖与可可尾韵醇厚顺口。"},
-		{"id": "cafe_oat_latte", "name": "海盐燕麦拿铁", "dine_price": 200, "takeout_price": 300, "stamina": 1, "note": "微咸海风奶泡包裹温润燕麦奶香。"},
-		{"id": "cafe_citrus_brew", "name": "晴风蜜柑特调", "dine_price": 200, "takeout_price": 300, "stamina": 1, "note": "清爽蜜柑果酸与冷萃花香相得益彰。"},
-		{"id": "cafe_cane_mocha", "name": "蔗香琥珀摩卡", "dine_price": 200, "takeout_price": 300, "stamina": 1, "note": "古法岛蔗黑糖融化于手冲浓萃之中。"},
+		{"id": "cafe_blend_tide", "name": "潮音深烘拼配", "dine_price": 200, "takeout_price": 300, "stamina": 1},
+		{"id": "cafe_oat_latte", "name": "海盐燕麦拿铁", "dine_price": 200, "takeout_price": 300, "stamina": 1},
+		{"id": "cafe_citrus_brew", "name": "晴风蜜柑特调", "dine_price": 200, "takeout_price": 300, "stamina": 1},
+		{"id": "cafe_cane_mocha", "name": "蔗香琥珀摩卡", "dine_price": 200, "takeout_price": 300, "stamina": 1},
 	]
 
 
@@ -147,42 +147,56 @@ func _selected_brew() -> Dictionary:
 	return brews[0] if not brews.is_empty() else {}
 
 
+static func _brew_thumb_id(brew_id: String, mode: String) -> String:
+	if mode != "takeout":
+		return brew_id
+	match brew_id:
+		"cafe_oat_latte": return "cafe_takeout_oat"
+		"cafe_citrus_brew": return "cafe_takeout_citrus"
+		"cafe_cane_mocha": return "cafe_takeout_mocha"
+		_: return "cafe_takeout_tide"
+
+
 func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
 	if _is_compact:
-		var pw := 512.0; var ph := 332.0
+		var pw := minf(496.0, vs.x - 16.0); var ph := minf(312.0, vs.y - 16.0)
 		var px := roundf((vs.x - pw) * 0.5); var py := roundf((vs.y - ph) * 0.5)
 		_panel_rect = Rect2(px, py, pw, ph)
-		_close_rect = Rect2(px + pw - 36.0, py + 10.0, 26.0, 24.0)
-		_wallet_pill = Rect2(_close_rect.position.x - 108.0, py + 10.0, 102.0, 24.0)
-		_tab_dine_in = Rect2(px + 10.0, py + 40.0, 74.0, 24.0)
-		_tab_takeout = Rect2(px + 88.0, py + 40.0, 82.0, 24.0)
-		_stamp_bar_r = Rect2(px + 176.0, py + 39.0, 326.0, 26.0)
-		_left_lcd_r = Rect2(px + 10.0, py + 70.0, 264.0, 252.0)
-		_right_lcd_r = Rect2(px + 282.0, py + 70.0, 220.0, 252.0)
-		_order_btn_r = Rect2(_right_lcd_r.position.x + 10.0, _right_lcd_r.end.y - 38.0, _right_lcd_r.size.x - 20.0, 28.0)
+		_close_rect = Rect2(px + pw - 36.0, py + 9.0, 26.0, 24.0)
+		_wallet_pill = Rect2(_close_rect.position.x - 104.0, py + 10.0, 98.0, 22.0)
+		_tab_dine_in = Rect2(px + 10.0, py + 41.0, 72.0, 24.0)
+		_tab_takeout = Rect2(px + 86.0, py + 41.0, 72.0, 24.0)
+		_stamp_bar_r = Rect2(px + 164.0, py + 40.0, pw - 174.0, 26.0)
+		var lcd_y := py + 73.0
+		var lcd_h := ph - 83.0
+		var lw := floorf((pw - 28.0) * 0.56)
+		_left_lcd_r = Rect2(px + 10.0, lcd_y, lw, lcd_h)
+		_right_lcd_r = Rect2(px + 18.0 + lw, lcd_y, pw - 28.0 - lw, lcd_h)
+		_order_btn_r = Rect2(_right_lcd_r.position.x + 10.0, _right_lcd_r.end.y - 36.0, _right_lcd_r.size.x - 20.0, 28.0)
 	else:
-		var pw := minf(784.0, vs.x - 24.0); var ph := minf(504.0, vs.y - 24.0)
+		var pw := minf(636.0, vs.x - 24.0); var ph := minf(382.0, vs.y - 24.0)
 		var px := roundf((vs.x - pw) * 0.5); var py := roundf((vs.y - ph) * 0.5)
 		_panel_rect = Rect2(px, py, pw, ph)
-		_close_rect = Rect2(px + pw - 48.0, py + 16.0, 32.0, 30.0)
-		_wallet_pill = Rect2(_close_rect.position.x - 128.0, py + 17.0, 120.0, 28.0)
-		_tab_dine_in = Rect2(px + 16.0, py + 54.0, 148.0, 28.0)
-		_tab_takeout = Rect2(px + 170.0, py + 54.0, 156.0, 28.0)
-		_stamp_bar_r = Rect2(px + 338.0, py + 52.0, maxf(240.0, pw - 354.0), 32.0)
-		var lcd_h := ph - 108.0
-		var lw := floorf((pw - 46.0) * 0.58)
-		_left_lcd_r = Rect2(px + 16.0, py + 92.0, lw, lcd_h)
-		_right_lcd_r = Rect2(px + 30.0 + lw, py + 92.0, pw - 46.0 - lw, lcd_h)
-		_order_btn_r = Rect2(_right_lcd_r.position.x + 14.0, _right_lcd_r.end.y - 46.0, _right_lcd_r.size.x - 28.0, 34.0)
+		_close_rect = Rect2(px + pw - 48.0, py + 13.0, 32.0, 30.0)
+		_wallet_pill = Rect2(_close_rect.position.x - 126.0, py + 15.0, 118.0, 26.0)
+		_tab_dine_in = Rect2(px + 16.0, py + 53.0, 96.0, 28.0)
+		_tab_takeout = Rect2(px + 118.0, py + 53.0, 96.0, 28.0)
+		_stamp_bar_r = Rect2(px + 224.0, py + 51.0, maxf(236.0, pw - 240.0), 32.0)
+		var lcd_y := py + 91.0
+		var lcd_h := ph - 107.0
+		var lw := floorf((pw - 44.0) * 0.57)
+		_left_lcd_r = Rect2(px + 16.0, lcd_y, lw, lcd_h)
+		_right_lcd_r = Rect2(px + 28.0 + lw, lcd_y, pw - 44.0 - lw, lcd_h)
+		_order_btn_r = Rect2(_right_lcd_r.position.x + 14.0, _right_lcd_r.end.y - 44.0, _right_lcd_r.size.x - 28.0, 32.0)
 
 	_brew_cards.clear()
 	var brews := _get_brews()
-	var pad_l := 8.0 if _is_compact else 10.0
-	var gap := 6.0 if _is_compact else 12.0
+	var pad_l := 7.0 if _is_compact else 10.0
+	var gap := 6.0 if _is_compact else 10.0
 	var cw := floorf((_left_lcd_r.size.x - pad_l * 2.0 - gap) * 0.5)
 	var ch := floorf((_left_lcd_r.size.y - pad_l * 2.0 - gap) * 0.5)
 	for i in range(mini(4, brews.size())):
@@ -279,33 +293,39 @@ func _draw() -> void:
 	var py := _panel_rect.position.y
 	var pad := 10.0 if _is_compact else 16.0
 	var hdr_fsz := 12 if _is_compact else 16
-	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - (12.0 if _is_compact else 14.0)) * 0.5)), 8.0 if _is_compact else 10.0)
-	var title := "潮音咖啡角" if _is_compact else "潮音咖啡角 · 现萃吧台"
-	M.draw_text(self, f, Vector2(px + pad + (24.0 if _is_compact else 30.0), M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
+	var hdr_y := _close_rect.position.y
+	var hdr_h := _close_rect.size.y
+	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(hdr_y + (hdr_h - (12.0 if _is_compact else 14.0)) * 0.5)), 8.0 if _is_compact else 10.0)
+	var title := "潮音咖啡角"
+	M.draw_text(self, f, Vector2(px + pad + (24.0 if _is_compact else 30.0), M.text_baseline_y(hdr_y, hdr_h, hdr_fsz)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
 
 	var bells_v := int(wallet.get("pocket_bells")) if wallet != null else 0
-	var b_str := ("%s 铃钱" % IsleWalletScript.format_number(bells_v)) if not _is_compact else IsleWalletScript.format_number(bells_v)
+	var b_str := "%s G" % IsleWalletScript.format_number(bells_v)
 	M.draw_badge_pill(self, _wallet_pill, "coin", b_str)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# Mode toggles (pressed ONLY on live mouse-down!)
-	M.draw_icon_keycap(self, _tab_dine_in, "coffee_cup", "堂食" if _is_compact else "堂食现饮", "mint" if _mode == "dine_in" else "normal", _kstate.is_pressed("tab_dine_in"), _kstate.is_hovered("tab_dine_in"))
+	M.draw_icon_keycap(self, _tab_dine_in, "coffee_cup", "堂食", "mint" if _mode == "dine_in" else "normal", _kstate.is_pressed("tab_dine_in"), _kstate.is_hovered("tab_dine_in"))
 	var to_ok := _is_takeout_unlocked()
-	M.draw_icon_keycap(self, _tab_takeout, "coffee_to_go", "外带杯" if _is_compact else "外带随行杯", "mint" if _mode == "takeout" else ("normal" if to_ok else "locked"), to_ok and _kstate.is_pressed("tab_takeout"), to_ok and _kstate.is_hovered("tab_takeout"))
+	M.draw_icon_keycap(self, _tab_takeout, "coffee_to_go", "外带", "mint" if _mode == "takeout" else ("normal" if to_ok else "locked"), to_ok and _kstate.is_pressed("tab_takeout"), to_ok and _kstate.is_hovered("tab_takeout"))
 
-	# 7-Tier Patron Milestone Stamp Bar (flat 1px track, ZERO 3rd-layer chassis!)
-	M._draw_chamfer_rect(self, _stamp_bar_r.position.x, _stamp_bar_r.position.y, _stamp_bar_r.size.x, _stamp_bar_r.size.y, 2.0, M.COL_RULE)
-	draw_rect(Rect2(_stamp_bar_r.position + Vector2(1.0, 1.0), _stamp_bar_r.size - Vector2(2.0, 2.0)), Color("#F3EFE2"), true)
+	# 7-Tier Patron Milestone Stamp Bar (smooth rounded track & pips!)
+	M._draw_round_box(self, _stamp_bar_r, Color("#F3EFE2"), M.COL_RULE, 1, 9)
 	var p_days := int(cafe.get("patron_days")) if cafe != null else 0
 	var claimed_a: Array = cafe.get("claimed_milestones") as Array if (cafe != null and cafe.get("claimed_milestones") is Array) else []
-	var ms_lbl := ("常客 %d天" % p_days) if _is_compact else ("常客进度 %d天 (%d/7)" % [p_days, claimed_a.size()])
-	M.draw_text(self, f, Vector2(_stamp_bar_r.position.x + 8.0, M.text_baseline_y(_stamp_bar_r.position.y, _stamp_bar_r.size.y, 12)), ms_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	var tiers := IsleCafeScript.MILESTONES
+	var done_stamps := 0
+	for ti_c in range(mini(7, tiers.size())):
+		if p_days >= int(tiers[ti_c]["days"]):
+			done_stamps += 1
+	var disp_stamps := mini(7, maxi(done_stamps, claimed_a.size()))
+	var ms_lbl := "常客 %d/7" % disp_stamps
+	M.draw_text(self, f, Vector2(_stamp_bar_r.position.x + 10.0, M.text_baseline_y(_stamp_bar_r.position.y, _stamp_bar_r.size.y, 12)), ms_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
-	var st_sz := 20.0 if _is_compact else 24.0
-	var st_gap := 4.0 if _is_compact else 5.0
+	var st_sz := 18.0 if _is_compact else 22.0
+	var st_gap := 3.0 if _is_compact else 4.0
 	var st_x0 := _stamp_bar_r.end.x - 8.0 - (7.0 * st_sz + 6.0 * st_gap)
 	var st_y := _stamp_bar_r.position.y + roundf((_stamp_bar_r.size.y - st_sz) * 0.5)
-	var tiers := IsleCafeScript.MILESTONES
 	for ti in range(mini(7, tiers.size())):
 		var td := tiers[ti]
 		var done := p_days >= int(td["days"])
@@ -315,8 +335,7 @@ func _draw() -> void:
 			var u := clampf(_stamp_pop_t / IsleMotionScript.CAFE_STAMP_POP_DUR_S, 0.0, 1.0)
 			sc = lerpf(1.22, 1.0, IsleMotionScript.ease_out_gentle_back(u))
 		var sr := Rect2(st_rx + (st_sz * (1.0 - sc)) * 0.5, st_y + (st_sz * (1.0 - sc)) * 0.5, st_sz * sc, st_sz * sc)
-		draw_rect(sr, Color("#FAF0CE") if done else Color("#E6E0D0"), true)
-		draw_rect(sr, M.COL_GOLD if done else M.COL_RULE, false, 1.0)
+		M._draw_round_box(self, sr, Color("#FAF0CE") if done else Color("#E6E0D0"), M.COL_GOLD if done else M.COL_RULE, 1, 5)
 		if done:
 			var ic_c := M.get_duotone_icon("coffee_cup", 12, false)
 			if ic_c != null:
@@ -324,7 +343,7 @@ func _draw() -> void:
 		else:
 			M.draw_text(self, f, Vector2(sr.position.x, M.text_baseline_y(sr.position.y, sr.size.y, 12)), "%d" % int(td["days"]), HORIZONTAL_ALIGNMENT_CENTER, sr.size.x, 12, M.COL_SCREEN_DIM)
 
-	# Layer 2: Left Brew Menu LCD & Right Tasting Notes LCD
+	# Layer 2: Left Brew Menu LCD & Right Order Showcase LCD
 	M.draw_lcd_screen(self, _left_lcd_r, false, true)
 	M.draw_lcd_screen(self, _right_lcd_r, false, true)
 
@@ -337,64 +356,80 @@ func _draw() -> void:
 		var is_sel := (bid == _selected_brew_id)
 		var bk := "brew_%d" % bi
 		var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(bk), _kstate.is_hovered(bk))
-		var thumb_id := "cafe_takeout_coffee" if _mode == "takeout" else bid
+		var thumb_id := _brew_thumb_id(bid, _mode)
 		var th: Texture2D = thumb_baker.get_thumb(thumb_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		if th == null and thumb_baker != null and thumb_baker.has_method("get_thumb"):
-			th = thumb_baker.get_thumb("furn_bone_china_cup")
+			th = thumb_baker.get_thumb("cafe_takeout_coffee" if _mode == "takeout" else "furn_bone_china_cup")
 		var tsz := 42.0 if _is_compact else 56.0
+		var stack_h := tsz + (32.0 if _is_compact else 38.0)
+		var cy0 := roundf(cf.position.y + maxf(4.0, (cf.size.y - stack_h) * 0.5))
 		if th != null:
-			draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (6.0 if _is_compact else 18.0)), tsz, tsz), false)
+			draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), cy0, tsz, tsz), false)
 		var b_nm := M.fit_text_px(String(bd.get("name", bid)), cf.size.x - 8.0, 12)
-		M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.end.y - (20.0 if _is_compact else 30.0)), b_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_INK_DEEP)
-		M.draw_text(self, f, Vector2(cf.position.x + 4.0, cf.end.y - (5.0 if _is_compact else 10.0)), "%d 铃钱" % cost_now, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ACCENT_TEXT)
+		var nm_row_y := cy0 + tsz + (1.0 if _is_compact else 3.0)
+		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(nm_row_y, 16.0, 12)), b_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(nm_row_y + (15.0 if _is_compact else 18.0), 16.0, 12)), "%d G" % cost_now, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ACCENT_TEXT)
 
-	# Right panel: Selected brew details + Beidou tasting note + next milestone preview
+	# Right panel: Clean centered cup showcase, blend name, price + stamina pills, next reward (if <7) & CTA
 	var sel_b := _selected_brew()
 	var lpad := 10.0 if _is_compact else 14.0
 	var rx := _right_lcd_r.position.x + lpad
-	var ry := _right_lcd_r.position.y + lpad
 	var rw := _right_lcd_r.size.x - lpad * 2.0
-	var pbox := 48.0 if _is_compact else 76.0
-	M._draw_chamfer_rect(self, rx, ry, pbox, pbox, 2.0, M.COL_RULE)
-	draw_rect(Rect2(rx + 1.0, ry + 1.0, pbox - 2.0, pbox - 2.0), Color("#F3EFE2"), true)
-	var prev_id := "cafe_takeout_coffee" if _mode == "takeout" else String(sel_b.get("id", "cafe_blend_tide"))
-	var p_th: Texture2D = thumb_baker.get_thumb(prev_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-	if p_th != null:
-		draw_texture_rect(p_th, Rect2(rx + 4.0, ry + 4.0, pbox - 8.0, pbox - 8.0), false)
-
-	var ix0 := rx + pbox + 10.0
-	var tw_i := rx + rw - ix0
-	M.draw_text(self, f, Vector2(ix0, ry + (15.0 if _is_compact else 20.0)), M.fit_text_px(String(sel_b.get("name", "手冲咖啡")), tw_i, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
-	var stam_lbl := "三口体力 +3" if _mode == "takeout" else "体力 +1"
-	M.draw_badge_pill(self, Rect2(ix0, ry + (22.0 if _is_compact else 30.0), minf(tw_i, 118.0), 20.0), "apple", stam_lbl, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
-	if not _is_compact:
-		M.draw_badge_pill(self, Rect2(ix0, ry + 54.0, minf(tw_i, 118.0), 20.0), "nook_stamp", "每日首杯盖章" if _mode == "dine_in" else "随行三口畅饮")
-
-	var hl_y := ry + pbox + (8.0 if _is_compact else 14.0)
-	M.draw_hairline(self, rx, hl_y, rw)
-	var note_y := hl_y + (16.0 if _is_compact else 22.0)
-	M.draw_text(self, f, Vector2(rx, note_y), "焙豆风味手札", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-	var note_lines := M.wrap_text_px(String(sel_b.get("note", "现磨手冲，暖胃提神。")), rw, 12)
-	var max_nl := 2 if _is_compact else 3
-	for ni in range(mini(max_nl, note_lines.size())):
-		M.draw_text(self, f, Vector2(rx, note_y + 18.0 + float(ni) * 16.0), note_lines[ni], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-
 	var next_m: Dictionary = cafe.call("get_next_milestone") as Dictionary if (cafe != null and cafe.has_method("get_next_milestone")) else {}
-	var ms_y := _order_btn_r.position.y - (32.0 if _is_compact else 44.0)
-	M.draw_hairline(self, rx, ms_y - 6.0, rw)
-	var nxt_s := _status_msg if not _status_msg.is_empty() else ("常客谢礼已全部集齐" if next_m.is_empty() else ("第 %d 天礼 · %s" % [int(next_m.get("days", 3)), String(next_m.get("title", ""))]))
-	M.draw_text(self, f, Vector2(rx, ms_y + (12.0 if _is_compact else 16.0)), M.fit_text_px(nxt_s, rw, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+	var nxt_s := _status_msg if not _status_msg.is_empty() else ("" if (disp_stamps >= 7 or next_m.is_empty()) else String(next_m.get("title", "")))
+	var has_foot := not nxt_s.is_empty()
+
+	var pbox := 56.0 if _is_compact else 76.0
+	var name_fsz := 12 if _is_compact else 15
+	var name_h := 16.0 if _is_compact else 20.0
+	var pill_h := 20.0 if _is_compact else 24.0
+	var gap_1 := 6.0 if _is_compact else 10.0
+	var gap_2 := 6.0 if _is_compact else 9.0
+	var foot_blk := (26.0 if _is_compact else 34.0) if has_foot else 0.0
+	var content_h := pbox + gap_1 + name_h + gap_2 + pill_h + foot_blk
+	var avail_top := _right_lcd_r.position.y + (8.0 if _is_compact else 10.0)
+	var avail_bot := _order_btn_r.position.y - (6.0 if _is_compact else 10.0)
+	var ry := roundf(avail_top + maxf(0.0, (avail_bot - avail_top - content_h) * 0.5))
+
+	var px_box := roundf(rx + (rw - pbox) * 0.5)
+	M._draw_round_box(self, Rect2(px_box, ry, pbox, pbox), Color("#F6F1E4"), M.COL_RULE, 1, 10)
+	var prev_id := _brew_thumb_id(String(sel_b.get("id", "cafe_blend_tide")), _mode)
+	var p_th: Texture2D = thumb_baker.get_thumb(prev_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+	if p_th == null and thumb_baker != null and thumb_baker.has_method("get_thumb"):
+		p_th = thumb_baker.get_thumb("cafe_takeout_coffee" if _mode == "takeout" else "furn_bone_china_cup")
+	if p_th != null:
+		draw_texture_rect(p_th, Rect2(px_box + 5.0, ry + 5.0, pbox - 10.0, pbox - 10.0), false)
+	else:
+		var ic_p := M.get_duotone_icon("coffee_to_go" if _mode == "takeout" else "coffee_cup", 24, false)
+		if ic_p != null:
+			draw_texture(ic_p, Vector2(roundf(px_box + (pbox - 24.0) * 0.5), roundf(ry + (pbox - 24.0) * 0.5)))
+
+	var nm_y := ry + pbox + gap_1
+	M.draw_text(self, f, Vector2(rx, M.text_baseline_y(nm_y, name_h, name_fsz)), M.fit_text_px(String(sel_b.get("name", "手冲咖啡")), rw, name_fsz), HORIZONTAL_ALIGNMENT_CENTER, rw, name_fsz, M.COL_INK_DEEP)
+
+	var pills_y := nm_y + name_h + gap_2
+	var p_gap := 5.0 if _is_compact else 6.0
+	var price_lbl := "%d G" % cost_now
+	var stam_lbl := "体力 +3" if _mode == "takeout" else "体力 +1"
+	var w_price := minf(floorf((rw - p_gap) * 0.48), maxf(76.0, M.measure_text_px(price_lbl, 12) + 42.0))
+	var w_stam := minf(floorf((rw - p_gap) * 0.52), maxf(84.0, M.measure_text_px(stam_lbl, 12) + 42.0))
+	var tot_pw := w_price + p_gap + w_stam
+	var px0 := roundf(rx + (rw - tot_pw) * 0.5)
+	M.draw_badge_pill(self, Rect2(px0, pills_y, w_price, pill_h), "coin", price_lbl)
+	M.draw_badge_pill(self, Rect2(px0 + w_price + p_gap, pills_y, w_stam, pill_h), "apple", stam_lbl, Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+
+	if has_foot:
+		var hl_y := pills_y + pill_h + (5.0 if _is_compact else 7.0)
+		M.draw_hairline(self, rx, hl_y, rw)
+		var f_row_y := hl_y + (4.0 if _is_compact else 6.0)
+		M.draw_badge_pill(self, Rect2(rx, f_row_y, rw, pill_h), "nook_stamp", M.fit_text_px(nxt_s, rw - 40.0, 12), Color("#F6F1E4"), M.COL_RULE, M.COL_ACCENT_TEXT)
 
 	# Single Coral Primary CTA!
 	var can_go := _can_order_selected()
-	var cta_lbl := ""
-	if _mode == "takeout":
-		cta_lbl = ("外带 · %d" % cost_now) if _is_compact else ("打包外带杯 · %d 铃钱" % cost_now)
-	else:
-		cta_lbl = ("堂食 · %d" % cost_now) if _is_compact else ("请焙豆现萃 · %d 铃钱" % cost_now)
+	var cta_lbl := ("外带 · %d G" % cost_now) if _mode == "takeout" else ("堂食 · %d G" % cost_now)
 	if not can_go:
 		if _available_bells() < cost_now:
-			cta_lbl = "铃钱不足"
+			cta_lbl = "G 不足"
 		elif _mode == "takeout":
 			cta_lbl = "口袋已满"
 	M.draw_icon_keycap(self, _order_btn_r, "coffee_to_go" if _mode == "takeout" else "coffee_cup", cta_lbl, "coral" if can_go else "locked", can_go and _kstate.is_pressed("cta"), can_go and _kstate.is_hovered("cta"))

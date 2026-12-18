@@ -25,9 +25,9 @@ signal simulate_hha_requested()
 signal closed()
 
 const TABS: Array[Dictionary] = [
-	{"id": "storage", "label": "居家仓库", "short": "仓库", "icon": "package"},
-	{"id": "upgrade", "label": "扩建与房贷", "short": "扩建", "icon": "house_edit"},
-	{"id": "hha", "label": "家装评鉴", "short": "评鉴", "icon": "trophy"},
+	{"id": "storage", "label": "仓库", "short": "仓库", "icon": "package"},
+	{"id": "upgrade", "label": "扩建", "short": "扩建", "icon": "house_edit"},
+	{"id": "hha", "label": "评鉴", "short": "评鉴", "icon": "trophy"},
 ]
 
 const LED_IGNITE_DUR_S: float = 0.160
@@ -177,7 +177,7 @@ func _compute_layout() -> void:
 	_tab_rects.clear()
 	var tx := px + pad
 	var ty := py + pad + hdr_h + 6.0
-	var tw := 72.0 if _is_compact else 116.0
+	var tw := 72.0 if _is_compact else 88.0
 	var th := 22.0 if _is_compact else 26.0
 	for _i in range(TABS.size()):
 		_tab_rects.append(Rect2(tx, ty, tw, th))
@@ -369,7 +369,7 @@ func _draw() -> void:
 	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 4.0), 10.0)
 	M.draw_text(self, f, Vector2(px + pad + 30.0, py + pad + (16.0 if _is_compact else 19.0)), "我的家 · %s" % st_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
 	var cap_s := "%d/%d" % [home.get_storage_used_count(), home.get_storage_capacity()]
-	var cap_w := clampf(M.measure_text_px(cap_s, 12) + 32.0, 72.0, 112.0)
+	var cap_w := clampf(M.measure_text_px(cap_s, 12) + 40.0, 76.0, 124.0)
 	M.draw_badge_pill(self, Rect2(_close_rect.position.x - cap_w - 8.0, py + pad + 1.0, cap_w, _close_rect.size.y - 2.0), "package", cap_s)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
 
@@ -398,8 +398,8 @@ func _draw() -> void:
 		var rr := Rect2(px + pad + half_w + split_gap, body_y, pw - pad * 2.0 - half_w - split_gap, body_h)
 		M.draw_lcd_screen(self, lr, false, true)
 		M.draw_lcd_screen(self, rr, false, true)
-		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 17.0), "居家仓库", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 17.0), "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 17.0), "仓库", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 17.0), "口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 		for sc in _storage_cards:
 			var r := sc["rect"] as Rect2
@@ -441,16 +441,16 @@ func _draw() -> void:
 
 		var sel_desc := ""
 		if _selected_storage_idx >= 0 and _selected_storage_idx < home.storage_items.size():
-			sel_desc = "取出 · %s" % db.get_item_name(String(home.storage_items[_selected_storage_idx]["id"]))
+			sel_desc = db.get_item_name(String(home.storage_items[_selected_storage_idx]["id"]))
 		elif _selected_pocket_idx >= 0 and pockets != null and not pockets.get_slot(_selected_pocket_idx).is_empty():
-			sel_desc = "存入 · %s" % db.get_item_name(String(pockets.get_slot(_selected_pocket_idx)["id"]))
+			sel_desc = db.get_item_name(String(pockets.get_slot(_selected_pocket_idx)["id"]))
 		if not sel_desc.is_empty() and not _is_compact:
 			var mid_w := _cta_rect.position.x - _enter_3d_rect.end.x - 16.0
 			M.draw_text(self, f, Vector2(_enter_3d_rect.end.x + 8.0, _cta_rect.position.y + 21.0), M.fit_text_px(sel_desc, mid_w, 12), HORIZONTAL_ALIGNMENT_CENTER, mid_w, 12, M.COL_INK)
 
 		var can_act := _selected_storage_idx >= 0 or (_selected_pocket_idx >= 0 and home.stage > 0)
 		var b_ic := "withdraw" if _selected_storage_idx >= 0 else ("deposit" if _selected_pocket_idx >= 0 else "package")
-		var blbl := "取出到口袋" if _selected_storage_idx >= 0 else ("存入仓库" if _selected_pocket_idx >= 0 else "点选物品存取")
+		var blbl := "取出" if _selected_storage_idx >= 0 else ("存入" if _selected_pocket_idx >= 0 else "存取")
 		M.draw_icon_keycap(self, _cta_rect, b_ic, blbl, "coral" if can_act else "locked")
 
 	elif _tab == "upgrade":
@@ -473,7 +473,7 @@ func _draw() -> void:
 		var ic_h := M.get_duotone_icon("home", 12, false)
 		if ic_h != null:
 			draw_texture(ic_h, Vector2(ix, top_y))
-		M.draw_text(self, f, Vector2(ix + 16.0, top_y + 10.0), "当前 · 第 %d / 7 阶" % home.stage, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(ix + 16.0, top_y + 10.0), "%d / 7" % home.stage, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		M.draw_text(self, f, Vector2(ix, top_y + (26.0 if _is_compact else 36.0)), M.fit_text_px(st_name, left_w, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
 		M.draw_segmented_meter(self, Rect2(ix, top_y + (34.0 if _is_compact else 48.0), left_w, 8.0 if _is_compact else 11.0), float(home.stage) / 7.0, 7)
 
@@ -486,9 +486,9 @@ func _draw() -> void:
 
 		var debt_y := top_y + split_h - (24.0 if _is_compact else 28.0)
 		if home.loan_balance > 0:
-			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "coin", "待还房贷 %s" % IsleWalletScript.format_number(home.loan_balance), Color("#FDF1EA"), Color("#E6B094"), M.COL_DANGER)
+			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "coin", "房贷 %s" % IsleWalletScript.format_number(home.loan_balance), Color("#FDF1EA"), Color("#E6B094"), M.COL_DANGER)
 		else:
-			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "check", "当前无房贷", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "check", "无房贷", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 
 		# CENTER VERTICAL HAIRLINE
 		M.draw_hairline(self, mid_x, top_y, split_h, true)
@@ -506,32 +506,30 @@ func _draw() -> void:
 			var ic_sp := M.get_duotone_icon("sparkle", 12, false)
 			if ic_sp != null:
 				draw_texture(ic_sp, Vector2(bx, by0))
-			M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), "下一阶扩建蓝图", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), "下一阶", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 			M.draw_text(self, f, Vector2(bx, by0 + (26.0 if _is_compact else 36.0)), M.fit_text_px(String(next_d["name"]), bw, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
 			var r1_y := by0 + (46.0 if _is_compact else 68.0)
 			var r2_y := r1_y + (22.0 if _is_compact else 34.0)
 			var diff_sz := 12 if _is_compact else 16
-			M.draw_text(self, f, Vector2(bx, r1_y), "房间数量", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(bx, r1_y), "房间", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 			M.draw_text(self, f, Vector2(bx + bw - 120.0, r1_y), "%d → %d 间" % [home.get_unlocked_rooms().size(), next_rooms.size()], HORIZONTAL_ALIGNMENT_RIGHT, 120.0, diff_sz, M.COL_ACCENT_TEXT)
 			M.draw_hairline(self, bx, r1_y + 8.0, bw)
-			M.draw_text(self, f, Vector2(bx, r2_y), "仓库上限", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(bx, r2_y), "仓库", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 			M.draw_text(self, f, Vector2(bx + bw - 130.0, r2_y), "%d → %d 格" % [home.get_storage_capacity(), int(next_d["storage"])], HORIZONTAL_ALIGNMENT_RIGHT, 130.0, diff_sz, M.COL_ACCENT_TEXT)
 			M.draw_hairline(self, bx, r2_y + 8.0, bw)
 			var lo_y := bp_r.end.y - (10.0 if _is_compact else 16.0)
-			M.draw_text(self, f, Vector2(bx, lo_y), "免息房贷", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-			M.draw_text(self, f, Vector2(bx + bw - 150.0, lo_y), "%s 铃钱" % IsleWalletScript.format_number(int(next_d["loan"])), HORIZONTAL_ALIGNMENT_RIGHT, 150.0, diff_sz, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(bx, lo_y), "房贷", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(bx + bw - 150.0, lo_y), "%s G" % IsleWalletScript.format_number(int(next_d["loan"])), HORIZONTAL_ALIGNMENT_RIGHT, 150.0, diff_sz, M.COL_INK_DEEP)
 		else:
-			M.draw_text(self, f, Vector2(bx, by0 + 20.0), "6 室住宅已满级", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_ACCENT_TEXT)
-			M.draw_text(self, f, Vector2(bx, by0 + 48.0), "仓库上限最高 5,000 格", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			var max_fsz := 12 if _is_compact else 16
+			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(bp_r.position.y, bp_r.size.y, max_fsz)), "已满级", HORIZONTAL_ALIGNMENT_CENTER, bw, max_fsz, M.COL_ACCENT_TEXT)
 
 		# HORIZONTAL HAIRLINE w/ 28px+ guaranteed clearance above Roof Swatches!
 		M.draw_hairline(self, ix, hl_y, iw)
 		var ic_rf := M.get_duotone_icon("roof", 12, false)
 		if ic_rf != null:
 			draw_texture(ic_rf, Vector2(ix, roof_top - (18.0 if _is_compact else 22.0)))
-		M.draw_text(self, f, Vector2(ix + 16.0, roof_top - (8.0 if _is_compact else 12.0)), "屋顶瓦色", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		if not _is_compact:
-			M.draw_text(self, f, Vector2(ix + iw - 120.0, roof_top - 12.0), "随时免费切换", HORIZONTAL_ALIGNMENT_RIGHT, 120.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(ix + 16.0, roof_top - (8.0 if _is_compact else 12.0)), "屋顶", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		for rr in _roof_rects:
 			var sw := rr["swatch"] as Dictionary
 			var r := rr["rect"] as Rect2
@@ -544,9 +542,9 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(sw_r.end.x + 6.0, roundf(rf.position.y + rf.size.y * 0.5 + 4.0)), String(sw["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 
 		var can_upg := false
-		var u_lbl := "请先结清当前房贷"
+		var u_lbl := "待还房贷"
 		if onboarding != null and not onboarding.relocation_paid:
-			u_lbl = "请先结清移居贷"
+			u_lbl = "待还移居费"
 		elif home.loan_balance == 0 and home.stage < 7:
 			can_upg = true
 			var next_d2 := IsleHomeScript.HOUSE_STAGES[home.stage + 1]
@@ -554,9 +552,9 @@ func _draw() -> void:
 		elif home.stage >= 7 and home.loan_balance == 0 and home.storage_upgrade_tier < IsleHomeScript.STORAGE_UPGRADES.size():
 			var nu := IsleHomeScript.STORAGE_UPGRADES[home.storage_upgrade_tier]
 			can_upg = wallet != null and (wallet.pocket_bells + wallet.abd_bells >= int(nu["cost"]))
-			u_lbl = "扩容至 %d 格" % int(nu["capacity"])
+			u_lbl = "扩容 %d 格" % int(nu["capacity"])
 		elif home.stage >= 7 and home.loan_balance == 0:
-			u_lbl = "住宅与仓库已满级"
+			u_lbl = "已满级"
 		M.draw_icon_keycap(self, _cta_rect, "house_edit", u_lbl, "coral" if can_upg else "locked")
 
 	elif _tab == "hha":
@@ -603,11 +601,9 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 
 	var sc_x := rk_r.end.x + (8.0 if _is_compact else 12.0)
 	var sc_w := left_w - rk_sz - (8.0 if _is_compact else 12.0)
-	M.draw_text(self, f, Vector2(sc_x, top_y + (11.0 if _is_compact else 14.0)), "美家评鉴" if _is_compact else "晴风美家评鉴总分", HORIZONTAL_ALIGNMENT_LEFT, sc_w, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(sc_x, top_y + (12.0 if _is_compact else 18.0)), "美家评鉴", HORIZONTAL_ALIGNMENT_LEFT, sc_w, 12, M.COL_SCREEN_DIM)
 	var sc_str := "%s 分" % IsleWalletScript.format_number(score) if eligible else "待建小屋"
-	M.draw_text(self, f, Vector2(sc_x, top_y + (29.0 if _is_compact else 38.0)), M.fit_text_px(sc_str, sc_w, 16 if _is_compact else 20), HORIZONTAL_ALIGNMENT_LEFT, sc_w, 16 if _is_compact else 20, M.COL_INK_DEEP, true)
-	if not _is_compact:
-		M.draw_text(self, f, Vector2(sc_x, top_y + 54.0), "周日 05:00 邮寄嘉奖", HORIZONTAL_ALIGNMENT_LEFT, sc_w, 12, M.COL_ACCENT_TEXT)
+	M.draw_text(self, f, Vector2(sc_x, top_y + (30.0 if _is_compact else 44.0)), M.fit_text_px(sc_str, sc_w, 16 if _is_compact else 20), HORIZONTAL_ALIGNMENT_LEFT, sc_w, 16 if _is_compact else 20, M.COL_INK_DEEP, true)
 
 	# 3-Wall Feng Shui Indicator (West-Yellow, East-Red, South-Green) w/ $animate FENG_SHUI_IGNITE
 	var fs_y := top_y + (48.0 if _is_compact else 74.0)
@@ -635,11 +631,11 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 			draw_rect(fr.grow(-1.0), Color("#EDF6EE") if is_lit else Color("#F3EFE2"), true)
 			M.draw_colored_led(self, Vector2(roundf(fr.position.x + (cw_f - 8.0) * 0.5), fr.position.y + 6.0), is_lit, fd[2] as Color, fd[3] as Color)
 			M.draw_text(self, f, Vector2(fr.position.x, fr.position.y + 28.0), String(fd[0]), HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_INK_DEEP)
-			M.draw_text(self, f, Vector2(fr.position.x, fr.position.y + 43.0), "+500" if is_lit else "待摆", HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_ACCENT_TEXT if is_lit else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(fr.position.x, fr.position.y + 43.0), "+500" if is_lit else "—", HORIZONTAL_ALIGNMENT_CENTER, cw_f, 12, M.COL_ACCENT_TEXT if is_lit else M.COL_SCREEN_DIM)
 		M.draw_badge_pill(self, Rect2(ix, fs_y + 56.0, left_w, 22.0), "sparkle", "风水 +%d" % fs_tot, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	else:
 		# Desktop miniature room compass diagram (88x68px) + 3 colored LED rows
-		M.draw_text(self, f, Vector2(ix, fs_y + 10.0), "方位风水", HORIZONTAL_ALIGNMENT_LEFT, left_w, 12, M.COL_INK_DEEP, true)
+		M.draw_text(self, f, Vector2(ix, fs_y + 10.0), "风水", HORIZONTAL_ALIGNMENT_LEFT, left_w, 12, M.COL_INK_DEEP, true)
 		var comp_r := Rect2(ix, fs_y + 22.0, 88.0, 68.0)
 		draw_rect(comp_r, M.COL_LINE, true)
 		draw_rect(comp_r.grow(-1.0), Color("#F4EFE0"), true)
@@ -664,7 +660,7 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 			var is_lit2 := bool(rd_f[1])
 			M.draw_colored_led(self, Vector2(row_x, ry_f + 4.0), is_lit2, rd_f[2] as Color, rd_f[3] as Color)
 			M.draw_text(self, f, Vector2(row_x + 14.0, ry_f + 13.0), String(rd_f[0]), HORIZONTAL_ALIGNMENT_LEFT, 86.0, 12, M.COL_INK_DEEP)
-			M.draw_text(self, f, Vector2(row_x + row_w - 64.0, ry_f + 13.0), "+500/房" if is_lit2 else "待布置", HORIZONTAL_ALIGNMENT_RIGHT, 64.0, 12, M.COL_ACCENT_TEXT if is_lit2 else M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(row_x + row_w - 64.0, ry_f + 13.0), "+500" if is_lit2 else "—", HORIZONTAL_ALIGNMENT_RIGHT, 64.0, 12, M.COL_ACCENT_TEXT if is_lit2 else M.COL_SCREEN_DIM)
 		M.draw_badge_pill(self, Rect2(ix, fs_y + 104.0, left_w, 26.0), "sparkle", "风水 +%d" % fs_tot, Color("#EDF6EE") if fs_tot > 0 else Color("#F3EFE2"), M.COL_METER if fs_tot > 0 else M.COL_RULE, M.COL_ACCENT_TEXT if fs_tot > 0 else M.COL_SCREEN_DIM)
 
 	# Vertical Hairline
@@ -690,11 +686,16 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 			var val_s := ("%s" % IsleWalletScript.format_number(int(rdat.get("score", 0)))) if is_unl else "未扩建"
 			M.draw_text(self, f, Vector2(rr.end.x - 66.0, rr.position.y + 21.0), val_s, HORIZONTAL_ALIGNMENT_RIGHT, 58.0, 12, M.COL_ACCENT_TEXT if is_unl else M.COL_SCREEN_DIM)
 		else:
-			M.draw_text(self, f, Vector2(rr.position.x + 12.0, rr.position.y + 22.0), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 72.0, 12, M.COL_INK_DEEP if is_unl else M.COL_SCREEN_DIM, is_unl)
-			var val_s2 := ("%s 分" % IsleWalletScript.format_number(int(rdat.get("score", 0)))) if is_unl else "未扩建"
-			M.draw_text(self, f, Vector2(rr.end.x - 94.0, rr.position.y + 22.0), val_s2, HORIZONTAL_ALIGNMENT_RIGHT, 82.0, 12, M.COL_ACCENT_TEXT if is_unl else M.COL_SCREEN_DIM)
-			var sub_r := ("摆设 %d · 风水 +%d" % [int(rdat.get("n_floor", 0)) + int(rdat.get("n_wall", 0)), int(rdat.get("feng_shui_pts", 0))]) if is_unl else "扩建住宅后解锁"
-			M.draw_text(self, f, Vector2(rr.position.x + 12.0, rr.position.y + 42.0), sub_r, HORIZONTAL_ALIGNMENT_LEFT, rcw - 24.0, 12, M.COL_SCREEN_DIM)
+			if is_unl:
+				M.draw_text(self, f, Vector2(rr.position.x + 12.0, rr.position.y + 22.0), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 72.0, 12, M.COL_INK_DEEP, true)
+				var val_s2 := "%s 分" % IsleWalletScript.format_number(int(rdat.get("score", 0)))
+				M.draw_text(self, f, Vector2(rr.end.x - 94.0, rr.position.y + 22.0), val_s2, HORIZONTAL_ALIGNMENT_RIGHT, 82.0, 12, M.COL_ACCENT_TEXT)
+				var sub_r := "摆设 %d · 风水 +%d" % [int(rdat.get("n_floor", 0)) + int(rdat.get("n_wall", 0)), int(rdat.get("feng_shui_pts", 0))]
+				M.draw_text(self, f, Vector2(rr.position.x + 12.0, rr.position.y + 42.0), sub_r, HORIZONTAL_ALIGNMENT_LEFT, rcw - 24.0, 12, M.COL_SCREEN_DIM)
+			else:
+				var cy_r := M.text_baseline_y(rr.position.y, rr.size.y, 12)
+				M.draw_text(self, f, Vector2(rr.position.x + 12.0, cy_r), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 72.0, 12, M.COL_SCREEN_DIM, false)
+				M.draw_text(self, f, Vector2(rr.end.x - 94.0, cy_r), "未扩建", HORIZONTAL_ALIGNMENT_RIGHT, 82.0, 12, M.COL_SCREEN_DIM)
 
 	var hbar_y := top_y + 3.0 * rch + 2.0 * rgap + (8.0 if _is_compact else 14.0)
 	var hbar_txt := ("四件套 +%d · 协调 +%d" % [dn_pts, harm_pts]) if _is_compact else ("四件套 +%d · 协调 +%d · 幸运 +%d" % [dn_pts, harm_pts, int(rep.get("lucky_pts", 0))])
@@ -746,4 +747,4 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 			M.draw_text(self, f, Vector2(tr.position.x + 2.0, tr.end.y - 4.0), String(td["short"]), HORIZONTAL_ALIGNMENT_CENTER, t_w - 4.0, 12, M.COL_ACCENT_TEXT if is_earned else M.COL_SCREEN_DIM)
 
 	# Footer Single Coral CTA
-	M.draw_icon_keycap(self, _cta_rect, "trophy", "模拟评鉴" if _is_compact else "即时模拟评鉴", "coral" if eligible else "locked")
+	M.draw_icon_keycap(self, _cta_rect, "trophy", "模拟评鉴", "coral" if eligible else "locked")

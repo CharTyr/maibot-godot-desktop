@@ -30,11 +30,11 @@ signal claim_golden_can_requested()
 signal closed()
 
 const TABS := [
-	{"id": "tune", "label": "岛歌编曲", "short": "岛歌", "icon": "music"},
-	{"id": "flag", "label": "岛旗绘制", "short": "岛旗", "icon": "flag"},
-	{"id": "ordinance", "label": "岛屿条例", "short": "条例", "icon": "star"},
-	{"id": "infra", "label": "公共基建", "short": "基建", "icon": "bridge"},
-	{"id": "rating", "label": "岛屿星级", "short": "星级", "icon": "star_rating"},
+	{"id": "tune", "label": "岛歌", "short": "岛歌", "icon": "music"},
+	{"id": "flag", "label": "岛旗", "short": "岛旗", "icon": "flag"},
+	{"id": "ordinance", "label": "条例", "short": "条例", "icon": "star"},
+	{"id": "infra", "label": "基建", "short": "基建", "icon": "bridge"},
+	{"id": "rating", "label": "星级", "short": "星级", "icon": "star_rating"},
 ]
 
 const STAR_STAMP_DUR_S: float = 0.180
@@ -191,8 +191,8 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := 516.0 if _is_compact else 840.0
-	var ph := 342.0 if _is_compact else 512.0
+	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else 840.0)
+	var ph := minf(vs.y - 16.0, 346.0 if _is_compact else 524.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -202,19 +202,23 @@ func _compute_layout() -> void:
 	_close_rect = Rect2(px + pw - pad - cw, py + (6.0 if _is_compact else 10.0), cw, ch)
 
 	_tab_rects.clear()
-	var tab_y := py + (39.0 if _is_compact else 52.0)
+	var tab_y := py + (45.0 if _is_compact else 62.0)
 	var tab_h := 22.0 if _is_compact else 28.0
-	var tab_w := 88.0 if _is_compact else 124.0
+	var tab_w := 82.0 if _is_compact else 104.0
 	var tab_gap := 6.0 if _is_compact else 8.0
 	for i in range(TABS.size()):
 		_tab_rects.append(Rect2(px + pad + float(i) * (tab_w + tab_gap), tab_y, tab_w, tab_h))
 
 	if _is_compact:
-		_body_rect = Rect2(px + 10.0, py + 67.0, 496.0, 231.0)
-		_cta_rect = Rect2(px + pw - 10.0 - 118.0, py + 304.0, 118.0, 28.0)
+		var cta_y := py + ph - 38.0
+		var body_y := py + 73.0
+		_body_rect = Rect2(px + 10.0, body_y, pw - 20.0, cta_y - body_y - 7.0)
+		_cta_rect = Rect2(px + pw - 10.0 - 118.0, cta_y, 118.0, 28.0)
 	else:
-		_body_rect = Rect2(px + 16.0, py + 88.0, 808.0, 364.0)
-		_cta_rect = Rect2(px + pw - 16.0 - 156.0, py + 460.0, 156.0, 36.0)
+		var cta_y := py + ph - 50.0
+		var body_y := py + 98.0
+		_body_rect = Rect2(px + 16.0, body_y, pw - 32.0, cta_y - body_y - 10.0)
+		_cta_rect = Rect2(px + pw - 16.0 - 156.0, cta_y, 156.0, 36.0)
 
 
 func _collect_hit_rects() -> Dictionary:
@@ -439,13 +443,13 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var title_s := "服务处柜台" if _is_compact else "岛屿服务处 · 小葵柜台"
+	var title_s := "服务处"
 	var bal_w := 104.0 if _is_compact else 138.0
 	var bal_r := Rect2(_close_rect.position.x - bal_w - 8.0, _close_rect.position.y + 1.0, bal_w, _close_rect.size.y - 2.0)
 	M.draw_module_header(self, _panel_rect, title_s, f, _is_compact, bal_r.position.x - 8.0, true, not _is_compact)
 
 	var total_b := (wallet.pocket_bells + wallet.abd_bells) if wallet != null else 0
-	M.draw_badge_pill(self, bal_r, "bell_bag", "%s" % IsleWalletScript.format_number(total_b), Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
+	M.draw_badge_pill(self, bal_r, "bell_bag", "%s G" % IsleWalletScript.format_number(total_b), Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
 	# 5 Tabs (pressed ONLY on live mouse-down!)
@@ -468,7 +472,7 @@ func _draw() -> void:
 	else:
 		_draw_infra_tab(f)
 
-	# Footer status pill + single Coral CTA
+	# Footer status pill (only when actionable/status) + single Coral CTA
 	var foot_y := _cta_rect.position.y
 	var foot_h := _cta_rect.size.y
 	var pill_x := _body_rect.position.x
@@ -479,44 +483,32 @@ func _draw() -> void:
 	var cta_lbl := "保存岛歌"
 	match active_tab:
 		"tune":
-			if foot_txt.is_empty(): foot_txt = "整点岛歌"
 			cta_lbl = "保存岛歌"
 		"flag":
 			foot_icon = "flag"
-			if foot_txt.is_empty(): foot_txt = "广场旗帜"
 			cta_lbl = "升起岛旗"
 		"ordinance":
 			foot_icon = "coin"
-			if foot_txt.is_empty(): foot_txt = "20,000 铃钱 · 次日生效"
 			cta_lbl = "颁布条例"
 		"infra":
 			foot_icon = "hardhat"
 			if construction != null and not construction.active_project.is_empty():
 				var rem := maxi(0, int(construction.active_project.get("cost", 0)) - int(construction.active_project.get("donated", 0)))
-				if foot_txt.is_empty(): foot_txt = "还差 %s 铃钱" % IsleWalletScript.format_number(rem)
+				if foot_txt.is_empty(): foot_txt = "差 %s G" % IsleWalletScript.format_number(rem)
 				cta_icon = "coin"
-				cta_lbl = "捐助 10,000" if rem > 0 else "已满额"
+				cta_lbl = "捐助 10,000 G" if rem > 0 else "已满额"
 			elif _infra_sub == "plot":
-				if foot_txt.is_empty(): foot_txt = "10,000 铃钱"
+				if foot_txt.is_empty(): foot_txt = "10,000 G"
 				cta_lbl = "购买宅地"
 			else:
-				if foot_txt.is_empty(): foot_txt = "立起募捐桩"
 				cta_lbl = "启动工程"
 		"rating":
 			foot_icon = "star_rating"
-			var live_rep := island_eval.compute_report(tile_map, db, villagers, town_hall, construction) if island_eval != null else {}
-			var live_stars := int(live_rep.get("stars", island_eval.cached_stars if island_eval != null else 1))
 			var can_claim_gold := _is_golden_can_claimable_live()
-			if foot_txt.is_empty():
-				if can_claim_gold:
-					foot_txt = "五星 · 金水壶配方"
-				elif live_stars >= 3:
-					foot_txt = "周六音乐会已开启"
-				else:
-					foot_txt = "当前 %d 星" % live_stars
 			cta_icon = "gift" if can_claim_gold else "sparkle"
-			cta_lbl = ("领金水壶" if _is_compact else "领取金水壶配方") if can_claim_gold else "刷新评级"
-	M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+			cta_lbl = "领金水壶" if can_claim_gold else "刷新评级"
+	if not foot_txt.is_empty():
+		M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	M.draw_icon_keycap(self, _cta_rect, cta_icon, cta_lbl, "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 
 
@@ -542,7 +534,7 @@ func _draw_tune_tab(f: Font) -> void:
 
 	var nv_cur := _edit_tune[_sel_tune_col] if _sel_tune_col < _edit_tune.size() else 7
 	var note_lbl := IsleTownHallScript.NOTE_LABELS[clampi(nv_cur, 0, 15)]
-	var read_s := "第%02d拍 · %s" % [_sel_tune_col + 1, note_lbl]
+	var read_s := "%02d · %s" % [_sel_tune_col + 1, note_lbl]
 	M.draw_text(self, f, Vector2(_body_rect.end.x - pad - 104.0, y0 + (17.0 if _is_compact else 20.0)), read_s, HORIZONTAL_ALIGNMENT_RIGHT, 104.0, 12, M.COL_SCOPE_INK)
 
 	# 16 vertical columns (16*45 + 15*4 = 780 desktop; 16*27 + 15*2 = 462 compact!)
@@ -593,22 +585,29 @@ func _draw_flag_tab(f: Font) -> void:
 	var div_x := _body_rect.position.x + left_w
 	M.draw_hairline(self, div_x, _body_rect.position.y + 10.0, _body_rect.size.y - 20.0, true)
 
-	# Right panel: 8x2 Warm Palette + 4 Tool Keycaps + Live Mini Flagpole Preview
-	var rx := div_x + (12.0 if _is_compact else 20.0)
-	var ry := _body_rect.position.y + (10.0 if _is_compact else 18.0)
-	M.draw_text(self, f, Vector2(rx, ry + 12.0), "暖色调色盘", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	# Right panel: 8x2 Warm Palette + 4 Tool Keycaps + Live Mini Flagpole Preview (vertically centered!)
+	var rx := div_x + (12.0 if _is_compact else 24.0)
 	var sw := 22.0 if _is_compact else 34.0
 	var sh := 20.0 if _is_compact else 30.0
 	var sg := 4.0 if _is_compact else 6.0
+	var pal_h := 2.0 * sh + sg
+	var g1 := 12.0 if _is_compact else 18.0
+	var th := 24.0 if _is_compact else 30.0
+	var g2 := 14.0 if _is_compact else 22.0
+	var prev_w := 88.0 if _is_compact else 136.0
+	var prev_h := 56.0 if _is_compact else 88.0
+	var prev_box_h := prev_h + 14.0
+	var total_rh := pal_h + g1 + th + g2 + prev_box_h
+	var ry := roundf(_body_rect.position.y + (_body_rect.size.y - total_rh) * 0.5)
 	for ci in range(16):
 		var sc := ci % 8
 		var sr := ci / 8
-		var r := Rect2(rx + float(sc) * (sw + sg), ry + 20.0 + float(sr) * (sh + sg), sw, sh)
+		var r := Rect2(rx + float(sc) * (sw + sg), ry + float(sr) * (sh + sg), sw, sh)
 		draw_rect(r, M.COL_HOT if ci == _flag_color_idx else M.COL_LINE, true)
 		draw_rect(r.grow(-2.0), Color.html(IsleTownHallScript.FLAG_PALETTE_HEX[ci]), true)
 		_hit_boxes.append({"rect": r, "kind": "flag_color", "val": ci})
 
-	var ty := ry + 20.0 + 2.0 * (sh + sg) + (8.0 if _is_compact else 14.0)
+	var ty := ry + pal_h + g1
 	var tools := [
 		["pen", "palette", "画笔"],
 		["fill", "roller", "填充"],
@@ -616,7 +615,6 @@ func _draw_flag_tab(f: Font) -> void:
 		["preset", "stamp", "徽章"],
 	]
 	var tw := 58.0 if _is_compact else 82.0
-	var th := 24.0 if _is_compact else 30.0
 	for ti in range(tools.size()):
 		var td: Array = tools[ti] as Array
 		var tr := Rect2(rx + float(ti) * (tw + 6.0), ty, tw, th)
@@ -626,9 +624,8 @@ func _draw_flag_tab(f: Font) -> void:
 		_hit_boxes.append({"rect": tr, "kind": "flag_tool", "val": String(td[0]), "hit_key": fk})
 
 	# Mini Flagpole Live Preview
-	var prev_w := 76.0 if _is_compact else 112.0
-	var prev_h := 48.0 if _is_compact else 74.0
-	var prev_r := Rect2(rx, ty + th + (10.0 if _is_compact else 18.0), prev_w + 18.0, prev_h + 14.0)
+	var prev_box_w := prev_w + 20.0
+	var prev_r := Rect2(rx, ty + th + g2, prev_box_w, prev_box_h)
 	draw_rect(prev_r, M.COL_RULE, true)
 	draw_rect(prev_r.grow(-1.0), Color("#E3F0F4"), true)
 	draw_rect(Rect2(prev_r.position.x + 8.0, prev_r.position.y + 6.0, 4.0, prev_r.size.y - 10.0), Color("#876652"), true)
@@ -640,15 +637,13 @@ func _draw_flag_tab(f: Font) -> void:
 		for px_i in range(16):
 			var c_i := clampi(_edit_flag[py_i * 16 + px_i], 0, 15)
 			draw_rect(Rect2(fx0 + float(px_i) * p_step_x, fy0 + float(py_i) * p_step_y, ceilf(p_step_x), ceilf(p_step_y)), Color.html(IsleTownHallScript.FLAG_PALETTE_HEX[c_i]), true)
-	M.draw_text(self, f, Vector2(prev_r.end.x + 12.0, prev_r.position.y + 24.0), "实时旗面预览", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-	M.draw_text(self, f, Vector2(prev_r.end.x + 12.0, prev_r.position.y + 44.0), "广场 · 航空港同步", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 
 func _draw_ordinance_tab(f: Font) -> void:
 	M.draw_lcd_screen(self, _body_rect, false, true)
 	var ords := db.town_hall_data.get("ordinances", []) as Array if db != null else []
-	var gap := 8.0 if _is_compact else 12.0
-	var pad := 8.0 if _is_compact else 14.0
+	var gap := 8.0 if _is_compact else 14.0
+	var pad := 10.0 if _is_compact else 18.0
 	var cw := floorf((_body_rect.size.x - pad * 2.0 - gap) * 0.5)
 	var ch := floorf((_body_rect.size.y - pad * 2.0 - gap) * 0.5)
 	var act_o := town_hall.active_ordinance if town_hall != null else ""
@@ -667,25 +662,29 @@ func _draw_ordinance_tab(f: Font) -> void:
 		var bd := M.COL_HOT if is_sel else (M.COL_METER if is_act else M.COL_RULE)
 		draw_rect(r, bd, true)
 		draw_rect(r.grow(-2.0 if is_sel else -1.0), bg, true)
+		M.draw_led(self, Vector2(r.end.x - 16.0, r.position.y + 10.0), is_act)
 
-		var ic := M.get_duotone_icon(String(od.get("icon", "star")), 12 if _is_compact else 24)
-		var ix := r.position.x + (8.0 if _is_compact else 14.0)
-		var iy := r.position.y + (10.0 if _is_compact else 16.0)
+		var ic_sz := 12 if _is_compact else 24
+		var ic := M.get_duotone_icon(String(od.get("icon", "star")), ic_sz)
+		var name_h := 20.0 if _is_compact else 28.0
+		var pill_h := 22.0 if _is_compact else 26.0
+		var gap_v := 10.0 if _is_compact else 16.0
+		var stack_h := name_h + gap_v + pill_h
+		var sy0 := roundf(r.position.y + (r.size.y - stack_h) * 0.5)
+		var ix := r.position.x + (12.0 if _is_compact else 18.0)
 		if ic != null:
-			draw_texture(ic, Vector2(ix, iy))
-		var tx := ix + (18.0 if _is_compact else 32.0)
-		M.draw_text(self, f, Vector2(tx, iy + (11.0 if _is_compact else 18.0)), String(od.get("name", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 15, M.COL_INK_DEEP)
-		M.draw_led(self, Vector2(r.end.x - 16.0, iy + 2.0), is_act)
-		if is_act:
-			M.draw_text(self, f, Vector2(r.end.x - 70.0, iy + 10.0), "生效中", HORIZONTAL_ALIGNMENT_RIGHT, 50.0, 12, M.COL_ACCENT_TEXT)
-		elif is_pend:
-			M.draw_text(self, f, Vector2(r.end.x - 96.0, iy + 10.0), "明日生效", HORIZONTAL_ALIGNMENT_RIGHT, 76.0, 12, M.COL_HOT_SIDE)
+			draw_texture(ic, Vector2(ix, roundf(sy0 + (name_h - float(ic_sz)) * 0.5)))
+		var tx := ix + (18.0 if _is_compact else 34.0)
+		var nm_fsz := 12 if _is_compact else 15
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0, name_h, nm_fsz)), String(od.get("name", "")), HORIZONTAL_ALIGNMENT_LEFT, r.end.x - tx - 24.0, nm_fsz, M.COL_INK_DEEP)
 
-		var desc_s := String(od.get("short_desc", od.get("desc", ""))) if _is_compact else String(od.get("desc", ""))
-		var lines := M.wrap_text_px(desc_s, cw - (18.0 if _is_compact else 28.0), 12)
-		var dy := iy + (28.0 if _is_compact else 46.0)
-		for li in range(mini(3, lines.size())):
-			M.draw_text(self, f, Vector2(ix, dy + float(li) * 18.0), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		var pill_r := Rect2(ix, sy0 + name_h + gap_v, r.size.x - (24.0 if _is_compact else 36.0), pill_h)
+		if is_act:
+			M.draw_badge_pill(self, pill_r, "check", "生效中", Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
+		elif is_pend:
+			M.draw_badge_pill(self, pill_r, "sparkle", "次日生效", Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+		else:
+			M.draw_badge_pill(self, pill_r, "coin", "20,000 G", Color("#FAF5E8"), M.COL_RULE, M.COL_SCREEN_INK)
 		_hit_boxes.append({"rect": r, "kind": "ord_pick", "val": oid})
 
 
@@ -729,12 +728,15 @@ func _draw_infra_tab(f: Font) -> void:
 	var gy0 := y0 + sub_h + (8.0 if _is_compact else 12.0)
 	if _infra_sub == "plot":
 		var info_r := Rect2(_body_rect.position.x + pad, gy0, _body_rect.size.x - pad * 2.0, _body_rect.end.y - gy0 - pad)
-		draw_rect(info_r, M.COL_RULE, true)
-		draw_rect(info_r.grow(-1.0), Color("#F3EFE2"), true)
 		var v_now := villagers.get_villager_count() if villagers != null else 0
 		var e_now := villagers.get_empty_plot_ids().size() if villagers != null else 0
-		M.draw_text(self, f, Vector2(info_r.position.x + 14.0, info_r.position.y + 28.0), "住宅规划", HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 15, M.COL_INK_DEEP)
-		M.draw_text(self, f, Vector2(info_r.position.x + 14.0, info_r.position.y + 54.0), "居民 %d / 10  ·  空宅地 %d 处" % [v_now, e_now], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		var t_gap := 8.0 if _is_compact else 14.0
+		var t_w := floorf((info_r.size.x - t_gap * 2.0) / 3.0)
+		var t_h := 54.0 if _is_compact else 76.0
+		var ty_p := roundf(info_r.position.y + (info_r.size.y - t_h) * 0.5)
+		M.draw_stat_tile(self, Rect2(info_r.position.x, ty_p, t_w, t_h), "users", "居民", "%d / 10" % v_now, M.COL_INK_DEEP, _is_compact)
+		M.draw_stat_tile(self, Rect2(info_r.position.x + t_w + t_gap, ty_p, t_w, t_h), "home", "空宅地", "%d 处" % e_now, M.COL_ACCENT_TEXT, _is_compact)
+		M.draw_stat_tile(self, Rect2(info_r.position.x + (t_w + t_gap) * 2.0, ty_p, info_r.size.x - (t_w + t_gap) * 2.0, t_h), "coin", "费用", "10,000 G", M.COL_HOT_SIDE, _is_compact)
 		return
 
 	# 3 columns x 2 rows (5 Bridges or 4 Inclines fit on 1 screen, ZERO scrollbars!)
@@ -749,18 +751,21 @@ func _draw_infra_tab(f: Font) -> void:
 		var row := i / 3
 		var r := Rect2(_body_rect.position.x + pad + float(col) * (cw + gap), gy0 + float(row) * (ch + gap), cw, ch)
 		var is_sel := (iid == _sel_infra_id)
-		draw_rect(r, M.COL_HOT if is_sel else M.COL_RULE, true)
-		draw_rect(r.grow(-2.0 if is_sel else -1.0), Color("#FFF7E4") if is_sel else Color("#F3EFE2"), true)
+		M._draw_round_box(self, r, Color("#FFF7E4") if is_sel else Color("#FAF5E8"), M.COL_HOT if is_sel else M.COL_RULE, 2 if is_sel else 1, 10)
 		var ic_sz := 12 if _is_compact else 24
+		var g_in := 8.0 if _is_compact else 12.0
+		var g_pr := 4.0 if _is_compact else 8.0
+		var stack_h := float(ic_sz) + g_in + 16.0 + g_pr + 16.0
+		var sy0 := roundf(r.position.y + (ch - stack_h) * 0.5)
 		var ic := M.get_duotone_icon("bridge" if _infra_sub == "bridge" else "hardhat", ic_sz)
 		if ic != null:
-			draw_texture(ic, Vector2(roundf(r.position.x + (cw - float(ic_sz)) * 0.5), r.position.y + (10.0 if _is_compact else 18.0)))
+			draw_texture(ic, Vector2(roundf(r.position.x + (cw - float(ic_sz)) * 0.5), sy0))
 		var nm := String(item.get("name", iid))
-		M.draw_text(self, f, Vector2(r.position.x + 4.0, r.position.y + (42.0 if _is_compact else 66.0)), M.fit_text_px(nm, cw - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 8.0, 12, M.COL_INK_DEEP)
-		var cost_s := "%s 铃钱" % IsleWalletScript.format_number(int(item.get("cost", 98000)))
-		M.draw_text(self, f, Vector2(r.position.x + 4.0, r.position.y + (62.0 if _is_compact else 92.0)), cost_s, HORIZONTAL_ALIGNMENT_CENTER, cw - 8.0, 12, M.COL_ACCENT_TEXT)
-		if not _is_compact:
-			M.draw_text(self, f, Vector2(r.position.x + 8.0, r.position.y + 116.0), M.fit_text_px(String(item.get("desc", "")), cw - 16.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 16.0, 12, M.COL_SCREEN_DIM)
+		var nm_y := sy0 + float(ic_sz) + g_in
+		M.draw_text(self, f, Vector2(r.position.x + 4.0, M.text_baseline_y(nm_y, 16.0, 12)), M.fit_text_px(nm, cw - 8.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 8.0, 12, M.COL_INK_DEEP)
+		var cost_s := "%s G" % IsleWalletScript.format_number(int(item.get("cost", 98000)))
+		var pr_y := nm_y + 16.0 + g_pr
+		M.draw_text(self, f, Vector2(r.position.x + 4.0, M.text_baseline_y(pr_y, 16.0, 12)), cost_s, HORIZONTAL_ALIGNMENT_CENTER, cw - 8.0, 12, M.COL_ACCENT_TEXT)
 		_hit_boxes.append({"rect": r, "kind": "infra_pick", "val": iid})
 
 
@@ -779,19 +784,18 @@ func _draw_rating_tab(f: Font) -> void:
 	var flora_cnt := int(rep.get("adult_tree_count", 0)) + int(rep.get("flower_count", 0))
 	var diy_cnt := int(rep.get("diy_outdoor_count", 0))
 	var clutter_cnt := int(rep.get("clutter_count", 0))
-	var tip_line := String(rep.get("advice", "多布置户外家具与花木，让晴风岛更加热闹温馨吧！"))
-	var star_title := String(rep.get("star_title", IsleIslandEvalScript.get_star_title(stars)))
 
 	var bx := _body_rect.position.x
 	var by := _body_rect.position.y
 	var bw := _body_rect.size.x
-	var pad := 12.0 if _is_compact else 18.0
+	var pad := 12.0 if _is_compact else 20.0
 
-	# Region A: Top 5-Star Stamp Banner ($animate STAR_STAMP)
-	var slot_sz := 34.0 if _is_compact else 52.0
-	var slot_gap := 6.0 if _is_compact else 10.0
-	var sx0 := bx + pad
-	var sy0 := by + (9.0 if _is_compact else 16.0)
+	# Region A: Centered 5-Star Stamp Display ($animate STAR_STAMP)
+	var slot_sz := 38.0 if _is_compact else 60.0
+	var slot_gap := 10.0 if _is_compact else 14.0
+	var total_sw := 5.0 * slot_sz + 4.0 * slot_gap
+	var sx0 := roundf(bx + (bw - total_sw) * 0.5)
+	var sy0 := by + (14.0 if _is_compact else 24.0)
 	var anim_sec := _star_anim_t * 0.42
 	for si in range(5):
 		var lit := (si < stars)
@@ -810,7 +814,7 @@ func _draw_rating_tab(f: Font) -> void:
 			draw_rect(Rect2(ar.position.x + 2.0, ar.position.y + 2.0, ar.size.x - 4.0, 2.0), Color(1.0, 0.992, 0.957, al), true)
 			var ic_s := M.get_duotone_icon("star_rating", 12 if _is_compact else 24)
 			if ic_s != null:
-				var isz := 16.0 if _is_compact else 24.0
+				var isz := 18.0 if _is_compact else 28.0
 				draw_texture_rect(ic_s, Rect2(roundf(ar.position.x + (ar.size.x - isz) * 0.5), roundf(ar.position.y + (ar.size.y - isz) * 0.5), isz, isz), false, Color(1.0, 1.0, 1.0, al))
 			if stars >= 5 and si == 4:
 				var fb := M.get_duotone_icon("flower_bell", 12)
@@ -821,90 +825,48 @@ func _draw_rating_tab(f: Font) -> void:
 			draw_rect(sr.grow(-1.0), Color("#EAE4D3"), true)
 			var ic_dim := M.get_duotone_icon("star", 12 if _is_compact else 24, false)
 			if ic_dim != null:
-				var isz2 := 14.0 if _is_compact else 22.0
+				var isz2 := 16.0 if _is_compact else 24.0
 				draw_texture_rect(ic_dim, Rect2(roundf(sr.position.x + (sr.size.x - isz2) * 0.5), roundf(sr.position.y + (sr.size.y - isz2) * 0.5), isz2, isz2), false, Color("#ACA598"))
 
-	var info_x := bx + (216.0 if _is_compact else 336.0)
-	var info_w := bx + bw - pad - info_x
-	var stars_glyph := "★".repeat(stars) + "☆".repeat(5 - stars)
-	var title_line := "%s · %s" % [stars_glyph, star_title]
-	M.draw_text(self, f, Vector2(info_x, by + (22.0 if _is_compact else 36.0)), M.fit_text_px(title_line, info_w, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, info_w, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
-
-	var ms_text := ""
-	var ms_bg := Color("#F3EFE2")
-	var ms_bd := M.COL_RULE
-	var ms_ink := M.COL_SCREEN_DIM
-	if stars >= 5:
-		ms_text = "5星悬崖铃兰与金水壶配方已解锁" if not _is_compact else "悬崖铃兰与金水壶已解锁"
-		ms_bg = Color("#FFF4CE"); ms_bd = M.COL_GOLD; ms_ink = Color("#7A531E")
-	elif stars >= 3:
-		ms_text = "3星弦音周六广场音乐会已开启" if not _is_compact else "弦音周六音乐会已开启"
-		ms_bg = Color("#EDF6EE"); ms_bd = M.COL_METER; ms_ink = M.COL_ACCENT_TEXT
-	else:
-		ms_text = "达到 3 星即可邀请弦音举办海岛音乐会" if not _is_compact else "满 3 星开启弦音音乐会"
-	M.draw_badge_pill(self, Rect2(info_x, by + (26.0 if _is_compact else 46.0), info_w, 19.0 if _is_compact else 26.0), "guitar" if stars >= 3 else "star_rating", ms_text, ms_bg, ms_bd, ms_ink)
-
-	# Hairline 1 (>= 8px clearance above, >= 10px below before text baselines)
-	var hl1_y := by + (54.0 if _is_compact else 84.0)
-	var hl2_y := by + (155.0 if _is_compact else 248.0)
+	var hl1_y := sy0 + slot_sz + (12.0 if _is_compact else 20.0)
 	M.draw_hairline(self, bx + pad, hl1_y, bw - pad * 2.0)
 
-	# Region B: Dual-Axis Development (Left) & Scenery (Right)
+	# Region B: Dual-Axis Development (Left) & Scenery (Right) Metrics
 	var mid_x := roundf(bx + bw * 0.5)
-	M.draw_hairline(self, mid_x, hl1_y + 8.0, hl2_y - hl1_y - 16.0, true)
+	M.draw_hairline(self, mid_x, hl1_y + 10.0, _body_rect.end.y - hl1_y - 20.0, true)
 
-	var col_pad := 10.0 if _is_compact else 18.0
+	var col_pad := 10.0 if _is_compact else 20.0
 	var lx := bx + pad
 	var lw := mid_x - lx - col_pad
 	var rx := mid_x + col_pad
 	var rw := bx + bw - pad - rx
-	var by_m := hl1_y + (10.0 if _is_compact else 18.0)
+	var by_m := hl1_y + (12.0 if _is_compact else 20.0)
 
 	# Left: Development
 	var ic_dev := M.get_duotone_icon("hardhat", 12)
 	if ic_dev != null: draw_texture(ic_dev, Vector2(lx, by_m))
-	M.draw_text(self, f, Vector2(lx + 16.0, by_m + 10.0), "建设度", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(lx + 16.0, by_m + 10.0), "建设", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_text(self, f, Vector2(lx + lw - 100.0, by_m + 10.0), "%d / 665" % dev_pts, HORIZONTAL_ALIGNMENT_RIGHT, 100.0, 12, M.COL_ACCENT_TEXT)
 	M.draw_segmented_meter(self, Rect2(lx, by_m + (16.0 if _is_compact else 22.0), lw, 10.0 if _is_compact else 14.0), clampf(float(dev_pts) / 665.0, 0.0, 1.0), 12, Color("#3FAE72"))
 
-	var p_h := 22.0 if _is_compact else 28.0
-	var p1_y := by_m + (32.0 if _is_compact else 50.0)
-	var p2_y := p1_y + p_h + (5.0 if _is_compact else 10.0)
+	var p_h := 26.0 if _is_compact else 36.0
+	var p_gap := 8.0 if _is_compact else 14.0
+	var p1_y := by_m + (36.0 if _is_compact else 54.0)
+	var p2_y := p1_y + p_h + p_gap
+	var p3_y := p2_y + p_h + p_gap
 	var vil_ok := vil_cnt >= 8
-	M.draw_badge_pill(self, Rect2(lx, p1_y, lw, p_h), "users", "常驻岛民 %d / 10 位" % vil_cnt, Color("#EDF6EE") if vil_ok else Color("#F3EFE2"), M.COL_METER if vil_ok else M.COL_RULE, M.COL_ACCENT_TEXT if vil_ok else M.COL_SCREEN_INK)
-	var infra_txt := ("桥坡 %d · 家具 %d" % [infra_cnt, furn_cnt]) if _is_compact else ("桥坡设施 %d 处 · 户外家具 %d 件" % [infra_cnt, furn_cnt])
-	M.draw_badge_pill(self, Rect2(lx, p2_y, lw, p_h), "bridge", infra_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+	M.draw_badge_pill(self, Rect2(lx, p1_y, lw, p_h), "users", "岛民 %d/10" % vil_cnt, Color("#EDF6EE") if vil_ok else Color("#F3EFE2"), M.COL_METER if vil_ok else M.COL_RULE, M.COL_ACCENT_TEXT if vil_ok else M.COL_SCREEN_INK)
+	M.draw_badge_pill(self, Rect2(lx, p2_y, lw, p_h), "bridge", "桥坡 %d" % infra_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+	M.draw_badge_pill(self, Rect2(lx, p3_y, lw, p_h), "sofa", "家具 %d" % furn_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 
 	# Right: Scenery
 	var ic_scn := M.get_duotone_icon("flower_bell", 12)
 	if ic_scn != null: draw_texture(ic_scn, Vector2(rx, by_m))
-	M.draw_text(self, f, Vector2(rx + 16.0, by_m + 10.0), "自然度", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(rx + 16.0, by_m + 10.0), "自然", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
 	M.draw_text(self, f, Vector2(rx + rw - 100.0, by_m + 10.0), "%d / 450" % scn_pts, HORIZONTAL_ALIGNMENT_RIGHT, 100.0, 12, M.COL_ACCENT_TEXT)
 	M.draw_segmented_meter(self, Rect2(rx, by_m + (16.0 if _is_compact else 22.0), rw, 10.0 if _is_compact else 14.0), clampf(float(scn_pts) / 450.0, 0.0, 1.0), 12, Color("#6BC484"))
 
-	var flora_txt := ("花木 %d · 手作 %d" % [flora_cnt, diy_cnt]) if _is_compact else ("繁茂花木 %d 株 · 手作景致 %d 件" % [flora_cnt, diy_cnt])
-	M.draw_badge_pill(self, Rect2(rx, p1_y, rw, p_h), "leaf", flora_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+	M.draw_badge_pill(self, Rect2(rx, p1_y, rw, p_h), "leaf", "花木 %d" % flora_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
+	M.draw_badge_pill(self, Rect2(rx, p2_y, rw, p_h), "hammer", "手作 %d" % diy_cnt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
 	var clut_bad := clutter_cnt > IsleIslandEvalScript.CLUTTER_LIMIT
-	var clut_txt := ("杂物 %d · 超标扣星" % clutter_cnt) if (clut_bad and _is_compact) else (("散落杂物 %d · 超标扣星" % clutter_cnt) if clut_bad else (("杂物 %d · 整洁" % clutter_cnt) if _is_compact else ("散落杂物 %d · 整洁" % clutter_cnt)))
-	M.draw_badge_pill(self, Rect2(rx, p2_y, rw, p_h), "trash", clut_txt, Color("#FDF1EA") if clut_bad else Color("#EDF6EE"), Color("#E6B094") if clut_bad else Color("#A9D2B2"), M.COL_DANGER if clut_bad else M.COL_ACCENT_TEXT)
-
-	# Hairline 2 + Region C: Secretary Kui's 1-Line Deterministic Tip
-	M.draw_hairline(self, bx + pad, hl2_y, bw - pad * 2.0)
-	var av_sz := 24.0 if _is_compact else 30.0
-	var tip_y := hl2_y + (10.0 if _is_compact else 22.0)
-	var av_r := Rect2(bx + pad, tip_y, av_sz, av_sz)
-	M._draw_chamfer_rect(self, av_r.position.x, av_r.position.y, av_r.size.x, av_r.size.y, 2.0, M.COL_GOLD)
-	draw_rect(av_r.grow(-1.0), Color("#FAF3DF"), true)
-	var ic_kui := M.get_duotone_icon("star_rating", 12)
-	if ic_kui != null:
-		draw_texture(ic_kui, Vector2(roundf(av_r.position.x + (av_sz - 12.0) * 0.5), roundf(av_r.position.y + (av_sz - 12.0) * 0.5)))
-	var tx_k := av_r.end.x + 10.0
-	var tw_k := bx + bw - pad - tx_k
-	M.draw_text(self, f, Vector2(tx_k, tip_y + (10.0 if _is_compact else 13.0)), "小葵简报", HORIZONTAL_ALIGNMENT_LEFT, 80.0, 12, M.COL_ACCENT_TEXT, true)
-	var tlines := M.wrap_text_px(tip_line, tw_k, 12)
-	if _is_compact:
-		for tli in range(mini(2, tlines.size())):
-			M.draw_text(self, f, Vector2(tx_k, tip_y + 24.0 + float(tli) * 14.0), tlines[tli], HORIZONTAL_ALIGNMENT_LEFT, tw_k, 12, M.COL_INK_DEEP)
-	else:
-		for tli in range(mini(2, tlines.size())):
-			M.draw_text(self, f, Vector2(tx_k, tip_y + 34.0 + float(tli) * 18.0), tlines[tli], HORIZONTAL_ALIGNMENT_LEFT, tw_k, 12, M.COL_INK_DEEP)
+	M.draw_badge_pill(self, Rect2(rx, p3_y, rw, p_h), "trash", "杂物 %d" % clutter_cnt, Color("#FDF1EA") if clut_bad else Color("#EDF6EE"), Color("#E6B094") if clut_bad else Color("#A9D2B2"), M.COL_DANGER if clut_bad else M.COL_ACCENT_TEXT)

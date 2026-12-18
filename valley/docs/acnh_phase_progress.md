@@ -1,25 +1,25 @@
-# MaiValley ACNH 全量玩法推进日志（防压缩持久索引）
+# MaiValley × 动森核心玩法地基 · 全阶段推进与验收账本（持久索引）
 
-> **铁律**：每推进完一个阶段或关键重构节点，立即更新本文件与对应 `valley/docs/acnh_phases/M*.md` 及 Artifact 镜像，确保上下文压缩后零偏航、零降级、零返工。
+> **铁律**：每推进完一个阶段或关键体验精修节点，立即同步本文件、对应 `valley/docs/acnh_phases/M*.md` 与 Artifact 镜像，确保跨会话零偏航、零降级、零返工。
 
-## 当前进度总览
+## 当前进度总览（M0–M9 全量闭环 ✅）
 
-| 阶段 | 范围 | 本地 Commit | 自动化门禁 | 顾问审查状态 |
+| 阶段 | 核心范围与关键工艺 | 本地基线 Commit | 自动化门禁 | 审查与视觉验收 |
 |---|---|---|---|---|
-| Pre-ACNH 归档 | 原自定义玩法 Stage 8 封存 | `306f9b1` (`archive/custom-gameplay-stage8`) | — | 已归档 |
-| **M0** | Strangler 底座、递归 lint、TileMap、Chunk、Save v1 | `2cf784a` | `lint 7/7`, `M0 32/32` | ✅ PASS |
-| **M1** | 登岛引导、圆润千禧 UI、48×48 缩略图、DS 双屏掌机 | `40c4cf5` | `lint 7/7`, `M1 100/100` | ✅ Astra v6 PASS |
-| **M2** | 工具、DIY、6 岩石、化石、钓鱼、程序化 3D 虫、博物馆帐篷 | `3d010d9` | `lint 7/7`, `M2 63/63` | ✅ PASS |
-| **M3** | 经济核心、真 3D 室内（帐篷+6 房间+真实家具互动）、实时 3D 软装、144 `.glb` 接回、6 手持工具零耐久、类 RimWorld 自由镜头+点击弹跳气泡、真实动森钓鱼（复用 `valley_fish_generator` + Amanatides-Woo DDA）/捕虫（潜行+黄蜂群+吃药+狼蛛红绿灯）/岩石后坐力/摇钱树直点埋钱/整树移栽/气球昼夜风向、`$animate` 动效与动态视频自检（大头菜/博物馆按指示暂缓） | `4d087a3` | `lint 7/7`, `M0 32/32`, `M1 100/100`, `M2 79/79`, `M3 79/79` | ✅ **Astra v6 PASS**（24 图 `pure_black=0` + 237 帧 `.mp4` 审看通过） |
-| **M4** | **AI-Native 外部 Agent 网关 (`IsleResidentGateway` + AI 程序化创造 3D 物品/家具 `IsleUgcValidator/IsleUgcRegistry` S0–S7) + 离线自主生活 (`IsleVillagerAutonomy` `control_gen` 租约交接)** + 10 位原创岛民（8 性格×解包版好感/包装+1/≥750 相框 RNG+10 栋可步入 3D 村民屋）+ 露营地 + 市政厅/小葵/16 拍岛歌/16×16 岛旗/4 条例 + 5 桥 4 坡道真实可走 3D 建设 + NMT 素材离岛 (`write_fence` 隔离) + 8 槽表情轮盘 + 温润 AI 伙伴名录/丝带赠礼卡 + `IsleSave` v1→v4 迁移 | `40b02cb` | `lint 7/7`, `M0..M3` 全绿, `M4 108/108`, `SDK E2E 10/10` | ✅ **Astra v5 PASS**（24 图 `pure_black=0` + 120 帧 `.mp4` 审看通过） |
-| **M5** | 云锦衣坊/家用衣柜（`IsleCloset` 独立隔离 + 试衣间与小摊防重复购入 + 繁荣条例标价一致）+ 16×16/32×32 自制图案像素工坊（手机默认解锁 `designs`）+ 32 种深海生物潜水（`IsleSeaField` 四邻接上下水 + `glsl-studies` 双层 Voronoi 像素焦散/水下滤镜 + 仰泳海獭浪哲跨回滚/重载恢复 + 珍珠满包防吞）+ 5 位原创周常访客（纺纱/绒砂/蝉鸣/浪花/鸥鸣，确定性回溯零撞周）& 观星者星语（19:00 自动现身 + 流星许愿 + 可拾取 `star_shard`）+ 杂货铺 T2 双层扩建 + `IsleSave` v4→v5 迁移 | `d35f894` | `lint 7/7`, `M0..M4` 全绿, `M5 413/413` (`ocean 113 + couture 80 + visitors 220`), `SDK 10/10` | ✅ **Astra v4 PASS**（20 图 `pure_black=0` + 120 帧 `.mp4` 审看通过） |
-| **M6** | 1–5 星岛屿评价（`IsleIslandEval` 整数厘分双轴 + 8×8 区块去重 + 5★ 悬崖铃兰 & 金水壶零耐久防旁路 + 8 物种原生花挖取）+ 周六广场原声吉他夜演（`IsleConcert` 原创乐手「弦音」`musician_xian` + 12 首 64 步五声木吉他曲 + 同日回拨单调 `high_water_utc_sec` 守卫 + 跨日锁曲谢幕 + 黑胶与居家唱机）+ 周日 05:00 晴风美家评鉴会（`IsleHomeEval` 东红/西黄/南绿风水 + 地下室排除 + 真实 `apply_interior_op` 挂墙/面墙校验 + 7 阶渐进纪念奖杯）+ `IsleSave` v5→v6 迁移 | `c79dc8f` | `lint 7/7`, `M0..M5` 全绿, `M6 215/215` (`rating 98 + hha_concert 117`), `SDK 10/10`（总计 `1,036/1,036`） | ✅ **Astra v4 PASS**（18 图 `14,281,920 px pure_black=0` + 120 帧 `.mp4` 审看通过） |
-| **M7** | 晴风岛屿规划师 3D 地形改造（7 标准路面+自定义地砖与 8 槽分页/3 层悬崖与 45° 倒角/四向瀑布与 `glsl-studies` 飞沫水雾/10 类禁区守卫/`<50ms` 重建）+ 8 物种孟德尔花卉遗传（8-bit 基因打包、真蓝玫瑰 `2220`、金水壶 3×3 黑玫瑰产金玫瑰、铃兰与金玫瑰严格不育、AI 居民 5× 浇水加成）+ 2.0 农耕（6 作物 4d/2d 再生与 1/2/3 产量）& 厨房料理（16 道配方 `+5` 体力）+ 雨天音乐陶俑（9 族与室内唱机零漂移合奏 + 浇水体素蒸汽）+ 3★「潮音咖啡角」海滨独立木屋（焙豆 `barista_beidou` 28 键配方、热咖啡蒸汽 Shader、防回拨 7 阶常客里程碑）+ `IsleSave` v6→v7 迁移 | `c46441b` | `lint 7/7`, `M0..M6` 全绿, `M7 223/223` (`terraforming 94 + genetics_farm 56 + gyroids_cafe 73`), `SDK 11/11`（总计 `1,260/1,260`） | ✅ **Astra v5 PASS**（20 图 `19,163,520 px pure_black=0` + 120 帧 `.mp4` 审看通过） |
-| **M8（终版完成 ✅）** | 全年 9 大原创节庆（**春节「晴风迎春灯会」& 跨年倒计时 `2027` 双旗舰** + 樱花祭/钓鱼大会/捕虫大会/仲夏花火大会+自定义图案礼花 Shader/秋夜南瓜节/丰收感恩宴/冬夜赠礼节）+ **全量生物与角色随身资产 2D 程序化始终面向摄像机管线 (`IsleCritterSpriteForge`)** + **5 项实机体验修复**（单选项直触+浪哲交易确认守卫、真 3D 网格包围盒拾取与跨类别深度排序、室内全面扩容+移除帐篷穿模门板+旧档墙饰自动回锚、建筑强制南侧正门寻路、11 大 UI 极克制文案与 `>=12px` Zpix 排版）+ `IsleEventModal` 三分辨率零溢出 + `celebrate_event` 三方 AI SDK + `IsleSave v7→v8` + 365 日长稳/故障注入压测 + AI 居民实时 TCP 演示 | `7ee7ff3` | `lint 7/7`, `M0..M8` 全绿 **14/14 套件 `1,418/1,418`** (`M8 169/169`), `SDK 11/11`, `AI Demo 8/8`（总计 `1,437/1,437`） | ✅ **Astra v7 PASS**（28 图 `24,724,160 px pure_black=0` + 192 帧 `.mp4` 审看通过） |
-| **M9（归档精品全量融合精修 ✅）** | **唯一初始形象「麦麦」+ 28 键「角色自定义」工作室 (`ValleyCharacterStudio`) 与双栏登岛海票** + **实时穿搭/4 顶节庆帽/自制图案衫全姿态烘焙 (`IsleCloset.bake_live_player_record`)** + **拍立得自由构图/非破坏光影预览 (`F3`)/JSON 本地时区侧车与软木板相册 (`IslePhotoAlbumModal`)** + **三面墙可交互 `ValleyCurtains` 布艺窗帘与窗格光束/浮尘（彻底修复室外日光泄漏）** + **室内桌面叠放原子移动/收起 & 室外 3D 幽灵软装工坊 (`IsleOutdoorDecorUi` 含 NPC 占位拦截)** + **镜头跟随 `weather_particle.gdshader` (`focus_origin`) / 水面交互波纹 / 2D 像素飞鸟蜻蜓三花猫 / 材质脚步声效** + **鲜活岛民雨天撑伞/夜提暖灯/长椅落座** + **晴风晨报明日预报、活态图鉴剪影与呼吸动画、14 应用掌机、设置与伙伴网关台 (`IsleSettingsModal`)、全套像素排版光学居中与留白精修** | 已本地提交（见 `git log`） | `lint 7/7`, **16/16 套 Godot 无头回归 `1,667/1,667`** (`M9 245/245`), `SDK 11/11`, `AI Demo 8/8` | ✅ **Neon XHigh 终审闭环 + 20 图 `19,369,120 px` `pure_black=0` + 180 帧 `.mp4` 实机验收通过** |
+| **Pre-ACNH 归档** | 早期自创玩法 Stage 1–8 完整封存 | `306f9b1` (`archive/custom-gameplay-stage8`) | — | 已归档，精品工艺已于 M9 全量接回 |
+| **M0** | Strangler 底座、递归契约门禁、`IsleSave`/`IsleSession` 原子事务、`112×96` `IsleTileMap`、42-acre 分块、A* 寻路 | `2cf784a` | `lint 7/7`, `M0 32/32` | ✅ PASS |
+| **M1** | 4 候选岛型生成、登岛船票（唯一初始形象「麦麦」+「角色自定义」+ 实时 3D 海港水上飞机实景）、搭帐篷、篝火命名、圆润千禧 UI、48×48 真实 3D 缩略图、双屏掌机 | `40c4cf5` | `lint 7/7`, `M1 100/100` | ✅ Astra v6 PASS |
+| **M2** | 零耐久工具轮盘、DIY 手作与改色、6 矿石 8 连敲与摇钱树、真实动森 DDA 钓鱼与潜行捕虫、气球礼物、活态生物图鉴 | `3d010d9` | `lint 7/7`, `M2 79/79` | ✅ PASS |
+| **M3** | 帐篷→6 房间住宅扩建与 5,000 格仓库、舒展真 3D 室内与家具互动、144 `.glb` 接回、杂货铺 T1/热卖/收购箱、终端机 ABD/里数兑换/网购、信箱、类 RimWorld 自由镜头+智能点击、`$animate` 动效（暂缓大头菜/博物馆） | `4d087a3` | `lint 7/7`, `M0..M3` 全绿 | ✅ **Astra v6 PASS**（24 图 `pure_black=0` + 237 帧 `.mp4`） |
+| **M4** | **AI-Native `IsleResidentGateway` (`19780`) + AI 程序化创造 3D 家具 (`IsleUgcValidator/Registry` S0–S7) + 离线自治 (`IsleVillagerAutonomy` `control_gen` 交接)** + 10 位原创岛民与 3D 村民屋 + 露营地 + 市政厅（岛歌/岛旗/4 条例）+ 5 桥 4 坡道 + 素材离岛 (`write_fence`) + 表情轮盘 + `IsleSave` v1→v4 | `40b02cb` | `lint 7/7`, `M4 108/108`, `SDK 11/11` | ✅ **Astra v5 PASS**（24 图 `pure_black=0` + 120 帧 `.mp4`） |
+| **M5** | 云锦衣坊与家用衣柜、16×16/32×32 图案工坊、32 种海产潜水（`glsl-studies` 双层 Voronoi 焦散 + 海獭浪哲）、5 位周常访客 & 星语流星许愿、杂货铺 T2 双层扩建、`IsleSave` v4→v5 | `d35f894` | `lint 7/7`, `M5 413/413` | ✅ **Astra v4 PASS**（20 图 `pure_black=0` + 120 帧 `.mp4`） |
+| **M6** | 1–5 星双轴岛屿评价（5★ 悬崖铃兰与金水壶）、周六弦音木吉他广场夜演与 12 张黑胶唱机、周日美家风水评鉴与 7 阶奖杯、`IsleSave` v5→v6 | `c79dc8f` | `lint 7/7`, `M6 215/215` | ✅ **Astra v4 PASS**（18 图 `pure_black=0` + 120 帧 `.mp4`） |
+| **M7** | 岛屿规划师 3D 地形改造（铺路/垒崖/四向瀑布/10 类安全守卫）、8 物种孟德尔花卉杂交（蓝玫瑰 `2220` 与金玫瑰）、6 作物农耕与 16 道厨房料理、9 族雨后音乐陶俑、3★ 潮音咖啡角（焙豆手冲与外带杯）、`IsleSave` v6→v7 | `c46441b` | `lint 7/7`, `M7 223/223` | ✅ **Astra v5 PASS**（20 图 `pure_black=0` + 120 帧 `.mp4`） |
+| **M8** | 春节「晴风迎春灯会」& 跨年倒计时双旗舰节庆（含夏夜图案礼花与四季赛会）、全量生物与角色随身资产 2D 始终面向摄像机管线、单选项直触与真 3D 射线包围盒最近深度拾取、建筑强制南门寻路、365 日长稳与故障注入压测、AI 伙伴实时 TCP 演示、`IsleSave` v7→v8 | `7ee7ff3` | `lint 7/7`, `M8 169/169`, `AI Demo 8/8` | ✅ **Astra v7 PASS**（28 图 `pure_black=0` + 192 帧 `.mp4`） |
+| **M9 + 体验终磨** | 唯一初始形象「麦麦」+ 28 键「角色自定义」(`ValleyCharacterStudio`)、实时穿搭/4 节庆帽/图案衫烘焙、**实时 3D 海港栈桥与水上飞机登岛船票实景**、**海岸 4×4 斜坡湿沙过渡与双层 Voronoi 涌浪白沫 + 扇形自然崖边**、**全游戏 UI 解释副标题与注释废话彻底清零**、**全局货币剥离动森词统一为 `G`（写入机械门禁）**、**圆角按钮原生着色 (`draw_tinted_keycap`) 零直角溢出 & 顶栏充足间距 & 咖啡角 4 堂食/4 外带独立 3D 杯具紧凑布局**、拍立得自由构图+`F3` 光影预览+软木板相册、三面墙交互 `ValleyCurtains`（根治日光泄漏）、桌面原子搬运与室外 3D 软装工坊、镜头跟随天气 Shader/水波纹/2D 飞鸟三花猫/材质脚步声、晴风晨报、设置与伙伴网关台 | `d8552a7` + 本轮精修提交 | `lint 7/7`, **16/16 套 Godot 无头回归 `1,667/1,667`** (`M9 245/245`), `SDK 11/11`, `AI Demo 8/8` | ✅ **三端 (`1320×828` / `800×500` / `540×360`) Metal 实机图 + 动态 `.mp4` 全部 `pure_black=0`、零溢出、零注释废话** |
 
-## M3 三方顾问评审核心归档（2026-12-17）
-- **Astra M3 首审（FAIL）**：10×P1（钱包溢丢、同日回拨/丢地/周日抢买绕过大头菜腐烂、网购重放、v2→v3 同日迁移空店、建店/3D 布置/改造缺入口、5 大弹窗无分页、缩窗误售隐藏格、夜箱绕营业时间）+ 13×P2 + 4 像素排版 + 13 测试缺口。
-- **Opus 室内接缝方案**：`IsleOutdoorRoot / IsleInteriorRoot / IslePlayerAvatar` 三分树；`IsleRoomLayout` + `IsleInteriorSpecs` + `IsleInteriorWalk` + `IsleInteriorStage`；`IsleHome` `_v=2` 含 `x2/z2/meta` 保持 `IsleSave` v3 兼容；UTC 高水位时钟；`wallet.credit_bells`/`spend_any`。
-- **Carbon 60KB 工艺复用总纲**：完整核查 144 件 `.glb`/UGC 与 18 张实机截图；明确要求 100% 接回 `RoomShellBuilder`、`valley_owned_decor.gd`、`OutdoorBuildingBuilder`、`block_catalog.json` 27 项家具映射、`ValleyCharacterMaker.from_seed()`、`ValleyPropForge` 6 工具与 13 表情气泡、`ValleyWorldVisuals` 鱼线/红旗/落果，修复信箱吞字「下」、冬日小地图、大头菜坐标图与拍立得滤镜。
-- 详细执行清单见 [M3.md](file:///Users/char/projects/MaiValley/valley/docs/acnh_phases/M3.md)。
+---
+
+## 阶段文档索引
+- 总体架构与设计总纲：[acnh_master_design.md](acnh_master_design.md)
+- 分阶段实施档案：[M0.md](acnh_phases/M0.md) · [M1.md](acnh_phases/M1.md) · [M2.md](acnh_phases/M2.md) · [M3.md](acnh_phases/M3.md) · [M4.md](acnh_phases/M4.md) · [M5.md](acnh_phases/M5.md) · [M6.md](acnh_phases/M6.md) · [M7.md](acnh_phases/M7.md) · [M8.md](acnh_phases/M8.md) · [M9.md](acnh_phases/M9.md)

@@ -316,9 +316,9 @@ func _draw() -> void:
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 4.0), 10.0)
-	var title := "图案工坊" if _is_compact else "我的设计 · 像素图案工坊"
+	var title := "图案工坊"
 	M.draw_text(self, f, Vector2(px + pad + 32.0, py + pad + (15.0 if _is_compact else 19.0)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
-	var dim_lbl := "32×32 精细" if _active_kind == "p32" else "16×16 经典"
+	var dim_lbl := "32×32" if _active_kind == "p32" else "16×16"
 	M.draw_text(self, f, Vector2(_close_rect.position.x - 108.0, py + pad + (15.0 if _is_compact else 19.0)), dim_lbl, HORIZONTAL_ALIGNMENT_RIGHT, 98.0, 12, M.COL_ACCENT_TEXT)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "neutral")
 
@@ -381,12 +381,12 @@ func _draw() -> void:
 			M.draw_text(self, f, Vector2(sf.position.x, sf.position.y + sf.size.y * 0.62), "+", HORIZONTAL_ALIGNMENT_CENTER, sf.size.x, 12, M.COL_VENT)
 
 	# Bottom Bar: 3 Apply Keycaps + Status + Single Coral Save CTA
-	M.draw_icon_keycap(self, _wear_rect, "shirt", "穿上身" if _is_compact else "穿在身上", "neutral")
-	M.draw_icon_keycap(self, _ground_rect, "roller", "铺地面" if _is_compact else "铺设地面", "neutral")
-	M.draw_icon_keycap(self, _flag_rect, "flag", "设岛旗" if _is_compact else "设为岛旗", "neutral")
+	M.draw_icon_keycap(self, _wear_rect, "shirt", "穿上身", "neutral")
+	M.draw_icon_keycap(self, _ground_rect, "roller", "铺地面", "neutral")
+	M.draw_icon_keycap(self, _flag_rect, "flag", "设岛旗", "neutral")
 	if not _status_msg.is_empty():
 		var sx := _flag_rect.end.x + 8.0
 		var sw := _save_rect.position.x - sx - 8.0
 		if sw > 30.0:
 			M.draw_text(self, f, Vector2(sx, _save_rect.position.y + _save_rect.size.y * 0.68), M.fit_text_px(_status_msg, sw, 12), HORIZONTAL_ALIGNMENT_CENTER, sw, 12, M.COL_ACCENT_TEXT)
-	M.draw_icon_keycap(self, _save_rect, "check", "保存" if _is_compact else "保存图案", "coral")
+	M.draw_icon_keycap(self, _save_rect, "check", "保存", "coral")

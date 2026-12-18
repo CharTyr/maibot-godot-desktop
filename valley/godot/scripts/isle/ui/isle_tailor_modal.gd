@@ -487,7 +487,7 @@ func _gui_input(event: InputEvent) -> void:
 				var sl := _active_slot()
 				var cur_g := String(_draft_eq.get(sl, ""))
 				if mode == "wardrobe" and closet != null and not cur_g.is_empty() and not closet.owns(cur_g, di):
-					_status_msg = "该配色尚未入手"
+					_status_msg = "未拥有"
 					ValleyPocketUiTheme.play_sfx("deny", self)
 					queue_redraw(); accept_event(); return
 				_active_dye = di
@@ -495,7 +495,7 @@ func _gui_input(event: InputEvent) -> void:
 				if mode == "shop" and not cur_g.is_empty():
 					if closet != null and closet.owns(cur_g, di):
 						_cart_by_slot.erase(sl)
-						_status_msg = "衣橱已有该配色，可试穿搭配"
+						_status_msg = "已拥有"
 					else:
 						var gdef_d := db.get_garment_def(cur_g) if db != null else {}
 						if not gdef_d.is_empty():
@@ -518,7 +518,7 @@ func _gui_input(event: InputEvent) -> void:
 				queue_redraw()
 			accept_event(); return
 		if _undo_rect.has_point(mp):
-			_reset_draft(); _rebuild_preview(); _status_msg = "已还原搭配"
+			_reset_draft(); _rebuild_preview(); _status_msg = "已还原"
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			queue_redraw(); accept_event(); return
 		for c in _card_rects:
@@ -530,7 +530,7 @@ func _gui_input(event: InputEvent) -> void:
 					_draft_eq[sl] = ""
 					_draft_var[sl] = 0
 					_active_dye = 0
-					_status_msg = "已摘下该槽位配饰"
+					_status_msg = "已摘下"
 					_rebuild_preview()
 					ValleyPocketUiTheme.play_sfx("tab", self)
 					queue_redraw(); accept_event(); return
@@ -550,7 +550,7 @@ func _gui_input(event: InputEvent) -> void:
 				if mode == "shop":
 					if closet != null and closet.owns(resolved_gid, use_dye):
 						_cart_by_slot.erase(sl)
-						_status_msg = "衣橱已有该配色，可切换配色购买"
+						_status_msg = "已拥有"
 					else:
 						var bp_c := maxi(100, int(it.get("price", 1000)))
 						_cart_by_slot[sl] = {"id": resolved_gid, "slot": sl, "dye": use_dye, "base_price": bp_c, "price": _display_price(bp_c), "name": String(it.get("name", resolved_gid))}
@@ -561,7 +561,7 @@ func _gui_input(event: InputEvent) -> void:
 		if _cta_rect.has_point(mp):
 			if mode == "shop":
 				if _cart_by_slot.is_empty():
-					_status_msg = "请先点击右侧单品试穿加入清单"
+					_status_msg = "未选单品"
 					ValleyPocketUiTheme.play_sfx("deny", self)
 					queue_redraw(); accept_event(); return
 				var cart_arr: Array = []
@@ -589,10 +589,10 @@ func _draw() -> void:
 	var py := _panel_rect.position.y
 	var hdr_fsz := 12 if _is_compact else 16
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 14.0) * 0.5)), 10.0)
-	var title := ("云锦试衣间" if _is_compact else "云锦衣坊 · 试衣间") if mode == "shop" else "我的衣柜"
+	var title := "云锦衣坊" if mode == "shop" else "衣柜"
 	M.draw_text(self, f, Vector2(px + pad + 32.0, M.text_baseline_y(py + pad, hdr_h, hdr_fsz)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
 	if wallet != null and mode == "shop":
-		var b_txt := "%s 铃钱" % IsleWalletScript.format_number(wallet.pocket_bells)
+		var b_txt := "%s G" % IsleWalletScript.format_number(wallet.pocket_bells)
 		M.draw_text(self, f, Vector2(_close_rect.position.x - 140.0, M.text_baseline_y(py + pad, hdr_h, 12)), b_txt, HORIZONTAL_ALIGNMENT_RIGHT, 130.0, 12, M.COL_ACCENT_TEXT)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _pressed_tag == "close", _hover_tag == "close")
 
@@ -622,7 +622,7 @@ func _draw() -> void:
 	M.draw_icon_keycap(self, _rot_r_rect, "chevron_right", "", "normal", _pressed_tag == "rot_r", _hover_tag == "rot_r")
 
 	var dye_lbl_y := prev_r.end.y + (15.0 if _is_compact else (19.0 if _is_mid else 22.0))
-	M.draw_text(self, f, Vector2(_body_rect.position.x + 6.0, dye_lbl_y), "配色 · %s" % String(Maker.DYES[_active_dye]), HORIZONTAL_ALIGNMENT_CENTER, left_w - 12.0, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(_body_rect.position.x + 6.0, dye_lbl_y), String(Maker.DYES[_active_dye]), HORIZONTAL_ALIGNMENT_CENTER, left_w - 12.0, 12, M.COL_SCREEN_DIM)
 	for di in range(_dye_rects.size()):
 		var dr := _dye_rects[di]
 		var sw_col := Color("#D8CEBE")
@@ -703,8 +703,8 @@ func _draw() -> void:
 	var sum_w := _undo_rect.position.x - sum_x - 8.0
 	var sum_txt := ""
 	if mode == "shop" and not _cart_by_slot.is_empty():
-		sum_txt = ("清单 %d件 · %s" if _is_compact else "试穿清单 %d 件 · 共 %s 铃钱") % [_cart_by_slot.size(), IsleWalletScript.format_number(_cart_total_bells())]
+		sum_txt = ("%d件 · %s G" if _is_compact else "%d 件 · %s G") % [_cart_by_slot.size(), IsleWalletScript.format_number(_cart_total_bells())]
 	if not sum_txt.is_empty():
 		M.draw_text(self, f, Vector2(sum_x, M.text_baseline_y(_cta_rect.position.y, _cta_rect.size.y, 12)), M.fit_text_px(sum_txt, sum_w, 12), HORIZONTAL_ALIGNMENT_LEFT, sum_w, 12, M.COL_INK)
 	M.draw_icon_keycap(self, _undo_rect, "undo", "" if _is_compact else "还原", "normal", _pressed_tag == "undo", _hover_tag == "undo")
-	M.draw_icon_keycap(self, _cta_rect, "bag" if mode == "shop" else "check", "选购穿走" if mode == "shop" else "换上这身", "coral", _pressed_tag == "cta", _hover_tag == "cta")
+	M.draw_icon_keycap(self, _cta_rect, "bag" if mode == "shop" else "check", "购买" if mode == "shop" else "换上", "coral", _pressed_tag == "cta", _hover_tag == "cta")

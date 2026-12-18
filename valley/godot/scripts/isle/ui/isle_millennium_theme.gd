@@ -673,6 +673,29 @@ static func draw_keycap(ci: CanvasItem, r: Rect2, tone: String = "normal", press
 	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(8.0, bh - 2.0))
 
 
+static func draw_tinted_keycap(ci: CanvasItem, r: Rect2, base_face: Color, pressed: bool = false, hovered: bool = false) -> Rect2:
+	## Rounded 3D cushion keycap tinted natively in pastel/custom surface color (zero sharp inner square overflow!).
+	var x := roundf(r.position.x)
+	var y := roundf(r.position.y)
+	var w := roundf(r.size.x)
+	var h := roundf(r.size.y)
+	if w < 10.0 or h < 10.0:
+		return r
+	var face := base_face.lightened(0.22) if hovered else base_face
+	var side := base_face.darkened(0.16).lerp(Color("#C9BEA8"), 0.35)
+	var rim := base_face.darkened(0.42).lerp(Color("#8B7D6A"), 0.58)
+	var hi := Color(1.0, 0.99, 0.97, 0.78)
+	var depth := 1.0 if pressed else 3.0
+	var y_off := 2.0 if pressed else 0.0
+	var bh := maxf(10.0, h - y_off - depth)
+	var rad := clampi(int(roundf(minf(w, bh) * 0.42)), 6, 12)
+	_draw_round_box(ci, Rect2(x, y + y_off + depth, w, bh), side, rim, 1, rad)
+	_draw_round_box(ci, Rect2(x, y + y_off, w, bh), face, rim, 1, rad)
+	if not pressed and w > float(rad * 2 + 4):
+		ci.draw_line(Vector2(x + float(rad), y + y_off + 2.0), Vector2(x + w - float(rad), y + y_off + 2.0), hi, 1.5)
+	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(8.0, bh - 2.0))
+
+
 static func draw_engraved_groove(ci: CanvasItem, x0: float, y: float, width: float) -> void:
 	var rx := roundf(x0)
 	var ry := roundf(y)
@@ -771,10 +794,8 @@ static func draw_slot_keytile(ci: CanvasItem, r: Rect2, selected: bool = false, 
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
 	if not occupied and not selected and not hovered:
-		_draw_chamfer_rect(ci, x, y, w, h, 2.0, COL_RULE)
-		ci.draw_rect(Rect2(x + 2.0, y + 2.0, w - 4.0, h - 4.0), Color("#F0ECE0"), true)
-		ci.draw_rect(Rect2(x + 2.0, y + 2.0, w - 4.0, 2.0), COL_SCREEN_SHADE, true)
-		ci.draw_rect(Rect2(x + 2.0, y + 2.0, 2.0, h - 4.0), COL_SCREEN_SHADE, true)
+		var empty_rad := clampi(int(roundf(minf(w, h) * 0.30)), 6, 10)
+		_draw_round_box(ci, Rect2(x, y, w, h), Color("#EFEADF"), COL_RULE, 1, empty_rad)
 		return Rect2(x + 2.0, y + 2.0, w - 4.0, h - 4.0)
 	var tone := "normal"
 	if selected:
@@ -784,7 +805,8 @@ static func draw_slot_keytile(ci: CanvasItem, r: Rect2, selected: bool = false, 
 	var face := draw_keycap(ci, r, tone, selected or equipped, hovered)
 	if selected or equipped:
 		var well := Rect2(face.position.x + 2.0, face.position.y + 2.0, face.size.x - 4.0, face.size.y - 4.0)
-		ci.draw_rect(well, Color("#FFFBF0") if selected else Color("#E8F6EB"), true)
+		var well_rad := maxi(4, clampi(int(roundf(minf(w, h) * 0.42)), 6, 12) - 3)
+		_draw_round_box(ci, well, Color("#FFFBF0") if selected else Color("#E8F6EB"), Color(0, 0, 0, 0), 0, well_rad)
 		return well
 	return face
 

@@ -52,6 +52,9 @@ signal claim_milestone_requested(mid: String, tier_idx: int)
 signal claim_all_miles_requested()
 signal title_changed(prefix: String, suffix: String)
 signal checkin_completed(player_name: String, preset_id: String, hemisphere: String, layout_idx: int)
+signal checkin_opened()
+signal checkin_closed()
+signal checkin_hemisphere_changed(hemisphere: String)
 signal island_named(chosen_name: String)
 signal tool_ring_slot_chosen(ring_idx: int)
 signal tool_unequip_requested()
@@ -275,6 +278,7 @@ func _ensure_built() -> void:
 
 	onboarding_ui = IsleOnboardingUiScript.new()
 	onboarding_ui.name = "IsleOnboardingUi"
+	onboarding_ui.use_live_3d_backdrop = true
 	add_child(onboarding_ui)
 
 	tool_ring_ui = IsleToolRingUiScript.new()
@@ -561,6 +565,20 @@ func _ensure_built() -> void:
 	onboarding_ui.checkin_completed.connect(func(pn: String, pr: String, hm: String, li: int) -> void:
 		_sync_hud_modal_flags()
 		checkin_completed.emit(pn, pr, hm, li)
+	)
+	onboarding_ui.checkin_opened.connect(func() -> void:
+		_sync_hud_modal_flags()
+		checkin_opened.emit()
+	)
+	onboarding_ui.checkin_closed.connect(func() -> void:
+		_sync_hud_modal_flags()
+		checkin_closed.emit()
+	)
+	onboarding_ui.naming_opened.connect(func() -> void:
+		_sync_hud_modal_flags()
+	)
+	onboarding_ui.hemisphere_preview_changed.connect(func(hm: String) -> void:
+		checkin_hemisphere_changed.emit(hm)
 	)
 	onboarding_ui.island_named.connect(func(nm: String) -> void:
 		_sync_hud_modal_flags()

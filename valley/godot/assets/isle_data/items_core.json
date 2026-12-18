@@ -28,7 +28,7 @@
     "turnip_spoiled": {"name": "烂掉的大头菜", "category": "material", "stack_limit": 1, "sell_price": 100, "buy_price": 0, "icon": "leaf_item", "color": "#6E5A46", "tags": ["turnip_spoiled"]},
     "customization_kit": {"name": "改造工具组", "category": "material", "stack_limit": 50, "sell_price": 150, "buy_price": 600, "icon": "diy_card", "color": "#E8B058", "tags": ["material", "customize"]},
     "nook_miles_ticket": {"name": "晴风旅行券", "category": "ticket", "stack_limit": 10, "sell_price": 10000, "buy_price": 0, "icon": "passport", "color": "#64B48C", "tags": ["ticket", "nmt"]},
-    "bell_voucher": {"name": "铃钱兑换券", "category": "ticket", "stack_limit": 10, "sell_price": 3000, "buy_price": 0, "icon": "bell_bag", "color": "#E8C054", "tags": ["ticket", "voucher"]},
+    "bell_voucher": {"name": "金币兑换券", "category": "ticket", "stack_limit": 10, "sell_price": 3000, "buy_price": 0, "icon": "bell_bag", "color": "#E8C054", "tags": ["ticket", "voucher"]},
     "wrapping_paper": {"name": "包装纸", "category": "material", "stack_limit": 10, "sell_price": 40, "buy_price": 160, "icon": "gift", "color": "#E88E9A", "tags": ["material"]},
     "seed_rose_red": {"name": "红玫瑰种子", "category": "seed", "stack_limit": 10, "sell_price": 60, "buy_price": 240, "block_id": "prop_seed_packet", "default_variant": "strawberry", "icon": "leaf", "color": "#D85858", "tags": ["seed", "flower_seed"]},
     "seed_tulip_yellow": {"name": "黄郁金香种子", "category": "seed", "stack_limit": 10, "sell_price": 60, "buy_price": 240, "block_id": "prop_seed_packet", "default_variant": "tulip", "icon": "leaf", "color": "#ECC44C", "tags": ["seed", "flower_seed"]},
@@ -58,9 +58,9 @@
     "shell_cowrie": {"name": "宝螺", "category": "shell", "stack_limit": 10, "sell_price": 60, "buy_price": 0, "icon": "sparkle", "color": "#D4BEA6", "tags": ["shell", "beach"]},
     "shell_giant_clam": {"name": "砗磲", "category": "shell", "stack_limit": 10, "sell_price": 900, "buy_price": 0, "icon": "sparkle", "color": "#94B7C2", "tags": ["shell", "beach"]},
 
-    "bells_bag_1000": {"name": "1,000 铃钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 1000, "buy_price": 0, "bells_value": 1000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
-    "bells_bag_10000": {"name": "10,000 铃钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 10000, "buy_price": 0, "bells_value": 10000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
-    "bells_bag_99000": {"name": "99,000 铃钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 99000, "buy_price": 0, "bells_value": 99000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
+    "bells_bag_1000": {"name": "1,000 G 钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 1000, "buy_price": 0, "bells_value": 1000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
+    "bells_bag_10000": {"name": "10,000 G 钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 10000, "buy_price": 0, "bells_value": 10000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
+    "bells_bag_99000": {"name": "99,000 G 钱袋", "category": "bells_bag", "stack_limit": 1, "sell_price": 99000, "buy_price": 0, "bells_value": 99000, "icon": "bell_bag", "color": "#DFB553", "tags": ["currency"]},
 
     "camp_tent_kit": {"name": "露营帐篷包", "category": "kit", "stack_limit": 1, "sell_price": 0, "buy_price": 0, "icon": "tent", "color": "#DFB553", "tags": ["onboarding", "tent_kit", "unsellable"]},
     "camp_cot": {"name": "折叠行军床", "category": "furniture", "stack_limit": 1, "sell_price": 450, "buy_price": 1800, "block_id": "in_window_daybed_bench", "default_variant": "sage_linen", "fp": [5, 2], "place": "floor", "icon": "leaf_item", "color": "#94B388", "tags": ["furniture", "bed"]},

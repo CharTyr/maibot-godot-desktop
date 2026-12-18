@@ -91,23 +91,23 @@ func _compute_layout() -> void:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
 	var pw := 496.0 if _is_compact else 612.0
-	var ph := 324.0 if _is_compact else 392.0
+	var ph := 328.0 if _is_compact else 398.0
 	var px := roundf((vs.x - pw) * 0.5)
-	var py := roundf((vs.y - ph) * 0.5) if _is_compact else roundf(vs.y * 0.5 - ph * 0.5 + 24.0)
+	var py := roundf((vs.y - ph) * 0.5) if _is_compact else roundf(vs.y * 0.5 - ph * 0.5 + 20.0)
 	_panel_rect = Rect2(px, py, pw, ph)
 	var pad := 10.0 if _is_compact else 16.0
 	var cw := 26.0 if _is_compact else 32.0
 	var ch := 24.0 if _is_compact else 30.0
 	_close_rect = Rect2(px + pw - pad - cw, py + (6.0 if _is_compact else 10.0), cw, ch)
 
-	var top_y := py + (40.0 if _is_compact else 56.0)
+	var top_y := py + (45.0 if _is_compact else 62.0)
 	var foot_h := 28.0 if _is_compact else 36.0
 	var foot_y := py + ph - pad - foot_h
 	_lcd_rect = Rect2(px + pad, top_y, pw - pad * 2.0, foot_y - top_y - (8.0 if _is_compact else 12.0))
 
-	var cta_w := 112.0 if _is_compact else 148.0
+	var cta_w := 90.0 if _is_compact else 112.0
 	_cta_rect = Rect2(px + pw - pad - cta_w, foot_y, cta_w, foot_h)
-	var wrap_w := 118.0 if _is_compact else 184.0
+	var wrap_w := 88.0 if _is_compact else 108.0
 	_wrap_rect = Rect2(_cta_rect.position.x - wrap_w - 8.0, foot_y, wrap_w, foot_h)
 
 	# 10x4 pocket grid cleanly centered inside _lcd_rect
@@ -196,7 +196,7 @@ func _draw() -> void:
 
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
-	var title_s := "赠送给 %s" % target_name if _is_compact else "挑选一份心意送给「%s」" % target_name
+	var title_s := "赠礼 · %s" % target_name
 	M.draw_module_header(self, _panel_rect, title_s, f, _is_compact, _close_rect.position.x - 10.0, true, not _is_compact)
 	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
 
@@ -211,9 +211,11 @@ func _draw() -> void:
 		var is_sel := (i == _selected_slot)
 		var wrapped := occ and bool((st.get("meta", {}) as Dictionary).get("wrapped", false))
 
-		var face := M.draw_slot_keytile(self, sr, is_sel, false, false, occ and giftable)
+		var face: Rect2
 		if wrapped and not is_sel:
-			draw_rect(face, Color("#FFF6DF"), true)
+			face = M.draw_tinted_keycap(self, sr, Color("#FFF6DF"), false, false)
+		else:
+			face = M.draw_slot_keytile(self, sr, is_sel, false, false, occ and giftable)
 		if occ:
 			var iid := String(st.get("id", ""))
 			var var_s := String(st.get("variant", ""))
@@ -234,17 +236,17 @@ func _draw() -> void:
 
 	# Footer: Selected item label + Auto-wrap toggle + Single Coral CTA
 	var sel_st := pockets.get_slot(_selected_slot) if (pockets != null and _selected_slot >= 0) else {}
-	var sel_name := db.get_item_name(String(sel_st.get("id", ""))) if (not sel_st.is_empty() and db != null) else "请选择礼物"
+	var sel_name := db.get_item_name(String(sel_st.get("id", ""))) if (not sel_st.is_empty() and db != null) else ""
 	var already_wrapped := not sel_st.is_empty() and bool((sel_st.get("meta", {}) as Dictionary).get("wrapped", false))
 	var info_w := _wrap_rect.position.x - _lcd_rect.position.x - 8.0
-	M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, info_w, _cta_rect.size.y), "gift", sel_name, Color("#F3EFE2"), M.COL_RULE, M.COL_INK_DEEP)
+	if not sel_name.is_empty():
+		M.draw_badge_pill(self, Rect2(_lcd_rect.position.x, _cta_rect.position.y, info_w, _cta_rect.size.y), "gift", sel_name, Color("#F3EFE2"), M.COL_RULE, M.COL_INK_DEEP)
 
 	if already_wrapped:
-		M.draw_badge_pill(self, _wrap_rect, "sparkle", "已系丝带 · 心意加倍" if not _is_compact else "已系丝带", Color("#FFF6DF"), M.COL_GOLD, Color("#5F4820"))
+		M.draw_badge_pill(self, _wrap_rect, "sparkle", "已包装", Color("#FFF6DF"), M.COL_GOLD, Color("#5F4820"))
 	elif _can_auto_wrap_selected():
-		var w_lbl := "丝带包装" if _is_compact else "系上包装纸 (+1好感)"
-		M.draw_icon_keycap(self, _wrap_rect, "gift", w_lbl, "mint" if _auto_wrap else "normal", _auto_wrap)
+		M.draw_icon_keycap(self, _wrap_rect, "gift", "包装纸", "mint" if _auto_wrap else "normal", _auto_wrap)
 	else:
-		M.draw_badge_pill(self, _wrap_rect, "gift", "无包装纸" if _is_compact else "商店可购包装纸", Color("#F0ECE0"), M.COL_RULE, M.COL_SCREEN_DIM)
+		M.draw_badge_pill(self, _wrap_rect, "gift", "无包装", Color("#F0ECE0"), M.COL_RULE, M.COL_SCREEN_DIM)
 
-	M.draw_icon_keycap(self, _cta_rect, "heart", "双手递出", "coral" if _is_slot_giftable(_selected_slot) else "locked")
+	M.draw_icon_keycap(self, _cta_rect, "heart", "赠送", "coral" if _is_slot_giftable(_selected_slot) else "locked")

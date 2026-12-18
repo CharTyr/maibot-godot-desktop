@@ -1,30 +1,52 @@
-# Mai Valley 文档索引
+# Mai Valley 文档总索引
 
-## 设计与拆解文档
+> **当前主线（`valley` 分支）**：以《集合啦！动物森友会》完整核心生活玩法回环作为 **MaiValley 的玩法地基**（M0–M9 全量闭环），100% 保留 MaiValley 原生 HD-2D 暖色像素美学、类 RimWorld 自由镜头与纯点击交互、程序化 2D/3D 生成管线以及 **AI-Native 外部 Agent + 离线自治双模系统**。早期自创原型已封存于 `archive/custom-gameplay-stage8`（`306f9b1`）。
 
-- [基础玩法设计记录](gameplay-foundation.md)：核心定位、10 大基础能力底座、物品/需求/Agent 接入/时间天气/经济/生活玩法/创作/岛建/手帐的长期设计共识，以及对照当前工程的落地状态。
-- [第一阶段开发拆解](gameplay-phase-1.md)：Tasks 1–8「桌面陪伴 + 阅读闭环 + Agent 交接」原始拆解与通过条件（已全部落地并纳入回归门禁）。
-- [工程准则与门禁约定](../AGENTS.md)：面向 AI 与开发者的核心红线与契约门禁命令。
+## 一、核心玩法地基总纲与阶段档案（主线真理源）
 
-## 核心子系统速查（`valley/godot/scripts/`）
+- **[动森核心玩法地基 · 总体架构与设计总纲](acnh_master_design.md)**：战略定位、范围取舍（暂缓大头菜/博物馆、聚焦跨年与春节）、不可妥协工艺铁律、D1–D13 顶层决策与 `scripts/isle/` L0–L7 分层拓扑。
+- **[全阶段推进与验收账本](acnh_phase_progress.md)**：M0–M9 各阶段 Commit、自动化门禁数字、顾问终审记录与视觉验收摘要。
+- **分阶段设计与实施档案（`acnh_phases/`）**：
+  - [M0.md](acnh_phases/M0.md)：绞杀者底座、`IsleSave`/`IsleSession` 原子事务、`112×96` 地图与 42-acre 分块、自由镜头与 A* 寻路。
+  - [M1.md](acnh_phases/M1.md)：4 候选岛型生成、实时 3D 海港水上飞机登岛船票、唯一初始形象「麦麦」与「角色自定义」、搭帐篷与篝火命名、千禧硬件 UI 与双屏掌机。
+  - [M2.md](acnh_phases/M2.md)：零耐久工具轮盘、DIY 手作与刷漆改色、矿石 8 连敲与摇钱树、DDA 钓鱼与潜行捕虫、活态生物图鉴。
+  - [M3.md](acnh_phases/M3.md)：帐篷→6 房间住宅扩建与 5,000 格仓库、舒展真 3D 室内与交互家具、杂货铺 T1/热卖/收购箱、终端机 ABD/里数兑换/网购与信箱。
+  - [M4.md](acnh_phases/M4.md)：AI-Native `IsleResidentGateway`（端口 `19780`）+ S0–S7 AI 程序化 3D 家具创造 + `IsleVillagerAutonomy` 离线自治、10 位原创岛民与 3D 村民屋、服务处市政厅（岛歌/岛旗/4 条例）、5 桥 4 坡道、素材离岛。
+  - [M5.md](acnh_phases/M5.md)：云锦衣坊与家用衣柜、16×16 & 32×32 像素图案工坊、32 种深海生物潜水与 Voronoi 焦散、5 位周常访客与星语流星夜、杂货铺 T2。
+  - [M6.md](acnh_phases/M6.md)：1–5 星双轴岛屿评价（5★ 悬崖铃兰与金水壶）、周六弦音木吉他广场夜演与黑胶唱机、周日美家风水评鉴。
+  - [M7.md](acnh_phases/M7.md)：岛屿规划师地形改造（铺路/垒崖/开河瀑布/10 类安全守卫）、8 物种孟德尔花卉杂交、6 作物农耕与 16 道料理、9 族雨后音乐陶俑、3★ 潮音咖啡角。
+  - [M8.md](acnh_phases/M8.md)：春节「晴风迎春灯会」与跨年倒计时双旗舰节庆（含夏夜图案礼花与四季赛会）、全量生物与角色随身资产 2D 面向摄像机管线、单选项直触与真 3D 体积拾取、365 日长稳与故障注入压测。
+  - [M9.md](acnh_phases/M9.md)：归档精品资产全量融合（28 键 `ValleyCharacterStudio`、实时穿搭/节庆帽/图案衫烘焙、自由构图拍立得+`F3` 光影预览+软木板相册、三面墙交互 `ValleyCurtains`、桌面原子搬运与室外 3D 软装工坊、镜头跟随天气 Shader/水面涟漪/2D 飞鸟三花猫/材质脚步声、晴风晨报、设置与 AI 网关台、海岸斜坡湿沙涌浪过渡与全游戏极简 UI 文案清零）。
+- **[工程准则与门禁红线](../AGENTS.md)**：跨会话必须遵守的设计、交互、视觉、文案与验证规范。
 
-| 领域 | 关键脚本 / 资产 | 职责 |
-|---|---|---|
-| **世界、时间与持久化** | `valley_world_session.gd`, `valley_world_store.gd`, `valley_world_clock.gd`, `valley_weather_model.gd`, `valley_daily_cycle.gd`, `valley_lighting_preview.gd` | 原子 `commit_gameplay_op` 事务回滚、FORMAT_VERSION=2 存档校验、1:1 现实时钟与防回拨、05:00 换日、确定性天气/奇观与纯视觉光线预览 |
-| **登岛、布局与成长** | `valley_island_layouts.gd`, `valley_onboarding_state.gd`, `valley_onboarding_flow.gd`, `valley_island_milestones.gd`, `starter_world/01_starter_island.json`, `02_starter_cottage.json`, `03_starter_tent.json` | 4 套荒岛格局与选址校验、4 阶段露营登岛引导、10 项「岛上小事」与 800 币帐篷原地升级晴窗小屋 |
-| **动作调度与自模拟** | `valley_action_scheduler.gd`, `valley_navigation_service.gd`, `valley_autonomous_life.gd`, `valley_resident_needs.gd`, `valley_resident_actor.gd` | 4 级优先级调度、跨门寻路与桥面/坡道通行、自主阅读与舒适度世界气泡、轻触不打断与进屋随行 |
-| **物品、经济与商店** | `valley_item_ledger.gd`, `valley_item_policy.gd`, `valley_economy.gd`, `valley_shop_catalog.gd`, `valley_trade_service.gd`, `valley_shop_modal.gd`, `assets/gameplay/shop_catalog.json` | 统一 `item_id` 实物账本（8 种位置与 `<=3` 层容器）、独立钱包、5 分类杂货摊、唯一工具防误购与再购目录 |
-| **生活玩法循环** | `valley_gameplay_runtime.gd`, `valley_world_gameplay_visuals.gd`, `valley_fishing_activity.gd`, `valley_fish_generator.gd`, `valley_fish_encyclopedia.gd`, `valley_foraging_activity.gd`, `valley_garden_service.gd`, `valley_cooking_activity.gd`, `valley_shared_activity.gd`, `valley_household_service.gd` | 工具前置校验、6 拍垂钓/池塘放养/共享图鉴、落果采集、菜地生长、篝火/灶台烹饪、冷菜复热与餐桌围坐共餐 |
-| **消费级 UI 与装修台** | `valley_pocket_hud.gd`, `valley_pocket_hud_views.gd`, `valley_pocket_ui_theme.gd`, `valley_command_input.gd`, `valley_backpack_grid_view.gd`, `valley_owned_decor.gd`, `summerhouse_workbench.gd`, `valley_cooking_modal.gd`, `valley_encyclopedia_modal.gd`, `valley_settings_modal.gd` | 1× 整数像素消费级 HUD、`540×360` 桌面小窗自动淡隐与全弹窗适配、小岛行囊 5×4 真实 3D 模型缩略图、暖浅色自有物品装修台与 Shift 队列世界标点 |
-| **HD-2D 渲染与自然声景** | `shaders/outline_post.gdshader`, `shaders/meadow_grass.gdshader`, `shaders/nature.gdshaderinc`, `valley_nature.gd`, `valley_toybox_sfx.gd` | 442×278 融合 HD-2D 像素管线、256×256 风浪草海 LUT、`quality/turbo` 双画质模式、独立 `Ambience`（暖低通轻混响白噪音）与 `SFX` 总线 |
-| **居民 Agent 协议与手帐** | `valley_resident_gateway.gd`, `valley_resident_events.gd`, `valley_private_chat_store.gd`, `valley_journal_ledger.gd`, `valley/tools/mai_valley_resident_sdk.py` | 14 项隔离居民协议（令牌认证、租约心跳、`epoch`/`request_id` 防重放）、私聊隔离与合并式客观事实手帐 |
+## 二、历史归档参考（Pre-ACNH Stage 1–8）
 
-## 自动化验证矩阵
+- [早期基础玩法设计记录](gameplay-foundation.md) · [早期第一阶段拆解](gameplay-phase-1.md)（对应归档分支 `archive/custom-gameplay-stage8`，其中的角色工坊、窗帘光束、天气水体 Shader、飞鸟猫咪声景与相册等精品工艺已于 M9 全量升级合入 `scripts/isle/` 主线）。
 
-- **契约门禁**：`valley/tools/lint_valley_contracts.py --with-godot`（M1 纯黑像素底线、M2 像素视口字体、M3 角色表、M4 目录/能力/RPC/SDK 对齐、M5 GDScript 编译与 `.gd.uid`、M6 消费级 UI 文案与禁键帽、M7 场景拓扑预算）
-- **核心 Godot 回归**（`valley/godot/tools/`，需加 `-- --volatile-world`）：
-  - 启动与交互：`formal_start_check.gd`、`onboarding_camping_check.gd`（加 `--force-onboarding`）、`camping_upgrade_check.gd`、`resident_touch_check.gd`、`pocket_hud_check.gd`、`consumer_ux_check.gd`、`action_queue_check.gd`
-  - 物品与生活循环：`book_item_check.gd`、`item_ownership_check.gd`、`economy_check.gd`、`reading_cycle_check.gd`、`journal_facts_check.gd`、`fishing_check.gd`、`garden_check.gd`、`cooking_check.gd`、`cohabitation_check.gd`、`owned_decor_check.gd`、`gameplay_loops_3d_check.gd`
-  - 世界、物理与视听：`world_clock_check.gd`、`world_store_check.gd`、`world_session_check.gd`、`lighting_preview_check.gd`、`nature_check.gd`（加 `--dev-scene=0`）、`r31_1_check.gd` / `r31_2_check.gd` / `r32_phase1_check.gd`（加 `--fixed-fps 60`）、`character_maker_check.gd`
-  - Metal Forward+ 实机渲染：`outline_check.gd`、`occlusion_check.gd`、`render_stability_check.gd`、`r32_phase2_check.gd`
-- **跨进程 Python 套件**（`valley/tools/`，设置 `GODOT_BIN`）：`verify_sdk_contract.py`、`verify_r32_phase1_suite.py`、`verify_resident_protocol.py`、`verify_world_session.py`、`verify_gameplay_loop.py`
+## 三、主线自动化验证矩阵
+
+```sh
+# 1. 全仓库机械契约门禁（M1–M7：零纯黑、像素字体、角色规范、RPC/SDK 对齐、编译/UID、极简 UI 文案与禁词、拓扑预算）
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/lint_valley_contracts.py --with-godot
+
+# 2. M0–M9 全部 16 套 Godot 无头回归套件（均加 -- --no-resident-gateway 或隔离临时存档）
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m0_foundation_check.gd -- --volatile-world --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m1_arrival_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m2_tools_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m3_economy_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m4_community_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m5_couture_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m5_ocean_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m5_visitors_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m6_rating_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m6_hha_concert_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m7_terraforming_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m7_genetics_farm_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m7_gyroids_cafe_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m8_soak_events_check.gd -- --no-resident-gateway
+/Applications/Godot.app/Contents/MacOS/Godot --headless --audio-driver Dummy --path valley/godot -s tools/isle_m9_heritage_polish_check.gd -- --no-resident-gateway
+
+# 3. 外部 AI 居民 SDK 契约与实时 TCP 共居演示
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/verify_isle_m4_sdk.py
+GODOT_BIN=/Applications/Godot.app/Contents/MacOS/Godot python3 valley/tools/demo_ai_resident_life.py
+```

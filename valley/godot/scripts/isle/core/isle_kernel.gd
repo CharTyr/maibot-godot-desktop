@@ -73,6 +73,7 @@ const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_sea
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 const ValleyLightingPreviewScript = preload("res://scripts/valley_lighting_preview.gd")
 const ValleyCharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
+const ValleyWeatherModelScript = preload("res://scripts/valley_weather_model.gd")
 const BubbleLayoutScript = preload("res://scripts/bubble_layout.gd")
 
 const MUSEUM_ENABLED: bool = false # Deferred per user scope ("大头菜和博物馆可以先不做")
@@ -182,6 +183,10 @@ var _last_atmos_sig: String = ""
 var _outdoor_seated: bool = false
 var _outdoor_stand_pos: Vector3 = Vector3.ZERO
 var _outdoor_light_off_pids: Dictionary = {}
+var _checkin_vista_active: bool = false
+var _checkin_saved_cam: Dictionary = {}
+var _checkin_ripple_acc: float = 0.0
+var _checkin_ripple_idx: int = 0
 
 
 func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "") -> Dictionary:
@@ -861,7 +866,7 @@ func _apply_season_visuals() -> void:
 
 
 func _get_initial_spawn_cell() -> Vector2i:
-	if onboarding.phase == IsleOnboardingScript.PHASE_LANDED_DOCK:
+	if onboarding.phase in [IsleOnboardingScript.PHASE_CHECKIN, IsleOnboardingScript.PHASE_LANDED_DOCK]:
 		var at := tile_map.get_airport_tile()
 		return Vector2i(at.x, at.y - 4)
 	if onboarding.player_tent_cell.x >= 0:
@@ -943,6 +948,9 @@ func _mount_ui() -> void:
 	ui_root.claim_all_miles_requested.connect(_on_claim_all_miles)
 	ui_root.title_changed.connect(_on_title_changed)
 	ui_root.checkin_completed.connect(_on_checkin_completed)
+	ui_root.checkin_opened.connect(func() -> void: frame_checkin_harbor_vista(true))
+	ui_root.checkin_closed.connect(func() -> void: _restore_from_checkin_vista())
+	ui_root.checkin_hemisphere_changed.connect(func(hm: String) -> void: _apply_checkin_hemisphere_preview(hm))
 	ui_root.island_named.connect(_on_island_named)
 	ui_root.tool_ring_slot_chosen.connect(_on_tool_ring_chosen)
 	ui_root.tool_unequip_requested.connect(_on_tool_unequip)
@@ -2097,7 +2105,7 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 			_play_world_foley("wood_tap")
 			ValleyPocketUiTheme.play_sfx("success", self)
 			player_actor.show_pixel_bubble("sparkle", "", 1.8)
-			ui_root.show_toast("埋下了 %s 铃钱！3 天后将结出摇钱树！" % IsleWalletScript.format_number(int(b_res.get("buried_amount", 1000))))
+			ui_root.show_toast("埋下了 %s G！3 天后将结出摇钱树！" % IsleWalletScript.format_number(int(b_res.get("buried_amount", 1000))))
 			var g_cell: Vector2i = b_res.get("cell", cc_gh) as Vector2i
 			var g_acre := IsleTileMapScript.cell_to_acre(g_cell.x, g_cell.y)
 			tile_nav.patch_acre(g_acre.x, g_acre.y)
@@ -2106,7 +2114,7 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 			world_props.sync_active_props(g_acre, 1, true)
 			ui_root.refresh_all_views()
 		else:
-			ui_root.show_toast("请站到发光坑旁边再埋下铃钱哦" if String(b_res.get("reason", "")) == "cannot_bury_on_player" else "口袋里需要至少 1,000 铃钱或铃钱袋")
+			ui_root.show_toast("请站到发光坑旁边再埋入钱袋哦" if String(b_res.get("reason", "")) == "cannot_bury_on_player" else "口袋里需要至少 1,000 G 或钱袋")
 		return
 	if k == "open_decor_mode":
 		ui_root.open_decor_mode()
@@ -2782,7 +2790,7 @@ func _on_world_interact() -> void:
 				var brace_tip := "（身后挖两坑可防后坐力哦）" if (pushed and int(h_res.get("hit_num", 1)) == 1) else ""
 				if bool(h_res.get("is_money_rock", false)):
 					ValleyPocketUiTheme.play_sfx("confirm", self)
-					ui_root.show_toast("铃钱石第 %d 击！叮当 +%d 铃钱！%s" % [int(h_res.get("hit_num", 1)), int(h_res.get("bells", 100)), brace_tip])
+					ui_root.show_toast("金币石第 %d 击！叮当 +%d G！%s" % [int(h_res.get("hit_num", 1)), int(h_res.get("bells", 100)), brace_tip])
 				else:
 					ui_root.show_toast("岩石第 %d 击：敲出 %s！%s" % [int(h_res.get("hit_num", 1)), db.get_item_name(String(h_res.get("item_id", "stone"))), brace_tip])
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
@@ -2801,7 +2809,7 @@ func _on_world_interact() -> void:
 				world_props.spawn_action_puff(amap_sh.cell_center_world(cc.x, cc.y), "dirt")
 			match String(sh_res.get("action", "")):
 				"dug_fossil": ui_root.show_toast("挖出了 一枚远古化石！（可带去杂货铺出售或收藏）")
-				"dug_glow_spot": ui_root.show_toast("挖出 1,000 铃钱！点击发光坑可埋入铃钱种摇钱树")
+				"dug_glow_spot": ui_root.show_toast("挖出 1,000 G！点击发光坑可埋入钱袋种摇钱树")
 				"dug_clam": ui_root.show_toast("挖出了一枚 蛤蜊！（可制作鱼饲料）")
 				"dug_gyroid":
 					ValleyPocketUiTheme.play_sfx("success", self)
@@ -2857,7 +2865,7 @@ func _on_world_interact() -> void:
 		)
 		if bool(mr.get("ok", false)):
 			ValleyPocketUiTheme.play_sfx("success", self)
-			ui_root.show_toast("叮当！摇钱树收获 %s 铃钱！" % IsleWalletScript.format_number(int(mr.get("total_bells", 0))))
+			ui_root.show_toast("叮当！摇钱树收获 %s G！" % IsleWalletScript.format_number(int(mr.get("total_bells", 0))))
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cc.x, cc.y), 1, true)
 			ui_root.refresh_all_views()
 	elif k == "pickup":
@@ -2894,7 +2902,7 @@ func _on_world_interact() -> void:
 			match out:
 				"fruit": ui_root.show_toast("摇落了熟透的 %s！" % db.get_item_name(String(res.get("fruit_id", "fruit_apple"))))
 				"furniture": ui_root.show_toast("哇！树冠里掉下一件 %s！" % db.get_item_name(String(res.get("item_id", ""))))
-				"bells": ui_root.show_toast("叮当！掉下了 100 铃钱！")
+				"bells": ui_root.show_toast("叮当！掉下了 100 G！")
 				"wasp":
 					world_props.spawn_drop_arc(tw_s + Vector3(0.0, 2.2, 0.0), tw_s + Vector3(0.75, 0.2, 0.75), "wasp_nest")
 					if bugs != null and player_actor != null:
@@ -2937,6 +2945,8 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	if not bool(res.get("ok", false)):
 		ui_root.show_toast("存档保存失败，请检查存档状态后重试")
 		return
+	_checkin_vista_active = false
+	_checkin_saved_cam.clear()
 	ui_root.onboarding_ui.close_ui()
 	tile_nav.setup(tile_map)
 	sea_field.rebuild(tile_map, tile_nav)
@@ -2953,6 +2963,11 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 	world_props.sync_m5_world_effects(diving, designs)
 	# Apply the player's newly selected appearance preset immediately!
 	_apply_player_preset(onboarding.player_preset, tile_map.cell_center_world(spawn_c.x, spawn_c.y))
+	if player_actor != null:
+		player_actor.visible = true
+	if camera_rig != null:
+		camera_rig.set_zoom_target(1.0, true)
+		camera_rig.set_peek_yaw_immediate(0.0)
 	teleport_player_to_cell(spawn_c)
 	ui_root.refresh_all_views()
 	_trigger_arrival_greeting()
@@ -3199,9 +3214,9 @@ func _talk_to_steward() -> void:
 		IsleOnboardingScript.PHASE_DAY1_SLEEP:
 			ui_root.open_dialogue([{"speaker_id": "steward_mai", "text": "新岛名听着真舒心！忙碌了一天，回你的露营帐篷好好睡一觉吧，明天一早有份大礼送你。"}])
 		_:
-			var debt_s := "移居套餐剩余 %s 里（或 %s 铃钱）" % [IsleWalletScript.format_number(onboarding.relocation_debt_miles), IsleWalletScript.format_number(onboarding.relocation_debt_bells)]
+			var debt_s := "移居套餐剩余 %s 里（或 %s G）" % [IsleWalletScript.format_number(onboarding.relocation_debt_miles), IsleWalletScript.format_number(onboarding.relocation_debt_bells)]
 			if onboarding.relocation_paid:
-				debt_s = "当前房贷余额 %s 铃钱" % IsleWalletScript.format_number(home.loan_balance)
+				debt_s = "当前房贷余额 %s G" % IsleWalletScript.format_number(home.loan_balance)
 			var choices: Array = [
 				{"id": "nook_stop", "label": "打开晴风终端机 (ATM/兑换/网购)"},
 				{"id": "home", "label": "住宅扩建与仓库管理"},
@@ -3297,7 +3312,7 @@ func _do_sleep_into_day2() -> void:
 	ui_root.open_dialogue([
 		{"speaker_id": "steward_mai", "text": "早安，%s！欢迎迎来「%s」崭新的清晨！" % [onboarding.player_name, onboarding.island_name]},
 		{"speaker_id": "steward_mai", "text": "这是专属岛民的「晴风手机」，地图、护照与里程+ 都已经装好，左上角随时能打开。"},
-		{"speaker_id": "steward_mai", "text": "另外，这次移居套餐的费用是 49,800 铃钱——也可以用 5,000 晴风里数轻松结清，慢慢享受海岛生活吧！"},
+		{"speaker_id": "steward_mai", "text": "另外，这次移居套餐的费用是 49,800 G——也可以用 5,000 晴风里数轻松结清，慢慢享受海岛生活吧！"},
 	])
 
 
@@ -3420,9 +3435,9 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		if action == "eat":
 			ui_root.show_toast("元气满满！体力 %d / 10" % stamina.current)
 		elif action == "split_bells":
-			ui_root.show_toast("已分出 %s 铃钱袋" % IsleWalletScript.format_number(int(extra.get("amount", 1000))))
+			ui_root.show_toast("已分出 %s G 钱袋" % IsleWalletScript.format_number(int(extra.get("amount", 1000))))
 		elif action == "open_bag":
-			ui_root.show_toast("已收回 %s 铃钱到钱包" % IsleWalletScript.format_number(int(res.get("amount", 0))))
+			ui_root.show_toast("已收回 %s G 到钱包" % IsleWalletScript.format_number(int(res.get("amount", 0))))
 		elif action == "learn_recipe":
 			var rec := db.get_recipe(String(res.get("recipe_id", "")))
 			ui_root.show_toast("学会了新配方：%s！" % db.get_item_name(String(rec.get("output", ""))))
@@ -3461,7 +3476,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 			tile_nav.patch_acre(IsleTileMapScript.cell_to_acre(bc_m.x, bc_m.y).x, IsleTileMapScript.cell_to_acre(bc_m.x, bc_m.y).y)
 			if sea_field != null:
 				sea_field.rebuild(tile_map, tile_nav)
-			ui_root.show_toast("埋下了 %s 铃钱！3 天后将结出摇钱树！" % IsleWalletScript.format_number(int(res.get("buried_amount", 1000))))
+			ui_root.show_toast("埋下了 %s G！3 天后将结出摇钱树！" % IsleWalletScript.format_number(int(res.get("buried_amount", 1000))))
 		elif action == "wear_wetsuit":
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			_refresh_player_closet_appearance()
@@ -3478,11 +3493,11 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 		var r := String(res.get("reason", ""))
 		if r == "pocket_full": ui_root.show_toast("口袋已满")
 		elif r == "stamina_full": ui_root.show_toast("体力已经满格啦")
-		elif r == "insufficient_bells": ui_root.show_toast("随身铃钱不足")
+		elif r == "insufficient_bells": ui_root.show_toast("随身 G 不足")
 		elif r == "blocked": ui_root.show_toast("前方格子无法摆放")
 		elif r == "already_learned": ui_root.show_toast("这份配方你已经学过啦")
 		elif r == "no_water_ahead": ui_root.show_toast("请面向水面再撒鱼饲料")
-		elif r == "no_glow_hole": ui_root.show_toast("请站到发光坑旁边再埋下铃钱")
+		elif r == "no_glow_hole": ui_root.show_toast("请站到发光坑旁边再埋入钱袋")
 		elif r == "not_stung": ui_root.show_toast("现在精神很好，暂时不需要服药哦")
 		elif r == "cannot_plant_on_player": ui_root.show_toast("请面向前方空旷草地再移栽树木哦")
 		elif r == "need_grass": ui_root.show_toast("请在空旷的绿草坪上栽种哦")
@@ -4028,7 +4043,7 @@ func _on_shop_buy_limited(idx: int) -> void:
 		ui_root.refresh_all_views()
 	else:
 		var r := String(res.get("reason", ""))
-		ui_root.show_toast("杂货铺正在扩建装修，明日焕新开业！" if r == "store_renovating" else ("商店已打烊" if r == "store_closed" else "铃钱不足或口袋已满"))
+		ui_root.show_toast("杂货铺正在扩建装修，明日焕新开业！" if r == "store_renovating" else ("商店已打烊" if r == "store_closed" else "G 不足或口袋已满"))
 
 
 func _on_shop_buy_cabinet(item_id: String, qty: int) -> void:
@@ -4048,7 +4063,7 @@ func _on_shop_buy_cabinet(item_id: String, qty: int) -> void:
 		ui_root.refresh_all_views()
 	else:
 		var r := String(res.get("reason", ""))
-		ui_root.show_toast("杂货铺正在扩建装修，明日焕新开业！" if r == "store_renovating" else ("商店已打烊" if r == "store_closed" else "铃钱不足或口袋已满"))
+		ui_root.show_toast("杂货铺正在扩建装修，明日焕新开业！" if r == "store_renovating" else ("商店已打烊" if r == "store_closed" else "G 不足或口袋已满"))
 
 
 func _on_shop_sell_slots(slot_indices: Array, use_dropoff: bool) -> void:
@@ -4061,7 +4076,7 @@ func _on_shop_sell_slots(slot_indices: Array, use_dropoff: bool) -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var amt_s := IsleWalletScript.format_number(int(res.get("payout", 0)))
-		ui_root.show_toast(("已投入收购箱！次日入账 %s 铃钱" if use_dropoff else "出售成功！获得 %s 铃钱") % amt_s)
+		ui_root.show_toast(("已投入收购箱！次日入账 %s G" if use_dropoff else "出售成功！获得 %s G") % amt_s)
 		ui_root.refresh_all_views()
 	elif String(res.get("reason", "")) in ["store_closed", "store_renovating"]:
 		ui_root.show_toast("商店暂未营业，请使用门口 24h 收购箱")
@@ -4080,7 +4095,7 @@ func _on_turnip_buy(qty: int) -> void:
 		ui_root.show_toast("向菜芽购入 %d 颗大头菜！" % qty)
 		ui_root.refresh_all_views()
 	else:
-		ui_root.show_toast("仅周日上午 05:00–12:00 可向菜芽购入大头菜" if String(res.get("reason", "")) == "caiya_only_sunday_morning" else "铃钱不足或口袋已满")
+		ui_root.show_toast("仅周日上午 05:00–12:00 可向菜芽购入大头菜" if String(res.get("reason", "")) == "caiya_only_sunday_morning" else "G 不足或口袋已满")
 
 
 func _on_turnip_sell() -> void:
@@ -4093,7 +4108,7 @@ func _on_turnip_sell() -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
-		ui_root.show_toast("大头菜售出！收入 %s 铃钱！" % IsleWalletScript.format_number(int(res.get("revenue", 0))))
+		ui_root.show_toast("大头菜售出！收入 %s G！" % IsleWalletScript.format_number(int(res.get("revenue", 0))))
 		ui_root.refresh_all_views()
 	elif int(res.get("spoiled", 0)) > 0:
 		ui_root.show_toast("过期大头菜已腐烂变质，无法出售")
@@ -4120,7 +4135,7 @@ func _on_stop_deposit(amount: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
-		ui_root.show_toast("已存入 %s 铃钱到 ABD" % IsleWalletScript.format_number(int(res.get("deposited", 0))))
+		ui_root.show_toast("已存入 %s G 到 ABD" % IsleWalletScript.format_number(int(res.get("deposited", 0))))
 		ui_root.refresh_all_views()
 
 
@@ -4131,7 +4146,7 @@ func _on_stop_withdraw(amount: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
-		ui_root.show_toast("已取出 %s 铃钱到钱包" % IsleWalletScript.format_number(int(res.get("withdrawn", 0))))
+		ui_root.show_toast("已取出 %s G 到钱包" % IsleWalletScript.format_number(int(res.get("withdrawn", 0))))
 		ui_root.refresh_all_views()
 
 
@@ -4142,7 +4157,7 @@ func _on_stop_pay_loan(amount: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
-		ui_root.show_toast("房贷已全部结清！可以申请下一阶扩建啦" if bool(res.get("paid_off", false)) else "已偿还 %s 铃钱房贷" % IsleWalletScript.format_number(int(res.get("paid", 0))))
+		ui_root.show_toast("房贷已全部结清！可以申请下一阶扩建啦" if bool(res.get("paid_off", false)) else "已偿还 %s G 房贷" % IsleWalletScript.format_number(int(res.get("paid", 0))))
 		ui_root.refresh_all_views()
 
 
@@ -4156,7 +4171,7 @@ func _on_stop_pay_relocation(use_miles: bool) -> void:
 		ui_root.show_toast("移居套餐已结清！可以建起你的第一座海岛小屋啦！")
 		ui_root.refresh_all_views()
 	else:
-		ui_root.show_toast("里数或铃钱不足以结清移居套餐")
+		ui_root.show_toast("里数或 G 不足以结清移居套餐")
 
 
 func _on_stop_redeem_miles(offer_id: String) -> void:
@@ -4188,7 +4203,7 @@ func _on_stop_order_shopping(item_id: String) -> void:
 		ui_root.show_toast("下单成功！「%s」将于明日送达信箱" % db.get_item_name(item_id))
 		ui_root.refresh_all_views()
 	else:
-		ui_root.show_toast("今日已达 5 件网购上限或铃钱不足")
+		ui_root.show_toast("今日已达 5 件网购上限或 G 不足")
 
 
 func _on_home_upgrade() -> void:
@@ -4567,7 +4582,7 @@ func _on_town_hall_ordinance(ord_id: String) -> void:
 			ui_root.refresh_all_views()
 	else:
 		var rr := String(res.get("reason", ""))
-		var msg := "请先升级服务处大楼" if rr == "need_town_hall" else ("铃钱不足 20,000" if rr == "insufficient_bells" else "该条例当前已在生效中")
+		var msg := "请先升级服务处大楼" if rr == "need_town_hall" else ("不足 20,000 G" if rr == "insufficient_bells" else "该条例当前已在生效中")
 		if ui_root != null:
 			ui_root.town_hall_modal.set_status(msg)
 			ui_root.show_toast(msg)
@@ -4589,7 +4604,7 @@ func _on_town_hall_start_bridge(style_id: String) -> void:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 		if ui_root != null:
 			ui_root.town_hall_modal.set_status("桥梁募捐桩已立在河岸！捐满次日通车")
-			ui_root.show_toast("桥梁施工立项成功！前往河岸募捐桩捐助铃钱吧")
+			ui_root.show_toast("桥梁施工立项成功！前往河岸募捐桩捐助 G 吧")
 			ui_root.refresh_all_views()
 	else:
 		var msg := "已有进行中的公共工程" if String(res.get("reason", "")) == "project_already_active" else "暂时无法启动新桥梁工程"
@@ -4612,7 +4627,7 @@ func _on_town_hall_start_incline(style_id: String) -> void:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 		if ui_root != null:
 			ui_root.town_hall_modal.set_status("坡道募捐桩已立在崖脚！捐满次日完工")
-			ui_root.show_toast("坡道施工立项成功！前往崖边募捐桩捐助铃钱吧")
+			ui_root.show_toast("坡道施工立项成功！前往崖边募捐桩捐助 G 吧")
 			ui_root.refresh_all_views()
 	else:
 		var msg := "已有进行中的公共工程" if String(res.get("reason", "")) == "project_already_active" else "暂时无法启动新坡道工程"
@@ -4627,14 +4642,14 @@ func _on_town_hall_donate_project(amount: int) -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var rem := int(res.get("remaining", 0))
-		var msg := "募捐全额达成！明日 05:00 正式通车落成！" if rem <= 0 else "已捐助 %s 铃钱（还差 %s）" % [IsleWalletScript.format_number(int(res.get("paid", 0))), IsleWalletScript.format_number(rem)]
+		var msg := "募捐全额达成！明日 05:00 正式通车落成！" if rem <= 0 else "已捐助 %s G（还差 %s G）" % [IsleWalletScript.format_number(int(res.get("paid", 0))), IsleWalletScript.format_number(rem)]
 		if ui_root != null:
 			ui_root.town_hall_modal.set_status(msg)
 			ui_root.show_toast(msg)
 			ui_root.refresh_all_views()
 	else:
 		if ui_root != null:
-			ui_root.show_toast("铃钱不足或当前无在建工程")
+			ui_root.show_toast("G 不足或当前无在建工程")
 
 
 func _on_town_hall_cancel_project() -> void:
@@ -4669,7 +4684,7 @@ func _on_town_hall_buy_plot() -> void:
 			ui_root.show_toast("划定新邻居宅地成功！")
 			ui_root.refresh_all_views()
 	else:
-		var msg := "已达 10 户宅地上限" if String(res.get("reason", "")) == "max_villagers_reached" else "需要 10,000 铃钱才能划定新宅地"
+		var msg := "已达 10 户宅地上限" if String(res.get("reason", "")) == "max_villagers_reached" else "需要 10,000 G 才能划定新宅地"
 		if ui_root != null:
 			ui_root.town_hall_modal.set_status(msg)
 			ui_root.show_toast(msg)
@@ -5465,12 +5480,12 @@ func _on_tailor_shop_checkout(cart: Array) -> void:
 		if ui_root != null:
 			ui_root.tailor_modal.clear_cart_after_checkout()
 			ui_root.tailor_modal.set_status("结账成功！购入 %d 件新装并已存入衣橱" % int(res.get("count", 0)))
-			ui_root.show_toast("购入 %d 件新衣（-%s 铃钱）！" % [int(res.get("count", 0)), IsleWalletScript.format_number(int(res.get("total_cost", 0)))])
+			ui_root.show_toast("购入 %d 件新衣（-%s G）！" % [int(res.get("count", 0)), IsleWalletScript.format_number(int(res.get("total_cost", 0)))])
 			ui_root.refresh_all_views()
 	elif ui_root != null:
 		var rr := String(res.get("reason", ""))
 		if rr == "wetsuit_forbidden": ui_root.tailor_modal.set_status("请先脱下潜水服再试穿选购")
-		elif rr == "insufficient_bells": ui_root.tailor_modal.set_status("随身铃钱不足哦")
+		elif rr == "insufficient_bells": ui_root.tailor_modal.set_status("随身 G 不足")
 		elif rr == "store_closed": ui_root.tailor_modal.set_status("云锦衣坊已打烊")
 		elif rr == "already_owned": ui_root.tailor_modal.set_status("清单内有已拥有的同配色单品")
 		elif rr == "duplicate_cart_item": ui_root.tailor_modal.set_status("清单内存在重复单品")
@@ -5637,7 +5652,7 @@ func _on_visitor_sell_premium(vid: String, slot_indices: Array) -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if ui_root != null:
-			ui_root.visitor_modal.set_status("1.5倍高价收购成功！+%s 铃钱" % IsleWalletScript.format_number(int(res.get("payout", 0))))
+			ui_root.visitor_modal.set_status("1.5倍高价收购成功！+%s G" % IsleWalletScript.format_number(int(res.get("payout", 0))))
 			ui_root.refresh_all_views()
 	elif ui_root != null:
 		ui_root.visitor_modal.set_status("请先勾选对应的虫子或鱼类")
@@ -5669,7 +5684,7 @@ func _on_visitor_buy_rug(size_key: String) -> void:
 			ui_root.visitor_modal.set_status("购入 %s！（+%d 绒砂券，共 %d 张）" % [db.get_item_name(String(res.get("item_id", ""))), int(res.get("tickets_earned", 1)), int(res.get("rug_tickets", 0))])
 			ui_root.refresh_all_views()
 	elif ui_root != null:
-		ui_root.visitor_modal.set_status("随身铃钱不足或口袋已满")
+		ui_root.visitor_modal.set_status("随身 G 不足或口袋已满")
 
 
 func _on_visitor_redeem_rug_tickets() -> void:
@@ -5737,7 +5752,7 @@ func _on_visitor_buy_stall_item(stock_idx: int) -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		if ui_root != null:
-			ui_root.visitor_modal.set_status("已购入并存入衣橱！（摊位累计 %s 铃钱）" % IsleWalletScript.format_number(int(res.get("stall_spent_bells", 0))))
+			ui_root.visitor_modal.set_status("已购入并存入衣橱！（摊位累计 %s G）" % IsleWalletScript.format_number(int(res.get("stall_spent_bells", 0))))
 			ui_root.refresh_all_views()
 	elif ui_root != null:
 		var rr := String(res.get("reason", ""))
@@ -5746,7 +5761,7 @@ func _on_visitor_buy_stall_item(stock_idx: int) -> void:
 		elif rr == "already_owned":
 			ui_root.visitor_modal.set_status("衣橱里已有同款同色衣物啦")
 		else:
-			ui_root.visitor_modal.set_status("随身铃钱不足")
+			ui_root.visitor_modal.set_status("随身 G 不足")
 
 
 # ==============================================================================
@@ -6506,7 +6521,7 @@ func cafe_order_dine_in_op(brew_id: String = "cafe_blend_tide", cool_choice: Str
 			ui_root.refresh_all_views()
 	elif ui_root != null:
 		var rr := String(res.get("reason", ""))
-		var emsg := "铃钱不足 200 哦" if rr == "insufficient_bells" else "咖啡角暂未开业"
+		var emsg := "不足 200 G" if rr == "insufficient_bells" else "咖啡角暂未开业"
 		if ui_root.cafe_modal != null:
 			ui_root.cafe_modal.set_status(emsg)
 		ui_root.show_toast(emsg)
@@ -6538,7 +6553,7 @@ func cafe_order_takeout_op(brew_id: String = "cafe_blend_tide") -> Dictionary:
 			ui_root.refresh_all_views()
 	elif ui_root != null:
 		var rr := String(res.get("reason", ""))
-		var emsg := "光临满 3 天即可解锁外带服务" if rr == "takeout_locked" else ("今日外带 3 杯限额已满" if rr == "daily_takeout_limit" else ("口袋已满，请先腾出空位" if rr == "pocket_full" else ("时钟回拨期间暂不支持外带" if rr == "clock_rolled_back" else "铃钱不足 300")))
+		var emsg := "光临满 3 天即可解锁外带服务" if rr == "takeout_locked" else ("今日外带 3 杯限额已满" if rr == "daily_takeout_limit" else ("口袋已满，请先腾出空位" if rr == "pocket_full" else ("时钟回拨期间暂不支持外带" if rr == "clock_rolled_back" else "不足 300 G")))
 		if ui_root.cafe_modal != null:
 			ui_root.cafe_modal.set_status(emsg)
 		ui_root.show_toast(emsg)
@@ -6594,7 +6609,7 @@ func start_seasonal_derby_op(kind: String) -> Dictionary:
 			ui_root.refresh_all_views()
 		else:
 			var rr := String(res.get("reason", ""))
-			var msg := "赛会箱已满 40 件，请先出售或取回" if rr == "derby_box_full" else ("当前时钟异常，无法开启赛会" if rr == "clock_rolled_back" else "赛会未开放或铃钱不足 500")
+			var msg := "赛会箱已满 40 件，请先出售或取回" if rr == "derby_box_full" else ("当前时钟异常，无法开启赛会" if rr == "clock_rolled_back" else "赛会未开放或不足 500 G")
 			_m8_feedback(false, msg)
 	return res
 
@@ -6644,7 +6659,7 @@ func empty_seasonal_derby_box_op(kind: String, mode: String = "sell_premium") ->
 	if ui_root != null:
 		if bool(res.get("ok", false)):
 			if mode == "sell_premium":
-				_m8_feedback(true, "1.5 倍高价售出 %d 件，入账 %d 铃钱！" % [int(res.get("count", 0)), int(res.get("bells", 0))])
+				_m8_feedback(true, "1.5 倍高价售出 %d 件，入账 %d G！" % [int(res.get("count", 0)), int(res.get("bells", 0))])
 			else:
 				_m8_feedback(true, "已取回 %d 件收获至口袋（箱内余 %d 件）！" % [int(res.get("moved", 0)), int(res.get("remaining", 0))])
 			ui_root.refresh_all_views()
@@ -6670,7 +6685,7 @@ func draw_firework_raffle_op() -> Dictionary:
 			_m8_feedback(true, "抽中仲夏好礼：「%s」已入%s！" % [db.get_item_name(iid), "信箱" if del == "mailbox" else "口袋"], iid, del)
 			ui_root.refresh_all_views()
 		else:
-			_m8_feedback(false, "抽签需 500 铃钱且仅在花火大会期间开放")
+			_m8_feedback(false, "抽签需 500 G 且仅在花火大会期间开放")
 	return res
 
 
@@ -6703,7 +6718,7 @@ func buy_october_candy_op() -> Dictionary:
 			ui_root.show_toast("购得今日限定「秋夜水果硬糖」（每日限 1 颗）！")
 			ui_root.refresh_all_views()
 		else:
-			ui_root.show_toast("今日水果硬糖已购完、铃钱不足或不在十月")
+			ui_root.show_toast("今日水果硬糖已购完、G 不足或不在十月")
 	return res
 
 
@@ -6883,7 +6898,7 @@ func buy_nye_silk_hat_op() -> Dictionary:
 			_m8_feedback(true, "购得「跨年星辰丝绸礼帽」已入%s！" % ("信箱" if del == "mailbox" else "口袋"), "hat_nye_silk_top", del)
 			ui_root.refresh_all_views()
 		else:
-			_m8_feedback(false, "铃钱不足 500 或不在跨年时段")
+			_m8_feedback(false, "不足 500 G 或不在跨年时段")
 	return res
 
 
@@ -6917,7 +6932,7 @@ func claim_spring_red_envelope_op() -> Dictionary:
 	)
 	if ui_root != null:
 		if bool(res.get("ok", false)):
-			_m8_feedback(true, "%s大吉！已领 1,688 吉利铃钱、压岁红封与红金宫灯！" % String(res.get("lunar_label", "新春")), "item_red_envelope")
+			_m8_feedback(true, "%s大吉！已领 1,688 G、压岁红封与红金宫灯！" % String(res.get("lunar_label", "新春")), "item_red_envelope")
 			ui_root.refresh_all_views()
 		else:
 			var rr := String(res.get("reason", ""))
@@ -6963,7 +6978,7 @@ func draw_spring_fair_op() -> Dictionary:
 			_m8_feedback(true, "喜抽新春年货：「%s」已入%s！" % [db.get_item_name(iid), "信箱" if del == "mailbox" else "口袋"], iid, del)
 			ui_root.refresh_all_views()
 		else:
-			_m8_feedback(false, "新春年货抽签需 500 铃钱且仅在春节期间开放")
+			_m8_feedback(false, "新春年货抽签需 500 G 且仅在春节期间开放")
 	return res
 
 
@@ -6996,7 +7011,126 @@ func delete_design_slot_op(design_id: String) -> Dictionary:
 # Camera Lighting & Pose, Interactive Curtains, Outdoor 3D Decor & Morning Almanac
 # ==============================================================================
 
+func _is_checkin_vista_open() -> bool:
+	return ui_root != null and ui_root.onboarding_ui != null and ui_root.onboarding_ui.visible and ui_root.onboarding_ui.mode == "checkin"
+
+
+func get_visual_season_id() -> String:
+	if _is_checkin_vista_open() and ui_root != null and ui_root.onboarding_ui != null:
+		var ob := ui_root.onboarding_ui
+		if ob.step == 0 and (clock == null or clock.sim_now_utc_override <= 0):
+			return "summer"
+		var m := 6
+		if clock != null and clock.sim_now_utc_override > 0:
+			m = clampi(int(clock.get_datetime().get("month", 6)), 1, 12)
+		else:
+			m = clampi(int(Time.get_datetime_dict_from_system().get("month", 6)), 1, 12)
+		return ValleyWeatherModelScript.season_for_month(m, ob.chosen_hemisphere)
+	return clock.get_season_id() if clock != null else "summer"
+
+
+func _get_checkin_harbor_vista_anchor(time_s: float) -> Vector3:
+	if tile_map == null:
+		return Vector3.ZERO
+	var at := tile_map.get_airport_tile()
+	var wp := tile_map.cell_center_world(at.x, at.y)
+	return wp + Vector3(9.35 + sin(time_s * 0.28) * 0.42, 0.0, -3.35 + cos(time_s * 0.22) * 0.20)
+
+
+func frame_checkin_harbor_vista(immediate: bool = true) -> void:
+	## Frames the live 3D HD-2D Southern Harbor Gatehouse, Timber Pier, Seaplane, Ocean Waves & Beach
+	## cleanly around the Boarding Pass card whenever IsleOnboardingUi opens in checkin mode.
+	if tile_map == null or camera_rig == null:
+		return
+	if interior_stage != null and interior_stage.is_active:
+		return
+	if not _checkin_vista_active:
+		_checkin_saved_cam = {
+			"desired": camera_rig.desired_target_pos,
+			"zoom": camera_rig.target_zoom_scale,
+			"peek": camera_rig.latched_yaw_offset_deg,
+			"follow": camera_rig.follow_actor,
+			"player_vis": player_actor.visible if player_actor != null else true,
+		}
+		_checkin_vista_active = true
+	if player_actor != null:
+		player_actor.visible = false
+	var vista_anchor := _get_checkin_harbor_vista_anchor(_live_time_s)
+	var vista_cell := IsleTileMapScript.world_to_cell(vista_anchor.x, vista_anchor.z)
+	var vista_acre := IsleTileMapScript.cell_to_acre(vista_cell.x, vista_cell.y)
+	if terrain_chunks != null:
+		terrain_chunks.set_active_window(vista_acre, 1)
+	if world_props != null:
+		world_props.sync_active_props(vista_acre, 1, false)
+		if terrain_chunks != null and terrain_chunks.mat_ground != null:
+			world_props.sync_ground_building_rects(terrain_chunks.mat_ground, vista_anchor)
+	_refresh_fauna_and_water_anchors(vista_acre)
+	camera_rig.follow_actor = false
+	camera_rig.set_zoom_target(0.96, immediate)
+	var yaw_off := -3.2 + sin(_live_time_s * 0.34) * 1.8
+	if immediate:
+		camera_rig.snap_immediate(vista_anchor)
+		camera_rig.set_peek_yaw_immediate(yaw_off)
+	else:
+		camera_rig.desired_target_pos = camera_rig._clamp_camera_target(vista_anchor + camera_rig.follow_offset)
+		camera_rig.latched_yaw_offset_deg = yaw_off
+	if terrain_chunks != null:
+		var at := tile_map.get_airport_tile()
+		var wp := tile_map.cell_center_world(at.x, at.y)
+		terrain_chunks.push_water_ripple(Vector2(wp.x - 1.65, wp.z + 8.95), 1.05)
+		terrain_chunks.push_water_ripple(Vector2(wp.x + 0.05, wp.z + 9.05), 0.90)
+	var hm := ui_root.onboarding_ui.chosen_hemisphere if (ui_root != null and ui_root.onboarding_ui != null) else "north"
+	_apply_checkin_hemisphere_preview(hm)
+
+
+func _apply_checkin_hemisphere_preview(_hemi: String) -> void:
+	if not _is_checkin_vista_open() or terrain_chunks == null:
+		return
+	var s_id := get_visual_season_id()
+	var snow := 0.85 if s_id == "winter" else 0.0
+	terrain_chunks.apply_season_state(s_id, snow)
+	if terrain_chunks.mat_ground != null:
+		var sid_int := 0 if s_id == "spring" else (1 if s_id == "summer" else (2 if s_id == "autumn" else 3))
+		terrain_chunks.mat_ground.set_shader_parameter("season_id", sid_int)
+		terrain_chunks.mat_ground.set_shader_parameter("snow_cover", snow)
+	var w_id := "soft_snow" if s_id == "winter" else ("falling_leaves" if s_id == "autumn" else "clear_pollen")
+	var b_id := "autumn_ochre" if s_id == "autumn" else "meadow_summer"
+	if game != null:
+		var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader
+		if loader != null:
+			loader.scene_weather = w_id
+			loader.outdoor_biome = b_id
+			loader.is_indoor_scene = false
+		var ws: Variant = game.get("weather_system")
+		if ws != null and ws.has_method("configure_weather"):
+			ws.call("configure_weather", w_id, false, b_id)
+		if game.has_method("sync_atmosphere_uniforms"):
+			game.call("sync_atmosphere_uniforms", 10.35)
+	_sync_isle_atmosphere(true)
+
+
+func _restore_from_checkin_vista() -> void:
+	if not _checkin_vista_active:
+		return
+	_checkin_vista_active = false
+	if player_actor != null:
+		player_actor.visible = bool(_checkin_saved_cam.get("player_vis", true))
+	if camera_rig != null and not _checkin_saved_cam.is_empty():
+		camera_rig.follow_actor = bool(_checkin_saved_cam.get("follow", false))
+		camera_rig.set_zoom_target(float(_checkin_saved_cam.get("zoom", 1.0)), true)
+		camera_rig.set_peek_yaw_immediate(float(_checkin_saved_cam.get("peek", 0.0)))
+		var prev_des: Vector3 = _checkin_saved_cam.get("desired", camera_rig.desired_target_pos) as Vector3
+		camera_rig.desired_target_pos = prev_des
+		camera_rig.locked_target_pos = prev_des
+		camera_rig._push_to_game(true, 0.016)
+		camera_rig._check_camera_acre_change()
+	_checkin_saved_cam.clear()
+	_apply_season_visuals()
+
+
 func _get_effective_isle_render_hour() -> float:
+	if _is_checkin_vista_open():
+		return 10.35
 	var base_h := clock.get_hour_float() if clock != null else 11.5
 	if lighting_preview != null and lighting_preview.has_method("effective_render_hour"):
 		return float(lighting_preview.call("effective_render_hour", base_h))
@@ -7037,10 +7171,14 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 		return
 	var eff_h := _get_effective_isle_render_hour()
 	var is_in := interior_stage != null and interior_stage.is_active
+	var checkin_open := _is_checkin_vista_open() and not is_in
 	var s_id := clock.get_season_id()
 	var w_id := _resolve_live_weather_id(s_id)
-	var rain_now := (not is_in) and (w_id == "summer_rain" or is_currently_raining())
-	var prev_active := lighting_preview != null and bool(lighting_preview.call("is_active"))
+	if checkin_open and ui_root != null and ui_root.onboarding_ui != null:
+		s_id = get_visual_season_id()
+		w_id = "soft_snow" if s_id == "winter" else ("falling_leaves" if s_id == "autumn" else "clear_pollen")
+	var rain_now := (not is_in) and (not checkin_open) and (w_id == "summer_rain" or is_currently_raining())
+	var prev_active := checkin_open or (lighting_preview != null and bool(lighting_preview.call("is_active")))
 	var sig := "%d|%s|%s|%s|%s" % [int(roundf(eff_h * 12.0)), s_id, w_id, str(is_in), str(prev_active)]
 	if not force and sig == _last_atmos_sig:
 		return
@@ -7081,6 +7219,27 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 
 func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 	var is_in := interior_stage != null and interior_stage.is_active
+	var checkin_open := _is_checkin_vista_open() and not is_in
+	if checkin_open and camera_rig != null and tile_map != null:
+		var want_s := get_visual_season_id()
+		if terrain_chunks != null and terrain_chunks.current_season_id != want_s:
+			_apply_checkin_hemisphere_preview(ui_root.onboarding_ui.chosen_hemisphere)
+		var vista_a := _get_checkin_harbor_vista_anchor(_live_time_s)
+		camera_rig.desired_target_pos = camera_rig._clamp_camera_target(vista_a + camera_rig.follow_offset)
+		camera_rig.latched_yaw_offset_deg = -3.2 + sin(_live_time_s * 0.34) * 1.8
+		_checkin_ripple_acc += delta
+		if _checkin_ripple_acc >= 0.92 and terrain_chunks != null:
+			_checkin_ripple_acc = 0.0
+			var at_r := tile_map.get_airport_tile()
+			var wp_r := tile_map.cell_center_world(at_r.x, at_r.y)
+			var pts := [
+				Vector2(wp_r.x - 1.65, wp_r.z + 8.95),
+				Vector2(wp_r.x + 0.05, wp_r.z + 9.05),
+				Vector2(wp_r.x + 16.60, wp_r.z + 8.85),
+			]
+			var pt: Vector2 = pts[_checkin_ripple_idx % pts.size()]
+			_checkin_ripple_idx += 1
+			terrain_chunks.push_water_ripple(pt, 0.95)
 	if terrain_chunks != null and not is_in:
 		terrain_chunks.tick_water_fx(delta)
 	if world_props != null and player_actor != null:
@@ -7108,7 +7267,7 @@ func _tick_live_atmosphere_and_shaders(delta: float) -> void:
 		var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog
 		var cam: Camera3D = game.get("pixel_cam") as Camera3D
 		if cat != null and player_actor != null:
-			var cam_open := ui_root != null and ui_root.camera_mode != null and ui_root.camera_mode.is_open
+			var cam_open := (ui_root != null and ui_root.camera_mode != null and ui_root.camera_mode.is_open) or checkin_open
 			var cam_fwd := (-cam.global_basis.z) if cam != null else Vector3(0.0, -0.47, -0.88)
 			cat.update_xray_cutaway((not is_in) and (not cam_open), player_actor.current_anchor_pos, cam_fwd, 2.05, player_actor.current_anchor_pos.y)
 		if cam != null and cam.get_viewport() != null:

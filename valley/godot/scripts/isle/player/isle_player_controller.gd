@@ -35,6 +35,7 @@ var event_bus: IsleEventBusScript = null
 var motor: IsleMotorScript = IsleMotorScript.new()
 
 var input_blocked: bool = false
+var camera_framing_only: bool = false # True during Camera Studio so WASD/Q/E/RMB/Wheel compose shots freely!
 var current_acre: Vector2i = Vector2i(-1, -1)
 var allow_vault_nav: bool = false
 var allow_ladder_nav: bool = false
@@ -355,7 +356,7 @@ func raycast_terrain_from_screen(screen_pos: Vector2) -> Dictionary:
 
 
 func _unhandled_input(event: InputEvent) -> void:
-	if input_blocked or actor == null:
+	if (input_blocked and not camera_framing_only) or actor == null:
 		if camera_rig != null:
 			if camera_rig.is_mouse_peeking:
 				camera_rig.end_mouse_peek(false)
@@ -367,7 +368,7 @@ func _unhandled_input(event: InputEvent) -> void:
 
 	if event is InputEventKey and event.pressed and not event.echo:
 		var ke := event as InputEventKey
-		if ke.keycode == KEY_SPACE or ke.keycode == KEY_ENTER or ke.keycode == KEY_F:
+		if not camera_framing_only and (ke.keycode == KEY_SPACE or ke.keycode == KEY_ENTER or ke.keycode == KEY_F):
 			interact_requested.emit(get_facing_tile(), motor.facing_xz)
 		elif camera_rig != null:
 			match ke.keycode:
@@ -406,11 +407,11 @@ func _unhandled_input(event: InputEvent) -> void:
 				_rmb_is_dragging = false
 				if camera_rig.is_mouse_peeking:
 					camera_rig.end_mouse_peek(mb.shift_pressed)
-				if not was_drag and elapsed_ms <= RMB_CLICK_MAX_MS:
+				if not camera_framing_only and not was_drag and elapsed_ms <= RMB_CLICK_MAX_MS:
 					var rhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
 					if bool(rhit.get("ok", false)):
 						world_right_clicked.emit(mb.position, rhit)
-		elif mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+		elif not camera_framing_only and mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
 			var lhit := raycast_indoor_floor_from_screen(mb.position, 0.0) if interior_walk != null else raycast_terrain_from_screen(mb.position)
 			if bool(lhit.get("ok", false)):
 				world_left_clicked.emit(mb.position, lhit)
@@ -426,6 +427,8 @@ func _unhandled_input(event: InputEvent) -> void:
 			if _rmb_is_dragging:
 				camera_rig.update_mouse_peek_dx(mm.relative.x)
 			return
+		if camera_framing_only:
+			return
 		# Lightweight throttled hover picking for tactile RimWorld world hover pills
 		_hover_accum_s += 0.016
 		if _hover_accum_s >= 0.045:
@@ -439,7 +442,7 @@ func _process(delta: float) -> void:
 		return
 
 	# 1. RimWorld Free-Camera Panning via WASD / Arrow keys (NEVER moves Clover!)
-	if not input_blocked and camera_rig != null:
+	if (not input_blocked or camera_framing_only) and camera_rig != null:
 		var cam_pan := Vector2.ZERO
 		if Input.is_key_pressed(KEY_A) or Input.is_key_pressed(KEY_LEFT): cam_pan.x -= 1.0
 		if Input.is_key_pressed(KEY_D) or Input.is_key_pressed(KEY_RIGHT): cam_pan.x += 1.0

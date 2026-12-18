@@ -94,6 +94,7 @@ L0 Engine   : 保留 MaiValley HD-2D 像素管线 / Shaders / ValleyCatalog / Ou
 | **M6 1–5 星评价、K.K. 演唱会与快乐家协会** | 精确 `IsleRating`（发展分 ≥ 665、景致分 ≥ 450、8×8 区块多样性、>220 树/>15 掉落物/>100 杂草扣分）+ 西施惠评价对话优先级；3 星触发 K.K. 演唱会完整演出 + 唱片赠送 + 解锁岛屿创作家 App；快乐家协会 HHA 周日评分（东红/南绿/西黄风水 + 套装 + 主题色）与周日评分信/奖杯 | `lint 7/7`；`isle_m6_rating_kk_hha_check.gd`（1–5 星边界与扣分逐项校验、3 星解锁 K.K. 闭环、HHA 风水算法）；Metal 截图 |
 | **M7 岛屿创作家地形改造 & 2.0 烹饪/作物/陶俑/鸽巢** | 工程头盔模式（顶部微工具条 + 3D 镂空 L 形瞄准框）：7 种铺路 + 我的设计贴地、悬崖 1–3 层堆砌/铲平/45° 削角、河道开挖/填平/跌水瀑布、`TerrainEditService` 7 类安全预检（防封门/断桥/卡死）+ `IsleTileNav` 增量修补；8 种花卉孟德尔等位基因杂交；2.0 烹饪灶台 + 6 种作物（番茄/小麦/甘蔗/土豆/胡萝卜/南瓜）+ 浇水 1→3 增产；雨后陶俑碎片培育与音乐节拍联动；博物馆鸽巢咖啡厅（老板） | `lint 7/7`；`isle_m7_terraforming_20_check.gd`（地形安全 7 类拦截、单 acre 重建 ≤ 50ms、孟德尔基因概率、作物增产、烹饪预留回滚）；Metal 截图 |
 | **M8 季节活动、小窗全适配与终验加固** | 全年季节活动日历（樱花季、钓鱼大赛、捕虫大会、烟花大会、万圣节、感恩节、平安夜、跨年倒数 + 季节材料与限定 DIY）；全部 UI `540×360` 桌面陪伴小窗零溢出复测与自动静默淡隐；365 天确定性跨年压测 + 故障注入存档安全压测 + 全量实机 Metal 展示拍片 + **GPT-6.3 Astra 终极全量像素与代码总审** | `lint 7/7`；`isle_m8_endgame_soak_check.gd`（365 天零异常、故障注入零损档、全 UI 1320 & 540 零溢出）；全套 Metal 截图 + **Astra 终验 PASS** |
+| **M9 归档精品资产全量融合与工艺打磨** | 盘点接回 `archive/custom-gameplay-stage8` 与 `v1` 原生精品工艺：28 键 `ValleyCharacterStudio` + 实时穿搭/节庆帽/图案衫 7 朝向烘焙 + 海票登岛流；相机自由构图/非破坏光影预览 + 软木板拍立得相册；三面墙交互 `ValleyCurtains` + 窗格光束与浮尘 + 室外日光泄漏清理；室内桌面叠放原子移动/收起 + 室外 3D 软装工坊；镜头跟随天气 Shader + 水面涟漪 + 2D 像素飞鸟蜻蜓三花猫 + 材质脚步声；晴风晨报明日预报 + 活态图鉴 + 14 应用掌机 + 设置与 AI 网关控制台 + 千禧键帽触感微动效 | `lint 7/7`；`isle_m9_heritage_polish_check.gd`（`238/238 PASS`，总计 16 套件 `1,660/1,660 PASS`）；20 镜三分辨率 Metal 截图 + 180 帧 `.mp4` `pure_black_px == 0` |
 
 ---
 
@@ -101,6 +102,6 @@ L0 Engine   : 保留 MaiValley HD-2D 像素管线 / Shaders / ValleyCatalog / Ou
 
 - 本文件为全局真理源：`/Users/char/projects/MaiValley/valley/docs/acnh_master_design.md`（并镜像为 Artifact `acnh_master_design`）。
 - 进度账本：`/Users/char/projects/MaiValley/valley/docs/acnh_phase_progress.md`（并镜像为 Artifact `acnh_phase_progress`）。
-- 阶段执行单：`/Users/char/projects/MaiValley/valley/docs/acnh_phases/M0.md` ~ `M8.md`。
+- 阶段执行单：`/Users/char/projects/MaiValley/valley/docs/acnh_phases/M0.md` ~ `M9.md`。
 - 顾问原始规范留档：`scratch/advisor_specs/astra_backend_spec.md`、`carbon_aesthetic_ui_spec.md` 与 Opus 架构原文。
 - **每次上下文恢复或进入新阶段前，必须先读取 `acnh_phase_progress.md` 与当前 `M*.md`；每次阶段收尾必须立即更新勾选、Commit SHA、验证数字与截图清单。**

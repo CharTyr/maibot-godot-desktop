@@ -38,6 +38,7 @@ var _left_lcd_r: Rect2 = Rect2()
 var _right_lcd_r: Rect2 = Rect2()
 var _order_btn_r: Rect2 = Rect2()
 var _brew_cards: Array[Dictionary] = []
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 
 func _ready() -> void:
@@ -59,6 +60,7 @@ func open_modal(initial_mode: String = "dine_in") -> void:
 	is_open = true
 	visible = true
 	_stamp_pop_t = -1.0
+	_kstate.reset(self)
 	_compute_layout()
 	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
@@ -69,6 +71,7 @@ func close_modal() -> void:
 		return
 	is_open = false
 	visible = false
+	_kstate.reset(self)
 	closed.emit()
 
 
@@ -189,9 +192,22 @@ func _compute_layout() -> void:
 		_brew_cards.append({"brew": brews[i], "rect": r})
 
 
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {
+		"close": _close_rect,
+		"tab_dine_in": _tab_dine_in,
+		"tab_takeout": _tab_takeout,
+		"cta": _order_btn_r,
+	}
+	for bi in range(_brew_cards.size()):
+		hits["brew_%d" % bi] = _brew_cards[bi]["rect"] as Rect2
+	return hits
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
@@ -262,19 +278,20 @@ func _draw() -> void:
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
 	var pad := 10.0 if _is_compact else 16.0
-	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 2.0), 8.0 if _is_compact else 10.0)
+	var hdr_fsz := 12 if _is_compact else 16
+	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - (12.0 if _is_compact else 14.0)) * 0.5)), 8.0 if _is_compact else 10.0)
 	var title := "潮音咖啡角" if _is_compact else "潮音咖啡角 · 现萃吧台"
-	M.draw_text(self, f, Vector2(px + pad + (24.0 if _is_compact else 30.0), py + pad + (14.0 if _is_compact else 18.0)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(px + pad + (24.0 if _is_compact else 30.0), M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
 
 	var bells_v := int(wallet.get("pocket_bells")) if wallet != null else 0
 	var b_str := ("%s 铃钱" % IsleWalletScript.format_number(bells_v)) if not _is_compact else IsleWalletScript.format_number(bells_v)
 	M.draw_badge_pill(self, _wallet_pill, "coin", b_str)
-	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
+	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
-	# Mode toggles
-	M.draw_icon_keycap(self, _tab_dine_in, "coffee_cup", "堂食" if _is_compact else "堂食现饮", "mint" if _mode == "dine_in" else "normal", _mode == "dine_in")
+	# Mode toggles (pressed ONLY on live mouse-down!)
+	M.draw_icon_keycap(self, _tab_dine_in, "coffee_cup", "堂食" if _is_compact else "堂食现饮", "mint" if _mode == "dine_in" else "normal", _kstate.is_pressed("tab_dine_in"), _kstate.is_hovered("tab_dine_in"))
 	var to_ok := _is_takeout_unlocked()
-	M.draw_icon_keycap(self, _tab_takeout, "coffee_to_go", "外带杯" if _is_compact else "外带随行杯", "mint" if _mode == "takeout" else ("normal" if to_ok else "locked"), _mode == "takeout")
+	M.draw_icon_keycap(self, _tab_takeout, "coffee_to_go", "外带杯" if _is_compact else "外带随行杯", "mint" if _mode == "takeout" else ("normal" if to_ok else "locked"), to_ok and _kstate.is_pressed("tab_takeout"), to_ok and _kstate.is_hovered("tab_takeout"))
 
 	# 7-Tier Patron Milestone Stamp Bar (flat 1px track, ZERO 3rd-layer chassis!)
 	M._draw_chamfer_rect(self, _stamp_bar_r.position.x, _stamp_bar_r.position.y, _stamp_bar_r.size.x, _stamp_bar_r.size.y, 2.0, M.COL_RULE)
@@ -282,7 +299,7 @@ func _draw() -> void:
 	var p_days := int(cafe.get("patron_days")) if cafe != null else 0
 	var claimed_a: Array = cafe.get("claimed_milestones") as Array if (cafe != null and cafe.get("claimed_milestones") is Array) else []
 	var ms_lbl := ("常客 %d天" % p_days) if _is_compact else ("常客进度 %d天 (%d/7)" % [p_days, claimed_a.size()])
-	M.draw_text(self, f, Vector2(_stamp_bar_r.position.x + 8.0, _stamp_bar_r.position.y + _stamp_bar_r.size.y * 0.5 + 4.0), ms_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+	M.draw_text(self, f, Vector2(_stamp_bar_r.position.x + 8.0, M.text_baseline_y(_stamp_bar_r.position.y, _stamp_bar_r.size.y, 12)), ms_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 	var st_sz := 20.0 if _is_compact else 24.0
 	var st_gap := 4.0 if _is_compact else 5.0
@@ -305,19 +322,21 @@ func _draw() -> void:
 			if ic_c != null:
 				draw_texture(ic_c, sr.position + (sr.size - Vector2(12, 12)) * 0.5)
 		else:
-			M.draw_text(self, f, Vector2(sr.position.x, sr.position.y + sr.size.y * 0.5 + 4.0), "%d" % int(td["days"]), HORIZONTAL_ALIGNMENT_CENTER, sr.size.x, 12, M.COL_SCREEN_DIM)
+			M.draw_text(self, f, Vector2(sr.position.x, M.text_baseline_y(sr.position.y, sr.size.y, 12)), "%d" % int(td["days"]), HORIZONTAL_ALIGNMENT_CENTER, sr.size.x, 12, M.COL_SCREEN_DIM)
 
 	# Layer 2: Left Brew Menu LCD & Right Tasting Notes LCD
 	M.draw_lcd_screen(self, _left_lcd_r, false, true)
 	M.draw_lcd_screen(self, _right_lcd_r, false, true)
 
 	var cost_now := IsleCafeScript.TAKEOUT_PRICE if _mode == "takeout" else IsleCafeScript.DINE_IN_PRICE
-	for bc in _brew_cards:
+	for bi in range(_brew_cards.size()):
+		var bc := _brew_cards[bi]
 		var r := bc["rect"] as Rect2
 		var bd := bc["brew"] as Dictionary
 		var bid := String(bd.get("id", "cafe_blend_tide"))
 		var is_sel := (bid == _selected_brew_id)
-		var cf := M.draw_keycap(self, r, "mint" if is_sel else "neutral", false, false)
+		var bk := "brew_%d" % bi
+		var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(bk), _kstate.is_hovered(bk))
 		var thumb_id := "cafe_takeout_coffee" if _mode == "takeout" else bid
 		var th: Texture2D = thumb_baker.get_thumb(thumb_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		if th == null and thumb_baker != null and thumb_baker.has_method("get_thumb"):
@@ -378,4 +397,4 @@ func _draw() -> void:
 			cta_lbl = "铃钱不足"
 		elif _mode == "takeout":
 			cta_lbl = "口袋已满"
-	M.draw_icon_keycap(self, _order_btn_r, "coffee_to_go" if _mode == "takeout" else "coffee_cup", cta_lbl, "coral" if can_go else "locked")
+	M.draw_icon_keycap(self, _order_btn_r, "coffee_to_go" if _mode == "takeout" else "coffee_cup", cta_lbl, "coral" if can_go else "locked", can_go and _kstate.is_pressed("cta"), can_go and _kstate.is_hovered("cta"))

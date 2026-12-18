@@ -50,7 +50,7 @@ const OPTIONS := {
 	"ears": ["无", "猫耳", "垂耳", "弯角"], "ear_color": DYES,
 	"outfit": OUTFITS, "fabric": DYES, "trim": DYES, "boots": DYES,
 	"bottom": ["原样", "百褶裙", "短裤", "长裤"], "bottom_color": DYES,
-	"hat": ["无", "贝雷帽", "蕾丝发带"], "hat_color": DYES, "glasses": ["无", "圆镜"],
+	"hat": ["无", "贝雷帽", "蕾丝发带", "星芒发箍", "暖心发箍", "星辰礼帽", "醒狮头饰"], "hat_color": DYES, "glasses": ["无", "圆镜"],
 	"clip": CLIPS, "clip_color": DYES,
 }
 const COLOR_FIELDS := ["hair_color", "eyes", "left_eye", "tips", "skin", "fabric", "trim", "boots", "clip_color", "ear_color", "bottom_color", "hat_color"]
@@ -83,7 +83,7 @@ static func from_seed(value: int) -> Dictionary:
 	rng.seed = value
 	var recipe := new_recipe()
 	for field in OPTIONS:
-		var lim: int = 5 if field == "outfit" else OPTIONS[field].size()
+		var lim: int = 5 if field == "outfit" else (3 if field == "hat" else OPTIONS[field].size())
 		recipe[field] = rng.randi_range(0, lim - 1)
 	# 保留参考脸的大眼和低眼位作为主要落点。发色决定随机配色的选择范围。
 	for field in ["eyes", "eye_shape", "left_eye", "tips", "ears", "locks", "clip", "face", "mouth", "bottom", "hat", "glasses", "eye_gap", "eye_level", "brows"]:

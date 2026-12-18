@@ -148,7 +148,7 @@ func _apply_layout_density(compact: bool) -> void:
 	if _title_icon != null:
 		_title_icon.visible = not compact
 	if _title_lbl != null:
-		_title_lbl.text = "捏人" if compact else "捏人小屋"
+		_title_lbl.text = "角色自定义"
 		_title_lbl.add_theme_font_size_override("font_size", 12 if compact else 24)
 	if _btn_copy_code != null:
 		_btn_copy_code.visible = not compact
@@ -157,13 +157,13 @@ func _apply_layout_density(compact: bool) -> void:
 	if _btn_restore != null:
 		_btn_restore.visible = not compact
 	if undo != null:
-		undo.custom_minimum_size = Vector2(46, 24) if compact else Vector2(68, 32)
+		undo.custom_minimum_size = Vector2(46, 24) if compact else Vector2(74, 32)
 	if redo != null:
-		redo.custom_minimum_size = Vector2(46, 24) if compact else Vector2(68, 32)
+		redo.custom_minimum_size = Vector2(46, 24) if compact else Vector2(74, 32)
 	if _btn_rand != null:
-		_btn_rand.custom_minimum_size = Vector2(52, 24) if compact else Vector2(76, 32)
+		_btn_rand.custom_minimum_size = Vector2(52, 24) if compact else Vector2(82, 32)
 	if _btn_close != null:
-		_btn_close.custom_minimum_size = Vector2(26, 24) if compact else Vector2(32, 32)
+		_btn_close.custom_minimum_size = Vector2(26, 24) if compact else Vector2(34, 32)
 	if _body_row != null:
 		_body_row.add_theme_constant_override("separation", 8 if compact else 20)
 	if _left_col != null:
@@ -196,18 +196,18 @@ func _apply_layout_density(compact: bool) -> void:
 		tb.custom_minimum_size = Vector2(44, 26) if compact else Vector2(80, 44)
 	for pg in pages:
 		if pg is PanelContainer:
-			(pg as PanelContainer).add_theme_stylebox_override("panel", UI.make_lcd_style(false, 8 if compact else 10, 6 if compact else 14, 6 if compact else 14))
+			(pg as PanelContainer).add_theme_stylebox_override("panel", UI.make_lcd_style(false, 8 if compact else 10, 8 if compact else 16, 8 if compact else 16))
 	for si_p in range(_page_scrolls.size()):
 		var sc_p: ScrollContainer = _page_scrolls[si_p]
 		sc_p.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_AUTO
 	for pi_r in range(_page_rows.size()):
-		_page_rows[pi_r].add_theme_constant_override("separation", 4 if compact else (9 if pi_r == 1 else 12))
+		_page_rows[pi_r].add_theme_constant_override("separation", 4 if compact else (10 if pi_r == 1 else 14))
 	for field in HAIR_PARTS:
 		if _hair_grids.has(field):
 			var g: GridContainer = _hair_grids[field]
 			g.columns = 2 if field == "ears" else (3 if compact else 6)
-			g.add_theme_constant_override("h_separation", 4 if compact else 6)
-			g.add_theme_constant_override("v_separation", 4 if compact else 8)
+			g.add_theme_constant_override("h_separation", 4 if compact else 8)
+			g.add_theme_constant_override("v_separation", 4 if compact else 10)
 		if _hair_tabs.has(field):
 			(_hair_tabs[field] as Button).custom_minimum_size = Vector2(54, 24) if compact else Vector2(27, 36)
 		if choices.has(field):
@@ -239,7 +239,7 @@ func _apply_layout_density(compact: bool) -> void:
 	if _name_lbl != null:
 		_name_lbl.visible = not compact
 	if name_input != null:
-		name_input.custom_minimum_size = Vector2(116, 28) if compact else Vector2(260, 40)
+		name_input.custom_minimum_size = Vector2(116, 28) if compact else Vector2(252, 36)
 	if copy_button != null:
 		copy_button.custom_minimum_size = Vector2(78, 28) if compact else Vector2(120, 32)
 	if cohab_button != null:
@@ -257,13 +257,13 @@ func _init() -> void:
 	clip_contents = true
 	set_process(false)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	add_theme_stylebox_override("panel", UI.make_shell_style(false, 14, 18, 15))
+	add_theme_stylebox_override("panel", UI.make_shell_style(false, 14, 22, 18))
 	set_anchors_preset(Control.PRESET_CENTER)
-	offset_left = -504
-	offset_right = 504
-	offset_top = -340
-	offset_bottom = 340
-	pivot_offset = Vector2(504, 340)
+	offset_left = -516
+	offset_right = 516
+	offset_top = -346
+	offset_bottom = 346
+	pivot_offset = Vector2(516, 346)
 	visibility_changed.connect(func() -> void:
 		set_process(is_visible_in_tree())
 		if not is_visible_in_tree():
@@ -280,17 +280,18 @@ func _init() -> void:
 	icon.stretch_mode = TextureRect.STRETCH_KEEP_CENTERED
 	top.add_child(icon)
 	_title_icon = icon
-	var title := UI.make_label("捏人小屋", UI.COL_LIGHT_TEXT, 24)
+	var title := UI.make_label("角色自定义", UI.COL_LIGHT_TEXT, 24)
+	title.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	top.add_child(title)
 	_title_lbl = title
-	_btn_copy_code = _key(top, "copy", "复制造型码", 116, _copy_code)
-	_btn_paste_code = _key(top, "folder", "导入造型码", 116, _paste_code)
-	undo = _key(top, "undo", "撤销", 68, _undo)
-	redo = _key(top, "redo", "重做", 68, _redo)
-	_btn_restore = _key(top, "", "还原", 62, _restore)
-	_btn_rand = _key(top, "dice", "随机", 76, _randomize)
-	_btn_close = _key(top, "close", "", 32, canceled.emit)
+	_btn_copy_code = _key(top, "copy", "复制造型码", 126, _copy_code)
+	_btn_paste_code = _key(top, "folder", "导入造型码", 126, _paste_code)
+	undo = _key(top, "undo", "撤销", 74, _undo)
+	redo = _key(top, "redo", "重做", 74, _redo)
+	_btn_restore = _key(top, "", "还原", 66, _restore)
+	_btn_rand = _key(top, "dice", "随机", 82, _randomize)
+	_btn_close = _key(top, "close", "", 34, canceled.emit)
 	_btn_close.tooltip_text = "取消"
 	var body := _row(column, 20)
 	body.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -408,6 +409,7 @@ func _build_preview(parent: Control) -> void:
 	_btn_turn_l.tooltip_text = "向左转"
 	angle = UI.make_label("正面", UI.COL_LIGHT_TEXT, 12)
 	angle.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	angle.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	angle.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	controls.add_child(angle)
 	_btn_turn_r = _key(controls, "chevron_right", "", 36, _turn.bind(1))
@@ -560,7 +562,8 @@ func _build_field(rows: VBoxContainer, field: String) -> HBoxContainer:
 	if field not in PAGES[0]:
 		row.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	var label := UI.make_label(FIELDS[field], UI.COL_LIGHT_TEXT, 12)
-	label.custom_minimum_size.x = 50
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.custom_minimum_size.x = 54
 	row.add_child(label)
 	_field_labels.append(label)
 	var options: Array = Maker.OPTIONS[field]
@@ -739,17 +742,30 @@ func _draw_swatch(key: Button, color: Color, symbol: String = "") -> void:
 
 
 func _build_footer(parent: Control) -> void:
-	var footer := _row(parent, 10)
+	var footer := _row(parent, 12)
 	_footer_row = footer
 	_name_lbl = UI.make_label("名字", UI.COL_LIGHT_TEXT, 12)
+	_name_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	footer.add_child(_name_lbl)
 	name_input = LineEdit.new()
-	name_input.texture_filter = CanvasItem.TEXTURE_FILTER_LINEAR
+	name_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	name_input.max_length = 10
-	name_input.custom_minimum_size = Vector2(260, 40)
-	name_input.placeholder_text = "给伙伴起个名字"
-	name_input.add_theme_stylebox_override("normal", UI.make_lcd_style(false, 8, 10, 6))
-	name_input.add_theme_stylebox_override("focus", UI.make_pixel_tile_style(UI.COL_LIGHT_LCD, Color("#4e7859"), UI.COL_LIGHT_KEY_HI, 8))
+	name_input.custom_minimum_size = Vector2(252, 36)
+	name_input.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	name_input.placeholder_text = "输入称呼"
+	var sb_nm := StyleBoxFlat.new()
+	sb_nm.bg_color = UI.COL_LIGHT_LCD
+	sb_nm.border_color = Color("#B8AC96")
+	sb_nm.set_border_width_all(2)
+	sb_nm.set_corner_radius_all(8)
+	sb_nm.content_margin_left = 12
+	sb_nm.content_margin_right = 12
+	sb_nm.content_margin_top = 4
+	sb_nm.content_margin_bottom = 4
+	var sb_nm_f := sb_nm.duplicate() as StyleBoxFlat
+	sb_nm_f.border_color = Color("#4e7859")
+	name_input.add_theme_stylebox_override("normal", sb_nm)
+	name_input.add_theme_stylebox_override("focus", sb_nm_f)
 	name_input.add_theme_color_override("font_color", UI.COL_LIGHT_TEXT)
 	name_input.add_theme_color_override("font_placeholder_color", UI.COL_LIGHT_DIM)
 	name_input.add_theme_color_override("caret_color", UI.COL_INK)
@@ -795,6 +811,33 @@ func begin(reg: ValleyCharacterRegistry, cid: String, scene_path: String) -> voi
 	_select_hair("hair")
 	_select_tool(0)
 	_select_page(0)
+
+
+func begin_isle_player(p_maker: Maker, initial_recipe: Dictionary, p_display_name: String) -> void:
+	maker = p_maker if p_maker != null else Maker.new()
+	source_id = "isle_player_live"
+	source_scene = "isle"
+	var parsed_r := Maker.read_recipe(initial_recipe) if not initial_recipe.is_empty() else {}
+	original = parsed_r if not parsed_r.is_empty() else Maker.new_recipe()
+	editing = true
+	var clean_nm := p_display_name.strip_edges()
+	original_name = clean_nm if not clean_nm.is_empty() else "麦麦"
+	copy_button.visible = false
+	cohab_button.visible = false
+	confirm.display_label = "保存形象"
+	confirm.queue_redraw()
+	_direction = 0
+	pose = 0
+	walking = false
+	_section = 0
+	_ink_slot = ""
+	_shape_locked = true
+	_lock_shape.set_active_mint(true)
+	_reset()
+	_select_hair("hair")
+	_select_tool(0)
+	_select_page(0)
+	show()
 
 
 func _reset() -> void:

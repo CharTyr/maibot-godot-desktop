@@ -387,10 +387,27 @@ static func render_fish_image(fish_id: String, fdef: Dictionary, variant_overrid
 static func render_bug_image(bug_id: String, bdef: Dictionary, flap_frame: int = 0) -> Image:
 	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
 	img.fill(Color(0.0, 0.0, 0.0, 0.0))
-	var main_c := _safe_col(Color.html(String(bdef.get("color", "#EED264"))))
-	var acc_c := _safe_col(Color.html(String(bdef.get("accent", "#422A2D"))))
+	var default_col := "#EED264"
+	var default_acc := "#422A2D"
+	var default_kind := "butterfly"
+	if bdef.is_empty():
+		var lid := bug_id.strip_edges().to_lower()
+		if "skimmer" in lid or "dragonfly" in lid:
+			default_kind = "dragonfly"
+			default_col = "#46A8B8" if not lid.ends_with("_1") else "#58B89A"
+			default_acc = "#2C5E74"
+		elif "butterfly" in lid:
+			default_kind = "butterfly"
+			if lid.ends_with("_1"):
+				default_col = "#FCE89C"; default_acc = "#E29848"
+			elif lid.ends_with("_2"):
+				default_col = "#F4967E"; default_acc = "#D65872"
+			else:
+				default_col = "#F4BC42"; default_acc = "#D86434"
+	var main_c := _safe_col(Color.html(String(bdef.get("color", default_col))))
+	var acc_c := _safe_col(Color.html(String(bdef.get("accent", default_acc))))
 	var hi_c := _safe_col(main_c.lightened(0.24))
-	var kind := String(bdef.get("mesh_kind", "butterfly"))
+	var kind := String(bdef.get("mesh_kind", default_kind))
 	var raised := (flap_frame % 2 == 1)
 
 	match kind:
@@ -555,6 +572,127 @@ static func render_sea_image(sea_id: String, sdef: Dictionary) -> Image:
 	return _apply_warm_outline(img)
 
 
+static func render_ambient_fauna_image(ambient_id: String, flap_frame: int = 0) -> Image:
+	## Procedural 2-frame 32x32 pixel sprites for ambient songbirds (robin/bluebird/sparrow)
+	## and sleeping/breathing calico porch cat. Warm #422A2D outline, strictly zero pure black!
+	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var aid := ambient_id.strip_edges().to_lower()
+	var frame1 := (flap_frame % 2 == 1)
+
+	if aid == "ambient_calico_cat":
+		var by := -1 if frame1 else 0
+		var cream := Color("#FAF4E6")
+		var cream_hi := Color("#FFFDF8")
+		var cream_sh := Color("#E6DCC6")
+		var ginger := Color("#DF8648")
+		var ginger_hi := Color("#F0A468")
+		var ink_fur := Color("#544244")
+		var ink_hi := Color("#6E595C")
+		var ear_pink := Color("#F0A4AA")
+		var nose_pink := Color("#E68E96")
+
+		# Curled plump sleeping body
+		_fill_ellipse(img, 14.5, 19.0 + float(by), 8.2, 5.4, cream, cream_hi, cream_sh)
+		# Calico ginger saddle & warm charcoal flank patch
+		_fill_ellipse(img, 11.5, 16.5 + float(by), 4.0, 3.0, ginger, ginger_hi, ginger)
+		_fill_ellipse(img, 16.5, 16.0 + float(by), 3.2, 2.5, ink_fur, ink_hi, ink_fur)
+		# Curled cozy tail hugging front edge
+		_fill_ellipse(img, 13.0, 23.5, 6.2, 2.0, cream, cream_hi, cream_sh)
+		_fill_ellipse(img, 8.5 - (1.0 if frame1 else 0.0), 22.8, 2.6, 1.8, ginger, ginger_hi, ink_fur)
+		# Tucked round sleeping head resting toward right
+		_fill_ellipse(img, 20.8, 18.2, 4.6, 4.0, cream, cream_hi, cream_sh)
+		# Ginger & warm charcoal ear patches
+		_fill_rect_px(img, 17, 13, 3, 3, ginger); _put_px(img, 18, 14, ear_pink)
+		_fill_rect_px(img, 22, 13, 3, 3, ink_fur); _put_px(img, 23, 14, ear_pink)
+		_fill_rect_px(img, 21, 15, 3, 2, ink_fur)
+		# Front tucked paws
+		_fill_ellipse(img, 19.2, 22.2, 2.2, 1.4, cream_hi, cream_hi, cream_sh)
+		_fill_ellipse(img, 23.2, 22.2, 2.0, 1.4, cream_hi, cream_hi, cream_sh)
+		# Happy closed sleeping eyes & tiny rose nose
+		_draw_line_px(img, 19, 18, 20, 19, EYE_DARK)
+		_draw_line_px(img, 22, 18, 23, 19, EYE_DARK)
+		_put_px(img, 21, 20, nose_pink)
+		return _apply_warm_outline(img)
+
+	# Ambient Songbirds: robin / bluebird / sparrow
+	var back_c := Color("#7C4E38")
+	var wing_c := Color("#623E2E")
+	var breast_c := Color("#DE6E42")
+	var belly_c := Color("#F6E9CE")
+	var head_c := Color("#6E4432")
+	var beak_c := Color("#F4B648")
+	var foot_c := Color("#C68E48")
+
+	if aid == "ambient_songbird_bluebird":
+		back_c = Color("#5892C6")
+		wing_c = Color("#4272A4")
+		breast_c = Color("#E6966C")
+		belly_c = Color("#F6EFE0")
+		head_c = Color("#4C84BA")
+		beak_c = Color("#EAB44C")
+	elif aid == "ambient_songbird_sparrow":
+		back_c = Color("#8E6242")
+		wing_c = Color("#B88C5C")
+		breast_c = Color("#ECE0CA")
+		belly_c = Color("#F8F1E2")
+		head_c = Color("#7C5238")
+		beak_c = Color("#E6AC4A")
+
+	var back_hi := _safe_col(back_c.lightened(0.22))
+	var wing_hi := _safe_col(wing_c.lightened(0.22))
+	var breast_hi := _safe_col(breast_c.lightened(0.18))
+
+	if not frame1:
+		# Frame 0: Perched / closed-wing cozy songbird
+		_draw_line_px(img, 5, 22, 11, 18, wing_c)
+		_draw_line_px(img, 5, 23, 11, 19, back_c)
+		_draw_line_px(img, 6, 23, 12, 20, wing_c)
+		# Plump torso & warm breast
+		_fill_ellipse(img, 15.5, 17.5, 6.2, 4.8, back_c, back_hi, belly_c)
+		_fill_ellipse(img, 18.2, 18.2, 3.8, 3.6, breast_c, breast_hi, belly_c)
+		# Folded side wing with subtle feather highlight
+		_fill_ellipse(img, 13.5, 17.2, 4.2, 2.4, wing_c, wing_hi, wing_c)
+		_draw_line_px(img, 11, 17, 15, 17, wing_hi)
+		# Head, beak & glossy eye
+		_fill_ellipse(img, 20.5, 12.2, 4.0, 3.8, head_c, back_hi, breast_c)
+		_fill_rect_px(img, 24, 11, 3, 2, beak_c)
+		_put_px(img, 27, 12, beak_c)
+		_fill_rect_px(img, 21, 11, 2, 2, EYE_DARK)
+		_put_px(img, 21, 11, EYE_SHINE)
+		if aid == "ambient_songbird_sparrow":
+			_fill_rect_px(img, 19, 13, 2, 2, Color("#563E36"))
+		# Tiny perched twig legs
+		_draw_line_px(img, 14, 22, 14, 25, foot_c)
+		_draw_line_px(img, 17, 22, 17, 25, foot_c)
+		_draw_line_px(img, 13, 25, 16, 25, foot_c)
+		_draw_line_px(img, 16, 25, 19, 25, foot_c)
+	else:
+		# Frame 1: Spread-wing dynamic flight swoop
+		# Fanned tail feathers
+		_draw_line_px(img, 4, 17, 10, 17, wing_c)
+		_draw_line_px(img, 4, 19, 10, 18, back_c)
+		_draw_line_px(img, 5, 21, 10, 19, wing_c)
+		# Far wing arching behind
+		_fill_ellipse(img, 18.0, 11.2, 4.4, 2.6, wing_c, wing_hi, back_c)
+		# Streamlined swooping body
+		_fill_ellipse(img, 15.5, 17.5, 6.6, 3.8, back_c, back_hi, belly_c)
+		_fill_ellipse(img, 18.6, 18.2, 3.6, 2.8, breast_c, breast_hi, belly_c)
+		# Bold near spread wing sweeping upward
+		_fill_ellipse(img, 13.0, 10.0, 5.4, 3.2, back_c, wing_hi, wing_c)
+		_draw_line_px(img, 9, 8, 15, 10, wing_hi)
+		_draw_line_px(img, 10, 11, 16, 13, wing_c)
+		# Forward head, beak & bright eye
+		_fill_ellipse(img, 21.8, 14.0, 3.8, 3.4, head_c, back_hi, breast_c)
+		_fill_rect_px(img, 25, 13, 3, 2, beak_c)
+		_fill_rect_px(img, 22, 13, 2, 2, EYE_DARK)
+		_put_px(img, 22, 13, EYE_SHINE)
+		# Tucked legs in flight
+		_put_px(img, 13, 21, foot_c); _put_px(img, 15, 21, foot_c)
+
+	return _apply_warm_outline(img)
+
+
 static func is_critter_item(item_id: String, db: IsleContentDBScript) -> bool:
 	if db == null or item_id.is_empty():
 		return false
@@ -585,7 +723,7 @@ static func is_2d_character_asset(item_id: String, db: IsleContentDBScript) -> b
 	##   - Character clothing, hats, wetsuits & wearable accessories!
 	if item_id.is_empty():
 		return false
-	if item_id.begins_with("fish_") or item_id.begins_with("bug_") or item_id.begins_with("sea_"):
+	if item_id.begins_with("fish_") or item_id.begins_with("bug_") or item_id.begins_with("sea_") or item_id.begins_with("ambient_"):
 		return true
 	if item_id.begins_with("tool_") or item_id.begins_with("hat_") or item_id.begins_with("wetsuit_"):
 		return true
@@ -833,6 +971,8 @@ static func build_critter_texture(
 		img = render_bug_image(item_id, db.get_bug(item_id) if db != null else {}, flap_frame)
 	elif cat == "sea" or item_id.begins_with("sea_"):
 		img = render_sea_image(item_id, db.get_sea_creature(item_id) if db != null else {})
+	elif item_id.begins_with("ambient_songbird") or item_id == "ambient_calico_cat":
+		img = render_ambient_fauna_image(item_id, flap_frame)
 	elif cat == "tool" or item_id.begins_with("tool_") or item_id in ["item_spring_lantern_hand", "item_glow_lightstick", "toy_pinwheel", "toy_uchiwa_fan", "item_magic_gift_sack"]:
 		var pid := String(idef.get("prop_id", "")).strip_edges().to_lower()
 		if pid.is_empty():
@@ -961,7 +1101,7 @@ static func build_world_billboard_node(
 		mat.shader = sh
 		mat.set_shader_parameter("sprite_tex", tex0)
 		mat.set_shader_parameter("night_ambient_floor", Color(0.96, 0.96, 0.98))
-	var sc_b := clampf(height_m / (float(SPRITE_PX) / PIXELS_PER_METER), 0.50, 1.25)
+	var sc_b := clampf(height_m / (float(SPRITE_PX) / PIXELS_PER_METER), 0.28, 1.25)
 	var qm := QuadMesh.new()
 	qm.size = Vector2(float(SPRITE_PX) / PIXELS_PER_METER, float(SPRITE_PX) / PIXELS_PER_METER)
 	qm.center_offset = Vector3(0.0, float(SPRITE_PX) / (PIXELS_PER_METER * 2.0), 0.0)
@@ -975,11 +1115,23 @@ static func build_world_billboard_node(
 	root.add_child(mi)
 	root.set_meta("sprite_mi", mi)
 	root.set_meta("sprite_mat", mat)
-	if db != null and db.get_item_category(item_id) == "bug":
+	var is_anim_bug := (db != null and db.get_item_category(item_id) == "bug") or item_id.begins_with("bug_")
+	var is_songbird := item_id.begins_with("ambient_songbird")
+	var is_cat := (item_id == "ambient_calico_cat")
+	if is_anim_bug or is_songbird or is_cat:
 		var tex1 := build_critter_texture(item_id, db, variant_override, item_meta, 1)
 		root.set_meta("tex_frame_0", tex0)
 		root.set_meta("tex_frame_1", tex1)
-		root.set_meta("mesh_kind", String(db.get_bug(item_id).get("mesh_kind", "butterfly")))
+		var mkind := "butterfly"
+		if is_songbird:
+			mkind = "songbird"
+		elif is_cat:
+			mkind = "calico_cat"
+		elif db != null and db.get_item_category(item_id) == "bug":
+			mkind = String(db.get_bug(item_id).get("mesh_kind", "butterfly"))
+		elif "skimmer" in item_id.to_lower() or "dragonfly" in item_id.to_lower():
+			mkind = "dragonfly"
+		root.set_meta("mesh_kind", mkind)
 	return root
 
 
@@ -1000,16 +1152,27 @@ static func sync_billboard_to_camera(node: Node3D, pitch_deg: float, yaw_deg: fl
 			sync_billboard_to_camera(ch as Node3D, pitch_deg, yaw_deg, extra_roll_deg)
 
 
+static func set_billboard_frame(node: Node3D, frame_idx: int, pitch_deg: float, yaw_deg: float, extra_roll_deg: float = 0.0) -> void:
+	if node == null or not is_instance_valid(node):
+		return
+	var mat := node.get_meta("sprite_mat") as ShaderMaterial if node.has_meta("sprite_mat") else null
+	if mat != null:
+		var t_key := "tex_frame_1" if (frame_idx % 2 == 1) else "tex_frame_0"
+		if node.has_meta(t_key):
+			mat.set_shader_parameter("sprite_tex", node.get_meta(t_key))
+	sync_billboard_to_camera(node, pitch_deg, yaw_deg, extra_roll_deg)
+
+
 static func animate_world_bug_2d(node: Node3D, t: float, phase: float, pitch_deg: float, yaw_deg: float) -> void:
 	if node == null or not is_instance_valid(node):
 		return
 	var kind := String(node.get_meta("mesh_kind", "butterfly"))
-	var rate := 6.0 if kind == "butterfly" else (12.0 if kind in ["bee", "dragonfly", "firefly"] else 2.5)
+	var rate := 6.0 if kind == "butterfly" else (12.0 if kind in ["bee", "dragonfly", "firefly"] else (8.5 if kind == "songbird" else (0.75 if kind == "calico_cat" else 2.5)))
 	var frame := int(floor((t + phase) * rate)) % 2
 	var mat := node.get_meta("sprite_mat") as ShaderMaterial if node.has_meta("sprite_mat") else null
 	if mat != null:
 		var t_key := "tex_frame_1" if frame == 1 else "tex_frame_0"
 		if node.has_meta(t_key):
 			mat.set_shader_parameter("sprite_tex", node.get_meta(t_key))
-	var roll := sin((t + phase) * 5.0) * (6.0 if kind in ["butterfly", "bee", "dragonfly", "firefly"] else 2.5)
+	var roll := 0.0 if kind == "calico_cat" else (sin((t + phase) * 5.0) * (6.0 if kind in ["butterfly", "bee", "dragonfly", "firefly", "songbird"] else 2.5))
 	sync_billboard_to_camera(node, pitch_deg, yaw_deg, roll)

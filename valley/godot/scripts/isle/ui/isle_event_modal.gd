@@ -1123,8 +1123,8 @@ func _draw_fireworks_view(f: Font, compact: bool) -> void:
 	var lw := _left_lcd_r.size.x - r_pad * 2.0
 
 	if _tab_rects.size() >= 2:
-		M.draw_icon_keycap(self, _tab_rects[0], "gift", "烟火抽签", "mint" if active_subtab == 0 else "normal", active_subtab == 0, _tab_rects[0].has_point(_hover_pos))
-		M.draw_icon_keycap(self, _tab_rects[1], "sparkle", "自制礼花", "mint" if active_subtab == 1 else "normal", active_subtab == 1, _tab_rects[1].has_point(_hover_pos))
+		M.draw_icon_keycap(self, _tab_rects[0], "gift", "烟火抽签", "mint" if active_subtab == 0 else "normal", false, _tab_rects[0].has_point(_hover_pos))
+		M.draw_icon_keycap(self, _tab_rects[1], "sparkle", "自制礼花", "mint" if active_subtab == 1 else "normal", false, _tab_rects[1].has_point(_hover_pos))
 
 	var content_y := (_tab_rects[0].end.y + (8.0 if not compact else 5.0)) if not _tab_rects.is_empty() else (ly + 32.0)
 	if active_subtab == 0:

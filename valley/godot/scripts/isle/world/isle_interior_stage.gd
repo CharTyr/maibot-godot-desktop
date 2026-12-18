@@ -12,6 +12,8 @@ const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_
 const IsleInteriorWalkScript = preload("res://scripts/isle/world/isle_interior_walk.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const ValleyCurtainsScript = preload("res://scripts/valley_curtains.gd")
+const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 
 signal exit_requested()
 signal room_switch_requested(target_room: String, entry: String)
@@ -41,13 +43,17 @@ var visual_light_preview_idx: int = -1 # -1 = real clock hour, 0..3 = 晨/昼/�
 var _shell_node: Node3D = null
 var _window_rig: Node3D = null
 var _windows_holder: Node3D = null
+var _stairs_holder: Node3D = null
 var _furniture_holder: Node3D = null
 var _indoor_npcs_holder: Node3D = null
 var _ambient_light: OmniLight3D = null
+var _window_records: Array[Dictionary] = []
 var _furniture_nodes: Dictionary = {} # uid -> Node3D
 var _indoor_npc_actors: Dictionary = {} # npc_id -> ValleyResidentActor
 var _lamp_states: Dictionary = {} # uid -> bool (light on/off toggle state!)
 var _last_shell_signature: String = ""
+var _last_lighting_hour: float = -99.0
+var _motes_active: bool = false
 
 var _outdoor_return_pos: Vector3 = Vector3.ZERO
 var _outdoor_return_facing: Vector2 = Vector2(0.0, 1.0)
@@ -237,8 +243,11 @@ func set_visual_light_preview(preset_idx: int) -> void:
 	var h := _effective_render_hour()
 	if game != null and game.has_method("apply_visual_render_hour"):
 		game.call("apply_visual_render_hour", h)
+	_last_lighting_hour = h
 	_rebuild_window_lighting_rig()
 	_sync_indoor_fill_light(h)
+	_sync_window_lights(h)
+	_sync_indoor_motes(h)
 
 
 func get_room_items() -> Array:
@@ -473,10 +482,87 @@ func _sync_indoor_2d_billboards() -> void:
 			IsleCritterSpriteForgeScript.sync_billboard_to_camera(fn, pitch_d, yaw_d)
 
 
+func pick_window_hit_by_ray(ro: Vector3, rd: Vector3) -> Dictionary:
+	## 3D ray picking against mounted interior windows (back / left / right walls) for interactive curtains.
+	var wins: Array = current_spec.get("windows", []) as Array
+	if wins.is_empty():
+		return {}
+	var best_idx := -1
+	var best_t := INF
+	var best_pos := Vector3.ZERO
+	var best_closed := false
+	for i in range(wins.size()):
+		var wd := wins[i] as Dictionary
+		var wall := String(wd.get("wall", "back")).strip_edges().to_lower()
+		if not (wall in ["back", "left", "right"]):
+			continue
+		var tr := _window_transform_for_spec(wd)
+		var wpos: Vector3 = tr["pos"] as Vector3
+		var half_ext := Vector3(1.52, 1.45, 0.48) if wall == "back" else Vector3(0.48, 1.45, 1.52)
+		var aabb := AABB(wpos - half_ext, half_ext * 2.0)
+		var pt: Variant = aabb.intersects_ray(ro, rd)
+		if pt != null:
+			var t := ((pt as Vector3) - ro).dot(rd)
+			if t >= 0.0 and t < best_t:
+				best_t = t
+				best_idx = i
+				best_pos = wpos
+				best_closed = _is_window_closed(i)
+	if best_idx < 0:
+		return {}
+	return {"win_idx": best_idx, "closed": best_closed, "pos": best_pos, "t": best_t}
+
+
+func toggle_window_curtain(win_idx: int) -> Dictionary:
+	## Opens or closes the pleated ValleyCurtains on window `win_idx`, persists into IsleHome,
+	## toggles window daylight bounce OmniLight3D, and rebuilds volumetric sunbeams & floor patches live!
+	var wins: Array = current_spec.get("windows", []) as Array
+	if win_idx < 0 or win_idx >= wins.size():
+		return {"ok": false, "reason": "invalid_window_index"}
+	var next_closed := not _is_window_closed(win_idx)
+	if site_id == "home:player" and home != null:
+		home.set_window_curtain(room_id, win_idx, next_closed)
+	for rec in _window_records:
+		if int(rec.get("idx", -1)) == win_idx:
+			rec["closed"] = next_closed
+			var curtains: Variant = rec.get("curtains", null)
+			if curtains != null and is_instance_valid(curtains) and curtains.has_method("set_closed"):
+				curtains.call("set_closed", next_closed, true)
+			var wl := rec.get("light", null) as OmniLight3D
+			if wl != null and is_instance_valid(wl):
+				wl.visible = not next_closed
+			break
+	if game != null:
+		ValleyToyboxSfxScript.play("curtain_close" if next_closed else "curtain_open", game)
+	var h := _effective_render_hour()
+	_sync_window_lights(h)
+	_rebuild_window_lighting_rig()
+	_sync_indoor_motes(h)
+	return {"ok": true, "win_idx": win_idx, "closed": next_closed}
+
+
+func tick_lighting(hour_val: float) -> void:
+	## Smoothly updates indoor sunbeams, window bounce lights, and sunlit dust motes when solar hour shifts > 0.08h.
+	if not is_active:
+		return
+	var eff_h := _effective_render_hour() if visual_light_preview_idx >= 0 else hour_val
+	var dh := absf(eff_h - _last_lighting_hour)
+	if dh > 12.0:
+		dh = 24.0 - dh
+	if _last_lighting_hour > -50.0 and dh <= 0.08:
+		return
+	_last_lighting_hour = eff_h
+	_sync_indoor_fill_light(eff_h)
+	_sync_window_lights(eff_h)
+	_rebuild_window_lighting_rig()
+	_sync_indoor_motes(eff_h)
+
+
 func tick(delta: float) -> void:
 	if not is_active or player_actor == null:
 		return
 	_sync_indoor_2d_billboards()
+	tick_lighting(_effective_render_hour())
 	if _entry_cooldown_s > 0.0:
 		_entry_cooldown_s = maxf(0.0, _entry_cooldown_s - delta)
 		return
@@ -531,13 +617,21 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 			add_child(_windows_holder)
 			_spawn_room_windows()
 
+			_stairs_holder = Node3D.new()
+			_stairs_holder.name = "InteriorLoftStairs"
+			add_child(_stairs_holder)
+			_spawn_loft_stairs()
+
 		_ambient_light = OmniLight3D.new()
 		_ambient_light.name = "InteriorCozyBounce"
 		_ambient_light.position = Vector3(0.0, float(current_spec.get("wall_height_m", 4.2)) * 0.72, 0.25)
 		_ambient_light.omni_range = maxf(float(current_spec.get("width_m", 9.6)), float(current_spec.get("depth_m", 7.2))) * 1.15
 		_ambient_light.shadow_enabled = false
 		add_child(_ambient_light)
-		_sync_indoor_fill_light(_effective_render_hour())
+		var init_h := _effective_render_hour()
+		_last_lighting_hour = init_h
+		_sync_indoor_fill_light(init_h)
+		_sync_window_lights(init_h)
 
 		_furniture_holder = Node3D.new()
 		_furniture_holder.name = "InteriorFurniture"
@@ -551,20 +645,62 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 		]
 		if catalog != null:
 			_rebuild_window_lighting_rig()
+		_sync_indoor_motes(init_h)
 
 	_rebuild_furniture_nodes()
 
 
+func _is_window_closed(win_idx: int) -> bool:
+	if site_id == "home:player" and home != null:
+		return home.is_window_curtain_closed(room_id, win_idx)
+	for rec in _window_records:
+		if int(rec.get("idx", -1)) == win_idx:
+			return bool(rec.get("closed", false))
+	return false
+
+
+func _window_transform_for_spec(wd: Dictionary) -> Dictionary:
+	var hx := float(current_spec.get("width_m", 9.6)) * 0.5
+	var hz := float(current_spec.get("depth_m", 7.2)) * 0.5
+	var wall := String(wd.get("wall", "back")).strip_edges().to_lower()
+	var off := float(wd.get("offset", 0.0))
+	var wy := float(wd.get("y", 2.55))
+	if wall == "left":
+		return {
+			"wall": "left",
+			"pos": Vector3(-hx + 0.14, wy, off),
+			"rig_pos": Vector3(-hx + 0.10, wy, off),
+			"rot_y": 90.0,
+			"normal": Vector3(1.0, 0.0, 0.0),
+		}
+	if wall == "right":
+		return {
+			"wall": "right",
+			"pos": Vector3(hx - 0.14, wy, off),
+			"rig_pos": Vector3(hx - 0.10, wy, off),
+			"rot_y": -90.0,
+			"normal": Vector3(-1.0, 0.0, 0.0),
+		}
+	return {
+		"wall": "back",
+		"pos": Vector3(off, wy, -hz + 0.14),
+		"rig_pos": Vector3(off, wy, -hz + 0.10),
+		"rot_y": 0.0,
+		"normal": Vector3(0.0, 0.0, 1.0),
+	}
+
+
 func _spawn_room_windows() -> void:
+	_window_records.clear()
 	if _windows_holder == null or catalog == null:
 		return
 	var wins: Array = current_spec.get("windows", []) as Array
-	var hz := float(current_spec.get("depth_m", 7.2)) * 0.5
 	for i in range(wins.size()):
 		var wd := wins[i] as Dictionary
-		var wall := String(wd.get("wall", "back"))
-		var off := float(wd.get("offset", 0.0))
-		var wy := float(wd.get("y", 2.55))
+		var wall := String(wd.get("wall", "back")).strip_edges().to_lower()
+		if not (wall in ["back", "left", "right"]):
+			continue
+		var tr := _window_transform_for_spec(wd)
 		var bid := "in_window_curtains_large" if catalog.has_block("in_window_curtains_large") else "window_arched_frame"
 		if not catalog.has_block(bid):
 			continue
@@ -572,10 +708,98 @@ func _spawn_room_windows() -> void:
 		if wn == null:
 			continue
 		wn.name = "RoomWindow_%d" % i
-		if wall == "back":
-			wn.position = Vector3(off, wy, -hz + 0.14)
-			wn.rotation_degrees.y = 0.0
+		wn.position = tr["pos"] as Vector3
+		wn.rotation_degrees.y = float(tr["rot_y"])
 		_windows_holder.add_child(wn)
+
+		var is_closed := _is_window_closed(i)
+		var b_meta: Dictionary = catalog.get_block(bid)
+		var curtains: Node3D = ValleyCurtainsScript.new(catalog, b_meta, {}, {})
+		wn.add_child(curtains)
+		curtains.set_closed(is_closed, false)
+
+		var wl := OmniLight3D.new()
+		wl.name = "WindowDaylightBounce_%d" % i
+		wl.position = (tr["pos"] as Vector3) + (tr["normal"] as Vector3) * 0.92 + Vector3(0.0, -0.28, 0.0)
+		wl.omni_range = 6.2
+		wl.omni_attenuation = 1.45
+		wl.shadow_enabled = false
+		wl.light_color = Color("#FFF4DE")
+		wl.light_energy = 0.32
+		wl.visible = not is_closed
+		_windows_holder.add_child(wl)
+
+		_window_records.append({
+			"idx": i,
+			"wall": wall,
+			"pos": tr["pos"],
+			"rig_pos": tr["rig_pos"],
+			"rot_y": float(tr["rot_y"]),
+			"normal": tr["normal"],
+			"node": wn,
+			"curtains": curtains,
+			"light": wl,
+			"closed": is_closed,
+		})
+
+
+func _spawn_loft_stairs() -> void:
+	## Renders cozy timber loft stairs beside upstairs/basement doorways when RoomShellBuilder didn't build spec["stairs"].
+	if _stairs_holder == null or catalog == null or current_spec.has("stairs"):
+		return
+	var links: Array = current_spec.get("links", []) as Array
+	if links.is_empty():
+		return
+	var hz := float(current_spec.get("depth_m", 7.2)) * 0.5
+	var mat := catalog.get_surface_material("palette", "warm", {})
+	var st_idx := 0
+	for lk_v in links:
+		var lk := lk_v as Dictionary
+		var tgt := String(lk.get("target_room", ""))
+		var entry_k := String(lk.get("entry", ""))
+		var is_up_stair := (tgt == "upstairs")
+		var is_down_stair := (tgt == "basement") or (room_id == "upstairs" and tgt == "main")
+		var is_from_basement := (room_id == "basement" and tgt == "main")
+		if not is_up_stair and not is_down_stair and not is_from_basement and entry_k != "stairs":
+			continue
+		var lr: Rect2 = lk.get("rect", Rect2()) as Rect2
+		if not lr.has_area():
+			continue
+		var going_down := is_down_stair and not is_up_stair and not is_from_basement
+		var ctx := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+		var rmp_wood := "wood_oak"
+		var rmp_trim := "wood_dark"
+		var rmp_runner := "fabric_coral" if not going_down else "fabric_teal"
+		var rmp_cream := "wall_cream"
+		var sw := clampf(lr.size.x * 0.92, 1.35, 1.95)
+		var steps := 5
+		var step_d := 0.24
+		var step_h := 0.22 if not going_down else 0.14
+		var base_x := lr.get_center().x
+		var back_z := -hz + 0.16
+		for si in range(steps):
+			var rise_i := float(steps - si) if not going_down else float(si + 1)
+			var h_i := rise_i * step_h
+			var z_i := back_z + float(si) * step_d + step_d * 0.5
+			ctx.add_box(Vector3(sw, h_i, step_d), Vector3(base_x, h_i * 0.5, z_i), rmp_trim)
+			ctx.add_box(Vector3(sw + 0.06, 0.07, step_d + 0.04), Vector3(base_x, h_i + 0.035, z_i), rmp_wood)
+			ctx.add_box(Vector3(sw * 0.56, 0.03, step_d), Vector3(base_x, h_i + 0.075, z_i), rmp_runner)
+		# Timber newel posts & subtle handrail along the inner side of the stair run
+		var rail_side := -1.0 if base_x >= 0.0 else 1.0
+		var rail_x := base_x + rail_side * (sw * 0.5 + 0.05)
+		var front_z := back_z + float(steps) * step_d
+		ctx.add_box(Vector3(0.11, 1.12, 0.11), Vector3(rail_x, 0.56, front_z - 0.06), rmp_trim)
+		ctx.add_box(Vector3(0.15, 0.09, 0.15), Vector3(rail_x, 1.15, front_z - 0.06), rmp_cream)
+		ctx.add_box(Vector3(0.11, 1.65, 0.11), Vector3(rail_x, 0.825, back_z + 0.10), rmp_trim)
+		ctx.add_box(Vector3(0.15, 0.09, 0.15), Vector3(rail_x, 1.68, back_z + 0.10), rmp_cream)
+		ctx.add_box(Vector3(0.08, 0.08, float(steps) * step_d + 0.06), Vector3(rail_x, 1.12, back_z + float(steps) * step_d * 0.5), rmp_wood)
+		var mi := MeshInstance3D.new()
+		mi.name = "LoftStair_%d" % st_idx
+		mi.mesh = ctx.sts.palette.commit()
+		if mat != null:
+			mi.set_surface_override_material(0, mat)
+		_stairs_holder.add_child(mi)
+		st_idx += 1
 
 
 func _rebuild_window_lighting_rig() -> void:
@@ -595,18 +819,23 @@ func _rebuild_window_lighting_rig() -> void:
 	var shaft_mat: ShaderMaterial = loader.get("window_shaft_mat") as ShaderMaterial if loader != null else null
 	if shaft_mat == null:
 		return
-	var hz := float(current_spec.get("depth_m", 7.2)) * 0.5
 	var win_recs: Array = []
-	for wd_v in wins:
-		var wd := wd_v as Dictionary
+	for i in range(wins.size()):
+		var wd := wins[i] as Dictionary
+		var wall := String(wd.get("wall", "back")).strip_edges().to_lower()
+		if not (wall in ["back", "left", "right"]):
+			continue
+		var tr := _window_transform_for_spec(wd)
 		win_recs.append({
 			"id": "in_window_curtains_large",
-			"closed": false,
-			"pos": Vector3(float(wd.get("offset", 0.0)), float(wd.get("y", 2.55)), -hz + 0.10),
-			"rot_y": 0.0,
+			"closed": _is_window_closed(i),
+			"pos": tr["rig_pos"],
+			"rot_y": float(tr["rot_y"]),
 			"aperture_w": 2.35,
 			"aperture_h": 2.02,
 		})
+	if win_recs.is_empty():
+		return
 	var sun_light: DirectionalLight3D = game.get("sun_light") as DirectionalLight3D if game != null else null
 	var dir_to_sun := sun_light.basis.z.normalized() if sun_light != null else Vector3(0.32, 0.78, 0.54).normalized()
 	_window_rig = RoomShellBuilder.build_indoor_window_lighting_rig(current_spec, win_recs, dir_to_sun, catalog, shaft_mat)
@@ -650,7 +879,7 @@ func _rebuild_furniture_nodes() -> void:
 				if IsleRoomLayoutScript.item_is_table_host(hid, db):
 					var hfp := IsleRoomLayoutScript.get_item_footprint(hid, db, int(hd.get("rot", 0)))
 					if cand_r.intersects(Rect2i(int(hd.get("x2", 0)), int(hd.get("z2", 0)), hfp.x, hfp.y)):
-						surf_y = 0.86
+						surf_y = IsleRoomLayoutScript.get_table_surface_y(hid, db, catalog)
 						break
 			pos.y = surf_y
 
@@ -689,12 +918,16 @@ func _rebuild_furniture_nodes() -> void:
 func _teardown_interior_nodes() -> void:
 	_furniture_nodes.clear()
 	_indoor_npc_actors.clear()
+	_window_records.clear()
 	_shell_node = null
 	_window_rig = null
 	_windows_holder = null
+	_stairs_holder = null
 	_furniture_holder = null
 	_indoor_npcs_holder = null
 	_ambient_light = null
+	_last_lighting_hour = -99.0
+	_motes_active = false
 	# Opus's strict ordering rule: remove_child BEFORE queue_free so colliders detach same frame!
 	for c in get_children():
 		remove_child(c)
@@ -761,9 +994,16 @@ func _apply_indoor_environment(entering: bool) -> void:
 		var h := _effective_render_hour()
 		if game.has_method("apply_visual_render_hour"):
 			game.call("apply_visual_render_hour", h)
+		_last_lighting_hour = h
 		_rebuild_window_lighting_rig()
 		_sync_indoor_fill_light(h)
+		_sync_window_lights(h)
+		_sync_indoor_motes(h)
 	else:
+		if catalog != null:
+			catalog.clear_indoor_daylight_field()
+		_motes_active = false
+		_last_lighting_hour = -99.0
 		if loader != null:
 			loader.is_indoor_scene = false
 			loader.room_spec = {}
@@ -800,3 +1040,76 @@ func _sync_indoor_fill_light(hour_val: float) -> void:
 	else:
 		_ambient_light.light_color = Color("#FFF4E2")
 		_ambient_light.light_energy = 0.30 if is_tent else 0.22
+
+
+func _sync_window_lights(hour_val: float) -> void:
+	if _window_records.is_empty():
+		return
+	var is_night := (hour_val < 5.6 or hour_val >= 19.6)
+	var is_dusk := (not is_night) and (hour_val < 8.2 or hour_val >= 16.4)
+	var w_col := Color("#A8C2E6") if is_night else (Color("#FFD29B") if is_dusk else Color("#FFF5E0"))
+	var w_energy := 0.14 if is_night else (0.38 if is_dusk else 0.44)
+	for rec in _window_records:
+		var wl := rec.get("light", null) as OmniLight3D
+		if wl == null or not is_instance_valid(wl):
+			continue
+		var closed := bool(rec.get("closed", false))
+		wl.light_color = w_col
+		wl.light_energy = 0.0 if closed else w_energy
+		wl.visible = not closed
+
+
+func _sync_indoor_motes(hour_val: float) -> void:
+	if game == null:
+		return
+	var ws: Variant = game.get("weather_system")
+	if ws == null or not is_instance_valid(ws):
+		return
+	var air_mm_inst := ws.get("air_mm_inst") as MultiMeshInstance3D
+	var air_mat := ws.get("air_mat") as ShaderMaterial
+	if air_mm_inst == null or air_mat == null or air_mm_inst.multimesh == null:
+		return
+	var is_tent := String(current_spec.get("style", "")) == "camp_tent"
+	var has_open_window := false
+	for i in range((current_spec.get("windows", []) as Array).size()):
+		if not _is_window_closed(i):
+			has_open_window = true
+			break
+	var is_day := (hour_val >= 6.4 and hour_val <= 18.2)
+	var want_motes := is_active and (not is_tent) and has_open_window and is_day
+	if not want_motes:
+		if _motes_active:
+			air_mm_inst.visible = false
+			air_mm_inst.multimesh.instance_count = 0
+			_motes_active = false
+		return
+	var is_golden := (hour_val < 8.2 or hour_val >= 16.2)
+	var pal: Array[Color] = [
+		Color("#FFE3A6") if is_golden else Color("#FFF7E0"),
+		Color("#FFD58C") if is_golden else Color("#FFECC2"),
+		Color("#FFF3D4"),
+		Color("#F5D89B"),
+		Color("#FFFBF0"),
+	]
+	air_mat.set_shader_parameter("weather_mode", 0)
+	air_mat.set_shader_parameter("focus_origin", Vector3.ZERO)
+	air_mat.set_shader_parameter("cam_angles", Vector2(float(ws.get("cam_pitch_rad")), float(ws.get("cam_yaw_rad"))))
+	air_mat.set_shader_parameter("pal_count", pal.size())
+	for pi in range(5):
+		air_mat.set_shader_parameter("pal_col_%d" % pi, pal[pi])
+	var mm_air := air_mm_inst.multimesh
+	if not _motes_active or mm_air.instance_count != 32:
+		var qm := ws.get("_quad_mesh") as Mesh
+		mm_air.instance_count = 0
+		if qm != null:
+			mm_air.mesh = qm
+		mm_air.instance_count = 32
+		for i in range(32):
+			var fi := float(i)
+			var h1 := fposmod(sin(fi * 1.37 + 0.1) * 43758.5453, 1.0)
+			var h2 := fposmod(sin(fi * 2.93 + 3.7) * 43758.5453, 1.0)
+			var h3 := fposmod(sin(fi * 4.19 + 9.2) * 43758.5453, 1.0)
+			mm_air.set_instance_transform(i, Transform3D.IDENTITY)
+			mm_air.set_instance_custom_data(i, Color(h1, h2, h3, float(i % pal.size())))
+	air_mm_inst.visible = true
+	_motes_active = true

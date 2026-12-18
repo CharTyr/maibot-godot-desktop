@@ -57,7 +57,7 @@ func _draw() -> void:
 	var eff_tone := "mint" if is_active_pressed else tone
 	if disabled:
 		eff_tone = "locked"
-	var face_r: Rect2 = M.draw_keycap(self, Rect2(Vector2.ZERO, size), eff_tone, _down or is_active_pressed, _hovered and not disabled)
+	var face_r: Rect2 = M.draw_keycap(self, Rect2(Vector2.ZERO, size), eff_tone, _down, _hovered and not disabled)
 	var ink: Color = M.COL_INK_DEEP
 	if eff_tone == "mint" or eff_tone == "on":
 		ink = M.COL_ON_INK
@@ -70,7 +70,7 @@ func _draw() -> void:
 
 	var f := ValleyPocketUiTheme.get_pixel_font()
 	var show_txt := (not icon_only) and (not display_label.is_empty())
-	var led_space := 10.0 if show_led else 0.0
+	var led_space := 12.0 if show_led else 0.0
 	var use_custom_ink := (eff_tone == "coral" or eff_tone == "hot" or eff_tone == "danger")
 	if show_txt and f != null:
 		var ic_px := 12
@@ -80,22 +80,20 @@ func _draw() -> void:
 				ic_tex = M.get_duotone_icon(icon_name, ic_px, disabled, ink, Color("#FFF3DC"))
 			else:
 				ic_tex = M.get_duotone_icon(icon_name, ic_px, disabled)
-		var tw := f.get_string_size(display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		var gap := float(ic_px + 4) if ic_tex != null else 0.0
+		var tw := M.measure_text_px(display_label, 12)
+		var gap := float(ic_px + 6) if ic_tex != null else 0.0
 		var content_w := tw + gap + led_space
-		var sx := roundf(face_r.position.x + maxf(4.0, (face_r.size.x - content_w) * 0.5))
+		var sx := roundf(face_r.position.x + maxf(7.0, (face_r.size.x - content_w) * 0.5))
 		if show_led:
 			M.draw_led(self, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - 8.0) * 0.5)), led_active)
-			sx += 11.0
+			sx += 12.0
 		if ic_tex != null:
 			draw_texture(ic_tex, Vector2(sx, roundf(face_r.position.y + (face_r.size.y - float(ic_px)) * 0.5)))
 			sx += gap
-		var ty := roundf(face_r.position.y + (face_r.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+		var ty := M.text_baseline_y(face_r.position.y, face_r.size.y, 12)
 		M.draw_text(self, f, Vector2(sx, ty), display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink)
 	elif not icon_name.is_empty():
-		var ic_sz := 12 if minf(face_r.size.x, face_r.size.y) < 22.0 else 24
-		if icon_only and minf(face_r.size.x, face_r.size.y) <= 28.0:
-			ic_sz = 12
+		var ic_sz := 12 if minf(face_r.size.x, face_r.size.y) <= 32.0 else 24
 		var ic_tex: Texture2D = M.get_duotone_icon(icon_name, ic_sz, disabled, ink if use_custom_ink else Color(0, 0, 0, 0), Color("#FFF3DC") if use_custom_ink else Color(0, 0, 0, 0))
 		if ic_tex != null:
 			draw_texture(ic_tex, Vector2(roundf(face_r.position.x + (face_r.size.x - float(ic_sz)) * 0.5), roundf(face_r.position.y + (face_r.size.y - float(ic_sz)) * 0.5)))

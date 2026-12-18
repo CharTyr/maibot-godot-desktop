@@ -8,8 +8,9 @@ class_name IsleMotion
 ## - Zero animation on 100+/day rapid keyboard actions; headless/zero-size safe.
 
 const MODAL_OPEN_DUR_S: float = 0.185
-const POPOVER_DUR_S: float = 0.16
-const EXIT_DUR_S: float = 0.135
+const POPOVER_DUR_S: float = 0.130
+const EXIT_DUR_S: float = 0.115
+const TAB_SWITCH_DUR_S: float = 0.120
 const PRESS_DUR_S: float = 0.11
 const TERRAFORM_BAR_IN_DUR_S: float = 0.175
 const TERRAFORM_BAR_OUT_DUR_S: float = 0.130
@@ -33,6 +34,22 @@ static func ease_out_gentle_back(t: float) -> float:
 	return 1.0 + c3 * x * x * x + c1 * x * x
 
 
+static func calc_tab_switch_offset_y(elapsed_s: float, duration_s: float = TAB_SWITCH_DUR_S, max_px: float = 4.0) -> float:
+	## Smooth 120ms tab/page content micro-settle (4px -> 0px); zero offset in headless mode.
+	if DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
+		return 0.0
+	var k := ease_out_ui(clampf(elapsed_s / duration_s, 0.0, 1.0))
+	return roundf(max_px * (1.0 - k))
+
+
+static func calc_tab_switch_alpha(elapsed_s: float, duration_s: float = TAB_SWITCH_DUR_S) -> float:
+	## Smooth 120ms tab/page content fade-in (0.35 -> 1.0); instant 1.0 in headless mode.
+	if DisplayServer.get_name() == "headless" or duration_s <= 0.001 or elapsed_s >= duration_s:
+		return 1.0
+	var k := ease_out_ui(clampf(elapsed_s / duration_s, 0.0, 1.0))
+	return lerpf(0.35, 1.0, k)
+
+
 static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR_S) -> void:
 	## Interruptible $animate modal entrance: scale(0.955 -> 1.0) + alpha(0 -> 1) + 6px upward settle.
 	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
@@ -50,10 +67,11 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 		ctrl.scale = Vector2.ONE
 		ctrl.modulate.a = 1.0
 		return
+	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if ctrl.has_meta("_isle_motion_base_y") else ctrl.position.y
+	ctrl.set_meta("_isle_motion_base_y", base_y)
 	ctrl.pivot_offset = sz * 0.5
 	ctrl.scale = Vector2(0.955, 0.955)
 	ctrl.modulate.a = 0.0
-	var base_y := ctrl.position.y
 	ctrl.position.y = base_y + 6.0
 	var tw := ctrl.create_tween()
 	tw.set_parallel(true)
@@ -62,19 +80,19 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 	tw.tween_property(ctrl, "scale", Vector2.ONE, duration_s)
 	tw.tween_property(ctrl, "modulate:a", 1.0, duration_s * 0.82)
 	tw.tween_property(ctrl, "position:y", base_y, duration_s)
+	tw.finished.connect(func() -> void:
+		if is_instance_valid(ctrl):
+			ctrl.position.y = base_y
+			ctrl.scale = Vector2.ONE
+			ctrl.modulate.a = 1.0
+	)
 	ctrl.set_meta("_isle_motion_tw", tw)
 
 
 static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), duration_s: float = EXIT_DUR_S) -> void:
-	## Faster 135ms ease-out exit (never scale(0)); immediately completes in headless mode.
+	## Snappy 115ms ease-out scale 1.0 -> 0.965 + fade-out exit (never scale(0));
+	## ALWAYS completes immediately/synchronously in headless mode or when outside scene tree!
 	if ctrl == null or not is_instance_valid(ctrl):
-		if on_done.is_valid():
-			on_done.call()
-		return
-	if DisplayServer.get_name() == "headless" or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
-		ctrl.visible = false
-		ctrl.scale = Vector2.ONE
-		ctrl.modulate.a = 1.0
 		if on_done.is_valid():
 			on_done.call()
 		return
@@ -82,18 +100,28 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		var old_tw: Variant = ctrl.get_meta("_isle_motion_tw")
 		if old_tw is Tween and (old_tw as Tween).is_valid():
 			(old_tw as Tween).kill()
+	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if ctrl.has_meta("_isle_motion_base_y") else ctrl.position.y
+	if DisplayServer.get_name() == "headless" or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
+		ctrl.visible = false
+		ctrl.scale = Vector2.ONE
+		ctrl.modulate.a = 1.0
+		ctrl.position.y = base_y
+		if on_done.is_valid():
+			on_done.call()
+		return
 	ctrl.pivot_offset = ctrl.size * 0.5
 	var tw := ctrl.create_tween()
 	tw.set_parallel(true)
 	tw.set_trans(Tween.TRANS_QUINT)
 	tw.set_ease(Tween.EASE_OUT)
-	tw.tween_property(ctrl, "scale", Vector2(0.96, 0.96), duration_s)
+	tw.tween_property(ctrl, "scale", Vector2(0.965, 0.965), duration_s)
 	tw.tween_property(ctrl, "modulate:a", 0.0, duration_s)
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
 			ctrl.visible = false
 			ctrl.scale = Vector2.ONE
 			ctrl.modulate.a = 1.0
+			ctrl.position.y = base_y
 		if on_done.is_valid():
 			on_done.call()
 	)

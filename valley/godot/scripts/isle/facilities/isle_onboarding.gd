@@ -1,16 +1,17 @@
 extends RefCounted
 class_name IsleOnboarding
-## Authentic ACNH Day-1 Camping Arrival state machine using 100% original MaiValley characters.
+## Authentic MaiValley Day-1 Camping Arrival state machine using 100% original MaiValley characters.
 ## Phases:
 ##   checkin -> landed_dock -> pitch_tent -> gather_campfire -> naming_ceremony -> day1_sleep -> active
 ## Zero waving animations; player chooses 1 of 4 112x96 islands, hemisphere & look, lands on dock,
 ## pitches their own tent, gathers 10 branches + 6 native fruits, names the island around the campfire,
-## sleeps in their tent, and wakes on Day 2 with their NookPhone & relocation bill!
+## sleeps in their tent, and wakes on Day 2 with their Island Phone & relocation bill!
 
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
+const Maker = preload("res://scripts/valley_character_maker.gd")
 
 const PHASE_CHECKIN := "checkin"
 const PHASE_LANDED_DOCK := "landed_dock"
@@ -26,8 +27,11 @@ const RELOCATION_FEE_BELLS: int = 49800
 const RELOCATION_FEE_MILES: int = 5000
 
 var phase: String = PHASE_CHECKIN
-var player_name: String = "四叶"
+var player_name: String = "麦麦"
 var player_preset: String = "clover"
+var player_recipe: Dictionary = {}
+var birth_month: int = 5
+var birth_day: int = 1
 var island_name: String = "晴风岛"
 var hemisphere: String = "north"
 var layout_index: int = 0
@@ -40,17 +44,83 @@ var villager_tent_cells: Dictionary = {} # npc_id -> Vector2i
 var relocation_debt_miles: int = RELOCATION_FEE_MILES
 var relocation_debt_bells: int = RELOCATION_FEE_BELLS
 var relocation_paid: bool = false
+var _invalid_saved_birth_date: bool = false
+var _invalid_saved_player_recipe: bool = false
 
 
-func complete_checkin(p_name: String, p_preset: String, p_hemisphere: String, p_layout: int, p_date: String, p_native_fruit: String) -> Dictionary:
+static func days_in_birth_month(m: int) -> int:
+	if m == 2:
+		return 29
+	if m in [4, 6, 9, 11]:
+		return 30
+	return 31
+
+
+static func get_preset_base_recipe(_preset_id: String = "clover") -> Dictionary:
+	## Canonical starter player recipe: 麦麦 (warm orange fluffy bob, sky-blue eyes, rosy cheeks, school cardigan, beret & leaf clip).
+	## Players sculpt their own custom appearance on top of this default via ValleyCharacterStudio (`player_recipe`).
+	var r := Maker.new_recipe()
+	r["skin"] = 0
+	r["face"] = 2
+	r["eye_shape"] = 0
+	r["eyes"] = 0
+	r["left_eye"] = 0
+	r["eye_gap"] = 0
+	r["eye_level"] = 0
+	r["brows"] = 0
+	r["mouth"] = 0
+	r["hair"] = 2
+	r["bangs"] = 0
+	r["locks"] = 0
+	r["hair_color"] = 0
+	r["tips"] = 0
+	r["dye"] = 0
+	r["ears"] = 0
+	r["ear_color"] = 0
+	r["outfit"] = 2
+	r["fabric"] = 0
+	r["trim"] = 0
+	r["boots"] = 0
+	r["bottom"] = 0
+	r["bottom_color"] = 0
+	r["hat"] = 1
+	r["hat_color"] = 0
+	r["glasses"] = 0
+	r["clip"] = 3
+	r["clip_color"] = 0
+	return r
+
+
+func get_effective_player_recipe() -> Dictionary:
+	if not player_recipe.is_empty():
+		var clean_r := Maker.read_recipe(player_recipe)
+		if not clean_r.is_empty():
+			return clean_r
+	return get_preset_base_recipe("clover")
+
+
+func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p_layout: int, p_date: String, p_native_fruit: String, p_birth_month: int = -1, p_birth_day: int = -1, p_recipe: Dictionary = {}) -> Dictionary:
 	player_name = p_name.strip_edges()
 	if player_name.is_empty():
-		player_name = "四叶"
-	player_preset = p_preset if not p_preset.is_empty() else "clover"
+		player_name = "麦麦"
+	player_preset = "clover"
 	hemisphere = "south" if p_hemisphere == "south" else "north"
 	layout_index = clampi(p_layout, 0, 3)
 	arrival_date = p_date
 	native_fruit = p_native_fruit if not p_native_fruit.is_empty() else "fruit_apple"
+	if p_birth_month >= 1 and p_birth_month <= 12:
+		birth_month = p_birth_month
+	var max_d := days_in_birth_month(birth_month)
+	if p_birth_day >= 1 and p_birth_day <= max_d:
+		birth_day = p_birth_day
+	else:
+		birth_day = clampi(birth_day, 1, max_d)
+	if not p_recipe.is_empty():
+		var clean_rec := Maker.read_recipe(p_recipe)
+		if not clean_rec.is_empty():
+			player_recipe = clean_rec
+	_invalid_saved_birth_date = false
+	_invalid_saved_player_recipe = false
 	phase = PHASE_LANDED_DOCK
 	return {"ok": true, "phase": phase}
 
@@ -196,7 +266,7 @@ func wake_up_day2(wallet: IsleWalletScript) -> Dictionary:
 	phone_unlocked = true
 	unlocked_apps = ["camera", "nook_miles", "critterpedia", "diy", "designs", "map", "passport", "neighbors", "rescue"]
 	if wallet != null and wallet.miles == 0:
-		wallet.add_miles(500) # Welcome bonus miles so player immediately sees Nook Miles balance
+		wallet.add_miles(500) # Welcome bonus miles so player immediately sees Island Miles balance
 	phase = PHASE_ACTIVE
 	return {
 		"ok": true,
@@ -244,6 +314,9 @@ func to_dict() -> Dictionary:
 		"phase": phase,
 		"player_name": player_name,
 		"player_preset": player_preset,
+		"player_recipe": player_recipe.duplicate(true),
+		"birth_month": birth_month,
+		"birth_day": birth_day,
 		"island_name": island_name,
 		"hemisphere": hemisphere,
 		"layout_index": layout_index,
@@ -260,9 +333,42 @@ func to_dict() -> Dictionary:
 
 
 func from_dict(d: Dictionary) -> void:
+	_invalid_saved_birth_date = false
+	_invalid_saved_player_recipe = false
 	phase = String(d.get("phase", PHASE_CHECKIN))
-	player_name = String(d.get("player_name", "四叶"))
-	player_preset = String(d.get("player_preset", "clover"))
+	player_name = String(d.get("player_name", "麦麦"))
+	player_preset = "clover"
+	if d.has("player_recipe"):
+		var pr_v: Variant = d.get("player_recipe")
+		if pr_v is Dictionary:
+			var pr_d := pr_v as Dictionary
+			if pr_d.is_empty():
+				player_recipe = {}
+			else:
+				var clean_r := Maker.read_recipe(pr_d)
+				if clean_r.is_empty():
+					_invalid_saved_player_recipe = true
+					player_recipe = {}
+				else:
+					player_recipe = clean_r
+		else:
+			_invalid_saved_player_recipe = true
+			player_recipe = {}
+	else:
+		player_recipe = {}
+	var raw_bm: Variant = d.get("birth_month", 5)
+	var raw_bd: Variant = d.get("birth_day", 1)
+	if not (raw_bm is int or raw_bm is float) or not (raw_bd is int or raw_bd is float):
+		_invalid_saved_birth_date = true
+		birth_month = 5
+		birth_day = 1
+	else:
+		var bm_i := int(raw_bm)
+		var bd_i := int(raw_bd)
+		if float(raw_bm) != floorf(float(raw_bm)) or float(raw_bd) != floorf(float(raw_bd)) or bm_i < 1 or bm_i > 12 or bd_i < 1 or bd_i > days_in_birth_month(bm_i):
+			_invalid_saved_birth_date = true
+		birth_month = clampi(bm_i, 1, 12)
+		birth_day = clampi(bd_i, 1, days_in_birth_month(birth_month))
 	island_name = String(d.get("island_name", "晴风岛"))
 	hemisphere = "south" if String(d.get("hemisphere", "north")) == "south" else "north"
 	layout_index = clampi(int(d.get("layout_index", 0)), 0, 3)
@@ -302,4 +408,14 @@ func validate_state() -> Array[String]:
 			errs.append("invalid_player_tent_cell_after_pitch")
 	if phase == PHASE_ACTIVE and not phone_unlocked:
 		errs.append("active_phase_missing_phone_unlock")
+	if _invalid_saved_birth_date:
+		errs.append("invalid_onboarding_birth_date")
+	if _invalid_saved_player_recipe:
+		errs.append("invalid_onboarding_player_recipe")
+	if not player_recipe.is_empty() and Maker.read_recipe(player_recipe).is_empty():
+		errs.append("invalid_onboarding_player_recipe")
+	if birth_month < 1 or birth_month > 12:
+		errs.append("invalid_onboarding_birth_month")
+	if birth_day < 1 or birth_day > days_in_birth_month(clampi(birth_month, 1, 12)):
+		errs.append("invalid_onboarding_birth_day")
 	return errs

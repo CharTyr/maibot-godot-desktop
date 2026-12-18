@@ -136,7 +136,7 @@
       "nameplate_bg": "#E7A37B",
       "nameplate_fg": "#231918",
       "voice_pitch": 1.06,
-      "appearance_seed": "asya"
+      "appearance_seed": "starter_uchi_berry"
     },
     "starter_jock": {
       "id": "starter_jock",
@@ -147,7 +147,7 @@
       "nameplate_bg": "#A3B874",
       "nameplate_fg": "#231918",
       "voice_pitch": 0.98,
-      "appearance_seed": "whale"
+      "appearance_seed": "starter_jock_mint"
     },
     "tailor_fangsha": {
       "id": "tailor_fangsha",
@@ -223,10 +223,7 @@
     }
   },
   "player_presets": [
-    {"id": "clover", "name": "四叶", "desc": "暖橘波波头 · 贝雷帽"},
-    {"id": "marina", "name": "海风", "desc": "海蓝短发 · 航海衫"},
-    {"id": "asya", "name": "晴夏", "desc": "柔紫长发 · 暖樱衫"},
-    {"id": "whale", "name": "鲸语", "desc": "深蓝卷发 · 晴空帽"}
+    {"id": "clover", "name": "麦麦", "desc": "暖橘蓬松短发 · 贝雷帽"}
   ],
   "island_layouts": [
     {"index": 0, "name": "双湾晴原", "desc": "南东双河口 · 宽阔中央草坪"},

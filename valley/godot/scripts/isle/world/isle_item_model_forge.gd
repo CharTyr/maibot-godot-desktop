@@ -68,8 +68,108 @@ static func _palette_remap_for_custom_variant(variant: String) -> Dictionary:
 	return {}
 
 
-static func instantiate_catalog_block(catalog: ValleyCatalog, bid: String, variant_override: String = "default") -> Node3D:
-	if catalog == null or bid.is_empty() or not catalog.has_block(bid):
+const HOT_STEAM_DISH_IDS: Array[String] = [
+	"dish_carrot_potage",
+	"dish_veggie_curry",
+	"dish_tomato_pasta",
+	"dish_seafood_ajillo",
+	"dish_baked_potato",
+	"dish_pumpkin_pie",
+	"dish_veggie_quiche",
+	"dish_sugarcane_pancakes",
+	"furn_harvest_casserole",
+	"furn_nye_noodles",
+	"furn_spring_dumpling_platter",
+]
+
+const CURATED_CATALOG_UPGRADES := {
+	# Rugs (replaces broken in_rug_woven & flat BoxMesh rugs with real woven .glb rugs!)
+	"rug_amber_check": {"bid": "in_rug_parlor_large", "var": "ochre_gold"},
+	"rug_clover_round": {"bid": "in_rug_sage_large", "var": "default"},
+	"rug_garden_botanical": {"bid": "in_rug_sage_large", "var": "lavender"},
+	"rug_harbor_mosaic": {"bid": "in_rug_parlor_large", "var": "ocean_navy"},
+	"rug_welcome_stripe": {"bid": "in_doormat_woven", "var": "teal_stripe"},
+	"rug_woven_kilim": {"bid": "in_rug_oatmeal_bed", "var": "terracotta_trim"},
+	"rug_fish_medallion": {"bid": "in_rug_parlor_large", "var": "ocean_navy", "remap": {"fabric_ochre": "fabric_teal"}},
+	"rug_harvest_hearth": {"bid": "in_rug_sage_large", "var": "coral_warm", "remap": {"fabric_sage": "fabric_ochre"}},
+	"rug_ladybug_meadow": {"bid": "in_rug_oatmeal_bed", "var": "sage_trim", "remap": {"fabric_teal": "fabric_coral"}},
+	"furn_sakura_petal_pile": {"bid": "in_rug_sage_large", "var": "lavender", "remap": {"fabric_sage": "fabric_coral"}},
+
+	# Cooked dishes & ingredients (.glb dish plates + flour sacks; hot dishes also receive steam wisps!)
+	"dish_carrot_potage": {"bid": "prop_dish_carrot_soup", "var": "default", "steam_y": 0.34},
+	"dish_fruit_tart": {"bid": "prop_dish_apple_tart", "var": "default"},
+	"dish_veggie_curry": {"bid": "prop_dish_harvest_stew", "var": "default", "steam_y": 0.34},
+	"dish_tomato_pasta": {"bid": "prop_dish_harvest_stew", "var": "default", "remap": {"fabric_ochre": "fabric_coral"}, "steam_y": 0.34},
+	"dish_seafood_ajillo": {"bid": "prop_dish_baked_carp", "var": "default", "steam_y": 0.32},
+	"dish_baked_potato": {"bid": "prop_dish_baked_carp", "var": "default", "remap": {"fabric_teal": "wood_oak"}, "steam_y": 0.32},
+	"dish_pumpkin_pie": {"bid": "prop_dish_apple_tart", "var": "default", "remap": {"fabric_coral": "fabric_ochre"}, "steam_y": 0.30},
+	"dish_veggie_quiche": {"bid": "prop_dish_apple_tart", "var": "default", "remap": {"fabric_coral": "wall_sage"}, "steam_y": 0.30},
+	"dish_sugarcane_pancakes": {"bid": "prop_dish_strawberry_toast", "var": "default", "steam_y": 0.30},
+	"dish_coconut_cookies": {"bid": "prop_bread_basket", "var": "default"},
+	"dish_coffee_shortbread": {"bid": "prop_espresso_cake_stand", "var": "default"},
+	"dish_apple_jam": {"bid": "prop_tea_tin", "var": "default", "remap": {"fabric_teal": "fabric_coral"}},
+	"dish_peach_jelly": {"bid": "prop_dish_herb_tea", "var": "default"},
+	"food_flour": {"bid": "prop_flour_sack", "var": "default"},
+	"food_sugar": {"bid": "prop_flour_sack", "var": "default", "remap": {"fabric_ochre": "wall_cream", "wood_oak": "fabric_teal"}},
+	"food_brown_sugar": {"bid": "prop_flour_sack", "var": "default", "remap": {"wall_cream": "wood_oak", "fabric_cream": "wood_cedar"}},
+
+	# Crafted furniture upgrades (GLB + 31 builtin_ugc_blueprints!)
+	"furn_harvest_feast_table": {"bid": "ugc_long_feast_table", "var": "default"},
+	"furn_harvest_chair": {"bid": "in_chair_wood", "var": "walnut"},
+	"furn_harvest_hearth": {"bid": "in_hearth_grand", "var": "default"},
+	"furn_harvest_casserole": {"bid": "prop_dish_harvest_stew", "var": "default", "steam_y": 0.36},
+	"furn_harvest_table_setting": {"bid": "prop_serving_tray", "var": "default"},
+	"furn_harvest_platter": {"bid": "prop_bread_basket", "var": "default"},
+	"furn_spring_couplet_screen": {"bid": "in_folding_screen_3panel", "var": "coral_blossom"},
+	"furn_spring_dumpling_platter": {"bid": "prop_serving_tray", "var": "default", "steam_y": 0.30},
+	"furn_spring_rice_cake_box": {"bid": "prop_espresso_cake_stand", "var": "matcha_tea"},
+	"furn_spring_kumquat_tree": {"bid": "in_planter_tall", "var": "cream_pot"},
+	"furn_hay_bed": {"bid": "in_bed_wide", "var": "ochre_coral"},
+	"furn_mermaid_bed": {"bid": "in_bed_wide", "var": "lavender", "remap": {"wood_oak": "wall_cream", "fabric_ochre": "fabric_teal"}},
+	"furn_mermaid_vanity": {"bid": "in_vanity_mirror_desk", "var": "lavender_blush"},
+	"furn_mermaid_shelf": {"bid": "ugc_arched_curio_alcove", "var": "default", "remap": {"wood_oak": "wall_cream", "fabric_ochre": "fabric_teal"}},
+	"furn_mermaid_lamp": {"bid": "prop_table_lamp", "var": "coral_lamp", "remap": {"fabric_ochre": "fabric_teal"}},
+	"furn_fish_cooler": {"bid": "in_wooden_trunk", "var": "teal_trunk"},
+	"furn_marine_pop_lamp": {"bid": "prop_table_lamp", "var": "coral_lamp"},
+	"furn_fish_print": {"bid": "wall_painting_landscape", "var": "default", "remap": {"wall_sage": "fabric_navy"}},
+	"furn_butterfly_wall_art": {"bid": "wall_painting_landscape", "var": "lavender_hills"},
+	"furn_spooky_table": {"bid": "in_dining_table_round", "var": "walnut_coral"},
+	"furn_pumpkin_throne": {"bid": "in_armchair_coral", "var": "ochre", "remap": {"wood_oak": "wood_dark"}},
+	"furn_spooky_lantern_set": {"bid": "prop_low_lantern_wood", "var": "stone_garden"},
+	"furn_spooky_tower": {"bid": "lantern_pole_wood", "var": "default", "remap": {"wood_oak": "wood_dark", "fabric_cream": "fabric_coral"}},
+	"furn_spooky_candy_set": {"bid": "prop_espresso_cake_stand", "var": "navy_gold"},
+	"furn_spooky_scarecrow": {"bid": "ugc_clock_kiosk_pillar", "var": "default", "remap": {"fabric_teal": "fabric_ochre", "stone_warm": "wood_dark"}},
+	"furn_fish_doorplate": {"bid": "wall_shop_signboard", "var": "default", "remap": {"fabric_coral": "fabric_teal"}},
+	"furn_spider_doorplate": {"bid": "wall_shop_signboard", "var": "default", "remap": {"wood_oak": "wood_dark"}},
+	"furn_artisanal_bug_cage": {"bid": "prop_fish_creel", "var": "default"},
+	"furn_ladybug_umbrella_stand": {"bid": "in_planter_tall", "var": "cream_pot", "remap": {"fabric_teal": "fabric_coral"}},
+	"furn_festive_stocking": {"bid": "wall_banner_tapestry", "var": "coral_gold"},
+	"furn_festive_wreath": {"bid": "wall_sconce_double_candle", "var": "rose_copper"},
+	"furn_gift_pile": {"bid": "in_wooden_trunk", "var": "navy_trunk"},
+	"furn_nye_noodles": {"bid": "prop_dish_carrot_soup", "var": "default", "steam_y": 0.34},
+	"furn_blossom_viewing_lantern": {"bid": "prop_low_lantern_wood", "var": "stone_garden"},
+	"furn_cherry_blossom_pond_stone": {"bid": "ugc_garden_birdbath", "var": "default"},
+	"toy_winter_music_box": {"bid": "in_gramophone", "var": "default", "scale": 0.52},
+	"photo_xueling": {"bid": "wall_painting_landscape", "var": "lavender_hills", "scale": 0.48},
+}
+
+
+static func instantiate_catalog_block(
+	catalog: ValleyCatalog,
+	bid: String,
+	variant_override: String = "default",
+	extra_remap: Dictionary = {}
+) -> Node3D:
+	if bid.is_empty():
+		return null
+	if catalog == null:
+		# Headless fallback proxy so direct catalog-block calls without a ValleyCatalog never return empty!
+		var proxy := Node3D.new()
+		proxy.name = "HeadlessProxy_%s" % bid
+		proxy.set_meta("headless_fallback", true)
+		_add_box(proxy, Vector3(0.0, 0.35, 0.0), Vector3(0.72, 0.70, 0.72), Color("#C8A27A"))
+		return proxy
+	if not catalog.has_block(bid):
 		return null
 	var blk := catalog.get_block(bid)
 	var use_var := variant_override.strip_edges()
@@ -78,9 +178,14 @@ static func instantiate_catalog_block(catalog: ValleyCatalog, bid: String, varia
 	var remap: Dictionary = catalog.resolve_variant_remap(bid, use_var) if catalog.has_method("resolve_variant_remap") else {}
 	if remap.is_empty() and use_var != "default":
 		remap = _palette_remap_for_custom_variant(use_var)
+	if not extra_remap.is_empty():
+		remap = remap.duplicate(true)
+		for rk in extra_remap.keys():
+			remap[rk] = extra_remap[rk]
 	var glass_mode := String(blk.get("glass_mode", "warm"))
 	var inst: Node3D = null
-	if catalog.is_ugc_procedural(bid):
+	var is_ugc := catalog.is_ugc_procedural(bid)
+	if is_ugc:
 		var pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, false)
 		inst = pkg.get("node", null) as Node3D
 		if inst != null:
@@ -106,13 +211,152 @@ static func instantiate_catalog_block(catalog: ValleyCatalog, bid: String, varia
 						ol.omni_attenuation = 1.6
 						ol.set_meta("ugc_light", true)
 						inst.add_child(ol)
+	elif catalog.has_method("is_palette_mesh") and catalog.is_palette_mesh(bid):
+		var pm: Mesh = catalog.call("get_cached_palette_mesh", bid) as Mesh if catalog.has_method("get_cached_palette_mesh") else null
+		if pm != null:
+			inst = Node3D.new()
+			inst.name = bid
+			var pmi := MeshInstance3D.new()
+			pmi.name = "PaletteMesh"
+			pmi.mesh = pm
+			inst.add_child(pmi)
 	else:
 		var packed := catalog.get_cached_glb_scene(bid)
 		if packed != null:
 			inst = packed.instantiate() as Node3D
-	if inst != null and not catalog.is_ugc_procedural(bid):
+	if inst != null and not is_ugc:
 		ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, glass_mode, remap, false, false)
 	return inst
+
+
+static func _resolve_fish_trophy_glb(fish_key: String) -> String:
+	const FISH_GLB_POOL: Array[String] = [
+		"fish_amber_koi",
+		"fish_frost_char",
+		"fish_goldspot_carp",
+		"fish_honey_loach",
+		"fish_jade_medaka",
+		"fish_mist_salmon",
+		"fish_moonlight_bass",
+		"fish_mossrock_catfish",
+		"fish_sakura_ayu",
+		"fish_silverline_pike",
+		"fish_startail_betta",
+		"fish_sunny_crucian",
+	]
+	var k := fish_key.strip_edges().to_lower()
+	if k.find("koi") >= 0 or k.find("goldfish") >= 0:
+		return "fish_amber_koi"
+	if k.find("char") >= 0 or k.find("trout") >= 0:
+		return "fish_frost_char"
+	if k.find("carp") >= 0 and k.find("crucian") < 0:
+		return "fish_goldspot_carp"
+	if k.find("crucian") >= 0 or k.find("dace") >= 0 or k.find("perch") >= 0:
+		return "fish_sunny_crucian"
+	if k.find("loach") >= 0 or k.find("oarfish") >= 0:
+		return "fish_honey_loach"
+	if k.find("killifish") >= 0 or k.find("medaka") >= 0:
+		return "fish_jade_medaka"
+	if k.find("salmon") >= 0 or k.find("stringfish") >= 0:
+		return "fish_mist_salmon"
+	if k.find("bass") >= 0 or k.find("snapper") >= 0 or k.find("tuna") >= 0 or k.find("coelacanth") >= 0:
+		return "fish_moonlight_bass"
+	if k.find("catfish") >= 0 or k.find("flounder") >= 0 or k.find("sturgeon") >= 0:
+		return "fish_mossrock_catfish"
+	if k.find("sweetfish") >= 0 or k.find("ayu") >= 0 or k.find("clownfish") >= 0:
+		return "fish_sakura_ayu"
+	if k.find("pike") >= 0 or k.find("marlin") >= 0 or k.find("shark") >= 0 or k.find("arapaima") >= 0:
+		return "fish_silverline_pike"
+	if k.find("betta") >= 0 or k.find("dorado") >= 0 or k.find("butterfly") >= 0:
+		return "fish_startail_betta"
+	return FISH_GLB_POOL[absi(k.hash()) % FISH_GLB_POOL.size()]
+
+
+static func _try_build_curated_catalog_upgrade(
+	root: Node3D,
+	item_id: String,
+	catalog: ValleyCatalog,
+	variant_override: String
+) -> bool:
+	if catalog == null:
+		return false
+	# Special handcrafted catalog composites!
+	if item_id == "furn_fishing_rod_stand" and catalog.has_block("prop_fishing_rod"):
+		# Timber standing rod rack + two real prop_fishing_rod .glbs & wicker fish creel!
+		_add_m7_petal_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.76, 0.10, 0.36), Color("#8B5E3C"))
+		_add_m7_petal_box(root, Vector3(-0.32, 0.44, -0.10), Vector3(0.08, 0.78, 0.08), Color("#6E462B"))
+		_add_m7_petal_box(root, Vector3(0.32, 0.44, -0.10), Vector3(0.08, 0.78, 0.08), Color("#6E462B"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.76, -0.10), Vector3(0.72, 0.09, 0.12), Color("#A6754B"))
+		for rx in [-0.16, 0.16]:
+			var rod := instantiate_catalog_block(catalog, "prop_fishing_rod", variant_override)
+			if rod != null:
+				rod.position = Vector3(rx, 0.12, 0.02)
+				rod.rotation_degrees = Vector3(8.0, 90.0 if rx < 0.0 else -90.0, -78.0 if rx < 0.0 else 78.0)
+				root.add_child(rod)
+		if catalog.has_block("prop_fish_creel"):
+			var creel := instantiate_catalog_block(catalog, "prop_fish_creel", "default")
+			if creel != null:
+				creel.position = Vector3(0.34, 0.0, 0.18)
+				creel.scale = Vector3.ONE * 0.65
+				root.add_child(creel)
+		return true
+
+	if item_id == "furn_fish_drying_rack" and catalog.has_block("fish_silverline_pike"):
+		# Coastal driftwood drying frame with two real sculpted fish .glbs hanging from cross-cord!
+		for sx in [-0.48, 0.48]:
+			_add_m7_cyl(root, Vector3(sx, 0.56, 0.0), 0.045, 0.055, 1.12, Color("#967452"))
+			_add_m7_petal_box(root, Vector3(sx, 0.04, 0.0), Vector3(0.14, 0.07, 0.44), Color("#7D5D40"))
+		_add_m7_cyl(root, Vector3(0.0, 1.04, 0.0), 0.032, 0.032, 1.08, Color("#B48D64"), Vector3(0.0, 0.0, 90.0))
+		var hang_ids: Array[String] = ["fish_silverline_pike", "fish_sunny_crucian", "fish_amber_koi"]
+		for hi in range(3):
+			var fb: String = hang_ids[hi]
+			if not catalog.has_block(fb):
+				continue
+			var fnode := instantiate_catalog_block(catalog, fb, "default")
+			if fnode != null:
+				fnode.position = Vector3(-0.28 + float(hi) * 0.28, 0.72, 0.0)
+				fnode.rotation_degrees = Vector3(0.0, 12.0 * float(hi - 1), -86.0)
+				fnode.scale = Vector3.ONE * 0.68
+				root.add_child(fnode)
+		return true
+
+	if item_id == "furn_outdoor_picnic_set" and catalog.has_block("prop_picnic_basket") and catalog.has_block("in_rug_sage_large"):
+		var mat_rug := instantiate_catalog_block(catalog, "in_rug_sage_large", "coral_warm", {"fabric_sage": "fabric_coral"})
+		if mat_rug != null:
+			mat_rug.scale = Vector3(0.66, 1.0, 0.66)
+			root.add_child(mat_rug)
+		var bsk := instantiate_catalog_block(catalog, "prop_picnic_basket", variant_override)
+		if bsk != null:
+			bsk.position = Vector3(-0.34, 0.03, -0.18)
+			root.add_child(bsk)
+		if catalog.has_block("prop_teapot_cups"):
+			var tea := instantiate_catalog_block(catalog, "prop_teapot_cups", "default")
+			if tea != null:
+				tea.position = Vector3(0.28, 0.03, 0.14)
+				root.add_child(tea)
+		return true
+
+	if not CURATED_CATALOG_UPGRADES.has(item_id):
+		return false
+	var spec: Dictionary = CURATED_CATALOG_UPGRADES[item_id] as Dictionary
+	var bid := String(spec.get("bid", ""))
+	if bid.is_empty() or not catalog.has_block(bid):
+		return false
+	var use_var := variant_override.strip_edges()
+	if use_var.is_empty() or use_var == "default":
+		use_var = String(spec.get("var", "default"))
+	var extra_remap: Dictionary = spec.get("remap", {}) as Dictionary
+	var inst := instantiate_catalog_block(catalog, bid, use_var, extra_remap)
+	if inst == null:
+		return false
+	var sc := float(spec.get("scale", 1.0))
+	if not is_equal_approx(sc, 1.0):
+		inst.scale = Vector3.ONE * sc
+	root.add_child(inst)
+	if spec.has("steam_y") or HOT_STEAM_DISH_IDS.has(item_id):
+		var sy := float(spec.get("steam_y", 0.34))
+		_attach_coffee_steam_quads(root, Vector3(0.0, sy, 0.0), 0.88)
+	return true
 
 
 static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: ValleyCatalog = null, variant_override: String = "", item_meta: Dictionary = {}) -> Node3D:
@@ -159,7 +403,13 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 			var inst := instantiate_catalog_block(catalog, bid, use_var)
 			if inst != null:
 				root.add_child(inst)
+				if HOT_STEAM_DISH_IDS.has(item_id):
+					_attach_coffee_steam_quads(root, Vector3(0.0, 0.34, 0.0), 0.88)
 				return root
+
+	# 2.5 Curated .glb & 31 builtin_ugc_blueprints upgrades for rugs, cooked dishes, seasonal & heritage furniture!
+	if catalog != null and _try_build_curated_catalog_upgrade(root, item_id, catalog, variant_override):
+		return root
 
 	# 3. Sculpted procedural 3D models ONLY for items without a dedicated block_catalog .glb!
 	match item_id:
@@ -343,7 +593,7 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		_build_sea_creature(root, item_id, idef)
 		return root
 	if item_id.begins_with("model_"):
-		_build_specimen_trophy(root, item_id, idef, db)
+		_build_specimen_trophy(root, item_id, idef, db, catalog)
 		return root
 	if item_id.begins_with("flower_"):
 		_build_mendelian_flower(root, item_id, item_meta, false)
@@ -356,6 +606,9 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		return root
 	if item_id.begins_with("food_"):
 		_build_food_prep_bag(root, item_id)
+		return root
+	if item_id.begins_with("rug_"):
+		_build_rug(root)
 		return root
 	if _try_build_m8_seasonal_item(root, item_id, idef):
 		return root
@@ -1280,10 +1533,24 @@ static func _build_sea_creature(root: Node3D, item_id: String, idef: Dictionary)
 					_add_box(root, Vector3(cos(ta) * 0.12, 0.18, sin(ta) * 0.12), Vector3(0.035, 0.28, 0.035), c2)
 
 
-static func _build_specimen_trophy(root: Node3D, _item_id: String, idef: Dictionary, db: IsleContentDBScript) -> void:
-	_add_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.56, 0.14, 0.42), Color("#6E4B3A"))
-	_add_box(root, Vector3(0.0, 0.08, 0.22), Vector3(0.26, 0.07, 0.03), Color("#EAC465"))
+static func _build_specimen_trophy(root: Node3D, item_id: String, idef: Dictionary, db: IsleContentDBScript, catalog: ValleyCatalog = null) -> void:
+	# Stepped walnut trophy plinth + golden brass nameplate + display riser pin
+	_add_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.62, 0.10, 0.46), Color("#5E3E2E"))
+	_add_box(root, Vector3(0.0, 0.13, 0.0), Vector3(0.52, 0.08, 0.38), Color("#7D543D"))
+	_add_box(root, Vector3(0.0, 0.08, 0.235), Vector3(0.26, 0.065, 0.03), Color("#EAC465"))
 	var c_id := String(idef.get("specimen_critter_id", ""))
+	if catalog != null and (item_id.begins_with("model_fish_") or c_id.begins_with("fish_")):
+		var fish_key := c_id if not c_id.is_empty() else item_id
+		var fish_bid := _resolve_fish_trophy_glb(fish_key)
+		if catalog.has_block(fish_bid):
+			_add_cyl(root, Vector3(0.0, 0.24, 0.0), 0.025, 0.032, 0.20, Color("#D8B058"))
+			var f_inst := instantiate_catalog_block(catalog, fish_bid, "default")
+			if f_inst != null:
+				f_inst.position = Vector3(0.0, 0.36, 0.0)
+				f_inst.rotation_degrees = Vector3(0.0, 18.0, 8.0)
+				f_inst.scale = Vector3.ONE * 0.92
+				root.add_child(f_inst)
+				return
 	if not c_id.is_empty() and db != null and db.has_item(c_id):
 		var sub := build_item_model(c_id, db, null)
 		sub.position = Vector3(0.0, 0.18, 0.0)
@@ -1965,6 +2232,8 @@ static func _build_cooked_dish(root: Node3D, item_id: String) -> void:
 			for ci in range(4):
 				var ca := float(ci) * TAU / 4.0
 				_add_m7_cyl(root, Vector3(cos(ca) * 0.09, 0.09 + float(ci % 2) * 0.04, sin(ca) * 0.09), 0.085, 0.085, 0.04, ck_c, Vector3.ZERO, 10)
+	if HOT_STEAM_DISH_IDS.has(item_id):
+		_attach_coffee_steam_quads(root, Vector3(0.0, 0.34, 0.0), 0.88)
 
 
 static func _build_gyroid_fragment(root: Node3D) -> void:
@@ -2416,9 +2685,60 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_cyl(root, Vector3(0.06, 0.13, -0.08), 0.065, 0.065, 0.09, Color("#74B264"))
 		_add_m7_petal_box(root, Vector3(-0.02, 0.17, -0.09), Vector3(0.18, 0.06, 0.06), Color("#F2C44E"), Vector3(0.0, 18.0, 0.0))
 		return true
-	if item_id.begins_with("furn_spooky_") or item_id == "furn_pumpkin_throne" or item_id.begins_with("furn_fish_") or item_id.begins_with("furn_fishing_") or item_id.begins_with("furn_anchor_") or item_id.begins_with("furn_marine_") or item_id.begins_with("furn_artisanal_") or item_id.begins_with("furn_termite_") or item_id.begins_with("furn_spider_") or item_id.begins_with("furn_butterfly_") or item_id.begins_with("furn_toy_") or item_id.begins_with("furn_ladybug_") or item_id.begins_with("furn_festive_") or item_id in ["furn_gift_pile", "photo_xueling", "toy_winter_music_box", "furn_nye_noodles"]:
-		_add_m7_petal_box(root, Vector3(0.0, 0.14, 0.0), Vector3(0.46, 0.28, 0.46), main_c)
-		_add_m7_petal_box(root, Vector3(0.0, 0.36, 0.0), Vector3(0.32, 0.22, 0.32), Color("#FAF4E6"))
-		_add_m7_petal_box(root, Vector3(0.0, 0.50, 0.0), Vector3(0.16, 0.10, 0.16), Color("#F8D466"))
+	if item_id == "furn_anchor_statue":
+		# Sculpted cast-iron harbor anchor on stone quay pedestal
+		_add_m7_petal_box(root, Vector3(0.0, 0.08, 0.0), Vector3(0.56, 0.16, 0.44), Color("#B8B0A2"))
+		_add_m7_cyl(root, Vector3(0.0, 0.56, 0.0), 0.055, 0.065, 0.82, Color("#4A505C"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.84, 0.0), Vector3(0.46, 0.08, 0.08), Color("#5E6674"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.54, 0.09, 0.09), Color("#4A505C"))
+		_add_m7_petal_box(root, Vector3(-0.26, 0.34, 0.0), Vector3(0.09, 0.24, 0.09), Color("#4A505C"), Vector3(0.0, 0.0, 26.0))
+		_add_m7_petal_box(root, Vector3(0.26, 0.34, 0.0), Vector3(0.09, 0.24, 0.09), Color("#4A505C"), Vector3(0.0, 0.0, -26.0))
+		_add_m7_cyl(root, Vector3(0.0, 1.00, 0.0), 0.08, 0.08, 0.05, Color("#D8B058"), Vector3(90.0, 0.0, 0.0))
+		return true
+	if item_id == "furn_fish_cooler":
+		# Coastal blue-and-ivory insulated angler cooler with top lid latch & side grips
+		_add_m7_petal_box(root, Vector3(0.0, 0.20, 0.0), Vector3(0.68, 0.36, 0.44), Color("#4A8BB8"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.40, 0.0), Vector3(0.72, 0.08, 0.48), Color("#FAF4E6"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.23), Vector3(0.14, 0.07, 0.04), Color("#EAC465"))
+		return true
+	if item_id == "furn_fishing_rod_stand" or item_id == "furn_fish_drying_rack":
+		_add_m7_petal_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.72, 0.10, 0.34), Color("#8B5E3C"))
+		for sx in [-0.28, 0.28]:
+			_add_m7_cyl(root, Vector3(sx, 0.46, 0.0), 0.04, 0.05, 0.84, Color("#6E462B"))
+		_add_m7_cyl(root, Vector3(0.0, 0.82, 0.0), 0.03, 0.03, 0.68, Color("#A6754B"), Vector3(0.0, 0.0, 90.0))
+		for rx in [-0.14, 0.14]:
+			_add_m7_cyl(root, Vector3(rx, 0.56, 0.04), 0.02, 0.025, 0.96, Color("#C69B66"), Vector3(6.0, 0.0, 0.0))
+		return true
+	if item_id in ["furn_marine_pop_lamp", "furn_spooky_lantern_set", "furn_spooky_tower"]:
+		_add_m7_cyl(root, Vector3(0.0, 0.10, 0.0), 0.16, 0.20, 0.18, Color("#5E4438"))
+		_add_m7_cyl(root, Vector3(0.0, 0.32, 0.0), 0.05, 0.06, 0.28, Color("#D8B058"))
+		_add_m7_cyl(root, Vector3(0.0, 0.52, 0.0), 0.14, 0.24, 0.22, main_c, Vector3.ZERO, 12, 0.0, Color("#FFBF74"), 0.55)
+		return true
+	if item_id in ["furn_fish_print", "furn_butterfly_wall_art", "furn_fish_doorplate", "furn_spider_doorplate", "furn_festive_stocking", "furn_festive_wreath", "photo_xueling"]:
+		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.62, 0.46, 0.06), Color("#6E462B"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.035), Vector3(0.50, 0.34, 0.03), Color("#FAF4E6"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.055), Vector3(0.28, 0.16, 0.02), main_c)
+		return true
+	if item_id == "furn_nye_noodles":
+		_add_m7_cyl(root, Vector3(0.0, 0.12, 0.0), 0.24, 0.16, 0.20, Color("#3E383C"))
+		_add_m7_cyl(root, Vector3(0.0, 0.21, 0.0), 0.21, 0.21, 0.03, Color("#D8A658"))
+		_add_m7_petal_box(root, Vector3(0.04, 0.23, 0.0), Vector3(0.18, 0.03, 0.06), Color("#6E9E56"))
+		_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.88)
+		return true
+	if item_id.begins_with("furn_spooky_") or item_id == "furn_pumpkin_throne":
+		if item_id == "furn_spooky_table":
+			_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.48, 0.48, 0.08, Color("#6E442C"))
+			_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.12, 0.18, 0.34, Color("#4E3226"))
+		elif item_id == "furn_pumpkin_throne":
+			_add_m7_petal_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.54, 0.12, 0.48), Color("#5E3A28"))
+			_add_m7_petal_box(root, Vector3(0.0, 0.56, -0.20), Vector3(0.52, 0.54, 0.10), main_c)
+			_add_m7_petal_box(root, Vector3(0.0, 0.34, 0.0), Vector3(0.44, 0.06, 0.40), Color("#F8D466"))
+		else:
+			_build_ribbed_pumpkin(root, Vector3(0.0, 0.22, 0.0), 0.24, main_c)
+		return true
+	if item_id.begins_with("furn_artisanal_") or item_id.begins_with("furn_termite_") or item_id.begins_with("furn_toy_") or item_id.begins_with("furn_ladybug_") or item_id in ["furn_gift_pile", "toy_winter_music_box"]:
+		_add_m7_cyl(root, Vector3(0.0, 0.18, 0.0), 0.24, 0.22, 0.32, main_c)
+		_add_m7_cyl(root, Vector3(0.0, 0.36, 0.0), 0.26, 0.26, 0.05, Color("#FAF4E6"))
+		_add_m7_petal_box(root, Vector3(0.0, 0.42, 0.0), Vector3(0.18, 0.08, 0.18), Color("#F8D466"))
 		return true
 	return false

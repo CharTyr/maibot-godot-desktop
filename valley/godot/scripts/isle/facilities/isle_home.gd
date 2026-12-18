@@ -87,8 +87,29 @@ func _default_room_dict(room_id: String) -> Dictionary:
 		"floor_pattern": -1,
 		"wallpaper": "warm_plaster",
 		"flooring": "oak_plank",
+		"window_curtains": {},
 		"items": [],
 	}
+
+
+func set_window_curtain(room_id: String, win_idx: int, closed: bool) -> void:
+	if not rooms.has(room_id) or win_idx < 0:
+		return
+	var rd := rooms[room_id] as Dictionary
+	var wc: Dictionary = (rd.get("window_curtains", {}) as Dictionary).duplicate(true)
+	wc[str(win_idx)] = closed
+	rd["window_curtains"] = wc
+	rooms[room_id] = rd
+
+
+func is_window_curtain_closed(room_id: String, win_idx: int) -> bool:
+	if not rooms.has(room_id) or win_idx < 0:
+		return false
+	var rd := rooms[room_id] as Dictionary
+	var wc: Variant = rd.get("window_curtains", {})
+	if wc is Dictionary:
+		return bool((wc as Dictionary).get(str(win_idx), false))
+	return false
 
 
 func get_storage_capacity() -> int:
@@ -444,19 +465,107 @@ func apply_interior_op(
 			return {"ok": false, "reason": "not_found"}
 		var cur := r_items[idx] as Dictionary
 		var iid := String(cur.get("id", ""))
-		var nx2 := int(op.get("x2", int(cur.get("x2", 0))))
-		var nz2 := int(op.get("z2", int(cur.get("z2", 0))))
-		var nrot := posmod(int(op.get("rot", int(cur.get("rot", 0)))), 360)
+		var old_x2 := int(cur.get("x2", 0))
+		var old_z2 := int(cur.get("z2", 0))
+		var old_rot := posmod(int(cur.get("rot", 0)), 360)
+		var nx2 := int(op.get("x2", old_x2))
+		var nz2 := int(op.get("z2", old_z2))
+		var nrot := posmod(int(op.get("rot", old_rot)), 360)
 		var check := IsleRoomLayoutScript.can_place(r_items, mask_info, iid, nx2, nz2, nrot, db, uid, player_cell2)
 		if not bool(check.get("ok", false)):
 			return check
+
+		# If moving a table host, carry all stacked surface items atop its old footprint atomically!
+		var carried_plan: Array[Dictionary] = []
+		if IsleRoomLayoutScript.item_is_table_host(iid, db):
+			var old_fp := IsleRoomLayoutScript.get_item_footprint(iid, db, old_rot)
+			var old_rect := Rect2i(old_x2, old_z2, old_fp.x, old_fp.y)
+			var new_fp := IsleRoomLayoutScript.get_item_footprint(iid, db, nrot)
+			var delta_rot := posmod(nrot - old_rot, 360)
+			var dx := nx2 - old_x2
+			var dz := nz2 - old_z2
+			var carried_indices: Array[int] = []
+			var carried_uid_set: Dictionary = {}
+			for j in range(r_items.size()):
+				if j == idx:
+					continue
+				var sj := r_items[j] as Dictionary
+				var siid := String(sj.get("id", ""))
+				if IsleRoomLayoutScript.get_item_place_layer(siid, db) != "surface":
+					continue
+				var srot := posmod(int(sj.get("rot", 0)), 360)
+				var sfp := IsleRoomLayoutScript.get_item_footprint(siid, db, srot)
+				var srect := Rect2i(int(sj.get("x2", 0)), int(sj.get("z2", 0)), sfp.x, sfp.y)
+				if srect.intersects(old_rect):
+					carried_indices.append(j)
+					carried_uid_set[String(sj.get("uid", ""))] = true
+
+			if not carried_indices.is_empty():
+				var sim_items: Array = []
+				for j in range(r_items.size()):
+					if j == idx:
+						var moved_tbl := cur.duplicate(true)
+						moved_tbl["x2"] = nx2
+						moved_tbl["z2"] = nz2
+						moved_tbl["rot"] = nrot
+						sim_items.append(moved_tbl)
+					elif not carried_uid_set.has(String((r_items[j] as Dictionary).get("uid", ""))):
+						sim_items.append(r_items[j])
+				var old_cx := float(old_x2) + float(old_fp.x) * 0.5
+				var old_cz := float(old_z2) + float(old_fp.y) * 0.5
+				var new_cx := float(nx2) + float(new_fp.x) * 0.5
+				var new_cz := float(nz2) + float(new_fp.y) * 0.5
+				for cj in carried_indices:
+					var sj := r_items[cj] as Dictionary
+					var siid := String(sj.get("id", ""))
+					var suid := String(sj.get("uid", ""))
+					var sx2 := int(sj.get("x2", 0))
+					var sz2 := int(sj.get("z2", 0))
+					var srot := posmod(int(sj.get("rot", 0)), 360)
+					var snrot := posmod(srot + delta_rot, 360)
+					var sfp_old := IsleRoomLayoutScript.get_item_footprint(siid, db, srot)
+					var sfp_new := IsleRoomLayoutScript.get_item_footprint(siid, db, snrot)
+					var snx2 := sx2 + dx
+					var snz2 := sz2 + dz
+					if delta_rot != 0:
+						var rx := (float(sx2) + float(sfp_old.x) * 0.5) - old_cx
+						var rz := (float(sz2) + float(sfp_old.y) * 0.5) - old_cz
+						var rrx := rx
+						var rrz := rz
+						if delta_rot == 90:
+							rrx = rz; rrz = -rx
+						elif delta_rot == 180:
+							rrx = -rx; rrz = -rz
+						elif delta_rot == 270:
+							rrx = -rz; rrz = rx
+						snx2 = clampi(int(roundf(new_cx + rrx - float(sfp_new.x) * 0.5)), nx2, nx2 + maxi(0, new_fp.x - sfp_new.x))
+						snz2 = clampi(int(roundf(new_cz + rrz - float(sfp_new.y) * 0.5)), nz2, nz2 + maxi(0, new_fp.y - sfp_new.y))
+					var s_chk := IsleRoomLayoutScript.can_place(sim_items, mask_info, siid, snx2, snz2, snrot, db, suid, player_cell2)
+					if not bool(s_chk.get("ok", false)):
+						return s_chk
+					var sim_s := sj.duplicate(true)
+					sim_s["x2"] = snx2
+					sim_s["z2"] = snz2
+					sim_s["rot"] = snrot
+					sim_items.append(sim_s)
+					carried_plan.append({"idx": cj, "uid": suid, "x2": snx2, "z2": snz2, "rot": snrot})
+
 		cur["x2"] = nx2
 		cur["z2"] = nz2
 		cur["rot"] = nrot
 		r_items[idx] = cur
+		var carried_uids: Array[String] = []
+		for cp in carried_plan:
+			var cj := int(cp["idx"])
+			var sj := r_items[cj] as Dictionary
+			sj["x2"] = int(cp["x2"])
+			sj["z2"] = int(cp["z2"])
+			sj["rot"] = int(cp["rot"])
+			r_items[cj] = sj
+			carried_uids.append(String(cp["uid"]))
 		room_d["items"] = r_items
 		rooms[room_id] = room_d
-		return {"ok": true, "moved": cur, "rot": nrot}
+		return {"ok": true, "moved": cur, "rot": nrot, "carried_uids": carried_uids}
 
 	if kind == "stow":
 		var uid := String(op.get("uid", ""))
@@ -469,6 +578,34 @@ func apply_interior_op(
 		var meta_d := (cur.get("meta", {}) as Dictionary).duplicate(true)
 		var dur := int(cur.get("durability", 0))
 		var prefer_pocket := bool(op.get("prefer_pocket", false))
+
+		# Check stacked surface items on a table host: auto-stow cleanly if capacity allows, else guard cleanly!
+		var stacked_indices: Array[int] = []
+		if IsleRoomLayoutScript.item_is_table_host(iid, db):
+			var tfp := IsleRoomLayoutScript.get_item_footprint(iid, db, int(cur.get("rot", 0)))
+			var trect := Rect2i(int(cur.get("x2", 0)), int(cur.get("z2", 0)), tfp.x, tfp.y)
+			for j in range(r_items.size()):
+				if j == idx:
+					continue
+				var sj := r_items[j] as Dictionary
+				var siid := String(sj.get("id", ""))
+				if IsleRoomLayoutScript.get_item_place_layer(siid, db) != "surface":
+					continue
+				var sfp := IsleRoomLayoutScript.get_item_footprint(siid, db, int(sj.get("rot", 0)))
+				var srect := Rect2i(int(sj.get("x2", 0)), int(sj.get("z2", 0)), sfp.x, sfp.y)
+				if srect.intersects(trect):
+					stacked_indices.append(j)
+
+		var need_count := 1 + stacked_indices.size()
+		var storage_free := maxi(0, get_storage_capacity() - get_storage_used_count()) if stage > 0 else 0
+		var pocket_free := 0
+		if pockets != null:
+			for pi in range(pockets.slots.size()):
+				if (pockets.slots[pi] as Dictionary).is_empty():
+					pocket_free += 1
+		if need_count > 1 and (storage_free + pocket_free) < need_count:
+			return {"ok": false, "reason": "table_has_surface_items", "label": "请先收起桌面摆件"}
+
 		var dest := ""
 		if not prefer_pocket and stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
 			_append_or_merge_storage(iid, 1, dur, var_s, meta_d, db)
@@ -481,10 +618,44 @@ func apply_interior_op(
 			dest = "storage"
 		else:
 			return {"ok": false, "reason": "storage_and_pocket_full"}
-		r_items.remove_at(idx)
+
+		var stowed_surface: Array[Dictionary] = []
+		var remove_indices: Array[int] = [idx]
+		for sj_idx in stacked_indices:
+			var sj := r_items[sj_idx] as Dictionary
+			var siid := String(sj.get("id", ""))
+			var svar := String(sj.get("variant", ""))
+			var smeta := (sj.get("meta", {}) as Dictionary).duplicate(true)
+			var sdur := int(sj.get("durability", 0))
+			var sdest := ""
+			if not prefer_pocket and stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
+				_append_or_merge_storage(siid, 1, sdur, svar, smeta, db)
+				sdest = "storage"
+			elif pockets != null and pockets.can_add(siid, 1, svar, smeta):
+				pockets.add_item(siid, 1, sdur if sdur > 0 else -1, svar, smeta)
+				sdest = "pocket"
+			elif stage > 0 and get_storage_used_count() + 1 <= get_storage_capacity():
+				_append_or_merge_storage(siid, 1, sdur, svar, smeta, db)
+				sdest = "storage"
+			if not sdest.is_empty():
+				remove_indices.append(sj_idx)
+				stowed_surface.append({
+					"uid": String(sj.get("uid", "")),
+					"id": siid,
+					"x2": int(sj.get("x2", 0)),
+					"z2": int(sj.get("z2", 0)),
+					"rot": int(sj.get("rot", 0)),
+					"variant": svar,
+					"dest": sdest,
+				})
+		if stowed_surface.size() != stacked_indices.size():
+			return {"ok": false, "reason": "table_has_surface_items", "label": "请先收起桌面摆件"}
+		remove_indices.sort()
+		for ri in range(remove_indices.size() - 1, -1, -1):
+			r_items.remove_at(remove_indices[ri])
 		room_d["items"] = r_items
 		rooms[room_id] = room_d
-		return {"ok": true, "item_id": iid, "dest": dest, "variant": var_s}
+		return {"ok": true, "item_id": iid, "dest": dest, "variant": var_s, "stowed_surface": stowed_surface}
 
 	return {"ok": false, "reason": "unknown_interior_op"}
 
@@ -625,6 +796,12 @@ func from_dict(d: Dictionary) -> void:
 			rd_out["floor_pattern"] = clampi(int(rd_in.get("floor_pattern", -1)), -1, 3)
 			rd_out["wallpaper"] = String(rd_in.get("wallpaper", "warm_plaster"))
 			rd_out["flooring"] = String(rd_in.get("flooring", "oak_plank"))
+			var wc_in: Variant = rd_in.get("window_curtains", {})
+			var wc_out: Dictionary = {}
+			if wc_in is Dictionary:
+				for wk in (wc_in as Dictionary).keys():
+					wc_out[String(wk)] = bool((wc_in as Dictionary)[wk])
+			rd_out["window_curtains"] = wc_out
 			var out_items: Array = []
 			var in_items: Array = rd_in.get("items", []) as Array
 			var mask_info: Dictionary = IsleInteriorSpecsScript.build_mask_info(get_room_spec(rid)) if ver < 2 else {}

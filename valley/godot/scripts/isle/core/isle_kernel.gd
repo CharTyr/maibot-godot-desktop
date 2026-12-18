@@ -71,6 +71,9 @@ const IsleGyroidsScript = preload("res://scripts/isle/activities/isle_gyroids.gd
 const IsleCafeScript = preload("res://scripts/isle/facilities/isle_cafe.gd")
 const IsleSeasonalEventsScript = preload("res://scripts/isle/facilities/isle_seasonal_events.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
+const ValleyLightingPreviewScript = preload("res://scripts/valley_lighting_preview.gd")
+const ValleyCharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
+const BubbleLayoutScript = preload("res://scripts/bubble_layout.gd")
 
 const MUSEUM_ENABLED: bool = false # Deferred per user scope ("大头菜和博物馆可以先不做")
 const TURNIPS_ENABLED: bool = false # Deferred per user scope ("大头菜和博物馆可以先不做")
@@ -172,10 +175,18 @@ var _indoor_jukebox_freqs: Array[float] = []
 var _indoor_jukebox_id: String = ""
 var _indoor_gyroid_acc: float = 0.0
 var _indoor_gyroid_step: int = 0
+var lighting_preview: RefCounted = null
+var _studio_return_source: String = ""
+var _atmos_sync_acc: float = 0.0
+var _last_atmos_sig: String = ""
+var _outdoor_seated: bool = false
+var _outdoor_stand_pos: Vector3 = Vector3.ZERO
+var _outdoor_light_off_pids: Dictionary = {}
 
 
 func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "") -> Dictionary:
 	game = p_game
+	lighting_preview = ValleyLightingPreviewScript.new()
 	db = IsleContentDBScript.new()
 	db.load_all()
 	event_bus = IsleEventBusScript.new()
@@ -362,7 +373,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 				var dk := clock.get_current_day_key()
 				var ev_init := {"local_sec": clock.get_local_unix_sec(), "current_day_key": dk, "delta_days": 0, "sim_day_keys": [dk], "skipped_excess_days": 0, "rolled_back": false}
 				IsleDayRolloverScript.apply_rollover_days(clock, tile_map, trees, nook_miles, db, session.world_seed, ev_init, rocks_dig, sky_gifts, diy, _m3_bundle())
-				onboarding.complete_checkin("四叶", "clover", hemi, layout_idx, clock.get_date_key_string(), nat_fruit)
+				onboarding.complete_checkin("麦麦", "clover", hemi, layout_idx, clock.get_date_key_string(), nat_fruit)
 				onboarding.finish_plaza_briefing(pockets, tile_map)
 				var po := tile_map.get_plaza_origin()
 				for off in [Vector2i(-5, 4), Vector2i(8, 4), Vector2i(-5, -3), Vector2i(8, -3)]:
@@ -548,6 +559,8 @@ func _on_session_world_imported() -> void:
 		diving.restore_otter_if_pending(clock.get_current_day_key(), clock.high_water_day_key, sea_field, anchor)
 		if world_props != null:
 			world_props.sync_m5_world_effects(diving, designs)
+	_refresh_player_closet_appearance()
+	_sync_almanac_context()
 
 
 func _tag_fruit_trees(fruit_id: String) -> void:
@@ -644,6 +657,8 @@ func check_and_apply_day_rollover() -> Dictionary:
 			world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 			_sync_main_island_npcs()
 		event_bus.day_rolled_over.emit(clock.get_current_day_key(), int(ev.get("delta_days", 0)))
+		_apply_season_visuals()
+		_sync_almanac_context()
 		if world_props != null and player_actor != null:
 			var pc := IsleTileMapScript.world_to_cell(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z)
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
@@ -728,6 +743,9 @@ func _mount_scene_objects() -> void:
 
 	var spawn_w := tile_map.cell_center_world(spawn_c.x, spawn_c.y)
 	player_actor = _spawn_player_avatar(spawn_w, cat, loader, onboarding.player_preset)
+	if autonomy != null:
+		autonomy.bind_world_context(tile_nav, player_actor, db, cat)
+	_refresh_fauna_and_water_anchors(spawn_acre)
 
 	camera_rig = IsleCameraRigScript.new()
 	camera_rig.name = "IsleCameraRig"
@@ -761,6 +779,10 @@ func _mount_scene_objects() -> void:
 		game.set("cam_base_yaw_deg", 0.0)
 		if game.has_method("set_solar_hour"):
 			game.call("set_solar_hour", clock.get_hour_float())
+	if ui_root != null and ui_root.hud != null:
+		ui_root.hud.is_raining = is_currently_raining()
+		ui_root.hud.queue_redraw()
+	_sync_isle_atmosphere(true)
 
 
 func _sync_world_visual_hooks() -> void:
@@ -790,31 +812,52 @@ func _sync_player_handheld_prop() -> void:
 	player_actor.equip_handheld_prop(cat, prop_id, 0, paint_r)
 
 
+func _resolve_live_weather_id(s_id: String) -> String:
+	if s_id == "winter":
+		return "soft_snow"
+	if clock != null and session != null:
+		if IsleWeatherScript.is_precipitating(session.world_seed, clock.get_current_day_key(), clock.hemisphere):
+			return "summer_rain"
+	if s_id == "autumn":
+		return "falling_leaves"
+	return "clear_pollen"
+
+
 func _apply_season_visuals() -> void:
 	if terrain_chunks == null:
 		return
-	var s_id := clock.get_season_id()
+	var s_id := clock.get_season_id() if clock != null else "summer"
 	var snow := 0.85 if s_id == "winter" else 0.0
 	terrain_chunks.apply_season_state(s_id, snow)
 	if terrain_chunks.mat_ground != null:
 		var sid_int := 0 if s_id == "spring" else (1 if s_id == "summer" else (2 if s_id == "autumn" else 3))
 		terrain_chunks.mat_ground.set_shader_parameter("season_id", sid_int)
 		terrain_chunks.mat_ground.set_shader_parameter("snow_cover", snow)
+	var is_in := interior_stage != null and interior_stage.is_active
+	var w_id := _resolve_live_weather_id(s_id)
+	var b_id := "autumn_ochre" if s_id == "autumn" else "meadow_summer"
 	if game != null:
-		var w_id := "soft_snow" if s_id == "winter" else "clear_pollen"
-		var b_id := "autumn_ochre" if s_id == "autumn" else "meadow_summer"
 		var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader
 		if loader != null:
 			loader.scene_weather = w_id
 			loader.outdoor_biome = b_id
+			loader.is_indoor_scene = is_in
 		var ws: Variant = game.get("weather_system")
 		if ws != null and ws.has_method("configure_weather"):
-			ws.call("configure_weather", w_id, interior_stage != null and interior_stage.is_active, b_id)
+			ws.call("configure_weather", "indoor_motes" if is_in else w_id, is_in, b_id)
 			if ws.has_method("set_camera_angles"):
-				ws.call("set_camera_angles", -28.5, float(game.get("cam_yaw_deg")))
+				ws.call("set_camera_angles", float(game.get("cam_pitch_deg")) if game.get("cam_pitch_deg") != null else -28.5, float(game.get("cam_yaw_deg")))
+		var eff_h := _get_effective_isle_render_hour()
 		var nat: Variant = game.get("nature")
-		if nat != null and nat.has_method("on_scene"):
-			nat.call("on_scene")
+		if nat != null:
+			if nat.has_method("apply_isle_climate"):
+				nat.call("apply_isle_climate", w_id, s_id, is_in, eff_h)
+			elif nat.has_method("on_scene"):
+				nat.call("on_scene")
+	if ui_root != null and ui_root.hud != null:
+		ui_root.hud.is_raining = is_currently_raining()
+		ui_root.hud.queue_redraw()
+	_sync_isle_atmosphere(true)
 
 
 func _get_initial_spawn_cell() -> Vector2i:
@@ -827,24 +870,33 @@ func _get_initial_spawn_cell() -> Vector2i:
 	return Vector2i(int(spawn_arr[0]), int(spawn_arr[1])) if spawn_arr.size() >= 2 else Vector2i(56, 63)
 
 
-func _spawn_player_avatar(spawn_pos: Vector3, cat: ValleyCatalog, loader: ValleySceneLoader, preset_id: String) -> ValleyResidentActor:
+func _spawn_player_avatar(spawn_pos: Vector3, cat: ValleyCatalog, loader: ValleySceneLoader, _preset_id: String) -> ValleyResidentActor:
 	var reg: ValleyCharacterRegistry = loader.character_registry if (loader != null and loader.character_registry != null) else ValleyCharacterRegistry.get_shared(cat)
-	var pid := preset_id if preset_id in ["clover", "marina", "asya", "whale"] else "clover"
-	var rec: Dictionary = reg.get_character_record(pid, true) if reg != null else {}
+	var pid := "clover"
+	var base_rec := _get_player_base_recipe(pid)
+	var disp_nm := onboarding.player_name if onboarding != null else "麦麦"
+	var baked_rec := IsleClosetScript.bake_live_player_record(
+		base_rec,
+		closet if (closet != null and closet.bootstrapped) else null,
+		designs,
+		reg,
+		disp_nm,
+		"isle_player_live"
+	)
+	var rec: Dictionary = baked_rec if not baked_rec.is_empty() else (reg.get_character_record(pid, true) if reg != null else {})
 	var act := ValleyResidentActor.new()
 	act.name = "IslePlayerAvatar"
 	_world_root.add_child(act)
 	var pitch_d := float(game.get("cam_pitch_deg")) if game != null else -28.5
 	var yaw_d := float(game.get("cam_yaw_deg")) if game != null else 0.0
 	if not rec.is_empty():
-		var p_rec := rec.duplicate(true)
+		var p_rec := rec.duplicate(false)
 		p_rec["id"] = pid
-		p_rec["name"] = onboarding.player_name
-		if closet != null and closet.bootstrapped and p_rec.get("recipe") is Dictionary:
-			p_rec["recipe"] = closet.apply_to_recipe(p_rec["recipe"] as Dictionary, designs)
+		p_rec["name"] = disp_nm
 		act.setup_resident_from_record(p_rec, spawn_pos, {}, pitch_d, yaw_d, false)
 	else:
 		act.setup_resident("res://assets/characters/%s_front.png" % pid, spawn_pos, {}, pitch_d, yaw_d, reg)
+	act.set_occlusion_hint(true)
 	act.set_meta("controller", "player")
 	return act
 
@@ -868,7 +920,10 @@ func _mount_ui() -> void:
 	ui_root.setup_m7(db, terraforming, cafe, wallet, pockets, thumb_baker, island_eval, session.world_seed, _get_native_flower_species(), designs)
 	ui_root.setup_m8(db, seasonal_events, clock, wallet, pockets, designs, villagers, thumb_baker)
 	ui_root.setup_interior(game, cat, db, pockets, home, interior_stage, player_controller, player_actor, thumb_baker)
+	ui_root.setup_outdoor_decor(game, cat, db, tile_map, _outdoor_root, player_controller, player_actor, autonomy)
 	ui_root.setup_camera_mode(camera_rig, onboarding, clock)
+	_sync_almanac_context()
+	_sync_player_portraits_to_ui()
 	thumb_baker.thumbnails_ready.connect(func() -> void:
 		if ui_root != null:
 			ui_root.refresh_all_views()
@@ -918,6 +973,15 @@ func _mount_ui() -> void:
 	ui_root.interior_room_switch_requested.connect(func(rid: String) -> void: switch_interior_room(rid, "front"))
 	ui_root.mailbox_mark_read_requested.connect(_on_mailbox_mark_read)
 	ui_root.mailbox_claim_requested.connect(_on_mailbox_claim)
+	ui_root.mailbox_claim_all_requested.connect(_on_mailbox_claim_all)
+	ui_root.studio_open_requested.connect(_on_studio_open_requested)
+	ui_root.studio_applied.connect(_on_studio_applied)
+	ui_root.camera_lighting_preview_requested.connect(_on_camera_lighting_preview)
+	ui_root.camera_pose_requested.connect(_on_camera_pose_requested)
+	ui_root.outdoor_place_requested.connect(_on_outdoor_place_committed)
+	ui_root.outdoor_move_requested.connect(_on_outdoor_move_committed)
+	ui_root.outdoor_stow_requested.connect(_on_outdoor_stow_committed)
+	ui_root.settings_quality_changed.connect(_on_settings_quality_changed)
 	ui_root.camera_photo_saved.connect(_on_camera_photo_saved)
 	ui_root.town_hall_save_tune_requested.connect(_on_town_hall_save_tune)
 	ui_root.town_hall_save_flag_requested.connect(_on_town_hall_save_flag)
@@ -1030,12 +1094,14 @@ func _on_camera_moved_acre(acre: Vector2i) -> void:
 		world_props.sync_active_props(acre, 1, false)
 		if terrain_chunks != null and terrain_chunks.mat_ground != null and camera_rig != null:
 			world_props.sync_ground_building_rects(terrain_chunks.mat_ground, camera_rig.locked_target_pos)
+	_refresh_fauna_and_water_anchors(acre)
 
 
 func _on_player_moved_acre(acre: Vector2i) -> void:
 	if world_props != null:
 		world_props.sync_active_props(acre, 1, false)
 		_sync_world_visual_hooks()
+	_refresh_fauna_and_water_anchors(acre)
 
 
 func _active_outdoor_map() -> IsleTileMapScript:
@@ -1248,7 +1314,7 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 				elif pk == "rock":
 					var rw := amap.cell_center_world(px, pz)
 					p_aabb = AABB(Vector3(rw.x - 0.95, rw.y, rw.z - 0.95), Vector3(1.90, 1.35, 1.90))
-				elif pk in ["furniture", "construction_site"]:
+				elif pk in ["furniture", "fence", "construction_site"]:
 					p_aabb = _building_world_aabb(amap, px, pz, pw, ph, 1.85, 0.10)
 				elif pk in ["ground_item", "shell", "star_shard", "weed", "flower", "crop", "gyroid_spot", "gyroid_buried_fragment", "message_bottle", "comm_part", "glow_hole", "fossil_spot", "glow_spot", "clam_spurt", "hole", "stump"]:
 					var gw := amap.cell_center_world(px, pz)
@@ -1290,14 +1356,29 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				var lc := lr.get_center()
 				actions.append({"kind": "switch_room", "target_room": String(lk.get("target_room", "main")), "entry": String(lk.get("entry", "front")), "label": String(lk.get("label", "前往房间")), "icon": "home", "stand_pos": Vector3(lc.x, 0.0, lc.y), "face_pos": Vector3(lc.x, 0.0, lc.y)})
 				return actions
-		# Cross-category closest-ray-depth comparison between indoor NPCs & placed furniture!
+		# Cross-category closest-ray-depth comparison between indoor windows, NPCs & placed furniture!
+		var win_hit: Dictionary = interior_stage.pick_window_hit_by_ray(ro, rd) if (has_ray and interior_stage.has_method("pick_window_hit_by_ray")) else {}
 		var in_npc: Dictionary = {}
 		if interior_stage.site_id == "cafe_shop":
 			in_npc = interior_stage.pick_indoor_npc_by_ray(ro, rd) if has_ray else interior_stage.get_nearest_indoor_npc(wp, 1.45)
 		var furn_hit: Dictionary = interior_stage.pick_placed_item_hit_by_ray(ro, rd) if has_ray else {}
 		var f_uid := String(furn_hit.get("uid", ""))
-		if f_uid.is_empty():
+		if f_uid.is_empty() and win_hit.is_empty():
 			f_uid = interior_stage.pick_placed_item_uid_at_world(wp.x, wp.z)
+		if not win_hit.is_empty():
+			var wt := float(win_hit.get("t", INF))
+			var nt := float(in_npc.get("t", INF)) if (not in_npc.is_empty() and in_npc.has("t")) else INF
+			var ft := float(furn_hit.get("t", INF)) if (not f_uid.is_empty() and furn_hit.has("t")) else INF
+			if wt <= nt and wt <= ft:
+				var w_closed := bool(win_hit.get("closed", false))
+				actions.append({
+					"kind": "toggle_window_curtain",
+					"win_idx": int(win_hit.get("win_idx", 0)),
+					"label": "拉开窗帘" if w_closed else "拉上窗帘",
+					"icon": "curtain",
+					"immediate": true,
+				})
+				return actions
 		var npc_wins := false
 		if not in_npc.is_empty():
 			if f_uid.is_empty():
@@ -1347,6 +1428,8 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				actions.append({"kind": "indoor_furniture", "sub": "toggle_light", "uid": f_uid, "item_id": fiid, "label": "关灯" if is_on else "开灯", "icon": "sun", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "wardrobe") or fiid.find("wardrobe") >= 0 or fiid.find("dresser") >= 0:
 				actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": stand_i, "face_pos": fpos})
+			elif db.item_has_tag(fiid, "vanity") or db.item_has_tag(fiid, "mirror") or fiid.find("vanity") >= 0 or fiid.find("mirror") >= 0:
+				actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "seat"):
 				actions.append({"kind": "indoor_furniture", "sub": "sit", "uid": f_uid, "item_id": fiid, "label": "坐下", "icon": "chair", "stand_pos": stand_i, "face_pos": fpos})
 			elif db.item_has_tag(fiid, "bed"):
@@ -1716,10 +1799,29 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 				actions.append({"kind": "donate_construction", "amount": 10000, "label": "捐助1万", "icon": "coin", "stand_pos": sp_b, "face_pos": bpos})
 				actions.append({"kind": "donate_construction", "amount": 999999, "label": "一次捐满", "icon": "bell_bag", "stand_pos": sp_b, "face_pos": bpos})
 				actions.append({"kind": "cancel_construction", "label": "撤回工程", "icon": "close", "stand_pos": sp_b, "face_pos": bpos})
-			elif String(bp.get("item_id", "")) == "furn_diy_workbench":
-				actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
-			elif db != null and db.item_has_tag(String(bp.get("item_id", "")), "cooking"):
-				actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": sp_b, "face_pos": bpos})
+			elif bk in ["furniture", "fence"]:
+				var biid := String(bp.get("item_id", ""))
+				var bpid := String(bp.get("id", ""))
+				if biid == "furn_diy_workbench" or (db != null and db.item_has_tag(biid, "workbench")):
+					actions.append({"kind": "diy_workbench", "label": "工作台", "icon": "hammer", "stand_pos": sp_b, "face_pos": bpos})
+				elif db != null and db.item_has_tag(biid, "cooking"):
+					actions.append({"kind": "open_cooking_station", "label": "厨房烹饪", "icon": "cooking_pot", "stand_pos": sp_b, "face_pos": bpos})
+				elif db != null and (db.item_has_tag(biid, "wardrobe") or biid.find("wardrobe") >= 0 or biid.find("dresser") >= 0):
+					actions.append({"kind": "open_wardrobe", "label": "换装衣橱", "icon": "shirt", "stand_pos": sp_b, "face_pos": bpos})
+				elif db != null and (db.item_has_tag(biid, "vanity") or db.item_has_tag(biid, "mirror") or biid.find("vanity") >= 0 or biid.find("mirror") >= 0):
+					actions.append({"kind": "open_character_studio", "label": "角色自定义", "icon": "sparkle", "stand_pos": sp_b, "face_pos": bpos})
+				elif db != null and db.item_has_tag(biid, "seat"):
+					actions.append({"kind": "outdoor_sit", "pid": bpid, "item_id": biid, "rot": int(bp.get("rot", 0)), "label": "坐下", "icon": "chair", "stand_pos": sp_b, "face_pos": bpos})
+				elif db != null and db.item_has_tag(biid, "light"):
+					var l_off := _outdoor_light_off_pids.has(bpid)
+					actions.append({"kind": "outdoor_toggle_light", "pid": bpid, "item_id": biid, "label": "开灯" if l_off else "关灯", "icon": "sun", "stand_pos": sp_b, "face_pos": bpos})
+				elif db != null and db.item_has_tag(biid, "music"):
+					actions.append({"kind": "outdoor_music", "item_id": biid, "label": "点唱机", "icon": "music", "stand_pos": sp_b, "face_pos": bpos})
+				elif db != null and db.gyroids_by_id.has(biid):
+					actions.append({"kind": "outdoor_pulse_gyroid", "pid": bpid, "item_id": biid, "label": "轻拍音俑", "icon": "gyroid", "stand_pos": sp_b, "face_pos": bpos})
+				if not on_tour:
+					actions.append({"kind": "outdoor_decor_edit", "pid": bpid, "label": "3D 挪动", "icon": "house_edit", "immediate": true})
+					actions.append({"kind": "outdoor_pickup_furniture", "pid": bpid, "cell": cell, "label": "收回口袋", "icon": "package", "stand_pos": sp_b, "face_pos": bpos})
 			elif bk == "rock":
 				var has_sh_or_ax := (_find_tool_slot_by_kind("shovel") >= 0 or _find_tool_slot_by_kind("axe") >= 0)
 				var req_t := "shovel" if _find_tool_slot_by_kind("shovel") >= 0 else "axe"
@@ -1791,6 +1893,12 @@ func _on_world_left_clicked(screen_pos: Vector2, hit: Dictionary) -> void:
 		return
 	if ui_root != null:
 		ui_root.close_context_menu()
+	if bool(hit.get("ok", false)) and not bool(hit.get("indoor", false)) and terrain_chunks != null and hit.has("cell"):
+		var hc := hit["cell"] as Vector2i
+		var amap_h := _active_outdoor_map()
+		if amap_h != null and amap_h.in_bounds(hc.x, hc.y) and amap_h.get_ground(hc.x, hc.y) in [IsleTileMapScript.Ground.RIVER, IsleTileMapScript.Ground.SEA, IsleTileMapScript.Ground.POND]:
+			var hwp := hit["pos"] as Vector3
+			terrain_chunks.push_water_ripple(Vector2(hwp.x, hwp.z), 0.95)
 	var acts := resolve_world_actions(hit)
 	if acts.is_empty():
 		return
@@ -2018,6 +2126,22 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 	if k == "indoor_furniture":
 		_handle_indoor_furniture_interact(act)
 		return
+	if k == "toggle_window_curtain":
+		_on_toggle_window_curtain(int(act.get("win_idx", 0)))
+		return
+	if k == "open_character_studio":
+		_on_studio_open_requested("vanity")
+		return
+	if k == "outdoor_decor_edit":
+		if ui_root != null and not (mystery_tour != null and mystery_tour.is_active):
+			ui_root.open_outdoor_decor_edit(String(act.get("pid", "")))
+		return
+	if k == "outdoor_pickup_furniture":
+		_on_outdoor_stow_committed(String(act.get("pid", "")))
+		return
+	if k in ["outdoor_sit", "outdoor_toggle_light", "outdoor_music", "outdoor_pulse_gyroid"]:
+		_handle_outdoor_furniture_interact(act)
+		return
 	# Route all outdoor world interactions cleanly through _last_context_target -> _on_world_interact()!
 	_last_context_target = act.duplicate(true)
 	_on_world_interact()
@@ -2028,11 +2152,18 @@ func _process(delta: float) -> void:
 		return
 	_live_time_s += delta
 	var blocked := ui_root != null and ui_root.is_input_blocked()
+	var framing_only := ui_root != null and ui_root.is_camera_framing_mode()
 	if player_controller != null:
 		player_controller.input_blocked = blocked
+		player_controller.camera_framing_only = framing_only
+	_tick_live_atmosphere_and_shaders(delta)
 	if ui_root != null and player_actor != null:
+		if ui_root.hud != null:
+			ui_root.hud.is_raining = is_currently_raining()
 		if interior_stage != null and interior_stage.is_active:
 			interior_stage.tick(delta)
+			if interior_stage.has_method("tick_lighting"):
+				interior_stage.call("tick_lighting", _get_effective_isle_render_hour())
 			_update_indoor_context_prompt()
 			_tick_indoor_jukebox_audio(delta)
 		else:
@@ -2052,10 +2183,16 @@ func _process(delta: float) -> void:
 				var evk := String(fev.get("event", "none"))
 				if evk == "notice":
 					_play_world_foley("water_plop")
+					if terrain_chunks != null:
+						terrain_chunks.push_water_ripple(Vector2(fishing.bobber_pos.x, fishing.bobber_pos.z), 0.90)
 				elif evk == "nibble":
 					_play_world_foley("fish_nibble")
+					if terrain_chunks != null:
+						terrain_chunks.push_water_ripple(Vector2(fishing.bobber_pos.x, fishing.bobber_pos.z), 1.05)
 				elif evk == "bite":
 					_play_world_foley("fish_bite")
+					if terrain_chunks != null:
+						terrain_chunks.push_water_ripple(Vector2(fishing.bobber_pos.x, fishing.bobber_pos.z), 1.55)
 					player_actor.show_pixel_bubble("alert", "", 1.2)
 					ui_root.show_toast("咚！浮标猛沉——快收杆！")
 				elif evk == "escaped":
@@ -2114,7 +2251,8 @@ func _process(delta: float) -> void:
 			if world_props != null:
 				world_props.sync_living_critters_and_sky(fishing, bugs, null if on_tour_live else sky_gifts, player_actor)
 			if autonomy != null and (mystery_tour == null or not mystery_tour.is_active) and onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE:
-				autonomy.tick(delta, villagers, world_props, tile_map, int(dt_live.get("hour", 10)), clock.get_current_day_key(), session.world_seed)
+				var cat_aut: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+				autonomy.tick(delta, villagers, world_props, tile_map, int(dt_live.get("hour", 10)), clock.get_current_day_key(), session.world_seed, tile_nav, player_actor, db, cat_aut)
 			_sync_ground_actor_contacts(delta)
 			_update_context_prompt(pc)
 	_last_rollover_check_s += delta
@@ -2438,6 +2576,8 @@ func _on_world_interact() -> void:
 	elif k == "exit_interior":
 		exit_interior()
 	elif k == "mailbox":
+		if world_props != null:
+			world_props.wobble_mailbox()
 		ui_root.open_mailbox()
 	elif k == "shop":
 		var dropoff_now := bool(_last_context_target.get("dropoff", false))
@@ -2450,9 +2590,12 @@ func _on_world_interact() -> void:
 	elif k == "cast_rod":
 		var dt := clock.get_datetime()
 		var wc_opt: Vector2i = _last_context_target.get("water_cell", Vector2i(-1, -1)) as Vector2i
+		_play_world_foley("tool_whoosh")
 		var cr := fishing.cast_rod(pc, fdir, _active_outdoor_map(), pockets, db, clock.hemisphere, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc_opt)
 		if bool(cr.get("ok", false)):
 			_play_world_foley("water_plop")
+			if terrain_chunks != null:
+				terrain_chunks.push_water_ripple(Vector2(fishing.bobber_pos.x, fishing.bobber_pos.z), 1.35)
 			ui_root.show_toast("噗通～浮标落水，有鱼影游过来了！" if bool(cr.get("noticed", false)) else "噗通～浮标落水，静候附近的鱼影发现...")
 		else:
 			ui_root.show_toast("请面向河岸、池塘或海面再抛竿哦")
@@ -2481,6 +2624,9 @@ func _on_world_interact() -> void:
 		if bool(r_res.get("ok", false)):
 			_play_world_foley("reel_splash")
 			ValleyPocketUiTheme.play_sfx("success", self)
+			var cpos_r: Vector3 = r_res.get("catch_pos", player_actor.current_anchor_pos) as Vector3
+			if terrain_chunks != null:
+				terrain_chunks.push_water_ripple(Vector2(cpos_r.x, cpos_r.z), 1.65)
 			player_actor.show_pixel_bubble("sparkle", "", 2.0)
 			player_actor.trigger_greet_hop()
 			_sync_player_handheld_prop()
@@ -2511,6 +2657,7 @@ func _on_world_interact() -> void:
 			else:
 				ui_root.show_toast("拉早了一点，鱼儿受惊游走了...")
 	elif k == "swing_net":
+		_play_world_foley("tool_whoosh")
 		var fxz := Vector2(float(fdir.x), float(fdir.y))
 		var b_res := session.commit_op("player", "catch_bug", func() -> Dictionary:
 			var main_outdoor_b := _is_main_island_outdoor()
@@ -2616,6 +2763,8 @@ func _on_world_interact() -> void:
 		if bool(h_res.get("ok", false)) and not bool(h_res.get("expired", false)):
 			_play_world_foley("wood_tap")
 			var rock_w := tile_map.cell_center_world(cc.x, cc.y)
+			if world_props != null:
+				world_props.spawn_action_puff(rock_w + Vector3(0.0, 0.45, 0.0), "spark")
 			var dc_r: Vector2i = h_res.get("drop_cell", Vector2i(-1, -1)) as Vector2i
 			if bool(h_res.get("smashed", false)):
 				ValleyPocketUiTheme.play_sfx("success", self)
@@ -2648,6 +2797,8 @@ func _on_world_interact() -> void:
 		)
 		if bool(sh_res.get("ok", false)):
 			_play_world_foley("wood_tap")
+			if world_props != null:
+				world_props.spawn_action_puff(amap_sh.cell_center_world(cc.x, cc.y), "dirt")
 			match String(sh_res.get("action", "")):
 				"dug_fossil": ui_root.show_toast("挖出了 一枚远古化石！（可带去杂货铺出售或收藏）")
 				"dug_glow_spot": ui_root.show_toast("挖出 1,000 铃钱！点击发光坑可埋入铃钱种摇钱树")
@@ -2685,6 +2836,7 @@ func _on_world_interact() -> void:
 			_play_world_foley("wood_tap")
 			world_props.play_tree_shake(tpid)
 			var tw_p := amap_ch.cell_center_world(cc.x, cc.y)
+			world_props.spawn_action_puff(tw_p + Vector3(0.0, 0.65, 0.0), "wood")
 			world_props.spawn_drop_arc(tw_p + Vector3(0.0, 1.4, 0.0), tw_p + Vector3(0.85, 0.25, 0.55), String(ch_res.get("wood_id", "wood_normal")))
 			_sync_player_handheld_prop()
 			var wname := db.get_item_name(String(ch_res.get("wood_id", "wood_normal")))
@@ -2714,6 +2866,9 @@ func _on_world_interact() -> void:
 			return trees.pickup_at(cc.x, cc.y)
 		)
 		if bool(res.get("ok", false)):
+			var pk_iid := String(res.get("item_id", ""))
+			if pk_iid == "weed" or pk_iid.begins_with("flower_"):
+				_play_world_foley("crop_pluck")
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			var nm := db.get_item_name(String(res.get("item_id", "")))
 			ui_root.show_toast("获得 %s" % nm)
@@ -2774,7 +2929,10 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		var dk := clock.get_current_day_key()
 		var ev_init := {"local_sec": clock.get_local_unix_sec(), "current_day_key": dk, "delta_days": 0, "sim_day_keys": [dk], "skipped_excess_days": 0, "rolled_back": false}
 		IsleDayRolloverScript.apply_rollover_days(clock, tile_map, trees, nook_miles, db, session.world_seed, ev_init, rocks_dig, sky_gifts, diy, _m3_bundle())
-		return onboarding.complete_checkin(p_name, preset_id, hemi, layout_idx, clock.get_date_key_string(), nat_fruit)
+		var bm := ui_root.onboarding_ui.chosen_birth_month if (ui_root != null and ui_root.onboarding_ui != null) else 5
+		var bd := ui_root.onboarding_ui.chosen_birth_day if (ui_root != null and ui_root.onboarding_ui != null) else 1
+		var c_rec: Dictionary = ui_root.onboarding_ui.custom_player_recipe if (ui_root != null and ui_root.onboarding_ui != null) else {}
+		return onboarding.complete_checkin(p_name, preset_id, hemi, layout_idx, clock.get_date_key_string(), nat_fruit, bm, bd, c_rec)
 	)
 	if not bool(res.get("ok", false)):
 		ui_root.show_toast("存档保存失败，请检查存档状态后重试")
@@ -2817,6 +2975,11 @@ func _apply_player_preset(preset_id: String, pos: Vector3) -> void:
 		interior_stage.player_actor = player_actor
 	if ui_root != null and ui_root.decor_ui != null:
 		ui_root.decor_ui.player_actor = player_actor
+	if ui_root != null and ui_root.outdoor_decor_ui != null:
+		ui_root.outdoor_decor_ui.player_actor = player_actor
+	if autonomy != null:
+		autonomy.bind_world_context(tile_nav, player_actor, db, cat)
+	_sync_player_portraits_to_ui()
 	_sync_player_handheld_prop()
 	if old_actor != null and is_instance_valid(old_actor):
 		old_actor.queue_free()
@@ -2831,6 +2994,10 @@ func _trigger_arrival_greeting() -> void:
 
 
 func _talk_to_npc(npc_id: String) -> void:
+	if game != null and game.is_inside_tree():
+		ValleyToyboxSfxScript.play_resident_chirp(npc_id, game)
+	elif is_inside_tree():
+		ValleyToyboxSfxScript.play_resident_chirp(npc_id, self)
 	if world_props != null and world_props._npc_actors.has(npc_id) and player_actor != null:
 		var nact: ValleyResidentActor = world_props._npc_actors[npc_id] as ValleyResidentActor
 		if nact != null and is_instance_valid(nact):
@@ -3137,18 +3304,26 @@ func _do_sleep_into_day2() -> void:
 func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void:
 	var is_indoor := interior_stage != null and interior_stage.is_active
 	var is_swim := swim_state != null and swim_state.is_in_water()
-	if is_swim and action in ["equip", "unequip", "drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "place_tailor_kit"]:
+	if is_swim and action in ["equip", "unequip", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "wear_garment", "place_tailor_kit"]:
 		ui_root.show_toast("在海里游泳时无法执行此操作，请先登上沙滩")
 		return
-	if is_indoor and action in ["drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit"]:
+	if is_indoor and action in ["drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit"]:
 		ui_root.show_toast("室内布置请点击右下「布置」，户外操作需先走出家门哦")
+		return
+	if action == "place_3d":
+		if mystery_tour != null and mystery_tour.is_active:
+			ui_root.show_toast("离岛探险中可使用「原地摆放」")
+			return
+		var p3_sd := pockets.get_slot(slot_idx)
+		if not p3_sd.is_empty() and ui_root != null:
+			ui_root.open_outdoor_decor_place(slot_idx, String(p3_sd.get("id", "")), String(p3_sd.get("variant", "")))
 		return
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
 	var res := session.commit_op("player", "pocket_%s" % action, func() -> Dictionary:
-		if is_swim and action in ["equip", "unequip", "drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "place_tailor_kit"]:
+		if is_swim and action in ["equip", "unequip", "drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "wear_wetsuit", "wear_garment", "place_tailor_kit"]:
 			return {"ok": false, "reason": "player_swimming"}
-		if is_indoor and action in ["drop", "place", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit"]:
+		if is_indoor and action in ["drop", "place", "place_3d", "scatter_bait", "bury_bells", "plant", "pitch_tent", "place_tailor_kit"]:
 			return {"ok": false, "reason": "outdoor_only_action"}
 		match action:
 			"sort":
@@ -3216,6 +3391,20 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 					return eq_w
 				pockets.remove_slot(slot_idx, 1)
 				return {"ok": true, "wetsuit_id": ws_id}
+			"wear_garment":
+				var wg_sd := pockets.get_slot(slot_idx)
+				var wg_iid := String(wg_sd.get("id", ""))
+				var wg_def := db.get_item(wg_iid)
+				var wslot := String(wg_def.get("wearable_slot", ""))
+				var gid := String(wg_def.get("garment_id", wg_iid))
+				if wslot.is_empty() or gid.is_empty():
+					return {"ok": false, "reason": "not_wearable"}
+				closet.grant_garment(gid, 0)
+				var eq_g := closet.equip_garment(wslot, gid, 0)
+				if not bool(eq_g.get("ok", false)):
+					return eq_g
+				pockets.remove_slot(slot_idx, 1)
+				return {"ok": true, "item_id": wg_iid, "garment_id": gid, "slot": wslot}
 			"place_tailor_kit":
 				if mystery_tour != null and mystery_tour.is_active:
 					return {"ok": false, "reason": "on_mystery_tour"}
@@ -3248,6 +3437,7 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				player_actor.show_pixel_bubble("sparkle", "", 2.0)
 			ui_root.show_toast("服下了草药，红肿瞬间全消啦！")
 		elif action == "place":
+			_play_world_foley("furniture_pop")
 			var p_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(pc.x, pc.y)]) as Array
 			var on_tour_p := (mystery_tour != null and mystery_tour.is_active)
 			var nav_p: IsleTileNavScript = mystery_tour.tour_nav if (on_tour_p and mystery_tour.tour_nav != null) else tile_nav
@@ -3255,6 +3445,10 @@ func _on_pocket_action(action: String, slot_idx: int, extra: Dictionary) -> void
 				nav_p.patch_acres(p_acres)
 			if not on_tour_p and sea_field != null:
 				sea_field.rebuild(tile_map, tile_nav)
+		elif action == "wear_garment":
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			_refresh_player_closet_appearance()
+			ui_root.show_toast("已穿戴「%s」并收入衣橱！" % db.get_item_name(String(res.get("item_id", ""))))
 		elif action == "plant":
 			_play_world_foley("wood_tap")
 			ValleyPocketUiTheme.play_sfx("success", self)
@@ -3303,6 +3497,15 @@ func _on_phone_app(app_id: String) -> void:
 		"map": ui_root.open_map()
 		"passport": ui_root.open_passport()
 		"neighbors": ui_root.open_villagers()
+		"journal":
+			_sync_almanac_context()
+			ui_root.open_almanac()
+		"shopping":
+			ui_root.open_nook_stop("shopping")
+		"album":
+			ui_root.open_photo_album()
+		"settings":
+			ui_root.open_settings()
 		"designer":
 			toggle_terraforming_helmet_op(-1)
 		"camera":
@@ -3439,6 +3642,8 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
+		if st_kind == "cooking":
+			_play_world_foley("cook_chime")
 		if world_props != null and player_actor != null and (interior_stage == null or not interior_stage.is_active):
 			world_props.spawn_craft_puffs(player_actor.current_anchor_pos)
 		if player_actor != null:
@@ -3653,7 +3858,10 @@ func _do_donate_shop_t1() -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if bool(res.get("built_t1", false)):
+			_play_world_foley("cottage_fanfare")
 			var pc := get_player_cell()
+			if world_props != null and shop.building_cell.x >= 0:
+				world_props.spawn_building_ceremony_fx(tile_map.cell_center_world(shop.building_cell.x + 2, shop.building_cell.y + 2))
 			tile_nav.setup(tile_map)
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 			_sync_world_visual_hooks()
@@ -3691,7 +3899,9 @@ func enter_player_home(room_id: String = "main") -> Dictionary:
 		ui_root.hud.clear_toast()
 	var res := interior_stage.enter("home:player", room_id, "front")
 	if bool(res.get("ok", false)):
+		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
+		_apply_season_visuals()
 		_sync_player_handheld_prop()
 	return res
 
@@ -3714,6 +3924,7 @@ func exit_interior() -> Dictionary:
 		ui_root.decor_ui.close_mode()
 	var res := interior_stage.exit()
 	if bool(res.get("ok", false)):
+		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
 		_apply_season_visuals()
 		_sync_world_visual_hooks()
@@ -3775,6 +3986,8 @@ func _on_interior_op(op: Dictionary) -> void:
 		return home.apply_interior_op(op, pockets, db, pc2, tile_map)
 	)
 	if bool(res.get("ok", false)):
+		if kind in ["place", "move", "stow"]:
+			_play_world_foley("furniture_pop")
 		if kind == "stow" and thumb_baker != null and thumb_baker.has_method("queue_bake_item"):
 			var st_iid := String(res.get("item_id", ""))
 			var st_var := String(res.get("variant", "")).strip_edges()
@@ -3983,8 +4196,11 @@ func _on_home_upgrade() -> void:
 		return home.request_house_upgrade(onboarding, true, tile_map)
 	)
 	if bool(res.get("ok", false)):
+		_play_world_foley("cottage_fanfare")
 		ValleyPocketUiTheme.play_sfx("success", self)
 		var pc := get_player_cell()
+		if world_props != null and onboarding.player_tent_cell.x >= 0:
+			world_props.spawn_building_ceremony_fx(tile_map.cell_center_world(onboarding.player_tent_cell.x + 2, onboarding.player_tent_cell.y + 2))
 		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 		_sync_world_visual_hooks()
 		if interior_stage != null and interior_stage.is_active:
@@ -4039,12 +4255,51 @@ func _on_mailbox_claim(mail_id: String) -> void:
 	)
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
+		if world_props != null:
+			world_props.wobble_mailbox()
 		_sync_world_visual_hooks()
 		ui_root.show_toast("已收下信箱包裹！")
 		ui_root.refresh_all_views()
 	elif String(res.get("reason", "")) == "pocket_full":
 		ui_root.show_toast("口袋已满，请先腾出空位")
 	elif String(res.get("reason", "")) == "wallet_and_abd_full":
+		ui_root.show_toast("钱包与 ABD 储蓄已达上限，暂无法领取")
+
+
+func _on_mailbox_claim_all() -> void:
+	_guard_clock_before_economic_op()
+	if mailbox == null:
+		return
+	var pending_ids: Array[String] = []
+	for lv in mailbox.letters:
+		var ld := lv as Dictionary
+		var att_v: Variant = ld.get("attachment", ld.get("attachments", {}))
+		var has_att := (att_v is Dictionary and not (att_v as Dictionary).is_empty()) or (att_v is Array and not (att_v as Array).is_empty())
+		if has_att and not bool(ld.get("claimed", false)):
+			pending_ids.append(String(ld.get("id", "")))
+	if pending_ids.is_empty():
+		return
+	var claimed_cnt := 0
+	var stopped_reason := ""
+	for mid in pending_ids:
+		var r := session.commit_op("player", "claim_mail", func() -> Dictionary:
+			return mailbox.claim_attachment(mid, pockets, wallet)
+		)
+		if bool(r.get("ok", false)):
+			claimed_cnt += 1
+		else:
+			stopped_reason = String(r.get("reason", ""))
+			break
+	if claimed_cnt > 0:
+		ValleyPocketUiTheme.play_sfx("success", self)
+		if world_props != null:
+			world_props.wobble_mailbox()
+		_sync_world_visual_hooks()
+		ui_root.show_toast("已一键收下 %d 份信箱包裹！" % claimed_cnt)
+		ui_root.refresh_all_views()
+	elif stopped_reason == "pocket_full":
+		ui_root.show_toast("口袋已满，请先腾出空位")
+	elif stopped_reason == "wallet_and_abd_full":
 		ui_root.show_toast("钱包与 ABD 储蓄已达上限，暂无法领取")
 
 
@@ -4094,7 +4349,8 @@ func is_currently_raining() -> bool:
 			return true
 	var ws: Variant = game.get("weather_system")
 	if ws != null:
-		var cur_w := String(ws.get("current_weather") if ws.get("current_weather") != null else "").to_lower()
+		var raw_wid: Variant = ws.get("current_weather_id") if ws.get("current_weather_id") != null else ws.get("current_weather")
+		var cur_w := String(raw_wid if raw_wid != null else "").to_lower()
 		if "rain" in cur_w or "storm" in cur_w or "blizzard" in cur_w:
 			return true
 	return false
@@ -4168,6 +4424,11 @@ func _faint_player_home(toast_msg: String) -> void:
 
 
 func _stand_up_if_seated() -> void:
+	if _outdoor_seated and player_actor != null:
+		_outdoor_seated = false
+		player_actor.current_anchor_pos = _outdoor_stand_pos
+		player_actor.position = _outdoor_stand_pos
+		player_actor.apply_driven_motion(_outdoor_stand_pos, Vector2(0.0, 1.0), 0.0, 0.0)
 	if not _indoor_seated or player_actor == null:
 		return
 	_indoor_seated = false
@@ -4232,7 +4493,7 @@ func _handle_indoor_furniture_interact(act: Dictionary) -> void:
 			ui_root.show_toast("%s 响起了轻快温暖的海岛小调～" % fname)
 		return
 	if sub == "hearth":
-		_play_world_foley("lamp_on")
+		_play_world_foley("hearth_on")
 		player_actor.show_pixel_bubble("heart", "", 2.0)
 		ui_root.show_toast("%s 散发出阵阵暖烘烘的香气～" % fname)
 		return
@@ -4255,9 +4516,12 @@ func _do_upgrade_town_hall(immediate: bool = true) -> void:
 		return town_hall.request_hall_upgrade(villagers.get_villager_count(), shop.stage, clock.get_current_day_key(), immediate)
 	)
 	if bool(res.get("ok", false)):
+		_play_world_foley("cottage_fanfare")
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if world_props != null:
 			world_props.rebuild_landmarks(onboarding, town_hall, villagers)
+			var po_th := tile_map.get_plaza_origin()
+			world_props.spawn_building_ceremony_fx(tile_map.cell_center_world(po_th.x + 3, po_th.y + 1))
 			_sync_main_island_npcs()
 			_sync_world_visual_hooks()
 		ui_root.show_toast("晴风岛屿服务处大楼落成！小葵已正式到任柜台！")
@@ -4522,7 +4786,9 @@ func _on_visit_villager_house(vid: String) -> void:
 	ui_root.close_all_modals()
 	var res := interior_stage.enter_custom_room("villager:%s" % vid, "%s的家" % db.get_npc_name(vid), rdict, false)
 	if bool(res.get("ok", false)):
+		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
+		_apply_season_visuals()
 		_sync_player_handheld_prop()
 		ui_root.show_toast("欢迎来到「%s」的温馨小屋！" % db.get_npc_name(vid))
 
@@ -4704,31 +4970,48 @@ func _require_land_mode(allow_interior: bool = false, allow_tour: bool = true) -
 
 
 func _get_player_base_recipe(preset_id: String = "") -> Dictionary:
-	var pid := preset_id if not preset_id.is_empty() else (onboarding.player_preset if onboarding != null else "clover")
-	if not (pid in ["clover", "marina", "asya", "whale"]):
-		pid = "clover"
-	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
-	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
-	var reg: ValleyCharacterRegistry = loader.character_registry if (loader != null and loader.character_registry != null) else ValleyCharacterRegistry.get_shared(cat)
-	if reg != null:
-		var rec := reg.get_character_record(pid, true)
-		if rec.get("recipe") is Dictionary:
-			return (rec["recipe"] as Dictionary).duplicate(true)
-	return {}
+	if onboarding != null:
+		if preset_id.is_empty() or preset_id == onboarding.player_preset or preset_id == "clover":
+			var eff_r := onboarding.get_effective_player_recipe()
+			if not eff_r.is_empty():
+				return eff_r
+	return IsleOnboardingScript.get_preset_base_recipe("clover")
 
 
 func _refresh_player_closet_appearance() -> void:
-	if player_actor == null or closet == null:
+	if player_actor == null:
 		return
 	var base := _get_player_base_recipe()
 	if base.is_empty():
 		return
-	var final_rec := {
-		"id": onboarding.player_preset if onboarding != null else "clover",
-		"name": onboarding.player_name if onboarding != null else "四叶",
-		"recipe": closet.apply_to_recipe(base, designs),
-	}
-	player_actor.apply_character_record(final_rec, true)
+	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
+	var reg: ValleyCharacterRegistry = loader.character_registry if (loader != null and loader.character_registry != null) else ValleyCharacterRegistry.get_shared(cat)
+	var disp_nm := onboarding.player_name if onboarding != null else "麦麦"
+	var baked := IsleClosetScript.bake_live_player_record(
+		base,
+		closet if (closet != null and closet.bootstrapped) else null,
+		designs,
+		reg,
+		disp_nm,
+		"isle_player_live"
+	)
+	if not baked.is_empty():
+		player_actor.apply_character_record(baked, true)
+		player_actor.set_occlusion_hint(true)
+	_sync_player_portraits_to_ui()
+
+
+func _sync_player_portraits_to_ui() -> void:
+	if ui_root == null:
+		return
+	var p_tex: Texture2D = player_actor.tex_front if player_actor != null else null
+	if ui_root.passport_modal != null and ui_root.passport_modal.has_method("set_live_portrait_texture"):
+		ui_root.passport_modal.call("set_live_portrait_texture", p_tex)
+	if ui_root.nook_phone != null and ui_root.nook_phone.has_method("set_live_portrait"):
+		ui_root.nook_phone.call("set_live_portrait", p_tex)
+	if ui_root.tailor_modal != null and ui_root.tailor_modal.has_method("set_player_base_recipe"):
+		ui_root.tailor_modal.call("set_player_base_recipe", _get_player_base_recipe())
 
 
 func _get_visitors_today_ids() -> Array[String]:
@@ -4867,7 +5150,9 @@ func _sync_m5_shaders(starry_now: bool) -> void:
 			b_arr.append(Vector4(9999.0, 9999.0, 0.0, 0.0))
 		terrain_chunks.mat_water.set_shader_parameter("dive_bubble_count", bcnt)
 		terrain_chunks.mat_water.set_shader_parameter("dive_bubbles", b_arr)
-		terrain_chunks.mat_water.set_shader_parameter("dive_splash_ring", Vector4(_splash_ring_pos.x, _splash_ring_pos.z, _splash_ring_t, 1.0 if _splash_ring_t > 0.01 else 0.0))
+		var ring_active := _splash_ring_t > 0.001
+		var ring_prog := clampf(1.0 - _splash_ring_t, 0.0, 1.0) if ring_active else 1.0
+		terrain_chunks.mat_water.set_shader_parameter("dive_splash_ring", Vector4(_splash_ring_pos.x, _splash_ring_pos.z, ring_prog, 1.0 if ring_active else 0.0))
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
 	if cat != null and cat.outline_post_mat != null:
 		cat.outline_post_mat.set_shader_parameter("underwater_mix", sub_mix * 0.85)
@@ -4907,6 +5192,8 @@ func enter_water(sea_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	_sync_player_handheld_prop()
 	_splash_ring_pos = sw
 	_splash_ring_t = 1.0
+	if terrain_chunks != null:
+		terrain_chunks.push_water_ripple(Vector2(sw.x, sw.z), 1.60)
 	_play_world_foley("dive_splash")
 	_sync_m5_shaders(false)
 	return {"ok": true, "sea_cell": target_s}
@@ -4920,6 +5207,8 @@ func start_dive() -> Dictionary:
 	if player_actor != null:
 		_splash_ring_pos = player_actor.current_anchor_pos
 		_splash_ring_t = 1.0
+		if terrain_chunks != null:
+			terrain_chunks.push_water_ripple(Vector2(_splash_ring_pos.x, _splash_ring_pos.z), 1.75)
 	_play_world_foley("dive_splash")
 	return {"ok": true}
 
@@ -4995,6 +5284,8 @@ func _finish_exit_to_land(exit_cell: Vector2i, is_forced: bool = false) -> void:
 		player_controller.set_swim_context(null, null, null)
 	if player_actor != null and tile_map != null:
 		var lw := tile_map.cell_center_world(lc.x, lc.y)
+		if terrain_chunks != null:
+			terrain_chunks.push_water_ripple(Vector2(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z), 1.30)
 		player_actor.current_anchor_pos = lw
 		player_actor.position = lw
 	_sync_player_handheld_prop()
@@ -5084,7 +5375,9 @@ func enter_tailor_shop() -> Dictionary:
 	_deactivate_terraforming_helmet()
 	var res := interior_stage.enter_custom_room("tailor_shop", "云锦衣坊", room_dict, false)
 	if bool(res.get("ok", false)):
+		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
+		_apply_season_visuals()
 		_sync_player_handheld_prop()
 	return res
 
@@ -5119,7 +5412,9 @@ func enter_shop_t2() -> Dictionary:
 	_deactivate_terraforming_helmet()
 	var res := interior_stage.enter_custom_room("shop_t2", "晴风杂货铺 · 二代店", room_dict, false)
 	if bool(res.get("ok", false)):
+		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
+		_apply_season_visuals()
 		_sync_player_handheld_prop()
 	return res
 
@@ -5644,6 +5939,7 @@ func evaluate_island_op(silent: bool = false) -> Dictionary:
 		if bool(res.get("concert_unlocked_now", false)):
 			_sync_main_island_npcs()
 		if bool(res.get("cafe_opened_now", false)):
+			_play_world_foley("cottage_fanfare")
 			var cac: Array = res.get("cafe_acres", []) as Array
 			if tile_nav != null:
 				if not cac.is_empty(): tile_nav.patch_acres(cac)
@@ -5652,6 +5948,7 @@ func evaluate_island_op(silent: bool = false) -> Dictionary:
 				sea_field.rebuild(tile_map, tile_nav)
 			if world_props != null:
 				world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cafe.building_cell.x, cafe.building_cell.y), 1, true)
+				world_props.spawn_building_ceremony_fx(tile_map.cell_center_world(cafe.building_cell.x + 2, cafe.building_cell.y + 2))
 			_sync_world_visual_hooks()
 		if ui_root != null:
 			if not silent:
@@ -5947,13 +6244,13 @@ func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: b
 		# Atomic 5-step real-time 3D terrain + nav + sea + prop sync pipeline!
 		var rb_t0 := Time.get_ticks_usec()
 		if terrain_chunks != null:
-			terrain_chunks.sync_grid_data_texture()
+			terrain_chunks.patch_grid_data_halo(tc.x, tc.y, 2)
 			for ac_v in dirty_acres:
 				var ac := ac_v as Vector2i
 				terrain_chunks.rebuild_acre(ac.x, ac.y)
 		if tile_nav != null and not dirty_acres.is_empty():
 			tile_nav.patch_acres(dirty_acres)
-		if sea_field != null and op_k in ["carve_water", "fill_water", "carve_waterfall", "cliff_up", "cliff_down"]:
+		if sea_field != null and op_k in ["carve_water", "fill_water", "carve_waterfall", "cliff_up", "cliff_down"] and _is_near_coastal_beach(tc, 2):
 			sea_field.rebuild(tile_map, tile_nav)
 		res["rebuild_ms"] = float(Time.get_ticks_usec() - rb_t0) / 1000.0
 		if world_props != null:
@@ -6017,7 +6314,7 @@ func water_cell_op(target_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 		}
 	)
 	if bool(res.get("ok", false)):
-		_play_world_foley("water_plop")
+		_play_world_foley("water_pour")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		if world_props != null:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(tc.x, tc.y), 1, true)
@@ -6045,6 +6342,7 @@ func harvest_crop_op(target_cell: Vector2i) -> Dictionary:
 		return farming.harvest_crop_at(target_cell, amap, pockets, nook_miles)
 	)
 	if bool(res.get("ok", false)):
+		_play_world_foley("crop_pluck")
 		ValleyPocketUiTheme.play_sfx("success", self)
 		if world_props != null:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(target_cell.x, target_cell.y), 1, true)
@@ -6129,7 +6427,9 @@ func enter_cafe_shop() -> Dictionary:
 		ui_root.close_all_modals()
 	var res := interior_stage.enter_custom_room("cafe_shop", "潮音咖啡角", room_dict, false)
 	if bool(res.get("ok", false)):
+		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
+		_apply_season_visuals()
 		_sync_player_handheld_prop()
 		# Elevate counter-top coffee gear cleanly onto the walnut bar surface!
 		for top_uid in ["cf_siphon", "cf_grinder"]:
@@ -6689,3 +6989,438 @@ func delete_design_slot_op(design_id: String) -> Dictionary:
 		if ui_root != null:
 			ui_root.refresh_all_views()
 	return res
+
+
+# ==============================================================================
+# Wave 2 Heritage Polish: Character Studio, Live Atmosphere/Shaders/Fauna/Water,
+# Camera Lighting & Pose, Interactive Curtains, Outdoor 3D Decor & Morning Almanac
+# ==============================================================================
+
+func _get_effective_isle_render_hour() -> float:
+	var base_h := clock.get_hour_float() if clock != null else 11.5
+	if lighting_preview != null and lighting_preview.has_method("effective_render_hour"):
+		return float(lighting_preview.call("effective_render_hour", base_h))
+	return base_h
+
+
+func _sync_almanac_context() -> void:
+	if ui_root == null or ui_root.mailbox_modal == null or not ui_root.mailbox_modal.has_method("set_almanac_context"):
+		return
+	ui_root.mailbox_modal.call("set_almanac_context", {
+		"clock": clock,
+		"shop": shop,
+		"visitors": visitors,
+		"seasonal_events": seasonal_events,
+		"onboarding": onboarding,
+		"world_seed": session.world_seed if session != null else 20260501,
+		"thumb_baker": thumb_baker,
+		"db": db,
+	})
+
+
+func _refresh_fauna_and_water_anchors(center_acre: Vector2i) -> void:
+	if world_props == null or (interior_stage != null and interior_stage.is_active):
+		return
+	if not world_props.has_method("collect_fauna_and_water_anchors"):
+		return
+	var anchors: Dictionary = world_props.call("collect_fauna_and_water_anchors", center_acre, 1) as Dictionary
+	if terrain_chunks != null and terrain_chunks.has_method("sync_water_anchors"):
+		terrain_chunks.call("sync_water_anchors", anchors.get("crowns", []) as Array, anchors.get("fish_lanes", []) as Array)
+	if game != null:
+		var nat: Variant = game.get("nature")
+		if nat != null and nat.has_method("sync_isle_spatial_anchors"):
+			nat.call("sync_isle_spatial_anchors", anchors)
+
+
+func _sync_isle_atmosphere(force: bool = false) -> void:
+	if clock == null:
+		return
+	var eff_h := _get_effective_isle_render_hour()
+	var is_in := interior_stage != null and interior_stage.is_active
+	var s_id := clock.get_season_id()
+	var w_id := _resolve_live_weather_id(s_id)
+	var rain_now := (not is_in) and (w_id == "summer_rain" or is_currently_raining())
+	var prev_active := lighting_preview != null and bool(lighting_preview.call("is_active"))
+	var sig := "%d|%s|%s|%s|%s" % [int(roundf(eff_h * 12.0)), s_id, w_id, str(is_in), str(prev_active)]
+	if not force and sig == _last_atmos_sig:
+		return
+	_last_atmos_sig = sig
+
+	if game != null:
+		if prev_active:
+			if game.has_method("apply_visual_render_hour"):
+				game.call("apply_visual_render_hour", eff_h)
+		elif not is_in:
+			if game.has_method("set_solar_hour"):
+				game.call("set_solar_hour", eff_h)
+		var nat: Variant = game.get("nature")
+		if nat != null and nat.has_method("apply_isle_climate"):
+			nat.call("apply_isle_climate", w_id, s_id, is_in, eff_h)
+
+	if is_in and interior_stage != null and interior_stage.has_method("tick_lighting"):
+		interior_stage.call("tick_lighting", eff_h)
+
+	var night_ev := smoothstep(18.25, 20.10, eff_h)
+	var night_mo := 1.0 - smoothstep(5.05, 6.65, eff_h)
+	var night_w := clampf(maxf(night_ev, night_mo), 0.0, 1.0)
+	var dusk_af := smoothstep(15.35, 17.45, eff_h) * (1.0 - smoothstep(18.45, 19.75, eff_h))
+	var dusk_w := clampf(dusk_af * (1.0 - night_w * 0.88), 0.0, 1.0)
+	var shade_bias := lerpf(0.0, -0.18, dusk_w) + lerpf(0.0, -0.44, night_w)
+	var night_tint := Color(1.0, 1.0, 1.0).lerp(Color(0.98, 0.82, 0.68), dusk_w * 0.65).lerp(Color(0.56, 0.68, 0.90), night_w * 0.88)
+	var rainbow_amt := 0.55 if (not is_in and not rain_now and eff_h >= 15.2 and eff_h <= 17.2 and (session.world_seed + clock.get_current_day_key()) % 5 == 0) else 0.0
+	if terrain_chunks != null:
+		terrain_chunks.apply_time_of_day(shade_bias, night_tint, 1.0 if rain_now else 0.0, night_w * 0.72, rainbow_amt)
+	if world_props != null:
+		var actor_floor := Color(1.0, 1.0, 1.0).lerp(Color(0.98, 0.86, 0.76), dusk_w * 0.55).lerp(Color(0.70, 0.78, 0.94), night_w * 0.75)
+		var bub_tint := Color(1.0, 1.0, 1.0).lerp(Color(0.92, 0.94, 1.0), night_w * 0.35)
+		world_props.apply_actor_atmosphere_tint(player_actor, actor_floor, bub_tint)
+	if autonomy != null and not is_in:
+		var cat_a: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+		autonomy.sync_weather_and_time_props(rain_now, eff_h, cat_a)
+
+
+func _tick_live_atmosphere_and_shaders(delta: float) -> void:
+	var is_in := interior_stage != null and interior_stage.is_active
+	if terrain_chunks != null and not is_in:
+		terrain_chunks.tick_water_fx(delta)
+	if world_props != null and player_actor != null:
+		world_props.set_listener_world_pos(player_actor.current_anchor_pos)
+	if game != null:
+		var ws: Variant = game.get("weather_system")
+		var pitch_d := float(game.get("cam_pitch_deg")) if game.get("cam_pitch_deg") != null else -28.5
+		var yaw_d := float(game.get("cam_yaw_deg")) if game.get("cam_yaw_deg") != null else 0.0
+		var focus_p := Vector3.ZERO
+		if not is_in:
+			if camera_rig != null:
+				focus_p = camera_rig.locked_target_pos
+			elif player_actor != null:
+				focus_p = player_actor.current_anchor_pos
+		if ws != null:
+			if ws.has_method("set_focus_origin"):
+				ws.call("set_focus_origin", focus_p)
+			if ws.has_method("set_camera_angles"):
+				ws.call("set_camera_angles", pitch_d, yaw_d)
+		var nat: Variant = game.get("nature")
+		if nat != null:
+			var fauna_v: Variant = nat.get("fauna")
+			if fauna_v != null and fauna_v.has_method("set_camera_angles"):
+				fauna_v.call("set_camera_angles", pitch_d, yaw_d)
+		var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog
+		var cam: Camera3D = game.get("pixel_cam") as Camera3D
+		if cat != null and player_actor != null:
+			var cam_open := ui_root != null and ui_root.camera_mode != null and ui_root.camera_mode.is_open
+			var cam_fwd := (-cam.global_basis.z) if cam != null else Vector3(0.0, -0.47, -0.88)
+			cat.update_xray_cutaway((not is_in) and (not cam_open), player_actor.current_anchor_pos, cam_fwd, 2.05, player_actor.current_anchor_pos.y)
+		if cam != null and cam.get_viewport() != null:
+			var bub_actors: Array = []
+			if player_actor != null and is_instance_valid(player_actor) and player_actor.bubble_mi != null and player_actor.bubble_mi.visible and player_actor.bubble_mi.mesh != null:
+				bub_actors.append(player_actor)
+			if not is_in and world_props != null:
+				for nid_b in world_props._npc_actors.keys():
+					var na_b := world_props._npc_actors[nid_b] as ValleyResidentActor
+					if na_b != null and is_instance_valid(na_b) and na_b.bubble_mi != null and na_b.bubble_mi.visible and na_b.bubble_mi.mesh != null:
+						bub_actors.append(na_b)
+			if not bub_actors.is_empty():
+				BubbleLayoutScript.place(bub_actors, cam)
+	_atmos_sync_acc += delta
+	if _atmos_sync_acc >= 0.85:
+		_atmos_sync_acc = 0.0
+		_sync_isle_atmosphere(false)
+
+
+func _on_studio_open_requested(from_source: String) -> void:
+	if ui_root == null:
+		return
+	_studio_return_source = from_source
+	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
+	var reg: ValleyCharacterRegistry = loader.character_registry if (loader != null and loader.character_registry != null) else ValleyCharacterRegistry.get_shared(cat)
+	var maker: Variant = reg.character_maker() if (reg != null and reg.has_method("character_maker")) else ValleyCharacterMakerScript.new()
+	if from_source == "onboarding" and ui_root.onboarding_ui != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		var init_r: Dictionary = ui_root.onboarding_ui.custom_player_recipe
+		if init_r.is_empty():
+			init_r = IsleOnboardingScript.get_preset_base_recipe(ui_root.onboarding_ui.chosen_preset)
+		var raw_nm: String = ui_root.onboarding_ui._name_edit.text if ui_root.onboarding_ui._name_edit != null else ui_root.onboarding_ui.chosen_name
+		var init_nm: String = raw_nm.strip_edges()
+		if init_nm.is_empty():
+			init_nm = ui_root.onboarding_ui.chosen_name.strip_edges()
+		if init_nm.is_empty():
+			init_nm = "麦麦"
+		ui_root.open_character_studio(maker, init_r, init_nm, true)
+		return
+	ui_root.open_character_studio(maker, _get_player_base_recipe(), onboarding.player_name if onboarding != null else "麦麦", false)
+
+
+func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
+	var clean_rec := ValleyCharacterMakerScript.read_recipe(new_recipe)
+	var clean_nm := new_name.strip_edges()
+	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
+	var loader: ValleySceneLoader = game.get("scene_loader") as ValleySceneLoader if game != null else null
+	var reg: ValleyCharacterRegistry = loader.character_registry if (loader != null and loader.character_registry != null) else ValleyCharacterRegistry.get_shared(cat)
+	if _studio_return_source == "onboarding" and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
+		var prev_rec := IsleClosetScript.bake_live_player_record(clean_rec, null, null, reg, clean_nm if not clean_nm.is_empty() else "麦麦", "isle_checkin_preview")
+		var prev_texs: Dictionary = prev_rec.get("textures", {}) as Dictionary if (prev_rec.get("textures") is Dictionary) else {}
+		var prev_tex: Texture2D = (prev_texs.get("front", prev_rec.get("front", null))) as Texture2D
+		if ui_root != null and ui_root.onboarding_ui != null:
+			if not clean_nm.is_empty():
+				ui_root.onboarding_ui.chosen_name = clean_nm
+				if ui_root.onboarding_ui._name_edit != null:
+					ui_root.onboarding_ui._name_edit.text = clean_nm
+			ui_root.onboarding_ui.set_custom_player_preview(prev_tex, clean_rec)
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		return
+	var res := session.commit_op("player", "apply_character_studio", func() -> Dictionary:
+		onboarding.player_recipe = clean_rec.duplicate(true)
+		if not clean_nm.is_empty():
+			onboarding.player_name = clean_nm.substr(0, 12)
+		return {"ok": true}
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		_refresh_player_closet_appearance()
+		if ui_root != null:
+			ui_root.show_toast("焕然一新！角色形象已保存")
+			ui_root.refresh_all_views()
+			if _studio_return_source == "tailor":
+				open_home_wardrobe()
+
+
+func _on_camera_lighting_preview(preset_idx: int) -> void:
+	if lighting_preview == null:
+		return
+	if preset_idx < 0 or preset_idx >= ValleyLightingPreviewScript.PRESET_ORDER.size():
+		lighting_preview.call("clear_preview")
+	else:
+		lighting_preview.call("set_preview_preset", ValleyLightingPreviewScript.PRESET_ORDER[preset_idx])
+	if ui_root != null and ui_root.hud != null:
+		ui_root.hud.is_raining = is_currently_raining()
+		ui_root.hud.queue_redraw()
+	_sync_isle_atmosphere(true)
+
+
+func _on_camera_pose_requested() -> void:
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	var cam: Camera3D = game.get("pixel_cam") as Camera3D if game != null else null
+	var look_pt := cam.global_position if cam != null else (player_actor.current_anchor_pos + Vector3(0.0, 0.0, 6.0) if player_actor != null else Vector3(0.0, 0.0, 6.0))
+	if player_actor != null:
+		if player_controller != null:
+			player_controller.face_world_point(look_pt)
+		player_actor.trigger_greet_hop()
+		player_actor.show_pixel_bubble("happy", "", 2.4)
+	if world_props != null and (interior_stage == null or not interior_stage.is_active):
+		var ppos := player_actor.current_anchor_pos if player_actor != null else Vector3.ZERO
+		for nid_p in world_props._npc_actors.keys():
+			var nact := world_props._npc_actors[nid_p] as ValleyResidentActor
+			if nact != null and is_instance_valid(nact):
+				if Vector2(nact.current_anchor_pos.x - ppos.x, nact.current_anchor_pos.z - ppos.z).length() <= 11.5:
+					nact.face_towards_world_pos(look_pt)
+					nact.trigger_greet_hop()
+					nact.show_pixel_bubble("sparkle", "", 2.2)
+
+
+func _on_toggle_window_curtain(win_idx: int) -> void:
+	if interior_stage == null or not interior_stage.is_active:
+		return
+	var cr: Dictionary = interior_stage.toggle_window_curtain(win_idx)
+	if not bool(cr.get("ok", false)):
+		return
+	var closed_now := bool(cr.get("closed", false))
+	if interior_stage.site_id == "home:player" and home != null and session != null and not session.read_only:
+		var rid := interior_stage.room_id
+		session.commit_op("player", "toggle_window_curtain", func() -> Dictionary:
+			home.set_window_curtain(rid, win_idx, closed_now)
+			return {"ok": true}
+		)
+	if ui_root != null:
+		ui_root.show_toast("已拉上窗帘" if closed_now else "已拉开窗帘，阳光洒进屋里～")
+
+
+func _on_outdoor_place_committed(slot_idx: int, cell: Vector2i, rot_deg: int) -> void:
+	if mystery_tour != null and mystery_tour.is_active:
+		return
+	var pc := get_player_cell()
+	var npc_cells: Array[Vector2i] = world_props.get_occupied_npc_cells() if world_props != null else []
+	var res := session.commit_op("player", "outdoor_decor_place", func() -> Dictionary:
+		var lm := _require_land_mode(false, false)
+		if not bool(lm.get("ok", false)):
+			return lm
+		return trees.place_furniture_from_pocket(slot_idx, pc, Vector2i.ZERO, rot_deg, cell, npc_cells)
+	)
+	if bool(res.get("ok", false)):
+		_play_world_foley("furniture_pop")
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open:
+			ui_root.outdoor_decor_ui.close_mode()
+		var p_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(cell.x, cell.y)]) as Array
+		if tile_nav != null:
+			tile_nav.patch_acres(p_acres)
+		if sea_field != null and _is_near_coastal_beach(cell, 2):
+			sea_field.rebuild(tile_map, tile_nav)
+		if terrain_chunks != null and terrain_chunks.has_method("patch_grid_data_halo"):
+			terrain_chunks.patch_grid_data_halo(cell.x, cell.y, 2)
+		if world_props != null:
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
+		_refresh_fauna_and_water_anchors(IsleTileMapScript.cell_to_acre(cell.x, cell.y))
+		if ui_root != null:
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		ui_root.show_toast("不能压在岛民位置" if String(res.get("reason", "")) == "overlaps_npc" else "此处无法摆放家具")
+
+
+func _on_outdoor_move_committed(pid: String, cell: Vector2i, rot_deg: int) -> void:
+	if mystery_tour != null and mystery_tour.is_active:
+		return
+	var was_occupied := autonomy != null and autonomy.is_furniture_occupied(pid)
+	var old_cell := Vector2i(-999, -999)
+	if tile_map != null and tile_map.placements.has(pid):
+		var pe := tile_map.placements[pid] as Dictionary
+		old_cell = Vector2i(int(pe.get("cx", -999)), int(pe.get("cz", -999)))
+	var pc := get_player_cell()
+	var npc_cells: Array[Vector2i] = []
+	if world_props != null:
+		for nc in world_props.get_occupied_npc_cells():
+			if was_occupied and old_cell.x >= 0 and absi(nc.x - old_cell.x) <= 2 and absi(nc.y - old_cell.y) <= 2:
+				continue
+			npc_cells.append(nc)
+	var res := session.commit_op("player", "outdoor_decor_move", func() -> Dictionary:
+		var lm := _require_land_mode(false, false)
+		if not bool(lm.get("ok", false)):
+			return lm
+		return trees.move_placed_furniture(pid, cell, rot_deg, tile_map, db, pc, npc_cells)
+	)
+	if bool(res.get("ok", false)):
+		if was_occupied:
+			autonomy.evict_seat(pid, world_props, tile_map)
+		_play_world_foley("furniture_pop")
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open:
+			ui_root.outdoor_decor_ui.close_mode()
+		var m_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(cell.x, cell.y)]) as Array
+		if tile_nav != null:
+			tile_nav.patch_acres(m_acres)
+		if sea_field != null and (_is_near_coastal_beach(cell, 2) or (old_cell.x >= 0 and _is_near_coastal_beach(old_cell, 2))):
+			sea_field.rebuild(tile_map, tile_nav)
+		if terrain_chunks != null and terrain_chunks.has_method("patch_grid_data_halo"):
+			terrain_chunks.patch_grid_data_halo(cell.x, cell.y, 2)
+			if old_cell.x >= 0:
+				terrain_chunks.patch_grid_data_halo(old_cell.x, old_cell.y, 2)
+		if world_props != null:
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(cell.x, cell.y), 1, true)
+		_refresh_fauna_and_water_anchors(IsleTileMapScript.cell_to_acre(cell.x, cell.y))
+		if ui_root != null:
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		ui_root.show_toast("不能压在岛民位置" if String(res.get("reason", "")) == "overlaps_npc" else "目标位置受阻，无法挪动到这里")
+
+
+func _on_outdoor_stow_committed(pid: String) -> void:
+	if mystery_tour != null and mystery_tour.is_active:
+		return
+	var was_occupied := autonomy != null and autonomy.is_furniture_occupied(pid)
+	var res := session.commit_op("player", "outdoor_decor_stow", func() -> Dictionary:
+		var lm := _require_land_mode(false, false)
+		if not bool(lm.get("ok", false)):
+			return lm
+		return trees.pickup_placed_furniture(pid, tile_map, pockets, db)
+	)
+	if bool(res.get("ok", false)):
+		if was_occupied:
+			autonomy.evict_seat(pid, world_props, tile_map)
+		_play_world_foley("furniture_pop")
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		if ui_root != null and ui_root.outdoor_decor_ui != null and ui_root.outdoor_decor_ui.is_open:
+			ui_root.outdoor_decor_ui.close_mode()
+		var st_iid := String(res.get("item_id", ""))
+		var st_var := String(res.get("variant", "")).strip_edges()
+		var st_cell: Vector2i = res.get("cell", get_player_cell()) as Vector2i
+		if thumb_baker != null and thumb_baker.has_method("queue_bake_item") and not st_iid.is_empty() and not st_var.is_empty() and st_var != "normal":
+			thumb_baker.call("queue_bake_item", st_iid, st_var)
+		var s_acres: Array = res.get("touched_acres", [IsleTileMapScript.cell_to_acre(st_cell.x, st_cell.y)]) as Array
+		if tile_nav != null:
+			tile_nav.patch_acres(s_acres)
+		if sea_field != null and _is_near_coastal_beach(st_cell, 2):
+			sea_field.rebuild(tile_map, tile_nav)
+		if terrain_chunks != null and terrain_chunks.has_method("patch_grid_data_halo"):
+			terrain_chunks.patch_grid_data_halo(st_cell.x, st_cell.y, 2)
+		if world_props != null:
+			var pc_s := get_player_cell()
+			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc_s.x, pc_s.y), 1, true)
+		if ui_root != null:
+			ui_root.show_toast("已将「%s」收回口袋" % db.get_item_name(st_iid))
+			ui_root.refresh_all_views()
+	elif ui_root != null:
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		var rsn := String(res.get("reason", ""))
+		ui_root.show_toast("口袋已满，请先腾出空位" if rsn in ["pocket_full", "pockets_full"] else "无法收起该家具")
+
+
+func _handle_outdoor_furniture_interact(act: Dictionary) -> void:
+	if player_actor == null:
+		return
+	var k := String(act.get("kind", ""))
+	var pid := String(act.get("pid", ""))
+	var iid := String(act.get("item_id", ""))
+	var nm := db.get_item_name(iid) if db != null else iid
+	var fpos: Vector3 = act.get("face_pos", player_actor.current_anchor_pos) as Vector3
+	if k == "outdoor_sit":
+		if autonomy != null and autonomy.is_furniture_occupied(pid):
+			if ui_root != null:
+				ui_root.show_toast("有伙伴正坐在这里休息呢～")
+			return
+		_outdoor_stand_pos = player_actor.current_anchor_pos
+		_outdoor_seated = true
+		var rot_rad := deg_to_rad(float(act.get("rot", 0)))
+		var fwd := Vector2(sin(rot_rad), cos(rot_rad))
+		var seat_p := Vector3(fpos.x, fpos.y + 0.28, fpos.z)
+		player_actor.current_anchor_pos = seat_p
+		player_actor.position = seat_p
+		player_actor.apply_driven_motion(seat_p, fwd, 0.0, 0.0)
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		player_actor.show_pixel_bubble("tea", "", 2.4)
+		if ui_root != null:
+			ui_root.show_toast("坐上了 %s 吹吹海风～" % nm)
+	elif k == "outdoor_toggle_light":
+		var now_off := not _outdoor_light_off_pids.has(pid)
+		if now_off:
+			_outdoor_light_off_pids[pid] = true
+		else:
+			_outdoor_light_off_pids.erase(pid)
+		if world_props != null and world_props._prop_nodes.has(pid):
+			var pnode := world_props._prop_nodes[pid] as Node3D
+			if pnode != null and is_instance_valid(pnode):
+				for ch in pnode.find_children("*", "Light3D", true, false):
+					(ch as Light3D).visible = not now_off
+		_play_world_foley("lamp_off" if now_off else "lamp_on")
+		if ui_root != null:
+			ui_root.show_toast("%s已%s" % [nm, "熄灭" if now_off else "点亮"])
+	elif k == "outdoor_music":
+		if ui_root != null and concert != null:
+			ui_root.open_concert("jukebox")
+	elif k == "outdoor_pulse_gyroid":
+		if world_props != null and world_props._prop_nodes.has(pid):
+			IsleWorldPropsScript.pulse_gyroid_node(world_props._prop_nodes[pid] as Node3D, randi() % 8)
+		var ctx: Node = game if (game != null and game.is_inside_tree()) else self
+		if gyroids != null and db != null:
+			gyroids.evaluate_music_step(randi() % 16, {"root_hz": 261.63}, [{"uid": pid, "id": iid}], db, ctx)
+		player_actor.show_pixel_bubble("music", "", 1.8)
+
+
+func _on_settings_quality_changed(mode_id: String) -> void:
+	if game != null and game.has_method("set_performance_tier"):
+		game.call("set_performance_tier", mode_id)
+	if ui_root != null:
+		ui_root.show_toast("已切换为「%s」画质模式" % ("轻快" if mode_id == "turbo" else "精致"))
+
+
+func _is_near_coastal_beach(center_c: Vector2i, radius: int = 2) -> bool:
+	if tile_map == null:
+		return false
+	for zz in range(center_c.y - radius, center_c.y + radius + 1):
+		for xx in range(center_c.x - radius, center_c.x + radius + 1):
+			if tile_map.in_bounds(xx, zz):
+				var g := tile_map.get_ground(xx, zz)
+				if g == IsleTileMapScript.Ground.BEACH or g == IsleTileMapScript.Ground.SEA:
+					return true
+	return false

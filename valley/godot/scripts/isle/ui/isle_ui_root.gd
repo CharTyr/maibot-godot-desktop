@@ -37,6 +37,10 @@ const IsleConcertModalScript = preload("res://scripts/isle/ui/isle_concert_modal
 const IsleTerraformingBarScript = preload("res://scripts/isle/ui/isle_terraforming_bar.gd")
 const IsleCafeModalScript = preload("res://scripts/isle/ui/isle_cafe_modal.gd")
 const IsleEventModalScript = preload("res://scripts/isle/ui/isle_event_modal.gd")
+const IsleOutdoorDecorUiScript = preload("res://scripts/isle/ui/isle_outdoor_decor_ui.gd")
+const IslePhotoAlbumModalScript = preload("res://scripts/isle/ui/isle_photo_album_modal.gd")
+const IsleSettingsModalScript = preload("res://scripts/isle/ui/isle_settings_modal.gd")
+const ValleyCharacterStudioScript = preload("res://scripts/valley_character_studio.gd")
 
 signal interact_requested()
 signal world_context_action_selected(action: Dictionary)
@@ -138,6 +142,15 @@ signal terraform_apply_requested()
 signal terraform_exit_requested()
 signal cafe_order_dine_in_requested(brew_id: String, cool_choice: String)
 signal cafe_order_takeout_requested(brew_id: String)
+signal studio_open_requested(from_source: String)
+signal studio_applied(recipe: Dictionary, display_name: String)
+signal camera_lighting_preview_requested(preset_idx: int)
+signal camera_pose_requested()
+signal mailbox_claim_all_requested()
+signal outdoor_place_requested(slot_idx: int, cell: Vector2i, rot_deg: int)
+signal outdoor_move_requested(pid: String, cell: Vector2i, rot_deg: int)
+signal outdoor_stow_requested(pid: String)
+signal settings_quality_changed(mode_id: String)
 
 var hud: IsleHudScript
 var context_menu: IsleContextMenuScript
@@ -170,6 +183,10 @@ var concert_modal: IsleConcertModalScript
 var terraforming_bar: IsleTerraformingBarScript
 var cafe_modal: IsleCafeModalScript
 var event_modal: IsleEventModalScript
+var outdoor_decor_ui: IsleOutdoorDecorUiScript
+var photo_album_modal: IslePhotoAlbumModalScript
+var settings_modal: IsleSettingsModalScript
+var character_studio: Control
 
 var _player_cell_getter: Callable = Callable()
 var _last_vp_size: Vector2 = Vector2.ZERO
@@ -189,13 +206,15 @@ func _sync_viewport_sizes() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_last_vp_size = vs
-	for c in [hud, terraforming_bar, context_menu, decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal, event_modal]:
+	for c in [hud, terraforming_bar, context_menu, decor_ui, outdoor_decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, photo_album_modal, settings_modal, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal, event_modal]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
 			ctrl.position = Vector2.ZERO
 			ctrl.size = vs
 			ctrl.queue_redraw()
+	if character_studio != null and character_studio.has_method("adapt_to_viewport"):
+		character_studio.call("adapt_to_viewport", vs)
 	if hud != null:
 		hud._layout_controls()
 
@@ -225,6 +244,10 @@ func _ensure_built() -> void:
 	decor_ui = IsleInteriorDecorUiScript.new()
 	decor_ui.name = "IsleInteriorDecorUi"
 	add_child(decor_ui)
+
+	outdoor_decor_ui = IsleOutdoorDecorUiScript.new()
+	outdoor_decor_ui.name = "IsleOutdoorDecorUi"
+	add_child(outdoor_decor_ui)
 
 	dialogue = IsleDialogueBoxScript.new()
 	dialogue.name = "IsleDialogueBox"
@@ -334,6 +357,18 @@ func _ensure_built() -> void:
 	event_modal.name = "IsleEventModal"
 	add_child(event_modal)
 
+	photo_album_modal = IslePhotoAlbumModalScript.new()
+	photo_album_modal.name = "IslePhotoAlbumModal"
+	add_child(photo_album_modal)
+
+	settings_modal = IsleSettingsModalScript.new()
+	settings_modal.name = "IsleSettingsModal"
+	add_child(settings_modal)
+
+	character_studio = ValleyCharacterStudioScript.new()
+	character_studio.name = "IsleCharacterStudio"
+	add_child(character_studio)
+
 	_sync_viewport_sizes()
 	if get_viewport() != null:
 		get_viewport().size_changed.connect(_sync_viewport_sizes)
@@ -347,6 +382,12 @@ func _ensure_built() -> void:
 	hud.home_storage_pressed.connect(func() -> void: open_home("storage"))
 	hud.exit_interior_pressed.connect(func() -> void: exit_interior_requested.emit())
 	hud.recenter_camera_pressed.connect(func() -> void: recenter_camera_requested.emit())
+	hud.settings_pressed.connect(func() -> void: open_settings())
+
+	outdoor_decor_ui.commit_place_requested.connect(func(sl: int, c: Vector2i, r: int) -> void: outdoor_place_requested.emit(sl, c, r))
+	outdoor_decor_ui.commit_move_requested.connect(func(pid: String, c: Vector2i, r: int) -> void: outdoor_move_requested.emit(pid, c, r))
+	outdoor_decor_ui.stow_existing_requested.connect(func(pid: String) -> void: outdoor_stow_requested.emit(pid))
+	outdoor_decor_ui.mode_closed.connect(_sync_hud_modal_flags)
 
 	decor_ui.interior_op_requested.connect(func(op: Dictionary) -> void: interior_op_requested.emit(op))
 	decor_ui.room_switch_requested.connect(func(rid: String) -> void: interior_room_switch_requested.emit(rid))
@@ -393,10 +434,18 @@ func _ensure_built() -> void:
 
 	mailbox_modal.mark_read_requested.connect(func(id: String) -> void: mailbox_mark_read_requested.emit(id))
 	mailbox_modal.claim_attachment_requested.connect(func(id: String) -> void: mailbox_claim_requested.emit(id))
+	mailbox_modal.claim_all_requested.connect(func() -> void: mailbox_claim_all_requested.emit())
 	mailbox_modal.closed.connect(_sync_hud_modal_flags)
 
 	camera_mode.photo_saved.connect(func(pp: String) -> void: camera_photo_saved.emit(pp))
+	camera_mode.lighting_preview_requested.connect(func(pi: int) -> void: camera_lighting_preview_requested.emit(pi))
+	camera_mode.pose_requested.connect(func() -> void: camera_pose_requested.emit())
+	camera_mode.open_album_requested.connect(func() -> void: open_photo_album())
 	camera_mode.mode_closed.connect(_sync_hud_modal_flags)
+
+	photo_album_modal.closed.connect(_sync_hud_modal_flags)
+	settings_modal.quality_mode_changed.connect(func(mid: String) -> void: settings_quality_changed.emit(mid))
+	settings_modal.closed.connect(_sync_hud_modal_flags)
 
 	town_hall_modal.save_tune_requested.connect(func(n: Array) -> void: town_hall_save_tune_requested.emit(n))
 	town_hall_modal.save_flag_requested.connect(func(p: PackedInt32Array) -> void: town_hall_save_flag_requested.emit(p))
@@ -433,6 +482,7 @@ func _ensure_built() -> void:
 
 	tailor_modal.shop_checkout_requested.connect(func(cart: Array) -> void: tailor_shop_checkout_requested.emit(cart))
 	tailor_modal.wardrobe_apply_requested.connect(func(eq: Dictionary, ev: Dictionary) -> void: wardrobe_apply_requested.emit(eq, ev))
+	tailor_modal.open_studio_requested.connect(func() -> void: studio_open_requested.emit("tailor"))
 	tailor_modal.closed.connect(_sync_hud_modal_flags)
 
 	design_modal.design_saved.connect(func(did: String, k: String, nm: String, px: PackedInt32Array) -> void: design_saved.emit(did, k, nm, px))
@@ -516,6 +566,12 @@ func _ensure_built() -> void:
 		_sync_hud_modal_flags()
 		island_named.emit(nm)
 	)
+	onboarding_ui.open_studio_requested.connect(func() -> void: studio_open_requested.emit("onboarding"))
+	character_studio.canceled.connect(func() -> void: close_character_studio())
+	character_studio.applied.connect(func(rec_d: Dictionary, disp_nm: String, _mk_copy: bool) -> void:
+		close_character_studio()
+		studio_applied.emit(rec_d, disp_nm)
+	)
 
 
 func setup_all(db: Variant, tile_map: Variant, clock: Variant, stamina: Variant, nook_miles: Variant, onboarding: Variant, pockets: Variant, wallet: Variant, world_seed: int, cell_getter: Callable, thumb_baker: Variant = null) -> void:
@@ -553,6 +609,8 @@ func setup_m4(db: Variant, pockets: Variant, wallet: Variant, clock: Variant, to
 	villager_modal.setup(db, villagers, clock, autonomy, gateway, thumb_baker, catalog)
 	gift_picker_modal.setup(db, pockets, thumb_baker)
 	airport_modal.setup(pockets, mystery_tour, villagers)
+	if settings_modal != null:
+		settings_modal.setup(gateway, villagers, db, hud.onboarding)
 
 
 func setup_m5(db: Variant, closet: Variant, tailor: Variant, designs: Variant, visitors: Variant, pockets: Variant, wallet: Variant, clock: Variant, thumb_baker: Variant = null, town_hall: Variant = null) -> void:
@@ -597,6 +655,19 @@ func setup_interior(game: Node, catalog: ValleyCatalog, db: Variant, pockets: Va
 	decor_ui.setup(game, catalog, db, pockets, home, stage, ctrl, actor, thumb_baker)
 
 
+func setup_outdoor_decor(game: Node, catalog: ValleyCatalog, db: Variant, tile_map: Variant, outdoor_root: Node3D, ctrl: Node, actor: ValleyResidentActor, autonomy: Variant = null) -> void:
+	if outdoor_decor_ui != null:
+		outdoor_decor_ui.setup(game, catalog, db, tile_map, outdoor_root, ctrl, actor, autonomy)
+
+
+func is_camera_framing_mode() -> bool:
+	return (
+		camera_mode != null and camera_mode.is_open
+		and (photo_album_modal == null or not photo_album_modal.is_open)
+		and (character_studio == null or not character_studio.visible)
+	)
+
+
 func setup_camera_mode(cam_rig: Variant, onboarding: Variant, clock: Variant) -> void:
 	camera_mode.setup(cam_rig, onboarding, clock, hud)
 
@@ -606,7 +677,9 @@ func is_any_modal_open() -> bool:
 		or map_modal.is_open or passport_modal.is_open or onboarding_ui.visible \
 		or tool_ring_ui.is_open or diy_modal.is_open or critterpedia_modal.is_open or museum_modal.is_open \
 		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or mailbox_modal.is_open \
-		or camera_mode.is_open or decor_ui.is_open \
+		or camera_mode.is_open or decor_ui.is_open or (outdoor_decor_ui != null and outdoor_decor_ui.is_open) \
+		or (photo_album_modal != null and photo_album_modal.is_open) or (settings_modal != null and settings_modal.is_open) \
+		or (character_studio != null and character_studio.visible) \
 		or town_hall_modal.is_open or reactions_ui.is_open or villager_modal.is_open or gift_picker_modal.is_open or airport_modal.is_open \
 		or tailor_modal.is_open or design_modal.is_open or visitor_modal.is_open or concert_modal.is_open or cafe_modal.is_open or (event_modal != null and event_modal.is_open)
 
@@ -661,6 +734,64 @@ func close_all_modals() -> void:
 	if concert_modal.is_open: concert_modal.close_modal()
 	if cafe_modal.is_open: cafe_modal.close_modal()
 	if event_modal != null and event_modal.is_open: event_modal.close_modal()
+	if outdoor_decor_ui != null and outdoor_decor_ui.is_open: outdoor_decor_ui.close_mode()
+	if photo_album_modal != null and photo_album_modal.is_open: photo_album_modal.close_modal()
+	if settings_modal != null and settings_modal.is_open: settings_modal.close_modal()
+	if character_studio != null and character_studio.visible: character_studio.hide()
+	_sync_hud_modal_flags()
+
+
+func open_photo_album() -> void:
+	close_all_modals()
+	if photo_album_modal != null:
+		photo_album_modal.open_modal()
+	_sync_hud_modal_flags()
+
+
+func open_almanac() -> void:
+	close_all_modals()
+	if mailbox_modal != null:
+		mailbox_modal.open_almanac()
+		IsleMotionScript.animate_modal_open(mailbox_modal)
+	_sync_hud_modal_flags()
+
+
+func open_settings() -> void:
+	close_all_modals()
+	if settings_modal != null:
+		settings_modal.open_modal()
+		IsleMotionScript.animate_modal_open(settings_modal, 0.165)
+	_sync_hud_modal_flags()
+
+
+func open_outdoor_decor_place(slot_idx: int, item_id: String, variant: String = "") -> void:
+	close_all_modals()
+	if outdoor_decor_ui != null:
+		outdoor_decor_ui.begin_place_from_pocket(slot_idx, item_id, variant)
+	_sync_hud_modal_flags()
+
+
+func open_outdoor_decor_edit(pid: String) -> void:
+	close_all_modals()
+	if outdoor_decor_ui != null:
+		outdoor_decor_ui.begin_edit_existing(pid)
+	_sync_hud_modal_flags()
+
+
+func open_character_studio(maker: Variant, initial_recipe: Dictionary, display_name: String, keep_onboarding_open: bool = false) -> void:
+	if not keep_onboarding_open:
+		close_all_modals()
+	if character_studio != null and character_studio.has_method("begin_isle_player"):
+		var vs := get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(1320.0, 828.0)
+		if vs.x >= 10.0 and vs.y >= 10.0 and character_studio.has_method("adapt_to_viewport"):
+			character_studio.call("adapt_to_viewport", vs)
+		character_studio.call("begin_isle_player", maker, initial_recipe, display_name)
+	_sync_hud_modal_flags()
+
+
+func close_character_studio() -> void:
+	if character_studio != null and character_studio.visible:
+		character_studio.hide()
 	_sync_hud_modal_flags()
 
 
@@ -928,6 +1059,11 @@ func refresh_all_views() -> void:
 		cafe_modal.queue_redraw()
 	if event_modal != null and event_modal.is_open:
 		event_modal.queue_redraw()
+	if photo_album_modal != null and photo_album_modal.is_open:
+		photo_album_modal.refresh_photos()
+		photo_album_modal.queue_redraw()
+	if settings_modal != null and settings_modal.is_open:
+		settings_modal.queue_redraw()
 	if terraforming_bar != null and terraforming_bar.is_active:
 		terraforming_bar.queue_redraw()
 
@@ -935,7 +1071,8 @@ func refresh_all_views() -> void:
 func _sync_hud_modal_flags() -> void:
 	hud.modal_blocking = is_any_modal_open()
 	hud.dialogue_open = dialogue.is_open
-	hud.visible = (not camera_mode.is_open) and (not decor_ui.is_open)
+	hud.visible = (not camera_mode.is_open) and (not decor_ui.is_open) and (outdoor_decor_ui == null or not outdoor_decor_ui.is_open) and (character_studio == null or not character_studio.visible)
+	hud._layout_controls()
 	hud.queue_redraw()
 
 
@@ -945,7 +1082,10 @@ func _unhandled_input(event: InputEvent) -> void:
 	var ke := event as InputEventKey
 	if not ke.pressed or ke.echo:
 		return
-	if onboarding_ui.visible or dialogue.is_open:
+	if onboarding_ui.visible or dialogue.is_open or (character_studio != null and character_studio.visible):
+		if ke.keycode == KEY_ESCAPE and character_studio != null and character_studio.visible:
+			close_character_studio()
+			get_viewport().set_input_as_handled()
 		return
 	match ke.keycode:
 		KEY_ESCAPE:
@@ -953,22 +1093,23 @@ func _unhandled_input(event: InputEvent) -> void:
 				close_all_modals()
 				get_viewport().set_input_as_handled()
 		KEY_TAB, KEY_I:
-			toggle_pockets()
-			get_viewport().set_input_as_handled()
+			if outdoor_decor_ui == null or not outdoor_decor_ui.is_open:
+				toggle_pockets()
+				get_viewport().set_input_as_handled()
 		KEY_P:
-			if hud.onboarding == null or hud.onboarding.phone_unlocked:
+			if (outdoor_decor_ui == null or not outdoor_decor_ui.is_open) and (hud.onboarding == null or hud.onboarding.phone_unlocked):
 				toggle_phone()
 				get_viewport().set_input_as_handled()
 		KEY_M:
-			if hud.onboarding == null or hud.onboarding.phone_unlocked:
+			if (outdoor_decor_ui == null or not outdoor_decor_ui.is_open) and (hud.onboarding == null or hud.onboarding.phone_unlocked):
 				open_map()
 				get_viewport().set_input_as_handled()
 		KEY_T, KEY_R:
-			if not decor_ui.is_open:
+			if not decor_ui.is_open and (outdoor_decor_ui == null or not outdoor_decor_ui.is_open):
 				toggle_tool_ring()
 				get_viewport().set_input_as_handled()
 		KEY_Z:
-			if not decor_ui.is_open:
+			if not decor_ui.is_open and (outdoor_decor_ui == null or not outdoor_decor_ui.is_open):
 				toggle_reactions()
 				get_viewport().set_input_as_handled()
 		KEY_H:

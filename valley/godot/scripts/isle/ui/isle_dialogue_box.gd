@@ -7,6 +7,7 @@ class_name IsleDialogueBox
 ## - Right-floating Millennium branching Choice Console with mechanical keycaps (Mint active selection).
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 
 signal dialogue_finished(choice_id: String)
@@ -25,9 +26,12 @@ var _nameplate_bg: Color = Color("#7D513B")
 var _nameplate_fg: Color = Color("#FAF8F0")
 var _on_complete: Callable = Callable()
 var _bob_t: float = 0.0
+var _choice_pop_t: float = 1.0
+var _choice_pop_started: bool = false
 var _box_rect: Rect2 = Rect2()
 var _choice_rects: Array[Rect2] = []
 var _is_compact: bool = false
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 
 func _ready() -> void:
@@ -49,16 +53,23 @@ func open_pages(pages: Array, on_complete: Callable = Callable()) -> void:
 	_on_complete = on_complete
 	is_open = true
 	visible = true
+	_kstate.reset(self)
 	_load_current_page()
+	IsleMotionScript.animate_modal_open(self, 0.150)
 
 
 func close_dialogue(choice_id: String = "") -> void:
+	if not is_open:
+		return
 	is_open = false
-	visible = false
+	_kstate.reset(self)
 	_pages.clear()
 	_choices.clear()
 	var cb := _on_complete
 	_on_complete = Callable()
+	visible = false
+	scale = Vector2.ONE
+	modulate.a = 1.0
 	dialogue_finished.emit(choice_id)
 	if cb.is_valid():
 		cb.call(choice_id)
@@ -84,6 +95,9 @@ func _load_current_page() -> void:
 	_text_done = _full_text.is_empty()
 	_choices = (pg.get("choices", []) as Array).duplicate(true)
 	_choice_idx = 0
+	_choice_pop_started = _text_done and not _choices.is_empty()
+	_choice_pop_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	_kstate.reset(self)
 	queue_redraw()
 
 
@@ -126,18 +140,34 @@ func _process(delta: float) -> void:
 			ValleyPocketUiTheme.play_sfx("tab", self)
 		if cur_i >= _full_text.length():
 			_text_done = true
+	if _text_done and not _choices.is_empty():
+		if not _choice_pop_started:
+			_choice_pop_started = true
+			_choice_pop_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+		elif _choice_pop_t < 1.0:
+			_choice_pop_t = minf(1.0, _choice_pop_t + delta / 0.150)
 	queue_redraw()
+
+
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {}
+	if _text_done and not _choices.is_empty():
+		for i in range(_choice_rects.size()):
+			hits["choice_%d" % i] = _choice_rects[i]
+	return hits
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
 		var mp: Vector2 = (event as InputEventMouseMotion).position
 		if _text_done and not _choices.is_empty():
 			for i in range(_choice_rects.size()):
 				if _choice_rects[i].has_point(mp) and _choice_idx != i:
 					_choice_idx = i
+					ValleyPocketUiTheme.play_sfx("hover", self)
 					queue_redraw()
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -241,21 +271,26 @@ func _draw() -> void:
 		draw_rect(Rect2(tx + 4.0, ty + 4.0, 4.0, 2.0), M.COL_HOT, true)
 		draw_rect(Rect2(tx + 5.0, ty + 6.0, 2.0, 2.0), M.COL_HOT, true)
 
-	# Right-floating Millennium Branching Choice Sub-Chassis
+	# Right-floating Millennium Branching Choice Pills w/ 150ms ease-out entrance & interactive keycap feedback
 	_choice_rects.clear()
 	if _text_done and not _choices.is_empty():
+		var pop_k := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui(_choice_pop_t)
+		var pop_dy := roundf((1.0 - pop_k) * 6.0)
 		var cw := 188.0 if _is_compact else 242.0
 		var row_h := 28.0 if _is_compact else 36.0
 		var ch := float(_choices.size()) * row_h + 16.0
 		var cx := roundf(bx + bw - cw - 6.0)
-		var cy := roundf(by - ch - 10.0)
+		var cy := roundf(by - ch - 10.0 + pop_dy)
 		M.draw_chassis(self, Rect2(cx, cy, cw, ch), true, M.COL_SHELL)
 		for i in range(_choices.size()):
 			var cd: Dictionary = _choices[i] as Dictionary
 			var rr := Rect2(cx + 8.0, cy + 8.0 + float(i) * row_h, cw - 16.0, row_h - 4.0)
 			_choice_rects.append(rr)
+			var ck := "choice_%d" % i
 			var sel := (i == _choice_idx)
-			var face := M.draw_keycap(self, rr, "mint" if sel else "normal", sel, false)
+			var is_hov := _kstate.is_hovered(ck)
+			var is_prs := _kstate.is_pressed(ck)
+			var face := M.draw_keycap(self, rr, "mint" if sel else "normal", is_prs or (sel and not is_hov), is_hov)
 			if sel:
 				var ax := roundf(face.position.x + 6.0)
 				var ay := roundf(face.position.y + (face.size.y - 8.0) * 0.5)
@@ -264,7 +299,7 @@ func _draw() -> void:
 				draw_rect(Rect2(ax + 4.0, ay + 3.0, 2.0, 2.0), M.COL_HOT, true)
 			var lbl := String(cd.get("label", ""))
 			var ly := roundf(face.position.y + (face.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			M.draw_text(self, f, Vector2(roundf(face.position.x + 18.0), ly), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(roundf(face.position.x + 18.0), ly), M.fit_text_px(lbl, face.size.x - 24.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
 
 
 func _wrap_text(f: Font, txt: String, fsz: int, max_w: float) -> Array[String]:

@@ -1,0 +1,667 @@
+extends Control
+class_name IslePhotoAlbumModal
+## Cozy Millennium Polaroid Corkboard Photo Album (`海岛相册`):
+##   - Scans `user://isles/photos/` (`photo_*.png`), newest-first
+##   - Paginated tilted/pinned Polaroid cards on a warm natural corkboard bed
+##     (3x2 desktop 1320x828, 2x2 mid 800x500, 2x1 compact 540x360) with `IsleMillenniumTheme.draw_pagination_bar()`
+##   - Click any Polaroid to open the Full-Frame Lightbox with Stage 8's circular postal date stamp,
+##     Prev/Next navigation, and Delete Photo button
+##   - Uses `IsleMotion.animate_modal_open` / `animate_modal_close`, interactive hover/press feedback,
+##     native >=12px Zpix font, and zero pure-black pixels.
+
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+
+signal closed()
+signal photo_deleted(photo_path: String)
+
+const DEFAULT_PHOTOS_DIR := "user://isles/photos"
+const CARD_TILTS_DEG: Array[float] = [-1.8, 1.5, -1.2, 1.7, -1.5, 1.3]
+const PIN_COLORS: Array[Color] = [
+	Color("#F08A5D"),
+	Color("#8FD6A0"),
+	Color("#E6B84C"),
+	Color("#78C4E4"),
+	Color("#F499B2"),
+	Color("#D98258"),
+]
+
+var is_open: bool = false
+var photos_dir_override: String = ""
+
+var _photos: Array[Dictionary] = [] # [{path, filename, unix_ts, date_short, date_full, stamp_code}]
+var _tex_cache: Dictionary = {} # path -> ImageTexture
+var _page: int = 0
+var _total_pages: int = 1
+var _selected_idx: int = -1 # -1 = corkboard grid, >= 0 = full-frame lightbox viewer
+var _tier: String = "desktop" # "desktop" | "mid" | "compact"
+var _hover_tag: String = ""
+var _pressed_tag: String = ""
+
+var _panel_rect: Rect2 = Rect2()
+var _close_rect: Rect2 = Rect2()
+var _count_pill_rect: Rect2 = Rect2()
+var _cork_rect: Rect2 = Rect2()
+var _card_entries: Array[Dictionary] = [] # [{rect, idx, tilt_deg, pin_col}]
+var _pag_bar_rect: Rect2 = Rect2()
+var _page_prev_rect: Rect2 = Rect2()
+var _page_next_rect: Rect2 = Rect2()
+
+# Lightbox hitboxes
+var _lb_frame_rect: Rect2 = Rect2()
+var _lb_prev_rect: Rect2 = Rect2()
+var _lb_del_rect: Rect2 = Rect2()
+var _lb_back_rect: Rect2 = Rect2()
+var _lb_next_rect: Rect2 = Rect2()
+
+
+func _ready() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+
+func _resolve_photos_dir() -> String:
+	if not photos_dir_override.strip_edges().is_empty():
+		return ProjectSettings.globalize_path(photos_dir_override)
+	return ProjectSettings.globalize_path(DEFAULT_PHOTOS_DIR)
+
+
+func open_modal() -> void:
+	_selected_idx = -1
+	_page = 0
+	_hover_tag = ""
+	_pressed_tag = ""
+	refresh_photos()
+	is_open = true
+	visible = true
+	_compute_layout()
+	IsleMotionScript.animate_modal_open(self)
+	ValleyPocketUiTheme.play_sfx("open", self)
+	queue_redraw()
+
+
+func close_modal() -> void:
+	if not is_open:
+		return
+	is_open = false
+	_selected_idx = -1
+	_hover_tag = ""
+	_pressed_tag = ""
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
+
+
+func refresh_photos() -> void:
+	_photos.clear()
+	var dir_path := _resolve_photos_dir()
+	var da := DirAccess.open(dir_path)
+	if da != null:
+		da.list_dir_begin()
+		var fn := da.get_next()
+		while not fn.is_empty():
+			if not da.current_is_dir() and fn.begins_with("photo_") and fn.ends_with(".png"):
+				var full_p := dir_path.path_join(fn)
+				var meta := _parse_photo_meta(full_p, fn)
+				_photos.append(meta)
+			fn = da.get_next()
+		da.list_dir_end()
+	_photos.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ta := int(a.get("sort_key", 0))
+		var tb := int(b.get("sort_key", 0))
+		if ta != tb:
+			return ta > tb
+		return String(a.get("filename", "")) > String(b.get("filename", ""))
+	)
+	# Evict textures for files that no longer exist
+	var live_paths: Dictionary = {}
+	for p in _photos:
+		live_paths[String(p["path"])] = true
+	for k in _tex_cache.keys():
+		if not live_paths.has(String(k)):
+			_tex_cache.erase(k)
+	if _selected_idx >= _photos.size():
+		_selected_idx = _photos.size() - 1
+	_compute_layout()
+	queue_redraw()
+
+
+static func _parse_photo_meta(full_path: String, fn: String = "") -> Dictionary:
+	var use_fn := fn if not fn.is_empty() else full_path.get_file()
+	var stem := use_fn.trim_prefix("photo_").trim_suffix(".png")
+	var parts := stem.split("_")
+	var unix_ts := 0
+	var usec := 0
+	if parts.size() >= 1 and parts[0].is_valid_int():
+		unix_ts = int(parts[0])
+	if parts.size() >= 2 and parts[1].is_valid_int():
+		usec = int(parts[1])
+	if unix_ts <= 0:
+		unix_ts = int(FileAccess.get_modified_time(full_path))
+
+	var tz_bias_sec := int(Time.get_time_zone_from_system().get("bias", 0)) * 60
+	var dt := Time.get_datetime_dict_from_unix_time(maxi(0, unix_ts + tz_bias_sec))
+	var yr := int(dt.get("year", 2026))
+	var mo := int(dt.get("month", 1))
+	var dy := int(dt.get("day", 1))
+	var hr := int(dt.get("hour", 10))
+	var mn := int(dt.get("minute", 0))
+	var local_date := "%04d/%02d/%02d" % [yr, mo, dy]
+	var local_hm := "%02d:%02d" % [hr, mn]
+	var island_name := ""
+
+	var sidecar_path := full_path.get_basename() + ".json"
+	if FileAccess.file_exists(sidecar_path):
+		var sf := FileAccess.open(sidecar_path, FileAccess.READ)
+		if sf != null:
+			var parsed: Variant = JSON.parse_string(sf.get_as_text())
+			sf.close()
+			if parsed is Dictionary:
+				var sd := parsed as Dictionary
+				var side_unix := int(sd.get("unix_utc", 0))
+				if unix_ts <= 0 and side_unix > 0:
+					unix_ts = side_unix
+				var side_date := String(sd.get("local_date", "")).strip_edges()
+				if not side_date.is_empty():
+					local_date = side_date
+					var dparts := side_date.split("/")
+					if dparts.size() >= 3:
+						if dparts[0].is_valid_int():
+							yr = int(dparts[0])
+						if dparts[1].is_valid_int():
+							mo = int(dparts[1])
+						if dparts[2].is_valid_int():
+							dy = int(dparts[2])
+				var side_hm := String(sd.get("local_hm", "")).strip_edges()
+				if not side_hm.is_empty():
+					local_hm = side_hm
+				island_name = String(sd.get("island_name", "")).strip_edges()
+
+	return {
+		"path": full_path,
+		"filename": use_fn,
+		"unix_ts": unix_ts,
+		"sort_key": unix_ts * 1000000 + (usec % 1000000),
+		"island_name": island_name,
+		"local_date": local_date,
+		"local_hm": local_hm,
+		"date_short": "%02d/%02d %s" % [mo, dy, local_hm],
+		"date_full": "%s · %s" % [local_date, local_hm],
+		"stamp_code": "%02d.%02d" % [mo, dy],
+	}
+
+
+func _get_photo_texture(photo_path: String) -> ImageTexture:
+	if _tex_cache.has(photo_path):
+		return _tex_cache[photo_path] as ImageTexture
+	if not FileAccess.file_exists(photo_path):
+		return null
+	var img := Image.new()
+	if img.load(photo_path) != OK or img.is_empty():
+		return null
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img.convert(Image.FORMAT_RGBA8)
+	var tex := ImageTexture.create_from_image(img)
+	_tex_cache[photo_path] = tex
+	return tex
+
+
+func _delete_selected_photo() -> void:
+	if _selected_idx < 0 or _selected_idx >= _photos.size():
+		return
+	var target := _photos[_selected_idx]
+	var p := String(target.get("path", ""))
+	if not p.is_empty():
+		if FileAccess.file_exists(p):
+			DirAccess.remove_absolute(p)
+		var sidecar_p := p.get_basename() + ".json"
+		if FileAccess.file_exists(sidecar_p):
+			DirAccess.remove_absolute(sidecar_p)
+	_tex_cache.erase(p)
+	_photos.remove_at(_selected_idx)
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	photo_deleted.emit(p)
+	if _photos.is_empty():
+		_selected_idx = -1
+	elif _selected_idx >= _photos.size():
+		_selected_idx = _photos.size() - 1
+	_compute_layout()
+	queue_redraw()
+
+
+func get_panel_rect() -> Rect2:
+	_compute_layout()
+	return _panel_rect
+
+
+static func _rects_overlap(a: Rect2, b: Rect2) -> bool:
+	if a.size.x <= 0.5 or a.size.y <= 0.5 or b.size.x <= 0.5 or b.size.y <= 0.5:
+		return false
+	return a.grow(-0.5).intersects(b.grow(-0.5))
+
+
+func get_layout_audit() -> Dictionary:
+	_compute_layout()
+	var vp := Rect2(Vector2.ZERO, size)
+	var rects: Array[Rect2] = [_panel_rect, _close_rect, _count_pill_rect, _cork_rect]
+	var interactive: Array[Rect2] = [_close_rect]
+	if _selected_idx >= 0 and _selected_idx < _photos.size():
+		for lr in [_lb_frame_rect, _lb_prev_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
+			rects.append(lr)
+		for lbi in [_lb_prev_rect, _lb_del_rect, _lb_back_rect, _lb_next_rect]:
+			interactive.append(lbi)
+	else:
+		for ce in _card_entries:
+			var cr := ce["rect"] as Rect2
+			rects.append(cr)
+			interactive.append(cr)
+		if _total_pages > 1:
+			rects.append(_pag_bar_rect)
+			interactive.append(_pag_bar_rect)
+	var overflow := 0
+	for r in rects:
+		if r.size.x <= 0.0 or r.size.y <= 0.0:
+			continue
+		if r.position.x < -0.5 or r.position.y < -0.5 or r.end.x > vp.end.x + 0.5 or r.end.y > vp.end.y + 0.5:
+			overflow += 1
+	var internal_overlaps := 0
+	for i in range(interactive.size()):
+		for j in range(i + 1, interactive.size()):
+			if _rects_overlap(interactive[i], interactive[j]):
+				internal_overlaps += 1
+	return {
+		"tier": _tier,
+		"overflow": overflow,
+		"internal_overlaps": internal_overlaps,
+		"panel_rect": _panel_rect,
+		"card_count": _card_entries.size(),
+		"photo_count": _photos.size(),
+		"lightbox": _selected_idx >= 0,
+	}
+
+
+func _compute_layout() -> void:
+	var vs := size
+	if vs.x < 10.0 or vs.y < 10.0:
+		return
+	var cols := 3
+	var rows := 2
+	var pw := 832.0
+	var ph := 536.0
+	if vs.x <= 760.0 or vs.y <= 480.0:
+		_tier = "compact"
+		cols = 2
+		rows = 1
+		pw = 508.0
+		ph = 334.0
+	elif vs.x < 960.0 or vs.y < 620.0:
+		_tier = "mid"
+		cols = 2
+		rows = 2
+		pw = 736.0
+		ph = 456.0
+	else:
+		_tier = "desktop"
+		cols = 3
+		rows = 2
+		pw = 832.0
+		ph = 536.0
+	pw = minf(pw, vs.x - 16.0)
+	ph = minf(ph, vs.y - 16.0)
+	var px := roundf((vs.x - pw) * 0.5)
+	var py := roundf((vs.y - ph) * 0.5)
+	_panel_rect = Rect2(px, py, pw, ph)
+
+	var is_c := (_tier == "compact")
+	var pad := 10.0 if is_c else (14.0 if _tier == "mid" else 18.0)
+	var hdr_h := 36.0 if is_c else 50.0
+	var hdr_mid_y := roundf(py + hdr_h * 0.5)
+	var close_w := 28.0 if is_c else 32.0
+	var close_h := 26.0 if is_c else 30.0
+	_close_rect = Rect2(roundf(px + pw - pad - close_w), roundf(hdr_mid_y - close_h * 0.5), close_w, close_h)
+
+	var cnt_w := 68.0 if is_c else 76.0
+	var cnt_h := 22.0 if is_c else 26.0
+	_count_pill_rect = Rect2(roundf(_close_rect.position.x - cnt_w - 8.0), roundf(hdr_mid_y - cnt_h * 0.5), cnt_w, cnt_h)
+
+	var cork_y := roundf(py + hdr_h + (8.0 if is_c else 10.0))
+	var cork_h := roundf(py + ph - pad - cork_y)
+	_cork_rect = Rect2(roundf(px + pad), cork_y, roundf(pw - pad * 2.0), cork_h)
+
+	var per_page := cols * rows
+	_total_pages = maxi(1, int(ceil(float(_photos.size()) / float(per_page))))
+	_page = clampi(_page, 0, _total_pages - 1)
+
+	# Paginated Polaroid card grid inside the corkboard (8-10px vertical breathing around pagination bar)
+	var pg_h := 24.0 if is_c else 26.0
+	var pg_bot_margin := 8.0 if is_c else 10.0
+	var pg_top_gap := 8.0 if is_c else 10.0
+	var inner_pad := 10.0 if is_c else (14.0 if _tier == "mid" else 16.0)
+	_pag_bar_rect = Rect2(_cork_rect.position.x + inner_pad, roundf(_cork_rect.end.y - pg_bot_margin - pg_h), _cork_rect.size.x - inner_pad * 2.0, pg_h)
+	var grid_w := _cork_rect.size.x - inner_pad * 2.0
+	var grid_h := (_pag_bar_rect.position.y - pg_top_gap - (_cork_rect.position.y + inner_pad)) if _total_pages > 1 else (_cork_rect.size.y - inner_pad * 2.0)
+	var gap_x := 12.0 if is_c else 18.0
+	var gap_y := 10.0 if is_c else (14.0 if _tier == "mid" else 16.0)
+	var cw := floorf((grid_w - gap_x * float(cols - 1)) / float(cols))
+	var ch := floorf((grid_h - gap_y * float(rows - 1)) / float(rows))
+	var card_w := minf(cw, floorf(ch * 1.32))
+	var card_h := minf(ch, floorf(card_w / 1.18))
+	var tot_gw := card_w * float(cols) + gap_x * float(cols - 1)
+	var tot_gh := card_h * float(rows) + gap_y * float(rows - 1)
+	var gx0 := roundf(_cork_rect.position.x + (_cork_rect.size.x - tot_gw) * 0.5)
+	var gy0 := roundf(_cork_rect.position.y + inner_pad + maxf(0.0, (grid_h - tot_gh) * 0.5))
+
+	_card_entries.clear()
+	for i in range(per_page):
+		var idx := _page * per_page + i
+		if idx >= _photos.size():
+			break
+		var r_i := i / cols
+		var c_i := i % cols
+		_card_entries.append({
+			"rect": Rect2(roundf(gx0 + float(c_i) * (card_w + gap_x)), roundf(gy0 + float(r_i) * (card_h + gap_y)), roundf(card_w), roundf(card_h)),
+			"idx": idx,
+			"tilt_deg": CARD_TILTS_DEG[i % CARD_TILTS_DEG.size()],
+			"pin_col": PIN_COLORS[idx % PIN_COLORS.size()],
+		})
+
+	if _total_pages > 1:
+		var p_btn_w := 22.0 if is_c else 28.0
+		var p_mid_w := 48.0 if is_c else 58.0
+		var p_tot := p_btn_w * 2.0 + p_mid_w + 8.0
+		var p_x0 := roundf(_pag_bar_rect.position.x + (_pag_bar_rect.size.x - p_tot) * 0.5)
+		_page_prev_rect = Rect2(p_x0, roundf(_pag_bar_rect.position.y), p_btn_w, roundf(pg_h))
+		_page_next_rect = Rect2(p_x0 + p_btn_w + 4.0 + p_mid_w + 4.0, roundf(_pag_bar_rect.position.y), p_btn_w, roundf(pg_h))
+	else:
+		_page_prev_rect = Rect2()
+		_page_next_rect = Rect2()
+
+	# Full-Frame Lightbox Layout
+	var lb_btn_h := 28.0 if is_c else 34.0
+	var lb_btn_y := roundf(_cork_rect.end.y - lb_btn_h - (8.0 if is_c else 12.0))
+	var lb_gap := 8.0 if is_c else 10.0
+	var w_nav := 34.0 if is_c else 42.0
+	var w_del := 76.0 if is_c else 88.0
+	var w_back := 96.0 if is_c else 108.0
+	var tot_lb_w := w_nav * 2.0 + w_del + w_back + lb_gap * 3.0
+	var lx := roundf(_cork_rect.position.x + (_cork_rect.size.x - tot_lb_w) * 0.5)
+	_lb_prev_rect = Rect2(lx, lb_btn_y, w_nav, lb_btn_h); lx += w_nav + lb_gap
+	_lb_del_rect = Rect2(lx, lb_btn_y, w_del, lb_btn_h); lx += w_del + lb_gap
+	_lb_back_rect = Rect2(lx, lb_btn_y, w_back, lb_btn_h); lx += w_back + lb_gap
+	_lb_next_rect = Rect2(lx, lb_btn_y, w_nav, lb_btn_h)
+
+	var lb_pad := 10.0 if is_c else 16.0
+	var lb_avail_h := maxf(80.0, lb_btn_y - _cork_rect.position.y - lb_pad * 2.0)
+	var lb_avail_w := _cork_rect.size.x - lb_pad * 2.0
+	var lb_h := lb_avail_h
+	var lb_w := minf(lb_avail_w, roundf(lb_h * 1.42))
+	lb_h = minf(lb_avail_h, roundf(lb_w / 1.32))
+	_lb_frame_rect = Rect2(
+		roundf(_cork_rect.position.x + (_cork_rect.size.x - lb_w) * 0.5),
+		roundf(_cork_rect.position.y + lb_pad + (lb_avail_h - lb_h) * 0.5),
+		roundf(lb_w),
+		roundf(lb_h)
+	)
+
+
+func _hit_test_tag(mp: Vector2) -> String:
+	if _close_rect.has_point(mp):
+		return "close"
+	if _selected_idx >= 0 and _selected_idx < _photos.size():
+		if _lb_prev_rect.has_point(mp): return "lb_prev"
+		if _lb_del_rect.has_point(mp): return "lb_del"
+		if _lb_back_rect.has_point(mp): return "lb_back"
+		if _lb_next_rect.has_point(mp): return "lb_next"
+		return ""
+	if _total_pages > 1:
+		if _page_prev_rect.has_point(mp): return "pg_prev"
+		if _page_next_rect.has_point(mp): return "pg_next"
+	for ci in range(_card_entries.size()):
+		if (_card_entries[ci]["rect"] as Rect2).has_point(mp):
+			return "card_%d" % ci
+	return ""
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not is_open:
+		return
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		var nt := _hit_test_tag(mm.position)
+		var dirty_m := false
+		if not _pressed_tag.is_empty() and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_pressed_tag = ""
+			dirty_m = true
+		if nt != _hover_tag:
+			_hover_tag = nt
+			mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not nt.is_empty() else Control.CURSOR_ARROW
+			dirty_m = true
+		if dirty_m:
+			queue_redraw()
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if not mb.pressed:
+			if not _pressed_tag.is_empty():
+				_pressed_tag = ""
+				queue_redraw()
+			return
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			if _selected_idx >= 0:
+				_selected_idx = -1
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+			else:
+				close_modal()
+			accept_event()
+			return
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		var mp := mb.position
+		_pressed_tag = _hit_test_tag(mp)
+		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
+			close_modal(); accept_event(); return
+
+		if _selected_idx >= 0 and _selected_idx < _photos.size():
+			if _lb_prev_rect.has_point(mp):
+				if _selected_idx > 0:
+					_selected_idx -= 1
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+				accept_event(); return
+			if _lb_next_rect.has_point(mp):
+				if _selected_idx + 1 < _photos.size():
+					_selected_idx += 1
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+				accept_event(); return
+			if _lb_del_rect.has_point(mp):
+				_delete_selected_photo()
+				accept_event(); return
+			if _lb_back_rect.has_point(mp):
+				_selected_idx = -1
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+				accept_event(); return
+			accept_event(); return
+
+		if _total_pages > 1 and _page_prev_rect.has_point(mp):
+			if _page > 0:
+				_page -= 1
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+			accept_event(); return
+		if _total_pages > 1 and _page_next_rect.has_point(mp):
+			if _page + 1 < _total_pages:
+				_page += 1
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+			accept_event(); return
+		for ce in _card_entries:
+			if (ce["rect"] as Rect2).has_point(mp):
+				_selected_idx = int(ce["idx"])
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				queue_redraw()
+				accept_event()
+				return
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_open:
+		return
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		var kc := (event as InputEventKey).keycode
+		if kc == KEY_ESCAPE:
+			if _selected_idx >= 0:
+				_selected_idx = -1
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+			else:
+				close_modal()
+			get_viewport().set_input_as_handled()
+		elif _selected_idx >= 0:
+			if kc == KEY_LEFT and _selected_idx > 0:
+				_selected_idx -= 1
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+				get_viewport().set_input_as_handled()
+			elif kc == KEY_RIGHT and _selected_idx + 1 < _photos.size():
+				_selected_idx += 1
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw()
+				get_viewport().set_input_as_handled()
+
+
+func _draw_postal_date_stamp(photo_r: Rect2, stamp_code: String, f: Font) -> void:
+	## Stage 8 circular postal date stamp in upper-right corner of full-frame Polaroid!
+	var r_outer := 16.0 if _tier == "compact" else 22.0
+	var r_inner := 11.5 if _tier == "compact" else 16.0
+	var center := Vector2(photo_r.end.x - r_outer - 10.0, photo_r.position.y + r_outer + 8.0)
+	var stamp_c := Color(0.98, 0.95, 0.88, 0.78)
+	var shadow_c := Color(0.28, 0.19, 0.18, 0.45)
+	draw_arc(center + Vector2(1.0, 1.0), r_outer, 0.0, TAU, 24, shadow_c, 1.6)
+	draw_arc(center, r_outer, 0.0, TAU, 24, stamp_c, 1.6)
+	draw_arc(center, r_inner, 0.0, TAU, 20, stamp_c, 1.0)
+	for wi in range(3):
+		var wy := center.y - 5.0 + float(wi) * 5.0
+		draw_line(Vector2(center.x - r_outer - 18.0, wy + 1.0), Vector2(center.x - r_outer - 3.0, wy + 1.0), shadow_c, 1.2)
+		draw_line(Vector2(center.x - r_outer - 18.0, wy), Vector2(center.x - r_outer - 3.0, wy), stamp_c, 1.2)
+	if f != null:
+		var tw := M.measure_text_px(stamp_code, 12)
+		var ty := roundf(center.y + (f.get_ascent(12) - f.get_descent(12)) * 0.5)
+		M.draw_text(self, f, Vector2(roundf(center.x - tw * 0.5) + 1.0, ty + 1.0), stamp_code, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, shadow_c)
+		M.draw_text(self, f, Vector2(roundf(center.x - tw * 0.5), ty), stamp_code, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, stamp_c)
+
+
+func _draw() -> void:
+	if not is_open:
+		return
+	_compute_layout()
+	var f := ValleyPocketUiTheme.get_pixel_font()
+	if f == null:
+		return
+	var is_c := (_tier == "compact")
+
+	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
+	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
+	M.draw_module_header(self, _panel_rect, "海岛相册", f, is_c, _count_pill_rect.position.x, true, not is_c)
+	M.draw_badge_pill(self, _count_pill_rect, "camera", "%d 张" % _photos.size(), Color("#F6F1E4"), Color("#CFC5B0"), M.COL_INK_DEEP, true)
+	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _pressed_tag == "close", _hover_tag == "close")
+
+	# Warm Natural Corkboard Surface (strictly zero pure black!)
+	M._draw_round_box(self, _cork_rect, Color("#C9A478"), Color("#8F6B46"), 2, 12)
+	M._draw_round_box(self, Rect2(_cork_rect.position + Vector2(3.0, 3.0), _cork_rect.size - Vector2(6.0, 6.0)), Color(0.79, 0.64, 0.47, 0.0), Color("#DFC096", 0.45), 1, 9)
+	# Subtle corkboard texture grain
+	var gy := _cork_rect.position.y + 12.0
+	var row_n := 0
+	while gy < _cork_rect.end.y - 10.0:
+		var gx := _cork_rect.position.x + 12.0 + float((row_n % 2) * 14)
+		while gx < _cork_rect.end.x - 12.0:
+			draw_rect(Rect2(gx, gy, 2.0, 2.0), Color("#B38B5E", 0.48), true)
+			draw_rect(Rect2(gx + 8.0, gy + 5.0, 2.0, 2.0), Color("#DFBF96", 0.35), true)
+			gx += 28.0
+		gy += 20.0
+		row_n += 1
+
+	# Empty State
+	if _photos.is_empty():
+		var ew := 240.0 if is_c else 300.0
+		var eh := 124.0 if is_c else 156.0
+		var er := Rect2(roundf(_cork_rect.position.x + (_cork_rect.size.x - ew) * 0.5), roundf(_cork_rect.position.y + (_cork_rect.size.y - eh) * 0.5), ew, eh)
+		M.draw_cozy_card(self, er, Color("#FAF5E8", 0.92), Color("#A4845E"), Color("#9C7850", 0.35), 4.0)
+		var ic_c := M.get_duotone_icon("camera", 24, false)
+		if ic_c != null:
+			draw_texture(ic_c, Vector2(roundf(er.position.x + (ew - 24.0) * 0.5), roundf(er.position.y + (24.0 if is_c else 36.0))))
+		M.draw_text(self, f, Vector2(er.position.x + 12.0, roundf(er.position.y + (72.0 if is_c else 92.0))), "暂无海岛留影", HORIZONTAL_ALIGNMENT_CENTER, ew - 24.0, 12 if is_c else 15, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(er.position.x + 12.0, roundf(er.position.y + (98.0 if is_c else 120.0))), "打开相机按下快门即可珍藏", HORIZONTAL_ALIGNMENT_CENTER, ew - 24.0, 12, M.COL_SCREEN_DIM)
+		return
+
+	# Full-Frame Polaroid Lightbox View
+	if _selected_idx >= 0 and _selected_idx < _photos.size():
+		var p_meta := _photos[_selected_idx]
+		var p_tex := _get_photo_texture(String(p_meta["path"]))
+		M._draw_round_box(self, Rect2(_lb_frame_rect.position + Vector2(0.0, 4.0), _lb_frame_rect.size), Color(0.24, 0.18, 0.14, 0.28), Color(0.2, 0.2, 0.2, 0.0), 0, 10)
+		M._draw_round_box(self, _lb_frame_rect, Color("#FAF7EE"), Color("#6E6050"), 2, 10)
+		var border_p := 8.0 if is_c else 12.0
+		var cap_h := 24.0 if is_c else 30.0
+		var photo_r := Rect2(_lb_frame_rect.position.x + border_p, _lb_frame_rect.position.y + border_p, _lb_frame_rect.size.x - border_p * 2.0, _lb_frame_rect.size.y - border_p - cap_h)
+		M._draw_round_box(self, photo_r, Color("#E5DDD0"), Color("#C4B9A5"), 1, 4)
+		if p_tex != null:
+			draw_texture_rect(p_tex, photo_r, false)
+		draw_rect(photo_r, M.COL_LINE, false, 1.0)
+		_draw_postal_date_stamp(photo_r, String(p_meta["stamp_code"]), f)
+
+		var cap_txt := "%s  (%d/%d)" % [String(p_meta["date_full"]), _selected_idx + 1, _photos.size()]
+		var lb_chin_y := M.text_baseline_y(photo_r.end.y, _lb_frame_rect.end.y - photo_r.end.y, 12)
+		M.draw_text(self, f, Vector2(_lb_frame_rect.position.x + 10.0, lb_chin_y), M.fit_text_px(cap_txt, _lb_frame_rect.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_CENTER, _lb_frame_rect.size.x - 20.0, 12, M.COL_INK_DEEP)
+
+		M.draw_icon_keycap(self, _lb_prev_rect, "chevron_left", "", "normal" if _selected_idx > 0 else "locked", _pressed_tag == "lb_prev", _hover_tag == "lb_prev")
+		M.draw_icon_keycap(self, _lb_del_rect, "trash", "删除", "danger", _pressed_tag == "lb_del", _hover_tag == "lb_del")
+		M.draw_icon_keycap(self, _lb_back_rect, "undo", "返回相册", "normal", _pressed_tag == "lb_back", _hover_tag == "lb_back")
+		M.draw_icon_keycap(self, _lb_next_rect, "chevron_right", "", "normal" if _selected_idx + 1 < _photos.size() else "locked", _pressed_tag == "lb_next", _hover_tag == "lb_next")
+		return
+
+	# Paginated Tilted/Pinned Polaroid Cards Grid
+	for ci in range(_card_entries.size()):
+		var ce := _card_entries[ci]
+		var cr := ce["rect"] as Rect2
+		var p_idx := int(ce["idx"])
+		var p_meta := _photos[p_idx]
+		var p_tex := _get_photo_texture(String(p_meta["path"]))
+		var tag_c := "card_%d" % ci
+		var is_hov := (_hover_tag == tag_c)
+		var is_prs := (_pressed_tag == tag_c)
+		var tilt_deg := 0.0 if is_hov else float(ce["tilt_deg"])
+		var lift_y := 1.0 if is_prs else (-3.0 if is_hov else 0.0)
+
+		draw_set_transform(cr.get_center() + Vector2(0.0, lift_y), deg_to_rad(tilt_deg), Vector2.ONE)
+		var lr := Rect2(-cr.size * 0.5, cr.size)
+		M._draw_round_box(self, Rect2(lr.position + Vector2(1.0, 4.0), lr.size), Color(0.24, 0.17, 0.13, 0.30 if is_hov else 0.22), Color(0.2, 0.2, 0.2, 0.0), 0, 8)
+		M._draw_round_box(self, lr, Color("#FFFDF6") if is_hov else Color("#FAF7EE"), M.COL_HOT if is_hov else Color("#7A6C5B"), 2, 8)
+
+		var img_pad := 6.0 if is_c else 8.0
+		var cap_h := 22.0 if is_c else 26.0
+		var photo_r := Rect2(lr.position.x + img_pad, lr.position.y + img_pad, lr.size.x - img_pad * 2.0, lr.size.y - img_pad - cap_h)
+		M._draw_round_box(self, photo_r, Color("#E8E0D2"), Color("#CFC5B0"), 1, 3)
+		if p_tex != null:
+			draw_texture_rect(p_tex, photo_r, false)
+		draw_rect(photo_r, M.COL_LINE, false, 1.0)
+
+		var card_chin_y := M.text_baseline_y(photo_r.end.y, lr.end.y - photo_r.end.y, 12)
+		M.draw_text(self, f, Vector2(lr.position.x + 6.0, card_chin_y), M.fit_text_px(String(p_meta["date_short"]), lr.size.x - 12.0, 12), HORIZONTAL_ALIGNMENT_CENTER, lr.size.x - 12.0, 12, M.COL_INK_DEEP)
+
+		# Cute colored thumbtack pin at top center
+		var pin_col: Color = ce["pin_col"] as Color
+		var pin_c := Vector2(0.0, lr.position.y + 2.0)
+		draw_circle(pin_c + Vector2(0.5, 1.5), 4.5, Color(0.24, 0.18, 0.14, 0.35))
+		draw_circle(pin_c, 4.5, pin_col)
+		draw_arc(pin_c, 4.5, 0.0, TAU, 12, Color("#4A3E36"), 1.0)
+		draw_circle(pin_c + Vector2(-1.2, -1.2), 1.3, Color("#FFFBF0", 0.85))
+		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+
+	# Unified Millennium Pagination Bar
+	var pg_res := M.draw_pagination_bar(self, _pag_bar_rect, _page, _total_pages, is_c)
+	_page_prev_rect = pg_res.get("prev_rect", Rect2()) as Rect2
+	_page_next_rect = pg_res.get("next_rect", Rect2()) as Rect2

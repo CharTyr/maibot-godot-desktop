@@ -286,7 +286,13 @@ func clear_indoor_daylight_field() -> void:
 	_indoor_win_count = 0
 	for key in _mat_pool.keys():
 		var mat: ShaderMaterial = _mat_pool[key]
-		mat.set_shader_parameter("indoor_gi_active", false)
+		if mat != null:
+			mat.set_shader_parameter("indoor_gi_active", false)
+	for info in _mat_entries:
+		var mat_e: ShaderMaterial = info.get("mat", null) as ShaderMaterial
+		if mat_e != null:
+			mat_e.set_shader_parameter("indoor_gi_active", false)
+	_apply_indoor_daylight_to_floor_mat()
 
 
 func update_indoor_daylight_field(

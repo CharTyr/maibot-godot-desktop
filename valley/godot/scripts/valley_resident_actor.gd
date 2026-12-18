@@ -1701,11 +1701,14 @@ func _emit_soft_footstep() -> void:
 						var c_isle: Vector2i = tm.call("world_to_cell", current_anchor_pos.x, current_anchor_pos.z)
 						var g_id: int = int(tm.call("get_ground", c_isle.x, c_isle.y))
 						var p_id: int = int(tm.call("get_path", c_isle.x, c_isle.y))
-						if g_id == 4: # DOCK
+						var on_bridge: bool = tm.has_method("is_bridge_cell") and bool(tm.call("is_bridge_cell", c_isle.x, c_isle.y))
+						if on_bridge or g_id == 8 or p_id == 6: # Bridge / AIRPORT_DOCK / WOOD path
 							surf = "wood"
-						elif p_id == 1 or p_id == 2 or p_id == 5: # Plaza / stone / brick
+						elif g_id in [2, 7] or p_id in [4, 5, 7]: # ROCK_SHORE / PLAZA / STONE / BRICK / TERRACOTTA
 							surf = "stone"
-						elif season_s == "winter" and g_id == 0:
+						elif g_id == 1 or p_id == 3: # BEACH / SAND path
+							surf = "sand"
+						elif season_s == "winter" and g_id == 3 and p_id == 0: # Winter snow on bare GRASS
 							surf = "snow"
 						else:
 							surf = "grass"

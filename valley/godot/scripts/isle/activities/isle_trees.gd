@@ -356,7 +356,14 @@ func drop_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i
 	return {"ok": true, "entry": entry, "cell": drop_cell}
 
 
-func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_dir: Vector2i) -> Dictionary:
+func place_furniture_from_pocket(
+	slot_idx: int,
+	player_cell: Vector2i,
+	facing_dir: Vector2i,
+	rot_deg: int = 0,
+	target_cell: Vector2i = Vector2i(-99999, -99999),
+	occupied_npc_cells: Array = []
+) -> Dictionary:
 	if pockets == null or tile_map == null or db == null:
 		return {"ok": false, "reason": "not_ready"}
 	var sd := pockets.get_slot(slot_idx)
@@ -364,21 +371,35 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 		return {"ok": false, "reason": "empty_slot"}
 	var iid := String(sd.get("id", ""))
 	var cat := db.get_item_category(iid)
+	var use_explicit_target := target_cell.x > -90000
 	if cat != "furniture" and cat != "fence":
+		if use_explicit_target:
+			return {"ok": false, "reason": "not_furniture"}
 		return drop_from_pocket(slot_idx, player_cell, facing_dir)
+	var norm_rot := posmod(rot_deg, 360)
+	if not (norm_rot in [0, 90, 180, 270]):
+		norm_rot = 0
 	var idef := db.get_item(iid)
 	var fp_a: Array = idef.get("fp", [2, 2]) as Array
-	var w_t := maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
-	var h_t := maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
+	var raw_w := maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
+	var raw_h := maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
+	var w_t := raw_h if (norm_rot == 90 or norm_rot == 270) else raw_w
+	var h_t := raw_w if (norm_rot == 90 or norm_rot == 270) else raw_h
 	var tags_a: Array = idef.get("tags", []) as Array
 	var is_blocking := not (String(idef.get("place", "floor")) == "rug" or tags_a.has("rug") or tags_a.has("mat"))
-	var target := player_cell + facing_dir
-	if facing_dir.x < 0 and w_t > 1:
-		target.x -= (w_t - 1)
-	if facing_dir.y < 0 and h_t > 1:
-		target.y -= (h_t - 1)
-	if is_blocking and Rect2i(target.x, target.y, w_t, h_t).has_point(player_cell):
+	var target := target_cell if use_explicit_target else (player_cell + facing_dir)
+	if not use_explicit_target:
+		if facing_dir.x < 0 and w_t > 1:
+			target.x -= (w_t - 1)
+		if facing_dir.y < 0 and h_t > 1:
+			target.y -= (h_t - 1)
+	if is_blocking and player_cell.x > -900 and Rect2i(target.x, target.y, w_t, h_t).has_point(player_cell):
 		return {"ok": false, "reason": "overlaps_player"}
+	if is_blocking and not occupied_npc_cells.is_empty():
+		var f_rect := Rect2i(target.x, target.y, w_t, h_t)
+		for nc_v in occupied_npc_cells:
+			if nc_v is Vector2i and f_rect.has_point(nc_v as Vector2i):
+				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在岛民位置"}
 	if not tile_map.can_place_footprint(target.x, target.y, w_t, h_t, true, false):
 		return {"ok": false, "reason": "blocked"}
 	ground_seq += 1
@@ -391,6 +412,7 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 		"cz": target.y,
 		"w": w_t,
 		"h": h_t,
+		"rot": norm_rot,
 		"blocking": is_blocking,
 		"variant": String(sd.get("variant", "")),
 		"meta": (sd.get("meta", {}) as Dictionary).duplicate(true),
@@ -403,13 +425,144 @@ func place_furniture_from_pocket(slot_idx: int, player_cell: Vector2i, facing_di
 		return rm
 	if nook_miles != null:
 		nook_miles.record_stat("items_placed", 1)
-	var touched_acres: Array[Vector2i] = []
+	var touched_acres := _collect_touched_acres(target.x, target.y, w_t, h_t)
+	return {"ok": true, "entry": entry, "cell": target, "rot": norm_rot, "touched_acres": touched_acres}
+
+
+func pickup_placed_furniture(
+	pid: String,
+	p_tile_map: IsleTileMapScript = null,
+	p_pockets: IslePocketsScript = null,
+	p_db: IsleContentDBScript = null
+) -> Dictionary:
+	var tm := p_tile_map if p_tile_map != null else tile_map
+	var pk := p_pockets if p_pockets != null else pockets
+	var _cdb := p_db if p_db != null else db
+	if tm == null or pk == null or pid.is_empty():
+		return {"ok": false, "reason": "not_ready"}
+	if tm.write_fence:
+		return {"ok": false, "reason": "write_fenced"}
+	if not tm.placements.has(pid):
+		return {"ok": false, "reason": "not_found"}
+	var entry := (tm.placements[pid] as Dictionary).duplicate(true)
+	var kind := String(entry.get("kind", ""))
+	if not (kind in ["furniture", "fence"]):
+		return {"ok": false, "reason": "not_furniture"}
+	var iid := String(entry.get("item_id", ""))
+	var var_s := String(entry.get("variant", ""))
+	var meta_d := (entry.get("meta", {}) as Dictionary).duplicate(true)
+	if iid.is_empty():
+		return {"ok": false, "reason": "invalid_item"}
+	if not pk.can_add(iid, 1, var_s, meta_d):
+		return {"ok": false, "reason": "pockets_full", "label": "口袋已满"}
+	var removed := tm.remove_placement(pid)
+	if removed.is_empty():
+		return {"ok": false, "reason": "remove_failed"}
+	var add_res: Dictionary = pk.add_item(iid, 1, -1, var_s, meta_d)
+	if not bool(add_res.get("ok", true)):
+		tm.add_placement(removed)
+		return {"ok": false, "reason": "pockets_full", "label": "口袋已满"}
+	var cx := int(entry.get("cx", 0))
+	var cz := int(entry.get("cz", 0))
+	var w_t := maxi(1, int(entry.get("w", 1)))
+	var h_t := maxi(1, int(entry.get("h", 1)))
+	return {
+		"ok": true,
+		"pid": pid,
+		"item_id": iid,
+		"variant": var_s,
+		"cell": Vector2i(cx, cz),
+		"touched_acres": _collect_touched_acres(cx, cz, w_t, h_t),
+	}
+
+
+func move_placed_furniture(
+	pid: String,
+	new_cell: Vector2i,
+	new_rot: int,
+	p_tile_map: IsleTileMapScript = null,
+	p_db: IsleContentDBScript = null,
+	player_cell: Vector2i = Vector2i(-999, -999),
+	occupied_npc_cells: Array = []
+) -> Dictionary:
+	var tm := p_tile_map if p_tile_map != null else tile_map
+	var cdb := p_db if p_db != null else db
+	if tm == null or pid.is_empty():
+		return {"ok": false, "reason": "not_ready"}
+	if tm.write_fence:
+		return {"ok": false, "reason": "write_fenced"}
+	if not tm.placements.has(pid):
+		return {"ok": false, "reason": "not_found"}
+	var old_entry := (tm.placements[pid] as Dictionary).duplicate(true)
+	var kind := String(old_entry.get("kind", ""))
+	if not (kind in ["furniture", "fence"]):
+		return {"ok": false, "reason": "not_furniture"}
+	var iid := String(old_entry.get("item_id", ""))
+	var norm_rot := posmod(new_rot, 360)
+	if not (norm_rot in [0, 90, 180, 270]):
+		norm_rot = posmod(int(old_entry.get("rot", 0)), 360)
+	var old_cx := int(old_entry.get("cx", 0))
+	var old_cz := int(old_entry.get("cz", 0))
+	var old_w := maxi(1, int(old_entry.get("w", 1)))
+	var old_h := maxi(1, int(old_entry.get("h", 1)))
+	var w_t := old_w
+	var h_t := old_h
+	if cdb != null and cdb.has_item(iid):
+		var idef := cdb.get_item(iid)
+		var fp_a: Array = idef.get("fp", [2, 2]) as Array
+		var raw_w := maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
+		var raw_h := maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
+		w_t = raw_h if (norm_rot == 90 or norm_rot == 270) else raw_w
+		h_t = raw_w if (norm_rot == 90 or norm_rot == 270) else raw_h
+	var is_blocking := bool(old_entry.get("blocking", true))
+	if is_blocking and player_cell.x > -900 and Rect2i(new_cell.x, new_cell.y, w_t, h_t).has_point(player_cell):
+		return {"ok": false, "reason": "overlaps_player", "label": "不能压在角色位置"}
+	if is_blocking and not occupied_npc_cells.is_empty():
+		var mf_rect := Rect2i(new_cell.x, new_cell.y, w_t, h_t)
+		for nc_v in occupied_npc_cells:
+			if nc_v is Vector2i and mf_rect.has_point(nc_v as Vector2i):
+				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在岛民位置"}
+
+	# Detach old placement temporarily so self-overlap during small shift/rotate passes cleanly, with atomic rollback!
+	var removed := tm.remove_placement(pid)
+	if removed.is_empty():
+		return {"ok": false, "reason": "remove_failed"}
+	if not tm.can_place_footprint(new_cell.x, new_cell.y, w_t, h_t, true, false):
+		tm.add_placement(old_entry)
+		return {"ok": false, "reason": "blocked", "label": "此处无法摆放"}
+	var moved_entry := old_entry.duplicate(true)
+	moved_entry["cx"] = new_cell.x
+	moved_entry["cz"] = new_cell.y
+	moved_entry["w"] = w_t
+	moved_entry["h"] = h_t
+	moved_entry["rot"] = norm_rot
+	if not tm.add_placement(moved_entry):
+		tm.add_placement(old_entry)
+		return {"ok": false, "reason": "placement_failed"}
+
+	var touched_acres := _collect_touched_acres(old_cx, old_cz, old_w, old_h)
+	for ac in _collect_touched_acres(new_cell.x, new_cell.y, w_t, h_t):
+		if not touched_acres.has(ac):
+			touched_acres.append(ac)
+	return {
+		"ok": true,
+		"pid": pid,
+		"entry": moved_entry,
+		"old_cell": Vector2i(old_cx, old_cz),
+		"cell": new_cell,
+		"rot": norm_rot,
+		"touched_acres": touched_acres,
+	}
+
+
+static func _collect_touched_acres(cx: int, cz: int, w_t: int, h_t: int) -> Array[Vector2i]:
+	var out: Array[Vector2i] = []
 	for dz in range(h_t):
 		for dx in range(w_t):
-			var ac := IsleTileMapScript.cell_to_acre(target.x + dx, target.y + dz)
-			if not touched_acres.has(ac):
-				touched_acres.append(ac)
-	return {"ok": true, "entry": entry, "cell": target, "touched_acres": touched_acres}
+			var ac := IsleTileMapScript.cell_to_acre(cx + dx, cz + dz)
+			if not out.has(ac):
+				out.append(ac)
+	return out
 
 
 func to_dict() -> Dictionary:

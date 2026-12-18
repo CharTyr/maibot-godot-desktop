@@ -6,10 +6,18 @@ class_name IsleCloset
 
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
+const Clothes = preload("res://scripts/valley_character_clothes.gd")
+const Ink = preload("res://scripts/valley_character_ink.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 
 const WETSUIT_IDS: Array[String] = ["wetsuit_stripe", "wetsuit_leaf"]
 const VALID_SLOTS: Array[String] = ["outfit", "bottom", "hat", "glasses", "clip"]
+const GARMENT_TO_MAKER_ID: Dictionary = {
+	"hat_bopper_star": "bopper_star",
+	"hat_bopper_heart": "bopper_heart",
+	"hat_nye_silk_top": "nye_silk_top",
+	"hat_lion_dance_hood": "lion_dance_hood",
+}
 const STARTER_GARMENTS: Array[String] = [
 	"coat_post", "coat_check", "coat_school", "dress_whale", "base_daily",
 	"skirt_pleated", "pants_short", "pants_long",
@@ -71,12 +79,17 @@ static func _primary_dye_key(slot: String) -> String:
 		_: return ""
 
 
+static func maker_id_for_garment(garment_id: String) -> String:
+	return String(GARMENT_TO_MAKER_ID.get(garment_id, garment_id))
+
+
 static func slot_for_garment(garment_id: String) -> String:
 	if garment_id == "base_daily":
 		return "outfit"
+	var mid := maker_id_for_garment(garment_id)
 	for slot in VALID_SLOTS:
 		var arr: Array = Wardrobe.SLOTS.get(slot, []) as Array
-		if arr.has(garment_id):
+		if arr.has(garment_id) or arr.has(mid):
 			return slot
 	return ""
 
@@ -170,7 +183,7 @@ func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Di
 		var gid := String(equipped.get(slot, ""))
 		var dv := clampi(int(equipped_variant.get(slot, 0)), 0, Maker.DYES.size() - 1)
 		var arr: Array = Wardrobe.SLOTS.get(slot, []) as Array
-		var lookup_id := "" if (slot == "outfit" and gid == "base_daily") else gid
+		var lookup_id := "" if (slot == "outfit" and gid == "base_daily") else maker_id_for_garment(gid)
 		var idx := arr.find(lookup_id)
 		if idx >= 0:
 			r[slot] = idx
@@ -183,7 +196,7 @@ func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Di
 		var dslot: Dictionary = designs_mod.call("get_slot_by_id", did) as Dictionary
 		if not dslot.is_empty():
 			var out_id := Wardrobe.item(r, "outfit")
-			var px_map := _build_chest_pixel_overlay(dslot)
+			var px_map := _build_chest_pixel_overlay(dslot, out_id == "canvas_dress")
 			if not px_map.is_empty():
 				var st: Dictionary = (styles.get(out_id, {}) as Dictionary).duplicate(true)
 				st["pixels"] = px_map
@@ -191,27 +204,113 @@ func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Di
 	return r
 
 
-static func _build_chest_pixel_overlay(dslot: Dictionary) -> Dictionary:
+static func _sanitize_ink_hex(raw_hex: String) -> String:
+	var h := raw_hex.strip_edges().trim_prefix("#").to_lower()
+	if not Ink.is_rgb(h) or h.trim_suffix("0").is_empty():
+		return "231918"
+	return h
+
+
+static func _build_chest_pixel_overlay(dslot: Dictionary, is_dress: bool = false) -> Dictionary:
 	var hex_s := String(dslot.get("px", ""))
 	var kind := String(dslot.get("kind", "s16"))
 	var dim := 32 if kind == "p32" else 16
 	if hex_s.length() < dim * dim:
 		return {}
 	var pal := IsleTownHallScript.FLAG_PALETTE_HEX
-	var front_dots: Array = []
-	var back_dots: Array = []
-	# Stamp a crisp 8x8 pixel emblem centered on front/back torso (x=20..27, y=31..38)
-	var step := dim / 8
-	for py in range(8):
+	var front_map: Dictionary = {}
+	var back_map: Dictionary = {}
+	var diag_map: Dictionary = {}
+	var diag_left_map: Dictionary = {}
+	var sit_map: Dictionary = {}
+	# Stamp a crisp pixel emblem centered on front/back/diag/diag_left/sit torso
+	# using valid ValleyCharacterMaker.POSES keys and { str(x + y * 48): hex_rrggbb } maps!
+	var rows_h := 8 if is_dress else 6
+	for py in range(rows_h):
+		var sy := clampi((py * dim) / rows_h, 0, dim - 1)
 		for px in range(8):
-			var sx := px * step
-			var sy := py * step
+			var sx := clampi((px * dim) / 8, 0, dim - 1)
 			var ch := hex_s.substr(sy * dim + sx, 1)
 			var ci := clampi(("0x" + ch).hex_to_int(), 0, pal.size() - 1)
-			var col_hex := String(pal[ci]).trim_prefix("#").to_lower()
-			front_dots.append([20 + px, 31 + py, col_hex])
-			back_dots.append([20 + px, 31 + py, col_hex])
-	return {"front": front_dots, "back": back_dots}
+			var col_hex := _sanitize_ink_hex(String(pal[ci]))
+			var fx := 20 + px
+			var fy := 30 + py
+			var k_center := str(fx + fy * Ink.SIZE.x)
+			front_map[k_center] = col_hex
+			back_map[k_center] = col_hex
+			diag_map[str((fx + 1) + fy * Ink.SIZE.x)] = col_hex
+			diag_left_map[str((fx - 1) + fy * Ink.SIZE.x)] = col_hex
+			if py < 6:
+				sit_map[k_center] = col_hex
+	return {
+		"front": front_map,
+		"back": back_map,
+		"diag": diag_map,
+		"diag_left": diag_left_map,
+		"sit": sit_map,
+	}
+
+
+static func bake_live_player_record(
+	base_recipe: Dictionary,
+	closet_ref: IsleCloset,
+	designs_ref: Variant,
+	reg: Variant,
+	display_name: String,
+	char_id: String = "isle_player_live"
+) -> Dictionary:
+	## Composes base_recipe + island closet + custom design ink into a live multi-pose character record.
+	if reg == null:
+		return {}
+	var composed := closet_ref.apply_to_recipe(base_recipe, designs_ref) if closet_ref != null else base_recipe.duplicate(true)
+	if composed.is_empty():
+		composed = Maker.new_recipe()
+	var maker := Maker.new()
+	var pack: Dictionary = maker.generate(composed, char_id, display_name)
+	if pack.is_empty():
+		# Graceful fallback for seasonal festival hats extending Wardrobe.SLOTS["hat"] beyond Maker.OPTIONS["hat"]
+		var raw_hat := int(composed.get("hat", 0))
+		var hat_arr: Array = Wardrobe.SLOTS.get("hat", []) as Array
+		if raw_hat >= Maker.OPTIONS["hat"].size() and raw_hat < hat_arr.size():
+			var probe := composed.duplicate(true)
+			probe["hat"] = 0
+			var clean := Maker.read_recipe(probe)
+			if not clean.is_empty():
+				clean["hat"] = raw_hat
+				var images: Dictionary = {}
+				var rig: Dictionary = {}
+				for i in range(Maker.POSES.size()):
+					var slot_name: String = Maker.POSES[i]
+					images[slot_name] = maker.render(clean, i, false)
+					if slot_name != "back":
+						images[slot_name + "_blink"] = maker.render(clean, i, true)
+					if slot_name != "sit":
+						var feet: Vector3i = Clothes.RIG[i]
+						rig[slot_name] = [feet.x, feet.y, feet.z]
+				var spec := Wardrobe.split(clean)
+				spec.merge({
+					"id": char_id,
+					"name": display_name,
+					"shortLabel": display_name.left(6),
+					"rig": rig,
+					"hasTail": int(clean.get("outfit", 4)) == 3,
+					"hand_side": 1,
+					"umbrella_ramp": "fabric_teal",
+					"anchors": {
+						"hand_front_m": [0.52, 0.78, 0.28],
+						"hand_side_m": [0.34, 0.78, 0.22],
+						"hand_sit_m": [0.48, 0.24, 0.56],
+						"head_top_row": 0,
+						"sit_hip_from_bottom_px": 7.0,
+					},
+				})
+				pack = {"spec": spec, "images": images}
+	if pack.is_empty():
+		return {}
+	var reg_res: Dictionary = reg.register_custom_from_images(pack["spec"], pack["images"], false, false, false)
+	if not bool(reg_res.get("ok", false)):
+		return {}
+	return reg.get_character_record(char_id, true)
 
 
 func validate_state() -> Array[String]:
@@ -294,4 +393,3 @@ func from_dict(d: Dictionary) -> void:
 			if VALID_SLOTS.has(String(sk)) and not ds.is_empty():
 				worn_design[String(sk)] = ds
 	bootstrapped = bool(d.get("bootstrapped", not owned.is_empty()))
-	bootstrapped = bool(d.get("bootstrapped", false))

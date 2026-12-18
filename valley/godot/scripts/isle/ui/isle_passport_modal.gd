@@ -2,8 +2,9 @@ extends Control
 class_name IslePassportModal
 ## MaiBot Millennium (千禧) Hardware Resident ID Terminal (岛民护照):
 ## - Molded beige plastic chassis w/ 4-stripe retro emblem, vents & engraved header
-## - Recessed LCD portrait bay (full uncropped avatar face!) + dark oscilloscope island badge
-## - Recessed dot-matrix LCD resident data sheet + chunky mechanical prefix/suffix keycaps.
+## - Recessed LCD portrait bay displaying live clothed player sprite (or preset face fallback)
+## - Rounded icon-led cozy resident badges & KPI cards (zero raw colon text dumps, zero raw draw_rect dividers)
+## - Chunky mechanical prefix/suffix keycaps with tri-res fit (1320x828 / 800x500 / 540x360).
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
@@ -19,6 +20,7 @@ var db: IsleContentDBScript
 var onboarding: IsleOnboardingScript
 var nook_miles: IsleNookMilesScript
 var wallet: IsleWalletScript
+var live_portrait_tex: Texture2D = null
 
 var is_open: bool = false
 var _panel_rect: Rect2 = Rect2()
@@ -26,6 +28,12 @@ var _is_compact: bool = false
 var _close_btn: MBtn
 var _pref_btn: MBtn
 var _suff_btn: MBtn
+
+var _portrait_rect: Rect2 = Rect2()
+var _island_tag_rect: Rect2 = Rect2()
+var _arrival_pill_rect: Rect2 = Rect2()
+var _hero_card_rect: Rect2 = Rect2()
+var _info_card_rects: Array[Rect2] = []
 
 
 func _ready() -> void:
@@ -39,11 +47,11 @@ func _ready() -> void:
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
-	_pref_btn = MBtn.new("sparkle", "切换称号前缀", "normal", Vector2(104, 32), false, "更换前缀")
+	_pref_btn = MBtn.new("sparkle", "切换称号前缀", "normal", Vector2(104, 32), false, "换前缀")
 	_pref_btn.pressed.connect(_cycle_prefix)
 	add_child(_pref_btn)
 
-	_suff_btn = MBtn.new("sparkle", "切换称号后缀", "normal", Vector2(104, 32), false, "更换后缀")
+	_suff_btn = MBtn.new("sparkle", "切换称号后缀", "normal", Vector2(104, 32), false, "换后缀")
 	_suff_btn.pressed.connect(_cycle_suffix)
 	add_child(_suff_btn)
 
@@ -53,6 +61,12 @@ func setup(p_db: IsleContentDBScript, p_onb: IsleOnboardingScript, p_miles: Isle
 	onboarding = p_onb
 	nook_miles = p_miles
 	wallet = p_wallet
+
+
+func set_live_portrait_texture(tex: Texture2D) -> void:
+	live_portrait_tex = tex
+	if is_open:
+		queue_redraw()
 
 
 func open_modal() -> void:
@@ -68,6 +82,55 @@ func close_modal() -> void:
 	is_open = false
 	visible = false
 	closed.emit()
+
+
+func get_panel_rect() -> Rect2:
+	_compute_layout()
+	return _panel_rect
+
+
+static func _rects_overlap(a: Rect2, b: Rect2) -> bool:
+	if a.size.x <= 0.5 or a.size.y <= 0.5 or b.size.x <= 0.5 or b.size.y <= 0.5:
+		return false
+	return a.grow(-0.5).intersects(b.grow(-0.5))
+
+
+func get_layout_audit() -> Dictionary:
+	_compute_layout()
+	var vp := Rect2(Vector2.ZERO, size)
+	var btn_rects: Array[Rect2] = [
+		Rect2(_close_btn.position, _close_btn.size),
+		Rect2(_pref_btn.position, _pref_btn.size),
+		Rect2(_suff_btn.position, _suff_btn.size),
+	]
+	var all_rects: Array[Rect2] = [_panel_rect, _portrait_rect, _island_tag_rect, _arrival_pill_rect, _hero_card_rect]
+	for ic in _info_card_rects:
+		all_rects.append(ic)
+	for br in btn_rects:
+		all_rects.append(br)
+	var overflow := 0
+	for r in all_rects:
+		if r.size.x <= 0.0 or r.size.y <= 0.0:
+			continue
+		if r.position.x < -0.5 or r.position.y < -0.5 or r.end.x > vp.end.x + 0.5 or r.end.y > vp.end.y + 0.5:
+			overflow += 1
+	var internal_overlaps := 0
+	var check_cards: Array[Rect2] = [_portrait_rect, _island_tag_rect, _arrival_pill_rect, _hero_card_rect]
+	for ic in _info_card_rects:
+		check_cards.append(ic)
+	for br in btn_rects:
+		check_cards.append(br)
+	for i in range(check_cards.size()):
+		for j in range(i + 1, check_cards.size()):
+			if _rects_overlap(check_cards[i], check_cards[j]):
+				internal_overlaps += 1
+	return {
+		"compact": _is_compact,
+		"overflow": overflow,
+		"internal_overlaps": internal_overlaps,
+		"panel_rect": _panel_rect,
+		"portrait_rect": _portrait_rect,
+	}
 
 
 func _cycle_prefix() -> void:
@@ -93,28 +156,63 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := 508.0 if _is_compact else 660.0
-	var ph := 320.0 if _is_compact else 408.0
+	var pw := minf(508.0 if _is_compact else 660.0, vs.x - 16.0)
+	var ph := minf(324.0 if _is_compact else 412.0, vs.y - 16.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
+
 	var pad := 12.0 if _is_compact else 20.0
+	var header_h := 36.0 if _is_compact else 50.0
+	var body_y := roundf(py + header_h + 10.0)
+
 	if _is_compact:
 		_close_btn.icon_only = true
 		_close_btn.set_key_size(Vector2(28.0, 26.0))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), roundf(py + 6.0))
+		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), roundf(py + 5.0))
+		_pref_btn.display_label = "换前缀"
+		_suff_btn.display_label = "换后缀"
 		_pref_btn.set_key_size(Vector2(96.0, 28.0))
 		_suff_btn.set_key_size(Vector2(96.0, 28.0))
-		_pref_btn.position = Vector2(roundf(px + 146.0), roundf(py + ph - pad - 30.0))
-		_suff_btn.position = Vector2(roundf(px + 250.0), roundf(py + ph - pad - 30.0))
+		_pref_btn.position = Vector2(roundf(px + 146.0), roundf(py + ph - pad - 28.0))
+		_suff_btn.position = Vector2(roundf(px + 250.0), roundf(py + ph - pad - 28.0))
 	else:
 		_close_btn.icon_only = true
 		_close_btn.set_key_size(Vector2(32.0, 30.0))
 		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), roundf(py + 10.0))
-		_pref_btn.set_key_size(Vector2(114.0, 34.0))
-		_suff_btn.set_key_size(Vector2(114.0, 34.0))
-		_pref_btn.position = Vector2(roundf(px + 208.0), roundf(py + ph - pad - 36.0))
-		_suff_btn.position = Vector2(roundf(px + 332.0), roundf(py + ph - pad - 36.0))
+		_pref_btn.display_label = "更换前缀"
+		_suff_btn.display_label = "更换后缀"
+		_pref_btn.set_key_size(Vector2(116.0, 34.0))
+		_suff_btn.set_key_size(Vector2(116.0, 34.0))
+		_pref_btn.position = Vector2(roundf(px + 208.0), roundf(py + ph - pad - 34.0))
+		_suff_btn.position = Vector2(roundf(px + 334.0), roundf(py + ph - pad - 34.0))
+
+	# Left Portrait Column
+	var port_sz := 120.0 if _is_compact else 168.0
+	var left_gap := 6.0 if _is_compact else 8.0
+	_portrait_rect = Rect2(roundf(px + pad), body_y, port_sz, port_sz)
+	var tag_h := 22.0 if _is_compact else 26.0
+	_island_tag_rect = Rect2(_portrait_rect.position.x, _portrait_rect.end.y + left_gap, port_sz, tag_h)
+	var arr_h := 22.0 if _is_compact else 26.0
+	_arrival_pill_rect = Rect2(_portrait_rect.position.x, _island_tag_rect.end.y + left_gap, port_sz, arr_h)
+
+	# Right Column: Hero Identity Card + 2x2 Rounded Info Cards
+	var ix := roundf(_portrait_rect.end.x + (14.0 if _is_compact else 20.0))
+	var iw := roundf(px + pw - pad - ix)
+	var right_bottom := _pref_btn.position.y - (8.0 if _is_compact else 12.0)
+	var hero_h := 58.0 if _is_compact else 76.0
+	_hero_card_rect = Rect2(ix, body_y, iw, hero_h)
+
+	var grid_y := _hero_card_rect.end.y + (8.0 if _is_compact else 10.0)
+	var grid_h := maxf(80.0, right_bottom - grid_y)
+	var gap := 8.0 if _is_compact else 10.0
+	var cw := floorf((iw - gap) * 0.5)
+	var ch := floorf((grid_h - gap) * 0.5)
+	_info_card_rects.clear()
+	for i in range(4):
+		var col_i := i % 2
+		var row_i := i / 2
+		_info_card_rects.append(Rect2(roundf(ix + float(col_i) * (cw + gap)), roundf(grid_y + float(row_i) * (ch + gap)), cw, ch))
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -138,58 +236,152 @@ func _draw() -> void:
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var pad := 12.0 if _is_compact else 20.0
-	var body_y: float = M.draw_module_header(self, _panel_rect, "岛民护照", f, _is_compact, _close_btn.position.x, true, true)
+	M.draw_module_header(self, _panel_rect, "岛民护照", f, _is_compact, _close_btn.position.x, true, true)
 
-	# Left Portrait LCD Bay + Dark Oscilloscope Island Tag
-	var port_sz := 118.0 if _is_compact else 168.0
-	var pr := Rect2(roundf(_panel_rect.position.x + pad), roundf(body_y + 4.0), port_sz, port_sz)
-	M.draw_lcd_screen(self, pr, false, true)
+	# 1. Left Portrait LCD Bay (prefers live clothed player sprite, falls back to preset face!)
+	M.draw_lcd_screen(self, _portrait_rect, false, true)
 	var preset := onboarding.player_preset if onboarding != null else "clover"
-	var face_tex := ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), preset)
-	if face_tex != null:
-		var ds := 96.0 if _is_compact else 128.0
-		draw_texture_rect(face_tex, Rect2(roundf(pr.position.x + (port_sz - ds) * 0.5), roundf(pr.position.y + (port_sz - ds) * 0.5), ds, ds), false)
+	var port_tex: Texture2D = live_portrait_tex
+	if port_tex == null:
+		port_tex = ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), preset)
+	if port_tex != null:
+		var tw := float(maxi(1, port_tex.get_width()))
+		var th := float(maxi(1, port_tex.get_height()))
+		var max_box := _portrait_rect.size.x - (16.0 if _is_compact else 24.0)
+		var sc := minf(max_box / tw, max_box / th)
+		var dw := roundf(tw * sc)
+		var dh := roundf(th * sc)
+		draw_texture_rect(
+			port_tex,
+			Rect2(roundf(_portrait_rect.position.x + (_portrait_rect.size.x - dw) * 0.5), roundf(_portrait_rect.position.y + (_portrait_rect.size.y - dh) * 0.5), dw, dh),
+			false
+		)
 
+	# Dark Oscilloscope Island Badge: optically center [8x8 LED + 7px gap + island_name] as one unit
 	var i_name := onboarding.island_name if onboarding != null else "晴风岛"
-	var tag_r := Rect2(pr.position.x, pr.end.y + 8.0, port_sz, 26.0 if _is_compact else 30.0)
-	M.draw_lcd_screen(self, tag_r, true, false)
-	M.draw_led(self, Vector2(tag_r.position.x + 8.0, roundf(tag_r.position.y + (tag_r.size.y - 8.0) * 0.5)), true)
-	var max_tag_w := tag_r.size.x - 28.0
-	var disp_in := i_name
-	if f.get_string_size(disp_in, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x > max_tag_w:
-		while disp_in.length() > 2 and f.get_string_size(disp_in + "…", HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x > max_tag_w:
-			disp_in = disp_in.substr(0, disp_in.length() - 1)
-		disp_in += "…"
-	var itw := f.get_string_size(disp_in, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-	M.draw_text(self, f, Vector2(roundf(tag_r.position.x + 22.0 + maxf(0.0, (max_tag_w - itw) * 0.5)), roundf(tag_r.position.y + (tag_r.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), disp_in, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
+	M.draw_lcd_screen(self, _island_tag_rect, true, false)
+	var led_sz := 8.0
+	var led_gap := 7.0
+	var tag_side_pad := 8.0 if _is_compact else 10.0
+	var max_tag_w := maxf(16.0, _island_tag_rect.size.x - tag_side_pad * 2.0 - led_sz - led_gap)
+	var disp_in := M.fit_text_px(i_name, max_tag_w, 12)
+	var itw := M.measure_text_px(disp_in, 12)
+	var unit_w := led_sz + led_gap + itw
+	var unit_x := roundf(_island_tag_rect.position.x + maxf(tag_side_pad, (_island_tag_rect.size.x - unit_w) * 0.5))
+	M.draw_led(self, Vector2(unit_x, roundf(_island_tag_rect.position.y + (_island_tag_rect.size.y - led_sz) * 0.5)), true)
+	M.draw_text(
+		self,
+		f,
+		Vector2(unit_x + led_sz + led_gap, M.text_baseline_y(_island_tag_rect.position.y, _island_tag_rect.size.y, 12)),
+		disp_in,
+		HORIZONTAL_ALIGNMENT_LEFT,
+		-1,
+		12,
+		M.COL_ON
+	)
 
-	# Right Recessed Dot-Matrix LCD Info Sheet
-	var ix := roundf(pr.end.x + (14.0 if _is_compact else 20.0))
-	var iy := pr.position.y
-	var iw := roundf(_panel_rect.end.x - pad - ix)
-	var ih := roundf(_pref_btn.position.y - iy - 12.0)
-	M.draw_lcd_screen(self, Rect2(ix, iy, iw, ih), false, true)
+	# Arrival Date Capsule Pill
+	var arr_s := onboarding.arrival_date if onboarding != null else "2026-12-17"
+	M.draw_badge_pill(self, _arrival_pill_rect, "ticket", arr_s, Color("#F6F1E4"), Color("#D6CEBA"), M.COL_SCREEN_DIM)
 
-	var p_name := onboarding.player_name if onboarding != null else "四叶"
+	# 2. Right Hero Identity Card (Name + Golden Title Pill Badge, zero colons!)
+	var p_name := onboarding.player_name if onboarding != null else "麦麦"
 	var title_s := nook_miles.get_full_title() if nook_miles != null else "初来乍到的岛民"
 	var fruit_s := db.get_item_name(onboarding.native_fruit) if (db != null and onboarding != null) else "苹果"
 	var hemi_s := "南半球" if (onboarding != null and onboarding.hemisphere == "south") else "北半球"
-	var arr_s := onboarding.arrival_date if onboarding != null else "2026-12-17"
+	var b_m := onboarding.birth_month if onboarding != null else 5
+	var b_d := onboarding.birth_day if onboarding != null else 1
+	var bday_s := "%d月%d日" % [b_m, b_d]
 	var bells_s := IsleWalletScript.format_number(wallet.pocket_bells + wallet.abd_bells) if wallet != null else "0"
 	var miles_s := IsleWalletScript.format_number(wallet.miles) if wallet != null else "0"
 
-	var rows := [
-		"称号：%s" % title_s,
-		"姓名：%s" % p_name,
-		"岛屿：%s（%s）" % [i_name, hemi_s],
-		"特产：%s · 登岛：%s" % [fruit_s, arr_s],
-		"资产：%s 铃钱 · %s 里" % [bells_s, miles_s],
+	M.draw_cozy_card(self, _hero_card_rect, Color("#FAF6EA"), Color("#D2C7B0"), Color("#DBD2BE"), 4.0)
+	var h_pad := 10.0 if _is_compact else 14.0
+	var pill_h := 22.0 if _is_compact else 26.0
+	var pill_bot := 8.0 if _is_compact else 10.0
+	var pill_r := Rect2(
+		_hero_card_rect.position.x + h_pad,
+		_hero_card_rect.end.y - pill_h - pill_bot,
+		_hero_card_rect.size.x - h_pad * 2.0,
+		pill_h
+	)
+	var upper_y := _hero_card_rect.position.y + (4.0 if _is_compact else 6.0)
+	var upper_h := maxf(18.0, pill_r.position.y - upper_y - (2.0 if _is_compact else 4.0))
+	var p_ic := M.get_duotone_icon("passport", 12, false)
+	if p_ic != null:
+		draw_texture(p_ic, Vector2(_hero_card_rect.position.x + h_pad, roundf(upper_y + (upper_h - 12.0) * 0.5)))
+	var name_fsz := 12 if _is_compact else 16
+	M.draw_text(
+		self,
+		f,
+		Vector2(_hero_card_rect.position.x + h_pad + 18.0, M.text_baseline_y(upper_y, upper_h, name_fsz)),
+		M.fit_text_px(p_name, _hero_card_rect.size.x - h_pad * 2.0 - 18.0, name_fsz),
+		HORIZONTAL_ALIGNMENT_LEFT,
+		-1,
+		name_fsz,
+		M.COL_INK_DEEP,
+		not _is_compact
+	)
+	M.draw_badge_pill(self, pill_r, "sparkle", title_s, Color("#FBF1CF"), Color("#D6B668"), M.COL_INK_DEEP, false)
+
+	# 3. 2x2 Rounded Icon-Led Info Cards with shared horizontal typographic grid
+	var cards_data: Array[Dictionary] = [
+		{"icon": "map", "label": "所在半球", "val": hemi_s, "sub": i_name, "col": M.COL_ACCENT_TEXT},
+		{"icon": "apple", "label": "岛屿特产", "val": fruit_s, "sub": "", "col": M.COL_INK_DEEP},
+		{"icon": "gift", "label": "居民生日", "val": bday_s, "sub": "", "col": Color("#B85842")},
+		{"icon": "bell_bag", "label": "岛民资产", "val": "%s 铃" % bells_s, "sub": "%s 里" % miles_s, "col": M.COL_INK_DEEP},
 	]
-	var rh := 26.0 if _is_compact else 36.0
-	for i in range(rows.size()):
-		var ty := roundf(iy + 24.0 + float(i) * rh)
-		if ty < iy + ih - 4.0:
-			M.draw_text(self, f, Vector2(roundf(ix + 14.0), ty), rows[i], HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if i <= 1 else M.COL_SCREEN_DIM)
-			if i < rows.size() - 1:
-				draw_rect(Rect2(ix + 10.0, ty + 8.0, iw - 20.0, 1.0), M.COL_RULE, true)
+	for i in range(mini(_info_card_rects.size(), cards_data.size())):
+		var cr := _info_card_rects[i]
+		var cd := cards_data[i]
+		M.draw_cozy_card(self, cr, Color("#F7F2E4"), Color("#D8CEB8"), Color("#E2D9C6"), 3.0)
+		var cp := 9.0 if _is_compact else 14.0
+		var hdr_y := cr.position.y + (6.0 if _is_compact else 8.0)
+		var hdr_h := 18.0 if _is_compact else 22.0
+		var ic_t := M.get_duotone_icon(String(cd["icon"]), 12, false)
+		var lx := cr.position.x + cp
+		if ic_t != null:
+			draw_texture(ic_t, Vector2(lx, roundf(hdr_y + (hdr_h - 12.0) * 0.5)))
+			lx += 18.0
+		M.draw_text(
+			self,
+			f,
+			Vector2(lx, M.text_baseline_y(hdr_y, hdr_h, 12)),
+			M.fit_text_px(String(cd["label"]), cr.end.x - lx - cp, 12),
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			12,
+			M.COL_SCREEN_DIM
+		)
+		var val_s := String(cd["val"])
+		var sub_s := String(cd["sub"])
+		var val_col := cd["col"] as Color
+		var vsz := 12 if _is_compact else 15
+		var body_top := hdr_y + hdr_h
+		var bot_pad := 8.0 if _is_compact else 12.0
+		var avail_h := maxf(34.0, cr.end.y - bot_pad - body_top)
+		var r1_h := minf(20.0 if _is_compact else 24.0, avail_h * 0.50)
+		var r2_h := minf(18.0 if _is_compact else 20.0, avail_h * 0.44)
+		var r1_y := body_top + (2.0 if _is_compact else 4.0)
+		var r2_y := minf(cr.end.y - bot_pad - r2_h, r1_y + r1_h + (2.0 if _is_compact else 4.0))
+		M.draw_text(
+			self,
+			f,
+			Vector2(cr.position.x + cp, M.text_baseline_y(r1_y, r1_h, vsz)),
+			M.fit_text_px(val_s, cr.size.x - cp * 2.0, vsz),
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			vsz,
+			val_col
+		)
+		if not sub_s.is_empty():
+			M.draw_text(
+				self,
+				f,
+				Vector2(cr.position.x + cp, M.text_baseline_y(r2_y, r2_h, 12)),
+				M.fit_text_px(sub_s, cr.size.x - cp * 2.0, 12),
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				12,
+				M.COL_SCREEN_DIM
+			)

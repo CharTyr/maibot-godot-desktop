@@ -28,6 +28,13 @@ var _chunks: Dictionary = {} # Vector2i(ax, az) -> Dictionary {root, grass_mi, c
 var _active_center_acre: Vector2i = Vector2i(-99, -99)
 var _active_radius: int = 1
 var last_acre_rebuild_ms: float = 0.0
+var _grid_data_img: Image = null
+
+const WATER_RIPPLE_SLOTS: int = 4
+const WATER_RIPPLE_DURATION_S: float = 1.15
+var _water_ripples: Array[Dictionary] = []
+var _water_ripple_write_idx: int = 0
+var _water_ripples_active_last: int = 0
 
 
 func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground: ShaderMaterial) -> void:
@@ -40,6 +47,10 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground
 	mat_water.set_shader_parameter("chamfer_banks", true)
 	mat_water.set_shader_parameter("chamfer_cut_m", CHAMFER_CUT)
 	mat_water.set_shader_parameter("fillet_cut_m", WATER_CORNER_CUT)
+	mat_water.set_shader_parameter("player_ripple_count", 0)
+	mat_water.set_shader_parameter("crown_count", 0)
+	mat_water.set_shader_parameter("lane_count", 0)
+	mat_water.set_shader_parameter("rainbow_mix", 0.0)
 	mat_mist = ShaderMaterial.new()
 	mat_mist.shader = load("res://shaders/cliff_waterfall_mist.gdshader")
 	if mat_ground != null:
@@ -52,6 +63,39 @@ func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_mat_ground
 	sync_grid_data_texture()
 
 
+func _compute_grid_cell_color(cx: int, cz: int) -> Color:
+	var lv := clampi(maxi(1, tile_map.get_height(cx, cz)), 1, 4)
+	var g := tile_map.get_ground(cx, cz)
+	var pk := tile_map.get_path(cx, cz)
+	var surf := 0
+	if pk == IsleTileMapScript.PathKind.CUSTOM:
+		surf = 8
+	elif pk == IsleTileMapScript.PathKind.TERRACOTTA:
+		surf = 7
+	elif pk == IsleTileMapScript.PathKind.WOOD or g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+		surf = 6
+	elif pk == IsleTileMapScript.PathKind.SAND or g == IsleTileMapScript.Ground.BEACH:
+		surf = 5
+	elif pk == IsleTileMapScript.PathKind.DARK_DIRT:
+		surf = 4
+	elif pk == IsleTileMapScript.PathKind.BRICK or g == IsleTileMapScript.Ground.PLAZA:
+		surf = 3
+	elif pk == IsleTileMapScript.PathKind.DIRT:
+		surf = 2
+	elif pk == IsleTileMapScript.PathKind.STONE or g == IsleTileMapScript.Ground.ROCK_SHORE:
+		surf = 1
+	var wat := 1 if tile_map.is_water_cell(cx, cz) else 0
+	var has_ramp := not tile_map.get_ramp_at(cx, cz).is_empty()
+	var has_higher_nb := (
+		tile_map.get_height(cx, cz - 1) > lv
+		or tile_map.get_height(cx, cz + 1) > lv
+		or tile_map.get_height(cx - 1, cz) > lv
+		or tile_map.get_height(cx + 1, cz) > lv
+	)
+	var flag_f := 1.0 if has_ramp else (0.5 if has_higher_nb else 0.0)
+	return Color(float(surf * 28) / 255.0, float(wat), float(lv * 50) / 255.0, flag_f)
+
+
 func sync_grid_data_texture() -> void:
 	if tile_map == null:
 		return
@@ -60,36 +104,8 @@ func sync_grid_data_texture() -> void:
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
 	for cz in range(h):
 		for cx in range(w):
-			var lv := clampi(maxi(1, tile_map.get_height(cx, cz)), 1, 4)
-			var g := tile_map.get_ground(cx, cz)
-			var pk := tile_map.get_path(cx, cz)
-			var surf := 0
-			if pk == IsleTileMapScript.PathKind.CUSTOM:
-				surf = 8
-			elif pk == IsleTileMapScript.PathKind.TERRACOTTA:
-				surf = 7
-			elif pk == IsleTileMapScript.PathKind.WOOD or g == IsleTileMapScript.Ground.AIRPORT_DOCK:
-				surf = 6
-			elif pk == IsleTileMapScript.PathKind.SAND or g == IsleTileMapScript.Ground.BEACH:
-				surf = 5
-			elif pk == IsleTileMapScript.PathKind.DARK_DIRT:
-				surf = 4
-			elif pk == IsleTileMapScript.PathKind.BRICK or g == IsleTileMapScript.Ground.PLAZA:
-				surf = 3
-			elif pk == IsleTileMapScript.PathKind.DIRT:
-				surf = 2
-			elif pk == IsleTileMapScript.PathKind.STONE or g == IsleTileMapScript.Ground.ROCK_SHORE:
-				surf = 1
-			var wat := 1 if tile_map.is_water_cell(cx, cz) else 0
-			var has_ramp := not tile_map.get_ramp_at(cx, cz).is_empty()
-			var has_higher_nb := (
-				tile_map.get_height(cx, cz - 1) > lv
-				or tile_map.get_height(cx, cz + 1) > lv
-				or tile_map.get_height(cx - 1, cz) > lv
-				or tile_map.get_height(cx + 1, cz) > lv
-			)
-			var flag_f := 1.0 if has_ramp else (0.5 if has_higher_nb else 0.0)
-			img.set_pixel(cx, cz, Color(float(surf * 28) / 255.0, float(wat), float(lv * 50) / 255.0, flag_f))
+			img.set_pixel(cx, cz, _compute_grid_cell_color(cx, cz))
+	_grid_data_img = img
 	if grid_data_tex == null or grid_data_tex.get_width() != w or grid_data_tex.get_height() != h:
 		grid_data_tex = ImageTexture.create_from_image(img)
 	else:
@@ -108,14 +124,131 @@ func sync_grid_data_texture() -> void:
 		mat_ground.set_shader_parameter("grid_cell_size", IsleTileMapScript.TILE_SIZE_M)
 
 
-func apply_time_of_day(time_shade_bias: float, night_tint: Color, rain_amt: float = 0.0) -> void:
+func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:
+	if tile_map == null:
+		return
+	var w := IsleTileMapScript.WIDTH
+	var h := IsleTileMapScript.HEIGHT
+	if _grid_data_img == null or grid_data_tex == null or _grid_data_img.get_width() != w or _grid_data_img.get_height() != h:
+		sync_grid_data_texture()
+		return
+	var x0 := maxi(0, cx - radius)
+	var x1 := mini(w - 1, cx + radius)
+	var z0 := maxi(0, cz - radius)
+	var z1 := mini(h - 1, cz + radius)
+	for zz in range(z0, z1 + 1):
+		for xx in range(x0, x1 + 1):
+			_grid_data_img.set_pixel(xx, zz, _compute_grid_cell_color(xx, zz))
+	grid_data_tex.update(_grid_data_img)
+
+
+func apply_time_of_day(
+	time_shade_bias: float,
+	night_tint: Color,
+	rain_amt: float = 0.0,
+	night_dim: float = 0.0,
+	rainbow_amt: float = 0.0
+) -> void:
 	if mat_water != null:
 		mat_water.set_shader_parameter("time_shade_bias", time_shade_bias)
 		mat_water.set_shader_parameter("night_tint", night_tint)
-		mat_water.set_shader_parameter("rain_amount", rain_amt)
+		mat_water.set_shader_parameter("rain_amount", clampf(rain_amt, 0.0, 1.0))
+		mat_water.set_shader_parameter("rainbow_mix", clampf(rainbow_amt, 0.0, 1.0))
 		mat_water.set_shader_parameter("autumn_pond", current_season_id == "autumn")
 	if mat_mist != null:
-		mat_mist.set_shader_parameter("night_dim", clampf((time_shade_bias - 0.45) * 1.6, 0.0, 1.0))
+		var eff_dim := clampf(maxf(night_dim, (time_shade_bias - 0.45) * 1.6), 0.0, 1.0)
+		mat_mist.set_shader_parameter("night_dim", eff_dim)
+
+
+func push_water_ripple(world_xz: Vector2, max_radius: float = 1.45) -> void:
+	## 4-slot ring buffer driving acnh_water.gdshader concentric interactive ripples (fishing bobber, stone toss, diving).
+	var slot_data := {
+		"xz": world_xz,
+		"age": 0.0,
+		"dur": WATER_RIPPLE_DURATION_S,
+		"max_r": maxf(0.45, max_radius),
+	}
+	if _water_ripples.size() < WATER_RIPPLE_SLOTS:
+		_water_ripples.append(slot_data)
+	else:
+		var placed := false
+		for i in range(_water_ripples.size()):
+			if float(_water_ripples[i].get("age", 99.0)) >= float(_water_ripples[i].get("dur", WATER_RIPPLE_DURATION_S)):
+				_water_ripples[i] = slot_data
+				placed = true
+				break
+		if not placed:
+			_water_ripples[_water_ripple_write_idx % WATER_RIPPLE_SLOTS] = slot_data
+			_water_ripple_write_idx = (_water_ripple_write_idx + 1) % WATER_RIPPLE_SLOTS
+	_upload_water_ripples()
+
+
+func tick_water_fx(delta: float) -> void:
+	if _water_ripples.is_empty():
+		if _water_ripples_active_last > 0:
+			_upload_water_ripples()
+		return
+	var keep: Array[Dictionary] = []
+	for rip in _water_ripples:
+		var next_age := float(rip.get("age", 0.0)) + maxf(0.0, delta)
+		var dur := maxf(0.15, float(rip.get("dur", WATER_RIPPLE_DURATION_S)))
+		if next_age < dur:
+			rip["age"] = next_age
+			keep.append(rip)
+	_water_ripples = keep
+	_upload_water_ripples()
+
+
+func _upload_water_ripples() -> void:
+	if mat_water == null:
+		return
+	var packed := PackedVector4Array()
+	packed.resize(WATER_RIPPLE_SLOTS)
+	var active_cnt := mini(_water_ripples.size(), WATER_RIPPLE_SLOTS)
+	for i in range(WATER_RIPPLE_SLOTS):
+		if i < active_cnt:
+			var r := _water_ripples[i]
+			var xz: Vector2 = r.get("xz", Vector2.ZERO) as Vector2
+			var prog := clampf(float(r.get("age", 0.0)) / maxf(0.15, float(r.get("dur", WATER_RIPPLE_DURATION_S))), 0.0, 1.0)
+			var max_r := float(r.get("max_r", 1.45))
+			packed[i] = Vector4(xz.x, xz.y, prog, max_r)
+		else:
+			packed[i] = Vector4(0.0, 0.0, 1.0, 0.5)
+	mat_water.set_shader_parameter("player_ripple_count", active_cnt)
+	mat_water.set_shader_parameter("player_ripples", packed)
+	_water_ripples_active_last = active_cnt
+
+
+func sync_water_anchors(crowns: Array, fish_lanes: Array) -> void:
+	## Uploads up to 8 riverside tree canopy reflection anchors & up to 4 swimming fish silhouette lanes to acnh_water.gdshader.
+	if mat_water == null:
+		return
+	var c_arr := PackedVector4Array()
+	for cv in crowns:
+		if c_arr.size() >= 8:
+			break
+		if cv is Vector4:
+			c_arr.append(cv as Vector4)
+	var c_cnt := c_arr.size()
+	c_arr.resize(8)
+	for ci in range(c_cnt, 8):
+		c_arr[ci] = Vector4.ZERO
+
+	var l_arr := PackedVector4Array()
+	for lv in fish_lanes:
+		if l_arr.size() >= 4:
+			break
+		if lv is Vector4:
+			l_arr.append(lv as Vector4)
+	var l_cnt := l_arr.size()
+	l_arr.resize(4)
+	for li in range(l_cnt, 4):
+		l_arr[li] = Vector4.ZERO
+
+	mat_water.set_shader_parameter("crown_count", c_cnt)
+	mat_water.set_shader_parameter("crowns", c_arr)
+	mat_water.set_shader_parameter("lane_count", l_cnt)
+	mat_water.set_shader_parameter("fish_lanes", l_arr)
 
 
 func apply_season_state(season_id: String, snow_cover: float) -> void:

@@ -18,6 +18,7 @@ var current_biome_id: String = "meadow_summer"
 var terrain_grid_ref: ValleyTerrainGrid = null
 var cam_pitch_rad: float = -0.49
 var cam_yaw_rad: float = 0.0
+var focus_origin: Vector3 = Vector3.ZERO
 var last_night_w: float = 0.0
 var last_dusk_w: float = 0.0
 
@@ -55,6 +56,24 @@ func set_camera_angles(pitch_deg: float, yaw_deg: float) -> void:
 	cam_yaw_rad = deg_to_rad(yaw_deg)
 	if air_mat != null:
 		air_mat.set_shader_parameter("cam_angles", Vector2(cam_pitch_rad, cam_yaw_rad))
+
+
+func set_focus_origin(pos: Vector3) -> void:
+	focus_origin = pos
+	if air_mat != null:
+		air_mat.set_shader_parameter("focus_origin", focus_origin)
+	if ripple_mat != null:
+		ripple_mat.set_shader_parameter("focus_origin", focus_origin)
+	var air_box := AABB(focus_origin + Vector3(-34.0, -6.0, -24.0), Vector3(68.0, 28.0, 48.0))
+	var rip_box := AABB(focus_origin + Vector3(-34.0, -6.0, -24.0), Vector3(68.0, 20.0, 48.0))
+	if air_mm_inst != null:
+		air_mm_inst.custom_aabb = air_box
+		if air_mm_inst.multimesh != null:
+			air_mm_inst.multimesh.custom_aabb = air_box
+	if ripple_mm_inst != null:
+		ripple_mm_inst.custom_aabb = rip_box
+		if ripple_mm_inst.multimesh != null:
+			ripple_mm_inst.multimesh.custom_aabb = rip_box
 
 
 func setup() -> void:
@@ -230,17 +249,20 @@ func _rebuild_particle_pools() -> void:
 	var count: int = 72
 
 	if effective_mode == "clear_pollen":
-		mode_idx = 1; count = 72
+		mode_idx = 1; count = 96
 	elif effective_mode == "falling_leaves":
-		mode_idx = 2; count = 96
+		mode_idx = 2; count = 128
 	elif effective_mode == "summer_rain":
-		mode_idx = 3; count = 210
+		mode_idx = 3; count = 260
 	elif effective_mode == "soft_snow":
-		mode_idx = 4; count = 155
+		mode_idx = 4; count = 196
 
 	var palette_cols: Array[Color] = _get_tinted_mode_colors(effective_mode, last_night_w, last_dusk_w)
 	air_mat.set_shader_parameter("weather_mode", mode_idx)
 	air_mat.set_shader_parameter("cam_angles", Vector2(cam_pitch_rad, cam_yaw_rad))
+	air_mat.set_shader_parameter("focus_origin", focus_origin)
+	if ripple_mat != null:
+		ripple_mat.set_shader_parameter("focus_origin", focus_origin)
 	air_mat.set_shader_parameter("pal_count", palette_cols.size())
 	for pi in range(5):
 		var c: Color = palette_cols[pi % palette_cols.size()]

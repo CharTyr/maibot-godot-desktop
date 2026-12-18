@@ -85,6 +85,7 @@ var _hit_boxes: Array[Dictionary] = [] # [{rect, kind, val}]
 var _flag_canvas_rect: Rect2 = Rect2()
 var _flag_cell_px: float = 18.0
 var _tune_col_rects: Array[Rect2] = []
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 
 func _ready() -> void:
@@ -122,6 +123,7 @@ func open_modal(initial_tab: String = "tune") -> void:
 	_tune_playing = false
 	_tune_play_step = -1
 	_flag_undo.clear()
+	_kstate.reset(self)
 	if active_tab == "rating":
 		trigger_star_stamp_anim()
 	if town_hall != null:
@@ -143,6 +145,7 @@ func close_modal() -> void:
 	is_open = false
 	visible = false
 	_tune_playing = false
+	_kstate.reset(self)
 	closed.emit()
 
 
@@ -214,9 +217,22 @@ func _compute_layout() -> void:
 		_cta_rect = Rect2(px + pw - 16.0 - 156.0, py + 460.0, 156.0, 36.0)
 
 
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {"close": _close_rect, "cta": _cta_rect}
+	for i in range(_tab_rects.size()):
+		hits["tab_%d" % i] = _tab_rects[i]
+	for hi in range(_hit_boxes.size()):
+		var hb := _hit_boxes[hi]
+		var hk := String(hb.get("hit_key", ""))
+		if not hk.is_empty():
+			hits[hk] = hb["rect"] as Rect2
+	return hits
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
 		if not mb.pressed:
@@ -430,14 +446,15 @@ func _draw() -> void:
 
 	var total_b := (wallet.pocket_bells + wallet.abd_bells) if wallet != null else 0
 	M.draw_badge_pill(self, bal_r, "bell_bag", "%s" % IsleWalletScript.format_number(total_b), Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
-	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
+	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
 
-	# 4 Tabs
+	# 5 Tabs (pressed ONLY on live mouse-down!)
 	for i in range(TABS.size()):
 		var td := TABS[i] as Dictionary
 		var is_act := (String(td["id"]) == active_tab)
 		var lbl := String(td["short"] if _is_compact else td["label"])
-		M.draw_icon_keycap(self, _tab_rects[i], String(td["icon"]), lbl, "mint" if is_act else "normal", is_act)
+		var tk := "tab_%d" % i
+		M.draw_icon_keycap(self, _tab_rects[i], String(td["icon"]), lbl, "mint" if is_act else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
 	# Main LCD body
 	if active_tab == "tune":
@@ -500,7 +517,7 @@ func _draw() -> void:
 			cta_icon = "gift" if can_claim_gold else "sparkle"
 			cta_lbl = ("领金水壶" if _is_compact else "领取金水壶配方") if can_claim_gold else "刷新评级"
 	M.draw_badge_pill(self, Rect2(pill_x, foot_y, pill_w, foot_h), foot_icon, foot_txt, Color("#F3EFE2"), M.COL_RULE, M.COL_SCREEN_INK)
-	M.draw_icon_keycap(self, _cta_rect, cta_icon, cta_lbl, "coral")
+	M.draw_icon_keycap(self, _cta_rect, cta_icon, cta_lbl, "coral", _kstate.is_pressed("cta"), _kstate.is_hovered("cta"))
 
 
 func _draw_tune_tab(f: Font) -> void:
@@ -509,8 +526,8 @@ func _draw_tune_tab(f: Font) -> void:
 	var top_h := 24.0 if _is_compact else 30.0
 	var y0 := _body_rect.position.y + 6.0
 	var play_r := Rect2(_body_rect.position.x + pad, y0, 62.0 if _is_compact else 78.0, top_h)
-	M.draw_icon_keycap(self, play_r, "music", "停止" if _tune_playing else "试听", "mint" if _tune_playing else "normal", _tune_playing)
-	_hit_boxes.append({"rect": play_r, "kind": "tune_play", "val": true})
+	M.draw_icon_keycap(self, play_r, "music", "停止" if _tune_playing else "试听", "mint" if _tune_playing else "normal", _kstate.is_pressed("tune_play"), _kstate.is_hovered("tune_play"))
+	_hit_boxes.append({"rect": play_r, "kind": "tune_play", "val": true, "hit_key": "tune_play"})
 
 	var presets := db.town_hall_data.get("tune_presets", []) as Array if db != null else []
 	var px_p := play_r.end.x + 8.0
@@ -518,8 +535,9 @@ func _draw_tune_tab(f: Font) -> void:
 		var pd := presets[pi] as Dictionary
 		var pw := 68.0 if _is_compact else 88.0
 		var pr := Rect2(px_p, y0, pw, top_h)
-		M.draw_icon_keycap(self, pr, "", String(pd.get("name", "预设")), "normal")
-		_hit_boxes.append({"rect": pr, "kind": "tune_preset", "val": pd.get("notes", [])})
+		var pk := "tune_preset_%d" % pi
+		M.draw_icon_keycap(self, pr, "", String(pd.get("name", "预设")), "normal", _kstate.is_pressed(pk), _kstate.is_hovered(pk))
+		_hit_boxes.append({"rect": pr, "kind": "tune_preset", "val": pd.get("notes", []), "hit_key": pk})
 		px_p += pw + 6.0
 
 	var nv_cur := _edit_tune[_sel_tune_col] if _sel_tune_col < _edit_tune.size() else 7
@@ -603,8 +621,9 @@ func _draw_flag_tab(f: Font) -> void:
 		var td: Array = tools[ti] as Array
 		var tr := Rect2(rx + float(ti) * (tw + 6.0), ty, tw, th)
 		var is_t := (String(td[0]) == _flag_tool)
-		M.draw_icon_keycap(self, tr, String(td[1]), String(td[2]), "mint" if is_t else "normal", is_t)
-		_hit_boxes.append({"rect": tr, "kind": "flag_tool", "val": String(td[0])})
+		var fk := "flag_tool_%d" % ti
+		M.draw_icon_keycap(self, tr, String(td[1]), String(td[2]), "mint" if is_t else "normal", _kstate.is_pressed(fk), _kstate.is_hovered(fk))
+		_hit_boxes.append({"rect": tr, "kind": "flag_tool", "val": String(td[0]), "hit_key": fk})
 
 	# Mini Flagpole Live Preview
 	var prev_w := 76.0 if _is_compact else 112.0
@@ -685,11 +704,13 @@ func _draw_infra_tab(f: Font) -> void:
 	]
 	var sx := _body_rect.position.x + pad
 	var sw := 88.0 if _is_compact else 118.0
-	for sd in subs:
+	for sdi in range(subs.size()):
+		var sd: Array = subs[sdi] as Array
 		var sr := Rect2(sx, y0, sw, sub_h)
 		var is_s := (String(sd[0]) == _infra_sub)
-		M.draw_icon_keycap(self, sr, String(sd[1]), String(sd[2]), "mint" if is_s else "normal", is_s)
-		_hit_boxes.append({"rect": sr, "kind": "infra_sub", "val": String(sd[0])})
+		var ik := "infra_sub_%d" % sdi
+		M.draw_icon_keycap(self, sr, String(sd[1]), String(sd[2]), "mint" if is_s else "normal", _kstate.is_pressed(ik), _kstate.is_hovered(ik))
+		_hit_boxes.append({"rect": sr, "kind": "infra_sub", "val": String(sd[0]), "hit_key": ik})
 		sx += sw + 6.0
 
 	# Active project inline progress bar + cancel keycap
@@ -699,8 +720,8 @@ func _draw_infra_tab(f: Font) -> void:
 		var don := int(proj.get("donated", 0))
 		var cbtn_w := 52.0 if _is_compact else 68.0
 		var cbtn := Rect2(_body_rect.end.x - pad - cbtn_w, y0, cbtn_w, sub_h)
-		M.draw_icon_keycap(self, cbtn, "close", "撤回", "normal")
-		_hit_boxes.append({"rect": cbtn, "kind": "infra_cancel", "val": true})
+		M.draw_icon_keycap(self, cbtn, "close", "撤回", "normal", _kstate.is_pressed("infra_cancel"), _kstate.is_hovered("infra_cancel"))
+		_hit_boxes.append({"rect": cbtn, "kind": "infra_cancel", "val": true, "hit_key": "infra_cancel"})
 		var pr_w := cbtn.position.x - sx - 8.0
 		if pr_w >= 80.0:
 			M.draw_badge_pill(self, Rect2(sx, y0, pr_w, sub_h), "coin", "募捐 %dk/%dk" % [don / 1000, cost / 1000], Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
@@ -821,11 +842,11 @@ func _draw_rating_tab(f: Font) -> void:
 		ms_bg = Color("#EDF6EE"); ms_bd = M.COL_METER; ms_ink = M.COL_ACCENT_TEXT
 	else:
 		ms_text = "达到 3 星即可邀请弦音举办海岛音乐会" if not _is_compact else "满 3 星开启弦音音乐会"
-	M.draw_badge_pill(self, Rect2(info_x, by + (28.0 if _is_compact else 46.0), info_w, 20.0 if _is_compact else 26.0), "guitar" if stars >= 3 else "star_rating", ms_text, ms_bg, ms_bd, ms_ink)
+	M.draw_badge_pill(self, Rect2(info_x, by + (26.0 if _is_compact else 46.0), info_w, 19.0 if _is_compact else 26.0), "guitar" if stars >= 3 else "star_rating", ms_text, ms_bg, ms_bd, ms_ink)
 
-	# Hairline 1
-	var hl1_y := by + (52.0 if _is_compact else 84.0)
-	var hl2_y := by + (154.0 if _is_compact else 248.0)
+	# Hairline 1 (>= 8px clearance above, >= 10px below before text baselines)
+	var hl1_y := by + (54.0 if _is_compact else 84.0)
+	var hl2_y := by + (155.0 if _is_compact else 248.0)
 	M.draw_hairline(self, bx + pad, hl1_y, bw - pad * 2.0)
 
 	# Region B: Dual-Axis Development (Left) & Scenery (Right)
@@ -847,8 +868,8 @@ func _draw_rating_tab(f: Font) -> void:
 	M.draw_segmented_meter(self, Rect2(lx, by_m + (16.0 if _is_compact else 22.0), lw, 10.0 if _is_compact else 14.0), clampf(float(dev_pts) / 665.0, 0.0, 1.0), 12, Color("#3FAE72"))
 
 	var p_h := 22.0 if _is_compact else 28.0
-	var p1_y := by_m + (34.0 if _is_compact else 50.0)
-	var p2_y := p1_y + p_h + (6.0 if _is_compact else 10.0)
+	var p1_y := by_m + (32.0 if _is_compact else 50.0)
+	var p2_y := p1_y + p_h + (5.0 if _is_compact else 10.0)
 	var vil_ok := vil_cnt >= 8
 	M.draw_badge_pill(self, Rect2(lx, p1_y, lw, p_h), "users", "常驻岛民 %d / 10 位" % vil_cnt, Color("#EDF6EE") if vil_ok else Color("#F3EFE2"), M.COL_METER if vil_ok else M.COL_RULE, M.COL_ACCENT_TEXT if vil_ok else M.COL_SCREEN_INK)
 	var infra_txt := ("桥坡 %d · 家具 %d" % [infra_cnt, furn_cnt]) if _is_compact else ("桥坡设施 %d 处 · 户外家具 %d 件" % [infra_cnt, furn_cnt])
@@ -870,7 +891,7 @@ func _draw_rating_tab(f: Font) -> void:
 	# Hairline 2 + Region C: Secretary Kui's 1-Line Deterministic Tip
 	M.draw_hairline(self, bx + pad, hl2_y, bw - pad * 2.0)
 	var av_sz := 24.0 if _is_compact else 30.0
-	var tip_y := hl2_y + (8.0 if _is_compact else 22.0)
+	var tip_y := hl2_y + (10.0 if _is_compact else 22.0)
 	var av_r := Rect2(bx + pad, tip_y, av_sz, av_sz)
 	M._draw_chamfer_rect(self, av_r.position.x, av_r.position.y, av_r.size.x, av_r.size.y, 2.0, M.COL_GOLD)
 	draw_rect(av_r.grow(-1.0), Color("#FAF3DF"), true)

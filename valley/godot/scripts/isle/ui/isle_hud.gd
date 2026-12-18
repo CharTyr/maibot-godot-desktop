@@ -28,6 +28,7 @@ signal decor_mode_pressed()
 signal home_storage_pressed()
 signal exit_interior_pressed()
 signal recenter_camera_pressed()
+signal settings_pressed()
 
 var db: IsleContentDBScript
 var tile_map: IsleTileMapScript
@@ -41,6 +42,7 @@ var _derby_pill_rect: Rect2 = Rect2()
 var _last_catch_card_rect: Rect2 = Rect2()
 
 var minimap_mode: int = 0 # 0=always, 1=while_moving, 2=hidden
+var is_raining: bool = false
 var player_cell: Vector2i = Vector2i(56, 60)
 var player_moving: bool = false
 var context_prompt_label: String = ""
@@ -58,6 +60,7 @@ var _decor_btn: MBtn
 var _storage_btn: MBtn
 var _exit_in_btn: MBtn
 var _recenter_btn: MBtn
+var _settings_btn: MBtn
 
 var _minimap_tex: ImageTexture = null
 var _minimap_rect: Rect2 = Rect2()
@@ -104,7 +107,7 @@ func get_top_left_layout_audit() -> Dictionary:
 	_layout_controls()
 	var vp := Rect2(Vector2.ZERO, size)
 	var rects: Array[Rect2] = []
-	for b in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn]:
+	for b in [_phone_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn]:
 		if b != null and b.visible:
 			rects.append(Rect2(b.position, b.size))
 	if not dialogue_open and stamina != null and stamina.current > 0:
@@ -132,11 +135,11 @@ func _ready() -> void:
 	_phone_btn.pressed.connect(func() -> void: phone_pressed.emit())
 	add_child(_phone_btn)
 
-	_pockets_btn = MBtn.new("bag", "随身口袋", "normal", Vector2(62, 34), false, "口袋")
+	_pockets_btn = MBtn.new("bag", "随身口袋", "normal", Vector2(76, 36), false, "口袋")
 	_pockets_btn.pressed.connect(func() -> void: pockets_pressed.emit())
 	add_child(_pockets_btn)
 
-	_tools_btn = MBtn.new("tool_ring", "工具轮盘", "normal", Vector2(62, 34), false, "工具")
+	_tools_btn = MBtn.new("tool_ring", "工具轮盘", "normal", Vector2(76, 36), false, "工具")
 	_tools_btn.pressed.connect(func() -> void: tools_pressed.emit())
 	add_child(_tools_btn)
 
@@ -164,6 +167,11 @@ func _ready() -> void:
 	_recenter_btn.visible = false
 	_recenter_btn.pressed.connect(func() -> void: recenter_camera_pressed.emit())
 	add_child(_recenter_btn)
+
+	_settings_btn = MBtn.new("sliders", "系统设置", "normal", Vector2(36, 34), true, "")
+	_settings_btn.visible = false
+	_settings_btn.pressed.connect(func() -> void: settings_pressed.emit())
+	add_child(_settings_btn)
 
 
 func setup(p_db: IsleContentDBScript, p_map: IsleTileMapScript, p_clock: IsleClockScript, p_stamina: IsleStaminaScript, p_miles: IsleNookMilesScript, p_onb: IsleOnboardingScript, p_pockets: IslePocketsScript) -> void:
@@ -349,6 +357,13 @@ func _layout_controls() -> void:
 		_exit_in_btn.set_key_size(Vector2(30.0 if _is_compact else 36.0, in_h))
 		_exit_in_btn.position = Vector2(roundf(in_x), in_y)
 		in_x = _exit_in_btn.position.x + _exit_in_btn.size.x + (6.0 if _is_compact else 8.0)
+	_settings_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
+	if _settings_btn.visible:
+		_settings_btn.icon_only = true
+		_settings_btn.display_label = ""
+		_settings_btn.set_key_size(Vector2(30.0 if _is_compact else 36.0, in_h))
+		_settings_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _settings_btn.position.x + _settings_btn.size.x + (6.0 if _is_compact else 8.0)
 	_top_left_next_x = roundf(in_x)
 
 	var hide_bottom := modal_blocking or dialogue_open
@@ -365,19 +380,18 @@ func _layout_controls() -> void:
 	else:
 		_pockets_btn.icon_only = false
 		_tools_btn.icon_only = false
-		var bw := 62.0
-		var bh := 34.0
+		var bw := 76.0
+		var bh := 36.0
 		_tools_btn.set_key_size(Vector2(bw, bh))
 		_pockets_btn.set_key_size(Vector2(bw, bh))
 		_tools_btn.position = Vector2(vs.x - m - bw, vs.y - m - bh)
-		_pockets_btn.position = Vector2(vs.x - m - bw * 2.0 - 6.0, vs.y - m - bh)
-		_minimap_rect = Rect2(vs.x - m - 130.0, vs.y - m - bh - 106.0, 130.0, 98.0)
+		_pockets_btn.position = Vector2(vs.x - m - bw * 2.0 - 8.0, vs.y - m - bh)
+		_minimap_rect = Rect2(vs.x - m - 136.0, vs.y - m - bh - 108.0, 136.0, 100.0)
 
 	if _ctx_btn.visible and not context_prompt_label.is_empty():
-		var f := ValleyPocketUiTheme.get_pixel_font()
-		var tw := f.get_string_size(context_prompt_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x if f != null else 64.0
-		var cw := roundf(maxf(92.0, tw + 38.0))
-		var ch := 30.0 if _is_compact else 34.0
+		var tw := M.measure_text_px(context_prompt_label, 12)
+		var cw := roundf(maxf(104.0, tw + 46.0))
+		var ch := 30.0 if _is_compact else 36.0
 		var cy := (_pockets_btn.position.y - ch - 8.0) if _is_compact else (_minimap_rect.position.y - ch - 10.0)
 		_ctx_btn.set_key_size(Vector2(cw, ch))
 		_ctx_btn.position = Vector2(roundf(vs.x - m - cw), roundf(cy))
@@ -516,7 +530,8 @@ func _draw() -> void:
 		var day_n := int(dt.get("day", 1))
 		var wd := db.get_weekday_zh(int(dt.get("weekday", 0))) if db != null else ""
 		var band := clock.get_time_band()
-		var w_icon := "moon" if band == "night" else ("snow" if clock.get_season_id() == "winter" else "sun")
+		var is_winter := clock.get_season_id() == "winter"
+		var w_icon := "rain" if (is_raining and not is_winter) else ("snow" if is_winter else ("moon" if band == "night" else "sun"))
 		if _is_compact:
 			var clk_a := maxf(0.66, _chrome_alpha)
 			var label := "%s · %d/%d %s" % [hm, mon, day_n, wd.substr(1) if wd.length() > 1 else wd]
@@ -529,20 +544,20 @@ func _draw() -> void:
 			var ic := M.get_duotone_icon(w_icon, 12, false)
 			if ic != null:
 				draw_texture(ic, Vector2(roundf(sc.position.x + 6.0), roundf(sc.position.y + 5.0)), Color(1, 1, 1, clk_a))
-			var ty := roundf(sc.position.y + (sc.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			M.draw_text(self, f, Vector2(roundf(sc.position.x + 22.0), ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, clk_a))
+			var ty := M.text_baseline_y(sc.position.y, sc.size.y, 12)
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 24.0), ty), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, clk_a))
 		else:
-			var cr := Rect2(m, roundf(vs.y - m - 62.0), 204.0, 58.0)
+			var cr := Rect2(m, roundf(vs.y - m - 66.0), 214.0, 66.0)
 			M.draw_chassis(self, cr, false, M.COL_PANEL)
 			var sc := Rect2(cr.position.x + 6.0, cr.position.y + 6.0, cr.size.x - 12.0, cr.size.y - 12.0)
 			M.draw_lcd_screen(self, sc, false, true)
-			M.draw_text(self, f, Vector2(roundf(sc.position.x + 10.0), roundf(sc.position.y + 25.0)), hm, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 12.0), roundf(sc.position.y + 26.0)), hm, HORIZONTAL_ALIGNMENT_LEFT, -1, 24, M.COL_INK_DEEP)
 			var ic := M.get_duotone_icon(w_icon, 12, false)
 			if ic != null:
-				draw_texture(ic, Vector2(roundf(sc.end.x - 20.0), roundf(sc.position.y + 8.0)))
+				draw_texture(ic, Vector2(roundf(sc.end.x - 22.0), roundf(sc.position.y + 10.0)))
 			var date_s := "%d月%d日 %s" % [mon, day_n, wd]
-			M.draw_text(self, f, Vector2(roundf(sc.position.x + 10.0), roundf(sc.position.y + 40.0)), date_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
-			M.draw_led(self, Vector2(roundf(sc.end.x - 16.0), roundf(sc.end.y - 14.0)), true)
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 12.0), roundf(sc.position.y + 44.0)), date_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+			M.draw_led(self, Vector2(roundf(sc.end.x - 18.0), roundf(sc.end.y - 16.0)), true)
 
 	# 4. Bottom-right Live Clickable Pixel Minimap in Millennium Hardware Bezel (1320 only!)
 	if _should_draw_minimap() and _chrome_alpha > 0.05:

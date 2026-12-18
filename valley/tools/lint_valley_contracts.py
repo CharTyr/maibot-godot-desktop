@@ -1667,6 +1667,11 @@ def check_m5_gdscript_compile_and_uid_gate(valley_root: Path, run_godot: bool) -
         "shaders/fireworks_sky.gdshader",
         "tools/isle_m8_soak_events_check.gd",
         "tools/isle_m8_render_showcase.gd",
+        "scripts/isle/ui/isle_outdoor_decor_ui.gd",
+        "scripts/isle/ui/isle_photo_album_modal.gd",
+        "scripts/isle/ui/isle_settings_modal.gd",
+        "tools/isle_m9_heritage_polish_check.gd",
+        "tools/isle_m9_render_showcase.gd",
     ]
     for rel_m5 in m5_plus_paths:
         fp_m5 = godot_dir / rel_m5

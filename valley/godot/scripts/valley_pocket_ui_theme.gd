@@ -2028,6 +2028,14 @@ static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.130
 		"close":
 			dur = 0.062
+		"confirm":
+			dur = 0.088
+		"open":
+			dur = 0.082
+		"cancel":
+			dur = 0.068
+		"deny":
+			dur = 0.112
 	var n_samples := int(float(sr) * dur)
 	var pcm := PackedByteArray()
 	pcm.resize(n_samples * 2)
@@ -2087,6 +2095,34 @@ static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 				var lt_cl := t if t < 0.028 else (t - 0.028)
 				var e_cl := minf(1.0, lt_cl / 0.003) * exp(-lt_cl * 74.0)
 				s = sin(TAU * f_cl * lt_cl) * e_cl * 0.24
+			"confirm":
+				# Gentle warm wood-marimba double-tick (G4 -> C5)
+				var f_cf := 392.00 if t < 0.036 else 523.25
+				var lt_cf := t if t < 0.036 else (t - 0.036)
+				var e_cf := minf(1.0, lt_cf / 0.003) * exp(-lt_cf * 54.0)
+				s = (sin(TAU * f_cf * lt_cf) * 0.82 + sin(TAU * f_cf * 2.0 * lt_cf) * 0.14) * e_cf * 0.27
+			"open":
+				# Soft ascending drawer/page open glide
+				var u_op := clampf(t / dur, 0.0, 1.0)
+				var f_op := lerpf(260.0, 430.0, u_op)
+				ph1 += TAU * f_op * inv_sr
+				var e_op := sin(u_op * PI) * exp(-t * 18.0)
+				s = (sin(ph1) * 0.84 + sin(ph1 * 2.0) * 0.12) * e_op * 0.25
+			"cancel":
+				# Soft descending close wood tap
+				var f_ca := 370.00 if t < 0.030 else 277.18
+				var lt_ca := t if t < 0.030 else (t - 0.030)
+				var e_ca := minf(1.0, lt_ca / 0.003) * exp(-lt_ca * 68.0)
+				s = (sin(TAU * f_ca * lt_ca) * 0.86 + sin(TAU * f_ca * 2.0 * lt_ca) * 0.10) * e_ca * 0.24
+			"deny":
+				# Gentle muted low double-tap nudge (never a harsh buzzer)
+				if t < 0.044:
+					var e_d1 := minf(1.0, t / 0.0035) * exp(-t * 62.0)
+					s = (sin(TAU * 220.0 * t) * 0.85 + sin(TAU * 330.0 * t) * 0.12) * e_d1 * 0.26
+				elif t >= 0.056:
+					var t_d2 := t - 0.056
+					var e_d2 := minf(1.0, t_d2 / 0.0035) * exp(-t_d2 * 58.0)
+					s = (sin(TAU * 185.0 * t_d2) * 0.86 + sin(TAU * 277.5 * t_d2) * 0.10) * e_d2 * 0.25
 		s *= atk * rel
 
 		var q := clampi(int(roundf(s * 32767.0)), -32767, 32767)
@@ -2149,7 +2185,11 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 			target_db = -20.5
 		"success", "coin":
 			target_db = -21.5
-		"close", "drawer":
+		"confirm":
+			target_db = -22.0
+		"deny":
+			target_db = -22.5
+		"close", "drawer", "open", "cancel":
 			target_db = -24.0
 		_:
 			target_db = -23.0
@@ -2605,8 +2645,8 @@ class PocketKeyButton extends Button:
 		if f == null:
 			return custom_minimum_size
 		var tw := f.get_string_size(display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		var ic_w := 0.0 if icon_name.is_empty() else (16.0 if custom_minimum_size.y <= 33.0 else 28.0)
-		return Vector2(maxf(custom_minimum_size.x, roundf(tw + ic_w + 18.0)), custom_minimum_size.y)
+		var ic_w := 0.0 if icon_name.is_empty() else (18.0 if custom_minimum_size.y <= 34.0 else 30.0)
+		return Vector2(maxf(custom_minimum_size.x, roundf(tw + ic_w + 22.0)), custom_minimum_size.y)
 
 	func set_active_mint(active: bool, inactive_tone: String = "normal") -> void:
 		var next_t := "mint" if active else inactive_tone
@@ -2772,20 +2812,20 @@ class PocketKeyButton extends Button:
 			if bottom_accent_color.a > 0.01:
 				draw_rect(Rect2(4.0, roundf(y_shift + cap_h - 4.0), maxf(4.0, size.x - 8.0), 2.0), bottom_accent_color, true)
 		elif show_txt and f != null:
-			# Use crisp 1x (12x12) or 2x (24x24) integer pixel icon beside label
-			var ic_px := 12 if cap_h <= 30.0 else 24
+			# Use crisp 1x (12x12) or 2x (24x24) integer pixel icon beside label with generous 6px gap
+			var ic_px := 12 if cap_h <= 32.0 else 24
 			var ic_tex := ValleyPocketUiTheme.get_icon(eff_icon, ink_c, ic_px) if not eff_icon.is_empty() else null
 			var txt_sz := f.get_string_size(display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12)
-			var gap := float(ic_px + 4) if ic_tex != null else 0.0
+			var gap := float(ic_px + 6) if ic_tex != null else 0.0
 			var total_w := txt_sz.x + gap
-			var sx := roundf((size.x - total_w) * 0.5)
+			var sx := roundf(maxf(7.0, (size.x - total_w) * 0.5))
 			if ic_tex != null:
 				draw_texture(ic_tex, Vector2(sx, roundf(y_shift + (cap_h - float(ic_px)) * 0.5)))
 				sx += gap
-			var ty := roundf(y_shift + (cap_h + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+			var ty := roundf(y_shift + cap_h * 0.5 + 4.0)
 			draw_string(f, Vector2(sx, ty), display_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink_c)
 		else:
-			var ic_sz := 12 if minf(size.x, cap_h) < 27.0 else 24
+			var ic_sz := 12 if minf(size.x, cap_h) <= 34.0 else 24
 			var ic_only_tex := ValleyPocketUiTheme.get_icon(eff_icon, ink_c, ic_sz)
 			if ic_only_tex != null:
 				var ip := Vector2(roundf((size.x - float(ic_sz)) * 0.5), roundf(y_shift + (cap_h - float(ic_sz)) * 0.5))

@@ -13,13 +13,17 @@
     {"id": "skirt_pleated", "slot": "bottom", "name": "百褶学院裙", "short": "百褶短裙", "price": 1100, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "pants_short", "slot": "bottom", "name": "轻便亚麻短裤", "short": "亚麻短裤", "price": 880, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "pants_long", "slot": "bottom", "name": "直筒帆布长裤", "short": "帆布长裤", "price": 1200, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
-    {"id": "beret_clover", "slot": "hat", "name": "四叶呢绒贝雷帽", "short": "四叶贝雷", "price": 1080, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "beret_clover", "slot": "hat", "name": "麦麦呢绒贝雷帽", "short": "麦麦贝雷", "price": 1080, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "band_lace", "slot": "hat", "name": "蕾丝织带发箍", "short": "蕾丝发箍", "price": 960, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "glasses_round", "slot": "glasses", "name": "暖棕复古圆框镜", "short": "复古圆镜", "price": 1100, "starter": true, "dyes": [0]},
     {"id": "pin_daisy", "slot": "clip", "name": "小雏菊发夹", "short": "雏菊发夹", "price": 560, "starter": true, "dyes": [0,3,4,6,7,8]},
     {"id": "pin_bow", "slot": "clip", "name": "茜红蝴蝶结发夹", "short": "蝴蝶发夹", "price": 640, "starter": true, "dyes": [0,3,4,5,7,8]},
     {"id": "pin_leaf", "slot": "clip", "name": "青叶发夹", "short": "青叶发夹", "price": 560, "starter": true, "dyes": [0,2,3,6,7]},
-    {"id": "pin_star", "slot": "clip", "name": "金星发夹", "short": "金星发夹", "price": 780, "starter": true, "dyes": [0,3,4,5,6,8]}
+    {"id": "pin_star", "slot": "clip", "name": "金星发夹", "short": "金星发夹", "price": 780, "starter": true, "dyes": [0,3,4,5,6,8]},
+    {"id": "hat_bopper_star", "slot": "hat", "maker_id": "bopper_star", "name": "星芒发光发箍", "short": "星芒发箍", "price": 0, "buy_price": 0, "starter": false, "unbuyable_shop": true, "seasonal_event": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "hat_bopper_heart", "slot": "hat", "maker_id": "bopper_heart", "name": "暖心发光发箍", "short": "暖心发箍", "price": 0, "buy_price": 0, "starter": false, "unbuyable_shop": true, "seasonal_event": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "hat_nye_silk_top", "slot": "hat", "maker_id": "nye_silk_top", "name": "跨年星辰丝绸礼帽", "short": "星辰礼帽", "price": 0, "buy_price": 0, "starter": false, "unbuyable_shop": true, "seasonal_event": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "hat_lion_dance_hood", "slot": "hat", "maker_id": "lion_dance_hood", "name": "祥瑞醒狮头饰", "short": "醒狮头饰", "price": 0, "buy_price": 0, "starter": false, "unbuyable_shop": true, "seasonal_event": true, "dyes": [0,1,2,3,4,5,6,7,8]}
   ],
   "stall_daily_catalog": [
     {"id": "coat_check", "slot": "outfit", "dye": 4, "price": 1680, "name": "莓果格纹围巾大衣"},

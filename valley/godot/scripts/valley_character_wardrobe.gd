@@ -5,7 +5,7 @@ const Ink = preload("res://scripts/valley_character_ink.gd")
 const SLOTS := {
 	"outfit": ["coat_post", "coat_check", "coat_school", "dress_whale", "", "wetsuit_stripe", "wetsuit_leaf", "canvas_tee", "canvas_dress"],
 	"bottom": ["", "skirt_pleated", "pants_short", "pants_long"],
-	"hat": ["", "beret_clover", "band_lace"],
+	"hat": ["", "beret_clover", "band_lace", "bopper_star", "bopper_heart", "nye_silk_top", "lion_dance_hood"],
 	"glasses": ["", "glasses_round"],
 	"clip": ["", "pin_daisy", "pin_bow", "pin_leaf", "pin_star"],
 }

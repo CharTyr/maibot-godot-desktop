@@ -1,25 +1,43 @@
 extends Control
 class_name IsleCameraMode
-## Upgraded MaiValley Polaroid Viewfinder Camera Mode (rounded Millennium craft):
-##   - Rule-of-thirds composition grid & crisp #FAF5E8 viewfinder corner brackets
+## Upgraded MaiValley Polaroid Camera Studio (rounded Millennium craft):
+##   - Rule-of-thirds composition grid, subtle center focus crosshair & crisp #FAF5E8 viewfinder brackets
 ##   - Smooth 3-step Focal Zoom (远 1.0x / 中 0.78x / 近 0.60x) + Mouse Wheel
 ##   - Native MaiValley ±18° Left/Right Oblique Peek buttons + live Q/E & Right-Drag composition
-##   - Curated Film Tone Filters (实景 / 暖金 / 晨雾 / 怀旧胶片)
-##   - Mechanical Shutter SFX, White Flash, Clean UI-free Capture & -2.4° Developing Polaroid Print Card!
+##   - Real 3D Lighting Preview Pill (实景 / 晨 / 昼 / 昏 / 夜) emitting lighting_preview_requested(preset_idx)
+##   - Curated Film Tone Filters (实景 / 暖金 / 晨雾 / 胶片)
+##   - "看镜头" Pose button (hotkey G) emitting pose_requested() & "相册" button emitting open_album_requested()
+##   - Indoor void auto-crop + Stage 8 authentic 2-stage Polaroid ejection (-5.0° -> -2.4° & #4B3B32 -> #D8C5AA -> 0)!
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 
 signal photo_saved(photo_path: String)
 signal mode_closed()
+signal lighting_preview_requested(preset_idx: int)
+signal pose_requested()
+signal open_album_requested()
 
 const ZOOM_FACTORS: Array[float] = [1.0, 0.78, 0.60]
 const ZOOM_LABELS: Array[String] = ["远", "中", "近"]
+const LIGHT_PRESETS: Array[Dictionary] = [
+	{"idx": -1, "label": "实景", "icon": "sun"},
+	{"idx": 0, "label": "晨", "icon": "dawn"},
+	{"idx": 1, "label": "昼", "icon": "sun"},
+	{"idx": 2, "label": "昏", "icon": "dusk"},
+	{"idx": 3, "label": "夜", "icon": "moon"},
+]
 const FILTER_PRESETS: Array[Dictionary] = [
-	{"id": "natural", "label": "实景", "tint": Color(0.2, 0.2, 0.2, 0.0)},
+	{"id": "natural", "label": "原色", "tint": Color(0.2, 0.2, 0.2, 0.0)},
 	{"id": "golden", "label": "暖金", "tint": Color(0.96, 0.78, 0.44, 0.14)},
 	{"id": "mist", "label": "晨雾", "tint": Color(0.76, 0.88, 0.94, 0.14)},
 	{"id": "vintage", "label": "胶片", "tint": Color(0.84, 0.68, 0.48, 0.18)},
 ]
+
+const POLAROID_TOTAL_DUR: float = 4.20
+const POLAROID_EJECT_DUR: float = 0.28
+const POLAROID_VEIL_COLOR_DUR: float = 0.42
+const POLAROID_DEVELOP_DUR: float = 0.88
+const POLAROID_FADE_OUT_DUR: float = 0.24
 
 var camera_rig: Variant = null
 var onboarding: Variant = null
@@ -31,24 +49,31 @@ var is_open: bool = false
 var _is_compact: bool = false
 var _is_capturing: bool = false
 var _zoom_idx: int = 0
+var _light_slot: int = 0
 var _filter_idx: int = 0
 var _flash_alpha: float = 0.0
+var _pose_flash_t: float = 0.0
 
-# Developing Polaroid print card state (-2.4° tilt in bottom-left)
+# Stage 8 2-stage developing Polaroid print card state (-5.0° -> -2.4° tilt in bottom-left)
 var _polaroid_visible: bool = false
 var _polaroid_tex: Texture2D = null
 var _polaroid_caption: String = ""
-var _polaroid_veil_alpha: float = 0.0
-var _polaroid_slide: float = 1.0
-var _polaroid_timer: float = 0.0
+var _polaroid_elapsed: float = 0.0
+
+# Interactive hover & press feedback
+var _hover_tag: String = ""
+var _pressed_tag: String = ""
 
 # Hitboxes
 var _bar_rect: Rect2 = Rect2()
 var _btn_left_rect: Rect2 = Rect2()
 var _btn_right_rect: Rect2 = Rect2()
 var _btn_zoom_rect: Rect2 = Rect2()
+var _btn_light_rect: Rect2 = Rect2()
 var _btn_filter_rect: Rect2 = Rect2()
+var _btn_pose_rect: Rect2 = Rect2()
 var _btn_shutter_rect: Rect2 = Rect2()
+var _btn_album_rect: Rect2 = Rect2()
 var _btn_close_rect: Rect2 = Rect2()
 
 
@@ -72,15 +97,23 @@ func open_mode() -> void:
 	visible = true
 	_is_capturing = false
 	_zoom_idx = 0
+	_light_slot = 0
 	_filter_idx = 0
 	_flash_alpha = 0.0
+	_pose_flash_t = 0.0
 	_polaroid_visible = false
-	_polaroid_veil_alpha = 0.0
+	_polaroid_elapsed = 0.0
+	_hover_tag = ""
+	_pressed_tag = ""
 	ValleyPocketUiTheme.play_sfx("drawer", self)
 	if camera_rig != null and camera_rig.has_method("set_zoom_target"):
 		camera_rig.call("set_zoom_target", ZOOM_FACTORS[_zoom_idx], false)
 	_compute_layout()
 	queue_redraw()
+
+
+func close_camera() -> void:
+	close_mode()
 
 
 func close_mode() -> void:
@@ -91,14 +124,55 @@ func close_mode() -> void:
 	_is_capturing = false
 	_polaroid_visible = false
 	_flash_alpha = 0.0
+	_pose_flash_t = 0.0
+	_light_slot = 0
+	_hover_tag = ""
+	_pressed_tag = ""
 	if camera_rig != null and camera_rig.has_method("set_zoom_target"):
 		camera_rig.call("set_zoom_target", 1.0, false)
+	# Always restore real island solar lighting on camera close!
+	lighting_preview_requested.emit(-1)
 	mode_closed.emit()
 
 
 func get_panel_rect() -> Rect2:
 	_compute_layout()
 	return _bar_rect
+
+
+static func _rects_overlap(a: Rect2, b: Rect2) -> bool:
+	if a.size.x <= 0.5 or a.size.y <= 0.5 or b.size.x <= 0.5 or b.size.y <= 0.5:
+		return false
+	return a.grow(-0.5).intersects(b.grow(-0.5))
+
+
+func get_layout_audit() -> Dictionary:
+	_compute_layout()
+	var vp := Rect2(Vector2.ZERO, size)
+	var btns: Array[Rect2] = [
+		_btn_left_rect, _btn_right_rect, _btn_zoom_rect, _btn_light_rect,
+		_btn_filter_rect, _btn_pose_rect, _btn_shutter_rect, _btn_album_rect, _btn_close_rect,
+	]
+	var rects: Array[Rect2] = [_bar_rect]
+	for b in btns:
+		rects.append(b)
+	var overflow := 0
+	for r in rects:
+		if r.size.x <= 0.0 or r.size.y <= 0.0:
+			continue
+		if r.position.x < -0.5 or r.position.y < -0.5 or r.end.x > vp.end.x + 0.5 or r.end.y > vp.end.y + 0.5:
+			overflow += 1
+	var internal_overlaps := 0
+	for i in range(btns.size()):
+		for j in range(i + 1, btns.size()):
+			if _rects_overlap(btns[i], btns[j]):
+				internal_overlaps += 1
+	return {
+		"compact": _is_compact,
+		"overflow": overflow,
+		"internal_overlaps": internal_overlaps,
+		"bar_rect": _bar_rect,
+	}
 
 
 func step_zoom(dir_step: int, wrap: bool = true) -> void:
@@ -115,9 +189,25 @@ func step_zoom(dir_step: int, wrap: bool = true) -> void:
 		queue_redraw()
 
 
+func cycle_lighting_preview() -> void:
+	_light_slot = (_light_slot + 1) % LIGHT_PRESETS.size()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	lighting_preview_requested.emit(int(LIGHT_PRESETS[_light_slot]["idx"]))
+	queue_redraw()
+
+
 func cycle_filter() -> void:
 	_filter_idx = (_filter_idx + 1) % FILTER_PRESETS.size()
 	ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+
+
+func trigger_pose() -> void:
+	if not is_open or _is_capturing:
+		return
+	_pose_flash_t = 0.72
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	pose_requested.emit()
 	queue_redraw()
 
 
@@ -125,6 +215,107 @@ func trigger_shutter() -> void:
 	if not is_open or _is_capturing:
 		return
 	call_deferred("_capture_polaroid_async")
+
+
+static func auto_crop_non_void_room_image(raw_img: Image, out_w: int = 280, out_h: int = 176) -> Image:
+	## Intelligently crops dark indoor room-shell void borders while keeping outdoor scenes full-frame,
+	## and clamps near-black pixels to warm ink (#3A2E2A) so pure_black_px == 0!
+	if raw_img == null or raw_img.is_empty():
+		return null
+	var src := raw_img.duplicate() as Image
+	if src.get_format() != Image.FORMAT_RGBA8:
+		src.convert(Image.FORMAT_RGBA8)
+	var sw := src.get_width()
+	var sh := src.get_height()
+	if sw < 16 or sh < 16:
+		src.resize(out_w, out_h, Image.INTERPOLATE_NEAREST)
+		for py0 in range(out_h):
+			for px0 in range(out_w):
+				var c0 := src.get_pixel(px0, py0)
+				if c0.r8 < 38 and c0.g8 < 28 and c0.b8 < 26:
+					src.set_pixel(px0, py0, Color("#3A2E2A").lerp(c0, 0.35))
+		return src
+
+	var corners: Array[Color] = [
+		src.get_pixel(2, 2),
+		src.get_pixel(sw - 3, 2),
+		src.get_pixel(2, sh - 3),
+		src.get_pixel(sw - 3, sh - 3),
+	]
+	var dark_corners := 0
+	var bg_r := 0.0
+	var bg_g := 0.0
+	var bg_b := 0.0
+	for cc in corners:
+		if maxi(cc.r8, maxi(cc.g8, cc.b8)) <= 62:
+			dark_corners += 1
+			bg_r += cc.r
+			bg_g += cc.g
+			bg_b += cc.b
+
+	var crop_rect := Rect2i(0, 0, sw, sh)
+	if dark_corners >= 3:
+		var inv_dc := 1.0 / float(dark_corners)
+		var ref_r := bg_r * inv_dc
+		var ref_g := bg_g * inv_dc
+		var ref_b := bg_b * inv_dc
+		var min_x := sw
+		var min_y := sh
+		var max_x := -1
+		var max_y := -1
+		var sum_x := 0.0
+		var sum_y := 0.0
+		var hit_cnt := 0
+		var step := 2 if sw <= 600 else 4
+		for py in range(0, sh, step):
+			for px in range(0, sw, step):
+				var c := src.get_pixel(px, py)
+				var lum_max := maxi(c.r8, maxi(c.g8, c.b8))
+				var diff := absf(c.r - ref_r) + absf(c.g - ref_g) + absf(c.b - ref_b)
+				if lum_max > 60 or diff > 0.14:
+					if px < min_x:
+						min_x = px
+					if px > max_x:
+						max_x = px
+					if py < min_y:
+						min_y = py
+					if py > max_y:
+						max_y = py
+					sum_x += float(px)
+					sum_y += float(py)
+					hit_cnt += 1
+
+		if hit_cnt > 40 and max_x > min_x + 32 and max_y > min_y + 24:
+			var bw := float(max_x - min_x)
+			var bh := float(max_y - min_y)
+			var target_aspect := float(out_w) / maxf(float(out_h), 1.0)
+			var inner_w := bw * 0.78
+			var inner_h := bh * 0.78
+			if inner_w / maxf(inner_h, 1.0) > target_aspect:
+				inner_w = inner_h * target_aspect
+			else:
+				inner_h = inner_w / target_aspect
+			inner_w = clampf(inner_w, float(sw) * 0.34, float(sw))
+			inner_h = clampf(inner_h, float(sh) * 0.34, float(sh))
+
+			var cx := sum_x / float(hit_cnt)
+			var cy := (sum_y / float(hit_cnt)) * 0.55 + float(min_y + max_y) * 0.5 * 0.45
+			var want_w := clampi(int(roundf(inner_w)), 1, sw)
+			var want_h := clampi(int(roundf(inner_h)), 1, sh)
+			var rx := clampi(int(roundf(cx - float(want_w) * 0.5)), 0, maxi(0, sw - want_w))
+			var ry := clampi(int(roundf(cy - float(want_h) * 0.5)), 0, maxi(0, sh - want_h))
+			var rw := clampi(want_w, 1, maxi(1, sw - rx))
+			var rh := clampi(want_h, 1, maxi(1, sh - ry))
+			crop_rect = Rect2i(rx, ry, rw, rh)
+
+	var cropped := src.get_region(crop_rect)
+	cropped.resize(out_w, out_h, Image.INTERPOLATE_NEAREST)
+	for py2 in range(out_h):
+		for px2 in range(out_w):
+			var c2 := cropped.get_pixel(px2, py2)
+			if c2.r8 < 38 and c2.g8 < 28 and c2.b8 < 26:
+				cropped.set_pixel(px2, py2, Color("#3A2E2A").lerp(c2, 0.35))
+	return cropped
 
 
 func _capture_polaroid_async() -> void:
@@ -157,8 +348,16 @@ func _capture_polaroid_async() -> void:
 	var img := get_viewport().get_texture().get_image()
 	var saved_ok := false
 	var photo_path := ""
+	var dt_local: Dictionary = clock.call("get_datetime") as Dictionary if (clock != null and clock.has_method("get_datetime")) else Time.get_datetime_dict_from_system(false)
+	var yr := int(dt_local.get("year", 2026))
+	var mon := int(dt_local.get("month", 1))
+	var day := int(dt_local.get("day", 1))
+	var hr := int(dt_local.get("hour", 10))
+	var mn := int(dt_local.get("minute", 0))
+	var hm_str := String(clock.call("get_time_hm_string")) if (clock != null and clock.has_method("get_time_hm_string")) else ("%02d:%02d" % [hr, mn])
+	var island_nm := String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "晴风岛"
 	if img != null and not img.is_empty():
-		# ACTUALLY bake film tone filter into saved postcard pixels (keeping pure_black_px == 0!)
+		# Bake active film tone filter into saved postcard pixels (keeping pure_black_px == 0!)
 		var f_tint: Color = FILTER_PRESETS[_filter_idx]["tint"] as Color
 		if f_tint.a > 0.01:
 			var tinted := img.duplicate() as Image
@@ -185,9 +384,29 @@ func _capture_polaroid_async() -> void:
 			img = tinted
 		var pdir := ProjectSettings.globalize_path("user://isles/photos")
 		if DirAccess.make_dir_recursive_absolute(pdir) == OK:
-			photo_path = "%s/photo_%d_%d.png" % [pdir, int(Time.get_unix_time_from_system()), Time.get_ticks_usec()]
+			var unix_ts := int(Time.get_unix_time_from_system())
+			var usec_ts := Time.get_ticks_usec()
+			var stem := "photo_%d_%d" % [unix_ts, usec_ts]
+			var fname := "%s.png" % stem
+			photo_path = "%s/%s" % [pdir, fname]
 			if img.save_png(photo_path) == OK:
 				saved_ok = true
+				var active_filter_id := String(FILTER_PRESETS[_filter_idx]["id"])
+				var lighting_idx := int(LIGHT_PRESETS[_light_slot]["idx"])
+				var sidecar_meta := {
+					"schema": "mai_valley_photo_v1",
+					"png": fname,
+					"unix_utc": unix_ts,
+					"local_date": "%04d/%02d/%02d" % [yr, mon, day],
+					"local_hm": hm_str,
+					"island_name": island_nm,
+					"filter_id": active_filter_id,
+					"lighting_index": lighting_idx,
+				}
+				var sidecar_f := FileAccess.open("%s/%s.json" % [pdir, stem], FileAccess.WRITE)
+				if sidecar_f != null:
+					sidecar_f.store_string(JSON.stringify(sidecar_meta, "\t"))
+					sidecar_f.close()
 
 	visible = true
 	if hud_ref != null:
@@ -198,18 +417,16 @@ func _capture_polaroid_async() -> void:
 		queue_redraw()
 		return
 
-	# Prepare developing Polaroid card preview!
-	var thumb := img.duplicate() as Image
-	thumb.resize(280, 176, Image.INTERPOLATE_NEAREST)
+	# Prepare developing Polaroid card preview with indoor void auto-crop!
+	var thumb := auto_crop_non_void_room_image(img, 280, 176)
+	if thumb == null:
+		thumb = img.duplicate() as Image
+		thumb.resize(280, 176, Image.INTERPOLATE_NEAREST)
 	_polaroid_tex = ImageTexture.create_from_image(thumb)
-	var isl_nm := String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "晴风岛"
-	var hm := String(clock.get_time_hm_string()) if (clock != null and clock.has_method("get_time_hm_string")) else "10:30"
-	_polaroid_caption = "%s · %s" % [isl_nm, hm]
+	_polaroid_caption = "%s · %s" % [island_nm, hm_str]
 	_polaroid_visible = true
-	_polaroid_veil_alpha = 0.42
-	_polaroid_slide = 0.0
-	_polaroid_timer = 5.5
-	_flash_alpha = 0.55
+	_polaroid_elapsed = 0.0
+	_flash_alpha = 0.72
 	photo_saved.emit(photo_path)
 	queue_redraw()
 
@@ -219,19 +436,16 @@ func _process(delta: float) -> void:
 		return
 	var dirty := false
 	if _flash_alpha > 0.005:
-		_flash_alpha = maxf(0.0, _flash_alpha - delta * 7.5)
+		_flash_alpha = maxf(0.0, _flash_alpha - delta * 6.5)
+		dirty = true
+	if _pose_flash_t > 0.005:
+		_pose_flash_t = maxf(0.0, _pose_flash_t - delta)
 		dirty = true
 	if _polaroid_visible:
-		if _polaroid_slide < 1.0:
-			_polaroid_slide = minf(1.0, _polaroid_slide + delta * 5.2)
-			dirty = true
-		if _polaroid_veil_alpha > 0.005:
-			_polaroid_veil_alpha = maxf(0.0, _polaroid_veil_alpha - delta * 1.8)
-			dirty = true
-		_polaroid_timer -= delta
-		if _polaroid_timer <= 0.0:
+		_polaroid_elapsed += minf(delta, 0.08)
+		dirty = true
+		if _polaroid_elapsed >= POLAROID_TOTAL_DUR:
 			_polaroid_visible = false
-			dirty = true
 	if dirty:
 		queue_redraw()
 
@@ -242,16 +456,20 @@ func _compute_layout() -> void:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
 	var pad := 6.0 if _is_compact else 8.0
-	var gap := 5.0 if _is_compact else 6.0
+	var gap := 6.0
 	var kh := 30.0 if _is_compact else 36.0
 	var bh := kh + pad * 2.0
 
-	var w_ang := 30.0 if _is_compact else 36.0
-	var w_zm := 46.0 if _is_compact else 56.0
-	var w_fl := 32.0 if _is_compact else 68.0
-	var w_sh := 48.0 if _is_compact else 88.0
-	var w_cl := 30.0 if _is_compact else 36.0
-	var bw := pad * 2.0 + w_ang * 2.0 + w_zm + w_fl + w_sh + w_cl + gap * 5.0
+	var w_ang := 28.0 if _is_compact else 34.0
+	var w_zm := 54.0 if _is_compact else 64.0
+	var w_lt := 60.0 if _is_compact else 70.0
+	var w_fl := 32.0 if _is_compact else 70.0
+	var w_pose := 32.0 if _is_compact else 84.0
+	var w_sh := 64.0 if _is_compact else 94.0
+	var w_alb := 32.0 if _is_compact else 70.0
+	var w_cl := 28.0 if _is_compact else 34.0
+
+	var bw := pad * 2.0 + w_ang * 2.0 + w_zm + w_lt + w_fl + w_pose + w_sh + w_alb + w_cl + gap * 8.0
 	var bx := roundf((vs.x - bw) * 0.5)
 	var by := roundf(vs.y - bh - (10.0 if _is_compact else 16.0))
 	_bar_rect = Rect2(bx, by, bw, bh)
@@ -261,53 +479,100 @@ func _compute_layout() -> void:
 	_btn_left_rect = Rect2(x, ky, w_ang, kh); x += w_ang + gap
 	_btn_right_rect = Rect2(x, ky, w_ang, kh); x += w_ang + gap
 	_btn_zoom_rect = Rect2(x, ky, w_zm, kh); x += w_zm + gap
+	_btn_light_rect = Rect2(x, ky, w_lt, kh); x += w_lt + gap
 	_btn_filter_rect = Rect2(x, ky, w_fl, kh); x += w_fl + gap
+	_btn_pose_rect = Rect2(x, ky, w_pose, kh); x += w_pose + gap
 	_btn_shutter_rect = Rect2(x, ky, w_sh, kh); x += w_sh + gap
+	_btn_album_rect = Rect2(x, ky, w_alb, kh); x += w_alb + gap
 	_btn_close_rect = Rect2(x, ky, w_cl, kh)
+
+
+func _hit_test_tag(p: Vector2) -> String:
+	if _btn_left_rect.has_point(p): return "left"
+	if _btn_right_rect.has_point(p): return "right"
+	if _btn_zoom_rect.has_point(p): return "zoom"
+	if _btn_light_rect.has_point(p): return "light"
+	if _btn_filter_rect.has_point(p): return "filter"
+	if _btn_pose_rect.has_point(p): return "pose"
+	if _btn_shutter_rect.has_point(p): return "shutter"
+	if _btn_album_rect.has_point(p): return "album"
+	if _btn_close_rect.has_point(p): return "close"
+	return ""
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open or _is_capturing:
 		return
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if camera_rig != null and bool(camera_rig.get("is_mouse_peeking")):
+			camera_rig.call("update_mouse_peek_dx", mm.relative.x)
+			queue_redraw()
+			accept_event()
+			return
+		var nt := _hit_test_tag(mm.position)
+		var dirty_m := false
+		if not _pressed_tag.is_empty() and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			_pressed_tag = ""
+			dirty_m = true
+		if nt != _hover_tag:
+			_hover_tag = nt
+			mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not nt.is_empty() else Control.CURSOR_ARROW
+			dirty_m = true
+		if dirty_m:
+			queue_redraw()
+		return
 	if event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
-		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+		if not mb.pressed:
+			if not _pressed_tag.is_empty():
+				_pressed_tag = ""
+				queue_redraw()
+			if (mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE) and camera_rig != null:
+				camera_rig.call("end_mouse_peek", mb.shift_pressed)
+				accept_event()
+			return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
 			step_zoom(1, false)
 			accept_event()
 			return
-		if mb.pressed and mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
 			step_zoom(-1, false)
 			accept_event()
 			return
 		if (mb.button_index == MOUSE_BUTTON_RIGHT or mb.button_index == MOUSE_BUTTON_MIDDLE) and camera_rig != null:
-			if mb.pressed:
-				camera_rig.call("begin_mouse_peek", mb.button_index)
-			else:
-				camera_rig.call("end_mouse_peek", mb.shift_pressed)
+			camera_rig.call("begin_mouse_peek", mb.button_index)
 			accept_event()
 			return
-		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+		if mb.button_index == MOUSE_BUTTON_LEFT:
 			var p := mb.position
+			_pressed_tag = _hit_test_tag(p)
 			if _btn_left_rect.has_point(p):
-				if camera_rig != null: camera_rig.call("step_peek_yaw", -1, true)
+				if camera_rig != null:
+					camera_rig.call("step_peek_yaw", -1, true)
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw(); accept_event(); return
 			if _btn_right_rect.has_point(p):
-				if camera_rig != null: camera_rig.call("step_peek_yaw", 1, true)
+				if camera_rig != null:
+					camera_rig.call("step_peek_yaw", 1, true)
 				ValleyPocketUiTheme.play_sfx("tab", self)
 				queue_redraw(); accept_event(); return
 			if _btn_zoom_rect.has_point(p):
 				step_zoom(1, true); accept_event(); return
+			if _btn_light_rect.has_point(p):
+				cycle_lighting_preview(); accept_event(); return
 			if _btn_filter_rect.has_point(p):
 				cycle_filter(); accept_event(); return
+			if _btn_pose_rect.has_point(p):
+				trigger_pose(); accept_event(); return
 			if _btn_shutter_rect.has_point(p):
 				trigger_shutter(); accept_event(); return
+			if _btn_album_rect.has_point(p):
+				ValleyPocketUiTheme.play_sfx("open", self)
+				open_album_requested.emit()
+				queue_redraw(); accept_event(); return
 			if _btn_close_rect.has_point(p):
 				close_mode(); accept_event(); return
-	elif event is InputEventMouseMotion and camera_rig != null and bool(camera_rig.get("is_mouse_peeking")):
-		camera_rig.call("update_mouse_peek_dx", (event as InputEventMouseMotion).relative.x)
-		queue_redraw()
-		accept_event()
 
 
 func _unhandled_input(event: InputEvent) -> void:
@@ -320,15 +585,31 @@ func _unhandled_input(event: InputEvent) -> void:
 				close_mode(); get_viewport().set_input_as_handled()
 			KEY_SPACE, KEY_ENTER, KEY_KP_ENTER:
 				trigger_shutter(); get_viewport().set_input_as_handled()
+			KEY_G:
+				trigger_pose(); get_viewport().set_input_as_handled()
+			KEY_F3:
+				cycle_lighting_preview()
+				var vp_f3 := get_viewport()
+				if vp_f3 != null:
+					vp_f3.set_input_as_handled()
 			KEY_Q, KEY_COMMA:
-				if camera_rig != null: camera_rig.call("step_peek_yaw", -1, true)
+				if camera_rig != null:
+					camera_rig.call("step_peek_yaw", -1, true)
 				queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_E, KEY_PERIOD:
-				if camera_rig != null: camera_rig.call("step_peek_yaw", 1, true)
+				if camera_rig != null:
+					camera_rig.call("step_peek_yaw", 1, true)
 				queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_HOME:
-				if camera_rig != null: camera_rig.call("step_peek_yaw", 0)
+				if camera_rig != null:
+					camera_rig.call("step_peek_yaw", 0)
 				queue_redraw(); get_viewport().set_input_as_handled()
+
+
+static func _ease_out_cubic(t: float) -> float:
+	var u := clampf(t, 0.0, 1.0)
+	var inv := 1.0 - u
+	return 1.0 - inv * inv * inv
 
 
 func _draw() -> void:
@@ -342,15 +623,21 @@ func _draw() -> void:
 	if f_tint.a > 0.005:
 		draw_rect(Rect2(Vector2.ZERO, size), f_tint, true)
 
-	# 2. Rule-of-Thirds Viewfinder Grid & Crisp Corner Brackets (ported from Views.CameraViewfinderOverlay!)
+	# 2. Rule-of-Thirds Viewfinder Grid, Center Focus Crosshair & Crisp Corner Brackets
 	var m := 18.0 if _is_compact else 34.0
 	var vf := Rect2(Vector2(m, m), size - Vector2(m * 2.0, m * 2.0 + (_bar_rect.size.y + 18.0)))
 	if vf.size.x >= 80.0 and vf.size.y >= 80.0:
-		var grid_c := Color(0.98, 0.96, 0.90, 0.22)
+		var grid_c := Color(0.98, 0.96, 0.90, 0.20)
 		draw_line(Vector2(roundf(vf.position.x + vf.size.x / 3.0), vf.position.y), Vector2(roundf(vf.position.x + vf.size.x / 3.0), vf.end.y), grid_c, 1.0)
 		draw_line(Vector2(roundf(vf.position.x + vf.size.x * 2.0 / 3.0), vf.position.y), Vector2(roundf(vf.position.x + vf.size.x * 2.0 / 3.0), vf.end.y), grid_c, 1.0)
 		draw_line(Vector2(vf.position.x, roundf(vf.position.y + vf.size.y / 3.0)), Vector2(vf.end.x, roundf(vf.position.y + vf.size.y / 3.0)), grid_c, 1.0)
 		draw_line(Vector2(vf.position.x, roundf(vf.position.y + vf.size.y * 2.0 / 3.0)), Vector2(vf.end.x, roundf(vf.position.y + vf.size.y * 2.0 / 3.0)), grid_c, 1.0)
+
+		# Subtle center viewfinder focus crosshair (ported from Stage 8 CameraViewfinderOverlay!)
+		var cc := vf.get_center().round()
+		var cross_c := Color(0.98, 0.96, 0.90, 0.36)
+		draw_rect(Rect2(cc - Vector2(6.0, 0.0), Vector2(13.0, 1.0)), cross_c, true)
+		draw_rect(Rect2(cc - Vector2(0.0, 6.0), Vector2(1.0, 13.0)), cross_c, true)
 
 		var br_c := Color("#FAF5E8")
 		var sh_c := Color(0.26, 0.19, 0.18, 0.55)
@@ -372,41 +659,72 @@ func _draw() -> void:
 			draw_line(cp, cp + dx * arm, br_c, 2.0)
 			draw_line(cp, cp + dy * arm, br_c, 2.0)
 
-		# Clean live top-left camera telemetry pill (no redundant "景别" prefix!)
+		# Live top-left camera telemetry scope pill
 		var yaw_deg := float(camera_rig.call("get_current_yaw_deg")) if (camera_rig != null and camera_rig.has_method("get_current_yaw_deg")) else 0.0
 		var yaw_s := "正中" if absf(yaw_deg) < 1.0 else ("左斜" if yaw_deg < 0.0 else "右斜")
-		var tel := "%s景 · %s · %s" % [ZOOM_LABELS[_zoom_idx], yaw_s, String(FILTER_PRESETS[_filter_idx]["label"])]
-		var pill_w := clampf(M.measure_text_px(tel, 12) + 32.0, 140.0, 210.0)
-		var pill_r := Rect2(vf.position.x + (14.0 if _is_compact else 18.0), vf.position.y + (12.0 if _is_compact else 14.0), pill_w, 22.0)
-		M.draw_lcd_screen(self, pill_r, true, false)
-		M.draw_led(self, Vector2(pill_r.position.x + 7.0, pill_r.position.y + 7.0), true)
-		M.draw_text(self, f, Vector2(pill_r.position.x + 20.0, pill_r.position.y + 15.0), tel, HORIZONTAL_ALIGNMENT_LEFT, pill_w - 24.0, 12, M.COL_SCOPE_INK)
+		var lt_lbl := String(LIGHT_PRESETS[_light_slot]["label"])
+		var fl_lbl := String(FILTER_PRESETS[_filter_idx]["label"])
+		var tel := "%s · %s · %s · %s" % [ZOOM_LABELS[_zoom_idx], yaw_s, lt_lbl, fl_lbl]
+		if _pose_flash_t > 0.01:
+			tel = "看镜头！"
+		var pill_h := 26.0
+		var pill_w := clampf(roundf(M.measure_text_px(tel, 12) + 38.0), 120.0, maxf(140.0, vf.size.x - 36.0))
+		var pill_r := Rect2(roundf(vf.position.x + (14.0 if _is_compact else 18.0)), roundf(vf.position.y + (12.0 if _is_compact else 14.0)), pill_w, pill_h)
+		M._draw_round_box(self, pill_r, M.COL_SCOPE, Color("#5D574F"), 2, 13)
+		M.draw_led(self, Vector2(roundf(pill_r.position.x + 12.0), roundf(pill_r.position.y + (pill_h - 8.0) * 0.5)), true)
+		var tel_fit := M.fit_text_px(tel, pill_w - 38.0, 12)
+		M.draw_text(self, f, Vector2(roundf(pill_r.position.x + 26.0), M.text_baseline_y(pill_r.position.y, pill_h, 12)), tel_fit, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_ON if _pose_flash_t > 0.01 else M.COL_SCOPE_INK)
 
 	# 3. Compact Icon-First Millennium Camera Control Deck (Single Coral Shutter CTA!)
 	M.draw_chassis(self, _bar_rect, true, M.COL_PANEL)
-	M.draw_icon_keycap(self, _btn_left_rect, "rotate_45", "", "normal")
-	M.draw_icon_keycap(self, _btn_right_rect, "redo", "", "normal")
-	M.draw_icon_keycap(self, _btn_zoom_rect, "zoom_in", ZOOM_LABELS[_zoom_idx], "mint" if _zoom_idx > 0 else "normal")
-	M.draw_icon_keycap(self, _btn_filter_rect, "palette", "" if _is_compact else String(FILTER_PRESETS[_filter_idx]["label"]), "mint" if _filter_idx > 0 else "normal")
-	M.draw_icon_keycap(self, _btn_shutter_rect, "camera", "" if _is_compact else "快门", "coral")
-	M.draw_icon_keycap(self, _btn_close_rect, "close", "", "normal")
+	var lt_def := LIGHT_PRESETS[_light_slot]
+	M.draw_icon_keycap(self, _btn_left_rect, "rotate_45", "", "normal", _pressed_tag == "left", _hover_tag == "left")
+	M.draw_icon_keycap(self, _btn_right_rect, "redo", "", "normal", _pressed_tag == "right", _hover_tag == "right")
+	M.draw_icon_keycap(self, _btn_zoom_rect, "zoom_in", ZOOM_LABELS[_zoom_idx], "mint" if _zoom_idx > 0 else "normal", _pressed_tag == "zoom", _hover_tag == "zoom")
+	M.draw_icon_keycap(self, _btn_light_rect, String(lt_def["icon"]), String(lt_def["label"]), "mint" if _light_slot > 0 else "normal", _pressed_tag == "light", _hover_tag == "light")
+	M.draw_icon_keycap(self, _btn_filter_rect, "palette", "" if _is_compact else String(FILTER_PRESETS[_filter_idx]["label"]), "mint" if _filter_idx > 0 else "normal", _pressed_tag == "filter", _hover_tag == "filter")
+	M.draw_icon_keycap(self, _btn_pose_rect, "heart", "" if _is_compact else "看镜头", "mint" if _pose_flash_t > 0.01 else "normal", _pressed_tag == "pose", _hover_tag == "pose")
+	M.draw_icon_keycap(self, _btn_shutter_rect, "camera", "拍" if _is_compact else "快门", "coral", _pressed_tag == "shutter", _hover_tag == "shutter")
+	M.draw_icon_keycap(self, _btn_album_rect, "book", "" if _is_compact else "相册", "normal", _pressed_tag == "album", _hover_tag == "album")
+	M.draw_icon_keycap(self, _btn_close_rect, "close", "", "normal", _pressed_tag == "close", _hover_tag == "close")
 
-	# 4. Developing Polaroid Print Card (-2.4° tilt in bottom-left w/ warm #4B3B32 chemical veil!)
+	# 4. Stage 8 Authentic 2-Stage Developing Polaroid Print Card (-5.0° -> -2.4° & #4B3B32 -> #D8C5AA -> 0!)
 	if _polaroid_visible and _polaroid_tex != null:
-		var cw := 148.0 if _is_compact else 206.0
-		var ch := 116.0 if _is_compact else 156.0
-		var slide_y := (1.0 - _polaroid_slide) * 26.0
-		var cx := (12.0 if _is_compact else 24.0)
+		var cw := 152.0 if _is_compact else 210.0
+		var ch := 118.0 if _is_compact else 160.0
+		var eject_u := _ease_out_cubic(_polaroid_elapsed / POLAROID_EJECT_DUR)
+		var rot_deg := lerpf(-5.0, -2.4, eject_u)
+		var slide_y := (1.0 - eject_u) * 26.0
+		var card_alpha := clampf(_polaroid_elapsed / 0.22, 0.0, 1.0)
+		if _polaroid_elapsed > POLAROID_TOTAL_DUR - POLAROID_FADE_OUT_DUR:
+			card_alpha = clampf((POLAROID_TOTAL_DUR - _polaroid_elapsed) / POLAROID_FADE_OUT_DUR, 0.0, 1.0)
+
+		var cx := 12.0 if _is_compact else 24.0
 		var cy := _bar_rect.position.y - ch - (8.0 if _is_compact else 14.0) + slide_y
-		draw_set_transform(Vector2(cx + cw * 0.5, cy + ch * 0.5), deg_to_rad(-2.4), Vector2.ONE)
+		draw_set_transform(Vector2(cx + cw * 0.5, cy + ch * 0.5), deg_to_rad(rot_deg), Vector2.ONE)
 		var local_r := Rect2(-cw * 0.5, -ch * 0.5, cw, ch)
-		M.draw_chassis(self, local_r, true, Color("#FAF7EE"))
+		var paper_col := Color(0.980, 0.969, 0.933, card_alpha)
+		M._draw_round_box(self, Rect2(local_r.position + Vector2(0.0, 3.0), local_r.size), Color(0.24, 0.20, 0.16, 0.24 * card_alpha), Color(0.2, 0.2, 0.2, 0.0), 0, 10)
+		M._draw_round_box(self, local_r, paper_col, Color(0.43, 0.38, 0.31, card_alpha), 2, 10)
+
 		var photo_r := Rect2(local_r.position.x + 8.0, local_r.position.y + 8.0, cw - 16.0, ch - 34.0)
-		draw_texture_rect(_polaroid_tex, photo_r, false)
-		if _polaroid_veil_alpha > 0.01:
-			draw_rect(photo_r, Color(0.96, 0.94, 0.89, _polaroid_veil_alpha), true)
-		draw_rect(photo_r, M.COL_LINE, false, 1.0)
-		M.draw_text(self, f, Vector2(local_r.position.x + 6.0, local_r.end.y - 9.0), _polaroid_caption, HORIZONTAL_ALIGNMENT_CENTER, cw - 12.0, 12, M.COL_INK_DEEP)
+		var dev_u := _ease_out_cubic(_polaroid_elapsed / POLAROID_DEVELOP_DUR)
+		var img_mod := Color(1.12, 0.94, 0.80, 1.0).lerp(Color.WHITE, dev_u)
+		img_mod.a = card_alpha
+		draw_texture_rect(_polaroid_tex, photo_r, false, img_mod)
+
+		# Stage 2 warm sepia chemical developing veil: #4B3B32 -> #D8C5AA (0..0.42s), alpha 0.90 -> 0.0 (0..0.88s)
+		var veil_a := lerpf(0.90, 0.0, dev_u) * card_alpha
+		if veil_a > 0.008:
+			var col_u := _ease_out_cubic(_polaroid_elapsed / POLAROID_VEIL_COLOR_DUR)
+			var veil_c := Color("#4B3B32").lerp(Color("#D8C5AA"), col_u)
+			veil_c.a = veil_a
+			draw_rect(photo_r, veil_c, true)
+
+		draw_rect(photo_r, Color(M.COL_LINE.r, M.COL_LINE.g, M.COL_LINE.b, card_alpha), false, 1.0)
+		var cap_col := Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, card_alpha)
+		var chin_y := M.text_baseline_y(photo_r.end.y, local_r.end.y - photo_r.end.y, 12)
+		M.draw_text(self, f, Vector2(local_r.position.x + 6.0, chin_y), M.fit_text_px(_polaroid_caption, cw - 12.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cw - 12.0, 12, cap_col)
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
 
 	# 5. Mechanical Shutter Flash Wash

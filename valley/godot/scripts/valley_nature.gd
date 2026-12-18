@@ -69,7 +69,12 @@ var _last_rebuilt_weather := ""
 var _last_rebuilt_biome := ""
 var _last_applied_night_mult := -1.0
 var _last_applied_always_mult := -1.0
-var _last_atmo_sync_sig: String = "" 
+var _last_atmo_sync_sig: String = ""
+var _isle_climate_active: bool = false
+var _isle_weather_id: String = CLEAR
+var _isle_season_id: String = "summer"
+var _isle_is_indoor: bool = false
+var _isle_solar_h: float = 12.0
 
 
 func _exit_tree() -> void:
@@ -222,8 +227,159 @@ func setup(owner_game) -> void:
 	game.add_child(notice)
 
 
+func _is_indoor_now() -> bool:
+	if _isle_climate_active:
+		return _isle_is_indoor
+	return scene != null and scene.is_indoor_scene
+
+
+func _weather_now() -> String:
+	if _isle_climate_active:
+		return _isle_weather_id
+	return scene.scene_weather if scene != null else CLEAR
+
+
 func temperate() -> bool:
+	if _isle_climate_active:
+		return not _isle_is_indoor
 	return not scene.is_indoor_scene and scene.outdoor_biome != "arid_sandstone"
+
+
+func apply_isle_climate(weather_id: String, season_id: String, is_indoor: bool, solar_h: float = 12.0) -> void:
+	## Direct Isle climate bridge: drives mv_climate, wind gusts, rain/roof beds, pink breeze bed,
+	## wildlife call bank, and 2D pixel fauna + fireflies without relying on legacy scene_loader paths!
+	var clean_w := weather_id.strip_edges().to_lower()
+	if clean_w.is_empty():
+		clean_w = CLEAR
+	var clean_s := season_id.strip_edges().to_lower()
+	if clean_s.is_empty():
+		clean_s = "summer"
+	var was_active := _isle_climate_active
+	var prev_indoor := _isle_is_indoor
+	_isle_climate_active = true
+	_isle_weather_id = clean_w
+	_isle_season_id = clean_s
+	_isle_solar_h = clampf(solar_h, 0.0, 24.0)
+	current_season = clean_s
+	base_weather = clean_w
+	automatic = false
+	preview = false
+	_manual_smooth_active = false
+
+	if (not was_active) or (is_indoor != prev_indoor):
+		_isle_is_indoor = is_indoor
+		UITheme.set_ambience_indoor_filter(is_indoor)
+		if is_indoor:
+			_reset_call()
+			for key in LOOPS:
+				if key != "roof" and players.has(key):
+					(players[key] as AudioStreamPlayer).volume_db = -100.0
+			var rain_src := maxf(rain, 1.0 if clean_w == RAIN else 0.0)
+			if rain_src > 0.01:
+				outdoor_rain_held = true
+				roof = maxf(roof, rain_src)
+				roof_hold = 0.0
+			else:
+				outdoor_rain_held = false
+				roof_hold = 0.0
+		else:
+			outdoor_rain_held = (clean_w == RAIN)
+			roof = 0.0
+			roof_hold = 0.0
+			if players.has("roof"):
+				(players["roof"] as AudioStreamPlayer).volume_db = -100.0
+			if clean_w != RAIN and players.has("rain"):
+				(players["rain"] as AudioStreamPlayer).volume_db = -100.0
+	else:
+		_isle_is_indoor = is_indoor
+		if is_indoor:
+			outdoor_rain_held = (clean_w == RAIN)
+			if outdoor_rain_held:
+				roof = maxf(roof, 1.0)
+		else:
+			outdoor_rain_held = (clean_w == RAIN)
+
+	if is_indoor:
+		rain = 0.0
+		wet = 0.0
+		cover = 0.0
+		wind = 0.0
+	elif clean_w == RAIN:
+		rain = 1.0
+		wet = 1.0
+		cover = 0.55
+		wind = 0.68
+	elif clean_w == AUTUMN:
+		rain = 0.0
+		wet = 0.0
+		cover = 0.14
+		wind = 0.36
+	elif clean_w == SNOW:
+		rain = 0.0
+		wet = 0.0
+		cover = 0.28
+		wind = 0.22
+	else:
+		rain = 0.0
+		wet = 0.0
+		cover = 0.0
+		wind = 0.14
+
+	var night := _night()
+	var daylight := 0.0 if is_indoor else (1.0 - night)
+	RenderingServer.global_shader_parameter_set("mv_climate", Vector4(roof if is_indoor else cover, wind, daylight, clock))
+	if game != null and game.get("weather_system") != null:
+		var ws = game.get("weather_system")
+		var air := 0.0 if is_indoor else (1.0 - 0.84 * night if clean_w == CLEAR else (rain if clean_w == RAIN else 1.0))
+		if ws.air_mat != null:
+			ws.air_mat.set_shader_parameter("intensity", air)
+		if ws.ripple_mat != null:
+			ws.ripple_mat.set_shader_parameter("intensity", rain)
+
+
+static func _coerce_vec3_array(raw: Variant) -> PackedVector3Array:
+	if raw is PackedVector3Array:
+		return (raw as PackedVector3Array).duplicate()
+	var out := PackedVector3Array()
+	if raw is Array:
+		for item in (raw as Array):
+			if item is Vector3:
+				out.append(item as Vector3)
+	return out
+
+
+func sync_isle_spatial_anchors(anchors: Dictionary) -> void:
+	## Receives {blossoms, perches, bank, water, falls, buildings} from IsleWorldProps.collect_fauna_and_water_anchors()
+	## to drive proximity brook/waterfall audio, frogs/ripples call banks, building OBB avoidance, and 2D fauna/fireflies!
+	dirty = false
+	timer = 0.0
+	water = _coerce_vec3_array(anchors.get("water", PackedVector3Array()))
+	falls = _coerce_vec3_array(anchors.get("falls", PackedVector3Array()))
+	var blossoms := _coerce_vec3_array(anchors.get("blossoms", PackedVector3Array()))
+	var perches := _coerce_vec3_array(anchors.get("perches", PackedVector3Array()))
+	var bank := _coerce_vec3_array(anchors.get("bank", PackedVector3Array()))
+
+	var bldg_boxes: Array[Dictionary] = []
+	var raw_b: Variant = anchors.get("buildings", [])
+	if raw_b is Array:
+		for bv in (raw_b as Array):
+			if bv is Dictionary:
+				bldg_boxes.append(bv as Dictionary)
+			elif bv is Vector4:
+				var v4 := bv as Vector4
+				bldg_boxes.append({
+					"center": Vector2(v4.x, v4.y),
+					"axis": Vector2(1.0, 0.0),
+					"hw": v4.z + 0.45,
+					"hd": v4.w + 0.45,
+					"min_y": -0.30,
+					"top_y": 6.5,
+				})
+	var nav_grid: Variant = anchors.get("tile_map", anchors.get("terrain_grid", null))
+	if nav_grid == null and game != null:
+		nav_grid = game.get("terrain_grid")
+	fauna.set_environment_obstacles(nav_grid, bldg_boxes)
+	fauna.populate(blossoms, perches, bank, water)
 
 
 func set_deterministic_model_enabled(enabled: bool) -> void:
@@ -291,6 +447,8 @@ func set_outdoor_rain_active(active: bool) -> void:
 
 
 func on_scene() -> void:
+	if game == null or not bool(game.get("isle_mode_active")):
+		_isle_climate_active = false
 	_reset_call()
 	UITheme.set_ambience_indoor_filter(scene != null and scene.is_indoor_scene)
 	if scene.is_indoor_scene:
@@ -385,7 +543,10 @@ func _process(delta: float) -> void:
 		return
 	var dt := minf(delta, 0.1)
 	if dirty:
-		_rebuild()
+		if _isle_climate_active:
+			dirty = false
+		else:
+			_rebuild()
 	remaining = maxf(0.0, remaining - dt)
 	notice.modulate.a = smoothstep(0.0, 0.4, remaining)
 	clock = fmod(clock + dt, 4096.0)
@@ -394,6 +555,27 @@ func _process(delta: float) -> void:
 
 
 func advance(dt: float) -> void:
+	if _isle_climate_active:
+		if _isle_is_indoor:
+			if outdoor_rain_held:
+				roof = move_toward(roof, 1.0, dt / 3.0)
+			else:
+				roof = move_toward(roof, 0.0, dt / 12.0)
+		var night_i := _night()
+		var daylight_i := 0.0 if _isle_is_indoor else (1.0 - night_i)
+		RenderingServer.global_shader_parameter_set("mv_climate", Vector4(roof if _isle_is_indoor else cover, wind, daylight_i, clock))
+		if game != null and game.get("weather_system") != null:
+			var ws_i = game.get("weather_system")
+			var air_i := 0.0 if _isle_is_indoor else (1.0 - 0.84 * night_i if _isle_weather_id == CLEAR else (rain if _isle_weather_id == RAIN else 1.0))
+			if ws_i.air_mat != null:
+				ws_i.air_mat.set_shader_parameter("intensity", air_i)
+			if ws_i.ripple_mat != null:
+				ws_i.ripple_mat.set_shader_parameter("intensity", rain)
+		var wb_open_i: bool = game != null and game.get("workbench") != null and bool(game.workbench.is_open)
+		fauna.visible = (not _isle_is_indoor) and _isle_weather_id != SNOW and not wb_open_i
+		if fauna.visible:
+			fauna.animate(clock, night_i, rain, wind, _isle_season_id == "winter")
+		return
 	if dirty or ((scene.scene_weather == SNOW) != (_last_rebuilt_weather == SNOW)) or (scene.outdoor_biome != _last_rebuilt_biome):
 		_last_atmo_sync_sig = ""
 		_rebuild()
@@ -510,6 +692,8 @@ func advance(dt: float) -> void:
 
 
 func _render_hour() -> float:
+	if _isle_climate_active:
+		return _isle_solar_h
 	if game == null:
 		return 10.5
 	if game.has_method("get_effective_render_hour"):
@@ -740,8 +924,10 @@ func _mix(dt: float) -> void:
 	if timer <= 0.0:
 		timer = 0.24
 		water_gain = db_to_linear(WATER_TRIM_DB) * maxf(_proximity(water) * 0.36, _proximity(falls) * 0.67)
-	var outdoors := 0.0 if scene.is_indoor_scene else 1.0
-	var is_snow_out: bool = (not scene.is_indoor_scene) and scene.scene_weather == SNOW
+	var is_in := _is_indoor_now()
+	var w_now := _weather_now()
+	var outdoors := 0.0 if is_in else 1.0
+	var is_snow_out: bool = (not is_in) and w_now == SNOW
 	gust_wait -= dt
 	if gust_wait <= 0.0:
 		gust_wait = audio_rng.randf_range(8.0, 20.0)
@@ -751,16 +937,16 @@ func _mix(dt: float) -> void:
 	var canopy_mul: float = 0.42 if is_snow_out else 1.0
 	_gain("canopy", (0.056 + gust * 0.030 + wind * 0.068) * canopy_mul * outdoors, dt)
 	_gain("brook", water_gain * outdoors, dt)
-	var eff_rain := 0.0 if (scene.is_indoor_scene or rain < 0.01) else rain * 0.19
-	var eff_roof := 0.0 if (not scene.is_indoor_scene or roof < 0.01) else roof * 0.20
-	_gain("rain", eff_rain, dt, rain < 0.01 or scene.is_indoor_scene)
-	_gain("roof", eff_roof, dt, roof < 0.01 or not scene.is_indoor_scene)
+	var eff_rain := 0.0 if (is_in or rain < 0.01) else rain * 0.19
+	var eff_roof := 0.0 if (not is_in or roof < 0.01) else roof * 0.20
+	_gain("rain", eff_rain, dt, rain < 0.01 or is_in)
+	_gain("roof", eff_roof, dt, roof < 0.01 or not is_in)
 
 	# Warm cozy cabin room tone indoors (never -100 dB vacuum!) + silky outdoor breeze/rain/snow pink bed
-	var room_target: float = (0.044 + roof * 0.018) if scene.is_indoor_scene else 0.0
+	var room_target: float = (0.044 + roof * 0.018) if is_in else 0.0
 	_gain_player(room_player, room_target, dt, false)
 	var pink_target: float = 0.0
-	if not scene.is_indoor_scene:
+	if not is_in:
 		if is_snow_out:
 			pink_bed_player.pitch_scale = 0.78
 			pink_target = 0.054 + gust * 0.016
@@ -770,7 +956,7 @@ func _mix(dt: float) -> void:
 		else:
 			pink_bed_player.pitch_scale = 0.94
 			pink_target = 0.038 + gust * 0.016 + wind * 0.030
-	_gain_player(pink_bed_player, pink_target, dt, scene.is_indoor_scene)
+	_gain_player(pink_bed_player, pink_target, dt, is_in)
 	_mix_calls(dt)
 
 func _reset_call() -> void:
@@ -781,7 +967,8 @@ func _reset_call() -> void:
 
 func _mix_calls(dt: float) -> void:
 	# One foreground voice leaves gaps between phrases even in a busy habitat.
-	if muted or not temperate() or scene.scene_weather == "soft_snow" or rain >= 0.5:
+	var w_now := _weather_now()
+	if muted or not temperate() or w_now == "soft_snow" or rain >= 0.5:
 		if not call_kind.is_empty() or call_player.playing: _reset_call()
 		return
 	if _call_fading_out:
@@ -810,7 +997,7 @@ func _mix_calls(dt: float) -> void:
 	if call_wait > 0.0 or call_player.playing: return
 	var primary := "crickets" if night else "songbirds"
 	var choices := [primary, primary, primary, "leaves"]
-	if scene.scene_weather == AUTUMN: choices.append("leaves")
+	if w_now == AUTUMN: choices.append("leaves")
 	if bank > 0.0:
 		choices.append("ripples")
 		if night: choices.append("frogs")
@@ -823,13 +1010,28 @@ func _mix_calls(dt: float) -> void:
 	if kind in ["frogs", "ripples"]: gain *= bank
 	call_player.volume_db = linear_to_db(maxf(gain, 0.00001))
 	if playback: call_player.play()
-	var dawn: bool = game.solar_hour >= 6.0 and game.solar_hour < 9.0
+	var cur_h: float = _render_hour()
+	var dawn: bool = cur_h >= 6.0 and cur_h < 9.0
 	call_wait = audio_rng.randf_range(9.5, 16.0) if dawn else audio_rng.randf_range(11.0, 17.6)
 
+func _listener_world_pos() -> Vector3:
+	if _isle_climate_active and game != null:
+		var ik: Variant = game.get("isle_kernel")
+		if ik != null:
+			var pa: Variant = ik.get("player_actor")
+			if pa is Node3D and is_instance_valid(pa):
+				return (pa as Node3D).global_position
+	if game != null and game.get("cam_target_pos") is Vector3:
+		return game.cam_target_pos
+	return Vector3.ZERO
+
 func _proximity(points: PackedVector3Array) -> float:
+	if points.is_empty():
+		return 0.0
+	var listener := _listener_world_pos()
 	var d := 1000.0
 	for pos in points:
-		d = minf(d, pos.distance_squared_to(game.cam_target_pos))
+		d = minf(d, pos.distance_squared_to(listener))
 	return 1.0 - smoothstep(2.5, 15.0, sqrt(d))
 
 
@@ -945,7 +1147,7 @@ func _rebuild() -> void:
 				blossoms.append(pos + Vector3.UP * game.catalog.get_block_size_vec(id).y)
 			elif id == "env_waterside_reeds":
 				bank.append(pos)
-		if grid.is_active:
+		if grid != null and grid.is_active:
 			for z in grid.rows:
 				for x in grid.cols:
 					if not grid.is_water(x, z):
@@ -1013,7 +1215,7 @@ func get_status_snapshot() -> Dictionary:
 		"automatic": automatic,
 		"preview": preview,
 		"base_weather": base_weather,
-		"active_weather": scene.scene_weather if scene != null else "",
+		"active_weather": _weather_now() if (_isle_climate_active or scene != null) else "",
 		"season": current_season,
 		"phenomenon": current_phenomenon,
 		"phenomenon_label": current_phenomenon_label,

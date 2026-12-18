@@ -16,6 +16,7 @@ const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
 const IsleInteriorStageScript = preload("res://scripts/isle/world/isle_interior_stage.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
+const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 
 signal interior_op_requested(op: Dictionary)
 signal room_switch_requested(room_id: String)
@@ -60,6 +61,17 @@ var _cand_check: Dictionary = {"ok": false, "reason": "", "label": ""}
 var _shake_t: float = 0.0
 var _undo_stack: Array[Dictionary] = []
 
+# Press-hold-drag state (0.14s threshold) for tactile direct manipulation of placed furniture
+var _drag_pending: bool = false
+var _drag_active: bool = false
+var _drag_uid: String = ""
+var _drag_press_sec: float = 0.0
+var _drag_press_pos: Vector2 = Vector2.ZERO
+var _drag_orig_x2: int = 0
+var _drag_orig_z2: int = 0
+var _drag_orig_rot: int = 0
+var _hidden_drag_uid: String = ""
+
 var _ghost_node: Node3D = null
 var _ghost_sig: String = ""
 var _ghost_mats: Array[ShaderMaterial] = []
@@ -85,6 +97,7 @@ var _capsule_rect: Rect2 = Rect2()
 var _cap_place_r: Rect2 = Rect2()
 var _cap_rot_r: Rect2 = Rect2()
 var _cap_stow_r: Rect2 = Rect2()
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 
 func _ready() -> void:
@@ -126,6 +139,7 @@ func open_mode() -> void:
 	_active_move_uid = ""
 	_shelf_page = 0
 	_undo_stack.clear()
+	_kstate.reset(self)
 	stage.set_decor_camera_mode(true)
 	_rebuild_shelf_entries()
 	_clear_ghost()
@@ -136,11 +150,13 @@ func open_mode() -> void:
 func close_mode() -> void:
 	if not is_open:
 		return
+	_reset_drag_state(true)
 	is_open = false
 	visible = false
 	_mode = "none"
 	_active_item_id = ""
 	_active_move_uid = ""
+	_kstate.reset(self)
 	_clear_ghost()
 	if stage != null:
 		stage.set_decor_camera_mode(false)
@@ -192,12 +208,61 @@ func select_shelf_item_for_test(item_id: String, x2: int, z2: int, rot_deg: int 
 func _process(delta: float) -> void:
 	if not is_open:
 		return
+	if _drag_pending and not _drag_active and not _drag_uid.is_empty():
+		_drag_press_sec += delta
+		if _drag_press_sec >= 0.14:
+			_activate_furniture_drag()
 	if _shake_t > 0.0:
 		_shake_t = maxf(0.0, _shake_t - delta)
 		queue_redraw()
 	elif _mode != "none":
 		# Keep projected 3D footprint locked when camera peeks smoothly!
 		queue_redraw()
+
+
+func _set_hidden_drag_node(uid: String) -> void:
+	if not _hidden_drag_uid.is_empty() and stage != null:
+		var prev_n := stage.get_furniture_node(_hidden_drag_uid)
+		if prev_n != null and is_instance_valid(prev_n):
+			prev_n.visible = true
+	_hidden_drag_uid = uid
+	if not _hidden_drag_uid.is_empty() and stage != null:
+		var cur_n := stage.get_furniture_node(_hidden_drag_uid)
+		if cur_n != null and is_instance_valid(cur_n):
+			cur_n.visible = false
+
+
+func _reset_drag_state(restore_visibility: bool = true) -> void:
+	if restore_visibility:
+		_set_hidden_drag_node("")
+	_drag_pending = false
+	_drag_active = false
+	_drag_uid = ""
+	_drag_press_sec = 0.0
+
+
+func _activate_furniture_drag() -> void:
+	if _drag_uid.is_empty() or stage == null:
+		_reset_drag_state(true)
+		return
+	_drag_active = true
+	_begin_move_existing(_drag_uid)
+	_set_hidden_drag_node(_drag_uid)
+	if game != null:
+		ValleyToyboxSfxScript.play("furniture_pop", game)
+	queue_redraw()
+
+
+func _auto_align_wall_yaw() -> void:
+	if stage == null or _active_item_id.is_empty():
+		return
+	if IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db) != "wall":
+		return
+	var fp_cur := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
+	# Pass 180 so resolve_footprint_wall selects the closest wall band without sticking to the old side!
+	var side := IsleRoomLayoutScript.resolve_footprint_wall(_cand_x2, _cand_z2, fp_cur, stage.current_spec, 180)
+	if not side.is_empty():
+		_cand_rot = IsleRoomLayoutScript.wall_yaw_deg_for_side(side)
 
 
 func _player_cell2() -> Vector2i:
@@ -288,6 +353,7 @@ func _begin_place_from_entry(entry: Dictionary) -> void:
 		else:
 			_cand_x2 = 0
 			_cand_z2 = 0
+	_auto_align_wall_yaw()
 	_revalidate_candidate()
 	_sync_ghost_transform()
 	ValleyPocketUiTheme.play_sfx("hover", self)
@@ -313,6 +379,7 @@ func _begin_move_existing(uid: String) -> void:
 
 
 func _cancel_selection() -> void:
+	_reset_drag_state(true)
 	_mode = "none"
 	_active_item_id = ""
 	_active_move_uid = ""
@@ -326,7 +393,7 @@ func _revalidate_candidate() -> void:
 	var ign := _active_move_uid if _mode == "move" else ""
 	_cand_check = IsleRoomLayoutScript.can_place(
 		stage.get_room_items(), stage.current_mask_info,
-		_active_item_id, _cand_x2, _cand_z2, _cand_rot, db, ign, _player_cell2()
+		_active_item_id, _cand_x2, _cand_z2, _cand_rot, db, ign, _player_cell2(), catalog
 	)
 	_sync_ghost_tint_state(bool(_cand_check.get("ok", false)))
 
@@ -348,12 +415,7 @@ func _sync_ghost_transform() -> void:
 	var pos := IsleRoomLayoutScript.cell_to_world_center(_cand_x2, _cand_z2, fp)
 	var layer := IsleRoomLayoutScript.get_item_place_layer(_active_item_id, db)
 	if layer == "wall":
-		var hz := float(stage.current_spec.get("depth_m", 7.2)) * 0.5
-		var hx := float(stage.current_spec.get("width_m", 9.6)) * 0.5
-		pos.y = 1.65
-		if pos.z <= -hz + 0.9: pos.z = -hz + 0.14
-		elif pos.x <= -hx + 0.9: pos.x = -hx + 0.14
-		elif pos.x >= hx - 0.9: pos.x = hx - 0.14
+		pos = IsleRoomLayoutScript.compute_wall_world_pos(_cand_x2, _cand_z2, fp, stage.current_spec, _cand_rot)
 	elif layer == "rug":
 		pos.y = 0.025
 	else:
@@ -416,6 +478,10 @@ func _commit_place_or_move() -> void:
 		queue_redraw()
 		return
 	if _mode == "new":
+		var before_uids: Dictionary = {}
+		for it_v in stage.get_room_items():
+			before_uids[String((it_v as Dictionary).get("uid", ""))] = true
+		var src_copy := _active_source
 		interior_op_requested.emit({
 			"kind": "place",
 			"room_id": stage.room_id,
@@ -425,12 +491,30 @@ func _commit_place_or_move() -> void:
 			"z2": _cand_z2,
 			"rot": _cand_rot,
 		})
+		for it_v in stage.get_room_items():
+			var nuid := String((it_v as Dictionary).get("uid", ""))
+			if not nuid.is_empty() and not before_uids.has(nuid):
+				_undo_stack.append({
+					"undo_kind": "place",
+					"room_id": stage.room_id,
+					"uid": nuid,
+					"prefer_pocket": src_copy == "pocket",
+				})
+				break
 	elif _mode == "move":
 		# Save previous spot for undo
 		for it_v in stage.get_room_items():
 			var it := it_v as Dictionary
 			if String(it.get("uid", "")) == _active_move_uid:
-				_undo_stack.append({"kind": "move", "room_id": stage.room_id, "uid": _active_move_uid, "x2": int(it.get("x2", 0)), "z2": int(it.get("z2", 0)), "rot": int(it.get("rot", 0))})
+				_undo_stack.append({
+					"undo_kind": "move",
+					"kind": "move",
+					"room_id": stage.room_id,
+					"uid": _active_move_uid,
+					"x2": int(it.get("x2", 0)),
+					"z2": int(it.get("z2", 0)),
+					"rot": int(it.get("rot", 0)),
+				})
 				break
 		interior_op_requested.emit({
 			"kind": "move",
@@ -440,6 +524,8 @@ func _commit_place_or_move() -> void:
 			"z2": _cand_z2,
 			"rot": _cand_rot,
 		})
+	if game != null:
+		ValleyToyboxSfxScript.play("furniture_pop", game)
 	ValleyPocketUiTheme.play_sfx("confirm", self)
 	_cancel_selection()
 	queue_redraw()
@@ -447,7 +533,43 @@ func _commit_place_or_move() -> void:
 
 func _commit_stow() -> void:
 	if _mode == "move" and stage != null and not _active_move_uid.is_empty():
-		interior_op_requested.emit({"kind": "stow", "room_id": stage.room_id, "uid": _active_move_uid})
+		var saved_main: Dictionary = {}
+		var saved_stacked: Array[Dictionary] = []
+		var r_items := stage.get_room_items()
+		for it_v in r_items:
+			var it := it_v as Dictionary
+			if String(it.get("uid", "")) == _active_move_uid:
+				saved_main = it.duplicate(true)
+				break
+		if not saved_main.is_empty():
+			var miid := String(saved_main.get("id", ""))
+			if IsleRoomLayoutScript.item_is_table_host(miid, db):
+				var tfp := IsleRoomLayoutScript.get_item_footprint(miid, db, int(saved_main.get("rot", 0)))
+				var trect := Rect2i(int(saved_main.get("x2", 0)), int(saved_main.get("z2", 0)), tfp.x, tfp.y)
+				for it_v in r_items:
+					var sj := it_v as Dictionary
+					if String(sj.get("uid", "")) == _active_move_uid:
+						continue
+					var siid := String(sj.get("id", ""))
+					if IsleRoomLayoutScript.get_item_place_layer(siid, db) != "surface":
+						continue
+					var sfp := IsleRoomLayoutScript.get_item_footprint(siid, db, int(sj.get("rot", 0)))
+					if Rect2i(int(sj.get("x2", 0)), int(sj.get("z2", 0)), sfp.x, sfp.y).intersects(trect):
+						saved_stacked.append(sj.duplicate(true))
+		var stowed_uid := _active_move_uid
+		interior_op_requested.emit({"kind": "stow", "room_id": stage.room_id, "uid": stowed_uid})
+		var still_there := false
+		for it_v in stage.get_room_items():
+			if String((it_v as Dictionary).get("uid", "")) == stowed_uid:
+				still_there = true
+				break
+		if not still_there and not saved_main.is_empty():
+			_undo_stack.append({
+				"undo_kind": "stow",
+				"room_id": stage.room_id,
+				"item": saved_main,
+				"stacked": saved_stacked,
+			})
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		_cancel_selection()
 		queue_redraw()
@@ -456,11 +578,68 @@ func _commit_stow() -> void:
 		queue_redraw()
 
 
+func _find_source_slot_for_undo(iid: String, var_s: String) -> Dictionary:
+	if home != null:
+		for si in range(home.storage_items.size() - 1, -1, -1):
+			var st := home.storage_items[si]
+			if String(st.get("id", "")) == iid and String(st.get("variant", "")) == var_s:
+				return {"source": "storage", "source_idx": si}
+	if pockets != null:
+		for pi in range(pockets.slots.size() - 1, -1, -1):
+			var sd := pockets.get_slot(pi)
+			if not sd.is_empty() and String(sd.get("id", "")) == iid and String(sd.get("variant", "")) == var_s:
+				return {"source": "pocket", "source_idx": pi}
+	return {}
+
+
 func _trigger_undo() -> void:
 	if _undo_stack.is_empty():
 		return
-	var op: Dictionary = _undo_stack.pop_back() as Dictionary
-	interior_op_requested.emit(op)
+	var rec: Dictionary = _undo_stack.pop_back() as Dictionary
+	var ukind := String(rec.get("undo_kind", rec.get("kind", "")))
+	var rid := String(rec.get("room_id", stage.room_id if stage != null else "main"))
+	match ukind:
+		"place":
+			var uid := String(rec.get("uid", ""))
+			if not uid.is_empty():
+				interior_op_requested.emit({
+					"kind": "stow",
+					"room_id": rid,
+					"uid": uid,
+					"prefer_pocket": bool(rec.get("prefer_pocket", false)),
+				})
+		"stow":
+			var main_it := rec.get("item", {}) as Dictionary
+			var src := _find_source_slot_for_undo(String(main_it.get("id", "")), String(main_it.get("variant", "")))
+			if not src.is_empty():
+				interior_op_requested.emit({
+					"kind": "place",
+					"room_id": rid,
+					"source": String(src["source"]),
+					"source_idx": int(src["source_idx"]),
+					"x2": int(main_it.get("x2", 0)),
+					"z2": int(main_it.get("z2", 0)),
+					"rot": int(main_it.get("rot", 0)),
+				})
+				for st_v in (rec.get("stacked", []) as Array):
+					var sj := st_v as Dictionary
+					var ssrc := _find_source_slot_for_undo(String(sj.get("id", "")), String(sj.get("variant", "")))
+					if not ssrc.is_empty():
+						interior_op_requested.emit({
+							"kind": "place",
+							"room_id": rid,
+							"source": String(ssrc["source"]),
+							"source_idx": int(ssrc["source_idx"]),
+							"x2": int(sj.get("x2", 0)),
+							"z2": int(sj.get("z2", 0)),
+							"rot": int(sj.get("rot", 0)),
+						})
+		"set_theme":
+			interior_op_requested.emit({"kind": "set_theme", "room_id": rid, "theme": String(rec.get("theme", "oak_warm"))})
+		"set_floor_pattern":
+			interior_op_requested.emit({"kind": "set_floor_pattern", "room_id": rid, "floor_pattern": int(rec.get("floor_pattern", -1))})
+		_:
+			interior_op_requested.emit(rec)
 	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
 
@@ -516,7 +695,7 @@ func _compute_layout() -> void:
 	_shelf_tab_rects.clear()
 	var stx := _shelf_rect.position.x + 8.0
 	var sty := _shelf_rect.position.y + 6.0
-	var stw := 30.0 if _is_compact else 66.0
+	var stw := 30.0 if _is_compact else 70.0
 	var sth := 20.0 if _is_compact else 24.0
 	for _ti in range(SHELF_TABS.size()):
 		_shelf_tab_rects.append(Rect2(stx, sty, stw, sth))
@@ -534,23 +713,27 @@ func _compute_layout() -> void:
 		var e := _shelf_entries[start_idx + i]
 		_shelf_card_rects.append({"entry": e, "rect": Rect2(cx0 + float(i) * (cell_sz + gap), row_y, cell_sz, cell_sz)})
 
-	# 4. Compact Icon-First 3-Key Action Capsule: [check 放这] [rotate_90] [package/close]
+	# 4. Floating 3-Key Action Tray: [放这] / [旋转] / [收回|取消] (7px outer tray pad, 6px button gap)
 	_capsule_rect = Rect2()
 	if _mode != "none" and stage != null and not _active_item_id.is_empty():
 		var fp := IsleRoomLayoutScript.get_item_footprint(_active_item_id, db, _cand_rot)
 		var wc := IsleRoomLayoutScript.cell_to_world_center(_cand_x2, _cand_z2, fp)
 		var sc := _project_world(wc)
-		var w_place := 56.0 if _is_compact else 68.0
-		var w_ic := 26.0 if _is_compact else 32.0
-		var cap_w := 10.0 + w_place + 4.0 + w_ic + 4.0 + w_ic
-		var cap_h := 32.0 if _is_compact else 36.0
+		var tray_pad := 5.0 if _is_compact else 7.0
+		var btn_gap := 5.0 if _is_compact else 6.0
+		var w_place := 62.0 if _is_compact else 74.0
+		var w_rot := 62.0 if _is_compact else 74.0
+		var w_stow := 62.0 if _is_compact else 74.0
+		var bh := 26.0 if _is_compact else 30.0
+		var cap_w := tray_pad * 2.0 + w_place + btn_gap + w_rot + btn_gap + w_stow
+		var cap_h := bh + tray_pad * 2.0
 		var cap_x := clampf(roundf(sc.x - cap_w * 0.5), m, vs.x - m - cap_w)
 		var cap_y := clampf(roundf(sc.y + (24.0 if _is_compact else 34.0)), _tl_rect.end.y + 8.0, _shelf_rect.position.y - cap_h - 8.0)
 		_capsule_rect = Rect2(cap_x, cap_y, cap_w, cap_h)
-		var bh := cap_h - 8.0
-		_cap_place_r = Rect2(cap_x + 5.0, cap_y + 4.0, w_place, bh)
-		_cap_rot_r = Rect2(_cap_place_r.end.x + 4.0, cap_y + 4.0, w_ic, bh)
-		_cap_stow_r = Rect2(_cap_rot_r.end.x + 4.0, cap_y + 4.0, w_ic, bh)
+		var by := cap_y + tray_pad
+		_cap_place_r = Rect2(cap_x + tray_pad, by, w_place, bh)
+		_cap_rot_r = Rect2(_cap_place_r.end.x + btn_gap, by, w_rot, bh)
+		_cap_stow_r = Rect2(_cap_rot_r.end.x + btn_gap, by, w_stow, bh)
 
 
 func _project_world(wp: Vector3) -> Vector2:
@@ -569,12 +752,41 @@ func _point_hits_ui_chrome(mp: Vector2) -> bool:
 	return _tl_rect.has_point(mp) or _tr_rect.has_point(mp) or _shelf_rect.has_point(mp) or (_capsule_rect.has_area() and _capsule_rect.has_point(mp))
 
 
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {
+		"room_prev": _room_prev_r,
+		"room_next": _room_next_r,
+		"theme": _theme_btn_r,
+		"floor": _floor_btn_r,
+		"undo": _undo_btn_r,
+		"done": _done_btn_r,
+	}
+	for li in range(_light_rects.size()):
+		hits["light_%d" % li] = _light_rects[li]
+	for ti in range(_shelf_tab_rects.size()):
+		hits["stab_%d" % ti] = _shelf_tab_rects[ti]
+	var pr: Rect2 = _shelf_pag_rects.get("prev_rect", Rect2()) as Rect2
+	var nr: Rect2 = _shelf_pag_rects.get("next_rect", Rect2()) as Rect2
+	if pr.has_area():
+		hits["pag_prev"] = pr
+	if nr.has_area():
+		hits["pag_next"] = nr
+	if _capsule_rect.has_area():
+		hits["cap_place"] = _cap_place_r
+		hits["cap_rot"] = _cap_rot_r
+		hits["cap_stow"] = _cap_stow_r
+	return hits
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
 		var mp := (event as InputEventMouseMotion).position
-		if _mode != "none" and not _point_hits_ui_chrome(mp) and player_controller != null and player_controller.has_method("raycast_indoor_floor_from_screen"):
+		if _drag_pending and not _drag_active and (mp - _drag_press_pos).length() >= 8.0:
+			_activate_furniture_drag()
+		if _mode != "none" and (not _point_hits_ui_chrome(mp) or _drag_active) and player_controller != null and player_controller.has_method("raycast_indoor_floor_from_screen"):
 			var hit: Dictionary = player_controller.call("raycast_indoor_floor_from_screen", mp, 0.0) as Dictionary
 			if bool(hit.get("ok", false)):
 				var hp := hit["pos"] as Vector3
@@ -583,16 +795,58 @@ func _gui_input(event: InputEvent) -> void:
 				if nc.x != _cand_x2 or nc.y != _cand_z2:
 					_cand_x2 = nc.x
 					_cand_z2 = nc.y
+					_auto_align_wall_yaw()
 					_revalidate_candidate()
 					_sync_ghost_transform()
 					queue_redraw()
+	elif event is InputEventMouseButton and not (event as InputEventMouseButton).pressed:
+		var mb_up := event as InputEventMouseButton
+		if mb_up.button_index == MOUSE_BUTTON_LEFT and _drag_pending:
+			var was_drag := _drag_active
+			var d_uid := _drag_uid
+			var orig_x2 := _drag_orig_x2
+			var orig_z2 := _drag_orig_z2
+			var orig_rot := _drag_orig_rot
+			_reset_drag_state(true)
+			if was_drag:
+				_revalidate_candidate()
+				var moved_any := (_cand_x2 != orig_x2 or _cand_z2 != orig_z2 or _cand_rot != orig_rot)
+				if bool(_cand_check.get("ok", false)):
+					if moved_any:
+						_commit_place_or_move()
+				else:
+					# Conflict auto-revert with damped shake!
+					_cand_x2 = orig_x2
+					_cand_z2 = orig_z2
+					_cand_rot = orig_rot
+					_shake_t = 0.24
+					ValleyPocketUiTheme.play_sfx("deny", self)
+					_cancel_selection()
+					queue_redraw()
+			elif not d_uid.is_empty():
+				# Quick tap (< 0.14s): select placed furniture into 3-key action capsule
+				_begin_move_existing(d_uid)
+				queue_redraw()
+			accept_event()
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		var mp := mb.position
-		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and _shelf_rect.has_point(mp):
-			_shelf_page = maxi(0, _shelf_page - 1); queue_redraw(); accept_event(); return
-		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and _shelf_rect.has_point(mp):
-			_shelf_page += 1; queue_redraw(); accept_event(); return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			if _shelf_rect.has_point(mp):
+				_shelf_page = maxi(0, _shelf_page - 1); queue_redraw(); accept_event(); return
+			if _mode != "none":
+				_cand_rot = posmod(_cand_rot + 90, 360)
+				_revalidate_candidate(); _sync_ghost_transform()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw(); accept_event(); return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			if _shelf_rect.has_point(mp):
+				_shelf_page += 1; queue_redraw(); accept_event(); return
+			if _mode != "none":
+				_cand_rot = posmod(_cand_rot - 90, 360)
+				_revalidate_candidate(); _sync_ghost_transform()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				queue_redraw(); accept_event(); return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			if _mode != "none":
 				_cand_rot = posmod(_cand_rot + 90, 360)
@@ -629,12 +883,15 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event(); return
 		if _theme_btn_r.has_point(mp) and home != null and stage != null and home.stage > 0:
 			var cur_th := String(stage.current_spec.get("theme", "oak_warm"))
+			_undo_stack.append({"undo_kind": "set_theme", "room_id": stage.room_id, "theme": cur_th})
 			interior_op_requested.emit({"kind": "set_theme", "room_id": stage.room_id, "theme": RoomShellBuilder.next_theme_id(cur_th)})
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event(); return
 		if _floor_btn_r.has_point(mp) and home != null and stage != null and home.stage > 0:
 			var rd := home.rooms.get(stage.room_id, {}) as Dictionary
-			var next_fp := (int(rd.get("floor_pattern", -1)) + 1) % 4
+			var cur_fp := int(rd.get("floor_pattern", -1))
+			_undo_stack.append({"undo_kind": "set_floor_pattern", "room_id": stage.room_id, "floor_pattern": cur_fp})
+			var next_fp := (cur_fp + 1) % 4
 			interior_op_requested.emit({"kind": "set_floor_pattern", "room_id": stage.room_id, "floor_pattern": next_fp})
 			ValleyPocketUiTheme.play_sfx("tab", self)
 			accept_event(); return
@@ -668,7 +925,7 @@ func _gui_input(event: InputEvent) -> void:
 					_begin_place_from_entry(cd["entry"] as Dictionary)
 					queue_redraw(); accept_event(); return
 			accept_event(); return
-		# 5. Click inside 3D Room Viewport: place if holding ghost, else pick existing 3D furniture!
+		# 5. Click inside 3D Room Viewport: place if holding ghost, else pick 3D furniture via ray first!
 		if player_controller != null and player_controller.has_method("raycast_indoor_floor_from_screen"):
 			var hit: Dictionary = player_controller.call("raycast_indoor_floor_from_screen", mp, 0.0) as Dictionary
 			if bool(hit.get("ok", false)):
@@ -676,10 +933,24 @@ func _gui_input(event: InputEvent) -> void:
 				if _mode != "none":
 					_commit_place_or_move()
 				elif stage != null:
-					var uid := stage.pick_placed_item_uid_at_world(hp.x, hp.z)
+					var uid := ""
+					var ro: Variant = hit.get("ray_origin", null)
+					var rd: Variant = hit.get("ray_dir", null)
+					if ro is Vector3 and rd is Vector3:
+						var ray_hit: Dictionary = stage.pick_placed_item_hit_by_ray(ro as Vector3, rd as Vector3)
+						uid = String(ray_hit.get("uid", ""))
+					if uid.is_empty():
+						uid = stage.pick_placed_item_uid_at_world(hp.x, hp.z)
 					if not uid.is_empty():
-						_begin_move_existing(uid)
-						queue_redraw()
+						var entry := stage.get_furniture_entry(uid)
+						_drag_pending = true
+						_drag_active = false
+						_drag_uid = uid
+						_drag_press_sec = 0.0
+						_drag_press_pos = mp
+						_drag_orig_x2 = int(entry.get("x2", 0))
+						_drag_orig_z2 = int(entry.get("z2", 0))
+						_drag_orig_rot = int(entry.get("rot", 0))
 				accept_event()
 
 
@@ -708,13 +979,13 @@ func _unhandled_input(event: InputEvent) -> void:
 				if _mode != "none":
 					_commit_place_or_move(); get_viewport().set_input_as_handled()
 			KEY_W, KEY_UP:
-				if _mode != "none": _cand_z2 -= 1; _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none": _cand_z2 -= 1; _auto_align_wall_yaw(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_S, KEY_DOWN:
-				if _mode != "none": _cand_z2 += 1; _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none": _cand_z2 += 1; _auto_align_wall_yaw(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_A, KEY_LEFT:
-				if _mode != "none": _cand_x2 -= 1; _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none": _cand_x2 -= 1; _auto_align_wall_yaw(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 			KEY_D, KEY_RIGHT:
-				if _mode != "none": _cand_x2 += 1; _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
+				if _mode != "none": _cand_x2 += 1; _auto_align_wall_yaw(); _revalidate_candidate(); _sync_ghost_transform(); queue_redraw(); get_viewport().set_input_as_handled()
 
 
 func _draw() -> void:
@@ -734,51 +1005,53 @@ func _draw() -> void:
 	var unlocked := home.get_unlocked_rooms()
 	var r_idx := maxi(0, unlocked.find(stage.room_id))
 	var multi_r := unlocked.size() > 1
-	M.draw_icon_keycap(self, _room_prev_r, "chevron_left", "", "normal" if multi_r else "locked")
+	M.draw_icon_keycap(self, _room_prev_r, "chevron_left", "", "normal" if multi_r else "locked", multi_r and _kstate.is_pressed("room_prev"), multi_r and _kstate.is_hovered("room_prev"))
 	var rn_lbl := String(IsleHomeScript.ROOM_NAMES_ZH.get(stage.room_id, stage.room_id))
 	if multi_r and not _is_compact:
 		rn_lbl = "%s %d/%d" % [rn_lbl, r_idx + 1, unlocked.size()]
-	M.draw_text(self, f, Vector2(_room_prev_r.end.x, _room_prev_r.position.y + (15.0 if _is_compact else 18.0)), M.fit_text_px(rn_lbl, _room_next_r.position.x - _room_prev_r.end.x, 12), HORIZONTAL_ALIGNMENT_CENTER, _room_next_r.position.x - _room_prev_r.end.x, 12, M.COL_INK_DEEP)
-	M.draw_icon_keycap(self, _room_next_r, "chevron_right", "", "normal" if multi_r else "locked")
+	M.draw_text(self, f, Vector2(_room_prev_r.end.x, M.text_baseline_y(_room_prev_r.position.y, _room_prev_r.size.y, 12)), M.fit_text_px(rn_lbl, _room_next_r.position.x - _room_prev_r.end.x, 12), HORIZONTAL_ALIGNMENT_CENTER, _room_next_r.position.x - _room_prev_r.end.x, 12, M.COL_INK_DEEP)
+	M.draw_icon_keycap(self, _room_next_r, "chevron_right", "", "normal" if multi_r else "locked", multi_r and _kstate.is_pressed("room_next"), multi_r and _kstate.is_hovered("room_next"))
 
 	var can_finish := home.stage > 0
 	var raw_th := "帐篷" if not can_finish else IsleInteriorSpecsScript.theme_label_zh(String(stage.current_spec.get("theme", "oak_warm"))).replace("客厅", "").replace("书房", "").replace("花房", "")
 	var th_nm := raw_th.substr(0, 2) if _is_compact else raw_th
-	M.draw_icon_keycap(self, _theme_btn_r, "roller", th_nm, "normal" if can_finish else "locked")
+	M.draw_icon_keycap(self, _theme_btn_r, "roller", th_nm, "normal" if can_finish else "locked", can_finish and _kstate.is_pressed("theme"), can_finish and _kstate.is_hovered("theme"))
 
 	var rd := home.rooms.get(stage.room_id, {}) as Dictionary
 	var fp_i := int(rd.get("floor_pattern", -1))
 	var raw_fl := "草席" if not can_finish else (RoomShellBuilder.floor_pattern_label_zh(fp_i) if fp_i >= 0 else "原木地板")
 	var fl_nm := raw_fl.substr(0, 2) if _is_compact else raw_fl
-	M.draw_icon_keycap(self, _floor_btn_r, "window", fl_nm, "normal" if can_finish else "locked")
+	M.draw_icon_keycap(self, _floor_btn_r, "window", fl_nm, "normal" if can_finish else "locked", can_finish and _kstate.is_pressed("floor"), can_finish and _kstate.is_hovered("floor"))
 
 	# 3. Top-Right All-Icon 4-Time Visual Light Preview + Hairline + Undo + Done Strip
 	M.draw_chassis(self, _tr_rect, true, M.COL_PANEL)
 	for li in range(4):
 		var act_l := (stage.visual_light_preview_idx == li)
-		M.draw_icon_keycap(self, _light_rects[li], LIGHT_ICONS[li], "", "mint" if act_l else "normal", act_l)
+		var lk := "light_%d" % li
+		M.draw_icon_keycap(self, _light_rects[li], LIGHT_ICONS[li], "", "mint" if act_l else "normal", _kstate.is_pressed(lk), _kstate.is_hovered(lk))
 	M.draw_hairline(self, _undo_btn_r.position.x - 4.0, _undo_btn_r.position.y + 2.0, _undo_btn_r.size.y - 4.0, true, M.COL_LO)
 	var can_undo := not _undo_stack.is_empty()
-	M.draw_icon_keycap(self, _undo_btn_r, "undo", "", "normal" if can_undo else "locked")
-	M.draw_icon_keycap(self, _done_btn_r, "check", "" if _is_compact else "完成", "mint")
+	M.draw_icon_keycap(self, _undo_btn_r, "undo", "", "normal" if can_undo else "locked", can_undo and _kstate.is_pressed("undo"), can_undo and _kstate.is_hovered("undo"))
+	M.draw_icon_keycap(self, _done_btn_r, "check", "" if _is_compact else "完成", "mint", _kstate.is_pressed("done"), _kstate.is_hovered("done"))
 
-	# 4. Compact Icon-First 3-Key Action Capsule (ONLY Coral CTA = [check 放这]!)
+	# 4. Floating 3-Key Action Tray (ONLY Coral CTA = [check 放这]!)
 	if _capsule_rect.has_area():
 		M.draw_chassis(self, _capsule_rect, true, M.COL_PANEL)
 		var valid_ok := bool(_cand_check.get("ok", false))
-		M.draw_icon_keycap(self, _cap_place_r, "check", "放这", "coral" if valid_ok else "locked")
-		M.draw_icon_keycap(self, _cap_rot_r, "rotate_90", "", "normal")
-		M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "move" else "close", "", "normal")
+		M.draw_icon_keycap(self, _cap_place_r, "check", "放这", "coral" if valid_ok else "locked", valid_ok and _kstate.is_pressed("cap_place"), valid_ok and _kstate.is_hovered("cap_place"))
+		M.draw_icon_keycap(self, _cap_rot_r, "rotate_90", "旋转", "normal", _kstate.is_pressed("cap_rot"), _kstate.is_hovered("cap_rot"))
+		M.draw_icon_keycap(self, _cap_stow_r, "package" if _mode == "move" else "close", "收回" if _mode == "move" else "取消", "normal", _kstate.is_pressed("cap_stow"), _kstate.is_hovered("cap_stow"))
 
 	# 5. Centered Bottom Merged Storage + Pocket 3D-Thumb Drawer (Icon-First Tabs + Clean Cards!)
 	M.draw_chassis(self, _shelf_rect, true, M.COL_PANEL)
 	for ti in range(SHELF_TABS.size()):
 		var act := (String(SHELF_TABS[ti]["id"]) == _shelf_cat)
-		M.draw_icon_keycap(self, _shelf_tab_rects[ti], String(SHELF_TABS[ti]["icon"]), "" if _is_compact else String(SHELF_TABS[ti]["label"]), "mint" if act else "normal", act)
+		var stk := "stab_%d" % ti
+		M.draw_icon_keycap(self, _shelf_tab_rects[ti], String(SHELF_TABS[ti]["icon"]), "" if _is_compact else String(SHELF_TABS[ti]["label"]), "mint" if act else "normal", _kstate.is_pressed(stk), _kstate.is_hovered(stk))
 	var per_page := 8 if _is_compact else 10
 	var total_pages := maxi(1, int(ceil(float(_shelf_entries.size()) / float(per_page))))
 	var pag_r := Rect2(_shelf_rect.end.x - (104.0 if _is_compact else 128.0), _shelf_rect.position.y + 6.0, 96.0 if _is_compact else 120.0, 20.0 if _is_compact else 24.0)
-	_shelf_pag_rects = M.draw_pagination_bar(self, pag_r, _shelf_page, total_pages, _is_compact)
+	_shelf_pag_rects = M.draw_pagination_bar(self, pag_r, _shelf_page, total_pages, _is_compact, _kstate)
 
 	if _shelf_card_rects.is_empty():
 		M.draw_text(self, f, Vector2(_shelf_rect.position.x + 12.0, _shelf_rect.position.y + _shelf_rect.size.y * 0.68), "暂无家具", HORIZONTAL_ALIGNMENT_CENTER, _shelf_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)
@@ -858,13 +1131,22 @@ func _draw_3d_placement_overlay(f: Font) -> void:
 	for i in range(4):
 		draw_line(pts[i], pts[(i + 1) % 4], edge_c, 2.0)
 
-	# 3. Item name + footprint badge OR red conflict reason pill above ghost
+	# 3. Cozy rounded item name + footprint pill OR red conflict pill above ghost (24px tall, 14px side pad)
 	var top_pt := _project_world(Vector3(wc.x, y_fp + 1.15, wc.z)) + shake_v
 	var pill_txt := "%s（%.1f×%.1fm）" % [db.get_item_name(_active_item_id), float(fp.x) * 0.5, float(fp.y) * 0.5]
 	if not ok and not String(_cand_check.get("label", "")).is_empty():
 		pill_txt = String(_cand_check["label"])
-	var pw := roundf(M.measure_text_px(pill_txt, 12) + 18.0)
-	var pr := Rect2(clampf(roundf(top_pt.x - pw * 0.5), 10.0, size.x - pw - 10.0), clampf(roundf(top_pt.y - 24.0), _tl_rect.end.y + 6.0, _shelf_rect.position.y - 68.0), pw, 22.0)
-	draw_rect(pr, M.COL_SCREEN, true)
-	draw_rect(pr, M.COL_LINE if ok else M.COL_DANGER, false, 2.0)
-	M.draw_text(self, f, Vector2(pr.position.x, pr.position.y + 15.0), pill_txt, HORIZONTAL_ALIGNMENT_CENTER, pr.size.x, 12, M.COL_INK_DEEP if ok else M.COL_DANGER)
+	var pill_h := 24.0
+	var pw := clampf(roundf(M.measure_text_px(pill_txt, 12) + 28.0), 48.0, size.x - 20.0)
+	var clean_pill := M.fit_text_px(pill_txt, pw - 28.0, 12)
+	var max_pill_y := (_capsule_rect.position.y - pill_h - 6.0) if _capsule_rect.has_area() else (_shelf_rect.position.y - 68.0)
+	var pr := Rect2(
+		clampf(roundf(top_pt.x - pw * 0.5), 10.0, size.x - pw - 10.0),
+		clampf(roundf(top_pt.y - 28.0), _tl_rect.end.y + 6.0, maxf(_tl_rect.end.y + 6.0, max_pill_y)),
+		pw,
+		pill_h
+	)
+	var pill_bg := M.COL_SCREEN if ok else Color("#FDF1EA")
+	var pill_bd := M.COL_LINE if ok else M.COL_DANGER
+	M._draw_round_box(self, pr, pill_bg, pill_bd, 2, 10, M.COL_FLOAT_SHADOW, Vector2(0.0, 2.0), 4)
+	M.draw_text(self, f, Vector2(pr.position.x + 14.0, M.text_baseline_y(pr.position.y, pr.size.y, 12)), clean_pill, HORIZONTAL_ALIGNMENT_CENTER, pr.size.x - 28.0, 12, M.COL_INK_DEEP if ok else M.COL_DANGER)

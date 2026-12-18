@@ -49,6 +49,13 @@ static func resolve_footprint_wall(x2: int, z2: int, fp_rot: Vector2i, spec: Dic
 	return best_wall
 
 
+static func wall_yaw_deg_for_side(wall_side: String) -> int:
+	match wall_side.strip_edges().to_lower():
+		"left": return 90
+		"right": return 270
+		_: return 0
+
+
 static func compute_wall_world_pos(x2: int, z2: int, fp_rot: Vector2i, spec: Dictionary, rot_deg: int = 0) -> Vector3:
 	## Single source of truth for indoor wall-decor world placement (guaranteed flush for ANY footprint accepted by wall_mask!).
 	var pos := cell_to_world_center(x2, z2, fp_rot)
@@ -204,7 +211,67 @@ static func item_is_table_host(item_id: String, db: IsleContentDBScript) -> bool
 	if db == null or not db.has_item(item_id):
 		return false
 	var tags: Array = db.get_item(item_id).get("tags", []) as Array
-	return tags.has("table") or item_id in ["furn_wooden_table", "furn_dining_table", "furn_stone_table", "furn_diy_workbench"]
+	return tags.has("table") or item_id in [
+		"furn_wooden_table", "furn_dining_table", "furn_stone_table",
+		"furn_diy_workbench", "furn_harvest_feast_table", "furn_spooky_table",
+		"furn_mermaid_vanity",
+	]
+
+
+static func _fallback_block_id_for_table_host(item_id: String) -> String:
+	match item_id:
+		"furn_wooden_table": return "in_coffee_table_set"
+		"furn_dining_table": return "in_dining_table_round"
+		"furn_diy_workbench": return "in_potting_bench"
+		"furn_harvest_feast_table": return "ugc_long_feast_table"
+		"furn_spooky_table": return "in_dining_table_round"
+		"furn_mermaid_vanity": return "in_vanity_mirror_desk"
+		"furn_kitchen_stove": return "in_stove_castiron"
+	return ""
+
+
+static func get_table_surface_y(item_id: String, db: IsleContentDBScript, catalog: Variant = null) -> float:
+	## Resolves the real tabletop surface Y height for a table host from catalog surface_planes / aabb
+	## (with clean deterministic per-item fallbacks when running headless without a catalog).
+	var def: Dictionary = db.get_item(item_id) if (db != null and db.has_item(item_id)) else {}
+	if def.has("surface_y"):
+		return clampf(float(def.get("surface_y", 0.86)), 0.35, 1.65)
+	var bid := String(def.get("block_id", "")).strip_edges()
+	if bid.is_empty():
+		bid = _fallback_block_id_for_table_host(item_id)
+	if catalog != null and not bid.is_empty() and catalog.has_method("has_block") and bool(catalog.call("has_block", bid)):
+		var blk: Dictionary = catalog.call("get_block", bid) as Dictionary
+		var planes: Variant = blk.get("surface_planes", null)
+		if planes is Array and not (planes as Array).is_empty():
+			var best_y := -1.0
+			for pv in (planes as Array):
+				if pv is Dictionary:
+					var pd := pv as Dictionary
+					var py := float(pd.get("y", pd.get("top_y", -1.0)))
+					if py > best_y:
+						best_y = py
+			if best_y > 0.15:
+				return clampf(best_y, 0.35, 1.65)
+		var params: Variant = blk.get("params", null)
+		if params is Dictionary and (params as Dictionary).has("height_m"):
+			var hm := float((params as Dictionary).get("height_m", 0.0))
+			if hm > 0.25:
+				return clampf(hm, 0.35, 1.65)
+		var aabb_d: Variant = blk.get("aabb", null)
+		if aabb_d is Dictionary:
+			var top_y := float((aabb_d as Dictionary).get("top_y", 0.0))
+			if top_y <= 0.01 and (aabb_d as Dictionary).get("max") is Array and ((aabb_d as Dictionary)["max"] as Array).size() >= 2:
+				top_y = float(((aabb_d as Dictionary)["max"] as Array)[1])
+			if top_y > 0.25:
+				return clampf(top_y, 0.35, 1.65)
+	match item_id:
+		"furn_wooden_table": return 0.91
+		"furn_dining_table", "furn_spooky_table": return 1.33
+		"furn_diy_workbench": return 1.23
+		"furn_harvest_feast_table": return 1.18
+		"furn_mermaid_vanity": return 1.20
+		"furn_stone_table": return 0.78
+	return 0.86
 
 
 static func cell_to_world_center(x2: int, z2: int, fp_rot: Vector2i) -> Vector3:
@@ -242,7 +309,8 @@ static func can_place(
 	rot_deg: int,
 	db: IsleContentDBScript,
 	ignore_uid: String = "",
-	player_cell2: Vector2i = Vector2i(99999, 99999)
+	player_cell2: Vector2i = Vector2i(99999, 99999),
+	catalog: Variant = null
 ) -> Dictionary:
 	## Unified single-source-of-truth placement validator (used by BOTH 3D ghost preview AND atomic commit!).
 	var norm_rot := posmod(rot_deg, 360)
@@ -316,7 +384,7 @@ static func can_place(
 			continue
 		if layer == "surface" and elayer == "floor" and item_is_table_host(eid, db):
 			mounted_on_host_uid = euid
-			surface_y = 0.86
+			surface_y = get_table_surface_y(eid, db, catalog)
 			continue
 		if layer == "floor" and elayer == "surface" and item_is_table_host(item_id, db):
 			continue

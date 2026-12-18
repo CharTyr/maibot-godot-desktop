@@ -164,7 +164,178 @@ const ICON_DUOTONE := {
 	"coffee_cup": [Color("#6A4638"), Color("#F6DEC0")],
 	"coffee_to_go": [Color("#5E4438"), Color("#8FD6A0")],
 	"gyroid": [Color("#8E5A42"), Color("#F2C45A")],
+	"gear": [Color("#4E473E"), Color("#78A8C8")],
+	"rain": [Color("#4B7898"), Color("#9AD0EA")],
+	"maple": [Color("#B85838"), Color("#EE9E4C")],
+	"copy": [Color("#4A5C6E"), Color("#8FD6A0")],
+	"newspaper": [Color("#5A4E42"), Color("#F08A5D")],
+	"camera_album": [Color("#466482"), Color("#F2C45A")],
+	"key_token": [Color("#8E642E"), Color("#F8D466")],
+	"curtain": [Color("#7A4A58"), Color("#F4B8A8")],
+	"owl": [Color("#6E4F3A"), Color("#F2C45A")],
+	"wax_seal": [Color("#C84E44"), Color("#F8A894")],
 }
+
+## Additional 12x12 duotone pixel UI icons ('#' primary, '+' accent, '.' transparent)
+const EXTRA_PIXEL_ICONS_12 := {
+	"newspaper": [
+		".##########.",
+		"##++++++++##",
+		"##+##+####+#",
+		"##++++++++##",
+		"##+##+###+##",
+		"##+##+####+#",
+		"##++++++++##",
+		"##+#######+#",
+		"##++++++++##",
+		".##########.",
+		"..########..",
+		"............",
+	],
+	"camera_album": [
+		".#########..",
+		"##+++++++##.",
+		"##+##+##+##.",
+		"##+++++++##.",
+		"##+#####+##.",
+		"##+++++++##.",
+		"###########.",
+		"..##++++++##",
+		"..##++++++##",
+		"..##########",
+		"............",
+		"............",
+	],
+	"key_token": [
+		"....####....",
+		"...##++##...",
+		"..##+..+##..",
+		"...##++##...",
+		"....####....",
+		".....##.....",
+		".....####...",
+		".....##.....",
+		".....#####..",
+		".....##.....",
+		".....##.....",
+		"............",
+	],
+	"curtain": [
+		"############",
+		".##+####+##.",
+		".##++##++##.",
+		".###++++###.",
+		".###++++###.",
+		".##++++++##.",
+		".##++..++##.",
+		".##+....+##.",
+		".##......##.",
+		".##......##.",
+		"............",
+		"............",
+	],
+	"owl": [
+		"..##....##..",
+		".##########.",
+		"##+######+##",
+		"##++#++#++##",
+		"############",
+		".###++++###.",
+		".##++++++##.",
+		".##+#++#+##.",
+		"..########..",
+		"...##..##...",
+		"............",
+		"............",
+	],
+	"wax_seal": [
+		"....####....",
+		"..########..",
+		".###++++###.",
+		".##++##++##.",
+		".##+####+##.",
+		".##++##++##.",
+		".###++++###.",
+		"..########..",
+		"...##..##...",
+		"..###..###..",
+		"............",
+		"............",
+	],
+}
+
+
+class KeycapState extends RefCounted:
+	var hover_id: String = ""
+	var pressed_id: String = ""
+
+	func reset(ctrl: Control = null) -> void:
+		hover_id = ""
+		pressed_id = ""
+		if ctrl != null and is_instance_valid(ctrl):
+			ctrl.mouse_default_cursor_shape = Control.CURSOR_ARROW
+
+	func is_hovered(id: String) -> bool:
+		return (not id.is_empty()) and hover_id == id
+
+	func is_pressed(id: String) -> bool:
+		return (not id.is_empty()) and pressed_id == id
+
+	func update(ctrl: Control, event: InputEvent, hit_rects: Dictionary) -> bool:
+		return IsleMillenniumTheme.update_pointer_state(ctrl, event, hit_rects, self)
+
+
+static func get_keycap_state(ctrl: Control) -> KeycapState:
+	if ctrl == null:
+		return KeycapState.new()
+	if ctrl.has_meta("_isle_keycap_state"):
+		var existing: Variant = ctrl.get_meta("_isle_keycap_state")
+		if existing is KeycapState:
+			return existing as KeycapState
+	var ks := KeycapState.new()
+	ctrl.set_meta("_isle_keycap_state", ks)
+	return ks
+
+
+static func _hit_test_rects(pos: Vector2, hit_rects: Dictionary) -> String:
+	for k in hit_rects.keys():
+		var rv: Variant = hit_rects[k]
+		if rv is Rect2:
+			var r := rv as Rect2
+			if r.has_area() and r.has_point(pos):
+				return String(k)
+	return ""
+
+
+static func update_pointer_state(ctrl: Control, event: InputEvent, hit_rects: Dictionary, state: KeycapState = null) -> bool:
+	## Reusable interactive 3D keycap pointer tracker: updates hover_id / pressed_id,
+	## sets CURSOR_POINTING_HAND over any interactive rect, and calls ctrl.queue_redraw() on change.
+	if ctrl == null or event == null:
+		return false
+	var st := state if state != null else get_keycap_state(ctrl)
+	var prev_h := st.hover_id
+	var prev_p := st.pressed_id
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		st.hover_id = _hit_test_rects(mm.position, hit_rects)
+		if not st.pressed_id.is_empty() and (mm.button_mask & MOUSE_BUTTON_MASK_LEFT) == 0:
+			st.pressed_id = ""
+	elif event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT:
+			var hid := _hit_test_rects(mb.position, hit_rects)
+			st.hover_id = hid
+			if mb.pressed:
+				st.pressed_id = hid
+			else:
+				st.pressed_id = ""
+	var want_cursor := Control.CURSOR_POINTING_HAND if not st.hover_id.is_empty() else Control.CURSOR_ARROW
+	if ctrl.mouse_default_cursor_shape != want_cursor:
+		ctrl.mouse_default_cursor_shape = want_cursor
+	var changed := (st.hover_id != prev_h or st.pressed_id != prev_p)
+	if changed:
+		ctrl.queue_redraw()
+	return changed
 
 static var _speck_tex: ImageTexture = null
 static var _lcd_grid_tex: ImageTexture = null
@@ -317,7 +488,9 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 	if _duotone_cache.has(key):
 		return _duotone_cache[key] as ImageTexture
 
-	var rows: Variant = ValleyPocketUiTheme.PIXEL_ICONS_12.get(icon_name, null)
+	var rows: Variant = EXTRA_PIXEL_ICONS_12.get(icon_name, null)
+	if not (rows is Array):
+		rows = ValleyPocketUiTheme.PIXEL_ICONS_12.get(icon_name, null)
 	if not (rows is Array):
 		return ValleyPocketUiTheme.get_icon(icon_name, p_col, size_px)
 	var grid := rows as Array
@@ -374,6 +547,22 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 	var tex := ImageTexture.create_from_image(img)
 	_duotone_cache[key] = tex
 	return tex
+
+
+static func draw_icon(
+	ci: CanvasItem,
+	pos: Vector2,
+	icon_name: String,
+	size_px: int = 12,
+	muted: bool = false,
+	custom_primary: Color = Color(0, 0, 0, 0),
+	custom_accent: Color = Color(0, 0, 0, 0)
+) -> void:
+	if ci == null or icon_name.is_empty():
+		return
+	var tex := get_duotone_icon(icon_name, size_px, muted, custom_primary, custom_accent)
+	if tex != null:
+		ci.draw_texture(tex, Vector2(roundf(pos.x), roundf(pos.y)))
 
 
 static func _draw_chamfer_rect(ci: CanvasItem, x: float, y: float, w: float, h: float, c: float, col: Color) -> void:
@@ -502,7 +691,7 @@ static func draw_vent_louvers(ci: CanvasItem, right_x: float, y: float, count: i
 
 
 static func draw_speaker_dots(ci: CanvasItem, pos: Vector2, cols: int = 3, rows: int = 2) -> void:
-	## Nintendo DS style molded speaker dot-matrix grille on clamshell lid.
+	## Dual-screen clamshell molded speaker dot-matrix grille on upper lid.
 	var x0 := roundf(pos.x)
 	var y0 := roundf(pos.y)
 	for r in range(rows):
@@ -566,7 +755,7 @@ static func draw_module_header(ci: CanvasItem, panel_r: Rect2, title: String, fo
 	if font != null and not title.is_empty():
 		var fsz := 12 if is_compact else 16
 		var use_f := get_body_font() if is_compact else get_bold_font()
-		var ty := roundf(y_mid + (use_f.get_ascent(fsz) - use_f.get_descent(fsz)) * 0.5)
+		var ty := text_baseline_y(panel_r.position.y, header_h, fsz)
 		draw_text(ci, use_f, Vector2(x, ty), title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, COL_INK_DEEP, true)
 		x += use_f.get_string_size(title, HORIZONTAL_ALIGNMENT_LEFT, -1, fsz).x + 12.0
 	if show_vents and not is_compact and right_limit_x - x >= 44.0:
@@ -598,6 +787,11 @@ static func draw_slot_keytile(ci: CanvasItem, r: Rect2, selected: bool = false, 
 		ci.draw_rect(well, Color("#FFFBF0") if selected else Color("#E8F6EB"), true)
 		return well
 	return face
+
+
+static func text_baseline_y(rect_y: float, rect_h: float, font_size: int = 12) -> float:
+	## Exact optical pixel-ink vertical centering for fusion-pixel-12px-zh_hans.ttf (11px CJK ink at 12px sits at baseline-10..baseline).
+	return roundf(rect_y + rect_h * 0.5 + float(font_size) * 0.34)
 
 
 static func measure_text_px(text: String, font_size: int = 12) -> float:
@@ -727,15 +921,16 @@ static func draw_icon_keycap(
 
 	var f := get_body_font()
 	var tex_l: ImageTexture = get_duotone_icon(icon_name, 12, muted, p_ov, a_ov) if not icon_name.is_empty() else null
-	var ic_gap := 16.0 if tex_l != null else 0.0
-	var clean_lbl := fit_text_px(label, maxf(12.0, face.size.x - ic_gap - 6.0), 12)
+	var gap_px := 5.0 if face.size.x < 64.0 else 6.0
+	var ic_gap := (12.0 + gap_px) if tex_l != null else 0.0
+	var side_pad := 6.0 if face.size.x < 60.0 else 9.0
+	var clean_lbl := fit_text_px(label, maxf(12.0, face.size.x - ic_gap - side_pad * 2.0), 12)
 	var tw := measure_text_px(clean_lbl, 12)
-	var sx := roundf(face.position.x + maxf(3.0, (face.size.x - (ic_gap + tw)) * 0.5))
+	var sx := roundf(face.position.x + maxf(side_pad, (face.size.x - (ic_gap + tw)) * 0.5))
 	if tex_l != null:
 		ci.draw_texture(tex_l, Vector2(sx, roundf(face.position.y + (face.size.y - 12.0) * 0.5)))
-		sx += 16.0
-	var asc := (f.get_ascent(12) - f.get_descent(12)) if f != null else 9.0
-	var ty := roundf(face.position.y + (face.size.y + asc) * 0.5)
+		sx += ic_gap
+	var ty := text_baseline_y(face.position.y, face.size.y, 12)
 	draw_text(ci, f, Vector2(sx, ty), clean_lbl, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, ink)
 	return face
 
@@ -834,27 +1029,53 @@ static func draw_badge_pill(
 	text: String,
 	bg_col: Color = Color("#F3EFE2"),
 	border_col: Color = COL_RULE,
-	text_col: Color = COL_SCREEN_INK
+	text_col: Color = COL_SCREEN_INK,
+	centered: bool = true
 ) -> void:
-	## Cozy full-capsule pill badge w/ optically centered duotone icon + text.
+	## Cozy full-capsule pill badge w/ optically centered duotone icon + text (or roomy 13px left-padded banner when centered=false).
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
 	_draw_round_box(ci, Rect2(x, y, w, h), bg_col, border_col, 1, int(roundf(h * 0.48)))
-	var tx := x + 9.0
-	if not icon_name.is_empty():
-		var ic := get_duotone_icon(icon_name, 12, false)
-		if ic != null:
-			ci.draw_texture(ic, Vector2(tx, roundf(y + (h - 12.0) * 0.5)))
-			tx += 16.0
+	var ic: ImageTexture = get_duotone_icon(icon_name, 12, false) if not icon_name.is_empty() else null
+	var gap_px := 5.0 if w < 64.0 else 6.0
+	var ic_gap := (12.0 + gap_px) if ic != null else 0.0
+	var side_pad := 8.0 if w < 64.0 else (10.0 if centered else 13.0)
 	var f := get_body_font()
-	var asc := (f.get_ascent(12) - f.get_descent(12)) if f != null else 9.0
-	var ty := roundf(y + (h + asc) * 0.5)
-	draw_text(ci, f, Vector2(tx, ty), fit_text_px(text, x + w - tx - 8.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, text_col)
+	var clean_t := fit_text_px(text, maxf(8.0, w - ic_gap - side_pad * 2.0), 12)
+	var tw := measure_text_px(clean_t, 12)
+	var tx := roundf(x + maxf(side_pad, (w - (ic_gap + tw)) * 0.5)) if centered else roundf(x + side_pad)
+	if ic != null:
+		ci.draw_texture(ic, Vector2(tx, roundf(y + (h - 12.0) * 0.5)))
+		tx += ic_gap
+	var ty := text_baseline_y(y, h, 12)
+	draw_text(ci, f, Vector2(tx, ty), clean_t, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, text_col)
 
 
-static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages: int, compact: bool = false) -> Dictionary:
+static func draw_dashed_rule(
+	ci: CanvasItem,
+	x0: float,
+	y: float,
+	width: float,
+	col: Color = Color("#C4B9A5"),
+	hi_col: Color = Color("#FFFDF8")
+) -> void:
+	## Stage 8 Morning Almanac newspaper dashed tear rule (6px dash, 4px gap, 2px ink + 1px cream highlight).
+	if ci == null or width <= 4.0:
+		return
+	var rx := int(roundf(x0))
+	var ry := int(roundf(y))
+	var rw := int(roundf(width))
+	var cur := 0
+	while cur < rw:
+		var dw := mini(6, rw - cur)
+		ci.draw_rect(Rect2(float(rx + cur), float(ry), float(dw), 2.0), col, true)
+		ci.draw_rect(Rect2(float(rx + cur), float(ry + 2), float(dw), 1.0), hi_col, true)
+		cur += 10
+
+
+static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages: int, compact: bool = false, kstate: KeycapState = null) -> Dictionary:
 	## Unified Millennium hardware pagination widget using crisp pixel chevron icons!
 	if total_pages <= 1:
 		return {"prev_rect": Rect2(), "next_rect": Rect2()}
@@ -870,12 +1091,16 @@ static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages
 	var f := get_body_font()
 
 	var can_prev := page > 0
-	draw_icon_keycap(ci, prev_r, "chevron_left", "", "normal" if can_prev else "locked")
+	var prev_p := can_prev and kstate != null and kstate.is_pressed("pag_prev")
+	var prev_h := can_prev and kstate != null and kstate.is_hovered("pag_prev")
+	draw_icon_keycap(ci, prev_r, "chevron_left", "", "normal" if can_prev else "locked", prev_p, prev_h)
 
 	draw_lcd_screen(ci, mid_r, false, false)
-	var ty_m := roundf(mid_r.position.y + (mid_r.size.y + (f.get_ascent(12) - f.get_descent(12) if f != null else 9.0)) * 0.5)
+	var ty_m := text_baseline_y(mid_r.position.y, mid_r.size.y, 12)
 	draw_text(ci, f, Vector2(mid_r.position.x, ty_m), "%d/%d" % [page + 1, total_pages], HORIZONTAL_ALIGNMENT_CENTER, mid_r.size.x, 12, COL_SCREEN_INK)
 
 	var can_next := page + 1 < total_pages
-	draw_icon_keycap(ci, next_r, "chevron_right", "", "normal" if can_next else "locked")
+	var next_p := can_next and kstate != null and kstate.is_pressed("pag_next")
+	var next_h := can_next and kstate != null and kstate.is_hovered("pag_next")
+	draw_icon_keycap(ci, next_r, "chevron_right", "", "normal" if can_next else "locked", next_p, next_h)
 	return {"prev_rect": prev_r, "next_rect": next_r}

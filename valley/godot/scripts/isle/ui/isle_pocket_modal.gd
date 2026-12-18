@@ -9,6 +9,7 @@ class_name IslePocketModal
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
@@ -40,6 +41,10 @@ var _bells_bar_rect: Rect2 = Rect2()
 var _sort_btn: MBtn
 var _close_btn: MBtn
 var _is_compact: bool = false
+var _kstate: M.KeycapState = M.KeycapState.new()
+var _pop_elapsed: float = 1.0
+var _pop_animating: bool = false
+var _pop_anchor: Vector2 = Vector2.ZERO
 
 
 func _ready() -> void:
@@ -48,6 +53,7 @@ func _ready() -> void:
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
+	set_process(false)
 
 	_sort_btn = MBtn.new("sort", "整理口袋", "normal", Vector2(64, 30), false, "整理")
 	_sort_btn.pressed.connect(func() -> void:
@@ -73,6 +79,7 @@ func open_modal() -> void:
 	is_open = true
 	visible = true
 	_selected_slot = -1
+	_kstate.reset(self)
 	_close_popovers()
 	_compute_layout()
 	queue_redraw()
@@ -82,9 +89,11 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
-	visible = false
 	_close_popovers()
-	closed.emit()
+	_kstate.reset(self)
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
 
 
 func refresh() -> void:
@@ -97,6 +106,50 @@ func _close_popovers() -> void:
 	_popover_open = false
 	_popover_actions.clear()
 	_bells_pop_open = false
+	_pop_animating = false
+	set_process(false)
+
+
+func _start_popover_pop(anchor: Vector2) -> void:
+	_pop_anchor = anchor
+	if DisplayServer.get_name() == "headless":
+		_pop_elapsed = 1.0
+		_pop_animating = false
+		set_process(false)
+	else:
+		_pop_elapsed = 0.0
+		_pop_animating = true
+		set_process(true)
+
+
+func _process(delta: float) -> void:
+	if not is_open or not _pop_animating:
+		set_process(false)
+		return
+	_pop_elapsed += delta
+	if _pop_elapsed >= IsleMotionScript.POPOVER_DUR_S + 0.06:
+		_pop_animating = false
+		set_process(false)
+	queue_redraw()
+
+
+static func _action_icon_for(aid: String) -> String:
+	match aid:
+		"pitch_tent": return "tent"
+		"place_tailor_kit": return "shirt_pen"
+		"wear_wetsuit": return "snorkel"
+		"learn_recipe": return "diy_card"
+		"open_present": return "gift"
+		"scatter_bait": return "fish"
+		"use_medicine": return "heart"
+		"plant": return "leaf"
+		"equip", "unequip": return "tool_ring"
+		"open_bag", "bury_bells": return "bell_bag"
+		"eat": return "apple"
+		"place": return "sofa"
+		"split_one": return "sort"
+		"drop": return "package"
+		_: return "close"
 
 
 func _compute_layout() -> void:
@@ -181,6 +234,8 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "place_tailor_kit", "label": "选址建云锦衣坊", "primary": true})
 	elif iid == "wetsuit_stripe" or iid == "wetsuit_leaf":
 		_popover_actions.append({"id": "wear_wetsuit", "label": "穿上潜水服", "primary": true})
+	elif not String(db.get_item(iid).get("wearable_slot", "")).is_empty():
+		_popover_actions.append({"id": "wear_garment", "label": "戴在头上", "primary": true})
 	elif iid == "diy_recipe_card":
 		_popover_actions.append({"id": "learn_recipe", "label": "学习 DIY 配方", "primary": true})
 	elif iid == "balloon_present":
@@ -210,7 +265,8 @@ func _open_slot_popover(slot_idx: int) -> void:
 		if iid in ["crop_pumpkin_orange", "crop_pumpkin_yellow", "crop_pumpkin_white", "crop_pumpkin_green"]:
 			_popover_actions.append({"id": "plant", "label": "原地栽种"})
 	if cat == "furniture" or cat == "fence":
-		_popover_actions.append({"id": "place", "label": "摆放在岛上", "primary": true})
+		_popover_actions.append({"id": "place_3d", "label": "3D 选位摆放", "primary": true})
+		_popover_actions.append({"id": "place", "label": "原地摆放"})
 	if qty > 1:
 		_popover_actions.append({"id": "split_one", "label": "分出 1 个"})
 	if iid != "camp_tent_kit":
@@ -218,9 +274,10 @@ func _open_slot_popover(slot_idx: int) -> void:
 	_popover_actions.append({"id": "cancel", "label": "取消"})
 
 	var sr: Rect2 = _slot_rects[slot_idx]
-	var pop_w := 118.0 if _is_compact else 132.0
-	var row_h := 26.0 if _is_compact else 30.0
-	var pop_h := float(_popover_actions.size()) * row_h + 14.0
+	var pop_w := 124.0 if _is_compact else 142.0
+	var pill_h := 26.0 if _is_compact else 30.0
+	var pill_gap := 5.0 if _is_compact else 6.0
+	var pop_h := float(_popover_actions.size()) * pill_h + float(maxi(0, _popover_actions.size() - 1)) * pill_gap
 	var px := sr.end.x + 8.0
 	if px + pop_w > size.x - 8.0:
 		px = sr.position.x - pop_w - 8.0
@@ -228,22 +285,24 @@ func _open_slot_popover(slot_idx: int) -> void:
 	_popover_rect = Rect2(roundf(px), roundf(py), pop_w, pop_h)
 	_popover_btn_rects.clear()
 	for i in range(_popover_actions.size()):
-		_popover_btn_rects.append(Rect2(_popover_rect.position.x + 7.0, _popover_rect.position.y + 7.0 + float(i) * row_h, pop_w - 14.0, row_h - 3.0))
+		_popover_btn_rects.append(Rect2(_popover_rect.position.x, _popover_rect.position.y + float(i) * (pill_h + pill_gap), pop_w, pill_h))
 	_popover_open = true
+	_start_popover_pop(sr.get_center())
 	queue_redraw()
 
 
 func _open_bells_popover() -> void:
 	_popover_open = false
 	_bells_pop_open = true
-	var pop_w := 162.0
-	var row_h := 28.0
+	var pop_w := 168.0
+	var pill_h := 26.0 if _is_compact else 30.0
+	var pill_gap := 5.0 if _is_compact else 6.0
 	var opts := [
 		{"amount": 1000, "label": "分出 1,000 铃钱袋"},
 		{"amount": 10000, "label": "分出 10,000 铃钱袋"},
 		{"amount": 99000, "label": "分出 99,000 铃钱袋"},
 	]
-	var pop_h := float(opts.size()) * row_h + 14.0
+	var pop_h := float(opts.size()) * pill_h + float(maxi(0, opts.size() - 1)) * pill_gap
 	var px := _bells_bar_rect.position.x
 	var py := maxf(8.0, _bells_bar_rect.position.y - pop_h - 8.0)
 	_bells_pop_rect = Rect2(roundf(px), roundf(py), pop_w, pop_h)
@@ -252,21 +311,41 @@ func _open_bells_popover() -> void:
 		_bells_btn_rects.append({
 			"amount": opts[i]["amount"],
 			"label": opts[i]["label"],
-			"rect": Rect2(_bells_pop_rect.position.x + 7.0, _bells_pop_rect.position.y + 7.0 + float(i) * row_h, pop_w - 14.0, row_h - 3.0),
+			"rect": Rect2(_bells_pop_rect.position.x, _bells_pop_rect.position.y + float(i) * (pill_h + pill_gap), pop_w, pill_h),
 		})
+	_start_popover_pop(_bells_bar_rect.get_center())
+	ValleyPocketUiTheme.play_sfx("tab", self)
 	queue_redraw()
+
+
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {}
+	if _popover_open:
+		for i in range(_popover_btn_rects.size()):
+			hits["pop_%d" % i] = _popover_btn_rects[i]
+		return hits
+	if _bells_pop_open:
+		for i in range(_bells_btn_rects.size()):
+			hits["bell_%d" % i] = _bells_btn_rects[i]["rect"] as Rect2
+		return hits
+	hits["bells_bar"] = _bells_bar_rect
+	for i in range(_slot_rects.size()):
+		hits["slot_%d" % i] = _slot_rects[i]
+	return hits
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseMotion:
 		var mp: Vector2 = (event as InputEventMouseMotion).position
 		var h := -1
-		for i in range(_slot_rects.size()):
-			if _slot_rects[i].has_point(mp):
-				h = i
-				break
+		if not _popover_open and not _bells_pop_open:
+			for i in range(_slot_rects.size()):
+				if _slot_rects[i].has_point(mp):
+					h = i
+					break
 		if h != _hover_slot:
 			_hover_slot = h
 			queue_redraw()
@@ -382,7 +461,7 @@ func _draw() -> void:
 	var right_lim := _sort_btn.position.x - (8.0 if _is_compact else 46.0)
 	if focus_iid.is_empty():
 		var fsz := 12 if _is_compact else 16
-		var ty_h := roundf(hy + (bub_h + f.get_ascent(fsz) - f.get_descent(fsz)) * 0.5)
+		var ty_h := M.text_baseline_y(hy, bub_h, fsz)
 		M.draw_text(self, f, Vector2(hx, ty_h), "随身口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_INK_DEEP, true)
 		if not _is_compact and _sort_btn.position.x - (hx + 110.0) >= 34.0:
 			M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + 11.0), 6, 12.0)
@@ -396,7 +475,7 @@ func _draw() -> void:
 			var tsz := 22.0 if _is_compact else 28.0
 			draw_texture_rect(ft, Rect2(roundf(bub_r.position.x + 4.0), roundf(bub_r.position.y + (bub_h - tsz) * 0.5), tsz, tsz), false)
 			tx_start = bub_r.position.x + tsz + 8.0
-		var by_t := roundf(bub_r.position.y + (bub_h + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+		var by_t := M.text_baseline_y(bub_r.position.y, bub_h, 12)
 		M.draw_text(self, f, Vector2(roundf(tx_start), by_t), M.fit_text_px(item_banner, bub_r.end.x - tx_start - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 		if not _is_compact and _sort_btn.position.x - bub_r.end.x >= 34.0:
 			M.draw_vent_louvers(self, _sort_btn.position.x - 8.0, roundf(hy + 11.0), 6, 12.0)
@@ -462,7 +541,7 @@ func _draw() -> void:
 		draw_texture(b_ic, Vector2(roundf(_bells_bar_rect.position.x + 9.0), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 12.0) * 0.5)))
 	var bells_n := wallet.pocket_bells if wallet != null else 0
 	var bells_s := "%s 铃钱" % IsleWalletScript.format_number(bells_n)
-	var bl_y := roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+	var bl_y := M.text_baseline_y(_bells_bar_rect.position.y, _bells_bar_rect.size.y, 12)
 	M.draw_text(self, f, Vector2(roundf(_bells_bar_rect.position.x + 26.0), bl_y), bells_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 
 	# Bottom-Right Segmented Capacity Meter + Used/Cap Readout
@@ -477,23 +556,53 @@ func _draw() -> void:
 			var meter_r := Rect2(roundf(cap_x - 104.0), roundf(_bells_bar_rect.position.y + (_bells_bar_rect.size.y - 14.0) * 0.5), 94.0, 14.0)
 			M.draw_segmented_meter(self, meter_r, float(used) / float(cap), 10, M.COL_METER)
 
-	# Floating Millennium Sub-Chassis Item Action Popover
+	# Floating Rounded Bouncy Action Pills matching IsleContextMenu (130ms pop-in!)
 	if _popover_open:
-		M.draw_chassis(self, _popover_rect, true, M.COL_SHELL)
 		for i in range(_popover_actions.size()):
 			var ad: Dictionary = _popover_actions[i] as Dictionary
-			var rr := _popover_btn_rects[i]
+			var target_r := _popover_btn_rects[i]
+			var raw_u := 1.0 if not _pop_animating else clampf((_pop_elapsed - float(i) * 0.018) / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
+			if raw_u <= 0.001:
+				continue
+			var b_val := 1.0 if raw_u >= 1.0 else IsleMotionScript.ease_out_gentle_back(raw_u)
+			var sc := 1.0 if raw_u >= 1.0 else clampf(0.84 + 0.16 * b_val, 0.80, 1.04)
+			var pk := "pop_%d" % i
+			var is_hov := _kstate.is_hovered(pk)
+			var is_prs := _kstate.is_pressed(pk)
+			var lift := -1.5 if (is_hov and not is_prs and raw_u >= 1.0) else 0.0
+			var cur_c := target_r.get_center() + Vector2(0.0, lift)
+			if raw_u < 1.0:
+				cur_c = _pop_anchor.lerp(target_r.get_center(), clampf(0.70 + 0.30 * b_val, 0.0, 1.05))
+			var dw := roundf(target_r.size.x * sc)
+			var dh := roundf(target_r.size.y * sc)
+			var rr := Rect2(roundf(cur_c.x - dw * 0.5), roundf(cur_c.y - dh * 0.5), dw, dh)
+			M._draw_round_box(self, Rect2(rr.position + Vector2(1.0, 3.0), rr.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
 			var is_prim := bool(ad.get("primary", false))
-			var face := M.draw_keycap(self, rr, "coral" if is_prim else "normal", false, false)
-			var ty := roundf(face.position.y + (face.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			M.draw_text(self, f, Vector2(roundf(face.position.x + 8.0), ty), String(ad.get("label", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_INK if is_prim else M.COL_INK_DEEP)
+			var tone := "coral" if is_prim else ("mint" if is_hov else "normal")
+			var aid := String(ad.get("id", "cancel"))
+			M.draw_icon_keycap(self, rr, _action_icon_for(aid), String(ad.get("label", "")), tone, is_prs, is_hov)
 
-	# Floating Millennium Sub-Chassis Bells Split Popover
+	# Floating Rounded Bouncy Bells Split Pills matching IsleContextMenu (130ms pop-in!)
 	if _bells_pop_open:
-		M.draw_chassis(self, _bells_pop_rect, true, M.COL_SHELL)
-		for b in _bells_btn_rects:
-			var rr: Rect2 = b["rect"] as Rect2
+		for i in range(_bells_btn_rects.size()):
+			var b := _bells_btn_rects[i]
+			var target_r: Rect2 = b["rect"] as Rect2
+			var raw_u := 1.0 if not _pop_animating else clampf((_pop_elapsed - float(i) * 0.020) / IsleMotionScript.POPOVER_DUR_S, 0.0, 1.0)
+			if raw_u <= 0.001:
+				continue
+			var b_val := 1.0 if raw_u >= 1.0 else IsleMotionScript.ease_out_gentle_back(raw_u)
+			var sc := 1.0 if raw_u >= 1.0 else clampf(0.84 + 0.16 * b_val, 0.80, 1.04)
 			var ok := wallet != null and wallet.pocket_bells >= int(b["amount"])
-			var face := M.draw_keycap(self, rr, "normal" if ok else "locked", false, false)
-			var ty := roundf(face.position.y + (face.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-			M.draw_text(self, f, Vector2(roundf(face.position.x + 8.0), ty), String(b["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if ok else M.COL_SCREEN_DIM)
+			var bk := "bell_%d" % i
+			var is_hov := ok and _kstate.is_hovered(bk)
+			var is_prs := ok and _kstate.is_pressed(bk)
+			var lift := -1.5 if (is_hov and not is_prs and raw_u >= 1.0) else 0.0
+			var cur_c := target_r.get_center() + Vector2(0.0, lift)
+			if raw_u < 1.0:
+				cur_c = _pop_anchor.lerp(target_r.get_center(), clampf(0.70 + 0.30 * b_val, 0.0, 1.05))
+			var dw := roundf(target_r.size.x * sc)
+			var dh := roundf(target_r.size.y * sc)
+			var rr := Rect2(roundf(cur_c.x - dw * 0.5), roundf(cur_c.y - dh * 0.5), dw, dh)
+			M._draw_round_box(self, Rect2(rr.position + Vector2(1.0, 3.0), rr.size), M.COL_FLOAT_SHADOW, Color(0, 0, 0, 0), 0, 10)
+			var tone := ("mint" if is_hov else "normal") if ok else "locked"
+			M.draw_icon_keycap(self, rr, "bell_bag", String(b["label"]), tone, is_prs, is_hov)

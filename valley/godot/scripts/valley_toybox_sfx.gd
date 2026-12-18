@@ -70,6 +70,7 @@ static func play_footstep(surface: String, ctx: Node) -> void:
 		"wood": kind = "step_wood"
 		"stone": kind = "step_stone"
 		"snow": kind = "step_snow"
+		"sand": kind = "step_sand"
 	play(kind, ctx, 0.08, -7.5)
 
 
@@ -269,8 +270,12 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.780
 		"step_grass", "step_snow":
 			dur = 0.068
+		"step_sand":
+			dur = 0.082
 		"step_wood", "step_stone":
 			dur = 0.056
+		"tool_whoosh":
+			dur = 0.145
 		"reel_splash":
 			dur = 0.240
 		"fish_nibble":
@@ -386,6 +391,23 @@ static func _build_toybox_wav(kind: String) -> AudioStreamWAV:
 			"step_stone":
 				lp = lp + 0.18 * (wn - lp)
 				s = (sin(TAU * 310.0 * t) * exp(-t * 96.0) * 0.24 + lp * exp(-t * 115.0) * 0.18)
+			"step_sand":
+				# Soft low-passed granular beach sand swish
+				lp = lp + 0.16 * (wn - lp)
+				lp2 = lp2 + 0.20 * (lp - lp2)
+				var grain: float = 0.78 + 0.22 * sin(TAU * 54.0 * t)
+				s = lp2 * grain * sin(clampf(t / dur, 0.0, 1.0) * PI) * exp(-t * 15.0) * 2.55
+			"tool_whoosh":
+				# Gentle airy net / rod / tool swing whoosh
+				var u_tw: float = clampf(t / dur, 0.0, 1.0)
+				var arch_tw: float = sin(u_tw * PI)
+				var a_tw: float = lerpf(0.08, 0.28, arch_tw)
+				lp = lp + a_tw * (wn - lp)
+				lp2 = lp2 + (a_tw * 0.85) * (lp - lp2)
+				var f_tw: float = lerpf(190.0, 420.0, u_tw)
+				ph += TAU * f_tw * inv_sr
+				var env_tw: float = pow(arch_tw, 1.35) * exp(-t * 4.5)
+				s = (lp2 * 2.65 + sin(ph) * 0.09) * env_tw * 0.42
 			"reel_splash":
 				lp = lp + 0.19 * (wn - lp)
 				lp2 = lp2 + 0.19 * (lp - lp2)

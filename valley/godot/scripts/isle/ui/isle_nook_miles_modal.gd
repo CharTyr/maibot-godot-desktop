@@ -8,6 +8,7 @@ class_name IsleNookMilesModal
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
@@ -33,6 +34,7 @@ var _max_scroll: float = 0.0
 var _is_compact: bool = false
 var _close_btn: MBtn
 var _claim_all_btn: MBtn
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 
 func _ready() -> void:
@@ -65,6 +67,7 @@ func open_modal() -> void:
 	is_open = true
 	visible = true
 	_scroll_y = 0.0
+	_kstate.reset(self)
 	_compute_layout()
 	queue_redraw()
 
@@ -73,8 +76,10 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
-	visible = false
-	closed.emit()
+	_kstate.reset(self)
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
 
 
 func refresh() -> void:
@@ -88,8 +93,8 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := 520.0 if _is_compact else 804.0
-	var ph := 340.0 if _is_compact else 524.0
+	var pw := minf(vs.x - 16.0, 520.0 if _is_compact else 804.0)
+	var ph := minf(vs.y - 16.0, 340.0 if _is_compact else 524.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -115,8 +120,8 @@ func _compute_layout() -> void:
 
 	_plus_rects.clear()
 	var gap := 4.0 if _is_compact else 8.0
-	var cw := 96.0 if _is_compact else 148.0
-	var ch := 78.0 if _is_compact else 108.0
+	var cw := minf(96.0 if _is_compact else 148.0, floorf((pw - pad * 2.0 - 4.0 * gap) / 5.0))
+	var ch := 78.0 if _is_compact else 104.0
 	var total_w := 5.0 * cw + 4.0 * gap
 	var x0 := roundf(px + (pw - total_w) * 0.5)
 	var y0 := roundf(py + top_h + 6.0)
@@ -127,9 +132,20 @@ func _compute_layout() -> void:
 	_list_rect = Rect2(roundf(px + pad), roundf(list_y), roundf(pw - pad * 2.0), roundf(py + ph - pad - list_y))
 
 
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {}
+	for i in range(_plus_rects.size()):
+		if nook_miles != null and nook_miles.can_claim_plus_card(i):
+			hits["plus_%d" % i] = _plus_rects[i]
+	for hb in _tier_hit_boxes:
+		hits["tier_%s_%d" % [String(hb["mid"]), int(hb["tier"])]] = hb["rect"] as Rect2
+	return hits
+
+
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	_kstate.update(self, event, _collect_hit_rects())
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
@@ -181,7 +197,7 @@ func _draw() -> void:
 	var ms := "%s 里" % IsleWalletScript.format_number(miles_n)
 	var mw := f.get_string_size(ms, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
 	var right_anchor := _claim_all_btn.position.x if _claim_all_btn.visible else _close_btn.position.x
-	var m_pill := Rect2(roundf(right_anchor - mw - 38.0), roundf(_panel_rect.position.y + (6.0 if _is_compact else 11.0)), mw + 30.0, 26.0 if _is_compact else 30.0)
+	var m_pill := Rect2(roundf(right_anchor - mw - 38.0), roundf(_panel_rect.position.y + (5.0 if _is_compact else 10.0)), mw + 30.0, 26.0 if _is_compact else 30.0)
 
 	# Standard Millennium header w/ 4-stripe rainbow emblem, vents & engraved groove
 	M.draw_module_header(self, _panel_rect, "晴风里程+", f, _is_compact, m_pill.position.x, true, true)
@@ -191,7 +207,7 @@ func _draw() -> void:
 	var ic_st := M.get_duotone_icon("nook_stamp", 12, false)
 	if ic_st != null:
 		draw_texture(ic_st, Vector2(roundf(m_pill.position.x + 7.0), roundf(m_pill.position.y + (m_pill.size.y - 12.0) * 0.5)))
-	M.draw_text(self, f, Vector2(roundf(m_pill.position.x + 23.0), roundf(m_pill.position.y + (m_pill.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), ms, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
+	M.draw_text(self, f, Vector2(roundf(m_pill.position.x + 23.0), M.text_baseline_y(m_pill.position.y, m_pill.size.y, 12)), ms, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON)
 
 	# Upper: 5 daily Miles+ Mechanical Keycap Cards (Gold normally, Mint pressed when ready!)
 	var cards := nook_miles.active_plus_cards if nook_miles != null else []
@@ -199,7 +215,8 @@ func _draw() -> void:
 		var r := _plus_rects[i]
 		var cd: Dictionary = cards[i] as Dictionary if i < cards.size() else {}
 		var ready := nook_miles != null and nook_miles.can_claim_plus_card(i)
-		var face: Rect2 = M.draw_keycap(self, r, "mint" if ready else "gold", ready, false)
+		var pk := "plus_%d" % i
+		var face: Rect2 = M.draw_keycap(self, r, "mint" if ready else "gold", ready and _kstate.is_pressed(pk), ready and _kstate.is_hovered(pk))
 
 		if not cd.is_empty():
 			if ready:
@@ -257,8 +274,8 @@ func _draw() -> void:
 		var cr := Rect2(cx, cy, card_w, card_h)
 		if cr.position.y < _list_rect.position.y + 4.0 or cr.end.y > _list_rect.end.y - 4.0:
 			continue
-		# Sub-chassis plate inside the LCD well
-		M.draw_chassis(self, cr, false, M.COL_PANEL)
+		# Cozy pillow card inside the LCD well (strictly <= 2 hardware container layers!)
+		M.draw_cozy_card(self, cr, Color("#FAF5E8"), M.COL_RULE, Color("#DDD5C4"), 3.0)
 		M.draw_text(self, f, Vector2(roundf(cr.position.x + 10.0), roundf(cr.position.y + 18.0)), String(md.get("name", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		var cur_stat := nook_miles.get_stat(String(md.get("stat", "")))
 		var tiers: Array = md.get("tiers", []) as Array
@@ -272,13 +289,14 @@ func _draw() -> void:
 			var can_cl := nook_miles.can_claim_tier(mid, ti)
 			var stamp_c: Color = STAMP_COLORS[ti % STAMP_COLORS.size()] as Color
 			if can_cl:
-				var sf := M.draw_keycap(self, sr, "mint", false, false)
+				var tk := "tier_%s_%d" % [mid, ti]
+				var sf := M.draw_keycap(self, sr, "mint", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 				var cl_s := "领取"
 				var clw := f.get_string_size(cl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-				M.draw_text(self, f, Vector2(roundf(sf.position.x + (sf.size.x - clw) * 0.5), roundf(sf.position.y + (sf.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)), cl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK)
+				M.draw_text(self, f, Vector2(roundf(sf.position.x + (sf.size.x - clw) * 0.5), M.text_baseline_y(sf.position.y, sf.size.y, 12)), cl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK)
 				_tier_hit_boxes.append({"rect": sr, "mid": mid, "tier": ti})
 			elif claimed:
-				M.draw_lcd_screen(self, sr, false, false)
+				M.draw_cozy_card(self, sr, Color("#FBF9F0"), Color("#C9C0AE"), Color(0, 0, 0, 0), 2.5)
 				var st_ic := M.get_duotone_icon("nook_stamp", 12, false, stamp_c, stamp_c.lightened(0.32))
 				if st_ic != null:
 					draw_texture(st_ic, Vector2(roundf(sr.position.x + (stamp_sz - 12.0) * 0.5), roundf(sr.position.y + 7.0)))
@@ -292,4 +310,4 @@ func _draw() -> void:
 				var tgt := int(td.get("target", 1))
 				var ps := "%d" % tgt if _is_compact else "%d/%d" % [mini(cur_stat, tgt), tgt]
 				var pw2 := f.get_string_size(ps, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-				M.draw_text(self, f, Vector2(roundf(sr.position.x + maxf(2.0, (stamp_sz - pw2) * 0.5)), roundf(sr.position.y + (stamp_sz + f.get_ascent(12) - f.get_descent(12)) * 0.5)), ps, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(roundf(sr.position.x + maxf(2.0, (stamp_sz - pw2) * 0.5)), M.text_baseline_y(sr.position.y, stamp_sz, 12)), ps, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)

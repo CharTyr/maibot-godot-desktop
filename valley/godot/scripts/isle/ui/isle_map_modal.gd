@@ -7,6 +7,7 @@ class_name IsleMapModal
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 
@@ -25,6 +26,7 @@ var _map_rect: Rect2 = Rect2()
 var _is_compact: bool = false
 var _close_btn: MBtn
 var _mode_btn: MBtn
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 
 func _ready() -> void:
@@ -41,6 +43,7 @@ func _ready() -> void:
 	_mode_btn = MBtn.new("map", "切换小地图显示", "mint", Vector2(180, 34), false, "小地图: 常驻")
 	_mode_btn.pressed.connect(func() -> void:
 		minimap_mode = (minimap_mode + 1) % 3
+		ValleyPocketUiTheme.play_sfx("tab", self)
 		_sync_mode_label()
 		minimap_mode_changed.emit(minimap_mode)
 	)
@@ -65,8 +68,10 @@ func open_modal(p_cell: Vector2i) -> void:
 	player_cell = p_cell
 	is_open = true
 	visible = true
+	_kstate.reset(self)
 	rebuild_texture()
 	_compute_layout()
+	ValleyPocketUiTheme.play_sfx("open", self)
 	queue_redraw()
 
 
@@ -74,8 +79,10 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
-	visible = false
-	closed.emit()
+	_kstate.reset(self)
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
 
 
 func rebuild_texture() -> void:
@@ -134,8 +141,8 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := 516.0 if _is_compact else 756.0
-	var ph := 336.0 if _is_compact else 498.0
+	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else 756.0)
+	var ph := minf(vs.y - 16.0, 336.0 if _is_compact else 498.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
@@ -145,21 +152,25 @@ func _compute_layout() -> void:
 		_close_btn.icon_only = true
 		_close_btn.set_key_size(Vector2(28.0, 26.0))
 		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), roundf(py + 6.0))
-		_map_rect = Rect2(roundf(px + pad), roundf(py + 42.0), 312.0, 268.0)
+		_map_rect = Rect2(roundf(px + pad), roundf(py + 42.0), 312.0, minf(268.0, ph - 52.0))
 		_mode_btn.set_key_size(Vector2(166.0, 30.0))
 		_mode_btn.position = Vector2(roundf(_map_rect.end.x + 10.0), roundf(py + ph - pad - 30.0))
 	else:
 		_close_btn.icon_only = true
 		_close_btn.set_key_size(Vector2(32.0, 30.0))
 		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), roundf(py + 10.0))
-		_map_rect = Rect2(roundf(px + pad), roundf(py + 60.0), 456.0, 392.0)
-		_mode_btn.set_key_size(Vector2(218.0, 36.0))
+		var mh := minf(392.0, ph - 82.0)
+		var mw := minf(456.0, roundf(mh * 112.0 / 96.0))
+		_map_rect = Rect2(roundf(px + pad), roundf(py + 60.0), mw, mh)
+		var mode_w := minf(218.0, px + pw - pad - (_map_rect.end.x + 16.0))
+		_mode_btn.set_key_size(Vector2(maxf(120.0, mode_w), 36.0))
 		_mode_btn.position = Vector2(roundf(_map_rect.end.x + 16.0), roundf(py + ph - pad - 38.0))
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not is_open:
 		return
+	_kstate.update(self, event, {"map": _map_rect})
 	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
 		if mb.button_index == MOUSE_BUTTON_RIGHT or (mb.button_index == MOUSE_BUTTON_LEFT and not _panel_rect.has_point(mb.position)):

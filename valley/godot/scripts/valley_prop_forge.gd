@@ -209,6 +209,97 @@ const EMOTE_ICONS_11X11: Dictionary = {
 		"..OWWO.....",
 		"..OO.......",
 		"..........."
+	],
+	"lamp": [
+		"....OOO....",
+		"...OYGYO...",
+		"..OYYGGYO..",
+		".OYYGGGGYO.",
+		".OOOOOOOOO.",
+		"....ODO....",
+		"....ODO....",
+		"...ODGDO...",
+		"..OOOOOOO..",
+		"...........",
+		"..........."
+	],
+	"soup": [
+		"...S..S....",
+		"..S..S.....",
+		".OOOOOOOOO.",
+		"OWGGGGGGGWO",
+		"OWGGYYGGGWO",
+		"OWWWWWWWWWO",
+		".OWWWWWWWO.",
+		"..OWWWWWO..",
+		"...OOOOO...",
+		"..OOOOOOO..",
+		"..........."
+	],
+	"fire": [
+		".....O.....",
+		"....OCO....",
+		"...OCGCO...",
+		"..OCGYGCO..",
+		".OCGYYYGCO.",
+		".OCGYYYGCO.",
+		".ORGGYGGR..",
+		"..ORGGGRO..",
+		"..OOKKKOO..",
+		".OKKKKKKKO.",
+		"..........."
+	],
+	"seat": [
+		"..OOOOOOO..",
+		"..ONNNNNO..",
+		"..ONKKKNO..",
+		"..ONNNNNO..",
+		".OOOOOOOOO.",
+		".OTTTTTTTO.",
+		".OEEEEEEEO.",
+		".OKOOOOOKO.",
+		".OKO...OKO.",
+		".OO.....OO.",
+		"..........."
+	],
+	"fish": [
+		"...........",
+		"....OOOO...",
+		"..OOSBBBO..",
+		".OSBWBBBBO.",
+		"OSBBBBBBBOO",
+		"OSBBBBBBOEO",
+		".OSBBBBBOEO",
+		"..OOBBBBOO.",
+		"....OOOO...",
+		"...........",
+		"..........."
+	],
+	"star": [
+		".....O.....",
+		"....OYO....",
+		"...OYYYO...",
+		"OOOYGGGYOOO",
+		"OYYGGGGGGYO",
+		".OYGGGGGYO.",
+		"..OGGGGGO..",
+		"..OGDDDGO..",
+		".OGDO.ODGO.",
+		".OO.....OO.",
+		"..........."
+	],
+	"flower": [
+		"....OOO....",
+		"...OPPPO...",
+		".OOOPCPPOO.",
+		"OPPCGYGCPPO",
+		".OOOPCPPOO.",
+		"...OPMPO...",
+		"....OMO....",
+		"..OOMMMOO..",
+		"..OAAMAAO..",
+		"....OMO....",
+		"....OOO...."
 	]
 }
 
@@ -315,20 +406,49 @@ static func infer_style_for_emote(emote_id: String, explicit_style: String = "")
 			return "cream"
 
 
+static func _wish_cloud_contains(x: int, y: int, w: int, h: int) -> bool:
+	if y < 0 or y >= h or x < 0 or x >= w:
+		return false
+	var pad := 0
+	if y == 0:
+		pad = 6
+	elif y == 1:
+		pad = 4
+	elif y == 2 or y == h - 3:
+		pad = 3
+	elif y == 3 or y == 4 or y == h - 4 or y == h - 5:
+		pad = 2
+	elif y == 5 or y == 6 or y == h - 6 or y == h - 7:
+		pad = 1
+	elif y == h - 2:
+		pad = 5
+	elif y == h - 1:
+		pad = 7
+	else:
+		pad = 0
+	return x >= pad and x < (w - pad)
+
+
 static func build_bubble_texture(emote_id: String, text_str: String, style_tone: String = "") -> Dictionary:
 	_ensure_glyph_atlas()
-	var clean_emote: String = emote_id.strip_edges().to_lower()
-	if clean_emote in ["sparkle", "star", "joy"]:
-		clean_emote = "happy"
+	var raw_emote: String = emote_id.strip_edges().to_lower()
+	var is_wish: bool = raw_emote.begins_with("wish:")
+	var clean_emote: String = raw_emote.substr(5).strip_edges() if is_wish else raw_emote
+	if clean_emote in ["sparkle", "joy"]:
+		clean_emote = "star" if is_wish else "happy"
 	elif clean_emote in ["tea", "cup"]:
 		clean_emote = "coffee"
+	elif clean_emote in ["water", "garden"]:
+		clean_emote = "flower"
+	elif clean_emote == "star" and not is_wish and not EMOTE_ICONS_11X11.has("star"):
+		clean_emote = "happy"
 	var has_icon: bool = EMOTE_ICONS_11X11.has(clean_emote)
 	var clean_text: String = text_str.strip_edges()
 	if clean_text.length() > 12:
 		clean_text = clean_text.substr(0, 12)
 
 	if not has_icon and clean_text.is_empty():
-		clean_emote = "happy"
+		clean_emote = "star" if is_wish else "happy"
 		has_icon = true
 
 	var chosen_style: String = infer_style_for_emote(clean_emote, style_tone)
@@ -353,52 +473,96 @@ static func build_bubble_texture(emote_id: String, text_str: String, style_tone:
 		if text_w > 0:
 			text_w -= 1
 
-	var pad_x: int = 5
+	var pad_x: int = 7 if is_wish else 5
 	var icon_w: int = 11 if has_icon else 0
 	var gap_w: int = 3 if (has_icon and text_w > 0) else 0
 	var content_w: int = maxi(icon_w + gap_w + text_w, 11)
-	var box_w: int = content_w + pad_x * 2
+	var box_w: int = maxi(26 if is_wish else 22, content_w + pad_x * 2)
 	if box_w % 2 == 1:
-		box_w += 1 # 偶数宽度使底部三角指针严格居中对齐像素格
+		box_w += 1 # 偶数宽度使底部指针或愿望点严格居中对齐像素格
 	var box_h: int = 21
-	var tail_h: int = 4
+	var tail_h: int = 7 if is_wish else 4
 	var total_h: int = box_h + tail_h
 
 	var img: Image = Image.create(box_w, total_h, false, Image.FORMAT_RGBA8)
 	img.fill(Color(1.0, 1.0, 1.0, 0.0))
 
-	# 1. 绘制圆角像素气泡框主体 (四角切去 1px 呈现经典圆润像素对话框，外框严格 1px #422A2D)
-	for y in range(box_h):
-		for x in range(box_w):
-			var is_corner_cut: bool = (x == 0 or x == box_w - 1) and (y == 0 or y == box_h - 1)
-			if is_corner_cut:
-				continue
-			var is_border: bool = (
-				y == 0 or y == box_h - 1 or x == 0 or x == box_w - 1
-				or ((x == 1 or x == box_w - 2) and (y == 1 or y == box_h - 2))
-			)
-			if is_border:
-				img.set_pixel(x, y, INK_OUTLINE)
-			elif y == box_h - 2:
-				img.set_pixel(x, y, col_bevel)
-			else:
-				img.set_pixel(x, y, col_bg)
+	if is_wish:
+		# Stage 8 Stepped Daydream Cloud Silhouette (#FFFDF7 body, #7A5A43 warm border, #F6EAD9 bottom cushion)
+		# + 2 detached thought-trail dots at the bottom (zero pure black!)
+		var col_cloud_body := Color("#FFFDF7")
+		var col_cloud_border := Color("#7A5A43")
+		var col_cloud_cushion := Color("#F6EAD9")
+		for y in range(box_h):
+			for x in range(box_w):
+				if not _wish_cloud_contains(x, y, box_w, box_h):
+					continue
+				var on_edge := (
+					not _wish_cloud_contains(x - 1, y, box_w, box_h)
+					or not _wish_cloud_contains(x + 1, y, box_w, box_h)
+					or not _wish_cloud_contains(x, y - 1, box_w, box_h)
+					or not _wish_cloud_contains(x, y + 1, box_w, box_h)
+				)
+				if on_edge:
+					img.set_pixel(x, y, col_cloud_border)
+				elif y >= box_h - 4 and not _wish_cloud_contains(x, y + 2, box_w, box_h):
+					img.set_pixel(x, y, col_cloud_cushion)
+				else:
+					img.set_pixel(x, y, col_cloud_body)
+		# 2 detached thought-trail dots below cloud (y = box_h + 1..box_h + 6, separated by 1px gap at y = box_h)
+		var cx_mid: int = box_w / 2
+		var d1_x: int = cx_mid - 1
+		var d1_y: int = box_h + 1
+		for dy in range(4):
+			for dx in range(4):
+				if (dx == 0 or dx == 3) and (dy == 0 or dy == 3):
+					continue
+				var is_d1_edge := (dx == 0 or dx == 3 or dy == 0 or dy == 3)
+				var px1 := d1_x + dx
+				var py1 := d1_y + dy
+				if px1 >= 0 and px1 < box_w and py1 >= 0 and py1 < total_h:
+					img.set_pixel(px1, py1, col_cloud_border if is_d1_edge else col_cloud_body)
+		var d2_x: int = maxi(1, cx_mid - 4)
+		var d2_y: int = box_h + 5
+		for dy2 in range(2):
+			for dx2 in range(2):
+				var px2 := d2_x + dx2
+				var py2 := d2_y + dy2
+				if px2 >= 0 and px2 < box_w and py2 >= 0 and py2 < total_h:
+					img.set_pixel(px2, py2, col_cloud_border)
+	else:
+		# 1. 绘制圆角像素气泡框主体 (四角切去 1px 呈现经典圆润像素对话框，外框严格 1px #422A2D)
+		for y in range(box_h):
+			for x in range(box_w):
+				var is_corner_cut: bool = (x == 0 or x == box_w - 1) and (y == 0 or y == box_h - 1)
+				if is_corner_cut:
+					continue
+				var is_border: bool = (
+					y == 0 or y == box_h - 1 or x == 0 or x == box_w - 1
+					or ((x == 1 or x == box_w - 2) and (y == 1 or y == box_h - 2))
+				)
+				if is_border:
+					img.set_pixel(x, y, INK_OUTLINE)
+				elif y == box_h - 2:
+					img.set_pixel(x, y, col_bevel)
+				else:
+					img.set_pixel(x, y, col_bg)
 
-	# 2. 绘制底部居中像素小尖角指针 (打通底边让内部奶油底色自然流入尖角)
-	var cx_mid: int = box_w / 2
-	img.set_pixel(cx_mid - 1, box_h - 1, col_bevel)
-	img.set_pixel(cx_mid, box_h - 1, col_bevel)
-	for ty in range(tail_h):
-		var y_abs: int = box_h + ty
-		var half_span: int = maxi(0, 2 - ty)
-		for dx in range(-half_span, half_span + 1):
-			var px_t: int = cx_mid + dx - (0 if ty == tail_h - 1 else 0)
-			if px_t < 1 or px_t >= box_w - 1:
-				continue
-			if ty == tail_h - 1 or dx == -half_span or dx == half_span:
-				img.set_pixel(px_t, y_abs, INK_OUTLINE)
-			else:
-				img.set_pixel(px_t, y_abs, col_bevel)
+		# 2. 绘制底部居中像素小尖角指针 (打通底边让内部奶油底色自然流入尖角)
+		var cx_mid: int = box_w / 2
+		img.set_pixel(cx_mid - 1, box_h - 1, col_bevel)
+		img.set_pixel(cx_mid, box_h - 1, col_bevel)
+		for ty in range(tail_h):
+			var y_abs: int = box_h + ty
+			var half_span: int = maxi(0, 2 - ty)
+			for dx in range(-half_span, half_span + 1):
+				var px_t: int = cx_mid + dx
+				if px_t < 1 or px_t >= box_w - 1:
+					continue
+				if ty == tail_h - 1 or dx == -half_span or dx == half_span:
+					img.set_pixel(px_t, y_abs, INK_OUTLINE)
+				else:
+					img.set_pixel(px_t, y_abs, col_bevel)
 
 	# 3. 绘制 11×11 调色板像素表情图标
 	var cur_x: int = (box_w - content_w) / 2

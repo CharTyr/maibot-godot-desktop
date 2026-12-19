@@ -223,7 +223,7 @@ func _rebuild_detail_drawer(rt: ValleyGameplayRuntime, all_sp: Array[Dictionary]
 	title_r.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	info_v.add_child(title_r)
 
-	var desc_s: String = String(sp_found.get("description_zh", "栖息在晴风小岛水域的鱼种。"))
+	var desc_s: String = String(sp_found.get("description_zh", "栖息在MaiValley水域的鱼种。"))
 	var desc_l := UI.make_label(desc_s, UI.COL_LIGHT_DIM, 12)
 	desc_l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	info_v.add_child(desc_l)

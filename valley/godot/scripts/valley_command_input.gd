@@ -906,7 +906,7 @@ func _try_handle_special_asset_left_click(uid: String) -> bool:
 	if "mailbox" in bid:
 		return _interact_with_mailbox(uid, rec, day_s)
 
-	# Seaside bulletin board or cottage writing desk「岛务册」-> open Island Ledger modal
+	# Seaside bulletin board or cottage writing desk「家园事务册」-> open Island Ledger modal
 	if uid == "island_bulletin_board_01" or uid == "cottage_reading_desk":
 		if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
 			if hud != null and hud.has_method("show_toast"):
@@ -1074,7 +1074,7 @@ func _pickup_fruit_by_uid(fuid: String) -> bool:
 		if runtime.has_method("notify_fruit_picked_up"):
 			runtime.call("notify_fruit_picked_up")
 		if hud != null and hud.has_method("show_toast"):
-			hud.call("show_toast", "拾取晴风苹果")
+			hud.call("show_toast", "拾取红苹果")
 		return true
 	if String(res.get("reason", "")) == "backpack_full" and hud != null and hud.has_method("show_toast"):
 		hud.call("show_toast", "口袋已满")

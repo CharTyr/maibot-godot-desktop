@@ -167,7 +167,7 @@ func issue_construction_kit_if_eligible(visit_id: String, dk: int, mailbox: Isle
 	mailbox.deliver_letter(
 		"纺纱",
 		"云锦衣坊施工包已寄达！",
-		"谢谢你一直捧场我们的小摊！我和姐姐织锦决定在晴风岛正式开设「云锦衣坊」啦，请收下施工包并挑一块心仪的草坪动工吧！",
+		"谢谢你一直捧场我们的小摊！我和姐姐织锦决定在MaiValley正式开设「云锦衣坊」啦，请收下施工包并挑一块心仪的草坪动工吧！",
 		dk,
 		{"item_id": "tailor_kit", "qty": 1}
 	)

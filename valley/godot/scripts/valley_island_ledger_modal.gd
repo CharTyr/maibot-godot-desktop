@@ -1,6 +1,6 @@
 extends PanelContainer
 class_name ValleyIslandLedgerModal
-## Mai Valley · Stage 8 Pillar 3 (Wave G): 「晴风岛务册」 Open-Book Co-Build Modal
+## Mai Valley · Stage 8 Pillar 3 (Wave G): 「家园事务册」 Open-Book Co-Build Modal
 ## Dual-page warm parchment book spread (580x420 standard / 520x342 compact at 540x360):
 ##   - Left page (#F4EDE3): 4 bookmark project cards with sage selection ribbon (#7EA386, NEVER Coral).
 ##   - Center spine gutter (8px): stitched linen thread knots.
@@ -153,7 +153,7 @@ func _init() -> void:
 	h_ic.texture = UI.get_icon("book", UI.COL_LIGHT_TEXT, 24)
 	head.add_child(h_ic)
 
-	_title_lbl = UI.make_label("晴风岛务册", UI.COL_LIGHT_TEXT, 24)
+	_title_lbl = UI.make_label("家园事务册", UI.COL_LIGHT_TEXT, 24)
 	head.add_child(_title_lbl)
 
 	_count_lbl = UI.make_label("已落成 0 / 4", UI.COL_LIGHT_DIM, 12)
@@ -171,7 +171,7 @@ func _init() -> void:
 	_wallet_lbl = UI.make_label("0 币", UI.COL_LIGHT_TEXT, 12)
 	head.add_child(_wallet_lbl)
 
-	_close_btn = UI.PocketKeyButton.new("close", "合上岛务册", false, "normal", Vector2(68, 30), false, "关闭")
+	_close_btn = UI.PocketKeyButton.new("close", "合上家园事务册", false, "normal", Vector2(68, 30), false, "关闭")
 	_close_btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_close_btn.pressed.connect(func() -> void: closed.emit())
 	head.add_child(_close_btn)
@@ -358,12 +358,12 @@ func refresh() -> void:
 	var projs: Array[Dictionary] = rt.island_projects.list_projects()
 	var completed_cnt: int = int(rt.island_projects.get_completed_count())
 	var coins_now: int = int(rt.economy.get_balance("player")) if rt.economy != null else 0
-	var island_nm: String = String(rt.world_session.island_name).strip_edges() if rt.world_session != null else "晴风小岛"
+	var island_nm: String = String(rt.world_session.island_name).strip_edges() if rt.world_session != null else "MaiValley"
 	if island_nm.is_empty():
-		island_nm = "晴风小岛"
+		island_nm = "MaiValley"
 
 	if _title_lbl != null:
-		_title_lbl.text = "%s岛务册" % (island_nm.left(4) if island_nm.length() > 4 else island_nm)
+		_title_lbl.text = "%s家园事务册" % (island_nm.left(4) if island_nm.length() > 4 else island_nm)
 	if _count_lbl != null:
 		_count_lbl.text = "已落成 %d / %d" % [completed_cnt, projs.size()]
 	if _wallet_lbl != null:

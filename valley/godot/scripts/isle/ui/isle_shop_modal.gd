@@ -1,6 +1,6 @@
 extends Control
 class_name IsleShopModal
-## MaiValley Rounded Millennium × Design-Taste-Frontend General Store UI (晴风杂货铺 · 栗子 & 松果).
+## MaiValley Rounded Millennium × Design-Taste-Frontend General Store UI (杂货铺 · 栗子 & 松果).
 ## - Icon-first tabs ([shop 购买] / [coin 收购] / [chart 大头菜]), pure [close] icon, warm [fire] 2x pill
 ## - Page-synced buy selection (footer ALWAYS matches visible page!), resize-safe sell totals
 ## - Turnip Oscilloscope: 3 bold top KPI stat tiles + full-height scope w/ inline color-swatch legend
@@ -404,7 +404,7 @@ func _draw() -> void:
 	# Header: Rainbow emblem + title + Bells badge pill + pure [close] icon!
 	var hdr_fsz := 12 if _is_compact else 16
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
-	var title := "收购箱" if use_dropoff_mode else "晴风杂货铺"
+	var title := "收购箱" if use_dropoff_mode else "杂货铺"
 	if not cabinet.is_empty():
 		title = cabinet.title
 	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), M.fit_text_px(title, _close_rect.position.x - px - pad - 156.0, hdr_fsz), HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)

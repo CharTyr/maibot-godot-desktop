@@ -10251,7 +10251,7 @@
     },
     "prop_fruit_apple": {
       "id": "prop_fruit_apple",
-      "label": "晴风苹果",
+      "label": "红苹果",
       "category": "terrain_flora",
       "source": "ugc_procedural",
       "archetype": "ugc_primitive_assembly",
@@ -12251,7 +12251,7 @@
     },
     "prop_camp_tent": {
       "id": "prop_camp_tent",
-      "label": "晴风露营帐篷",
+      "label": "露营帐篷",
       "category": "nature_yard",
       "source": "ugc_procedural",
       "archetype": "ugc_primitive_assembly",

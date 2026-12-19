@@ -70,7 +70,7 @@ func _make_sample_world_v1() -> Dictionary:
 						"seat_uid": "bench_01:0",
 					},
 				],
-				"meta_note": "晴风夏谷 · 首日快照",
+				"meta_note": "MaiValley · 首日快照",
 				"nullable_field": null,
 			},
 		},
@@ -88,7 +88,7 @@ func _make_sample_world_v1() -> Dictionary:
 		},
 		"settlements": {
 			"sunny_valley": {
-				"name": "晴风夏谷聚落",
+				"name": "MaiValley 聚落",
 				"tier": 2,
 				"prosperity": 87.375,
 				"unlocked": true,
@@ -126,7 +126,7 @@ func _make_sample_world_v2() -> Dictionary:
 		},
 		"settlements": {
 			"sunny_valley": {
-				"name": "晴风夏谷聚落",
+				"name": "MaiValley 聚落",
 				"tier": 3,
 				"prosperity": 112.625,
 				"unlocked": true,

@@ -2315,7 +2315,7 @@ static func _build_cafe_item_or_prop(root: Node3D, item_id: String, catalog: Val
 			_add_m7_petal_box(root, Vector3(0.0, 0.348, 0.0), Vector3(0.14, 0.012, 0.024), Color("#D48C46"))
 			_add_m7_cyl(root, Vector3(0.065, 0.355, -0.02), 0.016, 0.016, 0.15, Color("#D69E5C"), Vector3(14, 0, -24), 8)
 		"cafe_citrus_brew":
-			# 3. 晴风蜜柑手冲: Flared honey-amber pour-over glass server on square oak trivet + bright orange wheel & mint leaf
+			# 3. 蜜柑手冲: Flared honey-amber pour-over glass server on square oak trivet + bright orange wheel & mint leaf
 			_add_m7_petal_box(root, Vector3(0.0, 0.020, 0.0), Vector3(0.30, 0.032, 0.30), Color("#9C6B43"))
 			_add_m7_cyl(root, Vector3(0.0, 0.115, 0.0), 0.112, 0.148, 0.165, Color("#E89238"), Vector3.ZERO, 14)
 			_add_m7_cyl(root, Vector3(0.0, 0.215, 0.0), 0.132, 0.106, 0.055, Color("#FCEAC8"), Vector3.ZERO, 14)

@@ -238,15 +238,15 @@
     "winter": "冬"
   },
   "weekdays_zh": ["周日", "周一", "周二", "周三", "周四", "周五", "周六"],
-  "default_island_names": ["晴风岛", "麦穗湾", "微光屿", "铃兰岛", "云杉洲"],
+  "default_island_names": ["MaiValley", "麦穗湾", "微光屿", "铃兰岛", "云杉洲"],
   "title_prefixes_default": ["初来乍到的", "悠闲的", "热爱自然的", "早起的"],
   "title_suffixes_default": ["岛民", "露营客", "拾荒者", "漫步者"],
   "ui": {
-    "phone_name": "晴风手机",
+    "phone_name": "双屏掌机",
     "currency_bells": "G",
     "currency_miles": "里数",
     "service_tent": "服务处帐篷",
-    "service_hall": "岛屿服务处",
+    "service_hall": "居民服务处",
     "airport": "海风航空港",
     "player_tent": "我的露营帐篷"
   }

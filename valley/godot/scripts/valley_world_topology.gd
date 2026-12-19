@@ -2,7 +2,7 @@ extends RefCounted
 class_name ValleyWorldTopology
 ## Scene registry, facade fitting and procedural interiors.
 const BUILTIN_SCENES: Array[Dictionary] = [
-	{"path": "res://scenes_data/01_outdoor_village.json",             "short": "[1]村",     "title": "晴风夏谷聚落"},
+	{"path": "res://scenes_data/01_outdoor_village.json",             "short": "[1]村",     "title": "MaiValley 聚落"},
 	{"path": "res://scenes_data/02_indoor_parlor_kitchen.json",       "short": "[2]厅",     "title": "暖橡木客厅餐厨"},
 	{"path": "res://scenes_data/03_indoor_study_bedroom.json",        "short": "[3]书",     "title": "鼠尾草书房卧室"},
 	{"path": "res://scenes_data/04_indoor_atelier_workshop.json",     "short": "[4]坊",     "title": "百草手作工坊"},
@@ -34,7 +34,7 @@ const FORMAL_SCENES: Array[Dictionary] = [
 	{
 		"path": FORMAL_STARTER_OUTDOOR_PATH,
 		"short": "主岛",
-		"title": "晴风小岛",
+		"title": "MaiValley",
 		"outdoor": true,
 	},
 	{

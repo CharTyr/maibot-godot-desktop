@@ -137,7 +137,7 @@ func _run() -> void:
 	_check(String(first_entry.get("scene_path", "")) == STARTER_COTTAGE, "entry records actual location scene_path")
 	_check(String(first_entry.get("outcome", "")) == "interrupted", "entry records actual interrupted outcome")
 	_check(float(first_det.get("end_progress", 0.0)) > float(first_det.get("start_progress", 0.0)) + 0.05, "entry records actual achieved reading progress")
-	_check("晴风植物志" in String(first_entry.get("summary", "")), "entry summary names the real book")
+	_check("山谷植物志" in String(first_entry.get("summary", "")), "entry summary names the real book")
 
 	# Switch rooms repeatedly & save multiple times -> STILL strictly 1 reading entry!
 	for _cycle in range(3):
@@ -304,11 +304,11 @@ func _run() -> void:
 		"char_id": "clover",
 		"participants": ["clover", "marina"],
 		"scene_path": STARTER_ISLAND,
-		"place_name": "晴风湖畔",
+		"place_name": "山谷湖畔",
 		"day_serial": 2,
 		"source": "live",
 		"outcome": "completed",
-		"summary": "在晴风湖畔钓了一下午金斑鲤鱼，傍晚和Marina一起看了日落",
+		"summary": "在山谷湖畔钓了一下午金斑鲤鱼，傍晚和Marina一起看了日落",
 		"detail": {
 			"activity_start_t": 14.0,
 			"participation": {
@@ -316,11 +316,11 @@ func _run() -> void:
 				"marina": [{"start_t": 17.5, "end_t": 18.0}],
 			},
 			"timeline": [
-				{"t": 14.5, "actor_id": "clover", "kind": "fishing", "summary": "在晴风湖畔钓起了金斑鲤鱼"},
-				{"t": 17.6, "actor_id": "marina", "kind": "sunset", "summary": "在晴风湖畔一起看了日落"},
+				{"t": 14.5, "actor_id": "clover", "kind": "fishing", "summary": "在山谷湖畔钓起了金斑鲤鱼"},
+				{"t": 17.6, "actor_id": "marina", "kind": "sunset", "summary": "在山谷湖畔一起看了日落"},
 			],
 			"resident_summaries": {
-				"clover": "在晴风湖畔钓到了金斑鲤鱼，傍晚看了日落",
+				"clover": "在山谷湖畔钓到了金斑鲤鱼，傍晚看了日落",
 			},
 		},
 	})
@@ -351,10 +351,10 @@ func _run() -> void:
 		"char_id": "clover",
 		"participants": ["clover", "marina"],
 		"scene_path": STARTER_COTTAGE,
-		"place_name": "晴风小屋",
+		"place_name": "山谷小屋",
 		"source": "live",
 		"outcome": "completed",
-		"summary": "在晴风小屋忙活了一小时做烤鱼，后来一起吃晚饭",
+		"summary": "在山谷小屋忙活了一小时做烤鱼，后来一起吃晚饭",
 		"detail": {
 			"participation": {
 				"clover": [{"start_t": 17.0, "end_t": 19.0}],

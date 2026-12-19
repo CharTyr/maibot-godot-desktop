@@ -3696,11 +3696,11 @@ func _complete_or_hold_scheduled_verb(
 							"icon": "leaf",
 							"char_id": act.char_id,
 							"participants": [act.char_id],
-							"item_title": String((h_res.get("item", {}) as Dictionary).get("title", "晴风苹果")),
+							"item_title": String((h_res.get("item", {}) as Dictionary).get("title", "红苹果")),
 							"scene_path": sc_path_v,
 							"source": "player" if String(cmd.get("source", "")) == "player" else "autonomous",
 							"outcome": "completed",
-							"summary": "采下了一颗%s" % String((h_res.get("item", {}) as Dictionary).get("title", "晴风苹果")),
+							"summary": "采下了一颗%s" % String((h_res.get("item", {}) as Dictionary).get("title", "红苹果")),
 						})
 		"water":
 			act.set_activity_posture("watering", focus_pos, scene_loader.catalog)

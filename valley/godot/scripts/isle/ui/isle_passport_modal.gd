@@ -260,7 +260,7 @@ func _draw() -> void:
 		)
 
 	# Dark Oscilloscope Island Badge: optically center [8x8 LED + 7px gap + island_name] as one unit
-	var i_name := onboarding.island_name if onboarding != null else "晴风岛"
+	var i_name := onboarding.island_name if onboarding != null else "MaiValley"
 	M.draw_lcd_screen(self, _island_tag_rect, true, false)
 	var led_sz := 8.0
 	var led_gap := 7.0

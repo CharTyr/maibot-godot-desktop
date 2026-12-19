@@ -164,7 +164,7 @@ static func scene_display_name(scene_path: String) -> String:
 		return "露营帐篷"
 	for fs in ValleyWorldTopology.FORMAL_SCENES:
 		if String(fs.get("path", "")) == p:
-			return String(fs.get("title", "晴风小岛"))
+			return String(fs.get("title", "MaiValley"))
 	if p.begins_with("interior://"):
 		var hk := p.trim_prefix("interior://").split("#")[0]
 		if ValleyWorldTopology.FORMAL_HOMES.has(hk):

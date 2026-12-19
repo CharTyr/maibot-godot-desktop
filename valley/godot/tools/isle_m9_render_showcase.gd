@@ -430,7 +430,7 @@ func _run() -> void:
 	k.wallet.add_pocket_bells(24800, false)
 	k.wallet.add_miles(6400)
 	k.onboarding.player_name = "麦麦"
-	k.onboarding.island_name = "晴风岛"
+	k.onboarding.island_name = "MaiValley"
 	k.onboarding.birth_month = 5
 	k.onboarding.birth_day = 18
 	k.onboarding.phone_unlocked = true
@@ -930,7 +930,7 @@ func _run() -> void:
 	k.camera_rig.set_peek_yaw_immediate(0.0)
 
 	# =========================================================================
-	# SHOT 12 (1320x828): IsleMailboxModal Tab 1 (晴风晨报) Morning Almanac
+	# SHOT 12 (1320x828): IsleMailboxModal Tab 1 (每日晨报) Morning Almanac
 	# =========================================================================
 	_set_scene_time(game, k, int(clear_vis_day["year"]), int(clear_vis_day["month"]), int(clear_vis_day["day"]), 10, 30, 0, 10.5)
 	# Ensure featured shop item thumbnail is baked, an authentic island visitor is active today, and mailbox has an unread gift!
@@ -940,8 +940,8 @@ func _run() -> void:
 	if k.mailbox != null and k.mailbox.unread_count() == 0:
 		k.mailbox.letters.insert(0, {
 			"id": "m9_almanac_gift",
-			"sender": "晴风岛服务处",
-			"title": "夏日晴风问候信",
+			"sender": "居民服务处",
+			"title": "夏日暖心问候信",
 			"body": "岛上晴空万里，海风与萤火正等待着你的脚步。",
 			"read": false,
 			"claimed": false,
@@ -1100,7 +1100,7 @@ func _run() -> void:
 	await _wait_frames(4)
 
 	# =========================================================================
-	# SHOT 19 (540x360): IsleMailboxModal 晴风晨报 at Compact 540x360
+	# SHOT 19 (540x360): IsleMailboxModal 每日晨报 at Compact 540x360
 	# =========================================================================
 	await _set_res(540, 360)
 	k.ui_root.open_almanac()

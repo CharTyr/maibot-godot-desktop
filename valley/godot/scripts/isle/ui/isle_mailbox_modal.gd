@@ -1,10 +1,10 @@
 extends Control
 class_name IsleMailboxModal
-## MaiValley Rounded Millennium Editorial Mailbox & 「晴风晨报」 Morning Almanac Modal.
+## MaiValley Rounded Millennium Editorial Mailbox & 「每日晨报」 Morning Almanac Modal.
 ## - Tab 0 (`收件箱`, default): Warm parchment stationery reader w/ coral wax seal, mouse-wheel
 ##   long-letter scrolling, icon-led letter list, pagination bar, and `"一键全收"` batch claim
 ##   when >= 2 unclaimed attachments exist.
-## - Tab 1 (`晴风晨报`): Today's date & season emblem, today & tomorrow deterministic weather
+## - Tab 1 (`每日晨报`): Today's date & season emblem, today & tomorrow deterministic weather
 ##   forecast via IsleWeather, active island visitor / festival spotlight, and today's featured
 ##   shop item with real thumbnail, separated by Stage 8's dashed newspaper tear rule.
 ## - Strictly zero-overflow at 1320x828, 800x500, and 540x360.
@@ -24,7 +24,7 @@ signal closed()
 
 const TABS: Array[Dictionary] = [
 	{"id": "inbox", "label": "收件箱", "icon": "mail"},
-	{"id": "almanac", "label": "晴风晨报", "icon": "newspaper"},
+	{"id": "almanac", "label": "每日晨报", "icon": "newspaper"},
 ]
 
 const WEEKDAY_ZH: Array[String] = ["日", "一", "二", "三", "四", "五", "六"]
@@ -386,7 +386,7 @@ func _draw() -> void:
 	var py := _panel_rect.position.y
 	var pw := _panel_rect.size.x
 
-	# 2-Tab Header: Rainbow mark + [收件箱] / [晴风晨报] + status badges + pure [close] icon on ONE centerline
+	# 2-Tab Header: Rainbow mark + [收件箱] / [每日晨报] + status badges + pure [close] icon on ONE centerline
 	var hdr_y := py + pad
 	var hdr_h := 24.0 if _is_compact else 30.0
 	var emb_h := 10.0 if _is_compact else 14.0
@@ -669,7 +669,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	var wtm_meta := _weather_meta(w_tomorrow)
 	var sea_meta := _season_meta(season_id)
 
-	var iname := String(onboarding.get("island_name")) if (onboarding != null and onboarding.get("island_name") != null and not String(onboarding.get("island_name")).is_empty()) else "晴风岛"
+	var iname := String(onboarding.get("island_name")) if (onboarding != null and onboarding.get("island_name") != null and not String(onboarding.get("island_name")).is_empty()) else "MaiValley"
 	var wd_s := WEEKDAY_ZH[clampi(int(dt.get("weekday", 1)), 0, 6)]
 	var date_s := "%d月%d日 · 周%s · %s" % [int(dt.get("month", 6)), int(dt.get("day", 15)), wd_s, String(sea_meta["label"])]
 

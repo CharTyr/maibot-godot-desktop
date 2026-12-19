@@ -152,7 +152,7 @@ func _run_all() -> void:
 		"scene_path": loader.current_scene_path,
 		"source": "autonomy",
 		"outcome": "done",
-		"summary": "在台灯下读完了《晴风海图》",
+		"summary": "在台灯下读完了《山谷手绘图》",
 		"day_serial": cur_d,
 	})
 	var next_utc: int = maxi(int(ws.world_clock.utc_high_water), int(Time.get_unix_time_from_system())) + 86400
@@ -166,7 +166,7 @@ func _run_all() -> void:
 	var today_prefix: String = "第%d日" % (cur_d + 1)
 	for h in hl_arr:
 		var hs := String(h)
-		if "晴风海图" in hs:
+		if "山谷手绘图" in hs:
 			found_fact = true
 		if today_prefix in hs:
 			leaked_today = true
@@ -211,7 +211,7 @@ func _run_all() -> void:
 	})
 	var attached_iid: String = String((c_item_r.get("item", {}) as Dictionary).get("item_id", ""))
 	# Real 270+ char letter testing true scrollable reading inside ScrollContainer
-	var long_body: String = "今晚池塘边特别安静，晚风把芦苇吹得轻轻晃动，我把新整理好的《晴风手抄笔记》一起放进信箱啦。里面详细记着最近几周晴风小岛的潮汐规律、晴雨转换前后鱼群最爱出没的水湾点位、春夏秋冬四季花圃浇水的心得，还有几道用岛上自产果蔬与鲜鱼就能在篝火上慢慢炖出来的暖身汤品食谱。等明天晨光洒满木栈道的时候，我们可以端着热茶一起在桌边翻一翻，再去西边水岸试试新发现的抛竿角落，说不定还能遇见图鉴里还没记过的闪光锦鲤呢。祝你今晚好梦，明天岛上见！"
+	var long_body: String = "今晚池塘边特别安静，晚风把芦苇吹得轻轻晃动，我把新整理好的《山谷手抄笔记》一起放进信箱啦。里面详细记着最近几周MaiValley的潮汐规律、晴雨转换前后鱼群最爱出没的水湾点位、春夏秋冬四季花圃浇水的心得，还有几道用岛上自产果蔬与鲜鱼就能在篝火上慢慢炖出来的暖身汤品食谱。等明天晨光洒满木栈道的时候，我们可以端着热茶一起在桌边翻一翻，再去西边水岸试试新发现的抛竿角落，说不定还能遇见图鉴里还没记过的闪光锦鲤呢。祝你今晚好梦，明天岛上见！"
 	var l1: Dictionary = rt.deliver_agent_letter_op("clover", "池塘边的长信", long_body, attached_iid)
 	_check(bool(l1.get("ok", false)), "agent_letter_with_attachment_delivered", str(l1))
 	var l1_id: String = String((l1.get("entry", {}) as Dictionary).get("mail_id", ""))

@@ -27,7 +27,7 @@
     "turnip": {"name": "大头菜", "category": "turnip", "stack_limit": 100, "sell_price": 0, "buy_price": 100, "edible_stamina": 10, "icon": "leaf_item", "color": "#F2EDE0", "tags": ["turnip", "edible"]},
     "turnip_spoiled": {"name": "烂掉的大头菜", "category": "material", "stack_limit": 1, "sell_price": 100, "buy_price": 0, "icon": "leaf_item", "color": "#6E5A46", "tags": ["turnip_spoiled"]},
     "customization_kit": {"name": "改造工具组", "category": "material", "stack_limit": 50, "sell_price": 150, "buy_price": 600, "icon": "diy_card", "color": "#E8B058", "tags": ["material", "customize"]},
-    "nook_miles_ticket": {"name": "晴风旅行券", "category": "ticket", "stack_limit": 10, "sell_price": 10000, "buy_price": 0, "icon": "passport", "color": "#64B48C", "tags": ["ticket", "nmt"]},
+    "nook_miles_ticket": {"name": "远行券", "category": "ticket", "stack_limit": 10, "sell_price": 10000, "buy_price": 0, "icon": "passport", "color": "#64B48C", "tags": ["ticket", "nmt"]},
     "bell_voucher": {"name": "金币兑换券", "category": "ticket", "stack_limit": 10, "sell_price": 3000, "buy_price": 0, "icon": "bell_bag", "color": "#E8C054", "tags": ["ticket", "voucher"]},
     "wrapping_paper": {"name": "包装纸", "category": "material", "stack_limit": 10, "sell_price": 40, "buy_price": 160, "icon": "gift", "color": "#E88E9A", "tags": ["material"]},
     "seed_rose_red": {"name": "红玫瑰种子", "category": "seed", "stack_limit": 10, "sell_price": 60, "buy_price": 240, "block_id": "prop_seed_packet", "default_variant": "strawberry", "icon": "leaf", "color": "#D85858", "tags": ["seed", "flower_seed"]},
@@ -136,7 +136,7 @@
     "tool_star_wand": {"name": "星辰换装魔杖", "category": "tool", "tool_kind": "wand", "tier": "starlight", "prop_id": "star_wand", "stack_limit": 1, "durability_max": 0, "sell_price": 1500, "buy_price": 0, "icon": "meteor", "color": "#F5D45E", "tags": ["tool", "starlight", "unbreakable"]},
 
     "wetsuit_stripe": {"name": "蓝白条纹潜水服", "category": "clothing", "slot": "outfit", "garment_id": "wetsuit_stripe", "stack_limit": 1, "sell_price": 750, "buy_price": 3000, "icon": "snorkel", "color": "#4879A6", "tags": ["clothing", "wetsuit"]},
-    "wetsuit_leaf": {"name": "晴风树叶潜水服", "category": "clothing", "slot": "outfit", "garment_id": "wetsuit_leaf", "stack_limit": 1, "sell_price": 800, "buy_price": 3200, "icon": "snorkel", "color": "#5E9D89", "tags": ["clothing", "wetsuit", "miles_redeem"]},
+    "wetsuit_leaf": {"name": "树叶潜水服", "category": "clothing", "slot": "outfit", "garment_id": "wetsuit_leaf", "stack_limit": 1, "sell_price": 800, "buy_price": 3200, "icon": "snorkel", "color": "#5E9D89", "tags": ["clothing", "wetsuit", "miles_redeem"]},
     "tailor_kit": {"name": "云锦衣坊施工包", "category": "special", "stack_limit": 1, "sell_price": 0, "buy_price": 0, "icon": "scissors", "color": "#D26563", "tags": ["special", "kit", "unsellable"]},
 
     "natural_pearl": {"name": "天然珍珠", "category": "material", "stack_limit": 30, "sell_price": 10000, "buy_price": 0, "icon": "sparkle", "color": "#FAF6EE", "tags": ["material", "ocean", "pearl"]},
@@ -166,7 +166,7 @@
     "furn_mermaid_shelf": {"name": "人鱼珍珠置物架", "category": "furniture", "stack_limit": 1, "sell_price": 12500, "buy_price": 0, "fp": [2, 2], "place": "floor", "icon": "snorkel", "color": "#E89CB4", "tags": ["furniture", "mermaid"]},
     "furn_mermaid_bed": {"name": "海星贝壳圆床", "category": "furniture", "stack_limit": 1, "sell_price": 24000, "buy_price": 0, "fp": [4, 4], "place": "floor", "icon": "snorkel", "color": "#F4B4C4", "tags": ["furniture", "bed", "mermaid"]},
     "furn_nautical_compass": {"name": "航海黄铜罗盘仪", "category": "furniture", "stack_limit": 1, "sell_price": 2400, "buy_price": 0, "fp": [2, 2], "place": "surface", "icon": "flag", "color": "#EAC465", "tags": ["furniture", "nautical"]},
-    "furn_harbor_lighthouse": {"name": "迷你晴风灯塔", "category": "furniture", "stack_limit": 1, "sell_price": 3200, "buy_price": 0, "fp": [2, 2], "place": "floor", "icon": "flag", "color": "#D45B52", "tags": ["furniture", "light", "nautical"]},
+    "furn_harbor_lighthouse": {"name": "迷你水岸灯塔", "category": "furniture", "stack_limit": 1, "sell_price": 3200, "buy_price": 0, "fp": [2, 2], "place": "floor", "icon": "flag", "color": "#D45B52", "tags": ["furniture", "light", "nautical"]},
     "furn_ship_bottle": {"name": "瓶中帆船摆件", "category": "furniture", "stack_limit": 1, "sell_price": 1800, "buy_price": 0, "fp": [2, 2], "place": "surface", "icon": "flag", "color": "#78B4D8", "tags": ["furniture", "nautical"]},
 
     "furn_mushroom_lamp": {"name": "菌菇小夜灯", "category": "furniture", "stack_limit": 1, "sell_price": 1200, "buy_price": 0, "fp": [1, 1], "place": "surface", "icon": "leaf_item", "color": "#E6A874", "tags": ["furniture", "light", "diy", "lake"]},

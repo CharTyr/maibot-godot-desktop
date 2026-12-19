@@ -1464,7 +1464,7 @@ func pitch_camp_tent(world_pos: Vector3) -> Dictionary:
 	if game == null or scene_loader == null or world_session == null or onboarding == null:
 		return {"ok": false, "reason": "not_ready"}
 	if scene_loader.current_scene_path != ValleyWorldTopology.FORMAL_STARTER_OUTDOOR_PATH or scene_loader.is_indoor_scene:
-		return {"ok": false, "reason": "must_be_outdoor", "reason_zh": "需要站在晴风主岛空地上才能搭帐篷"}
+		return {"ok": false, "reason": "must_be_outdoor", "reason_zh": "需要站在户外空地上才能搭帐篷"}
 	if onboarding.settlement_stage != "wild":
 		return {"ok": false, "reason": "already_settled", "reason_zh": "营地已经搭好啦"}
 
@@ -2034,7 +2034,7 @@ func complete_arrival_naming(island_name_input: String) -> Dictionary:
 		return {"ok": false, "reason": "not_ready"}
 	var clean_name: String = island_name_input.strip_edges().left(16)
 	if clean_name.is_empty():
-		clean_name = "晴风小岛"
+		clean_name = "MaiValley"
 	var now_u: int = int(Time.get_unix_time_from_system())
 	var op := func() -> Dictionary:
 		world_session.island_name = clean_name
@@ -2844,7 +2844,7 @@ func ensure_morning_almanac(day_serial: int = -1, weather_info: Dictionary = {},
 	var date_lbl: String = "%d月%d日" % [m_i, d_i] if (m_i >= 1 and m_i <= 12 and d_i >= 1 and d_i <= 31) else ("第%d日" % cur_day)
 	var island_nm: String = String(world_session.island_name).strip_edges()
 	if island_nm.is_empty():
-		island_nm = "晴风小岛"
+		island_nm = "MaiValley"
 
 	# Gather 2-3 real yesterday highlights from journal_ledger (strictly cur_day > 1 so Day 1 never leaks today's facts!)
 	var highlights: Array[String] = []
@@ -3350,7 +3350,7 @@ func _tick_wish_bubble_cues() -> void:
 
 
 # =============================================================================
-# Stage 8 Pillar 3 · 「岛务册」 Multi-Installment Co-Build Island Projects
+# Stage 8 Pillar 3 · 「家园事务册」 Multi-Installment Co-Build Island Projects
 # =============================================================================
 func contribute_to_island_project_op(
 	project_id: String,
@@ -3360,7 +3360,7 @@ func contribute_to_island_project_op(
 	note_text: String = ""
 ) -> Dictionary:
 	if island_projects == null or world_session == null:
-		return {"ok": false, "reason": "projects_unavailable", "reason_zh": "岛务册暂不可用"}
+		return {"ok": false, "reason": "projects_unavailable", "reason_zh": "家园事务册暂不可用"}
 	if scene_loader != null and scene_loader.current_scene_path.begins_with("guest://"):
 		return {"ok": false, "reason": "guest_read_only", "reason_zh": "做客参观中无法投入本岛项目"}
 	var clean_pid := project_id.strip_edges().to_lower()

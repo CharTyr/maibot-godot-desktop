@@ -212,7 +212,7 @@ func _run() -> void:
 	# -------------------------------------------------------------------------
 	# P0-7 & P1-13: HomeBundle owner hemisphere/fish export & guest:// sandbox guards
 	# -------------------------------------------------------------------------
-	ws.island_name = "晴风测试岛"
+	ws.island_name = "MaiValley测试岛"
 	ws.set_setting("hemisphere", "south")
 	var guest_bundle: Dictionary = ValleyHomePackage.export_portable_home_bundle(
 		loader,

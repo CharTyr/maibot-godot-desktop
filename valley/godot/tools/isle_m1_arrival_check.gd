@@ -398,7 +398,7 @@ func _test_astra_security_and_forge_regressions() -> void:
 	var full_hash_after: String = IsleSaveScript.canonical_checksum(k_norm.session.export_world_dict())
 	_check(full_hash_before == full_hash_after, "astra_p0_repeat_checkin_zero_mutation_full_canonical_digest")
 	# Read-only failure on naming keeps onboarding UI open for retry (P1-04)
-	k_norm.ui_root.onboarding_ui.open_naming("晴风岛")
+	k_norm.ui_root.onboarding_ui.open_naming("MaiValley")
 	k_norm.session.read_only = true
 	k_norm.ui_root.onboarding_ui._on_next()
 	_check(k_norm.ui_root.onboarding_ui.visible, "astra_p1_failed_commit_keeps_onboarding_ui_open")

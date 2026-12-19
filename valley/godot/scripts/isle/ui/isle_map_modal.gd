@@ -195,7 +195,7 @@ func _draw() -> void:
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
 	var pad := 10.0 if _is_compact else 16.0
-	var iname := onboarding.island_name if onboarding != null else "晴风岛"
+	var iname := onboarding.island_name if onboarding != null else "MaiValley"
 	M.draw_module_header(self, _panel_rect, iname, f, _is_compact, _close_btn.position.x, true, true)
 
 	# Dark Oscilloscope Radar Bezel around Live Terrain Map

@@ -20,7 +20,7 @@
     "chef_maixiang": {
       "id": "chef_maixiang",
       "name": "麦香",
-      "role": "晴风丰收宴主厨",
+      "role": "丰收宴主厨",
       "nameplate_bg": "#DFB553",
       "nameplate_fg": "#231918",
       "voice_pitch": 1.04
@@ -36,7 +36,7 @@
     "host_fuyuan": {
       "id": "host_fuyuan",
       "name": "福圆",
-      "role": "晴风新春灯会主理人",
+      "role": "新春灯会主理人",
       "nameplate_bg": "#D9564E",
       "nameplate_fg": "#FFF8EC",
       "voice_pitch": 1.06
@@ -228,7 +228,7 @@
         },
         {
           "id": "course_grand_meuniere",
-          "name": "晴风香煎海陆主菜",
+          "name": "香煎海陆主菜",
           "ingredients": {"crop_tomato": 1, "crop_wheat": 1},
           "any_fish_min_price": 400,
           "secret_item": "fish_olive_flounder",
@@ -283,7 +283,7 @@
     },
     {
       "id": "spring_festival",
-      "name": "晴风迎春灯会",
+      "name": "迎春灯会",
       "rule": "lunar_new_year",
       "eve_start_hour_29": 17,
       "eve_end_hour_29": 24,
@@ -314,7 +314,7 @@
   "diy_recipes": [
     {"id": "diy_outdoor_picnic_set", "name": "樱花野餐布套组", "output": "furn_outdoor_picnic_set", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 10}},
     {"id": "diy_blossom_viewing_lantern", "name": "赏樱石灯笼", "output": "furn_blossom_viewing_lantern", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 6, "wood_hard": 4}},
-    {"id": "diy_cherry_blossom_bonsai", "name": "晴风樱花盆景", "output": "furn_cherry_blossom_bonsai", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 6, "wood_hard": 2, "clay": 3}},
+    {"id": "diy_cherry_blossom_bonsai", "name": "樱花盆景", "output": "furn_cherry_blossom_bonsai", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 6, "wood_hard": 2, "clay": 3}},
     {"id": "diy_cherry_blossom_branches", "name": "陶瓶樱枝花艺", "output": "furn_cherry_blossom_branches", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 8, "tree_branch": 4, "clay": 5}},
     {"id": "diy_cherry_blossom_pond_stone", "name": "落樱庭院石池", "output": "furn_cherry_blossom_pond_stone", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 3, "stone": 10}},
     {"id": "diy_sakura_petal_pile", "name": "纷飞樱瓣花毯", "output": "furn_sakura_petal_pile", "qty": 1, "workbench_kind": "craft", "seasonal_locked": true, "category": "furniture", "ingredients": {"cherry_blossom_petal": 5}},
@@ -335,7 +335,7 @@
     "toy_red_sparkler": {"id": "toy_red_sparkler", "name": "暖红手持仙女棒", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 30, "durability_max": 0, "icon": "sparkle", "color": "#F08A5D", "tags": ["consumable", "seasonal_event", "fireworks"]},
     "toy_blue_sparkler": {"id": "toy_blue_sparkler", "name": "晴蓝手持仙女棒", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 30, "durability_max": 0, "icon": "sparkle", "color": "#9CCEE8", "tags": ["consumable", "seasonal_event", "fireworks"]},
     "toy_fountain_firework": {"id": "toy_fountain_firework", "name": "庭院喷泉烟花筒", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 100, "durability_max": 0, "icon": "sparkle", "color": "#F8D466", "tags": ["consumable", "seasonal_event", "fireworks"]},
-    "toy_bubble_blower": {"id": "toy_bubble_blower", "name": "晴风吹泡泡水", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 80, "durability_max": 0, "icon": "sparkle", "color": "#A6E1EC", "tags": ["consumable", "seasonal_event", "fireworks"]},
+    "toy_bubble_blower": {"id": "toy_bubble_blower", "name": "彩虹吹泡泡水", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 80, "durability_max": 0, "icon": "sparkle", "color": "#A6E1EC", "tags": ["consumable", "seasonal_event", "fireworks"]},
     "toy_pinwheel": {"id": "toy_pinwheel", "name": "彩绘小风车", "category": "tool", "tool_kind": "pinwheel", "prop_id": "pinwheel", "stack_limit": 1, "buy_price": 0, "sell_price": 200, "durability_max": 0, "icon": "sparkle", "color": "#E5816E", "tags": ["tool", "seasonal_event", "fireworks"]},
     "toy_uchiwa_fan": {"id": "toy_uchiwa_fan", "name": "仲夏团扇", "category": "tool", "tool_kind": "fan", "prop_id": "uchiwa_fan", "stack_limit": 1, "buy_price": 0, "sell_price": 200, "durability_max": 0, "icon": "leaf", "color": "#8FD6A0", "tags": ["tool", "seasonal_event", "fireworks"]},
     "hat_bopper_star": {"id": "hat_bopper_star", "name": "星芒发光发箍", "category": "furniture", "wearable_slot": "hat", "garment_id": "hat_bopper_star", "maker_id": "bopper_star", "stack_limit": 1, "buy_price": 0, "sell_price": 125, "durability_max": 0, "icon": "star", "color": "#F8D466", "place": "surface", "fp": [1, 1], "tags": ["furniture", "wearable", "seasonal_event", "light", "fireworks"]},
@@ -343,7 +343,7 @@
 
     "furn_outdoor_picnic_set": {"id": "furn_outdoor_picnic_set", "name": "樱花野餐布套组", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 4000, "durability_max": 0, "icon": "leaf", "color": "#F9BFD0", "place": "floor", "fp": [2, 2], "tags": ["furniture", "seasonal_event", "diy", "sakura"]},
     "furn_blossom_viewing_lantern": {"id": "furn_blossom_viewing_lantern", "name": "赏樱石灯笼", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 3200, "durability_max": 0, "icon": "sparkle", "color": "#EED9B8", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "light", "sakura"]},
-    "furn_cherry_blossom_bonsai": {"id": "furn_cherry_blossom_bonsai", "name": "晴风樱花盆景", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 3400, "durability_max": 0, "icon": "leaf", "color": "#F5A8C0", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "plant", "sakura"]},
+    "furn_cherry_blossom_bonsai": {"id": "furn_cherry_blossom_bonsai", "name": "樱花盆景", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 3400, "durability_max": 0, "icon": "leaf", "color": "#F5A8C0", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "plant", "sakura"]},
     "furn_cherry_blossom_branches": {"id": "furn_cherry_blossom_branches", "name": "陶瓶樱枝花艺", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 4200, "durability_max": 0, "icon": "leaf", "color": "#F7C4D4", "place": "floor", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "diy", "plant", "sakura"]},
     "furn_cherry_blossom_pond_stone": {"id": "furn_cherry_blossom_pond_stone", "name": "落樱庭院石池", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2700, "durability_max": 0, "icon": "leaf", "color": "#B9B5AE", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "diy", "sakura"]},
     "furn_sakura_petal_pile": {"id": "furn_sakura_petal_pile", "name": "纷飞樱瓣花毯", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 2000, "durability_max": 0, "icon": "leaf", "color": "#FCE4EC", "place": "rug", "fp": [2, 2], "tags": ["furniture", "seasonal_event", "diy", "sakura"]},
@@ -400,7 +400,7 @@
 
     "hat_nye_silk_top": {"id": "hat_nye_silk_top", "name": "跨年星辰丝绸礼帽", "category": "furniture", "wearable_slot": "hat", "garment_id": "hat_nye_silk_top", "maker_id": "nye_silk_top", "stack_limit": 1, "buy_price": 0, "sell_price": 250, "durability_max": 0, "icon": "star", "color": "#5C68A4", "place": "surface", "fp": [1, 1], "tags": ["furniture", "wearable", "seasonal_event", "nye"]},
     "furn_nye_noodles": {"id": "furn_nye_noodles", "name": "跨年暖汤年越面", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1300, "durability_max": 0, "icon": "cup", "color": "#E8BA66", "place": "surface", "fp": [1, 1], "tags": ["furniture", "seasonal_event", "nye"]},
-    "furn_new_year_arch": {"id": "furn_new_year_arch", "name": "晴风新年金色拱门", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 6000, "durability_max": 0, "icon": "star", "color": "#F8D466", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "light", "lucky", "nye"]},
+    "furn_new_year_arch": {"id": "furn_new_year_arch", "name": "新年金色拱门", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 6000, "durability_max": 0, "icon": "star", "color": "#F8D466", "place": "floor", "fp": [2, 1], "tags": ["furniture", "seasonal_event", "light", "lucky", "nye"]},
 
     "item_red_envelope": {"id": "item_red_envelope", "name": "新春压岁红封", "category": "consumable", "stack_limit": 10, "buy_price": 0, "sell_price": 388, "durability_max": 0, "icon": "gift", "color": "#D94C44", "tags": ["consumable", "seasonal_event", "spring_festival"]},
     "item_spring_lantern_hand": {"id": "item_spring_lantern_hand", "name": "红金宫灯提灯", "category": "tool", "tool_kind": "lightstick", "prop_id": "spring_lantern_hand", "stack_limit": 1, "buy_price": 0, "sell_price": 250, "durability_max": 0, "icon": "sparkle", "color": "#E05246", "tags": ["tool", "seasonal_event", "light", "spring_festival"]},

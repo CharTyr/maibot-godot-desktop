@@ -14,14 +14,14 @@
   "plants": [
     {
       "id": "apple",
-      "name_zh": "晴风苹果树",
+      "name_zh": "苹果树",
       "category": "tree_fruit",
       "harvest_mode": "multi",
       "growth_days": 5,
       "regrow_days": 3,
       "preferred_season": "autumn",
       "harvest_item_kind": "fruit",
-      "harvest_title_zh": "晴风苹果",
+      "harvest_title_zh": "红苹果",
       "seed_def_id": "seed_apple",
       "base_yield": 3,
       "can_drop_fruit": true,

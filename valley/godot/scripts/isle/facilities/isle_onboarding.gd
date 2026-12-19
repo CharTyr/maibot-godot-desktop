@@ -28,7 +28,7 @@ var player_preset: String = "clover"
 var player_recipe: Dictionary = {}
 var birth_month: int = 5
 var birth_day: int = 1
-var island_name: String = "晴风岛"
+var island_name: String = "MaiValley"
 var hemisphere: String = "north"
 var layout_index: int = 0
 var arrival_date: String = "2026-12-17"
@@ -274,7 +274,7 @@ func complete_naming_ceremony(chosen_name: String, nook_miles: IsleNookMilesScri
 		return {"ok": false, "reason": "wrong_phase"}
 	var clean := chosen_name.strip_edges()
 	if clean.is_empty():
-		clean = "晴风岛"
+		clean = "MaiValley"
 	island_name = clean
 	if nook_miles != null:
 		nook_miles.record_stat("island_named", 1)
@@ -396,7 +396,7 @@ func from_dict(d: Dictionary) -> void:
 			_invalid_saved_birth_date = true
 		birth_month = clampi(bm_i, 1, 12)
 		birth_day = clampi(bd_i, 1, days_in_birth_month(birth_month))
-	island_name = String(d.get("island_name", "晴风岛"))
+	island_name = String(d.get("island_name", "MaiValley"))
 	hemisphere = "south" if String(d.get("hemisphere", "north")) == "south" else "north"
 	layout_index = clampi(int(d.get("layout_index", 0)), 0, 3)
 	arrival_date = String(d.get("arrival_date", "2026-12-17"))

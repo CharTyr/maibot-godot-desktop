@@ -268,7 +268,7 @@ const YARD_DECOR_OPTIONS: Array[Dictionary] = [
 const STYLE_FAMILIES: Array[Dictionary] = [
 	{
 		"id": "cottage",
-		"label": "晴风田园",
+		"label": "山谷田园",
 		"themes": ["timber_cream", "butter_bakery", "sage_clapboard"],
 		"roof_types": ["gable", "gable_wide", "hip_pavilion"],
 		"roof_colors": ["terracotta", "moss_green", "honey_ochre"],

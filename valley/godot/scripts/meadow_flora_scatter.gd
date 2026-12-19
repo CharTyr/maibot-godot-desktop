@@ -5,7 +5,7 @@ class_name MeadowFloraScatter
 const BIOME_PRESETS: Array[Dictionary] = [
 	{
 		"id": "meadow_summer",
-		"label": "晴风夏谷",
+		"label": "MaiValley",
 		"bg": "#588243",
 		"grass_lit": "#92B858",
 		"grass_mid": "#6E9849",

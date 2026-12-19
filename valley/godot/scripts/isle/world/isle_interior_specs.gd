@@ -418,13 +418,13 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 			"links": [],
 		}
 
-	# M5 晴风杂货铺 T2 3D Interior (`shop_t2`, spacious 14.8m x 10.2m x 5.2m)
+	# M5 杂货铺 T2 3D Interior (`shop_t2`, spacious 14.8m x 10.2m x 5.2m)
 	if site_id == "shop_t2":
 		return {
 			"site_id": "shop_t2",
 			"room_id": "main",
 			"style": "house_room",
-			"title_zh": "晴风杂货铺",
+			"title_zh": "杂货铺",
 			"width_m": 14.8,
 			"depth_m": 10.2,
 			"wall_height_m": 5.2,

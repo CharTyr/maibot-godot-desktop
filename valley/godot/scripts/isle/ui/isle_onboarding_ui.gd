@@ -117,7 +117,7 @@ func _build_candidate_minimaps() -> void:
 	_minimap_hemi = chosen_hemisphere
 	for i in range(4):
 		var tm := IsleTileMapScript.new()
-		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "晴风岛", chosen_lake)
+		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "MaiValley", chosen_lake)
 		_candidate_texs.append(IsleMapModalScript.render_tile_map_texture(tm))
 
 
@@ -151,7 +151,7 @@ func open_checkin() -> void:
 	queue_redraw()
 
 
-func open_naming(default_island: String = "晴风岛") -> void:
+func open_naming(default_island: String = "MaiValley") -> void:
 	mode = "naming"
 	chosen_name = default_island
 	_hover_tag = ""
@@ -210,7 +210,7 @@ func _on_next() -> void:
 	if mode == "naming":
 		var clean := _name_edit.text.strip_edges()
 		if clean.is_empty():
-			clean = "晴风岛"
+			clean = "MaiValley"
 		ValleyPocketUiTheme.play_sfx("success", self)
 		# Keep modal open until IsleKernel confirms atomic commit_op success (P1-04)!
 		island_named.emit(clean)
@@ -709,7 +709,7 @@ func _draw() -> void:
 		M.draw_cozy_card(self, stub_box, Color("#FBF9F0"), Color("#D2C7B0"), Color("#E2D9C6"), 4.0)
 
 		var layouts := db.get_island_layouts() if db != null else []
-		var lnm := String((layouts[chosen_layout] as Dictionary).get("name", "晴风岛")) if chosen_layout < layouts.size() else "晴风岛"
+		var lnm := String((layouts[chosen_layout] as Dictionary).get("name", "MaiValley")) if chosen_layout < layouts.size() else "MaiValley"
 		var cur_m := _current_real_month()
 		var sinfo := _season_info_for(cur_m, chosen_hemisphere)
 		var hemi_zh := "南半球" if chosen_hemisphere == "south" else "北半球"

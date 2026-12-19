@@ -1,6 +1,6 @@
 extends RefCounted
 class_name IsleShop
-## ACNH General Store T1/T2 (晴风杂货铺 · 栗子 & 松果).
+## ACNH General Store T1/T2 (杂货铺 · 栗子 & 松果).
 ## Features:
 ##   - Construction supply drive (30 wood / 30 softwood / 30 hardwood / 30 iron nuggets from pockets) -> T1 building!
 ##   - Atomic site search (rejects player cell & plaza entrance blockage; rolls back cleanly if no site!)

@@ -425,7 +425,7 @@ func _test_v1_compat_backup_epoch_and_atomic_rollback() -> void:
 	_check(sess1.load_error.is_empty(), "legacy v1 save opens cleanly with zero load_error")
 	# G1-5: open_slot ALWAYS increments world_epoch (1 -> 2) and persists immediately on disk!
 	_check(sess1.world_epoch == 2 and not sess1.recovered, "open_slot increments world_epoch on normal load (1 -> 2)")
-	_check(sess1.island_name == "晴风小岛", "legacy v1 save defaults island_name to 晴风小岛")
+	_check(sess1.island_name == "MaiValley", "legacy v1 save defaults island_name to MaiValley")
 	_check(String(sess1.settings.get("hemisphere", "")) == "north" and not bool(sess1.settings.get("onboarded", true)), "legacy v1 save populates default settings")
 	# Re-opening immediately without any other save increments world_epoch again (2 -> 3) because epoch bump was persisted!
 	var sess1b = WorldSession.new()

@@ -41,7 +41,7 @@ enum PathKind {
 }
 
 var layout_id: int = 0
-var island_name: String = "晴风岛"
+var island_name: String = "MaiValley"
 var hemisphere: String = "north" # "north" | "south"
 var native_fruit: String = "apple" # apple | orange | peach | pear | cherry
 var native_flower: String = "cosmos"
@@ -542,7 +542,7 @@ func import_state(d: Dictionary) -> void:
 		_import_errors.append("empty_tile_map_state")
 		return
 	layout_id = int(d.get("layout_id", 0))
-	island_name = String(d.get("island_name", "晴风岛"))
+	island_name = String(d.get("island_name", "MaiValley"))
 	hemisphere = String(d.get("hemisphere", "north"))
 	native_fruit = String(d.get("native_fruit", "apple"))
 	native_flower = String(d.get("native_flower", "cosmos"))

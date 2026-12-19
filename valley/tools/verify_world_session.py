@@ -412,7 +412,7 @@ def check_book_items(project: Path, user_dir: Path):
         assert c.item_place_on_surface("clover", book_a, "cottage_reading_desk", plane_id="tier_0", local_x=0.25, local_z=0.06, rot_y_rel=10.0)["durable"]
         spawn_b = c.item_spawn_on_surface(
             "cottage_reading_desk",
-            title="晴风植物志",
+            title="山谷植物志",
             owner_id="clover",
             plane_id="tier_0",
             local_x=0.92,

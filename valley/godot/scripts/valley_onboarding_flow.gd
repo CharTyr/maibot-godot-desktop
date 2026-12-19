@@ -391,7 +391,7 @@ func sync_to_state() -> void:
 			_cleanup_tent_ghost()
 			if _whisper_pill != null:
 				_whisper_pill.visible = true
-				_whisper_lbl.text = "轻点苹果树摇落果实，拾取 2 颗晴风苹果 (%d/%d)" % [
+				_whisper_lbl.text = "轻点苹果树摇落果实，拾取 2 颗红苹果 (%d/%d)" % [
 					int(rt.onboarding.gathered_count),
 					int(rt.onboarding.gather_target),
 				]
@@ -778,7 +778,7 @@ func _rebuild_ticket_step() -> void:
 				t_col.add_theme_constant_override("separation", 2)
 				c_hbox.add_child(t_col)
 
-				var n_lbl := UI.make_label(String(card.get("name_zh", "晴风小岛")), UI.COL_LIGHT_TEXT, 12)
+				var n_lbl := UI.make_label(String(card.get("name_zh", "MaiValley")), UI.COL_LIGHT_TEXT, 12)
 				n_lbl.mouse_filter = Control.MOUSE_FILTER_IGNORE
 				t_col.add_child(n_lbl)
 
@@ -1178,7 +1178,7 @@ func _show_naming_card() -> void:
 		vbox.add_child(title)
 
 		_name_edit = LineEdit.new()
-		_name_edit.text = "晴风小岛"
+		_name_edit.text = "MaiValley"
 		_name_edit.max_length = 16
 		var pf: Font = UI.get_pixel_font()
 		if pf != null:
@@ -1197,7 +1197,7 @@ func _show_naming_card() -> void:
 		var ok_btn := UI.PocketKeyButton.new("check", "定下岛名", false, "coral", Vector2(112, 32), false, "定下岛名")
 		ok_btn.size_flags_horizontal = Control.SIZE_SHRINK_CENTER
 		ok_btn.pressed.connect(func() -> void:
-			confirm_island_name(_name_edit.text if _name_edit != null else "晴风小岛")
+			confirm_island_name(_name_edit.text if _name_edit != null else "MaiValley")
 		)
 		vbox.add_child(ok_btn)
 
@@ -1219,5 +1219,5 @@ func confirm_island_name(island_name_str: String) -> Dictionary:
 			hud.call("show_toast", "营地已安顿好，去小摊备齐鱼竿和洒水壶吧")
 		if hud != null and hud.has_method("sync_all_state"):
 			hud.call("sync_all_state")
-		onboarding_completed.emit(String(res.get("island_name", "晴风小岛")))
+		onboarding_completed.emit(String(res.get("island_name", "MaiValley")))
 	return res

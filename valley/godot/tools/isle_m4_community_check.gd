@@ -572,9 +572,9 @@ func _run_all() -> void:
 
 	# P1-03: Distinct pure-Chinese UGC names produce distinct item_ids & ALWAYS deliver to villager inventory!
 	var stool_bp := {"primitives": [{"kind": "chamfer_box", "ramp": "wood_oak", "pos": [0.0, 0.25, 0.0], "size": [0.46, 0.50, 0.46]}]}
-	var ugc_zh1 := k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "晴风圆凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u1", "epoch": 1}})
+	var ugc_zh1 := k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "木质圆凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u1", "epoch": 1}})
 	var ugc_zh2 := k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "星海方凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u2", "epoch": 1}})
-	var ugc_zh_dup := k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "晴风圆凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u3", "epoch": 1}})
+	var ugc_zh_dup := k3.resident_gateway._execute_resident_verb("starter_jock", "create_ugc_item", {"name": "木质圆凳", "place": "floor", "fp": [2, 2], "tags": ["storage_decor"], "blueprint": stool_bp, "__req_ctx": {"request_id": "zh_u3", "epoch": 1}})
 	var jock_inv_sz := ((k3.villagers.roster["starter_jock"] as Dictionary).get("inventory", []) as Array).size()
 	_ok("p1_03_distinct_chinese_ugc_ids_and_delivery_guaranteed", bool(ugc_zh1.get("ok", false)) and bool(ugc_zh2.get("ok", false)) and bool(ugc_zh_dup.get("ok", false)) and String(ugc_zh1["item_id"]) != String(ugc_zh2["item_id"]) and jock_inv_sz >= 3, "inv=%d u1=%s u2=%s" % [jock_inv_sz, str(ugc_zh1.get("item_id")), str(ugc_zh2.get("item_id"))])
 

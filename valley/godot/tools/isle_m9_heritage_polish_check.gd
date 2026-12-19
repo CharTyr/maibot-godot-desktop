@@ -472,7 +472,7 @@ func _test_section_1_live_outfit_hats_designs(kernel: Node) -> void:
 			if px >= 5 and px <= 10 and py >= 5 and py <= 10:
 				idx_c = 2
 			des_px[py * 16 + px] = idx_c
-	kernel._on_design_saved("m9_chest_emblem", "s16", "晴风星徽", des_px)
+	kernel._on_design_saved("m9_chest_emblem", "s16", "山谷星徽", des_px)
 	_assert(not kernel.designs.get_slot_by_id("m9_chest_emblem").is_empty(), "1.17 Saved custom 16x16 pixel design 'm9_chest_emblem'")
 
 	# First bake plain canvas_tee (no worn design) to prove chest emblem pixels truly change tex_front
@@ -1114,7 +1114,7 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 
 	# Phone app routing: journal, shopping, album, settings
 	kernel.ui_root.phone_app_requested.emit("journal")
-	_assert(kernel.ui_root.mailbox_modal.is_open and kernel.ui_root.mailbox_modal._active_tab == 1, "6.2 phone_app_requested('journal') opens mailbox_modal on Tab 1 (晴风晨报)")
+	_assert(kernel.ui_root.mailbox_modal.is_open and kernel.ui_root.mailbox_modal._active_tab == 1, "6.2 phone_app_requested('journal') opens mailbox_modal on Tab 1 (每日晨报)")
 
 	kernel.ui_root.phone_app_requested.emit("shopping")
 	_assert(kernel.ui_root.nook_stop_modal.is_open and kernel.ui_root.nook_stop_modal._tab == "shopping", "6.3 phone_app_requested('shopping') opens nook_stop_modal on 'shopping' tab")
@@ -1130,8 +1130,8 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 	# Clear any pre-existing unclaimed letters first so count is exact
 	var dk_mail: int = kernel.clock.get_current_day_key()
 	kernel.mailbox.letters.clear()
-	kernel.mailbox.deliver_letter("麦叔", "晴风果篮", "送上新鲜蜜桃！", dk_mail, {"item_id": "fruit_peach", "qty": 2})
-	kernel.mailbox.deliver_letter("海岛银行", "存款利息", "请查收今日红利。", dk_mail, {"bells": 1234})
+	kernel.mailbox.deliver_letter("麦叔", "鲜果礼篮", "送上新鲜蜜桃！", dk_mail, {"item_id": "fruit_peach", "qty": 2})
+	kernel.mailbox.deliver_letter("山谷银行", "存款利息", "请查收今日红利。", dk_mail, {"bells": 1234})
 	var peach_before: int = kernel.pockets.count_item("fruit_peach")
 	var bells_before: int = kernel.wallet.pocket_bells
 	_assert(kernel.mailbox.unclaimed_count() == 2, "6.6 Delivered 2 unread parcel letters into mailbox (unclaimed=2)")
@@ -1193,7 +1193,7 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 			ob_ui.step = st
 			var oa: Dictionary = ob_ui.get_layout_audit()
 			_assert(int(oa.get("overflow", -1)) == 0 and int(oa.get("internal_overlaps", -1)) == 0, "6.16 Onboarding step %d audit clean at %s (%s)" % [st, rtag, str(oa)])
-		ob_ui.open_naming("晴风岛")
+		ob_ui.open_naming("MaiValley")
 		var on_a: Dictionary = ob_ui.get_layout_audit()
 		_assert(int(on_a.get("overflow", -1)) == 0 and int(on_a.get("internal_overlaps", -1)) == 0, "6.17 Onboarding naming audit clean at %s (%s)" % [rtag, str(on_a)])
 		ob_ui.close_ui()

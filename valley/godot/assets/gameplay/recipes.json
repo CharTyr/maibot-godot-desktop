@@ -21,7 +21,7 @@
           "kind": "fruit",
           "species_id": "apple",
           "count": 1,
-          "label_zh": "晴风苹果"
+          "label_zh": "红苹果"
         }
       ]
     },
@@ -44,7 +44,7 @@
           "kind": "fruit",
           "species_id": "apple",
           "count": 1,
-          "label_zh": "晴风苹果"
+          "label_zh": "红苹果"
         },
         {
           "category": "pantry",

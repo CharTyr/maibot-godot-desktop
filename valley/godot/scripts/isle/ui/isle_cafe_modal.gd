@@ -134,7 +134,7 @@ func _get_brews() -> Array[Dictionary]:
 	return [
 		{"id": "cafe_blend_tide", "name": "潮音深烘拼配", "dine_price": 200, "takeout_price": 300, "stamina": 1},
 		{"id": "cafe_oat_latte", "name": "海盐燕麦拿铁", "dine_price": 200, "takeout_price": 300, "stamina": 1},
-		{"id": "cafe_citrus_brew", "name": "晴风蜜柑特调", "dine_price": 200, "takeout_price": 300, "stamina": 1},
+		{"id": "cafe_citrus_brew", "name": "蜜柑特调", "dine_price": 200, "takeout_price": 300, "stamina": 1},
 		{"id": "cafe_cane_mocha", "name": "蔗香琥珀摩卡", "dine_price": 200, "takeout_price": 300, "stamina": 1},
 	]
 

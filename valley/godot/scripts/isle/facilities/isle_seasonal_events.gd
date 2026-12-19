@@ -369,7 +369,7 @@ static func evaluate_event_for_local_sec(local_sec: int, hemisphere: String, rol
 		if dk == cny_dk - 1 and h29 >= 17 and h29 <= 24:
 			out["active"] = true
 			out["id"] = "spring_festival"
-			out["name"] = "晴风迎春灯会"
+			out["name"] = "迎春灯会"
 			out["phase"] = "eve"
 			out["host_id"] = "host_fuyuan"
 			out["plaza_booth"] = "spring_pavilion"
@@ -382,7 +382,7 @@ static func evaluate_event_for_local_sec(local_sec: int, hemisphere: String, rol
 		if dk >= cny_dk and dk <= cny_dk + 2 and h29 >= 5 and h29 <= 23:
 			out["active"] = true
 			out["id"] = "spring_festival"
-			out["name"] = "晴风迎春灯会"
+			out["name"] = "迎春灯会"
 			out["phase"] = "new_year_day"
 			out["host_id"] = "host_fuyuan"
 			out["plaza_booth"] = "spring_pavilion"
@@ -649,7 +649,7 @@ func on_day_rollover(
 				mailbox.deliver_letter(
 					"小葵",
 					"樱花祭开幕贺礼：野餐布配方",
-					"晴风岛迎来一年一度的樱花祭啦！已为你同步录入「樱花野餐布套组」DIY 配方，快挥动捕虫网收集飘落的樱花花瓣吧！",
+					"MaiValley迎来一年一度的樱花祭啦！已为你同步录入「樱花野餐布套组」DIY 配方，快挥动捕虫网收集飘落的樱花花瓣吧！",
 					cur_dk
 				)
 	return out
@@ -1577,7 +1577,7 @@ func claim_nye_party_pack(clock: IsleClockScript, pockets: IslePocketsScript, ma
 		return {"ok": false, "reason": "party_pack_already_claimed"}
 	nye_lightstick_max_year = gy
 	var cur_dk := int(ev["day_key"])
-	var d1 := _deliver_reward_item("item_glow_lightstick", 1, "小葵", "跨年荧光应援棒", "一起在晴风广场挥舞荧光棒迎接零点吧！", cur_dk, pockets, mailbox)
+	var d1 := _deliver_reward_item("item_glow_lightstick", 1, "小葵", "跨年荧光应援棒", "一起在中心广场挥舞荧光棒迎接零点吧！", cur_dk, pockets, mailbox)
 	var d2 := _deliver_reward_item("item_sparkling_cider", 1, "麦叔", "跨年气泡苹果饮", "零点钟声敲响时记得与岛上伙伴举杯同庆呀！", cur_dk, pockets, mailbox)
 	return {
 		"ok": true,
@@ -1623,7 +1623,7 @@ func claim_midnight_new_year_toast(
 	var deliv := _deliver_reward_item(
 		"furn_new_year_arch", 1, "麦叔",
 		"%d 新年快乐！" % celeb_y,
-		"祝晴风岛迎来璀璨的 %d 年！送上 1,000 晴风里数与「晴风新年金色拱门」留念！" % celeb_y,
+		"祝MaiValley迎来璀璨的 %d 年！送上 1,000 里程里数与「新年金色拱门」留念！" % celeb_y,
 		int(ev["day_key"]), pockets, mailbox
 	)
 	return {
@@ -1670,7 +1670,7 @@ func claim_spring_red_envelope(
 	var cur_dk := int(ev["day_key"])
 	var lbl := String(ev.get("lunar_label", "%d年" % ly))
 	var d1 := _deliver_reward_item("item_red_envelope", 1, "福圆", "%s新春压岁红封" % lbl, "岁岁平安，大吉大利！送上 1,688 G 与新春压岁红封！", cur_dk, pockets, mailbox)
-	var d2 := _deliver_reward_item("item_spring_lantern_hand", 1, "福圆", "%s红金宫灯提灯" % lbl, "提上红金宫灯，一起在晴风广场赏灯看烟花吧！", cur_dk, pockets, mailbox)
+	var d2 := _deliver_reward_item("item_spring_lantern_hand", 1, "福圆", "%s红金宫灯提灯" % lbl, "提上红金宫灯，一起在中心广场赏灯看烟花吧！", cur_dk, pockets, mailbox)
 	return {
 		"ok": true,
 		"lunar_year": ly,
@@ -1742,7 +1742,7 @@ func greet_spring_villager(
 		_deliver_reward_item(
 			"furn_spring_lion_arch", 1, "福圆",
 			"全岛拜年圆满大礼：新春迎福大牌楼",
-			"你已向岛上每一位伙伴送上新春祝福！敬赠「新春迎福大牌楼」、1,000 晴风里数与「拱手作揖」新表情！",
+			"你已向岛上每一位伙伴送上新春祝福！敬赠「新春迎福大牌楼」、1,000 里程里数与「拱手作揖」新表情！",
 			cur_dk, pockets, mailbox
 		)
 		rewards.append("furn_spring_lion_arch")

@@ -1,6 +1,6 @@
 extends RefCounted
 class_name IsleNookStop
-## ACNH Millennium Nook Stop Terminal (晴风终端机):
+## ACNH Millennium Nook Stop Terminal (服务终端机):
 ##   - 7-Day Login Streak Bonus (50->80->100->150->200->250->300 Miles, rollback-proof & cap-safe!)
 ##   - ABD Deposit / Withdraw / Monthly 0.05% Interest (capped at 9,999 Bells via Mailbox, cap-safe!)
 ##   - Nook Miles Redemption (Pocket 30/40, Pretty Good Tools DIY, NMT, Bell Voucher, Fences/DIYs)
@@ -22,8 +22,8 @@ const MILES_CATALOG: Array[Dictionary] = [
 	{"id": "pocket_30", "name": "口袋整理术（扩至 30 格）", "cost": 5000, "once": true, "kind": "pocket_upgrade", "target_cap": 30},
 	{"id": "pocket_40", "name": "终极口袋收纳（扩至 40 格）", "cost": 8000, "once": true, "kind": "pocket_upgrade", "target_cap": 40, "requires": "pocket_30"},
 	{"id": "pretty_good_tools", "name": "好用工具配方集（全 5 套）", "cost": 3000, "once": true, "kind": "recipe_pack", "recipes": ["diy_rod", "diy_net", "diy_iron_axe", "diy_shovel", "diy_watering_can"]},
-	{"id": "nook_miles_ticket", "name": "晴风旅行券", "cost": 2000, "once": false, "kind": "item", "item_id": "nook_miles_ticket"},
-	{"id": "wetsuit_leaf", "name": "晴风树叶潜水服", "cost": 800, "once": false, "kind": "item", "item_id": "wetsuit_leaf"},
+	{"id": "nook_miles_ticket", "name": "远行券", "cost": 2000, "once": false, "kind": "item", "item_id": "nook_miles_ticket"},
+	{"id": "wetsuit_leaf", "name": "树叶潜水服", "cost": 800, "once": false, "kind": "item", "item_id": "wetsuit_leaf"},
 	{"id": "bell_voucher", "name": "金币兑换券（值 3,000 G）", "cost": 500, "once": false, "kind": "item", "item_id": "bell_voucher"},
 	{"id": "diy_stone_fence", "name": "矮石围栏 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_stone_fence"},
 	{"id": "diy_brick_oven", "name": "红砖烤炉 DIY 配方", "cost": 1000, "once": true, "kind": "recipe", "recipe_id": "diy_brick_oven"},
@@ -276,9 +276,9 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 				var iid := String(pd.get("item_id", ""))
 				var nm := db.get_item_name(iid) if db != null else iid
 				mailbox.deliver_letter(
-					"晴风网购",
+					"日常网购",
 					"您订购的「%s」已送达" % nm,
-					"感谢使用晴风终端机网购！您昨日下单的「%s」已经稳妥装袋寄达信箱，请查收附件。" % nm,
+					"感谢使用服务终端机网购！您昨日下单的「%s」已经稳妥装袋寄达信箱，请查收附件。" % nm,
 					day_key,
 					{"item_id": iid, "qty": 1}
 				)
@@ -297,9 +297,9 @@ func on_day_rollover(db: IsleContentDBScript, wallet: IsleWalletScript, mailbox:
 				summary["interest"] = actual_interest
 				if mailbox != null:
 					mailbox.deliver_letter(
-						"晴风岛银行",
+						"山谷银行",
 						"月度存款利息通知",
-						"感谢您长期信赖晴风岛 ABD 储蓄！本月利息 %s G 已自动存入您的账户。" % IsleWalletScript.format_number(actual_interest),
+						"感谢您长期信赖MaiValley ABD 储蓄！本月利息 %s G 已自动存入您的账户。" % IsleWalletScript.format_number(actual_interest),
 						day_key
 					)
 		last_interest_ym = year_month

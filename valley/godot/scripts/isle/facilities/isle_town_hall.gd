@@ -1,6 +1,6 @@
 extends RefCounted
 class_name IsleTownHall
-## Resident Services Hall (升级版岛屿服务处 · 小葵柜台):
+## Resident Services Hall (升级版居民服务处 · 小葵柜台):
 ##   - Stage 0 (Tent) -> Stage 1 (Resident Services Hall, upgrades at 05:00 once >= 3 villagers & Shop T1)
 ##   - 16-beat Island Tune (0..15 note values)
 ##   - 16x16 Island Flag (256 palette indices 0..15 -> ZERO pure black possible!)
@@ -54,7 +54,7 @@ func reset_fresh(_seed: int = 0) -> void:
 
 static func build_preset_flag(preset_idx: int) -> PackedInt32Array:
 	## 4 Original warm pixel-art 16x16 island emblems (zero pure black!):
-	## 0 = 晴风麦穗 (Breeze Wheat), 1 = 双湾海浪 (Twin Waves), 2 = 红果苹果 (Sunny Apple), 3 = 星月夜空 (Starry Night)
+	## 0 = 金色麦穗 (Breeze Wheat), 1 = 双湾海浪 (Twin Waves), 2 = 红果苹果 (Sunny Apple), 3 = 星月夜空 (Starry Night)
 	var px := PackedInt32Array()
 	px.resize(256)
 	var p := posmod(preset_idx, 4)

@@ -3,7 +3,7 @@ class_name IsleConstruction
 ## Public Works Engine: 5 Walkable 3D Bridges & 4 Walkable 3D Inclines (module "construction").
 ## Opus M4 Invariants:
 ##   - Max 10 bridges + max 10 inclines, 1 active donation project at a time
-##   - Original "晴风木工募捐桩" donation post (ZERO Nintendo names!)
+##   - Original "木工募捐桩" donation post (ZERO Nintendo names!)
 ##   - Bridge direction canonicalized ("east"/"south"), span clamped 2..5, all span cells freshwater,
 ##     both anchor pairs same-height walkable unblocked land!
 ##   - Incline validates exact 2-wide x 2-deep cliff transition connecting lv <-> lv+1 along dir!
@@ -145,7 +145,7 @@ func start_bridge_project(style_id: String, cx: int, cz: int, dir: String, span:
 	var site_pid := "site_%s" % pid
 	var c_dir := String(chk["dir"])
 	var c_span := int(chk["span"])
-	# Reserve FULL bridge construction zone (both bank anchors + span!) with our original 晴风木工募捐桩!
+	# Reserve FULL bridge construction zone (both bank anchors + span!) with our original 木工募捐桩!
 	var anchors: Array = chk["anchors"] as Array
 	var post_c: Vector2i = anchors[0] as Vector2i
 	var site_pids: Array[String] = []

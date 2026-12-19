@@ -16,7 +16,7 @@
       "stat": "island_named",
       "desc": "与伙伴们围坐在篝火旁，为这座海岛定下名字。",
       "tiers": [
-        {"target": 1, "reward": 500, "prefix": "晴风的", "suffix": "岛主"}
+        {"target": 1, "reward": 500, "prefix": "山谷的", "suffix": "岛主"}
       ]
     },
     {
@@ -185,9 +185,9 @@
     },
     {
       "id": "ms_photos",
-      "name": "晴风摄影册",
+      "name": "旅拍相册",
       "stat": "photos_taken",
-      "desc": "用晴风手机记录下海岛每一个温柔瞬间。",
+      "desc": "用双屏掌机记录下家园每一个温柔瞬间。",
       "tiers": [
         {"target": 1, "reward": 300, "prefix": "爱拍照的", "suffix": "记录者"},
         {"target": 10, "reward": 500, "prefix": "定格时光的", "suffix": "摄影师"},

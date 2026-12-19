@@ -378,9 +378,9 @@ static func build_kui_evaluation_report(ev: Dictionary) -> String:
 	if stars < 3 and vil_n < 7:
 		return "想要迈向 3 星海岛并邀请弦音登台，我们还需要邀请更多伙伴移居（当前 %d/7 位常驻居民）！" % vil_n
 	if stars == 4 and vil_n < 8:
-		return "想要迈向 5 星海岛，还需要邀请更多伙伴移居晴风岛（当前 %d/8 位常驻居民）！" % vil_n
+		return "想要迈向 5 星海岛，还需要邀请更多伙伴移居MaiValley（当前 %d/8 位常驻居民）！" % vil_n
 	if stars >= 5:
-		return "太了不起啦！晴风岛已经获得满星 5 星评价，悬崖边将悄然绽放稀有铃兰，金色浇水壶配方也已奉上！"
+		return "太了不起啦！MaiValley已经获得满星 5 星评价，悬崖边将悄然绽放稀有铃兰，金色浇水壶配方也已奉上！"
 
 	var next_s := mini(5, stars + 1)
 	var need_dev := maxi(0, int(DEV_REQ[next_s]) - dev_pts)

@@ -375,7 +375,7 @@ func _capture_polaroid_async() -> void:
 	var hr := int(dt_local.get("hour", 10))
 	var mn := int(dt_local.get("minute", 0))
 	var hm_str := String(clock.call("get_time_hm_string")) if (clock != null and clock.has_method("get_time_hm_string")) else ("%02d:%02d" % [hr, mn])
-	var island_nm := String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "晴风岛"
+	var island_nm := String(onboarding.island_name) if (onboarding != null and not String(onboarding.island_name).is_empty()) else "MaiValley"
 	if img != null and not img.is_empty():
 		# Bake active film tone filter into saved postcard pixels (keeping pure_black_px == 0!)
 		var f_tint: Color = FILTER_PRESETS[_filter_idx]["tint"] as Color

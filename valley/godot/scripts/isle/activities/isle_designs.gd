@@ -27,7 +27,7 @@ func reset_fresh() -> void:
 func ensure_presets() -> void:
 	if not slots.is_empty():
 		return
-	slots.append({"id": "des_preset_0", "kind": "s16", "name": "晴风麦穗", "px": _make_preset_wheat(), "rev": 1})
+	slots.append({"id": "des_preset_0", "kind": "s16", "name": "金色麦穗", "px": _make_preset_wheat(), "rev": 1})
 	slots.append({"id": "des_preset_1", "kind": "s16", "name": "碧海波纹", "px": _make_preset_wave(), "rev": 1})
 	slots.append({"id": "des_preset_2", "kind": "s16", "name": "红果田园", "px": _make_preset_apple(), "rev": 1})
 	slots.append({"id": "des_preset_3", "kind": "s16", "name": "星月夜曲", "px": _make_preset_star_moon(), "rev": 1})
@@ -124,7 +124,7 @@ func save_slot(design_id: String, kind: String, design_name: String, pixels: Pac
 	var hex_s := _px_arr_to_hex(pixels, dim)
 	var clean_name := design_name.strip_edges().left(16)
 	if clean_name.is_empty():
-		clean_name = "晴风自制图案"
+		clean_name = "自制图案"
 	for i in range(slots.size()):
 		if String(slots[i].get("id", "")) == design_id:
 			var old_k := String(slots[i].get("kind", "s16"))

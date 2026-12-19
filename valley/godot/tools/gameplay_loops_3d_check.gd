@@ -310,7 +310,7 @@ func _run() -> void:
 		tea_spot = ws.item_ledger.find_available_surface_spot(loader, "prop_teapot_cups")
 	var tea_cr: Dictionary = ws.item_ledger.create_item({
 		"definition_id": "dish_floral_tea",
-		"title": "晴风花果热茶",
+		"title": "花果热茶",
 		"kind": "tea",
 		"block_id": "prop_teapot_cups",
 		"handheld_prop": "tea_cup",

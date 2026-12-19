@@ -811,7 +811,7 @@ static func _is_ascii_snake_token(s: String) -> bool:
 static func sanitize_room_display_title(raw_title: String) -> String:
 	var t := raw_title.strip_edges()
 	if t.is_empty():
-		return "晴风山谷"
+		return "MaiValley"
 	# Strip trailing internal theme key annotations such as "(oak_warm)" or "（oak_warm）"
 	var open_p := t.rfind("(")
 	if open_p > 0 and t.ends_with(")"):
@@ -877,7 +877,7 @@ func _clean_scene_title(scene_path: String) -> String:
 				var h_d: Dictionary = ValleyWorldTopology.HOMES[segs[0]]
 				return String(h_d.get("title", "山谷小屋"))
 		return sanitize_room_display_title(ft)
-	return "晴风山谷"
+	return "MaiValley"
 
 
 # =============================================================================
@@ -1058,7 +1058,7 @@ func _build_milestones_popover() -> void:
 	)
 	head.add_child(close_b)
 
-	_milestones_ledger_btn = UI.PocketKeyButton.new("book", "打开晴风岛务册共建项目", false, "normal", Vector2(240, 28), false, "晴风岛务册 (0/4)")
+	_milestones_ledger_btn = UI.PocketKeyButton.new("book", "打开家园事务册共建项目", false, "normal", Vector2(240, 28), false, "家园事务册 (0/4)")
 	_milestones_ledger_btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_milestones_ledger_btn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_milestones_ledger_btn.pressed.connect(func() -> void:
@@ -1111,7 +1111,7 @@ func _refresh_milestones_popover() -> void:
 		_milestones_ledger_btn.visible = has_projs
 		if has_projs:
 			var p_done: int = int(rt.island_projects.get_completed_count())
-			_milestones_ledger_btn.display_label = "晴风岛务册 (%d/4)" % p_done
+			_milestones_ledger_btn.display_label = "家园事务册 (%d/4)" % p_done
 			_milestones_ledger_btn.queue_redraw()
 	var rows: Array[Dictionary] = rt.milestones.list_milestones()
 	var used_coral_cta := false
@@ -3808,7 +3808,7 @@ func _build_camera_overlay() -> void:
 	polaroid_veil_rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	photo_frame.add_child(polaroid_veil_rect)
 
-	polaroid_caption_lbl = UI.make_label("晴风山谷 · 10:30", UI.COL_LIGHT_TEXT, 12)
+	polaroid_caption_lbl = UI.make_label("MaiValley · 10:30", UI.COL_LIGHT_TEXT, 12)
 	polaroid_caption_lbl.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	p_vbox.add_child(polaroid_caption_lbl)
 

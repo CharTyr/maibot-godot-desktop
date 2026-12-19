@@ -3,7 +3,7 @@ class_name ValleyMailboxService
 ## Mai Valley · Stage 8 Pillar 1: Morning Mailbox & Island Almanac Service
 ## Registered as gameplay module "mailbox" in world_session.
 ## Constitution:
-##   - Almanac ("晴风晨报") contains strictly real journal facts, offline catchup summaries
+##   - Almanac ("每日晨报") contains strictly real journal facts, offline catchup summaries
 ##     for yesterday (cur_day - 1), deterministic weather/phenomenon forecasts, and daily shop highlight.
 ##   - Offline resident parcels NEVER fabricate prose (body_text strictly empty, title strictly
 ##     sanitized from sender display name + trusted item title, existing_item_id forbidden).
@@ -138,9 +138,9 @@ static func _sanitize_offline_item_label(raw_title: String, kind: String) -> Str
 func compose_morning_almanac(params: Dictionary) -> Dictionary:
 	var day_s: int = maxi(1, int(params.get("day_serial", 1)))
 	var date_lbl: String = String(params.get("date_label", "第%d日" % day_s)).strip_edges()
-	var island_nm: String = String(params.get("island_name", "晴风小岛")).strip_edges()
+	var island_nm: String = String(params.get("island_name", "MaiValley")).strip_edges()
 	if island_nm.is_empty():
-		island_nm = "晴风小岛"
+		island_nm = "MaiValley"
 	var season_s: String = String(params.get("season", "spring")).strip_edges().to_lower()
 	var weather_id: String = String(params.get("weather_id", WeatherModel.WEATHER_CLEAR)).strip_edges().to_lower()
 	var weather_lbl: String = String(params.get("weather_label", WeatherModel.WEATHER_LABELS.get(weather_id, "晴朗"))).strip_edges()

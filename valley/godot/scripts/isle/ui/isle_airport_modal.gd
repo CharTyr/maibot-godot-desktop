@@ -1,6 +1,6 @@
 extends Control
 class_name IsleAirportModal
-## Cozy Rounded Millennium Harbor Seaplane Boarding Modal (晴风航空港 · 海燕机长).
+## Cozy Rounded Millennium Harbor Seaplane Boarding Modal (水上航空港 · 海燕机长).
 ## Dual-res (1320x828: 560x316; 540x360: 492x284), <= 2 Layers, single Coral CTA, zero dev jargon!
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")

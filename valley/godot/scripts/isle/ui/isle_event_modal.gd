@@ -805,7 +805,7 @@ func _event_meta() -> Dictionary:
 	match active_event_id:
 		"cherry_blossom":
 			return {
-				"title": "晴风樱花祭", "icon": "leaf",
+				"title": "樱花祭", "icon": "leaf",
 				"bunting": [Color("#F49BB8"), Color("#FCE4EC"), Color("#8FD6A0"), Color("#F8D466")],
 			}
 		"fishing_tourney":
@@ -852,7 +852,7 @@ func _event_meta() -> Dictionary:
 				"bunting": [Color("#D9473E"), Color("#F8D466"), Color("#F08A5D"), Color("#8FD6A0")],
 			}
 	return {
-		"title": "晴风庆典", "icon": "star",
+		"title": "季节庆典", "icon": "star",
 		"bunting": [Color("#8FD6A0"), Color("#F8D466"), Color("#F08A5D")],
 	}
 

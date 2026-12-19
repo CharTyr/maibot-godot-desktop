@@ -9,7 +9,7 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
 
 const LAYOUT_NAMES := [
-	"双南河口 · 晴风经典岛",
+	"双南河口 · 经典地形",
 	"南东曲水 · 暖湾半岛",
 	"南西双崖 · 叠瀑林岛",
 	"月牙环心 · 星洲海岛",
@@ -22,7 +22,7 @@ const FLOWERS := ["cosmos", "tulip", "rose", "lily", "hyacinth", "pansy", "mum",
 const LAKE_NAMES := ["松岚湖", "双溪湖", "枫林湖", "月湾湖"]
 
 
-static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout_idx: int = 0, hemisphere: String = "north", island_name: String = "晴风岛", lake: bool = false) -> Dictionary:
+static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout_idx: int = 0, hemisphere: String = "north", island_name: String = "MaiValley", lake: bool = false) -> Dictionary:
 	tile_map.clear()
 	var clean_layout: int = posmod(layout_idx, 4)
 	var rng: RandomNumberGenerator = IsleRngScript.stream(world_seed, "island_gen", clean_layout)

@@ -313,7 +313,7 @@ func _draw() -> void:
 	var info_x := cov_r.end.x + (8.0 if _is_compact else 12.0)
 	var info_w := eq_r.position.x - info_x - 8.0
 	var s_num := int(sel_def.get("num", 1))
-	var s_title := String(sel_def.get("title", "晴风晚风"))
+	var s_title := String(sel_def.get("title", "暮色晚风"))
 	var s_genre := String(sel_def.get("genre", "海岛民谣"))
 	if _is_compact:
 		M.draw_text(self, f, Vector2(info_x, by + 17.0), M.fit_text_px("%02d · %s" % [s_num, s_title], info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, info_w, 12, M.COL_INK_DEEP, true)

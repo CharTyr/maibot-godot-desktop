@@ -1,6 +1,6 @@
 extends RefCounted
 class_name ValleyIslandProjects
-## Mai Valley · Stage 8 Pillar 3 (Wave G): 「岛务册」 Multi-Installment Co-Build Island Projects
+## Mai Valley · Stage 8 Pillar 3 (Wave G): 「家园事务册」 Multi-Installment Co-Build Island Projects
 ## Registered as gameplay module "island_projects" in world_session.
 ## Constitution:
 ##   - 4 no-deadline, zero-penalty co-build projects taking Windbell Coins + small island produce.
@@ -247,7 +247,7 @@ func _check_completion(pid: String, st: Dictionary, day_serial: int) -> bool:
 	if int(st.get("coins_paid", 0)) >= int(def["target_coins"]) and int(st.get("produce_paid", 0)) >= int(def["target_produce"]):
 		st["completed"] = true
 		st["completed_day"] = maxi(1, day_serial)
-		add_bulletin_note("island", "晴风岛务", "「%s」已在小岛落成！" % String(def["title_zh"]), "milestone", day_serial)
+		add_bulletin_note("island", "服务处", "「%s」已在小岛落成！" % String(def["title_zh"]), "milestone", day_serial)
 		return true
 	return false
 

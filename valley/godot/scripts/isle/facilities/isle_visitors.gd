@@ -287,7 +287,7 @@ func turn_in_gull_parts(cur_dk: int, hw_dk: int, world_seed: int, pockets: IsleP
 		"due_dk": maxi(cur_dk, hw_dk) + 1,
 		"sender": "鸥鸣船长",
 		"subject": "航海纪念谢礼寄达！",
-		"body": "多亏你帮我找齐通讯器零件，船队已经顺利接上我啦！送上珍藏的航海纪念摆件，愿晴风常伴！",
+		"body": "多亏你帮我找齐通讯器零件，船队已经顺利接上我啦！送上珍藏的航海纪念摆件，愿微风常伴！",
 		"item_id": souv,
 		"qty": 1,
 		"ref": "gull:%s" % active_vid,

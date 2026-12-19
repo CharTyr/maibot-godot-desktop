@@ -1,6 +1,6 @@
 extends RefCounted
 class_name IsleHomeEval
-## Sunday 05:00 Home Aesthetics Association (晴风美家评鉴会) Scoring & Progressive 7-Trophy Engine.
+## Sunday 05:00 Home Aesthetics Association (美家评鉴会) Scoring & Progressive 7-Trophy Engine.
 ## Pure integer math across all unlocked house rooms:
 ## - Exact 0.5m x2/z2 4-subcell East-Red / West-Yellow / South-Green Feng Shui (+500/wall, max +1500/room;
 ##   basement STRICTLY excluded from Feng Shui!).
@@ -126,7 +126,7 @@ func evaluate_home(home: IsleHomeScript, db: IsleContentDBScript, _season_id: St
 			"harmony_bonus_total": 0,
 			"lucky_pts": 0,
 			"penalty_pts": 0,
-			"tip": "将露营帐篷升级为正式小屋后，即可参与每周日 05:00 晴风美家评鉴！",
+			"tip": "将露营帐篷升级为正式小屋后，即可参与每周日 05:00 美家评鉴！",
 		}
 		last_report = empty_rep
 		return empty_rep
@@ -425,7 +425,7 @@ func settle_sunday_if_due(
 		att = {"item_id": prize_id, "qty": 1}
 		prize_line = "随信附上「%s」，请收下这份美家荣誉！" % db.get_item_name(prize_id)
 
-	var body := "本周晴风美家评鉴会得分：%d 分（%s 级评价，风水 +%d 分，四件套 +%d 分）。%s%s" % [
+	var body := "本周美家评鉴会得分：%d 分（%s 级评价，风水 +%d 分，四件套 +%d 分）。%s%s" % [
 		score,
 		rank,
 		int(rep.get("feng_shui_total", 0)),
@@ -433,7 +433,7 @@ func settle_sunday_if_due(
 		String(rep.get("tip", "")),
 		" " + prize_line,
 	]
-	mailbox.deliver_letter("晴风美家评鉴会", "本周家装评鉴报告 · %s 级" % rank, body, cur_dk, att)
+	mailbox.deliver_letter("美家评鉴会", "本周家装评鉴报告 · %s 级" % rank, body, cur_dk, att)
 	return {
 		"ok": true,
 		"settled": true,

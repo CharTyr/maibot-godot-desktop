@@ -21,7 +21,7 @@ const LAYOUT_ORDER: Array[String] = [
 const LAYOUT_META: Dictionary = {
 	"meadow_pond": {
 		"id": "meadow_pond",
-		"name_zh": "晴风溪池",
+		"name_zh": "溪谷水池",
 		"tagline_zh": "西侧柔波溪池，南岸宽阔草坪",
 	},
 	"east_cove": {

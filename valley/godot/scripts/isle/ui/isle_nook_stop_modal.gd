@@ -1,6 +1,6 @@
 extends Control
 class_name IsleNookStopModal
-## MaiValley Rounded Millennium × Design-Taste-Frontend Nook Stop Terminal UI (晴风终端机).
+## MaiValley Rounded Millennium × Design-Taste-Frontend Nook Stop Terminal UI (服务终端机).
 ## - Max 2 container layers (Chassis > LCD > 1px hairlines & flat KPI stat tiles)
 ## - Tab 1 ABD: Single-line streak w/ inline 7 LEDs + 3-col bold 20px KPI tiles (Pocket / ABD / Loan)
 ##              + 4 icon deposit/withdraw keys + hairline + loan progress & single Coral [结清余款] CTA (zero duplicate!)
@@ -406,7 +406,7 @@ func _draw() -> void:
 	# Header: Rainbow mark + clean title + Miles pill + pure [close] icon!
 	var hdr_fsz := 12 if _is_compact else 16
 	M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (_close_rect.size.y - 14.0) * 0.5)), 10.0)
-	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), "晴风终端", HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(px + pad + 30.0, M.text_baseline_y(py + pad, _close_rect.size.y, hdr_fsz)), "服务终端", HORIZONTAL_ALIGNMENT_LEFT, -1, hdr_fsz, M.COL_INK_DEEP, true)
 	var m_str := "%s 里" % IsleWalletScript.format_number(wallet.miles)
 	var mp_w := clampf(M.measure_text_px(m_str, 12) + 42.0, 80.0, 136.0)
 	M.draw_badge_pill(self, Rect2(_close_rect.position.x - mp_w - 8.0, py + pad + 1.0, mp_w, _close_rect.size.y - 2.0), "nook_stamp", m_str, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)

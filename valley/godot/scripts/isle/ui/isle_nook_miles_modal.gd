@@ -200,7 +200,7 @@ func _draw() -> void:
 	var m_pill := Rect2(roundf(right_anchor - mw - 38.0), roundf(_panel_rect.position.y + (5.0 if _is_compact else 10.0)), mw + 30.0, 26.0 if _is_compact else 30.0)
 
 	# Standard Millennium header w/ 4-stripe rainbow emblem, vents & engraved groove
-	M.draw_module_header(self, _panel_rect, "晴风里程+", f, _is_compact, m_pill.position.x, true, true)
+	M.draw_module_header(self, _panel_rect, "里程+", f, _is_compact, m_pill.position.x, true, true)
 
 	# Dark Oscilloscope Miles Balance Readout
 	M.draw_lcd_screen(self, m_pill, true, false)

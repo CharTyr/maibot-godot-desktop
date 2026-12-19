@@ -3,7 +3,7 @@
   "songs": [
     {
       "id": "song_01",
-      "title": "晴风晚风",
+      "title": "暮色晚风",
       "genre": "海岛民谣",
       "mood": "breezy",
       "bpm": 88,
@@ -168,7 +168,7 @@
     },
     {
       "id": "song_12",
-      "title": "晴风岛歌",
+      "title": "山谷之歌",
       "genre": "广场合奏曲",
       "mood": "adventure",
       "bpm": 100,
@@ -194,7 +194,7 @@
       "fp": [2, 2],
       "tags": ["flower", "lucky", "lily_of_valley", "plant"]
     },
-    {"id": "music_song_01", "name": "黑胶·晴风晚风", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_01", "name": "黑胶·暮色晚风", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
     {"id": "music_song_02", "name": "黑胶·麦穗华尔兹", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
     {"id": "music_song_03", "name": "黑胶·篝火波萨", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
     {"id": "music_song_04", "name": "黑胶·星夜指弹", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
@@ -205,7 +205,7 @@
     {"id": "music_song_09", "name": "黑胶·铃兰山崖", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
     {"id": "music_song_10", "name": "黑胶·暖灯茶叙", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
     {"id": "music_song_11", "name": "黑胶·雨窗留声", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
-    {"id": "music_song_12", "name": "黑胶·晴风岛歌", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
+    {"id": "music_song_12", "name": "黑胶·山谷之歌", "category": "furniture", "stack_limit": 1, "buy_price": 3200, "sell_price": 800, "place": "surface", "fp": [2, 2], "tags": ["furniture", "music_record", "wall_mountable"]},
     {"id": "hha_pennant", "name": "美家纪念三角旗", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 500, "place": "wall", "fp": [2, 1], "tags": ["furniture", "hha_trophy", "lucky"]},
     {"id": "hha_plaque_bronze", "name": "美家青铜盾牌挂匾", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 800, "place": "wall", "fp": [2, 1], "tags": ["furniture", "hha_trophy", "lucky"]},
     {"id": "hha_plaque_silver", "name": "美家白银盾牌挂匾", "category": "furniture", "stack_limit": 1, "buy_price": 0, "sell_price": 1200, "place": "wall", "fp": [2, 1], "tags": ["furniture", "hha_trophy", "lucky"]},

@@ -253,7 +253,7 @@ func _run() -> void:
 	# -------------------------------------------------------------------------
 	var spawn_b := _rpc(g, "item.spawn_on_surface", {
 		"kind": "book",
-		"title": "晴风植物志",
+		"title": "山谷植物志",
 		"block_id": "prop_book_stack",
 		"variant": "default",
 		"owner_scope": "private",

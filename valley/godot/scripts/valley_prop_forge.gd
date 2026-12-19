@@ -870,7 +870,7 @@ static func build_handheld_prop_node(
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.055, 0.055, 0.165), Vector3(0.13, 0.28, 0.02), "iron_dark", 0.01)
 
 		"apple_fruit", "fruit", "apple", "tomato":
-			# 手持晴风红苹果 / 樱桃番茄
+			# 手持红苹果 / 樱桃番茄
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.24, 0.26), Vector3(0.0, 0.18, 0.0), "fabric_coral" if clean_id == "tomato" else "roof_berry_red", 0.05)
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.06, 0.10, 0.06), Vector3(0.0, 0.32, 0.0), "wood_dark", 0.01)
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.11, 0.06, 0.08), Vector3(0.07, 0.31, 0.02), "foliage_meadow", 0.015, Vector3(0.0, 22.0, -18.0))

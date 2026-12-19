@@ -1,6 +1,6 @@
 extends PanelContainer
 class_name ValleyMailboxModal
-## Mai Valley · Stage 8 Pillar 1: Morning Mailbox & 「晴风晨报」 Modal
+## Mai Valley · Stage 8 Pillar 1: Morning Mailbox & 「每日晨报」 Modal
 ## 2-column warm parchment newspaper & parcel modal:
 ##   - Left column: Today's Morning Almanac (weather, tonight phenomenon & tomorrow rain forecast,
 ##     2-3 real yesterday journal facts, daily shop highlight with 3D baked preview).
@@ -110,7 +110,7 @@ func _init() -> void:
 	_season_icon_rect.texture = UI.get_icon("sakura", Color("#D97E8A"), 24)
 	mh.add_child(_season_icon_rect)
 
-	_title_lbl = UI.make_label("晴风晨报", UI.COL_LIGHT_TEXT, 24)
+	_title_lbl = UI.make_label("每日晨报", UI.COL_LIGHT_TEXT, 24)
 	mh.add_child(_title_lbl)
 
 	_day_lbl = UI.make_label("· 第1日", UI.COL_LIGHT_DIM, 12)
@@ -429,7 +429,7 @@ func refresh(_mark_almanac_seen: bool = false) -> void:
 	if _season_icon_rect != null:
 		_season_icon_rect.custom_minimum_size = Vector2(ic_sz, ic_sz)
 		_season_icon_rect.texture = UI.get_icon(String(s_spec["icon"]), s_spec["color"] as Color, ic_sz)
-	var island_nm: String = String(almanac.get("island_name", "晴风小岛")).strip_edges()
+	var island_nm: String = String(almanac.get("island_name", "MaiValley")).strip_edges()
 	if _title_lbl != null:
 		_title_lbl.text = "%s晨报" % (island_nm.left(4) if island_nm.length() > 4 else island_nm)
 	if _day_lbl != null:

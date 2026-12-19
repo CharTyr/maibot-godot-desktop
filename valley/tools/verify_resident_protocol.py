@@ -506,13 +506,13 @@ func _handle_ctrl(req: Dictionary) -> Dictionary:
 				"actors_names": ["Clover", "Marina"],
 				"item_title": "竹制鱼竿",
 				"scene_path": "res://starter_world/01_starter_island.json",
-				"place_name": "晴风湖畔",
+				"place_name": "山谷湖畔",
 				"solar_hour": 17.8,
 				"day_serial": 2,
 				"photo_path": "user://photos/lake_sunset_01.png",
 				"source": "live",
 				"outcome": "completed",
-				"summary": "在晴风湖畔钓了一下午鱼（破纪录金斑鲤鱼），傍晚和Marina一起看了日落",
+				"summary": "在山谷湖畔钓了一下午鱼（破纪录金斑鲤鱼），傍晚和Marina一起看了日落",
 				"detail": {
 					"activity_start_t": 14.0,
 					"participation": {
@@ -520,8 +520,8 @@ func _handle_ctrl(req: Dictionary) -> Dictionary:
 						"marina": [{"start_t": 17.5, "end_t": 18.0}],
 					},
 					"timeline": [
-						{"t": 14.5, "actor_id": "clover", "kind": "fishing", "summary": "在晴风湖畔钓起了破纪录的金斑鲤鱼"},
-						{"t": 17.6, "actor_id": "marina", "kind": "sunset", "summary": "在晴风湖畔一起看了傍晚日落"},
+						{"t": 14.5, "actor_id": "clover", "kind": "fishing", "summary": "在山谷湖畔钓起了破纪录的金斑鲤鱼"},
+						{"t": 17.6, "actor_id": "marina", "kind": "sunset", "summary": "在山谷湖畔一起看了傍晚日落"},
 					],
 				},
 			})
@@ -846,8 +846,8 @@ def run_suite() -> Tuple[int, int]:
                       "action.resume unpauses queue and supports request_id replay deduplication")
 
                 # chat.send with request_id dedup & unread direction check
-                sent_c = clover_cli.chat_send("很好看！里面画了好多晴风小岛的花草。", request_id="chat-01", epoch=clover_cli.world_epoch)
-                sent_c_rep = clover_cli.chat_send("很好看！里面画了好多晴风小岛的花草。", request_id="chat-01", epoch=clover_cli.world_epoch)
+                sent_c = clover_cli.chat_send("很好看！里面画了好多MaiValley的花草。", request_id="chat-01", epoch=clover_cli.world_epoch)
+                sent_c_rep = clover_cli.chat_send("很好看！里面画了好多MaiValley的花草。", request_id="chat-01", epoch=clover_cli.world_epoch)
                 sent_c_conf = clover_cli.chat_send("另一句不同的话", request_id="chat-01", epoch=clover_cli.world_epoch)
                 check(sent_c.get("ok") is True and sent_c.get("persisted") is True
                       and int(sent_c.get("unread_for_player", 0)) == 1 and int(sent_c.get("unread_for_resident", 0)) == 1

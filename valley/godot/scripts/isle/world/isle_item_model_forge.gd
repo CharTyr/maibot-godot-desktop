@@ -14,6 +14,7 @@ const IsleCritter3DSculptScript = preload("res://scripts/isle/world/isle_critter
 const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.gd")
 const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const IslePlant3DScript = preload("res://scripts/isle/world/isle_plant_3d.gd")
+const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
 
 
 static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = null) -> String:
@@ -397,6 +398,34 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		root.add_child(bn2d)
 		root.set_meta("critter_2d_billboard", true)
 		return root
+
+	# 0.2 True 3D Voxel Tools & Festival Handhelds (matching VoxelActorRig 1:1 voxel grain!)
+	var vox_hpid := resolve_handheld_prop_id(item_id, db)
+	if not vox_hpid.is_empty() and IsleVoxelToolForgeScript.has_voxel_tool(vox_hpid):
+		var paint_r := tool_paint_ramp_for_variant(variant_override)
+		var vtool := IsleVoxelToolForgeScript.build_voxel_tool(vox_hpid, paint_r)
+		if vtool != null:
+			# Lift above y=0 so ground-dropped or shelf-placed tools sit cleanly on surfaces without clipping!
+			var min_y := 0.0
+			for ch_mi in vtool.find_children("*", "MeshInstance3D", true, false):
+				var mi3 := ch_mi as MeshInstance3D
+				if mi3 != null and mi3.mesh != null:
+					var cur_n: Node3D = mi3
+					var xf_m := Transform3D.IDENTITY
+					while cur_n != null and cur_n != vtool:
+						xf_m = cur_n.transform * xf_m
+						cur_n = cur_n.get_parent() as Node3D
+					var a3 := xf_m * mi3.mesh.get_aabb()
+					min_y = minf(min_y, a3.position.y)
+			vtool.position = Vector3(0.0, maxf(0.02, -min_y + 0.02), 0.0)
+			root.add_child(vtool)
+			root.set_meta("voxel_tool_3d", true)
+			root.set_meta("prop_id", vox_hpid)
+			if vtool.has_meta("voxel_tool_mat"):
+				root.set_meta("voxel_tool_mat", vtool.get_meta("voxel_tool_mat"))
+			if vtool.has_meta("emissive_glow"):
+				root.set_meta("emissive_glow", true)
+			return root
 
 	# 0.5 Non-fish creatures (all 30 bugs & all 32 sea creatures) -> Procedural 3D sculpted ArrayMesh models!
 	var cat_s := db.get_item_category(item_id) if db != null else ""
@@ -1037,8 +1066,22 @@ static func build_shop_fixture(kind: String, id: String) -> Node3D:
 		for i in range(5):
 			var x := (i - 2) * 0.52
 			if kind == "tools":
-				_add_box(root, Vector3(x, 1.92, 0.12), Vector3(0.09, 1.66, 0.11), oak)
-				_add_box(root, Vector3(x, 2.53, 0.15), Vector3(0.4, 0.43, 0.17), Color("#94AAB4"))
+				# Display real 3D voxel tools on the wooden shop tool rack (WYSIWYG with held tools!)
+				var rack_pids := ["fishing_rod", "bug_net", "camp_axe_iron", "shovel", "watering_can"]
+				var v_shelf := IsleVoxelToolForgeScript.build_voxel_tool(rack_pids[i], "")
+				if v_shelf != null:
+					var sc := 0.44 if i == 0 else (0.52 if i in [1, 3] else 0.58)
+					v_shelf.scale = Vector3.ONE * sc
+					if i == 0:
+						v_shelf.position = Vector3(x - 0.06, 2.12, 0.14)
+						v_shelf.rotation_degrees = Vector3(-12.0, -72.0, -14.0)
+					elif i == 4:
+						v_shelf.position = Vector3(x, 1.38, 0.16)
+						v_shelf.rotation_degrees = Vector3(0.0, -52.0, 0.0)
+					else:
+						v_shelf.position = Vector3(x, 2.24, 0.16)
+						v_shelf.rotation_degrees = Vector3(-8.0, -34.0, -18.0)
+					root.add_child(v_shelf)
 				continue
 			_add_box(root, Vector3(x, 1.31, 0.13), Vector3(0.43, 0.58, 0.38), cream)
 			_add_box(root, Vector3(x, 1.45, 0.34), Vector3(0.42, 0.17, 0.04), sage if i % 2 else brass)

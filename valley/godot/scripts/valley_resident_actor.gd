@@ -5,6 +5,7 @@ const Limbs = preload("res://scripts/valley_character_limbs.gd")
 const VoxelRigScript = preload("res://scripts/voxel_character/voxel_actor_rig.gd")
 const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const VoxelPaintBook = preload("res://scripts/voxel_character/voxel_paint_book.gd")
+const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
 
 ## Mai Valley v3 (r32 Phase 1) · 二头身角色 1:1 像素微生命状态机、多航点 3D 寻路避让、单轨 UGC 角色规范驱动与手持挂点原语
 ## 核心能力:
@@ -841,7 +842,7 @@ func get_fishing_motion_phase() -> String:
 
 
 func get_fishing_rod_tip_world_pos(fallback_wp: Vector3 = Vector3.ZERO) -> Vector3:
-	if equipped_prop_id == "fishing_rod" and equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+	if equipped_prop_id.begins_with("fishing_rod") and equipped_prop_node != null and is_instance_valid(equipped_prop_node):
 		var tip_n: Node3D = equipped_prop_node.get_node_or_null("RodTipAnchor") as Node3D
 		if tip_n != null and tip_n.is_inside_tree():
 			return tip_n.global_position
@@ -1106,6 +1107,8 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 	set_meta("auto_rain_umbrella", false)
 	set_meta("auto_activity_prop", false)
 	prop_socket.add_child(equipped_prop_node)
+	if voxel_rig != null:
+		_sync_voxel_rig(0.0, true)
 	_sync_attachments_transform(0.0)
 	emit_signal("prop_changed", char_id, equipped_prop_id)
 	return {"ok": true, "char_id": char_id, "equipped_prop": equipped_prop_id}
@@ -1130,6 +1133,8 @@ func unequip_handheld_prop(emit_ev: bool = true) -> void:
 	set_meta("auto_activity_prop", false)
 	if is_instance_valid(prop_socket):
 		prop_socket.transform = Transform3D.IDENTITY
+	if emit_ev and voxel_rig != null:
+		_sync_voxel_rig(0.0, true)
 	if emit_ev and had_prop:
 		emit_signal("prop_changed", char_id, "")
 
@@ -1189,6 +1194,8 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 			var relative := deg_to_rad(seat_facing_deg - cam_yaw_deg)
 			var book_pos := Vector3(0.86 * sin(relative), 0.20, (_sit_leg_adv + 0.08) * cos(relative) + 0.32 * absf(sin(relative)))
 			prop_socket.transform = Transform3D(lap, sprite_mi.position + lap * book_pos)
+		elif equipped_prop_node.has_meta("voxel_tool_3d") and voxel_rig != null:
+			_sync_voxel_tool_attachment(stride_bob)
 		elif equipped_prop_node.has_meta("prop_2d_billboard"):
 			# Always-2D, always-camera-facing pixel-art handheld tool / festival lantern / lightstick!
 			var p2d_walk: bool = (state == State.WALKING) or (state == State.DRIVEN and _driven_moving)
@@ -2333,3 +2340,140 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	})
 	if _voxel_occlusion_enabled:
 		voxel_rig.set_occlusion_overlay(true, _compute_occlusion_floor_y())
+	if equipped_prop_node != null and is_instance_valid(equipped_prop_node) and equipped_prop_node.has_meta("voxel_tool_3d"):
+		_sync_voxel_tool_attachment(0.0)
+
+func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
+	## Lock 3D voxel tools directly into VoxelActorRig's animated 3D fist bone with zero lag,
+	## shear-free orientation, natural wrist posture per tool archetype, and 1:1 shader sync!
+	if prop_socket == null or equipped_prop_node == null or not is_instance_valid(equipped_prop_node) or voxel_rig == null:
+		return
+	# Anatomical Right hand ("右手") sits at character-local -X (arm_x_sign = -1.0); Left hand ("左手") at +X (+1.0).
+	var arm_x_sign: float = -1.0 if prop_hand_side >= 0 else 1.0
+	var hand_xf: Transform3D = voxel_rig.get_hand_grip_transform(prop_hand_side)
+	var spec: Dictionary = IsleVoxelToolForgeScript.get_hand_pose_spec(equipped_prop_id)
+	var mode_s: String = String(spec.get("mode", "hand"))
+	var nudge_v: Vector3 = spec.get("grip_nudge_v", Vector3.ZERO) as Vector3
+	var rot_d: Vector3 = spec.get("rot_deg", Vector3.ZERO) as Vector3
+	var signed_nudge: Vector3 = Vector3(nudge_v.x * arm_x_sign, nudge_v.y, nudge_v.z)
+	var grip_pos: Vector3 = hand_xf.origin + hand_xf.basis * (signed_nudge * IsleVoxelToolForgeScript.V)
+	# Smoothly blend outward-showcase bias (best for front/back views) into forward-projecting profile carry
+	# when facing left/right relative to the camera so near-side tools never point straight into the lens!
+	var rel_cam_yaw: float = wrapf(voxel_rig.rotation.y - deg_to_rad(cam_yaw_deg), -PI, PI)
+	var side_profile_w: float = clampf((absf(sin(rel_cam_yaw)) - 0.35) / 0.55, 0.0, 1.0)
+	var out_bias: float = 1.0 - side_profile_w * 0.88
+
+	prop_socket.scale = Vector3.ONE
+	if mode_s == "rod":
+		var yaw_rad: float = voxel_rig.rotation.y
+		var rod_pitch_rad: float = deg_to_rad(rot_d.x + 16.0 * side_profile_w) + sin(_voxel_stride_phase) * (0.055 if _voxel_moving_now else 0.0) + stride_bob * 0.25
+		var rod_yaw_off_rad: float = deg_to_rad(rot_d.y) * out_bias * arm_x_sign
+		var rod_roll_rad: float = -deg_to_rad(rot_d.z) * out_bias * arm_x_sign
+		var show_idle_lure: bool = true
+
+		if not _fishing_phase.is_empty() and state != State.WALKING:
+			var aim_xz: Vector2 = Vector2(sin(yaw_rad), cos(yaw_rad))
+			if _fishing_water_pos != Vector3.ZERO:
+				var to_w: Vector2 = Vector2(_fishing_water_pos.x - current_anchor_pos.x, _fishing_water_pos.z - current_anchor_pos.z)
+				if to_w.length_squared() > 0.0025:
+					aim_xz = to_w.normalized()
+			yaw_rad = atan2(aim_xz.x, aim_xz.y)
+			rod_yaw_off_rad = 0.0
+			rod_roll_rad = 0.0
+			match _fishing_phase:
+				"casting":
+					var ct: float = clampf(_fishing_phase_t / 0.60, 0.0, 1.0)
+					show_idle_lure = (ct < 0.34)
+					if ct < 0.36:
+						var u: float = ct / 0.36
+						rod_pitch_rad = lerpf(-0.18, -1.06, u * u * (3.0 - 2.0 * u))
+					elif ct < 0.72:
+						var w: float = (ct - 0.36) / 0.36
+						rod_pitch_rad = lerpf(-1.06, 0.42, 1.0 - pow(1.0 - w, 3.0))
+					else:
+						var st_c: float = (ct - 0.72) / 0.28
+						rod_pitch_rad = lerpf(0.42, 0.14, st_c)
+				"waiting":
+					if _fishing_trophy_timer > 0.0:
+						show_idle_lure = true
+						rod_pitch_rad = -0.58
+						rod_yaw_off_rad = 0.36 * arm_x_sign
+					else:
+						show_idle_lure = false
+						rod_pitch_rad = 0.14 + sin(_anim_time * 1.85) * 0.045
+						rod_yaw_off_rad = sin(_anim_time * 1.10) * 0.035
+				"nibbling":
+					show_idle_lure = false
+					var p_age: float = maxf(0.0, 0.38 - _fishing_pulse_timer)
+					var dip: float = (exp(-p_age * 5.2) * absf(sin(p_age * 24.0)) * 0.26) if _fishing_pulse_timer > 0.0 else (0.03 * sin(_fishing_phase_t * 9.0))
+					rod_pitch_rad = 0.16 + dip
+					rod_roll_rad = (sin(p_age * 26.0) * 0.08 * exp(-p_age * 4.5)) if _fishing_pulse_timer > 0.0 else 0.0
+				"biting":
+					show_idle_lure = false
+					rod_pitch_rad = 0.50 + sin(_fishing_phase_t * 38.0) * 0.07
+					rod_yaw_off_rad = sin(_fishing_phase_t * 29.0) * 0.045
+					rod_roll_rad = cos(_fishing_phase_t * 34.0) * 0.06
+				"reeling":
+					show_idle_lure = false
+					var p_cyc: float = fposmod(_fishing_phase_t * 3.2, 1.0)
+					var pull_arc: float = sin(p_cyc * PI)
+					rod_pitch_rad = lerpf(0.42, -0.36, pull_arc) + sin(_fishing_phase_t * 42.0) * 0.035
+					rod_roll_rad = sin(_fishing_phase_t * 22.0) * 0.11
+					rod_yaw_off_rad = sin(_fishing_phase_t * 6.4) * 0.06
+				"landed":
+					show_idle_lure = true
+					rod_pitch_rad = -0.60 + sin(_fishing_phase_t * 10.0) * 0.06
+					rod_yaw_off_rad = 0.38 * arm_x_sign
+				"escaped":
+					show_idle_lure = true
+					rod_pitch_rad = -0.48 * exp(-_fishing_phase_t * 5.2) + sin(_fishing_phase_t * 18.0) * 0.05
+
+		var rod_basis: Basis = (Basis(Vector3.UP, yaw_rad + rod_yaw_off_rad) * Basis(Vector3.RIGHT, rod_pitch_rad) * Basis(Vector3.BACK, rod_roll_rad)).orthonormalized()
+		prop_socket.transform = Transform3D(rod_basis, grip_pos)
+		var idle_lure_n: Node3D = equipped_prop_node.get_node_or_null("IdleLure") as Node3D
+		if idle_lure_n != null:
+			idle_lure_n.visible = show_idle_lure
+			if show_idle_lure:
+				# Keep dangling line & bobber hanging straight vertically under gravity!
+				idle_lure_n.basis = rod_basis.inverse() * Basis(Vector3.UP, yaw_rad)
+	elif mode_s == "hang":
+		var walk_sway: float = sin(_voxel_stride_phase) * (0.09 if _voxel_moving_now else 0.0)
+		var hang_basis: Basis = (
+			Basis(Vector3.UP, voxel_rig.rotation.y + deg_to_rad(rot_d.y) * out_bias * arm_x_sign)
+			* Basis(Vector3.RIGHT, deg_to_rad(rot_d.x) + walk_sway)
+			* Basis(Vector3.BACK, -deg_to_rad(rot_d.z) * out_bias * arm_x_sign)
+		).orthonormalized()
+		prop_socket.transform = Transform3D(hang_basis, grip_pos)
+		var lantern_drop: Node3D = equipped_prop_node.get_node_or_null("LanternDrop") as Node3D
+		if lantern_drop != null:
+			var sway_l: float = sin(_anim_time * 2.8) * 0.06 + walk_sway * 0.6
+			lantern_drop.basis = hang_basis.inverse() * Basis(Vector3.UP, voxel_rig.rotation.y) * Basis(Vector3.RIGHT, sway_l)
+	else:
+		# Classic upright-and-outward Nintendo 3D handheld carry pose locked tightly to the 3D voxel fist:
+		# - Origin stays 100% glued inside the animated fist (hand_xf.origin)
+		# - Front/back leans outward away from head/hair; left/right profile pitches cleanly forward ahead of fist!
+		var walk_swing: float = sin(_voxel_stride_phase) * (0.12 if _voxel_moving_now else 0.0)
+		var greet_boost: float = 0.0
+		if _greet_hop_timer > 0.0 and _greet_hop_dur > 0.001:
+			greet_boost = sin((1.0 - clampf(_greet_hop_timer / _greet_hop_dur, 0.0, 1.0)) * PI) * 0.42
+		var sit_pitch: float = 0.24 if state == State.SITTING else 0.0
+		var prof_pitch: float = deg_to_rad(22.0) * side_profile_w
+		var carry_basis: Basis = (
+			Basis(Vector3.UP, voxel_rig.rotation.y)
+			* Basis(Vector3.BACK, -(deg_to_rad(rot_d.z) * out_bias + greet_boost) * arm_x_sign)
+			* Basis(Vector3.RIGHT, deg_to_rad(rot_d.x) + prof_pitch + sit_pitch + walk_swing)
+			* Basis(Vector3.UP, deg_to_rad(rot_d.y) * out_bias * arm_x_sign)
+		).orthonormalized()
+		prop_socket.transform = Transform3D(carry_basis, grip_pos)
+
+	var rig_orig_ws: Vector3 = voxel_rig.global_position if voxel_rig.is_inside_tree() else (position + voxel_rig.position)
+	IsleVoxelToolForgeScript.sync_tool_shader(
+		equipped_prop_node,
+		rig_orig_ws,
+		voxel_rig.get_night_ambient_floor(),
+		voxel_rig.is_pixel_perfect_enabled(),
+		voxel_rig.get_swim_waterline_uv(),
+		voxel_rig.get_swim_waterline_world_y(),
+		voxel_rig.get_swim_submerge_mix()
+	)
+

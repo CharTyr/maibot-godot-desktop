@@ -7,6 +7,7 @@ class_name IsleItemThumbBaker
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
 
 signal thumbnails_ready()
 
@@ -52,6 +53,15 @@ func get_thumb(item_id: String, variant: String = "") -> Texture2D:
 		var t2d: ImageTexture = IsleCritterSpriteForgeScript.build_critter_texture(item_id, db, variant)
 		textures[item_id] = t2d
 		return t2d
+	if DisplayServer.get_name() == "headless":
+		var hpid := IsleItemModelForgeScript.resolve_handheld_prop_id(item_id, db)
+		if not hpid.is_empty() and IsleVoxelToolForgeScript.has_voxel_tool(hpid):
+			var paint_r := IsleItemModelForgeScript.tool_paint_ramp_for_variant(variant)
+			var img_h := IsleCritterSpriteForgeScript.render_handheld_tool_image(hpid, paint_r)
+			if img_h != null and not img_h.is_empty():
+				var th := ImageTexture.create_from_image(img_h)
+				textures[item_id if variant.is_empty() else ("%s|%s" % [item_id, variant])] = th
+				return th
 	return null
 
 
@@ -288,10 +298,45 @@ func ensure_baked() -> void:
 
 
 static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
-	## Fishing rods point along +Z in hand for water aiming; turn broadside in the 48x48 thumb studio
-	## so the arched bamboo rod, spinning reel, taut fishing line & coral/cream bobber read unmistakably!
+	## Iconic 3/4 diagonal showcase poses for 3D voxel tools & critters in the 128x128 -> 32x32 studio baker
+	## so every silhouette fills the 32x32 pixel icon boldly and unmistakably!
+	# Studio already applies 0.66 ambient_light_energy on top of voxel_character.gdshader DIFFUSE_LIGHT;
+	# calibrate studio diffuse floor so golden, crimson & sky palettes stay rich and never blow out!
+	if model != null and model.has_meta("voxel_tool_mat"):
+		var vmat := model.get_meta("voxel_tool_mat") as ShaderMaterial
+		if vmat != null:
+			vmat.set_shader_parameter("night_ambient_floor", Color(0.56, 0.55, 0.58, 1.0))
+			vmat.set_shader_parameter("snap_to_pixel_grid", false)
 	if item_id in ["tool_flimsy_rod", "tool_rod", "tool_golden_rod"]:
-		model.rotation_degrees = Vector3(0.0, -76.0, 0.0)
+		model.rotation_degrees = Vector3(6.0, -56.0, -10.0)
+	elif item_id in ["tool_flimsy_net", "tool_net", "tool_golden_net"]:
+		model.rotation_degrees = Vector3(10.0, -24.0, -30.0)
+	elif item_id in ["tool_flimsy_axe", "tool_stone_axe", "tool_iron_axe", "tool_golden_axe"]:
+		model.rotation_degrees = Vector3(6.0, -52.0, -28.0)
+	elif item_id in ["tool_flimsy_shovel", "tool_shovel", "tool_golden_shovel"]:
+		# Face the wide concave shield blade & hollow 3D D-handle squarely toward the +45 deg studio camera!
+		model.rotation_degrees = Vector3(8.0, 44.0, -34.0)
+	elif item_id in ["tool_flimsy_watering_can", "tool_watering_can", "tool_golden_watering_can"]:
+		model.rotation_degrees = Vector3(6.0, -56.0, 0.0)
+	elif item_id in ["tool_slingshot", "tool_golden_slingshot"]:
+		model.rotation_degrees = Vector3(-8.0, 28.0, -22.0)
+	elif item_id == "tool_vault_pole":
+		model.rotation_degrees = Vector3(0.0, -18.0, -38.0)
+	elif item_id == "tool_ladder":
+		# Face the twin cedar rails & 4 open oak rungs cleanly toward the +45 deg studio camera!
+		model.rotation_degrees = Vector3(4.0, 38.0, -28.0)
+	elif item_id == "tool_star_wand":
+		model.rotation_degrees = Vector3(6.0, 26.0, -28.0)
+	elif item_id == "item_spring_lantern_hand":
+		model.rotation_degrees = Vector3(4.0, -54.0, 0.0)
+	elif item_id == "item_glow_lightstick":
+		model.rotation_degrees = Vector3(4.0, 16.0, -30.0)
+	elif item_id == "toy_pinwheel":
+		model.rotation_degrees = Vector3(6.0, 26.0, -20.0)
+	elif item_id == "toy_uchiwa_fan":
+		model.rotation_degrees = Vector3(8.0, 28.0, -18.0)
+	elif item_id == "item_magic_gift_sack":
+		model.rotation_degrees = Vector3(4.0, -20.0, 0.0)
 	elif item_id.begins_with("bug_"):
 		if "butterfly" in item_id or "moth" in item_id or "alexandra" in item_id or "kite" in item_id:
 			model.rotation_degrees = Vector3(14.0, 14.0, 0.0)

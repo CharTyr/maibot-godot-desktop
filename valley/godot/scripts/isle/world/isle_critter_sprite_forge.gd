@@ -15,6 +15,7 @@ const FishArt = preload("res://scripts/isle/world/isle_critter_fish_art.gd")
 const BugArt = preload("res://scripts/isle/world/isle_critter_bug_art.gd")
 const SeaArt = preload("res://scripts/isle/world/isle_critter_sea_art.gd")
 const FaunaArt = preload("res://scripts/isle/world/isle_critter_fauna_art.gd")
+const ToolAtlas = preload("res://scripts/isle/world/isle_tool_sprite_atlas.gd")
 const RESIDENT_SPRITE_SHADER_PATH := "res://shaders/resident_sprite3d.gdshader"
 
 const SPRITE_PX: int = 32
@@ -189,14 +190,6 @@ static func is_critter_item(item_id: String, db: IsleContentDBScript) -> bool:
 
 
 const HANDHELD_2D_PROPS: PackedStringArray = [
-	"fishing_rod_flimsy", "fishing_rod", "fishing_rod_golden",
-	"bug_net_flimsy", "bug_net", "bug_net_golden",
-	"camp_axe_flimsy", "camp_axe_stone", "camp_axe_iron", "camp_axe_golden",
-	"shovel_flimsy", "shovel", "shovel_golden",
-	"watering_can_flimsy", "watering_can", "watering_can_golden",
-	"slingshot", "slingshot_golden",
-	"vault_pole", "ladder", "star_wand",
-	"spring_lantern_hand", "glow_lightstick", "pinwheel", "uchiwa_fan", "gift_sack",
 	"caught_fish_gold", "caught_fish_coral", "caught_fish_teal",
 ]
 
@@ -208,22 +201,22 @@ static func is_2d_handheld_prop(prop_id: String) -> bool:
 static func is_2d_character_asset(item_id: String, db: IsleContentDBScript) -> bool:
 	## True for 2D pixel-art character-adjacent assets always facing the camera:
 	##   - Fish (all 32 species + 5 ValleyFishGenerator variants)
-	##   - Handheld tools & festival hand props (rods, nets, axes, shovels, cans, lanterns, lightsticks...)
 	##   - Character clothing, hats, wetsuits & wearable accessories!
+	## Handheld tools & festival hand props are true 3D voxel models (IsleVoxelToolForge) matching VoxelActorRig!
 	## Non-fish creatures (bugs, sea creatures, songbirds) are procedural 3D models via IsleCritterBug3D / IsleCritterSea3D.
 	if item_id.is_empty():
 		return false
 	if item_id.begins_with("bug_") or item_id.begins_with("sea_") or item_id.begins_with("ambient_songbird"):
 		return false
+	if item_id.begins_with("tool_") or item_id in ["item_spring_lantern_hand", "item_glow_lightstick", "toy_pinwheel", "toy_uchiwa_fan", "item_magic_gift_sack"]:
+		return false
 	if item_id.begins_with("fish_"):
 		return true
-	if item_id.begins_with("tool_") or item_id.begins_with("hat_") or item_id.begins_with("wetsuit_"):
-		return true
-	if item_id in ["item_spring_lantern_hand", "item_glow_lightstick", "toy_pinwheel", "toy_uchiwa_fan", "item_magic_gift_sack"]:
+	if item_id.begins_with("hat_") or item_id.begins_with("wetsuit_"):
 		return true
 	if db != null and db.has_item(item_id):
 		var cat := db.get_item_category(item_id)
-		if cat in ["fish", "tool", "clothing"]:
+		if cat in ["fish", "clothing"]:
 			return true
 		var pid := String(db.get_item(item_id).get("prop_id", "")).strip_edges().to_lower()
 		if is_2d_handheld_prop(pid):
@@ -243,139 +236,18 @@ static func _paint_color_for_variant(paint_ramp: String, fallback: Color) -> Col
 
 
 static func render_handheld_tool_image(prop_id: String, paint_ramp: String = "") -> Image:
-	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
-	img.fill(Color(0.0, 0.0, 0.0, 0.0))
 	var pid := prop_id.strip_edges().to_lower()
-	var is_gold := pid.ends_with("_golden")
-	var is_flimsy := pid.ends_with("_flimsy")
-	var wood_c := Color("#DFB553") if is_gold else (Color("#B88E60") if is_flimsy else _paint_color_for_variant(paint_ramp, Color("#8E5E3E")))
-	var wood_hi := _safe_col(wood_c.lightened(0.22))
-	var metal_c := Color("#F4C84E") if is_gold else (Color("#A49E94") if is_flimsy or pid.ends_with("_stone") else Color("#B8C6D4"))
-	var metal_hi := _safe_col(metal_c.lightened(0.24))
-	var acc_c := _paint_color_for_variant(paint_ramp, Color("#E56B58") if not is_gold else Color("#FFF0A6"))
-
-	if pid.begins_with("fishing_rod"):
-		# Arched rod from bottom-left (5,26) up to top-right (24,5) + reel + fishing line + red-white bobber!
-		for t_i in range(22):
-			var u := float(t_i) / 21.0
-			var rx := int(round(lerpf(5.0, 23.0, u)))
-			var ry := int(round(lerpf(26.0, 5.0, pow(u, 0.82))))
-			_fill_rect_px(img, rx, ry, 2 if u < 0.4 else 1, 2 if u < 0.4 else 1, wood_hi if t_i % 3 == 0 else wood_c)
-		# Reel at lower shaft
-		_fill_ellipse(img, 10.5, 22.5, 2.4, 2.4, metal_c, metal_hi, Color("#5E6670"))
-		# Hanging line + iconic red/cream bobber
-		_draw_line_px(img, 23, 6, 25, 17, Color("#DCE6EE"))
-		_fill_rect_px(img, 23, 17, 4, 2, Color("#E85848"))
-		_fill_rect_px(img, 23, 19, 4, 2, Color("#FAF4E6"))
-	elif pid.begins_with("bug_net"):
-		# Diagonal handle + crisp woven cream bug net bag!
-		_draw_line_px(img, 6, 26, 17, 15, wood_c); _draw_line_px(img, 7, 26, 18, 15, wood_hi)
-		_fill_ellipse(img, 21.0, 11.0, 6.4, 6.2, Color("#F6EFE0"), Color("#FFFDF8"), Color("#DDD2BC"))
-		# Net cross-mesh texture inside hoop
-		for gx in [17, 20, 23]:
-			_draw_line_px(img, gx, 7, gx, 15, Color("#CEC2AA"))
-		for gy in [9, 12, 14]:
-			_draw_line_px(img, 16, gy, 25, gy, Color("#CEC2AA"))
-		# Colored rim collar
-		_draw_line_px(img, 15, 13, 19, 17, acc_c); _draw_line_px(img, 16, 12, 20, 16, acc_c)
-	elif pid.begins_with("camp_axe"):
-		# Diagonal handle + unmistakable curved axe blade!
-		_draw_line_px(img, 7, 26, 20, 11, wood_c); _draw_line_px(img, 8, 26, 21, 11, wood_hi)
-		_draw_line_px(img, 9, 26, 22, 11, wood_c)
-		# Axe blade on upper-left/right head
-		_fill_ellipse(img, 18.0, 10.0, 4.8, 3.8, metal_c, metal_hi, Color("#6C7480"))
-		_fill_rect_px(img, 20, 6, 5, 8, metal_c)
-		_draw_line_px(img, 25, 6, 26, 13, metal_hi)
-		_fill_rect_px(img, 17, 12, 4, 2, acc_c)
-	elif pid.begins_with("shovel"):
-		# D-grip top-left -> diagonal shaft -> pointed spade blade bottom-right!
-		_fill_rect_px(img, 6, 6, 5, 2, acc_c); _fill_rect_px(img, 6, 6, 2, 5, acc_c); _fill_rect_px(img, 9, 6, 2, 5, acc_c)
-		_draw_line_px(img, 9, 10, 19, 20, wood_c); _draw_line_px(img, 10, 10, 20, 20, wood_hi)
-		# Pointed metallic spade scoop
-		_fill_ellipse(img, 22.5, 23.0, 4.6, 4.2, metal_c, metal_hi, Color("#6A7482"))
-		_draw_line_px(img, 25, 25, 27, 27, metal_hi)
-	elif pid.begins_with("watering_can"):
-		var body_c := Color("#F4C84E") if is_gold else _paint_color_for_variant(paint_ramp, Color("#68B4D6") if not is_flimsy else Color("#C89B62"))
-		var body_hi := _safe_col(body_c.lightened(0.24))
-		# Curved rear handle
-		_draw_line_px(img, 6, 15, 6, 22, body_c); _draw_line_px(img, 6, 15, 11, 14, body_hi); _draw_line_px(img, 6, 22, 11, 22, body_c)
-		# Canister body
-		_fill_rect_px(img, 10, 14, 11, 11, body_c)
-		_fill_rect_px(img, 11, 14, 9, 3, body_hi)
-		_fill_rect_px(img, 11, 11, 8, 3, _safe_col(body_c.darkened(0.18)))
-		# Long spout + sprinkler rose head!
-		_draw_line_px(img, 20, 21, 27, 13, body_c); _draw_line_px(img, 20, 20, 26, 12, body_hi)
-		_fill_ellipse(img, 27.0, 11.5, 2.5, 2.5, metal_c, metal_hi, body_c)
-	elif pid.begins_with("slingshot"):
-		# Classic Y-fork wooden/golden slingshot + elastic band!
-		_fill_rect_px(img, 14, 17, 4, 10, wood_c); _fill_rect_px(img, 15, 17, 2, 10, wood_hi)
-		_draw_line_px(img, 14, 17, 9, 9, wood_c); _draw_line_px(img, 15, 17, 10, 9, wood_hi)
-		_draw_line_px(img, 17, 17, 22, 9, wood_c); _draw_line_px(img, 16, 17, 21, 9, wood_hi)
-		_draw_line_px(img, 9, 10, 15, 14, acc_c); _draw_line_px(img, 22, 10, 16, 14, acc_c)
-		_fill_rect_px(img, 14, 13, 4, 3, Color("#5E3E2E"))
-	elif pid == "vault_pole":
-		_draw_line_px(img, 6, 26, 25, 5, Color("#8EC474")); _draw_line_px(img, 7, 26, 26, 5, Color("#B4DC94"))
-		for ni in [9, 14, 19, 23]:
-			_fill_rect_px(img, ni, 30 - ni, 3, 2, Color("#6A9A56"))
-	elif pid == "ladder":
-		_draw_line_px(img, 10, 5, 10, 26, wood_c); _draw_line_px(img, 11, 5, 11, 26, wood_hi)
-		_draw_line_px(img, 20, 5, 20, 26, wood_c); _draw_line_px(img, 21, 5, 21, 26, wood_hi)
-		for ry in [8, 13, 18, 23]:
-			_fill_rect_px(img, 11, ry, 10, 2, wood_hi)
-	elif pid == "star_wand":
-		_draw_line_px(img, 7, 25, 19, 13, Color("#B87A46")); _draw_line_px(img, 8, 25, 20, 13, Color("#DFAA66"))
-		_fill_ellipse(img, 21.5, 10.5, 4.5, 4.5, Color("#F8D466"), Color("#FFF8C8"), Color("#E0A838"))
-		_fill_rect_px(img, 20, 4, 3, 13, Color("#F8D466"))
-		_fill_rect_px(img, 15, 9, 13, 3, Color("#F8D466"))
-		_fill_rect_px(img, 20, 9, 3, 3, Color("#FFFDF4"))
-	elif pid == "spring_lantern_hand":
-		# Iconic Chinese Red-Gold Palace Lantern hanging from angled walnut handle w/ glowing warm core & tassel!
-		_draw_line_px(img, 5, 23, 19, 6, Color("#7A4E32")); _draw_line_px(img, 6, 23, 20, 6, Color("#9C6846"))
-		_draw_line_px(img, 19, 7, 19, 10, Color("#F4C84E"))
-		# Gold top cap
-		_fill_rect_px(img, 15, 10, 9, 2, Color("#F8D466"))
-		# Crimson glowing palace lantern body w/ bright warm gold lantern core!
-		_fill_ellipse(img, 19.5, 16.5, 6.2, 5.2, Color("#E5483E"), Color("#FF7456"), Color("#C43630"))
-		_fill_ellipse(img, 19.5, 16.5, 3.0, 3.4, Color("#FFD468"), Color("#FFF6C4"), Color("#FFA448"))
-		# Gold ribs & bottom cap + silk tassel
-		_draw_line_px(img, 16, 12, 16, 21, Color("#F4C84E"))
-		_draw_line_px(img, 23, 12, 23, 21, Color("#F4C84E"))
-		_fill_rect_px(img, 15, 21, 9, 2, Color("#F8D466"))
-		_fill_rect_px(img, 18, 23, 3, 5, Color("#F2C44E"))
-		_put_px(img, 17, 27, Color("#E5483E")); _put_px(img, 21, 27, Color("#E5483E"))
-	elif pid == "glow_lightstick":
-		# Sleek glowing NYE/concert neon baton!
-		_draw_line_px(img, 9, 26, 14, 20, Color("#5A443C")); _draw_line_px(img, 10, 26, 15, 20, Color("#7A5E52"))
-		_fill_rect_px(img, 13, 18, 4, 3, Color("#F8D466"))
-		for li in range(12):
-			var bx := 15 + int(round(float(li) * 0.72))
-			var by := 18 - li
-			_fill_rect_px(img, bx, by, 4, 3, Color("#88E8A8"))
-			_fill_rect_px(img, bx + 1, by, 2, 2, Color("#EEFFE8"))
-		_fill_rect_px(img, 22, 6, 3, 2, Color("#FFFDF6"))
-	elif pid == "pinwheel":
-		_draw_line_px(img, 15, 15, 15, 27, wood_c); _draw_line_px(img, 16, 15, 16, 27, wood_hi)
-		_fill_ellipse(img, 11.0, 10.0, 4.2, 3.2, Color("#E8745E"), Color("#FFA48E"), Color("#C85644"))
-		_fill_ellipse(img, 20.0, 10.0, 3.2, 4.2, Color("#88D49A"), Color("#B4F0C2"), Color("#60AE74"))
-		_fill_ellipse(img, 20.0, 18.0, 4.2, 3.2, Color("#F8D466"), Color("#FFF0A6"), Color("#D8AE42"))
-		_fill_ellipse(img, 11.0, 18.0, 3.2, 4.2, Color("#8AC4E8"), Color("#B6E2FA"), Color("#6098C4"))
-		_fill_rect_px(img, 14, 13, 4, 4, Color("#FAF4E6"))
-	elif pid == "uchiwa_fan":
-		_fill_rect_px(img, 15, 20, 2, 7, wood_c)
-		_fill_ellipse(img, 16.0, 13.0, 8.6, 7.4, Color("#86D298"), Color("#B4ECC0"), Color("#62AC76"))
-		_fill_ellipse(img, 16.0, 13.5, 4.5, 3.8, Color("#FAF4E6"), Color("#FFFFFF"), Color("#E6DEC8"))
-		_fill_rect_px(img, 15, 12, 2, 3, Color("#E8745E"))
-	elif pid == "gift_sack":
-		_fill_ellipse(img, 16.0, 19.0, 8.2, 7.6, Color("#D8524A"), Color("#F0766C"), Color("#B03C36"))
-		_fill_rect_px(img, 11, 11, 10, 3, Color("#F8D466"))
-		_fill_ellipse(img, 16.0, 9.0, 6.2, 3.2, Color("#FAF4E6"), Color("#FFFFFF"), Color("#E4DAC6"))
-	elif pid == "caught_fish_gold":
+	if pid == "caught_fish_gold":
 		return render_fish_image("fish_koi", {"color": "#F2B644", "accent": "#E5563E"}, "gold", {}, 32)
-	elif pid == "caught_fish_coral":
+	if pid == "caught_fish_coral":
 		return render_fish_image("fish_red_snapper", {"color": "#E56B58", "accent": "#FAF0DC"}, "normal", {}, 32)
-	elif pid == "caught_fish_teal":
+	if pid == "caught_fish_teal":
 		return render_fish_image("fish_bluegill", {"color": "#5EA6B6", "accent": "#9ED4DC"}, "normal", {}, 32)
-	return _apply_warm_outline(img)
+	if ToolAtlas.has_tool(pid):
+		return ToolAtlas.render_tool_32(pid, paint_ramp)
+	var img := Image.create(SPRITE_PX, SPRITE_PX, false, Image.FORMAT_RGBA8)
+	img.fill(Color(0.2, 0.2, 0.2, 0.0))
+	return img
 
 
 static func render_wearable_image(item_id: String, idef: Dictionary, variant_override: String = "") -> Image:

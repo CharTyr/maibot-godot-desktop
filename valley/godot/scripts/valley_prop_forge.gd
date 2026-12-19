@@ -8,6 +8,7 @@ class_name ValleyPropForge
 
 const INK_OUTLINE: Color = Color("#422A2D")
 const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_critter_sprite_forge.gd")
+const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
 
 const BUBBLE_STYLES: Dictionary = {
 	"cream":    {"bg": Color("#FAF4E6"), "bevel": Color("#EFE4CE"), "accent": Color("#C99862")},
@@ -633,8 +634,10 @@ static func build_handheld_prop_node(
 	var clean_id: String = prop_id.strip_edges().to_lower()
 	if clean_id.is_empty() or clean_id == "none":
 		return null
-	# Character-adjacent handheld tools, glowing festival props & caught fish trophies render as crisp
-	# always-2D always-camera-facing pixel sprites matching ValleyResidentActor!
+	# All 21 tools & 5 festival handhelds render as true 3D voxel models matching VoxelActorRig!
+	if IsleVoxelToolForgeScript.has_voxel_tool(clean_id):
+		return IsleVoxelToolForgeScript.build_voxel_tool(clean_id, paint_ramp)
+	# Caught fish trophies remain crisp always-2D always-camera-facing pixel sprites!
 	if IsleCritterSpriteForgeScript.is_2d_handheld_prop(clean_id):
 		return IsleCritterSpriteForgeScript.build_2d_handheld_node(clean_id, paint_ramp, hand_side)
 	if catalog == null:

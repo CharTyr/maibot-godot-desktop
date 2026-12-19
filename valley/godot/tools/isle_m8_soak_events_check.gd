@@ -1001,13 +1001,13 @@ func _run() -> void:
 	var h_stick_pid := IsleItemModelForgeScript.resolve_handheld_prop_id("item_glow_lightstick", kernel.db)
 	var h_sack_pid := IsleItemModelForgeScript.resolve_handheld_prop_id("item_magic_gift_sack", kernel.db)
 	var lantern_mod: Node3D = IsleItemModelForgeScript.build_item_model("item_spring_lantern_hand", kernel.db, null)
-	var lantern_is_2d := bool(lantern_mod.get_meta("critter_2d_billboard", false))
+	var lantern_is_3d_voxel := bool(lantern_mod.get_meta("voxel_tool_3d", false)) and not lantern_mod.find_children("*", "MeshInstance3D", true, false).is_empty()
 	var lantern_emissive := bool(lantern_mod.get_meta("emissive_glow", false)) and not lantern_mod.find_children("*", "OmniLight3D", true, false).is_empty()
 	lantern_mod.free()
-	_assert(h_lantern_pid == "spring_lantern_hand" and h_stick_pid == "glow_lightstick" and h_sack_pid == "gift_sack" and lantern_is_2d and lantern_emissive, "P1-2: Spring lantern & NYE lightstick resolve real handheld prop_ids AND lantern is 2D camera-facing with emissive OmniLight3D")
+	_assert(h_lantern_pid == "spring_lantern_hand" and h_stick_pid == "glow_lightstick" and h_sack_pid == "gift_sack" and lantern_is_3d_voxel and lantern_emissive, "P1-2: Spring lantern & NYE lightstick resolve real handheld prop_ids AND lantern is a true 3D voxel model with emissive OmniLight3D")
 
-	# 2D Procedural Character-Asset Forge verification (Fish, handheld tools & wearables -> crisp pixel art, ZERO pure black!)
-	var sample_2d_ids := ["fish_koi", "fish_red_snapper", "fish_great_white_shark", "tool_rod", "tool_net", "tool_shovel", "item_spring_lantern_hand", "item_glow_lightstick", "hat_lion_dance_hood", "hat_nye_silk_top", "wetsuit_stripe"]
+	# 2D Procedural Character-Asset Forge verification (Fish & wearables -> crisp pixel art, ZERO pure black!)
+	var sample_2d_ids := ["fish_koi", "fish_red_snapper", "fish_great_white_shark", "hat_lion_dance_hood", "hat_nye_silk_top", "wetsuit_stripe"]
 	var forge_2d_ok := true
 	for s2id in sample_2d_ids:
 		if not IsleCritterSpriteForgeScript.is_2d_character_asset(s2id, kernel.db):
@@ -1032,7 +1032,30 @@ func _run() -> void:
 		if non_empty < 30 or pure_black > 0:
 			forge_2d_ok = false
 			printerr("  [2D_FORGE_FAIL] %s non_empty=%d pure_black=%d" % [s2id, non_empty, pure_black])
-	_assert(forge_2d_ok, "IsleCritterSpriteForge builds crisp 2D pixel sprites (ZERO pure black) across fish (incl. dynamic giant canvases), handheld tools & wearables")
+	_assert(forge_2d_ok, "IsleCritterSpriteForge builds crisp 2D pixel sprites (ZERO pure black) across fish (incl. dynamic giant canvases) & wearables")
+	# 3D Voxel Tools & Festival Handhelds verification (matching 3D VoxelActorRig grain, ArrayMesh, ZERO BoxMesh!)
+	var sample_voxel_tools := ["tool_flimsy_rod", "tool_rod", "tool_golden_rod", "tool_net", "tool_iron_axe", "tool_shovel", "tool_watering_can", "tool_slingshot", "tool_star_wand", "item_spring_lantern_hand", "item_glow_lightstick"]
+	var voxel_tool_ok := true
+	for vtid in sample_voxel_tools:
+		if IsleCritterSpriteForgeScript.is_2d_character_asset(vtid, kernel.db):
+			voxel_tool_ok = false
+			printerr("  [3D_TOOL_FAIL] wrongly classified 2D: %s" % vtid)
+			continue
+		var tm3 := IsleItemModelForgeScript.build_item_model(vtid, kernel.db, null)
+		var is_vt := bool(tm3.get_meta("voxel_tool_3d", false))
+		var tm_cnt := 0
+		var tm_box := false
+		for ch_t in tm3.find_children("*", "MeshInstance3D", true, false):
+			var mit := ch_t as MeshInstance3D
+			if mit.mesh is BoxMesh:
+				tm_box = true
+			if mit.mesh is ArrayMesh and (mit.mesh as ArrayMesh).get_surface_count() > 0:
+				tm_cnt += 1
+		tm3.free()
+		if not is_vt or tm_cnt == 0 or tm_box:
+			voxel_tool_ok = false
+			printerr("  [3D_TOOL_FAIL] %s is_vt=%s tm_cnt=%d tm_box=%s" % [vtid, str(is_vt), tm_cnt, str(tm_box)])
+	_assert(voxel_tool_ok, "IsleVoxelToolForge builds true 3D voxel ArrayMesh models (ZERO BoxMesh) across tools & festival handhelds")
 	# Non-fish critters (all 30 bugs & 32 sea creatures) -> Procedural 3D sculpted ArrayMesh models (ZERO BoxMesh)!
 	var sample_3d_ids := ["bug_monarch_butterfly", "bug_wasp", "bug_horned_dynastid", "bug_tarantula", "sea_scallop", "sea_octopus", "sea_spider_crab", "sea_chambered_nautilus"]
 	var forge_3d_ok := true

@@ -429,11 +429,12 @@ func get_head_top_m() -> float:
 
 
 func get_hand_local_pos(side_sign: int) -> Vector3:
-	# side_sign >= 0 -> screen-right when facing +Z (character's left hand, +X); < 0 -> right hand (-X).
-	var key := "左手" if side_sign >= 0 else "右手"
+	# Default side_sign >= 0 uses anatomical Right hand ("右手", -X); side_sign < 0 uses Left hand ("左手", +X).
+	var key := "右手" if side_sign >= 0 else "左手"
+	var arm_x := -1.0 if side_sign >= 0 else 1.0
 	var hand_n := joints.get(key) as Node3D
 	if hand_n == null or not is_instance_valid(hand_n):
-		return Vector3(float(side_sign) * 0.48, float(metrics.get("leg_h", 3.2)) * U + 0.35, 0.22)
+		return Vector3(arm_x * 0.48, float(metrics.get("leg_h", 3.2)) * U + 0.35, 0.22)
 	var cur: Node3D = hand_n
 	var xf := Transform3D(Basis.IDENTITY, Vector3(0.0, float(metrics.get("prop_y", -2.29)) * U, 1.15 * U))
 	while cur != null and cur != self:
@@ -444,12 +445,14 @@ func get_hand_local_pos(side_sign: int) -> Vector3:
 
 func get_hand_grip_transform(side_sign: int) -> Transform3D:
 	## Exact 3D palm-grip Transform3D in VoxelActorRig's parent (ValleyResidentActor) space.
+	## - side_sign >= 0 -> anatomical Right hand ("右手", -X); side_sign < 0 -> Left hand ("左手", +X).
 	## - origin sits snugly inside the lower-front voxel fist (including voxel_rig position, yaw & y_comp scale)
 	## - basis is shear-free orthonormal forearm rotation (+X character left, -Y toward fingertips, +Z palm-forward/up)
-	var key := "左手" if side_sign >= 0 else "右手"
+	var key := "右手" if side_sign >= 0 else "左手"
+	var arm_x := -1.0 if side_sign >= 0 else 1.0
 	var hand_n := joints.get(key) as Node3D
 	if hand_n == null or not is_instance_valid(hand_n):
-		var fb_pos := transform * Vector3(float(side_sign) * 0.48, float(metrics.get("leg_h", 3.2)) * U + 0.35, 0.22)
+		var fb_pos := transform * Vector3(arm_x * 0.48, float(metrics.get("leg_h", 3.2)) * U + 0.35, 0.22)
 		return Transform3D(Basis(Vector3.UP, rotation.y), fb_pos)
 	var lh: float = float(metrics.get("lower_arm_h", 2.24))
 	# Forearm spans x in [-0.975, +0.975]U, y in [-lh, 0]U, z in [-0.975, +0.975]U.
@@ -929,7 +932,8 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	root_pelvis.position.y = (bounce - _game_seat_blend * seat_y_drop) * U
 
 	# Determine which arm holds a prop (in character local coords: k=0 is Right arm at -X, k=1 is Left arm at +X).
-	var hold_k := 1 if hand_side >= 0 else 0
+	# Default hand_side >= 0 uses anatomical Right hand (k=0, "右手"); hand_side < 0 uses Left hand (k=1, "左手").
+	var hold_k := 0 if hand_side >= 0 else 1
 	var lift_vals: Array[float] = [0.0, 0.0]
 
 	for k in 2:

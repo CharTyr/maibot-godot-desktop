@@ -438,8 +438,7 @@ func _draw() -> void:
 			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", false, false)
 			var th: Texture2D = thumb_baker.get_thumb(String(sc["id"]), String(sc.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
-				var tsz := floorf(minf(cf.size.x - 4.0, cf.size.y - 4.0))
-				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (cf.size.y - tsz) * 0.5), tsz, tsz), false)
+				M.draw_pixel_thumb(self, th, cf.grow(-2.0))
 			_draw_freshness_dot(cf, sc.get("slot", {}) as Dictionary)
 			if int(sc["qty"]) > 1:
 				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(sc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_INK_DEEP)
@@ -449,8 +448,7 @@ func _draw() -> void:
 			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", false, false)
 			var th: Texture2D = thumb_baker.get_thumb(String(pc["id"]), String(pc.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
-				var tsz := floorf(minf(cf.size.x - 4.0, cf.size.y - 4.0))
-				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (cf.size.y - tsz) * 0.5), tsz, tsz), false)
+				M.draw_pixel_thumb(self, th, cf.grow(-2.0))
 			_draw_freshness_dot(cf, pc.get("slot", {}) as Dictionary)
 			if int(pc["qty"]) > 1:
 				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(pc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_INK_DEEP)
@@ -766,7 +764,7 @@ func _draw_hha_tab(f: Font, br: Rect2) -> void:
 		var ix_t := roundf(tr.position.x + (t_w - isz) * 0.5)
 		var iy_t := tr.position.y + (3.0 if _is_compact else 6.0)
 		if th_tex != null:
-			draw_texture_rect(th_tex, Rect2(ix_t, iy_t, isz, isz), false, Color.WHITE if is_earned else Color(0.85, 0.82, 0.76, 0.72))
+			M.draw_pixel_thumb(self, th_tex, Rect2(tr.position.x + 2.0, iy_t, t_w - 4.0, isz), Color.WHITE if is_earned else Color(0.85, 0.82, 0.76, 0.72))
 		else:
 			var tic := M.get_duotone_icon("trophy", 12 if _is_compact else 24)
 			if tic != null:

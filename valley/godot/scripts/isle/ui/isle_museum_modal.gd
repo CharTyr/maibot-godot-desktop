@@ -279,8 +279,7 @@ func _draw() -> void:
 			var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
 			var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
-				var tsz := floorf(minf(cf.size.x - 6.0, cf.size.y - 16.0))
-				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + 2.0), tsz, tsz), false)
+				M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(14.0, cf.size.y - 16.0)))
 			M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), is_sel)
 			var nm := M.fit_text_px(db.get_item_name(iid), cf.size.x - 6.0, 12)
 			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)

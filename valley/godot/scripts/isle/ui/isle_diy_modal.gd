@@ -489,8 +489,7 @@ func _draw() -> void:
 		var thumb: Texture2D = thumb_baker.get_thumb(out_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		var avail_h := maxf(24.0, cf.size.y - 16.0)
 		if thumb != null:
-			var tsz := floorf(minf(cf.size.x - 6.0, avail_h))
-			draw_texture_rect(thumb, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (avail_h - tsz) * 0.5 + 1.0), tsz, tsz), false)
+			M.draw_pixel_thumb(self, thumb, Rect2(cf.position.x + 2.0, cf.position.y + 1.0, cf.size.x - 4.0, avail_h))
 		M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), can_mk)
 		var short_nm := M.fit_text_px(db.get_item_name(out_id), cf.size.x - 6.0, 12)
 		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM)
@@ -515,8 +514,7 @@ func _draw() -> void:
 	draw_rect(Rect2(rx + 1.0, ry + 1.0, pbox - 2.0, pbox - 2.0), Color("#F3EFE2"), true)
 	var thumb_big: Texture2D = thumb_baker.get_thumb(sout) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 	if thumb_big != null:
-		var tsz := pbox - 8.0
-		draw_texture_rect(thumb_big, Rect2(roundf(rx + 4.0), roundf(ry + 4.0), tsz, tsz), false)
+		M.draw_pixel_thumb(self, thumb_big, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
 	var ix0 := rx + pbox + 12.0
 	var tw_info := rx + rw - ix0
 	M.draw_text(self, f, Vector2(ix0, ry + (15.0 if _is_compact else 20.0)), M.fit_text_px(db.get_item_name(sout), tw_info, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
@@ -548,7 +546,7 @@ func _draw() -> void:
 		var ok_i := have >= need
 		var ith: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		if ith != null:
-			draw_texture_rect(ith, Rect2(rx, iy + roundf((row_h - ic_sz) * 0.5), ic_sz, ic_sz), false)
+			M.draw_pixel_thumb(self, ith, Rect2(rx, iy + roundf((row_h - ic_sz) * 0.5), ic_sz, ic_sz))
 		var ty_r := iy + roundf(row_h * 0.5 + 4.0)
 		M.draw_text(self, f, Vector2(rx + ic_sz + 8.0, ty_r), M.fit_text_px(db.get_item_name(iid), rw - ic_sz - 74.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 		M.draw_text(self, f, Vector2(rx + rw - 64.0, ty_r), "%d / %d" % [have, need], HORIZONTAL_ALIGNMENT_RIGHT, 64.0, 12, M.COL_ACCENT_TEXT if ok_i else M.COL_DANGER)
@@ -601,8 +599,7 @@ func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, 
 		var th: Texture2D = thumb_baker.get_thumb(c_iid, var_s) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		var avail_h := maxf(24.0, cf.size.y - 16.0)
 		if th != null:
-			var tsz := floorf(minf(cf.size.x - 6.0, avail_h))
-			draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (avail_h - tsz) * 0.5 + 1.0), tsz, tsz), false)
+			M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cf.position.y + 1.0, cf.size.x - 4.0, avail_h))
 		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), M.fit_text_px(db.get_item_name(c_iid), cf.size.x - 6.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_INK_DEEP)
 
 	_pag_rects = M.draw_pagination_bar(self, pag_r, _page, maxi(1, int(ceil(float(clist.size()) / float(per_page)))), _is_compact, _kstate)
@@ -621,7 +618,7 @@ func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, 
 	draw_rect(Rect2(rx + 1.0, ry + 1.0, pbox - 2.0, pbox - 2.0), Color("#F3EFE2"), true)
 	var prev_th: Texture2D = thumb_baker.get_thumb(iid, _selected_variant_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 	if prev_th != null:
-		draw_texture_rect(prev_th, Rect2(rx + 4.0, ry + 4.0, pbox - 8.0, pbox - 8.0), false)
+		M.draw_pixel_thumb(self, prev_th, Rect2(rx + 2.0, ry + 2.0, pbox - 4.0, pbox - 4.0))
 	var ix0 := rx + pbox + 12.0
 	var tw_info := rx + rw - ix0
 	M.draw_text(self, f, Vector2(ix0, ry + (15.0 if _is_compact else 20.0)), M.fit_text_px(db.get_item_name(iid), tw_info, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)

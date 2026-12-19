@@ -542,7 +542,7 @@ func _draw() -> void:
 			var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			var tsz := floorf(minf(cf.size.x - 6.0, cf.size.y - 26.0))
 			if th != null and tsz >= 14.0:
-				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + 3.0), tsz, tsz), false)
+				M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(14.0, cf.size.y - 26.0)))
 			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 14.0), M.fit_text_px(db.get_item_name(iid), cf.size.x - 6.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_INK_DEEP)
 			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 2.0), "%d" % int(db.get_item(iid).get("buy_price", 0)), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ACCENT_TEXT)
 		var per_s := (4 if _is_compact else 5) * (2 if _is_compact else 3)

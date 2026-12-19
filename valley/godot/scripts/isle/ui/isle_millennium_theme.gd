@@ -1358,3 +1358,32 @@ static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages
 	var next_h := can_next and kstate != null and kstate.is_hovered("pag_next")
 	draw_icon_keycap(ci, next_r, "chevron_right", "", "normal" if can_next else "locked", next_p, next_h)
 	return {"prev_rect": prev_r, "next_rect": next_r}
+
+
+static func draw_pixel_thumb(ci: CanvasItem, tex: Texture2D, avail_rect: Rect2, modulate: Color = Color.WHITE) -> void:
+	## Draws a 32x32 baked 3D/2D pixel-art icon at strict integer magnification (1x=32, 2x=64, ...)
+	## centered inside avail_rect so 1px pixel-art outlines and fine furniture strokes NEVER break!
+	if ci == null or tex == null or avail_rect.size.x < 4.0 or avail_rect.size.y < 4.0:
+		return
+	var tsz_v: Vector2 = tex.get_size()
+	var base_w := maxf(1.0, tsz_v.x)
+	var base_h := maxf(1.0, tsz_v.y)
+	var avail_w := floorf(avail_rect.size.x)
+	var avail_h := floorf(avail_rect.size.y)
+	var draw_w: float
+	var draw_h: float
+	if avail_w >= base_w and avail_h >= base_h:
+		var mult := maxf(1.0, floorf(minf(avail_w / base_w, avail_h / base_h)))
+		draw_w = base_w * mult
+		draw_h = base_h * mult
+	elif avail_w >= base_w - 2.0 and avail_h >= base_h - 2.0 and base_w >= 24.0:
+		# 32x32 thumbs have a built-in 1px transparent outer margin; allow 1:1 inside 30..31px compact tiles cleanly!
+		draw_w = base_w
+		draw_h = base_h
+	else:
+		var sc := minf(avail_w / base_w, avail_h / base_h)
+		draw_w = maxf(8.0, floorf(base_w * sc))
+		draw_h = maxf(8.0, floorf(base_h * sc))
+	var dx := floorf(avail_rect.position.x + (avail_rect.size.x - draw_w) * 0.5)
+	var dy := floorf(avail_rect.position.y + (avail_rect.size.y - draw_h) * 0.5)
+	ci.draw_texture_rect(tex, Rect2(dx, dy, draw_w, draw_h), false, modulate)

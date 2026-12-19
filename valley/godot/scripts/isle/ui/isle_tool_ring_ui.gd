@@ -193,14 +193,10 @@ func _draw() -> void:
 		var face := M.draw_keycap(self, sr, tone, is_hov, false)
 
 		if not iid.is_empty():
-			var avail_h := maxf(18.0, face.size.y - 4.0)
 			var slot_var := String(pockets.get_slot(pslot).get("variant", ""))
 			var thumb: Texture2D = thumb_baker.get_thumb(iid, slot_var) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if thumb != null:
-				var tsz := floorf(minf(face.size.x - 4.0, avail_h))
-				var tx := roundf(face.position.x + (face.size.x - tsz) * 0.5)
-				var ty := roundf(face.position.y + (face.size.y - tsz) * 0.5)
-				draw_texture_rect(thumb, Rect2(tx, ty, tsz, tsz), false)
+				M.draw_pixel_thumb(self, thumb, face.grow(-2.0))
 			else:
 				var icon_n := String(db.get_item(iid).get("icon", "tool_ring"))
 				var tex := M.get_duotone_icon(icon_n, 24)

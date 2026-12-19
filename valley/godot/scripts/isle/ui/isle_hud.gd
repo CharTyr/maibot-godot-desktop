@@ -713,7 +713,7 @@ func _draw() -> void:
 		var c_var := String(_catch_card.get("variant", ""))
 		var c_th: Texture2D = _thumb_baker_ref.get_thumb(c_iid, c_var) if (_thumb_baker_ref != null and _thumb_baker_ref.has_method("get_thumb")) else null
 		if c_th != null:
-			draw_texture_rect(c_th, Rect2(tx_c + 3.0, ty_c + 3.0, tsz_c - 6.0, tsz_c - 6.0), false)
+			M.draw_pixel_thumb(self, c_th, Rect2(tx_c + 2.0, ty_c + 2.0, tsz_c - 4.0, tsz_c - 4.0))
 		var ix_c := tx_c + tsz_c + 10.0
 		var avail_c := lcd_c.end.x - ix_c - 8.0
 		var title_c := "%s · %.1fcm" % [String(_catch_card.get("name", "")), float(_catch_card.get("cm", 0.0))]

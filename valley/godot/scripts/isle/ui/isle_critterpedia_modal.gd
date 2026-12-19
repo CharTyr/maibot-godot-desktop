@@ -355,21 +355,20 @@ func _draw() -> void:
 		var is_sel := (cid == _selected_id)
 		var ck := "cell_%d" % ci
 		var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
-		var tsz := floorf(minf(cf.size.x - 4.0, cf.size.y - 4.0))
-		var trect := Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (cf.size.y - tsz) * 0.5), tsz, tsz)
+		var trect := cf.grow(-1.0)
 		if caught:
 			var th: Texture2D = thumb_baker.get_thumb(cid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th == null:
 				th = IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
 			if th != null:
-				draw_texture_rect(th, trect, false)
+				M.draw_pixel_thumb(self, th, trect)
 			if donated:
 				draw_rect(Rect2(cf.end.x - 9.0, cf.position.y + 3.0, 6.0, 6.0), M.COL_GOLD, true)
 				draw_rect(Rect2(cf.end.x - 8.0, cf.position.y + 4.0, 4.0, 4.0), M.COL_LINE, false, 1.0)
 		else:
 			var sil_tex := IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
 			if sil_tex != null:
-				draw_texture_rect(sil_tex, trect, false, SILHOUETTE_MODULATE)
+				M.draw_pixel_thumb(self, sil_tex, trect, SILHOUETTE_MODULATE)
 
 	# Unified Millennium Hardware Pagination Bar
 	var cols := 4 if _is_compact else 6
@@ -522,11 +521,11 @@ func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool) -
 		var sil_t := IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
 		if sil_t != null:
 			var pad_s := 5.0 if _is_compact else 8.0
-			draw_texture_rect(sil_t, Rect2(win_r.position + Vector2(pad_s, pad_s), win_r.size - Vector2(pad_s * 2.0, pad_s * 2.0)), false, SILHOUETTE_MODULATE)
+			M.draw_pixel_thumb(self, sil_t, Rect2(win_r.position + Vector2(pad_s, pad_s), win_r.size - Vector2(pad_s * 2.0, pad_s * 2.0)), SILHOUETTE_MODULATE)
 		return
 
 	var pad_i := 5.0 if _is_compact else 8.0
-	var sp_sz := win_r.size.x - pad_i * 2.0
+	var inner_win := Rect2(win_r.position + Vector2(pad_i, pad_i), win_r.size - Vector2(pad_i * 2.0, pad_i * 2.0))
 	if is_aqua:
 		# Subtle aqua water bands + 3 slow rising translucent pixel bubbles!
 		draw_rect(Rect2(win_r.position.x + 3.0, win_r.position.y + 4.0, win_r.size.x - 6.0, 4.0), Color(0.95, 0.99, 1.0, 0.45), true)
@@ -548,11 +547,7 @@ func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool) -
 		if spr == null:
 			spr = IsleCritterSpriteForgeScript.build_critter_texture(cid, db)
 		if spr != null:
-			draw_texture_rect(
-				spr,
-				Rect2(roundf(win_r.position.x + pad_i + swim_x), roundf(win_r.position.y + pad_i + swim_y), sp_sz, sp_sz),
-				false
-			)
+			M.draw_pixel_thumb(self, spr, Rect2(inner_win.position + Vector2(roundf(swim_x), roundf(swim_y)), inner_win.size))
 	else:
 		# Caught 3D Bug specimen thumbnail with lively gentle hover bob!
 		var hover_y := sin(_anim_t * 4.2) * 2.2
@@ -561,8 +556,4 @@ func _draw_living_specimen_window(win_r: Rect2, cid: String, caught_sel: bool) -
 			var flap_frame := int(floor(_anim_t * 4.5)) % 2
 			b_spr = IsleCritterSpriteForgeScript.build_critter_texture(cid, db, "", {}, flap_frame)
 		if b_spr != null:
-			draw_texture_rect(
-				b_spr,
-				Rect2(roundf(win_r.position.x + pad_i), roundf(win_r.position.y + pad_i + hover_y), sp_sz, sp_sz),
-				false
-			)
+			M.draw_pixel_thumb(self, b_spr, Rect2(inner_win.position + Vector2(0.0, roundf(hover_y)), inner_win.size))

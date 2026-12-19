@@ -364,7 +364,7 @@ func _draw() -> void:
 		var stack_h := tsz + (32.0 if _is_compact else 38.0)
 		var cy0 := roundf(cf.position.y + maxf(4.0, (cf.size.y - stack_h) * 0.5))
 		if th != null:
-			draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), cy0, tsz, tsz), false)
+			M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cy0, cf.size.x - 4.0, tsz))
 		var b_nm := M.fit_text_px(String(bd.get("name", bid)), cf.size.x - 8.0, 12)
 		var nm_row_y := cy0 + tsz + (1.0 if _is_compact else 3.0)
 		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(nm_row_y, 16.0, 12)), b_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_INK_DEEP)
@@ -398,7 +398,7 @@ func _draw() -> void:
 	if p_th == null and thumb_baker != null and thumb_baker.has_method("get_thumb"):
 		p_th = thumb_baker.get_thumb("cafe_takeout_coffee" if _mode == "takeout" else "furn_bone_china_cup")
 	if p_th != null:
-		draw_texture_rect(p_th, Rect2(px_box + 5.0, ry + 5.0, pbox - 10.0, pbox - 10.0), false)
+		M.draw_pixel_thumb(self, p_th, Rect2(px_box + 4.0, ry + 4.0, pbox - 8.0, pbox - 8.0))
 	else:
 		var ic_p := M.get_duotone_icon("coffee_to_go" if _mode == "takeout" else "coffee_cup", 24, false)
 		if ic_p != null:

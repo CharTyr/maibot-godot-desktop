@@ -10,9 +10,9 @@ const IsleCritterSpriteForgeScript = preload("res://scripts/isle/world/isle_crit
 
 signal thumbnails_ready()
 
-const RENDER_PX: int = 64
-const TILE_PX: int = 48
-const COLS: int = 12
+const RENDER_PX: int = 128
+const TILE_PX: int = 32
+const COLS: int = 16
 const CELL_SPAN: float = 5.2
 const FIT_HALF: float = 1.44
 const OUTLINE_INK: Color = Color("#422A2D")
@@ -33,7 +33,8 @@ var _bake_queue: Array[Dictionary] = [] # FIFO queue [{id, variant}] drained saf
 func setup(p_db: IsleContentDBScript, p_catalog: ValleyCatalog) -> void:
 	db = p_db
 	catalog = p_catalog
-	_cam_basis = Basis.from_euler(Vector3(deg_to_rad(-30.0), deg_to_rad(32.0), 0.0))
+	# Classic 2:1 pixel-art isometric yaw (45°) so rectangular furniture edges form clean pixel staircases!
+	_cam_basis = Basis.from_euler(Vector3(deg_to_rad(-30.0), deg_to_rad(45.0), 0.0))
 
 
 func get_thumb(item_id: String, variant: String = "") -> Texture2D:
@@ -341,64 +342,145 @@ func _accumulate_aabb(cur: Node, parent_xf: Transform3D, state: Dictionary) -> v
 
 
 static func _finalize_pixel_outline(src: Image) -> Image:
-	## Tight-crops the 3D render silhouette and aspect-fits it into 44x44 centered inside 48x48,
-	## then adds a crisp 1px #422A2D pixel-art outline (zero wasted margin, zero pure black!).
-	var sw := src.get_width()
-	var sh := src.get_height()
+	## 4x SSAA (128x128 -> 32x32) coverage-preserving medoid downsampler + 1px #422A2D pixel-art outline:
+	## - Zero fractional nearest-neighbor line dropping (thin legs/rods/bars stay intact via >=25% coverage!)
+	## - Pure-palette medoid color selection (no muddy RGB averaging!)
+	## - Stray 1px speck cleanup + crisp 4-neighbor 1px outline on final 32x32 canvas (matches 2D critters 1:1!)
+	var img := src
+	if img.get_format() != Image.FORMAT_RGBA8:
+		img = src.duplicate() as Image
+		img.convert(Image.FORMAT_RGBA8)
+	var sw := img.get_width()
+	var sh := img.get_height()
+	var raw: PackedByteArray = img.get_data()
+
 	var min_x := sw
 	var min_y := sh
 	var max_x := -1
 	var max_y := -1
 	for y in range(sh):
+		var row_off := y * sw * 4
 		for x in range(sw):
-			if src.get_pixel(x, y).a >= 0.45:
+			if raw[row_off + x * 4 + 3] >= 115:
 				if x < min_x: min_x = x
 				if x > max_x: max_x = x
 				if y < min_y: min_y = y
 				if y > max_y: max_y = y
 
-	var out := Image.create(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8)
-	out.fill(Color(0.2, 0.2, 0.2, 0.0))
+	var out_bytes := PackedByteArray()
+	out_bytes.resize(TILE_PX * TILE_PX * 4)
+	for bi in range(0, out_bytes.size(), 4):
+		out_bytes[bi] = 51
+		out_bytes[bi + 1] = 51
+		out_bytes[bi + 2] = 51
+		out_bytes[bi + 3] = 0
 	if max_x < min_x or max_y < min_y:
-		return out
+		return Image.create_from_data(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8, out_bytes)
 
 	var crop_w := max_x - min_x + 1
 	var crop_h := max_y - min_y + 1
-	var cropped := src.get_region(Rect2i(min_x, min_y, crop_w, crop_h))
-	var max_inner := TILE_PX - 4 # 44px inside 48px -> 2px clean margin for 1px outline!
-	var sc := float(max_inner) / float(maxi(crop_w, crop_h))
-	var dw := maxi(4, int(roundf(float(crop_w) * sc)))
-	var dh := maxi(4, int(roundf(float(crop_h) * sc)))
-	cropped.resize(dw, dh, Image.INTERPOLATE_NEAREST)
-
+	var max_inner := TILE_PX - 4 # 28px inner silhouette inside 32x32 -> clean 2px margin for 1px outline!
+	var span := maxi(crop_w, crop_h)
+	var dw := clampi(int(roundf(float(crop_w) * float(max_inner) / float(span))), 4, max_inner)
+	var dh := clampi(int(roundf(float(crop_h) * float(max_inner) / float(span))), 4, max_inner)
 	var ox := (TILE_PX - dw) / 2
 	var oy := (TILE_PX - dh) / 2
+
 	var solid := PackedByteArray()
 	solid.resize(TILE_PX * TILE_PX)
 	solid.fill(0)
-	for y in range(dh):
-		for x in range(dw):
-			var c := cropped.get_pixel(x, y)
-			if c.a >= 0.45:
-				var tx := ox + x
-				var ty := oy + y
-				if tx >= 1 and tx < TILE_PX - 1 and ty >= 1 and ty < TILE_PX - 1:
-					solid[ty * TILE_PX + tx] = 1
-					var r := maxf(c.r, 0.16)
-					var g := maxf(c.g, 0.12)
-					var b := maxf(c.b, 0.12)
-					out.set_pixel(tx, ty, Color(r, g, b, 1.0))
+	var occ_r := PackedInt32Array()
+	var occ_g := PackedInt32Array()
+	var occ_b := PackedInt32Array()
 
-	# Crisp 4-neighbor 1px #422A2D pixel-art outline around the tight-fitted 3D silhouette!
+	for dy in range(dh):
+		var sy0 := min_y + int(floor(float(dy) * float(crop_h) / float(dh)))
+		var sy1 := mini(max_y + 1, maxi(sy0 + 1, min_y + int(ceil(float(dy + 1) * float(crop_h) / float(dh)))))
+		var ty := oy + dy
+		if ty < 1 or ty >= TILE_PX - 1:
+			continue
+		for dx in range(dw):
+			var sx0 := min_x + int(floor(float(dx) * float(crop_w) / float(dw)))
+			var sx1 := mini(max_x + 1, maxi(sx0 + 1, min_x + int(ceil(float(dx + 1) * float(crop_w) / float(dw)))))
+			var tx := ox + dx
+			if tx < 1 or tx >= TILE_PX - 1:
+				continue
+			occ_r.clear()
+			occ_g.clear()
+			occ_b.clear()
+			var sum_r := 0
+			var sum_g := 0
+			var sum_b := 0
+			var tot := (sy1 - sy0) * (sx1 - sx0)
+			for sy in range(sy0, sy1):
+				var ro := sy * sw * 4
+				for sx in range(sx0, sx1):
+					var p := ro + sx * 4
+					if raw[p + 3] >= 115:
+						var pr := int(raw[p])
+						var pg := int(raw[p + 1])
+						var pb := int(raw[p + 2])
+						occ_r.append(pr)
+						occ_g.append(pg)
+						occ_b.append(pb)
+						sum_r += pr
+						sum_g += pg
+						sum_b += pb
+			var occ := occ_r.size()
+			# Coverage >= 25% preserves thin legs, chair rungs, fishing rods & lantern posts!
+			if occ > 0 and occ * 4 >= tot:
+				var mr := float(sum_r) / float(occ)
+				var mg := float(sum_g) / float(occ)
+				var mb := float(sum_b) / float(occ)
+				var best_i := 0
+				var best_d := 1e18
+				for k in range(occ):
+					var dr := float(occ_r[k]) - mr
+					var dg := float(occ_g[k]) - mg
+					var db_v := float(occ_b[k]) - mb
+					var d2 := dr * dr + dg * dg + db_v * db_v
+					if d2 < best_d:
+						best_d = d2
+						best_i = k
+				var pidx := ty * TILE_PX + tx
+				solid[pidx] = 1
+				var bo := pidx * 4
+				out_bytes[bo] = maxi(occ_r[best_i], 41)
+				out_bytes[bo + 1] = maxi(occ_g[best_i], 31)
+				out_bytes[bo + 2] = maxi(occ_b[best_i], 31)
+				out_bytes[bo + 3] = 255
+
+	# Remove isolated 1px floating specks (0 orthogonal neighbors & <=1 diagonal neighbor)
+	for y in range(1, TILE_PX - 1):
+		for x in range(1, TILE_PX - 1):
+			var pidx := y * TILE_PX + x
+			if solid[pidx] == 0:
+				continue
+			var n4 := int(solid[pidx - 1]) + int(solid[pidx + 1]) + int(solid[pidx - TILE_PX]) + int(solid[pidx + TILE_PX])
+			if n4 == 0:
+				var nd := int(solid[pidx - TILE_PX - 1]) + int(solid[pidx - TILE_PX + 1]) + int(solid[pidx + TILE_PX - 1]) + int(solid[pidx + TILE_PX + 1])
+				if nd <= 1:
+					solid[pidx] = 0
+					out_bytes[pidx * 4 + 3] = 0
+
+	# Crisp 4-neighbor 1px #422A2D pixel-art outline around the tight-fitted 32x32 silhouette!
+	var ink_r := int(roundf(OUTLINE_INK.r * 255.0))
+	var ink_g := int(roundf(OUTLINE_INK.g * 255.0))
+	var ink_b := int(roundf(OUTLINE_INK.b * 255.0))
 	for y in range(TILE_PX):
 		for x in range(TILE_PX):
-			if solid[y * TILE_PX + x] == 1:
+			var pidx := y * TILE_PX + x
+			if solid[pidx] == 1:
 				continue
 			var adj := false
-			if x > 0 and solid[y * TILE_PX + x - 1] == 1: adj = true
-			elif x < TILE_PX - 1 and solid[y * TILE_PX + x + 1] == 1: adj = true
-			elif y > 0 and solid[(y - 1) * TILE_PX + x] == 1: adj = true
-			elif y < TILE_PX - 1 and solid[(y + 1) * TILE_PX + x] == 1: adj = true
+			if x > 0 and solid[pidx - 1] == 1: adj = true
+			elif x < TILE_PX - 1 and solid[pidx + 1] == 1: adj = true
+			elif y > 0 and solid[pidx - TILE_PX] == 1: adj = true
+			elif y < TILE_PX - 1 and solid[pidx + TILE_PX] == 1: adj = true
 			if adj:
-				out.set_pixel(x, y, OUTLINE_INK)
-	return out
+				var bo := pidx * 4
+				out_bytes[bo] = ink_r
+				out_bytes[bo + 1] = ink_g
+				out_bytes[bo + 2] = ink_b
+				out_bytes[bo + 3] = 255
+	return Image.create_from_data(TILE_PX, TILE_PX, false, Image.FORMAT_RGBA8, out_bytes)

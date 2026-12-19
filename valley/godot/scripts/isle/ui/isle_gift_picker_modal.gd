@@ -220,10 +220,8 @@ func _draw() -> void:
 			var iid := String(st.get("id", ""))
 			var var_s := String(st.get("variant", ""))
 			var tex: Texture2D = thumb_baker.call("get_thumb", iid, var_s) as Texture2D if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
-			var tsz := 28.0 if _is_compact else 34.0
-			var tr := Rect2(roundf(face.position.x + (face.size.x - tsz) * 0.5), roundf(face.position.y + (face.size.y - tsz) * 0.5), tsz, tsz)
 			if tex != null:
-				draw_texture_rect(tex, tr, false, Color(1, 1, 1, 1.0 if giftable else 0.40))
+				M.draw_pixel_thumb(self, tex, face.grow(-1.0), Color(1, 1, 1, 1.0 if giftable else 0.40))
 			else:
 				var ic := M.get_duotone_icon(String(db.get_item(iid).get("icon", "leaf_item")) if db != null else "leaf_item", 12, not giftable)
 				if ic != null:

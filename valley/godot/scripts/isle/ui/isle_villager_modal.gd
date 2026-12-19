@@ -349,7 +349,7 @@ func _draw() -> void:
 			var iid := String(show_ids[si])
 			var tex: Texture2D = thumb_baker.call("get_thumb", iid, "") as Texture2D if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if tex != null:
-				draw_texture_rect(tex, Rect2(sr.position + Vector2(3.0, 3.0), sr.size - Vector2(6.0, 6.0)), false)
+				M.draw_pixel_thumb(self, tex, sr.grow(-2.0))
 			else:
 				var ic2 := M.get_duotone_icon("sofa", 12 if _is_compact else 24)
 				if ic2 != null:

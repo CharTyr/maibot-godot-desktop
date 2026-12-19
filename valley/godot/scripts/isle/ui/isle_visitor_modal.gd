@@ -356,8 +356,7 @@ func _draw() -> void:
 				var cf := M.draw_keycap(self, cr, "mint" if sel else "neutral", false, false)
 				var th: Texture2D = thumb_baker.get_thumb(String(d["id"])) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 				if th != null:
-					var tsz := 32.0 if _is_compact else 44.0
-					draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), cf.position.y + 4.0, tsz, tsz), false)
+					M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cf.position.y + 3.0, cf.size.x - 4.0, maxf(16.0, cf.size.y - 20.0)))
 				M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 6.0), "%d" % int(d["price"]), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ACCENT_TEXT)
 			cta_icon = "coin"
 			cta_lbl = "卖出 +%s" % IsleWalletScript.format_number(tot_p) if tot_p > 0 else "卖出"
@@ -416,7 +415,7 @@ func _draw() -> void:
 			if lit:
 				var th_g: Texture2D = thumb_baker.get_thumb("communicator_part") if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 				if th_g != null:
-					draw_texture_rect(th_g, Rect2(sf.position.x + 8.0, sf.position.y + 8.0, sf.size.x - 16.0, sf.size.y - 16.0), false)
+					M.draw_pixel_thumb(self, th_g, sf.grow(-4.0))
 			else:
 				M.draw_text(self, f, Vector2(sf.position.x, sf.position.y + sf.size.y * 0.62), "?", HORIZONTAL_ALIGNMENT_CENTER, sf.size.x, 12, M.COL_VENT)
 		M.draw_text(self, f, Vector2(_body_rect.position.x + 12.0, sy0 + s_sz + 22.0), "通讯零件 %d / 5" % have_n, HORIZONTAL_ALIGNMENT_CENTER, _body_rect.size.x - 24.0, 12, M.COL_SCREEN_DIM)

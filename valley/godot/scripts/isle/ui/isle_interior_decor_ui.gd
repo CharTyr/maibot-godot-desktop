@@ -1189,8 +1189,7 @@ func _draw() -> void:
 			var cf := M.draw_slot_keytile(self, r, is_sel, false, false, true)
 			var th: Texture2D = thumb_baker.get_thumb(iid, var_s) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
-				var tsz := floorf(minf(cf.size.x - 6.0, cf.size.y - 6.0))
-				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + (cf.size.y - tsz) * 0.5), tsz, tsz), false)
+				M.draw_pixel_thumb(self, th, cf.grow(-2.0))
 			# Subtle 6x6 warm-gold corner pip ONLY for pocket items (storage items stay 100% clean!)
 			if String(e["source"]) == "pocket":
 				draw_rect(Rect2(cf.position.x + 3.0, cf.position.y + 3.0, 6.0, 6.0), M.COL_GOLD, true)

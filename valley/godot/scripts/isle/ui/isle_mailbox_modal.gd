@@ -582,7 +582,7 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 			if not iid.is_empty():
 				var th: Texture2D = thumb_baker.get_thumb(iid, String(att.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 				if th != null:
-					draw_texture_rect(th, Rect2(rx, ay, tsz, tsz), false)
+					M.draw_pixel_thumb(self, th, Rect2(rx, ay, tsz, tsz))
 				var nm := db.get_item_name(iid) if db != null else iid
 				var q_a := maxi(1, int(att.get("qty", 1)))
 				var lbl_a := "%s ×%d" % [nm, q_a] if q_a > 1 else nm
@@ -810,7 +810,7 @@ func _draw_almanac_tab(f: Font, area_r: Rect2) -> void:
 	M.draw_cozy_card(self, tbox, Color("#FBF8EE"), Color("#D6CBB4"), Color(0, 0, 0, 0), 2.5)
 	var th_f: Texture2D = thumb_baker.get_thumb(feat_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 	if th_f != null:
-		draw_texture_rect(th_f, Rect2(tbox.position + Vector2(3.0, 3.0), tbox.size - Vector2(6.0, 6.0)), false)
+		M.draw_pixel_thumb(self, th_f, tbox.grow(-2.0))
 	else:
 		M.draw_icon(self, Vector2(tbox.position.x + (tsz - 24.0) * 0.5, tbox.position.y + (tsz - 24.0) * 0.5), "shop", 24)
 

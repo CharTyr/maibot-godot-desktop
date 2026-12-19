@@ -931,7 +931,7 @@ func _draw_thumb_box(rect: Rect2, item_id: String, tint_bg: Color = Color("#F5EF
 	if thumb_baker != null and thumb_baker.has_method("get_thumb"):
 		var th: Texture2D = thumb_baker.call("get_thumb", item_id) as Texture2D
 		if th != null:
-			draw_texture_rect(th, Rect2(rect.position + Vector2(2.0, 2.0), rect.size - Vector2(4.0, 4.0)), false)
+			M.draw_pixel_thumb(self, th, rect.grow(-2.0))
 			return
 	var col := Color("#8FD6A0")
 	if db != null:

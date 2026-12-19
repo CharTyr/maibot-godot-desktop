@@ -465,7 +465,7 @@ func _draw() -> void:
 				var dims := th.get_size() * maxf(1.0, scale_px)
 				draw_texture_rect(th, Rect2((cf.get_center() - dims * 0.5 - Vector2(0, 12)).round(), dims), false)
 			elif th != null and tsz >= 14.0:
-				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + 3.0), tsz, tsz), false)
+				M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(14.0, cf.size.y - (30.0 if ledger else 24.0))))
 			if not String(cd.get("badge", "")).is_empty():
 				M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), not sold)
 			var nm := M.fit_text_px(db.get_item_name(iid), cf.size.x - 6.0, 12)
@@ -509,7 +509,7 @@ func _draw() -> void:
 			var th: Texture2D = thumb_baker.get_thumb(iid, String(cd.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			var tsz := floorf(minf(cf.size.x - 6.0, cf.size.y - 24.0))
 			if th != null and tsz >= 14.0:
-				draw_texture_rect(th, Rect2(roundf(cf.position.x + (cf.size.x - tsz) * 0.5), roundf(cf.position.y + 3.0), tsz, tsz), false)
+				M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(14.0, cf.size.y - 22.0)))
 			if bool(cd.get("is_hot", false)):
 				M.draw_text(self, f, Vector2(cf.position.x + 3.0, cf.position.y + 12.0), "2×", HORIZONTAL_ALIGNMENT_LEFT, 22.0, 12, M.COL_HOT_SIDE)
 			M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), is_sel)

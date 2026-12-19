@@ -496,8 +496,8 @@ func _draw() -> void:
 		var tx_start := bub_r.position.x + 8.0
 		var ft := _get_item_thumb(focus_iid, focus_var)
 		if ft != null:
-			var tsz := 22.0 if _is_compact else 28.0
-			draw_texture_rect(ft, Rect2(roundf(bub_r.position.x + 4.0), roundf(bub_r.position.y + (bub_h - tsz) * 0.5), tsz, tsz), false)
+			var tsz := 24.0 if _is_compact else 32.0
+			M.draw_pixel_thumb(self, ft, Rect2(roundf(bub_r.position.x + 4.0), roundf(bub_r.position.y + (bub_h - tsz) * 0.5), tsz, tsz))
 			tx_start = bub_r.position.x + tsz + 8.0
 		var by_t := M.text_baseline_y(bub_r.position.y, bub_h, 12)
 		M.draw_text(self, f, Vector2(roundf(tx_start), by_t), M.fit_text_px(item_banner, bub_r.end.x - tx_start - 6.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
@@ -532,13 +532,11 @@ func _draw() -> void:
 			var qty := int(sd.get("qty", 1))
 			var thumb := _get_item_thumb(iid, var_s)
 			if thumb != null:
-				# Large crisp 3D model filling ~85% of tile while keeping bottom qty badge clean!
-				var avail_h := face.size.y - (11.0 if qty > 1 else 0.0)
-				var draw_sz := floorf(minf(face.size.x - 2.0, avail_h))
-				draw_sz = maxf(24.0, draw_sz)
-				var tx := roundf(face.position.x + (face.size.x - draw_sz) * 0.5)
-				var ty := roundf(face.position.y + maxf(0.0, (avail_h - draw_sz) * 0.5))
-				draw_texture_rect(thumb, Rect2(tx, ty, draw_sz, draw_sz), false)
+				# Strict integer 1:1 (32x32) or 2:1 (64x64) pixel thumb centered cleanly inside tile!
+				var thumb_box := face.grow(-1.0)
+				if qty > 1 and thumb_box.size.y >= 36.0:
+					thumb_box.size.y -= 4.0
+				M.draw_pixel_thumb(self, thumb, thumb_box)
 			else:
 				var def := db.get_item(iid) if db != null else {}
 				var ic := M.get_duotone_icon(String(def.get("icon", "leaf_item")), 24, false)

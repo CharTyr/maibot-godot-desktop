@@ -183,7 +183,7 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
 
-	_phone_btn = MBtn.new("phone", "晴风手机", "normal", Vector2(40, 40), true, "")
+	_phone_btn = MBtn.new("phone", "双屏掌机", "normal", Vector2(40, 40), true, "")
 	_phone_btn.show_led = true
 	_phone_btn.pressed.connect(func() -> void: phone_pressed.emit())
 	add_child(_phone_btn)
@@ -221,7 +221,7 @@ func _ready() -> void:
 	_recenter_btn.pressed.connect(func() -> void: recenter_camera_pressed.emit())
 	add_child(_recenter_btn)
 
-	_settings_btn = MBtn.new("sliders", "系统设置", "normal", Vector2(36, 34), true, "")
+	_settings_btn = MBtn.new("gear", "系统设置", "normal", Vector2(36, 34), true, "")
 	_settings_btn.visible = false
 	_settings_btn.pressed.connect(func() -> void: settings_pressed.emit())
 	add_child(_settings_btn)

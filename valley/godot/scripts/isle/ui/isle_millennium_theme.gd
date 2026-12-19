@@ -12,6 +12,8 @@ class_name IsleMillenniumTheme
 ##      w/ 2px chamfered corners, 5px extruded skirt, glossy bevel & 2px physical press sink.
 ##   4. Curated 2-Color Duotone Pixel UI Icons (zero monochrome dullness, strictly pure_black_px == 0!).
 
+const IconAtlas = preload("res://scripts/isle/ui/isle_pixel_icon_atlas.gd")
+
 const COL_SHELL := Color("#DDD4BF")
 const COL_PANEL := Color("#EBE4D2")
 const COL_HI := Color("#F6F1E3")
@@ -174,6 +176,7 @@ const ICON_DUOTONE := {
 	"curtain": [Color("#7A4A58"), Color("#F4B8A8")],
 	"owl": [Color("#6E4F3A"), Color("#F2C45A")],
 	"wax_seal": [Color("#C84E44"), Color("#F8A894")],
+	"lifebuoy": [Color("#C84E3B"), Color("#F6EFE0")],
 }
 
 ## Additional 12x12 duotone pixel UI icons ('#' primary, '+' accent, '.' transparent)
@@ -618,7 +621,15 @@ static func get_lcd_grid_texture() -> ImageTexture:
 
 
 static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool = false, custom_primary: Color = Color(0, 0, 0, 0), custom_accent: Color = Color(0, 0, 0, 0)) -> ImageTexture:
-	## Renders a crisp 12x12 or 24x24 pixel UI icon with curated 2-color accents (# primary, + accent).
+	## Renders a crisp pixel UI icon:
+	## - At size_px >= 20 (w/ default palette), renders MaiValley's native 20x20 multi-color pixel art
+	##   centered inside 24x24 (exact 1:1 UI pixel grain, zero chunky 2x upscaling!).
+	## - At 12x12 (or custom-tinted/fallback icons), renders optically ink-box-centered duotone pixel art.
+	if size_px >= 20 and custom_primary.a < 0.01 and IconAtlas.has_icon_20(icon_name):
+		var native_tex := IconAtlas.render_native_24(icon_name, muted)
+		if native_tex != null:
+			return native_tex
+
 	var p_col := custom_primary
 	var a_col := custom_accent
 	if p_col.a < 0.01:
@@ -640,7 +651,9 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 	if _duotone_cache.has(key):
 		return _duotone_cache[key] as ImageTexture
 
-	var rows: Variant = EXTRA_PIXEL_ICONS_12.get(icon_name, null)
+	var rows: Variant = IconAtlas.ICONS_12.get(icon_name, null)
+	if not (rows is Array):
+		rows = EXTRA_PIXEL_ICONS_12.get(icon_name, null)
 	if not (rows is Array):
 		rows = ValleyPocketUiTheme.PIXEL_ICONS_12.get(icon_name, null)
 	if not (rows is Array):
@@ -653,10 +666,28 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 	var safe_a := Color(maxf(a_col.r, 0.18), maxf(a_col.g, 0.14), maxf(a_col.b, 0.14), 1.0)
 	var third_dot := Color("#F08A5D") if not muted else Color("#A49E92")
 	var has_plus := false
-	for r_s in grid:
-		if "+" in String(r_s):
+	var min_x := 999
+	var min_y := 999
+	var max_x := -1
+	var max_y := -1
+	for gy in range(mini(12, grid.size())):
+		var r_s := String(grid[gy])
+		if "+" in r_s:
 			has_plus = true
-			break
+		for gx in range(mini(12, r_s.length())):
+			if r_s.substr(gx, 1) != ".":
+				min_x = mini(min_x, gx)
+				min_y = mini(min_y, gy)
+				max_x = maxi(max_x, gx)
+				max_y = maxi(max_y, gy)
+
+	var ox := 0
+	var oy := 0
+	if max_x >= min_x:
+		var bw := (max_x - min_x + 1) * scale_i
+		var bh := (max_y - min_y + 1) * scale_i
+		ox = int(floorf(float(dim - bw) * 0.5)) - min_x * scale_i
+		oy = int(floorf(float(dim - bh) * 0.5)) - min_y * scale_i
 
 	for y in range(mini(12, grid.size())):
 		var row_str := String(grid[y])
@@ -668,7 +699,6 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 			if ch == "+":
 				col = safe_a
 			elif not has_plus:
-				# Give icons without '+' pixels tasteful natural 2-tone color accents!
 				if icon_name == "sliders" and (y == 0 or y == 2 or y == 4 or y == 6 or y == 8 or y == 10):
 					col = safe_a if y <= 3 else (third_dot if y <= 7 else Color("#E6B84C"))
 				elif icon_name == "tool_ring" and (x >= 4 and x <= 7 and y >= 4 and y <= 7):
@@ -681,21 +711,23 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 					col = safe_a
 				elif icon_name == "star" and (x >= 4 and x <= 7 and y >= 3 and y <= 6):
 					col = safe_a
-			# Iconic third accent spark (e.g., coral shutter on camera, green leaf on apple, coral home dot on phone!)
 			if not muted:
 				if icon_name == "apple" and y <= 1:
-					col = safe_a # green leaf on top of coral-red apple!
+					col = safe_a
 				elif icon_name == "phone" and y == 9 and x >= 5 and x <= 6:
-					col = third_dot # coral home pill on phone!
+					col = third_dot
 				elif icon_name == "camera" and y == 3 and x >= 9 and x <= 10:
-					col = third_dot # coral shutter button on camera!
-				elif icon_name == "map" and y >= 4 and y <= 5 and x >= 5 and x <= 6:
-					col = third_dot # coral map pin!
+					col = third_dot
+				elif icon_name == "map" and y <= 2 and x >= 4 and x <= 7:
+					col = third_dot
 				elif icon_name == "bag" and y >= 4 and y <= 5 and x >= 5 and x <= 6:
-					col = safe_a # golden buckle!
+					col = safe_a
 			for dy in range(scale_i):
 				for dx in range(scale_i):
-					img.set_pixel(x * scale_i + dx, y * scale_i + dy, col)
+					var tx := x * scale_i + dx + ox
+					var ty := y * scale_i + dy + oy
+					if tx >= 0 and tx < dim and ty >= 0 and ty < dim:
+						img.set_pixel(tx, ty, col)
 	var tex := ImageTexture.create_from_image(img)
 	_duotone_cache[key] = tex
 	return tex
@@ -861,7 +893,7 @@ static func draw_keycap(ci: CanvasItem, r: Rect2, tone: String = "normal", press
 			ci.draw_rect(Rect2(x + ins, y + y_off + 1.0, w - ins * 2.0, 1.0), Color(0.22, 0.18, 0.14, 0.16), true)
 		else:
 			ci.draw_rect(Rect2(x + ins, y + y_off + 1.0, w - ins * 2.0, 1.0), hi, true)
-	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(6.0, bh - 2.0))
+	return Rect2(x + 1.0, y + y_off + 2.0, w - 2.0, maxf(6.0, bh - 3.0))
 
 
 static func draw_tinted_keycap(ci: CanvasItem, r: Rect2, base_face: Color, pressed: bool = false, hovered: bool = false) -> Rect2:
@@ -886,7 +918,7 @@ static func draw_tinted_keycap(ci: CanvasItem, r: Rect2, base_face: Color, press
 	var ins := 3.0 if p_rad >= 3 else 2.0
 	if not pressed and w > ins * 2.0 + 2.0:
 		ci.draw_rect(Rect2(x + ins, y + y_off + 1.0, w - ins * 2.0, 1.0), hi, true)
-	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(6.0, bh - 2.0))
+	return Rect2(x + 1.0, y + y_off + 2.0, w - 2.0, maxf(6.0, bh - 3.0))
 
 
 static func draw_engraved_groove(ci: CanvasItem, x0: float, y: float, width: float) -> void:

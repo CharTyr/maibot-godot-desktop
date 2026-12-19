@@ -1,6 +1,6 @@
 extends Control
 class_name IsleNookPhone
-## MaiValley Cozy Rounded Millennium Symmetric Dual-Screen Clamshell Handheld (晴风双屏掌机):
+## MaiValley Cozy Rounded Millennium Symmetric Dual-Screen Clamshell Handheld (双屏掌机):
 ## - Symmetric clamshell proportions: upper lid & lower deck share exact width,
 ##   and BOTH recessed LCD screens share IDENTICAL width cleanly aligned top-to-bottom!
 ## - Upper Lid: Compact symmetrical speaker dot grilles, 4-stripe retro emblem, and recessed
@@ -31,21 +31,21 @@ const APPS_PER_PAGE: int = GRID_COLS * GRID_ROWS
 
 const APPS := [
 	# Page 1: 8 core daily apps (full 4x2 grid!)
-	{"id": "camera", "short": "拍照", "title": "拍立得相机", "desc": "定格晴风岛的此刻光影", "icon": "camera", "bg": "#E1F0F8"},
-	{"id": "nook_miles", "short": "里程", "title": "晴风里程+", "desc": "每日目标与海岛集章奖励", "icon": "nook_stamp", "bg": "#DEF2E4"},
-	{"id": "critterpedia", "short": "图鉴", "title": "生物图鉴", "desc": "记录岛上的鱼类、昆虫与海产", "icon": "butterfly", "bg": "#FAF0D0"},
+	{"id": "camera", "short": "拍照", "title": "拍立得相机", "desc": "定格家园的此刻风景与光影", "icon": "camera", "bg": "#E1F0F8"},
+	{"id": "nook_miles", "short": "里程", "title": "里程+", "desc": "每日目标与集章奖励", "icon": "nook_stamp", "bg": "#DEF2E4"},
+	{"id": "critterpedia", "short": "图鉴", "title": "生物图鉴", "desc": "记录身边的鱼类、昆虫与水产", "icon": "butterfly", "bg": "#FAF0D0"},
 	{"id": "diy", "short": "配方", "title": "手作配方", "desc": "浏览已学会的家具与料理配方", "icon": "diy_card", "bg": "#F8E5D4"},
-	{"id": "map", "short": "地图", "title": "岛屿地图", "desc": "随时查看全岛地形与当前位置", "icon": "map", "bg": "#E6F3D8"},
-	{"id": "passport", "short": "护照", "title": "岛民护照", "desc": "查看岛民称号、特产与档案", "icon": "passport", "bg": "#E8EED8"},
-	{"id": "neighbors", "short": "伙伴", "title": "海岛伙伴", "desc": "查看岛上伙伴状态与好感度", "icon": "users", "bg": "#EFE8F6"},
-	{"id": "journal", "short": "晨报", "title": "晴风晨报", "desc": "查看今日天气、访客与小铺速递", "icon": "newspaper", "bg": "#E6F2E8"},
-	# Page 2: 6 creative & island utility apps
-	{"id": "designs", "short": "设计", "title": "像素工坊", "desc": "绘制专属衣饰、地砖与岛旗", "icon": "shirt_pen", "bg": "#F9E2E8"},
-	{"id": "designer", "short": "施工", "title": "岛屿施工", "desc": "铺设小径、河道与悬崖地形", "icon": "hardhat", "bg": "#FCEAC0"},
-	{"id": "shopping", "short": "网购", "title": "晴风直购", "desc": "选购每日商品，明早寄达信箱", "icon": "shop", "bg": "#FAE8D2"},
-	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "回味收藏在相册里的海岛瞬间", "icon": "camera_album", "bg": "#F7EBD8"},
-	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调节音量、画质与伙伴接入", "icon": "sliders", "bg": "#EAE6DE"},
-	{"id": "rescue", "short": "救援", "title": "海风返家", "desc": "迷路时一键安全返回帐篷门前", "icon": "flag", "bg": "#E2EFF8"},
+	{"id": "map", "short": "地图", "title": "家园地图", "desc": "随时查看全区地形与当前位置", "icon": "map", "bg": "#E6F3D8"},
+	{"id": "passport", "short": "护照", "title": "住民护照", "desc": "查看住民称号、特产与档案", "icon": "passport", "bg": "#E8EED8"},
+	{"id": "neighbors", "short": "伙伴", "title": "家园伙伴", "desc": "查看伙伴的状态与好感度", "icon": "users", "bg": "#EFE8F6"},
+	{"id": "journal", "short": "晨报", "title": "每日晨报", "desc": "查看今日天气、访客与小铺速递", "icon": "newspaper", "bg": "#E6F2E8"},
+	# Page 2: 6 creative & utility apps
+	{"id": "designs", "short": "设计", "title": "像素工坊", "desc": "绘制专属衣饰、地砖与旗帜", "icon": "shirt_pen", "bg": "#F9E2E8"},
+	{"id": "designer", "short": "施工", "title": "地形施工", "desc": "铺设小径、水岸与地形地貌", "icon": "hardhat", "bg": "#FCEAC0"},
+	{"id": "shopping", "short": "网购", "title": "日常直购", "desc": "选购每日商品，明早寄达信箱", "icon": "shop", "bg": "#FAE8D2"},
+	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "回味收藏在相册里的生活瞬间", "icon": "camera_album", "bg": "#F7EBD8"},
+	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调节音量、画质与伙伴接入", "icon": "gear", "bg": "#EAE6DE"},
+	{"id": "rescue", "short": "救援", "title": "紧急返家", "desc": "迷路时一键安全返回家门前", "icon": "lifebuoy", "bg": "#E2EFF8"},
 ]
 
 var clock: IsleClockScript
@@ -595,7 +595,7 @@ func _draw() -> void:
 		var ic_px := 24
 		var ic := M.get_duotone_icon(String(ad["icon"]), ic_px, not unlocked)
 		if ic != null:
-			draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - float(ic_px)) * 0.5), roundf(face.position.y + (face.size.y - float(ic_px)) * 0.5)))
+			draw_texture(ic, Vector2(floorf(face.position.x + (face.size.x - float(ic_px)) * 0.5), floorf(face.position.y + (face.size.y - float(ic_px)) * 0.5)))
 		if aid == "nook_miles" and unlocked and nook_miles != null and nook_miles.count_claimable_total() > 0:
 			M.draw_led(self, Vector2(cr.end.x - 7.0, cr.position.y - 2.0), true)
 		var lbl := String(ad["short"])
@@ -658,7 +658,7 @@ func _draw_top_screen_content(f: Font) -> void:
 	for b in range(3):
 		var bh := 4.0 + float(b) * 3.0
 		draw_rect(Rect2(sbar.position.x + 7.0 + float(b) * 4.0, bar_top + (10.0 - bh), 2.0, bh), M.COL_ON, true)
-	var iname := onboarding.island_name if onboarding != null else "晴风岛"
+	var iname := onboarding.island_name if onboarding != null else "MaiValley"
 	var hm := clock.get_time_hm_string() if clock != null else "10:00"
 	var status_s := "%s  %s" % [iname, hm]
 	if clock != null and not _is_compact:
@@ -723,13 +723,13 @@ func _draw_top_screen_content(f: Font) -> void:
 	else:
 		var card_bg := Color.html(String(ad.get("bg", "#F3EEE1"))) if unlocked else Color("#E8E2D4")
 		M.draw_cozy_card(self, preview_box, card_bg, card_bg.darkened(0.24), Color(0, 0, 0, 0), 3.0)
-		var med_sz := clampf(floorf(show_sz * 0.52), 38.0, 60.0)
-		var med_y := roundf(preview_box.position.y + maxf(6.0, (show_sz - med_sz - 18.0) * 0.5))
+		var med_sz := clampf(floorf(show_sz * 0.46), 36.0, 48.0)
+		var med_y := roundf(preview_box.position.y + maxf(8.0, (show_sz - med_sz - 18.0) * 0.5))
 		var med_r := Rect2(roundf(preview_box.position.x + (show_sz - med_sz) * 0.5), med_y, med_sz, med_sz)
-		M._draw_round_box(self, med_r, Color("#FFFDF7", 0.90), card_bg.darkened(0.18), 1, 9)
+		M._draw_round_box(self, med_r, Color("#FFFDF7", 0.92), card_bg.darkened(0.18), 1, 9)
 		var ic := M.get_duotone_icon(String(ad["icon"]), 24, not unlocked)
 		if ic != null:
-			draw_texture(ic, Vector2(roundf(med_r.position.x + (med_sz - 24.0) * 0.5), roundf(med_r.position.y + (med_sz - 24.0) * 0.5)))
+			draw_texture(ic, Vector2(floorf(med_r.position.x + (med_sz - 24.0) * 0.5), floorf(med_r.position.y + (med_sz - 24.0) * 0.5)))
 		var cap_y := med_r.end.y + 2.0
 		var cap_h := maxf(14.0, preview_box.end.y - cap_y - 3.0)
 		M.draw_text(self, f, Vector2(preview_box.position.x + 2.0, M.text_baseline_y(cap_y, cap_h, 12)), String(ad["short"]), HORIZONTAL_ALIGNMENT_CENTER, show_sz - 4.0, 12, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)

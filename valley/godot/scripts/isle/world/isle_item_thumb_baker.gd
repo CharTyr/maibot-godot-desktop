@@ -344,12 +344,16 @@ static func _apply_thumb_showcase_pose(model: Node3D, item_id: String) -> void:
 			model.rotation_degrees = Vector3(4.0, 12.0, 0.0)
 	elif item_id in ["sea_starfish", "sea_sand_dollar_live", "sea_abalone", "sea_scallop", "sea_venus_clam", "sea_horseshoe_crab", "zodiac_star_fragment", "manila_clam"]:
 		model.rotation_degrees = Vector3(24.0, -14.0, 0.0)
-	elif item_id in ["furn_fish_print", "furn_fish_doorplate", "furn_harvest_wheat_decor"]:
+	elif item_id in ["furn_fish_print", "furn_fish_doorplate", "furn_harvest_wheat_decor", "furn_butterfly_wall_art", "furn_spider_doorplate", "furn_festive_wreath", "furn_festive_stocking", "photo_xueling", "furn_spring_couplet_screen"]:
 		model.rotation_degrees = Vector3(0.0, 20.0, 0.0)
-	elif item_id in ["rug_fish_medallion", "rug_harvest_hearth"]:
+	elif item_id in ["rug_fish_medallion", "rug_harvest_hearth", "rug_ladybug_meadow", "rug_clover_round", "furn_sakura_petal_pile"]:
 		model.rotation_degrees = Vector3(26.0, -12.0, 0.0)
-	elif item_id == "furn_harvest_cornucopia":
+	elif item_id in ["furn_harvest_cornucopia", "furn_spooky_carriage", "furn_festive_sleigh", "furn_toy_centipede", "furn_toy_cockroach"]:
 		model.rotation_degrees = Vector3(6.0, -16.0, 0.0)
+	elif item_id in ["furn_spooky_arch", "furn_new_year_arch", "furn_spring_lion_arch", "furn_spooky_scarecrow", "furn_spooky_tower", "furn_spooky_lantern_set", "furn_mermaid_lamp"]:
+		model.rotation_degrees = Vector3(0.0, 14.0, 0.0)
+	elif item_id in ["furn_nye_noodles", "furn_spring_dumpling_platter", "furn_spring_rice_cake_box"]:
+		model.rotation_degrees = Vector3(16.0, -24.0, 0.0)
 	elif item_id.begins_with("trophy_fish_") or item_id.begins_with("trophy_bug_"):
 		model.rotation_degrees = Vector3(0.0, 14.0, 0.0)
 	elif item_id == "furn_harvest_hearth":

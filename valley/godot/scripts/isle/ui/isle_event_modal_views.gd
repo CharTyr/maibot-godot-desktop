@@ -662,20 +662,21 @@ static func draw_spring_view(host: Control, f: Font, compact: bool) -> void:
 			var top_off := 21.0 if (not compact and rem_h >= 68.0) else 5.0
 			if top_off >= 18.0:
 				M.draw_text(host, f, Vector2(gal_r.position.x + 10.0, gal_r.position.y + 15.0), "新春年货", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#8A2A24"))
-			var g_sp := 8.0 if not short_b else 5.0
+			var g_sp := 2.0 if not short_b else 2.0
+			var g_sp_y := 6.0 if not short_b else 4.0
 			var avail_g_h := rem_h - top_off - 6.0
-			var cw_sp := floorf((lw - 16.0 - g_sp * float(cols_sp - 1)) / float(cols_sp))
-			var ch_sp := floorf((avail_g_h - g_sp * float(rows_sp - 1)) / float(rows_sp))
+			var cw_sp := floorf((lw - 8.0 - g_sp * float(cols_sp - 1)) / float(cols_sp))
+			var ch_sp := floorf((avail_g_h - g_sp_y * float(rows_sp - 1)) / float(rows_sp))
 			var lbl_sp := (not compact and ch_sp >= 60.0)
 			var th_sp := clampf(minf(cw_sp - 6.0, ch_sp - (18.0 if lbl_sp else 2.0)), 22.0, 58.0 if tier == 2 else (50.0 if not short_b else 36.0))
 			var tot_w := float(cols_sp) * cw_sp + float(cols_sp - 1) * g_sp
 			var sx_0 := roundf(gal_r.position.x + (lw - tot_w) * 0.5)
-			var tot_h := float(rows_sp) * ch_sp + float(rows_sp - 1) * g_sp
+			var tot_h := float(rows_sp) * ch_sp + float(rows_sp - 1) * g_sp_y
 			var sy_0 := roundf(gal_r.position.y + top_off + maxf(0.0, (avail_g_h - tot_h) * 0.5))
 			for idx_sp in range(sp_ids.size()):
 				var cx_s := idx_sp % cols_sp
 				var cy_s := idx_sp / cols_sp
-				var cr_s := Rect2(sx_0 + float(cx_s) * (cw_sp + g_sp), sy_0 + float(cy_s) * (ch_sp + g_sp), cw_sp, ch_sp)
+				var cr_s := Rect2(sx_0 + float(cx_s) * (cw_sp + g_sp), sy_0 + float(cy_s) * (ch_sp + g_sp_y), cw_sp, ch_sp)
 				var thr_s := Rect2(roundf(cr_s.position.x + (cw_sp - th_sp) * 0.5), cr_s.position.y + 1.0, th_sp, th_sp)
 				if thr_s.end.y <= gal_r.end.y - 3.0:
 					host.call("_draw_thumb_box", thr_s, sp_ids[idx_sp], Color("#FCEFE8"))

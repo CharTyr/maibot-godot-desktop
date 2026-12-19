@@ -15,6 +15,7 @@ const IsleCritterBug3D = preload("res://scripts/isle/world/isle_critter_bug_3d.g
 const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.gd")
 const IslePlant3DScript = preload("res://scripts/isle/world/isle_plant_3d.gd")
 const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
+const IsleSeasonalModelForgeScript = preload("res://scripts/isle/world/isle_seasonal_model_forge.gd")
 
 
 static func resolve_handheld_prop_id(item_id: String, db: IsleContentDBScript = null) -> String:
@@ -94,21 +95,16 @@ const HOT_STEAM_DISH_IDS: Array[String] = [
 const CURATED_CATALOG_UPGRADES := {
 	# Rugs (replaces broken in_rug_woven & flat BoxMesh rugs with real woven .glb rugs!)
 	"rug_amber_check": {"bid": "in_rug_parlor_large", "var": "ochre_gold"},
-	"rug_clover_round": {"bid": "in_rug_sage_large", "var": "default"},
 	"rug_garden_botanical": {"bid": "in_rug_sage_large", "var": "lavender"},
 	"rug_harbor_mosaic": {"bid": "in_rug_parlor_large", "var": "ocean_navy"},
 	"rug_welcome_stripe": {"bid": "in_doormat_woven", "var": "teal_stripe"},
 	"rug_woven_kilim": {"bid": "in_rug_oatmeal_bed", "var": "terracotta_trim"},
-	"rug_ladybug_meadow": {"bid": "in_rug_oatmeal_bed", "var": "sage_trim", "remap": {"fabric_teal": "fabric_coral"}},
-	"furn_sakura_petal_pile": {"bid": "in_rug_sage_large", "var": "lavender", "remap": {"fabric_sage": "fabric_coral"}},
 
 	# Cooked dishes & ingredients (.glb dish plates + flour sacks; hot dishes also receive steam wisps!)
 	"dish_carrot_potage": {"bid": "prop_dish_carrot_soup", "var": "default", "steam_y": 0.34},
 	"dish_fruit_tart": {"bid": "prop_dish_apple_tart", "var": "default"},
 	"dish_veggie_curry": {"bid": "prop_dish_harvest_stew", "var": "default", "steam_y": 0.34},
 	"dish_tomato_pasta": {"bid": "prop_dish_harvest_stew", "var": "default", "remap": {"fabric_ochre": "fabric_coral"}, "steam_y": 0.34},
-	"dish_seafood_ajillo": {"bid": "prop_dish_baked_carp", "var": "default", "steam_y": 0.32},
-	"dish_baked_potato": {"bid": "prop_dish_baked_carp", "var": "default", "remap": {"fabric_teal": "wood_oak"}, "steam_y": 0.32},
 	"dish_pumpkin_pie": {"bid": "prop_dish_apple_tart", "var": "default", "remap": {"fabric_coral": "fabric_ochre"}, "steam_y": 0.30},
 	"dish_veggie_quiche": {"bid": "prop_dish_apple_tart", "var": "default", "remap": {"fabric_coral": "wall_sage"}, "steam_y": 0.30},
 	"dish_sugarcane_pancakes": {"bid": "prop_dish_strawberry_toast", "var": "default", "steam_y": 0.30},
@@ -127,33 +123,11 @@ const CURATED_CATALOG_UPGRADES := {
 	# Crafted furniture upgrades (GLB + 31 builtin_ugc_blueprints!)
 	"furn_harvest_feast_table": {"bid": "ugc_long_feast_table", "var": "default"},
 	"furn_harvest_chair": {"bid": "in_chair_wood", "var": "walnut"},
-	"furn_spring_couplet_screen": {"bid": "in_folding_screen_3panel", "var": "coral_blossom"},
-	"furn_spring_dumpling_platter": {"bid": "prop_serving_tray", "var": "default", "steam_y": 0.30},
-	"furn_spring_rice_cake_box": {"bid": "prop_espresso_cake_stand", "var": "matcha_tea"},
-	"furn_spring_kumquat_tree": {"bid": "in_planter_tall", "var": "cream_pot"},
 	"furn_hay_bed": {"bid": "in_bed_wide", "var": "ochre_coral"},
 	"furn_mermaid_bed": {"bid": "in_bed_wide", "var": "lavender", "remap": {"wood_oak": "wall_cream", "fabric_ochre": "fabric_teal"}},
 	"furn_mermaid_vanity": {"bid": "in_vanity_mirror_desk", "var": "lavender_blush"},
 	"furn_mermaid_shelf": {"bid": "ugc_arched_curio_alcove", "var": "default", "remap": {"wood_oak": "wall_cream", "fabric_ochre": "fabric_teal"}},
-	"furn_mermaid_lamp": {"bid": "prop_table_lamp", "var": "coral_lamp", "remap": {"fabric_ochre": "fabric_teal"}},
-	"furn_butterfly_wall_art": {"bid": "wall_painting_landscape", "var": "lavender_hills"},
-	"furn_spooky_table": {"bid": "in_dining_table_round", "var": "walnut_coral"},
-	"furn_pumpkin_throne": {"bid": "in_armchair_coral", "var": "ochre", "remap": {"wood_oak": "wood_dark"}},
-	"furn_spooky_lantern_set": {"bid": "prop_low_lantern_wood", "var": "stone_garden"},
-	"furn_spooky_tower": {"bid": "lantern_pole_wood", "var": "default", "remap": {"wood_oak": "wood_dark", "fabric_cream": "fabric_coral"}},
-	"furn_spooky_candy_set": {"bid": "prop_espresso_cake_stand", "var": "navy_gold"},
-	"furn_spooky_scarecrow": {"bid": "ugc_clock_kiosk_pillar", "var": "default", "remap": {"fabric_teal": "fabric_ochre", "stone_warm": "wood_dark"}},
-	"furn_spider_doorplate": {"bid": "wall_shop_signboard", "var": "default", "remap": {"wood_oak": "wood_dark"}},
-	"furn_artisanal_bug_cage": {"bid": "prop_fish_creel", "var": "default"},
-	"furn_ladybug_umbrella_stand": {"bid": "in_planter_tall", "var": "cream_pot", "remap": {"fabric_teal": "fabric_coral"}},
-	"furn_festive_stocking": {"bid": "wall_banner_tapestry", "var": "coral_gold"},
-	"furn_festive_wreath": {"bid": "wall_sconce_double_candle", "var": "rose_copper"},
-	"furn_gift_pile": {"bid": "in_wooden_trunk", "var": "navy_trunk"},
-	"furn_nye_noodles": {"bid": "prop_dish_carrot_soup", "var": "default", "steam_y": 0.34},
-	"furn_blossom_viewing_lantern": {"bid": "prop_low_lantern_wood", "var": "stone_garden"},
-	"furn_cherry_blossom_pond_stone": {"bid": "ugc_garden_birdbath", "var": "default"},
-	"toy_winter_music_box": {"bid": "in_gramophone", "var": "default", "scale": 0.52},
-	"photo_xueling": {"bid": "wall_painting_landscape", "var": "lavender_hills", "scale": 0.48},
+	"furn_pumpkin_throne": {"bid": "in_armchair_coral", "var": "lavender", "remap": {"wood_oak": "wood_dark", "fabric_cream": "fabric_ochre"}},
 }
 
 
@@ -461,6 +435,10 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 				root.add_child(prop_n)
 				return root
 
+	# 1.8 Bespoke sculpted overrides that take priority over legacy generic block_id mappings
+	if item_id == "rug_clover_round" and IsleSeasonalModelForgeScript.try_build_item(root, item_id):
+		return root
+
 	# 2. REAL handcrafted palette-ramped .glb / UGC assets from block_catalog.json FIRST!
 	if catalog != null and not idef.is_empty():
 		var bid := String(idef.get("block_id", "")).strip_edges()
@@ -607,8 +585,11 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		"furn_crescent_chair", "furn_nova_light", "furn_starry_garland":
 			_build_starlight_furniture(root, item_id)
 			return root
-		"furn_mermaid_lamp", "furn_mermaid_vanity", "furn_mermaid_shelf", "furn_mermaid_bed":
+		"furn_mermaid_bed", "furn_mermaid_vanity", "furn_mermaid_shelf":
 			_build_mermaid_furniture(root, item_id)
+			return root
+		"furn_mermaid_lamp":
+			IsleSeasonalModelForgeScript.try_build_item(root, item_id)
 			return root
 		"furn_nautical_compass", "furn_harbor_lighthouse", "furn_ship_bottle":
 			_build_nautical_furniture(root, item_id)
@@ -683,6 +664,10 @@ static func build_item_model(item_id: String, db: IsleContentDBScript, catalog: 
 		return root
 	if item_id.begins_with("food_"):
 		_build_food_prep_bag(root, item_id)
+		return root
+	if IsleSeasonalModelForgeScript.try_build_item(root, item_id):
+		if HOT_STEAM_DISH_IDS.has(item_id):
+			_attach_coffee_steam_quads(root, Vector3(0.0, 0.36, 0.0), 0.85)
 		return root
 	if _try_build_m8_seasonal_item(root, item_id, idef, catalog):
 		return root
@@ -2575,24 +2560,27 @@ static func _try_build_m8_seasonal_item(root: Node3D, item_id: String, idef: Dic
 		_add_m7_cyl(root, Vector3(0.08, 0.10, 0.0), 0.025, 0.045, 0.14, Color("#F2C44E"))
 		return true
 	if item_id == "furn_spring_kumquat_tree":
-		# Lucky New Year kumquat bonsai in crimson glazed pot dotted with golden kumquats!
-		_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.22, 0.16, 0.26, Color("#C9423B"))
-		_add_m7_cyl(root, Vector3(0.0, 0.26, 0.0), 0.24, 0.24, 0.04, Color("#F2C44E"))
-		_add_m7_cyl(root, Vector3(0.0, 0.40, 0.0), 0.06, 0.08, 0.28, Color("#7A5438"))
-		_add_m7_cyl(root, Vector3(0.0, 0.64, 0.0), 0.30, 0.34, 0.34, Color("#48824E"))
-		_add_m7_cyl(root, Vector3(0.0, 0.84, 0.0), 0.18, 0.26, 0.20, Color("#56965C"))
-		for kp in [Vector3(0.24, 0.66, 0.14), Vector3(-0.22, 0.70, 0.16), Vector3(0.14, 0.82, 0.18), Vector3(-0.16, 0.56, -0.18), Vector3(0.20, 0.58, -0.16), Vector3(0.0, 0.90, 0.08)]:
-			_add_m7_cyl(root, kp, 0.06, 0.06, 0.07, Color("#F8A832"))
+		# Lucky New Year kumquat bonsai in crimson glazed pot dotted with bright golden kumquats!
+		_add_m7_cyl(root, Vector3(0.0, 0.14, 0.0), 0.24, 0.17, 0.26, Color("#C9423B"), Vector3.ZERO, 14)
+		_add_m7_cyl(root, Vector3(0.0, 0.265, 0.0), 0.26, 0.26, 0.042, Color("#F4C852"), Vector3.ZERO, 14, 0.48)
+		_add_m7_cyl(root, Vector3(0.0, 0.42, 0.0), 0.06, 0.085, 0.30, Color("#7A5438"), Vector3.ZERO, 10)
+		_add_m7_sphere_scaled(root, Vector3(0.0, 0.66, 0.0), 0.34, Vector3(1.08, 0.92, 1.08), Color("#46824C"))
+		_add_m7_sphere_scaled(root, Vector3(0.0, 0.86, 0.0), 0.23, Vector3(1.05, 0.88, 1.05), Color("#589A5C"))
+		for kp in [Vector3(0.28, 0.66, 0.18), Vector3(-0.24, 0.70, 0.22), Vector3(0.14, 0.85, 0.20), Vector3(-0.14, 0.85, -0.14), Vector3(-0.22, 0.56, -0.18), Vector3(0.24, 0.58, -0.16), Vector3(0.02, 0.98, 0.10), Vector3(0.0, 0.62, 0.34)]:
+			_add_m7_sphere_scaled(root, kp, 0.088, Vector3(1.0, 1.08, 1.0), Color("#FF9B24"))
 		return true
 	if item_id == "furn_spring_dumpling_platter":
-		# Celadon round porcelain plate + 5 plump crescent dumplings + tiny dipping sauce dish!
-		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.32, 0.26, 0.06, Color("#CBE0D4"))
-		_add_m7_cyl(root, Vector3(0.0, 0.06, 0.0), 0.25, 0.25, 0.03, Color("#FAF6EB"))
-		for di in range(5):
-			var ang := float(di) * TAU / 5.0
-			var dp := Vector3(cos(ang) * 0.13, 0.11, sin(ang) * 0.13)
-			_add_m7_petal_box(root, dp, Vector3(0.12, 0.07, 0.07), Color("#F6EAD2"), Vector3(0.0, rad_to_deg(-ang), 0.0))
-		_add_m7_cyl(root, Vector3(0.0, 0.09, 0.0), 0.06, 0.05, 0.04, Color("#6E3E2E"))
+		# Celadon round porcelain plate + 6 plump crescent white dumplings + glossy soy dipping dish & steam!
+		_add_m7_cyl(root, Vector3(0.0, 0.04, 0.0), 0.36, 0.28, 0.065, Color("#B4D6C4"), Vector3.ZERO, 16)
+		_add_m7_cyl(root, Vector3(0.0, 0.065, 0.0), 0.30, 0.30, 0.028, Color("#FAF6EB"), Vector3.ZERO, 16)
+		for di in range(6):
+			var ang := float(di) * TAU / 6.0
+			var dp := Vector3(cos(ang) * 0.17, 0.115, sin(ang) * 0.17)
+			_add_m7_sphere_scaled(root, dp, 0.068, Vector3(1.42, 0.82, 0.85), Color("#FAF0D6"), Vector3(0.0, rad_to_deg(-ang) + 90.0, 0.0))
+			_add_m7_petal_box(root, dp + Vector3(0.0, 0.042, 0.0), Vector3(0.13, 0.022, 0.025), Color("#EEDCB8"), Vector3(0.0, rad_to_deg(-ang) + 90.0, 0.0))
+		_add_m7_cyl(root, Vector3(0.0, 0.095, 0.0), 0.072, 0.056, 0.045, Color("#FAF6EB"), Vector3.ZERO, 12)
+		_add_m7_cyl(root, Vector3(0.0, 0.112, 0.0), 0.055, 0.055, 0.018, Color("#5E3426"), Vector3.ZERO, 10)
+		_attach_coffee_steam_quads(root, Vector3(0.0, 0.30, 0.0), 0.82)
 		return true
 	if item_id == "furn_spring_couplet_screen":
 		# Dark walnut 3-panel folding screen w/ crimson couplet scrolls & diamond golden Fu plaque!

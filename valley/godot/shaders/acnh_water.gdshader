@@ -44,6 +44,14 @@ float hash21(vec2 p) {
 	return fract((p3.x + p3.y) * p3.z);
 }
 
+float bayer2x2_norm(ivec2 sp) {
+	int idx = (sp.x & 1) + ((sp.y & 1) << 1);
+	if (idx == 0) return -0.375;
+	if (idx == 3) return -0.125;
+	if (idx == 1) return  0.125;
+	return 0.375;
+}
+
 vec2 hash22(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * vec3(0.1031, 0.1030, 0.0973));
 	p3 += dot(p3, p3.yzx + 33.33);
@@ -126,6 +134,8 @@ uniform bool chamfer_banks = false;
 uniform float chamfer_cut_m = 0.78;
 uniform float fillet_cut_m = 0.72;
 uniform sampler2D land_cells : filter_nearest, repeat_disable;
+uniform sampler2D water_depth_tex : filter_linear, repeat_disable;
+uniform bool has_water_depth_tex = false;
 uniform vec2 land_origin;
 uniform float land_step = 2.0;
 
@@ -154,6 +164,11 @@ float _dist_to_chamfered_quad(vec2 aq, float c_u) {
 	return min(min(d_top, d_right), d_diag);
 }
 
+float smin_surf(float a, float b, float k) {
+	float h = clamp(0.5 + 0.5 * (b - a) / max(k, 0.001), 0.0, 1.0);
+	return mix(b, a, h) - k * h * (1.0 - h);
+}
+
 float bank_distance(vec2 xz) {
 	vec2 grid = (xz - land_origin) / land_step;
 	ivec2 c = ivec2(floor(grid));
@@ -164,22 +179,22 @@ float bank_distance(vec2 xz) {
 
 	if (solid_bank(c)) {
 		if (is_beach_cell(c)) {
-			// Ocean swash apron overlapping a sloped coastal beach cell -> continuous negative shore distance
+			// Ocean swash apron overlapping a sloped coastal beach cell -> smooth continuous negative shore distance
 			bool w_w = !solid_bank(c + ivec2(-1, 0));
 			bool w_e = !solid_bank(c + ivec2(1, 0));
 			bool w_n = !solid_bank(c + ivec2(0, -1));
 			bool w_s = !solid_bank(c + ivec2(0, 1));
-			float in_beach_d = 40.0;
-			if (w_w) in_beach_d = min(in_beach_d, (0.5 + f.x) * step_px);
-			if (w_e) in_beach_d = min(in_beach_d, (0.5 - f.x) * step_px);
-			if (w_n) in_beach_d = min(in_beach_d, (0.5 + f.y) * step_px);
-			if (w_s) in_beach_d = min(in_beach_d, (0.5 - f.y) * step_px);
-			if (!solid_bank(c + ivec2(-1, -1))) in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 + f.y)) * step_px);
-			if (!solid_bank(c + ivec2(1, -1)))  in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 + f.y)) * step_px);
-			if (!solid_bank(c + ivec2(-1, 1)))  in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 - f.y)) * step_px);
-			if (!solid_bank(c + ivec2(1, 1)))   in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 - f.y)) * step_px);
-			if (in_beach_d < 39.5) {
-				return -in_beach_d;
+			float dx_w = w_w ? (0.5 + f.x) : 2.0;
+			float dx_e = w_e ? (0.5 - f.x) : 2.0;
+			float dz_n = w_n ? (0.5 + f.y) : 2.0;
+			float dz_s = w_s ? (0.5 - f.y) : 2.0;
+			float in_beach_d = smin_surf(min(dx_w, dx_e), min(dz_n, dz_s), 0.36);
+			if (!solid_bank(c + ivec2(-1, -1))) in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 + f.y)));
+			if (!solid_bank(c + ivec2(1, -1)))  in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 + f.y)));
+			if (!solid_bank(c + ivec2(-1, 1)))  in_beach_d = min(in_beach_d, length(vec2(0.5 + f.x, 0.5 - f.y)));
+			if (!solid_bank(c + ivec2(1, 1)))   in_beach_d = min(in_beach_d, length(vec2(0.5 - f.x, 0.5 - f.y)));
+			if (in_beach_d < 1.9) {
+				return -max(in_beach_d, 0.0) * step_px;
 			}
 		}
 		if (chamfer_banks) {
@@ -212,15 +227,25 @@ float bank_distance(vec2 xz) {
 	}
 
 	if (chamfer_banks) {
-		// Inner 45-degree concave grass fillets inside this water cell (matches _emit_water_cell)
-		bool s_w = solid_bank(c + ivec2(-1, 0)) && !is_beach_cell(c + ivec2(-1, 0));
-		bool s_e = solid_bank(c + ivec2( 1, 0)) && !is_beach_cell(c + ivec2( 1, 0));
-		bool s_n = solid_bank(c + ivec2( 0,-1)) && !is_beach_cell(c + ivec2( 0,-1));
-		bool s_s = solid_bank(c + ivec2( 0, 1)) && !is_beach_cell(c + ivec2( 0, 1));
+		// Smooth concave coastal beach cove corners so ocean surf waves round gently instead of sharp 90-degree L-angles!
+		bool b_w = is_beach_cell(c + ivec2(-1, 0));
+		bool b_e = is_beach_cell(c + ivec2( 1, 0));
+		bool b_n = is_beach_cell(c + ivec2( 0,-1));
+		bool b_s = is_beach_cell(c + ivec2( 0, 1));
 		float d_w = 0.5 + f.x;
 		float d_e = 0.5 - f.x;
 		float d_n = 0.5 + f.y;
 		float d_s = 0.5 - f.y;
+		if ((b_w || b_e) && (b_n || b_s)) {
+			float bx = min(b_w ? d_w : 2.0, b_e ? d_e : 2.0);
+			float bz = min(b_n ? d_n : 2.0, b_s ? d_s : 2.0);
+			min_d = min(min_d, max(0.0, smin_surf(bx, bz, 0.42)));
+		}
+		// Inner 45-degree concave grass fillets inside this water cell (matches _emit_water_cell)
+		bool s_w = solid_bank(c + ivec2(-1, 0)) && !b_w;
+		bool s_e = solid_bank(c + ivec2( 1, 0)) && !b_e;
+		bool s_n = solid_bank(c + ivec2( 0,-1)) && !b_n;
+		bool s_s = solid_bank(c + ivec2( 0, 1)) && !b_s;
 		if (s_n && s_w) {
 			if (d_w + d_n <= f_u) min_d = 0.0;
 			else {
@@ -382,85 +407,152 @@ void fragment() {
 	} else {
 		bool is_ocean = (v_col.g < 0.40);
 		bool is_ocean_surf = is_ocean && !lake_mode;
-		vec3 eff_shallow = lake_mode ? vec3(0.365, 0.685, 0.635) : water_shallow;
-		vec3 eff_deep = lake_mode ? vec3(0.082, 0.345, 0.342) : water_deep;
-		vec3 eff_foam = lake_mode ? vec3(0.905, 0.962, 0.935) : water_foam;
-		vec2 wp = floor(v_world_pos.xz * vec2(16.0, 10.0)) + 0.5;
-		float gravel = vnoise(wp * vec2(0.14, 0.21));
-		float coastWavePx = is_ocean_surf ? (sin(v_world_pos.x * 0.46 + v_world_pos.z * 0.34) * 6.8 + sin(v_world_pos.x * 1.16 - v_world_pos.z * 0.86 + 1.7) * 3.8) : 0.0;
-		float rawBankPx = bank_distance(v_world_pos.xz) + coastWavePx;
-		float shorePx = rawBankPx - (is_ocean_surf ? -7.0 : 1.15) - (is_ocean_surf ? 2.2 : 3.6) * gravel;
-		float depthNorm = clamp(shorePx / (is_ocean_surf ? 28.0 : (lake_mode ? 24.0 : 18.0)), 0.0, 1.0);
+		// Rich 5-tier jewel-toned pixel-art bathymetry palettes (translucent shallows -> vibrant mid -> deep basin -> pelagic heart!)
+		vec3 shoalCol    = lake_mode ? vec3(0.455, 0.745, 0.678) : vec3(0.555, 0.855, 0.862);
+		vec3 eff_shallow = lake_mode ? vec3(0.305, 0.635, 0.595) : vec3(0.335, 0.735, 0.818);
+		vec3 eff_mid     = lake_mode ? vec3(0.185, 0.495, 0.505) : vec3(0.198, 0.578, 0.745);
+		vec3 eff_deep    = lake_mode ? vec3(0.112, 0.372, 0.422) : vec3(0.128, 0.442, 0.658);
+		vec3 eff_abyss   = lake_mode ? vec3(0.074, 0.282, 0.358) : vec3(0.088, 0.332, 0.562);
+		vec3 eff_foam    = lake_mode ? vec3(0.918, 0.968, 0.945) : water_foam;
+		// Lock water strictly to the exact 16x8 px/m world pixel grid (matches meadow_grass & 442x278 viewport 1:1!)
+		vec2 wp = floor(v_world_pos.xz * vec2(16.0, 8.0)) + 0.5;
+		vec2 q_xz = wp / vec2(16.0, 8.0);
+		float bayer = bayer2x2_norm(ivec2(floor(wp)));
+		vec2 grid_pos = (q_xz - land_origin) / land_step;
+		bool in_beach_tile = is_beach_cell(ivec2(floor(grid_pos)));
+		float coastWavePx = is_ocean_surf
+			? (sin(q_xz.x * 0.44 + q_xz.y * 0.32) * 1.15 + sin(q_xz.x * 1.05 - q_xz.y * 0.80 + 1.5) * 0.45)
+			: ((sin(q_xz.x * 0.36 - q_xz.y * 0.29 + 0.5) * 0.30 + cos(q_xz.x * 0.22 + q_xz.y * 0.41 + 1.7) * 0.20) * 1.2);
+		float swashSlide = is_ocean_surf ? (sin(TIME * 1.35 + q_xz.x * 0.28 + q_xz.y * 0.22) * 0.55) : 0.0;
+		float rawBankPx = bank_distance(q_xz) + coastWavePx;
+		float shorePx = is_ocean_surf
+			? (rawBankPx + swashSlide + 5.0)
+			: (in_beach_tile ? (rawBankPx + 3.2) : (rawBankPx - 0.65));
+
+		// Pixel-snapped beach surf & river-mouth clip: landward of the crisp wave lip, reveal the real sloped wet beach mesh underneath!
+		// Guarantees ZERO depth-clip stencil masks, ZERO white river-mouth bars, and smoothly beveled cove arcs!
+		if ((is_ocean_surf || in_beach_tile) && shorePx < 0.0) {
+			discard;
+		}
+
+		// True multi-tile bathymetry (0..20m+ from land) + organic seabed sandbars/shoals + gentle tidal swell!
+		vec2 cell_dims = max(vec2(textureSize(land_cells, 0)), vec2(1.0));
+		vec2 out_m_v = max(max(land_origin - q_xz, q_xz - (land_origin + cell_dims * land_step)), vec2(0.0));
+		float out_m_d = length(out_m_v);
+		float bathy = clamp(shorePx / 32.0, 0.0, 1.0) * 0.14;
+		if (has_water_depth_tex) {
+			vec2 bathy_uv = clamp(grid_pos / cell_dims, vec2(0.0), vec2(1.0));
+			float rawBathy = textureLod(water_depth_tex, bathy_uv, 0.0).r;
+			bathy = max(bathy, rawBathy);
+			if (out_m_d > 0.01) {
+				bathy = clamp(bathy + smoothstep(0.0, 22.0, out_m_d) * 0.48, 0.0, 1.0);
+			}
+		} else {
+			bathy = clamp(shorePx / (is_ocean_surf ? 26.0 : 18.0), 0.0, 1.0);
+		}
+		// Unified C1-continuous non-linear bathymetry curve (zero seam at river mouths! Narrow rivers reach Tier 2-3 while open sea/lake reach Tier 4!)
+		float localShore = clamp(shorePx / (is_ocean_surf ? 26.0 : (lake_mode ? 22.0 : 18.0)), 0.0, 1.0);
+		float bathyCurve = pow(clamp(bathy * (lake_mode ? 1.50 : 1.38), 0.0, 1.0), 0.70);
+		float rawDepth = mix(localShore * 0.30, bathyCurve, smoothstep(0.12, 0.86, localShore));
+
+		// Broad organic submerged sandbars, reefs & lake-bed shoal pools (eliminates flat uniform monochrome water!)
+		float bedMacro = vnoise(q_xz * 0.105 + vec2(3.7, -5.2)) * 0.62 + vnoise(q_xz * 0.235 - vec2(8.1, 4.3)) * 0.38;
+		float bedShift = (bedMacro - 0.5) * (is_ocean ? 0.36 : (lake_mode ? 0.32 : 0.26));
+		float swellWave = sin(q_xz.x * 0.32 + q_xz.y * 0.44 - TIME * (lake_mode ? 0.38 : 0.58) + bedMacro * 2.4) * 0.048;
+		// Subtle C1-smooth cool shade along south-facing north banks/cliffs (uses linear water_depth_tex gradient — zero grid seams!)
+		float northBathy = has_water_depth_tex
+			? textureLod(water_depth_tex, clamp((grid_pos + vec2(0.0, -0.85)) / cell_dims, vec2(0.0), vec2(1.0)), 0.0).r
+			: bathy;
+		float bankShade = (!is_ocean_surf && shorePx > 1.5 && shorePx < 16.0)
+			? (clamp((bathy - northBathy) * 1.6, 0.0, 0.14) * (1.0 - smoothstep(4.0, 16.0, shorePx)))
+			: 0.0;
+		float depthNorm = clamp(rawDepth + bedShift * smoothstep(0.06, 0.32, localShore) + swellWave + bankShade, 0.0, 1.0);
 
 		vec2 pW = wp * 0.095;
-		float flowT = TIME * (lake_mode ? 0.62 : 1.05);
-		float h0 = (sin(pW.y * 2.4 - flowT + 1.6 * vnoise(pW * 0.9 - vec2(0.0, flowT * 0.35))) * 0.55
-			+ sin(pW.x * 1.9 - pW.y * 1.3 + flowT * 1.40) * 0.30
-			+ sin((pW.x + pW.y) * 3.1 - flowT * 1.85) * 0.15) * (lake_mode ? 0.68 : 1.0);
-		vec2 slope = vec2(cos(pW.x * 1.9 + flowT), cos(pW.y * 2.4 - flowT)) * (lake_mode ? 0.28 : 0.42);
+		float flowT = TIME * (lake_mode ? 0.58 : 0.96);
+		float h0 = (sin(pW.y * 2.2 - flowT + 1.15 * vnoise(pW * 0.8 - vec2(0.0, flowT * 0.32))) * 0.55
+			+ sin(pW.x * 1.8 - pW.y * 1.2 + flowT * 1.30) * 0.30
+			+ sin((pW.x + pW.y) * 2.8 - flowT * 1.70) * 0.15) * (lake_mode ? 0.65 : 1.0);
+		vec2 slope = vec2(cos(pW.x * 1.8 + flowT), cos(pW.y * 2.2 - flowT)) * (lake_mode ? 0.26 : 0.38);
 
-		vec2 bedPos = wp - slope * (1.6 + 2.2 * depthNorm);
-		vec2 pebGrid = bedPos / 4.8;
-		vec2 pebId = floor(pebGrid);
-		vec2 pebF = (pebGrid - pebId) - (0.22 + 0.56 * hash22(pebId + 4.3));
-		float pebSeed = hash21(pebId + 11.7);
-		float pebR = length(pebF * vec2(1.0, 1.30));
-		vec3 sandCol = lake_mode
-			? mix(vec3(0.42, 0.49, 0.43), vec3(0.58, 0.60, 0.49), vnoise(bedPos * 0.25))
-			: mix(vec3(0.68, 0.62, 0.47), vec3(0.83, 0.76, 0.59), vnoise(bedPos * 0.25));
-		vec3 cobbleCol = mix(vec3(0.45, 0.46, 0.42), vec3(0.66, 0.59, 0.49), pebSeed);
-		float pebMask = (1.0 - smoothstep(0.18, 0.34, pebR)) * smoothstep(lake_mode ? 0.24 : 0.32, 0.72, pebSeed);
-		vec3 bedCol = mix(sandCol, cobbleCol, pebMask);
+		// Crisp 5-band pixel-art water depth ramp with clean 1-2px Bayer dither step (matches toon_palette_opaque crispness!)
+		float dBand = depthNorm + bayer * 0.042 - h0 * 0.028;
+		vec3 water = eff_abyss;
+		if (dBand < 0.68) water = eff_deep;
+		if (dBand < 0.42) water = eff_mid;
+		if (dBand < 0.20) water = eff_shallow;
+		if (dBand < 0.08) water = shoalCol;
 
+		// Delicate sunlit pixel Voronoi caustics strictly in crystal-clear shallows (amplified automatically during M5 diving!)
+		vec2 bedPos = wp - slope * (1.2 + 1.6 * depthNorm);
 		float voroCaustic = evalPixelVoronoiCaustics(bedPos, slope, TIME, dive_submerge_mix);
-		float caustic = voroCaustic * mix(1.0 - 0.46 * depthNorm, 0.92, dive_submerge_mix) * (1.0 - night_approx * 0.75) * (1.0 - rain_amount * 0.55);
-		bedCol += mix(vec3(0.24, 0.34, 0.30), vec3(0.32, 0.54, 0.56), dive_submerge_mix) * caustic * (lake_mode ? 0.48 : 0.68);
-
-		vec3 transmit = exp(-depthNorm * (lake_mode ? 1.55 : 1.75) * vec3(0.76, 0.22, 0.15));
-		if (dive_submerge_mix > 0.005) {
-			transmit = mix(transmit, vec3(0.56, 0.78, 0.90), dive_submerge_mix * 0.64);
+		if (voroCaustic > 0.52 && (dBand < 0.26 || dive_submerge_mix > 0.05) && night_approx < 0.72 && rain_amount < 0.55) {
+			vec3 caustCol = mix(shoalCol, eff_foam, 0.38);
+			float caustA = mix(voroCaustic > 0.82 ? 0.17 : 0.09, voroCaustic > 0.82 ? 0.42 : 0.24, dive_submerge_mix);
+			water = mix(water, caustCol, caustA * (1.0 - night_approx * 0.65));
 		}
-		vec3 shallowTint = bedCol * (lake_mode ? vec3(0.76, 0.95, 0.90) : vec3(0.84, 0.96, 0.97));
-		vec3 water = mix(eff_deep, shallowTint, transmit * 0.78);
 
-		vec3 skyRefl = mix(mix(lake_mode ? vec3(0.50, 0.79, 0.80) : vec3(0.58, 0.84, 0.97), vec3(0.96, 0.70, 0.50), dusk_approx), vec3(0.20, 0.32, 0.56), night_approx);
-		water = mix(water, skyRefl, clamp(0.18 + 0.24 * smoothstep(-0.3, 0.6, h0), 0.0, 0.55) * (lake_mode ? 0.50 : 0.45));
-		water += vec3(0.05, 0.10, 0.12) * smoothstep(0.32, 0.78, h0 * 0.5 + 0.5) * (1.0 - night_approx * 0.5);
+		// Authentic 1px-tall horizontal pixel-art wave crest dashes + subtle deep-water wave-trough shadow dashes
+		float driftX = floor(TIME * (lake_mode ? 1.6 : 2.4));
+		vec2 dashCoord = vec2(wp.x + driftX, wp.y);
+		vec2 dashCell = floor(dashCoord / vec2(12.0, 5.0));
+		float dashSeed = hash21(dashCell + vec2(3.1, 17.4));
+		vec2 dashLoc = mod(dashCoord, vec2(12.0, 5.0));
+		float dashLen = 2.0 + floor(dashSeed * 3.0);
+		float dashX0 = floor(fract(dashSeed * 9.3) * (10.0 - dashLen));
+		float dashY0 = floor(fract(dashSeed * 5.7) * 4.0);
+		bool onWaveDash = (dashSeed > (lake_mode ? 0.70 : 0.64))
+			&& (abs(dashLoc.y - (dashY0 + 0.5)) < 0.5)
+			&& (dashLoc.x >= dashX0 && dashLoc.x < dashX0 + dashLen)
+			&& (h0 > -0.18) && (depthNorm > 0.12) && (night_approx < 0.78);
+		if (onWaveDash) {
+			water = mix(water, mix(eff_shallow, eff_foam, 0.58), lake_mode ? 0.32 : 0.40);
+		} else if (dBand > 0.34 && dashSeed < 0.24 && (abs(dashLoc.y - (dashY0 + 0.5)) < 0.5) && (dashLoc.x >= dashX0 && dashLoc.x < dashX0 + dashLen)) {
+			// Crisp 1px darker swell trough dash in mid/deep water for tactile pixel-art wave rhythm
+			water = mix(water, eff_abyss * 0.84, 0.38);
+		}
+		if (dusk_approx > 0.05) {
+			water = mix(water, water * vec3(1.06, 0.94, 0.88) + vec3(0.05, 0.02, 0.01), dusk_approx * 0.45);
+		}
+		if (night_approx > 0.05) {
+			water = mix(water, water * vec3(0.58, 0.68, 0.86), night_approx * 0.65);
+		}
+		water *= mix(1.0, 0.80, rain_amount);
 
-		vec3 basin = autumn_pond ? vec3(0.056, 0.205, 0.197) : (lake_mode ? vec3(0.042, 0.225, 0.212) : vec3(0.046, 0.263, 0.345));
-		water = mix(water, basin, 0.28 + 0.52 * depthNorm);
-		water *= mix(1.0, 0.77, rain_amount);
-		if (lake_mode && !autumn_pond && shorePx > 1.0 && shorePx < 25.0) {
-			// Calm evergreen shoreline canopy reflection band unique to Lake District waters (smoothly fades out before 32px cap)
-			vec2 lref_uv = wp * vec2(0.042, 0.080) + vec2(h0 * 0.20, 0.0);
-			float pine_canopy = vnoise(lref_uv) * 0.68 + vnoise(lref_uv * 2.5) * 0.32;
-			float pine_band = smoothstep(0.44, 0.68, pine_canopy) * smoothstep(1.0, 4.5, shorePx) * (1.0 - smoothstep(6.0, 23.0, shorePx));
-			water = mix(water, vec3(0.068, 0.242, 0.195), pine_band * 0.44 * (1.0 - 0.5 * rain_amount));
+		if (lake_mode && !autumn_pond && shorePx > 1.5 && shorePx < 22.0) {
+			// Crisp quantized evergreen shoreline canopy reflection band unique to Lake District waters
+			vec2 lref_uv = wp * vec2(0.042, 0.072) + vec2(h0 * 0.18, 0.0);
+			float pine_canopy = vnoise(lref_uv) * 0.70 + vnoise(lref_uv * 2.2) * 0.30;
+			float pine_gate = pine_canopy * smoothstep(1.5, 4.0, shorePx) * (1.0 - smoothstep(12.0, 22.0, shorePx));
+			if (pine_gate + bayer * 0.08 > 0.50) {
+				water = mix(water, vec3(0.085, 0.275, 0.228), 0.36 * (1.0 - 0.5 * rain_amount));
+			}
 		}
 		if (autumn_pond) {
-			vec2 ref_uv = wp * vec2(0.048, 0.085) + vec2(h0 * 0.23, 0.0);
-			float canopy = vnoise(ref_uv) * 0.72 + vnoise(ref_uv * 2.7) * 0.28;
-			float ochre = smoothstep(0.47, 0.67, canopy) * (1.0 - smoothstep(5.0, 24.0, shorePx));
-			water = mix(water, vec3(0.74, 0.41, 0.085), ochre * 0.76);
+			vec2 ref_uv = wp * vec2(0.048, 0.078) + vec2(h0 * 0.20, 0.0);
+			float canopy = vnoise(ref_uv) * 0.72 + vnoise(ref_uv * 2.4) * 0.28;
+			float ochre = smoothstep(0.48, 0.66, canopy) * (1.0 - smoothstep(5.0, 22.0, shorePx));
+			if (ochre + bayer * 0.08 > 0.40) {
+				water = mix(water, vec3(0.74, 0.41, 0.085), 0.52);
+			}
 			vec2 id = floor(wp / vec2(6.0, 4.0));
 			if (hash21(id) > 0.78 && shorePx < 16.0 && length(mod(wp, vec2(6, 4)) - vec2(3, 2)) < 1.28) {
 				water = mix(vec3(0.70, 0.16, 0.025), vec3(1.0, 0.63, 0.12), hash21(id + 2.4));
 			}
 		}
-		float peb_max_d = lake_mode ? 15.0 : 9.5;
-		if (shorePx > 0.0 && shorePx < peb_max_d) {
-			float peb_fade = smoothstep(0.4, 2.8, shorePx) * (1.0 - smoothstep(lake_mode ? 6.5 : 4.5, peb_max_d, shorePx));
+		float peb_max_d = lake_mode ? 13.0 : 8.5;
+		if (!is_ocean_surf && shorePx > 1.0 && shorePx < peb_max_d) {
 			vec2 rock = floor(wp / vec2(7.0, 5.0));
 			float seed = hash21(rock);
 			vec2 local = mod(wp, vec2(7.0, 5.0)) - vec2(3.5, 2.5);
-			if (peb_fade > 0.01 && seed > (lake_mode ? 0.52 : 0.57) && length(local * vec2(0.8, 1.3)) < 1.6 + seed * 0.8) {
+			if (seed > (lake_mode ? 0.56 : 0.62) && length(local * vec2(0.85, 1.25)) < 1.55 + seed * 0.65) {
 				vec3 pebble = lake_mode
-					? mix(vec3(0.14, 0.22, 0.20), vec3(0.48, 0.50, 0.42), seed)
-					: mix(vec3(0.10, 0.16, 0.18), vec3(0.57, 0.51, 0.35), seed);
-				water = mix(water, pebble * (local.y < -0.4 ? 1.3 : 0.60), (lake_mode ? 0.54 : 0.64) * peb_fade);
+					? ((seed > 0.78) ? vec3(0.45, 0.50, 0.44) : vec3(0.24, 0.34, 0.32))
+					: ((seed > 0.80) ? vec3(0.58, 0.53, 0.39) : vec3(0.24, 0.33, 0.34));
+				water = mix(water, pebble, 0.52);
 			}
 		}
-		vec2 surface = wp / vec2(16.0, 10.0);
+		vec2 surface = q_xz;
 		if (crown_count > 0) {
 			vec2 view_axis = normalize(vec2(INV_VIEW_MATRIX[2].xz) + vec2(0.00001));
 			vec2 across = vec2(view_axis.y, -view_axis.x);
@@ -475,7 +567,10 @@ void fragment() {
 				water = mix(water, reflection, shade * ((lake_mode ? 0.54 : 0.44) - h0 * 0.22) * (1.0 - 0.5 * rain_amount));
 			}
 		}
-		water *= mix(vec3(1.0), vec3(0.72, 0.84, 0.94), valley_cloud(surface));
+		float cloud_w = valley_cloud(surface);
+		if (cloud_w + bayer * 0.10 > 0.45) {
+			water *= vec3(0.84, 0.90, 0.96);
+		}
 		for (int i = 0; i < lane_count; i++) {
 			vec4 lane = fish_lanes[i];
 			vec2 axis = normalize(lane.zw - lane.xy);
@@ -511,7 +606,7 @@ void fragment() {
 			float seed = hash21(pad_id + vec2(1.0, 7.4));
 			float pad_thresh = lake_mode ? 0.77 : 0.72;
 			float bank_min = lake_mode ? 7.0 : 10.0;
-			float c_bank = bank_distance(centre / vec2(16.0, 10.0));
+			float c_bank = bank_distance(centre / vec2(16.0, 8.0));
 			bool pad_in_band = (c_bank > bank_min) && (!lake_mode || c_bank < 30.5 || seed > 0.93);
 			if (seed > pad_thresh && pad_in_band) {
 				vec2 local = wp - centre;
@@ -676,49 +771,51 @@ void fragment() {
 		}
 
 		if (is_ocean_surf) {
-			// Painterly Multi-Zone Ocean Beach Swash: warm wet golden sand -> frothy lacy surf -> crystal mint shallow shoal -> turquoise sea!
-			float shoalMix = 1.0 - smoothstep(0.0, 29.0, shorePx);
-			float veryShallow = 1.0 - smoothstep(-2.0, 12.0, shorePx);
-			vec3 wetBeachSand = mix(vec3(0.735, 0.628, 0.468), vec3(0.865, 0.778, 0.605), vnoise(wp * 0.16));
-			vec3 crystalAqua  = mix(vec3(0.615, 0.895, 0.885), water_shallow, 0.38);
-			water = mix(water, crystalAqua, shoalMix * 0.78);
-			water = mix(water, mix(wetBeachSand, crystalAqua, 0.48), veryShallow * 0.74);
-
-			float arcWarp = sin(wp.x * 0.042 + wp.y * 0.030) * 1.65 + (vnoise(wp * 0.075) - 0.5) * 1.35;
-			float tWave1 = fract(TIME * 0.26 + arcWarp * 0.11);
-			float tWave2 = fract(TIME * 0.26 + 0.50 + arcWarp * 0.11);
-			float d1 = mix(26.0, 1.4, pow(tWave1, 0.74));
-			float d2 = mix(26.0, 1.4, pow(tWave2, 0.74));
+			// Crisp Hand-Pixeled Ocean Beach Surf (matches waterfall & toon_palette_opaque! Zero blurry Gaussian haze, zero hard sand-mask seam!)
+			float arcWarp = sin(wp.x * 0.045 + wp.y * 0.036) * 1.15;
+			float tWave1 = fract(TIME * 0.24 + arcWarp * 0.10);
+			float tWave2 = fract(TIME * 0.24 + 0.50 + arcWarp * 0.10);
+			float d1 = mix(20.0, 1.5, pow(tWave1, 0.78));
+			float d2 = mix(20.0, 1.5, pow(tWave2, 0.78));
 			float env1 = sin(tWave1 * 3.14159265);
 			float env2 = sin(tWave2 * 3.14159265);
-			float jitterD = shorePx + (vnoise(wp * 0.16 + vec2(TIME * 0.20, 0.0)) - 0.5) * 2.8;
+			float waveJit = (vnoise(wp * 0.14 + vec2(TIME * 0.16, 0.0)) - 0.5) * 1.45;
+			float jd = shorePx + waveJit;
 
-			float crest1 = exp(-abs(jitterD - d1) / 2.15) * env1;
-			float crest2 = exp(-abs(jitterD - d2) / 2.15) * env2;
-			float shoreLip = exp(-abs(jitterD - 2.4 + sin(TIME * 1.45 + arcWarp) * 1.55) / 2.10);
-			float cells = (shorePx < 28.0) ? foamBubbleWalls(wp * 0.21 + vec2(sin(TIME * 0.65) * 0.4, TIME * 0.28)) : 1.0;
-			float lace = (1.0 - smoothstep(0.08, 0.28, cells)) * (1.0 - smoothstep(2.0, 22.0, jitterD)) * 0.58;
-
-			float totalFoam = clamp(max(shoreLip * 0.84, max(crest1, crest2) * 0.82) + lace * 0.48, 0.0, 1.0);
-			float qFoam = floor(clamp(totalFoam * 1.12, 0.0, 1.0) * 4.0) / 4.0;
-			vec3 surfCol = mix(water, water_foam, clamp(qFoam * 0.90, 0.0, 0.90));
-			col = mix(wetBeachSand, surfCol, smoothstep(-3.6, 4.2, shorePx));
+			vec3 foamMid = mix(shoalCol, eff_foam, 0.52);
+			col = water;
+			// Crisp 1-2px frothy shoreline lip right where surf meets wet beach sand
+			bool onShoreLip = (shorePx < 1.85) || (shorePx < 3.1 && (waveJit + bayer * 0.9) > 0.15);
+			// Crisp rolling 1-2px incoming wave-crest ribbons
+			bool onCrest1 = (env1 > 0.28) && (abs(jd - d1) < (0.85 + 0.45 * env1));
+			bool onCrest2 = (env2 > 0.28) && (abs(jd - d2) < (0.85 + 0.45 * env2));
+			// Crisp pixel foam lace pockets in the shallow surf band
+			bool onLace = false;
+			if (shorePx < 10.5 && shorePx >= 1.8) {
+				float cells = foamBubbleWalls(wp * 0.20 + vec2(sin(TIME * 0.55) * 0.35, TIME * 0.22));
+				onLace = (cells < (0.20 - shorePx * 0.012));
+			}
+			if (onLace) {
+				col = foamMid;
+			}
+			if (onCrest1 || onCrest2) {
+				col = ((abs(jd - d1) < 0.65 && env1 > 0.45) || (abs(jd - d2) < 0.65 && env2 > 0.45)) ? eff_foam : foamMid;
+			}
+			if (onShoreLip) {
+				col = (shorePx < 1.35) ? eff_foam : foamMid;
+			}
 		} else {
-			// Calm Inland River & Pond Edge: clear pebble-tinted shallow margin + gentle water-lip shimmer (zero dark mud band!)
-			float swashPhase = TIME * 1.45 + sin(wp.x * 0.05 + wp.y * 0.04) * 1.1;
-			float excursion = (-0.34 * cos(swashPhase) - 0.08 * cos(2.0 * swashPhase + 0.35)) * 1.8;
-			float swashD = shorePx + excursion + (vnoise(wp * 0.15) - 0.5) * 1.6;
-			float lip = exp(-abs(swashD - 1.5) / 1.35);
-			float foamBand = (abs(swashD - 3.6) < 8.5)
-				? (exp(-abs(swashD - 3.6) / 2.1) * smoothstep(0.40, 0.72, vnoise(wp * 0.18 + vec2(TIME * 0.25, 0.0))))
-				: 0.0;
-			float cells = (foamBand > 0.005) ? foamBubbleWalls(wp * 0.24 + vec2(0.0, excursion * 0.32)) : 1.0;
-			float foamAmt = clamp(lip * 0.88 + foamBand * (1.0 - smoothstep(0.08, 0.26, cells)) * 0.68, 0.0, 1.0);
-			vec3 bankShoal = lake_mode
-				? mix(vec3(0.36, 0.48, 0.42), vec3(0.54, 0.56, 0.46), gravel)
-				: mix(vec3(0.46, 0.56, 0.48), vec3(0.68, 0.64, 0.50), gravel);
-			float rim = smoothstep(0.34, 0.66, foamAmt) * (autumn_pond ? 0.24 : (lake_mode ? 0.32 : 0.52));
-			col = mix(mix(bankShoal, eff_shallow, 0.45), mix(water, eff_foam, rim), smoothstep(-0.9, 1.1, shorePx));
+			// Crisp Inland River & Lake Shoreline: clean 1px animated foam-lip shimmer + crystal shallow shelf (zero blurry glow!)
+			float swashPhase = TIME * 1.35 + sin(wp.x * 0.05 + wp.y * 0.05) * 0.9;
+			float excursion = -0.35 * cos(swashPhase) * 1.1;
+			float swashD = shorePx + excursion + (vnoise(wp * 0.16) - 0.5) * 1.05;
+			col = water;
+			vec3 rimSoft = mix(shoalCol, eff_foam, lake_mode ? 0.38 : 0.52);
+			if (swashD < 1.35) {
+				col = (autumn_pond || lake_mode) ? rimSoft : eff_foam;
+			} else if (swashD < 2.65 && (vnoise(wp * 0.22 + vec2(TIME * 0.20, 0.0)) + bayer * 0.18 > 0.54)) {
+				col = rimSoft;
+			}
 		}
 	}
 
@@ -746,8 +843,8 @@ void fragment() {
 
 void light() {
 	if (LIGHT_IS_DIRECTIONAL) {
-		float sh = smoothstep(0.20, 0.85, clamp(ATTENUATION, 0.0, 1.0));
-		vec3 lit_mul = mix(vec3(0.58, 0.70, 0.88), vec3(1.0, 0.99, 0.97), sh);
+		float sh = smoothstep(0.38, 0.62, clamp(ATTENUATION, 0.0, 1.0));
+		vec3 lit_mul = mix(vec3(0.64, 0.74, 0.90), vec3(1.0, 0.99, 0.97), sh);
 		lit_mul *= max(1.0 - time_shade_bias * 0.20, 0.48);
 		DIFFUSE_LIGHT += lit_mul * night_tint;
 	} else {

@@ -78,6 +78,14 @@ varying vec4 v_vert_col;
 varying float wet_gloss;
 varying float wet_sun_spark;
 
+float bayer2x2_norm(ivec2 sp) {
+	int idx = (sp.x & 1) + ((sp.y & 1) << 1);
+	if (idx == 0) return -0.375;
+	if (idx == 3) return -0.125;
+	if (idx == 1) return  0.125;
+	return 0.375;
+}
+
 float hash21(vec2 p) {
 	vec3 p3 = fract(vec3(p.xyx) * 0.1031);
 	p3 += dot(p3, p3.yzx + 33.33);
@@ -282,6 +290,14 @@ ivec4 fetchGridCellFast(ivec2 cc, int gw, int gh) {
 	return ivec4(surf, wat, lv, flg);
 }
 
+float beachSideVal(ivec4 c, int lv0) {
+	if (c.z > lv0) return 0.0;
+	if (c.x == 5 && c.y == 0) return 1.0;
+	// Water, piers/docks, and rock shore are neutral (0.5): grass+water=0.25 (pure grass), beach+water=0.75 (pure sand)!
+	if (c.y > 0 || c.x == 6 || c.x == 1) return 0.5;
+	return 0.0;
+}
+
 bool tilesConnectFlush(int mySurf, int myLv, ivec4 nb) {
 	if (nb.y > 0) {
 		// Sandy beaches (5), rocky shores (1), and wooden piers/docks (6) extend flush into water without a green grass border!
@@ -332,8 +348,10 @@ vec2 evalGridSurfaceSDFrom3x3(vec2 gp, ivec2 tc, vec2 wp, int gw, int gh,
 		}
 	}
 
-	float orgWave = (vnoise(wp * 0.12 + vec2(4.1, 9.7)) - 0.5) * 2.6
-		+ (vnoise(wp * 0.28 + vec2(17.3, 2.5)) - 0.5) * 1.1;
+	float orgWave = (vnoise(wp * 0.11 + vec2(4.1, 9.7)) - 0.5) * 1.9
+		+ (vnoise(wp * 0.26 + vec2(17.3, 2.5)) - 0.5) * 0.9;
+	float macroWave = (vnoise(wp * 0.017 + vec2(11.3, 5.7)) - 0.5) * 4.2
+		+ (vnoise(wp * 0.048 + vec2(-4.1, 16.8)) - 0.5) * 2.2;
 	float edgePerturbX = 0.0;
 	float edgePerturbY = 0.0;
 	float inset = 2.2;
@@ -342,22 +360,24 @@ vec2 evalGridSurfaceSDFrom3x3(vec2 gp, ivec2 tc, vec2 wp, int gw, int gh,
 	if (mySurf == 1) {
 		float row = floor(wp.y / 7.0);
 		float col_i = floor((wp.x + mod(row, 2.0) * 5.0) / 10.0);
-		float stoneNibX = (hash21(vec2(row * 1.7, float(tc.x) * 3.1)) - 0.5) * 2.3;
-		float stoneNibY = (hash21(vec2(col_i * 1.9, float(tc.y) * 2.9)) - 0.5) * 2.1;
-		edgePerturbX = clamp(orgWave * 0.55 + stoneNibX, -2.2, 2.2);
-		edgePerturbY = clamp(orgWave * 0.50 + stoneNibY, -2.1, 2.1);
+		float stoneNibX = (hash21(vec2(row * 1.7, float(tc.x) * 3.1)) - 0.5) * 1.8;
+		float stoneNibY = (hash21(vec2(col_i * 1.9, float(tc.y) * 2.9)) - 0.5) * 1.6;
+		edgePerturbX = clamp(macroWave * 0.24 + orgWave * 0.55 + stoneNibX, -2.8, 2.8);
+		edgePerturbY = clamp(macroWave * 0.24 + orgWave * 0.52 + stoneNibY, -2.6, 2.6);
 		inset = 2.0;
-		cornerR = 5.2;
+		cornerR = 5.0;
 	} else if (mySurf == 2 || mySurf == 4) {
-		edgePerturbX = clamp(orgWave * 0.95, -2.4, 2.4);
-		edgePerturbY = clamp(orgWave * 0.90, -2.3, 2.3);
-		inset = (mySurf == 4) ? 2.2 : 2.3;
-		cornerR = (mySurf == 4) ? 5.8 : 6.0;
+		edgePerturbX = clamp(macroWave * 0.30 + orgWave * 0.72, -2.8, 2.8);
+		edgePerturbY = clamp(macroWave * 0.28 + orgWave * 0.70, -2.6, 2.6);
+		inset = (mySurf == 4) ? 2.0 : 2.1;
+		cornerR = (mySurf == 4) ? 5.6 : 5.8;
 	} else if (mySurf == 5) {
-		edgePerturbX = clamp(orgWave * 1.38, -3.8, 3.8);
-		edgePerturbY = clamp(orgWave * 1.32, -3.6, 3.6);
-		inset = 1.6;
-		cornerR = 7.4;
+		// Isotropic in-phase sweeping coastal dune wave: grass tongues encroach organically into beach when macroWave < 0,
+		// and golden sand dunes spill smoothly into grass via beachDrift when macroWave > 0!
+		edgePerturbX = clamp(macroWave * 1.25 + orgWave * 1.20, -13.5, 5.5);
+		edgePerturbY = clamp(macroWave * 1.25 + orgWave * 1.18, -13.2, 5.5);
+		inset = 0.0;
+		cornerR = 11.0;
 	} else if (mySurf == 6) {
 		edgePerturbX = clamp(orgWave * 0.25, -0.8, 0.8);
 		edgePerturbY = clamp(orgWave * 0.25, -0.8, 0.8);
@@ -371,9 +391,9 @@ vec2 evalGridSurfaceSDFrom3x3(vec2 gp, ivec2 tc, vec2 wp, int gw, int gh,
 	}
 
 	float limL = halfPx - inset + edgePerturbX;
-	float limR = halfPx - inset - edgePerturbX;
+	float limR = halfPx - inset + ((mySurf == 5) ? edgePerturbX : -edgePerturbX);
 	float limU = halfPx - inset + edgePerturbY;
-	float limD = halfPx - inset - edgePerturbY;
+	float limD = halfPx - inset + ((mySurf == 5) ? edgePerturbY : -edgePerturbY);
 
 	float dL = sameL ? -100.0 : (-u.x - limL);
 	float dR = sameR ? -100.0 : ( u.x - limR);
@@ -417,12 +437,12 @@ vec2 evalGridSurfaceSDFrom3x3(vec2 gp, ivec2 tc, vec2 wp, int gw, int gh,
 				radial = length(u - dir * max(dot(dir, u), 0.0));
 			}
 			float wear = hash21(floor(wp / vec2(3.0, 2.0)));
-			sd = radial - halfPx * 0.65 + orgWave * 1.8 + (wear - 0.5) * 2.0;
+			sd = radial - halfPx * 0.65 + macroWave * 0.40 + orgWave * 1.85 + (wear - 0.5) * 2.2;
 			if (links == 1 && dot(u, dir) < 0.0) sd += wear * 5.0;
 			return vec2(sd, 2.0);
 		}
 	}
-	float innerR = 2.4;
+	float innerR = (mySurf == 5) ? 3.6 : 2.4;
 	if (sameL && sameU && !tilesConnectFlush(mySurf, myLv, cLU)) sd = max(sd, innerR - length(u - vec2(-halfPx, -halfPx)));
 	if (sameR && sameU && !tilesConnectFlush(mySurf, myLv, cRU)) sd = max(sd, innerR - length(u - vec2( halfPx, -halfPx)));
 	if (sameL && sameD && !tilesConnectFlush(mySurf, myLv, cLD)) sd = max(sd, innerR - length(u - vec2(-halfPx,  halfPx)));
@@ -505,26 +525,26 @@ vec3 shadeV2Cobblestone(vec2 wp, float insideDist, float chemMoss, float localWe
 
 vec3 shadeV2WarmEarthPath(vec2 wp, float insideDist, float chemNear, float localWet) {
 	vec2 p = floor(wp);
-	float macro = fbm2(p * 0.035 + vec2(13.7, -8.2));
-	float mid   = vnoise(p * 0.14 + vec2(-5.1, 21.4));
-	float grain = hash21(p + vec2(7.3, 19.1));
+	float bayer = bayer2x2_norm(ivec2(p));
+	float macro = fbm2(p * 0.032 + vec2(13.7, -8.2));
+	float mid   = vnoise(p * 0.11 + vec2(-5.1, 21.4));
 
 	vec3 earthWarm = path_earth;
 	vec3 earthMid  = path_earth * 0.91;
 	vec3 earthDeep = path_earth * 0.82;
 
-	float q = floor(clamp(macro * 0.65 + mid * 0.35, 0.0, 1.0) * 4.0 + (grain - 0.5) * 0.35) / 4.0;
-	vec3 col = mix(earthDeep, earthMid, clamp(q * 1.6, 0.0, 1.0));
-	col = mix(col, earthWarm, clamp((q - 0.42) * 1.7, 0.0, 1.0));
+	float band = macro * 0.68 + mid * 0.32 + bayer * 0.12;
+	vec3 col = (band > 0.62) ? earthWarm : ((band > 0.32) ? earthMid : earthDeep);
 
-	float rimFactor = max(1.0 - smoothstep(0.0, 3.4, insideDist), smoothstep(0.38, 0.92, chemNear) * 0.38);
-	vec3 rimMoss = mix(grass_base * 0.94, earthDeep * 0.96, mid);
-	col = mix(col, rimMoss, rimFactor * 0.50);
+	// Crisp 1-2px recessed dirt rim (zero wide blurry fade!)
+	if (insideDist < 1.65) {
+		col = earthDeep;
+	}
 
 	vec2 pebCell = floor(p / 2.0);
 	float pebH = hash21(pebCell + 41.9);
-	if (pebH > 0.972 && insideDist > 2.2) {
-		col = mix(col, path_stone * 1.08, 0.50);
+	if (pebH > 0.975 && insideDist > 2.2) {
+		col = mix(col, path_stone * 1.08, 0.55);
 	}
 	col = mix(col, col * vec3(0.76, 0.79, 0.85), localWet * 0.62);
 	return col;
@@ -570,34 +590,27 @@ vec3 shadeDarkLoamPath(vec2 wp, float insideDist, float chemNear, float localWet
 
 vec3 shadeSandPath(vec2 wp, float insideDist, float localWet, float worldY) {
 	vec2 p = floor(wp);
-	float wave = sin(p.x * 0.28 + p.y * 0.52 + vnoise(p * 0.09) * 2.4) * 0.5 + 0.5;
-	float q = floor(clamp(wave * 0.72 + vnoise(p * 0.22) * 0.28, 0.0, 1.0) * 3.0) / 3.0;
-	vec3 s0 = vec3(0.831, 0.737, 0.580); // #D4BC94
-	vec3 s1 = vec3(0.918, 0.847, 0.682); // #EAD8AE
-	vec3 s2 = vec3(0.965, 0.910, 0.784); // #F6E8C8
-	vec3 col = mix(s0, s1, smoothstep(0.0, 0.52, q));
-	col = mix(col, s2, smoothstep(0.48, 1.0, q));
-	if (hash21(floor(p * 0.5)) > 0.982 && insideDist > 2.0 && worldY > -0.04) {
-		col = mix(col, vec3(0.910, 0.620, 0.518), 0.72); // warm coral shell fleck
+	float bayer = bayer2x2_norm(ivec2(p));
+	// Crisp 3-tone hand-pixeled sunlit golden beach sand (warm & balanced, never blown-out near-white!)
+	float wave = sin(p.x * 0.22 + p.y * 0.44 + vnoise(p * 0.065) * 1.8) * 0.5 + 0.5;
+	float sandBand = wave * 0.74 + vnoise(p * 0.085 + vec2(4.2, 11.7)) * 0.26 + bayer * 0.055;
+	vec3 s0 = vec3(0.842, 0.752, 0.585); // warm shaded dune trough
+	vec3 s1 = vec3(0.885, 0.805, 0.638); // classic golden beach sand
+	vec3 s2 = vec3(0.918, 0.850, 0.692); // sunlit sand crest
+	vec3 col = (sandBand > 0.66) ? s2 : ((sandBand > 0.30) ? s1 : s0);
+
+	if (hash21(floor(p * 0.5)) > 0.986 && insideDist > 2.0 && worldY > -0.22) {
+		col = vec3(0.895, 0.650, 0.535); // crisp coral shell pixel fleck
 	}
-	// Natural sloped beach tidal gradient: dry sun-gold sand -> damp honey wrack line -> glossy wet swash sand + lacy receding foam!
-	float tideJitter = (vnoise(p * 0.11 + vec2(3.7, 9.1)) - 0.5) * 0.042;
-	float swashPulse = sin(TIME * 1.45 + sin(p.x * 0.05 + p.y * 0.04) * 1.1) * 0.018;
-	float effY = worldY + tideJitter + swashPulse;
-	float dampSand = smoothstep(-0.015, -0.105, effY);
-	float wetSwash = smoothstep(-0.105, -0.205, effY);
-	if (dampSand > 0.005) {
-		vec3 dampCol = vec3(0.785, 0.655, 0.478); // warm honey-amber damp tidal sand
-		vec3 wetCol  = vec3(0.665, 0.558, 0.418); // glossy saturated shoreline sand
-		col = mix(col, dampCol, dampSand * 0.78);
-		col = mix(col, wetCol, wetSwash * 0.86);
-		// Subtle sky-aqua sheen & crisp receding white sea-foam flecks right above the surf line
-		float skySheen = wetSwash * (0.22 + 0.16 * sin(p.x * 0.19 - TIME * 1.45));
-		col = mix(col, vec3(0.675, 0.855, 0.895), clamp(skySheen, 0.0, 0.34));
-		float wrackLine = exp(-abs(effY + 0.155) / 0.022) * smoothstep(0.46, 0.76, vnoise(p * 0.24 + vec2(TIME * 0.18, 0.0)));
-		col = mix(col, vec3(0.955, 0.978, 0.968), clamp(wrackLine * 0.72, 0.0, 0.76));
+	// Real L0 coastal beach foreshore tidal bands: L0 flat beach = -0.18 (pure dry sand!), slopes to water = -0.40!
+	float swashPulse = sin(TIME * 1.35 + p.x * 0.02 + p.y * 0.025) * 0.010;
+	float effY = worldY + swashPulse + bayer * 0.008;
+	if (effY < -0.245) {
+		vec3 dampCol = vec3(0.812, 0.716, 0.545); // warm honey damp foreshore sand
+		vec3 wetCol  = vec3(0.742, 0.642, 0.478); // saturated wet shoreline sand meeting crisp white surf lip
+		col = (effY < -0.335) ? wetCol : dampCol;
 	}
-	return mix(col, col * vec3(0.82, 0.84, 0.88), localWet * 0.58);
+	return mix(col, col * vec3(0.84, 0.86, 0.90), localWet * 0.54);
 }
 
 vec3 shadeCedarBoardwalk(vec2 wp, float localWet) {
@@ -664,7 +677,8 @@ void fragment() {
 	vec4 lutSample = has_noise_lut ? textureLod(meadow_noise_lut, wp * (1.0 / 512.0), 0.0) : vec4(0.0);
 	float macroPatch = has_noise_lut ? lutSample.r : fbm2(wp * 0.010);
 	float midPatch   = has_noise_lut ? lutSample.g : vnoise(wp * 0.042 + vec2(31.4, 12.8));
-	float microGrain = hash21(wp);
+	float bayer      = bayer2x2_norm(ivec2(floor(wp)));
+	float microGrain = 0.5 + bayer * 0.65; // Clean ordered 2x2 Bayer dither (zero TV-static noise pixels!)
 	float breezeSwell = (mv_fast_sin(v_world_pos.x * 0.36 + v_world_pos.z * 0.24 - TIME * 1.15) * 0.5 + 0.5) * clamp(wind_strength * 1.75, 0.0, 1.0);
 
 	// Seasonal palette ramp adaptation (0=spring, 1=summer, 2=autumn, 3=winter frosted sage)
@@ -692,15 +706,14 @@ void fragment() {
 		sDeep = mix(sDeep, vec3(0.375, 0.425, 0.445), wMix * 0.70);
 	}
 
-	vec3 turfDeep = mix(sShade, sBase, 0.24);
-	vec3 turfMid  = mix(sBase, sMid, 0.18);
-	vec3 turfWarm = mix(sBase, sMid, 0.72 + 0.18 * sunnyDayLift);
+	vec3 turfDeep = mix(sShade, sBase, 0.32);
+	vec3 turfMid  = mix(sBase, sMid, 0.22);
+	vec3 turfWarm = mix(sBase, sMid, 0.78 + 0.12 * sunnyDayLift);
 
-	float turfMix = clamp(macroPatch * 0.62 + midPatch * 0.24 + breezeSwell * 0.16 - 0.04, 0.0, 1.0);
-	float qTurf = floor(turfMix * 4.0 + (microGrain - 0.5) * 0.24) / 4.0;
-	float tierLift = clamp(v_world_pos.y * 0.045, 0.0, 0.14);
-	vec3 baseTurf = mix(turfDeep, turfMid, clamp(qTurf * 1.5, 0.0, 1.0));
-	baseTurf = mix(baseTurf, turfWarm, clamp((qTurf - 0.44) * 1.5 + tierLift, 0.0, 1.0));
+	// Crisp 3-band pixel-art velvet meadow pools with tight 1-2px 2x2 Bayer transition (matches toon_palette_opaque!)
+	float tierLift = clamp(v_world_pos.y * 0.042, 0.0, 0.12);
+	float turfVal = clamp(macroPatch * 0.66 + midPatch * 0.22 + breezeSwell * 0.12 + tierLift - 0.04, 0.0, 1.0) + bayer * 0.042;
+	vec3 baseTurf = (turfVal > 0.64) ? turfWarm : ((turfVal > 0.30) ? turfMid : turfDeep);
 	baseTurf *= mix(1.0, 0.89, localWet * 0.55);
 
 	// 2. Single-pass 3x3 Grid Cell Register Cache
@@ -725,6 +738,10 @@ void fragment() {
 	vec2 surfInfo = vec2(12.0, 0.0);
 	float sandyBank = 0.0;
 	float cliffMoss = 0.0;
+	float cliffFootAO = 0.0;
+	float beachDrift = 0.0;
+	bool useBilinearBeach = false;
+	float bilinearBeachMask = 0.0;
 
 	if (grid_mode) {
 		if (!far_apron) {
@@ -755,12 +772,23 @@ void fragment() {
 				vec2 f = gp - vec2(tc);
 				float d_wat = 1.0;
 				if (g_C.y > 0) {
-					// Grass inner concave fillet sitting inside a water cell (matches _emit_water_cell WATER_CORNER_CUT = 0.72 / 2.0 = 0.36)
+					// Overhanging land-bank grass skirt or inner concave fillet sitting inside a water cell:
+					// always continuous with the adjacent dry shoreline (zero straight grid-line color jump!)
+					d_wat = 0.0;
 					const float FU = 0.36;
-					if (g_U.y == 0 && g_L.y == 0) d_wat = min(d_wat, max(0.0, (FU - (f.x + f.y)) * 0.70710678));
-					if (g_U.y == 0 && g_R.y == 0) d_wat = min(d_wat, max(0.0, (FU - ((1.0 - f.x) + f.y)) * 0.70710678));
-					if (g_D.y == 0 && g_R.y == 0) d_wat = min(d_wat, max(0.0, (FU - ((1.0 - f.x) + (1.0 - f.y))) * 0.70710678));
-					if (g_D.y == 0 && g_L.y == 0) d_wat = min(d_wat, max(0.0, (FU - (f.x + (1.0 - f.y))) * 0.70710678));
+					if (g_U.y == 0 && g_L.y == 0) d_wat = max(d_wat, max(0.0, (FU - (f.x + f.y)) * 0.70710678));
+					if (g_U.y == 0 && g_R.y == 0) d_wat = max(d_wat, max(0.0, (FU - ((1.0 - f.x) + f.y)) * 0.70710678));
+					if (g_D.y == 0 && g_R.y == 0) d_wat = max(d_wat, max(0.0, (FU - ((1.0 - f.x) + (1.0 - f.y))) * 0.70710678));
+					if (g_D.y == 0 && g_L.y == 0) d_wat = max(d_wat, max(0.0, (FU - (f.x + (1.0 - f.y))) * 0.70710678));
+					// Submerged coastal beach foreshore skirts (reach=1.35m into water cells) MUST stay 100% golden sand (zero olive-green notches!)
+					bool nearBeachWater = (g_L.y == 0 && g_L.x == 5) || (g_R.y == 0 && g_R.x == 5)
+						|| (g_U.y == 0 && g_U.x == 5) || (g_D.y == 0 && g_D.x == 5)
+						|| (g_LU.y == 0 && g_LU.x == 5) || (g_RU.y == 0 && g_RU.x == 5)
+						|| (g_LD.y == 0 && g_LD.x == 5) || (g_RD.y == 0 && g_RD.x == 5);
+					if (nearBeachWater && v_world_pos.y < -0.08) {
+						surfInfo = vec2(-14.0, 5.0);
+						d_wat = 1.0;
+					}
 				} else {
 					if (g_L.y > 0 && g_L.z == lv0) d_wat = min(d_wat, f.x);
 					if (g_R.y > 0 && g_R.z == lv0) d_wat = min(d_wat, 1.0 - f.x);
@@ -787,10 +815,68 @@ void fragment() {
 						}
 					}
 				}
-				float bankJitter = (vnoise(wp * 0.14 + vec2(7.3, 13.1)) - 0.5) * 0.045;
-				sandyBank = 1.0 - smoothstep(0.0, 0.22, max(0.0, d_wat + bankJitter));
-				if (v_vert_col.a < 0.88 || g_C.w == 1) {
-					cliffMoss = max(cliffMoss, clamp((0.92 - v_vert_col.a) * 1.2, 0.0, 0.55));
+				float bankJitter = (vnoise(wp * 0.055 + vec2(3.7, 8.9)) - 0.5) * 0.16
+					+ (vnoise(wp * 0.16 + vec2(7.3, 13.1)) - 0.5) * 0.09;
+				sandyBank = 1.0 - smoothstep(0.0, 0.30, max(0.0, d_wat + bankJitter));
+
+				// Live cliff-foot organic earth/moss/pebble talus & crevice AO (replaces dead v_vert_col.a check!)
+				float d_cliff = 1.0;
+				if (g_L.z > lv0 && g_L.w != 2) d_cliff = min(d_cliff, f.x);
+				if (g_R.z > lv0 && g_R.w != 2) d_cliff = min(d_cliff, 1.0 - f.x);
+				if (g_U.z > lv0 && g_U.w != 2) d_cliff = min(d_cliff, f.y);
+				if (g_D.z > lv0 && g_D.w != 2) d_cliff = min(d_cliff, 1.0 - f.y);
+				if (g_LU.z > lv0 && g_LU.w != 2) d_cliff = min(d_cliff, length(f));
+				if (g_RU.z > lv0 && g_RU.w != 2) d_cliff = min(d_cliff, length(vec2(1.0 - f.x, f.y)));
+				if (g_LD.z > lv0 && g_LD.w != 2) d_cliff = min(d_cliff, length(vec2(f.x, 1.0 - f.y)));
+				if (g_RD.z > lv0 && g_RD.w != 2) d_cliff = min(d_cliff, length(vec2(1.0 - f.x, 1.0 - f.y)));
+				if (d_cliff < 0.52) {
+					float cfJit = (vnoise(wp * 0.065 + vec2(14.2, -6.1)) - 0.5) * 0.14
+						+ (vnoise(wp * 0.18 + vec2(-9.4, 11.7)) - 0.5) * 0.07;
+					cliffMoss = 1.0 - smoothstep(0.02, 0.38, max(0.0, d_cliff + cfJit));
+					cliffFootAO = 1.0 - smoothstep(0.0, 0.18, max(0.0, d_cliff + cfJit * 0.45));
+				}
+
+				// Crisp voxel-stepped bilinear Grass <-> Beach transition: beveled corners (no jagged 90-deg jumps) + chunky 2px pixel feel!
+				bool hasBeach3x3 = (g_C.x == 5 || g_L.x == 5 || g_R.x == 5 || g_U.x == 5 || g_D.x == 5
+					|| g_LU.x == 5 || g_RU.x == 5 || g_LD.x == 5 || g_RD.x == 5);
+				if (hasBeach3x3 && g_C.y == 0 && (g_C.x == 0 || g_C.x == 5)) {
+					bool hasDryGrass3x3 = ((g_C.x == 0 && g_C.y == 0) || (g_L.x == 0 && g_L.y == 0) || (g_R.x == 0 && g_R.y == 0)
+						|| (g_U.x == 0 && g_U.y == 0) || (g_D.x == 0 && g_D.y == 0)
+						|| (g_LU.x == 0 && g_LU.y == 0) || (g_RU.x == 0 && g_RU.y == 0)
+						|| (g_LD.x == 0 && g_LD.y == 0) || (g_RD.x == 0 && g_RD.y == 0));
+					if (hasDryGrass3x3) {
+						float sLU = beachSideVal(g_LU, lv0), sU = beachSideVal(g_U, lv0), sRU = beachSideVal(g_RU, lv0);
+						float sL  = beachSideVal(g_L,  lv0), sC = beachSideVal(g_C, lv0), sR  = beachSideVal(g_R,  lv0);
+						float sLD = beachSideVal(g_LD, lv0), sD = beachSideVal(g_D, lv0), sRD = beachSideVal(g_RD, lv0);
+						float b00 = 0.25 * (sLU + sU + sL + sC);
+						float b10 = 0.25 * (sU + sRU + sC + sR);
+						float b01 = 0.25 * (sL + sC + sLD + sD);
+						float b11 = 0.25 * (sC + sR + sD + sRD);
+						// Quantize onto 2-texel voxel-pixel steps so coastal contours keep crisp chunky voxel character!
+						vec2 qf = (floor(f * 8.0) + 0.5) * 0.125;
+						vec2 qwp = floor(wp * 0.5) * 2.0 + 1.0;
+						float bf = mix(mix(b00, b10, qf.x), mix(b01, b11, qf.x), qf.y);
+						bf = mix(bf, smoothstep(0.14, 0.86, bf), 0.42);
+						// Preserve isolated 1-tile painted PathKind.SAND patches as crisp beveled sand pockets (C0 continuous!)
+						if (g_C.x == 5 && ((g_L.x != 5 && g_R.x != 5) || (g_U.x != 5 && g_D.x != 5))) {
+							bf = max(bf, max(0.0, 0.58 - length(qf - vec2(0.5)) * 1.16));
+						}
+						float duneWarp = (vnoise(qwp * 0.018 + vec2(11.3, 5.7)) - 0.5) * 0.13
+							+ (vnoise(qwp * 0.052 + vec2(-4.1, 16.8)) - 0.5) * 0.06
+							+ (vnoise(qwp * 0.150 + vec2(6.5, 2.1)) - 0.5) * 0.03;
+						float edgeEnv = smoothstep(0.0, 0.16, bf) * (1.0 - smoothstep(0.84, 1.0, bf));
+						bilinearBeachMask = clamp(bf + duneWarp * edgeEnv, 0.0, 1.0);
+						useBilinearBeach = true;
+						if (bilinearBeachMask >= 0.52) {
+							surfInfo = vec2(-(bilinearBeachMask - 0.52) * 34.0, 5.0);
+						} else {
+							surfInfo = vec2((0.52 - bilinearBeachMask) * 34.0, 0.0);
+							beachDrift = smoothstep(0.42, 0.52, bilinearBeachMask);
+						}
+					} else if (g_C.x == 5) {
+						// Pure interior/sea-bordering beach: 100% golden sand!
+						surfInfo = vec2(-14.0, 5.0);
+					}
 				}
 			}
 		}
@@ -830,83 +916,106 @@ void fragment() {
 			baseTurf = shadeTerracottaSquareTile(wp, insideDist, chemNear, localWet);
 		}
 	} else {
-		float pathRim = (hereSurf != 0 && hereSD > 0.0) ? (1.0 - smoothstep(0.0, 3.8, hereSD)) : 0.0;
-		sandyBank = clamp(sandyBank * (0.68 + midPatch) + min(0.0, microGrain - 0.4) * 0.26, 0.0, 1.0);
-		if (hereSurf == 5 && pathRim > 0.02) {
-			// Feathered golden sand drift where beach/sand meets meadow grass (zero harsh cut line!)
-			vec3 driftSand = mix(vec3(0.835, 0.745, 0.580), vec3(0.915, 0.845, 0.680), vnoise(wp * 0.26));
-			baseTurf = mix(baseTurf, driftSand, pathRim * 0.64);
-		} else if (sandyBank > 0.02) {
-			vec3 drySand = mix(path_earth * 0.94, path_earth * 1.08, vnoise(wp * 0.28));
-			if (lake_forest_tint > 0.01) {
-				vec3 mossBank = mix(sShade * 1.02, path_stone * 0.86, 0.42);
-				drySand = mix(drySand, mossBank, clamp(lake_forest_tint * 0.68, 0.0, 0.72));
+		float pathRim = (hereSurf != 0 && hereSD > 0.0) ? (1.0 - smoothstep(0.0, (hereSurf == 5) ? 4.2 : 2.6, hereSD)) : 0.0;
+		float combinedBeach = max((hereSurf == 5) ? pathRim : 0.0, beachDrift);
+		if (combinedBeach > 0.08) {
+			// Crisp 2-step pixel-art Grass <-> Beach dune border (zero muddy multi-pixel blur!)
+			vec3 exactSand = shadeSandPath(wp, 0.0, localWet, v_world_pos.y);
+			vec3 duneGrass = mix(sMid, vec3(0.790, 0.765, 0.515), 0.52);
+			float dEdge = combinedBeach + bayer * 0.075;
+			if (dEdge > 0.72) {
+				baseTurf = exactSand;
+			} else if (dEdge > 0.34) {
+				baseTurf = duneGrass;
 			}
-			vec3 wetSand = drySand * vec3(0.78, 0.82, 0.85);
-			baseTurf = mix(baseTurf, mix(drySand, wetSand, smoothstep(0.35, 0.95, sandyBank)), sandyBank * (lake_forest_tint > 0.01 ? 0.66 : 0.82));
-		} else if (pathRim > 0.02) {
-			vec3 rimCol = mix(grass_shade, path_earth * 0.62, vnoise(wp * 0.35));
-			baseTurf = mix(baseTurf, rimCol, pathRim * 0.36);
+		} else if (sandyBank > 0.12) {
+			// Crisp 2-step pixel-art earthen / mossy bank rim
+			vec3 bankCol = (lake_forest_tint > 0.01)
+				? mix(sShade, path_stone * 0.86, clamp(lake_forest_tint * 0.55, 0.0, 0.55))
+				: mix(path_earth * 0.94, sBase, 0.22);
+			vec3 bankRim = mix(sShade, bankCol, 0.52);
+			float bEdge = sandyBank + bayer * 0.065;
+			if (bEdge > 0.58) {
+				baseTurf = bankCol;
+			} else if (bEdge > 0.28) {
+				baseTurf = bankRim;
+			}
+			float bankPeb = hash21(floor(wp * 0.5) + vec2(31.7, 9.3));
+			if (bankPeb > 0.92 && bEdge > 0.40) {
+				baseTurf = path_stone * 1.02;
+			}
+		} else if (pathRim > 0.20) {
+			// Clean 1-2px shaded grass crease hugging stone/brick/dirt edges
+			if (pathRim + bayer * 0.08 > 0.48) {
+				baseTurf = sShade;
+			}
 		}
-		float totalMoss = max(chemNear, cliffMoss);
-		if (totalMoss > 0.15) {
-			baseTurf = mix(baseTurf, mix(grass_deep, grass_shade, 0.55), smoothstep(0.15, 0.88, totalMoss) * 0.34);
+		if (cliffMoss > 0.10) {
+			// Crisp 2-step cliff-foot damp earth & shaded moss (breaks 90-deg cliff seam cleanly without blurry smudge!)
+			vec3 talusSoil = mix(sDeep, path_earth * 0.62, 0.52);
+			float cEdge = cliffMoss + bayer * 0.065;
+			if (cEdge > 0.58) {
+				baseTurf = talusSoil;
+			} else if (cEdge > 0.28) {
+				baseTurf = sDeep;
+			}
+			float cfPeb = hash21(floor(wp * 0.5) + vec2(17.1, 43.9));
+			if (cfPeb > 0.90 && cEdge > 0.38) {
+				baseTurf = path_stone * 0.92;
+			}
+		}
+		if (chemNear > 0.32 && (chemNear + bayer * 0.065) > 0.52) {
+			baseTurf = mix(sDeep, sShade, 0.52);
 		}
 	}
 
-	// 2a. Tree-to-tile ground chemistry: organic root humus/moss/needle-duff/autumn-litter & dappled canopy shade!
-	if (treeRootSoil > 0.005 || treeCanopyShade > 0.005 || treeContactAO > 0.005) {
+	// 2a. Tree-to-tile ground chemistry: crisp pixel-stepped root humus/moss/duff & clean canopy shade!
+	if (treeRootSoil > 0.02 || treeCanopyShade > 0.05 || treeContactAO > 0.02) {
 		if (!onConstructed) {
-			// Soft dappled canopy undergrowth deepening (grounds groves cohesively into meadow turf)
-			if (treeCanopyShade > 0.005) {
-				vec3 canopyCol = mix(sDeep, sShade, 0.36) * mix(vec3(1.0), vec3(0.92, 0.98, 0.96), lake_forest_tint * 0.5);
-				baseTurf = mix(baseTurf, canopyCol, treeCanopyShade * 0.42);
+			if (treeCanopyShade > 0.16 && (treeCanopyShade + bayer * 0.06) > 0.38) {
+				vec3 canopyCol = mix(sDeep, sShade, 0.42) * mix(vec3(1.0), vec3(0.92, 0.98, 0.96), lake_forest_tint * 0.5);
+				baseTurf = canopyCol;
 			}
-			// Organic pixel-stepped root bed (moss rim -> rich humus / pine-needle duff / autumn leaf litter)
-			if (treeRootSoil > 0.01) {
-				float qRoot = floor(clamp(treeRootSoil * 1.12 + (microGrain - 0.5) * 0.28, 0.0, 1.0) * 4.0) / 4.0;
-				float soilCore = smoothstep(0.28, 0.82, qRoot);
+			if (treeRootSoil > 0.10) {
+				float rEdge = treeRootSoil + bayer * 0.065;
 				float rFleck = hash21(floor(wp * 0.5) + vec2(19.3, 7.1));
-				vec3 mossRim = mix(sDeep, sShade, 0.36);
+				vec3 mossRim = mix(sDeep, sShade, 0.38);
 				vec3 humusCol = (treeStyle == 1)
-					? vec3(0.328, 0.236, 0.174)   // warm conifer pine-needle duff
+					? vec3(0.345, 0.252, 0.186)
 					: ((treeStyle == 2)
-						? vec3(0.320, 0.292, 0.204) // lighter birch moss-loam
-						: vec3(0.304, 0.238, 0.180)); // rich oak/orchard woodland humus
+						? vec3(0.335, 0.305, 0.215)
+						: vec3(0.320, 0.252, 0.192));
 				if (season_id == 2) {
 					if (treeStyle != 1) {
-						// Fallen golden/terracotta autumn leaf-litter carpet around deciduous roots
-						vec3 leafLit = (rFleck > 0.52) ? vec3(0.755, 0.425, 0.215) : vec3(0.835, 0.595, 0.245);
-						humusCol = mix(vec3(0.352, 0.242, 0.168), leafLit, smoothstep(0.32, 0.80, rFleck) * 0.64);
-						mossRim = mix(sDeep, vec3(0.54, 0.37, 0.20), 0.50);
-					} else {
-						humusCol = vec3(0.342, 0.242, 0.174);
+						humusCol = (rFleck > 0.62) ? vec3(0.755, 0.445, 0.220) : vec3(0.375, 0.262, 0.180);
+						mossRim = mix(sDeep, vec3(0.54, 0.37, 0.20), 0.52);
 					}
 				} else if (season_id == 3 || snow_cover > 0.35) {
-					humusCol = mix(humusCol, vec3(0.295, 0.258, 0.224), clamp(snow_cover, 0.0, 1.0) * 0.65);
-				} else if (rFleck > 0.82 && qRoot > 0.22) {
-					// Subtle 1px fallen twig / pine-needle / clover pixel flecks inside root zone
-					humusCol = mix(humusCol, (treeStyle == 1) ? vec3(0.465, 0.355, 0.245) : sMid * 0.92, 0.52);
+					humusCol = mix(humusCol, vec3(0.310, 0.272, 0.238), clamp(snow_cover, 0.0, 1.0) * 0.65);
+				} else if (rFleck > 0.84 && rEdge > 0.36) {
+					humusCol = (treeStyle == 1) ? vec3(0.475, 0.365, 0.255) : sMid;
 				}
-				vec3 rootBedCol = mix(mossRim, humusCol, soilCore);
-				rootBedCol *= mix(1.0, 0.84, localWet * 0.55);
-				baseTurf = mix(baseTurf, rootBedCol, clamp(qRoot * 0.86, 0.0, 0.88));
+				if (rEdge > 0.56) {
+					baseTurf = humusCol * mix(1.0, 0.85, localWet * 0.55);
+				} else if (rEdge > 0.26) {
+					baseTurf = mossRim * mix(1.0, 0.88, localWet * 0.55);
+				}
 			}
 		} else if (hereSurf == 5) {
-			// Beach palm warm damp sand depression & coastal frond shade
-			vec3 dampPalmSand = vec3(0.685, 0.570, 0.425);
-			baseTurf = mix(baseTurf, dampPalmSand, clamp(treeRootSoil * 0.62 + treeCanopyShade * 0.22, 0.0, 0.68));
+			if (treeRootSoil + bayer * 0.15 > 0.42) {
+				baseTurf = vec3(0.795, 0.692, 0.525);
+			}
 		} else if (hereSurf == 2 || hereSurf == 4 || hereSurf == 8) {
-			// Earth/loam paths near trees receive soft canopy coolness & gentle edge moss only
-			baseTurf *= mix(vec3(1.0), vec3(0.86, 0.90, 0.88), clamp(treeCanopyShade * 0.38 + treeRootSoil * 0.22, 0.0, 0.44));
-		} else {
-			// Paved cobblestone/brick/plaza/boardwalk stays clean with subtle dappled canopy shade
-			baseTurf *= mix(vec3(1.0), vec3(0.90, 0.93, 0.97), clamp(treeCanopyShade * 0.30, 0.0, 0.30));
+			if (treeCanopyShade + bayer * 0.15 > 0.42) {
+				baseTurf *= vec3(0.88, 0.91, 0.90);
+			}
+		} else if (treeCanopyShade + bayer * 0.15 > 0.48) {
+			baseTurf *= vec3(0.92, 0.94, 0.97);
 		}
 	}
 
-	// 3. Multi-resident grass parting & fast procedural tufts
-	const float CELL = 4.5;
+	// 3. Multi-resident grass parting & crisp hand-pixeled grass tufts (spaced cleanly so turf never looks noisy!)
+	const float CELL = 6.0;
 	ivec2 baseCell = ivec2(floor(wp / CELL));
 	bool hasNearbyActor = false;
 	if (actor_contact_count > 0) {
@@ -934,44 +1043,38 @@ void fragment() {
 		}
 	}
 
-	// 2b. Winter sculpted 5-tone snowdrifts w/ wind ripples, frosted moss peeks, crisp footprints & ice-crystal glints
+	// 2b. Winter sculpted 4-tone pixel-art snowdrifts w/ crisp wind ridges, tree-wells & footprints (matches crisp winter cliffs/trees!)
 	float snowMask = 0.0;
 	if (snow_cover > 0.01 && !(onConstructed && isLegacyStream)) {
-		float driftWave = sin(wp.x * 0.14 + wp.y * 0.28 + vnoise(wp * 0.055) * 4.2) * 0.5 + 0.5;
-		float moundVal = vnoise(wp * 0.095 + vec2(11.3, 4.7)) * 0.55 + vnoise(wp * 0.21 + vec2(3.1, 17.9)) * 0.45;
+		float driftWave = sin(wp.x * 0.14 + wp.y * 0.28 + vnoise(wp * 0.055) * 3.2) * 0.5 + 0.5;
+		float moundVal = vnoise(wp * 0.085 + vec2(11.3, 4.7)) * 0.62 + vnoise(wp * 0.18 + vec2(3.1, 17.9)) * 0.38;
 		float driftVal = macroPatch * 0.38 + midPatch * 0.22 + moundVal * 0.26 + driftWave * 0.14;
 		float shelterCut = eaveShelter * 0.58 + treeSnowShelter * 0.50 + (insideBldg ? 0.90 : 0.0);
-		float pathThin = onConstructed ? 0.38 : 0.0;
-		// Natural ~12% frosted turf/clover peek patches in wind-scoured troughs so snow NEVER looks like a flat carpet!
+		float pathThin = onConstructed ? 0.36 : 0.0;
 		float peekCut = smoothstep(0.68, 0.90, vnoise(wp * 0.045 + vec2(52.1, 19.4))) * 0.34;
-		float rawSnow = smoothstep(0.22, 0.54, driftVal + snow_cover * 0.44 - shelterCut - pathThin - peekCut);
-		snowMask = clamp(rawSnow * snow_cover, 0.0, 1.0);
+		float snowSignal = driftVal + snow_cover * 0.44 - shelterCut - pathThin - peekCut + bayer * 0.055;
+		snowMask = step(0.36, snowSignal) * snow_cover;
 		if (snowMask > 0.01) {
-			// Directional wind-carved sastrugi ridge lighting (warm sunlit crest vs crisp periwinkle hollow!)
 			float ridgeLit = smoothstep(0.28, 0.78, driftWave * 0.62 + moundVal * 0.38);
-			float qSnow = floor(clamp(driftVal * 1.15 - 0.10 + ridgeLit * 0.22 + tierLift * 0.9 + (microGrain - 0.5) * 0.24, 0.0, 1.0) * 5.0) / 5.0;
-			vec3 snowDeep   = vec3(0.618, 0.688, 0.822); // Crisp shaded blue-lavender snow trough
-			vec3 snowHollow = vec3(0.708, 0.764, 0.872); // Cool periwinkle wind-shadow slope
-			vec3 snowPowder = vec3(0.795, 0.832, 0.896); // Soft powder mid-tone
-			vec3 snowCream  = vec3(0.868, 0.866, 0.854); // Warm winter cream drift
-			vec3 snowCrust  = vec3(0.918, 0.914, 0.898); // Sunlit crest with headroom below 1.0
-			vec3 snowCol = mix(snowDeep, snowHollow, smoothstep(0.0, 0.25, qSnow));
-			snowCol = mix(snowCol, snowPowder, smoothstep(0.22, 0.52, qSnow));
-			snowCol = mix(snowCol, snowCream, smoothstep(0.48, 0.78, qSnow));
-			snowCol = mix(snowCol, snowCrust, smoothstep(0.75, 1.0, qSnow));
-			// Soft periwinkle snow-well trough around tree roots & under winter canopies (eliminates stark flat white cutout!)
-			if (treeCanopyShade > 0.01 || treeRootSoil > 0.01) {
-				float wellShade = clamp(treeCanopyShade * 0.42 + treeRootSoil * 0.52, 0.0, 0.78);
-				snowCol = mix(snowCol, snowDeep * 0.92, wellShade);
+			float sBand = clamp(driftVal * 1.12 - 0.10 + ridgeLit * 0.22 + tierLift * 0.85, 0.0, 1.0) + bayer * 0.045;
+			vec3 snowDeep   = vec3(0.665, 0.728, 0.848); // Crisp shaded blue-lavender snow trough
+			vec3 snowHollow = vec3(0.758, 0.806, 0.892); // Cool periwinkle wind-shadow slope
+			vec3 snowPowder = vec3(0.845, 0.868, 0.905); // Soft powder mid-tone
+			vec3 snowCrust  = vec3(0.912, 0.916, 0.912); // Sunlit crest with crisp headroom below 1.0
+			vec3 snowCol = (sBand > 0.72) ? snowCrust : ((sBand > 0.46) ? snowPowder : ((sBand > 0.24) ? snowHollow : snowDeep));
+			if (treeCanopyShade > 0.18 || treeRootSoil > 0.18) {
+				if (treeRootSoil + bayer * 0.06 > 0.36) {
+					snowCol = snowDeep;
+				} else if (treeCanopyShade + bayer * 0.06 > 0.32) {
+					snowCol = snowHollow;
+				}
 			}
-			// Crisp 1-texel pixel pebble/pine-needle speckles & sunlit frost glints
 			float frostGrain = hash21(floor(wp * 0.5));
-			if (frostGrain > 0.976 && qSnow > 0.55) {
-				snowCol = mix(snowCol, vec3(0.97, 0.97, 0.95), 0.72);
-			} else if (frostGrain < 0.032 && !onConstructed) {
-				snowCol = mix(snowCol, sShade * 0.95, 0.42);
+			if (frostGrain > 0.980 && sBand > 0.58) {
+				snowCol = vec3(0.96, 0.96, 0.95);
+			} else if (frostGrain < 0.024 && !onConstructed) {
+				snowCol = sShade;
 			}
-			// Soft stepped snow footprints pressed behind walking player & residents!
 			if (hasNearbyActor && !onConstructed) {
 				float fpDepth = 0.0;
 				for (int ak = 0; ak < 16; ak++) {
@@ -983,18 +1086,19 @@ void fragment() {
 						fpDepth = max(fpDepth, exp(-d2f / 0.036) * clamp(abs(ac.w), 0.25, 1.0));
 					}
 				}
-				if (fpDepth > 0.08) {
-					snowCol = mix(snowCol, snowDeep * 0.90, clamp(fpDepth * 0.68, 0.0, 0.68));
+				if (fpDepth > 0.22) {
+					snowCol = snowDeep;
 				}
 			}
-			baseTurf = mix(baseTurf, snowCol, snowMask * (onConstructed ? 0.48 : 0.88));
+			baseTurf = onConstructed ? mix(baseTurf, snowCol, 0.52 * snow_cover) : mix(baseTurf, snowCol, clamp(snow_cover * 1.15, 0.0, 1.0));
 		}
 	}
 
-	// Tight bark-meets-earth contact crevice AO (applies cleanly on both summer turf & winter snow, never pure black!)
-	if (treeContactAO > 0.01 && (!onConstructed || hereSurf == 2 || hereSurf == 4 || hereSurf == 5 || hereSurf == 8)) {
+	// Tight bark-meets-earth & cliff-foot contact crevice AO (applies cleanly on both summer turf & winter snow, never pure black!)
+	float combinedCreviceAO = max(treeContactAO, cliffFootAO * 0.78);
+	if (combinedCreviceAO > 0.01 && (!onConstructed || hereSurf == 2 || hereSurf == 4 || hereSurf == 5 || hereSurf == 8)) {
 		vec3 crevTint = (snowMask > 0.35) ? vec3(0.70, 0.75, 0.86) : vec3(0.72, 0.76, 0.79);
-		baseTurf *= mix(vec3(1.0), crevTint, treeContactAO * 0.72);
+		baseTurf *= mix(vec3(1.0), crevTint, combinedCreviceAO * 0.72);
 	}
 
 	vec3 grassCol = baseTurf;
@@ -1013,7 +1117,7 @@ void fragment() {
 	if (canGrowTufts) {
 		vec2 mouse_wp = mouse_world_xz * vec2(16.0, 8.0);
 		bool hasNearbyMouse = dot(wp - mouse_wp, wp - mouse_wp) < 260.0;
-		float spawnThresh = 0.82 - effGrassDens * 0.48;
+		float spawnThresh = 0.86 - effGrassDens * 0.44;
 		vec3 pixelBaseWind = evalPixelBaseWind(v_world_pos.xz);
 		vec2 cellFracPx = wp - vec2(baseCell) * CELL;
 		int dy_max = (cellFracPx.y >= 2.75) ? 2 : 1;
@@ -1110,7 +1214,7 @@ void fragment() {
 					rootChem = rBldg.x;
 				}
 
-				float densityVal = approxDensity + smoothstep(0.20, 0.85, rootChem) * 0.20 + treeRimLush * 0.22 + edgeAffinity;
+				float densityVal = approxDensity + smoothstep(0.20, 0.85, rootChem) * 0.20 + treeRimLush * 0.22 + cliffMoss * 0.26 + edgeAffinity;
 				if (densityVal < spawnThresh) {
 					continue;
 				}
@@ -1178,11 +1282,14 @@ void fragment() {
 							float hFrac = clamp(quickRelY / max(1.0, effH), 0.0, 1.0);
 							float bx = floor(root.x + bf * (0.85 + 0.55 * hFrac) + totalBendX * (hFrac * hFrac)) + 0.5;
 							if (abs(wp.x - bx) < 0.5) {
-								vec3 softTip = mix(sMid, sLit, 0.52 + 0.28 * sunnyDayLift);
-								softTip = mix(softTip, mix(sShade, sBase, 0.55), clamp(treeCanopyShade * 0.52 + treeRootSoil * 0.35, 0.0, 0.65));
-								vec3 bCol = mix(baseTurf * 0.96, softTip, smoothstep(0.08, 1.0, hFrac) * 0.78);
-								float glint = (windZ * 0.12 + m_env * 0.24 + actorGlint * 0.22) * hFrac;
-								bCol += sLit * 0.18 * glint;
+								// Crisp 2-tone pixel-art grass blade (discrete palette step, zero noisy intermediate shades!)
+								bool inShade = (treeCanopyShade > 0.32 || treeRootSoil > 0.35);
+								vec3 bladeMid = inShade ? sBase : sMid;
+								vec3 bladeTip = inShade ? sMid : mix(sMid, sLit, 0.72);
+								vec3 bCol = (hFrac > 0.52) ? bladeTip : bladeMid;
+								if ((windZ * 0.18 + m_env * 0.35 + actorGlint * 0.32) > 0.22 && hFrac > 0.65) {
+									bCol = sLit;
+								}
 								hitTuft = true;
 								tuftCol = bCol;
 							}
@@ -1245,31 +1352,29 @@ void fragment() {
 		}
 	}
 
-	// 4. Drifting cloud shadows & warm sunlight lift
+	// 4. Drifting cloud shadows (crisp 2-step toon cloud veil matching trees & buildings!) & subtle sunlight lift
 	float nightApprox = clamp((time_shade_bias - 0.55) * 1.6, 0.0, 1.0);
 	float cloudMask = 0.0;
 	if (cloud_shadow_strength > 0.005 && nightApprox < 0.95) {
-		cloudMask = valley_cloud(v_world_pos.xz) * mix(min(1.0, cloud_shadow_strength * 2.2), 1.0, mv_climate.x);
-		grassCol = mix(grassCol, grassCol * vec3(0.76, 0.83, 0.94), cloudMask);
+		float rawCloud = valley_cloud(v_world_pos.xz) * mix(min(1.0, cloud_shadow_strength * 2.2), 1.0, mv_climate.x);
+		cloudMask = step(0.44, rawCloud + bayer * 0.06) * 0.52;
+		if (cloudMask > 0.01) {
+			grassCol = mix(grassCol, grassCol * vec3(0.80, 0.86, 0.95), cloudMask);
+		}
 	}
-	if (sunnyDayLift > 0.02) {
-		float sunDirect = sunnyDayLift * (1.0 - cloudMask * 0.90);
+	if (sunnyDayLift > 0.02 && cloudMask < 0.01) {
 		float lumD = dot(grassCol, vec3(0.299, 0.587, 0.114));
-		float hiProt = 1.0 - smoothstep(0.72, 0.94, lumD) * 0.72;
-		grassCol = grassCol * mix(vec3(1.0), vec3(1.055, 1.035, 0.965), sunDirect * hiProt);
+		float hiProt = 1.0 - smoothstep(0.70, 0.90, lumD) * 0.80;
+		grassCol = grassCol * mix(vec3(1.0), vec3(1.035, 1.022, 0.975), sunnyDayLift * hiProt);
 	}
 
-	// 4b. Continuous ground moisture, evaporation & post-rain sun glint
+	// 4b. Continuous ground moisture, evaporation & post-rain sun glint (NO wide blurry edge smudge over crisp paths/stones/beaches!)
 	wet_gloss = 0.0;
 	wet_sun_spark = 0.0;
-	if (onConstructed && !isLegacyStream && hereSurf <= 8) {
-		if (hereSurf == 2) {
-			float speck = hash21(floor(wp / vec2(3.0, 2.0)));
-			if (speck > 0.944) grassCol = mix(grassCol, path_stone * 1.26, 0.66);
-			else if (speck < 0.072) grassCol *= 0.80;
-		}
-		float crumbled = (1.0 - smoothstep(0.1, (hereSurf == 2 || hereSurf == 4 || hereSurf == 5) ? 7.8 : 4.2, insideDist));
-		grassCol = mix(grassCol, mix(turfMid, path_earth, midPatch), crumbled * (0.40 + 0.58 * microGrain));
+	if (onConstructed && !isLegacyStream && hereSurf == 2) {
+		float speck = hash21(floor(wp / vec2(3.0, 2.0)));
+		if (speck > 0.955) grassCol = mix(grassCol, path_stone * 1.20, 0.62);
+		else if (speck < 0.055) grassCol *= 0.84;
 	}
 	if (localWet > 0.001 && !isLegacyStream) {
 		float low = vnoise(wp * vec2(0.042, 0.087)) * 0.76 + vnoise(wp * 0.15) * 0.24;
@@ -1369,7 +1474,7 @@ void light() {
 		cool_shadow_tint = mix(cool_shadow_tint, vec3(0.76, 0.82, 0.98), snow_cover * 0.78);
 		cool_shadow_tint = mix(cool_shadow_tint, vec3(0.84, 0.80, 0.96), dawn_mix * 0.55);
 		vec3 shadow_col = cool_shadow_tint * shadow_floor_eff;
-		float clean_sh = smoothstep(0.24, 0.82, sh);
+		float clean_sh = smoothstep(0.40, 0.60, sh);
 		vec3 lit_mul = mix(shadow_col, mix(vec3(1.00, 0.995, 0.98), vec3(1.05, 1.02, 0.95), snow_cover * 0.65), clean_sh);
 		lit_mul *= max(1.0 - time_shade_bias * 0.21, 0.45);
 		DIFFUSE_LIGHT += lit_mul * night_tint;

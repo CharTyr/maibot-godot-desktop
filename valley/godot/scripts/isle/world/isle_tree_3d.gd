@@ -907,18 +907,47 @@ static func _build_island_palm(sctx: Sculpt.SculptCtx, flip: float) -> void:
 			Vector2(rr * 0.96, 0.0), Vector2(rr * 1.10, 0.055), Vector2(rr * 0.96, 0.11)
 		], "wood_cedar", 8, Vector3(0.0, 0.0, rz), 0, 0.0, "palette", false, false)
 
-	var crown := Vector3(0.64 * flip, 5.24, 0.14)
-	# Lush crown heart puff
-	Plant3D.add_foliage_puff(sctx, crown, Vector3(0.42, 0.32, 0.42), "roof_moss_green", Vector3.ZERO, 5, 8, 0.06, 0.5, 0.75, "foliage")
+	var crown := Vector3(0.64 * flip, 5.20, 0.14)
+	# Cozy rounded central crown rosette (plush pixel-art palm heart matching the rest of our volumetric trees!)
+	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, 0.16, 0.0), Vector3(0.72, 0.38, 0.70), "foliage_meadow", Vector3.ZERO, 5, 9, 0.07, 0.5, 0.76, "foliage")
+	Plant3D.add_foliage_puff(sctx, crown + Vector3(0.0, -0.04, 0.0), Vector3(0.60, 0.30, 0.60), "roof_moss_green", Vector3.ZERO, 5, 8, 0.06, 1.8, 0.74, "foliage")
 
-	# Lower sweeping ring of 6 broad dramatic arching evergreen palm fronds (always lush green year-round!)
+	# Lower sweeping ring of 6 graceful arching palm fronds (tightly overlapped elongated rounded paddles — neither spiky needles nor beaded balls!)
 	for fi in range(6):
 		var ang: float = 0.24 * flip + TAU * float(fi) / 6.0
-		var yaw_d: float = rad_to_deg(ang)
-		var ramp_f: String = "roof_moss_green" if (fi % 2 == 0) else "foliage_pine"
-		Plant3D.add_curved_leaf(sctx, crown + Vector3(0.0, -0.02, 0.0), 2.48, 0.82, 0.78, -1.06, Vector3(-10.0, yaw_d, 0.0), ramp_f, "foliage", 6, 0.052, 0.26)
-	# Upper sunlit crown ring of 4 full arching fronds
+		var dir_xz := Vector3(cos(ang), 0.0, sin(ang))
+		var yaw_d: float = rad_to_deg(-ang)
+		var ramp_mid: String = "roof_moss_green" if (fi % 2 == 0) else "foliage_pine"
+		var ramp_hi: String = "foliage_meadow" if (fi % 2 == 0) else "roof_moss_green"
+		var frond_len: float = 2.28 if (fi % 2 == 0) else 2.08
+		var lobe_specs: Array[Array] = [
+			[0.18,  0.22, 0.74, 0.21, 0.44,  18.0, ramp_hi],
+			[0.44,  0.22, 0.80, 0.22, 0.46,  -2.0, ramp_hi],
+			[0.68,  0.00, 0.74, 0.20, 0.40, -24.0, ramp_mid],
+			[0.88, -0.34, 0.56, 0.19, 0.30, -40.0, "foliage_pine"],
+		]
+		for li in range(lobe_specs.size()):
+			var ls: Array = lobe_specs[li]
+			var frac: float = float(ls[0])
+			var dy: float = float(ls[1])
+			var lp := crown + dir_xz * (frond_len * frac) + Vector3(0.0, dy, 0.0)
+			var lrad := Vector3(float(ls[2]), float(ls[3]), float(ls[4]))
+			var pitch_z: float = float(ls[5])
+			Plant3D.add_foliage_puff(sctx, lp, lrad, String(ls[6]), Vector3(0.0, yaw_d, pitch_z), 5, 8, 0.05, float(fi * 7 + li) * 1.3, 0.78, "foliage")
+
+	# Upper sunlit crown ring of 4 graceful rounded arching fronds
 	for ui in range(4):
-		var ang_u: float = 0.62 * flip + TAU * float(ui) / 4.0
-		var yaw_u: float = rad_to_deg(ang_u)
-		Plant3D.add_curved_leaf(sctx, crown + Vector3(0.0, 0.12, 0.0), 1.94, 0.66, 0.84, -0.70, Vector3(-24.0, yaw_u, 0.0), "roof_moss_green", "foliage", 5, 0.048, 0.26)
+		var ang_u: float = 0.68 * flip + TAU * float(ui) / 4.0
+		var dir_u := Vector3(cos(ang_u), 0.0, sin(ang_u))
+		var yaw_u: float = rad_to_deg(-ang_u)
+		var u_len: float = 1.62 if (ui % 2 == 0) else 1.46
+		var u_lobes: Array[Array] = [
+			[0.22, 0.40, 0.66, 0.21, 0.42,  22.0, "foliage_meadow"],
+			[0.54, 0.48, 0.68, 0.20, 0.42,  -2.0, "foliage_meadow"],
+			[0.84, 0.28, 0.52, 0.18, 0.30, -24.0, "roof_moss_green"],
+		]
+		for uli in range(u_lobes.size()):
+			var uls: Array = u_lobes[uli]
+			var up := crown + dir_u * (u_len * float(uls[0])) + Vector3(0.0, float(uls[1]), 0.0)
+			var urad := Vector3(float(uls[2]), float(uls[3]), float(uls[4]))
+			Plant3D.add_foliage_puff(sctx, up, urad, String(uls[6]), Vector3(0.0, yaw_u, float(uls[5])), 5, 8, 0.05, float(ui * 5 + uli) * 1.7 + 12.0, 0.78, "foliage")

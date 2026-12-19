@@ -38,13 +38,16 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 	if lake:
 		return _generate_lake_district(tile_map, rng, clean_layout)
 
-	# 1. Base ocean -> sandy beach rim -> main L1 grass body (x: 10..101, z: 10..85)
+	# 1. Base ocean -> spacious organic sandy beaches -> main L1 grass body
 	for cz in range(H):
 		for cx in range(W):
-			# Gentle organic coastline modulation
+			# Gentle organic coastline modulation (keeps airport dock waterline at z~87 so seaplane floats cleanly!)
 			var coast_jitter_w := int(round(sin(float(cz) * 0.14 + float(clean_layout) * 1.3) * 1.8))
 			var coast_jitter_e := int(round(cos(float(cz) * 0.13 + float(clean_layout) * 0.9) * 1.8))
-			var coast_jitter_s := int(round(sin(float(cx) * 0.11 + float(clean_layout) * 2.1) * 1.4))
+			var raw_s_jit := sin(float(cx) * 0.11 + float(clean_layout) * 2.1) * 1.4
+			var dock_pin := exp(-pow((float(cx) - 55.0) / 5.5, 2.0))
+			var mouth_pin := maxf(exp(-pow((float(cx) - 34.0) / 4.5, 2.0)), exp(-pow((float(cx) - 78.0) / 4.5, 2.0)))
+			var coast_jitter_s := int(round(lerpf(raw_s_jit, -1.0, maxf(dock_pin, mouth_pin * 0.85))))
 			var coast_jitter_n := int(round(cos(float(cx) * 0.12 + float(clean_layout) * 1.7) * 1.5))
 
 			var x_min_beach := 7 + coast_jitter_w
@@ -57,18 +60,26 @@ static func generate_island(tile_map: IsleTileMapScript, world_seed: int, layout
 				tile_map.set_height(cx, cz, 0)
 				continue
 
-			var grass_x0 := x_min_beach + 5
-			var grass_x1 := x_max_beach - 5
-			var grass_z0 := z_min_beach + 4
-			var grass_z1 := z_max_beach - 5
+			# Broad ACNH-grade beaches: ~8-10 tiles on East/West, ~9-12 tiles on South (7-10 full dry walkable tiles
+			# after subtracting the ~1.4-tile sloped surf foreshore!), with sweeping organic sandy coves & bays!
+			var west_bay := int(round((0.5 + 0.5 * sin(float(cz) * 0.11 + float(clean_layout) * 1.5)) * 2.2))
+			var east_bay := int(round((0.5 + 0.5 * cos(float(cz) * 0.10 + float(clean_layout) * 1.1)) * 2.2))
+			var south_bay_raw := (0.5 + 0.5 * sin(float(cx) * 0.085 + float(clean_layout) * 1.8)) * 2.8
+			var south_bay := int(round(lerpf(south_bay_raw, 0.0, maxf(dock_pin * 0.85, mouth_pin * 0.90))))
+			var secret_cove := (cx >= 44 and cx <= 62)
+
+			var grass_x0 := x_min_beach + 8 + west_bay
+			var grass_x1 := x_max_beach - 8 - east_bay
+			var grass_z0 := z_min_beach + (7 if secret_cove else 4)
+			var grass_z1 := z_max_beach - 9 - south_bay
 
 			if cx >= grass_x0 and cx <= grass_x1 and cz >= grass_z0 and cz <= grass_z1:
 				tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.GRASS)
 				tile_map.set_height(cx, cz, 1)
 			else:
-				# Northern coast features rocky shore outcroppings + secluded secret beach
+				# Northern coast features rocky shore outcroppings + generous secluded secret beach cove opening directly to sea
 				if cz < grass_z0:
-					if cx >= 48 and cx <= 58 and cz >= z_min_beach + 1:
+					if secret_cove:
 						tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.BEACH)
 					else:
 						tile_map.set_ground(cx, cz, IsleTileMapScript.Ground.ROCK_SHORE)
@@ -624,17 +635,17 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 		var dock_c := tile_map.get_airport_tile()
 		var palms_placed := 0
 		var palm_tries := 0
-		while palms_placed < 10 and palm_tries < 420:
+		while palms_placed < 18 and palm_tries < 720:
 			palm_tries += 1
-			var px := rng.randi_range(10, 100)
-			var pz := rng.randi_range(14, 86)
+			var px := rng.randi_range(8, 103)
+			var pz := rng.randi_range(11, 87)
 			if tile_map.get_ground(px, pz) != IsleTileMapScript.Ground.BEACH:
 				continue
 			if absi(px - dock_c.x) <= 7 and absi(pz - dock_c.y) <= 7:
 				continue
 			if tile_map.is_cell_blocked_by_placement(px, pz) or tile_map.is_gatehouse_cell(px, pz):
 				continue
-			# Keep palms nicely spaced (>= 5 tiles apart) and strictly on dry upper beach sand (not water edge)
+			# Keep palms nicely spaced (>= 6 tiles apart) and strictly on dry upper beach sand (not water edge)
 			var clear_beach := true
 			for d4: Vector2i in [Vector2i(1, 0), Vector2i(-1, 0), Vector2i(0, 1), Vector2i(0, -1)]:
 				if tile_map.in_bounds(px + d4.x, pz + d4.y) and tile_map.is_water_cell(px + d4.x, pz + d4.y):
@@ -645,7 +656,7 @@ static func _populate_starter_nature(tile_map: IsleTileMapScript, rng: RandomNum
 			for pv_p in tile_map.placements.values():
 				if pv_p is Dictionary and String((pv_p as Dictionary).get("kind", "")) == "palm_tree":
 					var p_d := pv_p as Dictionary
-					if absi(int(p_d.get("cx", 0)) - px) + absi(int(p_d.get("cz", 0)) - pz) < 7:
+					if absi(int(p_d.get("cx", 0)) - px) + absi(int(p_d.get("cz", 0)) - pz) < 6:
 						clear_beach = false
 						break
 			if not clear_beach:

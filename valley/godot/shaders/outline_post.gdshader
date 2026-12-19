@@ -187,23 +187,14 @@ vec3 srgb_to_lin(vec3 c) {
 vec3 sampleWarmHalation442(vec2 center_uv, vec2 texel) {
 	float darkFactor = max(night_mix, max(dusk_mix * 0.65, rain_mix * 0.45));
 	float envMix = max(darkFactor, indoor_mix * 0.48);
-	float thresh = mix(0.88, 0.68, envMix);
+	// Keep bright sunlit beaches, piers & white walls 100% razor-sharp in pure daylight;
+	// bloom warm lanterns, windows & sunset highlights during dusk/night/rain/indoors!
+	if (envMix < 0.04) {
+		return vec3(0.0);
+	}
+	float thresh = mix(0.92, 0.68, envMix);
 	float invRange = 1.0 / max(1.0 - thresh, 0.10);
 	vec3 acc = vec3(0.0);
-
-	if (envMix < 0.04) {
-		for (int i = 0; i < 4; i++) {
-			vec2 suv = clamp(center_uv + HALO_DAY_4[i] * texel, vec2(0.0), vec2(1.0));
-			vec3 c = lin_to_srgb(textureLod(screen_tex, suv, 0.0).rgb);
-			float maxC = max(c.r, max(c.g, c.b));
-			if (maxC > thresh) {
-				float warmth = clamp((c.r - c.b) * 1.38 + (c.g - c.b) * 0.42, 0.0, 1.0);
-				float e = (maxC - thresh) * invRange;
-				acc += mix(vec3(1.0, 0.82, 0.50), c, 0.48) * (e * smoothstep(0.24, 0.54, warmth));
-			}
-		}
-		return (acc * 0.25) * 0.20;
-	}
 
 	for (int i = 0; i < 8; i++) {
 		vec2 suv = clamp(center_uv + HALO_RING_8[i] * texel, vec2(0.0), vec2(1.0));

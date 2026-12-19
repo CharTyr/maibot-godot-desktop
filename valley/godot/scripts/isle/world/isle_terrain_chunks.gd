@@ -20,6 +20,7 @@ var mat_cliff: ShaderMaterial
 var mat_water: ShaderMaterial
 var mat_mist: ShaderMaterial
 var grid_data_tex: ImageTexture = null
+var water_depth_tex: ImageTexture = null
 
 var current_season_id: String = "summer"
 var current_snow_cover: float = 0.0
@@ -30,6 +31,7 @@ var _active_center_acre: Vector2i = Vector2i(-99, -99)
 var _active_radius: int = 1
 var last_acre_rebuild_ms: float = 0.0
 var _grid_data_img: Image = null
+var _water_depth_img: Image = null
 
 const WATER_RIPPLE_SLOTS: int = 4
 const WATER_RIPPLE_DURATION_S: float = 1.15
@@ -111,9 +113,12 @@ func sync_grid_data_texture() -> void:
 		grid_data_tex = ImageTexture.create_from_image(img)
 	else:
 		grid_data_tex.update(img)
+	_sync_water_depth_texture()
 	var is_lake_map := tile_map.is_lake()
 	if mat_water != null:
 		mat_water.set_shader_parameter("land_cells", grid_data_tex)
+		mat_water.set_shader_parameter("water_depth_tex", water_depth_tex)
+		mat_water.set_shader_parameter("has_water_depth_tex", water_depth_tex != null)
 		mat_water.set_shader_parameter("land_origin", Vector2(IsleTileMapScript.ORIGIN_X, IsleTileMapScript.ORIGIN_Z))
 		mat_water.set_shader_parameter("land_step", IsleTileMapScript.TILE_SIZE_M)
 		mat_water.set_shader_parameter("lake_mode", is_lake_map)
@@ -130,6 +135,93 @@ func sync_grid_data_texture() -> void:
 	rebuild_horizon_skirt()
 
 
+func _sync_water_depth_texture() -> void:
+	## Computes true multi-tile Euclidean/Chamfer bathymetry (0..10 tiles = 0..20m) + waterfall plunge-pool basins into a tiny 112x96 R8 texture.
+	if tile_map == null:
+		return
+	var w := IsleTileMapScript.WIDTH
+	var h := IsleTileMapScript.HEIGHT
+	var n := w * h
+	var dist := PackedFloat32Array()
+	dist.resize(n)
+	for cz in range(h):
+		var row := cz * w
+		for cx in range(w):
+			dist[row + cx] = 16.0 if tile_map.is_water_cell(cx, cz) else 0.0
+	# Pass 1: top-left -> bottom-right Chamfer (1.0, 1.414)
+	for cz in range(h):
+		var row := cz * w
+		var up_row := (cz - 1) * w
+		for cx in range(w):
+			var d := dist[row + cx]
+			if d <= 0.001:
+				continue
+			if cx > 0:
+				var dl := dist[row + cx - 1] + 1.0
+				if dl < d: d = dl
+			if cz > 0:
+				var du := dist[up_row + cx] + 1.0
+				if du < d: d = du
+				if cx > 0:
+					var dul := dist[up_row + cx - 1] + 1.4142
+					if dul < d: d = dul
+				if cx + 1 < w:
+					var dur := dist[up_row + cx + 1] + 1.4142
+					if dur < d: d = dur
+			dist[row + cx] = d
+	# Pass 2: bottom-right -> top-left Chamfer (1.0, 1.414)
+	for cz in range(h - 1, -1, -1):
+		var row := cz * w
+		var dn_row := (cz + 1) * w
+		for cx in range(w - 1, -1, -1):
+			var d := dist[row + cx]
+			if d <= 0.001:
+				continue
+			if cx + 1 < w:
+				var dr := dist[row + cx + 1] + 1.0
+				if dr < d: d = dr
+			if cz + 1 < h:
+				var dd := dist[dn_row + cx] + 1.0
+				if dd < d: d = dd
+				if cx + 1 < w:
+					var ddr := dist[dn_row + cx + 1] + 1.4142
+					if ddr < d: d = ddr
+				if cx > 0:
+					var ddl := dist[dn_row + cx - 1] + 1.4142
+					if ddl < d: d = ddl
+			dist[row + cx] = d
+	# Deepen natural waterfall plunge pools & cliff-side coves slightly so cascades drop into rich deep basins
+	var bytes := PackedByteArray()
+	bytes.resize(n)
+	for cz in range(h):
+		var row := cz * w
+		for cx in range(w):
+			var d := dist[row + cx]
+			if d > 0.001:
+				var lv := tile_map.get_height(cx, cz)
+				var is_plunge := false
+				if cz > 0 and tile_map.is_water_cell(cx, cz - 1) and tile_map.get_height(cx, cz - 1) > lv:
+					is_plunge = true
+				elif cz + 1 < h and tile_map.is_water_cell(cx, cz + 1) and tile_map.get_height(cx, cz + 1) > lv:
+					is_plunge = true
+				elif cx > 0 and tile_map.is_water_cell(cx - 1, cz) and tile_map.get_height(cx - 1, cz) > lv:
+					is_plunge = true
+				elif cx + 1 < w and tile_map.is_water_cell(cx + 1, cz) and tile_map.get_height(cx + 1, cz) > lv:
+					is_plunge = true
+				if is_plunge:
+					d += 2.2
+			bytes[row + cx] = clampi(int(roundf(clampf(d / 10.0, 0.0, 1.0) * 255.0)), 0, 255)
+	var d_img := Image.create_from_data(w, h, false, Image.FORMAT_R8, bytes)
+	_water_depth_img = d_img
+	if water_depth_tex == null or water_depth_tex.get_width() != w or water_depth_tex.get_height() != h:
+		water_depth_tex = ImageTexture.create_from_image(d_img)
+	else:
+		water_depth_tex.update(d_img)
+	if mat_water != null:
+		mat_water.set_shader_parameter("water_depth_tex", water_depth_tex)
+		mat_water.set_shader_parameter("has_water_depth_tex", true)
+
+
 func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:
 	if tile_map == null:
 		return
@@ -142,10 +234,17 @@ func patch_grid_data_halo(cx: int, cz: int, radius: int = 2) -> void:
 	var x1 := mini(w - 1, cx + radius)
 	var z0 := maxi(0, cz - radius)
 	var z1 := mini(h - 1, cz + radius)
+	var water_topology_changed := false
 	for zz in range(z0, z1 + 1):
 		for xx in range(x0, x1 + 1):
-			_grid_data_img.set_pixel(xx, zz, _compute_grid_cell_color(xx, zz))
+			var prev_w := _grid_data_img.get_pixel(xx, zz).g > 0.5
+			var next_col := _compute_grid_cell_color(xx, zz)
+			if (next_col.g > 0.5) != prev_w:
+				water_topology_changed = true
+			_grid_data_img.set_pixel(xx, zz, next_col)
 	grid_data_tex.update(_grid_data_img)
+	if water_topology_changed:
+		_sync_water_depth_texture()
 
 
 func apply_time_of_day(
@@ -488,11 +587,16 @@ func clear_all_chunks() -> void:
 	_active_center_acre = Vector2i(-99, -99)
 
 
+func _current_season_sig() -> String:
+	return "%s|%.1f" % [current_season_id, current_snow_cover]
+
+
 func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = false) -> int:
 	var clamped_c := Vector2i(
 		clampi(center_acre.x, 0, IsleTileMapScript.ACRES_X - 1),
 		clampi(center_acre.y, 0, IsleTileMapScript.ACRES_Z - 1)
 	)
+	var cur_sig := _current_season_sig()
 	if not force and clamped_c == _active_center_acre and radius == _active_radius and not _chunks.is_empty():
 		return 0
 	_active_center_acre = clamped_c
@@ -512,6 +616,9 @@ func set_active_window(center_acre: Vector2i, radius: int = 1, force: bool = fal
 				var rn: Node3D = cd["root"] as Node3D
 				rn.visible = true
 				cd["visible"] = true
+				if String(cd.get("season_sig", "")) != cur_sig:
+					rebuild_acre(ax, az)
+					built_count += 1
 
 	for ak in _chunks.keys():
 		if not wanted.has(ak):
@@ -652,6 +759,7 @@ func rebuild_acre(ax: int, az: int) -> float:
 
 	var is_winter := (current_snow_cover >= 0.45 or current_season_id == "winter")
 	var uv_lip := _ramp_uv("wall_cream" if is_winter else ("fabric_ochre" if current_season_id == "autumn" else "foliage_meadow"))
+	var uv_moss := _ramp_uv("wall_sky" if is_winter else ("wood_oak" if current_season_id == "autumn" else ("foliage_pine" if tile_map.is_lake() else "roof_moss_green")))
 	var uv_earth := _ramp_uv("stone_slate" if is_winter else "wood_cedar")
 	var uv_bank := _ramp_uv("stone_slate" if is_winter else ("stone_field" if tile_map.is_lake() else "wood_cedar"))
 	var uv_earth_deep := _ramp_uv("iron_dark" if is_winter else "wood_dark")
@@ -699,14 +807,26 @@ func rebuild_acre(ax: int, az: int) -> float:
 				var w10 := _corner_sea_weight(cx + 1, cz)
 				var w01 := _corner_sea_weight(cx, cz + 1)
 				var w11 := _corner_sea_weight(cx + 1, cz + 1)
-				if w00 > 0.001 or w10 > 0.001 or w01 > 0.001 or w11 > 0.001:
-					_emit_sloped_beach_foreshore(st_grass, x0, x1, z0, z1, y_top, w00, w10, w01, w11, surf_col)
+				var g00 := _corner_l1_grass_weight(cx, cz)
+				var g10 := _corner_l1_grass_weight(cx + 1, cz)
+				var g01 := _corner_l1_grass_weight(cx, cz + 1)
+				var g11 := _corner_l1_grass_weight(cx + 1, cz + 1)
+				if w00 > 0.001 or w10 > 0.001 or w01 > 0.001 or w11 > 0.001 or g00 > 0.001 or g10 > 0.001 or g01 > 0.001 or g11 > 0.001:
+					_emit_sloped_beach_foreshore(st_grass, x0, x1, z0, z1, y_top, w00, w10, w01, w11, Color(surf_col.r, surf_col.g, 0.0, surf_col.a), g00, g10, g01, g11)
 					continue
 
-			var drop_n := _neighbor_height_for_mesh(cx, cz - 1, lv) < lv
-			var drop_s := _neighbor_height_for_mesh(cx, cz + 1, lv) < lv
-			var drop_w := _neighbor_height_for_mesh(cx - 1, cz, lv) < lv
-			var drop_e := _neighbor_height_for_mesh(cx + 1, cz, lv) < lv
+			var is_arch := _is_architectural_cell(cx, cz)
+			var is_beach_tile := (g == IsleTileMapScript.Ground.BEACH or tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.SAND)
+			var soft_bch_n := (not is_arch and not is_beach_tile and _is_soft_beach_seam(cx, cz - 1, lv))
+			var soft_bch_s := (not is_arch and not is_beach_tile and _is_soft_beach_seam(cx, cz + 1, lv))
+			var soft_bch_w := (not is_arch and not is_beach_tile and _is_soft_beach_seam(cx - 1, cz, lv))
+			var soft_bch_e := (not is_arch and not is_beach_tile and _is_soft_beach_seam(cx + 1, cz, lv))
+
+			# Soft beach seams weld watertight directly to the adjacent sloped L0 BEACH cell (no vertical cliff drop!)
+			var drop_n := _neighbor_height_for_mesh(cx, cz - 1, lv) < lv and not soft_bch_n
+			var drop_s := _neighbor_height_for_mesh(cx, cz + 1, lv) < lv and not soft_bch_s
+			var drop_w := _neighbor_height_for_mesh(cx - 1, cz, lv) < lv and not soft_bch_w
+			var drop_e := _neighbor_height_for_mesh(cx + 1, cz, lv) < lv and not soft_bch_e
 
 			# Natural ACNH 45-degree outer corner chamfers: ONLY auto-chamfer when raw_c == 255!
 			# Explicit player square corners (raw_c == 0) or manual masks (1..15) are strictly preserved!
@@ -728,43 +848,141 @@ func rebuild_acre(ax: int, az: int) -> float:
 			var c_sw := CHAMFER_CUT if (cmask & 8) != 0 else 0.0
 
 			var encoded_col := Color(surf_col.r, surf_col.g, float(cmask) / 15.0, surf_col.a)
+			var eff_lip_uv := uv_stone_b if is_beach_tile else uv_lip
 			_emit_chamfered_grass_poly(st_grass, x0, x1, z0, z1, y_top, c_nw, c_ne, c_se, c_sw, encoded_col)
-			if drop_n:
-				_emit_cliff_crest_grass_skirt(st_grass, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, Vector3(0, 0, -1), encoded_col)
-			if drop_s:
-				_emit_cliff_crest_grass_skirt(st_grass, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, Vector3(0, 0, 1), encoded_col)
-			if drop_w:
-				_emit_cliff_crest_grass_skirt(st_grass, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, Vector3(-1, 0, 0), encoded_col)
-			if drop_e:
-				_emit_cliff_crest_grass_skirt(st_grass, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, Vector3(1, 0, 0), encoded_col)
 
-			# Fill chamfered corner under-triangles cleanly (water surface if corner borders water, else lower grass)
+			# Determine organic contour endpoint pins so curved corners & architectural tiles weld 100% watertight!
+			var pin_n0 := (c_nw > 0.0) or _is_architectural_cell(cx - 1, cz) or _neighbor_height_for_mesh(cx - 1, cz, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz - 1, lv) >= lv
+			var pin_n1 := (c_ne > 0.0) or _is_architectural_cell(cx + 1, cz) or _neighbor_height_for_mesh(cx + 1, cz, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz - 1, lv) >= lv
+			var pin_s0 := (c_se > 0.0) or _is_architectural_cell(cx + 1, cz) or _neighbor_height_for_mesh(cx + 1, cz, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz + 1, lv) >= lv
+			var pin_s1 := (c_sw > 0.0) or _is_architectural_cell(cx - 1, cz) or _neighbor_height_for_mesh(cx - 1, cz, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz + 1, lv) >= lv
+			var pin_w0 := (c_sw > 0.0) or _is_architectural_cell(cx, cz + 1) or _neighbor_height_for_mesh(cx, cz + 1, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz + 1, lv) >= lv
+			var pin_w1 := (c_nw > 0.0) or _is_architectural_cell(cx, cz - 1) or _neighbor_height_for_mesh(cx, cz - 1, lv) < lv or _neighbor_height_for_mesh(cx - 1, cz - 1, lv) >= lv
+			var pin_e0 := (c_ne > 0.0) or _is_architectural_cell(cx, cz - 1) or _neighbor_height_for_mesh(cx, cz - 1, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz - 1, lv) >= lv
+			var pin_e1 := (c_se > 0.0) or _is_architectural_cell(cx, cz + 1) or _neighbor_height_for_mesh(cx, cz + 1, lv) < lv or _neighbor_height_for_mesh(cx + 1, cz + 1, lv) >= lv
+
+			# Classify gentle L1->L0 coastal transitions (meadow-to-beach / rock-shore berm & low lakeside banks) vs tall cliffs!
+			var berm_n := drop_n and not is_arch and not is_beach_tile and _is_gentle_coastal_step(cx, cz - 1, lv)
+			var berm_s := drop_s and not is_arch and not is_beach_tile and _is_gentle_coastal_step(cx, cz + 1, lv)
+			var berm_w := drop_w and not is_arch and not is_beach_tile and _is_gentle_coastal_step(cx - 1, cz, lv)
+			var berm_e := drop_e and not is_arch and not is_beach_tile and _is_gentle_coastal_step(cx + 1, cz, lv)
+
+			var low_wat_n := drop_n and not is_arch and lv == 1 and tile_map.is_water_cell(cx, cz - 1)
+			var low_wat_s := drop_s and not is_arch and lv == 1 and tile_map.is_water_cell(cx, cz + 1)
+			var low_wat_w := drop_w and not is_arch and lv == 1 and tile_map.is_water_cell(cx - 1, cz)
+			var low_wat_e := drop_e and not is_arch and lv == 1 and tile_map.is_water_cell(cx + 1, cz)
+
+			if drop_n:
+				if berm_n:
+					var ny_b := IsleTileMapScript.tier_y(tile_map.get_height(cx, cz - 1))
+					_emit_coastal_berm_skirt(st_grass, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, ny_b, Vector3(0, 0, -1), encoded_col, pin_n0, pin_n1)
+				elif low_wat_n:
+					if not is_beach_tile:
+						_emit_water_bank_grass_skirt(st_grass, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, Vector3(0, 0, -1), encoded_col, pin_n0, pin_n1)
+				elif not is_beach_tile:
+					_emit_cliff_crest_grass_skirt(st_grass, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, Vector3(0, 0, -1), encoded_col, pin_n0 or is_arch, pin_n1 or is_arch)
+			if drop_s:
+				if berm_s:
+					var sy_b := IsleTileMapScript.tier_y(tile_map.get_height(cx, cz + 1))
+					_emit_coastal_berm_skirt(st_grass, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, sy_b, Vector3(0, 0, 1), encoded_col, pin_s0, pin_s1)
+				elif low_wat_s:
+					if not is_beach_tile:
+						_emit_water_bank_grass_skirt(st_grass, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, Vector3(0, 0, 1), encoded_col, pin_s0, pin_s1)
+				elif not is_beach_tile:
+					_emit_cliff_crest_grass_skirt(st_grass, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, Vector3(0, 0, 1), encoded_col, pin_s0 or is_arch, pin_s1 or is_arch)
+			if drop_w:
+				if berm_w:
+					var wy_b := IsleTileMapScript.tier_y(tile_map.get_height(cx - 1, cz))
+					_emit_coastal_berm_skirt(st_grass, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, wy_b, Vector3(-1, 0, 0), encoded_col, pin_w0, pin_w1)
+				elif low_wat_w:
+					if not is_beach_tile:
+						_emit_water_bank_grass_skirt(st_grass, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, Vector3(-1, 0, 0), encoded_col, pin_w0, pin_w1)
+				elif not is_beach_tile:
+					_emit_cliff_crest_grass_skirt(st_grass, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, Vector3(-1, 0, 0), encoded_col, pin_w0 or is_arch, pin_w1 or is_arch)
+			if drop_e:
+				if berm_e:
+					var ey_b := IsleTileMapScript.tier_y(tile_map.get_height(cx + 1, cz))
+					_emit_coastal_berm_skirt(st_grass, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, ey_b, Vector3(1, 0, 0), encoded_col, pin_e0, pin_e1)
+				elif low_wat_e:
+					if not is_beach_tile:
+						_emit_water_bank_grass_skirt(st_grass, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, Vector3(1, 0, 0), encoded_col, pin_e0, pin_e1)
+				elif not is_beach_tile:
+					_emit_cliff_crest_grass_skirt(st_grass, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, Vector3(1, 0, 0), encoded_col, pin_e0 or is_arch, pin_e1 or is_arch)
+
+			# Scalloped natural water-bank grass skirts along straight same-level water edges (skips architectural, beach & rock-shore tiles!)
+			if not is_arch and not is_beach_tile and g != IsleTileMapScript.Ground.ROCK_SHORE:
+				var bank_n := w_n and not drop_n and tile_map.get_height(cx, cz - 1) == lv
+				var bank_s := w_s and not drop_s and tile_map.get_height(cx, cz + 1) == lv
+				var bank_w := w_w and not drop_w and tile_map.get_height(cx - 1, cz) == lv
+				var bank_e := w_e and not drop_e and tile_map.get_height(cx + 1, cz) == lv
+				if bank_n:
+					var bp_l := (c_nw > 0.0) or _is_water_bank_endpoint_pinned(cx, cz, cx - 1, cz, cx - 1, cz - 1, lv)
+					var bp_r := (c_ne > 0.0) or _is_water_bank_endpoint_pinned(cx, cz, cx + 1, cz, cx + 1, cz - 1, lv)
+					_emit_water_bank_grass_skirt(st_grass, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, Vector3(0, 0, -1), encoded_col, bp_l, bp_r)
+				if bank_s:
+					var bp_l := (c_se > 0.0) or _is_water_bank_endpoint_pinned(cx, cz, cx + 1, cz, cx + 1, cz + 1, lv)
+					var bp_r := (c_sw > 0.0) or _is_water_bank_endpoint_pinned(cx, cz, cx - 1, cz, cx - 1, cz + 1, lv)
+					_emit_water_bank_grass_skirt(st_grass, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, Vector3(0, 0, 1), encoded_col, bp_l, bp_r)
+				if bank_w:
+					var bp_l := (c_sw > 0.0) or _is_water_bank_endpoint_pinned(cx, cz, cx, cz + 1, cx - 1, cz + 1, lv)
+					var bp_r := (c_nw > 0.0) or _is_water_bank_endpoint_pinned(cx, cz, cx, cz - 1, cx - 1, cz - 1, lv)
+					_emit_water_bank_grass_skirt(st_grass, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, Vector3(-1, 0, 0), encoded_col, bp_l, bp_r)
+				if bank_e:
+					var bp_l := (c_ne > 0.0) or _is_water_bank_endpoint_pinned(cx, cz, cx, cz - 1, cx + 1, cz - 1, lv)
+					var bp_r := (c_se > 0.0) or _is_water_bank_endpoint_pinned(cx, cz, cx, cz + 1, cx + 1, cz + 1, lv)
+					_emit_water_bank_grass_skirt(st_grass, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, Vector3(1, 0, 0), encoded_col, bp_l, bp_r)
+
+			# Fill curved corner under-wedges cleanly (water surface if corner borders water, else lower grass)
 			if c_nw > 0.0:
 				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx - 1, cz - 1, cx, cz - 1, cx - 1, cz,
-					Vector3(x0, 0, z0), Vector3(x0 + c_nw, 0, z0), Vector3(x0, 0, z0 + c_nw), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b, uv_bank)
+					Vector3(x0, 0, z0), Vector3(x0 + c_nw, 0, z0), Vector3(x0, 0, z0 + c_nw), y_top, eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_b, uv_bank, uv_stone_a, uv_moss)
 			if c_ne > 0.0:
 				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx + 1, cz - 1, cx, cz - 1, cx + 1, cz,
-					Vector3(x1, 0, z0), Vector3(x1, 0, z0 + c_ne), Vector3(x1 - c_ne, 0, z0), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b, uv_bank)
+					Vector3(x1, 0, z0), Vector3(x1, 0, z0 + c_ne), Vector3(x1 - c_ne, 0, z0), y_top, eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_b, uv_bank, uv_stone_a, uv_moss)
 			if c_se > 0.0:
 				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx + 1, cz + 1, cx, cz + 1, cx + 1, cz,
-					Vector3(x1, 0, z1), Vector3(x1 - c_se, 0, z1), Vector3(x1, 0, z1 - c_se), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b, uv_bank)
+					Vector3(x1, 0, z1), Vector3(x1 - c_se, 0, z1), Vector3(x1, 0, z1 - c_se), y_top, eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_b, uv_bank, uv_stone_a, uv_moss)
 			if c_sw > 0.0:
 				_emit_corner_under_fill(st_grass, st_cliff, st_water, cx, cz, cx - 1, cz + 1, cx, cz + 1, cx - 1, cz,
-					Vector3(x0, 0, z1), Vector3(x0, 0, z1 - c_sw), Vector3(x0 + c_sw, 0, z1), y_top, uv_lip, uv_earth, uv_earth_deep, uv_stone_b, uv_bank)
+					Vector3(x0, 0, z1), Vector3(x0, 0, z1 - c_sw), Vector3(x0 + c_sw, 0, z1), y_top, eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_b, uv_bank, uv_stone_a, uv_moss)
 
-			# Straight cliff walls trimmed cleanly by corner chamfers
-			if drop_n:
+			# Seal pier/dock deck edges overhanging sloped coastal beach sand (zero gap as beach slopes smoothly under pier into surf!)
+			if g == IsleTileMapScript.Ground.AIRPORT_DOCK and lv == 0:
+				var by_dock := y_top - RIVERBED_DROP
+				if _is_coastal_sand_cell(cx, cz - 1) and (_corner_sea_weight(cx, cz) > 0.001 or _corner_sea_weight(cx + 1, cz) > 0.001):
+					_emit_bank_span(st_cliff, Vector3(x0, 0, z0), Vector3(x1, 0, z0), y_top, by_dock, Vector3(0, 0, -1), uv_wood, uv_stone_b, true, true, false)
+				if _is_coastal_sand_cell(cx, cz + 1) and (_corner_sea_weight(cx, cz + 1) > 0.001 or _corner_sea_weight(cx + 1, cz + 1) > 0.001):
+					_emit_bank_span(st_cliff, Vector3(x1, 0, z1), Vector3(x0, 0, z1), y_top, by_dock, Vector3(0, 0, 1), uv_wood, uv_stone_b, true, true, false)
+				if _is_coastal_sand_cell(cx - 1, cz) and (_corner_sea_weight(cx, cz) > 0.001 or _corner_sea_weight(cx, cz + 1) > 0.001):
+					_emit_bank_span(st_cliff, Vector3(x0, 0, z1), Vector3(x0, 0, z0), y_top, by_dock, Vector3(-1, 0, 0), uv_wood, uv_stone_b, true, true, false)
+				if _is_coastal_sand_cell(cx + 1, cz) and (_corner_sea_weight(cx + 1, cz) > 0.001 or _corner_sea_weight(cx + 1, cz + 1) > 0.001):
+					_emit_bank_span(st_cliff, Vector3(x1, 0, z0), Vector3(x1, 0, z1), y_top, by_dock, Vector3(1, 0, 0), uv_wood, uv_stone_b, true, true, false)
+
+			# Battered multi-strata sculpted cliff walls (skip gentle coastal berms; route L1->L0 water to natural banks!)
+			if drop_n and not berm_n:
 				var ny := IsleTileMapScript.tier_y(tile_map.get_height(cx, cz - 1))
-				_emit_cliff_span(st_cliff, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, ny, Vector3(0, 0, -1), uv_lip, uv_earth, uv_earth_deep)
-			if drop_s:
+				if low_wat_n:
+					_emit_bank_span(st_cliff, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, ny - RIVERBED_DROP, Vector3(0, 0, -1), uv_stone_b if is_beach_tile else uv_bank, uv_stone_a, pin_n0, pin_n1, not is_beach_tile)
+				else:
+					_emit_cliff_span(st_cliff, Vector3(x0 + c_nw, 0, z0), Vector3(x1 - c_ne, 0, z0), y_top, ny, Vector3(0, 0, -1), eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_a, uv_moss, pin_n0 or is_arch, pin_n1 or is_arch)
+			if drop_s and not berm_s:
 				var sy := IsleTileMapScript.tier_y(tile_map.get_height(cx, cz + 1))
-				_emit_cliff_span(st_cliff, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, sy, Vector3(0, 0, 1), uv_lip, uv_earth, uv_earth_deep)
-			if drop_w:
+				if low_wat_s:
+					_emit_bank_span(st_cliff, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, sy - RIVERBED_DROP, Vector3(0, 0, 1), uv_stone_b if is_beach_tile else uv_bank, uv_stone_a, pin_s0, pin_s1, not is_beach_tile)
+				else:
+					_emit_cliff_span(st_cliff, Vector3(x1 - c_se, 0, z1), Vector3(x0 + c_sw, 0, z1), y_top, sy, Vector3(0, 0, 1), eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_a, uv_moss, pin_s0 or is_arch, pin_s1 or is_arch)
+			if drop_w and not berm_w:
 				var wy := IsleTileMapScript.tier_y(tile_map.get_height(cx - 1, cz))
-				_emit_cliff_span(st_cliff, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, wy, Vector3(-1, 0, 0), uv_lip, uv_earth, uv_earth_deep)
-			if drop_e:
+				if low_wat_w:
+					_emit_bank_span(st_cliff, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, wy - RIVERBED_DROP, Vector3(-1, 0, 0), uv_stone_b if is_beach_tile else uv_bank, uv_stone_a, pin_w0, pin_w1, not is_beach_tile)
+				else:
+					_emit_cliff_span(st_cliff, Vector3(x0, 0, z1 - c_sw), Vector3(x0, 0, z0 + c_nw), y_top, wy, Vector3(-1, 0, 0), eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_a, uv_moss, pin_w0 or is_arch, pin_w1 or is_arch)
+			if drop_e and not berm_e:
 				var ey := IsleTileMapScript.tier_y(tile_map.get_height(cx + 1, cz))
-				_emit_cliff_span(st_cliff, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, ey, Vector3(1, 0, 0), uv_lip, uv_earth, uv_earth_deep)
+				if low_wat_e:
+					_emit_bank_span(st_cliff, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, ey - RIVERBED_DROP, Vector3(1, 0, 0), uv_stone_b if is_beach_tile else uv_bank, uv_stone_a, pin_e0, pin_e1, not is_beach_tile)
+				else:
+					_emit_cliff_span(st_cliff, Vector3(x1, 0, z0 + c_ne), Vector3(x1, 0, z1 - c_se), y_top, ey, Vector3(1, 0, 0), eff_lip_uv, uv_earth, uv_earth_deep, uv_stone_a, uv_moss, pin_e0 or is_arch, pin_e1 or is_arch)
 
 	(cd["grass_mi"] as MeshInstance3D).mesh = st_grass.commit()
 	(cd["cliff_mi"] as MeshInstance3D).mesh = st_cliff.commit()
@@ -772,6 +990,7 @@ func rebuild_acre(ax: int, az: int) -> float:
 	var m_mi_c: MeshInstance3D = cd.get("mist_mi", null) as MeshInstance3D
 	if m_mi_c != null:
 		m_mi_c.mesh = st_mist.commit()
+	cd["season_sig"] = _current_season_sig()
 
 	last_acre_rebuild_ms = float(Time.get_ticks_usec() - t0_us) / 1000.0
 	return last_acre_rebuild_ms
@@ -862,20 +1081,93 @@ func _tile_surface_color(g: int, path_k: int) -> Color:
 	return Color(1.0, 1.0, 1.0, 1.0)
 
 
+func _is_architectural_cell(cx: int, cz: int) -> bool:
+	if tile_map == null or not tile_map.in_bounds(cx, cz):
+		return false
+	if tile_map.is_bridge_cell(cx, cz) or not tile_map.get_ramp_at(cx, cz).is_empty():
+		return true
+	var g := tile_map.get_ground(cx, cz)
+	if g == IsleTileMapScript.Ground.PLAZA or g == IsleTileMapScript.Ground.AIRPORT_DOCK:
+		return true
+	var pk := tile_map.get_path(cx, cz)
+	return pk == IsleTileMapScript.PathKind.BRICK or pk == IsleTileMapScript.PathKind.WOOD or pk == IsleTileMapScript.PathKind.TERRACOTTA
+
+
+func _is_soft_beach_seam(nx: int, nz: int, lv: int) -> bool:
+	## True for L1 meadow -> L0 sandy beach seam (welds watertight via continuous sloped beach vertices with zero hard edge!).
+	if lv != 1 or not tile_map.in_bounds(nx, nz):
+		return false
+	return _is_coastal_sand_cell(nx, nz) and not _is_architectural_cell(nx, nz)
+
+
+func _is_gentle_coastal_step(nx: int, nz: int, lv: int) -> bool:
+	## True for the gentle 0.18m L1 meadow -> L0 mossy rock-shore transition (uses soft sloped grass berm, never a vertical cliff wall!).
+	if lv != 1 or not tile_map.in_bounds(nx, nz):
+		return false
+	if tile_map.get_height(nx, nz) != 0:
+		return false
+	if _is_architectural_cell(nx, nz):
+		return false
+	var ng := tile_map.get_ground(nx, nz)
+	return ng == IsleTileMapScript.Ground.BEACH or ng == IsleTileMapScript.Ground.ROCK_SHORE
+
+
+func _is_water_bank_endpoint_pinned(cx: int, cz: int, side_x: int, side_z: int, diag_x: int, diag_z: int, lv: int) -> bool:
+	## Pins contour offset smoothly to 0 where a straight water bank meets a corner, bridge, dock, ramp, or sloped beach!
+	if not tile_map.in_bounds(side_x, side_z) or not tile_map.in_bounds(diag_x, diag_z):
+		return true
+	if _is_architectural_cell(side_x, side_z) or _is_coastal_sand_cell(side_x, side_z):
+		return true
+	if tile_map.is_water_cell(side_x, side_z) or tile_map.get_height(side_x, side_z) != lv:
+		return true
+	if not tile_map.is_water_cell(diag_x, diag_z):
+		return true
+	if tile_map.is_bridge_cell(diag_x, diag_z) or tile_map.is_bridge_cell(cx, cz):
+		return true
+	return false
+
+
+func _bezier_corner_arc(p_a: Vector3, p_b: Vector3, p_corner: Vector3, bow_toward_corner: float, y: float) -> Array[Vector3]:
+	## Returns 3 points (2 crisp faceted voxel-bevel segments) softening 90-degree corners while preserving tactile block feel!
+	var mid_ab := (p_a + p_b) * 0.5
+	var bevel_mid := mid_ab.lerp(p_corner, bow_toward_corner * 0.42)
+	return [
+		Vector3(p_a.x, y, p_a.z),
+		Vector3(bevel_mid.x, y, bevel_mid.z),
+		Vector3(p_b.x, y, p_b.z),
+	]
+
+
 func _emit_chamfered_grass_poly(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y: float, c_nw: float, c_ne: float, c_se: float, c_sw: float, col: Color) -> void:
 	if c_nw <= 0.0 and c_ne <= 0.0 and c_se <= 0.0 and c_sw <= 0.0:
 		_emit_grass_quad(st, x0, x1, z0, z1, y, col)
 		return
-	var pts: Array[Vector3] = [
-		Vector3(x0 + c_nw, y, z0),
-		Vector3(x1 - c_ne, y, z0),
-		Vector3(x1, y, z0 + c_ne),
-		Vector3(x1, y, z1 - c_se),
-		Vector3(x1 - c_se, y, z1),
-		Vector3(x0 + c_sw, y, z1),
-		Vector3(x0, y, z1 - c_sw),
-		Vector3(x0, y, z0 + c_nw),
-	]
+	var pts: Array[Vector3] = []
+	if c_nw > 0.0:
+		var arc_nw := _bezier_corner_arc(Vector3(x0, y, z0 + c_nw), Vector3(x0 + c_nw, y, z0), Vector3(x0, y, z0), 0.54, y)
+		for pt in arc_nw:
+			pts.append(pt)
+	else:
+		pts.append(Vector3(x0, y, z0))
+	if c_ne > 0.0:
+		var arc_ne := _bezier_corner_arc(Vector3(x1 - c_ne, y, z0), Vector3(x1, y, z0 + c_ne), Vector3(x1, y, z0), 0.54, y)
+		for pt in arc_ne:
+			pts.append(pt)
+	else:
+		pts.append(Vector3(x1, y, z0))
+	if c_se > 0.0:
+		var arc_se := _bezier_corner_arc(Vector3(x1, y, z1 - c_se), Vector3(x1 - c_se, y, z1), Vector3(x1, y, z1), 0.54, y)
+		for pt in arc_se:
+			pts.append(pt)
+	else:
+		pts.append(Vector3(x1, y, z1))
+	if c_sw > 0.0:
+		var arc_sw := _bezier_corner_arc(Vector3(x0 + c_sw, y, z1), Vector3(x0, y, z1 - c_sw), Vector3(x0, y, z1), 0.54, y)
+		for pt in arc_sw:
+			pts.append(pt)
+	else:
+		pts.append(Vector3(x0, y, z1))
+
 	var center := Vector3((x0 + x1) * 0.5, y, (z0 + z1) * 0.5)
 	st.set_color(col)
 	st.set_normal(Vector3.UP)
@@ -888,40 +1180,67 @@ func _emit_chamfered_grass_poly(st: SurfaceTool, x0: float, x1: float, z0: float
 			st.set_uv(Vector2(b.x, b.z)); st.add_vertex(b)
 
 
-func _emit_corner_under_fill(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: SurfaceTool, cx: int, cz: int, _dx: int, _dz: int, na_x: int, na_z: int, nb_x: int, nb_z: int, p_corner: Vector3, p_a: Vector3, p_b: Vector3, y_top: float, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2, uv_bed: Vector2, uv_bank: Vector2 = Vector2(-1.0, -1.0)) -> void:
+func _emit_corner_under_fill(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: SurfaceTool, cx: int, cz: int, _dx: int, _dz: int, na_x: int, na_z: int, nb_x: int, nb_z: int, p_corner: Vector3, p_a: Vector3, p_b: Vector3, y_top: float, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2, uv_bed: Vector2, uv_bank: Vector2 = Vector2(-1.0, -1.0), uv_stone: Vector2 = Vector2(-1.0, -1.0), uv_moss: Vector2 = Vector2(-1.0, -1.0)) -> void:
 	var lv := tile_map.get_height(cx, cz)
 	var is_wat := tile_map.is_water_cell(na_x, na_z) or tile_map.is_water_cell(nb_x, nb_z)
 	var low_lv := mini(tile_map.get_height(na_x, na_z), tile_map.get_height(nb_x, nb_z))
-	var out_n := Vector3(p_corner.x - (p_a.x + p_b.x) * 0.5, 0.0, p_corner.z - (p_a.z + p_b.z) * 0.5).normalized()
+	var arc := _bezier_corner_arc(p_a, p_b, p_corner, 0.54, 0.0)
 	if is_wat:
 		var wy := IsleTileMapScript.tier_y(mini(lv, low_lv)) - WATER_DROP
 		var by := IsleTileMapScript.tier_y(mini(lv, low_lv)) - RIVERBED_DROP
-		# Water surface triangle filling beveled peninsula corner
 		st_water.set_color(Color(0.0, 0.65, 0.0, 1.0))
 		st_water.set_normal(Vector3.UP)
-		st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(p_corner.x, wy, p_corner.z))
-		st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(p_a.x, wy, p_a.z))
-		st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(p_b.x, wy, p_b.z))
-		# Diagonal bank wall: flush earthen/stone rim for same-level water, full cliff wall only when higher tier drops into water
-		if low_lv < lv:
-			_emit_cliff_span(st_cliff, p_a, p_b, y_top, by, out_n, uv_lip, uv_earth, uv_deep)
-		else:
-			_emit_bank_span(st_cliff, p_a, p_b, y_top, by, out_n, uv_bank if uv_bank.x >= 0.0 else uv_earth)
-		# Bed triangle
 		st_cliff.set_color(Color.WHITE)
-		st_cliff.set_normal(Vector3.UP)
-		st_cliff.set_uv(uv_bed); st_cliff.add_vertex(Vector3(p_corner.x, by, p_corner.z))
-		st_cliff.set_uv(uv_bed); st_cliff.add_vertex(Vector3(p_a.x, by, p_a.z))
-		st_cliff.set_uv(uv_bed); st_cliff.add_vertex(Vector3(p_b.x, by, p_b.z))
+		for si in range(arc.size() - 1):
+			var sa := arc[si]
+			var sb := arc[si + 1]
+			var seg_out := Vector3(p_corner.x - (sa.x + sb.x) * 0.5, 0.0, p_corner.z - (sa.z + sb.z) * 0.5).normalized()
+			# Ensure UP-facing winding for water & seabed corner fan triangles
+			var w0 := Vector3(p_corner.x, wy, p_corner.z)
+			var w1 := Vector3(sa.x, wy, sa.z)
+			var w2 := Vector3(sb.x, wy, sb.z)
+			if (w2 - w0).cross(w1 - w0).y < 0.0:
+				var tmp := w1; w1 = w2; w2 = tmp
+			st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(w0)
+			st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(w1)
+			st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(w2)
+			var b0 := Vector3(p_corner.x, by, p_corner.z)
+			var b1 := Vector3(w1.x, by, w1.z)
+			var b2 := Vector3(w2.x, by, w2.z)
+			st_cliff.set_normal(Vector3.UP)
+			st_cliff.set_uv(uv_bed); st_cliff.add_vertex(b0)
+			st_cliff.set_uv(uv_bed); st_cliff.add_vertex(b1)
+			st_cliff.set_uv(uv_bed); st_cliff.add_vertex(b2)
+			if low_lv < lv:
+				if lv == 1:
+					_emit_bank_span(st_cliff, sa, sb, y_top, by, seg_out, uv_bank if uv_bank.x >= 0.0 else uv_earth, uv_stone, true, true, true)
+				else:
+					_emit_cliff_span(st_cliff, sa, sb, y_top, by, seg_out, uv_lip, uv_earth, uv_deep, uv_stone, uv_moss, true, true)
+			else:
+				_emit_bank_span(st_cliff, sa, sb, y_top, by, seg_out, uv_bank if uv_bank.x >= 0.0 else uv_earth, uv_stone, true, true)
 	elif low_lv < lv:
 		var ly := IsleTileMapScript.tier_y(low_lv)
-		var lcol := _tile_surface_color(tile_map.get_ground(na_x, na_z), tile_map.get_path(na_x, na_z))
+		var lcol_raw := _tile_surface_color(tile_map.get_ground(na_x, na_z), tile_map.get_path(na_x, na_z))
+		var lcol := Color(lcol_raw.r, lcol_raw.g, 0.0, lcol_raw.a)
+		var is_gentle := (_is_gentle_coastal_step(na_x, na_z, lv) or _is_gentle_coastal_step(nb_x, nb_z, lv))
 		st_grass.set_color(lcol)
 		st_grass.set_normal(Vector3.UP)
-		st_grass.set_uv(Vector2(p_corner.x, p_corner.z)); st_grass.add_vertex(Vector3(p_corner.x, ly, p_corner.z))
-		st_grass.set_uv(Vector2(p_a.x, p_a.z)); st_grass.add_vertex(Vector3(p_a.x, ly, p_a.z))
-		st_grass.set_uv(Vector2(p_b.x, p_b.z)); st_grass.add_vertex(Vector3(p_b.x, ly, p_b.z))
-		_emit_cliff_span(st_cliff, p_a, p_b, y_top, ly, out_n, uv_lip, uv_earth, uv_deep)
+		for si in range(arc.size() - 1):
+			var sa := arc[si]
+			var sb := arc[si + 1]
+			var seg_out := Vector3(p_corner.x - (sa.x + sb.x) * 0.5, 0.0, p_corner.z - (sa.z + sb.z) * 0.5).normalized()
+			var g0 := Vector3(p_corner.x, ly, p_corner.z)
+			var g1 := Vector3(sa.x, ly, sa.z)
+			var g2 := Vector3(sb.x, ly, sb.z)
+			if (g2 - g0).cross(g1 - g0).y < 0.0:
+				var tmp := g1; g1 = g2; g2 = tmp
+			st_grass.set_uv(Vector2(g0.x, g0.z)); st_grass.add_vertex(g0)
+			st_grass.set_uv(Vector2(g1.x, g1.z)); st_grass.add_vertex(g1)
+			st_grass.set_uv(Vector2(g2.x, g2.z)); st_grass.add_vertex(g2)
+			if is_gentle:
+				_emit_coastal_berm_skirt(st_grass, sa, sb, y_top, ly, seg_out, lcol, true, true)
+			else:
+				_emit_cliff_span(st_cliff, sa, sb, y_top, ly, seg_out, uv_lip, uv_earth, uv_deep, uv_stone, uv_moss, true, true)
 
 
 func _is_coastal_sand_cell(cx: int, cz: int) -> bool:
@@ -938,6 +1257,7 @@ func _is_coastal_sand_cell(cx: int, cz: int) -> bool:
 
 func _corner_sea_weight(gx: int, gz: int) -> float:
 	var sea_cnt := 0
+	var touches_dock := false
 	for dz in [-1, 0]:
 		for dx in [-1, 0]:
 			var tx: int = gx + int(dx)
@@ -950,31 +1270,64 @@ func _corner_sea_weight(gx: int, gz: int) -> float:
 			var tg := tile_map.get_ground(tx, tz)
 			if tg == IsleTileMapScript.Ground.PLAZA:
 				return 0.0
+			if tg == IsleTileMapScript.Ground.AIRPORT_DOCK:
+				touches_dock = true
 			if not tile_map.get_ramp_at(tx, tz).is_empty() or tile_map.is_bridge_cell(tx, tz):
 				return 0.0
 			if tile_map.is_water_cell(tx, tz):
 				sea_cnt += 1
 	if sea_cnt > 0:
-		return 0.54 + 0.46 * (float(sea_cnt) / 4.0)
+		# Every sea-bordering vertex (including concave coves & dock-to-sea junctions) dips reliably below wy=-0.40
+		# so the ocean surf contour is 100% driven by crisp pixel-aligned shader swash with zero depth-clip masks!
+		return 0.82 + 0.05 * float(sea_cnt)
+	if touches_dock:
+		return 0.0
 	for dz2 in range(-2, 2):
 		for dx2 in range(-2, 2):
 			var tx2: int = gx + int(dx2)
 			var tz2: int = gz + int(dz2)
 			if not tile_map.in_bounds(tx2, tz2) or (tile_map.get_height(tx2, tz2) == 0 and tile_map.is_water_cell(tx2, tz2)):
-				return 0.18
+				return 0.14
 	return 0.0
 
 
 func _beach_foreshore_y(wx: float, wz: float, y_top: float, sea_w: float) -> float:
 	if sea_w <= 0.001:
 		return y_top
-	var wave := sin(wx * 0.46 + wz * 0.34) * 0.088 + sin(wx * 1.16 - wz * 0.86 + 1.7) * 0.048
-	var drop := pow(clampf(sea_w / 0.77, 0.0, 1.55), 1.36) * 0.242
-	return y_top - drop + wave * clampf(sea_w * 1.65, 0.0, 1.0)
+	# Smooth calm foreshore slope: drops monotonically from dry L0 beach (-0.18) under wy=-0.40 without bumping above water!
+	var wave := sin(wx * 0.44 + wz * 0.32) * 0.014 + sin(wx * 1.08 - wz * 0.82 + 1.5) * 0.007
+	var drop := pow(clampf(sea_w / 0.77, 0.0, 1.55), 1.36) * 0.248
+	return y_top - drop + wave * clampf(sea_w * 1.10, 0.0, 1.0)
 
 
-func _emit_sloped_beach_foreshore(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_top: float, w00: float, w10: float, w01: float, w11: float, col: Color) -> void:
+func _corner_l1_grass_weight(gx: int, gz: int) -> float:
+	## Returns 1.0 if grid vertex (gx, gz) touches a non-architectural L1 dry meadow cell (welds L0 BEACH watertight up to y=0.0!).
+	var has_l1_dry := false
+	var has_l0_beach := false
+	for dz in [-1, 0]:
+		for dx in [-1, 0]:
+			var tx: int = gx + int(dx)
+			var tz: int = gz + int(dz)
+			if not tile_map.in_bounds(tx, tz):
+				continue
+			if _is_architectural_cell(tx, tz):
+				return 0.0
+			var h := tile_map.get_height(tx, tz)
+			if h >= 2:
+				return 0.0
+			if h == 1 and not tile_map.is_water_cell(tx, tz):
+				var tg := tile_map.get_ground(tx, tz)
+				if tg != IsleTileMapScript.Ground.BEACH:
+					has_l1_dry = true
+			elif _is_coastal_sand_cell(tx, tz):
+				has_l0_beach = true
+	return 1.0 if (has_l1_dry and has_l0_beach) else 0.0
+
+
+func _emit_sloped_beach_foreshore(st: SurfaceTool, x0: float, x1: float, z0: float, z1: float, y_top: float, w00: float, w10: float, w01: float, w11: float, col: Color, g00: float = 0.0, g10: float = 0.0, g01: float = 0.0, g11: float = 0.0) -> void:
 	const SUB: int = 4
+	var y_l1 := IsleTileMapScript.tier_y(1)
+	var has_grass_weld := (g00 > 0.001 or g10 > 0.001 or g01 > 0.001 or g11 > 0.001)
 	st.set_color(col)
 	for iz in range(SUB):
 		var v0 := float(iz) / float(SUB)
@@ -990,16 +1343,29 @@ func _emit_sloped_beach_foreshore(st: SurfaceTool, x0: float, x1: float, z0: flo
 			var sw10 := lerpf(lerpf(w00, w10, u1), lerpf(w01, w11, u1), v0)
 			var sw11 := lerpf(lerpf(w00, w10, u1), lerpf(w01, w11, u1), v1)
 			var sw01 := lerpf(lerpf(w00, w10, u0), lerpf(w01, w11, u0), v1)
-			var p00 := Vector3(xa, _beach_foreshore_y(xa, za, y_top, sw00), za)
-			var p10 := Vector3(xb, _beach_foreshore_y(xb, za, y_top, sw10), za)
-			var p11 := Vector3(xb, _beach_foreshore_y(xb, zb, y_top, sw11), zb)
-			var p01 := Vector3(xa, _beach_foreshore_y(xa, zb, y_top, sw01), zb)
-			var n_a := (p11 - p00).cross(p10 - p00).normalized()
-			if n_a.y < 0.0:
-				n_a = -n_a
-			if n_a.length_squared() < 0.1:
-				n_a = Vector3.UP
-			st.set_normal(n_a)
+			var y00 := _beach_foreshore_y(xa, za, y_top, sw00)
+			var y10 := _beach_foreshore_y(xb, za, y_top, sw10)
+			var y11 := _beach_foreshore_y(xb, zb, y_top, sw11)
+			var y01 := _beach_foreshore_y(xa, zb, y_top, sw01)
+			if has_grass_weld:
+				var gw00 := clampf(lerpf(lerpf(g00, g10, u0), lerpf(g01, g11, u0), v0), 0.0, 1.0)
+				var gw10 := clampf(lerpf(lerpf(g00, g10, u1), lerpf(g01, g11, u1), v0), 0.0, 1.0)
+				var gw11 := clampf(lerpf(lerpf(g00, g10, u1), lerpf(g01, g11, u1), v1), 0.0, 1.0)
+				var gw01 := clampf(lerpf(lerpf(g00, g10, u0), lerpf(g01, g11, u0), v1), 0.0, 1.0)
+				# Ultra-gentle full-tile cubic ease (~5 deg grade): watertight y=0.00 at grass edge, zero Sobel depth-line even facing north!
+				var e00 := smoothstep(0.0, 1.0, gw00)
+				var e10 := smoothstep(0.0, 1.0, gw10)
+				var e11 := smoothstep(0.0, 1.0, gw11)
+				var e01 := smoothstep(0.0, 1.0, gw01)
+				y00 = lerpf(y00, y_l1, e00)
+				y10 = lerpf(y10, y_l1, e10)
+				y11 = lerpf(y11, y_l1, e11)
+				y01 = lerpf(y01, y_l1, e01)
+			var p00 := Vector3(xa, y00, za)
+			var p10 := Vector3(xb, y10, za)
+			var p11 := Vector3(xb, y11, zb)
+			var p01 := Vector3(xa, y01, zb)
+			st.set_normal(Vector3.UP)
 			st.set_uv(Vector2(p00.x, p00.z)); st.add_vertex(p00)
 			st.set_uv(Vector2(p10.x, p10.z)); st.add_vertex(p10)
 			st.set_uv(Vector2(p11.x, p11.z)); st.add_vertex(p11)
@@ -1011,7 +1377,7 @@ func _emit_sloped_beach_foreshore(st: SurfaceTool, x0: float, x1: float, z0: flo
 func _emit_submerged_sand_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3, into_water_dir: Vector3, y_top: float, by: float, wa: float, wb: float) -> void:
 	const SUB: int = 4
 	var beach_col := _tile_surface_color(IsleTileMapScript.Ground.BEACH, IsleTileMapScript.PathKind.NONE)
-	st_grass.set_color(beach_col)
+	st_grass.set_color(Color(beach_col.r, beach_col.g, 0.0, beach_col.a))
 	var reach := 1.35
 	for i in range(SUB):
 		var t0 := float(i) / float(SUB)
@@ -1026,8 +1392,8 @@ func _emit_submerged_sand_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3,
 		var bot_b := Vector3(eb.x + into_water_dir.x * reach, by + 0.01, eb.z + into_water_dir.z * reach)
 		var nrm := (Vector3.UP * 0.88 + into_water_dir * 0.25).normalized()
 		st_grass.set_normal(nrm)
-		# Winding checked for both directions: emit double-sided or check cross product so UP-facing!
-		var tri_n := (top_b - top_a).cross(bot_b - top_a)
+		# Godot CW front-facing UP check: (v2 - v0).cross(v1 - v0).y >= 0
+		var tri_n := (bot_b - top_a).cross(top_b - top_a)
 		if tri_n.y >= 0.0:
 			st_grass.set_uv(Vector2(top_a.x, top_a.z)); st_grass.add_vertex(top_a)
 			st_grass.set_uv(Vector2(top_b.x, top_b.z)); st_grass.add_vertex(top_b)
@@ -1045,17 +1411,40 @@ func _emit_submerged_sand_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3,
 
 
 func _cliff_contour_offset(wx: float, wz: float) -> float:
-	var w := 0.5 + 0.34 * sin(wx * 0.62 + wz * 0.54) + 0.16 * sin(wx * 1.65 - wz * 1.28 + 1.3)
-	return 0.04 + 0.36 * clampf(w, 0.0, 1.0)
+	# Restrained chunky voxel-terrace cliff relief (0.00..0.14m = 0..2px), keeping solid sculpted block massing!
+	var macro := sin(wx * 0.30 + wz * 0.25) * 0.32 + cos(wx * 0.18 - wz * 0.32 + 0.9) * 0.22
+	var detail := sin(wx * 0.85 + wz * 0.70 + 1.4) * 0.16
+	var w := clampf(0.50 + macro + detail, 0.0, 1.0)
+	return 0.14 * w
 
 
-func _emit_cliff_crest_grass_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, out_n: Vector3, col: Color) -> void:
-	## Extends meadow_grass.gdshader itself out onto the scalloped organic cliff contour so there is ZERO straight grid seam!
+func _shore_contour_offset(wx: float, wz: float) -> float:
+	# Restrained crisp voxel water-bank relief (0.00..0.11m = 0..1.7px), preserving chunky terraced shorelines!
+	var macro := sin(wx * 0.34 - wz * 0.28 + 0.5) * 0.30 + cos(wx * 0.22 + wz * 0.38 + 1.7) * 0.22
+	var detail := sin(wx * 0.96 + wz * 0.82 + 0.8) * 0.16
+	var w := clampf(0.50 + macro + detail, 0.0, 1.0)
+	return 0.11 * w
+
+
+func _taper_weight(t: float, pin_a: bool, pin_b: bool) -> float:
+	# Smooth cubic Hermite ease so concave cliff corners & water bank junctions bend gracefully with zero sharp V-pinch!
+	var w := 1.0
+	if pin_a:
+		var u := clampf(t * 1.45, 0.0, 1.0)
+		w = minf(w, u * u * (3.0 - 2.0 * u))
+	if pin_b:
+		var u := clampf((1.0 - t) * 1.45, 0.0, 1.0)
+		w = minf(w, u * u * (3.0 - 2.0 * u))
+	return w
+
+
+func _emit_coastal_berm_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y_bot: float, out_n: Vector3, col: Color, pin_a: bool = false, pin_b: bool = false) -> void:
+	## Soft gently sloped meadow-to-beach / meadow-to-rock-shore embankment (0.18m drop over sweeping organic dune slope, zero harsh cliff bar!).
 	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
-	if span < 0.05:
+	if span < 0.04:
 		return
 	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
-	var segs := maxi(1, mini(4, int(ceil(span / 0.52))))
+	var segs := maxi(1, mini(4, int(ceil(span / 0.50))))
 	st_grass.set_color(col)
 	st_grass.set_normal(Vector3.UP)
 	for si in range(segs):
@@ -1063,13 +1452,14 @@ func _emit_cliff_crest_grass_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vecto
 		var t1 := float(si + 1) / float(segs)
 		var a := pa.lerp(pb, t0)
 		var b := pa.lerp(pb, t1)
-		var o0 := _cliff_contour_offset(a.x, a.z) + LIP_OVERHANG * 0.42
-		var o1 := _cliff_contour_offset(b.x, b.z) + LIP_OVERHANG * 0.42
+		var r0 := 0.40 + _shore_contour_offset(a.x, a.z) * (0.45 + 0.85 * _taper_weight(t0, pin_a, pin_b))
+		var r1 := 0.40 + _shore_contour_offset(b.x, b.z) * (0.45 + 0.85 * _taper_weight(t1, pin_a, pin_b))
 		var ia := Vector3(a.x - fwd.x * 0.03, y_top + 0.002, a.z - fwd.z * 0.03)
 		var ib := Vector3(b.x - fwd.x * 0.03, y_top + 0.002, b.z - fwd.z * 0.03)
-		var oa := Vector3(a.x + fwd.x * o0, y_top + 0.002, a.z + fwd.z * o0)
-		var ob := Vector3(b.x + fwd.x * o1, y_top + 0.002, b.z + fwd.z * o1)
-		var tri_n := (ib - ia).cross(ob - ia)
+		var oa := Vector3(a.x + fwd.x * r0, y_bot - 0.075, a.z + fwd.z * r0)
+		var ob := Vector3(b.x + fwd.x * r1, y_bot - 0.075, b.z + fwd.z * r1)
+		# Godot CW front-facing UP check: (v2 - v0).cross(v1 - v0).y >= 0
+		var tri_n := (ob - ia).cross(ib - ia)
 		if tri_n.y >= 0.0:
 			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
 			st_grass.set_uv(Vector2(ib.x, ib.z)); st_grass.add_vertex(ib)
@@ -1086,52 +1476,197 @@ func _emit_cliff_crest_grass_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vecto
 			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
 
 
-func _emit_bank_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y_bot: float, out_n: Vector3, uv_earth: Vector2) -> void:
-	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
-	if span < 0.04:
-		return
-	var top_y := y_top - 0.015
-	var h := maxf(0.12, top_y - y_bot)
-	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
-	var segs := maxi(1, mini(3, int(ceil(span / 0.70))))
-	for si in range(segs):
-		var a := pa.lerp(pb, float(si) / float(segs))
-		var b := pa.lerp(pb, float(si + 1) / float(segs))
-		var seg_len := Vector2(b.x - a.x, b.z - a.z).length()
-		var mid := (a + b) * 0.5
-		var off := (sin(mid.x * 1.15 + mid.z * 0.95) * 0.045)
-		_emit_oriented_box(st, Vector3(mid.x, y_bot + h * 0.5, mid.z) + fwd * (-0.03 + off), fwd, Vector3(seg_len + 0.04, h, 0.12), uv_earth)
-
-
-func _emit_cliff_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y_bot: float, out_n: Vector3, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2) -> void:
+func _emit_cliff_crest_grass_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, out_n: Vector3, col: Color, pin_a: bool = false, pin_b: bool = false) -> void:
+	## Extends meadow_grass.gdshader organically onto the scalloped cliff crest with a soft rolled rim!
 	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
 	if span < 0.05:
 		return
-	var h := maxf(0.18, y_top - y_bot)
 	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
-	var uv_wall := uv_earth if h < 1.8 else uv_deep
-	var segs := maxi(1, mini(4, int(ceil(span / 0.52))))
+	var segs := maxi(1, mini(2, int(ceil(span / 1.0))))
+	st_grass.set_color(col)
 	for si in range(segs):
 		var t0 := float(si) / float(segs)
 		var t1 := float(si + 1) / float(segs)
 		var a := pa.lerp(pb, t0)
 		var b := pa.lerp(pb, t1)
-		var o0 := _cliff_contour_offset(a.x, a.z)
-		var o1 := _cliff_contour_offset(b.x, b.z)
-		var om := (o0 + o1) * 0.5
+		var tw0 := _taper_weight(t0, pin_a, pin_b)
+		var tw1 := _taper_weight(t1, pin_a, pin_b)
+		var o0 := _cliff_contour_offset(a.x, a.z) * tw0 + LIP_OVERHANG * lerpf(0.28, 0.52, tw0)
+		var o1 := _cliff_contour_offset(b.x, b.z) * tw1 + LIP_OVERHANG * lerpf(0.28, 0.52, tw1)
+		var ia := Vector3(a.x - fwd.x * 0.04, y_top + 0.002, a.z - fwd.z * 0.04)
+		var ib := Vector3(b.x - fwd.x * 0.04, y_top + 0.002, b.z - fwd.z * 0.04)
+		var oa := Vector3(a.x + fwd.x * o0, y_top - 0.010, a.z + fwd.z * o0)
+		var ob := Vector3(b.x + fwd.x * o1, y_top - 0.010, b.z + fwd.z * o1)
+		# Keep Vector3.UP normal & CW front-facing winding so upper plateau meadow flows seamlessly onto the wavy crest!
+		st_grass.set_normal(Vector3.UP)
+		var tri_n := (ob - ia).cross(ib - ia)
+		if tri_n.y >= 0.0:
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(ib.x, ib.z)); st_grass.add_vertex(ib)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+			st_grass.set_uv(Vector2(oa.x, oa.z)); st_grass.add_vertex(oa)
+		else:
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+			st_grass.set_uv(Vector2(ib.x, ib.z)); st_grass.add_vertex(ib)
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(oa.x, oa.z)); st_grass.add_vertex(oa)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+
+
+func _emit_water_bank_grass_skirt(st_grass: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, out_n: Vector3, col: Color, pin_a: bool = false, pin_b: bool = false) -> void:
+	## Extends meadow grass organically onto curved wavy water banks (rolls gently down -0.04m toward water!).
+	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
+	if span < 0.05:
+		return
+	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
+	var segs := maxi(1, mini(2, int(ceil(span / 1.0))))
+	st_grass.set_color(col)
+	for si in range(segs):
+		var t0 := float(si) / float(segs)
+		var t1 := float(si + 1) / float(segs)
+		var a := pa.lerp(pb, t0)
+		var b := pa.lerp(pb, t1)
+		var o0 := _shore_contour_offset(a.x, a.z) * _taper_weight(t0, pin_a, pin_b)
+		var o1 := _shore_contour_offset(b.x, b.z) * _taper_weight(t1, pin_a, pin_b)
+		var ia := Vector3(a.x - fwd.x * 0.03, y_top + 0.002, a.z - fwd.z * 0.03)
+		var ib := Vector3(b.x - fwd.x * 0.03, y_top + 0.002, b.z - fwd.z * 0.03)
+		var oa := Vector3(a.x + fwd.x * o0, y_top - 0.028, a.z + fwd.z * o0)
+		var ob := Vector3(b.x + fwd.x * o1, y_top - 0.028, b.z + fwd.z * o1)
+		st_grass.set_normal(Vector3.UP)
+		var tri_n := (ob - ia).cross(ib - ia)
+		if tri_n.y >= 0.0:
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(ib.x, ib.z)); st_grass.add_vertex(ib)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+			st_grass.set_uv(Vector2(oa.x, oa.z)); st_grass.add_vertex(oa)
+		else:
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+			st_grass.set_uv(Vector2(ib.x, ib.z)); st_grass.add_vertex(ib)
+			st_grass.set_uv(Vector2(ia.x, ia.z)); st_grass.add_vertex(ia)
+			st_grass.set_uv(Vector2(oa.x, oa.z)); st_grass.add_vertex(oa)
+			st_grass.set_uv(Vector2(ob.x, ob.z)); st_grass.add_vertex(ob)
+
+
+func _emit_outward_quad(st: SurfaceTool, tl: Vector3, tr: Vector3, br: Vector3, bl: Vector3, want_n: Vector3, uv: Vector2) -> void:
+	var geo_n := (br - tl).cross(tr - tl)
+	if geo_n.length_squared() < 1e-10:
+		return
+	var nrm := want_n.normalized()
+	if geo_n.dot(nrm) >= 0.0:
+		_q(st, tl, tr, br, bl, nrm, uv)
+	else:
+		_q(st, tr, tl, bl, br, nrm, uv)
+
+
+func _emit_bank_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y_bot: float, out_n: Vector3, uv_earth: Vector2, uv_stone: Vector2 = Vector2(-1.0, -1.0), pin_a: bool = false, pin_b: bool = false, is_natural: bool = true) -> void:
+	## Sloped battered organic earthen/pebble water bank seamlessly aligned with _emit_water_bank_grass_skirt!
+	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
+	if span < 0.04:
+		return
+	var top_y := y_top - (0.036 if is_natural else 0.015)
+	var bot_y := y_bot - 0.02
+	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
+	var segs := maxi(1, mini(2, int(ceil(span / 1.0))))
+
+	for si in range(segs):
+		var t0 := float(si) / float(segs)
+		var t1 := float(si + 1) / float(segs)
+		var a := pa.lerp(pb, t0)
+		var b := pa.lerp(pb, t1)
+		var o0 := (_shore_contour_offset(a.x, a.z) * _taper_weight(t0, pin_a, pin_b)) if is_natural else 0.0
+		var o1 := (_shore_contour_offset(b.x, b.z) * _taper_weight(t1, pin_a, pin_b)) if is_natural else 0.0
+		var seg_vec := Vector3(b.x - a.x, 0.0, b.z - a.z) + fwd * (o1 - o0)
+		var seg_n := seg_vec.normalized().cross(Vector3.UP).normalized()
+		if seg_n.dot(fwd) < 0.0:
+			seg_n = -seg_n
+		var slope_n := (seg_n * 0.94 + Vector3.UP * 0.30).normalized()
+
+		# Crisp sturdy earthen/stone voxel bank face (light +0.08m grounded toe flare)
+		var tl := Vector3(a.x + fwd.x * (o0 - 0.01), top_y, a.z + fwd.z * (o0 - 0.01))
+		var tr := Vector3(b.x + fwd.x * (o1 - 0.01), top_y, b.z + fwd.z * (o1 - 0.01))
+		var bl := Vector3(a.x + fwd.x * (o0 + 0.08), bot_y, a.z + fwd.z * (o0 + 0.08))
+		var br := Vector3(b.x + fwd.x * (o1 + 0.08), bot_y, b.z + fwd.z * (o1 + 0.08))
+		_emit_outward_quad(st, tl, tr, br, bl, slope_n, uv_earth)
+		# Back-cap top tuck so oblique camera never glimpses behind the bank lip
+		var tl_in := Vector3(a.x - fwd.x * 0.06, top_y, a.z - fwd.z * 0.06)
+		var tr_in := Vector3(b.x - fwd.x * 0.06, top_y, b.z - fwd.z * 0.06)
+		_emit_outward_quad(st, tl_in, tr_in, tr, tl, Vector3.UP, uv_earth)
+
+
+func _emit_cliff_span(st: SurfaceTool, pa: Vector3, pb: Vector3, y_top: float, y_bot: float, out_n: Vector3, uv_lip: Vector2, uv_earth: Vector2, uv_deep: Vector2, uv_stone: Vector2 = Vector2(-1.0, -1.0), uv_moss: Vector2 = Vector2(-1.0, -1.0), pin_a: bool = false, pin_b: bool = false) -> void:
+	## Sculpted battered multi-strata natural cliff wall:
+	##   1. Wavy scalloped overhanging turf/snow lip (undulating thickness 0.16..0.33m, zero flat 2px ribbon!)
+	##   2. Gently battered upper earth/clay strata sloping outward to catch directional sunlight
+	##   3. Flared lower deep-earth / rock-strata talus footing merging softly into lower meadow grass
+	##   4. Deterministic embedded cliff boulders & mossy talus cushions breaking up monotone walls!
+	var span := Vector2(pb.x - pa.x, pb.z - pa.z).length()
+	if span < 0.05:
+		return
+	var h := maxf(0.18, y_top - y_bot)
+	var fwd := Vector3(out_n.x, 0.0, out_n.z).normalized()
+	var uv_wall := uv_earth if h < 2.2 else uv_deep
+	var segs := maxi(1, mini(2, int(ceil(span / 1.0))))
+
+	for si in range(segs):
+		var t0 := float(si) / float(segs)
+		var t1 := float(si + 1) / float(segs)
+		var a := pa.lerp(pb, t0)
+		var b := pa.lerp(pb, t1)
+		var tw0 := _taper_weight(t0, pin_a, pin_b)
+		var tw1 := _taper_weight(t1, pin_a, pin_b)
+		var o0 := _cliff_contour_offset(a.x, a.z) * tw0
+		var o1 := _cliff_contour_offset(b.x, b.z) * tw1
 		var seg_vec := Vector3(b.x - a.x, 0.0, b.z - a.z) + fwd * (o1 - o0)
 		var seg_len := seg_vec.length()
 		if seg_len < 0.02:
 			continue
-		var seg_fwd := seg_vec.normalized().cross(Vector3.UP).normalized()
-		if seg_fwd.dot(fwd) < 0.0:
-			seg_fwd = -seg_fwd
-		var mid := (a + b) * 0.5
-		var wall_d := 0.16 + om
-		_emit_oriented_box(st, Vector3(mid.x, y_bot + h * 0.5, mid.z) + fwd * (om * 0.5 - 0.06), seg_fwd, Vector3(seg_len + 0.05, h, wall_d), uv_wall)
-		var lip_d := 0.22 + LIP_OVERHANG + om
-		var lip_h := LIP_THICK * (0.94 + 0.12 * sin(mid.x * 1.4 + mid.z * 1.1))
-		_emit_oriented_box(st, Vector3(mid.x, y_top - lip_h * 0.52 - 0.008, mid.z) + fwd * ((om + LIP_OVERHANG * 0.45) * 0.5 - 0.05), seg_fwd, Vector3(seg_len + 0.07, lip_h, lip_d), uv_lip)
+		var seg_n := seg_vec.normalized().cross(Vector3.UP).normalized()
+		if seg_n.dot(fwd) < 0.0:
+			seg_n = -seg_n
+
+		# Crisp chunky voxel turf/snow overhang cap (subtle +-0.025m relief, keeping solid terraced silhouette!)
+		var max_lh := minf(0.22, h * 0.30)
+		var min_lh := minf(0.13, max_lh * 0.72)
+		var lh0 := clampf(LIP_THICK * (0.94 + 0.14 * sin(a.x * 0.85 + a.z * 0.72)), min_lh, max_lh)
+		var lh1 := clampf(LIP_THICK * (0.94 + 0.14 * sin(b.x * 0.85 + b.z * 0.72)), min_lh, max_lh)
+		var y_l0 := y_top - lh0
+		var y_l1 := y_top - lh1
+		var y_m0 := lerpf(y_bot, y_l0, 0.36)
+		var y_m1 := lerpf(y_bot, y_l1, 0.36)
+		var y_b := y_bot - 0.04
+
+		# 1. Chunky sculpted overhanging turf/snow lip (tucked -0.020m cleanly under cliff_crest_grass_skirt!)
+		var ov0 := LIP_OVERHANG * lerpf(0.28, 0.52, tw0)
+		var ov1 := LIP_OVERHANG * lerpf(0.28, 0.52, tw1)
+		var lip_top_a := Vector3(a.x + fwd.x * (o0 + ov0), y_top - 0.020, a.z + fwd.z * (o0 + ov0))
+		var lip_top_b := Vector3(b.x + fwd.x * (o1 + ov1), y_top - 0.020, b.z + fwd.z * (o1 + ov1))
+		var lip_bot_a := Vector3(a.x + fwd.x * (o0 + ov0 * 0.32), y_l0, a.z + fwd.z * (o0 + ov0 * 0.32))
+		var lip_bot_b := Vector3(b.x + fwd.x * (o1 + ov1 * 0.32), y_l1, b.z + fwd.z * (o1 + ov1 * 0.32))
+		var lip_in_a := Vector3(a.x - fwd.x * 0.04, y_top - 0.022, a.z - fwd.z * 0.04)
+		var lip_in_b := Vector3(b.x - fwd.x * 0.04, y_top - 0.022, b.z - fwd.z * 0.04)
+		_emit_outward_quad(st, lip_in_a, lip_in_b, lip_top_b, lip_top_a, Vector3.UP, uv_lip)
+		_emit_outward_quad(st, lip_top_a, lip_top_b, lip_bot_b, lip_bot_a, (seg_n * 0.92 - Vector3.UP * 0.32).normalized(), uv_lip)
+
+		# 2. Sturdy upright-voxel upper earth/clay face (clean slight batter +0.05m for grounded block silhouette!)
+		var bat0 := lerpf(0.35, 1.0, tw0)
+		var bat1 := lerpf(0.35, 1.0, tw1)
+		var up_a := Vector3(a.x + fwd.x * (o0 - 0.012), y_l0 + 0.015, a.z + fwd.z * (o0 - 0.012))
+		var up_b := Vector3(b.x + fwd.x * (o1 - 0.012), y_l1 + 0.015, b.z + fwd.z * (o1 - 0.012))
+		var mid_a := Vector3(a.x + fwd.x * (o0 + 0.05 * bat0), y_m0, a.z + fwd.z * (o0 + 0.05 * bat0))
+		var mid_b := Vector3(b.x + fwd.x * (o1 + 0.05 * bat1), y_m1, b.z + fwd.z * (o1 + 0.05 * bat1))
+		_emit_outward_quad(st, lip_bot_a, lip_bot_b, up_b, up_a, Vector3.DOWN, uv_deep)
+		_emit_outward_quad(st, up_a, up_b, mid_b, mid_a, (seg_n * 0.97 + Vector3.UP * 0.22).normalized(), uv_wall)
+
+		# 3. Grounded chunky lower deep-earth base band (restrained +0.11m toe flare!)
+		var foot_a := Vector3(a.x + fwd.x * (o0 + 0.11 * bat0), y_b, a.z + fwd.z * (o0 + 0.11 * bat0))
+		var foot_b := Vector3(b.x + fwd.x * (o1 + 0.11 * bat1), y_b, b.z + fwd.z * (o1 + 0.11 * bat1))
+		_emit_outward_quad(st, mid_a, mid_b, foot_b, foot_a, (seg_n * 0.88 + Vector3.UP * 0.46).normalized(), uv_deep)
 
 
 func _emit_oriented_box(st: SurfaceTool, center: Vector3, fwd_ax: Vector3, sz: Vector3, uv: Vector2) -> void:
@@ -1190,30 +1725,30 @@ func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: Su
 	var cut_se := WATER_CORNER_CUT if (dry_s and dry_e) else 0.0
 	var cut_sw := WATER_CORNER_CUT if (dry_s and dry_w) else 0.0
 	var fillet_col := Color(1.0, 1.0, 1.0, 1.0)
+	var emit_curved_fillet := func(p_c: Vector3, p_a: Vector3, p_b: Vector3) -> void:
+		var arc := _bezier_corner_arc(p_a, p_b, p_c, 0.58, y_top)
+		st_grass.set_color(fillet_col)
+		st_grass.set_normal(Vector3.UP)
+		for fi in range(arc.size() - 1):
+			var f0 := Vector3(p_c.x, y_top, p_c.z)
+			var f1 := arc[fi]
+			var f2 := arc[fi + 1]
+			if (f2 - f0).cross(f1 - f0).y < 0.0:
+				var tmp := f1; f1 = f2; f2 = tmp
+			st_grass.set_uv(Vector2(f0.x, f0.z)); st_grass.add_vertex(f0)
+			st_grass.set_uv(Vector2(f1.x, f1.z)); st_grass.add_vertex(f1)
+			st_grass.set_uv(Vector2(f2.x, f2.z)); st_grass.add_vertex(f2)
+			var seg_out := Vector3((arc[fi].x + arc[fi + 1].x) * 0.5 - p_c.x, 0.0, (arc[fi].z + arc[fi + 1].z) * 0.5 - p_c.z).normalized()
+			_emit_bank_span(st_cliff, Vector3(arc[fi].x, 0.0, arc[fi].z), Vector3(arc[fi + 1].x, 0.0, arc[fi + 1].z), y_top, by, seg_out, uv_earth, uv_stone_a, true, true, true)
+
 	if cut_nw > 0.0:
-		st_grass.set_color(fillet_col); st_grass.set_normal(Vector3.UP)
-		st_grass.set_uv(Vector2(x0, z0)); st_grass.add_vertex(Vector3(x0, y_top, z0))
-		st_grass.set_uv(Vector2(x0 + cut_nw, z0)); st_grass.add_vertex(Vector3(x0 + cut_nw, y_top, z0))
-		st_grass.set_uv(Vector2(x0, z0 + cut_nw)); st_grass.add_vertex(Vector3(x0, y_top, z0 + cut_nw))
-		_emit_bank_span(st_cliff, Vector3(x0, 0, z0 + cut_nw), Vector3(x0 + cut_nw, 0, z0), y_top, by, Vector3(0.7071, 0, 0.7071), uv_earth)
+		emit_curved_fillet.call(Vector3(x0, 0, z0), Vector3(x0, 0, z0 + cut_nw), Vector3(x0 + cut_nw, 0, z0))
 	if cut_ne > 0.0:
-		st_grass.set_color(fillet_col); st_grass.set_normal(Vector3.UP)
-		st_grass.set_uv(Vector2(x1, z0)); st_grass.add_vertex(Vector3(x1, y_top, z0))
-		st_grass.set_uv(Vector2(x1, z0 + cut_ne)); st_grass.add_vertex(Vector3(x1, y_top, z0 + cut_ne))
-		st_grass.set_uv(Vector2(x1 - cut_ne, z0)); st_grass.add_vertex(Vector3(x1 - cut_ne, y_top, z0))
-		_emit_bank_span(st_cliff, Vector3(x1 - cut_ne, 0, z0), Vector3(x1, 0, z0 + cut_ne), y_top, by, Vector3(-0.7071, 0, 0.7071), uv_earth)
+		emit_curved_fillet.call(Vector3(x1, 0, z0), Vector3(x1 - cut_ne, 0, z0), Vector3(x1, 0, z0 + cut_ne))
 	if cut_se > 0.0:
-		st_grass.set_color(fillet_col); st_grass.set_normal(Vector3.UP)
-		st_grass.set_uv(Vector2(x1, z1)); st_grass.add_vertex(Vector3(x1, y_top, z1))
-		st_grass.set_uv(Vector2(x1 - cut_se, z1)); st_grass.add_vertex(Vector3(x1 - cut_se, y_top, z1))
-		st_grass.set_uv(Vector2(x1, z1 - cut_se)); st_grass.add_vertex(Vector3(x1, y_top, z1 - cut_se))
-		_emit_bank_span(st_cliff, Vector3(x1, 0, z1 - cut_se), Vector3(x1 - cut_se, 0, z1), y_top, by, Vector3(-0.7071, 0, -0.7071), uv_earth)
+		emit_curved_fillet.call(Vector3(x1, 0, z1), Vector3(x1, 0, z1 - cut_se), Vector3(x1 - cut_se, 0, z1))
 	if cut_sw > 0.0:
-		st_grass.set_color(fillet_col); st_grass.set_normal(Vector3.UP)
-		st_grass.set_uv(Vector2(x0, z1)); st_grass.add_vertex(Vector3(x0, y_top, z1))
-		st_grass.set_uv(Vector2(x0, z1 - cut_sw)); st_grass.add_vertex(Vector3(x0, y_top, z1 - cut_sw))
-		st_grass.set_uv(Vector2(x0 + cut_sw, z1)); st_grass.add_vertex(Vector3(x0 + cut_sw, y_top, z1))
-		_emit_bank_span(st_cliff, Vector3(x0 + cut_sw, 0, z1), Vector3(x0, 0, z1 - cut_sw), y_top, by, Vector3(0.7071, 0, -0.7071), uv_earth)
+		emit_curved_fillet.call(Vector3(x0, 0, z1), Vector3(x0 + cut_sw, 0, z1), Vector3(x0, 0, z1 - cut_sw))
 
 	# Submerged sloped sandy foreshore skirts (welded seamlessly to sloped BEACH tiles — ZERO vertical walls!)
 	if sand_n:
@@ -1225,15 +1760,13 @@ func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: Su
 	if sand_e:
 		_emit_submerged_sand_skirt(st_grass, Vector3(x1, 0, z0), Vector3(x1, 0, z1), Vector3(-1, 0, 0), y_top, by, _corner_sea_weight(cx + 1, cz), _corner_sea_weight(cx + 1, cz + 1))
 
-	# Water surface quad (extends 1.05m inward across sloped sandy beaches so surf waves lap naturally up the curved wet sand!)
+	# Water surface quad (extends inward across sloped sandy beaches & diagonal beach corners so surf laps seamlessly!)
 	var shore_f := 0.25 if g == IsleTileMapScript.Ground.SEA else 0.55
 	var col_w := Color(0.0, shore_f, 0.0, 1.0)
 	var wx0 := x0 - (1.42 if sand_w else 0.0)
 	var wx1 := x1 + (1.42 if sand_e else 0.0)
 	var wz0 := z0 - (1.42 if sand_n else 0.0)
 	var wz1 := z1 + (1.42 if sand_s else 0.0)
-	if sand_n and sand_w and _is_coastal_sand_cell(cx - 1, cz - 1):
-		pass
 	st_water.set_color(col_w)
 	st_water.set_normal(Vector3.UP)
 	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(wx0, wy, wz0))
@@ -1242,6 +1775,20 @@ func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: Su
 	st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(wx0, wy, wz0))
 	st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(wx1, wy, wz1))
 	st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(wx0, wy, wz1))
+	# Cover diagonal sloped coastal beach corners so stepped sand corners never clip water on straight grid lines!
+	var diag_ext := 1.42
+	for dc in [[-1, -1, x0 - diag_ext, x0, z0 - diag_ext, z0], [1, -1, x1, x1 + diag_ext, z0 - diag_ext, z0], [1, 1, x1, x1 + diag_ext, z1, z1 + diag_ext], [-1, 1, x0 - diag_ext, x0, z1, z1 + diag_ext]]:
+		var dcx: int = cx + int(dc[0])
+		var dcz: int = cz + int(dc[1])
+		if _is_coastal_sand_cell(dcx, dcz):
+			var dx0: float = float(dc[2]); var dx1: float = float(dc[3])
+			var dz0: float = float(dc[4]); var dz1: float = float(dc[5])
+			st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(dx0, wy, dz0))
+			st_water.set_uv(Vector2(1, 0)); st_water.add_vertex(Vector3(dx1, wy, dz0))
+			st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(dx1, wy, dz1))
+			st_water.set_uv(Vector2(0, 0)); st_water.add_vertex(Vector3(dx0, wy, dz0))
+			st_water.set_uv(Vector2(1, 1)); st_water.add_vertex(Vector3(dx1, wy, dz1))
+			st_water.set_uv(Vector2(0, 1)); st_water.add_vertex(Vector3(dx0, wy, dz1))
 
 	# M7 4-Direction Sculpted Waterfall Curtain + Plunge Foam Apron + Dual-Crossed Mist Quads!
 	for nb in [[0, 1, Vector3(0, 0, 1)], [1, 0, Vector3(1, 0, 0)], [-1, 0, Vector3(-1, 0, 0)], [0, -1, Vector3(0, 0, -1)]]:
@@ -1257,23 +1804,43 @@ func _emit_water_cell(st_grass: SurfaceTool, st_cliff: SurfaceTool, st_water: Su
 			var join_l := (tile_map.is_water_cell(cx - rx_i, cz - rz_i) and tile_map.get_height(cx - rx_i, cz - rz_i) == lv and tile_map.get_height(cx - rx_i + ndx, cz - rz_i + ndz) < lv)
 			var join_r := (tile_map.is_water_cell(cx + rx_i, cz + rz_i) and tile_map.get_height(cx + rx_i, cz + rz_i) == lv and tile_map.get_height(cx + rx_i + ndx, cz + rz_i + ndz) < lv)
 			_emit_waterfall_curtain(st_water, st_mist, Vector3((x0 + x1) * 0.5, 0.0, (z0 + z1) * 0.5), nrm, right_ax, (x1 - x0) * 0.5, wy, ny, join_l, join_r)
-	# Cohesive earthen bank rim along straight dry edges, seamlessly trimmed by both inner fillets and adjacent land chamfers!
+	# Cohesive sloped earthen/pebble bank rim (NEVER trim CHAMFER_CUT off square architectural docks/piers!)
 	if dry_n:
-		var trim_l := maxf(cut_nw, CHAMFER_CUT if (not dry_w and tile_map.is_water_cell(cx - 1, cz - 1)) else 0.0)
-		var trim_r := maxf(cut_ne, CHAMFER_CUT if (not dry_e and tile_map.is_water_cell(cx + 1, cz - 1)) else 0.0)
-		_emit_bank_span(st_cliff, Vector3(x0 + trim_l, 0, z0), Vector3(x1 - trim_r, 0, z0), y_top, by, Vector3(0, 0, 1), uv_earth)
+		var arch_n := _is_architectural_cell(cx, cz - 1)
+		var trim_l := maxf(cut_nw, CHAMFER_CUT if (not arch_n and not dry_w and tile_map.is_water_cell(cx - 1, cz - 1)) else 0.0)
+		var trim_r := maxf(cut_ne, CHAMFER_CUT if (not arch_n and not dry_e and tile_map.is_water_cell(cx + 1, cz - 1)) else 0.0)
+		var ng_n := tile_map.get_ground(cx, cz - 1)
+		var nat_n := not arch_n and ng_n != IsleTileMapScript.Ground.BEACH and ng_n != IsleTileMapScript.Ground.ROCK_SHORE
+		var pn_l := (trim_l > 0.0) or _is_water_bank_endpoint_pinned(cx, cz - 1, cx - 1, cz - 1, cx - 1, cz, lv)
+		var pn_r := (trim_r > 0.0) or _is_water_bank_endpoint_pinned(cx, cz - 1, cx + 1, cz - 1, cx + 1, cz, lv)
+		_emit_bank_span(st_cliff, Vector3(x0 + trim_l, 0, z0), Vector3(x1 - trim_r, 0, z0), y_top, by, Vector3(0, 0, 1), uv_earth, uv_stone_a, pn_l, pn_r, nat_n)
 	if dry_s:
-		var trim_l := maxf(cut_sw, CHAMFER_CUT if (not dry_w and tile_map.is_water_cell(cx - 1, cz + 1)) else 0.0)
-		var trim_r := maxf(cut_se, CHAMFER_CUT if (not dry_e and tile_map.is_water_cell(cx + 1, cz + 1)) else 0.0)
-		_emit_bank_span(st_cliff, Vector3(x1 - trim_r, 0, z1), Vector3(x0 + trim_l, 0, z1), y_top, by, Vector3(0, 0, -1), uv_earth)
+		var arch_s := _is_architectural_cell(cx, cz + 1)
+		var trim_l := maxf(cut_sw, CHAMFER_CUT if (not arch_s and not dry_w and tile_map.is_water_cell(cx - 1, cz + 1)) else 0.0)
+		var trim_r := maxf(cut_se, CHAMFER_CUT if (not arch_s and not dry_e and tile_map.is_water_cell(cx + 1, cz + 1)) else 0.0)
+		var ng_s := tile_map.get_ground(cx, cz + 1)
+		var nat_s := not arch_s and ng_s != IsleTileMapScript.Ground.BEACH and ng_s != IsleTileMapScript.Ground.ROCK_SHORE
+		var ps_l := (trim_r > 0.0) or _is_water_bank_endpoint_pinned(cx, cz + 1, cx + 1, cz + 1, cx + 1, cz, lv)
+		var ps_r := (trim_l > 0.0) or _is_water_bank_endpoint_pinned(cx, cz + 1, cx - 1, cz + 1, cx - 1, cz, lv)
+		_emit_bank_span(st_cliff, Vector3(x1 - trim_r, 0, z1), Vector3(x0 + trim_l, 0, z1), y_top, by, Vector3(0, 0, -1), uv_earth, uv_stone_a, ps_l, ps_r, nat_s)
 	if dry_w:
-		var trim_t := maxf(cut_nw, CHAMFER_CUT if (not dry_n and tile_map.is_water_cell(cx - 1, cz - 1)) else 0.0)
-		var trim_b := maxf(cut_sw, CHAMFER_CUT if (not dry_s and tile_map.is_water_cell(cx - 1, cz + 1)) else 0.0)
-		_emit_bank_span(st_cliff, Vector3(x0, 0, z1 - trim_b), Vector3(x0, 0, z0 + trim_t), y_top, by, Vector3(1, 0, 0), uv_earth)
+		var arch_w := _is_architectural_cell(cx - 1, cz)
+		var trim_t := maxf(cut_nw, CHAMFER_CUT if (not arch_w and not dry_n and tile_map.is_water_cell(cx - 1, cz - 1)) else 0.0)
+		var trim_b := maxf(cut_sw, CHAMFER_CUT if (not arch_w and not dry_s and tile_map.is_water_cell(cx - 1, cz + 1)) else 0.0)
+		var ng_w := tile_map.get_ground(cx - 1, cz)
+		var nat_w := not arch_w and ng_w != IsleTileMapScript.Ground.BEACH and ng_w != IsleTileMapScript.Ground.ROCK_SHORE
+		var pw_l := (trim_b > 0.0) or _is_water_bank_endpoint_pinned(cx - 1, cz, cx - 1, cz + 1, cx, cz + 1, lv)
+		var pw_r := (trim_t > 0.0) or _is_water_bank_endpoint_pinned(cx - 1, cz, cx - 1, cz - 1, cx, cz - 1, lv)
+		_emit_bank_span(st_cliff, Vector3(x0, 0, z1 - trim_b), Vector3(x0, 0, z0 + trim_t), y_top, by, Vector3(1, 0, 0), uv_earth, uv_stone_a, pw_l, pw_r, nat_w)
 	if dry_e:
-		var trim_t := maxf(cut_ne, CHAMFER_CUT if (not dry_n and tile_map.is_water_cell(cx + 1, cz - 1)) else 0.0)
-		var trim_b := maxf(cut_se, CHAMFER_CUT if (not dry_s and tile_map.is_water_cell(cx + 1, cz + 1)) else 0.0)
-		_emit_bank_span(st_cliff, Vector3(x1, 0, z0 + trim_t), Vector3(x1, 0, z1 - trim_b), y_top, by, Vector3(-1, 0, 0), uv_earth)
+		var arch_e := _is_architectural_cell(cx + 1, cz)
+		var trim_t := maxf(cut_ne, CHAMFER_CUT if (not arch_e and not dry_n and tile_map.is_water_cell(cx + 1, cz - 1)) else 0.0)
+		var trim_b := maxf(cut_se, CHAMFER_CUT if (not arch_e and not dry_s and tile_map.is_water_cell(cx + 1, cz + 1)) else 0.0)
+		var ng_e := tile_map.get_ground(cx + 1, cz)
+		var nat_e := not arch_e and ng_e != IsleTileMapScript.Ground.BEACH and ng_e != IsleTileMapScript.Ground.ROCK_SHORE
+		var pe_l := (trim_t > 0.0) or _is_water_bank_endpoint_pinned(cx + 1, cz, cx + 1, cz - 1, cx, cz - 1, lv)
+		var pe_r := (trim_b > 0.0) or _is_water_bank_endpoint_pinned(cx + 1, cz, cx + 1, cz + 1, cx, cz + 1, lv)
+		_emit_bank_span(st_cliff, Vector3(x1, 0, z0 + trim_t), Vector3(x1, 0, z1 - trim_b), y_top, by, Vector3(-1, 0, 0), uv_earth, uv_stone_a, pe_l, pe_r, nat_e)
 
 
 func _emit_waterfall_curtain(

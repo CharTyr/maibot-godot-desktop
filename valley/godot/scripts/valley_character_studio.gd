@@ -1,11 +1,23 @@
 extends PanelContainer
-## 麦谷体素角色工坊 · 支持分层素体/脸部/前后侧发/基础与主题服饰/头身比选择与 2D+3D 实时绘制。
+## MaiValley 角色工坊 · 千禧像素硬件风可视化角色自定义与 2D+3D 体素手绘工坊。
+## - 左侧：纯正面默认 3D 实时展示台（造型模式左键直接流畅旋转、手绘模式支持 3D 直绘、自动镜头聚焦与姿态预览）
+## - 右侧：四页千禧图标页签 [基础 / 发型 / 穿搭 / 手绘]：
+##     * 基础：头身比键帽、7 档肤色、8 组双色像素瞳色、5 档腮红与眨眼表情试看
+##     * 发型：顶部 9 色发色条 + [前发/侧发/后发/发束] 实时同色体素缩略图 4×2 卡片网格 + 翻页条
+##     * 穿搭：[上装/下装/鞋子/头饰/背饰/配饰] 实时体素单品缩略图 4×2 卡片网格（严格遵循衣橱拥有权限）
+##     * 手绘：完整 8 图层 2D+3D 体素像素画板、智能提取色板与 PNG 导入导出
 
 signal canceled
 signal applied(recipe: Dictionary, display_name: String, make_copy: bool)
 signal applied_cohab(recipe: Dictionary, display_name: String)
 
 const UI = preload("res://scripts/valley_pocket_ui_theme.gd")
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const Thumbs = preload("res://scripts/isle/ui/isle_character_studio_thumbs.gd")
+const ColorPickerPop = preload("res://scripts/isle/ui/isle_millennium_color_picker.gd")
+const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
 const P = preload("res://scripts/voxel_character/voxel_patterns.gd")
 const Book = preload("res://scripts/voxel_character/voxel_paint_book.gd")
@@ -13,7 +25,6 @@ const Actor = preload("res://scripts/voxel_character/voxel_actor_rig.gd")
 const Patch = preload("res://scripts/voxel_character/voxel_patch_mesh.gd")
 const Bridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const StageCtrl = preload("res://scripts/voxel_character/voxel_studio_stage.gd")
-const ZOOM := 7
 
 const PALETTE: Array[String] = [
 	"422932", "724336", "c07352", "f99852", "ffce85",
@@ -21,13 +32,31 @@ const PALETTE: Array[String] = [
 	"812b44", "754da2", "d99ada", "48528e", "447ab7",
 	"77c8e3", "366756", "579d79", "a4cc79", "e6dc7a",
 ]
-const HEADINGS: Array[String] = ["微侧", "右侧", "右后", "背面", "左后", "左侧", "左微侧", "正面"]
+const HEADINGS: Array[String] = ["正面", "右前", "右侧", "右后", "背面", "左后", "左侧", "左前"]
 const POSES: Array[String] = ["站立", "走路", "挥右手", "欢呼", "坐下", "挥左手"]
-const DEFAULT_YAW_DEG := 24.0
-const YAW_STEPS: Array[float] = [24.0, 68.0, 134.0, 180.0, -134.0, -68.0, -24.0, 0.0]
-const STYLE_SLOTS: Array[String] = ["bangs", "sides", "rear", "locks", "top", "bottom", "shoes", "hat", "back", "pin"]
-const STYLE_LABELS: Array[String] = ["前发", "侧发", "后发", "发束", "上装", "下装", "鞋子", "头饰", "背饰", "配饰"]
-const PRESET_SHORT: Array[String] = ["麦麦", "星猫", "暖阳", "白龙", "星兰", "夜狼"]
+const DEFAULT_YAW_DEG := 0.0
+const YAW_STEPS: Array[float] = [0.0, 36.0, 68.0, 134.0, 180.0, -134.0, -68.0, -36.0]
+
+const TOP_TABS: Array[Dictionary] = [
+	{"id": "base", "label": "基础", "icon": "users"},
+	{"id": "hair", "label": "发型", "icon": "scissors"},
+	{"id": "wardrobe", "label": "穿搭", "icon": "shirt"},
+	{"id": "paint", "label": "手绘", "icon": "shirt_pen"},
+]
+const HAIR_SUBTABS: Array[Dictionary] = [
+	{"slot": "bangs", "label": "前发"},
+	{"slot": "sides", "label": "侧发"},
+	{"slot": "rear", "label": "后发"},
+	{"slot": "locks", "label": "发束"},
+]
+const WARDROBE_SUBTABS: Array[Dictionary] = [
+	{"slot": "top", "label": "上装", "icon": "shirt"},
+	{"slot": "bottom", "label": "下装", "icon": "pants"},
+	{"slot": "shoes", "label": "鞋子", "icon": "shoes"},
+	{"slot": "hat", "label": "头饰", "icon": "hat"},
+	{"slot": "back", "label": "背饰", "icon": "sparkle"},
+	{"slot": "pin", "label": "配饰", "icon": "leaf"},
+]
 const TOOL_IDS: Array[String] = ["brush", "erase", "fill", "pick"]
 const TOOL_LABELS: Array[String] = ["画笔", "橡皮", "填充", "取色"]
 const SIDE_SHORT: Array[String] = ["前", "背", "左", "右", "顶", "底"]
@@ -50,17 +79,28 @@ var display: TextureRect = TextureRect.new()
 
 var name_input: LineEdit = null
 var message: Label = null
-var confirm: UI.PocketKeyButton = null
-var copy_button: UI.PocketKeyButton = null
-var cohab_button: UI.PocketKeyButton = null
-var undo: UI.PocketKeyButton = null
-var redo: UI.PocketKeyButton = null
+var confirm: MBtn = null
+var copy_button: MBtn = null
+var cohab_button: MBtn = null
+var undo: MBtn = null
+var redo: MBtn = null
 
 var _starter_only: bool = false
+var _source_tag: String = ""
 var _unlocked_ids: Dictionary = {}
+var _choices: Dictionary = {}
 var _is_compact: bool = false
-var _layout_tier: int = 2 # 0 = tiny (<=580), 1 = compact (<=760), 2 = full (>760)
-var _right_mode: int = 0 # 0 = 造型, 1 = 手绘
+var _layout_tier: int = 2 # 0 = tiny (<=580x380), 1 = compact (<=760x480), 2 = full (>760)
+var _right_mode: int = 0 # 0 = 造型 (tabs 0..2), 1 = 手绘 (tab 3)
+var _tab_idx: int = 0 # 0 = 基础, 1 = 发型, 2 = 穿搭, 3 = 手绘
+var _last_style_tab: int = 0
+var _hair_slot: String = "bangs"
+var _wardrobe_slot: String = "top"
+var _hair_page: int = 0
+var _wardrobe_page: int = 0
+var _tab_anim_t: float = 1.0
+var _focus_phase: float = 0.0
+var _name_sug_idx: int = 0
 
 var _layer: String = "face"
 var _part: String = "睁眼"
@@ -79,6 +119,10 @@ var _palette_colors: Array[Color] = []
 var _solo: bool = false
 var _model_draw: bool = true
 var _zoom: bool = false
+var _focus_zone: String = "full" # "full" | "face" | "head" | "hat" | "pin" | "torso" | "bottom" | "shoes" | "back"
+var _cam_focus_y: float = 1.42
+var _cam_detail_dist: float = 3.45
+var _focus_tween: Tween = null
 var _yaw: float = DEFAULT_YAW_DEG
 var _pitch_deg: float = StageCtrl.PITCH
 var _turn_tween: Tween = null
@@ -96,81 +140,646 @@ var _drag_moved: bool = false
 
 var _root_col: VBoxContainer = null
 var _top_row: HBoxContainer = null
+var _title_spacer: Control = null
 var _body_row: HBoxContainer = null
 var _left_col: VBoxContainer = null
-var _stage_bar: HBoxContainer = null
-var _stage_wrap: PanelContainer = null
+var _stage_frame: _StageBezel = null
+var _stage_overlay: _StageOverlay = null
 var _turn_row: HBoxContainer = null
-var _btn_turn_l: Button = null
-var _btn_turn_r: Button = null
-var _preset_grid: GridContainer = null
+var _btn_turn_l: MBtn = null
+var _btn_turn: MBtn = null
+var _btn_turn_r: MBtn = null
+var _btn_pose: MBtn = null
 var _right_col: VBoxContainer = null
 var _mode_row: HBoxContainer = null
-var _style_page: Control = null
-var _style_box: VBoxContainer = null
-var _ratio_row: HBoxContainer = null
-var _ratio_lbl: Label = null
-var _skin_row: HBoxContainer = null
-var _skin_lbl: Label = null
-var _hair_row: HBoxContainer = null
-var _hair_lbl: Label = null
-var _slot_grid: GridContainer = null
-var _slot_labels: Array[Label] = []
-var _slot_prev_btns: Array[Button] = []
-var _slot_next_btns: Array[Button] = []
-var _paint_page: Control = null
-var _lay_row: HBoxContainer = null
-var _sub_row: HBoxContainer = null
-var _paint_split: HBoxContainer = null
-var _side_tools: VBoxContainer = null
-var _tool_grid: GridContainer = null
-var _sz_row: HBoxContainer = null
-var _opt_row: HBoxContainer = null
-var _chip_grid: GridContainer = null
-var _rec_row: HBoxContainer = null
+var _tab_btns: Array[MBtn] = []
+var _style_canvas: _StudioStyleCanvas = null
+var _paint_page: _StudioPaintPanel = null
 var _foot_row: HBoxContainer = null
 var _name_lbl: Label = null
+var _btn_rand_name: MBtn = null
 var _board: _VoxelPixelBoard = null
+var _color_picker: ColorPickerPop = null
+var _cp_target: String = ""
+var _cp_start_snap: Dictionary = {}
+var _cp_dirty: bool = false
 
-var _title_lbl: Label = null
-var _btn_import: UI.PocketKeyButton = null
-var _btn_export: UI.PocketKeyButton = null
-var _btn_reset: UI.PocketKeyButton = null
-var _btn_close: UI.PocketKeyButton = null
-var _btn_spin: Button = null
-var _btn_draw: Button = null
-var _btn_render: Button = null
-var _btn_zoom: Button = null
-var _btn_turn: Button = null
-var _btn_pose: Button = null
-var _tab_style: Button = null
-var _tab_paint: Button = null
+var _btn_random: MBtn = null
+var _btn_more: MBtn = null
+var _btn_close: MBtn = null
 
-var _preset_btns: Array[Button] = []
-var _ratio_btns: Array[Button] = []
-var _skin_btns: Array[Button] = []
-var _hair_dye_btns: Array[Button] = []
-var _slot_btns: Dictionary = {}
-var _layer_btns: Dictionary = {}
-var _part_btn: Button = null
-var _side_btns: Array[Button] = []
-var _hair_part_btns: Array[Button] = []
-var _face_expr_btns: Array[Button] = []
-var _btn_both_faces: Button = null
-var _btn_solo: Button = null
-var _btn_clear_ov: Button = null
-var _tool_btns: Dictionary = {}
-var _size_btns: Array[Button] = []
-var _btn_mirror: Button = null
-var _btn_grid: Button = null
-var _picker: ColorPickerButton = null
-var _chip_btns: Array[Button] = []
-var _recent_btns: Array[Button] = []
 var _selector: PopupMenu = PopupMenu.new()
 var _file_dlg: FileDialog = FileDialog.new()
 var _menu_cb: Callable = Callable()
 
 
+# =============================================================================
+# Recessed Millennium 3D Stage Bezel + Floating Corner Controls
+# =============================================================================
+class _StageBezel extends Control:
+	var disp_node: TextureRect = null
+	var overlay_node: Control = null
+
+	func _init(p_disp: TextureRect, p_ov: Control) -> void:
+		disp_node = p_disp
+		overlay_node = p_ov
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		size_flags_vertical = Control.SIZE_EXPAND_FILL
+		custom_minimum_size = Vector2(140.0, 140.0)
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		mouse_filter = Control.MOUSE_FILTER_IGNORE
+		add_child(disp_node)
+		add_child(overlay_node)
+		resized.connect(_layout_children)
+
+	func _layout_children() -> void:
+		if disp_node != null:
+			disp_node.position = Vector2(2.0, 2.0)
+			disp_node.size = Vector2(maxf(8.0, size.x - 4.0), maxf(8.0, size.y - 4.0))
+		if overlay_node != null:
+			overlay_node.position = Vector2.ZERO
+			overlay_node.size = size
+			overlay_node.queue_redraw()
+		queue_redraw()
+
+	func _draw() -> void:
+		M.draw_lcd_screen(self, Rect2(Vector2.ZERO, size), false, false)
+
+
+class _StageOverlay extends Control:
+	var owner_studio: PanelContainer = null
+	var kstate: M.KeycapState = M.KeycapState.new()
+	var hits: Dictionary = {}
+
+	func _init(p_owner: PanelContainer) -> void:
+		owner_studio = p_owner
+		mouse_filter = Control.MOUSE_FILTER_PASS
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+	func _compute_hits() -> void:
+		hits.clear()
+		if owner_studio == null or size.x < 60.0 or size.y < 60.0:
+			return
+		var in_paint: bool = int(owner_studio.get("_tab_idx")) == 3
+		var btn_h := 20.0
+		# Top-right: Zoom icon + Pixel/Fine toggle (44px fits 2 CJK chars + padding cleanly!)
+		var zoom_r := Rect2(roundf(size.x - 26.0), 5.0, 21.0, btn_h)
+		var mode_w := 44.0
+		var render_r := Rect2(roundf(zoom_r.position.x - mode_w - 3.0), 5.0, mode_w, btn_h)
+		hits["zoom"] = zoom_r
+		hits["render"] = render_r
+		# Top-left (Paint tab ONLY): Spin / Direct-Draw toggle so Styling mode never paints accidentally!
+		if in_paint:
+			hits["draw_toggle"] = Rect2(5.0, 5.0, 44.0, btn_h)
+
+	func _draw() -> void:
+		if owner_studio == null:
+			return
+		_compute_hits()
+		# Crisp 1px inner stepped frame rim over TextureRect corners
+		M._draw_round_box(self, Rect2(Vector2.ZERO, size), Color(0, 0, 0, 0), Color("#6E6557"), 1, 9)
+		var zoomed: bool = bool(owner_studio.get("_zoom"))
+		var st_ctrl: StageCtrl = owner_studio.get("stage_ctrl") as StageCtrl
+		var is_detail: bool = (st_ctrl != null and st_ctrl.detail)
+		if hits.has("zoom"):
+			var zr: Rect2 = hits["zoom"] as Rect2
+			M.draw_icon_keycap(self, zr, "zoom_in", "", "mint" if zoomed else "normal", kstate.is_pressed("zoom"), kstate.is_hovered("zoom"))
+		if hits.has("render"):
+			var rr: Rect2 = hits["render"] as Rect2
+			M.draw_icon_keycap(self, rr, "", "精细" if is_detail else "像素", "mint" if is_detail else "normal", kstate.is_pressed("render"), kstate.is_hovered("render"))
+		if hits.has("draw_toggle"):
+			var dr: Rect2 = hits["draw_toggle"] as Rect2
+			var md: bool = bool(owner_studio.get("_model_draw"))
+			M.draw_icon_keycap(self, dr, "", "直绘" if md else "转动", "mint" if md else "normal", kstate.is_pressed("draw_toggle"), kstate.is_hovered("draw_toggle"))
+
+	func _gui_input(ev: InputEvent) -> void:
+		if owner_studio == null:
+			return
+		_compute_hits()
+		if ev is InputEventMouseMotion:
+			var mm := ev as InputEventMouseMotion
+			var over := ""
+			for k: String in hits:
+				if (hits[k] as Rect2).has_point(mm.position):
+					over = k
+					break
+			if over != kstate.hover_id:
+				kstate.hover_id = over
+				mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not over.is_empty() else Control.CURSOR_ARROW
+				queue_redraw()
+			return
+		if ev is InputEventMouseButton:
+			var mb := ev as InputEventMouseButton
+			if mb.button_index != MOUSE_BUTTON_LEFT:
+				return
+			var hit_k := ""
+			for k: String in hits:
+				if (hits[k] as Rect2).has_point(mb.position):
+					hit_k = k
+					break
+			if hit_k.is_empty():
+				if not mb.pressed and not kstate.pressed_id.is_empty():
+					kstate.pressed_id = ""
+					queue_redraw()
+				return
+			if mb.pressed:
+				kstate.pressed_id = hit_k
+				queue_redraw()
+				accept_event()
+				return
+			var was_k := kstate.pressed_id
+			kstate.pressed_id = ""
+			queue_redraw()
+			if was_k == hit_k:
+				ValleyPocketUiTheme.play_sfx("press", self)
+				match hit_k:
+					"zoom":
+						owner_studio.call("_toggle_zoom")
+					"render":
+						owner_studio.call("_toggle_render_mode")
+					"draw_toggle":
+						owner_studio.call("_set_model_draw", not bool(owner_studio.get("_model_draw")))
+			accept_event()
+
+
+# =============================================================================
+# Visual-First Millennium Styling Canvas (基础 / 发型 / 穿搭)
+# =============================================================================
+class _StudioStyleCanvas extends Control:
+	var owner_studio: PanelContainer = null
+	var kstate: M.KeycapState = M.KeycapState.new()
+	var items: Array[Dictionary] = [] # [{id, rect, kind, payload, ...}]
+	var hit_map: Dictionary = {}
+
+	func _init(p_owner: PanelContainer) -> void:
+		owner_studio = p_owner
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		size_flags_vertical = Control.SIZE_EXPAND_FILL
+		custom_minimum_size = Vector2(220.0, 176.0)
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+
+	func _add_item(id: String, r: Rect2, kind: String, payload: Variant = null, extra: Dictionary = {}) -> void:
+		var d: Dictionary = {"id": id, "rect": r, "kind": kind, "payload": payload}
+		for ek: String in extra:
+			d[ek] = extra[ek]
+		items.append(d)
+		hit_map[id] = r
+
+	func _rebuild_items() -> void:
+		items.clear()
+		hit_map.clear()
+		if owner_studio == null or size.x < 40.0 or size.y < 40.0:
+			return
+		var tab_i: int = int(owner_studio.get("_tab_idx"))
+		var pad := 7.0 if size.x < 360.0 else 9.0
+		var ix := pad
+		var iw := size.x - pad * 2.0
+		var iy := pad
+		var ih := size.y - pad * 2.0
+		if tab_i == 0:
+			_layout_base_tab(ix, iy, iw, ih)
+		elif tab_i == 1:
+			_layout_hair_tab(ix, iy, iw, ih)
+		elif tab_i == 2:
+			_layout_wardrobe_tab(ix, iy, iw, ih)
+
+	func _layout_base_tab(ix: float, iy: float, iw: float, ih: float) -> void:
+		var compact_h := ih < 252.0
+		var lbl_w := 44.0 if iw >= 350.0 else 40.0
+		var sec_gap := 8.0 if compact_h else 12.0
+		var row_gap := 8.0 if compact_h else 12.0
+		var row_h := clampf(floorf((ih - sec_gap * 2.0 - row_gap * 2.0 - 20.0) / 5.0), 24.0, 34.0)
+		var total_h := row_h * 5.0 + sec_gap * 2.0 + row_gap * 2.0 + 16.0
+		var y := iy + maxf(0.0, floorf((ih - total_h) * 0.45))
+
+		# Band 1: Head-to-Body Ratio (1:1.00 .. 1:1.25)
+		var ratio_n := (P.OPTIONS["ratio"] as Array).size()
+		var r_gap := 3.0 if iw < 350.0 else 4.0
+		var r_bw := floorf((iw - lbl_w - r_gap * float(ratio_n - 1)) / float(ratio_n))
+		for ri in range(ratio_n):
+			_add_item("ratio_%d" % ri, Rect2(ix + lbl_w + float(ri) * (r_bw + r_gap), y, r_bw, row_h), "ratio", ri)
+		y += row_h + sec_gap
+		items.append({"id": "_div_1", "rect": Rect2(ix, y, iw, 1.0), "kind": "divider"})
+		y += sec_gap
+
+		# Band 2: Skin Tone Swatches (7 presets + 1 custom color picker)
+		var sk_n := P.TONES.size() + 1
+		var sw_gap := 4.0 if iw >= 340.0 else 3.0
+		var sk_w := minf(36.0, floorf((iw - lbl_w - sw_gap * float(sk_n - 1)) / float(sk_n)))
+		for si in range(P.TONES.size()):
+			_add_item("skin_%d" % si, Rect2(ix + lbl_w + float(si) * (sk_w + sw_gap), y, sk_w, row_h), "skin", si)
+		_add_item("skin_custom", Rect2(ix + lbl_w + float(P.TONES.size()) * (sk_w + sw_gap), y, sk_w, row_h), "skin_custom", null)
+		y += row_h + row_gap
+
+		# Band 3: Eye Color Dual-Tone Swatches (8 presets + 1 custom color picker)
+		var eye_n := Thumbs.EYE_PRESETS.size() + 1
+		var eye_w := minf(32.0, floorf((iw - lbl_w - sw_gap * float(eye_n - 1)) / float(eye_n)))
+		for ei in range(Thumbs.EYE_PRESETS.size()):
+			_add_item("eye_%d" % ei, Rect2(ix + lbl_w + float(ei) * (eye_w + sw_gap), y, eye_w, row_h), "eye", ei)
+		_add_item("eye_custom", Rect2(ix + lbl_w + float(Thumbs.EYE_PRESETS.size()) * (eye_w + sw_gap), y, eye_w, row_h), "eye_custom", null)
+		y += row_h + row_gap
+
+		# Band 4: Blush Swatches (5 presets + 1 custom color picker)
+		var bl_n := Thumbs.BLUSH_PRESETS.size() + 1
+		var bl_w := minf(36.0, floorf((iw - lbl_w - sw_gap * float(bl_n - 1)) / float(bl_n)))
+		for bi in range(Thumbs.BLUSH_PRESETS.size()):
+			_add_item("blush_%d" % bi, Rect2(ix + lbl_w + float(bi) * (bl_w + sw_gap), y, bl_w, row_h), "blush", bi)
+		_add_item("blush_custom", Rect2(ix + lbl_w + float(Thumbs.BLUSH_PRESETS.size()) * (bl_w + sw_gap), y, bl_w, row_h), "blush_custom", null)
+		y += row_h + sec_gap
+		items.append({"id": "_div_2", "rect": Rect2(ix, y, iw, 1.0), "kind": "divider"})
+		y += sec_gap
+
+		# Band 5: Live Expression Preview (睁眼 / 闭眼 / 眨眼)
+		var e_gap := 5.0 if iw >= 350.0 else 4.0
+		var e_w := minf(76.0, floorf((iw - lbl_w - e_gap * 2.0) / 3.0))
+		for xi in range(3):
+			_add_item("expr_%d" % xi, Rect2(ix + lbl_w + float(xi) * (e_w + e_gap), y, e_w, row_h), "expr", xi)
+
+	func _layout_hair_tab(ix: float, iy: float, iw: float, ih: float) -> void:
+		var compact_h := ih < 252.0
+		# Top Row: Hair Dye Swatches (9 presets + 1 custom color picker)
+		var dye_h := 22.0 if compact_h else 24.0
+		var lbl_w := 34.0
+		var d_n := P.DYES.size() + 1
+		var d_gap := 2.0 if iw < 360.0 else 3.0
+		var d_w := minf(30.0, floorf((iw - lbl_w - d_gap * float(d_n - 1)) / float(d_n)))
+		for hi in range(P.DYES.size()):
+			_add_item("hair_dye_%d" % hi, Rect2(ix + lbl_w + float(hi) * (d_w + d_gap), iy, d_w, dye_h), "hair_dye", hi)
+		_add_item("hair_custom", Rect2(ix + lbl_w + float(P.DYES.size()) * (d_w + d_gap), iy, d_w, dye_h), "hair_custom", null)
+
+		# Sub-tab Row: 4 Hair Slots (前发 / 侧发 / 后发 / 发束)
+		var sub_y := iy + dye_h + (5.0 if compact_h else 6.0)
+		var sub_h := 22.0 if compact_h else 24.0
+		var s_gap := 4.0
+		var s_w := floorf((iw - s_gap * 3.0) / 4.0)
+		for si in range(HAIR_SUBTABS.size()):
+			var sl := String(HAIR_SUBTABS[si]["slot"])
+			_add_item("hsub_%s" % sl, Rect2(ix + float(si) * (s_w + s_gap), sub_y, s_w, sub_h), "hair_sub", sl, {"label": String(HAIR_SUBTABS[si]["label"])})
+
+		# 4x2 Visual Hairstyle Thumbnail Grid + Pagination Bar
+		var cur_slot := String(owner_studio.get("_hair_slot"))
+		var grid_y := sub_y + sub_h + (5.0 if compact_h else 7.0)
+		var pag_h := 22.0
+		var grid_h := (iy + ih) - grid_y - pag_h - 4.0
+		_layout_card_grid(cur_slot, ix, grid_y, iw, grid_h, pag_h, int(owner_studio.get("_hair_page")), true)
+
+	func _layout_wardrobe_tab(ix: float, iy: float, iw: float, ih: float) -> void:
+		var compact_h := ih < 252.0
+		# Sub-tab Row: 6 Wardrobe Slots
+		var sub_h := 22.0 if compact_h else 24.0
+		var s_gap := 3.0 if iw < 360.0 else 4.0
+		var n_sub := WARDROBE_SUBTABS.size()
+		var s_w := floorf((iw - s_gap * float(n_sub - 1)) / float(n_sub))
+		for si in range(n_sub):
+			var st := WARDROBE_SUBTABS[si]
+			var sl := String(st["slot"])
+			_add_item("wsub_%s" % sl, Rect2(ix + float(si) * (s_w + s_gap), iy, s_w, sub_h), "ward_sub", sl, {"label": String(st["label"]), "icon": String(st["icon"])})
+
+		# 4x2 Visual Garment Thumbnail Grid + Pagination Bar
+		var cur_slot := String(owner_studio.get("_wardrobe_slot"))
+		var grid_y := iy + sub_h + (6.0 if compact_h else 8.0)
+		var pag_h := 22.0
+		var grid_h := (iy + ih) - grid_y - pag_h - 4.0
+		_layout_card_grid(cur_slot, ix, grid_y, iw, grid_h, pag_h, int(owner_studio.get("_wardrobe_page")), false)
+
+	func _layout_card_grid(slot: String, gx: float, gy: float, gw: float, gh: float, pag_h: float, cur_page: int, is_hair: bool) -> void:
+		var avail_indices: Array[int] = owner_studio.call("_available_indices_for_slot", slot)
+		var cols := 4
+		var rows := 2
+		var per_page := cols * rows
+		var total_pages := maxi(1, int(ceil(float(avail_indices.size()) / float(per_page))))
+		var pg := clampi(cur_page, 0, total_pages - 1)
+		if is_hair:
+			owner_studio.set("_hair_page", pg)
+		else:
+			owner_studio.set("_wardrobe_page", pg)
+		var gap_x := 5.0 if gw >= 350.0 else 4.0
+		var gap_y := 5.0 if gh >= 150.0 else 4.0
+		var cw := floorf((gw - gap_x * float(cols - 1)) / float(cols))
+		var ch := floorf((gh - gap_y * float(rows - 1)) / float(rows))
+		for i in range(per_page):
+			var pos_i := pg * per_page + i
+			if pos_i >= avail_indices.size():
+				break
+			var opt_idx := avail_indices[pos_i]
+			var r_i := i / cols
+			var c_i := i % cols
+			var cr := Rect2(gx + float(c_i) * (cw + gap_x), gy + float(r_i) * (ch + gap_y), cw, ch)
+			_add_item("card_%s_%d" % [slot, opt_idx], cr, "style_card", [slot, opt_idx], {"slot": slot, "idx": opt_idx, "is_hair": is_hair})
+		var pag_r := Rect2(gx, gy + gh + 4.0, gw, pag_h)
+		if total_pages > 1:
+			var btn_w := 22.0 if gw < 360.0 else 28.0
+			var mid_w := 48.0 if gw < 360.0 else 58.0
+			var tot_w := btn_w * 2.0 + mid_w + 8.0
+			var px0 := roundf(pag_r.position.x + (pag_r.size.x - tot_w) * 0.5)
+			_add_item("pag_prev", Rect2(px0, pag_r.position.y, btn_w, pag_h), "grid_page", -1, {"is_hair": is_hair, "pag_rect": pag_r, "page": pg, "total": total_pages})
+			_add_item("pag_next", Rect2(px0 + btn_w + 4.0 + mid_w + 4.0, pag_r.position.y, btn_w, pag_h), "grid_page", 1, {"is_hair": is_hair, "pag_rect": pag_r, "page": pg, "total": total_pages})
+		else:
+			items.append({"id": "_pag_meta", "rect": Rect2(), "kind": "pag_meta", "pag_rect": pag_r, "page": 0, "total": 1, "is_hair": is_hair})
+
+	func _draw_swatch_tile(r: Rect2, col: Color, selected: bool, hovered: bool, empty_slash: bool = false) -> void:
+		var x := roundf(r.position.x)
+		var y := roundf(r.position.y)
+		var w := roundf(r.size.x)
+		var h := roundf(r.size.y)
+		var rim := M.COL_HOT if selected else (M.COL_INK_DEEP if hovered else M.COL_LINE)
+		var fill := Color("#EFE8DA") if empty_slash else col
+		M._draw_round_box(self, Rect2(x, y + 1.0, w, h - 1.0), fill.darkened(0.22), rim, 1, 5)
+		M._draw_round_box(self, Rect2(x, y, w, h - 2.0), fill, rim, 1, 5)
+		if empty_slash:
+			var ic := M.get_duotone_icon("close", 12, true)
+			if ic != null:
+				draw_texture(ic, Vector2(roundf(x + (w - 12.0) * 0.5), roundf(y + (h - 14.0) * 0.5)))
+		elif w >= 12.0:
+			draw_rect(Rect2(x + 3.0, y + 1.0, w - 6.0, 1.0), Color(1.0, 0.99, 0.96, 0.52), true)
+		if selected:
+			M.draw_focus_brackets(self, Rect2(x, y, w, h - 1.0), 0.0, M.COL_HOT)
+
+	func _draw_eye_tile(r: Rect2, top_c: Color, bot_c: Color, selected: bool, hovered: bool) -> void:
+		var x := roundf(r.position.x)
+		var y := roundf(r.position.y)
+		var w := roundf(r.size.x)
+		var h := roundf(r.size.y)
+		var rim := M.COL_HOT if selected else (M.COL_INK_DEEP if hovered else M.COL_LINE)
+		M._draw_round_box(self, Rect2(x, y + 1.0, w, h - 1.0), top_c.darkened(0.25), rim, 1, 5)
+		M._draw_round_box(self, Rect2(x, y, w, h - 2.0), top_c, rim, 1, 5)
+		var inner_h := maxf(4.0, h - 5.0)
+		var half_h := floorf(inner_h * 0.5)
+		draw_rect(Rect2(x + 2.0, y + 2.0 + half_h, w - 4.0, inner_h - half_h), bot_c, true)
+		# Crisp pixel anime catchlight glint
+		draw_rect(Rect2(x + 3.0, y + 3.0, 3.0, 3.0), Color("#FFFDF8"), true)
+		draw_rect(Rect2(x + w - 5.0, y + h - 6.0, 2.0, 2.0), Color("#FFFDF8", 0.85), true)
+		if selected:
+			M.draw_focus_brackets(self, Rect2(x, y, w, h - 1.0), 0.0, M.COL_HOT)
+
+	func _draw_custom_color_tile(r: Rect2, active_col: Color, is_custom_active: bool, hovered: bool, eye_bot_col: Color = Color.TRANSPARENT) -> void:
+		var x := roundf(r.position.x)
+		var y := roundf(r.position.y)
+		var w := roundf(r.size.x)
+		var h := roundf(r.size.y)
+		if is_custom_active:
+			if eye_bot_col.a >= 0.5:
+				_draw_eye_tile(r, active_col, eye_bot_col, true, hovered)
+			else:
+				_draw_swatch_tile(r, active_col, true, hovered, false)
+			# Miniature 4-pixel rainbow prism badge in bottom-right corner marks custom shade
+			var bx := x + w - 7.0
+			var by := y + h - 8.0
+			draw_rect(Rect2(bx - 1.0, by - 1.0, 6.0, 6.0), Color("#FFFDF8"), true)
+			draw_rect(Rect2(bx, by, 2.0, 2.0), M.RAINBOW_STRIPES[0], true)
+			draw_rect(Rect2(bx + 2.0, by, 2.0, 2.0), M.RAINBOW_STRIPES[1], true)
+			draw_rect(Rect2(bx, by + 2.0, 2.0, 2.0), M.RAINBOW_STRIPES[2], true)
+			draw_rect(Rect2(bx + 2.0, by + 2.0, 2.0, 2.0), M.RAINBOW_STRIPES[3], true)
+			return
+		var rim := M.COL_INK_DEEP if hovered else M.COL_LINE
+		M._draw_round_box(self, Rect2(x, y + 1.0, w, h - 1.0), Color("#DDD3BF"), rim, 1, 5)
+		M._draw_round_box(self, Rect2(x, y, w, h - 2.0), Color("#FBF6EA"), rim, 1, 5)
+		# Crisp 4-quadrant Millennium rainbow prism swatch + centered pixel '+'
+		var ix0 := x + 3.0
+		var iy0 := y + 3.0
+		var iw := maxf(6.0, w - 6.0)
+		var ih := maxf(6.0, h - 8.0)
+		var hw := floorf(iw * 0.5)
+		var hh := floorf(ih * 0.5)
+		draw_rect(Rect2(ix0, iy0, hw, hh), M.RAINBOW_STRIPES[0], true)
+		draw_rect(Rect2(ix0 + hw, iy0, iw - hw, hh), M.RAINBOW_STRIPES[1], true)
+		draw_rect(Rect2(ix0, iy0 + hh, hw, ih - hh), M.RAINBOW_STRIPES[2], true)
+		draw_rect(Rect2(ix0 + hw, iy0 + hh, iw - hw, ih - hh), M.RAINBOW_STRIPES[3], true)
+		var cx := roundf(ix0 + iw * 0.5)
+		var cy := roundf(iy0 + ih * 0.5)
+		draw_rect(Rect2(cx - 3.0, cy - 1.0, 7.0, 3.0), M.COL_INK_DEEP, true)
+		draw_rect(Rect2(cx - 1.0, cy - 3.0, 3.0, 7.0), M.COL_INK_DEEP, true)
+		draw_rect(Rect2(cx - 2.0, cy, 5.0, 1.0), Color("#FFFDF8"), true)
+		draw_rect(Rect2(cx, cy - 2.0, 1.0, 5.0), Color("#FFFDF8"), true)
+
+	func _draw() -> void:
+		if owner_studio == null:
+			return
+		_rebuild_items()
+		var f := M.get_body_font()
+		var bk: Book = owner_studio.get("book") as Book
+		var act: Actor = owner_studio.get("actor") as Actor
+		var tab_i: int = int(owner_studio.get("_tab_idx"))
+		var pad := 7.0 if size.x < 360.0 else 9.0
+		var ix := pad
+		var iw := size.x - pad * 2.0
+		var anim_t: float = float(owner_studio.get("_tab_anim_t"))
+		var dy_anim := IsleMotionScript.calc_tab_switch_offset_y(anim_t)
+		var phase_s: float = float(owner_studio.get("_focus_phase"))
+
+		M.draw_lcd_screen(self, Rect2(Vector2.ZERO, size), false, true)
+		if bk == null or f == null:
+			return
+
+		if tab_i == 0:
+			var cur_eye_i := Thumbs.detect_eye_preset_index(bk)
+			var cur_blush_i := Thumbs.detect_blush_preset_index(bk)
+			var cur_ratio := int(bk.settings.get("ratio", 0))
+			for it in items:
+				var id := String(it["id"])
+				var r := (it["rect"] as Rect2)
+				r.position.y += dy_anim
+				var kind := String(it["kind"])
+				var hov := kstate.is_hovered(id)
+				var prs := kstate.is_pressed(id)
+				match kind:
+					"divider":
+						M.draw_hairline(self, r.position.x, r.position.y, r.size.x, false, M.COL_RULE)
+					"ratio":
+						var ri := int(it["payload"])
+						if ri == 0:
+							M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, r.size.y, 12)), "头身比", HORIZONTAL_ALIGNMENT_LEFT, 44.0, 12, M.COL_INK)
+						var full_r := String(P.OPTIONS["ratio"][ri])
+						var disp_r := full_r if r.size.x >= 56.0 else (full_r.substr(2) if full_r.begins_with("1:") else full_r)
+						M.draw_icon_keycap(self, r, "", disp_r, "mint" if cur_ratio == ri else "normal", prs, hov)
+					"skin":
+						var si := int(it["payload"])
+						if si == 0:
+							M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, r.size.y, 12)), "肤色", HORIZONTAL_ALIGNMENT_LEFT, 44.0, 12, M.COL_INK)
+						var sc := Color(String(P.TONES[si]))
+						_draw_swatch_tile(r, sc, bk.tone.to_rgba32() == sc.to_rgba32(), hov)
+					"skin_custom":
+						var is_skin_preset := false
+						for th in P.TONES:
+							if Color(String(th)).to_rgba32() == bk.tone.to_rgba32():
+								is_skin_preset = true
+								break
+						_draw_custom_color_tile(r, bk.tone, not is_skin_preset, hov)
+					"eye":
+						var ei := int(it["payload"])
+						if ei == 0:
+							M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, r.size.y, 12)), "瞳色", HORIZONTAL_ALIGNMENT_LEFT, 44.0, 12, M.COL_INK)
+						var ep: Dictionary = Thumbs.EYE_PRESETS[ei]
+						_draw_eye_tile(r, Color(String(ep["top"])), Color(String(ep["bot"])), cur_eye_i == ei, hov)
+					"eye_custom":
+						var eye_pair := Thumbs.get_current_eye_pair(bk)
+						_draw_custom_color_tile(r, eye_pair[0], cur_eye_i < 0, hov, eye_pair[1])
+					"blush":
+						var bi := int(it["payload"])
+						if bi == 0:
+							M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, r.size.y, 12)), "腮红", HORIZONTAL_ALIGNMENT_LEFT, 44.0, 12, M.COL_INK)
+						var bh := String(Thumbs.BLUSH_PRESETS[bi]["hex"])
+						_draw_swatch_tile(r, Color(bh) if not bh.is_empty() else Color("#EFE8DA"), cur_blush_i == bi, hov, bh.is_empty())
+					"blush_custom":
+						_draw_custom_color_tile(r, Thumbs.get_current_blush_color(bk), cur_blush_i < 0, hov)
+					"expr":
+						var xi := int(it["payload"])
+						if xi == 0:
+							M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, r.size.y, 12)), "表情", HORIZONTAL_ALIGNMENT_LEFT, 44.0, 12, M.COL_INK)
+						var e_lbls: Array[String] = ["睁眼", "闭眼", "眨眼"]
+						var e_act := (act != null and act.expression == xi)
+						M.draw_icon_keycap(self, r, "", e_lbls[xi], "mint" if e_act else "normal", prs, hov)
+			return
+
+		# Tab 1 (发型) & Tab 2 (穿搭)
+		var active_slot := String(owner_studio.get("_hair_slot")) if tab_i == 1 else String(owner_studio.get("_wardrobe_slot"))
+		var pag_drawn := false
+		for it in items:
+			var id := String(it["id"])
+			var kind := String(it["kind"])
+			var r := (it["rect"] as Rect2)
+			var hov := kstate.is_hovered(id)
+			var prs := kstate.is_pressed(id)
+			match kind:
+				"hair_dye":
+					var hi := int(it["payload"])
+					if hi == 0:
+						M.draw_text(self, f, Vector2(ix, M.text_baseline_y(r.position.y, r.size.y, 12)), "发色", HORIZONTAL_ALIGNMENT_LEFT, 34.0, 12, M.COL_INK)
+					var hc := Color(String(P.DYES[hi]))
+					_draw_swatch_tile(r, hc, bk.dye.to_rgba32() == hc.to_rgba32(), hov)
+				"hair_custom":
+					var is_hair_preset := false
+					for hh in P.DYES:
+						if Color(String(hh)).to_rgba32() == bk.dye.to_rgba32():
+							is_hair_preset = true
+							break
+					_draw_custom_color_tile(r, bk.dye, not is_hair_preset, hov)
+				"hair_sub":
+					var sl := String(it["payload"])
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if sl == active_slot else "normal", prs, hov)
+				"ward_sub":
+					var sl := String(it["payload"])
+					var show_ic := r.size.x >= 56.0
+					M.draw_icon_keycap(self, r, String(it["icon"]) if show_ic else "", String(it["label"]), "mint" if sl == active_slot else "normal", prs, hov)
+				"style_card":
+					r.position.y += dy_anim
+					var sl := String(it["slot"])
+					var idx := int(it["idx"])
+					var is_hair_c := bool(it["is_hair"])
+					var is_sel := int(bk.settings.get(sl, -1)) == idx
+					var face := M.draw_keycap(self, r, "mint" if is_sel else "normal", prs, hov)
+					var name_y := face.end.y - 4.0
+					var thumb_avail_h := maxf(16.0, (name_y - 11.0) - (face.position.y + 1.0))
+					var thumb_rect := Rect2(face.position.x + 2.0, face.position.y + 1.0, face.size.x - 4.0, thumb_avail_h)
+					if Thumbs.is_empty_style(sl, idx):
+						var ic_e := M.get_duotone_icon("close", 12, true)
+						if ic_e != null:
+							draw_texture(ic_e, Vector2(roundf(thumb_rect.position.x + (thumb_rect.size.x - 12.0) * 0.5), roundf(thumb_rect.position.y + (thumb_rect.size.y - 12.0) * 0.5)))
+					else:
+						var tex: ImageTexture = null
+						if is_hair_c:
+							tex = Thumbs.get_hair_thumb(sl, idx, bk.dye)
+						else:
+							var dye_s := String(bk.dyes.get(sl, "")) if is_sel else ""
+							tex = Thumbs.get_wardrobe_thumb(sl, idx, dye_s, bk.clip_id, bk.clip_dye)
+						if tex != null:
+							var tsz := minf(thumb_rect.size.x, thumb_rect.size.y)
+							draw_texture_rect(tex, Rect2(roundf(thumb_rect.position.x + (thumb_rect.size.x - tsz) * 0.5), roundf(thumb_rect.position.y + (thumb_rect.size.y - tsz) * 0.5), tsz, tsz), false)
+					if is_sel:
+						M.draw_led(self, Vector2(face.end.x - 8.0, face.position.y + 2.0), true)
+						M.draw_focus_brackets(self, r, phase_s, M.COL_HOT)
+					var opts: Array = P.OPTIONS.get(sl, []) as Array
+					var opt_name := String(opts[idx]) if idx >= 0 and idx < opts.size() else ""
+					M.draw_text(self, f, Vector2(face.position.x + 2.0, name_y), M.fit_text_px(opt_name, face.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, face.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+				"grid_page", "pag_meta":
+					if not pag_drawn:
+						pag_drawn = true
+						var pr := it["pag_rect"] as Rect2
+						var pg_i := int(it["page"])
+						var tot_i := int(it["total"])
+						if tot_i > 1:
+							M.draw_pagination_bar(self, pr, pg_i, tot_i, size.x < 360.0, kstate)
+						if tab_i == 2 and bool(owner_studio.get("_starter_only")):
+							var hint_w := (pr.size.x - 116.0) * 0.5 if tot_i > 1 else pr.size.x
+							if hint_w >= 96.0:
+								M.draw_text(self, f, Vector2(pr.position.x, M.text_baseline_y(pr.position.y, pr.size.y, 12)), M.fit_text_px("仅显示已拥有款式", hint_w, 12), HORIZONTAL_ALIGNMENT_LEFT, hint_w, 12, M.COL_SCREEN_DIM)
+
+	func _gui_input(ev: InputEvent) -> void:
+		if owner_studio == null:
+			return
+		_rebuild_items()
+		if ev is InputEventMouseButton:
+			var mb := ev as InputEventMouseButton
+			if mb.pressed and mb.button_index in [MOUSE_BUTTON_WHEEL_UP, MOUSE_BUTTON_WHEEL_DOWN]:
+				var tab_i := int(owner_studio.get("_tab_idx"))
+				if tab_i in [1, 2]:
+					var d := -1 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else 1
+					owner_studio.call("_step_grid_page", tab_i == 1, d)
+					accept_event()
+					return
+		var prev_pressed := kstate.pressed_id
+		kstate.update(self, ev, hit_map)
+		if ev is InputEventMouseButton:
+			var mb2 := ev as InputEventMouseButton
+			if mb2.button_index == MOUSE_BUTTON_LEFT and not mb2.pressed and not prev_pressed.is_empty():
+				for it in items:
+					if String(it["id"]) == prev_pressed and (it["rect"] as Rect2).has_point(mb2.position):
+						_activate_item(it)
+						accept_event()
+						return
+
+	func _activate_item(it: Dictionary) -> void:
+		var kind := String(it["kind"])
+		match kind:
+			"ratio":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_select_style", int(it["payload"]), "ratio")
+			"skin":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_pick_skin_tone", int(it["payload"]))
+			"skin_custom":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_open_custom_color", "skin")
+			"eye":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_pick_eye_preset", int(it["payload"]))
+			"eye_custom":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_open_custom_color", "eye")
+			"blush":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_pick_blush_preset", int(it["payload"]))
+			"blush_custom":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_open_custom_color", "blush")
+			"expr":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_set_face_expr", int(it["payload"]))
+			"hair_dye":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_pick_hair_dye", int(it["payload"]))
+			"hair_custom":
+				ValleyPocketUiTheme.play_sfx("press", self)
+				owner_studio.call("_open_custom_color", "hair")
+			"hair_sub":
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				owner_studio.call("_select_hair_subtab", String(it["payload"]))
+			"ward_sub":
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				owner_studio.call("_select_wardrobe_subtab", String(it["payload"]))
+			"style_card":
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				var pair: Array = it["payload"] as Array
+				owner_studio.call("_select_style", int(pair[1]), String(pair[0]))
+			"grid_page":
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				owner_studio.call("_step_grid_page", bool(it.get("is_hair", false)), int(it["payload"]))
+
+
+# =============================================================================
+# Recessed Pixel Canvas Board + Millennium Paint Atelier Panel
+# =============================================================================
 class _VoxelPixelBoard extends Control:
 	var owner_studio: PanelContainer = null
 	var pitch_px: int = 16
@@ -180,15 +789,14 @@ class _VoxelPixelBoard extends Control:
 	func _init(p_owner: PanelContainer) -> void:
 		owner_studio = p_owner
 		mouse_filter = Control.MOUSE_FILTER_STOP
-		size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		size_flags_vertical = Control.SIZE_EXPAND_FILL
-		custom_minimum_size = Vector2(140.0, 140.0)
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		custom_minimum_size = Vector2(96.0, 96.0)
 
 	func recalc_bounds(uv: Rect2i) -> void:
 		if not uv.has_area() or size.x < 16.0 or size.y < 16.0:
 			board_bounds = Rect2i()
 			return
-		var avail := Vector2i(int(size.x) - 12, int(size.y) - 12)
+		var avail := Vector2i(int(size.x) - 10, int(size.y) - 10)
 		pitch_px = maxi(3, mini(36, mini(int(avail.x / maxi(1, uv.size.x)), int(avail.y / maxi(1, uv.size.y)))))
 		var ext := uv.size * pitch_px
 		var org := Vector2i((int(size.x) - ext.x) / 2, (int(size.y) - ext.y) / 2)
@@ -204,15 +812,14 @@ class _VoxelPixelBoard extends Control:
 		if owner_studio == null:
 			return
 		var uv: Rect2i = owner_studio.get("_uv")
-		var bk: Book = owner_studio.get("book")
+		var bk: Book = owner_studio.get("book") as Book
 		var lay: String = String(owner_studio.get("_layer"))
 		var show_grid: bool = bool(owner_studio.get("_grid"))
 		var show_mirror: bool = bool(owner_studio.get("_mirror"))
 		var cur_tool: String = String(owner_studio.get("_tool"))
 		var cur_rad: int = int(owner_studio.get("_radius"))
 		var cur_brush: Color = owner_studio.get("_brush")
-		draw_rect(Rect2(Vector2.ZERO, size), Color("f4efe4"))
-		draw_rect(Rect2(Vector2.ZERO, size), Color("d5c7b2"), false, 1.0)
+		M._draw_round_box(self, Rect2(Vector2.ZERO, size), Color("#F4EFE4"), Color("#B9AD96"), 1, 5)
 		if not uv.has_area() or bk == null:
 			return
 		if not board_bounds.has_area():
@@ -232,7 +839,7 @@ class _VoxelPixelBoard extends Control:
 					if lay == "face":
 						c = (bk.images["skin"] as Image).get_pixelv(P.rect("skin", "头部").position + Vector2i(i, j))
 					else:
-						c = Color("e6dfd5") if ((i + j) % 2 == 0) else Color("f5efe6")
+						c = Color("#E7E0D3") if ((i + j) % 2 == 0) else Color("#F6F1E6")
 				draw_rect(cell, c)
 		if show_grid and pitch_px >= 6:
 			var line_c := Color(0.30, 0.19, 0.14, 0.16)
@@ -242,20 +849,20 @@ class _VoxelPixelBoard extends Control:
 			for j in range(1, uv.size.y):
 				var vy := org.y + float(j * pitch_px)
 				draw_line(Vector2(org.x, vy), Vector2(org.x + ext.x, vy), line_c)
-		draw_rect(Rect2(board_bounds), Color("bfa98f"), false, 1.0)
+		draw_rect(Rect2(board_bounds), Color("#8C7E6A"), false, 1.0)
 		if show_mirror:
 			var mx := org.x + ext.x * 0.5
-			draw_dashed_line(Vector2(mx, org.y), Vector2(mx, org.y + ext.y), Color("d96b55"), 2.0, 5.0)
+			draw_dashed_line(Vector2(mx, org.y), Vector2(mx, org.y + ext.y), M.COL_HOT, 2.0, 5.0)
 		if uv.has_point(hover_px):
 			var cell_p := hover_px - uv.position
 			var r := cur_rad if cur_tool in ["brush", "erase"] else 0
-			for pass_i in (2 if show_mirror else 1):
+			for _pass_i in (2 if show_mirror else 1):
 				var reg := Rect2i(cell_p - Vector2i.ONE * r, Vector2i.ONE * (2 * r + 1)).intersection(Rect2i(Vector2i.ZERO, uv.size))
 				var b_rect := Rect2(org + Vector2(reg.position * pitch_px), Vector2(reg.size * pitch_px))
 				if cur_tool == "brush":
 					draw_rect(b_rect, Color(cur_brush.r, cur_brush.g, cur_brush.b, 0.35))
-				draw_rect(b_rect, Color("422a2d"), false, 2.0)
-				draw_rect(b_rect.grow(-1.0), Color("fffaf0"), false, 1.0)
+				draw_rect(b_rect, M.COL_INK_DEEP, false, 2.0)
+				draw_rect(b_rect.grow(-1.0), Color("#FFFAF0"), false, 1.0)
 				cell_p.x = uv.size.x - 1 - cell_p.x
 
 	func _gui_input(ev: InputEvent) -> void:
@@ -263,9 +870,277 @@ class _VoxelPixelBoard extends Control:
 			owner_studio.call("_on_board_gui_input", ev)
 
 
+class _StudioPaintPanel extends Control:
+	var owner_studio: PanelContainer = null
+	var board: _VoxelPixelBoard = null
+	var kstate: M.KeycapState = M.KeycapState.new()
+	var items: Array[Dictionary] = []
+	var hit_map: Dictionary = {}
+
+	func _init(p_owner: PanelContainer, p_board: _VoxelPixelBoard) -> void:
+		owner_studio = p_owner
+		board = p_board
+		visible = false
+		size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		size_flags_vertical = Control.SIZE_EXPAND_FILL
+		custom_minimum_size = Vector2(220.0, 176.0)
+		mouse_filter = Control.MOUSE_FILTER_STOP
+		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+		add_child(board)
+		resized.connect(_layout_all)
+
+	func _add_item(id: String, r: Rect2, kind: String, payload: Variant = null, extra: Dictionary = {}) -> void:
+		var d: Dictionary = {"id": id, "rect": r, "kind": kind, "payload": payload}
+		for ek: String in extra:
+			d[ek] = extra[ek]
+		items.append(d)
+		hit_map[id] = r
+
+	func _layout_all() -> void:
+		items.clear()
+		hit_map.clear()
+		if owner_studio == null or size.x < 40.0 or size.y < 40.0:
+			return
+		var pad := 6.0 if size.x < 360.0 else 8.0
+		var ix := pad
+		var iw := size.x - pad * 2.0
+		var y := pad
+		var row_h := 21.0 if size.y < 260.0 else 23.0
+		var lay: String = String(owner_studio.get("_layer"))
+		var bk: Book = owner_studio.get("book") as Book
+
+		# Row 1: 8 Layer Tabs
+		var l_gap := 2.0 if iw < 350.0 else 3.0
+		var l_w := floorf((iw - l_gap * float(Book.LAYERS.size() - 1)) / float(Book.LAYERS.size()))
+		for li in range(Book.LAYERS.size()):
+			var lk: String = Book.LAYERS[li]
+			var lbl := String(P.TITLES[lk])
+			if l_w < 34.0:
+				lbl = lbl.left(1)
+			_add_item("lay_%s" % lk, Rect2(ix + float(li) * (l_w + l_gap), y, l_w, row_h), "layer", lk, {"label": lbl})
+		y += row_h + 4.0
+
+		# Row 2: Contextual Sub-region Controls + Right Solo/Clear (40px guarantees crisp 2 CJK chars at 540x360!)
+		var act_w := 40.0 if iw < 380.0 else 44.0
+		var clr_r := Rect2(ix + iw - act_w, y, act_w, row_h)
+		var solo_r := Rect2(clr_r.position.x - act_w - 3.0, y, act_w, row_h)
+		_add_item("p_solo", solo_r, "solo", null, {"label": "单独"})
+		_add_item("p_clear", clr_r, "clear", null, {"label": "清除"})
+		var sub_max_w := solo_r.position.x - ix - 4.0
+
+		if lay == "face":
+			var expr_names: Array[String] = ["睁眼", "闭眼", "眨眼", "同步"]
+			var bw := clampf(floorf((sub_max_w - 9.0) / 4.0), 39.0, 44.0)
+			for ei in range(3):
+				_add_item("f_expr_%d" % ei, Rect2(ix + float(ei) * (bw + 3.0), y, bw, row_h), "f_expr", ei, {"label": expr_names[ei]})
+			_add_item("f_both", Rect2(ix + 3.0 * (bw + 3.0), y, bw, row_h), "f_both", null, {"label": expr_names[3]})
+		elif lay == "hair":
+			var hp_n := P.PARTS.size()
+			var bw := minf(44.0, floorf((sub_max_w - 2.0 * float(hp_n - 1)) / float(hp_n)))
+			for hi in range(hp_n):
+				var p_name := String(P.PARTS[hi])
+				var avail := bk != null and P.enabled(p_name, int(bk.settings[P.hair_slot(p_name)]))
+				_add_item("h_part_%d" % hi, Rect2(ix + float(hi) * (bw + 2.0), y, bw, row_h), "h_part", hi, {"label": p_name if avail else ("+" + p_name.left(1))})
+		else:
+			var part_w := clampf(sub_max_w - 6.0 * 22.0 - 12.0, 42.0, 68.0)
+			_add_item("p_part", Rect2(ix, y, part_w, row_h), "part_menu", null, {"label": String(owner_studio.get("_part"))})
+			var sx0 := ix + part_w + 3.0
+			var side_w := minf(26.0, floorf((sub_max_w - part_w - 3.0 - 10.0) / 6.0))
+			for si in range(6):
+				_add_item("p_side_%d" % si, Rect2(sx0 + float(si) * (side_w + 2.0), y, side_w, row_h), "side", si, {"label": SIDE_SHORT[si]})
+		y += row_h + 5.0
+
+		# Body Split: Left 2D Board | Right Tools Sidebar
+		var body_h := (size.y - pad) - y
+		var tools_w := clampf(floorf(iw * 0.36), 112.0, 146.0)
+		var board_w := maxf(80.0, iw - tools_w - 6.0)
+		if board != null:
+			board.position = Vector2(ix, y)
+			board.size = Vector2(board_w, maxf(64.0, body_h))
+			board.recalc_bounds(owner_studio.get("_uv"))
+
+		var tx := ix + board_w + 6.0
+		var ty := y
+		var th := 20.0 if body_h < 200.0 else 22.0
+		var tgap := 3.0
+		var half_tw := floorf((tools_w - tgap) * 0.5)
+		# 2x2 Tools
+		for ti in range(4):
+			var r_i := ti / 2
+			var c_i := ti % 2
+			_add_item("tool_%s" % TOOL_IDS[ti], Rect2(tx + float(c_i) * (half_tw + tgap), ty + float(r_i) * (th + tgap), half_tw, th), "tool", TOOL_IDS[ti], {"label": TOOL_LABELS[ti]})
+		ty += (th + tgap) * 2.0
+		# 3 Brush Sizes
+		var sz_w := floorf((tools_w - tgap * 2.0) / 3.0)
+		for ri in range(3):
+			_add_item("rad_%d" % ri, Rect2(tx + float(ri) * (sz_w + tgap), ty, sz_w, th), "radius", ri, {"label": "%d格" % (ri * 2 + 1)})
+		ty += th + tgap
+		# Mirror & Grid
+		_add_item("p_mirror", Rect2(tx, ty, half_tw, th), "mirror", null, {"label": "镜像"})
+		_add_item("p_grid", Rect2(tx + half_tw + tgap, ty, half_tw, th), "grid", null, {"label": "网格"})
+		ty += th + tgap + 1.0
+		# Bespoke Millennium Custom Brush Color Button (replaces Godot default ColorPickerButton!)
+		var pick_h := 20.0 if body_h < 200.0 else 22.0
+		_add_item("p_color", Rect2(tx, ty, tools_w, pick_h), "custom_brush", null)
+		ty += pick_h + tgap + 1.0
+		# 5x4 Palette Swatches + Optional 1x5 Recent Swatches
+		var rec_arr: Array = owner_studio.get("_recent") as Array
+		var has_rec := not rec_arr.is_empty()
+		var sw_rows := 5 if has_rec else 4
+		var rem_h := maxf(40.0, (y + body_h) - ty)
+		var sw_gap := 2.0 if rem_h < 88.0 else 3.0
+		var sw_w := floorf((tools_w - sw_gap * 4.0) / 5.0)
+		var sw_h := clampf(floorf((rem_h - sw_gap * float(sw_rows - 1)) / float(sw_rows)), 10.0, 20.0)
+		for ci in range(20):
+			var r_i := ci / 5
+			var c_i := ci % 5
+			_add_item("chip_%d" % ci, Rect2(tx + float(c_i) * (sw_w + sw_gap), ty + float(r_i) * (sw_h + sw_gap), sw_w, sw_h), "chip", ci)
+		if has_rec:
+			var ry_rec := ty + 4.0 * (sw_h + sw_gap)
+			for qi in range(mini(5, rec_arr.size())):
+				_add_item("rec_%d" % qi, Rect2(tx + float(qi) * (sw_w + sw_gap), ry_rec, sw_w, sw_h), "recent", qi)
+
+	func _draw_mini_swatch(r: Rect2, c: Color, selected: bool, hovered: bool) -> void:
+		var rim := M.COL_HOT if selected else (M.COL_INK_DEEP if hovered else M.COL_LINE)
+		M._draw_round_box(self, r, c, rim, 2 if selected else 1, 3)
+
+	func _draw() -> void:
+		if owner_studio == null or not visible:
+			return
+		_layout_all()
+		M.draw_lcd_screen(self, Rect2(Vector2.ZERO, size), false, true)
+		var lay := String(owner_studio.get("_layer"))
+		var cur_part := String(owner_studio.get("_part"))
+		var cur_side := int(owner_studio.get("_side"))
+		var cur_tool := String(owner_studio.get("_tool"))
+		var cur_rad := int(owner_studio.get("_radius"))
+		var cur_brush: Color = owner_studio.get("_brush")
+		var is_mirror := bool(owner_studio.get("_mirror"))
+		var is_grid := bool(owner_studio.get("_grid"))
+		var is_solo := bool(owner_studio.get("_solo"))
+		var bk: Book = owner_studio.get("book") as Book
+		var act: Actor = owner_studio.get("actor") as Actor
+		var pal: Array = owner_studio.get("_palette_colors") as Array
+		var rec: Array = owner_studio.get("_recent") as Array
+
+		for it in items:
+			var id := String(it["id"])
+			var kind := String(it["kind"])
+			var r := it["rect"] as Rect2
+			var hov := kstate.is_hovered(id)
+			var prs := kstate.is_pressed(id)
+			match kind:
+				"layer":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if String(it["payload"]) == lay else "normal", prs, hov)
+				"solo":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if is_solo else "normal", prs, hov)
+				"clear":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "normal", prs, hov)
+				"f_expr":
+					var ei := int(it["payload"])
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if (act != null and act.expression == ei) else "normal", prs, hov)
+				"f_both":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if (bk != null and bk.both_faces) else "normal", prs, hov)
+				"h_part":
+					var p_nm := String(P.PARTS[int(it["payload"])])
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if cur_part == p_nm else "normal", prs, hov)
+				"part_menu":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "gold", prs, hov)
+				"side":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if cur_side == int(it["payload"]) else "normal", prs, hov)
+				"tool":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if cur_tool == String(it["payload"]) else "normal", prs, hov)
+				"radius":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if cur_rad == int(it["payload"]) else "normal", prs, hov)
+				"mirror":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if is_mirror else "normal", prs, hov)
+				"grid":
+					M.draw_icon_keycap(self, r, "", String(it["label"]), "mint" if is_grid else "normal", prs, hov)
+				"custom_brush":
+					var face_c := M.draw_keycap(self, r, "normal", prs, hov)
+					var sw_sz := maxf(10.0, face_c.size.y - 4.0)
+					var sw_r := Rect2(face_c.position.x + 3.0, roundf(face_c.position.y + (face_c.size.y - sw_sz) * 0.5), sw_sz + 4.0, sw_sz)
+					M._draw_round_box(self, sw_r, cur_brush, M.COL_LINE, 1, 3)
+					# Right rainbow prism indicator
+					var prx := face_c.end.x - 10.0
+					var pry := roundf(face_c.position.y + (face_c.size.y - 6.0) * 0.5)
+					draw_rect(Rect2(prx, pry, 3.0, 3.0), M.RAINBOW_STRIPES[0], true)
+					draw_rect(Rect2(prx + 3.0, pry, 3.0, 3.0), M.RAINBOW_STRIPES[1], true)
+					draw_rect(Rect2(prx, pry + 3.0, 3.0, 3.0), M.RAINBOW_STRIPES[2], true)
+					draw_rect(Rect2(prx + 3.0, pry + 3.0, 3.0, 3.0), M.RAINBOW_STRIPES[3], true)
+					var hex_s := "#" + cur_brush.to_html(false).to_upper()
+					var hx := sw_r.end.x + 4.0
+					var hw := maxf(24.0, prx - hx - 3.0)
+					M.draw_text(self, M.get_body_font(), Vector2(hx, M.text_baseline_y(face_c.position.y, face_c.size.y, 12)), M.fit_text_px(hex_s, hw, 12), HORIZONTAL_ALIGNMENT_LEFT, hw, 12, M.COL_INK_DEEP)
+				"chip":
+					var ci := int(it["payload"])
+					if ci < pal.size():
+						var c := pal[ci] as Color
+						_draw_mini_swatch(r, c, c.to_rgba32() == cur_brush.to_rgba32(), hov)
+				"recent":
+					var qi := int(it["payload"])
+					if qi < rec.size():
+						var c := rec[qi] as Color
+						_draw_mini_swatch(r, c, c.to_rgba32() == cur_brush.to_rgba32(), hov)
+
+	func _gui_input(ev: InputEvent) -> void:
+		if owner_studio == null or not visible:
+			return
+		var prev_p := kstate.pressed_id
+		kstate.update(self, ev, hit_map)
+		if ev is InputEventMouseButton:
+			var mb := ev as InputEventMouseButton
+			if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed and not prev_p.is_empty():
+				for it in items:
+					if String(it["id"]) == prev_p and (it["rect"] as Rect2).has_point(mb.position):
+						_activate(it)
+						accept_event()
+						return
+
+	func _activate(it: Dictionary) -> void:
+		var kind := String(it["kind"])
+		var r := it["rect"] as Rect2
+		ValleyPocketUiTheme.play_sfx("press", self)
+		match kind:
+			"layer":
+				owner_studio.call("_select_layer", String(it["payload"]))
+			"solo":
+				owner_studio.call("_toggle_solo")
+			"clear":
+				owner_studio.call("_clear_active_region")
+			"f_expr":
+				owner_studio.call("_set_face_expr", int(it["payload"]))
+			"f_both":
+				owner_studio.call("_toggle_both_faces")
+			"h_part":
+				owner_studio.call("_select_hair_part_at", int(it["payload"]), global_position + Vector2(r.position.x, r.end.y + 2.0))
+			"part_menu":
+				owner_studio.call("_open_part_menu_at", global_position + Vector2(r.position.x, r.end.y + 2.0))
+			"side":
+				owner_studio.call("_set_side", int(it["payload"]))
+			"tool":
+				owner_studio.call("_set_tool", String(it["payload"]))
+			"radius":
+				owner_studio.call("_set_radius", int(it["payload"]))
+			"mirror":
+				owner_studio.call("_toggle_mirror")
+			"grid":
+				owner_studio.call("_toggle_grid")
+			"custom_brush":
+				owner_studio.call("_open_custom_color", "brush")
+			"chip":
+				owner_studio.call("_pick_chip", int(it["payload"]))
+			"recent":
+				owner_studio.call("_pick_recent", int(it["payload"]))
+
+
+# =============================================================================
+# Lifecycle & Millennium Chassis Build
+# =============================================================================
 func _init() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	set_anchors_preset(Control.PRESET_CENTER)
 	_build_ui()
 	adapt_to_viewport(Vector2(1320.0, 828.0))
@@ -287,149 +1162,114 @@ func _on_visibility_changed() -> void:
 		_update_camera()
 		if _board != null:
 			_board.recalc_bounds(_uv)
+		queue_redraw()
 
 
-func _style_btn(b: Button, tone: String = "paper", radius: int = 8) -> void:
-	var bg := Color("fffaf0")
-	var hover := Color("f6ecdc")
-	var border := Color("cbb99f")
-	var fg := Color("422a2d")
-	match tone:
-		"active":
-			bg = Color("d86b58")
-			hover = Color("c95c49")
-			border = Color("a94435")
-			fg = Color("fffdf8")
-		"light":
-			bg = Color("f3dec0")
-			hover = Color("ebd0aa")
-			border = Color("b98d5c")
-			fg = Color("422a2d")
-		"off":
-			bg = Color("efe7d8")
-			hover = Color("e6dac6")
-			border = Color("d2c3ac")
-			fg = Color("6b564e")
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = bg
-	sb.border_color = border
-	sb.set_border_width_all(1)
-	sb.set_corner_radius_all(mini(radius, 6) if _layout_tier < 2 else radius)
-	var mh := 2 if _layout_tier == 0 else (3 if _layout_tier == 1 else 4)
-	var mv := 1 if _layout_tier < 2 else 4
-	sb.content_margin_left = mh
-	sb.content_margin_right = mh
-	sb.content_margin_top = mv
-	sb.content_margin_bottom = mv
-	var sb_h := sb.duplicate() as StyleBoxFlat
-	sb_h.bg_color = hover
-	b.add_theme_stylebox_override("normal", sb)
-	b.add_theme_stylebox_override("hover", sb_h)
-	b.add_theme_stylebox_override("pressed", sb_h)
-	b.add_theme_color_override("font_color", fg)
-	b.add_theme_color_override("font_hover_color", fg)
-	b.add_theme_color_override("font_pressed_color", fg)
+func _context_title() -> String:
+	match _source_tag:
+		"onboarding": return "角色自定义"
+		"vanity": return "梳妆台"
+		"tailor": return "造型工坊"
+		"hero": return "主角造型"
+		"manager": return "管家造型"
+		_: return "角色工坊"
 
 
-func _tint_swatch(b: Button, c: Color, selected: bool) -> void:
-	var sb := StyleBoxFlat.new()
-	sb.bg_color = c
-	sb.border_color = Color("422a2d") if selected else Color("bfa98f")
-	sb.set_border_width_all(3 if selected else 1)
-	sb.set_corner_radius_all(6)
-	b.add_theme_stylebox_override("normal", sb)
-	b.add_theme_stylebox_override("hover", sb)
-	b.add_theme_stylebox_override("pressed", sb)
+func _context_hint() -> String:
+	match _source_tag:
+		"onboarding": return "入住后可随时在梳妆台修改"
+		"vanity": return "调整发型、妆容与已拥有穿搭"
+		"manager": return "可自由搭配全套造型"
+		_: return ""
 
 
-func _make_btn(label_s: String, cb: Callable, min_sz: Vector2, font_px: int = 12, tone: String = "paper") -> Button:
-	var b := Button.new()
-	b.text = label_s
-	b.focus_mode = Control.FOCUS_NONE
-	b.custom_minimum_size = min_sz
-	b.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
-	b.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
-	b.add_theme_font_size_override("font_size", font_px)
-	_style_btn(b, tone)
-	b.pressed.connect(cb)
-	return b
+func _draw() -> void:
+	if size.x < 16.0 or size.y < 16.0:
+		return
+	M.draw_chassis(self, Rect2(Vector2.ZERO, size), true, M.COL_PANEL)
+	var pad := 6.0 if _layout_tier == 0 else (8.0 if _layout_tier == 1 else 12.0)
+	var hdr_h := 24.0 if _layout_tier == 0 else (26.0 if _layout_tier == 1 else 30.0)
+	var f := M.get_body_font()
+	var eh := 10.0 if _layout_tier < 2 else 12.0
+	var ew := M.draw_rainbow_emblem(self, Vector2(pad + 2.0, roundf(pad + (hdr_h - (eh + 2.0)) * 0.5)), eh)
+	var tx := pad + 2.0 + ew + 6.0
+	# Compute exact header right boundary even before first HBoxContainer sort pass!
+	var sep_h := 3.0 if _layout_tier == 0 else (4.0 if _layout_tier == 1 else 6.0)
+	var buttons_w := 0.0
+	for hb in [undo, redo, _btn_random, _btn_more, _btn_close]:
+		if hb != null and hb.visible:
+			buttons_w += maxf(hb.size.x, hb.custom_minimum_size.x) + sep_h
+	var right_lim := (undo.position.x + pad - 8.0) if (undo != null and undo.position.x > 80.0) else (size.x - pad - buttons_w - 8.0)
+	var title := _context_title()
+	var title_w := M.measure_text_px(title, 12)
+	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(pad, hdr_h, 12)), M.fit_text_px(title, maxf(64.0, right_lim - tx), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	var hint := _context_hint()
+	var hint_x := tx + title_w + 10.0
+	if not hint.is_empty() and right_lim - hint_x >= 96.0:
+		M.draw_text(self, f, Vector2(hint_x, M.text_baseline_y(pad, hdr_h, 12)), M.fit_text_px(hint, right_lim - hint_x, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	var groove_y := roundf(pad + hdr_h + 3.0)
+	M.draw_engraved_groove(self, pad, groove_y, size.x - pad * 2.0)
+	if _foot_row != null:
+		var foot_groove_y := roundf(_foot_row.position.y + pad - 4.0)
+		if foot_groove_y > groove_y + 20.0:
+			M.draw_engraved_groove(self, pad, foot_groove_y, size.x - pad * 2.0)
 
 
 func _build_ui() -> void:
-	add_theme_stylebox_override("panel", UI.make_shell_style(false, 14, 14, 12))
+	var pad_sb := StyleBoxEmpty.new()
+	pad_sb.content_margin_left = 10.0
+	pad_sb.content_margin_right = 10.0
+	pad_sb.content_margin_top = 10.0
+	pad_sb.content_margin_bottom = 10.0
+	add_theme_stylebox_override("panel", pad_sb)
 
 	_root_col = VBoxContainer.new()
 	_root_col.add_theme_constant_override("separation", 8)
 	add_child(_root_col)
 
-	# --- Header Row ---
+	# --- Header Row (Left custom-drawn Rainbow Emblem + Title | Right Millennium Keycaps) ---
 	_top_row = HBoxContainer.new()
-	_top_row.add_theme_constant_override("separation", 6)
+	_top_row.add_theme_constant_override("separation", 4)
+	_top_row.sort_children.connect(queue_redraw)
 	_root_col.add_child(_top_row)
 
-	_title_lbl = UI.make_label("角色工坊", UI.COL_INK, 18)
-	_title_lbl.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_top_row.add_child(_title_lbl)
+	_title_spacer = Control.new()
+	_title_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_title_spacer.custom_minimum_size = Vector2(96.0, 24.0)
+	_title_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_top_row.add_child(_title_spacer)
 
-	undo = UI.PocketKeyButton.new("undo", "撤销", false, "paper", Vector2(56, 26), false, "撤销")
+	undo = MBtn.new("undo", "撤销", "normal", Vector2(28, 24), true, "撤销")
 	undo.pressed.connect(_history.bind(false))
 	_top_row.add_child(undo)
 
-	redo = UI.PocketKeyButton.new("redo", "重做", false, "paper", Vector2(56, 26), false, "重做")
+	redo = MBtn.new("redo", "重做", "normal", Vector2(28, 24), true, "重做")
 	redo.pressed.connect(_history.bind(true))
 	_top_row.add_child(redo)
 
-	_btn_import = UI.PocketKeyButton.new("bag", "导入画稿", false, "paper", Vector2(56, 26), false, "导入")
-	_btn_import.pressed.connect(_open_import_file)
-	_top_row.add_child(_btn_import)
+	_btn_random = MBtn.new("dice", "随机搭配灵感", "normal", Vector2(54, 24), false, "随机")
+	_btn_random.pressed.connect(_randomize_look)
+	_top_row.add_child(_btn_random)
 
-	_btn_export = UI.PocketKeyButton.new("save", "导出画稿", false, "paper", Vector2(56, 26), false, "导出")
-	_btn_export.pressed.connect(_open_export_menu)
-	_top_row.add_child(_btn_export)
+	_btn_more = MBtn.new("folder", "画稿与重置", "normal", Vector2(28, 24), true, "画稿")
+	_btn_more.pressed.connect(_open_more_menu)
+	_top_row.add_child(_btn_more)
 
-	_btn_reset = UI.PocketKeyButton.new("refresh", "重置选项", false, "paper", Vector2(56, 26), false, "重置")
-	_btn_reset.pressed.connect(_open_reset_menu)
-	_top_row.add_child(_btn_reset)
-
-	_btn_close = UI.PocketKeyButton.new("close", "关闭", false, "paper", Vector2(28, 26), true, "")
+	_btn_close = MBtn.new("close", "关闭", "normal", Vector2(26, 24), true, "")
 	_btn_close.pressed.connect(_on_cancel)
 	_top_row.add_child(_btn_close)
 
-	# --- Body Split (Left 3D Stage | Right Styling / Painting) ---
+	# --- Body Split (Left 3D Hero Turntable | Right 4-Tab Visual Atelier) ---
 	_body_row = HBoxContainer.new()
 	_body_row.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_body_row.add_theme_constant_override("separation", 12)
+	_body_row.add_theme_constant_override("separation", 8)
 	_root_col.add_child(_body_row)
 
-	# Left Column
+	# Left Column: Clean 3D Stage + Sleek Bottom Turntable Bar
 	_left_col = VBoxContainer.new()
-	_left_col.custom_minimum_size = Vector2(310, 0)
-	_left_col.add_theme_constant_override("separation", 6)
+	_left_col.custom_minimum_size = Vector2(204, 0)
+	_left_col.add_theme_constant_override("separation", 5)
 	_body_row.add_child(_left_col)
-
-	_stage_bar = HBoxContainer.new()
-	_stage_bar.add_theme_constant_override("separation", 4)
-	_left_col.add_child(_stage_bar)
-	_btn_spin = _make_btn("转动", _set_model_draw.bind(false), Vector2(54, 26), 12)
-	_btn_draw = _make_btn("绘制", _set_model_draw.bind(true), Vector2(54, 26), 12)
-	_btn_render = _make_btn("像素", _toggle_render_mode, Vector2(64, 26), 12)
-	_btn_zoom = _make_btn("放大", _toggle_zoom, Vector2(54, 26), 12)
-	for sb_b in [_btn_spin, _btn_draw, _btn_render, _btn_zoom]:
-		sb_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_stage_bar.add_child(sb_b)
-
-	_stage_wrap = PanelContainer.new()
-	_stage_wrap.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_stage_wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_stage_wrap.custom_minimum_size = Vector2(160, 160)
-	var st_sb := StyleBoxFlat.new()
-	st_sb.bg_color = Color("92b858")
-	st_sb.border_color = Color("bfa98f")
-	st_sb.set_border_width_all(2)
-	st_sb.set_corner_radius_all(12)
-	_stage_wrap.add_theme_stylebox_override("panel", st_sb)
-	_stage_wrap.clip_children = CanvasItem.CLIP_CHILDREN_AND_DRAW
-	_left_col.add_child(_stage_wrap)
 
 	view.own_world_3d = true
 	view.render_target_update_mode = SubViewport.UPDATE_DISABLED
@@ -442,110 +1282,111 @@ func _build_ui() -> void:
 	display.stretch_mode = TextureRect.STRETCH_SCALE
 	display.texture = view.get_texture()
 	display.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	display.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	display.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	display.mouse_filter = Control.MOUSE_FILTER_STOP
 	display.gui_input.connect(_on_stage_gui_input)
 	display.resized.connect(_update_camera)
-	_stage_wrap.add_child(display)
 	stage_ctrl.prepare(view, cam, display)
 
-	# Turn & Pose Row
+	_stage_overlay = _StageOverlay.new(self)
+	_stage_frame = _StageBezel.new(display, _stage_overlay)
+	_left_col.add_child(_stage_frame)
+
 	_turn_row = HBoxContainer.new()
-	_turn_row.add_theme_constant_override("separation", 4)
+	_turn_row.add_theme_constant_override("separation", 3)
 	_left_col.add_child(_turn_row)
-	_btn_turn_l = _make_btn("左转", _rotate_step.bind(-1), Vector2(46, 26), 12)
+	_btn_turn_l = MBtn.new("chevron_left", "向左转", "normal", Vector2(24, 24), true, "")
+	_btn_turn_l.pressed.connect(_rotate_step.bind(-1))
 	_turn_row.add_child(_btn_turn_l)
-	_btn_turn = _make_btn(HEADINGS[0], _front_view, Vector2(56, 26), 12)
+	_btn_turn = MBtn.new("", "点击回正正面", "normal", Vector2(44, 24), false, HEADINGS[0])
 	_btn_turn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_btn_turn.pressed.connect(_front_view)
 	_turn_row.add_child(_btn_turn)
-	_btn_turn_r = _make_btn("右转", _rotate_step.bind(1), Vector2(46, 26), 12)
+	_btn_turn_r = MBtn.new("chevron_right", "向右转", "normal", Vector2(24, 24), true, "")
+	_btn_turn_r.pressed.connect(_rotate_step.bind(1))
 	_turn_row.add_child(_btn_turn_r)
-	_btn_pose = _make_btn("站立", _cycle_pose, Vector2(68, 26), 12)
+	_btn_pose = MBtn.new("", "切换动作预览", "normal", Vector2(54, 24), false, POSES[0])
+	_btn_pose.pressed.connect(_cycle_pose)
 	_turn_row.add_child(_btn_pose)
 
-	# 6 Quick Character Presets Row (preserves user face & skin!)
-	_preset_grid = GridContainer.new()
-	_preset_grid.columns = 6
-	_preset_grid.add_theme_constant_override("h_separation", 4)
-	_preset_grid.add_theme_constant_override("v_separation", 4)
-	_left_col.add_child(_preset_grid)
-	for pi in range(P.PRESETS.size()):
-		var pb := _make_btn(PRESET_SHORT[pi], _apply_preset.bind(pi), Vector2(42, 26), 12)
-		pb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		pb.tooltip_text = String(P.PRESETS[pi]["name"])
-		_preset_grid.add_child(pb)
-		_preset_btns.append(pb)
-
-	# Right Column (Tabbed: 造型搭配 | 像素手绘)
+	# Right Column: 4 Icon-Led Millennium Tabs + Visual Canvas / Paint Atelier
 	_right_col = VBoxContainer.new()
 	_right_col.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_right_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_right_col.add_theme_constant_override("separation", 6)
+	_right_col.add_theme_constant_override("separation", 5)
 	_body_row.add_child(_right_col)
 
 	_mode_row = HBoxContainer.new()
-	_mode_row.add_theme_constant_override("separation", 6)
+	_mode_row.add_theme_constant_override("separation", 4)
 	_right_col.add_child(_mode_row)
-	_tab_style = _make_btn("造型搭配", _set_right_mode.bind(0), Vector2(84, 26), 13, "active")
-	_tab_paint = _make_btn("像素手绘", _set_right_mode.bind(1), Vector2(84, 26), 13, "off")
-	_tab_style.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_tab_paint.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_mode_row.add_child(_tab_style)
-	_mode_row.add_child(_tab_paint)
+	for ti in range(TOP_TABS.size()):
+		var td := TOP_TABS[ti]
+		var tb := MBtn.new(String(td["icon"]), String(td["label"]), "normal", Vector2(58, 24), false, String(td["label"]))
+		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		tb.pressed.connect(_set_tab.bind(ti))
+		_mode_row.add_child(tb)
+		_tab_btns.append(tb)
 
-	_build_style_page()
-	_build_paint_page()
+	_style_canvas = _StudioStyleCanvas.new(self)
+	_right_col.add_child(_style_canvas)
 
-	# --- Footer Row ---
+	_board = _VoxelPixelBoard.new(self)
+	_paint_page = _StudioPaintPanel.new(self, _board)
+	_right_col.add_child(_paint_page)
+
+	# --- Footer Row (Pixel Name Input + Dice + Feedback + Optional Legacy Buttons + Single Coral CTA) ---
 	_foot_row = HBoxContainer.new()
-	_foot_row.add_theme_constant_override("separation", 8)
+	_foot_row.add_theme_constant_override("separation", 5)
 	_root_col.add_child(_foot_row)
 
-	_name_lbl = UI.make_label("名字", UI.COL_INK, 13)
+	_name_lbl = Label.new()
+	_name_lbl.text = "名字"
+	_name_lbl.add_theme_font_override("font", M.get_body_font())
+	_name_lbl.add_theme_font_size_override("font_size", 12)
+	_name_lbl.add_theme_color_override("font_color", M.COL_INK)
+	_name_lbl.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_foot_row.add_child(_name_lbl)
+
 	name_input = LineEdit.new()
 	name_input.text = "麦麦"
 	name_input.max_length = 12
-	name_input.custom_minimum_size = Vector2(108, 28)
-	name_input.add_theme_font_size_override("font_size", 13)
-	var le_norm := StyleBoxFlat.new()
-	le_norm.bg_color = Color("fffaf0")
-	le_norm.border_color = Color("cbb99f")
-	le_norm.set_border_width_all(1)
-	le_norm.set_corner_radius_all(6)
-	le_norm.content_margin_left = 6
-	le_norm.content_margin_right = 6
-	le_norm.content_margin_top = 2
-	le_norm.content_margin_bottom = 2
-	var le_focus := le_norm.duplicate() as StyleBoxFlat
-	le_focus.border_color = Color("d86b58")
-	le_focus.set_border_width_all(2)
-	name_input.add_theme_stylebox_override("normal", le_norm)
-	name_input.add_theme_stylebox_override("focus", le_focus)
-	name_input.add_theme_stylebox_override("read_only", le_norm)
-	name_input.add_theme_color_override("font_color", Color("422a2d"))
-	name_input.add_theme_color_override("font_selected_color", Color("422a2d"))
-	name_input.add_theme_color_override("selection_color", Color("f3dec0"))
-	name_input.add_theme_color_override("caret_color", Color("d86b58"))
+	name_input.custom_minimum_size = Vector2(92, 26)
+	name_input.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	name_input.add_theme_font_override("font", M.get_body_font())
+	name_input.add_theme_font_size_override("font_size", 12)
+	name_input.add_theme_stylebox_override("normal", M.make_pixel_input_style(false, M.COL_SCREEN, 6, 2))
+	name_input.add_theme_stylebox_override("focus", M.make_pixel_input_style(true, M.COL_SCREEN, 6, 2))
+	name_input.add_theme_stylebox_override("read_only", M.make_pixel_input_style(false, M.COL_SCREEN, 6, 2))
+	name_input.add_theme_color_override("font_color", M.COL_SCREEN_INK)
+	name_input.add_theme_color_override("font_selected_color", M.COL_SCREEN_INK)
+	name_input.add_theme_color_override("selection_color", Color("#F3DEC0"))
+	name_input.add_theme_color_override("caret_color", M.COL_HOT)
 	_foot_row.add_child(name_input)
 
-	message = UI.make_label("", Color("6b564e"), 12)
+	_btn_rand_name = MBtn.new("sparkle", "随机名字", "normal", Vector2(26, 26), true, "")
+	_btn_rand_name.pressed.connect(_cycle_random_name)
+	_foot_row.add_child(_btn_rand_name)
+
+	message = Label.new()
+	message.text = ""
 	message.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	message.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	message.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	message.add_theme_font_override("font", M.get_body_font())
+	message.add_theme_font_size_override("font_size", 12)
+	message.add_theme_color_override("font_color", M.COL_SCREEN_DIM)
 	_foot_row.add_child(message)
 
-	cohab_button = UI.PocketKeyButton.new("heart", "设为同住居民", false, "paper", Vector2(68, 28), false, "同住")
+	cohab_button = MBtn.new("heart", "设为同住居民", "normal", Vector2(62, 26), false, "同住")
 	cohab_button.visible = false
 	cohab_button.pressed.connect(_on_apply_cohab)
 	_foot_row.add_child(cohab_button)
 
-	copy_button = UI.PocketKeyButton.new("save", "另存新角色", false, "paper", Vector2(68, 28), false, "另存")
+	copy_button = MBtn.new("save", "另存新角色", "normal", Vector2(62, 26), false, "另存")
 	copy_button.visible = false
 	copy_button.pressed.connect(_on_apply.bind(true))
 	_foot_row.add_child(copy_button)
 
-	confirm = UI.PocketKeyButton.new("check", "保存应用", false, "coral", Vector2(88, 28), false, "保存应用")
+	confirm = MBtn.new("check", "保存应用", "coral", Vector2(88, 26), false, "保存应用")
 	confirm.pressed.connect(_on_apply.bind(false))
 	_foot_row.add_child(confirm)
 
@@ -562,213 +1403,12 @@ func _build_ui() -> void:
 	_file_dlg.file_selected.connect(func(p: String) -> void: _on_files_dropped(PackedStringArray([p])))
 	add_child(_file_dlg)
 
-
-func _build_style_page() -> void:
-	var scroll := ScrollContainer.new()
-	scroll.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
-	_right_col.add_child(scroll)
-	_style_page = scroll
-
-	_style_box = VBoxContainer.new()
-	_style_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_style_box.add_theme_constant_override("separation", 8)
-	scroll.add_child(_style_box)
-
-	# Ratio selector (1:1.00 .. 1:1.25)
-	_ratio_row = HBoxContainer.new()
-	_ratio_row.add_theme_constant_override("separation", 4)
-	_style_box.add_child(_ratio_row)
-	_ratio_lbl = UI.make_label("头身比", UI.COL_INK, 12)
-	_ratio_row.add_child(_ratio_lbl)
-	for ri in range(P.OPTIONS["ratio"].size()):
-		var rb := _make_btn(String(P.OPTIONS["ratio"][ri]), _select_style.bind(ri, "ratio"), Vector2(54, 26), 12)
-		rb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_ratio_row.add_child(rb)
-		_ratio_btns.append(rb)
-
-	# Skin Tone Row
-	_skin_row = HBoxContainer.new()
-	_skin_row.add_theme_constant_override("separation", 4)
-	_style_box.add_child(_skin_row)
-	_skin_lbl = UI.make_label("肤色", UI.COL_INK, 12)
-	_skin_row.add_child(_skin_lbl)
-	for si in range(P.TONES.size()):
-		var sb := _make_btn("", _pick_skin_tone.bind(si), Vector2(26, 24), 12)
-		_skin_row.add_child(sb)
-		_skin_btns.append(sb)
-
-	# Hair Dye Row
-	_hair_row = HBoxContainer.new()
-	_hair_row.add_theme_constant_override("separation", 4)
-	_style_box.add_child(_hair_row)
-	_hair_lbl = UI.make_label("发色", UI.COL_INK, 12)
-	_hair_row.add_child(_hair_lbl)
-	for hi in range(P.DYES.size()):
-		var hb := _make_btn("", _pick_hair_dye.bind(hi), Vector2(26, 24), 12)
-		_hair_row.add_child(hb)
-		_hair_dye_btns.append(hb)
-
-	# Hair & Wardrobe Slots (2-column compact grid with prev / dropdown / next!)
-	_slot_grid = GridContainer.new()
-	_slot_grid.columns = 2
-	_slot_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_slot_grid.add_theme_constant_override("h_separation", 8)
-	_slot_grid.add_theme_constant_override("v_separation", 6)
-	_style_box.add_child(_slot_grid)
-
-	for i in range(STYLE_SLOTS.size()):
-		var sk: String = STYLE_SLOTS[i]
-		var cell := HBoxContainer.new()
-		cell.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		cell.add_theme_constant_override("separation", 3)
-		_slot_grid.add_child(cell)
-		var lbl := UI.make_label(STYLE_LABELS[i], UI.COL_INK, 12)
-		lbl.custom_minimum_size = Vector2(32, 0)
-		cell.add_child(lbl)
-		_slot_labels.append(lbl)
-		var prev_b := _make_btn("‹", _cycle_slot.bind(sk, -1), Vector2(22, 28), 12)
-		cell.add_child(prev_b)
-		_slot_prev_btns.append(prev_b)
-		var main_b := _make_btn("", _open_slot_menu.bind(sk), Vector2(96, 28), 12)
-		main_b.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		cell.add_child(main_b)
-		var next_b := _make_btn("›", _cycle_slot.bind(sk, 1), Vector2(22, 28), 12)
-		cell.add_child(next_b)
-		_slot_next_btns.append(next_b)
-		_slot_btns[sk] = main_b
-
-
-func _build_paint_page() -> void:
-	var wrap := VBoxContainer.new()
-	wrap.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	wrap.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	wrap.add_theme_constant_override("separation", 6)
-	wrap.visible = false
-	_right_col.add_child(wrap)
-	_paint_page = wrap
-
-	# Layer Tabs Row (8 layers)
-	_lay_row = HBoxContainer.new()
-	_lay_row.add_theme_constant_override("separation", 3)
-	wrap.add_child(_lay_row)
-	for lk: String in Book.LAYERS:
-		var lb := _make_btn(String(P.TITLES[lk]), _select_layer.bind(lk), Vector2(44, 26), 12)
-		lb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_lay_row.add_child(lb)
-		_layer_btns[lk] = lb
-
-	# Sub-region Row (Face expr / Hair part / Body-Garment part + 6 sides + Solo + Clear)
-	_sub_row = HBoxContainer.new()
-	_sub_row.add_theme_constant_override("separation", 4)
-	wrap.add_child(_sub_row)
-
-	_part_btn = _make_btn("头部", _open_part_menu, Vector2(68, 26), 12)
-	_sub_row.add_child(_part_btn)
-	for si in range(6):
-		var sb := _make_btn(SIDE_SHORT[si], _set_side.bind(si), Vector2(28, 26), 12)
-		_sub_row.add_child(sb)
-		_side_btns.append(sb)
-	for hi in range(P.PARTS.size()):
-		var hpb := _make_btn(String(P.PARTS[hi]), _select_hair_part.bind(hi), Vector2(48, 26), 12)
-		_sub_row.add_child(hpb)
-		_hair_part_btns.append(hpb)
-	var expr_names: Array[String] = ["睁眼", "闭眼", "眨眼"]
-	for ei in range(3):
-		var eb := _make_btn(expr_names[ei], _set_face_expr.bind(ei), Vector2(48, 26), 12)
-		_sub_row.add_child(eb)
-		_face_expr_btns.append(eb)
-	_btn_both_faces = _make_btn("同步", _toggle_both_faces, Vector2(48, 26), 12)
-	_sub_row.add_child(_btn_both_faces)
-
-	var spacer := Control.new()
-	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_sub_row.add_child(spacer)
-
-	_btn_solo = _make_btn("单独", _toggle_solo, Vector2(48, 26), 12)
-	_sub_row.add_child(_btn_solo)
-	_btn_clear_ov = _make_btn("清除", _clear_active_region, Vector2(48, 26), 12)
-	_sub_row.add_child(_btn_clear_ov)
-
-	# Board + Tool Sidebar Split
-	_paint_split = HBoxContainer.new()
-	_paint_split.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_paint_split.size_flags_vertical = Control.SIZE_EXPAND_FILL
-	_paint_split.add_theme_constant_override("separation", 8)
-	wrap.add_child(_paint_split)
-
-	_board = _VoxelPixelBoard.new(self)
-	_board.resized.connect(func() -> void: _board.recalc_bounds(_uv))
-	_paint_split.add_child(_board)
-
-	_side_tools = VBoxContainer.new()
-	_side_tools.custom_minimum_size = Vector2(146, 0)
-	_side_tools.add_theme_constant_override("separation", 5)
-	_paint_split.add_child(_side_tools)
-
-	_tool_grid = GridContainer.new()
-	_tool_grid.columns = 2
-	_tool_grid.add_theme_constant_override("h_separation", 4)
-	_tool_grid.add_theme_constant_override("v_separation", 4)
-	_side_tools.add_child(_tool_grid)
-	for ti in range(TOOL_IDS.size()):
-		var tb := _make_btn(TOOL_LABELS[ti], _set_tool.bind(TOOL_IDS[ti]), Vector2(64, 26), 12)
-		tb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_tool_grid.add_child(tb)
-		_tool_btns[TOOL_IDS[ti]] = tb
-
-	_sz_row = HBoxContainer.new()
-	_sz_row.add_theme_constant_override("separation", 3)
-	_side_tools.add_child(_sz_row)
-	for ri in range(3):
-		var szb := _make_btn("%d格" % (ri * 2 + 1), _set_radius.bind(ri), Vector2(42, 24), 12)
-		szb.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		_sz_row.add_child(szb)
-		_size_btns.append(szb)
-
-	_opt_row = HBoxContainer.new()
-	_opt_row.add_theme_constant_override("separation", 4)
-	_side_tools.add_child(_opt_row)
-	_btn_mirror = _make_btn("镜像", _toggle_mirror, Vector2(64, 24), 12)
-	_btn_grid = _make_btn("网格", _toggle_grid, Vector2(64, 24), 12)
-	_btn_mirror.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_btn_grid.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_opt_row.add_child(_btn_mirror)
-	_opt_row.add_child(_btn_grid)
-
-	_picker = ColorPickerButton.new()
-	_picker.custom_minimum_size = Vector2(138, 26)
-	_picker.edit_alpha = false
-	_picker.color = _brush
-	_picker.color_changed.connect(_set_brush)
-	_side_tools.add_child(_picker)
-
-	_chip_grid = GridContainer.new()
-	_chip_grid.columns = 5
-	_chip_grid.add_theme_constant_override("h_separation", 3)
-	_chip_grid.add_theme_constant_override("v_separation", 3)
-	_side_tools.add_child(_chip_grid)
-	for ci in range(20):
-		var cb := _make_btn("", _pick_chip.bind(ci), Vector2(24, 22), 12)
-		_chip_grid.add_child(cb)
-		_chip_btns.append(cb)
-
-	_rec_row = HBoxContainer.new()
-	_rec_row.add_theme_constant_override("separation", 3)
-	_side_tools.add_child(_rec_row)
-	for qi in range(5):
-		var qb := _make_btn("", _pick_recent.bind(qi), Vector2(24, 22), 12)
-		qb.visible = false
-		_rec_row.add_child(qb)
-		_recent_btns.append(qb)
-
-
-func _set_btn_size_font(b: Button, min_sz: Vector2, font_px: int) -> void:
-	if b == null:
-		return
-	b.custom_minimum_size = min_sz
-	b.add_theme_font_size_override("font_size", font_px)
+	# Bespoke Millennium Color Picker Popover (mounts over right half, keeps 3D character visible!)
+	_color_picker = ColorPickerPop.new()
+	_color_picker.live_color_changed.connect(_on_custom_color_live)
+	_color_picker.color_confirmed.connect(_on_custom_color_confirmed)
+	_color_picker.color_canceled.connect(_on_custom_color_canceled)
+	add_child(_color_picker)
 
 
 func adapt_to_viewport(win_sz: Vector2) -> void:
@@ -780,11 +1420,11 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 	_layout_tier = tier
 	_is_compact = (tier < 2)
 
-	var pad_outer := 12.0 if _is_compact else 16.0
+	var pad_outer := 12.0 if _is_compact else 20.0
 	var max_hw: float = maxf(240.0, floorf((win_sz.x - pad_outer) * 0.5))
 	var max_hh: float = maxf(160.0, floorf((win_sz.y - pad_outer) * 0.5))
-	var target_hw := 324.0 if _is_compact else 518.0
-	var target_hh := 201.0 if _is_compact else 348.0
+	var target_hw := 324.0 if _is_compact else 470.0
+	var target_hh := 201.0 if _is_compact else 315.0
 	var half_w: float = minf(target_hw, max_hw)
 	var half_h: float = minf(target_hh, max_hh)
 	offset_left = -half_w
@@ -793,202 +1433,123 @@ func adapt_to_viewport(win_sz: Vector2) -> void:
 	offset_bottom = half_h
 	pivot_offset = Vector2(half_w, half_h)
 
-	var pad_in := 6 if tier == 0 else (8 if tier == 1 else 14)
-	add_theme_stylebox_override("panel", UI.make_shell_style(false, 8 if _is_compact else 14, pad_in, 6 if tier == 0 else (8 if tier == 1 else 12)))
-
-	var f_sm := 10 if tier == 0 else (11 if tier == 1 else 12)
-	var f_md := 11 if tier == 0 else (12 if tier == 1 else 13)
+	var panel_w := half_w * 2.0
+	var pad_in := 6.0 if tier == 0 else (8.0 if tier == 1 else 12.0)
+	var pad_sb := StyleBoxEmpty.new()
+	pad_sb.content_margin_left = pad_in
+	pad_sb.content_margin_right = pad_in
+	pad_sb.content_margin_top = pad_in
+	pad_sb.content_margin_bottom = pad_in
+	add_theme_stylebox_override("panel", pad_sb)
 
 	if _root_col != null:
-		_root_col.add_theme_constant_override("separation", 4 if tier == 0 else (5 if tier == 1 else 8))
+		_root_col.add_theme_constant_override("separation", 6 if tier == 0 else (7 if tier == 1 else 10))
 	if _top_row != null:
 		_top_row.add_theme_constant_override("separation", 3 if tier == 0 else (4 if tier == 1 else 6))
-	if _title_lbl != null:
-		_title_lbl.add_theme_font_size_override("font_size", 12 if tier == 0 else (14 if tier == 1 else 18))
 
-	var hdr_h := 22.0 if tier == 0 else (24.0 if tier == 1 else 28.0)
-	var hdr_w := 50.0 if tier == 0 else (56.0 if tier == 1 else 62.0)
-	for hb in [undo, redo, _btn_import, _btn_export, _btn_reset]:
-		if hb != null:
-			hb.custom_minimum_size = Vector2(hdr_w, hdr_h)
+	var hdr_h := 24.0 if tier == 0 else (26.0 if tier == 1 else 30.0)
+	if _title_spacer != null:
+		_title_spacer.custom_minimum_size = Vector2(88.0 if tier == 0 else 108.0, hdr_h)
+	var full_hdr := (tier == 2)
+	if undo != null:
+		undo.icon_only = not full_hdr
+		undo.set_key_size(Vector2(58.0 if full_hdr else 26.0, hdr_h))
+	if redo != null:
+		redo.icon_only = not full_hdr
+		redo.set_key_size(Vector2(58.0 if full_hdr else 26.0, hdr_h))
+	if _btn_random != null:
+		var show_r_lbl := panel_w >= 580.0
+		_btn_random.icon_only = not show_r_lbl
+		_btn_random.set_key_size(Vector2(54.0 if show_r_lbl else 26.0, hdr_h))
+	if _btn_more != null:
+		_btn_more.icon_only = not full_hdr
+		_btn_more.set_key_size(Vector2(58.0 if full_hdr else 26.0, hdr_h))
 	if _btn_close != null:
-		_btn_close.custom_minimum_size = Vector2(24.0 if tier == 0 else (26.0 if tier == 1 else 30.0), hdr_h)
-	var show_io := win_sz.x >= 470.0
-	if _btn_import != null:
-		_btn_import.visible = show_io
-	if _btn_export != null:
-		_btn_export.visible = show_io
-	if _btn_reset != null:
-		_btn_reset.visible = show_io
+		_btn_close.set_key_size(Vector2(26.0 if tier < 2 else 30.0, hdr_h))
 
 	if _body_row != null:
 		_body_row.add_theme_constant_override("separation", 6 if tier == 0 else (8 if tier == 1 else 12))
+	var left_w := 166.0 if panel_w < 580.0 else (210.0 if panel_w < 740.0 else 306.0)
 	if _left_col != null:
-		_left_col.custom_minimum_size.x = 152.0 if tier == 0 else (188.0 if tier == 1 else 316.0)
+		_left_col.custom_minimum_size.x = left_w
 		_left_col.add_theme_constant_override("separation", 4 if _is_compact else 6)
-	if _stage_bar != null:
-		_stage_bar.add_theme_constant_override("separation", 2 if tier == 0 else (3 if tier == 1 else 4))
-	var st_btn_w := 32.0 if tier == 0 else (40.0 if tier == 1 else 54.0)
-	var st_btn_h := 20.0 if tier == 0 else (22.0 if tier == 1 else 26.0)
-	for sb_b in [_btn_spin, _btn_draw, _btn_render, _btn_zoom]:
-		_set_btn_size_font(sb_b, Vector2(st_btn_w, st_btn_h), f_sm)
-	if _stage_wrap != null:
-		_stage_wrap.custom_minimum_size = Vector2(120.0, 120.0) if _is_compact else Vector2(160.0, 160.0)
+	if _stage_frame != null:
+		_stage_frame.custom_minimum_size = Vector2(120.0, 120.0) if _is_compact else Vector2(160.0, 160.0)
 
-	if _turn_row != null:
-		_turn_row.add_theme_constant_override("separation", 2 if tier == 0 else (3 if tier == 1 else 4))
+	var turn_h := 22.0 if tier == 0 else (24.0 if tier == 1 else 28.0)
 	if _btn_turn_l != null:
-		_btn_turn_l.text = "‹" if tier == 0 else "左转"
-		_set_btn_size_font(_btn_turn_l, Vector2(22.0 if tier == 0 else (34.0 if tier == 1 else 46.0), st_btn_h), f_sm)
+		_btn_turn_l.set_key_size(Vector2(22.0 if tier == 0 else 26.0, turn_h))
 	if _btn_turn != null:
-		_set_btn_size_font(_btn_turn, Vector2(40.0 if tier == 0 else (44.0 if tier == 1 else 56.0), st_btn_h), f_sm)
+		_btn_turn.set_key_size(Vector2(42.0 if tier == 0 else 52.0, turn_h))
 	if _btn_turn_r != null:
-		_btn_turn_r.text = "›" if tier == 0 else "右转"
-		_set_btn_size_font(_btn_turn_r, Vector2(22.0 if tier == 0 else (34.0 if tier == 1 else 46.0), st_btn_h), f_sm)
+		_btn_turn_r.set_key_size(Vector2(22.0 if tier == 0 else 26.0, turn_h))
 	if _btn_pose != null:
-		_set_btn_size_font(_btn_pose, Vector2(40.0 if tier == 0 else (44.0 if tier == 1 else 68.0), st_btn_h), f_sm)
-
-	if _preset_grid != null:
-		_preset_grid.columns = 3 if _is_compact else 6
-		_preset_grid.add_theme_constant_override("h_separation", 3 if _is_compact else 4)
-		_preset_grid.add_theme_constant_override("v_separation", 3 if _is_compact else 4)
-	for pb in _preset_btns:
-		_set_btn_size_font(pb, Vector2(42.0 if tier == 0 else (54.0 if tier == 1 else 42.0), 20.0 if tier == 0 else (22.0 if tier == 1 else 26.0)), f_sm)
+		_btn_pose.set_key_size(Vector2(48.0 if tier == 0 else (56.0 if tier == 1 else 68.0), turn_h))
 
 	if _right_col != null:
-		_right_col.add_theme_constant_override("separation", 4 if _is_compact else 6)
+		_right_col.add_theme_constant_override("separation", 4 if tier == 0 else (5 if tier == 1 else 7))
 	if _mode_row != null:
-		_mode_row.add_theme_constant_override("separation", 4 if _is_compact else 6)
-	_set_btn_size_font(_tab_style, Vector2(72.0 if _is_compact else 96.0, 22.0 if tier == 0 else (24.0 if tier == 1 else 28.0)), f_md)
-	_set_btn_size_font(_tab_paint, Vector2(72.0 if _is_compact else 96.0, 22.0 if tier == 0 else (24.0 if tier == 1 else 28.0)), f_md)
+		_mode_row.add_theme_constant_override("separation", 3 if tier == 0 else (4 if tier == 1 else 6))
+	var tab_h := 22.0 if tier == 0 else (24.0 if tier == 1 else 28.0)
+	for tb in _tab_btns:
+		tb.set_key_size(Vector2(56.0 if tier == 0 else (68.0 if tier == 1 else 84.0), tab_h))
 
-	# Style Page sizing
-	if _style_box != null:
-		_style_box.add_theme_constant_override("separation", 5 if _is_compact else 8)
-	if _ratio_row != null:
-		_ratio_row.add_theme_constant_override("separation", 2 if tier == 0 else (3 if tier == 1 else 4))
-	if _ratio_lbl != null:
-		_ratio_lbl.add_theme_font_size_override("font_size", f_sm)
-	for ri in range(_ratio_btns.size()):
-		var full_r := String(P.OPTIONS["ratio"][ri])
-		_ratio_btns[ri].text = full_r.substr(2) if tier == 0 else full_r
-		_set_btn_size_font(_ratio_btns[ri], Vector2(36.0 if tier == 0 else (44.0 if tier == 1 else 54.0), 20.0 if tier == 0 else (22.0 if tier == 1 else 26.0)), f_sm)
-	var sw_sz := Vector2(18.0, 18.0) if tier == 0 else (Vector2(22.0, 20.0) if tier == 1 else Vector2(26.0, 24.0))
-	if _skin_lbl != null:
-		_skin_lbl.add_theme_font_size_override("font_size", f_sm)
-	if _hair_lbl != null:
-		_hair_lbl.add_theme_font_size_override("font_size", f_sm)
-	for sb in _skin_btns:
-		sb.custom_minimum_size = sw_sz
-	for hb in _hair_dye_btns:
-		hb.custom_minimum_size = sw_sz
-	if _slot_grid != null:
-		_slot_grid.columns = 2
-		_slot_grid.add_theme_constant_override("h_separation", 4 if tier == 0 else (6 if tier == 1 else 8))
-		_slot_grid.add_theme_constant_override("v_separation", 4 if _is_compact else 6)
-	var sl_h := 22.0 if tier == 0 else (24.0 if tier == 1 else 28.0)
-	var sl_arr_w := 16.0 if tier == 0 else (18.0 if tier == 1 else 22.0)
-	var sl_main_w := 68.0 if tier == 0 else (84.0 if tier == 1 else 96.0)
-	for lbl in _slot_labels:
-		lbl.custom_minimum_size.x = 24.0 if tier == 0 else (28.0 if tier == 1 else 32.0)
-		lbl.add_theme_font_size_override("font_size", f_sm)
-	for pb in _slot_prev_btns:
-		_set_btn_size_font(pb, Vector2(sl_arr_w, sl_h), f_sm)
-	for nb in _slot_next_btns:
-		_set_btn_size_font(nb, Vector2(sl_arr_w, sl_h), f_sm)
-	for sk: String in _slot_btns:
-		_set_btn_size_font(_slot_btns[sk] as Button, Vector2(sl_main_w, sl_h), f_sm)
+	var canvas_min := Vector2(200.0, 150.0) if tier == 0 else (Vector2(220.0, 176.0) if tier == 1 else Vector2(300.0, 240.0))
+	if _style_canvas != null:
+		_style_canvas.custom_minimum_size = canvas_min
+	if _paint_page != null:
+		_paint_page.custom_minimum_size = canvas_min
 
-	# Paint Page sizing
-	if _lay_row != null:
-		_lay_row.add_theme_constant_override("separation", 2 if tier == 0 else 3)
-	for lk: String in _layer_btns:
-		_set_btn_size_font(_layer_btns[lk] as Button, Vector2(34.0 if tier == 0 else (38.0 if tier == 1 else 44.0), 20.0 if tier == 0 else (22.0 if tier == 1 else 26.0)), f_sm)
-	if _sub_row != null:
-		_sub_row.add_theme_constant_override("separation", 2 if tier == 0 else (3 if tier == 1 else 4))
-	var sub_h := 20.0 if tier == 0 else (22.0 if tier == 1 else 26.0)
-	_set_btn_size_font(_part_btn, Vector2(44.0 if tier == 0 else (52.0 if tier == 1 else 68.0), sub_h), f_sm)
-	for sb in _side_btns:
-		_set_btn_size_font(sb, Vector2(19.0 if tier == 0 else (22.0 if tier == 1 else 28.0), sub_h), f_sm)
-	for hpb in _hair_part_btns:
-		_set_btn_size_font(hpb, Vector2(34.0 if tier == 0 else (40.0 if tier == 1 else 48.0), sub_h), f_sm)
-	for eb in _face_expr_btns:
-		_set_btn_size_font(eb, Vector2(34.0 if tier == 0 else (40.0 if tier == 1 else 48.0), sub_h), f_sm)
-	_set_btn_size_font(_btn_both_faces, Vector2(34.0 if tier == 0 else (40.0 if tier == 1 else 48.0), sub_h), f_sm)
-	_set_btn_size_font(_btn_solo, Vector2(32.0 if tier == 0 else (38.0 if tier == 1 else 48.0), sub_h), f_sm)
-	_set_btn_size_font(_btn_clear_ov, Vector2(32.0 if tier == 0 else (38.0 if tier == 1 else 48.0), sub_h), f_sm)
-
-	if _paint_split != null:
-		_paint_split.add_theme_constant_override("separation", 5 if tier == 0 else (6 if tier == 1 else 8))
-	if _board != null:
-		_board.custom_minimum_size = Vector2(96.0, 96.0) if _is_compact else Vector2(140.0, 140.0)
-	if _side_tools != null:
-		_side_tools.custom_minimum_size.x = 110.0 if tier == 0 else (124.0 if tier == 1 else 146.0)
-		_side_tools.add_theme_constant_override("separation", 2 if tier == 0 else (4 if tier == 1 else 5))
-	var t_bw := 48.0 if tier == 0 else (54.0 if tier == 1 else 64.0)
-	var t_bh := 19.0 if tier == 0 else (21.0 if tier == 1 else 26.0)
-	for tk: String in _tool_btns:
-		_set_btn_size_font(_tool_btns[tk] as Button, Vector2(t_bw, t_bh), f_sm)
-	for szb in _size_btns:
-		_set_btn_size_font(szb, Vector2(31.0 if tier == 0 else (36.0 if tier == 1 else 42.0), 19.0 if tier == 0 else (20.0 if tier == 1 else 24.0)), f_sm)
-	_set_btn_size_font(_btn_mirror, Vector2(t_bw, t_bh), f_sm)
-	_set_btn_size_font(_btn_grid, Vector2(t_bw, t_bh), f_sm)
-	if _picker != null:
-		_picker.custom_minimum_size = Vector2(102.0 if tier == 0 else (116.0 if tier == 1 else 138.0), 18.0 if tier == 0 else (22.0 if tier == 1 else 26.0))
-	if _chip_grid != null:
-		_chip_grid.add_theme_constant_override("h_separation", 2 if tier == 0 else 3)
-		_chip_grid.add_theme_constant_override("v_separation", 2 if tier == 0 else 3)
-	var ch_sz := Vector2(18.0, 14.0) if tier == 0 else (Vector2(20.0, 18.0) if tier == 1 else Vector2(24.0, 22.0))
-	for cb in _chip_btns:
-		cb.custom_minimum_size = ch_sz
-	for qb in _recent_btns:
-		qb.custom_minimum_size = ch_sz
-
-	# Footer sizing
+	var foot_h := 25.0 if tier == 0 else (26.0 if tier == 1 else 30.0)
 	if _foot_row != null:
-		_foot_row.add_theme_constant_override("separation", 5 if _is_compact else 8)
-	if _name_lbl != null:
-		_name_lbl.add_theme_font_size_override("font_size", f_md)
+		_foot_row.add_theme_constant_override("separation", 4 if tier == 0 else (5 if tier == 1 else 8))
 	if name_input != null:
-		name_input.custom_minimum_size = Vector2(78.0 if tier == 0 else (96.0 if tier == 1 else 108.0), 24.0 if _is_compact else 28.0)
-		name_input.add_theme_font_size_override("font_size", f_md)
+		name_input.custom_minimum_size = Vector2(74.0 if tier == 0 else (92.0 if tier == 1 else 120.0), foot_h)
+	if _btn_rand_name != null:
+		_btn_rand_name.set_key_size(Vector2(24.0 if tier == 0 else 26.0, foot_h))
 	if confirm != null:
-		confirm.custom_minimum_size = Vector2(80.0 if tier == 0 else (86.0 if tier == 1 else 92.0), 24.0 if _is_compact else 30.0)
+		confirm.set_key_size(Vector2(82.0 if tier == 0 else (88.0 if tier == 1 else 104.0), foot_h))
 	if copy_button != null:
-		copy_button.custom_minimum_size = Vector2(62.0 if _is_compact else 74.0, 24.0 if _is_compact else 30.0)
+		copy_button.set_key_size(Vector2(58.0 if _is_compact else 74.0, foot_h))
 	if cohab_button != null:
-		cohab_button.custom_minimum_size = Vector2(62.0 if _is_compact else 74.0, 24.0 if _is_compact else 30.0)
+		cohab_button.set_key_size(Vector2(58.0 if _is_compact else 74.0, foot_h))
 
 	_sync_all_ui()
 	if _board != null:
 		_board.recalc_bounds(_uv)
 	_update_camera()
+	queue_redraw()
 
 
+# =============================================================================
+# Public API & Backend Ownership Contracts (100% Preserved)
+# =============================================================================
 func set_wardrobe_access(starter_only: bool, unlocked_ids: Dictionary = {}) -> void:
 	_starter_only = starter_only
 	_unlocked_ids = unlocked_ids.duplicate(true)
+	_choices.clear()
 
 
 func show_wardrobe() -> void:
-	_set_right_mode(0)
+	_set_tab(2)
 
 
 func dismiss_picker() -> bool:
 	var closed_any := false
+	if _color_picker != null and _color_picker.is_open:
+		_color_picker.close_cancel()
+		closed_any = true
 	if _selector != null and _selector.visible:
 		_selector.hide()
 		closed_any = true
 	if _file_dlg != null and _file_dlg.visible:
 		_file_dlg.hide()
 		closed_any = true
-	if _picker != null and _picker.get_popup() != null and _picker.get_popup().visible:
-		_picker.get_popup().hide()
-		closed_any = true
 	return closed_any
 
 
 func begin(reg: ValleyCharacterRegistry, cid: String, scene_path: String = "") -> void:
+	_source_tag = ""
 	maker = reg.character_maker() if reg != null else Maker.new()
 	source_id = cid
 	source_scene = scene_path
@@ -1009,10 +1570,15 @@ func begin(reg: ValleyCharacterRegistry, cid: String, scene_path: String = "") -
 	original = recipe.duplicate(true)
 	_load_book_from_recipe(recipe, cid if is_custom else "clover")
 	name_input.text = original_name
+	if message != null:
+		message.text = ""
+	if confirm != null:
+		confirm.display_label = "保存应用"
 	copy_button.visible = editing
 	cohab_button.visible = true
-	_set_right_mode(0)
+	_set_tab(0)
 	show()
+	queue_redraw()
 
 
 func begin_isle_player(
@@ -1020,8 +1586,10 @@ func begin_isle_player(
 	initial_recipe: Dictionary,
 	p_display_name: String,
 	p_starter_only: bool = true,
-	p_unlocked_ids: Dictionary = {}
+	p_unlocked_ids: Dictionary = {},
+	source_tag: String = ""
 ) -> void:
+	_source_tag = source_tag
 	maker = p_maker if p_maker != null else Maker.new()
 	source_id = "isle_player_live"
 	source_scene = ""
@@ -1035,29 +1603,45 @@ func begin_isle_player(
 		clean_name = "麦麦"
 	original_name = clean_name
 	name_input.text = clean_name
+	if message != null:
+		message.text = ""
 	recipe = clean_r.duplicate(true)
 	original = clean_r.duplicate(true)
+	if _starter_only:
+		if _unlocked_ids.is_empty():
+			_unlocked_ids = Closet.starter_access()
+		_choices = Closet.studio_choices(_unlocked_ids, original)
 	_load_book_from_recipe(recipe, "clover")
+	if confirm != null:
+		confirm.display_label = "确认形象" if _source_tag == "onboarding" else "保存应用"
 	copy_button.visible = false
 	cohab_button.visible = false
-	_set_right_mode(0)
+	_set_tab(0)
 	show()
+	queue_redraw()
 
 
 func _load_book_from_recipe(r: Dictionary, cid: String = "") -> void:
 	_end_input()
 	book = Bridge.book_from_recipe(r, cid)
+	if _starter_only:
+		_keep_owned_layers(Book.new().snapshot())
+	_sync_recipe_from_book()
 	actor.apply_book(book)
 	actor.set_expression(2)
 	actor.mode = 0
 	_solo = false
+	_zoom = false
+	_focus_zone = "full"
 	_layer = "face"
 	_part = "睁眼"
 	_side = 0
+	_hair_page = 0
+	_wardrobe_page = 0
 	_pitch_deg = StageCtrl.PITCH
 	_orient(DEFAULT_YAW_DEG)
+	_focus_camera_zone("full", DEFAULT_YAW_DEG, false)
 	actor.painting_mode = (_right_mode == 1)
-	_sync_recipe_from_book()
 	_update_grid()
 	_sync_all_ui()
 	_update_camera()
@@ -1065,51 +1649,237 @@ func _load_book_from_recipe(r: Dictionary, cid: String = "") -> void:
 
 func _sync_recipe_from_book() -> void:
 	recipe = Bridge.recipe_from_book(book, recipe)
+	if not _starter_only:
+		return
+	Closet.sync_studio_outfit(recipe, book, original, _choices, _unlocked_ids)
+
+
+func _style_available(key: String, idx: int) -> bool:
+	if not _choices.has(key) or _choices[key].has(idx):
+		return true
+	if key != "bottom":
+		return false
+	var gid: String = _choices.top.get(book.settings.top, "")
+	return idx == Bridge.OUTFIT_SIGNATURE_EXTRAS.get(gid, {}).get("bottom", -1)
+
+
+func _available_indices_for_slot(key: String) -> Array[int]:
+	var out: Array[int] = []
+	var opts: Array = P.OPTIONS.get(key, []) as Array
+	for i in range(opts.size()):
+		if _style_available(key, i):
+			out.append(i)
+	return out
+
+
+func _keep_owned_layers(previous: Dictionary) -> void:
+	if not _starter_only:
+		return
+	for layer: String in _choices:
+		if _style_available(layer, book.settings[layer]):
+			continue
+		var old: int = previous.settings[layer]
+		if not _style_available(layer, old):
+			book.settings[layer] = P.Wardrobe.EMPTY[layer]
+			continue
+		book.settings[layer] = old
+		if previous.dyes.has(layer):
+			book.dyes[layer] = previous.dyes[layer]
+		if previous.overlays.has(layer):
+			book.overlays[layer] = previous.overlays[layer]
+	book.rebuild()
+
+
+# =============================================================================
+# Tab & Sub-Tab Navigation with Contextual Auto-Framing
+# =============================================================================
+func _set_tab(ti: int) -> void:
+	if _color_picker != null and _color_picker.is_open:
+		_color_picker.close_confirm()
+	var prev := _tab_idx
+	_tab_idx = clampi(ti, 0, TOP_TABS.size() - 1)
+	if _tab_idx < 3:
+		_last_style_tab = _tab_idx
+	_right_mode = 1 if _tab_idx == 3 else 0
+	if actor != null:
+		actor.painting_mode = (_right_mode == 1)
+	if _style_canvas != null:
+		_style_canvas.visible = (_right_mode == 0)
+	if _paint_page != null:
+		_paint_page.visible = (_right_mode == 1)
+	if prev != _tab_idx:
+		_tab_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+		ValleyPocketUiTheme.play_sfx("tab", self)
+		_auto_frame_for_current_tab()
+	if _right_mode == 1 and _board != null:
+		_board.recalc_bounds(_uv)
+	_sync_all_ui()
 
 
 func _set_right_mode(m: int) -> void:
-	_right_mode = clampi(m, 0, 1)
-	if actor != null:
-		actor.painting_mode = (_right_mode == 1)
-	if _style_page != null:
-		_style_page.visible = (_right_mode == 0)
-	if _paint_page != null:
-		_paint_page.visible = (_right_mode == 1)
-	if _tab_style != null:
-		_style_btn(_tab_style, "active" if _right_mode == 0 else "off")
-	if _tab_paint != null:
-		_style_btn(_tab_paint, "active" if _right_mode == 1 else "off")
-	if _right_mode == 1 and _board != null:
-		_board.recalc_bounds(_uv)
+	if clampi(m, 0, 1) == 1:
+		_set_tab(3)
+	else:
+		_set_tab(_last_style_tab if _last_style_tab < 3 else 0)
 
 
+func _auto_frame_for_current_tab() -> void:
+	if _tab_idx == 0:
+		_focus_camera_zone("full", DEFAULT_YAW_DEG, true)
+	elif _tab_idx == 1:
+		_auto_frame_hair_slot(_hair_slot)
+	elif _tab_idx == 2:
+		_auto_frame_wardrobe_slot(_wardrobe_slot)
+	elif _tab_idx == 3:
+		_change_region(true)
+
+
+func _auto_frame_hair_slot(sl: String) -> void:
+	match sl:
+		"bangs": _focus_camera_zone("head", 28.0, true)
+		"sides": _focus_camera_zone("head", 46.0, true)
+		"rear": _focus_camera_zone("head", 138.0, true)
+		"locks":
+			var cur_l := int(book.settings.get("locks", 0))
+			_focus_camera_zone("hat", 142.0 if cur_l in Thumbs.REAR_LOCKS_INDICES else 32.0, true)
+
+
+func _auto_frame_wardrobe_slot(sl: String) -> void:
+	match sl:
+		"top": _focus_camera_zone("torso", 16.0, true)
+		"bottom": _focus_camera_zone("bottom", -16.0, true)
+		"shoes": _focus_camera_zone("shoes", 24.0, true)
+		"hat": _focus_camera_zone("hat", 20.0, true)
+		"back": _focus_camera_zone("back", 146.0, true)
+		"pin": _focus_camera_zone("pin", -18.0, true)
+		_: _focus_camera_zone("full", DEFAULT_YAW_DEG, true)
+
+
+func _select_hair_subtab(sl: String) -> void:
+	if _hair_slot == sl:
+		return
+	_hair_slot = sl
+	_hair_page = _page_for_current_selection(sl)
+	_tab_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	_auto_frame_hair_slot(sl)
+	_sync_all_ui()
+
+
+func _select_wardrobe_subtab(sl: String) -> void:
+	if _wardrobe_slot == sl:
+		return
+	_wardrobe_slot = sl
+	_wardrobe_page = _page_for_current_selection(sl)
+	_tab_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	_auto_frame_wardrobe_slot(sl)
+	_sync_all_ui()
+
+
+func _page_for_current_selection(sl: String) -> int:
+	var avail := _available_indices_for_slot(sl)
+	var cur := int(book.settings.get(sl, 0))
+	var pos := avail.find(cur)
+	return maxi(0, pos / 8) if pos >= 0 else 0
+
+
+func _step_grid_page(is_hair: bool, delta_p: int) -> void:
+	var sl := _hair_slot if is_hair else _wardrobe_slot
+	var avail := _available_indices_for_slot(sl)
+	var total := maxi(1, int(ceil(float(avail.size()) / 8.0)))
+	if is_hair:
+		_hair_page = clampi(_hair_page + delta_p, 0, total - 1)
+	else:
+		_wardrobe_page = clampi(_wardrobe_page + delta_p, 0, total - 1)
+	if _style_canvas != null:
+		_style_canvas.queue_redraw()
+
+
+# =============================================================================
+# Frame Tick, 3D Stage Camera & Turntable Controls
+# =============================================================================
 func _process(delta: float) -> void:
 	if not visible:
 		return
 	if not _painting_model and actor != null:
 		actor.pose(delta)
+	var dirty_style := false
+	if _tab_anim_t < IsleMotionScript.TAB_SWITCH_DUR_S:
+		_tab_anim_t += delta
+		dirty_style = true
+	if _right_mode == 0 and DisplayServer.get_name() != "headless":
+		var prev_p := _focus_phase
+		_focus_phase = fmod(_focus_phase + delta, 16.0)
+		if int(floorf(prev_p * 6.0)) != int(floorf(_focus_phase * 6.0)):
+			dirty_style = true
+	if dirty_style and _style_canvas != null:
+		_style_canvas.queue_redraw()
+
+
+func _zone_target_framing(zone: String) -> Vector2:
+	## Returns Vector2(target_y_unscaled, detail_ortho_height) calibrated for both Pixel 2x zoom and Fine 3D framing.
+	var dh: float = float(actor.metrics.get("body_h", 8.0)) - 8.0 if actor != null else 0.0
+	match zone:
+		"face":
+			return Vector2(1.50 + dh * Patch.UNIT_M, 1.82)
+		"head":
+			return Vector2(1.56 + dh * Patch.UNIT_M, 2.02)
+		"hat":
+			return Vector2(1.80 + dh * Patch.UNIT_M, 2.12)
+		"pin":
+			return Vector2(1.54 + dh * Patch.UNIT_M, 1.88)
+		"torso":
+			return Vector2(0.92 + dh * 0.56 * Patch.UNIT_M, 2.10 + dh * 0.10)
+		"back":
+			return Vector2(1.00 + dh * 0.56 * Patch.UNIT_M, 2.25 + dh * 0.10)
+		"bottom":
+			return Vector2(0.56 + dh * 0.34 * Patch.UNIT_M, 1.98 + dh * 0.08)
+		"shoes":
+			return Vector2(0.22 + dh * 0.14 * Patch.UNIT_M, 1.68 + dh * 0.06)
+		_:
+			return Vector2(1.42 + dh * 0.52 * Patch.UNIT_M, 3.45 + dh * 0.14)
+
+
+func _set_cam_focus_y(v: float) -> void:
+	_cam_focus_y = v
+	_update_camera()
+
+
+func _set_cam_detail_dist(v: float) -> void:
+	_cam_detail_dist = v
+	_update_camera()
+
+
+func _focus_camera_zone(zone: String, target_yaw_deg: float, animate: bool) -> void:
+	_focus_zone = zone
+	_zoom = (zone != "full")
+	var tgt := _zone_target_framing(zone)
+	if _focus_tween != null:
+		_focus_tween.kill()
+	if animate and is_inside_tree() and DisplayServer.get_name() != "headless":
+		_focus_tween = create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+		_focus_tween.tween_method(_set_cam_focus_y, _cam_focus_y, tgt.x, 0.24)
+		_focus_tween.tween_method(_set_cam_detail_dist, _cam_detail_dist, tgt.y, 0.24)
+	else:
+		_cam_focus_y = tgt.x
+		_cam_detail_dist = tgt.y
+	_rotate_to(target_yaw_deg, animate)
+	_update_camera()
 
 
 func _update_camera() -> void:
 	if stage_ctrl == null or actor == null:
 		return
 	actor.set_pixel_perfect_mode(not stage_ctrl.detail, _pitch_deg)
-	var dh: float = float(actor.metrics.get("body_h", 8.0)) - 8.0
 	var ys: float = actor.scale.y
-	var center := Vector3(0.0, (1.42 + dh * 0.52 * Patch.UNIT_M) * ys, 0.0)
-	var dist := 3.45 + dh * 0.14
-	if _zoom and stage_ctrl.detail:
-		if _layer in ["face", "hair", "hat"] or (_layer == "skin" and _part == "头部"):
-			center.y = 1.54 + dh * Patch.UNIT_M
-			dist = 1.92
-		else:
-			center.y = (0.64 if _layer != "shoes" else 0.30) + dh * 0.35 * Patch.UNIT_M
-			dist = 1.68 + dh * 0.12
-	stage_ctrl.frame(_pitch_deg, _zoom, center, dist)
-	if _btn_render != null:
-		_btn_render.text = "精细" if stage_ctrl.detail else "像素"
-	if _btn_zoom != null:
-		_btn_zoom.text = "还原" if _zoom else "放大"
+	# When focus tween is idle, stay synced with current body_h ratio changes
+	if _focus_tween == null or not _focus_tween.is_running():
+		var tgt := _zone_target_framing(_focus_zone if _zoom else "full")
+		_cam_focus_y = tgt.x
+		_cam_detail_dist = tgt.y
+	var center := Vector3(0.0, _cam_focus_y * ys, 0.0)
+	stage_ctrl.frame(_pitch_deg, _zoom, center, _cam_detail_dist)
+	if _stage_overlay != null:
+		_stage_overlay.queue_redraw()
 
 
 func _set_model_draw(en: bool) -> void:
@@ -1125,8 +1895,39 @@ func _toggle_render_mode() -> void:
 
 
 func _toggle_zoom() -> void:
-	_zoom = not _zoom
-	_update_camera()
+	if _zoom:
+		_focus_camera_zone("full", _yaw, true)
+	else:
+		var z := "head"
+		if _tab_idx == 2:
+			match _wardrobe_slot:
+				"top": z = "torso"
+				"bottom": z = "bottom"
+				"shoes": z = "shoes"
+				"hat": z = "hat"
+				"back": z = "back"
+				"pin": z = "pin"
+		elif _tab_idx == 3:
+			z = _zone_for_paint_layer(_layer, _part)
+		elif _tab_idx == 0:
+			z = "face"
+		_focus_camera_zone(z, _yaw, true)
+
+
+func _zone_for_paint_layer(lay: String, part_name: String) -> String:
+	match lay:
+		"face": return "face"
+		"hair": return "head"
+		"hat": return "hat"
+		"top": return "torso"
+		"bottom": return "bottom"
+		"shoes": return "shoes"
+		"back": return "back"
+		"skin":
+			if part_name == "头部": return "head"
+			if part_name in ["右腿", "左腿"]: return "bottom"
+			return "torso"
+		_: return "full"
 
 
 func _nearest_yaw_step(deg: float) -> int:
@@ -1144,13 +1945,14 @@ func _orient(deg: float) -> void:
 	_yaw = deg
 	actor.rotation_degrees.y = _yaw
 	if _btn_turn != null:
-		_btn_turn.text = HEADINGS[_nearest_yaw_step(_yaw)]
+		_btn_turn.display_label = HEADINGS[_nearest_yaw_step(_yaw)]
+		_btn_turn.queue_redraw()
 
 
 func _rotate_to(deg: float, animate: bool) -> void:
 	if _turn_tween != null:
 		_turn_tween.kill()
-	if animate and is_inside_tree():
+	if animate and is_inside_tree() and DisplayServer.get_name() != "headless":
 		_turn_tween = create_tween()
 		_turn_tween.tween_method(_orient, _yaw, _yaw + wrapf(deg - _yaw, -180.0, 180.0), 0.18).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
 	else:
@@ -1163,67 +1965,73 @@ func _rotate_step(dir_s: int) -> void:
 
 func _front_view() -> void:
 	_pitch_deg = StageCtrl.PITCH
-	_zoom = false
-	_rotate_to(DEFAULT_YAW_DEG, true)
-	_update_camera()
+	_focus_camera_zone("full", DEFAULT_YAW_DEG, true)
 
 
 func _cycle_pose() -> void:
 	actor.mode = (actor.mode + 1) % POSES.size()
 	if _btn_pose != null:
-		_btn_pose.text = POSES[actor.mode]
+		_btn_pose.display_label = POSES[actor.mode]
+		_btn_pose.queue_redraw()
 
 
+# =============================================================================
+# Styling Actions (Presets, Randomize, Skin, Eyes, Blush, Hair, Wardrobe)
+# =============================================================================
 func _apply_preset(idx: int) -> void:
 	_end_input()
+	if idx < 0 or idx >= P.PRESETS.size():
+		return
+	var previous := book.snapshot()
 	book.apply_preset(idx)
+	var desired: Dictionary = book.settings.duplicate()
+	_keep_owned_layers(previous)
+	var kept_locked := false
+	if _starter_only:
+		for layer: String in _choices:
+			if int(book.settings.get(layer, -1)) != int(desired.get(layer, -1)):
+				kept_locked = true
+				break
+	_sync_recipe_from_book()
 	actor.refresh()
 	_solo = false
 	_ensure_visible_selection()
-	_sync_recipe_from_book()
 	_update_grid()
 	_sync_all_ui()
-	_update_camera()
+	_focus_camera_zone("full", DEFAULT_YAW_DEG, true)
 	if message != null:
-		message.text = String(P.PRESETS[idx]["name"])
+		var pname := String(P.PRESETS[idx]["name"])
+		if kept_locked:
+			message.text = "已套用「%s」，未拥有的衣物保留原穿搭" % pname
+		else:
+			message.text = "已套用「%s」" % pname
 
 
 func _select_style(idx: int, key: String) -> void:
+	if not _style_available(key, idx):
+		return
 	_end_input()
+	var cleared_bottom := false
 	if int(book.settings.get(key, -1)) != idx:
 		book.style(key, idx)
-		actor.refresh(key)
+		if key == "top" and _starter_only and not _style_available("bottom", book.settings.bottom):
+			book.settings.bottom = P.Wardrobe.EMPTY.bottom
+			book.overlays.bottom = P.blank("bottom")
+			book.rebuild("bottom")
+			cleared_bottom = true
 	_sync_recipe_from_book()
+	if cleared_bottom:
+		actor.refresh("bottom")
+	actor.refresh(key)
 	_ensure_visible_selection()
 	_update_grid()
 	_sync_all_ui()
-	_update_camera()
-
-
-func _cycle_slot(key: String, delta_i: int) -> void:
-	var opts: Array = P.OPTIONS[key]
-	var cur := int(book.settings.get(key, 0))
-	_select_style(posmod(cur + delta_i, opts.size()), key)
-
-
-func _open_popup_menu(anchor: Control, items: Array, cur_idx: int, cb: Callable) -> void:
-	_end_input()
-	_selector.clear()
-	_menu_cb = cb
-	for i in range(items.size()):
-		var prefix := "✓ " if i == cur_idx else "   "
-		_selector.add_item(prefix + String(items[i]), i)
-	_selector.reset_size()
-	var gpos := anchor.global_position + Vector2(0.0, anchor.size.y + 2.0)
-	_selector.position = Vector2i(gpos)
-	_selector.popup()
-
-
-func _open_slot_menu(key: String) -> void:
-	var anchor: Control = _slot_btns.get(key) as Control
-	if anchor == null:
-		return
-	_open_popup_menu(anchor, P.OPTIONS[key] as Array, int(book.settings.get(key, 0)), _select_style.bind(key))
+	if key == "ratio":
+		_focus_camera_zone("full", DEFAULT_YAW_DEG, true)
+	elif key == "locks":
+		_focus_camera_zone("hat", 142.0 if idx in Thumbs.REAR_LOCKS_INDICES else 32.0, true)
+	else:
+		_update_camera()
 
 
 func _pick_skin_tone(idx: int) -> void:
@@ -1232,6 +2040,8 @@ func _pick_skin_tone(idx: int) -> void:
 	actor.repaint("skin", _part)
 	_sync_recipe_from_book()
 	_sync_all_ui()
+	if _tab_idx == 0:
+		_focus_camera_zone("full", DEFAULT_YAW_DEG, true)
 
 
 func _pick_hair_dye(idx: int) -> void:
@@ -1242,6 +2052,210 @@ func _pick_hair_dye(idx: int) -> void:
 	_sync_all_ui()
 
 
+func _pick_eye_preset(idx: int) -> void:
+	_end_input()
+	if Thumbs.apply_eye_preset_to_book(book, idx):
+		actor.repaint("face", _part)
+		_sync_recipe_from_book()
+		_sync_all_ui()
+		if _tab_idx == 0:
+			_focus_camera_zone("face", 10.0, true)
+		if message != null:
+			message.text = "瞳色 · %s" % String(Thumbs.EYE_PRESETS[idx]["name"])
+
+
+func _pick_blush_preset(idx: int) -> void:
+	_end_input()
+	if Thumbs.apply_blush_preset_to_book(book, idx):
+		actor.repaint("face", _part)
+		_sync_recipe_from_book()
+		_sync_all_ui()
+		if _tab_idx == 0:
+			_focus_camera_zone("face", -10.0, true)
+
+
+func _open_custom_color(target: String) -> void:
+	if _color_picker == null:
+		return
+	_end_input()
+	_cp_target = target
+	_cp_dirty = false
+	_cp_start_snap = {} if target == "brush" else book.snapshot()
+	var title_s := "自定义颜色"
+	var start_c := _brush
+	match target:
+		"skin":
+			title_s = "自定义肤色"
+			start_c = book.tone
+			_focus_camera_zone("head", 16.0, true)
+		"hair":
+			title_s = "自定义发色"
+			start_c = book.dye
+		"eye":
+			title_s = "自定义瞳色"
+			start_c = Thumbs.get_current_eye_color(book)
+			_focus_camera_zone("face", 10.0, true)
+		"blush":
+			title_s = "自定义腮红"
+			start_c = Thumbs.get_current_blush_color(book)
+			_focus_camera_zone("face", -10.0, true)
+		"brush":
+			title_s = "自定义画笔色"
+			start_c = _brush
+	_color_picker.open_picker(target, title_s, start_c, _right_col)
+
+
+func _apply_custom_target_live(c: Color) -> void:
+	var safe := P.Atlas.sanitize_non_black(Color8(c.r8, c.g8, c.b8))
+	match _cp_target:
+		"brush":
+			_set_brush(safe)
+		"skin":
+			if not _cp_start_snap.is_empty():
+				var orig_skin: Image = _cp_start_snap["skin"] as Image
+				var orig_tone: Color = _cp_start_snap["tone"]
+				var work_skin: Image = orig_skin.duplicate()
+				var orig_u32 := orig_tone.to_rgba32()
+				for y in work_skin.get_height():
+					for x in work_skin.get_width():
+						if work_skin.get_pixel(x, y).to_rgba32() == orig_u32:
+							work_skin.set_pixel(x, y, safe)
+				book.images["skin"] = work_skin
+				book.tone = safe
+				actor.repaint("skin", _part)
+		"hair":
+			book.dye = safe
+			book.rebuild("hair")
+			actor.repaint("hair", _part)
+		"eye":
+			if not _cp_start_snap.is_empty():
+				book.images["face"] = (_cp_start_snap["face"] as Image).duplicate()
+			Thumbs.apply_custom_eye_color(book, safe, false)
+			actor.repaint("face", _part)
+		"blush":
+			if not _cp_start_snap.is_empty():
+				book.images["face"] = (_cp_start_snap["face"] as Image).duplicate()
+			Thumbs.apply_custom_blush_color(book, safe, false, false)
+			actor.repaint("face", _part)
+
+
+func _on_custom_color_live(c: Color) -> void:
+	_cp_dirty = true
+	_apply_custom_target_live(c)
+	# Keep hair card grid from re-baking 8 3D thumbnails mid-drag; other tabs update instantaneously!
+	if _cp_target != "hair" and _style_canvas != null and _style_canvas.visible:
+		_style_canvas.queue_redraw()
+
+
+func _on_custom_color_confirmed(c: Color) -> void:
+	var target := _cp_target
+	var had_change := _cp_dirty
+	var snap := _cp_start_snap
+	_cp_target = ""
+	_cp_start_snap = {}
+	_cp_dirty = false
+	var safe := P.Atlas.sanitize_non_black(Color8(c.r8, c.g8, c.b8))
+	if target == "brush":
+		_set_brush(safe)
+		_recent.erase(_brush)
+		_recent.push_front(_brush)
+		if _recent.size() > 5:
+			_recent.pop_back()
+		_sync_all_ui()
+		return
+	if had_change and not snap.is_empty():
+		_cp_target = target
+		_cp_start_snap = snap
+		_apply_custom_target_live(safe)
+		_cp_target = ""
+		_cp_start_snap = {}
+		book.past.append(snap)
+		if book.past.size() > Book.MAX_HISTORY:
+			book.past.pop_front()
+		book.future.clear()
+		_sync_recipe_from_book()
+		_sync_all_ui()
+		if message != null:
+			var label_map := {"skin": "肤色", "hair": "发色", "eye": "瞳色", "blush": "腮红"}
+			message.text = "已应用自定义%s #%s" % [String(label_map.get(target, "颜色")), safe.to_html(false).to_upper()]
+
+
+func _on_custom_color_canceled(orig: Color) -> void:
+	var target := _cp_target
+	var snap := _cp_start_snap
+	_cp_target = ""
+	_cp_start_snap = {}
+	_cp_dirty = false
+	if target == "brush":
+		_set_brush(orig)
+		return
+	if not snap.is_empty():
+		book.restore(snap)
+		actor.refresh()
+		actor.repaint("face", _part)
+		_sync_recipe_from_book()
+		_sync_all_ui()
+
+
+func _randomize_look() -> void:
+	_end_input()
+	var rng := RandomNumberGenerator.new()
+	rng.randomize()
+	book.begin()
+	# Pick harmonious non-empty hair combo + dye + ratio
+	for h_slot: String in ["bangs", "sides", "rear"]:
+		var opts_h: Array = P.OPTIONS[h_slot] as Array
+		if opts_h.size() > 1:
+			book.settings[h_slot] = rng.randi_range(0, opts_h.size() - 2)
+	var locks_n := (P.OPTIONS["locks"] as Array).size()
+	book.settings["locks"] = 0 if rng.randf() < 0.45 else rng.randi_range(1, maxi(1, locks_n - 1))
+	book.dye = Color(String(P.DYES[rng.randi_range(0, P.DYES.size() - 1)]))
+	book.settings["ratio"] = rng.randi_range(0, P.RATIOS.size() - 1)
+	# Randomize owned wardrobe pieces cleanly
+	for w_slot: String in ["top", "bottom", "shoes", "hat", "back"]:
+		var avail := _available_indices_for_slot(w_slot)
+		if avail.is_empty():
+			continue
+		if w_slot in ["hat", "back"] and rng.randf() < 0.50:
+			book.settings[w_slot] = 0
+		else:
+			var non_empty: Array[int] = []
+			for idx_a in avail:
+				if not Thumbs.is_empty_style(w_slot, idx_a):
+					non_empty.append(idx_a)
+			var pool := non_empty if (w_slot in ["top", "shoes"] and not non_empty.is_empty()) else avail
+			book.settings[w_slot] = pool[rng.randi_range(0, pool.size() - 1)]
+	book.rebuild()
+	book.edited = true
+	book.commit()
+	# Also randomize eye color cleanly inside the same user action
+	Thumbs.apply_eye_preset_to_book(book, rng.randi_range(0, Thumbs.EYE_PRESETS.size() - 1))
+	_sync_recipe_from_book()
+	actor.refresh()
+	actor.repaint("face", _part)
+	_solo = false
+	_ensure_visible_selection()
+	_update_grid()
+	_sync_all_ui()
+	_update_camera()
+	ValleyPocketUiTheme.play_sfx("confirm", self)
+	if message != null:
+		message.text = "换了一套新灵感！"
+
+
+func _cycle_random_name() -> void:
+	if name_input == null or SUGGESTIONS.is_empty():
+		return
+	_name_sug_idx = (_name_sug_idx + 1) % SUGGESTIONS.size()
+	if SUGGESTIONS[_name_sug_idx] == name_input.text.strip_edges():
+		_name_sug_idx = (_name_sug_idx + 1) % SUGGESTIONS.size()
+	name_input.text = SUGGESTIONS[_name_sug_idx]
+	ValleyPocketUiTheme.play_sfx("press", self)
+
+
+# =============================================================================
+# Paint Atelier Actions (Preserved 100%)
+# =============================================================================
 func _visible_parts() -> Array:
 	if _layer in ["skin", "face"]:
 		return (P.MAP[_layer] as Dictionary).keys()
@@ -1277,10 +2291,15 @@ func _ensure_visible_selection() -> void:
 func _select_layer(k: String) -> void:
 	_end_input()
 	if k in P.Wardrobe.EMPTY and int(book.settings[k]) == int(P.Wardrobe.EMPTY[k]):
-		_open_slot_menu(k)
+		_set_tab(2)
+		_select_wardrobe_subtab(k)
+		if message != null:
+			message.text = "请先在穿搭中选好款式再手绘"
 		return
 	if k == "hair" and (book.images["hair"] as Image).is_invisible():
-		_open_slot_menu("bangs")
+		_set_tab(1)
+		if message != null:
+			message.text = "请先在发型中选好款式再手绘"
 		return
 	_solo = (k == "skin")
 	_layer = k
@@ -1290,11 +2309,27 @@ func _select_layer(k: String) -> void:
 	_change_region(true)
 
 
-func _open_part_menu() -> void:
+func _open_popup_menu_at(gpos: Vector2, items: Array, cur_idx: int, cb: Callable) -> void:
+	_end_input()
+	_selector.clear()
+	_menu_cb = cb
+	for i in range(items.size()):
+		var txt := String(items[i])
+		if txt == "---":
+			_selector.add_separator()
+		else:
+			var prefix := "✓ " if i == cur_idx else "   "
+			_selector.add_item(prefix + txt, i)
+	_selector.reset_size()
+	_selector.position = Vector2i(gpos)
+	_selector.popup()
+
+
+func _open_part_menu_at(gpos: Vector2) -> void:
 	var names := _visible_parts()
 	if names.is_empty():
 		return
-	_open_popup_menu(_part_btn, names, names.find(_part), func(i: int) -> void:
+	_open_popup_menu_at(gpos, names, names.find(_part), func(i: int) -> void:
 		_part = String(names[i])
 		_side = 0
 		_change_region(true)
@@ -1306,11 +2341,11 @@ func _set_side(s: int) -> void:
 	_change_region(true)
 
 
-func _select_hair_part(idx: int) -> void:
+func _select_hair_part_at(idx: int, gpos: Vector2) -> void:
 	var p_name: String = P.PARTS[idx]
 	var slot_k := P.hair_slot(p_name)
 	if not P.enabled(p_name, int(book.settings[slot_k])):
-		_open_popup_menu(_hair_part_btns[idx], P.OPTIONS[slot_k] as Array, int(book.settings[slot_k]), _select_style.bind(slot_k))
+		_open_popup_menu_at(gpos, P.OPTIONS[slot_k] as Array, int(book.settings[slot_k]), _select_style.bind(slot_k))
 		return
 	if _part == "头顶":
 		_solo = false
@@ -1324,6 +2359,8 @@ func _set_face_expr(expr_i: int) -> void:
 	actor.set_expression(expr_i)
 	_part = "闭眼" if expr_i == 1 else "睁眼"
 	_side = 0
+	if _tab_idx == 0:
+		_focus_camera_zone("face", 8.0, true)
 	_change_region(false)
 
 
@@ -1366,7 +2403,8 @@ func _change_region(turn_cam: bool) -> void:
 			_solo = true
 		if _layer == "bottom" and int(book.settings["top"]) in P.FULL_DRESS_TOPS:
 			_solo = true
-		_rotate_to(target_y, true)
+		var pz := _zone_for_paint_layer(_layer, _part)
+		_focus_camera_zone(pz, target_y, true)
 	_sync_all_ui()
 	_update_camera()
 
@@ -1403,9 +2441,7 @@ func _toggle_grid() -> void:
 
 
 func _set_brush(c: Color) -> void:
-	_brush = Color8(c.r8, c.g8, c.b8)
-	if _picker != null:
-		_picker.color = _brush
+	_brush = P.Atlas.sanitize_non_black(Color8(c.r8, c.g8, c.b8))
 	if _tool in ["pick", "erase"]:
 		_tool = "brush"
 	_sync_all_ui()
@@ -1422,76 +2458,30 @@ func _pick_recent(idx: int) -> void:
 
 
 func _sync_all_ui() -> void:
-	if _btn_spin != null:
-		_style_btn(_btn_spin, "active" if not _model_draw else "paper")
-	if _btn_draw != null:
-		_style_btn(_btn_draw, "active" if _model_draw else "paper")
 	if undo != null:
 		undo.disabled = book.past.is_empty()
+		undo.queue_redraw()
 	if redo != null:
 		redo.disabled = book.future.is_empty()
+		redo.queue_redraw()
 	if _btn_pose != null:
-		_btn_pose.text = POSES[actor.mode]
-
-	for pi in range(_preset_btns.size()):
-		var p_set: Dictionary = P.PRESETS[pi]["settings"]
-		var matched := true
-		for pk: String in p_set:
-			if pk != "ratio" and int(book.settings.get(pk, -1)) != int(p_set[pk]):
-				matched = false
-				break
-		_style_btn(_preset_btns[pi], "light" if matched else "paper")
-
-	for ri in range(_ratio_btns.size()):
-		_style_btn(_ratio_btns[ri], "active" if int(book.settings.get("ratio", 0)) == ri else "paper")
-	for si in range(_skin_btns.size()):
-		var sc := Color(String(P.TONES[si]))
-		_tint_swatch(_skin_btns[si], sc, book.tone.to_rgba32() == sc.to_rgba32())
-	for hi in range(_hair_dye_btns.size()):
-		var hc := Color(String(P.DYES[hi]))
-		_tint_swatch(_hair_dye_btns[hi], hc, book.dye.to_rgba32() == hc.to_rgba32())
-	for sk: String in _slot_btns:
-		var opts: Array = P.OPTIONS[sk]
-		var idx := clampi(int(book.settings.get(sk, 0)), 0, opts.size() - 1)
-		(_slot_btns[sk] as Button).text = String(opts[idx])
-
-	for lk: String in _layer_btns:
-		_style_btn(_layer_btns[lk] as Button, "active" if lk == _layer else "off")
-	var show_sides := _layer not in ["hair", "face"]
-	if _part_btn != null:
-		_part_btn.visible = show_sides
-		_part_btn.text = _part
-	for si in range(_side_btns.size()):
-		_side_btns[si].visible = show_sides
-		_style_btn(_side_btns[si], "light" if _side == si else "paper")
-	for hi in range(_hair_part_btns.size()):
-		var p_name: String = P.PARTS[hi]
-		var slot_k := P.hair_slot(p_name)
-		var avail := P.enabled(p_name, int(book.settings[slot_k]))
-		_hair_part_btns[hi].visible = (_layer == "hair")
-		_hair_part_btns[hi].text = p_name if avail else ("+" + p_name)
-		_style_btn(_hair_part_btns[hi], "light" if _part == p_name else "paper")
-	for ei in range(_face_expr_btns.size()):
-		_face_expr_btns[ei].visible = (_layer == "face")
-		_style_btn(_face_expr_btns[ei], "light" if actor.expression == ei else "paper")
-	if _btn_both_faces != null:
-		_btn_both_faces.visible = (_layer == "face")
-		_style_btn(_btn_both_faces, "active" if book.both_faces else "paper")
-	if _btn_solo != null:
-		_style_btn(_btn_solo, "active" if _solo else "paper")
-
-	for tk: String in _tool_btns:
-		_style_btn(_tool_btns[tk] as Button, "active" if _tool == tk else "paper")
-	for ri in range(_size_btns.size()):
-		_style_btn(_size_btns[ri], "light" if _radius == ri else "paper")
-	if _btn_mirror != null:
-		_style_btn(_btn_mirror, "light" if _mirror else "paper")
-	if _btn_grid != null:
-		_style_btn(_btn_grid, "light" if _grid else "paper")
-
-	actor.isolated = _layer if _solo else ""
+		_btn_pose.display_label = POSES[actor.mode]
+		_btn_pose.queue_redraw()
+	if _btn_turn != null:
+		_btn_turn.display_label = HEADINGS[_nearest_yaw_step(_yaw)]
+		_btn_turn.queue_redraw()
+	for ti in range(_tab_btns.size()):
+		_tab_btns[ti].is_active_pressed = (_tab_idx == ti)
+		_tab_btns[ti].queue_redraw()
+	actor.isolated = _layer if (_solo and _right_mode == 1) else ""
 	actor.show_layers()
 	_refresh_palette()
+	if _stage_overlay != null:
+		_stage_overlay.queue_redraw()
+	if _style_canvas != null:
+		_style_canvas.queue_redraw()
+	if _paint_page != null:
+		_paint_page.queue_redraw()
 	if _board != null:
 		_board.queue_redraw()
 
@@ -1514,23 +2504,15 @@ func _refresh_palette() -> void:
 		var c := Color(hex_s)
 		if c not in _palette_colors:
 			_palette_colors.append(c)
-	for ci in range(_chip_btns.size()):
-		if ci < _palette_colors.size():
-			var c := _palette_colors[ci]
-			_tint_swatch(_chip_btns[ci], c, c.to_rgba32() == _brush.to_rgba32())
-	for qi in range(_recent_btns.size()):
-		_recent_btns[qi].visible = (qi < _recent.size())
-		if _recent_btns[qi].visible:
-			_tint_swatch(_recent_btns[qi], _recent[qi], false)
 
 
 func _history(is_redo: bool) -> void:
 	_end_input()
 	if not book.undo(is_redo):
 		return
+	_sync_recipe_from_book()
 	actor.refresh()
 	_ensure_visible_selection()
-	_sync_recipe_from_book()
 	_change_region(false)
 
 
@@ -1598,10 +2580,12 @@ func _on_stage_gui_input(ev: InputEvent) -> void:
 				return
 			if mb.button_index not in [MOUSE_BUTTON_LEFT, MOUSE_BUTTON_RIGHT, MOUSE_BUTTON_MIDDLE]:
 				return
-			var hit := _model_hit(mb.position)
-			var pick_now := mb.alt_pressed or _tool == "pick"
-			var spin_now := mb.button_index == MOUSE_BUTTON_MIDDLE or Input.is_key_pressed(KEY_SPACE)
-			if spin_now or hit.is_empty() or (not _model_draw and not pick_now and mb.button_index == MOUSE_BUTTON_LEFT):
+			# In Styling tabs (基础/发型/穿搭), dragging the 3D stage ALWAYS orbits smoothly — zero accidental painting!
+			var allow_paint := (_right_mode == 1) and _model_draw
+			var hit := _model_hit(mb.position) if (_right_mode == 1) else {}
+			var pick_now := (_right_mode == 1) and (mb.alt_pressed or _tool == "pick")
+			var spin_now := (_right_mode == 0) or mb.button_index == MOUSE_BUTTON_MIDDLE or Input.is_key_pressed(KEY_SPACE)
+			if spin_now or hit.is_empty() or (not allow_paint and not pick_now and mb.button_index == MOUSE_BUTTON_LEFT):
 				_rotate_to(_yaw, false)
 				_rotate_drag = true
 				_drag_btn = mb.button_index
@@ -1633,7 +2617,7 @@ func _on_stage_gui_input(ev: InputEvent) -> void:
 			_mark_pixel(pt)
 		else:
 			if _rotate_drag and mb.button_index == _drag_btn:
-				if not _drag_moved and mb.position.distance_to(_drag_begin) < 4.0:
+				if _right_mode == 1 and not _drag_moved and mb.position.distance_to(_drag_begin) < 4.0:
 					var hit2 := _model_hit(mb.position)
 					if not String(hit2.get("key", "")).is_empty():
 						_focus_hit(hit2)
@@ -1648,7 +2632,8 @@ func _on_stage_gui_input(ev: InputEvent) -> void:
 			_drag_moved = true
 			var delta_m := mm.position - _drag_last
 			_orient(_yaw + delta_m.x * 0.62)
-			_pitch_deg = clampf(_pitch_deg - delta_m.y * 0.42, -88.0, 83.0)
+			if stage_ctrl.detail:
+				_pitch_deg = clampf(_pitch_deg - delta_m.y * 0.42, -88.0, 83.0)
 			_drag_last = mm.position
 			_update_camera()
 		elif _drawing and _painting_model and _stroke_tool != "fill":
@@ -1697,6 +2682,37 @@ func _on_board_gui_input(ev: InputEvent) -> void:
 			_mark_pixel(pt)
 
 
+# =============================================================================
+# Compact Header Menu: Import / Export / Reset
+# =============================================================================
+func _open_more_menu() -> void:
+	if _btn_more == null:
+		return
+	var gpos := _btn_more.global_position + Vector2(-42.0, _btn_more.size.y + 2.0)
+	var items := [
+		"导入画稿",
+		"导出当前图层",
+		"导出全部图层",
+		"---",
+		"清除当前叠画",
+		"还原默认麦麦",
+		"清空脸部表情",
+		"取下全部头发",
+	]
+	_open_popup_menu_at(gpos, items, -1, _on_more_menu_choice)
+
+
+func _on_more_menu_choice(idx: int) -> void:
+	match idx:
+		0: _open_import_file()
+		1: _export_by_idx(Book.LAYERS.find(_layer))
+		2: _export_by_idx(Book.LAYERS.size())
+		4: _apply_reset_choice(0)
+		5: _apply_reset_choice(1)
+		6: _apply_reset_choice(2)
+		7: _apply_reset_choice(3)
+
+
 func _open_import_file() -> void:
 	_end_input()
 	_file_dlg.popup_centered_ratio(0.65)
@@ -1708,13 +2724,16 @@ func _on_files_dropped(paths: PackedStringArray) -> void:
 	_end_input()
 	var loaded := ""
 	for p in paths:
+		var previous := book.snapshot()
 		var k := book.import_file(p)
 		if not k.is_empty():
+			_keep_owned_layers(previous)
 			loaded = k
 	if loaded.is_empty():
 		if message != null:
 			message.text = "格式不匹配"
 		return
+	_sync_recipe_from_book()
 	actor.refresh()
 	_layer = loaded
 	if _layer == "face":
@@ -1724,18 +2743,9 @@ func _on_files_dropped(paths: PackedStringArray) -> void:
 	_side = int((_focus[_layer] as Array)[1])
 	_ensure_visible_selection()
 	_solo = false
-	_sync_recipe_from_book()
 	_change_region(true)
 	if message != null:
 		message.text = "已导入" + String(P.TITLES[_layer])
-
-
-func _open_export_menu() -> void:
-	var names: Array[String] = []
-	for k: String in Book.LAYERS:
-		names.append("导出" + String(P.TITLES[k]))
-	names.append("导出全部图层")
-	_open_popup_menu(_btn_export, names, Book.LAYERS.find(_layer), _export_by_idx)
 
 
 func _export_by_idx(idx: int) -> void:
@@ -1754,17 +2764,14 @@ func _export_by_idx(idx: int) -> void:
 		message.text = "已导出 %d 张" % ok_cnt
 
 
-func _open_reset_menu() -> void:
-	var items := ["清除当前叠画", "还原默认麦麦", "清空脸部表情", "取下全部头发"]
-	_open_popup_menu(_btn_reset, items, -1, _apply_reset_choice)
-
-
 func _apply_reset_choice(which: int) -> void:
 	_end_input()
 	book.begin()
 	match which:
 		1:
+			var previous := book.snapshot()
 			book.restore(Book.new().snapshot())
+			_keep_owned_layers(previous)
 			_layer = "face"
 			_part = "睁眼"
 			actor.set_expression(2)
@@ -1791,18 +2798,24 @@ func _apply_reset_choice(which: int) -> void:
 				book.rebuild(_layer)
 	book.edited = true
 	book.commit()
+	_sync_recipe_from_book()
 	actor.refresh()
 	_ensure_visible_selection()
-	_sync_recipe_from_book()
 	_change_region(false)
 
 
+# =============================================================================
+# Confirm / Cancel
+# =============================================================================
 func _on_apply(make_copy: bool) -> void:
+	if _color_picker != null and _color_picker.is_open:
+		_color_picker.close_confirm()
 	_end_input()
 	var disp := name_input.text.strip_edges() if name_input != null else ""
 	if disp.is_empty():
 		if message != null:
 			message.text = "请先填写名字"
+		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	_sync_recipe_from_book()
 	hide()
@@ -1810,11 +2823,14 @@ func _on_apply(make_copy: bool) -> void:
 
 
 func _on_apply_cohab() -> void:
+	if _color_picker != null and _color_picker.is_open:
+		_color_picker.close_confirm()
 	_end_input()
 	var disp := name_input.text.strip_edges() if name_input != null else ""
 	if disp.is_empty():
 		if message != null:
 			message.text = "请先填写名字"
+		ValleyPocketUiTheme.play_sfx("deny", self)
 		return
 	_sync_recipe_from_book()
 	hide()

@@ -29,20 +29,20 @@ const GRID_COLS: int = 5
 const GRID_ROWS: int = 3
 
 const APPS := [
-	{"id": "camera", "short": "拍照", "icon": "camera", "bg": "#E1F0F8"},
-	{"id": "nook_miles", "short": "里程", "icon": "nook_stamp", "bg": "#DEF2E4"},
-	{"id": "critterpedia", "short": "图鉴", "icon": "butterfly", "bg": "#FAF0D0"},
-	{"id": "diy", "short": "配方", "icon": "diy_card", "bg": "#F8E5D4"},
-	{"id": "designs", "short": "设计", "icon": "shirt_pen", "bg": "#F9E2E8"},
-	{"id": "map", "short": "地图", "icon": "map", "bg": "#E6F3D8"},
-	{"id": "passport", "short": "护照", "icon": "passport", "bg": "#E8EED8"},
-	{"id": "neighbors", "short": "伙伴", "icon": "users", "bg": "#EFE8F6"},
-	{"id": "designer", "short": "施工", "icon": "hardhat", "bg": "#FCEAC0"},
-	{"id": "shopping", "short": "网购", "icon": "shop", "bg": "#FAE8D2"},
-	{"id": "journal", "short": "晨报", "icon": "newspaper", "bg": "#E6F2E8"},
-	{"id": "album", "short": "相册", "icon": "camera_album", "bg": "#F7EBD8"},
-	{"id": "settings", "short": "设置", "icon": "sliders", "bg": "#EAE6DE"},
-	{"id": "rescue", "short": "救援", "icon": "flag", "bg": "#E2EFF8"},
+	{"id": "camera", "short": "拍照", "title": "拍立得相机", "desc": "定格晴风岛的此刻光影", "icon": "camera", "bg": "#E1F0F8"},
+	{"id": "nook_miles", "short": "里程", "title": "晴风里程+", "desc": "每日目标与海岛集章奖励", "icon": "nook_stamp", "bg": "#DEF2E4"},
+	{"id": "critterpedia", "short": "图鉴", "title": "生物图鉴", "desc": "记录岛上的鱼类、昆虫与海产", "icon": "butterfly", "bg": "#FAF0D0"},
+	{"id": "diy", "short": "配方", "title": "手作配方", "desc": "浏览已学会的家具与料理配方", "icon": "diy_card", "bg": "#F8E5D4"},
+	{"id": "designs", "short": "设计", "title": "像素工坊", "desc": "绘制专属衣饰、地砖与岛旗", "icon": "shirt_pen", "bg": "#F9E2E8"},
+	{"id": "map", "short": "地图", "title": "岛屿地图", "desc": "随时查看全岛地形与当前位置", "icon": "map", "bg": "#E6F3D8"},
+	{"id": "passport", "short": "护照", "title": "岛民护照", "desc": "查看岛民称号、特产与档案", "icon": "passport", "bg": "#E8EED8"},
+	{"id": "neighbors", "short": "伙伴", "title": "海岛伙伴", "desc": "查看岛上伙伴状态与好感度", "icon": "users", "bg": "#EFE8F6"},
+	{"id": "designer", "short": "施工", "title": "岛屿施工", "desc": "铺设小径、河道与悬崖地形", "icon": "hardhat", "bg": "#FCEAC0"},
+	{"id": "shopping", "short": "网购", "title": "晴风直购", "desc": "选购每日商品，明早寄达信箱", "icon": "shop", "bg": "#FAE8D2"},
+	{"id": "journal", "short": "晨报", "title": "晴风晨报", "desc": "查看今日天气、访客与小铺速递", "icon": "newspaper", "bg": "#E6F2E8"},
+	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "回味收藏在相册里的海岛瞬间", "icon": "camera_album", "bg": "#F7EBD8"},
+	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调节音量、画质与伙伴接入", "icon": "sliders", "bg": "#EAE6DE"},
+	{"id": "rescue", "short": "救援", "title": "海风返家", "desc": "迷路时一键安全返回帐篷门前", "icon": "flag", "bg": "#E2EFF8"},
 ]
 
 var clock: IsleClockScript
@@ -68,6 +68,8 @@ var _mini_map_tex: ImageTexture = null
 var _focus_idx: int = 1
 var _hover_idx: int = -1
 var _is_compact: bool = false
+var _bezel_x: float = 26.0
+var _card_sz: float = 36.0
 var _open_anim_t: float = 1.0 # 0.0 -> 1.0 over 0.28s (clamshell hinge open + LCD backlight wake!)
 var _animating_open: bool = false
 var _kstate: M.KeycapState = M.KeycapState.new()
@@ -78,6 +80,11 @@ func _ready() -> void:
 	visible = false
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(func() -> void:
+		if is_open:
+			_compute_layout()
+			queue_redraw()
+	)
 
 
 func setup(p_clock: IsleClockScript, p_miles: IsleNookMilesScript, p_onb: IsleOnboardingScript, p_wallet: IsleWalletScript = null, p_tile_map: IsleTileMapScript = null) -> void:
@@ -161,7 +168,7 @@ func _launch_idx(idx: int) -> void:
 		app_selected.emit(aid)
 		app_launched.emit(aid)
 	else:
-		ValleyPocketUiTheme.play_sfx("tab", self)
+		ValleyPocketUiTheme.play_sfx("deny", self)
 
 
 func _move_cursor(dx: int, dy: int) -> void:
@@ -174,7 +181,7 @@ func _move_cursor(dx: int, dy: int) -> void:
 		cand = APPS.size() - 1
 	_focus_idx = clampi(cand, 0, APPS.size() - 1)
 	_hover_idx = -1
-	ValleyPocketUiTheme.play_sfx("press", self)
+	ValleyPocketUiTheme.play_sfx("select", self)
 	queue_redraw()
 
 
@@ -193,58 +200,100 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
+	# Proportion-locked Nintendo DS Lite clamshell: ALWAYS upright (height > width) and never squished!
+	# Adapts smoothly across 1320x828 (660x414 @ 2x), 1920x1080 (640x360 @ 3x), 800x500, 540x360, and large desktop.
 	_is_compact = (vs.x <= 760.0 or vs.y < 590.0)
-	if _is_compact:
-		# Symmetric Compact Dual-Screen Clamshell at 540x360 & 800x500 (388x340 centered, zero overflow!)
-		var pw := 388.0
-		var top_h := 96.0
-		var hinge_h := 14.0
-		var bot_h := 228.0
-		var total_h := top_h + hinge_h + bot_h
-		var px := roundf((vs.x - pw) * 0.5)
-		var py := roundf((vs.y - total_h) * 0.5)
-		_top_shell = Rect2(px, py, pw, top_h)
-		_hinge_rect = Rect2(px - 2.0, py + top_h - 2.0, pw + 4.0, hinge_h + 4.0)
-		_bot_shell = Rect2(px, py + top_h + hinge_h, pw, bot_h)
-		_phone_rect = Rect2(px - 2.0, py, pw + 4.0, total_h)
-		# Identical width for BOTH upper & lower screens!
-		var lcd_w := 320.0
-		var lcd_x := roundf(px + (pw - lcd_w) * 0.5)
-		_top_lcd = Rect2(lcd_x, py + 10.0, lcd_w, top_h - 20.0)
-		_bot_lcd = Rect2(lcd_x, _bot_shell.position.y + 10.0, lcd_w, bot_h - 42.0)
-		var py_b := _bot_lcd.end.y + 6.0
-		_pill_miles_rect = Rect2(lcd_x, py_b, 108.0, 22.0)
-		_pill_mute_rect = Rect2(lcd_x + 116.0, py_b, 120.0, 22.0)
-		_pill_close_rect = Rect2(lcd_x + lcd_w - 76.0, py_b, 76.0, 22.0)
-	else:
-		# Classic Symmetric Clamshell at 1320x828 (396x568 on left-center!)
-		var pw := 396.0
-		var top_h := 228.0
-		var hinge_h := 20.0
-		var bot_h := 316.0
-		var total_h := top_h + hinge_h + bot_h
-		var px := 48.0
-		var py := roundf((vs.y - total_h) * 0.5)
-		_top_shell = Rect2(px, py, pw, top_h)
-		_hinge_rect = Rect2(px - 4.0, py + top_h - 2.0, pw + 8.0, hinge_h + 4.0)
-		_bot_shell = Rect2(px, py + top_h + hinge_h, pw, bot_h)
-		_phone_rect = Rect2(px - 4.0, py, pw + 8.0, total_h)
-		# Exact clamshell symmetry: upper screen & lower touch screen share identical 328px width!
-		var lcd_w := 328.0
-		var lcd_x := roundf(px + (pw - lcd_w) * 0.5)
-		_top_lcd = Rect2(lcd_x, py + 24.0, lcd_w, 186.0)
-		_bot_lcd = Rect2(lcd_x, _bot_shell.position.y + 16.0, lcd_w, 250.0)
-		var py_b := _bot_lcd.end.y + 10.0
-		_pill_miles_rect = Rect2(lcd_x, py_b, 114.0, 28.0)
-		_pill_mute_rect = Rect2(lcd_x + 122.0, py_b, 122.0, 28.0)
-		_pill_close_rect = Rect2(lcd_x + lcd_w - 76.0, py_b, 76.0, 28.0)
+	var pw: float
+	var top_h: float
+	var hinge_h: float
+	var bot_h: float
+	var hinge_over: float
+	var top_pad_t: float
+	var top_pad_b: float
+	var bot_pad_t: float
+	var pill_h: float
+	var pill_gap_top: float
+	var pill_gap_bot: float
 
-	# 5x3 Touch-Screen App Grid cleanly centered inside _bot_lcd (14 apps, zero overflow!)
+	if vs.y >= 600.0 and vs.x >= 800.0:
+		# Generous Unscaled Desktop Clamshell (e.g. 1320x828 unscaled)
+		var total_h := clampf(roundf(vs.y - 52.0), 510.0, 576.0)
+		hinge_h = 18.0
+		top_h = roundf((total_h - hinge_h) * 0.42)
+		bot_h = total_h - hinge_h - top_h
+		pw = clampf(roundf(total_h * 0.72), 388.0, minf(414.0, vs.x - 40.0))
+		_bezel_x = 34.0
+		hinge_over = 4.0
+		top_pad_t = 20.0
+		top_pad_b = 14.0
+		bot_pad_t = 14.0
+		pill_h = 28.0
+		pill_gap_top = 10.0
+		pill_gap_bot = 10.0
+	elif vs.y >= 396.0:
+		# Primary 2x Pixel Desktop Clamshell (660x414 @ 1320x828 & 800x500!) -> Sleek upright 352x390 DS Lite!
+		var total_h := clampf(roundf(vs.y - 24.0), 372.0, 444.0)
+		hinge_h = 14.0
+		top_h = clampf(roundf((total_h - hinge_h) * 0.39), 140.0, 174.0)
+		bot_h = total_h - hinge_h - top_h
+		pw = clampf(roundf(total_h * 0.90), 344.0, minf(368.0, vs.x - 24.0))
+		_bezel_x = 26.0
+		hinge_over = 2.0
+		top_pad_t = 10.0
+		top_pad_b = 8.0
+		bot_pad_t = 9.0
+		pill_h = 22.0
+		pill_gap_top = 6.0
+		pill_gap_bot = 7.0
+	else:
+		# Compact Short-Viewport Clamshell (640x360 @ 1080p & 540x360!) -> Balanced upright 332x344, NEVER clipped!
+		var total_h := clampf(roundf(vs.y - 16.0), 296.0, 344.0)
+		hinge_h = 12.0
+		top_h = clampf(roundf((total_h - hinge_h) * 0.35), 98.0, 118.0)
+		bot_h = total_h - hinge_h - top_h
+		pw = clampf(roundf(total_h * 0.96), 316.0, minf(340.0, vs.x - 16.0))
+		_bezel_x = 22.0
+		hinge_over = 2.0
+		top_pad_t = 8.0
+		top_pad_b = 7.0
+		bot_pad_t = 7.0
+		pill_h = 21.0
+		pill_gap_top = 5.0
+		pill_gap_bot = 6.0
+
+	var sum_h := top_h + hinge_h + bot_h
+	var px := roundf((vs.x - pw) * 0.5)
+	var py := roundf((vs.y - sum_h) * 0.5)
+	_top_shell = Rect2(px, py, pw, top_h)
+	_hinge_rect = Rect2(px - hinge_over, py + top_h - 2.0, pw + hinge_over * 2.0, hinge_h + 4.0)
+	_bot_shell = Rect2(px, py + top_h + hinge_h, pw, bot_h)
+	_phone_rect = Rect2(px - hinge_over, py, pw + hinge_over * 2.0, sum_h)
+
+	# Identical LCD width on upper & lower shells (exact clamshell symmetry!)
+	var lcd_w := roundf(pw - _bezel_x * 2.0)
+	var lcd_x := roundf(px + (pw - lcd_w) * 0.5)
+	_top_lcd = Rect2(lcd_x, py + top_pad_t, lcd_w, maxf(64.0, top_h - top_pad_t - top_pad_b))
+	var bot_lcd_h := maxf(120.0, bot_h - bot_pad_t - pill_gap_top - pill_h - pill_gap_bot)
+	_bot_lcd = Rect2(lcd_x, _bot_shell.position.y + bot_pad_t, lcd_w, bot_lcd_h)
+
+	# Strictly disjoint, proportionally balanced bottom hardware micro-buttons
+	var py_b := roundf(_bot_lcd.end.y + pill_gap_top)
+	var p_gap := 6.0
+	var close_w := 74.0 if lcd_w >= 310.0 else 66.0
+	var rem_w := lcd_w - close_w - p_gap * 2.0
+	var miles_w := floorf(rem_w * 0.46)
+	var mute_w := rem_w - miles_w
+	_pill_miles_rect = Rect2(lcd_x, py_b, miles_w, pill_h)
+	_pill_mute_rect = Rect2(lcd_x + miles_w + p_gap, py_b, mute_w, pill_h)
+	_pill_close_rect = Rect2(lcd_x + lcd_w - close_w, py_b, close_w, pill_h)
+
+	# 5x3 Touch-Screen App Grid cleanly centered inside _bot_lcd with adaptive square tiles (zero collision!)
 	_app_rects.clear()
 	var pad_x := 6.0 if _is_compact else 8.0
 	var pad_y := 5.0 if _is_compact else 8.0
 	var cell_w := floorf((_bot_lcd.size.x - pad_x * 2.0) / float(GRID_COLS))
 	var cell_h := floorf((_bot_lcd.size.y - pad_y * 2.0) / float(GRID_ROWS))
+	_card_sz = clampf(floorf(minf(cell_w - 14.0, cell_h - 17.0)), 30.0, 48.0)
 	var gx0 := roundf(_bot_lcd.position.x + (_bot_lcd.size.x - cell_w * float(GRID_COLS)) * 0.5)
 	var gy0 := roundf(_bot_lcd.position.y + (_bot_lcd.size.y - cell_h * float(GRID_ROWS)) * 0.5)
 	for i in range(APPS.size()):
@@ -359,12 +408,14 @@ func _draw() -> void:
 	# === 1. UPPER CLAMSHELL LID (Unfolds from central hinge!) ===
 	M.draw_chassis(self, top_r, true, M.COL_PANEL)
 	if lid_t >= 0.88:
-		var spk_y := roundf(_top_lcd.position.y + slide_y + _top_lcd.size.y * 0.5 - 9.0)
-		M.draw_speaker_dots(self, Vector2(top_r.position.x + 11.0, spk_y), 2, 3)
-		M.draw_speaker_dots(self, Vector2(top_r.end.x - 21.0, spk_y), 2, 3)
+		var spk_y := roundf(_top_lcd.position.y + slide_y + _top_lcd.size.y * 0.5 - 6.0)
+		var spk_lx := roundf(top_r.position.x + maxf(6.0, (_bezel_x - 6.0) * 0.5))
+		var spk_rx := roundf(top_r.end.x - maxf(12.0, (_bezel_x + 6.0) * 0.5))
+		M.draw_speaker_dots(self, Vector2(spk_lx, spk_y), 2, 3)
+		M.draw_speaker_dots(self, Vector2(spk_rx, spk_y), 2, 3)
 		if not _is_compact:
-			M.draw_rainbow_emblem(self, Vector2(_top_lcd.position.x, top_r.position.y + 7.0), 8.0)
-			M.draw_vent_louvers(self, _top_lcd.end.x, top_r.position.y + 8.0, 5, 8.0)
+			M.draw_rainbow_emblem(self, Vector2(_top_lcd.position.x, top_r.position.y + 5.0), 8.0)
+			M.draw_vent_louvers(self, _top_lcd.end.x, top_r.position.y + 6.0, 5, 8.0)
 		var anim_top_lcd := Rect2(_top_lcd.position + Vector2(0.0, slide_y), _top_lcd.size)
 		M.draw_lcd_screen(self, anim_top_lcd, false, true)
 		if slide_y == 0.0:
@@ -375,17 +426,34 @@ func _draw() -> void:
 			var scan_y := roundf(anim_top_lcd.position.y + 4.0 + (anim_top_lcd.size.y - 10.0) * lcd_wake)
 			draw_rect(Rect2(anim_top_lcd.position.x + 4.0, scan_y, anim_top_lcd.size.x - 8.0, 3.0), Color(0.56, 0.84, 0.63, 0.75 * (1.0 - lcd_wake)), true)
 
-	# === 2. LOWER TOUCH DECK (Exact matching width!) ===
+	# === 2. LOWER TOUCH DECK (Exact matching width + subtle embossed DS tactile D-Pad / ABXY!) ===
 	M.draw_chassis(self, bot_r, true, M.COL_SHELL)
+	if _bezel_x >= 20.0:
+		var ctrl_cy := roundf(_bot_lcd.position.y + slide_y + _bot_lcd.size.y * 0.5)
+		var dpx := roundf(bot_r.position.x + _bezel_x * 0.5)
+		var emb_s := Color("#C2B69E")
+		var emb_hi := Color("#FBF6E9", 0.72)
+		# Embossed tactile D-pad cross on left bezel
+		draw_rect(Rect2(dpx - 6.0, ctrl_cy - 1.0, 12.0, 4.0), emb_hi, true)
+		draw_rect(Rect2(dpx - 1.0, ctrl_cy - 6.0, 4.0, 12.0), emb_hi, true)
+		draw_rect(Rect2(dpx - 6.0, ctrl_cy - 2.0, 12.0, 4.0), emb_s, true)
+		draw_rect(Rect2(dpx - 2.0, ctrl_cy - 6.0, 4.0, 12.0), emb_s, true)
+		draw_rect(Rect2(dpx - 1.0, ctrl_cy - 1.0, 2.0, 2.0), Color("#B0A48C"), true)
+		# Embossed tactile ABXY diamond micro-dots on right bezel
+		var abx := roundf(bot_r.end.x - _bezel_x * 0.5)
+		for off: Vector2 in [Vector2(0, -5), Vector2(0, 5), Vector2(-5, 0), Vector2(5, 0)]:
+			draw_rect(Rect2(abx + off.x - 1.0, ctrl_cy + off.y, 3.0, 3.0), emb_hi, true)
+			draw_rect(Rect2(abx + off.x - 1.0, ctrl_cy + off.y - 1.0, 3.0, 3.0), emb_s, true)
 
 	# === 3. CENTRAL ROUNDED CLAMSHELL HINGE BARREL ===
 	M.draw_chassis(self, hinge_r, false, Color("#CFC5AF"))
-	draw_rect(Rect2(hinge_r.position.x + 30.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
-	draw_rect(Rect2(hinge_r.position.x + 31.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), Color("#F6F1E3", 0.72), true)
-	draw_rect(Rect2(hinge_r.end.x - 32.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
-	draw_rect(Rect2(hinge_r.end.x - 31.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), Color("#F6F1E3", 0.72), true)
-	draw_rect(Rect2(roundf(hinge_r.position.x + hinge_r.size.x * 0.5 - 2.0), roundf(hinge_r.position.y + hinge_r.size.y * 0.5 - 2.0), 4.0, 4.0), M.COL_LINE, true)
-	M.draw_led(self, Vector2(hinge_r.end.x - 22.0, roundf(hinge_r.position.y + (hinge_r.size.y - 6.0) * 0.5)), t > 0.15)
+	draw_rect(Rect2(hinge_r.position.x + 3.0, hinge_r.position.y + 2.0, hinge_r.size.x - 6.0, 1.0), Color("#F6F1E3", 0.78), true)
+	draw_rect(Rect2(hinge_r.position.x + 28.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
+	draw_rect(Rect2(hinge_r.position.x + 29.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), Color("#F6F1E3", 0.72), true)
+	draw_rect(Rect2(hinge_r.end.x - 30.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
+	draw_rect(Rect2(hinge_r.end.x - 29.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), Color("#F6F1E3", 0.72), true)
+	draw_rect(Rect2(roundf(hinge_r.position.x + hinge_r.size.x * 0.5 - 2.0), roundf(hinge_r.position.y + hinge_r.size.y * 0.5 - 1.0), 4.0, 2.0), M.COL_LINE, true)
+	M.draw_led(self, Vector2(hinge_r.end.x - 20.0, roundf(hinge_r.position.y + (hinge_r.size.y - 6.0) * 0.5)), t > 0.15)
 
 	# === 4. LOWER TOUCH-SCREEN LCD (Exact same width as Upper Screen!) ===
 	var anim_bot_lcd := Rect2(_bot_lcd.position + Vector2(0.0, slide_y), _bot_lcd.size)
@@ -402,7 +470,7 @@ func _draw() -> void:
 		var is_act := (i == active_i)
 		var ak := "app_%d" % i
 		var is_down := _kstate.is_pressed(ak)
-		var card_sz := 36.0 if _is_compact else 48.0
+		var card_sz := _card_sz
 		var cr := Rect2(roundf(r.position.x + (r.size.x - card_sz) * 0.5), roundf(r.position.y + (2.0 if _is_compact else 4.0)), card_sz, card_sz)
 		var face: Rect2
 		if not unlocked:
@@ -479,13 +547,14 @@ func _draw_top_screen_content(f: Font) -> void:
 		if leaf_ic != null:
 			draw_texture(leaf_ic, Vector2(roundf(sbar.end.x - 12.0 - 5.0), roundf(sbar.position.y + (sb_h - 12.0) * 0.5)))
 
-	var body_top_gap := 4.0 if _is_compact else 6.0
-	var body_bot_pad := 4.0 if _is_compact else 10.0
-	var body := Rect2(_top_lcd.position.x + 8.0, sbar.end.y + body_top_gap, _top_lcd.size.x - 16.0, _top_lcd.end.y - sbar.end.y - body_top_gap - body_bot_pad)
+	var body_top_gap := 5.0 if _is_compact else 7.0
+	var body_bot_pad := 5.0 if _is_compact else 8.0
+	var body := Rect2(_top_lcd.position.x + 7.0, sbar.end.y + body_top_gap, _top_lcd.size.x - 14.0, _top_lcd.end.y - sbar.end.y - body_top_gap - body_bot_pad)
 	var idx := clampi(_active_idx(), 0, APPS.size() - 1)
 	var ad: Dictionary = APPS[idx] as Dictionary
 	var aid := String(ad["id"])
-	var app_nm := String(ad["short"])
+	var app_nm := String(ad.get("title", ad["short"]))
+	var app_desc := String(ad.get("desc", ""))
 	var unlocked := _is_app_unlocked(aid)
 	var bells_n := wallet.pocket_bells if wallet != null else 0
 	var miles_n := wallet.miles if wallet != null else 0
@@ -493,95 +562,84 @@ func _draw_top_screen_content(f: Font) -> void:
 	var coin_ic := M.get_duotone_icon("coin", 12, false)
 	var mile_ic := M.get_duotone_icon("nook_stamp", 12, false)
 
-	if _is_compact:
-		if aid == "passport" and live_portrait_tex != null:
-			var pv_r := Rect2(roundf(body.position.x + 2.0), roundf(body.position.y + (body.size.y - 28.0) * 0.5), 28.0, 28.0)
-			M.draw_cozy_card(self, pv_r, Color("#FAF6EA"), M.COL_RULE, Color(0, 0, 0, 0), 2.0)
-			draw_texture_rect(live_portrait_tex, Rect2(pv_r.position + Vector2(2.0, 2.0), pv_r.size - Vector2(4.0, 4.0)), false)
-		else:
-			var ic := M.get_duotone_icon(String(ad["icon"]), 24, not unlocked)
-			if ic != null:
-				draw_texture(ic, Vector2(roundf(body.position.x + 4.0), roundf(body.position.y + (body.size.y - 24.0) * 0.5)))
-		var half_bh := body.size.y * 0.5
-		var rx := roundf(body.position.x + 36.0)
-		var rw := body.end.x - rx - 2.0
-		M.draw_text(self, f, Vector2(rx, M.text_baseline_y(body.position.y, half_bh, 12)), app_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)
-		var badge_c := ""
-		var badge_col := M.COL_SCREEN_DIM
-		if not unlocked:
-			badge_c = "未解锁"
-		elif aid == "nook_miles" and claim_n > 0:
-			badge_c = "%d 项可领" % claim_n
-			badge_col = M.COL_HOT_SIDE
-		if not badge_c.is_empty():
-			M.draw_text(self, f, Vector2(rx, M.text_baseline_y(body.position.y, half_bh, 12)), badge_c, HORIZONTAL_ALIGNMENT_RIGHT, rw, 12, badge_col)
-		var r2_y := body.position.y + half_bh
-		var bx_c := rx
-		if coin_ic != null:
-			draw_texture(coin_ic, Vector2(bx_c, roundf(r2_y + (half_bh - 12.0) * 0.5)))
-			bx_c += 15.0
-		var b_s := IsleWalletScript.format_number(bells_n)
-		M.draw_text(self, f, Vector2(bx_c, M.text_baseline_y(r2_y, half_bh, 12)), b_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
-		var mx_c := bx_c + M.measure_text_px(b_s, 12) + 14.0
-		if mile_ic != null:
-			draw_texture(mile_ic, Vector2(mx_c, roundf(r2_y + (half_bh - 12.0) * 0.5)))
-			mx_c += 15.0
-		var m_s := IsleWalletScript.format_number(miles_n)
-		M.draw_text(self, f, Vector2(mx_c, M.text_baseline_y(r2_y, half_bh, 12)), m_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
-		return
-
-	# Standard 1320x828 Balanced Dual-Column Upper Screen (124px Live Preview + Right Clean Status)
-	var left_w := 124.0
-	var preview_box := Rect2(body.position.x, body.position.y + 2.0, left_w, body.size.y - 4.0)
-	var tx := roundf(preview_box.end.x + 12.0)
+	# Unified Rich Dual-Column Nintendo DS Upper Display at ALL resolutions (never degraded to a squished strip!)
+	var show_sz := clampf(floorf(minf(body.size.y - 2.0, body.size.x * 0.34)), 54.0, 116.0)
+	var preview_box := Rect2(roundf(body.position.x), roundf(body.position.y + (body.size.y - show_sz) * 0.5), show_sz, show_sz)
+	var tx := roundf(preview_box.end.x + (10.0 if _is_compact else 12.0))
+	var max_rw := maxf(48.0, body.end.x - tx - 2.0)
 
 	if aid == "map" and _mini_map_tex != null:
-		M.draw_lcd_screen(self, preview_box, true, false)
-		var map_h := minf(preview_box.size.y - 10.0, (preview_box.size.x - 10.0) * 96.0 / 112.0)
+		M._draw_round_box(self, preview_box, Color("#607E8E"), Color("#686054"), 1, 7)
+		var map_pad := 3.0
+		var map_h := minf(preview_box.size.y - map_pad * 2.0, (preview_box.size.x - map_pad * 2.0) * 96.0 / 112.0)
 		var map_w := roundf(map_h * 112.0 / 96.0)
-		draw_texture_rect(_mini_map_tex, Rect2(roundf(preview_box.position.x + (left_w - map_w) * 0.5), roundf(preview_box.position.y + (preview_box.size.y - map_h) * 0.5), map_w, map_h), false)
+		draw_texture_rect(_mini_map_tex, Rect2(roundf(preview_box.position.x + (show_sz - map_w) * 0.5), roundf(preview_box.position.y + (show_sz - map_h) * 0.5), map_w, map_h), false)
 	elif aid == "passport":
-		M.draw_lcd_screen(self, preview_box, false, false)
+		M.draw_cozy_card(self, preview_box, Color("#FAF6EA"), Color("#CFC4AE"), Color(0, 0, 0, 0), 3.0)
 		var face_tex: Texture2D = live_portrait_tex
 		if face_tex == null:
 			var preset := onboarding.player_preset if onboarding != null else "clover"
 			face_tex = ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), preset)
 		if face_tex != null:
-			var fsz := minf(88.0, preview_box.size.y - 14.0)
-			draw_texture_rect(face_tex, Rect2(roundf(preview_box.position.x + (left_w - fsz) * 0.5), roundf(preview_box.position.y + (preview_box.size.y - fsz) * 0.5), fsz, fsz), false)
+			M.draw_pixel_thumb(self, face_tex, preview_box.grow(-4.0))
 	else:
-		M.draw_lcd_screen(self, preview_box, true, true)
+		var card_bg := Color.html(String(ad.get("bg", "#F3EEE1"))) if unlocked else Color("#E8E2D4")
+		M.draw_cozy_card(self, preview_box, card_bg, card_bg.darkened(0.24), Color(0, 0, 0, 0), 3.0)
+		var med_sz := clampf(floorf(show_sz * 0.62), 34.0, 56.0)
+		var med_r := Rect2(roundf(preview_box.position.x + (show_sz - med_sz) * 0.5), roundf(preview_box.position.y + (show_sz - med_sz) * 0.5), med_sz, med_sz)
+		M._draw_round_box(self, med_r, Color("#FFFDF7", 0.88), card_bg.darkened(0.18), 1, 9)
 		var ic := M.get_duotone_icon(String(ad["icon"]), 24, not unlocked)
-		var stack_h := 50.0 if unlocked else 70.0
-		var y0 := roundf(preview_box.position.y + (preview_box.size.y - stack_h) * 0.5)
 		if ic != null:
-			draw_texture(ic, Vector2(roundf(preview_box.position.x + (left_w - 24.0) * 0.5), y0))
-		var bw := M.measure_text_px(app_nm, 12)
-		M.draw_text(self, f, Vector2(roundf(preview_box.position.x + (left_w - bw) * 0.5), M.text_baseline_y(y0 + 34.0, 16.0, 12)), app_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCOPE_INK)
-		if not unlocked:
-			var lk_s := "未解锁"
-			var lkw := M.measure_text_px(lk_s, 12)
-			M.draw_text(self, f, Vector2(roundf(preview_box.position.x + (left_w - lkw) * 0.5), M.text_baseline_y(y0 + 54.0, 16.0, 12)), lk_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			draw_texture(ic, Vector2(roundf(med_r.position.x + (med_sz - 24.0) * 0.5), roundf(med_r.position.y + (med_sz - 24.0) * 0.5)))
 
-	var max_rw := body.end.x - tx - 2.0
-	var title_band_y := body.position.y + 4.0
-	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(title_band_y, 20.0, 15)), app_nm, HORIZONTAL_ALIGNMENT_LEFT, -1, 15, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)
+	# Right Column: Title + Status Badge + Hairline + Contextual Subtitle + Wallet Strip
+	var row_top := body.position.y + (1.0 if body.size.y < 76.0 else 3.0)
+	var title_h := 18.0
+	var badge_s := ""
+	var badge_bg := Color("#FDF3E7")
+	var badge_bd := Color("#E6B08E")
+	var badge_fg := M.COL_HOT_SIDE
 	if not unlocked:
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(title_band_y, 20.0, 12)), "未解锁", HORIZONTAL_ALIGNMENT_RIGHT, max_rw, 12, M.COL_SCREEN_DIM)
-	elif claim_n > 0:
-		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(title_band_y, 20.0, 12)), "%d 项可领" % claim_n, HORIZONTAL_ALIGNMENT_RIGHT, max_rw, 12, M.COL_HOT_SIDE)
-	var div_y := title_band_y + 20.0 + 8.0
+		badge_s = "未解锁"
+		badge_bg = Color("#EDE7DA")
+		badge_bd = M.COL_RULE
+		badge_fg = M.COL_SCREEN_DIM
+	elif aid == "nook_miles" and claim_n > 0:
+		badge_s = "%d 项可领" % claim_n
+	var badge_w := roundf(M.measure_text_px(badge_s, 12) + 18.0) if not badge_s.is_empty() else 0.0
+	var title_avail := max_rw - (badge_w + 6.0 if badge_w > 0.0 else 0.0)
+	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(row_top, title_h, 12)), M.fit_text_px(app_nm, title_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)
+	if badge_w > 0.0:
+		var br := Rect2(roundf(body.end.x - badge_w - 2.0), roundf(row_top + 1.0), badge_w, 16.0)
+		M._draw_round_box(self, br, badge_bg, badge_bd, 1, 6)
+		M.draw_text(self, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, br.size.y, 12)), badge_s, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, badge_fg)
+
+	var div_y := roundf(row_top + title_h + 4.0)
 	M.draw_hairline(self, tx, div_y, max_rw)
 
-	var rem_y := div_y + 10.0
-	var rem_h := body.end.y - rem_y
-	var row_h := 24.0
-	var rows_tot := row_h * 2.0 + 8.0
-	var ry0 := roundf(rem_y + maxf(0.0, (rem_h - rows_tot) * 0.5))
+	var wal_h := 18.0
+	var wal_y := roundf(body.end.y - wal_h - 1.0)
+	var mid_h := wal_y - (div_y + 4.0)
+	if mid_h >= 16.0 and not app_desc.is_empty():
+		var desc_lines := M.wrap_text_px(app_desc, max_rw, 12)
+		var max_dl := 2 if mid_h >= 34.0 else 1
+		var dl_sp := 16.0
+		var dl_y0 := roundf(div_y + 4.0 + maxf(0.0, (mid_h - float(mini(max_dl, desc_lines.size())) * dl_sp) * 0.5))
+		for li in range(mini(max_dl, desc_lines.size())):
+			var ln := desc_lines[li] if li < max_dl - 1 or desc_lines.size() <= max_dl else M.fit_text_px(app_desc, max_rw, 12)
+			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(dl_y0 + float(li) * dl_sp, dl_sp, 12)), ln, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+
+	# Bottom Crisp Dual Wallet Readout (G + 里)
+	var bx_c := tx
 	if coin_ic != null:
-		draw_texture(coin_ic, Vector2(tx, roundf(ry0 + (row_h - 12.0) * 0.5)))
-	M.draw_text(self, f, Vector2(tx + 18.0, M.text_baseline_y(ry0, row_h, 12)), IsleWalletScript.format_number(bells_n), HORIZONTAL_ALIGNMENT_LEFT, max_rw - 18.0, 12, M.COL_SCREEN_INK)
-	var ry1 := ry0 + row_h + 8.0
-	if mile_ic != null:
-		draw_texture(mile_ic, Vector2(tx, roundf(ry1 + (row_h - 12.0) * 0.5)))
-	M.draw_text(self, f, Vector2(tx + 18.0, M.text_baseline_y(ry1, row_h, 12)), IsleWalletScript.format_number(miles_n), HORIZONTAL_ALIGNMENT_LEFT, max_rw - 18.0, 12, M.COL_ACCENT_TEXT)
+		draw_texture(coin_ic, Vector2(bx_c, roundf(wal_y + (wal_h - 12.0) * 0.5)))
+		bx_c += 15.0
+	var b_s := "%s G" % IsleWalletScript.format_number(bells_n)
+	M.draw_text(self, f, Vector2(bx_c, M.text_baseline_y(wal_y, wal_h, 12)), b_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+	var mx_c := bx_c + M.measure_text_px(b_s, 12) + 12.0
+	if mx_c + 34.0 <= body.end.x:
+		if mile_ic != null:
+			draw_texture(mile_ic, Vector2(mx_c, roundf(wal_y + (wal_h - 12.0) * 0.5)))
+			mx_c += 15.0
+		var m_s := "%s 里" % IsleWalletScript.format_number(miles_n)
+		M.draw_text(self, f, Vector2(mx_c, M.text_baseline_y(wal_y, wal_h, 12)), M.fit_text_px(m_s, body.end.x - mx_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)

@@ -1,5 +1,6 @@
 shader_type spatial;
 render_mode diffuse_toon, specular_disabled, cull_disabled;
+#include "res://shaders/nature.gdshaderinc"
 
 // Mai Valley v3 · 46px 2D 居民立绘严格整数像素栅格吸附 + 3D 光影 + 竖直深度校正着色器
 // 核心保证:
@@ -14,6 +15,7 @@ uniform float swim_waterline_uv : hint_range(0.0, 1.0) = 1.0;
 uniform float swim_submerge_mix : hint_range(0.0, 1.0) = 0.0;
 
 varying float v_upright_y;
+varying vec3 v_world_pos;
 
 void vertex() {
 	vec3 quad_up_vs = (MODELVIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
@@ -44,6 +46,7 @@ void vertex() {
 	}
 
 	v_upright_y = VERTEX.y;
+	v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
 void fragment() {
@@ -87,7 +90,8 @@ void fragment() {
 
 void light() {
 	if (LIGHT_IS_DIRECTIONAL) {
-		float sh = clamp(ATTENUATION, 0.0, 1.0);
+		float mtn_sh = valley_mountain_shadow(v_world_pos);
+		float sh = min(clamp(ATTENUATION, 0.0, 1.0), 1.0 - mtn_sh * 0.88);
 		vec3 sh_tint = mix(vec3(0.74, 0.78, 0.90), vec3(1.0, 1.0, 1.0), sh);
 		DIFFUSE_LIGHT += night_ambient_floor * sh_tint;
 	} else {

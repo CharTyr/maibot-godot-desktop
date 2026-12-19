@@ -618,15 +618,18 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	var is_winter := (_current_season_id == "winter")
 	var bounce_col: Color = _tree_ground_bounce_color(false)
 
-	var spawn_horizon_tree := func(pos: Vector3, arch: String, sc: float, yaw_deg: float, var_i: int, grounded_near: bool) -> void:
+	var spawn_horizon_tree := func(pos: Vector3, arch: String, sc: float, yaw_deg: float, var_i: int, grounded_near: bool, recede: float = 0.0) -> void:
 		var holder := Node3D.new()
 		holder.position = pos
 		var trunk_w := Node3D.new()
 		trunk_w.rotation_degrees.y = yaw_deg
 		trunk_w.scale = Vector3.ONE * sc
 		var t_mi := IsleTree3D.build_tree(trunk_w, arch, _current_season_id, _m8_sakura_tinted, var_i, catalog, grounded_near)
-		if t_mi != null and grounded_near:
-			t_mi.set_instance_shader_parameter("ground_bounce", bounce_col)
+		if t_mi != null:
+			if grounded_near:
+				t_mi.set_instance_shader_parameter("ground_bounce", bounce_col)
+			if recede > 0.005:
+				t_mi.set_instance_shader_parameter("border_recede", recede)
 		holder.add_child(trunk_w)
 		if grounded_near:
 			IslePlant3D.build_tree_grounding_embrace(holder, IsleTree3D.get_embrace_species(arch), _current_season_id, is_lake_b, var_i, catalog, true)
@@ -638,9 +641,9 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 	if has_north_ridge:
 		var y3 := IsleTileMapScript.tier_y(3)
 		var y4 := y3 + IsleTileMapScript.LAYER_HEIGHT_M
-		# 1. Dense staggered alpine spruce/fir/scots-pine/birch/maple curtain across the L3 boundary ridge!
-		for cz in range(1, IsleTileMapScript.HEIGHT - 12, 2):
-			for cx in range(1, IsleTileMapScript.WIDTH - 1, 2):
+		# 1. Dense staggered alpine spruce/fir/scots-pine/birch/maple curtain across the L3 boundary ridge (including cx=0 / cz=0 rim!)
+		for cz in range(0, IsleTileMapScript.HEIGHT - 12, 2):
+			for cx in range(0, IsleTileMapScript.WIDTH, 2):
 				var edge_d := mini(cz, mini(cx, IsleTileMapScript.WIDTH - 1 - cx))
 				if edge_d >= 9:
 					continue
@@ -649,12 +652,18 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 				if not tile_map.get_any_placement_at(cx, cz).is_empty():
 					continue
 				var h := absi(((cx * 374761393) + (cz * 668265263)) ^ ((cx * 17 + cz * 31) * 2654435761))
-				var keep_mod := 2 if edge_d <= 5 else 4
-				if ((h >> 3) % keep_mod) != 0:
-					continue
+				if edge_d <= 2:
+					if ((h >> 3) % 5) == 0:
+						continue
+				elif edge_d <= 5:
+					if ((h >> 3) % 2) != 0:
+						continue
+				else:
+					if ((h >> 3) % 4) != 0:
+						continue
 				var wp := tile_map.cell_center_world(cx, cz)
-				var jx := (float((h >> 6) % 11) - 5.0) * 0.16
-				var jz := (float((h >> 10) % 11) - 5.0) * 0.16
+				var jx := (float((h >> 6) % 15) - 7.0) * 0.17
+				var jz := (float((h >> 10) % 15) - 7.0) * 0.17
 				var sp_roll: int = (h >> 5) % 10
 				var arch_r: String = "lake_spruce"
 				if sp_roll < 4:
@@ -667,37 +676,60 @@ func _build_boundary_horizon_framing(is_tour_island: bool) -> void:
 					arch_r = "lake_birch"
 				else:
 					arch_r = "lake_maple"
-				var sc := 0.96 + float((h >> 14) % 7) * 0.032
-				spawn_horizon_tree.call(Vector3(wp.x + jx, y3, wp.z + jz), arch_r, sc, float(((h >> 2) % 60) - 30), (h >> 1) % 3, true)
+				var sc := 0.96 + float((h >> 14) % 7) * 0.036
+				# Whole-tree calm tonal recession: innermost playable-rim trees (edge_d>=5) stay 100% vivid; deeper rim steps quietly back!
+				var rec_in := clampf(float(5 - edge_d) * 0.125, 0.0, 0.62)
+				spawn_horizon_tree.call(Vector3(wp.x + jx, y3, wp.z + jz), arch_r, sc, float(((h >> 2) % 60) - 30), (h >> 1) % 3, true, rec_in)
 				if edge_d >= 4 and (((h >> 8) % 7) == 0):
 					_add_catalog_piece(root, "env_mossy_boulders", Vector3(wp.x + jx * 0.6 + 1.1, y3, wp.z + jz * 0.6 + 0.9), float((h * 13) % 360), Vector3.ONE * 1.18)
 
-		# 2. Outer alpine skirt conifer backdrop (North, West, East) so panning past the ridge sees endless pines!
-		for ix in range(-18, 130, 5):
-			var wx := map_x0 + float(ix) * cs
-			for row_i in range(3):
-				var h_n := absi((ix * 83492791) ^ (row_i * 2971215073))
-				var wz := map_z0 - 3.6 - float(row_i) * 6.8 + (float((h_n >> 4) % 9) - 4.0) * 0.35
+		# 2. Dense overlapping outer alpine conifer forest (North, West, East) bridged seamlessly across map_x0/map_x1/map_z0 (zero firebreak gap!)
+		for ix in range(-14, 126, 2):
+			for row_i in range(5):
+				var h_n := absi(((ix + 31) * 83492791) ^ ((row_i + 7) * 2971215073))
+				if row_i >= 3 and ((h_n >> 2) % 4) == 0:
+					continue
+				var stag_x := (cs * 0.5) if (row_i % 2 == 1) else 0.0
+				var jx_n := (float((h_n >> 8) % 15) - 7.0) * 0.21
+				var jz_n := (float((h_n >> 4) % 15) - 7.0) * 0.20
+				var wx := map_x0 + float(ix) * cs + stag_x + jx_n
+				var wz := map_z0 - 1.2 - float(row_i) * 3.7 + jz_n
 				var wy := y4 if wz <= map_z0 - 14.0 else y3
-				var sc_n := 1.02 + float(row_i) * 0.08 + float(h_n % 5) * 0.03
-				var arch_n: String = "lake_spruce" if (h_n % 5 < 3) else ("lake_fir" if (h_n % 5 == 3) else "lake_birch")
-				spawn_horizon_tree.call(Vector3(wx, wy, wz), arch_n, sc_n, float((h_n % 50) - 25), h_n % 2, false)
+				var sc_n := 0.96 + float(row_i) * 0.055 + float(h_n % 7) * 0.032
+				var sp_n := (h_n >> 1) % 10
+				var arch_n: String = "lake_spruce" if sp_n < 4 else ("lake_fir" if sp_n < 7 else ("lake_scots_pine" if sp_n < 9 else "lake_birch"))
+				var rec_n := clampf(0.68 + float(row_i) * 0.085, 0.0, 0.98)
+				spawn_horizon_tree.call(Vector3(wx, wy, wz), arch_n, sc_n, float((h_n % 60) - 30), h_n % 3, false, rec_n)
 
 		var wz_row := IsleTileMapScript.HEIGHT - 14
 		for cz_s in range(40, IsleTileMapScript.HEIGHT):
 			if tile_map.is_water_cell(0, cz_s):
 				wz_row = cz_s - 4
 				break
-		for iz in range(0, wz_row, 4):
-			var wz_w := map_z0 + float(iz) * cs
-			for col_i in range(3):
-				var h_w := absi((iz * 49979687) ^ (col_i * 15485863))
-				var wx_w := map_x0 - 3.8 - float(col_i) * 6.4 + (float((h_w >> 3) % 7) - 3.0) * 0.32
-				var sc_w := 1.00 + float(col_i) * 0.07 + float(h_w % 5) * 0.03
-				var arch_w: String = "lake_spruce" if (h_w % 3 != 0) else "lake_fir"
-				spawn_horizon_tree.call(Vector3(wx_w, y3, wz_w), arch_w, sc_w, float((h_w % 50) - 25), h_w % 2, false)
-				var wx_e := map_x1 + 3.8 + float(col_i) * 6.4 + (float((h_w >> 5) % 7) - 3.0) * 0.32
-				spawn_horizon_tree.call(Vector3(wx_e, y3, wz_w), arch_w, sc_w, float(((h_w * 7) % 50) - 25), (h_w + 1) % 2, false)
+		for iz in range(0, wz_row, 2):
+			for col_i in range(5):
+				var h_w := absi(((iz + 19) * 49979687) ^ ((col_i + 5) * 15485863))
+				if col_i >= 4 and ((h_w >> 2) % 3) == 0:
+					continue
+				var stag_z := (cs * 0.5) if (col_i % 2 == 1) else 0.0
+				var jx_w := (float((h_w >> 3) % 15) - 7.0) * 0.20
+				var jz_w := (float((h_w >> 7) % 15) - 7.0) * 0.21
+				var wz_w := map_z0 + float(iz) * cs + stag_z + jz_w
+				var wx_w := map_x0 - 1.2 - float(col_i) * 3.6 + jx_w
+				var sc_w := 0.96 + float(col_i) * 0.055 + float(h_w % 7) * 0.032
+				var sp_w := (h_w >> 1) % 10
+				var arch_w: String = "lake_spruce" if sp_w < 4 else ("lake_fir" if sp_w < 7 else ("lake_scots_pine" if sp_w < 9 else "lake_birch"))
+				var rec_w := clampf(0.68 + float(col_i) * 0.085, 0.0, 0.98)
+				spawn_horizon_tree.call(Vector3(wx_w, y3, wz_w), arch_w, sc_w, float((h_w % 60) - 30), h_w % 3, false, rec_w)
+
+				var h_e := absi(((iz + 43) * 67867967) ^ ((col_i + 11) * 32452843))
+				var jx_e := (float((h_e >> 3) % 15) - 7.0) * 0.20
+				var jz_e := (float((h_e >> 7) % 15) - 7.0) * 0.21
+				var wz_e := map_z0 + float(iz) * cs + stag_z + jz_e
+				var wx_e := map_x1 + 1.2 + float(col_i) * 3.6 + jx_e
+				var sp_e := (h_e >> 1) % 10
+				var arch_e: String = "lake_spruce" if sp_e < 4 else ("lake_fir" if sp_e < 7 else ("lake_scots_pine" if sp_e < 9 else "lake_birch"))
+				spawn_horizon_tree.call(Vector3(wx_e, y3, wz_e), arch_e, sc_w, float((h_e % 60) - 30), h_e % 3, false, rec_w)
 
 		# 3. Distant far-shore pine crowns across the wide southern lake (z = map_z1 + 26..36)
 		var far_islets: Array[Array] = [

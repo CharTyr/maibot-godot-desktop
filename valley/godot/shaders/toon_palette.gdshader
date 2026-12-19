@@ -12,6 +12,8 @@ uniform float wind_amp = 0.032;
 uniform float time_of_day_shade_bias : hint_range(-1.0, 2.0) = 0.0;
 uniform float shadow_floor : hint_range(0.20, 0.85) = 0.35;
 uniform vec3 night_tint : source_color = vec3(1.0, 1.0, 1.0);
+// Per-instance deep-woods border atmospheric recession (index 0 in BOTH toon_palette & toon_palette_opaque -> zero slot mismatch!)
+instance uniform float border_recede = 0.0;
 // Per-instance lower-trunk ground-albedo bounce & tier-independent root crevice anchor (alpha=0 on non-trees -> zero side effects)
 instance uniform vec4 ground_bounce = vec4(0.0, 0.0, 0.0, 0.0);
 
@@ -293,7 +295,9 @@ void light() {
 			float sun_lift = win_sun * 0.28 * sun_vis;
 			lit_score = ndl * shadow_f + sun_lift - time_of_day_shade_bias * 0.19;
 		} else {
-			float shadow_f = mix(shadow_floor, 1.0, clean_att);
+			float mtn_sh = valley_mountain_shadow(v_world_pos);
+			float eff_att = min(clean_att, 1.0 - mtn_sh);
+			float shadow_f = mix(shadow_floor, 1.0, eff_att);
 			float crown_bias = wind_sway ? (smoothstep(1.8, 5.0, v_local_y) * 0.045) : 0.0;
 			float bayer_toon = bayer2x2_norm(w_bayer) * 0.022;
 			lit_score = ndl * shadow_f + crown_bias + bayer_toon - time_of_day_shade_bias * 0.21;
@@ -325,6 +329,14 @@ void light() {
 		}
 		if (!indoor_gi_active && emissive_strength < 0.05) {
 			ramp_col *= mix(vec3(1.0), vec3(0.70, 0.80, 0.94), valley_cloud(v_world_pos.xz));
+			if (border_recede > 0.005) {
+				float rec = clamp(border_recede, 0.0, 1.0);
+				vec3 mid_pal = texelFetch(palette_tex, ivec2(2, v_ramp_row), 0).rgb;
+				ramp_col = mix(ramp_col, mid_pal * 0.86, rec * 0.42);
+				float rluma = dot(ramp_col, vec3(0.299, 0.587, 0.114));
+				ramp_col = mix(ramp_col, vec3(rluma), rec * 0.34);
+				ramp_col = mix(ramp_col, vec3(0.16, 0.25, 0.27), rec * 0.48);
+			}
 		}
 		ramp_col = mix(ramp_col * v_paper_tint, ghost_tint, ghost_mix);
 		DIFFUSE_LIGHT += (ramp_col / max(ALBEDO, vec3(0.02))) * night_tint;

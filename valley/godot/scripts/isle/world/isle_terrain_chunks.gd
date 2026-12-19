@@ -501,10 +501,59 @@ func rebuild_horizon_skirt() -> void:
 			elif tile_map.is_water_cell(IsleTileMapScript.WIDTH - 1, cz_e + 1):
 				_emit_bank_span(st_cliff, Vector3(map_x1 + 46.0, 0.0, e_zb), Vector3(map_x1, 0.0, e_zb), e_y, by0, Vector3(0, 0, 1), uv_stone_a)
 
-		# Gently stepped L4 distant mountain backdrop hills beyond N/W/E borders for layered alpine depth!
+		# Gently stepped L4 distant mountain backdrop hills beyond N border (staggered organically so zero ruler-straight cliff line!)
 		var y4 := y3 + IsleTileMapScript.LAYER_HEIGHT_M
 		_emit_grass_quad(st_grass, map_x0 - ext, map_x1 + ext, map_z0 - ext, map_z0 - 14.0, y4, g_col)
-		_emit_cliff_span(st_cliff, Vector3(map_x1 + 44.0, 0.0, map_z0 - 14.0), Vector3(map_x0 - 44.0, 0.0, map_z0 - 14.0), y4, y3, Vector3(0, 0, 1), uv_lip, uv_earth, uv_earth_deep)
+		var n_seg_x := map_x0 - 44.0
+		while n_seg_x < map_x1 + 44.0:
+			var n_seg_x1 := minf(n_seg_x + 14.0, map_x1 + 44.0)
+			var n_jog := float(posmod(int(absf(n_seg_x * 13.0)), 3)) * 1.4
+			var z_lip := map_z0 - 14.0 + n_jog
+			if n_jog > 0.1:
+				_emit_grass_quad(st_grass, n_seg_x, n_seg_x1, map_z0 - 14.0, z_lip, y4, g_col)
+			_emit_cliff_span(st_cliff, Vector3(n_seg_x1, 0.0, z_lip), Vector3(n_seg_x, 0.0, z_lip), y4, y3, Vector3(0, 0, 1), uv_lip, uv_earth, uv_earth_deep)
+			n_seg_x = n_seg_x1
+
+		# Sculpted towering voxel-terrace alpine mountain massifs encircling W / N / E ridges & SW / SE fjord headlands!
+		# Placed cleanly BEHIND the 3 outer horizon pine columns (18m+ outside map bounds) using staggered foothill spurs so zero straight wall or buried trees!
+		var uv_summit_cap := _ramp_uv("wall_cream" if is_winter else "stone_warm")
+		var emit_alpine_peak := func(pcx: float, pcz: float, base_rx: float, base_rz: float, base_y: float, total_h: float, tiers: int) -> void:
+			var prev_y := base_y
+			for ti in range(tiers):
+				var frac0 := float(ti) / float(tiers)
+				var frac1 := float(ti + 1) / float(tiers)
+				var shrink := lerpf(1.0, 0.30, pow(frac0, 0.85))
+				var rx_t := maxf(4.0, base_rx * shrink)
+				var rz_t := maxf(4.0, base_rz * shrink)
+				var top_y := base_y + total_h * frac1
+				var is_summit := (ti >= tiers - 1)
+				var tier_lip := uv_summit_cap if (is_summit or (is_winter and ti >= tiers - 2)) else uv_lip
+				var tier_wall := uv_stone_a if (ti >= 1) else uv_earth
+				var tier_top_col := rock_col if (is_summit and not is_winter) else g_col
+				_emit_grass_quad(st_grass, pcx - rx_t, pcx + rx_t, pcz - rz_t, pcz + rz_t, top_y, tier_top_col)
+				_emit_cliff_span(st_cliff, Vector3(pcx - rx_t, 0.0, pcz - rz_t), Vector3(pcx + rx_t, 0.0, pcz - rz_t), top_y, prev_y, Vector3(0, 0, -1), tier_lip, tier_wall, uv_earth_deep, uv_stone_b, Vector2(-1.0, -1.0), true, true)
+				_emit_cliff_span(st_cliff, Vector3(pcx + rx_t, 0.0, pcz + rz_t), Vector3(pcx - rx_t, 0.0, pcz + rz_t), top_y, prev_y, Vector3(0, 0, 1), tier_lip, tier_wall, uv_earth_deep, uv_stone_b, Vector2(-1.0, -1.0), true, true)
+				_emit_cliff_span(st_cliff, Vector3(pcx - rx_t, 0.0, pcz + rz_t), Vector3(pcx - rx_t, 0.0, pcz - rz_t), top_y, prev_y, Vector3(-1, 0, 0), tier_lip, tier_wall, uv_earth_deep, uv_stone_b, Vector2(-1.0, -1.0), true, true)
+				_emit_cliff_span(st_cliff, Vector3(pcx + rx_t, 0.0, pcz - rz_t), Vector3(pcx + rx_t, 0.0, pcz + rz_t), top_y, prev_y, Vector3(1, 0, 0), tier_lip, tier_wall, uv_earth_deep, uv_stone_b, Vector2(-1.0, -1.0), true, true)
+				prev_y = top_y
+
+		# West towering sierra (staggered behind outer pine columns at map_x0 - 20..-36m so all 3 outer pine rows stand unobstructed!)
+		emit_alpine_peak.call(map_x0 - 38.0, -48.0, 16.0, 18.0, y3, 21.0, 4)
+		emit_alpine_peak.call(map_x0 - 34.0, -16.0, 14.0, 16.0, y3, 25.0, 5)
+		emit_alpine_peak.call(map_x0 - 40.0,  14.0, 18.0, 20.0, y3, 30.0, 5)
+		emit_alpine_peak.call(map_x0 - 35.0,  46.0, 14.0, 16.0, y3, 24.0, 4)
+		emit_alpine_peak.call(map_x0 - 37.0,  74.0, 15.0, 16.0, y3, 20.0, 4)
+		# East towering sierra (staggered behind outer pine columns at map_x1 + 20..+36m!)
+		emit_alpine_peak.call(map_x1 + 38.0, -50.0, 16.0, 18.0, y3, 22.0, 4)
+		emit_alpine_peak.call(map_x1 + 34.0, -18.0, 14.0, 16.0, y3, 26.0, 5)
+		emit_alpine_peak.call(map_x1 + 40.0,  12.0, 18.0, 20.0, y3, 31.0, 5)
+		emit_alpine_peak.call(map_x1 + 35.0,  44.0, 14.0, 16.0, y3, 25.0, 4)
+		emit_alpine_peak.call(map_x1 + 37.0,  72.0, 15.0, 16.0, y3, 21.0, 4)
+		# North layered alpine summits rising prominently behind the northern pine forest (map_z0 - 22..-42m)
+		emit_alpine_peak.call(-74.0, map_z0 - 34.0, 22.0, 13.0, y4, 19.0, 4)
+		emit_alpine_peak.call(-14.0, map_z0 - 36.0, 26.0, 14.0, y4, 25.0, 5)
+		emit_alpine_peak.call( 48.0, map_z0 - 35.0, 24.0, 13.0, y4, 22.0, 4)
+		emit_alpine_peak.call( 96.0, map_z0 - 32.0, 20.0, 12.0, y4, 17.0, 4)
 
 		# Distant far-shore pine ridge islets across the wide southern lake (z = map_z1 + 26..48)
 		var far_islets: Array[Array] = [
@@ -524,6 +573,10 @@ func rebuild_horizon_skirt() -> void:
 			_emit_cliff_span(st_cliff, Vector3(icx + irx, 0.0, icz + irz), Vector3(icx - irx, 0.0, icz + irz), ih, by0, Vector3(0, 0, 1), uv_lip, uv_stone_a, uv_earth_deep)
 			_emit_cliff_span(st_cliff, Vector3(icx - irx, 0.0, icz + irz), Vector3(icx - irx, 0.0, icz - irz), ih, by0, Vector3(-1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
 			_emit_cliff_span(st_cliff, Vector3(icx + irx, 0.0, icz - irz), Vector3(icx + irx, 0.0, icz + irz), ih, by0, Vector3(1, 0, 0), uv_lip, uv_stone_a, uv_earth_deep)
+
+		# Towering SW & SE fjord crags rising behind the southern far-shore pine terraces (leaving central ferry pass sunlit!)
+		emit_alpine_peak.call(-74.0, map_z1 + 36.0, 34.0, 18.0, 1.35, 24.0, 5)
+		emit_alpine_peak.call( 76.0, map_z1 + 34.0, 36.0, 18.0, 1.45, 26.0, 5)
 	else:
 		# Ocean Island & Mystery Tour Islets: seamless infinite water on all 4 sides!
 		emit_water_rect.call(map_x0 - ext, map_x1 + ext, map_z0 - ext, map_z0)

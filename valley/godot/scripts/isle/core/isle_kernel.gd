@@ -8609,9 +8609,34 @@ func _sync_isle_atmosphere(force: bool = false) -> void:
 			om.set_shader_parameter("mist_far_strength", far_s)
 			om.set_shader_parameter("mist_color", mist_col)
 			om.set_shader_parameter("mist_base_y", IsleTileMapScript.WATER_SURFACE_Y)
-		elif not is_in:
-			om.set_shader_parameter("mist_basin_strength", 0.0)
-			om.set_shader_parameter("mist_far_strength", 0.0)
+			var bw_min_x := IsleTileMapScript.ORIGIN_X + 9.0
+			var bw_max_x := IsleTileMapScript.ORIGIN_X + float(IsleTileMapScript.WIDTH) * IsleTileMapScript.TILE_SIZE_M - 9.0
+			var bw_min_z := IsleTileMapScript.ORIGIN_Z + 9.0
+			om.set_shader_parameter("border_woods_fade", Vector4(bw_min_x, bw_max_x, bw_min_z, 1.0))
+		else:
+			if not is_in:
+				om.set_shader_parameter("mist_basin_strength", 0.0)
+				om.set_shader_parameter("mist_far_strength", 0.0)
+			om.set_shader_parameter("border_woods_fade", Vector4(-99.0, 99.0, -83.0, 0.0))
+	# Lake District towering ring-mountain sunlight occlusion (shifts naturally with solar hour; strictly 0.0 on Ocean Island & indoors!)
+	var amap_sh := _active_outdoor_map()
+	var lk_sh_on := (not is_in and amap_sh != null and amap_sh.is_lake())
+	if game != null:
+		game.set("lake_mountain_shadow_active", lk_sh_on)
+	if lk_sh_on:
+		var sun_v := Vector3(-0.22, 0.72, 0.65)
+		if game != null and game.get("sun_light") is DirectionalLight3D:
+			sun_v = (game.get("sun_light") as DirectionalLight3D).basis.z.normalized()
+		var mtn_sh_w := clampf((1.0 - night_w * 0.92) * (1.0 - (0.55 if rain_now else 0.0)), 0.0, 1.0)
+		var lk_vec := Vector4(sun_v.x, maxf(sun_v.y, 0.16), sun_v.z, mtn_sh_w)
+		if game != null:
+			game.set("last_lake_shadow_vec", lk_vec)
+		RenderingServer.global_shader_parameter_set("mv_lake_shadow", lk_vec)
+	else:
+		var zero_vec := Vector4(0.0, 1.0, 0.0, 0.0)
+		if game != null:
+			game.set("last_lake_shadow_vec", zero_vec)
+		RenderingServer.global_shader_parameter_set("mv_lake_shadow", zero_vec)
 	if world_props != null:
 		var actor_floor := Color(1.0, 1.0, 1.0).lerp(Color(0.98, 0.86, 0.76), dusk_w * 0.55).lerp(Color(0.70, 0.78, 0.94), night_w * 0.75)
 		var bub_tint := Color(1.0, 1.0, 1.0).lerp(Color(0.92, 0.94, 1.0), night_w * 0.35)

@@ -423,10 +423,11 @@ void fragment() {
 		float coastWavePx = is_ocean_surf
 			? (sin(q_xz.x * 0.44 + q_xz.y * 0.32) * 1.15 + sin(q_xz.x * 1.05 - q_xz.y * 0.80 + 1.5) * 0.45)
 			: ((sin(q_xz.x * 0.36 - q_xz.y * 0.29 + 0.5) * 0.30 + cos(q_xz.x * 0.22 + q_xz.y * 0.41 + 1.7) * 0.20) * 1.2);
-		float swashSlide = is_ocean_surf ? (sin(TIME * 1.35 + q_xz.x * 0.28 + q_xz.y * 0.22) * 0.55) : 0.0;
+		vec3 swash = is_ocean_surf ? eval_beach_swash(q_xz, TIME) : vec3(0.0);
 		float rawBankPx = bank_distance(q_xz) + coastWavePx;
+		// On Ocean Island, shorePx advances smoothly landward with swash.x (0..+4.2px) and hands off seamlessly to meadow_grass sloped sand run-up!
 		float shorePx = is_ocean_surf
-			? (rawBankPx + swashSlide + 5.0)
+			? (rawBankPx + 2.8 + swash.x * 4.2)
 			: (in_beach_tile ? (rawBankPx + 3.2) : (rawBankPx - 0.65));
 
 		// Pixel-snapped beach surf & river-mouth clip: landward of the crisp wave lip, reveal the real sloped wet beach mesh underneath!
@@ -483,13 +484,14 @@ void fragment() {
 		if (dBand < 0.20) water = eff_shallow;
 		if (dBand < 0.08) water = shoalCol;
 
-		// Delicate sunlit pixel Voronoi caustics strictly in crystal-clear shallows (amplified automatically during M5 diving!)
+		// Delicate sunlit pixel Voronoi caustics strictly in crystal-clear shallows (calmed inside Lake District mountain shade!)
+		float mtn_sh_f = valley_mountain_shadow(v_world_pos);
 		vec2 bedPos = wp - slope * (1.2 + 1.6 * depthNorm);
 		float voroCaustic = evalPixelVoronoiCaustics(bedPos, slope, TIME, dive_submerge_mix);
-		if (voroCaustic > 0.52 && (dBand < 0.26 || dive_submerge_mix > 0.05) && night_approx < 0.72 && rain_amount < 0.55) {
+		if (voroCaustic > 0.52 && (dBand < 0.26 || dive_submerge_mix > 0.05) && night_approx < 0.72 && rain_amount < 0.55 && mtn_sh_f < 0.65) {
 			vec3 caustCol = mix(shoalCol, eff_foam, 0.38);
 			float caustA = mix(voroCaustic > 0.82 ? 0.17 : 0.09, voroCaustic > 0.82 ? 0.42 : 0.24, dive_submerge_mix);
-			water = mix(water, caustCol, caustA * (1.0 - night_approx * 0.65));
+			water = mix(water, caustCol, caustA * (1.0 - night_approx * 0.65) * (1.0 - mtn_sh_f * 0.85));
 		}
 
 		// Authentic 1px-tall horizontal pixel-art wave crest dashes + subtle deep-water wave-trough shadow dashes
@@ -765,44 +767,42 @@ void fragment() {
 		vec2 sparkCell = floor(wp / vec2(3.0, 2.0));
 		float sparkSeed = hash21(sparkCell);
 		float sparkBlink = 0.5 + 0.5 * sin(TIME * 3.4 + sparkSeed * 25.13 + wp.x * 0.17);
-		if (sparkSeed > 0.91 && sparkBlink > 0.82 && h0 > 0.15 && depthNorm > 0.18 && rain_amount < 0.45 && !on_float_flora) {
+		if (sparkSeed > 0.91 && sparkBlink > 0.82 && h0 > 0.15 && depthNorm > 0.18 && rain_amount < 0.45 && !on_float_flora && mtn_sh_f < 0.45) {
 			vec3 glintCol = mix(mix(vec3(1.0, 0.99, 0.92), vec3(1.0, 0.86, 0.58), dusk_approx), vec3(0.76, 0.88, 1.0), night_approx);
-			water = mix(water, glintCol, 0.86);
+			water = mix(water, glintCol, 0.86 * (1.0 - mtn_sh_f));
 		}
 
 		if (is_ocean_surf) {
-			// Crisp Hand-Pixeled Ocean Beach Surf (matches waterfall & toon_palette_opaque! Zero blurry Gaussian haze, zero hard sand-mask seam!)
-			float arcWarp = sin(wp.x * 0.045 + wp.y * 0.036) * 1.15;
-			float tWave1 = fract(TIME * 0.24 + arcWarp * 0.10);
-			float tWave2 = fract(TIME * 0.24 + 0.50 + arcWarp * 0.10);
-			float d1 = mix(20.0, 1.5, pow(tWave1, 0.78));
-			float d2 = mix(20.0, 1.5, pow(tWave2, 0.78));
+			// Synchronized Living Ocean Beach Surf: incoming wave rollers crash at shore and surge onto the sloped beach sand!
+			float tWave1 = swash.z;
+			float tWave2 = fract(swash.z + 0.50);
+			float d1 = mix(24.0, 0.6, pow(tWave1, 0.76));
+			float d2 = mix(24.0, 0.6, pow(tWave2, 0.76));
 			float env1 = sin(tWave1 * 3.14159265);
 			float env2 = sin(tWave2 * 3.14159265);
-			float waveJit = (vnoise(wp * 0.14 + vec2(TIME * 0.16, 0.0)) - 0.5) * 1.45;
+			float waveJit = (vnoise(wp * 0.14 + vec2(TIME * 0.18, 0.0)) - 0.5) * 1.55;
 			float jd = shorePx + waveJit;
 
-			vec3 foamMid = mix(shoalCol, eff_foam, 0.52);
+			vec3 foamMid = mix(shoalCol, eff_foam, 0.56);
 			col = water;
-			// Crisp 1-2px frothy shoreline lip right where surf meets wet beach sand
-			bool onShoreLip = (shorePx < 1.85) || (shorePx < 3.1 && (waveJit + bayer * 0.9) > 0.15);
-			// Crisp rolling 1-2px incoming wave-crest ribbons
-			bool onCrest1 = (env1 > 0.28) && (abs(jd - d1) < (0.85 + 0.45 * env1));
-			bool onCrest2 = (env2 > 0.28) && (abs(jd - d2) < (0.85 + 0.45 * env2));
-			// Crisp pixel foam lace pockets in the shallow surf band
+			// Leading frothy surf lip widens slightly during energetic surge and breaks into lacy foam on retreat
+			float lipWidth = 1.65 + swash.x * 1.15;
+			bool onShoreLip = (shorePx < lipWidth) || (shorePx < (lipWidth + 1.5) && (waveJit + bayer * 0.85) > 0.10);
+			bool onCrest1 = (env1 > 0.24) && (abs(jd - d1) < (0.85 + 0.55 * env1));
+			bool onCrest2 = (env2 > 0.28) && (abs(jd - d2) < (0.75 + 0.45 * env2));
 			bool onLace = false;
-			if (shorePx < 10.5 && shorePx >= 1.8) {
-				float cells = foamBubbleWalls(wp * 0.20 + vec2(sin(TIME * 0.55) * 0.35, TIME * 0.22));
-				onLace = (cells < (0.20 - shorePx * 0.012));
+			if (shorePx < (10.5 + swash.x * 3.5) && shorePx >= lipWidth * 0.85) {
+				float cells = foamBubbleWalls(wp * 0.20 + vec2(sin(TIME * 0.55) * 0.35, TIME * 0.24));
+				onLace = (cells < (0.21 + swash.x * 0.05 - shorePx * 0.012));
 			}
 			if (onLace) {
 				col = foamMid;
 			}
 			if (onCrest1 || onCrest2) {
-				col = ((abs(jd - d1) < 0.65 && env1 > 0.45) || (abs(jd - d2) < 0.65 && env2 > 0.45)) ? eff_foam : foamMid;
+				col = ((abs(jd - d1) < 0.70 && env1 > 0.40) || (abs(jd - d2) < 0.65 && env2 > 0.45)) ? eff_foam : foamMid;
 			}
 			if (onShoreLip) {
-				col = (shorePx < 1.35) ? eff_foam : foamMid;
+				col = (shorePx < (1.25 + swash.x * 0.65)) ? eff_foam : foamMid;
 			}
 		} else {
 			// Crisp Inland River & Lake Shoreline: clean 1px animated foam-lip shimmer + crystal shallow shelf (zero blurry glow!)
@@ -843,8 +843,11 @@ void fragment() {
 
 void light() {
 	if (LIGHT_IS_DIRECTIONAL) {
-		float sh = smoothstep(0.38, 0.62, clamp(ATTENUATION, 0.0, 1.0));
-		vec3 lit_mul = mix(vec3(0.64, 0.74, 0.90), vec3(1.0, 0.99, 0.97), sh);
+		float mtn_sh = valley_mountain_shadow(v_world_pos);
+		float eff_att = min(clamp(ATTENUATION, 0.0, 1.0), 1.0 - mtn_sh);
+		float sh = smoothstep(0.38, 0.62, eff_att);
+		vec3 sh_tint = lake_mode ? vec3(0.54, 0.68, 0.86) : vec3(0.64, 0.74, 0.90);
+		vec3 lit_mul = mix(sh_tint, vec3(1.0, 0.99, 0.97), sh);
 		lit_mul *= max(1.0 - time_shade_bias * 0.20, 0.48);
 		DIFFUSE_LIGHT += lit_mul * night_tint;
 	} else {

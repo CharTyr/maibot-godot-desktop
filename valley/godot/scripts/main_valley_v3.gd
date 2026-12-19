@@ -62,6 +62,8 @@ var _has_pending_nav_dirty_rect: bool = false
 var _pending_nav_dirty_rect: Rect2 = Rect2()
 var last_mist_far: float = 0.0
 var last_mist_basin: float = 0.0
+var lake_mountain_shadow_active: bool = false
+var last_lake_shadow_vec: Vector4 = Vector4(0.0, 1.0, 0.0, 0.0)
 
 var cam_home_target_pos: Vector3 = Vector3(0.15, 2.35, -0.35)
 var cam_target_pos: Vector3 = Vector3(0.15, 2.35, -0.35)
@@ -1581,6 +1583,13 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 	sun_light.directional_shadow_max_distance = 56.0 if is_in else 68.0
 
 	var dir_to_sun: Vector3 = sun_basis.z.normalized()
+	if lake_mountain_shadow_active and not is_in:
+		var next_w: float = clampf((1.0 - night_w * 0.92) * (1.0 - rain_amt * 0.55), 0.0, 1.0)
+		last_lake_shadow_vec = Vector4(dir_to_sun.x, maxf(dir_to_sun.y, 0.16), dir_to_sun.z, next_w)
+		RenderingServer.global_shader_parameter_set("mv_lake_shadow", last_lake_shadow_vec)
+	elif last_lake_shadow_vec.w > 0.001:
+		last_lake_shadow_vec = Vector4(0.0, 1.0, 0.0, 0.0)
+		RenderingServer.global_shader_parameter_set("mv_lake_shadow", last_lake_shadow_vec)
 
 	catalog.apply_continuous_lighting_state(dusk_w, night_w, is_in, w_id, b_id)
 	if scene_loader != null:
@@ -1831,6 +1840,7 @@ func sync_atmosphere_uniforms(override_hour: float = -1.0) -> void:
 		if out_mat != null and out_mat.shader != null:
 			out_mat.set_shader_parameter("mist_far_strength", 0.0)
 			out_mat.set_shader_parameter("mist_basin_strength", 0.0)
+			out_mat.set_shader_parameter("border_woods_fade", Vector4(-99.0, 99.0, -83.0, 0.0))
 	else:
 		var biome_scale: float = 1.0
 		if b_id == "misty_coast":

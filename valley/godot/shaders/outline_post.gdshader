@@ -20,6 +20,8 @@ uniform float mist_basin_strength : hint_range(0.0, 1.0) = 0.0;
 uniform vec3 mist_color : source_color = vec3(0.93, 0.94, 0.92);
 uniform float mist_focus_depth = 34.0;
 uniform float mist_base_y = 0.0;
+// Impassable Lake District mountain-forest boundary soft-focus & mist fade (x: west X, y: east X, z: north Z, w: active 0..1)
+uniform vec4 border_woods_fade = vec4(-99.0, 99.0, -83.0, 0.0);
 
 uniform float dusk_mix : hint_range(0.0, 1.0) = 0.0;
 uniform float night_mix : hint_range(0.0, 1.0) = 0.0;
@@ -292,8 +294,23 @@ void fragment() {
 	float z_u2 = -p_u2.z;
 	float z_d2 = -p_d2.z;
 
-	bool need_world_c = has_xray || ((mist_far_strength > 0.002 || mist_basin_strength > 0.002) && z_c < 175.0);
+	bool has_border_fade = (border_woods_fade.w > 0.005) && (indoor_mix < 0.5);
+	bool need_world_c = has_xray || (((mist_far_strength > 0.002 || mist_basin_strength > 0.002) || has_border_fade) && z_c < 175.0);
 	vec3 world_c = need_world_c ? (INV_VIEW_MATRIX * vec4(p_c, 1.0)).xyz : vec3(0.0);
+
+	// Subtle impassable deep-woods outline softening (strictly crisp pixel art — NO blur, NO bright white fog!)
+	float bfade = 0.0;
+	if (has_border_fade && z_c < 175.0) {
+		float pen_w = border_woods_fade.x - world_c.x;
+		float pen_e = world_c.x - border_woods_fade.y;
+		float pen_n = border_woods_fade.z - world_c.z;
+		float pen = max(pen_w, max(pen_e, pen_n));
+		if (pen > 0.0) {
+			float out_phys = max(max(-112.0 - world_c.x, world_c.x - 112.0), -96.0 - world_c.z);
+			float height_gate = max(smoothstep(3.4, 4.75, world_c.y), smoothstep(-1.0, 2.0, out_phys));
+			bfade = smoothstep(0.0, 14.0, pen) * height_gate * border_woods_fade.w;
+		}
+	}
 
 	int near_bg_cardinals = int(z_l - z_c > eff_depth_threshold)
 		+ int(z_r - z_c > eff_depth_threshold)
@@ -329,7 +346,10 @@ void fragment() {
 	if (is_silhouette) {
 		float base_luma = dot(base_col, vec3(0.299, 0.587, 0.114));
 		vec3 tinted_ink = mix(outline_color, base_col * 0.36 + outline_color * 0.52, 0.28);
-		final_col = mix(base_col * 0.45, tinted_ink, mix(0.86, 0.94, smoothstep(0.15, 0.65, base_luma)));
+		vec3 ink_col = mix(base_col * 0.45, tinted_ink, mix(0.86, 0.94, smoothstep(0.15, 0.65, base_luma)));
+		// Gently soften dark foreground ink outlines on unreachable deep-woods trees into muted pine-toned outlines
+		vec3 soft_ink = mix(base_col * 0.72, ink_col, 0.32);
+		final_col = mix(ink_col, soft_ink, smoothstep(0.05, 0.85, bfade));
 	} else if (!is_xray_dither_dot && z_c < 180.0) {
 		vec3 n_u = reconstruct_view_normal(p_u, p_ul, p_ur, p_u2, p_c);
 		vec3 n_l = reconstruct_view_normal(p_l, p_l2, p_c, p_ul, p_dl);
@@ -345,7 +365,7 @@ void fragment() {
 			cav += eval_cavity_analytic(p_c, n_c, p_r, n_r, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
 			cav += eval_cavity_analytic(p_c, n_c, p_u, n_u, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
 			cav += eval_cavity_analytic(p_c, n_c, p_d, n_d, INV_VIEW_MATRIX, eff_depth_threshold, has_xray);
-			cav *= cavity_ao_strength * 1.42;
+			cav *= cavity_ao_strength * 1.42 * (1.0 - bfade * 0.65);
 		}
 
 		if (cav > 0.68) {
@@ -356,7 +376,7 @@ void fragment() {
 			float luma = dot(base_col, vec3(0.299, 0.587, 0.114));
 			float sun_facing = clamp(n_c.y * 0.65 - n_c.x * 0.35 + 0.32, 0.22, 1.12);
 			float lum_gate = smoothstep(0.18, 0.40, luma) * (1.0 - smoothstep(0.82, 0.96, luma) * 0.78);
-			float bev = relief_highlight * sun_facing * lum_gate;
+			float bev = relief_highlight * sun_facing * lum_gate * (1.0 - bfade * 0.75);
 			final_col = clamp(base_col + vec3(bev * 1.05, bev * 0.98, bev * 0.82), 0.0, 1.0);
 		}
 	}

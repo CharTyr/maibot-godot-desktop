@@ -588,7 +588,7 @@ vec3 shadeDarkLoamPath(vec2 wp, float insideDist, float chemNear, float localWet
 	return mix(col, col * vec3(0.72, 0.75, 0.82), localWet * 0.65);
 }
 
-vec3 shadeSandPath(vec2 wp, float insideDist, float localWet, float worldY) {
+vec3 shadeSandPath(vec2 wp, float insideDist, float localWet, float worldY, vec2 worldXZ, bool oceanSwash) {
 	vec2 p = floor(wp);
 	float bayer = bayer2x2_norm(ivec2(p));
 	// Crisp 3-tone hand-pixeled sunlit golden beach sand (warm & balanced, never blown-out near-white!)
@@ -602,13 +602,57 @@ vec3 shadeSandPath(vec2 wp, float insideDist, float localWet, float worldY) {
 	if (hash21(floor(p * 0.5)) > 0.986 && insideDist > 2.0 && worldY > -0.22) {
 		col = vec3(0.895, 0.650, 0.535); // crisp coral shell pixel fleck
 	}
-	// Real L0 coastal beach foreshore tidal bands: L0 flat beach = -0.18 (pure dry sand!), slopes to water = -0.40!
-	float swashPulse = sin(TIME * 1.35 + p.x * 0.02 + p.y * 0.025) * 0.010;
-	float effY = worldY + swashPulse + bayer * 0.008;
-	if (effY < -0.245) {
+	// Real L0 coastal beach foreshore tidal bands + synchronized Ocean Island waves washing up the sloped sand!
+	if (worldY < -0.195) {
 		vec3 dampCol = vec3(0.812, 0.716, 0.545); // warm honey damp foreshore sand
-		vec3 wetCol  = vec3(0.742, 0.642, 0.478); // saturated wet shoreline sand meeting crisp white surf lip
-		col = (effY < -0.335) ? wetCol : dampCol;
+		vec3 wetCol  = vec3(0.735, 0.634, 0.470); // glistening saturated wet sand left behind receding waves
+		if (oceanSwash) {
+			vec2 q_xz = (p + 0.5) / vec2(16.0, 8.0);
+			vec3 sw = eval_beach_swash(q_xz, TIME);
+			float surge01 = sw.x;
+			float wetTrail01 = sw.y;
+			float scallop = (vnoise(p * 0.14 + vec2(TIME * 0.12, 0.0)) - 0.5) * 0.022
+				+ (vnoise(p * 0.28 - vec2(0.0, TIME * 0.16)) - 0.5) * 0.010;
+			float swashReachY = mix(-0.402, -0.232, surge01) + scallop;
+			float wetReachY = mix(-0.335, -0.214, wetTrail01) + scallop * 0.55;
+			float dampReachY = -0.205 + scallop * 0.4;
+			float effY = worldY + bayer * 0.006;
+
+			if (effY < swashReachY) {
+				// Live frothy ocean swash sheet gliding up & receding down the sloped sandy beach!
+				float sheetD = swashReachY - effY;
+				vec3 shoalAqua = vec3(0.555, 0.855, 0.862);
+				vec3 foamWhite = vec3(0.955, 0.980, 0.965);
+				vec3 foamMid   = mix(shoalAqua, foamWhite, 0.56);
+				float laceN = vnoise(p * 0.28 + vec2(sin(TIME * 0.5) * 0.8, TIME * 0.35));
+				if (sheetD < 0.022 || (sheetD < 0.036 && laceN + bayer * 0.18 > 0.54)) {
+					col = (sheetD < 0.016) ? foamWhite : foamMid;
+				} else if (sheetD < 0.078) {
+					// Translucent crystal-aqua swash showing golden wet sand underneath + crisp receding foam bubbles
+					col = mix(wetCol, shoalAqua, 0.62);
+					if (laceN > 0.72) {
+						col = foamMid;
+					}
+				} else {
+					col = shoalAqua;
+				}
+			} else if (effY < wetReachY) {
+				col = wetCol;
+				// Subtle 1px glistening wet-sand sky-sheen dots right behind the receding wave!
+				float glintH = hash21(floor(p * 0.5) + vec2(floor(TIME * 2.0), 7.3));
+				if (glintH > 0.978 && (effY - swashReachY) < 0.045) {
+					col = mix(wetCol, vec3(0.92, 0.96, 0.97), 0.55);
+				}
+			} else if (effY < dampReachY) {
+				col = dampCol;
+			}
+		} else {
+			float swashPulse = sin(TIME * 1.35 + p.x * 0.02 + p.y * 0.025) * 0.010;
+			float effY = worldY + swashPulse + bayer * 0.008;
+			if (effY < -0.245) {
+				col = (effY < -0.335) ? wetCol : dampCol;
+			}
+		}
 	}
 	return mix(col, col * vec3(0.84, 0.86, 0.90), localWet * 0.54);
 }
@@ -909,7 +953,7 @@ void fragment() {
 		} else if (hereSurf == 4) {
 			baseTurf = shadeDarkLoamPath(wp, insideDist, chemNear, localWet);
 		} else if (hereSurf == 5) {
-			baseTurf = shadeSandPath(wp, insideDist, localWet, v_world_pos.y);
+			baseTurf = shadeSandPath(wp, insideDist, localWet, v_world_pos.y, v_world_pos.xz, grid_mode && lake_forest_tint < 0.5);
 		} else if (hereSurf == 6) {
 			baseTurf = shadeCedarBoardwalk(wp, localWet);
 		} else if (hereSurf == 7) {
@@ -920,7 +964,7 @@ void fragment() {
 		float combinedBeach = max((hereSurf == 5) ? pathRim : 0.0, beachDrift);
 		if (combinedBeach > 0.08) {
 			// Crisp 2-step pixel-art Grass <-> Beach dune border (zero muddy multi-pixel blur!)
-			vec3 exactSand = shadeSandPath(wp, 0.0, localWet, v_world_pos.y);
+			vec3 exactSand = shadeSandPath(wp, 0.0, localWet, v_world_pos.y, v_world_pos.xz, grid_mode && lake_forest_tint < 0.5);
 			vec3 duneGrass = mix(sMid, vec3(0.790, 0.765, 0.515), 0.52);
 			float dEdge = combinedBeach + bayer * 0.075;
 			if (dEdge > 0.72) {
@@ -1363,9 +1407,10 @@ void fragment() {
 		}
 	}
 	if (sunnyDayLift > 0.02 && cloudMask < 0.01) {
+		float mtn_sh_d = valley_mountain_shadow(v_world_pos);
 		float lumD = dot(grassCol, vec3(0.299, 0.587, 0.114));
 		float hiProt = 1.0 - smoothstep(0.70, 0.90, lumD) * 0.80;
-		grassCol = grassCol * mix(vec3(1.0), vec3(1.035, 1.022, 0.975), sunnyDayLift * hiProt);
+		grassCol = grassCol * mix(vec3(1.0), vec3(1.035, 1.022, 0.975), sunnyDayLift * hiProt * (1.0 - mtn_sh_d));
 	}
 
 	// 4b. Continuous ground moisture, evaporation & post-rain sun glint (NO wide blurry edge smudge over crisp paths/stones/beaches!)
@@ -1441,22 +1486,32 @@ void fragment() {
 		}
 	}
 
-	// 5b. Soft aerial-perspective haze strictly outside playable grid bounds (0.0 everywhere inside playable map!)
+	// 5b. Calm cool deep-forest floor recession on Lake District impassable L3 border & outer mountain horizon (zero bright white fog!)
 	if (grid_mode) {
 		vec2 ext_min = grid_origin;
 		vec2 ext_max = grid_origin + grid_dims * grid_cell_size;
 		vec2 out_v = max(max(ext_min - v_world_pos.xz, v_world_pos.xz - ext_max), vec2(0.0));
 		float out_d = length(out_v);
-		if (out_d > 0.01) {
-			float horz_m = smoothstep(2.0, 44.0, out_d);
-			vec3 day_haze = (season_id == 2) ? vec3(0.55, 0.55, 0.50) : vec3(0.42, 0.56, 0.54);
-			day_haze = mix(day_haze, vec3(0.68, 0.75, 0.84), clamp(snow_cover, 0.0, 1.0));
-			vec3 dusk_haze = vec3(0.68, 0.54, 0.58);
-			vec3 night_haze = vec3(0.20, 0.27, 0.38);
+		float rim_d = 0.0;
+		if (lake_forest_tint > 0.35 && v_world_pos.y > 4.0) {
+			float pen_w = (ext_min.x + 11.0) - v_world_pos.x;
+			float pen_e = v_world_pos.x - (ext_max.x - 11.0);
+			float pen_n = (ext_min.y + 11.0) - v_world_pos.z;
+			rim_d = max(0.0, max(pen_w, max(pen_e, pen_n)));
+		}
+		float eff_d = max(out_d, rim_d * 0.92);
+		if (eff_d > 0.01) {
+			float horz_m = smoothstep(0.5, 16.5, eff_d);
+			vec3 day_haze = (season_id == 2) ? vec3(0.42, 0.45, 0.44) : vec3(0.30, 0.44, 0.46);
+			day_haze = mix(day_haze, vec3(0.58, 0.66, 0.74), clamp(snow_cover, 0.0, 1.0));
+			vec3 dusk_haze = vec3(0.52, 0.42, 0.48);
+			vec3 night_haze = vec3(0.16, 0.22, 0.32);
 			float night_h = smoothstep(0.45, 0.95, time_shade_bias);
 			vec3 m_haze = mix(mix(day_haze, dusk_haze, clamp(dusk_mix + dawn_mix * 0.7, 0.0, 1.0) * 0.55), night_haze, night_h * 0.82);
-			m_haze = mix(m_haze, vec3(0.54, 0.60, 0.65), rain_amount * 0.40);
-			grassCol = mix(grassCol, m_haze, horz_m * 0.55);
+			m_haze = mix(m_haze, vec3(0.44, 0.51, 0.56), rain_amount * 0.40);
+			float gluma = dot(grassCol, vec3(0.299, 0.587, 0.114));
+			grassCol = mix(grassCol, vec3(gluma), horz_m * 0.32);
+			grassCol = mix(grassCol, m_haze, horz_m * 0.62);
 		}
 	}
 
@@ -1467,10 +1522,12 @@ void fragment() {
 
 void light() {
 	if (LIGHT_IS_DIRECTIONAL) {
-		float sh = clamp(ATTENUATION, 0.0, 1.0);
+		float mtn_sh = valley_mountain_shadow(v_world_pos);
+		float sh = min(clamp(ATTENUATION, 0.0, 1.0), 1.0 - mtn_sh);
 		float warm_surf = clamp((ALBEDO.r - ALBEDO.g + 0.05) * 4.0, 0.0, 1.0);
-		float shadow_floor_eff = mix(0.60, 0.68, warm_surf);
+		float shadow_floor_eff = mix(mix(0.60, 0.54, lake_forest_tint * 0.85), 0.68, warm_surf);
 		vec3 cool_shadow_tint = mix(vec3(0.85, 0.91, 1.04), vec3(0.90, 0.93, 1.01), warm_surf);
+		cool_shadow_tint = mix(cool_shadow_tint, vec3(0.79, 0.88, 1.04), lake_forest_tint * 0.45);
 		cool_shadow_tint = mix(cool_shadow_tint, vec3(0.76, 0.82, 0.98), snow_cover * 0.78);
 		cool_shadow_tint = mix(cool_shadow_tint, vec3(0.84, 0.80, 0.96), dawn_mix * 0.55);
 		vec3 shadow_col = cool_shadow_tint * shadow_floor_eff;

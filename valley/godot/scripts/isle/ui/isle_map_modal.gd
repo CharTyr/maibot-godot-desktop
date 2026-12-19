@@ -1,9 +1,9 @@
 extends Control
 class_name IsleMapModal
-## MaiBot Millennium (千禧) Hardware Island Radar Map Console (1320x828 & 540x360 zero-overflow):
+## MaiBot Millennium (千禧) Hardware Home Radar Map Console (Biome-Neutral: Ocean Island & Lake District):
 ## - Molded beige plastic chassis w/ 4-stripe retro emblem, cooling vents & engraved header
-## - Dark oscilloscope bezel housing live 112x96 pixel terrain radar + Coral position beacon
-## - Recessed dot-matrix LCD legend panel + Mint mechanical minimap toggle keycap.
+## - Dark oscilloscope bezel housing live 112x96 pixel terrain radar + pulsing Coral position beacon + coordinates
+## - Recessed dot-matrix LCD legend panel + Mint mechanical minimap mode toggle keycap.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
@@ -23,7 +23,10 @@ var is_open: bool = false
 var _map_tex: ImageTexture = null
 var _panel_rect: Rect2 = Rect2()
 var _map_rect: Rect2 = Rect2()
+var _legend_rect: Rect2 = Rect2()
+var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
+var _pulse_t: float = 0.0
 var _close_btn: MBtn
 var _mode_btn: MBtn
 var _kstate: M.KeycapState = M.KeycapState.new()
@@ -36,11 +39,11 @@ func _ready() -> void:
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	theme = ValleyPocketUiTheme.get_root_theme()
 
-	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(32, 30), true, "")
+	_close_btn = MBtn.new("close", "关闭", "normal", Vector2(28, 26), true, "")
 	_close_btn.pressed.connect(func() -> void: close_modal())
 	add_child(_close_btn)
 
-	_mode_btn = MBtn.new("map", "小地图", "mint", Vector2(180, 34), false, "常驻")
+	_mode_btn = MBtn.new("map", "小地图显示模式", "mint", Vector2(168, 30), false, "小地图：常驻")
 	_mode_btn.pressed.connect(func() -> void:
 		minimap_mode = (minimap_mode + 1) % 3
 		ValleyPocketUiTheme.play_sfx("tab", self)
@@ -48,6 +51,7 @@ func _ready() -> void:
 		minimap_mode_changed.emit(minimap_mode)
 	)
 	add_child(_mode_btn)
+	resized.connect(_compute_layout)
 
 
 func setup(p_map: IsleTileMapScript, p_onb: IsleOnboardingScript) -> void:
@@ -59,7 +63,7 @@ func setup(p_map: IsleTileMapScript, p_onb: IsleOnboardingScript) -> void:
 func _sync_mode_label() -> void:
 	if _mode_btn == null:
 		return
-	var labels := ["常驻", "移动", "隐藏"]
+	var labels := ["小地图：常驻", "小地图：移动", "小地图：隐藏"]
 	_mode_btn.display_label = labels[clampi(minimap_mode, 0, 2)]
 	_mode_btn.queue_redraw()
 
@@ -68,6 +72,7 @@ func open_modal(p_cell: Vector2i) -> void:
 	player_cell = p_cell
 	is_open = true
 	visible = true
+	_pulse_t = 0.0
 	_kstate.reset(self)
 	rebuild_texture()
 	_compute_layout()
@@ -128,14 +133,18 @@ static func render_tile_map_texture(tm: IsleTileMapScript) -> ImageTexture:
 	for p_v in tm.placements.values():
 		var p := p_v as Dictionary
 		var k := String(p.get("kind", ""))
-		if tm.is_lake() and k.ends_with("_tree"):
-			img.set_pixel(int(p.cx), int(p.cz), Color("#548865"))
-		if k == "player_tent" or k == "villager_tent":
+		if is_lk and k.ends_with("_tree"):
+			var tx_i := int(p.get("cx", 0))
+			var tz_i := int(p.get("cz", 0))
+			if tm.in_bounds(tx_i, tz_i):
+				img.set_pixel(tx_i, tz_i, Color("#548865"))
+		if k in ["player_tent", "player_house", "villager_tent", "villager_house", "shop_t1", "cabin"]:
 			var px := int(p.get("cx", 0))
 			var pz := int(p.get("cz", 0))
-			var tc := Color("#F08A5D") if k == "player_tent" else Color("#E4A876")
-			for dz in range(3):
-				for dx in range(3):
+			var span := 4 if k in ["player_house", "shop_t1", "cabin"] else 3
+			var tc := Color("#F08A5D") if (k == "player_tent" or k == "player_house") else (Color("#5F8EA8") if (k == "shop_t1" or k == "cabin") else Color("#E4A876"))
+			for dz in range(span):
+				for dx in range(span):
 					if tm.in_bounds(px + dx, pz + dz):
 						img.set_pixel(px + dx, pz + dz, tc)
 	return ImageTexture.create_from_image(img)
@@ -145,31 +154,54 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := minf(vs.x - 16.0, 516.0 if _is_compact else 756.0)
-	var ph := minf(vs.y - 16.0, 336.0 if _is_compact else 498.0)
+	_ui_tier = M.ui_tier(vs)
+	_is_compact = (_ui_tier != M.TIER_DESKTOP)
+	var is_desk := (_ui_tier == M.TIER_DESKTOP)
+	var is_tiny := (_ui_tier == M.TIER_TINY)
+
+	var pw := minf(vs.x - 16.0, 516.0 if is_tiny else (588.0 if not is_desk else (720.0 if vs.x >= 780.0 else 612.0)))
+	var ph := minf(vs.y - 16.0, 336.0 if not is_desk else (452.0 if vs.y >= 490.0 else 380.0))
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
-	var pad := 10.0 if _is_compact else 16.0
 
-	if _is_compact:
-		_close_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(28.0, 26.0))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 28.0), roundf(py + 6.0))
-		_map_rect = Rect2(roundf(px + pad), roundf(py + 45.0), 312.0, minf(265.0, ph - 55.0))
-		_mode_btn.set_key_size(Vector2(166.0, 30.0))
-		_mode_btn.position = Vector2(roundf(_map_rect.end.x + 10.0), roundf(py + ph - pad - 30.0))
-	else:
-		_close_btn.icon_only = true
-		_close_btn.set_key_size(Vector2(32.0, 30.0))
-		_close_btn.position = Vector2(roundf(px + pw - pad - 32.0), roundf(py + 10.0))
-		var mh := minf(390.0, ph - 84.0)
-		var mw := minf(456.0, roundf(mh * 112.0 / 96.0))
-		_map_rect = Rect2(roundf(px + pad), roundf(py + 62.0), mw, mh)
-		var mode_w := minf(218.0, px + pw - pad - (_map_rect.end.x + 16.0))
-		_mode_btn.set_key_size(Vector2(maxf(120.0, mode_w), 36.0))
-		_mode_btn.position = Vector2(roundf(_map_rect.end.x + 16.0), roundf(py + ph - pad - 38.0))
+	var pad := 10.0 if not is_desk else 14.0
+	var hdr_h := 36.0 if not is_desk else 40.0
+	var close_sz := Vector2(26.0, 24.0) if not is_desk else Vector2(28.0, 26.0)
+	_close_btn.icon_only = true
+	_close_btn.set_key_size(close_sz)
+	_close_btn.position = Vector2(roundf(px + pw - pad - close_sz.x), roundf(py + (hdr_h - close_sz.y) * 0.5))
+
+	var body_y := roundf(py + hdr_h + 8.0)
+	var body_h := roundf(py + ph - pad - body_y)
+	var gap := 10.0 if not is_desk else 12.0
+	var min_leg_w := 158.0 if is_tiny else 184.0
+	var max_mw := pw - pad * 2.0 - gap - min_leg_w
+	# Preserve exact 112:96 aspect ratio for the inner radar map + 18px bottom scope readout strip
+	var scope_footer := 18.0
+	var avail_map_h := body_h - 10.0 - scope_footer
+	var avail_map_w := max_mw - 10.0
+	var scale_m := minf(avail_map_w / float(IsleTileMapScript.WIDTH), avail_map_h / float(IsleTileMapScript.HEIGHT))
+	var inner_w := roundf(float(IsleTileMapScript.WIDTH) * scale_m)
+	var inner_h := roundf(float(IsleTileMapScript.HEIGHT) * scale_m)
+	var map_w := inner_w + 10.0
+	var map_h := inner_h + 10.0 + scope_footer
+	var map_y := roundf(body_y + (body_h - map_h) * 0.5)
+	_map_rect = Rect2(roundf(px + pad), map_y, map_w, map_h)
+
+	var lx := roundf(_map_rect.end.x + gap)
+	var lw := roundf(px + pw - pad - lx)
+	var btn_h := 28.0 if not is_desk else 30.0
+	_mode_btn.set_key_size(Vector2(lw, btn_h))
+	_mode_btn.position = Vector2(lx, roundf(py + ph - pad - btn_h))
+	_legend_rect = Rect2(lx, body_y, lw, roundf(_mode_btn.position.y - body_y - 8.0))
+
+
+func _process(delta: float) -> void:
+	if not is_open:
+		return
+	_pulse_t = fmod(_pulse_t + minf(delta, 0.1), 1024.0)
+	queue_redraw()
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -187,46 +219,87 @@ func _draw() -> void:
 	if not is_open:
 		return
 	_compute_layout()
-	var f := ValleyPocketUiTheme.get_pixel_font()
+	var f := M.get_body_font()
 	if f == null:
 		return
 
 	draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
 
-	var pad := 10.0 if _is_compact else 16.0
+	var is_desk := (_ui_tier == M.TIER_DESKTOP)
+	var is_lk := tile_map != null and tile_map.is_lake()
+	var pad := 10.0 if not is_desk else 14.0
+	var hdr_h := 36.0 if not is_desk else 40.0
 	var iname := onboarding.island_name if onboarding != null else "MaiValley"
-	M.draw_module_header(self, _panel_rect, iname, f, _is_compact, _close_btn.position.x, true, true)
+
+	# Biome tag pill right of title
+	var bio_txt := "湖区地貌" if is_lk else "海岛地貌"
+	var bio_w := roundf(M.measure_text_px(bio_txt, 12) + 46.0)
+	var bio_h := 20.0 if not is_desk else 22.0
+	var bio_r := Rect2(roundf(_close_btn.position.x - 8.0 - bio_w), roundf(_panel_rect.position.y + (hdr_h - bio_h) * 0.5), bio_w, bio_h)
+	M.draw_badge_pill(self, bio_r, "water" if is_lk else "sun", bio_txt, Color("#EBF5F2") if is_lk else Color("#FDF5DF"), Color("#7DB5A8") if is_lk else Color("#DEC27A"), Color("#2E645A") if is_lk else Color("#7A591E"))
+
+	# Header left: Rainbow emblem + title + groove
+	var hx := roundf(_panel_rect.position.x + pad)
+	var y_mid := roundf(_panel_rect.position.y + hdr_h * 0.5)
+	var eh := 12.0 if is_desk else 10.0
+	var ew := M.draw_rainbow_emblem(self, Vector2(hx, roundf(y_mid - (eh + 2.0) * 0.5)), eh)
+	hx += ew + 7.0
+	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(_panel_rect.position.y, hdr_h, 12)), M.fit_text_px("%s · 地图" % iname, maxf(48.0, bio_r.position.x - hx - 8.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+	M.draw_engraved_groove(self, _panel_rect.position.x + 10.0, roundf(_panel_rect.position.y + hdr_h), _panel_rect.size.x - 20.0)
 
 	# Dark Oscilloscope Radar Bezel around Live Terrain Map
 	M.draw_lcd_screen(self, _map_rect, true, false)
+	var scope_footer := 18.0
+	var inner := Rect2(_map_rect.position + Vector2(5.0, 5.0), Vector2(_map_rect.size.x - 10.0, _map_rect.size.y - 10.0 - scope_footer))
 	if _map_tex != null:
-		var inner := Rect2(_map_rect.position + Vector2(5.0, 5.0), _map_rect.size - Vector2(10.0, 10.0))
 		draw_texture_rect(_map_tex, inner, false)
 		var px := roundf(inner.position.x + (float(player_cell.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
 		var py := roundf(inner.position.y + (float(player_cell.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
+		var pulse_on := (int(floor(_pulse_t * 2.4)) % 2) == 0
+		if pulse_on:
+			M._draw_round_box(self, Rect2(px - 7.0, py - 7.0, 14.0, 14.0), Color("#FFFDF4", 0.35), Color("#FFFDF4", 0.72), 1, 7)
 		M._draw_round_box(self, Rect2(px - 5.0, py - 5.0, 10.0, 10.0), Color("#FFFDF4"), M.COL_LINE, 1, 5)
 		draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_HOT, true)
 
+	# Bottom oscilloscope coordinate bar
+	var foot_y := inner.end.y + 2.0
+	M.draw_led(self, Vector2(inner.position.x + 2.0, roundf(foot_y + 5.0)), true)
+	var coord_s := "坐标 %02d, %02d" % [player_cell.x, player_cell.y]
+	M.draw_text(self, f, Vector2(inner.position.x + 12.0, M.text_baseline_y(foot_y, 16.0, 12)), coord_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#9AE0AE"))
+	M.draw_text(self, f, Vector2(inner.position.x, M.text_baseline_y(foot_y, 16.0, 12)), "N ↑", HORIZONTAL_ALIGNMENT_RIGHT, inner.size.x - 2.0, 12, M.COL_SCOPE_INK)
+
 	# Right Recessed Dot-Matrix LCD Legend Panel
-	var lx := roundf(_map_rect.end.x + (10.0 if _is_compact else 16.0))
-	var ly := roundf(_map_rect.position.y)
-	var lw := roundf(_panel_rect.end.x - pad - lx)
-	var lh := roundf(_mode_btn.position.y - ly - 10.0)
-	M.draw_lcd_screen(self, Rect2(lx, ly, lw, lh), false, true)
-	var entries := [
-		{"c": M.COL_HOT, "t": "位置"},
-		{"c": Color("#D8A886"), "t": "广场"},
-		{"c": Color("#B89268"), "t": "航空港"},
-		{"c": Color("#F08A5D"), "t": "我的帐篷"},
-		{"c": Color("#E4A876"), "t": "伙伴帐篷"},
-		{"c": Color("#87AB6B"), "t": "高崖"},
+	M.draw_lcd_screen(self, _legend_rect, false, true)
+	var has_cabin := false
+	if tile_map != null:
+		for pv in tile_map.placements.values():
+			var kk := String((pv as Dictionary).get("kind", ""))
+			if kk == "shop_t1" or kk == "cabin":
+				has_cabin = true
+				break
+	var entries: Array[Dictionary] = [
+		{"c": M.COL_HOT, "t": "当前位置"},
+		{"c": Color("#C9A688") if is_lk else Color("#D8A886"), "t": "家园广场"},
+		{"c": Color("#9E7B56") if is_lk else Color("#B89268"), "t": "湖畔渡口" if is_lk else "海湾码头"},
+		{"c": Color("#F08A5D"), "t": "我的住所"},
+		{"c": Color("#5F8EA8") if (has_cabin or is_lk) else Color("#E4A876"), "t": "管理小屋" if (has_cabin or is_lk) else "伙伴住所"},
+		{"c": Color("#567465") if is_lk else Color("#72A860"), "t": "林地山脊" if is_lk else "台地高崖"},
 	]
-	var row_h := 24.0 if _is_compact else 30.0
+	var lx := _legend_rect.position.x
+	var ly := _legend_rect.position.y
+	var lw := _legend_rect.size.x
+	var lh := _legend_rect.size.y
+	M.draw_text(self, f, Vector2(lx + 10.0, M.text_baseline_y(ly + 6.0, 18.0, 12)), "图例说明", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_hairline(self, lx + 10.0, ly + 26.0, lw - 20.0, false, Color("#E3DCC9"))
+
+	var rows_top := ly + 32.0
+	var avail_rows_h := maxf(40.0, lh - 38.0)
+	var row_h := clampf(floorf(avail_rows_h / float(entries.size())), 20.0, 30.0)
 	for i in range(entries.size()):
-		var ey := ly + 12.0 + float(i) * row_h
-		if ey + 14.0 > ly + lh:
+		var ey := roundf(rows_top + float(i) * row_h)
+		if ey + 14.0 > ly + lh - 4.0:
 			break
-		var ed: Dictionary = entries[i] as Dictionary
-		M._draw_round_box(self, Rect2(lx + 10.0, ey + 2.0, 10.0, 10.0), ed["c"] as Color, M.COL_LINE, 1, 3)
-		M.draw_text(self, f, Vector2(lx + 26.0, M.text_baseline_y(ey, 14.0, 12)), String(ed["t"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		var ed: Dictionary = entries[i]
+		M._draw_round_box(self, Rect2(lx + 10.0, roundf(ey + (row_h - 10.0) * 0.5), 10.0, 10.0), ed["c"] as Color, M.COL_LINE, 1, 3)
+		M.draw_text(self, f, Vector2(lx + 26.0, M.text_baseline_y(ey, row_h, 12)), M.fit_text_px(String(ed["t"]), lw - 34.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)

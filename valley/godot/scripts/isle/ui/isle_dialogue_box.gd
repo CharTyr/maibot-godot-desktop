@@ -1,10 +1,10 @@
 extends Control
 class_name IsleDialogueBox
 ## MaiBot Millennium (千禧) Hardware Dialogue Terminal:
-## - Molded beige plastic floating chassis w/ 6px drop shadow, cooling vent louvers, and recessed dot-matrix LCD
+## - Molded beige plastic floating chassis w/ cooling vent louvers and recessed dot-matrix LCD
 ## - Overlapping mechanical Speaker Nameplate keycap tinted with NPC signature color + green talk LED
-## - 24px (1320) / 12px (540) typewriter text reveal + bouncing Coral indicator
-## - Right-floating Millennium branching Choice Console with mechanical keycaps (Mint active selection).
+## - Crisp integer pixel typewriter reveal (up to 4 wrapped lines) + page progress indicator + bouncing Coral cursor
+## - Right-floating Millennium branching Choice Console with viewport-clamped dynamic width & Mint active selection.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
@@ -31,6 +31,7 @@ var _choice_pop_started: bool = false
 var _box_rect: Rect2 = Rect2()
 var _choice_rects: Array[Rect2] = []
 var _is_compact: bool = false
+var _ui_tier: int = M.TIER_DESKTOP
 var _kstate: M.KeycapState = M.KeycapState.new()
 
 
@@ -39,6 +40,7 @@ func _ready() -> void:
 	visible = false
 	set_anchors_preset(Control.PRESET_FULL_RECT)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(queue_redraw)
 
 
 func setup(p_db: IsleContentDBScript) -> void:
@@ -191,11 +193,13 @@ func _unhandled_input(event: InputEvent) -> void:
 		if _text_done and not _choices.is_empty():
 			if kc == KEY_UP or kc == KEY_W:
 				_choice_idx = posmod(_choice_idx - 1, _choices.size())
+				ValleyPocketUiTheme.play_sfx("select", self)
 				queue_redraw()
 				get_viewport().set_input_as_handled()
 				return
 			if kc == KEY_DOWN or kc == KEY_S:
 				_choice_idx = posmod(_choice_idx + 1, _choices.size())
+				ValleyPocketUiTheme.play_sfx("select", self)
 				queue_redraw()
 				get_viewport().set_input_as_handled()
 				return
@@ -208,63 +212,76 @@ func _draw() -> void:
 	if not is_open:
 		return
 	var vs := size
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var bw := 508.0 if _is_compact else 748.0
-	var bh := 102.0 if _is_compact else 164.0
+	if vs.x < 10.0 or vs.y < 10.0:
+		return
+	_ui_tier = M.ui_tier(vs)
+	_is_compact = (_ui_tier != M.TIER_DESKTOP)
+	var is_desk := (_ui_tier == M.TIER_DESKTOP)
+	var is_hi_raw := (vs.x >= 960.0 and vs.y >= 600.0)
+
+	var bw := 748.0 if is_hi_raw else (minf(vs.x - 32.0, 588.0) if is_desk else (564.0 if _ui_tier == M.TIER_WIDE_SHORT else minf(vs.x - 16.0, 508.0)))
+	var bh := 156.0 if is_hi_raw else (108.0 if is_desk else 98.0)
 	var bx := roundf((vs.x - bw) * 0.5)
-	var by := roundf(vs.y - bh - (12.0 if _is_compact else 28.0))
+	var by := roundf(vs.y - bh - (24.0 if is_hi_raw else (14.0 if is_desk else 10.0)))
 	_box_rect = Rect2(bx, by, bw, bh)
 
 	# Molded Beige Plastic Dialogue Console Chassis
 	M.draw_chassis(self, _box_rect, true, M.COL_PANEL)
 
-	# Top-right cooling vent louvers + retro emblem on console bezel
-	if not _is_compact:
-		M.draw_vent_louvers(self, bx + bw - 14.0, by + 9.0, 6, 10.0)
+	# Top-right cooling vent louvers on console bezel
+	if is_hi_raw or is_desk:
+		M.draw_vent_louvers(self, bx + bw - 12.0, by + 6.0, 5 if not is_hi_raw else 6, 7.0 if not is_hi_raw else 10.0)
 
 	# Deeply Recessed Dot-Matrix LCD Speech Screen
-	var lcd_pad_x := 10.0 if _is_compact else 16.0
-	var lcd_top := 16.0 if _is_compact else 24.0
-	var lcd_bot := 10.0 if _is_compact else 14.0
+	var lcd_pad_x := 14.0 if is_hi_raw else 10.0
+	var lcd_top := 22.0 if is_hi_raw else 16.0
+	var lcd_bot := 12.0 if is_hi_raw else 9.0
 	var lcd_r := Rect2(bx + lcd_pad_x, by + lcd_top, bw - lcd_pad_x * 2.0, bh - lcd_top - lcd_bot)
 	M.draw_lcd_screen(self, lcd_r, false, true)
 
-	var f := ValleyPocketUiTheme.get_pixel_font()
+	var f := M.get_body_font()
 	if f == null:
 		return
 
 	# Overlapping Pixel-Rounded Mechanical Nameplate Pill w/ active green LED
 	if not _speaker_name.is_empty():
-		var np_h := 24.0 if _is_compact else 30.0
-		var np_pad := 12.0 if _is_compact else 16.0
+		var np_h := 28.0 if is_hi_raw else 23.0
+		var np_pad := 14.0 if is_hi_raw else 11.0
 		var name_w := M.measure_text_px(_speaker_name, 12)
-		var np_w := roundf(maxf(74.0, name_w + np_pad * 2.0 + 14.0))
-		var np_r := Rect2(bx + (14.0 if _is_compact else 24.0), by - (12.0 if _is_compact else 14.0), np_w, np_h)
+		var np_w := roundf(maxf(72.0, name_w + np_pad * 2.0 + 14.0))
+		var np_r := Rect2(bx + (20.0 if is_hi_raw else 14.0), by - (14.0 if is_hi_raw else 11.0), np_w, np_h)
 		var np_rim := _nameplate_bg.darkened(0.45).lerp(M.COL_LINE, 0.4)
 		M._draw_round_box(self, Rect2(np_r.position.x, np_r.position.y + 2.0, np_w, np_h), _nameplate_bg.darkened(0.28), np_rim, 1, 9)
 		M._draw_round_box(self, np_r, _nameplate_bg, np_rim, 1, 9)
 		draw_rect(Rect2(np_r.position.x + 3.0, np_r.position.y + 1.0, np_w - 6.0, 1.0), _nameplate_bg.lightened(0.26), true)
 		M.draw_led(self, Vector2(np_r.position.x + 8.0, roundf(np_r.position.y + (np_h - 6.0) * 0.5)), true)
 		var ny := M.text_baseline_y(np_r.position.y, np_h, 12)
-		M.draw_text(self, f, Vector2(roundf(np_r.position.x + 20.0), ny), _speaker_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, _nameplate_fg)
+		M.draw_text(self, f, Vector2(roundf(np_r.position.x + 19.0), ny), _speaker_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, _nameplate_fg)
 
-	# Dialogue text inside recessed LCD (Chinese Kinsoku punctuation-safe wrap!)
-	var fsz := 12 if _is_compact else 24
-	var pad_x := 12.0 if _is_compact else 18.0
-	var pad_top := 12.0 if _is_compact else 16.0
-	var line_h := 20.0 if _is_compact else 34.0
-	var max_w := lcd_r.size.x - pad_x * 2.0 - 20.0
+	# Dialogue text inside recessed LCD (Chinese Kinsoku punctuation-safe wrap, up to 4 lines on 12px!)
+	var fsz := 24 if is_hi_raw else 12
+	var pad_x := 16.0 if is_hi_raw else 12.0
+	var pad_top := 14.0 if is_hi_raw else 9.0
+	var line_h := 32.0 if is_hi_raw else (18.0 if is_desk else 17.0)
+	var max_lines := 3 if is_hi_raw else 4
+	var max_w := lcd_r.size.x - pad_x * 2.0 - 22.0
 	var shown_str := _full_text.substr(0, int(_shown_chars))
 	var lines := M.wrap_text_px(shown_str, max_w, fsz)
-	for i in range(mini(lines.size(), 3)):
-		var ty := roundf(lcd_r.position.y + pad_top + float(i) * line_h + f.get_ascent(fsz))
-		M.draw_text(self, f, Vector2(roundf(lcd_r.position.x + pad_x), ty), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_SCREEN_INK)
+	var use_f := M.get_bold_font() if fsz >= 24 else f
+	for i in range(mini(lines.size(), max_lines)):
+		var ty := roundf(lcd_r.position.y + pad_top + float(i) * line_h + use_f.get_ascent(fsz))
+		M.draw_text(self, use_f, Vector2(roundf(lcd_r.position.x + pad_x), ty), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_SCREEN_INK)
 
-	# Bouncing Coral continuation pixel triangle w/ crisp rim highlight
+	# Page counter & bouncing Coral continuation pixel triangle
+	if _pages.size() > 1:
+		var pg_s := "%d/%d" % [_page_idx + 1, _pages.size()]
+		var pg_x := lcd_r.end.x - (50.0 if (_text_done and _choices.is_empty()) else 32.0)
+		M.draw_text(self, f, Vector2(pg_x, lcd_r.end.y - 6.0), pg_s, HORIZONTAL_ALIGNMENT_RIGHT, 28.0, 12, M.COL_SCREEN_DIM)
+
 	if _text_done and _choices.is_empty():
 		var bob := roundf(sin(_bob_t * TAU * 2.8) * 2.0)
-		var tx := roundf(lcd_r.end.x - 20.0)
-		var ty := roundf(lcd_r.end.y - 14.0 + bob)
+		var tx := roundf(lcd_r.end.x - 18.0)
+		var ty := roundf(lcd_r.end.y - 13.0 + bob)
 		draw_rect(Rect2(tx - 1.0, ty - 1.0, 12.0, 3.0), M.COL_LINE, true)
 		draw_rect(Rect2(tx + 1.0, ty + 2.0, 8.0, 2.0), M.COL_LINE, true)
 		draw_rect(Rect2(tx + 3.0, ty + 4.0, 4.0, 2.0), M.COL_LINE, true)
@@ -272,20 +289,25 @@ func _draw() -> void:
 		draw_rect(Rect2(tx + 2.0, ty + 2.0, 6.0, 2.0), M.COL_HOT, true)
 		draw_rect(Rect2(tx + 4.0, ty + 4.0, 2.0, 2.0), M.COL_HOT, true)
 
-	# Right-floating Millennium Branching Choice Pills w/ 150ms ease-out entrance & lifted Nintendo focus
+	# Right-floating Millennium Branching Choice Pills (dynamic width + strict top viewport clamp!)
 	_choice_rects.clear()
 	if _text_done and not _choices.is_empty():
 		var pop_k := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui(_choice_pop_t)
 		var pop_dy := roundf((1.0 - pop_k) * 6.0)
-		var cw := 188.0 if _is_compact else 242.0
-		var row_h := 28.0 if _is_compact else 36.0
-		var ch := float(_choices.size()) * row_h + 16.0
+		var max_lbl_w := 120.0
+		for c_v in _choices:
+			max_lbl_w = maxf(max_lbl_w, M.measure_text_px(String((c_v as Dictionary).get("label", "")), 12))
+		var cw := clampf(roundf(max_lbl_w + 46.0), 172.0 if not is_hi_raw else 210.0, minf(bw * 0.62, 284.0 if not is_hi_raw else 340.0))
+		var max_avail_ch := maxf(64.0, by - 18.0)
+		var pref_row_h := 34.0 if is_hi_raw else (29.0 if is_desk else 27.0)
+		var row_h := clampf(floorf((max_avail_ch - 14.0) / float(maxi(1, _choices.size()))), 22.0, pref_row_h)
+		var ch := float(_choices.size()) * row_h + 14.0
 		var cx := roundf(bx + bw - cw - 6.0)
-		var cy := roundf(by - ch - 12.0 + pop_dy)
+		var cy := maxf(8.0, roundf(by - ch - 10.0 + pop_dy))
 		M.draw_chassis(self, Rect2(cx, cy, cw, ch), true, M.COL_PANEL)
 		for i in range(_choices.size()):
 			var cd: Dictionary = _choices[i] as Dictionary
-			var rr := Rect2(cx + 8.0, cy + 8.0 + float(i) * row_h, cw - 16.0, row_h - 4.0)
+			var rr := Rect2(cx + 7.0, cy + 7.0 + float(i) * row_h, cw - 14.0, row_h - 4.0)
 			_choice_rects.append(rr)
 			var ck := "choice_%d" % i
 			var sel := (i == _choice_idx)

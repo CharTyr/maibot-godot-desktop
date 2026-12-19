@@ -1,11 +1,11 @@
 extends Control
 class_name IsleOnboardingUi
-## Tactile Warm-Cream Sea-Ticket Boarding Pass (`登岛船票`) over the Live 3D HD-2D Harbor & Seaplane Arrival Diorama:
-##   Step 0: Player Name, Birthday Steppers (月/日), Starter 麦麦 Portrait & "角色自定义" Studio shortcut
+## Tactile Warm-Cream Boarding Pass (`出发船票`) over the Live 3D HD-2D Arrival Diorama:
+##   Step 0: Player Name, Birthday Steppers (月/日), Live 3D Voxel Starter Portrait & "角色自定义" Studio shortcut
 ##   Step 1: Hemisphere & Real-Calendar Dynamic Season Preview (`ValleyWeatherModel.season_for_month` + live 3D season shift)
-##   Step 2: Choose 1 of 4 live-generated 112x96 Islands (recessed LCD minimap cards)
-##   Step 3: Boarding Pass Confirmation Stub (live portrait + route summary) -> Sail to island!
-## Tri-res verified at 1320x828, 800x500, and 540x360.
+##   Step 2: Choose Biome (海岛 / 湖区) & 1 of 4 live-generated 112x96 Home Maps (recessed LCD minimap cards)
+##   Step 3: Boarding Pass Confirmation Stub (live 3D portrait + route manifest) -> Depart!
+## Verified across 1320x828 (660x414), 1280x720 (640x360), 800x500, and 540x360.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
 const MBtn = preload("res://scripts/isle/ui/isle_millennium_button.gd")
@@ -13,6 +13,8 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleIslandGenScript = preload("res://scripts/isle/world/isle_island_gen.gd")
 const IsleMapModalScript = preload("res://scripts/isle/ui/isle_map_modal.gd")
+const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const Maker = preload("res://scripts/valley_character_maker.gd")
 const WeatherModel = preload("res://scripts/valley_weather_model.gd")
 
 signal checkin_completed(player_name: String, preset_id: String, hemisphere: String, layout_idx: int)
@@ -50,16 +52,17 @@ var use_live_3d_backdrop: bool = false
 
 var _candidate_texs: Array[ImageTexture] = []
 var _minimap_hemi: String = ""
+var _default_avatar_cache: Dictionary = {}
 var _card_rect: Rect2 = Rect2()
 var _item_rects: Array[Rect2] = []
 var _bday_rects: Dictionary = {} # "m_minus", "m_plus", "d_minus", "d_plus"
 var _studio_rect: Rect2 = Rect2()
 var _reset_avatar_rect: Rect2 = Rect2()
 var _step0_port_rect: Rect2 = Rect2()
+var _ui_tier: int = M.TIER_DESKTOP
 var _is_compact: bool = false
 var _anim_t: float = 0.0
-var _hover_tag: String = ""
-var _pressed_tag: String = ""
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _name_edit: LineEdit
 var _back_btn: MBtn
@@ -87,23 +90,34 @@ func _ready() -> void:
 	)
 	add_child(_name_edit)
 
-	_region_btn = MBtn.new("map", "海岛", "mint", Vector2(96, 34), false, "切换地貌")
+	_region_btn = MBtn.new("map", "切换海岛或湖区地貌", "mint", Vector2(118, 30), false, "切至湖区")
 	_region_btn.pressed.connect(func() -> void:
 		chosen_lake = not chosen_lake
-		_region_btn.display_label = "湖区 ↔" if chosen_lake else "海岛 ↔"
-		_region_btn.queue_redraw()
+		_sync_region_button_label()
 		_build_candidate_minimaps()
 		region_preview_changed.emit(chosen_lake, chosen_layout)
+		ValleyPocketUiTheme.play_sfx("tab", self)
 		queue_redraw()
 	)
 	add_child(_region_btn)
-	_back_btn = MBtn.new("chevron_left", "上一步", "normal", Vector2(96, 34), false, "上一步")
+
+	_back_btn = MBtn.new("chevron_left", "上一步", "normal", Vector2(92, 30), false, "上一步")
 	_back_btn.pressed.connect(_on_back)
 	add_child(_back_btn)
 
-	_next_btn = MBtn.new("chevron_right", "下一步", "coral", Vector2(114, 34), false, "下一步")
+	_next_btn = MBtn.new("chevron_right", "下一步", "coral", Vector2(106, 30), false, "下一步")
 	_next_btn.pressed.connect(_on_next)
 	add_child(_next_btn)
+
+	resized.connect(_sync_controls)
+
+
+func _sync_region_button_label() -> void:
+	if _region_btn == null:
+		return
+	_region_btn.display_label = "切至海岛" if chosen_lake else "切至湖区"
+	_region_btn.icon_name = "sun" if chosen_lake else "water"
+	_region_btn.queue_redraw()
 
 
 func setup(p_db: IsleContentDBScript, p_seed: int) -> void:
@@ -119,6 +133,22 @@ func _build_candidate_minimaps() -> void:
 		var tm := IsleTileMapScript.new()
 		IsleIslandGenScript.generate_island(tm, world_seed, i, chosen_hemisphere, "MaiValley", chosen_lake)
 		_candidate_texs.append(IsleMapModalScript.render_tile_map_texture(tm))
+
+
+func _get_starter_avatar_tex(preset_id: String) -> Texture2D:
+	if custom_player_preview_tex != null:
+		return custom_player_preview_tex
+	var key := preset_id if not preset_id.is_empty() else "clover"
+	if _default_avatar_cache.has(key):
+		return _default_avatar_cache[key] as Texture2D
+	var rec: Dictionary = IsleOnboardingScript.get_preset_base_recipe(key)
+	var maker := Maker.new()
+	var im: Image = maker.render(rec, 0)
+	if im != null and not im.is_empty():
+		var tex := ImageTexture.create_from_image(im)
+		_default_avatar_cache[key] = tex
+		return tex
+	return ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), key)
 
 
 func set_custom_player_preview(tex: Texture2D, recipe: Dictionary = {}) -> void:
@@ -139,8 +169,7 @@ func open_checkin() -> void:
 	var dt := Time.get_datetime_dict_from_system()
 	chosen_birth_month = clampi(int(dt.get("month", 5)), 1, 12)
 	chosen_birth_day = clampi(int(dt.get("day", 1)), 1, _days_in_month(chosen_birth_month))
-	_hover_tag = ""
-	_pressed_tag = ""
+	_kstate.reset(self)
 	if _name_edit != null:
 		_name_edit.placeholder_text = "称呼"
 		_name_edit.text = chosen_name
@@ -154,10 +183,9 @@ func open_checkin() -> void:
 func open_naming(default_island: String = "MaiValley") -> void:
 	mode = "naming"
 	chosen_name = default_island
-	_hover_tag = ""
-	_pressed_tag = ""
+	_kstate.reset(self)
 	if _name_edit != null:
-		_name_edit.placeholder_text = "岛名"
+		_name_edit.placeholder_text = "家园名称"
 		_name_edit.text = default_island
 	visible = true
 	_sync_controls()
@@ -169,8 +197,7 @@ func close_ui() -> void:
 	var was_checkin := (mode == "checkin")
 	mode = "none"
 	visible = false
-	_hover_tag = ""
-	_pressed_tag = ""
+	_kstate.reset(self)
 	if was_checkin:
 		checkin_closed.emit()
 
@@ -201,6 +228,7 @@ static func _season_info_for(month: int, hemi: String) -> Dictionary:
 func _on_back() -> void:
 	if mode == "checkin" and step > 0:
 		step -= 1
+		_kstate.reset(self)
 		ValleyPocketUiTheme.play_sfx("tab", self)
 		_sync_controls()
 		queue_redraw()
@@ -212,7 +240,6 @@ func _on_next() -> void:
 		if clean.is_empty():
 			clean = "MaiValley"
 		ValleyPocketUiTheme.play_sfx("success", self)
-		# Keep modal open until IsleKernel confirms atomic commit_op success (P1-04)!
 		island_named.emit(clean)
 		return
 	if mode == "checkin":
@@ -221,14 +248,14 @@ func _on_next() -> void:
 				var cn := _name_edit.text.strip_edges()
 				chosen_name = cn if not cn.is_empty() else "麦麦"
 			step += 1
-			if step == 2 and _minimap_hemi != chosen_hemisphere:
+			_kstate.reset(self)
+			if step == 2 and (_minimap_hemi != chosen_hemisphere or _candidate_texs.is_empty()):
 				_build_candidate_minimaps()
 			ValleyPocketUiTheme.play_sfx("confirm", self)
 			_sync_controls()
 			queue_redraw()
 		else:
 			ValleyPocketUiTheme.play_sfx("success", self)
-			# Keep modal open until IsleKernel confirms atomic commit_op success (P1-04)!
 			checkin_completed.emit(chosen_name, chosen_preset, chosen_hemisphere, chosen_layout)
 
 
@@ -293,19 +320,24 @@ func _sync_controls() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var cw := 496.0 if _is_compact else 596.0
-	var ch := 334.0 if _is_compact else 412.0
+	_ui_tier = M.ui_tier(vs)
+	_is_compact = (_ui_tier != M.TIER_DESKTOP)
+	var is_desk := (_ui_tier == M.TIER_DESKTOP)
+	var is_tiny := (_ui_tier == M.TIER_TINY)
+	var is_wide_raw := (vs.x >= 780.0 and vs.y >= 480.0)
+
+	var cw := 604.0 if is_wide_raw else (564.0 if is_desk else (548.0 if not is_tiny else 508.0))
+	var ch := 412.0 if is_wide_raw else (374.0 if is_desk else 336.0)
 	if mode == "naming":
-		cw = 392.0 if _is_compact else 460.0
-		ch = 186.0 if _is_compact else 212.0
+		cw = 456.0 if is_desk else 412.0
+		ch = 204.0 if is_desk else 188.0
 	cw = minf(cw, vs.x - 16.0)
 	ch = minf(ch, vs.y - 16.0)
 	var cx := roundf((vs.x - cw) * 0.5)
 	var cy := roundf((vs.y - ch) * 0.5)
 	_card_rect = Rect2(cx, cy, cw, ch)
 
-	var pad := 14.0 if _is_compact else 22.0
+	var pad := 18.0 if is_wide_raw else (14.0 if is_desk else 12.0)
 	_name_edit.visible = (mode == "naming") or (mode == "checkin" and step == 0)
 	_bday_rects.clear()
 	_studio_rect = Rect2()
@@ -313,32 +345,33 @@ func _sync_controls() -> void:
 	_step0_port_rect = Rect2()
 	_item_rects.clear()
 
-	var stub_y := cy + (40.0 if _is_compact else 50.0)
-	var btn_h := 30.0 if _is_compact else 36.0
+	var hdr_h := 46.0 if is_wide_raw else (42.0 if is_desk else 38.0)
+	var stub_y := cy + hdr_h
+	var btn_h := 32.0 if is_wide_raw else (30.0 if is_desk else 28.0)
 	var btn_y := roundf(cy + ch - pad - btn_h)
 
 	if mode == "naming":
-		var edit_h := 34.0
-		var edit_y := roundf(stub_y + (btn_y - stub_y - edit_h) * 0.5)
+		var edit_h := 32.0
+		var edit_y := roundf(stub_y + (btn_y - stub_y - edit_h) * 0.5 + 4.0)
 		_name_edit.position = Vector2(roundf(cx + pad), edit_y)
 		_name_edit.size = Vector2(roundf(cw - pad * 2.0), edit_h)
 	elif mode == "checkin":
 		if step == 0:
-			# Spacious 2-Column Traveler Card: Left Portrait Bay (麦麦 / Custom) + Right Form Fields
-			var body_top := roundf(stub_y + (12.0 if _is_compact else 18.0))
-			var body_bot := roundf(btn_y - (10.0 if _is_compact else 16.0))
-			var port_sz := 112.0 if _is_compact else 156.0
-			var st_h := 28.0 if _is_compact else 34.0
-			var left_total_h := port_sz + (8.0 if _is_compact else 12.0) + st_h
+			var body_top := roundf(stub_y + (14.0 if is_desk else 10.0))
+			var body_bot := roundf(btn_y - (12.0 if is_desk else 10.0))
+			var port_sz := 142.0 if is_wide_raw else (124.0 if is_desk else 112.0)
+			var st_h := 30.0 if is_desk else 28.0
+			var st_gap := 10.0 if is_desk else 8.0
+			var left_total_h := port_sz + st_gap + st_h
 			var left_y0 := roundf(body_top + maxf(0.0, (body_bot - body_top - left_total_h) * 0.5))
 			_step0_port_rect = Rect2(roundf(cx + pad), left_y0, port_sz, port_sz)
-			_studio_rect = Rect2(roundf(cx + pad), roundf(left_y0 + port_sz + (8.0 if _is_compact else 12.0)), port_sz, st_h)
+			_studio_rect = Rect2(roundf(cx + pad), roundf(left_y0 + port_sz + st_gap), port_sz, st_h)
 
-			var rx := roundf(_step0_port_rect.end.x + (14.0 if _is_compact else 24.0))
+			var rx := roundf(_step0_port_rect.end.x + (18.0 if is_desk else 14.0))
 			var rw := roundf(cx + cw - pad - rx)
-			var row_h := 28.0 if _is_compact else 34.0
-			var lbl_gap := 18.0 if _is_compact else 20.0
-			var sec_gap := 14.0 if _is_compact else 20.0
+			var row_h := 30.0 if is_desk else 28.0
+			var lbl_gap := 18.0
+			var sec_gap := 16.0 if is_desk else 12.0
 			var form_h := lbl_gap + row_h + sec_gap + lbl_gap + row_h
 			var form_y0 := roundf(_step0_port_rect.position.y + (_step0_port_rect.size.y - form_h) * 0.5)
 
@@ -347,9 +380,9 @@ func _sync_controls() -> void:
 			_name_edit.size = Vector2(rw, row_h)
 
 			var bday_y := roundf(name_y + row_h + sec_gap + lbl_gap)
-			var step_w := 26.0 if _is_compact else 32.0
-			var lbl_w := 44.0 if _is_compact else 56.0
-			var grp_gap := 12.0 if _is_compact else 18.0
+			var step_w := 28.0 if is_desk else 26.0
+			var lbl_w := 48.0 if is_desk else 44.0
+			var grp_gap := 14.0 if is_desk else 10.0
 			_bday_rects["m_minus"] = Rect2(rx, bday_y, step_w, row_h)
 			_bday_rects["m_plus"] = Rect2(rx + step_w + lbl_w, bday_y, step_w, row_h)
 			var dx := rx + step_w * 2.0 + lbl_w + grp_gap
@@ -357,19 +390,19 @@ func _sync_controls() -> void:
 			_bday_rects["d_plus"] = Rect2(dx + step_w + lbl_w, bday_y, step_w, row_h)
 
 			if not custom_player_recipe.is_empty() or custom_player_preview_tex != null:
-				var rst_w := 104.0 if _is_compact else 118.0
+				var rst_w := 108.0 if is_desk else 100.0
 				_reset_avatar_rect = Rect2(rx, _studio_rect.position.y, rst_w, st_h)
 		elif step == 1:
 			var avail_h := btn_y - stub_y
-			var bh := minf(176.0 if _is_compact else 216.0, avail_h - (24.0 if _is_compact else 36.0))
+			var bh := minf(204.0 if is_wide_raw else (186.0 if is_desk else 168.0), avail_h - 24.0)
 			var cards_y := roundf(stub_y + (avail_h - bh) * 0.5)
-			var gap := 12.0 if _is_compact else 16.0
+			var gap := 14.0 if is_desk else 12.0
 			var bw := floorf((cw - pad * 2.0 - gap) * 0.5)
 			for i in range(2):
 				_item_rects.append(Rect2(roundf(cx + pad + float(i) * (bw + gap)), cards_y, bw, bh))
 		elif step == 2:
-			var v_pad := 14.0 if _is_compact else 18.0
-			var gap := 10.0 if _is_compact else 14.0
+			var v_pad := 12.0 if is_desk else 10.0
+			var gap := 10.0 if is_desk else 8.0
 			var avail_h := btn_y - stub_y - v_pad * 2.0
 			var bh := floorf((avail_h - gap) * 0.5)
 			var total_grid_h := bh * 2.0 + gap
@@ -380,27 +413,28 @@ func _sync_controls() -> void:
 				var row_i := i / 2
 				_item_rects.append(Rect2(roundf(cx + pad + float(col_i) * (bw + gap)), roundf(cards_y + float(row_i) * (bh + gap)), bw, bh))
 		elif step == 3:
-			var body_top3 := roundf(stub_y + (12.0 if _is_compact else 18.0))
-			var body_bot3 := roundf(btn_y - (10.0 if _is_compact else 16.0))
-			var port_sz := 112.0 if _is_compact else 148.0
-			var st_h := 28.0 if _is_compact else 32.0
-			var st_gap := 8.0 if _is_compact else 10.0
+			var body_top3 := roundf(stub_y + (14.0 if is_desk else 10.0))
+			var body_bot3 := roundf(btn_y - (12.0 if is_desk else 10.0))
+			var port_sz := 140.0 if is_wide_raw else (122.0 if is_desk else 112.0)
+			var st_h := 30.0 if is_desk else 28.0
+			var st_gap := 10.0 if is_desk else 8.0
 			var total_h3 := port_sz + st_gap + st_h
 			var py0 := roundf(body_top3 + maxf(0.0, (body_bot3 - body_top3 - total_h3) * 0.5))
 			_step0_port_rect = Rect2(roundf(cx + pad), py0, port_sz, port_sz)
 			_studio_rect = Rect2(roundf(cx + pad), roundf(py0 + port_sz + st_gap), port_sz, st_h)
 
-	var back_w := 92.0 if _is_compact else 104.0
-	var next_w := 108.0 if _is_compact else 122.0
+	var back_w := 92.0 if is_desk else 86.0
+	var next_w := 106.0 if is_desk else 96.0
+	var reg_w := 118.0 if is_desk else 112.0
 	_region_btn.visible = mode == "checkin" and step == 2
-	_region_btn.display_label = "湖区 ↔" if chosen_lake else "海岛 ↔"
-	_region_btn.set_key_size(Vector2(92, btn_h))
-	_region_btn.position = Vector2(roundf(cx + (cw - 92) * 0.5), btn_y)
+	_sync_region_button_label()
+	_region_btn.set_key_size(Vector2(reg_w, btn_h))
+	_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
 	_back_btn.visible = (mode == "checkin" and step > 0)
 	_back_btn.set_key_size(Vector2(back_w, btn_h))
 	_back_btn.position = Vector2(roundf(cx + pad), btn_y)
 
-	_next_btn.display_label = "定下岛名" if mode == "naming" else ("启程" if step == 3 else "下一步")
+	_next_btn.display_label = "定下名称" if mode == "naming" else ("启程出发" if step == 3 else "下一步")
 	_next_btn.icon_name = "check" if (mode == "naming" or step == 3) else "chevron_right"
 	_next_btn.set_key_size(Vector2(next_w, btn_h))
 	_next_btn.position = Vector2(roundf(cx + cw - pad - next_w), btn_y)
@@ -415,40 +449,27 @@ func _process(delta: float) -> void:
 		queue_redraw()
 
 
-func _hit_test_tag(pos: Vector2) -> String:
-	if _studio_rect.size.x > 0.0 and _studio_rect.has_point(pos):
-		return "studio"
-	if _reset_avatar_rect.size.x > 0.0 and _reset_avatar_rect.has_point(pos):
-		return "reset_avatar"
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {}
+	if _studio_rect.size.x > 0.0:
+		hits["studio"] = _studio_rect
+	if _reset_avatar_rect.size.x > 0.0:
+		hits["reset_avatar"] = _reset_avatar_rect
 	for bk in _bday_rects.keys():
-		if (_bday_rects[bk] as Rect2).has_point(pos):
-			return "bday_" + String(bk)
+		hits["bday_" + String(bk)] = _bday_rects[bk]
 	for i in range(_item_rects.size()):
-		if _item_rects[i].has_point(pos):
-			return "item_%d" % i
-	return ""
+		hits["item_%d" % i] = _item_rects[i]
+	return hits
 
 
 func _gui_input(event: InputEvent) -> void:
 	if not visible:
 		return
-	if event is InputEventMouseMotion:
-		var nt := _hit_test_tag((event as InputEventMouseMotion).position)
-		if nt != _hover_tag:
-			_hover_tag = nt
-			mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND if not nt.is_empty() else Control.CURSOR_ARROW
-			queue_redraw()
-		return
-	if event is InputEventMouseButton:
+	_kstate.update(self, event, _collect_hit_rects())
+	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
-		if not mb.pressed:
-			if not _pressed_tag.is_empty():
-				_pressed_tag = ""
-				queue_redraw()
-			return
 		if mb.button_index == MOUSE_BUTTON_LEFT:
 			var pos := mb.position
-			_pressed_tag = _hit_test_tag(pos)
 			if _studio_rect.size.x > 0.0 and _studio_rect.has_point(pos):
 				ValleyPocketUiTheme.play_sfx("open", self)
 				open_studio_requested.emit()
@@ -510,7 +531,6 @@ func _draw_dashed_stub_rule(x0: float, y: float, w: float) -> void:
 	while x < x_end:
 		draw_rect(Rect2(x, ry, minf(6.0, x_end - x), 2.0), Color("#D6CEB8"), true)
 		x += 10.0
-	# Tactile semicircular boarding-pass punch notches at both sides of the stub line
 	var notch_col := Color(0.24, 0.32, 0.35, 0.56) if (mode == "checkin" and use_live_3d_backdrop) else (Color("#7CB8BE") if mode == "checkin" else Color("#5A544A"))
 	M._draw_round_box(self, Rect2(_card_rect.position.x - 4.0, ry - 4.0, 10.0, 10.0), notch_col, Color("#6E6050"), 1, 5)
 	M._draw_round_box(self, Rect2(_card_rect.end.x - 6.0, ry - 4.0, 10.0, 10.0), notch_col, Color("#6E6050"), 1, 5)
@@ -520,7 +540,7 @@ func _draw() -> void:
 	if not visible:
 		return
 	_sync_controls()
-	var f := ValleyPocketUiTheme.get_pixel_font()
+	var f := M.get_body_font()
 	if f == null:
 		return
 
@@ -532,85 +552,103 @@ func _draw() -> void:
 	else:
 		draw_rect(Rect2(Vector2.ZERO, size), M.COL_BACKDROP, true)
 
-	# Warm Cream Sea-Ticket Boarding Pass Card (`登岛船票`)
+	# Warm Cream Boarding Pass Card
 	M.draw_chassis(self, _card_rect, true, Color("#FAF5E8"))
-	var pad := 14.0 if _is_compact else 22.0
+	var is_desk := (_ui_tier == M.TIER_DESKTOP)
+	var is_wide_raw := (size.x >= 780.0 and size.y >= 480.0)
+	var pad := 18.0 if is_wide_raw else (14.0 if is_desk else 12.0)
 	var cx := _card_rect.position.x
 	var cy := _card_rect.position.y
 	var cw := _card_rect.size.x
-	var hdr_band_h := 40.0 if _is_compact else 50.0
+	var hdr_band_h := 46.0 if is_wide_raw else (42.0 if is_desk else 38.0)
 	var stub_y := cy + hdr_band_h
 
-	# Top-left ticket icon + Title (all header items aligned on one exact centerline!)
+	# Top-left ticket icon + Title
+	var hx := roundf(cx + pad)
 	var t_ic := M.get_duotone_icon("ticket" if mode == "checkin" else "fire", 12, false)
 	if t_ic != null:
-		draw_texture(t_ic, Vector2(roundf(cx + pad), roundf(cy + (hdr_band_h - 12.0) * 0.5)))
-	var title := "出发船票" if mode == "checkin" else "海岛命名"
-	var title_fsz := 12 if _is_compact else 15
-	M.draw_text(self, f, Vector2(roundf(cx + pad + 20.0), M.text_baseline_y(cy, hdr_band_h, title_fsz)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, title_fsz, M.COL_INK_DEEP, not _is_compact)
+		draw_texture(t_ic, Vector2(hx, roundf(cy + (hdr_band_h - 12.0) * 0.5)))
+		hx += 18.0
+	var step_titles: PackedStringArray = PackedStringArray(["出发船票 · 旅客登记", "出发船票 · 选择半球", "出发船票 · 选择地形", "出发船票 · 启程确认"])
+	var title: String = step_titles[clampi(step, 0, 3)] if mode == "checkin" else "家园命名"
+	if _ui_tier == M.TIER_TINY and mode == "checkin":
+		title = "出发船票"
+	M.draw_text(self, f, Vector2(hx, M.text_baseline_y(cy, hdr_band_h, 12)), title, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, is_desk)
 
-	# Top-right Coral `NO.01` boarding pass stamp + step pill
-	var stamp_txt := "NO.01" if mode == "checkin" else "篝火"
-	var st_tw := M.measure_text_px(stamp_txt, 12)
-	var st_w := roundf(st_tw + 18.0)
-	var st_h := 22.0 if _is_compact else 24.0
+	# Top-right stamp + step progress pips (or biome tag on Step 2)
+	var st_h := 22.0 if is_desk else 20.0
 	var badge_y := roundf(cy + (hdr_band_h - st_h) * 0.5)
 	var right_x := roundf(cx + cw - pad)
 	if mode == "checkin":
-		var step_txt := "%d/4" % (step + 1)
-		var step_w := roundf(M.measure_text_px(step_txt, 12) + 18.0)
-		var step_r := Rect2(right_x - step_w, badge_y, step_w, st_h)
-		M._draw_round_box(self, step_r, Color("#EFE8D6"), Color("#CFC5B0"), 1, 7)
-		M.draw_text(self, f, Vector2(step_r.position.x, M.text_baseline_y(step_r.position.y, st_h, 12)), step_txt, HORIZONTAL_ALIGNMENT_CENTER, step_w, 12, M.COL_SCREEN_DIM)
-		right_x = step_r.position.x - 8.0
-	var st_r := Rect2(right_x - st_w, badge_y, st_w, st_h)
-	M._draw_round_box(self, st_r, M.COL_HOT, Color("#A85432"), 1, 7)
-	M.draw_text(self, f, Vector2(st_r.position.x, M.text_baseline_y(st_r.position.y, st_h, 12)), stamp_txt, HORIZONTAL_ALIGNMENT_CENTER, st_w, 12, M.COL_HOT_INK)
+		# 4-pip tactile Nintendo step indicator
+		var pip_w := 56.0
+		var pip_r := Rect2(right_x - pip_w, badge_y, pip_w, st_h)
+		M._draw_round_box(self, pip_r, Color("#EFE8D6"), Color("#CFC5B0"), 1, 8)
+		for pi in range(4):
+			var px_i := pip_r.position.x + 8.0 + float(pi) * 11.0
+			var py_i := roundf(pip_r.position.y + (st_h - 6.0) * 0.5)
+			if pi == step:
+				M._draw_round_box(self, Rect2(px_i - 1.0, py_i - 1.0, 8.0, 8.0), M.COL_HOT, Color("#8D3E20"), 1, 3)
+			elif pi < step:
+				M._draw_round_box(self, Rect2(px_i, py_i, 6.0, 6.0), M.COL_METER, Color("#376E48"), 1, 2)
+			else:
+				M._draw_round_box(self, Rect2(px_i, py_i, 6.0, 6.0), Color("#D8D0BE"), Color("#B4AA94"), 1, 2)
+		right_x = pip_r.position.x - 6.0
+
+		if step == 2:
+			var bio_s := "湖区" if chosen_lake else "海岛"
+			var bio_w := roundf(M.measure_text_px(bio_s, 12) + 46.0)
+			var bio_r := Rect2(right_x - bio_w, badge_y, bio_w, st_h)
+			M.draw_badge_pill(self, bio_r, "water" if chosen_lake else "sun", bio_s, Color("#EBF5F2") if chosen_lake else Color("#FDF5DF"), Color("#7DB5A8") if chosen_lake else Color("#DEC27A"), Color("#2E645A") if chosen_lake else Color("#7A591E"))
+			right_x = bio_r.position.x - 6.0
+		else:
+			var stamp_txt := "NO.01"
+			var st_w := roundf(M.measure_text_px(stamp_txt, 12) + 16.0)
+			var st_r := Rect2(right_x - st_w, badge_y, st_w, st_h)
+			M._draw_round_box(self, st_r, M.COL_HOT, Color("#A85432"), 1, 7)
+			M.draw_text(self, f, Vector2(st_r.position.x, M.text_baseline_y(st_r.position.y, st_h, 12)), stamp_txt, HORIZONTAL_ALIGNMENT_CENTER, st_w, 12, M.COL_HOT_INK)
+	else:
+		var stamp_txt := "启程"
+		var st_w := roundf(M.measure_text_px(stamp_txt, 12) + 16.0)
+		var st_r := Rect2(right_x - st_w, badge_y, st_w, st_h)
+		M._draw_round_box(self, st_r, M.COL_HOT, Color("#A85432"), 1, 7)
+		M.draw_text(self, f, Vector2(st_r.position.x, M.text_baseline_y(st_r.position.y, st_h, 12)), stamp_txt, HORIZONTAL_ALIGNMENT_CENTER, st_w, 12, M.COL_HOT_INK)
 
 	# Perforated Dashed Stub Rule
 	_draw_dashed_stub_rule(cx + 12.0, stub_y, cw - 24.0)
 
 	if mode == "naming":
+		M.draw_text(self, f, Vector2(roundf(cx + pad), roundf(_name_edit.position.y - 8.0)), "为你的新家园取一个喜欢的名字", HORIZONTAL_ALIGNMENT_LEFT, cw - pad * 2.0, 12, M.COL_SCREEN_DIM)
 		return
 
 	if step == 0:
-		# Left Column: Recessed Portrait Frame showing starter 麦麦 (or custom sculpted avatar) + [角色自定义] button
+		# Left Column: Recessed Portrait Frame showing real 3D voxel starter avatar (exact 2x integer pixel scaling!)
 		M.draw_lcd_screen(self, _step0_port_rect, false, true)
 		var has_custom := (custom_player_preview_tex != null) or (not custom_player_recipe.is_empty())
-		var port_tex0: Texture2D = custom_player_preview_tex
-		if port_tex0 == null:
-			port_tex0 = ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), "clover")
+		var port_tex0 := _get_starter_avatar_tex(chosen_preset)
 		if port_tex0 != null:
-			var tw0 := float(maxi(1, port_tex0.get_width()))
-			var th0 := float(maxi(1, port_tex0.get_height()))
-			var max_s0 := _step0_port_rect.size.x - (16.0 if _is_compact else 22.0)
-			var sc0 := minf(max_s0 / tw0, max_s0 / th0)
-			var dw0 := roundf(tw0 * sc0)
-			var dh0 := roundf(th0 * sc0)
-			draw_texture_rect(
-				port_tex0,
-				Rect2(roundf(_step0_port_rect.position.x + (_step0_port_rect.size.x - dw0) * 0.5), roundf(_step0_port_rect.position.y + (_step0_port_rect.size.y - dh0) * 0.5), dw0, dh0),
-				false
-			)
+			var ped_w := roundf(_step0_port_rect.size.x * 0.56)
+			M._draw_round_box(self, Rect2(roundf(_step0_port_rect.position.x + (_step0_port_rect.size.x - ped_w) * 0.5), _step0_port_rect.end.y - 16.0, ped_w, 8.0), Color("#E6DFCE"), Color(0, 0, 0, 0), 0, 4)
+			M.draw_pixel_thumb(self, port_tex0, Rect2(_step0_port_rect.position + Vector2(6.0, 6.0), _step0_port_rect.size - Vector2(12.0, 12.0)))
 		M.draw_icon_keycap(
 			self,
 			_studio_rect,
 			"palette",
 			"角色自定义",
 			"mint" if has_custom else "normal",
-			_pressed_tag == "studio",
-			_hover_tag == "studio"
+			_kstate.is_pressed("studio"),
+			_kstate.is_hovered("studio")
 		)
 
-		# Right Column: Clean Name + Birthday Steppers (optically centered against portrait)
+		# Right Column: Name + Birthday Steppers
 		var rx := _name_edit.position.x
-		M.draw_text(self, f, Vector2(rx, roundf(_name_edit.position.y - 7.0)), "称呼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rx, roundf(_name_edit.position.y - 7.0)), "旅客称呼", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 		var m_min: Rect2 = _bday_rects["m_minus"] as Rect2
 		var m_pls: Rect2 = _bday_rects["m_plus"] as Rect2
 		var d_min: Rect2 = _bday_rects["d_minus"] as Rect2
 		var d_pls: Rect2 = _bday_rects["d_plus"] as Rect2
-		M.draw_text(self, f, Vector2(rx, roundf(m_min.position.y - 7.0)), "生日", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(rx, roundf(m_min.position.y - 7.0)), "出生日期", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 		var bday_base_y := M.text_baseline_y(m_min.position.y, m_min.size.y, 12)
 		_draw_stepper_key(f, m_min, "-", "bday_m_minus")
 		M.draw_text(self, f, Vector2(m_min.end.x, bday_base_y), "%d月" % chosen_birth_month, HORIZONTAL_ALIGNMENT_CENTER, m_pls.position.x - m_min.end.x, 12, M.COL_INK_DEEP)
@@ -620,7 +658,7 @@ func _draw() -> void:
 		_draw_stepper_key(f, d_pls, "+", "bday_d_plus")
 
 		if _reset_avatar_rect.size.x > 0.0:
-			M.draw_icon_keycap(self, _reset_avatar_rect, "undo", "恢复默认", "normal", _pressed_tag == "reset_avatar", _hover_tag == "reset_avatar")
+			M.draw_icon_keycap(self, _reset_avatar_rect, "undo", "恢复默认", "normal", _kstate.is_pressed("reset_avatar"), _kstate.is_hovered("reset_avatar"))
 
 	elif step == 1:
 		var cur_m := _current_real_month()
@@ -631,25 +669,26 @@ func _draw() -> void:
 			var r := _item_rects[i]
 			var sel := (hid == chosen_hemisphere)
 			var tag_i := "item_%d" % i
-			var face := M.draw_keycap(self, r, "mint" if sel else "normal", _pressed_tag == tag_i, _hover_tag == tag_i)
+			var face := M.draw_keycap(self, r, "mint" if sel else "normal", _kstate.is_pressed(tag_i), _kstate.is_hovered(tag_i))
 			if sel:
+				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 				M.draw_led(self, Vector2(face.position.x + 10.0, face.position.y + 10.0), true)
 			var nm := "北半球" if hid == "north" else "南半球"
-			var nm_fsz := 12 if _is_compact else 15
-			var nm_h := 16.0 if _is_compact else 20.0
-			var g1 := 12.0 if _is_compact else 16.0
-			var g2 := 6.0 if _is_compact else 10.0
-			var tag_h := 16.0
-			var stack_h := 24.0 + g1 + nm_h + g2 + tag_h
+			var desc := "与当前历法同步" if hid == "north" else "与北半球季节相反"
+			var stack_h := 24.0 + 14.0 + 16.0 + 8.0 + 18.0 + 8.0 + 14.0
 			var y0 := roundf(face.position.y + (face.size.y - stack_h) * 0.5)
 			var ic := M.get_duotone_icon(String(sinfo["icon"]), 24, false)
 			if ic != null:
 				draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), y0))
-			var nm_y := y0 + 24.0 + g1
-			M.draw_text(self, f, Vector2(face.position.x, M.text_baseline_y(nm_y, nm_h, nm_fsz)), nm, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, nm_fsz, M.COL_ON_INK if sel else M.COL_INK_DEEP)
-			var tag_y := nm_y + nm_h + g2
+			var nm_y := y0 + 38.0
+			M.draw_text(self, f, Vector2(face.position.x, M.text_baseline_y(nm_y, 16.0, 12)), nm, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+			var tag_y := nm_y + 24.0
 			var tag_str := "%d月 · %s" % [cur_m, String(sinfo["tag"])]
-			M.draw_text(self, f, Vector2(face.position.x, M.text_baseline_y(tag_y, tag_h, 12)), tag_str, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, M.COL_ON_INK if sel else M.COL_ACCENT_TEXT)
+			var pill_w := roundf(M.measure_text_px(tag_str, 12) + 20.0)
+			var pill_r := Rect2(roundf(face.position.x + (face.size.x - pill_w) * 0.5), tag_y, pill_w, 18.0)
+			M._draw_round_box(self, pill_r, Color("#EDF6EE") if sel else Color("#F3EFE2"), Color("#5EA574") if sel else Color("#CFC6B2"), 1, 8)
+			M.draw_text(self, f, Vector2(pill_r.position.x, M.text_baseline_y(pill_r.position.y, 18.0, 12)), tag_str, HORIZONTAL_ALIGNMENT_CENTER, pill_w, 12, M.COL_ACCENT_TEXT if sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(face.position.x, M.text_baseline_y(tag_y + 24.0, 14.0, 12)), desc, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, Color("#245234") if sel else M.COL_SCREEN_DIM)
 
 	elif step == 2:
 		var layouts := db.get_island_layouts() if db != null else []
@@ -657,52 +696,48 @@ func _draw() -> void:
 			var r := _item_rects[i]
 			var sel := (i == chosen_layout)
 			var tag_i := "item_%d" % i
-			var face := M.draw_keycap(self, r, "mint" if sel else "normal", _pressed_tag == tag_i, _hover_tag == tag_i)
+			var face := M.draw_keycap(self, r, "mint" if sel else "normal", _kstate.is_pressed(tag_i), _kstate.is_hovered(tag_i))
 			if sel:
+				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 				M.draw_led(self, Vector2(face.end.x - 14.0, face.position.y + 8.0), true)
 			if i < _candidate_texs.size() and _candidate_texs[i] != null:
-				var msz_h := face.size.y - 16.0
-				var msz_w := roundf(msz_h * 112.0 / 96.0)
-				var map_frame := Rect2(roundf(face.position.x + 8.0), roundf(face.position.y + 8.0), msz_w, msz_h)
+				var msz_h := face.size.y - 12.0
+				var msz_w := minf(roundf(msz_h * 112.0 / 96.0), floorf(face.size.x * 0.52))
+				msz_h = roundf(msz_w * 96.0 / 112.0)
+				var map_frame := Rect2(roundf(face.position.x + 7.0), roundf(face.position.y + (face.size.y - msz_h) * 0.5), msz_w, msz_h)
 				M.draw_lcd_screen(self, map_frame, true, false)
 				draw_texture_rect(_candidate_texs[i], Rect2(map_frame.position + Vector2(3.0, 3.0), map_frame.size - Vector2(6.0, 6.0)), false)
-				var tx := roundf(map_frame.end.x + 12.0)
-				var tw_avail := face.end.x - tx - 10.0
-				var lnm := String((layouts[i] as Dictionary).get("name", "海岛 %d" % (i + 1))) if i < layouts.size() else ("海岛 %d" % (i + 1))
+				var tx := roundf(map_frame.end.x + 10.0)
+				var tw_avail := maxf(32.0, face.end.x - tx - 8.0)
+				var lnm := String((layouts[i] as Dictionary).get("name", "地形 %d" % (i + 1))) if i < layouts.size() else ("地形 %d" % (i + 1))
 				if chosen_lake:
 					lnm = IsleIslandGenScript.LAKE_NAMES[i]
-				var stack_h := 36.0
-				var sy0 := roundf(face.position.y + (face.size.y - stack_h) * 0.5)
-				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0, 16.0, 12)), "#%d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_SCREEN_DIM)
-				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0 + 20.0, 16.0, 12)), M.fit_text_px(lnm, tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+				var bio_tag := "林间湖区" if chosen_lake else "海岸群岛"
+				var sy0 := roundf(face.position.y + (face.size.y - 52.0) * 0.5)
+				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0, 14.0, 12)), "方案 %d" % (i + 1), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, Color("#245234") if sel else M.COL_SCREEN_DIM)
+				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0 + 18.0, 16.0, 12)), M.fit_text_px(lnm, tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
+				M.draw_text(self, f, Vector2(tx, M.text_baseline_y(sy0 + 38.0, 14.0, 12)), M.fit_text_px(bio_tag, tw_avail, 12), HORIZONTAL_ALIGNMENT_LEFT, tw_avail, 12, Color("#245234") if sel else M.COL_ACCENT_TEXT)
 
 	elif step == 3:
 		var port_r := _step0_port_rect
-		var port_sz := port_r.size.x
 		var py0 := port_r.position.y
 		M.draw_lcd_screen(self, port_r, false, true)
-		var port_tex: Texture2D = custom_player_preview_tex
-		if port_tex == null:
-			port_tex = ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), chosen_preset)
+		var port_tex := _get_starter_avatar_tex(chosen_preset)
 		if port_tex != null:
-			var tw := float(maxi(1, port_tex.get_width()))
-			var th := float(maxi(1, port_tex.get_height()))
-			var max_s := port_sz - 16.0
-			var sc := minf(max_s / tw, max_s / th)
-			var dw := roundf(tw * sc)
-			var dh := roundf(th * sc)
-			draw_texture_rect(port_tex, Rect2(roundf(port_r.position.x + (port_sz - dw) * 0.5), roundf(port_r.position.y + (port_sz - dh) * 0.5), dw, dh), false)
+			var ped_w := roundf(port_r.size.x * 0.56)
+			M._draw_round_box(self, Rect2(roundf(port_r.position.x + (port_r.size.x - ped_w) * 0.5), port_r.end.y - 16.0, ped_w, 8.0), Color("#E6DFCE"), Color(0, 0, 0, 0), 0, 4)
+			M.draw_pixel_thumb(self, port_tex, Rect2(port_r.position + Vector2(6.0, 6.0), port_r.size - Vector2(12.0, 12.0)))
 		M.draw_icon_keycap(
 			self,
 			_studio_rect,
 			"palette",
 			"角色自定义",
 			"normal",
-			_pressed_tag == "studio",
-			_hover_tag == "studio"
+			_kstate.is_pressed("studio"),
+			_kstate.is_hovered("studio")
 		)
 
-		var sx := roundf(port_r.end.x + (12.0 if _is_compact else 16.0))
+		var sx := roundf(port_r.end.x + (14.0 if is_desk else 10.0))
 		var sw := roundf(cx + cw - pad - sx)
 		var sh := roundf(_studio_rect.end.y - py0)
 		var stub_box := Rect2(sx, roundf(py0), sw, sh)
@@ -713,32 +748,33 @@ func _draw() -> void:
 		var cur_m := _current_real_month()
 		var sinfo := _season_info_for(cur_m, chosen_hemisphere)
 		var hemi_zh := "南半球" if chosen_hemisphere == "south" else "北半球"
+		var dest_s := ("湖区 · %s" % IsleIslandGenScript.LAKE_NAMES[chosen_layout]) if chosen_lake else ("海岛 · %s" % lnm)
 		var summary_rows: Array[Dictionary] = [
 			{"icon": "passport", "label": "旅客", "val": chosen_name},
 			{"icon": "gift", "label": "生日", "val": "%d月%d日" % [chosen_birth_month, chosen_birth_day]},
 			{"icon": String(sinfo["icon"]), "label": "季节", "val": "%s · %d月%s" % [hemi_zh, cur_m, String(sinfo["tag"])]},
-			{"icon": "map", "label": "湖区" if chosen_lake else "海岛", "val": IsleIslandGenScript.LAKE_NAMES[chosen_layout] if chosen_lake else lnm},
+			{"icon": "water" if chosen_lake else "map", "label": "家园", "val": dest_s},
 			{"icon": "tent", "label": "行装", "val": "露营帐篷"},
 		]
-		var rh := floorf((sh - 16.0) / float(summary_rows.size()))
+		var rh := floorf((sh - 14.0) / float(summary_rows.size()))
 		for i in range(summary_rows.size()):
 			var rd := summary_rows[i]
-			var ry := roundf(stub_box.position.y + 8.0 + float(i) * rh)
+			var ry := roundf(stub_box.position.y + 7.0 + float(i) * rh)
 			var ic := M.get_duotone_icon(String(rd["icon"]), 12, false)
-			var tx := stub_box.position.x + 14.0
+			var tx := stub_box.position.x + 12.0
 			if ic != null:
 				draw_texture(ic, Vector2(tx, roundf(ry + (rh - 12.0) * 0.5)))
-				tx += 18.0
+				tx += 17.0
 			var ty := M.text_baseline_y(ry, rh, 12)
 			M.draw_text(self, f, Vector2(tx, ty), String(rd["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-			var vx := tx + 42.0
-			M.draw_text(self, f, Vector2(vx, ty), M.fit_text_px(String(rd["val"]), stub_box.end.x - vx - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if i < 4 else M.COL_ACCENT_TEXT)
+			var vx := tx + 38.0
+			M.draw_text(self, f, Vector2(vx, ty), M.fit_text_px(String(rd["val"]), stub_box.end.x - vx - 10.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP if i < 4 else M.COL_ACCENT_TEXT)
 			if i < summary_rows.size() - 1:
-				M.draw_hairline(self, stub_box.position.x + 12.0, ry + rh, stub_box.size.x - 24.0, false, Color("#E3DCC9"))
+				M.draw_hairline(self, stub_box.position.x + 10.0, ry + rh, stub_box.size.x - 20.0, false, Color("#E3DCC9"))
 
 
 func _draw_stepper_key(f: Font, r: Rect2, glyph: String, tag: String) -> void:
-	var face := M.draw_keycap(self, r, "normal", _pressed_tag == tag, _hover_tag == tag)
+	var face := M.draw_keycap(self, r, "normal", _kstate.is_pressed(tag), _kstate.is_hovered(tag))
 	var ty := M.text_baseline_y(face.position.y, face.size.y, 12)
 	M.draw_text(self, f, Vector2(face.position.x, ty), glyph, HORIZONTAL_ALIGNMENT_CENTER, face.size.x, 12, M.COL_INK_DEEP)
 
@@ -755,9 +791,6 @@ func _draw_pixel_cloud(x: float, y: float, w: float, h: float) -> void:
 
 
 func _draw_live_harbor_framing_veil() -> void:
-	## Transparent atmospheric lens framing over the live 3D HD-2D Harbor, Seaplane, Ocean & Coastline:
-	## zero opaque backdrop bars and zero pure black — keeps the live 3D harbor vista crisp & vivid
-	## while giving the warm-cream Boarding Pass card tactile depth and contrast.
 	var vs := size
 	var top_band_h := roundf(clampf(vs.y * 0.11, 36.0, 84.0))
 	var bot_band_h := roundf(clampf(vs.y * 0.10, 32.0, 72.0))
@@ -775,20 +808,17 @@ func _draw_live_harbor_framing_veil() -> void:
 		if by1 > by0:
 			draw_rect(Rect2(0.0, by0, vs.x, by1 - by0), Color(0.14, 0.24, 0.30, 0.16 * fade), true)
 
-	# Soft 3-step warm ambient halo behind the Boarding Pass card so it floats cleanly above the 3D waves
-	M._draw_round_box(self, _card_rect.grow(24.0) if not _is_compact else _card_rect.grow(10.0), Color(0.16, 0.20, 0.22, 0.055), Color(0.16, 0.20, 0.22, 0.0), 0, 26)
-	M._draw_round_box(self, _card_rect.grow(13.0) if not _is_compact else _card_rect.grow(6.0), Color(0.17, 0.19, 0.20, 0.085), Color(0.17, 0.19, 0.20, 0.0), 0, 20)
-	M._draw_round_box(self, _card_rect.grow(5.0) if not _is_compact else _card_rect.grow(3.0), Color(0.18, 0.17, 0.16, 0.12), Color(0.18, 0.17, 0.16, 0.0), 0, 15)
+	M._draw_round_box(self, _card_rect.grow(10.0), Color(0.16, 0.20, 0.22, 0.055), Color(0.16, 0.20, 0.22, 0.0), 0, 26)
+	M._draw_round_box(self, _card_rect.grow(6.0), Color(0.17, 0.19, 0.20, 0.085), Color(0.17, 0.19, 0.20, 0.0), 0, 20)
+	M._draw_round_box(self, _card_rect.grow(3.0), Color(0.18, 0.17, 0.16, 0.12), Color(0.18, 0.17, 0.16, 0.0), 0, 15)
 
 
 func _draw_sea_crossing_backdrop() -> void:
-	## Rich multi-layered 3px pixel harbor & sea-crossing fallback (used ONLY when mounted standalone without 3D viewport).
 	var vs := size
 	var g := 3.0
 	var hy := _q3(vs.y * 0.40)
 	var sand_y := _q3(vs.y * 0.88)
 
-	# 1. Multi-stepped golden-morning sky gradient + glowing sun halo
 	var sky_cols := [Color("#CFE6EC"), Color("#DFECE4"), Color("#F3E6CC"), Color("#F7DAB6"), Color("#FAD0A6")]
 	var band_h := _q3(hy / float(sky_cols.size()))
 	for si in range(sky_cols.size()):
@@ -802,7 +832,6 @@ func _draw_sea_crossing_backdrop() -> void:
 	draw_rect(Rect2(sun_x - g * 6.0, sun_y - g * 4.0, g * 12.0, g * 8.0), Color("#FDECC8"), true)
 	draw_rect(Rect2(sun_x - g * 4.0, sun_y - g * 3.0, g * 8.0, g * 6.0), Color("#FFF8E6"), true)
 
-	# 2. Layered pixel cumulus clouds + gliding sea birds
 	var c1x := _q3(fposmod(vs.x * 0.12 + _anim_t * 4.2, vs.x + 150.0) - 75.0)
 	_draw_pixel_cloud(c1x, _q3(hy * 0.20), g * 26.0, g * 7.0)
 	var c2x := _q3(fposmod(vs.x * 0.72 + _anim_t * 2.6, vs.x + 180.0) - 90.0)
@@ -815,7 +844,6 @@ func _draw_sea_crossing_backdrop() -> void:
 		draw_rect(Rect2(bx, by, g, g), Color("#55666E"), true)
 		draw_rect(Rect2(bx + g, by + flap, g * 2.0, g), Color("#6C7D84"), true)
 
-	# 3. Layered headland cape with pixel lighthouse on left & terraced green hills on right
 	var lx := _q3(vs.x * 0.06)
 	draw_rect(Rect2(lx, hy - g * 4.0, g * 34.0, g * 4.0), Color("#6E948C"), true)
 	draw_rect(Rect2(lx + g * 4.0, hy - g * 7.0, g * 22.0, g * 3.0), Color("#7FA398"), true)
@@ -830,7 +858,6 @@ func _draw_sea_crossing_backdrop() -> void:
 	draw_rect(Rect2(rx0 + g * 6.0, hy - g * 9.0, g * 24.0, g * 4.0), Color("#7CA296"), true)
 	draw_rect(Rect2(rx0 + g * 11.0, hy - g * 12.0, g * 13.0, g * 3.0), Color("#8EB1A2"), true)
 
-	# 4. Five-band turquoise ocean + sun reflection column + bobbing pixel sailboat
 	var sea_h := maxf(g * 6.0, sand_y - hy)
 	var sea_cols := [Color("#9AD4CE"), Color("#7EC2C8"), Color("#63ACC0"), Color("#4E96B2"), Color("#3F81A0")]
 	var sb_h := _q3(sea_h / float(sea_cols.size()))
@@ -861,7 +888,6 @@ func _draw_sea_crossing_backdrop() -> void:
 		ry += row_step
 		row_i += 1
 
-	# 5. Scalloped sandy shore + animated double surf foam
 	draw_rect(Rect2(0.0, sand_y, vs.x, vs.y - sand_y), Color("#E8D6B5"), true)
 	var wave_shift := _q3(sin(_anim_t * 1.8) * g)
 	draw_rect(Rect2(0.0, sand_y - g * 2.0 + wave_shift, vs.x, g), Color("#B8E6E6"), true)

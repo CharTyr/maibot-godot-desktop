@@ -249,35 +249,36 @@ func rebuild_minimap_texture() -> void:
 	var w := IsleTileMapScript.WIDTH
 	var h := IsleTileMapScript.HEIGHT
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
-	var col_sea := Color("#73B4C2")
-	var col_river := Color("#69ABC2")
-	var col_beach := Color("#EAD8A8")
-	var col_rock := Color("#8B8A8E")
-	var col_l1 := Color("#B8D29B")
-	var col_l2 := Color("#9FC07F")
-	var col_l3 := Color("#87AB6B")
-	var col_plaza := Color("#D8A886")
-	var col_dock := Color("#B89268")
-	var col_path := Color("#D9C59A")
+	var is_lk := tile_map.is_lake()
+	var col_sea := Color("#54968E") if is_lk else Color("#73B4C2")
+	var col_river := Color("#6CB4A8") if is_lk else Color("#69ABC2")
+	var col_beach := Color("#B8B8A4") if is_lk else Color("#EAD8A8")
+	var col_rock := Color("#7E8E86") if is_lk else Color("#8B8A8E")
+	var col_l1 := Color("#76AA74") if is_lk else Color("#B8D29B")
+	var col_l2 := Color("#609364") if is_lk else Color("#9FC07F")
+	var col_l3 := Color("#4B7B57") if is_lk else Color("#87AB6B")
+	var col_plaza := Color("#C9A688") if is_lk else Color("#D8A886")
+	var col_dock := Color("#9E7B56") if is_lk else Color("#B89268")
+	var col_path := Color("#D6C6A4") if is_lk else Color("#D9C59A")
 	var col_tent := Color("#F08A5D")
 	var col_shop := Color("#5F8EA8")
 	var season_id := clock.get_season_id() if clock != null else "summer"
 	if season_id == "winter":
-		col_sea = Color("#6B9BB2")
-		col_river = Color("#6FA4BA")
-		col_beach = Color("#DFD8C6")
-		col_l1 = Color("#E2E9F2")
-		col_l2 = Color("#CEDAE8")
-		col_l3 = Color("#B8C8DC")
+		col_sea = Color("#588A9E") if is_lk else Color("#6B9BB2")
+		col_river = Color("#669EB0") if is_lk else Color("#6FA4BA")
+		col_beach = Color("#CFCBC0") if is_lk else Color("#DFD8C6")
+		col_l1 = Color("#D6E0EC") if is_lk else Color("#E2E9F2")
+		col_l2 = Color("#C2D0E0") if is_lk else Color("#CEDAE8")
+		col_l3 = Color("#ABBCCF") if is_lk else Color("#B8C8DC")
 		col_path = Color("#CDBFA4")
 	elif season_id == "autumn":
-		col_l1 = Color("#D8B87A")
-		col_l2 = Color("#C49D5E")
-		col_l3 = Color("#AD8246")
+		col_l1 = Color("#C5A46A") if is_lk else Color("#D8B87A")
+		col_l2 = Color("#B08C52") if is_lk else Color("#C49D5E")
+		col_l3 = Color("#987440") if is_lk else Color("#AD8246")
 	elif season_id == "spring":
-		col_l1 = Color("#C4DE9F")
-		col_l2 = Color("#AACA84")
-		col_l3 = Color("#8FB46A")
+		col_l1 = Color("#86BC7C") if is_lk else Color("#C4DE9F")
+		col_l2 = Color("#6FA36B") if is_lk else Color("#AACA84")
+		col_l3 = Color("#598A5B") if is_lk else Color("#8FB46A")
 
 	for z in range(h):
 		for x in range(w):
@@ -300,16 +301,23 @@ func rebuild_minimap_texture() -> void:
 				c = col_l3 if lv >= 3 else (col_l2 if lv == 2 else col_l1)
 				if tile_map.get_path(x, z) != IsleTileMapScript.PathKind.NONE:
 					c = col_path
+			if tile_map.is_boundary_ridge(x, z):
+				c = Color("#567465") if lv >= 3 else Color("#6B8976")
 			img.set_pixel(x, z, c)
 
 	for p_v in tile_map.placements.values():
 		var p := p_v as Dictionary
 		var k := String(p.get("kind", ""))
-		if k in ["player_tent", "player_house", "villager_tent", "shop_t1"]:
+		if is_lk and k.ends_with("_tree"):
+			var tx_i := int(p.get("cx", 0))
+			var tz_i := int(p.get("cz", 0))
+			if tile_map.in_bounds(tx_i, tz_i):
+				img.set_pixel(tx_i, tz_i, Color("#548865"))
+		if k in ["player_tent", "player_house", "villager_tent", "villager_house", "shop_t1", "cabin"]:
 			var px := int(p.get("cx", 0))
 			var pz := int(p.get("cz", 0))
-			var sz_i := 4 if k in ["player_house", "shop_t1"] else 3
-			var mc := col_tent if (k == "player_tent" or k == "player_house") else (col_shop if k == "shop_t1" else Color("#E4A876"))
+			var sz_i := 4 if k in ["player_house", "shop_t1", "cabin"] else 3
+			var mc := col_tent if (k == "player_tent" or k == "player_house") else (col_shop if (k == "shop_t1" or k == "cabin") else Color("#E4A876"))
 			for dz in range(sz_i):
 				for dx in range(sz_i):
 					if tile_map.in_bounds(px + dx, pz + dz):
@@ -491,8 +499,13 @@ func _compute_top_banners() -> void:
 		var c_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _catch_vis_t))
 		var c_slide := roundf((1.0 - c_ease) * (8.0 if _derby_pill_rect.size.y > 0.0 else -14.0))
 		var cw_c := 316.0 if _is_compact else 412.0
-		var ch_c := 62.0 if _is_compact else 74.0
-		_last_catch_card_rect = Rect2(roundf((vs.x - cw_c) * 0.5), top_banner_base + c_slide, cw_c, ch_c)
+		var ch_c := 60.0 if _is_compact else 70.0
+		var c_rect := Rect2(roundf((vs.x - cw_c) * 0.5), top_banner_base + c_slide, cw_c, ch_c)
+		if not dialogue_open and stamina != null and stamina.current > 0 and _chrome_alpha > 0.05:
+			var sr_st := _compute_stamina_rect()
+			if c_rect.intersects(sr_st.grow(4.0)):
+				c_rect.position.y = roundf(sr_st.end.y + 6.0) + c_slide
+		_last_catch_card_rect = c_rect
 
 
 func _notification(what: int) -> void:
@@ -548,6 +561,8 @@ func _process(delta: float) -> void:
 	_ctx_btn.visible = (not context_prompt_label.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	_phone_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
+	_settings_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
+	book_btn.visible = book_enabled and _settings_btn.visible
 	_pockets_btn.visible = not modal_blocking and not dialogue_open
 	_tools_btn.visible = not modal_blocking and not dialogue_open
 	var show_in := in_interior and not modal_blocking and not dialogue_open
@@ -703,7 +718,7 @@ func _draw() -> void:
 		var bonus_s := " +2" if d_cat >= 3 else ""
 		var d_txt := "%02d:%02d · %d%s" % [mm_d, ss_d, d_cat, bonus_s]
 		var d_col := Color("#F08A5D") if d_tl <= 20.0 else Color("#8FD6A0")
-		M.draw_text(self, f, Vector2(_derby_pill_rect.position.x + 24.0, roundf(_derby_pill_rect.position.y + dp_h * 0.5 + 4.5)), d_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, d_col)
+		M.draw_text(self, f, Vector2(_derby_pill_rect.position.x + 24.0, M.text_baseline_y(_derby_pill_rect.position.y, dp_h, 12)), d_txt, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, d_col)
 
 	# 6. Top-center ACNH Catch Showcase Card OR Millennium LCD Toast Notification ($animate smooth ease-out glide!)
 	var top_banner_base := (_derby_pill_rect.end.y + 8.0) if _derby_pill_rect.size.y > 0.0 else (m + 2.0)
@@ -745,7 +760,7 @@ func _draw() -> void:
 			badge_bd = Color("#A9D2B2")
 			badge_fg = M.COL_ACCENT_TEXT
 		var badge_w := roundf(M.measure_text_px(badge_txt, 12) + 46.0) if not badge_txt.is_empty() else 0.0
-		M.draw_text(self, f, Vector2(ix_c, lcd_c.position.y + (18.0 if _is_compact else 22.0)), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(ix_c, lcd_c.position.y + (18.0 if _is_compact else 21.0)), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 		if badge_w > 0.0:
 			M.draw_badge_pill(self, Rect2(lcd_c.end.x - badge_w - 6.0, lcd_c.position.y + 5.0, badge_w, 18.0), badge_ic, badge_txt, badge_bg, badge_bd, badge_fg)
 		var sub_c := String(_catch_card.get("quip", ""))

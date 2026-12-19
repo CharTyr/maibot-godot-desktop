@@ -2,6 +2,9 @@ extends Node3D
 class_name ValleyResidentActor
 const ToyboxSfx = preload("res://scripts/valley_toybox_sfx.gd")
 const Limbs = preload("res://scripts/valley_character_limbs.gd")
+const VoxelRigScript = preload("res://scripts/voxel_character/voxel_actor_rig.gd")
+const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
+const VoxelPaintBook = preload("res://scripts/voxel_character/voxel_paint_book.gd")
 
 ## Mai Valley v3 (r32 Phase 1) · 二头身角色 1:1 像素微生命状态机、多航点 3D 寻路避让、单轨 UGC 角色规范驱动与手持挂点原语
 ## 核心能力:
@@ -102,6 +105,13 @@ var anchor_head_top_row: int = 0
 var anchor_sit_hip_m: float = SIT_HIP_FROM_BOTTOM_M
 
 var sprite_mi: MeshInstance3D
+var voxel_rig: VoxelRigScript = null
+var voxel_book: VoxelPaintBook = null
+var _voxel_stride_phase: float = 0.0
+var _voxel_run_ratio: float = 0.5
+var _voxel_moving_now: bool = false
+var _voxel_seat_weight: float = 0.0
+var _voxel_occlusion_enabled: bool = false
 var shadow_mi: MeshInstance3D
 var selection_ring_mi: MeshInstance3D
 var is_player_selected: bool = false
@@ -227,6 +237,9 @@ func setup_resident(
 	tex_sit = _load_tex_or_fallback("res://assets/characters/%s_sit.png" % char_id, initial_sprite_path)
 	tex_sit_blink = _load_tex_or_fallback("res://assets/characters/%s_sit_blink.png" % char_id, initial_sprite_path)
 	_ensure_scene_nodes_built()
+	voxel_book = VoxelBridge.book_for_builtin(char_id)
+	if voxel_rig != null:
+		voxel_rig.apply_book(voxel_book)
 	_finalize_initial_pose(world_pos, seat_info, p_cam_pitch, p_cam_yaw, start_sitting)
 
 
@@ -293,10 +306,15 @@ func apply_character_record(rec: Dictionary, refresh_visuals_now: bool = true) -
 	if _sit_mesh != null or state == State.SITTING:
 		_rebuild_sit_mesh()
 
+	voxel_book = VoxelBridge.book_from_record(rec)
+	if voxel_rig != null:
+		voxel_rig.apply_book(voxel_book)
+
 	if refresh_visuals_now and sprite_mi != null:
 		sprite_mi.mesh = _sit_mesh if state == State.SITTING else _stand_mesh
 		_sync_attachments_transform(0.0)
 		_refresh_sprite_texture()
+		_sync_voxel_rig(0.0, true)
 
 
 func _ensure_scene_nodes_built() -> void:
@@ -308,7 +326,14 @@ func _ensure_scene_nodes_built() -> void:
 	sprite_mi = MeshInstance3D.new()
 	sprite_mi.name = "ResidentSpriteMesh"
 	sprite_mi.material_override = sprite_mat
+	# Hide legacy 2D quad from camera rendering via layer mask 0 while preserving transform/mesh/overlay contract for tests & shader uniform forwarding.
+	sprite_mi.layers = 0
+	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(sprite_mi)
+
+	voxel_rig = VoxelRigScript.new()
+	voxel_rig.name = "VoxelCharacterRig"
+	add_child(voxel_rig)
 
 	# 1:1 原生像素头顶气泡面片 (运行在 442×278 SubViewport 内，render_priority = 6 避开深度二次描边)
 	bubble_mat = ShaderMaterial.new()
@@ -553,8 +578,10 @@ func _pose_during_hop(seated_weight: float) -> void:
 	# whole-frame pose swap so the head follows one smooth arc.
 	var shift := (float(_uses_sitting_pose()) - seated_weight) * anchor_sit_hip_m
 	sprite_mi.position = sprite_mi.basis.y * snappedf(shift, 1.0 / PIXELS_PER_METER)
+	_voxel_seat_weight = clampf(seated_weight, 0.0, 1.0)
 	_sync_attachments_transform(0.0)
 	_refresh_sprite_texture()
+	_sync_voxel_rig(0.0, true)
 
 
 func is_getting_up() -> bool:
@@ -1116,7 +1143,10 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 		# Layout runs after movement so it sees all speakers in the same frame.
 		var top_pad_m: float = float(anchor_head_top_row) / PIXELS_PER_METER
 		var sit_ahoge_lift: float = maxf(0.0, float(6 - anchor_head_top_row) / PIXELS_PER_METER)
-		_bubble_base_y = snappedf(2.3125 + sit_ahoge_lift, 0.0625) if state == State.SITTING else snappedf(_stand_h_m - top_pad_m + 0.25, 0.0625)
+		var stand_top_y: float = _stand_h_m - top_pad_m + 0.25
+		if voxel_rig != null and voxel_rig.book != null:
+			stand_top_y = maxf(stand_top_y, voxel_rig.get_head_top_m() + 0.26)
+		_bubble_base_y = snappedf(2.3125 + sit_ahoge_lift, 0.0625) if state == State.SITTING else snappedf(stand_top_y, 0.0625)
 		if equipped_prop_id in ["umbrella", "rain_umbrella"]:
 			# Project the finial plus a two-pixel gap into the bubble's world-up frame.
 			var pitch := deg_to_rad(cam_pitch_deg)
@@ -1350,7 +1380,11 @@ func _enter_standing_immediate(pos: Vector3) -> void:
 	sprite_mi.mesh = _stand_mesh
 	sprite_mi.position = Vector3.ZERO
 	sprite_mi.scale = Vector3.ONE
-	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if voxel_rig != null:
+		voxel_rig.set_cast_shadow_enabled(true)
+	_voxel_seat_weight = 0.0
+	_voxel_moving_now = false
 	shadow_mi.visible = true
 	shadow_mat.set_shader_parameter("opacity_scale", 1.0)
 	_sync_selection_ring_position(0.0)
@@ -1358,6 +1392,7 @@ func _enter_standing_immediate(pos: Vector3) -> void:
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform(0.0)
 	_refresh_sprite_texture()
+	_sync_voxel_rig(0.0, true)
 
 
 func _enter_sitting_immediate(anchor_pos: Vector3) -> void:
@@ -1370,12 +1405,17 @@ func _enter_sitting_immediate(anchor_pos: Vector3) -> void:
 	sprite_mi.position = Vector3.ZERO
 	sprite_mi.scale = Vector3.ONE
 	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if voxel_rig != null:
+		voxel_rig.set_cast_shadow_enabled(false)
+	_voxel_seat_weight = 1.0
+	_voxel_moving_now = false
 	shadow_mi.visible = false
 	_sync_selection_ring_position(0.0)
 	pick_body.position = Vector3(0.0, 0.92, 0.38)
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform(0.0)
 	_refresh_sprite_texture()
+	_sync_voxel_rig(0.0, true)
 
 
 func sit_at_socket(seat_info: Dictionary, instant: bool = false) -> void:
@@ -1405,6 +1445,8 @@ func sit_at_socket(seat_info: Dictionary, instant: bool = false) -> void:
 	_hop_show_back = (target_p.z < _hop_from.z - 0.32)
 	sprite_mi.mesh = _stand_mesh
 	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if voxel_rig != null:
+		voxel_rig.set_cast_shadow_enabled(false)
 	shadow_mi.visible = false
 
 
@@ -1432,7 +1474,9 @@ func stand_up_to(target_floor_pos: Vector3, instant: bool = false) -> void:
 	_has_world_facing = true
 	_update_standing_facing_from_world()
 	_pose_during_hop(1.0)
-	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if voxel_rig != null:
+		voxel_rig.set_cast_shadow_enabled(true)
 	shadow_mi.visible = false
 
 
@@ -1460,6 +1504,7 @@ func cancel_navigation(reason: String = "interrupted") -> void:
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform()
 		_refresh_sprite_texture()
+		_sync_voxel_rig(0.0, false)
 		return
 
 	if state == State.WALKING:
@@ -1538,7 +1583,9 @@ func follow_nav_waypoints(
 	_walk_target = active_nav_waypoints[0]
 	state = State.WALKING
 	sprite_mi.mesh = _stand_mesh
-	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	sprite_mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	if voxel_rig != null:
+		voxel_rig.set_cast_shadow_enabled(true)
 	shadow_mi.visible = true
 
 
@@ -1600,6 +1647,7 @@ func face_towards_world_pos(target_pos: Vector3, hold_sec: float = 6.2) -> void:
 	_update_standing_facing_from_world()
 	_sync_attachments_transform(0.0)
 	_refresh_sprite_texture()
+	_sync_voxel_rig(0.0, true)
 
 
 func trigger_greet_hop() -> void:
@@ -1611,6 +1659,7 @@ func trigger_greet_hop() -> void:
 func set_force_blink_preview(enabled: bool) -> void:
 	_force_blink_override = enabled
 	_refresh_sprite_texture()
+	_sync_voxel_rig(0.0, true)
 
 
 func sync_to_camera(p_pitch_deg: float, p_yaw_deg: float) -> void:
@@ -1621,6 +1670,7 @@ func sync_to_camera(p_pitch_deg: float, p_yaw_deg: float) -> void:
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform(0.0)
 	_refresh_sprite_texture()
+	_sync_voxel_rig(0.0, true)
 
 
 func _apply_camera_orientation(extra_roll_deg: float = 0.0) -> void:
@@ -1664,17 +1714,19 @@ func _sync_occlusion_material(active_tex: Texture2D) -> void:
 
 
 func set_occlusion_hint(enabled: bool) -> void:
+	_voxel_occlusion_enabled = enabled
 	if enabled and _occlusion_mat == null:
 		_occlusion_mat = ShaderMaterial.new()
 		_occlusion_mat.shader = preload("res://shaders/resident_occlusion.gdshader")
 		_occlusion_mat.render_priority = 2
 	var wanted: ShaderMaterial = _occlusion_mat if enabled else null
-	if sprite_mi.material_overlay == wanted:
-		return
-	if enabled:
-		var cur_tex: Texture2D = _last_applied_sprite_tex if _last_applied_sprite_tex != null else (sprite_mat.get_shader_parameter("sprite_tex") as Texture2D if sprite_mat != null else null)
-		_sync_occlusion_material(cur_tex)
-	sprite_mi.material_overlay = wanted
+	if sprite_mi.material_overlay != wanted:
+		if enabled:
+			var cur_tex: Texture2D = _last_applied_sprite_tex if _last_applied_sprite_tex != null else (sprite_mat.get_shader_parameter("sprite_tex") as Texture2D if sprite_mat != null else null)
+			_sync_occlusion_material(cur_tex)
+		sprite_mi.material_overlay = wanted
+	if voxel_rig != null:
+		voxel_rig.set_occlusion_overlay(enabled, _compute_occlusion_floor_y())
 
 
 func begin_driven_control() -> void:
@@ -1752,6 +1804,9 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 		_has_world_facing = true
 	if moved_m > 0.0008 and disp_xz.length_squared() > 0.000001:
 		_driven_moving = true
+		_voxel_moving_now = true
+		_voxel_run_ratio = clampf(run_ratio, 0.0, 1.0)
+		_voxel_stride_phase = fposmod(_voxel_stride_phase + disp_xz.length() * 3.1, TAU)
 		var cadence_scale := lerpf(0.76, 0.84, clampf(run_ratio, 0.0, 1.0))
 		_stride.advance(disp_xz * cadence_scale, deg_to_rad(cam_yaw_deg))
 		_walk_facing_back = _stride._back
@@ -1764,6 +1819,7 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 		sprite_mi.position = Vector3.ZERO
 	else:
 		_driven_moving = false
+		_voxel_moving_now = false
 		_last_foot_strike_half = -1
 		_stride.reset()
 		_update_standing_facing_from_world()
@@ -1778,6 +1834,7 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform()
 	_refresh_sprite_texture()
+	_sync_voxel_rig(0.016, false)
 
 
 func _emit_soft_footstep() -> void:
@@ -1994,6 +2051,7 @@ func _process(delta: float) -> void:
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform()
 		_refresh_sprite_texture()
+		_sync_voxel_rig(delta, false)
 		return
 
 	if state == State.WALKING:
@@ -2057,6 +2115,11 @@ func _process(delta: float) -> void:
 		if disp_xz.length_squared() > 0.000016:
 			_world_facing_xz = disp_xz.normalized()
 			_has_world_facing = true
+			_voxel_moving_now = true
+			_voxel_run_ratio = clampf(_travel_speed / maxf(_walk_speed, 0.1), 0.25, 1.0)
+			_voxel_stride_phase = fposmod(_voxel_stride_phase + disp_xz.length() * 3.1, TAU)
+		else:
+			_voxel_moving_now = false
 		_stride.advance(disp_xz, deg_to_rad(cam_yaw_deg))
 		_walk_facing_back = _stride._back
 		if disp_xz.length_squared() > 0.00001:
@@ -2074,6 +2137,7 @@ func _process(delta: float) -> void:
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform()
 		_refresh_sprite_texture()
+		_sync_voxel_rig(delta, false)
 		return
 
 	if state == State.HOPPING_TO_SEAT:
@@ -2185,3 +2249,77 @@ func _process(delta: float) -> void:
 		_sync_attachments_transform(0.0)
 
 	_refresh_sprite_texture()
+	_sync_voxel_rig(delta, false)
+
+
+func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
+	if voxel_rig == null:
+		return
+	if voxel_book == null:
+		voxel_book = VoxelBridge.book_for_builtin(char_id)
+		voxel_rig.setup(voxel_book)
+	if sprite_mi != null:
+		voxel_rig.visible = sprite_mi.visible
+		voxel_rig.position = Vector3(sprite_mi.position.x, 0.0, sprite_mi.position.z)
+	var in_water := false
+	if sprite_mat != null:
+		var nf: Variant = sprite_mat.get_shader_parameter("night_ambient_floor")
+		if nf is Color:
+			voxel_rig.set_night_ambient_floor(nf as Color)
+		var wl_v: Variant = sprite_mat.get_shader_parameter("swim_waterline_uv")
+		var sm_v: Variant = sprite_mat.get_shader_parameter("swim_submerge_mix")
+		var wl := float(wl_v) if (wl_v is float or wl_v is int) else 1.0
+		var sm := float(sm_v) if (sm_v is float or sm_v is int) else 0.0
+		in_water = (wl < 0.99 or sm > 0.01)
+		var water_world_y := (global_position.y if is_inside_tree() else current_anchor_pos.y) + 1.02 if wl < 0.99 else -999.0
+		voxel_rig.set_swim_shader_params(wl, water_world_y, sm)
+
+	var seated := _uses_sitting_pose()
+	var napping_ground := (state == State.DRIVEN and not _driven_moving and active_activity_posture == "napping")
+	var seat_w := _voxel_seat_weight
+	if state == State.SITTING or napping_ground:
+		seat_w = 1.0
+	elif state != State.HOPPING_TO_SEAT and state != State.HOPPING_TO_STAND:
+		seat_w = 0.0
+
+	var yaw_rad := deg_to_rad(cam_yaw_deg)
+	if seated:
+		yaw_rad = deg_to_rad(seat_facing_deg)
+	elif _has_world_facing and _world_facing_xz.length_squared() > 0.0004:
+		yaw_rad = atan2(_world_facing_xz.x, _world_facing_xz.y)
+
+	var rel_yaw_deg := wrapf(rad_to_deg(yaw_rad) - cam_yaw_deg, -180.0, 180.0)
+	var profile_head_yaw := 0.0
+	if absf(rel_yaw_deg) > 74.0 and absf(rel_yaw_deg) < 108.0 and not _walk_facing_back:
+		profile_head_yaw = -signf(rel_yaw_deg) * 12.0
+
+	var blink_now := _is_blinking_now()
+	if seated or napping_ground:
+		if active_activity_posture == "napping":
+			blink_now = true
+		elif active_activity_posture == "sitting" and fposmod(_anim_time + blink_offset, 38.0) < 2.4:
+			blink_now = true
+
+	var greet_w := 0.0
+	if _greet_hop_timer > 0.0 and _greet_hop_dur > 0.001:
+		greet_w = sin((1.0 - clampf(_greet_hop_timer / _greet_hop_dur, 0.0, 1.0)) * PI)
+
+	var hold_m := _active_arm_hold_mode()
+	var moving_flag := (state == State.WALKING and _voxel_moving_now) or (state == State.DRIVEN and _driven_moving)
+	voxel_rig.apply_game_pose(dt, {
+		"moving": moving_flag,
+		"stride_phase": _voxel_stride_phase,
+		"run_ratio": _voxel_run_ratio,
+		"seat_weight": seat_w,
+		"swim_active": in_water,
+		"blinking": blink_now,
+		"arm_hold_mode": hold_m,
+		"hand_side": prop_hand_side,
+		"fishing_phase": _fishing_phase,
+		"greet_weight": greet_w,
+		"yaw_rad": yaw_rad,
+		"profile_head_yaw_deg": profile_head_yaw,
+		"instant": instant,
+	})
+	if _voxel_occlusion_enabled:
+		voxel_rig.set_occlusion_overlay(true, _compute_occlusion_floor_y())

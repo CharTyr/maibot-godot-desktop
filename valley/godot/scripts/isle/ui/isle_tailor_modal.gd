@@ -18,6 +18,7 @@ const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboard
 const Maker = preload("res://scripts/valley_character_maker.gd")
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const Clothes = preload("res://scripts/valley_character_clothes.gd")
+const VoxelBaker = preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
 
 signal shop_checkout_requested(cart: Array)
 signal wardrobe_apply_requested(equipped: Dictionary, equipped_variant: Dictionary)
@@ -29,12 +30,13 @@ const CAT_TABS: Array[Dictionary] = [
 	{"id": "bottom", "label": "下装", "short": "下", "icon": "pants"},
 	{"id": "shoes", "label": "鞋履", "short": "鞋", "icon": "shoes"},
 	{"id": "hat", "label": "帽饰", "short": "帽", "icon": "hat"},
+	{"id": "back", "label": "背饰", "short": "背", "icon": "sparkle"},
 	{"id": "glasses", "label": "镜饰", "short": "镜", "icon": "sparkle"},
 	{"id": "clip", "label": "发饰", "short": "夹", "icon": "leaf"},
 	{"id": "wetsuit", "label": "潜水", "short": "潜", "icon": "snorkel"},
 ]
 
-const OPTIONAL_SLOTS: Array[String] = ["bottom", "hat", "glasses", "clip"]
+const OPTIONAL_SLOTS: Array[String] = ["bottom", "hat", "back", "glasses", "clip"]
 const PREVIEW_POSES: Array[String] = ["front", "diag", "side", "back", "side_left", "diag_left"]
 
 var db: IsleContentDBScript
@@ -205,8 +207,8 @@ func get_layout_audit() -> Dictionary:
 
 
 func _reset_draft() -> void:
-	_draft_eq = closet.equipped.duplicate(true) if closet != null else {"outfit": "base_daily", "bottom": "", "shoes": "shoes_boots", "hat": "", "glasses": "", "clip": ""}
-	_draft_var = closet.equipped_variant.duplicate(true) if closet != null else {"outfit": 0, "bottom": 0, "shoes": 0, "hat": 0, "glasses": 0, "clip": 0}
+	_draft_eq = closet.equipped.duplicate(true) if closet != null else {"outfit": "base_daily", "bottom": "", "shoes": "shoes_boots", "hat": "", "glasses": "", "clip": "", "back": ""}
+	_draft_var = closet.equipped_variant.duplicate(true) if closet != null else {"outfit": 0, "bottom": 0, "shoes": 0, "hat": 0, "glasses": 0, "clip": 0, "back": 0}
 	_cart_by_slot.clear()
 	_active_dye = clampi(int(_draft_var.get(_active_slot(), 0)), 0, Maker.DYES.size() - 1)
 
@@ -277,32 +279,19 @@ func _get_garment_thumb(slot: String, gid: String, dye: int) -> ImageTexture:
 	var key := "%s:%d" % [gid, dye]
 	if _thumb_cache.has(key):
 		return _thumb_cache[key] as ImageTexture
-	var r := Maker.new_recipe()
-	var arr: Array = Wardrobe.SLOTS.get(slot, []) as Array
-	var lookup := "" if ((slot == "outfit" and gid == "base_daily") or (slot == "shoes" and gid == "shoes_boots")) else IsleClosetScript.maker_id_for_garment(gid)
-	var idx := arr.find(lookup)
-	if idx >= 0:
-		r[slot] = idx
-	var dk := IsleClosetScript._primary_dye_key(slot)
-	if not dk.is_empty():
-		r[dk] = clampi(dye, 0, Maker.DYES.size() - 1)
-	var part_im: Image = Clothes.render(slot, r, 0, Maker._palette(r))
-	if part_im != null:
-		var used := part_im.get_used_rect()
+	var vox_im := VoxelBaker.render_garment_icon(gid, slot, dye)
+	if vox_im != null and not vox_im.is_empty():
+		var used := vox_im.get_used_rect()
 		if used.has_area():
-			var side := maxi(16, maxi(used.size.x, used.size.y) + 4)
+			var side := maxi(24, maxi(used.size.x, used.size.y) + 2)
 			var sq := Image.create(side, side, false, Image.FORMAT_RGBA8)
+			sq.fill(Color(0.0, 0.0, 0.0, 0.0))
 			var ox := (side - used.size.x) / 2
 			var oy := (side - used.size.y) / 2
-			sq.blit_rect(part_im, used, Vector2i(ox, oy))
+			sq.blit_rect(vox_im, used, Vector2i(ox, oy))
 			var tex_sq := ImageTexture.create_from_image(sq)
 			_thumb_cache[key] = tex_sq
 			return tex_sq
-	var im: Image = _maker.render(r, 0)
-	if im != null and not im.is_empty():
-		var tex := ImageTexture.create_from_image(im)
-		_thumb_cache[key] = tex
-		return tex
 	return null
 
 

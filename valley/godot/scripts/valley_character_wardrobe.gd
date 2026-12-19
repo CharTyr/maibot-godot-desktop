@@ -9,29 +9,45 @@ const SLOTS := {
 		"dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
 		"tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress",
 		"coat_clover", "dress_whale_maid", "coat_asya", "coat_marina",
+		"top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
 	],
-	"bottom": ["", "skirt_pleated", "pants_short", "pants_long"],
-	"shoes": ["", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals", "shoes_barefoot"],
+	"bottom": [
+		"", "skirt_pleated", "pants_short", "pants_long",
+		"skirt_midi", "skirt_cake", "pants_wide", "skirt_floor",
+	],
+	"shoes": [
+		"", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals", "shoes_barefoot",
+		"shoes_mid_boots", "shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels",
+	],
 	"hat": [
 		"", "beret_clover", "band_lace", "bopper_star", "bopper_heart",
 		"nye_silk_top", "lion_dance_hood", "canvas_cap",
 		"hat_starcat", "hat_sunflower_bow", "hat_dragon_horns", "hat_lady_bonnet", "hat_maid_mask",
 		"cap_casual", "hat_straw", "hat_whale_maid",
+		"hat_cat_basic", "hat_beanie", "hat_wizard",
 	],
 	"glasses": ["", "glasses_round"],
 	"clip": ["", "pin_daisy", "pin_bow", "pin_leaf", "pin_star", "pin_clover"],
+	"back": [
+		"", "back_cat_tail", "back_dragon_wings", "back_dragon_set",
+		"back_wolf_tail", "back_bow", "back_cape", "back_backpack",
+	],
 }
 const STARTER_IDS := {
-	"outfit": ["", "tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress", "coat_post", "coat_school"],
-	"bottom": ["", "skirt_pleated", "pants_short", "pants_long"],
-	"shoes": ["", "shoes_canvas", "shoes_sandals", "shoes_barefoot"],
-	"hat": ["", "beret_clover", "band_lace", "cap_casual", "hat_straw"],
+	"outfit": [
+		"", "tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress", "coat_post", "coat_school",
+		"top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
+	],
+	"bottom": ["", "skirt_pleated", "pants_short", "pants_long", "skirt_midi", "skirt_cake", "pants_wide", "skirt_floor"],
+	"shoes": ["", "shoes_canvas", "shoes_sandals", "shoes_barefoot", "shoes_mid_boots", "shoes_knee_socks"],
+	"hat": ["", "beret_clover", "band_lace", "cap_casual", "hat_straw", "hat_beanie"],
 	"glasses": ["", "glasses_round"],
 	"clip": ["", "pin_daisy", "pin_bow", "pin_leaf"],
+	"back": ["", "back_bow", "back_cape", "back_backpack"],
 }
 const DYES := {
 	"outfit": ["fabric", "trim"], "bottom": ["bottom_color"], "shoes": ["boots"],
-	"hat": ["hat_color"], "glasses": [], "clip": ["clip_color"],
+	"hat": ["hat_color"], "glasses": [], "clip": ["clip_color"], "back": [],
 }
 const BASE := "base_daily"
 const BASE_SHOES := "shoes_boots"

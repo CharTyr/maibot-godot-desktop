@@ -999,10 +999,10 @@ static func build_shop_fixture(kind: String, id: String) -> Node3D:
 	var brass := Color("#F2BD58")
 	var sage := Color("#518977")
 	if kind == "mannequin":
-		# Use the same garment art as the character studio. The stand is a shop fixture.
-		var design := "" if id == "base_daily" else Closet.maker_id_for_garment(id)
-		var index: int = Closet.Wardrobe.SLOTS.outfit.find(design)
-		var garment := Closet.Maker.new().thumbnail("outfit", index) if index >= 0 else null
+		# Use the unified voxel garment renderer so shop mannequins match the live 3D voxel wardrobe.
+		var VoxelBaker := preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
+		var vox_im := VoxelBaker.render_garment_icon(id, Closet.slot_for_garment(id) if not Closet.slot_for_garment(id).is_empty() else "outfit", 0)
+		var garment: Texture2D = ImageTexture.create_from_image(vox_im) if (vox_im != null and not vox_im.is_empty()) else null
 		_add_cyl(root, Vector3(0, 0.06, 0), 0.52, 0.48, 0.12, trim)
 		_add_cyl(root, Vector3(0, 0.14, 0), 0.44, 0.44, 0.06, brass)
 		_add_cyl(root, Vector3(0, 0.7, 0), 0.055, 0.055, 1.1, oak)

@@ -8,6 +8,7 @@ const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
+const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 
 const PHASE_CHECKIN := "checkin"
 const PHASE_LANDED_DOCK := "landed_dock"
@@ -54,37 +55,18 @@ static func days_in_birth_month(m: int) -> int:
 
 
 static func get_preset_base_recipe(_preset_id: String = "clover") -> Dictionary:
-	## Canonical starter player recipe: 麦麦 (warm orange fluffy bob, sky-blue eyes, rosy cheeks, school cardigan, beret & leaf clip).
+	## Canonical starter player recipe: 麦麦 voxel base (#ffdbc0 warm peach skin, widened-lash clean face, beret & cardigan).
 	## Players sculpt their own custom appearance on top of this default via ValleyCharacterStudio (`player_recipe`).
-	var r := Maker.new_recipe()
-	r["skin"] = 0
+	var r := VoxelBridge.default_maimai_recipe()
 	r["face"] = 2
-	r["eye_shape"] = 0
-	r["eyes"] = 0
-	r["left_eye"] = 0
-	r["eye_gap"] = 0
-	r["eye_level"] = 0
-	r["brows"] = 0
-	r["mouth"] = 0
 	r["hair"] = 2
 	r["bangs"] = 0
-	r["locks"] = 0
-	r["hair_color"] = 0
-	r["tips"] = 0
-	r["dye"] = 0
-	r["ears"] = 0
-	r["ear_color"] = 0
 	r["outfit"] = 2
-	r["fabric"] = 0
-	r["trim"] = 0
-	r["boots"] = 0
-	r["bottom"] = 0
-	r["bottom_color"] = 0
 	r["hat"] = 1
-	r["hat_color"] = 0
-	r["glasses"] = 0
 	r["clip"] = 3
-	r["clip_color"] = 0
+	if r.get("_voxel_sync") is Dictionary:
+		(r["_voxel_sync"] as Dictionary)["outfit"] = "coat_school"
+		(r["_voxel_sync"] as Dictionary)["clip"] = "pin_leaf"
 	return r
 
 

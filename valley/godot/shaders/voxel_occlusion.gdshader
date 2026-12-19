@@ -1,0 +1,41 @@
+shader_type spatial;
+render_mode unshaded, depth_draw_never, depth_test_disabled, cull_back;
+
+// 3D Voxel Character Occlusion X-Ray Overlay (renders warm stippled silhouette only when occluded behind architecture/trees).
+uniform sampler2D paint : filter_nearest, repeat_disable;
+uniform sampler2D scene_depth : hint_depth_texture, filter_nearest;
+uniform bool solid = false;
+uniform vec3 ivory : source_color = vec3(1.0, 0.92, 0.68);
+uniform vec3 ink : source_color = vec3(0.24, 0.16, 0.20);
+uniform float actor_floor_y = 0.0;
+uniform mat4 actor_inv_xform = mat4(1.0);
+uniform vec3 actor_aabb_min = vec3(-0.78, -0.22, -0.78);
+uniform vec3 actor_aabb_max = vec3(0.78, 2.75, 0.78);
+
+void fragment() {
+	vec4 sample_c = solid ? COLOR : texture(paint, UV);
+	if (sample_c.a < 0.5) {
+		discard;
+	}
+	float depth = textureLod(scene_depth, SCREEN_UV, 0.0).r;
+	vec4 front = INV_PROJECTION_MATRIX * vec4(SCREEN_UV * 2.0 - 1.0, depth, 1.0);
+	vec3 front_vs = front.xyz / max(front.w, 0.0001);
+	float gap = front_vs.z - VERTEX.z;
+	if (gap < 0.36) {
+		discard;
+	}
+	vec3 front_ws = (INV_VIEW_MATRIX * vec4(front_vs, 1.0)).xyz;
+	if (front_ws.y - actor_floor_y < 0.52) {
+		discard;
+	}
+	// Discard self-occlusion: any front surface inside this actor's own tight local bounding box is the character itself.
+	vec3 front_local = (actor_inv_xform * vec4(front_ws, 1.0)).xyz;
+	if (all(greaterThanEqual(front_local, actor_aabb_min)) && all(lessThanEqual(front_local, actor_aabb_max))) {
+		discard;
+	}
+	float fresnel = pow(1.0 - clamp(abs(dot(normalize(NORMAL), normalize(VIEW))), 0.0, 1.0), 1.8);
+	float edge = step(0.55, fresnel);
+	float stipple = mod(floor(FRAGCOORD.x) + floor(FRAGCOORD.y), 2.0);
+	ALBEDO = max(mix(ink, ivory, edge), vec3(0.09, 0.07, 0.07));
+	ALPHA = mix(0.16 + stipple * 0.18, 0.82, edge) * smoothstep(0.36, 0.82, gap);
+}

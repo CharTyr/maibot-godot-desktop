@@ -5,6 +5,8 @@ const Ink = preload("res://scripts/valley_character_ink.gd")
 const Head = preload("res://scripts/valley_character_head.gd")
 const Clothes = preload("res://scripts/valley_character_clothes.gd")
 const Limbs = preload("res://scripts/valley_character_limbs.gd")
+const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
+const VoxelBaker = preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
 const POSES := ["front", "diag", "side", "back", "side_left", "diag_left", "sit"]
 const HAIR := ["碎短发", "内扣短发", "蓬松卷发", "波浪长发", "及腰直发", "外翘中发",
 	"精灵短发", "齐肩直发", "水母头", "层次狼尾", "螺旋卷", "缎面长发",
@@ -15,7 +17,8 @@ const LOCKS := ["无", "双丸子", "麻花辫", "双马尾", "高马尾", "低�
 const OUTFITS := ["旅行外套", "格纹围巾", "学院套装", "鲸尾裙", "打底装", "条纹潜水服", "树叶潜水服", "自制短衫", "自制连衣裙", "自制卫衣",
 	"星夜猫偶裙", "暖杏束腰裙", "银翼白龙裙", "星盘千金裙", "夜狐女仆裙",
 	"条纹短衫", "连帽卫衣", "针织背心", "棉麻短裙",
-	"四叶草开衫", "蓝鲸女仆裙", "旅人围巾衫", "紫巾格风衣"]
+	"四叶草开衫", "蓝鲸女仆裙", "旅人围巾衫", "紫巾格风衣",
+	"长袖圆领衫", "水手学院衫", "泡泡袖衬衫", "宽松风衣", "挂脖露肩衫"]
 const FACES := ["自然", "雀斑", "红晕"]
 const MOUTHS := ["无", "微笑", "抿嘴", "惊讶", "猫嘴"]
 const CLIPS := ["无", "雏菊", "樱结", "嫩芽", "星星", "四叶草"]
@@ -57,10 +60,12 @@ const OPTIONS := {
 	"locks": LOCKS, "hair_color": DYES, "tips": DYES, "dye": ["发尾", "半染", "挑染"],
 	"ears": ["无", "猫耳", "垂耳", "弯角"], "ear_color": DYES,
 	"outfit": OUTFITS, "fabric": DYES, "trim": DYES, "shoes": Limbs.SHOES_NAMES, "boots": DYES,
-	"bottom": ["原样", "百褶裙", "短裤", "长裤"], "bottom_color": DYES,
+	"bottom": ["原样", "百褶裙", "短裤", "长裤", "及膝A字裙", "蓬蓬蛋糕裙", "宽松阔腿裤", "素雅曳地裙"], "bottom_color": DYES,
 	"hat": ["无", "贝雷帽", "蕾丝发带", "星芒发箍", "暖心发箍", "星辰礼帽", "醒狮头饰", "织纹便帽",
-		"星芒猫耳箍", "暖阳花结饰", "霜月龙角饰", "星盘斜礼帽", "眠狐女仆箍", "鸭舌便帽", "草编圆帽", "蓝鲸女仆箍"], "hat_color": DYES, "glasses": ["无", "圆镜"],
+		"星芒猫耳箍", "暖阳花结饰", "霜月龙角饰", "星盘斜礼帽", "眠狐女仆箍", "鸭舌便帽", "草编圆帽", "蓝鲸女仆箍",
+		"基础猫耳", "针织毛线帽", "巫师尖顶帽"], "hat_color": DYES, "glasses": ["无", "圆镜"],
 	"clip": CLIPS, "clip_color": DYES,
+	"back": ["无", "蓬松猫尾", "圣白龙翼", "龙翼与龙尾", "大毛绒狼尾", "后腰蝴蝶结", "轻盈短披风", "双肩小书包"],
 }
 const COLOR_FIELDS := ["hair_color", "eyes", "right_eye", "left_eye", "tips", "skin", "fabric", "trim", "boots", "clip_color", "ear_color", "bottom_color", "hat_color"]
 
@@ -92,10 +97,10 @@ static func from_seed(value: int, starter_only: bool = false) -> Dictionary:
 	rng.seed = value
 	var recipe := new_recipe()
 	for field in OPTIONS:
-		if field in ["shoes", "right_eye"]:
+		if field in ["shoes", "right_eye", "back"]:
 			recipe[field] = 0
 			continue
-		var lim: int = 12 if field in ["hair", "bangs"] else (5 if field == "outfit" else (5 if field == "eye_shape" else (3 if field == "hat" else OPTIONS[field].size())))
+		var lim: int = 12 if field in ["hair", "bangs"] else (5 if field == "outfit" else (5 if field == "eye_shape" else (3 if field == "hat" else (4 if field == "bottom" else OPTIONS[field].size()))))
 		recipe[field] = rng.randi_range(0, lim - 1)
 	# 保留参考脸的大眼和低眼位作为主要落点。发色决定随机配色的选择范围。
 	for field in ["eyes", "eye_shape", "left_eye", "tips", "ears", "locks", "clip", "face", "mouth", "bottom", "hat", "glasses", "eye_gap", "eye_level", "brows"]:
@@ -209,7 +214,7 @@ static func read_recipe(raw: Variant) -> Dictionary:
 		recipe.swaps[key.to_lower()] = swaps[key].to_lower()
 	for field in OPTIONS:
 		var value: Variant = raw.get(field)
-		if field in ["shoes", "right_eye"] and not raw.has(field):
+		if field in ["shoes", "right_eye", "back"] and not raw.has(field):
 			value = 0
 		if raw.version == 1 and field in ["eye_gap", "eye_level", "brows"]:
 			value = 0
@@ -219,6 +224,17 @@ static func read_recipe(raw: Variant) -> Dictionary:
 		if not (value is int or value is float) or not is_finite(value) or value < 0 or value >= OPTIONS[field].size() or value != int(value):
 			return {}
 		recipe[field] = int(value)
+	if raw.has("voxel"):
+		if not VoxelBridge.is_valid_voxel_dict(raw["voxel"]):
+			return {}
+		recipe["voxel"] = (raw["voxel"] as Dictionary).duplicate(true)
+	if raw.has("_voxel_sync") and raw["_voxel_sync"] is Dictionary:
+		recipe["_voxel_sync"] = (raw["_voxel_sync"] as Dictionary).duplicate(true)
+	if raw.has("ratio"):
+		var rv: Variant = raw["ratio"]
+		if not (rv is int or rv is float) or not is_finite(rv) or int(rv) < 0 or int(rv) > 5 or rv != int(rv):
+			return {}
+		recipe["ratio"] = int(rv)
 	# 旧版的第 5 种发束是披肩长发，现在归到后发。原世界中的贴图在确认编辑之前保持原样。
 	if raw.version == 1 and recipe.locks == 4:
 		recipe.hair = 4
@@ -494,6 +510,8 @@ static func build_character_parts(r: Dictionary) -> Dictionary:
 
 
 func render(recipe: Dictionary, pose: int, blink: bool = false, selection: Ink.Layer = null) -> Image:
+	if selection == null and recipe.has("voxel") and recipe["voxel"] is Dictionary:
+		return VoxelBaker.render_recipe_pose(recipe, pose, blink)
 	return _frame(recipe, pose, blink, _palette(recipe), selection)
 
 
@@ -575,20 +593,23 @@ func generate(recipe: Dictionary, char_id: String, display_name: String) -> Dict
 	var clean := read_recipe(recipe)
 	if clean.is_empty():
 		return {}
-	var colors := _palette(clean)
+	var use_voxel := clean.has("voxel") and clean["voxel"] is Dictionary
+	var voxel_book: Variant = VoxelBridge.book_from_recipe(clean, char_id) if use_voxel else null
+	var colors := {} if use_voxel else _palette(clean)
 	var images := {}
 	var rig := {}
 	for i in POSES.size():
 		var slot: String = POSES[i]
-		images[slot] = _frame(clean, i, false, colors)
+		images[slot] = VoxelBaker.render_book_pose(voxel_book, i, false) if use_voxel else _frame(clean, i, false, colors)
 		if slot != "back":
-			images[slot + "_blink"] = _frame(clean, i, true, colors)
+			images[slot + "_blink"] = VoxelBaker.render_book_pose(voxel_book, i, true) if use_voxel else _frame(clean, i, true, colors)
 		if slot != "sit":
 			var feet: Vector3i = Clothes.RIG[i]
 			rig[slot] = [feet.x, feet.y, feet.z]
 	var spec := Wardrobe.split(clean)
+	var has_tail_v: bool = (int(voxel_book.settings.get("back", 0)) in [1, 3, 4]) if use_voxel else (clean.outfit in [3, 10, 12, 14, 20])
 	spec.merge({"id": char_id, "name": display_name, "shortLabel": display_name.left(6),
-		"rig": rig, "hasTail": clean.outfit in [3, 10, 12, 14, 20], "hand_side": 1, "umbrella_ramp": "fabric_teal",
+		"rig": rig, "hasTail": has_tail_v, "hand_side": 1, "umbrella_ramp": "fabric_teal",
 		"anchors": {"hand_front_m": [0.52, 0.78, 0.28], "hand_side_m": [0.46, 0.78, 0.22],
 			"hand_sit_m": [0.48, 0.24, 0.56], "head_top_row": 0, "sit_hip_from_bottom_px": 7.0}})
 	return {"spec": spec, "images": images, "part_recipe": clean}

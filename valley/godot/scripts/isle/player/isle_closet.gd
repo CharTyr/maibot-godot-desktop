@@ -11,7 +11,7 @@ const Ink = preload("res://scripts/valley_character_ink.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 
 const WETSUIT_IDS: Array[String] = ["wetsuit_stripe", "wetsuit_leaf"]
-const VALID_SLOTS: Array[String] = ["outfit", "bottom", "shoes", "hat", "glasses", "clip"]
+const VALID_SLOTS: Array[String] = ["outfit", "bottom", "shoes", "hat", "glasses", "clip", "back"]
 const GARMENT_TO_MAKER_ID: Dictionary = {
 	"hat_bopper_star": "bopper_star",
 	"hat_bopper_heart": "bopper_heart",
@@ -21,11 +21,15 @@ const GARMENT_TO_MAKER_ID: Dictionary = {
 const STARTER_GARMENTS: Array[String] = [
 	"base_daily", "tee_stripe", "hoodie_casual", "vest_shirt", "dress_sundress",
 	"coat_post", "coat_school",
+	"top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
 	"skirt_pleated", "pants_short", "pants_long",
+	"skirt_midi", "skirt_cake", "pants_wide", "skirt_floor",
 	"shoes_boots", "shoes_canvas", "shoes_sandals", "shoes_barefoot",
-	"beret_clover", "band_lace", "cap_casual", "hat_straw",
+	"shoes_mid_boots", "shoes_knee_socks",
+	"beret_clover", "band_lace", "cap_casual", "hat_straw", "hat_beanie",
 	"glasses_round",
 	"pin_daisy", "pin_bow", "pin_leaf",
+	"back_bow", "back_cape", "back_backpack",
 ]
 
 var owned: Dictionary = {} # garment_id -> Array[int] (sorted unique dye indices 0..8)
@@ -41,8 +45,8 @@ func _init() -> void:
 
 func reset_fresh() -> void:
 	owned.clear()
-	equipped = {"outfit": "base_daily", "bottom": "", "shoes": "shoes_boots", "hat": "", "glasses": "", "clip": ""}
-	equipped_variant = {"outfit": 0, "bottom": 0, "shoes": 0, "hat": 0, "glasses": 0, "clip": 0}
+	equipped = {"outfit": "base_daily", "bottom": "", "shoes": "shoes_boots", "hat": "", "glasses": "", "clip": "", "back": ""}
+	equipped_variant = {"outfit": 0, "bottom": 0, "shoes": 0, "hat": 0, "glasses": 0, "clip": 0, "back": 0}
 	worn_design.clear()
 	bootstrapped = false
 
@@ -424,9 +428,12 @@ func from_dict(d: Dictionary) -> void:
 	bootstrapped = bool(d.get("bootstrapped", not owned.is_empty()))
 	# Seamless forward migration for existing v5..v8 saves predating the independent "shoes" slot
 	if bootstrapped:
-		for sg in ["shoes_boots", "shoes_canvas", "shoes_barefoot"]:
+		for sg in ["shoes_boots", "shoes_canvas", "shoes_barefoot", "back_bow", "back_cape", "back_backpack"]:
 			if not owns_any_variant(sg):
 				grant_garment(sg, 0)
 		if String(equipped.get("shoes", "")).is_empty():
 			equipped["shoes"] = "shoes_boots"
 			equipped_variant["shoes"] = 0
+		if not equipped.has("back"):
+			equipped["back"] = ""
+			equipped_variant["back"] = 0

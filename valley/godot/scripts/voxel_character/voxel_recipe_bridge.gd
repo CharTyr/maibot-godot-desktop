@@ -1,0 +1,580 @@
+extends RefCounted
+## Mai Valley Voxel Character · Bidirectional Bridge between ValleyCharacterMaker Recipes / IsleCloset and VoxelPaintBook.
+const P = preload("res://scripts/voxel_character/voxel_patterns.gd")
+const Atlas = preload("res://scripts/voxel_character/voxel_clover_atlas.gd")
+const PaintBook = preload("res://scripts/voxel_character/voxel_paint_book.gd")
+const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
+const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
+
+# Maker.RAMPS primary display hexes (indices 1..8) for deterministic legacy dye conversion
+const MAKER_DYE_HEX: Array[String] = [
+	"", "54495c", "a45b43", "f5ac5d", "d66a78", "9d79af", "678ac1", "5e9d89", "e3cfc6"
+]
+const MAKER_SKIN_HEX: Array[String] = [
+	"ffdbc0", "ffede4", "ffd9bc", "fcc69c", "f1b178", "de945f", "bb7452", "a85e43", "88493c"
+]
+
+# Garment ID -> VoxelPatterns top index (0..18)
+const OUTFIT_ID_TO_TOP: Dictionary = {
+	"": 1,
+	"base_daily": 1,
+	"coat_clover": 0,
+	"coat_school": 0,
+	"tee_stripe": 1,
+	"canvas_tee": 1,
+	"hoodie_casual": 2,
+	"canvas_coat": 2,
+	"coat_post": 3,
+	"coat_check": 3,
+	"coat_asya": 3,
+	"dress_sundress": 4,
+	"canvas_dress": 4,
+	"dress_whale": 4,
+	"dress_whale_maid": 4,
+	"vest_shirt": 5,
+	"top_tank": 5,
+	"top_long_tee": 6,
+	"top_sailor": 7,
+	"top_puff_blouse": 8,
+	"coat_marina": 9,
+	"top_trench": 9,
+	"top_halter": 10,
+	"dress_starcat": 11,
+	"dress_scholar": 12,
+	"dress_dragon": 13,
+	"dress_lady": 14,
+	"dress_maid": 15,
+	"wetsuit_stripe": 16,
+	"wetsuit_leaf": 17,
+}
+
+# Full-set outfits that imply a signature skirt/bottom & back accessory when bottom/back are unset
+const OUTFIT_SIGNATURE_EXTRAS: Dictionary = {
+	"coat_clover": {"bottom": 0, "shoes": 0},
+	"coat_school": {"bottom": 0},
+	"dress_starcat": {"bottom": 7, "back": 1, "shoes": 6},
+	"dress_scholar": {"bottom": 8, "shoes": 7},
+	"dress_dragon": {"bottom": 9, "back": 3, "shoes": 8},
+	"dress_lady": {"bottom": 10, "back": 5, "shoes": 3},
+	"dress_maid": {"bottom": 11, "back": 4, "shoes": 7},
+	"wetsuit_stripe": {"bottom": 12},
+	"wetsuit_leaf": {"bottom": 12},
+}
+
+# Bottom ID -> VoxelPatterns bottom index (0..12)
+const BOTTOM_ID_TO_VOXEL: Dictionary = {
+	"": -1,
+	"skirt_pleated": 0,
+	"pants_short": 1,
+	"pants_long": 2,
+	"skirt_midi": 3,
+	"skirt_cake": 4,
+	"pants_wide": 5,
+	"skirt_floor": 6,
+	"skirt_starcat": 7,
+	"skirt_scholar": 8,
+	"skirt_dragon": 9,
+	"skirt_lady": 10,
+	"skirt_maid": 11,
+}
+
+# Shoes ID -> VoxelPatterns shoes index (0..9)
+const SHOES_ID_TO_VOXEL: Dictionary = {
+	"": 0,
+	"shoes_boots": 0,
+	"shoes_canvas": 1,
+	"shoes_sandals": 2,
+	"shoes_maryjane": 3,
+	"shoes_rain": 4,
+	"shoes_mid_boots": 4,
+	"shoes_knee_socks": 5,
+	"shoes_starcat": 6,
+	"shoes_lace_boots": 7,
+	"shoes_heels": 8,
+	"shoes_barefoot": 9,
+}
+
+# Hat ID -> VoxelPatterns hat index (0..17)
+const HAT_ID_TO_VOXEL: Dictionary = {
+	"": 0,
+	"beret_clover": 1,
+	"cap_casual": 2,
+	"canvas_cap": 2,
+	"hat_straw": 3,
+	"hat_cat_basic": 4,
+	"band_lace": 5,
+	"hat_beanie": 6,
+	"hat_wizard": 7,
+	"hat_starcat": 8,
+	"hat_sunflower_bow": 9,
+	"hat_dragon_horns": 10,
+	"hat_lady_bonnet": 11,
+	"hat_maid_mask": 12,
+	"bopper_star": 13,
+	"hat_bopper_star": 13,
+	"bopper_heart": 14,
+	"hat_bopper_heart": 14,
+	"nye_silk_top": 15,
+	"hat_nye_silk_top": 15,
+	"lion_dance_hood": 16,
+	"hat_lion_dance_hood": 16,
+	"hat_whale_maid": 17,
+}
+
+# Back ID -> VoxelPatterns back index (0..7)
+const BACK_ID_TO_VOXEL: Dictionary = {
+	"": 0,
+	"back_cat_tail": 1,
+	"back_dragon_wings": 2,
+	"back_dragon_set": 3,
+	"back_wolf_tail": 4,
+	"back_bow": 5,
+	"back_cape": 6,
+	"back_backpack": 7,
+}
+
+# Reverse maps (Voxel index -> canonical Wardrobe garment ID)
+const TOP_TO_OUTFIT_ID: Array[String] = [
+	"coat_clover", "tee_stripe", "hoodie_casual", "coat_post", "dress_sundress",
+	"vest_shirt", "top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
+	"dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
+	"wetsuit_stripe", "wetsuit_leaf", "",
+]
+const BOTTOM_TO_ID: Array[String] = [
+	"skirt_pleated", "pants_short", "pants_long", "skirt_midi", "skirt_cake", "pants_wide", "skirt_floor",
+	"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid", "",
+]
+const SHOES_TO_ID: Array[String] = [
+	"shoes_boots", "shoes_canvas", "shoes_sandals", "shoes_maryjane", "shoes_mid_boots",
+	"shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_barefoot",
+]
+const HAT_TO_ID: Array[String] = [
+	"", "beret_clover", "cap_casual", "hat_straw", "hat_cat_basic",
+	"band_lace", "hat_beanie", "hat_wizard",
+	"hat_starcat", "hat_sunflower_bow", "hat_dragon_horns", "hat_lady_bonnet", "hat_maid_mask",
+	"bopper_star", "bopper_heart", "nye_silk_top", "lion_dance_hood", "hat_whale_maid",
+]
+const BACK_TO_ID: Array[String] = [
+	"", "back_cat_tail", "back_dragon_wings", "back_dragon_set",
+	"back_wolf_tail", "back_bow", "back_cape", "back_backpack",
+]
+
+# Legacy 2D hair (0..20) -> [rear, sides]
+const HAIR_TO_VOXEL: Array[Array] = [
+	[4, 4], [5, 5], [0, 0], [1, 1], [6, 8], [3, 3],
+	[4, 4], [5, 4], [2, 2], [3, 3], [1, 1], [6, 6],
+	[7, 7], [1, 1], [8, 7], [9, 9], [10, 8],
+	[0, 0], [1, 1], [3, 3], [5, 5],
+]
+# Legacy 2D bangs (0..21) -> voxel bangs (0..13)
+const BANGS_TO_VOXEL: Array[int] = [
+	0, 7, 11, 11, 5, 12,
+	2, 3, 6, 4, 8, 9,
+	1, 2, 9, 10, 4, 1,
+	0, 8, 2, 4,
+]
+# Legacy 2D locks (0..11) -> voxel locks (0..11)
+const LOCKS_TO_VOXEL: Array[int] = [
+	0, 2, 3, 1, 4, 2,
+	3, 8, 7, 10, 11, 6,
+]
+
+
+static func _color_hex_from_maker(val: Variant, is_skin: bool = false) -> String:
+	if val is String:
+		var s := String(val).strip_edges().trim_prefix("#").to_lower()
+		if s.length() == 6 and s.is_valid_hex_number(false):
+			return Atlas.sanitize_non_black(Color(s)).to_html(false)
+		return ""
+	var idx := int(val)
+	if is_skin:
+		if idx >= 0 and idx < MAKER_SKIN_HEX.size():
+			return MAKER_SKIN_HEX[idx]
+		return MAKER_SKIN_HEX[0]
+	if idx > 0 and idx < MAKER_DYE_HEX.size():
+		return MAKER_DYE_HEX[idx]
+	return ""
+
+
+static func _tint_face_irises(face_img: Image, right_hex: String, left_hex: String) -> void:
+	if right_hex.is_empty() and left_hex.is_empty():
+		return
+	var r_col := Color(right_hex) if not right_hex.is_empty() else Color("3fabed")
+	var l_col := Color(left_hex) if not left_hex.is_empty() else r_col
+	for y in range(8, 16):
+		for x in range(16):
+			var c := face_img.get_pixel(x, y)
+			if c.a < 0.5:
+				continue
+			# Detect the default jewel-blue iris pixels (strong blue dominance, not white catchlight or dark lash)
+			if c.b > c.r + 0.14 and c.b > 0.35:
+				var target := r_col if x < 8 else l_col
+				var lum := clampf(c.get_luminance(), 0.22, 0.96)
+				var shaded := target.darkened(clampf(0.55 - lum * 0.65, 0.0, 0.45)) if lum < 0.52 else target.lightened(clampf((lum - 0.52) * 0.72, 0.0, 0.45))
+				face_img.set_pixel(x, y, Atlas.sanitize_non_black(shaded))
+
+
+static func _slot_id_from_recipe(recipe: Dictionary, slot: String) -> String:
+	if not Wardrobe.SLOTS.has(slot):
+		return ""
+	var arr: Array = Wardrobe.SLOTS[slot]
+	var idx := clampi(int(recipe.get(slot, 0)), 0, maxi(0, arr.size() - 1))
+	var id := String(arr[idx])
+	if id.is_empty():
+		if slot == "outfit":
+			return Wardrobe.BASE
+		if slot == "shoes":
+			return Wardrobe.BASE_SHOES
+	return id
+
+
+static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, force_slots: Array[String] = []) -> void:
+	var apply_all := force_slots.is_empty()
+	var outfit_id := _slot_id_from_recipe(recipe, "outfit")
+	var bottom_id := _slot_id_from_recipe(recipe, "bottom")
+	var shoes_id := _slot_id_from_recipe(recipe, "shoes")
+	var hat_id := _slot_id_from_recipe(recipe, "hat")
+	var back_id := _slot_id_from_recipe(recipe, "back") if Wardrobe.SLOTS.has("back") else ""
+	var extras: Dictionary = OUTFIT_SIGNATURE_EXTRAS.get(outfit_id, {})
+
+	if apply_all or "outfit" in force_slots:
+		book.settings["top"] = int(OUTFIT_ID_TO_TOP.get(outfit_id, 1))
+		var top_dye := _color_hex_from_maker(recipe.get("fabric", 0), false)
+		if top_dye.is_empty():
+			book.dyes.erase("top")
+		else:
+			book.dyes["top"] = top_dye
+
+	if apply_all or "bottom" in force_slots or ("outfit" in force_slots and bottom_id.is_empty() and extras.has("bottom")):
+		if not bottom_id.is_empty() and BOTTOM_ID_TO_VOXEL.has(bottom_id):
+			book.settings["bottom"] = int(BOTTOM_ID_TO_VOXEL[bottom_id])
+		elif extras.has("bottom"):
+			book.settings["bottom"] = int(extras["bottom"])
+		elif int(book.settings["top"]) in P.FULL_DRESS_TOPS or int(book.settings["top"]) in [16, 17]:
+			book.settings["bottom"] = 12
+		elif apply_all:
+			book.settings["bottom"] = 0 if outfit_id in ["coat_clover", "coat_school", "coat_check"] else 1
+		var bot_dye := _color_hex_from_maker(recipe.get("bottom_color", 0), false)
+		if bot_dye.is_empty():
+			book.dyes.erase("bottom")
+		else:
+			book.dyes["bottom"] = bot_dye
+
+	if apply_all or "shoes" in force_slots:
+		if shoes_id == Wardrobe.BASE_SHOES and extras.has("shoes") and int(recipe.get("shoes", 0)) == 0:
+			book.settings["shoes"] = int(extras["shoes"])
+		else:
+			book.settings["shoes"] = int(SHOES_ID_TO_VOXEL.get(shoes_id, 0))
+		var sh_dye := _color_hex_from_maker(recipe.get("boots", 0), false)
+		if sh_dye.is_empty():
+			book.dyes.erase("shoes")
+		else:
+			book.dyes["shoes"] = sh_dye
+
+	if apply_all or "hat" in force_slots:
+		var hat_idx := int(HAT_ID_TO_VOXEL.get(hat_id, 0))
+		if hat_idx == 0 and int(recipe.get("ears", 0)) == 1:
+			hat_idx = 4
+		elif hat_idx == 0 and int(recipe.get("ears", 0)) == 3:
+			hat_idx = 10
+		book.settings["hat"] = hat_idx
+		var hat_dye := _color_hex_from_maker(recipe.get("hat_color", 0), false)
+		if hat_dye.is_empty():
+			book.dyes.erase("hat")
+		else:
+			book.dyes["hat"] = hat_dye
+
+	if apply_all or "back" in force_slots or ("outfit" in force_slots and back_id.is_empty()):
+		if not back_id.is_empty() and BACK_ID_TO_VOXEL.has(back_id):
+			book.settings["back"] = int(BACK_ID_TO_VOXEL[back_id])
+		elif extras.has("back"):
+			book.settings["back"] = int(extras["back"])
+		elif apply_all:
+			book.settings["back"] = 0
+
+	if apply_all or "glasses" in force_slots or "clip" in force_slots:
+		var has_gl := int(recipe.get("glasses", 0)) > 0
+		var has_cl := int(recipe.get("clip", 0)) > 0
+		book.settings["pin"] = (2 if has_gl else 0) + (1 if has_cl else 0)
+
+	# Project Isle custom UGC pixel designs (`styles[item_id]["ugc"]`) onto voxel top/hat overlays!
+	var styles_d: Dictionary = recipe.get("styles", {}) as Dictionary if recipe.get("styles") is Dictionary else {}
+	if not styles_d.is_empty():
+		var out_st: Dictionary = styles_d.get(outfit_id, {}) as Dictionary if styles_d.get(outfit_id) is Dictionary else {}
+		if out_st.has("ugc") and out_st["ugc"] is Dictionary:
+			book.rebuild("top")
+			book.apply_ugc_design("top", out_st["ugc"] as Dictionary, IsleTownHallScript.FLAG_PALETTE_HEX)
+		var hat_st: Dictionary = styles_d.get(hat_id, {}) as Dictionary if styles_d.get(hat_id) is Dictionary else {}
+		if hat_st.has("ugc") and hat_st["ugc"] is Dictionary:
+			book.rebuild("hat")
+			book.apply_ugc_design("hat", hat_st["ugc"] as Dictionary, IsleTownHallScript.FLAG_PALETTE_HEX)
+
+
+static func book_from_recipe(recipe: Dictionary, char_id: String = "") -> PaintBook:
+	var book := PaintBook.new()
+	if recipe.is_empty():
+		return book_for_builtin(char_id)
+
+	var vox_raw: Variant = recipe.get("voxel", null)
+	if vox_raw is Dictionary and not (vox_raw as Dictionary).is_empty():
+		if book.from_voxel_dict(vox_raw as Dictionary):
+			# Detect if IsleCloset or external wardrobe code modified top-level slots/dyes after voxel snapshot!
+			var changed_slots: Array[String] = []
+			var synced: Dictionary = recipe.get("_voxel_sync", {}) as Dictionary if recipe.get("_voxel_sync") is Dictionary else {}
+			for sk: String in ["outfit", "bottom", "shoes", "hat", "back", "glasses", "clip"]:
+				var cur_id := _slot_id_from_recipe(recipe, sk) if Wardrobe.SLOTS.has(sk) else ""
+				if synced.is_empty() or String(synced.get(sk, "")) != cur_id:
+					if not synced.is_empty():
+						changed_slots.append(sk)
+			for dk_pair in [["outfit", "fabric"], ["bottom", "bottom_color"], ["shoes", "boots"], ["hat", "hat_color"]]:
+				var sl_k: String = dk_pair[0]
+				var dy_k: String = dk_pair[1]
+				if not synced.is_empty() and str(synced.get(dy_k, "")) != str(recipe.get(dy_k, 0)):
+					if sl_k not in changed_slots:
+						changed_slots.append(sl_k)
+			# Detect if external code modified top-level hair/face/skin fields directly after voxel snapshot!
+			if not synced.is_empty():
+				if str(synced.get("skin", "")) != str(recipe.get("skin", 0)):
+					var s_hex := _color_hex_from_maker(recipe.get("skin", 0), true)
+					if not s_hex.is_empty():
+						book.tone = Color(s_hex)
+						book.images["skin"] = P.bare(book.tone)
+				if str(synced.get("hair_color", "")) != str(recipe.get("hair_color", 0)):
+					var h_hex := _color_hex_from_maker(recipe.get("hair_color", 0), false)
+					if not h_hex.is_empty():
+						book.dye = Color(h_hex)
+				if str(synced.get("hair", "")) != str(recipe.get("hair", 0)):
+					var hi := clampi(int(recipe.get("hair", 0)), 0, HAIR_TO_VOXEL.size() - 1)
+					book.settings["rear"] = int(HAIR_TO_VOXEL[hi][0])
+					book.settings["sides"] = int(HAIR_TO_VOXEL[hi][1])
+				if str(synced.get("bangs", "")) != str(recipe.get("bangs", 0)):
+					book.settings["bangs"] = BANGS_TO_VOXEL[clampi(int(recipe.get("bangs", 0)), 0, BANGS_TO_VOXEL.size() - 1)]
+				if str(synced.get("locks", "")) != str(recipe.get("locks", 0)):
+					book.settings["locks"] = LOCKS_TO_VOXEL[clampi(int(recipe.get("locks", 0)), 0, LOCKS_TO_VOXEL.size() - 1)]
+				if str(synced.get("eyes", "")) != str(recipe.get("eyes", 0)) or str(synced.get("right_eye", "")) != str(recipe.get("right_eye", 0)) or str(synced.get("left_eye", "")) != str(recipe.get("left_eye", 0)):
+					var em := _color_hex_from_maker(recipe.get("eyes", 0), false)
+					var er := _color_hex_from_maker(recipe.get("right_eye", 0), false)
+					var el := _color_hex_from_maker(recipe.get("left_eye", 0), false)
+					_tint_face_irises(book.images["face"] as Image, er if not er.is_empty() else em, el if not el.is_empty() else em)
+			if not changed_slots.is_empty():
+				for cs in changed_slots:
+					var layer_k := "top" if cs == "outfit" else cs
+					if book.overlays.has(layer_k):
+						book.overlays[layer_k] = P.blank(layer_k)
+				_apply_recipe_garments_to_book(book, recipe, changed_slots)
+			else:
+				# Still project any active UGC design overlays
+				var styles_d: Dictionary = recipe.get("styles", {}) as Dictionary if recipe.get("styles") is Dictionary else {}
+				if not styles_d.is_empty():
+					var oid := _slot_id_from_recipe(recipe, "outfit")
+					var hid := _slot_id_from_recipe(recipe, "hat")
+					if styles_d.get(oid) is Dictionary and (styles_d[oid] as Dictionary).has("ugc"):
+						book.apply_ugc_design("top", (styles_d[oid] as Dictionary)["ugc"] as Dictionary, IsleTownHallScript.FLAG_PALETTE_HEX)
+					if styles_d.get(hid) is Dictionary and (styles_d[hid] as Dictionary).has("ugc"):
+						book.apply_ugc_design("hat", (styles_d[hid] as Dictionary)["ugc"] as Dictionary, IsleTownHallScript.FLAG_PALETTE_HEX)
+			book.rebuild()
+			return book
+
+	# Synthesize from standard Maker recipe (NPCs, legacy saves, builtins, random seeds)
+	var skin_hex := _color_hex_from_maker(recipe.get("skin", 0), true)
+	if not skin_hex.is_empty():
+		book.tone = Color(skin_hex)
+		book.images["skin"] = P.bare(book.tone)
+
+	var eye_main := _color_hex_from_maker(recipe.get("eyes", 0), false)
+	var eye_r := _color_hex_from_maker(recipe.get("right_eye", 0), false)
+	var eye_l := _color_hex_from_maker(recipe.get("left_eye", 0), false)
+	if eye_r.is_empty():
+		eye_r = eye_main
+	if eye_l.is_empty():
+		eye_l = eye_main
+	if not eye_r.is_empty() or not eye_l.is_empty():
+		_tint_face_irises(book.images["face"] as Image, eye_r, eye_l)
+
+	var hair_hex := _color_hex_from_maker(recipe.get("hair_color", 0), false)
+	if not hair_hex.is_empty():
+		book.dye = Color(hair_hex)
+
+	var h_idx := clampi(int(recipe.get("hair", 0)), 0, HAIR_TO_VOXEL.size() - 1)
+	book.settings["rear"] = int(HAIR_TO_VOXEL[h_idx][0])
+	book.settings["sides"] = int(HAIR_TO_VOXEL[h_idx][1])
+	var b_idx := clampi(int(recipe.get("bangs", 0)), 0, BANGS_TO_VOXEL.size() - 1)
+	book.settings["bangs"] = BANGS_TO_VOXEL[b_idx]
+	var l_idx := clampi(int(recipe.get("locks", 0)), 0, LOCKS_TO_VOXEL.size() - 1)
+	book.settings["locks"] = LOCKS_TO_VOXEL[l_idx]
+	book.settings["ratio"] = clampi(int(recipe.get("ratio", 0)), 0, P.RATIOS.size() - 1)
+
+	_apply_recipe_garments_to_book(book, recipe)
+	book.rebuild()
+	return book
+
+
+static func book_for_builtin(char_id: String) -> PaintBook:
+	var cid := char_id.strip_edges().to_lower()
+	var book := PaintBook.new()
+	match cid:
+		"whale":
+			book.dye = Color("547ec2")
+			book.settings["bangs"] = 8
+			book.settings["sides"] = 1
+			book.settings["rear"] = 1
+			book.settings["locks"] = 0
+			book.settings["top"] = 4
+			book.dyes["top"] = "547ec2"
+			book.settings["bottom"] = 12
+			book.settings["shoes"] = 3
+			book.settings["hat"] = 17
+			book.settings["pin"] = 0
+			book.rebuild()
+		"asya":
+			book.dye = Color("8c4e36")
+			_tint_face_irises(book.images["face"] as Image, "da9a2e", "da9a2e")
+			book.settings["bangs"] = 2
+			book.settings["sides"] = 3
+			book.settings["rear"] = 3
+			book.settings["locks"] = 6
+			book.settings["top"] = 3
+			book.dyes["top"] = "b56847"
+			book.settings["bottom"] = 2
+			book.dyes["bottom"] = "4b4450"
+			book.settings["shoes"] = 0
+			book.settings["hat"] = 0
+			book.settings["pin"] = 0
+			book.rebuild()
+		"marina":
+			book.dye = Color("6d7848")
+			_tint_face_irises(book.images["face"] as Image, "7c5896", "7c5896")
+			book.settings["bangs"] = 4
+			book.settings["sides"] = 5
+			book.settings["rear"] = 5
+			book.settings["locks"] = 0
+			book.settings["top"] = 9
+			book.dyes["top"] = "7c638c"
+			book.settings["bottom"] = 2
+			book.dyes["bottom"] = "423b4a"
+			book.settings["shoes"] = 0
+			book.settings["hat"] = 0
+			book.settings["pin"] = 0
+			book.rebuild()
+		_:
+			# Default Maimai ("clover"): user's approved #ffdbc0 skin, widened-lash clean face, beret & cardigan
+			book.rebuild()
+	return book
+
+
+static func _new_compat_recipe() -> Dictionary:
+	var r: Dictionary = {
+		"version": 2, "pixels": {}, "swaps": {}, "styles": {},
+		"skin": 0, "face": 2, "eye_shape": 0, "eyes": 0, "right_eye": 0, "left_eye": 0,
+		"eye_gap": 0, "eye_level": 0, "brows": 0, "mouth": 0,
+		"hair": 0, "bangs": 0, "locks": 0, "hair_color": 0, "tips": 0, "dye": 0,
+		"ears": 0, "ear_color": 0,
+		"outfit": Wardrobe.SLOTS["outfit"].find(""), "fabric": 0, "trim": 0,
+		"shoes": 0, "boots": 0, "bottom": 0, "bottom_color": 0,
+		"hat": 0, "hat_color": 0, "glasses": 0, "clip": 0, "clip_color": 0,
+		"ratio": 0,
+	}
+	if Wardrobe.SLOTS.has("back"):
+		r["back"] = 0
+	return r
+
+
+static func book_from_record(rec: Dictionary) -> PaintBook:
+	if rec.is_empty():
+		return book_for_builtin("clover")
+	var pr: Variant = rec.get("part_recipe", null)
+	if pr is Dictionary and not (pr as Dictionary).is_empty():
+		return book_from_recipe(pr as Dictionary, String(rec.get("id", "")))
+	var sp: Variant = rec.get("spec", null)
+	if sp is Dictionary:
+		var joined := Wardrobe.join(sp as Dictionary)
+		if not joined.is_empty():
+			return book_from_recipe(joined, String(rec.get("id", "")))
+		var vox_direct: Variant = (sp as Dictionary).get("voxel", null)
+		if vox_direct is Dictionary and not (vox_direct as Dictionary).is_empty():
+			var b := PaintBook.new()
+			if b.from_voxel_dict(vox_direct as Dictionary):
+				return b
+	return book_for_builtin(String(rec.get("id", "clover")))
+
+
+static func recipe_from_book(book: PaintBook, base_recipe: Dictionary = {}) -> Dictionary:
+	var r: Dictionary = _new_compat_recipe()
+	if not base_recipe.is_empty():
+		for k_v in base_recipe.keys():
+			var k := String(k_v)
+			if k in ["pixels", "swaps", "styles", "targets", "body_layers"]:
+				r[k] = (base_recipe[k_v] as Dictionary).duplicate(true) if base_recipe[k_v] is Dictionary else {}
+			elif r.has(k):
+				r[k] = base_recipe[k_v]
+	var top_i := clampi(int(book.settings.get("top", 0)), 0, TOP_TO_OUTFIT_ID.size() - 1)
+	var bot_i := clampi(int(book.settings.get("bottom", 0)), 0, BOTTOM_TO_ID.size() - 1)
+	var sh_i := clampi(int(book.settings.get("shoes", 0)), 0, SHOES_TO_ID.size() - 1)
+	var hat_i := clampi(int(book.settings.get("hat", 0)), 0, HAT_TO_ID.size() - 1)
+	var back_i := clampi(int(book.settings.get("back", 0)), 0, BACK_TO_ID.size() - 1)
+	var pin_i := clampi(int(book.settings.get("pin", 0)), 0, 3)
+
+	var oid := TOP_TO_OUTFIT_ID[top_i]
+	var bid := BOTTOM_TO_ID[bot_i]
+	var sid := SHOES_TO_ID[sh_i]
+	var hid := HAT_TO_ID[hat_i]
+	var bkid := BACK_TO_ID[back_i]
+
+	var out_arr: Array = Wardrobe.SLOTS["outfit"]
+	var bot_arr: Array = Wardrobe.SLOTS["bottom"]
+	var sh_arr: Array = Wardrobe.SLOTS["shoes"]
+	var hat_arr: Array = Wardrobe.SLOTS["hat"]
+
+	r["outfit"] = out_arr.find(oid) if out_arr.has(oid) else out_arr.find("")
+	r["bottom"] = bot_arr.find(bid) if bot_arr.has(bid) else 0
+	var sh_lookup := "" if sid == Wardrobe.BASE_SHOES else sid
+	r["shoes"] = sh_arr.find(sh_lookup) if sh_arr.has(sh_lookup) else 0
+	r["hat"] = hat_arr.find(hid) if hat_arr.has(hid) else 0
+	if Wardrobe.SLOTS.has("back"):
+		var bk_arr: Array = Wardrobe.SLOTS.get("back", []) as Array
+		r["back"] = bk_arr.find(bkid) if bk_arr.has(bkid) else 0
+	r["glasses"] = 1 if pin_i >= 2 else 0
+	r["clip"] = 5 if (pin_i % 2) == 1 else 0
+	r["hair_color"] = book.dye.to_html(false)
+	r["skin"] = book.tone.to_html(false)
+	r["ratio"] = clampi(int(book.settings.get("ratio", 0)), 0, P.RATIOS.size() - 1)
+	r["voxel"] = book.to_voxel_dict(false)
+	r["_voxel_sync"] = {
+		"outfit": _slot_id_from_recipe(r, "outfit"),
+		"bottom": _slot_id_from_recipe(r, "bottom"),
+		"shoes": _slot_id_from_recipe(r, "shoes"),
+		"hat": _slot_id_from_recipe(r, "hat"),
+		"back": _slot_id_from_recipe(r, "back") if Wardrobe.SLOTS.has("back") else "",
+		"glasses": _slot_id_from_recipe(r, "glasses"),
+		"clip": _slot_id_from_recipe(r, "clip"),
+		"fabric": str(r.get("fabric", 0)),
+		"bottom_color": str(r.get("bottom_color", 0)),
+		"boots": str(r.get("boots", 0)),
+		"hat_color": str(r.get("hat_color", 0)),
+		"hair": str(r.get("hair", 0)),
+		"bangs": str(r.get("bangs", 0)),
+		"locks": str(r.get("locks", 0)),
+		"hair_color": str(r.get("hair_color", 0)),
+		"skin": str(r.get("skin", 0)),
+		"eyes": str(r.get("eyes", 0)),
+		"right_eye": str(r.get("right_eye", 0)),
+		"left_eye": str(r.get("left_eye", 0)),
+	}
+	return r
+
+
+static func default_maimai_recipe() -> Dictionary:
+	var book := PaintBook.new()
+	return recipe_from_book(book)
+
+
+static func is_valid_voxel_dict(v: Variant) -> bool:
+	if not (v is Dictionary):
+		return false
+	var d := v as Dictionary
+	var ver := int(d.get("v", 0))
+	if ver < 1 or ver > PaintBook.VERSION:
+		return false
+	if d.has("settings") and not (d["settings"] is Dictionary):
+		return false
+	return true

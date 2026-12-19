@@ -7,6 +7,8 @@ func _run() -> void:
 	path = OS.get_user_data_dir().path_join("gather_%d" % Time.get_ticks_usec())
 	_open()
 	k.player_controller.set_process(false)
+	catalog.load_all()
+	k.interior_stage.catalog = catalog
 	k.ui_root.onboarding_ui.chosen_lake = true
 	k._on_checkin_completed("小满", "clover", "north", 1)
 	k.ui_root.dialogue.close_dialogue()
@@ -15,6 +17,16 @@ func _run() -> void:
 	await physics_frame
 	await physics_frame
 	_check_resources()
+	k.queue_free()
+	await process_frame
+	path += "_tools"
+	_open()
+	k.interior_stage.catalog = catalog
+	k.ui_root.onboarding_ui.chosen_lake = true
+	k._on_checkin_completed("小满", "clover", "north", 1)
+	k.ui_root.dialogue.close_dialogue()
+	_pitch_near_spawn()
+	_check_handhelds()
 	k.queue_free()
 	await process_frame
 	print("[SUMMARY] gathering passed=%d failed=%d" % [passed, failed])
@@ -68,13 +80,18 @@ func _check_resources() -> void:
 	var failed_cut := submit(hero, "tend", wood, "failed_cut")
 	k.save_store._test_fail_before_rename = false
 	check(not failed_cut.ok and k.pockets.to_dict() == snapshot and k.villagers.life.serial == serial and not miner.tree_chops_today.has(wood.pid), "rollback includes tools, drops, counters and journal", failed_cut)
+	check(not k.player_actor.is_tool_action_active(), "rejected strike stays still")
 	for i in 3:
 		var rid := "chop_%d" % i
 		var cut := submit(hero, "tend", wood, rid)
 		check(cut.ok and cut.item_id in Gather.WOOD and cut.remaining == 2 - i and k.pockets.count_item(cut.item_id) > 0, "actual wood in pocket", cut)
+		check(k.player_actor.get_tool_action_kind() == "chop_axe" and k.player_actor.equipped_prop_id == "camp_axe_stone", "show borrowed axe", k.player_actor.equipped_prop_id)
+		_frames(30)
+		check(k.player_actor.equipped_prop_id == "camp_axe_iron" and k.pockets.equipped_slot == prev, "return to selected tool")
 		check(submit(hero, "tend", wood, rid).get("replayed", false) and miner.tree_chops_today.get(wood.pid) == i + 1, "retry does not strike twice")
 	check(k.pockets.equipped_slot == prev and k.tile_map.placements[wood.pid].kind != "stump", "tree and previous equipment intact")
 	check(submit(hero, "tend", wood, "extra").get("reason") == "tree_wood_exhausted", "daily wood cap")
+	check(not k.player_actor.is_tool_action_active(), "replay and expired strike stay still")
 	var ore := _walk_to_task(hero, "hit_rock")
 	if ore.is_empty():
 		return
@@ -83,6 +100,7 @@ func _check_resources() -> void:
 	check(danger.get("reason") == "would_smash_rock" and k.stamina.current == 1 and k.tile_map.placements.has(ore.pid), "never smash", danger)
 	k.stamina.current = 0
 	var hit := submit(hero, "tend", ore, "ore")
+	check(k.player_actor.get_tool_action_kind() == "hit_rock", "resident rock motion")
 	check(hit.ok and hit.item_id in Gather.MINERALS and hit.remaining == 7 and k.pockets.count_item(hit.item_id) > 0, "real mineral in pocket", hit)
 	check(submit(hero, "tend", ore, "ore").get("replayed", false) and miner.rock_hits_today.get(ore.pid) == 1, "mining retry")
 	miner.rock_combo_start_ms[ore.pid] = Time.get_ticks_msec() - 11000
@@ -153,3 +171,63 @@ func _check_materials(hero: Dictionary) -> void:
 		check(result.ok and ren.active_project.reserve_materials.get(id) == qty and k.pockets.count_item(id) == 0, "contribute real " + id, result)
 		used += qty
 	check(used > 0, "actual materials reached project")
+
+
+func _check_handhelds() -> void:
+	var bank := Vector2i(49, 53)
+	k.teleport_player_to_cell(bank)
+	k.player_controller.motor.facing_xz = Vector2.DOWN
+	var gestures := {
+		"toy_pinwheel": "pinwheel", "toy_uchiwa_fan": "uchiwa_fan",
+		"item_glow_lightstick": "glow_lightstick", "item_spring_lantern_hand": "spring_lantern_hand",
+		"item_magic_gift_sack": "gift_sack", "tool_flimsy_net": "swing_net",
+		"tool_slingshot": "shoot_slingshot", "tool_flimsy_watering_can": "water_can",
+	}
+	for id in gestures:
+		k.pockets.add_item(id, 1)
+		k._on_pocket_action("equip", k.pockets.find_first_tool_slot(id), {})
+		k._update_context_prompt(bank)
+		k.ui_root.interact_requested.emit()
+		check(k.player_actor.get_tool_action_kind() == gestures[id] and k.pockets.count_item(id) == 1, id, k._last_context_target)
+		_frames(45)
+		check(not k.player_actor.is_tool_action_active(), "return to idle " + id)
+	k.pockets.add_item("tool_flimsy_shovel", 1)
+	k._on_pending_action_arrived({"kind": "shovel_cell", "require_tool": "shovel", "cell": bank + Vector2i.DOWN})
+	check(k.player_actor.get_tool_action_kind() == "dig_shovel", "click target auto-equips shovel")
+	_frames(35)
+	var can_slot := k._find_tool_slot_by_kind("watering_can")
+	k._sync_player_handheld_prop(can_slot)
+	check(k._temporary_tool_visible and k.player_actor.equipped_prop_id == "watering_can_flimsy", "borrowed tool active before player click")
+	k._on_pending_action_arrived({"kind": "shovel_cell", "require_tool": "shovel", "cell": bank + Vector2i.DOWN})
+	check(not k._temporary_tool_visible and k.player_actor.equipped_prop_id == "shovel_flimsy" and k.player_actor.get_tool_action_kind() == "dig_shovel", "auto-equip clears temporary borrowed tool")
+	_frames(35)
+	var pcell := bank + Vector2i.RIGHT
+	k.tile_map.add_placement({"id": "test_planter", "kind": "furniture", "item_id": "furn_garden_planter_box", "cx": pcell.x, "cz": pcell.y, "w": 1, "h": 1, "meta": {"planted": {"item_id": "flower_cosmos_red", "meta": {"stage": 3}}}})
+	var pw := k.planter_water_op("test_planter")
+	check(bool(pw.get("ok", false)) and k.player_actor.get_tool_action_kind() == "water_can" and k.player_actor.equipped_prop_id == "watering_can_flimsy", "planter water borrows can and pours", pw)
+	_frames(45)
+	check(k.player_actor.equipped_prop_id == "shovel_flimsy" and not k._temporary_tool_visible, "planter water restores equipped tool")
+	k.pockets.add_item("tool_vault_pole", 1)
+	k.pockets.add_item("tool_ladder", 1)
+	k._on_pending_action_arrived({"kind": "vault_river", "require_tool": "vault_pole", "target_cell": bank + Vector2i(2, 0)})
+	check(k.player_actor.get_tool_action_kind() == "vault_river" and k.player_actor._tool_action_delta_world.length() > 1.0, "vault river animates parabolic travel")
+	_frames(40)
+	k._on_pending_action_arrived({"kind": "climb_cliff", "require_tool": "ladder", "target_cell": bank})
+	check(k.player_actor.get_tool_action_kind() == "climb_cliff" and k.player_actor._tool_action_delta_world.length() > 1.0, "climb cliff animates ladder travel")
+	_frames(40)
+	k._on_pocket_action("equip", k.pockets.find_first_tool_slot("toy_pinwheel"), {})
+	var mgr_actor: Node3D = k.world_props._npc_actors.get("starter_uchi", null)
+	if mgr_actor != null:
+		var mcell := k.tile_map.world_to_cell(mgr_actor.current_anchor_pos.x, mgr_actor.current_anchor_pos.z)
+		k.teleport_player_to_cell(mcell)
+		k._update_context_prompt(mcell)
+		check(k._last_context_target.get("kind") == "npc", "nearby npc keeps priority over holiday handheld", k._last_context_target)
+	k.teleport_player_to_cell(bank)
+	k.pockets.add_item("tool_star_wand", 1)
+	k.tool_ring.bind_ring_slot(0, "tool_star_wand", k.db)
+	k._on_tool_ring_chosen(0)
+	check(k.player_actor.get_tool_action_kind() == "star_wand", "wand from tool ring")
+	_frames(45)
+	k._on_wardrobe_apply({"hat": ""}, {})
+	check(k.player_actor.get_tool_action_kind() == "star_wand", "wand after wardrobe confirmation")
+	k.ui_root.close_all_modals()

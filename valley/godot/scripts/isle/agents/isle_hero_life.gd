@@ -230,6 +230,8 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 
 
 func tick(k: Node, delta: float) -> void:
+	if k._temporary_tool_visible and not k.player_actor.is_tool_action_active():
+		k._sync_player_handheld_prop()
 	player_hold = maxf(0.0, player_hold - delta)
 	wake_grace = maxf(0.0, wake_grace - delta)
 	routine.quiet = maxf(0.0, routine.quiet - delta)
@@ -1070,6 +1072,8 @@ func feedback(k: Node, pid: String, result: Dictionary) -> void:
 		var center := Vector2i(source.cx, source.cz)
 		var pos: Vector3 = k.tile_map.cell_center_world(center.x, center.y)
 		var wood: bool = result.task == "chop_tree"
+		k._sync_player_handheld_prop(Gathering.tool_slot(k, result.task))
+		k.player_actor.play_tool_action(result.task, pos)
 		k._play_world_foley("wood_tap")
 		if wood:
 			k.world_props.play_tree_shake(pid)
@@ -1082,6 +1086,9 @@ func feedback(k: Node, pid: String, result: Dictionary) -> void:
 			label += "  −%d G" % result.spent
 		k.ui_root.show_toast(label)
 	elif result.get("watered", false):
+		var crop: Dictionary = k.tile_map.placements[pid]
+		k._sync_player_handheld_prop(k._find_tool_slot_by_kind("watering_can"))
+		k.player_actor.play_tool_action("water_can", k.tile_map.cell_center_world(crop.cx, crop.cz))
 		k.player_actor.show_pixel_bubble("flower", "", 2.0)
 		if result.spent > 0:
 			k.ui_root.show_toast("添置浇水壶 −%d G" % result.spent)
@@ -1214,6 +1221,7 @@ func _tick_cast(k: Node, delta: float) -> void:
 		else:
 			_end_plan("failed", result.get("reason", "reel_failed"))
 	if result.ok:
+		k.player_actor.set_fishing_motion_phase("landed", result.catch_pos)
 		k.player_actor.trigger_greet_hop()
 		k.ui_root.show_toast("钓到了%s  %d 毫米" % [result.name, result.length_mm])
 		k.ui_root.refresh_all_views()

@@ -169,16 +169,22 @@ func _check_fishing() -> void:
 		return
 	k.teleport_player_to_cell(shore)
 	k.fishing.reset_runtime()
+	k.pockets.add_item("tool_flimsy_rod", 1)
+	k._on_pending_action_arrived({"kind": "cast_rod", "require_tool": "rod", "water_cell": spot})
+	check(k.player_actor.get_fishing_motion_phase() == "casting", "player casts")
+	k._update_context_prompt(shore)
+	k.ui_root.interact_requested.emit()
+	check(k.fishing.cast_state == "idle" and k.player_actor.get_fishing_motion_phase().is_empty(), "empty reel resets rod")
 	var fish := k.fishing.spawn_shadow_at(spot, k.tile_map, k.db, "north", 6, 10, false, k.session.world_seed)
 	check(not fish.is_empty(), "lake fish exists")
 	var goal := {"destination": "fishing_spot"}
 	var at_fish := k.hero_life.Navigation.destination(k, goal, {"ok":true, "mode":"none"})
 	check(at_fish.get("shadow", false) and at_fish.get("water") == [spot.x, spot.y] and at_fish.get("cell") == shore, "route to a visible fish", at_fish)
-	k.pockets.add_item("tool_flimsy_rod", 1)
 	k.hero_life.start_cast(k, spot, true)
-	check(k.hero_life.angling, "actual cast")
+	check(k.hero_life.angling and k.player_actor.get_fishing_motion_phase() == "casting", "actual cast")
 	k.hero_life.interrupt(k, true)
 	check(k.fishing.cast_state == "idle" and not k.hero_life.angling and not k.pockets.count_item(fish.fish_id), "interrupted cast creates no catch")
+	check(k.player_actor.get_fishing_motion_phase().is_empty(), "release rod on interrupt")
 	k.hero_life.player_hold = 0
 	var hero := login("clover", 9)
 	var cast := submit(hero, "cast_line", {"cx": spot.x, "cz": spot.y}, "fish")
@@ -189,6 +195,7 @@ func _check_fishing() -> void:
 		if not k.hero_life.angling:
 			break
 	check(k.pockets.count_item(fish.fish_id) == 1 and k.villagers.life.entries.back().kind == "fish", "real bite, reel, pocket and journal", k.fishing.cast_state)
+	check(k.player_actor.get_fishing_motion_phase() == "landed", "resident landing survives posture cleanup")
 	var outcome: Dictionary = k.hero_life.status().recent.front()
 	check(outcome.action_id == cast.action_id and outcome.get("catch", {}).get("id") == fish.fish_id, "waitable catch")
 	k.fishing.reset_runtime()

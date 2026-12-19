@@ -152,7 +152,12 @@ var _critter_refresh_acc: float = 0.0
 var _freshness_tick_acc: float = 0.0
 var _live_time_s: float = 0.0
 var _cabin_retry_at := 0.0
+const HANDHELD_ACTIONS := {
+	"pinwheel": "吹风车", "uchiwa_fan": "扇扇风", "glow_lightstick": "挥动荧光棒",
+	"spring_lantern_hand": "提起宫灯", "gift_sack": "晃晃礼物袋", "star_wand": "魔杖换装",
+}
 var _last_context_target: Dictionary = {}
+var _temporary_tool_visible := false
 var _test_force_photo_fail: bool = false
 var _wake_trail: Array[Dictionary] = [] # [{pos: Vector3, age: float, life: float}] for snow footprints & grass parting!
 var _last_wake_pos: Vector3 = Vector3(-9999.0, 0.0, -9999.0)
@@ -917,7 +922,9 @@ func _sync_world_visual_hooks() -> void:
 		world_props.set_mailbox_flag_raised(mailbox.badge_count() > 0)
 
 
-func _sync_player_handheld_prop() -> void:
+# A resident can borrow a tool for one motion without changing the player's equipped slot.
+func _sync_player_handheld_prop(temporary_slot: int = -1) -> void:
+	_temporary_tool_visible = false
 	if player_actor == null or pockets == null:
 		return
 	var cat: ValleyCatalog = game.get("catalog") as ValleyCatalog if game != null else null
@@ -932,13 +939,14 @@ func _sync_player_handheld_prop() -> void:
 	if _outdoor_seated or (interior_stage != null and interior_stage.is_active) or (swim_state != null and swim_state.is_in_water()) or (villagers.manager_only and villagers.life.mode != "awake"):
 		player_actor.equip_handheld_prop(cat, "")
 		return
-	var eq := pockets.get_equipped_item()
+	var eq := pockets.get_slot(temporary_slot) if temporary_slot >= 0 else pockets.get_equipped_item()
 	if eq.is_empty():
 		player_actor.equip_handheld_prop(cat, "")
 		return
 	var prop_id := IsleItemModelForgeScript.resolve_handheld_prop_id(String(eq.get("id", "")), db)
 	var paint_r := IsleItemModelForgeScript.tool_paint_ramp_for_variant(String(eq.get("variant", "")))
 	player_actor.equip_handheld_prop(cat, prop_id, 0, paint_r)
+	_temporary_tool_visible = temporary_slot >= 0 and temporary_slot != pockets.equipped_slot
 
 
 func _resolve_live_weather_id(s_id: String) -> String:
@@ -1402,6 +1410,8 @@ func _find_tool_slot_by_kind(kind: String) -> int:
 func _auto_equip_tool_kind(kind: String) -> bool:
 	var cur := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	if String(cur.get("tool_kind", "")) == kind:
+		if _temporary_tool_visible:
+			_sync_player_handheld_prop()
 		return true
 	var idx := _find_tool_slot_by_kind(kind)
 	if idx < 0:
@@ -2600,10 +2610,12 @@ func _process(delta: float) -> void:
 					if terrain_chunks != null:
 						terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 0.90)
 				elif evk == "nibble":
+					player_actor.set_fishing_motion_phase("nibble_pulse", fishing.cast_bobber_pos)
 					_play_world_foley("fish_nibble")
 					if terrain_chunks != null:
 						terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.05)
 				elif evk == "bite":
+					player_actor.set_fishing_motion_phase("biting", fishing.cast_bobber_pos)
 					_play_world_foley("fish_bite")
 					if terrain_chunks != null:
 						terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.55)
@@ -2611,6 +2623,7 @@ func _process(delta: float) -> void:
 					if not hero_life.angling:
 						ui_root.show_toast("咚！浮标猛沉——快收杆！")
 				elif evk == "escaped":
+					player_actor.set_fishing_motion_phase("escaped", fishing.cast_bobber_pos)
 					_play_world_foley("water_plop")
 					ui_root.show_toast("鱼儿悄悄游走了...")
 			if bugs != null:
@@ -2921,6 +2934,20 @@ func _update_context_prompt(pc: Vector2i) -> void:
 				ui_root.hud.set_context_prompt("铲地挖坑")
 				return
 
+	# Only offer an idle gesture once nearby people, objects and tools have had priority.
+	var prop := player_actor.equipped_prop_id
+	if HANDHELD_ACTIONS.has(prop) and prop == IsleItemModelForgeScript.resolve_handheld_prop_id(eq.get("item_id", ""), db):
+		_last_context_target = {"kind": "use_handheld", "prop": prop}
+		ui_root.hud.set_context_prompt(HANDHELD_ACTIONS[prop])
+		return
+	if eq_kind == "slingshot":
+		_last_context_target = {"kind": "aim_slingshot"}
+		ui_root.hud.set_context_prompt("向上弹射")
+		return
+	if eq_kind == "watering_can" and amap.in_bounds(pc.x + fdir.x, pc.y + fdir.y):
+		_last_context_target = {"kind": "water_cell", "cell": pc + fdir}
+		ui_root.hud.set_context_prompt("浇水")
+		return
 	_last_context_target = {}
 	ui_root.hud.set_context_prompt("")
 
@@ -2931,9 +2958,23 @@ func _on_world_interact() -> void:
 		return
 	if _last_context_target.is_empty():
 		return
+	if _temporary_tool_visible:
+		_sync_player_handheld_prop()
 	var k := String(_last_context_target.get("kind", ""))
 	var pc := get_player_cell()
 	var fdir := _get_facing_cell_dir()
+	if k == "use_handheld" or k == "aim_slingshot":
+		var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
+		var prop := player_actor.equipped_prop_id
+		if prop != IsleItemModelForgeScript.resolve_handheld_prop_id(eq.get("item_id", ""), db):
+			return
+		if k == "aim_slingshot" and eq.get("tool_kind") == "slingshot":
+			player_actor.play_tool_action("shoot_slingshot")
+		elif HANDHELD_ACTIONS.has(prop) and prop == _last_context_target.get("prop"):
+			player_actor.play_tool_action(prop)
+			if prop == "star_wand":
+				open_home_wardrobe()
+		return
 	if k == "dive":
 		start_dive()
 		return
@@ -3030,7 +3071,10 @@ func _on_world_interact() -> void:
 	elif k == "vault_river" or k == "climb_cliff":
 		var dst: Vector2i = _last_context_target["target_cell"] as Vector2i
 		ValleyPocketUiTheme.play_sfx("confirm", self)
+		var start := player_actor.current_anchor_pos
 		teleport_player_to_cell(dst)
+		var end := player_actor.current_anchor_pos
+		player_actor.play_tool_action(k, end, {"start_pos": start, "end_pos": end})
 		ui_root.show_toast("轻盈跃过溪流！" if k == "vault_river" else "顺利攀上悬崖！")
 	elif k == "cast_rod":
 		var dt := clock.get_datetime()
@@ -3038,6 +3082,7 @@ func _on_world_interact() -> void:
 		_play_world_foley("tool_whoosh")
 		var cr := fishing.cast_rod(pc, fdir, _active_outdoor_map(), pockets, db, clock.hemisphere, int(dt.get("month", 6)), int(dt.get("hour", 10)), is_currently_raining(), session.world_seed, wc_opt)
 		if bool(cr.get("ok", false)):
+			player_actor.set_fishing_motion_phase("casting", fishing.cast_bobber_pos)
 			_play_world_foley("water_plop")
 			if terrain_chunks != null:
 				terrain_chunks.push_water_ripple(Vector2(fishing.cast_bobber_pos.x, fishing.cast_bobber_pos.z), 1.35)
@@ -3072,6 +3117,7 @@ func _on_world_interact() -> void:
 			_play_world_foley("reel_splash")
 			ValleyPocketUiTheme.play_sfx("success", self)
 			var cpos_r: Vector3 = r_res.get("catch_pos", player_actor.current_anchor_pos) as Vector3
+			player_actor.set_fishing_motion_phase("landed", cpos_r)
 			if terrain_chunks != null:
 				terrain_chunks.push_water_ripple(Vector2(cpos_r.x, cpos_r.z), 1.65)
 			player_actor.show_pixel_bubble("sparkle", "", 2.0)
@@ -3099,11 +3145,13 @@ func _on_world_interact() -> void:
 			ui_root.refresh_all_views()
 		else:
 			_play_world_foley("water_plop")
+			player_actor.set_fishing_motion_phase("escaped" if r_res.get("escaped", false) else "ended")
 			if String(r_res.get("reason", "")) == "retrieved_empty":
 				ui_root.show_toast("收回了鱼线")
 			else:
 				ui_root.show_toast("拉早了一点，鱼儿受惊游走了...")
 	elif k == "swing_net":
+		player_actor.play_tool_action(k)
 		_play_world_foley("tool_whoosh")
 		var fxz := Vector2(float(fdir.x), float(fdir.y))
 		var b_res := session.commit_op("player", "catch_bug", func() -> Dictionary:
@@ -3173,6 +3221,7 @@ func _on_world_interact() -> void:
 			tile_map.world_surface_y(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z) + 4.8,
 			IsleTileMapScript.ORIGIN_Z + (sky_gifts.balloon_cell_f.y + 0.5) * IsleTileMapScript.TILE_SIZE_M
 		)
+		player_actor.play_tool_action(k, b_sky_pos)
 		var s_res := session.commit_op("player", "shoot_balloon", func() -> Dictionary:
 			return sky_gifts.shoot_balloon(pc, pockets, tile_map, trees, db, nook_miles, session.world_seed)
 		)
@@ -3204,6 +3253,7 @@ func _on_world_interact() -> void:
 		var rpid := String(_last_context_target["pid"])
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_r := _active_outdoor_map()
+		player_actor.play_tool_action(k, amap_r.cell_center_world(cc.x, cc.y))
 		var h_res := session.commit_op("player", "hit_rock", func() -> Dictionary:
 			return rocks_dig.hit_rock(rpid, amap_r, pockets, stamina, trees, wallet, db, nook_miles, Time.get_ticks_msec(), session.world_seed)
 		)
@@ -3239,6 +3289,7 @@ func _on_world_interact() -> void:
 	elif k == "shovel_cell":
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_sh := _active_outdoor_map()
+		player_actor.play_tool_action(k, amap_sh.cell_center_world(cc.x, cc.y))
 		var sh_res := session.commit_op("player", "shovel_interact", func() -> Dictionary:
 			return rocks_dig.shovel_interact(cc, amap_sh, pockets, stamina, wallet, db, nook_miles, gyroids)
 		)
@@ -3276,6 +3327,7 @@ func _on_world_interact() -> void:
 		var tpid := String(_last_context_target["pid"])
 		var cc: Vector2i = _last_context_target["cell"] as Vector2i
 		var amap_ch := _active_outdoor_map()
+		player_actor.play_tool_action(k, amap_ch.cell_center_world(cc.x, cc.y))
 		var ch_res := session.commit_op("player", "chop_tree", func() -> Dictionary:
 			return rocks_dig.chop_tree(tpid, amap_ch, pockets, trees, db, nook_miles, session.world_seed)
 		)
@@ -4274,6 +4326,8 @@ func _on_tool_ring_chosen(ring_idx: int) -> void:
 			var eq_iid := String(res.get("item_id", ""))
 			ui_root.show_toast("已装备 %s" % db.get_item_name(eq_iid))
 			if eq_iid == "tool_star_wand":
+				if player_actor.equipped_prop_id == "star_wand":
+					player_actor.play_tool_action("star_wand")
 				open_home_wardrobe()
 		ui_root.refresh_all_views()
 	elif String(res.get("reason", "")) == "player_swimming":
@@ -5441,6 +5495,12 @@ func planter_water_op(pid: String) -> Dictionary:
 	if bool(res.get("ok", false)):
 		_play_world_foley("water_plop")
 		var c_p: Vector2i = res.get("cell", get_player_cell()) as Vector2i
+		if player_actor != null:
+			var wslot := _find_tool_slot_by_kind("watering_can")
+			if wslot >= 0 and not player_actor.equipped_prop_id.begins_with("watering_can"):
+				_sync_player_handheld_prop(wslot)
+			if player_actor.equipped_prop_id.begins_with("watering_can"):
+				player_actor.play_tool_action("water_can", amap.cell_center_world(c_p.x, c_p.y))
 		if world_props != null:
 			world_props.sync_active_props(IsleTileMapScript.cell_to_acre(c_p.x, c_p.y), 1, true)
 		if ui_root != null:
@@ -6885,6 +6945,8 @@ func _on_wardrobe_apply(eq: Dictionary, ev: Dictionary) -> void:
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		_refresh_player_closet_appearance()
+		if player_actor != null and player_actor.equipped_prop_id == "star_wand":
+			player_actor.play_tool_action("star_wand")
 		if ui_root != null:
 			ui_root.tailor_modal.set_status("焕然一新！穿搭已保存")
 			ui_root.show_toast("已换上新穿搭！")
@@ -7014,6 +7076,7 @@ func _do_dig_comm_part(pid: String, cc: Vector2i) -> void:
 		return visitors.dig_gull_part(pid, clock.get_current_day_key(), clock.high_water_day_key, tile_map, pockets)
 	)
 	if bool(res.get("ok", false)):
+		player_actor.play_tool_action("dig_shovel", tile_map.cell_center_world(cc.x, cc.y))
 		_play_world_foley("wood_tap")
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		if world_props != null:
@@ -7679,6 +7742,8 @@ func water_cell_op(target_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	var lm := _require_land_mode(false, true)
 	if not bool(lm.get("ok", false)):
 		return lm
+	if _temporary_tool_visible:
+		_sync_player_handheld_prop()
 	var eq := IsleToolRingScript.get_equipped_tool_info(pockets, db)
 	if String(eq.get("tool_kind", "")) != "watering_can":
 		if not _auto_equip_tool_kind("watering_can"):
@@ -7690,6 +7755,8 @@ func water_cell_op(target_cell: Vector2i = Vector2i(-1, -1)) -> Dictionary:
 	var pc := get_player_cell()
 	var tc := target_cell if target_cell.x >= 0 else (pc + _get_facing_cell_dir())
 	var amap := _active_outdoor_map()
+	if player_actor != null and amap.in_bounds(tc.x, tc.y):
+		player_actor.play_tool_action("water_can", amap.cell_center_world(tc.x, tc.y))
 	var res := session.commit_op("player", "water_cell", func() -> Dictionary:
 		var fw := flora_genetics.water_flower_area(tc, amap, is_gold, "player") if flora_genetics != null else {"watered_count": 0}
 		var cw := farming.water_crop_area(tc, amap, is_gold, "player") if farming != null else {"watered_count": 0}
@@ -8245,6 +8312,8 @@ func deliver_winter_gift_op(vid: String) -> Dictionary:
 	var res := session.commit_op("player", "m8_deliver_winter_gift", func() -> Dictionary:
 		return seasonal_events.deliver_winter_gift_to_villager(vid, maxi(1, villagers.roster.size()), clock, pockets, diy, mailbox, db, nook_miles, villagers.roster)
 	)
+	if bool(res.get("ok", false)) and player_actor != null and player_actor.equipped_prop_id == "gift_sack":
+		player_actor.play_tool_action("gift_sack")
 	if ui_root != null:
 		if bool(res.get("ok", false)):
 			var rew_arr: Array = res.get("rewards", []) as Array

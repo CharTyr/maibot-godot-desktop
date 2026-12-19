@@ -14,24 +14,36 @@ static func _default_metrics() -> Dictionary:
 static func _headwear(id: int) -> Array:
 	match id:
 		1:
-			# Stepped pixel-art rounded painter beret (wide overhanging brim + tapered dome + crisp clover leaf, never a flat brick)
+			# Rounded octagonal painter beret hugging back-top crown (matches original clover_front/back crescent silhouette!)
 			return [
-				["hat", "帽檐", Vector3(8.5, 0.6, 8.5), Vector3(0.0, 0.25, 0.0)],
-				["hat", "帽身", Vector3(10.0, 1.35, 9.5), Vector3(0.45, 1.10, -0.1)],
-				["hat", "帽顶", Vector3(6.5, 0.75, 6.5), Vector3(0.55, 2.00, -0.1)],
-				["hat", "帽钮", Vector3(1.0, 0.65, 1.0), Vector3(0.60, 2.55, -0.1)],
-				["hat", "叶饰", Vector3(1.5, 1.5, 1.0), Vector3(-4.45, 0.75, 3.35), Vector3(0.0, 12.0, 18.0)]
+				["hat", "帽檐", Vector3(8.0, 0.75, 7.8), Vector3(0.0, 0.18, 0.0)],
+				["hat", "帽身", Vector3(9.9, 1.40, 7.1), Vector3(0.18, 0.98, 0.0)],
+				["hat", "帽身", Vector3(7.2, 1.40, 9.5), Vector3(0.18, 0.98, 0.0)],
+				["hat", "帽顶", Vector3(7.9, 0.85, 5.8), Vector3(0.18, 1.78, 0.0)],
+				["hat", "帽顶", Vector3(5.8, 0.85, 7.4), Vector3(0.18, 1.78, 0.0)],
+				["hat", "帽钮", Vector3(0.95, 0.80, 0.95), Vector3(0.45, 2.38, -0.15), Vector3(-6.0, 0.0, -18.0)],
+				["hat", "叶饰", Vector3(1.90, 0.85, 0.92), Vector3(-3.35, 0.45, 3.95), Vector3(10.0, 12.0, 45.0)],
+				["hat", "叶饰", Vector3(0.85, 1.90, 0.92), Vector3(-3.35, 0.45, 3.95), Vector3(10.0, 12.0, 45.0)]
 			]
 		2:
+			# Rounded 2-tier baseball cap with stepped curved visor (no tall flat brick!)
 			return [
-				["hat", "帽身", Vector3(8.65, 2.15, 8.65), Vector3(0, 0.85, -0.1)],
-				["hat", "帽檐", Vector3(7.85, 0.62, 3.25), Vector3(0, 0.12, 5.15), Vector3(7, 0, 0)]
+				["hat", "帽身", Vector3(8.6, 1.25, 7.0), Vector3(0.0, 0.55, -0.10)],
+				["hat", "帽身", Vector3(7.0, 1.25, 8.6), Vector3(0.0, 0.55, -0.10)],
+				["hat", "帽身", Vector3(6.8, 0.85, 6.8), Vector3(0.0, 1.45, -0.10)],
+				["hat", "帽檐", Vector3(7.0, 0.55, 2.4), Vector3(0.0, 0.08, 4.75), Vector3(7, 0, 0)],
+				["hat", "帽檐", Vector3(5.4, 0.50, 1.3), Vector3(0.0, -0.02, 5.95), Vector3(10, 0, 0)]
 			]
 		3:
+			# Rounded octagonal straw sun hat (no sharp square pizza-box corners!)
 			return [
-				["hat", "帽身", Vector3(8.35, 1.55, 8.35), Vector3(0, 1.95, 0)],
-				["hat", "帽檐", Vector3(11.6, 0.58, 11.4), Vector3(0, 0.22, 0)],
-				["hat", "帽带", Vector3(8.55, 0.85, 8.55), Vector3(0, 0.85, 0)]
+				["hat", "帽檐", Vector3(11.6, 0.55, 8.6), Vector3(0.0, 0.20, 0.0)],
+				["hat", "帽檐", Vector3(8.6, 0.55, 11.4), Vector3(0.0, 0.20, 0.0)],
+				["hat", "帽带", Vector3(8.2, 0.75, 7.0), Vector3(0.0, 0.75, 0.0)],
+				["hat", "帽带", Vector3(7.0, 0.75, 8.2), Vector3(0.0, 0.75, 0.0)],
+				["hat", "帽身", Vector3(7.6, 0.95, 6.4), Vector3(0.0, 1.45, 0.0)],
+				["hat", "帽身", Vector3(6.4, 0.95, 7.6), Vector3(0.0, 1.45, 0.0)],
+				["hat", "帽身", Vector3(5.6, 0.55, 5.6), Vector3(0.0, 2.05, 0.0)]
 			]
 		4:
 			var p: Array = []
@@ -50,18 +62,26 @@ static func _headwear(id: int) -> Array:
 				["hat", "饰件", Vector3(1.05, 1.05, 1.15), Vector3(0, 1.35, 1.25)]
 			]
 		6:
+			# Cozy snug cuffed knit beanie with rounded tapered dome & fluffy pom-pom
 			return [
-				["hat", "帽檐", Vector3(8.85, 1.55, 8.85), Vector3(0, 0.45, 0)],
-				["hat", "帽身", Vector3(8.35, 2.15, 8.35), Vector3(0, 1.85, -0.1)],
-				["hat", "帽钮", Vector3(2.15, 2.05, 2.15), Vector3(0, 3.45, -0.25)]
+				["hat", "帽檐", Vector3(8.8, 0.95, 7.2), Vector3(0.0, 0.30, 0.0)],
+				["hat", "帽檐", Vector3(7.2, 0.95, 8.8), Vector3(0.0, 0.30, 0.0)],
+				["hat", "帽身", Vector3(7.6, 1.05, 6.4), Vector3(0.0, 1.22, -0.08)],
+				["hat", "帽身", Vector3(6.4, 1.05, 7.6), Vector3(0.0, 1.22, -0.08)],
+				["hat", "帽身", Vector3(5.8, 0.85, 5.0), Vector3(0.0, 2.00, -0.14)],
+				["hat", "帽身", Vector3(4.6, 0.65, 4.6), Vector3(0.0, 2.55, -0.18)],
+				["hat", "帽钮", Vector3(2.2, 2.00, 2.2), Vector3(0.0, 3.25, -0.22)]
 			]
 		7:
+			# Octagonal wide-brim wizard hat with tapered curved spire
 			return [
-				["hat", "帽檐", Vector3(12.2, 0.55, 12.2), Vector3(0, 0.35, 0)],
-				["hat", "帽带", Vector3(8.5, 0.95, 8.5), Vector3(0, 0.95, 0)],
-				["hat", "帽身", Vector3(7.5, 2.0, 7.5), Vector3(0, 2.15, -0.15), Vector3(-4, 0, 0)],
-				["hat", "眼罩", Vector3(5.2, 2.2, 5.2), Vector3(0, 3.85, -0.55), Vector3(-10, 0, 4)],
-				["hat", "眼罩", Vector3(3.0, 2.3, 3.0), Vector3(0.35, 5.55, -1.15), Vector3(-18, 0, 10)]
+				["hat", "帽檐", Vector3(11.8, 0.55, 8.8), Vector3(0.0, 0.25, 0.0)],
+				["hat", "帽檐", Vector3(8.8, 0.55, 11.8), Vector3(0.0, 0.25, 0.0)],
+				["hat", "帽带", Vector3(8.0, 0.85, 6.8), Vector3(0.0, 0.80, 0.0)],
+				["hat", "帽带", Vector3(6.8, 0.85, 8.0), Vector3(0.0, 0.80, 0.0)],
+				["hat", "帽身", Vector3(6.8, 1.90, 6.8), Vector3(0.0, 1.95, -0.15), Vector3(-4, 0, 0)],
+				["hat", "眼罩", Vector3(4.8, 2.05, 4.8), Vector3(0.0, 3.55, -0.55), Vector3(-10, 0, 4)],
+				["hat", "眼罩", Vector3(2.8, 2.15, 2.8), Vector3(0.35, 5.15, -1.15), Vector3(-18, 0, 10)]
 			]
 		8:
 			var p: Array = []
@@ -127,25 +147,31 @@ static func _headwear(id: int) -> Array:
 				p.append(["hat", "饰件", Vector3(1.75, 1.75, 0.75), Vector3(sx * 2.55, 3.15, 0.55), Vector3(0, 0, 45 if id == 13 else 0)])
 				p.append(["hat", "眼罩", Vector3(1.15, 1.15, 0.88), Vector3(sx * 2.55, 3.15, 0.62)])
 			return p
-		15: # 跨年丝绸礼帽
+		15: # 跨年丝绸礼帽 (rounded octagonal brim & cylinder)
 			return [
-				["hat", "帽檐", Vector3(10.8, 0.55, 10.8), Vector3(0, 0.35, 0)],
-				["hat", "帽带", Vector3(7.95, 0.95, 7.95), Vector3(0, 0.98, 0)],
-				["hat", "帽身", Vector3(7.55, 3.65, 7.55), Vector3(0, 2.85, 0)],
-				["hat", "饰件", Vector3(1.45, 1.45, 0.55), Vector3(2.25, 1.15, 4.05), Vector3(0, 0, 45)]
+				["hat", "帽檐", Vector3(10.6, 0.55, 8.0), Vector3(0, 0.25, 0)],
+				["hat", "帽檐", Vector3(8.0, 0.55, 10.6), Vector3(0, 0.25, 0)],
+				["hat", "帽带", Vector3(7.6, 0.85, 6.6), Vector3(0, 0.85, 0)],
+				["hat", "帽带", Vector3(6.6, 0.85, 7.6), Vector3(0, 0.85, 0)],
+				["hat", "帽身", Vector3(7.2, 2.85, 6.2), Vector3(0, 2.45, 0)],
+				["hat", "帽身", Vector3(6.2, 2.85, 7.2), Vector3(0, 2.45, 0)],
+				["hat", "饰件", Vector3(1.50, 1.50, 0.65), Vector3(2.15, 1.05, 3.85), Vector3(0, 0, 45)]
 			]
-		16: # 祥瑞醒狮头饰
+		16: # 祥瑞醒狮头饰 (rounded festive lion dome)
 			var p: Array = [
-				["hat", "帽身", Vector3(9.4, 2.65, 9.2), Vector3(0, 1.35, 0)],
-				["hat", "帽檐", Vector3(9.9, 1.05, 9.7), Vector3(0, 0.25, 0.1)],
-				["hat", "帽钮", Vector3(1.95, 1.95, 1.95), Vector3(0, 3.25, 0.45)],
-				["hat", "饰件", Vector3(1.75, 1.75, 0.75), Vector3(-2.45, 1.65, 4.55)],
-				["hat", "饰件", Vector3(1.75, 1.75, 0.75), Vector3(2.45, 1.65, 4.55)],
-				["hat", "眼罩", Vector3(0.95, 0.95, 0.85), Vector3(-2.45, 1.65, 4.68)],
-				["hat", "眼罩", Vector3(0.95, 0.95, 0.85), Vector3(2.45, 1.65, 4.68)]
+				["hat", "帽身", Vector3(9.2, 2.10, 7.6), Vector3(0, 1.15, 0)],
+				["hat", "帽身", Vector3(7.6, 2.10, 9.0), Vector3(0, 1.15, 0)],
+				["hat", "帽身", Vector3(7.0, 0.85, 7.0), Vector3(0, 2.35, 0)],
+				["hat", "帽檐", Vector3(9.6, 0.90, 8.2), Vector3(0, 0.25, 0.1)],
+				["hat", "帽檐", Vector3(8.2, 0.90, 9.6), Vector3(0, 0.25, 0.1)],
+				["hat", "帽钮", Vector3(2.0, 1.55, 2.0), Vector3(0, 3.05, 0.35)],
+				["hat", "饰件", Vector3(1.75, 1.75, 0.75), Vector3(-2.35, 1.45, 4.45)],
+				["hat", "饰件", Vector3(1.75, 1.75, 0.75), Vector3(2.35, 1.45, 4.45)],
+				["hat", "眼罩", Vector3(0.95, 0.95, 0.85), Vector3(-2.35, 1.45, 4.58)],
+				["hat", "眼罩", Vector3(0.95, 0.95, 0.85), Vector3(2.35, 1.45, 4.58)]
 			]
 			for sx: float in [-1.0, 1.0]:
-				p.append(["hat", "帽身", Vector3(2.25, 2.05, 1.45), Vector3(sx * 4.75, 2.05, 0.25), Vector3(0, 0, -sx * 24)])
+				p.append(["hat", "帽身", Vector3(2.25, 2.05, 1.45), Vector3(sx * 4.55, 1.95, 0.25), Vector3(0, 0, -sx * 24)])
 			return p
 		17: # 蓝鲸蕾丝发箍
 			return [
@@ -166,10 +192,11 @@ static func _tops(id: int, m: Dictionary) -> Array:
 	var parts: Array = []
 	match id:
 		0:
-			parts.append(["body", "衣身", Vector3(5.55, 4.90 * ts, 3.60), Vector3(0, 2.45 * ts, 0)])
+			parts.append(["body", "衣身", Vector3(5.60, 4.90 * ts, 3.62), Vector3(0, 2.45 * ts, 0)])
+			parts.append(["body", "领饰", Vector3(5.82, 0.82, 2.25), Vector3(0, th - 0.38, -0.78)])
 			for side: String in ["右", "左"]:
 				parts.append([side + "臂", side + "袖", Vector3(2.75, 1.94 * arm_s, 2.75), Vector3(0, -0.90 * arm_s, 0)])
-				parts.append([side + "手", side + "袖口", Vector3(2.65, 1.56 * arm_s, 2.65), Vector3(0, -0.84 * arm_s, 0)])
+				parts.append([side + "手", side + "袖口", Vector3(2.68, 1.56 * arm_s, 2.68), Vector3(0, -0.84 * arm_s, 0)])
 		1:
 			parts.append(["body", "衣身", Vector3(5.16, 4.78 * ts, 3.22), Vector3(0, 2.39 * ts, 0)])
 			for side: String in ["右", "左"]:
@@ -373,8 +400,10 @@ static func _shoes(id: int, m: Dictionary) -> Array:
 	for side: String in ["右", "左"]:
 		match id:
 			0:
-				var h := leg_h + 0.10
-				parts.append([side + "腿", side + "鞋", Vector3(2.22, h, 2.36), Vector3(0, -leg_h * 0.50, 0)])
+				var bh := clampf(leg_h * 0.54, 1.85, 2.35)
+				var sock_h := clampf(leg_h * 0.44, 1.30, 1.95)
+				parts.append([side + "腿", side + "鞋", Vector3(2.42, bh, 2.76), Vector3(0, -leg_h + bh * 0.5 - 0.04, 0.14)])
+				parts.append([side + "腿", side + "袜", Vector3(2.30, sock_h, 2.38), Vector3(0, -leg_h + bh + sock_h * 0.44, 0.0)])
 			1:
 				var h := 1.28
 				parts.append([side + "腿", side + "鞋", Vector3(2.42, h, 2.82), Vector3(0, -leg_h + h * 0.5 - 0.05, 0.18)])

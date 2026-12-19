@@ -15,7 +15,7 @@ const PITCH_RAD := deg_to_rad(-28.5)
 const Y_COMP := 1.0 / cos(deg_to_rad(28.5))
 
 # Pose index (matching ValleyCharacterMaker.POSES): 0=front, 1=diag, 2=side, 3=back, 4=side_left, 5=diag_left, 6=sit
-const POSE_YAW_DEG: Array[float] = [0.0, 42.0, 82.0, 180.0, -82.0, -42.0, 0.0]
+const POSE_YAW_DEG: Array[float] = [0.0, 34.0, 66.0, 180.0, -66.0, -34.0, 0.0]
 
 static var _light_dir: Vector3 = Vector3(0.42, 0.72, 0.56).normalized()
 
@@ -75,11 +75,11 @@ static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, ou
 	# Joint world transforms in voxel units (before UNIT_M)
 	var pelvis_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, -seat_drop, 0.0))
 	var torso_xf := pelvis_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, leg_h, 0.0))
-	var head_xf := pelvis_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, body_h, 0.0))
+	var head_prof_yaw := -10.0 if p_idx == 2 else (10.0 if p_idx == 4 else 0.0)
+	var head_xf := pelvis_xf * Transform3D(Basis(Vector3.UP, deg_to_rad(head_prof_yaw)), Vector3(0.0, body_h, 0.0))
 	var hat_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 8.0, 0.0))
 	if int(book.settings.get("hat", 0)) == 1:
-		hat_xf = hat_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-5.0)), Vector3(0.20, 0.10, 0.0))
-
+		hat_xf = hat_xf * Transform3D(Basis.from_euler(Vector3(deg_to_rad(-11.0), 0.0, deg_to_rad(-8.5))), Vector3(0.18, -0.45, -0.42))
 	var j_xfs: Dictionary = {
 		"头部": head_xf,
 		"躯干": torso_xf,
@@ -272,8 +272,7 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 	var head_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, body_h, 0.0))
 	var hat_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 8.0, 0.0))
 	if int(book.settings.get("hat", 0)) == 1:
-		hat_xf = hat_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-5.0)), Vector3(0.20, 0.10, 0.0))
-
+		hat_xf = hat_xf * Transform3D(Basis.from_euler(Vector3(deg_to_rad(-11.0), 0.0, deg_to_rad(-8.5))), Vector3(0.18, -0.45, -0.42))
 	var j_xfs: Dictionary = {
 		"头部": head_xf,
 		"躯干": torso_xf,
@@ -383,32 +382,29 @@ static func _raster_hair(
 			_raster_box(img, zbuf, sheets, "hair", "头顶", head_xf, Vector3(0.0, 8.18, 0.0), Vector3(7.65, 0.42, 7.65), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(49, 1, 14, 14))
 	if P.enabled("前发", bangs_s):
 		var rf := P.rect("hair", "前发")
-		if bangs_s == 0:
-			rf.size.y = 7
-			_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(0.0, 6.25, 4.08), Vector3.RIGHT * 8.0, Vector3.DOWN * 3.5, Vector3.BACK, rf, model_rot, cam_rot, scale_px, origin_x, origin_y)
-			_raster_box(img, zbuf, sheets, "hair", "前发", head_xf, Vector3(0.0, 6.32, 4.22), Vector3(7.6, 3.1, 0.95), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(0, 0, 16, 7))
-		else:
-			rf.size.y = 16
-			_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(0.0, 4.0, 4.08), Vector3.RIGHT * 8.0, Vector3.DOWN * 8.0, Vector3.BACK, rf, model_rot, cam_rot, scale_px, origin_x, origin_y)
-			_raster_box(img, zbuf, sheets, "hair", "前发", head_xf, Vector3(0.0, 6.08, 4.24), Vector3(7.4, 3.55, 0.92), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(0, 0, 16, 8))
-			if bangs_s in [1, 4, 5, 7, 8, 9, 10, 11, 12]:
-				for sx: float in [-1.0, 1.0]:
-					var ch_h := 5.2 if bangs_s in [1, 8, 9, 12] else 4.2
-					_raster_box(img, zbuf, sheets, "hair", "前发", head_xf, Vector3(sx * 3.68, 3.45, 4.14), Vector3(1.32, ch_h, 0.95), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(0 if sx < 0.0 else 13, 6, 3, 10))
+		rf.size.y = 16
+		_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(0.0, 4.0, 4.08), Vector3.RIGHT * 8.0, Vector3.DOWN * 8.0, Vector3.BACK, rf, model_rot, cam_rot, scale_px, origin_x, origin_y)
+		_raster_box(img, zbuf, sheets, "hair", "前发", head_xf, Vector3(0.0, 6.18, 4.24), Vector3(7.5, 3.55, 0.95), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(0, 0, 16, 8))
+		if bangs_s in [0, 1, 4, 5, 7, 8, 9, 10, 11, 12]:
+			for sx: float in [-1.0, 1.0]:
+				var ch_h := 5.2 if bangs_s in [0, 1, 8, 9, 12] else 4.2
+				_raster_box(img, zbuf, sheets, "hair", "前发", head_xf, Vector3(sx * 3.72, 3.45, 4.14), Vector3(1.35, ch_h, 0.98), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(0 if sx < 0.0 else 13, 6, 3, 10))
 	if P.enabled("侧发", sides_s):
 		var rs := P.rect("hair", "侧发")
 		rs.size.y = 16
-		var side_h := 9.2 if sides_s in [6, 7, 8, 9] else (7.6 if sides_s in [1, 3] else 6.2)
+		var side_h := 9.2 if sides_s in [6, 7, 8, 9] else (7.6 if sides_s in [1, 3] else 6.4)
 		for sx: float in [-1.0, 1.0]:
 			_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(sx * 4.08, 4.0, 0.0), Vector3.BACK * 8.0, Vector3.DOWN * 8.0, Vector3.RIGHT * sx, rs, model_rot, cam_rot, scale_px, origin_x, origin_y)
-			_raster_box(img, zbuf, sheets, "hair", "侧发", head_xf, Vector3(sx * 4.32, 7.6 - side_h * 0.5, 0.65), Vector3(1.38, side_h, 2.75), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(20, 0, 8, 16))
+			_raster_box(img, zbuf, sheets, "hair", "侧发", head_xf, Vector3(sx * 4.45, 7.6 - side_h * 0.5, 0.65), Vector3(1.55, side_h, 2.85), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(20, 0, 8, 16))
+			if sides_s == 0:
+				_raster_box(img, zbuf, sheets, "hair", "侧发", head_xf, Vector3(sx * 4.85, 1.95, 0.55), Vector3(1.85, 2.8, 2.8), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(24, 8, 6, 8))
 	if P.enabled("后发", rear_s):
 		var rr := P.rect("hair", "后发")
 		rr.size.y = 16
 		_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(0.0, 4.0, -4.08), Vector3.LEFT * 8.0, Vector3.DOWN * 8.0, Vector3.FORWARD, rr, model_rot, cam_rot, scale_px, origin_x, origin_y)
-		var rear_h := 11.4 if rear_s in [1, 6, 7, 8, 9, 10] else (9.0 if rear_s in [2, 3] else 6.8)
-		var rear_w := 10.6 if rear_s in [7, 8, 9] else 8.8
-		_raster_box(img, zbuf, sheets, "hair", "后发", head_xf, Vector3(0.0, 7.9 - rear_h * 0.5, -4.75), Vector3(rear_w, rear_h, 1.95), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(32, 0, 16, 16))
+		var rear_h := 11.4 if rear_s in [1, 6, 7, 8, 9, 10] else (9.0 if rear_s in [2, 3] else 7.4)
+		var rear_w := 10.6 if rear_s in [7, 8, 9] else (9.6 if rear_s == 0 else 8.8)
+		_raster_box(img, zbuf, sheets, "hair", "后发", head_xf, Vector3(0.0, 7.9 - rear_h * 0.5, -4.85), Vector3(rear_w, rear_h, 2.05), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(32, 0, 16, 16))
 
 	# Signature extra locks silhouettes
 	var lock_r := P.rect("hair", "发束")

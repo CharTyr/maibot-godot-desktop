@@ -21,9 +21,10 @@ const PALETTE: Array[String] = [
 	"812b44", "754da2", "d99ada", "48528e", "447ab7",
 	"77c8e3", "366756", "579d79", "a4cc79", "e6dc7a",
 ]
-const HEADINGS: Array[String] = ["正面", "右前", "右侧", "右后", "背面", "左后", "左侧", "左前"]
+const HEADINGS: Array[String] = ["微侧", "右侧", "右后", "背面", "左后", "左侧", "左微侧", "正面"]
 const POSES: Array[String] = ["站立", "走路", "挥右手", "欢呼", "坐下", "挥左手"]
-const YAW_STEPS: Array[float] = [0.0, 40.0, 90.0, 138.0, 180.0, -138.0, -90.0, -40.0]
+const DEFAULT_YAW_DEG := 24.0
+const YAW_STEPS: Array[float] = [24.0, 68.0, 134.0, 180.0, -134.0, -68.0, -24.0, 0.0]
 const STYLE_SLOTS: Array[String] = ["bangs", "sides", "rear", "locks", "top", "bottom", "shoes", "hat", "back", "pin"]
 const STYLE_LABELS: Array[String] = ["前发", "侧发", "后发", "发束", "上装", "下装", "鞋子", "头饰", "背饰", "配饰"]
 const PRESET_SHORT: Array[String] = ["麦麦", "星猫", "暖阳", "白龙", "星兰", "夜狼"]
@@ -78,7 +79,7 @@ var _palette_colors: Array[Color] = []
 var _solo: bool = false
 var _model_draw: bool = true
 var _zoom: bool = false
-var _yaw: float = 0.0
+var _yaw: float = DEFAULT_YAW_DEG
 var _pitch_deg: float = StageCtrl.PITCH
 var _turn_tween: Tween = null
 var _uv: Rect2i = Rect2i()
@@ -455,7 +456,7 @@ func _build_ui() -> void:
 	_left_col.add_child(_turn_row)
 	_btn_turn_l = _make_btn("左转", _rotate_step.bind(-1), Vector2(46, 26), 12)
 	_turn_row.add_child(_btn_turn_l)
-	_btn_turn = _make_btn("正面", _front_view, Vector2(56, 26), 12)
+	_btn_turn = _make_btn(HEADINGS[0], _front_view, Vector2(56, 26), 12)
 	_btn_turn.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_turn_row.add_child(_btn_turn)
 	_btn_turn_r = _make_btn("右转", _rotate_step.bind(1), Vector2(46, 26), 12)
@@ -1053,9 +1054,9 @@ func _load_book_from_recipe(r: Dictionary, cid: String = "") -> void:
 	_layer = "face"
 	_part = "睁眼"
 	_side = 0
-	_yaw = 0.0
 	_pitch_deg = StageCtrl.PITCH
-	actor.rotation_degrees.y = 0.0
+	_orient(DEFAULT_YAW_DEG)
+	actor.painting_mode = (_right_mode == 1)
 	_sync_recipe_from_book()
 	_update_grid()
 	_sync_all_ui()
@@ -1068,6 +1069,8 @@ func _sync_recipe_from_book() -> void:
 
 func _set_right_mode(m: int) -> void:
 	_right_mode = clampi(m, 0, 1)
+	if actor != null:
+		actor.painting_mode = (_right_mode == 1)
 	if _style_page != null:
 		_style_page.visible = (_right_mode == 0)
 	if _paint_page != null:
@@ -1126,11 +1129,22 @@ func _toggle_zoom() -> void:
 	_update_camera()
 
 
+func _nearest_yaw_step(deg: float) -> int:
+	var best_i := 0
+	var best_d := 999.0
+	for i in range(YAW_STEPS.size()):
+		var d := absf(wrapf(deg - YAW_STEPS[i], -180.0, 180.0))
+		if d < best_d:
+			best_d = d
+			best_i = i
+	return best_i
+
+
 func _orient(deg: float) -> void:
 	_yaw = deg
 	actor.rotation_degrees.y = _yaw
 	if _btn_turn != null:
-		_btn_turn.text = HEADINGS[posmod(roundi(_yaw / 45.0), 8)]
+		_btn_turn.text = HEADINGS[_nearest_yaw_step(_yaw)]
 
 
 func _rotate_to(deg: float, animate: bool) -> void:
@@ -1144,13 +1158,13 @@ func _rotate_to(deg: float, animate: bool) -> void:
 
 
 func _rotate_step(dir_s: int) -> void:
-	_rotate_to(YAW_STEPS[posmod(roundi(_yaw / 45.0) + dir_s, 8)], true)
+	_rotate_to(YAW_STEPS[posmod(_nearest_yaw_step(_yaw) + dir_s, YAW_STEPS.size())], true)
 
 
 func _front_view() -> void:
 	_pitch_deg = StageCtrl.PITCH
 	_zoom = false
-	_rotate_to(0.0, true)
+	_rotate_to(DEFAULT_YAW_DEG, true)
 	_update_camera()
 
 

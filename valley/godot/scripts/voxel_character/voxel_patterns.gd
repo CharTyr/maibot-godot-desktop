@@ -113,7 +113,7 @@ const OPTIONS := {
 	],
 	"pin": ["无配饰","四叶草","圆框眼镜","花夹与眼镜"],
 	"top": [
-		"格纹开衫","基础短袖","连帽卫衣","翻领外套","甜心连衣裙",
+		"卡其开衫","基础短袖","连帽卫衣","翻领外套","甜心连衣裙",
 		"无袖背心","长袖圆领衫","水手学院衫","泡泡袖衬衫","宽松风衣","挂脖露肩衫",
 		"星夜广袖衫","古典披肩衫","仙女垂袖裙","国风广袖袍","哥特灯笼衫",
 		"条纹潜水服","树叶潜水服","无上装"
@@ -141,7 +141,7 @@ const DEFAULT := {
 }
 
 const PRESETS := [
-	{"name": "原版麦麦", "settings": {"bangs": 0, "sides": 0, "rear": 0, "locks": 0, "hat": 1, "pin": 0, "top": 0, "bottom": 0, "shoes": 0, "back": 0, "ratio": 0}, "dye": "fcd1a7"},
+	{"name": "原版麦麦", "settings": {"bangs": 0, "sides": 0, "rear": 0, "locks": 0, "hat": 1, "pin": 0, "top": 0, "bottom": 0, "shoes": 0, "back": 0, "ratio": 0}, "dye": "f9a263"},
 	{"name": "星夜猫娘", "settings": {"bangs": 8, "sides": 7, "rear": 7, "locks": 7, "hat": 8, "pin": 0, "top": 11, "bottom": 7, "shoes": 6, "back": 1, "ratio": 3}, "dye": "8884f0"},
 	{"name": "暖阳学者", "settings": {"bangs": 9, "sides": 6, "rear": 6, "locks": 0, "hat": 9, "pin": 0, "top": 12, "bottom": 8, "shoes": 7, "back": 0, "ratio": 4}, "dye": "d9653b"},
 	{"name": "白龙圣女", "settings": {"bangs": 10, "sides": 7, "rear": 8, "locks": 0, "hat": 10, "pin": 0, "top": 13, "bottom": 9, "shoes": 8, "back": 3, "ratio": 5}, "dye": "eceff8"},
@@ -150,7 +150,7 @@ const PRESETS := [
 ]
 
 const TONES := ["ffdbc0","fff0e3","f4be95","dc9569","b97552","854e3d","573531"]
-const DYES := ["fcd1a7","d9653b","84503c","f08da8","8884f0","5e82c1","4c998c","33364a","eceff8"]
+const DYES := ["f9a263","d9653b","84503c","f08da8","8884f0","5e82c1","4c998c","33364a","eceff8"]
 const PARTS := ["前发","侧发","后发","头顶","发束"]
 const HAIR_SLOTS := {"bangs": ["前发"], "sides": ["侧发"], "rear": ["后发","头顶"], "locks": ["发束"]}
 const MATERIALS := ["hair","top","bottom","shoes","hat","back"]
@@ -160,7 +160,7 @@ const FULL_DRESS_TOPS := [4, 16, 17]
 
 const HATS := [
 	{},
-	{"帽身": "87574B", "帽檐": "6F423C", "帽顶": "9E6A5C", "帽钮": "5A332E", "叶饰": "62D64A"},
+	{"帽身": "6E4234", "帽檐": "543026", "帽顶": "835241", "帽钮": "47281F", "叶饰": "67D442"},
 	{"帽身": "416958", "帽檐": "416958"},
 	{"帽身": "F3D69B", "帽檐": "D9AF72", "帽带": "416958"},
 	{"猫耳": "F29F67", "内耳": "FAD2CA"},
@@ -293,17 +293,45 @@ static func faces(eye_hex: String = "2b58b6", eye_hi_hex: String = "66c8ff", blu
 
 
 static func swatch(s: int, tint: Color) -> Color:
+	# Pure sRGB palette derivation (voxel_character.gdshader declares source_color so no double-sRGB washout!)
 	if tint.to_rgba32() == Color(DYES[0]).to_rgba32():
-		var c := source.get_pixelv(Atlas.face_rect("hair_prism", FACES[s]).position)
+		if s == 1:
+			return Color("d66a3e")
 		if s == 4:
-			var mid_c := Color.hex(source.get_pixelv(Atlas.face_rect("hair_prism", "front").position).linear_to_srgb().to_rgba32())
-			return Color.hex(mid_c.lightened(0.14).to_rgba32())
-		return Color.hex(c.linear_to_srgb().to_rgba32())
+			return Color("ffe09c")
+		return Color("f9a263")
 	if s == 1:
-		return Color.hex(tint.darkened(0.20).to_rgba32())
+		return Color.hex(tint.darkened(0.24).to_rgba32())
 	if s == 4:
-		return Color.hex(tint.lightened(0.14).to_rgba32())
+		return Color.hex(tint.lightened(0.18).to_rgba32())
 	return tint
+
+
+static func _strand_groove(mid: Color, tip: Color) -> Color:
+	return Atlas.sanitize_non_black(mid.lerp(tip, 0.52))
+
+
+static func _paint_strand_detail(img: Image, r: Rect2i, mid: Color, tip: Color, hi: Color, groove_xs: Array[int], hi_y: int, tip_rows: int) -> void:
+	var groove := _strand_groove(mid, tip)
+	for x in range(r.position.x, r.end.x):
+		var lx := x - r.position.x
+		var bot_y := -1
+		for y in range(r.end.y - 1, r.position.y - 1, -1):
+			if img.get_pixel(x, y).a >= 0.5:
+				bot_y = y
+				break
+		if bot_y < 0:
+			continue
+		for y in range(r.position.y, bot_y + 1):
+			var ly := y - r.position.y
+			if img.get_pixel(x, y).a < 0.5:
+				continue
+			if bot_y - y < tip_rows:
+				img.set_pixel(x, y, tip)
+			elif lx in groove_xs and ly >= 2 and (ly % 2 == 0 or bot_y - y <= tip_rows + 2):
+				img.set_pixel(x, y, groove)
+			elif ly == hi_y and lx not in groove_xs and lx >= 1 and lx <= r.size.x - 2:
+				img.set_pixel(x, y, hi)
 
 
 static func hair_rows_rear(style: int) -> int:
@@ -376,8 +404,30 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 	if part == "前发":
 		match style:
 			0:
-				img.fill_rect(Rect2i(0, 0, 16, 7), mid)
-				img.fill_rect(Rect2i(6, 1, 4, 4), hi)
+				# Maimai signature cozy, soft, slightly asymmetric brow-grazing anime bangs (matches clover_front.png — NO stiff M-shape!)
+				img.fill_rect(Rect2i(0, 0, 16, 6), mid)
+				# Row 6: full soft fringe with only two subtle asymmetric 1px air-partings (not symmetric M-arches!)
+				for x in [0, 1, 2, 3, 5, 6, 7, 8, 9, 10, 12, 13, 14, 15]:
+					img.set_pixel(x, 6, mid)
+				# Row 7: delicate uneven brow-grazing wisps + warm tip shading
+				for x in [0, 1, 2, 5, 6, 8, 9, 12, 13, 14, 15]:
+					img.set_pixel(x, 7, tip)
+				# Soft cheek-framing side locks (keep eyes at x=2..5, 10..13 completely crisp and unobstructed)
+				img.fill_rect(Rect2i(0, 8, 2, 5), mid)
+				img.fill_rect(Rect2i(14, 8, 2, 5), mid)
+				img.fill_rect(Rect2i(0, 11, 2, 2), tip)
+				img.fill_rect(Rect2i(14, 11, 2, 2), tip)
+				# Gentle organic strand grooves (subtle & slightly asymmetric) + warm curved highlight halo
+				var groove := _strand_groove(mid, tip)
+				for gx in [4, 7, 11]:
+					for gy in range(3, 6):
+						if img.get_pixel(gx, gy).a >= 0.5:
+							img.set_pixel(gx, gy, groove)
+				for hx in [2, 3, 5, 6, 8, 9, 10, 12, 13]:
+					img.set_pixel(hx, 2, hi)
+				for hx2 in [5, 6, 8, 9]:
+					img.set_pixel(hx2, 3, hi)
+				return
 			1:
 				img.fill_rect(Rect2i(0, 0, 16, 8), mid)
 				img.fill_rect(Rect2i(3, 2, 10, 1), hi)
@@ -473,6 +523,7 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 				img.fill_rect(Rect2i(13, 7, 3, 9), mid)
 				img.fill_rect(Rect2i(0, 12, 3, 4), tip)
 				img.fill_rect(Rect2i(13, 12, 3, 4), tip)
+		_paint_strand_detail(img, Rect2i(0, 0, 16, 16), mid, tip, hi, [3, 7, 12], 2, 1)
 		return
 	if part == "侧发":
 		var rows := hair_rows_side(style)
@@ -483,13 +534,14 @@ static func hair_area(img: Image, part: String, style: int, tint: Color, legacy:
 		if rows > 16:
 			img.fill_rect(Rect2i(16, 16, 14, rows - 16), tip)
 			img.fill_rect(Rect2i(16, 16, 14, mini(3, rows - 16)), mid)
+		_paint_strand_detail(img, Rect2i(16, 0, 14, rows), mid, tip, hi, [3, 7, 11], 2, 3)
 		return
 	if part == "后发":
 		var rows := hair_rows_rear(style)
 		img.fill_rect(Rect2i(32, 0, 16, rows), tip)
-		if style != 0:
-			img.fill_rect(Rect2i(32, 0, 16, mini(13, rows)), mid)
-			img.fill_rect(Rect2i(32, 2, 16, 2), hi)
+		img.fill_rect(Rect2i(32, 0, 16, mini(12 if style == 0 else 13, rows)), mid)
+		img.fill_rect(Rect2i(32, 2, 16, 2), hi)
+		_paint_strand_detail(img, Rect2i(32, 0, 16, rows), mid, tip, hi, [3, 6, 9, 12], 2, 4 if style == 0 else 3)
 
 
 static func _shade_color(c: Color, s: int) -> Color:
@@ -502,28 +554,94 @@ static func _shade_color(c: Color, s: int) -> Color:
 	return c
 
 
-static func _fill_part(img: Image, layer: String, part: String, hex: String, linear_fix: bool = false) -> void:
+static func _fill_part(img: Image, layer: String, part: String, hex: String, _linear_fix: bool = false) -> void:
 	var base := Color(hex)
 	for s in 6:
 		var r := rect(layer, part, s)
 		var c := _shade_color(base, s)
-		img.fill_rect(r, c.linear_to_srgb() if linear_fix else c)
+		img.fill_rect(r, Atlas.sanitize_non_black(c))
 
 
 static func _paint_top_style(img: Image, style: int, regions: Dictionary) -> void:
 	match style:
 		0:
-			for part: String in regions:
-				for s in 6:
-					var r := rect("top", part, s)
-					if part == "衣身":
-						sample(img, r, "torso_base", s)
-						sample(img, r, "torso_outer", s)
-					else:
-						var clip := Rect2i()
-						if s < 4:
-							clip = Rect2i(0, 2 if part.ends_with("口") else 0, 4, 2)
-						sample(img, r, "arm_r_outer" if part.begins_with("右") else "arm_l_outer", s, clip)
+			# Official Maimai outfit: clean warm khaki oversized open zip jacket + dark cocoa ribbed cuffs/lining + white off-shoulder crop top (crimson straps, choker, green clover pin, subtle midriff peek)
+			var khaki := Color("c69f73")
+			var khaki_hi := Color("d6b288")
+			var khaki_sh := Color("a57e56")
+			var cocoa := Color("5a3b2c")
+			var cocoa_dk := Color("462d22")
+			var zip_c := Color("ebd9bf")
+			var white := Color("faf8f4")
+			var white_sh := Color("e4e0ea")
+			var strap_r := Color("b43433")
+			var clover_g := Color("59c747")
+			var skin_c := Color("ffdbc0")
+			var skin_sh := Color("ebc0a2")
+			var gold_c := Color("e6b850")
+			for p: String in regions:
+				_fill_part(img, "top", p, "c69f73")
+			if regions.has("领饰"):
+				_fill_part(img, "top", "领饰", "b89066")
+				var cr_f := rect("top", "领饰", 0)
+				img.fill_rect(Rect2i(cr_f.position.x, cr_f.end.y - 1, cr_f.size.x, 1), cocoa)
+			# Back & side jacket soft vertical drape folds + dark cocoa inner hem trim
+			for s in [1, 2, 3]:
+				var tr := rect("top", "衣身", s)
+				var base_k := khaki if s == 1 else khaki_sh
+				img.fill_rect(tr, base_k)
+				img.fill_rect(Rect2i(tr.position.x, tr.position.y, tr.size.x, 2), khaki_hi if s == 1 else khaki)
+				img.fill_rect(Rect2i(tr.position.x, tr.position.y + 2, tr.size.x, 1), khaki_sh)
+				for fx in range(2, tr.size.x - 1, 3):
+					img.fill_rect(Rect2i(tr.position.x + fx, tr.position.y + 3, 1, tr.size.y - 4), khaki_sh if s == 1 else cocoa)
+				img.fill_rect(Rect2i(tr.position.x, tr.end.y - 1, tr.size.x, 1), cocoa)
+			# Front (12x10): open khaki lapels + zipper trim + white off-shoulder crop top + red straps + clover + midriff peek
+			var tf := rect("top", "衣身", 0)
+			var x0 := tf.position.x
+			var y0 := tf.position.y
+			img.fill_rect(tf, khaki)
+			# Open jacket outer lapels (left x=0..1, right x=10..11) + zipper/lining edge (x=2, x=9)
+			img.fill_rect(Rect2i(x0, y0, 2, 10), khaki_hi)
+			img.fill_rect(Rect2i(x0 + 10, y0, 2, 10), khaki_hi)
+			img.fill_rect(Rect2i(x0, y0 + 8, 2, 2), khaki_sh)
+			img.fill_rect(Rect2i(x0 + 10, y0 + 8, 2, 2), khaki_sh)
+			img.fill_rect(Rect2i(x0 + 2, y0, 1, 10), cocoa)
+			img.fill_rect(Rect2i(x0 + 9, y0, 1, 10), cocoa)
+			for zy in range(1, 9, 2):
+				img.set_pixel(x0 + 2, y0 + zy, zip_c)
+				img.set_pixel(x0 + 9, y0 + zy, zip_c)
+			# Neckline / collarbone skin + dark choker with gold charm + crimson straps (y=0)
+			img.fill_rect(Rect2i(x0 + 3, y0, 6, 1), skin_c)
+			img.set_pixel(x0 + 3, y0, strap_r)
+			img.set_pixel(x0 + 8, y0, strap_r)
+			img.set_pixel(x0 + 5, y0, cocoa_dk)
+			img.set_pixel(x0 + 6, y0, gold_c)
+			# White off-shoulder crop top (y=1..5) + red shoulder strap tie + bright green clover pin on left chest
+			img.fill_rect(Rect2i(x0 + 3, y0 + 1, 6, 4), white)
+			img.fill_rect(Rect2i(x0 + 3, y0 + 5, 6, 1), white_sh)
+			img.set_pixel(x0 + 3, y0 + 1, strap_r)
+			img.set_pixel(x0 + 7, y0 + 1, clover_g)
+			img.set_pixel(x0 + 8, y0 + 1, clover_g)
+			img.set_pixel(x0 + 8, y0 + 2, clover_g)
+			# Subtle midriff waist peek (y=6..8) above burgundy pleated skirt
+			img.fill_rect(Rect2i(x0 + 3, y0 + 6, 6, 2), skin_c)
+			img.fill_rect(Rect2i(x0 + 3, y0 + 8, 6, 2), skin_sh)
+			# Sleeves: clean smooth warm khaki upper sleeves + thick dark cocoa ribbed folded cuffs!
+			for p: String in ["右袖", "左袖"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "c8a276")
+					for s in 4:
+						var sr_u := rect("top", p, s)
+						img.fill_rect(Rect2i(sr_u.position.x, sr_u.end.y - 1, sr_u.size.x, 1), khaki_sh)
+			for p: String in ["右袖口", "左袖口"]:
+				if regions.has(p):
+					_fill_part(img, "top", p, "be976c")
+					for s in 4:
+						var sr_c := rect("top", p, s)
+						img.fill_rect(Rect2i(sr_c.position.x, sr_c.end.y - 1, sr_c.size.x, 1), cocoa)
+						for rx in range(0, sr_c.size.x, 2):
+							img.set_pixel(sr_c.position.x + rx, sr_c.end.y - 1, cocoa_dk)
+					img.fill_rect(rect("top", p, 5), cocoa_dk)
 		1:
 			_fill_part(img, "top", "衣身", "457f75")
 			for p: String in ["右袖", "左袖"]:
@@ -687,8 +805,28 @@ static func _paint_top_style(img: Image, style: int, regions: Dictionary) -> voi
 static func _paint_bottom_style(img: Image, style: int, regions: Dictionary) -> void:
 	match style:
 		0:
-			for s in 6:
-				sample(img, rect("bottom", "下摆", s), "skirt_panel", s)
+			# Official Maimai deep wine-burgundy tartan plaid pleated mini skirt!
+			_fill_part(img, "bottom", "下摆", "7c2a30")
+			var wine_dk := Color("591c22")
+			var plaid_l := Color("b0655e")
+			var plaid_m := Color("944848")
+			for s in 4:
+				var br := rect("bottom", "下摆", s)
+				# Dark wine waistband
+				img.fill_rect(Rect2i(br.position.x, br.position.y, br.size.x, 1), wine_dk)
+				# Subtle tartan horizontal cross-stripe
+				if br.size.y >= 4:
+					img.fill_rect(Rect2i(br.position.x, br.position.y + 3, br.size.x, 1), plaid_m)
+				# Vertical pleat shadows & crisp rose-tan plaid lines
+				for px in range(br.size.x):
+					if px % 3 == 0:
+						for py in range(1, br.size.y):
+							img.set_pixel(br.position.x + px, br.position.y + py, wine_dk)
+					elif px % 3 == 2:
+						for py in range(1, br.size.y):
+							img.set_pixel(br.position.x + px, br.position.y + py, plaid_l if py == 3 else plaid_m)
+				# Clean dark wine pleated hem shadow
+				img.fill_rect(Rect2i(br.position.x, br.end.y - 1, br.size.x, 1), wine_dk)
 		1:
 			for p: String in regions:
 				_fill_part(img, "bottom", p, "5c6c86")
@@ -765,9 +903,32 @@ static func _paint_bottom_style(img: Image, style: int, regions: Dictionary) -> 
 static func _paint_shoes_style(img: Image, style: int, regions: Dictionary) -> void:
 	match style:
 		0:
-			for part: String in regions:
-				for s in 6:
-					sample(img, rect("shoes", part, s), "leg_r_base" if part.begins_with("右") else "leg_l_base", s)
+			# Official Maimai slouchy warm-white ribbed socks + caramel-brown lace-up lug-sole combat boots!
+			var boot_c := Color("915228")
+			var boot_hi := Color("ac6a39")
+			var sole_c := Color("3b2926")
+			var sock_c := Color("f6f4ef")
+			var sock_rib := Color("dad6e2")
+			for p: String in ["右鞋", "左鞋"]:
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "915228")
+					for s in 4:
+						var sr := rect("shoes", p, s)
+						img.fill_rect(Rect2i(sr.position.x, sr.end.y - 1, sr.size.x, 1), sole_c)
+						if s == 0 and sr.size.x >= 3 and sr.size.y >= 3:
+							img.set_pixel(sr.position.x + 1, sr.position.y, sole_c)
+							img.set_pixel(sr.position.x + 1, sr.position.y + 1, boot_hi)
+							img.set_pixel(sr.position.x + 1, sr.position.y + 2, sole_c)
+						else:
+							img.fill_rect(Rect2i(sr.position.x, sr.position.y, sr.size.x, 1), boot_c.darkened(0.08))
+					img.fill_rect(rect("shoes", p, 5), sole_c)
+			for p: String in ["右袜", "左袜"]:
+				if regions.has(p):
+					_fill_part(img, "shoes", p, "f6f4ef")
+					for s in 4:
+						var kr := rect("shoes", p, s)
+						for ky in range(0, kr.size.y, 2):
+							img.fill_rect(Rect2i(kr.position.x, kr.position.y + ky, kr.size.x, 1), sock_rib if ky > 0 else sock_c)
 		1:
 			for p: String in ["右鞋", "左鞋"]:
 				_fill_part(img, "shoes", p, "f8f6f0")

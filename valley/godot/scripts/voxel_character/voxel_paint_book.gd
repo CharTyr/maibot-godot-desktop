@@ -606,7 +606,10 @@ func from_voxel_dict(d: Dictionary) -> bool:
 		tone = Atlas.sanitize_non_black(Color(t_hex))
 	else:
 		tone = Color(P.TONES[0])
-	var d_hex := String(d.get("dye", P.DYES[0])).strip_edges().trim_prefix("#")
+	var d_hex := String(d.get("dye", P.DYES[0])).strip_edges().trim_prefix("#").to_lower()
+	# Migrate old double-sRGB washed-out default apricot hex to true sRGB #F9A263
+	if d_hex == "fcd1a7":
+		d_hex = P.DYES[0]
 	if d_hex.length() == 6 and d_hex.is_valid_hex_number(false):
 		dye = Atlas.sanitize_non_black(Color(d_hex))
 	else:

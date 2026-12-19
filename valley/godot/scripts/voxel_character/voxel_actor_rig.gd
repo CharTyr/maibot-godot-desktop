@@ -28,6 +28,7 @@ var expression := 2
 var closed := false
 var blink_clock := 0.0
 var editing_face := false
+var painting_mode := false
 var solid := ShaderMaterial.new()
 var solid_occ: ShaderMaterial = null
 var surfaces: Array = []
@@ -181,8 +182,9 @@ func refresh(key := "") -> void:
 		clothes[layer] = []
 		if layer == "hat":
 			var beret: bool = int(book.settings.get("hat", 0)) == 1
-			(joints["hat"] as Node3D).position = Vector3(0.20, 0.10, 0.0) * U if beret else Vector3.ZERO
-			(joints["hat"] as Node3D).rotation_degrees = Vector3(0.0, 0.0, -5.0) if beret else Vector3.ZERO
+			# Seat beret snugly on back-top crown pushed slightly back-right so front view shows a cute crescent over fluffy hair!
+			(joints["hat"] as Node3D).position = Vector3(0.18, -0.45, -0.42) * U if beret else Vector3.ZERO
+			(joints["hat"] as Node3D).rotation_degrees = Vector3(-11.0, 0.0, -8.5) if beret else Vector3.ZERO
 		for item: Array in Wardrobe.pieces(layer, int(book.settings.get(layer, 0)), metrics):
 			var m := Patch.new(layer)
 			m.box(Vector3.ZERO, item[2], String(item[1]))
@@ -191,9 +193,9 @@ func refresh(key := "") -> void:
 			if item.size() > 4:
 				obj.rotation_degrees = item[4]
 			(clothes[layer] as Array).append(obj)
-	if key in ["", "hair"] or key in P.HAIR_SLOTS:
+	if key in ["", "hair", "hat"] or key in P.HAIR_SLOTS:
 		for part: String in curtains:
-			if key in ["", "hair"] or key == P.hair_slot(part):
+			if key in ["", "hair"] or key == P.hair_slot(part) or (key == "hat" and part == "头顶"):
 				build_hair(part)
 	if key in ["", "hair", "locks"]:
 		_clear_children(locks_rig)
@@ -440,6 +442,48 @@ func get_hand_local_pos(side_sign: int) -> Vector3:
 	return xf.origin
 
 
+func get_hand_grip_transform(side_sign: int) -> Transform3D:
+	## Exact 3D palm-grip Transform3D in VoxelActorRig's parent (ValleyResidentActor) space.
+	## - origin sits snugly inside the lower-front voxel fist (including voxel_rig position, yaw & y_comp scale)
+	## - basis is shear-free orthonormal forearm rotation (+X character left, -Y toward fingertips, +Z palm-forward/up)
+	var key := "左手" if side_sign >= 0 else "右手"
+	var hand_n := joints.get(key) as Node3D
+	if hand_n == null or not is_instance_valid(hand_n):
+		var fb_pos := transform * Vector3(float(side_sign) * 0.48, float(metrics.get("leg_h", 3.2)) * U + 0.35, 0.22)
+		return Transform3D(Basis(Vector3.UP, rotation.y), fb_pos)
+	var lh: float = float(metrics.get("lower_arm_h", 2.24))
+	# Forearm spans x in [-0.975, +0.975]U, y in [-lh, 0]U, z in [-0.975, +0.975]U.
+	# Center grip at y = -lh * 0.84, z = +0.58U so a 2V (=1U) tool shaft nests right inside the voxel fist!
+	var xf := Transform3D(Basis.IDENTITY, Vector3(0.0, -lh * 0.84, 0.58) * U)
+	var cur: Node3D = hand_n
+	while cur != null and cur != self:
+		xf = cur.transform * xf
+		cur = cur.get_parent() as Node3D
+	var pos_parent: Vector3 = transform * xf.origin
+	var rot_parent: Basis = (Basis(Vector3.UP, rotation.y) * xf.basis).orthonormalized()
+	return Transform3D(rot_parent, pos_parent)
+
+
+func get_night_ambient_floor() -> Color:
+	return _night_ambient_floor
+
+
+func is_pixel_perfect_enabled() -> bool:
+	return _pixel_perfect_enabled
+
+
+func get_swim_waterline_uv() -> float:
+	return _swim_waterline_uv
+
+
+func get_swim_waterline_world_y() -> float:
+	return _swim_waterline_world_y
+
+
+func get_swim_submerge_mix() -> float:
+	return _swim_submerge_mix
+
+
 func hair_box(parent: Node3D, title: String, sz: Vector3, clip: Rect2i, pos: Vector3, rot := Vector3.ZERO, track := "") -> MeshInstance3D:
 	var mesh := Patch.new("hair")
 	mesh.box(Vector3.ZERO, sz, "发束" if parent == locks_rig else String(parent.name), Color.WHITE, clip)
@@ -457,22 +501,36 @@ func hair_box(parent: Node3D, title: String, sz: Vector3, clip: Rect2i, pos: Vec
 
 func clover(parent: Node3D, part: String) -> void:
 	if part == "前发":
-		# Pixel-perfect 1:1 texel-aligned front bangs (3+3+4+3+3 = 16px, soft M-stepped fringe without tilt artifacts)
-		var cuts: Array[int] = [0, 3, 6, 10, 13, 16]
-		var bang_ws: Array[float] = [1.5, 1.5, 2.0, 1.5, 1.5]
-		var bang_xs: Array[float] = [-3.25, -1.75, 0.0, 1.75, 3.25]
-		var bang_hs: Array[float] = [3.75, 3.25, 3.75, 3.25, 3.75]
-		for i: int in range(5):
-			hair_box(parent, "Bang_%d" % i, Vector3(bang_ws[i], bang_hs[i], 1.0), Rect2i(cuts[i], 0, cuts[i + 1] - cuts[i], 7), Vector3(bang_xs[i], 8.0 - bang_hs[i] * 0.5, 4.15), Vector3.ZERO)
+		# Smooth curved 1:1-mapped plush brow fringe (exact 4.0-voxel = 8-texel height so alpha wisps stay crisp & organic, zero M-spike!)
+		hair_box(parent, "BangL", Vector3(2.6, 4.0, 0.96), Rect2i(0, 0, 5, 8), Vector3(-2.70, 6.00, 4.18), Vector3(-2.0, -7.0, 0.0))
+		hair_box(parent, "BangMid", Vector3(3.2, 4.0, 1.02), Rect2i(5, 0, 6, 8), Vector3(0.0, 6.00, 4.28), Vector3(-3.0, 0.0, 0.0))
+		hair_box(parent, "BangR", Vector3(2.6, 4.0, 0.96), Rect2i(11, 0, 5, 8), Vector3(2.70, 6.00, 4.18), Vector3(-2.0, 7.0, 0.0))
+		for sx: float in [-1.0, 1.0]:
+			var tag: String = "R" if sx < 0.0 else "L"
+			hair_box(parent, "CloverCheek_%s" % tag, Vector3(1.25, 4.8, 0.98), Rect2i(0 if sx < 0.0 else 14, 7, 2, 9), Vector3(sx * 3.78, 3.55, 4.05), Vector3(2.0, sx * 12.0, sx * 4.0), "front_side")
 	elif part == "侧发":
-		# Fluffy bob side hair silhouette with stepped cheek-tuck volume (no flat rectangular wall)
+		# Fluffy flared bob sides + tucked cheek curls + continuous ear-to-back bridge (zero side notch!)
 		for side_s: float in [-1.0, 1.0]:
 			var tag: String = "R" if side_s < 0.0 else "L"
-			hair_box(parent, "SideLock_%s" % tag, Vector3(1.5, 6.25, 2.5), Rect2i(26, 0, 4, 12), Vector3(side_s * 4.45, 3.75, 1.75), Vector3(0.0, 0.0, side_s * -6.0))
-			hair_box(parent, "CheekCurl_%s" % tag, Vector3(1.4, 2.5, 1.5), Rect2i(26, 12, 4, 4), Vector3(side_s * 4.25, 1.15, 2.75), Vector3(0.0, 0.0, side_s * 12.0))
+			hair_box(parent, "SideUpper_%s" % tag, Vector3(1.55, 4.9, 4.3), Rect2i(21, 0, 9, 10), Vector3(side_s * 4.45, 4.95, 0.10), Vector3(0.0, 0.0, side_s * -5.0))
+			hair_box(parent, "SideBobFlare_%s" % tag, Vector3(1.95, 3.0, 4.0), Rect2i(22, 8, 8, 8), Vector3(side_s * 4.85, 1.95, 0.05), Vector3(3.0, 0.0, side_s * -14.0))
+			hair_box(parent, "CheekCurl_%s" % tag, Vector3(1.45, 2.6, 1.7), Rect2i(26, 11, 4, 5), Vector3(side_s * 4.20, 1.25, 2.75), Vector3(0.0, 0.0, side_s * 12.0))
 	elif part == "后发":
-		var back_h := 7.0
-		hair_box(parent, "BackHairMain", Vector3(8.8, back_h, 1.5), Rect2i(32, 0, 16, 16), Vector3(0.0, 8.0 - back_h * 0.5, -4.25), Vector3(4.0, 0.0, 0.0))
+		# Sculpted multi-clump fluffy bob rear hair hugging the nape with flared W-hem (matches clover_back.png!)
+		_lock(parent, "OccipitalPillow", Vector3(8.3, 4.4, 2.15), Vector3(0.0, 5.55, -3.95), Vector3(6.0, 0.0, 0.0))
+		for sxc: float in [-1.0, 1.0]:
+			var stc: String = "R" if sxc < 0.0 else "L"
+			_lock(parent, "CornerBridge_%s" % stc, Vector3(2.20, 5.9, 2.6), Vector3(sxc * 3.85, 4.45, -3.25), Vector3(4.0, sxc * -22.0, 0.0))
+		var xs: Array[float] = [-2.95, -1.48, 0.0, 1.48, 2.95]
+		var zs: Array[float] = [-4.35, -4.72, -4.88, -4.72, -4.35]
+		var rzs: Array[float] = [8.0, 3.5, 0.0, -3.5, -8.0]
+		for i: int in range(5):
+			var ext := 0.75 if i == 2 else (0.35 if i in [0, 4] else 0.0)
+			_lock(parent, "CloverBobUp_%d" % i, Vector3(2.05, 4.65, 2.05), Vector3(xs[i], 4.25, zs[i]), Vector3(4.0, 0.0, rzs[i]))
+			_lock(parent, "CloverBobHem_%d" % i, Vector3(2.10, 3.25 + ext, 1.95), Vector3(xs[i] * 1.08, 1.35 - ext * 0.35, zs[i] - 0.12), Vector3(8.0, 0.0, rzs[i] * 1.5))
+		for sxf: float in [-1.0, 1.0]:
+			var stf: String = "R" if sxf < 0.0 else "L"
+			_lock(parent, "CloverBobWing_%s" % stf, Vector3(1.85, 2.95, 1.95), Vector3(sxf * 4.55, 1.65, -3.10), Vector3(6.0, sxf * -18.0, sxf * -18.0))
 
 
 func _lock(parent: Node3D, title: String, sz: Vector3, pos: Vector3, rot := Vector3.ZERO, track := "") -> void:
@@ -489,7 +547,7 @@ func _lock(parent: Node3D, title: String, sz: Vector3, pos: Vector3, rot := Vect
 		x = pos.z
 	var end_pt := Vector2i(16, 16)
 	if parent.name == "前发":
-		end_pt = Vector2i(16, 7 if int(book.settings["bangs"]) == 0 else 16)
+		end_pt = Vector2i(16, 16)
 	elif parent.name == "侧发":
 		end_pt = Vector2i(14, P.hair_rows_side(int(book.settings["sides"])))
 	elif parent.name == "后发":
@@ -509,10 +567,10 @@ func _build_bangs(parent: Node3D, style: int) -> void:
 				_lock(parent, "HimeCorner_%s" % t, Vector3(1.55, 3.65, 0.96), Vector3(sx * 3.45, 6.08, 4.16), Vector3(-4.0, sx * 10.0, 0.0))
 				_lock(parent, "HimeCheek_%s" % t, Vector3(1.42, 5.65, 1.05), Vector3(sx * 3.72, 3.15, 4.12), Vector3(2.0, sx * 14.0, sx * 5.5), "front_side")
 		2:
-			var hs: Array[float] = [3.45, 2.95, 3.50, 2.95, 3.45]
+			var hs: Array[float] = [3.55, 3.35, 3.45, 3.20, 3.55]
 			for i in 5:
 				var bx := (-2.0 + float(i)) * 1.45
-				_lock(parent, "Choppy_%d" % i, Vector3(1.38, hs[i], 0.90), Vector3(bx, 7.85 - hs[i] * 0.5, 4.20), Vector3(-5.0, 0.0, (float(i) - 2.0) * -3.0))
+				_lock(parent, "Choppy_%d" % i, Vector3(1.42, hs[i], 0.90), Vector3(bx, 7.85 - hs[i] * 0.5, 4.20), Vector3(-4.0, 0.0, (float(i) - 2.0) * -2.0))
 			for sx: float in [-1.0, 1.0]:
 				_lock(parent, "ChoppySide_%s" % ("R" if sx < 0.0 else "L"), Vector3(1.12, 3.75, 0.88), Vector3(sx * 3.75, 4.75, 4.10), Vector3(-2.0, sx * 12.0, sx * 4.0))
 		3:
@@ -547,9 +605,9 @@ func _build_bangs(parent: Node3D, style: int) -> void:
 				_lock(parent, "HugCheekTip_%s" % t, Vector3(1.22, 2.65, 0.98), Vector3(sx * 3.54, 1.55, 4.10), Vector3(4.0, sx * 18.0, sx * 12.0), "front_side")
 		8:
 			var xs8: Array[float] = [-2.75, -1.35, 0.0, 1.35, 2.75]
-			var hs8: Array[float] = [3.65, 3.15, 3.78, 3.15, 3.65]
+			var hs8: Array[float] = [3.65, 3.50, 3.68, 3.42, 3.65]
 			for i in 5:
-				_lock(parent, "StarBang_%d" % i, Vector3(1.50, hs8[i], 0.96), Vector3(xs8[i], 7.88 - hs8[i] * 0.5, 4.24), Vector3(-6.0, 0.0, (float(i) - 2.0) * -3.5))
+				_lock(parent, "StarBang_%d" % i, Vector3(1.52, hs8[i], 0.96), Vector3(xs8[i], 7.88 - hs8[i] * 0.5, 4.24), Vector3(-4.5, 0.0, (float(i) - 2.0) * -2.5))
 			for sx: float in [-1.0, 1.0]:
 				var t: String = "R" if sx < 0.0 else "L"
 				_lock(parent, "StarCheekIn_%s" % t, Vector3(1.28, 5.25, 0.98), Vector3(sx * 3.64, 3.40, 4.14), Vector3(2.0, sx * 16.0, sx * 8.5), "front_side")
@@ -591,126 +649,126 @@ func _build_sides(parent: Node3D, style: int) -> void:
 		var t: String = "R" if sx < 0.0 else "L"
 		match style:
 			1:
-				_lock(parent, "WaveSideA_%s" % t, Vector3(1.48, 5.40, 2.85), Vector3(sx * 0.12, -2.60, 0.22), Vector3(0.0, 0.0, sx * -4.5))
-				_lock(parent, "WaveSideB_%s" % t, Vector3(1.36, 3.55, 2.45), Vector3(sx * 0.32, -6.15, -0.15), Vector3(8.0, 0.0, sx * -10.0))
+				_lock(parent, "WaveSideA_%s" % t, Vector3(1.48, 5.40, 3.75), Vector3(sx * 0.12, -2.60, -0.25), Vector3(0.0, 0.0, sx * -4.5))
+				_lock(parent, "WaveSideB_%s" % t, Vector3(1.36, 3.55, 3.15), Vector3(sx * 0.32, -6.15, -0.55), Vector3(5.0, 0.0, sx * -10.0))
 			2:
-				_lock(parent, "JellyBowl_%s" % t, Vector3(1.55, 5.20, 3.85), Vector3(sx * 0.10, -2.50, -0.35), Vector3(0.0, 0.0, sx * 7.0))
+				_lock(parent, "JellyBowl_%s" % t, Vector3(1.55, 5.20, 4.35), Vector3(sx * 0.10, -2.50, -0.55), Vector3(0.0, 0.0, sx * 7.0))
 			3:
-				_lock(parent, "WolfUpper_%s" % t, Vector3(1.38, 3.15, 2.75), Vector3(sx * 0.32, -1.85, -0.85), Vector3(0.0, 0.0, sx * -14.0))
-				_lock(parent, "WolfMid_%s" % t, Vector3(1.32, 3.15, 2.55), Vector3(sx * 0.52, -4.45, -1.05), Vector3(4.0, 0.0, sx * -18.0))
+				_lock(parent, "WolfUpper_%s" % t, Vector3(1.38, 3.15, 3.55), Vector3(sx * 0.32, -1.85, -1.05), Vector3(0.0, 0.0, sx * -12.0))
+				_lock(parent, "WolfMid_%s" % t, Vector3(1.32, 3.15, 3.25), Vector3(sx * 0.52, -4.45, -1.25), Vector3(3.0, 0.0, sx * -16.0))
 			4:
-				_lock(parent, "SleekSide_%s" % t, Vector3(1.28, 5.40, 2.45), Vector3(0.0, -2.70, 0.25), Vector3(0.0, 0.0, sx * -3.0))
+				_lock(parent, "SleekSide_%s" % t, Vector3(1.28, 5.40, 3.45), Vector3(0.0, -2.70, -0.25), Vector3(0.0, 0.0, sx * -3.0))
 			5:
-				_lock(parent, "BobSideA_%s" % t, Vector3(1.45, 4.25, 3.15), Vector3(sx * 0.08, -2.10, 0.10), Vector3(0.0, 0.0, sx * -2.0))
-				_lock(parent, "BobSideB_%s" % t, Vector3(1.35, 2.65, 2.85), Vector3(sx * -0.12, -5.05, 0.45), Vector3(0.0, 0.0, sx * 15.0))
+				_lock(parent, "BobSideA_%s" % t, Vector3(1.45, 4.25, 3.95), Vector3(sx * 0.08, -2.10, -0.35), Vector3(0.0, 0.0, sx * -2.0))
+				_lock(parent, "BobSideB_%s" % t, Vector3(1.35, 2.65, 3.55), Vector3(sx * -0.12, -5.05, 0.05), Vector3(0.0, 0.0, sx * 15.0))
 			6:
-				_lock(parent, "LongSideBase_%s" % t, Vector3(1.38, 5.25, 2.55), Vector3(sx * 0.08, -2.55, -0.25), Vector3(2.0, 0.0, sx * -3.5))
-				_lock(parent, "LongChestLockA_%s" % t, Vector3(1.18, 4.45, 1.35), Vector3(sx * -0.08, -5.15, 1.25), Vector3(4.0, 0.0, sx * 5.5))
-				_lock(parent, "LongChestLockB_%s" % t, Vector3(1.02, 3.25, 1.15), Vector3(sx * -0.22, -8.25, 1.45), Vector3(6.0, 0.0, sx * 4.0))
+				_lock(parent, "LongSideBase_%s" % t, Vector3(1.38, 5.25, 3.55), Vector3(sx * 0.08, -2.55, -0.65), Vector3(2.0, 0.0, sx * -3.5))
+				_lock(parent, "LongChestLockA_%s" % t, Vector3(1.18, 4.45, 1.55), Vector3(sx * -0.08, -5.15, 1.10), Vector3(3.0, 0.0, sx * 5.5))
+				_lock(parent, "LongChestLockB_%s" % t, Vector3(1.02, 3.25, 1.35), Vector3(sx * -0.22, -8.25, 1.25), Vector3(4.0, 0.0, sx * 4.0))
 			7:
-				_lock(parent, "FluffySideA_%s" % t, Vector3(1.52, 4.45, 3.05), Vector3(sx * 0.18, -2.15, -0.20), Vector3(2.0, 0.0, sx * -6.5))
-				_lock(parent, "FluffySideB_%s" % t, Vector3(1.62, 4.15, 2.75), Vector3(sx * 0.58, -5.45, -0.65), Vector3(8.0, 0.0, sx * -14.0))
-				_lock(parent, "FluffySideC_%s" % t, Vector3(1.45, 3.25, 2.25), Vector3(sx * 0.95, -8.15, -0.95), Vector3(12.0, 0.0, sx * -18.0))
+				_lock(parent, "FluffySideA_%s" % t, Vector3(1.52, 4.45, 3.85), Vector3(sx * 0.18, -2.15, -0.55), Vector3(2.0, 0.0, sx * -6.5))
+				_lock(parent, "FluffySideB_%s" % t, Vector3(1.62, 4.15, 3.45), Vector3(sx * 0.58, -5.45, -0.85), Vector3(5.0, 0.0, sx * -14.0))
+				_lock(parent, "FluffySideC_%s" % t, Vector3(1.45, 3.25, 2.85), Vector3(sx * 0.95, -8.15, -1.05), Vector3(7.0, 0.0, sx * -18.0))
 			8:
-				_lock(parent, "StraightSideA_%s" % t, Vector3(1.32, 5.65, 2.75), Vector3(sx * 0.06, -2.75, 0.05), Vector3(0.0, 0.0, sx * -2.0))
-				_lock(parent, "StraightSideB_%s" % t, Vector3(1.22, 4.85, 2.25), Vector3(sx * 0.14, -7.35, 0.05), Vector3(2.0, 0.0, sx * -3.5))
+				_lock(parent, "StraightSideA_%s" % t, Vector3(1.32, 5.65, 3.65), Vector3(sx * 0.06, -2.75, -0.35), Vector3(0.0, 0.0, sx * -2.0))
+				_lock(parent, "StraightSideB_%s" % t, Vector3(1.22, 4.85, 3.05), Vector3(sx * 0.14, -7.35, -0.35), Vector3(2.0, 0.0, sx * -3.5))
 			9:
-				_lock(parent, "CrownBraid_%s" % t, Vector3(1.15, 1.25, 4.25), Vector3(sx * 0.28, -0.85, -0.65), Vector3(6.0, 0.0, 0.0))
-				_lock(parent, "OrchidSideA_%s" % t, Vector3(1.45, 4.85, 2.85), Vector3(sx * 0.12, -2.65, -0.15), Vector3(2.0, 0.0, sx * -4.5))
-				_lock(parent, "OrchidSideB_%s" % t, Vector3(1.42, 3.85, 2.45), Vector3(sx * 0.38, -6.25, -0.45), Vector3(8.0, 0.0, sx * -11.0))
+				_lock(parent, "CrownBraid_%s" % t, Vector3(1.15, 1.25, 4.45), Vector3(sx * 0.28, -0.85, -0.75), Vector3(4.0, 0.0, 0.0))
+				_lock(parent, "OrchidSideA_%s" % t, Vector3(1.45, 4.85, 3.75), Vector3(sx * 0.12, -2.65, -0.55), Vector3(2.0, 0.0, sx * -4.5))
+				_lock(parent, "OrchidSideB_%s" % t, Vector3(1.42, 3.85, 3.25), Vector3(sx * 0.38, -6.25, -0.75), Vector3(5.0, 0.0, sx * -11.0))
 
 
 func _build_rear(parent: Node3D, style: int) -> void:
-	_lock(parent, "OccipitalPillow", Vector3(8.25, 4.35, 2.10), Vector3(0.0, 5.55, -4.12), Vector3(10.0, 0.0, 0.0))
+	_lock(parent, "OccipitalPillow", Vector3(8.25, 4.35, 2.25), Vector3(0.0, 5.55, -3.95), Vector3(6.0, 0.0, 0.0))
 	for sxc: float in [-1.0, 1.0]:
 		var stc: String = "R" if sxc < 0.0 else "L"
-		_lock(parent, "CornerBridge_%s" % stc, Vector3(2.05, 5.95, 2.25), Vector3(sxc * 3.82, 4.45, -3.52), Vector3(7.0, sxc * -26.0, 0.0))
+		_lock(parent, "CornerBridge_%s" % stc, Vector3(2.15, 6.05, 2.65), Vector3(sxc * 3.82, 4.45, -3.28), Vector3(4.0, sxc * -24.0, 0.0))
 	match style:
 		1:
 			var xs: Array[float] = [-2.95, -1.48, 0.0, 1.48, 2.95]
-			var zs: Array[float] = [-4.62, -5.02, -5.18, -5.02, -4.62]
+			var zs: Array[float] = [-4.18, -4.52, -4.68, -4.52, -4.18]
 			var rzs: Array[float] = [7.0, 3.5, 0.0, -3.5, -7.0]
 			for i in 5:
 				var h_off := 0.45 if i == 2 else (0.20 if i in [1, 3] else 0.0)
-				_lock(parent, "WaveUpper_%d" % i, Vector3(2.02, 5.60, 1.88), Vector3(xs[i], 3.20, zs[i]), Vector3(11.0, 0.0, rzs[i]))
-				_lock(parent, "WaveMid_%d" % i, Vector3(2.08, 4.65, 1.78), Vector3(xs[i] * 1.08, -0.55, zs[i] - 0.62), Vector3(18.0, 0.0, rzs[i] * 1.25))
-				_lock(parent, "WaveTip_%d" % i, Vector3(1.72, 3.15 + h_off, 1.42), Vector3(xs[i] * 1.14, -3.45 - h_off * 0.4, zs[i] - 1.05), Vector3(10.0, 0.0, rzs[i] * 1.4))
+				_lock(parent, "WaveUpper_%d" % i, Vector3(2.02, 5.60, 2.15), Vector3(xs[i], 3.20, zs[i]), Vector3(4.5, 0.0, rzs[i]))
+				_lock(parent, "WaveMid_%d" % i, Vector3(2.08, 4.65, 2.15), Vector3(xs[i] * 1.08, -0.55, zs[i] - 0.24), Vector3(7.5, 0.0, rzs[i] * 1.25))
+				_lock(parent, "WaveTip_%d" % i, Vector3(1.72, 3.15 + h_off, 1.85), Vector3(xs[i] * 1.14, -3.45 - h_off * 0.4, zs[i] - 0.42), Vector3(4.5, 0.0, rzs[i] * 1.4))
 		2:
 			var xs2: Array[float] = [-2.80, -1.40, 0.0, 1.40, 2.80]
-			var zs2: Array[float] = [-4.68, -5.08, -5.22, -5.08, -4.68]
+			var zs2: Array[float] = [-4.35, -4.70, -4.85, -4.70, -4.35]
 			var rzs2: Array[float] = [5.5, 2.8, 0.0, -2.8, -5.5]
 			for i in 5:
-				_lock(parent, "JellyTop_%d" % i, Vector3(1.92, 4.75, 1.92), Vector3(xs2[i], 4.35, zs2[i]), Vector3(-7.0, 0.0, rzs2[i]))
+				_lock(parent, "JellyTop_%d" % i, Vector3(1.92, 4.75, 2.10), Vector3(xs2[i], 4.35, zs2[i]), Vector3(-4.0, 0.0, rzs2[i]))
 			for sxj: float in [-1.0, 1.0]:
 				var stj: String = "R" if sxj < 0.0 else "L"
-				_lock(parent, "JellyTail_%s" % stj, Vector3(1.75, 7.40, 1.55), Vector3(sxj * 2.45, -0.25, -4.38), Vector3(7.0, 0.0, sxj * -4.5))
-				_lock(parent, "JellyInnerTail_%s" % stj, Vector3(1.75, 7.80, 1.55), Vector3(sxj * 0.88, -0.45, -4.75), Vector3(7.0, 0.0, sxj * -1.8))
+				_lock(parent, "JellyTail_%s" % stj, Vector3(1.75, 7.40, 1.95), Vector3(sxj * 2.45, -0.25, -3.78), Vector3(3.0, 0.0, sxj * -4.5))
+				_lock(parent, "JellyInnerTail_%s" % stj, Vector3(1.75, 7.80, 1.95), Vector3(sxj * 0.88, -0.45, -4.08), Vector3(3.0, 0.0, sxj * -1.8))
 		3:
 			var xs3: Array[float] = [-2.75, -0.95, 0.95, 2.75]
-			var zs3: Array[float] = [-4.88, -5.22, -5.22, -4.88]
+			var zs3: Array[float] = [-4.45, -4.78, -4.78, -4.45]
 			var rzs3: Array[float] = [11.0, 4.0, -4.0, -11.0]
 			for i in 4:
-				_lock(parent, "WolfFlare_%d" % i, Vector3(1.95, 3.55, 1.80), Vector3(xs3[i], 3.05, zs3[i]), Vector3(24.0, 0.0, rzs3[i]))
-				_lock(parent, "WolfMullet_%d" % i, Vector3(1.65, 4.15, 1.58), Vector3(xs3[i] * 0.96, 0.25, zs3[i] + 0.10), Vector3(14.0, 0.0, rzs3[i] * 0.75))
+				_lock(parent, "WolfFlare_%d" % i, Vector3(1.95, 3.55, 2.05), Vector3(xs3[i], 3.05, zs3[i]), Vector3(11.0, 0.0, rzs3[i]))
+				_lock(parent, "WolfMullet_%d" % i, Vector3(1.65, 4.15, 1.90), Vector3(xs3[i] * 0.96, 0.25, zs3[i] + 0.18), Vector3(6.0, 0.0, rzs3[i] * 0.75))
 		4:
 			var xs4: Array[float] = [-2.58, -0.92, 0.92, 2.58]
-			var zs4: Array[float] = [-4.55, -4.92, -4.92, -4.55]
+			var zs4: Array[float] = [-4.32, -4.65, -4.65, -4.32]
 			var rzs4: Array[float] = [5.0, 2.0, -2.0, -5.0]
 			for i in 4:
-				_lock(parent, "SleekPrism_%d" % i, Vector3(1.98, 5.35, 1.78), Vector3(xs4[i], 3.95, zs4[i]), Vector3(7.0, 0.0, rzs4[i]))
+				_lock(parent, "SleekPrism_%d" % i, Vector3(1.98, 5.35, 1.95), Vector3(xs4[i], 3.95, zs4[i]), Vector3(4.0, 0.0, rzs4[i]))
 		5:
 			var xs5: Array[float] = [-2.85, -1.42, 0.0, 1.42, 2.85]
-			var zs5: Array[float] = [-4.68, -5.12, -5.26, -5.12, -4.68]
+			var zs5: Array[float] = [-4.38, -4.78, -4.92, -4.78, -4.38]
 			for i in 5:
-				_lock(parent, "BobUpper_%d" % i, Vector3(1.96, 4.55, 1.92), Vector3(xs5[i], 4.25, zs5[i]), Vector3(-4.0, 0.0, (2.0 - float(i)) * 2.2))
-				_lock(parent, "BobCurl_%d" % i, Vector3(1.88, 2.85, 1.78), Vector3(xs5[i] * 0.96, 1.15, zs5[i] + 0.38), Vector3(-18.0, 0.0, (2.0 - float(i)) * 2.8))
+				_lock(parent, "BobUpper_%d" % i, Vector3(1.96, 4.55, 2.10), Vector3(xs5[i], 4.25, zs5[i]), Vector3(-3.0, 0.0, (2.0 - float(i)) * 2.2))
+				_lock(parent, "BobCurl_%d" % i, Vector3(1.88, 2.85, 1.95), Vector3(xs5[i] * 0.96, 1.15, zs5[i] + 0.42), Vector3(-14.0, 0.0, (2.0 - float(i)) * 2.8))
 		6:
 			var xs6: Array[float] = [-2.90, -1.45, 0.0, 1.45, 2.90]
-			var zs6: Array[float] = [-4.58, -4.95, -5.10, -4.95, -4.58]
+			var zs6: Array[float] = [-4.05, -4.38, -4.52, -4.38, -4.05]
 			var rzs6: Array[float] = [4.5, 2.0, 0.0, -2.0, -4.5]
 			for i in 5:
 				var extra := 0.85 if i == 2 else (0.45 if i in [1, 3] else 0.0)
-				_lock(parent, "StraightUp_%d" % i, Vector3(1.98, 6.25, 1.75), Vector3(xs6[i], 3.10, zs6[i]), Vector3(8.5, 0.0, rzs6[i]))
-				_lock(parent, "StraightDn_%d" % i, Vector3(1.88, 5.55 + extra, 1.52), Vector3(xs6[i] * 1.04, -1.85 - extra * 0.42, zs6[i] - 0.58), Vector3(6.5, 0.0, rzs6[i] * 1.1))
+				_lock(parent, "StraightUp_%d" % i, Vector3(1.98, 6.25, 2.15), Vector3(xs6[i], 3.10, zs6[i]), Vector3(3.0, 0.0, rzs6[i]))
+				_lock(parent, "StraightDn_%d" % i, Vector3(1.88, 5.55 + extra, 2.05), Vector3(xs6[i] * 1.04, -1.85 - extra * 0.42, zs6[i] - 0.16), Vector3(2.5, 0.0, rzs6[i] * 1.1))
 		7:
 			var xs7: Array[float] = [-3.25, -1.65, 0.0, 1.65, 3.25]
-			var zs7: Array[float] = [-4.65, -5.12, -5.32, -5.12, -4.65]
+			var zs7: Array[float] = [-4.12, -4.52, -4.68, -4.52, -4.12]
 			var rzs7: Array[float] = [11.0, 5.5, 0.0, -5.5, -11.0]
 			for i in 5:
-				_lock(parent, "StarWaveA_%d" % i, Vector3(2.15, 5.50, 1.95), Vector3(xs7[i], 3.25, zs7[i]), Vector3(12.0, 0.0, rzs7[i]))
-				_lock(parent, "StarWaveB_%d" % i, Vector3(2.28, 5.10, 1.88), Vector3(xs7[i] * 1.22, -0.85, zs7[i] - 0.75), Vector3(19.0, 0.0, rzs7[i] * 1.5))
-				_lock(parent, "StarWaveC_%d" % i, Vector3(1.98, 4.05, 1.58), Vector3(xs7[i] * 1.38, -4.25, zs7[i] - 1.28), Vector3(12.0, 0.0, rzs7[i] * 1.8))
+				_lock(parent, "StarWaveA_%d" % i, Vector3(2.15, 5.50, 2.25), Vector3(xs7[i], 3.25, zs7[i]), Vector3(4.5, 0.0, rzs7[i]))
+				_lock(parent, "StarWaveB_%d" % i, Vector3(2.28, 5.10, 2.25), Vector3(xs7[i] * 1.22, -0.85, zs7[i] - 0.28), Vector3(7.5, 0.0, rzs7[i] * 1.5))
+				_lock(parent, "StarWaveC_%d" % i, Vector3(1.98, 4.05, 2.00), Vector3(xs7[i] * 1.38, -4.25, zs7[i] - 0.48), Vector3(5.0, 0.0, rzs7[i] * 1.8))
 			for sx: float in [-1.0, 1.0]:
 				var t: String = "R" if sx < 0.0 else "L"
-				_lock(parent, "StarBillow_%s" % t, Vector3(2.05, 5.45, 1.75), Vector3(sx * 4.85, -0.55, -4.35), Vector3(16.0, sx * -18.0, sx * -22.0))
-				_lock(parent, "StarBillowTip_%s" % t, Vector3(1.75, 3.85, 1.45), Vector3(sx * 5.75, -3.85, -4.65), Vector3(10.0, sx * -22.0, sx * -28.0))
+				_lock(parent, "StarBillow_%s" % t, Vector3(2.05, 5.45, 2.05), Vector3(sx * 4.85, -0.55, -3.75), Vector3(7.0, sx * -18.0, sx * -22.0))
+				_lock(parent, "StarBillowTip_%s" % t, Vector3(1.75, 3.85, 1.80), Vector3(sx * 5.75, -3.85, -3.95), Vector3(4.5, sx * -22.0, sx * -28.0))
 		8:
 			var xs8: Array[float] = [-3.05, -1.52, 0.0, 1.52, 3.05]
-			var zs8: Array[float] = [-4.65, -5.08, -5.25, -5.08, -4.65]
+			var zs8: Array[float] = [-4.12, -4.48, -4.64, -4.48, -4.12]
 			var rzs8: Array[float] = [8.5, 4.2, 0.0, -4.2, -8.5]
 			for i in 5:
 				var tip_ext := 1.05 if i == 2 else (0.55 if i in [1, 3] else 0.0)
-				_lock(parent, "DragonHairA_%d" % i, Vector3(2.08, 5.65, 1.92), Vector3(xs8[i], 3.25, zs8[i]), Vector3(11.0, 0.0, rzs8[i]))
-				_lock(parent, "DragonHairB_%d" % i, Vector3(2.05, 4.95, 1.78), Vector3(xs8[i] * 1.14, -0.85, zs8[i] - 0.68), Vector3(18.0, 0.0, rzs8[i] * 1.35))
-				_lock(parent, "DragonHairC_%d" % i, Vector3(1.72, 3.95 + tip_ext, 1.48), Vector3(xs8[i] * 1.18, -4.25 - tip_ext * 0.35, zs8[i] - 1.25), Vector3(22.0, 0.0, rzs8[i] * 1.45))
+				_lock(parent, "DragonHairA_%d" % i, Vector3(2.08, 5.65, 2.20), Vector3(xs8[i], 3.25, zs8[i]), Vector3(4.0, 0.0, rzs8[i]))
+				_lock(parent, "DragonHairB_%d" % i, Vector3(2.05, 4.95, 2.15), Vector3(xs8[i] * 1.14, -0.85, zs8[i] - 0.25), Vector3(7.0, 0.0, rzs8[i] * 1.35))
+				_lock(parent, "DragonHairC_%d" % i, Vector3(1.72, 3.95 + tip_ext, 1.90), Vector3(xs8[i] * 1.18, -4.25 - tip_ext * 0.35, zs8[i] - 0.48), Vector3(9.0, 0.0, rzs8[i] * 1.45))
 			for sx: float in [-1.0, 1.0]:
-				_lock(parent, "DragonCurl_%s" % ("R" if sx < 0.0 else "L"), Vector3(1.75, 4.45, 1.65), Vector3(sx * 4.45, 0.65, -4.25), Vector3(14.0, sx * -16.0, sx * -16.0))
+				_lock(parent, "DragonCurl_%s" % ("R" if sx < 0.0 else "L"), Vector3(1.75, 4.45, 1.95), Vector3(sx * 4.45, 0.65, -3.65), Vector3(6.0, sx * -16.0, sx * -16.0))
 		9:
 			var xs9: Array[float] = [-3.10, -1.55, 0.0, 1.55, 3.10]
-			var zs9: Array[float] = [-4.68, -5.14, -5.30, -5.14, -4.68]
+			var zs9: Array[float] = [-4.15, -4.52, -4.68, -4.52, -4.15]
 			var rzs9: Array[float] = [9.0, 4.5, 0.0, -4.5, -9.0]
 			for i in 5:
-				_lock(parent, "OrchidBackA_%d" % i, Vector3(2.12, 5.35, 1.96), Vector3(xs9[i], 3.35, zs9[i]), Vector3(10.0, 0.0, rzs9[i]))
-				_lock(parent, "OrchidBackB_%d" % i, Vector3(2.18, 4.65, 1.86), Vector3(xs9[i] * 1.16, -0.65, zs9[i] - 0.70), Vector3(17.0, 0.0, rzs9[i] * 1.4))
-				_lock(parent, "OrchidBackC_%d" % i, Vector3(1.85, 2.95, 1.55), Vector3(xs9[i] * 1.22, -3.35, zs9[i] - 1.08), Vector3(8.0, 0.0, rzs9[i] * 1.6))
+				_lock(parent, "OrchidBackA_%d" % i, Vector3(2.12, 5.35, 2.20), Vector3(xs9[i], 3.35, zs9[i]), Vector3(4.0, 0.0, rzs9[i]))
+				_lock(parent, "OrchidBackB_%d" % i, Vector3(2.18, 4.65, 2.15), Vector3(xs9[i] * 1.16, -0.65, zs9[i] - 0.26), Vector3(7.0, 0.0, rzs9[i] * 1.4))
+				_lock(parent, "OrchidBackC_%d" % i, Vector3(1.85, 2.95, 1.90), Vector3(xs9[i] * 1.22, -3.35, zs9[i] - 0.42), Vector3(4.0, 0.0, rzs9[i] * 1.6))
 		10:
 			var xs10: Array[float] = [-2.95, -1.48, 0.0, 1.48, 2.95]
-			var zs10: Array[float] = [-4.55, -4.92, -5.06, -4.92, -4.55]
+			var zs10: Array[float] = [-4.02, -4.36, -4.50, -4.36, -4.02]
 			var rzs10: Array[float] = [5.5, 2.5, 0.0, -2.5, -5.5]
 			for i in 5:
 				var extra := 1.15 if i == 2 else (0.60 if i in [1, 3] else 0.0)
-				_lock(parent, "WolfLongA_%d" % i, Vector3(1.96, 6.45, 1.68), Vector3(xs10[i], 3.10, zs10[i]), Vector3(9.5, 0.0, rzs10[i]))
-				_lock(parent, "WolfLongB_%d" % i, Vector3(1.86, 6.35 + extra, 1.45), Vector3(xs10[i] * 1.08, -2.25 - extra * 0.42, zs10[i] - 0.78), Vector3(10.5, 0.0, rzs10[i] * 1.3))
+				_lock(parent, "WolfLongA_%d" % i, Vector3(1.96, 6.45, 2.15), Vector3(xs10[i], 3.10, zs10[i]), Vector3(3.5, 0.0, rzs10[i]))
+				_lock(parent, "WolfLongB_%d" % i, Vector3(1.86, 6.35 + extra, 2.00), Vector3(xs10[i] * 1.08, -2.25 - extra * 0.42, zs10[i] - 0.22), Vector3(4.5, 0.0, rzs10[i] * 1.3))
 
 
 func build_hair(part: String) -> void:
@@ -731,17 +789,14 @@ func build_hair(part: String) -> void:
 		elif part == "后发":
 			_build_rear(parent, style)
 	else:
-		hair_box(parent, "CrownCap", Vector3(7.65, 0.42, 7.65), Rect2i(49, 1, 14, 14), Vector3(0.0, 8.18, 0.0))
+		if not (int(book.settings.get("hat", 0)) in P.FULL_CROWN_HATS):
+			hair_box(parent, "CrownCap", Vector3(7.65, 0.42, 7.65), Rect2i(49, 1, 14, 14), Vector3(0.0, 8.18, 0.0))
 	var st := Patch.new("hair")
 	var r := P.rect("hair", part)
 	match part:
 		"前发":
-			if style == 0:
-				r.size.y = 7
-				st.plane(Vector3(0.0, 6.25, 4.003), Vector3.RIGHT * 8.0, Vector3.DOWN * 3.5, Vector3.BACK, part, 0, r)
-			else:
-				r.size.y = 16
-				st.plane(Vector3(0.0, 4.0, 4.004), Vector3.RIGHT * 8.0, Vector3.DOWN * 8.0, Vector3.BACK, part, 0, r)
+			r.size.y = 16
+			st.plane(Vector3(0.0, 4.0, 4.004), Vector3.RIGHT * 8.0, Vector3.DOWN * 8.0, Vector3.BACK, part, 0, r)
 		"侧发":
 			r.size.y = 16
 			for sx: float in [-1.0, 1.0]:
@@ -821,7 +876,14 @@ func pose(dt: float) -> void:
 		lower.rotation_degrees = Vector3(0.0, 0.0, sign_x * f * (38.0 + sin(clock * 8.2) * 8.5))
 	var both := minf(lift[0], lift[1])
 	var one := lift[0] - lift[1]
-	head_pivot.rotation_degrees = Vector3(-3.0 * both, one * 3.0, 0.0 if _pixel_perfect_enabled else (-one * 3.5 + s * 1.6))
+	var studio_prof_yaw := 0.0
+	if not painting_mode and not editing_face:
+		var cur_y := wrapf(rotation_degrees.y, -180.0, 180.0)
+		var abs_y := absf(cur_y)
+		if abs_y > 54.0 and abs_y < 120.0:
+			var prof_w := 1.0 - clampf(absf(abs_y - 84.0) / 34.0, 0.0, 1.0)
+			studio_prof_yaw = -signf(cur_y) * 18.0 * prof_w
+	head_pivot.rotation_degrees = Vector3(-3.0 * both, one * 3.0 + studio_prof_yaw, 0.0 if _pixel_perfect_enabled else (-one * 3.5 + s * 1.6))
 	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 0.0) * U
 	_apply_hair_avoidance(lift[0], lift[1])
 	_sync_pixel_snap_origin()

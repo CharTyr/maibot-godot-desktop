@@ -168,7 +168,9 @@ static func ensure_m7_bootstrap(
 	if fg != null and not bool(fg.get("bootstrapped")) and tile_map != null and not tile_map.write_fence:
 		fg.call("backfill_legacy_flowers", tile_map, db)
 		changed = true
-	if cf != null and tile_map != null and not tile_map.write_fence:
+	var vill_m7: Variant = m7.get("villagers", null)
+	var is_mgr_only := vill_m7 != null and bool(vill_m7.get("manager_only"))
+	if cf != null and tile_map != null and not tile_map.write_fence and not is_mgr_only:
 		var stars := int(iev.get("cached_stars")) if iev != null else 1
 		if not bool(cf.get("bootstrapped")) or (stars >= 3 and not bool(cf.get("is_open"))):
 			cafe_res = cf.call("try_open_seaside_cabin", tile_map, stars, cur_dk, mb, player_cell, occupied_cells) as Dictionary
@@ -362,8 +364,9 @@ static func apply_rollover_days(
 
 	# Turnip week generation + STRICT spoilage on new Sunday OR ANY backward clock rollback (using 05:00 game-day week_id!)
 	var cur_dk := clock.get_current_day_key()
-	# Opus §1.4 & §5 #5: Open visitor & bury castaway parts ONLY for today (`cur_dk == hw`), NEVER 30x across skipped days!
-	if m5_visitors != null and cur_dk == clock.high_water_day_key:
+	var is_mgr_only_ro := m4_villagers != null and bool(m4_villagers.get("manager_only"))
+	# Opus §1.4 & §5 #5: Open visitor & bury castaway parts ONLY for today (`cur_dk == hw`), NEVER 30x across skipped days! (Disabled in 2-resident core mode.)
+	if not is_mgr_only_ro and m5_visitors != null and cur_dk == clock.high_water_day_key:
 		if m5_visitors.has_method("ensure_week_plan"):
 			var s_now := int(m3_shop.get("stage")) if m3_shop != null else 0
 			var t_now := int(m5_tailor.get("stage")) if m5_tailor != null else 0
@@ -388,8 +391,8 @@ static func apply_rollover_days(
 				if l_ac.x >= 0 and not touched_acres.has(l_ac):
 					touched_acres.append(l_ac)
 					summary["touched_acres"] = touched_acres
-		# M7-D: 3-star Seaside Cafe Cabin auto-build & Beidou opening invitation letter (player & NPC safe!)
-		if m7_cafe != null and int(m6_island_eval.get("cached_stars")) >= 3 and not bool(m7_cafe.get("is_open")):
+		# M7-D: 3-star Seaside Cafe Cabin auto-build & Beidou opening invitation letter (disabled in 2-resident core mode!)
+		if not is_mgr_only_ro and m7_cafe != null and int(m6_island_eval.get("cached_stars")) >= 3 and not bool(m7_cafe.get("is_open")):
 			var pc_ro: Vector2i = m3.get("player_cell", Vector2i(-1, -1)) as Vector2i
 			var occ_ro: Array[Vector2i] = []
 			for ov in (m3.get("npc_cells", []) as Array):

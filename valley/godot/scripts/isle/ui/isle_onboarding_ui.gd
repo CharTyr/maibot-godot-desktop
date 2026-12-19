@@ -25,6 +25,7 @@ signal checkin_closed()
 signal naming_opened()
 signal hemisphere_preview_changed(hemisphere: String)
 signal region_preview_changed(is_lake: bool, layout_idx: int)
+signal return_to_saves_requested()
 
 const SEASON_META: Dictionary = {
 	"spring": {"tag": "春季", "icon": "sakura"},
@@ -49,6 +50,7 @@ var chosen_birth_day: int = 1
 var custom_player_preview_tex: Texture2D = null
 var custom_player_recipe: Dictionary = {}
 var use_live_3d_backdrop: bool = false
+var can_return_to_saves: bool = false
 
 var _candidate_texs: Array[ImageTexture] = []
 var _minimap_hemi: String = ""
@@ -226,12 +228,16 @@ static func _season_info_for(month: int, hemi: String) -> Dictionary:
 
 
 func _on_back() -> void:
-	if mode == "checkin" and step > 0:
-		step -= 1
-		_kstate.reset(self)
-		ValleyPocketUiTheme.play_sfx("tab", self)
-		_sync_controls()
-		queue_redraw()
+	if mode == "checkin":
+		if step > 0:
+			step -= 1
+			_kstate.reset(self)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			_sync_controls()
+			queue_redraw()
+		elif can_return_to_saves:
+			ValleyPocketUiTheme.play_sfx("cancel", self)
+			return_to_saves_requested.emit()
 
 
 func _on_next() -> void:
@@ -430,9 +436,11 @@ func _sync_controls() -> void:
 	_sync_region_button_label()
 	_region_btn.set_key_size(Vector2(reg_w, btn_h))
 	_region_btn.position = Vector2(roundf(cx + (cw - reg_w) * 0.5), btn_y)
-	_back_btn.visible = (mode == "checkin" and step > 0)
+	_back_btn.visible = (mode == "checkin" and (step > 0 or can_return_to_saves))
+	_back_btn.display_label = "选档页" if (mode == "checkin" and step == 0 and can_return_to_saves) else "上一步"
 	_back_btn.set_key_size(Vector2(back_w, btn_h))
 	_back_btn.position = Vector2(roundf(cx + pad), btn_y)
+	_back_btn.queue_redraw()
 
 	_next_btn.display_label = "定下名称" if mode == "naming" else ("启程出发" if step == 3 else "下一步")
 	_next_btn.icon_name = "check" if (mode == "naming" or step == 3) else "chevron_right"

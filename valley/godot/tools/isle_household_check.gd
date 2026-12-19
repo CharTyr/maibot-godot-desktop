@@ -257,9 +257,15 @@ func _run() -> void:
 	check_displays(20)
 	check(submit(manager, "arrange_display", swap, "occupied").get("reason") == "shop_occupied", "no moving displays under visitor")
 	k._on_pending_action_arrived({"kind": "cabin_ledger"})
-	var ledger := k.ui_root.shop_modal
-	check(ledger.is_open and ledger.cabinet.get("ledger", false) and ledger._all_buy_entries().size() >= 9, "counter shows stored and incoming units")
-	ledger.buy_cabinet_requested.emit(ledger._all_buy_entries()[0].id, 1)
+	var ledger := k.ui_root.cabin_ledger_modal
+	check(ledger != null and ledger.is_open and ledger.active_tab == "ledger" and ledger.ledger_entries.size() >= 9 and ledger.ledger_stored_count == 9, "counter shows stored and incoming units")
+	check(not ledger._cta_rect.has_area(), "ledger tab has no purchase button")
+	if not ledger._card_rects.is_empty():
+		var click_ro := InputEventMouseButton.new()
+		click_ro.button_index = MOUSE_BUTTON_LEFT
+		click_ro.pressed = true
+		click_ro.position = (ledger._card_rects[0]["rect"] as Rect2).get_center()
+		ledger._gui_input(click_ro)
 	check(k.wallet.pocket_bells == 20200 and k.villagers.cabin.warehouse.size() == 9, "ledger is read only")
 	ledger.close_modal()
 	var entry := k.interior_stage.get_furniture_entry(uid)
@@ -325,18 +331,19 @@ func _run() -> void:
 	check(k.player_actor.current_anchor_pos == fitting_origin and not k.player_controller.is_moving() and k.pockets.count_item("dress_whale") == 1, "buy on mannequin without visiting counter")
 	var before_preview := k.closet.to_dict().duplicate(true)
 	interact_at(stage.get_furniture_entry("tailor").world_pos)
-	var modal := k.ui_root.shop_modal
-	check(modal.is_open and modal._all_buy_entries().size() == 7 and modal._all_buy_entries()[0].has("preview"), "clothing counter")
-	check(modal._all_buy_entries()[3].sold and not k.villagers.cabin.stock.has("dress_whale") and stage.get_furniture_node(dress) == null and k.pockets.count_item("dress_whale") == 1, "shared mannequin stock")
-	modal.buy_cabinet_requested.emit("dress_whale", 1)
+	var tray := k.ui_root.cabin_shelf_tray
+	check(tray != null and tray.is_open and tray.department == "clothes" and tray.entries.size() == 7 and tray.entries[0].has("preview") and tray.entries[0].get("views", []).size() == 3, "clothing counter")
+	check(tray.entries[3].sold and not k.villagers.cabin.stock.has("dress_whale") and stage.get_furniture_node(dress) == null and k.pockets.count_item("dress_whale") == 1, "shared mannequin stock")
+	tray.selected_index = 3
+	tray._trigger_buy_selected()
 	check(k.pockets.count_item("dress_whale") == 1, "sold out in cabinet")
-	var dress_preview: Texture2D = modal._all_buy_entries()[3].preview
-	modal.close_modal()
+	var dress_preview: Texture2D = tray.entries[3].preview
+	tray.close_tray()
 	var hat_ticket := CabinUi.ticket(k, {"id": "beret_clover", "uid": k.villagers.cabin.stock.beret_clover})
 	check(hat_ticket.get("views", []).size() == 3 and not hat_ticket.has("footprint"), "accessory ticket uses three fitting views")
 	interact_at(stage.get_furniture_entry("hats").world_pos)
-	check(modal.is_open and modal._all_buy_entries().size() == 7 and modal._all_buy_entries()[0].id == "beret_clover", "accessories display")
-	modal.close_modal()
+	check(tray.is_open and tray.department == "accessories" and tray.entries.size() == 7 and tray.entries[0].id == "beret_clover" and tray.entries[0].get("views", []).size() == 3, "accessories display")
+	tray.close_tray()
 	check(k.closet.to_dict() == before_preview, "trying outfits and accessories leaves the wardrobe unchanged")
 	for i in k.pockets.capacity:
 		if k.pockets.get_slot(i).get("id") == "dress_whale":
@@ -369,13 +376,20 @@ func _run() -> void:
 	check(stage.get_room_items().size() == 6 and stage.get_furniture_node(k.villagers.cabin.stock.seed_rose_red) == null, "no loose accessories")
 	for department in ["tools", "crops"]:
 		interact_at(stage.get_furniture_entry(department).world_pos)
-		check(modal.is_open and modal._all_buy_entries().size() == 8 and modal._all_buy_entries()[0].id == k.villagers.cabin.rooms[department][0], "separate cabinet " + department)
-		modal.close_modal()
+		check(tray.is_open and tray.department == department and tray.entries.size() == 8 and tray.entries[0].id == k.villagers.cabin.rooms[department][0], "separate cabinet " + department)
+		tray.close_tray()
 	interact_at(stage.get_furniture_entry("cabinet").world_pos)
-	check(modal.is_open and modal._all_buy_entries().size() == 8, "garden cabinet")
-	modal.buy_cabinet_requested.emit("seed_rose_red", 1)
-	check(k.pockets.count_item("seed_rose_red") == 1 and not k.villagers.cabin.stock.has("seed_rose_red"), "seed purchased from cabinet")
-	modal.close_modal()
+	check(tray.is_open and tray.department == "garden" and tray.entries.size() == 8, "garden cabinet")
+	var rose_idx := -1
+	for i in range(tray.entries.size()):
+		if tray.entries[i].id == "seed_rose_red":
+			rose_idx = i
+			break
+	check(rose_idx >= 0, "rose seed on garden shelf")
+	tray.selected_index = rose_idx
+	tray._trigger_buy_selected()
+	check(k.pockets.count_item("seed_rose_red") == 1 and not k.villagers.cabin.stock.has("seed_rose_red") and tray.entries[rose_idx].sold, "seed purchased from cabinet")
+	tray.close_tray()
 	through("main")
 	var exit_pos: Vector2 = stage.current_mask_info.exit_rect.get_center()
 	interact_at(Vector3(exit_pos.x, 0, exit_pos.y))
@@ -384,9 +398,38 @@ func _run() -> void:
 	var procurement := submit(manager, "order_display", {"item_id": chair, "quantity": 2}, "replace")
 	check(procurement.ok, "manager orders replacement", procurement)
 	CabinUi.list_items(k, false)
-	k.ui_root.dialogue.close_dialogue("0")
-	k.ui_root.dialogue.close_dialogue("yes")
+	check(ledger.is_open and ledger.active_tab == "catalog" and not k.ui_root.dialogue.is_open and not ledger.catalog_entries.is_empty(), "catalog opens in ledger drawer without dialogue trap")
+	var chair_cat_idx := 0
+	for ci in range(ledger.catalog_entries.size()):
+		if ledger.catalog_entries[ci].id == chair:
+			chair_cat_idx = ci
+			break
+	ledger._selected_catalog_idx = chair_cat_idx
+	ledger._compute_layout()
+	var cat_click := InputEventMouseButton.new()
+	cat_click.button_index = MOUSE_BUTTON_LEFT
+	cat_click.pressed = true
+	cat_click.position = ledger._cta_rect.get_center()
+	ledger._gui_input(cat_click)
+	ledger.close_modal()
 	check(k.villagers.cabin.orders.size() == 1 and k.wallet.pocket_bells == balance - 1440, "catalog uses empty display and charges once")
+	k.pockets.add_item("tree_branch", 1)
+	var pre_sell_bells := k.wallet.pocket_bells
+	var branch_quote := CabinUi.Shop.quote_single_unit_sell({"id": "tree_branch", "qty": 1}, k.db, k.onboarding.native_fruit)
+	CabinUi.list_items(k, true)
+	check(ledger.is_open and ledger.active_tab == "sell" and not k.ui_root.dialogue.is_open, "sell opens in ledger drawer without dialogue trap")
+	for se in ledger.sell_entries:
+		if se.id == "tree_branch":
+			ledger._selected_sell_slots[int(se.slot)] = true
+			break
+	ledger._compute_layout()
+	var sell_click := InputEventMouseButton.new()
+	sell_click.button_index = MOUSE_BUTTON_LEFT
+	sell_click.pressed = true
+	sell_click.position = ledger._cta_rect.get_center()
+	ledger._gui_input(sell_click)
+	ledger.close_modal()
+	check(k.pockets.count_item("tree_branch") == 0 and k.wallet.pocket_bells == pre_sell_bells + branch_quote, "sell tab batch sells selected pocket slot")
 	k.hero_life.tick(k, 1.1) # End the player priority interval after the last display click.
 	check(not submit(manager, "buy_display", tee, "wrong").ok, "manager cannot spend hero funds")
 	check(submit(hero, "buy_display", tee, "remote").get("reason") == "wrong_shop_room", "cannot shop from outside")
@@ -472,7 +515,7 @@ func _check_watering() -> void:
 func _check_shop_days() -> void:
 	var shop := CabinUi.Cabin.new()
 	shop.open_for_business(100)
-	check(shop.supply.size() == 83 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all suppliers have purchase prices", shop.supply.size())
+	check(shop.supply.size() == 84 and shop.supply.keys().all(func(id): return k.db.has_item(id) and k.db.get_item(id).buy_price > 0), "all suppliers have purchase prices", shop.supply.size())
 	shop.manage(100, 42)
 	var first := shop.to_dict()
 	shop.manage(100, 777)

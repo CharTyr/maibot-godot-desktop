@@ -8,6 +8,9 @@ class_name IsleSave
 ##   - Atomic .tmp -> verify -> .bak -> rename -> readback with commit_unknown lock detection.
 
 const SCHEMA := "mai_valley_isle"
+const BUNDLE_SCHEMA := "mai_valley_save_bundle"
+const BUNDLE_VERSION := 1
+const INDEX_FILENAME := "_save_index.json"
 const CURRENT_VERSION := 8
 const MIN_SUPPORTED_VERSION := 1
 const DEFAULT_ROOT_DIR := "user://isles"
@@ -341,20 +344,7 @@ static func build_envelope(world_dict: Dictionary, generation: int, version_num:
 	}
 
 
-func parse_and_validate_file(path: String) -> Dictionary:
-	if not FileAccess.file_exists(path):
-		return {"ok": false, "reason": "missing"}
-	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
-	if f == null:
-		return {"ok": false, "reason": "open_failed"}
-	var raw_txt: String = f.get_as_text()
-	f.close()
-	if raw_txt.strip_edges().is_empty():
-		return {"ok": false, "reason": "empty_file"}
-	var parser := JSON.new()
-	if parser.parse(raw_txt) != OK or not (parser.data is Dictionary):
-		return {"ok": false, "reason": "corrupt_json"}
-	var env: Dictionary = parser.data as Dictionary
+func parse_and_validate_envelope(env: Dictionary) -> Dictionary:
 	var sc: String = String(env.get("schema", ""))
 	if sc != SCHEMA:
 		return {"ok": false, "reason": "foreign_schema", "found_schema": sc}
@@ -384,9 +374,26 @@ func parse_and_validate_file(path: String) -> Dictionary:
 		"ok": true,
 		"version": ver,
 		"generation": gen_v,
+		"saved_at_unix": int(env.get("saved_at_unix", 0)),
 		"world": world_d,
 		"envelope": env,
 	}
+
+
+func parse_and_validate_file(path: String) -> Dictionary:
+	if not FileAccess.file_exists(path):
+		return {"ok": false, "reason": "missing"}
+	var f: FileAccess = FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return {"ok": false, "reason": "open_failed"}
+	var raw_txt: String = f.get_as_text()
+	f.close()
+	if raw_txt.strip_edges().is_empty():
+		return {"ok": false, "reason": "empty_file"}
+	var parser := JSON.new()
+	if parser.parse(raw_txt) != OK or not (parser.data is Dictionary):
+		return {"ok": false, "reason": "corrupt_json"}
+	return parse_and_validate_envelope(parser.data as Dictionary)
 
 
 func run_migrations(world_dict: Dictionary, from_version: int) -> Dictionary:
@@ -430,6 +437,7 @@ func open_slot(slot_name: String) -> Dictionary:
 			"recovered_from_backup": false,
 			"migrated_from": int(p_res["version"]),
 			"generation": int(p_res["generation"]),
+			"saved_at_unix": int(p_res.get("saved_at_unix", 0)),
 			"world": mig["world"],
 		}
 
@@ -450,6 +458,7 @@ func open_slot(slot_name: String) -> Dictionary:
 					"recovered_from_backup": true,
 					"primary_error": p_reason,
 					"generation": int(b_res["generation"]),
+					"saved_at_unix": int(b_res.get("saved_at_unix", 0)),
 					"world": mig_b["world"],
 				}
 
@@ -527,10 +536,645 @@ func save_slot_atomic(slot_name: String, world_dict: Dictionary, next_generation
 	if _test_fail_after_rename_readback or not bool(rb_check.get("ok", false)) or int(rb_check.get("generation", -1)) != next_generation or String(rb_env.get("payload_checksum", "")) != expected_cs:
 		return {"ok": false, "status": "commit_unknown", "reason": "readback_failed_after_replace"}
 
-	return {"ok": true, "status": "committed", "generation": next_generation, "path": p_path}
+	return {"ok": true, "status": "committed", "generation": next_generation, "saved_at_unix": int(env.get("saved_at_unix", 0)), "path": p_path}
 
 
 func create_recovery_copy(source_slot: String, world_dict: Dictionary, recovery_id: String = "") -> Dictionary:
 	var rid := recovery_id if not recovery_id.is_empty() else ("%s_%d" % [_sanitize_slot(source_slot), int(Time.get_unix_time_from_system())])
 	var rec_store: Variant = get_script().new(recovery_dir, recovery_dir)
 	return rec_store.save_slot_atomic(rid, world_dict, 1)
+
+
+func index_path() -> String:
+	return "%s/%s" % [root_dir, INDEX_FILENAME]
+
+
+func default_export_dir() -> String:
+	if root_dir == DEFAULT_ROOT_DIR:
+		return "user://save_exports"
+	return "%s/_exports" % root_dir
+
+
+func read_index() -> Dictionary:
+	var p := index_path()
+	if not FileAccess.file_exists(p):
+		return {"last_active_slot": "", "slot_order": []}
+	var raw := FileAccess.get_file_as_string(p)
+	if raw.strip_edges().is_empty():
+		return {"last_active_slot": "", "slot_order": []}
+	var parsed: Variant = JSON.parse_string(raw)
+	if not (parsed is Dictionary):
+		return {"last_active_slot": "", "slot_order": []}
+	var d := parsed as Dictionary
+	var last_s := String(d.get("last_active_slot", "")).strip_edges().to_lower()
+	if not last_s.is_empty() and _sanitize_slot(last_s) != last_s:
+		last_s = ""
+	var ord_out: Array[String] = []
+	var ord_v: Variant = d.get("slot_order", [])
+	if ord_v is Array:
+		for item in (ord_v as Array):
+			var cs := String(item).strip_edges().to_lower()
+			if not cs.is_empty() and _sanitize_slot(cs) == cs and not ord_out.has(cs):
+				ord_out.append(cs)
+	return {"last_active_slot": last_s, "slot_order": ord_out}
+
+
+func write_index(data: Dictionary) -> bool:
+	var mk_err := DirAccess.make_dir_recursive_absolute(ProjectSettings.globalize_path(root_dir))
+	if mk_err != OK:
+		return false
+	var p := index_path()
+	var tmp := "%s.tmp" % p
+	var payload := {
+		"last_active_slot": String(data.get("last_active_slot", "")).strip_edges().to_lower(),
+		"slot_order": data.get("slot_order", []),
+		"updated_at_unix": int(Time.get_unix_time_from_system()),
+	}
+	var f := FileAccess.open(tmp, FileAccess.WRITE)
+	if f == null:
+		return false
+	f.store_string(JSON.stringify(payload, "\t", true))
+	f.flush()
+	f.close()
+	return DirAccess.rename_absolute(ProjectSettings.globalize_path(tmp), ProjectSettings.globalize_path(p)) == OK
+
+
+func get_last_active_slot() -> String:
+	var idx := read_index()
+	var s := String(idx.get("last_active_slot", ""))
+	if s.is_empty() or not slot_exists(s):
+		return ""
+	return s
+
+
+func set_last_active_slot(slot_name: String) -> void:
+	var clean := slot_name.strip_edges().to_lower()
+	if not clean.is_empty():
+		clean = _sanitize_slot(clean)
+	var idx := read_index()
+	idx["last_active_slot"] = clean
+	var ord: Array = (idx.get("slot_order", []) as Array).duplicate()
+	if not clean.is_empty() and not ord.has(clean):
+		ord.append(clean)
+	idx["slot_order"] = ord
+	write_index(idx)
+
+
+func slot_exists(slot_name: String) -> bool:
+	var clean := slot_name.strip_edges().to_lower()
+	if clean.is_empty() or _sanitize_slot(clean) != clean:
+		return false
+	return FileAccess.file_exists(primary_path(clean)) or FileAccess.file_exists(backup_path(clean))
+
+
+func alloc_new_slot_id(prefix: String = "homestead") -> String:
+	var base := _sanitize_slot(prefix)
+	if base.is_empty():
+		base = "homestead"
+	var idx_n := 1
+	while idx_n < 10000:
+		var cand := "%s_%d" % [base, idx_n]
+		var abs_dir := ProjectSettings.globalize_path(slot_dir(cand))
+		if not slot_exists(cand) and not DirAccess.dir_exists_absolute(abs_dir):
+			return cand
+		idx_n += 1
+	return "%s_%d" % [base, int(Time.get_unix_time_from_system())]
+
+
+static func _season_for_unix_and_hemi(unix_sec: int, hemi: String) -> String:
+	var ts := unix_sec if unix_sec > 0 else int(Time.get_unix_time_from_system())
+	var dt := Time.get_datetime_dict_from_unix_time(ts)
+	var m := clampi(int(dt.get("month", 6)), 1, 12)
+	var south := (hemi == "south")
+	if m in [3, 4, 5]:
+		return "autumn" if south else "spring"
+	if m in [6, 7, 8]:
+		return "winter" if south else "summer"
+	if m in [9, 10, 11]:
+		return "spring" if south else "autumn"
+	return "summer" if south else "winter"
+
+
+static func summarize_world_dict(world_d: Dictionary, saved_at_unix: int = 0) -> Dictionary:
+	var mods: Dictionary = world_d.get("modules", {}) as Dictionary if (world_d.get("modules") is Dictionary) else {}
+	var ob: Dictionary = mods.get("onboarding", {}) as Dictionary if (mods.get("onboarding") is Dictionary) else {}
+	var tm: Dictionary = mods.get("tile_map", {}) as Dictionary if (mods.get("tile_map") is Dictionary) else {}
+	var wl: Dictionary = mods.get("wallet", {}) as Dictionary if (mods.get("wallet") is Dictionary) else {}
+	var ck: Dictionary = mods.get("clock", {}) as Dictionary if (mods.get("clock") is Dictionary) else {}
+	var nm: Dictionary = mods.get("nook_miles", {}) as Dictionary if (mods.get("nook_miles") is Dictionary) else {}
+	var hm: Dictionary = mods.get("home", {}) as Dictionary if (mods.get("home") is Dictionary) else {}
+	var cl: Dictionary = mods.get("closet", {}) as Dictionary if (mods.get("closet") is Dictionary) else {}
+	var ds: Dictionary = mods.get("designs", {}) as Dictionary if (mods.get("designs") is Dictionary) else {}
+	var ug: Dictionary = mods.get("ugc_registry", {}) as Dictionary if (mods.get("ugc_registry") is Dictionary) else {}
+
+	var phase := String(ob.get("phase", "checkin")).strip_edges()
+	if phase.is_empty():
+		phase = "checkin"
+	var player_name := String(ob.get("player_name", "麦麦")).strip_edges()
+	if player_name.is_empty():
+		player_name = "麦麦"
+	var island_name := String(ob.get("island_name", String(tm.get("island_name", "MaiValley")))).strip_edges()
+	if island_name.is_empty():
+		island_name = "MaiValley"
+	var landmarks: Dictionary = tm.get("landmarks", {}) as Dictionary if (tm.get("landmarks") is Dictionary) else {}
+	var is_lake := (String(landmarks.get("region", "")) == "lake")
+	var layout_id := int(tm.get("layout_id", int(ob.get("layout_index", 0))))
+	var hemi := "south" if String(ck.get("hemisphere", String(ob.get("hemisphere", "north")))) == "south" else "north"
+	var pocket_bells := maxi(0, int(wl.get("pocket_bells", 0)))
+	var abd_bells := maxi(0, int(wl.get("abd_bells", 0)))
+	var total_bells := pocket_bells + abd_bells
+	var miles := maxi(0, int(wl.get("miles", 0)))
+	var nm_stats: Dictionary = nm.get("stats", {}) as Dictionary if (nm.get("stats") is Dictionary) else {}
+	var days_visited := maxi(0, int(nm_stats.get("days_visited", 0)))
+	var days_elapsed := maxi(0, int(ck.get("days_elapsed", 0)))
+	var base_day := 0 if phase == "checkin" else 1
+	var days_played := maxi(base_day, maxi(days_visited, days_elapsed + base_day))
+	var home_stage := maxi(0, int(hm.get("stage", 0)))
+	var local_sec := int(ck.get("last_seen_local_sec", saved_at_unix))
+	var season_id := _season_for_unix_and_hemi(local_sec if local_sec > 0 else saved_at_unix, hemi)
+	var ugc_defs: Dictionary = ug.get("defs", {}) as Dictionary if (ug.get("defs") is Dictionary) else {}
+	var p_rec: Dictionary = (ob.get("player_recipe", {}) as Dictionary).duplicate(true) if (ob.get("player_recipe") is Dictionary) else {}
+
+	return {
+		"phase": phase,
+		"player_name": player_name,
+		"player_preset": String(ob.get("player_preset", "clover")),
+		"player_recipe": p_rec,
+		"closet": cl.duplicate(true),
+		"designs": ds.duplicate(true),
+		"island_name": island_name,
+		"is_lake": is_lake,
+		"layout_id": layout_id,
+		"hemisphere": hemi,
+		"season_id": season_id,
+		"pocket_bells": pocket_bells,
+		"abd_bells": abd_bells,
+		"total_bells": total_bells,
+		"miles": miles,
+		"days_played": days_played,
+		"home_stage": home_stage,
+		"arrival_date": String(ob.get("arrival_date", "")),
+		"ugc_count": ugc_defs.size(),
+		"world_seed": int(world_d.get("world_seed", 20260501)),
+		"world_revision": int(world_d.get("world_revision", 0)),
+	}
+
+
+func inspect_slot_summary(slot_name: String) -> Dictionary:
+	var clean := slot_name.strip_edges().to_lower()
+	if clean.is_empty() or _sanitize_slot(clean) != clean:
+		return {"exists": false, "slot_id": clean, "status": "invalid"}
+	var p_path := primary_path(clean)
+	var b_path := backup_path(clean)
+	var p_exists := FileAccess.file_exists(p_path)
+	var b_exists := FileAccess.file_exists(b_path)
+	if not p_exists and not b_exists:
+		return {"exists": false, "slot_id": clean, "status": "missing"}
+
+	var p_res: Dictionary = parse_and_validate_file(p_path) if p_exists else {"ok": false, "reason": "missing"}
+	if bool(p_res.get("ok", false)):
+		var mig: Dictionary = run_migrations(p_res["world"] as Dictionary, int(p_res["version"]))
+		if bool(mig.get("ok", false)):
+			var saved_ts := int(p_res.get("saved_at_unix", 0))
+			if saved_ts <= 0:
+				saved_ts = int(FileAccess.get_modified_time(p_path))
+			var summary := summarize_world_dict(mig["world"] as Dictionary, saved_ts)
+			summary["exists"] = true
+			summary["slot_id"] = clean
+			summary["status"] = "ok"
+			summary["read_only"] = false
+			summary["has_backup"] = b_exists
+			summary["primary_error"] = ""
+			summary["saved_at_unix"] = saved_ts
+			summary["generation"] = int(p_res["generation"])
+			summary["version"] = int(p_res["version"])
+			return summary
+
+	var p_reason := String(p_res.get("reason", "corrupt"))
+	if b_exists and not (p_reason in ["future_version", "foreign_schema", "unsupported_version"]):
+		var b_res := parse_and_validate_file(b_path)
+		if bool(b_res.get("ok", false)):
+			var mig_b := run_migrations(b_res["world"] as Dictionary, int(b_res["version"]))
+			if bool(mig_b.get("ok", false)):
+				var b_ts := int(b_res.get("saved_at_unix", 0))
+				if b_ts <= 0:
+					b_ts = int(FileAccess.get_modified_time(b_path))
+				var b_sum := summarize_world_dict(mig_b["world"] as Dictionary, b_ts)
+				b_sum["exists"] = true
+				b_sum["slot_id"] = clean
+				b_sum["status"] = "backup_recoverable"
+				b_sum["read_only"] = true
+				b_sum["has_backup"] = true
+				b_sum["primary_error"] = p_reason
+				b_sum["saved_at_unix"] = b_ts
+				b_sum["generation"] = int(b_res["generation"])
+				b_sum["version"] = int(b_res["version"])
+				return b_sum
+
+	var c_ts := int(FileAccess.get_modified_time(p_path)) if p_exists else (int(FileAccess.get_modified_time(b_path)) if b_exists else 0)
+	return {
+		"exists": true,
+		"slot_id": clean,
+		"status": "corrupt",
+		"read_only": true,
+		"has_backup": b_exists,
+		"primary_error": p_reason,
+		"saved_at_unix": c_ts,
+		"generation": 0,
+		"version": 0,
+		"phase": "corrupt",
+		"player_name": "未知旅人",
+		"player_preset": "clover",
+		"player_recipe": {},
+		"closet": {},
+		"designs": {},
+		"island_name": "损坏的存档 (%s)" % clean,
+		"is_lake": false,
+		"layout_id": 0,
+		"hemisphere": "north",
+		"season_id": "summer",
+		"pocket_bells": 0,
+		"abd_bells": 0,
+		"total_bells": 0,
+		"miles": 0,
+		"days_played": 0,
+		"home_stage": 0,
+		"ugc_count": 0,
+	}
+
+
+func list_slots() -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var root_abs := ProjectSettings.globalize_path(root_dir)
+	var d := DirAccess.open(root_abs)
+	if d == null:
+		return out
+	var last_active := get_last_active_slot()
+	var slot_ids: Array[String] = []
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while not fn.is_empty():
+		if d.current_is_dir() and not fn.begins_with(".") and not fn.begins_with("_"):
+			var clean := fn.strip_edges().to_lower()
+			if _sanitize_slot(clean) == clean and slot_exists(clean) and not slot_ids.has(clean):
+				slot_ids.append(clean)
+		fn = d.get_next()
+	d.list_dir_end()
+
+	for sid in slot_ids:
+		var info := inspect_slot_summary(sid)
+		if bool(info.get("exists", false)):
+			info["is_last_active"] = (sid == last_active)
+			out.append(info)
+
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var a_last := bool(a.get("is_last_active", false))
+		var b_last := bool(b.get("is_last_active", false))
+		if a_last != b_last:
+			return a_last
+		var ta := int(a.get("saved_at_unix", 0))
+		var tb := int(b.get("saved_at_unix", 0))
+		if ta != tb:
+			return ta > tb
+		return String(a.get("slot_id", "")) < String(b.get("slot_id", ""))
+	)
+	return out
+
+
+func delete_slot(slot_name: String) -> Dictionary:
+	var raw_clean := slot_name.strip_edges().to_lower()
+	if raw_clean.is_empty() or _sanitize_slot(raw_clean) != raw_clean:
+		return {"ok": false, "reason": "invalid_slot_name"}
+	var root_abs := ProjectSettings.globalize_path(root_dir).trim_suffix("/")
+	var dir_abs := ProjectSettings.globalize_path(slot_dir(raw_clean)).trim_suffix("/")
+	if not dir_abs.begins_with(root_abs + "/"):
+		return {"ok": false, "reason": "path_outside_root"}
+	if not DirAccess.dir_exists_absolute(dir_abs):
+		return {"ok": false, "reason": "missing_slot"}
+
+	var ugc_abs := ProjectSettings.globalize_path(ugc_dir(raw_clean))
+	var ud := DirAccess.open(ugc_abs)
+	if ud != null:
+		ud.list_dir_begin()
+		var ufn := ud.get_next()
+		while not ufn.is_empty():
+			if not ud.current_is_dir() and not ufn.begins_with("."):
+				ud.remove(ufn)
+			ufn = ud.get_next()
+		ud.list_dir_end()
+		DirAccess.remove_absolute(ugc_abs)
+
+	var sd := DirAccess.open(dir_abs)
+	if sd != null:
+		sd.list_dir_begin()
+		var sfn := sd.get_next()
+		while not sfn.is_empty():
+			if not sd.current_is_dir() and sfn != "." and sfn != "..":
+				sd.remove(sfn)
+			sfn = sd.get_next()
+		sd.list_dir_end()
+	var rm_err := DirAccess.remove_absolute(dir_abs)
+	if rm_err != OK and DirAccess.dir_exists_absolute(dir_abs):
+		return {"ok": false, "reason": "rmdir_failed", "err": rm_err}
+
+	var idx := read_index()
+	var ord: Array = (idx.get("slot_order", []) as Array).duplicate()
+	ord.erase(raw_clean)
+	idx["slot_order"] = ord
+	if String(idx.get("last_active_slot", "")) == raw_clean:
+		var remain := list_slots()
+		idx["last_active_slot"] = String(remain[0].get("slot_id", "")) if not remain.is_empty() else ""
+	write_index(idx)
+	return {"ok": true, "deleted_slot": raw_clean}
+
+
+static func _extract_world_ugc_hashes(world_d: Dictionary) -> Array[String]:
+	var out: Array[String] = []
+	var mods: Dictionary = world_d.get("modules", {}) as Dictionary if (world_d.get("modules") is Dictionary) else {}
+	var ugc_m: Dictionary = mods.get("ugc_registry", {}) as Dictionary if (mods.get("ugc_registry") is Dictionary) else {}
+	var defs_d: Dictionary = ugc_m.get("defs", {}) as Dictionary if (ugc_m.get("defs") is Dictionary) else {}
+	for dk in defs_d.keys():
+		if defs_d[dk] is Dictionary:
+			var h := String((defs_d[dk] as Dictionary).get("bp_hash", "")).strip_edges().to_lower()
+			if _is_sha256_hex(h) and not out.has(h):
+				out.append(h)
+	out.sort()
+	return out
+
+
+func recover_slot_from_backup(slot_name: String, target_slot: String = "") -> Dictionary:
+	## Promotes a backup-recoverable slot into a brand-new writable homestead slot WITHOUT touching or overwriting
+	## the corrupted primary file on disk (preserving forensic zero-overwrite safety + copying all UGC blueprints!).
+	var src := slot_name.strip_edges().to_lower()
+	if src.is_empty() or _sanitize_slot(src) != src:
+		return {"ok": false, "reason": "invalid_slot_name"}
+	var b_path := backup_path(src)
+	if not FileAccess.file_exists(b_path):
+		return {"ok": false, "reason": "missing_backup"}
+	var b_res := parse_and_validate_file(b_path)
+	if not bool(b_res.get("ok", false)):
+		return {"ok": false, "reason": String(b_res.get("reason", "backup_corrupt"))}
+	var mig := run_migrations(b_res["world"] as Dictionary, int(b_res["version"]))
+	if not bool(mig.get("ok", false)):
+		return {"ok": false, "reason": String(mig.get("reason", "migration_failed"))}
+	var world_d: Dictionary = (mig["world"] as Dictionary).duplicate(true)
+
+	var dst := target_slot.strip_edges().to_lower()
+	if dst.is_empty() or _sanitize_slot(dst) != dst or slot_exists(dst):
+		dst = alloc_new_slot_id("%s_restored" % src)
+
+	var ugc_hashes := _extract_world_ugc_hashes(world_d)
+	for h in ugc_hashes:
+		var blob_r := read_blob_verified(src, h)
+		if not bool(blob_r.get("ok", false)):
+			delete_slot(dst)
+			return {"ok": false, "reason": "missing_ugc_blob_in_backup", "hash": h}
+		var wb_r := write_blob_atomic(dst, h, blob_r["data"] as Dictionary)
+		if not bool(wb_r.get("ok", false)):
+			delete_slot(dst)
+			return {"ok": false, "reason": "ugc_copy_failed", "hash": h}
+
+	# Also persist an immutable forensic archive copy under recovery_dir
+	create_recovery_copy(src, world_d)
+
+	var s_res := save_slot_atomic(dst, world_d, 1, 0)
+	if not bool(s_res.get("ok", false)):
+		delete_slot(dst)
+		return s_res
+	set_last_active_slot(dst)
+	return {
+		"ok": true,
+		"source_slot": src,
+		"restored_slot": dst,
+		"generation": 1,
+		"ugc_count": ugc_hashes.size(),
+		"summary": inspect_slot_summary(dst),
+	}
+
+
+func export_slot_bundle(slot_name: String, dest_path: String = "", live_world_override: Dictionary = {}, live_generation: int = -1) -> Dictionary:
+	## Packages a validated world envelope + all referenced UGC sidecar blueprints into a single portable .mvsave.json bundle.
+	var src := _sanitize_slot(slot_name)
+	var world_d: Dictionary = {}
+	var gen_v: int = 1
+	if not live_world_override.is_empty():
+		world_d = live_world_override.duplicate(true)
+		gen_v = maxi(1, live_generation if live_generation > 0 else 1)
+	else:
+		var open_r := open_slot(src)
+		if not bool(open_r.get("ok", false)) or bool(open_r.get("is_new", false)):
+			return {"ok": false, "reason": String(open_r.get("reason", "slot_unreadable"))}
+		world_d = (open_r["world"] as Dictionary).duplicate(true)
+		gen_v = maxi(1, int(open_r.get("generation", 1)))
+
+	var ugc_hashes := _extract_world_ugc_hashes(world_d)
+	var ugc_blobs: Dictionary = {}
+	for h in ugc_hashes:
+		var blob_r := read_blob_verified(src, h)
+		if not bool(blob_r.get("ok", false)):
+			return {"ok": false, "reason": "missing_ugc_blob", "hash": h}
+		ugc_blobs[h] = blob_r["data"] as Dictionary
+
+	var env := build_envelope(world_d, gen_v, CURRENT_VERSION)
+	var now_ts := int(Time.get_unix_time_from_system())
+	var payload := {
+		"source_slot": src,
+		"envelope": env,
+		"ugc_blobs": ugc_blobs,
+	}
+	var bundle_cs := canonical_checksum(payload)
+	var bundle := {
+		"schema": BUNDLE_SCHEMA,
+		"bundle_version": BUNDLE_VERSION,
+		"exported_at_unix": now_ts,
+		"bundle_checksum": bundle_cs,
+		"payload": payload,
+	}
+
+	var out_path := dest_path.strip_edges()
+	if out_path.is_empty():
+		var dt := Time.get_datetime_dict_from_unix_time(now_ts)
+		var stamp := "%04d%02d%02d_%02d%02d%02d" % [
+			int(dt.get("year", 2026)), int(dt.get("month", 1)), int(dt.get("day", 1)),
+			int(dt.get("hour", 0)), int(dt.get("minute", 0)), int(dt.get("second", 0)),
+		]
+		out_path = "%s/%s_%s.mvsave.json" % [default_export_dir(), src, stamp]
+
+	var abs_out := ProjectSettings.globalize_path(out_path)
+	var parent_abs := abs_out.get_base_dir()
+	var mk_err := DirAccess.make_dir_recursive_absolute(parent_abs)
+	if mk_err != OK:
+		return {"ok": false, "reason": "export_mkdir_failed", "err": mk_err}
+
+	var abs_tmp := "%s.tmp" % abs_out
+	var f := FileAccess.open(abs_tmp, FileAccess.WRITE)
+	if f == null:
+		return {"ok": false, "reason": "export_open_failed"}
+	f.store_string(JSON.stringify(bundle, "\t", true))
+	f.flush()
+	f.close()
+
+	# Verify written temporary bundle before atomic rename
+	var verify_raw := FileAccess.get_file_as_string(abs_tmp)
+	var verify_parsed: Variant = JSON.parse_string(verify_raw)
+	if not (verify_parsed is Dictionary) or String((verify_parsed as Dictionary).get("bundle_checksum", "")) != bundle_cs:
+		DirAccess.remove_absolute(abs_tmp)
+		return {"ok": false, "reason": "export_verify_failed"}
+
+	if FileAccess.file_exists(abs_out):
+		DirAccess.remove_absolute(abs_out)
+	var ren_err := DirAccess.rename_absolute(abs_tmp, abs_out)
+	if ren_err != OK:
+		DirAccess.remove_absolute(abs_tmp)
+		return {"ok": false, "reason": "export_rename_failed", "err": ren_err}
+
+	return {
+		"ok": true,
+		"path": out_path,
+		"abs_path": abs_out,
+		"filename": abs_out.get_file(),
+		"ugc_count": ugc_blobs.size(),
+		"bundle_checksum": bundle_cs,
+	}
+
+
+func inspect_bundle_file(src_path: String) -> Dictionary:
+	var clean_p := src_path.strip_edges()
+	if clean_p.is_empty():
+		return {"ok": false, "reason": "empty_path"}
+	var abs_p := ProjectSettings.globalize_path(clean_p) if clean_p.begins_with("user://") or clean_p.begins_with("res://") else clean_p
+	if not FileAccess.file_exists(abs_p):
+		return {"ok": false, "reason": "missing"}
+	var f := FileAccess.open(abs_p, FileAccess.READ)
+	if f == null:
+		return {"ok": false, "reason": "open_failed"}
+	var raw := f.get_as_text()
+	f.close()
+	if raw.strip_edges().is_empty():
+		return {"ok": false, "reason": "empty_file"}
+	var parser := JSON.new()
+	if parser.parse(raw) != OK or not (parser.data is Dictionary):
+		return {"ok": false, "reason": "corrupt_json"}
+	var bundle := parser.data as Dictionary
+	if String(bundle.get("schema", "")) != BUNDLE_SCHEMA:
+		return {"ok": false, "reason": "foreign_bundle_schema"}
+	if int(bundle.get("bundle_version", 0)) != BUNDLE_VERSION:
+		return {"ok": false, "reason": "unsupported_bundle_version"}
+	var payload_v: Variant = bundle.get("payload", null)
+	if not (payload_v is Dictionary):
+		return {"ok": false, "reason": "missing_payload"}
+	var payload := payload_v as Dictionary
+	var expected_bcs := String(bundle.get("bundle_checksum", ""))
+	if expected_bcs.is_empty() or canonical_checksum(payload) != expected_bcs:
+		return {"ok": false, "reason": "bundle_checksum_mismatch"}
+	var env_v: Variant = payload.get("envelope", null)
+	if not (env_v is Dictionary):
+		return {"ok": false, "reason": "missing_envelope"}
+	var env_chk := parse_and_validate_envelope(env_v as Dictionary)
+	if not bool(env_chk.get("ok", false)):
+		return env_chk
+	var mig := run_migrations(env_chk["world"] as Dictionary, int(env_chk["version"]))
+	if not bool(mig.get("ok", false)):
+		return mig
+	var world_d := mig["world"] as Dictionary
+	var blobs_v: Variant = payload.get("ugc_blobs", {})
+	if not (blobs_v is Dictionary):
+		return {"ok": false, "reason": "invalid_ugc_blobs"}
+	var blobs := blobs_v as Dictionary
+	for hk in blobs.keys():
+		var ch := String(hk).strip_edges().to_lower()
+		if not _is_sha256_hex(ch) or not (blobs[hk] is Dictionary):
+			return {"ok": false, "reason": "corrupt_ugc_blob_entry", "hash": ch}
+		if _canonical_str(blobs[hk] as Dictionary).sha256_text() != ch:
+			return {"ok": false, "reason": "ugc_blob_hash_mismatch", "hash": ch}
+	var req_hashes := _extract_world_ugc_hashes(world_d)
+	for rh in req_hashes:
+		if not blobs.has(rh):
+			return {"ok": false, "reason": "missing_referenced_ugc_blob", "hash": rh}
+	var exp_ts := int(bundle.get("exported_at_unix", int(env_chk.get("saved_at_unix", 0))))
+	var summary := summarize_world_dict(world_d, exp_ts)
+	return {
+		"ok": true,
+		"path": clean_p,
+		"abs_path": abs_p,
+		"filename": abs_p.get_file(),
+		"exported_at_unix": exp_ts,
+		"source_slot": String(payload.get("source_slot", "imported")),
+		"world": world_d,
+		"ugc_blobs": blobs,
+		"summary": summary,
+	}
+
+
+func import_slot_bundle(src_path: String, target_slot: String = "") -> Dictionary:
+	## Verifies a .mvsave.json bundle (outer bundle checksum + inner world envelope checksum + all UGC SHA-256 blobs)
+	## and imports it into a fresh isolated writable homestead slot without overwriting any existing save!
+	var chk := inspect_bundle_file(src_path)
+	if not bool(chk.get("ok", false)):
+		return chk
+	var dst := target_slot.strip_edges().to_lower()
+	if dst.is_empty() or _sanitize_slot(dst) != dst or slot_exists(dst) or DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(slot_dir(dst))):
+		var base_hint := _sanitize_slot(String(chk.get("source_slot", "imported")))
+		dst = alloc_new_slot_id(base_hint if not base_hint.is_empty() else "imported")
+
+	var blobs: Dictionary = chk["ugc_blobs"] as Dictionary
+	for hk in blobs.keys():
+		var ch := String(hk).strip_edges().to_lower()
+		var wb_r := write_blob_atomic(dst, ch, blobs[hk] as Dictionary)
+		if not bool(wb_r.get("ok", false)):
+			delete_slot(dst)
+			return {"ok": false, "reason": "import_ugc_write_failed", "hash": ch}
+
+	var world_d: Dictionary = (chk["world"] as Dictionary).duplicate(true)
+	world_d["world_id"] = "isle_%s_%d" % [dst, int(world_d.get("world_seed", 20260501))]
+	var s_res := save_slot_atomic(dst, world_d, 1, 0)
+	if not bool(s_res.get("ok", false)):
+		delete_slot(dst)
+		return s_res
+	set_last_active_slot(dst)
+	return {
+		"ok": true,
+		"slot_id": dst,
+		"ugc_count": blobs.size(),
+		"summary": inspect_slot_summary(dst),
+	}
+
+
+func list_exported_bundles(dir_path: String = "") -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var scan_p := dir_path.strip_edges() if not dir_path.strip_edges().is_empty() else default_export_dir()
+	var abs_dir := ProjectSettings.globalize_path(scan_p) if (scan_p.begins_with("user://") or scan_p.begins_with("res://")) else scan_p
+	var d := DirAccess.open(abs_dir)
+	if d == null:
+		return out
+	d.list_dir_begin()
+	var fn := d.get_next()
+	while not fn.is_empty():
+		if not d.current_is_dir() and not fn.begins_with(".") and fn.ends_with(".json"):
+			var full_p := "%s/%s" % [abs_dir.trim_suffix("/"), fn]
+			var info := inspect_bundle_file(full_p)
+			if bool(info.get("ok", false)):
+				var sum_d: Dictionary = info.get("summary", {}) as Dictionary
+				out.append({
+					"path": full_p,
+					"abs_path": full_p,
+					"filename": fn,
+					"exported_at_unix": int(info.get("exported_at_unix", 0)),
+					"source_slot": String(info.get("source_slot", "")),
+					"player_name": String(sum_d.get("player_name", "麦麦")),
+					"island_name": String(sum_d.get("island_name", "MaiValley")),
+					"is_lake": bool(sum_d.get("is_lake", false)),
+					"days_played": int(sum_d.get("days_played", 0)),
+					"total_bells": int(sum_d.get("total_bells", 0)),
+					"ugc_count": int(sum_d.get("ugc_count", 0)),
+				})
+		fn = d.get_next()
+	d.list_dir_end()
+	out.sort_custom(func(a: Dictionary, b: Dictionary) -> bool:
+		var ta := int(a.get("exported_at_unix", 0))
+		var tb := int(b.get("exported_at_unix", 0))
+		if ta != tb:
+			return ta > tb
+		return String(a.get("filename", "")) > String(b.get("filename", ""))
+	)
+	return out

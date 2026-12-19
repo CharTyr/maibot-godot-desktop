@@ -1,0 +1,1541 @@
+extends Control
+class_name IsleSaveManagerModal
+## MaiValley Rounded Millennium Homestead Save Console (`家园存档` / `启动选档`):
+## - Supports BOTH `"startup"` mode (Startup Save Selection over live 3D HD-2D Harbor/Lake Vista)
+##   and `"ingame"` mode (Live Save Manager: manual save, hot slot switch, backup recovery, export/import).
+## - Renders clothed 3D voxel character portraits directly from each slot's `player_recipe + closet + designs`,
+##   alongside biome (`海岛` / `湖区`), season, home stage, days lived, total bells, UGC count & timestamp.
+## - Enforces two-step inline delete confirmation, zero-overwrite backup recovery promotion (`一键恢复存档`),
+##   and portable `.mvsave.json` bundle export/import (including all referenced `ugc/*.json` blueprints).
+## - Strictly `<= 2` container layers (`Chassis -> Recessed LCD`), zero pure-black pixels, zero keycap shortcut clutter,
+##   and zero overflow/overlap across `1320x828` (`660x414`), `1920x1080` (`640x360`), `800x500`, and `540x360`.
+
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
+const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+const IsleClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
+const IsleDesignsScript = preload("res://scripts/isle/activities/isle_designs.gd")
+const Maker = preload("res://scripts/valley_character_maker.gd")
+
+signal enter_slot_requested(slot_id: String)
+signal create_new_slot_requested()
+signal manual_save_requested()
+signal return_to_startup_requested()
+signal slot_recovered(source_slot: String, restored_slot: String)
+signal slot_imported(new_slot: String, src_path: String)
+signal slot_exported(slot_id: String, out_path: String)
+signal slot_deleted(slot_id: String)
+signal preview_biome_changed(is_lake: bool, hemisphere: String)
+signal closed()
+
+const CARDS_PER_PAGE: int = 2
+const BUNDLES_PER_PAGE: int = 3
+
+const SEASON_META: Dictionary = {
+	"spring": {"label": "春季", "icon": "sakura", "bg": "#FBF0F4", "bd": "#E5BAC9", "fg": "#8E3D58"},
+	"summer": {"label": "夏季", "icon": "leaf", "bg": "#ECF6EC", "bd": "#AED4B2", "fg": "#286B3E"},
+	"autumn": {"label": "秋季", "icon": "maple", "bg": "#FCF1E3", "bd": "#E4BC8E", "fg": "#8A4D1E"},
+	"winter": {"label": "冬季", "icon": "snowflake", "bg": "#EAF3FA", "bd": "#B2CEE4", "fg": "#315E82"},
+}
+
+var save_store: IsleSaveScript = null
+var is_open: bool = false
+var mode: String = "startup" # "startup" | "ingame"
+var active_slot_id: String = ""
+var active_read_only: bool = false
+var active_recovered_backup: bool = false
+var active_volatile: bool = false
+var _live_world_getter: Callable = Callable()
+
+var slots: Array[Dictionary] = []
+var selected_index: int = 0
+var page: int = 0
+
+var _sub_mode: String = "slots" # "slots" | "import"
+var _bundles: Array[Dictionary] = []
+var _selected_bundle_idx: int = 0
+var _bundle_page: int = 0
+
+var _confirm_delete_slot: String = ""
+var _feedback_text: String = ""
+var _feedback_is_error: bool = false
+var _tab_anim_s: float = 1.0
+var _cursor_phase_s: float = 0.0
+
+var _tier: int = M.TIER_DESKTOP
+var _is_compact: bool = false
+var _kstate: M.KeycapState = M.KeycapState.new()
+var _maker: Maker = null
+var _portrait_cache: Dictionary = {} # cache_key -> ImageTexture
+
+var _panel_rect: Rect2 = Rect2()
+var _close_rect: Rect2 = Rect2()
+var _header_save_rect: Rect2 = Rect2()
+var _header_title_return_rect: Rect2 = Rect2()
+var _lcd_rect: Rect2 = Rect2()
+var _card_rects: Array[Dictionary] = [] # [{rect, index}]
+var _pag_prev_rect: Rect2 = Rect2()
+var _pag_next_rect: Rect2 = Rect2()
+var _btn_new_rect: Rect2 = Rect2()
+var _btn_import_rect: Rect2 = Rect2()
+var _btn_delete_rect: Rect2 = Rect2()
+var _btn_export_rect: Rect2 = Rect2()
+var _btn_primary_rect: Rect2 = Rect2()
+var _btn_confirm_del_rect: Rect2 = Rect2()
+var _btn_cancel_del_rect: Rect2 = Rect2()
+
+var _btn_imp_back_rect: Rect2 = Rect2()
+var _btn_imp_browse_rect: Rect2 = Rect2()
+var _btn_imp_folder_rect: Rect2 = Rect2()
+var _btn_imp_apply_rect: Rect2 = Rect2()
+
+
+func _ready() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(_on_resized)
+
+
+func _on_resized() -> void:
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func setup(p_store: IsleSaveScript) -> void:
+	save_store = p_store if p_store != null else IsleSaveScript.new()
+
+
+func open_startup(focus_slot_id: String = "") -> void:
+	if save_store == null:
+		save_store = IsleSaveScript.new()
+	mode = "startup"
+	active_slot_id = ""
+	active_read_only = false
+	active_recovered_backup = false
+	active_volatile = false
+	_live_world_getter = Callable()
+	_sub_mode = "slots"
+	_confirm_delete_slot = ""
+	_feedback_text = ""
+	_feedback_is_error = false
+	_tab_anim_s = 1.0
+	is_open = true
+	visible = true
+	_kstate.reset(self)
+	refresh_slots(focus_slot_id)
+	_compute_layout()
+	IsleMotionScript.animate_modal_open(self, 0.185)
+	ValleyPocketUiTheme.play_sfx("open", self)
+	_emit_selected_biome_preview()
+	queue_redraw()
+
+
+func open_ingame(p_active_slot: String, p_read_only: bool = false, p_recovered_backup: bool = false, p_live_world_getter: Callable = Callable(), p_volatile: bool = false) -> void:
+	if save_store == null:
+		save_store = IsleSaveScript.new()
+	mode = "ingame"
+	active_slot_id = p_active_slot
+	active_read_only = p_read_only
+	active_recovered_backup = p_recovered_backup
+	active_volatile = p_volatile
+	_live_world_getter = p_live_world_getter
+	_sub_mode = "slots"
+	_confirm_delete_slot = ""
+	_feedback_text = ""
+	_feedback_is_error = false
+	if active_recovered_backup:
+		_feedback_text = "当前为备份只读预览，点右下「另存为可写档」即可恢复正常保存"
+	elif active_read_only and not active_volatile:
+		_feedback_text = "当前会话处于只读保护模式"
+	_tab_anim_s = 1.0
+	is_open = true
+	visible = true
+	_kstate.reset(self)
+	refresh_slots(p_active_slot)
+	_compute_layout()
+	IsleMotionScript.animate_modal_open(self, 0.175)
+	ValleyPocketUiTheme.play_sfx("open", self)
+	queue_redraw()
+
+
+func close_modal() -> void:
+	if not is_open:
+		return
+	if mode == "startup":
+		return
+	is_open = false
+	_confirm_delete_slot = ""
+	_kstate.reset(self)
+	ValleyPocketUiTheme.play_sfx("close", self)
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
+
+
+func set_feedback(msg: String, is_err: bool = false) -> void:
+	_feedback_text = msg
+	_feedback_is_error = is_err
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func refresh_slots(prefer_slot_id: String = "") -> void:
+	if save_store == null:
+		save_store = IsleSaveScript.new()
+	var prev_id := prefer_slot_id
+	if prev_id.is_empty() and selected_index >= 0 and selected_index < slots.size():
+		prev_id = String(slots[selected_index].get("slot_id", ""))
+	slots = save_store.list_slots()
+
+	# Overlay live in-memory session state onto active_slot_id card if currently playing it
+	if mode == "ingame" and not active_slot_id.is_empty() and not active_volatile and _live_world_getter.is_valid():
+		var live_v: Variant = _live_world_getter.call()
+		if live_v is Dictionary and not (live_v as Dictionary).is_empty():
+			var live_d := live_v as Dictionary
+			var w_v: Variant = live_d.get("world", null)
+			if w_v is Dictionary and not (w_v as Dictionary).is_empty():
+				var ts_live := int(live_d.get("saved_at_unix", int(Time.get_unix_time_from_system())))
+				var gen_live := int(live_d.get("generation", 1))
+				var sum_live := IsleSaveScript.summarize_world_dict(w_v as Dictionary, ts_live)
+				sum_live["exists"] = true
+				sum_live["slot_id"] = active_slot_id
+				sum_live["status"] = "backup_recoverable" if active_recovered_backup else "ok"
+				sum_live["read_only"] = active_read_only
+				sum_live["saved_at_unix"] = ts_live
+				sum_live["generation"] = gen_live
+				var replaced := false
+				for i in range(slots.size()):
+					if String(slots[i].get("slot_id", "")) == active_slot_id:
+						sum_live["has_backup"] = bool(slots[i].get("has_backup", false))
+						sum_live["primary_error"] = String(slots[i].get("primary_error", ""))
+						slots[i] = sum_live
+						replaced = true
+						break
+				if not replaced:
+					slots.push_front(sum_live)
+
+	selected_index = 0
+	if not prev_id.is_empty():
+		for i in range(slots.size()):
+			if String(slots[i].get("slot_id", "")) == prev_id:
+				selected_index = i
+				break
+	if slots.is_empty():
+		selected_index = -1
+		page = 0
+	else:
+		selected_index = clampi(selected_index, 0, slots.size() - 1)
+		page = selected_index / CARDS_PER_PAGE
+	_confirm_delete_slot = ""
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func refresh_bundles() -> void:
+	if save_store == null:
+		save_store = IsleSaveScript.new()
+	_bundles = save_store.list_exported_bundles()
+	if _bundles.is_empty():
+		_selected_bundle_idx = -1
+		_bundle_page = 0
+	else:
+		_selected_bundle_idx = clampi(_selected_bundle_idx if _selected_bundle_idx >= 0 else 0, 0, _bundles.size() - 1)
+		_bundle_page = _selected_bundle_idx / BUNDLES_PER_PAGE
+	if is_open:
+		_compute_layout()
+		queue_redraw()
+
+
+func get_selected_slot() -> Dictionary:
+	if selected_index < 0 or selected_index >= slots.size():
+		return {}
+	return slots[selected_index]
+
+
+func get_selected_slot_id() -> String:
+	var s := get_selected_slot()
+	return String(s.get("slot_id", ""))
+
+
+func select_slot_by_id(slot_id: String) -> bool:
+	for i in range(slots.size()):
+		if String(slots[i].get("slot_id", "")) == slot_id:
+			selected_index = i
+			page = i / CARDS_PER_PAGE
+			_confirm_delete_slot = ""
+			_compute_layout()
+			_emit_selected_biome_preview()
+			queue_redraw()
+			return true
+	return false
+
+
+func _emit_selected_biome_preview() -> void:
+	if mode != "startup":
+		return
+	var s := get_selected_slot()
+	if s.is_empty():
+		return
+	preview_biome_changed.emit(bool(s.get("is_lake", false)), String(s.get("hemisphere", "north")))
+
+
+func _process(delta: float) -> void:
+	if not is_open:
+		return
+	var dirty := false
+	if _tab_anim_s < IsleMotionScript.TAB_SWITCH_DUR_S:
+		_tab_anim_s = minf(IsleMotionScript.TAB_SWITCH_DUR_S, _tab_anim_s + delta)
+		dirty = true
+	if DisplayServer.get_name() != "headless":
+		var prev_pulse := sin(_cursor_phase_s * TAU * 2.1) > 0.15
+		_cursor_phase_s += delta
+		var next_pulse := sin(_cursor_phase_s * TAU * 2.1) > 0.15
+		if prev_pulse != next_pulse:
+			dirty = true
+	if dirty:
+		queue_redraw()
+
+
+func _get_slot_portrait(slot_info: Dictionary) -> ImageTexture:
+	var sid := String(slot_info.get("slot_id", "default"))
+	var gen := int(slot_info.get("generation", 0))
+	var st := String(slot_info.get("status", "ok"))
+	var p_name := String(slot_info.get("player_name", "麦麦"))
+	var c_key := "%s::%d::%s::%s" % [sid, gen, st, p_name]
+	if _portrait_cache.has(c_key):
+		return _portrait_cache[c_key] as ImageTexture
+	if _maker == null:
+		_maker = Maker.new()
+	var base_rec: Dictionary = {}
+	var raw_rec_v: Variant = slot_info.get("player_recipe", {})
+	if raw_rec_v is Dictionary and not (raw_rec_v as Dictionary).is_empty():
+		base_rec = Maker.read_recipe(raw_rec_v as Dictionary)
+	if base_rec.is_empty():
+		base_rec = IsleOnboardingScript.get_preset_base_recipe(String(slot_info.get("player_preset", "clover")))
+	var cl_v: Variant = slot_info.get("closet", {})
+	var ds_v: Variant = slot_info.get("designs", {})
+	var look: Dictionary = IsleClosetScript.render_recipe(base_rec)
+	if cl_v is Dictionary and not (cl_v as Dictionary).is_empty():
+		var cl_inst := IsleClosetScript.new()
+		cl_inst.from_dict(cl_v as Dictionary)
+		if cl_inst.bootstrapped:
+			var ds_inst := IsleDesignsScript.new()
+			if ds_v is Dictionary and not (ds_v as Dictionary).is_empty():
+				ds_inst.from_dict(ds_v as Dictionary)
+			look = cl_inst.apply_to_recipe(base_rec, ds_inst)
+	var img: Image = _maker.render(look, 0, false)
+	if img == null or img.is_empty():
+		return null
+	var tex := ImageTexture.create_from_image(img)
+	if _portrait_cache.size() > 32:
+		_portrait_cache.clear()
+	_portrait_cache[c_key] = tex
+	return tex
+
+
+static func _format_bells(amount: int) -> String:
+	var s := str(maxi(0, amount))
+	var out := ""
+	var cnt := 0
+	for i in range(s.length() - 1, -1, -1):
+		if cnt > 0 and (cnt % 3) == 0:
+			out = "," + out
+		out = s.substr(i, 1) + out
+		cnt += 1
+	return "%s G" % out
+
+
+static func _format_saved_time(unix_sec: int) -> String:
+	if unix_sec <= 0:
+		return "尚未落盘"
+	var now_s := int(Time.get_unix_time_from_system())
+	var diff := now_s - unix_sec
+	if diff >= 0 and diff < 45:
+		return "刚刚"
+	var dt := Time.get_datetime_dict_from_unix_time(unix_sec)
+	return "%02d-%02d %02d:%02d" % [
+		int(dt.get("month", 1)),
+		int(dt.get("day", 1)),
+		int(dt.get("hour", 0)),
+		int(dt.get("minute", 0)),
+	]
+
+
+static func _home_stage_label(stage: int, phase: String) -> String:
+	if phase == "checkin":
+		return "待登记船票"
+	if stage <= 0:
+		return "露营帐篷"
+	if stage == 1:
+		return "家园小屋"
+	if stage == 2:
+		return "宽敞住宅"
+	return "多室宅邸"
+
+
+func get_panel_rect() -> Rect2:
+	_compute_layout()
+	return _panel_rect
+
+
+func _clear_action_rects() -> void:
+	_close_rect = Rect2()
+	_header_save_rect = Rect2()
+	_header_title_return_rect = Rect2()
+	_card_rects.clear()
+	_pag_prev_rect = Rect2()
+	_pag_next_rect = Rect2()
+	_btn_new_rect = Rect2()
+	_btn_import_rect = Rect2()
+	_btn_delete_rect = Rect2()
+	_btn_export_rect = Rect2()
+	_btn_primary_rect = Rect2()
+	_btn_confirm_del_rect = Rect2()
+	_btn_cancel_del_rect = Rect2()
+	_btn_imp_back_rect = Rect2()
+	_btn_imp_browse_rect = Rect2()
+	_btn_imp_folder_rect = Rect2()
+	_btn_imp_apply_rect = Rect2()
+
+
+func _compute_layout() -> void:
+	_clear_action_rects()
+	var vp := size
+	if vp.x < 32.0 or vp.y < 32.0:
+		return
+	_tier = M.ui_tier(vp)
+	_is_compact = (_tier != M.TIER_DESKTOP)
+
+	var margin_x := 12.0 if _tier == M.TIER_TINY else 20.0
+	var margin_y := 10.0 if _is_compact else 18.0
+	var pw := minf(vp.x - margin_x * 2.0, 588.0 if not _is_compact else 564.0)
+	var ph := minf(vp.y - margin_y * 2.0, 382.0 if not _is_compact else 340.0)
+	_panel_rect = Rect2(roundf((vp.x - pw) * 0.5), roundf((vp.y - ph) * 0.5), roundf(pw), roundf(ph))
+
+	var pad := 12.0 if _tier == M.TIER_TINY else 14.0
+	var header_h := 38.0 if _is_compact else 46.0
+	var hy := roundf(_panel_rect.position.y + (header_h - 26.0) * 0.5)
+
+	if mode == "ingame":
+		var close_sz := 26.0 if _is_compact else 28.0
+		_close_rect = Rect2(roundf(_panel_rect.end.x - pad - close_sz), roundf(_panel_rect.position.y + (header_h - close_sz) * 0.5), close_sz, close_sz)
+		var ret_w := 82.0 if _tier == M.TIER_TINY else 88.0
+		_header_title_return_rect = Rect2(roundf(_close_rect.position.x - 6.0 - ret_w), hy, ret_w, 26.0)
+		if _sub_mode == "slots":
+			var sv_w := 96.0 if _tier == M.TIER_TINY else 98.0
+			_header_save_rect = Rect2(roundf(_header_title_return_rect.position.x - 6.0 - sv_w), hy, sv_w, 26.0)
+
+	var groove_y := roundf(_panel_rect.position.y + header_h)
+	var footer_h := 30.0 if _is_compact else 32.0
+	var footer_y := roundf(_panel_rect.end.y - pad - footer_h)
+	var fb_strip_h := 18.0 if not _feedback_text.is_empty() else 0.0
+	var lcd_top := groove_y + 7.0
+	var lcd_bot := footer_y - 7.0 - (fb_strip_h + 3.0 if fb_strip_h > 0.0 else 0.0)
+	_lcd_rect = Rect2(roundf(_panel_rect.position.x + pad), lcd_top, roundf(_panel_rect.size.x - pad * 2.0), maxf(80.0, roundf(lcd_bot - lcd_top)))
+
+	if _sub_mode == "slots":
+		_layout_slots_subview(footer_y, footer_h, pad)
+	else:
+		_layout_import_subview(footer_y, footer_h, pad)
+
+
+func _layout_slots_subview(footer_y: float, footer_h: float, pad: float) -> void:
+	var total_pages := maxi(1, int(ceilf(float(slots.size()) / float(CARDS_PER_PAGE))))
+	page = clampi(page, 0, total_pages - 1)
+	var pag_h := 22.0 if total_pages > 1 else 0.0
+	var inner_pad := 7.0 if _is_compact else 9.0
+	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - (pag_h + 4.0 if pag_h > 0.0 else 0.0)
+	var gap_y := 6.0 if _is_compact else 8.0
+	var card_h := floorf((avail_h - gap_y * float(CARDS_PER_PAGE - 1)) / float(CARDS_PER_PAGE))
+	card_h = clampf(card_h, 66.0, 108.0)
+	var start_idx := page * CARDS_PER_PAGE
+	var end_idx := mini(slots.size(), start_idx + CARDS_PER_PAGE)
+	var cx := roundf(_lcd_rect.position.x + inner_pad)
+	var cw := roundf(_lcd_rect.size.x - inner_pad * 2.0)
+	var cy := roundf(_lcd_rect.position.y + inner_pad)
+	for idx in range(start_idx, end_idx):
+		_card_rects.append({"rect": Rect2(cx, cy, cw, card_h), "index": idx})
+		cy = roundf(cy + card_h + gap_y)
+
+	if total_pages > 1:
+		var pag_y := roundf(_lcd_rect.end.y - inner_pad - pag_h)
+		var btn_w := 24.0 if _is_compact else 28.0
+		var mid_w := 48.0 if _is_compact else 56.0
+		var tot_w := btn_w * 2.0 + mid_w + 8.0
+		var px0 := roundf(_lcd_rect.position.x + (_lcd_rect.size.x - tot_w) * 0.5)
+		_pag_prev_rect = Rect2(px0, pag_y, btn_w, pag_h)
+		_pag_next_rect = Rect2(px0 + btn_w + 4.0 + mid_w + 4.0, pag_y, btn_w, pag_h)
+
+	var left_x := roundf(_panel_rect.position.x + pad)
+	var right_x := roundf(_panel_rect.end.x - pad)
+	var sel := get_selected_slot()
+	var sel_id := String(sel.get("slot_id", ""))
+
+	if not _confirm_delete_slot.is_empty() and _confirm_delete_slot == sel_id:
+		var cancel_w := 68.0 if _tier == M.TIER_TINY else 74.0
+		var conf_w := 96.0 if _tier == M.TIER_TINY else 102.0
+		_btn_cancel_del_rect = Rect2(roundf(right_x - cancel_w), footer_y, cancel_w, footer_h)
+		_btn_confirm_del_rect = Rect2(roundf(_btn_cancel_del_rect.position.x - 6.0 - conf_w), footer_y, conf_w, footer_h)
+		return
+
+	var new_w := 96.0 if _tier == M.TIER_TINY else 100.0
+	var imp_w := 96.0 if _tier == M.TIER_TINY else 100.0
+	_btn_new_rect = Rect2(left_x, footer_y, new_w, footer_h)
+	_btn_import_rect = Rect2(roundf(_btn_new_rect.end.x + 6.0), footer_y, imp_w, footer_h)
+
+	if not sel.is_empty():
+		var pri_w := 120.0 if _tier == M.TIER_TINY else 128.0
+		var exp_w := 66.0 if _tier == M.TIER_TINY else 70.0
+		var del_w := 66.0 if _tier == M.TIER_TINY else 70.0
+		_btn_primary_rect = Rect2(roundf(right_x - pri_w), footer_y, pri_w, footer_h)
+		_btn_export_rect = Rect2(roundf(_btn_primary_rect.position.x - 6.0 - exp_w), footer_y, exp_w, footer_h)
+		_btn_delete_rect = Rect2(roundf(_btn_export_rect.position.x - 6.0 - del_w), footer_y, del_w, footer_h)
+
+
+func _layout_import_subview(footer_y: float, footer_h: float, pad: float) -> void:
+	var total_pages := maxi(1, int(ceilf(float(_bundles.size()) / float(BUNDLES_PER_PAGE))))
+	_bundle_page = clampi(_bundle_page, 0, total_pages - 1)
+	var pag_h := 22.0 if total_pages > 1 else 0.0
+	var inner_pad := 7.0 if _is_compact else 9.0
+	var header_note_h := 20.0
+	var avail_h := _lcd_rect.size.y - inner_pad * 2.0 - header_note_h - (pag_h + 4.0 if pag_h > 0.0 else 0.0)
+	var gap_y := 5.0
+	var row_h := clampf(floorf((avail_h - gap_y * float(BUNDLES_PER_PAGE - 1)) / float(BUNDLES_PER_PAGE)), 42.0, 60.0)
+	var start_idx := _bundle_page * BUNDLES_PER_PAGE
+	var end_idx := mini(_bundles.size(), start_idx + BUNDLES_PER_PAGE)
+	var cx := roundf(_lcd_rect.position.x + inner_pad)
+	var cw := roundf(_lcd_rect.size.x - inner_pad * 2.0)
+	var cy := roundf(_lcd_rect.position.y + inner_pad + header_note_h)
+	for idx in range(start_idx, end_idx):
+		_card_rects.append({"rect": Rect2(cx, cy, cw, row_h), "index": idx})
+		cy = roundf(cy + row_h + gap_y)
+
+	if total_pages > 1:
+		var pag_y := roundf(_lcd_rect.end.y - inner_pad - pag_h)
+		var btn_w := 24.0 if _is_compact else 28.0
+		var mid_w := 48.0 if _is_compact else 56.0
+		var tot_w := btn_w * 2.0 + mid_w + 8.0
+		var px0 := roundf(_lcd_rect.position.x + (_lcd_rect.size.x - tot_w) * 0.5)
+		_pag_prev_rect = Rect2(px0, pag_y, btn_w, pag_h)
+		_pag_next_rect = Rect2(px0 + btn_w + 4.0 + mid_w + 4.0, pag_y, btn_w, pag_h)
+
+	var left_x := roundf(_panel_rect.position.x + pad)
+	var right_x := roundf(_panel_rect.end.x - pad)
+	var back_w := 70.0 if _tier == M.TIER_TINY else 76.0
+	var browse_w := 96.0 if _tier == M.TIER_TINY else 102.0
+	var folder_w := 96.0 if _tier == M.TIER_TINY else 102.0
+	var apply_w := 104.0 if _tier == M.TIER_TINY else 116.0
+	_btn_imp_back_rect = Rect2(left_x, footer_y, back_w, footer_h)
+	_btn_imp_browse_rect = Rect2(roundf(_btn_imp_back_rect.end.x + 6.0), footer_y, browse_w, footer_h)
+	if right_x - (_btn_imp_browse_rect.end.x + 6.0) >= apply_w + folder_w + 8.0:
+		_btn_imp_folder_rect = Rect2(roundf(_btn_imp_browse_rect.end.x + 6.0), footer_y, folder_w, footer_h)
+	_btn_imp_apply_rect = Rect2(roundf(right_x - apply_w), footer_y, apply_w, footer_h)
+
+
+static func _rects_overlap(a: Rect2, b: Rect2) -> bool:
+	if a.size.x <= 0.5 or a.size.y <= 0.5 or b.size.x <= 0.5 or b.size.y <= 0.5:
+		return false
+	return a.grow(-0.5).intersects(b.grow(-0.5))
+
+
+func get_layout_audit() -> Dictionary:
+	_compute_layout()
+	var vp := Rect2(Vector2.ZERO, size)
+	var all_rects: Array[Rect2] = [_panel_rect, _lcd_rect]
+	var interactive: Array[Rect2] = []
+	for r in [
+		_close_rect, _header_save_rect, _header_title_return_rect,
+		_pag_prev_rect, _pag_next_rect,
+		_btn_new_rect, _btn_import_rect, _btn_delete_rect, _btn_export_rect, _btn_primary_rect,
+		_btn_confirm_del_rect, _btn_cancel_del_rect,
+		_btn_imp_back_rect, _btn_imp_browse_rect, _btn_imp_folder_rect, _btn_imp_apply_rect,
+	]:
+		if r.size.x > 0.5 and r.size.y > 0.5:
+			all_rects.append(r)
+			interactive.append(r)
+	for c_entry in _card_rects:
+		var cr: Rect2 = c_entry["rect"] as Rect2
+		all_rects.append(cr)
+		interactive.append(cr)
+	var overflow := 0
+	for r_chk in all_rects:
+		if r_chk.position.x < -0.5 or r_chk.position.y < -0.5 or r_chk.end.x > vp.end.x + 0.5 or r_chk.end.y > vp.end.y + 0.5:
+			overflow += 1
+	var overlaps := 0
+	for i in range(interactive.size()):
+		for j in range(i + 1, interactive.size()):
+			if _rects_overlap(interactive[i], interactive[j]):
+				overlaps += 1
+	return {
+		"tier": _tier,
+		"sub_mode": _sub_mode,
+		"overflow": overflow,
+		"internal_overlaps": overlaps,
+		"panel_rect": _panel_rect,
+		"interactive_count": interactive.size(),
+	}
+
+
+func _primary_cta_spec(sel: Dictionary) -> Dictionary:
+	if sel.is_empty():
+		return {"label": "进入家园", "icon": "check", "tone": "locked", "enabled": false, "action": "none"}
+	var st := String(sel.get("status", "ok"))
+	var sid := String(sel.get("slot_id", ""))
+	if st == "backup_recoverable":
+		return {"label": "一键恢复", "icon": "lifebuoy", "tone": "coral", "enabled": true, "action": "recover"}
+	if st == "corrupt":
+		return {"label": "存档损坏", "icon": "alert", "tone": "locked", "enabled": false, "action": "none"}
+	if mode == "startup":
+		var lbl_s := "继续登记" if String(sel.get("phase", "")) == "checkin" else "进入家园"
+		return {"label": lbl_s, "icon": "plane" if lbl_s == "继续登记" else "home", "tone": "coral", "enabled": true, "action": "enter"}
+	if sid == active_slot_id:
+		if active_recovered_backup:
+			return {"label": "另存可写档", "icon": "lifebuoy", "tone": "coral", "enabled": true, "action": "recover"}
+		if active_read_only or active_volatile:
+			return {"label": "只读模式", "icon": "save_card", "tone": "locked", "enabled": false, "action": "none"}
+		return {"label": "立即保存", "icon": "save_card", "tone": "mint", "enabled": true, "action": "save"}
+	return {"label": "切换至此档", "icon": "home", "tone": "coral", "enabled": true, "action": "switch"}
+
+
+func _can_delete_slot(sel: Dictionary) -> bool:
+	if sel.is_empty():
+		return false
+	var sid := String(sel.get("slot_id", ""))
+	if mode == "ingame" and sid == active_slot_id:
+		return false
+	return not sid.is_empty()
+
+
+func _can_export_slot(sel: Dictionary) -> bool:
+	if sel.is_empty():
+		return false
+	return String(sel.get("status", "corrupt")) in ["ok", "backup_recoverable"]
+
+
+func trigger_export_selected(dest_path: String = "") -> Dictionary:
+	var sel := get_selected_slot()
+	if not _can_export_slot(sel):
+		set_feedback("损坏且无可用备份的存档无法导出", true)
+		return {"ok": false, "reason": "unexportable"}
+	var sid := String(sel.get("slot_id", ""))
+	var live_w: Dictionary = {}
+	var live_g: int = -1
+	if mode == "ingame" and sid == active_slot_id and not active_volatile and _live_world_getter.is_valid():
+		var lv: Variant = _live_world_getter.call()
+		if lv is Dictionary:
+			var ld := lv as Dictionary
+			if ld.get("world") is Dictionary:
+				live_w = ld["world"] as Dictionary
+				live_g = int(ld.get("generation", 1))
+	var res := save_store.export_slot_bundle(sid, dest_path, live_w, live_g)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		var fn := String(res.get("filename", res.get("path", "")))
+		var ugc_n := int(res.get("ugc_count", 0))
+		var ugc_tag := "（含 %d 件自制物）" % ugc_n if ugc_n > 0 else ""
+		set_feedback("已导出存档包：%s%s" % [fn, ugc_tag], false)
+		slot_exported.emit(sid, String(res.get("abs_path", res.get("path", ""))))
+	else:
+		ValleyPocketUiTheme.play_sfx("cancel", self)
+		set_feedback("导出失败：%s" % String(res.get("reason", "unknown")), true)
+	return res
+
+
+func trigger_import_path(src_path: String) -> Dictionary:
+	if save_store == null:
+		save_store = IsleSaveScript.new()
+	var res := save_store.import_slot_bundle(src_path)
+	if bool(res.get("ok", false)):
+		var new_id := String(res.get("slot_id", ""))
+		ValleyPocketUiTheme.play_sfx("success", self)
+		_sub_mode = "slots"
+		_tab_anim_s = 0.0
+		refresh_slots(new_id)
+		var sum_d: Dictionary = res.get("summary", {}) as Dictionary
+		set_feedback("已导入「%s · %s」为独立新档" % [String(sum_d.get("player_name", "麦麦")), String(sum_d.get("island_name", new_id))], false)
+		_emit_selected_biome_preview()
+		slot_imported.emit(new_id, src_path)
+	else:
+		ValleyPocketUiTheme.play_sfx("cancel", self)
+		set_feedback("导入校验未通过：%s" % String(res.get("reason", "invalid_bundle")), true)
+	return res
+
+
+func trigger_recover_selected() -> Dictionary:
+	var sel := get_selected_slot()
+	if sel.is_empty():
+		return {"ok": false, "reason": "no_selection"}
+	var sid := String(sel.get("slot_id", ""))
+	var res := save_store.recover_slot_from_backup(sid)
+	if bool(res.get("ok", false)):
+		var new_id := String(res.get("restored_slot", ""))
+		ValleyPocketUiTheme.play_sfx("success", self)
+		refresh_slots(new_id)
+		set_feedback("已从备份恢复为可写新档（原异常档已保留未覆盖）", false)
+		_emit_selected_biome_preview()
+		slot_recovered.emit(sid, new_id)
+	else:
+		ValleyPocketUiTheme.play_sfx("cancel", self)
+		set_feedback("备份恢复失败：%s" % String(res.get("reason", "recover_failed")), true)
+	return res
+
+
+func request_delete_selected() -> bool:
+	var sel := get_selected_slot()
+	if not _can_delete_slot(sel):
+		if mode == "ingame" and String(sel.get("slot_id", "")) == active_slot_id:
+			set_feedback("正在游玩的当前家园不可直接删除，请先切换或返回选档页", true)
+		return false
+	_confirm_delete_slot = String(sel.get("slot_id", ""))
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	_compute_layout()
+	queue_redraw()
+	return true
+
+
+func cancel_delete_confirm() -> void:
+	_confirm_delete_slot = ""
+	ValleyPocketUiTheme.play_sfx("cancel", self)
+	_compute_layout()
+	queue_redraw()
+
+
+func confirm_delete_selected() -> Dictionary:
+	var sel := get_selected_slot()
+	var sid := String(sel.get("slot_id", ""))
+	if sid.is_empty() or _confirm_delete_slot != sid or not _can_delete_slot(sel):
+		_confirm_delete_slot = ""
+		_compute_layout()
+		queue_redraw()
+		return {"ok": false, "reason": "delete_not_armed"}
+	var isl_nm := String(sel.get("island_name", sid))
+	var res := save_store.delete_slot(sid)
+	_confirm_delete_slot = ""
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("close", self)
+		refresh_slots()
+		set_feedback("已删除存档「%s」" % isl_nm, false)
+		_emit_selected_biome_preview()
+		slot_deleted.emit(sid)
+	else:
+		set_feedback("删除失败：%s" % String(res.get("reason", "delete_failed")), true)
+	return res
+
+
+func _open_native_import_dialog() -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	var start_dir := ProjectSettings.globalize_path(save_store.default_export_dir())
+	DirAccess.make_dir_recursive_absolute(start_dir)
+	var filters := PackedStringArray(["*.json ; MaiValley Save Bundle"])
+	DisplayServer.file_dialog_show(
+		"选择要导入的家园存档包 (.mvsave.json)",
+		start_dir,
+		"",
+		false,
+		DisplayServer.FILE_DIALOG_MODE_OPEN_FILE,
+		filters,
+		func(status: bool, selected_paths: PackedStringArray, _filter_idx: int) -> void:
+			if status and not selected_paths.is_empty():
+				trigger_import_path(String(selected_paths[0]))
+	)
+
+
+func _hit_id_at(pt: Vector2) -> String:
+	if _close_rect.has_point(pt):
+		return "close"
+	if _header_save_rect.has_point(pt):
+		return "hdr_save"
+	if _header_title_return_rect.has_point(pt):
+		return "hdr_return"
+	if _pag_prev_rect.has_point(pt):
+		return "pag_prev"
+	if _pag_next_rect.has_point(pt):
+		return "pag_next"
+	for c_entry in _card_rects:
+		var cr: Rect2 = c_entry["rect"] as Rect2
+		if cr.has_point(pt):
+			return "card_%d" % int(c_entry["index"])
+	if _sub_mode == "slots":
+		if _btn_confirm_del_rect.has_point(pt):
+			return "confirm_del"
+		if _btn_cancel_del_rect.has_point(pt):
+			return "cancel_del"
+		if _btn_new_rect.has_point(pt):
+			return "new_slot"
+		if _btn_import_rect.has_point(pt):
+			return "open_import"
+		if _btn_delete_rect.has_point(pt):
+			return "delete_slot"
+		if _btn_export_rect.has_point(pt):
+			return "export_slot"
+		if _btn_primary_rect.has_point(pt):
+			return "primary_cta"
+	else:
+		if _btn_imp_back_rect.has_point(pt):
+			return "imp_back"
+		if _btn_imp_browse_rect.has_point(pt):
+			return "imp_browse"
+		if _btn_imp_folder_rect.has_point(pt):
+			return "imp_folder"
+		if _btn_imp_apply_rect.has_point(pt):
+			return "imp_apply"
+	return ""
+
+
+func _activate_hit(hit_id: String) -> void:
+	if hit_id.is_empty():
+		return
+	if hit_id.begins_with("card_"):
+		var idx := int(hit_id.substr(5))
+		if _sub_mode == "slots":
+			if idx >= 0 and idx < slots.size():
+				var changed := (selected_index != idx)
+				selected_index = idx
+				_confirm_delete_slot = ""
+				if changed:
+					ValleyPocketUiTheme.play_sfx("cursor", self)
+					_emit_selected_biome_preview()
+				_compute_layout()
+				queue_redraw()
+		else:
+			if idx >= 0 and idx < _bundles.size():
+				_selected_bundle_idx = idx
+				ValleyPocketUiTheme.play_sfx("cursor", self)
+				queue_redraw()
+		return
+
+	match hit_id:
+		"close":
+			close_modal()
+		"hdr_save":
+			if not active_read_only and not active_volatile:
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				manual_save_requested.emit()
+			else:
+				set_feedback("当前会话为只读模式，无法直接覆盖原档", true)
+		"hdr_return":
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			return_to_startup_requested.emit()
+		"pag_prev":
+			if _sub_mode == "slots" and page > 0:
+				page -= 1
+				selected_index = page * CARDS_PER_PAGE
+				_confirm_delete_slot = ""
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_compute_layout()
+				_emit_selected_biome_preview()
+				queue_redraw()
+			elif _sub_mode == "import" and _bundle_page > 0:
+				_bundle_page -= 1
+				_selected_bundle_idx = _bundle_page * BUNDLES_PER_PAGE
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_compute_layout()
+				queue_redraw()
+		"pag_next":
+			if _sub_mode == "slots":
+				var tp := maxi(1, int(ceilf(float(slots.size()) / float(CARDS_PER_PAGE))))
+				if page + 1 < tp:
+					page += 1
+					selected_index = mini(slots.size() - 1, page * CARDS_PER_PAGE)
+					_confirm_delete_slot = ""
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
+					_emit_selected_biome_preview()
+					queue_redraw()
+			else:
+				var tpb := maxi(1, int(ceilf(float(_bundles.size()) / float(BUNDLES_PER_PAGE))))
+				if _bundle_page + 1 < tpb:
+					_bundle_page += 1
+					_selected_bundle_idx = mini(_bundles.size() - 1, _bundle_page * BUNDLES_PER_PAGE)
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
+					queue_redraw()
+		"new_slot":
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+			create_new_slot_requested.emit()
+		"open_import":
+			_sub_mode = "import"
+			_confirm_delete_slot = ""
+			_tab_anim_s = 0.0
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			refresh_bundles()
+		"delete_slot":
+			request_delete_selected()
+		"confirm_del":
+			confirm_delete_selected()
+		"cancel_del":
+			cancel_delete_confirm()
+		"export_slot":
+			trigger_export_selected()
+		"primary_cta":
+			var sel := get_selected_slot()
+			var spec := _primary_cta_spec(sel)
+			if not bool(spec.get("enabled", false)):
+				ValleyPocketUiTheme.play_sfx("cancel", self)
+				return
+			var act := String(spec.get("action", "none"))
+			if act == "recover":
+				trigger_recover_selected()
+			elif act == "save":
+				ValleyPocketUiTheme.play_sfx("confirm", self)
+				manual_save_requested.emit()
+			elif act in ["enter", "switch"]:
+				var sid := String(sel.get("slot_id", ""))
+				if not sid.is_empty():
+					ValleyPocketUiTheme.play_sfx("confirm", self)
+					enter_slot_requested.emit(sid)
+		"imp_back":
+			_sub_mode = "slots"
+			_tab_anim_s = 0.0
+			ValleyPocketUiTheme.play_sfx("tab", self)
+			_compute_layout()
+			queue_redraw()
+		"imp_browse":
+			ValleyPocketUiTheme.play_sfx("open", self)
+			_open_native_import_dialog()
+		"imp_folder":
+			if save_store != null and DisplayServer.get_name() != "headless":
+				var exp_abs := ProjectSettings.globalize_path(save_store.default_export_dir())
+				DirAccess.make_dir_recursive_absolute(exp_abs)
+				OS.shell_open(exp_abs)
+				set_feedback("已在系统中打开存档备份目录", false)
+		"imp_apply":
+			if _selected_bundle_idx >= 0 and _selected_bundle_idx < _bundles.size():
+				var bp := String(_bundles[_selected_bundle_idx].get("abs_path", ""))
+				trigger_import_path(bp)
+
+
+func _collect_hit_rects() -> Dictionary:
+	var out: Dictionary = {}
+	if _close_rect.has_area():
+		out["close"] = _close_rect
+	if _header_save_rect.has_area():
+		out["hdr_save"] = _header_save_rect
+	if _header_title_return_rect.has_area():
+		out["hdr_return"] = _header_title_return_rect
+	if _pag_prev_rect.has_area():
+		out["pag_prev"] = _pag_prev_rect
+	if _pag_next_rect.has_area():
+		out["pag_next"] = _pag_next_rect
+	for c_entry in _card_rects:
+		var cr: Rect2 = c_entry["rect"] as Rect2
+		if cr.has_area():
+			out["card_%d" % int(c_entry["index"])] = cr
+	if _sub_mode == "slots":
+		if _btn_confirm_del_rect.has_area():
+			out["confirm_del"] = _btn_confirm_del_rect
+		if _btn_cancel_del_rect.has_area():
+			out["cancel_del"] = _btn_cancel_del_rect
+		if _btn_new_rect.has_area():
+			out["new_slot"] = _btn_new_rect
+		if _btn_import_rect.has_area():
+			out["open_import"] = _btn_import_rect
+		if _btn_delete_rect.has_area():
+			out["delete_slot"] = _btn_delete_rect
+		if _btn_export_rect.has_area():
+			out["export_slot"] = _btn_export_rect
+		if _btn_primary_rect.has_area():
+			out["primary_cta"] = _btn_primary_rect
+	else:
+		if _btn_imp_back_rect.has_area():
+			out["imp_back"] = _btn_imp_back_rect
+		if _btn_imp_browse_rect.has_area():
+			out["imp_browse"] = _btn_imp_browse_rect
+		if _btn_imp_folder_rect.has_area():
+			out["imp_folder"] = _btn_imp_folder_rect
+		if _btn_imp_apply_rect.has_area():
+			out["imp_apply"] = _btn_imp_apply_rect
+	return out
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not is_open:
+		return
+	var hit_map := _collect_hit_rects()
+	if event is InputEventMouseMotion:
+		_kstate.update(self, event, hit_map)
+		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP and mb.pressed:
+			_activate_hit("pag_prev")
+			accept_event()
+			return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN and mb.pressed:
+			_activate_hit("pag_next")
+			accept_event()
+			return
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		var hid := _hit_id_at(mb.position)
+		if mb.pressed:
+			if mode == "ingame" and not _panel_rect.has_point(mb.position):
+				close_modal()
+				accept_event()
+				return
+			_kstate.update(self, event, hit_map)
+			# Double-click on a healthy slot card enters/switches directly!
+			if mb.double_click and hid.begins_with("card_") and _sub_mode == "slots":
+				_activate_hit(hid)
+				var sel := get_selected_slot()
+				var spec := _primary_cta_spec(sel)
+				if String(spec.get("action", "")) in ["enter", "switch"]:
+					_activate_hit("primary_cta")
+			accept_event()
+		else:
+			var prev_p := _kstate.pressed_id
+			_kstate.update(self, event, hit_map)
+			if not prev_p.is_empty() and prev_p == hid:
+				_activate_hit(hid)
+			accept_event()
+
+
+func _unhandled_input(event: InputEvent) -> void:
+	if not is_open or not (event is InputEventKey):
+		return
+	var ke := event as InputEventKey
+	if not ke.pressed or ke.echo:
+		return
+	match ke.keycode:
+		KEY_ESCAPE:
+			if not _confirm_delete_slot.is_empty():
+				cancel_delete_confirm()
+				get_viewport().set_input_as_handled()
+			elif _sub_mode == "import":
+				_activate_hit("imp_back")
+				get_viewport().set_input_as_handled()
+			elif mode == "ingame":
+				close_modal()
+				get_viewport().set_input_as_handled()
+		KEY_UP:
+			if _sub_mode == "slots" and slots.size() > 1:
+				selected_index = maxi(0, selected_index - 1)
+				page = selected_index / CARDS_PER_PAGE
+				_confirm_delete_slot = ""
+				ValleyPocketUiTheme.play_sfx("cursor", self)
+				_compute_layout()
+				_emit_selected_biome_preview()
+				queue_redraw()
+				get_viewport().set_input_as_handled()
+			elif _sub_mode == "import" and _bundles.size() > 1:
+				_selected_bundle_idx = maxi(0, _selected_bundle_idx - 1)
+				_bundle_page = _selected_bundle_idx / BUNDLES_PER_PAGE
+				ValleyPocketUiTheme.play_sfx("cursor", self)
+				_compute_layout()
+				queue_redraw()
+				get_viewport().set_input_as_handled()
+		KEY_DOWN:
+			if _sub_mode == "slots" and slots.size() > 1:
+				selected_index = mini(slots.size() - 1, selected_index + 1)
+				page = selected_index / CARDS_PER_PAGE
+				_confirm_delete_slot = ""
+				ValleyPocketUiTheme.play_sfx("cursor", self)
+				_compute_layout()
+				_emit_selected_biome_preview()
+				queue_redraw()
+				get_viewport().set_input_as_handled()
+			elif _sub_mode == "import" and _bundles.size() > 1:
+				_selected_bundle_idx = mini(_bundles.size() - 1, _selected_bundle_idx + 1)
+				_bundle_page = _selected_bundle_idx / BUNDLES_PER_PAGE
+				ValleyPocketUiTheme.play_sfx("cursor", self)
+				_compute_layout()
+				queue_redraw()
+				get_viewport().set_input_as_handled()
+		KEY_ENTER, KEY_KP_ENTER:
+			if _sub_mode == "slots" and _confirm_delete_slot.is_empty():
+				if slots.is_empty():
+					_activate_hit("new_slot")
+				else:
+					_activate_hit("primary_cta")
+				get_viewport().set_input_as_handled()
+			elif _sub_mode == "import" and _selected_bundle_idx >= 0:
+				_activate_hit("imp_apply")
+				get_viewport().set_input_as_handled()
+
+
+func _draw() -> void:
+	if not is_open:
+		return
+	_compute_layout()
+	var f := M.get_body_font()
+	if f == null:
+		return
+
+	# Warm translucent backdrop (lighter in startup mode so the live 3D HD-2D Harbor/Lake vista breathes behind!)
+	var bd_col := Color(0.16, 0.14, 0.12, 0.24) if mode == "startup" else M.COL_BACKDROP
+	draw_rect(Rect2(Vector2.ZERO, size), bd_col, true)
+
+	# Layer 1: Tactile Molded Beige Millennium Hardware Chassis
+	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
+
+	var header_title := "导入家园存档包" if _sub_mode == "import" else ("选择家园存档" if mode == "startup" else "家园存档管理")
+	var right_lim := _panel_rect.end.x - 16.0
+	if _header_save_rect.size.x > 0.0:
+		right_lim = _header_save_rect.position.x - 6.0
+	elif _header_title_return_rect.size.x > 0.0:
+		right_lim = _header_title_return_rect.position.x - 6.0
+	elif _close_rect.size.x > 0.0:
+		right_lim = _close_rect.position.x - 6.0
+	elif mode == "startup":
+		right_lim = _panel_rect.end.x - 118.0
+	M.draw_module_header(self, _panel_rect, header_title, f, true, right_lim, true, mode == "ingame" and not _is_compact and _header_save_rect.size.x <= 0.0)
+
+	# Top-right controls / startup counter pill
+	if mode == "startup":
+		var cnt_txt := "暂无存档" if slots.is_empty() else ("共 %d 个家园" % slots.size())
+		var pw_c := roundf(M.measure_text_px(cnt_txt, 12) + 42.0)
+		var header_h := 38.0 if _is_compact else 46.0
+		var pill_r := Rect2(roundf(_panel_rect.end.x - 14.0 - pw_c), roundf(_panel_rect.position.y + (header_h - 22.0) * 0.5), pw_c, 22.0)
+		M.draw_badge_pill(self, pill_r, "save_card", cnt_txt, Color("#EFE8D6"), Color("#CFC5AE"), M.COL_INK_DEEP)
+	else:
+		if _header_save_rect.size.x > 0.0:
+			var sv_ok := not active_read_only and not active_volatile
+			M.draw_icon_keycap(
+				self,
+				_header_save_rect,
+				"save_card",
+				"立即保存",
+				"mint" if sv_ok else "locked",
+				sv_ok and _kstate.is_pressed("hdr_save"),
+				sv_ok and _kstate.is_hovered("hdr_save")
+			)
+		if _header_title_return_rect.size.x > 0.0:
+			M.draw_icon_keycap(
+				self,
+				_header_title_return_rect,
+				"logout",
+				"选档页",
+				"normal",
+				_kstate.is_pressed("hdr_return"),
+				_kstate.is_hovered("hdr_return")
+			)
+		if _close_rect.size.x > 0.0:
+			M.draw_icon_keycap(
+				self,
+				_close_rect,
+				"close",
+				"",
+				"normal",
+				_kstate.is_pressed("close"),
+				_kstate.is_hovered("close")
+			)
+
+	# Layer 2: Main Recessed Dot-Matrix LCD Screen (strictly <= 2 nested containers!)
+	M.draw_lcd_screen(self, _lcd_rect, false, true)
+
+	var y_off := IsleMotionScript.calc_tab_switch_offset_y(_tab_anim_s)
+	if _sub_mode == "slots":
+		_draw_slots_lcd(f, y_off)
+	else:
+		_draw_import_lcd(f, y_off)
+
+	# Feedback strip above footer (when present)
+	if not _feedback_text.is_empty():
+		var fb_y := roundf(_lcd_rect.end.y + 3.0)
+		var fb_r := Rect2(_lcd_rect.position.x, fb_y, _lcd_rect.size.x, 18.0)
+		var fb_bg := Color("#FCEAE5") if _feedback_is_error else Color("#E9F6EC")
+		var fb_bd := Color("#E2A496") if _feedback_is_error else Color("#A6D4B2")
+		var fb_fg := Color("#9A3220") if _feedback_is_error else Color("#21653A")
+		var fb_ic := "alert" if _feedback_is_error else "check"
+		M.draw_badge_pill(self, fb_r, fb_ic, _feedback_text, fb_bg, fb_bd, fb_fg, false)
+
+	# Footer Mechanical Keycaps
+	if _sub_mode == "slots":
+		_draw_slots_footer(f)
+	else:
+		_draw_import_footer()
+
+
+func _draw_slots_lcd(f: Font, y_off: float) -> void:
+	if slots.is_empty():
+		M.draw_empty_state(
+			self,
+			_lcd_rect,
+			"save_card",
+			"还没有已保存的家园记录",
+			"点左下「新建家园」登记出发船票，或「导入存档」恢复本地备份"
+		)
+		return
+
+	for c_entry in _card_rects:
+		var idx: int = int(c_entry["index"])
+		if idx < 0 or idx >= slots.size():
+			continue
+		var s: Dictionary = slots[idx]
+		var r_base: Rect2 = c_entry["rect"] as Rect2
+		var r := Rect2(r_base.position.x, roundf(r_base.position.y + y_off), r_base.size.x, r_base.size.y)
+		var is_sel := (idx == selected_index)
+		var hit_id := "card_%d" % idx
+		var is_hov := _kstate.is_hovered(hit_id)
+		var sid := String(s.get("slot_id", ""))
+		var st := String(s.get("status", "ok"))
+		var is_active_live := (mode == "ingame" and sid == active_slot_id)
+
+		var fill_c := Color("#FFFDF7") if is_sel else (Color("#FBF7EC") if is_hov else Color("#F5EFE1"))
+		var bd_c := M.COL_HOT if is_sel else (Color("#69B983") if is_active_live else Color("#D6CCB8"))
+		if st == "corrupt":
+			fill_c = Color("#F9ECE9") if is_sel else Color("#F4E6E2")
+			bd_c = M.COL_DANGER if is_sel else Color("#D8A69C")
+		M._draw_round_box(self, r, fill_c, bd_c, 1, 9)
+		if is_sel:
+			M.draw_focus_brackets(self, r, _cursor_phase_s, M.COL_HOT)
+
+		# Left Clothed 3D Voxel Portrait Well
+		var p_pad := 7.0 if r.size.y < 84.0 else 9.0
+		var p_sz := roundf(clampf(r.size.y - p_pad * 2.0, 50.0, 76.0))
+		var port_r := Rect2(roundf(r.position.x + p_pad), roundf(r.position.y + (r.size.y - p_sz) * 0.5), p_sz, p_sz)
+		var is_lk := bool(s.get("is_lake", false))
+		var port_bg := Color("#E5F2EE") if is_lk else Color("#E7F1F8")
+		var port_bd := Color("#A8CCC2") if is_lk else Color("#AFC8DC")
+		if st == "corrupt":
+			port_bg = Color("#EFE3DF")
+			port_bd = Color("#CFA89E")
+		M._draw_round_box(self, port_r, port_bg, port_bd, 1, 8)
+		if st == "corrupt":
+			var err_ic := M.get_duotone_icon("alert", 24, false)
+			if err_ic != null:
+				draw_texture(err_ic, Vector2(roundf(port_r.position.x + (p_sz - 24.0) * 0.5), roundf(port_r.position.y + (p_sz - 24.0) * 0.5)))
+		else:
+			var p_tex := _get_slot_portrait(s)
+			if p_tex != null:
+				var inset := 2.0
+				draw_texture_rect(p_tex, Rect2(port_r.position.x + inset, port_r.position.y + inset, p_sz - inset * 2.0, p_sz - inset * 2.0), false)
+
+		# Right 3-Row Editorial Metadata Readout
+		var tx0 := roundf(port_r.end.x + 10.0)
+		var right_end := roundf(r.end.x - 10.0)
+		var avail_w := maxf(80.0, right_end - tx0)
+		var compact_card := (r.size.y < 82.0)
+
+		# Row 1: Player · Homestead Title + Right Status Badge
+		var status_txt := ""
+		var status_ic := ""
+		var status_bg := Color("#EAF6ED")
+		var status_bd := Color("#9ED2AE")
+		var status_fg := Color("#21653A")
+		if st == "backup_recoverable":
+			status_txt = "备份可恢复"
+			status_ic = "lifebuoy"
+			status_bg = Color("#FFF2DE")
+			status_bd = Color("#E2B678")
+			status_fg = Color("#8C4D16")
+		elif st == "corrupt":
+			status_txt = "主档已损坏"
+			status_ic = "alert"
+			status_bg = Color("#FCE8E4")
+			status_bd = Color("#DF9E92")
+			status_fg = Color("#9B2E1E")
+		elif is_active_live:
+			status_txt = "当前家园"
+			status_ic = "sparkle"
+		elif String(s.get("phase", "")) == "checkin":
+			status_txt = "待登记船票"
+			status_ic = "ticket"
+			status_bg = Color("#EAF2FA")
+			status_bd = Color("#ACC8E2")
+			status_fg = Color("#2E5C84")
+		elif bool(s.get("is_last_active", false)):
+			status_txt = "最近游玩"
+			status_ic = "star"
+			status_bg = Color("#FCF4DE")
+			status_bd = Color("#DFC178")
+			status_fg = Color("#7E5A16")
+
+		var badge_w := 0.0
+		var row1_y := roundf(r.position.y + (5.0 if compact_card else 8.0))
+		if not status_txt.is_empty():
+			badge_w = roundf(M.measure_text_px(status_txt, 12) + 42.0)
+			var br := Rect2(roundf(right_end - badge_w), row1_y, badge_w, 18.0)
+			M.draw_badge_pill(self, br, status_ic, status_txt, status_bg, status_bd, status_fg)
+
+		var title_s := "%s · %s" % [String(s.get("player_name", "麦麦")), String(s.get("island_name", "MaiValley"))]
+		var title_max := maxf(48.0, avail_w - (badge_w + 8.0 if badge_w > 0.0 else 0.0))
+		M.draw_text(
+			self,
+			f,
+			Vector2(tx0, M.text_baseline_y(row1_y, 18.0, 12)),
+			M.fit_text_px(title_s, title_max, 12),
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			12,
+			M.COL_INK_DEEP,
+			true
+		)
+
+		# Row 2: Biome Pill + Season Pill + Days & Home Stage
+		var row2_y := roundf(r.position.y + (r.size.y - 18.0) * 0.5)
+		if st == "corrupt":
+			var err_msg := "错误原因：%s（为保护现场未覆盖原文件）" % String(s.get("primary_error", "corrupt"))
+			M.draw_text(self, f, Vector2(tx0, M.text_baseline_y(row2_y, 18.0, 12)), M.fit_text_px(err_msg, avail_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_DANGER)
+		else:
+			var biome_lbl := "湖区" if is_lk else "海岛"
+			var biome_ic := "water" if is_lk else "sun"
+			var biome_bg := Color("#E5F4EF") if is_lk else Color("#FFF4DE")
+			var biome_bd := Color("#A3CFC2") if is_lk else Color("#E4C482")
+			var biome_fg := Color("#236354") if is_lk else Color("#865818")
+			var bw_p := 64.0
+			M.draw_badge_pill(self, Rect2(tx0, row2_y, bw_p, 18.0), biome_ic, biome_lbl, biome_bg, biome_bd, biome_fg)
+
+			var s_id := String(s.get("season_id", "summer"))
+			var s_meta: Dictionary = SEASON_META.get(s_id, SEASON_META["summer"]) as Dictionary
+			var sw_p := 64.0
+			M.draw_badge_pill(
+				self,
+				Rect2(tx0 + bw_p + 5.0, row2_y, sw_p, 18.0),
+				String(s_meta.get("icon", "leaf")),
+				String(s_meta.get("label", "夏季")),
+				Color(String(s_meta.get("bg", "#ECF6EC"))),
+				Color(String(s_meta.get("bd", "#AED4B2"))),
+				Color(String(s_meta.get("fg", "#286B3E")))
+			)
+
+			var days_n := int(s.get("days_played", 0))
+			var day_str := "启程前" if days_n <= 0 else ("第 %d 天" % days_n)
+			var stage_str := _home_stage_label(int(s.get("home_stage", 0)), String(s.get("phase", "")))
+			var ugc_n := int(s.get("ugc_count", 0))
+			var meta_line := "%s · %s" % [day_str, stage_str]
+			if ugc_n > 0:
+				meta_line += " · 自制 %d" % ugc_n
+			var mx := tx0 + bw_p + 5.0 + sw_p + 8.0
+			M.draw_text(
+				self,
+				f,
+				Vector2(mx, M.text_baseline_y(row2_y, 18.0, 12)),
+				M.fit_text_px(meta_line, maxf(30.0, right_end - mx), 12),
+				HORIZONTAL_ALIGNMENT_LEFT,
+				-1,
+				12,
+				M.COL_SCREEN_INK
+			)
+
+		# Row 3: Total Funds Tag + Saved Timestamp
+		var row3_y := roundf(r.end.y - (22.0 if compact_card else 25.0))
+		if st != "corrupt":
+			var bells_str := _format_bells(int(s.get("total_bells", 0)))
+			var tag_w := clampf(roundf(M.measure_text_px(bells_str, 12) + 28.0), 74.0, 138.0)
+			M.draw_price_tag(self, Rect2(tx0, row3_y, tag_w, 18.0), bells_str, true, true, true)
+		var ts_txt := "保存于 %s" % _format_saved_time(int(s.get("saved_at_unix", 0)))
+		var ts_w := M.measure_text_px(ts_txt, 12)
+		M.draw_text(
+			self,
+			f,
+			Vector2(roundf(maxf(tx0, right_end - ts_w)), M.text_baseline_y(row3_y, 18.0, 12)),
+			ts_txt,
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			12,
+			M.COL_SCREEN_DIM
+		)
+
+	var total_pages := maxi(1, int(ceilf(float(slots.size()) / float(CARDS_PER_PAGE))))
+	if total_pages > 1:
+		var pag_r := Rect2(_lcd_rect.position.x, _pag_prev_rect.position.y, _lcd_rect.size.x, _pag_prev_rect.size.y)
+		M.draw_pagination_bar(self, pag_r, page, total_pages, _is_compact, _kstate)
+
+
+func _draw_slots_footer(f: Font) -> void:
+	var sel := get_selected_slot()
+	var sel_id := String(sel.get("slot_id", ""))
+	if not _confirm_delete_slot.is_empty() and _confirm_delete_slot == sel_id:
+		var warn_s := "确认永久删除「%s」？" % String(sel.get("island_name", sel_id))
+		var wx := _panel_rect.position.x + (12.0 if _tier == M.TIER_TINY else 14.0)
+		var max_w := maxf(60.0, _btn_confirm_del_rect.position.x - wx - 8.0)
+		M.draw_text(
+			self,
+			f,
+			Vector2(wx, M.text_baseline_y(_btn_confirm_del_rect.position.y, _btn_confirm_del_rect.size.y, 12)),
+			M.fit_text_px(warn_s, max_w, 12),
+			HORIZONTAL_ALIGNMENT_LEFT,
+			-1,
+			12,
+			M.COL_DANGER,
+			true
+		)
+		M.draw_icon_keycap(
+			self,
+			_btn_confirm_del_rect,
+			"trash",
+			"确认删除",
+			"danger",
+			_kstate.is_pressed("confirm_del"),
+			_kstate.is_hovered("confirm_del")
+		)
+		M.draw_icon_keycap(
+			self,
+			_btn_cancel_del_rect,
+			"close",
+			"取消",
+			"normal",
+			_kstate.is_pressed("cancel_del"),
+			_kstate.is_hovered("cancel_del")
+		)
+		return
+
+	var empty_highlight := slots.is_empty()
+	M.draw_icon_keycap(
+		self,
+		_btn_new_rect,
+		"sparkle",
+		"新建家园",
+		"coral" if empty_highlight else "mint",
+		_kstate.is_pressed("new_slot"),
+		_kstate.is_hovered("new_slot")
+	)
+	M.draw_icon_keycap(
+		self,
+		_btn_import_rect,
+		"folder",
+		"导入存档",
+		"normal",
+		_kstate.is_pressed("open_import"),
+		_kstate.is_hovered("open_import")
+	)
+
+	if not sel.is_empty():
+		var can_del := _can_delete_slot(sel)
+		M.draw_icon_keycap(
+			self,
+			_btn_delete_rect,
+			"trash",
+			"删除",
+			"normal" if can_del else "locked",
+			can_del and _kstate.is_pressed("delete_slot"),
+			can_del and _kstate.is_hovered("delete_slot")
+		)
+		var can_exp := _can_export_slot(sel)
+		M.draw_icon_keycap(
+			self,
+			_btn_export_rect,
+			"package",
+			"导出",
+			"normal" if can_exp else "locked",
+			can_exp and _kstate.is_pressed("export_slot"),
+			can_exp and _kstate.is_hovered("export_slot")
+		)
+		var cta := _primary_cta_spec(sel)
+		var cta_ok := bool(cta.get("enabled", false))
+		M.draw_icon_keycap(
+			self,
+			_btn_primary_rect,
+			String(cta.get("icon", "home")),
+			String(cta.get("label", "进入家园")),
+			String(cta.get("tone", "coral")),
+			cta_ok and _kstate.is_pressed("primary_cta"),
+			cta_ok and _kstate.is_hovered("primary_cta")
+		)
+
+
+func _draw_import_lcd(f: Font, y_off: float) -> void:
+	var inner_pad := 7.0 if _is_compact else 9.0
+	var note_y := roundf(_lcd_rect.position.y + inner_pad)
+	var note_s := "本地存档包 · 导入后生成独立新档"
+	M.draw_text(
+		self,
+		f,
+		Vector2(_lcd_rect.position.x + inner_pad + 2.0, M.text_baseline_y(note_y, 16.0, 12)),
+		M.fit_text_px(note_s, _lcd_rect.size.x - inner_pad * 2.0 - 4.0, 12),
+		HORIZONTAL_ALIGNMENT_LEFT,
+		-1,
+		12,
+		M.COL_SCREEN_DIM
+	)
+
+	if _bundles.is_empty():
+		var emp_r := Rect2(_lcd_rect.position.x, note_y + 18.0, _lcd_rect.size.x, _lcd_rect.size.y - 24.0)
+		M.draw_empty_state(
+			self,
+			emp_r,
+			"folder",
+			"备份目录中暂无 .mvsave.json 存档包",
+			"可点击下方「浏览本地文件」从电脑任意位置选择存档包导入"
+		)
+		return
+
+	for c_entry in _card_rects:
+		var idx: int = int(c_entry["index"])
+		if idx < 0 or idx >= _bundles.size():
+			continue
+		var b: Dictionary = _bundles[idx]
+		var r_base: Rect2 = c_entry["rect"] as Rect2
+		var r := Rect2(r_base.position.x, roundf(r_base.position.y + y_off), r_base.size.x, r_base.size.y)
+		var is_sel := (idx == _selected_bundle_idx)
+		var hit_id := "card_%d" % idx
+		var is_hov := _kstate.is_hovered(hit_id)
+
+		M._draw_round_box(self, r, Color("#FFFDF7") if is_sel else (Color("#FBF7EC") if is_hov else Color("#F5EFE1")), M.COL_HOT if is_sel else Color("#D6CCB8"), 1, 8)
+		if is_sel:
+			M.draw_focus_brackets(self, r, _cursor_phase_s, M.COL_HOT)
+
+		var ic := M.get_duotone_icon("save_card", 24, false)
+		if ic != null:
+			draw_texture(ic, Vector2(roundf(r.position.x + 10.0), roundf(r.position.y + (r.size.y - 24.0) * 0.5)))
+
+		var tx := roundf(r.position.x + 42.0)
+		var right_x := roundf(r.end.x - 10.0)
+		var biome_s := "湖区" if bool(b.get("is_lake", false)) else "海岛"
+		var ugc_n := int(b.get("ugc_count", 0))
+		var ugc_s := " · 自制 %d" % ugc_n if ugc_n > 0 else ""
+		var top_s := "%s · %s（%s · 第 %d 天 · %s%s）" % [
+			String(b.get("player_name", "麦麦")),
+			String(b.get("island_name", "MaiValley")),
+			biome_s,
+			int(b.get("days_played", 0)),
+			_format_bells(int(b.get("total_bells", 0))),
+			ugc_s,
+		]
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(r.position.y + 4.0, 18.0, 12)), M.fit_text_px(top_s, right_x - tx, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP, true)
+		var sub_s := "%s · 导出于 %s" % [String(b.get("filename", "")), _format_saved_time(int(b.get("exported_at_unix", 0)))]
+		M.draw_text(self, f, Vector2(tx, M.text_baseline_y(r.end.y - 21.0, 16.0, 12)), M.fit_text_px(sub_s, right_x - tx, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+
+	var total_pages := maxi(1, int(ceilf(float(_bundles.size()) / float(BUNDLES_PER_PAGE))))
+	if total_pages > 1:
+		var pag_r := Rect2(_lcd_rect.position.x, _pag_prev_rect.position.y, _lcd_rect.size.x, _pag_prev_rect.size.y)
+		M.draw_pagination_bar(self, pag_r, _bundle_page, total_pages, _is_compact, _kstate)
+
+
+func _draw_import_footer() -> void:
+	M.draw_icon_keycap(
+		self,
+		_btn_imp_back_rect,
+		"chevron_left",
+		"返回",
+		"normal",
+		_kstate.is_pressed("imp_back"),
+		_kstate.is_hovered("imp_back")
+	)
+	M.draw_icon_keycap(
+		self,
+		_btn_imp_browse_rect,
+		"folder",
+		"选择文件",
+		"normal",
+		_kstate.is_pressed("imp_browse"),
+		_kstate.is_hovered("imp_browse")
+	)
+	if _btn_imp_folder_rect.size.x > 0.0:
+		M.draw_icon_keycap(
+			self,
+			_btn_imp_folder_rect,
+			"package",
+			"备份目录",
+			"normal",
+			_kstate.is_pressed("imp_folder"),
+			_kstate.is_hovered("imp_folder")
+		)
+	var can_imp := (_selected_bundle_idx >= 0 and _selected_bundle_idx < _bundles.size())
+	M.draw_icon_keycap(
+		self,
+		_btn_imp_apply_rect,
+		"check",
+		"导入所选",
+		"coral" if can_imp else "locked",
+		can_imp and _kstate.is_pressed("imp_apply"),
+		can_imp and _kstate.is_hovered("imp_apply")
+	)

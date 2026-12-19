@@ -1109,15 +1109,12 @@ func _test_section_5_curtains_models_outdoor_decor_villagers(host: HeritageGameH
 # 6. Morning Almanac, Living Critterpedia, NookPhone 14 Apps & Tri-Res Audits
 # ==============================================================================
 func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
-	print("-- [6/6] Morning Almanac, Living Critterpedia, 14 Phone Apps & Tri-Res Layout Audits --")
-	_assert(IsleNookPhoneScript.APPS.size() == 14, "6.1 Island Phone exposes all 14 apps (got %d)" % IsleNookPhoneScript.APPS.size())
+	print("-- [6/6] Morning Almanac, Living Critterpedia, 13 Core Phone Apps & Tri-Res Layout Audits --")
+	_assert(IsleNookPhoneScript.APPS.size() == 14 and IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "saves") and not IsleNookPhoneScript.APPS.any(func(a): return String(a.get("id", "")) == "shopping"), "6.1 Island Phone exposes 14 core apps including 'saves' with pure-UI 'shopping' app removed (got %d)" % IsleNookPhoneScript.APPS.size())
 
-	# Phone app routing: journal, shopping, album, settings
+	# Phone app routing: journal, album, settings
 	kernel.ui_root.phone_app_requested.emit("journal")
 	_assert(kernel.ui_root.mailbox_modal.is_open and kernel.ui_root.mailbox_modal._active_tab == 1, "6.2 phone_app_requested('journal') opens mailbox_modal on Tab 1 (每日晨报)")
-
-	kernel.ui_root.phone_app_requested.emit("shopping")
-	_assert(kernel.ui_root.nook_stop_modal.is_open and kernel.ui_root.nook_stop_modal._tab == "shopping", "6.3 phone_app_requested('shopping') opens nook_stop_modal on 'shopping' tab")
 
 	kernel.ui_root.phone_app_requested.emit("album")
 	_assert(kernel.ui_root.photo_album_modal.is_open, "6.4 phone_app_requested('album') opens photo_album_modal")
@@ -1205,15 +1202,26 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 		_assert(int(pa.get("overflow", -1)) == 0 and int(pa.get("internal_overlaps", -1)) == 0, "6.18 Passport modal audit clean at %s (%s)" % [rtag, str(pa)])
 		pass_m.close_modal()
 
-		# 4. IsleTailorModal (wardrobe + shop modes)
+		# 4. IsleTailorModal (pure wardrobe mode) + Cabin Shelf Tray & Counter Ledger Drawer
 		_set_ctrl_res(tailor_m, res)
 		tailor_m.open_modal("wardrobe", kernel._get_player_base_recipe())
 		var ta_w: Dictionary = tailor_m.get_layout_audit()
 		_assert(int(ta_w.get("overflow", -1)) == 0 and int(ta_w.get("internal_overlaps", -1)) == 0, "6.19 Tailor wardrobe audit clean at %s (%s)" % [rtag, str(ta_w)])
-		tailor_m.open_modal("shop", kernel._get_player_base_recipe())
-		var ta_s: Dictionary = tailor_m.get_layout_audit()
-		_assert(int(ta_s.get("overflow", -1)) == 0 and int(ta_s.get("internal_overlaps", -1)) == 0, "6.20 Tailor shop audit clean at %s (%s)" % [rtag, str(ta_s)])
 		tailor_m.close_modal()
+
+		var tray_m: Control = kernel.ui_root.cabin_shelf_tray
+		var ledg_m: Control = kernel.ui_root.cabin_ledger_modal
+		var tray_test_entries: Array[Dictionary] = [{"id": "seed_rose_red", "uid": "u1", "price": 240, "sold": false, "badge": "新到"}]
+		_set_ctrl_res(tray_m, res)
+		tray_m.call("open_tray", "园艺花种柜", "garden", tray_test_entries, tray_m.size * 0.5, 5000)
+		var tr_rect: Rect2 = tray_m.call("get_panel_rect") as Rect2
+		_set_ctrl_res(ledg_m, res)
+		ledg_m.call("open_modal", "ledger", {"wallet_total": 5000, "ledger_entries": [{"id": "seed_rose_red", "stored": 2, "incoming": 1}], "stored_count": 2, "storage_capacity": 24, "incoming_count": 1, "free_slots": 23})
+		var ld_rect: Rect2 = ledg_m.call("get_panel_rect") as Rect2
+		var vp_box := Rect2(Vector2.ZERO, tray_m.size)
+		_assert(vp_box.encloses(tr_rect) and vp_box.encloses(ld_rect), "6.20 Cabin shelf tray & ledger drawer fit cleanly at %s (tray=%s ledger=%s vp=%s)" % [rtag, str(tr_rect), str(ld_rect), str(tray_m.size)])
+		tray_m.call("close_tray")
+		ledg_m.call("close_modal")
 
 		# 5. IsleCameraMode
 		_set_ctrl_res(cam_m, res)
@@ -1247,6 +1255,15 @@ func _test_section_6_almanac_critterpedia_phone_tri_res(kernel: Node) -> void:
 					s_ov += 1
 		_assert(bool(sa.get("ok", false)) and int(sa.get("overflow_count", -1)) == 0 and s_ov == 0, "6.23 Settings modal audit clean at %s (overflow=%s, overlaps=%d, issues=%s)" % [rtag, str(sa.get("overflow_count", -1)), s_ov, str(sa.get("issues", []))])
 		set_m.close_modal()
+
+		var sv_m = kernel.ui_root.save_manager_modal
+		if sv_m != null:
+			_set_ctrl_res(sv_m, res)
+			sv_m.setup(kernel.save_store)
+			sv_m.open_ingame(kernel.session.slot_name, false, false, Callable(), kernel.session.volatile_mode)
+			var sva_in: Dictionary = sv_m.get_layout_audit()
+			_assert(int(sva_in.get("overflow", -1)) == 0 and int(sva_in.get("internal_overlaps", -1)) == 0, "6.23b Save manager ingame audit clean at %s (%s)" % [rtag, str(sva_in)])
+			sv_m.close_modal()
 
 	# P1-2 & P1-3 Regression checks: Outdoor NPC overlap rejection + Camera F3 hotkey & JSON sidecar lifecycle
 	var npc_cells: Array[Vector2i] = kernel.world_props.get_occupied_npc_cells()

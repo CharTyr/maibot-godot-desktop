@@ -218,6 +218,7 @@ const ICON_DUOTONE := {
 	"crown": [Color("#B88022"), Color("#FFE57A")],
 	"trash": [Color("#5A544A"), Color("#B8AE9A")],
 	"clock": [Color("#385A82"), Color("#F2C45A")],
+	"save_card": [Color("#35627A"), Color("#F2C45A")],
 	"glasses": [Color("#4A443A"), Color("#86C8E8")],
 	"bells": [Color("#C88E28"), Color("#F8D668")],
 	"coffee": [Color("#6A4638"), Color("#F6DEC0")],

@@ -30,6 +30,7 @@ signal home_storage_pressed()
 signal exit_interior_pressed()
 signal recenter_camera_pressed()
 signal settings_pressed()
+signal saves_pressed()
 
 var db: IsleContentDBScript
 var tile_map: IsleTileMapScript
@@ -62,6 +63,7 @@ var _storage_btn: MBtn
 var _exit_in_btn: MBtn
 var _recenter_btn: MBtn
 var _settings_btn: MBtn
+var _saves_btn: MBtn
 var book_enabled := false
 var book_btn: MBtn
 
@@ -70,6 +72,10 @@ var _minimap_rect: Rect2 = Rect2()
 var _toast_text: String = ""
 var _toast_ttl: float = 0.0
 var _toast_vis_t: float = 0.0
+var _autosave_label: String = "已自动保存"
+var _autosave_ttl: float = 0.0
+var _autosave_vis_t: float = 0.0
+var _last_autosave_rect: Rect2 = Rect2()
 var _catch_card: Dictionary = {}
 var _catch_card_ttl: float = 0.0
 var _catch_vis_t: float = 0.0
@@ -126,7 +132,7 @@ func get_obstacle_rects() -> Array[Rect2]:
 	if modal_blocking:
 		return out
 	if _chrome_alpha > 0.15:
-		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _pockets_btn, _tools_btn, _ctx_btn]:
+		for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn, _pockets_btn, _tools_btn, _ctx_btn]:
 			if b != null and b.visible and b.size.x > 1.0 and b.size.y > 1.0:
 				out.append(Rect2(b.position, b.size))
 		if stamina != null and stamina.current > 0 and not dialogue_open:
@@ -145,6 +151,8 @@ func get_obstacle_rects() -> Array[Rect2]:
 		out.append(_derby_pill_rect)
 	if _last_catch_card_rect.has_area():
 		out.append(_last_catch_card_rect)
+	if _last_autosave_rect.has_area():
+		out.append(_last_autosave_rect)
 	return out
 
 
@@ -160,7 +168,7 @@ func get_top_left_layout_audit() -> Dictionary:
 	_layout_controls()
 	var vp := Rect2(Vector2.ZERO, size)
 	var rects: Array[Rect2] = []
-	for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn]:
+	for b in [_phone_btn, book_btn, _recenter_btn, _decor_btn, _storage_btn, _exit_in_btn, _settings_btn, _saves_btn]:
 		if b != null and b.visible:
 			rects.append(Rect2(b.position, b.size))
 	if not dialogue_open and stamina != null and stamina.current > 0:
@@ -225,6 +233,12 @@ func _ready() -> void:
 	_settings_btn.visible = false
 	_settings_btn.pressed.connect(func() -> void: settings_pressed.emit())
 	add_child(_settings_btn)
+
+	_saves_btn = MBtn.new("save_card", "家园存档", "normal", Vector2(36, 34), true, "")
+	_saves_btn.visible = false
+	_saves_btn.pressed.connect(func() -> void: saves_pressed.emit())
+	add_child(_saves_btn)
+
 	book_btn = MBtn.new("book", "生活手帐", "normal", Vector2(36, 34), false, "手帐")
 	book_btn.hide()
 	book_btn.pressed.connect(func() -> void: book_pressed.emit())
@@ -325,6 +339,18 @@ func rebuild_minimap_texture() -> void:
 
 	_minimap_tex = ImageTexture.create_from_image(img)
 	queue_redraw()
+
+
+func pulse_autosave(label: String = "已自动保存", duration: float = 1.35) -> void:
+	_autosave_label = label if not label.is_empty() else "已自动保存"
+	_autosave_ttl = maxf(_autosave_ttl, duration)
+	if DisplayServer.get_name() == "headless":
+		_autosave_vis_t = 1.0
+	queue_redraw()
+
+
+func is_autosave_visible() -> bool:
+	return _autosave_ttl > 0.0 or _autosave_vis_t > 0.02
 
 
 func show_toast(msg: String, duration: float = 2.6) -> void:
@@ -428,6 +454,7 @@ func _layout_controls() -> void:
 		_exit_in_btn.set_key_size(Vector2(sq_w, in_h))
 		_exit_in_btn.position = Vector2(roundf(in_x), in_y)
 		in_x = _exit_in_btn.position.x + _exit_in_btn.size.x + gap_tl
+	var saves_avail := (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and not modal_blocking and not dialogue_open
 	_settings_btn.visible = phone_unlocked and not modal_blocking and not dialogue_open
 	if _settings_btn.visible:
 		_settings_btn.icon_only = true
@@ -435,6 +462,13 @@ func _layout_controls() -> void:
 		_settings_btn.set_key_size(Vector2(sq_w, in_h))
 		_settings_btn.position = Vector2(roundf(in_x), in_y)
 		in_x = _settings_btn.position.x + _settings_btn.size.x + gap_tl
+	_saves_btn.visible = saves_avail
+	if _saves_btn.visible:
+		_saves_btn.icon_only = true
+		_saves_btn.display_label = ""
+		_saves_btn.set_key_size(Vector2(sq_w, in_h))
+		_saves_btn.position = Vector2(roundf(in_x), in_y)
+		in_x = _saves_btn.position.x + _saves_btn.size.x + gap_tl
 	book_btn.visible = book_enabled and _settings_btn.visible
 	if book_btn.visible:
 		book_btn.icon_only = _is_compact and not px_desk
@@ -520,6 +554,13 @@ func _notification(what: int) -> void:
 func _process(delta: float) -> void:
 	if size != _last_layout_size or book_btn.visible != (book_enabled and _settings_btn.visible):
 		_layout_controls()
+	if _autosave_ttl > 0.0:
+		_autosave_ttl = maxf(0.0, _autosave_ttl - delta)
+		_autosave_vis_t = move_toward(_autosave_vis_t, 1.0, delta / 0.14)
+	else:
+		_autosave_vis_t = move_toward(_autosave_vis_t, 0.0, delta / 0.14)
+		if _autosave_vis_t <= 0.01:
+			_last_autosave_rect = Rect2()
 	if _toast_ttl > 0.0:
 		_toast_ttl = maxf(0.0, _toast_ttl - delta)
 		_toast_vis_t = move_toward(_toast_vis_t, 1.0, delta / 0.17)
@@ -556,12 +597,15 @@ func _process(delta: float) -> void:
 	_recenter_btn.modulate.a = _chrome_alpha
 	if _settings_btn != null:
 		_settings_btn.modulate.a = _chrome_alpha
+	if _saves_btn != null:
+		_saves_btn.modulate.a = _chrome_alpha
 	if book_btn != null:
 		book_btn.modulate.a = _chrome_alpha
 	_ctx_btn.visible = (not context_prompt_label.is_empty()) and (not modal_blocking) and (not dialogue_open)
 	_phone_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	_recenter_btn.visible = (not in_interior) and (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
 	_settings_btn.visible = (onboarding == null or onboarding.phone_unlocked) and (not modal_blocking) and (not dialogue_open)
+	_saves_btn.visible = (onboarding == null or onboarding.phase != IsleOnboardingScript.PHASE_CHECKIN) and (not modal_blocking) and (not dialogue_open)
 	book_btn.visible = book_enabled and _settings_btn.visible
 	_pockets_btn.visible = not modal_blocking and not dialogue_open
 	_tools_btn.visible = not modal_blocking and not dialogue_open
@@ -782,3 +826,27 @@ func _draw() -> void:
 		M.draw_led(self, Vector2(tr.position.x + 8.0, roundf(tr.position.y + (th - 6.0) * 0.5)), true)
 		var base_y := M.text_baseline_y(tr.position.y, th, 12)
 		M.draw_text(self, f, Vector2(roundf(tr.position.x + 19.0), base_y), _toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+
+	# 7. Quiet Top-Right Millennium Auto-Save Whisper Pill ($animate 140ms retargetable ease-out, zero input blocking!)
+	_last_autosave_rect = Rect2()
+	if _autosave_vis_t > 0.02 and not dialogue_open:
+		var a_ease := IsleMotionScript.ease_out_ui(_autosave_vis_t)
+		var a_slide := roundf((1.0 - a_ease) * -3.0)
+		var aw := roundf(M.measure_text_px(_autosave_label, 12) + 34.0)
+		var ah := 22.0 if (_is_pixel_desktop() or _is_compact) else 26.0
+		var ar := Rect2(roundf(vs.x - m - aw), roundf(m + a_slide), aw, ah)
+		_last_autosave_rect = ar
+		var prev_mod := modulate
+		var bg_c := Color(0.96, 0.94, 0.88, 0.94 * a_ease)
+		var bd_c := Color(0.42, 0.39, 0.34, 0.88 * a_ease)
+		M._draw_round_box(self, ar, bg_c, bd_c, 1, 7)
+		var led_on := (int(Time.get_ticks_msec() / 220) % 2) == 0 or _autosave_ttl > 0.4
+		var led_c := Color(M.COL_LED.r, M.COL_LED.g, M.COL_LED.b, a_ease)
+		M._draw_round_box(self, Rect2(roundf(ar.position.x + 6.0), roundf(ar.position.y + (ah - 6.0) * 0.5), 6.0, 6.0), led_c if led_on else Color(0.55, 0.72, 0.60, a_ease), bd_c, 1, 2)
+		var ic_s := M.get_duotone_icon("save_card", 12, false)
+		if ic_s != null:
+			draw_texture(ic_s, Vector2(roundf(ar.position.x + 15.0), roundf(ar.position.y + (ah - 12.0) * 0.5)), Color(1.0, 1.0, 1.0, a_ease))
+		var aty := M.text_baseline_y(ar.position.y, ah, 12)
+		var ink_c := Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, a_ease)
+		M.draw_text(self, f, Vector2(roundf(ar.position.x + 30.0), aty), _autosave_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, ink_c)
+		modulate = prev_mod

@@ -53,6 +53,8 @@ var startup_world_slot_override: String = ""
 var command_resident_id: String = ""
 var isle_mode_active: bool = false
 var isle_kernel: Node = null
+var _isle_base_args: PackedStringArray = PackedStringArray()
+var _isle_custom_save_root: String = ""
 var world_session := preload("res://scripts/valley_world_session.gd").new()
 var _nav_rebake_countdown: int = 0
 var _nav_physics_sync_ticks: int = 0
@@ -231,12 +233,12 @@ func _ready() -> void:
 			break
 	if ("--isle" in u_args_init) or (not wants_legacy):
 		isle_mode_active = true
-		var kernel_sc := load("res://scripts/isle/core/isle_kernel.gd")
-		isle_kernel = kernel_sc.new()
-		isle_kernel.name = "IsleKernel"
-		add_child(isle_kernel)
-		var boot_res: Variant = isle_kernel.call("boot", self, u_args_init)
-		if boot_res is Dictionary and not bool((boot_res as Dictionary).get("ok", false)):
+		_isle_base_args = _extract_reusable_isle_args(u_args_init)
+		var launch_args := u_args_init.duplicate()
+		if _should_open_startup_save_select(u_args_init) and not ("--isle-save-select" in launch_args):
+			launch_args.append("--isle-save-select")
+		var boot_res := boot_isle_kernel(launch_args, _isle_custom_save_root)
+		if not bool(boot_res.get("ok", false)):
 			push_error("IsleKernel boot failed: %s" % str(boot_res))
 		_apply_saved_audio_settings()
 		sync_viewport_aspect()
@@ -251,6 +253,80 @@ func _ready() -> void:
 		_run_headless_verification()
 	elif "--rpc-daemon-test" in u_args_init:
 		_run_external_rpc_daemon_hold()
+
+
+func _should_open_startup_save_select(u_args: PackedStringArray) -> bool:
+	for ua in u_args:
+		if ua == "--isle-save-select":
+			return true
+	var engine_args := OS.get_cmdline_args()
+	for ea in engine_args:
+		if ea == "-s" or ea == "--script" or ea.begins_with("--script="):
+			return false
+	for ua in u_args:
+		if ua in ["--volatile-world", "--isle-skip-onboarding", "--no-startup-save-select"] \
+				or ua.begins_with("--isle-slot=") or ua.begins_with("--isle-layout="):
+			return false
+	return true
+
+
+func _extract_reusable_isle_args(u_args: PackedStringArray) -> PackedStringArray:
+	var out := PackedStringArray()
+	for ua in u_args:
+		if ua in ["--no-resident-gateway"] \
+				or ua.begins_with("--resident-port=") \
+				or ua.begins_with("--isle-sim-utc=") \
+				or ua.begins_with("--isle-hemi="):
+			out.append(ua)
+	return out
+
+
+func boot_isle_kernel(p_args: PackedStringArray, p_custom_save_root: String = "") -> Dictionary:
+	if not p_custom_save_root.is_empty():
+		_isle_custom_save_root = p_custom_save_root
+	if isle_kernel != null and is_instance_valid(isle_kernel):
+		var old_k := isle_kernel
+		isle_kernel = null
+		if old_k.has_method("shutdown_kernel"):
+			old_k.call("shutdown_kernel")
+		if old_k.get_parent() == self:
+			remove_child(old_k)
+		old_k.name = "IsleKernelClosing"
+		old_k.queue_free()
+	var kernel_sc := load("res://scripts/isle/core/isle_kernel.gd")
+	isle_kernel = kernel_sc.new()
+	isle_kernel.name = "IsleKernel"
+	add_child(isle_kernel)
+	var boot_res: Variant = isle_kernel.call("boot", self, p_args, _isle_custom_save_root)
+	sync_viewport_aspect()
+	return boot_res as Dictionary if (boot_res is Dictionary) else {"ok": false, "reason": "invalid_boot_result"}
+
+
+func open_isle_startup_save_select(focus_slot_id: String = "", p_custom_save_root: String = "") -> Dictionary:
+	var args := _isle_base_args.duplicate()
+	args.append("--isle-save-select")
+	if not focus_slot_id.is_empty():
+		args.append("--isle-focus-slot=%s" % focus_slot_id)
+	return boot_isle_kernel(args, p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root)
+
+
+func switch_isle_slot(slot_id: String, extra_args: PackedStringArray = PackedStringArray(), p_custom_save_root: String = "") -> Dictionary:
+	var args := _isle_base_args.duplicate()
+	args.append("--isle-slot=%s" % slot_id)
+	for ea in extra_args:
+		if not (ea in args):
+			args.append(ea)
+	return boot_isle_kernel(args, p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root)
+
+
+func create_and_boot_new_isle_slot(p_custom_save_root: String = "") -> Dictionary:
+	var eff_root := p_custom_save_root if not p_custom_save_root.is_empty() else _isle_custom_save_root
+	var save_sc := load("res://scripts/isle/core/isle_save.gd")
+	var store = save_sc.new(eff_root) if not eff_root.is_empty() else save_sc.new()
+	var new_slot: String = String(store.call("alloc_new_slot_id", "homestead"))
+	var fresh_seed := maxi(100000, (int(Time.get_unix_time_from_system()) % 2000000000) + int(Time.get_ticks_usec() % 9973))
+	var extra := PackedStringArray(["--isle-from-save-select", "--isle-seed=%d" % fresh_seed])
+	return switch_isle_slot(new_slot, extra, eff_root)
 
 
 func _on_scene_structure_changed() -> void:

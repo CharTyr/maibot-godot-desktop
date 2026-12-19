@@ -22,6 +22,9 @@ var world_id: String = ""
 var world_seed: int = 20260501
 var world_revision: int = 0
 var save_generation: int = 0
+var last_saved_at_unix: int = 0
+var recovered_from_backup: bool = false
+var primary_error_reason: String = ""
 var next_seq: int = 1
 var read_only: bool = false
 var commit_unknown_locked: bool = false
@@ -67,6 +70,9 @@ func open_or_create(p_slot: String, p_seed: int = 20260501) -> Dictionary:
 	slot_name = p_slot
 	commit_unknown_locked = false
 	read_only = false
+	recovered_from_backup = false
+	primary_error_reason = ""
+	last_saved_at_unix = 0
 	if volatile_mode:
 		_init_fresh_world(p_seed)
 		return {"ok": true, "is_new": true, "read_only": false, "volatile": true}
@@ -74,6 +80,7 @@ func open_or_create(p_slot: String, p_seed: int = 20260501) -> Dictionary:
 	var res: Dictionary = store.open_slot(slot_name)
 	if not bool(res.get("ok", false)):
 		read_only = true
+		primary_error_reason = String(res.get("reason", "corrupt"))
 		return res
 	if bool(res.get("is_new", false)):
 		# Defer disk write until the caller's first real atomic commit_op (eliminates half-initialized save window!)
@@ -93,12 +100,16 @@ func open_or_create(p_slot: String, p_seed: int = 20260501) -> Dictionary:
 			return {"ok": false, "read_only": true, "reason": "corrupt_missing_module", "module": k}
 
 	read_only = bool(res.get("read_only", false))
+	recovered_from_backup = bool(res.get("recovered_from_backup", false))
+	primary_error_reason = String(res.get("primary_error", ""))
 	save_generation = int(res.get("generation", 0))
+	last_saved_at_unix = int(res.get("saved_at_unix", 0))
 	import_world_dict(world_d)
 	var val_errs := validate_all_modules()
 	if not val_errs.is_empty():
 		read_only = true
 		return {"ok": false, "read_only": true, "reason": "corrupt_module_validation_failed", "errors": val_errs}
+	store.set_last_active_slot(slot_name)
 	return res
 
 
@@ -169,12 +180,16 @@ func validate_all_modules() -> Array[String]:
 func _persist_current_world() -> Dictionary:
 	if volatile_mode:
 		save_generation += 1
+		last_saved_at_unix = int(Time.get_unix_time_from_system())
 		return {"ok": true, "status": "committed", "generation": save_generation}
 	var next_gen := save_generation + 1
 	var w_dict := export_world_dict()
 	var sres: Dictionary = store.save_slot_atomic(slot_name, w_dict, next_gen, save_generation)
 	if bool(sres.get("ok", false)):
 		save_generation = next_gen
+		last_saved_at_unix = int(sres.get("saved_at_unix", int(Time.get_unix_time_from_system())))
+		if next_gen == 1:
+			store.set_last_active_slot(slot_name)
 	elif String(sres.get("status", "")) == "commit_unknown":
 		commit_unknown_locked = true
 		read_only = true

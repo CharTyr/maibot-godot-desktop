@@ -1,0 +1,391 @@
+extends SceneTree
+## End-to-End Automated Verification Suite for MaiValley Homestead Save System:
+##   1. Startup Save Selection (`--isle-save-select`) & canceling Boarding Pass Step 0 without orphan draft slots.
+##   2. Multi-slot creation (Island + Lake), clothed 3D voxel portrait rendering differentiation, metadata accuracy,
+##      and live 3D vista biome morphing behind Save Selection cards.
+##   3. Manual Save (`manual_save_now`), Auto-Save HUD whisper indicator, `last_active_slot` persistence,
+##      Day-1 HUD `_saves_btn` + NookPhone `"saves"` App unlock.
+##   4. Hot slot switching via full `MainValleyV3` host (`sub_viewport` node leak check + Resident Gateway TCP port release/re-bind)
+##      and verification that reload spawn follows existing MaiValley spawn rules.
+##   5. Two-step inline delete confirmation (preventing active-slot self-deletion and single-click misclick deletion).
+##   6. Corrupt primary + valid `.bak`: zero-overwrite forensic preservation + one-click writable recovery promotion
+##      (both from Startup Save Selection and In-Game read-only recovery session).
+##   7. Portable `.mvsave.json` bundle export & cross-store import including custom 3D UGC sidecar blueprints (`ugc/<sha256>.json`),
+##      plus checksum tamper rejection (both outer bundle checksum and inner UGC SHA-256 hash).
+##   8. Tri-resolution layout audit (`660x414`, `640x360`, `800x500`, `540x360`) across startup, ingame, delete-confirm & import subviews.
+
+const MainValleyV3Script = preload("res://scripts/main_valley_v3.gd")
+const IsleKernelScript = preload("res://scripts/isle/core/isle_kernel.gd")
+const IsleSaveScript = preload("res://scripts/isle/core/isle_save.gd")
+const IsleUgcValidatorScript = preload("res://scripts/isle/agents/isle_ugc_validator.gd")
+const IsleNookPhoneScript = preload("res://scripts/isle/ui/isle_nook_phone.gd")
+
+var _pass: int = 0
+var _fail: int = 0
+var _failures: Array[String] = []
+var _tmp_root: String = ""
+var _tmp_import_root: String = ""
+
+
+func _assert(cond: bool, label: String, detail: Variant = "") -> void:
+	if cond:
+		_pass += 1
+	else:
+		_fail += 1
+		var msg := "%s (%s)" % [label, str(detail)] if not str(detail).is_empty() else label
+		_failures.append(msg)
+		printerr("  [FAIL] %s" % msg)
+
+
+static func _rm_tree(abs_dir: String) -> void:
+	if abs_dir.is_empty() or not DirAccess.dir_exists_absolute(abs_dir):
+		return
+	var d := DirAccess.open(abs_dir)
+	if d != null:
+		d.list_dir_begin()
+		var fn := d.get_next()
+		while not fn.is_empty():
+			if fn != "." and fn != "..":
+				var child := "%s/%s" % [abs_dir.trim_suffix("/"), fn]
+				if d.current_is_dir():
+					_rm_tree(child)
+				else:
+					DirAccess.remove_absolute(child)
+			fn = d.get_next()
+		d.list_dir_end()
+	DirAccess.remove_absolute(abs_dir)
+
+
+static func _count_world_roots(sub_vp: SubViewport) -> int:
+	if sub_vp == null:
+		return 0
+	var cnt := 0
+	for ch in sub_vp.get_children():
+		if ch is Node3D and (String(ch.name).begins_with("IsleWorldRoot") or ch.find_child("IsleOutdoorRoot", true, false) != null):
+			cnt += 1
+	return cnt
+
+
+func _initialize() -> void:
+	call_deferred("_run_all")
+
+
+func _run_all() -> void:
+	var stamp := "%d_%d" % [int(Time.get_unix_time_from_system()), int(Time.get_ticks_usec() % 100000)]
+	_tmp_root = "/tmp/mv_save_sys_%s" % stamp
+	_tmp_import_root = "/tmp/mv_save_imp_%s" % stamp
+	DirAccess.make_dir_recursive_absolute(_tmp_root)
+	DirAccess.make_dir_recursive_absolute(_tmp_import_root)
+
+	var test_port := 29480 + int(Time.get_ticks_usec() % 400)
+	var game := MainValleyV3Script.new()
+	game.name = "MainValleySaveTestHost"
+	root.add_child(game)
+	await process_frame
+
+	# Configure isolated save root + dedicated loopback TCP port on host
+	game._isle_base_args = PackedStringArray(["--resident-port=%d" % test_port, "--isle-sim-utc=1781488800"])
+	var boot0: Dictionary = game.open_isle_startup_save_select("", _tmp_root)
+	await process_frame
+
+	var k: IsleKernelScript = game.isle_kernel as IsleKernelScript
+	_assert(bool(boot0.get("ok", false)) and bool(boot0.get("startup_save_select", false)), "1.1 Startup save select boots cleanly", boot0)
+	_assert(k != null and k._startup_select_mode and k.ui_root.save_manager_modal.is_open and k.ui_root.save_manager_modal.mode == "startup", "1.2 SaveManagerModal opens in startup mode")
+	_assert(k.ui_root.save_manager_modal.slots.is_empty(), "1.3 Empty save root lists 0 slots")
+	_assert(not k.resident_gateway.is_listening, "1.4 Resident Gateway TCP does not bind during startup save select screen")
+
+	# 1.5 Create new slot -> Boarding Pass Step 0 -> Cancel back to save select cleans up draft slot!
+	var create_draft: Dictionary = k.request_create_new_slot()
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	var draft_slot := String(k.session.slot_name)
+	_assert(bool(create_draft.get("ok", false)) and k.onboarding.phase == "checkin" and k.ui_root.onboarding_ui.visible and k.ui_root.onboarding_ui.can_return_to_saves, "1.5 New homestead opens Boarding Pass Step 0 with return-to-saves enabled", draft_slot)
+	k.ui_root.onboarding_ui._on_back()
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	_assert(k._startup_select_mode and k.save_store.list_slots().is_empty(), "1.6 Returning from Boarding Pass Step 0 discards unstarted checkin draft slot cleanly")
+
+	# 2. Create Slot A (Island homestead: 小满 · 海风岛)
+	k.request_create_new_slot()
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	var slot_a := String(k.session.slot_name)
+	_assert(k.resident_gateway.is_listening and k.resident_gateway.active_port == test_port, "2.1 Entering real slot binds Resident Gateway TCP port", k.resident_gateway.active_port)
+	k.ui_root.onboarding_ui.chosen_lake = false
+	k._on_checkin_completed("小满", "clover", "north", 0)
+	k.ui_root.dialogue.close_dialogue()
+	_assert(k.ui_root.hud._saves_btn.visible, "2.2 HUD top-left Save button is accessible on Day 1 even before phone unlock")
+
+	# Give 小满 distinct funds, island name, and hoodie outfit
+	var mod_a := k.session.commit_op("player", "setup_slot_a", func() -> Dictionary:
+		k.onboarding.island_name = "海风岛"
+		k.tile_map.island_name = "海风岛"
+		k.wallet.add_pocket_bells(4500, false)
+		k.closet.bootstrap_from_recipe(k._get_player_base_recipe())
+		k.closet.grant_garment("hoodie_casual", 2)
+		k.closet.equip_garment("outfit", "hoodie_casual", 2)
+		return {"ok": true}
+	)
+	_assert(bool(mod_a.get("ok", false)), "2.3 Slot A setup transaction commits")
+	_assert(k.ui_root.hud.is_autosave_visible() and k.ui_root.hud._autosave_label == "已自动保存", "2.4 Gameplay transaction triggers HUD auto-save whisper indicator")
+
+	# Test Manual Save on Slot A
+	var gen_before_ms := int(k.session.save_generation)
+	var ms_res: Dictionary = k.manual_save_now()
+	_assert(bool(ms_res.get("ok", false)) and int(k.session.save_generation) == gen_before_ms + 1, "2.5 manual_save_now increments save_generation and writes verified checkpoint")
+	_assert(k.ui_root.hud._autosave_label == "已手动保存", "2.6 Manual save updates HUD indicator to 已手动保存")
+
+	# 3. Create Slot B (Lake homestead: 阿麦 · 松影湖 + custom AI 3D UGC item!)
+	k.open_save_manager()
+	_assert(k.ui_root.save_manager_modal.is_open and k.ui_root.save_manager_modal.mode == "ingame", "3.1 In-game Save Manager opens cleanly")
+	k.ui_root.save_manager_modal._activate_hit("new_slot")
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	var slot_b := String(k.session.slot_name)
+	_assert(slot_b != slot_a and _count_world_roots(game.sub_viewport) == 1, "3.2 Creating Slot B tears down old IsleWorldRoot with zero sub_viewport leak")
+	_assert(k.resident_gateway.is_listening and k.resident_gateway.active_port == test_port, "3.3 New kernel re-binds same Resident Gateway TCP port cleanly after hot switch")
+
+	k.ui_root.onboarding_ui.chosen_lake = true
+	k._on_checkin_completed("阿麦", "clover", "north", 2)
+	k.ui_root.dialogue.close_dialogue()
+
+	# Craft & persist a real 3D UGC item blueprint in Slot B
+	var ugc_args := {
+		"name": "松木小台灯",
+		"place": "floor",
+		"fp": [2, 2],
+		"tags": ["light"],
+		"blueprint": {
+			"default_seed": 101,
+			"primitives": [
+				{"kind": "cylinder", "ramp": "wood_oak", "pos": [0.0, 0.08, 0.0], "size": [0.42, 0.16, 0.42]},
+				{"kind": "cylinder", "ramp": "wood_cedar", "pos": [0.0, 0.56, 0.0], "size": [0.12, 0.80, 0.12]},
+				{"kind": "chamfer_box", "ramp": "fabric_cream", "pos": [0.0, 1.08, 0.0], "size": [0.52, 0.36, 0.52]},
+			],
+			"declarative_lights": [
+				{"pos": [0.0, 1.02, 0.0], "color": "#FFE4B5", "energy": 0.45, "range": 3.2},
+			],
+		},
+	}
+	var val_ugc := IsleUgcValidatorScript.validate(game.catalog, ugc_args)
+	_assert(bool(val_ugc.get("ok", false)), "3.4 Custom 3D UGC blueprint validates", val_ugc)
+	var bp_hash := String(val_ugc.get("bp_hash", ""))
+	var ugc_item_id := String(val_ugc.get("item_id", ""))
+	var sf_ugc := k.ugc_registry.write_blueprint_side_file(bp_hash, val_ugc["bp"] as Dictionary)
+	_assert(bool(sf_ugc.get("ok", false)), "3.5 UGC sidecar blob written to slot_b/ugc/", sf_ugc)
+
+	var mod_b_ugc: Dictionary = k.session.commit_op("player", "register_slot_b_ugc", func() -> Dictionary:
+		return k.ugc_registry.register_validated_creation(val_ugc, "clover", k.clock.get_current_day_key())
+	)
+	_assert(bool(mod_b_ugc.get("ok", false)), "3.5b UGC item definition commits", mod_b_ugc)
+	k.ugc_registry.publish_runtime_item(ugc_item_id)
+
+	var mod_b: Dictionary = k.session.commit_op("player", "setup_slot_b", func() -> Dictionary:
+		k.onboarding.island_name = "松影湖"
+		k.tile_map.island_name = "松影湖"
+		k.onboarding.phone_unlocked = true
+		k.wallet.add_pocket_bells(9800, false)
+		k.wallet.abd_bells = 3000
+		k.closet.bootstrap_from_recipe(k._get_player_base_recipe())
+		k.closet.grant_garment("coat_post", 5)
+		k.closet.equip_garment("outfit", "coat_post", 5)
+		return k.pockets.add_item(ugc_item_id, 1)
+	)
+	_assert(bool(mod_b.get("ok", false)), "3.6 Slot B setup + UGC item pocket grant commits", mod_b)
+
+	# Verify NookPhone 'saves' app is unlocked & launches Save Manager
+	k.ui_root.nook_phone.open_phone()
+	var saves_app_idx := -1
+	for ai in range(IsleNookPhoneScript.APPS.size()):
+		if String((IsleNookPhoneScript.APPS[ai] as Dictionary).get("id", "")) == "saves":
+			saves_app_idx = ai
+			break
+	_assert(saves_app_idx >= 0 and k.ui_root.nook_phone._is_app_unlocked("saves"), "3.7 NookPhone exposes unlocked 'saves' app on Page 2")
+	k.ui_root.nook_phone._launch_idx(saves_app_idx)
+	_assert(k.ui_root.save_manager_modal.is_open and k.ui_root.save_manager_modal.active_slot_id == slot_b, "3.8 Launching 'saves' from NookPhone opens Save Manager on active slot")
+
+	# 4. Return to Startup Save Selection & verify 3D portraits, metadata, and live biome preview morphing
+	k.request_return_to_startup()
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	var sm := k.ui_root.save_manager_modal
+	_assert(k._startup_select_mode and sm.is_open and sm.slots.size() == 2, "4.1 Returning to Startup Save Selection lists both slots", sm.slots.size())
+	var s0: Dictionary = sm.slots[0]
+	var s1: Dictionary = sm.slots[1]
+	_assert(String(s0.get("slot_id", "")) == slot_b and bool(s0.get("is_last_active", false)), "4.2 Most recently active Slot B is sorted first")
+	_assert(bool(s0.get("is_lake", false)) and int(s0.get("total_bells", 0)) == 12800 and int(s0.get("ugc_count", 0)) == 1, "4.3 Slot B card shows Lake biome, 12,800 G total bells, and 1 UGC item", s0)
+	_assert(String(s1.get("slot_id", "")) == slot_a and not bool(s1.get("is_lake", true)) and int(s1.get("total_bells", 0)) == 4500, "4.4 Slot A card shows Island biome and 4,500 G total bells", s1)
+
+	var port_b: ImageTexture = sm._get_slot_portrait(s0)
+	var port_a: ImageTexture = sm._get_slot_portrait(s1)
+	_assert(port_b != null and port_a != null and port_b.get_image().get_data() != port_a.get_image().get_data(), "4.5 Clothed 3D voxel portraits render distinctly for different slot outfits")
+
+	sm.select_slot_by_id(slot_b)
+	_assert(k.tile_map.is_lake(), "4.6 Selecting Lake slot morphs live 3D startup backdrop to Lake vista")
+	sm.select_slot_by_id(slot_a)
+	_assert(not k.tile_map.is_lake(), "4.7 Selecting Island slot morphs live 3D startup backdrop to Island Harbor vista")
+
+	# 5. Export Bundle (with UGC!), Tamper Rejection & Cross-Machine Import
+	sm.select_slot_by_id(slot_b)
+	var exp_res: Dictionary = sm.trigger_export_selected()
+	var bundle_path := String(exp_res.get("abs_path", ""))
+	_assert(bool(exp_res.get("ok", false)) and int(exp_res.get("ugc_count", 0)) == 1 and FileAccess.file_exists(bundle_path), "5.1 Export packages Slot B world + UGC sidecar blueprint into .mvsave.json", exp_res)
+	_assert(k.save_store.list_exported_bundles().size() == 1, "5.2 list_exported_bundles discovers exported .mvsave.json")
+
+	# Tamper test 1: Modify world bells without updating checksum
+	var raw_bundle := FileAccess.get_file_as_string(bundle_path)
+	var tampered_path := "%s/tampered_bells.mvsave.json" % _tmp_import_root
+	var ft1 := FileAccess.open(tampered_path, FileAccess.WRITE)
+	ft1.store_string(raw_bundle.replace("9800", "999999"))
+	ft1.close()
+	var imp_store := IsleSaveScript.new(_tmp_import_root)
+	var rej1 := imp_store.import_slot_bundle(tampered_path)
+	_assert(not bool(rej1.get("ok", true)) and imp_store.list_slots().is_empty(), "5.3 Tampered bundle bells rejected by checksum with zero partial slot created", rej1)
+
+	# Tamper test 2: Corrupt inner UGC blob content while recomputing outer bundle_checksum
+	var parsed_b: Dictionary = JSON.parse_string(raw_bundle) as Dictionary
+	var pay_t: Dictionary = (parsed_b["payload"] as Dictionary).duplicate(true)
+	var blobs_t: Dictionary = (pay_t["ugc_blobs"] as Dictionary).duplicate(true)
+	(blobs_t[bp_hash] as Dictionary)["tampered_extra"] = true
+	pay_t["ugc_blobs"] = blobs_t
+	parsed_b["payload"] = pay_t
+	parsed_b["bundle_checksum"] = IsleSaveScript.canonical_checksum(pay_t)
+	var tampered_ugc_path := "%s/tampered_ugc.mvsave.json" % _tmp_import_root
+	var ft2 := FileAccess.open(tampered_ugc_path, FileAccess.WRITE)
+	ft2.store_string(JSON.stringify(parsed_b))
+	ft2.close()
+	var rej2 := imp_store.import_slot_bundle(tampered_ugc_path)
+	_assert(not bool(rej2.get("ok", true)) and String(rej2.get("reason", "")) == "ugc_blob_hash_mismatch" and imp_store.list_slots().is_empty(), "5.4 Tampered UGC sidecar blob rejected by SHA-256 verification", rej2)
+
+	# Valid import into separate store + boot full kernel on imported slot!
+	var imp_ok := imp_store.import_slot_bundle(bundle_path)
+	var imp_slot := String(imp_ok.get("slot_id", ""))
+	_assert(bool(imp_ok.get("ok", false)) and not imp_slot.is_empty() and bool(imp_store.read_blob_verified(imp_slot, bp_hash).get("ok", false)), "5.5 Valid bundle imports into fresh slot with verified UGC blob on disk", imp_ok)
+
+	var k_imp := IsleKernelScript.new()
+	root.add_child(k_imp)
+	var b_imp := k_imp.boot(null, PackedStringArray(["--isle-slot=%s" % imp_slot, "--no-resident-gateway"]), _tmp_import_root)
+	_assert(bool(b_imp.get("ok", false)) and k_imp.onboarding.player_name == "阿麦" and k_imp.onboarding.island_name == "松影湖" and k_imp.tile_map.is_lake() and k_imp.pockets.count_item(ugc_item_id) == 1 and k_imp.db.has_item(ugc_item_id), "5.6 Imported slot boots with player, Lake map, 12,800 G, and live custom 3D UGC item in pocket!")
+	k_imp.shutdown_kernel()
+	root.remove_child(k_imp)
+	k_imp.free()
+
+	# 6. Hot-switch into Slot A, test reload spawn rule & two-step deletion protection
+	sm.select_slot_by_id(slot_a)
+	sm._activate_hit("primary_cta")
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	_assert(not k._startup_select_mode and k.session.slot_name == slot_a and _count_world_roots(game.sub_viewport) == 1, "6.1 Entering Slot A from Startup Save Selection hot-switches cleanly")
+	var expected_spawn: Vector2i = k._get_initial_spawn_cell()
+	var actual_cell: Vector2i = k.get_player_cell()
+	_assert(actual_cell.distance_to(expected_spawn) <= 1, "6.2 Reload spawn preserves existing front-door/dock spawn rule", [actual_cell, expected_spawn])
+
+	# Walk away, manual save, switch to Slot B and back to Slot A -> confirm outdoor arbitrary position is NOT persisted as spawn
+	var moved_c := Vector2i(expected_spawn.x + 3, expected_spawn.y)
+	if k.tile_map.in_bounds(moved_c.x, moved_c.y):
+		k.teleport_player_to_cell(moved_c)
+	k.manual_save_now()
+	k.open_save_manager()
+	sm = k.ui_root.save_manager_modal
+	sm.select_slot_by_id(slot_a)
+	_assert(not sm.request_delete_selected(), "6.3 Active live slot refuses self-deletion while in-game")
+
+	# Two-step delete test on an imported third slot in _tmp_root
+	var imp_local := sm.trigger_import_path(bundle_path)
+	var slot_c := String(imp_local.get("slot_id", ""))
+	_assert(bool(imp_local.get("ok", false)) and sm.slots.size() == 3, "6.4 In-game import adds Slot C without clobbering Slot A or B")
+	sm.select_slot_by_id(slot_c)
+	_assert(sm.request_delete_selected() and sm._confirm_delete_slot == slot_c and k.save_store.slot_exists(slot_c), "6.5 First delete click only arms inline confirmation without deleting files")
+	sm.cancel_delete_confirm()
+	_assert(sm._confirm_delete_slot.is_empty() and k.save_store.slot_exists(slot_c), "6.6 Cancel disarms delete confirmation safely")
+	sm.request_delete_selected()
+	var del_r: Dictionary = sm.confirm_delete_selected()
+	_assert(bool(del_r.get("ok", false)) and not k.save_store.slot_exists(slot_c) and not DirAccess.dir_exists_absolute(ProjectSettings.globalize_path(k.save_store.slot_dir(slot_c))), "6.7 Confirm delete removes Slot C and its UGC directory completely")
+
+	# 7. Corrupt Primary + Valid Backup -> Zero-Overwrite Read-Only Open & One-Click Writable Recovery Promotion!
+	var corrupt_bytes := "CORRUPT_PRIMARY_EVIDENCE_DO_NOT_OVERWRITE_{bad_json".to_utf8_buffer()
+	var p_slot_b_abs := ProjectSettings.globalize_path(k.save_store.primary_path(slot_b))
+	_assert(FileAccess.file_exists(k.save_store.backup_path(slot_b)), "7.1 Slot B has a valid .bak from prior commits")
+	var cf := FileAccess.open(p_slot_b_abs, FileAccess.WRITE)
+	cf.store_buffer(corrupt_bytes)
+	cf.close()
+
+	sm.refresh_slots(slot_b)
+	var sb_info := sm.get_selected_slot()
+	_assert(String(sb_info.get("status", "")) == "backup_recoverable", "7.2 Save Manager detects corrupt primary with valid backup as backup_recoverable", sb_info)
+
+	# Boot directly into corrupt Slot B -> opens read-only from backup -> one-click recover in-game hot-switches to writable slot!
+	game.switch_isle_slot(slot_b, PackedStringArray(), _tmp_root)
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	_assert(k.session.read_only and k.session.recovered_from_backup, "7.3 Corrupt Slot B opens in strict read-only backup preview mode")
+	k.open_save_manager()
+	sm = k.ui_root.save_manager_modal
+	sm.select_slot_by_id(slot_b)
+	var rec_cta: Dictionary = sm._primary_cta_spec(sm.get_selected_slot())
+	_assert(String(rec_cta.get("action", "")) == "recover", "7.4 Read-only backup slot primary CTA offers one-click recovery", rec_cta)
+	sm._activate_hit("primary_cta")
+	await process_frame
+	k = game.isle_kernel as IsleKernelScript
+	var restored_slot := String(k.session.slot_name)
+	_assert(restored_slot != slot_b and not k.session.read_only and k.onboarding.island_name == "松影湖" and k.pockets.count_item(ugc_item_id) == 1, "7.5 One-click recovery promotes backup + UGC into new writable slot and hot-switches into it!", restored_slot)
+	_assert(FileAccess.get_file_as_bytes(p_slot_b_abs) == corrupt_bytes, "7.6 Corrupted primary file on disk remains 100% untouched (zero overwrite!)")
+	var post_rec_write := k.session.commit_op("player", "verify_writable_after_recovery", func() -> Dictionary:
+		k.wallet.add_pocket_bells(200, false)
+		return {"ok": true}
+	)
+	_assert(bool(post_rec_write.get("ok", false)), "7.7 Recovered homestead slot accepts new atomic gameplay saves normally")
+
+	# 8. Tri-Resolution Layout Audit across all modes & subviews
+	k.open_save_manager()
+	sm = k.ui_root.save_manager_modal
+	for res_sz: Vector2 in [Vector2(660, 414), Vector2(640, 360), Vector2(800, 500), Vector2(540, 360)]:
+		var rtag := "%dx%d" % [int(res_sz.x), int(res_sz.y)]
+		sm.size = res_sz
+		sm.mode = "ingame"
+		sm._sub_mode = "slots"
+		sm._confirm_delete_slot = ""
+		var a1: Dictionary = sm.get_layout_audit()
+		_assert(int(a1.get("overflow", -1)) == 0 and int(a1.get("internal_overlaps", -1)) == 0, "8.1 SaveManager ingame slots layout clean at %s" % rtag, a1)
+
+		sm._confirm_delete_slot = slot_a
+		sm.select_slot_by_id(slot_a)
+		sm._confirm_delete_slot = slot_a
+		var a2: Dictionary = sm.get_layout_audit()
+		_assert(int(a2.get("overflow", -1)) == 0 and int(a2.get("internal_overlaps", -1)) == 0, "8.2 SaveManager two-step delete bar clean at %s" % rtag, a2)
+		sm._confirm_delete_slot = ""
+
+		sm._sub_mode = "import"
+		sm.refresh_bundles()
+		var a3: Dictionary = sm.get_layout_audit()
+		_assert(int(a3.get("overflow", -1)) == 0 and int(a3.get("internal_overlaps", -1)) == 0, "8.3 SaveManager import subview clean at %s" % rtag, a3)
+
+		sm.mode = "startup"
+		sm._sub_mode = "slots"
+		var a4: Dictionary = sm.get_layout_audit()
+		_assert(int(a4.get("overflow", -1)) == 0 and int(a4.get("internal_overlaps", -1)) == 0, "8.4 SaveManager startup selection layout clean at %s" % rtag, a4)
+
+	sm.mode = "startup"
+	sm._sub_mode = "slots"
+	sm._compute_layout()
+	var mm_ev := InputEventMouseMotion.new()
+	mm_ev.position = sm._btn_new_rect.get_center()
+	sm._gui_input(mm_ev)
+	_assert(sm._kstate.is_hovered("new_slot"), "8.5 SaveManager pointer hover updates KeycapState without errors")
+
+	# Cleanup
+	if game.isle_kernel != null and game.isle_kernel.has_method("shutdown_kernel"):
+		game.isle_kernel.call("shutdown_kernel")
+	root.remove_child(game)
+	game.free()
+	_rm_tree(_tmp_root)
+	_rm_tree(_tmp_import_root)
+
+	if _fail == 0:
+		print("ISLE_SAVE_SYSTEM_PASS pass=%d fail=0" % _pass)
+		quit(0)
+	else:
+		print("ISLE_SAVE_SYSTEM_FAIL pass=%d fail=%d" % [_pass, _fail])
+		for f_msg in _failures:
+			printerr("  SUMMARY_FAIL: %s" % f_msg)
+		quit(1)

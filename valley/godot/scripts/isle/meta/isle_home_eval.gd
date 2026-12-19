@@ -72,8 +72,8 @@ static func compute_rank(score: int, unlocked_room_count: int) -> String:
 	return "B"
 
 
-static func get_room_feng_shui_bands(stage: int, room_id: String) -> Dictionary:
-	var spec: Dictionary = IsleInteriorSpecsScript.site_room_spec("home:player", room_id, {"home_stage": stage})
+static func get_room_feng_shui_bands(stage: int, room_id: String, spec_override: Dictionary = {}) -> Dictionary:
+	var spec: Dictionary = spec_override if not spec_override.is_empty() else IsleInteriorSpecsScript.site_room_spec("home:player", room_id, {"home_stage": stage})
 	var hx := float(spec.get("width_m", 9.6)) * 0.5
 	var hz := float(spec.get("depth_m", 7.2)) * 0.5
 	var min_x2 := int(ceil((-hx + 0.35) / 0.5 - 0.5))
@@ -151,7 +151,7 @@ func evaluate_home(home: IsleHomeScript, db: IsleContentDBScript, _season_id: St
 	for rid in unlocked:
 		var rd: Dictionary = home.rooms.get(rid, {}) as Dictionary
 		var items_arr: Array = rd.get("items", []) as Array
-		var bands := get_room_feng_shui_bands(home.stage, rid)
+		var bands := get_room_feng_shui_bands(home.stage, rid, home.get_room_spec(rid))
 		var east_band: Rect2i = bands["east"] as Rect2i
 		var west_band: Rect2i = bands["west"] as Rect2i
 		var south_band: Rect2i = bands["south"] as Rect2i

@@ -33,6 +33,7 @@ const SHELF_TABS: Array[Dictionary] = [
 	{"id": "fence", "label": "篱笆", "icon": "leaf"},
 ]
 const LIGHT_ICONS: Array[String] = ["dawn", "sun", "dusk", "moon"]
+const COMPASS_8_ZH: Array[String] = ["朝南", "朝东南", "朝东", "朝东北", "朝北", "朝西北", "朝西", "朝西南"]
 const RMB_DRAG_THRESHOLD_PX: float = 6.0
 
 var game: Node = null
@@ -1328,7 +1329,8 @@ func _draw() -> void:
 		# Cozy rounded item name / conflict reason pill above ghost
 		var top_pt := _project_world(Vector3(wc.x, y_fp + 1.35, wc.z)) + shake_v
 		var item_nm := db.get_item_name(_item_id) if db != null else _item_id
-		var ok_pill_txt := ("%s · %d°" % [item_nm, _rot_deg]) if _rot_deg != 0 else item_nm
+		var dir_lbl := COMPASS_8_ZH[posmod(int(roundf(float(_rot_deg) / 45.0)), 8)]
+		var ok_pill_txt := ("%s · %s" % [item_nm, dir_lbl]) if _rot_deg != 0 else item_nm
 		var pill_txt := ok_pill_txt if _cand_ok else (_cand_label if not _cand_label.is_empty() else "此处不可摆放")
 		var pill_h := 24.0
 		var pw := clampf(roundf(M.measure_text_px(pill_txt, 12) + 28.0), 48.0, size.x - 20.0)

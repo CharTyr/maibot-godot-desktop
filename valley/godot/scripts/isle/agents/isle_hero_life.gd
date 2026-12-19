@@ -513,6 +513,10 @@ func _browse(k: Node, option: Dictionary) -> void:
 		plan["room"] = room
 	if stage.room_id != room:
 		var next: String = room if stage.room_id == "main" else "main"
+		if stage.site_id == "home:player" and k.home != null and k.home.has_method("find_room_path"):
+			var rpath: Array[String] = k.home.find_room_path(stage.room_id, room)
+			if rpath.size() >= 2:
+				next = rpath[1]
 		for link in stage.current_mask_info.links:
 			if link.target_room != next:
 				continue
@@ -709,12 +713,22 @@ func _find_bed(k: Node, mode: String) -> void:
 		var stand: Vector3 = k._seat_approach(entry, k.player_actor.current_anchor_pos)
 		if _walk(k, stand, entry.world_pos, {"bed": item.uid, "rest": mode}):
 			return
-	# The main room connects directly to each unlocked bedroom.
-	if stage.room_id == "main":
+	# Follow shortest BFS hop through room connections to any unlocked bedroom containing a bed!
+	var bed_next_room := ""
+	if k.home != null and k.home.has_method("find_room_path"):
+		for rid in k.home.get_unlocked_rooms():
+			if rid == stage.room_id:
+				continue
+			var room_d: Dictionary = k.home.rooms.get(rid, {})
+			var r_items: Array = room_d.get("items", [])
+			if r_items.any(func(item): return k.db.item_has_tag(item.id, "bed")):
+				var rpath: Array[String] = k.home.find_room_path(stage.room_id, rid)
+				if rpath.size() >= 2:
+					bed_next_room = rpath[1]
+					break
+	if not bed_next_room.is_empty():
 		for link in stage.current_mask_info.links:
-			var room: Dictionary = k.home.rooms.get(link.target_room, {})
-			var items: Array = room.get("items", [])
-			if not items.any(func(item): return k.db.item_has_tag(item.id, "bed")):
+			if String(link.target_room) != bed_next_room:
 				continue
 			var door: Vector2 = link.rect.get_center()
 			var point := Vector3(door.x, 0, door.y)

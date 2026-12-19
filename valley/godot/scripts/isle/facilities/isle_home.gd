@@ -16,6 +16,8 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleInteriorSpecsScript = preload("res://scripts/isle/world/isle_interior_specs.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
+const IsleHouseRenovationScript = preload("res://scripts/isle/facilities/isle_house_renovation.gd")
 
 const FRIDGE_CAPACITY: int = 40
 
@@ -43,6 +45,8 @@ const ROOM_NAMES_ZH := {
 	"left": "左室",
 	"right": "右室",
 	"upstairs": "二楼",
+	"upstairs_left": "二楼左室",
+	"upstairs_right": "二楼右室",
 	"basement": "地下室",
 }
 
@@ -52,11 +56,13 @@ const VALID_ROOF_COLORS: Array[String] = [
 
 var stage: int = 0 # 0 = Tent, 1..7 = House stages
 var loan_balance: int = 0
-var storage_upgrade_tier: int = 0 # 0..4 (post-Stage-7 storage expansions up to 5000!)
+var storage_upgrade_tier: int = 0 # 0..4 (legacy post-Stage-7 storage expansions up to 5000!)
+var independent_storage_capacity: int = 0 # Independent paid personal storage expansion (works at any house stage & regardless of loan!)
 var pending_upgrade_stage: int = -1 # Scheduled next-day construction!
 var roof_color: String = "terracotta"
 var siding_style: String = "cream_wood"
 var door_style: String = "arched_oak"
+var renovation: IsleHouseRenovationScript = IsleHouseRenovationScript.new()
 
 var storage_items: Array[Dictionary] = [] # [{id, qty, durability, variant, meta}]
 var fridge_items: Array[Dictionary] = [] # [{id, qty, durability, variant, meta}] chilled food & fresh ingredients
@@ -73,6 +79,7 @@ func reset_fresh(_seed: int = 0) -> void:
 	stage = 0
 	loan_balance = 0
 	storage_upgrade_tier = 0
+	independent_storage_capacity = 0
 	pending_upgrade_stage = -1
 	roof_color = "terracotta"
 	siding_style = "cream_wood"
@@ -84,6 +91,9 @@ func reset_fresh(_seed: int = 0) -> void:
 	rooms = {
 		"main": _default_room_dict("main"),
 	}
+	if renovation == null:
+		renovation = IsleHouseRenovationScript.new()
+	renovation.reset_fresh(0, roof_color)
 
 
 func _default_room_dict(room_id: String) -> Dictionary:
@@ -164,8 +174,8 @@ func get_storage_capacity() -> int:
 		return 0
 	var base := int(HOUSE_STAGES[clampi(stage, 0, 7)]["storage"])
 	if storage_upgrade_tier > 0 and storage_upgrade_tier <= STORAGE_UPGRADES.size():
-		return int(STORAGE_UPGRADES[storage_upgrade_tier - 1]["capacity"])
-	return base
+		base = int(STORAGE_UPGRADES[storage_upgrade_tier - 1]["capacity"])
+	return maxi(base, independent_storage_capacity)
 
 
 func get_storage_used_count() -> int:
@@ -175,22 +185,88 @@ func get_storage_used_count() -> int:
 	return total
 
 
+func get_effective_blueprint() -> Dictionary:
+	if renovation == null:
+		return IsleHouseBlueprintScript.default_blueprint_for_stage(stage, roof_color)
+	return renovation.get_effective_blueprint(stage, roof_color)
+
+
+func get_effective_exterior_height_m() -> float:
+	var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(get_effective_blueprint())
+	return float(plan.get("height_m", 6.2))
+
+
 func get_unlocked_rooms() -> Array[String]:
-	var raw: Array = HOUSE_STAGES[clampi(stage, 0, 7)]["rooms"] as Array
+	var bp := get_effective_blueprint()
+	var bp_rooms: Dictionary = bp.get("rooms", {}) as Dictionary
 	var out: Array[String] = []
-	for r in raw:
-		out.append(String(r))
+	for rid in IsleHouseBlueprintScript.ROOM_SLOTS:
+		if bp_rooms.has(rid):
+			out.append(rid)
+	if out.is_empty():
+		out.append("main")
 	return out
+
+
+func get_room_connections() -> Array[Dictionary]:
+	var bp := get_effective_blueprint()
+	var out: Array[Dictionary] = []
+	for cv in (bp.get("connections", []) as Array):
+		if cv is Dictionary:
+			out.append((cv as Dictionary).duplicate(true))
+	return out
+
+
+func find_room_path(from_room: String, to_room: String) -> Array[String]:
+	## BFS shortest path between any two unlocked rooms (supports non-main hubs like upstairs -> upstairs_left!).
+	var unlocked := get_unlocked_rooms()
+	if not unlocked.has(from_room) or not unlocked.has(to_room):
+		return []
+	if from_room == to_room:
+		return [from_room]
+	var adj: Dictionary = {}
+	for r in unlocked:
+		adj[r] = []
+	for c in get_room_connections():
+		var a := String(c.get("a", ""))
+		var b := String(c.get("b", ""))
+		if adj.has(a) and adj.has(b):
+			(adj[a] as Array).append(b)
+			(adj[b] as Array).append(a)
+	var parent: Dictionary = {from_room: ""}
+	var q: Array[String] = [from_room]
+	var head := 0
+	while head < q.size():
+		var u := q[head]
+		head += 1
+		if u == to_room:
+			break
+		for v_s in (adj[u] as Array):
+			var v := String(v_s)
+			if not parent.has(v):
+				parent[v] = u
+				q.append(v)
+	if not parent.has(to_room):
+		return []
+	var rev: Array[String] = []
+	var cur := to_room
+	while not cur.is_empty():
+		rev.append(cur)
+		cur = String(parent.get(cur, ""))
+	rev.reverse()
+	return rev
 
 
 func get_room_spec(room_id: String) -> Dictionary:
 	var unlocked: Array[String] = get_unlocked_rooms()
 	var rid := room_id if unlocked.has(room_id) else "main"
+	var bp := get_effective_blueprint()
 	return IsleInteriorSpecsScript.site_room_spec("home:player", rid, {
 		"home_stage": stage,
+		"blueprint": bp,
 		"rooms": rooms,
 		"unlocked_rooms": unlocked,
-		"title_zh": "我的露营帐篷" if stage <= 0 else ("我的家 · " + String(ROOM_NAMES_ZH.get(rid, rid))),
+		"title_zh": "我的露营帐篷" if bool(bp.get("is_tent", stage <= 0)) else ("我的家 · " + String(ROOM_NAMES_ZH.get(rid, rid))),
 	})
 
 
@@ -279,6 +355,8 @@ func complete_pending_upgrade(tile_map: IsleTileMapScript = null) -> Dictionary:
 	stage = pending_upgrade_stage
 	pending_upgrade_stage = -1
 	loan_balance = int(HOUSE_STAGES[stage]["loan"])
+	if renovation != null:
+		renovation.sync_from_legacy_stage(stage, roof_color)
 	for rid in get_unlocked_rooms():
 		if not rooms.has(rid):
 			rooms[rid] = _default_room_dict(rid)
@@ -297,6 +375,9 @@ func complete_pending_upgrade(tile_map: IsleTileMapScript = null) -> Dictionary:
 				p["kind"] = "player_house"
 				p["house_stage"] = stage
 				p["roof_color"] = roof_color
+				if renovation != null:
+					p["blueprint_rev"] = renovation.blueprint_rev
+					p["blueprint"] = get_effective_blueprint()
 				tile_map.placements[pk] = p
 				break
 	return {"ok": true, "stage": stage, "loan_balance": loan_balance, "storage_capacity": get_storage_capacity()}
@@ -333,6 +414,25 @@ func buy_storage_upgrade(wallet: IsleWalletScript) -> Dictionary:
 		return {"ok": false, "reason": "insufficient_bells"}
 	storage_upgrade_tier += 1
 	return {"ok": true, "tier": storage_upgrade_tier, "capacity": get_storage_capacity(), "cost": cost}
+
+
+func buy_independent_storage_upgrade(wallet: IsleWalletScript) -> Dictionary:
+	## Independent paid personal storage expansion: works for ANY house (stage >= 1),
+	## decoupled from room count, footprint, and unpaid construction loan!
+	if wallet == null:
+		return {"ok": false, "reason": "missing_dep"}
+	if stage <= 0:
+		return {"ok": false, "reason": "need_house_for_storage"}
+	var cur_cap := get_storage_capacity()
+	var next_tier := IsleHouseBlueprintScript.get_next_storage_tier(cur_cap)
+	if next_tier.is_empty():
+		return {"ok": false, "reason": "max_storage"}
+	var cost := int(next_tier["cost"])
+	if not wallet.spend_any(cost):
+		return {"ok": false, "reason": "insufficient_bells", "cost": cost}
+	var new_cap := int(next_tier["capacity"])
+	independent_storage_capacity = maxi(independent_storage_capacity, new_cap)
+	return {"ok": true, "capacity": get_storage_capacity(), "cost": cost, "label": String(next_tier.get("label", ""))}
 
 
 func _append_or_merge_storage(iid: String, qty: int, durability: int, variant: String, meta: Dictionary, db: IsleContentDBScript) -> void:
@@ -563,13 +663,22 @@ func apply_interior_op(
 		if not VALID_ROOF_COLORS.has(col):
 			return {"ok": false, "reason": "invalid_roof_color"}
 		roof_color = col
+		if renovation != null and not renovation.current_blueprint.is_empty():
+			var ext_d: Dictionary = (renovation.current_blueprint.get("exterior", {}) as Dictionary).duplicate(true)
+			ext_d["roof_color"] = roof_color
+			renovation.current_blueprint["exterior"] = ext_d
+			if renovation.blueprint_rev > 0:
+				renovation.blueprint_rev += 1
 		if tile_map != null:
-			for pk in tile_map.placements.keys():
-				var p := tile_map.placements[pk] as Dictionary
-				if String(p.get("kind", "")) == "player_house":
-					p["roof_color"] = roof_color
-					tile_map.placements[pk] = p
-					break
+			if renovation != null:
+				renovation.sync_tile_map_house_meta(tile_map, stage, roof_color)
+			else:
+				for pk in tile_map.placements.keys():
+					var p := tile_map.placements[pk] as Dictionary
+					if String(p.get("kind", "")) == "player_house":
+						p["roof_color"] = roof_color
+						tile_map.placements[pk] = p
+						break
 		return {"ok": true, "roof_color": roof_color}
 
 	if not get_unlocked_rooms().has(room_id):
@@ -593,7 +702,7 @@ func apply_interior_op(
 		if stage <= 0:
 			return {"ok": false, "reason": "tent_fixed_shell"}
 		var pat := int(op.get("floor_pattern", -1))
-		if pat < -1 or pat > 3:
+		if pat < -1 or pat >= IsleInteriorSpecsScript.FLOOR_LAYING_KEYS.size():
 			return {"ok": false, "reason": "invalid_floor_pattern"}
 		room_d["floor_pattern"] = pat
 		rooms[room_id] = room_d
@@ -934,6 +1043,7 @@ func to_dict() -> Dictionary:
 		"stage": stage,
 		"loan_balance": loan_balance,
 		"storage_upgrade_tier": storage_upgrade_tier,
+		"independent_storage_capacity": independent_storage_capacity,
 		"pending_upgrade_stage": pending_upgrade_stage,
 		"roof_color": roof_color,
 		"siding_style": siding_style,
@@ -943,6 +1053,7 @@ func to_dict() -> Dictionary:
 		"fridge_items": fridge_items.duplicate(true),
 		"migration_overflow": migration_overflow.duplicate(true),
 		"rooms": rooms.duplicate(true),
+		"renovation": renovation.to_dict() if renovation != null else {},
 	}
 
 
@@ -951,11 +1062,17 @@ func from_dict(d: Dictionary) -> void:
 	stage = int(d.get("stage", 0))
 	loan_balance = int(d.get("loan_balance", 0))
 	storage_upgrade_tier = int(d.get("storage_upgrade_tier", 0))
+	independent_storage_capacity = maxi(0, int(d.get("independent_storage_capacity", 0)))
 	pending_upgrade_stage = int(d.get("pending_upgrade_stage", -1))
 	roof_color = String(d.get("roof_color", "terracotta"))
 	siding_style = String(d.get("siding_style", "cream_wood"))
 	door_style = String(d.get("door_style", "arched_oak"))
 	_furn_seq = maxi(0, int(d.get("furn_seq", 0)))
+	var ren_in: Variant = d.get("renovation", {})
+	if ren_in is Dictionary and not (ren_in as Dictionary).is_empty():
+		renovation.from_dict(ren_in as Dictionary, stage, roof_color)
+	else:
+		renovation.reset_fresh(stage, roof_color)
 	storage_items.clear()
 	for sv in (d.get("storage_items", []) as Array):
 		if sv is Dictionary:
@@ -979,7 +1096,7 @@ func from_dict(d: Dictionary) -> void:
 			var th_in := String(rd_in.get("theme", rd_out["theme"]))
 			if RoomShellBuilder.has_theme_id(th_in):
 				rd_out["theme"] = th_in
-			rd_out["floor_pattern"] = clampi(int(rd_in.get("floor_pattern", -1)), -1, 3)
+			rd_out["floor_pattern"] = clampi(int(rd_in.get("floor_pattern", -1)), -1, IsleInteriorSpecsScript.FLOOR_LAYING_KEYS.size() - 1)
 			rd_out["wallpaper"] = String(rd_in.get("wallpaper", "warm_plaster"))
 			rd_out["flooring"] = String(rd_in.get("flooring", "oak_plank"))
 			var wc_in: Variant = rd_in.get("window_curtains", {})
@@ -1067,6 +1184,13 @@ func validate_state() -> Array[String]:
 		errs.append("invalid_storage_upgrade_tier")
 	if storage_upgrade_tier > 0 and stage < 7:
 		errs.append("storage_upgrade_requires_max_stage")
+	if independent_storage_capacity < 0 or independent_storage_capacity > 5000:
+		errs.append("invalid_independent_storage_capacity")
+	if independent_storage_capacity > 0 and stage <= 0:
+		errs.append("independent_storage_requires_house")
+	if renovation != null:
+		for re in renovation.validate_state():
+			errs.append(re)
 	if pending_upgrade_stage != -1 and (pending_upgrade_stage != stage + 1 or pending_upgrade_stage > 7):
 		errs.append("invalid_pending_upgrade_stage")
 	if stage == 0 and not storage_items.is_empty():

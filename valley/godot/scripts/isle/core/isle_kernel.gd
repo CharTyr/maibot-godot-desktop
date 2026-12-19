@@ -147,6 +147,7 @@ var _world_root: Node3D = null
 var _outdoor_root: Node3D = null
 var _is_booted: bool = false
 var _last_rollover_check_s: float = 0.0
+var _last_renovation_check_s: float = 0.0
 var _critter_refresh_acc: float = 0.0
 var _freshness_tick_acc: float = 0.0
 var _live_time_s: float = 0.0
@@ -158,6 +159,8 @@ var _last_wake_pos: Vector3 = Vector3(-9999.0, 0.0, -9999.0)
 var _balloon_whoosh_cd: float = 0.0
 var _indoor_seated: bool = false
 var _indoor_stand_pos: Vector3 = Vector3.ZERO
+var _indoor_seat_room: String = ""
+var _indoor_seat_uid: String = ""
 var _gift_picker_vid: String = ""
 var _gift_picker_gen: int = -1
 var _last_meteor_idx_seen: int = -1
@@ -471,6 +474,18 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 					return {"ok": false, "reason": String(boot7_res.get("reason", "m7_bootstrap_failed")), "commit_unknown": session.commit_unknown_locked}
 
 	var allow_ugc_sweep := (not session.read_only) and (not session.commit_unknown_locked) and (not bool(open_res.get("recovered_from_backup", false)))
+	if not session.read_only and not session.commit_unknown_locked and home != null and home.renovation != null:
+		# Settle any completed offline house renovation before mounting 3D scene & nav (prechecked: zero redundant writes if blocked!)
+		var boot_pre := home.renovation.can_deliver_construction_now(home, tile_map, onboarding, clock)
+		if bool(boot_pre.get("can_deliver", false)):
+			session.commit_op("system", "house_renovation_boot_deliver", func() -> Dictionary:
+				var d_res := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
+				if bool(d_res.get("delivered", false)):
+					var ref_r := _reconcile_persisted_home_refs_after_delivery()
+					d_res["woke_bed"] = bool(ref_r.get("woke_bed", false))
+				return {"ok": bool(d_res.get("delivered", false)), "delivery": d_res}
+			)
+		home.renovation.sync_tile_map_house_meta(tile_map, home.stage, home.roof_color)
 	ugc_registry.set_read_only_guard(session.read_only or session.commit_unknown_locked)
 	ugc_registry.sync_all_to_runtime(allow_ugc_sweep)
 	tile_nav = IsleTileNavScript.new()
@@ -539,7 +554,9 @@ func _validate_cross_module_consistency() -> String:
 			return "corrupt_missing_player_tent_placement"
 		if int(tent_placement.get("cx", -1)) != onboarding.player_tent_cell.x or int(tent_placement.get("cz", -1)) != onboarding.player_tent_cell.y:
 			return "corrupt_player_tent_coord_mismatch"
-		if not tile_map.in_bounds(onboarding.player_tent_cell.x + 1, onboarding.player_tent_cell.y + 3):
+		var tp_w := maxi(3, int(tent_placement.get("w", 3)))
+		var tp_h := maxi(3, int(tent_placement.get("h", 3)))
+		if not tile_map.in_bounds(onboarding.player_tent_cell.x + int(tp_w / 2), onboarding.player_tent_cell.y + tp_h):
 			return "corrupt_player_tent_entrance_oob"
 		var tk := String(tent_placement.get("kind", ""))
 		if home != null and home.stage >= 1:
@@ -695,8 +712,26 @@ func check_and_apply_day_rollover() -> Dictionary:
 		var sum := IsleDayRolloverScript.apply_rollover_days(clock, tile_map, trees, nook_miles, db, session.world_seed, ev, rocks_dig, sky_gifts, diy, _m3_bundle())
 		if not bool(sum.get("ok", true)):
 			return {"ok": false, "reason": String(sum.get("reason", "day_rollover_failed")), "summary": sum}
-		if villagers.manager_only:
+		var cabin_used_by_day: Dictionary = {}
+		if villagers.manager_only and villagers.cabin != null:
+			for cid_k in villagers.cabin.inbound.keys():
+				var due_d := int(villagers.cabin.inbound[cid_k])
+				var qty_c := maxi(1, int(villagers.cabin.quantities.get(cid_k, 1)))
+				cabin_used_by_day[due_d] = int(cabin_used_by_day.get(due_d, 0)) + qty_c
+			for ord_v in villagers.cabin.orders:
+				if ord_v is Dictionary:
+					var due_o := int((ord_v as Dictionary).get("due", 0))
+					cabin_used_by_day[due_o] = int(cabin_used_by_day.get(due_o, 0)) + 1
 			villagers.cabin.deliver(clock.high_water_day_key, mailbox, db)
+		if home != null and home.renovation != null:
+			var boat_res := home.renovation.settle_boat_deliveries(clock.high_water_day_key, villagers.cabin if villagers != null else null, cabin_used_by_day)
+			if int(boat_res.get("delivered_total", 0)) > 0:
+				sum["renovation_materials_delivered"] = boat_res.get("by_item", {})
+			var deliv_res := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
+			if bool(deliv_res.get("delivered", false)):
+				var ref_r := _reconcile_persisted_home_refs_after_delivery()
+				deliv_res["woke_bed"] = bool(ref_r.get("woke_bed", false))
+				sum["renovation_delivered"] = deliv_res
 		return {"ok": true, "summary": sum}
 	)
 	if bool(res.get("ok", false)):
@@ -721,6 +756,8 @@ func check_and_apply_day_rollover() -> Dictionary:
 		if bool(sum_d.get("hall_upgraded", false)) and world_props != null:
 			world_props.rebuild_landmarks(onboarding, town_hall, villagers)
 			_sync_main_island_npcs()
+		if sum_d.get("renovation_delivered") is Dictionary:
+			_on_house_renovation_delivered_visual(sum_d["renovation_delivered"] as Dictionary)
 		event_bus.day_rolled_over.emit(clock.get_current_day_key(), int(ev.get("delta_days", 0)))
 		_apply_season_visuals()
 		_sync_almanac_context()
@@ -957,6 +994,16 @@ func _apply_season_visuals() -> void:
 	_sync_isle_atmosphere(true)
 
 
+func _get_player_house_footprint() -> Dictionary:
+	var tc := onboarding.player_tent_cell if onboarding != null else Vector2i(-1, -1)
+	if tc.x < 0:
+		return {"cx": -1, "cz": -1, "w": 3, "h": 3}
+	var pl := tile_map.get_placement_at(tc.x, tc.y) if tile_map != null else {}
+	var bw := maxi(3, int(pl.get("w", 3)))
+	var bh := maxi(3, int(pl.get("h", 3)))
+	return {"cx": tc.x, "cz": tc.y, "w": bw, "h": bh}
+
+
 func _get_initial_spawn_cell() -> Vector2i:
 	if onboarding.phase in [IsleOnboardingScript.PHASE_CHECKIN, IsleOnboardingScript.PHASE_LANDED_DOCK]:
 		var at := tile_map.get_airport_tile()
@@ -964,7 +1011,8 @@ func _get_initial_spawn_cell() -> Vector2i:
 			return at + Vector2i(0, 1)
 		return Vector2i(at.x, at.y - 4)
 	if onboarding.player_tent_cell.x >= 0:
-		return Vector2i(onboarding.player_tent_cell.x + 1, onboarding.player_tent_cell.y + 3)
+		var fp := _get_player_house_footprint()
+		return Vector2i(int(fp["cx"]) + int(int(fp["w"]) / 2), int(fp["cz"]) + int(fp["h"]))
 	var spawn_arr: Array = tile_map.landmarks.get("spawn_tile", [56, 63]) as Array
 	return Vector2i(int(spawn_arr[0]), int(spawn_arr[1])) if spawn_arr.size() >= 2 else Vector2i(56, 63)
 
@@ -1024,6 +1072,7 @@ func _mount_ui() -> void:
 	ui_root.setup_interior(game, cat, db, pockets, home, interior_stage, player_controller, player_actor, thumb_baker)
 	ui_root.setup_outdoor_decor(game, cat, db, tile_map, _outdoor_root, player_controller, player_actor, autonomy, pockets, thumb_baker, world_props)
 	ui_root.setup_camera_mode(camera_rig, onboarding, clock)
+	ui_root.setup_renovation(self, cat)
 	if ui_root.world_bubble_overlay != null:
 		ui_root.world_bubble_overlay.setup(ui_root, self)
 	if ui_root.camera_mode != null and ui_root.camera_mode.has_signal("capture_bubbles_suppressed"):
@@ -1414,7 +1463,7 @@ func _pick_outdoor_volume_target(ro: Vector3, rd: Vector3, amap: IsleTileMapScri
 			if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and tmb >= 0.0 and tmb < best_t:
 				best_t = tmb
 				best = {"type": "mailbox"}
-			var ph_h := 3.9 if home.stage <= 0 else (9.75 if home.stage >= 6 else 6.45)
+			var ph_h := 3.9 if home.stage <= 0 else home.get_effective_exterior_height_m()
 			var th := _ray_aabb_t(ro, rd, _building_world_aabb(amap, tc.x, tc.y, bw, bh, ph_h, 0.35))
 			if th >= 0.0 and th < best_t:
 				best_t = th
@@ -1772,7 +1821,7 @@ func resolve_world_actions(hit: Dictionary) -> Array[Dictionary]:
 					if home.stage >= 1:
 						actions.append({"kind": "open_home_storage", "label": "仓库", "icon": "package", "stand_pos": door_w, "face_pos": face_h})
 						actions.append({"kind": "open_home_hha", "label": "家装评鉴", "icon": "trophy", "stand_pos": door_w, "face_pos": face_h})
-						actions.append({"kind": "open_home_upgrade", "label": "扩建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
+						actions.append({"kind": "open_home_upgrade", "label": "改建", "icon": "roof", "stand_pos": door_w, "face_pos": face_h})
 					actions.append({"kind": "mailbox", "label": "信箱", "icon": "mail", "stand_pos": mb_stand, "face_pos": amap.cell_center_world(mb_c.x, mb_c.y)})
 				return actions
 
@@ -2396,7 +2445,7 @@ func _on_pending_action_arrived(act: Dictionary) -> void:
 		ui_root.open_home("storage")
 		return
 	if k == "open_home_upgrade":
-		ui_root.open_home("upgrade")
+		ui_root.open_renovation("structure")
 		return
 	if k == "switch_room":
 		switch_interior_room(String(act.get("target_room", "main")), String(act.get("entry", "front")))
@@ -2576,6 +2625,11 @@ func _process(delta: float) -> void:
 	if _last_rollover_check_s >= 15.0:
 		_last_rollover_check_s = 0.0
 		check_and_apply_day_rollover()
+	if home != null and home.renovation != null and home.renovation.is_under_construction():
+		_last_renovation_check_s += delta
+		if _last_renovation_check_s >= 1.5:
+			_last_renovation_check_s = 0.0
+			check_and_deliver_house_renovation()
 
 
 func _update_context_prompt(pc: Vector2i) -> void:
@@ -2639,7 +2693,8 @@ func _update_context_prompt(pc: Vector2i) -> void:
 
 	# 2. Standing near own tent entrance on Day 1 Sleep phase
 	if onboarding.phase == IsleOnboardingScript.PHASE_DAY1_SLEEP and onboarding.player_tent_cell.x >= 0:
-		var door_c := Vector2i(onboarding.player_tent_cell.x + 1, onboarding.player_tent_cell.y + 3)
+		var fp_s := _get_player_house_footprint()
+		var door_c := Vector2i(int(fp_s["cx"]) + int(int(fp_s["w"]) / 2), int(fp_s["cz"]) + int(fp_s["h"]))
 		if pc.distance_to(door_c) <= 2.0:
 			_last_context_target = {"kind": "sleep_tent"}
 			ui_root.hud.set_context_prompt("回帐篷休息")
@@ -2661,8 +2716,9 @@ func _update_context_prompt(pc: Vector2i) -> void:
 			ui_root.hud.set_context_prompt("使用 DIY 工作台")
 			return
 		if onboarding.phase == IsleOnboardingScript.PHASE_ACTIVE and onboarding.player_tent_cell.x >= 0:
-			var mb_c := Vector2i(onboarding.player_tent_cell.x, onboarding.player_tent_cell.y + 3)
-			var hm_c := Vector2i(onboarding.player_tent_cell.x + 1, onboarding.player_tent_cell.y + 3)
+			var fp_h := _get_player_house_footprint()
+			var mb_c := Vector2i(int(fp_h["cx"]), int(fp_h["cz"]) + int(fp_h["h"]))
+			var hm_c := Vector2i(int(fp_h["cx"]) + int(int(fp_h["w"]) / 2), int(fp_h["cz"]) + int(fp_h["h"]))
 			if pc.distance_to(mb_c) <= 1.2:
 				_last_context_target = {"kind": "mailbox"}
 				ui_root.hud.set_context_prompt("查看岛屿信箱")
@@ -3418,7 +3474,7 @@ func _open_profiles() -> void:
 func _open_manager_services() -> void:
 	var choices := [
 		{"id": "infra", "label": "公共建设"},
-		{"id": "home", "label": "住宅扩建"},
+		{"id": "home", "label": "住宅改建"},
 		{"id": "terminal", "label": "终端机"},
 		{"id": "workbench", "label": "工作台"},
 		{"id": "travel", "label": "出行"},
@@ -3432,7 +3488,7 @@ func _open_manager_services() -> void:
 				if onboarding.tent_pending:
 					ui_root.show_toast(ManagerLines.PITCH)
 				else:
-					ui_root.open_home("upgrade")
+					ui_root.open_renovation("structure")
 			"terminal": ui_root.open_nook_stop("abd")
 			"workbench": ui_root.open_diy(true)
 			"travel": ui_root.open_airport()
@@ -4812,13 +4868,309 @@ func _on_home_upgrade() -> void:
 
 
 func _on_home_storage_upgrade() -> void:
-	var res := session.commit_op("player", "upgrade_storage", func() -> Dictionary:
-		return home.buy_storage_upgrade(wallet)
-	)
+	var res := renovation_upgrade_storage_op()
 	if bool(res.get("ok", false)):
 		ValleyPocketUiTheme.play_sfx("success", self)
 		ui_root.show_toast("仓库已扩容至 %d 格！" % home.get_storage_capacity())
 		ui_root.refresh_all_views()
+	else:
+		var r := String(res.get("reason", ""))
+		if r == "max_storage":
+			ui_root.show_toast("个人仓库已达上限")
+		elif r == "insufficient_bells":
+			ui_root.show_toast("余额不足，无法扩容仓库")
+		elif r == "need_house_for_storage":
+			ui_root.show_toast("升级为正式房屋后可扩容仓库")
+
+
+# =============================================================================
+# House Renovation & Procedural Exterior Customization Transactional APIs
+# =============================================================================
+func _home_has_room_item(rid: String, uid: String) -> bool:
+	if home == null or rid.is_empty() or not home.rooms.has(rid):
+		return false
+	if uid.is_empty():
+		return true
+	var rd: Dictionary = home.rooms[rid] as Dictionary
+	for it_v in (rd.get("items", []) as Array):
+		if it_v is Dictionary and String((it_v as Dictionary).get("uid", "")) == uid:
+			return true
+	return false
+
+
+func _reconcile_persisted_home_refs_after_delivery() -> Dictionary:
+	## Runs INSIDE the atomic delivery commit_op so removed/displaced beds NEVER leave dangling
+	## `life.bed` or stale `sleep`/`rest` states on disk, while preserving unaffected beds untouched!
+	var woke_bed := false
+	if villagers != null and villagers.life != null:
+		var life := villagers.life
+		var b: Dictionary = life.bed
+		if not b.is_empty():
+			var br := String(b.get("room", ""))
+			var bu := String(b.get("uid", ""))
+			if not _home_has_room_item(br, bu):
+				life.bed = {}
+				if life.home_rest and life.mode != "awake":
+					life.mode = "awake"
+					life.home_rest = false
+					life.sleep_at = 0
+					woke_bed = true
+		elif life.home_rest and life.mode != "awake" and not home.rooms.has("main"):
+			life.mode = "awake"
+			life.home_rest = false
+			life.sleep_at = 0
+			woke_bed = true
+	return {"woke_bed": woke_bed}
+
+
+func _reconcile_runtime_home_refs_after_delivery(woke_bed: bool) -> void:
+	## Cleans up live seated/resting/activity references ONLY when their room or furniture UID was
+	## removed/displaced during renovation delivery; leaves unaffected seating/sleeping/activities intact!
+	var seat_invalid := false
+	if _indoor_seated and interior_stage != null and interior_stage.is_active and interior_stage.site_id == "home:player":
+		var check_room := _indoor_seat_room if not _indoor_seat_room.is_empty() else interior_stage.room_id
+		if not home.get_unlocked_rooms().has(check_room) or not _home_has_room_item(check_room, _indoor_seat_uid):
+			seat_invalid = true
+	if woke_bed or seat_invalid:
+		if hero_life != null:
+			hero_life.resume_after_rest = false
+			hero_life.interrupt(self, true)
+		_stand_up_if_seated(true)
+		if player_actor != null:
+			player_actor.clear_activity_posture()
+			player_actor.clear_pixel_bubble()
+	elif hero_life != null:
+		# Interrupt active home plan ONLY if its targeted room or furniture UID was displaced
+		var hp: Dictionary = hero_life.plan
+		var hp_kind := String(hp.get("kind", ""))
+		if not hp.is_empty() and hp_kind in hero_life.AT_HOME:
+			var hp_room := String(hp.get("room", interior_stage.room_id if (interior_stage != null and interior_stage.is_active) else "main"))
+			var hp_uid := String(hp.get("uid", ""))
+			if not home.get_unlocked_rooms().has(hp_room) or (not hp_uid.is_empty() and not _home_has_room_item(hp_room, hp_uid)):
+				hero_life.interrupt(self, true)
+		elif not hero_life.book_source.is_empty() and interior_stage != null and interior_stage.is_active and interior_stage.site_id == "home:player":
+			if not _home_has_room_item(interior_stage.room_id, hero_life.book_source):
+				hero_life.interrupt(self, true)
+
+
+func _refresh_after_house_visual_change(rebuild_nav: bool = false, woke_bed: bool = false) -> void:
+	if rebuild_nav and tile_nav != null and tile_map != null:
+		tile_nav.setup(tile_map)
+		if sea_field != null:
+			sea_field.rebuild(tile_map, tile_nav)
+	if world_props != null:
+		var pc := get_player_cell()
+		world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
+		_sync_world_visual_hooks()
+	_reconcile_runtime_home_refs_after_delivery(woke_bed)
+	if interior_stage != null and interior_stage.is_active and interior_stage.site_id == "home:player":
+		if not home.get_unlocked_rooms().has(interior_stage.room_id):
+			_stand_up_if_seated(true)
+			interior_stage.switch_room("main", "front")
+		else:
+			interior_stage.reconcile(true)
+		_on_interior_changed(true, interior_stage.site_id, interior_stage.room_id)
+	if ui_root != null:
+		ui_root.refresh_all_views()
+
+
+func _on_house_renovation_delivered_visual(deliv: Dictionary) -> void:
+	if not bool(deliv.get("delivered", false)):
+		return
+	_play_world_foley("cottage_fanfare")
+	ValleyPocketUiTheme.play_sfx("success", self)
+	if world_props != null and onboarding.player_tent_cell.x >= 0:
+		var fp := _get_player_house_footprint()
+		world_props.spawn_building_ceremony_fx(tile_map.cell_center_world(int(fp["cx"]) + int(int(fp["w"]) / 2), int(fp["cz"]) + int(int(fp["h"]) / 2)))
+	_refresh_after_house_visual_change(true, bool(deliv.get("woke_bed", false)))
+	if ui_root != null:
+		var disp_n := int(deliv.get("displaced_count", 0))
+		var msg := "住宅改建已完工交付！" if disp_n <= 0 else ("住宅改建已完工！%d 件家具已转入免费临时收纳" % disp_n)
+		ui_root.show_toast(msg)
+
+
+func check_and_deliver_house_renovation() -> Dictionary:
+	if home == null or home.renovation == null or not home.renovation.is_under_construction():
+		return {"delivered": false}
+	if session.read_only or session.commit_unknown_locked:
+		return {"delivered": false, "reason": "read_only"}
+	_guard_clock_before_economic_op()
+	# Pure read-only precheck FIRST: avoid ANY repeated save commit writes while timer running or site blocked!
+	var pre := home.renovation.can_deliver_construction_now(home, tile_map, onboarding, clock)
+	if not bool(pre.get("can_deliver", false)):
+		return {
+			"delivered": false,
+			"reason": String(pre.get("reason", "not_ready")),
+			"remaining_sec": int(pre.get("remaining_sec", 0)),
+			"conflicts": pre.get("conflicts", []),
+		}
+	var res := session.commit_op("system", "house_renovation_deliver", func() -> Dictionary:
+		var d := home.renovation.check_and_deliver_construction(home, tile_map, onboarding, db, clock, mailbox)
+		if bool(d.get("delivered", false)):
+			var ref_r := _reconcile_persisted_home_refs_after_delivery()
+			d["woke_bed"] = bool(ref_r.get("woke_bed", false))
+		return {"ok": bool(d.get("delivered", false)), "delivery": d}
+	)
+	var deliv: Dictionary = res.get("delivery", {}) as Dictionary if res.get("delivery") is Dictionary else {}
+	if bool(res.get("ok", false)) and bool(deliv.get("delivered", false)):
+		_on_house_renovation_delivered_visual(deliv)
+	return deliv
+
+
+func renovation_quote(bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999)) -> Dictionary:
+	if home == null or home.renovation == null:
+		return {"ok": false, "reason": "missing_home"}
+	return home.renovation.quote_blueprint(bp, home, tile_map, onboarding, db, preferred_origin)
+
+
+func renovation_save_draft_op(draft_id: String, title: String, note: String, bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999)) -> Dictionary:
+	var res := session.commit_op("player", "renovation_save_draft", func() -> Dictionary:
+		return home.renovation.save_draft("player", draft_id, title, note, bp, home, tile_map, onboarding, db, clock, preferred_origin)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_review_draft_op(draft_id: String, decision: String, comment: String = "") -> Dictionary:
+	var res := session.commit_op("player", "renovation_review_draft", func() -> Dictionary:
+		return home.renovation.review_draft("player", draft_id, decision, comment, clock)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_delete_draft_op(draft_id: String) -> Dictionary:
+	var res := session.commit_op("player", "renovation_delete_draft", func() -> Dictionary:
+		return home.renovation.delete_draft("player", draft_id)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_apply_cosmetic_op(bp: Dictionary) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_apply_cosmetic", func() -> Dictionary:
+		return home.renovation.apply_cosmetic("player", bp, home, wallet, tile_map, onboarding, db)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		_refresh_after_house_visual_change(false)
+		if ui_root != null:
+			ui_root.show_toast("房屋外观已焕新！")
+	return res
+
+
+func renovation_approve_draft_op(draft_id: String) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_approve_draft", func() -> Dictionary:
+		return home.renovation.approve_draft_to_project("player", draft_id, home, tile_map, onboarding, db, clock)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("success", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_create_project_op(title: String, bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999)) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_create_project", func() -> Dictionary:
+		return home.renovation.create_project_from_blueprint("player", title, bp, home, tile_map, onboarding, db, clock, preferred_origin)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("success", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_deposit_funds_op(amount: int) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_deposit_funds", func() -> Dictionary:
+		return home.renovation.deposit_funds("player", amount, wallet, clock)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_deposit_materials_op(item_id: String, qty: int) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_deposit_materials", func() -> Dictionary:
+		return home.renovation.deposit_materials("player", item_id, qty, pockets, home, db, clock)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_commission_procurement_op(item_id: String, qty: int) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_procurement", func() -> Dictionary:
+		return home.renovation.commission_procurement("player", item_id, qty, wallet, clock)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_revise_project_op(new_bp: Dictionary, preferred_origin: Vector2i = Vector2i(-999, -999)) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_revise_project", func() -> Dictionary:
+		return home.renovation.revise_active_project("player", new_bp, home, wallet, tile_map, onboarding, db, preferred_origin)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_cancel_project_op() -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_cancel_project", func() -> Dictionary:
+		return home.renovation.cancel_active_project("player", wallet)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	return res
+
+
+func renovation_start_construction_op(expected_quote_hash: String, use_loan: bool) -> Dictionary:
+	_guard_clock_before_economic_op()
+	var res := session.commit_op("player", "renovation_start", func() -> Dictionary:
+		return home.renovation.start_construction("player", expected_quote_hash, use_loan, home, wallet, tile_map, onboarding, db, clock)
+	)
+	if bool(res.get("ok", false)):
+		ValleyPocketUiTheme.play_sfx("success", self)
+		_refresh_after_house_visual_change(false)
+		if ui_root != null:
+			ui_root.show_toast("改建已开工！施工期间原住宅可照常居住")
+	return res
+
+
+func renovation_upgrade_storage_op() -> Dictionary:
+	_guard_clock_before_economic_op()
+	return session.commit_op("player", "upgrade_storage_independent", func() -> Dictionary:
+		return home.buy_independent_storage_upgrade(wallet)
+	)
+
+
+func renovation_withdraw_escrow_op(idx: int, to_storage: bool = true) -> Dictionary:
+	var res := session.commit_op("player", "renovation_withdraw_escrow", func() -> Dictionary:
+		return home.renovation.withdraw_escrow_item(idx, to_storage, home, pockets, db)
+	)
+	if bool(res.get("ok", false)) and ui_root != null:
+		ValleyPocketUiTheme.play_sfx("confirm", self)
+		ui_root.refresh_all_views()
+	return res
 
 
 func _on_home_deposit(pocket_slot: int) -> void:
@@ -5272,7 +5624,8 @@ func _faint_player_home(toast_msg: String) -> void:
 		fishing.cancel_cast()
 	var dst := _get_initial_spawn_cell()
 	if onboarding != null and onboarding.player_tent_cell.x >= 0:
-		dst = Vector2i(onboarding.player_tent_cell.x + 1, onboarding.player_tent_cell.y + 3)
+		var fp_f := _get_player_house_footprint()
+		dst = Vector2i(int(fp_f["cx"]) + int(int(fp_f["w"]) / 2), int(fp_f["cz"]) + int(fp_f["h"]))
 	teleport_player_to_cell(dst)
 	ValleyPocketUiTheme.play_sfx("deny", self)
 	if player_actor != null:
@@ -5293,6 +5646,8 @@ func _stand_up_if_seated(instant := true) -> void:
 		return
 	var floor_pos := _indoor_stand_pos if _indoor_seated else _outdoor_stand_pos
 	_indoor_seated = false
+	_indoor_seat_room = ""
+	_indoor_seat_uid = ""
 	_outdoor_seated = false
 	var facing := deg_to_rad(player_actor.seat_facing_deg)
 	player_controller.motor.facing_xz = Vector2(sin(facing), cos(facing))
@@ -5313,6 +5668,8 @@ func _take_seat(seat: Dictionary, indoor: bool, instant := false) -> void:
 	if indoor:
 		_indoor_stand_pos = player_actor.current_anchor_pos
 		_indoor_seated = true
+		_indoor_seat_room = interior_stage.room_id if interior_stage != null else ""
+		_indoor_seat_uid = String(seat.get("uid", ""))
 	else:
 		_outdoor_stand_pos = player_actor.current_anchor_pos
 		_outdoor_seated = true
@@ -5323,7 +5680,9 @@ func _take_seat(seat: Dictionary, indoor: bool, instant := false) -> void:
 
 func _indoor_seat(entry: Dictionary, hint: Vector3, slot := -1) -> Dictionary:
 	var furn_sc := 1.0 if interior_stage.site_id == Cabin.SITE else IsleInteriorStageScript.INDOOR_FURN_SCALE
-	return Seating.resolve(db, interior_stage.catalog, entry.id, entry.uid, entry.world_pos, entry.get("rot", 0), hint, slot, furn_sc)
+	var seat: Dictionary = Seating.resolve(db, interior_stage.catalog, entry.id, entry.uid, entry.world_pos, entry.get("rot", 0), hint, slot, furn_sc)
+	seat["uid"] = String(entry.get("uid", ""))
+	return seat
 
 
 func _seat_approach(entry: Dictionary, hint: Vector3) -> Vector3:

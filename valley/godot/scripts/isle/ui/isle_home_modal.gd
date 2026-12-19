@@ -15,6 +15,7 @@ const IsleHomeScript = preload("res://scripts/isle/facilities/isle_home.gd")
 const IsleOnboardingScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
 const IsleHomeEvalScript = preload("res://scripts/isle/meta/isle_home_eval.gd")
 const IsleFoodEcologyScript = preload("res://scripts/isle/activities/isle_food_ecology.gd")
+const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 
 signal upgrade_home_requested()
 signal upgrade_storage_requested()
@@ -25,12 +26,13 @@ signal withdraw_fridge_requested(fridge_idx: int)
 signal enter_interior_decor_requested()
 signal set_roof_color_requested(roof_color: String)
 signal simulate_hha_requested()
+signal open_renovation_requested(initial_tab: String)
 signal closed()
 
 const TABS: Array[Dictionary] = [
 	{"id": "storage", "label": "仓库", "short": "仓库", "icon": "package"},
 	{"id": "fridge", "label": "冰箱", "short": "冰箱", "icon": "cooking_pot"},
-	{"id": "upgrade", "label": "扩建", "short": "扩建", "icon": "house_edit"},
+	{"id": "upgrade", "label": "改建", "short": "改建", "icon": "house_edit"},
 	{"id": "hha", "label": "评鉴", "short": "评鉴", "icon": "trophy"},
 ]
 
@@ -89,6 +91,7 @@ var _pocket_cards: Array[Dictionary] = []
 var _storage_pag: Dictionary = {}
 var _pocket_pag: Dictionary = {}
 var _roof_rects: Array[Dictionary] = []
+var _storage_upg_rect: Rect2 = Rect2()
 var _enter_3d_rect: Rect2 = Rect2()
 var _cta_rect: Rect2 = Rect2()
 
@@ -256,12 +259,9 @@ func _compute_layout() -> void:
 	elif _tab == "upgrade":
 		var lpad := 12.0 if _is_compact else 18.0
 		var rx := px + pad + lpad
-		var sw_y := body_y + body_h - (36.0 if _is_compact else 52.0)
-		var sw_gap := 6.0 if _is_compact else 10.0
-		var sw_w := floorf((pw - pad * 2.0 - lpad * 2.0 - sw_gap * 5.0) / 6.0)
-		var sw_h := 26.0 if _is_compact else 34.0
-		for i in range(ROOF_SWATCHES.size()):
-			_roof_rects.append({"swatch": ROOF_SWATCHES[i], "rect": Rect2(rx + float(i) * (sw_w + sw_gap), sw_y, sw_w, sw_h)})
+		var btn_h := 26.0 if _is_compact else 32.0
+		var btn_y := body_y + body_h - btn_h - (8.0 if _is_compact else 12.0)
+		_storage_upg_rect = Rect2(rx, btn_y, pw - pad * 2.0 - lpad * 2.0, btn_h)
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -361,15 +361,11 @@ func _gui_input(event: InputEvent) -> void:
 					_selected_pocket_idx = -1
 				accept_event(); return
 		elif _tab == "upgrade":
-			for rr in _roof_rects:
-				if (rr["rect"] as Rect2).has_point(mp) and home != null and home.stage >= 1:
-					set_roof_color_requested.emit(String((rr["swatch"] as Dictionary)["id"]))
-					queue_redraw(); accept_event(); return
+			if _storage_upg_rect.has_area() and _storage_upg_rect.has_point(mp) and home != null and home.stage >= 1:
+				upgrade_storage_requested.emit()
+				queue_redraw(); accept_event(); return
 			if _cta_rect.has_point(mp):
-				if home != null and home.stage >= 7 and home.loan_balance == 0:
-					upgrade_storage_requested.emit()
-				else:
-					upgrade_home_requested.emit()
+				open_renovation_requested.emit("structure")
 				accept_event(); return
 		elif _tab == "hha":
 			if _cta_rect.has_point(mp):
@@ -395,8 +391,9 @@ func _draw() -> void:
 	var py := _panel_rect.position.y
 	var pw := _panel_rect.size.x
 
-	# Clean Header: Rainbow emblem + title + storage capacity pill + pure [close] icon!
-	var st_name := String(IsleHomeScript.HOUSE_STAGES[clampi(home.stage, 0, 7)]["name"])
+	# Clean Header: Rainbow emblem + dynamic blueprint title + storage capacity pill + pure [close] icon!
+	var cur_bp := home.get_effective_blueprint()
+	var st_name := "露营帐篷" if bool(cur_bp.get("is_tent", home.stage <= 0)) else ("%d×%d · %d层住宅" % [int(cur_bp.get("footprint_w", 3)), int(cur_bp.get("footprint_h", 3)), int(cur_bp.get("floors", 1))])
 	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 4.0), 10.0)
 	M.draw_text(self, f, Vector2(px + pad + 30.0, py + pad + (16.0 if _is_compact else 19.0)), "我的家 · %s" % st_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP, true)
 	var cap_s := ("%d/%d" % [home.get_fridge_used_count(), IsleHomeScript.FRIDGE_CAPACITY]) if _tab == "fridge" else ("%d/%d" % [home.get_storage_used_count(), home.get_storage_capacity()])
@@ -508,101 +505,93 @@ func _draw() -> void:
 		var iw := br.size.x - lpad * 2.0
 		var top_y := br.position.y + (12.0 if _is_compact else 18.0)
 
-		var roof_top := (_roof_rects[0]["rect"] as Rect2).position.y
-		var hl_y := roof_top - (26.0 if _is_compact else 38.0)
-		var split_h := maxf(80.0, hl_y - top_y - (10.0 if _is_compact else 16.0))
+		var hl_y := _storage_upg_rect.position.y - (10.0 if _is_compact else 16.0)
+		var split_h := maxf(80.0, hl_y - top_y - (10.0 if _is_compact else 14.0))
 		var left_w := floorf(iw * 0.45)
 		var mid_x := ix + left_w + (10.0 if _is_compact else 16.0)
 		var right_x := mid_x + (10.0 if _is_compact else 16.0)
 		var right_w := ix + iw - right_x
 
-		# LEFT COLUMN: Current Home Summary (16px bold headline + 7-seg meter + 2 flat stat tiles + debt badge)
+		# LEFT COLUMN: Unified Blueprint Overview (footprint, floors, rooms, independent storage, optional loan)
+		var bp_now := home.get_effective_blueprint()
+		var is_t_now := bool(bp_now.get("is_tent", home.stage <= 0))
 		var ic_h := M.get_duotone_icon("home", 12, false)
 		if ic_h != null:
 			draw_texture(ic_h, Vector2(ix, top_y))
-		M.draw_text(self, f, Vector2(ix + 16.0, top_y + 10.0), "%d / 7" % home.stage, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(ix, top_y + (26.0 if _is_compact else 36.0)), M.fit_text_px(st_name, left_w, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
-		M.draw_segmented_meter(self, Rect2(ix, top_y + (34.0 if _is_compact else 48.0), left_w, 8.0 if _is_compact else 11.0), float(home.stage) / 7.0, 7)
+		var fp_tag := "露营帐篷" if is_t_now else ("占地 %d×%d · %d层" % [int(bp_now.get("footprint_w", 3)), int(bp_now.get("footprint_h", 3)), int(bp_now.get("floors", 1))])
+		M.draw_text(self, f, Vector2(ix + 16.0, top_y + 10.0), fp_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(ix, top_y + (26.0 if _is_compact else 36.0)), M.fit_text_px("我的住宅" if not is_t_now else "露营帐篷", left_w, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
 
 		if _is_compact:
-			M.draw_badge_pill(self, Rect2(ix, top_y + 48.0, left_w, 22.0), "arch", "%d/6 间  ·  %d 格" % [home.get_unlocked_rooms().size(), home.get_storage_capacity()])
+			M.draw_badge_pill(self, Rect2(ix, top_y + 40.0, left_w, 22.0), "arch", "%d 间 · 仓 %d/%d" % [home.get_unlocked_rooms().size(), home.get_storage_used_count(), home.get_storage_capacity()])
 		else:
 			var tw_s := floorf((left_w - 10.0) * 0.5)
-			M.draw_stat_tile(self, Rect2(ix, top_y + 72.0, tw_s, 56.0), "arch", "房间", "%d / 6" % home.get_unlocked_rooms().size(), M.COL_INK_DEEP, true)
-			M.draw_stat_tile(self, Rect2(ix + tw_s + 10.0, top_y + 72.0, left_w - tw_s - 10.0, 56.0), "package", "仓库", "%d 格" % home.get_storage_capacity(), M.COL_ACCENT_TEXT, true)
+			M.draw_stat_tile(self, Rect2(ix, top_y + 56.0, tw_s, 56.0), "arch", "房间", "%d 间" % home.get_unlocked_rooms().size(), M.COL_INK_DEEP, true)
+			M.draw_stat_tile(self, Rect2(ix + tw_s + 10.0, top_y + 56.0, left_w - tw_s - 10.0, 56.0), "package", "独立仓", "%d 格" % home.get_storage_capacity(), M.COL_ACCENT_TEXT, true)
 
 		var debt_y := top_y + split_h - (24.0 if _is_compact else 28.0)
 		if home.loan_balance > 0:
-			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "coin", "房贷 %s" % IsleWalletScript.format_number(home.loan_balance), Color("#FDF1EA"), Color("#E6B094"), M.COL_DANGER)
+			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "coin", "无息贷 %sG" % IsleWalletScript.format_number(home.loan_balance), Color("#FDF1EA"), Color("#E6B094"), M.COL_DANGER)
 		else:
 			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "check", "无房贷", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 
 		# CENTER VERTICAL HAIRLINE
 		M.draw_hairline(self, mid_x, top_y, split_h, true)
 
-		# RIGHT COLUMN: Flat Architectural Blueprint Card (1px COL_RULE border, ZERO nested chassis!)
+		# RIGHT COLUMN: Live Renovation Project & Drafts Status (strictly unified with IsleHouseRenovation!)
 		var bp_r := Rect2(right_x, top_y, right_w, split_h)
 		M._draw_chamfer_rect(self, bp_r.position.x, bp_r.position.y, bp_r.size.x, bp_r.size.y, 2.0, M.COL_RULE)
 		draw_rect(Rect2(bp_r.position.x + 1.0, bp_r.position.y + 1.0, bp_r.size.x - 2.0, bp_r.size.y - 2.0), Color("#F3EFE2"), true)
 		var bx := bp_r.position.x + (10.0 if _is_compact else 16.0)
 		var bw := bp_r.size.x - (20.0 if _is_compact else 32.0)
 		var by0 := bp_r.position.y + (10.0 if _is_compact else 16.0)
-		if home.stage < 7:
-			var next_d := IsleHomeScript.HOUSE_STAGES[home.stage + 1]
-			var next_rooms: Array = next_d["rooms"] as Array
-			var ic_sp := M.get_duotone_icon("sparkle", 12, false)
-			if ic_sp != null:
-				draw_texture(ic_sp, Vector2(bx, by0))
-			M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), "下一阶", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
-			M.draw_text(self, f, Vector2(bx, by0 + (26.0 if _is_compact else 36.0)), M.fit_text_px(String(next_d["name"]), bw, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
-			var r1_y := by0 + (46.0 if _is_compact else 68.0)
-			var r2_y := r1_y + (22.0 if _is_compact else 34.0)
-			var diff_sz := 12 if _is_compact else 16
-			M.draw_text(self, f, Vector2(bx, r1_y), "房间", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-			M.draw_text(self, f, Vector2(bx + bw - 120.0, r1_y), "%d → %d 间" % [home.get_unlocked_rooms().size(), next_rooms.size()], HORIZONTAL_ALIGNMENT_RIGHT, 120.0, diff_sz, M.COL_ACCENT_TEXT)
-			M.draw_hairline(self, bx, r1_y + 8.0, bw)
-			M.draw_text(self, f, Vector2(bx, r2_y), "仓库", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-			M.draw_text(self, f, Vector2(bx + bw - 130.0, r2_y), "%d → %d 格" % [home.get_storage_capacity(), int(next_d["storage"])], HORIZONTAL_ALIGNMENT_RIGHT, 130.0, diff_sz, M.COL_ACCENT_TEXT)
-			M.draw_hairline(self, bx, r2_y + 8.0, bw)
-			var lo_y := bp_r.end.y - (10.0 if _is_compact else 16.0)
-			M.draw_text(self, f, Vector2(bx, lo_y), "房贷", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-			M.draw_text(self, f, Vector2(bx + bw - 150.0, lo_y), "%s G" % IsleWalletScript.format_number(int(next_d["loan"])), HORIZONTAL_ALIGNMENT_RIGHT, 150.0, diff_sz, M.COL_INK_DEEP)
-		else:
-			var max_fsz := 12 if _is_compact else 16
-			M.draw_text(self, f, Vector2(bx, M.text_baseline_y(bp_r.position.y, bp_r.size.y, max_fsz)), "已满级", HORIZONTAL_ALIGNMENT_CENTER, bw, max_fsz, M.COL_ACCENT_TEXT)
+		var ren := home.renovation
+		var st_title := "按需改建"
+		var st_col := M.COL_ACCENT_TEXT
+		var line1 := "自由扩建占地、楼层、房间"
+		var line2 := "外观定制与草案请进改建工坊"
+		if ren != null:
+			var d_cnt := ren.drafts.size()
+			var esc_cnt := ren.temp_escrow_items.size()
+			if ren.is_under_construction():
+				st_title = "施工中"
+				st_col = M.COL_HOT_INK
+				line1 = String(ren.active_project.get("title", "住宅改建工程"))
+				line2 = "施工期间原宅照常可用"
+			elif ren.is_preparing():
+				st_title = "筹备中"
+				st_col = M.COL_ACCENT_TEXT
+				var rb := int(ren.active_project.get("reserve_bells", 0))
+				var fb := int(ren.active_project.get("fee_bells", 0))
+				line1 = "工程专款 %s/%sG" % [IsleWalletScript.format_number(rb), IsleWalletScript.format_number(fb)]
+				line2 = "草案 %d 份 · 临时收纳 %d 件" % [d_cnt, esc_cnt]
+			else:
+				line1 = "待审草案 %d 份 · 临时收纳 %d 件" % [d_cnt, esc_cnt]
+				line2 = "结构与外观请至改建工坊预览报价"
+		var ic_sp := M.get_duotone_icon("house_edit", 12, false)
+		if ic_sp != null:
+			draw_texture(ic_sp, Vector2(bx, by0))
+		M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), st_title, HORIZONTAL_ALIGNMENT_LEFT, bw - 16.0, 12, st_col)
+		M.draw_text(self, f, Vector2(bx, by0 + (30.0 if _is_compact else 44.0)), M.fit_text_px(line1, bw, 12), HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_INK_DEEP)
+		M.draw_hairline(self, bx, by0 + (38.0 if _is_compact else 56.0), bw)
+		M.draw_text(self, f, Vector2(bx, by0 + (54.0 if _is_compact else 78.0)), M.fit_text_px(line2, bw, 12), HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_SCREEN_DIM)
 
-		# HORIZONTAL HAIRLINE w/ 28px+ guaranteed clearance above Roof Swatches!
+		# HORIZONTAL HAIRLINE + Independent Personal Storage Expansion Bar (no free roof bypass!)
 		M.draw_hairline(self, ix, hl_y, iw)
-		var ic_rf := M.get_duotone_icon("roof", 12, false)
-		if ic_rf != null:
-			draw_texture(ic_rf, Vector2(ix, roof_top - (18.0 if _is_compact else 22.0)))
-		M.draw_text(self, f, Vector2(ix + 16.0, roof_top - (8.0 if _is_compact else 12.0)), "屋顶", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
-		for rr in _roof_rects:
-			var sw := rr["swatch"] as Dictionary
-			var r := rr["rect"] as Rect2
-			var is_sel := (home.roof_color == String(sw["id"]))
-			var rf := M.draw_keycap(self, r, "mint" if is_sel else ("normal" if home.stage >= 1 else "locked"), is_sel, false)
-			var box_sz := 12.0 if _is_compact else 14.0
-			var sw_r := Rect2(rf.position.x + 6.0, roundf(rf.position.y + (rf.size.y - box_sz) * 0.5), box_sz, box_sz)
-			draw_rect(sw_r, sw["col"] as Color, true)
-			draw_rect(sw_r, M.COL_LINE, false, 1.0)
-			M.draw_text(self, f, Vector2(sw_r.end.x + 6.0, roundf(rf.position.y + rf.size.y * 0.5 + 4.0)), String(sw["label"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+		var next_st := IsleHouseBlueprintScript.get_next_storage_tier(home.get_storage_capacity())
+		var st_btn_lbl := "升级为房屋后可独立扩仓"
+		var st_btn_sty := "locked"
+		if home.stage >= 1:
+			if next_st.is_empty():
+				st_btn_lbl = "个人仓库已达最大容量 (%d 格)" % home.get_storage_capacity()
+			else:
+				var st_cost := int(next_st["cost"])
+				var can_buy_st := wallet != null and (wallet.pocket_bells + wallet.abd_bells >= st_cost)
+				st_btn_lbl = "独立扩仓 %d → %d 格（%s G）" % [home.get_storage_capacity(), int(next_st["capacity"]), IsleWalletScript.format_number(st_cost)]
+				st_btn_sty = "mint" if can_buy_st else "normal"
+		M.draw_icon_keycap(self, _storage_upg_rect, "package", st_btn_lbl, st_btn_sty)
 
-		var can_upg := false
-		var u_lbl := "待还房贷"
-		if onboarding != null and not onboarding.relocation_paid:
-			u_lbl = "待还移居费"
-		elif home.loan_balance == 0 and home.stage < 7:
-			can_upg = true
-			var next_d2 := IsleHomeScript.HOUSE_STAGES[home.stage + 1]
-			u_lbl = "扩建 · %s" % M.fit_text_px(String(next_d2["name"]), _cta_rect.size.x - 68.0, 12)
-		elif home.stage >= 7 and home.loan_balance == 0 and home.storage_upgrade_tier < IsleHomeScript.STORAGE_UPGRADES.size():
-			var nu := IsleHomeScript.STORAGE_UPGRADES[home.storage_upgrade_tier]
-			can_upg = wallet != null and (wallet.pocket_bells + wallet.abd_bells >= int(nu["cost"]))
-			u_lbl = "扩容 %d 格" % int(nu["capacity"])
-		elif home.stage >= 7 and home.loan_balance == 0:
-			u_lbl = "已满级"
-		M.draw_icon_keycap(self, _cta_rect, "house_edit", u_lbl, "coral" if can_upg else "locked")
+		M.draw_icon_keycap(self, _cta_rect, "house_edit", "打开改建工坊", "coral")
 
 	elif _tab == "hha":
 		var br_h := Rect2(px + pad, body_y, pw - pad * 2.0, body_h)

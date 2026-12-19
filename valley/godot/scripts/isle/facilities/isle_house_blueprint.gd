@@ -1,0 +1,1614 @@
+extends RefCounted
+class_name IsleHouseBlueprint
+## Authoritative House Renovation Blueprint, Indoor-Outdoor Area Rules, Procedural Exterior
+## Customizer & Harmonious Layout Solver, Site/Furniture Conflict Validator, and Quoting Engine.
+##
+## Shared identically by:
+##   - Player Renovation UI (preview == built == reloaded)
+##   - Live 3D World Renderer (IsleWorldProps & IsleInteriorSpecs / IsleInteriorStage)
+##   - External AI Agent Gateway (propose_renovation / preview_renovation)
+##
+## All playtest pricing, duration, material, and indoor-outdoor area parameters live in the
+## top-level constants below so they can be tuned from one place without logic rewrites.
+
+const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
+const IsleBuildingSitesScript = preload("res://scripts/isle/facilities/isle_building_sites.gd")
+const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
+const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleRngScript = preload("res://scripts/isle/core/isle_rng.gd")
+const ValleyRoomFinishesScript = preload("res://scripts/valley_room_finishes.gd")
+
+# =============================================================================
+# 1. Tunable Playtest Rules: Outdoor Footprint <-> Indoor Area & Structural Caps
+# =============================================================================
+const FOOTPRINT_TIERS: Array[Dictionary] = [
+	{
+		"id": "fp_3x3",
+		"label": "小型 3×3",
+		"w": 3,
+		"h": 3,
+		"ext_w_m": 5.7,
+		"ext_d_m": 4.0,
+		"max_floors": 2,
+		"allow_basement": true,
+		"max_ground_annexes": 1,
+		"max_2f_annexes": 0,
+		"allow_wings": ["none"],
+		"allow_porch": false,
+		"max_main_w": 14.0,
+		"max_main_d": 10.5,
+		"max_annex_w": 11.5,
+		"max_annex_d": 9.0,
+		"max_upper_w": 14.0,
+		"max_upper_d": 10.0,
+		"ground_area_cap_m2": 250.0,
+	},
+	{
+		"id": "fp_4x3",
+		"label": "标准 4×3",
+		"w": 4,
+		"h": 3,
+		"ext_w_m": 6.8,
+		"ext_d_m": 4.2,
+		"max_floors": 2,
+		"allow_basement": true,
+		"max_ground_annexes": 3,
+		"max_2f_annexes": 1,
+		"allow_wings": ["none", "left_l", "right_l"],
+		"allow_porch": false,
+		"max_main_w": 16.5,
+		"max_main_d": 12.0,
+		"max_annex_w": 13.5,
+		"max_annex_d": 10.5,
+		"max_upper_w": 16.5,
+		"max_upper_d": 11.5,
+		"ground_area_cap_m2": 560.0,
+	},
+	{
+		"id": "fp_4x4",
+		"label": "宽庭 4×4",
+		"w": 4,
+		"h": 4,
+		"ext_w_m": 7.4,
+		"ext_d_m": 5.2,
+		"max_floors": 2,
+		"allow_basement": true,
+		"max_ground_annexes": 3,
+		"max_2f_annexes": 2,
+		"allow_wings": ["none", "left_l", "right_l", "rear_t"],
+		"allow_porch": true,
+		"max_main_w": 18.0,
+		"max_main_d": 13.0,
+		"max_annex_w": 15.0,
+		"max_annex_d": 11.0,
+		"max_upper_w": 17.5,
+		"max_upper_d": 12.0,
+		"ground_area_cap_m2": 720.0,
+	},
+	{
+		"id": "fp_5x4",
+		"label": "庄园 5×4",
+		"w": 5,
+		"h": 4,
+		"ext_w_m": 8.8,
+		"ext_d_m": 5.4,
+		"max_floors": 2,
+		"allow_basement": true,
+		"max_ground_annexes": 3,
+		"max_2f_annexes": 2,
+		"allow_wings": ["none", "left_l", "right_l", "rear_t"],
+		"allow_porch": true,
+		"max_main_w": 20.0,
+		"max_main_d": 14.0,
+		"max_annex_w": 16.0,
+		"max_annex_d": 12.0,
+		"max_upper_w": 19.0,
+		"max_upper_d": 12.5,
+		"ground_area_cap_m2": 880.0,
+	},
+]
+
+const ROOM_SLOTS: Array[String] = [
+	"main", "back", "left", "right",
+	"upstairs", "upstairs_left", "upstairs_right",
+	"basement",
+]
+
+const ROOM_META := {
+	"main": {"label": "主厅", "floor": 1, "min_w": 10.0, "min_d": 8.0, "def_w": 13.0, "def_d": 9.6, "def_theme": "oak_warm"},
+	"back": {"label": "后室", "floor": 1, "min_w": 9.0, "min_d": 7.5, "def_w": 12.5, "def_d": 9.5, "def_theme": "butter_moss"},
+	"left": {"label": "左室", "floor": 1, "min_w": 9.0, "min_d": 7.5, "def_w": 12.5, "def_d": 9.5, "def_theme": "blush_walnut"},
+	"right": {"label": "右室", "floor": 1, "min_w": 9.0, "min_d": 7.5, "def_w": 12.5, "def_d": 9.5, "def_theme": "sage_teal"},
+	"upstairs": {"label": "二楼厅", "floor": 2, "min_w": 10.0, "min_d": 8.0, "def_w": 15.5, "def_d": 10.5, "def_theme": "lavender_conservatory"},
+	"upstairs_left": {"label": "二楼左室", "floor": 2, "min_w": 9.0, "min_d": 7.5, "def_w": 11.5, "def_d": 9.0, "def_theme": "blush_walnut"},
+	"upstairs_right": {"label": "二楼右室", "floor": 2, "min_w": 9.0, "min_d": 7.5, "def_w": 11.5, "def_d": 9.0, "def_theme": "sage_teal"},
+	"basement": {"label": "地下室", "floor": -1, "min_w": 10.0, "min_d": 8.0, "def_w": 15.5, "def_d": 10.5, "def_theme": "navy_library"},
+}
+
+# =============================================================================
+# 2. Tunable Playtest Economics: Quotes, Bulk Procurement, Duration & Storage
+# =============================================================================
+const COST_TENT_TO_HOUSE_G: int = 12000
+const COST_PER_FOOTPRINT_TILE_G: int = 4500
+const COST_ADD_FLOOR_G: int = 18000
+const COST_ADD_ROOM_G: int = 8000
+const COST_PER_5M2_AREA_G: int = 1200
+const COST_STRUCTURAL_FEATURE_G: int = 2500
+const COST_COSMETIC_BASE_G: int = 1200
+const COST_COSMETIC_PER_SLOT_G: int = 400
+const COST_COSMETIC_MAX_G: int = 4000
+const COST_MIN_STRUCTURAL_G: int = 2000
+
+const DUR_TENT_TO_HOUSE_SEC: int = 1800
+const DUR_PER_FOOTPRINT_TILE_SEC: int = 600
+const DUR_ADD_FLOOR_SEC: int = 1800
+const DUR_ADD_ROOM_SEC: int = 900
+const DUR_PER_5M2_AREA_SEC: int = 180
+const DUR_STRUCTURAL_FEATURE_SEC: int = 300
+const DUR_MIN_STRUCTURAL_SEC: int = 600
+const DUR_MAX_STRUCTURAL_SEC: int = 14400
+
+const MATERIAL_PROCUREMENT_PRICES := {
+	"wood_soft": 150,
+	"wood_normal": 160,
+	"wood_hard": 180,
+	"stone": 200,
+	"clay": 240,
+	"iron_nugget": 650,
+}
+const MATERIAL_UNIT_PRICE_G := MATERIAL_PROCUREMENT_PRICES
+const PROCUREMENT_BOAT_MAX_PER_DAY: int = 8
+
+const MATERIAL_ORDER: Array[String] = [
+	"wood_normal", "wood_soft", "wood_hard", "stone", "clay", "iron_nugget",
+]
+
+const INDEPENDENT_STORAGE_TIERS: Array[Dictionary] = [
+	{"tier": 0, "capacity": 80, "cost": 0},
+	{"tier": 1, "capacity": 160, "cost": 6000},
+	{"tier": 2, "capacity": 240, "cost": 12000},
+	{"tier": 3, "capacity": 400, "cost": 22000},
+	{"tier": 4, "capacity": 640, "cost": 36000},
+	{"tier": 5, "capacity": 1000, "cost": 60000},
+	{"tier": 6, "capacity": 1600, "cost": 100000},
+	{"tier": 7, "capacity": 2400, "cost": 160000},
+	{"tier": 8, "capacity": 3200, "cost": 240000},
+	{"tier": 9, "capacity": 4000, "cost": 360000},
+	{"tier": 10, "capacity": 5000, "cost": 500000},
+]
+
+# =============================================================================
+# 3. Exterior Catalog Options & Harmonious Style Families
+# =============================================================================
+const ROOF_COLOR_TO_RAMP := {
+	"terracotta": "roof_terracotta",
+	"moss_green": "roof_moss_green",
+	"slate_blue": "roof_slate_blue",
+	"berry_red": "roof_berry_red",
+	"honey_ochre": "roof_honey_thatch",
+	"lavender": "roof_lavender",
+}
+
+const ROOF_COLOR_LABELS := {
+	"terracotta": "红陶",
+	"moss_green": "苔绿",
+	"slate_blue": "石青",
+	"berry_red": "浆红",
+	"honey_ochre": "蜜黄",
+	"lavender": "梅紫",
+}
+
+const ROOF_TYPE_OPTIONS: Array[String] = [
+	"gable", "gable_wide", "gambrel", "mansard", "hip_pavilion", "shed", "flat_parapet",
+]
+
+const EXTERIOR_THEME_OPTIONS: Array[String] = [
+	"timber_cream", "butter_bakery", "sage_clapboard", "blush_townhouse",
+	"harbor_navy_inn", "lavender_patisserie", "stone_cottage", "red_brick_guild",
+	"slate_wing", "sandstone_kasbah",
+]
+
+const DOOR_OPTIONS: Array[Dictionary] = [
+	{"id": "oak_classic", "block": "door_oak_entry", "var": "default", "label": "原木门"},
+	{"id": "oak_teal", "block": "door_oak_entry", "var": "teal_door", "label": "青绿木门"},
+	{"id": "oak_berry", "block": "door_oak_entry", "var": "berry_door", "label": "浆红木门"},
+	{"id": "french_oak", "block": "door_double_glass_french", "var": "oak_classic", "label": "法式玻璃门"},
+	{"id": "french_sage", "block": "door_double_glass_french", "var": "sage_conservatory", "label": "花房玻璃门"},
+	{"id": "french_navy", "block": "door_double_glass_french", "var": "navy_guild", "label": "海蓝玻璃门"},
+]
+
+const WINDOW_OPTIONS: Array[Dictionary] = [
+	{"id": "shutter_blue", "block": "window_shutters_flowerbox", "var": "blue_shutter", "label": "晴蓝百叶花窗"},
+	{"id": "shutter_coral", "block": "window_shutters_flowerbox", "var": "coral_shutter", "label": "暖珊百叶花窗"},
+	{"id": "shutter_oak", "block": "window_shutters_flowerbox", "var": "default", "label": "原木百叶花窗"},
+	{"id": "bay_terra", "block": "window_bay_oriel", "var": "terracotta_roof", "label": "红陶飘窗"},
+	{"id": "bay_moss", "block": "window_bay_oriel", "var": "moss_roof", "label": "苔绿飘窗"},
+	{"id": "bay_lav", "block": "window_bay_oriel", "var": "lavender_roof", "label": "紫藤飘窗"},
+	{"id": "arched_oak", "block": "window_arched_2f", "var": "oak_light", "label": "浅木拱窗"},
+	{"id": "round_slate", "block": "window_round_rose", "var": "slate_ring", "label": "青石圆窗"},
+]
+
+const AWNING_OPTIONS: Array[Dictionary] = [
+	{"id": "none", "block": "", "var": "", "label": "无雨棚"},
+	{"id": "porch_default", "block": "porch_awning_2m", "var": "default", "label": "暖陶门廊棚"},
+	{"id": "porch_moss", "block": "porch_awning_2m", "var": "moss_green", "label": "苔绿门廊棚"},
+	{"id": "porch_slate", "block": "porch_awning_2m", "var": "slate_blue", "label": "石青门廊棚"},
+	{"id": "cafe_default", "block": "awning_striped_cafe_3m", "var": "default", "label": "珊瑚条纹棚"},
+	{"id": "cafe_teal", "block": "awning_striped_cafe_3m", "var": "teal_stripe", "label": "青白条纹棚"},
+	{"id": "cafe_ochre", "block": "awning_striped_cafe_3m", "var": "ochre_stripe", "label": "蜜黄条纹棚"},
+	{"id": "cafe_lav", "block": "awning_striped_cafe_3m", "var": "lavender_stripe", "label": "紫藤条纹棚"},
+]
+
+const CROWN_OPTIONS: Array[Dictionary] = [
+	{"id": "none", "block": "", "var": "", "label": "无屋顶饰"},
+	{"id": "chimney_brick", "block": "chimney_stone", "var": "warm_brick", "label": "暖砖烟囱"},
+	{"id": "chimney_stone", "block": "chimney_stone", "var": "default", "label": "青石烟囱"},
+	{"id": "dormer_default", "block": "roof_dormer_gable", "var": "default", "label": "暖木老虎窗"},
+	{"id": "dormer_slate", "block": "roof_dormer_gable", "var": "slate_blue", "label": "石青老虎窗"},
+	{"id": "dormer_lav", "block": "roof_dormer_gable", "var": "lavender", "label": "紫藤老虎窗"},
+	{"id": "spire_teal", "block": "roof_weathervane_spire", "var": "verdigris_teal", "label": "铜绿风向标"},
+	{"id": "spire_terra", "block": "roof_weathervane_spire", "var": "terracotta_cupola", "label": "红陶风向标"},
+]
+
+const LANTERN_OPTIONS: Array[Dictionary] = [
+	{"id": "wall_iron", "block": "lantern_wall_iron", "var": "default", "label": "铁艺壁灯"},
+	{"id": "pole_wood", "block": "lantern_pole_wood", "var": "default", "label": "木柱庭院灯"},
+	{"id": "none", "block": "", "var": "", "label": "无门灯"},
+]
+
+const YARD_DECOR_OPTIONS: Array[Dictionary] = [
+	{"id": "flowerpots", "block": "prop_flowerpots", "var": "default", "label": "陶土花盆"},
+	{"id": "hydrangea_pink", "block": "env_bush_hydrangea", "var": "pink_hydrangea", "label": "粉绣球丛"},
+	{"id": "hydrangea_lav", "block": "env_bush_hydrangea", "var": "lavender_hydrangea", "label": "紫绣球丛"},
+	{"id": "bench_sage", "block": "prop_garden_bench", "var": "sage_bench", "label": "庭院木长椅"},
+	{"id": "bistro_teal", "block": "outdoor_cafe_bistro_set", "var": "teal_parasol", "label": "露天茶座"},
+	{"id": "none", "block": "", "var": "", "label": "留白庭院"},
+]
+
+const STYLE_FAMILIES: Array[Dictionary] = [
+	{
+		"id": "cottage",
+		"label": "晴风田园",
+		"themes": ["timber_cream", "butter_bakery", "sage_clapboard"],
+		"roof_types": ["gable", "gable_wide", "hip_pavilion"],
+		"roof_colors": ["terracotta", "moss_green", "honey_ochre"],
+		"doors": ["oak_classic", "oak_teal", "french_oak"],
+		"windows": ["shutter_blue", "shutter_oak", "bay_terra"],
+		"awnings": ["porch_default", "porch_moss", "none"],
+		"crowns": ["chimney_brick", "chimney_stone", "dormer_default"],
+		"lanterns": ["wall_iron", "pole_wood"],
+		"yards": ["flowerpots", "hydrangea_pink", "bench_sage"],
+	},
+	{
+		"id": "bakery",
+		"label": "暖黄烘焙",
+		"themes": ["butter_bakery", "timber_cream", "sandstone_kasbah"],
+		"roof_types": ["gambrel", "gable_wide", "mansard"],
+		"roof_colors": ["honey_ochre", "terracotta", "berry_red"],
+		"doors": ["french_oak", "oak_berry", "oak_classic"],
+		"windows": ["bay_terra", "shutter_coral", "arched_oak"],
+		"awnings": ["cafe_ochre", "cafe_default", "porch_default"],
+		"crowns": ["dormer_default", "chimney_brick", "spire_terra"],
+		"lanterns": ["wall_iron", "pole_wood"],
+		"yards": ["bistro_teal", "flowerpots", "bench_sage"],
+	},
+	{
+		"id": "harbor",
+		"label": "海港木舍",
+		"themes": ["harbor_navy_inn", "slate_wing", "stone_cottage"],
+		"roof_types": ["shed", "gable", "mansard"],
+		"roof_colors": ["slate_blue", "honey_ochre", "moss_green"],
+		"doors": ["french_navy", "oak_teal", "oak_classic"],
+		"windows": ["round_slate", "shutter_blue", "arched_oak"],
+		"awnings": ["porch_slate", "cafe_teal", "none"],
+		"crowns": ["spire_teal", "dormer_slate", "chimney_stone"],
+		"lanterns": ["pole_wood", "wall_iron"],
+		"yards": ["bench_sage", "flowerpots", "none"],
+	},
+	{
+		"id": "botanical",
+		"label": "森绿花房",
+		"themes": ["sage_clapboard", "timber_cream", "slate_wing"],
+		"roof_types": ["hip_pavilion", "gambrel", "gable_wide"],
+		"roof_colors": ["moss_green", "slate_blue", "terracotta"],
+		"doors": ["french_sage", "oak_teal", "french_oak"],
+		"windows": ["bay_moss", "shutter_oak", "shutter_blue"],
+		"awnings": ["porch_moss", "cafe_teal", "none"],
+		"crowns": ["chimney_stone", "dormer_slate", "spire_teal"],
+		"lanterns": ["wall_iron", "pole_wood"],
+		"yards": ["hydrangea_pink", "hydrangea_lav", "flowerpots"],
+	},
+	{
+		"id": "townhouse",
+		"label": "紫藤洋馆",
+		"themes": ["lavender_patisserie", "blush_townhouse", "timber_cream"],
+		"roof_types": ["mansard", "gambrel", "gable"],
+		"roof_colors": ["lavender", "berry_red", "slate_blue"],
+		"doors": ["french_oak", "oak_berry", "french_sage"],
+		"windows": ["bay_lav", "shutter_coral", "arched_oak"],
+		"awnings": ["cafe_lav", "cafe_default", "porch_default"],
+		"crowns": ["dormer_lav", "chimney_brick", "spire_teal"],
+		"lanterns": ["wall_iron", "pole_wood"],
+		"yards": ["hydrangea_lav", "bistro_teal", "flowerpots"],
+	},
+	{
+		"id": "guild",
+		"label": "红砖石坊",
+		"themes": ["red_brick_guild", "stone_cottage", "sandstone_kasbah"],
+		"roof_types": ["mansard", "gable_wide", "flat_parapet"],
+		"roof_colors": ["slate_blue", "terracotta", "moss_green"],
+		"doors": ["french_navy", "oak_classic", "oak_berry"],
+		"windows": ["arched_oak", "round_slate", "shutter_oak"],
+		"awnings": ["porch_slate", "cafe_ochre", "none"],
+		"crowns": ["chimney_brick", "spire_teal", "dormer_slate"],
+		"lanterns": ["wall_iron", "pole_wood"],
+		"yards": ["bench_sage", "flowerpots", "none"],
+	},
+]
+
+const COSMETIC_EXTERIOR_KEYS: Array[String] = [
+	"style_family", "theme", "wall_ramp", "trim_ramp", "roof_type", "roof_color",
+	"door_style", "window_style", "awning_style", "crown_style",
+	"lantern_style", "yard_decor", "flowerboxes",
+]
+
+const STRUCTURAL_EXTERIOR_KEYS: Array[String] = [
+	"wing_mode", "recessed_porch", "jetty_2f",
+]
+
+
+static func get_footprint_tier(fw: int, fh: int) -> Dictionary:
+	for t in FOOTPRINT_TIERS:
+		if int(t["w"]) == fw and int(t["h"]) == fh:
+			return t
+	return FOOTPRINT_TIERS[0]
+
+
+static func get_footprint_tier_by_id(tid: String) -> Dictionary:
+	for t in FOOTPRINT_TIERS:
+		if String(t["id"]) == tid:
+			return t
+	return FOOTPRINT_TIERS[0]
+
+
+static func _find_opt(list: Array[Dictionary], opt_id: String) -> Dictionary:
+	for d in list:
+		if String(d["id"]) == opt_id:
+			return d
+	return list[0]
+
+
+static func roof_color_to_ramp(rc: String) -> String:
+	var k := rc.strip_edges().to_lower()
+	match k:
+		"moss": k = "moss_green"
+		"slate": k = "slate_blue"
+		"berry": k = "berry_red"
+		"honey", "ochre": k = "honey_ochre"
+	return String(ROOF_COLOR_TO_RAMP.get(k, "roof_terracotta"))
+
+
+static func default_blueprint_for_stage(stage: int, roof_color: String = "terracotta", existing_rooms: Dictionary = {}) -> Dictionary:
+	## Deterministic lossless converter from legacy stage 0..7 into a full IsleHouseBlueprint!
+	var st := clampi(stage, 0, 7)
+	var is_tent := (st <= 0)
+	var fw := 3 if st <= 2 else (4 if st <= 5 else 4)
+	var fh := 3 if st <= 5 else 4
+	if st == 0:
+		fw = 3; fh = 3
+	elif st == 1 or st == 2:
+		fw = 3; fh = 3
+	elif st >= 3 and st <= 5:
+		fw = 4; fh = 3
+	else:
+		fw = 4; fh = 4
+	var floors := 2 if st >= 6 else 1
+	var wing := "none" if st <= 2 else ("left_l" if st <= 4 else "right_l")
+	var b_theme := "timber_cream" if st <= 2 else ("butter_bakery" if st <= 4 else ("sage_clapboard" if st == 5 else "blush_townhouse"))
+	var b_roof := "mansard" if st >= 6 else "gable"
+	var door_s := "oak_teal" if st >= 4 else "oak_classic"
+	var awn_s := "porch_moss" if st >= 3 else "porch_default"
+
+	var room_ids: Array[String] = ["main"]
+	if st >= 3: room_ids.append("back")
+	if st >= 4: room_ids.append("left")
+	if st >= 5: room_ids.append("right")
+	if st >= 6: room_ids.append("upstairs")
+	if st >= 7: room_ids.append("basement")
+
+	var rooms_bp: Dictionary = {}
+	for rid in room_ids:
+		var rm := ROOM_META[rid] as Dictionary
+		var w_m := float(rm["def_w"])
+		var d_m := float(rm["def_d"])
+		if rid == "main":
+			if is_tent:
+				w_m = 10.4; d_m = 8.0
+			elif st >= 2:
+				w_m = 16.0; d_m = 11.5
+			else:
+				w_m = 13.0; d_m = 9.5
+		elif rid in ["back", "left", "right"]:
+			w_m = 12.5; d_m = 9.5
+		elif rid in ["upstairs", "basement"]:
+			w_m = 16.0; d_m = 11.0
+		var prev_r: Dictionary = existing_rooms.get(rid, {}) as Dictionary if existing_rooms.get(rid) is Dictionary else {}
+		var th_id := String(prev_r.get("theme", rm["def_theme"]))
+		if not RoomShellBuilder.has_theme_id(th_id):
+			th_id = String(rm["def_theme"])
+		var fp_i := int(prev_r.get("floor_pattern", -1))
+		var wins := default_windows_for_room(rid, w_m, is_tent)
+		rooms_bp[rid] = {
+			"id": rid,
+			"floor": int(rm["floor"]),
+			"width_m": w_m,
+			"depth_m": d_m,
+			"wall_height_m": 5.0 if is_tent else (6.0 if (rid == "main" and st >= 2) else 5.6),
+			"theme": th_id,
+			"floor_pattern": fp_i,
+			"finishes": {},
+			"windows": wins,
+			"partition": {},
+			"garden_door": false,
+		}
+
+	var conns := build_default_connections(room_ids)
+	return {
+		"version": 1,
+		"is_tent": is_tent,
+		"footprint_w": fw,
+		"footprint_h": fh,
+		"floors": floors,
+		"stair_side": "right",
+		"rooms": rooms_bp,
+		"connections": conns,
+		"exterior": {
+			"style_family": "cottage",
+			"theme": b_theme,
+			"wall_ramp": "",
+			"trim_ramp": "",
+			"roof_type": b_roof,
+			"roof_color": roof_color if ROOF_COLOR_TO_RAMP.has(roof_color) else "terracotta",
+			"wing_mode": wing,
+			"recessed_porch": false,
+			"jetty_2f": floors >= 2,
+			"door_style": door_s,
+			"window_style": "shutter_blue",
+			"awning_style": awn_s,
+			"crown_style": "chimney_brick",
+			"lantern_style": "wall_iron",
+			"yard_decor": "flowerpots",
+			"flowerboxes": true,
+			"seed": 101,
+		},
+	}
+
+
+static func default_windows_for_room(rid: String, width_m: float, is_tent: bool = false) -> Array[Dictionary]:
+	if is_tent or rid == "basement":
+		return []
+	if rid == "back":
+		if width_m >= 14.0:
+			return [{"wall": "back", "offset": -3.2, "y": 2.82}, {"wall": "back", "offset": 3.2, "y": 2.82}]
+		return [{"wall": "back", "offset": 0.0, "y": 2.82}]
+	var off := clampf(width_m * 0.27, 2.2, 5.2)
+	return [
+		{"wall": "back", "offset": -off, "y": 2.82},
+		{"wall": "back", "offset": off, "y": 2.82},
+	]
+
+
+static func build_default_connections(room_ids: Array) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	if room_ids.has("main") and room_ids.has("back"):
+		out.append({"a": "main", "b": "back", "kind": "door", "side_a": "back", "side_b": "front"})
+	if room_ids.has("main") and room_ids.has("left"):
+		out.append({"a": "main", "b": "left", "kind": "door", "side_a": "left", "side_b": "right"})
+	if room_ids.has("main") and room_ids.has("right"):
+		out.append({"a": "main", "b": "right", "kind": "door", "side_a": "right", "side_b": "left"})
+	if room_ids.has("main") and room_ids.has("upstairs"):
+		out.append({"a": "main", "b": "upstairs", "kind": "stairs", "side_a": "upstairs", "side_b": "stairs"})
+	if room_ids.has("main") and room_ids.has("basement"):
+		out.append({"a": "main", "b": "basement", "kind": "stairs", "side_a": "basement", "side_b": "stairs"})
+	if room_ids.has("upstairs") and room_ids.has("upstairs_left"):
+		out.append({"a": "upstairs", "b": "upstairs_left", "kind": "door", "side_a": "left", "side_b": "right"})
+	if room_ids.has("upstairs") and room_ids.has("upstairs_right"):
+		out.append({"a": "upstairs", "b": "upstairs_right", "kind": "door", "side_a": "right", "side_b": "left"})
+	return out
+
+
+static func normalize_blueprint(raw: Dictionary) -> Dictionary:
+	## Sanitizes and normalizes any user/agent/saved blueprint into a canonical, self-consistent dict.
+	if raw.is_empty():
+		return default_blueprint_for_stage(1)
+	var is_tent := bool(raw.get("is_tent", false))
+	var fw := clampi(int(raw.get("footprint_w", 3)), 3, 5)
+	var fh := clampi(int(raw.get("footprint_h", 3)), 3, 4)
+	# Snap to supported tier pair
+	var tier := get_footprint_tier(fw, fh)
+	fw = int(tier["w"])
+	fh = int(tier["h"])
+	if is_tent:
+		fw = 3; fh = 3
+		tier = FOOTPRINT_TIERS[0]
+
+	var raw_rooms: Dictionary = raw.get("rooms", {}) as Dictionary if raw.get("rooms") is Dictionary else {}
+	var rooms_out: Dictionary = {}
+	var has_2f_room := false
+	for rid in ROOM_SLOTS:
+		if rid != "main" and not raw_rooms.has(rid):
+			continue
+		if is_tent and rid != "main":
+			continue
+		var r_in: Dictionary = raw_rooms.get(rid, {}) as Dictionary if raw_rooms.get(rid) is Dictionary else {}
+		var meta := ROOM_META[rid] as Dictionary
+		var fl := int(meta["floor"])
+		if fl == 2:
+			has_2f_room = true
+		var max_w := float(tier["max_main_w"]) if rid == "main" else (float(tier["max_upper_w"]) if fl != 1 else float(tier["max_annex_w"]))
+		var max_d := float(tier["max_main_d"]) if rid == "main" else (float(tier["max_upper_d"]) if fl != 1 else float(tier["max_annex_d"]))
+		var w_m := 10.4 if is_tent else clampf(snappedf(float(r_in.get("width_m", meta["def_w"])), 0.2), float(meta["min_w"]), max_w)
+		var d_m := 8.0 if is_tent else clampf(snappedf(float(r_in.get("depth_m", meta["def_d"])), 0.2), float(meta["min_d"]), max_d)
+		var wh_m := 5.0 if is_tent else clampf(float(r_in.get("wall_height_m", 6.0 if w_m >= 15.0 else 5.6)), 5.0, 6.4)
+		var th_id := String(r_in.get("theme", meta["def_theme"]))
+		if not RoomShellBuilder.has_theme_id(th_id):
+			th_id = String(meta["def_theme"])
+		var fp_i := clampi(int(r_in.get("floor_pattern", -1)), -1, 5)
+		var fin_in: Dictionary = r_in.get("finishes", {}) as Dictionary if r_in.get("finishes") is Dictionary else {}
+		var fin_clean: Dictionary = {}
+		for fk in ValleyRoomFinishesScript.LABELS.keys():
+			if fin_in.get(fk) is String and ValleyRoomFinishesScript.choices(fk).has(String(fin_in[fk])):
+				fin_clean[fk] = String(fin_in[fk])
+		var wins_out: Array[Dictionary] = []
+		var raw_wins: Variant = r_in.get("windows", null)
+		if raw_wins is Array and not is_tent and rid != "basement":
+			for wv in (raw_wins as Array):
+				if wv is Dictionary and wins_out.size() < 4:
+					var wd := wv as Dictionary
+					var wall_s := String(wd.get("wall", "back")).strip_edges().to_lower()
+					if wall_s in ["back", "left", "right"]:
+						var max_off := (w_m * 0.5 - 1.5) if wall_s == "back" else (d_m * 0.5 - 1.5)
+						wins_out.append({
+							"wall": wall_s,
+							"offset": snappedf(clampf(float(wd.get("offset", 0.0)), -max_off, max_off), 0.25),
+							"y": clampf(float(wd.get("y", 2.82)), 2.2, 3.2),
+						})
+		else:
+			wins_out = default_windows_for_room(rid, w_m, is_tent)
+		var part_out: Dictionary = {}
+		var p_in: Variant = r_in.get("partition", null)
+		if p_in is Dictionary and bool((p_in as Dictionary).get("enabled", false)) and not is_tent:
+			var pd := p_in as Dictionary
+			part_out = {
+				"enabled": true,
+				"x": snappedf(clampf(float(pd.get("x", 0.0)), -w_m * 0.5 + 2.0, w_m * 0.5 - 2.0), 0.5),
+				"end_z": snappedf(clampf(float(pd.get("end_z", -1.0)), -d_m * 0.5 + 1.5, d_m * 0.5 - 2.5), 0.5),
+				"return_m": snappedf(clampf(float(pd.get("return_m", 0.0)), -3.0, 3.0), 0.5),
+			}
+		var gdoor := (not is_tent) and (rid in ["back", "left", "right"]) and bool(r_in.get("garden_door", false))
+		rooms_out[rid] = {
+			"id": rid,
+			"floor": fl,
+			"width_m": w_m,
+			"depth_m": d_m,
+			"wall_height_m": wh_m,
+			"theme": th_id,
+			"floor_pattern": fp_i,
+			"finishes": fin_clean,
+			"windows": wins_out,
+			"partition": part_out,
+			"garden_door": gdoor,
+		}
+
+	var floors := clampi(int(raw.get("floors", 2 if has_2f_room else 1)), 1, int(tier["max_floors"]))
+	if has_2f_room:
+		floors = maxi(floors, 2)
+		if not rooms_out.has("upstairs"):
+			var um := ROOM_META["upstairs"] as Dictionary
+			rooms_out["upstairs"] = {
+				"id": "upstairs", "floor": 2,
+				"width_m": minf(float(um["def_w"]), float(tier["max_upper_w"])),
+				"depth_m": minf(float(um["def_d"]), float(tier["max_upper_d"])),
+				"wall_height_m": 5.8, "theme": String(um["def_theme"]),
+				"floor_pattern": -1, "finishes": {},
+				"windows": default_windows_for_room("upstairs", float(um["def_w"]), false),
+				"partition": {}, "garden_door": false,
+			}
+	if is_tent:
+		floors = 1
+
+	var r_keys := rooms_out.keys()
+	var conns_out: Array[Dictionary] = []
+	var raw_conns: Variant = raw.get("connections", null)
+	if raw_conns is Array and not (raw_conns as Array).is_empty():
+		var seen_edges := {}
+		for cv in (raw_conns as Array):
+			if not (cv is Dictionary):
+				continue
+			var cd := cv as Dictionary
+			var a := String(cd.get("a", ""))
+			var b := String(cd.get("b", ""))
+			if a.is_empty() or b.is_empty() or a == b or not rooms_out.has(a) or not rooms_out.has(b):
+				continue
+			var ek := "%s|%s" % [a, b] if a < b else "%s|%s" % [b, a]
+			if seen_edges.has(ek):
+				continue
+			seen_edges[ek] = true
+			conns_out.append({
+				"a": a, "b": b,
+				"kind": String(cd.get("kind", "door")),
+				"side_a": String(cd.get("side_a", "")),
+				"side_b": String(cd.get("side_b", "")),
+			})
+	if conns_out.is_empty() and r_keys.size() > 1:
+		conns_out = build_default_connections(r_keys)
+
+	var ext_in: Dictionary = raw.get("exterior", {}) as Dictionary if raw.get("exterior") is Dictionary else {}
+	var ext_theme := String(ext_in.get("theme", "timber_cream"))
+	if not EXTERIOR_THEME_OPTIONS.has(ext_theme):
+		ext_theme = "timber_cream"
+	var roof_t := String(ext_in.get("roof_type", "mansard" if floors >= 2 else "gable"))
+	if not ROOF_TYPE_OPTIONS.has(roof_t):
+		roof_t = "gable"
+	var roof_c := String(ext_in.get("roof_color", "terracotta")).strip_edges().to_lower()
+	if not ROOF_COLOR_TO_RAMP.has(roof_c):
+		roof_c = "terracotta"
+	var allow_wings: Array = tier["allow_wings"] as Array
+	var wing_m := String(ext_in.get("wing_mode", "none"))
+	if not allow_wings.has(wing_m):
+		wing_m = "none"
+	var porch_b := bool(ext_in.get("recessed_porch", false)) and bool(tier["allow_porch"])
+	var jetty_b := bool(ext_in.get("jetty_2f", floors >= 2)) and (floors >= 2)
+	var sf := String(ext_in.get("style_family", "cottage"))
+	var door_s := String(_find_opt(DOOR_OPTIONS, String(ext_in.get("door_style", "oak_classic")))["id"])
+	var win_s := String(_find_opt(WINDOW_OPTIONS, String(ext_in.get("window_style", "shutter_blue")))["id"])
+	var awn_s := String(_find_opt(AWNING_OPTIONS, String(ext_in.get("awning_style", "porch_default")))["id"])
+	var crn_s := String(_find_opt(CROWN_OPTIONS, String(ext_in.get("crown_style", "chimney_brick")))["id"])
+	var lan_s := String(_find_opt(LANTERN_OPTIONS, String(ext_in.get("lantern_style", "wall_iron")))["id"])
+	var yrd_s := String(_find_opt(YARD_DECOR_OPTIONS, String(ext_in.get("yard_decor", "flowerpots")))["id"])
+
+	var stair_side := String(raw.get("stair_side", "right"))
+	if stair_side not in ["left", "right"]:
+		stair_side = "right"
+
+	return {
+		"version": 1,
+		"is_tent": is_tent,
+		"footprint_w": fw,
+		"footprint_h": fh,
+		"floors": floors,
+		"stair_side": stair_side,
+		"rooms": rooms_out,
+		"connections": conns_out,
+		"exterior": {
+			"style_family": sf,
+			"theme": ext_theme,
+			"wall_ramp": String(ext_in.get("wall_ramp", "")),
+			"trim_ramp": String(ext_in.get("trim_ramp", "")),
+			"roof_type": roof_t,
+			"roof_color": roof_c,
+			"wing_mode": wing_m,
+			"recessed_porch": porch_b,
+			"jetty_2f": jetty_b,
+			"door_style": door_s,
+			"window_style": win_s,
+			"awning_style": awn_s,
+			"crown_style": crn_s,
+			"lantern_style": lan_s,
+			"yard_decor": yrd_s,
+			"flowerboxes": bool(ext_in.get("flowerboxes", true)),
+			"seed": int(ext_in.get("seed", 101)),
+		},
+	}
+
+
+# =============================================================================
+# 4. Procedural Style Generator (Full Proposals + Partial Lock Regeneration!)
+# =============================================================================
+static func generate_style_proposal(
+	base_bp: Dictionary,
+	style_family_id: String,
+	seed_val: int,
+	locks: Dictionary = {}
+) -> Dictionary:
+	## Generates a harmonious, non-clipping complete exterior configuration while strictly
+	## keeping any locked fields from `base_bp.exterior` untouched!
+	var bp := normalize_blueprint(base_bp)
+	bp["is_tent"] = false
+	var ext := (bp["exterior"] as Dictionary).duplicate(true)
+	var fam := STYLE_FAMILIES[0]
+	for f in STYLE_FAMILIES:
+		if String(f["id"]) == style_family_id:
+			fam = f
+			break
+	var rng := IsleRngScript.for_stream(seed_val, "house_ext_" + String(fam["id"]), int(bp["footprint_w"]) * 10 + int(bp["floors"]))
+
+	var pick_from := func(arr: Array) -> String:
+		if arr.is_empty():
+			return ""
+		return String(arr[rng.randi_range(0, arr.size() - 1)])
+
+	ext["style_family"] = String(fam["id"])
+	ext["seed"] = seed_val
+	if not bool(locks.get("theme", false)):
+		ext["theme"] = pick_from.call(fam["themes"] as Array)
+		ext["wall_ramp"] = ""
+		ext["trim_ramp"] = ""
+	if not bool(locks.get("roof_type", false)):
+		var r_cand: Array = (fam["roof_types"] as Array).duplicate()
+		if int(bp["floors"]) >= 2 and r_cand.has("shed"):
+			r_cand.erase("shed")
+		ext["roof_type"] = pick_from.call(r_cand if not r_cand.is_empty() else ["gable", "mansard"])
+	if not bool(locks.get("roof_color", false)):
+		ext["roof_color"] = pick_from.call(fam["roof_colors"] as Array)
+	if not bool(locks.get("door_style", false)):
+		ext["door_style"] = pick_from.call(fam["doors"] as Array)
+	if not bool(locks.get("window_style", false)):
+		ext["window_style"] = pick_from.call(fam["windows"] as Array)
+	if not bool(locks.get("awning_style", false)):
+		if bool(ext.get("recessed_porch", false)):
+			ext["awning_style"] = "none"
+		else:
+			ext["awning_style"] = pick_from.call(fam["awnings"] as Array)
+	if not bool(locks.get("crown_style", false)):
+		var crn_cands: Array = (fam["crowns"] as Array).duplicate()
+		if String(ext["roof_type"]) in ["shed", "flat_parapet", "hip_pavilion"]:
+			crn_cands = crn_cands.filter(func(c: Variant) -> bool: return not String(c).begins_with("dormer_"))
+		ext["crown_style"] = pick_from.call(crn_cands if not crn_cands.is_empty() else ["chimney_brick", "spire_teal"])
+	if not bool(locks.get("lantern_style", false)):
+		ext["lantern_style"] = pick_from.call(fam["lanterns"] as Array)
+	if not bool(locks.get("yard_decor", false)):
+		ext["yard_decor"] = pick_from.call(fam["yards"] as Array)
+	if not bool(locks.get("flowerboxes", false)):
+		ext["flowerboxes"] = (rng.randi_range(0, 3) != 0)
+
+	bp["exterior"] = ext
+	return normalize_blueprint(bp)
+
+
+static func generate_style_proposals(
+	base_bp: Dictionary,
+	style_family_id: String,
+	base_seed: int,
+	locks: Dictionary = {},
+	count: int = 4
+) -> Array[Dictionary]:
+	var out: Array[Dictionary] = []
+	var seen := {}
+	for i in range(maxi(1, count) * 3):
+		if out.size() >= count:
+			break
+		var cand := generate_style_proposal(base_bp, style_family_id, base_seed + i * 97 + 13, locks)
+		var sig := JSON.stringify(cand["exterior"])
+		if not seen.has(sig):
+			seen[sig] = true
+			out.append(cand)
+	return out
+
+
+# =============================================================================
+# 5. Cohesive 3D Exterior Render Plan (Preview == Built == Reloaded!)
+# =============================================================================
+static func _effective_roof_height(roof_type: String, roof_h: float) -> float:
+	match roof_type:
+		"shed": return roof_h * 0.72
+		"mansard": return roof_h * 0.86
+		"gambrel": return roof_h * 1.06
+		"hip_pavilion": return roof_h * 0.96
+		"flat_parapet": return clampf(roof_h * 0.42, 0.52, 0.95)
+		"dome_kasbah": return roof_h * 1.12
+		_: return roof_h
+
+
+static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
+	## Computes exact, non-overlapping 3D geometry & attachment coordinates for OutdoorBuildingBuilder
+	## + .glb facade attachments so characters, windows, doors, awnings, chimneys & wings harmonize cleanly!
+	var bp := normalize_blueprint(bp_raw)
+	if bool(bp.get("is_tent", false)):
+		return {"is_tent": true, "footprint_w": 3, "footprint_h": 3, "height_m": 3.9}
+
+	var fw := int(bp["footprint_w"])
+	var fh := int(bp["footprint_h"])
+	var tier := get_footprint_tier(fw, fh)
+	var floors := int(bp["floors"])
+	var ext := bp["exterior"] as Dictionary
+
+	var b_w := float(tier["ext_w_m"])
+	var b_d := float(tier["ext_d_m"])
+	# Keep wing within tile footprint width visually
+	var wing_m := String(ext["wing_mode"])
+	if wing_m in ["left_l", "right_l"]:
+		b_w = maxf(5.4, b_w - 0.65)
+	var floor_h := 4.08 if floors == 1 else 3.68
+	var plinth_h := 0.72
+	var roof_t := String(ext["roof_type"])
+	var roof_h := 2.35 if b_w < 7.2 else 2.55
+	var eff_roof_h := _effective_roof_height(roof_t, roof_h)
+	var jetty_2f := bool(ext["jetty_2f"]) and floors >= 2
+	var porch := bool(ext["recessed_porch"]) and bool(tier["allow_porch"])
+	var porch_w := clampf(b_w * 0.38, 2.2, 3.0) if porch else 0.0
+	var porch_d := clampf(b_d * 0.28, 0.95, 1.32) if porch else 0.0
+
+	var b_spec := {
+		"id": "player_house_custom",
+		"pos": [0.0, 0.0, 0.0],
+		"width_m": b_w,
+		"depth_m": b_d,
+		"floors": floors,
+		"floor_height_m": floor_h,
+		"plinth_height_m": plinth_h,
+		"roof_type": roof_t,
+		"roof_height_m": roof_h,
+		"wing_mode": wing_m,
+		"wing_width_m": clampf(b_w * 0.36, 2.0, 3.1),
+		"wing_depth_m": clampf(b_d * 0.72, 2.2, 3.6),
+		"wing_floors": 1,
+		"recessed_porch": porch,
+		"porch_width_m": porch_w,
+		"porch_depth_m": porch_d,
+		"jetty_2f": jetty_2f,
+		"theme": String(ext["theme"]),
+		"roof_ramp": roof_color_to_ramp(String(ext["roof_color"])),
+	}
+	if not String(ext.get("wall_ramp", "")).is_empty():
+		b_spec["wall_ramp"] = String(ext["wall_ramp"])
+	if not String(ext.get("trim_ramp", "")).is_empty():
+		b_spec["trim_ramp"] = String(ext["trim_ramp"])
+
+	var fz0 := OutdoorBuildingBuilder.compute_front_wall_local_z(b_spec, 0)
+	var fz1 := OutdoorBuildingBuilder.compute_front_wall_local_z(b_spec, 1)
+	var pieces: Array[Dictionary] = []
+
+	# 1. Door + Steps + Awning (recessed_porch already has recessed built-in door & steps!)
+	var door_opt := _find_opt(DOOR_OPTIONS, String(ext["door_style"]))
+	var is_french := String(door_opt["block"]) == "door_double_glass_french"
+	if not porch:
+		pieces.append({
+			"role": "door",
+			"block": String(door_opt["block"]),
+			"var": String(door_opt["var"]),
+			"pos": Vector3(0.0, plinth_h, fz0),
+			"rot_y": 0.0,
+			"scale": Vector3.ONE * 1.12,
+		})
+		pieces.append({
+			"role": "steps",
+			"block": "stone_steps_2m",
+			"var": "default",
+			"pos": Vector3(0.0, 0.0, fz0 + 0.80),
+			"rot_y": 0.0,
+			"scale": Vector3(1.06 if is_french else 0.96, 0.74, 0.72),
+		})
+		var awn_opt := _find_opt(AWNING_OPTIONS, String(ext["awning_style"]))
+		var awn_blk := String(awn_opt["block"])
+		if not awn_blk.is_empty():
+			if awn_blk == "porch_awning_2m":
+				pieces.append({
+					"role": "awning",
+					"block": awn_blk,
+					"var": String(awn_opt["var"]),
+					"pos": Vector3(0.0, plinth_h, fz0 + 0.02),
+					"rot_y": 0.0,
+					"scale": Vector3(1.16 if is_french else 1.10, 1.08, 1.08),
+				})
+			else:
+				# Striped awning clamped to sit cleanly above doorway without clipping side windows
+				var awn_sx := clampf((b_w * 0.44) / 2.8, 0.92, 1.38)
+				pieces.append({
+					"role": "awning",
+					"block": awn_blk,
+					"var": String(awn_opt["var"]),
+					"pos": Vector3(0.0, plinth_h + 2.86, fz0 + 0.05),
+					"rot_y": 0.0,
+					"scale": Vector3(awn_sx, 1.02, 1.04),
+				})
+
+	# 2. Dynamically spaced 1F & 2F Windows (guaranteed clear of door, corners & porch!)
+	var win_opt := _find_opt(WINDOW_OPTIONS, String(ext["window_style"]))
+	var win_blk := String(win_opt["block"])
+	var win_var := String(win_opt["var"])
+	var win_sc := 0.86 if win_blk == "window_round_rose" else (0.98 if win_blk == "window_bay_oriel" else 1.02)
+	var win_y0 := plinth_h + (1.68 if win_blk == "window_bay_oriel" else 1.92)
+	var half_door_clear := (porch_w * 0.5 + 0.42) if porch else (1.42 if is_french else 1.24)
+	var corner_margin := 0.74
+	var side_span := (b_w * 0.5 - corner_margin) - half_door_clear
+	var win_xs_1f: Array[float] = []
+	if side_span >= 2.25:
+		# Wide facade (e.g. 5x4): 2 evenly-spaced windows on each flank (4 total!)
+		var x_in := half_door_clear + side_span * 0.28
+		var x_out := half_door_clear + side_span * 0.78
+		win_xs_1f = [-x_out, -x_in, x_in, x_out]
+	elif side_span >= 0.52:
+		var x_mid := half_door_clear + side_span * 0.50
+		win_xs_1f = [-x_mid, x_mid]
+	for wx in win_xs_1f:
+		pieces.append({
+			"role": "window_1f",
+			"block": win_blk,
+			"var": win_var,
+			"pos": Vector3(wx, win_y0, fz0),
+			"rot_y": 0.0,
+			"scale": Vector3.ONE * win_sc,
+			"add_flowerbox": bool(ext.get("flowerboxes", true)) and (win_blk != "window_shutters_flowerbox"),
+		})
+
+	if floors >= 2:
+		var win_y1 := plinth_h + floor_h + 1.88
+		var f2_blk := win_blk if win_blk != "window_bay_oriel" else "window_arched_2f"
+		var f2_var := win_var if f2_blk == win_blk else "oak_light"
+		var f2_sc := 0.86 if f2_blk == "window_round_rose" else 1.00
+		var f2_xs: Array[float] = []
+		if win_xs_1f.size() >= 4:
+			f2_xs = [win_xs_1f[0], 0.0, win_xs_1f[3]]
+		elif win_xs_1f.size() >= 2:
+			f2_xs = [win_xs_1f[0], win_xs_1f[1]]
+			if b_w >= 6.8:
+				f2_xs.insert(1, 0.0)
+		else:
+			f2_xs = [-b_w * 0.28, b_w * 0.28]
+		for wx2 in f2_xs:
+			pieces.append({
+				"role": "window_2f",
+				"block": f2_blk,
+				"var": f2_var,
+				"pos": Vector3(wx2, win_y1, fz1),
+				"rot_y": 0.0,
+				"scale": Vector3.ONE * f2_sc,
+				"add_flowerbox": false,
+			})
+
+	# Wing front window when L-wing exists
+	var wing_info := OutdoorBuildingBuilder.compute_wing_layout(b_spec)
+	if bool(wing_info.get("active", false)) and String(wing_info.get("mode", "")) in ["left_l", "right_l"]:
+		var w_cx := float(wing_info["cx"])
+		var w_cz := float(wing_info["cz"])
+		var w_d := float(wing_info["depth_m"])
+		pieces.append({
+			"role": "window_wing",
+			"block": "window_shutters_flowerbox" if win_blk == "window_bay_oriel" else win_blk,
+			"var": "blue_shutter" if win_blk == "window_bay_oriel" else win_var,
+			"pos": Vector3(w_cx, plinth_h + 1.88, w_cz + w_d * 0.5),
+			"rot_y": 0.0,
+			"scale": Vector3.ONE * 0.90,
+			"add_flowerbox": false,
+		})
+
+	# 3. Roof-aware Crown (chimney / dormer / spire strictly seated on actual roof plane!)
+	var crn_opt := _find_opt(CROWN_OPTIONS, String(ext["crown_style"]))
+	var crn_blk := String(crn_opt["block"])
+	var crn_var := String(crn_opt["var"])
+	var eave_y := plinth_h + float(floors) * floor_h
+	if crn_blk == "roof_dormer_gable" and roof_t in ["shed", "flat_parapet", "hip_pavilion"]:
+		crn_blk = "roof_weathervane_spire"
+		crn_var = "verdigris_teal"
+	var chimney_pos := Vector3.ZERO
+	var has_chimney := false
+	if not crn_blk.is_empty():
+		if crn_blk == "chimney_stone":
+			chimney_pos = Vector3(-b_w * 0.27, eave_y + eff_roof_h * 0.46, -b_d * 0.14)
+			has_chimney = true
+			pieces.append({
+				"role": "crown",
+				"block": crn_blk,
+				"var": crn_var,
+				"pos": chimney_pos,
+				"rot_y": 0.0,
+				"scale": Vector3.ONE * 1.10,
+			})
+		elif crn_blk == "roof_dormer_gable":
+			pieces.append({
+				"role": "crown",
+				"block": crn_blk,
+				"var": crn_var,
+				"pos": Vector3(0.0, eave_y + 0.08, b_d * 0.20),
+				"rot_y": 0.0,
+				"scale": Vector3.ONE * 0.98,
+			})
+		elif crn_blk == "roof_weathervane_spire":
+			pieces.append({
+				"role": "crown",
+				"block": crn_blk,
+				"var": crn_var,
+				"pos": Vector3(0.0, eave_y + eff_roof_h - 0.10, 0.0),
+				"rot_y": 0.0,
+				"scale": Vector3.ONE * 1.12,
+			})
+
+	# 4. Lantern (never clips doorway or windows!)
+	var lan_opt := _find_opt(LANTERN_OPTIONS, String(ext["lantern_style"]))
+	var lan_blk := String(lan_opt["block"])
+	var light_pos := Vector3(0.0, plinth_h + 2.20, fz0 + 0.55)
+	if lan_blk == "lantern_wall_iron":
+		var lx := (porch_w * 0.5 + 0.18) if porch else (1.28 if is_french else 1.14)
+		pieces.append({
+			"role": "lantern",
+			"block": lan_blk,
+			"var": "default",
+			"pos": Vector3(lx, plinth_h + 2.16, fz0 + 0.05),
+			"rot_y": 0.0,
+			"scale": Vector3.ONE * 1.06,
+		})
+		light_pos = Vector3(lx, plinth_h + 2.12, fz0 + 0.48)
+	elif lan_blk == "lantern_pole_wood":
+		var plx := b_w * 0.5 + 0.45
+		pieces.append({
+			"role": "lantern",
+			"block": lan_blk,
+			"var": "default",
+			"pos": Vector3(plx, 0.0, fz0 + 0.86),
+			"rot_y": -145.0,
+			"scale": Vector3.ONE * 1.12,
+		})
+		light_pos = Vector3(plx - 0.2, 2.35, fz0 + 0.90)
+
+	# 5. Yard Decor (grounded cleanly on front-right apron!)
+	var yrd_opt := _find_opt(YARD_DECOR_OPTIONS, String(ext["yard_decor"]))
+	var yrd_blk := String(yrd_opt["block"])
+	if not yrd_blk.is_empty():
+		var yx := b_w * 0.5 - 0.35
+		if wing_m == "right_l":
+			yx = -b_w * 0.5 + 0.35
+		var yz := fz0 + (1.10 if yrd_blk in ["prop_garden_bench", "outdoor_cafe_bistro_set"] else 0.72)
+		var ysc := 0.84 if yrd_blk == "outdoor_cafe_bistro_set" else (0.94 if yrd_blk == "prop_garden_bench" else 1.08)
+		pieces.append({
+			"role": "yard",
+			"block": yrd_blk,
+			"var": String(yrd_opt["var"]),
+			"pos": Vector3(yx, 0.0, yz),
+			"rot_y": -16.0 if yx >= 0.0 else 16.0,
+			"scale": Vector3.ONE * ysc,
+		})
+
+	var mb_x := -b_w * 0.5 - 0.42
+	if wing_m == "left_l":
+		mb_x = float(wing_info["cx"]) - float(wing_info["width_m"]) * 0.5 - 0.25
+	var mailbox_pos := Vector3(mb_x, 0.0, fz0 + 0.86)
+
+	return {
+		"is_tent": false,
+		"footprint_w": fw,
+		"footprint_h": fh,
+		"b_spec": b_spec,
+		"front_z": fz0,
+		"height_m": eave_y + eff_roof_h + (1.4 if has_chimney else 0.4),
+		"pieces": pieces,
+		"has_chimney": has_chimney,
+		"chimney_pos": chimney_pos,
+		"mailbox_pos": mailbox_pos,
+		"light_pos": light_pos,
+	}
+
+
+static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatalog) -> Node3D:
+	## Builds a standalone live 3D house preview node using the EXACT same OutdoorBuildingBuilder +
+	## catalog piece layout as IsleWorldProps (guarantees Preview == Built == Reloaded!).
+	var root := Node3D.new()
+	root.name = "HouseExteriorPreview"
+	var plan := build_outdoor_render_plan(bp_raw)
+	if catalog == null:
+		return root
+	if bool(plan.get("is_tent", false)):
+		var ctx_t := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+		ctx_t.add_box(Vector3(3.4, 0.16, 3.0), Vector3(0.0, 0.08, 0.0), "wood_oak")
+		ctx_t.add_box(Vector3(3.1, 1.05, 2.7), Vector3(0.0, 0.68, 0.0), "wall_cream")
+		ctx_t.add_box(Vector3(2.4, 0.72, 2.72), Vector3(0.0, 1.54, 0.0), "wall_cream")
+		ctx_t.add_box(Vector3(1.5, 0.56, 2.74), Vector3(0.0, 2.16, 0.0), "roof_honey_thatch")
+		ctx_t.add_box(Vector3(0.65, 0.34, 2.86), Vector3(0.0, 2.58, 0.0), "roof_terracotta")
+		ctx_t.add_box(Vector3(0.95, 1.28, 0.12), Vector3(0.0, 0.76, 1.38), "wood_cedar")
+		var mi_t := MeshInstance3D.new()
+		mi_t.mesh = ctx_t.sts.palette.commit()
+		mi_t.material_override = catalog.get_surface_material("palette", "warm", {}, false)
+		root.add_child(mi_t)
+		return root
+
+	var b_spec := plan["b_spec"] as Dictionary
+	root.add_child(OutdoorBuildingBuilder.build_building_node(b_spec, catalog))
+	for pc_v in (plan["pieces"] as Array):
+		var pc := pc_v as Dictionary
+		var bid := String(pc["block"])
+		var var_s := String(pc["var"])
+		var inst := _instantiate_preview_piece(catalog, bid, var_s)
+		if inst != null:
+			inst.position = pc["pos"] as Vector3
+			inst.rotation_degrees.y = float(pc["rot_y"])
+			inst.scale = pc["scale"] as Vector3
+			root.add_child(inst)
+			if bool(pc.get("add_flowerbox", false)):
+				var fb := _build_sill_flowerbox(catalog)
+				fb.position = (pc["pos"] as Vector3) + Vector3(0.0, -0.78, 0.14)
+				root.add_child(fb)
+	return root
+
+
+static func _instantiate_preview_piece(catalog: ValleyCatalog, bid: String, variant: String) -> Node3D:
+	if catalog == null or bid.is_empty() or not catalog.has_block(bid):
+		return null
+	var blk := catalog.get_block(bid)
+	var remap: Dictionary = catalog.resolve_variant_remap(bid, variant) if catalog.has_method("resolve_variant_remap") else {}
+	var gmode := String(blk.get("glass_mode", "warm"))
+	var inst: Node3D = null
+	if catalog.is_ugc_procedural(bid):
+		var pkg: Dictionary = UgcProceduralAssetBuilder.instantiate_ugc_node(catalog, blk, int(blk.get("default_seed", 101)), {}, remap, false)
+		inst = pkg.get("node", null) as Node3D
+	else:
+		var packed := catalog.get_cached_glb_scene(bid)
+		if packed != null:
+			inst = packed.instantiate() as Node3D
+			if inst != null:
+				ValleySceneLoader.bind_block_materials_with_catalog(catalog, inst, gmode, remap, false, false)
+	return inst
+
+
+static func _build_sill_flowerbox(catalog: ValleyCatalog) -> Node3D:
+	var ctx := UgcProceduralAssetBuilder.BuildCtx.new(catalog)
+	ctx.add_box(Vector3(1.06, 0.22, 0.26), Vector3(0.0, 0.0, 0.0), "wood_cedar")
+	ctx.add_box(Vector3(0.96, 0.14, 0.20), Vector3(0.0, 0.12, 0.0), "roof_moss_green")
+	for fx in [-0.30, 0.0, 0.30]:
+		ctx.add_box(Vector3(0.14, 0.12, 0.14), Vector3(fx, 0.20, 0.0), "fabric_coral" if fx != 0.0 else "fabric_ochre")
+	var mi := MeshInstance3D.new()
+	mi.mesh = ctx.sts.palette.commit()
+	mi.material_override = catalog.get_surface_material("palette", "warm", {}, false)
+	var holder := Node3D.new()
+	holder.add_child(mi)
+	return holder
+
+
+# =============================================================================
+# 6. Structural vs Cosmetic Classification, Validation, Conflicts & Quoting
+# =============================================================================
+static func classify_changes(cur_raw: Dictionary, tgt_raw: Dictionary) -> Dictionary:
+	var cur := normalize_blueprint(cur_raw)
+	var tgt := normalize_blueprint(tgt_raw)
+	var structural_diffs: Array[String] = []
+	var cosmetic_diffs: Array[String] = []
+
+	if bool(cur["is_tent"]) != bool(tgt["is_tent"]):
+		structural_diffs.append("帐篷建房")
+	var cur_fw := int(cur["footprint_w"]); var cur_fh := int(cur["footprint_h"])
+	var tgt_fw := int(tgt["footprint_w"]); var tgt_fh := int(tgt["footprint_h"])
+	if cur_fw != tgt_fw or cur_fh != tgt_fh:
+		structural_diffs.append("占地 %d×%d → %d×%d" % [cur_fw, cur_fh, tgt_fw, tgt_fh])
+	if int(cur["floors"]) != int(tgt["floors"]):
+		structural_diffs.append("楼层 %d → %d 层" % [int(cur["floors"]), int(tgt["floors"])])
+	if String(cur["stair_side"]) != String(tgt["stair_side"]) and (tgt["rooms"] as Dictionary).has("upstairs"):
+		structural_diffs.append("楼梯位置调整")
+
+	var cur_rooms := cur["rooms"] as Dictionary
+	var tgt_rooms := tgt["rooms"] as Dictionary
+	var added_rooms: Array[String] = []
+	var removed_rooms: Array[String] = []
+	var resized_rooms: Array[String] = []
+	var area_delta_m2 := 0.0
+	var room_struct_count := 0
+	for rid in ROOM_SLOTS:
+		var in_c := cur_rooms.has(rid)
+		var in_t := tgt_rooms.has(rid)
+		var rlbl := String((ROOM_META[rid] as Dictionary)["label"])
+		if not in_c and in_t:
+			added_rooms.append(rid)
+			structural_diffs.append("新增%s" % rlbl)
+		elif in_c and not in_t:
+			removed_rooms.append(rid)
+			structural_diffs.append("拆除%s" % rlbl)
+		elif in_c and in_t:
+			var cr := cur_rooms[rid] as Dictionary
+			var tr := tgt_rooms[rid] as Dictionary
+			var cw := float(cr["width_m"]); var cd := float(cr["depth_m"])
+			var tw := float(tr["width_m"]); var td := float(tr["depth_m"])
+			if not is_equal_approx(cw, tw) or not is_equal_approx(cd, td):
+				resized_rooms.append(rid)
+				area_delta_m2 += maxf(0.0, (tw * td) - (cw * cd))
+				structural_diffs.append("%s %.1f×%.1f → %.1f×%.1fm" % [rlbl, cw, cd, tw, td])
+			if JSON.stringify(cr.get("partition", {})) != JSON.stringify(tr.get("partition", {})):
+				room_struct_count += 1
+				structural_diffs.append("%s隔断调整" % rlbl)
+			if bool(cr.get("garden_door", false)) != bool(tr.get("garden_door", false)):
+				room_struct_count += 1
+				structural_diffs.append("%s庭院门调整" % rlbl)
+			if JSON.stringify(cr.get("windows", [])) != JSON.stringify(tr.get("windows", [])):
+				cosmetic_diffs.append("%s窗户布局" % rlbl)
+			if String(cr.get("theme", "")) != String(tr.get("theme", "")) or int(cr.get("floor_pattern", -1)) != int(tr.get("floor_pattern", -1)) or JSON.stringify(cr.get("finishes", {})) != JSON.stringify(tr.get("finishes", {})):
+				cosmetic_diffs.append("%s室内涂装" % rlbl)
+
+	if JSON.stringify(cur.get("connections", [])) != JSON.stringify(tgt.get("connections", [])):
+		if added_rooms.is_empty() and removed_rooms.is_empty():
+			room_struct_count += 1
+			structural_diffs.append("房间通路调整")
+
+	var ce := cur["exterior"] as Dictionary
+	var te := tgt["exterior"] as Dictionary
+	for sk in STRUCTURAL_EXTERIOR_KEYS:
+		if ce.get(sk) != te.get(sk):
+			room_struct_count += 1
+			structural_diffs.append("建筑结构(%s)" % sk)
+	for ck in COSMETIC_EXTERIOR_KEYS:
+		if ce.get(ck) != te.get(ck):
+			cosmetic_diffs.append(ck)
+
+	var kind := "none"
+	if not structural_diffs.is_empty():
+		kind = "structural"
+	elif not cosmetic_diffs.is_empty():
+		kind = "cosmetic"
+
+	return {
+		"kind": kind,
+		"structural_diffs": structural_diffs,
+		"cosmetic_diffs": cosmetic_diffs,
+		"added_rooms": added_rooms,
+		"removed_rooms": removed_rooms,
+		"resized_rooms": resized_rooms,
+		"area_delta_m2": area_delta_m2,
+		"struct_feature_count": room_struct_count,
+		"footprint_tile_delta": maxi(0, (tgt_fw * tgt_fh) - (cur_fw * cur_fh)),
+		"floor_delta": maxi(0, int(tgt["floors"]) - int(cur["floors"])),
+		"tent_to_house": bool(cur["is_tent"]) and not bool(tgt["is_tent"]),
+	}
+
+
+static func _check_room_graph_connected(bp: Dictionary) -> bool:
+	var rooms_d := bp["rooms"] as Dictionary
+	if not rooms_d.has("main"):
+		return false
+	var adj: Dictionary = {}
+	for rid in rooms_d.keys():
+		adj[rid] = []
+	for cv in (bp["connections"] as Array):
+		var c := cv as Dictionary
+		var a := String(c.get("a", ""))
+		var b := String(c.get("b", ""))
+		if adj.has(a) and adj.has(b):
+			(adj[a] as Array).append(b)
+			(adj[b] as Array).append(a)
+	var visited := {"main": true}
+	var q: Array[String] = ["main"]
+	var head := 0
+	while head < q.size():
+		var u := q[head]
+		head += 1
+		for v_s in (adj[u] as Array):
+			var v := String(v_s)
+			if not visited.has(v):
+				visited[v] = true
+				q.append(v)
+	return visited.size() == rooms_d.size()
+
+
+static func check_outdoor_footprint_site(
+	tile_map: IsleTileMapScript,
+	origin_cx: int,
+	origin_cz: int,
+	cur_cx: int,
+	cur_cz: int,
+	cur_w: int,
+	cur_h: int,
+	tgt_w: int,
+	tgt_h: int,
+	allow_clear_wild: bool = true
+) -> Dictionary:
+	## Validates whether a `tgt_w x tgt_h` house at `(origin_cx, origin_cz)` fits cleanly on tile_map,
+	## allowing overlap with the existing player home footprint `(cur_cx, cur_cz, cur_w, cur_h)` and
+	## verified wild clearable foliage ONLY — strictly protecting player-planted flora, crops, paths,
+	## water, cliffs, bridges, ramps, plaza, and other buildings!
+	var conflicts: Array[Dictionary] = []
+	if tile_map == null:
+		return {"ok": true, "origin": [origin_cx, origin_cz], "conflicts": [], "wild_clear_cells": []}
+	if origin_cx < 8 or origin_cz < 8 or origin_cx + tgt_w >= IsleTileMapScript.WIDTH - 8 or origin_cz + tgt_h + 2 >= IsleTileMapScript.HEIGHT - 8:
+		conflicts.append({"kind": "bounds", "cell": [origin_cx, origin_cz], "label": "超出可建区域边界"})
+		return {"ok": false, "origin": [origin_cx, origin_cz], "conflicts": conflicts, "wild_clear_cells": []}
+
+	var cur_rect := Rect2i(cur_cx, cur_cz, cur_w, cur_h)
+	var tgt_rect := Rect2i(origin_cx, origin_cz, tgt_w, tgt_h)
+	var po := tile_map.get_plaza_origin()
+	var plaza_apron := Rect2i(po.x - 1, po.y - 1, 10, 8)
+	var site_with_porch := Rect2i(origin_cx, origin_cz, tgt_w, tgt_h + 2)
+	if plaza_apron.intersects(site_with_porch):
+		conflicts.append({"kind": "plaza", "cell": [po.x, po.y], "label": "与广场前庭重叠"})
+
+	# Check spacing against OTHER buildings (exclude player's own tent/house!)
+	var pad_rect := Rect2i(origin_cx - 1, origin_cz - 1, tgt_w + 2, tgt_h + 3)
+	for pv in tile_map.placements.values():
+		var pd := pv as Dictionary
+		var pk := String(pd.get("kind", ""))
+		if pk in ["player_tent", "player_house"]:
+			continue
+		if IsleBuildingSitesScript.BUILDING_KINDS.has(pk):
+			var br := Rect2i(int(pd.get("cx", 0)), int(pd.get("cz", 0)), maxi(1, int(pd.get("w", 1))), maxi(1, int(pd.get("h", 1))))
+			if pad_rect.intersects(br):
+				conflicts.append({"kind": "building", "cell": [br.position.x, br.position.y], "label": "与邻近建筑过近"})
+
+	var base_el := tile_map.get_height(cur_cx, cur_cz) if cur_cx >= 0 else tile_map.get_height(origin_cx, origin_cz)
+	var wild_cells: Array[Vector2i] = []
+
+	for dz in range(tgt_h):
+		for dx in range(tgt_w):
+			var tx := origin_cx + dx
+			var tz := origin_cz + dz
+			var in_cur := cur_rect.has_point(Vector2i(tx, tz))
+			if tile_map.get_ground(tx, tz) != IsleTileMapScript.Ground.GRASS:
+				conflicts.append({"kind": "terrain", "cell": [tx, tz], "label": "非草地无法扩建"})
+				continue
+			if tile_map.get_height(tx, tz) != base_el:
+				conflicts.append({"kind": "elevation", "cell": [tx, tz], "label": "地势高低不一"})
+				continue
+			if tile_map.is_bridge_cell(tx, tz) or not tile_map.get_ramp_at(tx, tz).is_empty():
+				conflicts.append({"kind": "infra", "cell": [tx, tz], "label": "与桥梁或坡道冲突"})
+				continue
+			if in_cur:
+				continue
+			var ex := tile_map.get_any_placement_at(tx, tz)
+			if not ex.is_empty():
+				var ek := String(ex.get("kind", ""))
+				if ek in ["player_tent", "player_house"]:
+					continue
+				if allow_clear_wild and IsleBuildingSitesScript.is_clearable_wild(ex):
+					wild_cells.append(Vector2i(tx, tz))
+				else:
+					conflicts.append({"kind": "obstacle", "cell": [tx, tz], "item_kind": ek, "label": "新占地有受保护物件/植物"})
+
+	# Verify at least 1 walkable south front door cell on row (origin_cz + tgt_h)
+	var mid_x := origin_cx + int(tgt_w / 2)
+	var door_ok := false
+	for dx_d in range(tgt_w):
+		var dtx := origin_cx + dx_d
+		var dtz := origin_cz + tgt_h
+		if tile_map.get_ground(dtx, dtz) == IsleTileMapScript.Ground.GRASS and tile_map.get_height(dtx, dtz) == base_el and not tile_map.is_bridge_cell(dtx, dtz):
+			var dex := tile_map.get_any_placement_at(dtx, dtz)
+			if dex.is_empty() or (allow_clear_wild and IsleBuildingSitesScript.is_clearable_wild(dex)) or String(dex.get("kind", "")) in ["player_tent", "player_house"]:
+				if dtx == mid_x or not door_ok:
+					door_ok = true
+	if not door_ok:
+		conflicts.append({"kind": "doorway_blocked", "cell": [mid_x, origin_cz + tgt_h], "label": "正门出口无法通行"})
+
+	return {
+		"ok": conflicts.is_empty(),
+		"origin": [origin_cx, origin_cz],
+		"conflicts": conflicts,
+		"wild_clear_cells": wild_cells,
+		"rect": [tgt_rect.position.x, tgt_rect.position.y, tgt_rect.size.x, tgt_rect.size.y],
+	}
+
+
+static func validate_and_quote(
+	current_bp_raw: Dictionary,
+	target_bp_raw: Dictionary,
+	base_revision: int,
+	current_rooms_items: Dictionary,
+	tile_map: IsleTileMapScript,
+	cur_origin: Vector2i,
+	cur_w: int,
+	cur_h: int,
+	db: IsleContentDBScript,
+	preferred_origin: Vector2i = Vector2i(-999, -999)
+) -> Dictionary:
+	## Complete validation + conflict analysis + suggested site adjustment + deterministic quote!
+	var cur := normalize_blueprint(current_bp_raw)
+	var tgt := normalize_blueprint(target_bp_raw)
+	var errs: Array[String] = []
+	var suggestions: Array[Dictionary] = []
+
+	if bool(tgt["is_tent"]) and not bool(cur["is_tent"]):
+		errs.append("cannot_downgrade_house_to_tent")
+
+	# 1. Room-count & area caps vs outdoor footprint tier
+	var fw := int(tgt["footprint_w"])
+	var fh := int(tgt["footprint_h"])
+	var tier := get_footprint_tier(fw, fh)
+	var tgt_rooms := tgt["rooms"] as Dictionary
+	var g_annex := 0
+	var f2_annex := 0
+	var g_area := 0.0
+	for rid in tgt_rooms.keys():
+		var rd := tgt_rooms[rid] as Dictionary
+		var fl := int(rd["floor"])
+		if fl == 1:
+			g_area += float(rd["width_m"]) * float(rd["depth_m"])
+			if rid != "main":
+				g_annex += 1
+		elif fl == 2 and rid != "upstairs":
+			f2_annex += 1
+	if g_annex > int(tier["max_ground_annexes"]):
+		errs.append("exceeds_ground_room_cap")
+		suggestions.append({"kind": "upgrade_footprint", "label": "扩大室外占地以容纳更多一楼房间"})
+	if f2_annex > int(tier["max_2f_annexes"]):
+		errs.append("exceeds_2f_room_cap")
+		suggestions.append({"kind": "upgrade_footprint", "label": "扩大室外占地至 4×3 以上以增设二楼侧室"})
+	if g_area > float(tier["ground_area_cap_m2"]) + 0.01:
+		errs.append("exceeds_ground_area_cap")
+		suggestions.append({"kind": "upgrade_footprint", "label": "总面积超出当前占地承载，可扩大室外占地或收窄单间"})
+	if not _check_room_graph_connected(tgt):
+		errs.append("disconnected_room_graph")
+
+	# 2. Outdoor site validation + automatic micro-shift suggestion when anchored origin conflicts
+	var use_origin := preferred_origin if preferred_origin.x >= 0 else cur_origin
+	var site_chk := {"ok": true, "origin": [use_origin.x, use_origin.y], "conflicts": [], "wild_clear_cells": []}
+	var suggested_origin: Array = []
+	if cur_origin.x >= 0 and not bool(tgt["is_tent"]):
+		site_chk = check_outdoor_footprint_site(tile_map, use_origin.x, use_origin.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true)
+		if not bool(site_chk["ok"]):
+			# Search nearby 1-tile shifts to offer an actionable alternative
+			var shift_cands: Array[Vector2i] = [
+				Vector2i(-1, 0), Vector2i(0, -1), Vector2i(-1, -1),
+				Vector2i(1, 0), Vector2i(0, 1), Vector2i(-2, 0), Vector2i(0, -2),
+			]
+			for sh in shift_cands:
+				var sc := cur_origin + sh
+				var alt := check_outdoor_footprint_site(tile_map, sc.x, sc.y, cur_origin.x, cur_origin.y, cur_w, cur_h, fw, fh, true)
+				if bool(alt["ok"]):
+					suggested_origin = [sc.x, sc.y]
+					suggestions.append({"kind": "shift_origin", "origin": suggested_origin, "label": "可将宅基微调至 (%d, %d) 避开障碍" % [sc.x, sc.y]})
+					break
+			errs.append("outdoor_site_conflict")
+
+	# 3. Indoor furniture conflict preview (using exact target room masks!)
+	var displaced_items: Array[Dictionary] = []
+	var reanchored_items: Array[Dictionary] = []
+	var preserved_count := 0
+	var Specs = preload("res://scripts/isle/world/isle_interior_specs.gd")
+	for rid_k in current_rooms_items.keys():
+		var rid := String(rid_k)
+		var items_arr: Array = current_rooms_items[rid_k] as Array if current_rooms_items[rid_k] is Array else []
+		if items_arr.is_empty():
+			continue
+		if not tgt_rooms.has(rid):
+			for it_v in items_arr:
+				if it_v is Dictionary:
+					var itd := it_v as Dictionary
+					displaced_items.append({
+						"room_id": rid, "uid": String(itd.get("uid", "")), "id": String(itd.get("id", "")),
+						"reason": "room_removed", "label": "拆除房间，转入免费临时收纳",
+					})
+			continue
+		var t_spec: Dictionary = Specs.room_spec_from_blueprint(tgt, rid)
+		var t_mask: Dictionary = Specs.build_mask_info(t_spec)
+		var sim_placed: Array = []
+		var ordered_items: Array = []
+		for layer_pass in ["rug", "floor", "wall", "surface"]:
+			for it_v in items_arr:
+				if not (it_v is Dictionary):
+					continue
+				var lid := String((it_v as Dictionary).get("id", ""))
+				if IsleRoomLayoutScript.get_item_place_layer(lid, db) == layer_pass:
+					ordered_items.append(it_v)
+		for it_v in ordered_items:
+			var it := (it_v as Dictionary).duplicate(true)
+			var iid := String(it.get("id", ""))
+			var uid := String(it.get("uid", ""))
+			var x2 := int(it.get("x2", 0))
+			var z2 := int(it.get("z2", 0))
+			var rot := posmod(int(it.get("rot", 0)), 360)
+			if IsleRoomLayoutScript.get_item_place_layer(iid, db) == "wall":
+				var re := IsleRoomLayoutScript.reanchor_detached_wall_item(it, sim_placed, t_mask, t_spec, db)
+				if bool(re.get("ok", false)):
+					if bool(re.get("changed", false)):
+						it["x2"] = int(re["x2"]); it["z2"] = int(re["z2"])
+						reanchored_items.append({"room_id": rid, "uid": uid, "id": iid, "x2": int(re["x2"]), "z2": int(re["z2"])})
+					sim_placed.append(it)
+					preserved_count += 1
+				else:
+					displaced_items.append({"room_id": rid, "uid": uid, "id": iid, "reason": "wall_conflict", "label": "墙饰冲突，转入免费临时收纳"})
+			else:
+				var chk := IsleRoomLayoutScript.can_place(sim_placed, t_mask, iid, x2, z2, rot, db, uid)
+				if bool(chk.get("ok", false)):
+					sim_placed.append(it)
+					preserved_count += 1
+				else:
+					displaced_items.append({
+						"room_id": rid, "uid": uid, "id": iid,
+						"reason": String(chk.get("reason", "conflict")),
+						"label": String(chk.get("label", "位置冲突")) + "，转入免费临时收纳",
+					})
+
+	# 4. Quote calculation (G, materials, duration)
+	var diff := classify_changes(cur, tgt)
+	var change_kind := String(diff["kind"])
+	var fee_g := 0
+	var mats: Dictionary = {}
+	var dur_s := 0
+
+	var add_mat := func(mid: String, q: int) -> void:
+		if q > 0:
+			mats[mid] = int(mats.get(mid, 0)) + q
+
+	if change_kind == "cosmetic":
+		fee_g = mini(COST_COSMETIC_MAX_G, COST_COSMETIC_BASE_G + (diff["cosmetic_diffs"] as Array).size() * COST_COSMETIC_PER_SLOT_G)
+		dur_s = 0
+	elif change_kind == "structural":
+		if bool(diff["tent_to_house"]):
+			fee_g += COST_TENT_TO_HOUSE_G
+			dur_s += DUR_TENT_TO_HOUSE_SEC
+			add_mat.call("wood_normal", 12)
+			add_mat.call("wood_soft", 8)
+			add_mat.call("stone", 6)
+		var fp_d := int(diff["footprint_tile_delta"])
+		if fp_d > 0:
+			fee_g += fp_d * COST_PER_FOOTPRINT_TILE_G
+			dur_s += fp_d * DUR_PER_FOOTPRINT_TILE_SEC
+			add_mat.call("wood_hard", fp_d * 4)
+			add_mat.call("stone", fp_d * 4)
+			add_mat.call("clay", fp_d * 2)
+		var fl_d := int(diff["floor_delta"])
+		if fl_d > 0:
+			fee_g += fl_d * COST_ADD_FLOOR_G
+			dur_s += fl_d * DUR_ADD_FLOOR_SEC
+			add_mat.call("wood_hard", fl_d * 10)
+			add_mat.call("wood_normal", fl_d * 10)
+			add_mat.call("stone", fl_d * 8)
+			add_mat.call("iron_nugget", fl_d * 4)
+		var add_r := (diff["added_rooms"] as Array).size()
+		# Do not double-charge upstairs room when already paying floor delta for 2F
+		var charged_rooms := add_r - (1 if (fl_d > 0 and (diff["added_rooms"] as Array).has("upstairs")) else 0)
+		if charged_rooms > 0:
+			fee_g += charged_rooms * COST_ADD_ROOM_G
+			dur_s += charged_rooms * DUR_ADD_ROOM_SEC
+			add_mat.call("wood_normal", charged_rooms * 8)
+			add_mat.call("wood_soft", charged_rooms * 6)
+			add_mat.call("clay", charged_rooms * 4)
+		var area_steps := int(ceil(float(diff["area_delta_m2"]) / 5.0))
+		if area_steps > 0:
+			fee_g += area_steps * COST_PER_5M2_AREA_G
+			dur_s += area_steps * DUR_PER_5M2_AREA_SEC
+			add_mat.call("wood_normal", area_steps * 2)
+			add_mat.call("wood_soft", area_steps)
+		var sf_cnt := int(diff["struct_feature_count"])
+		if sf_cnt > 0:
+			fee_g += sf_cnt * COST_STRUCTURAL_FEATURE_G
+			dur_s += sf_cnt * DUR_STRUCTURAL_FEATURE_SEC
+			add_mat.call("wood_hard", sf_cnt * 3)
+			add_mat.call("stone", sf_cnt * 2)
+		if not (diff["cosmetic_diffs"] as Array).is_empty():
+			fee_g += mini(2000, (diff["cosmetic_diffs"] as Array).size() * 250)
+		fee_g = maxi(fee_g, COST_MIN_STRUCTURAL_G)
+		dur_s = clampi(maxi(dur_s, DUR_MIN_STRUCTURAL_SEC), DUR_MIN_STRUCTURAL_SEC, DUR_MAX_STRUCTURAL_SEC)
+
+	var disp_uids: Array[String] = []
+	for di in displaced_items:
+		disp_uids.append("%s:%s" % [String(di["room_id"]), String(di["uid"])])
+	disp_uids.sort()
+
+	var quote_payload := {
+		"base_rev": base_revision,
+		"origin": site_chk["origin"],
+		"bp": tgt,
+		"fee_bells": fee_g,
+		"materials": mats,
+		"duration_sec": dur_s,
+		"displaced": disp_uids,
+	}
+	var quote_hash := JSON.stringify(quote_payload, "", true).sha256_text().left(24)
+
+	return {
+		"ok": errs.is_empty(),
+		"errors": errs,
+		"change_kind": change_kind,
+		"diff": diff,
+		"target_origin": site_chk["origin"],
+		"suggested_origin": suggested_origin,
+		"site_conflicts": site_chk["conflicts"],
+		"wild_clear_count": (site_chk["wild_clear_cells"] as Array).size(),
+		"preserved_furniture_count": preserved_count,
+		"reanchored_wall_items": reanchored_items,
+		"displaced_furniture": displaced_items,
+		"suggestions": suggestions,
+		"fee_bells": fee_g,
+		"min_loan_down_payment": int(ceil(float(fee_g) * 0.30)) if change_kind == "structural" else fee_g,
+		"materials": mats,
+		"duration_sec": dur_s,
+		"quote_hash": quote_hash,
+		"normalized_blueprint": tgt,
+	}
+
+
+static func get_storage_tier_for_capacity(cap: int) -> int:
+	var best := 0
+	for i in range(INDEPENDENT_STORAGE_TIERS.size()):
+		if int(INDEPENDENT_STORAGE_TIERS[i]["capacity"]) <= cap:
+			best = i
+	return best
+
+
+static func get_next_storage_tier(current_cap: int) -> Dictionary:
+	for td in INDEPENDENT_STORAGE_TIERS:
+		if int(td["capacity"]) > current_cap:
+			return td
+	return {}

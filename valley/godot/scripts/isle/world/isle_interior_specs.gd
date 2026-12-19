@@ -6,7 +6,7 @@ class_name IsleInteriorSpecs
 const Cabin = preload("res://scripts/isle/facilities/isle_cabin.gd")
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 
-const FLOOR_LAYING_KEYS: Array[String] = ["planks", "chevron", "basket", "stone"]
+const FLOOR_LAYING_KEYS: Array[String] = ["planks", "chevron", "basket", "stone", "check", "diamond"]
 
 const DEFAULT_THEME_BY_ROOM := {
 	"main": "oak_warm",
@@ -14,8 +14,229 @@ const DEFAULT_THEME_BY_ROOM := {
 	"left": "blush_walnut",
 	"right": "sage_teal",
 	"upstairs": "lavender_conservatory",
+	"upstairs_left": "blush_walnut",
+	"upstairs_right": "sage_teal",
 	"basement": "navy_library",
 }
+
+const ROOM_LABELS_ZH := {
+	"main": "主厅",
+	"back": "后室",
+	"left": "左室",
+	"right": "右室",
+	"upstairs": "二楼",
+	"upstairs_left": "二楼左室",
+	"upstairs_right": "二楼右室",
+	"basement": "地下室",
+}
+
+
+static func room_spec_from_blueprint(
+	bp_raw: Dictionary,
+	room_id: String,
+	room_runtime_data: Dictionary = {},
+	title_override: String = ""
+) -> Dictionary:
+	## Authoritative blueprint -> RoomShellBuilder spec generator for Player Home.
+	## Drives BOTH live indoor rendering AND renovation conflict preview so Preview == Built == Reloaded!
+	var is_tent := bool(bp_raw.get("is_tent", false))
+	if is_tent:
+		return {
+			"site_id": "home:player",
+			"room_id": "main",
+			"style": "camp_tent",
+			"title_zh": title_override if not title_override.is_empty() else "我的露营帐篷",
+			"width_m": 10.4,
+			"depth_m": 8.0,
+			"wall_height_m": 5.0,
+			"door_x": 0.0,
+			"front_exit": true,
+			"exit_side": "front",
+			"theme": "oak_warm",
+			"camera_ortho_h": 12.2,
+			"camera_zoom": 0.85,
+			"camera_peek_limit": 12.0,
+			"editable": true,
+			"windows": [],
+			"links": [],
+		}
+
+	var bp_rooms: Dictionary = bp_raw.get("rooms", {}) as Dictionary if bp_raw.get("rooms") is Dictionary else {}
+	var rid := room_id if bp_rooms.has(room_id) else "main"
+	var r_bp: Dictionary = bp_rooms.get(rid, {}) as Dictionary if bp_rooms.get(rid) is Dictionary else {}
+	var w_m := clampf(float(r_bp.get("width_m", 13.0)), 8.0, 22.0)
+	var d_m := clampf(float(r_bp.get("depth_m", 9.6)), 6.5, 16.0)
+	var wh_m := clampf(float(r_bp.get("wall_height_m", 6.0 if w_m >= 15.0 else 5.6)), 5.0, 6.4)
+	var stair_side := String(bp_raw.get("stair_side", "right"))
+	if stair_side not in ["left", "right"]:
+		stair_side = "right"
+
+	# Theme / floor pattern: prefer live room runtime overrides when present, else blueprint default
+	var theme_id := String(room_runtime_data.get("theme", r_bp.get("theme", "")))
+	if theme_id.is_empty() or not RoomShellBuilder.has_theme_id(theme_id):
+		theme_id = String(DEFAULT_THEME_BY_ROOM.get(rid, "oak_warm"))
+	var floor_pat := int(room_runtime_data.get("floor_pattern", r_bp.get("floor_pattern", -1)))
+
+	var finishes: Dictionary = {}
+	if r_bp.get("finishes") is Dictionary:
+		finishes = (r_bp["finishes"] as Dictionary).duplicate(true)
+	if floor_pat >= 0 and floor_pat < FLOOR_LAYING_KEYS.size():
+		finishes["laying"] = FLOOR_LAYING_KEYS[floor_pat]
+
+	var garden_door := (rid in ["left", "right"]) and bool(r_bp.get("garden_door", false))
+	var has_outdoor_exit := (rid == "main") or garden_door
+	var front_wing: Dictionary = {"min_x": -2.2, "max_x": 2.2, "depth_m": 1.4} if rid == "main" else {}
+
+	# Build real carved room_doors + links from blueprint connections graph!
+	var conns: Array = bp_raw.get("connections", []) as Array if bp_raw.get("connections") is Array else []
+	var links: Array[Dictionary] = []
+	var room_doors: Array[Dictionary] = []
+	var used_door_sides := {}
+
+	var base_spec_for_door := {"width_m": w_m, "depth_m": d_m}
+
+	for cv in conns:
+		if not (cv is Dictionary):
+			continue
+		var cd := cv as Dictionary
+		var a := String(cd.get("a", ""))
+		var b := String(cd.get("b", ""))
+		if a != rid and b != rid:
+			continue
+		var other := b if a == rid else a
+		if not bp_rooms.has(other):
+			continue
+		var ckind := String(cd.get("kind", "door"))
+		var my_side := String(cd.get("side_a", "")) if a == rid else String(cd.get("side_b", ""))
+		var other_side := String(cd.get("side_b", "")) if a == rid else String(cd.get("side_a", ""))
+		var lbl := String(ROOM_LABELS_ZH.get(other, other))
+
+		if ckind == "stairs":
+			var is_up_edge := (rid == "main" and other == "upstairs") or (rid == "upstairs" and other == "main")
+			var on_right := (stair_side == "right") if is_up_edge else (stair_side == "left")
+			var sx := (w_m * 0.5 - 2.0) if on_right else (-w_m * 0.5 + 0.2)
+			var entry_k := "stairs"
+			if rid == "upstairs" and other == "main":
+				entry_k = "upstairs"
+			elif rid == "basement" and other == "main":
+				entry_k = "basement"
+			links.append({
+				"target_room": other,
+				"label": lbl,
+				"rect": Rect2(sx, -d_m * 0.5, 1.8, 1.2),
+				"entry": entry_k,
+				"stair_side": "right" if on_right else "left",
+			})
+		else:
+			if my_side.is_empty():
+				if other == "back":
+					my_side = "back"
+				elif other in ["left", "upstairs_left"]:
+					my_side = "left"
+				elif other in ["right", "upstairs_right"]:
+					my_side = "right"
+				elif rid == "back" and other == "main":
+					my_side = "front"
+				elif rid in ["left", "upstairs_left"]:
+					my_side = "right"
+				else:
+					my_side = "left"
+			var entry_dir := "front"
+			match other_side:
+				"back": entry_dir = "north"
+				"front": entry_dir = "south"
+				"left": entry_dir = "west"
+				"right": entry_dir = "east"
+				_:
+					if my_side == "back":
+						entry_dir = "south"
+					elif my_side == "front":
+						entry_dir = "north"
+					elif my_side == "left":
+						entry_dir = "east"
+					else:
+						entry_dir = "west"
+
+			if my_side == "front":
+				links.append({
+					"target_room": other,
+					"label": lbl,
+					"rect": Rect2(-1.2, d_m * 0.5 - 1.1, 2.4, 1.1),
+					"entry": entry_dir,
+				})
+			elif my_side in ["left", "right", "back"]:
+				if not used_door_sides.has(my_side):
+					used_door_sides[my_side] = true
+					room_doors.append({"side": my_side, "target": other})
+				var center := RoomShellBuilder.room_door_center(base_spec_for_door, my_side)
+				var foot := RoomShellBuilder.room_door_foot(base_spec_for_door, my_side)
+				var lrect: Rect2
+				if my_side == "back":
+					lrect = Rect2(-1.1, -d_m * 0.5, 2.2, 1.15)
+				elif my_side == "left":
+					lrect = Rect2(-w_m * 0.5, foot.z - 1.0, 1.05, 2.0)
+				else:
+					lrect = Rect2(w_m * 0.5 - 1.05, foot.z - 1.0, 1.05, 2.0)
+				links.append({
+					"target_room": other,
+					"label": lbl,
+					"rect": lrect,
+					"entry": entry_dir,
+					"door_box": AABB(center + Vector3(-1.3, 0.0, -0.2), Vector3(2.6, 3.7, 2.2)),
+				})
+
+	# Windows: omit any window that overlaps a back room_door or side room_door opening!
+	var wins_clean: Array[Dictionary] = []
+	var raw_wins: Array = r_bp.get("windows", []) as Array if r_bp.get("windows") is Array else []
+	for wv in raw_wins:
+		if not (wv is Dictionary):
+			continue
+		var wd := (wv as Dictionary).duplicate(true)
+		var wall_s := String(wd.get("wall", "back")).strip_edges().to_lower()
+		var off := float(wd.get("offset", 0.0))
+		if wall_s == "back" and used_door_sides.has("back") and absf(off) < 1.9:
+			continue
+		if wall_s in ["left", "right"] and used_door_sides.has(wall_s) and absf(off - 1.0) < 1.8:
+			continue
+		wins_clean.append(wd)
+
+	var ortho_h := clampf(maxf(w_m * 0.92, d_m * 1.38) + 2.2, 12.6, 21.5)
+	var lbl_room := String(ROOM_LABELS_ZH.get(rid, rid))
+	var spec := {
+		"site_id": "home:player",
+		"room_id": rid,
+		"style": "house_room",
+		"title_zh": title_override if not title_override.is_empty() else ("我的家 · " + lbl_room),
+		"width_m": w_m,
+		"depth_m": d_m,
+		"wall_height_m": wh_m,
+		"door_x": 0.0,
+		"front_exit": has_outdoor_exit or (rid == "back"),
+		"garden_exit": garden_door,
+		"exit_side": "front" if has_outdoor_exit else "none",
+		"theme": theme_id,
+		"camera_ortho_h": ortho_h,
+		"camera_zoom": 1.0,
+		"camera_peek_limit": 14.0,
+		"editable": true,
+		"windows": wins_clean,
+		"links": links,
+		"stair_side": stair_side,
+	}
+	if not front_wing.is_empty():
+		spec["front_wing"] = front_wing
+	if not room_doors.is_empty():
+		spec["room_doors"] = room_doors
+	if not finishes.is_empty():
+		spec["finishes"] = finishes
+	var part_v: Variant = r_bp.get("partition", {})
+	if part_v is Dictionary and bool((part_v as Dictionary).get("enabled", false)):
+		spec["partition"] = {
+			"x": float((part_v as Dictionary).get("x", 0.0)),
+			"end_z": float((part_v as Dictionary).get("end_z", -1.0)),
+			"return_m": float((part_v as Dictionary).get("return_m", 0.0)),
+		}
+	return spec
 
 
 static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {}) -> Dictionary:
@@ -29,6 +250,11 @@ static func site_room_spec(site_id: String, room_id: String, ctx: Dictionary = {
 	if theme_id.is_empty() or not RoomShellBuilder.has_theme_id(theme_id):
 		theme_id = String(DEFAULT_THEME_BY_ROOM.get(room_id, "oak_warm"))
 	var floor_pat := int(room_data.get("floor_pattern", -1))
+
+	# Blueprint-driven Player Home (supports custom room sizes, partitions, carved room_doors & 2F annexes!)
+	if site_id == "home:player" and ctx.get("blueprint") is Dictionary and not (ctx["blueprint"] as Dictionary).is_empty():
+		var bp_dict := ctx["blueprint"] as Dictionary
+		return room_spec_from_blueprint(bp_dict, room_id, room_data, String(ctx.get("title_zh", "")))
 
 	# Player Camping Tent (Stage 0): Spacious A-Frame Canvas Interior comfortably scaled to 2.875m residents!
 	if site_id == "home:player" and home_stage <= 0:
@@ -282,7 +508,7 @@ static func build_mask_info(spec: Dictionary) -> Dictionary:
 	var hz := d_m * 0.5
 	var fz := RoomShellBuilder.front_z(spec)
 	var dx := RoomShellBuilder.entrance_x(spec)
-	var has_front_exit := bool(spec.get("front_exit", true)) and String(spec.get("room_id", "main")) == "main"
+	var has_front_exit := bool(spec.get("front_exit", true)) and (String(spec.get("room_id", "main")) == "main" or bool(spec.get("garden_exit", false)))
 
 	var ox := int(floor(-hx / IsleRoomLayoutScript.CELL_M))
 	var oz := int(floor(-hz / IsleRoomLayoutScript.CELL_M))
@@ -304,6 +530,16 @@ static func build_mask_info(spec: Dictionary) -> Dictionary:
 	var exit_rect := Rect2(dx - 1.15, fz - 0.95, 2.30, 1.05) if has_front_exit else Rect2()
 	var fw := RoomShellBuilder.front_wing(spec)
 	var links: Array = spec.get("links", []) as Array
+	var part_rects: Array[Rect2] = []
+	if spec.get("partition") is Dictionary and not (spec["partition"] as Dictionary).is_empty():
+		var p_wall := spec["partition"] as Dictionary
+		var px := clampf(float(p_wall.get("x", 0.0)), -hx + 1.0, hx - 1.0)
+		var pend_z := clampf(float(p_wall.get("end_z", -1.5)), -hz + 0.8, hz - 1.5)
+		var pturn := clampf(float(p_wall.get("return_m", 0.0)), -hx - px, hx - px)
+		part_rects.append(Rect2(px - 0.34, -hz, 0.68, maxf(0.4, pend_z + hz + 0.25)))
+		if absf(pturn) >= 0.25:
+			var rx0 := minf(px, px + pturn)
+			part_rects.append(Rect2(rx0 - 0.20, pend_z - 0.34, absf(pturn) + 0.40, 0.68))
 
 	for iz in range(mh):
 		for ix in range(mw):
@@ -314,6 +550,13 @@ static func build_mask_info(spec: Dictionary) -> Dictionary:
 			var in_main := (wx >= -hx + 0.35 and wx <= hx - 0.35 and wz >= -hz + 0.35 and wz <= hz - 0.35)
 			var in_wing := fw.has_area() and (wx >= fw.position.x + 0.35 and wx <= fw.end.x - 0.35 and wz >= hz - 0.35 and wz <= fz - 0.35)
 			if not in_main and not in_wing:
+				continue
+			var blocked_part := false
+			for pr in part_rects:
+				if pr.has_point(Vector2(wx, wz)):
+					blocked_part = true
+					break
+			if blocked_part:
 				continue
 			var idx := iz * mw + ix
 			walk_mask[idx] = 1
@@ -367,13 +610,16 @@ static func get_spawn_pos(spec: Dictionary, mask_info: Dictionary, entry: String
 	var hx := float(mask_info.get("hx", 4.8))
 	var hz := float(mask_info.get("hz", 3.6))
 	var fz := float(mask_info.get("fz", 3.6))
+	var stair_side := String(spec.get("stair_side", "right"))
 	match entry:
 		"north": return Vector3(0.0, 0.0, -hz + 1.35)
 		"south": return Vector3(0.0, 0.0, hz - 1.35)
-		"west": return Vector3(-hx + 1.35, 0.0, 0.4)
-		"east": return Vector3(hx - 1.35, 0.0, 0.4)
-		"upstairs", "stairs": return Vector3(hx - 1.6, 0.0, -hz + 1.55)
-		"basement": return Vector3(-hx + 1.6, 0.0, -hz + 1.55)
+		"west": return Vector3(-hx + 1.35, 0.0, 0.95)
+		"east": return Vector3(hx - 1.35, 0.0, 0.95)
+		"upstairs", "stairs":
+			return Vector3((hx - 1.6) if stair_side == "right" else (-hx + 1.6), 0.0, -hz + 1.55)
+		"basement":
+			return Vector3((-hx + 1.6) if stair_side == "right" else (hx - 1.6), 0.0, -hz + 1.55)
 		_:
 			if bool(spec.get("front_exit", true)):
 				return Vector3(RoomShellBuilder.entrance_x(spec), 0.0, fz - 1.45)

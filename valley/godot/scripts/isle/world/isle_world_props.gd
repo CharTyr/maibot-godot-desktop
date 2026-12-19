@@ -17,6 +17,7 @@ const IsleCritterSea3D = preload("res://scripts/isle/world/isle_critter_sea_3d.g
 const IslePlant3D = preload("res://scripts/isle/world/isle_plant_3d.gd")
 const IsleTree3D = preload("res://scripts/isle/world/isle_tree_3d.gd")
 const IsleVillagerHousesScript = preload("res://scripts/isle/social/isle_villager_houses.gd")
+const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const CharacterMakerScript = preload("res://scripts/valley_character_maker.gd")
 const ToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 const UgcContextChemistryScript = preload("res://scripts/ugc_context_chemistry.gd")
@@ -2257,6 +2258,9 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		var pk_now := String(p.get("kind", ""))
 		var hs_now := int(p.get("house_stage", 0))
 		var rc_now := String(p.get("roof_color", ""))
+		var bp_rev_now := int(p.get("blueprint_rev", 0))
+		var uc_now := 1 if bool(p.get("under_construction", false)) else 0
+		var bp_sig := "%d|%d|%d|%d|%d|%d" % [bp_rev_now, uc_now, cx, cz, int(p.get("w", 1)), int(p.get("h", 1))]
 		var cs_vis := String((_villagers_ref.get("campsite") as Dictionary).get("visitor_id", "")) if (pk_now == "campsite" and _villagers_ref != null) else ""
 		var m_d: Dictionary = p.get("meta", {}) as Dictionary if (p.get("meta") is Dictionary) else {}
 		var pl_d: Dictionary = m_d.get("planted", {}) as Dictionary if (m_d.get("planted") is Dictionary) else {}
@@ -2284,7 +2288,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 		var need_spawn := (not _prop_nodes.has(pid)) or (not is_instance_valid(_prop_nodes[pid]))
 		if not need_spawn:
 			var cur_n: Node3D = _prop_nodes[pid] as Node3D
-			if String(cur_n.get_meta("prop_kind", "")) != pk_now or int(cur_n.get_meta("house_stage", 0)) != hs_now or String(cur_n.get_meta("roof_color", "")) != rc_now or String(cur_n.get_meta("cs_vis", "")) != cs_vis or String(cur_n.get_meta("m7_visual_sig", "")) != m7_sig:
+			if String(cur_n.get_meta("prop_kind", "")) != pk_now or int(cur_n.get_meta("house_stage", 0)) != hs_now or String(cur_n.get_meta("roof_color", "")) != rc_now or String(cur_n.get_meta("bp_sig", "")) != bp_sig or String(cur_n.get_meta("cs_vis", "")) != cs_vis or String(cur_n.get_meta("m7_visual_sig", "")) != m7_sig:
 				cur_n.queue_free()
 				_prop_nodes.erase(pid)
 				need_spawn = true
@@ -2294,6 +2298,7 @@ func sync_active_props(center_acre: Vector2i, radius: int = 1, force: bool = fal
 				node.set_meta("prop_kind", pk_now)
 				node.set_meta("house_stage", hs_now)
 				node.set_meta("roof_color", rc_now)
+				node.set_meta("bp_sig", bp_sig)
 				node.set_meta("cs_vis", cs_vis)
 				node.set_meta("m7_visual_sig", m7_sig)
 				_props_root.add_child(node)
@@ -2901,55 +2906,50 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 		return root
 
 	if kind == "player_house":
-		# Genuine MaiValley OutdoorBuildingBuilder Cottage/Mansion (0.64m stone plinth + 1.0x GLB doors/windows!)
+		# Unified Procedural Blueprint Outdoor House Builder (exact parity: Preview == Built == Reloaded!)
 		var hs := clampi(int(p.get("house_stage", 1)), 1, 7)
 		var rc := String(p.get("roof_color", "terracotta"))
-		var roof_ramp := "roof_terracotta"
-		match rc:
-			"moss", "moss_green": roof_ramp = "roof_moss_green"
-			"slate", "slate_blue": roof_ramp = "roof_slate_blue"
-			"lavender": roof_ramp = "roof_lavender"
-		var b_theme := "timber_cream" if hs <= 2 else ("butter_bakery" if hs <= 4 else ("sage_clapboard" if hs == 5 else "blush_townhouse"))
-		var b_w := 5.7 if hs <= 2 else (6.3 if hs <= 5 else 6.7)
-		var b_d := 4.0 if hs <= 2 else 4.2
-		var b_floors := 2 if hs >= 6 else 1
-		var b_wing := "none" if hs <= 2 else ("left_l" if hs <= 4 else "right_l")
-		var b_roof := "mansard" if hs >= 6 else "gable"
-		if catalog != null:
-			var h_spec := {
-				"id": "player_house_s%d" % hs,
-				"pos": [0.0, 0.0, 0.0],
-				"width_m": b_w,
-				"depth_m": b_d,
-				"floors": b_floors,
-				"floor_height_m": 4.05,
-				"plinth_height_m": 0.72,
-				"roof_type": b_roof,
-				"roof_height_m": 2.35,
-				"wing_mode": b_wing,
-				"theme": b_theme,
-				"roof_ramp": roof_ramp,
-			}
+		var bp_raw: Variant = p.get("blueprint", {})
+		var bp: Dictionary
+		if bp_raw is Dictionary and not (bp_raw as Dictionary).is_empty():
+			bp = IsleHouseBlueprintScript.normalize_blueprint(bp_raw as Dictionary)
+		else:
+			bp = IsleHouseBlueprintScript.default_blueprint_for_stage(hs, rc)
+		var plan := IsleHouseBlueprintScript.build_outdoor_render_plan(bp)
+		if catalog != null and not bool(plan.get("is_tent", false)):
+			var h_spec: Dictionary = plan["b_spec"] as Dictionary
 			root.add_child(OutdoorBuildingBuilder.build_building_node(h_spec, catalog))
-			var fz := OutdoorBuildingBuilder.compute_front_wall_local_z(h_spec, 0)
-			# Sheltering 1.12x scale door standing comfortably above 2.875m residents!
-			_add_catalog_piece(root, "door_oak_entry", Vector3(0.0, 0.72, fz), 0.0, Vector3.ONE * 1.12, "teal_door" if hs >= 4 else "default")
-			_add_catalog_piece(root, "porch_awning_2m", Vector3(0.0, 0.72, fz + 0.02), 0.0, Vector3.ONE * 1.10, "moss_green" if hs >= 3 else "default")
-			_add_catalog_piece(root, "stone_steps_2m", Vector3(0.0, 0.0, fz + 0.82), 0.0, Vector3(0.96, 0.74, 0.72))
-			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(-1.86, 2.66, fz), 0.0, Vector3.ONE * 1.06, "blue_shutter")
-			_add_catalog_piece(root, "window_shutters_flowerbox", Vector3(1.86, 2.66, fz), 0.0, Vector3.ONE * 1.06, "blue_shutter")
-			var ph_chim_pos := Vector3(-1.72, 0.72 + float(b_floors) * 4.05 + 1.15, -0.55)
-			_add_catalog_piece(root, "chimney_stone", ph_chim_pos, 0.0, Vector3.ONE * 1.12, "warm_brick")
-			_attach_chimney_smoke(root, ph_chim_pos, 1.12)
-			_add_catalog_piece(root, "lantern_wall_iron", Vector3(1.18, 2.88, fz + 0.04), 0.0, Vector3.ONE * 1.10)
-			_add_catalog_piece(root, "prop_flowerpots", Vector3(2.38, 0.0, fz + 0.66), -16.0, Vector3.ONE * 1.10)
-			_add_catalog_piece(root, "env_bush_hydrangea", Vector3(-2.78, 0.0, fz - 0.15), 12.0, Vector3.ONE * 1.12, "pink_hydrangea")
-			_mount_mailbox_with_flag(root, Vector3(-2.90, 0.0, fz + 0.88), 16.0)
+			var fz := float(plan.get("front_z", 2.0))
+			for pc_v in (plan.get("pieces", []) as Array):
+				var pc := pc_v as Dictionary
+				var bid := String(pc.get("block", ""))
+				var var_s := String(pc.get("var", "default"))
+				var p_pos: Vector3 = pc.get("pos", Vector3.ZERO) as Vector3
+				var p_ry := float(pc.get("rot_y", 0.0))
+				var p_sc: Vector3 = pc.get("scale", Vector3.ONE) as Vector3
+				_add_catalog_piece(root, bid, p_pos, p_ry, p_sc, var_s)
+				if bool(pc.get("add_flowerbox", false)):
+					var fb := IsleHouseBlueprintScript._build_sill_flowerbox(catalog)
+					fb.position = p_pos + Vector3(0.0, -0.78, 0.14)
+					root.add_child(fb)
+			if bool(plan.get("has_chimney", false)):
+				_attach_chimney_smoke(root, plan.get("chimney_pos", Vector3.ZERO) as Vector3, 1.10)
+			var mb_pos: Vector3 = plan.get("mailbox_pos", Vector3(-2.90, 0.0, fz + 0.88)) as Vector3
+			_mount_mailbox_with_flag(root, mb_pos, 16.0)
 			# Soft warm amber porch glow (never bleaches winter snowdrifts!)
 			var hl := OmniLight3D.new()
-			hl.position = Vector3(1.18, 2.82, fz + 0.45)
+			hl.position = plan.get("light_pos", Vector3(1.18, 2.82, fz + 0.45)) as Vector3
 			hl.light_color = Color("#FFAD4E"); hl.light_energy = 0.42; hl.omni_range = 3.4; hl.omni_attenuation = 1.85
 			root.add_child(hl)
+			if bool(p.get("under_construction", false)):
+				# Cozy roadside renovation notice stake beside mailbox (original house remains 100% live!)
+				var sign_x := mb_pos.x - 0.72
+				var post := _make_palette_box(Vector3(0.14, 1.05, 0.14), "wood_dark")
+				post.position = Vector3(sign_x, 0.525, fz + 0.92); root.add_child(post)
+				var board := _make_palette_box(Vector3(0.84, 0.52, 0.10), "wood_oak")
+				board.position = Vector3(sign_x, 0.96, fz + 0.96); root.add_child(board)
+				var banner := _make_palette_box(Vector3(0.72, 0.34, 0.04), "fabric_ochre")
+				banner.position = Vector3(sign_x, 0.96, fz + 1.02); root.add_child(banner)
 		return root
 
 	if kind == "shop_t1":

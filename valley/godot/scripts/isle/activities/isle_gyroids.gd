@@ -181,10 +181,23 @@ func on_day_rollover(
 
 	# 2. Rainy-day next-morning wild gyroid spawns (1-2 spots on open grass, cap 4 un-dug spots!)
 	if rained_yesterday and existing_spots < MAX_WILD_GYROID_SPOTS:
+		var reserved_rect := Rect2i()
+		for pv_r in tile_map.placements.values():
+			if pv_r is Dictionary:
+				var pr := pv_r as Dictionary
+				var prk := String(pr.get("kind", ""))
+				if (prk == "player_house" or prk == "player_tent") and bool(pr.get("under_construction", false)):
+					var rra: Variant = pr.get("construction_target_rect", null)
+					if rra is Array and (rra as Array).size() >= 4:
+						var ra := rra as Array
+						reserved_rect = Rect2i(int(ra[0]), int(ra[1]), maxi(1, int(ra[2])), maxi(1, int(ra[3])))
+					break
 		var want := mini(rng.randi_range(1, 2), MAX_WILD_GYROID_SPOTS - existing_spots)
 		var grass_spots: Array[Vector2i] = []
 		for cz in range(14, IsleTileMapScript.HEIGHT - 14, 2):
 			for cx in range(14, IsleTileMapScript.WIDTH - 14, 2):
+				if reserved_rect.has_area() and reserved_rect.has_point(Vector2i(cx, cz)):
+					continue
 				if tile_map.get_ground(cx, cz) == IsleTileMapScript.Ground.GRASS and tile_map.get_path(cx, cz) == IsleTileMapScript.PathKind.NONE and tile_map.get_any_placement_at(cx, cz).is_empty():
 					grass_spots.append(Vector2i(cx, cz))
 		for si in range(want):

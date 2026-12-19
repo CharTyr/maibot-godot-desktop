@@ -30,6 +30,7 @@ const SHELF_TABS: Array[Dictionary] = [
 	{"id": "critter", "label": "生物", "icon": "butterfly"},
 ]
 const LIGHT_ICONS: Array[String] = ["dawn", "sun", "dusk", "moon"]
+const COMPASS_8_ZH: Array[String] = ["朝南", "朝东南", "朝东", "朝东北", "朝北", "朝西北", "朝西", "朝西南"]
 
 var game: Node = null
 var catalog: ValleyCatalog = null
@@ -1282,7 +1283,8 @@ func _draw_3d_placement_overlay(f: Font) -> void:
 	# 3. Cozy rounded item name + footprint pill OR red conflict pill above ghost (24px tall, 14px side pad)
 	var top_pt := _project_world(Vector3(wc.x, y_fp + 1.15, wc.z)) + shake_v
 	var dim_fp := fp_base if (_cand_rot % 90 != 0) else fp
-	var pill_txt := "%s（%.1f×%.1fm · %d°）" % [db.get_item_name(_active_item_id), float(dim_fp.x) * 0.5, float(dim_fp.y) * 0.5, _cand_rot] if _cand_rot != 0 else "%s（%.1f×%.1fm）" % [db.get_item_name(_active_item_id), float(dim_fp.x) * 0.5, float(dim_fp.y) * 0.5]
+	var dir_lbl := COMPASS_8_ZH[posmod(int(roundf(float(_cand_rot) / 45.0)), 8)]
+	var pill_txt := "%s（%.1f×%.1fm · %s）" % [db.get_item_name(_active_item_id), float(dim_fp.x) * 0.5, float(dim_fp.y) * 0.5, dir_lbl] if _cand_rot != 0 else "%s（%.1f×%.1fm）" % [db.get_item_name(_active_item_id), float(dim_fp.x) * 0.5, float(dim_fp.y) * 0.5]
 	if not ok and not String(_cand_check.get("label", "")).is_empty():
 		pill_txt = String(_cand_check["label"])
 	var pill_h := 24.0

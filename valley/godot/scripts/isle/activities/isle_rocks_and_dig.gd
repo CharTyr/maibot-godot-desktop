@@ -806,11 +806,30 @@ func _count_kind(tile_map: IsleTileMapScript, kind_name: String) -> int:
 	return n
 
 
+static func _reserved_house_construction_rect(tile_map: IsleTileMapScript) -> Rect2i:
+	if tile_map == null:
+		return Rect2i()
+	for pv in tile_map.placements.values():
+		if not (pv is Dictionary):
+			continue
+		var p := pv as Dictionary
+		var pk := String(p.get("kind", ""))
+		if (pk == "player_house" or pk == "player_tent") and bool(p.get("under_construction", false)):
+			var rr: Variant = p.get("construction_target_rect", null)
+			if rr is Array and (rr as Array).size() >= 4:
+				var a := rr as Array
+				return Rect2i(int(a[0]), int(a[1]), maxi(1, int(a[2])), maxi(1, int(a[3])))
+	return Rect2i()
+
+
 func _find_clear_grass_spot(tile_map: IsleTileMapScript, world_seed: int, salt: int, tag: String, need_3x3_clear: bool) -> Vector2i:
 	var rng := IsleRngScript.for_stream(world_seed, tag, salt)
+	var reserved_rect := _reserved_house_construction_rect(tile_map)
 	for _a in range(160):
 		var cx := rng.randi_range(12, IsleTileMapScript.WIDTH - 13)
 		var cz := rng.randi_range(12, IsleTileMapScript.HEIGHT - 16)
+		if reserved_rect.has_area() and reserved_rect.has_point(Vector2i(cx, cz)):
+			continue
 		if tile_map.get_ground(cx, cz) != IsleTileMapScript.Ground.GRASS:
 			continue
 		if tile_map.get_path(cx, cz) != IsleTileMapScript.PathKind.NONE:

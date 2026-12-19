@@ -13,7 +13,8 @@ from pathlib import Path
 from mai_valley_resident_sdk import MaiValleyResidentClient, MaiValleyResidentError
 
 HERO = ("wear", "decorate", "set_light", "start_activity", "finish_activity", "cancel_activity", "walk", "eat_meal",
-        "set_rest", "buy_display", "sell_pocket", "tend", "cast_line")
+        "set_rest", "buy_display", "sell_pocket", "tend", "cast_line",
+        "preview_renovation", "propose_renovation", "contribute_renovation")
 MANAGER = ("order_display", "arrange_display")
 STRING = {"type": "string", "minLength": 1}
 
@@ -35,6 +36,9 @@ def tools_for(cid):
                    "wear {slot,item} 穿上背包衣物，或 {part,garment_id,dye} 换上 wardrobe 中的衣物，空编号脱下。"
                    "start_activity {kind:decorate,room} 回家，等到 decorate 后按 layout 布置。decorate {room,kind:place,source:pocket/storage,slot,item,x2,z2,rot}，"
                    "move 改传 uid 和坐标角度，stow 只需 room,kind,uid。角度用 0/90/180/270。"
+                   "住宅改建：preview_renovation {blueprint?,style_family?,locks?,seed?,count?,preferred_origin?} 只读预览报价与冲突（不动资金）；"
+                   "propose_renovation {blueprint,title,note?,draft_id?,preferred_origin?} 提交或修改免费改建草案交玩家审核；"
+                   "contribute_renovation {bells?,item_id?,qty?} 仅在玩家已立项筹备期自愿投入资金或未锁定材料。"
                    if cid == "clover" else
                    "order_display {item_id,quantity}，arrange_display {department,slot,expected_uid,stock_id}。")
     result = [
@@ -128,7 +132,7 @@ class Resident:
         if name == "shop":
             return {"ok": True, **{k: world[k] for k in ("displays", "prices", "inbound", "shop", "names", "sales_rooms") if k in world}}
         view = {"ok": True, "char_id": self.cid, **world["scene"]}
-        for key in ("name", "role", "region", "document", "wallet", "targets", "fishing_spots", "fishing_state"):
+        for key in ("name", "role", "region", "document", "wallet", "targets", "fishing_spots", "fishing_state", "renovation"):
             if key in world:
                 view[key] = world[key]
         if self.recap is not None:

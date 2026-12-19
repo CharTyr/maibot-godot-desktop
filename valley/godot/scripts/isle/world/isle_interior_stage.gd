@@ -228,13 +228,7 @@ func reconcile(force_shell_rebuild: bool = false) -> void:
 	if not is_active:
 		return
 	var next_spec := _resolve_current_spec()
-	var sig := "%s|%s|%s|%s|%s" % [
-		String(next_spec.get("style", "")),
-		str(next_spec.get("width_m", 0)),
-		str(next_spec.get("depth_m", 0)),
-		String(next_spec.get("theme", "")),
-		JSON.stringify(next_spec.get("finishes", {})),
-	]
+	var sig := _compute_shell_signature(next_spec)
 	if force_shell_rebuild or sig != _last_shell_signature:
 		_rebuild_room_scene(true)
 	else:
@@ -738,6 +732,21 @@ func tick(delta: float) -> void:
 				return
 
 
+static func _compute_shell_signature(spec: Dictionary) -> String:
+	return "%s|%s|%s|%s|%s|%s|%s|%s|%s|%s" % [
+		String(spec.get("style", "")),
+		str(spec.get("width_m", 0)),
+		str(spec.get("depth_m", 0)),
+		str(spec.get("wall_height_m", 0)),
+		String(spec.get("theme", "")),
+		String(spec.get("exit_side", "front")),
+		JSON.stringify(spec.get("finishes", {})),
+		JSON.stringify(spec.get("partition", {})),
+		JSON.stringify(spec.get("room_doors", [])),
+		JSON.stringify(spec.get("windows", [])),
+	]
+
+
 func _resolve_current_spec() -> Dictionary:
 	if site_id == "home:player" and home != null:
 		return home.get_room_spec(room_id)
@@ -788,13 +797,7 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 		_context_chemistry = UgcContextChemistryScript.new()
 		_context_chemistry.name = "InteriorContextChemistry"
 		add_child(_context_chemistry)
-		_last_shell_signature = "%s|%s|%s|%s|%s" % [
-			String(current_spec.get("style", "")),
-			str(current_spec.get("width_m", 0)),
-			str(current_spec.get("depth_m", 0)),
-			String(current_spec.get("theme", "")),
-			JSON.stringify(current_spec.get("finishes", {})),
-		]
+		_last_shell_signature = _compute_shell_signature(current_spec)
 		if catalog != null:
 			_rebuild_window_lighting_rig()
 		_sync_indoor_motes(init_h)

@@ -21,6 +21,7 @@ const IsleMuseumModalScript = preload("res://scripts/isle/ui/isle_museum_modal.g
 const IsleShopModalScript = preload("res://scripts/isle/ui/isle_shop_modal.gd")
 const IsleNookStopModalScript = preload("res://scripts/isle/ui/isle_nook_stop_modal.gd")
 const IsleHomeModalScript = preload("res://scripts/isle/ui/isle_home_modal.gd")
+const IsleHouseRenovationModalScript = preload("res://scripts/isle/ui/isle_house_renovation_modal.gd")
 const IsleMailboxModalScript = preload("res://scripts/isle/ui/isle_mailbox_modal.gd")
 const IsleCameraModeScript = preload("res://scripts/isle/ui/isle_camera_mode.gd")
 const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
@@ -177,6 +178,7 @@ var museum_modal: IsleMuseumModalScript
 var shop_modal: IsleShopModalScript
 var nook_stop_modal: IsleNookStopModalScript
 var home_modal: IsleHomeModalScript
+var renovation_modal: IsleHouseRenovationModalScript
 var mailbox_modal: IsleMailboxModalScript
 var camera_mode: IsleCameraModeScript
 var town_hall_modal: IsleTownHallModalScript
@@ -282,7 +284,7 @@ func _sync_viewport_sizes() -> void:
 	if ui_blit_rect != null:
 		ui_blit_rect.position = Vector2.ZERO
 		ui_blit_rect.size = Vector2(float(vp_w * ui_pixel_scale), float(vp_h * ui_pixel_scale))
-	for c in [world_bubble_overlay, hud, terraforming_bar, context_menu, decor_ui, outdoor_decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, mailbox_modal, camera_mode, photo_album_modal, settings_modal, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal, event_modal, daily_book, profile_editor, room_wipe_rect]:
+	for c in [world_bubble_overlay, hud, terraforming_bar, context_menu, decor_ui, outdoor_decor_ui, dialogue, pocket_modal, nook_phone, miles_modal, map_modal, passport_modal, onboarding_ui, tool_ring_ui, diy_modal, critterpedia_modal, museum_modal, shop_modal, nook_stop_modal, home_modal, renovation_modal, mailbox_modal, camera_mode, photo_album_modal, settings_modal, town_hall_modal, reactions_ui, villager_modal, gift_picker_modal, airport_modal, tailor_modal, design_modal, visitor_modal, concert_modal, cafe_modal, event_modal, daily_book, profile_editor, room_wipe_rect]:
 		if c != null and c is Control:
 			var ctrl := c as Control
 			ctrl.set_anchors_preset(Control.PRESET_TOP_LEFT)
@@ -444,6 +446,10 @@ func _ensure_built() -> void:
 	home_modal.name = "IsleHomeModal"
 	ui_sub_viewport.add_child(home_modal)
 
+	renovation_modal = IsleHouseRenovationModalScript.new()
+	renovation_modal.name = "IsleHouseRenovationModal"
+	ui_sub_viewport.add_child(renovation_modal)
+
 	mailbox_modal = IsleMailboxModalScript.new()
 	mailbox_modal.name = "IsleMailboxModal"
 	ui_sub_viewport.add_child(mailbox_modal)
@@ -602,6 +608,8 @@ func _ensure_built() -> void:
 	photo_album_modal.closed.connect(_sync_hud_modal_flags)
 	settings_modal.quality_mode_changed.connect(func(mid: String) -> void: settings_quality_changed.emit(mid))
 	settings_modal.closed.connect(_sync_hud_modal_flags)
+	renovation_modal.closed.connect(_sync_hud_modal_flags)
+	home_modal.open_renovation_requested.connect(func(tab_s: String) -> void: open_renovation(tab_s))
 
 	town_hall_modal.save_tune_requested.connect(func(n: Array) -> void: town_hall_save_tune_requested.emit(n))
 	town_hall_modal.save_flag_requested.connect(func(p: PackedInt32Array) -> void: town_hall_save_flag_requested.emit(p))
@@ -845,11 +853,16 @@ func setup_camera_mode(cam_rig: Variant, onboarding: Variant, clock: Variant) ->
 	camera_mode.setup(cam_rig, onboarding, clock, hud)
 
 
+func setup_renovation(p_kernel: Node, p_catalog: ValleyCatalog = null) -> void:
+	if renovation_modal != null:
+		renovation_modal.setup(p_kernel, p_catalog)
+
+
 func is_any_modal_open() -> bool:
 	return daily_book.visible or profile_editor.visible or pocket_modal.is_open or nook_phone.is_open or miles_modal.is_open \
 		or map_modal.is_open or passport_modal.is_open or onboarding_ui.visible \
 		or tool_ring_ui.is_open or diy_modal.is_open or critterpedia_modal.is_open or museum_modal.is_open \
-		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or mailbox_modal.is_open \
+		or shop_modal.is_open or nook_stop_modal.is_open or home_modal.is_open or (renovation_modal != null and renovation_modal.is_open) or mailbox_modal.is_open \
 		or camera_mode.is_open or decor_ui.is_open or (outdoor_decor_ui != null and outdoor_decor_ui.is_open) \
 		or (photo_album_modal != null and photo_album_modal.is_open) or (settings_modal != null and settings_modal.is_open) \
 		or (character_studio != null and character_studio.visible) \
@@ -895,6 +908,7 @@ func close_all_modals() -> void:
 	if shop_modal.is_open: shop_modal.close_modal()
 	if nook_stop_modal.is_open: nook_stop_modal.close_modal()
 	if home_modal.is_open: home_modal.close_modal()
+	if renovation_modal != null and renovation_modal.is_open: renovation_modal.close_modal()
 	if mailbox_modal.is_open: mailbox_modal.close_modal()
 	if camera_mode.is_open: camera_mode.close_mode()
 	if decor_ui.is_open: decor_ui.close_mode()
@@ -1088,6 +1102,14 @@ func open_home(tab: String = "storage") -> void:
 	_sync_hud_modal_flags()
 
 
+func open_renovation(tab: String = "structure") -> void:
+	close_all_modals()
+	if renovation_modal != null:
+		renovation_modal.open_modal(tab)
+		IsleMotionScript.animate_modal_open(renovation_modal)
+	_sync_hud_modal_flags()
+
+
 func open_mailbox() -> void:
 	close_all_modals()
 	mailbox_modal.open_modal()
@@ -1208,6 +1230,8 @@ func refresh_all_views() -> void:
 		nook_stop_modal.queue_redraw()
 	if home_modal.is_open:
 		home_modal.queue_redraw()
+	if renovation_modal != null and renovation_modal.is_open:
+		renovation_modal.refresh()
 	if mailbox_modal.is_open:
 		mailbox_modal.queue_redraw()
 	if decor_ui.is_open:

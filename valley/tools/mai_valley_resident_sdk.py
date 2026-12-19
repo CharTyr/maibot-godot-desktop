@@ -328,6 +328,70 @@ class MaiValleyResidentClient:
             params["epoch"] = int(epoch)
         return self.call("action.resume", params)
 
+    # ---- House Renovation Helpers (Hero Agent: Draft / Preview / Voluntary Contribution) ----
+    def preview_renovation(
+        self,
+        *,
+        blueprint: Optional[Dict[str, Any]] = None,
+        style_family: Optional[str] = None,
+        locks: Optional[Dict[str, bool]] = None,
+        seed: Optional[int] = None,
+        count: Optional[int] = None,
+        preferred_origin: Optional[List[int]] = None,
+        request_id: str,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if blueprint is not None:
+            args["blueprint"] = dict(blueprint)
+        if style_family is not None:
+            args["style_family"] = str(style_family)
+        if locks is not None:
+            args["locks"] = dict(locks)
+        if seed is not None:
+            args["seed"] = int(seed)
+        if count is not None:
+            args["count"] = int(count)
+        if preferred_origin is not None:
+            args["preferred_origin"] = list(preferred_origin)
+        return self.action_submit("preview_renovation", args, request_id=request_id)
+
+    def propose_renovation(
+        self,
+        blueprint: Dict[str, Any],
+        title: str,
+        *,
+        note: str = "",
+        draft_id: str = "",
+        preferred_origin: Optional[List[int]] = None,
+        request_id: str,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {
+            "blueprint": dict(blueprint),
+            "title": str(title),
+            "note": str(note),
+        }
+        if draft_id:
+            args["draft_id"] = str(draft_id)
+        if preferred_origin is not None:
+            args["preferred_origin"] = list(preferred_origin)
+        return self.action_submit("propose_renovation", args, request_id=request_id)
+
+    def contribute_renovation(
+        self,
+        *,
+        bells: int = 0,
+        item_id: str = "",
+        qty: int = 0,
+        request_id: str,
+    ) -> Dict[str, Any]:
+        args: Dict[str, Any] = {}
+        if bells > 0:
+            args["bells"] = int(bells)
+        if item_id and qty > 0:
+            args["item_id"] = str(item_id)
+            args["qty"] = int(qty)
+        return self.action_submit("contribute_renovation", args, request_id=request_id)
+
     # ---- Events ----
     def events_read(
         self,

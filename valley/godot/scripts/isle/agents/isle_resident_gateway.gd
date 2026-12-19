@@ -9,6 +9,7 @@ const IsleUgcRegistryScript = preload("res://scripts/isle/agents/isle_ugc_regist
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleWeatherScript = preload("res://scripts/isle/world/isle_weather.gd")
 const IsleTailorScript = preload("res://scripts/isle/facilities/isle_tailor.gd")
+const IsleHouseBlueprintScript = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 
 const Living = preload("res://scripts/isle/agents/isle_agent_living.gd")
 const Navigation = preload("res://scripts/isle/agents/isle_agent_navigation.gd")
@@ -17,6 +18,9 @@ const ISLE_VERBS: PackedStringArray = [
 	"start_activity", "cancel_activity", "finish_activity",
 	"talk", "wear", "decorate", "set_light",
 	"edit_document",
+	"preview_renovation",
+	"propose_renovation",
+	"contribute_renovation",
 	"buy_display",
 	"sell_pocket",
 	"order_display",
@@ -347,6 +351,14 @@ func _handle_observe(bound_cid: String) -> Dictionary:
 			isle_obs["targets"] = [] if isle_kernel.hero_life.busy(isle_kernel) else isle_kernel.hero_life.targets(isle_kernel)
 		else:
 			isle_obs["name"] = isle_kernel.db.get_npc_name(cid)
+		if isle_kernel.home != null and isle_kernel.home.renovation != null:
+			var ren_obs: Dictionary = isle_kernel.home.renovation.build_observation_summary(isle_kernel.home, isle_kernel.clock)
+			ren_obs["footprint_tiers"] = IsleHouseBlueprintScript.FOOTPRINT_TIERS.duplicate(true)
+			var sf_ids: Array[String] = []
+			for sf in IsleHouseBlueprintScript.STYLE_FAMILIES:
+				sf_ids.append(String(sf["id"]))
+			ren_obs["style_families"] = sf_ids
+			isle_obs["renovation"] = ren_obs
 	base["isle"] = isle_obs
 	return base
 
@@ -371,10 +383,33 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 	var prior := _precheck_persisted_receipt(k.session, cid, op, ctx, payload)
 	if prior.get("found", false):
 		return prior.get("result", {"ok": false, "reason": "request_id_conflict"})
-	if verb != "edit_document":
+	if verb == "preview_renovation":
+		if cid != "clover":
+			return {"ok": false, "reason": "wrong_role"}
+		var bp_in: Dictionary = args.get("blueprint", {}) as Dictionary if args.get("blueprint") is Dictionary else {}
+		if bp_in.is_empty():
+			bp_in = k.home.get_effective_blueprint()
+		var style_fam := String(args.get("style_family", ""))
+		var locks_d: Dictionary = args.get("locks", {}) as Dictionary if args.get("locks") is Dictionary else {}
+		var proposals: Array[Dictionary] = []
+		if not style_fam.is_empty():
+			var seed_v := int(args.get("seed", 101))
+			var cnt := clampi(int(args.get("count", 3)), 1, 6)
+			proposals = IsleHouseBlueprintScript.generate_style_proposals(bp_in, style_fam, seed_v, locks_d, cnt)
+			if not proposals.is_empty() and not args.has("blueprint"):
+				bp_in = proposals[0]
+		var pref_o := Vector2i(-999, -999)
+		var po_v: Variant = args.get("preferred_origin", [])
+		if po_v is Array and (po_v as Array).size() >= 2:
+			pref_o = Vector2i(int((po_v as Array)[0]), int((po_v as Array)[1]))
+		var q: Dictionary = k.home.renovation.quote_blueprint(bp_in, k.home, k.tile_map, k.onboarding, k.db, pref_o)
+		return {"ok": true, "quote": q, "proposals": proposals}
+	if verb not in ["edit_document", "propose_renovation"]:
 		if verb != "talk" and (verb in ["order_display", "arrange_display"]) != (cid == "starter_uchi"):
 			return {"ok": false, "reason": "wrong_role"}
 		var busy: bool = k.hero_life.busy(k)
+		if verb == "contribute_renovation":
+			busy = k.hero_life.blocked(k) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
 		if verb in ["buy_display", "sell_pocket"] and k.interior_stage.is_active and k.interior_stage.site_id == k.Cabin.SITE:
 			busy = k.hero_life.blocked(k) or k.fishing.cast_state != "idle" or k.villagers.life.mode != "awake"
 		if verb == "wear" or (verb in ["decorate", "set_light"] and k.interior_stage.is_active and k.interior_stage.site_id == "home:player"):
@@ -417,6 +452,49 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 					if written.ok:
 						written.document_revision = written.revision
 					return written
+			"propose_renovation":
+				if cid != "clover":
+					return {"ok": false, "reason": "wrong_role"}
+				var bp_p: Dictionary = args.get("blueprint", {}) as Dictionary if args.get("blueprint") is Dictionary else {}
+				if bp_p.is_empty():
+					return {"ok": false, "reason": "missing_blueprint"}
+				var draft_id_p := String(args.get("draft_id", ""))
+				var title_p := String(args.get("title", "主角改建提案"))
+				var note_p := String(args.get("note", ""))
+				var pref_p := Vector2i(-999, -999)
+				var po_p: Variant = args.get("preferred_origin", [])
+				if po_p is Array and (po_p as Array).size() >= 2:
+					pref_p = Vector2i(int((po_p as Array)[0]), int((po_p as Array)[1]))
+				var saved_d: Dictionary = k.home.renovation.save_draft(
+					"clover", draft_id_p, title_p, note_p, bp_p,
+					k.home, k.tile_map, k.onboarding, k.db, k.clock, pref_p
+				)
+				if bool(saved_d.get("ok", false)):
+					k.villagers.life.record(k, "renovation_draft", "提交了改建草案「%s」" % title_p, {"draft_id": String((saved_d["draft"] as Dictionary).get("id", ""))}, ["clover"])
+				return saved_d
+			"contribute_renovation":
+				if cid != "clover":
+					return {"ok": false, "reason": "wrong_role"}
+				if not k.home.renovation.is_preparing():
+					return {"ok": false, "reason": "no_preparing_project"}
+				var bells_amt := int(args.get("bells", 0)) if _is_int_like(args.get("bells", 0)) else 0
+				var mat_id := String(args.get("item_id", "")).strip_edges()
+				var mat_qty := int(args.get("qty", 0)) if _is_int_like(args.get("qty", 0)) else 0
+				if bells_amt <= 0 and (mat_id.is_empty() or mat_qty <= 0):
+					return {"ok": false, "reason": "invalid_params"}
+				var out_c := {"ok": true}
+				if bells_amt > 0:
+					var bf: Dictionary = k.home.renovation.deposit_funds("clover", bells_amt, k.wallet, k.clock)
+					if not bool(bf.get("ok", false)):
+						return bf
+					out_c["bells_deposited"] = int(bf.get("deposited", 0))
+				if not mat_id.is_empty() and mat_qty > 0:
+					var mf: Dictionary = k.home.renovation.deposit_materials("clover", mat_id, mat_qty, k.pockets, k.home, k.db, k.clock)
+					if not bool(mf.get("ok", false)):
+						return mf
+					out_c["material_deposited"] = {"item_id": mat_id, "qty": int(mf.get("deposited", 0))}
+				k.villagers.life.record(k, "renovation_contribute", "为住宅改建工程投入了筹备物资", out_c, ["clover"])
+				return out_c
 			"buy_display":
 				if args.get("item_id") is String and args.get("stock_id") is String:
 					return k.villagers.cabin.buy(k, args.item_id, args.stock_id)
@@ -481,6 +559,9 @@ func _household_verb(cid: String, verb: String, args: Dictionary) -> Dictionary:
 			k.ui_root.refresh_all_views()
 		elif verb == "tend":
 			k.hero_life.feedback(k, args.pid, result)
+		elif verb in ["propose_renovation", "contribute_renovation"]:
+			if k.ui_root != null:
+				k.ui_root.refresh_all_views()
 		elif verb in ["buy_display", "sell_pocket", "arrange_display", "order_display"]:
 			k.CabinUi.refresh(k)
 			k.ui_root.refresh_all_views()
@@ -500,9 +581,9 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command:
 		var browsing: bool = (isle_kernel.hero_life.activity == "shop" and verb in ["buy_display", "sell_pocket", "wear"]) \
 			or (isle_kernel.hero_life.activity == "decorate" and verb in ["decorate", "wear", "set_light"])
-		if not isle_kernel.hero_life.plan.is_empty() and not browsing and verb != "edit_document":
+		if not isle_kernel.hero_life.plan.is_empty() and not browsing and verb not in ["edit_document", "preview_renovation", "propose_renovation"]:
 			return {"ok": false, "reason": "activity_in_progress"}
-	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command and verb not in ["talk", "wear", "decorate", "set_light", "edit_document", "buy_display", "sell_pocket", "order_display", "arrange_display", "tend", "eat_meal", "set_rest", "cast_line"]:
+	if cid == "clover" and isle_kernel.villagers.manager_only and not route_command and verb not in ["talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation", "propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "order_display", "arrange_display", "tend", "eat_meal", "set_rest", "cast_line"]:
 		if isle_kernel.hero_life.busy(isle_kernel) or isle_kernel.player_controller.is_moving():
 			return {"ok": false, "reason": "player_priority_active"}
 		if verb in ["walk", "move_to"]:
@@ -518,7 +599,7 @@ func _execute_resident_verb(bound_cid: String, verb: String, args: Dictionary) -
 			if cid != "clover":
 				return {"ok": false, "reason": "wrong_role"}
 			return isle_kernel.hero_life.direct(isle_kernel, verb, args)
-		"talk", "wear", "decorate", "set_light", "edit_document", "buy_display", "sell_pocket", "order_display", "arrange_display", "tend", "eat_meal", "set_rest", "cast_line":
+		"talk", "wear", "decorate", "set_light", "edit_document", "preview_renovation", "propose_renovation", "contribute_renovation", "buy_display", "sell_pocket", "order_display", "arrange_display", "tend", "eat_meal", "set_rest", "cast_line":
 			return _household_verb(cid, verb, args)
 		"create_ugc_item":
 			return _exec_create_ugc_item(cid, args)

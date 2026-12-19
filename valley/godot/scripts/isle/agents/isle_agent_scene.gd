@@ -117,6 +117,7 @@ static func snapshot(k: Node, cid: String, weather: Dictionary, dt: Dictionary) 
 		scene.wardrobe.owned.append({"garment_id": id, "part": Living.Closet.slot_for_garment(id), "dyes": k.closet.owned[id].duplicate(),
 			"name": k.db.get_item_name(id) if k.db.has_item(id) else id})
 	scene.home_rooms = k.home.get_unlocked_rooms()
+	scene.home_connections = k.home.get_room_connections()
 	scene.body = {
 		"hunger": "很饿" if life.fullness <= 15 else ("饿了" if life.fullness <= Life.HUNGRY else ("很饱" if life.fullness >= 90 else "不饿")),
 		"energy": "累了" if life.energy <= Life.TIRED else ("有些疲惫" if life.energy < 55 else "精力充足"),

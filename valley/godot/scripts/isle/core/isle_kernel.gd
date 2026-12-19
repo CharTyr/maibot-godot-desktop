@@ -154,8 +154,11 @@ var _live_time_s: float = 0.0
 var _cabin_retry_at := 0.0
 var _last_context_target: Dictionary = {}
 var _test_force_photo_fail: bool = false
-var _wake_trail: Array[Dictionary] = [] # [{pos: Vector3, age: float}] for snow footprints & grass parting!
+var _wake_trail: Array[Dictionary] = [] # [{pos: Vector3, age: float, life: float}] for snow footprints & grass parting!
 var _last_wake_pos: Vector3 = Vector3(-9999.0, 0.0, -9999.0)
+var _wake_step_side: float = 1.0
+var _wake_next_dist: float = 0.68
+var _wake_step_seq: int = 0
 var _balloon_whoosh_cd: float = 0.0
 var _indoor_seated: bool = false
 var _indoor_stand_pos: Vector3 = Vector3.ZERO
@@ -1218,31 +1221,79 @@ func _mount_ui() -> void:
 
 
 func _sync_ground_actor_contacts(delta: float) -> void:
-	## Feeds player + recent footprint trail + nearby NPCs into meadow_grass.gdshader for live grass parting & snow footprints!
+	## Feeds live actors + short spring-damped grass parting / organic alternating snow footprints into meadow_grass.gdshader.
 	if terrain_chunks == null or terrain_chunks.mat_ground == null or player_actor == null:
 		return
 	var ppos := player_actor.current_anchor_pos
-	if Vector2(ppos.x - _last_wake_pos.x, ppos.z - _last_wake_pos.z).length() >= 0.42:
+	var snow_cov := float(terrain_chunks.mat_ground.get_shader_parameter("snow_cover"))
+	var is_snow := snow_cov > 0.25
+	var max_nodes := 13 if is_snow else 5
+	var drop_dist := _wake_next_dist if is_snow else 0.56
+
+	var step_v := Vector2(ppos.x - _last_wake_pos.x, ppos.z - _last_wake_pos.z)
+	var step_d := step_v.length()
+	if _last_wake_pos.x < -9000.0 or step_d > 1.85 or absf(ppos.y - _last_wake_pos.y) > 0.55:
 		_last_wake_pos = ppos
-		_wake_trail.push_front({"pos": ppos, "age": 0.0})
-		if _wake_trail.size() > 10:
-			_wake_trail.resize(10)
+	elif step_d >= drop_dist:
+		var move_dir := step_v / maxf(step_d, 0.001)
+		var lat := Vector2(-move_dir.y, move_dir.x)
+		_wake_step_side = -_wake_step_side
+		_wake_step_seq += 1
+		# Deterministic organic per-step variation so footprints NEVER line up like a ruler-straight conveyor belt!
+		var h1 := fposmod(sin(float(_wake_step_seq) * 12.9898 + ppos.x * 7.13 + ppos.z * 5.71) * 43758.5453, 1.0)
+		var h2 := fposmod(sin(float(_wake_step_seq) * 78.233 + ppos.x * 3.91 - ppos.z * 9.37) * 28461.7131, 1.0)
+		var h3 := fposmod(sin(float(_wake_step_seq) * 39.425 - ppos.x * 5.17 + ppos.z * 11.43) * 19384.2917, 1.0)
+		# Foreshortening-aware left/right stride separation (camera pitches -28.5° -> Z is 2x compressed on screen!)
+		var lat_base := (0.19 if absf(lat.x) >= absf(lat.y) else 0.27) if is_snow else 0.10
+		var lat_wobble := (h1 - 0.5) * (0.10 if is_snow else 0.04)
+		var fwd_wobble := (h2 - 0.5) * (0.14 if is_snow else 0.06)
+		var plant_pos := Vector3(
+			ppos.x + lat.x * (_wake_step_side * lat_base + lat_wobble) + move_dir.x * fwd_wobble,
+			ppos.y,
+			ppos.z + lat.y * (_wake_step_side * lat_base + lat_wobble) + move_dir.y * fwd_wobble
+		)
+		var life_s := lerpf(2.35, 3.75, h3) if is_snow else 0.85
+		_wake_next_dist = lerpf(0.58, 0.86, h2)
+		_last_wake_pos = ppos
+		_wake_trail.push_front({"pos": plant_pos, "age": 0.0, "life": life_s})
+		if _wake_trail.size() > max_nodes:
+			_wake_trail.resize(max_nodes)
+
 	var keep: Array[Dictionary] = []
 	for w in _wake_trail:
+		var life_w := float(w.get("life", 2.8 if is_snow else 0.85))
 		var na := float(w["age"]) + delta
-		if na < 3.5:
+		if na < life_w:
 			w["age"] = na
 			keep.append(w)
 	_wake_trail = keep
 
 	var contacts: Array[Vector4] = []
-	contacts.append(Vector4(ppos.x, ppos.y, ppos.z, 1.0))
-	for w in _wake_trail:
-		if contacts.size() >= 12:
+	# Slot 0 is always the live player body (parts grass blades right under feet; skipped by discrete snow-print loop)
+	contacts.append(Vector4(ppos.x, ppos.y, ppos.z, 0.72))
+	for idx in range(_wake_trail.size()):
+		if contacts.size() >= 14:
 			break
+		var w: Dictionary = _wake_trail[idx]
 		var wp: Vector3 = w["pos"] as Vector3
-		var fade := clampf(1.0 - float(w["age"]) / 3.5, 0.08, 0.92)
-		contacts.append(Vector4(wp.x, wp.y, wp.z, fade))
+		var life_w := maxf(float(w.get("life", 2.8 if is_snow else 0.85)), 0.1)
+		var u := clampf(float(w["age"]) / life_w, 0.0, 1.0)
+		var amp := 0.0
+		if is_snow:
+			# Organic snow-fill fade (per-step random life + smooth tail-slot taper -> dissolves naturally, zero conveyor-belt tail pop!)
+			var age_fade := pow(1.0 - u, 1.45)
+			var slot_fade := clampf(float(max_nodes - 1 - idx) / 3.8, 0.0, 1.0)
+			amp = 0.96 * age_fade * slot_fade
+			if amp <= 0.025:
+				continue
+		else:
+			# Authentic damped-spring grass parting rebound (drives grass blades only; zero dark stain dots!)
+			var env := (1.0 - u) * (1.0 - u)
+			var slot_fade := clampf(float(max_nodes - 1 - idx) / 2.2, 0.0, 1.0)
+			amp = 0.65 * env * cos(u * 4.25) * slot_fade
+			if absf(amp) <= 0.018:
+				continue
+		contacts.append(Vector4(wp.x, wp.y, wp.z, amp))
 	if world_props != null:
 		for nid in world_props._npc_actors.keys():
 			if contacts.size() >= 16:
@@ -1250,7 +1301,8 @@ func _sync_ground_actor_contacts(delta: float) -> void:
 			var na_act: ValleyResidentActor = world_props._npc_actors[nid] as ValleyResidentActor
 			if na_act != null and is_instance_valid(na_act):
 				var np := na_act.current_anchor_pos
-				contacts.append(Vector4(np.x, np.y, np.z, 0.85))
+				if Vector2(np.x - ppos.x, np.z - ppos.z).length() <= 14.0:
+					contacts.append(Vector4(np.x, np.y, np.z, 0.65))
 	var cnt := contacts.size()
 	while contacts.size() < 16:
 		contacts.append(Vector4(9999.0, 0.0, 9999.0, 0.0))

@@ -1074,16 +1074,17 @@ void fragment() {
 			float eGate = 1.0 - smoothstep(0.24, 0.46, abs(ac.y - v_world_pos.y));
 			if (eGate <= 0.001) continue;
 			hasNearbyActor = true;
-			if (!onConstructed && !insideBldg && sandyBank < 0.35 && grass_density > 0.01 && d2 <= 0.85) {
+			// Restrict turf contact darkening strictly to the live actor's feet (ak == 0) so wake trail NEVER leaves dark dots on dry grass!
+			if (ak == 0 && !onConstructed && !insideBldg && sandyBank < 0.35 && grass_density > 0.01 && d2 <= 0.42) {
 				float posAmp = max(ac.w, 0.0) * eGate;
-				cleftShade = max(cleftShade, exp(-d2 / 0.095) * posAmp);
-				float sideBand = exp(-pow((abs(dm.x) - 0.34) / 0.16, 2.0)) * exp(-(dm.y * dm.y) / 0.20);
+				cleftShade = max(cleftShade, exp(-d2 / 0.045) * posAmp);
+				float sideBand = exp(-pow((abs(dm.x) - 0.25) / 0.12, 2.0)) * exp(-(dm.y * dm.y) / 0.12);
 				rimSheen = max(rimSheen, sideBand * posAmp);
 			}
 		}
 		if (cleftShade > 0.0 || rimSheen > 0.0) {
-			baseTurf = mix(baseTurf, mix(grass_deep, grass_shade, 0.45), clamp(cleftShade * 0.46, 0.0, 0.46));
-			baseTurf = mix(baseTurf, mix(grass_mid, grass_lit, 0.58), clamp(rimSheen * 0.30, 0.0, 0.30));
+			baseTurf = mix(baseTurf, mix(grass_deep, grass_shade, 0.55), clamp(cleftShade * 0.16, 0.0, 0.16));
+			baseTurf = mix(baseTurf, mix(grass_mid, grass_lit, 0.55), clamp(rimSheen * 0.12, 0.0, 0.12));
 		}
 	}
 
@@ -1121,17 +1122,31 @@ void fragment() {
 			}
 			if (hasNearbyActor && !onConstructed) {
 				float fpDepth = 0.0;
-				for (int ak = 0; ak < 16; ak++) {
+				// Start at ak = 1 so live player center (slot 0) never smears a sliding crater between discrete alternating footprints!
+				for (int ak = 1; ak < 16; ak++) {
 					if (ak >= actor_contact_count) break;
 					vec4 ac = actor_contacts[ak];
+					if (ac.w <= 0.025) continue;
 					vec2 df = v_world_pos.xz - ac.xz;
-					float d2f = dot(df, df);
-					if (d2f < 0.14 && abs(ac.y - v_world_pos.y) < 0.45) {
-						fpDepth = max(fpDepth, exp(-d2f / 0.036) * clamp(abs(ac.w), 0.25, 1.0));
+					if (dot(df, df) < 0.11 && abs(ac.y - v_world_pos.y) < 0.45) {
+						// Organic per-print boot silhouette (subtle unique tilt, elongated sole & uneven snow-crunch rim — never identical dots!)
+						vec2 fpHash = hash22(floor(ac.xz * 24.0) + vec2(3.7, 11.3));
+						float ang = (fpHash.x - 0.5) * 1.15;
+						float ca = cos(ang);
+						float sa = sin(ang);
+						vec2 rdf = vec2(df.x * ca - df.y * sa, df.x * sa + df.y * ca);
+						float szVar = mix(0.84, 1.16, fpHash.y);
+						vec2 oval = vec2(rdf.x / (0.145 * szVar), rdf.y / (0.105 * szVar));
+						float crunch = (hash21(floor(wp * 0.85) + floor(ac.xz * 8.0)) - 0.5) * 0.28;
+						float d2o = dot(oval, oval) + crunch;
+						fpDepth = max(fpDepth, exp(-max(d2o, 0.0) * 1.15) * clamp(ac.w, 0.0, 1.0));
 					}
 				}
-				if (fpDepth > 0.22) {
+				float fpDith = fpDepth + bayer * 0.11;
+				if (fpDith > 0.42) {
 					snowCol = snowDeep;
+				} else if (fpDith > 0.19) {
+					snowCol = snowHollow;
 				}
 			}
 			baseTurf = onConstructed ? mix(baseTurf, snowCol, 0.52 * snow_cover) : mix(baseTurf, snowCol, clamp(snow_cover * 1.15, 0.0, 1.0));

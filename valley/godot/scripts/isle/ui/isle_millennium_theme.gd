@@ -63,6 +63,42 @@ const COL_SPECK := Color(0.35, 0.33, 0.29, 0.085)
 
 const RAINBOW_STRIPES := [Color("#E45B49"), Color("#E6B84C"), Color("#6BC484"), Color("#4A7BA8")]
 
+## Unified 3-tier integer pixel viewport classification (replaces broken `vs.x <= 760` checks!):
+##   - TIER_TINY (0): 540x360 (1x small window)
+##   - TIER_WIDE_SHORT (1): 640x360 (1080p 3x, 1440p 4x, 720p 2x — wide 16:9, short 360px height)
+##   - TIER_DESKTOP (2): 660x414+ (1320x828 2x and taller displays)
+const TIER_TINY: int = 0
+const TIER_WIDE_SHORT: int = 1
+const TIER_DESKTOP: int = 2
+
+
+static func ui_tier(vs: Vector2) -> int:
+	if vs.x <= 580.0:
+		return TIER_TINY
+	if vs.y <= 380.0:
+		return TIER_WIDE_SHORT
+	return TIER_DESKTOP
+
+
+static func is_tiny_ui(vs: Vector2) -> bool:
+	return ui_tier(vs) == TIER_TINY
+
+
+static func is_short_ui(vs: Vector2) -> bool:
+	return ui_tier(vs) != TIER_DESKTOP
+
+
+const ICON_ALIASES := {
+	"bells": "coin",
+	"coffee": "coffee_cup",
+	"flower": "sakura",
+	"chair": "sofa",
+	"soup": "cooking_pot",
+	"seat": "sofa",
+	"glasses_frame": "glasses",
+	"time": "clock",
+}
+
 ## Curated 2-color duotone palettes for pixel UI icons: [primary (#), accent (+)]
 const ICON_DUOTONE := {
 	"phone": [Color("#4A443A"), Color("#6BC484")],
@@ -177,6 +213,18 @@ const ICON_DUOTONE := {
 	"owl": [Color("#6E4F3A"), Color("#F2C45A")],
 	"wax_seal": [Color("#C84E44"), Color("#F8A894")],
 	"lifebuoy": [Color("#C84E3B"), Color("#F6EFE0")],
+	"shoes": [Color("#7A4F38"), Color("#F2C45A")],
+	"water": [Color("#357BAE"), Color("#A6E2FA")],
+	"crown": [Color("#B88022"), Color("#FFE57A")],
+	"trash": [Color("#5A544A"), Color("#B8AE9A")],
+	"clock": [Color("#385A82"), Color("#F2C45A")],
+	"glasses": [Color("#4A443A"), Color("#86C8E8")],
+	"bells": [Color("#C88E28"), Color("#F8D668")],
+	"coffee": [Color("#6A4638"), Color("#F6DEC0")],
+	"flower": [Color("#C95C76"), Color("#F9BFD0")],
+	"chair": [Color("#7A4F38"), Color("#8FD6A0")],
+	"soup": [Color("#4E4644"), Color("#F08A5D")],
+	"seat": [Color("#7A4F38"), Color("#8FD6A0")],
 }
 
 ## Additional 12x12 duotone pixel UI icons ('#' primary, '+' accent, '.' transparent)
@@ -276,6 +324,76 @@ const EXTRA_PIXEL_ICONS_12 := {
 		".###########",
 		".##+++++++##",
 		"..#########.",
+		"............",
+		"............",
+	],
+	"clock": [
+		"...######...",
+		".##++++++##.",
+		".#++####++#.",
+		"#+###++###+#",
+		"#+###++###+#",
+		"#+###++++#+#",
+		"#+###++++#+#",
+		"#+########+#",
+		".#++####++#.",
+		".##++++++##.",
+		"...######...",
+		"............",
+	],
+	"glasses": [
+		"............",
+		"..###..###..",
+		".#++####++#.",
+		"##++####++##",
+		"#+++#..#+++#",
+		"#+++#..#+++#",
+		".###....###.",
+		"............",
+		"............",
+		"............",
+		"............",
+		"............",
+	],
+	"crown": [
+		"............",
+		".#...##...#.",
+		"##..####..##",
+		"###+####+###",
+		"##++++++++##",
+		"##+#++++#+##",
+		"##++++++++##",
+		".##########.",
+		".##++++++##.",
+		"..########..",
+		"............",
+		"............",
+	],
+	"trash": [
+		"....####....",
+		".##########.",
+		".##########.",
+		"..#++++++#..",
+		"..#+#++#+#..",
+		"..#+#++#+#..",
+		"..#+#++#+#..",
+		"..#+#++#+#..",
+		"..#++++++#..",
+		"...######...",
+		"............",
+		"............",
+	],
+	"water": [
+		".....##.....",
+		"....####....",
+		"...##++##...",
+		"..##++++##..",
+		".##++##++##.",
+		".##+####+##.",
+		".##++++++##.",
+		".##++++++##.",
+		"..##++++##..",
+		"...######...",
 		"............",
 		"............",
 	],
@@ -625,18 +743,23 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 	## - At size_px >= 20 (w/ default palette), renders MaiValley's native 20x20 multi-color pixel art
 	##   centered inside 24x24 (exact 1:1 UI pixel grain, zero chunky 2x upscaling!).
 	## - At 12x12 (or custom-tinted/fallback icons), renders optically ink-box-centered duotone pixel art.
-	if size_px >= 20 and custom_primary.a < 0.01 and IconAtlas.has_icon_20(icon_name):
-		var native_tex := IconAtlas.render_native_24(icon_name, muted)
+	var resolved_name := String(ICON_ALIASES.get(icon_name, icon_name))
+	if size_px >= 20 and custom_primary.a < 0.01 and IconAtlas.has_icon_20(resolved_name):
+		var native_tex := IconAtlas.render_native_24(resolved_name, muted)
 		if native_tex != null:
 			return native_tex
 
 	var p_col := custom_primary
 	var a_col := custom_accent
 	if p_col.a < 0.01:
-		if ICON_DUOTONE.has(icon_name):
-			var pal: Array = ICON_DUOTONE[icon_name] as Array
+		if ICON_DUOTONE.has(resolved_name):
+			var pal: Array = ICON_DUOTONE[resolved_name] as Array
 			p_col = pal[0] as Color
 			a_col = pal[1] as Color
+		elif ICON_DUOTONE.has(icon_name):
+			var pal0: Array = ICON_DUOTONE[icon_name] as Array
+			p_col = pal0[0] as Color
+			a_col = pal0[1] as Color
 		else:
 			p_col = COL_INK_DEEP
 			a_col = COL_HOT
@@ -647,17 +770,17 @@ static func get_duotone_icon(icon_name: String, size_px: int = 12, muted: bool =
 		a_col = Color("#ACA598")
 
 	var scale_i := 2 if size_px >= 20 else 1
-	var key := "%s_%d_%s_%s" % [icon_name, scale_i, p_col.to_html(false), a_col.to_html(false)]
+	var key := "%s_%d_%s_%s" % [resolved_name, scale_i, p_col.to_html(false), a_col.to_html(false)]
 	if _duotone_cache.has(key):
 		return _duotone_cache[key] as ImageTexture
 
-	var rows: Variant = IconAtlas.ICONS_12.get(icon_name, null)
+	var rows: Variant = IconAtlas.ICONS_12.get(resolved_name, null)
 	if not (rows is Array):
-		rows = EXTRA_PIXEL_ICONS_12.get(icon_name, null)
+		rows = EXTRA_PIXEL_ICONS_12.get(resolved_name, null)
 	if not (rows is Array):
-		rows = ValleyPocketUiTheme.PIXEL_ICONS_12.get(icon_name, null)
+		rows = ValleyPocketUiTheme.PIXEL_ICONS_12.get(resolved_name, null)
 	if not (rows is Array):
-		return ValleyPocketUiTheme.get_icon(icon_name, p_col, size_px)
+		return ValleyPocketUiTheme.get_icon(resolved_name, p_col, size_px)
 	var grid := rows as Array
 	var dim := 12 * scale_i
 	var img := Image.create(dim, dim, false, Image.FORMAT_RGBA8)
@@ -1334,6 +1457,43 @@ static func draw_festival_bunting(ci: CanvasItem, x: float, y: float, w: float, 
 		ci.draw_rect(Rect2(fx + 2.0, fy + 4.0, 8.0, 2.0), col, true)
 		ci.draw_rect(Rect2(fx + 4.0, fy + 6.0, 4.0, 2.0), col, true)
 		ci.draw_rect(Rect2(fx + 5.0, fy + 8.0, 2.0, 1.0), col, true)
+
+
+static func draw_price_tag(
+	ci: CanvasItem,
+	r: Rect2,
+	price_text: String,
+	affordable: bool = true,
+	dark_lcd: bool = true,
+	show_coin: bool = true
+) -> void:
+	## Ultra-legible high-contrast Millennium Hardware Price Readout Tag (WCAG AAA+ > 10:1 contrast).
+	## - dark_lcd=true: Dark warm espresso LCD readout (#3B3630) w/ gold rim + luminous cream-gold digits (#FFF5BF)
+	## - dark_lcd=false: Warm butter-gold parchment tag (#FFF3C8) w/ deep ink digits (#2E251A)
+	if ci == null or r.size.x < 24.0 or r.size.y < 12.0:
+		return
+	var x := roundf(r.position.x)
+	var y := roundf(r.position.y)
+	var w := roundf(r.size.x)
+	var h := roundf(r.size.y)
+	var bg := Color("#3A352F") if dark_lcd else Color("#FFF3C8")
+	var bd := (Color("#DFB553") if affordable else Color("#E0745A")) if dark_lcd else (Color("#C29234") if affordable else Color("#C2452F"))
+	var ink := (Color("#FFF4B8") if affordable else Color("#FFB9A8")) if dark_lcd else (Color("#2E2418") if affordable else Color("#9E2E1D"))
+	_draw_round_box(ci, Rect2(x, y, w, h), bg, bd, 1, 4 if h < 16.0 else 5)
+	if dark_lcd and w > 6.0 and h >= 16.0:
+		ci.draw_rect(Rect2(x + 2.0, y + 1.0, w - 4.0, 1.0), Color("#26221E"), true)
+	var f := get_body_font()
+	var ic: ImageTexture = get_duotone_icon("coin", 12, false, Color("#D18D26"), Color("#FFF09A")) if (show_coin and h >= 16.0) else null
+	var ic_span := 14.0 if ic != null else 0.0
+	var pad_x := 4.0 if w < 64.0 else 6.0
+	var clean_p := fit_text_px(price_text, maxf(12.0, w - ic_span - pad_x * 2.0), 12)
+	var tw := measure_text_px(clean_p, 12)
+	var sx := roundf(x + maxf(pad_x, (w - (ic_span + tw)) * 0.5))
+	if ic != null:
+		ci.draw_texture(ic, Vector2(sx, roundf(y + (h - 12.0) * 0.5)))
+		sx += ic_span
+	var ty := text_baseline_y(y, h, 12)
+	draw_text(ci, f, Vector2(sx, ty), clean_p, HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, ink)
 
 
 static func draw_badge_pill(

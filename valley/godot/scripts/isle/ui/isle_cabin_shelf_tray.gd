@@ -1,0 +1,492 @@
+extends Control
+class_name IsleCabinShelfTray
+## Management Cabin Lightweight Single-Row Physical Cabinet Shelf Tray (Option B).
+## Anchors right near the clicked small-item cabinet (tools / flower seeds / crop seeds /
+## clothes / accessories) with ZERO dark full-screen backdrop so the 3D cabin stays alive:
+## - Single horizontal shelf row (5-6 cubbies per page) with baked 32x32 item thumbs or 1x wearable
+##   try-on previews, high-contrast dark oscilloscope price readouts, "新到" & "已售" stamps.
+## - When inspecting wearables (clothes/accessories), displays a compact floating 3-view fitting
+##   strip (正面 / 侧面 / 背面) docked cleanly right above the tray!
+## - Strict <= 2 container layers, M.KeycapState hover/press, mouse wheel & keyboard support.
+
+const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
+const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
+const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
+
+signal buy_entry_requested(entry: Dictionary)
+signal closed()
+
+const POSE_TAGS: Array[String] = ["正面", "侧面", "背面"]
+
+var db: IsleContentDBScript = null
+var thumb_baker: Variant = null
+
+var is_open: bool = false
+var title: String = ""
+var department: String = ""
+var entries: Array[Dictionary] = []
+var selected_index: int = 0
+var wallet_total: int = 0
+
+var _page: int = 0
+var _total_pages: int = 1
+var _anchor_ui: Vector2 = Vector2.ZERO
+var _on_buy_cb: Callable = Callable()
+var _kstate: M.KeycapState = M.KeycapState.new()
+var _ui_tier: int = M.TIER_DESKTOP
+
+var _panel_rect: Rect2 = Rect2()
+var _fitting_rect: Rect2 = Rect2()
+var _close_rect: Rect2 = Rect2()
+var _prev_rect: Rect2 = Rect2()
+var _next_rect: Rect2 = Rect2()
+var _shelf_rect: Rect2 = Rect2()
+var _cubby_rects: Array[Dictionary] = [] # [{idx, rect, entry}]
+var _cta_rect: Rect2 = Rect2()
+
+
+func _ready() -> void:
+	visible = false
+	mouse_filter = Control.MOUSE_FILTER_STOP
+	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
+	resized.connect(func() -> void:
+		if is_open:
+			_compute_layout()
+			queue_redraw()
+	)
+
+
+func setup(p_db: IsleContentDBScript, p_baker: Variant = null) -> void:
+	db = p_db
+	thumb_baker = p_baker
+
+
+func get_panel_rect() -> Rect2:
+	_compute_layout()
+	return _panel_rect
+
+
+func open_tray(
+	p_title: String,
+	p_department: String,
+	p_entries: Array[Dictionary],
+	p_anchor_ui: Vector2,
+	p_wallet_total: int,
+	p_on_buy: Callable = Callable()
+) -> void:
+	title = p_title
+	department = p_department
+	entries = p_entries
+	wallet_total = p_wallet_total
+	_on_buy_cb = p_on_buy
+	_page = 0
+	selected_index = _first_available_index()
+	_kstate.reset(self)
+	var vs := size
+	if vs.x < 64.0:
+		vs = Vector2(660.0, 414.0)
+	_anchor_ui = p_anchor_ui if (p_anchor_ui.x > 1.0 or p_anchor_ui.y > 1.0) else Vector2(vs.x * 0.5, vs.y * 0.56)
+	is_open = true
+	visible = true
+	_compute_layout()
+	IsleMotionScript.animate_modal_open(self, 0.145)
+	ValleyPocketUiTheme.play_sfx("open", self)
+	queue_redraw()
+
+
+func refresh_entries(p_entries: Array[Dictionary], p_wallet_total: int) -> void:
+	entries = p_entries
+	wallet_total = p_wallet_total
+	if selected_index >= entries.size():
+		selected_index = maxi(0, entries.size() - 1)
+	if selected_index >= 0 and selected_index < entries.size() and bool(entries[selected_index].get("sold", false)):
+		var alt := _first_available_index()
+		if alt >= 0:
+			selected_index = alt
+	_compute_layout()
+	queue_redraw()
+
+
+func close_tray() -> void:
+	if not is_open:
+		return
+	is_open = false
+	_kstate.reset(self)
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
+
+
+func _first_available_index() -> int:
+	for i in range(entries.size()):
+		if not bool(entries[i].get("sold", false)):
+			return i
+	return 0 if not entries.is_empty() else -1
+
+
+func _selected_entry() -> Dictionary:
+	if selected_index >= 0 and selected_index < entries.size():
+		return entries[selected_index]
+	return {}
+
+
+func _selected_has_views() -> bool:
+	var sel := _selected_entry()
+	var views_v: Variant = sel.get("views", [])
+	return views_v is Array and (views_v as Array).size() >= 3
+
+
+func _per_page() -> int:
+	return 5 if _ui_tier == M.TIER_TINY else 6
+
+
+func _compute_layout() -> void:
+	var vs := size
+	if vs.x < 64.0 or vs.y < 64.0:
+		return
+	_ui_tier = M.ui_tier(vs)
+	var is_tiny := (_ui_tier == M.TIER_TINY)
+	var per_p := _per_page()
+	var vis_slots := mini(per_p, maxi(1, entries.size()))
+	_total_pages = maxi(1, int(ceil(float(maxi(1, entries.size())) / float(per_p))))
+	_page = clampi(_page, 0, _total_pages - 1)
+
+	var cubby_w := 68.0 if is_tiny else 74.0
+	var cubby_gap := 6.0
+	var tray_pad := 10.0
+	var min_tray_w := 340.0 if is_tiny else 390.0
+	var content_w := float(vis_slots) * cubby_w + float(maxi(0, vis_slots - 1)) * cubby_gap + 16.0
+	var pw := clampf(maxf(min_tray_w, content_w + tray_pad * 2.0), min_tray_w, vs.x - 16.0)
+	var ph := 172.0 if is_tiny else 182.0
+
+	var show_fit := _selected_has_views()
+	var fit_h := 76.0 if show_fit else 0.0
+	var fit_gap := 6.0 if show_fit else 0.0
+	var block_h := ph + fit_h + fit_gap
+
+	# Anchor right beside/below the clicked physical cabinet while keeping it visible!
+	var px := roundf(clampf(_anchor_ui.x - pw * 0.5, 8.0, maxf(8.0, vs.x - pw - 8.0)))
+	var py := roundf(_anchor_ui.y + 28.0)
+	if py + ph > vs.y - 10.0:
+		py = roundf(_anchor_ui.y - ph - 28.0)
+	py = roundf(clampf(py, 8.0 + fit_h + fit_gap, maxf(8.0 + fit_h + fit_gap, vs.y - ph - 10.0)))
+	if block_h > vs.y - 16.0:
+		py = roundf(vs.y - ph - 8.0)
+	_panel_rect = Rect2(px, py, pw, ph)
+
+	if show_fit:
+		var fw := minf(pw, 196.0)
+		var fy := maxf(6.0, py - fit_h - fit_gap)
+		_fitting_rect = Rect2(px, fy, fw, fit_h)
+	else:
+		_fitting_rect = Rect2()
+
+	var hdr_h := 22.0
+	_close_rect = Rect2(_panel_rect.end.x - tray_pad - 22.0, py + 8.0, 22.0, hdr_h)
+
+	if _total_pages > 1:
+		var nav_w := 20.0
+		var mid_w := 36.0
+		var nav_x0 := _close_rect.position.x - 8.0 - (nav_w * 2.0 + mid_w + 6.0)
+		_prev_rect = Rect2(nav_x0, py + 8.0, nav_w, hdr_h)
+		_next_rect = Rect2(nav_x0 + nav_w + 3.0 + mid_w + 3.0, py + 8.0, nav_w, hdr_h)
+	else:
+		_prev_rect = Rect2()
+		_next_rect = Rect2()
+
+	var shelf_y := py + 35.0
+	var shelf_h := ph - 35.0 - 44.0
+	_shelf_rect = Rect2(px + tray_pad, shelf_y, pw - tray_pad * 2.0, shelf_h)
+
+	_cubby_rects.clear()
+	var s0 := _page * per_p
+	var cnt := mini(per_p, maxi(0, entries.size() - s0))
+	var actual_cw := floorf((_shelf_rect.size.x - 12.0 - cubby_gap * float(maxi(0, per_p - 1))) / float(per_p))
+	actual_cw = minf(cubby_w, actual_cw)
+	var row_w := float(cnt) * actual_cw + float(maxi(0, cnt - 1)) * cubby_gap
+	var cx0 := roundf(_shelf_rect.position.x + (_shelf_rect.size.x - row_w) * 0.5)
+	var cy := _shelf_rect.position.y + 5.0
+	var ch := _shelf_rect.size.y - 10.0
+	for k in range(cnt):
+		var idx := s0 + k
+		_cubby_rects.append({
+			"idx": idx,
+			"rect": Rect2(cx0 + float(k) * (actual_cw + cubby_gap), cy, actual_cw, ch),
+			"entry": entries[idx],
+		})
+
+	var cta_w := 88.0 if is_tiny else 98.0
+	var cta_h := 28.0
+	_cta_rect = Rect2(_panel_rect.end.x - tray_pad - cta_w, _panel_rect.end.y - 8.0 - cta_h, cta_w, cta_h)
+
+
+func _can_buy_selected() -> bool:
+	var sel := _selected_entry()
+	if sel.is_empty():
+		return false
+	if bool(sel.get("sold", false)):
+		return false
+	return wallet_total >= int(sel.get("price", 0))
+
+
+func _trigger_buy_selected() -> void:
+	var sel := _selected_entry()
+	if sel.is_empty() or bool(sel.get("sold", false)):
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return
+	if wallet_total < int(sel.get("price", 0)):
+		ValleyPocketUiTheme.play_sfx("deny", self)
+		return
+	var payload := sel.duplicate(true)
+	if _on_buy_cb.is_valid():
+		_on_buy_cb.call(payload)
+	buy_entry_requested.emit(payload)
+
+
+func _collect_hit_rects() -> Dictionary:
+	var hits: Dictionary = {"close": _close_rect}
+	if _prev_rect.has_area() and _page > 0:
+		hits["prev"] = _prev_rect
+	if _next_rect.has_area() and _page + 1 < _total_pages:
+		hits["next"] = _next_rect
+	for ci in range(_cubby_rects.size()):
+		hits["cubby_%d" % ci] = _cubby_rects[ci]["rect"] as Rect2
+	if _can_buy_selected() and _cta_rect.has_area():
+		hits["cta"] = _cta_rect
+	return hits
+
+
+func _select_index(idx: int) -> void:
+	if entries.is_empty():
+		return
+	selected_index = clampi(idx, 0, entries.size() - 1)
+	_page = selected_index / _per_page()
+	_compute_layout()
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	queue_redraw()
+
+
+func _gui_input(event: InputEvent) -> void:
+	if not is_open:
+		return
+	_kstate.update(self, event, _collect_hit_rects())
+	if event is InputEventKey and (event as InputEventKey).pressed and not (event as InputEventKey).echo:
+		var kc := (event as InputEventKey).keycode
+		if kc == KEY_ESCAPE:
+			ValleyPocketUiTheme.play_sfx("close", self)
+			close_tray()
+			accept_event()
+			return
+		if kc == KEY_LEFT or kc == KEY_A:
+			_select_index(posmod(selected_index - 1, maxi(1, entries.size())))
+			accept_event()
+			return
+		if kc == KEY_RIGHT or kc == KEY_D:
+			_select_index(posmod(selected_index + 1, maxi(1, entries.size())))
+			accept_event()
+			return
+		if kc == KEY_ENTER or kc == KEY_KP_ENTER:
+			_trigger_buy_selected()
+			accept_event()
+			return
+	if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			if _page > 0:
+				_page -= 1
+				selected_index = _page * _per_page()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_compute_layout()
+				queue_redraw()
+			accept_event()
+			return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			if _page + 1 < _total_pages:
+				_page += 1
+				selected_index = _page * _per_page()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_compute_layout()
+				queue_redraw()
+			accept_event()
+			return
+		if mb.button_index == MOUSE_BUTTON_RIGHT:
+			ValleyPocketUiTheme.play_sfx("close", self)
+			close_tray()
+			accept_event()
+			return
+		if mb.button_index != MOUSE_BUTTON_LEFT:
+			return
+		var mp := mb.position
+		var inside_fit := _fitting_rect.has_area() and _fitting_rect.has_point(mp)
+		if _close_rect.has_point(mp) or (not _panel_rect.has_point(mp) and not inside_fit):
+			ValleyPocketUiTheme.play_sfx("close", self)
+			close_tray()
+			accept_event()
+			return
+		if _prev_rect.has_area() and _prev_rect.has_point(mp):
+			if _page > 0:
+				_page -= 1
+				selected_index = _page * _per_page()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_compute_layout()
+				queue_redraw()
+			accept_event()
+			return
+		if _next_rect.has_area() and _next_rect.has_point(mp):
+			if _page + 1 < _total_pages:
+				_page += 1
+				selected_index = _page * _per_page()
+				ValleyPocketUiTheme.play_sfx("tab", self)
+				_compute_layout()
+				queue_redraw()
+			accept_event()
+			return
+		for ci in range(_cubby_rects.size()):
+			var cr := _cubby_rects[ci]["rect"] as Rect2
+			if cr.has_point(mp):
+				var idx := int(_cubby_rects[ci]["idx"])
+				if idx == selected_index and mb.double_click:
+					_trigger_buy_selected()
+				else:
+					selected_index = idx
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					_compute_layout()
+					queue_redraw()
+				accept_event()
+				return
+		if _cta_rect.has_point(mp):
+			_trigger_buy_selected()
+			accept_event()
+			return
+		accept_event()
+
+
+func _draw() -> void:
+	if not is_open:
+		return
+	_compute_layout()
+	var f := M.get_body_font()
+	if f == null:
+		return
+
+	# Optional Compact Floating 3-View Fitting Strip for Wearable Cabinets (docked right above tray!)
+	if _fitting_rect.has_area():
+		M.draw_chassis(self, _fitting_rect, false, M.COL_PANEL)
+		var flcd := Rect2(_fitting_rect.position.x + 6.0, _fitting_rect.position.y + 6.0, _fitting_rect.size.x - 12.0, _fitting_rect.size.y - 12.0)
+		M.draw_lcd_screen(self, flcd, false, true)
+		var sel_v: Array = _selected_entry().get("views", []) as Array
+		var col_w := floorf((flcd.size.x - 4.0) / 3.0)
+		for i in range(mini(3, sel_v.size())):
+			var cx := flcd.position.x + 2.0 + float(i) * col_w
+			if i > 0:
+				M.draw_hairline(self, cx, flcd.position.y + 4.0, flcd.size.y - 8.0, true, M.COL_RULE)
+			var tex := sel_v[i] as Texture2D
+			if tex != null:
+				var dims := tex.get_size()
+				draw_texture_rect(tex, Rect2(Vector2(roundf(cx + (col_w - dims.x) * 0.5), roundf(flcd.position.y + 2.0)), dims), false)
+			if i < POSE_TAGS.size():
+				M.draw_text(self, f, Vector2(cx, flcd.end.y - 3.0), POSE_TAGS[i], HORIZONTAL_ALIGNMENT_CENTER, col_w, 12, M.COL_SCREEN_DIM)
+
+	# Main Lightweight Single-Row Shelf Hardware Chassis
+	M.draw_chassis(self, _panel_rect, true, M.COL_PANEL)
+	var px := _panel_rect.position.x
+	var py := _panel_rect.position.y
+	var pad := 10.0
+
+	# Header: Cabinet Icon + Title + Wallet Pill + Mini Pager + Close
+	var hdr_ic := "shirt" if department in ["clothes", "accessories"] else "shop"
+	var ic_t := M.get_duotone_icon(hdr_ic, 12, false)
+	var tx := px + pad
+	if ic_t != null:
+		draw_texture(ic_t, Vector2(tx, py + 13.0))
+		tx += 16.0
+	var w_txt := "余 %s G" % IsleWalletScript.format_number(wallet_total)
+	var w_pill_w := clampf(M.measure_text_px(w_txt, 12) + 42.0, 86.0, 152.0)
+	var right_lim := _prev_rect.position.x - 6.0 if _prev_rect.has_area() else _close_rect.position.x - 8.0
+	var w_pill_r := Rect2(right_lim - w_pill_w, py + 9.0, w_pill_w, 20.0)
+	var title_max := maxf(36.0, w_pill_r.position.x - tx - 6.0)
+	M.draw_text(self, f, Vector2(tx, M.text_baseline_y(py + 8.0, 22.0, 12)), M.fit_text_px(title, title_max, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_INK_DEEP)
+	M.draw_badge_pill(self, w_pill_r, "coin", w_txt, Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+
+	if _total_pages > 1:
+		M.draw_icon_keycap(self, _prev_rect, "chevron_left", "", "normal" if _page > 0 else "locked", _kstate.is_pressed("prev"), _kstate.is_hovered("prev"))
+		var mid_r := Rect2(_prev_rect.end.x + 3.0, py + 9.0, _next_rect.position.x - _prev_rect.end.x - 6.0, 20.0)
+		M.draw_lcd_screen(self, mid_r, false, false)
+		M.draw_text(self, f, Vector2(mid_r.position.x, M.text_baseline_y(mid_r.position.y, mid_r.size.y, 12)), "%d/%d" % [_page + 1, _total_pages], HORIZONTAL_ALIGNMENT_CENTER, mid_r.size.x, 12, M.COL_SCREEN_INK)
+		M.draw_icon_keycap(self, _next_rect, "chevron_right", "", "normal" if _page + 1 < _total_pages else "locked", _kstate.is_pressed("next"), _kstate.is_hovered("next"))
+	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
+
+	# Single-Row Recessed Shelf LCD
+	M.draw_lcd_screen(self, _shelf_rect, false, true)
+	for ci in range(_cubby_rects.size()):
+		var cd := _cubby_rects[ci]
+		var r := cd["rect"] as Rect2
+		var idx := int(cd["idx"])
+		var en := cd["entry"] as Dictionary
+		var iid := String(en.get("id", ""))
+		var sold := bool(en.get("sold", false))
+		var is_sel := (idx == selected_index)
+		var ck := "cubby_%d" % ci
+		var tone := "locked" if sold else ("mint" if is_sel else "normal")
+		var cf := M.draw_keycap(self, r, tone, _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+		if is_sel:
+			M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
+
+		# Thumbnail / Wearable Preview (strict integer scaling, strictly above name & price strip!)
+		var thumb_h := maxf(32.0, cf.size.y - 34.0)
+		var thumb_r := Rect2(cf.position.x + 2.0, cf.position.y + 1.0, cf.size.x - 4.0, thumb_h)
+		var prev_tex: Texture2D = en.get("preview", null) as Texture2D
+		if prev_tex != null:
+			var pv_sz := prev_tex.get_size()
+			var dst_y := roundf(thumb_r.position.y + maxf(0.0, (thumb_r.size.y - pv_sz.y) * 0.5))
+			var dst_r := Rect2(roundf(thumb_r.position.x + (thumb_r.size.x - pv_sz.x) * 0.5), dst_y, pv_sz.x, pv_sz.y)
+			draw_texture_rect(prev_tex, dst_r, false, Color(0.75, 0.72, 0.68, 0.55) if sold else Color.WHITE)
+		else:
+			var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
+			if th != null:
+				M.draw_pixel_thumb(self, th, thumb_r, Color(0.75, 0.72, 0.68, 0.55) if sold else Color.WHITE)
+
+		# Corner "新到" dot if new today & unsold
+		if not sold and String(en.get("badge", "")) == "新到":
+			M._draw_round_box(self, Rect2(cf.position.x + 2.0, cf.position.y + 2.0, 14.0, 12.0), M.COL_HOT, M.COL_HOT_SIDE, 1, 3)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.position.y + 12.0), "新", HORIZONTAL_ALIGNMENT_CENTER, 14.0, 12, Color("#FFFDF5"))
+
+		var nm := db.get_item_name(iid) if db != null else iid
+		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 19.0), M.fit_text_px(nm, cf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_SCREEN_DIM if sold else (M.COL_ON_INK if is_sel else M.COL_INK_DEEP))
+
+		# High-Contrast Mini Price Strip right inside each cubby
+		var p_box := Rect2(cf.position.x + 3.0, cf.end.y - 16.0, cf.size.x - 6.0, 14.0)
+		if sold:
+			M._draw_round_box(self, p_box, Color("#D6CFC0"), M.COL_RULE, 1, 3)
+			M.draw_text(self, f, Vector2(p_box.position.x, M.text_baseline_y(p_box.position.y, p_box.size.y, 12)), "已售", HORIZONTAL_ALIGNMENT_CENTER, p_box.size.x, 12, M.COL_SCREEN_DIM)
+		else:
+			var pr_v := int(en.get("price", 0))
+			var aff := wallet_total >= pr_v
+			M.draw_price_tag(self, p_box, "%sG" % IsleWalletScript.format_number(pr_v), aff, true, false)
+
+	# Bottom Footer: Selected Item Name + High-Contrast Dark Price Readout + Coral Buy Keycap
+	var sel := _selected_entry()
+	if not sel.is_empty():
+		var s_id := String(sel.get("id", ""))
+		var s_name := db.get_item_name(s_id) if db != null else s_id
+		var s_price := int(sel.get("price", 0))
+		var s_sold := bool(sel.get("sold", false))
+		var s_aff := wallet_total >= s_price
+		var can_buy := (not s_sold) and s_aff
+
+		var foot_y := _cta_rect.position.y
+		var foot_h := _cta_rect.size.y
+		var price_s := "%s G" % IsleWalletScript.format_number(s_price)
+		var price_w := clampf(M.measure_text_px(price_s, 12) + 34.0, 76.0, 124.0)
+		var price_r := Rect2(_cta_rect.position.x - price_w - 8.0, foot_y + 3.0, price_w, foot_h - 6.0)
+		M.draw_price_tag(self, price_r, price_s, s_aff and not s_sold, true, true)
+
+		var nm_w := maxf(36.0, price_r.position.x - (px + pad) - 8.0)
+		var sub_tag := "已售罄" if s_sold else ("余额不足" if not s_aff else "")
+		var full_lbl := ("%s · %s" % [s_name, sub_tag]) if not sub_tag.is_empty() else s_name
+		M.draw_text(self, f, Vector2(px + pad, M.text_baseline_y(foot_y, foot_h, 12)), M.fit_text_px(full_lbl, nm_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1.0, 12, M.COL_DANGER if not sub_tag.is_empty() else M.COL_INK_DEEP)
+
+		var cta_lbl := "已售罄" if s_sold else ("余额不足" if not s_aff else "买下")
+		M.draw_icon_keycap(self, _cta_rect, "bag" if can_buy else "", cta_lbl, "coral" if can_buy else "locked", can_buy and _kstate.is_pressed("cta"), can_buy and _kstate.is_hovered("cta"))

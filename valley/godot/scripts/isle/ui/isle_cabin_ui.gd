@@ -5,6 +5,42 @@ const Layout = preload("res://scripts/isle/world/isle_room_layout.gd")
 const Wallet = preload("res://scripts/isle/player/isle_wallet.gd")
 const Shop = preload("res://scripts/isle/facilities/isle_shop.gd")
 
+static var _try_on_cache: Dictionary = {} # "sig|id|pose" -> ImageTexture
+static var _maker_instance: Variant = null
+
+
+static func _get_maker() -> Variant:
+	if _maker_instance == null:
+		_maker_instance = Closet.Maker.new()
+	return _maker_instance
+
+
+static func _recipe_sig(k: Node) -> String:
+	var base: Dictionary = k._get_player_base_recipe()
+	var parts: PackedStringArray = [
+		str(base.get("skin", 0)),
+		str(base.get("hair", 0)),
+		str(base.get("hair_color", 0)),
+		str(base.get("eyes", 0)),
+		str(k.closet.equipped),
+		str(k.closet.equipped_variant),
+		str(k.closet.worn_design),
+	]
+	return "|".join(parts)
+
+
+static func _cached_try_on_tex(k: Node, id: String, pose: int) -> ImageTexture:
+	var key := "%s|%s|%d" % [_recipe_sig(k), id, pose]
+	if _try_on_cache.has(key):
+		return _try_on_cache[key] as ImageTexture
+	if _try_on_cache.size() >= 120:
+		_try_on_cache.clear()
+	var look := _try_on(k, id)
+	var maker: Variant = _get_maker()
+	var tex := ImageTexture.create_from_image(maker.render(look, pose))
+	_try_on_cache[key] = tex
+	return tex
+
 
 static func open(k: Node) -> void:
 	if k.interior_stage.is_active or k.mystery_tour.is_active:
@@ -20,7 +56,7 @@ static func enter(k: Node) -> void:
 	if not k.villagers.manager_only or k.mystery_tour.is_active or k.interior_stage.is_active:
 		return
 	k._manage_cabin()
-	k.ui_root.close_all_modals()
+	k.ui_root.close_all_modals(true)
 	k._deactivate_terraforming_helmet()
 	if k.interior_stage.enter(Cabin.SITE).ok:
 		k._play_world_foley("door_step")
@@ -35,7 +71,7 @@ static func actions(room: String, item: Dictionary, name: String, stand: Vector3
 		return [
 			{"kind": "cabin_sell", "label": "出售物品", "icon": "coin", "stand_pos": stand, "face_pos": face},
 			{"kind": "cabin_catalog", "label": "订购目录", "icon": "package", "stand_pos": stand, "face_pos": face},
-			{"kind": "cabin_ledger", "label": "进货簿", "icon": "shop", "stand_pos": stand, "face_pos": face},
+			{"kind": "cabin_ledger", "label": "进货簿", "icon": "book", "stand_pos": stand, "face_pos": face},
 			{"kind": "manager_services", "label": "办事", "icon": "terminal", "stand_pos": stand, "face_pos": face},
 		]
 	if item.has("department"):
@@ -58,7 +94,7 @@ static func _try_on(k: Node, id: String) -> Dictionary:
 
 
 static func _quote(k: Node, act: Dictionary) -> Dictionary:
-	var price: int = k.db.get_item(act.id).buy_price
+	var price: int = int(k.db.get_item(act.id).get("buy_price", 0))
 	var left: int = k.wallet.pocket_bells + k.wallet.abd_bells - price
 	var status := ""
 	if k.villagers.cabin.stock.get(act.id) != act.uid:
@@ -77,11 +113,9 @@ static func ticket(k: Node, act: Dictionary) -> Dictionary:
 	if k.villagers.cabin.last_shown.get(act.id) == k.clock.high_water_day_key:
 		data.name = "新到 · " + data.name
 	if not Closet.slot_for_garment(act.id).is_empty():
-		var look := _try_on(k, act.id)
-		var maker := Closet.Maker.new()
 		data.views = []
 		for pose in [0, 2, 3]:
-			data.views.append(ImageTexture.create_from_image(maker.render(look, pose)))
+			data.views.append(_cached_try_on_tex(k, act.id, pose))
 	else:
 		var fp := Layout.get_item_footprint(act.id, k.db)
 		data.footprint = fp
@@ -89,41 +123,131 @@ static func ticket(k: Node, act: Dictionary) -> Dictionary:
 	return data
 
 
-static func open_cabinet(k: Node, department: String) -> void:
-	if not k.interior_stage.is_active or k.interior_stage.site_id != Cabin.SITE or not Cabin.CABINETS.has(department):
-		return
+static func _cabinet_entries(k: Node, department: String) -> Array[Dictionary]:
 	var stock: Dictionary = k.villagers.cabin.stock
 	var entries: Array[Dictionary] = []
 	var wearable := department in ["clothes", "accessories"]
 	for id in k.villagers.cabin.rooms[department]:
-		entries.append({"kind": "cabinet", "idx": -1, "id": id, "uid": stock.get(id, ""),
-			"price": k.db.get_item(id).buy_price, "sold": not stock.has(id),
-			"badge": "新到" if k.villagers.cabin.last_shown.get(id) == k.clock.high_water_day_key else ""})
+		var entry := {
+			"kind": "cabinet",
+			"idx": -1,
+			"id": id,
+			"uid": stock.get(id, ""),
+			"price": int(k.db.get_item(id).get("buy_price", 0)),
+			"sold": not stock.has(id),
+			"badge": "新到" if k.villagers.cabin.last_shown.get(id) == k.clock.high_water_day_key else "",
+		}
 		if wearable:
-			var look := _try_on(k, id)
-			entries.back().preview = ImageTexture.create_from_image(Closet.Maker.new().render(look, 0))
-	k.ui_root.open_shop("buy", false, k.onboarding.native_fruit, {
-		"title": Cabin.CABINETS[department], "entries": entries,
-	})
+			entry["preview"] = _cached_try_on_tex(k, id, 0)
+			entry["views"] = [
+				entry["preview"],
+				_cached_try_on_tex(k, id, 2),
+				_cached_try_on_tex(k, id, 3),
+			]
+		entries.append(entry)
+	return entries
 
 
-static func _ledger(cabin: Cabin) -> Dictionary:
-	var entries: Array[Dictionary] = []
+static func _project_cabinet_anchor_ui(k: Node, department: String) -> Vector2:
+	var ui_sz: Vector2 = k.ui_root.ui_viewport_size if k.ui_root != null else Vector2(660.0, 414.0)
+	var fallback := Vector2(ui_sz.x * 0.5, ui_sz.y * 0.52)
+	if k.interior_stage == null or not k.interior_stage.has_method("get_room_items"):
+		return fallback
+	var game_c: Node = k.get("game") as Node
+	if game_c == null:
+		return fallback
+	var cam: Camera3D = game_c.get("pixel_cam") as Camera3D
+	if cam == null:
+		return fallback
+	for item_v in k.interior_stage.get_room_items():
+		if item_v is Dictionary and String((item_v as Dictionary).get("department", "")) == department:
+			var wp: Vector3 = (item_v as Dictionary).get("world_pos", Vector3.ZERO) as Vector3
+			var vp_pt := cam.unproject_position(wp + Vector3(0.0, 0.8, 0.0))
+			if game_c.has_method("sub_vp_to_screen"):
+				var scr_pt := game_c.call("sub_vp_to_screen", vp_pt) as Vector2
+				if k.ui_root != null and k.ui_root.has_method("screen_to_ui"):
+					return k.ui_root.call("screen_to_ui", scr_pt) as Vector2
+			return fallback
+	return fallback
+
+
+static func open_cabinet(k: Node, department: String) -> void:
+	if not k.interior_stage.is_active or k.interior_stage.site_id != Cabin.SITE or not Cabin.CABINETS.has(department):
+		return
+	var entries := _cabinet_entries(k, department)
+	var anchor_ui := _project_cabinet_anchor_ui(k, department)
+	var wallet_total: int = k.wallet.pocket_bells + k.wallet.abd_bells
+	k.ui_root.open_cabin_shelf_tray(
+		Cabin.CABINETS[department],
+		department,
+		entries,
+		anchor_ui,
+		wallet_total,
+		func(entry: Dictionary) -> void:
+			if not bool(entry.get("sold", false)):
+				trade(k, entry)
+	)
+
+
+static func _counter_data(k: Node) -> Dictionary:
+	var cabin: Cabin = k.villagers.cabin
+	var sell_list: Array[Dictionary] = []
+	for slot in k.pockets.capacity:
+		var item: Dictionary = k.pockets.get_slot(slot)
+		var price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
+		if price > 0 and String(item.get("id", "")) != "camp_tent_kit":
+			sell_list.append({"slot": slot, "item": item.duplicate(true), "id": item.id, "price": price})
+	var cat_list: Array[Dictionary] = []
+	for id in cabin.known:
+		var buy_p := int(k.db.get_item(id).get("buy_price", 0))
+		if buy_p <= 0:
+			continue
+		cat_list.append({
+			"id": id,
+			"uid": cabin.catalog_uid(id),
+			"catalog": true,
+			"price": buy_p,
+		})
+	var led_list: Array[Dictionary] = []
 	var units := cabin.warehouse.values()
 	for id in cabin.supply:
 		var stored := units.count(id)
 		var incoming := int(cabin.quantities.get(id, 0))
 		if stored + incoming > 0:
-			entries.append({"kind": "cabinet", "idx": -1, "id": id, "price": 0,
-				"stored": stored, "incoming": incoming})
-	return {"ledger": true, "title": "进货簿", "entries": entries,
-		"summary": "在库 %d / %d" % [units.size(), Cabin.STORAGE_CAPACITY],
-		"ship": "明早到货 %d 件 · 余 %d 船位" % [cabin.incoming_units(), cabin.boat_free()]}
+			led_list.append({
+				"kind": "cabinet",
+				"idx": -1,
+				"id": id,
+				"price": 0,
+				"stored": stored,
+				"incoming": incoming,
+			})
+	return {
+		"wallet_total": k.wallet.pocket_bells + k.wallet.abd_bells,
+		"sell_entries": sell_list,
+		"catalog_entries": cat_list,
+		"ledger_entries": led_list,
+		"stored_count": units.size(),
+		"storage_capacity": Cabin.STORAGE_CAPACITY,
+		"incoming_count": cabin.incoming_units(),
+		"free_slots": cabin.boat_free(),
+	}
+
+
+static func _counter_callbacks(k: Node) -> Dictionary:
+	return {
+		"on_sell": func(entries_arr: Array) -> void:
+			for ev in entries_arr:
+				if ev is Dictionary:
+					trade(k, ev as Dictionary),
+		"on_catalog_buy": func(entry: Dictionary) -> void:
+			trade(k, entry),
+	}
 
 
 static func open_ledger(k: Node) -> void:
 	if k.interior_stage.is_active and k.interior_stage.site_id == Cabin.SITE:
-		k.ui_root.open_shop("buy", false, k.onboarding.native_fruit, _ledger(k.villagers.cabin))
+		k.ui_root.open_cabin_ledger("ledger", _counter_data(k), _counter_callbacks(k))
 
 
 static func refresh(k: Node) -> void:
@@ -135,46 +259,19 @@ static func refresh(k: Node) -> void:
 			var act: Dictionary = menu.ticket_action()
 			if not act.is_empty():
 				menu.update_quote(_quote(k, act))
-		var modal: Variant = k.ui_root.shop_modal
-		if modal.is_open and not modal.cabinet.is_empty():
-			if modal.cabinet.get("ledger", false):
-				modal.cabinet = _ledger(k.villagers.cabin)
-				modal.queue_redraw()
-				return
-			var stock: Dictionary = k.villagers.cabin.stock
-			for item in modal.cabinet.entries:
-				item.uid = stock.get(item.id, "")
-				item.sold = item.uid.is_empty()
-			modal.queue_redraw()
+		var tray: Variant = k.ui_root.cabin_shelf_tray
+		if tray != null and tray.is_open and Cabin.CABINETS.has(String(tray.department)):
+			tray.refresh_entries(_cabinet_entries(k, String(tray.department)), k.wallet.pocket_bells + k.wallet.abd_bells)
+		var ledger_m: Variant = k.ui_root.cabin_ledger_modal
+		if ledger_m != null and ledger_m.is_open:
+			ledger_m.refresh_data(_counter_data(k))
 
 
-static func list_items(k: Node, selling: bool, offset := 0) -> void:
-	var entries := []
-	var cabin: Cabin = k.villagers.cabin
-	if selling:
-		for slot in k.pockets.capacity:
-			var item: Dictionary = k.pockets.get_slot(slot)
-			var price := Shop.quote_single_unit_sell(item, k.db, k.onboarding.native_fruit)
-			if price > 0 and item.id != "camp_tent_kit":
-				entries.append({"slot": slot, "item": item.duplicate(true), "id": item.id, "price": price})
-	else:
-		for id in cabin.known:
-			entries.append({"id": id, "uid": cabin.catalog_uid(id), "catalog": true, "price": k.db.get_item(id).buy_price})
-	if entries.is_empty():
-		k.ui_root.show_toast("没有可出售的物品" if selling else "还没有买过商品")
+static func list_items(k: Node, selling: bool, _offset := 0) -> void:
+	if k.ui_root == null:
 		return
-	var choices := []
-	for i in range(offset, mini(entries.size(), offset + 4)):
-		var entry: Dictionary = entries[i]
-		choices.append({"id": str(i), "label": "%s  %d G" % [k.db.get_item_name(entry.id), entry.price]})
-	if entries.size() > 4:
-		choices.append({"id": "next", "label": "下一页" if entries.size() > offset + 4 else "回到首页"})
-	k.ui_root.open_dialogue([{"speaker_id": "", "speaker_name": "管理小屋", "text": "出售一件" if selling else "订购目录", "choices": choices}], func(cid: String) -> void:
-		if cid == "next":
-			list_items(k, selling, offset + 4 if entries.size() > offset + 4 else 0)
-		elif cid.is_valid_int():
-			confirm(k, entries[int(cid)])
-	)
+	var data := _counter_data(k)
+	k.ui_root.open_cabin_ledger("sell" if selling else "catalog", data, _counter_callbacks(k))
 
 
 static func confirm(k: Node, entry: Dictionary) -> void:
@@ -209,5 +306,5 @@ static func trade(k: Node, entry: Dictionary) -> void:
 		var sign_text := "+" if selling else "−"
 		k.ui_root.show_toast("%s%s  %s%s G" % [verb, k.db.get_item_name(entry.id), sign_text, Wallet.format_number(result.price)])
 	else:
-		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋满了", "sold": "这件已售出", "boat_full": "明早的船已满", "item_changed": "物品已变动"}
+		var messages := {"insufficient_funds": "余额不足", "pocket_full": "口袋满了", "sold": "这件已售出", "boat_full": "明早补给位已满", "item_changed": "物品已变动"}
 		k.ui_root.show_toast(messages.get(result.get("reason", ""), "交易未完成"))

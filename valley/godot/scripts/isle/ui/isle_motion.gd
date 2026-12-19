@@ -17,6 +17,8 @@ const TERRAFORM_BAR_OUT_DUR_S: float = 0.130
 const SWATCH_POPOVER_DUR_S: float = 0.145
 const CAFE_STAMP_POP_DUR_S: float = 0.210
 
+static var force_immediate_close: bool = false
+
 
 static func ease_out_ui(t: float) -> float:
 	## Strong custom ease-out matching cubic-bezier(0.23, 1, 0.32, 1)
@@ -115,7 +117,7 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 		ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
 		ctrl.remove_meta("_isle_motion_prev_mf")
 	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if ctrl.has_meta("_isle_motion_base_y") else ctrl.position.y
-	if DisplayServer.get_name() == "headless" or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
+	if force_immediate_close or DisplayServer.get_name() == "headless" or not ctrl.is_inside_tree() or ctrl.size.x < 16.0:
 		if ctrl.has_meta("_isle_motion_prev_mf"):
 			ctrl.mouse_filter = int(ctrl.get_meta("_isle_motion_prev_mf")) as Control.MouseFilter
 			ctrl.remove_meta("_isle_motion_prev_mf")

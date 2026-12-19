@@ -37,12 +37,11 @@ const APPS := [
 	{"id": "diy", "short": "配方", "title": "手作配方", "desc": "浏览已学会的家具与料理配方", "icon": "diy_card", "bg": "#F8E5D4"},
 	{"id": "map", "short": "地图", "title": "家园地图", "desc": "随时查看全区地形与当前位置", "icon": "map", "bg": "#E6F3D8"},
 	{"id": "passport", "short": "护照", "title": "住民护照", "desc": "查看住民称号、特产与档案", "icon": "passport", "bg": "#E8EED8"},
-	{"id": "neighbors", "short": "伙伴", "title": "家园伙伴", "desc": "查看伙伴的状态与好感度", "icon": "users", "bg": "#EFE8F6"},
-	{"id": "journal", "short": "晨报", "title": "每日晨报", "desc": "查看今日天气、访客与小铺速递", "icon": "newspaper", "bg": "#E6F2E8"},
-	# Page 2: 6 creative & utility apps
+	{"id": "neighbors", "short": "伙伴", "title": "家园伙伴", "desc": "查看伙伴的状态与日常动态", "icon": "users", "bg": "#EFE8F6"},
+	{"id": "journal", "short": "晨报", "title": "每日晨报", "desc": "查看今日天气与山谷生活速递", "icon": "newspaper", "bg": "#E6F2E8"},
+	# Page 2: 5 creative & utility apps (pure-UI shopping removed; purchases happen physically in Management Cabin!)
 	{"id": "designs", "short": "设计", "title": "像素工坊", "desc": "绘制专属衣饰、地砖与旗帜", "icon": "shirt_pen", "bg": "#F9E2E8"},
 	{"id": "designer", "short": "施工", "title": "地形施工", "desc": "铺设小径、水岸与地形地貌", "icon": "hardhat", "bg": "#FCEAC0"},
-	{"id": "shopping", "short": "网购", "title": "日常直购", "desc": "选购每日商品，明早寄达信箱", "icon": "shop", "bg": "#FAE8D2"},
 	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "回味收藏在相册里的生活瞬间", "icon": "camera_album", "bg": "#F7EBD8"},
 	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调节音量、画质与伙伴接入", "icon": "gear", "bg": "#EAE6DE"},
 	{"id": "rescue", "short": "救援", "title": "紧急返家", "desc": "迷路时一键安全返回家门前", "icon": "lifebuoy", "bg": "#E2EFF8"},
@@ -193,7 +192,7 @@ func _is_app_unlocked(aid: String) -> bool:
 		return true
 	if not onboarding.phone_unlocked:
 		return false
-	if aid in ["journal", "shopping", "album", "settings"]:
+	if aid in ["journal", "album", "settings"]:
 		return true
 	return onboarding.is_app_unlocked(aid)
 

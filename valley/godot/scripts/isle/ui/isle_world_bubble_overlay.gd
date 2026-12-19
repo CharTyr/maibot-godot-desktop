@@ -106,14 +106,10 @@ func _emote_icon_and_color(emote_id: String) -> Array:
 func _resolve_icon_texture(icon_id: String, col: Color) -> Texture2D:
 	if icon_id.is_empty():
 		return null
-	if icon_id == "moon":
-		var dt := M.get_duotone_icon("moon", 12, false)
-		if dt != null:
-			return dt
-	var tex := UI.get_icon(icon_id, col, 12)
-	if tex != null:
-		return tex
-	return M.get_duotone_icon(icon_id, 12, false)
+	var dt := M.get_duotone_icon(icon_id, 12, false)
+	if dt != null:
+		return dt
+	return UI.get_icon(icon_id, col, 12)
 
 
 func _ui_scale_f() -> float:
@@ -231,8 +227,13 @@ func _collect_open_ui_obstacles(win_sz: Vector2) -> Array[Rect2]:
 	if odec != null and is_instance_valid(odec) and (odec.get("is_open") == true):
 		obstacles.append(Rect2(Vector2(0.0, win_sz.y - 118.0), Vector2(win_sz.x, 118.0)))
 	var tbar: Control = ui_root.get("terraforming_bar") as Control
-	if tbar != null and is_instance_valid(tbar) and (tbar.visible or tbar.get("is_open") == true):
+	if tbar != null and is_instance_valid(tbar) and (tbar.get("is_active") == true or tbar.visible):
 		obstacles.append(Rect2(Vector2(0.0, win_sz.y - 84.0), Vector2(win_sz.x, 84.0)))
+	var tray: Control = ui_root.get("cabin_shelf_tray") as Control
+	if tray != null and is_instance_valid(tray) and tray.get("is_open") == true:
+		var tray_r: Variant = tray.get("_panel_rect")
+		if tray_r is Rect2 and (tray_r as Rect2).has_area():
+			obstacles.append((tray_r as Rect2).grow(6.0))
 	return obstacles
 
 
@@ -315,8 +316,10 @@ func _draw() -> void:
 	var base_ortho: float = 17.375
 	if game_c.get("base_ortho_size") != null:
 		base_ortho = float(game_c.get("base_ortho_size"))
-	var ui_inv := 1.0 / _ui_scale_f()
-	var zoom_scale: float = clampf(base_ortho / maxf(0.1, cam.size), 0.5, 3.0) * ui_inv
+	# Compute guard scale directly in UI-pixel coordinates (win_sz.y) so 1080p (3x) and 1440p (4x)
+	# NEVER shrink face & umbrella guards by 1/ui_pixel_scale!
+	var cam_zoom: float = clampf(base_ortho / maxf(0.1, cam.size), 0.5, 3.0)
+	var zoom_scale: float = clampf((win_sz.y / 568.0) * cam_zoom, 0.58, 2.2)
 	var ui_obstacles: Array[Rect2] = _collect_open_ui_obstacles(win_sz)
 
 	var actors := _collect_live_actors()
@@ -369,11 +372,12 @@ func _draw() -> void:
 	)
 
 	var placed_bubbles: Array[Rect2] = []
-	var is_compact: bool = win_sz.x <= 760.0 or win_sz.y <= 480.0
+	var tier := M.ui_tier(win_sz)
+	var is_compact: bool = (tier != M.TIER_DESKTOP)
 	var is_cam_m: bool = (ui_root != null and ui_root.get("camera_mode") != null and (ui_root.get("camera_mode").get("is_open") == true))
-	var top_safe_y := 22.0 if is_cam_m else (40.0 if is_compact else 58.0)
-	var bot_safe_y := (win_sz.y - 42.0) if is_compact else (win_sz.y - 78.0)
-	var wrap_max_w := 124.0 if is_compact else 160.0
+	var top_safe_y := 22.0 if is_cam_m else (36.0 if is_compact else 46.0)
+	var bot_safe_y := (win_sz.y - 38.0) if is_compact else (win_sz.y - 54.0)
+	var wrap_max_w := 124.0 if tier == M.TIER_TINY else 148.0
 	var side_margin := 10.0 if is_compact else 14.0
 
 	for act in speakers:
@@ -574,15 +578,16 @@ func _draw() -> void:
 				draw_texture(w_ic_tex, Vector2(roundf(wrx + (wrw - 12.0) * 0.5), roundf(wry + (wrh - 12.0) * 0.5)))
 			continue
 
-		# 140ms ease-out-back pop-in (settles to exact integer 1.0x pixels!)
+		# 140ms pixel-locked vertical spring pop-in (strictly integer offset, ZERO fractional scale blur!)
 		var raw_t := clampf(float(st_d.get("pop", 1.0)), 0.0, 1.0)
-		var alpha := clampf(raw_t * 1.35, 0.0, 1.0)
-		var s_back := 1.0
+		var alpha := clampf(raw_t * 1.45, 0.0, 1.0)
+		var bounce_y := 0.0
 		if raw_t < 1.0:
-			var c1 := 1.55
+			var c1 := 1.45
 			var c3 := c1 + 1.0
 			var tm1 := raw_t - 1.0
-			s_back = clampf(1.0 + c3 * tm1 * tm1 * tm1 + c1 * tm1 * tm1, 0.72, 1.05)
+			var k_pop := clampf(1.0 + c3 * tm1 * tm1 * tm1 + c1 * tm1 * tm1, 0.0, 1.12)
+			bounce_y = roundf(6.0 * (1.0 - k_pop))
 
 		var tail_tip_x := clampf(roundf(anchor_sp.x), final_rect.position.x + 11.0, final_rect.end.x - 11.0)
 		var pivot := Vector2(tail_tip_x, final_rect.end.y + 6.0)
@@ -590,10 +595,7 @@ func _draw() -> void:
 			pivot = Vector2(final_rect.position.x - 5.0, clampf(roundf(anchor_sp.y), final_rect.position.y + 8.0, final_rect.end.y - 8.0))
 		elif side_tail_dir == 1:
 			pivot = Vector2(final_rect.end.x + 5.0, clampf(roundf(anchor_sp.y), final_rect.position.y + 8.0, final_rect.end.y - 8.0))
-		if raw_t < 1.0:
-			draw_set_transform(pivot, 0.0, Vector2(s_back, s_back))
-		else:
-			draw_set_transform(pivot, 0.0, Vector2.ONE)
+		draw_set_transform(pivot + Vector2(0.0, bounce_y), 0.0, Vector2.ONE)
 
 		var rx := roundf(final_rect.position.x - pivot.x)
 		var ry := roundf(final_rect.position.y - pivot.y)
@@ -640,24 +642,22 @@ func _draw() -> void:
 			draw_rect(Rect2(tx - 1, ty + 2, 2, 1), ink, true)
 
 		if is_bang_badge:
-			var bang_col := Color(Color("#C95B4B").r, Color("#C95B4B").g, Color("#C95B4B").b, alpha)
-			var bx0 := roundf(rx + rw * 0.5 - 2.0)
-			var by0 := roundf(ry + 5.0)
-			draw_rect(Rect2(bx0, by0, 4.0, 9.0), bang_col, true)
-			draw_rect(Rect2(bx0, by0 + 11.0, 4.0, 4.0), bang_col, true)
+			var bang_ic := _resolve_icon_texture("alert", Color("#C95B4B"))
+			if bang_ic != null:
+				draw_texture(bang_ic, Vector2(roundf(rx + (rw - 12.0) * 0.5), roundf(ry + (rh - 12.0) * 0.5)), Color(1.0, 1.0, 1.0, alpha))
 		else:
 			var content_x := rx + pad_x
 			if has_icon:
 				var ic_tex := _resolve_icon_texture(em_icon, Color(em_col.r, em_col.g, em_col.b, alpha))
 				if ic_tex != null:
 					var ic_x := roundf(rx + (rw - 12.0) * 0.5) if lines.is_empty() else roundf(content_x)
-					draw_texture(ic_tex, Vector2(ic_x, roundf(ry + (rh - 12.0) * 0.5)))
+					draw_texture(ic_tex, Vector2(ic_x, roundf(ry + (rh - 12.0) * 0.5)), Color(1.0, 1.0, 1.0, alpha))
 				content_x += icon_span
 
 			var text_col := Color(M.COL_INK_DEEP.r, M.COL_INK_DEEP.g, M.COL_INK_DEEP.b, alpha)
 			var asc := font.get_ascent(fsize)
 			for li in range(lines.size()):
 				var ly := roundf(ry + pad_y + float(li) * line_h + asc - 1.0)
-				draw_string(font, Vector2(roundf(content_x), ly), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1, fsize, text_col)
+				M.draw_text(self, font, Vector2(roundf(content_x), ly), lines[li], HORIZONTAL_ALIGNMENT_LEFT, -1.0, fsize, text_col)
 
 		draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)

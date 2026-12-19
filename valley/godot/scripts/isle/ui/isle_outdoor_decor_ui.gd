@@ -580,6 +580,8 @@ func _validate_cell(cell: Vector2i, rot_deg: int) -> Dictionary:
 			var tz := cell.y + dz
 			if not tile_map.in_bounds(tx, tz):
 				return {"ok": false, "reason": "out_of_bounds", "label": "超出岛屿范围"}
+			if tile_map.is_boundary_ridge(tx, tz) or tile_map.is_gatehouse_cell(tx, tz):
+				return {"ok": false, "reason": "boundary", "label": "此处不可摆放"}
 			var g := tile_map.get_ground(tx, tz)
 			if g == IsleTileMapScript.Ground.SEA or g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
 				return {"ok": false, "reason": "water", "label": "不能摆在水面"}

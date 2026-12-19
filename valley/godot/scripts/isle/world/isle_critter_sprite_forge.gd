@@ -708,21 +708,29 @@ static func build_world_billboard_node(
 	return root
 
 
-static func sync_billboard_to_camera(node: Node3D, pitch_deg: float, yaw_deg: float, extra_roll_deg: float = 0.0) -> void:
+static func sync_billboard_to_camera(node: Node3D, pitch_deg: float, yaw_deg: float, _extra_roll_deg: float = 0.0) -> void:
 	if node == null or not is_instance_valid(node):
 		return
 	if node.has_meta("sprite_mi"):
 		var mi := node.get_meta("sprite_mi") as MeshInstance3D
 		if mi != null and is_instance_valid(mi):
 			var orig_sc := mi.scale
+			# Always enforce 0° Z-roll so resident_sprite3d.gdshader's strict integer pixel snap never breaks!
+			var target_b := Basis.from_euler(Vector3(deg_to_rad(pitch_deg), deg_to_rad(yaw_deg), 0.0))
 			if mi.is_inside_tree():
-				mi.global_rotation_degrees = Vector3(pitch_deg, yaw_deg, extra_roll_deg)
+				mi.global_basis = target_b
 			else:
-				mi.rotation_degrees = Vector3(pitch_deg, yaw_deg, extra_roll_deg)
+				# Cancel any detached ancestor rotation (e.g. 45°/90° furniture parent before add_child!)
+				var anc_b := Basis.IDENTITY
+				var par := mi.get_parent()
+				while par is Node3D:
+					anc_b = (par as Node3D).basis.orthonormalized() * anc_b
+					par = par.get_parent()
+				mi.basis = anc_b.inverse() * target_b
 			mi.scale = orig_sc
 	for ch in node.get_children():
 		if ch is Node3D and (ch.has_meta("critter_2d_billboard") or ch.has_meta("prop_2d_billboard") or ch.has_meta("sprite_mi")):
-			sync_billboard_to_camera(ch as Node3D, pitch_deg, yaw_deg, extra_roll_deg)
+			sync_billboard_to_camera(ch as Node3D, pitch_deg, yaw_deg, 0.0)
 
 
 static func set_billboard_frame(node: Node3D, frame_idx: int, pitch_deg: float, yaw_deg: float, extra_roll_deg: float = 0.0) -> void:

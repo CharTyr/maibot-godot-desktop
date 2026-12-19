@@ -253,7 +253,8 @@ func end_mouse_peek(latch_shift: bool = false) -> void:
 	is_mouse_peeking = false
 	mouse_peek_button = 0
 	if latch_shift:
-		latched_yaw_offset_deg = clampf(latched_yaw_offset_deg + drag_yaw_offset_deg, -max_peek_limit_deg, max_peek_limit_deg)
+		var raw_latch := clampf(latched_yaw_offset_deg + drag_yaw_offset_deg, -max_peek_limit_deg, max_peek_limit_deg)
+		latched_yaw_offset_deg = 0.0 if absf(raw_latch) < 2.5 else clampf(snappedf(raw_latch, 5.0), -max_peek_limit_deg, max_peek_limit_deg)
 		drag_yaw_offset_deg = 0.0
 
 
@@ -361,6 +362,8 @@ func _process(delta: float) -> void:
 			drag_yaw_offset_deg = 0.0
 	var want_yaw_off := clampf(latched_yaw_offset_deg + drag_yaw_offset_deg, -max_peek_limit_deg, max_peek_limit_deg)
 	current_yaw_offset_deg = lerpf(current_yaw_offset_deg, want_yaw_off, 1.0 - exp(-12.0 * delta))
+	if absf(current_yaw_offset_deg - want_yaw_off) <= 0.04:
+		current_yaw_offset_deg = want_yaw_off
 	var cur_base_s := _get_base_scale()
 	var cur_win_w := int(roundf((game.call("_get_active_window_size") as Vector2).x)) if game.has_method("_get_active_window_size") else -1
 	if cur_base_s != _last_base_pixel_scale or (shop_framing and cur_win_w != _last_shop_win_w):
@@ -377,6 +380,8 @@ func _process(delta: float) -> void:
 	# Smooth continuous float so main_valley_v3._snap_camera_to_texel_grid() performs
 	# exact camera-space texel locking + 3x subpixel compensation with ZERO shimmer/blur!
 	locked_target_pos = locked_target_pos.lerp(desired_target_pos, k)
+	if locked_target_pos.distance_squared_to(desired_target_pos) <= 0.000016:
+		locked_target_pos = desired_target_pos
 	_push_to_game(false, delta)
 	_check_camera_acre_change()
 
@@ -415,7 +420,7 @@ func _push_to_game(_immediate: bool, _delta: float = 0.016) -> void:
 		if absf(pcam.size - eff_s) > 0.002:
 			pcam.size = eff_s
 
-	if absf(eff_yaw - _last_synced_yaw_deg) > 0.01 or _immediate:
+	if absf(eff_yaw - _last_synced_yaw_deg) > 0.001 or _immediate:
 		_last_synced_yaw_deg = eff_yaw
 		if target_actor != null and is_instance_valid(target_actor):
 			target_actor.sync_to_camera(eff_pitch, eff_yaw)

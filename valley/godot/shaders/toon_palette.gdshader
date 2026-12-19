@@ -273,6 +273,8 @@ void light() {
 		float clean_att = smoothstep(0.22, 0.84, clamp(ATTENUATION, 0.0, 1.0));
 		float lit_score = 0.0;
 
+		ivec3 w_cell = ivec3(floor(v_world_pos * 16.0 + 0.001));
+		ivec2 w_bayer = ivec2(w_cell.x ^ w_cell.z, w_cell.y ^ w_cell.z) & ivec2(1, 1);
 		if (indoor_gi_active) {
 			vec2 dl = evalIndoorFurnitureDaylight(v_world_pos);
 			float win_sun = dl.x * clean_att;
@@ -283,8 +285,7 @@ void light() {
 			float corner_z = smoothstep(indoor_room_extent.z * 0.52, indoor_room_extent.z * 0.98, -v_world_pos.z);
 			float room_vignette = clamp(ceil_prox * 0.52 + corner_x * corner_z * 0.48 + corner_x * 0.14, 0.0, 0.92);
 
-			ivec2 sp = ivec2(FRAGCOORD.xy) & ivec2(1, 1);
-			float bayer_gi = bayer2x2_norm(sp) * 0.028;
+			float bayer_gi = bayer2x2_norm(w_bayer) * 0.026;
 
 			float base_unshadowed = 0.77 + sky_gi * 0.08 - room_vignette * 0.14 + bayer_gi;
 			float shadow_f = mix(0.46 - room_vignette * 0.06, base_unshadowed, clean_att);
@@ -294,7 +295,8 @@ void light() {
 		} else {
 			float shadow_f = mix(shadow_floor, 1.0, clean_att);
 			float crown_bias = wind_sway ? (smoothstep(1.8, 5.0, v_local_y) * 0.045) : 0.0;
-			lit_score = ndl * shadow_f + crown_bias - time_of_day_shade_bias * 0.21;
+			float bayer_toon = bayer2x2_norm(w_bayer) * 0.022;
+			lit_score = ndl * shadow_f + crown_bias + bayer_toon - time_of_day_shade_bias * 0.21;
 		}
 
 		int step_idx = 2;

@@ -298,8 +298,8 @@ static func _try_build_curated_catalog_upgrade(
 	if item_id == "furn_fishing_rod_stand" and catalog.has_block("prop_fishing_rod"):
 		# Timber standing rod rack + two real prop_fishing_rod .glbs & wicker fish creel!
 		_add_m7_petal_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.76, 0.10, 0.36), Color("#8B5E3C"))
-		_add_m7_petal_box(root, Vector3(-0.32, 0.44, -0.10), Vector3(0.08, 0.78, 0.08), Color("#6E462B"))
-		_add_m7_petal_box(root, Vector3(0.32, 0.44, -0.10), Vector3(0.08, 0.78, 0.08), Color("#6E462B"))
+		_add_m7_petal_box(root, Vector3(-0.32, 0.44, -0.10), Vector3(0.11, 0.78, 0.11), Color("#6E462B"))
+		_add_m7_petal_box(root, Vector3(0.32, 0.44, -0.10), Vector3(0.11, 0.78, 0.11), Color("#6E462B"))
 		_add_m7_petal_box(root, Vector3(0.0, 0.76, -0.10), Vector3(0.72, 0.09, 0.12), Color("#A6754B"))
 		for rx in [-0.16, 0.16]:
 			var rod := instantiate_catalog_block(catalog, "prop_fishing_rod", variant_override)
@@ -318,9 +318,9 @@ static func _try_build_curated_catalog_upgrade(
 	if item_id == "furn_fish_drying_rack" and catalog.has_block("fish_silverline_pike"):
 		# Coastal driftwood drying frame with two real sculpted fish .glbs hanging from cross-cord!
 		for sx in [-0.48, 0.48]:
-			_add_m7_cyl(root, Vector3(sx, 0.56, 0.0), 0.045, 0.055, 1.12, Color("#967452"))
-			_add_m7_petal_box(root, Vector3(sx, 0.04, 0.0), Vector3(0.14, 0.07, 0.44), Color("#7D5D40"))
-		_add_m7_cyl(root, Vector3(0.0, 1.04, 0.0), 0.032, 0.032, 1.08, Color("#B48D64"), Vector3(0.0, 0.0, 90.0))
+			_add_m7_cyl(root, Vector3(sx, 0.56, 0.0), 0.062, 0.068, 1.12, Color("#967452"))
+			_add_m7_petal_box(root, Vector3(sx, 0.04, 0.0), Vector3(0.14, 0.08, 0.44), Color("#7D5D40"))
+		_add_m7_cyl(root, Vector3(0.0, 1.04, 0.0), 0.055, 0.055, 1.08, Color("#B48D64"), Vector3(0.0, 0.0, 90.0))
 		var hang_ids: Array[String] = ["fish_silverline_pike", "fish_sunny_crucian", "fish_amber_koi"]
 		for hi in range(3):
 			var fb: String = hang_ids[hi]
@@ -791,7 +791,7 @@ static func _build_lake_furniture(root: Node3D, item_id: String, catalog: Valley
 			_add_box(root, Vector3(0.0, 0.05, 0.0), Vector3(0.40, 0.08, 0.40), Color("#7D5032"))
 			for lx in [-0.14, 0.14]:
 				for lz in [-0.14, 0.14]:
-					_add_box(root, Vector3(lx, 0.26, lz), Vector3(0.05, 0.36, 0.05), Color("#6C442B"))
+					_add_box(root, Vector3(lx, 0.26, lz), Vector3(0.095, 0.36, 0.095), Color("#6C442B"))
 			_add_box(root, Vector3(0.0, 0.26, 0.0), Vector3(0.22, 0.26, 0.22), Color("#FFE294"), Vector3.ZERO, true)
 			_add_box(root, Vector3(0.0, 0.48, 0.0), Vector3(0.46, 0.10, 0.46), Color("#8B5A3A"))
 			_add_box(root, Vector3(0.0, 0.57, 0.0), Vector3(0.24, 0.08, 0.24), Color("#6C442B"))
@@ -850,7 +850,7 @@ static func _build_camp_cot(root: Node3D) -> void:
 	_add_box(root, Vector3(0.0, 0.28, 0.0), Vector3(0.74, 0.12, 0.44), Color("#86AA78"))
 	_add_box(root, Vector3(-0.24, 0.36, 0.0), Vector3(0.20, 0.10, 0.34), Color("#F4ECE0"))
 	for sx in [-0.28, 0.28]:
-		_add_box(root, Vector3(sx, 0.14, 0.0), Vector3(0.08, 0.28, 0.40), Color("#7A6E62"))
+		_add_box(root, Vector3(sx, 0.14, 0.0), Vector3(0.11, 0.28, 0.40), Color("#7A6E62"))
 
 
 static func _build_camp_lantern(root: Node3D) -> void:
@@ -864,7 +864,7 @@ static func _build_camp_radio(root: Node3D) -> void:
 	_add_box(root, Vector3(0.0, 0.24, 0.0), Vector3(0.62, 0.40, 0.28), Color("#76B2AC"))
 	_add_box(root, Vector3(-0.14, 0.24, 0.15), Vector3(0.22, 0.24, 0.04), Color("#4A4640"))
 	_add_box(root, Vector3(0.16, 0.28, 0.15), Vector3(0.18, 0.12, 0.04), Color("#FAF4E6"))
-	_add_box(root, Vector3(0.20, 0.56, 0.0), Vector3(0.04, 0.36, 0.04), Color("#8C8880"), Vector3(0.0, 0.0, -0.25))
+	_add_box(root, Vector3(0.20, 0.56, 0.0), Vector3(0.075, 0.36, 0.075), Color("#8C8880"), Vector3(0.0, 0.0, -0.25))
 
 
 static func _build_tool(root: Node3D, item_id: String) -> void:
@@ -923,7 +923,7 @@ static func _build_chair(root: Node3D, col: Color) -> void:
 	_add_box(root, Vector3(0.0, 0.54, -0.18), Vector3(0.46, 0.46, 0.09), col)
 	for sx in [-0.17, 0.17]:
 		for sz in [-0.17, 0.17]:
-			_add_box(root, Vector3(sx, 0.14, sz), Vector3(0.08, 0.28, 0.08), col.darkened(0.14))
+			_add_box(root, Vector3(sx, 0.14, sz), Vector3(0.11, 0.28, 0.11), col.darkened(0.14))
 
 
 static func add_retail_plinth(node: Node3D, fp: Vector2i, row: int) -> void:

@@ -18,7 +18,7 @@ varying float v_upright_y;
 void vertex() {
 	vec3 quad_up_vs = (MODELVIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz;
 	vec3 quad_n_vs = (MODELVIEW_MATRIX * vec4(0.0, 0.0, 1.0, 0.0)).xyz;
-	if (quad_n_vs.z > 0.999 && abs(quad_up_vs.x) < 0.001 && PROJECTION_MATRIX[3][3] > 0.5) {
+	if (quad_n_vs.z > 0.992 && abs(quad_up_vs.x) < 0.012 && PROJECTION_MATRIX[3][3] > 0.5) {
 		ivec2 ts = textureSize(sprite_tex, 0);
 		vec2 tex_px = vec2(ts);
 		if (tex_px.x > 1.0 && tex_px.y > 1.0) {

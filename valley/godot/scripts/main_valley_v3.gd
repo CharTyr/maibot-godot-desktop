@@ -1554,15 +1554,23 @@ func apply_visual_render_hour(hour_val: float) -> Dictionary:
 	else:
 		var horizon_p: float = lerpf(-18.0, -15.0, day_u)
 		arc_pitch = lerpf(horizon_p, -56.0, arc_sin)
-	var sun_q: Quaternion = Quaternion.from_euler(Vector3(deg_to_rad(arc_pitch), deg_to_rad(arc_yaw), 0.0))
+	var sun_q: Quaternion = Quaternion.from_euler(Vector3(
+		deg_to_rad(snappedf(arc_pitch, 1.0) if pixelation_enabled else arc_pitch),
+		deg_to_rad(snappedf(arc_yaw, 1.0) if pixelation_enabled else arc_yaw),
+		0.0
+	))
 	var final_q: Quaternion = sun_q
 	if render_h < 4.8 or render_h > 20.3:
 		final_q = moon_q
 	elif render_h < 5.8:
 		var dawn_t: float = smoothstep(4.8, 5.8, render_h)
+		if pixelation_enabled:
+			dawn_t = snappedf(dawn_t, 0.05)
 		final_q = moon_q.slerp(sun_q, dawn_t)
 	elif render_h > 19.0:
 		var dusk_t: float = smoothstep(19.0, 20.3, render_h)
+		if pixelation_enabled:
+			dusk_t = snappedf(dusk_t, 0.05)
 		final_q = sun_q.slerp(moon_q, dusk_t)
 
 	var sun_basis: Basis = Basis(final_q)

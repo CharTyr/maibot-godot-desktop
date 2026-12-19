@@ -2288,10 +2288,15 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	elif _has_world_facing and _world_facing_xz.length_squared() > 0.0004:
 		yaw_rad = atan2(_world_facing_xz.x, _world_facing_xz.y)
 
-	var rel_yaw_deg := wrapf(rad_to_deg(yaw_rad) - cam_yaw_deg, -180.0, 180.0)
+	# Lock live world facing to crisp 8-direction headings (45 deg steps relative to camera) so front/side/back faces align 1:1 with the pixel grid!
+	var rel_yaw_raw := wrapf(rad_to_deg(yaw_rad) - cam_yaw_deg, -180.0, 180.0)
+	var rel_yaw_deg := wrapf(roundf(rel_yaw_raw / 45.0) * 45.0, -180.0, 180.0)
+	yaw_rad = deg_to_rad(cam_yaw_deg + rel_yaw_deg)
 	var profile_head_yaw := 0.0
-	if absf(rel_yaw_deg) > 74.0 and absf(rel_yaw_deg) < 108.0 and not _walk_facing_back:
+	if absf(rel_yaw_deg) > 78.0 and absf(rel_yaw_deg) < 102.0 and not _walk_facing_back:
 		profile_head_yaw = -signf(rel_yaw_deg) * 12.0
+
+	voxel_rig.set_pixel_perfect_mode(true, cam_pitch_deg)
 
 	var blink_now := _is_blinking_now()
 	if seated or napping_ground:

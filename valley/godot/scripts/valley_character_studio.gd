@@ -1090,16 +1090,18 @@ func _process(delta: float) -> void:
 func _update_camera() -> void:
 	if stage_ctrl == null or actor == null:
 		return
+	actor.set_pixel_perfect_mode(not stage_ctrl.detail, _pitch_deg)
 	var dh: float = float(actor.metrics.get("body_h", 8.0)) - 8.0
-	var center := Vector3(0.0, 1.55 + dh * 0.52 * Patch.UNIT_M, 0.0)
-	var dist := 3.66 + dh * 0.14
+	var ys: float = actor.scale.y
+	var center := Vector3(0.0, (1.42 + dh * 0.52 * Patch.UNIT_M) * ys, 0.0)
+	var dist := 3.45 + dh * 0.14
 	if _zoom and stage_ctrl.detail:
 		if _layer in ["face", "hair", "hat"] or (_layer == "skin" and _part == "头部"):
-			center.y = 1.74 + dh * Patch.UNIT_M
-			dist = 2.14
+			center.y = 1.54 + dh * Patch.UNIT_M
+			dist = 1.92
 		else:
-			center.y = (0.72 if _layer != "shoes" else 0.33) + dh * 0.35 * Patch.UNIT_M
-			dist = 1.88 + dh * 0.12
+			center.y = (0.64 if _layer != "shoes" else 0.30) + dh * 0.35 * Patch.UNIT_M
+			dist = 1.68 + dh * 0.12
 	stage_ctrl.frame(_pitch_deg, _zoom, center, dist)
 	if _btn_render != null:
 		_btn_render.text = "精细" if stage_ctrl.detail else "像素"

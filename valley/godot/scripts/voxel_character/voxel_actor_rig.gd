@@ -48,6 +48,8 @@ var _occlusion_enabled := false
 var _occlusion_floor_y := 0.0
 var _local_aabb_min := Vector3(-0.78, -0.22, -0.78)
 var _local_aabb_max := Vector3(0.78, 2.75, 0.78)
+var _pixel_perfect_enabled := true
+var _pixel_pitch_deg := -28.5
 var _night_ambient_floor := Color(0.95, 0.95, 0.98, 1.0)
 var _swim_waterline_uv := 1.0
 var _swim_waterline_world_y := -999.0
@@ -179,8 +181,8 @@ func refresh(key := "") -> void:
 		clothes[layer] = []
 		if layer == "hat":
 			var beret: bool = int(book.settings.get("hat", 0)) == 1
-			(joints["hat"] as Node3D).position = Vector3(0.35, 0.45, 0.0) * U if beret else Vector3.ZERO
-			(joints["hat"] as Node3D).rotation_degrees = Vector3(-5.0, 6.0, -9.0) if beret else Vector3.ZERO
+			(joints["hat"] as Node3D).position = Vector3(0.20, 0.10, 0.0) * U if beret else Vector3.ZERO
+			(joints["hat"] as Node3D).rotation_degrees = Vector3(0.0, 0.0, -5.0) if beret else Vector3.ZERO
 		for item: Array in Wardrobe.pieces(layer, int(book.settings.get(layer, 0)), metrics):
 			var m := Patch.new(layer)
 			m.box(Vector3.ZERO, item[2], String(item[1]))
@@ -295,6 +297,40 @@ func _apply_shader_uniforms_to_all() -> void:
 		m.set_shader_parameter("swim_waterline_uv", _swim_waterline_uv)
 		m.set_shader_parameter("swim_waterline_world_y", _swim_waterline_world_y)
 		m.set_shader_parameter("swim_submerge_mix", _swim_submerge_mix)
+		m.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
+	_sync_pixel_snap_origin()
+
+
+func set_pixel_perfect_mode(enabled: bool, cam_pitch_deg: float = -28.5) -> void:
+	var changed := (_pixel_perfect_enabled != enabled) or not is_equal_approx(_pixel_pitch_deg, cam_pitch_deg)
+	_pixel_perfect_enabled = enabled
+	_pixel_pitch_deg = cam_pitch_deg
+	if enabled:
+		# Compensate orthographic camera pitch foreshortening so vertical 16-texel faces render at exact 16.000 game px tall!
+		var y_comp := 1.0 / maxf(cos(deg_to_rad(absf(cam_pitch_deg))), 0.72)
+		scale = Vector3(1.0, y_comp, 1.0)
+	else:
+		scale = Vector3.ONE
+	if changed:
+		for m_v in [solid] + mats.values() + ([solid_occ] if solid_occ != null else []) + occ_mats.values():
+			var m := m_v as ShaderMaterial
+			if m != null:
+				m.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
+	_sync_pixel_snap_origin()
+
+
+func _sync_pixel_snap_origin() -> void:
+	var orig := global_position if is_inside_tree() else position
+	solid.set_shader_parameter("rig_world_origin", orig)
+	for k: String in mats:
+		(mats[k] as ShaderMaterial).set_shader_parameter("rig_world_origin", orig)
+	if solid_occ != null:
+		solid_occ.set_shader_parameter("rig_world_origin", orig)
+		solid_occ.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
+	for k: String in occ_mats:
+		var om := occ_mats[k] as ShaderMaterial
+		om.set_shader_parameter("rig_world_origin", orig)
+		om.set_shader_parameter("snap_to_pixel_grid", _pixel_perfect_enabled)
 
 
 func set_night_ambient_floor(tint: Color) -> void:
@@ -339,6 +375,7 @@ func set_occlusion_overlay(enabled: bool, actor_floor_y: float) -> void:
 			om.set_shader_parameter("actor_inv_xform", inv_proj)
 			om.set_shader_parameter("actor_aabb_min", _local_aabb_min)
 			om.set_shader_parameter("actor_aabb_max", _local_aabb_max)
+		_sync_pixel_snap_origin()
 	if state_changed:
 		_sync_surface_render_flags()
 
@@ -386,7 +423,7 @@ func get_head_top_m() -> float:
 			top_vox += 2.6
 		elif int(book.settings.get("locks", 0)) in [2, 6, 7]:
 			top_vox += 1.6
-	return top_vox * U
+	return top_vox * U * scale.y
 
 
 func get_hand_local_pos(side_sign: int) -> Vector3:
@@ -420,19 +457,22 @@ func hair_box(parent: Node3D, title: String, sz: Vector3, clip: Rect2i, pos: Vec
 
 func clover(parent: Node3D, part: String) -> void:
 	if part == "前发":
+		# Pixel-perfect 1:1 texel-aligned front bangs (3+3+4+3+3 = 16px, soft M-stepped fringe without tilt artifacts)
 		var cuts: Array[int] = [0, 3, 6, 10, 13, 16]
-		var bang_xs: Array[float] = [-2.9, -1.45, 0.0, 1.45, 2.9]
-		var bang_hs: Array[float] = [3.25, 2.85, 3.25, 2.80, 3.25]
+		var bang_ws: Array[float] = [1.5, 1.5, 2.0, 1.5, 1.5]
+		var bang_xs: Array[float] = [-3.25, -1.75, 0.0, 1.75, 3.25]
+		var bang_hs: Array[float] = [3.75, 3.25, 3.75, 3.25, 3.75]
 		for i: int in range(5):
-			hair_box(parent, "Bang_%d" % i, Vector3(1.52, bang_hs[i], 0.95), Rect2i(cuts[i], 0, cuts[i + 1] - cuts[i], 7), Vector3(bang_xs[i], 7.85 - bang_hs[i] * 0.5, 4.18), Vector3(-5.0, 0.0, (float(i) - 2.0) * -2.5))
+			hair_box(parent, "Bang_%d" % i, Vector3(bang_ws[i], bang_hs[i], 1.0), Rect2i(cuts[i], 0, cuts[i + 1] - cuts[i], 7), Vector3(bang_xs[i], 8.0 - bang_hs[i] * 0.5, 4.15), Vector3.ZERO)
 	elif part == "侧发":
+		# Fluffy bob side hair silhouette with stepped cheek-tuck volume (no flat rectangular wall)
 		for side_s: float in [-1.0, 1.0]:
 			var tag: String = "R" if side_s < 0.0 else "L"
-			hair_box(parent, "SideLock_%s" % tag, Vector3(1.35, 6.4, 2.45), Rect2i(26, 0, 4, 12), Vector3(side_s * 4.35, 3.6, 1.88), Vector3(4.0, 0.0, side_s * -7.0))
-			hair_box(parent, "CheekCurl_%s" % tag, Vector3(1.25, 2.4, 1.5), Rect2i(26, 12, 4, 4), Vector3(side_s * 4.15, 1.1, 2.8), Vector3(0.0, 0.0, side_s * 14.0))
+			hair_box(parent, "SideLock_%s" % tag, Vector3(1.5, 6.25, 2.5), Rect2i(26, 0, 4, 12), Vector3(side_s * 4.45, 3.75, 1.75), Vector3(0.0, 0.0, side_s * -6.0))
+			hair_box(parent, "CheekCurl_%s" % tag, Vector3(1.4, 2.5, 1.5), Rect2i(26, 12, 4, 4), Vector3(side_s * 4.25, 1.15, 2.75), Vector3(0.0, 0.0, side_s * 12.0))
 	elif part == "后发":
-		var back_h := 6.8
-		hair_box(parent, "BackHairMain", Vector3(8.5, back_h, 1.55), Rect2i(32, 0, 16, 16), Vector3(0.0, 8.1 - back_h * 0.5, -4.25), Vector3(6.0, 0.0, 0.0))
+		var back_h := 7.0
+		hair_box(parent, "BackHairMain", Vector3(8.8, back_h, 1.5), Rect2i(32, 0, 16, 16), Vector3(0.0, 8.0 - back_h * 0.5, -4.25), Vector3(4.0, 0.0, 0.0))
 
 
 func _lock(parent: Node3D, title: String, sz: Vector3, pos: Vector3, rot := Vector3.ZERO, track := "") -> void:
@@ -764,7 +804,7 @@ func pose(dt: float) -> void:
 	walk = move_toward(walk, float(mode == 1), rate)
 	seat = move_toward(seat, float(mode == 4), rate)
 	var s := sin(clock * 7.4) * walk
-	var bounce := absf(s) * 0.24
+	var bounce := floorf(absf(s) * 1.45) * 0.5 if _pixel_perfect_enabled else (absf(s) * 0.24)
 	root_pelvis.position.y = (bounce - seat * float(metrics["seat_drop"])) * U
 	for k in 2:
 		var target := float(mode == 3 or mode == (2 if k == 0 else 5))
@@ -781,9 +821,10 @@ func pose(dt: float) -> void:
 		lower.rotation_degrees = Vector3(0.0, 0.0, sign_x * f * (38.0 + sin(clock * 8.2) * 8.5))
 	var both := minf(lift[0], lift[1])
 	var one := lift[0] - lift[1]
-	head_pivot.rotation_degrees = Vector3(-3.0 * both, one * 3.0, -one * 3.5 + s * 1.6)
+	head_pivot.rotation_degrees = Vector3(-3.0 * both, one * 3.0, 0.0 if _pixel_perfect_enabled else (-one * 3.5 + s * 1.6))
 	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 0.0) * U
 	_apply_hair_avoidance(lift[0], lift[1])
+	_sync_pixel_snap_origin()
 
 
 func apply_game_pose(dt: float, p: Dictionary) -> void:
@@ -812,14 +853,17 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	_game_seat_blend = seat_target if (instant or dt <= 0.0) else move_toward(_game_seat_blend, seat_target, blend_step)
 	_game_swim_blend = move_toward(_game_swim_blend, 1.0 if swim_active else 0.0, blend_step)
 
-	var s := sin(stride_phase) * _game_walk_blend * (1.0 - _game_seat_blend)
+	# Quantize walk cadence to 12 crisp pixel-art animation steps & exact 0.5-voxel (1-game-pixel) vertical bounce!
+	var q_phase := roundf(stride_phase / (TAU / 12.0)) * (TAU / 12.0) if _pixel_perfect_enabled else stride_phase
+	var q_walk := 1.0 if (_pixel_perfect_enabled and _game_walk_blend > 0.35) else (0.0 if _pixel_perfect_enabled else _game_walk_blend)
+	var s := sin(q_phase) * q_walk * (1.0 - _game_seat_blend)
 	var swim_wave := sin(_game_clock * 5.2) * _game_swim_blend
 	var walk_amp := lerpf(0.75, 1.10, run_ratio)
-	var bounce := absf(s) * 0.22 * walk_amp
+	var bounce := floorf(absf(s) * 1.45) * 0.5 if _pixel_perfect_enabled else (absf(s) * 0.22 * walk_amp)
 
 	# In Isle/Valley seating, actor.position is already the seat cushion anchor!
 	# Drop pelvis by leg height when seated so hips rest directly on the bench while legs dangle forward.
-	var seat_y_drop := float(metrics["leg_h"]) - 0.35
+	var seat_y_drop := float(metrics["leg_h"]) - 0.50
 	root_pelvis.position.y = (bounce - _game_seat_blend * seat_y_drop) * U
 
 	# Determine which arm holds a prop (in character local coords: k=0 is Right arm at -X, k=1 is Left arm at +X).
@@ -892,11 +936,12 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		up.rotation_degrees = Vector3(arm_x, arm_y, arm_z)
 		lower.rotation_degrees = Vector3(elbow_x, 0.0, elbow_z)
 
-	var head_pitch := -2.5 * maxf(lift_vals[0], lift_vals[1])
-	var head_roll := s * 1.4
+	var head_pitch := 0.0 if _pixel_perfect_enabled else (-2.5 * maxf(lift_vals[0], lift_vals[1]))
+	var head_roll := 0.0 if _pixel_perfect_enabled else (s * 1.4)
 	head_pivot.rotation_degrees = Vector3(head_pitch, profile_head_yaw_deg, head_roll)
 	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 0.0) * U
 	_apply_hair_avoidance(lift_vals[0], lift_vals[1])
+	_sync_pixel_snap_origin()
 
 
 func lock_block(title: String, sz: Vector3, pos: Vector3, rot := Vector3.ZERO, track := "") -> void:

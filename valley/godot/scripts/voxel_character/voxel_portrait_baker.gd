@@ -9,9 +9,10 @@ const Bridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 
 const PORTRAIT_W := 48
 const PORTRAIT_H := 46
-const UNIT_M := 0.145
+const UNIT_M := 0.125
 const PX_PER_M := 16.0
 const PITCH_RAD := deg_to_rad(-28.5)
+const Y_COMP := 1.0 / cos(deg_to_rad(28.5))
 
 # Pose index (matching ValleyCharacterMaker.POSES): 0=front, 1=diag, 2=side, 3=back, 4=side_left, 5=diag_left, 6=sit
 const POSE_YAW_DEG: Array[float] = [0.0, 42.0, 82.0, 180.0, -82.0, -42.0, 0.0]
@@ -63,11 +64,13 @@ static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, ou
 	var seat_drop: float = float(metrics["seat_drop"]) if seated else 0.0
 
 	# Camera basis: looking along -Z rotated by PITCH_RAD around X; model rotated by yaw_rad around Y
+	# Exact 1:1 pixel density (UNIT_M * PX_PER_M == 2.000 px/voxel == 1.000 px/texel) + Y_COMP removes -28.5 deg foreshortening!
 	var cam_rot := Basis(Vector3.RIGHT, -PITCH_RAD)
 	var model_rot := Basis(Vector3.UP, yaw_rad)
-	var scale_px := UNIT_M * PX_PER_M * 0.88 * (float(h) / float(PORTRAIT_H))
-	var origin_x := float(w) * 0.5
-	var origin_y := float(h) - 2.0 * (float(h) / float(PORTRAIT_H))
+	var scale_px := UNIT_M * PX_PER_M * (float(h) / float(PORTRAIT_H))
+	var origin_x := floorf(float(w) * 0.5)
+	var z_shift_y := 4.0 * sin(absf(PITCH_RAD)) * scale_px
+	var origin_y := roundf(float(h) - 2.0 + z_shift_y) - z_shift_y
 
 	# Joint world transforms in voxel units (before UNIT_M)
 	var pelvis_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, -seat_drop, 0.0))
@@ -75,7 +78,7 @@ static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, ou
 	var head_xf := pelvis_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, body_h, 0.0))
 	var hat_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 8.0, 0.0))
 	if int(book.settings.get("hat", 0)) == 1:
-		hat_xf = hat_xf * Transform3D(Basis.from_euler(Vector3(deg_to_rad(-5.0), deg_to_rad(6.0), deg_to_rad(-9.0))), Vector3(0.35, 0.45, 0.0))
+		hat_xf = hat_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-5.0)), Vector3(0.20, 0.10, 0.0))
 
 	var j_xfs: Dictionary = {
 		"头部": head_xf,
@@ -261,7 +264,7 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 
 	var cam_rot := Basis(Vector3.RIGHT, -deg_to_rad(-22.0))
 	var model_rot := Basis(Vector3.UP, deg_to_rad(yaw_deg))
-	var scale_px := UNIT_M * PX_PER_M * zoom
+	var scale_px := UNIT_M * PX_PER_M * zoom * 1.15
 	var origin_x := float(w) * 0.5
 	var origin_y := float(h) * 0.5 + focus_y * scale_px
 
@@ -269,7 +272,7 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 	var head_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, body_h, 0.0))
 	var hat_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, 8.0, 0.0))
 	if int(book.settings.get("hat", 0)) == 1:
-		hat_xf = hat_xf * Transform3D(Basis.from_euler(Vector3(deg_to_rad(-5.0), deg_to_rad(6.0), deg_to_rad(-9.0))), Vector3(0.35, 0.45, 0.0))
+		hat_xf = hat_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-5.0)), Vector3(0.20, 0.10, 0.0))
 
 	var j_xfs: Dictionary = {
 		"头部": head_xf,
@@ -484,19 +487,28 @@ static func _raster_quad(
 	var p2_l := p0_l + v_v
 	var p3_l := p0_l + h_v + v_v
 
-	var q0 := cam_rot * (model_rot * (xf * p0_l))
-	var q1 := cam_rot * (model_rot * (xf * p1_l))
-	var q2 := cam_rot * (model_rot * (xf * p2_l))
-	var q3 := cam_rot * (model_rot * (xf * p3_l))
+	var p0_w := model_rot * (xf * p0_l)
+	var p1_w := model_rot * (xf * p1_l)
+	var p2_w := model_rot * (xf * p2_l)
+	var p3_w := model_rot * (xf * p3_l)
+	p0_w.y *= Y_COMP
+	p1_w.y *= Y_COMP
+	p2_w.y *= Y_COMP
+	p3_w.y *= Y_COMP
+
+	var q0 := cam_rot * p0_w
+	var q1 := cam_rot * p1_w
+	var q2 := cam_rot * p2_w
+	var q3 := cam_rot * p3_w
 
 	var s0 := Vector3(origin_x + q0.x * scale_px, origin_y - q0.y * scale_px, q0.z)
 	var s1 := Vector3(origin_x + q1.x * scale_px, origin_y - q1.y * scale_px, q1.z)
 	var s2 := Vector3(origin_x + q2.x * scale_px, origin_y - q2.y * scale_px, q2.z)
 	var s3 := Vector3(origin_x + q3.x * scale_px, origin_y - q3.y * scale_px, q3.z)
 
-	# Warm toon shading matching voxel_character.gdshader in linear light space
+	# Crisp stepped cel shading matching voxel_character.gdshader in linear light space
 	var ndotl := n_world.dot(_light_dir) * 0.5 + 0.5
-	var stepped := smoothstep(0.38, 0.46, ndotl) * 0.65 + smoothstep(0.72, 0.80, ndotl) * 0.35
+	var stepped := (0.68 if ndotl >= 0.42 else 0.0) + (0.32 if ndotl >= 0.74 else 0.0)
 	var shade_lin := Color(0.76, 0.78, 0.89).srgb_to_linear().lerp(Color(1.0, 0.99, 0.97).srgb_to_linear(), stepped)
 	var tint_lin := tint.srgb_to_linear()
 	var mult := Color(tint_lin.r * shade_lin.r, tint_lin.g * shade_lin.g, tint_lin.b * shade_lin.b, 1.0)

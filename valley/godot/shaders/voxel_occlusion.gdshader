@@ -11,6 +11,26 @@ uniform float actor_floor_y = 0.0;
 uniform mat4 actor_inv_xform = mat4(1.0);
 uniform vec3 actor_aabb_min = vec3(-0.78, -0.22, -0.78);
 uniform vec3 actor_aabb_max = vec3(0.78, 2.75, 0.78);
+uniform bool snap_to_pixel_grid = true;
+uniform vec3 rig_world_origin = vec3(0.0);
+
+void vertex() {
+	if (snap_to_pixel_grid && PROJECTION_MATRIX[3][3] > 0.5 && VIEWPORT_SIZE.x < 1024.0) {
+		vec3 cam_horiz = INV_VIEW_MATRIX[2].xyz;
+		cam_horiz.y = 0.0;
+		float ch_len = length(cam_horiz);
+		vec3 face_ref_ws = rig_world_origin + ((ch_len > 0.001) ? (cam_horiz / ch_len) * 0.50 : vec3(0.0, 0.0, 0.50));
+		vec4 orig_clip = PROJECTION_MATRIX * (VIEW_MATRIX * vec4(face_ref_ws, 1.0));
+		vec2 orig_px = (orig_clip.xy / max(orig_clip.w, 0.0001) * 0.5 + 0.5) * VIEWPORT_SIZE;
+		vec2 snap_delta_px = round(orig_px) - orig_px;
+		vec3 delta_vs = vec3(
+			snap_delta_px.x * 2.0 * INV_PROJECTION_MATRIX[0][0] / VIEWPORT_SIZE.x,
+			snap_delta_px.y * 2.0 * INV_PROJECTION_MATRIX[1][1] / VIEWPORT_SIZE.y,
+			0.0
+		);
+		VERTEX += inverse(mat3(MODELVIEW_MATRIX)) * delta_vs;
+	}
+}
 
 void fragment() {
 	vec4 sample_c = solid ? COLOR : texture(paint, UV);

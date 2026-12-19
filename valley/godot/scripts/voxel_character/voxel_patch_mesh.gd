@@ -1,7 +1,8 @@
 extends RefCounted
 ## Mai Valley Voxel Character · Geometry & Direct Painting Shared Oriented Texture Rectangles.
 const P = preload("res://scripts/voxel_character/voxel_patterns.gd")
-const UNIT_M := 0.145
+# Exact 1/8 m per voxel = 2.000 game px/voxel = 1.000 game px per texture pixel at 16.0 px/m!
+const UNIT_M := 0.125
 
 var st := SurfaceTool.new()
 var faces: Array = []

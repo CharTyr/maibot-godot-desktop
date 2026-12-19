@@ -181,12 +181,16 @@ const HATS := [
 
 
 static func body_metrics(ratio_idx: int) -> Dictionary:
-	var r: float = RATIOS[clampi(ratio_idx, 0, RATIOS.size() - 1)]
-	var t: float = (r - 1.0) / 0.25
-	var body_h: float = 8.0 * r
-	var leg_h: float = lerpf(3.20, 4.40, t)
+	var idx: int = clampi(ratio_idx, 0, RATIOS.size() - 1)
+	var r: float = RATIOS[idx]
+	var t: float = float(idx) / 5.0
+	# Exact 0.5-voxel (1.0-game-pixel) quantized body heights: 16..21 game px across 1:1.00..1:1.25
+	var body_hs: Array[float] = [8.0, 8.5, 9.0, 9.5, 10.0, 10.5]
+	var leg_hs: Array[float] = [3.5, 3.5, 4.0, 4.5, 5.0, 5.0]
+	var body_h: float = body_hs[idx]
+	var leg_h: float = leg_hs[idx]
 	var torso_h: float = body_h - leg_h
-	var leg_s: float = leg_h / 3.20
+	var leg_s: float = leg_h / 3.5
 	var torso_s: float = torso_h / 4.80
 	var arm_s: float = lerpf(1.00, 1.20, t)
 	return {
@@ -203,7 +207,7 @@ static func body_metrics(ratio_idx: int) -> Dictionary:
 		"elbow_y": -1.76 * arm_s,
 		"lower_arm_h": 2.43 * arm_s,
 		"prop_y": -2.29 * arm_s,
-		"seat_drop": 1.74 * leg_s
+		"seat_drop": 1.75 * leg_s
 	}
 
 

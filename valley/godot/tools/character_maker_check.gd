@@ -124,9 +124,32 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 	check(int(b_target.settings["bangs"]) == 8 and (b_target.images["hair"] as Image).get_pixel(4, 3).to_html(false) == "ffd866", "shared hair keeps style & custom pixel")
 	check((b_target.images["top"] as Image).get_data() == target_top_before and (b_target.images["skin"] as Image).get_data() == target_skin_before, "shared hair does not alter face/skin/clothes")
 
-	# 4. Head-to-body ratio geometry scaling on live VoxelActorRig
+	# 4. Head-to-body ratio geometry scaling + pixel-perfect 1:1 grid invariants
+	check(is_equal_approx(P.body_metrics(0)["body_h"], 8.0) and is_equal_approx(P.body_metrics(5)["body_h"], 10.5), "all 6 ratios sit on exact 0.5-voxel (1-game-px) heights")
+	for ri_chk in range(6):
+		var bh_px := float(P.body_metrics(ri_chk)["body_h"]) * 2.0
+		check(is_equal_approx(bh_px, roundf(bh_px)), "ratio %d head height %.2fpx is exact integer game pixel" % [ri_chk, bh_px])
+	var portrait_maimai := Baker.render_book_pose(Book.new(), 0, false)
+	var eye_blue_cols: Array[int] = []
+	for px_x in range(portrait_maimai.get_width()):
+		var c_p := portrait_maimai.get_pixel(px_x, 24)
+		if c_p.a > 0.5 and c_p.b > c_p.r + 0.15 and c_p.b > 0.55:
+			eye_blue_cols.append(px_x)
+	var found_eye_row := false
+	for py_y in range(10, 36):
+		var b_cols: Array[int] = []
+		for px_x in range(portrait_maimai.get_width()):
+			var c_p := portrait_maimai.get_pixel(px_x, py_y)
+			if c_p.a > 0.5 and c_p.b > c_p.r + 0.15 and c_p.b > 0.55:
+				b_cols.append(px_x)
+		if b_cols.size() == 4 and (b_cols[1] - b_cols[0] == 1) and (b_cols[3] - b_cols[2] == 1) and (b_cols[2] - b_cols[1] == 5):
+			found_eye_row = true
+			break
+	check(found_eye_row, "1:1 pixel-perfect portrait renders exact symmetric 2px + 4px-gap + 2px iris columns")
+
 	var rig := Rig.new()
 	rig.setup(b_target)
+	rig.set_pixel_perfect_mode(true, -28.5)
 	var h0 := rig.get_head_top_m()
 	b_target.style("ratio", 5)
 	rig.refresh("ratio")

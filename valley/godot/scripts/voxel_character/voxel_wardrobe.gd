@@ -5,21 +5,22 @@ const EMPTY := {"top": 18, "bottom": 12, "shoes": 9, "hat": 0, "back": 0}
 
 static func _default_metrics() -> Dictionary:
 	return {
-		"ratio": 1.0, "t": 0.0, "body_h": 8.0, "leg_h": 3.20, "torso_h": 4.80,
-		"leg_s": 1.0, "torso_s": 1.0, "arm_s": 1.0,
-		"shoulder_y": 4.08, "upper_arm_h": 1.95, "elbow_y": -1.76, "lower_arm_h": 2.43
+		"ratio": 1.0, "t": 0.0, "body_h": 8.0, "leg_h": 3.50, "torso_h": 4.50,
+		"leg_s": 1.0, "torso_s": 4.50 / 4.80, "arm_s": 1.0,
+		"shoulder_y": 4.50 * (4.08 / 4.80), "upper_arm_h": 1.95, "elbow_y": -1.76, "lower_arm_h": 2.43
 	}
 
 
 static func _headwear(id: int) -> Array:
 	match id:
 		1:
+			# Stepped pixel-art rounded painter beret (wide overhanging brim + tapered dome + crisp clover leaf, never a flat brick)
 			return [
-				["hat", "帽身", Vector3(9.8, 1.75, 9.6), Vector3(0.25, 1.25, -0.1)],
-				["hat", "帽檐", Vector3(8.8, 1.1, 8.8), Vector3(0, 0.2, 0)],
-				["hat", "帽顶", Vector3(7.2, 0.75, 7.2), Vector3(0.25, 2.25, -0.1)],
-				["hat", "帽钮", Vector3(0.85, 0.85, 0.85), Vector3(0.25, 2.85, -0.1)],
-				["hat", "叶饰", Vector3(1.5, 1.3, 0.5), Vector3(-4.5, 0.55, 3.8), Vector3(0, 18, 22)]
+				["hat", "帽檐", Vector3(8.5, 0.6, 8.5), Vector3(0.0, 0.25, 0.0)],
+				["hat", "帽身", Vector3(10.0, 1.35, 9.5), Vector3(0.45, 1.10, -0.1)],
+				["hat", "帽顶", Vector3(6.5, 0.75, 6.5), Vector3(0.55, 2.00, -0.1)],
+				["hat", "帽钮", Vector3(1.0, 0.65, 1.0), Vector3(0.60, 2.55, -0.1)],
+				["hat", "叶饰", Vector3(1.5, 1.5, 1.0), Vector3(-4.45, 0.75, 3.35), Vector3(0.0, 12.0, 18.0)]
 			]
 		2:
 			return [
@@ -83,11 +84,12 @@ static func _headwear(id: int) -> Array:
 		10:
 			var p: Array = []
 			for sx: float in [-1.0, 1.0]:
-				p.append(["hat", "角饰", Vector3(1.55, 1.95, 1.55), Vector3(sx * 2.75, 1.15, 0.65), Vector3(-12, 0, -sx * 28)])
-				p.append(["hat", "角饰", Vector3(1.25, 2.05, 1.25), Vector3(sx * 3.65, 2.75, 0.25), Vector3(-18, 0, -sx * 12)])
-				p.append(["hat", "眼罩", Vector3(0.88, 1.85, 0.88), Vector3(sx * 3.75, 4.35, -0.25), Vector3(-10, 0, sx * 12)])
-			p.append(["hat", "饰件", Vector3(1.45, 1.45, 0.65), Vector3(4.35, -1.55, 1.65), Vector3(0, -20, 45)])
-			p.append(["hat", "眼罩", Vector3(0.55, 1.65, 0.45), Vector3(4.45, -2.85, 1.55), Vector3(0, -20, -8)])
+				# >= 1.25-voxel horn tips prevent outline_post is_thin_1px from turning white horns into dark ink sticks
+				p.append(["hat", "角饰", Vector3(1.80, 2.00, 1.80), Vector3(sx * 2.85, 1.15, 0.55), Vector3(-8, 0, -sx * 24)])
+				p.append(["hat", "角饰", Vector3(1.50, 2.00, 1.50), Vector3(sx * 3.65, 2.75, 0.25), Vector3(-12, 0, -sx * 10)])
+				p.append(["hat", "眼罩", Vector3(1.25, 1.75, 1.25), Vector3(sx * 3.75, 4.25, -0.15), Vector3(-6, 0, sx * 10)])
+			p.append(["hat", "饰件", Vector3(1.50, 1.50, 0.85), Vector3(4.25, -1.50, 1.65), Vector3(0, -16, 45)])
+			p.append(["hat", "眼罩", Vector3(0.85, 1.65, 0.65), Vector3(4.35, -2.75, 1.55), Vector3(0, -16, -6)])
 			return p
 		11:
 			return [

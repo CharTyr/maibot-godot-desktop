@@ -7,8 +7,8 @@ class_name IsleNookPhone
 ##   TOP DISPLAY showing live status bar (w/ optional live clothed player portrait badge)
 ##   + dynamic contextual preview for the focused App.
 ## - Central Cylindrical Hinge Barrel: Sleek molded knuckles, mic dot, and glowing green Power LED.
-## - Lower Touch Deck: Matching-width recessed 5x3 Touch LCD w/ 14 rounded duotone-icon app tiles
-##   (incl. 晴风晨报, 终端直购, 拍立得集, 系统设置) + 3 sleek bottom hardware micro-buttons.
+## - Lower Touch Deck: Matching-width recessed airy 4x2 two-page Touch LCD (14 rounded duotone-icon
+##   app tiles w/ tactile page strip) + 3 sleek bottom hardware micro-buttons.
 ## - Supports mouse hover/press keycap feedback + silent keyboard navigation;
 ##   strictly zero-overflow at 1320x828, 800x500, and 540x360!
 
@@ -25,21 +25,24 @@ signal app_selected(app_id: String)
 signal app_launched(app_id: String)
 signal closed()
 
-const GRID_COLS: int = 5
-const GRID_ROWS: int = 3
+const GRID_COLS: int = 4
+const GRID_ROWS: int = 2
+const APPS_PER_PAGE: int = GRID_COLS * GRID_ROWS
 
 const APPS := [
+	# Page 1: 8 core daily apps (full 4x2 grid!)
 	{"id": "camera", "short": "拍照", "title": "拍立得相机", "desc": "定格晴风岛的此刻光影", "icon": "camera", "bg": "#E1F0F8"},
 	{"id": "nook_miles", "short": "里程", "title": "晴风里程+", "desc": "每日目标与海岛集章奖励", "icon": "nook_stamp", "bg": "#DEF2E4"},
 	{"id": "critterpedia", "short": "图鉴", "title": "生物图鉴", "desc": "记录岛上的鱼类、昆虫与海产", "icon": "butterfly", "bg": "#FAF0D0"},
 	{"id": "diy", "short": "配方", "title": "手作配方", "desc": "浏览已学会的家具与料理配方", "icon": "diy_card", "bg": "#F8E5D4"},
-	{"id": "designs", "short": "设计", "title": "像素工坊", "desc": "绘制专属衣饰、地砖与岛旗", "icon": "shirt_pen", "bg": "#F9E2E8"},
 	{"id": "map", "short": "地图", "title": "岛屿地图", "desc": "随时查看全岛地形与当前位置", "icon": "map", "bg": "#E6F3D8"},
 	{"id": "passport", "short": "护照", "title": "岛民护照", "desc": "查看岛民称号、特产与档案", "icon": "passport", "bg": "#E8EED8"},
 	{"id": "neighbors", "short": "伙伴", "title": "海岛伙伴", "desc": "查看岛上伙伴状态与好感度", "icon": "users", "bg": "#EFE8F6"},
+	{"id": "journal", "short": "晨报", "title": "晴风晨报", "desc": "查看今日天气、访客与小铺速递", "icon": "newspaper", "bg": "#E6F2E8"},
+	# Page 2: 6 creative & island utility apps
+	{"id": "designs", "short": "设计", "title": "像素工坊", "desc": "绘制专属衣饰、地砖与岛旗", "icon": "shirt_pen", "bg": "#F9E2E8"},
 	{"id": "designer", "short": "施工", "title": "岛屿施工", "desc": "铺设小径、河道与悬崖地形", "icon": "hardhat", "bg": "#FCEAC0"},
 	{"id": "shopping", "short": "网购", "title": "晴风直购", "desc": "选购每日商品，明早寄达信箱", "icon": "shop", "bg": "#FAE8D2"},
-	{"id": "journal", "short": "晨报", "title": "晴风晨报", "desc": "查看今日天气、访客与小铺速递", "icon": "newspaper", "bg": "#E6F2E8"},
 	{"id": "album", "short": "相册", "title": "拍立得相册", "desc": "回味收藏在相册里的海岛瞬间", "icon": "camera_album", "bg": "#F7EBD8"},
 	{"id": "settings", "short": "设置", "title": "系统设置", "desc": "调节音量、画质与伙伴接入", "icon": "sliders", "bg": "#EAE6DE"},
 	{"id": "rescue", "short": "救援", "title": "海风返家", "desc": "迷路时一键安全返回帐篷门前", "icon": "flag", "bg": "#E2EFF8"},
@@ -60,6 +63,9 @@ var _bot_shell: Rect2 = Rect2()
 var _top_lcd: Rect2 = Rect2()
 var _bot_lcd: Rect2 = Rect2()
 var _app_rects: Array[Rect2] = []
+var _page_prev_rect: Rect2 = Rect2()
+var _page_next_rect: Rect2 = Rect2()
+var _page_dot_rects: Array[Rect2] = []
 var _pill_miles_rect: Rect2 = Rect2()
 var _pill_mute_rect: Rect2 = Rect2()
 var _pill_close_rect: Rect2 = Rect2()
@@ -67,6 +73,9 @@ var _mini_map_tex: ImageTexture = null
 
 var _focus_idx: int = 1
 var _hover_idx: int = -1
+var _page: int = 0
+var _page_slide_t: float = 1.0
+var _page_slide_dir: float = 1.0
 var _is_compact: bool = false
 var _bezel_x: float = 26.0
 var _card_sz: float = 36.0
@@ -107,6 +116,8 @@ func open_phone() -> void:
 	is_open = true
 	visible = true
 	_hover_idx = -1
+	_page = clampi(_focus_idx / APPS_PER_PAGE, 0, _page_count() - 1)
+	_page_slide_t = 1.0
 	_kstate.reset(self)
 	_open_anim_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
 	_animating_open = (DisplayServer.get_name() != "headless")
@@ -117,20 +128,49 @@ func open_phone() -> void:
 	queue_redraw()
 
 
+func _page_count() -> int:
+	return maxi(1, int(ceil(float(APPS.size()) / float(APPS_PER_PAGE))))
+
+
+func _set_page(new_page: int) -> void:
+	var np := posmod(new_page, _page_count())
+	if np == _page:
+		return
+	_page_slide_dir = 1.0 if (np > _page or (_page == _page_count() - 1 and np == 0)) else -1.0
+	_page = np
+	_page_slide_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+	_hover_idx = -1
+	var p_start := _page * APPS_PER_PAGE
+	var p_end := mini(APPS.size() - 1, p_start + APPS_PER_PAGE - 1)
+	if _focus_idx < p_start or _focus_idx > p_end:
+		_focus_idx = p_start
+	ValleyPocketUiTheme.play_sfx("tab", self)
+	_compute_layout()
+	queue_redraw()
+
+
 func finish_open_animation_immediately() -> void:
 	_open_anim_t = 1.0
 	_animating_open = false
+	_page_slide_t = 1.0
 	queue_redraw()
 
 
 func _process(delta: float) -> void:
-	if not is_open or not _animating_open:
+	if not is_open:
 		return
-	_open_anim_t = minf(1.0, _open_anim_t + delta / 0.28)
-	if _open_anim_t >= 1.0:
-		_open_anim_t = 1.0
-		_animating_open = false
-	queue_redraw()
+	var dirty := false
+	if _animating_open:
+		_open_anim_t = minf(1.0, _open_anim_t + delta / 0.28)
+		if _open_anim_t >= 1.0:
+			_open_anim_t = 1.0
+			_animating_open = false
+		dirty = true
+	if _page_slide_t < 1.0:
+		_page_slide_t = minf(1.0, _page_slide_t + delta / 0.13)
+		dirty = true
+	if dirty:
+		queue_redraw()
 
 
 func close_phone() -> void:
@@ -172,16 +212,32 @@ func _launch_idx(idx: int) -> void:
 
 
 func _move_cursor(dx: int, dy: int) -> void:
-	var c := _focus_idx % GRID_COLS
-	var r := _focus_idx / GRID_COLS
+	var local_i := clampi(_focus_idx - _page * APPS_PER_PAGE, 0, APPS_PER_PAGE - 1)
+	var c := local_i % GRID_COLS
+	var r := local_i / GRID_COLS
+	var next_c := c + dx
 	var next_r := posmod(r + dy, GRID_ROWS)
-	var next_c := posmod(c + dx, GRID_COLS)
-	var cand := next_r * GRID_COLS + next_c
-	if cand >= APPS.size():
-		cand = APPS.size() - 1
+	var next_page := _page
+	if next_c >= GRID_COLS:
+		next_page = posmod(_page + 1, _page_count())
+		next_c = 0
+	elif next_c < 0:
+		next_page = posmod(_page - 1, _page_count())
+		next_c = GRID_COLS - 1
+	var cand := next_page * APPS_PER_PAGE + next_r * GRID_COLS + next_c
+	var page_max := mini(APPS.size() - 1, next_page * APPS_PER_PAGE + APPS_PER_PAGE - 1)
+	if cand > page_max:
+		cand = page_max
+	if next_page != _page:
+		_page_slide_dir = 1.0 if dx > 0 else -1.0
+		_page = next_page
+		_page_slide_t = 1.0 if DisplayServer.get_name() == "headless" else 0.0
+		ValleyPocketUiTheme.play_sfx("tab", self)
+	else:
+		ValleyPocketUiTheme.play_sfx("select", self)
 	_focus_idx = clampi(cand, 0, APPS.size() - 1)
 	_hover_idx = -1
-	ValleyPocketUiTheme.play_sfx("select", self)
+	_compute_layout()
 	queue_redraw()
 
 
@@ -190,9 +246,12 @@ func _collect_hit_rects() -> Dictionary:
 		"pill_miles": _pill_miles_rect,
 		"pill_mute": _pill_mute_rect,
 		"pill_close": _pill_close_rect,
+		"page_prev": _page_prev_rect,
+		"page_next": _page_next_rect,
 	}
-	for i in range(_app_rects.size()):
-		hits["app_%d" % i] = _app_rects[i]
+	var p_start := _page * APPS_PER_PAGE
+	for li in range(_app_rects.size()):
+		hits["app_%d" % (p_start + li)] = _app_rects[li]
 	return hits
 
 
@@ -200,13 +259,13 @@ func _compute_layout() -> void:
 	var vs := size
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	# Proportion-locked Nintendo DS Lite clamshell: ALWAYS upright (height > width) and never squished!
-	# Adapts smoothly across 1320x828 (660x414 @ 2x), 1920x1080 (640x360 @ 3x), 800x500, 540x360, and large desktop.
+	# Authentic 1:1 Symmetric Nintendo DS Lite Clamshell:
+	# Upper lid & lower deck ALWAYS share exact 1:1 height (top_h == bot_h) and identical LCD width,
+	# so the upper screen NEVER gets squished at ANY viewport resolution (1320x828, 1280x720, 1920x1080, 540x360, 800x500)!
 	_is_compact = (vs.x <= 760.0 or vs.y < 590.0)
 	var pw: float
-	var top_h: float
+	var total_h: float
 	var hinge_h: float
-	var bot_h: float
 	var hinge_over: float
 	var top_pad_t: float
 	var top_pad_b: float
@@ -217,50 +276,48 @@ func _compute_layout() -> void:
 
 	if vs.y >= 600.0 and vs.x >= 800.0:
 		# Generous Unscaled Desktop Clamshell (e.g. 1320x828 unscaled)
-		var total_h := clampf(roundf(vs.y - 52.0), 510.0, 576.0)
+		total_h = clampf(roundf(vs.y - 56.0), 500.0, 560.0)
 		hinge_h = 18.0
-		top_h = roundf((total_h - hinge_h) * 0.42)
-		bot_h = total_h - hinge_h - top_h
-		pw = clampf(roundf(total_h * 0.72), 388.0, minf(414.0, vs.x - 40.0))
+		pw = clampf(roundf(total_h * 0.80), 400.0, minf(448.0, vs.x - 40.0))
 		_bezel_x = 34.0
 		hinge_over = 4.0
-		top_pad_t = 20.0
+		top_pad_t = 18.0
 		top_pad_b = 14.0
 		bot_pad_t = 14.0
 		pill_h = 28.0
 		pill_gap_top = 10.0
 		pill_gap_bot = 10.0
 	elif vs.y >= 396.0:
-		# Primary 2x Pixel Desktop Clamshell (660x414 @ 1320x828 & 800x500!) -> Sleek upright 352x390 DS Lite!
-		var total_h := clampf(roundf(vs.y - 24.0), 372.0, 444.0)
+		# Primary 2x Pixel Desktop Clamshell (660x414 @ 1320x828 & 800x500!)
+		# True 1:1 halves: top_h=180, hinge=14, bot_h=180 -> 362x374 with 20px breathing air top & bottom!
+		total_h = clampf(roundf(vs.y - 40.0), 360.0, 424.0)
 		hinge_h = 14.0
-		top_h = clampf(roundf((total_h - hinge_h) * 0.39), 140.0, 174.0)
-		bot_h = total_h - hinge_h - top_h
-		pw = clampf(roundf(total_h * 0.90), 344.0, minf(368.0, vs.x - 24.0))
+		pw = clampf(roundf(total_h * 0.96), 354.0, minf(384.0, vs.x - 24.0))
 		_bezel_x = 26.0
 		hinge_over = 2.0
 		top_pad_t = 10.0
-		top_pad_b = 8.0
+		top_pad_b = 9.0
 		bot_pad_t = 9.0
 		pill_h = 22.0
 		pill_gap_top = 6.0
 		pill_gap_bot = 7.0
 	else:
-		# Compact Short-Viewport Clamshell (640x360 @ 1080p & 540x360!) -> Balanced upright 332x344, NEVER clipped!
-		var total_h := clampf(roundf(vs.y - 16.0), 296.0, 344.0)
+		# Compact Short-Viewport Clamshell (640x360 @ 1080p/720p & 540x360!)
+		# True 1:1 halves: top_h=164, hinge=12, bot_h=164 -> 346x340 (upper LCD 302x148, ZERO squishing!)
+		total_h = clampf(roundf(vs.y - 20.0), 288.0, 340.0)
 		hinge_h = 12.0
-		top_h = clampf(roundf((total_h - hinge_h) * 0.35), 98.0, 118.0)
-		bot_h = total_h - hinge_h - top_h
-		pw = clampf(roundf(total_h * 0.96), 316.0, minf(340.0, vs.x - 16.0))
+		pw = clampf(roundf(total_h * 1.02), 336.0, minf(356.0, vs.x - 16.0))
 		_bezel_x = 22.0
 		hinge_over = 2.0
 		top_pad_t = 8.0
-		top_pad_b = 7.0
-		bot_pad_t = 7.0
+		top_pad_b = 8.0
+		bot_pad_t = 8.0
 		pill_h = 21.0
 		pill_gap_top = 5.0
 		pill_gap_bot = 6.0
 
+	var top_h := floorf((total_h - hinge_h) * 0.5)
+	var bot_h := total_h - hinge_h - top_h
 	var sum_h := top_h + hinge_h + bot_h
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - sum_h) * 0.5)
@@ -272,14 +329,14 @@ func _compute_layout() -> void:
 	# Identical LCD width on upper & lower shells (exact clamshell symmetry!)
 	var lcd_w := roundf(pw - _bezel_x * 2.0)
 	var lcd_x := roundf(px + (pw - lcd_w) * 0.5)
-	_top_lcd = Rect2(lcd_x, py + top_pad_t, lcd_w, maxf(64.0, top_h - top_pad_t - top_pad_b))
-	var bot_lcd_h := maxf(120.0, bot_h - bot_pad_t - pill_gap_top - pill_h - pill_gap_bot)
+	_top_lcd = Rect2(lcd_x, py + top_pad_t, lcd_w, maxf(96.0, top_h - top_pad_t - top_pad_b))
+	var bot_lcd_h := maxf(106.0, bot_h - bot_pad_t - pill_gap_top - pill_h - pill_gap_bot)
 	_bot_lcd = Rect2(lcd_x, _bot_shell.position.y + bot_pad_t, lcd_w, bot_lcd_h)
 
 	# Strictly disjoint, proportionally balanced bottom hardware micro-buttons
 	var py_b := roundf(_bot_lcd.end.y + pill_gap_top)
 	var p_gap := 6.0
-	var close_w := 74.0 if lcd_w >= 310.0 else 66.0
+	var close_w := 74.0 if lcd_w >= 310.0 else 68.0
 	var rem_w := lcd_w - close_w - p_gap * 2.0
 	var miles_w := floorf(rem_w * 0.46)
 	var mute_w := rem_w - miles_w
@@ -287,19 +344,41 @@ func _compute_layout() -> void:
 	_pill_mute_rect = Rect2(lcd_x + miles_w + p_gap, py_b, mute_w, pill_h)
 	_pill_close_rect = Rect2(lcd_x + lcd_w - close_w, py_b, close_w, pill_h)
 
-	# 5x3 Touch-Screen App Grid cleanly centered inside _bot_lcd with adaptive square tiles (zero collision!)
+	# Airy 4x2 Touch-Screen App Grid (8 apps/page w/ symmetric vertical/horizontal breathing air + tactile ● ○ page strip!)
 	_app_rects.clear()
-	var pad_x := 6.0 if _is_compact else 8.0
-	var pad_y := 5.0 if _is_compact else 8.0
+	var pager_h := 14.0
+	var pager_bot := 4.0 if _bot_lcd.size.y >= 130.0 else 3.0
+	var pager_gap := 3.0 if _bot_lcd.size.y >= 130.0 else 2.0
+	var pad_x := 16.0 if _bot_lcd.size.x >= 300.0 else 12.0
+	var pad_top := 4.0 if _bot_lcd.size.y >= 130.0 else 3.0
+	var grid_h := maxf(84.0, _bot_lcd.size.y - pad_top - pager_h - pager_bot - pager_gap)
 	var cell_w := floorf((_bot_lcd.size.x - pad_x * 2.0) / float(GRID_COLS))
-	var cell_h := floorf((_bot_lcd.size.y - pad_y * 2.0) / float(GRID_ROWS))
-	_card_sz = clampf(floorf(minf(cell_w - 14.0, cell_h - 17.0)), 30.0, 48.0)
+	var cell_h := floorf(grid_h / float(GRID_ROWS))
+	var raw_card := clampf(minf(cell_w - 22.0, cell_h - 20.0), 32.0, 46.0)
+	_card_sz = floorf(raw_card * 0.5) * 2.0
 	var gx0 := roundf(_bot_lcd.position.x + (_bot_lcd.size.x - cell_w * float(GRID_COLS)) * 0.5)
-	var gy0 := roundf(_bot_lcd.position.y + (_bot_lcd.size.y - cell_h * float(GRID_ROWS)) * 0.5)
-	for i in range(APPS.size()):
-		var c := i % GRID_COLS
-		var r := i / GRID_COLS
+	var gy0 := roundf(_bot_lcd.position.y + pad_top + (grid_h - cell_h * float(GRID_ROWS)) * 0.5)
+	var p_start := _page * APPS_PER_PAGE
+	var p_cnt := mini(APPS_PER_PAGE, maxi(0, APPS.size() - p_start))
+	for li in range(p_cnt):
+		var c := li % GRID_COLS
+		var r := li / GRID_COLS
 		_app_rects.append(Rect2(gx0 + float(c) * cell_w, gy0 + float(r) * cell_h, cell_w, cell_h))
+
+	# Centered tactile Nintendo page indicator ([◀]  ● ○  [▶]) at bottom of lower touch LCD
+	var p_cnt_pages := _page_count()
+	var py_pg := roundf(_bot_lcd.end.y - pager_h - pager_bot + 1.0)
+	var arrow_w := 20.0
+	var dots_span := 36.0
+	var tot_pg_w := arrow_w * 2.0 + dots_span + 16.0
+	var pg_x0 := roundf(_bot_lcd.position.x + (_bot_lcd.size.x - tot_pg_w) * 0.5)
+	_page_prev_rect = Rect2(pg_x0, py_pg, arrow_w, pager_h)
+	_page_next_rect = Rect2(pg_x0 + tot_pg_w - arrow_w, py_pg, arrow_w, pager_h)
+	_page_dot_rects.clear()
+	var dot_area_x := _page_prev_rect.end.x + 8.0
+	var dot_step := dots_span / float(maxi(1, p_cnt_pages))
+	for pi in range(p_cnt_pages):
+		_page_dot_rects.append(Rect2(roundf(dot_area_x + float(pi) * dot_step), py_pg, roundf(dot_step), pager_h))
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -309,9 +388,10 @@ func _gui_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion:
 		var mp: Vector2 = (event as InputEventMouseMotion).position
 		var hi := -1
-		for i in range(_app_rects.size()):
-			if _app_rects[i].has_point(mp):
-				hi = i
+		var p_start := _page * APPS_PER_PAGE
+		for li in range(_app_rects.size()):
+			if _app_rects[li].has_point(mp):
+				hi = p_start + li
 				break
 		if hi != _hover_idx:
 			_hover_idx = hi
@@ -320,12 +400,34 @@ func _gui_input(event: InputEvent) -> void:
 			queue_redraw()
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+			_set_page(_page + 1)
+			accept_event()
+			return
+		if mb.button_index == MOUSE_BUTTON_WHEEL_UP:
+			_set_page(_page - 1)
+			accept_event()
+			return
 		if mb.button_index == MOUSE_BUTTON_RIGHT:
 			close_phone()
 			accept_event()
 			return
 		if mb.button_index != MOUSE_BUTTON_LEFT:
 			return
+		# 0. Page navigation controls (◀ / ● ○ / ▶)
+		if _page_prev_rect.has_point(mb.position):
+			_set_page(_page - 1)
+			accept_event()
+			return
+		if _page_next_rect.has_point(mb.position):
+			_set_page(_page + 1)
+			accept_event()
+			return
+		for pi in range(_page_dot_rects.size()):
+			if _page_dot_rects[pi].has_point(mb.position):
+				_set_page(pi)
+				accept_event()
+				return
 		# 1. Bottom sleek hardware micro-buttons
 		if _pill_miles_rect.has_point(mb.position):
 			_launch_idx(1)
@@ -346,10 +448,12 @@ func _gui_input(event: InputEvent) -> void:
 			accept_event()
 			return
 		# 2. Touch-screen app icon click
-		for i in range(_app_rects.size()):
-			if _app_rects[i].has_point(mb.position):
-				_focus_idx = i
-				_launch_idx(i)
+		var p_start_c := _page * APPS_PER_PAGE
+		for li in range(_app_rects.size()):
+			if _app_rects[li].has_point(mb.position):
+				var gi := p_start_c + li
+				_focus_idx = gi
+				_launch_idx(gi)
 				accept_event()
 				return
 		# 3. Click outside clamshell closes it
@@ -385,7 +489,7 @@ func _draw() -> void:
 	if not is_open:
 		return
 	_compute_layout()
-	if _app_rects.size() < APPS.size():
+	if _app_rects.is_empty():
 		return
 	var f := ValleyPocketUiTheme.get_pixel_font()
 	if f == null:
@@ -462,16 +566,24 @@ func _draw() -> void:
 		draw_rect(Rect2(anim_bot_lcd.position + Vector2(3.0, 3.0), anim_bot_lcd.size - Vector2(6.0, 6.0)), Color(0.98, 0.97, 0.92, 0.85), true)
 		return
 	var active_i := _active_idx()
-	for i in range(APPS.size()):
+	var p_start_d := _page * APPS_PER_PAGE
+	var slide_dx := 0.0 if _page_slide_t >= 1.0 else roundf((1.0 - IsleMotionScript.ease_out_ui(_page_slide_t)) * 10.0 * _page_slide_dir)
+	for li in range(_app_rects.size()):
+		var i := p_start_d + li
+		if i >= APPS.size():
+			break
 		var ad: Dictionary = APPS[i] as Dictionary
 		var aid := String(ad["id"])
 		var unlocked := _is_app_unlocked(aid)
-		var r := _app_rects[i]
+		var r := Rect2(_app_rects[li].position + Vector2(slide_dx, 0.0), _app_rects[li].size)
 		var is_act := (i == active_i)
 		var ak := "app_%d" % i
 		var is_down := _kstate.is_pressed(ak)
 		var card_sz := _card_sz
-		var cr := Rect2(roundf(r.position.x + (r.size.x - card_sz) * 0.5), roundf(r.position.y + (2.0 if _is_compact else 4.0)), card_sz, card_sz)
+		var lbl_h := 13.0
+		var unit_h := card_sz + 1.0 + lbl_h
+		var unit_y := roundf(r.position.y + maxf(1.0, floorf((r.size.y - unit_h) * 0.5)))
+		var cr := Rect2(roundf(r.position.x + (r.size.x - card_sz) * 0.5), unit_y, card_sz, card_sz)
 		var face: Rect2
 		if not unlocked:
 			face = M.draw_keycap(self, cr, "locked", false, false)
@@ -489,8 +601,26 @@ func _draw() -> void:
 		var lbl := String(ad["short"])
 		var lw := M.measure_text_px(lbl, 12)
 		var lbl_band_y := cr.end.y + 1.0
-		var lbl_band_h := maxf(14.0, r.end.y - lbl_band_y)
-		M.draw_text(self, f, Vector2(roundf(r.position.x + (r.size.x - lw) * 0.5), M.text_baseline_y(lbl_band_y, lbl_band_h, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if unlocked else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(roundf(r.position.x + (r.size.x - lw) * 0.5), M.text_baseline_y(lbl_band_y, lbl_h, 12)), lbl, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK if unlocked else M.COL_SCREEN_DIM)
+
+	# Tactile Nintendo Page Strip ([◀]  ● ○  [▶]) inside bottom of lower touch LCD
+	var prev_hov := _kstate.is_hovered("page_prev")
+	var next_hov := _kstate.is_hovered("page_next")
+	M._draw_round_box(self, _page_prev_rect, Color("#FFFBF0") if prev_hov else Color("#EFE9DA"), Color("#C6BBA4"), 1, 5)
+	M._draw_round_box(self, _page_next_rect, Color("#FFFBF0") if next_hov else Color("#EFE9DA"), Color("#C6BBA4"), 1, 5)
+	var ic_l := M.get_duotone_icon("chevron_left", 12, false)
+	var ic_r := M.get_duotone_icon("chevron_right", 12, false)
+	if ic_l != null:
+		draw_texture(ic_l, Vector2(roundf(_page_prev_rect.position.x + (_page_prev_rect.size.x - 12.0) * 0.5), roundf(_page_prev_rect.position.y + (_page_prev_rect.size.y - 12.0) * 0.5)))
+	if ic_r != null:
+		draw_texture(ic_r, Vector2(roundf(_page_next_rect.position.x + (_page_next_rect.size.x - 12.0) * 0.5), roundf(_page_next_rect.position.y + (_page_next_rect.size.y - 12.0) * 0.5)))
+	for pi in range(_page_dot_rects.size()):
+		var dr := _page_dot_rects[pi]
+		var is_cur_p := (pi == _page)
+		var dw_d := 12.0 if is_cur_p else 6.0
+		var dh_d := 6.0
+		var dot_r := Rect2(roundf(dr.position.x + (dr.size.x - dw_d) * 0.5), roundf(dr.position.y + (dr.size.y - dh_d) * 0.5), dw_d, dh_d)
+		M._draw_round_box(self, dot_r, M.COL_HOT if is_cur_p else Color("#C8BEA8"), M.COL_HOT_SIDE if is_cur_p else Color("#ACA28C"), 1, 3)
 	if lcd_wake < 1.0:
 		var flash_b := (1.0 - lcd_wake) * 0.72
 		draw_rect(Rect2(anim_bot_lcd.position + Vector2(3.0, 3.0), anim_bot_lcd.size - Vector2(6.0, 6.0)), Color(0.98, 0.97, 0.92, flash_b), true)
@@ -562,10 +692,10 @@ func _draw_top_screen_content(f: Font) -> void:
 	var coin_ic := M.get_duotone_icon("coin", 12, false)
 	var mile_ic := M.get_duotone_icon("nook_stamp", 12, false)
 
-	# Unified Rich Dual-Column Nintendo DS Upper Display at ALL resolutions (never degraded to a squished strip!)
-	var show_sz := clampf(floorf(minf(body.size.y - 2.0, body.size.x * 0.34)), 54.0, 116.0)
+	# Unified Lush 1:1 Dual-Column Nintendo DS Upper Display at ALL resolutions!
+	var show_sz := clampf(floorf(minf(body.size.y - 4.0, body.size.x * 0.38)), 68.0, 128.0)
 	var preview_box := Rect2(roundf(body.position.x), roundf(body.position.y + (body.size.y - show_sz) * 0.5), show_sz, show_sz)
-	var tx := roundf(preview_box.end.x + (10.0 if _is_compact else 12.0))
+	var tx := roundf(preview_box.end.x + (11.0 if _is_compact else 14.0))
 	var max_rw := maxf(48.0, body.end.x - tx - 2.0)
 
 	if aid == "map" and _mini_map_tex != null:
@@ -581,19 +711,31 @@ func _draw_top_screen_content(f: Font) -> void:
 			var preset := onboarding.player_preset if onboarding != null else "clover"
 			face_tex = ValleyPocketUiTheme.get_character_face_icon(ValleyCharacterRegistry.get_shared(null), preset)
 		if face_tex != null:
-			M.draw_pixel_thumb(self, face_tex, preview_box.grow(-4.0))
+			var tw_p := float(maxi(1, face_tex.get_width()))
+			var th_p := float(maxi(1, face_tex.get_height()))
+			var inner_p := show_sz - 10.0
+			var sc_p := floorf(minf(inner_p / tw_p, inner_p / th_p))
+			if sc_p < 1.0:
+				sc_p = minf(inner_p / tw_p, inner_p / th_p)
+			var dw_p := roundf(tw_p * sc_p)
+			var dh_p := roundf(th_p * sc_p)
+			draw_texture_rect(face_tex, Rect2(roundf(preview_box.position.x + (show_sz - dw_p) * 0.5), roundf(preview_box.position.y + (show_sz - dh_p) * 0.5), dw_p, dh_p), false)
 	else:
 		var card_bg := Color.html(String(ad.get("bg", "#F3EEE1"))) if unlocked else Color("#E8E2D4")
 		M.draw_cozy_card(self, preview_box, card_bg, card_bg.darkened(0.24), Color(0, 0, 0, 0), 3.0)
-		var med_sz := clampf(floorf(show_sz * 0.62), 34.0, 56.0)
-		var med_r := Rect2(roundf(preview_box.position.x + (show_sz - med_sz) * 0.5), roundf(preview_box.position.y + (show_sz - med_sz) * 0.5), med_sz, med_sz)
-		M._draw_round_box(self, med_r, Color("#FFFDF7", 0.88), card_bg.darkened(0.18), 1, 9)
+		var med_sz := clampf(floorf(show_sz * 0.52), 38.0, 60.0)
+		var med_y := roundf(preview_box.position.y + maxf(6.0, (show_sz - med_sz - 18.0) * 0.5))
+		var med_r := Rect2(roundf(preview_box.position.x + (show_sz - med_sz) * 0.5), med_y, med_sz, med_sz)
+		M._draw_round_box(self, med_r, Color("#FFFDF7", 0.90), card_bg.darkened(0.18), 1, 9)
 		var ic := M.get_duotone_icon(String(ad["icon"]), 24, not unlocked)
 		if ic != null:
 			draw_texture(ic, Vector2(roundf(med_r.position.x + (med_sz - 24.0) * 0.5), roundf(med_r.position.y + (med_sz - 24.0) * 0.5)))
+		var cap_y := med_r.end.y + 2.0
+		var cap_h := maxf(14.0, preview_box.end.y - cap_y - 3.0)
+		M.draw_text(self, f, Vector2(preview_box.position.x + 2.0, M.text_baseline_y(cap_y, cap_h, 12)), String(ad["short"]), HORIZONTAL_ALIGNMENT_CENTER, show_sz - 4.0, 12, M.COL_INK_DEEP if unlocked else M.COL_SCREEN_DIM)
 
-	# Right Column: Title + Status Badge + Hairline + Contextual Subtitle + Wallet Strip
-	var row_top := body.position.y + (1.0 if body.size.y < 76.0 else 3.0)
+	# Right Column: Title + Status Badge + Hairline + 2-Line Description + Framed Wallet Strip
+	var row_top := preview_box.position.y + 2.0
 	var title_h := 18.0
 	var badge_s := ""
 	var badge_bg := Color("#FDF3E7")
@@ -614,32 +756,34 @@ func _draw_top_screen_content(f: Font) -> void:
 		M._draw_round_box(self, br, badge_bg, badge_bd, 1, 6)
 		M.draw_text(self, f, Vector2(br.position.x, M.text_baseline_y(br.position.y, br.size.y, 12)), badge_s, HORIZONTAL_ALIGNMENT_CENTER, br.size.x, 12, badge_fg)
 
-	var div_y := roundf(row_top + title_h + 4.0)
+	var div_y := roundf(row_top + title_h + 5.0)
 	M.draw_hairline(self, tx, div_y, max_rw)
 
-	var wal_h := 18.0
-	var wal_y := roundf(body.end.y - wal_h - 1.0)
-	var mid_h := wal_y - (div_y + 4.0)
+	var wal_h := 22.0
+	var wal_y := roundf(preview_box.end.y - wal_h)
+	var mid_h := wal_y - (div_y + 5.0)
 	if mid_h >= 16.0 and not app_desc.is_empty():
 		var desc_lines := M.wrap_text_px(app_desc, max_rw, 12)
 		var max_dl := 2 if mid_h >= 34.0 else 1
 		var dl_sp := 16.0
-		var dl_y0 := roundf(div_y + 4.0 + maxf(0.0, (mid_h - float(mini(max_dl, desc_lines.size())) * dl_sp) * 0.5))
+		var dl_y0 := roundf(div_y + 5.0 + maxf(0.0, (mid_h - float(mini(max_dl, desc_lines.size())) * dl_sp) * 0.5))
 		for li in range(mini(max_dl, desc_lines.size())):
 			var ln := desc_lines[li] if li < max_dl - 1 or desc_lines.size() <= max_dl else M.fit_text_px(app_desc, max_rw, 12)
 			M.draw_text(self, f, Vector2(tx, M.text_baseline_y(dl_y0 + float(li) * dl_sp, dl_sp, 12)), ln, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
-	# Bottom Crisp Dual Wallet Readout (G + 里)
-	var bx_c := tx
+	# Bottom Crisp Framed Dual Wallet Strip (G + 里)
+	var wal_r := Rect2(tx, wal_y, max_rw, wal_h)
+	M._draw_round_box(self, wal_r, Color("#F6F1E3"), Color("#DED5BE"), 1, 6)
+	var bx_c := tx + 7.0
 	if coin_ic != null:
 		draw_texture(coin_ic, Vector2(bx_c, roundf(wal_y + (wal_h - 12.0) * 0.5)))
 		bx_c += 15.0
 	var b_s := "%s G" % IsleWalletScript.format_number(bells_n)
 	M.draw_text(self, f, Vector2(bx_c, M.text_baseline_y(wal_y, wal_h, 12)), b_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
 	var mx_c := bx_c + M.measure_text_px(b_s, 12) + 12.0
-	if mx_c + 34.0 <= body.end.x:
+	if mx_c + 34.0 <= wal_r.end.x - 4.0:
 		if mile_ic != null:
 			draw_texture(mile_ic, Vector2(mx_c, roundf(wal_y + (wal_h - 12.0) * 0.5)))
 			mx_c += 15.0
 		var m_s := "%s 里" % IsleWalletScript.format_number(miles_n)
-		M.draw_text(self, f, Vector2(mx_c, M.text_baseline_y(wal_y, wal_h, 12)), M.fit_text_px(m_s, body.end.x - mx_c, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(mx_c, M.text_baseline_y(wal_y, wal_h, 12)), M.fit_text_px(m_s, wal_r.end.x - mx_c - 4.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)

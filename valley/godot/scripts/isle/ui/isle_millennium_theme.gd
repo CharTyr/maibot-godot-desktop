@@ -39,15 +39,15 @@ const COL_KEY_SIDE := Color("#C2B8A1")
 const COL_KEY_HI := Color("#FFFAF0")
 const COL_KEY_HOVER := Color("#FBF7EC")
 
-const COL_ON := Color("#8FD6A0")
-const COL_ON_INK := Color("#2F3A2B")
-const COL_ON_SIDE := Color("#5FA873")
-const COL_ACCENT_TEXT := Color("#2A7D50")
+const COL_ON := Color("#86D69D")
+const COL_ON_INK := Color("#1E3526")
+const COL_ON_SIDE := Color("#509C68")
+const COL_ACCENT_TEXT := Color("#26754B")
 
-const COL_HOT := Color("#F08A5D")
-const COL_HOT_INK := Color("#3A2A22")
-const COL_HOT_SIDE := Color("#C2643C")
-const COL_HOT_HI := Color("#F9B99B")
+const COL_HOT := Color("#F2885A")
+const COL_HOT_INK := Color("#342018")
+const COL_HOT_SIDE := Color("#BE5A34")
+const COL_HOT_HI := Color("#FFD4BE")
 
 const COL_DANGER := Color("#C2452F")
 const COL_DANGER_SIDE := Color("#8F3020")
@@ -732,35 +732,45 @@ static func _draw_chamfer_rect(ci: CanvasItem, x: float, y: float, w: float, h: 
 
 
 static func draw_chassis(ci: CanvasItem, r: Rect2, floating: bool = true, bg_col: Color = COL_PANEL) -> void:
-	## Material 1: Cozy pixel-stepped molded hardware shell w/ 3-step pillow corners, crisp 1px rim, cream highlight & stepped shadow.
+	## Material 1: Tactile Nintendo-craft molded beige hardware shell w/ 3-step pillow corners,
+	## warm 2-tone floating shadow, molded plastic speck warmth, top-left specular bevel & lower lip.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
 	if w < 10.0 or h < 10.0:
 		return
-	var shell_col := Color("#F3ECDC") if bg_col == COL_PANEL else bg_col
-	var rim_col := COL_LINE
+	var shell_col := Color("#F5EFE0") if bg_col == COL_PANEL else bg_col
+	var rim_col := Color("#5E5448")
 	var rad := 14 if minf(w, h) >= 64.0 else 9
 	var lip_h := 2.0
 	if floating:
-		_draw_round_box(ci, Rect2(x + 1.0, y + lip_h + 2.0, w, h), Color(0.24, 0.20, 0.16, 0.28), Color(0, 0, 0, 0), 0, rad)
+		# Soft 2-step warm pixel contact shadow (grounded toy feel, zero muddy black)
+		_draw_round_box(ci, Rect2(x + 2.0, y + lip_h + 3.0, w, h), Color(0.24, 0.19, 0.14, 0.14), Color(0, 0, 0, 0), 0, rad)
+		_draw_round_box(ci, Rect2(x + 1.0, y + lip_h + 2.0, w, h), Color(0.24, 0.19, 0.14, 0.24), Color(0, 0, 0, 0), 0, rad)
 	# Molded lower plastic lip skirt
-	_draw_round_box(ci, Rect2(x, y + lip_h, w, h), Color("#C4B9A1"), rim_col, 1, rad)
+	_draw_round_box(ci, Rect2(x, y + lip_h, w, h), Color("#C6BAA2"), rim_col, 1, rad)
 	# Main molded shell face with crisp 1px pixel-stepped warm umber outline
 	_draw_round_box(ci, Rect2(x, y, w, h), shell_col, rim_col, 1, rad)
+	# Subtle molded resin micro-grain across large shells (quiet tactile warmth)
+	if w >= 140.0 and h >= 90.0:
+		var sp := get_speck_texture()
+		if sp != null:
+			ci.draw_texture_rect(sp, Rect2(x + 6.0, y + 6.0, w - 12.0, h - 12.0), true, Color(1.0, 1.0, 1.0, 0.45))
 	# Crisp 1px top & bottom pixel bevels inside stepped contour
 	var p_rad := _pixel_radius_from_legacy(rad, int(w), int(h))
 	var top_ins := 4.0 if p_rad >= 4 else (3.0 if p_rad == 3 else 2.0)
 	if w > top_ins * 2.0 + 2.0:
-		ci.draw_rect(Rect2(x + top_ins, y + 1.0, w - top_ins * 2.0, 1.0), Color("#FFFDF6", 0.88), true)
-		ci.draw_rect(Rect2(x + top_ins, y + h - 2.0, w - top_ins * 2.0, 1.0), Color("#D8CEB9", 0.78), true)
+		ci.draw_rect(Rect2(x + top_ins, y + 1.0, w - top_ins * 2.0, 1.0), Color("#FFFDF7", 0.92), true)
+		ci.draw_rect(Rect2(x + top_ins, y + h - 2.0, w - top_ins * 2.0, 1.0), Color("#DDD3BE", 0.85), true)
 	if h > top_ins * 2.0 + 4.0:
-		ci.draw_rect(Rect2(x + 1.0, y + top_ins, 1.0, h - top_ins * 2.0), Color("#FFFDF6", 0.55), true)
+		ci.draw_rect(Rect2(x + 1.0, y + top_ins, 1.0, h - top_ins * 2.0), Color("#FFFDF7", 0.62), true)
+		ci.draw_rect(Rect2(x + w - 2.0, y + top_ins, 1.0, h - top_ins * 2.0), Color("#DDD3BE", 0.48), true)
 
 
 static func draw_lcd_screen(ci: CanvasItem, r: Rect2, dark_scope: bool = false, show_grid: bool = true) -> void:
-	## Material 2: Recessed pixel-stepped dot-matrix LCD / dark oscilloscope w/ crisp 1px inner top-left recessed shadow.
+	## Material 2: Recessed pixel-stepped dot-matrix LCD / dark oscilloscope w/ crisp inner top-left depth shadow
+	## and Nintendo-signature 1px warm bottom-right catch-light rim.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
@@ -768,15 +778,17 @@ static func draw_lcd_screen(ci: CanvasItem, r: Rect2, dark_scope: bool = false, 
 	if w < 8.0 or h < 8.0:
 		return
 	var rad := 9 if minf(w, h) >= 36.0 else 5
-	var fill := COL_SCOPE if dark_scope else COL_SCREEN
-	var bd := Color("#5D574F") if dark_scope else Color("#ABA08C")
+	var fill := COL_SCOPE if dark_scope else Color("#FCF9F1")
+	var bd := Color("#5D574F") if dark_scope else Color("#AEA38F")
 	_draw_round_box(ci, Rect2(x, y, w, h), fill, bd, 1, rad)
-	# Crisp 1px recessed inner top-left depth shadow
+	# Crisp 1px recessed inner top-left depth shadow + bottom-right rim catch-light
 	var p_rad := _pixel_radius_from_legacy(rad, int(w), int(h))
 	var ins := 3.0 if p_rad >= 3 else 2.0
-	var shade_c := Color(0.18, 0.16, 0.14, 0.34) if dark_scope else Color(0.32, 0.28, 0.22, 0.14)
+	var shade_c := Color(0.18, 0.16, 0.14, 0.34) if dark_scope else Color(0.32, 0.27, 0.20, 0.15)
 	if w > ins * 2.0 + 2.0:
 		ci.draw_rect(Rect2(x + ins, y + 1.0, w - ins * 2.0, 1.0), shade_c, true)
+		if not dark_scope:
+			ci.draw_rect(Rect2(x + ins, y + h - 2.0, w - ins * 2.0, 1.0), Color(1.0, 0.99, 0.96, 0.72), true)
 	if h > ins * 2.0 + 2.0:
 		ci.draw_rect(Rect2(x + 1.0, y + ins, 1.0, h - ins * 2.0), shade_c, true)
 	if dark_scope and show_grid:
@@ -788,45 +800,50 @@ static func draw_lcd_screen(ci: CanvasItem, r: Rect2, dark_scope: bool = false, 
 		while gy < y + h - 4.0:
 			ci.draw_rect(Rect2(x + 4.0, gy, w - 8.0, 1.0), Color(COL_SCOPE_GRID.r, COL_SCOPE_GRID.g, COL_SCOPE_GRID.b, 0.42), true)
 			gy += 12.0
+	elif not dark_scope and show_grid and w >= 80.0 and h >= 48.0:
+		var lg := get_lcd_grid_texture()
+		if lg != null:
+			ci.draw_texture_rect(lg, Rect2(x + 4.0, y + 4.0, w - 8.0, h - 8.0), true, Color(1.0, 1.0, 1.0, 0.38))
 
 
 static func draw_keycap(ci: CanvasItem, r: Rect2, tone: String = "normal", pressed: bool = false, hovered: bool = false) -> Rect2:
-	## Material 3: Tactile pixel-stepped 3D mechanical keycap with crisp 2px lower skirt, 1px specular bar & press sink.
+	## Material 3: Tactile pixel-stepped 3D mechanical keycap with crisp 2px lower skirt,
+	## lively warm hover catch-light, glossy top specular bar & genuine depressed press sink.
 	var x := roundf(r.position.x)
 	var y := roundf(r.position.y)
 	var w := roundf(r.size.x)
 	var h := roundf(r.size.y)
 	if w < 8.0 or h < 8.0:
 		return r
-	var face := Color("#FFFBF2") if hovered else Color("#F8F3E6")
-	var side := Color("#C5B9A0")
-	var rim := Color("#6E6252")
-	var hi := Color(1.0, 0.99, 0.96, 0.90)
+	var face := Color("#FFFDF7") if hovered else Color("#F9F4E8")
+	var side := Color("#D3C3A3") if hovered else Color("#C6BAA2")
+	var rim := Color("#8D6D44") if hovered else Color("#685D4E")
+	var hi := Color("#FFF8DC", 0.96) if hovered else Color(1.0, 0.99, 0.96, 0.92)
 	match tone:
 		"mint", "on":
-			face = Color("#9BE0AC") if hovered else COL_ON
+			face = Color("#99E3AF") if hovered else COL_ON
 			side = COL_ON_SIDE
-			rim = Color("#467E56")
-			hi = Color(0.88, 0.99, 0.91, 0.80)
+			rim = Color("#376E48")
+			hi = Color("#DDFCE4", 0.88)
 		"coral", "hot":
-			face = Color("#F69C72") if hovered else COL_HOT
+			face = Color("#FA9B70") if hovered else COL_HOT
 			side = COL_HOT_SIDE
-			rim = Color("#9A4A2B")
-			hi = Color(1.0, 0.88, 0.80, 0.76)
+			rim = Color("#8D3E20")
+			hi = Color(COL_HOT_HI.r, COL_HOT_HI.g, COL_HOT_HI.b, 0.84)
 		"danger":
 			face = Color("#D65943") if hovered else COL_DANGER
 			side = COL_DANGER_SIDE
 			rim = Color("#7E2B1E")
-			hi = Color(0.95, 0.66, 0.58, 0.62)
+			hi = Color(0.95, 0.66, 0.58, 0.68)
 		"gold":
-			face = Color("#FFF7DC") if hovered else Color("#FBF1CF")
-			side = Color("#CFA94E")
-			rim = Color("#8E6E2A")
-			hi = Color(1.0, 0.99, 0.93, 0.88)
+			face = Color("#FFF8E0") if hovered else Color("#FCF2D2")
+			side = Color("#CEA74B")
+			rim = Color("#8B6A26")
+			hi = Color("#FFFDF0", 0.92)
 		"locked":
-			face = Color("#E5DFD0")
-			side = Color("#C4BCAA")
-			rim = Color("#9B9280")
+			face = Color("#E7E1D3")
+			side = Color("#C9C1B0")
+			rim = Color("#A19886")
 			hi = Color(0.96, 0.94, 0.90, 0.55)
 
 	var depth := 1.0 if pressed else 2.0
@@ -839,8 +856,11 @@ static func draw_keycap(ci: CanvasItem, r: Rect2, tone: String = "normal", press
 	_draw_round_box(ci, Rect2(x, y + y_off, w, bh), face, rim, 1, rad)
 	var p_rad := _pixel_radius_from_legacy(rad, int(w), int(bh))
 	var ins := 3.0 if p_rad >= 3 else 2.0
-	if not pressed and w > ins * 2.0 + 2.0:
-		ci.draw_rect(Rect2(x + ins, y + y_off + 1.0, w - ins * 2.0, 1.0), hi, true)
+	if w > ins * 2.0 + 2.0:
+		if pressed:
+			ci.draw_rect(Rect2(x + ins, y + y_off + 1.0, w - ins * 2.0, 1.0), Color(0.22, 0.18, 0.14, 0.16), true)
+		else:
+			ci.draw_rect(Rect2(x + ins, y + y_off + 1.0, w - ins * 2.0, 1.0), hi, true)
 	return Rect2(x + 2.0, y + y_off + 1.0, w - 4.0, maxf(6.0, bh - 2.0))
 
 
@@ -970,18 +990,26 @@ static func draw_slot_keytile(ci: CanvasItem, r: Rect2, selected: bool = false, 
 	var h := roundf(r.size.y)
 	if not occupied and not selected and not hovered:
 		var empty_rad := clampi(int(roundf(minf(w, h) * 0.30)), 6, 10)
-		_draw_round_box(ci, Rect2(x, y, w, h), Color("#EFEADF"), COL_RULE, 1, empty_rad)
+		_draw_round_box(ci, Rect2(x, y, w, h), Color("#EFE9DC"), Color("#D4CBB6"), 1, empty_rad)
+		var p_rad := _pixel_radius_from_legacy(empty_rad, int(w), int(h))
+		var ins := 3.0 if p_rad >= 3 else 2.0
+		if w > ins * 2.0 + 2.0:
+			ci.draw_rect(Rect2(x + ins, y + 1.0, w - ins * 2.0, 1.0), Color("#E2DAC8"), true)
+		if w >= 24.0 and h >= 24.0:
+			ci.draw_rect(Rect2(roundf(x + w * 0.5 - 1.0), roundf(y + h * 0.5 - 1.0), 2.0, 2.0), Color("#DDD4C0"), true)
 		return Rect2(x + 2.0, y + 2.0, w - 4.0, h - 4.0)
 	var tone := "normal"
 	if selected:
 		tone = "coral"
 	elif equipped:
 		tone = "mint"
-	var face := draw_keycap(ci, r, tone, selected or equipped, hovered)
+	var face := draw_keycap(ci, r, tone, false, hovered)
 	if selected or equipped:
 		var well := Rect2(face.position.x + 2.0, face.position.y + 2.0, face.size.x - 4.0, face.size.y - 4.0)
 		var well_rad := maxi(4, clampi(int(roundf(minf(w, h) * 0.42)), 6, 12) - 3)
-		_draw_round_box(ci, well, Color("#FFFBF0") if selected else Color("#E8F6EB"), Color(0, 0, 0, 0), 0, well_rad)
+		_draw_round_box(ci, well, Color("#FFFBF0") if selected else Color("#EAF8ED"), Color(0, 0, 0, 0), 0, well_rad)
+		if selected:
+			draw_focus_brackets(ci, r, 0.0, COL_HOT)
 		return well
 	return face
 
@@ -1358,6 +1386,74 @@ static func draw_pagination_bar(ci: CanvasItem, r: Rect2, page: int, total_pages
 	var next_h := can_next and kstate != null and kstate.is_hovered("pag_next")
 	draw_icon_keycap(ci, next_r, "chevron_right", "", "normal" if can_next else "locked", next_p, next_h)
 	return {"prev_rect": prev_r, "next_rect": next_r}
+
+
+static func draw_focus_brackets(ci: CanvasItem, r: Rect2, phase_s: float = 0.0, col: Color = COL_HOT, halo_col: Color = Color("#FFFDF6")) -> void:
+	## Iconic Nintendo 4-corner crisp pixel L-bracket selection cursor (integer-snapped gentle breathe).
+	if ci == null or r.size.x < 12.0 or r.size.y < 12.0:
+		return
+	var pulse := 1.0 if (phase_s > 0.0 and sin(phase_s * TAU * 2.1) > 0.15) else 0.0
+	var x0 := roundf(r.position.x - 1.0 - pulse)
+	var y0 := roundf(r.position.y - 1.0 - pulse)
+	var x1 := roundf(r.end.x + 1.0 + pulse)
+	var y1 := roundf(r.end.y + 1.0 + pulse)
+	var arm := 6.0 if minf(r.size.x, r.size.y) >= 34.0 else 4.0
+	# Subtle 1px light contrast halo behind each L-bracket so it reads on both light & mint tiles
+	var corners := [
+		[Vector2(x0, y0), Vector2(1, 0), Vector2(0, 1)],
+		[Vector2(x1 - 2.0, y0), Vector2(-1, 0), Vector2(0, 1)],
+		[Vector2(x0, y1 - 2.0), Vector2(1, 0), Vector2(0, -1)],
+		[Vector2(x1 - 2.0, y1 - 2.0), Vector2(-1, 0), Vector2(0, -1)],
+	]
+	for c in corners:
+		var pt := c[0] as Vector2
+		var dx := (c[1] as Vector2).x
+		var dy := (c[2] as Vector2).y
+		var hx := pt.x if dx > 0 else (pt.x - arm + 2.0)
+		var vy := pt.y if dy > 0 else (pt.y - arm + 2.0)
+		ci.draw_rect(Rect2(hx - 1.0, pt.y - 1.0, arm + 2.0, 4.0), halo_col, true)
+		ci.draw_rect(Rect2(pt.x - 1.0, vy - 1.0, 4.0, arm + 2.0), halo_col, true)
+	for c in corners:
+		var pt := c[0] as Vector2
+		var dx := (c[1] as Vector2).x
+		var dy := (c[2] as Vector2).y
+		var hx := pt.x if dx > 0 else (pt.x - arm + 2.0)
+		var vy := pt.y if dy > 0 else (pt.y - arm + 2.0)
+		ci.draw_rect(Rect2(hx, pt.y, arm, 2.0), col, true)
+		ci.draw_rect(Rect2(pt.x, vy, 2.0, arm), col, true)
+
+
+static func draw_empty_state(ci: CanvasItem, r: Rect2, icon_name: String, title: String, subtitle: String = "") -> void:
+	## Warm Nintendo-grade empty state vignette (medallion + 24x24 duotone icon + gentle caption).
+	if ci == null or r.size.x < 48.0 or r.size.y < 48.0:
+		return
+	var f := get_body_font()
+	var has_sub := not subtitle.is_empty() and r.size.y >= 88.0
+	var badge_sz := 38.0
+	var block_h := badge_sz + 24.0 + (16.0 if has_sub else 0.0)
+	var cx := roundf(r.position.x + r.size.x * 0.5)
+	var y0 := roundf(r.position.y + (r.size.y - block_h) * 0.5)
+	var med_r := Rect2(cx - badge_sz * 0.5, y0, badge_sz, badge_sz)
+	_draw_round_box(ci, med_r, Color("#F3EDE0"), Color("#DDD4BF"), 1, 14)
+	if not icon_name.is_empty():
+		var ic := get_duotone_icon(icon_name, 24, true)
+		if ic != null:
+			ci.draw_texture(ic, Vector2(roundf(cx - 12.0), roundf(y0 + (badge_sz - 24.0) * 0.5)))
+	if f != null and not title.is_empty():
+		draw_text(ci, f, Vector2(r.position.x + 8.0, y0 + badge_sz + 18.0), fit_text_px(title, r.size.x - 16.0, 12), HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 16.0, 12, COL_SCREEN_DIM)
+	if f != null and has_sub:
+		draw_text(ci, f, Vector2(r.position.x + 10.0, y0 + badge_sz + 34.0), fit_text_px(subtitle, r.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_CENTER, r.size.x - 20.0, 12, Color("#8E8677"))
+
+
+static func draw_stamp_pip(ci: CanvasItem, pos: Vector2, earned: bool, lit_col: Color = COL_GOLD) -> void:
+	## Crisp 8x8 pixel stamp pip for Nook Miles milestones, Cafe loyalty & daily streaks.
+	var x := roundf(pos.x)
+	var y := roundf(pos.y)
+	if earned:
+		_draw_round_box(ci, Rect2(x, y, 8.0, 8.0), lit_col, Color("#6D5324"), 1, 3)
+		ci.draw_rect(Rect2(x + 2.0, y + 2.0, 2.0, 1.0), Color("#FFFDF4"), true)
+	else:
+		_draw_round_box(ci, Rect2(x, y, 8.0, 8.0), Color("#EAE3D3"), Color("#C9C0AC"), 1, 3)
 
 
 static func draw_pixel_thumb(ci: CanvasItem, tex: Texture2D, avail_rect: Rect2, modulate: Color = Color.WHITE) -> void:

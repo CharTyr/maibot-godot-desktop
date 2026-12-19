@@ -247,8 +247,10 @@ func _draw() -> void:
 	if port_tex != null:
 		var tw := float(maxi(1, port_tex.get_width()))
 		var th := float(maxi(1, port_tex.get_height()))
-		var max_box := _portrait_rect.size.x - (16.0 if _is_compact else 24.0)
-		var sc := minf(max_box / tw, max_box / th)
+		var max_box := _portrait_rect.size.x - (14.0 if _is_compact else 20.0)
+		var sc := floorf(minf(max_box / tw, max_box / th))
+		if sc < 1.0:
+			sc = minf(max_box / tw, max_box / th)
 		var dw := roundf(tw * sc)
 		var dh := roundf(th * sc)
 		draw_texture_rect(
@@ -329,7 +331,7 @@ func _draw() -> void:
 		{"icon": "map", "label": "半球", "val": hemi_s, "sub": "", "col": M.COL_ACCENT_TEXT},
 		{"icon": "apple", "label": "特产", "val": fruit_s, "sub": "", "col": M.COL_INK_DEEP},
 		{"icon": "gift", "label": "生日", "val": bday_s, "sub": "", "col": Color("#B85842")},
-		{"icon": "bell_bag", "label": "资产", "val": "%s 铃" % bells_s, "sub": "%s 里" % miles_s, "col": M.COL_INK_DEEP},
+		{"icon": "bell_bag", "label": "资产", "val": "%s G" % bells_s, "sub": "%s 里" % miles_s, "col": M.COL_INK_DEEP},
 	]
 	for i in range(mini(_info_card_rects.size(), cards_data.size())):
 		var cr := _info_card_rects[i]

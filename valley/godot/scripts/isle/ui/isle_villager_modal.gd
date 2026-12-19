@@ -241,25 +241,25 @@ func _draw() -> void:
 		var tr := Rect2(_lcd_rect.position.x + pad + float(col) * (tw + gap), _lcd_rect.position.y + pad + float(row) * (th + gap), tw, th)
 		var is_sel := (vid == _selected_vid)
 		var is_camper := (villagers != null and not villagers.roster.has(vid))
-		draw_rect(tr, M.COL_HOT if is_sel else M.COL_RULE, true)
-		draw_rect(tr.grow(-2.0 if is_sel else -1.0), Color("#FFF7E4") if is_sel else (Color("#F7EFE8") if is_camper else Color("#F3EFE2")), true)
+		var face_t := M.draw_keycap(self, tr, "mint" if is_sel else "normal", false, is_sel)
+		if is_sel:
+			M.draw_focus_brackets(self, tr, 0.0, M.COL_HOT)
 		var face := ValleyPocketUiTheme.get_character_face_icon(reg, "isle_manager_live" if villagers.manager_only and not villagers.manager_recipe.is_empty() else "isle_npc_%s" % vid)
-		var fsz := 26.0 if _is_compact else 38.0
+		var fsz := 24.0 if _is_compact else 36.0
 		if face != null:
-			draw_texture_rect(face, Rect2(tr.position.x + 5.0, roundf(tr.position.y + (th - fsz) * 0.5), fsz, fsz), false)
+			draw_texture_rect(face, Rect2(roundf(face_t.position.x + 3.0), roundf(face_t.position.y + (face_t.size.y - fsz) * 0.5), fsz, fsz), false)
 		var disp := db.get_npc_name(vid) if db != null else vid
-		var tx_n := tr.position.x + fsz + 8.0
-		M.draw_text(self, f, Vector2(tx_n, roundf(tr.position.y + th * 0.54)), M.fit_text_px(disp, tr.end.x - tx_n - 12.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		var tx_n := face_t.position.x + fsz + 6.0
+		M.draw_text(self, f, Vector2(tx_n, M.text_baseline_y(face_t.position.y, face_t.size.y, 12)), M.fit_text_px(disp, face_t.end.x - tx_n - 10.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 		if is_camper and not _is_compact:
-			M.draw_text(self, f, Vector2(tx_n, tr.position.y + th - 10.0), "访客", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_SIDE)
-		# Hardware LED: Green = External AI Live, Amber = Offline Autonomy
+			M.draw_text(self, f, Vector2(tx_n, face_t.end.y - 6.0), "访客", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_HOT_SIDE)
+		# Hardware LED: Green = External AI Live, Warm Gold = Offline Autonomy
 		var ai_on := _is_ai_online(vid)
-		var led_pos := Vector2(tr.end.x - 12.0, tr.position.y + 5.0)
+		var led_pos := Vector2(face_t.end.x - 9.0, face_t.position.y + 3.0)
 		if ai_on:
 			M.draw_led(self, led_pos, true)
 		elif not is_camper:
-			draw_rect(Rect2(led_pos, Vector2(8.0, 8.0)), M.COL_LINE, true)
-			draw_rect(Rect2(led_pos + Vector2(1.0, 1.0), Vector2(6.0, 6.0)), Color("#E6B84C"), true)
+			M.draw_colored_led(self, led_pos, true, M.COL_GOLD, Color("#FFF7CC"))
 		_tile_hits.append({"rect": tr, "vid": vid})
 
 	# Right Column: Selected Companion Profile Card
@@ -278,33 +278,34 @@ func _draw() -> void:
 	var catchp := String(vdef.get("catchphrase", "呀呼"))
 
 	# Section 1: Portrait + Name + Cozy AI / Autonomy Status Pill
-	var p_sz := 44.0 if _is_compact else 64.0
-	var p_bg := Color.html(String(vdef.get("nameplate_bg", "#EADAC6"))).lerp(Color("#F3EFE2"), 0.72)
-	draw_rect(Rect2(rx, ry, p_sz, p_sz), M.COL_RULE, true)
-	draw_rect(Rect2(rx + 1.0, ry + 1.0, p_sz - 2.0, p_sz - 2.0), p_bg, true)
+	var p_sz := 48.0 if _is_compact else 64.0
+	var p_bg := Color.html(String(vdef.get("nameplate_bg", "#EADAC6"))).lerp(Color("#FAF6EA"), 0.72)
+	M._draw_round_box(self, Rect2(rx, ry, p_sz, p_sz), p_bg, Color("#CFC4AE"), 1, 9)
 	var sel_face := ValleyPocketUiTheme.get_character_face_icon(reg, "isle_manager_live" if villagers.manager_only and not villagers.manager_recipe.is_empty() else "isle_npc_%s" % _selected_vid)
 	if sel_face != null:
-		draw_texture_rect(sel_face, Rect2(rx + 3.0, ry + 3.0, p_sz - 6.0, p_sz - 6.0), false)
+		M.draw_pixel_thumb(self, sel_face, Rect2(rx + 2.0, ry + 2.0, p_sz - 4.0, p_sz - 4.0))
 
 	var ix := rx + p_sz + (10.0 if _is_compact else 14.0)
-	M.draw_text(self, f, Vector2(ix, ry + (14.0 if _is_compact else 20.0)), disp_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+	var info_w := rx + rw - ix
+	M.draw_text(self, f, Vector2(ix, ry + (13.0 if _is_compact else 18.0)), disp_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
 	var meta_s := ("%s · %s · %s" % [p_zh, h_zh, bday]) if _is_compact else ("%s · %s · %s · 「%s」" % [p_zh, h_zh, bday, catchp])
 	if villagers.manager_only:
 		meta_s = "管理小屋"
-	M.draw_text(self, f, Vector2(ix, ry + (30.0 if _is_compact else 40.0)), M.fit_text_px(meta_s, rx + rw - ix, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(ix, ry + (27.0 if _is_compact else 37.0)), M.fit_text_px(meta_s, info_w, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
 	var ai_live := _is_ai_online(_selected_vid)
-	var st_pill := Rect2(ix, ry + (36.0 if _is_compact else 48.0), rx + rw - ix, 20.0 if _is_compact else 24.0)
+	var st_lbl := "露营访客" if is_camper_sel else ("在线" if ai_live else (String(autonomy.call("get_activity_label", _selected_vid, _is_compact)) if (autonomy != null and autonomy.has_method("get_activity_label")) else "海岛漫步"))
+	var st_w := minf(info_w, maxf(84.0, M.measure_text_px(st_lbl, 12) + 46.0))
+	var st_pill := Rect2(ix, ry + (32.0 if _is_compact else 44.0), st_w, 19.0 if _is_compact else 22.0)
 	if is_camper_sel:
-		M.draw_badge_pill(self, st_pill, "tent", "露营访客", Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
+		M.draw_badge_pill(self, st_pill, "tent", st_lbl, Color("#FAF3DF"), M.COL_GOLD, M.COL_INK_DEEP)
 	elif ai_live:
-		M.draw_badge_pill(self, st_pill, "sparkle", "在线", Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
+		M.draw_badge_pill(self, st_pill, "sparkle", st_lbl, Color("#EDF6EE"), M.COL_METER, M.COL_ACCENT_TEXT)
 	else:
-		var act_s := String(autonomy.call("get_activity_label", _selected_vid, _is_compact)) if (autonomy != null and autonomy.has_method("get_activity_label")) else "海岛漫步"
-		M.draw_badge_pill(self, st_pill, "sun", act_s, Color("#FAF3DF"), M.COL_GOLD, Color("#5F4820"))
+		M.draw_badge_pill(self, st_pill, "sun", st_lbl, Color("#FAF3DF"), M.COL_GOLD, Color("#5F4820"))
 
 	# Section 2: 6 Duotone Hearts + Today Stamps
-	var y2 := ry + p_sz + (14.0 if _is_compact else 22.0)
+	var y2 := ry + p_sz + (12.0 if _is_compact else 20.0)
 	M.draw_hairline(self, rx, y2 - 6.0, rw)
 	var f_pts := int(vrec.get("friendship", 25))
 	var tier := IsleVillagersScript.get_friendship_tier(f_pts) if not is_camper_sel else 0
@@ -335,25 +336,26 @@ func _draw() -> void:
 	var ugc_ids: Array = vrec.get("ugc_crafted", []) as Array
 	var show_ids: Array = ugc_ids if not ugc_ids.is_empty() else (vdef.get("house_items", []) as Array)
 	var ws_lbl := ("手作 %d 件" % ugc_ids.size()) if not ugc_ids.is_empty() else ("家中陈设" if villagers.manager_only else "钟爱陈设")
-	M.draw_badge_pill(self, Rect2(rx, y3, 186.0 if _is_compact else 230.0, 20.0 if _is_compact else 24.0), "cube_plus", ws_lbl, Color("#FAF0CE"), M.COL_GOLD, Color("#5F4820"))
+	var ws_w := minf(rw, maxf(104.0, M.measure_text_px(ws_lbl, 12) + 38.0))
+	M.draw_badge_pill(self, Rect2(rx, y3, ws_w, 20.0 if _is_compact else 24.0), "cube_plus", ws_lbl, Color("#FAF0CE"), M.COL_GOLD, Color("#5F4820"))
 
-	var slot_sz := 38.0 if _is_compact else 58.0
+	var slot_sz := 40.0 if _is_compact else 58.0
 	var slot_y := y3 + (26.0 if _is_compact else 34.0)
 	var sel_si := clampi(_selected_ugc_slot, 0, maxi(0, mini(3, show_ids.size()) - 1))
 	for si in range(3):
-		var sr := Rect2(rx + float(si) * (slot_sz + (12.0 if _is_compact else 18.0)), slot_y, slot_sz, slot_sz)
-		var is_sel_u := (si < show_ids.size() and si == sel_si)
-		draw_rect(sr, M.COL_HOT if is_sel_u else M.COL_RULE, true)
-		draw_rect(sr.grow(-2.0 if is_sel_u else -1.0), Color("#FFF7E4") if is_sel_u else Color("#F3EFE2"), true)
-		if si < show_ids.size():
+		var sr := Rect2(rx + float(si) * (slot_sz + (10.0 if _is_compact else 16.0)), slot_y, slot_sz, slot_sz)
+		var has_u := si < show_ids.size()
+		var is_sel_u := (has_u and si == sel_si)
+		var sf := M.draw_slot_keytile(self, sr, is_sel_u, false, false, has_u)
+		if has_u:
 			var iid := String(show_ids[si])
 			var tex: Texture2D = thumb_baker.call("get_thumb", iid, "") as Texture2D if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if tex != null:
-				M.draw_pixel_thumb(self, tex, sr.grow(-2.0))
+				M.draw_pixel_thumb(self, tex, sf)
 			else:
 				var ic2 := M.get_duotone_icon("sofa", 12 if _is_compact else 24)
 				if ic2 != null:
-					draw_texture(ic2, Vector2(roundf(sr.position.x + (slot_sz - float(12 if _is_compact else 24)) * 0.5), roundf(sr.position.y + (slot_sz - float(12 if _is_compact else 24)) * 0.5)))
+					draw_texture(ic2, Vector2(roundf(sf.position.x + (sf.size.x - float(12 if _is_compact else 24)) * 0.5), roundf(sf.position.y + (sf.size.y - float(12 if _is_compact else 24)) * 0.5)))
 			_ugc_hits.append({"rect": sr, "idx": si})
 	# P2-02: Full-width wrapped name strip below workshop slots so even 16-char Chinese UGC names NEVER truncate!
 	if not show_ids.is_empty():

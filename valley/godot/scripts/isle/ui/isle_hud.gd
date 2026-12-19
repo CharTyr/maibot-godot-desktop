@@ -628,16 +628,21 @@ func _draw() -> void:
 		var is_winter := clock.get_season_id() == "winter"
 		var w_icon := "rain" if (is_raining and not is_winter) else ("snow" if is_winter else ("moon" if band == "night" else "sun"))
 		if _is_pixel_desktop():
-			var cr := Rect2(m, roundf(vs.y - m - 38.0), 124.0, 38.0)
+			var cr := Rect2(m, roundf(vs.y - m - 40.0), 128.0, 40.0)
 			M.draw_chassis(self, cr, false, M.COL_PANEL)
 			var sc := Rect2(cr.position.x + 4.0, cr.position.y + 4.0, cr.size.x - 8.0, cr.size.y - 8.0)
 			M.draw_lcd_screen(self, sc, false, false)
-			M.draw_text(self, f, Vector2(roundf(sc.position.x + 6.0), roundf(sc.position.y + 12.0)), hm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 7.0), roundf(sc.position.y + 13.0)), hm, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+			var w_bg := Color("#EBF4FA") if is_winter else (Color("#EBF0F8") if band == "night" else Color("#FDF5DF"))
+			var w_bd := Color("#B8D2E2") if is_winter else (Color("#B4C2DC") if band == "night" else Color("#E2CA88"))
+			var wr := Rect2(roundf(sc.end.x - 21.0), roundf(sc.position.y + 3.0), 18.0, 16.0)
+			M._draw_round_box(self, wr, w_bg, w_bd, 1, 5)
 			var ic := M.get_duotone_icon(w_icon, 12, false)
 			if ic != null:
-				draw_texture(ic, Vector2(roundf(sc.end.x - 16.0), roundf(sc.position.y + 3.0)))
+				draw_texture(ic, Vector2(roundf(wr.position.x + 3.0), roundf(wr.position.y + 2.0)))
+			M.draw_hairline(self, sc.position.x + 6.0, sc.position.y + 16.0, sc.size.x - 32.0, false, Color("#E5DEC9"))
 			var date_s := "%d/%d %s" % [mon, day_n, wd]
-			M.draw_text(self, f, Vector2(roundf(sc.position.x + 6.0), roundf(sc.position.y + 25.0)), date_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(roundf(sc.position.x + 7.0), roundf(sc.position.y + 27.0)), date_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT)
 			M.draw_led(self, Vector2(roundf(sc.end.x - 10.0), roundf(sc.end.y - 9.0)), true)
 		elif _is_compact:
 			var clk_a := maxf(0.66, _chrome_alpha)
@@ -671,11 +676,14 @@ func _draw() -> void:
 		M.draw_chassis(self, _minimap_rect, false, M.COL_PANEL)
 		var inset_m := 4.0 if _is_pixel_desktop() else 6.0
 		var screen_r := Rect2(_minimap_rect.position + Vector2(inset_m, inset_m), _minimap_rect.size - Vector2(inset_m * 2.0, inset_m * 2.0))
-		M.draw_lcd_screen(self, screen_r, true, false)
+		M._draw_round_box(self, screen_r, Color("#607E8E"), Color("#686054"), 1, 5)
 		var inner := Rect2(screen_r.position + Vector2(2.0, 2.0), screen_r.size - Vector2(4.0, 4.0))
 		draw_texture_rect(_minimap_tex, inner, false)
 		var px := roundf(inner.position.x + (float(player_cell.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
 		var py := roundf(inner.position.y + (float(player_cell.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
+		var ping := (int(Time.get_ticks_msec() / 480) % 2) == 0
+		if ping:
+			draw_rect(Rect2(px - 3.0, py - 3.0, 6.0, 6.0), Color("#FFFDF4", 0.85), true)
 		draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_LINE, true)
 		draw_rect(Rect2(px - 1.0, py - 1.0, 2.0, 2.0), M.COL_HOT, true)
 
@@ -707,8 +715,8 @@ func _draw() -> void:
 		var tsz_c := 42.0 if _is_compact else 50.0
 		var tx_c := lcd_c.position.x + 6.0
 		var ty_c := roundf(lcd_c.position.y + (lcd_c.size.y - tsz_c) * 0.5)
-		M._draw_chamfer_rect(self, tx_c, ty_c, tsz_c, tsz_c, 2.0, M.COL_RULE)
-		draw_rect(Rect2(tx_c + 1.0, ty_c + 1.0, tsz_c - 2.0, tsz_c - 2.0), Color("#F3EFE2"), true)
+		var is_new_c := bool(_catch_card.get("is_new", false))
+		M._draw_round_box(self, Rect2(tx_c, ty_c, tsz_c, tsz_c), Color("#FCF5E2") if is_new_c else Color("#F5F0E2"), M.COL_GOLD if is_new_c else M.COL_RULE, 1, 9)
 		var c_iid := String(_catch_card.get("item_id", ""))
 		var c_var := String(_catch_card.get("variant", ""))
 		var c_th: Texture2D = _thumb_baker_ref.get_thumb(c_iid, c_var) if (_thumb_baker_ref != null and _thumb_baker_ref.has_method("get_thumb")) else null
@@ -718,14 +726,28 @@ func _draw() -> void:
 		var avail_c := lcd_c.end.x - ix_c - 8.0
 		var title_c := "%s · %.1fcm" % [String(_catch_card.get("name", "")), float(_catch_card.get("cm", 0.0))]
 		var v_badge := String(_catch_card.get("variant_badge", ""))
-		var badge_w := 98.0 if not v_badge.is_empty() else (68.0 if (bool(_catch_card.get("is_new", false)) or int(_catch_card.get("streak", 0)) >= 2) else 0.0)
-		M.draw_text(self, f, Vector2(ix_c, lcd_c.position.y + (18.0 if _is_compact else 22.0)), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+		var badge_txt := ""
+		var badge_ic := "sparkle"
+		var badge_bg := Color("#FDF4DF")
+		var badge_bd := Color("#DFB553")
+		var badge_fg := Color("#845E18")
 		if not v_badge.is_empty():
-			M.draw_badge_pill(self, Rect2(lcd_c.end.x - 100.0, lcd_c.position.y + 6.0, 94.0, 18.0), "sparkle", v_badge, Color("#FDF4DF"), Color("#DFB553"), Color("#845E18"))
-		elif bool(_catch_card.get("is_new", false)):
-			M.draw_badge_pill(self, Rect2(lcd_c.end.x - 66.0, lcd_c.position.y + 6.0, 60.0, 18.0), "sparkle", "新图鉴", Color("#FDF3E7"), Color("#E6B08E"), M.COL_HOT_SIDE)
+			badge_txt = v_badge
+		elif is_new_c:
+			badge_txt = "新图鉴"
+			badge_bg = Color("#FDF3E7")
+			badge_bd = Color("#E6B08E")
+			badge_fg = M.COL_HOT_SIDE
 		elif int(_catch_card.get("streak", 0)) >= 2:
-			M.draw_badge_pill(self, Rect2(lcd_c.end.x - 68.0, lcd_c.position.y + 6.0, 62.0, 18.0), "fish", "连钓 %d" % int(_catch_card.get("streak", 0)), Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+			badge_txt = "连钓 %d" % int(_catch_card.get("streak", 0))
+			badge_ic = "fish"
+			badge_bg = Color("#EDF6EE")
+			badge_bd = Color("#A9D2B2")
+			badge_fg = M.COL_ACCENT_TEXT
+		var badge_w := roundf(M.measure_text_px(badge_txt, 12) + 46.0) if not badge_txt.is_empty() else 0.0
+		M.draw_text(self, f, Vector2(ix_c, lcd_c.position.y + (18.0 if _is_compact else 22.0)), M.fit_text_px(title_c, avail_c - (badge_w + 8.0 if badge_w > 0.0 else 4.0), 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+		if badge_w > 0.0:
+			M.draw_badge_pill(self, Rect2(lcd_c.end.x - badge_w - 6.0, lcd_c.position.y + 5.0, badge_w, 18.0), badge_ic, badge_txt, badge_bg, badge_bd, badge_fg)
 		var sub_c := String(_catch_card.get("quip", ""))
 		if bool(_catch_card.get("full_pocket", false)):
 			sub_c = "口袋已满！已收录图鉴并暂先放生～"
@@ -733,7 +755,7 @@ func _draw() -> void:
 	elif _toast_ttl > 0.0 and not _toast_text.is_empty():
 		var t_ease := IsleMotionScript.ease_out_ui(maxf(0.15, _toast_vis_t))
 		var t_slide := roundf((1.0 - t_ease) * -8.0)
-		var tw := roundf(M.measure_text_px(_toast_text, 12) + 28.0)
+		var tw := roundf(M.measure_text_px(_toast_text, 12) + 32.0)
 		var th := 24.0 if _is_pixel_desktop() else 30.0
 		var ty_top := maxf(top_banner_base, m + (30.0 if (onboarding != null and onboarding.phase != IsleOnboardingScript.PHASE_ACTIVE) else 2.0)) + t_slide
 		var tr := Rect2(roundf((vs.x - tw) * 0.5), ty_top, tw, th)
@@ -742,6 +764,6 @@ func _draw() -> void:
 			if tr.intersects(sr_st.grow(4.0)):
 				tr.position.y = roundf(sr_st.end.y + 6.0) + t_slide
 		M.draw_chassis(self, tr, true, M.COL_PANEL)
-		M.draw_led(self, Vector2(tr.position.x + 6.0, roundf(tr.position.y + (th - 6.0) * 0.5)), true)
+		M.draw_led(self, Vector2(tr.position.x + 8.0, roundf(tr.position.y + (th - 6.0) * 0.5)), true)
 		var base_y := M.text_baseline_y(tr.position.y, th, 12)
-		M.draw_text(self, f, Vector2(roundf(tr.position.x + 17.0), base_y), _toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(roundf(tr.position.x + 19.0), base_y), _toast_text, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)

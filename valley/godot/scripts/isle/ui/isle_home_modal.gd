@@ -432,26 +432,34 @@ func _draw() -> void:
 		M.draw_text(self, f, Vector2(lr.position.x + 10.0, lr.position.y + 17.0), M.fit_text_px(left_hdr, lr.size.x - 20.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ACCENT_TEXT if fridge_on else M.COL_SCREEN_DIM)
 		M.draw_text(self, f, Vector2(rr.position.x + 10.0, rr.position.y + 17.0), "口袋食材" if is_fr_draw else "口袋", HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
 
+		if _storage_cards.is_empty():
+			M.draw_empty_state(self, Rect2(lr.position.x, lr.position.y + 22.0, lr.size.x, lr.size.y - 26.0), "cooking_pot" if is_fr_draw else "package", "冰箱空空的" if is_fr_draw else "仓库空空的", "点击右侧口袋物品即可收纳")
 		for sc in _storage_cards:
 			var r := sc["rect"] as Rect2
 			var is_sel := (_selected_storage_idx == int(sc["idx"]))
 			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", false, false)
+			if is_sel:
+				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 			var th: Texture2D = thumb_baker.get_thumb(String(sc["id"]), String(sc.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
 				M.draw_pixel_thumb(self, th, cf.grow(-2.0))
 			_draw_freshness_dot(cf, sc.get("slot", {}) as Dictionary)
 			if int(sc["qty"]) > 1:
-				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(sc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_INK_DEEP)
+				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(sc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+		if _pocket_cards.is_empty():
+			M.draw_empty_state(self, Rect2(rr.position.x, rr.position.y + 22.0, rr.size.x, rr.size.y - 26.0), "bag", "口袋空空的")
 		for pc in _pocket_cards:
 			var r := pc["rect"] as Rect2
 			var is_sel := (_selected_pocket_idx == int(pc["slot_idx"]))
 			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", false, false)
+			if is_sel:
+				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 			var th: Texture2D = thumb_baker.get_thumb(String(pc["id"]), String(pc.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
 				M.draw_pixel_thumb(self, th, cf.grow(-2.0))
 			_draw_freshness_dot(cf, pc.get("slot", {}) as Dictionary)
 			if int(pc["qty"]) > 1:
-				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(pc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_INK_DEEP)
+				M.draw_text(self, f, Vector2(cf.position.x, cf.end.y - 2.0), "%d" % int(pc["qty"]), HORIZONTAL_ALIGNMENT_RIGHT, cf.size.x - 3.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 
 		var cols := 4 if _is_compact else 5
 		var ch := 44.0 if _is_compact else 54.0

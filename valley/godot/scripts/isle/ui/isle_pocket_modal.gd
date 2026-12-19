@@ -543,14 +543,13 @@ func _draw() -> void:
 				if ic != null:
 					draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), roundf(face.position.y + (face.size.y - 24.0) * 0.5)))
 
-			# Stack count crisp pixel micro-badge strictly below model zone!
+			# Stack count crisp pixel micro-capsule strictly below model zone!
 			if qty > 1:
 				var qs := str(qty)
-				var qw := f.get_string_size(qs, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-				var qr := Rect2(roundf(face.end.x - qw - 5.0), roundf(face.end.y - 12.0), qw + 4.0, 12.0)
-				draw_rect(Rect2(qr.position.x - 1.0, qr.position.y - 1.0, qr.size.x + 2.0, qr.size.y + 2.0), M.COL_LINE, true)
-				draw_rect(qr, M.COL_SCREEN, true)
-				M.draw_text(self, f, Vector2(roundf(qr.position.x + 2.0), roundf(qr.position.y + 10.0)), qs, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+				var qw := M.measure_text_px(qs, 12)
+				var qr := Rect2(roundf(face.end.x - qw - 6.0), roundf(face.end.y - 13.0), qw + 6.0, 13.0)
+				M._draw_round_box(self, qr, M.COL_SCREEN, M.COL_LINE, 1, 4)
+				M.draw_text(self, f, Vector2(roundf(qr.position.x + 3.0), M.text_baseline_y(qr.position.y, qr.size.y, 12)), qs, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
 
 			# Glowing green hardware LED on equipped tool slot
 			if is_eq:
@@ -581,7 +580,7 @@ func _draw() -> void:
 		var used := pockets.count_used_slots()
 		var cap := maxi(1, pockets.capacity)
 		var cap_s := "%d / %d" % [used, cap]
-		var cap_w := f.get_string_size(cap_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
+		var cap_w := M.measure_text_px(cap_s, 12)
 		var cap_x := roundf(_panel_rect.end.x - pad - cap_w)
 		M.draw_text(self, f, Vector2(cap_x, bl_y), cap_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK)
 		if not _is_compact:

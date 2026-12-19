@@ -380,10 +380,12 @@ func _draw() -> void:
 
 	# === 3. CENTRAL ROUNDED CLAMSHELL HINGE BARREL ===
 	M.draw_chassis(self, hinge_r, false, Color("#CFC5AF"))
-	draw_rect(Rect2(hinge_r.position.x + 30.0, hinge_r.position.y + 2.0, 2.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
-	draw_rect(Rect2(hinge_r.end.x - 32.0, hinge_r.position.y + 2.0, 2.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
+	draw_rect(Rect2(hinge_r.position.x + 30.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
+	draw_rect(Rect2(hinge_r.position.x + 31.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), Color("#F6F1E3", 0.72), true)
+	draw_rect(Rect2(hinge_r.end.x - 32.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), M.COL_LINE, true)
+	draw_rect(Rect2(hinge_r.end.x - 31.0, hinge_r.position.y + 2.0, 1.0, hinge_r.size.y - 4.0), Color("#F6F1E3", 0.72), true)
 	draw_rect(Rect2(roundf(hinge_r.position.x + hinge_r.size.x * 0.5 - 2.0), roundf(hinge_r.position.y + hinge_r.size.y * 0.5 - 2.0), 4.0, 4.0), M.COL_LINE, true)
-	M.draw_led(self, Vector2(hinge_r.end.x - 22.0, roundf(hinge_r.position.y + (hinge_r.size.y - 8.0) * 0.5)), t > 0.15)
+	M.draw_led(self, Vector2(hinge_r.end.x - 22.0, roundf(hinge_r.position.y + (hinge_r.size.y - 6.0) * 0.5)), t > 0.15)
 
 	# === 4. LOWER TOUCH-SCREEN LCD (Exact same width as Upper Screen!) ===
 	var anim_bot_lcd := Rect2(_bot_lcd.position + Vector2(0.0, slide_y), _bot_lcd.size)
@@ -407,9 +409,10 @@ func _draw() -> void:
 			face = M.draw_keycap(self, cr, "locked", false, false)
 		elif is_act:
 			face = M.draw_keycap(self, cr, "mint", is_down, true)
+			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 		else:
 			face = M.draw_tinted_keycap(self, cr, Color.html(String(ad["bg"])), is_down, _kstate.is_hovered(ak))
-		var ic_px := 12 if _is_compact else 24
+		var ic_px := 24
 		var ic := M.get_duotone_icon(String(ad["icon"]), ic_px, not unlocked)
 		if ic != null:
 			draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - float(ic_px)) * 0.5), roundf(face.position.y + (face.size.y - float(ic_px)) * 0.5)))

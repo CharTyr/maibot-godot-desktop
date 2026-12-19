@@ -2036,6 +2036,12 @@ static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 			dur = 0.068
 		"deny":
 			dur = 0.112
+		"blip":
+			dur = 0.032
+		"select":
+			dur = 0.024
+		"fanfare":
+			dur = 0.240
 	var n_samples := int(float(sr) * dur)
 	var pcm := PackedByteArray()
 	pcm.resize(n_samples * 2)
@@ -2123,6 +2129,23 @@ static func _build_sfx_wav(kind: String) -> AudioStreamWAV:
 					var t_d2 := t - 0.056
 					var e_d2 := minf(1.0, t_d2 / 0.0035) * exp(-t_d2 * 58.0)
 					s = (sin(TAU * 185.0 * t_d2) * 0.86 + sin(TAU * 277.5 * t_d2) * 0.10) * e_d2 * 0.25
+			"blip":
+				# Soft Animal Crossing wood-marimba dialogue syllable pop
+				var f_bl := lerpf(510.0, 620.0, clampf(t / dur, 0.0, 1.0))
+				ph1 += TAU * f_bl * inv_sr
+				var e_bl := minf(1.0, t / 0.0025) * exp(-t * 110.0)
+				s = (sin(ph1) * 0.82 + sin(ph1 * 2.0) * 0.15) * e_bl * 0.20
+			"select":
+				# Crisp ceramic-wood slot selection tick
+				var f_sl := lerpf(620.0, 480.0, clampf(t / dur, 0.0, 1.0))
+				ph1 += TAU * f_sl * inv_sr
+				s = sin(ph1) * exp(-t * 150.0) * 0.21
+			"fanfare":
+				# Cozy 3-note Nintendo pentatonic celebration chime (C5 -> E5 -> G5)
+				var f_fa := 523.25 if t < 0.068 else (659.25 if t < 0.136 else 783.99)
+				var lt_fa := t if t < 0.068 else (t - 0.068 if t < 0.136 else t - 0.136)
+				var e_fa := minf(1.0, lt_fa / 0.003) * exp(-lt_fa * 26.0)
+				s = (sin(TAU * f_fa * lt_fa) * 0.78 + sin(TAU * f_fa * 2.0 * lt_fa) * 0.16) * e_fa * 0.28
 		s *= atk * rel
 
 		var q := clampi(int(roundf(s * 32767.0)), -32767, 32767)
@@ -2177,18 +2200,27 @@ static func play_sfx(kind: String, ctx: Node) -> void:
 	_sfx_ring_idx += 1
 	player.bus = "SFX"
 	player.stream = _sfx_streams[kind]
+	if kind == "blip":
+		var blip_pitches := [0.94, 1.00, 1.08, 1.14, 1.02]
+		player.pitch_scale = float(blip_pitches[_sfx_ring_idx % blip_pitches.size()])
+	else:
+		player.pitch_scale = 1.0
 	var target_db := -23.0
 	match kind:
 		"bite":
 			target_db = -19.0
 		"shutter":
 			target_db = -20.5
-		"success", "coin":
+		"success", "coin", "fanfare":
 			target_db = -21.5
 		"confirm":
 			target_db = -22.0
 		"deny":
 			target_db = -22.5
+		"blip":
+			target_db = -26.0
+		"select":
+			target_db = -24.5
 		"close", "drawer", "open", "cancel":
 			target_db = -24.0
 		_:

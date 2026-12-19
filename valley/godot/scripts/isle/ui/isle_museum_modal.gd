@@ -267,7 +267,7 @@ func _draw() -> void:
 	M.draw_lcd_screen(self, grid_r, false, true)
 
 	if _item_cards.is_empty():
-		M.draw_text(self, f, Vector2(grid_r.position.x + 12.0, M.text_baseline_y(grid_r.position.y, grid_r.size.y, 12)), "暂无藏品", HORIZONTAL_ALIGNMENT_CENTER, grid_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_empty_state(self, grid_r, "owl", "暂无可捐赠藏品", "捕鱼、捉虫或挖出化石后可带来展示")
 	else:
 		for ci in range(_item_cards.size()):
 			var cd := _item_cards[ci]
@@ -277,6 +277,8 @@ func _draw() -> void:
 			var is_sel := bool(_selected_slots.get(si, false))
 			var ck := "card_%d" % ci
 			var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+			if is_sel:
+				M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 			var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if th != null:
 				M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(14.0, cf.size.y - 16.0)))

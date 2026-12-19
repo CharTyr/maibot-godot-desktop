@@ -166,14 +166,14 @@ func _gui_input(event: InputEvent) -> void:
 			for i in range(_plus_rects.size()):
 				if _plus_rects[i].has_point(mb.position):
 					if nook_miles != null and nook_miles.can_claim_plus_card(i):
-						ValleyPocketUiTheme.play_sfx("success", self)
+						ValleyPocketUiTheme.play_sfx("fanfare", self)
 						claim_plus_requested.emit(i)
 					accept_event()
 					return
 			if _list_rect.has_point(mb.position):
 				for hb in _tier_hit_boxes:
 					if (hb["rect"] as Rect2).has_point(mb.position):
-						ValleyPocketUiTheme.play_sfx("success", self)
+						ValleyPocketUiTheme.play_sfx("fanfare", self)
 						claim_milestone_requested.emit(String(hb["mid"]), int(hb["tier"]))
 						accept_event()
 						return
@@ -217,6 +217,8 @@ func _draw() -> void:
 		var ready := nook_miles != null and nook_miles.can_claim_plus_card(i)
 		var pk := "plus_%d" % i
 		var face: Rect2 = M.draw_keycap(self, r, "mint" if ready else "gold", ready and _kstate.is_pressed(pk), ready and _kstate.is_hovered(pk))
+		if ready:
+			M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 
 		if not cd.is_empty():
 			if ready:
@@ -224,10 +226,10 @@ func _draw() -> void:
 			var mult := int(cd.get("mult", 1))
 			if mult > 1:
 				var m_tag := "×%d" % mult
-				var tw := f.get_string_size(m_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x + 6.0
-				var tag_r := Rect2(roundf(face.end.x - tw - 3.0), roundf(face.position.y + 3.0), tw, 14.0)
-				draw_rect(tag_r, Color("#A86B22"), true)
-				M.draw_text(self, f, Vector2(roundf(tag_r.position.x + 3.0), roundf(tag_r.position.y + 11.0)), m_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#FFFDF8"))
+				var tw := M.measure_text_px(m_tag, 12) + 8.0
+				var tag_r := Rect2(roundf(face.end.x - tw - 2.0), roundf(face.position.y + 2.0), tw, 15.0)
+				M._draw_round_box(self, tag_r, Color("#C67B28"), Color("#874C16"), 1, 5)
+				M.draw_text(self, f, Vector2(roundf(tag_r.position.x + 4.0), M.text_baseline_y(tag_r.position.y, tag_r.size.y, 12)), m_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, Color("#FFFDF8"))
 
 			var ic_px := 12 if _is_compact else 24
 			var ic := M.get_duotone_icon(String(cd.get("icon", "nook_stamp")), ic_px, false)
@@ -274,40 +276,78 @@ func _draw() -> void:
 		var cr := Rect2(cx, cy, card_w, card_h)
 		if cr.position.y < _list_rect.position.y + 4.0 or cr.end.y > _list_rect.end.y - 4.0:
 			continue
-		# Cozy pillow card inside the LCD well (strictly <= 2 hardware container layers!)
-		M.draw_cozy_card(self, cr, Color("#FAF5E8"), M.COL_RULE, Color("#DDD5C4"), 3.0)
-		M.draw_text(self, f, Vector2(roundf(cr.position.x + 10.0), roundf(cr.position.y + 18.0)), String(md.get("name", "")), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		# Cozy Nintendo Stamp Card inside the LCD well
+		M.draw_cozy_card(self, cr, Color("#FAF6EA"), M.COL_RULE, Color("#DFD6C2"), 3.0)
 		var cur_stat := nook_miles.get_stat(String(md.get("stat", "")))
 		var tiers: Array = md.get("tiers", []) as Array
-		var stamp_sz := 36.0 if _is_compact else 56.0
-		var st_gap := 6.0 if _is_compact else 8.0
-		var st_y := roundf(cr.end.y - stamp_sz - 6.0)
-		for ti in range(mini(5, tiers.size())):
-			var td: Dictionary = tiers[ti] as Dictionary
-			var sr := Rect2(roundf(cr.position.x + 10.0 + float(ti) * (stamp_sz + st_gap)), st_y, stamp_sz, stamp_sz)
-			var claimed := nook_miles.is_tier_claimed(mid, ti)
-			var can_cl := nook_miles.can_claim_tier(mid, ti)
-			var stamp_c: Color = STAMP_COLORS[ti % STAMP_COLORS.size()] as Color
-			if can_cl:
-				var tk := "tier_%s_%d" % [mid, ti]
-				var sf := M.draw_keycap(self, sr, "mint", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
-				var cl_s := "领取"
-				var clw := f.get_string_size(cl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-				M.draw_text(self, f, Vector2(roundf(sf.position.x + (sf.size.x - clw) * 0.5), M.text_baseline_y(sf.position.y, sf.size.y, 12)), cl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK)
-				_tier_hit_boxes.append({"rect": sr, "mid": mid, "tier": ti})
-			elif claimed:
-				M.draw_cozy_card(self, sr, Color("#FBF9F0"), Color("#C9C0AE"), Color(0, 0, 0, 0), 2.5)
-				var st_ic := M.get_duotone_icon("nook_stamp", 12, false, stamp_c, stamp_c.lightened(0.32))
-				if st_ic != null:
-					draw_texture(st_ic, Vector2(roundf(sr.position.x + (stamp_sz - 12.0) * 0.5), roundf(sr.position.y + 7.0)))
-				var d_s := nook_miles.get_tier_claim_date(mid, ti)
-				if not _is_compact and not d_s.is_empty():
-					var dw := f.get_string_size(d_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-					M.draw_text(self, f, Vector2(roundf(sr.position.x + (stamp_sz - dw) * 0.5), roundf(sr.end.y - 7.0)), d_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+		var m_ic := M.get_duotone_icon(String(md.get("icon", "nook_stamp")), 12, false)
+		var title_x := roundf(cr.position.x + 10.0)
+		if m_ic != null:
+			draw_texture(m_ic, Vector2(title_x, roundf(cr.position.y + 7.0)))
+			title_x += 16.0
+		var claimed_cnt := 0
+		for ti_c in range(tiers.size()):
+			if nook_miles.is_tier_claimed(mid, ti_c):
+				claimed_cnt += 1
+		var prog_tag := "%d/%d 章" % [claimed_cnt, tiers.size()]
+		var pt_w := M.measure_text_px(prog_tag, 12) + 12.0
+		M.draw_text(self, f, Vector2(title_x, roundf(cr.position.y + 17.0)), M.fit_text_px(String(md.get("name", "")), cr.end.x - title_x - pt_w - 14.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(cr.end.x - pt_w - 8.0, roundf(cr.position.y + 17.0)), prog_tag, HORIZONTAL_ALIGNMENT_RIGHT, pt_w, 12, M.COL_ACCENT_TEXT if claimed_cnt >= tiers.size() else M.COL_SCREEN_DIM)
+
+		if tiers.size() == 1:
+			# Single-tier milestone card: cozy stamp + description on left, crisp right-aligned reward CTA!
+			var td0: Dictionary = tiers[0] as Dictionary
+			var claimed0 := nook_miles.is_tier_claimed(mid, 0)
+			var can_cl0 := nook_miles.can_claim_tier(mid, 0)
+			var rew0 := int(td0.get("reward", 500))
+			var tgt0 := int(td0.get("target", 1))
+			var desc0 := String(md.get("desc", ""))
+			if desc0.is_empty():
+				desc0 = "进度 %d / %d" % [mini(cur_stat, tgt0), tgt0]
+			var act_w := 92.0 if _is_compact else 118.0
+			var act_h := 28.0 if _is_compact else 34.0
+			var act_r := Rect2(roundf(cr.end.x - act_w - 10.0), roundf(cr.end.y - act_h - 8.0), act_w, act_h)
+			M.draw_stamp_pip(self, Vector2(cr.position.x + 12.0, roundf(act_r.position.y + (act_h - 8.0) * 0.5)), claimed0 or can_cl0, M.COL_ON if can_cl0 else M.COL_GOLD)
+			M.draw_text(self, f, Vector2(cr.position.x + 26.0, M.text_baseline_y(act_r.position.y, act_h, 12)), M.fit_text_px(desc0, act_r.position.x - cr.position.x - 34.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+			if can_cl0:
+				var tk0 := "tier_%s_0" % mid
+				M.draw_icon_keycap(self, act_r, "nook_stamp", "+%d 领" % rew0, "coral", _kstate.is_pressed(tk0), _kstate.is_hovered(tk0))
+				M.draw_focus_brackets(self, act_r, 0.0, M.COL_GOLD)
+				_tier_hit_boxes.append({"rect": act_r, "mid": mid, "tier": 0})
+			elif claimed0:
+				M.draw_badge_pill(self, act_r, "check", "已集章", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 			else:
-				draw_rect(sr, M.COL_RULE, true)
-				draw_rect(Rect2(sr.position.x + 1.0, sr.position.y + 1.0, sr.size.x - 2.0, sr.size.y - 2.0), Color("#E5DFD0"), true)
-				var tgt := int(td.get("target", 1))
-				var ps := "%d" % tgt if _is_compact else "%d/%d" % [mini(cur_stat, tgt), tgt]
-				var pw2 := f.get_string_size(ps, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-				M.draw_text(self, f, Vector2(roundf(sr.position.x + maxf(2.0, (stamp_sz - pw2) * 0.5)), M.text_baseline_y(sr.position.y, stamp_sz, 12)), ps, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				M.draw_badge_pill(self, act_r, "nook_stamp", "+%d 里" % rew0, Color("#F3EDE0"), M.COL_RULE, M.COL_SCREEN_DIM)
+		else:
+			var stamp_sz := 36.0 if _is_compact else 56.0
+			var st_gap := 6.0 if _is_compact else 8.0
+			var st_y := roundf(cr.end.y - stamp_sz - 6.0)
+			for ti in range(mini(5, tiers.size())):
+				var td: Dictionary = tiers[ti] as Dictionary
+				var sr := Rect2(roundf(cr.position.x + 10.0 + float(ti) * (stamp_sz + st_gap)), st_y, stamp_sz, stamp_sz)
+				var claimed := nook_miles.is_tier_claimed(mid, ti)
+				var can_cl := nook_miles.can_claim_tier(mid, ti)
+				var stamp_c: Color = STAMP_COLORS[ti % STAMP_COLORS.size()] as Color
+				if can_cl:
+					var tk := "tier_%s_%d" % [mid, ti]
+					var sf := M.draw_keycap(self, sr, "mint", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
+					M.draw_focus_brackets(self, sr, 0.0, M.COL_HOT)
+					var cl_s := "领取"
+					var clw := M.measure_text_px(cl_s, 12)
+					M.draw_text(self, f, Vector2(roundf(sf.position.x + (sf.size.x - clw) * 0.5), M.text_baseline_y(sf.position.y, sf.size.y, 12)), cl_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK)
+					_tier_hit_boxes.append({"rect": sr, "mid": mid, "tier": ti})
+				elif claimed:
+					M.draw_cozy_card(self, sr, Color("#FBF9F0"), Color("#C9C0AE"), Color(0, 0, 0, 0), 2.5)
+					var st_ic := M.get_duotone_icon("nook_stamp", 12, false, stamp_c, stamp_c.lightened(0.32))
+					if st_ic != null:
+						draw_texture(st_ic, Vector2(roundf(sr.position.x + (stamp_sz - 12.0) * 0.5), roundf(sr.position.y + 7.0)))
+					var d_s := nook_miles.get_tier_claim_date(mid, ti)
+					if not _is_compact and not d_s.is_empty():
+						var dw := M.measure_text_px(d_s, 12)
+						M.draw_text(self, f, Vector2(roundf(sr.position.x + (stamp_sz - dw) * 0.5), roundf(sr.end.y - 7.0)), d_s, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
+				else:
+					M._draw_round_box(self, sr, Color("#EAE4D6"), Color("#CFC6B2"), 1, 7)
+					var tgt := int(td.get("target", 1))
+					var ps := "%d" % tgt if _is_compact else "%d/%d" % [mini(cur_stat, tgt), tgt]
+					var pw2 := M.measure_text_px(ps, 12)
+					M.draw_text(self, f, Vector2(roundf(sr.position.x + maxf(2.0, (stamp_sz - pw2) * 0.5)), M.text_baseline_y(sr.position.y, stamp_sz, 12)), ps, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)

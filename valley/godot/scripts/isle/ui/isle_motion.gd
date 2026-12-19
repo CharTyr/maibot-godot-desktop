@@ -51,7 +51,8 @@ static func calc_tab_switch_alpha(elapsed_s: float, duration_s: float = TAB_SWIT
 
 
 static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR_S) -> void:
-	## Interruptible $animate modal entrance: scale(0.955 -> 1.0) + alpha(0 -> 1) + 6px upward settle.
+	## Pixel-locked Nintendo modal entrance: zero fractional scale blur!
+	## Crisp 8px upward spring-settle (+8 -> -1 -> 0px) + snappy fade-in (100% pixel-grid aligned on every frame).
 	if ctrl == null or not is_instance_valid(ctrl) or not ctrl.is_inside_tree():
 		return
 	if DisplayServer.get_name() == "headless":
@@ -72,17 +73,24 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 		return
 	var base_y: float = float(ctrl.get_meta("_isle_motion_base_y")) if ctrl.has_meta("_isle_motion_base_y") else ctrl.position.y
 	ctrl.set_meta("_isle_motion_base_y", base_y)
-	ctrl.pivot_offset = sz * 0.5
-	ctrl.scale = Vector2(0.955, 0.955)
+	ctrl.scale = Vector2.ONE
 	ctrl.modulate.a = 0.0
-	ctrl.position.y = base_y + 6.0
+	ctrl.position.y = roundf(base_y + 8.0)
+	var t_rise := maxf(0.08, duration_s * 0.68)
+	var t_settle := maxf(0.04, duration_s * 0.32)
 	var tw := ctrl.create_tween()
 	tw.set_parallel(true)
 	tw.set_trans(Tween.TRANS_QUINT)
 	tw.set_ease(Tween.EASE_OUT)
-	tw.tween_property(ctrl, "scale", Vector2.ONE, duration_s)
-	tw.tween_property(ctrl, "modulate:a", 1.0, duration_s * 0.82)
-	tw.tween_property(ctrl, "position:y", base_y, duration_s)
+	tw.tween_property(ctrl, "modulate:a", 1.0, duration_s * 0.72)
+	tw.tween_method(func(v: float) -> void:
+		if is_instance_valid(ctrl):
+			ctrl.position.y = roundf(v)
+	, base_y + 8.0, base_y - 1.0, t_rise)
+	tw.chain().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT).tween_method(func(v: float) -> void:
+		if is_instance_valid(ctrl):
+			ctrl.position.y = roundf(v)
+	, base_y - 1.0, base_y, t_settle)
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):
 			ctrl.position.y = base_y
@@ -93,7 +101,7 @@ static func animate_modal_open(ctrl: Control, duration_s: float = MODAL_OPEN_DUR
 
 
 static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), duration_s: float = EXIT_DUR_S) -> void:
-	## Snappy 115ms ease-out scale 1.0 -> 0.965 + fade-out exit (never scale(0));
+	## Snappy pixel-locked exit (+6px soft drop + fade-out, zero scale blur);
 	## ALWAYS completes immediately/synchronously in headless mode or when outside scene tree!
 	if ctrl == null or not is_instance_valid(ctrl):
 		if on_done.is_valid():
@@ -121,12 +129,15 @@ static func animate_modal_close(ctrl: Control, on_done: Callable = Callable(), d
 	if not ctrl.has_meta("_isle_motion_prev_mf"):
 		ctrl.set_meta("_isle_motion_prev_mf", int(ctrl.mouse_filter))
 	ctrl.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	ctrl.pivot_offset = ctrl.size * 0.5
+	ctrl.scale = Vector2.ONE
 	var tw := ctrl.create_tween()
 	tw.set_parallel(true)
 	tw.set_trans(Tween.TRANS_QUINT)
 	tw.set_ease(Tween.EASE_OUT)
-	tw.tween_property(ctrl, "scale", Vector2(0.965, 0.965), duration_s)
+	tw.tween_method(func(v: float) -> void:
+		if is_instance_valid(ctrl):
+			ctrl.position.y = roundf(v)
+	, ctrl.position.y, base_y + 6.0, duration_s)
 	tw.tween_property(ctrl, "modulate:a", 0.0, duration_s)
 	tw.finished.connect(func() -> void:
 		if is_instance_valid(ctrl):

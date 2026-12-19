@@ -205,8 +205,8 @@ func _draw() -> void:
 		draw_texture_rect(_map_tex, inner, false)
 		var px := roundf(inner.position.x + (float(player_cell.x) / float(IsleTileMapScript.WIDTH)) * inner.size.x)
 		var py := roundf(inner.position.y + (float(player_cell.y) / float(IsleTileMapScript.HEIGHT)) * inner.size.y)
-		draw_rect(Rect2(px - 4.0, py - 4.0, 8.0, 8.0), M.COL_LINE, true)
-		draw_rect(Rect2(px - 3.0, py - 3.0, 6.0, 6.0), M.COL_HOT, true)
+		M._draw_round_box(self, Rect2(px - 5.0, py - 5.0, 10.0, 10.0), Color("#FFFDF4"), M.COL_LINE, 1, 5)
+		draw_rect(Rect2(px - 2.0, py - 2.0, 4.0, 4.0), M.COL_HOT, true)
 
 	# Right Recessed Dot-Matrix LCD Legend Panel
 	var lx := roundf(_map_rect.end.x + (10.0 if _is_compact else 16.0))
@@ -228,6 +228,5 @@ func _draw() -> void:
 		if ey + 14.0 > ly + lh:
 			break
 		var ed: Dictionary = entries[i] as Dictionary
-		draw_rect(Rect2(lx + 10.0, ey + 2.0, 10.0, 10.0), M.COL_LINE, true)
-		draw_rect(Rect2(lx + 11.0, ey + 3.0, 8.0, 8.0), ed["c"] as Color, true)
-		M.draw_text(self, f, Vector2(lx + 26.0, ey + 11.0), String(ed["t"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)
+		M._draw_round_box(self, Rect2(lx + 10.0, ey + 2.0, 10.0, 10.0), ed["c"] as Color, M.COL_LINE, 1, 3)
+		M.draw_text(self, f, Vector2(lx + 26.0, M.text_baseline_y(ey, 14.0, 12)), String(ed["t"]), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_INK)

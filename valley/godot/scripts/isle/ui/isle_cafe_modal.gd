@@ -356,6 +356,8 @@ func _draw() -> void:
 		var is_sel := (bid == _selected_brew_id)
 		var bk := "brew_%d" % bi
 		var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(bk), _kstate.is_hovered(bk))
+		if is_sel:
+			M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 		var thumb_id := _brew_thumb_id(bid, _mode)
 		var th: Texture2D = thumb_baker.get_thumb(thumb_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		if th == null and thumb_baker != null and thumb_baker.has_method("get_thumb"):
@@ -367,8 +369,8 @@ func _draw() -> void:
 			M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cy0, cf.size.x - 4.0, tsz))
 		var b_nm := M.fit_text_px(String(bd.get("name", bid)), cf.size.x - 8.0, 12)
 		var nm_row_y := cy0 + tsz + (1.0 if _is_compact else 3.0)
-		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(nm_row_y, 16.0, 12)), b_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_INK_DEEP)
-		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(nm_row_y + (15.0 if _is_compact else 18.0), 16.0, 12)), "%d G" % cost_now, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ACCENT_TEXT)
+		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(nm_row_y, 16.0, 12)), b_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(cf.position.x + 4.0, M.text_baseline_y(nm_row_y + (15.0 if _is_compact else 18.0), 16.0, 12)), "%d G" % cost_now, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 8.0, 12, M.COL_ON_INK if is_sel else M.COL_ACCENT_TEXT)
 
 	# Right panel: Clean centered cup showcase, blend name, price + stamina pills, next reward (if <7) & CTA
 	var sel_b := _selected_brew()

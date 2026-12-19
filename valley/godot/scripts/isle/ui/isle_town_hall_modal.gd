@@ -523,12 +523,16 @@ func _draw_tune_tab(f: Font) -> void:
 
 	var presets := db.town_hall_data.get("tune_presets", []) as Array if db != null else []
 	var px_p := play_r.end.x + 8.0
+	var max_p_end := _body_rect.end.x - pad - 80.0
 	for pi in range(mini(3, presets.size())):
 		var pd := presets[pi] as Dictionary
-		var pw := 68.0 if _is_compact else 88.0
+		var p_nm := String(pd.get("name", "预设"))
+		var pw := roundf(maxf(72.0 if _is_compact else 88.0, M.measure_text_px(p_nm, 12) + 22.0))
+		if px_p + pw > max_p_end:
+			pw = maxf(54.0, max_p_end - px_p)
 		var pr := Rect2(px_p, y0, pw, top_h)
 		var pk := "tune_preset_%d" % pi
-		M.draw_icon_keycap(self, pr, "", String(pd.get("name", "预设")), "normal", _kstate.is_pressed(pk), _kstate.is_hovered(pk))
+		M.draw_icon_keycap(self, pr, "", p_nm, "normal", _kstate.is_pressed(pk), _kstate.is_hovered(pk))
 		_hit_boxes.append({"rect": pr, "kind": "tune_preset", "val": pd.get("notes", []), "hit_key": pk})
 		px_p += pw + 6.0
 
@@ -557,10 +561,14 @@ func _draw_tune_tab(f: Font) -> void:
 		var knob_h := 16.0 if _is_compact else 22.0
 		var ky := roundf(cr.end.y - knob_h - frac * (col_h - knob_h))
 		var kcol := Color("#F08A5D") if nv <= 4 else (Color("#E6B84C") if nv <= 9 else (Color("#8FD6A0") if nv <= 12 else Color("#78C4E4")))
-		draw_rect(Rect2(cx + 2.0, ky, col_w - 4.0, knob_h), kcol, true)
+		var kr := Rect2(cx + 2.0, ky, col_w - 4.0, knob_h)
+		var is_cur_col := (ci == _tune_play_step or ci == _sel_tune_col)
+		M._draw_round_box(self, kr, kcol, Color("#FFFDF4") if is_cur_col else kcol.darkened(0.36), 1, 4)
+		if kr.size.x > 6.0:
+			draw_rect(Rect2(kr.position.x + 2.0, kr.position.y + 1.0, kr.size.x - 4.0, 1.0), kcol.lightened(0.28), true)
 		var nl := IsleTownHallScript.NOTE_LABELS[clampi(nv, 0, 15)]
-		M.draw_text(self, f, Vector2(cx, ky + (12.0 if _is_compact else 16.0)), nl, HORIZONTAL_ALIGNMENT_CENTER, col_w, 12, M.COL_INK_DEEP)
-		M.draw_led(self, Vector2(roundf(cx + (col_w - 8.0) * 0.5), cr.end.y + 4.0), ci == _tune_play_step or ci == _sel_tune_col)
+		M.draw_text(self, f, Vector2(cx, M.text_baseline_y(kr.position.y, kr.size.y, 12)), nl, HORIZONTAL_ALIGNMENT_CENTER, col_w, 12, M.COL_INK_DEEP)
+		M.draw_led(self, Vector2(roundf(cx + (col_w - 6.0) * 0.5), cr.end.y + 4.0), is_cur_col)
 
 
 func _draw_flag_tab(f: Font) -> void:

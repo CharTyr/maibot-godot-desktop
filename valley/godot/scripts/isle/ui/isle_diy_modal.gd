@@ -486,19 +486,21 @@ func _draw() -> void:
 		var can_mk := bool(diy.can_craft_on(rid, pockets, cur_st if at_workbench else rec_st, 1).get("ok", false))
 		var ck := "card_%d" % ci
 		var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+		if is_sel:
+			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 		var thumb: Texture2D = thumb_baker.get_thumb(out_id) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		var avail_h := maxf(24.0, cf.size.y - 16.0)
 		if thumb != null:
 			M.draw_pixel_thumb(self, thumb, Rect2(cf.position.x + 2.0, cf.position.y + 1.0, cf.size.x - 4.0, avail_h))
 		M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), can_mk)
 		var short_nm := M.fit_text_px(db.get_item_name(out_id), cf.size.x - 6.0, 12)
-		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), short_nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else (M.COL_INK_DEEP if can_mk else M.COL_SCREEN_DIM))
 
 	var total_p := maxi(1, int(ceil(float(_filtered_recipes().size()) / float(per_page))))
 	_pag_rects = M.draw_pagination_bar(self, pag_r, _page, total_p, _is_compact, _kstate)
 
 	if _selected_recipe_id.is_empty():
-		M.draw_text(self, f, Vector2(right_r.position.x + 8.0, right_r.position.y + 40.0), "暂无配方", HORIZONTAL_ALIGNMENT_CENTER, right_r.size.x - 16.0, 12, M.COL_SCREEN_DIM)
+		M.draw_empty_state(self, right_r, "diy_card", "暂无配方", "拾取漂流瓶或探索岛屿可学会新配方")
 		return
 
 	var srec := db.get_recipe(_selected_recipe_id)
@@ -586,7 +588,7 @@ func _draw() -> void:
 func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, per_page: int) -> void:
 	var clist := _customizable_pocket_slots()
 	if _card_rects.is_empty():
-		M.draw_text(self, f, Vector2(left_r.position.x + 12.0, left_r.position.y + left_r.size.y * 0.45), "暂无可改色物品", HORIZONTAL_ALIGNMENT_CENTER, left_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_empty_state(self, left_r, "palette", "暂无可改色物品", "随身携带可定制家具即可改色")
 	for ci in range(_card_rects.size()):
 		var cd := _card_rects[ci]
 		var cr := cd["rect"] as Rect2
@@ -596,11 +598,13 @@ func _draw_customize_mode(f: Font, left_r: Rect2, right_r: Rect2, pag_r: Rect2, 
 		var is_sel := (si == _selected_cust_slot)
 		var ck := "card_%d" % ci
 		var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+		if is_sel:
+			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 		var th: Texture2D = thumb_baker.get_thumb(c_iid, var_s) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 		var avail_h := maxf(24.0, cf.size.y - 16.0)
 		if th != null:
 			M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cf.position.y + 1.0, cf.size.x - 4.0, avail_h))
-		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), M.fit_text_px(db.get_item_name(c_iid), cf.size.x - 6.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_INK_DEEP)
+		M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 3.0), M.fit_text_px(db.get_item_name(c_iid), cf.size.x - 6.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
 
 	_pag_rects = M.draw_pagination_bar(self, pag_r, _page, maxi(1, int(ceil(float(clist.size()) / float(per_page)))), _is_compact, _kstate)
 

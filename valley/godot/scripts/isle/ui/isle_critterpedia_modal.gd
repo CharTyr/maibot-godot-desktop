@@ -355,6 +355,8 @@ func _draw() -> void:
 		var is_sel := (cid == _selected_id)
 		var ck := "cell_%d" % ci
 		var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+		if is_sel:
+			M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 		var trect := cf.grow(-1.0)
 		if caught:
 			var th: Texture2D = thumb_baker.get_thumb(cid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null

@@ -320,8 +320,11 @@ func _draw() -> void:
 		if is_hov:
 			sc += (sc - _center_pos).normalized() * 3.0
 		var sr := Rect2(roundf(sc.x - _slot_radius), roundf(sc.y - _slot_radius), roundf(_slot_radius * 2.0), roundf(_slot_radius * 2.0))
-		var face := M.draw_keycap(self, sr, "mint" if is_hov else "normal", is_hov, is_hov)
-		var ic_px := 12 if compact else 24
+		var is_sel_r := (i == active_i)
+		var face := M.draw_keycap(self, sr, "mint" if (is_hov or is_sel_r) else "normal", false, is_hov)
+		if is_hov or is_sel_r:
+			M.draw_focus_brackets(self, sr, 0.0, M.COL_HOT)
+		var ic_px := 24
 		var ic := M.get_duotone_icon(String(rdef.get("icon", "sparkle")), ic_px)
 		if ic != null:
 			draw_texture(ic, Vector2(roundf(face.position.x + (face.size.x - float(ic_px)) * 0.5), roundf(face.position.y + (face.size.y - float(ic_px)) * 0.5)))

@@ -137,7 +137,7 @@ func _process(delta: float) -> void:
 		_shown_chars = minf(float(_full_text.length()), _shown_chars + delta * 34.0)
 		var cur_i := int(_shown_chars)
 		if cur_i > prev_i and (cur_i % 3 == 0):
-			ValleyPocketUiTheme.play_sfx("tab", self)
+			ValleyPocketUiTheme.play_sfx("blip", self)
 		if cur_i >= _full_text.length():
 			_text_done = true
 	if _text_done and not _choices.is_empty():
@@ -167,7 +167,7 @@ func _gui_input(event: InputEvent) -> void:
 			for i in range(_choice_rects.size()):
 				if _choice_rects[i].has_point(mp) and _choice_idx != i:
 					_choice_idx = i
-					ValleyPocketUiTheme.play_sfx("hover", self)
+					ValleyPocketUiTheme.play_sfx("select", self)
 					queue_redraw()
 	elif event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 		var mb := event as InputEventMouseButton
@@ -233,45 +233,46 @@ func _draw() -> void:
 	if f == null:
 		return
 
-	# Overlapping Colored Mechanical Nameplate Keycap w/ active green LED
+	# Overlapping Pixel-Rounded Mechanical Nameplate Pill w/ active green LED
 	if not _speaker_name.is_empty():
-		var np_h := 26.0 if _is_compact else 32.0
+		var np_h := 24.0 if _is_compact else 30.0
 		var np_pad := 12.0 if _is_compact else 16.0
-		var name_w := f.get_string_size(_speaker_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12).x
-		var np_w := roundf(maxf(80.0, name_w + np_pad * 2.0 + 14.0))
-		var np_r := Rect2(bx + (14.0 if _is_compact else 24.0), by - (10.0 if _is_compact else 12.0), np_w, np_h)
-		# Cozy rounded colored mechanical badge with 3px extruded skirt
-		M._draw_chamfer_rect(self, np_r.position.x, np_r.position.y, np_w, np_h, 2.0, M.COL_LINE)
-		draw_rect(Rect2(np_r.position.x + 2.0, np_r.position.y + 2.0, np_w - 4.0, np_h - 4.0), _nameplate_bg, true)
-		draw_rect(Rect2(np_r.position.x + 2.0, np_r.position.y + 2.0, np_w - 4.0, 2.0), _nameplate_bg.lightened(0.24), true)
-		draw_rect(Rect2(np_r.position.x + 2.0, np_r.end.y - 5.0, np_w - 4.0, 3.0), _nameplate_bg.darkened(0.24), true)
-		M.draw_led(self, Vector2(np_r.position.x + 8.0, roundf(np_r.position.y + (np_h - 11.0) * 0.5)), true)
-		var ny := roundf(np_r.position.y + (np_h - 3.0 + f.get_ascent(12) - f.get_descent(12)) * 0.5)
-		M.draw_text(self, f, Vector2(roundf(np_r.position.x + 22.0), ny), _speaker_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, _nameplate_fg)
+		var name_w := M.measure_text_px(_speaker_name, 12)
+		var np_w := roundf(maxf(74.0, name_w + np_pad * 2.0 + 14.0))
+		var np_r := Rect2(bx + (14.0 if _is_compact else 24.0), by - (12.0 if _is_compact else 14.0), np_w, np_h)
+		var np_rim := _nameplate_bg.darkened(0.45).lerp(M.COL_LINE, 0.4)
+		M._draw_round_box(self, Rect2(np_r.position.x, np_r.position.y + 2.0, np_w, np_h), _nameplate_bg.darkened(0.28), np_rim, 1, 9)
+		M._draw_round_box(self, np_r, _nameplate_bg, np_rim, 1, 9)
+		draw_rect(Rect2(np_r.position.x + 3.0, np_r.position.y + 1.0, np_w - 6.0, 1.0), _nameplate_bg.lightened(0.26), true)
+		M.draw_led(self, Vector2(np_r.position.x + 8.0, roundf(np_r.position.y + (np_h - 6.0) * 0.5)), true)
+		var ny := M.text_baseline_y(np_r.position.y, np_h, 12)
+		M.draw_text(self, f, Vector2(roundf(np_r.position.x + 20.0), ny), _speaker_name, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, _nameplate_fg)
 
-	# Dialogue text inside recessed LCD
+	# Dialogue text inside recessed LCD (Chinese Kinsoku punctuation-safe wrap!)
 	var fsz := 12 if _is_compact else 24
 	var pad_x := 12.0 if _is_compact else 18.0
 	var pad_top := 12.0 if _is_compact else 16.0
 	var line_h := 20.0 if _is_compact else 34.0
-	var max_w := lcd_r.size.x - pad_x * 2.0 - 18.0
+	var max_w := lcd_r.size.x - pad_x * 2.0 - 20.0
 	var shown_str := _full_text.substr(0, int(_shown_chars))
-	var lines := _wrap_text(f, shown_str, fsz, max_w)
+	var lines := M.wrap_text_px(shown_str, max_w, fsz)
 	for i in range(mini(lines.size(), 3)):
 		var ty := roundf(lcd_r.position.y + pad_top + float(i) * line_h + f.get_ascent(fsz))
 		M.draw_text(self, f, Vector2(roundf(lcd_r.position.x + pad_x), ty), lines[i], HORIZONTAL_ALIGNMENT_LEFT, -1, fsz, M.COL_SCREEN_INK)
 
-	# Bouncing Coral continuation pixel triangle
+	# Bouncing Coral continuation pixel triangle w/ crisp rim highlight
 	if _text_done and _choices.is_empty():
 		var bob := roundf(sin(_bob_t * TAU * 2.8) * 2.0)
-		var tx := roundf(lcd_r.end.x - 22.0)
-		var ty := roundf(lcd_r.end.y - 16.0 + bob)
-		draw_rect(Rect2(tx, ty, 12.0, 2.0), M.COL_HOT, true)
-		draw_rect(Rect2(tx + 2.0, ty + 2.0, 8.0, 2.0), M.COL_HOT, true)
-		draw_rect(Rect2(tx + 4.0, ty + 4.0, 4.0, 2.0), M.COL_HOT, true)
-		draw_rect(Rect2(tx + 5.0, ty + 6.0, 2.0, 2.0), M.COL_HOT, true)
+		var tx := roundf(lcd_r.end.x - 20.0)
+		var ty := roundf(lcd_r.end.y - 14.0 + bob)
+		draw_rect(Rect2(tx - 1.0, ty - 1.0, 12.0, 3.0), M.COL_LINE, true)
+		draw_rect(Rect2(tx + 1.0, ty + 2.0, 8.0, 2.0), M.COL_LINE, true)
+		draw_rect(Rect2(tx + 3.0, ty + 4.0, 4.0, 2.0), M.COL_LINE, true)
+		draw_rect(Rect2(tx, ty, 10.0, 2.0), M.COL_HOT, true)
+		draw_rect(Rect2(tx + 2.0, ty + 2.0, 6.0, 2.0), M.COL_HOT, true)
+		draw_rect(Rect2(tx + 4.0, ty + 4.0, 2.0, 2.0), M.COL_HOT, true)
 
-	# Right-floating Millennium Branching Choice Pills w/ 150ms ease-out entrance & interactive keycap feedback
+	# Right-floating Millennium Branching Choice Pills w/ 150ms ease-out entrance & lifted Nintendo focus
 	_choice_rects.clear()
 	if _text_done and not _choices.is_empty():
 		var pop_k := 1.0 if DisplayServer.get_name() == "headless" else IsleMotionScript.ease_out_ui(_choice_pop_t)
@@ -280,8 +281,8 @@ func _draw() -> void:
 		var row_h := 28.0 if _is_compact else 36.0
 		var ch := float(_choices.size()) * row_h + 16.0
 		var cx := roundf(bx + bw - cw - 6.0)
-		var cy := roundf(by - ch - 10.0 + pop_dy)
-		M.draw_chassis(self, Rect2(cx, cy, cw, ch), true, M.COL_SHELL)
+		var cy := roundf(by - ch - 12.0 + pop_dy)
+		M.draw_chassis(self, Rect2(cx, cy, cw, ch), true, M.COL_PANEL)
 		for i in range(_choices.size()):
 			var cd: Dictionary = _choices[i] as Dictionary
 			var rr := Rect2(cx + 8.0, cy + 8.0 + float(i) * row_h, cw - 16.0, row_h - 4.0)
@@ -290,15 +291,16 @@ func _draw() -> void:
 			var sel := (i == _choice_idx)
 			var is_hov := _kstate.is_hovered(ck)
 			var is_prs := _kstate.is_pressed(ck)
-			var face := M.draw_keycap(self, rr, "mint" if sel else "normal", is_prs or (sel and not is_hov), is_hov)
+			var face := M.draw_keycap(self, rr, "mint" if sel else "normal", is_prs, is_hov or sel)
 			if sel:
-				var ax := roundf(face.position.x + 6.0)
+				var nudge := roundf(sin(_bob_t * TAU * 3.0) * 1.0)
+				var ax := roundf(face.position.x + 6.0 + nudge)
 				var ay := roundf(face.position.y + (face.size.y - 8.0) * 0.5)
 				draw_rect(Rect2(ax, ay, 2.0, 8.0), M.COL_HOT, true)
 				draw_rect(Rect2(ax + 2.0, ay + 2.0, 2.0, 4.0), M.COL_HOT, true)
 				draw_rect(Rect2(ax + 4.0, ay + 3.0, 2.0, 2.0), M.COL_HOT, true)
 			var lbl := String(cd.get("label", ""))
-			var ly := roundf(face.position.y + (face.size.y + f.get_ascent(12) - f.get_descent(12)) * 0.5)
+			var ly := M.text_baseline_y(face.position.y, face.size.y, 12)
 			M.draw_text(self, f, Vector2(roundf(face.position.x + 18.0), ly), M.fit_text_px(lbl, face.size.x - 24.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_ON_INK if sel else M.COL_INK_DEEP)
 
 

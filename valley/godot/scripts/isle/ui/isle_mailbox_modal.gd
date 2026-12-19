@@ -488,7 +488,8 @@ func _draw_inbox_tab(f: Font, tab_dy: float) -> void:
 
 	var uncl_total := mailbox.unclaimed_count()
 	if sel_letter.is_empty():
-		M.draw_text(self, f, Vector2(rr.position.x + 12.0, M.text_baseline_y(rr.position.y, rr.size.y, 12)), "暂无信件", HORIZONTAL_ALIGNMENT_CENTER, rr.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+		M.draw_empty_state(self, lr, "envelope_open", "暂无来信")
+		M.draw_empty_state(self, rr, "mail", "信箱空空的", "岛上寄来的信件与包裹会出现在这里")
 		return
 
 	# Right Warm Parchment Stationery Sheet w/ Coral Wax Seal Emblem!

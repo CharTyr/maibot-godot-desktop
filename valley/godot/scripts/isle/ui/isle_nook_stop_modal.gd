@@ -518,10 +518,12 @@ func _draw() -> void:
 			var done := nook_stop.redeemed_once.has(oid)
 			var ck := "card_%d" % ci
 			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
-			var ty_c := roundf(cf.position.y + cf.size.y * 0.5 + 4.0)
-			M.draw_text(self, f, Vector2(cf.position.x + 10.0, ty_c), M.fit_text_px(String(o["name"]), cf.size.x - 86.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM if done else M.COL_INK_DEEP)
+			if is_sel:
+				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
+			var ty_c := M.text_baseline_y(cf.position.y, cf.size.y, 12)
+			M.draw_text(self, f, Vector2(cf.position.x + 10.0, ty_c), M.fit_text_px(String(o["name"]), cf.size.x - 86.0, 12), HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM if done else (M.COL_ON_INK if is_sel else M.COL_INK_DEEP))
 			var cost_s := "已兑换" if done else ("%s 里" % IsleWalletScript.format_number(int(o["cost"])))
-			M.draw_text(self, f, Vector2(cf.end.x - 76.0, ty_c), cost_s, HORIZONTAL_ALIGNMENT_RIGHT, 68.0, 12, M.COL_SCREEN_DIM if done else M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(cf.end.x - 76.0, ty_c), cost_s, HORIZONTAL_ALIGNMENT_RIGHT, 68.0, 12, M.COL_SCREEN_DIM if done else (M.COL_ON_INK if is_sel else M.COL_ACCENT_TEXT))
 		var per_m := 2 * (3 if _is_compact else 4)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _miles_page, maxi(1, int(ceil(float(vis_offers_d.size()) / float(per_m)))), _is_compact, _kstate)
 		var can_rd := not sel_done and sel_cost > 0 and wallet.miles >= sel_cost
@@ -539,12 +541,14 @@ func _draw() -> void:
 			var is_sel := (iid == _selected_shop_id)
 			var ck := "card_%d" % ci
 			var cf := M.draw_keycap(self, r, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+			if is_sel:
+				M.draw_focus_brackets(self, r, 0.0, M.COL_HOT)
 			var th: Texture2D = thumb_baker.get_thumb(iid) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			var tsz := floorf(minf(cf.size.x - 6.0, cf.size.y - 26.0))
 			if th != null and tsz >= 14.0:
 				M.draw_pixel_thumb(self, th, Rect2(cf.position.x + 2.0, cf.position.y + 2.0, cf.size.x - 4.0, maxf(14.0, cf.size.y - 26.0)))
-			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 14.0), M.fit_text_px(db.get_item_name(iid), cf.size.x - 6.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_INK_DEEP)
-			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 2.0), "%d" % int(db.get_item(iid).get("buy_price", 0)), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 14.0), M.fit_text_px(db.get_item_name(iid), cf.size.x - 6.0, 12), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 2.0), "%d" % int(db.get_item(iid).get("buy_price", 0)), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_ACCENT_TEXT)
 		var per_s := (4 if _is_compact else 5) * (2 if _is_compact else 3)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _shop_page, maxi(1, int(ceil(float(pool.size()) / float(per_s)))), _is_compact, _kstate)
 		var pill_r := Rect2(px + pad, _cta_rect.position.y + 3.0, _cta_rect.position.x - px - pad - 12.0, _cta_rect.size.y - 6.0)

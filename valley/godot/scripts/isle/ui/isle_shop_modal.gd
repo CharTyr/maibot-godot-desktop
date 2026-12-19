@@ -456,6 +456,8 @@ func _draw() -> void:
 			var sold := bool(cd.get("sold", false))
 			var ck := "card_%d" % ci
 			var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+			if is_sel:
+				M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 			var th: Texture2D = cd.get("preview")
 			if th == null and thumb_baker != null and thumb_baker.has_method("get_thumb"):
 				th = thumb_baker.get_thumb(iid)
@@ -469,12 +471,12 @@ func _draw() -> void:
 			if not String(cd.get("badge", "")).is_empty():
 				M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), not sold)
 			var nm := M.fit_text_px(db.get_item_name(iid), cf.size.x - 6.0, 12)
-			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - (18.0 if ledger else 14.0)), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_SCREEN_DIM if sold else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - (18.0 if ledger else 14.0)), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_SCREEN_DIM if sold else (M.COL_ON_INK if is_sel else M.COL_INK_DEEP))
 			var ps := "已售罄" if sold else ("%d" % int(cd["price"]))
 			if ledger:
 				var counts := "库 %d · 途 %d" if _is_compact else "在库 %d · 在途 %d"
 				ps = counts % [cd.stored, cd.incoming]
-			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - (4.0 if ledger else 2.0)), ps, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_DANGER if sold else M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - (4.0 if ledger else 2.0)), ps, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_DANGER if sold else (M.COL_ON_INK if is_sel else M.COL_ACCENT_TEXT))
 
 		var per_p := 8 if not cabinet.is_empty() else 5 * (2 if _is_compact else 3)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _buy_page, maxi(1, int(ceil(float(all_buy.size()) / float(per_p)))), _is_compact, _kstate)
@@ -506,6 +508,8 @@ func _draw() -> void:
 			var is_sel := bool(_selected_sell_slots.get(si, false))
 			var ck := "card_%d" % ci
 			var cf := M.draw_keycap(self, cr, "mint" if is_sel else "normal", _kstate.is_pressed(ck), _kstate.is_hovered(ck))
+			if is_sel:
+				M.draw_focus_brackets(self, cr, 0.0, M.COL_HOT)
 			var th: Texture2D = thumb_baker.get_thumb(iid, String(cd.get("variant", ""))) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			var tsz := floorf(minf(cf.size.x - 6.0, cf.size.y - 24.0))
 			if th != null and tsz >= 14.0:
@@ -514,10 +518,10 @@ func _draw() -> void:
 				M.draw_text(self, f, Vector2(cf.position.x + 3.0, cf.position.y + 12.0), "2×", HORIZONTAL_ALIGNMENT_LEFT, 22.0, 12, M.COL_HOT_SIDE)
 			M.draw_led(self, Vector2(cf.end.x - 9.0, cf.position.y + 3.0), is_sel)
 			var nm := M.fit_text_px(db.get_item_name(iid), cf.size.x - 6.0, 12)
-			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 13.0), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_INK_DEEP)
-			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 2.0), "%d" % int(cd["value"]), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 13.0), nm, HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(cf.position.x + 2.0, cf.end.y - 2.0), "%d" % int(cd["value"]), HORIZONTAL_ALIGNMENT_CENTER, cf.size.x - 4.0, 12, M.COL_ON_INK if is_sel else M.COL_ACCENT_TEXT)
 		if all_sell.is_empty():
-			M.draw_text(self, f, Vector2(body_r.position.x + 12.0, roundf(body_r.position.y + body_r.size.y * 0.52)), "暂无可售物品", HORIZONTAL_ALIGNMENT_CENTER, body_r.size.x - 24.0, 12, M.COL_SCREEN_DIM)
+			M.draw_empty_state(self, body_r, "bag", "暂无可售物品", "收集海岛特产或鱼虫后即可出售")
 
 		var per_s := (5 if _is_compact else 6) * (2 if _is_compact else 3)
 		_pag_rects = M.draw_pagination_bar(self, pag_r, _sell_page, maxi(1, int(ceil(float(all_sell.size()) / float(per_s)))), _is_compact, _kstate)

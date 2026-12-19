@@ -1394,8 +1394,7 @@ func _draw() -> void:
 			var cnt := int(e.get("count", 1))
 			if cnt > 1:
 				var cnt_s := "×%d" % cnt
-				var cw_b := clampf(M.measure_text_px(cnt_s, 12) + 4.0, 16.0, cf.size.x - 4.0)
-				var cnt_r := Rect2(cf.end.x - cw_b - 1.0, cf.end.y - 13.0, cw_b, 12.0)
-				draw_rect(cnt_r, Color(0.98, 0.965, 0.925, 0.94), true)
-				draw_rect(cnt_r, M.COL_LINE, false, 1.0)
-				M.draw_text(self, f, Vector2(cnt_r.position.x, cnt_r.end.y - 1.0), cnt_s, HORIZONTAL_ALIGNMENT_CENTER, cnt_r.size.x, 12, M.COL_INK_DEEP)
+				var cw_b := clampf(M.measure_text_px(cnt_s, 12) + 6.0, 18.0, cf.size.x - 2.0)
+				var cnt_r := Rect2(roundf(cf.end.x - cw_b - 1.0), roundf(cf.end.y - 13.0), roundf(cw_b), 13.0)
+				M._draw_round_box(self, cnt_r, M.COL_SCREEN, M.COL_LINE, 1, 4)
+				M.draw_text(self, f, Vector2(cnt_r.position.x, M.text_baseline_y(cnt_r.position.y, cnt_r.size.y, 12)), cnt_s, HORIZONTAL_ALIGNMENT_CENTER, cnt_r.size.x, 12, M.COL_INK_DEEP)

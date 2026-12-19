@@ -189,10 +189,13 @@ func _draw() -> void:
 		var is_eq := (pslot >= 0 and pslot == pockets.equipped_slot)
 		var is_hov := (i == _hover_idx)
 
-		var tone := "mint" if is_eq else "neutral"
-		var face := M.draw_keycap(self, sr, tone, is_hov, false)
-
-		if not iid.is_empty():
+		var is_occ := not iid.is_empty()
+		var face: Rect2
+		if is_occ:
+			var tone := "mint" if (is_eq or is_hov) else "normal"
+			face = M.draw_keycap(self, sr, tone, false, is_hov)
+			if is_hov or is_eq:
+				M.draw_focus_brackets(self, sr, 0.0, M.COL_HOT)
 			var slot_var := String(pockets.get_slot(pslot).get("variant", ""))
 			var thumb: Texture2D = thumb_baker.get_thumb(iid, slot_var) if (thumb_baker != null and thumb_baker.has_method("get_thumb")) else null
 			if thumb != null:
@@ -202,4 +205,4 @@ func _draw() -> void:
 				var tex := M.get_duotone_icon(icon_n, 24)
 				draw_texture_rect(tex, Rect2(roundf(face.position.x + (face.size.x - 24.0) * 0.5), roundf(face.position.y + (face.size.y - 24.0) * 0.5), 24.0, 24.0), false)
 		else:
-			draw_rect(Rect2(roundf(face.position.x + face.size.x * 0.5 - 3.0), roundf(face.position.y + face.size.y * 0.5 - 1.0), 6.0, 2.0), M.COL_VENT, true)
+			face = M.draw_slot_keytile(self, sr, false, false, is_hov, false)

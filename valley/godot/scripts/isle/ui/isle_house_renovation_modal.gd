@@ -1,26 +1,28 @@
 extends Control
 class_name IsleHouseRenovationModal
-## MaiValley Rounded Millennium House Renovation & Procedural Exterior Studio.
-## Features:
-##   - Left Column: Real-time 3D SubViewport exterior preview (exact OutdoorBuildingBuilder + catalog pieces)
-##     with turntable orbit + live 2D floorplan / site-conflict schematic + 1-click origin micro-shift!
-##   - Right Column (4 tabs):
-##     1. 结构 (Footprint 3x3..5x4, Floors, 8 Room toggles, Width/Depth +-1m, Partition, Garden Door, Stairs, Wing, Porch)
-##     2. 外观 (6 Style Families + Shuffle + per-slot selectors + Lock toggles; instant cosmetic apply vs structural draft)
-##     3. 草案 (Player & Hero AI proposals with notes, live 3D preview, Approve / Load / Request Revision / Park / Reject / Delete)
-##     4. 工程 (Active preparing/constructing project: reserve G, self-supply & boat procurement, 30%+ no-interest loan,
-##             revise/cancel/start with reconfirmation guard; loan repayment; independent storage upgrade; free temp escrow)
+## MaiValley Cozy Architectural Diorama Atelier (住宅改建工坊).
+## Visual-first Rounded Millennium redesign:
+##   - Left column: Interactive 3D Diorama Turntable (drag-to-orbit + Day/Dusk toggle)
+##     paired with a directly clickable 2D Architectural Blueprint Floorplan (zero duplicate room wall!).
+##   - Right column: 4 clean icon-led tabs [结构 / 外观 / 草案 / 工程]:
+##     * 结构: Visual grid-silhouette footprint cards, focused single-room card, real 3D material thumb strip.
+##     * 外观: Dual-tone style mood cards, direct 6-color roof swatches, 10 dual-tone wall swatches,
+##       icon-led part pills with crisp lock pins (zero raw key:value text table!).
+##     * 草案: Color-badged draft cards with pagination (4/page) & live 3D/quote parity.
+##     * 工程: Focused 2-subtab split [当前工程 / 房贷与仓] with segmented meters, real 3D material thumbs,
+##       2-step procurement confirmation, and clear pre-start payment/loan settlement preview.
 
 const M = preload("res://scripts/isle/ui/isle_millennium_theme.gd")
+const IsleMotionScript = preload("res://scripts/isle/ui/isle_motion.gd")
 const Blueprint = preload("res://scripts/isle/facilities/isle_house_blueprint.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 
 signal closed()
 
 const TABS: Array[Dictionary] = [
-	{"id": "structure", "label": "结构", "icon": "house_edit"},
+	{"id": "structure", "label": "结构", "icon": "arch"},
 	{"id": "exterior", "label": "外观", "icon": "palette"},
-	{"id": "drafts", "label": "草案", "icon": "book"},
+	{"id": "drafts", "label": "草案", "icon": "newspaper"},
 	{"id": "project", "label": "工程", "icon": "hardhat"},
 ]
 
@@ -37,43 +39,54 @@ const ROOM_SHORT_ZH := {
 
 const DRAFT_STATUS_ZH := {
 	"draft": "待审",
-	"revision_requested": "需修改",
-	"parked": "已搁置",
-	"rejected": "已拒绝",
-	"approved": "已立项",
+	"revision_requested": "需改",
+	"parked": "搁置",
+	"rejected": "已拒",
+	"approved": "已立",
 }
 
 const ROOF_TYPE_ZH := {
-	"gable": "山墙",
-	"gable_wide": "宽山墙",
-	"mansard": "法式",
-	"hip_pavilion": "庑殿",
-	"gambrel": "谷仓",
-	"shed": "单坡",
+	"gable": "山墙顶",
+	"gable_wide": "宽檐顶",
+	"mansard": "法式顶",
+	"hip_pavilion": "庑殿顶",
+	"gambrel": "谷仓顶",
+	"shed": "单坡顶",
 	"flat_parapet": "平顶",
 	"dome_kasbah": "圆顶",
 }
 
-const ROOF_COLOR_ZH := {
-	"terracotta": "红陶",
-	"moss_green": "苔绿",
-	"slate_blue": "石青",
-	"berry_red": "浆红",
-	"honey_ochre": "蜜黄",
-	"lavender": "梅紫",
+const ROOF_SWATCH_COLORS := {
+	"terracotta": Color("#D16D4A"),
+	"moss_green": Color("#639463"),
+	"slate_blue": Color("#5B7894"),
+	"berry_red": Color("#B85058"),
+	"honey_ochre": Color("#D9A84E"),
+	"lavender": Color("#9A6E86"),
 }
 
-const EXT_THEME_ZH := {
-	"timber_cream": "奶油木",
-	"butter_bakery": "黄油砖",
-	"sage_clapboard": "鼠尾木",
-	"blush_townhouse": "粉砖墙",
-	"harbor_navy_inn": "海港蓝",
-	"lavender_patisserie": "紫藤屋",
-	"stone_cottage": "石墙屋",
-	"red_brick_guild": "红砖坊",
-	"slate_wing": "青石阁",
-	"sandstone_kasbah": "暖砂岩",
+const ROOF_ORDER: Array[String] = ["terracotta", "moss_green", "slate_blue", "berry_red", "honey_ochre", "lavender"]
+
+const EXT_THEME_SWATCH := {
+	"timber_cream": {"label": "奶油木", "wall": Color("#F4EBD7"), "trim": Color("#6E503B")},
+	"butter_bakery": {"label": "黄油砖", "wall": Color("#F5DF9E"), "trim": Color("#A46745")},
+	"sage_clapboard": {"label": "鼠尾木", "wall": Color("#BDD1B4"), "trim": Color("#536E52")},
+	"blush_townhouse": {"label": "粉砖墙", "wall": Color("#F2CFCB"), "trim": Color("#754E48")},
+	"harbor_navy_inn": {"label": "海港蓝", "wall": Color("#C2D9EA"), "trim": Color("#3C5675")},
+	"lavender_patisserie": {"label": "紫藤屋", "wall": Color("#DFD1E6"), "trim": Color("#6B5373")},
+	"stone_cottage": {"label": "石墙屋", "wall": Color("#D9D1C1"), "trim": Color("#6D6962")},
+	"red_brick_guild": {"label": "红砖坊", "wall": Color("#C87259"), "trim": Color("#5D3C34")},
+	"slate_wing": {"label": "青石阁", "wall": Color("#AEB8C2"), "trim": Color("#4C5866")},
+	"sandstone_kasbah": {"label": "暖砂岩", "wall": Color("#E6C694"), "trim": Color("#B26B46")},
+}
+
+const STYLE_SWATCH := {
+	"cottage": [Color("#D16D4A"), Color("#F4EBD7")],
+	"bakery": [Color("#D9A84E"), Color("#F5DF9E")],
+	"coastal": [Color("#5B7894"), Color("#C2D9EA")],
+	"forest": [Color("#639463"), Color("#BDD1B4")],
+	"townhouse": [Color("#9A6E86"), Color("#F2CFCB")],
+	"guild": [Color("#B85058"), Color("#C87259")],
 }
 
 const WING_ZH := {
@@ -96,6 +109,7 @@ var catalog: ValleyCatalog = null
 
 var is_open: bool = false
 var _tab: String = "structure"
+var _project_subtab: String = "build" # "build" | "assets"
 var _is_compact: bool = false
 
 var _working_bp: Dictionary = {}
@@ -110,22 +124,37 @@ var _use_loan: bool = false
 var _loan_project_id: String = ""
 var _quote_cache: Dictionary = {}
 var _orbit_yaw_deg: float = -24.0
+var _preview_dusk: bool = false
 var _reconfirm_hash: String = ""
 var _reconfirm_quote: Dictionary = {}
 var _status_banner: String = ""
+var _status_banner_t: float = 0.0
+var _tab_anim_t: float = 1.0
+
+var _dragging_orbit: bool = false
+var _drag_last_x: float = 0.0
+var _kstate: M.KeycapState = M.KeycapState.new()
 
 var _panel_rect: Rect2 = Rect2()
 var _close_rect: Rect2 = Rect2()
 var _preview_rect: Rect2 = Rect2()
 var _floorplan_rect: Rect2 = Rect2()
 var _tab_rects: Array[Rect2] = []
-var _buttons: Array[Dictionary] = [] # [{rect, action, payload, style, active, icon, label}]
+var _buttons: Array[Dictionary] = [] # [{id, rect, action, payload, style, active, icon, label, kind, ...}]
 
-# Live 3D Exterior Preview SubViewport
+# Live 3D Exterior Diorama SubViewport (1:1 main-world toon_palette + single sun shadow + outline_post!)
 var _preview_vp: SubViewport = null
 var _preview_world_root: Node3D = null
 var _preview_model_holder: Node3D = null
 var _preview_cam: Camera3D = null
+var _preview_env: Environment = null
+var _preview_sun: DirectionalLight3D = null
+var _preview_porch_light: OmniLight3D = null
+var _preview_outline_mat: ShaderMaterial = null
+var _preview_turf_mat: StandardMaterial3D = null
+var _preview_rim_mat: StandardMaterial3D = null
+var _preview_stone_mat: StandardMaterial3D = null
+var _preview_mat_pool: Dictionary = {} # key: "%d|%d" -> isolated ShaderMaterial
 var _last_preview_sig: String = ""
 var _timer_acc: float = 0.0
 
@@ -134,6 +163,7 @@ func _ready() -> void:
 	visible = false
 	mouse_filter = Control.MOUSE_FILTER_STOP
 	set_anchors_preset(Control.PRESET_FULL_RECT)
+	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	_ensure_preview_viewport()
 
 
@@ -147,10 +177,14 @@ func _ensure_preview_viewport() -> void:
 		return
 	_preview_vp = SubViewport.new()
 	_preview_vp.name = "HousePreviewViewport"
-	_preview_vp.size = Vector2i(240, 176)
+	_preview_vp.size = Vector2i(232, 182)
 	_preview_vp.own_world_3d = true
 	_preview_vp.transparent_bg = false
 	_preview_vp.msaa_3d = Viewport.MSAA_DISABLED
+	_preview_vp.screen_space_aa = Viewport.SCREEN_SPACE_AA_DISABLED
+	_preview_vp.use_taa = false
+	_preview_vp.use_debanding = false
+	_preview_vp.render_target_clear_mode = SubViewport.CLEAR_MODE_ALWAYS
 	_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 	add_child(_preview_vp)
 
@@ -158,41 +192,86 @@ func _ensure_preview_viewport() -> void:
 	_preview_world_root.name = "PreviewWorld"
 	_preview_vp.add_child(_preview_world_root)
 
+	# Match main_valley_v3.gd exact Environment & single-sun rig so toon_palette.gdshader
+	# NEVER double-sums directional diffuse ramps or clips walls to white!
 	var env_node := WorldEnvironment.new()
-	var env := Environment.new()
-	env.background_mode = Environment.BG_COLOR
-	env.background_color = Color("#EAE2CE")
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_color = Color("#FFF6E6")
-	env.ambient_light_energy = 0.92
-	env_node.environment = env
+	_preview_env = Environment.new()
+	_preview_env.background_mode = Environment.BG_COLOR
+	_preview_env.background_color = Color("#CBE5F4")
+	_preview_env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	_preview_env.ambient_light_sky_contribution = 0.0
+	_preview_env.reflected_light_source = Environment.REFLECTION_SOURCE_DISABLED
+	_preview_env.ambient_light_color = Color("#6E7B90")
+	_preview_env.ambient_light_energy = 0.52
+	_preview_env.tonemap_mode = Environment.TONE_MAPPER_LINEAR
+	_preview_env.glow_enabled = false
+	env_node.environment = _preview_env
 	_preview_world_root.add_child(env_node)
 
-	var sun := DirectionalLight3D.new()
-	sun.rotation_degrees = Vector3(-42.0, 28.0, 0.0)
-	sun.light_color = Color("#FFF5DE")
-	sun.light_energy = 1.25
-	sun.shadow_enabled = false
-	_preview_world_root.add_child(sun)
+	_preview_sun = DirectionalLight3D.new()
+	_preview_sun.rotation_degrees = Vector3(-48.0, -32.0, 0.0)
+	_preview_sun.light_color = Color("#FFF4EA")
+	_preview_sun.light_energy = 1.04
+	_preview_sun.shadow_enabled = true
+	_preview_sun.shadow_bias = 0.024
+	_preview_sun.shadow_normal_bias = 0.92
+	_preview_sun.directional_shadow_mode = DirectionalLight3D.SHADOW_ORTHOGONAL
+	_preview_sun.directional_shadow_max_distance = 36.0
+	_preview_world_root.add_child(_preview_sun)
 
-	var fill := DirectionalLight3D.new()
-	fill.rotation_degrees = Vector3(-24.0, -145.0, 0.0)
-	fill.light_color = Color("#CFE2F4")
-	fill.light_energy = 0.38
-	fill.shadow_enabled = false
-	_preview_world_root.add_child(fill)
+	# Dusk-only warm lantern OmniLight3D casting quantized cozy glow on porch & stepping stones
+	_preview_porch_light = OmniLight3D.new()
+	_preview_porch_light.position = Vector3(0.0, 2.35, 3.85)
+	_preview_porch_light.light_color = Color("#FFC672")
+	_preview_porch_light.light_energy = 1.25
+	_preview_porch_light.omni_range = 7.8
+	_preview_porch_light.omni_attenuation = 1.4
+	_preview_porch_light.shadow_enabled = false
+	_preview_porch_light.visible = false
+	_preview_world_root.add_child(_preview_porch_light)
 
-	# Cozy grassy lawn plinth so the preview house sits grounded on sunlit turf
-	var lawn := MeshInstance3D.new()
-	var bm := BoxMesh.new()
-	bm.size = Vector3(13.5, 0.24, 11.5)
-	lawn.mesh = bm
-	var lmat := StandardMaterial3D.new()
-	lmat.albedo_color = Color("#8EB86B")
-	lmat.roughness = 0.96
-	lawn.material_override = lmat
-	lawn.position = Vector3(0.0, -0.12, 0.2)
-	_preview_world_root.add_child(lawn)
+	# Grounded diorama miniature island base (meadow turf + warm earth skirt + stepping stones!)
+	var diorama_base := Node3D.new()
+	diorama_base.name = "DioramaPlinth"
+	_preview_world_root.add_child(diorama_base)
+
+	var turf := MeshInstance3D.new()
+	var bm_top := BoxMesh.new()
+	bm_top.size = Vector3(13.2, 0.30, 11.4)
+	turf.mesh = bm_top
+	_preview_turf_mat = StandardMaterial3D.new()
+	_preview_turf_mat.albedo_color = Color("#6D9D50")
+	_preview_turf_mat.roughness = 1.0
+	_preview_turf_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	turf.material_override = _preview_turf_mat
+	turf.position = Vector3(0.0, -0.15, 0.35)
+	diorama_base.add_child(turf)
+
+	var rim := MeshInstance3D.new()
+	var bm_rim := BoxMesh.new()
+	bm_rim.size = Vector3(13.0, 0.52, 11.2)
+	rim.mesh = bm_rim
+	_preview_rim_mat = StandardMaterial3D.new()
+	_preview_rim_mat.albedo_color = Color("#8C6D4E")
+	_preview_rim_mat.roughness = 1.0
+	_preview_rim_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	rim.material_override = _preview_rim_mat
+	rim.position = Vector3(0.0, -0.56, 0.35)
+	diorama_base.add_child(rim)
+
+	# Subtle warm stepping stones leading up to front doorway
+	_preview_stone_mat = StandardMaterial3D.new()
+	_preview_stone_mat.albedo_color = Color("#D8CBB2")
+	_preview_stone_mat.roughness = 1.0
+	_preview_stone_mat.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
+	for st_z in [3.65, 4.55, 5.35]:
+		var st_m := MeshInstance3D.new()
+		var st_b := BoxMesh.new()
+		st_b.size = Vector3(1.55 if st_z < 4.0 else 1.25, 0.08, 0.56)
+		st_m.mesh = st_b
+		st_m.material_override = _preview_stone_mat
+		st_m.position = Vector3(0.0, 0.02, st_z)
+		diorama_base.add_child(st_m)
 
 	_preview_model_holder = Node3D.new()
 	_preview_model_holder.name = "ModelHolder"
@@ -200,10 +279,140 @@ func _ensure_preview_viewport() -> void:
 
 	_preview_cam = Camera3D.new()
 	_preview_cam.projection = Camera3D.PROJECTION_ORTHOGONAL
-	_preview_cam.size = 11.5
+	_preview_cam.size = 10.2
 	_preview_cam.near = 0.5
-	_preview_cam.far = 80.0
+	_preview_cam.far = 210.0
 	_preview_world_root.add_child(_preview_cam)
+
+	# Dedicated Eastward 1px ink outline + cavity AO + dusk window halation post-quad (isolated from live world!)
+	if DisplayServer.get_name() != "headless" and RenderingServer.get_current_rendering_method() == "forward_plus":
+		var oq := MeshInstance3D.new()
+		var qm := QuadMesh.new()
+		qm.size = Vector2(2.0, 2.0)
+		oq.mesh = qm
+		oq.extra_cull_margin = 16384.0
+		oq.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		_preview_outline_mat = ShaderMaterial.new()
+		_preview_outline_mat.shader = load("res://shaders/outline_post.gdshader")
+		_preview_outline_mat.render_priority = 0
+		_preview_outline_mat.set_shader_parameter("xray_active", false)
+		_preview_outline_mat.set_shader_parameter("xray_front_cutaway", false)
+		_preview_outline_mat.set_shader_parameter("indoor_mix", 0.0)
+		_preview_outline_mat.set_shader_parameter("rain_mix", 0.0)
+		_preview_outline_mat.set_shader_parameter("mist_far_strength", 0.0)
+		_preview_outline_mat.set_shader_parameter("mist_basin_strength", 0.0)
+		_preview_outline_mat.set_shader_parameter("hd2d_enabled", true)
+		_preview_outline_mat.set_shader_parameter("turbo_mode", false)
+		oq.material_override = _preview_outline_mat
+		_preview_cam.add_child(oq)
+
+
+func _apply_preview_lighting() -> void:
+	if _preview_env == null or _preview_sun == null:
+		return
+	if _preview_dusk:
+		_preview_env.background_color = Color("#3D466E")
+		_preview_env.ambient_light_color = Color("#586796")
+		_preview_env.ambient_light_energy = 0.56
+		_preview_sun.rotation_degrees = Vector3(-30.0, -48.0, 0.0)
+		_preview_sun.light_color = Color("#FFB078")
+		_preview_sun.light_energy = 0.84
+		if _preview_porch_light != null:
+			_preview_porch_light.visible = true
+		if _preview_turf_mat != null:
+			_preview_turf_mat.albedo_color = Color("#5F7E66")
+		if _preview_rim_mat != null:
+			_preview_rim_mat.albedo_color = Color("#6B5A58")
+		if _preview_stone_mat != null:
+			_preview_stone_mat.albedo_color = Color("#A89EAE")
+		if _preview_outline_mat != null:
+			_preview_outline_mat.set_shader_parameter("dusk_mix", 0.65)
+			_preview_outline_mat.set_shader_parameter("night_mix", 0.35)
+	else:
+		_preview_env.background_color = Color("#CBE5F4")
+		_preview_env.ambient_light_color = Color("#6E7B90")
+		_preview_env.ambient_light_energy = 0.52
+		_preview_sun.rotation_degrees = Vector3(-48.0, -32.0, 0.0)
+		_preview_sun.light_color = Color("#FFF4EA")
+		_preview_sun.light_energy = 1.04
+		if _preview_porch_light != null:
+			_preview_porch_light.visible = false
+		if _preview_turf_mat != null:
+			_preview_turf_mat.albedo_color = Color("#6D9D50")
+		if _preview_rim_mat != null:
+			_preview_rim_mat.albedo_color = Color("#8C6D4E")
+		if _preview_stone_mat != null:
+			_preview_stone_mat.albedo_color = Color("#D8CBB2")
+		if _preview_outline_mat != null:
+			_preview_outline_mat.set_shader_parameter("dusk_mix", 0.0)
+			_preview_outline_mat.set_shader_parameter("night_mix", 0.0)
+
+
+func _isolate_and_light_preview_node(root_node: Node) -> void:
+	## Clones shared ValleyCatalog toon_palette materials onto the preview house so:
+	## 1. Opening the studio at midnight or indoors NEVER corrupts the preview with night/X-ray/indoor GI.
+	## 2. Toggling Day / Dusk applies exact main-world toon ramp bias, night_tint & glowing dusk windows
+	##    without mutating any shared live-world material!
+	var slot_lookup: Dictionary = {}
+	if catalog != null and catalog.get("_mat_entries") is Array:
+		for inf_v in (catalog.get("_mat_entries") as Array):
+			if inf_v is Dictionary:
+				var inf: Dictionary = inf_v as Dictionary
+				var m_ref: Variant = inf.get("mat", null)
+				if m_ref != null:
+					slot_lookup[m_ref] = inf
+	var dusk_w: float = 0.65 if _preview_dusk else 0.0
+	var night_w: float = 0.35 if _preview_dusk else 0.0
+	var wall_tint: Color = Color(1.0, 1.0, 1.0).lerp(Color(1.04, 0.89, 0.80), dusk_w).lerp(Color(0.58, 0.66, 0.88), night_w)
+	var wall_bias: float = lerpf(lerpf(0.0, 0.40, dusk_w), 1.05, night_w)
+	var glass_tint: Color = Color(1.0, 1.0, 1.0).lerp(Color(1.0, 0.95, 0.88), dusk_w).lerp(Color(1.0, 0.96, 0.90), night_w)
+	var glass_bias: float = lerpf(lerpf(0.0, 0.15, dusk_w), 0.15, night_w)
+	var glass_emissive: float = lerpf(lerpf(0.16, 1.45, dusk_w), 1.38, night_w)
+	var mode_tag: int = 1 if _preview_dusk else 0
+
+	var _clone_mat := func(src_m: Material) -> Material:
+		if not (src_m is ShaderMaterial):
+			return src_m
+		var pk: String = "%d|%d" % [src_m.get_instance_id(), mode_tag]
+		var sm: ShaderMaterial
+		if _preview_mat_pool.has(pk):
+			sm = _preview_mat_pool[pk] as ShaderMaterial
+		else:
+			sm = (src_m as ShaderMaterial).duplicate() as ShaderMaterial
+			_preview_mat_pool[pk] = sm
+		var inf: Dictionary = slot_lookup.get(src_m, {}) as Dictionary
+		var slot_k: String = String(inf.get("slot_kind", "palette"))
+		var g_mode: String = String(inf.get("glass_mode", "warm"))
+		sm.set_shader_parameter("xray_active", false)
+		sm.set_shader_parameter("xray_front_cutaway", false)
+		sm.set_shader_parameter("indoor_gi_active", false)
+		sm.set_shader_parameter("indoor_win_count", 0)
+		sm.set_shader_parameter("wind_sway", false)
+		sm.set_shader_parameter("shadow_floor", 0.35)
+		if slot_k == "glass" and g_mode != "greenhouse":
+			sm.set_shader_parameter("time_of_day_shade_bias", glass_bias)
+			sm.set_shader_parameter("night_tint", glass_tint)
+			sm.set_shader_parameter("emissive_strength", glass_emissive)
+		else:
+			sm.set_shader_parameter("time_of_day_shade_bias", wall_bias)
+			sm.set_shader_parameter("night_tint", wall_tint)
+			sm.set_shader_parameter("emissive_strength", 0.0)
+		return sm
+
+	var stack: Array[Node] = [root_node]
+	while not stack.is_empty():
+		var cur: Node = stack.pop_back()
+		if cur is MeshInstance3D:
+			var mi: MeshInstance3D = cur as MeshInstance3D
+			if mi.material_override is ShaderMaterial:
+				mi.material_override = _clone_mat.call(mi.material_override) as Material
+			if mi.mesh != null:
+				for si in range(mi.mesh.get_surface_count()):
+					var ov: Material = mi.get_surface_override_material(si)
+					if ov is ShaderMaterial:
+						mi.set_surface_override_material(si, _clone_mat.call(ov) as Material)
+		for ch in cur.get_children():
+			stack.append(ch)
 
 
 func open_modal(initial_tab: String = "structure") -> void:
@@ -214,7 +423,6 @@ func open_modal(initial_tab: String = "structure") -> void:
 	if home == null:
 		return
 	var ren: Variant = home.get("renovation")
-	# Default working blueprint: active preparing project if any, else current house blueprint!
 	if ren != null and bool(ren.call("is_preparing")):
 		var ap: Dictionary = ren.get("active_project") as Dictionary
 		_working_bp = Blueprint.normalize_blueprint(ap.get("blueprint", {}) as Dictionary)
@@ -225,14 +433,19 @@ func open_modal(initial_tab: String = "structure") -> void:
 		_preferred_origin = Vector2i(-999, -999)
 	if bool(_working_bp.get("is_tent", false)) and _tab == "exterior":
 		_working_bp["is_tent"] = false
+	_project_subtab = "build" if (ren != null and ren.has_active_project()) else "assets"
 	_selected_room = "main"
 	_draft_page = 0
 	_pending_procure = {}
 	_status_banner = ""
+	_status_banner_t = 0.0
 	_reconfirm_hash = ""
 	_reconfirm_quote = {}
 	_use_loan = false
 	_loan_project_id = String((ren.active_project as Dictionary).get("id", "")) if (ren != null and bool(ren.call("is_preparing"))) else ""
+	_dragging_orbit = false
+	_tab_anim_t = 0.0
+	_kstate.reset(self)
 	if _tab == "drafts" and ren != null and not (ren.drafts as Array).is_empty():
 		_selected_draft_id = String(((ren.drafts as Array)[0] as Dictionary).get("id", ""))
 	else:
@@ -248,10 +461,13 @@ func close_modal() -> void:
 	if not is_open:
 		return
 	is_open = false
-	visible = false
+	_dragging_orbit = false
+	_kstate.reset(self)
 	if _preview_vp != null:
 		_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
-	closed.emit()
+	IsleMotionScript.animate_modal_close(self, func() -> void:
+		closed.emit()
+	)
 
 
 func refresh() -> void:
@@ -264,16 +480,32 @@ func refresh() -> void:
 func _process(delta: float) -> void:
 	if not is_open or kernel == null:
 		return
+	var need_draw := false
+	if _tab_anim_t < IsleMotionScript.TAB_SWITCH_DUR_S:
+		_tab_anim_t += delta
+		need_draw = true
+	if _status_banner_t > 0.0:
+		_status_banner_t -= delta
+		if _status_banner_t <= 0.0:
+			_status_banner = ""
+			need_draw = true
 	var home: Variant = kernel.get("home")
 	if home != null and home.renovation != null and home.renovation.is_under_construction():
 		_timer_acc += delta
 		if _timer_acc >= 1.0:
 			_timer_acc = 0.0
-			queue_redraw()
+			need_draw = true
+	if need_draw:
+		queue_redraw()
+
+
+func _set_banner(msg: String) -> void:
+	_status_banner = msg
+	_status_banner_t = 3.2 if not msg.is_empty() else 0.0
 
 
 func _get_selected_draft() -> Dictionary:
-	if _selected_draft_id.is_empty() or kernel == null:
+	if kernel == null or _selected_draft_id.is_empty():
 		return {}
 	var ren: Variant = kernel.home.renovation
 	for d in (ren.drafts as Array):
@@ -283,24 +515,33 @@ func _get_selected_draft() -> Dictionary:
 
 
 func _get_preview_blueprint() -> Dictionary:
-	if _tab == "drafts" and kernel != null:
-		var sel := _get_selected_draft()
-		if not sel.is_empty():
-			return Blueprint.normalize_blueprint(sel.get("blueprint", {}) as Dictionary)
+	if _tab == "drafts":
+		var dd := _get_selected_draft()
+		if not dd.is_empty():
+			return Blueprint.normalize_blueprint(dd.get("blueprint", {}) as Dictionary)
 	if _tab == "project" and kernel != null and kernel.home.renovation.has_active_project():
-		return Blueprint.normalize_blueprint((kernel.home.renovation.active_project as Dictionary).get("blueprint", {}) as Dictionary)
+		var ap: Dictionary = kernel.home.renovation.active_project as Dictionary
+		return Blueprint.normalize_blueprint(ap.get("blueprint", {}) as Dictionary)
 	return Blueprint.normalize_blueprint(_working_bp)
 
 
 func _get_preview_origin() -> Vector2i:
-	if _tab == "drafts" and kernel != null:
-		var sel := _get_selected_draft()
-		if not sel.is_empty():
-			var pa: Array = sel.get("preferred_origin", []) as Array if sel.get("preferred_origin") is Array else []
-			return Vector2i(int(pa[0]), int(pa[1])) if pa.size() >= 2 else Vector2i(-999, -999)
+	if _tab == "drafts":
+		var dd := _get_selected_draft()
+		if not dd.is_empty():
+			var po_a: Array = dd.get("preferred_origin", []) as Array if dd.get("preferred_origin") is Array else []
+			if po_a.size() >= 2:
+				return Vector2i(int(po_a[0]), int(po_a[1]))
+			var qd: Dictionary = dd.get("quote", {}) as Dictionary if dd.get("quote") is Dictionary else {}
+			var ta: Array = qd.get("target_origin", []) as Array if qd.get("target_origin") is Array else []
+			if ta.size() >= 2:
+				return Vector2i(int(ta[0]), int(ta[1]))
+		return Vector2i(-999, -999)
 	if _tab == "project" and kernel != null and kernel.home.renovation.has_active_project():
-		var ta: Array = (kernel.home.renovation.active_project as Dictionary).get("target_origin", []) as Array
-		return Vector2i(int(ta[0]), int(ta[1])) if ta.size() >= 2 else Vector2i(-999, -999)
+		var ap: Dictionary = kernel.home.renovation.active_project as Dictionary
+		var ta2: Array = ap.get("target_origin", []) as Array if ap.get("target_origin") is Array else []
+		if ta2.size() >= 2:
+			return Vector2i(int(ta2[0]), int(ta2[1]))
 	return _preferred_origin
 
 
@@ -308,9 +549,9 @@ func _refresh_quote_and_preview(force_3d: bool = false) -> void:
 	if kernel == null:
 		return
 	_working_bp = Blueprint.normalize_blueprint(_working_bp)
-	if not (_working_bp["rooms"] as Dictionary).has(_selected_room):
+	var rms: Dictionary = _working_bp.get("rooms", {}) as Dictionary
+	if not rms.has(_selected_room):
 		_selected_room = "main"
-	# Quote strictly matches whichever blueprint is currently previewed (draft / active project / working edit)!
 	var pbp := _get_preview_blueprint()
 	var porigin := _get_preview_origin()
 	_quote_cache = kernel.call("renovation_quote", pbp, porigin) as Dictionary
@@ -339,6 +580,7 @@ func _sync_loan_toggle_for_active_project() -> void:
 		_loan_project_id = cur_pid
 		_reconfirm_hash = ""
 		_reconfirm_quote = {}
+		_project_subtab = "build"
 	if int(kernel.home.loan_balance) > 0:
 		_use_loan = false
 
@@ -385,10 +627,11 @@ func _rebuild_3d_preview(force: bool = false) -> void:
 	if _preview_vp == null or _preview_model_holder == null or _preview_cam == null:
 		return
 	var pbp := _get_preview_blueprint()
-	var sig := "%s|%.1f" % [JSON.stringify(pbp), _orbit_yaw_deg]
+	var sig := "%s|%.1f|%s" % [JSON.stringify(pbp), _orbit_yaw_deg, "dusk" if _preview_dusk else "day"]
 	if not force and sig == _last_preview_sig:
 		return
 	_last_preview_sig = sig
+	_apply_preview_lighting()
 
 	for c in _preview_model_holder.get_children():
 		_preview_model_holder.remove_child(c)
@@ -396,16 +639,18 @@ func _rebuild_3d_preview(force: bool = false) -> void:
 
 	if catalog != null and DisplayServer.get_name() != "headless":
 		var m := Blueprint.build_exterior_preview_node(pbp, catalog)
+		_isolate_and_light_preview_node(m)
 		_preview_model_holder.add_child(m)
 
 	var fw := int(pbp.get("footprint_w", 3))
 	var floors := int(pbp.get("floors", 1))
-	var focus_y := 2.4 if bool(pbp.get("is_tent", false)) else (3.6 if floors == 1 else 5.2)
-	var cam_ortho := 8.8 if bool(pbp.get("is_tent", false)) else (10.2 + float(fw - 3) * 1.35 + float(floors - 1) * 2.15)
+	var is_t := bool(pbp.get("is_tent", false))
+	var focus_y := 1.9 if is_t else (3.1 if floors == 1 else 4.55)
+	var cam_ortho := 7.4 if is_t else (9.1 + float(fw - 3) * 1.15 + float(floors - 1) * 1.85)
 	_preview_cam.size = cam_ortho
 	var dist := 22.0
 	var yaw_r := deg_to_rad(_orbit_yaw_deg)
-	var pitch_r := deg_to_rad(26.0)
+	var pitch_r := deg_to_rad(25.0)
 	var cam_pos := Vector3(
 		sin(yaw_r) * cos(pitch_r) * dist,
 		focus_y + sin(pitch_r) * dist,
@@ -413,7 +658,17 @@ func _rebuild_3d_preview(force: bool = false) -> void:
 	)
 	_preview_cam.look_at_from_position(cam_pos, Vector3(0.0, focus_y * 0.78, 0.0), Vector3.UP)
 	if DisplayServer.get_name() != "headless":
+		_preview_vp.render_target_update_mode = SubViewport.UPDATE_DISABLED
 		_preview_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
+
+
+func _get_item_thumb(item_id: String) -> Texture2D:
+	if kernel == null:
+		return null
+	var tb: Variant = kernel.get("thumb_baker")
+	if tb != null and tb.has_method("get_thumb"):
+		return tb.call("get_thumb", item_id) as Texture2D
+	return null
 
 
 func _format_dur_zh(sec: int) -> String:
@@ -425,7 +680,7 @@ func _format_dur_zh(sec: int) -> String:
 	if h > 0:
 		return "%d时%d分" % [h, m] if m > 0 else "%d小时" % h
 	if m > 0:
-		return "%d分%d秒" % [m, s] if s > 0 else "%d分钟" % m
+		return "%d分" % m if s == 0 else "%d分%d秒" % [m, s]
 	return "%d秒" % s
 
 
@@ -452,56 +707,79 @@ func _cycle_str(arr: Array, cur_s: String, dir: int = 1) -> String:
 	return String(arr[posmod(idx + dir, arr.size())])
 
 
+func _compute_floorplan_room_rects(fr: Rect2) -> Dictionary:
+	var compact_fp := fr.size.x < 210.0
+	var c1 := fr.position.x + fr.size.x * (0.43 if compact_fp else 0.45)
+	var cy1 := fr.position.y + fr.size.y * 0.47
+	if compact_fp:
+		return {
+			"main": Rect2(c1 - 19.0, cy1 - 10.0, 38.0, 22.0),
+			"back": Rect2(c1 - 16.0, cy1 - 32.0, 32.0, 18.0),
+			"left": Rect2(c1 - 53.0, cy1 - 9.0, 30.0, 20.0),
+			"right": Rect2(c1 + 23.0, cy1 - 9.0, 30.0, 20.0),
+			"upstairs": Rect2(fr.end.x - 36.0, fr.position.y + 8.0, 30.0, 16.0),
+			"upstairs_left": Rect2(fr.end.x - 36.0, fr.position.y + 27.0, 30.0, 15.0),
+			"upstairs_right": Rect2(fr.end.x - 36.0, fr.position.y + 45.0, 30.0, 15.0),
+			"basement": Rect2(fr.position.x + 6.0, fr.position.y + 8.0, 30.0, 16.0),
+		}
+	return {
+		"main": Rect2(c1 - 23.0, cy1 - 11.0, 46.0, 24.0),
+		"back": Rect2(c1 - 19.0, cy1 - 36.0, 38.0, 20.0),
+		"left": Rect2(c1 - 63.0, cy1 - 10.0, 36.0, 22.0),
+		"right": Rect2(c1 + 27.0, cy1 - 10.0, 36.0, 22.0),
+		"upstairs": Rect2(fr.end.x - 42.0, fr.position.y + 10.0, 34.0, 18.0),
+		"upstairs_left": Rect2(fr.end.x - 42.0, fr.position.y + 32.0, 34.0, 16.0),
+		"upstairs_right": Rect2(fr.end.x - 42.0, fr.position.y + 52.0, 34.0, 16.0),
+		"basement": Rect2(fr.position.x + 8.0, fr.position.y + 10.0, 34.0, 18.0),
+	}
+
+
+func _add_btn(rect: Rect2, action: String, payload: Variant, style: String = "normal", active: bool = false, icon: String = "", label: String = "", extra: Dictionary = {}) -> void:
+	var bid := "b_%d" % _buttons.size()
+	var d := {
+		"id": bid,
+		"rect": rect,
+		"action": action,
+		"payload": payload,
+		"style": style,
+		"active": active,
+		"icon": icon,
+		"label": label,
+	}
+	for ek in extra.keys():
+		d[ek] = extra[ek]
+	_buttons.append(d)
+
+
 func _compute_layout_and_buttons() -> void:
-	_buttons.clear()
-	_tab_rects.clear()
 	var vs := size
-	if vs.x < 10.0 or vs.y < 10.0 or kernel == null:
+	if vs.x < 10.0 or vs.y < 10.0:
 		return
-	_is_compact = (vs.x <= 600.0 or vs.y <= 380.0)
-	var pw := clampf(vs.x - 16.0, 508.0, 740.0)
-	var ph := clampf(vs.y - 16.0, 340.0, 468.0)
+	_is_compact = (vs.x <= 590.0 or vs.y <= 385.0)
+	var pw := minf(vs.x - 12.0, 524.0 if _is_compact else 638.0)
+	var ph := minf(vs.y - 12.0, 346.0 if _is_compact else 396.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
 	_panel_rect = Rect2(px, py, pw, ph)
 
-	var pad := 8.0 if _is_compact else 12.0
-	var hdr_h := 22.0 if _is_compact else 26.0
+	var pad := 8.0 if _is_compact else 10.0
+	var hdr_h := 24.0 if _is_compact else 26.0
 	_close_rect = Rect2(px + pw - pad - 24.0, py + pad, 24.0, hdr_h)
 
-	var content_y := py + pad + hdr_h + 6.0
+	var content_y := py + pad + hdr_h + 9.0
 	var content_h := py + ph - pad - content_y
-	var left_w := floorf((pw - pad * 2.0 - 8.0) * (0.37 if _is_compact else 0.39))
-	var right_x := px + pad + left_w + 8.0
+	var left_w := 196.0 if _is_compact else 238.0
+	var gap := 8.0 if _is_compact else 10.0
+	var right_x := px + pad + left_w + gap
 	var right_w := px + pw - pad - right_x
 
-	# Left column: 3D Preview + Turntable + 2D Floorplan Schematic
-	var fp_h := 104.0 if _is_compact else 122.0
-	var pv_h := content_h - fp_h - 6.0
-	_preview_rect = Rect2(px + pad, content_y, left_w, pv_h)
-	_floorplan_rect = Rect2(px + pad, _preview_rect.end.y + 6.0, left_w, fp_h)
+	# Left Column: 58% Scenic 3D Diorama + 42% Interactive 2D Blueprint
+	var prev_h := roundf(content_h * 0.58)
+	_preview_rect = Rect2(px + pad, content_y, left_w, prev_h)
+	_floorplan_rect = Rect2(px + pad, _preview_rect.end.y + 6.0, left_w, content_h - prev_h - 6.0)
 
-	if _preview_vp != null:
-		var target_vp := Vector2i(maxi(120, int(left_w) * 2), maxi(100, int(pv_h) * 2))
-		if _preview_vp.size != target_vp:
-			_preview_vp.size = target_vp
-			if DisplayServer.get_name() != "headless":
-				_preview_vp.render_target_update_mode = SubViewport.UPDATE_ONCE
-
-	# Turntable orbit buttons in bottom corners of 3D preview
-	_buttons.append({"rect": Rect2(_preview_rect.position.x + 5.0, _preview_rect.end.y - 24.0, 24.0, 20.0), "action": "orbit", "payload": -35.0, "style": "normal", "icon": "chevron_left", "label": ""})
-	_buttons.append({"rect": Rect2(_preview_rect.end.x - 29.0, _preview_rect.end.y - 24.0, 24.0, 20.0), "action": "orbit", "payload": 35.0, "style": "normal", "icon": "chevron_right", "label": ""})
-
-	# If site conflict has a suggested_origin, add 1-click micro-shift pill inside floorplan box
-	var sug_o: Array = _quote_cache.get("suggested_origin", []) as Array if _quote_cache.get("suggested_origin") is Array else []
-	if not sug_o.is_empty() and _tab in ["structure", "exterior"]:
-		_buttons.append({
-			"rect": Rect2(_floorplan_rect.end.x - 70.0, _floorplan_rect.end.y - 22.0, 65.0, 18.0),
-			"action": "apply_suggested_origin", "payload": sug_o,
-			"style": "coral", "icon": "", "label": "微调宅基",
-		})
-
-	# Right column: 4 Tabs + Body + Footer
+	# Right Column Top Tabs
+	_tab_rects.clear()
 	var tab_h := 22.0 if _is_compact else 24.0
 	var tab_gap := 4.0
 	var tab_w := floorf((right_w - tab_gap * 3.0) / 4.0)
@@ -509,32 +787,58 @@ func _compute_layout_and_buttons() -> void:
 		_tab_rects.append(Rect2(right_x + float(ti) * (tab_w + tab_gap), content_y, tab_w, tab_h))
 
 	var body_y := content_y + tab_h + 6.0
-	var foot_h := 26.0 if _tab in ["structure", "exterior"] else 0.0
-	var body_h := content_h - tab_h - 6.0 - (foot_h + 6.0 if foot_h > 0.0 else 0.0)
+	var foot_h := 24.0 if _tab in ["structure", "exterior"] else 0.0
+	var body_h := py + ph - pad - body_y - (foot_h + 6.0 if foot_h > 0.0 else 0.0)
 	var body_r := Rect2(right_x, body_y, right_w, body_h)
 
-	match _tab:
-		"structure":
-			_layout_structure_tab(body_r)
-		"exterior":
-			_layout_exterior_tab(body_r)
-		"drafts":
-			_layout_drafts_tab(body_r)
-		"project":
-			_layout_project_tab(body_r)
+	_buttons.clear()
 
+	# Diorama Controls: Orbit < / > + Day/Dusk Lighting Toggle
+	_add_btn(Rect2(_preview_rect.position.x + 5.0, _preview_rect.end.y - 24.0, 22.0, 19.0), "orbit", -30.0, "normal", false, "chevron_left", "")
+	_add_btn(Rect2(_preview_rect.end.x - 27.0, _preview_rect.end.y - 24.0, 22.0, 19.0), "orbit", 30.0, "normal", false, "chevron_right", "")
+	_add_btn(Rect2(_preview_rect.end.x - 27.0, _preview_rect.position.y + 5.0, 22.0, 19.0), "toggle_dusk", null, "gold" if _preview_dusk else "normal", _preview_dusk, "moon" if _preview_dusk else "sun", "")
+
+	# Interactive 2D Blueprint Room Tiles (directly clickable when editing Structure/Exterior!)
+	var fp_rects := _compute_floorplan_room_rects(_floorplan_rect)
+	var pbp := _get_preview_blueprint()
+	var p_rms: Dictionary = pbp.get("rooms", {}) as Dictionary
+	var can_click_rooms := (_tab in ["structure", "exterior"])
+	if can_click_rooms:
+		for rid in Blueprint.ROOM_SLOTS:
+			var r_tile: Rect2 = fp_rects[rid] as Rect2
+			var on_r := p_rms.has(rid)
+			var sel_r := (rid == _selected_room and _tab == "structure")
+			_add_btn(r_tile, "room_pill", rid, "coral" if sel_r else ("mint" if on_r else "normal"), on_r, "", String(ROOM_SHORT_ZH.get(rid, rid)), {"kind": "fp_room", "rid": rid})
+
+	# Auto-shift button inside floorplan bottom bar if site conflict has suggested origin
+	var sug_a: Variant = _quote_cache.get("suggested_origin", [])
+	if _tab in ["structure", "exterior"] and sug_a is Array and (sug_a as Array).size() == 2:
+		_add_btn(Rect2(_floorplan_rect.end.x - 54.0, _floorplan_rect.end.y - 21.0, 49.0, 17.0), "apply_suggested_origin", sug_a, "coral", false, "", "避让")
+
+	if kernel == null:
+		return
+
+	match _tab:
+		"structure": _layout_structure_tab(body_r)
+		"exterior": _layout_exterior_tab(body_r)
+		"drafts": _layout_drafts_tab(body_r)
+		"project": _layout_project_tab(body_r)
+
+	# Shared Footer for Structure & Exterior tabs
 	if foot_h > 0.0:
 		var fy := body_r.end.y + 6.0
-		var b_reset_w := 52.0
-		var b_draft_w := 68.0
-		var b_cta_w := right_w - b_reset_w - b_draft_w - 8.0
-		_buttons.append({"rect": Rect2(right_x, fy, b_reset_w, foot_h), "action": "reset_bp", "payload": null, "style": "normal", "icon": "", "label": "重置"})
-		_buttons.append({"rect": Rect2(right_x + b_reset_w + 4.0, fy, b_draft_w, foot_h), "action": "save_draft", "payload": null, "style": "mint", "icon": "", "label": "存草案"})
-		var cta_info := _compute_primary_cta()
-		_buttons.append({"rect": Rect2(right_x + b_reset_w + b_draft_w + 8.0, fy, b_cta_w, foot_h), "action": String(cta_info["action"]), "payload": null, "style": String(cta_info["style"]), "icon": String(cta_info["icon"]), "label": String(cta_info["label"])})
+		var reset_w := 28.0
+		var draft_w := 80.0 if _is_compact else 88.0
+		var cta_w := right_w - reset_w - draft_w - 8.0
+		_add_btn(Rect2(right_x, fy, reset_w, foot_h), "reset_bp", null, "normal", false, "undo", "")
+		_add_btn(Rect2(right_x + reset_w + 4.0, fy, draft_w, foot_h), "save_draft", null, "mint", false, "copy", "存草案")
+		var cta := _primary_cta_info()
+		_add_btn(Rect2(right_x + reset_w + draft_w + 8.0, fy, cta_w, foot_h), String(cta["action"]), null, String(cta["style"]), false, String(cta["icon"]), String(cta["label"]))
 
 
-func _compute_primary_cta() -> Dictionary:
+func _primary_cta_info() -> Dictionary:
+	if kernel == null:
+		return {"action": "noop", "style": "locked", "icon": "check", "label": "确认"}
 	var ren: Variant = kernel.home.renovation
 	if ren.is_under_construction():
 		return {"action": "noop", "style": "locked", "icon": "hardhat", "label": "施工中"}
@@ -544,15 +848,15 @@ func _compute_primary_cta() -> Dictionary:
 	if ch == "none":
 		if kernel.home.stage <= 0 and bool(_working_bp.get("is_tent", false)):
 			return {"action": "set_footprint", "payload": [3, 3], "style": "coral", "icon": "home", "label": "建正式屋"}
-		return {"action": "noop", "style": "locked", "icon": "check", "label": "当前一致"}
+		return {"action": "noop", "style": "locked", "icon": "check", "label": "无变更"}
 	if ch == "cosmetic":
 		if kernel.home.stage <= 0:
-			return {"action": "set_footprint", "payload": [3, 3], "style": "coral", "icon": "home", "label": "先建正式屋"}
+			return {"action": "set_footprint", "payload": [3, 3], "style": "coral", "icon": "home", "label": "建正式屋"}
 		return {"action": "apply_cosmetic", "style": "coral", "icon": "palette", "label": "焕新 %sG" % IsleWalletScript.format_number(fee)}
 	if not ok_q:
-		return {"action": "noop", "style": "locked", "icon": "alert", "label": "方案有冲突"}
+		return {"action": "noop", "style": "locked", "icon": "alert", "label": "有冲突"}
 	if ren.is_preparing():
-		return {"action": "revise_project", "style": "coral", "icon": "house_edit", "label": "更新工程"}
+		return {"action": "revise_project", "style": "coral", "icon": "house_edit", "label": "改定方案"}
 	return {"action": "create_project", "style": "coral", "icon": "hardhat", "label": "立项筹备"}
 
 
@@ -560,221 +864,262 @@ func _layout_structure_tab(br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
 	var y := br.position.y + 8.0
-	var rh := 21.0 if _is_compact else 23.0
 	var gap := 4.0
 
-	# Row 1: Footprint 3x3..5x4 + Floors (1/2)
-	var fp_x := ix + 34.0
-	var fp_w := floorf((iw - 34.0 - 82.0 - gap * 5.0) / 4.0)
+	# Band 1: 4 Visual Grid-Silhouette Footprint Cards + 1F/2F Floor Selector
+	var fp_h := 32.0 if _is_compact else 36.0
+	var fl_w := 34.0 if _is_compact else 40.0
+	var fp_w := floorf((iw - fl_w * 2.0 - gap * 5.0 - 4.0) / 4.0)
+	var is_tent_w := bool(_working_bp.get("is_tent", false))
 	for i in range(Blueprint.FOOTPRINT_TIERS.size()):
 		var td := Blueprint.FOOTPRINT_TIERS[i]
 		var tw := int(td["w"]); var th := int(td["h"])
-		var is_cur := (not bool(_working_bp.get("is_tent", false))) and int(_working_bp["footprint_w"]) == tw and int(_working_bp["footprint_h"]) == th
-		_buttons.append({
-			"rect": Rect2(fp_x + float(i) * (fp_w + gap), y, fp_w, rh),
-			"action": "set_footprint", "payload": [tw, th],
-			"style": "mint" if is_cur else "normal", "active": is_cur, "icon": "", "label": "%d×%d" % [tw, th],
-		})
-	var fl_x := ix + iw - 78.0
+		var is_cur := (not is_tent_w) and int(_working_bp["footprint_w"]) == tw and int(_working_bp["footprint_h"]) == th
+		_add_btn(
+			Rect2(ix + float(i) * (fp_w + gap), y, fp_w, fp_h),
+			"set_footprint", [tw, th],
+			"mint" if is_cur else "normal", is_cur, "", "%d×%d" % [tw, th],
+			{"kind": "fp_card", "fw": tw, "fh": th}
+		)
+	var fl_x := ix + iw - fl_w * 2.0 - gap
 	var cur_fl := int(_working_bp.get("floors", 1))
 	for fl_i in [1, 2]:
 		var fl_num := int(fl_i)
-		var act_f: bool = (not bool(_working_bp.get("is_tent", false))) and (cur_fl == fl_num)
-		_buttons.append({
-			"rect": Rect2(fl_x + float(fl_num - 1) * 40.0, y, 38.0, rh),
-			"action": "set_floors", "payload": fl_num,
-			"style": "mint" if act_f else "normal", "active": act_f, "icon": "", "label": "一层" if fl_num == 1 else "二层",
-		})
+		var act_f := (not is_tent_w) and (cur_fl == fl_num)
+		_add_btn(
+			Rect2(fl_x + float(fl_num - 1) * (fl_w + gap), y, fl_w, fp_h),
+			"set_floors", fl_num,
+			"mint" if act_f else "normal", act_f, "", "%d层" % fl_num,
+			{"kind": "floor_card", "floors": fl_num}
+		)
 
-	# Row 2 & 3: 8 Room Slot Pills (4 per row)
-	y += rh + 6.0
+	# Band 2: Focused Single-Room Card (click rooms directly on left 2D Blueprint!)
+	var card_y := y + fp_h + (8.0 if _is_compact else 10.0)
+	var card_h := 88.0 if _is_compact else 104.0
+	var cx := ix + 8.0
+	var cw := iw - 16.0
 	var r_rooms: Dictionary = _working_bp.get("rooms", {}) as Dictionary
-	var rw := floorf((iw - gap * 3.0) / 4.0)
-	for ri in range(Blueprint.ROOM_SLOTS.size()):
-		var rid := Blueprint.ROOM_SLOTS[ri]
-		var col := ri % 4
-		var row := ri / 4
-		var on_r := r_rooms.has(rid)
-		var sel_r := (_selected_room == rid)
-		var st_r := "coral" if sel_r else ("mint" if on_r else "normal")
-		_buttons.append({
-			"rect": Rect2(ix + float(col) * (rw + gap), y + float(row) * (rh + 3.0), rw, rh),
-			"action": "room_pill", "payload": rid,
-			"style": st_r, "active": on_r, "icon": "", "label": String(ROOM_SHORT_ZH.get(rid, rid)),
-		})
-
-	# Row 4: Selected Room Size +/- & Toggle Off
-	y += (rh + 3.0) * 2.0 + 5.0
-	var sw_btn := 24.0
-	var w_lbl_x := ix + 56.0
-	_buttons.append({"rect": Rect2(w_lbl_x, y, sw_btn, rh), "action": "resize_room", "payload": ["w", -1.0], "style": "normal", "icon": "", "label": "-"})
-	_buttons.append({"rect": Rect2(w_lbl_x + 74.0, y, sw_btn, rh), "action": "resize_room", "payload": ["w", 1.0], "style": "normal", "icon": "", "label": "+"})
-	var d_lbl_x := w_lbl_x + 106.0
-	_buttons.append({"rect": Rect2(d_lbl_x, y, sw_btn, rh), "action": "resize_room", "payload": ["d", -1.0], "style": "normal", "icon": "", "label": "-"})
-	_buttons.append({"rect": Rect2(d_lbl_x + 74.0, y, sw_btn, rh), "action": "resize_room", "payload": ["d", 1.0], "style": "normal", "icon": "", "label": "+"})
-
-	# Row 5: Partition, Garden Door, Stairs, Wing, Porch toggles
-	y += rh + 5.0
 	var rd: Dictionary = r_rooms.get(_selected_room, {}) as Dictionary
+
+	# Remove non-main room pill in top-right of room card
+	if _selected_room != "main" and r_rooms.has(_selected_room):
+		_add_btn(Rect2(cx + cw - 42.0, card_y + 6.0, 42.0, 18.0), "remove_selected_room", _selected_room, "normal", false, "", "拆除")
+
+	# Width & Depth steppers inside room card
+	var st_y := card_y + (28.0 if _is_compact else 32.0)
+	var st_h := 20.0 if _is_compact else 22.0
+	var sb_w := 22.0
+	var half_c := floorf((cw - 8.0) * 0.5)
+	_add_btn(Rect2(cx + 20.0, st_y, sb_w, st_h), "resize_room", ["w", -1.0], "normal", false, "", "-")
+	_add_btn(Rect2(cx + half_c - sb_w, st_y, sb_w, st_h), "resize_room", ["w", 1.0], "normal", false, "", "+")
+	var rx2 := cx + half_c + 8.0
+	_add_btn(Rect2(rx2 + 20.0, st_y, sb_w, st_h), "resize_room", ["d", -1.0], "normal", false, "", "-")
+	_add_btn(Rect2(rx2 + half_c - sb_w, st_y, sb_w, st_h), "resize_room", ["d", 1.0], "normal", false, "", "+")
+
+	# Contextual room toggles row inside card (隔断 / 院门 / 楼梯方向)
+	var tg_y := st_y + st_h + (8.0 if _is_compact else 12.0)
+	var tg_h := 20.0 if _is_compact else 22.0
 	var part_on := (rd.get("partition") is Dictionary) and bool((rd["partition"] as Dictionary).get("enabled", false))
 	var gdoor_on := bool(rd.get("garden_door", false))
+	var st_side := String(_working_bp.get("stair_side", "right"))
+	var tw3 := floorf((cw - 8.0) / 3.0)
+	_add_btn(Rect2(cx, tg_y, tw3, tg_h), "toggle_partition", null, "mint" if part_on else "normal", part_on, "", "隔断")
+	_add_btn(Rect2(cx + tw3 + 4.0, tg_y, tw3, tg_h), "toggle_garden_door", null, "mint" if gdoor_on else ("normal" if _selected_room in ["left", "right"] else "locked"), gdoor_on, "", "院门")
+	_add_btn(Rect2(cx + (tw3 + 4.0) * 2.0, tg_y, tw3, tg_h), "toggle_stairs", null, "normal", false, "", "梯·右" if st_side == "right" else "梯·左")
+
+	# Band 2b: Exterior Massing Pills (侧翼 & 门廊) cleanly below room card
 	var ext_d: Dictionary = _working_bp.get("exterior", {}) as Dictionary
 	var wing_m := String(ext_d.get("wing_mode", "none"))
 	var porch_on := bool(ext_d.get("recessed_porch", false))
-	var st_side := String(_working_bp.get("stair_side", "right"))
-
-	var fw5 := floorf((iw - gap * 4.0) / 5.0)
-	_buttons.append({"rect": Rect2(ix, y, fw5, rh), "action": "toggle_partition", "payload": null, "style": "mint" if part_on else "normal", "active": part_on, "icon": "", "label": "隔断"})
-	_buttons.append({"rect": Rect2(ix + (fw5 + gap), y, fw5, rh), "action": "toggle_garden_door", "payload": null, "style": "mint" if gdoor_on else ("normal" if _selected_room in ["left", "right"] else "locked"), "active": gdoor_on, "icon": "", "label": "院门"})
-	_buttons.append({"rect": Rect2(ix + (fw5 + gap) * 2.0, y, fw5, rh), "action": "toggle_stairs", "payload": null, "style": "normal", "icon": "", "label": "梯·右" if st_side == "right" else "梯·左"})
-	_buttons.append({"rect": Rect2(ix + (fw5 + gap) * 3.0, y, fw5, rh), "action": "cycle_wing", "payload": null, "style": "mint" if wing_m != "none" else "normal", "active": wing_m != "none", "icon": "", "label": String(WING_ZH.get(wing_m, "无翼"))})
-	_buttons.append({"rect": Rect2(ix + (fw5 + gap) * 4.0, y, fw5, rh), "action": "toggle_porch", "payload": null, "style": "mint" if porch_on else "normal", "active": porch_on, "icon": "", "label": "门廊"})
+	var my_row := card_y + card_h + (6.0 if _is_compact else 8.0)
+	var mw2 := floorf((iw - 6.0) * 0.5)
+	_add_btn(Rect2(ix, my_row, mw2, tg_h), "cycle_wing", null, "mint" if wing_m != "none" else "normal", wing_m != "none", "home", String(WING_ZH.get(wing_m, "无侧翼")))
+	_add_btn(Rect2(ix + mw2 + 6.0, my_row, mw2, tg_h), "toggle_porch", null, "mint" if porch_on else "normal", porch_on, "arch", "凹门廊" if porch_on else "无门廊")
 
 
 func _layout_exterior_tab(br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
-	var y := br.position.y + 8.0
-	var rh := 20.0 if _is_compact else 22.0
+	var y := br.position.y + 7.0
 	var gap := 3.0
 
-	# Row 1: 6 Style Families + Shuffle button (respects locked parts!)
-	var shuf_w := 48.0
+	# Row 1: 6 Dual-Tone Style Mood Cards + Sparkle Shuffle Button
+	var shuf_w := 44.0 if _is_compact else 52.0
 	var sf_w := floorf((iw - shuf_w - gap * 6.0) / 6.0)
-	var cur_sf := String((_working_bp.get("exterior", {}) as Dictionary).get("style_family", "cottage"))
+	var sf_h := 24.0 if _is_compact else 27.0
+	var ext_d: Dictionary = _working_bp.get("exterior", {}) as Dictionary
+	var cur_sf := String(ext_d.get("style_family", "cottage"))
 	for i in range(Blueprint.STYLE_FAMILIES.size()):
 		var fam := Blueprint.STYLE_FAMILIES[i]
 		var fid := String(fam["id"])
 		var act := (fid == cur_sf)
-		_buttons.append({
-			"rect": Rect2(ix + float(i) * (sf_w + gap), y, sf_w, rh),
-			"action": "apply_style_family", "payload": fid,
-			"style": "mint" if act else "normal", "active": act, "icon": "", "label": String(fam["label"]).left(2),
-		})
-	_buttons.append({
-		"rect": Rect2(ix + iw - shuf_w, y, shuf_w, rh),
-		"action": "shuffle_style", "payload": null,
-		"style": "coral", "icon": "", "label": "换一批",
-	})
+		_add_btn(
+			Rect2(ix + float(i) * (sf_w + gap), y, sf_w, sf_h),
+			"apply_style_family", fid,
+			"mint" if act else "normal", act, "", String(fam["label"]).left(2),
+			{"kind": "style_swatch", "fid": fid}
+		)
+	_add_btn(Rect2(ix + iw - shuf_w, y, shuf_w, sf_h), "shuffle_style", null, "coral", false, "sparkle", "" if _is_compact else "换")
 
-	# Rows 2..6: 2-column grid of 10 customizable exterior slots + per-slot Lock button!
-	y += rh + 6.0
-	var ext_d: Dictionary = _working_bp.get("exterior", {}) as Dictionary
-	var slots := [
-		{"k": "roof_type", "lbl": "顶:" + String(ROOF_TYPE_ZH.get(String(ext_d.get("roof_type", "gable")), "山墙"))},
-		{"k": "roof_color", "lbl": "瓦:" + String(ROOF_COLOR_ZH.get(String(ext_d.get("roof_color", "terracotta")), "红陶"))},
-		{"k": "theme", "lbl": "墙:" + String(EXT_THEME_ZH.get(String(ext_d.get("theme", "timber_cream")), "奶油木"))},
-		{"k": "door_style", "lbl": "门:" + _opt_label(Blueprint.DOOR_OPTIONS, String(ext_d.get("door_style", "oak_classic"))).left(3)},
-		{"k": "window_style", "lbl": "窗:" + _opt_label(Blueprint.WINDOW_OPTIONS, String(ext_d.get("window_style", "shutter_blue"))).left(3)},
-		{"k": "awning_style", "lbl": "棚:" + _opt_label(Blueprint.AWNING_OPTIONS, String(ext_d.get("awning_style", "porch_default"))).left(3)},
-		{"k": "crown_style", "lbl": "脊:" + _opt_label(Blueprint.CROWN_OPTIONS, String(ext_d.get("crown_style", "chimney_brick"))).left(3)},
-		{"k": "lantern_style", "lbl": "灯:" + _opt_label(Blueprint.LANTERN_OPTIONS, String(ext_d.get("lantern_style", "wall_iron"))).left(3)},
-		{"k": "yard_decor", "lbl": "院:" + _opt_label(Blueprint.YARD_DECOR_OPTIONS, String(ext_d.get("yard_decor", "flowerpots"))).left(3)},
-		{"k": "flowerboxes", "lbl": "花箱:" + ("开" if bool(ext_d.get("flowerboxes", true)) else "关")},
+	# Row 2: Direct 6-Color Roof Tile Swatches + Lock Pin
+	var ry2 := y + sf_h + (7.0 if _is_compact else 9.0)
+	var sw_h := 20.0 if _is_compact else 22.0
+	var lbl_w := 34.0
+	var lock_w := 20.0
+	var cur_rc := String(ext_d.get("roof_color", "terracotta"))
+	var r_sw_w := floorf((iw - lbl_w - lock_w - 6.0 - 5.0 * 3.0) / 6.0)
+	for ri in range(ROOF_ORDER.size()):
+		var rcid := ROOF_ORDER[ri]
+		_add_btn(
+			Rect2(ix + lbl_w + float(ri) * (r_sw_w + 3.0), ry2, r_sw_w, sw_h),
+			"set_roof_color", rcid,
+			"normal", rcid == cur_rc, "", "",
+			{"kind": "roof_swatch", "col": ROOF_SWATCH_COLORS[rcid]}
+		)
+	var r_locked := bool(_locks.get("roof_color", false))
+	_add_btn(Rect2(ix + iw - lock_w, ry2, lock_w, sw_h), "toggle_lock", "roof_color", "gold" if r_locked else "normal", r_locked, "pin", "", {"kind": "lock_pin"})
+
+	# Row 3: Direct 10 Dual-Tone Wall Theme Swatches + Lock Pin
+	var ry3 := ry2 + sw_h + (6.0 if _is_compact else 8.0)
+	var cur_th := String(ext_d.get("theme", "timber_cream"))
+	var n_th := Blueprint.EXTERIOR_THEME_OPTIONS.size()
+	var t_sw_w := floorf((iw - lbl_w - lock_w - 6.0 - float(n_th - 1) * 2.0) / float(n_th))
+	for ti in range(n_th):
+		var th_id := String(Blueprint.EXTERIOR_THEME_OPTIONS[ti])
+		var swd: Dictionary = EXT_THEME_SWATCH.get(th_id, {"wall": Color("#F4EBD7"), "trim": Color("#6E503B")})
+		_add_btn(
+			Rect2(ix + lbl_w + float(ti) * (t_sw_w + 2.0), ry3, t_sw_w, sw_h),
+			"set_ext_theme", th_id,
+			"normal", th_id == cur_th, "", "",
+			{"kind": "wall_swatch", "wall": swd["wall"], "trim": swd["trim"]}
+		)
+	var th_locked := bool(_locks.get("theme", false))
+	_add_btn(Rect2(ix + iw - lock_w, ry3, lock_w, sw_h), "toggle_lock", "theme", "gold" if th_locked else "normal", th_locked, "pin", "", {"kind": "lock_pin"})
+
+	# Rows 4..7: 8 Clean Icon-Led Architectural Detail Pills (2x4 Grid + Mini Lock Pin!)
+	var ry4 := ry3 + sw_h + (8.0 if _is_compact else 11.0)
+	var pr_h := 20.0 if _is_compact else 23.0
+	var pr_gap := 4.0 if _is_compact else 5.0
+	var detail_slots := [
+		{"k": "roof_type", "ic": "roof", "lbl": String(ROOF_TYPE_ZH.get(String(ext_d.get("roof_type", "gable")), "山墙顶"))},
+		{"k": "door_style", "ic": "arch", "lbl": _opt_label(Blueprint.DOOR_OPTIONS, String(ext_d.get("door_style", "oak_classic")))},
+		{"k": "window_style", "ic": "window", "lbl": _opt_label(Blueprint.WINDOW_OPTIONS, String(ext_d.get("window_style", "shutter_blue")))},
+		{"k": "awning_style", "ic": "curtain", "lbl": _opt_label(Blueprint.AWNING_OPTIONS, String(ext_d.get("awning_style", "porch_default")))},
+		{"k": "crown_style", "ic": "fire", "lbl": _opt_label(Blueprint.CROWN_OPTIONS, String(ext_d.get("crown_style", "chimney_brick")))},
+		{"k": "lantern_style", "ic": "lamp", "lbl": _opt_label(Blueprint.LANTERN_OPTIONS, String(ext_d.get("lantern_style", "wall_iron")))},
+		{"k": "yard_decor", "ic": "flower_bell", "lbl": _opt_label(Blueprint.YARD_DECOR_OPTIONS, String(ext_d.get("yard_decor", "flowerpots")))},
+		{"k": "flowerboxes", "ic": "sakura", "lbl": "花箱·开" if bool(ext_d.get("flowerboxes", true)) else "花箱·关"},
 	]
 	var col_w := floorf((iw - 6.0) * 0.5)
-	var lock_w := 24.0
-	for si in range(slots.size()):
-		var sd: Dictionary = slots[si]
+	for si in range(detail_slots.size()):
+		var sd: Dictionary = detail_slots[si]
 		var col := si % 2
 		var row := si / 2
 		var sx := ix + float(col) * (col_w + 6.0)
-		var sy := y + float(row) * (rh + 4.0)
+		var sy := ry4 + float(row) * (pr_h + pr_gap)
 		var k_s := String(sd["k"])
 		var locked := bool(_locks.get(k_s, false))
-		_buttons.append({
-			"rect": Rect2(sx, sy, col_w - lock_w - 2.0, rh),
-			"action": "cycle_ext_slot", "payload": k_s,
-			"style": "normal", "icon": "", "label": String(sd["lbl"]),
-		})
-		_buttons.append({
-			"rect": Rect2(sx + col_w - lock_w, sy, lock_w, rh),
-			"action": "toggle_lock", "payload": k_s,
-			"style": "mint" if locked else "normal", "active": locked, "icon": "", "label": "锁" if locked else "○",
-		})
+		_add_btn(Rect2(sx, sy, col_w - lock_w - 2.0, pr_h), "cycle_ext_slot", k_s, "normal", false, String(sd["ic"]), String(sd["lbl"]))
+		_add_btn(Rect2(sx + col_w - lock_w, sy, lock_w, pr_h), "toggle_lock", k_s, "gold" if locked else "normal", locked, "pin", "", {"kind": "lock_pin"})
 
 
 func _layout_drafts_tab(br: Rect2) -> void:
 	var ren: Variant = kernel.home.renovation
+	var d_arr: Array = ren.drafts as Array
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
 	var y := br.position.y + 8.0
-	var rh := 22.0
-	var d_arr: Array = ren.drafts as Array
+	var rh := 23.0 if _is_compact else 26.0
 	var per_page := 4
 	var total_pages := maxi(1, int(ceil(float(d_arr.size()) / float(per_page))))
 	_draft_page = clampi(_draft_page, 0, total_pages - 1)
-	if not d_arr.is_empty() and _get_selected_draft().is_empty():
-		_selected_draft_id = String((d_arr[_draft_page * per_page] as Dictionary).get("id", ""))
-		_quote_cache = kernel.call("renovation_quote", _get_preview_blueprint(), _get_preview_origin()) as Dictionary
-
 	var start_i := _draft_page * per_page
 	var end_i := mini(d_arr.size(), start_i + per_page)
 	for i in range(start_i, end_i):
-		var row_i := i - start_i
-		var d := d_arr[i] as Dictionary
-		var did := String(d.get("id", ""))
-		var is_sel := (did == _selected_draft_id)
-		var auth_tag := "主角" if String(d.get("author", "")) == "clover" else "自拟"
-		var st_zh := String(DRAFT_STATUS_ZH.get(String(d.get("status", "draft")), "待审"))
-		var lbl := "%s · %s [%s]" % [auth_tag, String(d.get("title", "草案")).left(8), st_zh]
-		_buttons.append({
-			"rect": Rect2(ix, y + float(row_i) * (rh + 3.0), iw, rh),
-			"action": "select_draft", "payload": did,
-			"style": "mint" if is_sel else "normal", "active": is_sel, "icon": "", "label": lbl,
-		})
-
+		var dd := d_arr[i] as Dictionary
+		var did := String(dd.get("id", ""))
+		var sel := (did == _selected_draft_id)
+		_add_btn(
+			Rect2(ix, y + float(i - start_i) * (rh + 4.0), iw, rh),
+			"select_draft", did,
+			"mint" if sel else "normal", sel, "", "",
+			{"kind": "draft_row", "draft": dd}
+		)
 	if total_pages > 1:
-		var py_nav := y + float(per_page) * (rh + 3.0) + 2.0
-		_buttons.append({"rect": Rect2(ix, py_nav, 36.0, 18.0), "action": "draft_page", "payload": -1, "style": "normal" if _draft_page > 0 else "locked", "icon": "chevron_left", "label": ""})
-		_buttons.append({"rect": Rect2(ix + iw - 36.0, py_nav, 36.0, 18.0), "action": "draft_page", "payload": 1, "style": "normal" if _draft_page < total_pages - 1 else "locked", "icon": "chevron_right", "label": ""})
+		var py_nav := y + float(per_page) * (rh + 4.0) + 2.0
+		_add_btn(Rect2(ix, py_nav, 30.0, 20.0), "draft_page", -1, "normal" if _draft_page > 0 else "locked", false, "chevron_left", "")
+		_add_btn(Rect2(ix + iw - 30.0, py_nav, 30.0, 20.0), "draft_page", 1, "normal" if _draft_page < total_pages - 1 else "locked", false, "chevron_right", "")
 
-	if not _selected_draft_id.is_empty():
-		var ay := br.end.y - 52.0
-		var bw := floorf((iw - 8.0) / 3.0)
-		_buttons.append({"rect": Rect2(ix, ay, bw, 22.0), "action": "draft_load", "payload": _selected_draft_id, "style": "normal", "icon": "", "label": "载入编辑"})
-		_buttons.append({"rect": Rect2(ix + bw + 4.0, ay, bw, 22.0), "action": "draft_approve", "payload": _selected_draft_id, "style": "coral", "icon": "", "label": "采纳立项"})
-		_buttons.append({"rect": Rect2(ix + (bw + 4.0) * 2.0, ay, bw, 22.0), "action": "draft_review", "payload": [_selected_draft_id, "request_revision"], "style": "normal", "icon": "", "label": "请重做"})
-		var ay2 := ay + 25.0
-		_buttons.append({"rect": Rect2(ix, ay2, bw, 22.0), "action": "draft_review", "payload": [_selected_draft_id, "park"], "style": "normal", "icon": "", "label": "搁置"})
-		_buttons.append({"rect": Rect2(ix + bw + 4.0, ay2, bw, 22.0), "action": "draft_review", "payload": [_selected_draft_id, "reject"], "style": "normal", "icon": "", "label": "拒绝"})
-		_buttons.append({"rect": Rect2(ix + (bw + 4.0) * 2.0, ay2, bw, 22.0), "action": "draft_delete", "payload": _selected_draft_id, "style": "normal", "icon": "", "label": "删除"})
+	var sel_d := _get_selected_draft()
+	if sel_d.is_empty():
+		return
+	var by := br.end.y - 52.0
+	var bw3 := floorf((iw - 8.0) / 3.0)
+	var did_s := String(sel_d.get("id", ""))
+	_add_btn(Rect2(ix, by, bw3, 21.0), "draft_load", did_s, "normal", false, "house_edit", "编辑")
+	_add_btn(Rect2(ix + bw3 + 4.0, by, bw3, 21.0), "draft_approve", did_s, "coral", false, "hardhat", "立项")
+	_add_btn(Rect2(ix + (bw3 + 4.0) * 2.0, by, bw3, 21.0), "draft_review", [did_s, "request_revision"], "normal", false, "undo", "重做")
+	by += 25.0
+	_add_btn(Rect2(ix, by, bw3, 21.0), "draft_review", [did_s, "park"], "normal", false, "", "搁置")
+	_add_btn(Rect2(ix + bw3 + 4.0, by, bw3, 21.0), "draft_review", [did_s, "reject"], "normal", false, "", "拒绝")
+	_add_btn(Rect2(ix + (bw3 + 4.0) * 2.0, by, bw3, 21.0), "draft_delete", did_s, "normal", false, "", "删除")
 
 
 func _layout_project_tab(br: Rect2) -> void:
 	var ren: Variant = kernel.home.renovation
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
-	var y := br.position.y + 8.0
-	var rh := 21.0
+	var y := br.position.y + 7.0
+	var sub_h := 20.0 if _is_compact else 22.0
+	var sw2 := floorf((iw - 4.0) * 0.5)
+
+	# Clean 2-pill subtab switch separating Current Build vs Loan & Storage Assets!
+	var esc_n := (ren.temp_escrow_items as Array).size()
+	var loan_n := int(kernel.home.loan_balance)
+	var assets_lbl := "房贷与仓"
+	if esc_n > 0:
+		assets_lbl = "房贷·收纳%d" % esc_n
+	elif loan_n > 0:
+		assets_lbl = "房贷·扩仓"
+	_add_btn(Rect2(ix, y, sw2, sub_h), "project_subtab", "build", "mint" if _project_subtab == "build" else "normal", _project_subtab == "build", "hardhat", "当前工程")
+	_add_btn(Rect2(ix + sw2 + 4.0, y, sw2, sub_h), "project_subtab", "assets", "mint" if _project_subtab == "assets" else "normal", _project_subtab == "assets", "package", assets_lbl)
+
+	var body_top := y + sub_h + (5.0 if _is_compact else 7.0)
+	if _project_subtab == "assets":
+		_layout_project_assets(br, ix, iw, body_top)
+		return
 
 	if ren.is_preparing():
+		_sync_loan_toggle_for_active_project()
 		var ap: Dictionary = ren.active_project as Dictionary
-		# Deposit G row
-		var dy := y + 20.0
-		var bw3 := floorf((iw - 8.0) / 3.0)
-		_buttons.append({"rect": Rect2(ix, dy, bw3, rh), "action": "deposit_g", "payload": 2000, "style": "normal", "icon": "", "label": "存2千G"})
-		_buttons.append({"rect": Rect2(ix + bw3 + 4.0, dy, bw3, rh), "action": "deposit_g", "payload": 10000, "style": "normal", "icon": "", "label": "存1万G"})
-		_buttons.append({"rect": Rect2(ix + (bw3 + 4.0) * 2.0, dy, bw3, rh), "action": "deposit_g_all", "payload": null, "style": "mint", "icon": "", "label": "存足款"})
+		# Funds quick deposit row below segmented meter
+		var dep_y := body_top + (18.0 if _is_compact else 20.0)
+		var rh := 19.0 if _is_compact else 21.0
+		var dw3 := floorf((iw - 8.0) / 3.0)
+		_add_btn(Rect2(ix, dep_y, dw3, rh), "deposit_g", 2000, "normal", false, "", "+2千G")
+		_add_btn(Rect2(ix + dw3 + 4.0, dep_y, dw3, rh), "deposit_g", 10000, "normal", false, "", "+1万G")
+		_add_btn(Rect2(ix + (dw3 + 4.0) * 2.0, dep_y, dw3, rh), "deposit_g_all", null, "mint", false, "", "存足专款")
 
-		# Material rows OR inline explicit procurement confirmation bar (shows qty & total G BEFORE spending!)
+		# Materials area (either 2-step procurement confirmation card OR all 6 3D-thumb material rows)
+		var mat_top := dep_y + rh + (5.0 if _is_compact else 6.0)
 		if not _pending_procure.is_empty():
-			var py_c := dy + rh + 28.0
-			_buttons.append({"rect": Rect2(ix, py_c, 26.0, 22.0), "action": "procure_qty", "payload": -1, "style": "normal", "icon": "", "label": "-"})
-			_buttons.append({"rect": Rect2(ix + 78.0, py_c, 26.0, 22.0), "action": "procure_qty", "payload": 1, "style": "normal", "icon": "", "label": "+"})
-			var rem_w := iw - 112.0
-			var cf_w := floorf(rem_w * 0.64)
+			var py_c := mat_top + 36.0
+			_add_btn(Rect2(ix + 8.0, py_c, 24.0, 22.0), "procure_qty", -1, "normal", false, "", "-")
+			_add_btn(Rect2(ix + 76.0, py_c, 24.0, 22.0), "procure_qty", 1, "normal", false, "", "+")
+			var rem_w := iw - 114.0
+			var cf_w := floorf(rem_w * 0.62)
 			var cc_w := rem_w - cf_w - 4.0
-			_buttons.append({"rect": Rect2(ix + 110.0, py_c, cf_w, 22.0), "action": "procure_confirm", "payload": null, "style": "coral", "icon": "", "label": "确认代购"})
-			_buttons.append({"rect": Rect2(ix + 110.0 + cf_w + 4.0, py_c, cc_w, 22.0), "action": "procure_cancel", "payload": null, "style": "normal", "icon": "", "label": "取消"})
+			_add_btn(Rect2(ix + 106.0, py_c, cf_w, 22.0), "procure_confirm", null, "coral", false, "check", "确认代购")
+			_add_btn(Rect2(ix + 106.0 + cf_w + 4.0, py_c, cc_w, 22.0), "procure_cancel", null, "normal", false, "", "取消")
 		else:
 			var req_m: Dictionary = ap.get("required_materials", {}) as Dictionary
 			var res_m: Dictionary = ap.get("reserve_materials", {}) as Dictionary
 			var ordered_mk := _sorted_material_keys(req_m, res_m)
-			var my := dy + rh + 5.0
+			var row_h := 22.0 if _is_compact else 25.0
+			var my := mat_top
 			var shown_m := 0
 			for mid in ordered_mk:
-				if shown_m >= 4:
+				if shown_m >= 6:
 					break
 				var req_q := int(req_m[mid])
 				var have_q := int(res_m.get(mid, 0))
@@ -782,41 +1127,66 @@ func _layout_project_tab(br: Rect2) -> void:
 				var need := maxi(0, req_q - have_q)
 				var max_ord := maxi(0, req_q - have_q - pend_q)
 				var btn_w := 44.0
-				_buttons.append({"rect": Rect2(ix + iw - btn_w * 2.0 - 4.0, my, btn_w, 18.0), "action": "supply_mat", "payload": [mid, maxi(1, need)], "style": "mint" if need > 0 else "locked", "icon": "", "label": "自备"})
-				_buttons.append({"rect": Rect2(ix + iw - btn_w, my, btn_w, 18.0), "action": "procure_begin", "payload": [mid, max_ord], "style": "normal" if max_ord > 0 else "locked", "icon": "", "label": "代购"})
-				my += 19.0
+				_add_btn(Rect2(ix + iw - btn_w * 2.0 - 4.0, my + 2.0, btn_w, row_h - 4.0), "supply_mat", [mid, maxi(1, need)], "mint" if need > 0 else "locked", false, "", "自备")
+				_add_btn(Rect2(ix + iw - btn_w, my + 2.0, btn_w, row_h - 4.0), "procure_begin", [mid, max_ord], "normal" if max_ord > 0 else "locked", false, "", "代购")
+				my += row_h
 				shown_m += 1
 
-		# Loan toggle + Cancel + Start Construction row (below live settlement preview line)
-		_sync_loan_toggle_for_active_project()
-		var ay := dy + rh + 100.0
+		# Bottom Pre-Start Action Row (right below settlement preview pill)
+		var ay := br.end.y - 28.0
 		var can_loan := (int(kernel.home.loan_balance) == 0)
 		var lw := 76.0
-		var cw := 52.0
+		var cw := 48.0
 		var sw := iw - lw - cw - 8.0
 		var loan_lbl := ("已选补贷" if _use_loan else "无息补贷") if can_loan else "已有贷"
-		_buttons.append({"rect": Rect2(ix, ay, lw, 22.0), "action": "toggle_loan", "payload": null, "style": "mint" if (_use_loan and can_loan) else ("normal" if can_loan else "locked"), "active": _use_loan and can_loan, "icon": "", "label": loan_lbl})
-		_buttons.append({"rect": Rect2(ix + lw + 4.0, ay, cw, 22.0), "action": "cancel_project", "payload": null, "style": "normal", "icon": "", "label": "撤销"})
+		_add_btn(Rect2(ix, ay, lw, 23.0), "toggle_loan", null, "mint" if (_use_loan and can_loan) else ("normal" if can_loan else "locked"), _use_loan and can_loan, "", loan_lbl)
+		_add_btn(Rect2(ix + lw + 4.0, ay, cw, 23.0), "cancel_project", null, "normal", false, "", "撤案")
 		var start_lbl := "再次确认开工" if not _reconfirm_hash.is_empty() else "确认开工"
-		_buttons.append({"rect": Rect2(ix + lw + cw + 8.0, ay, sw, 22.0), "action": "start_construction", "payload": null, "style": "coral", "icon": "hardhat", "label": start_lbl})
+		_add_btn(Rect2(ix + lw + cw + 8.0, ay, sw, 23.0), "start_construction", null, "coral", false, "hardhat", start_lbl)
+
 	elif ren.is_under_construction():
 		var pre_d: Dictionary = ren.can_deliver_construction_now(kernel.home, kernel.tile_map, kernel.onboarding, kernel.clock)
 		if String(pre_d.get("reason", "")) == "delivery_site_blocked":
-			_buttons.append({"rect": Rect2(ix, y + 66.0, iw, 24.0), "action": "retry_delivery", "payload": null, "style": "coral", "icon": "hardhat", "label": "障碍已清理 · 重新验收交付"})
+			_add_btn(Rect2(ix, body_top + 78.0, iw, 26.0), "retry_delivery", null, "coral", false, "hardhat", "障碍已清 · 重验交付")
+	else:
+		# Idle state quick action to go design
+		_add_btn(Rect2(ix + floorf((iw - 128.0) * 0.5), br.end.y - 38.0, 128.0, 24.0), "goto_structure", null, "mint", false, "arch", "规划新改建")
 
-	# Bottom section: Loan Repayment + Independent Storage + Free Temp Escrow (always visible!)
-	var by := br.end.y - 54.0
-	var bw_b := floorf((iw - 8.0) / 3.0)
+
+func _layout_project_assets(br: Rect2, ix: float, iw: float, top_y: float) -> void:
+	var ren: Variant = kernel.home.renovation
 	var has_loan := (int(kernel.home.loan_balance) > 0)
-	_buttons.append({"rect": Rect2(ix, by, bw_b, 22.0), "action": "pay_loan", "payload": 10000, "style": "normal" if has_loan else "locked", "icon": "", "label": "还贷1万"})
-	_buttons.append({"rect": Rect2(ix + bw_b + 4.0, by, bw_b, 22.0), "action": "pay_loan_all", "payload": null, "style": "mint" if has_loan else "locked", "icon": "", "label": "结清贷"})
-	var esc_n := (ren.temp_escrow_items as Array).size()
-	_buttons.append({"rect": Rect2(ix + (bw_b + 4.0) * 2.0, by, bw_b, 22.0), "action": "withdraw_escrow", "payload": null, "style": "coral" if esc_n > 0 else "locked", "icon": "", "label": "取收纳(%d)" % esc_n})
+	# Card 1: No-Interest Loan Repayment
+	var loan_y := top_y
+	var loan_h := 54.0 if _is_compact else 62.0
+	var bw2 := 60.0 if _is_compact else 68.0
+	_add_btn(Rect2(ix + iw - bw2 * 2.0 - 12.0, loan_y + floorf((loan_h - 22.0) * 0.5), bw2, 22.0), "pay_loan", 10000, "normal" if has_loan else "locked", false, "", "还1万")
+	_add_btn(Rect2(ix + iw - bw2 - 8.0, loan_y + floorf((loan_h - 22.0) * 0.5), bw2, 22.0), "pay_loan_all", null, "mint" if has_loan else "locked", false, "", "结清")
 
-	var by2 := by + 26.0
+	# Card 2: Independent Personal Storage Expansion
+	var st_y := loan_y + loan_h + 8.0
+	var st_h := 62.0 if _is_compact else 70.0
 	var next_st := Blueprint.get_next_storage_tier(kernel.home.get_storage_capacity())
-	var st_lbl := "独立扩仓→%d格 (%sG)" % [int(next_st.get("capacity", 0)), IsleWalletScript.format_number(int(next_st.get("cost", 0)))] if not next_st.is_empty() else "个人仓储已达上限"
-	_buttons.append({"rect": Rect2(ix, by2, iw, 22.0), "action": "upgrade_storage", "payload": null, "style": "mint" if (not next_st.is_empty() and kernel.home.stage >= 1) else "locked", "icon": "package", "label": st_lbl})
+	var st_lbl := "扩至 %d格 · %sG" % [int(next_st.get("capacity", 0)), IsleWalletScript.format_number(int(next_st.get("cost", 0)))] if not next_st.is_empty() else "已达最大容量"
+	_add_btn(Rect2(ix + 8.0, st_y + st_h - 28.0, iw - 16.0, 22.0), "upgrade_storage", null, "mint" if (not next_st.is_empty() and kernel.home.stage >= 1) else "locked", false, "package", st_lbl)
+
+	# Card 3: Free Temporary Furniture Escrow
+	var esc_y := st_y + st_h + 8.0
+	var esc_h := maxf(46.0, br.end.y - 8.0 - esc_y)
+	var esc_n := (ren.temp_escrow_items as Array).size()
+	_add_btn(Rect2(ix + iw - 74.0, esc_y + floorf((esc_h - 22.0) * 0.5), 66.0, 22.0), "withdraw_escrow", null, "coral" if esc_n > 0 else "locked", false, "withdraw", "取回")
+
+
+func _collect_hit_rects() -> Dictionary:
+	var h := {}
+	h["close"] = _close_rect
+	for ti in range(_tab_rects.size()):
+		h["tab_%d" % ti] = _tab_rects[ti]
+	for b in _buttons:
+		var act := String(b.get("action", ""))
+		if act != "noop" and String(b.get("style", "")) != "locked":
+			h[String(b["id"])] = b["rect"] as Rect2
+	return h
 
 
 func _gui_input(event: InputEvent) -> void:
@@ -827,28 +1197,72 @@ func _gui_input(event: InputEvent) -> void:
 			close_modal()
 			accept_event()
 			return
-	if event is InputEventMouseButton and event.pressed and (event as InputEventMouseButton).button_index == MOUSE_BUTTON_LEFT:
-		var mp := (event as InputEventMouseButton).position
+
+	# Live drag-to-orbit on 3D Diorama Preview!
+	if event is InputEventMouseMotion:
+		var mm := event as InputEventMouseMotion
+		if _dragging_orbit:
+			var dx := mm.position.x - _drag_last_x
+			_drag_last_x = mm.position.x
+			if absf(dx) > 0.2:
+				_orbit_yaw_deg = wrapf(_orbit_yaw_deg + dx * 0.65, -180.0, 180.0)
+				_rebuild_3d_preview(true)
+				queue_redraw()
+			accept_event()
+			return
 		_compute_layout_and_buttons()
-		if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
+		_kstate.update(self, event, _collect_hit_rects())
+		if _preview_rect.has_point(mm.position) and _kstate.hover_id.is_empty():
+			mouse_default_cursor_shape = Control.CURSOR_DRAG
+		return
+
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.button_index == MOUSE_BUTTON_LEFT and not mb.pressed:
+			if _dragging_orbit:
+				_dragging_orbit = false
+				accept_event()
+				return
+			_kstate.update(self, event, _collect_hit_rects())
+			return
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_RIGHT:
 			close_modal()
 			accept_event()
 			return
-		for ti in range(_tab_rects.size()):
-			if _tab_rects[ti].has_point(mp):
-				_tab = String(TABS[ti]["id"])
-				_pending_procure = {}
-				_status_banner = ""
-				if _tab == "drafts" and kernel != null and _get_selected_draft().is_empty() and not (kernel.home.renovation.drafts as Array).is_empty():
-					_selected_draft_id = String(((kernel.home.renovation.drafts as Array)[0] as Dictionary).get("id", ""))
-				_refresh_quote_and_preview(true)
-				ValleyPocketUiTheme.play_sfx("tab", self)
-				queue_redraw()
+		if mb.pressed and mb.button_index == MOUSE_BUTTON_LEFT:
+			var mp := mb.position
+			_compute_layout_and_buttons()
+			_kstate.update(self, event, _collect_hit_rects())
+			if _close_rect.has_point(mp) or not _panel_rect.has_point(mp):
+				close_modal()
 				accept_event()
 				return
-		for b in _buttons:
-			if (b["rect"] as Rect2).has_point(mp):
-				_handle_button(String(b["action"]), b["payload"])
+			for ti in range(_tab_rects.size()):
+				if _tab_rects[ti].has_point(mp):
+					var next_t := String(TABS[ti]["id"])
+					if next_t != _tab:
+						_tab = next_t
+						_tab_anim_t = 0.0
+					_pending_procure = {}
+					_set_banner("")
+					if _tab == "drafts" and kernel != null and _get_selected_draft().is_empty() and not (kernel.home.renovation.drafts as Array).is_empty():
+						_selected_draft_id = String(((kernel.home.renovation.drafts as Array)[0] as Dictionary).get("id", ""))
+					if _tab == "project" and kernel != null:
+						_project_subtab = "build" if kernel.home.renovation.has_active_project() else "assets"
+					_refresh_quote_and_preview(true)
+					ValleyPocketUiTheme.play_sfx("tab", self)
+					queue_redraw()
+					accept_event()
+					return
+			# Check buttons BEFORE diorama drag so corner orbit/sun buttons always click cleanly!
+			for b in _buttons:
+				if (b["rect"] as Rect2).has_point(mp):
+					_handle_button(String(b["action"]), b["payload"])
+					accept_event()
+					return
+			if _preview_rect.has_point(mp):
+				_dragging_orbit = true
+				_drag_last_x = mp.x
 				accept_event()
 				return
 
@@ -858,29 +1272,47 @@ func _handle_button(action: String, payload: Variant) -> void:
 		return
 	var home: Variant = kernel.home
 	var ren: Variant = home.renovation
-	_status_banner = ""
+	_set_banner("")
 
 	match action:
 		"orbit":
 			_orbit_yaw_deg = wrapf(_orbit_yaw_deg + float(payload), -180.0, 180.0)
 			_rebuild_3d_preview(true)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		"toggle_dusk":
+			_preview_dusk = not _preview_dusk
+			_rebuild_3d_preview(true)
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		"project_subtab":
+			_project_subtab = String(payload)
+			_pending_procure = {}
+			_tab_anim_t = 0.0
+			ValleyPocketUiTheme.play_sfx("tab", self)
+		"goto_structure":
+			_tab = "structure"
+			_tab_anim_t = 0.0
+			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 		"apply_suggested_origin":
 			var arr := payload as Array
 			if arr.size() >= 2:
 				_preferred_origin = Vector2i(int(arr[0]), int(arr[1]))
-				_status_banner = "已微调宅基避开障碍"
+				_set_banner("已避开障碍")
 				_refresh_quote_and_preview(false)
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"reset_bp":
 			_working_bp = (home.call("get_effective_blueprint") as Dictionary).duplicate(true)
 			_preferred_origin = Vector2i(-999, -999)
 			_selected_room = "main"
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 		"set_footprint":
 			var p_arr := payload as Array
 			_working_bp["is_tent"] = false
 			_working_bp["footprint_w"] = int(p_arr[0])
 			_working_bp["footprint_h"] = int(p_arr[1])
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"set_floors":
 			var fl := int(payload)
 			_working_bp["is_tent"] = false
@@ -893,6 +1325,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 			_working_bp["rooms"] = rms
 			_working_bp["connections"] = Blueprint.build_default_connections(rms.keys())
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"room_pill":
 			var rid := String(payload)
 			_working_bp["is_tent"] = false
@@ -904,7 +1337,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 					if not rms.has("upstairs"):
 						rms["upstairs"] = {}
 				_selected_room = rid
-			elif rid == _selected_room and rid != "main":
+			elif rid == _selected_room and rid != "main" and _tab == "structure":
 				rms.erase(rid)
 				if rid == "upstairs":
 					rms.erase("upstairs_left"); rms.erase("upstairs_right")
@@ -915,6 +1348,20 @@ func _handle_button(action: String, payload: Variant) -> void:
 			_working_bp["rooms"] = rms
 			_working_bp["connections"] = Blueprint.build_default_connections(rms.keys())
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
+		"remove_selected_room":
+			var rid_r := String(payload)
+			if rid_r != "main":
+				var rms_r: Dictionary = (_working_bp["rooms"] as Dictionary).duplicate(true)
+				rms_r.erase(rid_r)
+				if rid_r == "upstairs":
+					rms_r.erase("upstairs_left"); rms_r.erase("upstairs_right")
+					_working_bp["floors"] = 1
+				_selected_room = "main"
+				_working_bp["rooms"] = rms_r
+				_working_bp["connections"] = Blueprint.build_default_connections(rms_r.keys())
+				_refresh_quote_and_preview(true)
+				ValleyPocketUiTheme.play_sfx("cancel", self)
 		"resize_room":
 			var pa := payload as Array
 			var axis := String(pa[0]); var delta_m := float(pa[1])
@@ -928,6 +1375,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				rms[_selected_room] = rd
 				_working_bp["rooms"] = rms
 				_refresh_quote_and_preview(false)
+				ValleyPocketUiTheme.play_sfx("tab", self)
 		"toggle_partition":
 			var rms: Dictionary = (_working_bp["rooms"] as Dictionary).duplicate(true)
 			if rms.has(_selected_room):
@@ -937,6 +1385,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 				rms[_selected_room] = rd
 				_working_bp["rooms"] = rms
 				_refresh_quote_and_preview(false)
+				ValleyPocketUiTheme.play_sfx("press", self)
 		"toggle_garden_door":
 			if _selected_room in ["left", "right"]:
 				var rms: Dictionary = (_working_bp["rooms"] as Dictionary).duplicate(true)
@@ -946,39 +1395,57 @@ func _handle_button(action: String, payload: Variant) -> void:
 					rms[_selected_room] = rd
 					_working_bp["rooms"] = rms
 					_refresh_quote_and_preview(false)
+					ValleyPocketUiTheme.play_sfx("press", self)
 		"toggle_stairs":
 			_working_bp["stair_side"] = "left" if String(_working_bp.get("stair_side", "right")) == "right" else "right"
 			_refresh_quote_and_preview(false)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"cycle_wing":
-			var tier := Blueprint.get_footprint_tier(int(_working_bp["footprint_w"]), int(_working_bp["footprint_h"]))
-			var allowed: Array = tier["allow_wings"] as Array
 			var ext := (_working_bp["exterior"] as Dictionary).duplicate(true)
-			ext["wing_mode"] = _cycle_str(allowed, String(ext.get("wing_mode", "none")))
+			ext["wing_mode"] = _cycle_str(["none", "left_l", "right_l"], String(ext.get("wing_mode", "none")))
 			_working_bp["exterior"] = ext
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"toggle_porch":
 			var ext := (_working_bp["exterior"] as Dictionary).duplicate(true)
 			ext["recessed_porch"] = not bool(ext.get("recessed_porch", false))
 			_working_bp["exterior"] = ext
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"apply_style_family":
 			var fid := String(payload)
 			_working_bp = Blueprint.generate_style_proposal(_working_bp, fid, _style_seed, _locks)
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"shuffle_style":
 			_style_seed += 37
 			var cur_sf := String((_working_bp["exterior"] as Dictionary).get("style_family", "cottage"))
 			_working_bp = Blueprint.generate_style_proposal(_working_bp, cur_sf, _style_seed, _locks)
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("confirm", self)
+		"set_roof_color":
+			var ext := (_working_bp["exterior"] as Dictionary).duplicate(true)
+			ext["roof_color"] = String(payload)
+			_working_bp["exterior"] = ext
+			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
+		"set_ext_theme":
+			var ext := (_working_bp["exterior"] as Dictionary).duplicate(true)
+			ext["theme"] = String(payload)
+			ext["wall_ramp"] = ""; ext["trim_ramp"] = ""
+			_working_bp["exterior"] = ext
+			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"toggle_lock":
 			var lk := String(payload)
 			_locks[lk] = not bool(_locks.get(lk, false))
+			ValleyPocketUiTheme.play_sfx("tab", self)
 		"cycle_ext_slot":
 			var sk := String(payload)
 			var ext := (_working_bp["exterior"] as Dictionary).duplicate(true)
 			match sk:
 				"roof_type": ext["roof_type"] = _cycle_str(Blueprint.ROOF_TYPE_OPTIONS, String(ext["roof_type"]))
-				"roof_color": ext["roof_color"] = _cycle_str(Blueprint.ROOF_COLOR_TO_RAMP.keys(), String(ext["roof_color"]))
+				"roof_color": ext["roof_color"] = _cycle_str(ROOF_ORDER, String(ext["roof_color"]))
 				"theme":
 					ext["theme"] = _cycle_str(Blueprint.EXTERIOR_THEME_OPTIONS, String(ext["theme"]))
 					ext["wall_ramp"] = ""; ext["trim_ramp"] = ""
@@ -991,14 +1458,18 @@ func _handle_button(action: String, payload: Variant) -> void:
 				"flowerboxes": ext["flowerboxes"] = not bool(ext.get("flowerboxes", true))
 			_working_bp["exterior"] = ext
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"save_draft":
 			var res: Dictionary = kernel.call("renovation_save_draft_op", "", "玩家改建草案", "", _working_bp, _preferred_origin)
-			_status_banner = "已保存为免费草案" if bool(res.get("ok", false)) else "保存失败"
+			_set_banner("已存草案" if bool(res.get("ok", false)) else "保存失败")
 			if bool(res.get("ok", false)):
 				_selected_draft_id = String((res.get("draft", {}) as Dictionary).get("id", ""))
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"apply_cosmetic":
 			var res: Dictionary = kernel.call("renovation_apply_cosmetic_op", _working_bp)
-			_status_banner = "外观已更新！" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", "")))
+			_set_banner("外观已焕新" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
+			if bool(res.get("ok", false)):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 			_refresh_quote_and_preview(true)
 		"create_project":
 			var res: Dictionary = kernel.call("renovation_create_project_op", "住宅改建工程", _working_bp, _preferred_origin)
@@ -1008,9 +1479,12 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_reconfirm_quote = {}
 				_loan_project_id = String((res.get("project", {}) as Dictionary).get("id", ""))
 				_tab = "project"
-				_status_banner = "已立项！请筹备资金与建材"
+				_project_subtab = "build"
+				_tab_anim_t = 0.0
+				_set_banner("已立项筹备")
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 			else:
-				_status_banner = _reason_zh(String(res.get("reason", "")))
+				_set_banner(_reason_zh(String(res.get("reason", ""))))
 			_refresh_quote_and_preview(true)
 		"revise_project":
 			var res: Dictionary = kernel.call("renovation_revise_project_op", _working_bp, _preferred_origin)
@@ -1018,13 +1492,17 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_reconfirm_hash = ""
 				_reconfirm_quote = {}
 				_tab = "project"
-				_status_banner = "方案已改定，多余钱物已退回"
+				_project_subtab = "build"
+				_tab_anim_t = 0.0
+				_set_banner("方案已改定")
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 			else:
-				_status_banner = _reason_zh(String(res.get("reason", "")))
+				_set_banner(_reason_zh(String(res.get("reason", ""))))
 			_refresh_quote_and_preview(true)
 		"select_draft":
 			_selected_draft_id = String(payload)
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"draft_page":
 			var d_arr_p: Array = ren.drafts as Array
 			var pages_p := maxi(1, int(ceil(float(d_arr_p.size()) / 4.0)))
@@ -1032,6 +1510,7 @@ func _handle_button(action: String, payload: Variant) -> void:
 			if _draft_page * 4 < d_arr_p.size():
 				_selected_draft_id = String((d_arr_p[_draft_page * 4] as Dictionary).get("id", ""))
 			_refresh_quote_and_preview(true)
+			ValleyPocketUiTheme.play_sfx("tab", self)
 		"draft_load":
 			var did := String(payload)
 			for d in (ren.drafts as Array):
@@ -1040,7 +1519,9 @@ func _handle_button(action: String, payload: Variant) -> void:
 					var po_a: Array = (d as Dictionary).get("preferred_origin", []) as Array if (d as Dictionary).get("preferred_origin") is Array else []
 					_preferred_origin = Vector2i(int(po_a[0]), int(po_a[1])) if po_a.size() >= 2 else Vector2i(-999, -999)
 					_tab = "structure"
+					_tab_anim_t = 0.0
 					_refresh_quote_and_preview(true)
+					ValleyPocketUiTheme.play_sfx("tab", self)
 					break
 		"draft_approve":
 			var res: Dictionary = kernel.call("renovation_approve_draft_op", String(payload))
@@ -1050,33 +1531,44 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_reconfirm_quote = {}
 				_loan_project_id = String((res.get("project", {}) as Dictionary).get("id", ""))
 				_tab = "project"
-				_status_banner = "草案已立项进入筹备！"
+				_project_subtab = "build"
+				_tab_anim_t = 0.0
+				_set_banner("草案已立项")
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 			else:
-				_status_banner = _reason_zh(String(res.get("reason", "")))
+				_set_banner(_reason_zh(String(res.get("reason", ""))))
 			_refresh_quote_and_preview(true)
 		"draft_review":
 			var pa := payload as Array
 			var res: Dictionary = kernel.call("renovation_review_draft_op", String(pa[0]), String(pa[1]), "")
-			_status_banner = "已更新草案审核状态" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", "")))
+			_set_banner("已更新状态" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
+			ValleyPocketUiTheme.play_sfx("press", self)
 		"draft_delete":
 			var res: Dictionary = kernel.call("renovation_delete_draft_op", String(payload))
 			if bool(res.get("ok", false)):
 				_selected_draft_id = ""
-				_status_banner = "已删除草案"
+				_set_banner("已删除草案")
+				ValleyPocketUiTheme.play_sfx("cancel", self)
 				_refresh_quote_and_preview(true)
 		"deposit_g":
 			var res: Dictionary = kernel.call("renovation_deposit_funds_op", int(payload))
-			_status_banner = "已存入工程专款" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", "")))
+			_set_banner("已存专款" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
+			if bool(res.get("ok", false)):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"deposit_g_all":
 			if ren.is_preparing():
 				var rem_b := maxi(0, int(ren.active_project["fee_bells"]) - int(ren.active_project["reserve_bells"]))
 				if rem_b > 0:
 					var res: Dictionary = kernel.call("renovation_deposit_funds_op", rem_b)
-					_status_banner = "工程款已存足！" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", "")))
+					_set_banner("专款已存足" if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
+					if bool(res.get("ok", false)):
+						ValleyPocketUiTheme.play_sfx("confirm", self)
 		"supply_mat":
 			var pa := payload as Array
 			var res: Dictionary = kernel.call("renovation_deposit_materials_op", String(pa[0]), int(pa[1]))
-			_status_banner = "已自备 %d 份建材" % int(res.get("deposited", 0)) if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", "")))
+			_set_banner("已自备 %d 份" % int(res.get("deposited", 0)) if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
+			if bool(res.get("ok", false)):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"procure_begin":
 			var pa := payload as Array
 			var mid_p := String(pa[0])
@@ -1088,31 +1580,38 @@ func _handle_button(action: String, payload: Variant) -> void:
 					"max_qty": max_q,
 					"unit_price": int(Blueprint.MATERIAL_UNIT_PRICE_G[mid_p]),
 				}
+				ValleyPocketUiTheme.play_sfx("press", self)
 		"procure_qty":
 			if not _pending_procure.is_empty():
 				_pending_procure["qty"] = clampi(int(_pending_procure["qty"]) + int(payload), 1, int(_pending_procure["max_qty"]))
+				ValleyPocketUiTheme.play_sfx("tab", self)
 		"procure_cancel":
 			_pending_procure = {}
+			ValleyPocketUiTheme.play_sfx("cancel", self)
 		"procure_confirm":
 			if not _pending_procure.is_empty():
 				var mid_c := String(_pending_procure["item_id"])
 				var qty_c := int(_pending_procure["qty"])
 				var res: Dictionary = kernel.call("renovation_commission_procurement_op", mid_c, qty_c)
 				_pending_procure = {}
-				_status_banner = "已委托代购 %s×%d（%sG），明晨起随船运达" % [String(MAT_SHORT_ZH.get(mid_c, mid_c)), qty_c, IsleWalletScript.format_number(int(res.get("cost", 0)))] if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", "")))
+				_set_banner("已代购 %s×%d · %sG" % [String(MAT_SHORT_ZH.get(mid_c, mid_c)), qty_c, IsleWalletScript.format_number(int(res.get("cost", 0)))] if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
+				if bool(res.get("ok", false)):
+					ValleyPocketUiTheme.play_sfx("confirm", self)
 		"retry_delivery":
 			var rd_res: Dictionary = kernel.call("check_and_deliver_house_renovation")
 			if bool(rd_res.get("delivered", false)):
-				_status_banner = "住宅改建已完工交付！"
+				_set_banner("改建已完工交付")
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 			elif String(rd_res.get("reason", "")) == "delivery_site_blocked":
-				_status_banner = "扩建区域仍有障碍，请清理后重试"
+				_set_banner("占地仍有障碍")
 			else:
-				_status_banner = _reason_zh(String(rd_res.get("reason", "")))
+				_set_banner(_reason_zh(String(rd_res.get("reason", ""))))
 			_refresh_quote_and_preview(true)
 		"toggle_loan":
 			_sync_loan_toggle_for_active_project()
 			if int(home.loan_balance) == 0:
 				_use_loan = not _use_loan
+				ValleyPocketUiTheme.play_sfx("press", self)
 		"cancel_project":
 			var res: Dictionary = kernel.call("renovation_cancel_project_op")
 			if bool(res.get("ok", false)):
@@ -1120,7 +1619,8 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_loan_project_id = ""
 				_reconfirm_hash = ""
 				_reconfirm_quote = {}
-			_status_banner = "已撤案，退回 %sG" % IsleWalletScript.format_number(int(res.get("refunded_total_bells", 0))) if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", "")))
+				ValleyPocketUiTheme.play_sfx("cancel", self)
+			_set_banner("已撤案 · 退 %sG" % IsleWalletScript.format_number(int(res.get("refunded_total_bells", 0))) if bool(res.get("ok", false)) else _reason_zh(String(res.get("reason", ""))))
 			_refresh_quote_and_preview(true)
 		"start_construction":
 			_sync_loan_toggle_for_active_project()
@@ -1131,14 +1631,15 @@ func _handle_button(action: String, payload: Variant) -> void:
 				_loan_project_id = ""
 				_reconfirm_hash = ""
 				_reconfirm_quote = {}
-				_status_banner = "改建已开工！原住宅照常可用"
+				_set_banner("已开工")
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 			elif String(res.get("reason", "")) == "reconfirmation_required":
 				var lq: Dictionary = res.get("latest_quote", {}) as Dictionary
 				_reconfirm_hash = String(lq.get("quote_hash", ""))
 				_reconfirm_quote = lq.duplicate(true)
-				_status_banner = "报价或场地有变，请核对结算后再确认开工"
+				_set_banner("报价更新 · 请再次确认")
 			else:
-				_status_banner = _reason_zh(String(res.get("reason", "")))
+				_set_banner(_reason_zh(String(res.get("reason", ""))))
 			_refresh_quote_and_preview(true)
 		"pay_loan":
 			var amt := int(payload)
@@ -1148,7 +1649,9 @@ func _handle_button(action: String, payload: Variant) -> void:
 					return home.pay_loan(amt, kernel.wallet, true, kernel.nook_miles)
 				return p1
 			)
-			_status_banner = "已还款 %sG" % IsleWalletScript.format_number(int(res_p.get("paid", 0))) if bool(res_p.get("ok", false)) else _reason_zh(String(res_p.get("reason", "")))
+			_set_banner("已还 %sG" % IsleWalletScript.format_number(int(res_p.get("paid", 0))) if bool(res_p.get("ok", false)) else _reason_zh(String(res_p.get("reason", ""))))
+			if bool(res_p.get("ok", false)):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"pay_loan_all":
 			var bal := int(home.loan_balance)
 			if bal > 0:
@@ -1160,30 +1663,36 @@ func _handle_button(action: String, payload: Variant) -> void:
 						return home.pay_loan(home.loan_balance, kernel.wallet, true, kernel.nook_miles)
 					return {"ok": true, "paid": pocket_part}
 				)
-				_status_banner = "房贷已全部结清！" if bool(res_a.get("ok", false)) else _reason_zh(String(res_a.get("reason", "")))
+				_set_banner("房贷已结清" if bool(res_a.get("ok", false)) else _reason_zh(String(res_a.get("reason", ""))))
+				if bool(res_a.get("ok", false)):
+					ValleyPocketUiTheme.play_sfx("confirm", self)
 		"upgrade_storage":
 			var res_s: Dictionary = kernel.call("renovation_upgrade_storage_op")
-			_status_banner = "个人仓储已扩容至 %d 格！" % home.get_storage_capacity() if bool(res_s.get("ok", false)) else _reason_zh(String(res_s.get("reason", "")))
+			_set_banner("扩至 %d 格" % home.get_storage_capacity() if bool(res_s.get("ok", false)) else _reason_zh(String(res_s.get("reason", ""))))
+			if bool(res_s.get("ok", false)):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 		"withdraw_escrow":
 			var res_e: Dictionary = kernel.call("renovation_withdraw_escrow_op", 0, true)
-			_status_banner = "已取回 1 件暂存家具" if bool(res_e.get("ok", false)) else _reason_zh(String(res_e.get("reason", "")))
+			_set_banner("已取回 1 件" if bool(res_e.get("ok", false)) else _reason_zh(String(res_e.get("reason", ""))))
+			if bool(res_e.get("ok", false)):
+				ValleyPocketUiTheme.play_sfx("confirm", self)
 	queue_redraw()
 
 
 static func _reason_zh(r: String) -> String:
 	match r:
-		"insufficient_bells": return "余额 G 不足"
-		"insufficient_down_payment": return "首付不足工程款三成"
-		"existing_loan_unpaid": return "尚有未还房贷，请先结清或全款改建"
-		"materials_incomplete": return "建材尚未备齐（待到船后可开工）"
-		"project_already_active": return "已有进行中的改建工程"
-		"insufficient_unprotected_materials": return "背包与仓库中无可用未锁定材料"
-		"storage_and_pocket_full": return "仓库和口袋均已满"
-		"reconfirmation_required": return "方案或报价已变更，请重新确认"
-		"wallet_and_abd_full": return "钱包与存款已达上限，无法退回余额"
-		"delivery_site_blocked": return "扩建占地有新增障碍，请移开后再交付"
-		"clock_rolled_back": return "时间异常，暂无法开工"
-		_: return "操作暂不可用"
+		"insufficient_bells": return "余额不足"
+		"insufficient_down_payment": return "首付不足三成"
+		"existing_loan_unpaid": return "已有未还房贷"
+		"materials_incomplete": return "建材未齐"
+		"project_already_active": return "已有工程"
+		"insufficient_unprotected_materials": return "无可用未锁材料"
+		"storage_and_pocket_full": return "仓库与口袋已满"
+		"reconfirmation_required": return "报价已变 · 请确认"
+		"wallet_and_abd_full": return "钱包与存款已满"
+		"delivery_site_blocked": return "占地有障碍"
+		"clock_rolled_back": return "时间异常"
+		_: return "暂不可用"
 
 
 func _draw() -> void:
@@ -1199,18 +1708,24 @@ func _draw() -> void:
 
 	var px := _panel_rect.position.x
 	var py := _panel_rect.position.y
-	var pad := 8.0 if _is_compact else 12.0
+	var pad := 8.0 if _is_compact else 10.0
 
-	# Header
-	M.draw_rainbow_emblem(self, Vector2(px + pad, py + pad + 3.0), 9.0)
-	M.draw_text(self, f, Vector2(px + pad + 26.0, py + pad + 15.0), "住宅改建", HORIZONTAL_ALIGNMENT_LEFT, 120.0, 12 if _is_compact else 14, M.COL_INK_DEEP, true)
+	# Hardware Header with Rainbow Emblem, Cooling Louvers, Wallet Pill & Engraved Groove
+	var hdr_h := 24.0 if _is_compact else 26.0
+	var emb_w := M.draw_rainbow_emblem(self, Vector2(px + pad, roundf(py + pad + (hdr_h - 12.0) * 0.5)), 10.0)
+	M.draw_text(self, f, Vector2(px + pad + emb_w + 8.0, M.text_baseline_y(py + pad, hdr_h, 12 if _is_compact else 14)), "住宅改建", HORIZONTAL_ALIGNMENT_LEFT, 100.0, 12 if _is_compact else 14, M.COL_INK_DEEP, true)
+
 	var total_g: int = int(kernel.wallet.pocket_bells) + int(kernel.wallet.abd_bells)
 	var g_str := "%sG" % IsleWalletScript.format_number(total_g)
-	var g_w := clampf(M.measure_text_px(g_str, 12) + 46.0, 88.0, 156.0)
-	M.draw_badge_pill(self, Rect2(_close_rect.position.x - g_w - 6.0, py + pad + 1.0, g_w, _close_rect.size.y - 2.0), "coin", g_str)
-	M.draw_icon_keycap(self, _close_rect, "close", "", "normal")
+	var g_w := clampf(M.measure_text_px(g_str, 12) + 46.0, 86.0, 152.0)
+	var wallet_r := Rect2(_close_rect.position.x - g_w - 6.0, py + pad + 1.0, g_w, hdr_h - 2.0)
+	if not _is_compact:
+		M.draw_vent_louvers(self, wallet_r.position.x - 10.0, roundf(py + pad + (hdr_h - 10.0) * 0.5), 5, 10.0)
+	M.draw_badge_pill(self, wallet_r, "coin", g_str)
+	M.draw_icon_keycap(self, _close_rect, "close", "", "normal", _kstate.is_pressed("close"), _kstate.is_hovered("close"))
+	M.draw_engraved_groove(self, px + pad, py + pad + hdr_h + 4.0, _panel_rect.size.x - pad * 2.0)
 
-	# Left Column Top: Live 3D Exterior Preview Viewport
+	# Left Column Top: Live 3D Diorama Preview
 	M.draw_lcd_screen(self, _preview_rect, false, false)
 	if _preview_vp != null and DisplayServer.get_name() != "headless":
 		var tex := _preview_vp.get_texture()
@@ -1218,10 +1733,10 @@ func _draw() -> void:
 			draw_texture_rect(tex, _preview_rect.grow(-3.0), false)
 	var pbp := _get_preview_blueprint()
 	var pv_badge := "帐篷" if bool(pbp.get("is_tent", false)) else ("%d×%d · %d层" % [int(pbp["footprint_w"]), int(pbp["footprint_h"]), int(pbp["floors"])])
-	var pv_bw := clampf(M.measure_text_px(pv_badge, 12) + 48.0, 84.0, _preview_rect.size.x - 12.0)
-	M.draw_badge_pill(self, Rect2(_preview_rect.position.x + 6.0, _preview_rect.position.y + 5.0, pv_bw, 18.0), "home", pv_badge)
+	var pv_bw := clampf(M.measure_text_px(pv_badge, 12) + 46.0, 74.0, _preview_rect.size.x - 38.0)
+	M.draw_badge_pill(self, Rect2(_preview_rect.position.x + 5.0, _preview_rect.position.y + 5.0, pv_bw, 19.0), "home", pv_badge)
 
-	# Left Column Bottom: 2D Floorplan & Conflict Schematic
+	# Left Column Bottom: Interactive 2D Blueprint Map
 	M.draw_lcd_screen(self, _floorplan_rect, false, true)
 	_draw_floorplan_schematic(f, _floorplan_rect, pbp)
 
@@ -1236,11 +1751,12 @@ func _draw() -> void:
 			lbl += "%d" % (ren.drafts as Array).size()
 		elif tid == "project" and ren.has_active_project():
 			lbl += "·"
-		M.draw_icon_keycap(self, _tab_rects[ti], String(td["icon"]), lbl, "mint" if act else "normal", act)
+		var tk := "tab_%d" % ti
+		M.draw_icon_keycap(self, _tab_rects[ti], String(td["icon"]), lbl, "mint" if act else "normal", _kstate.is_pressed(tk), _kstate.is_hovered(tk))
 
 	# Right Column Body LCD
 	var body_y := _tab_rects[0].end.y + 6.0
-	var foot_h := 26.0 if _tab in ["structure", "exterior"] else 0.0
+	var foot_h := 24.0 if _tab in ["structure", "exterior"] else 0.0
 	var body_h := _panel_rect.end.y - pad - body_y - (foot_h + 6.0 if foot_h > 0.0 else 0.0)
 	var body_r := Rect2(_tab_rects[0].position.x, body_y, _panel_rect.end.x - pad - _tab_rects[0].position.x, body_h)
 	M.draw_lcd_screen(self, body_r, false, true)
@@ -1251,132 +1767,293 @@ func _draw() -> void:
 		"drafts": _draw_drafts_info(f, body_r)
 		"project": _draw_project_info(f, body_r)
 
-	# Draw all interactive keycaps cleanly on top
+	# Draw all interactive tactile buttons & visual swatch chips
 	for b in _buttons:
-		var r := b["rect"] as Rect2
-		var sty := String(b.get("style", "normal"))
-		var act_b := bool(b.get("active", false))
-		var ic := String(b.get("icon", ""))
-		var lbl := String(b.get("label", ""))
-		if not ic.is_empty():
-			M.draw_icon_keycap(self, r, ic, lbl, sty, act_b)
-		else:
-			var rf := M.draw_keycap(self, r, sty, act_b, false)
-			var ink := M.COL_ON_INK if sty == "mint" else (M.COL_HOT_INK if sty == "coral" else (M.COL_SCREEN_DIM if sty == "locked" else M.COL_INK_DEEP))
-			M.draw_text(self, f, Vector2(rf.position.x + 2.0, M.text_baseline_y(rf.position.y, rf.size.y, 12)), M.fit_text_px(lbl, rf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x - 4.0, 12, ink)
+		_draw_button_item(f, b)
 
-	# Transient status feedback pill at top-center of modal if present
+	# Transient feedback toast pill (bottom-center of modal, fades out cleanly)
 	if not _status_banner.is_empty():
-		var sw := clampf(M.measure_text_px(_status_banner, 12) + 28.0, 120.0, _panel_rect.size.x - 40.0)
+		var sw := clampf(M.measure_text_px(_status_banner, 12) + 34.0, 108.0, _panel_rect.size.x - 40.0)
 		var sr := Rect2(roundf(_panel_rect.position.x + (_panel_rect.size.x - sw) * 0.5), _panel_rect.end.y - 24.0, sw, 20.0)
 		M.draw_badge_pill(self, sr, "sparkle", _status_banner, Color("#FFF7E4"), M.COL_GOLD, M.COL_INK_DEEP)
 
 
+func _draw_button_item(f: Font, b: Dictionary) -> void:
+	var r := b["rect"] as Rect2
+	var bid := String(b["id"])
+	var kind := String(b.get("kind", "std"))
+	var sty := String(b.get("style", "normal"))
+	var act_b := bool(b.get("active", false))
+	var prs := _kstate.is_pressed(bid)
+	var hov := _kstate.is_hovered(bid)
+
+	match kind:
+		"fp_room":
+			# Interactive floorplan room tile drawn on top of blueprint corridors!
+			var rid := String(b.get("rid", ""))
+			var pbp := _get_preview_blueprint()
+			var on_r := (pbp.get("rooms", {}) as Dictionary).has(rid)
+			var sel := (rid == _selected_room and _tab == "structure")
+			if on_r or sel:
+				var tone := "coral" if sel else "mint"
+				var rf := M.draw_keycap(self, r, tone, prs, hov)
+				var ink := M.COL_HOT_INK if sel else M.COL_ON_INK
+				M.draw_text(self, f, Vector2(rf.position.x, M.text_baseline_y(rf.position.y, rf.size.y, 12)), String(ROOM_SHORT_ZH.get(rid, rid)).left(2), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, ink)
+			else:
+				var fill_u := Color("#F7F3E7") if hov else Color("#EFEAD9")
+				var bd_u := M.COL_LINE if hov else Color("#C4BCA9")
+				M._draw_round_box(self, r, fill_u, bd_u, 1, 4)
+				var glbl := String(ROOM_SHORT_ZH.get(rid, rid)).left(2)
+				M.draw_text(self, f, Vector2(r.position.x, M.text_baseline_y(r.position.y, r.size.y, 12)), glbl, HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 12, M.COL_INK if hov else Color("#958D7E"))
+		"fp_card":
+			# Visual grid-silhouette footprint card!
+			var rf := M.draw_keycap(self, r, sty, prs, hov)
+			var fw := int(b.get("fw", 3)); var fh := int(b.get("fh", 3))
+			var cell_s := 3.0 if _is_compact else 4.0
+			var gw := float(fw) * (cell_s + 1.0) - 1.0
+			var gh := float(fh) * (cell_s + 1.0) - 1.0
+			var gx0 := roundf(rf.position.x + (rf.size.x - gw) * 0.5)
+			var gy0 := roundf(rf.position.y + 3.0)
+			var cell_col := Color("#2B5C3F") if act_b else Color("#8C8270")
+			for dz in range(fh):
+				for dx in range(fw):
+					draw_rect(Rect2(gx0 + float(dx) * (cell_s + 1.0), gy0 + float(dz) * (cell_s + 1.0), cell_s, cell_s), cell_col, true)
+			M.draw_text(self, f, Vector2(rf.position.x, rf.end.y - 2.0), String(b["label"]), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
+		"floor_card":
+			var rf := M.draw_keycap(self, r, sty, prs, hov)
+			var fl_n := int(b.get("floors", 1))
+			var bar_col := Color("#2B5C3F") if act_b else Color("#8C8270")
+			var bx0 := roundf(rf.position.x + (rf.size.x - 14.0) * 0.5)
+			draw_rect(Rect2(bx0, rf.position.y + 8.0, 14.0, 3.0), bar_col, true)
+			if fl_n >= 2:
+				draw_rect(Rect2(bx0 + 2.0, rf.position.y + 3.0, 10.0, 3.0), bar_col, true)
+			M.draw_text(self, f, Vector2(rf.position.x, rf.end.y - 2.0), String(b["label"]), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
+		"style_swatch":
+			var rf := M.draw_keycap(self, r, sty, prs, hov)
+			var cols: Array = STYLE_SWATCH.get(String(b.get("fid", "cottage")), [Color("#D16D4A"), Color("#F4EBD7")]) as Array
+			var sw_w := maxf(8.0, rf.size.x - 8.0)
+			var sx := roundf(rf.position.x + 4.0)
+			var sy := roundf(rf.position.y + 2.0)
+			draw_rect(Rect2(sx, sy, floorf(sw_w * 0.5), 4.0), cols[0] as Color, true)
+			draw_rect(Rect2(sx + floorf(sw_w * 0.5), sy, ceilf(sw_w * 0.5), 4.0), cols[1] as Color, true)
+			M.draw_text(self, f, Vector2(rf.position.x, rf.end.y - 2.0), String(b["label"]), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
+		"roof_swatch":
+			var base_c: Color = b["col"] as Color
+			var rf := M.draw_tinted_keycap(self, r, base_c, prs or act_b, hov)
+			if act_b:
+				var cx := roundf(rf.position.x + rf.size.x * 0.5)
+				var cy := roundf(rf.position.y + rf.size.y * 0.5)
+				draw_rect(Rect2(cx - 3.0, cy - 3.0, 6.0, 6.0), Color("#FFFBF0"), true)
+				draw_rect(Rect2(cx - 2.0, cy - 2.0, 4.0, 4.0), base_c.darkened(0.28), true)
+		"wall_swatch":
+			var w_c: Color = b["wall"] as Color
+			var t_c: Color = b["trim"] as Color
+			var rf := M.draw_tinted_keycap(self, r, w_c, prs or act_b, hov)
+			draw_rect(Rect2(rf.position.x + 1.0, rf.end.y - 5.0, rf.size.x - 2.0, 4.0), t_c, true)
+			if act_b:
+				M._draw_round_box(self, r.grow(1.0), Color(0, 0, 0, 0), M.COL_HOT, 2, 5)
+		"lock_pin":
+			var rf := M.draw_keycap(self, r, "gold" if act_b else "normal", prs, hov)
+			var tex_p := M.get_duotone_icon("pin", 12, not act_b)
+			if tex_p != null:
+				draw_texture(tex_p, Vector2(roundf(rf.position.x + (rf.size.x - 12.0) * 0.5), roundf(rf.position.y + (rf.size.y - 12.0) * 0.5)), Color.WHITE if act_b else Color(1, 1, 1, 0.42))
+		"draft_row":
+			var dd := b["draft"] as Dictionary
+			var rf := M.draw_keycap(self, r, sty, prs, hov)
+			var bp_d: Dictionary = dd.get("blueprint", {}) as Dictionary
+			var ext_dd: Dictionary = bp_d.get("exterior", {}) as Dictionary if bp_d.get("exterior") is Dictionary else {}
+			var rc_c: Color = ROOF_SWATCH_COLORS.get(String(ext_dd.get("roof_color", "terracotta")), Color("#D16D4A"))
+			var th_d: Dictionary = EXT_THEME_SWATCH.get(String(ext_dd.get("theme", "timber_cream")), {"wall": Color("#F4EBD7")})
+			# Mini house roof+wall dual dot
+			var dx := rf.position.x + 6.0
+			var dy := roundf(rf.position.y + (rf.size.y - 10.0) * 0.5)
+			draw_rect(Rect2(dx, dy, 10.0, 5.0), rc_c, true)
+			draw_rect(Rect2(dx, dy + 5.0, 10.0, 5.0), th_d["wall"] as Color, true)
+			draw_rect(Rect2(dx, dy, 10.0, 10.0), M.COL_LINE, false, 1.0)
+			# Author chip
+			var is_hero := String(dd.get("author", "player")) != "player"
+			var a_lbl := "主角" if is_hero else "自拟"
+			var a_bg := Color("#D8F1DE") if is_hero else Color("#EFEADF")
+			M._draw_round_box(self, Rect2(dx + 14.0, dy - 1.0, 28.0, 12.0), a_bg, M.COL_RULE, 1, 3)
+			M.draw_text(self, f, Vector2(dx + 14.0, M.text_baseline_y(dy - 1.0, 12.0, 12)), a_lbl, HORIZONTAL_ALIGNMENT_CENTER, 28.0, 12, M.COL_ACCENT_TEXT if is_hero else M.COL_SCREEN_DIM)
+			# Status badge + Price on right
+			var st_s := String(DRAFT_STATUS_ZH.get(String(dd.get("status", "draft")), "待审"))
+			var q_d: Dictionary = dd.get("quote", {}) as Dictionary if dd.get("quote") is Dictionary else {}
+			var fee_s := "%sG" % IsleWalletScript.format_number(int(q_d.get("fee_bells", 0)))
+			var right_w_s := M.measure_text_px(fee_s, 12) + 34.0
+			var ttl_x := dx + 46.0
+			var ttl_w := maxf(32.0, rf.end.x - ttl_x - right_w_s - 6.0)
+			M.draw_text(self, f, Vector2(ttl_x, M.text_baseline_y(rf.position.y, rf.size.y, 12)), M.fit_text_px(String(dd.get("title", "草案")), ttl_w, 12), HORIZONTAL_ALIGNMENT_LEFT, ttl_w, 12, M.COL_ON_INK if act_b else M.COL_INK_DEEP)
+			M.draw_text(self, f, Vector2(rf.end.x - right_w_s - 4.0, M.text_baseline_y(rf.position.y, rf.size.y, 12)), "%s %s" % [fee_s, st_s], HORIZONTAL_ALIGNMENT_RIGHT, right_w_s, 12, M.COL_ON_INK if act_b else M.COL_SCREEN_DIM)
+		_:
+			var ic := String(b.get("icon", ""))
+			var lbl := String(b.get("label", ""))
+			if not ic.is_empty():
+				M.draw_icon_keycap(self, r, ic, lbl, sty, prs, hov)
+			else:
+				var rf := M.draw_keycap(self, r, sty, prs, hov)
+				var ink := M.COL_ON_INK if sty == "mint" else (M.COL_HOT_INK if sty == "coral" else (M.COL_SCREEN_DIM if sty == "locked" else M.COL_INK_DEEP))
+				M.draw_text(self, f, Vector2(rf.position.x + 2.0, M.text_baseline_y(rf.position.y, rf.size.y, 12)), M.fit_text_px(lbl, rf.size.x - 4.0, 12), HORIZONTAL_ALIGNMENT_CENTER, rf.size.x - 4.0, 12, ink)
+
+
 func _draw_floorplan_schematic(f: Font, fr: Rect2, bp: Dictionary) -> void:
 	var rms: Dictionary = bp.get("rooms", {}) as Dictionary
-	var cx := fr.position.x + fr.size.x * 0.5
-	var cy := fr.position.y + fr.size.y * 0.48
-	var slots_pos := {
-		"main": Rect2(cx - 22.0, cy - 11.0, 44.0, 24.0),
-		"back": Rect2(cx - 18.0, cy - 34.0, 36.0, 19.0),
-		"left": Rect2(cx - 60.0, cy - 10.0, 34.0, 22.0),
-		"right": Rect2(cx + 26.0, cy - 10.0, 34.0, 22.0),
-		"upstairs": Rect2(cx + 64.0, cy - 28.0, 28.0, 18.0),
-		"upstairs_left": Rect2(cx + 64.0, cy - 8.0, 28.0, 14.0),
-		"upstairs_right": Rect2(cx + 64.0, cy + 8.0, 28.0, 14.0),
-		"basement": Rect2(cx - 92.0, cy - 26.0, 28.0, 18.0),
-	}
-	# Keep schematic compact inside fr with crisp breathing gaps at 540x360!
-	var sx_lim := fr.size.x * 0.45
-	if sx_lim < 94.0:
-		var c1 := fr.position.x + fr.size.x * 0.42
-		var cy1 := fr.position.y + fr.size.y * 0.50
-		slots_pos["main"] = Rect2(c1 - 18.0, cy1 - 10.0, 36.0, 22.0)
-		slots_pos["back"] = Rect2(c1 - 16.0, cy1 - 31.0, 32.0, 18.0)
-		slots_pos["left"] = Rect2(c1 - 50.0, cy1 - 9.0, 29.0, 20.0)
-		slots_pos["right"] = Rect2(c1 + 21.0, cy1 - 9.0, 29.0, 20.0)
-		slots_pos["upstairs"] = Rect2(fr.end.x - 34.0, fr.position.y + 7.0, 28.0, 15.0)
-		slots_pos["upstairs_left"] = Rect2(fr.end.x - 34.0, fr.position.y + 24.0, 28.0, 14.0)
-		slots_pos["upstairs_right"] = Rect2(fr.end.x - 34.0, fr.position.y + 40.0, 28.0, 14.0)
-		slots_pos["basement"] = Rect2(fr.position.x + 6.0, fr.position.y + 7.0, 28.0, 15.0)
-	for rid in Blueprint.ROOM_SLOTS:
-		var r: Rect2 = slots_pos[rid] as Rect2
-		var on_r := rms.has(rid)
-		var sel := (rid == _selected_room and _tab == "structure")
-		var bg := Color("#FFE6D6") if sel else (Color("#DFF2E4") if on_r else Color("#EFEAD9"))
-		var bd := M.COL_HOT if sel else (M.COL_METER if on_r else M.COL_RULE)
-		draw_rect(r, bd, true)
-		draw_rect(r.grow(-1.0), bg, true)
-		M.draw_text(self, f, Vector2(r.position.x, M.text_baseline_y(r.position.y, r.size.y, 12)), String(ROOM_SHORT_ZH.get(rid, rid)).left(2), HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 12, M.COL_INK_DEEP if on_r else M.COL_SCREEN_DIM)
+	var fp_rects := _compute_floorplan_room_rects(fr)
 
-	# Conflict / Displaced summary bar along bottom of floorplan
+	# Draw blueprint corridor connection strokes between linked rooms!
+	var conns: Array = bp.get("connections", []) as Array if bp.get("connections") is Array else []
+	for cv in conns:
+		if not (cv is Dictionary):
+			continue
+		var ca := String((cv as Dictionary).get("a", ""))
+		var cb := String((cv as Dictionary).get("b", ""))
+		if fp_rects.has(ca) and fp_rects.has(cb):
+			var pa := (fp_rects[ca] as Rect2).get_center()
+			var pb := (fp_rects[cb] as Rect2).get_center()
+			draw_line(pa, pb, Color("#7AA884"), 2.0)
+
+	# If not editable (drafts/project tab), draw static room tiles directly here
+	if not (_tab in ["structure", "exterior"]):
+		for rid in Blueprint.ROOM_SLOTS:
+			var r: Rect2 = fp_rects[rid] as Rect2
+			var on_r := rms.has(rid)
+			var bg := Color("#DFF2E4") if on_r else Color("#EFEAD9")
+			var bd := M.COL_METER if on_r else M.COL_RULE
+			M._draw_round_box(self, r, bg, bd, 1, 4)
+			M.draw_text(self, f, Vector2(r.position.x, M.text_baseline_y(r.position.y, r.size.y, 12)), String(ROOM_SHORT_ZH.get(rid, rid)).left(2), HORIZONTAL_ALIGNMENT_CENTER, r.size.x, 12, M.COL_INK_DEEP if on_r else M.COL_SCREEN_DIM)
+
+	# Bottom Status LED + Terse Badge
 	var site_confs: Array = _quote_cache.get("site_conflicts", []) as Array if _quote_cache.get("site_conflicts") is Array else []
 	var disp: Array = _quote_cache.get("displaced_furniture", []) as Array if _quote_cache.get("displaced_furniture") is Array else []
 	var errs: Array = _quote_cache.get("errors", []) as Array if _quote_cache.get("errors") is Array else []
-	var summary := "布局合规 · 可施工"
+	var led_c := M.COL_LED
+	var led_hi := Color("#D8FFE4")
+	var summary := "布局合规"
 	var col_s := M.COL_ACCENT_TEXT
 	if not site_confs.is_empty():
-		summary = String((site_confs[0] as Dictionary).get("label", "室外场地冲突"))
+		led_c = M.COL_DANGER; led_hi = Color("#FFD4CC")
+		summary = String((site_confs[0] as Dictionary).get("label", "场地冲突"))
 		col_s = M.COL_DANGER
 	elif not errs.is_empty():
-		summary = "房间数或面积超限"
+		led_c = M.COL_DANGER; led_hi = Color("#FFD4CC")
+		summary = "超面积上限"
 		col_s = M.COL_DANGER
 	elif not disp.is_empty():
-		summary = "有 %d 件家具将免费暂存" % disp.size()
+		led_c = M.COL_GOLD; led_hi = Color("#FFF4C4")
+		summary = "暂存 %d 件" % disp.size()
 		col_s = Color("#946834")
-	var has_shift_btn := (_quote_cache.get("suggested_origin", []) is Array) and (_quote_cache.get("suggested_origin", []) as Array).size() == 2
-	var sum_w := fr.size.x - (76.0 if has_shift_btn else 12.0)
-	M.draw_text(self, f, Vector2(fr.position.x + 6.0, fr.end.y - 7.0), M.fit_text_px(summary, sum_w, 12), HORIZONTAL_ALIGNMENT_LEFT, sum_w, 12, col_s)
+	M.draw_colored_led(self, Vector2(fr.position.x + 7.0, fr.end.y - 14.0), true, led_c, led_hi)
+	var has_shift_btn := _tab in ["structure", "exterior"] and (_quote_cache.get("suggested_origin", []) is Array) and (_quote_cache.get("suggested_origin", []) as Array).size() == 2
+	var sum_w := fr.size.x - (72.0 if has_shift_btn else 22.0)
+	M.draw_text(self, f, Vector2(fr.position.x + 17.0, fr.end.y - 7.0), M.fit_text_px(summary, sum_w, 12), HORIZONTAL_ALIGNMENT_LEFT, sum_w, 12, col_s)
 
 
 func _draw_structure_info(f: Font, br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
 	var y := br.position.y + 8.0
-	var rh := 21.0 if _is_compact else 23.0
-	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(y, rh, 12)), "占地", HORIZONTAL_ALIGNMENT_LEFT, 32.0, 12, M.COL_SCREEN_DIM)
+	var fp_h := 32.0 if _is_compact else 36.0
 
-	var row4_y := y + rh + 6.0 + (rh + 3.0) * 2.0 + 5.0
+	# Band 2: Focused Single-Room Cozy Card
+	var card_y := y + fp_h + (8.0 if _is_compact else 10.0)
+	var card_h := 88.0 if _is_compact else 104.0
+	M.draw_cozy_card(self, Rect2(ix, card_y, iw, card_h), Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
+
 	var rms: Dictionary = _working_bp.get("rooms", {}) as Dictionary
 	var rd: Dictionary = rms.get(_selected_room, {}) as Dictionary
-	var rlbl := String(ROOM_SHORT_ZH.get(_selected_room, "主厅"))
-	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(row4_y, rh, 12)), rlbl, HORIZONTAL_ALIGNMENT_LEFT, 52.0, 12, M.COL_INK_DEEP, true)
-	M.draw_text(self, f, Vector2(ix + 82.0, M.text_baseline_y(row4_y, rh, 12)), "宽%.0fm" % float(rd.get("width_m", 13.0)), HORIZONTAL_ALIGNMENT_CENTER, 46.0, 12, M.COL_INK_DEEP)
-	M.draw_text(self, f, Vector2(ix + 188.0, M.text_baseline_y(row4_y, rh, 12)), "深%.0fm" % float(rd.get("depth_m", 9.6)), HORIZONTAL_ALIGNMENT_CENTER, 46.0, 12, M.COL_INK_DEEP)
+	var rmeta: Dictionary = Blueprint.ROOM_META.get(_selected_room, {"floor": 1}) as Dictionary
+	var fl_tag := "地下" if int(rmeta["floor"]) < 0 else ("%d层" % int(rmeta["floor"]))
+	var r_title := "%s · %s" % [String(ROOM_SHORT_ZH.get(_selected_room, "主厅")), fl_tag]
+	var cx := ix + 8.0
+	var cw := iw - 16.0
+	var ic_r := M.get_duotone_icon("arch", 12, false)
+	if ic_r != null:
+		draw_texture(ic_r, Vector2(cx, card_y + 9.0))
+	M.draw_text(self, f, Vector2(cx + 16.0, card_y + 19.0), r_title, HORIZONTAL_ALIGNMENT_LEFT, 100.0, 12, M.COL_INK_DEEP, true)
 
-	# Quote summary along bottom of structure LCD (wraps materials cleanly onto 2 lines if needed!)
-	var mats: Dictionary = _quote_cache.get("materials", {}) as Dictionary if _quote_cache.get("materials") is Dictionary else {}
-	var m_parts: Array[String] = []
-	for mk in mats.keys():
-		m_parts.append("%s×%d" % [String(MAT_SHORT_ZH.get(String(mk), String(mk))), int(mats[mk])])
-	var m_str := "建材: " + (" ".join(m_parts) if not m_parts.is_empty() else "无需建材")
-	var need_wrap := M.measure_text_px(m_str, 12) > iw and m_parts.size() > 3
-	var qy := br.end.y - (56.0 if need_wrap else 42.0)
-	M.draw_hairline(self, ix, qy - 6.0, iw)
+	# Room count chip (only when not overlapped by Remove button)
+	var tier := Blueprint.get_footprint_tier(int(_working_bp["footprint_w"]), int(_working_bp["footprint_h"]))
+	var max_rms := 1 + int(tier.get("max_ground_annexes", 0)) + (1 + int(tier.get("max_2f_annexes", 0)) if int(tier.get("max_floors", 1)) >= 2 else 0) + (1 if bool(tier.get("allow_basement", false)) else 0)
+	var cap_txt := "%d/%d室" % [rms.size(), max_rms]
+	var cap_x := cx + cw - (94.0 if _selected_room != "main" else 48.0)
+	M.draw_text(self, f, Vector2(cap_x, card_y + 19.0), cap_txt, HORIZONTAL_ALIGNMENT_RIGHT, 44.0, 12, M.COL_SCREEN_DIM)
+
+	# Width & Depth numeric readouts centered between [-] and [+]
+	var st_y := card_y + (28.0 if _is_compact else 32.0)
+	var st_h := 20.0 if _is_compact else 22.0
+	var half_c := floorf((cw - 8.0) * 0.5)
+	M.draw_text(self, f, Vector2(cx, M.text_baseline_y(st_y, st_h, 12)), "宽", HORIZONTAL_ALIGNMENT_LEFT, 18.0, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(cx + 42.0, M.text_baseline_y(st_y, st_h, 12)), "%.0fm" % float(rd.get("width_m", 13.0)), HORIZONTAL_ALIGNMENT_CENTER, half_c - 64.0, 12, M.COL_INK_DEEP, true)
+	var rx2 := cx + half_c + 8.0
+	M.draw_text(self, f, Vector2(rx2, M.text_baseline_y(st_y, st_h, 12)), "深", HORIZONTAL_ALIGNMENT_LEFT, 18.0, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(rx2 + 42.0, M.text_baseline_y(st_y, st_h, 12)), "%.0fm" % float(rd.get("depth_m", 9.6)), HORIZONTAL_ALIGNMENT_CENTER, half_c - 64.0, 12, M.COL_INK_DEEP, true)
+
+	# Band 3: Visual Cost + 3D Baked Material Thumbnails Strip!
+	var qy := br.end.y - (50.0 if _is_compact else 56.0)
+	M.draw_hairline(self, ix, qy - 5.0, iw)
 	var fee := int(_quote_cache.get("fee_bells", 0))
 	var dur := int(_quote_cache.get("duration_sec", 0))
 	var ch := String(_quote_cache.get("change_kind", "none"))
-	var ch_zh := "结构工程" if ch == "structural" else ("纯外观" if ch == "cosmetic" else "无变更")
-	M.draw_text(self, f, Vector2(ix, qy + 10.0), "%s · %sG · 工期 %s" % [ch_zh, IsleWalletScript.format_number(fee), _format_dur_zh(dur)], HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_INK_DEEP, true)
-	if need_wrap:
-		var mid_i := int(ceil(float(m_parts.size()) * 0.5))
-		var l1 := "建材: " + " ".join(m_parts.slice(0, mid_i))
-		var l2 := "     " + " ".join(m_parts.slice(mid_i, m_parts.size()))
-		M.draw_text(self, f, Vector2(ix, qy + 27.0), M.fit_text_px(l1, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(ix, qy + 42.0), M.fit_text_px(l2, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_SCREEN_DIM)
+	var ch_zh := "结构" if ch == "structural" else ("外观" if ch == "cosmetic" else "无变")
+	var ic_c := M.get_duotone_icon("coin", 12, false)
+	if ic_c != null:
+		draw_texture(ic_c, Vector2(ix, qy + 1.0))
+	M.draw_text(self, f, Vector2(ix + 16.0, qy + 11.0), "%s · %sG" % [ch_zh, IsleWalletScript.format_number(fee)], HORIZONTAL_ALIGNMENT_LEFT, iw * 0.62, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(ix + iw * 0.62, qy + 11.0), _format_dur_zh(dur), HORIZONTAL_ALIGNMENT_RIGHT, iw * 0.38, 12, M.COL_ACCENT_TEXT)
+
+	# Material 3D thumbnail chips!
+	var mats: Dictionary = _quote_cache.get("materials", {}) as Dictionary if _quote_cache.get("materials") is Dictionary else {}
+	var chip_y := qy + (20.0 if _is_compact else 24.0)
+	if mats.is_empty():
+		M.draw_text(self, f, Vector2(ix, chip_y + 12.0), "无需建材", HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_SCREEN_DIM)
 	else:
-		M.draw_text(self, f, Vector2(ix, qy + 28.0), M.fit_text_px(m_str, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_SCREEN_DIM)
+		var m_keys := mats.keys()
+		m_keys.sort()
+		var max_chips := mini(m_keys.size(), 6)
+		var chip_gap := 4.0
+		var chip_w := floorf((iw - float(max_chips - 1) * chip_gap) / float(max_chips))
+		var chip_h := 22.0 if _is_compact else 24.0
+		for mi in range(max_chips):
+			var mid := String(m_keys[mi])
+			var qty := int(mats[mid])
+			var cr := Rect2(ix + float(mi) * (chip_w + chip_gap), chip_y, chip_w, chip_h)
+			M._draw_round_box(self, cr, Color("#F3EFE2"), M.COL_RULE, 1, 4)
+			var th := _get_item_thumb(mid)
+			var tsz := 16.0 if _is_compact else 18.0
+			if th != null:
+				draw_texture_rect(th, Rect2(cr.position.x + 2.0, roundf(cr.position.y + (chip_h - tsz) * 0.5), tsz, tsz), false)
+				M.draw_text(self, f, Vector2(cr.position.x + tsz + 2.0, M.text_baseline_y(cr.position.y, chip_h, 12)), "%d" % qty, HORIZONTAL_ALIGNMENT_CENTER, cr.size.x - tsz - 4.0, 12, M.COL_INK_DEEP)
+			else:
+				M.draw_text(self, f, Vector2(cr.position.x + 2.0, M.text_baseline_y(cr.position.y, chip_h, 12)), "%s%d" % [String(MAT_SHORT_ZH.get(mid, mid)).left(1), qty], HORIZONTAL_ALIGNMENT_CENTER, cr.size.x - 4.0, 12, M.COL_INK_DEEP)
 
 
 func _draw_exterior_info(f: Font, br: Rect2) -> void:
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
-	var qy := br.end.y - 22.0
-	M.draw_hairline(self, ix, qy - 12.0, iw)
+	var y := br.position.y + 7.0
+	var sf_h := 24.0 if _is_compact else 27.0
+	var sw_h := 20.0 if _is_compact else 22.0
+
+	var ry2 := y + sf_h + (7.0 if _is_compact else 9.0)
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry2, sw_h, 12)), "屋瓦", HORIZONTAL_ALIGNMENT_LEFT, 32.0, 12, M.COL_SCREEN_DIM)
+
+	var ry3 := ry2 + sw_h + (6.0 if _is_compact else 8.0)
+	M.draw_text(self, f, Vector2(ix, M.text_baseline_y(ry3, sw_h, 12)), "外墙", HORIZONTAL_ALIGNMENT_LEFT, 32.0, 12, M.COL_SCREEN_DIM)
+
+	# Bottom compact quote pill
+	var qy := br.end.y - 24.0
+	M.draw_hairline(self, ix, qy - 5.0, iw)
 	var ch := String(_quote_cache.get("change_kind", "none"))
 	var fee := int(_quote_cache.get("fee_bells", 0))
-	var info := "纯外观焕新保留房间与家具 · %sG" % IsleWalletScript.format_number(fee) if ch == "cosmetic" else ("含结构变更，需立项施工" if ch == "structural" else "点选上方部件或风格生成外观")
-	M.draw_text(self, f, Vector2(ix, qy), M.fit_text_px(info, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_ACCENT_TEXT if ch == "cosmetic" else M.COL_SCREEN_DIM)
+	var txt := "无外观变更"
+	var col := M.COL_SCREEN_DIM
+	if ch == "cosmetic":
+		txt = "纯外观 · %sG · 即时生效" % IsleWalletScript.format_number(fee)
+		col = M.COL_ACCENT_TEXT
+	elif ch == "structural":
+		txt = "含结构变更 · %sG · 需立项" % IsleWalletScript.format_number(fee)
+		col = M.COL_INK_DEEP
+	M.draw_text(self, f, Vector2(ix, qy + 12.0), M.fit_text_px(txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, col, true)
 
 
 func _draw_drafts_info(f: Font, br: Rect2) -> void:
@@ -1385,24 +2062,31 @@ func _draw_drafts_info(f: Font, br: Rect2) -> void:
 	var iw := br.size.x - 16.0
 	var d_arr: Array = ren.drafts as Array
 	if d_arr.is_empty():
-		M.draw_text(self, f, Vector2(ix, br.position.y + 42.0), "暂无草案，可在结构/外观页保存或等待主角提案", HORIZONTAL_ALIGNMENT_CENTER, iw, 12, M.COL_SCREEN_DIM)
+		var ic_d := M.get_duotone_icon("newspaper", 24, true)
+		if ic_d != null:
+			draw_texture(ic_d, Vector2(roundf(br.position.x + (br.size.x - 24.0) * 0.5), br.position.y + 52.0))
+		M.draw_text(self, f, Vector2(ix, br.position.y + 92.0), "暂无草案", HORIZONTAL_ALIGNMENT_CENTER, iw, 12, M.COL_SCREEN_DIM)
 		return
+
+	var rh := 23.0 if _is_compact else 26.0
 	var total_pages := maxi(1, int(ceil(float(d_arr.size()) / 4.0)))
 	if total_pages > 1:
-		var py_nav := br.position.y + 8.0 + 4.0 * 25.0 + 14.0
-		M.draw_text(self, f, Vector2(ix, py_nav), "第 %d / %d 页（共 %d 份）" % [_draft_page + 1, total_pages, d_arr.size()], HORIZONTAL_ALIGNMENT_CENTER, iw, 12, M.COL_SCREEN_DIM)
+		var py_nav := br.position.y + 8.0 + 4.0 * (rh + 4.0) + 15.0
+		M.draw_text(self, f, Vector2(ix, py_nav), "%d / %d 页 · %d 份" % [_draft_page + 1, total_pages, d_arr.size()], HORIZONTAL_ALIGNMENT_CENTER, iw, 12, M.COL_SCREEN_DIM)
+
 	var dd := _get_selected_draft()
 	if not dd.is_empty():
-		# Show live-recomputed _quote_cache so fee, conflicts & displaced furniture ALWAYS match preview!
-		var iy := br.end.y - 86.0
-		M.draw_hairline(self, ix, iy - 6.0, iw)
-		var note := String(dd.get("note", ""))
-		if note.is_empty():
-			note = "未填写说明"
-		M.draw_text(self, f, Vector2(ix, iy + 9.0), M.fit_text_px("备注: " + note, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_INK_DEEP)
+		var iy := br.end.y - 84.0
+		M.draw_hairline(self, ix, iy - 5.0, iw)
+		var note := String(dd.get("note", "")).strip_edges()
+		if not note.is_empty():
+			M.draw_text(self, f, Vector2(ix, iy + 8.0), M.fit_text_px(note, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_INK_DEEP)
 		var disp_n := (_quote_cache.get("displaced_furniture", []) as Array).size()
-		var qline := "报价 %sG · %s · 暂存%d件" % [IsleWalletScript.format_number(int(_quote_cache.get("fee_bells", 0))), "合规" if bool(_quote_cache.get("ok", false)) else "有冲突", disp_n]
-		M.draw_text(self, f, Vector2(ix, iy + 25.0), M.fit_text_px(qline, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_ACCENT_TEXT if bool(_quote_cache.get("ok", false)) else M.COL_DANGER)
+		var ok_q := bool(_quote_cache.get("ok", false))
+		var qline := "%sG · %s" % [IsleWalletScript.format_number(int(_quote_cache.get("fee_bells", 0))), "合规" if ok_q else "有冲突"]
+		if disp_n > 0:
+			qline += " · 暂存%d件" % disp_n
+		M.draw_text(self, f, Vector2(ix, iy + (24.0 if not note.is_empty() else 16.0)), M.fit_text_px(qline, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_ACCENT_TEXT if ok_q else M.COL_DANGER, true)
 
 
 static func _sorted_material_keys(req_m: Dictionary, res_m: Dictionary) -> Array[String]:
@@ -1428,7 +2112,12 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 	var ren: Variant = kernel.home.renovation
 	var ix := br.position.x + 8.0
 	var iw := br.size.x - 16.0
-	var y := br.position.y + 8.0
+	var sub_h := 20.0 if _is_compact else 22.0
+	var body_top := br.position.y + 7.0 + sub_h + (5.0 if _is_compact else 7.0)
+
+	if _project_subtab == "assets":
+		_draw_project_assets_info(f, br, ix, iw, body_top)
+		return
 
 	if ren.is_preparing():
 		var settle := get_start_settlement_preview()
@@ -1436,53 +2125,84 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 		var fee := int(settle.get("fee_bells", ap.get("fee_bells", 0)))
 		var res_b := int(settle.get("reserve_bells", ap.get("reserve_bells", 0)))
 		var min_d := int(settle.get("min_down_payment", ap.get("min_loan_down_payment", 0)))
-		M.draw_text(self, f, Vector2(ix, y + 12.0), M.fit_text_px("筹备中 · 专款 %s/%sG (首付≥%sG)" % [IsleWalletScript.format_number(res_b), IsleWalletScript.format_number(fee), IsleWalletScript.format_number(min_d)], iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_INK_DEEP, true)
+
+		# Funds Segmented Meter + Clean Numerics
+		var meter_w := floorf(iw * 0.42)
+		var frac_f := clampf(float(res_b) / float(maxi(1, fee)), 0.0, 1.0)
+		M.draw_segmented_meter(self, Rect2(ix, body_top + 1.0, meter_w, 12.0), frac_f, 10, M.COL_METER)
+		var fund_txt := "%s/%sG" % [IsleWalletScript.format_number(res_b), IsleWalletScript.format_number(fee)]
+		M.draw_text(self, f, Vector2(ix + meter_w + 6.0, body_top + 12.0), fund_txt, HORIZONTAL_ALIGNMENT_LEFT, iw - meter_w - 6.0, 12, M.COL_INK_DEEP, true)
+
+		var rh := 19.0 if _is_compact else 21.0
+		var mat_top := body_top + (18.0 if _is_compact else 20.0) + rh + (5.0 if _is_compact else 6.0)
 
 		if not _pending_procure.is_empty():
+			# Crisp 2-Step Procurement Card with 3D Thumb + Unit Price + Total G!
+			var card_h := 66.0 if _is_compact else 74.0
+			M.draw_cozy_card(self, Rect2(ix, mat_top, iw, card_h), Color("#F6F1E4"), M.COL_GOLD, Color("#E2DAC8"), 4.0)
 			var p_mid := String(_pending_procure["item_id"])
 			var p_qty := int(_pending_procure["qty"])
 			var p_unit := int(_pending_procure["unit_price"])
 			var p_tot := p_qty * p_unit
-			var cy := y + 48.0
-			M.draw_text(self, f, Vector2(ix, cy + 10.0), M.fit_text_px("委托代购 %s（单价%dG · 随晨船分批运达）" % [String(MAT_SHORT_ZH.get(p_mid, p_mid)), p_unit], iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_INK_DEEP, true)
-			M.draw_text(self, f, Vector2(ix + 28.0, cy + 36.0), "×%d" % p_qty, HORIZONTAL_ALIGNMENT_CENTER, 48.0, 12, M.COL_INK_DEEP, true)
-			M.draw_text(self, f, Vector2(ix, cy + 56.0), "实际总价: %sG（不占个人仓库）" % IsleWalletScript.format_number(p_tot), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_ACCENT_TEXT, true)
+			var p_th := _get_item_thumb(p_mid)
+			var tx0 := ix + 8.0
+			if p_th != null:
+				draw_texture_rect(p_th, Rect2(tx0, mat_top + 6.0, 24.0, 24.0), false)
+				tx0 += 28.0
+			M.draw_text(self, f, Vector2(tx0, mat_top + 17.0), "%s · %dG/份" % [String(MAT_SHORT_ZH.get(p_mid, p_mid)), p_unit], HORIZONTAL_ALIGNMENT_LEFT, iw * 0.55, 12, M.COL_INK_DEEP, true)
+			M.draw_text(self, f, Vector2(ix + iw - 96.0, mat_top + 17.0), "共 %sG" % IsleWalletScript.format_number(p_tot), HORIZONTAL_ALIGNMENT_RIGHT, 88.0, 12, M.COL_ACCENT_TEXT, true)
+			M.draw_text(self, f, Vector2(ix + 34.0, mat_top + 51.0), "×%d" % p_qty, HORIZONTAL_ALIGNMENT_CENTER, 40.0, 12, M.COL_INK_DEEP, true)
 		else:
 			var req_m: Dictionary = ap.get("required_materials", {}) as Dictionary
 			var res_m: Dictionary = ap.get("reserve_materials", {}) as Dictionary
 			var ordered_mk := _sorted_material_keys(req_m, res_m)
-			var my := y + 46.0
+			var row_h := 22.0 if _is_compact else 25.0
+			var my := mat_top
 			var shown_m := 0
 			for mid in ordered_mk:
-				if shown_m >= 4:
+				if shown_m >= 6:
 					break
 				var have_q := int(res_m.get(mid, 0))
 				var req_q := int(req_m[mid])
 				var pend_q := int(ren.call("get_pending_procurement_qty", mid))
+				var done_m := (have_q >= req_q)
+				var th := _get_item_thumb(mid)
+				var tsz := 18.0 if _is_compact else 20.0
+				var lx := ix
+				if th != null:
+					draw_texture_rect(th, Rect2(lx, roundf(my + (row_h - tsz) * 0.5), tsz, tsz), false)
+					lx += tsz + 5.0
+				M.draw_led(self, Vector2(lx, roundf(my + (row_h - 6.0) * 0.5)), done_m)
+				lx += 10.0
 				var m_txt := "%s %d/%d" % [String(MAT_SHORT_ZH.get(mid, mid)), have_q, req_q]
 				if pend_q > 0:
-					m_txt += " (在途%d)" % pend_q
-				M.draw_text(self, f, Vector2(ix, my + 12.0), m_txt, HORIZONTAL_ALIGNMENT_LEFT, iw - 96.0, 12, M.COL_ACCENT_TEXT if have_q >= req_q else M.COL_INK_DEEP)
-				my += 19.0
+					m_txt += " +%d船" % pend_q
+				M.draw_text(self, f, Vector2(lx, M.text_baseline_y(my, row_h, 12)), m_txt, HORIZONTAL_ALIGNMENT_LEFT, iw - (lx - ix) - 94.0, 12, M.COL_ACCENT_TEXT if done_m else M.COL_INK_DEEP)
+				M.draw_hairline(self, ix, my + row_h - 1.0, iw - 94.0)
+				my += row_h
 				shown_m += 1
 
-		# Always show exact pre-start payment & loan breakdown right above the Start Construction row!
-		var rh_p := 21.0 if _is_compact else 22.0
-		var sy_p := (y + 20.0) + rh_p + 94.0
+		# Pre-Start Settlement Summary Pill directly above Start Construction row!
+		var pill_y := br.end.y - 54.0
 		var pay_n := int(settle.get("pay_now", 0))
 		var bor_n := int(settle.get("borrow_amount", 0))
 		var ref_n := int(settle.get("refund_excess", 0))
+		var use_l := bool(settle.get("use_loan", false))
+		var s_bg := Color("#FFF6E3") if (use_l and bor_n > 0) else Color("#EEF5EE")
+		var s_bd := M.COL_GOLD if (use_l and bor_n > 0) else Color("#B7D5BD")
+		M._draw_round_box(self, Rect2(ix, pill_y, iw, 21.0), s_bg, s_bd, 1, 5)
 		var s_line := ""
 		var s_col := M.COL_INK_DEEP
-		if bool(settle.get("use_loan", false)):
-			s_line = "开工结算: 另付 %sG · 无息借 %sG" % [IsleWalletScript.format_number(pay_n), IsleWalletScript.format_number(bor_n)]
-			s_col = Color("#946834") if bor_n > 0 else M.COL_ACCENT_TEXT
+		if use_l:
+			s_line = "另付 %sG · 无息借 %sG (首付≥%sG)" % [IsleWalletScript.format_number(pay_n), IsleWalletScript.format_number(bor_n), IsleWalletScript.format_number(min_d)]
+			s_col = Color("#8C5D24") if bor_n > 0 else M.COL_ACCENT_TEXT
 		else:
-			s_line = "开工结算: 另付 %sG · 借款 0G" % IsleWalletScript.format_number(pay_n)
+			s_line = "另付 %sG · 借款 0G" % IsleWalletScript.format_number(pay_n)
 			s_col = M.COL_ACCENT_TEXT if pay_n == 0 else M.COL_INK_DEEP
 		if ref_n > 0:
-			s_line += " (退 %sG)" % IsleWalletScript.format_number(ref_n)
-		M.draw_text(self, f, Vector2(ix, sy_p), M.fit_text_px(s_line, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, s_col, true)
+			s_line += " · 退%sG" % IsleWalletScript.format_number(ref_n)
+		M.draw_text(self, f, Vector2(ix + 8.0, M.text_baseline_y(pill_y, 21.0, 12)), M.fit_text_px(s_line, iw - 16.0, 12), HORIZONTAL_ALIGNMENT_LEFT, iw - 16.0, 12, s_col, true)
+
 	elif ren.is_under_construction():
 		var ap2: Dictionary = ren.active_project as Dictionary
 		var rem_s := int(ren.call("get_remaining_construction_sec", kernel.clock))
@@ -1490,24 +2210,68 @@ func _draw_project_info(f: Font, br: Rect2) -> void:
 		var pct := clampf(1.0 - float(rem_s) / float(tot_s), 0.0, 1.0)
 		var pre_d: Dictionary = ren.can_deliver_construction_now(kernel.home, kernel.tile_map, kernel.onboarding, kernel.clock)
 		var blocked_d := (String(pre_d.get("reason", "")) == "delivery_site_blocked")
-		M.draw_text(self, f, Vector2(ix, y + 16.0), ("待清障碍 · %s" if blocked_d else "施工中 · %s") % String(ap2.get("title", "住宅改建")), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_DANGER if blocked_d else M.COL_INK_DEEP, true)
-		M.draw_text(self, f, Vector2(ix, y + 36.0), "扩建占地有新障碍，移开后可按原方案交付" if blocked_d else ("剩余 %s · 原宅照常可用，离线照常计时" % _format_dur_zh(rem_s)), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_DANGER if blocked_d else M.COL_ACCENT_TEXT)
-		var bar_r := Rect2(ix, y + 48.0, iw, 12.0)
-		draw_rect(bar_r, M.COL_METER_TRACK, true)
-		draw_rect(Rect2(bar_r.position.x, bar_r.position.y, roundf(bar_r.size.x * pct), bar_r.size.y), M.COL_METER, true)
-		draw_rect(bar_r, M.COL_LINE, false, 1.0)
+		M.draw_cozy_card(self, Rect2(ix, body_top, iw, 70.0), Color("#FDF1EA") if blocked_d else Color("#F6F1E4"), M.COL_DANGER if blocked_d else Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
+		M.draw_text(self, f, Vector2(ix + 10.0, body_top + 20.0), ("占地受阻 · %s" if blocked_d else "施工中 · %s") % String(ap2.get("title", "住宅改建")), HORIZONTAL_ALIGNMENT_LEFT, iw - 20.0, 12, M.COL_DANGER if blocked_d else M.COL_INK_DEEP, true)
+		M.draw_segmented_meter(self, Rect2(ix + 10.0, body_top + 30.0, iw - 20.0, 14.0), pct, 14, M.COL_DANGER if blocked_d else M.COL_METER)
+		M.draw_text(self, f, Vector2(ix + 10.0, body_top + 60.0), "移开障碍后点下方交付" if blocked_d else ("剩余 %s · 离线计时" % _format_dur_zh(rem_s)), HORIZONTAL_ALIGNMENT_LEFT, iw - 20.0, 12, M.COL_DANGER if blocked_d else M.COL_ACCENT_TEXT)
 	else:
-		M.draw_text(self, f, Vector2(ix, y + 26.0), "当前无进行中的结构改建工程", HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_SCREEN_DIM)
+		# Clean Idle Card + Hero-Owned Building Materials 3D Thumbnails
+		var ic_h := M.get_duotone_icon("hardhat", 24, true)
+		if ic_h != null:
+			draw_texture(ic_h, Vector2(roundf(br.position.x + (br.size.x - 24.0) * 0.5), body_top + 24.0))
+		M.draw_text(self, f, Vector2(ix, body_top + 64.0), "暂无进行中工程", HORIZONTAL_ALIGNMENT_CENTER, iw, 12, M.COL_SCREEN_DIM)
 		var owned_m: Dictionary = ren.owned_building_materials as Dictionary
 		if not owned_m.is_empty():
-			var oparts: Array[String] = []
-			for ok in owned_m.keys():
-				oparts.append("%s×%d" % [String(MAT_SHORT_ZH.get(String(ok), String(ok))), int(owned_m[ok])])
-			M.draw_text(self, f, Vector2(ix, y + 46.0), M.fit_text_px("专属建材库: " + " ".join(oparts), iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_ACCENT_TEXT)
+			M.draw_text(self, f, Vector2(ix, body_top + 88.0), "自留建材", HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_SCREEN_DIM)
+			var ok_list := owned_m.keys()
+			ok_list.sort()
+			var cx_o := ix
+			for oi in range(mini(ok_list.size(), 5)):
+				var mid_o := String(ok_list[oi])
+				var cr_o := Rect2(cx_o, body_top + 96.0, 48.0, 22.0)
+				M._draw_round_box(self, cr_o, Color("#F3EFE2"), M.COL_RULE, 1, 4)
+				var th_o := _get_item_thumb(mid_o)
+				if th_o != null:
+					draw_texture_rect(th_o, Rect2(cr_o.position.x + 2.0, cr_o.position.y + 3.0, 16.0, 16.0), false)
+				M.draw_text(self, f, Vector2(cr_o.position.x + 20.0, M.text_baseline_y(cr_o.position.y, 22.0, 12)), "%d" % int(owned_m[mid_o]), HORIZONTAL_ALIGNMENT_CENTER, 26.0, 12, M.COL_INK_DEEP)
+				cx_o += 52.0
 
-	# Bottom section header line: Loan balance + Storage capacity
-	var by := br.end.y - 68.0
-	M.draw_hairline(self, ix, by - 4.0, iw)
+
+func _draw_project_assets_info(f: Font, br: Rect2, ix: float, iw: float, top_y: float) -> void:
+	var ren: Variant = kernel.home.renovation
 	var loan_b := int(kernel.home.loan_balance)
-	var l_txt := "无息房贷: %sG" % IsleWalletScript.format_number(loan_b) if loan_b > 0 else "无房贷 · 个人仓 %d/%d格" % [kernel.home.get_storage_used_count(), kernel.home.get_storage_capacity()]
-	M.draw_text(self, f, Vector2(ix, by + 9.0), M.fit_text_px(l_txt, iw, 12), HORIZONTAL_ALIGNMENT_LEFT, iw, 12, M.COL_INK_DEEP)
+	# Card 1: Loan Status
+	var loan_h := 54.0 if _is_compact else 62.0
+	M.draw_cozy_card(self, Rect2(ix, top_y, iw, loan_h), Color("#FDF4EC") if loan_b > 0 else Color("#F4F8F4"), Color("#E6C4AA") if loan_b > 0 else Color("#B8D4BE"), Color("#E2DAC8"), 4.0)
+	var ic_l := M.get_duotone_icon("coin" if loan_b > 0 else "check", 12, false)
+	if ic_l != null:
+		draw_texture(ic_l, Vector2(ix + 10.0, top_y + 10.0))
+	M.draw_text(self, f, Vector2(ix + 26.0, top_y + 20.0), "无息房贷", HORIZONTAL_ALIGNMENT_LEFT, 90.0, 12, M.COL_SCREEN_DIM)
+	M.draw_text(self, f, Vector2(ix + 10.0, top_y + loan_h - 12.0), ("%sG" % IsleWalletScript.format_number(loan_b)) if loan_b > 0 else "已清零", HORIZONTAL_ALIGNMENT_LEFT, 120.0, 12 if _is_compact else 14, M.COL_DANGER if loan_b > 0 else M.COL_ACCENT_TEXT, true)
+
+	# Card 2: Independent Personal Storage + Segmented Usage Meter
+	var st_y := top_y + loan_h + 8.0
+	var st_h := 62.0 if _is_compact else 70.0
+	M.draw_cozy_card(self, Rect2(ix, st_y, iw, st_h), Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
+	var used_s := int(kernel.home.get_storage_used_count())
+	var cap_s := int(kernel.home.get_storage_capacity())
+	M.draw_text(self, f, Vector2(ix + 10.0, st_y + 18.0), "个人仓储", HORIZONTAL_ALIGNMENT_LEFT, 80.0, 12, M.COL_INK_DEEP, true)
+	M.draw_text(self, f, Vector2(ix + iw - 90.0, st_y + 18.0), "%d / %d格" % [used_s, cap_s], HORIZONTAL_ALIGNMENT_RIGHT, 80.0, 12, M.COL_ACCENT_TEXT)
+	M.draw_segmented_meter(self, Rect2(ix + 10.0, st_y + 24.0, iw - 20.0, 10.0), clampf(float(used_s) / float(maxi(1, cap_s)), 0.0, 1.0), 12, M.COL_METER)
+
+	# Card 3: Free Temp Escrow with 3D Thumbnails of Escrowed Items!
+	var esc_y := st_y + st_h + 8.0
+	var esc_h := maxf(46.0, br.end.y - 8.0 - esc_y)
+	var esc_arr: Array = ren.temp_escrow_items as Array
+	M.draw_cozy_card(self, Rect2(ix, esc_y, iw, esc_h), Color("#FFF7E6") if not esc_arr.is_empty() else Color("#F6F1E4"), M.COL_GOLD if not esc_arr.is_empty() else Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
+	M.draw_text(self, f, Vector2(ix + 10.0, esc_y + 18.0), "临时收纳 · %d件" % esc_arr.size(), HORIZONTAL_ALIGNMENT_LEFT, iw - 90.0, 12, M.COL_INK_DEEP, true)
+	if esc_arr.is_empty():
+		M.draw_text(self, f, Vector2(ix + 10.0, esc_y + 36.0), "空", HORIZONTAL_ALIGNMENT_LEFT, 60.0, 12, M.COL_SCREEN_DIM)
+	else:
+		var tx_e := ix + 10.0
+		for ei in range(mini(esc_arr.size(), 6)):
+			var eid := String((esc_arr[ei] as Dictionary).get("id", ""))
+			var eth := _get_item_thumb(eid)
+			if eth != null:
+				draw_texture_rect(eth, Rect2(tx_e, esc_y + 22.0, 20.0, 20.0), false)
+				tx_e += 23.0

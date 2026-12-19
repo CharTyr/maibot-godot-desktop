@@ -506,94 +506,120 @@ func _draw() -> void:
 	elif _tab == "upgrade":
 		var br := Rect2(px + pad, body_y, pw - pad * 2.0, body_h)
 		M.draw_lcd_screen(self, br, false, true)
-		var lpad := 12.0 if _is_compact else 18.0
+		var lpad := 10.0 if _is_compact else 16.0
 		var ix := br.position.x + lpad
 		var iw := br.size.x - lpad * 2.0
-		var top_y := br.position.y + (12.0 if _is_compact else 18.0)
+		var top_y := br.position.y + (10.0 if _is_compact else 14.0)
 
-		var hl_y := _storage_upg_rect.position.y - (10.0 if _is_compact else 16.0)
-		var split_h := maxf(80.0, hl_y - top_y - (10.0 if _is_compact else 14.0))
-		var left_w := floorf(iw * 0.45)
-		var mid_x := ix + left_w + (10.0 if _is_compact else 16.0)
-		var right_x := mid_x + (10.0 if _is_compact else 16.0)
+		var hl_y := _storage_upg_rect.position.y - (8.0 if _is_compact else 12.0)
+		var split_h := maxf(80.0, hl_y - top_y - (8.0 if _is_compact else 10.0))
+		var left_w := floorf(iw * 0.48)
+		var mid_x := ix + left_w + (8.0 if _is_compact else 12.0)
+		var right_x := mid_x + (8.0 if _is_compact else 12.0)
 		var right_w := ix + iw - right_x
 
-		# LEFT COLUMN: Unified Blueprint Overview (footprint, floors, rooms, independent storage, optional loan)
+		# LEFT COLUMN: Miniature Visual Blueprint + Roof Swatch + Loan Pill
 		var bp_now := home.get_effective_blueprint()
 		var is_t_now := bool(bp_now.get("is_tent", home.stage <= 0))
-		var ic_h := M.get_duotone_icon("home", 12, false)
-		if ic_h != null:
-			draw_texture(ic_h, Vector2(ix, top_y))
-		var fp_tag := "露营帐篷" if is_t_now else ("占地 %d×%d · %d层" % [int(bp_now.get("footprint_w", 3)), int(bp_now.get("footprint_h", 3)), int(bp_now.get("floors", 1))])
-		M.draw_text(self, f, Vector2(ix + 16.0, top_y + 10.0), fp_tag, HORIZONTAL_ALIGNMENT_LEFT, -1, 12, M.COL_SCREEN_DIM)
-		M.draw_text(self, f, Vector2(ix, top_y + (26.0 if _is_compact else 36.0)), M.fit_text_px("我的住宅" if not is_t_now else "露营帐篷", left_w, 12 if _is_compact else 16), HORIZONTAL_ALIGNMENT_LEFT, -1, 12 if _is_compact else 16, M.COL_INK_DEEP)
+		var ext_now: Dictionary = bp_now.get("exterior", {}) as Dictionary if bp_now.get("exterior") is Dictionary else {}
+		var roof_c := Color("#D16D4A")
+		for rsw in ROOF_SWATCHES:
+			if String(rsw["id"]) == String(ext_now.get("roof_color", home.roof_color)):
+				roof_c = rsw["col"] as Color
+				break
+		M._draw_round_box(self, Rect2(ix, top_y + 1.0, 12.0, 12.0), roof_c, M.COL_LINE, 1, 3)
+		var fp_tag := "露营帐篷" if is_t_now else ("%d×%d · %d层 · %d室" % [int(bp_now.get("footprint_w", 3)), int(bp_now.get("footprint_h", 3)), int(bp_now.get("floors", 1)), home.get_unlocked_rooms().size()])
+		M.draw_text(self, f, Vector2(ix + 17.0, top_y + 12.0), M.fit_text_px(fp_tag, left_w - 18.0, 12), HORIZONTAL_ALIGNMENT_LEFT, left_w - 18.0, 12, M.COL_INK_DEEP, true)
 
-		if _is_compact:
-			M.draw_badge_pill(self, Rect2(ix, top_y + 40.0, left_w, 22.0), "arch", "%d 间 · 仓 %d/%d" % [home.get_unlocked_rooms().size(), home.get_storage_used_count(), home.get_storage_capacity()])
-		else:
-			var tw_s := floorf((left_w - 10.0) * 0.5)
-			M.draw_stat_tile(self, Rect2(ix, top_y + 56.0, tw_s, 56.0), "arch", "房间", "%d 间" % home.get_unlocked_rooms().size(), M.COL_INK_DEEP, true)
-			M.draw_stat_tile(self, Rect2(ix + tw_s + 10.0, top_y + 56.0, left_w - tw_s - 10.0, 56.0), "package", "独立仓", "%d 格" % home.get_storage_capacity(), M.COL_ACCENT_TEXT, true)
+		# Miniature Architectural Room Map Card (fills visual space purposefully!)
+		var debt_h := 22.0 if _is_compact else 26.0
+		var debt_y := top_y + split_h - debt_h
+		var map_y := top_y + 20.0
+		var map_h := maxf(44.0, debt_y - map_y - 8.0)
+		var map_r := Rect2(ix, map_y, left_w, map_h)
+		M.draw_cozy_card(self, map_r, Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
+		var unl := home.get_unlocked_rooms()
+		var mcx := map_r.position.x + map_r.size.x * 0.45
+		var mcy := map_r.position.y + map_r.size.y * 0.52
+		var m_rects := {
+			"main": Rect2(mcx - 18.0, mcy - 9.0, 36.0, 20.0),
+			"back": Rect2(mcx - 15.0, mcy - 28.0, 30.0, 16.0),
+			"left": Rect2(mcx - 48.0, mcy - 8.0, 27.0, 18.0),
+			"right": Rect2(mcx + 21.0, mcy - 8.0, 27.0, 18.0),
+			"upstairs": Rect2(map_r.end.x - 36.0, map_r.position.y + 8.0, 28.0, 16.0),
+			"basement": Rect2(map_r.position.x + 8.0, map_r.position.y + 8.0, 28.0, 16.0),
+		}
+		for rk in ["back", "left", "right", "upstairs", "basement"]:
+			if unl.has(rk):
+				draw_line((m_rects["main"] as Rect2).get_center(), (m_rects[rk] as Rect2).get_center(), Color("#7AA884"), 2.0)
+		for rk in ["main", "back", "left", "right", "upstairs", "basement"]:
+			var rr_m: Rect2 = m_rects[rk] as Rect2
+			var is_on := unl.has(rk)
+			M._draw_round_box(self, rr_m, Color("#BBE5C5") if is_on else Color("#EFEAD9"), M.COL_METER if is_on else M.COL_RULE, 1, 4)
+			var rlbl_m := "主厅" if rk == "main" else ("后室" if rk == "back" else ("左室" if rk == "left" else ("右室" if rk == "right" else ("二楼" if rk == "upstairs" else "地下"))))
+			M.draw_text(self, f, Vector2(rr_m.position.x, M.text_baseline_y(rr_m.position.y, rr_m.size.y, 12)), rlbl_m, HORIZONTAL_ALIGNMENT_CENTER, rr_m.size.x, 12, M.COL_ON_INK if is_on else Color("#9C9486"))
 
-		var debt_y := top_y + split_h - (24.0 if _is_compact else 28.0)
 		if home.loan_balance > 0:
-			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "coin", "无息贷 %sG" % IsleWalletScript.format_number(home.loan_balance), Color("#FDF1EA"), Color("#E6B094"), M.COL_DANGER)
+			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, debt_h), "coin", "无息贷 %sG" % IsleWalletScript.format_number(home.loan_balance), Color("#FDF1EA"), Color("#E6B094"), M.COL_DANGER)
 		else:
-			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, 24.0 if _is_compact else 28.0), "check", "无房贷", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
+			M.draw_badge_pill(self, Rect2(ix, debt_y, left_w, debt_h), "check", "无房贷", Color("#EDF6EE"), Color("#A9D2B2"), M.COL_ACCENT_TEXT)
 
 		# CENTER VERTICAL HAIRLINE
 		M.draw_hairline(self, mid_x, top_y, split_h, true)
 
-		# RIGHT COLUMN: Live Renovation Project & Drafts Status (strictly unified with IsleHouseRenovation!)
+		# RIGHT COLUMN: Visual Project Progress / Draft & Escrow KPI Tiles (zero prose!)
 		var bp_r := Rect2(right_x, top_y, right_w, split_h)
-		M._draw_chamfer_rect(self, bp_r.position.x, bp_r.position.y, bp_r.size.x, bp_r.size.y, 2.0, M.COL_RULE)
-		draw_rect(Rect2(bp_r.position.x + 1.0, bp_r.position.y + 1.0, bp_r.size.x - 2.0, bp_r.size.y - 2.0), Color("#F3EFE2"), true)
-		var bx := bp_r.position.x + (10.0 if _is_compact else 16.0)
-		var bw := bp_r.size.x - (20.0 if _is_compact else 32.0)
-		var by0 := bp_r.position.y + (10.0 if _is_compact else 16.0)
+		M.draw_cozy_card(self, bp_r, Color("#F6F1E4"), Color("#D8CEB9"), Color("#E2DAC8"), 4.0)
+		var bx := bp_r.position.x + (10.0 if _is_compact else 14.0)
+		var bw := bp_r.size.x - (20.0 if _is_compact else 28.0)
+		var by0 := bp_r.position.y + (10.0 if _is_compact else 14.0)
 		var ren := home.renovation
-		var st_title := "按需改建"
-		var st_col := M.COL_ACCENT_TEXT
-		var line1 := "自由扩建占地、楼层、房间"
-		var line2 := "外观定制与草案请进改建工坊"
-		if ren != null:
-			var d_cnt := ren.drafts.size()
-			var esc_cnt := ren.temp_escrow_items.size()
-			if ren.is_under_construction():
-				st_title = "施工中"
-				st_col = M.COL_HOT_INK
-				line1 = String(ren.active_project.get("title", "住宅改建工程"))
-				line2 = "施工期间原宅照常可用"
-			elif ren.is_preparing():
-				st_title = "筹备中"
-				st_col = M.COL_ACCENT_TEXT
-				var rb := int(ren.active_project.get("reserve_bells", 0))
-				var fb := int(ren.active_project.get("fee_bells", 0))
-				line1 = "工程专款 %s/%sG" % [IsleWalletScript.format_number(rb), IsleWalletScript.format_number(fb)]
-				line2 = "草案 %d 份 · 临时收纳 %d 件" % [d_cnt, esc_cnt]
-			else:
-				line1 = "待审草案 %d 份 · 临时收纳 %d 件" % [d_cnt, esc_cnt]
-				line2 = "结构与外观请至改建工坊预览报价"
-		var ic_sp := M.get_duotone_icon("house_edit", 12, false)
-		if ic_sp != null:
-			draw_texture(ic_sp, Vector2(bx, by0))
-		M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), st_title, HORIZONTAL_ALIGNMENT_LEFT, bw - 16.0, 12, st_col)
-		M.draw_text(self, f, Vector2(bx, by0 + (30.0 if _is_compact else 44.0)), M.fit_text_px(line1, bw, 12), HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_INK_DEEP)
-		M.draw_hairline(self, bx, by0 + (38.0 if _is_compact else 56.0), bw)
-		M.draw_text(self, f, Vector2(bx, by0 + (54.0 if _is_compact else 78.0)), M.fit_text_px(line2, bw, 12), HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_SCREEN_DIM)
+		var d_cnt := ren.drafts.size() if ren != null else 0
+		var esc_cnt := ren.temp_escrow_items.size() if ren != null else 0
 
-		# HORIZONTAL HAIRLINE + Independent Personal Storage Expansion Bar (no free roof bypass!)
+		if ren != null and ren.is_under_construction():
+			var ic_u := M.get_duotone_icon("hardhat", 12, false)
+			if ic_u != null:
+				draw_texture(ic_u, Vector2(bx, by0))
+			M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), "施工中", HORIZONTAL_ALIGNMENT_LEFT, bw - 16.0, 12, M.COL_HOT_INK, true)
+			M.draw_text(self, f, Vector2(bx, by0 + 28.0), M.fit_text_px(String(ren.active_project.get("title", "住宅改建")), bw, 12), HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_INK_DEEP)
+			M.draw_segmented_meter(self, Rect2(bx, by0 + 38.0, bw, 12.0), 0.55, 10, M.COL_METER)
+		elif ren != null and ren.is_preparing():
+			var rb := int(ren.active_project.get("reserve_bells", 0))
+			var fb := int(ren.active_project.get("fee_bells", 0))
+			var ic_p := M.get_duotone_icon("hardhat", 12, false)
+			if ic_p != null:
+				draw_texture(ic_p, Vector2(bx, by0))
+			M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), "筹备中", HORIZONTAL_ALIGNMENT_LEFT, bw - 16.0, 12, M.COL_ACCENT_TEXT, true)
+			M.draw_segmented_meter(self, Rect2(bx, by0 + 20.0, bw, 11.0), clampf(float(rb) / float(maxi(1, fb)), 0.0, 1.0), 10, M.COL_METER)
+			M.draw_text(self, f, Vector2(bx, by0 + 45.0), "%s / %sG" % [IsleWalletScript.format_number(rb), IsleWalletScript.format_number(fb)], HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_INK_DEEP, true)
+		else:
+			var ic_i := M.get_duotone_icon("house_edit", 12, false)
+			if ic_i != null:
+				draw_texture(ic_i, Vector2(bx, by0))
+			M.draw_text(self, f, Vector2(bx + 16.0, by0 + 10.0), "改建工坊", HORIZONTAL_ALIGNMENT_LEFT, bw - 16.0, 12, M.COL_ACCENT_TEXT, true)
+			M.draw_text(self, f, Vector2(bx, by0 + 30.0), "仓储 %d / %d格" % [home.get_storage_used_count(), home.get_storage_capacity()], HORIZONTAL_ALIGNMENT_LEFT, bw, 12, M.COL_INK_DEEP)
+			M.draw_segmented_meter(self, Rect2(bx, by0 + 38.0, bw, 10.0), clampf(float(home.get_storage_used_count()) / float(maxi(1, home.get_storage_capacity())), 0.0, 1.0), 10, M.COL_METER)
+
+		# Bottom 2 clean KPI tiles inside Right Column (Drafts & Temp Escrow!)
+		var tile_h := 38.0 if _is_compact else 48.0
+		var tile_y := bp_r.end.y - tile_h - (8.0 if _is_compact else 12.0)
+		var tw_r := floorf((bw - 8.0) * 0.5)
+		M.draw_stat_tile(self, Rect2(bx, tile_y, tw_r, tile_h), "newspaper", "草案", "%d 份" % d_cnt, M.COL_INK_DEEP, true)
+		M.draw_stat_tile(self, Rect2(bx + tw_r + 8.0, tile_y, bw - tw_r - 8.0, tile_h), "package", "暂存", "%d 件" % esc_cnt, Color("#946834") if esc_cnt > 0 else M.COL_SCREEN_DIM, true)
+
+		# HORIZONTAL HAIRLINE + Independent Personal Storage Expansion Bar
 		M.draw_hairline(self, ix, hl_y, iw)
 		var next_st := IsleHouseBlueprintScript.get_next_storage_tier(home.get_storage_capacity())
-		var st_btn_lbl := "升级为房屋后可独立扩仓"
+		var st_btn_lbl := "建正式屋后可扩仓"
 		var st_btn_sty := "locked"
 		if home.stage >= 1:
 			if next_st.is_empty():
-				st_btn_lbl = "个人仓库已达最大容量 (%d 格)" % home.get_storage_capacity()
+				st_btn_lbl = "仓库已满额 · %d格" % home.get_storage_capacity()
 			else:
 				var st_cost := int(next_st["cost"])
 				var can_buy_st := wallet != null and (wallet.pocket_bells + wallet.abd_bells >= st_cost)
-				st_btn_lbl = "独立扩仓 %d → %d 格（%s G）" % [home.get_storage_capacity(), int(next_st["capacity"]), IsleWalletScript.format_number(st_cost)]
+				st_btn_lbl = "独立扩仓 %d→%d格 · %sG" % [home.get_storage_capacity(), int(next_st["capacity"]), IsleWalletScript.format_number(st_cost)]
 				st_btn_sty = "mint" if can_buy_st else "normal"
 		M.draw_icon_keycap(self, _storage_upg_rect, "package", st_btn_lbl, st_btn_sty)
 

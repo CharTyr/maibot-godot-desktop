@@ -179,6 +179,8 @@ func resume(k: Node) -> void:
 
 func _show_rest(k: Node) -> void:
 	var mode: String = k.villagers.life.mode
+	var on_bed: bool = mode != "awake" and k._indoor_seated and k.villagers.life.home_rest
+	k.player_actor.set_meta("resting_on_bed", on_bed)
 	if mode == "awake":
 		k._stand_up_if_seated(false)
 		k.player_actor.clear_activity_posture()
@@ -204,7 +206,7 @@ func request_rest(k: Node, mode: String, auto_home := false, bed_uid := "", hint
 		var entry: Dictionary = k.interior_stage.get_furniture_entry(bed_uid)
 		if not at_home or not entry.has("world_pos") or not k.db.item_has_tag(entry.id, "bed"):
 			return {"ok": false, "reason": "missing_bed"}
-		seat = k._indoor_seat(entry, hint if hint.is_finite() else k.player_actor.current_anchor_pos)
+		seat = k._bed_seat(entry, hint if hint.is_finite() else k.player_actor.current_anchor_pos)
 		bed = {"room": k.interior_stage.room_id, "uid": bed_uid, "slot": seat.slot}
 	if not auto_home:
 		player_hold = 1.0

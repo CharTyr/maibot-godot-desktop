@@ -1,7 +1,7 @@
 extends RefCounted
 class_name IsleCloset
 ## Isolated island wardrobe & outfit state (Opus M5 §1.3 & §5 #2).
-## One-way reads from ValleyCharacterWardrobe/Studio preset on bootstrap — NEVER mutates global character registry!
+## Check-in and mirror edits share the island inventory. The global character registry stays independent.
 ## Custom design wear is layered at render time (`worn_design`) without touching `Wardrobe.normalize_styles`.
 
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
@@ -10,6 +10,7 @@ const Clothes = preload("res://scripts/valley_character_clothes.gd")
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall.gd")
 
+const Bridge = Maker.VoxelBridge
 const WETSUIT_IDS: Array[String] = ["wetsuit_stripe", "wetsuit_leaf"]
 const VALID_SLOTS: Array[String] = ["outfit", "bottom", "shoes", "hat", "glasses", "clip", "back"]
 const GARMENT_TO_MAKER_ID: Dictionary = {
@@ -32,6 +33,14 @@ const STARTER_GARMENTS: Array[String] = [
 	"back_bow", "back_cape", "back_backpack",
 ]
 
+# The studio edits model indices. Shop IDs can share a cut, so keep the
+# equipped item when possible and never infer ownership from a reverse map.
+const STUDIO_LAYERS := {
+	"top": Bridge.OUTFIT_ID_TO_TOP, "bottom": Bridge.BOTTOM_ID_TO_VOXEL,
+	"shoes": Bridge.SHOES_ID_TO_VOXEL, "hat": Bridge.HAT_ID_TO_VOXEL,
+	"back": Bridge.BACK_ID_TO_VOXEL,
+}
+
 var owned: Dictionary = {} # garment_id -> Array[int] (sorted unique dye indices 0..8)
 var equipped: Dictionary = {} # slot -> garment_id ("" for empty except outfit uses "base_daily")
 var equipped_variant: Dictionary = {} # slot -> int (0..8 dye index)
@@ -52,30 +61,155 @@ func reset_fresh() -> void:
 
 
 func bootstrap_from_recipe(base_recipe: Dictionary) -> void:
-	## One-way bootstrap from player's studio preset into isolated island closet.
-	for slot_k in VALID_SLOTS:
-		if not equipped.has(slot_k):
-			equipped[slot_k] = "base_daily" if slot_k == "outfit" else ("shoes_boots" if slot_k == "shoes" else "")
-		if not equipped_variant.has(slot_k):
-			equipped_variant[slot_k] = 0
+	# Starting clothes are an entitlement, never a grant inferred from a model.
+	if bootstrapped:
+		return
 	for gid in STARTER_GARMENTS:
 		grant_garment(gid, 0)
 	if not base_recipe.is_empty():
 		for slot in VALID_SLOTS:
-			var sl_arr: Array = Wardrobe.SLOTS.get(slot, []) as Array
-			var idx := clampi(int(base_recipe.get(slot, 0)), 0, maxi(0, sl_arr.size() - 1))
-			var gid := String(sl_arr[idx]) if not sl_arr.is_empty() else ""
-			if slot == "outfit" and gid.is_empty():
-				gid = "base_daily"
-			elif slot == "shoes" and gid.is_empty():
-				gid = "shoes_boots"
-			var dye_k := _primary_dye_key(slot)
-			var dv := clampi(int(base_recipe.get(dye_k, 0)), 0, Maker.DYES.size() - 1) if not dye_k.is_empty() else 0
-			equipped[slot] = gid
-			equipped_variant[slot] = dv
-			if not gid.is_empty():
-				grant_garment(gid, dv)
+			var gid := garment_from_recipe(base_recipe, slot)
+			if owns(gid):
+				equipped[slot] = gid
+				equipped_variant[slot] = 0
 	bootstrapped = true
+
+
+static func starter_access() -> Dictionary:
+	var access := {}
+	for gid in STARTER_GARMENTS:
+		access[gid] = [0]
+	return access
+
+
+static func studio_choices(access: Dictionary, current: Dictionary) -> Dictionary:
+	var choices := {"pin": {0: ""}}
+	for layer: String in STUDIO_LAYERS:
+		var ids: Dictionary = STUDIO_LAYERS[layer]
+		var slot := "outfit" if layer == "top" else layer
+		var existing := garment_from_recipe(current, slot)
+		var options := {}
+		for gid: String in access:
+			var mid := maker_id_for_garment(gid)
+			if not ids.has(mid) or access[gid].is_empty():
+				continue
+			var idx: int = ids[mid]
+			if not options.has(idx) or gid == existing:
+				options[idx] = gid
+		if layer in ["bottom", "hat", "back"]:
+			options[Bridge.P.Wardrobe.EMPTY[layer]] = ""
+		choices[layer] = options
+	var clip := garment_from_recipe(current, "clip")
+	if access.get(clip, []).is_empty():
+		clip = ""
+		for id: String in Wardrobe.SLOTS.clip:
+			if not access.get(id, []).is_empty():
+				clip = id
+				break
+	if not clip.is_empty():
+		choices.pin[1] = clip
+	if not access.get("glasses_round", []).is_empty():
+		choices.pin[2] = ""
+		if choices.pin.has(1):
+			choices.pin[3] = clip
+	return choices
+
+
+static func sync_studio_outfit(recipe: Dictionary, book: Bridge.PaintBook, original: Dictionary, choices: Dictionary, access: Dictionary) -> void:
+	for slot in VALID_SLOTS:
+		var layer := "top" if slot == "outfit" else ("pin" if slot in ["clip", "glasses"] else slot)
+		var idx: int = book.settings[layer]
+		var gid: String = choices[layer].get(idx, "")
+		if slot == "glasses":
+			gid = "glasses_round" if idx >= 2 else ""
+		elif slot == "clip" and not gid.is_empty():
+			if book.clip_id in Wardrobe.SLOTS.clip and not access.get(book.clip_id, []).is_empty():
+				gid = book.clip_id
+			book.clip_id = gid
+			recipe.voxel.clip_id = gid
+		var mid := maker_id_for_garment(gid)
+		var lookup := "" if mid in ["shoes_boots", "base_daily"] else mid
+		recipe[slot] = Wardrobe.SLOTS[slot].find(lookup)
+		recipe._voxel_sync[slot] = mid
+		var dye_key := _primary_dye_key(slot)
+		if not dye_key.is_empty():
+			var dye := int(original.get(dye_key, 0)) if gid == garment_from_recipe(original, slot) else 0
+			if not gid.is_empty() and not dye in access[gid]:
+				dye = int(access[gid][0])
+			recipe[dye_key] = dye
+			recipe._voxel_sync[dye_key] = str(dye)
+			# Changing cuts clears the paint book's dye. Restore the owned
+			# variant without replacing hand-painted overlays.
+			if slot == "clip":
+				book.clip_dye = Bridge.MAKER_DYE_HEX[dye]
+				recipe.voxel.clip_dye = book.clip_dye
+			elif dye > 0 and not book.dyes.has(layer):
+				book.dyes[layer] = Bridge.MAKER_DYE_HEX[dye]
+				recipe.voxel.dyes[layer] = book.dyes[layer]
+				book.rebuild(layer)
+
+
+static func permits_studio_outfit(r: Dictionary, access: Dictionary) -> bool:
+	for slot in VALID_SLOTS:
+		var gid := garment_from_recipe(r, slot)
+		if gid.is_empty():
+			continue
+		var dk := _primary_dye_key(slot)
+		var dye := int(r.get(dk, 0)) if not dk.is_empty() else 0
+		if not dye in access.get(gid, []):
+			return false
+	# A preset or imported book may carry a different mesh under a legal ID.
+	if r.has("voxel"):
+		var settings: Dictionary = r.voxel.get("settings", {})
+		var choices := studio_choices(access, r)
+		if int(settings.get("pin", 0)) % 2 == 1 and r.voxel.get("clip_id", "pin_clover") != garment_from_recipe(r, "clip"):
+			return false
+		for layer: String in choices:
+			var idx := int(settings.get(layer, -1))
+			if choices[layer].has(idx):
+				continue
+			if layer == "bottom" and idx == Bridge.OUTFIT_SIGNATURE_EXTRAS.get(Wardrobe.item(r, "outfit"), {}).get("bottom", -2):
+				continue
+			return false
+	return true
+
+
+static func garment_from_recipe(recipe: Dictionary, slot: String) -> String:
+	var id := Wardrobe.item(recipe, slot)
+	var alias: Variant = GARMENT_TO_MAKER_ID.find_key(id)
+	return String(alias) if alias != null else id
+
+
+static func render_recipe(base: Dictionary) -> Dictionary:
+	# Old saves keep their exact inventory IDs and colors. Only the render copy
+	# needs a voxel snapshot, including a baseline for subsequent slot changes.
+	if base.has("voxel") and not base.get("_voxel_sync", {}).is_empty():
+		return base
+	var r := base.duplicate(true)
+	var book := Bridge.book_from_recipe(r)
+	var snapshot := Bridge.recipe_from_book(book, r)
+	r.voxel = snapshot.voxel
+	r._voxel_sync = snapshot._voxel_sync
+	for slot in VALID_SLOTS:
+		r._voxel_sync[slot] = Wardrobe.item(r, slot)
+	for key in r._voxel_sync:
+		if key not in VALID_SLOTS and r.has(key):
+			r._voxel_sync[key] = str(r[key])
+	return r
+
+
+func apply_studio_outfit(recipe: Dictionary) -> Dictionary:
+	# Called inside the same session transaction as the face, paint and name.
+	for slot in VALID_SLOTS:
+		var gid := garment_from_recipe(recipe, slot)
+		var key := _primary_dye_key(slot)
+		var dye := int(recipe.get(key, 0)) if not key.is_empty() else 0
+		if gid == equipped.get(slot, "") and dye == equipped_variant.get(slot, 0):
+			continue
+		var result := equip_garment(slot, gid, dye)
+		if not result.ok:
+			return result
+	return {"ok": true}
 
 
 static func _primary_dye_key(slot: String) -> String:
@@ -196,9 +330,7 @@ func clear_design_references(design_id: String) -> int:
 
 func apply_to_recipe(base_recipe: Dictionary, designs_mod: Variant = null) -> Dictionary:
 	## Composes a live render-only ValleyCharacterMaker recipe from `base_recipe` + island closet state.
-	var r := base_recipe.duplicate(true)
-	if r.is_empty():
-		r = Maker.new_recipe()
+	var r := render_recipe(base_recipe if not base_recipe.is_empty() else Maker.new_recipe()).duplicate(true)
 	var styles: Dictionary = (r.get("styles", {}) as Dictionary).duplicate(true)
 	r["styles"] = styles
 	for slot in VALID_SLOTS:
@@ -298,6 +430,7 @@ static func bake_live_player_record(
 	var composed := closet_ref.apply_to_recipe(base_recipe, designs_ref) if closet_ref != null else base_recipe.duplicate(true)
 	if composed.is_empty():
 		composed = Maker.new_recipe()
+	composed = render_recipe(composed)
 	var maker := Maker.new()
 	var pack: Dictionary = maker.generate(composed, char_id, display_name)
 	if pack.is_empty():

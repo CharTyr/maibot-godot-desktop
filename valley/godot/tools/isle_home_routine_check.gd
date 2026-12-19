@@ -38,8 +38,10 @@ func _run() -> void:
 	# Headless boot has no scene loader. Resolve again with the split cushion asset.
 	k.interior_stage.catalog = catalog
 	k.hero_life.resume(k)
+	check(k.player_actor.get_meta("resting_on_bed", false), "restore bed pose on load")
 	check(k.player_actor.current_anchor_pos.is_equal_approx(position), "same bed and side after reload", k.player_actor.current_anchor_pos)
 	check(k.hero_life.request_rest(k, "awake").ok and k.villagers.life.bed.is_empty(), "wake clears bed")
+	check(not k.player_actor.get_meta("resting_on_bed", false), "release bed pose on wake")
 	_frames(20)
 	check(k.player_actor.position.distance_to(position) < 2.0 and is_zero_approx(k.player_actor.position.y), "wake beside the bed")
 	var legacy := k.villagers.life.to_dict()

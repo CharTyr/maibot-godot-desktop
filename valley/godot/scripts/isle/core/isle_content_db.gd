@@ -295,11 +295,11 @@ func load_all() -> bool:
 					"beret_clover": "#87574B", "band_lace": "#D6D2E5", "glasses_round": "#735541",
 					"pin_daisy": "#E4BC5C", "pin_bow": "#CA4A67", "pin_leaf": "#6DA44D", "pin_star": "#FFB846",
 				}
-				if colors.has(gid) and not items.has(gid):
+				if not items.has(gid):
 					var slot_s := String(gd.get("slot", "outfit"))
 					var ic_s := "shoes" if slot_s == "shoes" else ("hat" if slot_s == "hat" else ("pants" if slot_s == "bottom" else "shirt"))
 					items[gid] = {"name": gd.name, "category": "clothing", "stack_limit": 1, "buy_price": gd.price,
-						"sell_price": int(gd.price / 4), "wearable_slot": slot_s, "garment_id": gid, "icon": ic_s, "color": colors[gid]}
+						"sell_price": int(gd.price / 4), "wearable_slot": slot_s, "garment_id": gid, "icon": ic_s, "color": colors.get(gid, "#927568")}
 	visitors_data = vis_doc.duplicate(true)
 
 	# M5 Auto-registered 3D Specimen Trophy Furniture for Visitor Bug/Fish Commissions!

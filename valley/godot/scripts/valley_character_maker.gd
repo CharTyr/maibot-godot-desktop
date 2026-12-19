@@ -57,15 +57,15 @@ const OPTIONS := {
 		"眉上短发", "空气刘海", "桃心刘海", "斜分", "海浪卷", "单绺长发",
 		"公主切", "翘卷呆毛", "轻柔分绺", "羽感呆毛", "单侧编发", "齐刘海姬发",
 		"蓬松碎卷", "喷泉呆毛", "蓬乱碎刘海", "斜波露眉"],
-	"locks": LOCKS, "hair_color": DYES, "tips": DYES, "dye": ["发尾", "半染", "挑染"],
+	"locks": LOCKS, "hair_color": DYES, "tips": DYES, "dye": ["发尾", "半染", "内层染", "挑染"],
 	"ears": ["无", "猫耳", "垂耳", "弯角"], "ear_color": DYES,
 	"outfit": OUTFITS, "fabric": DYES, "trim": DYES, "shoes": Limbs.SHOES_NAMES, "boots": DYES,
-	"bottom": ["原样", "百褶裙", "短裤", "长裤", "及膝A字裙", "蓬蓬蛋糕裙", "宽松阔腿裤", "素雅曳地裙"], "bottom_color": DYES,
+	"bottom": ["原样", "百褶裙", "短裤", "长裤", "及膝A字裙", "蓬蓬蛋糕裙", "宽松阔腿裤", "素雅曳地裙", "蓝鲸围裙裙"], "bottom_color": DYES,
 	"hat": ["无", "贝雷帽", "蕾丝发带", "星芒发箍", "暖心发箍", "星辰礼帽", "醒狮头饰", "织纹便帽",
 		"星芒猫耳箍", "暖阳花结饰", "霜月龙角饰", "星盘斜礼帽", "眠狐女仆箍", "鸭舌便帽", "草编圆帽", "蓝鲸女仆箍",
 		"基础猫耳", "针织毛线帽", "巫师尖顶帽"], "hat_color": DYES, "glasses": ["无", "圆镜"],
 	"clip": CLIPS, "clip_color": DYES,
-	"back": ["无", "蓬松猫尾", "圣白龙翼", "龙翼与龙尾", "大毛绒狼尾", "后腰蝴蝶结", "轻盈短披风", "双肩小书包"],
+	"back": ["无", "蓬松猫尾", "圣白龙翼", "龙翼与龙尾", "大毛绒狼尾", "后腰蝴蝶结", "轻盈短披风", "双肩小书包", "蓝鲸摆尾"],
 }
 const COLOR_FIELDS := ["hair_color", "eyes", "right_eye", "left_eye", "tips", "skin", "fabric", "trim", "boots", "clip_color", "ear_color", "bottom_color", "hat_color"]
 
@@ -100,7 +100,7 @@ static func from_seed(value: int, starter_only: bool = false) -> Dictionary:
 		if field in ["shoes", "right_eye", "back"]:
 			recipe[field] = 0
 			continue
-		var lim: int = 12 if field in ["hair", "bangs"] else (5 if field == "outfit" else (5 if field == "eye_shape" else (3 if field == "hat" else (4 if field == "bottom" else OPTIONS[field].size()))))
+		var lim: int = 12 if field in ["hair", "bangs"] else (5 if field == "outfit" else (5 if field == "eye_shape" else (3 if field in ["hat", "dye"] else (4 if field == "bottom" else OPTIONS[field].size()))))
 		recipe[field] = rng.randi_range(0, lim - 1)
 	# 保留参考脸的大眼和低眼位作为主要落点。发色决定随机配色的选择范围。
 	for field in ["eyes", "eye_shape", "left_eye", "tips", "ears", "locks", "clip", "face", "mouth", "bottom", "hat", "glasses", "eye_gap", "eye_level", "brows"]:
@@ -155,16 +155,16 @@ const BUILTIN_PRESET_RECIPES := {
 		"face": 2, "hat": 1, "clip": 5, "outfit": 19, "shoes": 0,
 	},
 	"whale": {
-		"hair": 18, "bangs": 19, "hair_color": "547ec2", "tips": "8ce0f2", "dye": 0,
-		"eye_shape": 8, "eyes": "3b9df2", "face": 2, "hat": 15, "outfit": 20, "shoes": 2, "boots": "384676",
+		"hair": 18, "bangs": 19, "locks": 11, "hair_color": "4a76c6", "tips": "84ccf2", "dye": 0,
+		"eye_shape": 8, "eyes": "3b9df2", "face": 2, "hat": 15, "outfit": 20, "shoes": 11, "back": 8,
 	},
 	"asya": {
 		"hair": 19, "bangs": 20, "hair_color": "8c4e36", "eye_shape": 9, "eyes": "da9a2e",
-		"eye_level": 1, "brows": 1, "outfit": 21, "shoes": 0, "boots": "3c2e30",
+		"eye_level": 0, "brows": 0, "face": 2, "outfit": 21, "shoes": 0, "boots": "3c2e30",
 	},
 	"marina": {
 		"hair": 20, "bangs": 21, "hair_color": "6d7848", "eye_shape": 10, "eyes": "7c5896",
-		"brows": 2, "outfit": 22, "shoes": 0, "boots": "3e3438",
+		"brows": 0, "face": 2, "outfit": 22, "shoes": 0, "boots": "3e3438",
 	},
 }
 
@@ -246,10 +246,31 @@ static func ramp_for(value: Variant, skin: bool = false) -> Array:
 	if not value is String:
 		return SKIN_RAMPS[value] if skin else RAMPS[value]
 	var base := Ink.color(value)
-	var deep := base.lerp(Color("#281a29"), 0.65)
-	var shade := base.lerp(Color("#35202e"), 0.33)
-	var light := base.lerp(Color("#fff2dc"), 0.42)
-	var colors := [deep, base.lerp(Color("#d24552"), 0.42), base.lerp(Color("#8c4145"), 0.30), base] if skin else [deep, shade, base, light]
+	if skin:
+		var deep_s := base.lerp(Color("#281a29"), 0.58)
+		var colors_s := [deep_s, base.lerp(Color("#d24552"), 0.42), base.lerp(Color("#8c4145"), 0.30), base]
+		var res_s := []
+		for cs in colors_s:
+			res_s.append(cs.to_rgba32() >> 8)
+		return res_s
+	# 绘本级高通透色相偏移彩描边 (Chromatic Sel-Out)：暗部微向冷钴蓝/紫红偏转并保持饱和度，彻底消除脏灰黑描边，同时 100% 保持 index 2 == base！
+	var h_shift := 0.035 if (base.h >= 0.06 and base.h <= 0.62) else (-0.025 if base.h > 0.62 else 0.02)
+	var deep := Color.from_hsv(
+		fposmod(base.h + h_shift, 1.0),
+		clampf(base.s * 1.18 + (0.14 if base.s > 0.06 else 0.04), 0.10, 0.86),
+		clampf(base.v * 0.50, 0.23, 0.50)
+	)
+	var shade := Color.from_hsv(
+		fposmod(base.h + h_shift * 0.55, 1.0),
+		clampf(base.s * 1.08 + (0.07 if base.s > 0.06 else 0.02), 0.08, 0.84),
+		clampf(base.v * 0.76, 0.33, 0.75)
+	)
+	var light := Color.from_hsv(
+		fposmod(base.h - 0.014, 1.0),
+		clampf(base.s * 0.86, 0.04, 0.85),
+		clampf(base.v * 1.18 + 0.05, 0.30, 1.0)
+	).lerp(Color("#fff6e4"), 0.16)
+	var colors := [deep, shade, base, light]
 	var result := []
 	for c in colors:
 		result.append(c.to_rgba32() >> 8)
@@ -312,9 +333,8 @@ static func _frame(r: Dictionary, pose: int, blink: bool, colors: Dictionary, se
 			continue
 		var garment := Clothes.render(part, r, pose, colors)
 		_compose(frame, part, garment, r.styles.get(id, {}), slot, selection)
-	var layers := Head.hair(r, pose, colors)
-	if int(r.get("hat", 0)) in [1, 5, 6, 7, 11, 13, 14]:
-		Clothes.tuck_hair_under_hat(layers.front, layers.back, r, pose, colors)
+	var hat_occ := Clothes.build_hat_occlusion_info(r, pose, colors.hat) if int(r.get("hat", 0)) in [1, 5, 6, 7, 11, 13, 14] else {}
+	var layers := Head.hair(r, pose, colors, true, hat_occ)
 	var body_layers: Dictionary = r.get("body_layers", {})
 	var back_img: Image = layers.back
 	Head.add_ears(layers.front, r, pose, colors)
@@ -338,6 +358,7 @@ static func _frame(r: Dictionary, pose: int, blink: bool, colors: Dictionary, se
 		body = Ink.Layer.new("")
 	if pose != 3:
 		var f_base := Head.face_base(r, pose, colors)
+		Head.apply_forehead_shadow(f_base, layers.front, pose, colors.skin[2])
 		_overlay(head, f_base)
 		if selection != null and selection.painted != null:
 			_overlay(selection.cover, f_base)
@@ -405,9 +426,8 @@ static func build_pose_parts(r: Dictionary, pose: int, p_colors: Dictionary = {}
 			Ink.apply(ad["far"], arm_swaps, slot, null, false)
 			Ink.apply(ad["near"], arm_swaps, slot, null, false)
 
-	var hair_layers := Head.hair(r, pose, colors)
-	if int(r.get("hat", 0)) in [1, 5, 6, 7, 11, 13, 14]:
-		Clothes.tuck_hair_under_hat(hair_layers.front, hair_layers.back, r, pose, colors)
+	var hat_occ_p := Clothes.build_hat_occlusion_info(r, pose, colors.hat) if int(r.get("hat", 0)) in [1, 5, 6, 7, 11, 13, 14] else {}
+	var hair_layers := Head.hair(r, pose, colors, true, hat_occ_p)
 	var body_layers_p: Dictionary = r.get("body_layers", {})
 	var back_hair: Image = hair_layers.back.duplicate()
 	if pose == 3 and int(r.get("outfit", 0)) == 12:
@@ -439,7 +459,9 @@ static func build_pose_parts(r: Dictionary, pose: int, p_colors: Dictionary = {}
 	for is_bl in [false, true]:
 		var h_img := head_blink if is_bl else head_open
 		if pose != 3:
-			_overlay(h_img, Head.face_base(r, pose, colors))
+			var fb_p := Head.face_base(r, pose, colors)
+			Head.apply_forehead_shadow(fb_p, front_hair_p, pose, colors.skin[2])
+			_overlay(h_img, fb_p)
 			if is_bl:
 				_overlay(h_img, Head.eyes_layer(r, pose, colors, true))
 			else:

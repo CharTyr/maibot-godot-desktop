@@ -36,6 +36,7 @@
     {"id": "skirt_cake", "slot": "bottom", "name": "蓬蓬蕾丝蛋糕裙", "short": "蓬蓬蛋糕", "price": 1280, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "pants_wide", "slot": "bottom", "name": "垂感宽松阔腿裤", "short": "宽阔长裤", "price": 1240, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "skirt_floor", "slot": "bottom", "name": "素雅曳地长裙", "short": "曳地长裙", "price": 1460, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "skirt_whale_maid", "slot": "bottom", "name": "蓝鲸围裙女仆裙", "short": "蓝鲸围裙", "price": 1560, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "shoes_boots", "slot": "shoes", "name": "经典皮革短靴", "short": "经典短靴", "price": 980, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "shoes_canvas", "slot": "shoes", "name": "海风帆布球鞋", "short": "帆布球鞋", "price": 860, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "shoes_maryjane", "slot": "shoes", "name": "学院搭扣皮鞋", "short": "学院搭扣", "price": 1120, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
@@ -46,6 +47,7 @@
     {"id": "shoes_starcat", "slot": "shoes", "name": "星夜泡泡袜厚底鞋", "short": "泡泡厚底", "price": 1340, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "shoes_lace_boots", "slot": "shoes", "name": "学院系带马丁靴", "short": "系带马丁", "price": 1260, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "shoes_heels", "slot": "shoes", "name": "霜月踝带细跟鞋", "short": "踝带跟鞋", "price": 1320, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
+    {"id": "shoes_whale_maid", "slot": "shoes", "name": "蓝鲸荷叶玛丽珍鞋", "short": "荷叶玛丽", "price": 1280, "starter": false, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "shoes_barefoot", "slot": "shoes", "name": "轻盈赤足", "short": "轻盈赤足", "price": 0, "buy_price": 0, "starter": true, "unbuyable_shop": true, "dyes": [0]},
     {"id": "beret_clover", "slot": "hat", "name": "麦麦呢绒贝雷帽", "short": "麦麦贝雷", "price": 1080, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
     {"id": "band_lace", "slot": "hat", "name": "蕾丝织带发箍", "short": "蕾丝发箍", "price": 960, "starter": true, "dyes": [0,1,2,3,4,5,6,7,8]},
@@ -77,7 +79,8 @@
     {"id": "back_wolf_tail", "slot": "back", "name": "夜狼大毛绒尾", "short": "毛绒狼尾", "price": 1460, "starter": false, "dyes": [0]},
     {"id": "back_bow", "slot": "back", "name": "星兰后腰蝴蝶结", "short": "后腰蝶结", "price": 920, "starter": true, "dyes": [0]},
     {"id": "back_cape", "slot": "back", "name": "旅人轻盈短披风", "short": "轻盈披风", "price": 1160, "starter": true, "dyes": [0]},
-    {"id": "back_backpack", "slot": "back", "name": "皮革双肩小书包", "short": "双肩书包", "price": 1240, "starter": true, "dyes": [0]}
+    {"id": "back_backpack", "slot": "back", "name": "皮革双肩小书包", "short": "双肩书包", "price": 1240, "starter": true, "dyes": [0]},
+    {"id": "back_whale_tail", "slot": "back", "name": "深海蓝鲸摆尾", "short": "蓝鲸摆尾", "price": 1520, "starter": false, "dyes": [0]}
   ],
   "stall_daily_catalog": [
     {"id": "coat_check", "slot": "outfit", "dye": 0, "price": 1680, "name": "暖格纹围巾大衣"},
@@ -130,6 +133,9 @@
     {"id": "back_cat_tail", "slot": "back", "dye": 0, "price": 1380, "name": "星夜蓬松猫尾"},
     {"id": "back_dragon_set", "slot": "back", "dye": 0, "price": 1980, "name": "霜月龙翼与龙尾"},
     {"id": "back_wolf_tail", "slot": "back", "dye": 0, "price": 1460, "name": "夜狼大毛绒尾"},
+    {"id": "back_whale_tail", "slot": "back", "dye": 0, "price": 1520, "name": "深海蓝鲸摆尾"},
+    {"id": "skirt_whale_maid", "slot": "bottom", "dye": 0, "price": 1560, "name": "蓝鲸围裙女仆裙"},
+    {"id": "shoes_whale_maid", "slot": "shoes", "dye": 0, "price": 1280, "name": "蓝鲸荷叶玛丽珍鞋"},
     {"id": "back_backpack", "slot": "back", "dye": 0, "price": 1240, "name": "皮革双肩小书包"}
   ]
 }

@@ -672,10 +672,17 @@ static func build_handheld_prop_node(
 			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.14, 0.13, 0.15), Vector3(0.14, 0.12, -0.04), "wood_oak", 0.025, Vector3(0.0, -26.0, 0.0))
 
 		"music_sheet", "book":
-			# 展开的象牙白琴谱册 + 珊瑚红书脊丝带
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.38, 0.07), Vector3(-0.11, 0.22, 0.03), "fabric_cream", 0.015, Vector3(-14.0, 18.0, 0.0))
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.38, 0.07), Vector3(0.11, 0.22, 0.03), "wall_cream", 0.015, Vector3(-14.0, -18.0, 0.0))
-			UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.40, 0.09), Vector3(0.0, 0.22, -0.01), "fabric_coral", 0.015, Vector3(-14.0, 0.0, 0.0))
+			# 展开的硬壳书册（暖珊瑚红精装封皮 + 象牙白展开书页 + 核桃木书脊，浅色沙发上高对比易辨认）
+			if clean_id == "book":
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.29, 0.41, 0.045), Vector3(-0.12, 0.21, -0.015), "fabric_coral", 0.012, Vector3(-14.0, 18.0, 0.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.29, 0.41, 0.045), Vector3(0.12, 0.21, -0.015), "fabric_coral", 0.012, Vector3(-14.0, -18.0, 0.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.25, 0.36, 0.06), Vector3(-0.11, 0.23, 0.032), "fabric_cream", 0.012, Vector3(-14.0, 18.0, 0.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.25, 0.36, 0.06), Vector3(0.11, 0.23, 0.032), "wall_cream", 0.012, Vector3(-14.0, -18.0, 0.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.09, 0.42, 0.095), Vector3(0.0, 0.21, -0.025), "wood_cedar", 0.015, Vector3(-14.0, 0.0, 0.0))
+			else:
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.38, 0.07), Vector3(-0.11, 0.22, 0.03), "fabric_cream", 0.015, Vector3(-14.0, 18.0, 0.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.26, 0.38, 0.07), Vector3(0.11, 0.22, 0.03), "wall_cream", 0.015, Vector3(-14.0, -18.0, 0.0))
+				UgcProceduralAssetBuilder.add_chamfer_box(ctx, Vector3(0.08, 0.40, 0.09), Vector3(0.0, 0.22, -0.01), "fabric_coral", 0.015, Vector3(-14.0, 0.0, 0.0))
 
 		"hand_lantern", "lantern":
 			# 黄铜手提夜巡风灯 (自带微型暖光点光源，黄昏/夜晚照亮角色身侧!)

@@ -14,6 +14,8 @@ const IsleTownHallScript = preload("res://scripts/isle/facilities/isle_town_hall
 const Maker = preload("res://scripts/valley_character_maker.gd")
 const Wardrobe = preload("res://scripts/valley_character_wardrobe.gd")
 const Limbs = preload("res://scripts/valley_character_limbs.gd")
+const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
+const VoxelBaker = preload("res://scripts/voxel_character/voxel_portrait_baker.gd")
 
 signal design_saved(design_id: String, kind: String, design_name: String, pixels: PackedInt32Array)
 signal design_wear_requested(design_id: String)
@@ -53,6 +55,8 @@ var _walk_accum: float = 0.0
 var _mannequin_dirty: bool = true
 var _mannequin_tex: ImageTexture = null
 var _mannequin_parts: Dictionary = {}
+var _mannequin_book: Variant = null
+var _mannequin_recipe: Dictionary = {}
 var _maker: Maker = Maker.new()
 
 var _panel_rect: Rect2 = Rect2()
@@ -250,19 +254,22 @@ func _rebuild_mannequin_if_needed() -> void:
 	styles[gid] = cur_st
 	r["styles"] = styles
 	var pose_idx := clampi(_preview_pose, 0, 5)
-	_mannequin_parts = Maker.build_pose_parts(r, pose_idx)
+	_mannequin_parts.clear()
+	_mannequin_recipe = r
+	_mannequin_book = VoxelBridge.book_from_recipe(r)
 	_update_mannequin_frame(r, pose_idx)
 
 
 func _update_mannequin_frame(fallback_recipe: Dictionary = {}, p_pose: int = -1) -> void:
 	var pose_idx := clampi(p_pose if p_pose >= 0 else _preview_pose, 0, 5)
+	var walk_swing := sin(float(_walk_phase) / float(maxi(1, Limbs.POSES)) * TAU) if _preview_walking else 0.0
 	var im: Image = null
-	if _preview_walking and not _mannequin_parts.is_empty():
-		im = Limbs.compose_articulated_walk(_mannequin_parts, pose_idx, _walk_phase, false)
-	elif not _mannequin_parts.is_empty():
-		im = Limbs.compose_articulated_walk(_mannequin_parts, pose_idx, 3, false)
+	if _mannequin_book != null:
+		im = VoxelBaker.render_book_pose(_mannequin_book, pose_idx, false, Vector2i(VoxelBaker.PORTRAIT_W, VoxelBaker.PORTRAIT_H), walk_swing)
+	elif not _mannequin_recipe.is_empty():
+		im = VoxelBaker.render_recipe_pose(_mannequin_recipe, pose_idx, false, "", walk_swing)
 	elif not fallback_recipe.is_empty():
-		im = _maker.render(fallback_recipe, pose_idx)
+		im = VoxelBaker.render_recipe_pose(fallback_recipe, pose_idx, false, "", walk_swing)
 	if im != null and not im.is_empty():
 		_mannequin_tex = ImageTexture.create_from_image(im)
 
@@ -272,7 +279,8 @@ func _compute_layout() -> void:
 	if vs.x < 10.0 or vs.y < 10.0:
 		return
 	_is_compact = (vs.x <= 760.0 or vs.y <= 480.0)
-	var pw := minf(516.0 if _is_compact else 848.0, vs.x - 12.0)
+	var compact_wide := _is_compact and vs.x >= 580.0
+	var pw := minf(616.0 if compact_wide else (516.0 if _is_compact else 848.0), vs.x - 12.0)
 	var ph := minf(342.0 if _is_compact else 528.0, vs.y - 12.0)
 	var px := roundf((vs.x - pw) * 0.5)
 	var py := roundf((vs.y - ph) * 0.5)
@@ -331,6 +339,14 @@ func _compute_layout() -> void:
 	var rem_w := right_end - (deck_end_x + 10.0)
 	if not _is_compact and rem_w >= 96.0:
 		_mannequin_rect = Rect2(deck_end_x + 10.0, sy, rem_w, sh * 2.0 + sg)
+	elif compact_wide:
+		var tools_end_x := right_x + float(tools.size()) * tw + float(tools.size() - 1) * tg
+		var mx0 := maxf(deck_end_x, tools_end_x) + 8.0
+		var mw := right_end - mx0
+		if mw >= 86.0:
+			_mannequin_rect = Rect2(mx0, pal_y0, mw, (sy + sh * 2.0 + sg) - pal_y0)
+		else:
+			_mannequin_rect = Rect2()
 	else:
 		_mannequin_rect = Rect2()
 
@@ -562,19 +578,23 @@ func _draw() -> void:
 		else:
 			M.draw_text(self, f, Vector2(sf.position.x, sf.position.y + sf.size.y * 0.62), "+", HORIZONTAL_ALIGNMENT_CENTER, sf.size.x, 12, M.COL_VENT)
 
-	# Live 6-Angle UV Mannequin Preview Card (Desktop: upper click toggles walk/idle, lower click rotates angle)
+	# Live 6-Angle UV Mannequin Preview Card (upper click toggles walk/idle, lower click rotates angle)
 	if _mannequin_rect.has_area():
 		M._draw_round_box(self, _mannequin_rect, M.COL_SHELL, M.COL_RULE, 1, 10)
 		if _mannequin_tex != null:
-			var m_w := 96.0
-			var m_h := 92.0
+			var t_sz := Vector2(_mannequin_tex.get_size())
+			var avail_w := maxf(32.0, _mannequin_rect.size.x - 10.0)
+			var avail_h := maxf(32.0, _mannequin_rect.size.y - 38.0)
+			var sc := minf(avail_w / maxf(1.0, t_sz.x), avail_h / maxf(1.0, t_sz.y))
+			var m_w := roundf(t_sz.x * sc)
+			var m_h := roundf(t_sz.y * sc)
 			var mx := roundf(_mannequin_rect.position.x + (_mannequin_rect.size.x - m_w) * 0.5)
-			var my := roundf(_mannequin_rect.position.y + 8.0)
+			var my := roundf(_mannequin_rect.position.y + 18.0 + (avail_h - m_h) * 0.5)
 			draw_texture_rect(_mannequin_tex, Rect2(mx, my, m_w, m_h), false)
 		var motion_badge := "步态" if _preview_walking else "站姿"
-		M.draw_text(self, f, Vector2(_mannequin_rect.position.x + 6.0, _mannequin_rect.position.y + 15.0), motion_badge, HORIZONTAL_ALIGNMENT_RIGHT, _mannequin_rect.size.x - 12.0, 12, M.COL_ACCENT_TEXT if _preview_walking else M.COL_VENT)
+		M.draw_text(self, f, Vector2(_mannequin_rect.position.x + 6.0, _mannequin_rect.position.y + 14.0), motion_badge, HORIZONTAL_ALIGNMENT_RIGHT, _mannequin_rect.size.x - 12.0, 12, M.COL_ACCENT_TEXT if _preview_walking else M.COL_VENT)
 		var ang_txt := "‹ %s ›" % PREVIEW_ANGLE_LABELS[clampi(_preview_pose, 0, PREVIEW_ANGLE_LABELS.size() - 1)]
-		M.draw_text(self, f, Vector2(_mannequin_rect.position.x + 4.0, _mannequin_rect.end.y - 10.0), ang_txt, HORIZONTAL_ALIGNMENT_CENTER, _mannequin_rect.size.x - 8.0, 12, M.COL_SCREEN_DIM)
+		M.draw_text(self, f, Vector2(_mannequin_rect.position.x + 4.0, _mannequin_rect.end.y - 8.0), ang_txt, HORIZONTAL_ALIGNMENT_CENTER, _mannequin_rect.size.x - 8.0, 12, M.COL_SCREEN_DIM)
 
 	# Bottom Bar: Template Selector + 3 Apply Keycaps + Status + Single Coral Save CTA
 	var tpl_def := WEAR_TEMPLATES[clampi(_wear_tpl_idx, 0, WEAR_TEMPLATES.size() - 1)]

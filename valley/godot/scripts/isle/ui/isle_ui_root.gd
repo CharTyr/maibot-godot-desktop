@@ -967,14 +967,14 @@ func open_outdoor_decor_edit(pid: String) -> void:
 	_sync_hud_modal_flags()
 
 
-func open_character_studio(maker: Variant, initial_recipe: Dictionary, display_name: String, keep_onboarding_open: bool = false) -> void:
+func open_character_studio(maker: Variant, initial_recipe: Dictionary, display_name: String, keep_onboarding_open: bool = false, wardrobe_access: Variant = null, source_tag: String = "") -> void:
 	if not keep_onboarding_open:
 		close_all_modals()
 	if character_studio != null and character_studio.has_method("begin_isle_player"):
 		var vs := ui_viewport_size if (ui_viewport_size.x >= 10.0 and ui_viewport_size.y >= 10.0) else (get_ui_viewport().get_visible_rect().size if get_ui_viewport() != null else Vector2(660.0, 414.0))
 		if vs.x >= 10.0 and vs.y >= 10.0 and character_studio.has_method("adapt_to_viewport"):
 			character_studio.call("adapt_to_viewport", vs)
-		character_studio.call("begin_isle_player", maker, initial_recipe, display_name)
+		character_studio.call("begin_isle_player", maker, initial_recipe, display_name, wardrobe_access != null, wardrobe_access if wardrobe_access != null else {}, source_tag)
 	_sync_hud_modal_flags()
 
 

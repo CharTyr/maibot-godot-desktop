@@ -78,6 +78,7 @@ const BOTTOM_COLORS := [
 	[0x5c3e48, 0xb87c8a, 0xe8b4c0, 0xffe4ea], # 5: skirt_cake
 	[0x3c404e, 0x5a6070, 0x7c8294, 0xa8b0c2], # 6: pants_wide
 	[0x484452, 0x9894a6, 0xe4e0ea, 0xfaf8fc], # 7: skirt_floor
+	[0x1e2644, 0x283358, 0x3b4c80, 0xf8faff], # 8: skirt_whale_maid
 ]
 const HAT_COLORS := [
 	[],
@@ -106,7 +107,7 @@ const MOTIFS := [
 	[".00...00.", "011000110", "012111210", "022101220", ".0020200.", "..02.20.."],
 	[".....00.", "00..0110", "01100210", "0211020.", ".00120..", "...020..", "....0..."],
 	["...0...", "..010..", "0011100", "0112220", ".01220.", ".02020.", ".00.00."],
-	[".00.00.", "0110110", "0121210", ".02120.", "0121210", "0210120", ".00.00."],
+	["12.21", "21012", ".000.", "21022", "12.20"],
 ]
 const MOTIF_COLORS := [
 	[],
@@ -114,7 +115,7 @@ const MOTIF_COLORS := [
 	[0x772e49, 0xff9390, 0xd04459],
 	[0x3e5537, 0xb6de61, 0x6da44d],
 	[0x9e5533, 0xfff09e, 0xffbb52],
-	[0x2c562c, 0x8ee86c, 0x4eb848],
+	[0x2d6832, 0xa4f476, 0x52bd4a],
 ]
 const FIN := ["....00.....", "...0220..00", "...02310020", "..012222210", ".012221110.", "012211000..", "0110.......", "00........."]
 
@@ -138,38 +139,38 @@ const FRONT_CORE := [
 	".....008b44444444b800.....",
 ]
 
-# 3/4 斜侧面挺拔收瘦躯干：胸腰与骨盆铅锤同轴 ([19..29], 中心 24.0)，绝不向前鼓胸，外搭开衫左/右门襟包裹内搭与下装!
+# 3/4 斜侧面饱满 Q 版 A 字钟形开衫躯干（对标原版麦麦 clover_diag：8px 领口 -> 11px 窄肩 -> 13~14px 柔和 A 字开衫门襟包裹内搭与下装，彻底告别火柴棍瘦干与上胸凸块！）
 const DIAG_CORE := [
-	"......08aaaaa80.......",
-	".....01a9bb9d10.......",
-	".....020effdfe0.......",
-	".....030dffffd20......",
-	".....020dffffd20......",
-	".....020edddde10......",
-	".....02144444410......",
-	".....02156656510......",
-	".....01145767540......",
-	".....01046545640......",
-	"......004576754.......",
-	"........4454554.......",
-	"........444.444.......",
+	"......08aaaa80......",
+	".....01a9bbb910.....",
+	".....020effdde10....",
+	"....0220dfffffd20...",
+	"....0220dfffffd20...",
+	"....0120eddddde10...",
+	"....01214444444210..",
+	"....01215665665210..",
+	"....02214576765220..",
+	"....01104654565110..",
+	".....000457675540...",
+	"......4445545554....",
+	"......4444.4444.....",
 ]
 
-# Nano Banana 纯侧面纤细挺拔躯干：背侧开衫外套 (x=20..28, 9px) 压在前摆下装之上，前胸收平于 x=28 绝不鼓肚!
+# 80° 萌系伪正侧 Q 版 A 字梨形开衫躯干（对标原版麦麦 clover_side：上胸平整不外鼓，下摆柔顺舒展至 13px A 字钟形，与错位双靴 [21..28] 共落同一铅锤中轴！）
 const SIDE_CORE := [
-	".....08aaaaa80...",
-	"....012210df0....",
-	"....023210dff0...",
-	"....023210dff0...",
-	"....022310dff0...",
-	"....0122101ef0...",
-	"....0121101df0...",
-	"....0122144440...",
-	"....0122156654...",
-	"....0111056654...",
-	"....0000456654...",
-	".....445566554...",
-	"......4444444....",
+	".....08aaa80.....",
+	"....01210df0.....",
+	"....02310dff0....",
+	"...012310dff0....",
+	"...0122210dff0...",
+	"...01222101ef0...",
+	"...01222101df0...",
+	"..0122221444440..",
+	"..0122221566654..",
+	"..0112210566654..",
+	"..0001104566664..",
+	"...444555666554..",
+	".....44444444....",
 ]
 
 const SIDE_DRESS_CORE := [
@@ -227,53 +228,53 @@ const SIT_CORE := [
 
 const BODY := [FRONT_CORE, DIAG_CORE, SIDE_CORE, BACK_CORE, SIDE_CORE, DIAG_CORE, SIT_CORE]
 
-# 短袖打底衫 / 潜水服 / 自制织纹短衫 / 自制织纹连衣裙 无臂无靴核心躯干
+# 短袖打底衫 / 潜水服 / 自制织纹短衫 / 自制织纹连衣裙 无臂无靴核心躯干（自然微松 Q 版 12 -> 11 -> 10px 渐缩体态，消除掐腰断层与侧面火柴棍！）
 const BASIC_FRONT_CORE := [
 	".......08bbaaaabb80.......",
 	"......01221888812210......",
 	".....0222222222222220.....",
-	".......222222222222.......",
-	"........2222222222........",
-	"........0222222220........",
-	"........0122222210........",
-	"........0111111110........",
-	".......444444444444.......",
+	".......022222222220.......",
+	".......022222222220.......",
+	".......022222222220.......",
+	".......012222222210.......",
+	".......011111111110.......",
+	".......445666666544.......",
 	".......456666666654.......",
 	".......456665566654.......",
-	".......455554455554.......",
+	"........4555445554........",
 	".......8bbb8..8bbb8.......",
 ]
 
 const BASIC_DIAG_CORE := [
-	"......08aaaaa80.......",
-	"......012888210.......",
-	".....0122222220.......",
-	"......022222220.......",
-	"......022222220.......",
-	"......022222210.......",
-	"......012222110.......",
-	"......011111110.......",
-	"......444444444.......",
-	"......456656654.......",
-	"......456655654.......",
-	"......455544554.......",
-	"......8bbb88bb8.......",
+	"......08aaaa80......",
+	".....0122888210.....",
+	".....0122222210.....",
+	".....02222222210....",
+	".....02222222210....",
+	".....02222222210....",
+	".....01222222110....",
+	".....01111111110....",
+	".....44566566544....",
+	".....45666556654....",
+	".....45665545654....",
+	"......4555445554....",
+	"......8bbb88bbb8....",
 ]
 
 const BASIC_SIDE_CORE := [
-	".....08aaaaa80...",
-	".....01288210....",
-	".....02222220....",
-	".....02222220....",
-	".....02222220....",
-	".....01222220....",
-	".....01222210....",
-	".....01111110....",
-	".....44566654....",
-	".....45666654....",
-	".....45666654....",
-	".....44555544....",
-	"......8bbbb8.....",
+	".....08aaa80.....",
+	"....012288110....",
+	"....012222210....",
+	"....022222220....",
+	"....0122222210...",
+	"....0122222210...",
+	"....0122222210...",
+	"...01111111110...",
+	"...44566666544...",
+	"...45666666654...",
+	"...45666666654...",
+	"....445555544....",
+	".....8bbbbbb8....",
 ]
 
 const BASIC_BACK_CORE := [
@@ -314,8 +315,8 @@ const BASIC_SIT_CORE := [
 
 const SKIRT := [
 	["444444444444", "457767767764", "456657756654", "475675576574", "444444444444"],
-	["444444444", "457767764", "456657754", "475675574", "444444444"],
-	["44444444", "45767764", "45657654", "47575674", "44444444"],
+	["44444444444", "45776776774", "45665775664", "47567557654", "44444444444"],
+	["4444444444", "4576776764", "4565765654", "4757567574", "4444444444"],
 	["444444444444", "457767767764", "456657756654", "475675576574", "444444444444"],
 ]
 
@@ -346,7 +347,7 @@ static func _skirt_row(row: String, pose: int, y: int, preserve_outer_coat: bool
 	## 独立 A 字百褶裙摆：
 	## 若上装为开衫外套 (preserve_outer_coat=true)，绝不覆盖外套门襟与背摆像素 ('0'..'3')，确保外套永远压在裙子之上!
 	var view: int = [0, 1, 2, 3, 2, 1][pose]
-	var start: int = [7, 6, 5, 6][view]
+	var start: int = [7, 5, 4, 6][view]
 	var hem: String = SKIRT[view][y - 36]
 	var flare := (y - 35) / 2
 	for x in range(maxi(0, start - flare), mini(row.length(), start + hem.length() + flare)):
@@ -473,7 +474,8 @@ static func render_torso_core(r: Dictionary, pose: int, c: Dictionary, bottom: b
 			var color: Color
 			if hem:
 				if pants and shade != 0:
-					shade = 1 if (turn != 2 and x in [23, 24]) or y == 39 else 2
+					var seam_xs: Array = [24, 25] if turn == 1 else [23, 24]
+					shade = 1 if (turn != 2 and x in seam_xs) or y == 39 else 2
 				color = lower[shade]
 				if not bottom and outfit == 8 and y <= 40:
 					shade_grid[y * Ink.SIZE.x + x] = shade
@@ -600,25 +602,25 @@ static func render_torso_core(r: Dictionary, pose: int, c: Dictionary, bottom: b
 					Ink.stamp(acc, ["3", "2"], c.trim, 26, 30)
 					Ink.stamp(acc, ["1331", "1221"], c.fabric, 24, 33)
 				else:
-					var hx := 22 if turn == 0 else 23
+					var hx := 22 if turn == 0 else 24
 					Ink.stamp(acc, ["3..3", "2..2"], c.trim, hx, 30)
-					Ink.stamp(acc, [".133331.", "12222221"], c.fabric, hx - 2, 33)
-			17: # 针织背心衫：清爽 V 领牛津白衬衫翻领叠穿
+					Ink.stamp(acc, [".133331.", "12222221"], c.fabric, (20 if turn == 0 else 21), 33)
+			17: # 针织背心衫：清爽 V 领牛津白衬衫翻领叠穿（3/4 斜侧 V 领尖对准 x=25 鼻梁中线！）
 				if pose == 3:
 					Ink.stamp(acc, ["0333330"], c.trim, 20, 29)
 				elif turn == 2:
 					Ink.stamp(acc, ["0330", ".030", "..0."], c.trim, 24, 29)
 				elif turn == 1:
-					Ink.stamp(acc, ["03230", ".0330", "..00."], c.trim, 22, 29)
+					Ink.stamp(acc, ["03230", ".0330", "..00."], c.trim, 23, 29)
 				else:
 					Ink.stamp(acc, ["032230", ".0330.", "..00.."], c.trim, 21, 29)
-			18: # 棉麻日常背带裙：简约双肩背带与木扣 + 坐姿同色铺膝棉麻裙面
+			18: # 棉麻日常背带裙：简约双肩背带与木扣 + 坐姿同色铺膝棉麻裙面（3/4 斜侧双背带对准 x=23..27 胸中线！）
 				if pose == 3:
 					Ink.stamp(acc, ["2....2", "2....2"], c.fabric, 21, 29)
 				elif turn == 2:
-					Ink.stamp(acc, ["22", "23"], c.fabric, 24, 29)
+					Ink.stamp(acc, ["22", "23"], c.fabric, 25, 29)
 				elif turn == 1:
-					Ink.stamp(acc, ["2...2", "3...3"], c.fabric, 22, 29)
+					Ink.stamp(acc, ["2...2", "3...3"], c.fabric, 23, 29)
 				else:
 					Ink.stamp(acc, ["2....2", "3....3"], c.fabric, 21, 29)
 					if pose == 6:
@@ -639,8 +641,8 @@ static func render_torso_core(r: Dictionary, pose: int, c: Dictionary, bottom: b
 						Ink.stamp(acc, ["12", ".1"], tie_pal, 26, 30)
 						Ink.stamp(acc, ["12", "21"], clv_pal, 24, 31)
 					elif turn == 1:
-						Ink.stamp(acc, ["121", ".1."], tie_pal, 24, 30)
-						Ink.stamp(acc, ["12", "21"], clv_pal, 26, 31)
+						Ink.stamp(acc, ["121", ".1.", "1.1"], tie_pal, 24, 30)
+						Ink.stamp(acc, ["12", "21"], clv_pal, 27, 31)
 					else:
 						Ink.stamp(acc, ["121", ".1.", "1.1"], tie_pal, 23, 30)
 						Ink.stamp(acc, ["12", "21"], clv_pal, 26, 31)
@@ -701,42 +703,78 @@ static func _body(image: Image, r: Dictionary, pose: int, c: Dictionary, bottom:
 # ==============================================================================
 # 多角度真 3D 透视转面帽饰模板 + 圆弧颅顶自动收发 (tuck_hair_under_hat)
 # ==============================================================================
+# 严格复刻原版麦麦 clover_{front,diag,side,back}.png 的蓬松斜戴法式贝雷帽（含帽顶小揪揪与柔和圆润弧度 y=0..15）
 const BERET := [
-	".........0000000000...........", ".......00222222222200.........", ".....002222222222222200.......",
-	"....02222222222222222220......", "...0222222111111122222220.....", "..022221000000000012222220....",
-	".0222100..........001222220...", ".02220..............01222220..", "01220................0122220..",
-	"0110..................0122210.", "010....................011110.", "00......................011110",
-	"........................011110", ".........................01110", ".........................01110", "..........................010.",
+	".........0000000000..........",
+	".......00222333222200........",
+	".....002223322222222200......",
+	"....02223322222222222220.....",
+	"...0222222211111112222220....",
+	"..022222100000000001222220...",
+	".02222100..........00122220..",
+	".022210..............0122220.",
+	"01220.................012220.",
+	"0120...................012210",
+	"010.....................01110",
+	"00.......................0110",
+	".........................0110",
+	"..........................010",
+	"..........................00.",
 ]
 const BERET_DIAG := [
-	".......0000000000........",
-	".....00222333222200......",
-	"...002223322222222200....",
-	"..02223322222222222220...",
-	".0222222221111111122220..",
-	".02222211000000000012210.",
-	"012222100..........00110.",
-	"0122210..............010.",
-	"012210................00.",
-	"01110....................",
-	".0110....................",
-	"..00.....................",
+	".....00...0000000000......",
+	".....020002233322222000...",
+	".....0202223322222222220..",
+	"....020222322222222222220.",
+	"...02222222222222222222220",
+	"..022222222222222111112210",
+	".0222222222211110000000110",
+	"0222222222110000........00",
+	"02222211000...............",
+	"0222210...................",
+	"022210....................",
+	"012110....................",
+	"01110.....................",
+	".0110.....................",
+	"..00......................",
 ]
 const BERET_SIDE := [
-	".......0000000000........",
-	".....00222333222200......",
-	"...002223322222222200....",
-	"..02223322222222222220...",
-	".0223222222222111122220..",
-	"022222222211000000012210.",
-	"01222221100........00110.",
-	"01222110.............00..",
-	"012210...................",
-	".0110....................",
-	"..00.....................",
+	".....00....000000000......",
+	".....02000022333222200....",
+	"......02022233222222220...",
+	"....00202223222222222220..",
+	"...0222222222222222222220.",
+	"..02222222222222222100010.",
+	".0222222222211111100......",
+	".02222222221100000........",
+	"022222222210..............",
+	"01222222210...............",
+	"01122222110...............",
+	"0111222110................",
+	"011111110.................",
+	".0111100..................",
+	"..0000....................",
+]
+const BERET_BACK := [
+	"........000000...00........",
+	"......0033222200020........",
+	"....003222222220200........",
+	"...0222222222220120........",
+	"..022222222222222220.......",
+	"..0222222222222222220......",
+	"..01222222222222222220.....",
+	"..011222222222222222220....",
+	"...011222222222222222220...",
+	"....011122222222222222210..",
+	"....011112222222222222210..",
+	".....01111122222222222110..",
+	"......0011111111222211110..",
+	"........0011111111111100...",
+	"..........000011111100.....",
+	"..............000000.......",
 ]
 
-# 动森式可自绘图案「织纹便帽 / 鸭舌帽」(canvas_cap)：贴合全颅宽圆润帽冠 + 自动配色弧形鸭舌帽檐
+# 动森式可自绘图案「织纹便帽 / 鸭舌帽」(canvas_cap)：贴合全颅宽圆润帽冠 + 自动配色弧形鸭舌帽檐（零帽檐断缝、零脑后悬浮盔边！）
 const CANVAS_CAP_FRONT := [
 	".......0000000000.......",
 	".....00222333222200.....",
@@ -751,29 +789,29 @@ const CANVAS_CAP_FRONT := [
 	"...000000000000000000...",
 ]
 const CANVAS_CAP_DIAG := [
-	"......0000000000..........",
-	"....00222333222200........",
-	"..002223322222222200......",
-	".02222222222222222220.....",
-	".022222222222222222210....",
-	"0122222222222222222210....",
-	"01122222222222222221100...",
-	"011111110004455555554400..",
-	".0111110...04444455554440.",
-	"..00000.....0004444444440.",
-	"...............000000000..",
+	".....0000000000.........",
+	"...00222333222200.......",
+	"..0222332222222220......",
+	".022222222222222210.....",
+	".0222222222222222210....",
+	"01222222222222222210....",
+	"011222222222222221100...",
+	"0111111100044555555440..",
+	".0111111104444455554440.",
+	"..00000000.000444444440.",
+	"..............00000000..",
 ]
 const CANVAS_CAP_SIDE := [
-	"......0000000000............",
-	"....00222333222200..........",
-	"..002223322222222200........",
-	".02222222222222222220.......",
-	".022222222222222222210......",
-	"0122222222222222222210......",
-	"011222222222222222211000....",
-	"01111111111100044555554400..",
-	".01111111100...044444444440.",
-	"..00000000......0000000000..",
+	".....0000000000.........",
+	"...00222333222200.......",
+	"..0222332222222220......",
+	".022222222222222210.....",
+	"0222222222222222210.....",
+	"0122222222222222210.....",
+	"011222222222222211000...",
+	"01111111110004455554400.",
+	".01111111110444444444440",
+	"..0000000000.0000000000.",
 ]
 const CANVAS_CAP_BACK := [
 	".......0000000000.......",
@@ -869,27 +907,27 @@ static func _draw_bopper_hat(image: Image, star_mode: bool, pose: int, colors: A
 			image.flip_x()
 		return
 	if absi(turn) == 1:
-		for x in range(12, 32):
-			var by := 6
+		for x in range(14, 32):
+			var by := 7
 			if x < 19:
-				by = 6 + ((19 - x) * (20 - x)) / 9
-			elif x > 26:
-				by = 6 + ((x - 26) * (x - 25)) / 7
+				by = 7 + ((19 - x) * (20 - x)) / 8
+			elif x > 27:
+				by = 7 + ((x - 27) * (x - 26)) / 6
 			Ink.stamp(image, ["0", "1", "0"], band_cols, x, by)
-		Ink.stamp(image, ["2.", ".2", ".2"], band_cols, 15, 4)
-		Ink.stamp(image, [".2", "2.", "2."], band_cols, 27, 4)
-		Ink.stamp(image, motif, colors, 13, 1)
-		Ink.stamp(image, motif_far, colors, 27, 2)
+		Ink.stamp(image, ["2.", ".2", ".2"], band_cols, 16, 5)
+		Ink.stamp(image, [".2", "2.", "2."], band_cols, 27, 5)
+		Ink.stamp(image, motif, colors, 14, 2)
+		Ink.stamp(image, motif_far, colors, 27, 3)
 		if turn < 0:
 			image.flip_x()
 		return
-	for i in range(-11, 12):
-		var by := 6 + maxi(0, absi(i) - 5) * maxi(0, absi(i) - 5) / 8
+	for i in range(-10, 11):
+		var by := 7 + maxi(0, absi(i) - 4) * maxi(0, absi(i) - 4) / 6
 		Ink.stamp(image, ["0", "1", "0"], band_cols, 24 + i, by)
-	Ink.stamp(image, ["2..", ".2.", "..2"], band_cols, 16, 4)
-	Ink.stamp(image, ["..2", ".2.", "2.."], band_cols, 29, 4)
-	Ink.stamp(image, motif, colors, 13, 1)
-	Ink.stamp(image, motif, colors, 30, 1)
+	Ink.stamp(image, ["2..", ".2.", "..2"], band_cols, 16, 5)
+	Ink.stamp(image, ["..2", ".2.", "2.."], band_cols, 29, 5)
+	Ink.stamp(image, motif, colors, 13, 2)
+	Ink.stamp(image, motif, colors, 30, 2)
 
 
 static func _derive_ugc_visor_colors(base_colors: Array, ugc_d: Dictionary) -> Array:
@@ -947,45 +985,47 @@ static func _hat(image: Image, r: Dictionary, pose: int, colors: Array) -> void:
 	var hat_id: String = HAT_IDS[clampi(style, 0, HAT_IDS.size() - 1)]
 	var ugc_h := _get_style_ugc(r, hat_id) if style in [1, 7] else {}
 
-	if style == 1: # 麦麦贝雷帽：正/背、3/4 斜侧、纯侧面三档专属透视贴合直立 Nano Banana 颅顶
+	if style == 1: # 麦麦原版蓬松斜戴法式贝雷帽：四朝向专属原画级轮廓 (y=0..15)
 		if absi(turn) == 2:
-			_stamp_with_shades(image, shade_grid, BERET_SIDE, colors, 11, 2, 3)
+			_stamp_with_shades(image, shade_grid, BERET_SIDE, colors, 10, 0, 3)
 		elif absi(turn) == 1:
-			_stamp_with_shades(image, shade_grid, BERET_DIAG, colors, 11, 2, 3)
+			_stamp_with_shades(image, shade_grid, BERET_DIAG, colors, 10, 0, 3)
+		elif pose == 3:
+			_stamp_with_shades(image, shade_grid, BERET_BACK, colors, 13, 0, 3)
 		else:
-			_stamp_with_shades(image, shade_grid, BERET, colors, 10, 2, 3)
+			_stamp_with_shades(image, shade_grid, BERET, colors, 10, 0, 3)
 		if turn < 0:
 			image.flip_x()
 			_flip_shade_grid_x(shade_grid)
-	elif style == 2: # 蕾丝发箍：正/背、3/4 斜侧非对称透视花饰、纯侧面三档完整立体转面!
+	elif style == 2: # 蕾丝发箍：紧贴颅顶曲线无悬浮漏白
 		if absi(turn) == 2:
-			Ink.stamp(image, ["........00000", ".......033320", "......0323320", ".....0332210.", "....0332200..", "...032320....", "..032320.....", ".033220......", ".03210.......", "03210........", "03210........", "0210.........", ".00.........."], colors, 17, 4)
+			Ink.stamp(image, ["........00000", ".......033320", "......0323320", ".....0332210.", "....0332200..", "...032320....", "..032320.....", ".033220......", ".03210.......", "03210........", "03210........", "0210.........", ".00.........."], colors, 17, 5)
 			Ink.stamp(image, [".000.", "03230", "02320", "03230", ".000."], colors, 16, 13)
 			if turn < 0:
 				image.flip_x()
 		elif absi(turn) == 1:
-			for x in range(12, 32):
-				var y := 5
+			for x in range(13, 32):
+				var y := 6
 				if x < 19:
-					y = 5 + ((19 - x) * (20 - x)) / 8
+					y = 6 + ((19 - x) * (20 - x)) / 7
 				elif x > 27:
-					y = 5 + ((x - 27) * (x - 26)) / 5
+					y = 6 + ((x - 27) * (x - 26)) / 5
 				Ink.stamp(image, ["0", "3", "2" if x % 3 == 0 else "3", "1", "0"], colors, x, y)
-			Ink.stamp(image, [".000.", "03230", "02320", "03230", ".000."], colors, 10, 11)
-			Ink.stamp(image, ["00.", "320", "230", "00."], colors, 31, 9)
+			Ink.stamp(image, [".000.", "03230", "02320", "03230", ".000."], colors, 11, 11)
+			Ink.stamp(image, ["00.", "320", "230", "00."], colors, 31, 10)
 			if turn < 0:
 				image.flip_x()
 		elif pose == 3:
-			for i in range(-14, 15):
-				var y := 5 + maxi(0, absi(i) - 6) * maxi(0, absi(i) - 6) / 10
+			for i in range(-11, 12):
+				var y := 6 + maxi(0, absi(i) - 5) * maxi(0, absi(i) - 5) / 6
 				Ink.stamp(image, ["0", "2", "1", "0"], colors, 24 + i, y)
-			for x in [10, 38]:
+			for x in [13, 35]:
 				Ink.stamp(image, [".00.", "0210", "0120", ".00."], colors, x - 2, 11)
 		else:
-			for i in range(-14, 15):
-				var y := 5 + maxi(0, absi(i) - 6) * maxi(0, absi(i) - 6) / 10
+			for i in range(-11, 12):
+				var y := 6 + maxi(0, absi(i) - 5) * maxi(0, absi(i) - 5) / 6
 				Ink.stamp(image, ["0", "3", "2" if i % 3 == 0 else "3", "1", "0"], colors, 24 + i, y)
-			for x in [10, 38]:
+			for x in [13, 35]:
 				Ink.stamp(image, [".000.", "03230", "02320", "03230", ".000."], colors, x - 2, 11)
 	elif style == 3 or style == 4:
 		_draw_bopper_hat(image, style == 3, pose, colors)
@@ -1021,11 +1061,11 @@ static func _hat(image: Image, r: Dictionary, pose: int, colors: Array) -> void:
 		var visor_pair := _derive_ugc_visor_colors(colors, ugc_h) if not ugc_h.is_empty() else [Limbs._darken_warm(colors[1] as Color, 0.14), colors[1] as Color]
 		var cap_pal: Array = colors + visor_pair
 		if absi(turn) == 2:
-			_stamp_with_shades(image, shade_grid, CANVAS_CAP_SIDE, cap_pal, 11, 3, 3)
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_SIDE, cap_pal, 13, 3, 3)
 		elif pose == 3:
 			_stamp_with_shades(image, shade_grid, CANVAS_CAP_BACK, cap_pal, 12, 3, 3)
 		elif absi(turn) == 1:
-			_stamp_with_shades(image, shade_grid, CANVAS_CAP_DIAG, cap_pal, 11, 3, 3)
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_DIAG, cap_pal, 12, 3, 3)
 		else:
 			_stamp_with_shades(image, shade_grid, CANVAS_CAP_FRONT, cap_pal, 12, 3, 3)
 		if turn < 0:
@@ -1033,15 +1073,15 @@ static func _hat(image: Image, r: Dictionary, pose: int, colors: Array) -> void:
 			_flip_shade_grid_x(shade_grid)
 	elif NBGarments.NB_HATS.has(style):
 		NBGarments.stamp_hat(image, style, r, pose, colors)
-	elif style == 13: # 日常鸭舌便帽：与 canvas_cap 完全同锚点贴合直立颅顶 (x=11/12)，杜绝侧视前移错位!
+	elif style == 13: # 日常鸭舌便帽：与 canvas_cap 完全同锚点贴合直立颅顶 (x=12/13)，杜绝侧视脑后悬浮与帽檐断缝!
 		var visor_c := [Limbs._darken_warm(colors[1] as Color, 0.16), colors[1] as Color]
 		var cap_p: Array = colors + visor_c
 		if absi(turn) == 2:
-			_stamp_with_shades(image, shade_grid, CANVAS_CAP_SIDE, cap_p, 11, 3, 3)
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_SIDE, cap_p, 13, 3, 3)
 		elif pose == 3:
 			_stamp_with_shades(image, shade_grid, CANVAS_CAP_BACK, cap_p, 12, 3, 3)
 		elif absi(turn) == 1:
-			_stamp_with_shades(image, shade_grid, CANVAS_CAP_DIAG, cap_p, 11, 3, 3)
+			_stamp_with_shades(image, shade_grid, CANVAS_CAP_DIAG, cap_p, 12, 3, 3)
 		else:
 			_stamp_with_shades(image, shade_grid, CANVAS_CAP_FRONT, cap_p, 12, 3, 3)
 		if turn < 0:
@@ -1100,13 +1140,13 @@ static func _hat(image: Image, r: Dictionary, pose: int, colors: Array) -> void:
 			"...00000000000000000000...",
 		]
 		if absi(turn) == 2:
-			Ink.stamp(image, STRAW_SIDE, straw_p, 11, 2)
+			Ink.stamp(image, STRAW_SIDE, straw_p, 12, 3)
 		elif pose == 3:
-			Ink.stamp(image, STRAW_BACK, straw_p, 11, 2)
+			Ink.stamp(image, STRAW_BACK, straw_p, 11, 3)
 		elif absi(turn) == 1:
-			Ink.stamp(image, STRAW_DIAG, straw_p, 11, 2)
+			Ink.stamp(image, STRAW_DIAG, straw_p, 11, 3)
 		else:
-			Ink.stamp(image, STRAW_FRONT, straw_p, 11, 2)
+			Ink.stamp(image, STRAW_FRONT, straw_p, 11, 3)
 		if turn < 0:
 			image.flip_x()
 
@@ -1114,6 +1154,77 @@ static func _hat(image: Image, r: Dictionary, pose: int, colors: Array) -> void:
 		var y_top_uv := 2 if style == 1 else 3
 		var y_bot_uv := 13 if style == 1 else 11
 		project_ugc_surface(image, shade_grid, ugc_h, pose, y_top_uv, y_bot_uv)
+
+
+static func build_hat_occlusion_info(r: Dictionary, pose: int, hat_colors: Array) -> Dictionary:
+	## 生成供 HairVolumeBuffer Stage 3 体积空间裁切使用的帽饰遮挡掩码 (cut_mask + cov_mask)。
+	## 在延迟统一描边之前裁切发体体积，彻底消灭前/后发交界双黑边与染发描边错色 Bug！
+	var style := int(r.get("hat", 0))
+	if style not in [1, 5, 6, 7, 11, 13, 14]:
+		return {}
+	var hat_img := Ink.canvas()
+	_hat(hat_img, r, pose, hat_colors)
+	var h_bounds := hat_img.get_used_rect()
+	if not h_bounds.has_area():
+		return {}
+
+	var w := Ink.SIZE.x
+	var h := Ink.SIZE.y
+	var cov_mask := PackedByteArray(); cov_mask.resize(w * h)
+	var cut_mask := PackedByteArray(); cut_mask.resize(w * h)
+	var hat_top_y := PackedInt32Array(); hat_top_y.resize(w); hat_top_y.fill(999)
+	var hat_bot_y := PackedInt32Array(); hat_bot_y.resize(w); hat_bot_y.fill(-1)
+	var hx_min := w
+	var hx_max := -1
+
+	for x in range(w):
+		for y in range(h):
+			if hat_img.get_pixel(x, y).a >= 0.5:
+				cov_mask[y * w + x] = 1
+				if hat_top_y[x] == 999:
+					hat_top_y[x] = y
+				hat_bot_y[x] = y
+				if x < hx_min:
+					hx_min = x
+				if x > hx_max:
+					hx_max = x
+	if hx_max < hx_min:
+		return {}
+
+	if style in [5, 11]:
+		# HIDE_CROWN (迷你星辰礼帽 / 星盘斜礼帽)：仅隐藏穿出帽顶 (hat_top_y <= 4) 的顶置呆毛/高丸子，保留圆润两侧发顶
+		for x in range(hx_min, hx_max + 1):
+			var ty := hat_top_y[x]
+			if ty <= 4:
+				for y in range(0, ty):
+					cut_mask[y * w + x] = 1
+		return {"cov_mask": cov_mask, "cut_mask": cut_mask}
+
+	var left_anchor_y := clampi(hat_bot_y[hx_min] + 1, 7, 14)
+	var right_anchor_y := clampi(hat_bot_y[hx_max] + 1, 7, 14)
+	if style in [7, 13] and absi(Head.TURN[pose]) >= 1:
+		if Head.TURN[pose] > 0:
+			right_anchor_y = clampi(hat_top_y[maxi(hx_min, hx_max - 5)] + 3, 7, 12)
+		else:
+			left_anchor_y = clampi(hat_top_y[mini(hx_max, hx_min + 5)] + 3, 7, 12)
+
+	var max_tuck_y := 15
+	for x in range(w):
+		var cut_until_y := -1
+		if hat_top_y[x] < 999:
+			cut_until_y = hat_top_y[x]
+		elif x < hx_min:
+			var dx := hx_min - x
+			cut_until_y = left_anchor_y + (dx * (dx + 1)) / 2
+		elif x > hx_max:
+			var dx := x - hx_max
+			cut_until_y = right_anchor_y + (dx * (dx + 1)) / 2
+		if cut_until_y <= 0:
+			continue
+		for y in range(0, mini(max_tuck_y, cut_until_y)):
+			if cov_mask[y * w + x] == 0:
+				cut_mask[y * w + x] = 1
+	return {"cov_mask": cov_mask, "cut_mask": cut_mask}
 
 
 static func tuck_hair_under_hat(front_hair: Image, back_hair: Image, r: Dictionary, pose: int, colors: Dictionary) -> void:
@@ -1361,7 +1472,9 @@ static func render(part: String, r: Dictionary, pose: int, c: Dictionary) -> Ima
 					tones.append(Color.hex((hex << 8) | 255))
 				if r.clip_color:
 					tones = [c.clip[0], c.clip[3], c.clip[2]]
-				Ink.stamp(image, MOTIFS[r.clip], tones, [10, 11, 18, 31, 0, 0, 10][pose], 10)
+				var clip_x: int = ([12, 15, 20, 12, 0, 0, 12] if r.clip == 5 else [10, 12, 21, 31, 0, 0, 10])[pose]
+				var clip_y: int = ([6, 6, 5, 3, 0, 0, 6][pose] if r.clip == 5 else 10)
+				Ink.stamp(image, MOTIFS[r.clip], tones, clip_x, clip_y)
 		"glasses":
 			if pose != 3:
 				var pins := Head.eye_pins(r, pose)
@@ -1369,7 +1482,7 @@ static func render(part: String, r: Dictionary, pose: int, c: Dictionary) -> Ima
 				for p in pins:
 					Ink.stamp(image, ["..000..", ".2...0.", "1.....0", "0.....0", "0.....1", ".1...1.", "..111.."], frames, p.x - 3, p.y - 3)
 				if pins.size() == 2:
-					image.fill_rect(Rect2i(pins[0].x + 3, pins[0].y, pins[1].x - pins[0].x - 5, 1), frames[0])
+					image.fill_rect(Rect2i(pins[0].x + 3, pins[0].y, maxi(1, pins[1].x - pins[0].x - 5), 1), frames[0])
 				else:
 					var direction := -1 if pose == 2 else 1
 					Ink.stamp(image, ["0001"], frames, pins[0].x + 3 * direction, pins[0].y - 1, direction)

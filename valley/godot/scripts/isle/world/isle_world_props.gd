@@ -128,6 +128,7 @@ var _m8_firework_nodes: Dictionary = {}
 var _m8_sakura_tinted: bool = false
 var _current_season_id: String = "summer"
 var _m8_fw_shader: Shader = null
+var _last_player_cast_state: String = ""
 
 
 func setup(p_tile_map: IsleTileMapScript, p_catalog: ValleyCatalog, p_db: IsleContentDBScript) -> void:
@@ -1818,7 +1819,7 @@ func _ensure_unique_npc_record(reg: ValleyCharacterRegistry, npc_id: String, dis
 			recipe["outfit"] = 3; recipe["fabric"] = 4; recipe["trim"] = 8; recipe["boots"] = 2
 			recipe["bottom"] = 3; recipe["bottom_color"] = 4; recipe["hat"] = 0; recipe["hat_color"] = 0
 			recipe["glasses"] = 0; recipe["clip"] = 2; recipe["clip_color"] = 3
-		"host_fuyuan": # 福圆（晴风新春灯会主理人）：乌黑双团子发髻 + 金饰发夹 + 朱红鎏金拜年新衣 + 喜庆笑颜
+		"host_fuyuan": # 福圆（新春灯会主理人）：乌黑双团子发髻 + 金饰发夹 + 朱红鎏金拜年新衣 + 喜庆笑颜
 			recipe["skin"] = 2; recipe["face"] = 2; recipe["eye_shape"] = 2; recipe["eyes"] = 3; recipe["left_eye"] = 0
 			recipe["eye_gap"] = 0; recipe["eye_level"] = 0; recipe["brows"] = 1; recipe["mouth"] = 4
 			recipe["hair"] = 5; recipe["bangs"] = 2; recipe["locks"] = 0; recipe["hair_color"] = 1; recipe["tips"] = 4; recipe["dye"] = 0
@@ -2920,7 +2921,7 @@ func _spawn_prop_node(p: Dictionary) -> Node3D:
 	if kind == "construction_site":
 		if bool(p.get("reserve_marker", false)):
 			return root
-		# Original 「晴风木工募捐桩」 — 4 timber stakes + ochre rope + pitched cedar donation post w/ brass coin slot!
+		# Original 「木工募捐桩」 — 4 timber stakes + ochre rope + pitched cedar donation post w/ brass coin slot!
 		for sx in [-0.72, 0.72]:
 			for sz in [-0.72, 0.72]:
 				var st_p := _make_palette_box(Vector3(0.12, 0.62, 0.12), "wood_oak")
@@ -3667,15 +3668,17 @@ func sync_living_critters_and_sky(fishing: Variant, bugs: Variant, sky_gifts: Va
 
 		var cstate := String(fishing.get("cast_state"))
 		if player_actor != null and is_instance_valid(player_actor) and player_actor.has_method("set_fishing_motion_phase"):
-			var actor_phase := ""
-			if cstate in ["floating", "noticing", "approaching", "waiting"]:
-				actor_phase = "waiting"
-			elif cstate == "nibbling":
-				actor_phase = "nibbling"
-			elif cstate == "biting":
-				actor_phase = "biting"
 			var bpos_sync: Vector3 = fishing.get("cast_bobber_pos") as Vector3
-			player_actor.call("set_fishing_motion_phase", actor_phase, bpos_sync)
+			if cstate != _last_player_cast_state:
+				var actor_phase := ""
+				if cstate in ["floating", "noticing", "approaching", "waiting"]:
+					actor_phase = "casting" if _last_player_cast_state in ["", "idle"] else "waiting"
+				elif cstate == "nibbling":
+					actor_phase = "nibbling"
+				elif cstate == "biting":
+					actor_phase = "biting"
+				_last_player_cast_state = cstate
+				player_actor.call("set_fishing_motion_phase", actor_phase, bpos_sync)
 		if cstate != "idle":
 			if _bobber_node == null or not is_instance_valid(_bobber_node):
 				_bobber_node = Node3D.new()

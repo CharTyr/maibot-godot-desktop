@@ -6,6 +6,7 @@ const VoxelRigScript = preload("res://scripts/voxel_character/voxel_actor_rig.gd
 const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 const VoxelPaintBook = preload("res://scripts/voxel_character/voxel_paint_book.gd")
 const IsleVoxelToolForgeScript = preload("res://scripts/isle/world/isle_voxel_tool_forge.gd")
+const IsleVoxelToolMotionScript = preload("res://scripts/isle/world/isle_voxel_tool_motion.gd")
 
 ## Mai Valley v3 (r32 Phase 1) · 二头身角色 1:1 像素微生命状态机、多航点 3D 寻路避让、单轨 UGC 角色规范驱动与手持挂点原语
 ## 核心能力:
@@ -207,6 +208,16 @@ var _fishing_trophy_node: Node3D = null
 var _fishing_trophy_timer: float = 0.0
 var _last_touch_ms: int = 0
 var _touch_combo: int = 0
+
+# --- 3D 体素工具与节庆手持挥动/浇水/射击/跃河/攀爬动作状态 ---
+var _tool_action_kind: String = ""
+var _tool_action_t: float = 0.0
+var _tool_action_dur: float = 0.0
+var _tool_action_fx_stage: int = 0
+var _tool_action_delta_world: Vector3 = Vector3.ZERO
+var _tool_fx_root: Node3D = null
+var _tool_fx_pool: Array[Dictionary] = []
+var _pinwheel_spin_rad: float = 0.0
 
 
 func setup_resident(
@@ -841,6 +852,115 @@ func get_fishing_motion_phase() -> String:
 	return _fishing_phase
 
 
+func play_tool_action(action_kind: String, target_world_pos: Vector3 = Vector3.ZERO, extra: Dictionary = {}) -> bool:
+	## Trigger a full-body 3D voxel + handheld tool animation (net swoop, axe chop, shovel dig,
+	## rock whack, watering pour + droplets, slingshot sky shot + pellet, river vault arc,
+	## cliff ladder climb, star wand twirl + sparkles, pinwheel gust, uchiwa fan, lightstick wave,
+	## lantern salute, gift sack jingle).
+	var norm_k: String = IsleVoxelToolMotionScript.normalize_kind(action_kind)
+	if norm_k.is_empty():
+		return false
+	if target_world_pos != Vector3.ZERO:
+		var base_p: Vector3 = global_position if is_inside_tree() else current_anchor_pos
+		var to_t := Vector2(target_world_pos.x - base_p.x, target_world_pos.z - base_p.z)
+		if to_t.length_squared() > 0.01:
+			_world_facing_xz = to_t.normalized()
+			_has_world_facing = true
+			_standing_facing_ttl = maxf(_standing_facing_ttl, 1.2)
+			_update_standing_facing_from_world()
+	_tool_action_kind = norm_k
+	_tool_action_t = 0.0
+	_tool_action_dur = float(extra.get("duration", IsleVoxelToolMotionScript.duration_for(norm_k)))
+	_tool_action_fx_stage = 0
+	_tool_action_delta_world = Vector3.ZERO
+	if norm_k in ["vault_river", "climb_cliff"]:
+		var start_p: Vector3 = extra.get("start_pos", Vector3.ZERO) as Vector3
+		var end_p: Vector3 = extra.get("end_pos", current_anchor_pos) as Vector3
+		if start_p != Vector3.ZERO:
+			_tool_action_delta_world = start_p - end_p
+	if voxel_rig != null:
+		_sync_voxel_rig(0.0, false)
+	return true
+
+
+func is_tool_action_active() -> bool:
+	return not _tool_action_kind.is_empty() and _tool_action_t < _tool_action_dur
+
+
+func get_tool_action_kind() -> String:
+	return _tool_action_kind if is_tool_action_active() else ""
+
+
+func _ensure_tool_fx_root() -> Node3D:
+	if _tool_fx_root == null or not is_instance_valid(_tool_fx_root):
+		_tool_fx_root = Node3D.new()
+		_tool_fx_root.name = "ToolActionFxRoot"
+		add_child(_tool_fx_root)
+	return _tool_fx_root
+
+
+func _resolve_tool_fx_local_origin() -> Vector3:
+	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+		for aname in ["SpoutTipAnchor", "ForkTipAnchor", "StarTipAnchor", "RodTipAnchor"]:
+			var an := equipped_prop_node.get_node_or_null(aname) as Node3D
+			if an != null:
+				return prop_socket.transform * an.position
+		return prop_socket.position + Vector3(0.0, 0.35, 0.0)
+	return Vector3(0.0, 1.15, 0.0)
+
+
+func _tick_tool_action_and_fx(delta: float) -> void:
+	# Always tick continuous pinwheel breeze rotation (gentle idle, brisk when moving or blowing!)
+	if equipped_prop_id == "pinwheel" and equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+		var rotor := equipped_prop_node.get_node_or_null("PinwheelBlades") as Node3D
+		if rotor != null:
+			var spin_spd := 2.4
+			if _tool_action_kind == "pinwheel" and _tool_action_t < _tool_action_dur:
+				spin_spd = 22.0 * sin(clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0) * PI) + 5.0
+			elif _voxel_moving_now:
+				spin_spd = 12.5
+			_pinwheel_spin_rad = wrapf(_pinwheel_spin_rad + delta * spin_spd, 0.0, TAU)
+			rotor.rotation.z = _pinwheel_spin_rad
+
+	IsleVoxelToolMotionScript.tick_micro_fx(_tool_fx_pool, delta)
+	if _tool_action_kind.is_empty():
+		return
+	_tool_action_t += delta
+	var u: float = clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
+	var yaw_f: float = voxel_rig.rotation.y if voxel_rig != null else deg_to_rad(cam_yaw_deg)
+	var fwd_v := Vector3(sin(yaw_f), 0.0, cos(yaw_f))
+	var nf: Color = voxel_rig.get_night_ambient_floor() if voxel_rig != null else Color(0.95, 0.95, 0.98, 1.0)
+
+	# Timed crisp 3D voxel micro-VFX bursts synced to exact swing/pour/release frames!
+	if _tool_action_kind == "water_can":
+		var stage_want := 0
+		if u >= 0.22 and u <= 0.78:
+			stage_want = 1 + int(floor((u - 0.22) / 0.14))
+		if stage_want > _tool_action_fx_stage:
+			_tool_action_fx_stage = stage_want
+			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "water_can", _resolve_tool_fx_local_origin(), fwd_v, nf)
+	elif _tool_action_kind == "shoot_slingshot":
+		if u >= 0.46 and _tool_action_fx_stage == 0:
+			_tool_action_fx_stage = 1
+			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "shoot_slingshot", _resolve_tool_fx_local_origin(), fwd_v, nf)
+	elif _tool_action_kind == "star_wand":
+		if u >= 0.18 and _tool_action_fx_stage == 0:
+			_tool_action_fx_stage = 1
+			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, "star_wand", _resolve_tool_fx_local_origin(), fwd_v, nf)
+	elif _tool_action_kind in ["swing_net", "chop_axe", "hit_rock", "dig_shovel", "uchiwa_fan", "gift_sack"]:
+		var trigger_u := 0.36 if _tool_action_kind in ["swing_net", "uchiwa_fan", "gift_sack"] else 0.44
+		if u >= trigger_u and _tool_action_fx_stage == 0:
+			_tool_action_fx_stage = 1
+			IsleVoxelToolMotionScript.spawn_micro_fx(_ensure_tool_fx_root(), _tool_fx_pool, _tool_action_kind, _resolve_tool_fx_local_origin(), fwd_v, nf)
+
+	if _tool_action_t >= _tool_action_dur:
+		_tool_action_kind = ""
+		_tool_action_t = 0.0
+		_tool_action_dur = 0.0
+		_tool_action_fx_stage = 0
+		_tool_action_delta_world = Vector3.ZERO
+
+
 func get_fishing_rod_tip_world_pos(fallback_wp: Vector3 = Vector3.ZERO) -> Vector3:
 	if equipped_prop_id.begins_with("fishing_rod") and equipped_prop_node != null and is_instance_valid(equipped_prop_node):
 		var tip_n: Node3D = equipped_prop_node.get_node_or_null("RodTipAnchor") as Node3D
@@ -858,6 +978,13 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 	if water_world_pos != Vector3.ZERO:
 		_fishing_water_pos = water_world_pos
 	if ph in ["", "ended", "cancelled", "done"]:
+		if _fishing_phase.is_empty() and _fishing_trophy_timer <= 0.0 and _fishing_celebrate_timer <= 0.0:
+			return
+		# Soft idle sync ("") from world-props polling must not cut off a just-triggered catch/escape cue!
+		if ph.is_empty() and _fishing_phase in ["landed", "escaped"]:
+			var hold_dur: float = 1.25 if _fishing_phase == "landed" else 0.72
+			if _fishing_phase_t < hold_dur or _fishing_trophy_timer > 0.0:
+				return
 		_fishing_phase = ""
 		_fishing_phase_t = 0.0
 		_fishing_pulse_timer = 0.0
@@ -872,13 +999,30 @@ func set_fishing_motion_phase(phase: String, water_world_pos: Vector3 = Vector3.
 		return
 
 	if ph == "nibble_pulse":
-		_fishing_phase = "nibbling"
+		_tool_action_kind = ""
+		_tool_action_t = 0.0
+		_tool_action_dur = 0.0
+		if _fishing_phase != "nibbling":
+			_fishing_phase = "nibbling"
+			_fishing_phase_t = 0.0
 		_fishing_pulse_timer = 0.38
 		if _fishing_water_pos != Vector3.ZERO and state == State.STANDING:
 			_face_fishing_water_stance(_fishing_water_pos, 14.0)
 		_sync_attachments_transform(0.0)
 		return
 
+	# Let an active 0.60s casting backswing + whip finish smoothly before entering "waiting".
+	if ph == "waiting" and _fishing_phase == "casting" and _fishing_phase_t < 0.60:
+		return
+	# Idempotent guard: repeated polling of the same active phase must not reset _fishing_phase_t!
+	if ph == _fishing_phase:
+		return
+
+	_tool_action_kind = ""
+	_tool_action_t = 0.0
+	_tool_action_dur = 0.0
+	_tool_action_fx_stage = 0
+	_tool_action_delta_world = Vector3.ZERO
 	_fishing_phase = ph
 	_fishing_phase_t = 0.0
 	match ph:
@@ -1099,7 +1243,14 @@ func equip_handheld_prop(catalog: ValleyCatalog, prop_id: String, hand_side_over
 	if built_node == null:
 		return {"ok": false, "char_id": char_id, "msg": "Failed to build prop: " + clean_id}
 
+	var switching_prop: bool = (clean_id != equipped_prop_id)
 	unequip_handheld_prop(false)
+	if switching_prop:
+		_tool_action_kind = ""
+		_tool_action_t = 0.0
+		_tool_action_dur = 0.0
+		_tool_action_fx_stage = 0
+		_tool_action_delta_world = Vector3.ZERO
 	prop_hand_side = target_hand_side
 	equipped_prop_id = clean_id
 	held_item_id = ""
@@ -1151,7 +1302,11 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 		var stand_top_y: float = _stand_h_m - top_pad_m + 0.25
 		if voxel_rig != null and voxel_rig.book != null:
 			stand_top_y = maxf(stand_top_y, voxel_rig.get_head_top_m() + 0.26)
-		_bubble_base_y = snappedf(2.3125 + sit_ahoge_lift, 0.0625) if state == State.SITTING else snappedf(stand_top_y, 0.0625)
+		var resting_bed_b := bool(get_meta("resting_on_bed", false)) and (active_activity_posture == "napping" or _uses_sitting_pose())
+		if resting_bed_b:
+			_bubble_base_y = 1.375
+		else:
+			_bubble_base_y = snappedf(2.3125 + sit_ahoge_lift, 0.0625) if state == State.SITTING else snappedf(stand_top_y, 0.0625)
 		if equipped_prop_id in ["umbrella", "rain_umbrella"]:
 			# Project the finial plus a two-pixel gap into the bubble's world-up frame.
 			var pitch := deg_to_rad(cam_pitch_deg)
@@ -1190,10 +1345,21 @@ func _sync_attachments_transform(stride_bob: float = 0.0) -> void:
 				offset.y = -0.45
 			prop_socket.transform = Transform3D(umbrella_basis, umbrella_basis * offset + sprite_mi.position)
 		elif equipped_prop_id == "book" and _uses_sitting_pose() and (active_activity_posture == "reading" or is_getting_up()):
-			var lap := Basis.from_euler(Vector3(deg_to_rad(cam_pitch_deg), yaw_rad, 0))
-			var relative := deg_to_rad(seat_facing_deg - cam_yaw_deg)
-			var book_pos := Vector3(0.86 * sin(relative), 0.20, (_sit_leg_adv + 0.08) * cos(relative) + 0.32 * absf(sin(relative)))
-			prop_socket.transform = Transform3D(lap, sprite_mi.position + lap * book_pos)
+			if voxel_rig != null:
+				# Lock the 3D open book cleanly between the seated voxel reader's two cradling hands with zero torso/leg/sofa occlusion!
+				var rig_yaw := voxel_rig.rotation.y
+				var fwd_3d := Vector3(sin(rig_yaw), 0.0, cos(rig_yaw))
+				var r_hand := voxel_rig.get_hand_grip_transform(1).origin
+				var l_hand := voxel_rig.get_hand_grip_transform(-1).origin
+				var hands_mid := (r_hand + l_hand) * 0.5
+				var book_basis := Basis(Vector3.UP, rig_yaw + PI) * Basis(Vector3.RIGHT, deg_to_rad(-26.0))
+				var book_center_target := hands_mid + fwd_3d * 0.09 + Vector3(0.0, 0.05, 0.0)
+				prop_socket.transform = Transform3D(book_basis, book_center_target - book_basis * Vector3(0.0, 0.22, 0.0))
+			else:
+				var lap := Basis.from_euler(Vector3(deg_to_rad(cam_pitch_deg), yaw_rad, 0))
+				var relative := deg_to_rad(seat_facing_deg - cam_yaw_deg)
+				var book_pos := Vector3(0.86 * sin(relative), 0.20, (_sit_leg_adv + 0.08) * cos(relative) + 0.32 * absf(sin(relative)))
+				prop_socket.transform = Transform3D(lap, sprite_mi.position + lap * book_pos)
 		elif equipped_prop_node.has_meta("voxel_tool_3d") and voxel_rig != null:
 			_sync_voxel_tool_attachment(stride_bob)
 		elif equipped_prop_node.has_meta("prop_2d_billboard"):
@@ -1677,7 +1843,7 @@ func sync_to_camera(p_pitch_deg: float, p_yaw_deg: float) -> void:
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform(0.0)
 	_refresh_sprite_texture()
-	_sync_voxel_rig(0.0, true)
+	_sync_voxel_rig(0.0, false)
 
 
 func _apply_camera_orientation(extra_roll_deg: float = 0.0) -> void:
@@ -1841,7 +2007,7 @@ func apply_driven_motion(new_anchor: Vector3, facing_xz: Vector2, moved_m: float
 	_apply_camera_orientation(0.0)
 	_sync_attachments_transform()
 	_refresh_sprite_texture()
-	_sync_voxel_rig(0.016, false)
+	_sync_voxel_rig(0.0, false)
 
 
 func _emit_soft_footstep() -> void:
@@ -2032,6 +2198,33 @@ func _walk_step(direction: Vector2, remaining: float, last: bool, delta: float) 
 	return _heading * minf(_travel_speed * delta, remaining)
 
 
+func _advance_fishing_timers(delta: float, is_driven: bool) -> void:
+	if _fishing_phase.is_empty() and _fishing_trophy_timer <= 0.0:
+		return
+	_fishing_phase_t += delta
+	if _fishing_pulse_timer > 0.0:
+		_fishing_pulse_timer = maxf(0.0, _fishing_pulse_timer - delta)
+	if _fishing_bite_hop_timer > 0.0:
+		_fishing_bite_hop_timer = maxf(0.0, _fishing_bite_hop_timer - delta)
+	if _fishing_celebrate_timer > 0.0:
+		_fishing_celebrate_timer = maxf(0.0, _fishing_celebrate_timer - delta)
+	if _fishing_trophy_timer > 0.0:
+		_fishing_trophy_timer = maxf(0.0, _fishing_trophy_timer - delta)
+		if _fishing_trophy_timer <= 0.0:
+			_clear_fishing_trophy()
+			if not is_driven and not _fishing_phase.is_empty() and _fishing_water_pos != Vector3.ZERO and state == State.STANDING:
+				_face_fishing_water_stance(_fishing_water_pos, 14.0)
+	if _fishing_phase == "casting" and _fishing_phase_t >= 0.60:
+		_fishing_phase = "waiting"
+		_fishing_phase_t = 0.0
+	elif is_driven and _fishing_phase == "escaped" and _fishing_phase_t >= 0.72:
+		_fishing_phase = ""
+		_fishing_phase_t = 0.0
+	elif is_driven and _fishing_phase == "landed" and _fishing_phase_t >= 1.25 and _fishing_trophy_timer <= 0.0:
+		_fishing_phase = ""
+		_fishing_phase_t = 0.0
+
+
 func _process(delta: float) -> void:
 	_anim_time += delta
 	if _forced_blink_timer > 0.0:
@@ -2055,11 +2248,16 @@ func _process(delta: float) -> void:
 				clear_pixel_bubble()
 
 	if state == State.DRIVEN:
+		if _greet_hop_timer > 0.0:
+			_greet_hop_timer = maxf(0.0, _greet_hop_timer - delta)
+		_advance_fishing_timers(delta, true)
+		_tick_tool_action_and_fx(delta)
 		_apply_camera_orientation(0.0)
 		_sync_attachments_transform()
 		_refresh_sprite_texture()
 		_sync_voxel_rig(delta, false)
 		return
+	_tick_tool_action_and_fx(delta)
 
 	if state == State.WALKING:
 		if active_nav_meta.has("reserved_socket"):
@@ -2177,20 +2375,7 @@ func _process(delta: float) -> void:
 				_refresh_sprite_texture()
 		return
 
-	if not _fishing_phase.is_empty() or _fishing_trophy_timer > 0.0:
-		_fishing_phase_t += delta
-		if _fishing_pulse_timer > 0.0:
-			_fishing_pulse_timer = maxf(0.0, _fishing_pulse_timer - delta)
-		if _fishing_bite_hop_timer > 0.0:
-			_fishing_bite_hop_timer = maxf(0.0, _fishing_bite_hop_timer - delta)
-		if _fishing_celebrate_timer > 0.0:
-			_fishing_celebrate_timer = maxf(0.0, _fishing_celebrate_timer - delta)
-		if _fishing_trophy_timer > 0.0:
-			_fishing_trophy_timer = maxf(0.0, _fishing_trophy_timer - delta)
-			if _fishing_trophy_timer <= 0.0:
-				_clear_fishing_trophy()
-				if not _fishing_phase.is_empty() and _fishing_water_pos != Vector3.ZERO and state == State.STANDING:
-					_face_fishing_water_stance(_fishing_water_pos, 14.0)
+	_advance_fishing_timers(delta, false)
 
 	if state == State.STANDING:
 		var hop_y: float = 0.0
@@ -2267,7 +2452,11 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		voxel_rig.setup(voxel_book)
 	if sprite_mi != null:
 		voxel_rig.visible = sprite_mi.visible
-		voxel_rig.position = Vector3(sprite_mi.position.x, 0.0, sprite_mi.position.z)
+		var act_travel_off := Vector3.ZERO
+		if is_tool_action_active() and _tool_action_kind in ["vault_river", "climb_cliff"]:
+			var u_tr := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
+			act_travel_off = IsleVoxelToolMotionScript.eval_vault_or_climb_offset(_tool_action_kind, u_tr, _tool_action_delta_world)
+		voxel_rig.position = Vector3(sprite_mi.position.x, 0.0, sprite_mi.position.z) + act_travel_off
 	var in_water := false
 	if sprite_mat != null:
 		var nf: Variant = sprite_mat.get_shader_parameter("night_ambient_floor")
@@ -2283,36 +2472,60 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 
 	var seated := _uses_sitting_pose()
 	var napping_ground := (state == State.DRIVEN and not _driven_moving and active_activity_posture == "napping")
+	var resting_on_bed := bool(get_meta("resting_on_bed", false)) and (active_activity_posture == "napping" or seated)
 	var seat_w := _voxel_seat_weight
-	if state == State.SITTING or napping_ground:
+	if resting_on_bed:
+		seat_w = 0.0
+	elif state == State.SITTING or napping_ground:
 		seat_w = 1.0
 	elif state != State.HOPPING_TO_SEAT and state != State.HOPPING_TO_STAND:
 		seat_w = 0.0
+	var lying_w := 1.0 if resting_on_bed else 0.0
+	var moving_flag := (state == State.WALKING and _voxel_moving_now) or (state == State.DRIVEN and _driven_moving)
 
 	var yaw_rad := deg_to_rad(cam_yaw_deg)
-	if seated:
+	if seated or resting_on_bed:
 		yaw_rad = deg_to_rad(seat_facing_deg)
 	elif _has_world_facing and _world_facing_xz.length_squared() > 0.0004:
 		yaw_rad = atan2(_world_facing_xz.x, _world_facing_xz.y)
 
-	# Lock live world facing to crisp 8-direction headings (0 / +-38 / +-68 / +-135 / 180 relative to camera).
-	# Pure left/right side uses a flattering 68 deg body + -14 deg head turn (54 deg head) so side profiles keep a crisp eye & full torso silhouette instead of an eyeless flat wall!
+	# Flattering 3D target heading: continuous smooth steering while walking (360 deg turnaround),
+	# locking crisply to pixel-aligned 8-way headings (0 / +-36 / +-68 / +-135 / 180) when settled!
 	var rel_yaw_raw := wrapf(rad_to_deg(yaw_rad) - cam_yaw_deg, -180.0, 180.0)
-	var rel_yaw_deg := wrapf(roundf(rel_yaw_raw / 45.0) * 45.0, -180.0, 180.0)
+	var rel_yaw_deg := rel_yaw_raw
 	var profile_head_yaw := 0.0
-	if absf(rel_yaw_deg) > 78.0 and absf(rel_yaw_deg) < 102.0 and not _walk_facing_back:
-		var sgn_side := signf(rel_yaw_deg)
-		rel_yaw_deg = sgn_side * 68.0
-		profile_head_yaw = -sgn_side * 14.0
-	elif absf(rel_yaw_deg) > 35.0 and absf(rel_yaw_deg) < 55.0:
-		rel_yaw_deg = signf(rel_yaw_deg) * 36.0
+	if resting_on_bed:
+		rel_yaw_deg = rel_yaw_raw
+		profile_head_yaw = 0.0
+	elif moving_flag:
+		var a := absf(rel_yaw_raw)
+		var sgn := 1.0 if rel_yaw_raw >= 0.0 else -1.0
+		if a <= 45.0:
+			rel_yaw_deg = sgn * lerpf(0.0, 36.0, a / 45.0)
+		elif a <= 90.0:
+			rel_yaw_deg = sgn * lerpf(36.0, 68.0, (a - 45.0) / 45.0)
+		elif a <= 135.0:
+			rel_yaw_deg = sgn * lerpf(68.0, 135.0, (a - 90.0) / 45.0)
+		else:
+			rel_yaw_deg = sgn * a
+		var prof_w := 1.0 - clampf(absf(a - 90.0) / 36.0, 0.0, 1.0)
+		if prof_w > 0.0 and not _walk_facing_back:
+			profile_head_yaw = -sgn * 14.0 * prof_w
+	else:
+		rel_yaw_deg = wrapf(roundf(rel_yaw_raw / 45.0) * 45.0, -180.0, 180.0)
+		if absf(rel_yaw_deg) > 78.0 and absf(rel_yaw_deg) < 102.0 and not _walk_facing_back:
+			var sgn_side := signf(rel_yaw_deg)
+			rel_yaw_deg = sgn_side * 68.0
+			profile_head_yaw = -sgn_side * 14.0
+		elif absf(rel_yaw_deg) > 35.0 and absf(rel_yaw_deg) < 55.0:
+			rel_yaw_deg = signf(rel_yaw_deg) * 36.0
 	yaw_rad = deg_to_rad(cam_yaw_deg + rel_yaw_deg)
 
 	voxel_rig.set_pixel_perfect_mode(true, cam_pitch_deg)
 
 	var blink_now := _is_blinking_now()
-	if seated or napping_ground:
-		if active_activity_posture == "napping":
+	if seated or napping_ground or resting_on_bed:
+		if active_activity_posture == "napping" or resting_on_bed:
 			blink_now = true
 		elif active_activity_posture == "sitting" and fposmod(_anim_time + blink_offset, 38.0) < 2.4:
 			blink_now = true
@@ -2322,17 +2535,27 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 		greet_w = sin((1.0 - clampf(_greet_hop_timer / _greet_hop_dur, 0.0, 1.0)) * PI)
 
 	var hold_m := _active_arm_hold_mode()
-	var moving_flag := (state == State.WALKING and _voxel_moving_now) or (state == State.DRIVEN and _driven_moving)
+	var reading_book := (equipped_prop_id == "book" and seated and not resting_on_bed and (active_activity_posture == "reading" or is_getting_up()))
+	var hold_k_now := 0 if prop_hand_side >= 0 else 1
+	var tool_act_rig: Dictionary = {}
+	if is_tool_action_active():
+		var u_act := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
+		tool_act_rig = IsleVoxelToolMotionScript.eval_rig_pose(_tool_action_kind, u_act, hold_k_now)
 	voxel_rig.apply_game_pose(dt, {
 		"moving": moving_flag,
 		"stride_phase": _voxel_stride_phase,
 		"run_ratio": _voxel_run_ratio,
 		"seat_weight": seat_w,
+		"seat_z_bias": _sit_torso_bias if (seated and not resting_on_bed) else 0.0,
+		"lying_weight": lying_w,
+		"reading": reading_book,
 		"swim_active": in_water,
 		"blinking": blink_now,
 		"arm_hold_mode": hold_m,
 		"hand_side": prop_hand_side,
 		"fishing_phase": _fishing_phase,
+		"fishing_phase_t": _fishing_phase_t,
+		"tool_action": tool_act_rig,
 		"greet_weight": greet_w,
 		"yaw_rad": yaw_rad,
 		"profile_head_yaw_deg": profile_head_yaw,
@@ -2340,8 +2563,12 @@ func _sync_voxel_rig(dt: float, instant: bool = false) -> void:
 	})
 	if _voxel_occlusion_enabled:
 		voxel_rig.set_occlusion_overlay(true, _compute_occlusion_floor_y())
-	if equipped_prop_node != null and is_instance_valid(equipped_prop_node) and equipped_prop_node.has_meta("voxel_tool_3d"):
-		_sync_voxel_tool_attachment(0.0)
+	if equipped_prop_node != null and is_instance_valid(equipped_prop_node):
+		if equipped_prop_node.has_meta("voxel_tool_3d"):
+			_sync_voxel_tool_attachment(0.0)
+		elif reading_book:
+			_sync_attachments_transform(0.0)
+
 
 func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
 	## Lock 3D voxel tools directly into VoxelActorRig's animated 3D fist bone with zero lag,
@@ -2362,9 +2589,45 @@ func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
 	var rel_cam_yaw: float = wrapf(voxel_rig.rotation.y - deg_to_rad(cam_yaw_deg), -PI, PI)
 	var side_profile_w: float = clampf((absf(sin(rel_cam_yaw)) - 0.35) / 0.55, 0.0, 1.0)
 	var out_bias: float = 1.0 - side_profile_w * 0.88
+	var eff_char_yaw: float = voxel_rig.rotation.y + (voxel_rig.root_pelvis.rotation.y if voxel_rig.root_pelvis != null else 0.0)
+	var tool_act_pose: Dictionary = {}
+	if is_tool_action_active():
+		var u_tp := clampf(_tool_action_t / maxf(_tool_action_dur, 0.01), 0.0, 1.0)
+		tool_act_pose = IsleVoxelToolMotionScript.eval_tool_pose(_tool_action_kind, u_tp, arm_x_sign)
 
 	prop_socket.scale = Vector3.ONE
-	if mode_s == "rod":
+	if bool(tool_act_pose.get("active", false)) and mode_s != "rod":
+		var ab: float = clampf(float(tool_act_pose.get("blend", 1.0)), 0.0, 1.0)
+		var act_nudge: Vector3 = (tool_act_pose.get("nudge_v", Vector3.ZERO) as Vector3) * IsleVoxelToolForgeScript.V * ab
+		var char_basis_yaw := Basis(Vector3.UP, eff_char_yaw)
+		var act_pos: Vector3 = grip_pos + char_basis_yaw * act_nudge
+		var act_basis: Basis = (
+			char_basis_yaw
+			* Basis(Vector3.UP, deg_to_rad(float(tool_act_pose.get("yaw_deg", 0.0))))
+			* Basis(Vector3.BACK, deg_to_rad(float(tool_act_pose.get("roll_deg", 0.0))))
+			* Basis(Vector3.RIGHT, deg_to_rad(float(tool_act_pose.get("pitch_deg", 0.0))))
+		).orthonormalized()
+		var rest_basis: Basis
+		if mode_s == "hang":
+			rest_basis = (
+				Basis(Vector3.UP, eff_char_yaw + deg_to_rad(rot_d.y) * out_bias * arm_x_sign)
+				* Basis(Vector3.RIGHT, deg_to_rad(rot_d.x))
+				* Basis(Vector3.BACK, -deg_to_rad(rot_d.z) * out_bias * arm_x_sign)
+			).orthonormalized()
+		else:
+			rest_basis = (
+				char_basis_yaw
+				* Basis(Vector3.BACK, -deg_to_rad(rot_d.z) * out_bias * arm_x_sign)
+				* Basis(Vector3.RIGHT, deg_to_rad(rot_d.x) + deg_to_rad(22.0) * side_profile_w)
+				* Basis(Vector3.UP, deg_to_rad(rot_d.y) * out_bias * arm_x_sign)
+			).orthonormalized()
+		var blended_basis: Basis = Basis(rest_basis.get_rotation_quaternion().slerp(act_basis.get_rotation_quaternion(), ab)).orthonormalized()
+		prop_socket.transform = Transform3D(blended_basis, act_pos)
+		var lantern_drop_a: Node3D = equipped_prop_node.get_node_or_null("LanternDrop") as Node3D
+		if lantern_drop_a != null:
+			var sway_la: float = sin(_anim_time * 5.2) * 0.14
+			lantern_drop_a.basis = blended_basis.inverse() * char_basis_yaw * Basis(Vector3.RIGHT, sway_la)
+	elif mode_s == "rod":
 		var yaw_rad: float = voxel_rig.rotation.y
 		var rod_pitch_rad: float = deg_to_rad(rot_d.x + 16.0 * side_profile_w) + sin(_voxel_stride_phase) * (0.055 if _voxel_moving_now else 0.0) + stride_bob * 0.25
 		var rod_yaw_off_rad: float = deg_to_rad(rot_d.y) * out_bias * arm_x_sign
@@ -2386,13 +2649,19 @@ func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
 					show_idle_lure = (ct < 0.34)
 					if ct < 0.36:
 						var u: float = ct / 0.36
-						rod_pitch_rad = lerpf(-0.18, -1.06, u * u * (3.0 - 2.0 * u))
+						var sm_u: float = u * u * (3.0 - 2.0 * u)
+						rod_pitch_rad = lerpf(-0.18, -1.24, sm_u)
+						rod_roll_rad = -0.34 * arm_x_sign * sm_u
+						rod_yaw_off_rad = 0.24 * arm_x_sign * sm_u
 					elif ct < 0.72:
 						var w: float = (ct - 0.36) / 0.36
-						rod_pitch_rad = lerpf(-1.06, 0.42, 1.0 - pow(1.0 - w, 3.0))
+						var eo_w: float = 1.0 - pow(1.0 - w, 3.0)
+						rod_pitch_rad = lerpf(-1.24, 0.56, eo_w)
+						rod_roll_rad = lerpf(-0.34 * arm_x_sign, 0.0, eo_w)
+						rod_yaw_off_rad = lerpf(0.24 * arm_x_sign, 0.0, eo_w)
 					else:
 						var st_c: float = (ct - 0.72) / 0.28
-						rod_pitch_rad = lerpf(0.42, 0.14, st_c)
+						rod_pitch_rad = lerpf(0.56, 0.14, st_c)
 				"waiting":
 					if _fishing_trophy_timer > 0.0:
 						show_idle_lure = true
@@ -2476,4 +2745,3 @@ func _sync_voxel_tool_attachment(stride_bob: float = 0.0) -> void:
 		voxel_rig.get_swim_waterline_world_y(),
 		voxel_rig.get_swim_submerge_mix()
 	)
-

@@ -20,12 +20,12 @@ const POSE_YAW_DEG: Array[float] = [0.0, 34.0, 66.0, 180.0, -66.0, -34.0, 0.0]
 static var _light_dir: Vector3 = Vector3(0.42, 0.72, 0.56).normalized()
 
 
-static func render_recipe_pose(recipe: Dictionary, pose: int, blink: bool = false, char_id: String = "") -> Image:
+static func render_recipe_pose(recipe: Dictionary, pose: int, blink: bool = false, char_id: String = "", walk_swing: float = 0.0) -> Image:
 	var book := Bridge.book_from_recipe(recipe, char_id)
-	return render_book_pose(book, pose, blink)
+	return render_book_pose(book, pose, blink, Vector2i(PORTRAIT_W, PORTRAIT_H), walk_swing)
 
 
-static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, out_size := Vector2i(PORTRAIT_W, PORTRAIT_H)) -> Image:
+static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, out_size := Vector2i(PORTRAIT_W, PORTRAIT_H), walk_swing: float = 0.0) -> Image:
 	var w := out_size.x
 	var h := out_size.y
 	var img := Image.create(w, h, false, Image.FORMAT_RGBA8)
@@ -73,7 +73,8 @@ static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, ou
 	var origin_y := roundf(float(h) - 2.0 + z_shift_y) - z_shift_y
 
 	# Joint world transforms in voxel units (before UNIT_M)
-	var pelvis_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, -seat_drop, 0.0))
+	var walk_bounce := 0.0 if seated else (floorf(absf(walk_swing) * 1.45) * 0.5)
+	var pelvis_xf := Transform3D(Basis.IDENTITY, Vector3(0.0, walk_bounce - seat_drop, 0.0))
 	var torso_xf := pelvis_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, leg_h, 0.0))
 	var head_prof_yaw := -10.0 if p_idx == 2 else (10.0 if p_idx == 4 else 0.0)
 	var head_xf := pelvis_xf * Transform3D(Basis(Vector3.UP, deg_to_rad(head_prof_yaw)), Vector3(0.0, body_h, 0.0))
@@ -89,10 +90,12 @@ static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, ou
 	for k in 2:
 		var side_n: String = ["右", "左"][k]
 		var sgn := float(k * 2 - 1)
-		var arm_rot := Basis.from_euler(Vector3(deg_to_rad(-24.0 if seated else 0.0), 0.0, deg_to_rad(sgn * (16.5 if seated else 14.0))))
+		var arm_pitch := deg_to_rad(-24.0) if seated else deg_to_rad(sgn * walk_swing * 22.0)
+		var arm_rot := Basis.from_euler(Vector3(arm_pitch, 0.0, deg_to_rad(sgn * (16.5 if seated else 14.0))))
 		var up_xf := torso_xf * Transform3D(arm_rot, Vector3(sgn * 2.95, float(metrics["shoulder_y"]), 0.08))
 		var low_xf := up_xf * Transform3D(Basis.IDENTITY, Vector3(0.0, float(metrics["elbow_y"]), 0.0))
-		var leg_rot := Basis(Vector3.RIGHT, deg_to_rad(-78.0)) if seated else Basis.IDENTITY
+		var leg_pitch := deg_to_rad(-78.0) if seated else deg_to_rad(-sgn * walk_swing * 28.0)
+		var leg_rot := Basis(Vector3.RIGHT, leg_pitch)
 		var leg_xf := pelvis_xf * Transform3D(leg_rot, Vector3(1.4 * sgn, leg_h, 0.0))
 		j_xfs[side_n + "臂"] = up_xf
 		j_xfs[side_n + "手"] = low_xf
@@ -132,11 +135,57 @@ static func render_book_pose(book: PaintBook, pose: int, blink: bool = false, ou
 			_raster_box(img, zbuf, sheets, "", "RimT", gl_xf, Vector3(sxg, 0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
 			_raster_box(img, zbuf, sheets, "", "RimB", gl_xf, Vector3(sxg, -0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
 	if (pin_i % 2) == 1:
-		var cl_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(-3.45, 6.17, 4.94))
-		_raster_box(img, zbuf, sheets, "", "Clover", cl_xf, Vector3.ZERO, Vector3(1.8, 1.8, 0.55), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("57c443"))
+		_raster_clip(img, zbuf, sheets, head_xf, String(book.clip_id), String(book.clip_dye), model_rot, cam_rot, scale_px, origin_x, origin_y)
 
 	_apply_chromatic_outline(img)
 	return img
+
+
+static func _raster_clip(
+	img: Image, zbuf: PackedFloat32Array, sheets: Dictionary, head_xf: Transform3D,
+	clip_id: String, clip_dye: String, model_rot: Basis, cam_rot: Basis, scale_px: float, origin_x: float, origin_y: float
+) -> void:
+	var cl_xf := head_xf * Transform3D(Basis.from_euler(Vector3(deg_to_rad(-6.0), deg_to_rad(-14.0), deg_to_rad(12.0))), Vector3(-3.45, 6.17, 4.94))
+	var has_dye := clip_dye.length() == 6 and clip_dye.is_valid_hex_number(false)
+	var dc := Color(clip_dye) if has_dye else Color.WHITE
+	match clip_id:
+		"pin_daisy":
+			var pet_c := dc.lightened(0.18) if has_dye else Color("faf6ec")
+			var bud_c := dc.darkened(0.18) if has_dye else Color("f4c244")
+			_raster_box(img, zbuf, sheets, "", "DaisyH", cl_xf, Vector3.ZERO, Vector3(2.45, 0.92, 0.44), model_rot, cam_rot, scale_px, origin_x, origin_y, pet_c)
+			_raster_box(img, zbuf, sheets, "", "DaisyV", cl_xf, Vector3.ZERO, Vector3(0.92, 2.45, 0.44), model_rot, cam_rot, scale_px, origin_x, origin_y, pet_c)
+			_raster_box(img, zbuf, sheets, "", "DaisyCore", cl_xf, Vector3(0.0, 0.0, 0.14), Vector3(0.95, 0.95, 0.62), model_rot, cam_rot, scale_px, origin_x, origin_y, bud_c)
+		"pin_bow":
+			var bow_c := dc if has_dye else Color("e26d84")
+			var bow_d := dc.darkened(0.22) if has_dye else Color("b84962")
+			var l_xf := cl_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(14.0)), Vector3(-0.98, 0.15, 0.0))
+			var r_xf := cl_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-14.0)), Vector3(0.98, 0.15, 0.0))
+			_raster_box(img, zbuf, sheets, "", "BowL", l_xf, Vector3.ZERO, Vector3(1.38, 1.25, 0.50), model_rot, cam_rot, scale_px, origin_x, origin_y, bow_c)
+			_raster_box(img, zbuf, sheets, "", "BowR", r_xf, Vector3.ZERO, Vector3(1.38, 1.25, 0.50), model_rot, cam_rot, scale_px, origin_x, origin_y, bow_c)
+			_raster_box(img, zbuf, sheets, "", "BowKnot", cl_xf, Vector3(0.0, 0.10, 0.12), Vector3(0.85, 0.85, 0.65), model_rot, cam_rot, scale_px, origin_x, origin_y, bow_d)
+			_raster_box(img, zbuf, sheets, "", "BowTailL", cl_xf, Vector3(-0.45, -0.78, -0.04), Vector3(0.55, 1.20, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, bow_d)
+			_raster_box(img, zbuf, sheets, "", "BowTailR", cl_xf, Vector3(0.45, -0.78, -0.04), Vector3(0.55, 1.20, 0.38), model_rot, cam_rot, scale_px, origin_x, origin_y, bow_d)
+		"pin_leaf":
+			var lf_a := dc if has_dye else Color("67bf58")
+			var lf_b := dc.lightened(0.20) if has_dye else Color("9ce072")
+			var m_xf := cl_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(-24.0)), Vector3(0.15, 0.15, 0.0))
+			var b_xf := cl_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(26.0)), Vector3(-0.65, -0.35, 0.08))
+			_raster_box(img, zbuf, sheets, "", "LeafMain", m_xf, Vector3.ZERO, Vector3(2.35, 0.95, 0.48), model_rot, cam_rot, scale_px, origin_x, origin_y, lf_a)
+			_raster_box(img, zbuf, sheets, "", "LeafBud", b_xf, Vector3.ZERO, Vector3(1.25, 0.72, 0.50), model_rot, cam_rot, scale_px, origin_x, origin_y, lf_b)
+		"pin_star":
+			var st_a := dc if has_dye else Color("fad45e")
+			var st_b := dc.lightened(0.24) if has_dye else Color("fff1a8")
+			var d_xf := cl_xf * Transform3D(Basis(Vector3.BACK, deg_to_rad(45.0)), Vector3.ZERO)
+			_raster_box(img, zbuf, sheets, "", "StarSqA", cl_xf, Vector3.ZERO, Vector3(1.68, 1.68, 0.48), model_rot, cam_rot, scale_px, origin_x, origin_y, st_a)
+			_raster_box(img, zbuf, sheets, "", "StarSqB", d_xf, Vector3.ZERO, Vector3(1.68, 1.68, 0.50), model_rot, cam_rot, scale_px, origin_x, origin_y, st_a)
+			_raster_box(img, zbuf, sheets, "", "StarCore", cl_xf, Vector3(0.0, 0.0, 0.12), Vector3(0.88, 0.88, 0.64), model_rot, cam_rot, scale_px, origin_x, origin_y, st_b)
+		_:
+			var cl_hi := dc.lightened(0.10) if has_dye else Color("62d648")
+			var cl_dk := dc.darkened(0.18) if has_dye else Color("46a339")
+			_raster_box(img, zbuf, sheets, "", "LeafTL", cl_xf, Vector3(-0.58, 0.58, 0.0), Vector3(1.02, 1.02, 0.48), model_rot, cam_rot, scale_px, origin_x, origin_y, cl_hi)
+			_raster_box(img, zbuf, sheets, "", "LeafTR", cl_xf, Vector3(0.58, 0.58, 0.0), Vector3(1.02, 1.02, 0.48), model_rot, cam_rot, scale_px, origin_x, origin_y, cl_dk)
+			_raster_box(img, zbuf, sheets, "", "LeafBL", cl_xf, Vector3(-0.58, -0.58, 0.0), Vector3(1.02, 1.02, 0.48), model_rot, cam_rot, scale_px, origin_x, origin_y, cl_dk)
+			_raster_box(img, zbuf, sheets, "", "LeafBR", cl_xf, Vector3(0.58, -0.58, 0.0), Vector3(1.02, 1.02, 0.48), model_rot, cam_rot, scale_px, origin_x, origin_y, cl_hi)
 
 
 static func _apply_chromatic_outline(img: Image) -> void:
@@ -169,13 +218,13 @@ static func render_garment_icon(garment_id: String, slot: String, dye_idx: int =
 	book.tone = Color("efe4d2")
 	book.images["skin"] = P.bare(book.tone)
 	book.images["face"] = P.blank("face")
-	book.settings["bangs"] = 13
-	book.settings["sides"] = 10
-	book.settings["rear"] = 11
+	book.settings["bangs"] = (P.OPTIONS["bangs"] as Array).size() - 1
+	book.settings["sides"] = (P.OPTIONS["sides"] as Array).size() - 1
+	book.settings["rear"] = (P.OPTIONS["rear"] as Array).size() - 1
 	book.settings["locks"] = 0
-	book.settings["top"] = 18
-	book.settings["bottom"] = 12
-	book.settings["shoes"] = 9
+	book.settings["top"] = Wardrobe.EMPTY["top"]
+	book.settings["bottom"] = Wardrobe.EMPTY["bottom"]
+	book.settings["shoes"] = Wardrobe.EMPTY["shoes"]
 	book.settings["hat"] = 0
 	book.settings["pin"] = 0
 	book.settings["back"] = 0
@@ -208,6 +257,9 @@ static func render_garment_icon(garment_id: String, slot: String, dye_idx: int =
 			book.settings["pin"] = 2 if not garment_id.is_empty() else 0
 		"clip":
 			book.settings["pin"] = 1 if not garment_id.is_empty() else 0
+			if not garment_id.is_empty():
+				book.clip_id = garment_id
+				book.clip_dye = dye_hex
 	book.rebuild()
 	return _render_focused_garment(book, slot)
 
@@ -251,16 +303,16 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 			focus_y = 1.7
 		"hat":
 			yaw_deg = 16.0
-			zoom = 1.24
-			focus_y = 13.0
+			zoom = 1.12
+			focus_y = 12.6
 		"glasses", "clip":
 			yaw_deg = 0.0
 			zoom = 1.42
 			focus_y = 12.0
 		"back":
-			yaw_deg = 142.0
-			zoom = 1.08
-			focus_y = 5.4
+			yaw_deg = 148.0
+			zoom = 0.86
+			focus_y = 4.6
 
 	var cam_rot := Basis(Vector3.RIGHT, -deg_to_rad(-22.0))
 	var model_rot := Basis(Vector3.UP, deg_to_rad(yaw_deg))
@@ -309,11 +361,11 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 			var side_n: String = ["右", "左"][k]
 			_raster_box(img, zbuf, sheets, "skin", side_n + "臂", j_xfs[side_n + "臂"], Vector3(0.0, -uh * 0.48, 0.0), Vector3(1.86, uh, 1.86), model_rot, cam_rot, scale_px, origin_x, origin_y)
 			_raster_box(img, zbuf, sheets, "skin", side_n + "手", j_xfs[side_n + "手"], Vector3(0.0, -lh * 0.49, 0.0), Vector3(1.95, lh, 1.95), model_rot, cam_rot, scale_px, origin_x, origin_y)
-			if slot == "back" or int(book.settings.get("top", 18)) in P.FULL_DRESS_TOPS or int(book.settings.get("bottom", 12)) != 12:
+			if slot == "back" or int(book.settings.get("top", Wardrobe.EMPTY["top"])) in P.FULL_DRESS_TOPS or int(book.settings.get("bottom", Wardrobe.EMPTY["bottom"])) != Wardrobe.EMPTY["bottom"]:
 				_raster_box(img, zbuf, sheets, "skin", side_n + "腿", j_xfs[side_n + "腿"], Vector3(0.0, -(leg_h - 0.02) * 0.5, 0.0), Vector3(2.09, leg_h - 0.02, 2.15), model_rot, cam_rot, scale_px, origin_x, origin_y)
 
 	# Wardrobe pieces
-	var is_full_dress := int(book.settings.get("top", 18)) in P.FULL_DRESS_TOPS
+	var is_full_dress := int(book.settings.get("top", Wardrobe.EMPTY["top"])) in P.FULL_DRESS_TOPS
 	for layer: String in Wardrobe.EMPTY:
 		if layer == "bottom" and is_full_dress:
 			continue
@@ -334,8 +386,7 @@ static func _render_focused_garment(book: PaintBook, slot: String) -> Image:
 			_raster_box(img, zbuf, sheets, "", "RimT", gl_xf, Vector3(sxg, 0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
 			_raster_box(img, zbuf, sheets, "", "RimB", gl_xf, Vector3(sxg, -0.95, 0.0), Vector3(2.35, 0.34, 0.34), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("413647"))
 	if (pin_i % 2) == 1:
-		var cl_xf := head_xf * Transform3D(Basis.IDENTITY, Vector3(-3.45, 6.17, 4.94))
-		_raster_box(img, zbuf, sheets, "", "Clover", cl_xf, Vector3.ZERO, Vector3(1.8, 1.8, 0.55), model_rot, cam_rot, scale_px, origin_x, origin_y, Color("57c443"))
+		_raster_clip(img, zbuf, sheets, head_xf, String(book.clip_id), String(book.clip_dye), model_rot, cam_rot, scale_px, origin_x, origin_y)
 
 	_apply_chromatic_outline(img)
 	var used := img.get_used_rect()
@@ -385,26 +436,33 @@ static func _raster_hair(
 		rf.size.y = 16
 		_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(0.0, 4.0, 4.08), Vector3.RIGHT * 8.0, Vector3.DOWN * 8.0, Vector3.BACK, rf, model_rot, cam_rot, scale_px, origin_x, origin_y)
 		_raster_box(img, zbuf, sheets, "hair", "前发", head_xf, Vector3(0.0, 6.18, 4.24), Vector3(7.5, 3.55, 0.95), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(0, 0, 16, 8))
-		if bangs_s in [0, 1, 4, 5, 7, 8, 9, 10, 11, 12]:
+		if bangs_s in [0, 1, 4, 5, 7, 8, 9, 10, 11, 12, 13]:
 			for sx: float in [-1.0, 1.0]:
-				var ch_h := 5.2 if bangs_s in [0, 1, 8, 9, 12] else 4.2
+				var ch_h := 5.2 if bangs_s in [0, 1, 8, 9, 12, 13] else 4.2
 				_raster_box(img, zbuf, sheets, "hair", "前发", head_xf, Vector3(sx * 3.72, 3.45, 4.14), Vector3(1.35, ch_h, 0.98), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(0 if sx < 0.0 else 13, 6, 3, 10))
 	if P.enabled("侧发", sides_s):
 		var rs := P.rect("hair", "侧发")
 		rs.size.y = 16
-		var side_h := 9.2 if sides_s in [6, 7, 8, 9] else (7.6 if sides_s in [1, 3] else 6.4)
+		var side_h := 9.2 if sides_s in [6, 7, 8, 9, 10] else (7.6 if sides_s in [1, 3] else 6.4)
+		var side_clip := Rect2i(20, 0, 8, 24) if sides_s == 10 else Rect2i(20, 0, 8, 16)
 		for sx: float in [-1.0, 1.0]:
 			_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(sx * 4.08, 4.0, 0.0), Vector3.BACK * 8.0, Vector3.DOWN * 8.0, Vector3.RIGHT * sx, rs, model_rot, cam_rot, scale_px, origin_x, origin_y)
-			_raster_box(img, zbuf, sheets, "hair", "侧发", head_xf, Vector3(sx * 4.45, 7.6 - side_h * 0.5, 0.65), Vector3(1.55, side_h, 2.85), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(20, 0, 8, 16))
+			_raster_box(img, zbuf, sheets, "hair", "侧发", head_xf, Vector3(sx * 4.45, 7.6 - side_h * 0.5, 0.65), Vector3(1.55, side_h, 2.85), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, side_clip)
 			if sides_s == 0:
 				_raster_box(img, zbuf, sheets, "hair", "侧发", head_xf, Vector3(sx * 4.85, 1.95, 0.55), Vector3(1.85, 2.8, 2.8), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(24, 8, 6, 8))
+			elif sides_s == 10:
+				_raster_box(img, zbuf, sheets, "hair", "侧发", head_xf, Vector3(sx * 5.25, -0.85, -0.35), Vector3(1.75, 4.2, 2.6), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(20, 14, 8, 10))
 	if P.enabled("后发", rear_s):
 		var rr := P.rect("hair", "后发")
 		rr.size.y = 16
 		_raster_quad(img, zbuf, sheets["hair"], head_xf, Vector3(0.0, 4.0, -4.08), Vector3.LEFT * 8.0, Vector3.DOWN * 8.0, Vector3.FORWARD, rr, model_rot, cam_rot, scale_px, origin_x, origin_y)
-		var rear_h := 11.4 if rear_s in [1, 6, 7, 8, 9, 10] else (9.0 if rear_s in [2, 3] else 7.4)
-		var rear_w := 10.6 if rear_s in [7, 8, 9] else (9.6 if rear_s == 0 else 8.8)
-		_raster_box(img, zbuf, sheets, "hair", "后发", head_xf, Vector3(0.0, 7.9 - rear_h * 0.5, -4.85), Vector3(rear_w, rear_h, 2.05), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(32, 0, 16, 16))
+		var rear_h := 9.8 if rear_s == 11 else (11.4 if rear_s in [1, 6, 7, 8, 9, 10] else (9.0 if rear_s in [2, 3] else 7.4))
+		var rear_w := 10.6 if rear_s in [7, 8, 9, 11] else (9.6 if rear_s == 0 else 8.8)
+		var rear_clip := Rect2i(32, 0, 16, 24) if rear_s == 11 else Rect2i(32, 0, 16, 16)
+		_raster_box(img, zbuf, sheets, "hair", "后发", head_xf, Vector3(0.0, 7.9 - rear_h * 0.5, -4.85), Vector3(rear_w, rear_h, 2.05), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, rear_clip)
+		if rear_s == 11:
+			for sx: float in [-1.0, 1.0]:
+				_raster_box(img, zbuf, sheets, "hair", "后发", head_xf, Vector3(sx * 5.55, -0.65, -3.75), Vector3(2.15, 4.0, 1.85), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, Rect2i(32, 13, 16, 11))
 
 	# Signature extra locks silhouettes
 	var lock_r := P.rect("hair", "发束")
@@ -440,6 +498,11 @@ static func _raster_hair(
 		11:
 			for sx: float in [-1.0, 1.0]:
 				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(sx * 3.1, 1.2, 2.7), Vector3(1.35, 6.4, 1.25), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
+		12:
+			if not hide_crown:
+				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(-0.35, 9.85, 0.32), Vector3(1.18, 2.45, 1.12), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
+				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(-1.55, 11.35, 0.40), Vector3(2.05, 1.25, 1.08), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
+				_raster_box(img, zbuf, sheets, "hair", "发束", head_xf, Vector3(-2.85, 10.75, 0.45), Vector3(1.22, 1.75, 1.04), model_rot, cam_rot, scale_px, origin_x, origin_y, Color.WHITE, lock_r)
 
 
 static func _raster_box(

@@ -236,9 +236,9 @@ static func build_voxel_tool(prop_id: String, paint_ramp: String = "") -> Node3D
 		"shovel_flimsy", "shovel", "shovel_golden":
 			_build_shovel(b, pid, paint_ramp)
 		"watering_can_flimsy", "watering_can", "watering_can_golden":
-			_build_watering_can(b, pid, paint_ramp)
+			_build_watering_can(root, b, pid, paint_ramp)
 		"slingshot", "slingshot_golden":
-			_build_slingshot(b, pid, paint_ramp)
+			_build_slingshot(root, b, pid, paint_ramp)
 		"vault_pole":
 			_build_vault_pole(b, paint_ramp)
 		"ladder":
@@ -250,7 +250,7 @@ static func build_voxel_tool(prop_id: String, paint_ramp: String = "") -> Node3D
 		"glow_lightstick":
 			_build_glow_lightstick(root, b)
 		"pinwheel":
-			_build_pinwheel(b)
+			_build_pinwheel(root, b, mat)
 		"uchiwa_fan":
 			_build_uchiwa_fan(b)
 		"gift_sack":
@@ -529,7 +529,7 @@ static func _build_shovel(b: VoxelMeshBuilder, pid: String, paint_ramp: String) 
 # 5. WATERING CANS (flimsy wood stave / standard sky-blue enamel / golden royal fluted)
 #    Origin (0, 0, 0) = EXACT TOP CARRYING HANDLE GRIP!
 # ==============================================================================
-static func _build_watering_can(b: VoxelMeshBuilder, pid: String, paint_ramp: String) -> void:
+static func _build_watering_can(root: Node3D, b: VoxelMeshBuilder, pid: String, paint_ramp: String) -> void:
 	var is_flimsy := pid.ends_with("_flimsy")
 	var is_golden := pid.ends_with("_golden")
 
@@ -571,11 +571,16 @@ static func _build_watering_can(b: VoxelMeshBuilder, pid: String, paint_ramp: St
 	b.rbox(spout_p1 + Vector3(0.0, 0.5, 0.6), Vector3(3.0, 3.0, 1.7), Vector3(-36.0, 0.0, 0.0), rose_c)
 	b.rbox(spout_p1 + Vector3(0.0, 1.0, 1.25), Vector3(3.4, 3.4, 0.75), Vector3(-36.0, 0.0, 0.0), rose_face)
 
+	var spout_anchor := Node3D.new()
+	spout_anchor.name = "SpoutTipAnchor"
+	spout_anchor.position = (spout_p1 + Vector3(0.0, 1.2, 1.7)) * V
+	root.add_child(spout_anchor)
+
 
 # ==============================================================================
 # 6. SLINGSHOTS (standard walnut Y-fork + coral elastic / golden winged fork + ruby)
 # ==============================================================================
-static func _build_slingshot(b: VoxelMeshBuilder, pid: String, paint_ramp: String) -> void:
+static func _build_slingshot(root: Node3D, b: VoxelMeshBuilder, pid: String, paint_ramp: String) -> void:
 	var is_golden := pid.ends_with("_golden")
 	var wood_hi := Color("#F9D86A") if is_golden else Color("#BE884C")
 	var wood_mid := Color("#DFA42B") if is_golden else Color("#925E36")
@@ -603,6 +608,11 @@ static func _build_slingshot(b: VoxelMeshBuilder, pid: String, paint_ramp: Strin
 			b.box(Vector3(sx * 5.4, 10.8, 0.2), Vector3(1.3, 2.2, 1.0), wood_hi)
 		b.beam(Vector3(sx * 4.2, 11.6, 0.0), Vector3(sx * 1.0, 8.8, -3.6), Vector2(0.85, 0.85), band_c)
 	b.box(Vector3(0.0, 8.6, -3.8), Vector3(2.6, 1.9, 1.2), pouch_c)
+
+	var fork_anchor := Node3D.new()
+	fork_anchor.name = "ForkTipAnchor"
+	fork_anchor.position = Vector3(0.0, 10.6, 0.4) * V
+	root.add_child(fork_anchor)
 
 
 # ==============================================================================
@@ -675,6 +685,11 @@ static func _build_star_wand(root: Node3D, b: VoxelMeshBuilder) -> void:
 
 	b.rbox(Vector3(-1.5, 6.8, -0.5), Vector3(0.95, 3.8, 0.75), Vector3(8.0, 0.0, -18.0), rib_sky)
 	b.rbox(Vector3(1.5, 6.5, 0.5), Vector3(0.95, 4.2, 0.75), Vector3(-8.0, 0.0, 18.0), rib_lav)
+
+	var star_anchor := Node3D.new()
+	star_anchor.name = "StarTipAnchor"
+	star_anchor.position = sc * V
+	root.add_child(star_anchor)
 
 	var glow := OmniLight3D.new()
 	glow.name = "StarWandGlow"
@@ -763,7 +778,7 @@ static func _build_glow_lightstick(root: Node3D, b: VoxelMeshBuilder) -> void:
 # ==============================================================================
 # 12. PINWHEEL
 # ==============================================================================
-static func _build_pinwheel(b: VoxelMeshBuilder) -> void:
+static func _build_pinwheel(root: Node3D, b: VoxelMeshBuilder, mat: ShaderMaterial) -> void:
 	var stick_c := Color("#BA864C")
 	var brass := Color("#E2AE36")
 	var blades: Array[Color] = [
@@ -774,13 +789,21 @@ static func _build_pinwheel(b: VoxelMeshBuilder) -> void:
 	]
 	b.box(Vector3(0.0, 4.2, 0.0), Vector3(1.45, 13.6, 1.45), stick_c)
 	b.box(Vector3(0.0, 10.8, 1.1), Vector3(1.7, 1.7, 1.5), brass)
-	var hc := Vector3(0.0, 10.8, 1.2)
+
+	# Separate rotating sub-node so the 4 origami blades genuinely spin in the breeze & on use!
+	var rotor := Node3D.new()
+	rotor.name = "PinwheelBlades"
+	rotor.position = Vector3(0.0, 10.8, 1.2) * V
+	root.add_child(rotor)
+
+	var rb := VoxelMeshBuilder.new()
 	var dirs: Array[Vector2] = [Vector2(1.0, 1.0), Vector2(-1.0, 1.0), Vector2(-1.0, -1.0), Vector2(1.0, -1.0)]
 	for i in range(4):
 		var d := dirs[i]
-		var blade_pos := hc + Vector3(d.x * 2.3, d.y * 2.3, 0.25)
-		b.rbox(blade_pos, Vector3(3.7, 2.8, 0.8), Vector3(d.y * 14.0, -d.x * 16.0, float(i) * 90.0 + 18.0), blades[i])
-		b.rbox(hc + Vector3(d.x * 1.2, d.y * 1.2, 0.7), Vector3(1.7, 1.5, 0.7), Vector3(0.0, 0.0, float(i) * 90.0), blades[i].lightened(0.14))
+		var blade_pos := Vector3(d.x * 2.3, d.y * 2.3, 0.25)
+		rb.rbox(blade_pos, Vector3(3.7, 2.8, 0.8), Vector3(d.y * 14.0, -d.x * 16.0, float(i) * 90.0 + 18.0), blades[i])
+		rb.rbox(Vector3(d.x * 1.2, d.y * 1.2, 0.7), Vector3(1.7, 1.5, 0.7), Vector3(0.0, 0.0, float(i) * 90.0), blades[i].lightened(0.14))
+	rb.commit_to(rotor, mat, "PinwheelBladesMesh")
 
 
 # ==============================================================================

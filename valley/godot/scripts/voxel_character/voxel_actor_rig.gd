@@ -58,7 +58,12 @@ var _swim_submerge_mix := 0.0
 var _game_walk_blend := 0.0
 var _game_seat_blend := 0.0
 var _game_swim_blend := 0.0
+var _game_lie_blend := 0.0
 var _game_clock := 0.0
+var _game_yaw_initialized := false
+var _game_yaw_rad := 0.0
+var _game_prof_head_yaw := 0.0
+var _last_turn_sign := 1.0
 
 
 func _make_bone(parent: Node3D, title: String, pos: Vector3) -> Node3D:
@@ -203,7 +208,9 @@ func refresh(key := "") -> void:
 		locks(int(book.settings.get("locks", 0)))
 	if key in ["", "pin"]:
 		var pin: int = int(book.settings.get("pin", 0))
-		_rebuild_accessory_slots("glasses_round" if pin >= 2 else "none", "pin_clover" if (pin % 2) == 1 else "none")
+		var cid_use: String = String(book.clip_id) if (pin % 2) == 1 else "none"
+		var cdye_use: String = String(book.clip_dye) if (pin % 2) == 1 else ""
+		_rebuild_accessory_slots("glasses_round" if pin >= 2 else "none", cid_use, cdye_use)
 	reindex()
 
 
@@ -251,7 +258,7 @@ func show_layers() -> void:
 		item.visible = (isolated.is_empty() or key == "skin" or key == isolated or (isolated == "hair" and locks_rig.is_ancestor_of(item)))
 		if key == "bottom" and is_full_dress:
 			item.visible = false
-		if item.name in ["Ahoge", "AhogeTip", "CrownCap"] and hide_crown:
+		if item.name in ["Ahoge", "AhogeArc", "AhogeTip", "CrownCap"] and hide_crown:
 			item.visible = false
 	compose_face()
 
@@ -423,8 +430,8 @@ func get_head_top_m() -> float:
 			top_vox += 4.2
 		elif hat_id > 0:
 			top_vox += 2.6
-		elif int(book.settings.get("locks", 0)) in [2, 6, 7]:
-			top_vox += 1.6
+		elif int(book.settings.get("locks", 0)) in [2, 6, 7, 12]:
+			top_vox += 2.2
 	return top_vox * U * scale.y
 
 
@@ -645,6 +652,14 @@ func _build_bangs(parent: Node3D, style: int) -> void:
 				_lock(parent, "TendrilTop_%s" % t, Vector3(1.22, 4.45, 0.96), Vector3(sx * 3.65, 4.35, 4.18), Vector3(0.0, sx * 14.0, sx * 4.0), "front_side")
 				_lock(parent, "TendrilMid_%s" % t, Vector3(1.05, 3.45, 0.92), Vector3(sx * 3.48, 1.25, 4.16), Vector3(4.0, sx * 14.0, sx * 6.0), "front_side")
 				_lock(parent, "TendrilEnd_%s" % t, Vector3(0.88, 2.15, 0.85), Vector3(sx * 3.58, -1.05, 4.05), Vector3(6.0, sx * 12.0, sx * -8.0), "front_side")
+		13: # 潮鲸柔卷发（轻盈蓬松空气刘海 + 眉间水滴碎发 + 柔软贴颊内扣海浪侧发）
+			hair_box(parent, "WhaleBangL", Vector3(2.6, 4.0, 0.96), Rect2i(0, 0, 5, 8), Vector3(-2.70, 6.00, 4.18), Vector3(-2.0, -7.0, 0.0))
+			hair_box(parent, "WhaleBangMid", Vector3(3.2, 4.0, 1.02), Rect2i(5, 0, 6, 8), Vector3(0.0, 6.00, 4.26), Vector3(-3.0, 0.0, 0.0))
+			hair_box(parent, "WhaleBangR", Vector3(2.6, 4.0, 0.96), Rect2i(11, 0, 5, 8), Vector3(2.70, 6.00, 4.18), Vector3(-2.0, 7.0, 0.0))
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				hair_box(parent, "WhaleCheekUp_%s" % t, Vector3(1.32, 4.25, 1.00), Rect2i(0 if sx < 0.0 else 14, 7, 2, 7), Vector3(sx * 3.74, 3.85, 4.08), Vector3(2.0, sx * 14.0, sx * 4.5), "front_side")
+				hair_box(parent, "WhaleCheekTip_%s" % t, Vector3(1.24, 2.55, 0.96), Rect2i(0 if sx < 0.0 else 14, 12, 2, 4), Vector3(sx * 3.52, 1.25, 4.06), Vector3(4.0, sx * 16.0, sx * 12.0), "front_side")
 
 
 func _build_sides(parent: Node3D, style: int) -> void:
@@ -679,6 +694,10 @@ func _build_sides(parent: Node3D, style: int) -> void:
 				_lock(parent, "CrownBraid_%s" % t, Vector3(1.15, 1.25, 4.45), Vector3(sx * 0.28, -0.85, -0.75), Vector3(4.0, 0.0, 0.0))
 				_lock(parent, "OrchidSideA_%s" % t, Vector3(1.45, 4.85, 3.75), Vector3(sx * 0.12, -2.65, -0.55), Vector3(2.0, 0.0, sx * -4.5))
 				_lock(parent, "OrchidSideB_%s" % t, Vector3(1.42, 3.85, 3.25), Vector3(sx * 0.38, -6.25, -0.75), Vector3(5.0, 0.0, sx * -11.0))
+			10: # 潮鲸浪卷侧（蓬松垂肩海浪大卷，尾端外扬渐露冰青卷翘，收于腰际不遮裙摆与鲸尾）
+				_lock(parent, "WhaleSideA_%s" % t, Vector3(1.55, 4.35, 3.85), Vector3(sx * 0.16, -2.12, -0.45), Vector3(2.0, 0.0, sx * -6.0))
+				_lock(parent, "WhaleSideB_%s" % t, Vector3(1.68, 3.85, 3.35), Vector3(sx * 0.65, -5.25, -0.78), Vector3(5.0, 0.0, sx * -15.0))
+				_lock(parent, "WhaleSideC_%s" % t, Vector3(1.55, 2.75, 2.75), Vector3(sx * 1.18, -7.45, -0.95), Vector3(7.0, 0.0, sx * -24.0))
 
 
 func _build_rear(parent: Node3D, style: int) -> void:
@@ -772,6 +791,18 @@ func _build_rear(parent: Node3D, style: int) -> void:
 				var extra := 1.15 if i == 2 else (0.60 if i in [1, 3] else 0.0)
 				_lock(parent, "WolfLongA_%d" % i, Vector3(1.96, 6.45, 2.15), Vector3(xs10[i], 3.10, zs10[i]), Vector3(3.5, 0.0, rzs10[i]))
 				_lock(parent, "WolfLongB_%d" % i, Vector3(1.86, 6.35 + extra, 2.00), Vector3(xs10[i] * 1.08, -2.25 - extra * 0.42, zs10[i] - 0.22), Vector3(4.5, 0.0, rzs10[i] * 1.3))
+		11: # 潮鲸海浪卷（丰盈水波大卷 + 双侧飘逸外卷海浪尾，收在腰裙上方完整露出大鲸鱼摆尾与白围裙蝴蝶结）
+			var xs11: Array[float] = [-3.20, -1.60, 0.0, 1.60, 3.20]
+			var zs11: Array[float] = [-4.12, -4.50, -4.64, -4.50, -4.12]
+			var rzs11: Array[float] = [11.5, 5.5, 0.0, -5.5, -11.5]
+			for i in 5:
+				_lock(parent, "WhaleWaveA_%d" % i, Vector3(2.12, 5.15, 2.18), Vector3(xs11[i], 3.35, zs11[i]), Vector3(4.5, 0.0, rzs11[i]))
+				_lock(parent, "WhaleWaveB_%d" % i, Vector3(2.26, 4.25, 2.12), Vector3(xs11[i] * 1.24, -0.35, zs11[i] - 0.24), Vector3(7.5, 0.0, rzs11[i] * 1.5))
+				_lock(parent, "WhaleWaveC_%d" % i, Vector3(1.98, 2.75, 1.88), Vector3(xs11[i] * 1.40, -2.85, zs11[i] - 0.40), Vector3(5.0, 0.0, rzs11[i] * 1.85))
+			for sx: float in [-1.0, 1.0]:
+				var t: String = "R" if sx < 0.0 else "L"
+				_lock(parent, "WhaleBillow_%s" % t, Vector3(1.95, 4.15, 1.95), Vector3(sx * 4.48, 0.35, -3.65), Vector3(7.0, sx * -18.0, sx * -20.0))
+				_lock(parent, "WhaleBillowTip_%s" % t, Vector3(1.75, 2.45, 1.72), Vector3(sx * 5.05, -1.65, -3.75), Vector3(4.5, sx * -20.0, sx * -26.0))
 
 
 func build_hair(part: String) -> void:
@@ -900,40 +931,112 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 	var stride_phase := float(p.get("stride_phase", 0.0))
 	var run_ratio := clampf(float(p.get("run_ratio", 0.5)), 0.0, 1.0)
 	var seat_target := clampf(float(p.get("seat_weight", 0.0)), 0.0, 1.0)
+	var seat_z_bias_m := float(p.get("seat_z_bias", 0.0))
+	var lie_target := clampf(float(p.get("lying_weight", 0.0)), 0.0, 1.0)
+	var reading := bool(p.get("reading", false))
 	var swim_active := bool(p.get("swim_active", false))
 	var blinking := bool(p.get("blinking", false))
 	var arm_hold := int(p.get("arm_hold_mode", 0))
 	var hand_side := int(p.get("hand_side", 1))
 	var fishing_phase := String(p.get("fishing_phase", ""))
+	var fishing_phase_t := float(p.get("fishing_phase_t", 0.0))
+	var tool_act: Dictionary = p.get("tool_action", {}) as Dictionary
+	var has_tool_act := not tool_act.is_empty() and seat_target < 0.4 and lie_target < 0.4
 	var greet_w := clampf(float(p.get("greet_weight", 0.0)), 0.0, 1.0)
-	var yaw_rad := float(p.get("yaw_rad", 0.0))
-	var profile_head_yaw_deg := float(p.get("profile_head_yaw_deg", 0.0))
+	var target_yaw_rad := float(p.get("yaw_rad", 0.0))
+	var target_prof_yaw := float(p.get("profile_head_yaw_deg", 0.0))
 	var instant := bool(p.get("instant", false))
 
-	rotation = Vector3(0.0, yaw_rad, 0.0)
+	# Smooth 3D voxel turnaround interpolation when moving/turning (never snaps instantaneously like a 2D flip!)
+	if instant or not _game_yaw_initialized:
+		_game_yaw_initialized = true
+		_game_yaw_rad = target_yaw_rad
+		_game_prof_head_yaw = target_prof_yaw
+	elif dt > 0.0:
+		var diff := angle_difference(_game_yaw_rad, target_yaw_rad)
+		if absf(diff) > PI - 0.06:
+			diff = _last_turn_sign * PI
+		elif absf(diff) > 0.05:
+			_last_turn_sign = 1.0 if diff >= 0.0 else -1.0
+		var turn_step := absf(diff) * (1.0 - exp(-11.5 * dt))
+		var min_step := deg_to_rad(360.0) * dt
+		var max_step := deg_to_rad(960.0) * dt
+		var step_rad := clampf(maxf(turn_step, min_step), 0.0, max_step)
+		if absf(diff) <= step_rad:
+			_game_yaw_rad = target_yaw_rad
+		else:
+			_game_yaw_rad = wrapf(_game_yaw_rad + signf(diff) * step_rad, -PI, PI)
+		var head_step := maxf(absf(target_prof_yaw - _game_prof_head_yaw) * 12.0, 140.0) * dt
+		_game_prof_head_yaw = move_toward(_game_prof_head_yaw, target_prof_yaw, head_step)
+
+	rotation = Vector3(0.0, _game_yaw_rad, 0.0)
 	set_blink(blinking)
 
-	var blend_step := 1.0 if (instant or dt <= 0.0) else clampf(dt / 0.12, 0.0, 1.0)
-	_game_walk_blend = move_toward(_game_walk_blend, 1.0 if moving else 0.0, blend_step)
-	_game_seat_blend = seat_target if (instant or dt <= 0.0) else move_toward(_game_seat_blend, seat_target, blend_step)
-	_game_swim_blend = move_toward(_game_swim_blend, 1.0 if swim_active else 0.0, blend_step)
+	var blend_step := 1.0 if instant else (0.0 if dt <= 0.0 else clampf(dt / 0.12, 0.0, 1.0))
+	if blend_step > 0.0:
+		_game_walk_blend = move_toward(_game_walk_blend, 1.0 if moving else 0.0, blend_step)
+		_game_seat_blend = seat_target if instant else move_toward(_game_seat_blend, seat_target, blend_step)
+		_game_lie_blend = lie_target if instant else move_toward(_game_lie_blend, lie_target, blend_step)
+		_game_swim_blend = move_toward(_game_swim_blend, 1.0 if swim_active else 0.0, blend_step)
 
 	# Quantize walk cadence to 12 crisp pixel-art animation steps & exact 0.5-voxel (1-game-pixel) vertical bounce!
+	var rest_w := maxf(_game_seat_blend, _game_lie_blend)
 	var q_phase := roundf(stride_phase / (TAU / 12.0)) * (TAU / 12.0) if _pixel_perfect_enabled else stride_phase
 	var q_walk := 1.0 if (_pixel_perfect_enabled and _game_walk_blend > 0.35) else (0.0 if _pixel_perfect_enabled else _game_walk_blend)
-	var s := sin(q_phase) * q_walk * (1.0 - _game_seat_blend)
+	var s := sin(q_phase) * q_walk * (1.0 - rest_w)
 	var swim_wave := sin(_game_clock * 5.2) * _game_swim_blend
 	var walk_amp := lerpf(0.75, 1.10, run_ratio)
 	var bounce := floorf(absf(s) * 1.45) * 0.5 if _pixel_perfect_enabled else (absf(s) * 0.22 * walk_amp)
 
-	# In Isle/Valley seating, actor.position is already the seat cushion anchor!
-	# Drop pelvis by leg height when seated so hips rest directly on the bench while legs dangle forward.
-	var seat_y_drop := float(metrics["leg_h"]) - 0.50
-	root_pelvis.position.y = (bounce - _game_seat_blend * seat_y_drop) * U
+	# Seated rests the underside of thighs/boots/skirt (-1.24 U below hip) cleanly ON cushion top y=0 (+1.30 U pivot)
+	# and shifts forward by seat_z_bias so the back clears the backrest and boots sit at the front edge!
+	# Bed lying centers the body midpoint at origin (0, 0, 0) with mattress top at y=0 and local +Z -> feet.
+	var seat_y_drop := float(metrics["leg_h"]) - 1.30
+	var hold_k := 0 if hand_side >= 0 else 1
+	var hold_sx := -1.0 if hold_k == 0 else 1.0
+	var act_pelvis_y_u := (float(tool_act.get("pelvis_y_v", 0.0)) * 0.5) if has_tool_act else 0.0
+	var act_spin_deg := float(tool_act.get("pelvis_spin_deg", 0.0)) if has_tool_act else 0.0
+	var act_torso_rot: Vector3 = (tool_act.get("torso_rot_deg", Vector3.ZERO) as Vector3) if has_tool_act else Vector3.ZERO
+	if not has_tool_act and not fishing_phase.is_empty() and rest_w < 0.4:
+		match fishing_phase:
+			"casting":
+				var ct_f := clampf(fishing_phase_t / 0.60, 0.0, 1.0)
+				if ct_f < 0.36:
+					var uu_f := ct_f / 0.36
+					var sm_f := uu_f * uu_f * (3.0 - 2.0 * uu_f)
+					act_torso_rot = Vector3(lerpf(0.0, -14.0, sm_f), lerpf(0.0, hold_sx * 16.0, sm_f), 0.0)
+					act_pelvis_y_u = 0.20 * sm_f
+				elif ct_f < 0.72:
+					var ww_f := (ct_f - 0.36) / 0.36
+					var eo_f := 1.0 - pow(1.0 - ww_f, 3.0)
+					act_torso_rot = Vector3(lerpf(-14.0, 16.0, eo_f), lerpf(hold_sx * 16.0, -hold_sx * 14.0, eo_f), 0.0)
+					act_pelvis_y_u = lerpf(0.20, -0.35, eo_f)
+				else:
+					var st_f := (ct_f - 0.72) / 0.28
+					act_torso_rot = Vector3(lerpf(16.0, 0.0, st_f), lerpf(-hold_sx * 14.0, 0.0, st_f), 0.0)
+					act_pelvis_y_u = lerpf(-0.35, 0.0, st_f)
+			"biting":
+				act_torso_rot = Vector3(-11.0 + sin(fishing_phase_t * 32.0) * 3.5, hold_sx * 8.0, 0.0)
+				act_pelvis_y_u = -0.25
+			"reeling":
+				var rc_f := sin(fposmod(fishing_phase_t * 3.2, 1.0) * PI)
+				act_torso_rot = Vector3(lerpf(-6.0, -16.0, rc_f), hold_sx * lerpf(6.0, 14.0, rc_f), 0.0)
+				act_pelvis_y_u = -0.25 * rc_f
+			"landed":
+				var lc_f := absf(sin(clampf(fishing_phase_t / 0.56, 0.0, 1.0) * PI * 2.0))
+				act_torso_rot = Vector3(-8.0, 0.0, 0.0)
+				act_pelvis_y_u = 0.65 * lc_f
+	var stand_or_sit_y := bounce + act_pelvis_y_u - _game_seat_blend * seat_y_drop
+	var seat_z_u := clampf(seat_z_bias_m / U, 0.0, 2.4) * _game_seat_blend
+	var body_h_u := float(metrics["body_h"])
+	var lie_y := 1.75
+	var lie_z := (body_h_u + 8.0) * 0.5
+	root_pelvis.position = Vector3(0.0, lerpf(stand_or_sit_y, lie_y, _game_lie_blend), lerpf(seat_z_u, lie_z, _game_lie_blend)) * U
+	root_pelvis.rotation_degrees = Vector3(lerpf(0.0, -88.0, _game_lie_blend), act_spin_deg * (1.0 - rest_w), 0.0)
+	torso_pivot.rotation_degrees = act_torso_rot * (1.0 - rest_w)
 
 	# Determine which arm holds a prop (in character local coords: k=0 is Right arm at -X, k=1 is Left arm at +X).
 	# Default hand_side >= 0 uses anatomical Right hand (k=0, "右手"); hand_side < 0 uses Left hand (k=1, "左手").
-	var hold_k := 0 if hand_side >= 0 else 1
 	var lift_vals: Array[float] = [0.0, 0.0]
 
 	for k in 2:
@@ -945,7 +1048,11 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 
 		var leg_walk_x := -sign_x * s * 0.54 * walk_amp
 		var leg_swim_x := -sign_x * swim_wave * 0.45
-		leg.rotation.x = lerpf(leg_walk_x + leg_swim_x, deg_to_rad(-78.0), _game_seat_blend)
+		var leg_act_x := 0.0
+		if has_tool_act and bool(tool_act.get("use_legs", false)):
+			leg_act_x = deg_to_rad(float(tool_act.get("leg_hold_x_deg", 0.0)) if k == hold_k else float(tool_act.get("leg_off_x_deg", 0.0)))
+		var leg_sit_x := lerpf(leg_walk_x + leg_swim_x + leg_act_x, deg_to_rad(-86.0), _game_seat_blend)
+		leg.rotation.x = lerpf(leg_sit_x, deg_to_rad(4.0), _game_lie_blend)
 
 		var arm_x := sign_x * s * 24.0 * walk_amp
 		var arm_y := 0.0
@@ -954,10 +1061,40 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		var elbow_z := 0.0
 		var f_lift := 0.0
 
-		if _game_swim_blend > 0.05:
+		if _game_lie_blend > 0.5:
+			var breath := sin(_game_clock * 2.2) * 1.6
+			arm_x = -10.0 + breath
+			arm_z = sign_x * 11.0
+			elbow_x = -14.0
+		elif _game_swim_blend > 0.05:
 			arm_x = lerpf(arm_x, -36.0 + sign_x * swim_wave * 24.0, _game_swim_blend)
 			arm_z = lerpf(arm_z, sign_x * (34.0 + absf(swim_wave) * 18.0), _game_swim_blend)
 			elbow_x = -22.0 * _game_swim_blend
+		elif reading and _game_seat_blend > 0.4:
+			# Cradling an open book comfortably with both hands wrapped around left/right book edges while seated!
+			arm_x = -54.0
+			arm_y = -sign_x * 10.0
+			arm_z = sign_x * 4.0
+			elbow_x = -26.0
+			elbow_z = 0.0
+		elif has_tool_act and k == hold_k:
+			var ha: Vector3 = tool_act.get("hold_arm_deg", Vector3(-34.0, 0.0, sign_x * 18.0)) as Vector3
+			var he: Vector3 = tool_act.get("hold_elbow_deg", Vector3(-18.0, 0.0, 0.0)) as Vector3
+			f_lift = float(tool_act.get("hold_lift", 0.0))
+			arm_x = ha.x
+			arm_y = ha.y
+			arm_z = ha.z
+			elbow_x = he.x
+			elbow_z = he.z
+		elif has_tool_act and k != hold_k and bool(tool_act.get("use_off_arm", false)):
+			var oa: Vector3 = tool_act.get("off_arm_deg", Vector3.ZERO) as Vector3
+			var oe: Vector3 = tool_act.get("off_elbow_deg", Vector3.ZERO) as Vector3
+			f_lift = float(tool_act.get("off_lift", 0.0))
+			arm_x = oa.x
+			arm_y = oa.y
+			arm_z = oa.z
+			elbow_x = oe.x
+			elbow_z = oe.z
 		elif greet_w > 0.02 and k == hold_k:
 			f_lift = greet_w
 			arm_x = 0.0
@@ -968,11 +1105,34 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 			if not fishing_phase.is_empty():
 				match fishing_phase:
 					"casting":
-						arm_x = -54.0
+						var ct_a := clampf(fishing_phase_t / 0.60, 0.0, 1.0)
+						if ct_a < 0.36:
+							var uu := ct_a / 0.36
+							arm_x = lerpf(-38.0, -118.0, uu * uu * (3.0 - 2.0 * uu))
+							elbow_x = lerpf(-16.0, -32.0, uu)
+							f_lift = 0.68 * uu
+						elif ct_a < 0.72:
+							var ww := (ct_a - 0.36) / 0.36
+							arm_x = lerpf(-118.0, -28.0, 1.0 - pow(1.0 - ww, 3.0))
+							elbow_x = lerpf(-32.0, -10.0, ww)
+							f_lift = lerpf(0.68, 0.16, ww)
+						else:
+							var st_a := (ct_a - 0.72) / 0.28
+							arm_x = lerpf(-28.0, -40.0, st_a)
+							elbow_x = lerpf(-10.0, -18.0, st_a)
+							f_lift = lerpf(0.16, 0.10, st_a)
+					"nibbling":
+						arm_x = -40.0 + sin(fishing_phase_t * 18.0) * 6.0
 						elbow_x = -20.0
-					"biting", "reeling":
-						arm_x = -46.0 + sin(_game_clock * 18.0) * 8.0
-						elbow_x = -28.0
+					"biting":
+						arm_x = -58.0 + sin(fishing_phase_t * 32.0) * 10.0
+						elbow_x = -32.0
+						f_lift = 0.32
+					"reeling":
+						var rc := sin(fposmod(fishing_phase_t * 3.2, 1.0) * PI)
+						arm_x = lerpf(-34.0, -76.0, rc) + sin(fishing_phase_t * 28.0) * 5.0
+						elbow_x = lerpf(-18.0, -36.0, rc)
+						f_lift = 0.42 * rc
 					"landed":
 						f_lift = 0.85
 						arm_z = sign_x * 86.0
@@ -1002,10 +1162,13 @@ func apply_game_pose(dt: float, p: Dictionary) -> void:
 		up.rotation_degrees = Vector3(arm_x, arm_y, arm_z)
 		lower.rotation_degrees = Vector3(elbow_x, 0.0, elbow_z)
 
-	var head_pitch := 0.0 if _pixel_perfect_enabled else (-2.5 * maxf(lift_vals[0], lift_vals[1]))
+	var act_head_pitch := float(tool_act.get("head_pitch_deg", 0.0)) if has_tool_act else 0.0
+	var base_head_pitch := (0.0 if _pixel_perfect_enabled else (-2.5 * maxf(lift_vals[0], lift_vals[1]))) + act_head_pitch
+	var head_pitch := lerpf(base_head_pitch, 6.0, _game_lie_blend)
 	var head_roll := 0.0 if _pixel_perfect_enabled else (s * 1.4)
-	head_pivot.rotation_degrees = Vector3(head_pitch, profile_head_yaw_deg, head_roll)
-	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 0.0) * U
+	head_pivot.rotation_degrees = Vector3(head_pitch, lerpf(_game_prof_head_yaw, 0.0, _game_lie_blend), head_roll)
+	# Pillow lift (+1.55 U along local +Z -> world +Y when lying flat) keeps head cushioned on mattress without torso floating!
+	head_pivot.position = Vector3(0.0, float(metrics["body_h"]), 1.55 * _game_lie_blend) * U
 	_apply_hair_avoidance(lift_vals[0], lift_vals[1])
 	_sync_pixel_snap_origin()
 
@@ -1088,9 +1251,13 @@ func locks(id: int) -> void:
 					var w := 1.45 - float(bi) * 0.08
 					lock_block("TwinBraid_%s_%d" % [t, bi], Vector3(w, 1.58, w * 0.92), Vector3(sx * (3.45 - float(bi) * 0.18), 3.65 - float(bi) * 1.38, 2.45 + float(bi) * 0.14), Vector3(10.0 * sgn, sx * 10.0, 14.0 * sgn), "braid")
 				_add_solid_cuboid(locks_rig, "TwinBraidTie_%s" % t, Vector3(1.05, 0.78, 0.98), "#D66A78", Vector3(sx * 2.75, -1.55, 2.95))
+		12: # 潮鲸大呆毛（标志性向左上方高拱的饱满水波呆毛，从白蕾丝发带上方优雅探出清晰弯弧）
+			lock_block("Ahoge", Vector3(1.18, 2.45, 1.12), Vector3(-0.35, 9.85, 0.32), Vector3(-8.0, 0.0, 22.0))
+			lock_block("AhogeArc", Vector3(2.05, 1.25, 1.08), Vector3(-1.55, 11.35, 0.40), Vector3(-8.0, 0.0, 14.0))
+			lock_block("AhogeTip", Vector3(1.22, 1.75, 1.04), Vector3(-2.85, 10.75, 0.45), Vector3(-6.0, 0.0, -34.0))
 
 
-func _rebuild_accessory_slots(glasses_id: String, clip_id: String) -> void:
+func _rebuild_accessory_slots(glasses_id: String, clip_id: String, clip_dye: String = "") -> void:
 	_clear_children(glasses_socket)
 	_clear_children(clip_socket)
 	if glasses_id == "glasses_round":
@@ -1099,9 +1266,41 @@ func _rebuild_accessory_slots(glasses_id: String, clip_id: String) -> void:
 			var stg: String = "R" if sxg < 0.0 else "L"
 			_add_solid_cuboid(glasses_socket, "RimTop_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, 0.95, 0.0))
 			_add_solid_cuboid(glasses_socket, "RimBot_%s" % stg, Vector3(2.35, 0.34, 0.34), "#413647", Vector3(sxg, -0.95, 0.0))
-	if clip_id == "pin_clover":
-		clip_socket.rotation_degrees = Vector3(-6.0, -14.0, 12.0)
-		_add_solid_cuboid(clip_socket, "LeafTL", Vector3(1.02, 1.02, 0.48), "#62D648", Vector3(-0.58, 0.58, 0.0))
-		_add_solid_cuboid(clip_socket, "LeafTR", Vector3(1.02, 1.02, 0.48), "#46A339", Vector3(0.58, 0.58, 0.0))
-		_add_solid_cuboid(clip_socket, "LeafBL", Vector3(1.02, 1.02, 0.48), "#46A339", Vector3(-0.58, -0.58, 0.0))
-		_add_solid_cuboid(clip_socket, "LeafBR", Vector3(1.02, 1.02, 0.48), "#62D648", Vector3(0.58, -0.58, 0.0))
+	if clip_id.is_empty() or clip_id == "none":
+		return
+	var has_dye := clip_dye.length() == 6 and clip_dye.is_valid_hex_number(false)
+	var dc := Color(clip_dye) if has_dye else Color.WHITE
+	clip_socket.rotation_degrees = Vector3(-6.0, -14.0, 12.0)
+	match clip_id:
+		"pin_daisy":
+			var pet_h := "#" + dc.lightened(0.18).to_html(false) if has_dye else "#FAF6EC"
+			var bud_h := "#" + dc.darkened(0.18).to_html(false) if has_dye else "#F4C244"
+			_add_solid_cuboid(clip_socket, "DaisyH", Vector3(2.45, 0.92, 0.44), pet_h, Vector3.ZERO)
+			_add_solid_cuboid(clip_socket, "DaisyV", Vector3(0.92, 2.45, 0.44), pet_h, Vector3.ZERO)
+			_add_solid_cuboid(clip_socket, "DaisyCore", Vector3(0.95, 0.95, 0.62), bud_h, Vector3(0.0, 0.0, 0.14))
+		"pin_bow":
+			var bow_h := "#" + dc.to_html(false) if has_dye else "#E26D84"
+			var bow_d := "#" + dc.darkened(0.22).to_html(false) if has_dye else "#B84962"
+			_add_solid_cuboid(clip_socket, "BowL", Vector3(1.38, 1.25, 0.50), bow_h, Vector3(-0.98, 0.15, 0.0), Vector3(0.0, 0.0, 14.0))
+			_add_solid_cuboid(clip_socket, "BowR", Vector3(1.38, 1.25, 0.50), bow_h, Vector3(0.98, 0.15, 0.0), Vector3(0.0, 0.0, -14.0))
+			_add_solid_cuboid(clip_socket, "BowKnot", Vector3(0.85, 0.85, 0.65), bow_d, Vector3(0.0, 0.10, 0.12))
+			_add_solid_cuboid(clip_socket, "BowTailL", Vector3(0.55, 1.20, 0.38), bow_d, Vector3(-0.45, -0.78, -0.04), Vector3(0.0, 0.0, -16.0))
+			_add_solid_cuboid(clip_socket, "BowTailR", Vector3(0.55, 1.20, 0.38), bow_d, Vector3(0.45, -0.78, -0.04), Vector3(0.0, 0.0, 16.0))
+		"pin_leaf":
+			var lf_a := "#" + dc.to_html(false) if has_dye else "#67BF58"
+			var lf_b := "#" + dc.lightened(0.20).to_html(false) if has_dye else "#9CE072"
+			_add_solid_cuboid(clip_socket, "LeafMain", Vector3(2.35, 0.95, 0.48), lf_a, Vector3(0.15, 0.15, 0.0), Vector3(0.0, 0.0, -24.0))
+			_add_solid_cuboid(clip_socket, "LeafBud", Vector3(1.25, 0.72, 0.50), lf_b, Vector3(-0.65, -0.35, 0.08), Vector3(0.0, 0.0, 26.0))
+		"pin_star":
+			var st_a := "#" + dc.to_html(false) if has_dye else "#FAD45E"
+			var st_b := "#" + dc.lightened(0.24).to_html(false) if has_dye else "#FFF1A8"
+			_add_solid_cuboid(clip_socket, "StarSqA", Vector3(1.68, 1.68, 0.48), st_a, Vector3.ZERO)
+			_add_solid_cuboid(clip_socket, "StarSqB", Vector3(1.68, 1.68, 0.50), st_a, Vector3.ZERO, Vector3(0.0, 0.0, 45.0))
+			_add_solid_cuboid(clip_socket, "StarCore", Vector3(0.88, 0.88, 0.64), st_b, Vector3(0.0, 0.0, 0.12))
+		_:
+			var cl_hi := "#" + dc.lightened(0.10).to_html(false) if has_dye else "#62D648"
+			var cl_dk := "#" + dc.darkened(0.18).to_html(false) if has_dye else "#46A339"
+			_add_solid_cuboid(clip_socket, "LeafTL", Vector3(1.02, 1.02, 0.48), cl_hi, Vector3(-0.58, 0.58, 0.0))
+			_add_solid_cuboid(clip_socket, "LeafTR", Vector3(1.02, 1.02, 0.48), cl_dk, Vector3(0.58, 0.58, 0.0))
+			_add_solid_cuboid(clip_socket, "LeafBL", Vector3(1.02, 1.02, 0.48), cl_dk, Vector3(-0.58, -0.58, 0.0))
+			_add_solid_cuboid(clip_socket, "LeafBR", Vector3(1.02, 1.02, 0.48), cl_hi, Vector3(0.58, -0.58, 0.0))

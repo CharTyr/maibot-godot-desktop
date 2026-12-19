@@ -387,7 +387,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 		var rng := IsleRngScript.for_stream(session.world_seed, "native_fruit", 0)
 		var nat_fruit := fruit_pool[rng.randi_range(0, fruit_pool.size() - 1)] if not fruit_pool.is_empty() else "fruit_apple"
 		var gen_res := session.commit_op("system", "init_new_isle", func() -> Dictionary:
-			IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, "晴风岛")
+			IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, "MaiValley")
 			trees.native_fruit = nat_fruit
 			_tag_fruit_trees(nat_fruit)
 			# Only settle Day-1 rollover immediately when skipping checkin; normal fresh saves settle ONCE at complete_checkin!
@@ -402,7 +402,7 @@ func boot(p_game: Node, args: PackedStringArray = PackedStringArray(), p_custom_
 				if not pitch.ok:
 					return pitch
 				onboarding.phase = IsleOnboardingScript.PHASE_NAMING_CEREMONY
-				onboarding.complete_naming_ceremony("晴风岛", nook_miles)
+				onboarding.complete_naming_ceremony("MaiValley", nook_miles)
 				onboarding.wake_up_day2(wallet)
 				wallet.add_pocket_bells(2500, false)
 				villagers.ensure_m4_bootstrap(db, tile_map)
@@ -2759,7 +2759,7 @@ func _update_context_prompt(pc: Vector2i) -> void:
 		var atm_c := Vector2i(po.x + 1, po.y + 1)
 		if pc.distance_to(atm_c) <= 2.2:
 			_last_context_target = {"kind": "nook_stop"}
-			ui_root.hud.set_context_prompt("使用晴风终端机")
+			ui_root.hud.set_context_prompt("使用服务终端机")
 			return
 		var diy_stump_c := Vector2i(po.x + 4, po.y + 1)
 		if pc.distance_to(diy_stump_c) <= 2.2:
@@ -2784,7 +2784,7 @@ func _update_context_prompt(pc: Vector2i) -> void:
 			var hr_now := int(clock.get_datetime().get("hour", 10))
 			var open_now := (not shop.is_renovating_on_day(clock.get_current_day_key())) and IsleShopScript.is_store_open(hr_now, town_hall)
 			_last_context_target = {"kind": "enter_shop_t2" if (open_now and shop.stage >= IsleShopScript.STAGE_T2) else "shop", "dropoff": not open_now}
-			ui_root.hud.set_context_prompt(("进入晴风杂货铺" if open_now else "使用 24h 收购箱"))
+			ui_root.hud.set_context_prompt(("进入杂货铺" if open_now else "使用 24h 收购箱"))
 			return
 	if not on_tour and tailor != null and tailor.stage >= IsleTailorScript.STAGE_OPEN and tailor.site_cell.x >= 0:
 		var tc_door := Vector2i(tailor.site_cell.x + 2, tailor.site_cell.y + 3)
@@ -3372,7 +3372,7 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 			return {"ok": false, "reason": "not_in_checkin"}
 		clock.initialize_fresh(hemi, clock.sim_now_utc_override)
 		var lake := ui_root != null and ui_root.onboarding_ui != null and ui_root.onboarding_ui.chosen_lake
-		IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, IsleIslandGenScript.LAKE_NAMES[layout_idx] if lake else "晴风岛", lake)
+		IsleIslandGenScript.generate_island(tile_map, session.world_seed, layout_idx, hemi, IsleIslandGenScript.LAKE_NAMES[layout_idx] if lake else "MaiValley", lake)
 		trees.native_fruit = nat_fruit
 		trees.daily_secret_day = -1
 		nook_miles.stats.clear()
@@ -3393,7 +3393,10 @@ func _on_checkin_completed(p_name: String, preset_id: String, hemi: String, layo
 		return onboarding.complete_checkin(p_name, preset_id, hemi, layout_idx, clock.get_date_key_string(), nat_fruit, bm, bd, c_rec)
 	)
 	if not bool(res.get("ok", false)):
-		ui_root.show_toast("存档保存失败，请检查存档状态后重试")
+		if res.get("reason") == "not_owned":
+			ui_root.show_toast("请换上初始衣物再登记")
+		else:
+			ui_root.show_toast("存档保存失败，请检查存档状态后重试")
 		return
 	_checkin_vista_active = false
 	_checkin_saved_cam.clear()
@@ -3604,10 +3607,10 @@ func _talk_to_npc(npc_id: String) -> void:
 		var ev_m := seasonal_events.evaluate_active_event(clock, db) if seasonal_events != null else {}
 		if not bool(ev_m.get("rolled_back", false)) and (String(ev_m.get("id", "")) in ["nye_countdown", "spring_festival", "cherry_blossom"] or bool(ev_m.get("dec25_stocking_window", false))):
 			var ev_eid := "winter_gift_eve" if bool(ev_m.get("dec25_stocking_window", false)) else String(ev_m.get("id", ""))
-			var ev_lbl := "开启 12/25 冬夜壁挂长袜" if ev_eid == "winter_gift_eve" else ("进入晴风迎春灯会" if ev_eid == "spring_festival" else ("进入跨年倒计时活动" if ev_eid == "nye_countdown" else "打开樱花祭手账"))
+			var ev_lbl := "开启 12/25 冬夜壁挂长袜" if ev_eid == "winter_gift_eve" else ("进入迎春灯会" if ev_eid == "spring_festival" else ("进入跨年倒计时活动" if ev_eid == "nye_countdown" else "打开樱花祭手账"))
 			ui_root.open_dialogue([{
 				"speaker_id": "steward_mai",
-				"text": "欢迎来到晴风广场，%s！今天岛上正逢特别节庆呢，要一起参与吗？" % onboarding.player_name,
+				"text": "欢迎来到中心广场，%s！今天岛上正逢特别节庆呢，要一起参与吗？" % onboarding.player_name,
 				"choices": [
 					{"id": "open_event", "label": ev_lbl},
 					{"id": "normal_steward", "label": "办理日常岛务 / 建房"},
@@ -3625,7 +3628,7 @@ func _talk_to_npc(npc_id: String) -> void:
 		var ev_k := seasonal_events.evaluate_active_event(clock, db) if seasonal_events != null else {}
 		if not bool(ev_k.get("rolled_back", false)) and (String(ev_k.get("id", "")) in ["nye_countdown", "spring_festival", "cherry_blossom"] or bool(ev_k.get("dec25_stocking_window", false))):
 			var ev_keid := "winter_gift_eve" if bool(ev_k.get("dec25_stocking_window", false)) else String(ev_k.get("id", ""))
-			var ev_klbl := "开启 12/25 冬夜壁挂长袜" if ev_keid == "winter_gift_eve" else ("进入晴风迎春灯会" if ev_keid == "spring_festival" else ("进入跨年倒计时活动" if ev_keid == "nye_countdown" else "打开樱花祭手账"))
+			var ev_klbl := "开启 12/25 冬夜壁挂长袜" if ev_keid == "winter_gift_eve" else ("进入迎春灯会" if ev_keid == "spring_festival" else ("进入跨年倒计时活动" if ev_keid == "nye_countdown" else "打开樱花祭手账"))
 			ui_root.open_dialogue([{
 				"speaker_id": "secretary_kui",
 				"text": "岛主你好呀！今天正好是岛上的节庆时光，需要我为你打开活动面板还是服务处评定呢？",
@@ -3701,7 +3704,7 @@ func _talk_to_npc(npc_id: String) -> void:
 		ui_root.open_dialogue([{
 			"speaker_id": npc_id,
 			"text": "你好呀，%s！这里风景真迷人，我都想留下来长住了呢，%s～" % [onboarding.player_name, cv_cp],
-			"choices": [{"id": "recruit", "label": "邀请搬来晴风岛住！"}],
+			"choices": [{"id": "recruit", "label": "邀请搬来MaiValley住！"}],
 		}], func(cid: String) -> void:
 			if cid == "recruit": _on_recruit_villager(npc_id)
 		)
@@ -3759,7 +3762,7 @@ func _talk_to_steward() -> void:
 						return
 					world_props.rebuild_landmarks(onboarding)
 					ui_root.refresh_all_views()
-					ui_root.onboarding_ui.open_naming("晴风岛")
+					ui_root.onboarding_ui.open_naming("MaiValley")
 				)
 			else:
 				ui_root.open_dialogue([{
@@ -3770,7 +3773,7 @@ func _talk_to_steward() -> void:
 					],
 				}])
 		IsleOnboardingScript.PHASE_NAMING_CEREMONY:
-			ui_root.onboarding_ui.open_naming("晴风岛")
+			ui_root.onboarding_ui.open_naming("MaiValley")
 		IsleOnboardingScript.PHASE_DAY1_SLEEP:
 			ui_root.open_dialogue([{"speaker_id": "steward_mai", "text": "新岛名听着真舒心！忙碌了一天，回你的露营帐篷好好睡一觉吧，明天一早有份大礼送你。"}])
 		_:
@@ -3778,17 +3781,17 @@ func _talk_to_steward() -> void:
 			if onboarding.relocation_paid:
 				debt_s = "当前房贷余额 %s G" % IsleWalletScript.format_number(home.loan_balance)
 			var choices: Array = [
-				{"id": "nook_stop", "label": "打开晴风终端机 (ATM/兑换/网购)"},
+				{"id": "nook_stop", "label": "打开服务终端机 (ATM/兑换/网购)"},
 				{"id": "home", "label": "住宅扩建与仓库管理"},
 				{"id": "town_hall", "label": "岛歌 / 岛旗 / 条例与公共建设"},
 				{"id": "diy", "label": "使用 DIY 工作台"},
 			]
 			if town_hall != null and town_hall.stage == 0 and villagers != null and villagers.get_villager_count() >= 3 and shop != null and shop.stage >= 1:
-				choices.push_front({"id": "upgrade_hall", "label": "升级为「岛屿服务处大楼」（小葵到任）"})
+				choices.push_front({"id": "upgrade_hall", "label": "升级为「居民服务处大楼」（小葵到任）"})
 			var critter_slot := _find_first_donatable_critter_slot()
 			if MUSEUM_ENABLED and museum.stage == IsleMuseumScript.STAGE_NONE and critter_slot >= 0:
 				choices.append({"id": "donate_mai", "label": "交出生物筹建博物馆 (%d/5)" % museum.total_donations()})
-			choices.append({"id": "miles", "label": "查看晴风里程"})
+			choices.append({"id": "miles", "label": "查看家园里程"})
 			ui_root.open_dialogue([{
 				"speaker_id": "steward_mai",
 				"text": "欢迎来到%s服务处！%s。广场两侧有终端机和 DIY 树桩随时使用。" % [onboarding.island_name, debt_s],
@@ -3876,8 +3879,8 @@ func _do_sleep_into_day2() -> void:
 	ui_root.refresh_all_views()
 	ui_root.open_dialogue([
 		{"speaker_id": "steward_mai", "text": "早安，%s！欢迎迎来「%s」崭新的清晨！" % [onboarding.player_name, onboarding.island_name]},
-		{"speaker_id": "steward_mai", "text": "这是专属岛民的「晴风手机」，地图、护照与里程+ 都已经装好，左上角随时能打开。"},
-		{"speaker_id": "steward_mai", "text": "另外，这次移居套餐的费用是 49,800 G——也可以用 5,000 晴风里数轻松结清，慢慢享受海岛生活吧！"},
+		{"speaker_id": "steward_mai", "text": "这是专属岛民的「双屏掌机」，地图、护照与里程+ 都已经装好，左上角随时能打开。"},
+		{"speaker_id": "steward_mai", "text": "另外，这次移居套餐的费用是 49,800 G——也可以用 5,000 里程里数轻松结清，慢慢享受海岛生活吧！"},
 	])
 
 
@@ -4327,7 +4330,7 @@ func _on_diy_craft(recipe_id: String, batch_qty: int) -> void:
 		if r_d == "wrong_station":
 			ui_root.show_toast("请到炉灶/红砖烤炉处进行料理，或到工作台做手作哦")
 		elif r_d == "cooking_locked":
-			ui_root.show_toast("请先在晴风终端机兑换「料理达人配方+」解锁烹饪")
+			ui_root.show_toast("请先在服务终端机兑换「料理达人配方+」解锁烹饪")
 		else:
 			ui_root.show_toast("口袋空间或材料不足，未能制作")
 
@@ -4495,7 +4498,7 @@ func _talk_to_shop_twin(npc_id: String) -> void:
 	if t1_closed:
 		choices.append({"id": "dropoff", "label": "使用 24h 收购箱（八折次日入账）"})
 	else:
-		choices.append({"id": "buy", "label": "逛逛晴风杂货铺"})
+		choices.append({"id": "buy", "label": "逛逛杂货铺"})
 		choices.append({"id": "sell", "label": "出售口袋里的物品"})
 		if TURNIPS_ENABLED:
 			choices.append({"id": "turnip", "label": "查看大头菜行情"})
@@ -4506,7 +4509,7 @@ func _talk_to_shop_twin(npc_id: String) -> void:
 	var open_h: int = town_hall.get_shop_open_hour() if town_hall != null else 8
 	var close_h: int = town_hall.get_shop_close_hour() if town_hall != null else 22
 	var hrs_str := "%02d:00–%02d:00" % [open_h, close_h]
-	var intro := "杂货铺营业时间为 %s，打烊期间可以把物品放进门口的 24h 收购箱哦！" % hrs_str if t1_closed else "欢迎光临晴风杂货铺！今天想挑些家具工具，还是出手刚收获的战利品呢？"
+	var intro := "杂货铺营业时间为 %s，打烊期间可以把物品放进门口的 24h 收购箱哦！" % hrs_str if t1_closed else "欢迎光临杂货铺！今天想挑些家具工具，还是出手刚收获的战利品呢？"
 	if shop.stage == IsleShopScript.STAGE_TENT_COUNTER and home.stage >= 1:
 		intro = "我们正在筹备一间真正的木构杂货铺！如果你口袋里有木材、软木、硬木或铁矿石，可以随时捐给我们建新店哦！"
 	ui_root.open_dialogue([{"speaker_id": npc_id, "text": intro, "choices": choices}], func(cid: String) -> void:
@@ -4537,7 +4540,7 @@ func _do_donate_shop_t1() -> void:
 			if player_actor != null:
 				player_actor.show_pixel_bubble("heart", "", 2.4)
 			ui_root.open_dialogue([
-				{"speaker_id": "twin_lizi", "text": "所有建材都凑齐啦！晴风杂货铺实体新店正式落成开业！"},
+				{"speaker_id": "twin_lizi", "text": "所有建材都凑齐啦！杂货铺实体新店正式落成开业！"},
 				{"speaker_id": "twin_songguo", "text": "以后每天 08:00–22:00 欢迎光临新店，打烊后也可以用门口的 24h 收购箱哦！"},
 			])
 		else:
@@ -5740,6 +5743,19 @@ func _seat_approach(entry: Dictionary, hint: Vector3) -> Vector3:
 	return interior_stage.walk.clamp_to_nearest_walkable(_indoor_seat(entry, hint).stand_front_pos)
 
 
+func _bed_seat(entry: Dictionary, hint: Vector3, slot := -1) -> Dictionary:
+	# Keep the selected side for walking up and getting out. A reclining
+	# character occupies the middle of the mattress, not the seat at its edge.
+	var seat := _indoor_seat(entry, hint, slot)
+	var center: Vector3 = entry.world_pos
+	center.y = seat.anchor_pos.y
+	seat.anchor_pos = center
+	if entry.id == "camp_cot":
+		# The two daybed cushions act as pillows at opposite ends of the X axis.
+		seat.facing_deg = float(entry.get("rot", 0)) + (90.0 if seat.slot == 0 else -90.0)
+	return seat
+
+
 func _restore_bed(bed: Dictionary) -> void:
 	var entry := interior_stage.get_furniture_entry(bed.get("uid", ""))
 	if not entry.has("world_pos") or not db.item_has_tag(entry.id, "bed"):
@@ -5750,7 +5766,7 @@ func _restore_bed(bed: Dictionary) -> void:
 				break
 	if not entry.has("world_pos") or not db.item_has_tag(entry.id, "bed"):
 		return
-	var seat := _indoor_seat(entry, player_actor.current_anchor_pos, int(bed.get("slot", -1)))
+	var seat := _bed_seat(entry, player_actor.current_anchor_pos, int(bed.get("slot", -1)))
 	_take_seat(seat, true, true)
 	_indoor_stand_pos = interior_stage.walk.clamp_to_nearest_walkable(seat.stand_front_pos)
 
@@ -5865,7 +5881,7 @@ func _do_upgrade_town_hall(immediate: bool = true) -> void:
 			world_props.spawn_building_ceremony_fx(tile_map.cell_center_world(po_th.x + 3, po_th.y + 1))
 			_sync_main_island_npcs()
 			_sync_world_visual_hooks()
-		ui_root.show_toast("晴风岛屿服务处大楼落成！小葵已正式到任柜台！")
+		ui_root.show_toast("居民服务处大楼落成！小葵已正式到任柜台！")
 		ui_root.refresh_all_views()
 	else:
 		ui_root.show_toast("需入住至少 3 位伙伴且杂货铺落成实体店后才能升级服务处")
@@ -6160,7 +6176,7 @@ func _on_recruit_villager(vid: String) -> void:
 				_sync_main_island_npcs()
 				world_props.sync_active_props(IsleTileMapScript.cell_to_acre(pc.x, pc.y), 1, true)
 		if ui_root != null:
-			ui_root.show_toast("太棒了！「%s」欣然同意搬来晴风岛定居！" % vname)
+			ui_root.show_toast("太棒了！「%s」欣然同意搬来MaiValley 定居！" % vname)
 			ui_root.refresh_all_views()
 	else:
 		var rr := String(res.get("reason", ""))
@@ -6197,7 +6213,7 @@ func depart_mystery_tour(force_archetype: String = "") -> Dictionary:
 	)
 	if not bool(plan_res.get("ok", false)):
 		if ui_root != null:
-			ui_root.show_toast("需要 1 张「晴风旅行券」才能飞往素材离岛" if String(plan_res.get("reason", "")) == "need_nook_miles_ticket" else "离岛起飞准备失败，旅行券未扣除")
+			ui_root.show_toast("需要 1 张「远行券」才能飞往素材离岛" if String(plan_res.get("reason", "")) == "need_nook_miles_ticket" else "离岛起飞准备失败，旅行券未扣除")
 		return plan_res
 	_deactivate_terraforming_helmet()
 	var res := mystery_tour.activate_tour_runtime(tile_map, plan_res)
@@ -6304,7 +6320,7 @@ func return_from_mystery_tour() -> Dictionary:
 	_sync_world_visual_hooks()
 	check_and_apply_day_rollover()
 	if ui_root != null:
-		ui_root.show_toast("水上飞机平安返航晴风岛！")
+		ui_root.show_toast("水上飞机平安返航MaiValley！")
 		ui_root.refresh_all_views()
 	return ret
 
@@ -6764,7 +6780,7 @@ func enter_shop_t2() -> Dictionary:
 	var hr := int(clock.get_datetime().get("hour", 10))
 	if shop.is_renovating_on_day(clock.get_current_day_key()) or not IsleShopScript.is_store_open(hr, town_hall):
 		if ui_root != null:
-			ui_root.show_toast("晴风杂货铺暂未营业，可使用门口 24h 收购箱")
+			ui_root.show_toast("杂货铺暂未营业，可使用门口 24h 收购箱")
 		return {"ok": false, "reason": "store_closed"}
 	var room_dict := {
 		"theme": "terracotta_bakery",
@@ -6783,7 +6799,7 @@ func enter_shop_t2() -> Dictionary:
 	if ui_root != null:
 		ui_root.close_all_modals()
 	_deactivate_terraforming_helmet()
-	var res := interior_stage.enter_custom_room("shop_t2", "晴风杂货铺 · 二代店", room_dict, false)
+	var res := interior_stage.enter_custom_room("shop_t2", "杂货铺 · 二代店", room_dict, false)
 	if bool(res.get("ok", false)):
 		_play_world_foley("door_step")
 		ValleyPocketUiTheme.play_sfx("open", self)
@@ -6959,7 +6975,7 @@ func _on_design_flag(design_id: String) -> void:
 		if world_props != null:
 			world_props.refresh_island_flag(town_hall)
 		if ui_root != null:
-			ui_root.design_modal.set_status("已设为晴风岛岛旗！")
+			ui_root.design_modal.set_status("已设为家园旗帜！")
 			ui_root.show_toast("岛旗已更新为你的专属设计！")
 			ui_root.refresh_all_views()
 
@@ -6983,7 +6999,7 @@ func _open_m5_visitor(vid: String) -> void:
 			if bool(kr.get("ok", false)) and ui_root != null:
 				ValleyPocketUiTheme.play_sfx("success", self)
 				_sync_world_visual_hooks()
-				ui_root.open_dialogue([{"speaker_id": "tailor_fangsha", "text": "谢谢你这么捧场！我和姐姐织锦决定在晴风岛开一家正式的「云锦衣坊」，施工包已经寄到你家信箱啦！"}])
+				ui_root.open_dialogue([{"speaker_id": "tailor_fangsha", "text": "谢谢你这么捧场！我和姐姐织锦决定在MaiValley开一家正式的「云锦衣坊」，施工包已经寄到你家信箱啦！"}])
 				ui_root.refresh_all_views()
 				return
 	if ui_root != null:
@@ -7334,7 +7350,7 @@ func evaluate_island_op(silent: bool = false) -> Dictionary:
 			if not silent:
 				var st := int(res.get("stars", 1))
 				ui_root.town_hall_modal.set_status("评估完成：%d 星（发展 %d · 自然 %d）" % [st, int(res.get("dev_pts", 0)), int(res.get("scenery_pts", 0))])
-				ui_root.show_toast("晴风岛当前评价：%d 星 · %s" % [st, String(res.get("star_title", ""))])
+				ui_root.show_toast("当前家园评价：%d 星 · %s" % [st, String(res.get("star_title", ""))])
 			ui_root.refresh_all_views()
 	return res
 
@@ -7493,7 +7509,7 @@ func _on_home_simulate_hha() -> void:
 	var rep := home_eval.evaluate_home(home, db, clock.get_season_id() if clock != null else "summer")
 	if ui_root != null:
 		if bool(rep.get("eligible", false)):
-			ui_root.show_toast("晴风美家模拟评鉴：%s 分（%s 级 · 风水 +%d）" % [IsleWalletScript.format_number(int(rep.get("total_score", 0))), String(rep.get("rank", "B")), int(rep.get("feng_shui_total", 0))])
+			ui_root.show_toast("美家模拟评鉴：%s 分（%s 级 · 风水 +%d）" % [IsleWalletScript.format_number(int(rep.get("total_score", 0))), String(rep.get("rank", "B")), int(rep.get("feng_shui_total", 0))])
 		else:
 			ui_root.show_toast(String(rep.get("tip", "建起小屋后即可参加家装评鉴")))
 		ui_root.refresh_all_views()
@@ -7593,7 +7609,7 @@ func toggle_terraforming_helmet_op(force_state: int = -1) -> Dictionary:
 		if rr == "designer_locked" or rr == "designer_app_locked":
 			ui_root.show_toast("请先达成三星并举办首场音乐会解锁「岛屿规划师」")
 		else:
-			ui_root.show_toast("仅可在晴风岛本岛陆地上开启岛屿规划师")
+			ui_root.show_toast("仅可在MaiValley 户外陆地上开启岛屿规划师")
 	return res
 
 
@@ -7647,7 +7663,7 @@ func terraform_apply_op(target_cell: Vector2i = Vector2i(-1, -1), cliff_raise: b
 		ValleyPocketUiTheme.play_sfx("deny", self)
 		if ui_root != null:
 			var rr := String(res.get("reason", ""))
-			if rr == "permit_required": ui_root.show_toast("请先在晴风终端机兑换对应的地形施工许可证")
+			if rr == "permit_required": ui_root.show_toast("请先在服务终端机兑换对应的地形施工许可证")
 			elif rr == "max_cliff_tier_reached": ui_root.show_toast("已达最高 3 层悬崖上限，无法继续加高")
 			elif rr == "water_retaining_wall": ui_root.show_toast("此处紧邻高处水域或瀑布，请先填平上方水域")
 			elif rr == "building_footprint_locked": ui_root.show_toast("建筑及门前区域受保护，不可施工")
@@ -7749,7 +7765,7 @@ func _open_cooking_station() -> void:
 	if diy == null or ui_root == null:
 		return
 	if not diy.cooking_unlocked:
-		ui_root.show_toast("请先在晴风终端机兑换「料理达人配方+」解锁厨房烹饪哦")
+		ui_root.show_toast("请先在服务终端机兑换「料理达人配方+」解锁厨房烹饪哦")
 		return
 	ui_root.open_diy(true, "cooking", "stove")
 
@@ -8317,7 +8333,7 @@ func claim_nye_midnight_toast_op() -> Dictionary:
 
 func claim_spring_red_envelope_op() -> Dictionary:
 	if not _is_main_island_outdoor():
-		_m8_feedback(false, "请回到主岛晴风广场领取压岁红封")
+		_m8_feedback(false, "请回到主岛中心广场领取压岁红封")
 		return {"ok": false, "reason": "must_be_main_island_outdoor"}
 	_guard_clock_before_economic_op()
 	var res := session.commit_op("player", "m8_claim_spring_envelope", func() -> Dictionary:
@@ -8826,7 +8842,7 @@ func _on_studio_open_requested(from_source: String) -> void:
 		if initial.is_empty():
 			initial = ValleyCharacterMakerScript.new_recipe()
 			initial.merge({"hair": 2, "bangs": 8, "hair_color": 4, "eyes": 5, "ears": 1, "ear_color": 4, "outfit": 3, "fabric": 4, "trim": 8, "mouth": 4, "face": 2, "skin": 1}, true)
-		ui_root.open_character_studio(maker, initial, db.get_npc_name(IsleVillagersScript.MANAGER_ID))
+		ui_root.open_character_studio(maker, initial, db.get_npc_name(IsleVillagersScript.MANAGER_ID), false, null, from_source)
 		return
 	if from_source == "onboarding" and ui_root.onboarding_ui != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
 		var init_r: Dictionary = ui_root.onboarding_ui.custom_player_recipe
@@ -8838,9 +8854,10 @@ func _on_studio_open_requested(from_source: String) -> void:
 			init_nm = ui_root.onboarding_ui.chosen_name.strip_edges()
 		if init_nm.is_empty():
 			init_nm = "麦麦"
-		ui_root.open_character_studio(maker, init_r, init_nm, true)
+		ui_root.open_character_studio(maker, init_r, init_nm, true, IsleClosetScript.starter_access(), from_source)
 		return
-	ui_root.open_character_studio(maker, _get_player_base_recipe(), onboarding.player_name if onboarding != null else "麦麦", false)
+	var current := closet.apply_to_recipe(_get_player_base_recipe()) if closet.bootstrapped else _get_player_base_recipe()
+	ui_root.open_character_studio(maker, current, onboarding.player_name, false, closet.owned if closet.bootstrapped else IsleClosetScript.starter_access(), from_source)
 
 
 func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
@@ -8868,6 +8885,10 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 			var baked := IsleClosetScript.bake_live_player_record(clean_rec, null, null, reg, villagers.manager_name, "isle_manager_live")
 			actor.apply_character_record(baked, true)
 		return
+	var access := closet.owned if closet.bootstrapped else IsleClosetScript.starter_access()
+	if clean_rec.is_empty() or not IsleClosetScript.permits_studio_outfit(clean_rec, access):
+		ui_root.show_toast("请换上衣橱里已有的衣物")
+		return
 	if _studio_return_source == "onboarding" and onboarding != null and onboarding.phase == IsleOnboardingScript.PHASE_CHECKIN:
 		var prev_rec := IsleClosetScript.bake_live_player_record(clean_rec, null, null, reg, clean_nm if not clean_nm.is_empty() else "麦麦", "isle_checkin_preview")
 		var prev_texs: Dictionary = prev_rec.get("textures", {}) as Dictionary if (prev_rec.get("textures") is Dictionary) else {}
@@ -8881,6 +8902,10 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 		ValleyPocketUiTheme.play_sfx("confirm", self)
 		return
 	var res := session.commit_op("player", "apply_character_studio", func() -> Dictionary:
+		if closet.bootstrapped:
+			var worn := closet.apply_studio_outfit(clean_rec)
+			if not worn.ok:
+				return worn
 		onboarding.player_recipe = clean_rec.duplicate(true)
 		if not clean_nm.is_empty():
 			onboarding.player_name = clean_nm.substr(0, 12)
@@ -8894,6 +8919,8 @@ func _on_studio_applied(new_recipe: Dictionary, new_name: String) -> void:
 			ui_root.refresh_all_views()
 			if _studio_return_source == "tailor":
 				open_home_wardrobe()
+	else:
+		ui_root.show_toast("保存失败")
 
 
 func _on_camera_lighting_preview(preset_idx: int) -> void:

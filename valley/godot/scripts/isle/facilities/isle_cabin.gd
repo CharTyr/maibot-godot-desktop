@@ -39,6 +39,9 @@ const FURNITURE_GROUPS := [
 	["furn_wooden_table", "furn_kitchen_stove", "furn_piano_bench_velvet"],
 	["furn_wooden_chair", "furn_floor_lamp", "furn_record_player", "furn_camp_stool"],
 ]
+# Themed outfits use the same seven mannequins and delivery queue.
+const EXTRA_CLOTHES := ["wetsuit_stripe", "dress_starcat", "dress_scholar", "dress_dragon",
+	"dress_lady", "dress_maid", "dress_whale_maid"]
 const EXTRA_ACCESSORIES := ["canvas_cap", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals"]
 const FRUITS := ["fruit_apple", "fruit_pear", "fruit_peach", "fruit_cherry", "fruit_orange"]
 const ROTATE := {"furniture": 3, "clothes": 1, "accessories": 2, "crops": 1}
@@ -81,7 +84,7 @@ func choices(department: String, index: int) -> Array:
 				if base in group:
 					return group
 		"clothes":
-			return initial.clothes + ["wetsuit_stripe"]
+			return initial.clothes + EXTRA_CLOTHES
 		"accessories":
 			return initial.accessories + EXTRA_ACCESSORIES
 		"crops":
@@ -313,10 +316,11 @@ func manage(day: int, seed_value: int) -> Dictionary:
 			else:
 				arrange(dept, index, "", uid, day)
 	pending_sales.clear()
-	if day > last_rotation:
-		_rotate(day, seed_value)
+	# Order sold-through lines before a rotating display can replace their shelf labels.
 	if day > last_procurement:
 		_procure(day, seed_value)
+	if day > last_rotation:
+		_rotate(day, seed_value)
 	return {"ok": true}
 
 

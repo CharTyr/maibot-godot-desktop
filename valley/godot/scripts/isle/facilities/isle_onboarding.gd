@@ -8,6 +8,7 @@ const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IslePocketsScript = preload("res://scripts/isle/player/isle_pockets.gd")
 const IsleWalletScript = preload("res://scripts/isle/player/isle_wallet.gd")
 const IsleNookMilesScript = preload("res://scripts/isle/meta/isle_nook_miles.gd")
+const Closet = preload("res://scripts/isle/player/isle_closet.gd")
 const Maker = preload("res://scripts/valley_character_maker.gd")
 const VoxelBridge = preload("res://scripts/voxel_character/voxel_recipe_bridge.gd")
 
@@ -64,10 +65,10 @@ static func get_preset_base_recipe(_preset_id: String = "clover") -> Dictionary:
 	r["bangs"] = 0
 	r["outfit"] = 2
 	r["hat"] = 1
-	r["clip"] = 3
+	r["clip"] = 0
 	if r.get("_voxel_sync") is Dictionary:
 		(r["_voxel_sync"] as Dictionary)["outfit"] = "coat_school"
-		(r["_voxel_sync"] as Dictionary)["clip"] = "pin_leaf"
+		(r["_voxel_sync"] as Dictionary)["clip"] = ""
 	return r
 
 
@@ -75,11 +76,14 @@ func get_effective_player_recipe() -> Dictionary:
 	if not player_recipe.is_empty():
 		var clean_r := Maker.read_recipe(player_recipe)
 		if not clean_r.is_empty():
-			return clean_r
+			return Closet.render_recipe(clean_r)
 	return get_preset_base_recipe("clover")
 
 
 func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p_layout: int, p_date: String, p_native_fruit: String, p_birth_month: int = -1, p_birth_day: int = -1, p_recipe: Dictionary = {}) -> Dictionary:
+	var clean_rec := Maker.read_recipe(p_recipe) if not p_recipe.is_empty() else {}
+	if not clean_rec.is_empty() and not Closet.permits_studio_outfit(clean_rec, Closet.starter_access()):
+		return {"ok": false, "reason": "not_owned"}
 	player_name = p_name.strip_edges()
 	if player_name.is_empty():
 		player_name = "麦麦"
@@ -95,10 +99,7 @@ func complete_checkin(p_name: String, _p_preset: String, p_hemisphere: String, p
 		birth_day = p_birth_day
 	else:
 		birth_day = clampi(birth_day, 1, max_d)
-	if not p_recipe.is_empty():
-		var clean_rec := Maker.read_recipe(p_recipe)
-		if not clean_rec.is_empty():
-			player_recipe = clean_rec
+	player_recipe = clean_rec
 	_invalid_saved_birth_date = false
 	_invalid_saved_player_recipe = false
 	phase = PHASE_LANDED_DOCK

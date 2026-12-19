@@ -1,6 +1,6 @@
 extends RefCounted
 ## Mai Valley Voxel Character · Parametric Wardrobe & Accessory Cuboid Catalog.
-const EMPTY := {"top": 18, "bottom": 12, "shoes": 9, "hat": 0, "back": 0}
+const EMPTY := {"top": 21, "bottom": 13, "shoes": 11, "hat": 0, "back": 0}
 
 
 static func _default_metrics() -> Dictionary:
@@ -173,13 +173,29 @@ static func _headwear(id: int) -> Array:
 			for sx: float in [-1.0, 1.0]:
 				p.append(["hat", "帽身", Vector3(2.25, 2.05, 1.45), Vector3(sx * 4.55, 1.95, 0.25), Vector3(0, 0, -sx * 24)])
 			return p
-		17: # 蓝鲸蕾丝发箍
-			return [
-				["hat", "帽带", Vector3(8.7, 1.15, 1.45), Vector3(0, 0.95, 0.85), Vector3(-14, 0, 0)],
-				["hat", "眼罩", Vector3(2.25, 1.45, 0.95), Vector3(-2.85, 1.35, 1.25), Vector3(-8, 12, 16)],
-				["hat", "眼罩", Vector3(2.25, 1.45, 0.95), Vector3(2.85, 1.35, 1.25), Vector3(-8, -12, -16)],
-				["hat", "饰件", Vector3(1.35, 1.35, 0.85), Vector3(0, 1.15, 1.45), Vector3(-14, 0, 45)]
+		17: # 蓝鲸蕾丝女仆箍（白蕾丝荷叶发带 + 双侧饱满三角弧线鲸胸鳍耳 + 左鳍根天蓝蝴蝶结）
+			var p: Array = [
+				# Arched white ruffled maid headband across crown + temple curves
+				["hat", "帽带", Vector3(8.5, 1.30, 1.45), Vector3(0.0, 0.82, 0.62), Vector3(-12.0, 0.0, 0.0)],
+				["hat", "角饰", Vector3(3.6, 1.25, 1.28), Vector3(0.0, 1.58, 0.72), Vector3(-14.0, 0.0, 0.0)],
 			]
+			for sx: float in [-1.0, 1.0]:
+				p.append(["hat", "帽带", Vector3(1.42, 3.65, 1.38), Vector3(sx * 4.28, -0.72, 0.56), Vector3(-10.0, 0.0, sx * 12.0)])
+				p.append(["hat", "角饰", Vector3(2.85, 1.18, 1.22), Vector3(sx * 2.85, 1.22, 0.72), Vector3(-14.0, 0.0, -sx * 16.0)])
+				p.append(["hat", "角饰", Vector3(1.55, 1.75, 1.16), Vector3(sx * 4.48, 0.22, 0.66), Vector3(-10.0, 0.0, -sx * 28.0)])
+				# Large, expressive plump triangular whale pectoral-fin ears (~4.8 vox span) sweeping cleanly past wavy hair
+				p.append(["hat", "猫耳", Vector3(3.05, 2.95, 1.72), Vector3(sx * 4.65, -2.55, 0.52), Vector3(-4.0, -sx * 12.0, -sx * 36.0)])
+				p.append(["hat", "猫耳", Vector3(2.65, 2.05, 1.52), Vector3(sx * 6.45, -3.55, 0.35), Vector3(-4.0, -sx * 16.0, -sx * 26.0)])
+				p.append(["hat", "猫耳", Vector3(2.05, 1.25, 1.30), Vector3(sx * 7.85, -4.12, 0.22), Vector3(-4.0, -sx * 20.0, -sx * 16.0)])
+				# Broad pale ice-white scalloped ventral belly forming a bold closed triangular whale flipper
+				p.append(["hat", "内耳", Vector3(3.15, 1.42, 1.58), Vector3(sx * 4.88, -3.88, 0.58), Vector3(-4.0, -sx * 12.0, -sx * 10.0)])
+				p.append(["hat", "内耳", Vector3(2.65, 1.12, 1.40), Vector3(sx * 6.55, -4.32, 0.40), Vector3(-4.0, -sx * 16.0, -sx * 6.0)])
+				p.append(["hat", "内耳", Vector3(1.85, 0.78, 1.22), Vector3(sx * 7.82, -4.55, 0.26), Vector3(-4.0, -sx * 20.0, -sx * 2.0)])
+			# Cute sky-blue satin bow proportionally scaled at upper root of character's left fin-ear (+X, viewer's right)
+			p.append(["hat", "饰件", Vector3(1.56, 1.38, 0.96), Vector3(4.35, -1.10, 1.56), Vector3(-8.0, -18.0, 22.0)])
+			p.append(["hat", "饰件", Vector3(1.56, 1.38, 0.96), Vector3(5.62, -1.02, 1.40), Vector3(-8.0, -24.0, -18.0)])
+			p.append(["hat", "叶饰", Vector3(1.06, 1.06, 1.08), Vector3(4.98, -1.06, 1.62), Vector3(-8.0, -20.0, 0.0)])
+			return p
 	return []
 
 
@@ -293,6 +309,26 @@ static func _tops(id: int, m: Dictionary) -> Array:
 			for side: String in ["右", "左"]:
 				parts.append([side + "臂", side + "袖", Vector3(2.14, uh * 0.96, 2.14), Vector3(0, -uh * 0.46, 0)])
 				parts.append([side + "腿", "衣摆", Vector3(2.26, leg_cov, 2.32), Vector3(0, -leg_cov * 0.46, 0)])
+		18: # 蓝鲸女仆衫（深海海军蓝泡泡长袖 + 白色荷叶肩饰 + 褶皱白围兜与束腰扣）
+			parts.append(["body", "衣身", Vector3(5.30, 4.86 * ts, 3.36), Vector3(0, 2.43 * ts, 0)])
+			parts.append(["body", "领饰", Vector3(3.15, 0.72, 3.26), Vector3(0, th - 0.28, 0.04)])
+			for sx_f: float in [-1.0, 1.0]:
+				parts.append(["body", "领饰", Vector3(1.18, 2.35 * ts, 3.56), Vector3(sx_f * 2.22, th - 1.22 * ts, 0.04), Vector3(0.0, 0.0, -sx_f * 8.0)])
+			for side: String in ["右", "左"]:
+				parts.append([side + "臂", side + "袖", Vector3(2.86, uh * 1.04, 2.86), Vector3(0, -uh * 0.47, 0)])
+				parts.append([side + "手", side + "袖口", Vector3(2.44, lh * 0.80, 2.44), Vector3(0, -lh * 0.37, 0)])
+		19: # 日常打底 (base_daily / canvas_tee): clean crewneck short-sleeve basic tee
+			parts.append(["body", "衣身", Vector3(5.16, 4.78 * ts, 3.22), Vector3(0, 2.39 * ts, 0)])
+			for side: String in ["右", "左"]:
+				parts.append([side + "臂", side + "袖", Vector3(2.24, 1.84 * arm_s, 2.24), Vector3(0, -0.86 * arm_s, 0)])
+		20: # 格纹大衣 (coat_check): mid-length double-breasted tartan coat with notched collar & flared lower hem
+			parts.append(["body", "衣身", Vector3(5.62, 4.94 * ts, 3.64), Vector3(0, 2.44 * ts, 0)])
+			parts.append(["body", "领饰", Vector3(5.86, 1.08, 3.88), Vector3(0, th - 0.44, 0.08)])
+			var chk_drop := clampf(m.leg_h * 0.44, 1.45, 2.15)
+			parts.append(["body", "衣摆", Vector3(6.08, chk_drop, 4.00), Vector3(0, -chk_drop * 0.40, 0)])
+			for side: String in ["右", "左"]:
+				parts.append([side + "臂", side + "袖", Vector3(2.54, uh * 1.02, 2.54), Vector3(0, -uh * 0.48, 0)])
+				parts.append([side + "手", side + "袖口", Vector3(2.46, lh * 0.72, 2.46), Vector3(0, -lh * 0.36, 0)])
 	return parts
 
 
@@ -391,6 +427,15 @@ static func _bottoms(id: int, m: Dictionary) -> Array:
 				parts.append(["body", "外裙", Vector3(1.65, full_h * 0.82, 1.10), Vector3(sx * 2.15, 0.65 - full_h * 0.36, 1.88), Vector3(-14, 0, sx * 14)])
 				parts.append(["body", "外裙", Vector3(1.15, full_h * 0.92, 4.05), Vector3(sx * 3.18, 0.65 - full_h * 0.42, -0.15), Vector3(0, 0, sx * 17)])
 			parts.append(["body", "外裙", Vector3(6.15, full_h * 0.94, 1.15), Vector3(0, 0.65 - full_h * 0.42, -2.18), Vector3(15, 0, 0)])
+		12: # 蓝鲸围裙裙（深海海军蓝蓬蓬A字裙 + 金纹白蕾丝裙边 + 蓝鲸刺绣白围裙 + 后腰白蝴蝶结系带）
+			var kh := clampf(leg_h * 0.44 + 0.64, 2.15, 2.78)
+			parts.append(["body", "腰饰", Vector3(5.48, 0.80, 3.52), Vector3(0.0, 0.64, 0.0)])
+			parts.append(["body", "腰饰", Vector3(1.35, 1.25, 0.95), Vector3(0.0, 0.50, -2.12)])
+			for sx_w: float in [-1.0, 1.0]:
+				parts.append(["body", "腰饰", Vector3(2.55, 1.55, 0.88), Vector3(sx_w * 1.95, 0.42, -2.22), Vector3(8.0, -sx_w * 16.0, sx_w * 12.0)])
+				parts.append(["body", "腰饰", Vector3(1.60, 2.15, 0.82), Vector3(sx_w * 3.12, -0.42, -1.18), Vector3(12.0, -sx_w * 24.0, sx_w * 24.0)])
+			parts.append_array(_flared_skirt("下摆", kh, 0.62, 5.95, 3.95, 19.5, 1.12))
+			parts.append(["body", "外裙", Vector3(3.85, kh * 0.88, 0.92), Vector3(0.0, 0.62 - kh * 0.39, 2.18 + kh * 0.14), Vector3(-19.5, 0.0, 0.0)])
 	return parts
 
 
@@ -439,6 +484,17 @@ static func _shoes(id: int, m: Dictionary) -> Array:
 				var sh := 0.95
 				parts.append([side + "腿", side + "鞋", Vector3(2.32, sh, 2.76), Vector3(0, -leg_h + sh * 0.5 - 0.05, 0.18)])
 				parts.append([side + "腿", side + "袜", Vector3(2.24, 0.42, 2.28), Vector3(0, -leg_h + sh + 0.35, 0)])
+			9: # 蓝鲸荷叶袜玛丽珍（深海海军蓝扣带玛丽珍鞋 + 纯白蕾丝荷叶边短袜）
+				var sh := 0.95
+				var sock_h := clampf(leg_h * 0.36, 1.05, 1.55)
+				parts.append([side + "腿", side + "鞋", Vector3(2.38, sh, 2.82), Vector3(0, -leg_h + sh * 0.5 - 0.05, 0.18)])
+				parts.append([side + "腿", side + "袜", Vector3(2.26, sock_h, 2.32), Vector3(0, -leg_h + sh + sock_h * 0.46, 0.0)])
+				parts.append([side + "腿", side + "袜", Vector3(2.58, 0.48, 2.62), Vector3(0, -leg_h + sh + sock_h - 0.14, 0.0)])
+			10: # 雨靴 (shoes_rain): glossy tall waterproof rain boots with flared cuff
+				var sh := 1.18
+				var shaft := clampf(leg_h * 0.66, 1.72, 2.68)
+				parts.append([side + "腿", side + "鞋", Vector3(2.48, sh, 2.88), Vector3(0, -leg_h + sh * 0.5 - 0.05, 0.20)])
+				parts.append([side + "腿", side + "袜", Vector3(2.48, shaft, 2.56), Vector3(0, -leg_h + sh + shaft * 0.44, 0.04)])
 	return parts
 
 
@@ -478,6 +534,22 @@ static func _backs(id: int, m: Dictionary) -> Array:
 			parts.append(["body", "主体", Vector3(4.15, 3.85, 1.95), Vector3(0, th * 0.52, -2.45)])
 			parts.append(["body", "副翼", Vector3(3.35, 1.65, 0.65), Vector3(0, th * 0.35, -3.52)])
 			parts.append(["body", "饰结", Vector3(1.15, 0.85, 0.55), Vector3(0, th * 0.64, -3.55)])
+		8: # 蓝鲸摆尾（低位浅蓝鲸腹弧线 -> 收窄尾柄绕出衣袖与头发外侧 -> 两片月牙尾鳍全部舒展于开阔空间、撑开清晰 84° 大V型鲸尾凹口）
+			# Curved muscular tail root & sweeping lower arc hugging beneath skirt hem
+			parts.append(["body", "尾身", Vector3(2.25, 1.72, 2.85), Vector3(1.15, -1.08, -2.50), Vector3(-14.0, 28.0, 0.0)])
+			parts.append(["body", "尾身", Vector3(2.05, 1.52, 3.35), Vector3(3.85, -1.78, -3.20), Vector3(-4.0, 68.0, 12.0)])
+			# Bright pale periwinkle-blue whale belly along the entire lower swept curve
+			parts.append(["body", "主体", Vector3(2.12, 0.90, 3.20), Vector3(3.92, -2.36, -3.12), Vector3(-4.0, 68.0, 12.0)])
+			parts.append(["body", "主体", Vector3(1.38, 1.02, 2.15), Vector3(6.18, -1.68, -2.75), Vector3(6.0, 38.0, -36.0)])
+			# Slender narrow whale tail peduncle curving out & forward-up completely clear of hair & sleeves
+			parts.append(["body", "尾身", Vector3(1.26, 2.45, 1.26), Vector3(6.95, -0.58, -2.35), Vector3(6.0, 18.0, -34.0)])
+			# Iconic wide twin-wing crescent whale fluke — BOTH blades fully in open air with crisp 84 deg V-notch!
+			# Blade 1 (Upper-Inner Fluke Wing): sweeps cleanly UP & gently inward above hair curve
+			parts.append(["body", "尾尖", Vector3(1.65, 2.35, 0.92), Vector3(7.15, 1.38, -2.05), Vector3(6.0, 8.0, 16.0)])
+			parts.append(["body", "尾尖", Vector3(1.12, 1.78, 0.84), Vector3(6.48, 3.05, -1.98), Vector3(6.0, 8.0, 34.0)])
+			# Blade 2 (Outer-Right Fluke Wing): sweeps boldly OUTWARD-RIGHT & UP forming unmistakable whale tail V-fork!
+			parts.append(["body", "副翼", Vector3(2.45, 1.62, 0.92), Vector3(8.78, 0.72, -2.10), Vector3(6.0, 10.0, 24.0)])
+			parts.append(["body", "副翼", Vector3(1.85, 1.12, 0.84), Vector3(10.35, 1.58, -2.15), Vector3(6.0, 10.0, 40.0)])
 	return parts
 
 

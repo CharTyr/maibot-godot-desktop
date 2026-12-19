@@ -14,23 +14,23 @@ const MAKER_SKIN_HEX: Array[String] = [
 	"ffdbc0", "ffede4", "ffd9bc", "fcc69c", "f1b178", "de945f", "bb7452", "a85e43", "88493c"
 ]
 
-# Garment ID -> VoxelPatterns top index (0..18)
+# Garment ID -> VoxelPatterns top index (0..21)
 const OUTFIT_ID_TO_TOP: Dictionary = {
-	"": 1,
-	"base_daily": 1,
+	"": 19,
+	"base_daily": 19,
 	"coat_clover": 0,
 	"coat_school": 0,
 	"tee_stripe": 1,
-	"canvas_tee": 1,
+	"canvas_tee": 19,
 	"hoodie_casual": 2,
 	"canvas_coat": 2,
 	"coat_post": 3,
-	"coat_check": 3,
+	"coat_check": 20,
 	"coat_asya": 3,
 	"dress_sundress": 4,
 	"canvas_dress": 4,
-	"dress_whale": 4,
-	"dress_whale_maid": 4,
+	"dress_whale": 18,
+	"dress_whale_maid": 18,
 	"vest_shirt": 5,
 	"top_tank": 5,
 	"top_long_tee": 6,
@@ -48,7 +48,7 @@ const OUTFIT_ID_TO_TOP: Dictionary = {
 	"wetsuit_leaf": 17,
 }
 
-# Full-set outfits that imply a signature skirt/bottom & back accessory when bottom/back are unset
+# Full-set outfits that imply a signature skirt/bottom & shoes when unset (never overrides explicit empty back/bottom unequip!)
 const OUTFIT_SIGNATURE_EXTRAS: Dictionary = {
 	"coat_clover": {"bottom": 0, "shoes": 0},
 	"coat_school": {"bottom": 0},
@@ -57,13 +57,15 @@ const OUTFIT_SIGNATURE_EXTRAS: Dictionary = {
 	"dress_dragon": {"bottom": 9, "back": 3, "shoes": 8},
 	"dress_lady": {"bottom": 10, "back": 5, "shoes": 3},
 	"dress_maid": {"bottom": 11, "back": 4, "shoes": 7},
-	"wetsuit_stripe": {"bottom": 12},
-	"wetsuit_leaf": {"bottom": 12},
+	"dress_whale": {"bottom": 12, "shoes": 9},
+	"dress_whale_maid": {"bottom": 12, "back": 8, "shoes": 9},
+	"wetsuit_stripe": {"bottom": 13},
+	"wetsuit_leaf": {"bottom": 13},
 }
 
-# Bottom ID -> VoxelPatterns bottom index (0..12)
+# Bottom ID -> VoxelPatterns bottom index (0..13)
 const BOTTOM_ID_TO_VOXEL: Dictionary = {
-	"": -1,
+	"": 13,
 	"skirt_pleated": 0,
 	"pants_short": 1,
 	"pants_long": 2,
@@ -76,22 +78,24 @@ const BOTTOM_ID_TO_VOXEL: Dictionary = {
 	"skirt_dragon": 9,
 	"skirt_lady": 10,
 	"skirt_maid": 11,
+	"skirt_whale_maid": 12,
 }
 
-# Shoes ID -> VoxelPatterns shoes index (0..9)
+# Shoes ID -> VoxelPatterns shoes index (0..11)
 const SHOES_ID_TO_VOXEL: Dictionary = {
 	"": 0,
 	"shoes_boots": 0,
 	"shoes_canvas": 1,
 	"shoes_sandals": 2,
 	"shoes_maryjane": 3,
-	"shoes_rain": 4,
+	"shoes_rain": 10,
 	"shoes_mid_boots": 4,
 	"shoes_knee_socks": 5,
 	"shoes_starcat": 6,
 	"shoes_lace_boots": 7,
 	"shoes_heels": 8,
-	"shoes_barefoot": 9,
+	"shoes_whale_maid": 9,
+	"shoes_barefoot": 11,
 }
 
 # Hat ID -> VoxelPatterns hat index (0..17)
@@ -131,22 +135,23 @@ const BACK_ID_TO_VOXEL: Dictionary = {
 	"back_bow": 5,
 	"back_cape": 6,
 	"back_backpack": 7,
+	"back_whale_tail": 8,
 }
 
 # Reverse maps (Voxel index -> canonical Wardrobe garment ID)
 const TOP_TO_OUTFIT_ID: Array[String] = [
-	"coat_clover", "tee_stripe", "hoodie_casual", "coat_post", "dress_sundress",
+	"coat_school", "tee_stripe", "hoodie_casual", "coat_post", "dress_sundress",
 	"vest_shirt", "top_long_tee", "top_sailor", "top_puff_blouse", "top_trench", "top_halter",
 	"dress_starcat", "dress_scholar", "dress_dragon", "dress_lady", "dress_maid",
-	"wetsuit_stripe", "wetsuit_leaf", "",
+	"wetsuit_stripe", "wetsuit_leaf", "dress_whale_maid", "", "coat_check", "",
 ]
 const BOTTOM_TO_ID: Array[String] = [
 	"skirt_pleated", "pants_short", "pants_long", "skirt_midi", "skirt_cake", "pants_wide", "skirt_floor",
-	"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid", "",
+	"skirt_starcat", "skirt_scholar", "skirt_dragon", "skirt_lady", "skirt_maid", "skirt_whale_maid", "",
 ]
 const SHOES_TO_ID: Array[String] = [
 	"shoes_boots", "shoes_canvas", "shoes_sandals", "shoes_maryjane", "shoes_mid_boots",
-	"shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_barefoot",
+	"shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_whale_maid", "shoes_rain", "shoes_barefoot",
 ]
 const HAT_TO_ID: Array[String] = [
 	"", "beret_clover", "cap_casual", "hat_straw", "hat_cat_basic",
@@ -156,7 +161,7 @@ const HAT_TO_ID: Array[String] = [
 ]
 const BACK_TO_ID: Array[String] = [
 	"", "back_cat_tail", "back_dragon_wings", "back_dragon_set",
-	"back_wolf_tail", "back_bow", "back_cape", "back_backpack",
+	"back_wolf_tail", "back_bow", "back_cape", "back_backpack", "back_whale_tail",
 ]
 
 # Legacy 2D hair (0..20) -> [rear, sides]
@@ -164,19 +169,19 @@ const HAIR_TO_VOXEL: Array[Array] = [
 	[4, 4], [5, 5], [0, 0], [1, 1], [6, 8], [3, 3],
 	[4, 4], [5, 4], [2, 2], [3, 3], [1, 1], [6, 6],
 	[7, 7], [1, 1], [8, 7], [9, 9], [10, 8],
-	[0, 0], [1, 1], [3, 3], [5, 5],
+	[0, 0], [11, 10], [3, 3], [5, 5],
 ]
-# Legacy 2D bangs (0..21) -> voxel bangs (0..13)
+# Legacy 2D bangs (0..21) -> voxel bangs (0..14)
 const BANGS_TO_VOXEL: Array[int] = [
 	0, 7, 11, 11, 5, 12,
 	2, 3, 6, 4, 8, 9,
 	1, 2, 9, 10, 4, 1,
-	0, 8, 2, 4,
+	0, 13, 2, 4,
 ]
-# Legacy 2D locks (0..11) -> voxel locks (0..11)
+# Legacy 2D locks (0..11) -> voxel locks (0..12)
 const LOCKS_TO_VOXEL: Array[int] = [
 	0, 2, 3, 1, 4, 2,
-	3, 8, 7, 10, 11, 6,
+	3, 8, 7, 10, 11, 12,
 ]
 
 
@@ -245,15 +250,21 @@ static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, 
 		else:
 			book.dyes["top"] = top_dye
 
+	var empty_bot: int = P.Wardrobe.EMPTY["bottom"]
 	if apply_all or "bottom" in force_slots or ("outfit" in force_slots and bottom_id.is_empty() and extras.has("bottom")):
 		if not bottom_id.is_empty() and BOTTOM_ID_TO_VOXEL.has(bottom_id):
 			book.settings["bottom"] = int(BOTTOM_ID_TO_VOXEL[bottom_id])
+		elif "bottom" in force_slots and bottom_id.is_empty():
+			# Explicit unequip in closet/wardrobe MUST clear bottom even if outfit has signature extras!
+			book.settings["bottom"] = empty_bot
 		elif extras.has("bottom"):
 			book.settings["bottom"] = int(extras["bottom"])
 		elif int(book.settings["top"]) in P.FULL_DRESS_TOPS or int(book.settings["top"]) in [16, 17]:
-			book.settings["bottom"] = 12
+			book.settings["bottom"] = empty_bot
 		elif apply_all:
-			book.settings["bottom"] = 0 if outfit_id in ["coat_clover", "coat_school", "coat_check"] else 1
+			book.settings["bottom"] = 0 if outfit_id in ["coat_clover", "coat_school", "coat_check"] else empty_bot
+		else:
+			book.settings["bottom"] = empty_bot
 		var bot_dye := _color_hex_from_maker(recipe.get("bottom_color", 0), false)
 		if bot_dye.is_empty():
 			book.dyes.erase("bottom")
@@ -284,18 +295,25 @@ static func _apply_recipe_garments_to_book(book: PaintBook, recipe: Dictionary, 
 		else:
 			book.dyes["hat"] = hat_dye
 
-	if apply_all or "back" in force_slots or ("outfit" in force_slots and back_id.is_empty()):
+	if apply_all or "back" in force_slots:
 		if not back_id.is_empty() and BACK_ID_TO_VOXEL.has(back_id):
 			book.settings["back"] = int(BACK_ID_TO_VOXEL[back_id])
-		elif extras.has("back"):
+		elif not recipe.has("back") and extras.has("back"):
 			book.settings["back"] = int(extras["back"])
-		elif apply_all:
+		else:
+			# Explicit empty back slot (including on full-set outfits with signature back extras) MUST clear!
 			book.settings["back"] = 0
 
 	if apply_all or "glasses" in force_slots or "clip" in force_slots:
 		var has_gl := int(recipe.get("glasses", 0)) > 0
-		var has_cl := int(recipe.get("clip", 0)) > 0
+		var clip_id := _slot_id_from_recipe(recipe, "clip")
+		var has_cl := not clip_id.is_empty()
 		book.settings["pin"] = (2 if has_gl else 0) + (1 if has_cl else 0)
+		if has_cl:
+			book.clip_id = clip_id
+			book.clip_dye = _color_hex_from_maker(recipe.get("clip_color", 0), false)
+		else:
+			book.clip_dye = ""
 
 	# Project Isle custom UGC pixel designs (`styles[item_id]["ugc"]`) onto voxel top/hat overlays!
 	var styles_d: Dictionary = recipe.get("styles", {}) as Dictionary if recipe.get("styles") is Dictionary else {}
@@ -323,10 +341,34 @@ static func book_from_recipe(recipe: Dictionary, char_id: String = "") -> PaintB
 			var synced: Dictionary = recipe.get("_voxel_sync", {}) as Dictionary if recipe.get("_voxel_sync") is Dictionary else {}
 			for sk: String in ["outfit", "bottom", "shoes", "hat", "back", "glasses", "clip"]:
 				var cur_id := _slot_id_from_recipe(recipe, sk) if Wardrobe.SLOTS.has(sk) else ""
-				if synced.is_empty() or String(synced.get(sk, "")) != cur_id:
-					if not synced.is_empty():
+				if not synced.is_empty():
+					if String(synced.get(sk, "")) != cur_id:
 						changed_slots.append(sk)
-			for dk_pair in [["outfit", "fabric"], ["bottom", "bottom_color"], ["shoes", "boots"], ["hat", "hat_color"]]:
+				else:
+					var bk_id := ""
+					match sk:
+						"outfit":
+							var ti := clampi(int(book.settings.get("top", 0)), 0, TOP_TO_OUTFIT_ID.size() - 1)
+							bk_id = Wardrobe.BASE if TOP_TO_OUTFIT_ID[ti].is_empty() else TOP_TO_OUTFIT_ID[ti]
+						"bottom":
+							var bi := clampi(int(book.settings.get("bottom", 0)), 0, BOTTOM_TO_ID.size() - 1)
+							bk_id = BOTTOM_TO_ID[bi] if BOTTOM_TO_ID[bi] in Wardrobe.SLOTS["bottom"] else ""
+						"shoes":
+							var si := clampi(int(book.settings.get("shoes", 0)), 0, SHOES_TO_ID.size() - 1)
+							bk_id = SHOES_TO_ID[si]
+						"hat":
+							var hi2 := clampi(int(book.settings.get("hat", 0)), 0, HAT_TO_ID.size() - 1)
+							bk_id = HAT_TO_ID[hi2]
+						"back":
+							var bki := clampi(int(book.settings.get("back", 0)), 0, BACK_TO_ID.size() - 1)
+							bk_id = BACK_TO_ID[bki]
+						"glasses":
+							bk_id = "glasses_round" if int(book.settings.get("pin", 0)) >= 2 else ""
+						"clip":
+							bk_id = book.clip_id if (int(book.settings.get("pin", 0)) % 2) == 1 else ""
+					if bk_id != cur_id:
+						changed_slots.append(sk)
+			for dk_pair in [["outfit", "fabric"], ["bottom", "bottom_color"], ["shoes", "boots"], ["hat", "hat_color"], ["clip", "clip_color"]]:
 				var sl_k: String = dk_pair[0]
 				var dy_k: String = dk_pair[1]
 				if not synced.is_empty() and str(synced.get(dy_k, "")) != str(recipe.get(dy_k, 0)):
@@ -414,17 +456,18 @@ static func book_for_builtin(char_id: String) -> PaintBook:
 	var book := PaintBook.new()
 	match cid:
 		"whale":
-			book.dye = Color("547ec2")
-			book.settings["bangs"] = 8
-			book.settings["sides"] = 1
-			book.settings["rear"] = 1
-			book.settings["locks"] = 0
-			book.settings["top"] = 4
-			book.dyes["top"] = "547ec2"
+			book.dye = Color("4a76c6")
+			book.settings["bangs"] = 13
+			book.settings["sides"] = 10
+			book.settings["rear"] = 11
+			book.settings["locks"] = 12
+			book.settings["top"] = 18
 			book.settings["bottom"] = 12
-			book.settings["shoes"] = 3
+			book.settings["shoes"] = 9
 			book.settings["hat"] = 17
+			book.settings["back"] = 8
 			book.settings["pin"] = 0
+			book.settings["ratio"] = 3
 			book.rebuild()
 		"asya":
 			book.dye = Color("8c4e36")
@@ -534,7 +577,9 @@ static func recipe_from_book(book: PaintBook, base_recipe: Dictionary = {}) -> D
 		var bk_arr: Array = Wardrobe.SLOTS.get("back", []) as Array
 		r["back"] = bk_arr.find(bkid) if bk_arr.has(bkid) else 0
 	r["glasses"] = 1 if pin_i >= 2 else 0
-	r["clip"] = 5 if (pin_i % 2) == 1 else 0
+	var clip_arr: Array = Wardrobe.SLOTS.get("clip", []) as Array
+	var clip_idx := clip_arr.find(book.clip_id) if ((pin_i % 2) == 1 and clip_arr.has(book.clip_id)) else (5 if (pin_i % 2) == 1 else 0)
+	r["clip"] = clip_idx
 	r["hair_color"] = book.dye.to_html(false)
 	r["skin"] = book.tone.to_html(false)
 	r["ratio"] = clampi(int(book.settings.get("ratio", 0)), 0, P.RATIOS.size() - 1)
@@ -551,6 +596,7 @@ static func recipe_from_book(book: PaintBook, base_recipe: Dictionary = {}) -> D
 		"bottom_color": str(r.get("bottom_color", 0)),
 		"boots": str(r.get("boots", 0)),
 		"hat_color": str(r.get("hat_color", 0)),
+		"clip_color": str(r.get("clip_color", 0)),
 		"hair": str(r.get("hair", 0)),
 		"bangs": str(r.get("bangs", 0)),
 		"locks": str(r.get("locks", 0)),

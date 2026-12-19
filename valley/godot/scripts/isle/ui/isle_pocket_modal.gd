@@ -244,7 +244,7 @@ func _open_slot_popover(slot_idx: int) -> void:
 		_popover_actions.append({"id": "wear_wetsuit", "label": "穿上", "primary": true})
 	elif not String(db.get_item(iid).get("wearable_slot", "")).is_empty():
 		var w_slot := String(db.get_item(iid).get("wearable_slot", ""))
-		_popover_actions.append({"id": "wear_garment", "label": "穿上" if w_slot in ["outfit", "bottom", "shoes"] else "戴上", "primary": true})
+		_popover_actions.append({"id": "wear_garment", "label": "背上" if w_slot == "back" else ("穿上" if w_slot in ["outfit", "bottom", "shoes"] else "戴上"), "primary": true})
 	elif iid == "diy_recipe_card":
 		_popover_actions.append({"id": "learn_recipe", "label": "学习配方", "primary": true})
 	elif iid == "balloon_present":

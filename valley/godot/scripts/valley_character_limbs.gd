@@ -6,8 +6,8 @@ extends RefCounted
 const Ink = preload("res://scripts/valley_character_ink.gd")
 const NBGarments = preload("res://scripts/valley_character_nb_garments.gd")
 
-const SHOES_NAMES := ["经典短靴", "帆布球鞋", "学院搭扣", "晴雨胶靴", "海风凉鞋", "轻盈赤足", "中筒骑士靴", "长袜小皮鞋", "泡泡袜厚底", "系带马丁靴", "踝带细跟鞋"]
-const SHOES_SLOTS := ["", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals", "shoes_barefoot", "shoes_mid_boots", "shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels"]
+const SHOES_NAMES := ["经典短靴", "帆布球鞋", "学院搭扣", "晴雨胶靴", "海风凉鞋", "轻盈赤足", "中筒骑士靴", "长袜小皮鞋", "泡泡袜厚底", "系带马丁靴", "踝带细跟鞋", "荷叶袜玛丽珍"]
+const SHOES_SLOTS := ["", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals", "shoes_barefoot", "shoes_mid_boots", "shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_whale_maid"]
 const BASE_SHOES_ID := "shoes_boots"
 
 enum ArmMode {
@@ -21,7 +21,8 @@ enum ArmMode {
 # 12 相位步态参数（0..5 左/远腿摆动，6..11 右/近腿摆动；接触脚底行严格锚定 y=45）
 const POSES := 12
 const TORSO_PRESS := [1, 1, 0, 0, 0, 1]
-const HEAD_PRESS := [1, 1, 0, 0, 0, 1]
+const HEAD_PRESS := [1, 1, 1, 0, 0, 0]
+const BACK_HAIR_PRESS := [0, 1, 1, 1, 0, 0]
 const LIFT_FRONT := [0, 1, 2, 3, 2, 1]
 const LIFT_PROFILE := [0, 1, 2, 2, 1, 0]
 const REACH_PROFILE := [-3, -2, -1, 0, 1, 2, 3, 2, 1, 0, -1, -2]
@@ -567,24 +568,24 @@ static func _draw_front_single_arm(
 					".01110",
 				], slv_pal, 13, 31)
 				Ink.stamp(tmp, [
-					".03320",
-					"033320",
-					"03320.",
-					"0330..",
-					".00...",
-				], skin_pal, 12, 34 + dy)
+					".0330",
+					"03320",
+					"0330.",
+					"0320.",
+					".00..",
+				], skin_pal, 13, 34 + dy)
 			else:
 				Ink.stamp(tmp, [
 					"..0222",
-					".02222",
-					".01111",
+					".02221",
+					".01110",
 				], slv_pal, 13, 31)
 				Ink.stamp(tmp, [
-					".03320",
-					"033320",
-					"03320.",
-					"0330..",
-					".00...",
+					".0330",
+					"03320",
+					"0330.",
+					"0320.",
+					".00..",
 				], skin_pal, 13, 34 + dy)
 
 	if is_right_screen:
@@ -593,31 +594,27 @@ static func _draw_front_single_arm(
 
 
 static func _draw_diag_far_arm(img: Image, mode: int, long_slv: bool, slv_pal: Array, skin_pal: Array) -> void:
-	# 远侧手紧贴收瘦后的 [20..28] 3/4 躯干右缘微露 1~2px，保持同色系亮洁袖口，绝不鼓出深色大胸块!
-	var dx := 1 if mode == ArmMode.SWING_FWD else (-1 if mode == ArmMode.SWING_BACK else 0)
+	# 3/4 远侧手从右胸腰外缘 (x=29..32, y=32..36) 带圆润弧度微露小手，与加宽后的 Q 版 A 字躯干自然衔接！
+	var dx := 1 if mode == ArmMode.SWING_FWD else (0 if mode == ArmMode.IDLE else -1)
 	if long_slv:
 		Ink.stamp(img, [
-			"20",
-			"20",
-			"210",
-			"110",
-			"10.",
-		], slv_pal, 28 + dx, 31)
+			"0220.",
+			"02210",
+			".1210",
+		], slv_pal, 29 + dx, 32)
 		Ink.stamp(img, [
-			"30",
-			"20",
-			"0.",
-		], skin_pal, 29 + dx, 36)
+			".0330",
+			"..00.",
+		], skin_pal, 29 + dx, 35)
 	else:
 		Ink.stamp(img, [
-			"20",
-			"20",
-			"10",
-		], slv_pal, 28 + dx, 31)
+			"0220.",
+			"0210.",
+		], slv_pal, 28 + dx, 32)
 		Ink.stamp(img, [
-			"30",
-			"30",
-			"0.",
+			".0330",
+			".0320",
+			"..00.",
 		], skin_pal, 28 + dx, 34)
 
 
@@ -630,7 +627,7 @@ static func _draw_diag_near_arm(img: Image, mode: int, long_slv: bool, slv_pal: 
 				"023220..",
 				"0122210.",
 				".0122110",
-			], slv_pal, 17, 31 + ly)
+			], slv_pal, 18, 31 + ly)
 			Ink.stamp(img, ["010", "010"], cuff_pal, 23, 33 + ly)
 			Ink.stamp(img, [
 				"0330",
@@ -642,7 +639,7 @@ static func _draw_diag_near_arm(img: Image, mode: int, long_slv: bool, slv_pal: 
 				".02210",
 				"022210",
 				"011110",
-			], slv_pal, 17, 31 + ly)
+			], slv_pal, 18, 31 + ly)
 			Ink.stamp(img, [
 				"03320.",
 				".03330",
@@ -653,55 +650,55 @@ static func _draw_diag_near_arm(img: Image, mode: int, long_slv: bool, slv_pal: 
 	var dx := 1 if mode == ArmMode.SWING_FWD else (-1 if mode == ArmMode.SWING_BACK else 0)
 	var dy := 0 if mode == ArmMode.IDLE else (-1 if mode == ArmMode.SWING_FWD else 0)
 	if long_slv:
+		# 对标原版麦麦 clover_diag 手绘工艺：左袖沿 A 字肩线斜垂，内部用柔和衣褶暗色 '1' 融于衣身，小手落于 x=16..19
 		Ink.stamp(img, [
-			".0222.",
-			"02322.",
-			"012210",
-			"012210",
-			"01110.",
-		], slv_pal, 17 + dx, 31)
+			"...122",
+			"..0232",
+			".02321",
+			"022211",
+			"01121.",
+		], slv_pal, 15 + dx, 30)
 		Ink.stamp(img, [
 			"0330",
 			"0320",
 			".00.",
-		], skin_pal, 17 + dx, 36 + dy)
+		], skin_pal, 15 + dx, 35 + dy)
 	else:
 		Ink.stamp(img, [
-			".0222.",
-			"02222.",
-			"01110.",
-		], slv_pal, 17, 31)
+			"..122.",
+			".02221",
+			"011110",
+		], slv_pal, 16 + maxi(-1, mini(0, dx)), 30)
 		Ink.stamp(img, [
-			"0330.",
+			".0320",
 			"03320",
-			"0320.",
-			"0320.",
+			"0330.",
 			".00..",
-		], skin_pal, 17 + dx, 34 + dy)
-	return Vector2i(19 + dx, 37 + dy)
+		], skin_pal, 16 + dx, 33 + dy)
+	return Vector2i(17 + dx, 36 + dy)
 
 
 static func _draw_side_far_arm(img: Image, mode: int, long_slv: bool, slv_pal: Array, skin_pal: Array) -> void:
-	# 参照 Nano Banana Pose 3：纯侧面待机时远侧手完全被躯干遮挡；迈步向前摆臂 (SWING_FWD) 时从胸前 x=29..32 自然探出!
+	# 纯侧面迈步向前摆臂 (SWING_FWD)：从躯干前胸内侧 x=27 起笔无缝连接胸线 [21..28]，在 x=29..31 微露前摆小手，彻底杜绝悬空断手！
 	if mode != ArmMode.SWING_FWD:
 		return
 	if long_slv:
 		Ink.stamp(img, [
-			"020.",
-			"0210",
-			".010",
-		], slv_pal, 29, 32)
-		Ink.stamp(img, [
-			"030",
-			"020",
-			".0.",
-		], skin_pal, 31, 34)
-	else:
+			"0220.",
+			"02210",
+			".0110",
+		], slv_pal, 27, 32)
 		Ink.stamp(img, [
 			"0320",
-			".030",
+			".020",
 			"..0.",
-		], skin_pal, 29, 33)
+		], skin_pal, 29, 34)
+	else:
+		Ink.stamp(img, [
+			"03320",
+			".0330",
+			"..00.",
+		], skin_pal, 27, 33)
 
 
 static func _draw_side_near_arm(img: Image, mode: int, long_slv: bool, slv_pal: Array, cuff_pal: Array, skin_pal: Array) -> Vector2i:
@@ -797,33 +794,34 @@ static func _draw_side_near_arm(img: Image, mode: int, long_slv: bool, slv_pal: 
 			], skin_pal, 23, 33)
 		return Vector2i(26, 35)
 
-	# ArmMode.IDLE (待机自然垂落于 [21..28] 纤细侧躯干外侧 x=21..25，侧袖与衣身柔顺衔接不切黑线，且确保 (22, 36) == skin[3]!)
+	# ArmMode.IDLE (灵巧小巧的 Q 版侧垂衣袖与 2px 圆糯小手，内部用柔和衣褶色 '1' 融于衣身，且严格维持 (22, 36) == skin[3]!)
 	if long_slv:
 		Ink.stamp(img, [
-			"0221.",
-			"02321",
-			"02321",
-			"02210",
-			"01110",
+			".121.",
+			"12321",
+			"12321",
+			"12221",
+			"11111",
 		], slv_pal, 21, 30)
-		Ink.stamp(img, ["01110"], cuff_pal, 21, 35)
+		Ink.stamp(img, [".121."], cuff_pal, 21, 35)
 		Ink.stamp(img, [
-			"03330",
-			".000.",
+			"0330",
+			".00.",
 		], skin_pal, 21, 36)
 	else:
 		Ink.stamp(img, [
-			"0222.",
-			"02221",
-			"0111.",
+			".121.",
+			"12221",
+			"01110",
 		], slv_pal, 21, 30)
 		Ink.stamp(img, [
-			"03320",
-			"03330",
-			"03330",
-			".000.",
-		], skin_pal, 21, 34)
-	return Vector2i(23, 36)
+			".030",
+			"0330",
+			"0330",
+			"0320",
+			".00.",
+		], skin_pal, 21, 33)
+	return Vector2i(22, 36)
 
 
 # ==============================================================================
@@ -845,6 +843,7 @@ static func compose_articulated_walk(
 	var half := p % 6
 	var torso_dy: int = TORSO_PRESS[half]
 	var head_dy: int = HEAD_PRESS[half]
+	var hair_dy: int = BACK_HAIR_PRESS[half]
 	var turn_abs: int = [0, 1, 2, 0, 2, 1, 0][pose_dir]
 	var dir_sign: int = -1 if pose_dir in [4, 5] else 1
 
@@ -882,9 +881,12 @@ static func compose_articulated_walk(
 	var near_arm: Image = parts.get(near_arm_key, parts.get("near_idle", null))
 	var arm_bob_y: int = torso_dy if hold_mode in [ArmMode.HOLD, ArmMode.HOLD_HIGH] else clampi(torso_dy + (0 if swing_val == 0 else 0), 0, 2)
 
-	# 1. 背面朝向时后发在最上层，其余朝向后发衬于肩后（随头部 head_dy 弹性起伏）
+	# 1. 背面朝向时后发在最上层；其余朝向后发衬于肩后：头壳段 (y < 26) 与 head_dy 刚体锁死彻底杜绝纯侧后脑 1px 水平裂纹，仅披肩垂发段 (y >= 26) 随 hair_dy 弹性跟随！
 	if back_hair != null and pose_dir != 3:
-		out.blend_rect(back_hair, Rect2i(0, 0, Ink.SIZE.x, Ink.SIZE.y - head_dy), Vector2i(0, head_dy))
+		out.blend_rect(back_hair, Rect2i(0, 0, Ink.SIZE.x, 26), Vector2i(0, head_dy))
+		if hair_dy > head_dy:
+			out.blend_rect(back_hair, Rect2i(0, 25, Ink.SIZE.x, 1), Vector2i(0, 25 + hair_dy))
+		out.blend_rect(back_hair, Rect2i(0, 26, Ink.SIZE.x, Ink.SIZE.y - 26 - hair_dy), Vector2i(0, 26 + hair_dy))
 
 	# 2. 远侧手臂（侧面/斜侧面中在躯干后方，向前摆出时自然探出胸前）
 	if far_arm != null:
@@ -923,10 +925,13 @@ static func compose_articulated_walk(
 				out.blend_rect(torso_core, Rect2i(18, 28, 13, 1), Vector2i(18, ny))
 		_blend_region_shifted(out, torso_core, Rect2i(0, 38 - torso_dy, Ink.SIZE.x, Ink.SIZE.y - 38), sway_x, torso_dy)
 
-	# 5. 头部、面容与前发/帽饰（背面时画在躯干之上；非背面时叠在衣领之上并带 1 帧弹性滞后）
+	# 5. 头部、面容与前发/帽饰（背面时颅顶随 head_dy 与帽饰锁死，y>=23 发尾随 hair_dy 弹性摆动；非背面叠在衣领之上带 1 相位滞后）
 	if pose_dir == 3:
 		if back_hair != null:
-			out.blend_rect(back_hair, Rect2i(0, 0, Ink.SIZE.x, Ink.SIZE.y - head_dy), Vector2i(0, head_dy))
+			out.blend_rect(back_hair, Rect2i(0, 0, Ink.SIZE.x, 23), Vector2i(0, head_dy))
+			if hair_dy > head_dy:
+				out.blend_rect(back_hair, Rect2i(0, 22, Ink.SIZE.x, 1), Vector2i(0, 22 + hair_dy))
+			out.blend_rect(back_hair, Rect2i(0, 23, Ink.SIZE.x, Ink.SIZE.y - 23 - hair_dy), Vector2i(0, 23 + hair_dy))
 		if head_front != null:
 			out.blend_rect(head_front, Rect2i(0, 0, Ink.SIZE.x, Ink.SIZE.y - head_dy), Vector2i(0, head_dy))
 	elif head_front != null:

@@ -2,12 +2,34 @@ extends "res://tools/isle_household_check.gd"
 ## Exercise asset selection, picking, arrival, idle motor ticks and release together.
 const Seating = preload("res://scripts/isle/world/isle_seating.gd")
 const HEIGHTS := {
-	"furn_plush_sofa": 0.691, "furn_armchair_coral": 0.691, "furn_pumpkin_throne": 0.691,
+	"furn_plush_sofa": 0.922, "furn_armchair_coral": 0.922, "furn_pumpkin_throne": 0.922,
 	"furn_piano_bench_velvet": 0.72, "camp_cot": 0.71, "furn_window_daybed_bench": 0.71,
-	"furn_wooden_chair": 0.767, "furn_harvest_chair": 0.767, "furn_camp_stool": 0.88,
+	"furn_wooden_chair": 0.838, "furn_harvest_chair": 0.838, "furn_camp_stool": 0.88,
 	"furn_stone_stool": 0.62, "furn_crescent_chair": 0.60, "furn_driftwood_bench": 0.48,
 	"furn_bed_wide": 0.994, "furn_mermaid_bed": 0.994, "furn_hay_bed": 0.994,
 }
+
+
+# Compare socket data to the rendered mesh, independently of the height table.
+func _check_seat_surface(catalog: ValleyCatalog, bid: String) -> void:
+	var model := Seating.Forge.instantiate_catalog_block(catalog, bid)
+	if model == null:
+		check(false, "load seat " + bid)
+		return
+	var meshes := []
+	ValleyCatalog._collect_mesh_instances_recursive(model, Transform3D.IDENTITY, meshes)
+	for socket in catalog.get_block(bid).sockets:
+		var xyz: Array = socket.offset
+		var ray := Vector3(xyz[0], catalog.get_block_size_vec(bid).y + 1.0, xyz[2])
+		var top := -INF
+		for part in meshes:
+			var faces: PackedVector3Array = part.transform * part.mesh.get_faces()
+			for i in range(0, faces.size(), 3):
+				var hit = Geometry3D.ray_intersects_triangle(ray, Vector3.DOWN, faces[i], faces[i + 1], faces[i + 2])
+				if hit != null:
+					top = maxf(top, hit.y)
+		check(absf(top - xyz[1]) < 0.001, "seat on mesh " + bid, [xyz, top])
+	model.free()
 
 
 func _run() -> void:
@@ -26,12 +48,25 @@ func _run() -> void:
 	catalog.load_all()
 	k.interior_stage.catalog = catalog
 	k.world_props.catalog = catalog
+	for bid in ["in_sofa_plush", "in_armchair_coral", "in_chair_wood"]:
+		_check_seat_surface(catalog, bid)
+	for degree in range(0, 360, 45):
+		var center := Vector3(1, 0, -3)
+		var axis := Vector3.RIGHT.rotated(Vector3.UP, deg_to_rad(degree))
+		var entry := {"id":"camp_cot", "uid":"test", "world_pos":center, "rot":degree}
+		for side in [-1, 1]:
+			var bed := k._bed_seat(entry, center + side * axis)
+			var feet := Vector3.BACK.rotated(Vector3.UP, deg_to_rad(bed.facing_deg))
+			check((bed.anchor_pos - center).is_equal_approx(Vector3.UP * bed.anchor_pos.y) and feet.is_equal_approx(-side * axis), "cot centered, head toward pillow %d at %d" % [side, degree])
+		entry.id = "furn_bed_wide"
+		var wide := k._bed_seat(entry, center)
+		check(is_equal_approx(wide.facing_deg, degree) and (wide.anchor_pos - center).is_equal_approx(Vector3.UP * wide.anchor_pos.y), "wide bed follows headboard at %d" % degree)
 	for iid in k.db.items:
 		if not (k.db.item_has_tag(iid, "seat") or k.db.item_has_tag(iid, "bed")):
 			continue
 		var valid := HEIGHTS.has(iid)
 		var origin := Vector3(3, 2, -4)
-		for rot in [0, 90, 180, 270]:
+		for rot in range(0, 360, 45):
 			var yaw := deg_to_rad(rot)
 			var hint := origin + Vector3.RIGHT.rotated(Vector3.UP, yaw)
 			var seat := Seating.resolve(k.db, catalog, iid, "probe", origin, rot, hint)
@@ -41,7 +76,7 @@ func _run() -> void:
 				valid = valid and local.x > 0.8
 			if iid in ["furn_bed_wide", "furn_mermaid_bed", "furn_hay_bed"]:
 				valid = valid and local.z > 1.3
-		check(valid, "surface and facing in four rotations " + iid)
+		check(valid, "surface and facing in eight rotations " + iid)
 	k.pockets.add_item("furn_plush_sofa", 1)
 	for i in k.pockets.capacity:
 		var id: String = k.pockets.get_slot(i).get("id", "")
@@ -57,7 +92,7 @@ func _run() -> void:
 		if item.id == "furn_plush_sofa":
 			for side in [-1, 1]:
 				_click(entry.world_pos + Vector3(side, 0, 0), "sit")
-				var expected: Vector3 = entry.world_pos + Vector3(side * 0.962, 0.691, 0.154) * model_scale
+				var expected: Vector3 = entry.world_pos + Vector3(side * 0.962, HEIGHTS.furn_plush_sofa, 0.154) * model_scale
 				check(actor.current_anchor_pos.is_equal_approx(expected) and actor.is_seated_or_seating() and not actor.shadow_mi.visible, "clicked cushion %d" % side, actor.current_anchor_pos)
 				var floor_pos := k._indoor_stand_pos
 				k._stand_up_if_seated(false)
@@ -92,6 +127,7 @@ func _run() -> void:
 			k.interior_stage.exit()
 			k.hero_life.resume(k)
 			check(k._indoor_seated and actor.is_seated_or_seating() and is_equal_approx(actor.position.y, HEIGHTS.camp_cot * model_scale.y), "resume home rest on a bed")
+			check(is_equal_approx(actor.seat_facing_deg, -90.0) and actor.current_anchor_pos.is_equal_approx(entry.world_pos + Vector3.UP * HEIGHTS.camp_cot * model_scale.y), "right pillow and mattress center on resume")
 			check(k.hero_life.request_rest(k, "awake").ok and not actor.is_seated_or_seating(), "wake and release bed")
 	k.exit_interior()
 	_check_outdoor()
@@ -140,7 +176,7 @@ func _check_outdoor() -> void:
 			var floor_pos := k.player_actor.current_anchor_pos
 			k._handle_outdoor_furniture_interact({"kind": "outdoor_sit", "pid": item.id, "item_id": item.item_id, "seat_hint": origin + Vector3.FORWARD})
 			_step(20)
-			check(k.player_actor.position.is_equal_approx(origin + Vector3(0.154, 0.691, -0.962) * Seating.IsleWorldPropsScript.WORLD_OUTDOOR_FURN_SCALE) and k.autonomy.is_furniture_occupied(item.id), "outdoor rotated sofa and occupancy", k.player_actor.position)
+			check(k.player_actor.position.is_equal_approx(origin + Vector3(0.154, HEIGHTS.furn_plush_sofa, -0.962) * Seating.IsleWorldPropsScript.WORLD_OUTDOOR_FURN_SCALE) and k.autonomy.is_furniture_occupied(item.id), "outdoor rotated sofa and occupancy", k.player_actor.position)
 			k._stand_up_if_seated()
 			check(k.player_actor.position == floor_pos and not k.autonomy.is_furniture_occupied(item.id), "outdoor release")
 			map.remove_placement(item.id)

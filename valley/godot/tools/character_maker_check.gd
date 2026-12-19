@@ -72,9 +72,24 @@ func _check_voxel_core(reg: ValleyCharacterRegistry) -> void:
 				has_green_clover = true
 	check(not has_green_clover, "no green clover baked on default face")
 	check(P.RATIOS.size() == 6 and is_equal_approx(P.RATIOS[0], 1.0) and is_equal_approx(P.RATIOS[5], 1.25), "ratio range 1:1.00..1:1.25 (6 steps)")
-	check(P.PRESETS.size() == 6, "6 character presets (Maimai + 5 reference characters)")
-	check(P.OPTIONS["bangs"].size() == 14 and P.OPTIONS["sides"].size() == 11 and P.OPTIONS["rear"].size() == 12 and P.OPTIONS["locks"].size() == 12, "expanded modular hair options")
-	check(P.OPTIONS["top"].size() == 19 and P.OPTIONS["bottom"].size() == 13 and P.OPTIONS["shoes"].size() == 10 and P.OPTIONS["hat"].size() == 18 and P.OPTIONS["back"].size() == 8, "expanded wardrobe + back layer counts")
+	check(P.PRESETS.size() == 7, "7 character presets (Maimai + 6 reference characters incl. Whale Maid)")
+	check(P.OPTIONS["bangs"].size() >= 15 and P.OPTIONS["sides"].size() >= 12 and P.OPTIONS["rear"].size() >= 13 and P.OPTIONS["locks"].size() >= 13, "expanded modular hair options incl. Whale Wave")
+	check(P.OPTIONS["top"].size() >= 20 and P.OPTIONS["bottom"].size() >= 14 and P.OPTIONS["shoes"].size() >= 11 and P.OPTIONS["hat"].size() >= 18 and P.OPTIONS["back"].size() >= 9, "expanded wardrobe + back layer counts incl. Whale Maid")
+
+	# 1b. Builtin whale + v3->v4 legacy empty-slot migration
+	var whale_book := Bridge.book_for_builtin("whale")
+	check(int(whale_book.settings["top"]) == 18 and int(whale_book.settings["bottom"]) == 12 and int(whale_book.settings["hat"]) == 17 and int(whale_book.settings["back"]) == 8 and int(whale_book.settings["shoes"]) == 9 and int(whale_book.settings["locks"]) == 12, "builtin whale uses full Whale Maid voxel set")
+	var v3_legacy := Book.new()
+	check(v3_legacy.from_voxel_dict({"v": 3, "settings": {"bangs": 13, "sides": 10, "rear": 11, "top": 18, "bottom": 12, "shoes": 9}}), "v3 legacy empty-slot voxel dict parses cleanly")
+	check(
+		int(v3_legacy.settings["bangs"]) == (P.OPTIONS["bangs"] as Array).size() - 1
+		and int(v3_legacy.settings["sides"]) == (P.OPTIONS["sides"] as Array).size() - 1
+		and int(v3_legacy.settings["rear"]) == (P.OPTIONS["rear"] as Array).size() - 1
+		and int(v3_legacy.settings["top"]) == int(P.Wardrobe.EMPTY["top"])
+		and int(v3_legacy.settings["bottom"]) == int(P.Wardrobe.EMPTY["bottom"])
+		and int(v3_legacy.settings["shoes"]) == int(P.Wardrobe.EMPTY["shoes"]),
+		"v3 legacy empty indices migrate losslessly to current empty indices"
+	)
 
 	# 2. Preset switching preserves custom face & skin
 	def_book.begin()
@@ -298,6 +313,118 @@ func _run() -> void:
 	check(bool(game.visit_home_bundle_dict(bundle)["ok"]) and not studio.visible, "visiting closes draft cleanly")
 	hud.set_resident_card_open(true)
 	check(not hud.btn_res_maker.visible and FileAccess.get_sha256(store.get_save_path()) == snapshot_hash, "guest cannot edit local world")
+
+	# Voxel adaptation checks: explicit empty unequip, distinct garments/clips, v4->v5 migration,
+	# IsleDesignModal voxel preview + layout, smooth 3D turnaround, bed lying & sofa sit-reading!
+	var ClosetScript = preload("res://scripts/isle/player/isle_closet.gd")
+	var DesignModalScript = preload("res://scripts/isle/ui/isle_design_modal.gd")
+	var OnboardScript = preload("res://scripts/isle/facilities/isle_onboarding.gd")
+
+	check(int(Bridge.OUTFIT_ID_TO_TOP.get("coat_school", -1)) == 0, "default coat_school maps to top=0")
+	check(P.PRESETS.size() >= 7, "7th Whale Maid preset preserved")
+
+	# 1. Explicit empty slot unequip (including custom studio recipe & signature set extras)
+	var b_full := Book.new()
+	b_full.settings["bottom"] = 1
+	b_full.settings["back"] = 1
+	b_full.rebuild()
+	var r_full := Bridge.recipe_from_book(b_full)
+	var cl_emp = ClosetScript.new()
+	cl_emp.bootstrap_from_recipe(r_full)
+	cl_emp.equip_garment("bottom", "")
+	cl_emp.equip_garment("back", "")
+	var b_emp := Bridge.book_from_recipe(cl_emp.apply_to_recipe(r_full))
+	check(int(b_emp.settings.get("bottom", -1)) == P.Wardrobe.EMPTY["bottom"], "explicit empty bottom clears studio pants")
+	check(int(b_emp.settings.get("back", -1)) == 0, "explicit empty back clears studio backpack")
+	var cl_sc = ClosetScript.new()
+	cl_sc.bootstrap_from_recipe(OnboardScript.get_preset_base_recipe())
+	cl_sc.grant_garment("dress_starcat", 0)
+	cl_sc.equip_garment("outfit", "dress_starcat", 0)
+	cl_sc.equip_garment("back", "")
+	var b_sc_noback := Bridge.book_from_recipe(cl_sc.apply_to_recipe(OnboardScript.get_preset_base_recipe()))
+	check(int(b_sc_noback.settings.get("back", -1)) == 0, "explicit empty back overrides outfit signature back extra")
+
+	# 2. Distinct shop garments, shoes_rain, all 5 hair clips & clip dyeing
+	var base_st := OnboardScript.get_preset_base_recipe()
+	var render_pair := func(slot_k: String, gid: String, dye: int = 0) -> PackedByteArray:
+		var cl_p = ClosetScript.new()
+		cl_p.bootstrap_from_recipe(base_st)
+		cl_p.equip_garment("hat", "")
+		cl_p.grant_garment(gid, dye)
+		cl_p.equip_garment(slot_k, gid, dye)
+		return Baker.render_recipe_pose(cl_p.apply_to_recipe(base_st), 0, false).get_data()
+	check(render_pair.call("outfit", "base_daily") != render_pair.call("outfit", "tee_stripe"), "base_daily and tee_stripe render distinctly")
+	check(render_pair.call("outfit", "coat_post") != render_pair.call("outfit", "coat_check"), "coat_post and coat_check render distinctly")
+	check(render_pair.call("outfit", "dress_sundress") != render_pair.call("outfit", "dress_whale"), "dress_sundress and dress_whale render distinctly")
+	check(render_pair.call("shoes", "shoes_mid_boots") != render_pair.call("shoes", "shoes_rain"), "shoes_mid_boots and shoes_rain render distinctly")
+	var clip_imgs: Dictionary = {}
+	for cid_p in ["pin_daisy", "pin_bow", "pin_leaf", "pin_star", "pin_clover"]:
+		clip_imgs[cid_p] = render_pair.call("clip", cid_p, 0)
+	check(clip_imgs["pin_daisy"] != clip_imgs["pin_bow"] and clip_imgs["pin_bow"] != clip_imgs["pin_leaf"] and clip_imgs["pin_leaf"] != clip_imgs["pin_star"] and clip_imgs["pin_star"] != clip_imgs["pin_clover"], "all 5 hair clips render with distinct geometry/colors")
+	check(render_pair.call("clip", "pin_bow", 0) != render_pair.call("clip", "pin_bow", 4), "hair clip dyeing visibly changes rendered clip")
+	var cl_noclip = ClosetScript.new()
+	cl_noclip.bootstrap_from_recipe(base_st)
+	cl_noclip.equip_garment("clip", "")
+	check(int(Bridge.book_from_recipe(cl_noclip.apply_to_recipe(base_st)).settings.get("pin", -1)) == 0, "empty clip maps to pin=0")
+
+	# 3. v4 -> v5 legacy empty-slot migration
+	var v4_book := Book.new()
+	v4_book.from_voxel_dict({"v": 4, "settings": {"top": 19, "shoes": 10, "bottom": 13, "hat": 0, "back": 0}})
+	check(int(v4_book.settings.get("top", -1)) == P.Wardrobe.EMPTY["top"] and int(v4_book.settings.get("shoes", -1)) == P.Wardrobe.EMPTY["shoes"], "v4 empty top/shoes migrate cleanly to v5 empty indices")
+
+	# 4. IsleDesignModal voxel preview respects ratio & zero overflow at desktop + 2x pixel UI
+	var dm = DesignModalScript.new()
+	root.add_child(dm)
+	dm._active_pixels.resize(256)
+	dm._active_pixels.fill(2)
+	var b_r0 := Book.new(); b_r0.settings["ratio"] = 0; b_r0.rebuild()
+	var b_r5 := Book.new(); b_r5.settings["ratio"] = 5; b_r5.rebuild()
+	dm._base_recipe = Bridge.recipe_from_book(b_r0)
+	dm._mannequin_dirty = true
+	dm._rebuild_mannequin_if_needed()
+	var dm_px0: PackedByteArray = dm._mannequin_tex.get_image().get_data() if dm._mannequin_tex != null else PackedByteArray()
+	var dm_2d_cnt: int = dm._mannequin_parts.size()
+	dm._base_recipe = Bridge.recipe_from_book(b_r5)
+	dm._mannequin_dirty = true
+	dm._rebuild_mannequin_if_needed()
+	var dm_px5: PackedByteArray = dm._mannequin_tex.get_image().get_data() if dm._mannequin_tex != null else PackedByteArray()
+	check(dm_2d_cnt == 0 and not dm_px0.is_empty() and dm_px0 != dm_px5, "IsleDesignModal uses 3D voxel preview and respects head-to-body ratio")
+	dm.size = Vector2(660.0, 414.0)
+	var dm_aud: Dictionary = dm.get_layout_audit()
+	check(dm._mannequin_rect.has_area() and int(dm_aud.get("overflow", 1)) == 0 and int(dm_aud.get("internal_overlaps", 1)) == 0, "IsleDesignModal shows 3D mannequin cleanly at 660x414 with zero overflow/overlap")
+	dm.queue_free()
+
+	# 5. Smooth 3D turnaround + bed lying centering & orientation + sofa sit-reading hands
+	var rig_t := Rig.new()
+	root.add_child(rig_t)
+	rig_t.setup(Book.new())
+	rig_t.apply_game_pose(0.0, {"yaw_rad": 0.0, "instant": true})
+	var mid_yaw_seen := false
+	for _ti in range(18):
+		rig_t.apply_game_pose(0.0167, {"yaw_rad": PI, "moving": true, "instant": false})
+		var ydeg := absf(rad_to_deg(rig_t.rotation.y))
+		if ydeg > 15.0 and ydeg < 165.0:
+			mid_yaw_seen = true
+	check(mid_yaw_seen and absf(angle_difference(rig_t.rotation.y, PI)) < 0.05, "3D voxel rig smoothly rotates through intermediate angles before settling to 180 deg")
+
+	# Bed lying centering (ratio 0 & ratio 5) + mattress y=0 + pillow lift
+	for r_idx in [0, 5]:
+		var b_lie := Book.new()
+		b_lie.settings["ratio"] = r_idx
+		b_lie.rebuild()
+		rig_t.apply_book(b_lie)
+		rig_t.apply_game_pose(0.0, {"lying_weight": 1.0, "yaw_rad": PI * 0.5, "blinking": true, "instant": true})
+		var exp_z := (float(rig_t.metrics["body_h"]) + 8.0) * 0.5 * Rig.U
+		check(absf(rig_t.root_pelvis.rotation_degrees.x - (-88.0)) < 0.5 and absf(rig_t.root_pelvis.position.z - exp_z) < 0.005 and absf(rig_t.rotation.y - PI * 0.5) < 0.01 and rig_t.closed, "bed lying centers body on origin at exact foot yaw (ratio %d)" % r_idx)
+
+	# Sofa sit-reading rests thighs/skirt on cushion top y=0, shifts forward by seat_z_bias, and cradles book between both hands
+	rig_t.apply_game_pose(0.0, {"seat_weight": 1.0, "seat_z_bias": 0.22, "reading": true, "yaw_rad": 0.0, "instant": true})
+	var exp_sit_y := -(float(rig_t.metrics["leg_h"]) - 1.30) * Rig.U
+	check(absf(rig_t.root_pelvis.position.y - exp_sit_y) < 0.002 and absf(rig_t.root_pelvis.position.z - 0.22) < 0.005 and absf((rig_t.joints["左腿"] as Node3D).rotation_degrees.x - (-86.0)) < 0.5, "seated pose rests thighs/skirt cleanly on cushion y=0 with forward seat_z_bias")
+	var rh := rig_t.get_hand_grip_transform(1).origin
+	var lh := rig_t.get_hand_grip_transform(-1).origin
+	check(rh.z > 0.25 and lh.z > 0.25 and absf(rh.x + lh.x) < 0.02 and (lh.x - rh.x) > 0.18 and (lh.x - rh.x) < 0.85, "seated reading brings both voxel hands forward to cradle open book (rh=%s lh=%s)" % [str(rh), str(lh)])
+	rig_t.queue_free()
 
 	for path in [store.get_save_path(), store.get_backup_path()]:
 		if FileAccess.file_exists(path):

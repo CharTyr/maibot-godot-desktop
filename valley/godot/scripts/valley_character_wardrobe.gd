@@ -13,11 +13,11 @@ const SLOTS := {
 	],
 	"bottom": [
 		"", "skirt_pleated", "pants_short", "pants_long",
-		"skirt_midi", "skirt_cake", "pants_wide", "skirt_floor",
+		"skirt_midi", "skirt_cake", "pants_wide", "skirt_floor", "skirt_whale_maid",
 	],
 	"shoes": [
 		"", "shoes_canvas", "shoes_maryjane", "shoes_rain", "shoes_sandals", "shoes_barefoot",
-		"shoes_mid_boots", "shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels",
+		"shoes_mid_boots", "shoes_knee_socks", "shoes_starcat", "shoes_lace_boots", "shoes_heels", "shoes_whale_maid",
 	],
 	"hat": [
 		"", "beret_clover", "band_lace", "bopper_star", "bopper_heart",
@@ -30,7 +30,7 @@ const SLOTS := {
 	"clip": ["", "pin_daisy", "pin_bow", "pin_leaf", "pin_star", "pin_clover"],
 	"back": [
 		"", "back_cat_tail", "back_dragon_wings", "back_dragon_set",
-		"back_wolf_tail", "back_bow", "back_cape", "back_backpack",
+		"back_wolf_tail", "back_bow", "back_cape", "back_backpack", "back_whale_tail",
 	],
 }
 const STARTER_IDS := {

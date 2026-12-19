@@ -7,10 +7,12 @@ const MAX_HISTORY := 90
 const LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat", "back"]
 const V2_LAYERS := ["face", "skin", "hair", "top", "bottom", "shoes", "hat"]
 const OLD_LAYERS := ["skin", "hair", "top", "bottom", "shoes"]
-const VERSION := 3
+const VERSION := 5
 const MARK := "4d5633"
 const CACHED := ["bangs", "sides", "rear", "locks", "top", "bottom", "shoes", "hat", "back"]
 const V2_EMPTY := {"bangs": 7, "sides": 5, "rear": 5, "top": 5, "bottom": 3, "shoes": 3}
+const V3_EMPTY := {"bangs": 13, "sides": 10, "rear": 11, "top": 18, "bottom": 12, "shoes": 9}
+const V4_EMPTY := {"top": 19, "shoes": 10}
 
 var images: Dictionary = {}
 var bases: Dictionary = {}
@@ -18,6 +20,8 @@ var overlays: Dictionary = {}
 var inactive: Dictionary = {}
 var settings: Dictionary = {}
 var dyes: Dictionary = {}
+var clip_id := "pin_clover"
+var clip_dye := ""
 var tone := Color(P.TONES[0])
 var dye := Color(P.DYES[0])
 var past: Array = []
@@ -32,6 +36,8 @@ var home := ""
 func _init() -> void:
 	settings = P.DEFAULT.duplicate()
 	dyes = {}
+	clip_id = "pin_clover"
+	clip_dye = ""
 	images["skin"] = P.bare(tone)
 	images["face"] = P.faces()
 	for k: String in P.MATERIALS:
@@ -71,6 +77,8 @@ func snapshot() -> Dictionary:
 		"inactive": inactive.duplicate(),
 		"settings": settings.duplicate(),
 		"dyes": dyes.duplicate(),
+		"clip_id": clip_id,
+		"clip_dye": clip_dye,
 		"tone": tone,
 		"dye": dye,
 		"face": (images["face"] as Image).duplicate(),
@@ -83,6 +91,8 @@ func restore(d: Dictionary) -> void:
 	inactive = (d["inactive"] as Dictionary).duplicate()
 	settings = (d["settings"] as Dictionary).duplicate()
 	dyes = (d.get("dyes", {}) as Dictionary).duplicate()
+	clip_id = String(d.get("clip_id", "pin_clover"))
+	clip_dye = String(d.get("clip_dye", ""))
 	tone = d["tone"]
 	dye = d["dye"]
 	images["face"] = (d["face"] as Image).duplicate()
@@ -405,7 +415,11 @@ func masked(k: String, im: Image, compare: Image = null) -> Image:
 
 
 static func _map_legacy_slot(slot: String, idx: int, ver: int) -> int:
-	if ver < VERSION and V2_EMPTY.has(slot) and idx == int(V2_EMPTY[slot]):
+	if ver < 3 and V2_EMPTY.has(slot) and idx == int(V2_EMPTY[slot]):
+		return (P.OPTIONS[slot] as Array).size() - 1
+	if ver == 3 and V3_EMPTY.has(slot) and idx == int(V3_EMPTY[slot]):
+		return (P.OPTIONS[slot] as Array).size() - 1
+	if ver == 4 and V4_EMPTY.has(slot) and idx == int(V4_EMPTY[slot]):
 		return (P.OPTIONS[slot] as Array).size() - 1
 	return idx
 
@@ -463,7 +477,7 @@ func load_layer(raw: Image, record := true) -> String:
 	var ver: int = tag.r8
 	var old := ver == 1
 	var strokes := tag.b8 == 128
-	if ver not in [1, 2, VERSION]:
+	if ver not in [1, 2, 3, 4, VERSION]:
 		return ""
 	var expected_layers: Array = OLD_LAYERS if ver == 1 else (V2_LAYERS if ver == 2 else LAYERS)
 	if tag.g8 != expected_layers.find(layer):
@@ -481,7 +495,7 @@ func load_layer(raw: Image, record := true) -> String:
 		if not old and (meta.a8 < 1 or sides_i >= (P.OPTIONS["sides"] as Array).size()):
 			return ""
 	elif layer == "skin":
-		if ver >= VERSION and meta.r8 >= (P.OPTIONS["ratio"] as Array).size():
+		if ver >= 3 and meta.r8 >= (P.OPTIONS["ratio"] as Array).size():
 			return ""
 	elif layer != "face" and slot_i >= (P.OPTIONS[layer] as Array).size():
 		return ""
@@ -497,7 +511,7 @@ func load_layer(raw: Image, record := true) -> String:
 		images["face"] = im
 	elif layer == "skin":
 		tone = Atlas.sanitize_non_black(pigment) if pigment.a > 0.5 else Color(P.TONES[0])
-		if ver >= VERSION:
+		if ver >= 3:
 			settings["ratio"] = meta.r8
 		images["skin"] = P.bare(tone)
 		for part: String in P.BODY:
@@ -577,6 +591,8 @@ func to_voxel_dict(include_inactive := false) -> Dictionary:
 		"tone": tone.to_html(false),
 		"dye": dye.to_html(false),
 		"dyes": dyes.duplicate(),
+		"clip_id": clip_id,
+		"clip_dye": clip_dye,
 		"face": Marshalls.raw_to_base64((images["face"] as Image).save_png_to_buffer()),
 		"skin": Marshalls.raw_to_base64((images["skin"] as Image).save_png_to_buffer()),
 		"overlays": ov_b64,
@@ -600,7 +616,7 @@ func from_voxel_dict(d: Dictionary) -> bool:
 			var k := String(k_v)
 			if P.OPTIONS.has(k):
 				var lim: int = (P.OPTIONS[k] as Array).size()
-				settings[k] = clampi(int((s_raw as Dictionary)[k_v]), 0, lim - 1)
+				settings[k] = clampi(_map_legacy_slot(k, int((s_raw as Dictionary)[k_v]), ver), 0, lim - 1)
 	var t_hex := String(d.get("tone", P.TONES[0])).strip_edges().trim_prefix("#")
 	if t_hex.length() == 6 and t_hex.is_valid_hex_number(false):
 		tone = Atlas.sanitize_non_black(Color(t_hex))
@@ -622,6 +638,11 @@ func from_voxel_dict(d: Dictionary) -> bool:
 			var dv := String((dyes_raw as Dictionary)[dk_v]).strip_edges().trim_prefix("#").to_lower()
 			if dk in P.MATERIALS and dv.length() == 6 and dv.is_valid_hex_number(false):
 				dyes[dk] = dv
+	clip_id = String(d.get("clip_id", "pin_clover")).strip_edges()
+	if clip_id.is_empty():
+		clip_id = "pin_clover"
+	var cd_hex := String(d.get("clip_dye", "")).strip_edges().trim_prefix("#").to_lower()
+	clip_dye = cd_hex if (cd_hex.length() == 6 and cd_hex.is_valid_hex_number(false)) else ""
 	images["skin"] = P.bare(tone)
 	images["face"] = P.faces()
 	if d.get("face") is String and not String(d["face"]).is_empty():

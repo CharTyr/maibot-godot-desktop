@@ -60,7 +60,26 @@ var _occ_by_cell: Dictionary = {} # cell_idx -> blocking placement_id
 var _ground_by_cell: Dictionary = {} # cell_idx -> non-blocking placement_id (ground item / weed / flower)
 var _bridge_cells: Dictionary = {} # cell_idx -> bridge_id
 var terrain_revision: int = 0
+var nav_revision: int = 0 # Bumped on BOTH terrain edits and blocking placement edits so IsleTileNav NEVER goes stale!
+var _acre_nav_revs: PackedInt32Array = PackedInt32Array()
 var write_fence: bool = false # Opus Invariant #1: blocks ALL mutations to main island during Mystery Tours!
+
+const BUILDING_PLACEMENT_KINDS: Array[String] = [
+	"player_tent",
+	"player_house",
+	"villager_tent",
+	"villager_house",
+	"villager_plot",
+	"housing_plot",
+	"museum_tent",
+	"museum_building",
+	"shop_t1",
+	"shop_t2",
+	"tailor_site",
+	"tailor_shop",
+	"campsite",
+	"cafe_cabin",
+]
 
 
 func _init() -> void:
@@ -83,7 +102,33 @@ func clear() -> void:
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
 	_bridge_cells.clear()
+	_building_apron_cells.clear()
 	terrain_revision = 0
+	nav_revision = 0
+	_acre_nav_revs.resize(ACRES_X * ACRES_Z)
+	_acre_nav_revs.fill(0)
+
+
+func _mark_nav_dirty_rect(cx0: int, cz0: int, cx1: int, cz1: int) -> void:
+	nav_revision += 1
+	if _acre_nav_revs.size() != ACRES_X * ACRES_Z:
+		_acre_nav_revs.resize(ACRES_X * ACRES_Z)
+		_acre_nav_revs.fill(nav_revision)
+		return
+	var ax0 := clampi((cx0 - 1) / ACRE_SIZE, 0, ACRES_X - 1)
+	var az0 := clampi((cz0 - 1) / ACRE_SIZE, 0, ACRES_Z - 1)
+	var ax1 := clampi((cx1 + 1) / ACRE_SIZE, 0, ACRES_X - 1)
+	var az1 := clampi((cz1 + 1) / ACRE_SIZE, 0, ACRES_Z - 1)
+	for az in range(az0, az1 + 1):
+		for ax in range(ax0, ax1 + 1):
+			_acre_nav_revs[az * ACRES_X + ax] = nav_revision
+
+
+func _mark_all_nav_dirty() -> void:
+	nav_revision += 1
+	if _acre_nav_revs.size() != ACRES_X * ACRES_Z:
+		_acre_nav_revs.resize(ACRES_X * ACRES_Z)
+	_acre_nav_revs.fill(nav_revision)
 
 
 static func in_bounds(cx: int, cz: int) -> bool:
@@ -131,6 +176,7 @@ func set_ground(cx: int, cz: int, g: int) -> void:
 	if ground_arr[i] != v:
 		ground_arr[i] = v
 		terrain_revision += 1
+		_mark_nav_dirty_rect(cx, cz, cx, cz)
 
 
 func get_height(cx: int, cz: int) -> int:
@@ -147,6 +193,7 @@ func set_height(cx: int, cz: int, h: int) -> void:
 	if height_arr[i] != v:
 		height_arr[i] = v
 		terrain_revision += 1
+		_mark_nav_dirty_rect(cx, cz, cx, cz)
 
 
 func get_path(cx: int, cz: int) -> int:
@@ -206,6 +253,7 @@ func set_ramp(cx: int, cz: int, dir: String, style: String = "stone") -> void:
 	var key := "%d,%d" % [cx, cz]
 	ramps[key] = {"cx": cx, "cz": cz, "dir": dir, "style": style}
 	terrain_revision += 1
+	_mark_nav_dirty_rect(cx, cz, cx, cz)
 
 
 func erase_ramp(cx: int, cz: int) -> void:
@@ -214,6 +262,7 @@ func erase_ramp(cx: int, cz: int) -> void:
 	var key := "%d,%d" % [cx, cz]
 	if ramps.erase(key):
 		terrain_revision += 1
+		_mark_all_nav_dirty()
 
 
 func add_bridge(bridge_id: String, cx: int, cz: int, dir: String, span: int = 3, style: String = "log_bridge") -> bool:
@@ -225,6 +274,7 @@ func add_bridge(bridge_id: String, cx: int, cz: int, dir: String, span: int = 3,
 	bridges[bridge_id] = {"id": bridge_id, "cx": cx, "cz": cz, "dir": c_dir, "span": c_span, "style": style}
 	_rebuild_bridge_index()
 	terrain_revision += 1
+	_mark_nav_dirty_rect(cx, cz, cx + c_span, cz + c_span)
 	return true
 
 
@@ -234,6 +284,7 @@ func remove_bridge(bridge_id: String) -> void:
 	if bridges.erase(bridge_id):
 		_rebuild_bridge_index()
 		terrain_revision += 1
+		_mark_all_nav_dirty()
 
 
 func _rebuild_bridge_index() -> void:
@@ -309,13 +360,85 @@ func get_effective_chamfer_mask(cx: int, cz: int) -> int:
 	return mask
 
 
-func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = false, allow_non_blocking: bool = false) -> bool:
+var _building_apron_cells: Dictionary = {} # cell_idx -> Array[String] of building pids
+
+
+static func is_building_placement_kind(kind: String) -> bool:
+	return BUILDING_PLACEMENT_KINDS.has(kind)
+
+
+func _update_building_apron_index(pid: String, p: Dictionary, is_add: bool) -> void:
+	if pid.is_empty() or not is_building_placement_kind(String(p.get("kind", ""))):
+		return
+	var bx := int(p.get("cx", 0))
+	var bz := int(p.get("cz", 0))
+	var bw := clampi(int(p.get("w", 1)), 1, 16)
+	var bh := clampi(int(p.get("h", 1)), 1, 16)
+	var az := bz + bh
+	if az < 0 or az >= HEIGHT:
+		return
+	for dx in range(bw):
+		var ax := bx + dx
+		if ax < 0 or ax >= WIDTH:
+			continue
+		var ci := idx(ax, az)
+		if is_add:
+			var arr: Array = _building_apron_cells.get(ci, []) as Array
+			if not arr.has(pid):
+				arr.append(pid)
+				_building_apron_cells[ci] = arr
+		else:
+			if _building_apron_cells.has(ci):
+				var arr2: Array = _building_apron_cells[ci] as Array
+				arr2.erase(pid)
+				if arr2.is_empty():
+					_building_apron_cells.erase(ci)
+				else:
+					_building_apron_cells[ci] = arr2
+
+
+func is_plaza_landmark_cell(cx: int, cz: int) -> bool:
+	## Resident Services Pavilion / Town Hall + flanking ATM & DIY bench occupy the north 4x2 core of the 6x5 Plaza.
+	## Forecourt rows (dz = 2..4) including ATM/DIY stand tiles, plaza NPCs & arrival path remain 100% walkable!
+	if not landmarks.has("layout_name") or not landmarks.has("plaza_origin"):
+		return false
+	if get_ground(cx, cz) != Ground.PLAZA:
+		return false
+	var po := get_plaza_origin()
+	return cx >= po.x + 1 and cx <= po.x + 4 and cz >= po.y and cz <= po.y + 1
+
+
+func is_plaza_curb_clearance_cell(cx: int, cz: int) -> bool:
+	## Keeps outdoor furniture/trees off the 1-tile north stone curb & eave strip directly behind Resident Services!
+	if not landmarks.has("layout_name") or not landmarks.has("plaza_origin"):
+		return false
+	var po := get_plaza_origin()
+	return cx >= po.x and cx <= po.x + 5 and cz == po.y - 1
+
+
+func is_building_doorway_or_apron_cell(cx: int, cz: int, ignore_pid: String = "") -> bool:
+	## O(1) lookup: returns true when (cx, cz) lies on the immediate south doorway / front steps / mailbox row
+	## of any building placement so outdoor furniture, fences & trees NEVER block doors or clip into front steps!
+	if not in_bounds(cx, cz):
+		return false
+	var ci := idx(cx, cz)
+	if not _building_apron_cells.has(ci):
+		return false
+	if ignore_pid.is_empty():
+		return true
+	for bpid in (_building_apron_cells[ci] as Array):
+		if String(bpid) != ignore_pid:
+			return true
+	return false
+
+
+func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = false, allow_non_blocking: bool = false, ignore_pid: String = "") -> bool:
 	var base_lv := get_height(cx, cz)
 	for dz in range(h):
 		for dx in range(w):
 			var tx := cx + dx
 			var tz := cz + dz
-			if not in_bounds(tx, tz) or is_boundary_ridge(tx, tz) or is_gatehouse_cell(tx, tz):
+			if not in_bounds(tx, tz) or is_boundary_ridge(tx, tz) or is_gatehouse_cell(tx, tz) or is_plaza_landmark_cell(tx, tz) or is_plaza_curb_clearance_cell(tx, tz):
 				return false
 			var g := get_ground(tx, tz)
 			if g == Ground.SEA or g == Ground.RIVER or g == Ground.POND or g == Ground.WATERFALL or g == Ground.PLAZA or g == Ground.AIRPORT_DOCK:
@@ -326,8 +449,14 @@ func can_place_footprint(cx: int, cz: int, w: int, h: int, allow_beach: bool = f
 				return false
 			if not get_ramp_at(tx, tz).is_empty() or is_bridge_cell(tx, tz):
 				return false
-			if not allow_non_blocking and (_occ_by_cell.has(idx(tx, tz)) or _ground_by_cell.has(idx(tx, tz))):
-				return false
+			if not allow_non_blocking:
+				var ci := idx(tx, tz)
+				if _occ_by_cell.has(ci) and (ignore_pid.is_empty() or String(_occ_by_cell[ci]) != ignore_pid):
+					return false
+				if _ground_by_cell.has(ci) and (ignore_pid.is_empty() or String(_ground_by_cell[ci]) != ignore_pid):
+					return false
+				if is_building_doorway_or_apron_cell(tx, tz, ignore_pid):
+					return false
 	return true
 
 
@@ -356,10 +485,12 @@ func add_placement(entry: Dictionary) -> bool:
 			if _ground_by_cell.has(ci) and String(_ground_by_cell[ci]) != pid:
 				return false
 	placements[pid] = entry.duplicate(true)
+	_update_building_apron_index(pid, placements[pid] as Dictionary, true)
 	if blocking:
 		for dz in range(h):
 			for dx in range(w):
 				_occ_by_cell[idx(cx + dx, cz + dz)] = pid
+		_mark_nav_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	else:
 		for dz in range(h):
 			for dx in range(w):
@@ -374,7 +505,7 @@ func update_placement(pid: String, updated: Dictionary) -> bool:
 	var old := placements[pid] as Dictionary
 	var copy := updated.duplicate(true)
 	copy["id"] = pid
-	if bool(old.get("blocking", true)) != bool(copy.get("blocking", true)) or int(old.get("cx", 0)) != int(copy.get("cx", 0)) or int(old.get("cz", 0)) != int(copy.get("cz", 0)) or int(old.get("w", 1)) != int(copy.get("w", 1)) or int(old.get("h", 1)) != int(copy.get("h", 1)):
+	if String(old.get("kind", "")) != String(copy.get("kind", "")) or bool(old.get("blocking", true)) != bool(copy.get("blocking", true)) or int(old.get("cx", 0)) != int(copy.get("cx", 0)) or int(old.get("cz", 0)) != int(copy.get("cz", 0)) or int(old.get("w", 1)) != int(copy.get("w", 1)) or int(old.get("h", 1)) != int(copy.get("h", 1)):
 		remove_placement(pid)
 		if not add_placement(copy):
 			add_placement(old)
@@ -391,6 +522,7 @@ func remove_placement(pid: String) -> Dictionary:
 		return {}
 	var old: Dictionary = placements[pid] as Dictionary
 	placements.erase(pid)
+	_update_building_apron_index(pid, old, false)
 	var cx := int(old.get("cx", 0))
 	var cz := int(old.get("cz", 0))
 	var w := clampi(int(old.get("w", 1)), 1, 16)
@@ -403,6 +535,8 @@ func remove_placement(pid: String) -> Dictionary:
 					_occ_by_cell.erase(ci)
 				if String(_ground_by_cell.get(ci, "")) == pid:
 					_ground_by_cell.erase(ci)
+	if bool(old.get("blocking", true)):
+		_mark_nav_dirty_rect(cx, cz, cx + w - 1, cz + h - 1)
 	return old
 
 
@@ -434,6 +568,7 @@ func get_any_placement_at(cx: int, cz: int) -> Dictionary:
 func rebuild_placement_indices() -> void:
 	_occ_by_cell.clear()
 	_ground_by_cell.clear()
+	_building_apron_cells.clear()
 	for pid_k in placements.keys():
 		var p: Dictionary = placements[pid_k] as Dictionary
 		var cx := int(p.get("cx", 0))
@@ -443,6 +578,7 @@ func rebuild_placement_indices() -> void:
 		p["w"] = w
 		p["h"] = h
 		placements[pid_k] = p
+		_update_building_apron_index(String(pid_k), p, true)
 		if bool(p.get("blocking", true)):
 			for dz in range(h):
 				for dx in range(w):
@@ -479,7 +615,7 @@ func is_gatehouse_cell(cx: int, cz: int) -> bool:
 
 
 func get_walkable_land(cx: int, cz: int) -> bool:
-	if not in_bounds(cx, cz) or is_boundary_ridge(cx, cz) or is_gatehouse_cell(cx, cz):
+	if not in_bounds(cx, cz) or is_boundary_ridge(cx, cz) or is_gatehouse_cell(cx, cz) or is_plaza_landmark_cell(cx, cz):
 		return false
 	if is_bridge_cell(cx, cz):
 		return true
@@ -573,6 +709,7 @@ func import_state(d: Dictionary) -> void:
 	landmarks = (d.get("landmarks", {}) as Dictionary).duplicate(true) if (d.get("landmarks") is Dictionary) else {}
 	_rebuild_bridge_index()
 	_rebuild_occupancy_index()
+	_mark_all_nav_dirty()
 
 
 func validate_state() -> Array[String]:

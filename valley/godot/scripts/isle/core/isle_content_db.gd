@@ -309,6 +309,9 @@ func load_all() -> bool:
 			var fid2 := String(fd2.get("id", ""))
 			var mfid := "model_%s" % fid2
 			if not fid2.is_empty() and not items.has(mfid):
+				var sh_m: int = int(fd2.get("shadow", 2))
+				var fp_m: Array = [4, 2] if sh_m >= 2 else [2, 2]
+				var pl_m: String = "floor" if sh_m >= 5 else "surface"
 				items[mfid] = {
 					"name": "%s标本模型" % String(fd2.get("name", fid2)),
 					"category": "furniture",
@@ -317,8 +320,8 @@ func load_all() -> bool:
 					"buy_price": 0,
 					"icon": "fish",
 					"color": String(fd2.get("color", "#7CA4B4")),
-					"fp": [2, 2],
-					"place": "surface",
+					"fp": fp_m,
+					"place": pl_m,
 					"specimen_critter_id": fid2,
 					"specimen_kind": "fish",
 					"tags": ["furniture", "specimen_model"],

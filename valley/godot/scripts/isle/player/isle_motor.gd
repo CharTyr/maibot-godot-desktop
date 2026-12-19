@@ -10,7 +10,8 @@ const WALK_SPEED_MPS: float = 3.2
 const RUN_SPEED_MPS: float = 5.4
 const ACCEL_RATE: float = 28.0
 const DECEL_RATE: float = 34.0
-const ACTOR_RADIUS_M: float = 0.28
+const ACTOR_RADIUS_M: float = 0.40
+const INDOOR_ACTOR_RADIUS_M: float = 0.24
 const ACTOR_HEIGHT_M: float = 1.76
 
 var current_velocity_xz: Vector2 = Vector2.ZERO
@@ -63,13 +64,17 @@ func step_interior(actor: ValleyResidentActor, interior_walk: Variant, input_xz:
 		return {"moved_m": 0.0, "pos": actor.current_anchor_pos, "facing": facing_xz}
 	var cur_pos := actor.current_anchor_pos
 	var next_pos := cur_pos
+	var cur_ok := bool(interior_walk.call("is_point_walkable", cur_pos.x, cur_pos.z, INDOOR_ACTOR_RADIUS_M))
 	for cand_v in [step_xz, Vector2(step_xz.x, 0.0), Vector2(0.0, step_xz.y)]:
 		var cand: Vector2 = cand_v as Vector2
 		if cand.length_squared() < 0.0000001:
 			continue
 		var tx := cur_pos.x + cand.x
 		var tz := cur_pos.z + cand.y
-		if bool(interior_walk.call("is_point_walkable", tx, tz, 0.24)):
+		if bool(interior_walk.call("is_point_walkable", tx, tz, INDOOR_ACTOR_RADIUS_M)):
+			next_pos = Vector3(tx, 0.0, tz)
+			break
+		if not cur_ok and bool(interior_walk.call("is_point_walkable", tx, tz, 0.12)):
 			next_pos = Vector3(tx, 0.0, tz)
 			break
 	var moved_m := Vector2(next_pos.x - cur_pos.x, next_pos.z - cur_pos.z).length()
@@ -78,9 +83,17 @@ func step_interior(actor: ValleyResidentActor, interior_walk: Variant, input_xz:
 	return {"moved_m": moved_m, "pos": next_pos, "facing": facing_xz}
 
 
+func _is_solid_clear_at(w3d: World3D, foot_pos: Vector3, radius_m: float) -> bool:
+	if w3d == null or w3d.direct_space_state == null:
+		return true
+	return ValleyPhysicsContract._is_capsule_free_at(w3d.direct_space_state, foot_pos, radius_m, ACTOR_HEIGHT_M)
+
+
 func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_pos: Vector3, step_xz: Vector2) -> Vector3:
-	# Try full move, then slide along X, then slide along Z so shore/cliff/tree contact feels buttery smooth
+	# Try full move, then slide along X, then slide along Z so building/furniture/shore/cliff contact feels buttery smooth
 	var cur_cell := IsleTileMapScript.world_to_cell(cur_pos.x, cur_pos.z)
+	var w3d := actor.get_world_3d() if actor.is_inside_tree() else null
+	var cur_solid_ok := _is_solid_clear_at(w3d, cur_pos, maxf(0.20, ACTOR_RADIUS_M - 0.04))
 	for cand_v in [step_xz, Vector2(step_xz.x, 0.0), Vector2(0.0, step_xz.y)]:
 		var cand_xz: Vector2 = cand_v as Vector2
 		if cand_xz.length_squared() < 0.0000001:
@@ -91,18 +104,16 @@ func _resolve_tile_safe_move(actor: ValleyResidentActor, tile_map: IsleTileMapSc
 			continue
 		var target_y: float = tile_map.world_surface_y(test_x, test_z)
 		var out_p := Vector3(test_x, target_y, test_z)
-		# Also honor live 3D static solid colliders when inside the tree
-		var w3d := actor.get_world_3d() if actor.is_inside_tree() else null
+		# Strictly honor live 3D static solid colliders (buildings, tents, plaza props, outdoor furniture)
+		# without conflating unbaked terrain chunks as obstacles; allow unstuck exit if spawned overlapping!
 		if w3d != null:
-			var sw: Dictionary = ValleyPhysicsContract.sweep_actor_step_move(
-				w3d, cur_pos, cand_xz,
-				ACTOR_RADIUS_M, ACTOR_HEIGHT_M,
-				ValleyNavGraph3D.MAX_STEP_CLIMB_M, ValleyNavGraph3D.MAX_STEP_DROP_M, target_y
-			)
-			var sw_p: Vector3 = sw.get("pos", out_p) as Vector3
-			if _is_point_walkable_from(tile_map, cur_cell, sw_p.x, sw_p.z):
-				sw_p.y = tile_map.world_surface_y(sw_p.x, sw_p.z)
-				return sw_p
+			var next_solid_ok := _is_solid_clear_at(w3d, out_p, ACTOR_RADIUS_M)
+			if not next_solid_ok:
+				if cur_solid_ok:
+					continue
+				if not _is_solid_clear_at(w3d, out_p, ACTOR_RADIUS_M * 0.55):
+					# If still deep inside solid from legacy save, allow stepping away onto walkable tile
+					pass
 		return out_p
 	return cur_pos
 

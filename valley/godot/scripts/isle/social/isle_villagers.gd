@@ -692,11 +692,15 @@ func _place_villager_building(tile_map: IsleTileMapScript, vid: String, cell: Ve
 static func _can_place_house_at(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
 	if not tile_map.can_place_footprint(cx, cz, 3, 3, false):
 		return false
-	# Ensure walkable 1-tile front entrance porch at (cx+1, cz+3)!
+	# Ensure walkable 1-tile front entrance porch at (cx+1, cz+3) and clear apron free of furniture/fences!
 	if not tile_map.in_bounds(cx + 1, cz + 3) or not tile_map.get_walkable_land(cx + 1, cz + 3):
 		return false
 	if tile_map.get_height(cx + 1, cz + 3) != tile_map.get_height(cx, cz):
 		return false
+	for dx_v in range(3):
+		var fp_v := tile_map.get_any_placement_at(cx + dx_v, cz + 3)
+		if not fp_v.is_empty() and bool(fp_v.get("blocking", true)) and String(fp_v.get("kind", "")) in ["furniture", "fence"]:
+			return false
 	return true
 
 

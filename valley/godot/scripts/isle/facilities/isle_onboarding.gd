@@ -197,9 +197,13 @@ static func _tent_fits(tile_map: IsleTileMapScript, cx: int, cz: int) -> bool:
 		return false
 	if tile_map.get_height(cx, cz) != 1:
 		return false
-	# Ensure entrance tile (cx+1, cz+3) is walkable land
+	# Ensure entrance tile (cx+1, cz+3) is walkable land and entire front apron row has no outdoor furniture/fence
 	if not tile_map.get_walkable_land(cx + 1, cz + 3):
 		return false
+	for dx_f in range(3):
+		var fp_f := tile_map.get_any_placement_at(cx + dx_f, cz + 3)
+		if not fp_f.is_empty() and bool(fp_f.get("blocking", true)) and String(fp_f.get("kind", "")) in ["furniture", "fence"]:
+			return false
 	# Keep 2-tile clearance around plaza
 	var po := tile_map.get_plaza_origin()
 	var p_rect := Rect2i(po.x - 2, po.y - 2, 10, 9)

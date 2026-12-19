@@ -35,7 +35,7 @@ static func build_villager_interior_room_dict(villager_def: Dictionary, ugc_ids:
 	## Produces a cozy 6x6m interior room dictionary compatible with IsleInteriorStage & IsleHome!
 	var theme := String(villager_def.get("house_theme", "oak_warm"))
 	var base_items: Array = villager_def.get("house_items", ["furn_wooden_table", "furn_wooden_chair", "furn_desk_lamp"]) as Array
-	var spots := [Vector2i(-4, -4), Vector2i(3, -4), Vector2i(-4, 1), Vector2i(3, 1), Vector2i(0, -4)]
+	var spots := [Vector2i(-7, -5), Vector2i(3, -5), Vector2i(-7, 2), Vector2i(3, 2), Vector2i(0, -5)]
 	var items_out: Array = []
 	for i in range(mini(base_items.size(), spots.size())):
 		items_out.append({

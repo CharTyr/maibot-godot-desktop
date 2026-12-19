@@ -14,6 +14,8 @@ var tile_map: IsleTileMapScript
 var _walkable_bits: PackedByteArray = PackedByteArray()
 var last_patch_ms: float = 0.0
 var built_revision: int = -1
+var _built_nav_revision: int = -1
+var _synced_acre_revs: PackedInt32Array = PackedInt32Array()
 var _dirty_acres: Dictionary = {} # Vector2i -> true
 
 
@@ -39,8 +41,49 @@ func rebuild_all() -> float:
 			_walkable_bits[IsleTileMapScript.idx(cx, cz)] = 1 if tile_map.get_walkable_land(cx, cz) else 0
 	_dirty_acres.clear()
 	built_revision = tile_map.terrain_revision
+	_built_nav_revision = tile_map.nav_revision
+	_synced_acre_revs = tile_map._acre_nav_revs.duplicate()
 	last_patch_ms = float(Time.get_ticks_usec() - t0) / 1000.0
 	return last_patch_ms
+
+
+func _ensure_synced() -> void:
+	## Auto-syncs dirty acres whenever blocking placements or terrain mutated on tile_map.
+	## Guarantees A* pathfinding NEVER routes through newly placed houses, tents, or furniture!
+	if tile_map == null:
+		return
+	if _walkable_bits.size() != IsleTileMapScript.CELL_COUNT:
+		rebuild_all()
+		return
+	if _built_nav_revision == tile_map.nav_revision and built_revision == tile_map.terrain_revision:
+		return
+	var map_revs := tile_map._acre_nav_revs
+	var total_acres := IsleTileMapScript.ACRES_X * IsleTileMapScript.ACRES_Z
+	if map_revs.size() != total_acres or _synced_acre_revs.size() != total_acres:
+		rebuild_all()
+		return
+	var dirty_count := 0
+	for i in range(total_acres):
+		if map_revs[i] > _synced_acre_revs[i]:
+			dirty_count += 1
+	if dirty_count == 0:
+		# Full revision jump (e.g. direct terrain_revision += 1 in island gen) -> full rebuild
+		if built_revision != tile_map.terrain_revision:
+			rebuild_all()
+			return
+		_built_nav_revision = tile_map.nav_revision
+		return
+	if dirty_count > 10:
+		rebuild_all()
+		return
+	for az in range(IsleTileMapScript.ACRES_Z):
+		for ax in range(IsleTileMapScript.ACRES_X):
+			var idx_a := az * IsleTileMapScript.ACRES_X + ax
+			if map_revs[idx_a] > _synced_acre_revs[idx_a]:
+				patch_acre(ax, az, false)
+				_synced_acre_revs[idx_a] = map_revs[idx_a]
+	built_revision = tile_map.terrain_revision
+	_built_nav_revision = tile_map.nav_revision
 
 
 func patch_acre(ax: int, az: int, advance_revision: bool = true) -> float:
@@ -57,6 +100,14 @@ func patch_acre(ax: int, az: int, advance_revision: bool = true) -> float:
 	_dirty_acres.erase(Vector2i(ax, az))
 	if advance_revision and _dirty_acres.is_empty():
 		built_revision = tile_map.terrain_revision
+		_built_nav_revision = tile_map.nav_revision
+		if tile_map._acre_nav_revs.size() == IsleTileMapScript.ACRES_X * IsleTileMapScript.ACRES_Z:
+			if _synced_acre_revs.size() != tile_map._acre_nav_revs.size():
+				_synced_acre_revs = tile_map._acre_nav_revs.duplicate()
+			else:
+				var idx_a := az * IsleTileMapScript.ACRES_X + ax
+				if idx_a >= 0 and idx_a < _synced_acre_revs.size():
+					_synced_acre_revs[idx_a] = tile_map._acre_nav_revs[idx_a]
 	last_patch_ms = float(Time.get_ticks_usec() - t0) / 1000.0
 	return last_patch_ms
 
@@ -70,6 +121,8 @@ func patch_acres(acres: Array) -> float:
 			total_ms += patch_acre(av.x, av.y, false)
 	if tile_map != null and _dirty_acres.is_empty():
 		built_revision = tile_map.terrain_revision
+		_built_nav_revision = tile_map.nav_revision
+		_synced_acre_revs = tile_map._acre_nav_revs.duplicate()
 	last_patch_ms = total_ms
 	return total_ms
 
@@ -77,6 +130,7 @@ func patch_acres(acres: Array) -> float:
 func is_walkable(cx: int, cz: int) -> bool:
 	if not IsleTileMapScript.in_bounds(cx, cz):
 		return false
+	_ensure_synced()
 	return _walkable_bits[IsleTileMapScript.idx(cx, cz)] == 1
 
 
@@ -133,6 +187,7 @@ func _can_step_elevation(from_c: Vector2i, to_c: Vector2i, allow_ladder: bool) -
 
 func find_path_cells(start_c: Vector2i, goal_c: Vector2i, allow_vault: bool = false, allow_ladder: bool = false, max_expansions: int = 4096) -> Dictionary:
 	## Strict A*: NEVER auto-snaps goal_c to another cell. Returns {ok, cells, edges}.
+	_ensure_synced()
 	if tile_map == null or not is_walkable(start_c.x, start_c.y) or not is_walkable(goal_c.x, goal_c.y):
 		return {"ok": false, "cells": [], "edges": []}
 	if start_c == goal_c:

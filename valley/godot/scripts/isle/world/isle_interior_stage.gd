@@ -235,7 +235,7 @@ func reconcile(force_shell_rebuild: bool = false) -> void:
 		current_spec = next_spec
 		current_mask_info = IsleInteriorSpecsScript.build_mask_info(current_spec)
 		_rebuild_furniture_nodes()
-		walk.rebuild(current_mask_info, get_room_items(), db)
+		walk.rebuild(current_mask_info, get_room_items(), db, _collect_indoor_solid_rects())
 		if player_controller != null and player_controller.has_method("set_interior_walk"):
 			player_controller.call("set_interior_walk", walk)
 		if player_actor != null and not walk.is_point_walkable(player_actor.current_anchor_pos.x, player_actor.current_anchor_pos.z):
@@ -803,6 +803,81 @@ func _rebuild_room_scene(rebuild_shell: bool) -> void:
 		_sync_indoor_motes(init_h)
 
 	_rebuild_furniture_nodes()
+	walk.rebuild(current_mask_info, items, db, _collect_indoor_solid_rects())
+
+
+static func _accum_indoor_mesh_xz(node: Node, rel_xf: Transform3D, out_st: Dictionary) -> void:
+	if node is MeshInstance3D:
+		var mi := node as MeshInstance3D
+		var nm := mi.name.to_lower()
+		if mi.visible and mi.mesh != null and nm.find("shadow") < 0 and nm.find("steam") < 0 and nm.find("smoke") < 0 and nm.find("flame") < 0:
+			var bb := mi.mesh.get_aabb()
+			if bb.size.length_squared() > 0.00001:
+				var p0 := bb.position
+				var s0 := bb.size
+				var lmin := Vector3(INF, INF, INF)
+				var lmax := Vector3(-INF, -INF, -INF)
+				for ix in [0.0, 1.0]:
+					for iy in [0.0, 1.0]:
+						for iz in [0.0, 1.0]:
+							var pt := rel_xf * Vector3(p0.x + s0.x * ix, p0.y + s0.y * iy, p0.z + s0.z * iz)
+							lmin = lmin.min(pt)
+							lmax = lmax.max(pt)
+				# Ignore ceiling pendants (min_y > 1.75m) and flat decals/rugs (max_y < 0.04m)
+				if lmin.y <= 1.75 and lmax.y >= 0.04:
+					out_st["min_x"] = minf(float(out_st["min_x"]), lmin.x)
+					out_st["max_x"] = maxf(float(out_st["max_x"]), lmax.x)
+					out_st["min_z"] = minf(float(out_st["min_z"]), lmin.z)
+					out_st["max_z"] = maxf(float(out_st["max_z"]), lmax.z)
+					out_st["found"] = true
+	for ch in node.get_children():
+		if ch is Node3D:
+			_accum_indoor_mesh_xz(ch, rel_xf * (ch as Node3D).transform, out_st)
+		else:
+			_accum_indoor_mesh_xz(ch, rel_xf, out_st)
+
+
+func _collect_indoor_solid_rects() -> Array[Rect2]:
+	var rects: Array[Rect2] = []
+	if _furniture_holder == null or not is_instance_valid(_furniture_holder):
+		return rects
+	# Manager Cabin showroom items run at 1.0x scale with wide decorative retail plinths (+0.42m)
+	# that intentionally sit flush against 0.5m showroom walkways; logical fp cells govern showroom collision.
+	if site_id == Cabin.SITE:
+		return rects
+	var items := get_room_items()
+	for it_v in items:
+		if not (it_v is Dictionary):
+			continue
+		var it := it_v as Dictionary
+		var uid := String(it.get("uid", ""))
+		var iid := String(it.get("id", ""))
+		var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
+		if layer == "rug" or layer == "wall":
+			continue
+		var node := _furniture_nodes.get(uid, null) as Node3D
+		if node == null or not is_instance_valid(node):
+			continue
+		# Table-mounted surface items ride on a table host that is already solid
+		if layer == "surface" and node.position.y > 0.25:
+			continue
+		var st := {"found": false, "min_x": INF, "max_x": -INF, "min_z": INF, "max_z": -INF}
+		_accum_indoor_mesh_xz(node, node.transform, st)
+		if not bool(st["found"]):
+			continue
+		var shrink := 0.06
+		var x0 := float(st["min_x"]) + shrink
+		var x1 := float(st["max_x"]) - shrink
+		var z0 := float(st["min_z"]) + shrink
+		var z1 := float(st["max_z"]) - shrink
+		if x1 - x0 < 0.22:
+			var mx := (x0 + x1) * 0.5
+			x0 = mx - 0.11; x1 = mx + 0.11
+		if z1 - z0 < 0.22:
+			var mz := (z0 + z1) * 0.5
+			z0 = mz - 0.11; z1 = mz + 0.11
+		rects.append(Rect2(x0, z0, x1 - x0, z1 - z0))
+	return rects
 
 
 func _is_window_closed(win_idx: int) -> bool:

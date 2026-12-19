@@ -27,7 +27,7 @@ const FOOTPRINT_TIERS: Array[Dictionary] = [
 		"label": "小型 3×3",
 		"w": 3,
 		"h": 3,
-		"ext_w_m": 5.7,
+		"ext_w_m": 5.15,
 		"ext_d_m": 4.0,
 		"max_floors": 2,
 		"allow_basement": true,
@@ -815,10 +815,20 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 
 	var b_w := float(tier["ext_w_m"])
 	var b_d := float(tier["ext_d_m"])
-	# Keep wing within tile footprint width visually
+	# Keep main body + optional L-wing symmetrically centered INSIDE the fw*2m x fh*2m tile footprint!
 	var wing_m := String(ext["wing_mode"])
+	var max_plot_w := float(fw) * 2.0
+	var max_plot_d := float(fh) * 2.0
+	var wing_w := clampf(b_w * 0.36, 2.0, 3.1)
+	var group_offset_x := 0.0
 	if wing_m in ["left_l", "right_l"]:
-		b_w = maxf(5.4, b_w - 0.65)
+		var avail_total := max_plot_w - 0.64 # leave eave clearance on both flanks!
+		b_w = clampf(b_w - 0.70, 4.6, avail_total - 1.95)
+		wing_w = clampf(minf(b_w * 0.36, avail_total - b_w), 1.85, 2.65)
+		group_offset_x = (wing_w * 0.48) if wing_m == "left_l" else (-wing_w * 0.48)
+	else:
+		b_w = minf(b_w, max_plot_w - 0.56)
+	var group_offset_z := -0.52 if fh <= 3 else -0.36
 	var floor_h := 4.08 if floors == 1 else 3.68
 	var plinth_h := 0.72
 	var roof_t := String(ext["roof_type"])
@@ -840,8 +850,8 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 		"roof_type": roof_t,
 		"roof_height_m": roof_h,
 		"wing_mode": wing_m,
-		"wing_width_m": clampf(b_w * 0.36, 2.0, 3.1),
-		"wing_depth_m": clampf(b_d * 0.72, 2.2, 3.6),
+		"wing_width_m": wing_w,
+		"wing_depth_m": clampf(b_d * 0.70, 2.2, 3.4),
 		"wing_floors": 1,
 		"recessed_porch": porch,
 		"porch_width_m": porch_w,
@@ -875,9 +885,9 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 			"role": "steps",
 			"block": "stone_steps_2m",
 			"var": "default",
-			"pos": Vector3(0.0, 0.0, fz0 + 0.80),
+			"pos": Vector3(0.0, 0.0, fz0 + 0.62),
 			"rot_y": 0.0,
-			"scale": Vector3(1.06 if is_french else 0.96, 0.74, 0.72),
+			"scale": Vector3(1.04 if is_french else 0.94, 0.74, 0.64),
 		})
 		var awn_opt := _find_opt(AWNING_OPTIONS, String(ext["awning_style"]))
 		var awn_blk := String(awn_opt["block"])
@@ -1030,26 +1040,28 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 		})
 		light_pos = Vector3(lx, plinth_h + 2.12, fz0 + 0.48)
 	elif lan_blk == "lantern_pole_wood":
-		var plx := b_w * 0.5 + 0.45
+		var plx := minf(b_w * 0.5 + 0.32, (max_plot_w * 0.5 - 0.38) - group_offset_x)
+		var plz := minf(fz0 + 0.68, (max_plot_d * 0.5 - 0.34) - group_offset_z)
 		pieces.append({
 			"role": "lantern",
 			"block": lan_blk,
 			"var": "default",
-			"pos": Vector3(plx, 0.0, fz0 + 0.86),
+			"pos": Vector3(plx, 0.0, plz),
 			"rot_y": -145.0,
-			"scale": Vector3.ONE * 1.12,
+			"scale": Vector3.ONE * 1.10,
 		})
-		light_pos = Vector3(plx - 0.2, 2.35, fz0 + 0.90)
+		light_pos = Vector3(plx - 0.2, 2.35, plz + 0.04)
 
-	# 5. Yard Decor (grounded cleanly on front-right apron!)
+	# 5. Yard Decor (grounded cleanly inside front-right apron without overhanging into neighbor tiles!)
 	var yrd_opt := _find_opt(YARD_DECOR_OPTIONS, String(ext["yard_decor"]))
 	var yrd_blk := String(yrd_opt["block"])
 	if not yrd_blk.is_empty():
-		var yx := b_w * 0.5 - 0.35
+		var yx := b_w * 0.5 - 0.42
 		if wing_m == "right_l":
-			yx = -b_w * 0.5 + 0.35
-		var yz := fz0 + (1.10 if yrd_blk in ["prop_garden_bench", "outdoor_cafe_bistro_set"] else 0.72)
-		var ysc := 0.84 if yrd_blk == "outdoor_cafe_bistro_set" else (0.94 if yrd_blk == "prop_garden_bench" else 1.08)
+			yx = -b_w * 0.5 + 0.42
+		yx = clampf(yx, -(max_plot_w * 0.5 - 0.52) - group_offset_x, (max_plot_w * 0.5 - 0.52) - group_offset_x)
+		var yz := minf(fz0 + (0.76 if yrd_blk in ["prop_garden_bench", "outdoor_cafe_bistro_set"] else 0.58), (max_plot_d * 0.5 - 0.45) - group_offset_z)
+		var ysc := 0.78 if yrd_blk == "outdoor_cafe_bistro_set" else (0.90 if yrd_blk == "prop_garden_bench" else 1.04)
 		pieces.append({
 			"role": "yard",
 			"block": yrd_blk,
@@ -1059,16 +1071,19 @@ static func build_outdoor_render_plan(bp_raw: Dictionary) -> Dictionary:
 			"scale": Vector3.ONE * ysc,
 		})
 
-	var mb_x := -b_w * 0.5 - 0.42
+	var mb_x := -b_w * 0.5 - 0.14
 	if wing_m == "left_l":
-		mb_x = float(wing_info["cx"]) - float(wing_info["width_m"]) * 0.5 - 0.25
-	var mailbox_pos := Vector3(mb_x, 0.0, fz0 + 0.86)
+		mb_x = float(wing_info["cx"]) - float(wing_info["width_m"]) * 0.5 + 0.10
+	mb_x = clampf(mb_x, -(max_plot_w * 0.5 - 0.36) - group_offset_x, (max_plot_w * 0.5 - 0.36) - group_offset_x)
+	var mb_z := minf(fz0 + 0.66, (max_plot_d * 0.5 - 0.36) - group_offset_z)
+	var mailbox_pos := Vector3(mb_x, 0.0, mb_z)
 
 	return {
 		"is_tent": false,
 		"footprint_w": fw,
 		"footprint_h": fh,
 		"b_spec": b_spec,
+		"group_offset": Vector3(group_offset_x, 0.0, group_offset_z),
 		"front_z": fz0,
 		"height_m": eave_y + eff_roof_h + (1.4 if has_chimney else 0.4),
 		"pieces": pieces,
@@ -1107,7 +1122,11 @@ static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatal
 		return root
 
 	var b_spec := plan["b_spec"] as Dictionary
-	root.add_child(OutdoorBuildingBuilder.build_building_node(b_spec, catalog))
+	var grp := Node3D.new()
+	grp.name = "HousePlotPivot"
+	grp.position = plan.get("group_offset", Vector3.ZERO) as Vector3
+	root.add_child(grp)
+	grp.add_child(OutdoorBuildingBuilder.build_building_node(b_spec, catalog))
 	for pc_v in (plan["pieces"] as Array):
 		var pc := pc_v as Dictionary
 		var bid := String(pc["block"])
@@ -1117,11 +1136,11 @@ static func build_exterior_preview_node(bp_raw: Dictionary, catalog: ValleyCatal
 			inst.position = pc["pos"] as Vector3
 			inst.rotation_degrees.y = float(pc["rot_y"])
 			inst.scale = pc["scale"] as Vector3
-			root.add_child(inst)
+			grp.add_child(inst)
 			if bool(pc.get("add_flowerbox", false)):
 				var fb := _build_sill_flowerbox(catalog)
 				fb.position = (pc["pos"] as Vector3) + Vector3(0.0, -0.78, 0.14)
-				root.add_child(fb)
+				grp.add_child(fb)
 	return root
 
 
@@ -1352,11 +1371,17 @@ static func check_outdoor_footprint_site(
 					conflicts.append({"kind": "obstacle", "cell": [tx, tz], "item_kind": ek, "label": "新占地有受保护物件/植物"})
 
 	# Only the foundation needs level grass. Navigation allows a tier-one doorstep onto sand.
+	# Also ensure NO blocking outdoor furniture/fence sits directly on the front doorway/porch apron row!
 	var mid_x := origin_cx + int(tgt_w / 2)
 	var door_ok := false
 	for dx_d in range(tgt_w):
 		var dtx := origin_cx + dx_d
 		var dtz := origin_cz + tgt_h
+		var dex := tile_map.get_any_placement_at(dtx, dtz)
+		if not dex.is_empty() and bool(dex.get("blocking", true)):
+			var dek := String(dex.get("kind", ""))
+			if dek in ["furniture", "fence"]:
+				conflicts.append({"kind": "doorway_furniture", "cell": [dtx, dtz], "label": "门前庭院有家具或围栏，请先移开"})
 		if tile_map.is_bridge_cell(dtx, dtz) or not tile_map.get_ramp_at(dtx, dtz).is_empty():
 			continue
 		var ground := tile_map.get_ground(dtx, dtz)
@@ -1365,10 +1390,8 @@ static func check_outdoor_footprint_site(
 		var beach := ground == IsleTileMapScript.Ground.BEACH and base_el == 1 and height == 0
 		if not level_grass and not beach:
 			continue
-		var dex := tile_map.get_any_placement_at(dtx, dtz)
 		if tile_map.get_walkable_land(dtx, dtz) or String(dex.get("kind", "")) in ["player_tent", "player_house"]:
 			door_ok = true
-			break
 	if not door_ok:
 		conflicts.append({"kind": "doorway_blocked", "cell": [mid_x, origin_cz + tgt_h], "label": "正门出口无法通行"})
 

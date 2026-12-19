@@ -376,6 +376,17 @@ static func get_tile_footprint_for_rot(raw_w: int, raw_h: int, norm_rot: int) ->
 	return Vector2i(raw_w, raw_h)
 
 
+static func compute_outdoor_tile_footprint(iid: String, cdb: IsleContentDBScript, rot_deg: int) -> Vector2i:
+	var raw_w := 1
+	var raw_h := 1
+	if cdb != null and cdb.has_item(iid):
+		var idef := cdb.get_item(iid)
+		var fp_a: Array = idef.get("fp", [2, 2]) as Array
+		raw_w = maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
+		raw_h = maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
+	return get_tile_footprint_for_rot(raw_w, raw_h, posmod(rot_deg, 360))
+
+
 func place_furniture_from_pocket(
 	slot_idx: int,
 	player_cell: Vector2i,
@@ -400,10 +411,7 @@ func place_furniture_from_pocket(
 	if not (norm_rot in VALID_FURN_ROTS):
 		norm_rot = 0
 	var idef := db.get_item(iid)
-	var fp_a: Array = idef.get("fp", [2, 2]) as Array
-	var raw_w := maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
-	var raw_h := maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
-	var fp_rot := get_tile_footprint_for_rot(raw_w, raw_h, norm_rot)
+	var fp_rot := compute_outdoor_tile_footprint(iid, db, norm_rot)
 	var w_t := fp_rot.x
 	var h_t := fp_rot.y
 	var tags_a: Array = idef.get("tags", []) as Array
@@ -422,7 +430,13 @@ func place_furniture_from_pocket(
 			if nc_v is Vector2i and f_rect.has_point(nc_v as Vector2i):
 				return {"ok": false, "reason": "overlaps_npc", "label": "不能压在岛民位置"}
 	if not tile_map.can_place_footprint(target.x, target.y, w_t, h_t, true, false):
-		return {"ok": false, "reason": "blocked"}
+		for dz_c in range(h_t):
+			for dx_c in range(w_t):
+				if tile_map.is_building_doorway_or_apron_cell(target.x + dx_c, target.y + dz_c):
+					return {"ok": false, "reason": "building_apron", "label": "不可挡住房屋门口/屋檐"}
+				if tile_map.is_plaza_curb_clearance_cell(target.x + dx_c, target.y + dz_c):
+					return {"ok": false, "reason": "plaza_curb", "label": "广场边缘不可摆放"}
+		return {"ok": false, "reason": "blocked", "label": "此处无法摆放"}
 	ground_seq += 1
 	var pid := "pf_%d_%d_%d" % [target.x, target.y, ground_seq]
 	var entry := {
@@ -529,11 +543,7 @@ func move_placed_furniture(
 	var w_t := old_w
 	var h_t := old_h
 	if cdb != null and cdb.has_item(iid):
-		var idef := cdb.get_item(iid)
-		var fp_a: Array = idef.get("fp", [2, 2]) as Array
-		var raw_w := maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
-		var raw_h := maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
-		var fp_rot := get_tile_footprint_for_rot(raw_w, raw_h, norm_rot)
+		var fp_rot := compute_outdoor_tile_footprint(iid, cdb, norm_rot)
 		w_t = fp_rot.x
 		h_t = fp_rot.y
 	var is_blocking := bool(old_entry.get("blocking", true))

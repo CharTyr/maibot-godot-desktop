@@ -6,15 +6,19 @@ class_name IsleInteriorWalk
 const IsleRoomLayoutScript = preload("res://scripts/isle/world/isle_room_layout.gd")
 const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd")
 
+const SOLID_CLEARANCE_M: float = 0.14
+
 var mask_info: Dictionary = {}
 var _grid: PackedByteArray = PackedByteArray()
 var _w: int = 0
 var _h: int = 0
 var _ox: int = 0
 var _oz: int = 0
+var _solid_rects: Array[Rect2] = []
+var _safe_zones: Array[Rect2] = []
 
 
-func rebuild(p_mask_info: Dictionary, room_items: Array, db: IsleContentDBScript) -> void:
+func rebuild(p_mask_info: Dictionary, room_items: Array, db: IsleContentDBScript, solid_rects: Array[Rect2] = []) -> void:
 	mask_info = p_mask_info
 	_w = int(mask_info.get("w", 0))
 	_h = int(mask_info.get("h", 0))
@@ -22,12 +26,24 @@ func rebuild(p_mask_info: Dictionary, room_items: Array, db: IsleContentDBScript
 	_oz = int(mask_info.get("oz", 0))
 	var base: PackedByteArray = mask_info.get("walkable_mask", PackedByteArray()) as PackedByteArray
 	_grid = base.duplicate()
+	_solid_rects.clear()
+	_safe_zones.clear()
+	var exit_r: Rect2 = mask_info.get("exit_rect", Rect2()) as Rect2
+	if exit_r.has_area():
+		_safe_zones.append(exit_r.grow(0.22))
+	var links_arr: Array = mask_info.get("links", []) as Array
+	for lk_v in links_arr:
+		if lk_v is Dictionary:
+			var lr: Rect2 = (lk_v as Dictionary).get("rect", Rect2()) as Rect2
+			if lr.has_area():
+				_safe_zones.append(lr.grow(0.42))
 	if _w <= 0 or _h <= 0 or _grid.size() != _w * _h:
 		return
 	for it_v in room_items:
 		var it := it_v as Dictionary
 		var iid := String(it.get("id", ""))
-		if IsleRoomLayoutScript.get_item_place_layer(iid, db) != "floor":
+		var layer := IsleRoomLayoutScript.get_item_place_layer(iid, db)
+		if layer != "floor" and layer != "surface":
 			continue
 		var fp := IsleRoomLayoutScript.get_item_footprint(iid, db, int(it.get("rot", 0)))
 		var x2 := int(it.get("x2", 0))
@@ -37,6 +53,24 @@ func rebuild(p_mask_info: Dictionary, room_items: Array, db: IsleContentDBScript
 				var ix := x2 + dx - _ox
 				var iz := z2 + dz - _oz
 				if ix >= 0 and iz >= 0 and ix < _w and iz < _h:
+					_grid[iz * _w + ix] = 0
+	for sr: Rect2 in solid_rects:
+		if sr.has_area():
+			_solid_rects.append(sr)
+	# Stamp _grid using the EXACT SAME clearance as is_point_walkable so find_path_world and step_interior NEVER disagree!
+	for sr: Rect2 in _solid_rects:
+		var exp_sr := sr.grow(SOLID_CLEARANCE_M)
+		var c0 := IsleRoomLayoutScript.world_to_cell2(exp_sr.position.x, exp_sr.position.y)
+		var c1 := IsleRoomLayoutScript.world_to_cell2(exp_sr.end.x, exp_sr.end.y)
+		for cz2 in range(c0.y - 1, c1.y + 2):
+			for cx2 in range(c0.x - 1, c1.x + 2):
+				var ix := cx2 - _ox
+				var iz := cz2 - _oz
+				if ix < 0 or iz < 0 or ix >= _w or iz >= _h or _grid[iz * _w + ix] == 0:
+					continue
+				var wx := (float(cx2) + 0.5) * IsleRoomLayoutScript.CELL_M
+				var wz := (float(cz2) + 0.5) * IsleRoomLayoutScript.CELL_M
+				if _is_solid_blocked(wx, wz, SOLID_CLEARANCE_M):
 					_grid[iz * _w + ix] = 0
 
 
@@ -52,6 +86,24 @@ func _is_cell_walkable(x2: int, z2: int) -> bool:
 	return _grid[iz * _w + ix] == 1
 
 
+func _is_in_safe_zone(wx: float, wz: float) -> bool:
+	var pt := Vector2(wx, wz)
+	for sz_r: Rect2 in _safe_zones:
+		if sz_r.has_point(pt):
+			return true
+	return false
+
+
+func _is_solid_blocked(wx: float, wz: float, r_eff: float) -> bool:
+	if _solid_rects.is_empty() or _is_in_safe_zone(wx, wz):
+		return false
+	var pr := Rect2(wx - r_eff, wz - r_eff, r_eff * 2.0, r_eff * 2.0)
+	for sr: Rect2 in _solid_rects:
+		if sr.intersects(pr):
+			return true
+	return false
+
+
 func is_point_walkable(wx: float, wz: float, radius_m: float = 0.24) -> bool:
 	if _w <= 0 or _h <= 0:
 		return false
@@ -59,6 +111,9 @@ func is_point_walkable(wx: float, wz: float, radius_m: float = 0.24) -> bool:
 		var c := IsleRoomLayoutScript.world_to_cell2(wx + off.x, wz + off.y)
 		if not _is_cell_walkable(c.x, c.y):
 			return false
+	var r_eff := minf(SOLID_CLEARANCE_M, maxf(0.10, radius_m - 0.08))
+	if _is_solid_blocked(wx, wz, r_eff):
+		return false
 	return true
 
 
@@ -66,27 +121,36 @@ func clamp_to_nearest_walkable(pos: Vector3) -> Vector3:
 	if is_point_walkable(pos.x, pos.z):
 		return Vector3(pos.x, 0.0, pos.z)
 	var c0 := IsleRoomLayoutScript.world_to_cell2(pos.x, pos.z)
+	var cell_fallback := Vector3(INF, 0.0, INF)
 	for r in range(1, 16):
 		for dz in range(-r, r + 1):
 			for dx in range(-r, r + 1):
 				if absi(dx) != r and absi(dz) != r:
 					continue
 				if _is_cell_walkable(c0.x + dx, c0.y + dz):
-					return Vector3((float(c0.x + dx) + 0.5) * IsleRoomLayoutScript.CELL_M, 0.0, (float(c0.y + dz) + 0.5) * IsleRoomLayoutScript.CELL_M)
+					var wx := (float(c0.x + dx) + 0.5) * IsleRoomLayoutScript.CELL_M
+					var wz := (float(c0.y + dz) + 0.5) * IsleRoomLayoutScript.CELL_M
+					if is_point_walkable(wx, wz, 0.24):
+						return Vector3(wx, 0.0, wz)
+					if is_inf(cell_fallback.x):
+						cell_fallback = Vector3(wx, 0.0, wz)
+	if not is_inf(cell_fallback.x):
+		return cell_fallback
 	return mask_info.get("spawn_front", Vector3.ZERO) as Vector3
 
 
 func find_path_world(start_pos: Vector3, goal_pos: Vector3) -> Dictionary:
 	var s := IsleRoomLayoutScript.world_to_cell2(start_pos.x, start_pos.z)
 	var g := IsleRoomLayoutScript.world_to_cell2(goal_pos.x, goal_pos.z)
-	if not _is_cell_walkable(g.x, g.y):
+	if not _is_cell_walkable(g.x, g.y) or not is_point_walkable(goal_pos.x, goal_pos.z):
 		var cl := clamp_to_nearest_walkable(goal_pos)
 		g = IsleRoomLayoutScript.world_to_cell2(cl.x, cl.z)
 	if not _is_cell_walkable(s.x, s.y):
 		var cls := clamp_to_nearest_walkable(start_pos)
 		s = IsleRoomLayoutScript.world_to_cell2(cls.x, cls.z)
 	if s == g:
-		return {"ok": true, "waypoints": [Vector3(goal_pos.x, 0.0, goal_pos.z)]}
+		var end_p := Vector3(goal_pos.x, 0.0, goal_pos.z) if is_point_walkable(goal_pos.x, goal_pos.z) else clamp_to_nearest_walkable(goal_pos)
+		return {"ok": true, "waypoints": [end_p]}
 
 	# Lightweight BFS/A* over small indoor half-meter grid (<= 64x48 cells)
 	var came_from: Dictionary = {}

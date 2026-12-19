@@ -337,9 +337,33 @@ func _resolve_nav(tile_map: IsleTileMapScript, passed_nav: Variant) -> IsleTileN
 			_cached_nav = IsleTileNavScript.new()
 			_cached_nav.setup(tile_map)
 		nav = _cached_nav
-	if nav != null and tile_map != null and nav.built_revision != tile_map.terrain_revision:
-		nav.rebuild_all()
+	if nav != null and tile_map != null and (nav.built_revision != tile_map.terrain_revision or nav._built_nav_revision != tile_map.nav_revision):
+		nav._ensure_synced()
 	return nav
+
+
+func _can_npc_step_to(actor: ValleyResidentActor, tile_map: IsleTileMapScript, cur_p: Vector3, next_p: Vector3) -> bool:
+	if tile_map == null:
+		return true
+	var r_m := 0.36
+	var cur_c := IsleTileMapScript.world_to_cell(cur_p.x, cur_p.z)
+	var cur_c_ok := tile_map.get_walkable_land(cur_c.x, cur_c.y)
+	for off in [Vector2.ZERO, Vector2(r_m, 0.0), Vector2(-r_m, 0.0), Vector2(0.0, r_m), Vector2(0.0, -r_m)]:
+		var c := IsleTileMapScript.world_to_cell(next_p.x + off.x, next_p.z + off.y)
+		if not tile_map.get_walkable_land(c.x, c.y):
+			return false
+		if cur_c_ok and c != cur_c:
+			var sv := c - cur_c
+			if absi(sv.x) <= 1 and absi(sv.y) <= 1 and (sv.x == 0 or sv.y == 0):
+				if String(IsleTileNavScript.can_step_between_cells(tile_map, cur_c, c, false)).is_empty():
+					return false
+	if actor != null and actor.is_inside_tree():
+		var w3d := actor.get_world_3d()
+		if w3d != null and w3d.direct_space_state != null:
+			var cur_solid_ok := ValleyPhysicsContract._is_capsule_free_at(w3d.direct_space_state, cur_p, r_m - 0.04, 1.76)
+			if cur_solid_ok and not ValleyPhysicsContract._is_capsule_free_at(w3d.direct_space_state, next_p, r_m, 1.76):
+				return false
+	return true
 
 
 static func _is_outdoor_seat_placement(entry: Dictionary, db_ref: Variant) -> bool:
@@ -690,8 +714,18 @@ func tick(
 					p["path_wps"] = pres.get("waypoints", []) as Array
 					p["path_idx"] = 0
 				else:
-					p["path_wps"] = [tgt_w]
+					# Never straight-line walk through houses, furniture, rivers or cliffs when A* fails!
+					if mode == "walk_to_seat":
+						_release_seat_booking_for(cid, false, world_props, tile_map)
+						p = plans[cid] as Dictionary
+					actor.end_driven_control()
+					p["path_wps"] = []
 					p["path_idx"] = 0
+					p["mode"] = "idle"
+					p["waypoint_timer"] = 1.2
+					p["_blocked_repath"] = false
+					plans[cid] = p
+					continue
 
 			var wps: Array = p.get("path_wps", []) as Array
 			var pidx := int(p.get("path_idx", 0))
@@ -705,6 +739,23 @@ func tick(
 					var step := minf(dist, spd * delta)
 					var next_p := Vector3(actor.current_anchor_pos.x + dir.x * step, 0.0, actor.current_anchor_pos.z + dir.y * step)
 					next_p.y = tile_map.world_surface_y(next_p.x, next_p.z)
+					if not _can_npc_step_to(actor, tile_map, actor.current_anchor_pos, next_p):
+						actor.end_driven_control()
+						p["path_wps"] = []
+						p["path_idx"] = 0
+						if not bool(p.get("_blocked_repath", false)):
+							p["_blocked_repath"] = true
+							p["path_dirty"] = true
+						else:
+							if mode == "walk_to_seat":
+								_release_seat_booking_for(cid, false, world_props, tile_map)
+								p = plans[cid] as Dictionary
+							p["mode"] = "idle"
+							p["waypoint_timer"] = 1.0
+							p["_blocked_repath"] = false
+						plans[cid] = p
+						continue
+					p["_blocked_repath"] = false
 					actor.apply_driven_motion(next_p, dir, step, 0.0)
 					active_social_actors.append({"cid": cid, "actor": actor, "p": p})
 					plans[cid] = p

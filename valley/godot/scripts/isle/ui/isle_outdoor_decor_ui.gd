@@ -18,6 +18,7 @@ const IsleContentDBScript = preload("res://scripts/isle/core/isle_content_db.gd"
 const IsleTileMapScript = preload("res://scripts/isle/world/isle_tile_map.gd")
 const IsleItemModelForgeScript = preload("res://scripts/isle/world/isle_item_model_forge.gd")
 const IsleWorldPropsScript = preload("res://scripts/isle/world/isle_world_props.gd")
+const IsleTreesScript = preload("res://scripts/isle/activities/isle_trees.gd")
 const ValleyToyboxSfxScript = preload("res://scripts/valley_toybox_sfx.gd")
 
 signal commit_place_requested(slot_idx: int, cell: Vector2i, rot_deg: int)
@@ -479,20 +480,7 @@ func _pick_initial_cell_near_player() -> Vector2i:
 
 
 func _get_tile_footprint(rot_deg: int) -> Vector2i:
-	var raw_w := 1
-	var raw_h := 1
-	if db != null and db.has_item(_item_id):
-		var idef := db.get_item(_item_id)
-		var fp_a: Array = idef.get("fp", [2, 2]) as Array
-		raw_w = maxi(1, int(ceil(float(int(fp_a[0]) if fp_a.size() >= 1 else 2) * 0.5)))
-		raw_h = maxi(1, int(ceil(float(int(fp_a[1]) if fp_a.size() >= 2 else 2) * 0.5)))
-	var nr := posmod(rot_deg, 360)
-	if nr == 90 or nr == 270:
-		return Vector2i(raw_h, raw_w)
-	if nr == 45 or nr == 135 or nr == 225 or nr == 315:
-		var diag := maxi(raw_w, raw_h)
-		return Vector2i(diag, diag)
-	return Vector2i(raw_w, raw_h)
+	return IsleTreesScript.compute_outdoor_tile_footprint(_item_id, db, rot_deg)
 
 
 func _sync_rot_pivot() -> void:
@@ -580,8 +568,12 @@ func _validate_cell(cell: Vector2i, rot_deg: int) -> Dictionary:
 			var tz := cell.y + dz
 			if not tile_map.in_bounds(tx, tz):
 				return {"ok": false, "reason": "out_of_bounds", "label": "超出岛屿范围"}
-			if tile_map.is_boundary_ridge(tx, tz) or tile_map.is_gatehouse_cell(tx, tz):
+			if tile_map.is_boundary_ridge(tx, tz) or tile_map.is_gatehouse_cell(tx, tz) or tile_map.is_plaza_landmark_cell(tx, tz):
 				return {"ok": false, "reason": "boundary", "label": "此处不可摆放"}
+			if tile_map.is_plaza_curb_clearance_cell(tx, tz):
+				return {"ok": false, "reason": "plaza_curb", "label": "广场边缘不可摆放"}
+			if tile_map.is_building_doorway_or_apron_cell(tx, tz, _edit_pid):
+				return {"ok": false, "reason": "building_apron", "label": "不可挡住房屋门口/屋檐"}
 			var g := tile_map.get_ground(tx, tz)
 			if g == IsleTileMapScript.Ground.SEA or g == IsleTileMapScript.Ground.RIVER or g == IsleTileMapScript.Ground.POND or g == IsleTileMapScript.Ground.WATERFALL:
 				return {"ok": false, "reason": "water", "label": "不能摆在水面"}
